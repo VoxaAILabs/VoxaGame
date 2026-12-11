@@ -613,6 +613,7 @@ async function bootstrapDesktopApp(): Promise<void> {
     aiRuntime,
     godotService,
     managedProjectsRoot,
+    offlineVerification: Boolean(noviceOutboundGuard),
     isPackaged: paths.isPackaged,
     ...(paths.driveHelperPath ? { driveHelperPath: paths.driveHelperPath } : {}),
     ...(paths.mcpCliPath ? { mcpCliPath: paths.mcpCliPath } : {}),

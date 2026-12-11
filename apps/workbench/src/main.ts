@@ -1526,7 +1526,7 @@ function startWorkbench(): void {
       throw err;
     } finally {
       resolveInitReady();
-      if (!initFailed) {
+      if (!initFailed && !shellState.desktopInfo?.offlineVerification) {
         scheduleCommunityIdlePrefetch();
       }
     }

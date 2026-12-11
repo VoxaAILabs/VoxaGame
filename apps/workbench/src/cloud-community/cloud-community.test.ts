@@ -1729,7 +1729,7 @@ describe("PressMake Cloud Phase 1.5 — Community Gallery & Sandboxed Player UI"
     expect(storage.getItem(COMMUNITY_FEED_CACHE_KEY)).toBeNull();
   });
 
-  it("schedules idle communityGallery.prefetch() in main.ts only after init finishes and cleans up on beforeunload", () => {
+  it("schedules idle community prefetch after successful online initialization and cancels it on unload", () => {
     const main = readFileSync(new URL("../main.ts", import.meta.url), "utf8");
     expect(main).toContain("scheduleCommunityIdlePrefetch()");
     expect(main).toContain("cancelScheduledCommunityPrefetch()");
@@ -1737,8 +1737,9 @@ describe("PressMake Cloud Phase 1.5 — Community Gallery & Sandboxed Player UI"
     expect(main).toMatch(/requestIdleCallback/);
     // Ensure prefetch is scheduled strictly AFTER resolveInitReady() (never on critical cold-boot path)
     const initReadyIdx = main.indexOf("resolveInitReady();");
-    const scheduleCallIdx = main.indexOf("scheduleCommunityIdlePrefetch();", initReadyIdx);
     expect(initReadyIdx).toBeGreaterThan(-1);
-    expect(scheduleCallIdx).toBeGreaterThan(initReadyIdx);
+    expect(main.slice(initReadyIdx)).toMatch(
+      /^resolveInitReady\(\);\s*if \(!initFailed && !shellState\.desktopInfo\?\.offlineVerification\) \{\s*scheduleCommunityIdlePrefetch\(\);/,
+    );
   });
 });
