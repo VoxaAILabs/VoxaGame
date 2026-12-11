@@ -1,6 +1,10 @@
 <div align="center">
 
-<img src="./docs/assets/readme/voxagame-hero-banner.jpg" alt="VoxaGame — 从一句话创意到可玩游戏" width="100%" />
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/readme/voxagame-lockup-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="./docs/assets/readme/voxagame-lockup-light.svg" />
+  <img alt="VOXAGAME" src="./docs/assets/readme/voxagame-lockup-dark.svg" width="340" />
+</picture>
 
 <p><strong>从一句话创意到可玩 2D / 3D 游戏——在一个本地窗口里边聊边做、实时试玩、一键分享。</strong></p>
 
@@ -16,11 +20,14 @@
 <p>
   <a href="./README.md">English</a> &nbsp;|&nbsp; <strong>简体中文</strong>
   &nbsp;&nbsp;·&nbsp;&nbsp;
+  <a href="#实时创作工作台">工作台</a> &nbsp;·&nbsp;
   <a href="#旗舰模板画廊">旗舰模板</a> &nbsp;·&nbsp;
   <a href="#核心体验">核心体验</a> &nbsp;·&nbsp;
   <a href="#工程架构">工程架构</a> &nbsp;·&nbsp;
   <a href="#快速开始">快速开始</a>
 </p>
+
+<img src="./docs/images/showcase-zh.jpg" alt="你的游戏，即刻开玩——月光浮空灯塔岛下，披风小主角从发光石台跃向星光。" width="100%" />
 
 </div>
 

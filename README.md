@@ -1,6 +1,10 @@
 <div align="center">
 
-<img src="./docs/assets/readme/voxagame-hero-banner.jpg" alt="VoxaGame — From One Idea to a Playable Game" width="100%" />
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/readme/voxagame-lockup-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="./docs/assets/readme/voxagame-lockup-light.svg" />
+  <img alt="VOXAGAME" src="./docs/assets/readme/voxagame-lockup-dark.svg" width="340" />
+</picture>
 
 <p><strong>From one idea to a playable 2D &amp; 3D game — built, tuned, and playtested locally in one window.</strong></p>
 
@@ -16,11 +20,14 @@
 <p>
   <strong>English</strong> &nbsp;|&nbsp; <a href="./README.zh-CN.md">简体中文</a>
   &nbsp;&nbsp;·&nbsp;&nbsp;
+  <a href="#live-studio-workbench">Workbench</a> &nbsp;·&nbsp;
   <a href="#flagship-templates">Templates</a> &nbsp;·&nbsp;
   <a href="#core-experience">Highlights</a> &nbsp;·&nbsp;
   <a href="#architecture">Architecture</a> &nbsp;·&nbsp;
   <a href="#quick-start">Quick Start</a>
 </p>
+
+<img src="./docs/images/showcase-en.jpg" alt="Your game plays now — a moonlit floating island and a caped game hero leaping toward a glowing star." width="100%" />
 
 </div>
 
