@@ -1753,6 +1753,29 @@ export async function runPackagedSmokeVerification(
       JSON.stringify({ ...uiThemeProbe, lightClicked, darkClicked, nativeLightBg, nativeDarkBg }),
     );
 
+    // Gatefront's draft bundles a game-facing Phaser engine export from the unpacked runtime.
+    const gatefrontCheck = startCheck("gatefront_campaign_kit_draft_preview");
+    const gatefront = (await contents.executeJavaScript(
+      `window.pressmakeDesktop.createManagedProject({ name: "Smoke Gatefront", skeletonId: "gate-rush", autoBootstrapV1: false })`,
+    )) as StudioProjectSnapshot;
+    try {
+      const gatefrontPreview = (await contents.executeJavaScript(
+        `window.pressmakeDesktop.startPreview(${JSON.stringify({
+          projectId: gatefront.project.projectId,
+          projectSessionId: gatefront.projectSessionId,
+        })})`,
+      )) as PreviewSessionInfo;
+      const bundle = await fetch(`${gatefrontPreview.baseUrl}/assets/main.js`);
+      const bytes = (await bundle.arrayBuffer()).byteLength;
+      record(
+        gatefrontCheck,
+        gatefrontPreview.revision === null && bundle.ok && bytes > 0,
+        `revision=${String(gatefrontPreview.revision)}, HTTP ${bundle.status}, ${bytes} bytes`,
+      );
+    } finally {
+      await contents.executeJavaScript(`window.pressmakeDesktop.closeProject()`);
+    }
+
     // 4. Zero-key managed Pixel Dash creation -> instant draft preview BEFORE v1 -> v1 bootstrap via REAL ElectronPlaytestRunner!
     const createdSnap = (await params.win.webContents.executeJavaScript(
       `window.pressmakeDesktop.createManagedProject({ name: "Smoke Dash", skeletonId: "pixel-dash", autoBootstrapV1: false })`,
