@@ -1,6 +1,6 @@
-# Press Make Official Website (`website/`)
+# VoxaGame Official Website (`website/`)
 
-Standalone, zero-dependency product marketing website for **Press Make** — designed for instant static deployment (Cloudflare Pages, Vercel, Netlify, GitHub Pages, or S3/R2) without affecting workspace `pnpm-lock.yaml` or CI.
+Standalone, zero-dependency product marketing website for **VoxaGame** — designed for instant static deployment (Cloudflare Pages, Vercel, Netlify, GitHub Pages, or S3/R2) without affecting workspace `pnpm-lock.yaml` or CI.
 
 ## Local Preview
 
@@ -19,8 +19,8 @@ When you publish signed `.dmg` and `.exe` builds to GitHub Releases or Cloudflar
 ```js
 downloads: {
   macArm64: {
-    filename: "PressMake-0.1.0-mac-arm64.dmg",
-    directUrl: "https://github.com/kf953741/press-make/releases/download/v0.1.0/PressMake-0.1.0-mac-arm64.dmg",
+    filename: "VoxaGame-0.1.0-mac-arm64.dmg",
+    directUrl: "https://github.com/VoxaAILabs/VoxaGame/releases/download/v0.1.0/VoxaGame-0.1.0-mac-arm64.dmg",
     ...
   }
 }

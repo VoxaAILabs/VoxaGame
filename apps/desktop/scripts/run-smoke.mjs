@@ -43,8 +43,8 @@ function resolvePackagedExecutable() {
   const releaseDir = path.join(desktopDir, "release");
   if (process.platform === "darwin") {
     const candidates = [
-      path.join(releaseDir, `mac-${process.arch}`, "Press Make.app", "Contents", "MacOS", "Press Make"),
-      path.join(releaseDir, "mac", "Press Make.app", "Contents", "MacOS", "Press Make"),
+      path.join(releaseDir, `mac-${process.arch}`, "VoxaGame.app", "Contents", "MacOS", "VoxaGame"),
+      path.join(releaseDir, "mac", "VoxaGame.app", "Contents", "MacOS", "VoxaGame"),
     ];
     for (const c of candidates) {
       if (existsSync(c)) return c;
@@ -53,8 +53,8 @@ function resolvePackagedExecutable() {
   }
   if (process.platform === "win32") {
     const candidates = [
-      path.join(releaseDir, `win-${process.arch}-unpacked`, "Press Make.exe"),
-      path.join(releaseDir, "win-unpacked", "Press Make.exe"),
+      path.join(releaseDir, `win-${process.arch}-unpacked`, "VoxaGame.exe"),
+      path.join(releaseDir, "win-unpacked", "VoxaGame.exe"),
     ];
     for (const c of candidates) {
       if (existsSync(c)) return c;
@@ -62,8 +62,8 @@ function resolvePackagedExecutable() {
     throw new Error(`Could not locate packaged Windows exe in ${releaseDir}`);
   }
   const candidates = [
-    path.join(releaseDir, `linux-${process.arch}-unpacked`, "press-make"),
-    path.join(releaseDir, "linux-unpacked", "press-make"),
+    path.join(releaseDir, `linux-${process.arch}-unpacked`, "voxagame"),
+    path.join(releaseDir, "linux-unpacked", "voxagame"),
   ];
   for (const c of candidates) {
     if (existsSync(c)) return c;
@@ -265,7 +265,7 @@ async function runNoviceJourneySuite() {
   let appVersion;
 
   console.log(
-    `Running Press Make Novice Journey (${mode}${isNoviceHarbor ? " + harbor" : ""}): ${command} [startupSamples=${startupSamplesRequested}, createSamples=${createSamplesRequested}, warmEdits=${warmEditSamplesRequested}]`,
+    `Running VoxaGame Novice Journey (${mode}${isNoviceHarbor ? " + harbor" : ""}): ${command} [startupSamples=${startupSamplesRequested}, createSamples=${createSamplesRequested}, warmEdits=${warmEditSamplesRequested}]`,
   );
 
   // Stage 1: Startup Timing (normal visible window, clean temp profile, NO smoke hidden/mute/force-render flags)
@@ -721,7 +721,7 @@ if (isNoviceJourney) {
     };
     delete env.ELECTRON_RUN_AS_NODE;
 
-    console.log(`Running Press Make Desktop smoke (${mode}${isGpuProbe ? "/gpu-probe" : ""}${forceCanvas2d ? "/canvas2d" : ""}): ${command}`);
+    console.log(`Running VoxaGame Desktop smoke (${mode}${isGpuProbe ? "/gpu-probe" : ""}${forceCanvas2d ? "/canvas2d" : ""}): ${command}`);
     const child = spawn(command, spawnArgs, {
       cwd: desktopDir,
       env,

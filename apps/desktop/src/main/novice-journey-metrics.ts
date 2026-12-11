@@ -1130,7 +1130,7 @@ function distRow(label: string, dist: MetricDistribution): string {
 
 export function formatNoviceJourneyMarkdown(report: NoviceJourneyBenchmarkReport): string {
   const lines: string[] = [];
-  lines.push(`# Press Make Packaged Desktop Novice Journey Report`);
+  lines.push(`# VoxaGame Packaged Desktop Novice Journey Report`);
   lines.push("");
   lines.push(`- **Overall Verdict**: ${report.ok ? "PASS" : "FAIL"}`);
   lines.push(`- **Generated At**: ${report.generatedAt}`);

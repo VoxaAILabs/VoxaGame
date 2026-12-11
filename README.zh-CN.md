@@ -2,7 +2,7 @@
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="./brand/pressmake-lockup-dark.svg" />
     <source media="(prefers-color-scheme: light)" srcset="./brand/pressmake-lockup-light.svg" />
-    <img alt="Press Make" src="./brand/pressmake-lockup-dark.svg" width="340" />
+    <img alt="VoxaGame" src="./brand/pressmake-lockup-dark.svg" width="340" />
   </picture>
 </p>
 
@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <a href="#为什么选择-press-make">核心优势</a> &nbsp;·&nbsp;
+  <a href="#为什么选择-voxagame">核心优势</a> &nbsp;·&nbsp;
   <a href="#如何工作">工作方式</a> &nbsp;·&nbsp;
   <a href="#工作室里有什么">功能一览</a> &nbsp;·&nbsp;
   <a href="#快速开始">快速开始</a> &nbsp;·&nbsp;
@@ -22,7 +22,7 @@
 
 *舞台直改 · 自动试玩保护 · 2D / 3D / 音频工坊 · 发布与导出*
 
-## 为什么选择 Press Make
+## 为什么选择 VoxaGame
 
 - **在舞台上圈选修改。** 暂停任意画面圈出想改的地方、点场景树选对象，或边玩边拖滑条调整手感。
 - **检查失败时保留上一版。** AI 改动先在独立副本构建并跑桌面与模拟手机自动试玩，没通过不会覆盖当前舞台。
@@ -40,7 +40,7 @@
 
 ### 手上始终有一版能玩
 
-Press Make 先在独立副本里构建 AI 的改动，再用浏览器自动试玩桌面视口和带模拟触控的手机视口。检查失败时，舞台会保留上一个可玩版本，你可以在副本里接着修。想比较手感，可以在同一舞台用相同的随机种子切换两个已保存版本，也可以从历史记录恢复任意已保存版本。
+VoxaGame 先在独立副本里构建 AI 的改动，再用浏览器自动试玩桌面视口和带模拟触控的手机视口。检查失败时，舞台会保留上一个可玩版本，你可以在副本里接着修。想比较手感，可以在同一舞台用相同的随机种子切换两个已保存版本，也可以从历史记录恢复任意已保存版本。
 
 ![上方是可玩的 v1，下方是独立测试的副本。失败的尝试在下方重试，通过后汇入上方的 v2。](./docs/images/keep-a-build.png)
 
@@ -61,8 +61,8 @@ Press Make 先在独立副本里构建 AI 的改动，再用浏览器自动试�
 需要 **Node.js 22.19+** 和 **pnpm 10.x**。自动试玩使用本机的 Chromium 系浏览器。
 
 ```bash
-git clone https://github.com/kf953741/press-make.git
-cd press-make
+git clone https://github.com/VoxaAILabs/VoxaGame.git
+cd VoxaGame
 pnpm install
 pnpm build
 pnpm --filter @pressmake/desktop start

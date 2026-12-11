@@ -766,14 +766,14 @@ await stagePayloadTree(kitbashSrcDir, path.join(extraRuntimeDir, "kitbash"), rep
 //    so `electron-builder` runs with `cwd: build-stage` and NEVER pulls workspace dev deps / playwright-core!
 const rootDesktopPkg = JSON.parse(await readFile(path.join(desktopDir, "package.json"), "utf8"));
 const stagedPkg = {
-  name: "press-make",
-  productName: "Press Make",
+  name: "voxagame",
+  productName: "VoxaGame",
   version: rootDesktopPkg.version,
   description: rootDesktopPkg.description,
   type: "module",
   main: "./dist/main.mjs",
-  author: "Press Make",
-  license: "MIT",
+  author: "VoxaGame",
+  license: "Apache-2.0",
   dependencies: {},
   devDependencies: {
     electron: rootDesktopPkg.devDependencies.electron,
@@ -824,7 +824,7 @@ const typecheckCheck = releaseCheck.checks.find((c) => c.id === "staged_budget:t
 if (typecheckCheck) console.log(typecheckCheck.message);
 
 console.log(
-  `Staged self-contained Press Make Desktop app in ${stageDir} (target=${targetPlatform}/${targetArch}, esbuild=${subPkgName})`,
+  `Staged self-contained VoxaGame Desktop app in ${stageDir} (target=${targetPlatform}/${targetArch}, esbuild=${subPkgName})`,
 );
 }
 

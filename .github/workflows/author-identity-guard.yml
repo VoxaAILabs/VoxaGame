@@ -1,0 +1,105 @@
+name: Author Identity Guard
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  verify-commit-identity:
+    name: Verify Commit Author & Committer Identity
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout git history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Validate author & committer identity
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BEFORE_SHA: ${{ github.event.before }}
+          AFTER_SHA: ${{ github.event.after || github.sha }}
+        run: |
+          set -euo pipefail
+
+          EXPECTED_NAME="oldold-King"
+          EXPECTED_EMAIL="kang953741@gmail.com"
+          FORBIDDEN_RE='kf953741|761551096@qq\.com|kangfei'
+          ZERO_SHA="0000000000000000000000000000000000000000"
+
+          commit_exists() {
+            local sha="$1"
+            [ -n "$sha" ] && [ "$sha" != "$ZERO_SHA" ] && git cat-file -e "${sha}^{commit}" 2>/dev/null
+          }
+
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            if ! commit_exists "$BASE_SHA" || ! commit_exists "$HEAD_SHA"; then
+              git fetch --no-tags origin "$BASE_SHA" "$HEAD_SHA"
+            fi
+            COMMITS=$(git rev-list "${BASE_SHA}..${HEAD_SHA}")
+          else
+            if commit_exists "$BEFORE_SHA" && commit_exists "$AFTER_SHA" && git merge-base --is-ancestor "$BEFORE_SHA" "$AFTER_SHA" 2>/dev/null; then
+              COMMITS=$(git rev-list "${BEFORE_SHA}..${AFTER_SHA}")
+            else
+              COMMITS=$(git rev-list -n 1 "${AFTER_SHA}")
+            fi
+          fi
+
+          if [ -z "$COMMITS" ]; then
+            echo "ERROR: No commits resolved to inspect."
+            exit 1
+          fi
+
+          FAILED=0
+          CHECKED=0
+
+          while IFS= read -r sha; do
+            [ -z "$sha" ] && continue
+            CHECKED=$((CHECKED + 1))
+
+            an=$(git show -s --format='%an' "$sha")
+            ae=$(git show -s --format='%ae' "$sha")
+            cn=$(git show -s --format='%cn' "$sha")
+            ce=$(git show -s --format='%ce' "$sha")
+            trailers=$(git show -s --format='%(trailers:unfold)' "$sha")
+
+            commit_ok=1
+            if [ "$an" != "$EXPECTED_NAME" ] || [ "$ae" != "$EXPECTED_EMAIL" ]; then
+              echo "::error::Commit $sha has unexpected author: $an <$ae> (expected $EXPECTED_NAME <$EXPECTED_EMAIL>)"
+              commit_ok=0
+            fi
+            if [ "$cn" != "$EXPECTED_NAME" ] || [ "$ce" != "$EXPECTED_EMAIL" ]; then
+              echo "::error::Commit $sha has unexpected committer: $cn <$ce> (expected $EXPECTED_NAME <$EXPECTED_EMAIL>)"
+              commit_ok=0
+            fi
+            if printf '%s\n%s\n%s\n%s\n%s\n' "$an" "$ae" "$cn" "$ce" "$trailers" | grep -Eiq "$FORBIDDEN_RE"; then
+              echo "::error::Commit $sha contains a forbidden identity marker in author/committer/trailers."
+              commit_ok=0
+            fi
+
+            if [ "$commit_ok" -eq 0 ]; then
+              FAILED=1
+            else
+              echo "OK: ${sha:0:8} $an <$ae> | $cn <$ce>"
+            fi
+          done <<< "$COMMITS"
+
+          if [ "$FAILED" -ne 0 ]; then
+            echo "Identity guard failed across $CHECKED checked commit(s)."
+            exit 1
+          fi
+
+          echo "Identity guard passed: verified $CHECKED commit(s) are authored and committed by $EXPECTED_NAME <$EXPECTED_EMAIL>."

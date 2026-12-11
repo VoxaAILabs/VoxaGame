@@ -5,7 +5,11 @@
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
-    "url": "https://github.com/kf953741/press-make.git"
+    "url": "https://github.com/VoxaAILabs/VoxaGame.git"
+  },
+  "homepage": "https://github.com/VoxaAILabs/VoxaGame#readme",
+  "bugs": {
+    "url": "https://github.com/VoxaAILabs/VoxaGame/issues"
   },
   "type": "module",
   "packageManager": "pnpm@10.33.0",

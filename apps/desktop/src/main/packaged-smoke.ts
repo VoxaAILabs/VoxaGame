@@ -816,7 +816,7 @@ async function openItem95PersistentWindow(params: PackagedSmokeVerificationParam
     useContentSize: true,
     enableLargerThanScreen: true,
     paintWhenInitiallyHidden: true,
-    title: "Press Make",
+    title: "VoxaGame",
     backgroundColor: "#121212",
     webPreferences: {
       session: sess,
@@ -1127,7 +1127,7 @@ async function runItem95Phase1Smoke(params: PackagedSmokeVerificationParams): Pr
     const statBeforeRename = await stat(s6.workspaceDir);
     const complexName = "摩纳哥夜赛 F1 🏎️ <img>  特辑";
     // Per HTML spec, document.title getter (and Electron page-title-updated) collapses consecutive ASCII spaces.
-    const expectedTitle = `${complexName.replace(/\s+/g, " ")} — Press Make`;
+    const expectedTitle = `${complexName.replace(/\s+/g, " ")} — VoxaGame`;
     const inactiveNewName = "霓虹屋顶 2D 改名版";
 
     // Exercise Titlebar rename DURING live Agent turn (Escape cancel, IME Enter ignored, double-trigger dedup, literal <img>)
@@ -1348,7 +1348,7 @@ async function runItem95Phase2Smoke(params: PackagedSmokeVerificationParams): Pr
       `window.pressmakeDesktop.listManagedProjects()`,
     )) as Array<{ projectId: string; workspaceDir: string; name: string }>;
 
-    const expectedTitle = `${phase1.activeProject.expectedName.replace(/\s+/g, " ")} — Press Make`;
+    const expectedTitle = `${phase1.activeProject.expectedName.replace(/\s+/g, " ")} — VoxaGame`;
     const uiReopen = (await win.webContents.executeJavaScript(`(async () => {
       const activeDir = ${JSON.stringify(phase1.activeProject.workspaceDir)};
       const activeId = ${JSON.stringify(phase1.activeProject.projectId)};

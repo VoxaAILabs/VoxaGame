@@ -1,6 +1,6 @@
 appId: com.pressmake.desktop
-productName: Press Make
-copyright: Copyright © Press Make
+productName: VoxaGame
+copyright: Copyright © VoxaGame
 asar: true
 npmRebuild: false
 
@@ -36,7 +36,7 @@ mac:
   notarize: false
   entitlements: packaging/entitlements.mac.plist
   entitlementsInherit: packaging/entitlements.mac.plist
-  artifactName: PressMake-${version}-mac-${arch}.${ext}
+  artifactName: VoxaGame-${version}-mac-${arch}.${ext}
   target:
     - dmg
     - zip
@@ -44,7 +44,7 @@ mac:
 win:
   icon: build/icon.png
   signAndEditExecutable: true
-  artifactName: PressMake-${version}-win-${arch}.${ext}
+  artifactName: VoxaGame-${version}-win-${arch}.${ext}
   target:
     - nsis
 
@@ -54,7 +54,7 @@ nsis:
   deleteAppDataOnUninstall: false
   createDesktopShortcut: true
   createStartMenuShortcut: true
-  shortcutName: Press Make
+  shortcutName: VoxaGame
   installerLanguages:
     - en_US
     - zh_CN

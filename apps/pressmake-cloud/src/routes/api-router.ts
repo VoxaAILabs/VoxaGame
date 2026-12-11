@@ -369,7 +369,7 @@ async function handleGetReleasePlay(params: {
       row.status === "hidden_under_review"
         ? "This game is temporarily hidden pending safety review."
         : row.status === "taken_down"
-          ? "This game has been removed for violating PressMake Cloud safety policies."
+          ? "This game has been removed for violating VoxaGame Cloud safety policies."
           : "This game has been unpublished by its creator.";
 
     const payload: CloudReleasePlayResponse = {
@@ -463,7 +463,7 @@ async function handleGetProjectDetail(params: {
   if (!access.available) {
     const message =
       access.status === "taken_down"
-        ? "This project has been removed for violating PressMake Cloud safety policies."
+        ? "This project has been removed for violating VoxaGame Cloud safety policies."
         : access.status === "hidden_under_review"
           ? "This project is temporarily hidden pending safety review."
           : "This project is no longer available.";

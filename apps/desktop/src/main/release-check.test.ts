@@ -145,7 +145,7 @@ describe("checkForAppUpdates", () => {
       return new Response(
         JSON.stringify({
           tag_name: "v0.4.0",
-          html_url: "https://github.com/kf953741/press-make/releases/tag/v0.4.0",
+          html_url: "https://github.com/VoxaAILabs/VoxaGame/releases/tag/v0.4.0",
           published_at: "2026-11-30T10:00:00Z",
           body: "Multiplayer SDK & Export Factory",
         }),
@@ -153,7 +153,7 @@ describe("checkForAppUpdates", () => {
       );
     });
 
-    expect(DEFAULT_GITHUB_REPO_SLUG).toBe("kf953741/press-make");
+    expect(DEFAULT_GITHUB_REPO_SLUG).toBe("VoxaAILabs/VoxaGame");
 
     const t0 = 1_700_000_000_000;
     const first = await checkForAppUpdates({
@@ -169,13 +169,13 @@ describe("checkForAppUpdates", () => {
     expect(first.latestVersion).toBe("0.4.0");
     expect(first.fromCache).toBe(false);
     expect(calls).toHaveLength(1);
-    expect(calls[0]!.url).toBe("https://api.github.com/repos/kf953741/press-make/releases/latest");
+    expect(calls[0]!.url).toBe("https://api.github.com/repos/VoxaAILabs/VoxaGame/releases/latest");
     expect(calls[0]!.redirect).toBe("manual");
 
     // Within 6h TTL -> served from cache with 0 network calls
     const cached = await checkForAppUpdates({
       currentVersion: "0.1.0",
-      repoSlug: "kf953741/press-make",
+      repoSlug: "VoxaAILabs/VoxaGame",
       cacheFilePath,
       fetchImpl,
       nowMs: t0 + 60_000,
@@ -188,7 +188,7 @@ describe("checkForAppUpdates", () => {
     // After TTL -> re-fetches; if currentVersion is already 0.4.0 -> up_to_date
     const refreshed = await checkForAppUpdates({
       currentVersion: "0.4.0",
-      repoSlug: "kf953741/press-make",
+      repoSlug: "VoxaAILabs/VoxaGame",
       cacheFilePath,
       fetchImpl,
       nowMs: t0 + 7 * 60 * 60 * 1000,

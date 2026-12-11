@@ -2,7 +2,7 @@
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="./brand/pressmake-lockup-dark.svg" />
     <source media="(prefers-color-scheme: light)" srcset="./brand/pressmake-lockup-light.svg" />
-    <img alt="Press Make" src="./brand/pressmake-lockup-dark.svg" width="340" />
+    <img alt="VoxaGame" src="./brand/pressmake-lockup-dark.svg" width="340" />
   </picture>
 </p>
 
@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <a href="#why-press-make">Why Press Make</a> &nbsp;·&nbsp;
+  <a href="#why-voxagame">Why VoxaGame</a> &nbsp;·&nbsp;
   <a href="#how-it-works">How it works</a> &nbsp;·&nbsp;
   <a href="#whats-inside-the-studio">What's inside</a> &nbsp;·&nbsp;
   <a href="#quick-start">Quick start</a> &nbsp;·&nbsp;
@@ -22,7 +22,7 @@
 
 *Direct on the stage · Automated playtesting · 2D, 3D & audio workshop · Publish & export*
 
-## Why Press Make
+## Why VoxaGame
 
 - **Edit on the stage.** Pause any frame to circle what needs changing, pick objects from the live scene tree, or tune movement with live feel sliders.
 - **Keep the last playable build.** AI edits build and run automated desktop and simulated phone checks in a separate copy first, so failed updates never overwrite your game.
@@ -40,7 +40,7 @@ The jump is too long? Pause the game, circle the ledge, and ask AI to move it cl
 
 ### Keep a playable version
 
-Press Make builds an AI edit in a separate copy and runs automated playtests in a desktop browser viewport and a simulated phone viewport with touch input. If a check fails, the last playable build stays on the stage while you fix the copy. Switch between two saved versions on the same stage from the same seed, or restore any saved version from history.
+VoxaGame builds an AI edit in a separate copy and runs automated playtests in a desktop browser viewport and a simulated phone viewport with touch input. If a check fails, the last playable build stays on the stage while you fix the copy. Switch between two saved versions on the same stage from the same seed, or restore any saved version from history.
 
 ![The v1 rail stays live above a separate test track. The failed attempt loops back below, and the passing attempt joins the main rail at v2.](./docs/images/keep-a-build.png)
 
@@ -61,8 +61,8 @@ Press Make builds an AI edit in a separate copy and runs automated playtests in 
 You’ll need **Node.js 22.19+** and **pnpm 10.x**. Playtests use a local Chromium-based browser.
 
 ```bash
-git clone https://github.com/kf953741/press-make.git
-cd press-make
+git clone https://github.com/VoxaAILabs/VoxaGame.git
+cd VoxaGame
 pnpm install
 pnpm build
 pnpm --filter @pressmake/desktop start

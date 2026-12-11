@@ -5,11 +5,11 @@
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
-    "url": "https://github.com/kf953741/press-make.git",
+    "url": "https://github.com/VoxaAILabs/VoxaGame.git",
     "directory": "apps/desktop"
   },
   "type": "module",
-  "description": "Press Make local-first desktop shell (Electron 45.5.0)",
+  "description": "VoxaGame local-first desktop shell (Electron 45.5.0)",
   "main": "./dist/main/index.js",
   "scripts": {
     "build": "tsc -p tsconfig.json && node scripts/build-preload.mjs",

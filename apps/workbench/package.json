@@ -5,11 +5,11 @@
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
-    "url": "https://github.com/kf953741/press-make.git",
+    "url": "https://github.com/VoxaAILabs/VoxaGame.git",
     "directory": "apps/workbench"
   },
   "type": "module",
-  "description": "Press Make Quiet Workbench UI renderer (zero-framework TypeScript + esbuild)",
+  "description": "VoxaGame Quiet Workbench UI renderer (zero-framework TypeScript + esbuild)",
   "scripts": {
     "build": "node scripts/build.mjs",
     "dev:watch": "node scripts/build.mjs --watch --sourcemap",

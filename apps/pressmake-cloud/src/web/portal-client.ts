@@ -204,7 +204,7 @@ export const PORTAL_CLIENT_JS = `(function () {
     })
       .then(function (r) {
         if (r.status === 401) {
-          showToast("请先登录 PressMake 后再点赞。", true);
+          showToast("请先登录 VoxaGame 后再点赞。", true);
           return null;
         }
         return r.json();
@@ -564,7 +564,7 @@ export const PORTAL_CLIENT_JS = `(function () {
               reportStatus,
               data.data && data.data.autoHidden
                 ? "Report received. This game has been automatically hidden pending review."
-                : "Report received. Thank you for helping keep PressMake Cloud safe.",
+                : "Report received. Thank you for helping keep VoxaGame Cloud safe.",
               false
             );
             reportForm.reset();
@@ -673,10 +673,10 @@ export const PORTAL_CLIENT_JS = `(function () {
                 codePanel.hidden = false;
               }
               if (res.data.desktopRedirectUrl) {
-                showStatus(authStatus, "Signed in! Returning to PressMake Desktop...", false);
+                showStatus(authStatus, "Signed in! Returning to VoxaGame Desktop...", false);
                 window.location.assign(res.data.desktopRedirectUrl);
               } else if (intent === "desktop") {
-                showStatus(authStatus, "Signed in! Copy your one-time code below into PressMake Desktop.", false);
+                showStatus(authStatus, "Signed in! Copy your one-time code below into VoxaGame Desktop.", false);
               } else {
                 showStatus(authStatus, "Signed in! Redirecting...", false);
                 window.location.assign("/");

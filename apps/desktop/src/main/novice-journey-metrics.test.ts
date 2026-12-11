@@ -211,7 +211,7 @@ describe("novice-journey-metrics", () => {
     expect(isLoopbackHostOrUrl("http://[::ffff:7f00:1]:41234/")).toBe(true);
     expect(isLoopbackHostOrUrl("http://127.0.0.2:41234/")).toBe(true);
 
-    expect(isLoopbackHostOrUrl("https://api.github.com/repos/kf953741/press-make/releases/latest")).toBe(false);
+    expect(isLoopbackHostOrUrl("https://api.github.com/repos/VoxaAILabs/VoxaGame/releases/latest")).toBe(false);
     expect(isLoopbackHostOrUrl("https://api.openai.com/v1/responses")).toBe(false);
     expect(isLoopbackHostOrUrl("http://127.0.0.1.evil.test/steal")).toBe(false);
     expect(isLoopbackHostOrUrl("http://localhost.evil.test/steal")).toBe(false);
@@ -329,7 +329,7 @@ describe("novice-journey-metrics", () => {
       nodeVersion: "22.20.0",
       appVersion: "0.1.0",
       mode: "packaged" as const,
-      executablePath: "/Applications/Press Make.app/Contents/MacOS/Press Make",
+      executablePath: "/Applications/VoxaGame.app/Contents/MacOS/VoxaGame",
     };
 
     const baseline = buildNoviceJourneyReport({
@@ -353,7 +353,7 @@ describe("novice-journey-metrics", () => {
     expect(baseline.zeroCallAudit.passed).toBe(true);
 
     const md = formatNoviceJourneyMarkdown(baseline);
-    expect(md).toContain("# Press Make Packaged Desktop Novice Journey Report");
+    expect(md).toContain("# VoxaGame Packaged Desktop Novice Journey Report");
     expect(md).toContain("**Overall Verdict**: PASS");
     expect(md).toContain("`puzzle-box`");
     expect(md).toContain("`brass-clock`");
@@ -477,7 +477,7 @@ describe("novice-journey-metrics", () => {
       nodeVersion: "22.20.0",
       appVersion: "0.1.0",
       mode: "packaged" as const,
-      executablePath: "/Applications/Press Make.app/Contents/MacOS/Press Make",
+      executablePath: "/Applications/VoxaGame.app/Contents/MacOS/VoxaGame",
     };
 
     const makeHarborJourney = (): JourneyPresetVerification => {

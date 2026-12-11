@@ -560,7 +560,7 @@ describe("Desktop CloudAuthManager & CloudPublish IPC", () => {
         `http://127.0.0.1:${cbPort}/auth/callback?code=${encodeURIComponent(githubCode)}&state=${encodeURIComponent(begun.state)}`,
       );
       expect(cbRes.status).toBe(200);
-      expect(await cbRes.text()).toContain("Signed in to PressMake Cloud");
+      expect(await cbRes.text()).toContain("Signed in to VoxaGame Cloud");
 
       const signedIn = (await invoke(CLOUD_IPC_CHANNELS.getAuthStatus)) as Record<string, unknown>;
       expect(signedIn.signedIn).toBe(true);

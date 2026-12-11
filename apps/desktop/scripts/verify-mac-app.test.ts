@@ -10,7 +10,7 @@ vi.mock("node:util", async (importOriginal) => ({
   promisify: () => run,
 }));
 
-const bundle = "/tmp/Press Make.app";
+const bundle = "/tmp/VoxaGame.app";
 const team = "AAAAA00000";
 const stableRequirement =
   'identifier "com.pressmake.desktop" and anchor apple generic ' +
@@ -68,7 +68,7 @@ describe("macOS installation signature gate", () => {
       .mockResolvedValueOnce({ stderr: `TeamIdentifier=${team}\n` })
       .mockResolvedValueOnce({ stdout: `designated => ${stableRequirement}\n` })
       .mockRejectedValueOnce(new Error("nested signature invalid, Developer ID Application: fixture signatory"));
-    await expect(verifyMacApp(bundle, team)).rejects.toThrow(/^Press Make failed macOS signature verification$/);
+    await expect(verifyMacApp(bundle, team)).rejects.toThrow(/^VoxaGame failed macOS signature verification$/);
   });
 
   it("lets the certificate-free macOS CI smoke build run even when electron-builder calls afterSign", async () => {
@@ -85,7 +85,7 @@ describe("macOS signing configuration", () => {
     readFile.mockRejectedValue(Object.assign(new Error("missing"), { code: "ENOENT" }));
     await expect(resolveMacSigning({ CSC_IDENTITY_AUTO_DISCOVERY: "false" })).resolves.toBeNull();
     expect(readFile).not.toHaveBeenCalled();
-    await expect(resolveMacSigning({})).rejects.toThrow("Configure a Press Make Developer ID");
+    await expect(resolveMacSigning({})).rejects.toThrow("Configure a VoxaGame Developer ID");
     await expect(resolveMacSigning({ CSC_LINK: "fixture-p12" })).rejects.toThrow("Configure the expected");
     await expect(resolveMacSigning({ CSC_NAME: "-" })).rejects.toThrow("require Developer ID");
     expect(run).not.toHaveBeenCalled();

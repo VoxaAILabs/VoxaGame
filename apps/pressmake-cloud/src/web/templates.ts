@@ -1440,11 +1440,11 @@ function renderLayout(params: {
            <button class="pm-signin-btn" type="button" data-popover-toggle="pm-login-pop" aria-haspopup="menu" aria-expanded="false" aria-controls="pm-login-pop">登录</button>
            <div class="pm-popover" id="pm-login-pop" role="menu" hidden>
              <div class="pm-pop-head">
-               <div class="pm-pop-name">登录 PressMake</div>
+               <div class="pm-pop-name">登录 VoxaGame</div>
                <div class="pm-pop-sub">同步你的发布作品与点赞收藏</div>
              </div>
              <a class="pm-pop-cta" role="menuitem" href="${escapeHtmlText(`${CLOUD_API_ROUTES.authGithubStart}?intent=web&return_to=${encodeURIComponent(params.loginReturnTo ?? "/")}`)}">${GITHUB_ICON_SVG}<span>使用 GitHub 登录</span></a>
-             <div class="pm-pop-foot">支持在 PressMake 桌面端一键发布 2D / 3D 作品</div>
+             <div class="pm-pop-foot">支持在 VoxaGame 桌面端一键发布 2D / 3D 作品</div>
            </div>
          </div>`
       : "";
@@ -1453,9 +1453,9 @@ function renderLayout(params: {
     params.renderHeader?.(authControlHtml) ??
     `<header class="pm-nav">
       <div class="pm-wrap pm-nav-in">
-        <a class="pm-brand" href="/" aria-label="PressMake 首页">
+        <a class="pm-brand" href="/" aria-label="VoxaGame 首页">
           <span class="pm-brand-mark">${BRAND_PLAY_SVG}</span>
-          <span>PressMake</span>
+          <span>VoxaGame</span>
         </a>
         <div class="pm-nav-end">${authControlHtml}</div>
       </div>
@@ -1537,7 +1537,7 @@ export function renderCommunitySquareHtml(params: {
   if (mineRequiresAuth) {
     cardsHtml = `<section class="pm-empty" data-mine-auth-prompt="true">
       <h2>登录查看我的发布</h2>
-      <p>登录 PressMake 账号后，可管理并预览你发布的所有公开与私密（Unlisted）作品。</p>
+      <p>登录 VoxaGame 账号后，可管理并预览你发布的所有公开与私密（Unlisted）作品。</p>
       <div class="pm-empty-actions">
         ${githubAvailable ? `<a class="pm-btn primary" href="${escapeHtmlText(loginHref)}">${GITHUB_ICON_SVG}<span>使用 GitHub 登录</span></a>` : ""}
         <a class="pm-btn" href="/">返回全部社区作品</a>
@@ -1548,7 +1548,7 @@ export function renderCommunitySquareHtml(params: {
       <h2>${query.mine ? "还没有发布的作品" : "没有找到符合条件的作品"}</h2>
       <p>${
         query.mine
-          ? "在 PressMake 桌面端一键发布你的第一个 2D / 3D 网页游戏，即可在此浏览与分享。"
+          ? "在 VoxaGame 桌面端一键发布你的第一个 2D / 3D 网页游戏，即可在此浏览与分享。"
           : "试试切换时间范围、作品类型或清空搜索关键词。"
       }</p>
       <div class="pm-empty-actions">
@@ -1690,7 +1690,7 @@ export function renderCommunitySquareHtml(params: {
   `;
 
   return renderLayout({
-    title: query.mine ? "我的发布 — PressMake" : "PressMake — 社区画廊",
+    title: query.mine ? "我的发布 — VoxaGame" : "VoxaGame — 社区画廊",
     viewer: viewer ?? null,
     ...(origins !== undefined ? { origins } : {}),
     ...(githubAvailable !== undefined ? { githubAvailable } : {}),
@@ -1721,7 +1721,7 @@ export function renderPlayEmbedHtml(params: {
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="robots" content="noindex, nofollow" />
-  <title>${escapeHtmlText(release.title)} — PressMake Cloud</title>
+  <title>${escapeHtmlText(release.title)} — VoxaGame Cloud</title>
   <style>html,body{margin:0;padding:0;width:100vw;height:100vh;overflow:hidden;background:#000}iframe{display:block;width:100%;height:100%;border:0;background:#000}</style>
 </head>
 <body>
@@ -1787,7 +1787,7 @@ export function renderPlayShellHtml(params: {
     ...(release.coverUrl !== undefined ? { coverUrl: release.coverUrl } : {}),
     ...(release.coverWidth !== undefined ? { coverWidth: release.coverWidth } : {}),
     ...(release.coverHeight !== undefined ? { coverHeight: release.coverHeight } : {}),
-    siteName: "PressMake",
+    siteName: "VoxaGame",
     ...(origins !== undefined ? { config: origins } : {}),
   });
 
@@ -1910,7 +1910,7 @@ export function renderPlayShellHtml(params: {
   `;
 
   return renderLayout({
-    title: `${release.title} — PressMake`,
+    title: `${release.title} — VoxaGame`,
     noindex,
     headMetaHtml: openGraphHtml,
     viewer: viewer ?? null,
@@ -1943,7 +1943,7 @@ export function renderReleaseUnavailableHtml(params: {
     params.status === "hidden_under_review"
       ? "This release has been temporarily hidden while our safety team reviews recent reports."
       : params.status === "taken_down"
-        ? "This release has been taken down for violating PressMake Cloud safety policies."
+        ? "This release has been taken down for violating VoxaGame Cloud safety policies."
         : "This game link does not exist or has been unpublished by its creator.";
 
   if (params.embed) {
@@ -1953,7 +1953,7 @@ export function renderReleaseUnavailableHtml(params: {
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="robots" content="noindex, nofollow" />
-  <title>${escapeHtmlText(heading)} — PressMake Cloud</title>
+  <title>${escapeHtmlText(heading)} — VoxaGame Cloud</title>
   <style>html,body{margin:0;width:100vw;height:100vh;background:#080a0f;color:#eef3ff;font-family:system-ui,-apple-system,sans-serif;display:grid;place-items:center;padding:24px;box-sizing:border-box;text-align:center}.box{max-width:420px;background:#131825;border:1px solid rgba(255,255,255,.12);border-radius:14px;padding:22px}h1{margin:0 0 8px;font-size:18px}p{margin:0;color:#8f9db9;font-size:13px;line-height:1.5}</style>
 </head>
 <body>
@@ -1975,7 +1975,7 @@ export function renderReleaseUnavailableHtml(params: {
   `;
 
   return renderLayout({
-    title: `${heading} — PressMake`,
+    title: `${heading} — VoxaGame`,
     noindex: true,
     activeNav: "other",
     bodyHtml,
@@ -1994,12 +1994,12 @@ export function renderDesktopAuthHtml(params: {
 }): string {
   if (!params.valid || !params.desktopState || !params.codeChallenge) {
     return renderLayout({
-      title: "Invalid Desktop Sign-In Request — PressMake",
+      title: "Invalid Desktop Sign-In Request — VoxaGame",
       noindex: true,
       activeNav: "other",
       bodyHtml: `<section class="pm-auth-card">
         <h1>Invalid Desktop Sign-In Link</h1>
-        <p>${escapeHtmlText(params.errorMessage || "Please start sign-in again from PressMake Desktop.")}</p>
+        <p>${escapeHtmlText(params.errorMessage || "Please start sign-in again from VoxaGame Desktop.")}</p>
       </section>`,
     });
   }
@@ -2030,12 +2030,12 @@ export function renderDesktopAuthHtml(params: {
       data-code-challenge="${escapeHtmlText(params.codeChallenge)}"
       data-callback-port="${params.callbackPort !== undefined ? escapeHtmlText(String(params.callbackPort)) : ""}"
     >
-      <h1>Sign in to PressMake Desktop</h1>
+      <h1>Sign in to VoxaGame Desktop</h1>
       <p>
         ${
           params.callbackPort !== undefined
-            ? "After signing in, your browser will return automatically to PressMake Desktop (or you can copy the one-time authorization code)."
-            : "After signing in, copy the one-time authorization code back into PressMake Desktop."
+            ? "After signing in, your browser will return automatically to VoxaGame Desktop (or you can copy the one-time authorization code)."
+            : "After signing in, copy the one-time authorization code back into VoxaGame Desktop."
         }
       </p>
 
@@ -2076,7 +2076,7 @@ export function renderDesktopAuthHtml(params: {
   `;
 
   return renderLayout({
-    title: "Sign in to PressMake Desktop — PressMake",
+    title: "Sign in to VoxaGame Desktop — VoxaGame",
     noindex: true,
     includeTurnstileScript: Boolean(params.turnstileSiteKey && params.emailAvailable),
     activeNav: "other",

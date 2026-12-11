@@ -169,7 +169,7 @@ export function buildRedactionIncompleteDiagnosticsZip(failures: readonly Diagno
     },
   };
   return packDiagnosticsZip(payload, [
-    "Press Make Diagnostics Bundle",
+    "VoxaGame Diagnostics Bundle",
     "WARNING: REDACTION INCOMPLETE",
     payload.redaction.notice,
     "",
@@ -205,7 +205,7 @@ export function buildRedactedDiagnosticsZip(input: DiagnosticsBundleInput): {
     formatVersion: 1,
     generatedAt: safeString(new Date().toISOString()),
     app: {
-      name: safeString("Press Make"),
+      name: safeString("VoxaGame"),
       version: version(input.appVersion),
       isPackaged: input.isPackaged,
     },
@@ -254,8 +254,8 @@ export function buildRedactedDiagnosticsZip(input: DiagnosticsBundleInput): {
   };
 
   const readme = [
-    "Press Make Redacted Diagnostics Bundle",
-    "======================================",
+    "VoxaGame Redacted Diagnostics Bundle",
+    "====================================",
     "This archive contains non-sensitive runtime, engine, and capability metadata for troubleshooting.",
     "It intentionally EXCLUDES:",
     "- API keys, Keychain/DPAPI secrets, and CLI login tokens",

@@ -416,7 +416,7 @@ export function registerCloudPublishIpc(
       const projectSessionId = params.currentSessionFor(req);
       const activeProject = params.getActiveProject();
       if (!activeProject) {
-        throw new Error("No active Press Make project");
+        throw new Error("No active VoxaGame project");
       }
       const targetWorkspaceDir = activeProject.workspaceDir;
 
@@ -434,7 +434,7 @@ export function registerCloudPublishIpc(
         ac.signal.throwIfAborted();
         params.currentSessionFor(req);
         if (!creds) {
-          throw new Error("请先登录 PressMake Cloud 账号后再发布 (Sign in to PressMake Cloud first)");
+          throw new Error("请先登录 VoxaGame Cloud 账号后再发布 (Sign in to VoxaGame Cloud first)");
         }
         secrets.push(creds.accessToken);
         if (req.expectedCloudAuthorId && creds.user.id !== req.expectedCloudAuthorId) {
@@ -680,7 +680,7 @@ export function registerCloudPublishIpc(
       const req = CloudListMyReleasesRequestSchema.parse(rawReq);
       const creds = await authManager.getActiveCredentials();
       if (!creds) {
-        throw new Error("请先登录 PressMake Cloud 账号 (Sign in to PressMake Cloud first)");
+        throw new Error("请先登录 VoxaGame Cloud 账号 (Sign in to VoxaGame Cloud first)");
       }
       return listMyReleases({
         portalOrigin: creds.portalOrigin,
@@ -714,7 +714,7 @@ export function registerCloudPublishIpc(
       });
       const creds = await authManager.getActiveCredentials();
       if (!creds) {
-        throw new Error("请先登录 PressMake Cloud 账号 (Sign in to PressMake Cloud first)");
+        throw new Error("请先登录 VoxaGame Cloud 账号 (Sign in to VoxaGame Cloud first)");
       }
 
       const patch = {
@@ -767,7 +767,7 @@ export function registerCloudPublishIpc(
       });
       const creds = await authManager.getActiveCredentials();
       if (!creds) {
-        throw new Error("请先登录 PressMake Cloud 账号 (Sign in to PressMake Cloud first)");
+        throw new Error("请先登录 VoxaGame Cloud 账号 (Sign in to VoxaGame Cloud first)");
       }
 
       const unpublished = await unpublishRelease({
@@ -810,7 +810,7 @@ export function registerCloudPublishIpc(
       const creds = await authManager.getActiveCredentials();
       if (req?.mine && !creds) {
         throw new Error(
-          "请先登录 PressMake Cloud 账号后再查看「我的游戏」 (Sign in to PressMake Cloud to view your games)",
+          "请先登录 VoxaGame Cloud 账号后再查看「我的游戏」 (Sign in to VoxaGame Cloud to view your games)",
         );
       }
       const secrets = [creds?.accessToken];
@@ -845,7 +845,7 @@ export function registerCloudPublishIpc(
       const creds = await authManager.getActiveCredentials();
       if (!creds) {
         throw new Error(
-          "请先登录 PressMake Cloud 账号后再点赞 (Sign in to PressMake Cloud to like games)",
+          "请先登录 VoxaGame Cloud 账号后再点赞 (Sign in to VoxaGame Cloud to like games)",
         );
       }
       const secrets = [creds.accessToken];
@@ -941,7 +941,7 @@ export function registerCloudPublishIpc(
       const projectSessionId = params.currentSessionFor(req);
       const targetProject = params.getActiveProject();
       if (!targetProject) {
-        throw new Error("No active Press Make project");
+        throw new Error("No active VoxaGame project");
       }
       try {
         return await saveProjectCloudCoverAtomic({

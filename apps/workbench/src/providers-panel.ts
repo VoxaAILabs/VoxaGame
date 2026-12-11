@@ -615,7 +615,7 @@ export function createProvidersPanel(
       const note = document.createElement("p");
       note.className = "agent-muted";
       note.textContent =
-        "Press Make 内置零依赖程序化音频合成器（procedural-sfx / procedural-bgm），离线即开即用。如需外部音效或音乐模型，连接对应服务商后可在上方「默认模型」切换。";
+        "VoxaGame 内置零依赖程序化音频合成器（procedural-sfx / procedural-bgm），离线即开即用。如需外部音效或音乐模型，连接对应服务商后可在上方「默认模型」切换。";
       drawer.appendChild(note);
       return drawer;
     }
@@ -1700,7 +1700,7 @@ export function createProvidersPanel(
       const note = document.createElement("p");
       note.className = "agent-muted";
       note.textContent =
-        "Press Make 内置离线程序化 3D 道具与低模管线，免 API Key 即开即用；连接 Voxa3D / Tripo / Meshy 后可在上方「默认生成模型」切换高精 PBR 3D 生成。";
+        "VoxaGame 内置离线程序化 3D 道具与低模管线，免 API Key 即开即用；连接 Voxa3D / Tripo / Meshy 后可在上方「默认生成模型」切换高精 PBR 3D 生成。";
       drawer.appendChild(note);
       wrap.appendChild(drawer);
     }

@@ -172,10 +172,10 @@ export async function handleEmailRequestOtp(
   try {
     await sendViaResendHttp(deps, {
       to: req.email,
-      from: env.EMAIL_FROM?.trim() || "PressMake Cloud <noreply@bigsmart.cc>",
-      subject: `Your PressMake Cloud sign-in code: ${otpCode}`,
-      text: `Your PressMake Cloud verification code is ${otpCode}. It expires in ${Math.floor(CLOUD_LIMITS.emailOtpTtlSeconds / 60)} minutes. Do not share this code with anyone.`,
-      html: `<p>Your PressMake Cloud verification code is:</p><p style="font-size:28px;font-weight:700;letter-spacing:6px;font-family:monospace">${otpCode}</p><p>This code expires in ${Math.floor(CLOUD_LIMITS.emailOtpTtlSeconds / 60)} minutes.</p>`,
+      from: env.EMAIL_FROM?.trim() || "VoxaGame Cloud <noreply@bigsmart.cc>",
+      subject: `Your VoxaGame Cloud sign-in code: ${otpCode}`,
+      text: `Your VoxaGame Cloud verification code is ${otpCode}. It expires in ${Math.floor(CLOUD_LIMITS.emailOtpTtlSeconds / 60)} minutes. Do not share this code with anyone.`,
+      html: `<p>Your VoxaGame Cloud verification code is:</p><p style="font-size:28px;font-weight:700;letter-spacing:6px;font-family:monospace">${otpCode}</p><p>This code expires in ${Math.floor(CLOUD_LIMITS.emailOtpTtlSeconds / 60)} minutes.</p>`,
       apiKey: env.RESEND_API_KEY?.trim() || "",
       apiUrl: env.RESEND_API_URL?.trim() || DEFAULT_RESEND_API_URL,
     });

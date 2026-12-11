@@ -2255,7 +2255,7 @@ export function createExportPopover(
       if (res.url) {
         const liveUrl = res.url;
         const projectTitle = projectState.snapshot?.project.name ?? target.slug;
-        const shareCopy = `我刚用 Press Make 做了可玩游戏「${projectTitle}」，打开链接就能直接玩：${liveUrl}`;
+        const shareCopy = `我刚用 VoxaGame 做了可玩游戏「${projectTitle}」，打开链接就能直接玩：${liveUrl}`;
 
         const shareCard = document.createElement("div");
         shareCard.className = "cloud-share-card";

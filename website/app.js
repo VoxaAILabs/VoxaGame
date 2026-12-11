@@ -1,11 +1,11 @@
 /**
- * Press Make Official Website — Interactive Studio Logic (v2)
+ * VoxaGame Official Website — Interactive Studio Logic (v2)
  */
 (function () {
   const CFG = window.PRESSMAKE_CONFIG;
   const I18N = window.PRESSMAKE_I18N;
   const SOURCE_CMD =
-    "git clone https://github.com/kf953741/press-make.git\ncd press-make\npnpm install\npnpm build\npnpm --filter @pressmake/desktop start";
+    "git clone https://github.com/VoxaAILabs/VoxaGame.git\ncd VoxaGame\npnpm install\npnpm build\npnpm --filter @pressmake/desktop start";
 
   const WORKBENCH_PROJECTS = [
     {
@@ -410,8 +410,8 @@
     if (devTab === "start") {
       if (copyBtn) copyBtn.hidden = false;
       body.innerHTML = `<pre class="code-pre"><span class="dim"># Node.js 22.19+ & pnpm 10.x</span>
-<span class="hi">git clone</span> https://github.com/kf953741/press-make.git
-<span class="hi">cd</span> press-make
+<span class="hi">git clone</span> https://github.com/VoxaAILabs/VoxaGame.git
+<span class="hi">cd</span> VoxaGame
 <span class="hi">pnpm</span> install && <span class="hi">pnpm</span> build
 <span class="hi">pnpm --filter @pressmake/desktop start</span></pre>`;
     } else if (devTab === "cli") {

@@ -284,7 +284,7 @@ it("fences Clip Studio imports and exports and reopens the active clip at its re
     await modal.waitFor({ state: "hidden" });
     await open();
     expect(await title.inputValue()).toBe("Project B");
-    expect(await endCard.inputValue()).toBe("使用 Press Make 创作 · 立即试玩");
+    expect(await endCard.inputValue()).toBe("使用 VoxaGame 创作 · 立即试玩");
     expect(await video.isVisible()).toBe(false);
     expect(await page.evaluate(() => (window as unknown as TestWindow).qa.probedFiles)).toBe(0);
 

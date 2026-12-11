@@ -46,7 +46,7 @@
   <circle cx="373" cy="123" r="4" fill="#FF5333"/>
   <text x="386" y="127.5" fill="#FFD43B" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12.5" font-weight="700" letter-spacing="0.1em">AI GAME AGENT</text>
   <!-- Title -->
-  <text x="352" y="228" fill="#F8FAFC" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="88" font-weight="900" letter-spacing="-0.03em">PRESS <tspan fill="#FFD43B">MAKE</tspan></text>
+  <text x="352" y="228" fill="#F8FAFC" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="88" font-weight="900" letter-spacing="-0.03em">VOXA<tspan fill="#FFD43B">GAME</tspan></text>
   <!-- Tagline -->
   <text x="356" y="280" fill="#9CA3AF" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="24" font-weight="500">Describe a game. Watch the agent playtest it. <tspan fill="#F8FAFC" font-weight="700">Now it plays.</tspan></text>
   <!-- Subtle arcade status dots -->

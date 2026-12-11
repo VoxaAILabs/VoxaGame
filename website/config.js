@@ -1,46 +1,46 @@
 /**
- * Press Make Official Website Configuration
+ * VoxaGame Official Website Configuration
  * Update `downloads` URLs once signed .dmg / .exe installers are uploaded to GitHub Releases or R2 CDN.
  */
 window.PRESSMAKE_CONFIG = {
   version: "0.1.0",
   license: "Apache-2.0",
-  repoUrl: "https://github.com/kf953741/press-make",
-  releasesUrl: "https://github.com/kf953741/press-make/releases",
+  repoUrl: "https://github.com/VoxaAILabs/VoxaGame",
+  releasesUrl: "https://github.com/VoxaAILabs/VoxaGame/releases",
   communityUrl: "https://play.bigsmart.cc",
   docs: {
-    architecture: "https://github.com/kf953741/press-make/blob/main/docs/ARCHITECTURE-MVP.md",
-    releaseSigning: "https://github.com/kf953741/press-make/blob/main/docs/RELEASE-SIGNING.md",
-    contributing: "https://github.com/kf953741/press-make/blob/main/CONTRIBUTING.md",
-    license: "https://github.com/kf953741/press-make/blob/main/LICENSE",
+    architecture: "https://github.com/VoxaAILabs/VoxaGame/blob/main/docs/ARCHITECTURE-MVP.md",
+    releaseSigning: "https://github.com/VoxaAILabs/VoxaGame/blob/main/docs/RELEASE-SIGNING.md",
+    contributing: "https://github.com/VoxaAILabs/VoxaGame/blob/main/CONTRIBUTING.md",
+    license: "https://github.com/VoxaAILabs/VoxaGame/blob/main/LICENSE",
   },
   // Replace `directUrl` with direct binary URLs when tagged releases are published
   downloads: {
     macArm64: {
-      filename: "PressMake-0.1.0-mac-arm64.dmg",
+      filename: "VoxaGame-0.1.0-mac-arm64.dmg",
       directUrl: "",
-      fallbackUrl: "https://github.com/kf953741/press-make/releases",
+      fallbackUrl: "https://github.com/VoxaAILabs/VoxaGame/releases",
       requirementZh: "macOS 13+ · Apple Silicon (M1–M4)",
       requirementEn: "macOS 13+ · Apple Silicon (M1–M4)",
     },
     macX64: {
-      filename: "PressMake-0.1.0-mac-x64.dmg",
+      filename: "VoxaGame-0.1.0-mac-x64.dmg",
       directUrl: "",
-      fallbackUrl: "https://github.com/kf953741/press-make/releases",
+      fallbackUrl: "https://github.com/VoxaAILabs/VoxaGame/releases",
       requirementZh: "macOS 13+ · Intel x64",
       requirementEn: "macOS 13+ · Intel x64",
     },
     winX64: {
-      filename: "PressMake-0.1.0-win-x64.exe",
+      filename: "VoxaGame-0.1.0-win-x64.exe",
       directUrl: "",
-      fallbackUrl: "https://github.com/kf953741/press-make/releases",
+      fallbackUrl: "https://github.com/VoxaAILabs/VoxaGame/releases",
       requirementZh: "Windows 10 / 11 · x64 NSIS 安装程序",
       requirementEn: "Windows 10 / 11 · x64 NSIS Installer",
     },
     winArm64: {
-      filename: "PressMake-0.1.0-win-arm64.exe",
+      filename: "VoxaGame-0.1.0-win-arm64.exe",
       directUrl: "",
-      fallbackUrl: "https://github.com/kf953741/press-make/releases",
+      fallbackUrl: "https://github.com/VoxaAILabs/VoxaGame/releases",
       requirementZh: "Windows 11 · ARM64 NSIS 安装程序",
       requirementEn: "Windows 11 · ARM64 NSIS Installer",
     },

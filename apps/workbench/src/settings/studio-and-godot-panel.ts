@@ -565,7 +565,7 @@ export function createStudioAndGodotPanelController(
       } else if (!st.webTemplatesInstalled) {
         dom.godotStageTitle.textContent = `已找到 Godot ${st.version ?? "4"} · 点击下载 17 MB Web 模板`;
         dom.godotStageDesc.textContent = isBlankGodot
-          ? "下载约 17 MB 的单线程 Web 模板后，即可在 Press Make 舞台中自动导出与试玩你的 Godot 4 游戏。"
+          ? "下载约 17 MB 的单线程 Web 模板后，即可在 VoxaGame 舞台中自动导出与试玩你的 Godot 4 游戏。"
           : "只需下载约 17 MB 的单线程 Web 模板（无需 1 GB 完整包），完成后可点击「构建并试玩 v1」。";
       } else {
         dom.godotStageTitle.textContent = `Godot ${st.version ?? "4"} 与 Web 模板已就绪`;
@@ -701,13 +701,13 @@ export function createStudioAndGodotPanelController(
     });
     dom.mcpWorkspaceLabel.textContent = workspaceDir
       ? workspaceDir
-      : "尚未打开项目（下方示例路径可替换为任意 Press Make 项目文件夹）";
+      : "尚未打开项目（下方示例路径可替换为任意 VoxaGame 项目文件夹）";
     dom.mcpCliPrerequisite.classList.toggle("hidden", !snippets.requiresCliInstall);
     const launcherStatus = shellState.desktopInfo?.isPackaged
-      ? "桌面打包版需要另行准备 Press Make CLI。"
-      : "当前需要准备 Press Make CLI。";
+      ? "桌面打包版需要另行准备 VoxaGame CLI。"
+      : "当前需要准备 VoxaGame CLI。";
     dom.mcpCliPrerequisite.textContent = snippets.requiresCliInstall
-      ? `${launcherStatus}使用 Node.js 22.19+，在 Press Make 源码目录运行 pnpm install 和 pnpm build。请将 pressmake 加入 PATH，或在下方配置中用 node 和 cli/dist/index.js 的绝对路径替换 pressmake。自动试玩需要本机 Chromium，可运行 pnpm --filter @pressmake/playtest install:chromium 安装。`
+      ? `${launcherStatus}使用 Node.js 22.19+，在 VoxaGame 源码目录运行 pnpm install 和 pnpm build。请将 pressmake 加入 PATH，或在下方配置中用 node 和 cli/dist/index.js 的绝对路径替换 pressmake。自动试玩需要本机 Chromium，可运行 pnpm --filter @pressmake/playtest install:chromium 安装。`
       : "";
     dom.mcpClaudePre.textContent = snippets.claudeCliCommand;
     dom.mcpCodexPre.textContent = snippets.codexCliCommand;
@@ -720,7 +720,7 @@ export function createStudioAndGodotPanelController(
     const connectedCount = caps.providers.filter((p) => p.connected).length;
     const snap = projectState.snapshot;
     const rows: Array<[string, string]> = [
-      ["Press Make 版本", `v${info?.appVersion ?? "0.1.0"}${info?.isPackaged ? " (打包版)" : " (开发版)"}`],
+      ["VoxaGame 版本", `v${info?.appVersion ?? "0.1.0"}${info?.isPackaged ? " (打包版)" : " (开发版)"}`],
       ["Electron / Chromium", `${info?.electronVersion ?? "--"} / ${info?.chromiumVersion ?? "--"}`],
       ["Node.js / 系统架构", `${info?.nodeVersion ?? "--"} · ${info?.platform ?? "--"} (${info?.arch ?? "--"})`],
       ["密钥保险箱加密", info?.encryptionAvailable ? "系统钥匙串/DPAPI 已启用" : "未就绪"],
@@ -757,7 +757,7 @@ export function createStudioAndGodotPanelController(
       return;
     }
     const stamp = new Date().toISOString().slice(0, 10);
-    const picked = await desktop.pickExportDiagnosticsPath(`pressmake-diagnostics-${stamp}.zip`);
+    const picked = await desktop.pickExportDiagnosticsPath(`voxagame-diagnostics-${stamp}.zip`);
     if (picked.canceled) return;
     localState.diagnosticsExportBusy = true;
     dom.btnExportDiagnosticsZip.disabled = true;

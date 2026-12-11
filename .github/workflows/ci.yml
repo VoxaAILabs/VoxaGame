@@ -1,4 +1,4 @@
-name: Press Make Cross-Platform CI
+name: VoxaGame Cross-Platform CI
 
 on:
   push:
@@ -214,16 +214,16 @@ jobs:
           dmg=$(ls apps/desktop/release/*.dmg | head -n 1)
           test -f "$dmg"
           mount="$RUNNER_TEMP/pressmake-dmg"
-          installed="$RUNNER_TEMP/pressmake-installed/Press Make.app"
+          installed="$RUNNER_TEMP/pressmake-installed/VoxaGame.app"
           mkdir -p "$mount" "$(dirname "$installed")"
           hdiutil attach "$dmg" -mountpoint "$mount" -nobrowse -readonly
           trap 'hdiutil detach "$mount" || true' EXIT
-          ditto "$mount/Press Make.app" "$installed"
+          ditto "$mount/VoxaGame.app" "$installed"
           if find "$installed" -iname "*playwright*" | grep -q .; then
             echo "ERROR: playwright leaked into macOS .app bundle!"
             exit 1
           fi
-          node apps/desktop/scripts/run-smoke.mjs --mode packaged --executable "$installed/Contents/MacOS/Press Make"
+          node apps/desktop/scripts/run-smoke.mjs --mode packaged --executable "$installed/Contents/MacOS/VoxaGame"
 
       - name: Verify Windows NSIS silent install, packaged smoke, overwrite upgrade & silent uninstall
         if: matrix.platform == 'windows'
@@ -238,7 +238,7 @@ jobs:
           $setup = Start-Process -FilePath $installer -ArgumentList @('/S', '/currentuser', "/D=$installed") -Wait -PassThru
           if ($setup.ExitCode -ne 0) { throw "NSIS silent install failed with exit code $($setup.ExitCode)" }
           try {
-            $exe = Join-Path $installed 'Press Make.exe'
+            $exe = Join-Path $installed 'VoxaGame.exe'
             if (-not (Test-Path $exe)) { throw "Installed executable missing at $exe" }
             $leakedPlaywright = @(Get-ChildItem -Path $installed -Recurse -Filter '*playwright*' -ErrorAction SilentlyContinue)
             if ($leakedPlaywright.Count -gt 0) { throw "Playwright leaked into Windows installer!" }
@@ -253,7 +253,7 @@ jobs:
             $upgrade = Start-Process -FilePath $installer -ArgumentList @('/S', '/currentuser', "/D=$installed") -Wait -PassThru
             if ($upgrade.ExitCode -ne 0) { throw "NSIS overwrite install failed with exit code $($upgrade.ExitCode)" }
           } finally {
-            $uninstaller = Join-Path $installed 'Uninstall Press Make.exe'
+            $uninstaller = Join-Path $installed 'Uninstall VoxaGame.exe'
             if (-not (Test-Path $uninstaller)) {
               throw "Expected NSIS uninstaller missing at $uninstaller"
             }
@@ -261,11 +261,11 @@ jobs:
             $removed = Start-Process -FilePath $uninstaller -ArgumentList '/S' -Wait -PassThru
             if ($removed.ExitCode -ne 0) { throw "NSIS silent uninstall failed with exit code $($removed.ExitCode)" }
             $deadline = (Get-Date).AddSeconds(15)
-            while ((Test-Path (Join-Path $installed 'Press Make.exe')) -and ((Get-Date) -lt $deadline)) {
+            while ((Test-Path (Join-Path $installed 'VoxaGame.exe')) -and ((Get-Date) -lt $deadline)) {
               Start-Sleep -Milliseconds 300
             }
-            if (Test-Path (Join-Path $installed 'Press Make.exe')) {
-              throw "Press Make.exe remained installed after NSIS silent uninstall"
+            if (Test-Path (Join-Path $installed 'VoxaGame.exe')) {
+              throw "VoxaGame.exe remained installed after NSIS silent uninstall"
             }
             Write-Host 'Verified NSIS silent uninstall'
           }

@@ -242,7 +242,7 @@ it("keeps recording and saves single-owner across rapid clicks, refreshes an ope
     await page.locator('[data-settings-tab="mcp"]').click();
     const prerequisite = page.locator("#mcp-cli-prerequisite");
     expect(await prerequisite.isVisible()).toBe(true);
-    expect(await prerequisite.textContent()).toContain("桌面打包版需要另行准备 Press Make CLI");
+    expect(await prerequisite.textContent()).toContain("桌面打包版需要另行准备 VoxaGame CLI");
     const codexCommand = await page.locator("#mcp-codex-pre").textContent();
     expect(codexCommand).toContain("'pressmake'");
     expect(codexCommand).toContain("'C:\\Games\\My $Game'");

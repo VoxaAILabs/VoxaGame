@@ -1,6 +1,6 @@
-# Contributing to Press Make
+# Contributing to VoxaGame
 
-Thank you for helping build Press Make! This guide explains the workspace layout, architectural invariants, and verification workflow.
+Thank you for helping build VoxaGame! This guide explains the workspace layout, architectural invariants, and verification workflow.
 
 ## Development Setup
 

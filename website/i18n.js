@@ -1,9 +1,9 @@
 /**
- * Press Make Official Website — Editorial Bilingual Copy (zh-CN / en)
+ * VoxaGame Official Website — Editorial Bilingual Copy (zh-CN / en)
  */
 window.PRESSMAKE_I18N = {
   zh: {
-    pageTitle: "Press Make — 本地优先的开源 AI 游戏工作室",
+    pageTitle: "VoxaGame — 本地优先的开源 AI 游戏工作室",
     pageDesc: "在同一个桌面窗口里，用你自己的 AI 创作、舞台圈改、自动试玩并发布 Phaser 2D、Three.js 3D 与 Godot 4 游戏。Apache 2.0 开源。",
     nav: {
       workflow: "工作方式",
@@ -19,7 +19,7 @@ window.PRESSMAKE_I18N = {
       dlMacArm: "下载 macOS 版",
       dlMacIntel: "下载 macOS (Intel)",
       dlWinX64: "下载 Windows 版",
-      dlDefault: "下载 Press Make",
+      dlDefault: "下载 VoxaGame",
       github: "GitHub",
       bento1Title: "舞台直改",
       bento1Desc: "暂停任意画面用黄笔圈出想改的地方，拖实时手感滑条，改完当下试玩。",
@@ -46,7 +46,7 @@ window.PRESSMAKE_I18N = {
       circleBtn: "圈选舞台",
       qrBtn: "手机扫码",
       you: "你",
-      pm: "Press Make",
+      pm: "VoxaGame",
       check1: "独立副本构建完成（未触碰主舞台 v1）",
       check2: "桌面 1280×720 + 模拟手机触控试玩通过",
       check3: "已晋升为 v2 · 支持同种子 A/B 对比与秒回退",
@@ -79,8 +79,8 @@ window.PRESSMAKE_I18N = {
       filterGodot: "Godot 4",
       inspectBtn: "查看配方",
       footerNote: "另内置 3 个空白模板（Phaser 2D / Three.js 3D / Godot 4），下载后 60 秒内离线开玩。",
-      portalLink: "去 PressMake Cloud 社区在线试玩",
-      modalRecipe: "在 Press Make 中这样一句话二创",
+      portalLink: "去 VoxaGame Cloud 社区在线试玩",
+      modalRecipe: "在 VoxaGame 中这样一句话二创",
       copy: "复制这句提示词",
       copied: "已复制到剪贴板",
     },
@@ -139,16 +139,16 @@ window.PRESSMAKE_I18N = {
       title: "常见问题",
       items: [
         {
-          q: "不会写代码也能用 Press Make 做游戏吗？",
-          a: "可以。Press Make 默认进入克制简洁的创作者模式：打开 13 款精选世界即可试玩、拖动实时手感滑条，暂停任意帧圈选想改的地方告诉 AI。想深入源码时按 ⌘⇧D / Ctrl+Shift+D 一秒切入开发者模式。",
+          q: "不会写代码也能用 VoxaGame 做游戏吗？",
+          a: "可以。VoxaGame 默认进入克制简洁的创作者模式：打开 13 款精选世界即可试玩、拖动实时手感滑条，暂停任意帧圈选想改的地方告诉 AI。想深入源码时按 ⌘⇧D / Ctrl+Shift+D 一秒切入开发者模式。",
         },
         {
-          q: "Press Make 收费吗？需要买生成积分吗？",
+          q: "VoxaGame 收费吗？需要买生成积分吗？",
           a: "完全免费且基于 Apache License 2.0 开源，不卖积分也不抽成。连接 AI 时直接使用你自己的 CLI 订阅登录、API 密钥或本机 Ollama / LM Studio 模型。",
         },
         {
           q: "为什么它比直接用通用聊天框写游戏更稳？",
-          a: "Press Make 的每次 AI 修改都先在独立副本构建，并自动在桌面和模拟触控手机视口里跑通试玩检查。失败不会覆盖当前可玩的 v1，只有验证通过才会合并为 v2，且随时可一键秒回退。",
+          a: "VoxaGame 的每次 AI 修改都先在独立副本构建，并自动在桌面和模拟触控手机视口里跑通试玩检查。失败不会覆盖当前可玩的 v1，只有验证通过才会合并为 v2，且随时可一键秒回退。",
         },
         {
           q: "支持导出商业试玩广告和微信/抖音小游戏吗？",
@@ -167,8 +167,8 @@ window.PRESSMAKE_I18N = {
       srcBtn: "从源码运行",
     },
     modal: {
-      dlTitle: "下载 Press Make",
-      dlDesc: "Press Make v0.1.0 基于 Apache 2.0 开源。你可以前往 GitHub Releases 下载安装包，或直接复制下方命令一分钟从源码在本地启动。",
+      dlTitle: "下载 VoxaGame",
+      dlDesc: "VoxaGame v0.1.0 基于 Apache 2.0 开源。你可以前往 GitHub Releases 下载安装包，或直接复制下方命令一分钟从源码在本地启动。",
       dlReleases: "打开 GitHub Releases",
       dlCopyCmd: "复制源码启动命令",
       dlNote: "自动试玩使用本机 Chromium 系浏览器；无需 AI 密钥即可体验全部 13 款内置世界、手感滑条与导出。",
@@ -181,13 +181,13 @@ window.PRESSMAKE_I18N = {
       signing: "签名与发布",
       contributing: "参与贡献",
       license: "Apache 2.0 协议",
-      portal: "PressMake Cloud 试玩",
-      rights: "Press Make · 基于 Apache License 2.0 开源",
+      portal: "VoxaGame Cloud 试玩",
+      rights: "VoxaGame · 基于 Apache License 2.0 开源",
     },
   },
 
   en: {
-    pageTitle: "Press Make — Local-First Open-Source AI Game Studio",
+    pageTitle: "VoxaGame — Local-First Open-Source AI Game Studio",
     pageDesc: "Build, playtest, and ship Phaser 2D, Three.js 3D, and optional Godot 4 games in one window — using your own AI. Open source under Apache 2.0.",
     nav: {
       workflow: "How it works",
@@ -203,7 +203,7 @@ window.PRESSMAKE_I18N = {
       dlMacArm: "Download for macOS",
       dlMacIntel: "Download for macOS (Intel)",
       dlWinX64: "Download for Windows",
-      dlDefault: "Download Press Make",
+      dlDefault: "Download VoxaGame",
       github: "GitHub",
       bento1Title: "Direct on the stage",
       bento1Desc: "Pause any frame, circle what to change, tune live feel sliders, and replay right away.",
@@ -230,7 +230,7 @@ window.PRESSMAKE_I18N = {
       circleBtn: "Circle stage",
       qrBtn: "Phone QR",
       you: "You",
-      pm: "Press Make",
+      pm: "VoxaGame",
       check1: "Isolated shadow build ready (live v1 untouched)",
       check2: "Desktop 1280×720 + simulated phone touch QA passed",
       check3: "Promoted to v2 · Same-seed A/B & instant rollback ready",
@@ -263,8 +263,8 @@ window.PRESSMAKE_I18N = {
       filterGodot: "Godot 4",
       inspectBtn: "Remix recipe",
       footerNote: "Plus 3 blank templates (Phaser 2D, Three.js 3D, Godot 4). Play and tune offline in 60 seconds.",
-      portalLink: "Play community games on PressMake Cloud",
-      modalRecipe: "Try this one-sentence remix inside Press Make",
+      portalLink: "Play community games on VoxaGame Cloud",
+      modalRecipe: "Try this one-sentence remix inside VoxaGame",
       copy: "Copy prompt",
       copied: "Copied to clipboard",
     },
@@ -303,7 +303,7 @@ window.PRESSMAKE_I18N = {
       tabCli: "CLI Commands",
       copy: "Copy",
       copied: "Copied to clipboard",
-      mcpNote: "Open Settings → External Agent (MCP) in Press Make to copy a client config for Claude Code, Codex CLI, Cursor, or OpenCode.",
+      mcpNote: "Open Settings → External Agent (MCP) in VoxaGame to copy a client config for Claude Code, Codex CLI, Cursor, or OpenCode.",
     },
     trust: [
       {
@@ -324,10 +324,10 @@ window.PRESSMAKE_I18N = {
       items: [
         {
           q: "Can I make a playable game without coding?",
-          a: "Yes. Press Make opens in a quiet Creator Mode with 13 curated playable worlds, live feel sliders, and visual circle-to-edit on paused frames. Press ⌘⇧D / Ctrl+Shift+D anytime for Developer Mode.",
+          a: "Yes. VoxaGame opens in a quiet Creator Mode with 13 curated playable worlds, live feel sliders, and visual circle-to-edit on paused frames. Press ⌘⇧D / Ctrl+Shift+D anytime for Developer Mode.",
         },
         {
-          q: "Is Press Make free and open source?",
+          q: "Is VoxaGame free and open source?",
           a: "Yes. Licensed under Apache 2.0 with no subscriptions, no credit packs, and no revenue cut. Connect your own CLI logins, API keys, or local models whenever you want AI edits.",
         },
         {
@@ -336,7 +336,7 @@ window.PRESSMAKE_I18N = {
         },
         {
           q: "What commercial export formats are built in?",
-          a: "Deploy to Cloudflare Pages, GitHub Pages, S3/R2, or PressMake Cloud; export itch.io ZIP, offline single-file HTML, 30 fps trailers, WeChat/Douyin/Telegram/Discord scaffolds, and 9 playable-ad formats (MRAID 3.0, AppLovin, Unity Ads, Google Ads, Meta, TikTok/Pangle, Mintegral, Moloco, Liftoff).",
+          a: "Deploy to Cloudflare Pages, GitHub Pages, S3/R2, or VoxaGame Cloud; export itch.io ZIP, offline single-file HTML, 30 fps trailers, WeChat/Douyin/Telegram/Discord scaffolds, and 9 playable-ad formats (MRAID 3.0, AppLovin, Unity Ads, Google Ads, Meta, TikTok/Pangle, Mintegral, Moloco, Liftoff).",
         },
         {
           q: "How does Godot 4 support work?",
@@ -351,8 +351,8 @@ window.PRESSMAKE_I18N = {
       srcBtn: "Run from source",
     },
     modal: {
-      dlTitle: "Download Press Make",
-      dlDesc: "Press Make v0.1.0 is open source under Apache 2.0. Download installers from GitHub Releases or launch straight from source in one minute.",
+      dlTitle: "Download VoxaGame",
+      dlDesc: "VoxaGame v0.1.0 is open source under Apache 2.0. Download installers from GitHub Releases or launch straight from source in one minute.",
       dlReleases: "Open GitHub Releases",
       dlCopyCmd: "Copy launch commands",
       dlNote: "Automated playtests use a local Chromium-based browser. All 13 starter worlds and live feel sliders work offline before connecting an AI key.",
@@ -365,8 +365,8 @@ window.PRESSMAKE_I18N = {
       signing: "Release & Signing",
       contributing: "Contributing",
       license: "Apache 2.0 License",
-      portal: "PressMake Cloud",
-      rights: "Press Make · Licensed under Apache License 2.0",
+      portal: "VoxaGame Cloud",
+      rights: "VoxaGame · Licensed under Apache License 2.0",
     },
   },
 };

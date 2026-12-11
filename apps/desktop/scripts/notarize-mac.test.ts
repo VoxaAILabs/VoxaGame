@@ -37,11 +37,11 @@ const signedContext = {
   appOutDir: "/tmp/release/signed/mac-arm64",
   packager: {
     forceCodeSigning: true,
-    appInfo: { productFilename: "Press Make" },
+    appInfo: { productFilename: "VoxaGame" },
   },
 };
 
-const expectedAppPath = path.join(signedContext.appOutDir, "Press Make.app");
+const expectedAppPath = path.join(signedContext.appOutDir, "VoxaGame.app");
 
 beforeEach(() => {
   spawnMock.mockReset();
@@ -128,7 +128,7 @@ describe("notarize-mac hook and shared notarization gating", () => {
     vi.stubEnv("PRESSMAKE_MAC_EXPECTED_TEAM", "63ALH54858");
     vi.stubEnv("APPLE_NOTARY_KEYCHAIN_PROFILE", "pressmake-notary");
     vi.stubEnv(MAC_SKIP_NOTARIZE_ENV, "1");
-    verifyMacAppMock.mockRejectedValueOnce(new Error("Invalid Press Make signature. Signing team mismatch."));
+    verifyMacAppMock.mockRejectedValueOnce(new Error("Invalid VoxaGame signature. Signing team mismatch."));
 
     await expect(notarizeMacApp(signedContext)).rejects.toThrow("Signing team mismatch");
     expect(spawnMock).not.toHaveBeenCalled();

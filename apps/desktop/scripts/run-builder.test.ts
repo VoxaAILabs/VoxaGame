@@ -242,9 +242,9 @@ describe("run-builder CLI argument and macOS signing configuration", () => {
     }
 
     for (const executableOrBundle of [
-      "Contents/MacOS/Press Make",
-      "Contents/Frameworks/Press Make Helper.app",
-      "Contents/Frameworks/Press Make Helper (Renderer).app/Contents/MacOS/Press Make Helper (Renderer)",
+      "Contents/MacOS/VoxaGame",
+      "Contents/Frameworks/VoxaGame Helper.app",
+      "Contents/Frameworks/VoxaGame Helper (Renderer).app/Contents/MacOS/VoxaGame Helper (Renderer)",
       "Contents/Frameworks/Electron Framework.framework",
       "Contents/Frameworks/Electron Framework.framework/Electron Framework",
       "Contents/Frameworks/Electron Framework.framework/Libraries/libffmpeg.dylib",

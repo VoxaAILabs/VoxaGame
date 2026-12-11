@@ -732,7 +732,7 @@ describe("PressMake Cloud Phase 1.5 — Community Gallery & Sandboxed Player UI"
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const signedOutGuide = h.overlay.querySelector('[data-community-state="mine-signed-out"]');
     expect(signedOutGuide).not.toBeNull();
-    expect(signedOutGuide!.textContent).toContain("登录 PressMake Cloud");
+    expect(signedOutGuide!.textContent).toContain("登录 VoxaGame Cloud");
 
     // Start email sign-in & complete with one-time code -> auto-fetches mine: true
     h.overlay.querySelector('[data-community-action="login-email"]')!.click();

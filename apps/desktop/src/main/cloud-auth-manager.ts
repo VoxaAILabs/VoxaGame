@@ -471,7 +471,7 @@ export class CloudAuthManager {
     };
     if (generation !== this.loginGeneration) {
       this.teardownPendingLogin(createdPending);
-      throw new Error("PressMake Cloud sign-in was superseded");
+      throw new Error("VoxaGame Cloud sign-in was superseded");
     }
     this.pendingLogin = createdPending;
 
@@ -490,7 +490,7 @@ export class CloudAuthManager {
       this.teardownPendingLogin(createdPending);
       const msg = err instanceof Error ? err.message : String(err);
       throw new Error(
-        `Failed to open system browser for PressMake Cloud login: ${redactSecrets(msg, [codeVerifier])}`,
+        `Failed to open system browser for VoxaGame Cloud login: ${redactSecrets(msg, [codeVerifier])}`,
       );
     }
 
@@ -551,7 +551,7 @@ export class CloudAuthManager {
         400,
         renderCallbackHtmlPage({
           ok: false,
-          title: "PressMake Cloud Sign-In Failed",
+          title: "VoxaGame Cloud Sign-In Failed",
           detail,
         }),
         () => this.closeLoopbackServer(pending),
@@ -584,8 +584,8 @@ export class CloudAuthManager {
         200,
         renderCallbackHtmlPage({
           ok: true,
-          title: "Signed in to PressMake Cloud",
-          detail: "登录成功，请返回 Press Make 桌面应用继续发布作品。You can safely close this tab.",
+          title: "Signed in to VoxaGame Cloud",
+          detail: "登录成功，请返回 VoxaGame 桌面应用继续发布作品。You can safely close this tab.",
         }),
         () => this.closeLoopbackServer(pending),
       );
@@ -621,14 +621,14 @@ export class CloudAuthManager {
   ): Promise<CloudDesktopAuthStatus> {
     const pending = this.pendingLogin;
     if (!pending) {
-      throw new Error("No active PressMake Cloud login session. Start browser sign-in again.");
+      throw new Error("No active VoxaGame Cloud login session. Start browser sign-in again.");
     }
     if (Date.now() > pending.expiresAtMs) {
       this.teardownPendingLogin(pending);
-      throw new Error("PressMake Cloud login session expired. Start browser sign-in again.");
+      throw new Error("VoxaGame Cloud login session expired. Start browser sign-in again.");
     }
     if (!req.state || !constantTimeEqual(req.state.trim(), pending.state)) {
-      throw new Error("PressMake Cloud login state mismatch. Please start sign-in again.");
+      throw new Error("VoxaGame Cloud login state mismatch. Please start sign-in again.");
     }
 
     const code = req.code.trim();
@@ -673,7 +673,7 @@ export class CloudAuthManager {
             accessToken: record.accessToken,
             ...(this.fetchImpl ? { fetchImpl: this.fetchImpl } : {}),
           }).catch(() => {});
-          throw new Error("PressMake Cloud sign-in was superseded");
+          throw new Error("VoxaGame Cloud sign-in was superseded");
         }
         this.teardownPendingLogin(pending, { deferServerClose: opts.deferServerClose });
 

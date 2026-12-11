@@ -399,7 +399,7 @@ function renderManualDesktopCodeHtml(params: {
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="robots" content="noindex, nofollow" />
-  <title>PressMake Desktop Sign-In Complete</title>
+  <title>VoxaGame Desktop Sign-In Complete</title>
   <style>
     body{margin:0;font-family:system-ui,-apple-system,sans-serif;background:#0b1020;color:#eef2ff;display:grid;place-items:center;min-height:100vh;padding:24px}
     .card{max-width:520px;width:100%;background:#131a30;border:1px solid #293456;border-radius:16px;padding:28px;box-sizing:border-box}
@@ -412,7 +412,7 @@ function renderManualDesktopCodeHtml(params: {
 <body>
   <main class="card">
     <h1>Signed in as ${escapeHtmlText(params.displayName)}</h1>
-    <p>Copy this one-time authorization code and paste it into PressMake Desktop. It expires in 2 minutes and can only be used once.</p>
+    <p>Copy this one-time authorization code and paste it into VoxaGame Desktop. It expires in 2 minutes and can only be used once.</p>
     <div class="code-box" id="pm-desktop-code" data-state="${escapeHtmlText(params.state)}">${escapeHtmlText(params.code)}</div>
     <button type="button" data-copy-target="pm-desktop-code">Copy one-time code</button>
   </main>

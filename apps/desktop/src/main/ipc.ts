@@ -326,19 +326,19 @@ async function readVerifiedProjectMarker(
   await assertNoSymlinkPath(targetDirFs, { leaf: "directory" });
   const dirStat = await lstat(targetDirFs, { bigint: true });
   if (!dirStat.isDirectory() || dirStat.isSymbolicLink()) {
-    throw new Error("Target directory is not a Press Make project");
+    throw new Error("Target directory is not a VoxaGame project");
   }
   const markerPath = path.join(targetDirFs, ".pressmake", "project.json");
   await assertNoSymlinkPath(markerPath, { leaf: "file" });
   const markerStat = await lstat(markerPath);
   if (!markerStat.isFile() || markerStat.size <= 0 || markerStat.size > 256 * 1024) {
-    throw new Error("Target directory is not a Press Make project");
+    throw new Error("Target directory is not a VoxaGame project");
   }
   let parsed: unknown;
   try {
     parsed = JSON.parse((await readRegularFileBounded(markerPath, 256 * 1024)).toString("utf8"));
   } catch {
-    throw new Error("Target directory has an invalid Press Make project marker (.pressmake/project.json)");
+    throw new Error("Target directory has an invalid VoxaGame project marker (.pressmake/project.json)");
   }
   if (
     !parsed ||
@@ -2439,7 +2439,7 @@ export function registerDesktopIpc(params: {
     const req = SaveProjectCoverRequestSchema.parse(rawReq);
     const projectSessionId = currentSessionFor(req);
     const targetProject = activeProject;
-    if (!targetProject) throw new Error("No active Press Make project");
+    if (!targetProject) throw new Error("No active VoxaGame project");
     const processed = processProjectCoverPng(req.pngDataUrl);
     currentSessionFor({ ...req, projectSessionId });
     if (activeProject?.workspaceDir !== targetProject.workspaceDir) {
@@ -3612,7 +3612,7 @@ export function registerDesktopIpc(params: {
 
   handle(IPC_CHANNELS.pickProjectDirectory, async () => {
     const result = await dialog.showOpenDialog(params.mainWindow, {
-      title: "Select Press Make Project Folder",
+      title: "Select VoxaGame Project Folder",
       properties: ["openDirectory", "createDirectory"],
     });
     if (result.canceled || result.filePaths.length === 0) {
@@ -3655,7 +3655,7 @@ export function registerDesktopIpc(params: {
   });
 
   handle(IPC_CHANNELS.pickExportZipPath, async (_ev, rawDefaultName) => {
-    const defaultName = OptionalFileNameSchema.parse(rawDefaultName) ?? "pressmake-game.zip";
+    const defaultName = OptionalFileNameSchema.parse(rawDefaultName) ?? "voxagame-game.zip";
     const exportSession = activeProject?.projectSessionId;
     const sourceExport = defaultName.toLowerCase().endsWith("-source.zip");
     const result = await dialog.showSaveDialog(params.mainWindow, {
@@ -3674,7 +3674,7 @@ export function registerDesktopIpc(params: {
   });
 
   handle(IPC_CHANNELS.pickExportHtmlPath, async (_ev, rawDefaultName) => {
-    const defaultName = OptionalFileNameSchema.parse(rawDefaultName) ?? "pressmake-game.html";
+    const defaultName = OptionalFileNameSchema.parse(rawDefaultName) ?? "voxagame-game.html";
     const exportSession = activeProject?.projectSessionId;
     const result = await dialog.showSaveDialog(params.mainWindow, {
       title: "Export Standalone Single-File HTML",
@@ -3692,7 +3692,7 @@ export function registerDesktopIpc(params: {
   });
 
   handle(IPC_CHANNELS.pickExportClipPath, async (_ev, rawDefaultName) => {
-    const defaultName = OptionalFileNameSchema.parse(rawDefaultName) ?? "pressmake-clip.webm";
+    const defaultName = OptionalFileNameSchema.parse(rawDefaultName) ?? "voxagame-clip.webm";
     const exportSession = activeProject?.projectSessionId;
     const result = await dialog.showSaveDialog(params.mainWindow, {
       title: "Save Gameplay Clip (.webm)",
@@ -3710,7 +3710,7 @@ export function registerDesktopIpc(params: {
   });
 
   handle(IPC_CHANNELS.pickExportDiagnosticsPath, async (_ev, rawDefaultName) => {
-    const defaultName = OptionalFileNameSchema.parse(rawDefaultName) ?? "pressmake-diagnostics.zip";
+    const defaultName = OptionalFileNameSchema.parse(rawDefaultName) ?? "voxagame-diagnostics.zip";
     const result = await dialog.showSaveDialog(params.mainWindow, {
       title: "Export Redacted Diagnostics Bundle (.zip)",
       defaultPath: defaultName.toLowerCase().endsWith(".zip") ? defaultName : `${defaultName}.zip`,

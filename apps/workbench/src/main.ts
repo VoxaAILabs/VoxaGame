@@ -690,7 +690,7 @@ function startWorkbench(): void {
     if (typeof document === "undefined") return;
     const snap = projectState.snapshot;
     document.title =
-      shellState.surface === "workspace" && snap ? `${snap.project.name} — Press Make` : "Press Make";
+      shellState.surface === "workspace" && snap ? `${snap.project.name} — VoxaGame` : "VoxaGame";
   }
 
   function openCommunityGallery(): void {
@@ -1057,7 +1057,7 @@ function startWorkbench(): void {
 
     dom.stagePane.dataset.hasProject = String(hasProject);
     dom.quickTuneStrip.classList.toggle("hidden", !hasProject);
-    dom.topProjectName.textContent = snap ? snap.project.name : "Press Make";
+    dom.topProjectName.textContent = snap ? snap.project.name : "VoxaGame";
     dom.btnOpenProjectTop.setAttribute("aria-label", snap ? `${snap.project.name} · 管理与切换项目` : "管理与切换全部项目");
     syncDocumentTitle();
     if (controllersReady) projects.syncTitlebarRenameUi?.();

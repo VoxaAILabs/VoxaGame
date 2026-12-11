@@ -1692,7 +1692,7 @@ it("Item 95: enters workspace < 1000ms with 0 prepare-original, survives 47s tur
     // Literal <img> must be rendered as textContent with 0 injected <img> nodes, and document.title updated!
     // Note: HTML spec collapses runs of ASCII whitespace in document.title getter.
     expect(await stallPage.locator("#top-project-name img").count()).toBe(0);
-    expect(await stallPage.title()).toBe(`${complexName.replace(/\s+/g, " ")} — Press Make`);
+    expect(await stallPage.title()).toBe(`${complexName.replace(/\s+/g, " ")} — VoxaGame`);
 
     // Release delayed stale listManagedProjects response -> must NOT revert the renamed project title in topbar OR Hub!
     await stallPage.evaluate(() => window.dispatchEvent(new Event("release-stale-list-fixture")));

@@ -825,7 +825,7 @@ export function createPreviewStage(context: PreviewStageContext) {
       if (focused?.isConnected && document.activeElement !== focused) focused.focus({ preventScroll: true });
     } else {
       const message = snapshot.error === "legacy_unavailable"
-        ? "当前运行的游戏未接入 Press Make 桥接协议，暂不支持实时场景对象树。"
+        ? "当前运行的游戏未接入 VoxaGame 桥接协议，暂不支持实时场景对象树。"
         : snapshot.nodes.length === 0 ? "当前场景暂无上报的可检视对象。" : "没有匹配筛选条件的对象。";
       if (inspectorEmpty.textContent !== message) inspectorEmpty.textContent = message;
       if (!inspectorEmpty.isConnected) dom.inspectorNodeList.appendChild(inspectorEmpty);
@@ -1003,7 +1003,7 @@ export function createPreviewStage(context: PreviewStageContext) {
     dom.clipStudioModal.classList.add("open");
     dom.clipStudioModal.setAttribute("aria-hidden", "false");
     if (!dom.clipTitleInput.value.trim()) dom.clipTitleInput.value = snap.project.name;
-    if (!dom.clipEndInput.value.trim()) dom.clipEndInput.value = "使用 Press Make 创作 · 立即试玩";
+    if (!dom.clipEndInput.value.trim()) dom.clipEndInput.value = "使用 VoxaGame 创作 · 立即试玩";
 
     if (activeStudioClip?.projectSessionId === snap.projectSessionId) {
       showStudioClipPreview(activeStudioClip.clip);

@@ -81,9 +81,13 @@ if (process.platform === "win32") {
   app.setAppUserModelId(APP_USER_MODEL_ID);
 }
 
-// Allow isolated userData dir for automated smoke/packaged verification runs
+// Allow isolated userData dir for automated smoke/packaged verification runs.
+// In packaged mode without an explicit override, preserve the existing "Press Make"
+// userData directory so Stage-1 branding stays compatible with local projects and settings.
 if (process.env.PRESSMAKE_USER_DATA_DIR) {
   app.setPath("userData", path.resolve(process.env.PRESSMAKE_USER_DATA_DIR));
+} else if (app.isPackaged) {
+  app.setPath("userData", path.join(app.getPath("appData"), "Press Make"));
 }
 
 // Register `pressmake://workbench` privileged custom scheme BEFORE `app.whenReady()`!
@@ -364,7 +368,7 @@ function createWorkbenchWindow(params: {
     minWidth: 960,
     minHeight: 620,
     show: params.showWindow,
-    title: "Press Make",
+    title: "VoxaGame",
     backgroundColor: "#121212",
     ...platformChrome,
     webPreferences: {
@@ -776,7 +780,7 @@ void app.whenReady().then(async () => {
   try {
     await bootstrapDesktopApp();
   } catch (err) {
-    console.error("Press Make Desktop fatal startup error:", err);
+    console.error("VoxaGame Desktop fatal startup error:", err);
     if ((IS_ISOLATED_SMOKE || IS_NOVICE_STARTUP_PROBE) && process.env.PRESSMAKE_SMOKE_OUT) {
       await writeFile(
         process.env.PRESSMAKE_SMOKE_OUT,
