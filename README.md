@@ -1,125 +1,157 @@
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="./brand/pressmake-lockup-dark.svg" />
-    <source media="(prefers-color-scheme: light)" srcset="./brand/pressmake-lockup-light.svg" />
-    <img alt="VoxaGame" src="./brand/pressmake-lockup-dark.svg" width="340" />
-  </picture>
+<div align="center">
+
+<img src="./docs/assets/readme/voxagame-hero-banner.jpg" alt="VoxaGame — From One Idea to a Playable Game" width="100%" />
+
+<p><strong>From one idea to a playable 2D &amp; 3D game — built, tuned, and playtested locally in one window.</strong></p>
+
+<p>
+  <a href="./LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-2ea44f?style=flat-square" alt="Apache-2.0 License" /></a>
+  <img src="https://img.shields.io/badge/Three.js-3D-111827?style=flat-square" alt="Three.js 3D" />
+  <img src="https://img.shields.io/badge/Phaser-2D-0284c7?style=flat-square" alt="Phaser 2D" />
+  <img src="https://img.shields.io/badge/Godot-4-478cbf?style=flat-square" alt="Godot 4" />
+  <img src="https://img.shields.io/badge/OS-macOS%20%7C%20Windows-334155?style=flat-square" alt="macOS & Windows" />
+  <a href="./README.zh-CN.md"><img src="https://img.shields.io/badge/Lang-EN%20%7C%20%E4%B8%AD%E6%96%87-6366f1?style=flat-square" alt="English & 中文" /></a>
 </p>
 
-<p align="center">
-  <strong>Local-first desktop AI game studio</strong> for building, playtesting, and shipping <strong>Phaser 2D</strong>, <strong>Three.js 3D</strong>, and optional <strong>Godot 4</strong> games in one window — using your choice of AI tools.
+<p>
+  <strong>English</strong> &nbsp;|&nbsp; <a href="./README.zh-CN.md">简体中文</a>
+  &nbsp;&nbsp;·&nbsp;&nbsp;
+  <a href="#flagship-templates">Templates</a> &nbsp;·&nbsp;
+  <a href="#core-experience">Highlights</a> &nbsp;·&nbsp;
+  <a href="#architecture">Architecture</a> &nbsp;·&nbsp;
+  <a href="#quick-start">Quick Start</a>
 </p>
 
+</div>
+
+---
+
+## Live Studio Workbench
+
 <p align="center">
-  <a href="#why-voxagame">Why VoxaGame</a> &nbsp;·&nbsp;
-  <a href="#how-it-works">How it works</a> &nbsp;·&nbsp;
-  <a href="#whats-inside-the-studio">What's inside</a> &nbsp;·&nbsp;
-  <a href="#quick-start">Quick start</a> &nbsp;·&nbsp;
-  <a href="./README.zh-CN.md">简体中文</a>
+  <img src="./docs/assets/readme/workbench-en.jpg" alt="VoxaGame Studio Workbench running UNBOUND // NIGHTLINE live in 3D with Creator Chat and Feel sliders" width="100%" />
 </p>
 
-![Your game plays now — a moonlit floating island and a caped game hero leaping toward a glowing star.](./docs/images/showcase-en.jpg)
+<p align="center"><em>Chat on the left, live 60 fps stage on the right — pause to point-and-edit, drag feel sliders, and verify desktop + mobile builds automatically.</em></p>
 
-*Direct on the stage · Automated playtesting · 2D, 3D & audio workshop · Publish & export*
+---
 
-## Why VoxaGame
+## Flagship Templates
 
-- **Edit on the stage.** Pause any frame to circle what needs changing, pick objects from the live scene tree, or tune movement with live feel sliders.
-- **Keep the last playable build.** AI edits build and run automated desktop and simulated phone checks in a separate copy first, so failed updates never overwrite your game.
-- **Keep projects local and bring your own AI.** Projects stay on your computer, work across Phaser 2D, Three.js 3D, and optional Godot 4, and connect to Codex CLI, Claude Code, Antigravity (ACP) CLI, API keys, or local models.
+Six built-in starter worlds ready to play, tune, and remix out of the box (plus optional Godot 4 templates & blank starters).
 
-## How it works
+<table>
+  <tr>
+    <td align="center" width="33.3%">
+      <img src="./docs/assets/readme/templates/reedlight-post.webp" alt="Reedlight Post" width="100%" /><br />
+      <strong>Reedlight Post</strong><br />
+      <sub><code>Three.js 3D · Cozy River Ferry</code></sub>
+    </td>
+    <td align="center" width="33.3%">
+      <img src="./docs/assets/readme/templates/unbound-nightline.webp" alt="UNBOUND // NIGHTLINE" width="100%" /><br />
+      <strong>UNBOUND // NIGHTLINE</strong><br />
+      <sub><code>Three.js 3D · Neon Street Racing</code></sub>
+    </td>
+    <td align="center" width="33.3%">
+      <img src="./docs/assets/readme/templates/toy-warehouse-night-race.webp" alt="Toy Warehouse Night Race" width="100%" /><br />
+      <strong>Toy Warehouse Night Race</strong><br />
+      <sub><code>Three.js 3D · Kart Drift Racing</code></sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="33.3%">
+      <img src="./docs/assets/readme/templates/alpine-drift.webp" alt="Alpine Drift" width="100%" /><br />
+      <strong>Alpine Drift</strong><br />
+      <sub><code>Three.js 3D · Alpine Ski Action</code></sub>
+    </td>
+    <td align="center" width="33.3%">
+      <img src="./docs/assets/readme/templates/pixel-dash.webp" alt="Pixel Dash" width="100%" /><br />
+      <strong>Pixel Dash</strong><br />
+      <sub><code>Phaser 2D · 3C Rooftop Platformer</code></sub>
+    </td>
+    <td align="center" width="33.3%">
+      <img src="./docs/assets/readme/templates/gate-rush.webp" alt="Gatefront Legion" width="100%" /><br />
+      <strong>Gatefront Legion</strong><br />
+      <sub><code>Phaser 2D · 9:16 Legion Campaign</code></sub>
+    </td>
+  </tr>
+</table>
 
-### Edit directly on the stage
+---
 
-The jump is too long? Pause the game, circle the ledge, and ask AI to move it closer — then try the jump again.
+## Core Experience
 
-![A runner misses a circled ledge, then lands after the ledge moves closer.](./docs/images/edit-a-jump.png)
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="./docs/assets/readme/feature-home-en.jpg" alt="One-Sentence Creation & Progressive Preview" width="100%" /><br />
+      <strong>One-Sentence Creation &amp; Live Progressive Preview</strong><br />
+      <sub>Describe a game in one sentence and watch it take shape live — no black-screen waits.</sub>
+    </td>
+    <td width="50%" valign="top">
+      <img src="./docs/assets/readme/feature-3d-en.jpg" alt="Zero-Blender 3D Pipeline & Voxa3D Auto-Rigging" width="100%" /><br />
+      <strong>Zero-Blender 3D Pipeline &amp; Voxa3D Auto-Rigging</strong><br />
+      <sub>50K/100K meshes, 2K PBR &amp; Draco, T-Pose auto-rigging/motion, plus CC0 ambientCG PBR &amp; HDRI.</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="./docs/assets/readme/feature-audio-en.jpg" alt="AI Audio, VFX & Dual-Track Painted 9-Slice UI" width="100%" /><br />
+      <strong>AI Audio &amp; BGM · VFX · Dual-Track 9-Slice Game UI</strong><br />
+      <sub>ElevenLabs SFX/music, offline synth, WebGL VFX lab, and diegetic painted 9-slice HUDs.</sub>
+    </td>
+    <td width="50%" valign="top">
+      <img src="./docs/assets/readme/feature-share-en.jpg" alt="Multi-Engine Routing & Phone QR Share" width="100%" /><br />
+      <strong>Multi-Engine Routing &amp; One-Click QR Share</strong><br />
+      <sub>Auto-routes Three.js 3D, Phaser 2D, and Godot 4 — instant play, remix, and phone QR sharing.</sub>
+    </td>
+  </tr>
+</table>
 
-*Workflow illustration of pausing the stage, circling a ledge, and replaying the edit.*
+---
 
-### Keep a playable version
+## Architecture
 
-VoxaGame builds an AI edit in a separate copy and runs automated playtests in a desktop browser viewport and a simulated phone viewport with touch input. If a check fails, the last playable build stays on the stage while you fix the copy. Switch between two saved versions on the same stage from the same seed, or restore any saved version from history.
+```mermaid
+flowchart LR
+  A["Idea Prompt"] --> B["Auto Engine Router"]
+  B --> C["AI Code & Asset Pipeline"]
+  C --> D["Isolated Candidate Build"]
+  D --> E["Dual-Viewport Playtest"]
+  E --> F["Live Stage & Feel Tuning"]
+  F --> G["Web · QR Share · Export"]
+```
 
-![The v1 rail stays live above a separate test track. The failed attempt loops back below, and the passing attempt joins the main rail at v2.](./docs/images/keep-a-build.png)
+| Layer | Capability |
+| :--- | :--- |
+| **Creation & Routing** | One-sentence prompt routing across **Three.js 3D**, **Phaser 2D**, and optional **Godot 4** plugins with live progressive preview. |
+| **3D & Material Pipeline** | Zero-Blender 50K/100K GLB optimization, 2K textures, Draco compression, **Voxa3D** auto-rigging/motion, and CC0 **ambientCG** PBR/HDRI. |
+| **Audio, VFX & Diegetic UI** | **ElevenLabs** SFX/BGM, **Gemini TTS**, offline synth, WebGL VFX preview, and dual-track painted **9-Slice** in-game UI. |
+| **Safe Verification** | Every AI edit builds in an isolated copy and runs automated desktop + simulated phone playtests before promoting a revision. |
+| **Bring Your Own AI** | Local-first projects with Codex CLI, Claude Code, Antigravity (ACP), BYOK API keys, Ollama/LM Studio, and a 16-tool local MCP server. |
+| **Publish & Export** | One-click phone LAN QR playtest, web hosting (Cloudflare / GitHub Pages / S3), offline HTML, itch.io ZIP, mini-game scaffolds & playable ads. |
 
-*Workflow illustration. Retry on the copy; only a passing edit becomes v2.*
+> Deep-dive docs: [Architecture](./docs/ARCHITECTURE-MVP.md) · [Release & Signing](./docs/RELEASE-SIGNING.md) · [Contributing](./CONTRIBUTING.md)
 
-## What's inside the studio
+---
 
-- **Creator Mode, Developer Mode, and phone testing.** Start in a quiet Creator Mode focused on playing, live feel tuning, assets, and sharing, or switch to Developer Mode (`⌘⇧D` / `Ctrl+Shift+D`) for code explorer, revision diffs, Plan Mode, and advanced export targets. Scan a QR code to playtest on a phone on the same network.
-- **Engines and templates.** Phaser 2D and Three.js 3D work out of the box; Godot 4 is an optional engine plugin (off by default in **Settings → Plugins**, auto-enabled for existing Godot projects, and synced with local standard Godot 4.3+ / 4.7+). Remix one of **13 curated starter projects** (5 Phaser 2D, 5 Three.js 3D, and 3 Godot 4) or start from **3 blank templates**.
-- **Built-in asset workshop.** Cut out images, repair pixel art, and preview sprite animations. Generate `.glb` models in the background with Voxa3D, Tripo, or Meshy, convert files with local Blender, and inspect models on a WebGL turntable. Make sound effects with the offline synth, use ElevenLabs for audio, or use Gemini TTS for voice. Keep a style bible for each game and reuse assets across projects.
-- **Your own AI, your own machine.** Projects and version history live on your machine. Use your Codex CLI, Claude Code, or Antigravity (ACP) CLI login, bring a key for OpenAI, Anthropic, Gemini, DeepSeek, or OpenRouter, or connect a compatible local server like Ollama or LM Studio. A remote provider receives the prompts, project context, or media sent with its request. External agents can work through the built-in local MCP server with 16 tools.
-- **Publish and export.** Publish a web build to Cloudflare Pages, GitHub Pages, or S3/R2 and check the live deployment. Export an itch.io web ZIP, a desktop launcher that opens the web build in a local browser, a native Godot 4 desktop build with matching export templates, or clean project source. Record gameplay and export 30 fps trailers in the studio.
+## Quick Start
 
-  Phaser and Three.js also export single-file offline HTML, WeChat and Douyin integration scaffolds, and nine playable-ad formats (MRAID 3.0, AppLovin, Unity Ads, Google Ads, Meta, TikTok/Pangle, Mintegral, Moloco, and Liftoff). Integration scaffolds are also available for Telegram and Discord. The optional multiplayer and saves SDK is off by default.
-
-## Quick start
-
-You’ll need **Node.js 22.19+** and **pnpm 10.x**. Playtests use a local Chromium-based browser.
+Requires **Node.js 22.19+**, **pnpm 10.x**, and a local Chromium-based browser for automated playtests.
 
 ```bash
 git clone https://github.com/VoxaAILabs/VoxaGame.git
 cd VoxaGame
 pnpm install
 pnpm build
-pnpm --filter @pressmake/desktop start
+pnpm --dir apps/desktop start
 ```
 
-Open a starter project and drag a tuning slider to feel the difference before connecting an AI key.
+- **Live UI dev mode**: run `pnpm dev:ui` to launch the desktop app with workbench hot-rebuild.
+- **Language switch**: switch seamlessly between **English** and **简体中文** inside **Settings** anytime.
+- **Optional extensions**: connect **Voxa3D** (3D generation & auto-rigging), **ElevenLabs** (SFX/BGM), **Gemini TTS**, **Godot 4** plugin, or external agents via **Settings → External Agent (MCP)** and `node cli/dist/index.js --help`.
 
-## External agents (MCP), CLI, and developer docs
-
-In the app, open **Settings → External Agent (MCP)** to copy a client configuration.
-
-<details>
-<summary>CLI commands</summary>
-
-```text
-node cli/dist/index.js init <dir> [--name <title>] [--skeleton pixel-dash]
-node cli/dist/index.js status [dir]
-node cli/dist/index.js build [dir]
-node cli/dist/index.js playtest [dir] [--seed 42]
-node cli/dist/index.js commit [dir] [--message <summary>]
-node cli/dist/index.js tune [dir] <key=value>...
-node cli/dist/index.js rollback [dir] <revision>
-node cli/dist/index.js publish [dir] [revision] --target <target> [options]
-node cli/dist/index.js mcp --workspace <dir>
-```
-
-Run `node cli/dist/index.js --help` for publish targets and their options.
-
-</details>
-
-<details>
-<summary>16 local MCP tools</summary>
-
-- **Project and skills** — `pressmake_project_info`, `pressmake_list_files`, `pressmake_read_file`, `pressmake_list_skills`
-- **Editing and playtest** — `pressmake_write_and_verify`, `pressmake_playtest`, `pressmake_simulate_game`
-- **History** — `pressmake_revision_history`, `pressmake_revision_diff`, `pressmake_rollback`
-- **Assets** — `pressmake_check_pixel_art`, `pressmake_image_process`, `pressmake_generate_sfx`, `pressmake_generate_3d_prop`
-- **Export** — `pressmake_export_zip`, `pressmake_export_html`
-
-</details>
-
-<details>
-<summary>Workspace and testing</summary>
-
-- `apps/` contains the Electron desktop app and workbench.
-- `packages/` contains engine adapters, playtests, agent integrations, and shared studio services.
-- `cli/` contains the CLI and local MCP server. `evals/` contains end-to-end checks.
-
-To install Playwright Chromium for browser-backed tests and MCP playtests, run `pnpm --filter @pressmake/playtest exec playwright-core install chromium`.
-
-```bash
-pnpm build && pnpm typecheck && pnpm test
-```
-
-</details>
-
-[Architecture](./docs/ARCHITECTURE-MVP.md) · [Release and signing](./docs/RELEASE-SIGNING.md) · [Contributing](./CONTRIBUTING.md)
+---
 
 ## License
 

@@ -1,125 +1,157 @@
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="./brand/pressmake-lockup-dark.svg" />
-    <source media="(prefers-color-scheme: light)" srcset="./brand/pressmake-lockup-light.svg" />
-    <img alt="VoxaGame" src="./brand/pressmake-lockup-dark.svg" width="340" />
-  </picture>
+<div align="center">
+
+<img src="./docs/assets/readme/voxagame-hero-banner.jpg" alt="VoxaGame — 从一句话创意到可玩游戏" width="100%" />
+
+<p><strong>从一句话创意到可玩 2D / 3D 游戏——在一个本地窗口里边聊边做、实时试玩、一键分享。</strong></p>
+
+<p>
+  <a href="./LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-2ea44f?style=flat-square" alt="Apache-2.0 协议" /></a>
+  <img src="https://img.shields.io/badge/Three.js-3D-111827?style=flat-square" alt="Three.js 3D" />
+  <img src="https://img.shields.io/badge/Phaser-2D-0284c7?style=flat-square" alt="Phaser 2D" />
+  <img src="https://img.shields.io/badge/Godot-4-478cbf?style=flat-square" alt="Godot 4" />
+  <img src="https://img.shields.io/badge/OS-macOS%20%7C%20Windows-334155?style=flat-square" alt="macOS 与 Windows" />
+  <a href="./README.md"><img src="https://img.shields.io/badge/Lang-EN%20%7C%20%E4%B8%AD%E6%96%87-6366f1?style=flat-square" alt="中英双语" /></a>
 </p>
 
-<p align="center">
-  <strong>本地优先的桌面 AI 游戏工作室</strong>——在同一个窗口里，用你自己的 AI 创作、自动试玩并发布 <strong>Phaser 2D</strong>、<strong>Three.js 3D</strong> 与可选的 <strong>Godot 4</strong> 游戏。
+<p>
+  <a href="./README.md">English</a> &nbsp;|&nbsp; <strong>简体中文</strong>
+  &nbsp;&nbsp;·&nbsp;&nbsp;
+  <a href="#旗舰模板画廊">旗舰模板</a> &nbsp;·&nbsp;
+  <a href="#核心体验">核心体验</a> &nbsp;·&nbsp;
+  <a href="#工程架构">工程架构</a> &nbsp;·&nbsp;
+  <a href="#快速开始">快速开始</a>
 </p>
 
+</div>
+
+---
+
+## 实时创作工作台
+
 <p align="center">
-  <a href="#为什么选择-voxagame">核心优势</a> &nbsp;·&nbsp;
-  <a href="#如何工作">工作方式</a> &nbsp;·&nbsp;
-  <a href="#工作室里有什么">功能一览</a> &nbsp;·&nbsp;
-  <a href="#快速开始">快速开始</a> &nbsp;·&nbsp;
-  <a href="./README.md">English</a>
+  <img src="./docs/assets/readme/workbench-zh.jpg" alt="VoxaGame 中文创作工作台实机运行 UNBOUND // NIGHTLINE 3D 赛车与实时手感调节" width="100%" />
 </p>
 
-![你的游戏，即刻开玩——月光浮空灯塔岛下，披风小主角从发光石台跃向星光。](./docs/images/showcase-zh.jpg)
+<p align="center"><em>左侧对话创作，右侧 60 fps 实机试玩——支持指哪改哪、实时手感滑条与桌面 + 手机双视口自动验收。</em></p>
 
-*舞台直改 · 自动试玩保护 · 2D / 3D / 音频工坊 · 发布与导出*
+---
 
-## 为什么选择 VoxaGame
+## 旗舰模板画廊
 
-- **在舞台上圈选修改。** 暂停任意画面圈出想改的地方、点场景树选对象，或边玩边拖滑条调整手感。
-- **检查失败时保留上一版。** AI 改动先在独立副本构建并跑桌面与模拟手机自动试玩，没通过不会覆盖当前舞台。
-- **项目留在本机，AI 自己选。** 文件保存在自己电脑上，内置 Phaser 2D 与 Three.js 3D（按需启用 Godot 4 插件），可接 Codex CLI、Claude Code、Antigravity（ACP）CLI、自有密钥或本地模型。
+内置 **6 款官方旗舰模板**（4 款 Three.js 3D + 2 款 Phaser 2D），开箱即可试玩、调手感与一句话改编（开启 Godot 4 插件另含原生 Godot 模板）。
 
-## 如何工作
+<table>
+  <tr>
+    <td align="center" width="33.3%">
+      <img src="./docs/assets/readme/templates/reedlight-post.webp" alt="苇灯邮航 · Reedlight Post" width="100%" /><br />
+      <strong>苇灯邮航 · Reedlight Post</strong><br />
+      <sub><code>Three.js 3D · 休闲河谷摆渡</code></sub>
+    </td>
+    <td align="center" width="33.3%">
+      <img src="./docs/assets/readme/templates/unbound-nightline.webp" alt="午夜赛线 · UNBOUND // NIGHTLINE" width="100%" /><br />
+      <strong>午夜赛线 · UNBOUND // NIGHTLINE</strong><br />
+      <sub><code>Three.js 3D · 霓虹街头竞速</code></sub>
+    </td>
+    <td align="center" width="33.3%">
+      <img src="./docs/assets/readme/templates/toy-warehouse-night-race.webp" alt="玩具仓库夜赛 · Toy Warehouse Night Race" width="100%" /><br />
+      <strong>玩具仓库夜赛 · Toy Warehouse Night Race</strong><br />
+      <sub><code>Three.js 3D · 卡丁车漂移竞速</code></sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="33.3%">
+      <img src="./docs/assets/readme/templates/alpine-drift.webp" alt="极雪御行 · Alpine Drift" width="100%" /><br />
+      <strong>极雪御行 · Alpine Drift</strong><br />
+      <sub><code>Three.js 3D · 雪山滑雪动作</code></sub>
+    </td>
+    <td align="center" width="33.3%">
+      <img src="./docs/assets/readme/templates/pixel-dash.webp" alt="像素跃迁 · Pixel Dash" width="100%" /><br />
+      <strong>像素跃迁 · Pixel Dash</strong><br />
+      <sub><code>Phaser 2D · 横版 3C 跑酷</code></sub>
+    </td>
+    <td align="center" width="33.3%">
+      <img src="./docs/assets/readme/templates/gate-rush.webp" alt="星门战团 · Gatefront Legion" width="100%" /><br />
+      <strong>星门战团 · Gatefront Legion</strong><br />
+      <sub><code>Phaser 2D · 9:16 战团战役</code></sub>
+    </td>
+  </tr>
+</table>
 
-### 直接在画面上圈着改
+---
 
-跳不到对面的平台？暂停游戏，在画面上圈出那块平台，让 AI 把它挪近一点，然后再跳一次。
+## 核心体验
 
-![角色没能跳上圈出的平台；平台移近后，角色落在了上面。](./docs/images/edit-a-jump.png)
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="./docs/assets/readme/feature-home-zh.jpg" alt="一句话秒建与实时渐进预览工作台" width="100%" /><br />
+      <strong>一句话秒建 + 实时渐进预览工作台</strong><br />
+      <sub>输入一句话想法，边聊边看可玩游戏实时成型，告别黑屏等待。</sub>
+    </td>
+    <td width="50%" valign="top">
+      <img src="./docs/assets/readme/feature-3d-zh.jpg" alt="零 Blender 3D 资产管线与 Voxa3D 自动绑骨" width="100%" /><br />
+      <strong>零 Blender 3D 资产管线 + Voxa3D 自动绑骨</strong><br />
+      <sub>5 万/10 万面 + 2K 贴图 + Draco、T-Pose 自动绑骨动作与 CC0 ambientCG PBR/HDRI。</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="./docs/assets/readme/feature-audio-zh.jpg" alt="AI 音效配乐、VFX 特效与双轨叙事 9-Slice 游戏 UI" width="100%" /><br />
+      <strong>AI 音效配乐 + VFX 特效 + 双轨 9-Slice 游戏 UI</strong><br />
+      <sub>ElevenLabs 音效配乐、离线合成、WebGL 特效工坊与场景内彩绘 9-Slice 界面。</sub>
+    </td>
+    <td width="50%" valign="top">
+      <img src="./docs/assets/readme/feature-share-zh.jpg" alt="多引擎自动路由与一键手机扫码分享" width="100%" /><br />
+      <strong>多引擎自动路由 + 一键开玩与扫码分享</strong><br />
+      <sub>自动匹配 Three.js 3D / Phaser 2D / Godot 4，一键试玩改编与手机扫码分享。</sub>
+    </td>
+  </tr>
+</table>
 
-*暂停画面、圈选目标并重玩验证的工作流示意。*
+---
 
-### 手上始终有一版能玩
+## 工程架构
 
-VoxaGame 先在独立副本里构建 AI 的改动，再用浏览器自动试玩桌面视口和带模拟触控的手机视口。检查失败时，舞台会保留上一个可玩版本，你可以在副本里接着修。想比较手感，可以在同一舞台用相同的随机种子切换两个已保存版本，也可以从历史记录恢复任意已保存版本。
+```mermaid
+flowchart LR
+  A["一句话创意"] --> B["多引擎自动路由"]
+  B --> C["AI 代码与素材管线"]
+  C --> D["独立副本构建"]
+  D --> E["桌面 + 手机自动试玩"]
+  E --> F["实时舞台与手感调参"]
+  F --> G["网页发布 · 扫码分享 · 导出"]
+```
 
-![上方是可玩的 v1，下方是独立测试的副本。失败的尝试在下方重试，通过后汇入上方的 v2。](./docs/images/keep-a-build.png)
+| 模块 | 核心能力 |
+| :--- | :--- |
+| **创意与引擎路由** | 自然语言自动匹配 **Three.js 3D**、**Phaser 2D** 与可选 **Godot 4** 插件，实时渐进呈现可玩版本。 |
+| **零 Blender 3D 管线** | 5 万/10 万面 GLB 自动优化、2K 贴图、Draco 压缩、**Voxa3D** 自动绑骨动作与 CC0 **ambientCG** PBR/HDRI。 |
+| **音频、VFX 与精绘 UI** | **ElevenLabs** 音效/配乐、**Gemini TTS** 配音、离线波形合成、VFX 实时预览与双轨叙事 **9-Slice** 游戏 UI。 |
+| **防崩坏自动验收** | 每次 AI 改动均在独立副本构建并通过桌面与模拟手机触控试玩后才升级版本，支持随时对比与一键回滚。 |
+| **本机优先 + 自带 AI** | 项目全留本机，支持 Codex CLI、Claude Code、Antigravity（ACP）、自有密钥、Ollama/LM Studio 与 16 项本地 MCP 工具。 |
+| **多端分享与导出** | 同 Wi-Fi 手机扫码试玩、在线网页发布（Cloudflare / GitHub Pages / S3）、离线单文件 HTML、itch.io ZIP 与小游戏/试玩广告导出。 |
 
-*工作流示意。在副本里重试，通过试玩的改动才会成为 v2。*
+> 深入工程文档：[架构设计](./docs/ARCHITECTURE-MVP.md) · [签名与发布](./docs/RELEASE-SIGNING.md) · [参与贡献](./CONTRIBUTING.md)
 
-## 工作室里有什么
-
-- **创作者 / 开发者双模式与手机试玩。** 默认进入简洁的创作者模式，专注试玩、手感滑条、素材与分享；按 `⌘⇧D` / `Ctrl+Shift+D` 可随时切换开发者模式，打开代码浏览、版本差异、规划模式与专业投放渠道。支持同一局域网里的手机扫码试玩。
-- **引擎与起步模板。** Phaser 2D 与 Three.js 3D 开箱即用；Godot 4 已调整为默认关闭的可选引擎插件（可在 **设置 → 插件** 按需开启，打开已有 Godot 项目时自动呈现，支持与本机标准版 Godot 4.3+ / 4.7+ 双向同步）。内置 **6 款官方旗舰模板**（Three.js 3D 4 款、Phaser 2D 2 款；开启 Godot 4 插件后额外提供 3 款 Godot 4 模板）与 **3 个空白模板**。
-- **内置素材工坊。** 抠图、修像素图、预览精灵动画。用 Voxa3D、Tripo 或 Meshy 后台异步生成 `.glb` 模型，用本机 Blender 转换文件，或在 WebGL 转台上查看模型。用离线合成器做音效，用 ElevenLabs 生成音频，或用 Gemini TTS 配音。每个项目都能保存美术风格指南，素材也可以跨项目复用。
-- **用自己的 AI，项目存在本机。** 项目文件和版本历史保存在你的电脑上。可以沿用 Codex CLI、Claude Code 或 Antigravity（ACP）CLI 的登录，也可以接入 OpenAI、Anthropic、Gemini、DeepSeek、OpenRouter 的密钥，或连接 Ollama、LM Studio 等兼容的本地服务。使用远程服务时，随请求发送的提示词、项目上下文或素材会交给该服务处理。外部 Agent 可以通过内置的本地 MCP 服务使用 16 项工具。
-- **发布与导出。** 可以将网页构建发布到 Cloudflare Pages、GitHub Pages 或 S3/R2，并检查上线结果。可以导出 itch.io 网页 ZIP、在本地浏览器运行网页构建的桌面启动器、使用匹配导出模板的 Godot 4 原生桌面构建，或干净的项目源码。也可以录制游戏画面，在工作室里导出 30 fps 预告片。
-
-  Phaser 和 Three.js 还支持导出离线单文件 HTML、微信和抖音接入脚手架，以及九种试玩广告格式（MRAID 3.0、AppLovin、Unity Ads、Google Ads、Meta、TikTok/Pangle、Mintegral、Moloco、Liftoff）。也提供 Telegram 和 Discord 接入脚手架。联机与存档 SDK 默认关闭，可按项目启用。
+---
 
 ## 快速开始
 
-需要 **Node.js 22.19+** 和 **pnpm 10.x**。自动试玩使用本机的 Chromium 系浏览器。
+需要 **Node.js 22.19+**、**pnpm 10.x** 以及本机 Chromium 系浏览器（用于自动试玩验证）。
 
 ```bash
 git clone https://github.com/VoxaAILabs/VoxaGame.git
 cd VoxaGame
 pnpm install
 pnpm build
-pnpm --filter @pressmake/desktop start
+pnpm --dir apps/desktop start
 ```
 
-先打开一个起步项目，拖一拖手感滑条。接入 AI 密钥之前，就能边玩边试。
+- **实时开发模式**：运行 `pnpm dev:ui` 启动桌面应用并开启工作台热构建。
+- **中英文切换**：在应用 **设置** 中可随时无缝切换 **简体中文** 与 **English**。
+- **可选扩展能力**：按需接入 **Voxa3D**（3D 生成与自动绑骨）、**ElevenLabs**（音效/配乐）、**Gemini TTS**、**Godot 4** 引擎插件，或通过 **设置 → 外部 Agent (MCP)** 与 `node cli/dist/index.js --help` 连接外部 Agent。
 
-## 外部 Agent（MCP）、CLI 与开发文档
-
-在应用的 **设置 → 外部 Agent (MCP)** 中复制客户端配置。
-
-<details>
-<summary>CLI 命令</summary>
-
-```text
-node cli/dist/index.js init <dir> [--name <title>] [--skeleton pixel-dash]
-node cli/dist/index.js status [dir]
-node cli/dist/index.js build [dir]
-node cli/dist/index.js playtest [dir] [--seed 42]
-node cli/dist/index.js commit [dir] [--message <summary>]
-node cli/dist/index.js tune [dir] <key=value>...
-node cli/dist/index.js rollback [dir] <revision>
-node cli/dist/index.js publish [dir] [revision] --target <target> [options]
-node cli/dist/index.js mcp --workspace <dir>
-```
-
-运行 `node cli/dist/index.js --help` 查看发布目标和对应参数。
-
-</details>
-
-<details>
-<summary>16 项本地 MCP 工具</summary>
-
-- **项目与技能** · `pressmake_project_info`、`pressmake_list_files`、`pressmake_read_file`、`pressmake_list_skills`
-- **编辑与试玩** · `pressmake_write_and_verify`、`pressmake_playtest`、`pressmake_simulate_game`
-- **版本历史** · `pressmake_revision_history`、`pressmake_revision_diff`、`pressmake_rollback`
-- **素材** · `pressmake_check_pixel_art`、`pressmake_image_process`、`pressmake_generate_sfx`、`pressmake_generate_3d_prop`
-- **导出** · `pressmake_export_zip`、`pressmake_export_html`
-
-</details>
-
-<details>
-<summary>仓库结构与测试</summary>
-
-- `apps/` 包含 Electron 桌面应用和工作台。
-- `packages/` 包含引擎适配、自动试玩、AI 接入和工作室共用服务。
-- `cli/` 包含命令行工具和本地 MCP 服务。`evals/` 包含端到端检查。
-
-运行 `pnpm --filter @pressmake/playtest exec playwright-core install chromium`，为需要浏览器的测试和 MCP 自动试玩安装 Playwright Chromium。
-
-```bash
-pnpm build && pnpm typecheck && pnpm test
-```
-
-</details>
-
-[架构设计](./docs/ARCHITECTURE-MVP.md) · [签名与发布](./docs/RELEASE-SIGNING.md) · [参与贡献](./CONTRIBUTING.md)
+---
 
 ## 开源协议
 
