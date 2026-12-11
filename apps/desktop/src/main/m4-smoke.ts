@@ -32,7 +32,7 @@ export async function verifyM4Workbench(
   const sourceDraftCheck = startCheck("m4_source_draft_survives_refresh_and_tabs");
   const create = async (name: string, durationSec: number) => {
     const snap = (await contents.executeJavaScript(
-      `window.pressmakeDesktop.createManagedProject({ name: ${JSON.stringify(name)}, autoBootstrapV1: false })`,
+      `window.pressmakeDesktop.createManagedProject({ name: ${JSON.stringify(name)}, skeletonId: "pixel-dash", autoBootstrapV1: false })`,
     )) as StudioProjectSnapshot;
     const boot = (await contents.executeJavaScript(
       `window.pressmakeDesktop.synthesizeProceduralAudio(${JSON.stringify({
@@ -147,7 +147,7 @@ export async function verifyM4Workbench(
   const tuningConflictCheck = startCheck("m4_tuning_preserves_external_changes");
   const submitTune = () => contents.executeJavaScript(`window.pressmakeDesktop.submitTuningSave(${JSON.stringify({
     projectId: a.project.projectId, projectSessionId: a.projectSessionId,
-    expectedRevision: 1, expectedCasVersion: stateA.pointers.casVersion, tuningPatch: { turnRate: 3.9 },
+    expectedRevision: 1, expectedCasVersion: stateA.pointers.casVersion, tuningPatch: { runSpeed: 310 },
   })})`) as Promise<TurnExecutionResult>;
   const audioPath = path.join(a.workspaceDir, "assets", "m4-smoke.wav");
   const originalAudio = await readFile(audioPath);

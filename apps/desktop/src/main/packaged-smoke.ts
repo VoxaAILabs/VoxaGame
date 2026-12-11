@@ -1777,6 +1777,9 @@ export async function runPackagedSmokeVerification(
     }
 
     // 4. Zero-key managed Pixel Dash creation -> instant draft preview BEFORE v1 -> v1 bootstrap via REAL ElectronPlaytestRunner!
+    const pixelDashV1RunSpeed = 270;
+    const pixelDashV2Tuning = { runSpeed: 320, jumpVelocity: 560, gravity: 1500 };
+    const pixelDashLiveTuning = { runSpeed: 340, jumpVelocity: 600 };
     const createdSnap = (await params.win.webContents.executeJavaScript(
       `window.pressmakeDesktop.createManagedProject({ name: "Smoke Dash", skeletonId: "pixel-dash", autoBootstrapV1: false })`,
     )) as StudioProjectSnapshot;
@@ -1800,7 +1803,8 @@ export async function runPackagedSmokeVerification(
     const sourcesBeforeDraft = (await readdir(sourceRecords)).sort();
     const isolatedDraft = (await contents.executeJavaScript(
       `window.pressmakeDesktop.startDraftPreview(${JSON.stringify({
-        ...draftScope, expectedBaseRevision: 0, expectedBaseCasVersion: 0, tuningPatch: { turnRate: 4.1 },
+        ...draftScope, expectedBaseRevision: 0, expectedBaseCasVersion: 0,
+        tuningPatch: { runSpeed: pixelDashV2Tuning.runSpeed },
       })})`,
     )) as BuildDraftPreviewResult;
     let isolatedDraftOk = false;
@@ -2015,21 +2019,21 @@ export async function runPackagedSmokeVerification(
       const api = window.__PM_WORKBENCH_TEST__;
       await api.syncFromHost();
       const mountRes = await api.mountPreview(preview, true);
-      const tuneRes = await api.tuneLive({ turnRate: 4.3, boostMultiplier: 2.05 });
+      const tuneRes = await api.tuneLive(${JSON.stringify(pixelDashLiveTuning)});
       return {
         wrongNonceRejected,
         bridgeMode: mountRes?.bridge?.mode ?? "unknown",
         appliedKeys: tuneRes?.appliedKeys ?? [],
-        tunedTurnRate: tuneRes?.tuning?.turnRate ?? null,
-        tunedBoost: tuneRes?.tuning?.boostMultiplier ?? null,
+        tunedRunSpeed: tuneRes?.tuning?.runSpeed ?? null,
+        tunedJumpVelocity: tuneRes?.tuning?.jumpVelocity ?? null,
         iframeCount: document.querySelectorAll("iframe").length,
       };
     })()`)) as {
       wrongNonceRejected: boolean;
       bridgeMode: string;
       appliedKeys: string[];
-      tunedTurnRate: number | null;
-      tunedBoost: number | null;
+      tunedRunSpeed: number | null;
+      tunedJumpVelocity: number | null;
       iframeCount: number;
     };
 
@@ -2062,10 +2066,10 @@ export async function runPackagedSmokeVerification(
                 Math.abs(proj.viewport.cssHeight - frame.clientHeight) <= 2;
               // Read the projection after the iframe has resized and its width transition has settled.
               if (ratioOk && viewportMatches && !frameBox.getAnimations().some((a) => a.playState === "running")) {
-                const boat = proj.objects.find((o) => o.objectId === "hero-sailboat" && o.screenBounds);
-                if (boat) {
-                  const cssX = rect.left + (boat.screenBounds.x + boat.screenBounds.w / 2) * rect.width;
-                  const cssY = rect.top + (boat.screenBounds.y + boat.screenBounds.h / 2) * rect.height;
+                const hero = proj.objects.find((o) => o.objectId === "hero-fox" && o.screenBounds);
+                if (hero) {
+                  const cssX = rect.left + (hero.screenBounds.x + hero.screenBounds.w / 2) * rect.width;
+                  const cssY = rect.top + (hero.screenBounds.y + hero.screenBounds.h / 2) * rect.height;
                   return { ok: true, ratioOk, cssX, cssY };
                 }
               }
@@ -2117,13 +2121,13 @@ export async function runPackagedSmokeVerification(
       "messagechannel_bridge_live_tune_and_click_to_select",
       bridgeSetup.wrongNonceRejected &&
         bridgeSetup.bridgeMode === "connected" &&
-        bridgeSetup.appliedKeys.includes("turnRate") &&
-        bridgeSetup.appliedKeys.includes("boostMultiplier") &&
-        bridgeSetup.tunedTurnRate === 4.3 &&
-        bridgeSetup.tunedBoost === 2.05 &&
+        bridgeSetup.appliedKeys.includes("runSpeed") &&
+        bridgeSetup.appliedKeys.includes("jumpVelocity") &&
+        bridgeSetup.tunedRunSpeed === pixelDashLiveTuning.runSpeed &&
+        bridgeSetup.tunedJumpVelocity === pixelDashLiveTuning.jumpVelocity &&
         bridgeSetup.iframeCount === 1 &&
         realClickMatrix.length === 6 &&
-        realClickMatrix.every((c) => c.clearedBefore && c.ratioOk && c.hitId === "hero-sailboat"),
+        realClickMatrix.every((c) => c.clearedBefore && c.ratioOk && c.hitId === "hero-fox"),
       JSON.stringify({ ...bridgeSetup, realClickMatrix }),
     );
 
@@ -2133,7 +2137,7 @@ export async function runPackagedSmokeVerification(
       const input = document.getElementById("composer-input");
       const beforeCount = api.getState().streamCount;
       input.focus();
-      input.value = "转向轻一点";
+      input.value = "奔跑慢一点";
       input.dispatchEvent(new Event("compositionstart"));
       input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", isComposing: true, bubbles: true, cancelable: true }));
       await new Promise((r) => setTimeout(r, 60));
@@ -2179,7 +2183,7 @@ export async function runPackagedSmokeVerification(
         await window.pressmakeDesktop.submitTuningSave({
           expectedRevision: 1,
           expectedCasVersion: ${stateAfterV1.pointers.casVersion},
-          tuningPatch: { cruiseSpeed: 260 }
+          tuningPatch: { runSpeed: ${pixelDashV2Tuning.runSpeed} }
         });
         return false;
       } catch (e) {
@@ -2194,7 +2198,7 @@ export async function runPackagedSmokeVerification(
           projectSessionId: ${JSON.stringify(stateAfterV1.projectSessionId)},
           expectedRevision: 1,
           expectedCasVersion: ${stateAfterV1.pointers.casVersion},
-          tuningPatch: { cruiseSpeed: 260 }
+          tuningPatch: { runSpeed: ${pixelDashV2Tuning.runSpeed} }
         });
         return false;
       } catch (e) {
@@ -2208,7 +2212,7 @@ export async function runPackagedSmokeVerification(
         projectSessionId: ${JSON.stringify(stateAfterV1.projectSessionId)},
         expectedRevision: 1,
         expectedCasVersion: ${stateAfterV1.pointers.casVersion},
-        tuningPatch: { turnRate: 4.1, cruiseSpeed: 260, boostMultiplier: 1.75 }
+        tuningPatch: ${JSON.stringify(pixelDashV2Tuning)}
       })`,
     )) as TurnExecutionResult;
     if (!tuneRes.committed || tuneRes.revision?.revision !== 2) {
@@ -2231,7 +2235,7 @@ export async function runPackagedSmokeVerification(
           rev: state.currentPreview?.revision,
           session: state.currentPreview?.projectSessionId,
           side: state.abState?.showing,
-          turnRate: Number(document.getElementById("quick-turnRate").value),
+          runSpeed: Number(document.getElementById("quick-runSpeed").value),
           locked: state.slidersDisabled,
           mode: state.bridgeMode,
           count: state.iframeCount,
@@ -2240,7 +2244,7 @@ export async function runPackagedSmokeVerification(
         };
       })()`;
       type SideProbe = {
-        tab: string; rev?: number; session?: string; side?: string; turnRate: number;
+        tab: string; rev?: number; session?: string; side?: string; runSpeed: number;
         locked: boolean; mode: string; count: number; src: string; sized: boolean;
       };
       const prior = (await contents.executeJavaScript(readSide)) as SideProbe;
@@ -2281,7 +2285,7 @@ export async function runPackagedSmokeVerification(
           window.__PM_WORKBENCH_TEST__.setActiveTab("game");
           const deadline = Date.now() + 7000;
           let side = ${readSide};
-          while (Date.now() < deadline && (side.rev !== 2 || side.side !== "B" || side.turnRate !== 4.1)) {
+          while (Date.now() < deadline && (side.rev !== 2 || side.side !== "B" || side.runSpeed !== ${pixelDashV2Tuning.runSpeed})) {
             await new Promise((r) => setTimeout(r, 50));
             side = ${readSide};
           }
@@ -2290,12 +2294,12 @@ export async function runPackagedSmokeVerification(
         return {
           heldMethod,
           ok: hidden.tab === "tuning" && !hidden.sized && hidden.src === prior.src &&
-            hidden.rev === 1 && hidden.side === "A" && hidden.turnRate === 3.1 &&
+            hidden.rev === 1 && hidden.side === "A" && hidden.runSpeed === pixelDashV1RunSpeed &&
             hidden.locked && hidden.count === 1 &&
             startsWhileHidden === (heldMethod === "startPreview" ? 1 : 0) &&
             resumed.tab === "game" && resumed.sized && resumed.src !== prior.src &&
             resumed.session === stateAfterV2.projectSessionId && resumed.rev === 2 &&
-            resumed.side === "B" && resumed.turnRate === 4.1 && resumed.locked &&
+            resumed.side === "B" && resumed.runSpeed === pixelDashV2Tuning.runSpeed && resumed.locked &&
             resumed.mode === "connected" && resumed.count === 1 && startCalls === 1,
           hidden,
           resumed,
@@ -2309,17 +2313,17 @@ export async function runPackagedSmokeVerification(
       }
     };
 
-    // 6b. M1 Single-Stage, Single-Iframe Read-Only A/B compare (v1=3.1 <-> v2=4.1, locked sliders & aspect!)
+    // 6b. M1 Single-Stage, Single-Iframe Read-Only A/B compare with locked sliders & aspect.
     const abSwapProbe = (await params.win.webContents.executeJavaScript(`(async () => {
       const api = window.__PM_WORKBENCH_TEST__;
       await api.syncFromHost();
       await api.startAbCompare(1, 2);
       const stateA = api.getState();
-      const valA = Number(document.getElementById("quick-turnRate").value);
+      const valA = Number(document.getElementById("quick-runSpeed").value);
       const aspectLockedA = document.getElementById("btn-aspect-toggle").disabled;
       await api.switchAbSide("B");
       const stateB = api.getState();
-      const valB = Number(document.getElementById("quick-turnRate").value);
+      const valB = Number(document.getElementById("quick-runSpeed").value);
       await api.exitAbCompare();
       const afterExit = api.getState();
       return {
@@ -2330,7 +2334,8 @@ export async function runPackagedSmokeVerification(
         slidersLockedInAb: stateA.slidersDisabled && stateB.slidersDisabled,
         aspectLockedA,
         slidersUnlockedAfterExit: !afterExit.slidersDisabled,
-        seedMatch: stateA.currentPreview?.seed === stateB.currentPreview?.seed && stateA.currentPreview?.sceneId === "cove-main" && stateB.currentPreview?.sceneId === "cove-main",
+        seedMatch: stateA.currentPreview?.seed === stateB.currentPreview?.seed &&
+          stateA.currentPreview?.sceneId === "rooftop-run" && stateB.currentPreview?.sceneId === "rooftop-run",
         modeA: stateA.bridgeMode,
         modeB: stateB.bridgeMode,
         countA: stateA.iframeCount,
@@ -2359,8 +2364,8 @@ export async function runPackagedSmokeVerification(
       "single_stage_single_iframe_ab_compare",
       abSwapProbe.revA === 1 &&
         abSwapProbe.revB === 2 &&
-        abSwapProbe.valA === 3.1 &&
-        abSwapProbe.valB === 4.1 &&
+        abSwapProbe.valA === pixelDashV1RunSpeed &&
+        abSwapProbe.valB === pixelDashV2Tuning.runSpeed &&
         abSwapProbe.slidersLockedInAb &&
         abSwapProbe.aspectLockedA &&
         abSwapProbe.slidersUnlockedAfterExit &&
@@ -2375,16 +2380,16 @@ export async function runPackagedSmokeVerification(
     );
 
     // 6c. M1 Assets-tab local PNG import & adopt -> return to Game tab -> live Phaser cameras.main + heroTextureLoaded!
-    const customBoatPngPath = path.join(smokeTempRoot, "custom-hero-boat.png");
-    await writeFile(customBoatPngPath, makeSmokePng(64, 64, [242, 132, 92]));
-    await params.ipc.authorizeImportFile(customBoatPngPath);
+    const customHeroPngPath = path.join(smokeTempRoot, "custom-hero-fox.png");
+    await writeFile(customHeroPngPath, makeSmokePng(192, 128, [242, 132, 92]));
+    await params.ipc.authorizeImportFile(customHeroPngPath);
     await params.win.webContents.executeJavaScript(`window.__PM_WORKBENCH_TEST__.setActiveTab("assets")`);
     const adoptRes = (await params.win.webContents.executeJavaScript(
       `window.pressmakeDesktop.importAndAdoptLocalAsset({
         projectId: ${JSON.stringify(stateAfterV2.project.projectId)},
         projectSessionId: ${JSON.stringify(stateAfterV2.projectSessionId)},
-        slotId: "hero-boat",
-        sourceFilePath: ${JSON.stringify(customBoatPngPath)},
+        slotId: "hero-fox",
+        sourceFilePath: ${JSON.stringify(customHeroPngPath)},
         expectedRevision: 2,
         expectedCasVersion: ${stateAfterV2.pointers.casVersion}
       })`,
@@ -2405,40 +2410,47 @@ export async function runPackagedSmokeVerification(
       const m3 = await api.mountPreview(p3, true);
       await new Promise((r) => setTimeout(r, 250));
       const proj = api.getLastProjection();
-      const boat = proj?.objects?.find((o) => o.objectId === "hero-sailboat" && o.screenBounds);
+      const hero = proj?.objects?.find((o) => o.objectId === "hero-fox" && o.screenBounds);
       return {
         bridgeMode: m3?.bridge?.mode,
         origin: p3.origin,
-        hasBoatBounds: Boolean(boat?.screenBounds),
+        hasHeroBounds: Boolean(hero?.screenBounds),
         objectCount: proj?.objects?.length ?? 0,
       };
-    })()`)) as { bridgeMode: string; origin: string; hasBoatBounds: boolean; objectCount: number };
+    })()`)) as { bridgeMode: string; origin: string; hasHeroBounds: boolean; objectCount: number };
+    const expectedHeroSlot = stateAfterV3.assetsManifest?.slots.find((s) => s.slotId === "hero-fox");
     const v3Frame = params.win.webContents.mainFrame.frames.find((f) =>
       f.url.startsWith(afterAdoptGame.origin),
     );
-    const v3Inner = v3Frame
-      ? ((await v3Frame.executeJavaScript(`(() => {
+    const v3Inner = v3Frame && expectedHeroSlot
+      ? ((await v3Frame.executeJavaScript(`(async () => {
           const snap = window.__PRESSMAKE__?.getSnapshot?.();
+          const heroUrl = new URL(${JSON.stringify(expectedHeroSlot.adoptedPath)}, location.href);
+          const heroRequestedByGame = performance.getEntriesByName(heroUrl.href, "resource")
+            .some((entry) => entry.responseStatus === 200);
+          const response = await fetch(heroUrl);
+          const hash = response.ok ? await crypto.subtle.digest("SHA-256", await response.arrayBuffer()) : null;
           return {
             heroTextureLoaded: Boolean(snap?.metrics?.heroTextureLoaded),
-            heroAssetHash: snap?.metrics?.heroAssetHash ?? "",
+            heroRequestedByGame,
+            heroAssetHash: hash ? Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, "0")).join("") : null,
           };
-        })()`)) as { heroTextureLoaded: boolean; heroAssetHash: string })
+        })()`)) as { heroTextureLoaded: boolean; heroRequestedByGame: boolean; heroAssetHash: string | null })
       : null;
-    const expectedBoatSlot = stateAfterV3.assetsManifest?.slots.find((s) => s.slotId === "hero-boat");
     record(
       "assets_tab_adopt_and_return_to_game",
       Boolean(
         adoptRes.committed &&
           adoptRes.revision?.revision === 3 &&
-          expectedBoatSlot?.provenance.source === "user-upload" &&
+          expectedHeroSlot?.provenance.source === "user-upload" &&
           afterAdoptGame.bridgeMode === "connected" &&
-          afterAdoptGame.hasBoatBounds &&
+          afterAdoptGame.hasHeroBounds &&
           afterAdoptGame.objectCount > 0 &&
           v3Inner?.heroTextureLoaded &&
-          v3Inner.heroAssetHash === expectedBoatSlot?.adoptedHash,
+          v3Inner.heroRequestedByGame &&
+          v3Inner.heroAssetHash === expectedHeroSlot?.adoptedHash,
       ),
-      JSON.stringify({ rev: adoptRes.revision?.revision, source: expectedBoatSlot?.provenance.source, afterAdoptGame, v3Inner }),
+      JSON.stringify({ rev: adoptRes.revision?.revision, source: expectedHeroSlot?.provenance.source, afterAdoptGame, v3Inner }),
     );
 
     const rbStart = Date.now();
