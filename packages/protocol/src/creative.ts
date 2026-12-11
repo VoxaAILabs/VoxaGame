@@ -646,8 +646,14 @@ export interface DirectorPromptEnhancerParams {
 export function shouldAutoEnhancePrompt(prompt: string): boolean {
   const trimmed = prompt.trim();
   if (!trimmed || trimmed.length > 260) return false;
-  if (/(?:^|[。！？.!?；;\n]\s*)(?:请\s*)?(?:继续\s*)?直接\s*(?:实现|制作|构建|开做)/.test(trimmed)) return false;
-  if (/(?:^|[.!?;\n]\s*)(?:please\s+)?directly\s+(?:implement|build)\b/i.test(trimmed)) return false;
+  const chineseBuild = /(?:^|[。！？.!?；;\n]\s*)(?:请\s*)?(?:继续\s*)?直接\s*(?:实现|制作|构建|开做)\s*([^。！？.!?；;\n]*)/.exec(trimmed);
+  if (chineseBuild && !/^(?:(?:一个|一份|一套)\s*)?(?:(?:实施|实现|制作|设计|开发)\s*)?(?:计划|规划|方案|提案|大纲|步骤|规格|前)/.test(chineseBuild[1]!)) {
+    return false;
+  }
+  const englishBuild = /(?:^|[.!?;\n]\s*)(?:please\s+)?directly\s+(?:implement|build)\b\s*([^.!?;\n]*)/i.exec(trimmed);
+  if (englishBuild && !/^(?:(?:an?|the)\s+)?(?:(?:implementation|production|development|design)\s+)?(?:plan|proposal|outline|specification)\b/i.test(englishBuild[1]!)) {
+    return false;
+  }
   if (/^\s*#{1,3}\s+/m.test(trimmed)) return false;
   if (/(?:OPENING SHOT|ART DIRECTION|GAME-SPECIFIC VERIFICATION|首帧镜头|美术方向与光影|交付前专项自检)/i.test(trimmed)) {
     return false;

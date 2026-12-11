@@ -676,6 +676,15 @@ describe("Pixel Diorama 3D LookSpec routing & Director Production Specification"
     expect(shouldAutoEnhancePrompt("一款在开场写着‘请直接实现’的游戏开发模拟器")).toBe(true);
   });
 
+  it("does not mistake requests for a plan for instructions to implement", () => {
+    expect(shouldAutoEnhancePrompt("请直接制作一份实施计划，等我确认后再开始做 3D 车球。"))
+      .toBe(true);
+    expect(shouldAutoEnhancePrompt("Please directly build an implementation plan for a 3D car-ball game."))
+      .toBe(true);
+    expect(shouldAutoEnhancePrompt("先规划一局 3D 车球，等确认后再直接实现。"))
+      .toBe(true);
+  });
+
   it("keeps director detail while limiting inferred kart content to one first playable brief", () => {
     const rawPrompt = "做一款 3D 卡丁车，使用原创角色，明确要三条赛道，不要海边。";
     const auto = buildDirectorPromptEnhancerMessages({

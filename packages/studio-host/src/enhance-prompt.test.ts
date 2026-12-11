@@ -261,7 +261,11 @@ describe("StudioHost.enhancePrompt & Plan Mode directorSpec wiring", () => {
     expect(textRuns).toBe(1);
   });
 
-  it.each(["unified", "legacy"] as const)("gives an ordinary blank first build an interactive checkpoint on the %s surface", async (toolSurface) => {
+  it.each([
+    ["three-3d", "unified"],
+    ["three-3d", "legacy"],
+    ["phaser-2d", "unified"],
+  ] as const)("gives an ordinary blank %s first build an interactive checkpoint on the %s surface", async (engineId, toolSurface) => {
     const projectDir = await makeTempDir("pressmake-blank-first-checkpoint-");
     let executePrompt = "";
     const host = new StudioHost({
@@ -278,9 +282,11 @@ describe("StudioHost.enhancePrompt & Plan Mode directorSpec wiring", () => {
       }),
     });
     hosts.push(host);
-    const prompt = "直接实现一个 3D 车球游戏，控车推球、进门计分和重开。";
+    const prompt = engineId === "three-3d"
+      ? "直接实现一个 3D 车球游戏，控车推球、进门计分和重开。"
+      : "直接实现一个 2D 收集游戏，左右移动收集露珠，集齐后可以重开。";
     const created = await host.createProject({
-      targetDir: projectDir, name: "Blank first build", engineId: "three-3d", skeletonId: "blank",
+      targetDir: projectDir, name: "Blank first build", engineId, skeletonId: "blank",
       initialPrompt: prompt, autoBootstrapV1: false,
     });
     expect(created.project.preparedOriginal).toBeFalsy();
