@@ -681,7 +681,7 @@ describe("@pressmake/studio-host — M0 host lifecycle, env sandbox, credentials
 
     // 4. Local image import & adopt -> v3 with `source: "user-upload"` provenance!
     const userBoatPath = path.join(tmpRoot, "my-boat.png");
-    await writeFile(userBoatPath, makeRealPng(64, 64, [210, 80, 50]));
+    await writeFile(userBoatPath, makeRealPng(192, 128, [210, 80, 50]));
     const s2 = await host.getProjectState();
     const adoptRes = await host.importAndAdoptLocalAsset({
       projectId,
@@ -774,7 +774,7 @@ describe("@pressmake/studio-host — M0 host lifecycle, env sandbox, credentials
       const projectId = created.project.projectId;
       expect((await host.ensureV1Bootstrapped({ projectId }))?.committed).toBe(true);
       const v1 = await host.getProjectState();
-      await writeFile(image, makeRealPng(64, 64, [10, 20, 30]));
+      await writeFile(image, makeRealPng(192, 128, [10, 20, 30]));
       const req = {
         projectId,
         slotId: "hero-fox",
@@ -1456,7 +1456,7 @@ describe("@pressmake/studio-host — M0 host lifecycle, env sandbox, credentials
           signal!.addEventListener("abort", () => reject(signal!.reason), { once: true });
           finishImage.set(req.idempotencyKey, () => resolve({
             outcome: "completed",
-            bytes: makeRealPng(64, 64, [240, 180, 60]),
+            bytes: makeRealPng(192, 128, [240, 180, 60]),
             mediaType: "image/png",
             provider: "fixture-image",
             model: "fixture-image",
@@ -1517,7 +1517,7 @@ describe("@pressmake/studio-host — M0 host lifecycle, env sandbox, credentials
     const projectDir = path.join(tmpRoot, "image-crash-recovery");
     const provider = makeTestMediaProvider(vi.fn(async () => ({
       outcome: "completed" as const,
-      bytes: makeRealPng(64, 64, [240, 180, 60]),
+      bytes: makeRealPng(192, 128, [240, 180, 60]),
       mediaType: "image/png" as const,
       provider: "fixture-image",
       model: "fixture-image",
@@ -1646,7 +1646,7 @@ describe("@pressmake/studio-host — M0 host lifecycle, env sandbox, credentials
     const projectDir = path.join(tmpRoot, "m2-studio-proj");
     let providerGenCalls = 0;
     let codingSessionCalls = 0;
-    const png64 = makeRealPng(64, 64, [240, 180, 60]);
+    const foxPng = makeRealPng(192, 128, [240, 180, 60]);
 
     const host = new StudioHost({
       playtest: makePassingPlaytestExecutor(),
@@ -1694,7 +1694,7 @@ describe("@pressmake/studio-host — M0 host lifecycle, env sandbox, credentials
                   id: "img-inline-verified-1",
                   filename: "boat.png",
                   mediaType: "image/png",
-                  dataBase64: png64.toString("base64"),
+                  dataBase64: foxPng.toString("base64"),
                   source: "codex-inline",
                 },
               ],
@@ -1726,7 +1726,7 @@ describe("@pressmake/studio-host — M0 host lifecycle, env sandbox, credentials
             providerGenCalls++;
             return {
               outcome: "completed",
-              bytes: png64,
+              bytes: foxPng,
               mediaType: "image/png",
               provider: "codex-cli",
               model: "codex-image",
@@ -1860,7 +1860,7 @@ describe("@pressmake/studio-host — M0 host lifecycle, env sandbox, credentials
 
       // 4. Inline generated image adoption MUST reject arbitrary unverified bytes and preserve `generated` provenance for verified AI output
       const st5 = await host.getProjectState();
-      const unverifiedPng = makeRealPng(32, 32, [10, 20, 30]);
+      const unverifiedPng = makeRealPng(192, 128, [10, 20, 30]);
       await expect(
         host.adoptInlineGeneratedImage({
           projectId: st5.project.projectId,
@@ -1876,7 +1876,7 @@ describe("@pressmake/studio-host — M0 host lifecycle, env sandbox, credentials
         projectId: st5.project.projectId,
         projectSessionId: st5.projectSessionId,
         slotId: "hero-fox",
-        dataBase64: png64.toString("base64"),
+        dataBase64: foxPng.toString("base64"),
         expectedRevision: st5.pointers.previewRev!,
         expectedCasVersion: st5.pointers.casVersion,
       });
@@ -3578,7 +3578,7 @@ describe("@pressmake/studio-host — M0 host lifecycle, env sandbox, credentials
             };
             return {
               outcome: "completed",
-              bytes: makeRealPng(128, 128, [240, 120, 40]),
+              bytes: makeRealPng(192, 128, [240, 120, 40]),
               mediaType: "image/png",
               provider: req.providerId ?? "openai",
               model: req.modelId ?? "gpt-image-1",
@@ -3734,7 +3734,7 @@ describe("@pressmake/studio-host — M0 host lifecycle, env sandbox, credentials
           async generateImage() {
             return {
               outcome: "completed",
-              bytes: makeRealPng(128, 128, [30, 180, 240]),
+              bytes: makeRealPng(192, 128, [30, 180, 240]),
               mediaType: "image/png",
               provider: "google",
               model: "gemini-2.5-flash-image",

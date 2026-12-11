@@ -156,7 +156,7 @@ describe("StudioHost Production Verified Asset Adoption -> CreatorSession -> CAS
 
         // 2. First establish a real on-disk baseline for hero-boat via importAndAdoptLocalAsset (v2)
         //    so v2's hero-boat has real file bytes in CAS & canonicalWorkspaceDir (testing undo back to real file!).
-        const boatBasePng = makeSolidPng(32, 32, [40, 140, 220]);
+        const boatBasePng = makeSolidPng(192, 128, [40, 140, 220]);
         const boatBasePath = path.join(root, "boat-base.png");
         await writeFile(boatBasePath, boatBasePng);
         const snap1 = await host.getProjectState();
@@ -191,7 +191,7 @@ describe("StudioHost Production Verified Asset Adoption -> CreatorSession -> CAS
         expect((await host.getCreatorSessionState({ projectId })).documentRevision).toBe(stateV2.documentRevision);
 
         // 3. Adopt a verified local replacement through StudioHost -> CreatorSession.dispatchVerifiedAssetAdoption!
-        const boatRedPng = makeSolidPng(32, 32, [220, 60, 40]);
+        const boatRedPng = makeSolidPng(192, 128, [220, 60, 40]);
         const boatRedPath = path.join(root, "boat-red.png");
         await writeFile(boatRedPath, boatRedPng);
         const boatRedHash = sha256Hex(boatRedPng);
@@ -238,7 +238,7 @@ describe("StudioHost Production Verified Asset Adoption -> CreatorSession -> CAS
 
         // 7. Also verify MediaJobJournal-backed verified adoption path (completed vs uncompleted job!)
         const journal = host.getMediaJobJournal()!;
-        const boatGoldPng = makeSolidPng(32, 32, [240, 200, 30]);
+        const boatGoldPng = makeSolidPng(192, 128, [240, 200, 30]);
         const boatGoldPath = path.join(root, "boat-gold.png");
         await writeFile(boatGoldPath, boatGoldPng);
         const boatGoldHash = sha256Hex(boatGoldPng);
@@ -572,12 +572,12 @@ describe("StudioHost Production Verified Asset Adoption -> CreatorSession -> CAS
         // 2. Desktop-side MediaJobJournal writes jobs into the shared DB for this project AND another project
         const stateV1 = await host.getCreatorSessionState({ projectId });
         const heroSlot = stateV1.documentView.assetSlots.find((s) => s.slotId === "hero-fox")!;
-        const ownPng = makeSolidPng(32, 32, [35, 190, 95]);
+        const ownPng = makeSolidPng(192, 128, [35, 190, 95]);
         const ownPath = path.join(root, "desktop-own.png");
         await writeFile(ownPath, ownPng);
         const ownHash = sha256Hex(ownPng);
 
-        const foreignPng = makeSolidPng(32, 32, [190, 35, 95]);
+        const foreignPng = makeSolidPng(192, 128, [190, 35, 95]);
         const foreignPath = path.join(root, "desktop-foreign.png");
         await writeFile(foreignPath, foreignPng);
         const foreignHash = sha256Hex(foreignPng);
