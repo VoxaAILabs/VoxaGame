@@ -470,6 +470,12 @@ export function formatCreatorJsonFileSchemaHint(
     if (top === "experienceProbe" || top === "regressionProbes") {
       return formatExperienceProbeSchemaHint(issuePath);
     }
+    const underDirectorSpec = top === "directorSpec";
+    const progressionPath = underDirectorSpec ? issuePath.slice(1) : issuePath;
+    if (progressionPath[0] === "progressionArc" && progressionPath[1] === "contentInventory") {
+      const field = underDirectorSpec ? "directorSpec.progressionArc.contentInventory" : "progressionArc.contentInventory";
+      return `${field} is an array of strings, for example ["One arena"].`;
+    }
     return null;
   }
   if (normalizedFile === "src/assets.manifest.json" || normalizedFile === "assets.manifest.json") {

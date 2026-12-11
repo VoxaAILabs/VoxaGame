@@ -261,6 +261,44 @@ describe("StudioHost.enhancePrompt & Plan Mode directorSpec wiring", () => {
     expect(textRuns).toBe(1);
   });
 
+  it.each(["unified", "legacy"] as const)("gives an ordinary blank first build an interactive checkpoint on the %s surface", async (toolSurface) => {
+    const projectDir = await makeTempDir("pressmake-blank-first-checkpoint-");
+    let executePrompt = "";
+    const host = new StudioHost({
+      playtest: makeStubPlaytest(),
+      codingSessionFactory: () => ({
+        adapterKind: "mock",
+        async run(req) {
+          expect(req.mode).toBe("execute");
+          executePrompt = req.systemPrompt;
+          throw new Error("Inspected checkpoint guidance");
+        },
+        async cancel() {}, async awaitSettled() {}, async restore() {},
+        async exportSnapshot() { return makeMockSnapshot(); },
+      }),
+    });
+    hosts.push(host);
+    const prompt = "直接实现一个 3D 车球游戏，控车推球、进门计分和重开。";
+    const created = await host.createProject({
+      targetDir: projectDir, name: "Blank first build", engineId: "three-3d", skeletonId: "blank",
+      initialPrompt: prompt, autoBootstrapV1: false,
+    });
+    expect(created.project.preparedOriginal).toBeFalsy();
+    await expect(host.submitAgentTurn({
+      projectId: created.project.projectId, projectSessionId: created.projectSessionId,
+      expectedRevision: 0, expectedCasVersion: created.pointers.casVersion, prompt,
+    }, { toolSurface })).resolves.toMatchObject({ committed: false, errorMessage: "Inspected checkpoint guidance" });
+
+    expect(executePrompt).toContain("Wire the first complete gameplay loop through the existing entry point");
+    expect(executePrompt).toContain(toolSurface === "unified"
+      ? 'pressmake_verify (action: "play_session", sessionAction: "open")'
+      : 'pressmake_play_session (action: "open")');
+    expect(executePrompt).toContain("use real controls to exercise the primary action and restart");
+    expect(executePrompt).toContain("`directorSpec.progressionArc.contentInventory` is an array of strings");
+    const after = await host.getProjectState();
+    expect(after.pointers.previewRev).toBeNull();
+  });
+
   it("rejects clearly when codingSessionFactory is not configured", async () => {
     const host = new StudioHost({ playtest: makeStubPlaytest() });
     hosts.push(host);

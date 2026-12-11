@@ -500,6 +500,18 @@ export async function submitAgentTurnOp(
             formatQuestionnaireAnswers(approved.questionnaireAnswers, approved.questionnaireQuestions),
           ].filter(Boolean).join("\n")
         : undefined;
+      const firstPlayableCheckpoint = isInitialCreate && ctx.project.skeletonId === "blank"
+        ? [
+            "Wire the first complete gameplay loop through the existing entry point as part of implementing it. Include Start, the creator's primary action with visible feedback, an outcome, and restart before spending time on optional assets or polish.",
+            'When updating design-constraints.json, `directorSpec.progressionArc.contentInventory` is an array of strings, for example ["One arena"].',
+            toolSurface === "unified"
+              ? 'Once this loop runs, use pressmake_verify (action: "play_session", sessionAction: "open").'
+              : 'Once this loop runs, use pressmake_play_session (action: "open").',
+            "After opening, use real controls to exercise the primary action and restart. This makes the same build available for the creator to try during implementation. Complete all creator requirements and run the full candidate playtest before finishing.",
+          ].join(" ")
+        : undefined;
+      const extraSystemPromptBlocks = [invoked.block, firstPlayableCheckpoint, artwork?.guidance]
+        .filter((block): block is string => Boolean(block));
       const workerEpoch = ctx.ledger.getProjectSyncState(ctx.project.projectId)!.workerEpoch;
       const res = await host.runOrchestratedTurn({
         ctx,
@@ -516,17 +528,7 @@ export async function submitAgentTurnOp(
         ...(isInitialCreate && ctx.project.skeletonId === "blank" && ctx.project.archetypeId
           ? { originalRequest: originalCreateRequest } : {}),
         skills: toCodingSkills(skills),
-        ...(invoked.block || artwork || preparedPrompt ? { extraSystemPromptBlocks: [
-          invoked.block,
-          preparedPrompt
-            ? toolSurface === "unified"
-              ? 'Once a small complete gameplay loop runs, use pressmake_verify (action: "play_session", sessionAction: "open") before adding optional polish. After opening, use real controls to exercise the primary action and restart. This makes the same build available for the creator to try.'
-              : 'Once a small complete gameplay loop runs, use pressmake_play_session (action: "open") before adding optional polish. After opening, use real controls to exercise the primary action and restart. This makes the same build available for the creator to try.'
-            : undefined,
-          artwork?.guidance,
-        ].filter(
-          (block): block is string => Boolean(block),
-        ) } : {}),
+        ...(extraSystemPromptBlocks.length ? { extraSystemPromptBlocks } : {}),
         ...(artwork ? { applyReadyDirectorArtwork: artwork.apply } : {}),
         ...(approvedPlanContext ? { approvedPlanContext } : {}),
         ...(req.approvedPlanId ? { consumePlanId: req.approvedPlanId } : {}),

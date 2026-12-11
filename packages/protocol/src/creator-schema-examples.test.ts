@@ -279,6 +279,15 @@ describe("creator-schema-examples (Lane E minimal schema-locked examples)", () =
     expect(formatCreatorJsonFileSchemaHint("src/config.json", ["values", "speed"])).toBeNull();
   });
 
+  it("identifies a wrongly shaped progression inventory without echoing its value", () => {
+    const nested = formatCreatorJsonFileSchemaHint("design-constraints.json", ["directorSpec", "progressionArc", "contentInventory"]);
+    expect(nested).toContain("directorSpec.progressionArc.contentInventory");
+    expect(nested).toContain('["One arena"]');
+    expect(formatCreatorJsonFileSchemaHint("design-constraints.json", ["progressionArc", "contentInventory"]))
+      .toContain("progressionArc.contentInventory");
+    expect(formatCreatorJsonFileSchemaHint("design-constraints.json", ["directorSpec", "openingShot"])).toBeNull();
+  });
+
   it("validates inflate_image_to_3d config schema, outputPath sandbox, and budget-capped schema hint", () => {
     expect(InflateImageTo3DConfigSchema.parse({ preset: "sign", widthMeters: 1.5, orient: "upright" })).toMatchObject({
       preset: "sign",

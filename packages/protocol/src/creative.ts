@@ -641,11 +641,13 @@ export interface DirectorPromptEnhancerParams {
 /**
  * Heuristic deciding whether a creator's first-turn prompt on a blank project is a brief,
  * unstructured idea that benefits from automatic Director-Prompt expansion.
- * Skips prompts that are already detailed (>260 chars) or structured with headings/checklists.
+ * Skips direct implementation requests and prompts that are already detailed or structured.
  */
 export function shouldAutoEnhancePrompt(prompt: string): boolean {
   const trimmed = prompt.trim();
   if (!trimmed || trimmed.length > 260) return false;
+  if (/(?:^|[。！？.!?；;\n]\s*)(?:请\s*)?(?:继续\s*)?直接\s*(?:实现|制作|构建|开做)/.test(trimmed)) return false;
+  if (/(?:^|[.!?;\n]\s*)(?:please\s+)?directly\s+(?:implement|build)\b/i.test(trimmed)) return false;
   if (/^\s*#{1,3}\s+/m.test(trimmed)) return false;
   if (/(?:OPENING SHOT|ART DIRECTION|GAME-SPECIFIC VERIFICATION|首帧镜头|美术方向与光影|交付前专项自检)/i.test(trimmed)) {
     return false;

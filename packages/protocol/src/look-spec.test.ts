@@ -665,6 +665,17 @@ describe("Pixel Diorama 3D LookSpec routing & Director Production Specification"
     ).toBe(false);
   });
 
+  it("skips automatic expansion when the creator explicitly asks to build now", () => {
+    expect(shouldAutoEnhancePrompt("继续直接制作这个 3D 车球。方向键控车，撞球进门并计分，R 重开。"))
+      .toBe(false);
+    expect(shouldAutoEnhancePrompt("做一个 3D 车球。请直接实现可玩首版，保留原创画面和实时物理。"))
+      .toBe(false);
+    expect(shouldAutoEnhancePrompt("Please directly implement a playable car-ball game with steering, scoring and restart."))
+      .toBe(false);
+    expect(shouldAutoEnhancePrompt("做一个角色直接制作陶器的 3D 游戏")).toBe(true);
+    expect(shouldAutoEnhancePrompt("一款在开场写着‘请直接实现’的游戏开发模拟器")).toBe(true);
+  });
+
   it("keeps director detail while limiting inferred kart content to one first playable brief", () => {
     const rawPrompt = "做一款 3D 卡丁车，使用原创角色，明确要三条赛道，不要海边。";
     const auto = buildDirectorPromptEnhancerMessages({
