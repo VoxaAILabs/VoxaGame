@@ -96,8 +96,8 @@
       <sub>输入一句话想法，边聊边看可玩游戏实时成型，告别黑屏等待。</sub>
     </td>
     <td width="50%" valign="top">
-      <img src="./docs/assets/readme/feature-3d-zh.jpg" alt="零 Blender 3D 资产管线与 Voxa3D 自动绑骨" width="100%" /><br />
-      <strong>零 Blender 3D 资产管线 + Voxa3D 自动绑骨</strong><br />
+      <img src="./docs/assets/readme/feature-3d-zh.jpg" alt="内置 3D 资产管线 + Voxa3D 自动绑骨" width="100%" /><br />
+      <strong>内置 3D 资产管线 + Voxa3D 自动绑骨</strong><br />
       <sub>5 万/10 万面 + 2K 贴图 + Draco、T-Pose 自动绑骨动作与 CC0 ambientCG PBR/HDRI。</sub>
     </td>
   </tr>
@@ -119,20 +119,12 @@
 
 ## 工程架构
 
-```mermaid
-flowchart LR
-  A["一句话创意"] --> B["多引擎自动路由"]
-  B --> C["AI 代码与素材管线"]
-  C --> D["独立副本构建"]
-  D --> E["桌面 + 手机自动试玩"]
-  E --> F["实时舞台与手感调参"]
-  F --> G["网页发布 · 扫码分享 · 导出"]
-```
+<p align="center"><img src="./docs/assets/readme/architecture-zh.jpg" alt="VoxaGame 系统架构 — 本地优先多引擎 AI 游戏创作工作室" width="100%" /></p>
 
 | 模块 | 核心能力 |
 | :--- | :--- |
 | **创意与引擎路由** | 自然语言自动匹配 **Three.js 3D**、**Phaser 2D** 与可选 **Godot 4** 插件，实时渐进呈现可玩版本。 |
-| **零 Blender 3D 管线** | 5 万/10 万面 GLB 自动优化、2K 贴图、Draco 压缩、**Voxa3D** 自动绑骨动作与 CC0 **ambientCG** PBR/HDRI。 |
+| **3D 资产与绑骨管线** | 内置 5 万/10 万面 GLB 自动优化、2K 贴图、Draco 压缩、**Voxa3D** 自动绑骨动作与 CC0 **ambientCG** PBR/HDRI。 |
 | **音频、VFX 与精绘 UI** | **ElevenLabs** 音效/配乐、**Gemini TTS** 配音、离线波形合成、VFX 实时预览与双轨叙事 **9-Slice** 游戏 UI。 |
 | **防崩坏自动验收** | 每次 AI 改动均在独立副本构建并通过桌面与模拟手机触控试玩后才升级版本，支持随时对比与一键回滚。 |
 | **本机优先 + 自带 AI** | 项目全留本机，支持 Codex CLI、Claude Code、Antigravity（ACP）、自有密钥、Ollama/LM Studio 与 16 项本地 MCP 工具。 |

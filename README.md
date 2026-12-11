@@ -96,8 +96,8 @@ Six built-in starter worlds ready to play, tune, and remix out of the box (plus 
       <sub>Describe a game in one sentence and watch it take shape live — no black-screen waits.</sub>
     </td>
     <td width="50%" valign="top">
-      <img src="./docs/assets/readme/feature-3d-en.jpg" alt="Zero-Blender 3D Pipeline & Voxa3D Auto-Rigging" width="100%" /><br />
-      <strong>Zero-Blender 3D Pipeline &amp; Voxa3D Auto-Rigging</strong><br />
+      <img src="./docs/assets/readme/feature-3d-en.jpg" alt="Built-in 3D Pipeline & Voxa3D Auto-Rigging" width="100%" /><br />
+      <strong>Built-in 3D Pipeline &amp; Voxa3D Auto-Rigging</strong><br />
       <sub>50K/100K meshes, 2K PBR &amp; Draco, T-Pose auto-rigging/motion, plus CC0 ambientCG PBR &amp; HDRI.</sub>
     </td>
   </tr>
@@ -119,20 +119,12 @@ Six built-in starter worlds ready to play, tune, and remix out of the box (plus 
 
 ## Architecture
 
-```mermaid
-flowchart LR
-  A["Idea Prompt"] --> B["Auto Engine Router"]
-  B --> C["AI Code & Asset Pipeline"]
-  C --> D["Isolated Candidate Build"]
-  D --> E["Dual-Viewport Playtest"]
-  E --> F["Live Stage & Feel Tuning"]
-  F --> G["Web · QR Share · Export"]
-```
+<p align="center"><img src="./docs/assets/readme/architecture-en.jpg" alt="VoxaGame Architecture — Local-First Multi-Engine AI Game Studio" width="100%" /></p>
 
 | Layer | Capability |
 | :--- | :--- |
 | **Creation & Routing** | One-sentence prompt routing across **Three.js 3D**, **Phaser 2D**, and optional **Godot 4** plugins with live progressive preview. |
-| **3D & Material Pipeline** | Zero-Blender 50K/100K GLB optimization, 2K textures, Draco compression, **Voxa3D** auto-rigging/motion, and CC0 **ambientCG** PBR/HDRI. |
+| **3D & Material Pipeline** | Built-in 50K/100K GLB optimization, 2K textures, Draco compression, **Voxa3D** auto-rigging/motion, and CC0 **ambientCG** PBR/HDRI. |
 | **Audio, VFX & Diegetic UI** | **ElevenLabs** SFX/BGM, **Gemini TTS**, offline synth, WebGL VFX preview, and dual-track painted **9-Slice** in-game UI. |
 | **Safe Verification** | Every AI edit builds in an isolated copy and runs automated desktop + simulated phone playtests before promoting a revision. |
 | **Bring Your Own AI** | Local-first projects with Codex CLI, Claude Code, Antigravity (ACP), BYOK API keys, Ollama/LM Studio, and a 16-tool local MCP server. |
