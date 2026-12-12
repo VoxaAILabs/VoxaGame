@@ -183,9 +183,9 @@ function hasSyncHardwareGpu(): boolean {
   }
 }
 
-function loadModuleScript(src: string, signal?: AbortSignal): Promise<HTMLScriptElement> {
+function loadModuleScript(src: string, signal: AbortSignal): Promise<HTMLScriptElement> {
   return new Promise((resolve, reject) => {
-    if (signal?.aborted) {
+    if (signal.aborted) {
       reject(new Error(`Aborted loading module script: ${src}`));
       return;
     }
@@ -194,7 +194,7 @@ function loadModuleScript(src: string, signal?: AbortSignal): Promise<HTMLScript
     script.crossOrigin = "";
     script.src = src;
     const cleanup = () => {
-      signal?.removeEventListener("abort", onAbort);
+      signal.removeEventListener("abort", onAbort);
     };
     const onAbort = () => {
       cleanup();
@@ -203,9 +203,10 @@ function loadModuleScript(src: string, signal?: AbortSignal): Promise<HTMLScript
       script.remove();
       reject(new Error(`Aborted loading module script: ${src}`));
     };
-    signal?.addEventListener("abort", onAbort, { once: true });
+    signal.addEventListener("abort", onAbort, { once: true });
     script.onload = () => {
-      cleanup();
+      script.onload = null;
+      script.onerror = null;
       resolve(script);
     };
     script.onerror = () => {
@@ -215,6 +216,25 @@ function loadModuleScript(src: string, signal?: AbortSignal): Promise<HTMLScript
     };
     document.body.appendChild(script);
   });
+}
+
+const nativeAssets = "./assets/cdn/shopifycloud/data_stories_website/assets/";
+
+async function loadAlpineModules(signal: AbortSignal): Promise<HTMLScriptElement> {
+  const style = document.createElement("link");
+  style.rel = "stylesheet";
+  style.crossOrigin = "";
+  style.href = nativeAssets + "application-DbBVBQa_.css";
+  signal.addEventListener("abort", () => style.remove(), { once: true });
+  document.head.appendChild(style);
+
+  // The restored simulation needs its offline hooks before either runtime evaluates.
+  await loadModuleScript(nativeAssets + "fb-early.js", signal);
+  const [, player] = await Promise.all([
+    loadModuleScript(nativeAssets + "application-DzXrTmrs.js", signal),
+    loadModuleScript("./assets/fb/play.js", signal),
+  ]);
+  return player;
 }
 
 // ============================================================================
@@ -523,7 +543,7 @@ function bootWebGpuEdition(): void {
     return updated;
   }
 
-  // Initialize PressMake Preview Bridge
+  // Initialize the preview bridge before the legacy native router changes the path.
   const disposeBridge = initDormantPreviewBridge({
     sim,
     specs: configFile.specs as readonly TuningSpecLike[],
@@ -590,7 +610,7 @@ function bootWebGpuEdition(): void {
       const gpu = (navigator as Navigator & { gpu?: { requestAdapter: () => Promise<unknown> } }).gpu;
       return gpu ? gpu.requestAdapter() : null;
     },
-    loadScript: (signal) => loadModuleScript("/assets/fb/play.js", signal),
+    loadScript: loadAlpineModules,
     onReady: (fb) => {
       applyTuningToWebGpu(sim.getTuning());
       mountGpuUi(fb);

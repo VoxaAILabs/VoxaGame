@@ -25,7 +25,7 @@ function createDeferred<T>() {
 }
 
 function extractRunAlpinePlayBootSource(playJsSource: string): string {
-  const start = playJsSource.indexOf("async function runAlpinePlayBoot()");
+  const start = playJsSource.indexOf("async function runAlpinePlayBoot(host)");
   const end = playJsSource.indexOf("await runAlpinePlayBoot();", start);
   if (start < 0 || end < 0) {
     throw new Error("Could not locate runAlpinePlayBoot() in alpine-drift/assets/fb/play.js");
@@ -64,7 +64,7 @@ function runExtractedPlayBoot(
 ): Promise<void> {
   const keys = Object.keys(env);
   const values = Object.values(env);
-  const factory = new Function(...keys, `${fnSource}\nreturn runAlpinePlayBoot();`) as (
+  const factory = new Function(...keys, `${fnSource}\nreturn runAlpinePlayBoot(host);`) as (
     ...args: unknown[]
   ) => Promise<void>;
   return factory(...values);
@@ -130,7 +130,9 @@ describe("Alpine Drift WebGPU boot cancellation guard", () => {
     const runBootSource = extractRunAlpinePlayBootSource(playJsSource);
 
     const activeListeners: ListenerRecord[] = [];
-    const mockWindow = Object.assign(makeTrackedTarget("window", activeListeners), {} as AlpineBootHost);
+    const mockWindow = Object.assign(makeTrackedTarget("window", activeListeners), {
+      __fbBoot: { level: Promise.resolve({ source: "original runtime" }) },
+    } as AlpineBootHost & { __fbBoot: { level: Promise<{ source: string }> } });
     const mockDocument = Object.assign(makeTrackedTarget("document", activeListeners), {
       hidden: false,
       pointerLockElement: null,
@@ -222,7 +224,9 @@ describe("Alpine Drift WebGPU boot cancellation guard", () => {
     const runBootSource = extractRunAlpinePlayBootSource(playJsSource);
 
     const activeListeners: ListenerRecord[] = [];
-    const mockWindow = Object.assign(makeTrackedTarget("window", activeListeners), {} as AlpineBootHost);
+    const mockWindow = Object.assign(makeTrackedTarget("window", activeListeners), {
+      __fbBoot: { level: Promise.resolve({ source: "original runtime" }) },
+    } as AlpineBootHost & { __fbBoot: { level: Promise<{ source: string }> } });
     const mockDocument = Object.assign(makeTrackedTarget("document", activeListeners), {
       hidden: false,
       pointerLockElement: null,
