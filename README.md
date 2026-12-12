@@ -14,12 +14,9 @@
   <img src="https://img.shields.io/badge/Phaser-2D-0284c7?style=flat-square" alt="Phaser 2D" />
   <img src="https://img.shields.io/badge/Godot-4-478cbf?style=flat-square" alt="Godot 4" />
   <img src="https://img.shields.io/badge/OS-macOS%20%7C%20Windows-334155?style=flat-square" alt="macOS & Windows" />
-  <a href="./README.zh-CN.md"><img src="https://img.shields.io/badge/Lang-EN%20%7C%20%E4%B8%AD%E6%96%87-6366f1?style=flat-square" alt="English & 中文" /></a>
 </p>
 
 <p>
-  <strong>English</strong> &nbsp;|&nbsp; <a href="./README.zh-CN.md">简体中文</a>
-  &nbsp;&nbsp;·&nbsp;&nbsp;
   <a href="#live-studio-workbench">Workbench</a> &nbsp;·&nbsp;
   <a href="#flagship-templates">Templates</a> &nbsp;·&nbsp;
   <a href="#core-experience">Highlights</a> &nbsp;·&nbsp;
@@ -147,7 +144,7 @@ pnpm --dir apps/desktop start
 ```
 
 - **Live UI dev mode**: run `pnpm dev:ui` to launch the desktop app with workbench hot-rebuild.
-- **Language switch**: switch seamlessly between **English** and **简体中文** inside **Settings** anytime.
+- **Language switch**: switch seamlessly between **English** and **Simplified Chinese** inside **Settings** anytime.
 - **Optional extensions**: connect **Voxa3D** (3D generation & auto-rigging), **ElevenLabs** (SFX/BGM), **Gemini TTS**, **Godot 4** plugin, or external agents via **Settings → External Agent (MCP)** and `node cli/dist/index.js --help`.
 
 ---
