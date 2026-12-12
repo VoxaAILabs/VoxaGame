@@ -202,23 +202,23 @@ export async function submitAgentTurnOp(
         : undefined;
     const currentBase = host.resolveCurrentSourceRev(ctx);
     const sealedConstraints = await readDesignConstraintsFromSourceRev(ctx.store, currentBase.sourceRev);
-    const originalCreateRequest = req.originalPrompt ?? initialApproved?.plan.prompt ?? req.prompt;
+    const originalCreateRequest = initialApproved?.plan.prompt ?? req.originalPrompt ?? req.prompt;
     const preparedPrompt = ctx.project.preparedOriginal && currentBase.revision === 0 &&
       sealedConstraints?.creatorRequest === originalCreateRequest ? sealedConstraints.firstPlayablePrompt : undefined;
-    const turnPrompt = initialApproved?.plan.prompt ?? preparedPrompt ?? req.prompt;
+    const turnPrompt = initialApproved?.supplementalPrompt ?? initialApproved?.plan.prompt ?? preparedPrompt ?? req.prompt;
     const artDirectionHint = formatArtDirectionHint(sealedConstraints?.artDirection);
     const isInitialCreate = req.expectedRevision === 0;
     const skillResolveOpts: ResolveInvokedSkillsOptions = {
       ...(artDirectionHint ? { artDirectionHint } : {}),
-      ...(preparedPrompt && !initialApproved ? { creatorPrompt: originalCreateRequest } : {}),
+      ...(sealedConstraints?.creatorRequest ? { projectCreatorRequest: sealedConstraints.creatorRequest } : {}),
       turnKind: req.resumeFailureContext ? "repair" : isInitialCreate ? "create" : "edit",
       toolSurface,
     };
     let skills = await host.listSkillsForProject(ctx);
     let invoked = resolveInvokedSkills(
-      turnPrompt,
+      originalCreateRequest,
       skills,
-      resolveInitialTurnProject(ctx.project, currentBase.revision, turnPrompt, artDirectionHint),
+      resolveInitialTurnProject(ctx.project, currentBase.revision, originalCreateRequest, artDirectionHint),
       skillResolveOpts,
     );
     if (initialApproved && initialApproved.invokedSkillsFingerprint !== invoked.fingerprint) {
@@ -246,7 +246,7 @@ export async function submitAgentTurnOp(
         { expectedCasVersion: req.expectedCasVersion, signal: abortController.signal },
       );
       invoked = resolveInvokedSkills(
-        turnPrompt,
+        originalCreateRequest,
         skills,
         ctx.project,
         skillResolveOpts,
@@ -478,7 +478,7 @@ export async function submitAgentTurnOp(
       if (initialApproved) {
         skills = await host.listSkillsForProject(ctx);
         const rechecked = resolveInvokedSkills(
-          turnPrompt,
+          originalCreateRequest,
           skills,
           ctx.project,
           skillResolveOpts,
@@ -492,7 +492,7 @@ export async function submitAgentTurnOp(
       const selectedObject = approved ? approved.selectedObject : req.selectedObject;
       const approvedPlanContext = approved
         ? [
-            "Implement this creator-approved plan.",
+            "Implement this creator-approved plan within the creator's original requirements.",
             approved.plan.title,
             approved.plan.summary,
             formatDirectorSpecPromptBlock(approved.plan.directorSpec),
@@ -508,7 +508,7 @@ export async function submitAgentTurnOp(
         abortController,
         sessionOverride: wrappedSession,
         recordVisibleChat: true,
-        ...(req.originalPrompt ? { visibleUserPrompt: req.originalPrompt } : {}),
+        ...(originalCreateRequest !== turnPrompt ? { visibleUserPrompt: originalCreateRequest } : {}),
         ...(req.effortMode ? { effortMode: req.effortMode } : {}),
         ...(req.verificationTrack ? { verificationTrack: req.verificationTrack } : {}),
         toolSurface,

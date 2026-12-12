@@ -2183,10 +2183,12 @@ describe("AI Enhance Prompt UI & Plan Mode DirectorSpec rendering", () => {
     const expandedLong = "# 导演级卡丁车 Prompt\n" + "含首帧镜头、配色、地标与自检清单细节。\n".repeat(600);
     expect(expandedLong.length).toBeGreaterThan(10_000);
     let resolveEnhance!: (v: { originalPrompt: string; enhancedPrompt: string }) => void;
+    let rejectEnhance!: (error: Error) => void;
     const enhancePrompt = vi.fn(
       () =>
-        new Promise<{ originalPrompt: string; enhancedPrompt: string }>((resolve) => {
+        new Promise<{ originalPrompt: string; enhancedPrompt: string }>((resolve, reject) => {
           resolveEnhance = resolve;
+          rejectEnhance = reject;
         }),
     );
 
@@ -2223,6 +2225,7 @@ describe("AI Enhance Prompt UI & Plan Mode DirectorSpec rendering", () => {
       summary: "Done",
       cancelled: false,
     }));
+    const submitPlanTurn = vi.fn(async () => ({ ok: true, finalText: "规划完成" }));
     const turns = createTurnController({
       dom: {
         ...dom,
@@ -2232,6 +2235,7 @@ describe("AI Enhance Prompt UI & Plan Mode DirectorSpec rendering", () => {
         enhancePrompt,
         cancelEnhancePrompt,
         submitAgentTurn,
+        submitPlanTurn,
         onStudioEvent: (cb: (ev: any) => void) => {
           studioEventListeners.push(cb);
           return () => {};
@@ -2298,8 +2302,11 @@ describe("AI Enhance Prompt UI & Plan Mode DirectorSpec rendering", () => {
         event: { type: "enhance_prompt_delta", requestId: reqId, delta: "# 首帧镜头\n海岸赛道", totalChars: 11 },
       });
     }
-    expect(dom.composerInput.value).toBe("# 首帧镜头\n海岸赛道");
+    expect(dom.composerInput.value).toBe("做一个 3D 卡通卡丁车漂移游戏");
     expect(dom.composerEnhanceLabel.textContent).toBe("取消扩写 · 11 字");
+    dom.btnComposerSend.click();
+    await turns.handleComposerSubmit();
+    expect(submitAgentTurn).not.toHaveBeenCalled();
 
     resolveEnhance({ originalPrompt: "做一个 3D 卡通卡丁车漂移游戏", enhancedPrompt: expandedLong });
     await Promise.resolve();
@@ -2312,6 +2319,7 @@ describe("AI Enhance Prompt UI & Plan Mode DirectorSpec rendering", () => {
     expect(dom.composerInput.value.length).toBeGreaterThan(10_000);
     expect(dom.composerInput.style.height).toBe("260px");
     expect(dom.btnComposerEnhanceUndo.classList.contains("hidden")).toBe(false);
+    expect(submitAgentTurn).not.toHaveBeenCalled();
 
     // Click Undo -> restores exact original text and hides Undo chip
     dom.btnComposerEnhanceUndo.click();
@@ -2327,18 +2335,88 @@ describe("AI Enhance Prompt UI & Plan Mode DirectorSpec rendering", () => {
     expect(dom.btnComposerEnhance.classList.contains("is-busy")).toBe(false);
     expect(dom.composerInput.value).toBe("做一个 3D 卡通卡丁车漂移游戏");
 
-    // First-turn short-prompt auto-enhance (default ON) runs automatically on blank project submit
-    enhancePrompt.mockResolvedValueOnce({
-      originalPrompt: "做一个 3D 卡通卡丁车漂移游戏",
-      enhancedPrompt: expandedLong,
-    });
-    await turns.handleComposerSubmit();
+    const original = "做一个 3D 卡通卡丁车漂移游戏";
+    const auto = turns.handleComposerSubmit();
     expect(enhancePrompt).toHaveBeenLastCalledWith(
-      expect.objectContaining({ prompt: "做一个 3D 卡通卡丁车漂移游戏", scope: "first-playable" }),
+      expect.objectContaining({ prompt: original, scope: "first-playable" }),
     );
-    expect(submitAgentTurn).toHaveBeenCalledWith(
-      expect.objectContaining({ prompt: expandedLong, originalPrompt: "做一个 3D 卡通卡丁车漂移游戏" }),
+    const autoId = (enhancePrompt.mock.lastCall as unknown as [{ requestId: string }])[0].requestId;
+    for (const cb of studioEventListeners) cb({ event: { type: "enhance_prompt_delta", requestId: autoId, delta: "半截", totalChars: 2 } });
+    dom.btnComposerSend.click();
+    await turns.handleComposerSubmit();
+    expect(submitAgentTurn).not.toHaveBeenCalled();
+    resolveEnhance({ originalPrompt: original, enhancedPrompt: expandedLong });
+    await auto;
+    expect(submitAgentTurn).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ prompt: expandedLong, originalPrompt: original }),
     );
+    submitAgentTurn.mockClear();
+
+    const failed = turns.handleComposerSubmit();
+    await turns.handleComposerSubmit();
+    rejectEnhance(new Error("provider failure"));
+    await failed;
+    expect(submitAgentTurn).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ prompt: original }));
+    submitAgentTurn.mockClear();
+
+    const cancelled = turns.handleComposerSubmit();
+    dom.btnComposerEnhance.click();
+    resolveEnhance({ originalPrompt: original, enhancedPrompt: expandedLong });
+    await cancelled;
+    expect(dom.composerInput.value).toBe(original);
+    expect(submitAgentTurn).not.toHaveBeenCalled();
+
+    const edited = turns.handleComposerSubmit();
+    dom.composerInput.value = "新输入，不要覆盖";
+    dom.composerInput.dispatchEvent({ type: "input" });
+    resolveEnhance({ originalPrompt: original, enhancedPrompt: expandedLong });
+    await edited;
+    expect(dom.composerInput.value).toBe("新输入，不要覆盖");
+    expect(submitAgentTurn).not.toHaveBeenCalled();
+
+    dom.composerInput.value = original;
+    dom.btnComposerEnhance.click();
+    const staleManual = resolveEnhance;
+    dom.composerInput.value = "手动扩写时写的新稿";
+    dom.composerInput.dispatchEvent({ type: "input" });
+    staleManual({ originalPrompt: original, enhancedPrompt: expandedLong });
+    await Promise.resolve();
+    expect(dom.composerInput.value).toBe("手动扩写时写的新稿");
+    expect(submitAgentTurn).not.toHaveBeenCalled();
+
+    dom.composerInput.value = original;
+    const oldProject = state.project.snapshot!;
+    const switched = turns.handleComposerSubmit();
+    state.project.snapshot = { ...oldProject, projectSessionId: "other-session" };
+    dom.composerInput.value = "另一个项目的草稿";
+    rejectEnhance(new Error("late failure"));
+    await switched;
+    expect(dom.composerInput.value).toBe("另一个项目的草稿");
+    expect(submitAgentTurn).not.toHaveBeenCalled();
+    state.project.snapshot = oldProject;
+
+    dom.composerInput.value = original;
+    const attachmentChanged = turns.handleComposerSubmit();
+    turns.setDraftAttachments("workspace", [{ id: "replacement", mediaType: "image/png", dataUrl: "data:image/png;base64,AA==" }]);
+    resolveEnhance({ originalPrompt: original, enhancedPrompt: expandedLong });
+    await attachmentChanged;
+    expect(turns.getDraftAttachments("workspace")).toHaveLength(1);
+    expect(submitAgentTurn).not.toHaveBeenCalled();
+    turns.clearDraftAttachments("workspace");
+
+    dom.composerInput.value = "不要生图，做一个墨色拼图。";
+    const planOriginal = dom.composerInput.value;
+    dom.btnComposerEnhance.click();
+    resolveEnhance({ originalPrompt: planOriginal, enhancedPrompt: "做好拖动和吸附。" });
+    await Promise.resolve();
+    dom.composerInput.value += " 用触控验证。";
+    dom.composerInput.dispatchEvent({ type: "input" });
+    turns.setComposerMode("plan");
+    await turns.handleComposerSubmit();
+    expect(submitPlanTurn).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      prompt: "做好拖动和吸附。 用触控验证。", originalPrompt: planOriginal,
+    }));
+    turns.setComposerMode("execute");
     // Subsequent turns after v1 (previewRev >= 1) skip auto-enhance even when toggle stays ON
     enhancePrompt.mockClear();
     submitAgentTurn.mockClear();
@@ -4039,11 +4117,14 @@ describe("Wave B Frontend Experience (Cut 1 / Cut 3 / Cut 4 / Cut 5)", () => {
       expect(dom.composerInput.value).toBe(shortIdea);
     }
 
+    dom.btnComposerSend.click();
+    await turns.handleComposerSubmit();
+    expect(submitAgentTurn).not.toHaveBeenCalled();
     resolveEnhance({ originalPrompt: shortIdea, enhancedPrompt: verboseSpec });
     await submitPromise;
 
     // Backend receives the enhanced director spec, while visible user chat bubble stays clean & concise
-    expect(submitAgentTurn).toHaveBeenCalledWith(
+    expect(submitAgentTurn).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ prompt: verboseSpec, originalPrompt: shortIdea }),
     );
     expect(addNote).toHaveBeenCalledWith("user", shortIdea, expect.any(Object));

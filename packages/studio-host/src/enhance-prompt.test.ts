@@ -541,7 +541,9 @@ describe("StudioHost.enhancePrompt & Plan Mode directorSpec wiring", () => {
   it("wires directorSpec through submitPlanTurn -> approvedPlanContext -> submitAgentTurn and appends verificationChecklist to candidate reviewContext", async () => {
     const projectDir = await makeTempDir("pm-plan-director-spec-");
     let planSystemPrompt = "";
+    let planningUserPrompt = "";
     let executeUserPrompt = "";
+    let blockedMediaKinds: CodingRunRequest["blockedMediaKinds"];
     let candidateReviewContext: StudioCandidatePlaytestResult["reviewContext"];
 
     const directorSpec: DirectorSpec = {
@@ -578,6 +580,7 @@ describe("StudioHost.enhancePrompt & Plan Mode directorSpec wiring", () => {
           async run(req) {
             if (req.mode === "plan") {
               planSystemPrompt = req.systemPrompt;
+              planningUserPrompt = req.userPrompt;
               return {
                 attemptId: req.attemptId,
                 disposition: "settled",
@@ -608,6 +611,7 @@ describe("StudioHost.enhancePrompt & Plan Mode directorSpec wiring", () => {
             }
 
             executeUserPrompt = req.userPrompt;
+            blockedMediaKinds = req.blockedMediaKinds;
 
             // Persist directorSpec into candidate workspace's design-constraints.json and invoke candidate playtest
             const constraintsPath = path.join(req.workspaceDir, "design-constraints.json");
@@ -661,6 +665,7 @@ describe("StudioHost.enhancePrompt & Plan Mode directorSpec wiring", () => {
 
     // 1. Submit a Plan Mode turn with a >12,000-character prompt (verifies lifted SubmitPlanTurnRequestSchema cap!)
     const longPlanPrompt = "规划一个山顶高架桥漂移赛车玩法升级。" + "细节要求与物理参数。".repeat(1400);
+    const originalPrompt = "规划一个山顶高架桥漂移玩法升级，不要生图。";
     expect(longPlanPrompt.length).toBeGreaterThan(12_000);
     const planRes = await host.submitPlanTurn({
       projectId: created.project.projectId,
@@ -668,10 +673,14 @@ describe("StudioHost.enhancePrompt & Plan Mode directorSpec wiring", () => {
       expectedRevision: created.pointers.previewRev ?? 0,
       expectedCasVersion: created.pointers.casVersion,
       prompt: longPlanPrompt,
+      originalPrompt,
     });
 
     expect(planRes.ok).toBe(true);
     expect(planRes.plan?.directorSpec).toEqual(directorSpec);
+    expect(planRes.plan?.prompt).toBe(originalPrompt);
+    expect(planningUserPrompt).toContain(`[Creator's Original Request]\n${originalPrompt}`);
+    expect(planningUserPrompt).toContain(`[Supplemental draft]\n${longPlanPrompt}`);
     expect(planSystemPrompt).toContain("directorSpec");
     expect(planSystemPrompt).toContain("openingShot");
     expect(planSystemPrompt).toContain("verificationChecklist");
@@ -683,7 +692,7 @@ describe("StudioHost.enhancePrompt & Plan Mode directorSpec wiring", () => {
       projectSessionId: created.projectSessionId,
       expectedRevision: created.pointers.previewRev ?? 0,
       expectedCasVersion: created.pointers.casVersion,
-      prompt: longPlanPrompt,
+      prompt: "AI 可以生图。",
       approvedPlanId: planRes.plan!.planId,
       maxAiRepairRounds: 0,
     });
@@ -692,6 +701,9 @@ describe("StudioHost.enhancePrompt & Plan Mode directorSpec wiring", () => {
     const expectedBlock = formatDirectorSpecPromptBlock(directorSpec);
     expect(expectedBlock).toContain("[Director Production Specification — MUST HONOR]");
     expect(executeUserPrompt).toContain(expectedBlock);
+    expect(executeUserPrompt).toContain(`[Creator's Original Request]\n${originalPrompt}`);
+    expect(executeUserPrompt).toContain(`[Supplemental draft]\n${longPlanPrompt}`);
+    expect(blockedMediaKinds).toEqual(["image"]);
     expect(executeUserPrompt).toContain(directorSpec.openingShot!);
     expect(executeUserPrompt).toContain(directorSpec.moduleContract!);
     expect(executeUserPrompt).toContain("Animated red viaduct tram crossing every 14 seconds");

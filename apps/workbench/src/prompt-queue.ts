@@ -6,6 +6,7 @@ export interface QueuedPromptItem {
   id: string;
   projectSessionId: string;
   prompt: string;
+  supplementalPrompt?: string;
   mode: PromptQueueMode;
   attachments: readonly UserPromptImageAttachment[];
   selectedObject?: StableObjectRef;
@@ -15,6 +16,7 @@ export interface QueuedPromptItem {
 export interface EnqueuePromptInput {
   projectSessionId: string;
   prompt: string;
+  supplementalPrompt?: string;
   mode?: PromptQueueMode;
   attachments?: readonly UserPromptImageAttachment[];
   selectedObject?: StableObjectRef;
@@ -54,6 +56,7 @@ function cloneQueuedItem(item: QueuedPromptItem): QueuedPromptItem {
     id: item.id,
     projectSessionId: item.projectSessionId,
     prompt: item.prompt,
+    ...(item.supplementalPrompt ? { supplementalPrompt: item.supplementalPrompt } : {}),
     mode: item.mode,
     attachments: item.attachments.map(cloneAttachment),
     ...(item.selectedObject !== undefined
@@ -100,6 +103,7 @@ export class PromptQueueController {
 
     const item: QueuedPromptItem = {
       id: this.idFactory(),
+      ...(input.supplementalPrompt ? { supplementalPrompt: input.supplementalPrompt } : {}),
       projectSessionId,
       prompt,
       mode: input.mode ?? "execute",

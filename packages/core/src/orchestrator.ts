@@ -1080,7 +1080,9 @@ export class TurnOrchestrator {
                   ? buildResumeInterruptedPrompt(command, options.resumeFromCandidateSourceRev)
                   : buildUserPrompt(command);
             const userPrompt = [
-              baseUserPrompt,
+              options?.visibleUserPrompt && options.visibleUserPrompt !== command.prompt
+                ? `[Creator's Original Request]\n${options.visibleUserPrompt}\n\n[Supplemental draft]\n${baseUserPrompt}`
+                : baseUserPrompt,
               options?.approvedPlanContext,
             ].filter(Boolean).join("\n\n");
 

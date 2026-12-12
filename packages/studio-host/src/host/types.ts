@@ -537,6 +537,7 @@ export interface PendingPlan {
   projectSessionId: string;
   baseCasVersion: number;
   plan: ExecutionPlanProposal;
+  supplementalPrompt?: string;
   invokedSkillsFingerprint: string;
   selectedObject?: SubmitPlanTurnRequest["selectedObject"];
   questionnaireAnswers?: SubmitPlanTurnRequest["questionnaireAnswers"];

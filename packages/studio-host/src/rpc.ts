@@ -525,6 +525,7 @@ export const SubmitPlanTurnRequestSchema = z
   .object({
     ...ProjectSessionFields,
     prompt: z.string().trim().min(1),
+    originalPrompt: z.string().trim().min(1).optional(),
     expectedRevision: z.number().int().nonnegative(),
     expectedCasVersion: SafeNonNegativeIntSchema,
     selectedObject: StableObjectRefSchema.optional(),
