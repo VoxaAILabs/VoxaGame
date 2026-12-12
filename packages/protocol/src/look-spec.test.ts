@@ -716,6 +716,27 @@ describe("Pixel Diorama 3D LookSpec routing & Director Production Specification"
     expect(buildDirectorPromptEnhancerMessages({ rawPrompt }).systemPrompt).not.toContain("FIRST PLAYABLE SCOPE");
   });
 
+  it("directs a playable sequence with adjustable tuning without imposing the full production inventory", () => {
+    const rawPrompt = "我想要一个开飞机的游戏";
+    const first = buildDirectorPromptEnhancerMessages({ rawPrompt, scope: "first-playable" });
+    expect(first.userPrompt).toContain(rawPrompt);
+    expect(first.systemPrompt).toMatch(/creator requirements only[\s\S]+director's proposal[\s\S]+one complete, replayable scenario/);
+    expect(first.systemPrompt).toContain("camera follows and landmarks guide the route");
+    expect(first.systemPrompt).toContain("equivalent touch gestures");
+    expect(first.systemPrompt).toContain("response on release and collision recovery");
+    expect(first.systemPrompt).toContain("starting value or range with units");
+    expect(first.systemPrompt).toContain("Keep suggested values out of creator requirements and pass criteria");
+    expect(first.systemPrompt).toContain("distinct sound where allowed");
+    expect(first.systemPrompt).toContain("real desktop and touch input sequences");
+    expect(first.systemPrompt).toContain("repeated restarts restore fresh state");
+    expect(first.systemPrompt).not.toMatch(/CONTENT INVENTORY|ASSET PLAN|KART FIRST PLAYABLE/);
+
+    const full = buildDirectorPromptEnhancerMessages({ rawPrompt });
+    expect(full.systemPrompt).toContain("PROGRESSION ARC & CONTENT INVENTORY");
+    expect(full.systemPrompt).toContain("ASSET PLAN");
+    expect(full.systemPrompt).not.toContain("FIRST PLAYABLE SCOPE");
+  });
+
   it("honors negative and background kart mentions alongside positive kart gameplay", () => {
     const negative = "不要卡丁车，不要 3D。做水墨风 2D 拼图，只用程序绘制，不用 AI 素材。";
     const prepare = (rawPrompt: string) => buildDirectorPromptEnhancerMessages({
@@ -723,6 +744,9 @@ describe("Pixel Diorama 3D LookSpec routing & Director Production Specification"
     }).systemPrompt;
     expect(prepare(negative)).not.toMatch(/KART FIRST PLAYABLE|drift → charge|scene-backdrop/);
     expect(prepare(negative)).toContain("Draw the artwork in code");
+    expect(prepare(negative)).toContain("clear spacing and state cues");
+    expect(prepare(negative)).toContain("select, cancel where applicable, commit");
+    expect(prepare(negative)).toContain("Exclude them from requirements and the binding directorSpec");
     expect(prepare("不要 3D 卡丁车，做水墨 2D 拼图。")).not.toContain("KART FIRST PLAYABLE");
     expect(prepare("No karts. Build a puzzle. A kart is on the poster.")).not.toContain("KART FIRST PLAYABLE");
     expect(prepare("不要公路赛车。做原创卡丁车竞速，不要 AI 对手。")).toContain("drift → charge → exit boost");
@@ -735,7 +759,10 @@ describe("Pixel Diorama 3D LookSpec routing & Director Production Specification"
       rawPrompt: "做 2D 音游，首版必须有练习、计分两种模式，各一首歌；练习可重试，计分命中率达 80% 过关。", scope: "first-playable",
     });
     expect(modes.systemPrompt).toContain("Include every explicitly requested mode");
+    expect(modes.systemPrompt).toContain("Preserve exact numbers, units");
+    expect(modes.systemPrompt).toContain("input window and judgment");
     expect(modes.userPrompt).toContain("练习、计分两种模式，各一首歌");
+    expect(modes.userPrompt).toContain("计分命中率达 80% 过关");
     const edit = buildDirectorPromptEnhancerMessages({
       rawPrompt: "Use the Pixel Dash template, only move the restart button up by 12 px. Keep the gameplay and art unchanged.", scope: "edit",
     });

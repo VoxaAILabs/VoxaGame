@@ -212,7 +212,8 @@ function buildBlankGuidance(
   return [
     "Develop an original game around the creator's idea. Lock genre-native verbs, `genreAnchor`, `progressionArc`, and `assetPlan` in design-constraints.json (never force a stock 30s timer/racing loop on other genres); use visualDirection for art choices.",
     "First-2-seconds opening shot & live world menu: frame desktop and 9:16 mobile for the genre, floating a crisp title over a live moving attract-mode scene while keeping post-Start play strictly player-controlled with zero auto-driving. Prioritize camera-facing silhouettes/motion (e.g. third-person hero back, shoulders, tail).",
-    "Contract-first & single-table coupling: lock coordinates/state/events up front and drive physics, VFX, audio, and UI from one shared table. Ship one polished, replayable slice first (start, core decision with feedback, result, replay). Explicit creator requirements and approved plans govern larger scope; omit optional follow-ups.",
+    "Contract-first & single-table coupling: lock coordinates/state/events up front and drive physics, VFX, audio, and UI from one shared table. Ship one polished, replayable slice first (start, core decision with feedback, result, replay). Explicit creator requirements and approved plans govern scope. Preserve every requested mode, number, unit and exclusion. Treat unapproved director suggestions as adjustable defaults and omit optional follow-ups.",
+    "Use framing, contrast and unobstructed touch targets to reveal the next action. For steering, tune each axis and release response and keep route cues in view. For choices, distinguish selection, cancellation and confirmation. For timed actions, sync input windows to cues. Tie visible and permitted audio feedback to actual state changes.",
     "Make the first action discoverable on desktop and portrait, explain blocked actions without consuming progress, and match hints to active input. Use `createCheckpointRetryNotice` (`@pressmake/game-sdk`) for browser checkpoint retries; use `createGameUndoHistory` only when puzzle Undo is requested.",
     project.archetypeId
       ? isThree3d
@@ -223,7 +224,7 @@ function buildBlankGuidance(
       ? "Godot export supplies the web hook and start/restart buttons. In GDScript use `JavaScriptBridge.get_interface('__PRESSMAKE_GODOT__')`, `getInitialSeedStr()`, `consumePendingCommand()`, and `publishSnapshot(JSON.stringify(snapshot))` per physics tick."
       : "",
     "Write design-constraints.json.experienceProbe for the core interaction and Assert its player-visible consequence; append verified probes to `regressionProbes` (`{action,expected,desktop,mobile,metric?,settleMs?:0..1500}`, 1..6 typed steps of `tap`/`drag`/`key`/`chord`/`multiTap`/`wait`, normalized coords or `{target}`, `holdMs<=1500`, `until` `<=5000ms`/`<=12000ms`). Record failure modes in design-constraints.json.directorSpec.verificationChecklist.",
-    `Call ${playtestCandTool} with both viewports after the core action works, fix the most damaging visible defect, and re-verify. Keep the native entry point and place shipped media under assets/.`,
+    `Call ${playtestCandTool} with both viewports after the core action works, fix the most damaging visible defect, and re-verify. Use real desktop and touch inputs to check each required mode, applicable recovery, a reachable ending that triggers once and clean repeated restarts. Keep the native entry point and place shipped media under assets/.`,
   ]
     .filter(Boolean)
     .join("\n");

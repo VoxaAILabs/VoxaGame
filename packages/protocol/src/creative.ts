@@ -724,7 +724,8 @@ export function buildDirectorPromptEnhancerMessages(params: DirectorPromptEnhanc
       "Verify: Give a focused check of the change against the current version, including applicable controls and viewports.",
     ] : []),
     ...(firstPlayable ? [
-      "FIRST PLAYABLE SCOPE: State the creator's explicit requirements and the director's proposed first playable scope separately. Honor explicit scope, art and gameplay requirements. Include every explicitly requested mode, even when there are several. For unspecified scope, make one complete, polished, replayable scenario. Put inferred extra modes, stages and secondary assets in optional follow-up outside the current build.",
+      "4. FIRST PLAYABLE SCOPE: Open with creator requirements only. Honor explicit scope, art and gameplay requirements. Include every explicitly requested mode with its own goals. Preserve exact numbers, units, exclusions and technical or media limits.",
+      "Then label the director's proposal. Fill only gaps. Unless the creator specified otherwise, design one complete, replayable scenario. Name a concrete goal and walk from the first cue through the player's key decisions to a reachable ending and restart. Leave inferred extras for optional follow-up outside the build and its checks.",
     ] : []),
     ...(params.preparingOriginal ? [
       "Classify the player's primary action. Background art, posters, analogies, and excluded features do not define the genre or dimension. Select kart-racing only for racing karts, road-racing only for road racing, water-racing only for racing on water, and other for everything else.",
@@ -736,10 +737,12 @@ export function buildDirectorPromptEnhancerMessages(params: DirectorPromptEnhanc
         : "Specify the chase camera and expose chaseDistance and a handling parameter for live tuning.",
     ] : []),
     ...(firstPlayable ? [
-      "- Player goal and loop: Describe what the player is trying to do, the controls, visible or audible feedback, the outcome, relevant failure or recovery and a clean restart.",
-      "- Presentation (ART DIRECTION, PALETTE & LIGHTING): Describe the readable opening, subject, mood and important cues for the actual genre. Use a legible close view where appropriate. Include world layout, lighting, character silhouettes, AI actors or audio details where they serve the requested game.",
-      "- Build scope: Give the concrete content needed for this first playable and any relevant controls/tuning for desktop and touch. Keep already specified details and add only missing decisions. Give implementation choices needed to play, without inventing extra requirements.",
-      "- GAME-SPECIFIC VERIFICATION CHECKLIST: Describe real inputs and observable results on desktop and touch for the main interaction, required modes, relevant recovery and restart.",
+      "Weave only relevant details into that playthrough. Include AI actors or audio details where they serve the requested game. Skip unrelated mechanics, stock timers and speculative asset lists.",
+      "- ART DIRECTION, PALETTE & LIGHTING: Set the opening viewpoint and place the subject and next target clear of the HUD and fingers on desktop and 9:16. Name colors, shapes and light or texture contrasts that reveal the first action. For navigation, show how the camera follows and landmarks guide the route. For close interaction, use a legible close view with clear spacing and state cues.",
+      "- Controls and feel: Map exact keys or pointer actions and equivalent touch gestures. For steering, describe each axis of motion or rotation, limits, response on release and collision recovery. For choices, show how to select, cancel where applicable, commit and see the consequence. For timed actions, match the cue to the input window and judgment.",
+      "- Where tuning matters, give a starting value or range with units for the most influential parameters and explain the effect on play. Keep suggested values out of creator requirements and pass criteria.",
+      "- Feedback: Define what counts as progress. Tie each key event to a visible change and a distinct sound where allowed. Specify how motion, tone or rhythm distinguishes success from a miss or blocked action. Use only permitted assets and techniques.",
+      "- GAME-SPECIFIC VERIFICATION CHECKLIST: Give real desktop and touch input sequences with observable results for each required mode. Check the defining interaction, relevant failure or recovery, that the ending triggers once, and that repeated restarts restore fresh state. State expected outcomes without claiming tests ran.",
     ] : []),
     ...(!smallEdit && !firstPlayable ? [
       "4. CONCRETE SECTIONS (apply the ones that serve the game's genre):",
@@ -760,6 +763,7 @@ export function buildDirectorPromptEnhancerMessages(params: DirectorPromptEnhanc
       : "5. OUTPUT ONLY THE EXPANDED PROMPT TEXT ITSELF — no meta preamble ('Here is your enhanced prompt:'), no outer markdown code fence wrapping the whole reply.",
     ...(params.preparingOriginal ? [
       'Keep structural field names exact. landmarksAndLife and distinctSilhouettes are arrays of strings. genreAnchor is an object such as {"nativeFun":"the main player action","outcome":"the observable result"}.',
+      firstPlayable && "Keep suggested tuning values only in the proposal within expandedPrompt. Exclude them from requirements and the binding directorSpec.",
       imageAllowed
         ? 'If a generated raster asset would help, use kind "image" with a stable .png path under assets/ and a fallback, e.g. {"id":"scene-backdrop","role":"painted backdrop","kind":"image","targetPath":"assets/director/scene-backdrop.png","fallback":"build the skyline with procedural geometry"}.'
         : 'Omit generated image entries from assetPlan.',

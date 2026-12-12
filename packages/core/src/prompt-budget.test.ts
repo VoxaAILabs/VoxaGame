@@ -103,6 +103,10 @@ describe("prompt-budget — KV-cache layering, turnKind scoping & unified tool s
 
     expect(createPrompt).toContain("Develop an original game around the creator's idea.");
     expect(createPrompt).toContain("First-2-seconds opening shot & live world menu");
+    expect(createPrompt).toContain("Preserve every requested mode, number, unit and exclusion");
+    expect(createPrompt).toContain("director suggestions as adjustable defaults");
+    expect(createPrompt).toContain("real desktop and touch inputs");
+    expect(createPrompt).toContain("clean repeated restarts");
 
     for (const followUp of [editPrompt, repairPrompt]) {
       expect(followUp).toContain("Edit-mode invariants");
@@ -111,6 +115,7 @@ describe("prompt-budget — KV-cache layering, turnKind scoping & unified tool s
       expect(followUp).toContain('pressmake_verify (action: "playtest_candidate")');
       expect(followUp).not.toContain("Develop an original game around the creator's idea.");
       expect(followUp).not.toContain("First-2-seconds opening shot & live world menu");
+      expect(followUp).not.toContain("director suggestions as adjustable defaults");
       expect(followUp.length).toBeLessThan(createPrompt.length * 0.55);
     }
   });
