@@ -11,6 +11,22 @@ import {
 } from "./plan-ci-matrix.mjs";
 
 const tempDirs: string[] = [];
+const WINDOWS_X64 = { label: "Windows x64", os: "windows-latest", platform: "windows" };
+const MACOS_ARM64 = { label: "macOS arm64", os: "macos-latest", platform: "macos" };
+const LINUX_X64 = { label: "Linux x64", os: "ubuntu-latest", platform: "linux" };
+
+function browserShard(platform: typeof WINDOWS_X64, shard: string) {
+  return { ...platform, shard, script: `test:ci:${shard}` };
+}
+
+const fullPrBrowserShards = [
+  browserShard(WINDOWS_X64, "host-core"),
+  browserShard(WINDOWS_X64, "playtest-core"),
+  browserShard(WINDOWS_X64, "workbench-cli"),
+  browserShard(MACOS_ARM64, "host-templates"),
+  browserShard(MACOS_ARM64, "host-warehouse"),
+  browserShard(MACOS_ARM64, "playtest-pilots"),
+];
 
 function makeTempDir(prefix: string): string {
   const dir = mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -74,7 +90,7 @@ describe("plan-ci-matrix", () => {
     expect(sdkGuidePlan.tier).toBe("full");
   });
 
-  it("Tier 2: runs only fast Linux Build/Unit for static media, covers, i18n, and css changes", () => {
+  it("Tier 2: runs only Windows x64 Build/Unit for static media, covers, i18n, and css changes", () => {
     const plan = planCiMatrix({
       eventName: "pull_request",
       changedFiles: [
@@ -91,7 +107,7 @@ describe("plan-ci-matrix", () => {
     expect(plan.run_unit_and_typecheck).toBe(true);
     expect(plan.run_browser_gates).toBe(false);
     expect(plan.run_package_and_smoke).toBe(false);
-    expect(plan.platforms).toEqual([{ label: "Linux x64", os: "ubuntu-latest", platform: "linux" }]);
+    expect(plan.platforms).toEqual([WINDOWS_X64]);
     expect(plan.browser_shards).toEqual([]);
   });
 
@@ -105,15 +121,9 @@ describe("plan-ci-matrix", () => {
     expect(plan.run_unit_and_typecheck).toBe(true);
     expect(plan.run_browser_gates).toBe(true);
     expect(plan.run_package_and_smoke).toBe(false);
-    expect(plan.platforms).toEqual([{ label: "Linux x64", os: "ubuntu-latest", platform: "linux" }]);
+    expect(plan.platforms).toEqual([WINDOWS_X64]);
     expect(plan.browser_shards).toEqual([
-      {
-        label: "Linux x64",
-        os: "ubuntu-latest",
-        platform: "linux",
-        shard: "workbench-cli",
-        script: "test:ci:workbench-cli",
-      },
+      browserShard(WINDOWS_X64, "workbench-cli"),
     ]);
   });
 
@@ -126,7 +136,8 @@ describe("plan-ci-matrix", () => {
       ],
     });
     expect(catalogTemplate.tier).toBe("targeted");
-    expect(catalogTemplate.browser_shards.map((s) => s.shard)).toEqual(["host-templates"]);
+    expect(catalogTemplate.platforms).toEqual([WINDOWS_X64]);
+    expect(catalogTemplate.browser_shards).toEqual([browserShard(MACOS_ARM64, "host-templates")]);
     expect(catalogTemplate.run_package_and_smoke).toBe(false);
 
     const warehouseTemplate = planCiMatrix({
@@ -134,9 +145,9 @@ describe("plan-ci-matrix", () => {
       changedFiles: ["packages/engines/three-3d/templates/toy-warehouse-night-race/src/main.ts"],
     });
     expect(warehouseTemplate.tier).toBe("targeted");
-    expect(warehouseTemplate.browser_shards.map((s) => s.shard)).toEqual([
-      "host-templates",
-      "host-warehouse",
+    expect(warehouseTemplate.browser_shards).toEqual([
+      browserShard(MACOS_ARM64, "host-templates"),
+      browserShard(MACOS_ARM64, "host-warehouse"),
     ]);
 
     const pilotTemplate = planCiMatrix({
@@ -144,9 +155,9 @@ describe("plan-ci-matrix", () => {
       changedFiles: ["packages/engines/three-3d/templates/harbor-post-pilot/src/main.ts"],
     });
     expect(pilotTemplate.tier).toBe("targeted");
-    expect(pilotTemplate.browser_shards.map((s) => s.shard)).toEqual([
-      "host-templates",
-      "playtest-pilots",
+    expect(pilotTemplate.browser_shards).toEqual([
+      browserShard(MACOS_ARM64, "host-templates"),
+      browserShard(MACOS_ARM64, "playtest-pilots"),
     ]);
   });
 
@@ -156,14 +167,14 @@ describe("plan-ci-matrix", () => {
       changedFiles: ["packages/playtest/src/runner.ts"],
     });
     expect(playtestPlan.tier).toBe("targeted");
-    expect(playtestPlan.browser_shards.map((s) => s.shard)).toEqual(["playtest-core"]);
+    expect(playtestPlan.browser_shards).toEqual([browserShard(WINDOWS_X64, "playtest-core")]);
 
     const hostPlan = planCiMatrix({
       eventName: "pull_request",
       changedFiles: ["packages/studio-host/src/host.ts"],
     });
     expect(hostPlan.tier).toBe("targeted");
-    expect(hostPlan.browser_shards.map((s) => s.shard)).toEqual(["host-core"]);
+    expect(hostPlan.browser_shards).toEqual([browserShard(WINDOWS_X64, "host-core")]);
 
     const cloudPlan = planCiMatrix({
       eventName: "pull_request",
@@ -172,6 +183,8 @@ describe("plan-ci-matrix", () => {
     expect(cloudPlan.tier).toBe("targeted");
     expect(cloudPlan.run_unit_and_typecheck).toBe(true);
     expect(cloudPlan.run_browser_gates).toBe(false);
+    expect(cloudPlan.run_package_and_smoke).toBe(false);
+    expect(cloudPlan.platforms).toEqual([WINDOWS_X64]);
     expect(cloudPlan.browser_shards).toEqual([]);
 
     const agentCliPlan = planCiMatrix({
@@ -179,7 +192,32 @@ describe("plan-ci-matrix", () => {
       changedFiles: ["packages/agent/src/tools.ts", "cli/src/index.ts"],
     });
     expect(agentCliPlan.tier).toBe("targeted");
-    expect(agentCliPlan.browser_shards.map((s) => s.shard)).toEqual(["workbench-cli"]);
+    expect(agentCliPlan.browser_shards).toEqual([browserShard(WINDOWS_X64, "workbench-cli")]);
+  });
+
+  it("Tier 3: combines core and heavy shards once each without adding a package job", () => {
+    const plan = planCiMatrix({
+      eventName: "pull_request",
+      ref: "refs/pull/42/merge",
+      changedFiles: [
+        "packages/engines/three-3d/src/index.ts",
+        "packages/engines/three-3d/templates/toy-warehouse-night-race/src/main.ts",
+      ],
+    });
+
+    expect(plan).toMatchObject({
+      tier: "targeted",
+      run_unit_and_typecheck: true,
+      run_browser_gates: true,
+      run_package_and_smoke: false,
+    });
+    expect(plan.platforms).toEqual([WINDOWS_X64]);
+    expect(plan.browser_shards).toEqual([
+      browserShard(WINDOWS_X64, "host-core"),
+      browserShard(WINDOWS_X64, "playtest-core"),
+      browserShard(MACOS_ARM64, "host-templates"),
+      browserShard(MACOS_ARM64, "host-warehouse"),
+    ]);
   });
 
   it("applies smart pruning on push to main as well (e.g. merged cover PR)", () => {
@@ -192,6 +230,7 @@ describe("plan-ci-matrix", () => {
     expect(pushCoverPlan.run_unit_and_typecheck).toBe(true);
     expect(pushCoverPlan.run_browser_gates).toBe(false);
     expect(pushCoverPlan.run_package_and_smoke).toBe(false);
+    expect(pushCoverPlan.platforms).toEqual([LINUX_X64]);
   });
 
   it.each([
@@ -215,11 +254,11 @@ describe("plan-ci-matrix", () => {
     expect(plan.run_unit_and_typecheck).toBe(true);
     expect(plan.run_browser_gates).toBe(true);
     expect(plan.run_package_and_smoke).toBe(true);
-    expect(plan.platforms).toEqual([{ label: "Windows x64", os: "windows-latest", platform: "windows" }]);
-    expect(plan.browser_shards).toHaveLength(6);
+    expect(plan.platforms).toEqual([WINDOWS_X64]);
+    expect(plan.browser_shards).toEqual(fullPrBrowserShards);
   });
 
-  it("Tier 4: triggers full CI on workflow_dispatch full_ci=true, release tags, and missing diff fallback", () => {
+  it("Tier 4: preserves full CI on workflow_dispatch and release tags", () => {
     const manualFull = planCiMatrix({
       eventName: "workflow_dispatch",
       ref: "refs/heads/main",
@@ -227,7 +266,14 @@ describe("plan-ci-matrix", () => {
       changedFiles: ["README.md"],
     });
     expect(manualFull.tier).toBe("full");
-    expect(manualFull.browser_shards).toHaveLength(6);
+    expect(manualFull.browser_shards).toEqual([
+      browserShard(WINDOWS_X64, "host-core"),
+      browserShard(WINDOWS_X64, "playtest-core"),
+      browserShard(WINDOWS_X64, "workbench-cli"),
+      browserShard(LINUX_X64, "host-templates"),
+      browserShard(LINUX_X64, "host-warehouse"),
+      browserShard(LINUX_X64, "playtest-pilots"),
+    ]);
     expect(manualFull.run_package_and_smoke).toBe(true);
 
     const allPlatforms = planCiMatrix({
@@ -254,21 +300,27 @@ describe("plan-ci-matrix", () => {
       "Windows x64",
       "Windows arm64",
     ]);
+  });
 
-    const diffFailed = planCiMatrix({
+  it.each([
+    { changedFiles: null, reason: "changed files unavailable" },
+    { changedFiles: [], reason: "empty changed file list" },
+  ])("Tier 4: falls back to the full PR matrix when $reason", ({ changedFiles, reason }) => {
+    const plan = planCiMatrix({
       eventName: "pull_request",
       ref: "refs/pull/99/merge",
-      changedFiles: null,
+      changedFiles,
     });
-    expect(diffFailed.tier).toBe("full");
-    expect(diffFailed.run_package_and_smoke).toBe(true);
-    expect(diffFailed.browser_shards).toHaveLength(6);
 
-    const emptyDiffFallback = planCiMatrix({
-      eventName: "pull_request",
-      changedFiles: [],
+    expect(plan).toMatchObject({
+      tier: "full",
+      reason: `${reason} (safe fallback to full CI)`,
+      run_unit_and_typecheck: true,
+      run_browser_gates: true,
+      run_package_and_smoke: true,
     });
-    expect(emptyDiffFallback.tier).toBe("full");
+    expect(plan.platforms).toEqual([WINDOWS_X64]);
+    expect(plan.browser_shards).toEqual(fullPrBrowserShards);
   });
 
   it("detects changed files via git for pull_request and push, and falls back safely on invalid SHAs", () => {
@@ -356,7 +408,7 @@ describe("plan-ci-matrix", () => {
     expect(out).toContain("run_unit_and_typecheck=true\n");
     expect(out).toContain("run_browser_gates=false\n");
     expect(out).toContain("run_package_and_smoke=false\n");
-    expect(out).toContain('platforms=[{"label":"Linux x64","os":"ubuntu-latest","platform":"linux"}]\n');
+    expect(out).toContain(`platforms=${JSON.stringify([WINDOWS_X64])}\n`);
     expect(out).toContain("browser_shards=[]\n");
 
     const summary = readFileSync(summaryFile, "utf8");

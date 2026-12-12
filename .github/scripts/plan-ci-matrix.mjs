@@ -43,8 +43,6 @@ export const ALL_SHARD_DEFS = Object.freeze([
   ...HEAVY_WEBGL_SHARDS,
 ]);
 
-const SHARD_SCRIPT_MAP = new Map(ALL_SHARD_DEFS.map((entry) => [entry.shard, entry.script]));
-
 const PILOT_TEMPLATE_NAMES = new Set([
   "harbor-post-pilot",
   "clockwork-puzzle-pilot",
@@ -249,7 +247,7 @@ export function classifyChangedFile(rawPath) {
   };
 }
 
-function buildFullMatrix({ incMac, incWinArm64, reason, changedFiles }) {
+function buildFullMatrix({ incMac, incWinArm64, heavyShardPlatform, reason, changedFiles }) {
   const platforms = [];
   if (incMac) platforms.push({ ...PLATFORM_MACOS_ARM64 });
   platforms.push({ ...PLATFORM_WINDOWS_X64 });
@@ -263,7 +261,7 @@ function buildFullMatrix({ incMac, incWinArm64, reason, changedFiles }) {
       return shardsForPlatform.map((s) => ({ ...p, ...s }));
     }),
     ...HEAVY_WEBGL_SHARDS.map((s) => ({
-      ...PLATFORM_LINUX_X64,
+      ...heavyShardPlatform,
       ...s,
     })),
   ];
@@ -287,6 +285,7 @@ export function planCiMatrix({
   inputs = {},
   changedFiles = null,
 } = {}) {
+  const isPullRequest = eventName === "pull_request";
   const isDispatch = eventName === "workflow_dispatch";
   const fullCiInput = Boolean(inputs.full_ci);
   const runAllInput = Boolean(inputs.run_all_platforms);
@@ -308,14 +307,17 @@ export function planCiMatrix({
     ref.startsWith("refs/tags/win-arm64") ||
     (isDispatch && (runAllInput || incWinArm64Input));
 
+  const unitPlatform = isPullRequest ? PLATFORM_WINDOWS_X64 : PLATFORM_LINUX_X64;
+  const heavyShardPlatform = isPullRequest ? PLATFORM_MACOS_ARM64 : PLATFORM_LINUX_X64;
+  const fullMatrixPlatforms = { incMac, incWinArm64, heavyShardPlatform };
+
   const normalizedFiles = Array.isArray(changedFiles)
     ? Array.from(new Set(changedFiles.map(normalizeChangedPath).filter(Boolean)))
     : null;
 
   if (isReleaseTag) {
     return buildFullMatrix({
-      incMac,
-      incWinArm64,
+      ...fullMatrixPlatforms,
       reason: `release tag (${ref})`,
       changedFiles: normalizedFiles,
     });
@@ -329,8 +331,7 @@ export function planCiMatrix({
       incWinArm64Input && "include_win_arm64",
     ].filter(Boolean);
     return buildFullMatrix({
-      incMac,
-      incWinArm64,
+      ...fullMatrixPlatforms,
       reason: `workflow_dispatch (${flags.join(", ")})`,
       changedFiles: normalizedFiles,
     });
@@ -338,8 +339,7 @@ export function planCiMatrix({
 
   if (!normalizedFiles || normalizedFiles.length === 0) {
     return buildFullMatrix({
-      incMac,
-      incWinArm64,
+      ...fullMatrixPlatforms,
       reason: normalizedFiles === null
         ? "changed files unavailable (safe fallback to full CI)"
         : "empty changed file list (safe fallback to full CI)",
@@ -369,8 +369,7 @@ export function planCiMatrix({
 
   if (highestTier === "full") {
     return buildFullMatrix({
-      incMac,
-      incWinArm64,
+      ...fullMatrixPlatforms,
       reason: fullReasons.slice(0, 3).join("; "),
       changedFiles: normalizedFiles,
     });
@@ -390,7 +389,7 @@ export function planCiMatrix({
     };
   }
 
-  const fastPlatforms = [{ ...PLATFORM_LINUX_X64 }];
+  const fastPlatforms = [{ ...unitPlatform }];
 
   if (highestTier === "light-unit") {
     return {
@@ -410,9 +409,8 @@ export function planCiMatrix({
   const orderedShards = ALL_SHARD_DEFS
     .filter((def) => shardSet.has(def.shard))
     .map((def) => ({
-      ...PLATFORM_LINUX_X64,
-      shard: def.shard,
-      script: SHARD_SCRIPT_MAP.get(def.shard),
+      ...(HEAVY_WEBGL_SHARDS.includes(def) ? heavyShardPlatform : unitPlatform),
+      ...def,
     }));
 
   const shardListLabel = orderedShards.length > 0
