@@ -4091,8 +4091,13 @@ describe("@pressmake/studio-host — M0 host lifecycle, env sandbox, credentials
       expect(retry.revision?.revision).toBe(1);
       expect((await host.getProjectState()).constraints?.creatorRequest).toBe("Plan again");
       expect(attempts).toHaveLength(2);
-      expect(attempts[0]?.userPrompt).toContain("Plan again\n\nImplement this creator-approved plan.");
+      expect(attempts[0]?.userPrompt).toContain(
+        "Plan again\n\nImplement this creator-approved plan within the creator's original requirements.",
+      );
+      expect(attempts[0]?.userPrompt).toContain("Creator plan\nAdd pixel art\n1. Draw — Use a fixed palette");
+      expect(attempts[0]?.userPrompt).not.toContain(approval.prompt);
       expect(attempts[1]?.userPrompt).toBe(attempts[0]?.userPrompt);
+      expect(attempts[0]?.systemPrompt).toContain(instructions);
       expect(attempts[1]?.systemPrompt).toContain(instructions);
       await expect(host.submitAgentTurn(approval)).rejects.toMatchObject({ code: "PLAN_STALE" });
     } finally {
