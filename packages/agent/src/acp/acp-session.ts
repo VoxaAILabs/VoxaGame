@@ -672,6 +672,7 @@ export class AcpCodingSession implements CodingSession {
           ...(request.baselineArtDirection !== undefined
             ? { baselineArtDirection: request.baselineArtDirection }
             : {}),
+          ...(request.blockedMediaKinds ? { blockedMediaKinds: request.blockedMediaKinds } : {}),
           userPrompt: request.userPrompt,
           signal: attemptAbort.signal,
           writeConfigFile: false,

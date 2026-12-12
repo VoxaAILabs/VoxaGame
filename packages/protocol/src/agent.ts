@@ -1564,6 +1564,8 @@ export interface CodingRunRequest {
   baseSourceRev?: string;
   /** Null records a sealed baseline with no Art Style Bible. Omission allows workspace fallback. */
   baselineArtDirection?: ArtDirection | null;
+  /** Media generation exclusions derived by the host from the creator's original request. */
+  blockedMediaKinds?: readonly import("./media.js").MediaOperationKind[];
   skills?: readonly CodingSkill[];
   /** Creator answers supplied when resuming after a short Plan Mode questionnaire. */
   questionnaireAnswers?: Record<string, string | string[]>;

@@ -387,7 +387,7 @@ const NEGATED_ENGINE_OR_DIM_CUE_RE =
   /(?:不要|不用|不是|别用|别做|无需|不需|不想要|非)\s*(?:做?成?|用)?\s*(?:2d|3d|二维|三维|立体|phaser(?:\s*2d)?|three(?:\.?js)?(?:\s*3d)?|godot(?:\s*4(?:\.\d+)?)?(?:\s*[23]d)?)|\b(?:not|no|without|avoid|instead\s+of|rather\s+than|don't\s+use|do\s+not\s+use|never\s+use)\s+(?:a\s+|an\s+|in\s+)?(?:2d|3d|phaser(?:\s*2d)?|three(?:\.?js)?(?:\s*3d)?|godot(?:\s*4(?:\.\d+)?)?(?:\s*[23]d)?)\b/giu;
 
 const NEGATED_3D_CUE_RE =
-  /(?:不要|不用|不是|别用|别做|无需|不需|不想要|非)\s*(?:做?成?|用)?\s*(?:3d|三维|立体)|\b(?:not|no|without|avoid|instead\s+of|rather\s+than)\s+(?:a\s+|an\s+|in\s+)?3d\b/iu;
+  /(?:不要|不用|不是|别用|别做|不做|无需|不需|不想要|非)\s*(?:做?成?|用)?\s*(?:3d|三维|立体)(?!\s*(?:模型|素材|资产|图片|贴图))|\b(?:not|no|without|avoid|instead\s+of|rather\s+than|(?:do not|don't) (?:make|use|build))\s+(?:a\s+|an\s+|in\s+)?3d\b(?!\s+(?:models?|assets?|images?|textures?))/iu;
 
 const EXPLICIT_GODOT_ENGINE_RE = /\bgodot(?:\s*4(?:\.\d+)?)?(?:\s*[23]d)?\b|\bgdscript\b/iu;
 const EXPLICIT_PHASER_ENGINE_RE = /\bphaser(?:\s*2d)?\b/iu;
@@ -440,18 +440,34 @@ export function detectPromptExplicitEngine(text: string): StudioEngineId | undef
   return undefined;
 }
 
-function extractPositiveRoutingText(prompt: string): string {
+const ROUTING_EXCLUSION_CLAUSE_RE = /^(?:明确\s*)?(?:不要|不(?:使用|用|做|是|想要)|别(?:用|做)|禁止|无需)|^(?:please\s+)?(?:no|not|without|avoid|exclude|do not|don't|instead of|rather than)\b/iu;
+
+function extractPositiveRoutingClauses(prompt: string): string[] {
   return prompt
-    .replace(NEGATED_ENGINE_OR_DIM_CUE_RE, " ")
-    .split(/[，。；！？,;!?\n]+/u)
+    .split(/[，。；！？,;!?\n]+|\.(?=\s|$)/u)
     .map((clause) => clause.trim())
-    .filter((clause) => clause.length > 0 && !ROUTING_BACKGROUND_REF_RE.test(clause))
-    .join("，");
+    .filter((clause) => clause.length > 0 && !ROUTING_BACKGROUND_REF_RE.test(clause) && !ROUTING_EXCLUSION_CLAUSE_RE.test(clause))
+    .map((clause) => clause.replace(NEGATED_ENGINE_OR_DIM_CUE_RE, " "));
+}
+
+const KART_CUE = /卡丁车|\bkart\s*rider\b|\bkartrider\b|\bmario\s+kart\b|\b(?:go[- ]?)?karts?\b|\bkarting\b/iu;
+const EXCLUDED_KART = /(?:不要|不用|不是|别做|禁止|不想要|只是)\s*(?:做(?:成)?\s*)?(?:卡丁车|\bkart)|\b(?:no|not|without|avoid|instead of|rather than|don't (?:make|use)|do not (?:make|use))\s+(?:a\s+|an\s+)?(?:mario\s+|go[- ]?)?kart/iu;
+const KART_COMPARISON = /(?:像|类比|类似|比喻)\s*(?:跑跑)?卡丁车|\b(?:like|inspired by)\s+(?:a\s+|an\s+)?(?:mario\s+|go[- ]?)?kart/iu;
+
+function isKartGameplayClause(clause: string): boolean {
+  return KART_CUE.test(clause) && !EXCLUDED_KART.test(clause) &&
+    (!KART_COMPARISON.test(clause) || /竞速|赛道|\brac(?:e|er|ing)\b/iu.test(clause)) &&
+    !/(?:摆设|装饰|贴纸|只出现在|作为背景|(?:^|\s)(?:decor(?:ation)?|sticker|backdrop)(?:\s|$))/iu.test(clause);
+}
+
+export function hasPositiveKartGameplay(prompt: string): boolean {
+  return extractPositiveRoutingClauses(prompt).some(isKartGameplayClause);
 }
 
 export interface PromptEngineDimensionIntent {
   readonly explicitEngine?: StudioEngineId;
   readonly explicitDimension?: "2d" | "3d";
+  readonly excludes3D: boolean;
   readonly implicit2D: boolean;
   readonly natural3D: boolean;
   readonly dimension: "2d" | "3d";
@@ -480,14 +496,14 @@ export function classifyPromptEngineAndDimension(
   },
 ): PromptEngineDimensionIntent {
   const rawSource = opts?.rawPrompt ?? prompt;
-  const effectiveText = opts?.rawPrompt !== undefined ? prompt.trim() : extractPositiveRoutingText(prompt);
+  const effectiveText = opts?.rawPrompt !== undefined ? prompt.trim() : extractPositiveRoutingClauses(prompt).join("，");
 
   const detectedEngine = detectPromptExplicitEngine(effectiveText);
   const explicitEngine = opts?.preferredEngineId ?? opts?.explicitEngine ?? detectedEngine;
 
   const hasExplicit2D = EXPLICIT_2D_DIMENSION_RE.test(effectiveText);
   const hasExplicit3D = EXPLICIT_3D_DIMENSION_RE.test(effectiveText);
-  const negated3D = NEGATED_3D_CUE_RE.test(rawSource);
+  const excludes3D = NEGATED_3D_CUE_RE.test(rawSource) && !hasExplicit3D;
   const explicitDimension: "2d" | "3d" | undefined =
     hasExplicit2D && !hasExplicit3D ? "2d"
     : hasExplicit3D && !hasExplicit2D ? "3d"
@@ -501,7 +517,7 @@ export function classifyPromptEngineAndDimension(
     if (explicitEngine === "phaser-2d") return "2d";
     if (explicitEngine === "three-3d") return "3d";
     if (explicitDimension) return explicitDimension;
-    if (negated3D && !hasExplicit3D) return "2d";
+    if (excludes3D) return "2d";
     if (opts?.force3D) return "3d";
     if (implicit2D) return "2d";
     if (natural3D) return "3d";
@@ -513,6 +529,7 @@ export function classifyPromptEngineAndDimension(
   return {
     ...(explicitEngine ? { explicitEngine } : {}),
     ...(explicitDimension ? { explicitDimension } : {}),
+    excludes3D,
     implicit2D,
     natural3D,
     dimension,
@@ -528,14 +545,15 @@ export function routePromptToArchetype(
   prompt: string,
   opts?: { preferredEngineId?: StudioEngineId; preferIndependent3DRuntime?: boolean; preferThreeRuntime?: boolean },
 ): PromptRouteDecision {
-  const text = prompt.trim();
+  const text = extractPositiveRoutingClauses(prompt).filter(clause => !KART_CUE.test(clause) || isKartGameplayClause(clause)).join("，");
   const intent = classifyPromptEngineAndDimension(text, {
+    rawPrompt: prompt,
     ...(opts?.preferredEngineId ? { preferredEngineId: opts.preferredEngineId } : {}),
   });
   const dimension = intent.explicitDimension === "2d" ? 2 : intent.explicitDimension === "3d" ? 3 : undefined;
   const engine =
     intent.explicitEngine ??
-    (intent.dimension === "3d" ? "three-3d" : intent.explicitDimension === "2d" || intent.implicit2D ? "phaser-2d" : undefined);
+    (intent.dimension === "3d" ? "three-3d" : intent.explicitDimension === "2d" || intent.excludes3D || intent.implicit2D ? "phaser-2d" : undefined);
   const wants3D = intent.dimension === "3d";
   const wantsPortrait = /9:16|竖屏|试玩广告|单指/i.test(text);
 

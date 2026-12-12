@@ -17,6 +17,7 @@ import {
 import { encodePngRgba, type PlaytestExecutor } from "@pressmake/core";
 import { StudioHost, type StudioCandidatePlaytestResult } from "./host.js";
 import { startDirectorArtwork } from "./host/director-artwork.js";
+import { prepareOriginalIdea } from "./host/original-idea.js";
 import { initStudioProject, openStudioProject } from "./project-lifecycle.js";
 import type { StudioHostOpsContext } from "./host/types.js";
 
@@ -103,6 +104,22 @@ afterEach(async () => {
 });
 
 describe("StudioHost.enhancePrompt & Plan Mode directorSpec wiring", () => {
+  it("uses original engine and dimension instructions even with contradictory or missing legacy direction", () => {
+    const direction = { title: "墨", dimension: "3d", gameplay: "kart-racing", playerAction: "拖动", outcome: "拼好", directorSpec: {} };
+    const output = (value?: object) => JSON.stringify({ expandedPrompt: "拼合山水画", ...(value ? { direction: value } : {}) });
+    const originalPrompt = "不要卡丁车，不要 3D。做水墨风 2D 拼图，只用程序绘制，不用 AI 素材。";
+    expect(prepareOriginalIdea({ originalPrompt, enhancedPrompt: output(direction) })).toMatchObject({
+      engineId: "phaser-2d", direction: { dimension: "2d", gameplay: "other" },
+    });
+    for (const enhancedPrompt of [output(), output({ dimension: "invalid" }), "拼合山水画"]) {
+      expect(prepareOriginalIdea({ originalPrompt: "不要 3D。做个游戏。", enhancedPrompt }).engineId).toBe("phaser-2d");
+    }
+    expect(prepareOriginalIdea({ originalPrompt: "不要 Phaser。用 Godot 做 2D 拼图。", enhancedPrompt: output(direction) }))
+      .toMatchObject({ engineId: "godot-4", direction: { dimension: "2d", gameplay: "other" } });
+    expect(prepareOriginalIdea({ originalPrompt: "不做拼图。做原创卡丁车赛车。", enhancedPrompt: output({ ...direction, gameplay: "other" }) }))
+      .toMatchObject({ engineId: "three-3d", direction: { gameplay: "kart-racing" } });
+  });
+
   it("routes one planned image through media storage and applies it only to staged copies", async () => {
     const playtest = makeStubPlaytest();
     const projectDir = await makeTempDir("pressmake-director-artwork-");
@@ -122,28 +139,41 @@ describe("StudioHost.enhancePrompt & Plan Mode directorSpec wiring", () => {
       outcome: "completed" as const, bytes: png, mediaType: "image/png" as const,
       provider: "art-mock", model: "art-mock",
     }));
-    const mediaProviderFactory: NonNullable<StudioHostOpsContext["mediaProviderFactory"]> = () => ({
+    const mediaProviderFactory = vi.fn<NonNullable<StudioHostOpsContext["mediaProviderFactory"]>>(() => ({
       providerAccountId: "test-artwork-account", modelName: "art-mock",
       provider: {
         id: "art-mock", displayName: "ArtMock", kind: "local-library", guaranteesIdempotencyKeyDedup: true,
         async isAvailable() { return true; },
         generateImage,
       },
-    });
+    }));
     const constraints = DesignConstraintsSchema.parse({
       ...JSON.parse(await readFile(path.join(projectDir, "design-constraints.json"), "utf8")),
-      creatorRequest: "原创海滨卡丁车",
+      creatorRequest: "原创海滨卡丁车，可以用 AI 生成赛道背景图。",
       directorSpec: { assetPlan: [{ id: "track", kind: "image", role: "circuit backdrop", targetPath: directorPath, fallback: "Procedural coastline" }] },
     });
     const arm = new AbortController();
+    const forbiddenRequest = "不要卡丁车，不要 3D。做水墨风 2D 拼图，只用程序绘制，不用 AI 素材。";
+    for (const limits of [
+      { constraints: { ...constraints, creatorRequest: forbiddenRequest } },
+      { constraints, originalRequest: "不要生图，可以用合法图库素材。" },
+    ]) {
+      expect(startDirectorArtwork({
+        host: { mediaProviderFactory },
+        ctx: { ...opened, projectSessionId: "test-artwork-session" },
+        ...limits, turnToken: "test-artwork-forbidden", signal: arm.signal,
+      })).toBeUndefined();
+    }
+    expect(mediaProviderFactory).not.toHaveBeenCalled();
+    expect(generateImage).not.toHaveBeenCalled();
     const artwork = startDirectorArtwork({
-      host: { mediaProviderFactory } as StudioHostOpsContext,
+      host: { mediaProviderFactory },
       ctx: { ...opened, projectSessionId: "test-artwork-session" },
       constraints, turnToken: "test-artwork", signal: arm.signal,
     });
     const extraPath = "assets/director/sky.png";
     const extraArtwork = startDirectorArtwork({
-      host: { mediaProviderFactory } as StudioHostOpsContext,
+      host: { mediaProviderFactory },
       ctx: { ...opened, projectSessionId: "test-artwork-session" },
       constraints: DesignConstraintsSchema.parse({
         ...constraints,
@@ -159,6 +189,7 @@ describe("StudioHost.enhancePrompt & Plan Mode directorSpec wiring", () => {
         expect(await readFile(path.join(workspace, extraPath))).toEqual(Buffer.from(png));
       });
       expect(generateImage).toHaveBeenCalledTimes(2);
+      expect(mediaProviderFactory).toHaveBeenCalledTimes(2);
       expect(JSON.parse(await readFile(path.join(workspace, manifestPath), "utf8")).slots).toEqual(expect.arrayContaining([
         expect.objectContaining({ adoptedPath: directorPath, provenance: expect.objectContaining({ source: "generated" }) }),
         expect.objectContaining({ adoptedPath: extraPath }),

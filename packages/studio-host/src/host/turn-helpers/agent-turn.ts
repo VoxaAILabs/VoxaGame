@@ -295,7 +295,7 @@ export async function submitAgentTurnOp(
     };
     abortController.signal.addEventListener("abort", onAbortPlaySessions, { once: true });
     const artwork = preparedPrompt && sealedConstraints && revisionMatches && casMatches
-      ? startDirectorArtwork({ host, ctx, constraints: sealedConstraints, turnToken, signal: abortController.signal })
+      ? startDirectorArtwork({ host, ctx, constraints: sealedConstraints, originalRequest: originalCreateRequest, turnToken, signal: abortController.signal })
       : undefined;
     const preparePreviewSnapshot = currentBase.revision === 0
       ? async (workspaceDir: string) => {

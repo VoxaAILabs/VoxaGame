@@ -1,4 +1,4 @@
-import type { AiRepairFeedback, ProjectMeta, TurnCommand } from "@pressmake/protocol";
+import { formatCreatorMediaLimits, readCreatorMediaLimits, type AiRepairFeedback, type ProjectMeta, type TurnCommand } from "@pressmake/protocol";
 
 export type PromptToolSurface = "unified" | "legacy";
 export type PromptTurnKind = "create" | "edit" | "repair";
@@ -8,6 +8,7 @@ export interface BuildSystemPromptOptions {
   turnKind?: PromptTurnKind;
   /** Injects the fixed Creator natural-language reporting constraint into Layer 1 (stable prefix). */
   creatorReporting?: boolean;
+  creatorRequests?: readonly string[];
 }
 
 export const CREATOR_REPORTING_PROMPT_BLOCK =
@@ -91,7 +92,11 @@ function buildModelAssetWorkflow(
   ].join("\n");
 }
 
-function buildImageAssetWorkflow(surface: PromptToolSurface, turnKind: PromptTurnKind): string {
+function buildImageAssetWorkflow(
+  surface: PromptToolSurface,
+  turnKind: PromptTurnKind,
+  media: ReturnType<typeof readCreatorMediaLimits>,
+): string {
   const libSearch = promptToolRef(surface, "pressmake_library_search", "pressmake_asset", "library_search");
   const genImage = promptToolRef(surface, "pressmake_generate_image", "pressmake_asset", "generate_image");
   const resumeMedia = promptToolRef(surface, "pressmake_resume_media_operation", "pressmake_asset", "resume_media");
@@ -101,6 +106,20 @@ function buildImageAssetWorkflow(surface: PromptToolSurface, turnKind: PromptTur
   const imgProcess = promptToolRef(surface, "pressmake_image_process", "pressmake_asset", "process_image");
   const checkPixel = promptToolRef(surface, "pressmake_check_pixel_art", "pressmake_asset", "check_pixel_art");
   const playtestCand = promptToolRef(surface, "pressmake_playtest_candidate", "pressmake_verify", "playtest_candidate");
+  if (media.blocked.length) {
+    const allowed = [
+      ...(!media.blocked.includes("image") ? [genImage] : []),
+      ...(!media.blocked.includes("sfx") ? [genSfx] : []),
+      ...(!media.blocked.includes("music") ? [genMusic] : []),
+    ];
+    return [
+      media.proceduralArtOnly
+        ? `Create artwork in code; use ${genAudio} for procedural audio where useful.`
+        : `Reuse eligible assets via ${libSearch}; use ${genAudio} for procedural audio where useful.`,
+      ...(allowed.length ? [`Use ${allowed.join(" / ")} only for missing media in the allowed categories.`] : []),
+      `Store shipped media under assets/, register SHA-256/provenance in src/assets.manifest.json, and verify in ${playtestCand} on desktop and 9:16 mobile.`,
+    ].join("\n");
+  }
   if (turnKind !== "create") {
     return [
       "2D asset edits (only when adding or replacing sprites, tiles, backgrounds, or audio):",
@@ -142,7 +161,8 @@ function buildThreeRuntimeGuidance(surface: PromptToolSurface, turnKind: PromptT
 function buildThreeBlankWorldCraftGuidance(
   surface: PromptToolSurface,
   turnKind: PromptTurnKind,
-  dedupeWithInlineSkillAndLookSpec = false,
+  dedupeWithInlineSkillAndLookSpec: boolean,
+  allowModelGeneration: boolean,
 ): string {
   const matArtKit = promptToolRef(surface, "pressmake_materialize_art_kit", "pressmake_asset", "materialize_art_kit");
   const gen3d = promptToolRef(surface, "pressmake_generate_3d_model", "pressmake_asset", "generate_3d_model");
@@ -161,7 +181,9 @@ function buildThreeBlankWorldCraftGuidance(
     "Three.js 3D World-Craft Kit (compose in `src/main.ts` `createOriginalThreeGame` / `createThreeGameShell` / `createStageDirectEditBridge`; honor `<pressmake-look-spec>` & `src/look-spec.json`; call `shell.setFocalObject(...)`):",
     "- Primitives (`@pressmake/three-runtime`): `createWorldPresentation`, `createCelSky`, `createTerrainSurface`, `createPathSurface`, `createKitbashDressing`, `createWindowFacadeMaterial`, `createActorAnimationGraph`, `createHumanoidPoseController`, `createHeroPresentation`, `createSignatureEffects`; cameras: `createFollowCamera3C`, `createThirdPersonOrbitCamera`, `createTopDownCamera`.",
     `- Offline Art Kit: call \`${matArtKit}\` once with ONLY the exact IDs in \`<pressmake-look-spec>\` (never force \`models/coastal_kit\`, \`hdri/golden-coast\`, or \`pbr/asphalt/diff\` off-brief; reserve \`models/coastal_kit\` for coastal and \`hdri/night-city\` + \`models/city_kit\` for wet-night \`unbound-neon\`).`,
-    `- Focal actors: ${gen3d} -> ${processActor} (preserve PBR materials; inspect actual mesh and articulation before binding).`,
+    allowModelGeneration
+      ? `- Focal actors: ${gen3d} -> ${processActor} (preserve PBR materials; inspect actual mesh and articulation before binding).`
+      : "- Focal actors: use permitted meshes or procedural geometry and inspect the materials and articulation before binding.",
     "- Visual kits: `pixel-diorama-3d` -> `createPixelDioramaPipeline` + `createCutawayController`; water -> `createMirrorWaterSurface`; comic cel -> `createStylizedCelMaterial({ halftoneShadows: true })` + `createComicOnomatopoeiaSystem`.",
     "- Anti-Slop Bans: no `SHADOWLESS_SUNLIT_WORLD`, `UNLIT_WORLD_MATERIALS` (`MeshBasicMaterial` on world), `PRIMITIVE_DRESSING_SPAM` (repeated `IcosahedronGeometry`/`SphereGeometry`/`ConeGeometry`/`BoxGeometry`), `OFF_BRIEF_THEME_KIT`, `HERO_OR_FLEET_COHESION`, or flat cel over Voxa3D PBR heroes.",
   ].join("\n");
@@ -237,6 +259,8 @@ export function buildSystemPrompt(
       project.skeletonId !== "puzzle-room-3d" &&
       project.skeletonId !== "forward-plus-3d" &&
       project.lookPreset !== "godot-forward-plus");
+  const creatorRequests = options?.creatorRequests ?? [];
+  const media = readCreatorMediaLimits(creatorRequests.join("\n"));
 
   const skillBlocks: string[] = [];
   const dynamicExtraBlocks: string[] = [];
@@ -266,22 +290,22 @@ export function buildSystemPrompt(
     buildBlankGuidance(project, playtestCandTool, turnKind),
     isThree3d
       ? project.skeletonId === "blank"
-        ? buildThreeBlankWorldCraftGuidance(toolSurface, turnKind, hasInlineThreeCreator && hasLookSpec)
+        ? buildThreeBlankWorldCraftGuidance(toolSurface, turnKind, hasInlineThreeCreator && hasLookSpec, !media.blocked.includes("model3d"))
         : buildThreeRuntimeGuidance(toolSurface, turnKind)
       : isPhaser2d
         ? turnKind === "create"
           ? TWO_D_CRAFT_CREATE_GUIDANCE
           : TWO_D_CRAFT_EDIT_GUIDANCE
         : "",
-    is3d ? buildModelAssetWorkflow(toolSurface, turnKind, hasInline3dAssetSkill) : "",
-    is2dAssetCapable ? buildImageAssetWorkflow(toolSurface, turnKind) : "",
+    is3d && !media.blocked.includes("model3d") ? buildModelAssetWorkflow(toolSurface, turnKind, hasInline3dAssetSkill) : "",
+    is2dAssetCapable ? buildImageAssetWorkflow(toolSurface, turnKind, media) : "",
     ...skillBlocks,
   ]
     .filter(Boolean)
     .join("\n\n");
 
   // Layer 3: Per-turn dynamic context (design constraints, pending media, dynamic hints)
-  const layer3 = [constraintsBlock.trim(), ...dynamicExtraBlocks].filter(Boolean).join("\n\n");
+  const layer3 = [formatCreatorMediaLimits(creatorRequests), constraintsBlock.trim(), ...dynamicExtraBlocks].filter(Boolean).join("\n\n");
 
   return [layer1, layer2, layer3].filter(Boolean).join("\n\n");
 }

@@ -1951,6 +1951,7 @@ rl.on("line", (line) => {
     const r2 = await s2.run({
       attemptId: "att-iso-2",
       mode: "execute",
+      blockedMediaKinds: ["image"],
       baseRevision: 2,
       nextRevision: 3,
       command: { ...cmd, commandId: "cmd-iso-2" },
@@ -2066,6 +2067,9 @@ rl.on("line", (line) => {
     expect(entries.some((e) => e.permissions === "pressmake-image" && e.method === "thread/start")).toBe(true);
     expect(entries.some((e) => e.permissions === "pressmake-workspace" && e.method === "thread/start")).toBe(true);
     expect(entries.some((e) => e.permissions === "pressmake-workspace" && e.method === "thread/fork")).toBe(true);
+    const workspaceRequests = entries.filter((entry) => entry.permissions === "pressmake-workspace");
+    expect(workspaceRequests[0]?.config["features.image_generation"]).toBe(true);
+    expect(workspaceRequests[1]?.config["features.image_generation"]).toBe(false);
     for (const entry of entries) {
       expect(entry.config["features.memories"], `${entry.method} (${entry.permissions})`).toBe(false);
       expect(entry.config["memories.use_memories"], `${entry.method} (${entry.permissions})`).toBe(false);

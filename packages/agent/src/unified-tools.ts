@@ -103,6 +103,7 @@ export type UnifiedAudioProviderInfo = {
 
 export type UnifiedToolAvailability = {
   mode: UnifiedHostToolContext["mode"];
+  blockedMediaKinds?: UnifiedHostToolContext["blockedMediaKinds"];
   engineId?: string | undefined;
   toolSurface?: HostToolSurface | undefined;
   audioProviders?:
@@ -201,8 +202,8 @@ export function formatUnifiedToolGuidance<T extends UnifiedToolAvailability>(ctx
       const hasMusic = actions.includes("music");
       const sfxInfo = ctx.audioProviders?.sfx;
       const musicInfo = ctx.audioProviders?.music;
-      const sfxUnavailable = sfxInfo?.intentState === "unavailable";
-      const musicUnavailable = musicInfo?.intentState === "unavailable";
+      const sfxUnavailable = !ctx.blockedMediaKinds?.includes("sfx") && sfxInfo?.intentState === "unavailable";
+      const musicUnavailable = !ctx.blockedMediaKinds?.includes("music") && musicInfo?.intentState === "unavailable";
       const hasExternalSfx =
         hasSfx &&
         !sfxUnavailable &&
@@ -262,6 +263,8 @@ export function formatUnifiedToolGuidance<T extends UnifiedToolAvailability>(ctx
         lines.push(
           `  - 外部音频配置当前不可用：${unavailableParts.join(" ")} 严禁擅自调用 \`procedural\` 或 \`providerId="pressmake-procedural"\` 静默替代，必须停止并如实告知用户。`,
         );
+      } else if (ctx.blockedMediaKinds?.includes("sfx") && ctx.blockedMediaKinds.includes("music")) {
+        lines.push("  - 按创作者的要求使用程序合成或获准的现有音频。");
       } else if (!hasExternalSfx && !hasExternalMusic) {
         const threeFallbackHint =
           ctx.engineId === "three-3d"
@@ -287,7 +290,9 @@ export function formatUnifiedToolGuidance<T extends UnifiedToolAvailability>(ctx
       "",
       "[Progressive Live-Growth Workflow (60-Second First Playable)]",
       `- Aim for ${grayboxTarget} in the first few edits (~60s). Start with the genre's main action, a readable outcome, and restart. When a playable template exists, evolve it in place.`,
-      `- ${keepCompilingTarget} between coherent edit batches, and hot-swap async generated assets one-by-one with a fallback.`,
+      ctx.blockedMediaKinds?.length
+        ? `- ${keepCompilingTarget} between coherent edit batches. Follow the creator’s media restrictions throughout.`
+        : `- ${keepCompilingTarget} between coherent edit batches, and hot-swap async generated assets one-by-one with a fallback.`,
     );
     if (!godot) {
       lines.push("- A ready candidate can fill an empty Game stage. An occupied stage offers the next candidate for the player to switch to. Media progress and visual readiness are separate from verified input and restart.");

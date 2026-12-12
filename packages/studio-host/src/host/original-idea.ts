@@ -1,5 +1,6 @@
 import {
-  AssetPlanItemSchema, DirectorSpecSchema, OriginalIdeaDirectionSchema, type EnhancePromptResult,
+  AssetPlanItemSchema, classifyPromptEngineAndDimension, DirectorSpecSchema, hasPositiveKartGameplay,
+  OriginalIdeaDirectionSchema, routePromptToArchetype, type EnhancePromptResult,
 } from "@pressmake/protocol";
 import { z } from "zod";
 import {
@@ -25,9 +26,19 @@ export function prepareOriginalIdea(result: EnhancePromptResult): EnhancePromptR
     expandedPrompt = brief.expandedPrompt;
     direction = readDirectorDirection(brief.direction);
   }
-  const explicit = explicitEngine(result.originalPrompt);
-  const dimension = /(?:\b3d\b|三维|第一人称|第三人称)/i.test(result.originalPrompt) ? "3d" : "2d";
-  const engineId = explicit ?? ((direction?.dimension ?? dimension) === "3d" ? "three-3d" : "phaser-2d");
+  const intent = classifyPromptEngineAndDimension(result.originalPrompt);
+  const fixedDimension = intent.explicitEngine === "phaser-2d" || intent.explicitEngine === "three-3d" ||
+    intent.explicitDimension || intent.excludes3D;
+  const dimension = fixedDimension ? intent.dimension : direction?.dimension ?? intent.dimension;
+  const engineId = intent.explicitEngine ?? (dimension === "3d" ? "three-3d" : "phaser-2d");
+  if (direction) {
+    const route = routePromptToArchetype(result.originalPrompt);
+    const gameplay = hasPositiveKartGameplay(result.originalPrompt) ? "kart-racing"
+      : route.archetypeId === "street-racer-3d" && direction.gameplay === "road-racing" ? "road-racing"
+      : route.archetypeId === "ocean-skiff-3d" && direction.gameplay === "water-racing" ? "water-racing"
+      : "other";
+    direction = { ...direction, dimension, gameplay };
+  }
   return { ...result, enhancedPrompt: expandedPrompt, engineId, ...(direction ? { direction } : {}) };
 }
 
@@ -108,24 +119,4 @@ function readDirectorDirection(value: unknown): EnhancePromptResult["direction"]
     directorSpec,
   });
   return direction.success ? direction.data : undefined;
-}
-
-function explicitEngine(prompt: string) {
-  for (const clause of prompt.split(/[，。；！？,;!?\n]/u)) {
-    if (/不(?:要|用|使用)|别用|禁止|无需|\b(?:don't|do not|without|avoid)\b/iu.test(clause)) continue;
-    const request = clause.match(
-      /^(?:\s*(?:请|帮我|please)\s*)*\s*(?:使用|用|选用|基于|use\b|build (?:it )?(?:with|in)\b)\s*(godot\b|phaser\b|three(?:\.js)?\b)/iu,
-    ) ?? clause.match(
-      /(?:用|使用|选用|引擎\s*[:：])\s*(godot|phaser|three(?:\.js)?)(?:\s*4(?:\.\d+)?\b)?\s*(?:制作|开发|实现|做|$)/iu,
-    ) ?? clause.match(
-      /^\s*(?:请\s*)?(?:做|制作|开发|创建)\s*(?:一款|一个|个)?\s*(godot\b|phaser\b|three\.js\b)(?!\s*(?:风格|海报|界面))/iu,
-    );
-    switch (request?.[1]?.toLowerCase()) {
-      case "godot": return "godot-4";
-      case "phaser": return "phaser-2d";
-      case "three":
-      case "three.js": return "three-3d";
-    }
-  }
-  return undefined;
 }
