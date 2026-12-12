@@ -233,15 +233,16 @@ button, input {
   opacity: 1;
 }
 
-/* Subtle atmospheric edge scrims — keeps the center road & car crystal clear */
+/* Soft feathered atmospheric vignette — ensures crisp left-side legibility with zero box/card */
 .stage-scrim {
   position: absolute;
   inset: 0;
   z-index: 4;
   pointer-events: none;
   background:
-    linear-gradient(180deg, rgba(6, 9, 16, 0.72) 0%, rgba(6, 9, 16, 0.24) 28%, rgba(6, 9, 16, 0.04) 54%, rgba(6, 9, 16, 0.76) 100%),
-    linear-gradient(95deg, rgba(6, 9, 16, 0.52) 0%, rgba(6, 9, 16, 0.14) 44%, rgba(6, 9, 16, 0) 68%);
+    radial-gradient(ellipse 64% 58% at 18% 24%, rgba(5, 8, 15, 0.78) 0%, rgba(5, 8, 15, 0.54) 44%, rgba(5, 8, 15, 0) 80%),
+    linear-gradient(96deg, rgba(5, 8, 15, 0.72) 0%, rgba(5, 8, 15, 0.36) 36%, rgba(5, 8, 15, 0) 64%),
+    linear-gradient(180deg, rgba(5, 8, 15, 0.72) 0%, rgba(5, 8, 15, 0.16) 26%, rgba(5, 8, 15, 0.02) 54%, rgba(5, 8, 15, 0.78) 100%);
 }
 
 /* Foreground overlay layer — pointer-events: none so user can click straight onto the 3D game */
@@ -285,11 +286,12 @@ button, input {
 
 .hero-sub {
   margin: 14px 0 0;
-  max-width: 460px;
-  font-size: clamp(0.98rem, 1.35vw, 1.12rem);
-  line-height: 1.5;
-  color: rgba(255, 255, 255, 0.88);
-  text-shadow: 0 2px 16px rgba(0, 0, 0, 0.55);
+  max-width: 470px;
+  font-size: clamp(1rem, 1.35vw, 1.14rem);
+  font-weight: 500;
+  line-height: 1.52;
+  color: rgba(255, 255, 255, 0.95);
+  text-shadow: 0 2px 18px rgba(0, 0, 0, 0.72);
 }
 
 .drive-hint-line {
@@ -297,11 +299,11 @@ button, input {
   display: flex;
   align-items: baseline;
   gap: 8px;
-  font-size: 13px;
+  font-size: 13.5px;
   font-weight: 500;
-  line-height: 1.45;
-  color: rgba(255, 255, 255, 0.92);
-  text-shadow: 0 1px 10px rgba(0, 0, 0, 0.65);
+  line-height: 1.48;
+  color: rgba(255, 255, 255, 0.96);
+  text-shadow: 0 2px 14px rgba(0, 0, 0, 0.82);
 }
 
 .drive-dot {
@@ -317,15 +319,16 @@ button, input {
 
 .kbd {
   display: inline-block;
-  padding: 1px 6px;
+  padding: 1px 7px;
   border-radius: 4px;
-  background: rgba(255, 255, 255, 0.16);
-  border: 1px solid rgba(255, 255, 255, 0.28);
+  background: rgba(7, 10, 18, 0.62);
+  border: 1px solid rgba(255, 255, 255, 0.38);
   font-family: var(--font-mono);
   font-size: 11px;
   font-weight: 600;
   color: var(--white);
-  line-height: 1.5;
+  line-height: 1.55;
+  text-shadow: none;
 }
 
 /* Minimal editorial live speedometer when user takes over driving */
@@ -1165,6 +1168,10 @@ button, input {
   }
   .hero-stage {
     min-height: 580px;
+  }
+  .stage-scrim {
+    background:
+      linear-gradient(180deg, rgba(5, 8, 15, 0.88) 0%, rgba(5, 8, 15, 0.72) 28%, rgba(5, 8, 15, 0.28) 48%, rgba(5, 8, 15, 0.06) 62%, rgba(5, 8, 15, 0.82) 100%);
   }
   .hero-ui {
     padding: 78px 0 18px;
