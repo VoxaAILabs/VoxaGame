@@ -1,5 +1,7 @@
 import { z } from "zod";
 import { assertSafeRelativePosixPath, isValidSha256Hex } from "./codec.js";
+import { classifyPromptEngineAndDimension, hasPositiveKartGameplay } from "./catalog.js";
+import { formatCreatorMediaLimits, readCreatorMediaLimits } from "./creator-media.js";
 
 /**
  * Versioned creative intent stored inside `source_rev` (`design-constraints.json`).
@@ -628,7 +630,7 @@ export function formatDirectorSpecPromptBlock(spec?: DirectorSpec | null): strin
 
 export interface DirectorPromptEnhancerParams {
   rawPrompt: string;
-  scope?: "first-playable";
+  scope?: "first-playable" | "edit";
   preparingOriginal?: boolean;
   engineId?: string;
   projectName?: string;
@@ -636,16 +638,27 @@ export interface DirectorPromptEnhancerParams {
   worldTheme?: string;
   artDirection?: ArtDirection | null;
   existingSummary?: string;
+  projectCreatorRequest?: string;
 }
 
 /**
  * Heuristic deciding whether a creator's first-turn prompt on a blank project is a brief,
  * unstructured idea that benefits from automatic Director-Prompt expansion.
- * Skips prompts that are already detailed (>260 chars) or structured with headings/checklists.
+ * Skips direct implementation requests and prompts that are already detailed or structured.
  */
 export function shouldAutoEnhancePrompt(prompt: string): boolean {
   const trimmed = prompt.trim();
-  if (!trimmed || trimmed.length > 260) return false;
+  if (!trimmed) return false;
+  const noExpansion = /(?:^|[，。；！？,.!?;\n]\s*)(?:(?:请|please)\s*)?(?:(?:不要|不用|无需|别|不必)\s*(?:AI\s*)?扩写|按原文(?:发送|执行|实现)|(?:do not|don't|never)\s+(?:expand|rewrite|enhance)\b|use (?:my|the) (?:original|exact) (?:wording|prompt)\b)/iu;
+  if (noExpansion.test(trimmed)) return false;
+  const chineseBuild = /(?:^|[。！？.!?；;\n]\s*)(?:请\s*)?(?:继续\s*)?直接\s*(?:实现|实施|制作|构建|开做)\s*([^。！？.!?；;\n]*)/.exec(trimmed);
+  if (chineseBuild && !/^(?:(?:一个|一份|一套)\s*)?(?:(?:实施|实现|制作|设计|开发)\s*)?(?:计划|规划|方案|提案|大纲|步骤|规格|前)/.test(chineseBuild[1]!)) {
+    return false;
+  }
+  const englishBuild = /(?:^|[.!?;\n]\s*)(?:please\s+)?directly\s+(?:implement|build)\b\s*([^.!?;\n]*)/i.exec(trimmed);
+  if (englishBuild && !/^(?:(?:an?|the)\s+)?(?:(?:implementation|production|development|design)\s+)?(?:plan|proposal|outline|specification)\b/i.test(englishBuild[1]!)) {
+    return false;
+  }
   if (/^\s*#{1,3}\s+/m.test(trimmed)) return false;
   if (/(?:OPENING SHOT|ART DIRECTION|GAME-SPECIFIC VERIFICATION|首帧镜头|美术方向与光影|交付前专项自检)/i.test(trimmed)) {
     return false;
@@ -653,7 +666,10 @@ export function shouldAutoEnhancePrompt(prompt: string): boolean {
   const nonEmptyLines = trimmed.split(/\r?\n/).filter((line) => line.trim().length > 0);
   const bulletLines = nonEmptyLines.filter((line) => /^\s*(?:[-*•]|\d+[.)、])\s+/.test(line));
   if (bulletLines.length >= 3 && nonEmptyLines.length >= 4) return false;
-  return true;
+  const hasControls = /方向键|键盘|鼠标|空格键|点击|拖动|触控|长按|滑动|\b(?:WASD|arrow keys?|keyboard|tap|click|hold|swipe|drag|press|touch controls?)\b/iu.test(trimmed);
+  const hasOutcome = /获胜|胜利|通关|过关|达标|游戏结束|\b(?:win|victory|game over|level complete|goal is|finish line)\b/iu.test(trimmed);
+  const hasRecovery = /重开|重玩|重来|重试|复活|回到起点|回起点|\b(?:restart|replay|retry|respawn|reset)\b/iu.test(trimmed);
+  return !(hasControls && hasOutcome && hasRecovery);
 }
 
 /**
@@ -667,67 +683,88 @@ export function buildDirectorPromptEnhancerMessages(params: DirectorPromptEnhanc
 } {
   const raw = params.rawPrompt.trim();
   const hasCjk = /[\u4e00-\u9fff]/.test(raw);
-  const engineId = params.engineId || "three-3d";
+  const smallEdit = params.scope === "edit";
+  const intent = classifyPromptEngineAndDimension(raw);
+  const engineId = smallEdit ? params.engineId ?? intent.engineId
+    : intent.explicitEngine ?? (intent.explicitDimension || intent.excludes3D ? intent.engineId : params.engineId ?? intent.engineId);
   const firstPlayable = params.scope === "first-playable";
-  const kartBrief = firstPlayable && !params.preparingOriginal && /卡丁车|\bkarts?\b|\bkarting\b/i.test(raw);
+  const kartBrief = firstPlayable && hasPositiveKartGameplay(raw);
+  const kartIs2D = engineId === "phaser-2d" || (engineId === "godot-4" && intent.dimension === "2d");
+  const creatorRequests = [raw, params.projectCreatorRequest ?? ""];
+  const mediaLimit = readCreatorMediaLimits(creatorRequests.join("\n"));
+  const imageAllowed = !mediaLimit.blocked.includes("image");
   const engineHint = params.preparingOriginal
     ? "PressMake supports 2D Phaser, 3D Three.js, and Godot when explicitly requested. Describe production requirements and controls from the primary gameplay before a runtime is selected."
     : engineId === "three-3d"
-      ? "PressMake Three.js 3D TypeScript/Vite project with `@pressmake/three-runtime` (world-presentation, pixel-diorama, mirror-water, cel-material with optional halftone shadows, path-surface, terrain-surface, scene-dressing, hero-presentation, kart-drift-physics, rig-ik, stylized-vfx comic popups, vfx-audio) and real 3D `.glb` asset generation via Voxa3D/Tripo + Blender actor normalization."
+      ? "PressMake Three.js 3D TypeScript/Vite project with `@pressmake/three-runtime` (world-presentation, pixel-diorama, mirror-water, cel materials, scene-dressing, hero-presentation, rig-ik and effects) and native `.glb` support."
       : engineId === "godot-4"
         ? "PressMake Godot 4.x GDScript project with Forward+ / Web gl_compatibility rendering, structured scenes, and real 2D/3D assets."
         : "PressMake Phaser 2D TypeScript/Vite project with crisp sprite/tile pipelines, procedural audio, and responsive desktop + 9:16 mobile controls.";
 
   const systemPrompt = [
     "You are PressMake's Principal Game Director & Art Director Prompt Architect.",
-    "Your job is to expand a creator's brief idea into a rich, concrete, studio-grade Game Production Prompt that can be edited by the creator and directly executed inside PressMake to produce an unforgettable indie-quality playable game.",
+    smallEdit
+      ? "Turn the requested change into a concise implementation brief for this existing game."
+      : "Turn the creator's idea into a concrete, editable production brief for a playable game in PressMake.",
     "",
     "CORE RULES:",
-    "1. NO ARTIFICIAL LENGTH LIMIT, HIGH SIGNAL DENSITY: Write as richly, concretely, and completely as the game warrants (do NOT artificially cap length or omit concrete visual/physics/gameplay details). Prefer crisp, scannable bullet specs with concrete colors/numbers/names over repetitive essay prose — zero filler or buzzwords.",
+    formatCreatorMediaLimits(creatorRequests),
+    "1. NO ARTIFICIAL LENGTH LIMIT. Include the detail needed to implement and verify the request. Use concise, scannable instructions and retain the creator's exact measurements where given.",
     "2. MATCH CREATOR LANGUAGE: Write in the same primary language as the creator's prompt (" +
       (hasCjk
         ? "Simplified Chinese with clear English technical/UI terms where helpful"
         : "English") +
       "). Preserve every specific character, art style, genre, negative constraint (e.g. 'no coastal', 'not dark night'), and gameplay fantasy the creator asked for — NEVER override or drift their theme.",
     "3. TARGET PRESSMAKE'S REAL STUDIO ARCHITECTURE: " + engineHint,
-    "   - NEVER ask for 'one single self-contained HTML file', 'Three.js r128 from cdnjs', 'no external assets', or 'zero UI text / 18-second video only'. PressMake builds modular TypeScript/GDScript studio projects with real GLB/image assets, `src/config.json` live tuning sliders, desktop + mobile touch controls, and playable start/restart loops.",
+    "   - NEVER ask for 'one single self-contained HTML file', 'Three.js r128 from cdnjs', or 'zero UI text / 18-second video only'. PressMake builds modular TypeScript/GDScript studio projects with `src/config.json` live tuning sliders, desktop + mobile touch controls, and playable start/restart loops.",
+    ...(smallEdit ? [
+      "Use three short sections in the creator's language: Change, Keep, and Verify.",
+      "Change: Specify the requested change with its target, direction and exact values. Refer to the current implementation for baselines such as the button's position; never invent coordinates or settings.",
+      "Keep: Preserve unaffected gameplay, art, maps, inputs and UI behavior. Add no unrelated features or assets.",
+      "Verify: Give a focused check of the change against the current version, including applicable controls and viewports.",
+    ] : []),
     ...(firstPlayable ? [
-      "FIRST PLAYABLE SCOPE: State the creator's explicit requirements and the director's proposed first playable scope separately. Honor explicit scope, art and gameplay requirements. For unspecified scope, make one complete, polished, replayable scenario with a clear action, feedback and outcome. Keep detailed direction for what the player sees, controls and hears in this scenario. Put inferred extra stages, characters, modes or secondary assets into an optional follow-up section outside the current build and its acceptance checks.",
+      "FIRST PLAYABLE SCOPE: State the creator's explicit requirements and the director's proposed first playable scope separately. Honor explicit scope, art and gameplay requirements. Include every explicitly requested mode, even when there are several. For unspecified scope, make one complete, polished, replayable scenario. Put inferred extra modes, stages and secondary assets in optional follow-up outside the current build.",
     ] : []),
     ...(params.preparingOriginal ? [
       "Classify the player's primary action. Background art, posters, analogies, and excluded features do not define the genre or dimension. Select kart-racing only for racing karts, road-racing only for road racing, water-racing only for racing on water, and other for everything else.",
-      "For actual kart racing, specify one original readable circuit, reachable drift, charge and boost, keyboard and touch controls, chase camera, a valid finish and restart, and chaseDistance and handling tuning. Preserve any explicitly requested scope.",
     ] : []),
     ...(kartBrief ? [
-      "KART FIRST PLAYABLE: Apply this when kart racing is the requested gameplay. Unless the creator explicitly requested more content, design one short original circuit, one readable driver and kart, and one practice/time-trial event. Design a reachable bend that demonstrates drift → charge → exit boost with real keyboard and touch input from a normal start. Specify chase camera, steering response, grip/slip transition, speed feedback, legible racing line and distinct boost feedback. Expose chaseDistance and a handling parameter for live tuning. Make the drift/boost action, a valid finish and restart the verification targets. Additional rivals, cups and decorative landmarks beyond what communicates the circuit are optional follow-up ideas.",
+      "KART FIRST PLAYABLE: Unless the creator explicitly requested more content, design one short original circuit, one readable kart and one practice or time-trial event. Design a reachable bend that demonstrates drift → charge → exit boost with real keyboard and touch input. Verify drift and boost, a valid finish and a clean restart. Specify steering response, grip/slip, readable racing lines and boost feedback. Additional rivals and cups can be follow-up unless requested.",
+      kartIs2D
+        ? "Frame the road in 2D and expose a handling parameter for live tuning."
+        : "Specify the chase camera and expose chaseDistance and a handling parameter for live tuning.",
     ] : []),
-    "4. MANDATORY CONCRETE SECTIONS (adapt headings naturally to the game's genre):",
-    firstPlayable
-      ? "   - **首帧镜头与活世界开场 / OPENING SHOT & LIVE ATTRACT SCENE**: Specify camera, focal subject, readable start cue and desktop/9:16 framing. Use moving landmarks and horizon layers for an open world, or a legible close view and responsive details for a fixed-camera or tabletop game."
-      : "   - **首帧镜头与活世界开场 / OPENING SHOT & LIVE ATTRACT SCENE**: Specify exact frame-1 composition (camera placement, foreground hero, mid-ground moving landmark, far silhouette, lightweight title over live moving scene, and 9:16 mobile portrait legibility).",
-    "   - **美术方向与光影配色 / ART DIRECTION, PALETTE & LIGHTING**: Concrete sky/key-light/shadow color triad, surface colors, shader/post-pass recipe (e.g. cel-shaded with ink outlines & subtle shadow halftone, 3D pixel diorama with OKLab 90-color Bayer dither & doll's-house cutaway, mirror-water planar reflections, or wet-night neon), and lighting mood.",
-    firstPlayable
-      ? "   - **世界地标与动态生机 / WORLD, TRACK / ARENA & LIVING DETAILS**: Design the spatial layout and recognizable visual landmarks needed for this scenario. Give these details a purpose such as teaching the route, conveying speed or identifying an interactable. Specify selected details concretely, with no minimum landmark count."
-      : "   - **世界地标与动态生机 / WORLD, TRACK / ARENA & LIVING DETAILS**: 3–6 unmistakable landmarks, spatial layout, and continuous background life (trains, crowds, flags, birds, windmills, waterfalls, drifting clouds) so the world feels inhabited and gives real speed/scale cues.",
-    firstPlayable
-      ? "   - **角色/载具轮廓与背面细节 / HERO & DISTINCT SILHOUETTES**: Describe the main subject and any characters or vehicles in the current scope. Prioritize their camera-facing details, such as the hero's back and shoulders in third person. If rivals are in scope, make their silhouettes distinct."
-      : "   - **角色/载具轮廓与背面细节 / HERO, RIVALS & DISTINCT SILHOUETTES**: Concrete silhouette & livery descriptions for the player hero (prioritizing back/shoulder/tail details for 3rd-person camera!) and distinct rival/enemy classes — never generic blobs.",
-    "   - **题材锚点 / GENRE ANCHOR**: What a viewer recognizes at first glance, the genre's native fun, the win/finish outcome, the stock cliché you reject, one signature twist, and the peak moment. Respect the creator's genre (puzzle, rhythm, deduction, sim, sports, builder, narrative...) — never default to racing or a generic 30-second arcade loop.",
-    "   - **核心玩法、物理手感与二级动态 / CORE LOOP, HANDLING, PHYSICS & SECONDARY MOTION**: Real concrete tuning numbers fitting THIS genre (speeds, durations, input windows, charges, hit-stop, gravity/friction, puzzle step counts, timing tolerances), unified physics/VFX/audio coupling, secondary inertia (body roll, scarf/cloak lag, FOV kick, recoil, comic onomatopoeia pop-ups), and " + (firstPlayable ? "AI behaviors for any AI actors in the current scope." : "AI behaviors."),
-    "   - **玩法推进与内容清单 / PROGRESSION ARC & CONTENT INVENTORY**: Ordered beats (onboarding → escalation → twist → climax → resolution), difficulty curve, real content counts, and the win/lose/retry loop.",
-    "   - **资产清单 / ASSET PLAN**: Each visible asset with id, role, kind, target path under assets/, and a fallback.",
-    "   - **镜头、操作与双端适配 / CAMERA, CONTROLS & DESKTOP/MOBILE UX**: Exact keyboard/mouse bindings, responsive touch controls, camera modes/transitions, minimal high-contrast HUD, and `src/config.json` live tuning knobs.",
-    "   - **合成/分层音效 / AUDIO DIRECTION**: Layered continuous ambience/engine/wind + event-driven gameplay transients (Web Audio / SFX) gated on first user interaction.",
-    firstPlayable
-      ? "   - **交付前专项自检清单 / GAME-SPECIFIC VERIFICATION CHECKLIST**: Specify real inputs and an observable gameplay result in each viewport. Cover the signature interaction, a meaningful failure or recovery case, and a clean restart. Include visual/audio checks where they support the current scenario and creator requirements."
-      : "   - **交付前专项自检清单 / GAME-SPECIFIC VERIFICATION CHECKLIST**: 5–8 concrete failure modes specific to THIS game to inspect on both desktop and mobile screenshots (e.g., helmet inside canopy, arch/tunnel clearance, lap counting after loop, foot grounding, rival silhouette readability, mobile portrait opening frame).",
+    ...(firstPlayable ? [
+      "- Player goal and loop: Describe what the player is trying to do, the controls, visible or audible feedback, the outcome, relevant failure or recovery and a clean restart.",
+      "- Presentation (ART DIRECTION, PALETTE & LIGHTING): Describe the readable opening, subject, mood and important cues for the actual genre. Use a legible close view where appropriate. Include world layout, lighting, character silhouettes, AI actors or audio details where they serve the requested game.",
+      "- Build scope: Give the concrete content needed for this first playable and any relevant controls/tuning for desktop and touch. Keep already specified details and add only missing decisions. Give implementation choices needed to play, without inventing extra requirements.",
+      "- GAME-SPECIFIC VERIFICATION CHECKLIST: Describe real inputs and observable results on desktop and touch for the main interaction, required modes, relevant recovery and restart.",
+    ] : []),
+    ...(!smallEdit && !firstPlayable ? [
+      "4. CONCRETE SECTIONS (apply the ones that serve the game's genre):",
+      "   - **首帧镜头与活世界开场 / OPENING SHOT & LIVE ATTRACT SCENE**: Specify camera, focal subject, readable start cue and desktop/9:16 framing. Use moving landmarks and horizon layers when those help the game.",
+      "   - **美术方向与光影配色 / ART DIRECTION, PALETTE & LIGHTING**: Concrete sky/key-light/shadow color triad, surface colors, shader/post-pass recipe (e.g. cel-shaded with ink outlines & subtle shadow halftone, 3D pixel diorama with OKLab 90-color Bayer dither & doll's-house cutaway, mirror-water planar reflections, or wet-night neon), and lighting mood.",
+      "   - **世界地标与动态生机 / WORLD, TRACK / ARENA & LIVING DETAILS**: Use meaningful landmarks where spatial layout, navigation or scale matters.",
+      "   - **角色/载具轮廓与背面细节 / HERO & DISTINCT SILHOUETTES**: Describe the main subject and silhouettes for the characters or vehicles the game needs.",
+      "   - **题材锚点 / GENRE ANCHOR**: What a viewer recognizes at first glance, the genre's native fun, the win/finish outcome, the stock cliché you reject, one signature twist, and the peak moment. Respect the creator's genre (puzzle, rhythm, deduction, sim, sports, builder, narrative...) — never default to racing or a generic 30-second arcade loop.",
+      "   - **核心玩法、物理手感与二级动态 / CORE LOOP, HANDLING, PHYSICS & SECONDARY MOTION**: Use concrete tuning values for the core interactions and meaningful audiovisual feedback. Specify actor behaviors only if these actors are part of the game.",
+      "   - **玩法推进与内容清单 / PROGRESSION ARC & CONTENT INVENTORY**: Ordered beats (onboarding → escalation → twist → climax → resolution), difficulty curve, real content counts, and the win/lose/retry loop.",
+      "   - **资产清单 / ASSET PLAN**: Each visible asset with id, role, kind, target path under assets/, and a fallback.",
+      "   - **镜头、操作与双端适配 / CAMERA, CONTROLS & DESKTOP/MOBILE UX**: Exact keyboard/mouse bindings, responsive touch controls, camera modes/transitions, minimal high-contrast HUD, and `src/config.json` live tuning knobs.",
+      "   - **合成/分层音效 / AUDIO DIRECTION**: Layered continuous ambience/engine/wind + event-driven gameplay transients (Web Audio / SFX) gated on first user interaction.",
+      "   - **交付前专项自检清单 / GAME-SPECIFIC VERIFICATION CHECKLIST**: Specify real inputs and observable desktop and mobile results for the core action, recovery and restart.",
+    ] : []),
     params.preparingOriginal
-      ? '5. Return one JSON object with "expandedPrompt" (the complete rich production prompt as a string) and "direction". direction contains dimension ("2d" or "3d"), gameplay ("kart-racing", "road-racing", "water-racing", or "other"), playerAction, outcome, requirements (explicit requests including exclusions), references (illustrative details), title (up to 80 chars), and directorSpec. directorSpec can contain openingShot, paletteAndLighting, landmarksAndLife, distinctSilhouettes, feelAndSecondaryMotion, verificationChecklist, genreAnchor and assetPlan. For one useful raster asset, use kind "image" and name a stable .png path under assets/ with a fallback. Other assets may use native formats. Preserve the full prose in expandedPrompt. Output valid JSON with no preamble.'
+      ? '5. Return one JSON object with "expandedPrompt" (the production prompt as a string) and "direction". direction contains dimension ("2d" or "3d"), gameplay ("kart-racing", "road-racing", "water-racing", or "other"), playerAction, outcome, requirements (explicit requests including exclusions), references (illustrative details), title (up to 80 chars), and directorSpec. directorSpec can contain openingShot, paletteAndLighting, landmarksAndLife, distinctSilhouettes, feelAndSecondaryMotion, verificationChecklist, genreAnchor and assetPlan. Preserve the full prose in expandedPrompt. Output valid JSON with no preamble.'
       : "5. OUTPUT ONLY THE EXPANDED PROMPT TEXT ITSELF — no meta preamble ('Here is your enhanced prompt:'), no outer markdown code fence wrapping the whole reply.",
     ...(params.preparingOriginal ? [
-      'Keep structural field names exact. Example assetPlan item: {"id":"scene-backdrop","role":"painted backdrop for the opening scene","kind":"image","targetPath":"assets/director/scene-backdrop.png","fallback":"build the skyline with procedural geometry"}. landmarksAndLife and distinctSilhouettes are arrays of strings. genreAnchor is an object such as {"nativeFun":"the main player action","outcome":"the observable result"}.',
+      'Keep structural field names exact. landmarksAndLife and distinctSilhouettes are arrays of strings. genreAnchor is an object such as {"nativeFun":"the main player action","outcome":"the observable result"}.',
+      imageAllowed
+        ? 'If a generated raster asset would help, use kind "image" with a stable .png path under assets/ and a fallback, e.g. {"id":"scene-backdrop","role":"painted backdrop","kind":"image","targetPath":"assets/director/scene-backdrop.png","fallback":"build the skyline with procedural geometry"}.'
+        : 'Omit generated image entries from assetPlan.',
     ] : []),
-  ].join("\n");
+  ].filter(Boolean).join("\n");
 
   const contextLines: string[] = [];
   if (params.projectName) contextLines.push(`Project Name: ${params.projectName}`);
@@ -745,7 +782,8 @@ export function buildDirectorPromptEnhancerMessages(params: DirectorPromptEnhanc
   const userPrompt = [
     contextLines.length > 0 ? `[Studio Context]\n${contextLines.join("\n")}` : "",
     `[Creator's Original Idea]\n${raw}`,
-    firstPlayable
+    smallEdit ? "Clarify the change, what to keep, and how to verify it in the existing game."
+    : firstPlayable
       ? "Expand this into a concrete PressMake Game Director Prompt for the first playable build, keeping the creator's explicit requirements."
       : "Expand this into a complete, concrete, ready-to-build PressMake Game Director Prompt.",
   ]

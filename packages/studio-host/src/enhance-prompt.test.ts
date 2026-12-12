@@ -512,6 +512,7 @@ describe("StudioHost.enhancePrompt & Plan Mode directorSpec wiring", () => {
     expect(projectRun.req.userPrompt).toContain("Crisp warm cel-shaded anime circuit");
     expect(projectRun.req.userPrompt).toContain("Current Project Context:");
     expect(projectRun.req.userPrompt).toContain("Core Fantasy:");
+    expect(projectRun.req.systemPrompt).toContain("FIRST PLAYABLE SCOPE");
 
     // Verify ZERO mutation of CAS, SQLite ledger, revisions, or workspace files
     const after = await host.getProjectState();
@@ -536,6 +537,20 @@ describe("StudioHost.enhancePrompt & Plan Mode directorSpec wiring", () => {
     expect(modalRun.req.userPrompt).toContain("Bound Look Preset: pixel-diorama-3d");
     expect(modalRun.req.userPrompt).not.toContain("Crisp warm cel-shaded anime circuit");
     expect(modalRun.req.userPrompt).not.toContain("Kart Star");
+
+    await host.closeProject();
+    const template = await host.createProject({
+      targetDir: await makeTempDir("pm-enhance-pixel-dash-"), name: "Pixel Dash", engineId: "phaser-2d",
+      skeletonId: "pixel-dash", autoBootstrapV1: false,
+    });
+    await host.enhancePrompt({
+      projectId: template.project.projectId, projectSessionId: template.projectSessionId,
+      prompt: "Only move the restart button up by 12 px. Keep gameplay and art unchanged.",
+    });
+    const templateRun = capturedRuns[2]!;
+    expect(templateRun.req.systemPrompt).toContain("Change, Keep, and Verify");
+    expect(templateRun.req.systemPrompt).not.toMatch(/FIRST PLAYABLE SCOPE|CONTENT INVENTORY|WORLD, TRACK/);
+    expect(templateRun.req.userPrompt).toContain("up by 12 px");
   });
 
   it("wires directorSpec through submitPlanTurn -> approvedPlanContext -> submitAgentTurn and appends verificationChecklist to candidate reviewContext", async () => {

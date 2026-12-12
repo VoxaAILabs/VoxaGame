@@ -652,17 +652,46 @@ describe("Pixel Diorama 3D LookSpec routing & Director Production Specification"
     expect(enMsgs.userPrompt).toContain("A poetic mirror-water glider adventure across lantern lagoons");
   });
 
-  it("auto-enhance heuristic targets short unstructured prompts and skips long or structured specs", () => {
+  it("uses the brief's coverage and structure to decide automatic expansion", () => {
     expect(shouldAutoEnhancePrompt("做一个 3D 卡通卡丁车漂移游戏")).toBe(true);
     expect(shouldAutoEnhancePrompt("Make a cozy voxel bakery sim with rain outside")).toBe(true);
     expect(shouldAutoEnhancePrompt("")).toBe(false);
     expect(shouldAutoEnhancePrompt("   ")).toBe(false);
-    expect(shouldAutoEnhancePrompt("很长很详细的制作规格：".repeat(30))).toBe(false);
+    const shortComplete = "做 3D 滚球，方向键或拖动让球依次穿过三道门，落水回起点，过完三门获胜，可重玩。";
+    expect(shouldAutoEnhancePrompt(shortComplete)).toBe(false);
+    const incomplete = "做一个水墨游戏，背景是一片很长的云：";
+    for (const length of [259, 260, 261, 500]) {
+      expect(shouldAutoEnhancePrompt(incomplete.padEnd(length, "云"))).toBe(true);
+      expect(shouldAutoEnhancePrompt(shortComplete.padEnd(length, "云"))).toBe(false);
+    }
     expect(shouldAutoEnhancePrompt("## 首帧镜头\n阳光海岸赛道")).toBe(false);
     expect(shouldAutoEnhancePrompt("首帧镜头与活世界开场：镜头推近卡丁车")).toBe(false);
     expect(
       shouldAutoEnhancePrompt("详细需求：\n- 第一点\n- 第二点\n- 第三点\n- 第四点"),
     ).toBe(false);
+  });
+
+  it("skips automatic expansion when the creator explicitly asks to build now", () => {
+    expect(shouldAutoEnhancePrompt("直接实施。做个水墨游戏。")).toBe(false);
+    expect(shouldAutoEnhancePrompt("做个水墨游戏，不要扩写。")).toBe(false);
+    expect(shouldAutoEnhancePrompt("Don't expand my prompt. Make an ink puzzle.")).toBe(false);
+    expect(shouldAutoEnhancePrompt("继续直接制作这个 3D 车球。方向键控车，撞球进门并计分，R 重开。"))
+      .toBe(false);
+    expect(shouldAutoEnhancePrompt("做一个 3D 车球。请直接实现可玩首版，保留原创画面和实时物理。"))
+      .toBe(false);
+    expect(shouldAutoEnhancePrompt("Please directly implement a playable car-ball game with steering, scoring and restart."))
+      .toBe(false);
+    expect(shouldAutoEnhancePrompt("做一个角色直接制作陶器的 3D 游戏")).toBe(true);
+    expect(shouldAutoEnhancePrompt("一款在开场写着‘请直接实现’的游戏开发模拟器")).toBe(true);
+  });
+
+  it("does not mistake requests for a plan for instructions to implement", () => {
+    expect(shouldAutoEnhancePrompt("请直接制作一份实施计划，等我确认后再开始做 3D 车球。"))
+      .toBe(true);
+    expect(shouldAutoEnhancePrompt("Please directly build an implementation plan for a 3D car-ball game."))
+      .toBe(true);
+    expect(shouldAutoEnhancePrompt("先规划一局 3D 车球，等确认后再直接实现。"))
+      .toBe(true);
   });
 
   it("keeps director detail while limiting inferred kart content to one first playable brief", () => {
@@ -676,8 +705,7 @@ describe("Pixel Diorama 3D LookSpec routing & Director Production Specification"
     expect(auto.systemPrompt).toContain("ART DIRECTION, PALETTE & LIGHTING");
     expect(auto.systemPrompt).toContain("drift → charge → exit boost");
     expect(auto.systemPrompt).toContain("optional follow-up");
-    expect(auto.systemPrompt).toContain("If rivals are in scope");
-    expect(auto.systemPrompt).toContain("AI actors in the current scope");
+    expect(auto.systemPrompt).toContain("AI actors or audio details where they serve the requested game");
     expect(auto.systemPrompt).not.toContain("3–6 unmistakable landmarks");
 
     const craft = buildDirectorPromptEnhancerMessages({
@@ -686,6 +714,35 @@ describe("Pixel Diorama 3D LookSpec routing & Director Production Specification"
     expect(craft.systemPrompt).toContain("a legible close view");
     expect(craft.systemPrompt).not.toContain("KART FIRST PLAYABLE");
     expect(buildDirectorPromptEnhancerMessages({ rawPrompt }).systemPrompt).not.toContain("FIRST PLAYABLE SCOPE");
+  });
+
+  it("honors negative and background kart mentions alongside positive kart gameplay", () => {
+    const negative = "不要卡丁车，不要 3D。做水墨风 2D 拼图，只用程序绘制，不用 AI 素材。";
+    const prepare = (rawPrompt: string) => buildDirectorPromptEnhancerMessages({
+      rawPrompt, scope: "first-playable", preparingOriginal: true,
+    }).systemPrompt;
+    expect(prepare(negative)).not.toMatch(/KART FIRST PLAYABLE|drift → charge|scene-backdrop/);
+    expect(prepare(negative)).toContain("Draw the artwork in code");
+    expect(prepare("不要 3D 卡丁车，做水墨 2D 拼图。")).not.toContain("KART FIRST PLAYABLE");
+    expect(prepare("No karts. Build a puzzle. A kart is on the poster.")).not.toContain("KART FIRST PLAYABLE");
+    expect(prepare("不要公路赛车。做原创卡丁车竞速，不要 AI 对手。")).toContain("drift → charge → exit boost");
+    expect(prepare("不要公路赛车。做原创卡丁车竞速，不要 AI 对手。")).toContain("scene-backdrop");
+    expect(prepare("制作 2D 拼图，不要生图，可以用合法图库素材。")).not.toContain("scene-backdrop");
+  });
+
+  it("asks for all explicitly requested modes and confines a template edit to the requested change", () => {
+    const modes = buildDirectorPromptEnhancerMessages({
+      rawPrompt: "做 2D 音游，首版必须有练习、计分两种模式，各一首歌；练习可重试，计分命中率达 80% 过关。", scope: "first-playable",
+    });
+    expect(modes.systemPrompt).toContain("Include every explicitly requested mode");
+    expect(modes.userPrompt).toContain("练习、计分两种模式，各一首歌");
+    const edit = buildDirectorPromptEnhancerMessages({
+      rawPrompt: "Use the Pixel Dash template, only move the restart button up by 12 px. Keep the gameplay and art unchanged.", scope: "edit",
+    });
+    expect(edit.systemPrompt).toContain("Change, Keep, and Verify");
+    expect(edit.systemPrompt).toContain("never invent coordinates");
+    expect(edit.systemPrompt).not.toMatch(/FIRST PLAYABLE SCOPE|CONTENT INVENTORY|WORLD, TRACK/);
+    expect(edit.userPrompt).toContain("up by 12 px");
   });
 });
 

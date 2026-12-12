@@ -8,6 +8,7 @@ import {
   EnhancePromptResultSchema,
   ExecutionPlanProposalSchema,
   buildDirectorPromptEnhancerMessages,
+  classifyPromptEngineAndDimension,
   formatCreatorMediaLimits,
   resolveLookSpecForPrompt,
   resolveWorldThemeForPrompt,
@@ -204,16 +205,23 @@ export async function enhancePromptOp(
       : null;
 
   let constraints: DesignConstraints | null = null;
+  let revision = 0;
   if (matchedCtx) {
     try {
       const current = host.resolveCurrentSourceRev(matchedCtx);
+      revision = current.revision;
       constraints = await readDesignConstraintsFromSourceRev(matchedCtx.store, current.sourceRev);
     } catch {
       constraints = null;
     }
   }
 
-  const rawEngineId = matchedCtx ? (req.engineId ?? matchedCtx.project.engineId) : (req.engineId ?? "three-3d");
+  const isExistingEdit = matchedCtx && (matchedCtx.project.skeletonId !== "blank" || revision > 0);
+  const preparingOriginal = req.scope === "prepare-original";
+  const intent = classifyPromptEngineAndDimension(req.prompt);
+  const rawEngineId = isExistingEdit ? matchedCtx.project.engineId
+    : intent.explicitEngine ?? (intent.explicitDimension || intent.excludes3D ? intent.engineId
+      : req.engineId ?? matchedCtx?.project.engineId ?? intent.engineId);
   const engineId: EngineId =
     rawEngineId === "phaser-2d" || rawEngineId === "godot-4" || rawEngineId === "three-3d"
       ? rawEngineId
@@ -223,7 +231,6 @@ export async function enhancePromptOp(
   const artDirectionHint = formatArtDirectionHint(artDirection);
 
   const is3dOrGodot = engineId === "three-3d" || engineId === "godot-4";
-  const preparingOriginal = req.scope === "prepare-original";
   const inferredLookSpec = is3dOrGodot && !preparingOriginal
     ? resolveLookSpecForPrompt(req.prompt, engineId, artDirectionHint)
     : undefined;
@@ -248,13 +255,15 @@ export async function enhancePromptOp(
   const { systemPrompt, userPrompt } = buildDirectorPromptEnhancerMessages({
     rawPrompt: req.prompt,
     engineId,
-    ...(req.scope ? { scope: "first-playable" as const } : {}),
+    ...(isExistingEdit ? { scope: "edit" as const }
+      : req.scope || matchedCtx ? { scope: "first-playable" as const } : {}),
     ...(preparingOriginal ? { preparingOriginal: true } : {}),
     ...(projectName ? { projectName } : {}),
     ...(lookPreset ? { lookPreset } : {}),
     ...(worldTheme ? { worldTheme } : {}),
     ...(artDirection ? { artDirection } : {}),
     ...(existingSummary ? { existingSummary } : {}),
+    ...(constraints?.creatorRequest ? { projectCreatorRequest: constraints.creatorRequest } : {}),
   });
 
   let tmpRoot: string;
