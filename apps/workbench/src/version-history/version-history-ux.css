@@ -405,8 +405,8 @@
   height: 18px;
   padding: 0 6px;
   border-radius: 999px;
-  background: rgba(52, 211, 153, 0.14);
-  color: #34d399;
+  background: rgba(255, 255, 255, 0.09);
+  color: rgba(255, 255, 255, 0.78);
   font-size: 10.5px;
   font-weight: 560;
   flex-shrink: 0;
@@ -534,8 +534,8 @@
 }
 
 [data-theme="light"] .pm-ver-current-badge {
-  background: rgba(5, 150, 105, 0.12);
-  color: #059669;
+  background: rgba(15, 20, 28, 0.075);
+  color: rgba(22, 22, 24, 0.76);
 }
 
 [data-theme="light"] #verPopover #ver-list .pop-main .pm-ver-row-sub {

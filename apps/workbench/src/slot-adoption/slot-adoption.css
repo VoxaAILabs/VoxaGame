@@ -300,14 +300,10 @@
   flex-shrink: 0;
 }
 
-.pm-slot-status-pill.is-previewing {
-  background: rgba(245, 158, 11, 0.14);
-  color: #fbbf24;
-}
-
+.pm-slot-status-pill.is-previewing,
 .pm-slot-status-pill.is-saved {
-  background: rgba(52, 211, 153, 0.14);
-  color: #6ee7b7;
+  background: rgba(255, 255, 255, 0.08);
+  color: rgba(255, 255, 255, 0.84);
 }
 
 .pm-slot-close-btn {
@@ -719,8 +715,8 @@
 .pm-slot-error {
   padding: 8px 10px;
   border-radius: 9px;
-  background: rgba(248, 113, 113, 0.11);
-  color: #fca5a5;
+  background: rgba(255, 69, 58, 0.09);
+  color: #ff6961;
   font-size: 11.5px;
   line-height: 1.48;
 }
@@ -893,15 +889,11 @@
 }
 
 [data-theme="light"] .pm-slot-status-pill.is-previewing,
-:root[data-theme="light"] .pm-slot-status-pill.is-previewing {
-  background: rgba(217, 119, 6, 0.12);
-  color: #b45309;
-}
-
+:root[data-theme="light"] .pm-slot-status-pill.is-previewing,
 [data-theme="light"] .pm-slot-status-pill.is-saved,
 :root[data-theme="light"] .pm-slot-status-pill.is-saved {
-  background: rgba(5, 150, 105, 0.12);
-  color: #047857;
+  background: rgba(15, 20, 28, 0.075);
+  color: rgba(22, 22, 24, 0.84);
 }
 
 [data-theme="light"] .pm-slot-error,

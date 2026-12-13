@@ -154,7 +154,8 @@
 }
 
 .pm-obj-inspector-btn-primary {
-  background: rgba(56, 189, 248, 0.22);
-  border-color: rgba(56, 189, 248, 0.52);
-  color: #e0f2fe;
+  background: rgba(255, 255, 255, 0.92);
+  border-color: transparent;
+  color: #0d0e11;
+  font-weight: 600;
 }
