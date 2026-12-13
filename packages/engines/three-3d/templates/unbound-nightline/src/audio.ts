@@ -1,3 +1,6 @@
+import { bindAudioEvent, createAudioDirector, type AudioContextLike, type AudioNodeLike } from "@pressmake/game-sdk";
+import manifest from "./assets.manifest.json";
+
 export interface RacingAudioEngine {
   unlock: () => Promise<void>;
   setMuted: (muted: boolean) => void;
@@ -48,6 +51,18 @@ export function createRacingAudioEngine(): RacingAudioEngine {
   let unlocked = false;
   let cueCount = 0;
   let peakDelta = 0;
+  const effects = new Set<AudioScheduledSourceNode>();
+  const trackEffect = (node: AudioScheduledSourceNode) => {
+    effects.add(node);
+    node.onended = () => effects.delete(node);
+  };
+  const stopEffects = () => {
+    for (const node of effects) {
+      node.stop();
+      node.disconnect();
+    }
+    effects.clear();
+  };
 
   const ensureNodes = () => {
     if (ctx) return;
@@ -55,6 +70,9 @@ export function createRacingAudioEngine(): RacingAudioEngine {
     if (!AudioCtor) return;
 
     ctx = new AudioCtor();
+    ctx.addEventListener('statechange', () => {
+      if (ctx?.state !== 'running') stopEffects();
+    });
     masterGain = ctx.createGain();
     masterGain.gain.value = muted ? 0 : 0.42;
     masterGain.connect(ctx.destination);
@@ -129,9 +147,16 @@ export function createRacingAudioEngine(): RacingAudioEngine {
     nitroSrc.start();
   };
 
+  const director = createAudioDirector({
+    createContext: () => ctx as unknown as AudioContextLike | null,
+    output: () => masterGain as unknown as AudioNodeLike,
+  });
+  const checkpoint = bindAudioEvent(director, manifest.slots, "checkpoint");
+
   const unlock = async () => {
     ensureNodes();
     if (!ctx) return;
+    if (checkpoint) await checkpoint.unlock();
     if (ctx.state === 'suspended') {
       await ctx.resume().catch(() => {});
     }
@@ -140,6 +165,11 @@ export function createRacingAudioEngine(): RacingAudioEngine {
 
   const setMuted = (next: boolean) => {
     muted = next;
+    if (next) stopEffects();
+    if (checkpoint) {
+      if (next) checkpoint.cancelPending();
+      director.setMuted(next);
+    }
     if (masterGain && ctx) {
       masterGain.gain.setTargetAtTime(muted ? 0 : 0.42, ctx.currentTime, 0.03);
     }
@@ -159,6 +189,7 @@ export function createRacingAudioEngine(): RacingAudioEngine {
     osc.connect(g);
     g.connect(masterGain);
     osc.start(t);
+    trackEffect(osc);
     osc.stop(t + dur + 0.02);
     cueCount += 1;
     peakDelta = Math.max(peakDelta, vol);
@@ -180,6 +211,7 @@ export function createRacingAudioEngine(): RacingAudioEngine {
     f.connect(g);
     g.connect(masterGain);
     src.start(t);
+    trackEffect(src);
     src.stop(t + dur + 0.02);
     cueCount += 1;
     peakDelta = Math.max(peakDelta, vol);
@@ -251,8 +283,12 @@ export function createRacingAudioEngine(): RacingAudioEngine {
       triggerTone(640, 1480, 0.26, 'triangle', 0.16, 0.04);
     },
     playCheckpoint() {
-      triggerTone(523.25, 659.25, 0.14, 'triangle', 0.16, 0);
-      triggerTone(659.25, 783.99, 0.18, 'triangle', 0.16, 0.08);
+      const playDefault = () => {
+        triggerTone(523.25, 659.25, 0.14, 'triangle', 0.16, 0);
+        triggerTone(659.25, 783.99, 0.18, 'triangle', 0.16, 0.08);
+      };
+      if (checkpoint) checkpoint.play(playDefault);
+      else playDefault();
     },
     playLapComplete() {
       triggerTone(523.25, 523.25, 0.12, 'triangle', 0.18, 0);
@@ -280,6 +316,9 @@ export function createRacingAudioEngine(): RacingAudioEngine {
       triggerNoiseBurst(0.07, 190, 1.6, 0.12);
     },
     suspend() {
+      stopEffects();
+      checkpoint?.cancelPending();
+      if (checkpoint) director.stopAll();
       if (!ctx || !engineGain || !screechGain || !nitroGain) return;
       const t = ctx.currentTime;
       engineGain.gain.setTargetAtTime(0, t, 0.02);
@@ -291,7 +330,7 @@ export function createRacingAudioEngine(): RacingAudioEngine {
         audioMuted: muted,
         audioUnlocked: unlocked,
         audioContextState: ctx?.state ?? 'unavailable',
-        audioCueCount: cueCount,
+        audioCueCount: cueCount + (checkpoint?.provenance()?.assetPlayCount ?? 0),
         audioPeakDelta: peakDelta,
       };
     },

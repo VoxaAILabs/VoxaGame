@@ -43,6 +43,7 @@ import {
 } from "@pressmake/protocol";
 import { verifyBuiltArtifactOnDisk } from "@pressmake/protocol/node";
 import { adoptCandidateIntoSlot } from "./assets.js";
+import { hasCandidateProgress } from "./candidate-recovery.js";
 import { createVisibleChatTurn } from "./chat-history.js";
 import {
   LedgerConflictError,
@@ -55,6 +56,8 @@ import {
 import { isProcessAlive, withExclusiveWorkspaceLock } from "./lock.js";
 import { SandboxViolationError, assertNoSymlinkPath, createRestrictedWorkspaceOps, isOutsideRoot } from "./sandbox.js";
 import { LocalCasStore, listChangedSourceEntries } from "./store.js";
+import { HistoryCapacityError } from "./recovery-files.js";
+import { separateRecoveryLinks } from "./recovery-links.js";
 import type { OrchestratorCompilationProvider } from "./compilation-provider.js";
 import { classifyTurnTrack } from "./track-classifier.js";
 import {
@@ -351,12 +354,16 @@ export interface TurnExecutionResult {
   attemptId: string;
   committed: boolean;
   replayed?: boolean;
+  /** Identity issued by the successful SQLite publication, before any asynchronous file work. */
+  publication?: { baseSourceRev: string; baseCasVersion: number; casVersion: number; workerEpoch: number };
   revision?: RevisionRecord;
   artifact?: BuiltArtifact;
   evidence?: PlaytestEvidence;
   keptRevision: number | null;
   /** True when SQLite commit succeeded but post-commit workspace sync failed and remains pending self-heal. */
   workspaceSyncPending?: boolean;
+  workspaceSyncSuperseded?: boolean;
+  workspaceBackupDir?: string;
   /** Exact synchronous SQLite commit duration in milliseconds (measured for warm rollback SLA). */
   sqlCommitMs?: number;
   /** Locked rule IDs that require the creator's approval. */
@@ -447,6 +454,8 @@ export interface ExecuteTurnOptions {
   signal?: AbortSignal;
   /** Check the active workspace before staging and again under the promotion lock. */
   verifyActiveWorkspace?: (baselineSourceRev: string) => Promise<void>;
+  /** The captured live source when publishing explicitly adopted workspace edits. */
+  expectedLiveSourceRev?: string;
   /** Trusted host edit of design-constraints.json only. The sealed source diff is checked before reuse. */
   metadataOnly?: boolean;
   /** Optional per-turn effort mode (`auto` | `fast` | `deep`). */
@@ -545,9 +554,7 @@ export class TurnOrchestrator {
         fencedDeadWorker = true;
       }
       let workspaceBackupDir: string | undefined;
-      const reconciled = await this.reconcileWorkspaceLocked(opts?.preserveDisplacedWorkspace
-        ? (backupDir) => { workspaceBackupDir = backupDir; }
-        : undefined);
+      const reconciled = await this.reconcileWorkspaceLocked((backupDir) => { workspaceBackupDir = backupDir; });
       return { fencedDeadWorker, reconciled, ...(workspaceBackupDir ? { workspaceBackupDir } : {}) };
     });
   }
@@ -579,6 +586,9 @@ export class TurnOrchestrator {
       sync.pendingSyncSourceRev !== null || sync.syncedCasVersion < sync.casVersion;
     if (!needsSync) return false;
 
+    // A matching digest alone cannot detect an interrupted hard-link install.
+    // If detaching fails the ledger must remain pending for the next opener.
+    await separateRecoveryLinks(this.deps.workspaceDir);
     let targetSourceRev: string | null = sync.pendingSyncSourceRev;
     let targetSnapshot: SessionSnapshot | null = null;
 
@@ -597,28 +607,27 @@ export class TurnOrchestrator {
     }
 
     if (targetSourceRev) {
-      if (onWorkspaceBackup) {
-        // Crash recovery can see external edits or a partial restore. Keep the displaced files
-        // even when the original baseline can no longer be inferred from the ledger.
-        const { store, workspaceDir } = this.deps;
-        const liveSourceRev = await store.computeSourceDigest(workspaceDir);
-        if (liveSourceRev === targetSourceRev) {
-          await store.verifySealedSource(targetSourceRev);
-        } else {
-          const backupDir = await store.restoreSource(targetSourceRev, workspaceDir, {
-            retainBackup: true,
-            beforeApply: async () => {
-              if (await store.computeSourceDigest(workspaceDir) !== liveSourceRev) {
-                throw new WorkspaceEditConflictError("Workspace changed during recovery. External edits were preserved.", {
-                  reason: "changed", changedFiles: [], changedFileCount: 0,
-                });
-              }
-            },
-          });
-          if (backupDir) onWorkspaceBackup(backupDir);
-        }
+      // Crash recovery can see external edits or a partial restore. Keep the displaced files
+      // even when the original baseline can no longer be inferred from the ledger.
+      const { store, workspaceDir } = this.deps;
+      const liveSourceRev = await store.computeSourceDigest(workspaceDir);
+      if (liveSourceRev === targetSourceRev) {
+        await store.verifySealedSource(targetSourceRev);
       } else {
-        await this.deps.store.restoreSource(targetSourceRev, this.deps.workspaceDir);
+        const backupDir = await store.restoreSource(targetSourceRev, workspaceDir, {
+          retainBackup: true,
+          beforeApply: async () => {
+            if (await store.computeSourceDigest(workspaceDir) !== liveSourceRev) {
+              throw new WorkspaceEditConflictError("Workspace changed during recovery. External edits were preserved.", {
+                reason: "changed", changedFiles: [], changedFileCount: 0,
+              });
+            }
+          },
+        });
+        if (backupDir) onWorkspaceBackup?.(backupDir);
+        if (await store.computeSourceDigest(workspaceDir) !== targetSourceRev) {
+          throw new LedgerConflictError(`Workspace changed during recovery. Sync remains pending.${backupDir ? " Displaced files: " + backupDir : ""}`);
+        }
       }
     }
     if (targetSnapshot) {
@@ -674,8 +683,10 @@ export class TurnOrchestrator {
 
     if (begin.replayed) {
       const existing = begin.attempt;
-      const proj = this.deps.ledger.getProject(command.projectId);
+      const current = this.deps.ledger.getProjectSyncState(command.projectId);
       const committed = existing.status === "committed";
+      const superseded = committed && current && (current.casVersion !== existing.baseCasVersion + 1 ||
+        current.workerEpoch !== existing.workerEpoch);
       return {
         attemptId: existing.attemptId,
         committed,
@@ -685,7 +696,10 @@ export class TurnOrchestrator {
         ...(begin.revision?.needsFullShipCheck !== undefined
           ? { needsFullShipCheck: begin.revision.needsFullShipCheck }
           : {}),
-        keptRevision: existing.committedRevision ?? proj?.pointers.previewRev ?? null,
+        ...(committed && current && (current.pendingSyncSourceRev || current.syncedCasVersion < current.casVersion)
+          ? { workspaceSyncPending: true } : {}),
+        ...(superseded ? { workspaceSyncSuperseded: true } : {}),
+        keptRevision: current?.previewRev ?? null,
         ...(existing.errorCode ? { errorCode: existing.errorCode } : {}),
         ...(existing.errorMessage ? { errorMessage: existing.errorMessage } : {}),
       };
@@ -706,7 +720,8 @@ export class TurnOrchestrator {
       | { stagingWorkspace: string; stagingOutDir: string; privateTmpDir: string; cleanup: () => Promise<void> }
       | null = null;
 
-    const commitState: { revision?: RevisionRecord } = {};
+    const commitState: Pick<TurnExecutionResult, "revision" | "publication"> = {};
+    let workspaceBackupDir: string | undefined;
     let committedArtifact: BuiltArtifact | undefined;
     let committedEvidence: PlaytestEvidence | undefined;
     let committedSummary = `${command.kind} update`;
@@ -728,6 +743,11 @@ export class TurnOrchestrator {
     let agentStopped = false;
     let resumeSourceRevRef: string | undefined;
 
+    const progressFromDiagnosis = () => {
+      const candidate = failedDiagnosis?.candidateSourceRev;
+      return failureBaselineRef && hasCandidateProgress(failureBaselineRef.baseSourceRev, candidate)
+        ? { ...failureBaselineRef, candidateSourceRev: candidate } : undefined;
+    };
     const sealPartialCandidateIfChanged = async (): Promise<
       (FailedCandidateBaseline & { candidateSourceRev: string }) | undefined
     > => {
@@ -761,10 +781,13 @@ export class TurnOrchestrator {
           turnBaselineSourceRev = syncBefore.baselineSourceRev;
           baselineSnapshot = syncBefore.baselineSessionSnapshot;
         } else {
-          const snap = await this.deps.store.snapshotSource(this.deps.workspaceDir);
           const sess = await this.deps.session.exportSnapshot();
-          this.deps.ledger.setProjectBaseline(command.projectId, snap.sourceRev, sess);
-          turnBaselineSourceRev = snap.sourceRev;
+          turnBaselineSourceRev = await withExclusiveWorkspaceLock(this.deps.store.locksDir, this.deps.workspaceDir, async () => {
+            const snap = await this.deps.store.snapshotSource(this.deps.workspaceDir);
+            this.deps.ledger.assertActiveLease(command.projectId, attemptId, command.workerEpoch);
+            this.deps.ledger.setProjectBaseline(command.projectId, snap.sourceRev, sess);
+            return this.deps.ledger.getProjectSyncState(command.projectId)!.baselineSourceRev;
+          });
           baselineSnapshot = sess;
         }
       }
@@ -778,7 +801,7 @@ export class TurnOrchestrator {
       if (resumeSourceRev) {
         const requested = options?.resumeCandidateBaseline;
         const failed = requested && this.deps.ledger.getFailedCandidate(command.projectId, requested.attemptId);
-        if (!requested || !failed || failed.candidateSourceRev !== resumeSourceRev ||
+        if (!requested || !failed || !hasCandidateProgress(baselineSourceRev, resumeSourceRev) || failed.candidateSourceRev !== resumeSourceRev ||
             failed.baseSourceRev !== requested.baseSourceRev || failed.baseSourceRev !== baselineSourceRev ||
             failed.baseRevision !== requested.baseRevision || failed.baseRevision !== attempt.baseRevision ||
             failed.baseCasVersion !== requested.baseCasVersion || failed.baseCasVersion !== attempt.baseCasVersion ||
@@ -817,22 +840,50 @@ export class TurnOrchestrator {
         designConstraintsOnly = false,
       ) => {
         let committed: ReturnType<typeof commit> | undefined;
-        const commitBeforeApply = async () => {
-          committed = commit();
-          await this.deps.onPhaseHook?.("after_sql_commit");
+        let admission: Awaited<ReturnType<LocalCasStore["admitWorkspaceHistory"]>> | undefined;
+        const assertLease = () => this.deps.ledger.assertActiveLease(command.projectId, attemptId, command.workerEpoch);
+        const verifyBase = verifyActiveWorkspace ?? (async (expected: string) => {
+          if (await this.deps.store.computeSourceDigest(this.deps.workspaceDir, options?.signal) !== expected) {
+            throw new LedgerConflictError("Workspace source changed before publishing the verified version");
+          }
+        });
+        const assertPublicationBase = async () => {
+          assertLease();
+          await verifyBase(baselineSourceRev);
+          assertLease();
         };
-        if (!verifyActiveWorkspace) await commitBeforeApply();
+        // A CLI-style publisher may be taken over after SQL has set pending_sync.
+        // Publish under the draft lock, then reacquire and recheck ownership and
+        // source before applying files. A fenced publisher cannot apply its copy.
+        if (!verifyActiveWorkspace) {
+          await withExclusiveWorkspaceLock(this.deps.store.locksDir, this.deps.workspaceDir, async () => {
+            assertLease();
+            admission = await this.deps.store.admitWorkspaceHistory(this.deps.workspaceDir, baselineSourceRev, sourceRev);
+            await assertPublicationBase();
+            committed = commit();
+          });
+          await this.deps.onPhaseHook?.("after_sql_commit");
+        }
         await withExclusiveWorkspaceLock(this.deps.store.locksDir, this.deps.workspaceDir, async () => {
-          this.deps.ledger.assertActiveLease(command.projectId, attemptId, command.workerEpoch);
+          assertLease();
           try {
-            await this.deps.store.restoreSource(sourceRev, this.deps.workspaceDir, verifyActiveWorkspace ? {
+            workspaceBackupDir = await this.deps.store.restoreSource(sourceRev, this.deps.workspaceDir, {
+              expectedDisplacedSourceRev: options?.expectedLiveSourceRev ?? baselineSourceRev,
+              ...(admission ? { admission } : {}),
+              ...(options?.expectedLiveSourceRev ? { publishedSourceRev: baselineSourceRev } : {}),
               ...(designConstraintsOnly ? { designConstraintsOnly: true } : {}),
               beforeApply: async () => {
-                await verifyActiveWorkspace(baselineSourceRev);
-                this.deps.ledger.assertActiveLease(command.projectId, attemptId, command.workerEpoch);
-                await commitBeforeApply();
+                await assertPublicationBase();
+                if (!committed) {
+                  committed = commit();
+                  await this.deps.onPhaseHook?.("after_sql_commit");
+                  if (options?.expectedLiveSourceRev &&
+                      await this.deps.store.computeSourceDigest(this.deps.workspaceDir) !== options.expectedLiveSourceRev) {
+                    throw new LedgerConflictError("Workspace changed after SQL publication; external edits remain in place");
+                  }
+                }
               },
-            } : undefined);
+            });
           } catch (err) {
             // A symlink or special file can invalidate the move plan before beforeApply runs.
             if (verifyActiveWorkspace && !commitState.revision && err instanceof SandboxViolationError) {
@@ -841,6 +892,9 @@ export class TurnOrchestrator {
             throw err;
           }
           if (!committed) throw new Error("Verified revision was not committed");
+          if (await this.deps.store.computeSourceDigest(this.deps.workspaceDir) !== sourceRev) {
+            throw new LedgerConflictError("Workspace changed during materialization. Sync remains pending.");
+          }
           if (committed.rollbackSnapshot) await this.deps.session.restore(committed.rollbackSnapshot);
           this.deps.ledger.completeWorkspaceSync({
             projectId: command.projectId,
@@ -862,6 +916,7 @@ export class TurnOrchestrator {
         }
         // Verify sealed source & ensure sealed artifact exists (rebuilding deterministically if cold-pruned!)
         await this.deps.store.verifySealedSource(targetPreview.sourceRev);
+        await this.deps.store.preflightRollback(this.deps.workspaceDir, baselineSourceRev, targetPreview.sourceRev);
         await ensureSealedArtifactForRevision({
           store: this.deps.store,
           engine: this.deps.engine,
@@ -883,6 +938,8 @@ export class TurnOrchestrator {
           });
           sqlCommitMs = Math.round((performance.now() - sqlT0) * 100) / 100;
           commitState.revision = rolled.target;
+          commitState.publication = { baseSourceRev: baselineSourceRev, baseCasVersion: attempt.baseCasVersion,
+            casVersion: rolled.pointers.casVersion, workerEpoch: command.workerEpoch };
           committedSummary = `Rolled back to v${rolled.target.revision}`;
           return { nextCasVersion: rolled.pointers.casVersion, rollbackSnapshot: rolled.snapshot };
         });
@@ -994,6 +1051,7 @@ export class TurnOrchestrator {
           projectId: command.projectId,
           attemptId,
           expectedWorkerEpoch: command.workerEpoch,
+          baseSourceRev: baselineSourceRev,
           sourceRev,
           artifactDigestHex: sealedArtifact.artifactDigestHex,
           seed,
@@ -1022,6 +1080,8 @@ export class TurnOrchestrator {
             if (!cand) {
               throw new Error(`Candidate not found: ${command.adoptAsset.candidateId}`);
             }
+            await this.deps.engine.verifyRasterSlotConsumer?.(command.adoptAsset.slotId,
+              createRestrictedWorkspaceOps(workDir, { maxFileBytes: 16 * 1024 * 1024 }).readText, true);
             const adopted = await adoptCandidateIntoSlot({
               projectId: command.projectId,
               workspaceDir: workDir,
@@ -1169,10 +1229,7 @@ export class TurnOrchestrator {
 
             if (runResult.cancelled) {
               const resumableCandidate =
-                (await sealPartialCandidateIfChanged()) ??
-                (failedDiagnosis?.candidateSourceRev && failureBaselineRef
-                  ? { ...failureBaselineRef, candidateSourceRev: failedDiagnosis.candidateSourceRev }
-                  : undefined);
+                (await sealPartialCandidateIfChanged()) ?? progressFromDiagnosis();
               if (baselineSnapshot) {
                 await this.deps.session.restore(baselineSnapshot);
               }
@@ -1228,7 +1285,11 @@ export class TurnOrchestrator {
           if (command.kind === "create" && !approvingLockedRules) {
             await removeUnapprovedInitialLocks(workDir, baselineConstraints, options?.authorizedRuleChangeIds);
           }
-          sourceRev = (await this.deps.store.snapshotSource(workDir, options?.signal)).sourceRev;
+          sourceRev = (await this.deps.store.snapshotSource(workDir, options?.signal, {
+            workspaceDir: this.deps.workspaceDir,
+            expectedDisplacedSourceRev: options?.expectedLiveSourceRev ?? baselineSourceRev,
+            publishedSourceRev: baselineSourceRev,
+          })).sourceRev;
           const candidateDesign = await verifyDesignConstraintsPreserved({
             store: this.deps.store,
             sourceRev,
@@ -1669,7 +1730,7 @@ export class TurnOrchestrator {
               ...(assistantMessage ? { assistantMessage } : {}),
               ...(generatedImages.length ? { generatedImages } : {}),
               ...(turnUsage ? { usage: turnUsage } : {}),
-              failedDiagnosis: { ...playtestDiagnosis, baseline: failureBaseline },
+              failedDiagnosis: { ...playtestDiagnosis, ...(hasCandidateProgress(baselineSourceRev, sourceRev) ? { baseline: failureBaseline } : {}) },
               errorCode: "PLAYTEST_REJECTED",
               errorMessage: errMsg,
             };
@@ -1707,6 +1768,8 @@ export class TurnOrchestrator {
             expectedTestSuiteVersion: this.deps.playtest.suiteVersion,
           });
           commitState.revision = committed.revision;
+          commitState.publication = { baseSourceRev: baselineSourceRev, baseCasVersion: attempt.baseCasVersion,
+            casVersion: committed.nextCasVersion, workerEpoch: command.workerEpoch };
           committedArtifact = sealedArtifact;
           committedEvidence = evidence;
           committedSummary = summary;
@@ -1728,19 +1791,27 @@ export class TurnOrchestrator {
         } catch {
           // Lease was already released or fenced by a newer worker epoch
         }
+        const current = this.deps.ledger.getProjectSyncState(command.projectId);
+        const superseded = current && (current.workerEpoch !== command.workerEpoch ||
+          current.casVersion !== commitState.publication?.casVersion);
+        const pending = !current || current.pendingSyncSourceRev !== null || current.syncedCasVersion < current.casVersion;
         const pendingTrack = resolvedTrack ?? committedRevision.verificationTrack;
         const pendingNeedsShip = resolvedNeedsFullShipCheck ?? committedRevision.needsFullShipCheck;
         return {
           attemptId,
           committed: true,
-          workspaceSyncPending: true,
+          ...(commitState.publication ? { publication: commitState.publication } : {}),
+          workspaceSyncPending: pending,
+          ...(superseded ? { workspaceSyncSuperseded: true } : {}),
+          ...(workspaceBackupDir ? { workspaceBackupDir } : {}),
+          errorMessage: err instanceof Error ? err.message : String(err),
           revision: committedRevision,
           ...(committedArtifact ? { artifact: committedArtifact } : {}),
           ...(committedEvidence ? { evidence: committedEvidence } : {}),
           ...(pendingTrack ? { verificationTrack: pendingTrack } : {}),
           ...(pendingNeedsShip !== undefined ? { needsFullShipCheck: pendingNeedsShip } : {}),
           ...(sqlCommitMs !== undefined ? { sqlCommitMs } : {}),
-          keptRevision: committedRevision.revision,
+          keptRevision: current ? current.previewRev : committedRevision.revision,
         };
       }
 
@@ -1774,18 +1845,15 @@ export class TurnOrchestrator {
           if (settleTimer) clearTimeout(settleTimer);
         }
       }
-      if (!isCancelled && failedDiagnosis?.candidateSourceRev && turnBaselineSourceRev) {
+      if (!isCancelled && failedDiagnosis && turnBaselineSourceRev && hasCandidateProgress(turnBaselineSourceRev, failedDiagnosis.candidateSourceRev)) {
         failedDiagnosis.baseline = {
           attemptId, baseRevision: attempt.baseRevision, baseCasVersion: attempt.baseCasVersion,
           baseSourceRev: turnBaselineSourceRev,
         };
       }
       const resumableCandidate =
-        !lockedRuleCandidate && (!failedDiagnosis?.candidateSourceRev || isCancelled)
-          ? (await sealPartialCandidateIfChanged()) ??
-            (failedDiagnosis?.candidateSourceRev && failureBaselineRef
-              ? { ...failureBaselineRef, candidateSourceRev: failedDiagnosis.candidateSourceRev }
-              : undefined)
+        !(err instanceof HistoryCapacityError) && !lockedRuleCandidate && (!failedDiagnosis?.candidateSourceRev || isCancelled)
+          ? (await sealPartialCandidateIfChanged()) ?? progressFromDiagnosis()
           : undefined;
 
       // NEVER mutate live workspaceDir on failure/fencing/cancel — only restore in-memory session if we still hold lease!
@@ -1886,7 +1954,9 @@ export class TurnOrchestrator {
     return {
       attemptId,
       committed: true,
+      ...(commitState.publication ? { publication: commitState.publication } : {}),
       revision: committedRevision,
+      ...(workspaceBackupDir ? { workspaceBackupDir } : {}),
       ...(committedArtifact ? { artifact: committedArtifact } : {}),
       ...(committedEvidence ? { evidence: committedEvidence } : {}),
       ...(finalTrack ? { verificationTrack: finalTrack } : {}),
@@ -2225,7 +2295,7 @@ async function changesOnlyDesignConstraints(store: LocalCasStore, previous: stri
   return after.files.some((file) => file.path === "design-constraints.json") &&
     oldFiles.length === newFiles.length && oldFiles.every((entry, index) => {
       const other = newFiles[index]!;
-      return entry.path === other.path && entry.sha256Hex === other.sha256Hex && entry.bytes === other.bytes;
+      return entry.path === other.path && entry.sha256Hex === other.sha256Hex && entry.bytes === other.bytes && entry.ownedBySlot === other.ownedBySlot;
     });
 }
 

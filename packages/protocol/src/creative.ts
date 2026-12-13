@@ -1129,6 +1129,14 @@ export type AssetProvenance = z.infer<typeof AssetProvenanceSchema>;
 export const AssetSlotEntrySchema = z
   .object({
     slotId: z.string().min(1),
+    runtimeUsage: z.enum(["manifest-texture", "radiance-environment"]).optional(),
+    audioEvent: z.object({
+      cue: z.string().regex(/^[a-zA-Z][\w.-]*$/),
+      bus: z.enum(["sfx", "ui"]),
+      encoding: z.literal("pcm16-wav"),
+      defaultSource: z.enum(["pool", "synth"]),
+      defaultHash: z.string().refine(isValidSha256Hex),
+    }).optional(),
     kind: AssetKindSchema,
     label: z.string().min(1),
     adoptedHash: z.string().refine(isValidSha256Hex),
@@ -1150,6 +1158,9 @@ export const AssetSlotEntrySchema = z
     provenance: AssetProvenanceSchema,
   })
   .superRefine((slot, ctx) => {
+    if (slot.audioEvent && (slot.kind !== "audio" || slot.runtimeUsage || !/^assets\/.+\.wav$/i.test(slot.adoptedPath))) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: "Audio events require a WAV audio slot under assets/" });
+    }
     const hasW = slot.expectedWidth !== undefined;
     const hasH = slot.expectedHeight !== undefined;
     if (hasW !== hasH) {
@@ -1168,7 +1179,12 @@ export const AssetsManifestSchema = z
   })
   .superRefine((manifest, ctx) => {
     const seen = new Set<string>();
+    const cues = new Set<string>();
     for (const slot of manifest.slots) {
+      if (slot.audioEvent) {
+        if (cues.has(slot.audioEvent.cue)) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "Duplicate audio event: " + slot.audioEvent.cue });
+        cues.add(slot.audioEvent.cue);
+      }
       if (seen.has(slot.slotId)) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,

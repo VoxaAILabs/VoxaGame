@@ -2,6 +2,9 @@ import { createHash } from "node:crypto";
 import { constants as fsConstants, createReadStream } from "node:fs";
 import { copyFile, lstat, mkdir, open, readdir, realpath, rm } from "node:fs/promises";
 import path from "node:path";
+import { readOwnedSlotFiles, slotFileIdentity, slotOwnershipFields } from "./node/slot-file-ownership.js";
+export * from "./node/slot-file-ownership.js";
+import { retiredSlotVersionPaths } from "./node/asset-slot-capture.js";
 import {
   ArtifactManifestSchema,
   BuiltArtifactSchema,
@@ -21,6 +24,9 @@ import {
 
 export * from "./glb-layout.js";
 export * from "./audio-layout.js";
+export { renderedTemplateConsumerEditions, upgradeTemplateAssetConsumers, verifyTemplateRasterSlotConsumer } from "./node/template-asset-consumer.js";
+export * from "./asset-slot-versions.js";
+export { installedSlotConsumerContracts } from "./node/asset-slot-capture.js";
 
 export function sha256Bytes(data: Uint8Array | string): Uint8Array {
   return createHash("sha256").update(data).digest();
@@ -124,7 +130,7 @@ export async function computeTrackedSourceDigest(
   for (const relative of await listTrackedSourceFiles(rootDir, signal)) {
     files.push({ path: relative, ...(await sha256FileStreaming(path.join(rootDir, relative), signal)) });
   }
-  return sha256Hex(canonicalJson({ schemaVersion: 1, files }));
+  return sha256Hex(canonicalJson({ schemaVersion: 1, files, ...slotOwnershipFields(await readOwnedSlotFiles(rootDir), files) }));
 }
 
 export interface BuildSourceEntry {
@@ -157,7 +163,7 @@ export async function captureBuildSource(
     entries.set(relative, { filePath, ...hash });
     files.push({ path: relative, ...hash });
   }
-  return { entries, sourceRev: sha256Hex(canonicalJson({ schemaVersion: 1, files })) };
+  return { entries, sourceRev: sha256Hex(canonicalJson({ schemaVersion: 1, files, ...slotOwnershipFields(await readOwnedSlotFiles(rootDir), files) })) };
 }
 
 /** esbuild consumes code on demand. Verify these exact bytes against the captured source index. */
@@ -552,18 +558,22 @@ export async function captureBuildSourceSinglePass(
   canonicalOutDir: string,
   outputRelFor: (relative: string) => string | undefined,
   signal?: AbortSignal,
+  slotTemplatesRoot?: string,
 ): Promise<{
   entries: ReadonlyMap<string, BuildSourceEntry>;
   sourceRev: string;
   writtenOutputs: Map<string, WrittenBuildOutput>;
 }> {
   const relFiles = await listTrackedSourceFiles(canonicalStaging, signal);
+  const owned = await readOwnedSlotFiles(canonicalStaging);
+  const identities = new Map(owned.map(record => [record.path, record.identity]));
   const plan = relFiles.map((relative) => {
     const outputRel = outputRelFor(relative);
     return {
       relative,
       source: path.join(canonicalStaging, relative),
       outputRel,
+      deferCopy: Boolean(slotTemplatesRoot && outputRel && identities.has(relative)),
       outputAbs: outputRel ? path.join(canonicalOutDir, outputRel) : undefined,
     };
   });
@@ -576,49 +586,43 @@ export async function captureBuildSourceSinglePass(
   await ensureParentDirsSorted(canonicalOutDir, ["assets/main.js", ...copiedOutputRels], signal);
 
   const writtenOutputs = new Map<string, WrittenBuildOutput>();
-  const computed = await runBoundedParallel(
-    plan,
-    BUILD_IO_CONCURRENCY,
-    async (item) => {
-      signal?.throwIfAborted();
-      if (item.outputAbs && item.outputRel) {
-        const written = await streamCopyAndHashExclusive(item.source, item.outputAbs, signal);
-        writtenOutputs.set(item.outputRel, written);
-        return {
-          relative: item.relative,
-          entry: {
-            filePath: item.outputAbs,
-            sha256Hex: written.sha256Hex,
-            bytes: written.bytes,
-          } satisfies BuildSourceEntry,
-        };
-      }
-      const st = await lstat(item.source);
+  const captured = new Map<string, BuildSourceEntry>();
+  const capture = async (item: typeof plan[number], retiredHash?: string) => {
+    signal?.throwIfAborted();
+    let replacedHash: string | undefined;
+    if (!item.outputAbs || !item.outputRel || retiredHash) {
+      const st = await lstat(item.source, { bigint: true });
       if (st.isSymbolicLink() || !st.isFile()) {
         throw new Error(`Symlink or non-regular file forbidden in build source: ${item.source}`);
       }
       const hash = await sha256FileStreaming(item.source, signal);
-      return {
-        relative: item.relative,
-        entry: {
-          filePath: item.source,
-          sha256Hex: hash.sha256Hex,
-          bytes: hash.bytes,
-        } satisfies BuildSourceEntry,
-      };
-    },
-    signal,
-  );
-
-  const entries = new Map<string, BuildSourceEntry>();
-  const files: Array<{ path: string; sha256Hex: string; bytes: number }> = [];
-  for (const { relative, entry } of computed) {
-    entries.set(relative, entry);
-    files.push({ path: relative, sha256Hex: entry.sha256Hex, bytes: entry.bytes });
+      if (!item.outputAbs || !item.outputRel || (retiredHash === hash.sha256Hex && slotFileIdentity(st) === identities.get(item.relative))) {
+        captured.set(item.relative, { filePath: item.source, ...hash });
+        return;
+      }
+      // Different bytes at a previously owned path are treated as authored content.
+      replacedHash = hash.sha256Hex;
+    }
+    const written = await streamCopyAndHashExclusive(item.source, item.outputAbs, signal);
+    if (replacedHash && replacedHash !== written.sha256Hex) throw new Error(`Asset changed during capture: ${item.relative}`);
+    writtenOutputs.set(item.outputRel, written);
+    captured.set(item.relative, { filePath: item.outputAbs, sha256Hex: written.sha256Hex, bytes: written.bytes });
+  };
+  await runBoundedParallel(plan.filter(item => !item.deferCopy), BUILD_IO_CONCURRENCY, item => capture(item), signal);
+  const deferred = plan.filter(item => item.deferCopy);
+  if (slotTemplatesRoot && deferred.length) {
+    const retired = await retiredSlotVersionPaths(slotTemplatesRoot, captured, owned, signal);
+    await runBoundedParallel(deferred, BUILD_IO_CONCURRENCY, item => capture(item, retired.get(item.relative)), signal);
+  }
+  const entries = new Map(relFiles.map(relative => [relative, captured.get(relative)!]));
+  const files = [...entries].map(([path, { sha256Hex, bytes }]) => ({ path, sha256Hex, bytes }));
+  const fields = slotOwnershipFields(owned, files);
+  if (owned.length && canonicalJson(fields) !== canonicalJson(slotOwnershipFields(await readOwnedSlotFiles(canonicalStaging), files))) {
+    throw new Error("Texture ownership changed during build capture");
   }
   return {
     entries,
-    sourceRev: sha256Hex(canonicalJson({ schemaVersion: 1, files })),
+    sourceRev: sha256Hex(canonicalJson({ schemaVersion: 1, files, ...fields })),
     writtenOutputs,
   };
 }

@@ -97,6 +97,8 @@ export interface AudioContextLike {
   createBiquadFilter(): BiquadFilterLike;
   createBuffer(channels: number, length: number, sampleRate: number): AudioBufferLike;
   decodeAudioData(data: ArrayBuffer): Promise<AudioBufferLike>;
+  addEventListener?(type: "statechange", listener: () => void): void;
+  removeEventListener?(type: "statechange", listener: () => void): void;
   resume(): Promise<void>;
   close?(): Promise<void>;
 }
@@ -146,6 +148,8 @@ export interface AudioDirectorProvenanceSnapshot {
 export interface AudioDirectorOptions {
   /** Borrow a context (e.g. a shared engine context). `null` forces silent mode. */
   context?: AudioContextLike | null;
+  /** Feed an existing engine master gain instead of bypassing its mix and mute controls. */
+  output?: () => AudioNodeLike;
   /** Lazily create the context on first use. Defaults to globalThis.AudioContext / webkitAudioContext. */
   createContext?: () => AudioContextLike | null;
   busDb?: Partial<Record<AudioBusId, number>>;
@@ -224,11 +228,15 @@ export interface AudioMetrics {
 
 export interface AudioDirector {
   readonly available: boolean;
+  /** Non-null only while effects can play. Old asynchronous cues must not cross a reset. */
+  readonly effectEpoch: number | null;
+  /** A gesture has started resuming the clock, but its first frame may run sooner. */
+  readonly pendingEffectUnlock: { epoch: number; ready: Promise<boolean> } | null;
   /** Call from the first user gesture (pointerdown/keydown/touchend). Resolves true when audio can play. */
   unlock(): Promise<boolean>;
   registerBuffer(id: string, buffers: AudioBufferLike | readonly AudioBufferLike[], options?: RegisterBufferOptions): void;
   /** Fetch + decode a clip (appended to the id's variation pool). Resolves false in silent mode or on failure. */
-  loadUrl(id: string, url: string, options?: RegisterBufferOptions): Promise<boolean>;
+  loadUrl(id: string, url: string, options?: RegisterBufferOptions & { expectedSha256?: string }): Promise<boolean>;
   has(id: string): boolean;
   /** Play a registered clip; unknown ids that name a synth cue fall back to playSynthCue. */
   play(id: string, options?: PlayOptions): AudioVoiceHandle | null;
@@ -330,7 +338,9 @@ export function createAudioDirector(options: AudioDirectorOptions = {}): AudioDi
   const voices = new Set<Voice>();
   let muted = options.muted === true;
   let unlocked = false;
+  let effectEpoch = 0;
   let pendingUnlock: Promise<boolean> | null = null;
+  let unlockEpoch = 0;
   let disposed = false;
   let droppedVoices = 0;
   let playedCount = 0;
@@ -434,7 +444,7 @@ export function createAudioDirector(options: AudioDirectorOptions = {}): AudioDi
       limiter.ratio.setValueAtTime(20, t);
       limiter.attack.setValueAtTime(0.003, t);
       limiter.release.setValueAtTime(0.25, t);
-      limiter.connect(ctx.destination);
+      limiter.connect(options.output ? options.output() : ctx.destination);
       const master = ctx.createGain();
       nodes.push(master);
       master.gain.setValueAtTime(muted ? 0 : 1, t);
@@ -451,6 +461,7 @@ export function createAudioDirector(options: AudioDirectorOptions = {}): AudioDi
         node.connect(bus === "music" ? musicDuck : master);
         buses[bus] = node;
       }
+      ctx.addEventListener?.("statechange", onContextStateChange);
       graph = { ctx, buses, musicDuck, master, limiter };
     } catch {
       for (const node of nodes) {
@@ -497,6 +508,24 @@ export function createAudioDirector(options: AudioDirectorOptions = {}): AudioDi
       /* already disconnected */
     }
   };
+
+  // A suspended Web Audio clock retains scheduled sources. Drop transient
+  // effects on interruption without tearing down music, loops, or decoded data.
+  function cancelVoices(all: boolean) {
+    effectEpoch++;
+    for (const voice of voices) {
+      if (!all && (voice.bus === "music" || voice.bus === "voice" ||
+        voice.sources.some(source => "loop" in source && source.loop))) continue;
+      for (const source of voice.sources) {
+        try { source.stop(); } catch { /* already stopped */ }
+      }
+      finishVoice(voice);
+    }
+  }
+
+  function onContextStateChange() {
+    if (graph && graph.ctx.state !== "running") cancelVoices(false);
+  }
 
   const startVoice = (
     g: Graph, id: string, bus: AudioBusId, gainDb: number,
@@ -699,6 +728,13 @@ export function createAudioDirector(options: AudioDirectorOptions = {}): AudioDi
   };
 
   const api: AudioDirector = {
+    get effectEpoch() {
+      return !muted && unlocked && graph?.ctx.state === "running" ? effectEpoch : null;
+    },
+    get pendingEffectUnlock() {
+      if (disposed || muted || !pendingUnlock || unlockEpoch !== effectEpoch) return null;
+      return { epoch: unlockEpoch, ready: pendingUnlock };
+    },
     get available() {
       return ensureGraph() !== null;
     },
@@ -708,6 +744,9 @@ export function createAudioDirector(options: AudioDirectorOptions = {}): AudioDi
       if (!g) return false;
       if (unlocked && g.ctx.state === "running") return true;
       if (pendingUnlock) return pendingUnlock;
+      // A gesture can arrive before the browser dispatches statechange.
+      if (unlocked) cancelVoices(false);
+      unlockEpoch = effectEpoch;
       pendingUnlock = (async () => {
         let primer: ScheduledSourceLike | null = null;
         try {
@@ -806,7 +845,7 @@ export function createAudioDirector(options: AudioDirectorOptions = {}): AudioDi
           ? Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("")
           : undefined;
         const expectedDigest = options.cueAssetDigests?.[key];
-        if (typeof expectedDigest === "string" && expectedDigest.trim().toLowerCase() !== assetSha256) {
+        if ([expectedDigest, opts?.expectedSha256].some(hash => typeof hash === "string" && hash.trim().toLowerCase() !== assetSha256)) {
           return rejectLoad("asset_digest_mismatch");
         }
         const decoded = await g.ctx.decodeAudioData(raw);
@@ -950,6 +989,7 @@ export function createAudioDirector(options: AudioDirectorOptions = {}): AudioDi
     },
 
     setMuted(next) {
+      if (next && !muted) cancelVoices(false);
       muted = next === true;
       const g = graph;
       if (!g) return;
@@ -985,14 +1025,7 @@ export function createAudioDirector(options: AudioDirectorOptions = {}): AudioDi
     },
 
     stopAll(stopOptions?: StopAllOptions) {
-      for (const voice of [...voices]) {
-        try {
-          for (const s of voice.sources) s.stop();
-        } catch {
-          /* already stopped */
-        }
-        finishVoice(voice);
-      }
+      cancelVoices(true);
       if (stopOptions?.resetMetrics) {
         api.resetMetrics();
       }
@@ -1086,6 +1119,7 @@ export function createAudioDirector(options: AudioDirectorOptions = {}): AudioDi
       fallbackListeners.clear();
       noiseBuffer = null;
       if (g) {
+        g.ctx.removeEventListener?.("statechange", onContextStateChange);
         for (const node of [...Object.values(g.buses), g.musicDuck, g.master, g.limiter]) {
           try { node.disconnect(); } catch { /* context may already be closed */ }
         }

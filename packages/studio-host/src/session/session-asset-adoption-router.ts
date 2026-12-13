@@ -13,6 +13,7 @@ import {
 } from "@pressmake/protocol";
 import {
   AssetAdoptionError,
+  assertRasterSlotEncoding,
   ImageProbeError,
   LedgerConflictError,
   MAX_IMAGE_BYTES,
@@ -29,7 +30,9 @@ import type { AdoptVerifiedAssetToSessionRequest } from "../rpc.js";
 import type { CreatorSession } from "./creator-session.js";
 import {
   preparePromotedAssetSlotSync,
+  withAssetIntake,
   type HostProjectMediaContext,
+  type PublishIntake,
   type StagedSlotProvenance,
 } from "./host-asset-adoption.js";
 import { mergePersistedEditableDocumentForSave } from "./host-session-ops.js";
@@ -49,6 +52,10 @@ export interface SessionAssetAdoptionOutcome extends TurnExecutionResult {
     readonly bytes?: number;
   };
 }
+
+export type PreparedAssetEdit = Pick<Awaited<ReturnType<CreatorSession["prepareAssetEdit"]>>, "dispatch"> & {
+  readonly mediaContext: HostProjectMediaContext;
+};
 
 export interface EligibleSessionSlotContext {
   readonly session: CreatorSession;
@@ -209,7 +216,7 @@ export function resolveEligibleSessionAssetSlot(
 }
 
 async function readManifestFromBaselineOrWorkspace(
-  ctx: OpenProjectSession,
+  ctx: Pick<OpenProjectSession, "store" | "canonicalWorkspaceDir">,
   baselineSourceRev: string,
 ): Promise<AssetsManifest | null> {
   try {
@@ -290,13 +297,22 @@ async function buildVerifiedPreviewMeta(
   }
 }
 
+/** Keep all consumer checks on one verified manifest, including binary inputs. */
+export async function verifySealedSlotConsumer(
+  ctx: Pick<OpenProjectSession, "engine" | "store">, sourceRev: string, slotId: string,
+): Promise<void> {
+  if (!ctx.engine.verifyRasterSlotConsumer) return;
+  const snapshot = await ctx.store.openSourceSnapshot(sourceRev);
+  await ctx.engine.verifyRasterSlotConsumer(slotId, file => snapshot.readFile(file, 16 * 1024 * 1024), false);
+}
+
 /**
  * Validates raster dimensions & aspect ratio against `src/assets.manifest.json`
  * (matching `adoptCandidateIntoSlot`) and computes the hash-suffixed destination path
  * derived strictly from real decoded binary format.
  */
 export async function prepareVerifiedRasterSlotTarget(params: {
-  readonly ctx: OpenProjectSession;
+  readonly ctx: Pick<OpenProjectSession, "store" | "engine" | "canonicalWorkspaceDir">;
   readonly baselineSourceRev: string;
   readonly slotId: string;
   readonly declaredSlot: EditableAssetSlotBinding;
@@ -305,6 +321,8 @@ export async function prepareVerifiedRasterSlotTarget(params: {
   const { ctx, baselineSourceRev, slotId, declaredSlot, bytes } = params;
   const manifest = await readManifestFromBaselineOrWorkspace(ctx, baselineSourceRev);
   const manifestSlot = manifest?.slots.find((s) => s.slotId === slotId);
+  assertRasterSlotEncoding(manifestSlot ?? declaredSlot);
+  await verifySealedSlotConsumer(ctx, baselineSourceRev, slotId);
   const { probed, contentHash } = validateRasterSlotCandidateBytes({
     slotId,
     declaredSlot,
@@ -341,6 +359,11 @@ export async function stageBaselineSlotBytesForUndo(params: {
   readonly signal?: AbortSignal;
 }): Promise<boolean> {
   const { ctx, mediaContext, baselineSourceRev, declaredSlot, signal } = params;
+  const manifest = await readManifestFromBaselineOrWorkspace(ctx, baselineSourceRev);
+  if (RASTER_SLOT_KINDS.has(declaredSlot.kind)) {
+    assertRasterSlotEncoding(manifest?.slots.find(slot => slot.slotId === declaredSlot.slotId) ?? declaredSlot);
+    await verifySealedSlotConsumer(ctx, baselineSourceRev, declaredSlot.slotId);
+  }
   const safePrevPath = assertSafeRelativePosixPath(declaredSlot.adoptedPath.replace(/^\.?\//, ""));
   if (!safePrevPath.startsWith("assets/")) return false;
   const expectedHash = declaredSlot.adoptedHash.toLowerCase();
@@ -360,7 +383,6 @@ export async function stageBaselineSlotBytesForUndo(params: {
     bytes = fromCas;
   }
   signal?.throwIfAborted();
-  const manifest = await readManifestFromBaselineOrWorkspace(ctx, baselineSourceRev);
   const sealedSlot = manifest?.slots.find((slot) => slot.slotId === declaredSlot.slotId && slot.adoptedHash === expectedHash);
   const provenance: StagedSlotProvenance | undefined = sealedSlot?.provenance;
   let contract: ActorContractFile | null | undefined;
@@ -380,7 +402,7 @@ export async function stageBaselineSlotBytesForUndo(params: {
  * verified `CreatorSession` document into a sealed CAS revision using the exact same pipeline as
  * `createCreatorCheckpoint({ promoteToRevision: true })`.
  */
-export async function adoptAndPromoteViaCreatorSessionOp(params: {
+interface AssetPromotionParams {
   readonly host: StudioHostOpsContext;
   readonly ctx: OpenProjectSession;
   readonly eligible: EligibleSessionSlotContext;
@@ -391,7 +413,8 @@ export async function adoptAndPromoteViaCreatorSessionOp(params: {
   readonly adoptRequest: AdoptVerifiedAssetToSessionRequest;
   readonly adoptViaSession: (
     req: AdoptVerifiedAssetToSessionRequest,
-    signal?: AbortSignal,
+    signal: AbortSignal,
+    edit: PreparedAssetEdit,
   ) => Promise<
     DispatchEditCommandResponse & {
       readonly assetId: string;
@@ -403,7 +426,19 @@ export async function adoptAndPromoteViaCreatorSessionOp(params: {
   readonly promoteToRevision?: boolean;
   readonly label?: string;
   readonly verifyCandidateArtifact?: (artifact: BuiltArtifact, adoptedPath: string, contentHash: string) => void;
-}): Promise<SessionAssetAdoptionOutcome> {
+}
+
+export async function adoptAndPromoteViaCreatorSessionOp(params: AssetPromotionParams): Promise<SessionAssetAdoptionOutcome> {
+  const { eligible, ctx } = params;
+  if (eligible.declaredSlot.kind === "audio") {
+    return withAssetIntake(ctx, eligible.mediaContext, (intake, publish) => adoptWithIntake(params, intake, publish));
+  }
+  return adoptWithIntake(params, eligible.mediaContext);
+}
+
+async function adoptWithIntake(
+  params: AssetPromotionParams, mediaContext: HostProjectMediaContext, publishFiles?: PublishIntake,
+): Promise<SessionAssetAdoptionOutcome> {
   const {
     host,
     ctx,
@@ -418,7 +453,7 @@ export async function adoptAndPromoteViaCreatorSessionOp(params: {
     verifyCandidateArtifact,
   } = params;
   const { signal } = abortController;
-  const { session, mediaContext, declaredSlot } = eligible;
+  const { session, declaredSlot } = eligible;
 
   signal.throwIfAborted();
   assertActiveSessionBinding(host, ctx, eligible);
@@ -439,11 +474,12 @@ export async function adoptAndPromoteViaCreatorSessionOp(params: {
 
   signal.throwIfAborted();
 
+  const edit = await session.prepareAssetEdit(mediaContext.assetAdoptionVerifier);
   const adopted = await adoptViaSession({
     ...adoptRequest,
     expectedDocumentRevision: adoptRequest.expectedDocumentRevision ?? eligible.documentRevision,
     projectSessionEpoch: adoptRequest.projectSessionEpoch ?? eligible.projectSessionEpoch,
-  }, signal);
+  }, signal, { dispatch: edit.dispatch, mediaContext });
   if (adopted.result.status !== "accepted") {
     return {
       attemptId: adopted.result.operationId,
@@ -454,12 +490,6 @@ export async function adoptAndPromoteViaCreatorSessionOp(params: {
       sessionAdoption: adopted,
     };
   }
-
-  const rollbackUncommittedSessionEdit = async (): Promise<void> => {
-    if (!adopted.result.coalesced && !session.isClosed()) {
-      await session.undoIfCurrent(adopted.result.operationId, adopted.snapshot.documentRevision).catch(() => {});
-    }
-  };
 
   const assertUnchangedBase = () => {
     signal.throwIfAborted();
@@ -475,12 +505,7 @@ export async function adoptAndPromoteViaCreatorSessionOp(params: {
       );
     }
   };
-  try {
-    assertUnchangedBase();
-  } catch (err) {
-    await rollbackUncommittedSessionEdit();
-    throw err;
-  }
+  assertUnchangedBase();
 
   if (!promoteToRevision) {
     const previewMeta = await buildVerifiedPreviewMeta(
@@ -489,12 +514,7 @@ export async function adoptAndPromoteViaCreatorSessionOp(params: {
       adopted.adoptedPath,
       adopted.contentHash,
     );
-    try {
-      assertUnchangedBase();
-    } catch (err) {
-      await rollbackUncommittedSessionEdit();
-      throw err;
-    }
+    await edit.publishDraft(assertUnchangedBase, publishFiles);
     return {
       attemptId: adopted.result.operationId,
       committed: false,
@@ -507,8 +527,10 @@ export async function adoptAndPromoteViaCreatorSessionOp(params: {
   let capturedDocRevision = adopted.snapshot.documentRevision;
   try {
     const previousEditableDoc = await readPreviousEditableDocument(ctx, baselineRev.sourceRev);
-    const captured = await session.captureForPromotion(async ({ snapshot, configDraft, baseValues }) => {
+    const captured = await session.captureForPromotion(async ({ configDraft, baseValues }) => {
       assertUnchangedBase();
+      edit.reserve();
+      const snapshot = adopted.snapshot;
       const slot = snapshot.documentView.assetSlots.find((entry) => entry.slotId === declaredSlot.slotId);
       if (slot?.adoptedHash !== adopted.contentHash || slot.adoptedPath !== adopted.adoptedPath) {
         throw new LedgerConflictError("The asset slot changed before the replacement could be saved");
@@ -526,6 +548,7 @@ export async function adoptAndPromoteViaCreatorSessionOp(params: {
         ctx,
         baselineSourceRev: baselineRev.sourceRev,
         slots: editableDocument.assetSlots ?? [],
+        audioReceipts: edit.getAudioReceipts(),
         uiSkinDescriptors: editableDocument.uiSkinDescriptors,
         mediaContext,
       });
@@ -537,6 +560,7 @@ export async function adoptAndPromoteViaCreatorSessionOp(params: {
           turnToken,
           abortController,
           creatorPromotion: { session, documentRevision: snapshot.documentRevision },
+          onSqlCommitted: edit.onSqlCommitted,
           ...(applyVerifiedAssets ? { applyReadyDirectorArtwork: applyVerifiedAssets } : {}),
           ...(verifyCandidateArtifact
             ? {
@@ -561,13 +585,17 @@ export async function adoptAndPromoteViaCreatorSessionOp(params: {
     });
     capturedDocRevision = captured.snapshot.documentRevision;
     promotedTurn = await captured.turn;
-  } catch (err) {
-    await rollbackUncommittedSessionEdit();
-    throw err;
+    if (promotedTurn.committed && publishFiles && !adopted.result.coalesced) {
+      // Keep the reservation until the cache is visible. A newer selection
+      // must never be overwritten by a delayed refresh after release.
+      await publishFiles(async () => {}).catch(error =>
+        console.warn("[studio-host] Could not cache already sealed event audio", error));
+    }
+  } finally {
+    edit.release();
   }
 
   if (!promotedTurn.committed || !promotedTurn.revision) {
-    await rollbackUncommittedSessionEdit();
     return { ...promotedTurn, sessionAdoption: { ...adopted, snapshot: session.getSnapshot() } };
   }
 

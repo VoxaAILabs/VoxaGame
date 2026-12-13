@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
+import { createHash } from "node:crypto";
+import { bindAudioEvent } from "./audio-event.js";
 import {
   AUDIO_BUS_DEFAULT_DB,
   SYNTH_CUE_IDS,
@@ -84,6 +86,13 @@ class FakeContext implements AudioContextLike {
   currentTime = 0;
   sampleRate = 8000;
   state = "suspended";
+  readonly changes = new Set<() => void>();
+  addEventListener(_type: "statechange", fn: () => void) { this.changes.add(fn); }
+  removeEventListener(_type: "statechange", fn: () => void) { this.changes.delete(fn); }
+  suspend() {
+    this.state = "suspended";
+    for (const fn of this.changes) fn();
+  }
   destination = new FakeNode("destination");
   gains: FakeGain[] = [];
   sources: FakeSource[] = [];
@@ -146,6 +155,122 @@ function graphOf(ctx: FakeContext) {
 }
 
 describe("AudioDirector shared mixer", () => {
+  it.each(["resume", "mute", "stop", "suspend", "cancel", "failed"] as const)(
+    "keeps only the current gesture cue while unlock awaits %s", async boundary => {
+      const context = new FakeContext();
+      const raw = new Uint8Array([7, 9]);
+      const director = createAudioDirector({ context, fetch: async () => ({ ok: true, arrayBuffer: async () => raw.buffer }) });
+      const event = bindAudioEvent(director, [{
+        kind: "audio", adoptedPath: "assets/test.wav", adoptedHash: createHash("sha256").update(raw).digest("hex"),
+        audioEvent: { cue: "jump", defaultHash: "0".repeat(64), encoding: "pcm16-wav", bus: "sfx" },
+      }], "jump")!;
+      await event.unlock();
+      await vi.waitFor(() => expect(event.provenance()?.loaded).toBe(true));
+      context.suspend();
+      const fallback = vi.fn();
+      event.play(fallback); // Before the gesture, never eligible.
+      let release!: () => void;
+      context.resume = async () => {
+        await new Promise<void>(resolve => { release = resolve; });
+        if (boundary === "failed") throw new Error("resume denied");
+        context.state = "running";
+      };
+      const unlocked = event.unlock();
+      event.play(fallback); // The same key starts the jump before resume completes.
+      expect(director.getAudioMetrics().activeVoices).toBe(0);
+      if (boundary === "mute") { director.setMuted(true); director.setMuted(false); }
+      if (boundary === "stop") director.stopAll();
+      if (boundary === "suspend") context.suspend();
+      if (boundary === "cancel") event.cancelPending();
+      release();
+      expect(await unlocked).toBe(boundary !== "failed");
+      await Promise.resolve();
+      expect(event.provenance()?.assetPlayCount).toBe(boundary === "resume" ? 1 : 0);
+      expect(fallback).not.toHaveBeenCalled();
+      await director.dispose();
+    },
+  );
+
+  it.each(["stop", "mute", "suspend", "resume", "late-unlock"] as const)(
+    "discards pending and scheduled event audio across %s and plays the next cue", async boundary => {
+      const context = new FakeContext();
+      const raw = new Uint8Array([4, 2]);
+      let release!: () => void;
+      const held = new Promise<void>(r => { release = r; });
+      const fetch = vi.fn(async () => {
+        await held;
+        return { ok: true, arrayBuffer: async () => raw.buffer };
+      });
+      const director = createAudioDirector({ context, fetch });
+      const event = bindAudioEvent(director, [{
+        kind: "audio", adoptedPath: "assets/test.wav", adoptedHash: createHash("sha256").update(raw).digest("hex"),
+        audioEvent: { cue: "test", defaultHash: "0".repeat(64), encoding: "pcm16-wav", bus: "sfx" },
+      }], "test")!;
+      const fallback = vi.fn();
+      await event.unlock();
+      event.play(fallback);
+      if (boundary === "stop") director.stopAll();
+      if (boundary === "mute") { director.setMuted(true); director.setMuted(false); }
+      if (boundary === "suspend" || boundary === "resume") context.suspend();
+      if (boundary === "late-unlock") context.state = "suspended"; // before statechange dispatch
+      if (boundary === "resume" || boundary === "late-unlock") await event.unlock();
+      release();
+      await vi.waitFor(() => expect(event.provenance()?.loaded).toBe(true));
+      expect(director.getAudioMetrics().activeVoices).toBe(0);
+      expect(fallback).not.toHaveBeenCalled();
+      await event.unlock();
+      event.play(fallback);
+      expect(event.provenance()?.assetPlayCount).toBe(1);
+      director.play("event:test:" + event.provenance()!.assetSha256, { delaySec: 1 });
+      const queued = context.sources.at(-1)!;
+      expect(queued.started).toBe(1);
+      context.suspend();
+      expect(queued.stopped).toBe(0);
+      expect(director.getAudioMetrics().activeVoices).toBe(0);
+      event.play(fallback);
+      await event.unlock();
+      expect(director.getAudioMetrics().activeVoices).toBe(0);
+      event.play(fallback);
+      expect(event.provenance()?.assetPlayCount).toBe(3);
+      expect(fetch).toHaveBeenCalledTimes(1);
+      await director.dispose();
+      expect(context.changes.size).toBe(0);
+    },
+  );
+
+  it("keeps the original pool separate and plays only the verified event sample through its bus", async () => {
+    const raw = new Uint8Array([1, 2, 3]);
+    const hash = createHash("sha256").update(raw).digest("hex");
+    const slot = { kind: "audio", adoptedHash: hash, adoptedPath: "assets/jump.wav",
+      audioEvent: { cue: "jump", defaultHash: "0".repeat(64), encoding: "pcm16-wav", bus: "sfx" } };
+    const context = new FakeContext();
+    const fetch = vi.fn(async () => ({ ok: true, arrayBuffer: async () => raw.buffer }));
+    const director = createAudioDirector({ context, fetch });
+    director.registerBuffer("jump", [fakeBuffer(.1), fakeBuffer(.2)]);
+    expect(bindAudioEvent(director, [{ ...slot, adoptedHash: slot.audioEvent.defaultHash }], "jump")).toBeNull();
+    expect(bindAudioEvent(director, [], "jump")).toBeNull();
+    const event = bindAudioEvent(director, [slot], "jump")!;
+    const fallback = vi.fn();
+    event.play(fallback);
+    expect(fetch).not.toHaveBeenCalled();
+    await event.unlock();
+    await event.unlock();
+    await vi.waitFor(() => expect(event.provenance()?.loaded).toBe(true));
+    for (let i = 0; i < 3; i++) event.play(fallback);
+    director.setMuted(true);
+    event.play(fallback);
+    expect(event.provenance()).toMatchObject({ source: "muted", assetSha256: hash, assetPlayCount: 3 });
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(fallback).not.toHaveBeenCalled();
+    director.setMuted(false);
+    expect(director.play("jump")?.bus).toBe("sfx");
+    const wrong = bindAudioEvent(director, [{ ...slot, adoptedHash: "1".repeat(64) }], "jump")!;
+    await wrong.unlock();
+    wrong.play(fallback);
+    await vi.waitFor(() => expect(fallback).toHaveBeenCalledTimes(1));
+    expect(wrong.provenance()?.fallbackReason).toBe("asset_digest_mismatch");
+    expect(context.decodeAudioData).toHaveBeenCalledTimes(1);
+  });
   it("builds four loudness-targeted buses into a -3 dBFS master limiter", () => {
     const ctx = new FakeContext();
     const audio = createAudioDirector({ context: ctx });

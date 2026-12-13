@@ -1086,6 +1086,50 @@ describe("@pressmake/protocol — strict command payloads, Pi snapshot, config &
     expect(scrubCredentialPatterns(diagnosis.diagnosticText)).toBe(diagnosis.diagnosticText);
   });
 
+  it("redacts refresh tokens, environment keys, URL tokens and complete cookie headers", () => {
+    const diagnostic = classifyAiRequestError([
+      'HTTP 401 {"refresh_token":"synthetic-one","error":"expired"}',
+      "OPENAI_API_KEY=synthetic-two",
+      "https://provider.invalid/path?mode=test&token=synthetic-three%2B99&retry=1",
+      "Cookie: session=synthetic-four; id=synthetic-five",
+      "Set-Cookie: id=synthetic-six; HttpOnly",
+      "Retry after sign-in",
+    ].join("\n"), { modelId: "mirror?token=synthetic-seven" });
+    expect(diagnostic.category).toBe("auth");
+    expect(JSON.stringify(diagnostic)).not.toContain("synthetic-");
+    for (const text of [diagnostic.rawMessage, diagnostic.diagnosticText]) {
+      expect(text).toContain('"error":"expired"');
+      expect(text).toContain("mode=test&token=[REDACTED_SECRET]&retry=1");
+      expect(text).toContain("Retry after sign-in");
+      expect(scrubCredentialPatterns(text)).toBe(text);
+    }
+    expect(scrubCredentialPatterns("token budget 32, tokenizer=demo")).toBe("token budget 32, tokenizer=demo");
+  });
+
+  it("scrubs quoted and serialized diagnostic fields before clipping without losing context", () => {
+    const error = {
+      Cookie: 'theme="light"; session=synthetic-cookie',
+      "Set-Cookie": ["session=synthetic-first", "user=synthetic-next"],
+      token: "synthetic-token",
+      body: JSON.stringify({ refresh_token: "synthetic-refresh", reason: "expired" }),
+      nested: JSON.stringify([JSON.stringify({ token: 'a"synthetic-nested' })]),
+      code: "AUTH_017",
+      source: "src/game/audio.ts:44:3",
+    };
+    const line = "HTTP 401 " + JSON.stringify(error);
+    const { rawMessage, diagnosticText } = classifyAiRequestError(line + "\nRetry after sign-in");
+    for (const safe of [rawMessage, diagnosticText, scrubCredentialPatterns(line)]) {
+      expect(safe).not.toContain("synthetic-");
+      expect(safe).toContain("AUTH_017");
+      expect(safe).toContain("expired");
+      expect(safe).toContain(error.source);
+      expect(scrubCredentialPatterns(safe)).toEqual(safe);
+    }
+    expect(JSON.parse(rawMessage.split("\n")[0]!.slice(9)).token).toBe("[REDACTED_SECRET]");
+    expect(diagnosticText).toContain("Retry after sign-in");
+    expect(scrubCredentialPatterns("Unexpected token: return at src/main.ts:10")).toBe("Unexpected token: return at src/main.ts:10");
+  });
+
   it("resolves effective turn effort across auto/fast/deep and pure-text modes without regressing omitted effortMode", () => {
     // Omitted effortMode preserves configured effort for backward compatibility
     expect(resolveEffectiveTurnEffort("xhigh", { mode: "execute", isInitialCreate: false })).toBe("xhigh");

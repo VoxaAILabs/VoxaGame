@@ -1,11 +1,11 @@
-import { cp, lstat, mkdir, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { chmod, cp, lstat, mkdir, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { createHash } from "node:crypto";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createRequire, isBuiltin } from "node:module";
 import { build } from "esbuild";
-import { buildWindowsDriveHelper } from "../../../packages/core/scripts/build-win-drive-helper.mjs";
+import { buildWindowsDriveHelper, buildWindowsHelper } from "../../../packages/core/scripts/build-win-drive-helper.mjs";
 import { buildWindowsGodotSandbox } from "../../../packages/engines/godot-4/scripts/build-win-godot-sandbox.mjs";
 import { assertBuiltWorkbenchAssets } from "../../workbench/scripts/build.mjs";
 
@@ -247,6 +247,31 @@ const readArg = (flag) => {
 
 const targetPlatform = readArg("--platform") || process.env.PRESSMAKE_TARGET_PLATFORM || process.platform;
 const targetArch = readArg("--arch") || process.env.PRESSMAKE_TARGET_ARCH || process.arch;
+
+// Core builds the Unix helper for the host. Never ship a stale or foreign binary.
+if (targetPlatform !== process.platform || (targetPlatform !== "win32" && targetArch !== process.arch)) {
+  throw new Error(`Slot move helper requires a matching build host for ${targetPlatform}-${targetArch}`);
+}
+
+async function stageSlotMove() {
+  const name = "pressmake-slot-move";
+  const source = targetPlatform === "win32"
+    ? buildWindowsHelper(name, targetArch) // Compiler and PE machine check use the target architecture.
+    : path.join(repoRoot, "packages", "core", "dist", "bin", name);
+  if (!source) throw new Error("Missing slot move helper");
+  const dest = path.join(extraRuntimeDir, "bin", path.basename(source));
+  await stageRegularFile(source, dest, repoRoot);
+  if (targetPlatform === "win32") return;
+  const bytes = await readFile(dest);
+  const mach = { arm64: 0x0100000c, x64: 0x01000007 };
+  const elf = { arm64: 183, x64: 62 };
+  const valid = targetPlatform === "darwin"
+    ? bytes.readUInt32LE(0) === 0xfeedfacf && bytes.readUInt32LE(4) === mach[targetArch] && bytes.readUInt32LE(12) === 2
+    : targetPlatform === "linux" && bytes.readUInt32BE(0) === 0x7f454c46 && bytes[4] === 2 && bytes[5] === 1 &&
+      bytes.readUInt16LE(18) === elf[targetArch];
+  if (!valid) throw new Error(`Invalid slot move helper for ${targetPlatform}-${targetArch}`);
+  await chmod(dest, 0o755);
+}
 
 function resolveTargetEsbuildSubpkg() {
   const map = {
@@ -560,6 +585,7 @@ assertAllowedMetafileBundle(
 assertAllowedMetafileBundle("pressmake-mcp.mjs", mcpBuild, new Set(["esbuild"]));
 assertAllowedMetafileBundle("acp-stdio-relay.mjs", acpRelayBuild, new Set());
 
+await stageSlotMove();
 if (targetPlatform === "win32") {
   const helper = buildWindowsDriveHelper(targetArch);
   if (!helper) throw new Error("Windows drive helper staging requires a Windows build host");

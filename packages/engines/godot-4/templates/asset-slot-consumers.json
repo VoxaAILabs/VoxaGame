@@ -1,0 +1,9 @@
+[
+  {
+    "template": "lantern-hopper",
+    "slotId": "hero-lantern",
+    "file": "scripts/main.gd",
+    "previousHash": "8dfea730a8be32d403fefe7c58ead63d957007a705caa8da54f9f8eb56e75e69",
+    "currentHash": "fd192e3d16975751bce1667726d6643b31625f2f5646e7dfe5c737fbdf7939f4"
+  }
+]

@@ -16,6 +16,8 @@ import {
 } from "@pressmake/protocol";
 import {
   listTrackedSourceFiles,
+  readOwnedSlotFiles,
+  slotOwnershipFields,
   sha256FileStreaming,
   sha256Hex,
   verifyBuiltArtifactOnDisk,
@@ -49,13 +51,34 @@ interface CompiledJobOutcome {
   readonly verifiedSource?: VerifiedCachedSource;
 }
 
+/** A lease belongs to one consumer, never to the shared content key. */
+type CompilationLimits = RunLimits & { assertCurrent?: () => void };
+
+function assertWaiter(limits: CompilationLimits): void {
+  limits.signal?.throwIfAborted();
+  limits.assertCurrent?.();
+}
+
+function requireWaiter(waiters: Set<CompilationLimits>): void {
+  let lastError: unknown;
+  for (const waiter of waiters) {
+    try {
+      assertWaiter(waiter);
+    } catch (error) {
+      waiters.delete(waiter);
+      lastError = error;
+    }
+  }
+  if (!waiters.size) throw lastError ?? new Error("Compilation has no current consumer");
+}
+
 interface InFlightCompilationJob {
   readonly controller: AbortController;
   readonly snapshotReady: Promise<string>;
   readonly promise: Promise<CompiledJobOutcome>;
   readonly cleanup: Promise<void>;
   readonly progress: { stage: string };
-  activeWaiters: number;
+  readonly waiters: Set<CompilationLimits>;
 }
 
 export interface CompilationIoPhaseMetrics {
@@ -182,12 +205,13 @@ async function computeWorkspaceCompilationIdentityWithMetrics(
   }
 
   const documentHash = sha256Hex(canonicalJson({ schemaVersion: 1, bucket: "document", files: docEntries }));
-  const assetSetHash = sha256Hex(canonicalJson({ schemaVersion: 1, bucket: "assets", files: assetEntries }));
+  const ownership = slotOwnershipFields(await readOwnedSlotFiles(workspaceDir), allEntries);
+  const assetSetHash = sha256Hex(canonicalJson({ schemaVersion: 1, bucket: "assets", files: assetEntries, ...ownership }));
   const dependencyFingerprint = await engine.getCompilationFingerprint?.();
   signal?.throwIfAborted();
   const codeHash = sha256Hex(canonicalJson({ schemaVersion: 1, bucket: "code", files: codeEntries,
     ...(dependencyFingerprint ? { dependencyFingerprint } : {}) }));
-  const sourceRev = sha256Hex(canonicalJson({ schemaVersion: 1, files: allEntries }));
+  const sourceRev = sha256Hex(canonicalJson({ schemaVersion: 1, files: allEntries, ...ownership }));
 
   const inputIdentity = CompilationInputIdentitySchema.parse({
     engineId: engine.id,
@@ -356,15 +380,21 @@ export class CompilationReceiptCache {
     outDir: string,
     signal?: AbortSignal,
     callIo?: MutableIoTelemetry,
+    assertCurrent?: () => void,
   ): Promise<BuiltArtifact> {
     signal?.throwIfAborted();
+    assertCurrent?.();
     const { artifact: cached, canonicalOutDir, totalBytes } = source;
     this.recordDedupedCacheValidation(totalBytes, callIo);
     const copyStarted = performance.now();
+    let checkingLease = false;
     try {
       await rm(outDir, { recursive: true, force: true });
       await mkdir(outDir, { recursive: true });
       signal?.throwIfAborted();
+      checkingLease = true;
+      assertCurrent?.();
+      checkingLease = false;
       await cp(canonicalOutDir, outDir, { recursive: true, verbatimSymlinks: true });
       this.recordIoPhase("materializeCopy", performance.now() - copyStarted, totalBytes, callIo);
       const materialized: BuiltArtifact = {
@@ -382,11 +412,14 @@ export class CompilationReceiptCache {
         verifiedDest.canonicalManifest.totalBytes,
         callIo,
       );
+      checkingLease = true;
+      signal?.throwIfAborted();
+      assertCurrent?.();
       return materialized;
     } catch (err) {
       await rm(outDir, { recursive: true, force: true }).catch(() => {});
       const current = this.entries.get(source.receiptId);
-      if (!signal?.aborted && current?.cachedArtifact === cached) this.discardEntry(source.receiptId, current);
+      if (!checkingLease && !signal?.aborted && current?.cachedArtifact === cached) this.discardEntry(source.receiptId, current);
       throw err;
     }
   }
@@ -394,12 +427,13 @@ export class CompilationReceiptCache {
   private async compile(
     engine: EngineAdapter,
     workspaceDir: string,
-    limits: RunLimits,
+    limits: CompilationLimits,
     callIo?: MutableIoTelemetry,
   ): Promise<{ entry: CachedCompilationEntry; cacheHit: boolean; verifiedSource?: VerifiedCachedSource }> {
-    limits.signal?.throwIfAborted();
+    assertWaiter(limits);
     const generation = this.generation;
     const identity = await this.measureWorkspaceIdentity(workspaceDir, engine, limits.signal, callIo);
+    assertWaiter(limits);
     if (generation !== this.generation) throw new Error("Compilation cache closed while hashing inputs");
     // Output limits affect eligibility even when a compiled artifact is reused.
     const key = identity.receiptId;
@@ -422,6 +456,7 @@ export class CompilationReceiptCache {
     }
     if (generation !== this.generation) throw new Error("Compilation cache closed while verifying inputs");
     if (!entry) {
+      assertWaiter(limits);
       let job = this.inFlight.get(key);
       if (job?.controller.signal.aborted) {
         this.inFlight.delete(key);
@@ -430,6 +465,7 @@ export class CompilationReceiptCache {
       cacheHit = Boolean(job);
       if (!job) {
         const controller = new AbortController();
+        const waiters = new Set<CompilationLimits>();
         const progress = { stage: "capturing the source snapshot" };
         let snapshotDir: string | undefined;
         let failedArtifactDir: string | undefined;
@@ -459,11 +495,17 @@ export class CompilationReceiptCache {
           };
           let validation: ValidationReport;
           let artifact: BuiltArtifact | undefined;
+          // Fingerprinting and the independent copy above can outlive a turn.
+          // Check every consumer immediately before dispatching real engine work.
+          requireWaiter(waiters);
           if (engine.validateAndBuild) {
             ({ validation, artifact } = await engine.validateAndBuild(snapshotDir, outDir, compileLimits));
           } else {
             validation = await engine.validate(snapshotDir, compileLimits);
-            if (validation.ok) artifact = await engine.build(snapshotDir, outDir, compileLimits);
+            if (validation.ok) {
+              requireWaiter(waiters);
+              artifact = await engine.build(snapshotDir, outDir, compileLimits);
+            }
           }
           progress.stage = "verifying the source and runtime fingerprint";
           const after = await this.measureWorkspaceIdentity(snapshotDir, engine, controller.signal, callIo);
@@ -479,6 +521,7 @@ export class CompilationReceiptCache {
             ? await this.verifyCacheSource(key, artifact, controller.signal, callIo)
             : undefined;
           controller.signal.throwIfAborted();
+          requireWaiter(waiters);
           const receipt = CompilationReceiptSchema.parse({
             schemaVersion: 1, receiptId: key, inputIdentity: identity.inputIdentity,
             sourceRev: identity.sourceRev, validation,
@@ -517,20 +560,21 @@ export class CompilationReceiptCache {
           promise,
           cleanup: promise.then(cleanup, cleanup),
           progress,
-          activeWaiters: 0,
+          waiters,
         };
         job = createdJob;
         this.inFlight.set(key, job);
         this.jobs.add(job);
       }
       const activeJob = job;
-      activeJob.activeWaiters += 1;
+      const waiter = { ...limits };
+      activeJob.waiters.add(waiter);
       let released = false;
       const releaseWaiter = (abortReason?: unknown) => {
         if (released) return;
         released = true;
-        activeJob.activeWaiters = Math.max(0, activeJob.activeWaiters - 1);
-        if (abortReason !== undefined && activeJob.activeWaiters === 0 && !activeJob.controller.signal.aborted) {
+        activeJob.waiters.delete(waiter);
+        if (abortReason !== undefined && activeJob.waiters.size === 0 && !activeJob.controller.signal.aborted) {
           if (this.inFlight.get(key) === activeJob) this.inFlight.delete(key);
           activeJob.controller.abort(abortReason);
         }
@@ -560,7 +604,12 @@ export class CompilationReceiptCache {
         }, limits.timeoutMs);
         limits.signal?.addEventListener("abort", abort, { once: true });
         activeJob.promise.then(
-          (value) => { finish(); resolve(value); },
+          (value) => {
+            const eligible = activeJob.waiters.has(waiter);
+            finish();
+            if (eligible) resolve(value);
+            else reject(new Error("Compilation request expired"));
+          },
           (error) => { finish(); reject(error); },
         );
         if (limits.signal?.aborted) abort();
@@ -568,14 +617,14 @@ export class CompilationReceiptCache {
       entry = outcome.entry;
       verifiedSource = outcome.verifiedSource;
     }
-    limits.signal?.throwIfAborted();
+    assertWaiter(limits);
     if (verifiedSource && limits.maxOutputBytes !== undefined && verifiedSource.totalBytes > limits.maxOutputBytes) {
       throw new Error("Compiled artifact exceeds maxOutputBytes");
     }
     return { entry, cacheHit, ...(verifiedSource ? { verifiedSource } : {}) };
   }
 
-  async validateWithReceipt(engine: EngineAdapter, workspaceDir: string, limits: RunLimits):
+  async validateWithReceipt(engine: EngineAdapter, workspaceDir: string, limits: CompilationLimits):
     Promise<{ validation: ValidationReport; receipt: CompilationReceipt; cacheHit: boolean; io: CompilationCacheIoTelemetry }> {
     return this.useCache(async () => {
     this.validateCalls++;
@@ -591,20 +640,20 @@ export class CompilationReceiptCache {
     });
   }
 
-  async buildWithReceipt(engine: EngineAdapter, workspaceDir: string, outDir: string, limits: RunLimits):
+  async buildWithReceipt(engine: EngineAdapter, workspaceDir: string, outDir: string, limits: CompilationLimits):
     Promise<{ artifact: BuiltArtifact; receipt: CompilationReceipt; cacheHit: boolean; io: CompilationCacheIoTelemetry }> {
     return this.useCache(async () => {
     this.buildCalls++;
     const callIo = createMutableIoTelemetry();
     const { entry, cacheHit, verifiedSource } = await this.compile(engine, workspaceDir, limits, callIo);
     if (!verifiedSource) throw new Error("Cannot build invalid workspace");
-    const artifact = await this.materializeCachedArtifact(verifiedSource, outDir, limits.signal, callIo);
+    const artifact = await this.materializeCachedArtifact(verifiedSource, outDir, limits.signal, callIo, limits.assertCurrent);
     if (cacheHit) this.buildCacheHits++;
     return { artifact, receipt: structuredClone(entry.receipt), cacheHit, io: snapshotIoTelemetry(callIo) };
     });
   }
 
-  async validateAndBuildWithReceipt(engine: EngineAdapter, workspaceDir: string, outDir: string, limits: RunLimits):
+  async validateAndBuildWithReceipt(engine: EngineAdapter, workspaceDir: string, outDir: string, limits: CompilationLimits):
     Promise<{ validation: ValidationReport; artifact?: BuiltArtifact; receipt: CompilationReceipt; cacheHit: boolean; materializeDurationMs: number; io: CompilationCacheIoTelemetry }> {
     return this.useCache(async () => {
     this.combinedCalls++;
@@ -612,7 +661,7 @@ export class CompilationReceiptCache {
     const { entry, cacheHit, verifiedSource } = await this.compile(engine, workspaceDir, limits, callIo);
     const materializeStarted = performance.now();
     const artifact = verifiedSource
-      ? await this.materializeCachedArtifact(verifiedSource, outDir, limits.signal, callIo) : undefined;
+      ? await this.materializeCachedArtifact(verifiedSource, outDir, limits.signal, callIo, limits.assertCurrent) : undefined;
     const materializeDurationMs = artifact ? Math.round(performance.now() - materializeStarted) : 0;
     if (cacheHit) this.combinedCacheHits++;
     return { validation: structuredClone(entry.receipt.validation), ...(artifact ? { artifact } : {}),
@@ -620,10 +669,11 @@ export class CompilationReceiptCache {
     });
   }
 
-  asOrchestratorProvider(): OrchestratorCompilationProvider {
+  asOrchestratorProvider(assertCurrent?: () => void): OrchestratorCompilationProvider {
     return {
       validateAndBuild: async ({ engine, workspaceDir, outDir, limits }) => {
-        const res = await this.validateAndBuildWithReceipt(engine, workspaceDir, outDir, limits);
+        const res = await this.validateAndBuildWithReceipt(engine, workspaceDir, outDir,
+          assertCurrent ? { ...limits, assertCurrent } : limits);
         return {
           validation: res.validation,
           ...(res.artifact ? { artifact: res.artifact } : {}),

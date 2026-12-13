@@ -79,7 +79,7 @@ import {
   type TurnExecutionResult,
   type UseAssetFromLibraryResult,
 } from "@pressmake/core";
-import { listTrackedSourceFiles, probeAudioAsset, sha256Hex } from "@pressmake/protocol/node";
+import { isPcm16EventWav, listTrackedSourceFiles, probeAudioAsset, sha256Hex } from "@pressmake/protocol/node";
 import { makeInitialEmptySessionSnapshot } from "../project-lifecycle.js";
 import {
   AdoptInlineGeneratedImageRequestSchema,
@@ -120,8 +120,11 @@ import {
   prepareVerifiedRasterSlotTarget,
   resolveEligibleSessionAssetSlot,
   stageBaselineSlotBytesForUndo,
+  verifySealedSlotConsumer,
+  type PreparedAssetEdit,
   type SessionAssetAdoptionOutcome,
 } from "../session/session-asset-adoption-router.js";
+import { withAssetIntake } from "../session/host-asset-adoption.js";
 import {
   AUDIO_EXTS,
   CODE_EXTS,
@@ -279,6 +282,11 @@ export function hasWavChunks(bytes: Buffer): boolean {
     if (type === "data" && size > 0) hasData = true;
   }
   return offset === end && hasFormat && hasData;
+}
+
+/** Event cues are short uncompressed samples, not arbitrary RIFF containers. */
+export function assertEventWav(bytes: Buffer): void {
+  if (!isPcm16EventWav(bytes)) throw new Error("游戏音效需要单声道或立体声的 16 位 PCM WAV（最长 8 秒）");
 }
 
 export function hasOggPage(bytes: Buffer): boolean {
@@ -706,6 +714,10 @@ async function importLocalModelForSlotOp(
   );
 }
 
+function verifyAudioArtifact(artifact: BuiltArtifact, file: string, hash: string) {
+  if (!artifact.manifest.files.some(f => f.path === file && f.sha256Hex === hash)) throw new Error("构建未包含所选音效");
+}
+
 export async function importAndAdoptLocalAssetOp(
   host: StudioHostOpsContext,
   rawReq: ImportLocalAssetRequest,
@@ -722,6 +734,19 @@ export async function importAndAdoptLocalAssetOp(
   const eligible = resolveEligibleSessionAssetSlot(host, req.slotId, req.expectedRevision);
   if (req.promoteToRevision === false && !eligible) {
     throw new Error("Asset preview requires a declared slot in the active CreatorSession");
+  }
+  if (eligible?.declaredSlot.kind === "audio" && "sourceFilePath" in req) {
+    const sourceFilePath = req.sourceFilePath;
+    return host.trackProjectWrite(ctx, turnToken, abortController => adoptAndPromoteViaCreatorSessionOp({
+      host, ctx, eligible, turnToken, abortController,
+      expectedRevision: req.expectedRevision, expectedCasVersion: req.expectedCasVersion,
+      promoteToRevision: req.promoteToRevision ?? true,
+      label: "替换音效 " + req.slotId,
+      adoptRequest: { projectId: ctx.project.projectId, projectSessionId: ctx.projectSessionId,
+        slotId: req.slotId, sourceFilePath, source: "inspector", label: "替换音效 " + req.slotId },
+      adoptViaSession: (request, signal, edit) => adoptVerifiedAssetToSessionOp(host, request, signal, edit),
+      verifyCandidateArtifact: verifyAudioArtifact,
+    }));
   }
   if ("sourceFilePath" in req && /\.glb$/i.test(req.sourceFilePath)) {
     const sourceFilePath = req.sourceFilePath;
@@ -749,7 +774,7 @@ export async function importAndAdoptLocalAssetOp(
             source: "inspector",
             label: `替换 3D 模型槽位 ${req.slotId}`,
           },
-          adoptViaSession: (adoptReq, sig) => adoptVerifiedAssetToSessionOp(host, adoptReq, sig),
+          adoptViaSession: (adoptReq, sig, edit) => adoptVerifiedAssetToSessionOp(host, adoptReq, sig, edit),
           verifyCandidateArtifact: (artifact, targetPath, sha256) => {
             if (artifact.manifest.files.find((f) => f.path === targetPath)?.sha256Hex !== sha256) {
               throw new Error(`构建结果没有包含新模型 ${targetPath}，原版本不变`);
@@ -823,10 +848,12 @@ export async function importAndAdoptLocalAssetOp(
           source: "inspector",
           label: `采用本地资产 ${req.slotId}`,
         },
-        adoptViaSession: (adoptReq, sig) => adoptVerifiedAssetToSessionOp(host, adoptReq, sig),
+        adoptViaSession: (adoptReq, sig, edit) => adoptVerifiedAssetToSessionOp(host, adoptReq, sig, edit),
       });
     }
 
+    const sourceRev = host.resolveCurrentSourceRev(ctx).sourceRev;
+    await verifySealedSlotConsumer(ctx, sourceRev, req.slotId);
     const candidate = await importCandidate();
     signal.throwIfAborted();
     const res = await host.runOrchestratedTurn({
@@ -1485,6 +1512,40 @@ export async function synthesizeProceduralAudioOp(
     const synth = synthesizeProceduralWavBuffer(synthParams);
     const audioHash = sha256Hex(synth.wavBuffer);
     const wavDataUrl = `data:audio/wav;base64,${synth.wavBuffer.toString("base64")}`;
+    const sample = { wavDataUrl, preset: synth.preset, durationSec: synth.durationSec, sampleRate: synth.sampleRate, bytes: synth.bytes };
+
+    // Event edits must update the manifest, editable document and undo history
+    // in one promotion. Unbound samples retain the ordinary workshop file flow.
+    if (req.slotId && expectedRevision > 0) {
+      const sourceRev = host.resolveCurrentSourceRev(ctx).sourceRev;
+      const raw = await ctx.store.readSourceFile(sourceRev, "src/assets.manifest.json");
+      const event = raw && AssetsManifestSchema.parse(JSON.parse(raw)).slots.find(s => s.slotId === req.slotId)?.audioEvent;
+      if (event) {
+        const eligible = resolveEligibleSessionAssetSlot(host, req.slotId, expectedRevision);
+        if (eligible?.declaredSlot.kind !== "audio") throw new Error("请重新打开项目后再替换游戏音效");
+        const adoptedPath = req.outputPath ? outputPath : eventSamplePath(event.cue, audioHash);
+        if (!/^assets\/(?:[\w@.-]+\/)*[\w@.-]+\.wav$/i.test(adoptedPath)) throw new Error("游戏音效需要可加载的 assets/ WAV 路径");
+        // Avoid creating an attempt for a known collision. The exclusive write
+        // in the candidate workspace is still required for races after this read.
+        const sealed = await ctx.store.openSourceSnapshot(sourceRev);
+        const occupied = sealed.files.find(file => file.path === adoptedPath);
+        if (occupied && occupied.sha256Hex !== audioHash) {
+          return { ...sample, outputPath: adoptedPath, committed: false, errorMessage: `Workspace file changed: ${adoptedPath}` };
+        }
+        const label = "合成音效 " + req.slotId;
+        const turnResult = await adoptAndPromoteViaCreatorSessionOp({
+          host, ctx, eligible, turnToken, abortController, expectedRevision, expectedCasVersion, label,
+          adoptRequest: { projectId: ctx.project.projectId, projectSessionId: ctx.projectSessionId,
+            slotId: req.slotId, adoptedPath, source: "inspector", label },
+          adoptViaSession: (request, signal, edit) => adoptSessionAsset(host, request, signal, edit, synth),
+          verifyCandidateArtifact: verifyAudioArtifact,
+        });
+        return { ...sample, outputPath: adoptedPath, committed: turnResult.committed, turnResult,
+          ...(turnResult.revision && { revision: turnResult.revision }),
+          ...(turnResult.workspaceSyncPending && { workspaceSyncPending: true }),
+          ...(turnResult.errorMessage && { errorMessage: turnResult.errorMessage }) };
+      }
+    }
 
     const sync = ctx.ledger.getProjectSyncState(ctx.project.projectId);
     const preservedSnap =
@@ -1507,6 +1568,12 @@ export async function synthesizeProceduralAudioOp(
         }
         if (req.slotId !== undefined && !manifest?.slots.some((slot) => slot.slotId === req.slotId && slot.kind === "audio")) {
           throw new Error(`Slot "${req.slotId}" must identify an existing audio slot in ${manifestPath}`);
+        }
+        if (manifest?.slots.some(slot => slot.adoptedPath === outputPath && slot.slotId !== req.slotId && slot.audioEvent)) {
+          throw new Error("请选择对应的游戏音效槽，或使用其他保存路径");
+        }
+        if (manifest?.slots.some(slot => slot.slotId === req.slotId && slot.audioEvent)) {
+          throw new Error("请在项目版本就绪后再替换游戏音效");
         }
 
         abortController.signal.throwIfAborted();
@@ -1588,11 +1655,7 @@ export async function synthesizeProceduralAudioOp(
           },
     });
     return {
-      wavDataUrl,
-      preset: synth.preset,
-      durationSec: synth.durationSec,
-      sampleRate: synth.sampleRate,
-      bytes: synth.bytes,
+      ...sample,
       outputPath,
       committed: turnResult.committed,
       ...(turnResult.revision ? { revision: turnResult.revision } : {}),
@@ -2269,7 +2332,7 @@ async function commitGeneratedSlotCandidateOp(
         source: "inspector",
         label: `采用生成贴图 ${req.slotId}`,
       },
-      adoptViaSession: (adoptReq, sig) => adoptVerifiedAssetToSessionOp(host, adoptReq, sig),
+      adoptViaSession: (adoptReq, sig, edit) => adoptVerifiedAssetToSessionOp(host, adoptReq, sig, edit),
     });
     if (req.promoteToRevision === false || res.sessionAdoption?.result.status !== "accepted") {
       return res;
@@ -2706,7 +2769,7 @@ export async function adoptInlineGeneratedImageOp(
           source: "chat",
           label: `采用对话生成贴图 ${req.slotId}`,
         },
-        adoptViaSession: (adoptReq, sig) => adoptVerifiedAssetToSessionOp(host, adoptReq, sig),
+        adoptViaSession: (adoptReq, sig, edit) => adoptVerifiedAssetToSessionOp(host, adoptReq, sig, edit),
       });
     }
 
@@ -2819,8 +2882,46 @@ export async function adoptVerifiedAssetToSessionOp(
   host: StudioHostOpsContext,
   rawReq: AdoptVerifiedAssetToSessionRequest,
   signal?: AbortSignal,
+  edit?: PreparedAssetEdit,
 ): Promise<DispatchEditCommandResponse & { readonly assetId: string; readonly adoptedPath: string; readonly contentHash: string }> {
   const req = AdoptVerifiedAssetToSessionRequestSchema.parse(rawReq);
+  if (edit) return adoptSessionAsset(host, req, signal, edit);
+
+  const ctx = host.requireProject();
+  const session = host.getCreatorSession?.();
+  const parent = host.getMediaContext?.();
+  if (!session || !parent) throw new Error("No active asset adoption session");
+  const validate = () => {
+    signal?.throwIfAborted();
+    host.assertNotClosing(ctx);
+    host.assertMatchingProjectId(ctx, req.projectId, req.projectSessionId);
+    if (session !== host.getCreatorSession?.() || parent !== host.getMediaContext?.() || session.isClosed()) {
+      throw new Error("CreatorSession changed while preparing asset adoption");
+    }
+  };
+  validate();
+  return withAssetIntake(ctx, parent, async (mediaContext, publishFiles) => {
+    const pending = await session.prepareAssetEdit(mediaContext.assetAdoptionVerifier);
+    validate();
+    const adopted = await adoptSessionAsset(host, req, signal, { dispatch: pending.dispatch, mediaContext });
+    if (adopted.result.status === "accepted") await pending.publishDraft(validate, publishFiles);
+    return { ...adopted, snapshot: session.getSnapshot() };
+  });
+}
+
+function eventSamplePath(cue: string, hash: string) {
+  return `assets/audio/${cue}-${hash}.wav`;
+}
+
+// Synthesized bytes are supplied only in-process. Public adoption requests
+// still require exactly one authorized file, media job, or candidate.
+async function adoptSessionAsset(
+  host: StudioHostOpsContext,
+  req: AdoptVerifiedAssetToSessionRequest,
+  signal: AbortSignal | undefined,
+  edit: PreparedAssetEdit,
+  synth?: ReturnType<typeof synthesizeProceduralWavBuffer>,
+) {
   signal?.throwIfAborted();
   const ctx = host.requireProject();
   host.assertNotClosing(ctx);
@@ -2833,15 +2934,23 @@ export async function adoptVerifiedAssetToSessionOp(
   if (!session || session.isClosed()) {
     throw new Error("No active CreatorSession is currently open");
   }
-  const mediaContext = host.getMediaContext?.();
-  if (!mediaContext) {
-    throw new Error("Media adoption verifier context is unavailable for the active project");
-  }
-
+  const { mediaContext } = edit;
   const snap = session.getSnapshot();
   const declaredSlot = snap.documentView.assetSlots.find((s) => s.slotId === req.slotId);
+  // This intake is private until acceptance. Use only the receipt from this
+  // verification, never one supplied by RPC or a previous owner of the WAV.
+  const dispatch: PreparedAssetEdit["dispatch"] = async command => {
+    const receipt = declaredSlot?.kind === "audio"
+      ? await mediaContext.getStagedProvenance(command.adoptedPath, command.contentHash) : undefined;
+    return edit.dispatch(command, receipt);
+  };
+  let eventCue: string | undefined;
   if (declaredSlot) {
     const baselineSourceRev = host.resolveCurrentSourceRev(ctx).sourceRev;
+    if (declaredSlot.kind === "audio") {
+      const manifest = await ctx.store.readSourceFile(baselineSourceRev, "src/assets.manifest.json");
+      if (manifest) eventCue = AssetsManifestSchema.parse(JSON.parse(manifest)).slots.find(s => s.slotId === req.slotId)?.audioEvent?.cue;
+    }
     await stageBaselineSlotBytesForUndo({
       ctx,
       mediaContext,
@@ -2891,6 +3000,10 @@ export async function adoptVerifiedAssetToSessionOp(
       }
     } else if (declaredSlot.kind === "audio") {
       const extension = path.posix.extname(targetPath).toLowerCase();
+      if (eventCue) {
+        if (extension !== ".wav") throw new Error("游戏音效需要 WAV 文件");
+        assertEventWav(bytes);
+      }
       const info = probeAudioAsset(bytes);
       const matching = extension === ".wav" ? hasWavChunks(bytes) : extension === ".mp3" ? hasMp3Header(bytes)
         : info && AUDIO_ASSET_EXTENSIONS[info.mediaType] === extension;
@@ -2923,13 +3036,13 @@ export async function adoptVerifiedAssetToSessionOp(
       if (declaredSlot.kind === "model3d" && job.kind !== "model3d") throw new Error("请选择一个已生成的 3D 模型");
       const prepared = await prepareBytes(bytes, effectivePath);
       contentHash = sha256Hex(prepared.bytes);
-      if (job.localPath || prepared.contract !== undefined) {
-        await mediaContext.stageVerifiedAssetBytes(effectivePath, prepared.bytes, {
-          source: "generated",
-          provider: job.providerId,
-          model: job.model,
-        }, prepared.contract);
-      }
+      // A job may only have its verified bytes in the parent staging area.
+      // The private verifier must see those bytes even without a localPath.
+      await mediaContext.stageVerifiedAssetBytes(effectivePath, prepared.bytes, {
+        source: "generated",
+        provider: job.providerId,
+        model: job.model,
+      }, prepared.contract);
       if (contentHash !== expectedHash) {
         // The provider receipt identifies the original bytes. Register the verified local derivative on its own.
         assetId = `intake-model-${randomUUID().slice(0, 12)}`;
@@ -2939,7 +3052,7 @@ export async function adoptVerifiedAssetToSessionOp(
       }
     }
     signal?.throwIfAborted();
-    const response = await session.dispatchVerifiedAssetAdoption({
+    const response = await dispatch({
       operationId,
       projectSessionEpoch,
       expectedDocumentRevision,
@@ -2956,13 +3069,19 @@ export async function adoptVerifiedAssetToSessionOp(
     return { ...response, assetId, adoptedPath: effectivePath, contentHash };
   }
 
-  if (req.sourceFilePath) {
-    const rawBytes = declaredSlot ? await readRegularFileBounded(path.resolve(req.sourceFilePath), MAX_LOCAL_IMPORT_BYTES, signal) : Buffer.alloc(0);
+  if (req.sourceFilePath || synth) {
+    if (synth && !eventCue) throw new Error("游戏音效槽已变化");
+    const rawBytes = synth?.wavBuffer ?? (declaredSlot
+      ? await readRegularFileBounded(path.resolve(req.sourceFilePath!), MAX_LOCAL_IMPORT_BYTES, signal) : Buffer.alloc(0));
     const { bytes, contract } = await prepareBytes(rawBytes, defaultTargetPath);
     const contentHash = sha256Hex(bytes);
+    const targetPath = eventCue && !synth ? eventSamplePath(eventCue, contentHash) : defaultTargetPath;
+    checkDestination(targetPath);
     const assetId = `intake-local-${randomUUID().slice(0, 12)}`;
     if (declaredSlot) {
-      await mediaContext.stageVerifiedAssetBytes(defaultTargetPath, bytes, {
+      await mediaContext.stageVerifiedAssetBytes(targetPath, bytes, synth ? {
+        source: "procedural", license: "cc0-procedural", provider: "pressmake-synth", prompt: `preset:${synth.preset}`,
+      } : {
         source: "user-upload",
         license: declaredSlot.kind === "model3d" ? "Unspecified; user-supplied model" : "user-supplied",
       }, contract);
@@ -2970,26 +3089,26 @@ export async function adoptVerifiedAssetToSessionOp(
         assetId,
         projectId: ctx.project.projectId,
         slotId: req.slotId,
-        adoptedPath: defaultTargetPath,
+        adoptedPath: targetPath,
         contentHash,
       });
     }
     signal?.throwIfAborted();
-    const response = await session.dispatchVerifiedAssetAdoption({
+    const response = await dispatch({
       operationId,
       projectSessionEpoch,
       expectedDocumentRevision,
       slotId: req.slotId,
       ...(req.entityId ? { entityId: req.entityId } : {}),
       assetId,
-      adoptedPath: defaultTargetPath,
+      adoptedPath: targetPath,
       contentHash,
       verificationSource: "asset_service_intake",
       applyPolicy,
       source,
       ...(req.label ? { label: req.label } : {}),
     });
-    return { ...response, assetId, adoptedPath: defaultTargetPath, contentHash };
+    return { ...response, assetId, adoptedPath: targetPath, contentHash };
   }
 
   const candidateId = req.candidateId!;
@@ -3050,7 +3169,7 @@ export async function adoptVerifiedAssetToSessionOp(
     }
   }
   signal?.throwIfAborted();
-  const response = await session.dispatchVerifiedAssetAdoption({
+  const response = await dispatch({
     operationId,
     projectSessionEpoch,
     expectedDocumentRevision,

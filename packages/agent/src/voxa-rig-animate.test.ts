@@ -1,4 +1,5 @@
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { DatabaseSync } from "node:sqlite";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -98,6 +99,149 @@ function createJournal(): MediaJobJournal {
 }
 
 describe("Item 121 · Voxa3D cloud auto-rigging, animation, remesh & fallback", () => {
+  it("resumes verified rig and clip objects across journal restarts, repairing only damaged parts", async () => {
+    const fx = await getRealHumanoidFixtures();
+    const assets: Record<string, Uint8Array> = {
+      base: fx.staticTPose, rig: fx.riggedNoAnim, idle: fx.singleClips.idle!, walk: fx.singleClips.walk!,
+    };
+    const downloads: string[] = [], polls: string[] = [], posts: string[] = [];
+    let offlineAt = "";
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const url = String(input);
+      if (url.startsWith("https://cdn.voxa3d.ai/")) {
+        const part = path.basename(url, ".glb");
+        downloads.push(part);
+        return new Response(new Uint8Array(assets[part]!));
+      }
+      const rpc = JSON.parse(String(init?.body));
+      if (rpc.method === "tools/list") return mcpJsonResponse(rpc.id, {
+        tools: ["text_to_3d", "get_task", "rig_model", "animate_model"].map(name => ({ name })),
+      });
+      const { name, arguments: args } = rpc.params;
+      if (name === "get_task") {
+        const id = args.task_id;
+        polls.push(id);
+        if (id === offlineAt) throw new Error("network disconnect");
+        return mcpJsonResponse(rpc.id, mcpToolResult({ id, status: "SUCCEEDED", model_id: "model_" + id,
+          model_urls: { glb: "https://cdn.voxa3d.ai/" + id + ".glb" } }));
+      }
+      const id = name === "text_to_3d" ? "base" : name === "rig_model" ? "rig" : args.preset;
+      posts.push(id);
+      return mcpJsonResponse(rpc.id, mcpToolResult({ id, status: "PENDING" }));
+    };
+    const config = { protocol: "voxa-3d-mcp" as const, providerId: "voxa3d", apiKey: "offline-fixture", fetchImpl };
+    const sleepImpl = async () => {};
+    let golden: string | undefined;
+    for (const scenario of ["control", "warm", "damaged-rig", "damaged-idle", "missing", "legacy", "different-source",
+      "different-action", "foreign-project", "wrong-task", "missing-id", "mismatched-receipt", "wrong-redownload", "bad-donor"]) {
+      const root = await mkdtemp(path.join(os.tmpdir(), "voxa-parts-"));
+      tempDirs.push(root);
+      const dbPath = path.join(root, "journal.sqlite");
+      let journal = new MediaJobJournal(dbPath);
+      const projectId = "offline-project";
+      const restart = () => {
+        journal.close();
+        journal = new MediaJobJournal(dbPath);
+        posts.length = downloads.length = polls.length = 0;
+      };
+      try {
+        assets.base = fx.staticTPose;
+        assets.idle = scenario === "bad-donor" ? fx.riggedNoAnim : fx.singleClips.idle!;
+        posts.length = downloads.length = polls.length = 0;
+        offlineAt = scenario === "control" ? "" : "walk";
+        const initial = await generateModel3dWithJournal({ projectId, config, journal, sleepImpl, request: {
+          idempotencyKey: "offline-actor", providerAccountId: "default", prompt: "runner", assetProfile: "animated-humanoid",
+          mode: "text-to-3d", texture: true, pbr: true, rig: true, animationPresets: ["idle", "walk"],
+        } });
+        const id = initial.job.jobId;
+        const saved = journal.getJob(id)!.checkpoint!;
+        if (scenario === "bad-donor") {
+          expect(initial.outcome).toMatchObject({ rigged: false });
+          expect(saved.voxaAnimationSubtasks![0]!.artifact).toBeUndefined();
+          expect(posts).not.toContain("walk");
+          continue;
+        }
+        expect(posts).toEqual(["base", "rig", "idle", "walk"]);
+        if (scenario === "control") {
+          expect(initial.outcome).toMatchObject({ outcome: "completed", rigged: true, animationClipMap: { idle: "idle", move: "walk" } });
+          golden = initial.contentHash;
+          expect(golden).toMatch(/^[a-f0-9]{64}$/);
+          continue;
+        }
+        expect(initial.outcome.outcome).toBe("unknown_outcome");
+        const rig = saved.voxaRigArtifact!, [idle, walk] = saved.voxaAnimationSubtasks!;
+        expect(rig).toMatchObject({ taskId: "rig", contentHash: sha256Hex(assets.rig!), bytes: assets.rig!.length,
+          inputGlbHash: sha256Hex(fx.staticTPose), actionSetFingerprint: saved.rigActionSetFingerprint });
+        expect(idle?.artifact).toMatchObject({ taskId: "idle", contentHash: sha256Hex(assets.idle!), bytes: assets.idle!.length });
+        expect(walk).toMatchObject({ status: "submitted", taskId: "walk" });
+        expect(JSON.stringify(saved)).not.toContain("https://");
+        const dir = path.join(root, "voxa-parts", sha256Hex(projectId), sha256Hex(id));
+        const file = (hash: string) => path.join(dir, hash + ".glb");
+        const idleFile = file(idle!.artifact!.contentHash);
+        expect(sha256Hex(await readFile(idleFile))).toBe(idle!.artifact!.contentHash);
+        if (scenario.startsWith("damaged-")) {
+          const corrupt = scenario === "damaged-rig" ? file(rig.contentHash) : idleFile;
+          const buf = await readFile(corrupt);
+          buf[buf.length - 1] = buf[buf.length - 1]! ^ 1;
+          await writeFile(corrupt, buf);
+        }
+        if (scenario === "missing") await rm(idleFile);
+        if (scenario === "different-source") assets.base = fx.riggedNoAnim;
+        if (scenario === "wrong-redownload") {
+          await rm(idleFile);
+          assets.idle = fx.singleClips.run!;
+        }
+        if (["legacy", "different-action", "foreign-project", "wrong-task", "missing-id", "mismatched-receipt"].includes(scenario)) {
+          journal.close();
+          const db = new DatabaseSync(dbPath);
+          try {
+            if (scenario === "legacy") {
+              delete saved.voxaRigArtifact;
+              delete idle!.artifact;
+            }
+            if (scenario === "different-action") idle!.value = "run";
+            if (scenario === "wrong-task") idle!.taskId = "walk";
+            if (scenario === "missing-id") delete idle!.taskId;
+            if (scenario === "mismatched-receipt") idle!.artifact = rig;
+            if (scenario === "foreign-project") db.prepare("UPDATE media_jobs SET project_id = ? WHERE job_id = ?").run("another-project", id);
+            db.prepare("UPDATE media_jobs SET checkpoint_json = ? WHERE job_id = ?").run(JSON.stringify(saved), id);
+          } finally { db.close(); }
+        }
+        restart();
+        if (scenario === "legacy") {
+          // Both provider IDs already exist. Disconnect after each verified download.
+          for (const [stop, expected] of [["idle", "rig"], ["walk", "idle"]] as const) {
+            offlineAt = stop;
+            const cut = await resumeModel3dWithJournal({ journal, sleepImpl }, id, config);
+            expect(cut.outcome.outcome).toBe("unknown_outcome");
+            expect(posts).toEqual([]);
+            expect(downloads).toEqual(["base", expected]);
+            restart();
+          }
+        }
+        offlineAt = "";
+        const finalFile = path.join(root, "final.glb");
+        const result = await resumeModel3dWithJournal({ journal, sleepImpl, persistArtifact: async art => {
+          await writeFile(finalFile, art.bytes);
+          return finalFile;
+        } }, id, config);
+        expect(posts).toEqual([]);
+        if (["different-source", "different-action", "foreign-project", "wrong-task", "missing-id", "mismatched-receipt", "wrong-redownload"].includes(scenario)) {
+          expect(result.outcome).toMatchObject({ rigged: false });
+          expect(downloads).toEqual(scenario === "wrong-redownload" ? ["base", "idle"] : ["base"]);
+          continue;
+        }
+        const repair = scenario === "damaged-rig" ? ["rig"] : scenario === "damaged-idle" || scenario === "missing" ? ["idle"] : [];
+        expect(downloads).toEqual(["base", ...repair, "walk"]);
+        expect(polls).toEqual(downloads);
+        expect(result.outcome).toMatchObject({ outcome: "completed", rigged: true, animationClipMap: { idle: "idle", move: "walk" } });
+        expect(result.contentHash).toBe(golden);
+        expect(sha256Hex(await readFile(finalFile))).toBe(golden);
+        await expect(readFile(idleFile)).rejects.toMatchObject({ code: "ENOENT" });
+      } finally { journal.close(); }
+    }
+  });
+
   it("runs text_to_3d -> get_task(include_beta) -> rig_model -> default 3-clip animate_model -> merge -> Draco equivalence gate", async () => {
     const fx = await getRealHumanoidFixtures();
     const journal = createJournal();

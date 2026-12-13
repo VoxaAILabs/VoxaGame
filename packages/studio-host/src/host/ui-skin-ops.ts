@@ -387,6 +387,7 @@ async function adoptUiSkinCandidateOp(params: {
       });
       const { applyVerifiedAssets } = await preparePromotedAssetSlotSync({
         ctx, baselineSourceRev: baselineRev.sourceRev, slots: editableDocument.assetSlots ?? [],
+        audioReceipts: session.getAudioReceipts(),
         uiSkinDescriptors: editableDocument.uiSkinDescriptors, mediaContext,
       });
       return {

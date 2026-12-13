@@ -61,6 +61,7 @@ import {
   submitVoxaMcpModel3dJob,
 } from "./voxa-mcp.js";
 import { rigVoxaModel3dTask } from "./voxa-rig-animate.js";
+import { VoxaPartStore } from "./voxa-part-store.js";
 
 export const DEFAULT_TRIPO_BASE_URL = "https://openapi.tripo3d.ai/v3";
 export const DEFAULT_TRIPO_MODEL = "v3.0-20250812";
@@ -111,6 +112,7 @@ export interface MediaJobClaimResultLike {
 
 /** Structural interface matching `MediaJobJournal` from `@pressmake/core`. */
 export interface MediaJobJournalLike {
+  readonly dbPath?: string;
   claimSubmission(input: MediaJobClaimInputLike): MediaJobClaimResultLike;
   transitionQueuedToClaimed(
     jobId: string,
@@ -1216,6 +1218,7 @@ function rigResumeState(checkpoint: MediaJobCheckpoint | null | undefined, confi
     ...(checkpoint.voxaRigIdempotencyKey !== undefined ? { voxaRigIdempotencyKey: checkpoint.voxaRigIdempotencyKey } : {}),
     ...(checkpoint.voxaRiggedModelId !== undefined ? { voxaRiggedModelId: checkpoint.voxaRiggedModelId } : {}),
     ...(checkpoint.voxaRigVersionId !== undefined ? { voxaRigVersionId: checkpoint.voxaRigVersionId } : {}),
+    ...(checkpoint.voxaRigArtifact ? { voxaRigArtifact: checkpoint.voxaRigArtifact } : {}),
     ...(checkpoint.voxaAnimationSubtasks !== undefined ? { voxaAnimationSubtasks: checkpoint.voxaAnimationSubtasks } : {}),
   } : undefined;
 }
@@ -2907,6 +2910,9 @@ async function completedModel3d(
     const checkpoint = job.checkpoint;
     const rigMeta = extractPersistedRigMeta(job.resultJson, config);
     const resumeState = rigResumeState(checkpoint, config);
+    const parts = config.protocol === "voxa-3d-mcp" && checkpoint?.rigInputGlbHash && checkpoint.rigActionSetFingerprint &&
+      checkpoint.rigActionSetFingerprint === computeAnimationActionSetFingerprint(animationRigOptions(job.model3dResume))
+      ? new VoxaPartStore(opts.journal, job, checkpoint.rigInputGlbHash, checkpoint.rigActionSetFingerprint) : undefined;
     let artifact: DownloadedModel3dArtifact;
     if (rigMeta.rigged) {
       if (!resumeState?.rigTaskId && !resumeState?.animationTaskId) {
@@ -2915,6 +2921,7 @@ async function completedModel3d(
       const result = await rigCloudModel3dTask(config, {
         baseTaskId: job.providerJobId,
         ...animationRigOptions(job.model3dResume),
+        ...(parts && { voxaPartStore: parts }),
         resumeState,
         maxBytes,
         onCheckpoint: ({ rigStage }) => {
@@ -2960,6 +2967,7 @@ async function completedModel3d(
     job = latest.localPath ? latest : opts.journal.recordCompleted(job.jobId, {
       localPath, contentHash: artifact.contentHash, mediaType: artifact.mediaType, expectedVersion: latest.version,
     });
+    if (job.localPath) await parts?.release().catch(() => {});
     bytes = artifact.bytes;
   } else {
     throw new Error("The completed GLB is unavailable in the local artifact cache");
@@ -3226,6 +3234,7 @@ async function continueModel3dJob(
         rigSettledResultHash?: string;
       } = {};
       let rigWarning: string | undefined;
+      let parts: VoxaPartStore | undefined;
       if (settings.rig) {
         const inputGlbHash = finalArtifact.contentHash;
         const actionSetFingerprint = computeAnimationActionSetFingerprint({
@@ -3236,6 +3245,9 @@ async function continueModel3dJob(
           animationInPlace: settings.animationInPlace,
         });
         const checkpoint = job.checkpoint;
+        if (config.protocol === "voxa-3d-mcp") {
+          parts = new VoxaPartStore(journal, job, inputGlbHash, actionSetFingerprint);
+        }
         const resumeState = rigResumeState(checkpoint, config);
         const persistedTaskIdPresent = Boolean(
           resumeState?.checkTaskId ||
@@ -3273,6 +3285,7 @@ async function continueModel3dJob(
           if (patch.voxaRigIdempotencyKey !== undefined) cleanPatch.voxaRigIdempotencyKey = patch.voxaRigIdempotencyKey;
           if (patch.voxaRiggedModelId !== undefined) cleanPatch.voxaRiggedModelId = patch.voxaRiggedModelId;
           if (patch.voxaRigVersionId !== undefined) cleanPatch.voxaRigVersionId = patch.voxaRigVersionId;
+          if (patch.voxaRigArtifact !== undefined) cleanPatch.voxaRigArtifact = patch.voxaRigArtifact;
           if (patch.voxaAnimationSubtasks !== undefined) cleanPatch.voxaAnimationSubtasks = patch.voxaAnimationSubtasks;
           if (Object.keys(cleanPatch).length === 0) return;
           job = journal.recordCheckpoint(job.jobId, {
@@ -3343,6 +3356,7 @@ async function continueModel3dJob(
           const rigResult = await rigCloudModel3dTask(config, {
             baseTaskId: providerJobId,
             jobId: job.jobId,
+            ...(parts && { voxaPartStore: parts }),
             targetPolycount: effectiveTargetPolycount,
             ...(maxGameTrianglesForRig !== undefined ? { maxGameTriangles: maxGameTrianglesForRig } : {}),
             ...(sourceTriangleCount !== undefined ? { sourceTriangleCount } : {}),
@@ -3494,6 +3508,9 @@ async function continueModel3dJob(
         resultJson: JSON.stringify({ bytes: finalArtifact.bytes.byteLength, ...rigMeta, ...exportWarningMeta }),
         expectedVersion: job.version,
       });
+      // Keep parts across interrupted final writes. Only a committed, persisted
+      // result makes the job's private intermediate objects disposable.
+      if (job.localPath) await parts?.release().catch(() => {});
       return {
         outcome: {
           ...jobIdentity(job, config),

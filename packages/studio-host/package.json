@@ -35,6 +35,8 @@
     "@pressmake/playtest": "workspace:*",
     "@pressmake/protocol": "workspace:*",
     "@pressmake/three-runtime": "workspace:*",
+    "acorn": "^8.19.2",
+    "acorn-walk": "^8.3.5",
     "esbuild": "^0.25.12",
     "parse5": "^7.3.0",
     "quickjs-wasi": "3.6.2",

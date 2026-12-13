@@ -757,4 +757,35 @@ describe("DraftPreviewManager", () => {
       ledger.close();
     }
   });
+
+  it("keeps another pending built candidate when an already revoked source requests a preview", async () => {
+    const { root, workspaceDir, ledger, engine, baseSourceRev } = await setupFixture();
+    const manager = new DraftPreviewManager();
+    managers.push(manager);
+    try {
+      const artifact = await engine.build(workspaceDir, path.join(root, "out"), { timeoutMs: 5_000 });
+      const params = {
+        projectId: "proj-draft",
+        projectSessionId: "sess-defer",
+        baseRevision: 1,
+        baseSourceRev,
+        artifact,
+        turnToken: "active-turn",
+        seed: 77,
+        sceneId: "garden-glade",
+        frameAncestorsOrigin: "pressmake://workbench",
+        deferActivation: true,
+      };
+      const pending = await manager.startBuiltCandidate({ ...params, candidateId: "valid-candidate" });
+      expect(pending.superseded).toBeUndefined();
+      const revoked = AbortSignal.abort();
+      await expect(manager.startBuiltCandidate({
+        ...params, candidateId: "revoked-candidate", signal: revoked,
+      })).resolves.toMatchObject({ superseded: true });
+      expect(manager.getPendingDraft()?.draftId).toBe("valid-candidate");
+      await expect(manager.settleCandidate(params.projectSessionId, pending.draftGeneration, true)).resolves.toBe(true);
+    } finally {
+      ledger.close();
+    }
+  });
 });

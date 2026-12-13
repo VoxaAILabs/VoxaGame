@@ -9,7 +9,7 @@ import {
   type VoxaAnimationSubtaskCheckpoint,
 } from "@pressmake/protocol";
 import { sha256Hex } from "@pressmake/protocol/node";
-import { inspectGlbBufferAsync, mergeGlbAnimations } from "@pressmake/core";
+import { inspectGlbBufferAsync, inspectGlbTextures, mergeGlbAnimations } from "@pressmake/core";
 import { redactMediaProviderText } from "./media-network.js";
 import {
   Model3dProviderError,
@@ -423,6 +423,12 @@ async function pollVoxaTaskUntilReady(
       throw err;
     }
 
+    const returnedId = task.id ?? task.task_id;
+    if (returnedId !== undefined && safeVoxaId(returnedId, allVoxaSecrets(cfg)) !== taskId) {
+      throw new Model3dProviderError("Voxa3D get_task returned a different task", {
+        category: "protocol", confirmedNotExecuted: false, retryable: true,
+      });
+    }
     const statusUpper = typeof task.status === "string" ? task.status.trim().toUpperCase() : "";
     const progress = typeof task.progress === "number" && Number.isFinite(task.progress)
       ? Math.max(0, Math.min(100, Math.round(task.progress)))
@@ -598,6 +604,7 @@ export async function rigVoxaModel3dTask(
     return { rigged: false, rigFallbackReason: parsedPlan.error ?? "Invalid Voxa3D animation options" };
   }
   const plan = parsedPlan.plan;
+  const parts = opts?.voxaPartStore;
 
   const sleep = opts?.sleepImpl ?? defaultVoxaSleep;
   const now = opts?.nowImpl ?? Date.now;
@@ -627,6 +634,30 @@ export async function rigVoxaModel3dTask(
 
   try {
     opts?.signal?.throwIfAborted();
+
+    // Never reinterpret a submitted task as a fresh request, even if the
+    // provider handle was lost or a legacy checkpoint is incomplete.
+    const stage = opts?.resumeState?.rigStage;
+    const taskIds = new Set<string>();
+    const keys = new Set<string>();
+    if ((!rigTaskId && (voxaRiggedModelId || voxaRigVersionId || subtasks.length || opts?.resumeState?.voxaRigArtifact ||
+      stage === "rig_submitted" || stage === "rig_completed")) ||
+      (stage?.startsWith("animation_") && !subtasks.length) ||
+      (animationTaskId && !subtasks.some(sub => sub.taskId === animationTaskId)) ||
+      (subtasks.length && subtasks.length !== plan.uniqueActions.length)) {
+      throw new Error("Voxa3D persisted animation tasks do not match the requested plan");
+    }
+    for (const [i, sub] of subtasks.entries()) {
+      const action = plan.uniqueActions[i]!;
+      if (sub.slot !== action.slot || sub.clipName !== action.clipName || sub.kind !== action.kind || sub.value !== action.value ||
+        keys.has(sub.idempotencyKey) || (sub.artifact && sub.status !== "completed") ||
+        (sub.taskId ? safeVoxaId(sub.taskId, secrets) !== sub.taskId || sub.taskId === rigTaskId || taskIds.has(sub.taskId)
+          : sub.status !== "pending")) {
+        throw new Error("Voxa3D animation task identity does not match the requested action");
+      }
+      if (sub.taskId) taskIds.add(sub.taskId);
+      keys.add(sub.idempotencyKey);
+    }
 
     // 1. Probe MCP tools/list unless resuming an already-submitted cloud rig/animate flow
     let canRemesh = true;
@@ -872,7 +903,8 @@ export async function rigVoxaModel3dTask(
       emitCheckpoint({ rigTaskId, rigStage: "rig_submitted" });
     }
 
-    if (!voxaRiggedModelId && !voxaRigVersionId) {
+    const rigReceipt = opts?.resumeState?.voxaRigArtifact;
+    if (!voxaRiggedModelId && !voxaRigVersionId && !(parts && rigReceipt && !plan.uniqueActions.length)) {
       const rigDone = await pollVoxaTaskUntilReady(cfg, rigTaskId, {
         actionLabel: "rig_model",
         phaseMessage: VOXA_3D_PHASE_MESSAGES.rigging,
@@ -899,16 +931,15 @@ export async function rigVoxaModel3dTask(
           rigFallbackReason: "Voxa3D rig_model completed without model_id or rig_version_id",
         };
       }
-      emitCheckpoint({
-        rigTaskId,
-        ...(voxaRiggedModelId ? { voxaRiggedModelId } : {}),
-        ...(voxaRigVersionId ? { voxaRigVersionId } : {}),
-        rigStage: "rig_completed",
-      });
     }
 
-    // Download the rigged base GLB (with automatic 1h signed URL refresh)
-    const baseRiggedArtifact = await downloadWithVoxaUrlRefresh(cfg, downloadArtifact, {
+    const rigIdentity = {
+      taskId: rigTaskId, rigTaskId, sourceModelId: voxaRigSourceModelId ?? voxaModelId ?? null,
+      baseModelId: voxaModelId ?? null, rigIdempotencyKey: rigIdempotencyKey ?? null,
+      riggedModelId: voxaRiggedModelId ?? null, rigVersionId: voxaRigVersionId ?? null,
+    };
+    const cachedRig = await parts?.read(rigIdentity, rigReceipt, maxBytes, opts?.signal);
+    const baseRiggedArtifact = cachedRig ?? await downloadWithVoxaUrlRefresh(cfg, downloadArtifact, {
       taskId: rigTaskId,
       initialUrl: rigModelUrl,
       actionLabel: "rig_model",
@@ -923,40 +954,27 @@ export async function rigVoxaModel3dTask(
 
     // Enforce active game triangle budget on the rigged GLB BEFORE spending credits on animate_model
     const gameTriangleBudget = opts?.maxGameTriangles;
-    if (gameTriangleBudget !== undefined && baseRiggedArtifact.bytes.byteLength >= 20) {
-      const dv = new DataView(
-        baseRiggedArtifact.bytes.buffer,
-        baseRiggedArtifact.bytes.byteOffset,
-        baseRiggedArtifact.bytes.byteLength,
-      );
-      if (dv.getUint32(0, true) === 0x46546c67) {
-        try {
-          const rigBuf = Buffer.from(
-            baseRiggedArtifact.bytes.buffer,
-            baseRiggedArtifact.bytes.byteOffset,
-            baseRiggedArtifact.bytes.byteLength,
-          );
-          const rigInspect = await inspectGlbBufferAsync(rigBuf, opts?.signal ? { signal: opts.signal } : {});
-          if (rigInspect.valid && rigInspect.triangleCount > gameTriangleBudget) {
-            return {
-              rigged: false,
-              rigTaskId,
-              ...(remeshTaskId ? { remeshTaskId } : {}),
-              ...(voxaModelId ? { voxaModelId } : {}),
-              rigFallbackReason: `Cloud-rigged GLB (${rigInspect.triangleCount} triangles) exceeds game triangle-budget (${gameTriangleBudget}); aborted before animate_model and fell back to static base`,
-            };
-          }
-        } catch (err) {
-          opts?.signal?.throwIfAborted();
-          return {
-            rigged: false,
-            rigTaskId,
-            ...(remeshTaskId ? { remeshTaskId } : {}),
-            ...(voxaModelId ? { voxaModelId } : {}),
-            rigFallbackReason: `Cloud-rigged GLB failed pre-animation inspection (${safeErr(err, secrets)}); fell back to static base`,
-          };
-        }
+    const raw = baseRiggedArtifact.bytes;
+    const rigBuf = Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength);
+    if (parts || gameTriangleBudget !== undefined) {
+      const report = await inspectGlbBufferAsync(rigBuf, opts?.signal ? { signal: opts.signal } : {});
+      if (gameTriangleBudget !== undefined && report.triangleCount > gameTriangleBudget) {
+        throw new Error(`Cloud-rigged GLB (${report.triangleCount} triangles) exceeds game triangle-budget (${gameTriangleBudget}); aborted before animate_model and fell back to static base`);
       }
+      if (!report.valid || !report.selfContained || !report.hasSkinningAttributes || report.geometryVerified === false ||
+        report.invalidSkinningAttributes || report.unsupportedSkinningInfluences || report.skinCount < 1 || report.jointCount < 1) {
+        throw new Error("Cloud-rigged GLB failed pre-animation inspection");
+      }
+      inspectGlbTextures(rigBuf);
+    }
+    if (!cachedRig) {
+      const receipt = await parts?.put(rigIdentity, baseRiggedArtifact, rigReceipt, opts?.signal);
+      emitCheckpoint({
+        rigTaskId, ...(voxaRiggedModelId ? { voxaRiggedModelId } : {}),
+        ...(voxaRigVersionId ? { voxaRigVersionId } : {}),
+        ...(receipt && { voxaRigArtifact: receipt }),
+        rigStage: stage?.startsWith("animation_") ? stage : "rig_completed",
+      });
     }
 
     // Rig-only mode (0 animation clips requested)
@@ -992,6 +1010,7 @@ export async function rigVoxaModel3dTask(
       });
     }
 
+    const lockHorizontalRootMotion = opts?.lockHorizontalRootMotion ?? (opts?.animationInPlace !== false);
     const animDonors: Array<{ clipName: string; bytes: Uint8Array }> = [];
     for (let i = 0; i < subtasks.length; i++) {
       const sub = subtasks[i]!;
@@ -1019,14 +1038,15 @@ export async function rigVoxaModel3dTask(
           { sleep, signal: opts?.signal, onProgress: opts?.onProgress },
         );
         const createdTaskId = safeVoxaId(animCreated.id ?? animCreated.task_id, secrets);
-        if (!createdTaskId) {
-          throw new Model3dProviderError(`Voxa3D animate_model (${sub.clipName}) response missing task id`, {
+        if (!createdTaskId || createdTaskId === rigTaskId || taskIds.has(createdTaskId)) {
+          throw new Model3dProviderError(`Voxa3D animate_model (${sub.clipName}) response missing a unique task id`, {
             category: "protocol",
             confirmedNotExecuted: false,
             retryable: true,
           });
         }
         sub.taskId = createdTaskId;
+        taskIds.add(createdTaskId);
         sub.status = "submitted";
         animationTaskId = createdTaskId;
         emitCheckpoint({
@@ -1036,6 +1056,15 @@ export async function rigVoxaModel3dTask(
         });
       }
 
+      const identity = { ...rigIdentity, taskId: sub.taskId, animation: {
+        rigHash: baseRiggedArtifact.contentHash, slot: sub.slot, clipName: sub.clipName,
+        kind: sub.kind, value: sub.value, idempotencyKey: sub.idempotencyKey,
+      } };
+      const cachedClip = await parts?.read(identity, sub.artifact, maxBytes, opts?.signal);
+      if (cachedClip) {
+        animDonors.push({ clipName: sub.clipName, bytes: cachedClip.bytes });
+        continue;
+      }
       const animDone = await pollVoxaTaskUntilReady(cfg, sub.taskId, {
         actionLabel: `animate_model(${sub.clipName})`,
         phaseMessage: VOXA_3D_PHASE_MESSAGES.animating,
@@ -1062,6 +1091,20 @@ export async function rigVoxaModel3dTask(
         signal: opts?.signal,
       });
 
+      if (parts) {
+        // Validate this donor against this exact rig before making it reusable.
+        // The complete merge and runtime intake below still run on every resume.
+        const donor = await mergeGlbAnimations({
+          baseRiggedBytes: baseRiggedArtifact.bytes, donors: [{ clipName: sub.clipName, bytes: animArtifact.bytes }],
+          lockHorizontalRootMotion, ...(opts?.signal && { signal: opts.signal }),
+        });
+        const verified = await inspectGlbBufferAsync(donor.bytes, opts?.signal ? { signal: opts.signal } : {});
+        if (!verified.valid || !verified.selfContained || !verified.hasSkinningAttributes ||
+          verified.invalidSkinningAttributes || verified.unsupportedSkinningInfluences || verified.playableAnimationCount !== 1) {
+          throw new Error("Voxa3D donor failed rig or animation verification");
+        }
+        sub.artifact = await parts.put(identity, animArtifact, sub.artifact, opts?.signal);
+      }
       sub.status = "completed";
       animationTaskId = sub.taskId;
       emitCheckpoint({
@@ -1073,8 +1116,6 @@ export async function rigVoxaModel3dTask(
 
     // 5. Merge all single-clip animations into the rigged base GLB (zero Blender)
     const clipMap = buildSlotClipMap(plan.entries);
-    const lockHorizontalRootMotion =
-      opts?.lockHorizontalRootMotion ?? (opts?.animationInPlace !== false);
     const merged = await mergeGlbAnimations({
       baseRiggedBytes: baseRiggedArtifact.bytes,
       donors: animDonors,
@@ -1094,6 +1135,7 @@ export async function rigVoxaModel3dTask(
       !inspection.valid ||
       !inspection.selfContained ||
       !inspection.hasSkinningAttributes ||
+      inspection.invalidSkinningAttributes ||
       inspection.unsupportedSkinningInfluences ||
       (inspection.playableAnimationCount ?? 0) !== animDonors.length
     ) {

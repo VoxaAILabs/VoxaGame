@@ -1,5 +1,5 @@
 import { DatabaseSync } from "node:sqlite";
-import { closeSync, constants, existsSync, fstatSync, mkdirSync, openSync, readFileSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import {
@@ -47,6 +47,7 @@ import {
   sanitizeSessionSnapshotVisibleText,
   sanitizeVisibleChatItems,
 } from "./chat-sanitize.js";
+import { hasCandidateProgress, recoverableCandidatesSql } from "./candidate-recovery.js";
 import { isProcessAlive } from "./lock.js";
 import {
   CREATOR_REPORTING_PROMPT_BLOCK,
@@ -485,6 +486,34 @@ function isPidAlive(pid: number | null): boolean {
 export class LocalLedger {
   private readonly db: DatabaseSync;
   readonly dbPath: string;
+
+  /** Short-lived, read-only lookup for an independently opened editor. No creation or migration. */
+  static readWorkspaceBase(dbPath: string, projectId: string): { sourceRev: string; casVersion: number; originalRevision?: number } | undefined {
+    assertLocalNonNetworkRoot(dbPath);
+    assertNoSymlinkPathSync(dbPath, { leaf: "file", allowMissing: true });
+    if (!lstatSync(dbPath, { throwIfNoEntry: false })) return undefined;
+    for (const suffix of ["-wal", "-shm", "-journal"]) {
+      assertNoSymlinkPathSync(dbPath + suffix, { leaf: "file", allowMissing: true });
+    }
+    const db = new DatabaseSync(dbPath, { readOnly: true });
+    try {
+      const row = db.prepare(`
+        SELECT p.cas_version, CASE WHEN p.preview_rev IS NULL THEN p.baseline_source_rev ELSE r.source_rev END AS source_rev,
+               CASE WHEN a.base_cas_version + 1 = p.cas_version THEN r.revision END AS original_revision
+        FROM projects p LEFT JOIN revisions r ON r.project_id = p.project_id AND r.revision = p.preview_rev
+        LEFT JOIN attempts a ON a.project_id = r.project_id AND a.command_id = r.command_id
+             AND a.committed_revision = r.revision AND a.status = 'committed'
+        WHERE p.project_id = ? AND p.synced_cas_version = p.cas_version AND p.pending_sync_source_rev IS NULL
+      `).get(projectId);
+      if (typeof row?.source_rev !== "string" || typeof row.cas_version !== "number") {
+        throw new LedgerConflictError("Cannot verify the synchronized publication for this project");
+      }
+      return { sourceRev: row.source_rev, casVersion: row.cas_version,
+        ...(typeof row.original_revision === "number" ? { originalRevision: row.original_revision } : {}) };
+    } finally {
+      db.close();
+    }
+  }
 
   constructor(dbPath: string) {
     if (dbPath !== ":memory:") {
@@ -1004,7 +1033,9 @@ export class LocalLedger {
     keepEvidenceIds: Set<string>;
     keepCandidateBasenames: Set<string>;
   } {
-    const protectedSourceRevs = new Set<string>();
+    const protectedSourceRevs = new Set(this.listRecentResumableCandidateSourceRevs(projectId));
+    const interruptedSource = this.getLatestInterruptedTurn(projectId)?.candidateSourceRev;
+    if (interruptedSource) protectedSourceRevs.add(interruptedSource);
     const keepArtifactDigests = new Set<string>();
     const keepEvidenceIds = new Set<string>();
     const keepCandidateBasenames = new Set<string>();
@@ -1981,6 +2012,7 @@ export class LocalLedger {
     projectId: string;
     attemptId: string;
     expectedWorkerEpoch: number;
+    baseSourceRev?: string;
     sourceRev: string;
     artifactDigestHex: string;
     seed: number;
@@ -1988,10 +2020,18 @@ export class LocalLedger {
   }): void {
     this.runTransaction(() => {
       this.assertActiveLease(params.projectId, params.attemptId, params.expectedWorkerEpoch);
+      const state = this.getProjectSyncState(params.projectId)!;
+      const baseSourceRev = state.previewRev === null
+        ? state.baselineSourceRev
+        : this.getRevision(params.projectId, state.previewRev)?.sourceRev ?? null;
+      if (params.baseSourceRev !== undefined && params.baseSourceRev !== baseSourceRev) {
+        throw new LedgerConflictError("Build candidate baseline does not match the current project source");
+      }
       const upd = this.db
         .prepare(
           `UPDATE attempts
            SET status = 'playtesting',
+               failure_base_source_rev = ?,
                candidate_source_rev = ?,
                candidate_digest_hex = ?,
                expected_seed = ?,
@@ -1999,9 +2039,11 @@ export class LocalLedger {
            WHERE attempt_id = ?
              AND project_id = ?
              AND worker_epoch = ?
+             AND base_revision = ? AND base_cas_version = ?
              AND status IN ('queued','running','building','playtesting')`,
         )
         .run(
+          baseSourceRev,
           params.sourceRev,
           params.artifactDigestHex,
           params.seed,
@@ -2009,6 +2051,8 @@ export class LocalLedger {
           params.attemptId,
           params.projectId,
           params.expectedWorkerEpoch,
+          state.previewRev ?? 0,
+          state.casVersion,
         );
       if (upd.changes !== 1) {
         throw new LedgerConflictError(
@@ -2070,7 +2114,6 @@ export class LocalLedger {
     const row = this.db
       .prepare(
         `SELECT attempt_id, kind, status, base_revision, base_cas_version,
-                failure_base_source_rev, candidate_source_rev,
                 prompt, error_code, error_message, started_at, finished_at
          FROM attempts
          WHERE project_id = ? AND kind IN ('create', 'edit')
@@ -2082,33 +2125,23 @@ export class LocalLedger {
     const status = String(row.status);
     const prompt = typeof row.prompt === "string" ? row.prompt.trim() : "";
     const errorCode = typeof row.error_code === "string" ? row.error_code : undefined;
-    const baseSourceRev =
-      typeof row.failure_base_source_rev === "string" && row.failure_base_source_rev.trim()
-        ? row.failure_base_source_rev.trim()
-        : undefined;
-    const candidateSourceRev =
-      typeof row.candidate_source_rev === "string" && row.candidate_source_rev.trim()
-        ? row.candidate_source_rev.trim()
-        : undefined;
-    const hasSavedCandidate = Boolean(baseSourceRev && candidateSourceRev);
+    const candidate = this.getFailedCandidate(projectId, String(row.attempt_id));
     const isInterrupted =
       status === "cancelled" ||
       (status === "failed" &&
-        ((errorCode !== undefined && /cancel|interrupt|crash|stale|recover|abort/i.test(errorCode)) ||
-          (hasSavedCandidate && errorCode === "TURN_ERROR")));
+        (errorCode === "WORKER_EPOCH_FENCED" || (errorCode !== undefined && /cancel|interrupt|crash|stale|recover|abort/i.test(errorCode)) ||
+          (candidate && errorCode === "TURN_ERROR")));
     if (!isInterrupted || !prompt) return null;
     return {
       attemptId: String(row.attempt_id),
       kind: String(row.kind) === "create" ? "create" : "edit",
       status: status === "cancelled" ? "cancelled" : "failed",
       baseRevision: Number(row.base_revision),
-      ...(baseSourceRev && candidateSourceRev
-        ? {
-            baseCasVersion: Number(row.base_cas_version),
-            baseSourceRev,
-            candidateSourceRev,
-          }
-        : {}),
+      ...(candidate && hasCandidateProgress(candidate.baseSourceRev, candidate.candidateSourceRev) ? {
+        baseCasVersion: candidate.baseCasVersion,
+        baseSourceRev: candidate.baseSourceRev,
+        candidateSourceRev: candidate.candidateSourceRev,
+      } : {}),
       prompt,
       ...(errorCode ? { errorCode } : {}),
       ...(typeof row.error_message === "string" && row.error_message.trim()
@@ -2119,21 +2152,20 @@ export class LocalLedger {
     };
   }
 
+  /** Returns the proven stored binding, including builds on an unchanged source. */
   getFailedCandidate(projectId: string, attemptId: string): (FailedCandidateBaseline & {
     candidateSourceRev: string;
     errorCode: string | null;
   }) | null {
     const row = this.db.prepare(`
-      SELECT base_revision, base_cas_version, failure_base_source_rev, candidate_source_rev, error_code
-      FROM attempts
-      WHERE project_id = ? AND attempt_id = ? AND status IN ('failed', 'rejected', 'cancelled')
-        AND failure_base_source_rev IS NOT NULL AND candidate_source_rev IS NOT NULL
+      SELECT * FROM (${recoverableCandidatesSql})
+      WHERE project_id = ? AND attempt_id = ? AND base_source_rev IS NOT NULL
     `).get(projectId, attemptId);
     return row ? {
       attemptId,
       baseRevision: Number(row.base_revision),
       baseCasVersion: Number(row.base_cas_version),
-      baseSourceRev: String(row.failure_base_source_rev),
+      baseSourceRev: String(row.base_source_rev),
       candidateSourceRev: String(row.candidate_source_rev),
       errorCode: row.error_code === null ? null : String(row.error_code),
     } : null;
@@ -2151,11 +2183,9 @@ export class LocalLedger {
 
   listRecentResumableCandidateSourceRevs(projectId: string): string[] {
     return this.db.prepare(`
-      SELECT DISTINCT candidate_source_rev
-      FROM attempts
-      WHERE project_id = ? AND status IN ('failed', 'rejected', 'cancelled')
-        AND failure_base_source_rev IS NOT NULL AND candidate_source_rev IS NOT NULL
-      ORDER BY finished_at DESC LIMIT 16
+      SELECT candidate_source_rev FROM (${recoverableCandidatesSql})
+      WHERE project_id = ? AND candidate_source_rev <> base_source_rev
+      GROUP BY candidate_source_rev ORDER BY MAX(finished_at) DESC, candidate_source_rev LIMIT 16
     `).all(projectId).map((row) => String(row.candidate_source_rev));
   }
 
@@ -2187,7 +2217,7 @@ export class LocalLedger {
         .prepare(
           `UPDATE attempts
            SET status = ?, candidate_digest_hex = COALESCE(?, candidate_digest_hex), evidence_id = ?,
-               candidate_source_rev = COALESCE(?, candidate_source_rev), failure_base_source_rev = ?,
+               candidate_source_rev = COALESCE(?, candidate_source_rev), failure_base_source_rev = COALESCE(?, failure_base_source_rev),
                error_code = ?, error_message = ?, finished_at = ?
            WHERE attempt_id = ?
              AND project_id = ?

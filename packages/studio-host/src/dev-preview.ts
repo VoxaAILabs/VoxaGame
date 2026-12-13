@@ -50,6 +50,7 @@ export interface BuildDraftPreviewParams {
   sceneId?: string;
   preferredPort?: number;
   edits?: readonly DraftPreviewEdit[];
+  applyDraftAudio?: (workspace: string) => Promise<void>;
   tuningPatch?: Record<string, number | boolean>;
   compilationCache?: CompilationReceiptCache;
   buildTimeoutMs?: number;
@@ -258,7 +259,7 @@ export class DraftPreviewManager {
   }
 
   async startBuiltCandidate(params: Pick<BuildDraftPreviewParams,
-    "projectId" | "projectSessionId" | "baseRevision" | "baseSourceRev" | "frameAncestorsOrigin" | "canPublish"
+    "projectId" | "projectSessionId" | "baseRevision" | "baseSourceRev" | "frameAncestorsOrigin" | "canPublish" | "signal"
   > & {
     candidateId: string;
     turnToken: string;
@@ -269,11 +270,14 @@ export class DraftPreviewManager {
     mountConfirmationTimeoutMs?: number;
     onActivated?: () => (() => void) | void;
   }): Promise<BuildDraftPreviewResult> {
+    if (params.signal?.aborted || params.canPublish?.() === false) {
+      return { superseded: true, draftId: params.candidateId, draftGeneration: this.draftGeneration };
+    }
     const prevGen = this.draftGeneration;
     const draftGeneration = ++this.draftGeneration;
     this.cancelPending(undefined, prevGen);
     const superseded = { superseded: true as const, draftId: params.candidateId, draftGeneration };
-    const canPublish = () => draftGeneration === this.draftGeneration && params.canPublish?.() !== false;
+    const canPublish = () => !params.signal?.aborted && draftGeneration === this.draftGeneration && params.canPublish?.() !== false;
     return this.withServerLock(async () => {
       if (!canPublish()) return superseded;
       await this.closePendingLocked();
@@ -320,6 +324,7 @@ export class DraftPreviewManager {
       const draft = { server, info, ...(onClose ? { onClose } : {}) };
       if (params.deferActivation) {
         this.stagePendingCandidateLocked(draft, canPublish, {
+          ...(params.signal ? { signal: params.signal } : {}),
           ...(params.mountConfirmationTimeoutMs !== undefined
             ? { timeoutMs: params.mountConfirmationTimeoutMs }
             : {}),
@@ -458,6 +463,8 @@ export class DraftPreviewManager {
       const timeoutMs = params.buildTimeoutMs ?? DEFAULT_BUILD_TIMEOUT_MS;
       const limits = { timeoutMs, signal: buildController.signal };
       await params.engine.prepareCandidateWorkspace?.(staging.stagingWorkspace);
+      if (isSuperseded()) return supersededResult();
+      await params.applyDraftAudio?.(staging.stagingWorkspace);
       buildController.signal.throwIfAborted();
 
       let validation;
@@ -700,11 +707,14 @@ export class DraftPreviewManager {
     await this.invalidate();
   }
 
-  async closeTurnCandidate(turnToken: string): Promise<void> {
+  async closeTurnCandidate(turnToken: string, candidateId?: string): Promise<void> {
     await this.withServerLock(async () => {
-      if (this.pendingCandidate?.draft.info.turnToken === turnToken) await this.closePendingLocked();
+      const pending = this.pendingCandidate?.draft.info;
+      if (pending?.turnToken === turnToken && (!candidateId || pending.candidateId === candidateId)) {
+        await this.closePendingLocked();
+      }
       const active = this.activeDraft;
-      if (active?.info.turnToken !== turnToken) return;
+      if (active?.info.turnToken !== turnToken || (candidateId && active.info.candidateId !== candidateId)) return;
       if (active.rendererConfirmed) {
         // The server already owns verified, buffered bytes. An occupied stage can keep playing
         // while the turn's mount authorization and its files are released.

@@ -17,6 +17,7 @@ import {
   type TurnCommandKind,
 } from "@pressmake/protocol";
 import { computeTrackedSourceDigest } from "@pressmake/protocol/node";
+import { DraftJournalConflict } from "./draft-journal-storage.js";
 import { archiveCreatorDraftJournal, snapToGrid, type CapturedCreatorDraftState, type CreatorSession } from "./creator-session.js";
 
 export interface PlanPostCommitDraftHandoffInput {
@@ -47,7 +48,9 @@ export interface RunPostCommitDraftHandoffInput {
   readonly previousSession: CreatorSession | null;
   readonly creatorPromotion?: { readonly session: CreatorSession; readonly documentRevision: number };
   readonly allocateNextEpoch: () => number;
-  readonly openNextSession: (epoch: number, startFromCommittedSource: boolean) => Promise<CreatorSession>;
+  readonly openNextSession: (epoch: number, startFromCommittedSource: boolean, expectedJournalVersion?: string) => Promise<CreatorSession>;
+  readonly publicationBase?: { baseSourceRev: string; baseCasVersion: number };
+  readonly assertPublication?: () => void;
   readonly acquireWorkspaceLease?: () => () => void;
   readonly isStillActive: () => boolean;
   readonly onWarning?: (message: string, details: Record<string, unknown>) => void;
@@ -251,6 +254,7 @@ async function writeFallbackArchiveSnapshot(
   sessionDir: string,
   pendingDraft: CapturedCreatorDraftState,
   warn: (msg: string, details: Record<string, unknown>) => void,
+  assertPublication?: () => void,
 ): Promise<string | undefined> {
   try {
     return await archiveCreatorDraftJournal(sessionDir, {
@@ -268,7 +272,7 @@ async function writeFallbackArchiveSnapshot(
       redoStack: pendingDraft.redoStack,
       entityPatchOverlay: pendingDraft.entityPatchOverlay,
       updatedAt: new Date().toISOString(),
-    });
+    }, pendingDraft.journalVersion, assertPublication);
   } catch (err) {
     warn("[studio-host] failed to write fallback archived draft journal", {
       projectId: pendingDraft.projectId,
@@ -361,13 +365,19 @@ export async function runPostCommitDraftHandoff(
 
     failurePhase = "workspace lease";
     releaseLease = input.acquireWorkspaceLease?.();
+    if (pendingDraft && input.publicationBase &&
+        (pendingDraft.projectId !== input.projectId || pendingDraft.oldBaseRev !== input.publicationBase.baseSourceRev ||
+         pendingDraft.baseCasVersion !== input.publicationBase.baseCasVersion)) {
+      throw new Error("Previous draft belongs to a different publication base");
+    }
+    const expectedCas = pendingDraft?.baseCasVersion === undefined ? undefined : pendingDraft.baseCasVersion + 1;
     const promotion = input.creatorPromotion;
     const isPromotion = promotion !== undefined && promotion.session === input.previousSession;
     if (isPromotion) {
       try {
         newBaseRev ??= await computeTrackedSourceDigest(input.workspaceDir);
         if (!input.isStillActive()) return aborted();
-        await promotion.session.rebaseAfterPromotion(newBaseRev, promotion.documentRevision);
+        await promotion.session.rebaseAfterPromotion(newBaseRev, promotion.documentRevision, input.assertPublication, expectedCas);
       } catch (error) {
         promotionError = error;
         warn("[studio-host] post-commit rebaseAfterPromotion failed", {
@@ -380,8 +390,14 @@ export async function runPostCommitDraftHandoff(
     if (!input.isStillActive()) return aborted();
 
     failurePhase = "session reopen";
-    nextSession = await input.openNextSession(nextEpoch, !isPromotion || promotionError !== undefined);
+    const capturedVersion = input.previousSession?.getJournalVersion();
+    nextSession = await input.openNextSession(nextEpoch, !isPromotion || promotionError !== undefined, capturedVersion);
     if (!input.isStillActive()) return aborted();
+    if (expectedCas !== undefined && nextSession.getBaseCasVersion() !== expectedCas) {
+      nextSession.close();
+      nextSession = null;
+      throw new DraftJournalConflict(false);
+    }
     archivedJournalFile = nextSession.getArchivedJournalFile() ?? undefined;
     if (newBaseRev && newBaseRev !== nextSession.getBaseSourceRev()) {
       nextSession.close();
@@ -395,6 +411,14 @@ export async function runPostCommitDraftHandoff(
     }
     if (isPromotion) return publish(nextSession.getSnapshot().postCommitHandoff ?? null);
 
+    if (capturedVersion !== undefined && nextSession.getOpenedJournalVersion() !== capturedVersion) {
+      // A different writer changed the journal after this host's last receipt.
+      // A current-base journal was restored by open; an older-base journal was archived in full.
+      if (!archivedJournalFile) return publish(nextSession.getSnapshot().postCommitHandoff ?? null);
+      const handoff = createHandoff("archived_conflict", [], "Another session changed the draft before handoff. Its latest journal was archived.");
+      await nextSession.setPostCommitHandoff(handoff, { persist: true });
+      return publish(handoff);
+    }
     failurePhase = "draft planning";
     if (pendingDraft) {
       plan = planPostCommitDraftHandoff({
@@ -408,12 +432,12 @@ export async function runPostCommitDraftHandoff(
     }
     if (!plan?.hadPendingDraft) {
       const handoff = pendingDraft ? null : nextSession.getSnapshot().postCommitHandoff ?? null;
-      if (archivedJournalFile) await nextSession.setPostCommitHandoff(handoff, { persist: true });
+      await nextSession.setPostCommitHandoff(handoff, { persist: true });
       return publish(handoff);
     }
 
     failurePhase = "draft archive";
-    archivedJournalFile ??= await writeFallbackArchiveSnapshot(nextSession.getSessionDir(), pendingDraft!, warn);
+    archivedJournalFile ??= await writeFallbackArchiveSnapshot(nextSession.getSessionDir(), pendingDraft!, warn, input.assertPublication);
     if (!input.isStillActive()) return aborted();
     if (!archivedJournalFile) throw new Error("The previous draft archive could not be written");
 
@@ -456,7 +480,7 @@ export async function runPostCommitDraftHandoff(
     if (!input.isStillActive()) return aborted();
     if (!archivedJournalFile && pendingDraft && sessionDir &&
         failurePhase !== "draft archive" && (releaseLease || !input.acquireWorkspaceLease)) {
-      archivedJournalFile = await writeFallbackArchiveSnapshot(sessionDir, pendingDraft, warn);
+      archivedJournalFile = await writeFallbackArchiveSnapshot(sessionDir, pendingDraft, warn, input.assertPublication);
     }
     if (!input.isStillActive()) return aborted();
 
@@ -478,7 +502,7 @@ export async function runPostCommitDraftHandoff(
       `Creator session recovery failed during ${failurePhase}.${archiveStatus} ${message}`,
     );
     if (nextSession) {
-      if (archivedJournalFile) {
+      if (archivedJournalFile && !(error instanceof DraftJournalConflict)) {
         try {
           await nextSession.setPostCommitHandoff(handoff, { persist: true });
         } catch (metadataError) {

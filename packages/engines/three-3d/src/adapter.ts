@@ -1,5 +1,6 @@
 import { constants as fsConstants } from "node:fs";
-import { copyFile, lstat, mkdir, readdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
+import { copyFile, lstat, mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import * as esbuild from "esbuild";
@@ -32,6 +33,10 @@ import {
   sha256FileStreaming,
   sha256Hex,
   captureBuildSourceSinglePass,
+  upgradeTemplateAssetConsumers,
+  verifyTemplateRasterSlotConsumer,
+  renderedTemplateConsumerEditions,
+  installedSlotConsumerContracts,
   assertNoPortablePathCollisions,
   listCapturedBuildOutputs,
   runBoundedParallel,
@@ -428,6 +433,7 @@ export class Three3DEngineAdapter implements EngineAdapter {
     const canonicalRuntimeRoot = await realpath(threeRuntimeRoot).catch(() => null);
     const entries = await Promise.all([
       cachedFileSha256(fileURLToPath(import.meta.url)),
+      installedSlotConsumerContracts(this.templatesRoot),
       cachedFileSha256(threePkg),
       cachedImmutableTreeSha256(threeBuild, [threePkg, threeBuild]),
       hasJsm ? cachedImmutableTreeSha256(threeJsm, [threePkg, threeJsm]) : Promise.resolve("no-jsm"),
@@ -458,6 +464,14 @@ export class Three3DEngineAdapter implements EngineAdapter {
 
   skillsDir(): string {
     return this.skillsRoot;
+  }
+
+  async prepareCandidateWorkspace(workspace: string): Promise<void> {
+    await upgradeTemplateAssetConsumers(workspace, this.templatesRoot, assertNoSymlinkAncestors);
+  }
+
+  verifyRasterSlotConsumer(slotId: string, read: (file: string) => Promise<string | Uint8Array | null>, prepared: boolean) {
+    return verifyTemplateRasterSlotConsumer(this.templatesRoot, slotId, read, prepared);
   }
 
   async scaffold(
@@ -703,6 +717,7 @@ export class Three3DEngineAdapter implements EngineAdapter {
         return `assets/${assetRel}`;
       },
       limits.signal,
+      this.templatesRoot,
     );
 
     const indexHtml = immutableSourceFiles.get("index.html");
@@ -808,15 +823,47 @@ export class Three3DEngineAdapter implements EngineAdapter {
       readVerifiedBuildSource(indexHtml),
       readVerifiedBuildSource(styleCss),
     ]);
-    let indexBytes = rawIndexBytes;
-    let indexDigest = indexHtml.sha256Hex;
+    let html = rawIndexBytes.toString("utf8");
+    const manifestEntry = immutableSourceFiles.get("src/assets.manifest.json");
+    if (manifestEntry) {
+      const manifest = AssetsManifestSchema.parse(JSON.parse((await readVerifiedBuildSource(manifestEntry)).toString("utf8")));
+      const textures = manifest.slots.filter(slot => slot.runtimeUsage === "manifest-texture");
+      if (textures.length) {
+        html = embedJsonInHtml(html, "pm-asset-paths", Object.fromEntries(textures.map(slot => [slot.slotId, slot.adoptedPath])));
+        const slotIds = new Set(textures.map(slot => slot.slotId));
+        const editions = await renderedTemplateConsumerEditions(this.templatesRoot, slotIds, async file => {
+          const entry = immutableSourceFiles.get(file);
+          return entry && entry.bytes <= 16 * 1024 * 1024 ? readVerifiedBuildSource(entry) : null;
+        });
+        // Only the derived artifact changes. The captured CAS source and the
+        // inactive original keep their bytes and their original source digest.
+        for (const [file, source] of editions) {
+          limits.signal?.throwIfAborted();
+          const captured = writtenOutputs.get(file);
+          if (!captured) throw new Error("Missing captured consumer output: " + file);
+          const output = path.join(canonicalOutDir, file);
+          const temporary = path.join(path.dirname(output), ".edition-" + randomUUID());
+          const bytes = Buffer.from(source);
+          const receipt = await writeFileExclusiveTracked(temporary, bytes, sha256Hex(bytes));
+          try {
+            const st = await lstat(output, { bigint: true });
+            if (!st.isFile() || st.dev !== captured.dev || st.ino !== captured.ino) {
+              throw new Error("Captured consumer output changed: " + file);
+            }
+            await readVerifiedBuildSource({ filePath: output, ...captured });
+            await rename(temporary, output);
+            writtenOutputs.set(file, receipt);
+          } finally { await rm(temporary, { force: true }); }
+        }
+      }
+    }
     const editableDocEntry = immutableSourceFiles.get("src/editable-document.json");
     if (editableDocEntry) {
       const parsedEditableDoc = JSON.parse((await readVerifiedBuildSource(editableDocEntry)).toString("utf8")) as unknown;
-      const injectedHtml = embedEditableDocumentInHtml(rawIndexBytes.toString("utf8"), parsedEditableDoc);
-      indexBytes = Buffer.from(injectedHtml, "utf8");
-      indexDigest = sha256Hex(indexBytes);
+      html = embedJsonInHtml(html, "pm-editable-document", parsedEditableDoc);
     }
+    const indexBytes = Buffer.from(html, "utf8");
+    const indexDigest = sha256Hex(indexBytes);
     const generated = [
       { relative: "assets/main.js", data: mainBundleBytes, digest: mainBundleDigest },
       { relative: "index.html", data: indexBytes, digest: indexDigest },
@@ -1057,9 +1104,9 @@ async function assertNoSymlinkAncestors(targetPath: string): Promise<void> {
   }
 }
 
-function embedEditableDocumentInHtml(htmlText: string, parsedEditableDoc: unknown): string {
-  const safeJson = JSON.stringify(parsedEditableDoc).replace(/</g, "\\u003c");
-  const scriptTag = `<script id="pm-editable-document" type="application/json">${safeJson}</script>`;
+function embedJsonInHtml(htmlText: string, id: "pm-editable-document" | "pm-asset-paths", value: unknown): string {
+  const safeJson = JSON.stringify(value).replace(/</g, "\\u003c");
+  const scriptTag = `<script id="${id}" type="application/json">${safeJson}</script>`;
   if (/<\/head>/i.test(htmlText)) {
     return htmlText.replace(/<\/head>/i, () => `  ${scriptTag}\n</head>`);
   }

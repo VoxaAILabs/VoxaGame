@@ -31,6 +31,54 @@ function edit(session: CreatorSession, operationId: string, value: number) {
 }
 
 describe("Phase 1 architecture review regressions", () => {
+  it("preserves a missed tuning key across a reopen even if a new process reused the epoch", async () => {
+    const { dir, session } = await openModel();
+    await edit(session, "speed", 42);
+    session.close();
+    const reopened = await CreatorSession.open({ workspaceDir: dir, projectId: "review", projectSessionEpoch: 1, engineId: "three-3d" });
+    expect((await reopened.ackStageRevision({ projectSessionEpoch: 1, appliedRevision: 1,
+      operationId: "speed", ok: true, appliedProps: { topSpeed: 42 } })).accepted).toBe(false);
+    await reopened.dispatchEditCommand({
+      operationId: "turn", projectSessionEpoch: 1, expectedDocumentRevision: 1, source: "slider",
+      target: { kind: "param" }, patch: { turnRate: 4 },
+    });
+    expect(await reopened.ackStageRevision({ projectSessionEpoch: 1, appliedRevision: 2,
+      operationId: "turn", ok: true, appliedProps: { turnRate: 4 } })).toMatchObject({
+      accepted: false, reason: "STAGE_TUNING_PENDING", snapshot: { lastStageAckRevision: 0 },
+    });
+    reopened.close();
+  });
+
+  it("requires current operation, epoch and all pending live tuning values before advancing", async () => {
+    const { dir, session } = await openModel();
+    await edit(session, "speed", 42);
+    await session.dispatchEditCommand({
+      operationId: "turn", projectSessionEpoch: 1, expectedDocumentRevision: 1, source: "slider",
+      target: { kind: "param" }, patch: { turnRate: 4 },
+    });
+    const turn = { projectSessionEpoch: 1, appliedRevision: 2, operationId: "turn", ok: true, appliedProps: { turnRate: 4 } };
+    for (const ack of [
+      { ...turn, appliedRevision: 1, operationId: "speed", appliedProps: { topSpeed: 42 } },
+      turn,
+      { ...turn, tuningReadback: { topSpeed: 38, turnRate: 4 } },
+      { ...turn, tuningReadback: { topSpeed: 42 } },
+    ]) {
+      expect(await session.ackStageRevision(ack)).toMatchObject({
+        accepted: false, snapshot: { documentRevision: 2, activeRuntimeRevision: 0, lastStageAckRevision: 0 },
+      });
+    }
+    const good = { ...turn, tuningReadback: { topSpeed: 42, turnRate: 4 } };
+    expect(await session.ackStageRevision(good)).toMatchObject({
+      accepted: true, snapshot: { activeRuntimeRevision: 2, lastStageAckRevision: 2 },
+    });
+    session.close();
+    const reopened = await CreatorSession.open({ workspaceDir: dir, projectId: "review", projectSessionEpoch: 2, engineId: "three-3d" });
+    expect(await reopened.ackStageRevision({ ...good, projectSessionEpoch: 2 })).toMatchObject({
+      accepted: false, snapshot: { activeRuntimeRevision: 0, lastStageAckRevision: 0 },
+    });
+    reopened.close();
+  });
+
   it.each([
     "把相机拉近一点，同时加一个二段跳和 BOSS 关",
     "把镜头拉近一点并把车速调高",

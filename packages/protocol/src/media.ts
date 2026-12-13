@@ -742,6 +742,18 @@ export const MediaJobCollectionOptionsSchema = z
   .strict();
 export type MediaJobCollectionOptions = z.infer<typeof MediaJobCollectionOptionsSchema>;
 
+/** Local, project-scoped GLB proof. No provider URL or filesystem path is trusted on resume. */
+export const VoxaPartReceiptSchema = z.object({
+  version: z.literal(1),
+  taskId: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/),
+  contentHash: z.string().refine(isValidSha256Hex),
+  bytes: z.number().int().positive().max(MAX_MODEL3D_FILE_BYTES),
+  inputGlbHash: z.string().refine(isValidSha256Hex),
+  actionSetFingerprint: z.string().refine(isValidSha256Hex),
+  bindingFingerprint: z.string().refine(isValidSha256Hex),
+}).strict();
+export type VoxaPartReceipt = z.infer<typeof VoxaPartReceiptSchema>;
+
 export const VoxaAnimationSubtaskCheckpointSchema = z
   .object({
     slot: z.string().trim().min(1).max(64),
@@ -751,6 +763,7 @@ export const VoxaAnimationSubtaskCheckpointSchema = z
     idempotencyKey: z.string().trim().min(1).max(160),
     taskId: z.string().trim().regex(/^[A-Za-z0-9_-]{1,128}$/).optional(),
     status: z.enum(["pending", "submitted", "completed", "failed"]),
+    artifact: VoxaPartReceiptSchema.optional(),
   })
   .strict();
 export type VoxaAnimationSubtaskCheckpoint = z.infer<typeof VoxaAnimationSubtaskCheckpointSchema>;
@@ -771,6 +784,7 @@ export const MediaJobCheckpointSchema = z
     voxaRigIdempotencyKey: z.string().trim().min(1).max(160).optional(),
     voxaRiggedModelId: z.string().trim().regex(/^[A-Za-z0-9_-]{1,128}$/).optional(),
     voxaRigVersionId: z.string().trim().regex(/^[A-Za-z0-9_-]{1,128}$/).optional(),
+    voxaRigArtifact: VoxaPartReceiptSchema.optional(),
     voxaAnimationSubtasks: z.array(VoxaAnimationSubtaskCheckpointSchema).max(10).optional(),
     falQueueEndpointFingerprint: z.string().refine(isValidSha256Hex).optional(),
     rigCheckTaskId: z.string().trim().min(1).max(160).optional(),

@@ -2,7 +2,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { deflateSync } from "node:zlib";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { AssetAdoptionError, LedgerConflictError, MAX_IMAGE_BYTES, type PlaytestExecutor } from "@pressmake/core";
 import { PlaytestEvidenceSchema } from "@pressmake/protocol";
 import { sha256Hex } from "@pressmake/protocol/node";
@@ -473,8 +473,8 @@ describe("Wave 2A-1 Session Asset Adoption Router — Deterministic Preview / Sa
           }),
         ).rejects.toThrow();
 
-        // Also directly verify adoptAndPromoteViaCreatorSessionOp rolls back & throws if active session switches mid-flight!
-        const fakeUndone: string[] = [];
+        // A project switch before draft publication must discard the isolated edit.
+        const publishDraft = vi.fn();
         const sessionSnapshot = {
           projectId: projectIdB,
           projectSessionId: snapB.projectSessionId,
@@ -504,9 +504,7 @@ describe("Wave 2A-1 Session Asset Adoption Router — Deterministic Preview / Sa
         const fakeSession = {
           isClosed: () => false,
           getSnapshot: () => sessionSnapshot,
-          undoIfCurrent: async (opId: string) => {
-            fakeUndone.push(opId);
-          },
+          prepareAssetEdit: async () => ({ publishDraft }),
         };
         activeSessionRef = fakeSession;
         const fakeHost = {
@@ -563,7 +561,7 @@ describe("Wave 2A-1 Session Asset Adoption Router — Deterministic Preview / Sa
             },
           }),
         ).rejects.toThrow(LedgerConflictError);
-        expect(fakeUndone).toEqual(["late-op-1"]);
+        expect(publishDraft).not.toHaveBeenCalled();
 
         // Project B remains completely untouched!
         expect(Buffer.compare(await readFile(path.join(projBDir, gliderSlotB.adoptedPath)), origGliderBytesB)).toBe(0);

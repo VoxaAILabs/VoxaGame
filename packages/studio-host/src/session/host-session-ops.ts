@@ -38,6 +38,7 @@ import {
   type UndoEditCommandRequest,
 } from "../rpc.js";
 import type { AckStageRevisionResult, CreatorSession } from "./creator-session.js";
+import { assertCheckpointBase } from "./named-checkpoints.js";
 import {
   syncStagedAssetsIntoCheckpointDir,
   type HostProjectMediaContext,
@@ -216,6 +217,7 @@ export async function ackStageRevisionOp(
     ...(req.operationId ? { operationId: req.operationId } : {}),
     ...(req.entityId ? { entityId: req.entityId } : {}),
     ...(req.appliedProps ? { appliedProps: req.appliedProps } : {}),
+    ...(req.tuningReadback ? { tuningReadback: req.tuningReadback } : {}),
     ...(req.applyPolicy ? { applyPolicy: req.applyPolicy } : {}),
     ...(req.error ? { error: req.error } : {}),
   });
@@ -333,7 +335,7 @@ export async function createCreatorCheckpointOp(
       snap = captured.snapshot;
       turnRes = await captured.turn;
     } catch (error) {
-      return CreatorCheckpointResultSchema.parse({ ok: false, documentRevision: snap.documentRevision,
+      return CreatorCheckpointResultSchema.parse({ ok: false, documentRevision: session.getDocumentRevision(),
         committedRevision: null, persistedMs: Math.round((performance.now() - startMs) * 100) / 100,
         snapshot: session.getSnapshot(), reason: error instanceof Error ? error.message : String(error) });
     }
@@ -379,14 +381,26 @@ export async function createCreatorCheckpointOp(
   }
 
   return bridge.runCheckpoint(ctx, () => session.createCheckpoint({
+    ...(req.expectedDraft ? { expectedDraft: req.expectedDraft } : {}),
     ...(req.projectSessionEpoch !== undefined ? { projectSessionEpoch: req.projectSessionEpoch } : {}),
     ...(req.label ? { label: req.label } : {}),
     persistToCas: async ({ configDraft, entityPatchOverlay, documentView }) => {
+      if (req.expectedDraft) {
+        await assertCheckpointBase(ctx, session, req.expectedDraft.casVersion);
+        const revision = ctx.ledger.getProject(ctx.project.projectId)?.pointers.previewRev;
+        if (revision != null && !session.hasUnsealedEdits()) {
+          const sourceRev = ctx.ledger.getRevision(ctx.project.projectId, revision)?.sourceRev;
+          if (sourceRev !== session.getBaseSourceRev()) throw new Error("Checkpoint baseline changed");
+          await ctx.store.verifySealedSource(sourceRev);
+          return { sourceRev, committedRevision: revision };
+        }
+      }
       // Snapshot declarative draft state into immutable CAS WITHOUT modifying sealed live workspace!
       const tmpDir = await mkdtemp(path.join(os.tmpdir(), "pm-creator-chk-"));
       let sourceRev: string | undefined;
       try {
         await copyTrackedWorkspace(ctx.canonicalWorkspaceDir, tmpDir);
+        if (req.expectedDraft) await ctx.store.verifyWorkspaceMatchesSourceRev(tmpDir, session.getBaseSourceRev());
         await writeFile(
           path.join(tmpDir, "src", "config.json"),
           `${JSON.stringify(configDraft, null, 2)}\n`,
@@ -414,6 +428,7 @@ export async function createCreatorCheckpointOp(
         await syncStagedAssetsIntoCheckpointDir({
           tmpDir,
           slots: documentView.assetSlots,
+          audioReceipts: session.getAudioReceipts(),
           uiSkinDescriptors: documentView.uiSkinDescriptors,
           mediaContext: bridge.getMediaContext?.() ?? null,
         });

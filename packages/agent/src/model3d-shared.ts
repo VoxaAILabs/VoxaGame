@@ -1,5 +1,6 @@
 import type { MediaJobCheckpoint, Model3dAdapterProtocol, Model3dAnimationPromptItem, VoxaAnimationSubtaskCheckpoint } from "@pressmake/protocol";
 import { redactMediaProviderText } from "./media-network.js";
+import type { VoxaPartStore } from "./voxa-part-store.js";
 
 export type Model3dErrorCategory =
   | "auth"
@@ -93,6 +94,7 @@ export interface RigResumeState {
   readonly voxaRigIdempotencyKey?: string | undefined;
   readonly voxaRiggedModelId?: string | undefined;
   readonly voxaRigVersionId?: string | undefined;
+  readonly voxaRigArtifact?: MediaJobCheckpoint["voxaRigArtifact"];
   readonly voxaAnimationSubtasks?: readonly VoxaAnimationSubtaskCheckpoint[] | undefined;
 }
 
@@ -117,6 +119,8 @@ export interface RigModel3dOptions {
   meshyRigVersion?: "v1" | "v2";
   /** Durable journal job ID prefix for deterministic idempotency keys on Voxa3D rig/remesh/animate calls. */
   jobId?: string;
+  /** Bound to a single journal job and the validated input/action pair. */
+  voxaPartStore?: VoxaPartStore;
   /** Target triangle budget (used by Voxa3D auto-remesh guardrail when source exceeds 200k faces). */
   targetPolycount?: number;
   /** Optional strict runtime triangle cap (enforced before paid animate_model calls). */
