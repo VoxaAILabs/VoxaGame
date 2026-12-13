@@ -210,6 +210,14 @@
     "./capabilities/world-dressing": {
       "types": "./dist/capabilities/world-dressing/index.d.ts",
       "import": "./dist/capabilities/world-dressing/index.js"
+    },
+    "./procedural-sculpt": {
+      "types": "./dist/procedural-sculpt.d.ts",
+      "import": "./dist/procedural-sculpt.js"
+    },
+    "./procedural-foliage": {
+      "types": "./dist/procedural-foliage.d.ts",
+      "import": "./dist/procedural-foliage.js"
     }
   },
   "scripts": {

@@ -1292,3 +1292,361 @@ export function createWeaponTrailRibbon(
     dispose,
   };
 }
+
+// ---------------------------------------------------------------------------
+// Analytical 2-Bone Leg Gait IK, Arm Aim/Bow/Slash IK & Secondary Bone Dynamics
+// ---------------------------------------------------------------------------
+
+export interface LegGaitIkInput {
+  /** Normalized stride phase in [0, 1). */
+  readonly stridePhase: number;
+  /** Blend factor from idle (0) to full stride (1). */
+  readonly strideBlend: number;
+  /** Fraction of cycle spent on ground stance (default 0.35). */
+  readonly dutyFactor?: number;
+  /** Vertical drop from hip joint to ankle rest height (meters, > 0). */
+  readonly hipToAnkleY: number;
+  /** Upper thigh segment length (meters, > 0). */
+  readonly thighLength: number;
+  /** Lower shin segment length (meters, > 0). */
+  readonly shinLength: number;
+  /** Forward/back stride half-length (meters). */
+  readonly stepLength: number;
+  /** Peak foot lift height during swing arc (meters, default 0.22). */
+  readonly liftHeight?: number;
+  /** Optional sagittal stance offset in Z (e.g. idle foot stagger or hip lunge compensation). */
+  readonly footOffsetZ?: number;
+  /** Optional toe pitch lift multiplier during swing phase (default 0.68). */
+  readonly toeLiftGain?: number;
+}
+
+export interface LegGaitIkResult {
+  readonly hipPitch: number;
+  readonly kneeBend: number;
+  /** Counter-rotated ankle pitch keeping the sole planted flat on ground during stance. */
+  readonly anklePitch: number;
+  readonly footY: number;
+  readonly footZ: number;
+  readonly liftArc: number;
+  readonly stance: boolean;
+}
+
+/**
+ * Pure, deterministic analytical 2-bone leg gait IK with automatic foot-level counter-rotation.
+ * Produces exact law-of-cosines hip pitch, knee flexion, and flat-ground ankle counter-pitch with zero NaN.
+ */
+export function solveTwoBoneLegGaitIk(input: LegGaitIkInput): LegGaitIkResult {
+  const duty = clamp(Number.isFinite(input.dutyFactor) ? input.dutyFactor! : 0.35, 0.1, 0.85);
+  const stride = clamp(Number.isFinite(input.strideBlend) ? input.strideBlend : 0, 0, 1.5);
+  const thighLen = Math.max(1e-4, Number.isFinite(input.thighLength) ? input.thighLength : 0.5);
+  const shinLen = Math.max(1e-4, Number.isFinite(input.shinLength) ? input.shinLength : 0.5);
+  const stepLen = Math.max(0, Number.isFinite(input.stepLength) ? input.stepLength : 0.45);
+  const liftH = Math.max(0, Number.isFinite(input.liftHeight) ? input.liftHeight! : 0.22);
+  const toeLiftGain = Number.isFinite(input.toeLiftGain) ? input.toeLiftGain! : 0.68;
+  const phase = (((Number.isFinite(input.stridePhase) ? input.stridePhase : 0) % 1) + 1) % 1;
+
+  const stance = phase < duty;
+  const swingFrac = stance ? 0 : clamp((phase - duty) / Math.max(1e-4, 1 - duty), 0, 1);
+  const liftArc = stance ? 0 : Math.sin(swingFrac * Math.PI);
+  const footFwd = stance ? 1 - (2 * phase) / duty : -Math.cos(swingFrac * Math.PI);
+
+  const rawHipY = Number.isFinite(input.hipToAnkleY) ? input.hipToAnkleY : thighLen + shinLen * 0.9;
+  const footY = Math.max(
+    0.04,
+    rawHipY - stride * liftArc * liftH * (0.65 + 0.35 * (1 - swingFrac)),
+  );
+  const footZ = stepLen * stride * footFwd + (Number.isFinite(input.footOffsetZ) ? input.footOffsetZ! : 0);
+
+  const distSq = footY * footY + footZ * footZ;
+  const cosKnee = clamp(
+    (distSq - thighLen * thighLen - shinLen * shinLen) / (2 * thighLen * shinLen),
+    -1,
+    1,
+  );
+  const kneeBend = Math.acos(cosKnee);
+  const hipPitch =
+    -Math.atan2(footZ, footY) -
+    Math.atan2(shinLen * Math.sin(kneeBend), thighLen + shinLen * Math.cos(kneeBend));
+  const anklePitch = -(hipPitch + kneeBend) + toeLiftGain * liftArc * (1 - swingFrac) * stride;
+
+  return {
+    hipPitch,
+    kneeBend,
+    anklePitch,
+    footY,
+    footZ,
+    liftArc,
+    stance,
+  };
+}
+
+export interface ArmAimIkOptions {
+  /** Target position in the upper-arm parent's local coordinate frame. */
+  readonly targetLocal: RigVec3Like;
+  /** Upper-arm origin position in that same frame (default reads `upperBone.userData.origin` or `upperBone.position`). */
+  readonly shoulderOrigin?: RigVec3Like;
+  /** Upper-arm length (meters, > 0). */
+  readonly upperLength: number;
+  /** Forearm length (meters, > 0). */
+  readonly lowerLength: number;
+  /** Pole vector biasing elbow bend direction (in upper-arm parent frame). */
+  readonly poleHint?: RigVec3Like;
+  /** Rest bone axis along limb length (default `[0, -1, 0]`). */
+  readonly restAxis?: RigVec3Like;
+  /** Optional desired hand/weapon orientation quaternion in parent frame. */
+  readonly handOrientation?: THREE.Quaternion;
+  /** Slerp blend weight in [0, 1] (default 1.0). */
+  readonly blend?: number;
+}
+
+export interface ArmAimIkResult {
+  readonly upperQuat: THREE.Quaternion;
+  readonly lowerQuat: THREE.Quaternion;
+  readonly handQuat: THREE.Quaternion | null;
+  readonly reachable: boolean;
+  readonly reachDistance: number;
+}
+
+const ARM_IK_DOWN = new THREE.Vector3(0, -1, 0);
+const armIkTarget = new THREE.Vector3();
+const armIkDir = new THREE.Vector3();
+const armIkPole = new THREE.Vector3();
+const armIkUpper = new THREE.Vector3();
+const armIkLower = new THREE.Vector3();
+const armIkRestAxis = new THREE.Vector3();
+
+/**
+ * Analytical 2-bone arm aim / bow-draw / melee-target IK with pole vector & smooth quaternion `slerp`.
+ * Directly updates `upperBone`, `lowerBone`, and optional `handBone` while returning solved quaternions.
+ */
+export function solveTwoBoneArmAimIk(
+  upperBone: THREE.Object3D,
+  lowerBone: THREE.Object3D,
+  handBone: THREE.Object3D | null | undefined,
+  options: ArmAimIkOptions,
+): ArmAimIkResult {
+  const upperLen = Math.max(1e-4, Number.isFinite(options.upperLength) ? options.upperLength : 0.42);
+  const lowerLen = Math.max(1e-4, Number.isFinite(options.lowerLength) ? options.lowerLength : 0.4);
+  const blend = clamp(Number.isFinite(options.blend) ? options.blend! : 1, 0, 1);
+
+  const originSrc =
+    options.shoulderOrigin ??
+    ((upperBone.userData.origin instanceof THREE.Vector3 ? upperBone.userData.origin : upperBone.position) as THREE.Vector3);
+  const origin = toVector3(originSrc);
+  armIkTarget.copy(toVector3(options.targetLocal)).sub(origin);
+
+  const rawDist = armIkTarget.length();
+  const minReach = Math.max(1e-4, Math.abs(upperLen - lowerLen) + 1e-4);
+  const maxReach = Math.max(minReach, upperLen + lowerLen - 1e-4);
+  const reachable = rawDist >= minReach - 1e-4 && rawDist <= maxReach + 1e-4;
+  const reach = clamp(rawDist, minReach, maxReach);
+
+  if (options.restAxis) {
+    armIkRestAxis.copy(toVector3(options.restAxis));
+    if (armIkRestAxis.lengthSq() < 1e-8) armIkRestAxis.copy(ARM_IK_DOWN);
+    else armIkRestAxis.normalize();
+  } else {
+    armIkRestAxis.copy(ARM_IK_DOWN);
+  }
+
+  if (rawDist < 1e-5) {
+    armIkDir.copy(armIkRestAxis);
+  } else {
+    armIkDir.copy(armIkTarget).divideScalar(rawDist);
+  }
+
+  if (options.poleHint) {
+    armIkPole.copy(toVector3(options.poleHint));
+  } else {
+    armIkPole.set(0, -0.4, -0.8);
+  }
+  armIkPole.addScaledVector(armIkDir, -armIkDir.dot(armIkPole));
+  if (armIkPole.lengthSq() < 1e-8) {
+    const fallback = Math.abs(armIkDir.z) < 0.9 ? new THREE.Vector3(0, 0, -1) : new THREE.Vector3(1, 0, 0);
+    armIkPole.copy(fallback).addScaledVector(armIkDir, -armIkDir.dot(fallback));
+  }
+  armIkPole.normalize();
+
+  const proj = clamp((upperLen * upperLen - lowerLen * lowerLen + reach * reach) / (2 * reach), -upperLen, upperLen);
+  const perp = Math.sqrt(Math.max(0, upperLen * upperLen - proj * proj));
+  armIkUpper.copy(armIkDir).multiplyScalar(proj).addScaledVector(armIkPole, perp);
+  armIkLower.copy(armIkDir).multiplyScalar(reach).sub(armIkUpper);
+
+  if (armIkUpper.lengthSq() < 1e-10) armIkUpper.copy(armIkRestAxis);
+  else armIkUpper.normalize();
+  if (armIkLower.lengthSq() < 1e-10) armIkLower.copy(armIkUpper);
+  else armIkLower.normalize();
+
+  const upperQuat = new THREE.Quaternion().setFromUnitVectors(armIkRestAxis, armIkUpper);
+  const lowerWorldQuat = new THREE.Quaternion().setFromUnitVectors(armIkRestAxis, armIkLower);
+  const lowerQuat = upperQuat.clone().invert().multiply(lowerWorldQuat);
+
+  let handQuat: THREE.Quaternion | null = null;
+  if (handBone && options.handOrientation) {
+    handQuat = lowerWorldQuat.clone().invert().multiply(options.handOrientation);
+  }
+
+  if (blend > 0) {
+    upperBone.quaternion.slerp(upperQuat, blend);
+    lowerBone.quaternion.slerp(lowerQuat, blend);
+    if (handBone && handQuat) {
+      handBone.quaternion.slerp(handQuat, blend);
+    }
+  }
+
+  return {
+    upperQuat,
+    lowerQuat,
+    handQuat,
+    reachable,
+    reachDistance: reach,
+  };
+}
+
+export interface SecondaryBoneChainConfig {
+  /** Ordered root-to-tip bones (e.g. cape segments, hair locks, wing joints, or tail sections). */
+  readonly bones: readonly THREE.Object3D[];
+  /** Spring stiffness (rad/s², default 38). */
+  readonly stiffness?: number;
+  /** Critical damping factor (default 8.5). */
+  readonly damping?: number;
+  /** Motion lag multiplier per chain link (default 1.0). */
+  readonly inertiaGain?: number;
+  /** Ambient flutter/breathing amplitude in radians (default 0.045). */
+  readonly flutterAmp?: number;
+  /** Ambient flutter frequency in rad/s (default 3.6). */
+  readonly flutterFreq?: number;
+  /** Phase offset between consecutive segments in radians (default 0.65). */
+  readonly wavePhaseLag?: number;
+  /** Clamp max angular deflection per axis in radians (default 1.15). */
+  readonly maxDeflection?: number;
+}
+
+export interface SecondaryBoneDynamicsInput {
+  /** Local forward speed (m/s). */
+  readonly forwardSpeed?: number;
+  /** Local lateral velocity or turn yaw rate (rad/s or m/s). */
+  readonly lateralRate?: number;
+  /** Vertical velocity (m/s) for wing/cape lift or drop. */
+  readonly verticalSpeed?: number;
+  /** Elapsed time in seconds for smooth organic flutter waves. */
+  readonly timeSec: number;
+  /** Additional external impulse pitch/yaw/roll bias (radians). */
+  readonly impulse?: readonly [number, number, number];
+}
+
+export interface SecondaryBoneDynamicsController {
+  update(input: SecondaryBoneDynamicsInput, dt: number): void;
+  reset(): void;
+}
+
+interface SecondaryLinkState {
+  readonly bone: THREE.Object3D;
+  readonly rest: THREE.Euler;
+  pitch: number;
+  yaw: number;
+  roll: number;
+  velPitch: number;
+  velYaw: number;
+  velRoll: number;
+}
+
+/**
+ * Spring-damped secondary bone dynamics updater for capes, long hair, dragon wings, and tails.
+ * Evaluates second-order critically damped inertia per chain segment with progressive phase lag.
+ */
+export function createSecondaryBoneDynamics(
+  config: SecondaryBoneChainConfig,
+): SecondaryBoneDynamicsController {
+  const stiffness = clamp(Number.isFinite(config.stiffness) ? config.stiffness! : 38, 2, 400);
+  const damping = clamp(Number.isFinite(config.damping) ? config.damping! : 8.5, 0.5, 60);
+  const inertiaGain = Number.isFinite(config.inertiaGain) ? config.inertiaGain! : 1.0;
+  const flutterAmp = Math.max(0, Number.isFinite(config.flutterAmp) ? config.flutterAmp! : 0.045);
+  const flutterFreq = Number.isFinite(config.flutterFreq) ? config.flutterFreq! : 3.6;
+  const phaseLag = Number.isFinite(config.wavePhaseLag) ? config.wavePhaseLag! : 0.65;
+  const maxDeflect = clamp(Number.isFinite(config.maxDeflection) ? config.maxDeflection! : 1.15, 0.05, Math.PI);
+
+  const links: SecondaryLinkState[] = config.bones.map((bone) => ({
+    bone,
+    rest: bone.rotation.clone(),
+    pitch: 0,
+    yaw: 0,
+    roll: 0,
+    velPitch: 0,
+    velYaw: 0,
+    velRoll: 0,
+  }));
+
+  function stepSpring(
+    val: number,
+    vel: number,
+    target: number,
+    dt: number,
+  ): readonly [number, number] {
+    const acc = (target - val) * stiffness - vel * damping;
+    const nextVel = vel + acc * dt;
+    const nextVal = clamp(val + nextVel * dt, -maxDeflect, maxDeflect);
+    return [nextVal, nextVel];
+  }
+
+  return {
+    update(input: SecondaryBoneDynamicsInput, dt: number): void {
+      const safeDt = clamp(Number.isFinite(dt) ? dt : 0, 0, 0.05);
+      if (safeDt <= 0) return;
+
+      const fwd = Number.isFinite(input.forwardSpeed) ? input.forwardSpeed! : 0;
+      const lat = Number.isFinite(input.lateralRate) ? input.lateralRate! : 0;
+      const vert = Number.isFinite(input.verticalSpeed) ? input.verticalSpeed! : 0;
+      const t = Number.isFinite(input.timeSec) ? input.timeSec : 0;
+      const impX = input.impulse?.[0] ?? 0;
+      const impY = input.impulse?.[1] ?? 0;
+      const impZ = input.impulse?.[2] ?? 0;
+
+      for (let i = 0; i < links.length; i++) {
+        const link = links[i]!;
+        const chainScale = 1 + i * 0.28;
+        const wave = Math.sin(t * flutterFreq - i * phaseLag);
+        const waveCos = Math.cos(t * flutterFreq * 0.83 - i * phaseLag);
+
+        const targetPitch = clamp(
+          (fwd * 0.075 - vert * 0.09) * inertiaGain * chainScale + wave * flutterAmp * chainScale + impX,
+          -maxDeflect,
+          maxDeflect,
+        );
+        const targetYaw = clamp(
+          -lat * 0.14 * inertiaGain * chainScale + waveCos * flutterAmp * 0.75 * chainScale + impY,
+          -maxDeflect,
+          maxDeflect,
+        );
+        const targetRoll = clamp(
+          lat * 0.09 * inertiaGain * chainScale + wave * flutterAmp * 0.45 * chainScale + impZ,
+          -maxDeflect,
+          maxDeflect,
+        );
+
+        const [p, vp] = stepSpring(link.pitch, link.velPitch, targetPitch, safeDt);
+        const [y, vy] = stepSpring(link.yaw, link.velYaw, targetYaw, safeDt);
+        const [r, vr] = stepSpring(link.roll, link.velRoll, targetRoll, safeDt);
+        link.pitch = p;
+        link.velPitch = vp;
+        link.yaw = y;
+        link.velYaw = vy;
+        link.roll = r;
+        link.velRoll = vr;
+
+        link.bone.rotation.set(link.rest.x + p, link.rest.y + y, link.rest.z + r);
+      }
+    },
+    reset(): void {
+      for (const link of links) {
+        link.pitch = 0;
+        link.yaw = 0;
+        link.roll = 0;
+        link.velPitch = 0;
+        link.velYaw = 0;
+        link.velRoll = 0;
+        link.bone.rotation.copy(link.rest);
+      }
+    },
+  };
+}
