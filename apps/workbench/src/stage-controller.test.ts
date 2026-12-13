@@ -544,4 +544,51 @@ describe("SingleStageController deferred candidate/draft swap lifecycle", () => 
       stage.dispose();
     }
   });
+
+  it("appends lang=zh-CN|en to preview URLs while preserving query/hash and posts pressmake:set-locale live", async () => {
+    const stage = new SingleStageController();
+    const harness = createFakeIframeHarness(fakeWindow);
+    const preview = makePreview({
+      baseUrl: "http://127.0.0.1:4120/?keep=1#section",
+      origin: "http://127.0.0.1:4120",
+    });
+
+    try {
+      const zhUrl = new URL(stage.buildPreviewUrl(preview, true, false, "zh-CN"));
+      expect(zhUrl.searchParams.get("lang")).toBe("zh-CN");
+      expect(zhUrl.searchParams.get("keep")).toBe("1");
+      expect(zhUrl.hash).toBe("#section");
+
+      const enUrl = new URL(stage.buildPreviewUrl(preview, true, false, "en-US"));
+      expect(enUrl.searchParams.get("lang")).toBe("en");
+      expect(enUrl.searchParams.get("keep")).toBe("1");
+      expect(enUrl.hash).toBe("#section");
+
+      await stage.mount(harness.frame, {
+        preview,
+        enableBridge: false,
+        locale: "zh-CN",
+      });
+      const mountedUrl = new URL(harness.navigations.at(-1)!);
+      expect(mountedUrl.searchParams.get("lang")).toBe("zh-CN");
+
+      const navCountBefore = harness.navigations.length;
+      expect(stage.setPreviewLocale("en-US")).toBe(true);
+      expect(stage.getPreviewLocale()).toBe("en");
+      // Live locale switching MUST NOT reload the iframe
+      expect(harness.navigations.length).toBe(navCountBefore);
+      expect(harness.target.postMessage).toHaveBeenCalledWith(
+        { type: "pressmake:set-locale", locale: "en" },
+        "http://127.0.0.1:4120",
+      );
+
+      expect(stage.setPreviewLocale("zh-CN")).toBe(true);
+      expect(harness.target.postMessage).toHaveBeenCalledWith(
+        { type: "pressmake:set-locale", locale: "zh-CN" },
+        "http://127.0.0.1:4120",
+      );
+    } finally {
+      stage.dispose();
+    }
+  });
 });

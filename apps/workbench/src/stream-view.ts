@@ -2395,7 +2395,11 @@ export function createStreamView(context: StreamViewContext) {
       }
       dom.chatScroll.appendChild(guide);
 
-      const recipes = resolveStarterPromptRecipes(projectState.engineCatalog, snap.project.skeletonId);
+      const recipes = resolveStarterPromptRecipes(
+        projectState.engineCatalog,
+        snap.project.skeletonId,
+        context.settings?.getLocale?.() ?? "zh-CN",
+      );
       if (recipes.length > 0) {
         const box = document.createElement("div");
         box.className = "starter-recipes-card";

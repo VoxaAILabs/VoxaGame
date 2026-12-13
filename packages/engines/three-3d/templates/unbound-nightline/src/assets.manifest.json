@@ -6,12 +6,12 @@
       "kind": "model3d",
       "label": "原版街头超跑",
       "adoptedPath": "assets/models/supercar_hero.glb",
-      "adoptedHash": "63e8eb2443cee025fcda4437752743bdfa58b54555c5ee0d553c27c24577fb09",
+      "adoptedHash": "30c1b2e70fda65c8aafdf3d5efe6b6b78c0dcc729b4d9d8a664db353a9470b72",
       "provenance": {
         "source": "procedural",
         "license": "MIT (base model mrdoob/three.js examples/models/gltf/ferrari.glb) + Apache-2.0 (PressMake GT aero kit & PBR materials via Blender, Draco quantized 16/12/16)",
         "provider": "three.js + Blender",
-        "referenceHash": "63e8eb2443cee025fcda4437752743bdfa58b54555c5ee0d553c27c24577fb09"
+        "referenceHash": "30c1b2e70fda65c8aafdf3d5efe6b6b78c0dcc729b4d9d8a664db353a9470b72"
       }
     },
     {

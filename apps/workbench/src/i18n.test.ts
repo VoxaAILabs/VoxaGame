@@ -125,10 +125,14 @@ describe("Workbench interface language", () => {
     const i18n = createWorkbenchI18n({ storage, navigatorLanguage: "zh-CN" });
     expect(i18n.getLocale()).toBe("zh-CN");
     expect(i18n.t("stage.tabGame")).toBe("试玩");
+    expect(i18n.t("titlebar.tabTuning")).toBe("调手感");
+    expect(i18n.t("titlebar.backHome")).toBe("首页");
 
     i18n.setLocale("en-US");
     expect(storage.getItem(I18N_STORAGE_KEY)).toBe("en-US");
     expect(i18n.t("stage.tabGame")).toBe("Play");
+    expect(i18n.t("titlebar.tabTuning")).toBe("Tuning");
+    expect(i18n.t("titlebar.backHome")).toBe("Home");
     expect(i18n.t("artRecipe.switcherTitle")).toBe("Style");
     expect(i18n.t("artRecipe.family.sunlit-craft-ceramic.name")).toBe("Warm Clay");
     expect(i18n.t("artRecipe.family.sunlit-craft-ceramic.desc")).toBe("Sunlit matte craft");

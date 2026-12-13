@@ -65,10 +65,18 @@ const FEATURED_SKELETON_ORDER: readonly string[] = [
 ];
 
 const FALLBACK_REMIX_PROMPT = "换一套全新主题配色与关卡节奏，保留顺滑操作手感与开局清晰反馈";
+const FALLBACK_REMIX_PROMPT_EN = "Restyle with a fresh color palette and stage pacing while keeping crisp controls and clear opening feedback";
 
 export function resolveRemixPromptSuggestion(
-  template: Pick<StudioTemplateCatalogItem, "starterPromptRecipes" | "nameZh">,
+  template: Pick<StudioTemplateCatalogItem, "starterPromptRecipes" | "starterPromptRecipesEn" | "name" | "nameZh">,
+  locale: WorkbenchLocale = "zh-CN",
 ): string {
+  const isEn = locale === "en-US";
+  if (isEn) {
+    const firstEn = template.starterPromptRecipesEn?.find((recipe) => typeof recipe === "string" && recipe.trim().length > 0);
+    if (firstEn) return firstEn.trim();
+    return `Remix "${template.name}": ${FALLBACK_REMIX_PROMPT_EN}`;
+  }
   const first = template.starterPromptRecipes?.find((recipe) => typeof recipe === "string" && recipe.trim().length > 0);
   if (first) return first.trim();
   return `基于「${template.nameZh}」${FALLBACK_REMIX_PROMPT}`;
@@ -101,7 +109,9 @@ function collectBaseTemplates(catalog?: readonly StudioEngineCatalogItem[]): Stu
     ...(spec.coverImage ? { coverImage: spec.coverImage } : {}),
     palette: spec.palette,
     highlights: spec.highlights,
+    ...(spec.highlightsEn ? { highlightsEn: spec.highlightsEn } : {}),
     starterPromptRecipes: spec.starterPromptRecipes,
+    ...(spec.starterPromptRecipesEn ? { starterPromptRecipesEn: spec.starterPromptRecipesEn } : {}),
   }));
 }
 
@@ -141,6 +151,7 @@ function featuredRankFor(skeletonId: string): number {
 export function buildWelcomeRemixCards(options: BuildWelcomeRemixOptions = {}): WelcomeRemixCardSpec[] {
   const godotEnabled = Boolean(options.godotEnabled);
   const filter: WelcomeRemixFilter = options.filter ?? "all";
+  const locale = options.locale ?? "zh-CN";
   const templates = collectSelectableTemplates(options.catalog, godotEnabled);
   const cards: WelcomeRemixCardSpec[] = templates.map((tpl) => {
     const engineShort = tpl.engineId === "three-3d" ? "3D" : tpl.engineId === "godot-4" ? "Godot 4" : "2D";
@@ -156,7 +167,7 @@ export function buildWelcomeRemixCards(options: BuildWelcomeRemixOptions = {}): 
       ...(tpl.taglineEn ? { taglineEn: tpl.taglineEn } : {}),
       coverImage: resolveTemplateCoverImage(tpl),
       palette: tpl.palette,
-      remixPrompt: resolveRemixPromptSuggestion(tpl),
+      remixPrompt: resolveRemixPromptSuggestion(tpl, locale),
       engineLabel: engineDisplayName(tpl.engineId),
       badgeText: `${engineShort} · ${tpl.aspect}`,
       featuredRank: featuredRankFor(tpl.skeletonId),
@@ -271,12 +282,14 @@ export function renderWelcomeRemixGallery(
     const actions = document.createElement("div");
     actions.className = "pm-card-actions welcome-remix-actions";
 
+    const localizedName = isEn ? card.name : card.nameZh;
+
     const remixBtn = document.createElement("button");
     remixBtn.type = "button";
     remixBtn.className = "welcome-remix-cta pm-glass-pill pm-remix-pill";
     remixBtn.dataset.quickEngine = card.engineId;
     remixBtn.dataset.quickSkeleton = card.skeletonId;
-    remixBtn.dataset.quickName = card.name;
+    remixBtn.dataset.quickName = localizedName;
     remixBtn.dataset.remixPrompt = card.remixPrompt;
     remixBtn.dataset.remixAction = "remix";
     remixBtn.setAttribute("data-i18n", "tpl.remixAction");
@@ -293,7 +306,7 @@ export function renderWelcomeRemixGallery(
     playBtn.className = "welcome-remix-play-btn welcome-quick-play-cta pm-glass-pill pm-play-pill";
     playBtn.dataset.quickEngine = card.engineId;
     playBtn.dataset.quickSkeleton = card.skeletonId;
-    playBtn.dataset.quickName = card.name;
+    playBtn.dataset.quickName = localizedName;
     playBtn.dataset.remixAction = "play";
     playBtn.setAttribute("data-i18n", "tpl.playNow");
     playBtn.disabled = disabled;

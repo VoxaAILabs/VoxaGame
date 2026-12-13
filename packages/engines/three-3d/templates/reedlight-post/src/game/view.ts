@@ -12,6 +12,7 @@ import type { Pose, Run, Tuning } from "./state.ts";
 import { PIER, SHORE, WATER_LEVEL, inWater } from "./river.ts";
 import { traceFenceLines } from "./fences.ts";
 import { RIDER_STOPS, type RiderMode } from "./stack.ts";
+import { getReedlightCopy, type Locale } from "./locale.ts";
 import { RiverSurface } from "./water.ts";
 import { SoftwareRiverSurface } from "./software-water.ts";
 
@@ -26,6 +27,7 @@ export interface ObjectRef {
 interface View {
   render(run: Run, pose: Pose, dt: number, tuning: Tuning): void;
   reset(): void;
+  setLocale(locale: Locale): void;
   objects(run: Run): ObjectRef[];
   getArtRecipeDescriptor(sceneId: string): LiveArtRecipeDescriptor;
   applyObjectPatch(
@@ -130,6 +132,7 @@ function canvasFallback(stage: HTMLElement, canvas: HTMLCanvasElement): View {
     renderer:"canvas2d",
     ready:Promise.resolve(),
     reset(){seconds=0;},
+    setLocale(locale: Locale){ canvas.setAttribute("aria-label", getReedlightCopy(locale).canvasAria); },
     objects:()=>[],
     getArtRecipeDescriptor:(sceneId)=>fallbackArt.getDescriptor(sceneId),
     applyObjectPatch:(objectId,patch,meta)=>fallbackArt.applyObjectPatch(objectId,patch,meta),
@@ -243,6 +246,7 @@ export function createView(stage: HTMLElement): View {
   const position=new T.Vector3(), aim=new T.Vector3(), next=new T.Vector3(), look=new T.Vector3();
   const world=new T.Vector3(), projected=new T.Vector3();
   let seconds=0,sinceIdle=0,sinceBow=0,fresh=true,previousPhase="";
+  let currentLocale: Locale = "zh-CN";
   const previousModes: Array<RiderMode | undefined> = [];
 
   function resize() {
@@ -275,6 +279,12 @@ export function createView(stage: HTMLElement): View {
     renderer:"webgl2",
     ready:capys.ready,
     reset(){ seconds=0; sinceIdle=0; sinceBow=0; water.reset(); scenery.reset(); skiff.reset(); splashes.reset(); capys.reset(); previousModes.length=0; fresh=true; },
+    setLocale(locale: Locale) {
+      currentLocale = locale;
+      const copy = getReedlightCopy(locale);
+      canvas.setAttribute("aria-label", copy.canvasAria);
+      scenery.setSignText(copy.pierSign, locale === "en");
+    },
     dispose(){
       window.removeEventListener("resize",resize);
       liveArt.dispose();
@@ -290,10 +300,14 @@ export function createView(stage: HTMLElement): View {
       return liveArt.applyObjectPatch(objectId, patch, meta);
     },
     objects(run) {
-      const refs=[reference(run,"post-skiff","水豚渡船","player",run.x,run.z,2.9),
-        reference(run,"post-berth","苇灯邮站","landmark",PIER.x,PIER.z,2.2)];
+      const copy = getReedlightCopy(currentLocale);
+      const refs=[reference(run,"post-skiff",copy.skiffLabel,"player",run.x,run.z,2.9),
+        reference(run,"post-berth",copy.berthLabel,"landmark",PIER.x,PIER.z,2.2)];
       run.pile.riders.forEach((rider,index)=>{
-        if(rider.mode==="waiting"||rider.mode==="swimming") refs.push(reference(run,"capy-"+index,RIDER_STOPS[index]!.name,"pickup",rider.x,rider.z,.85));
+        if(rider.mode==="waiting"||rider.mode==="swimming") {
+          const stopName = copy.stops[index]?.name ?? RIDER_STOPS[index]!.name;
+          refs.push(reference(run,"capy-"+index,stopName,"pickup",rider.x,rider.z,.85));
+        }
       });
       return refs;
     },

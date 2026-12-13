@@ -11,6 +11,7 @@ import {
   type ParticleBurstDescriptor,
   type StageEditablePropSpec,
 } from "@pressmake/game-sdk";
+import { getPixelDashCopy, type GameLocale, type PixelDashCopy } from "./i18n.js";
 import {
   HERO_FRAME_H,
   HERO_FRAME_W,
@@ -464,15 +465,11 @@ class PooledParticleSystem {
   }
 }
 
-const FOX_EDITABLE_PROPS: readonly StageEditablePropSpec[] = [
-  { key: "scarfAccent", label: "围巾色调", type: "color" },
-  { key: "trailGlow", label: "冲刺拖尾", type: "boolean" },
-];
-
 const BRICK_ROOF_IDS = new Set(["roof-start", "roof-2", "roof-3b", "roof-5-base", "roof-goal"]);
 
 export class PixelDashScene extends Phaser.Scene {
   private readonly assetUrls: PixelDashAssetUrls;
+  private copy: PixelDashCopy;
 
   private farBgGfx!: Phaser.GameObjects.Graphics;
   private hoverCarGfx!: Phaser.GameObjects.Graphics;
@@ -534,8 +531,10 @@ export class PixelDashScene extends Phaser.Scene {
     private readonly readInput: () => SimInput,
     private readonly onEvents: (events: SimEvent[]) => void,
     assetsOrHeroUrl?: string | PixelDashAssetUrls,
+    locale: GameLocale = "zh-CN",
   ) {
     super("PixelDashScene");
+    this.copy = getPixelDashCopy(locale);
     this.assetUrls =
       typeof assetsOrHeroUrl === "string"
         ? { heroUrl: assetsOrHeroUrl }
@@ -564,6 +563,10 @@ export class PixelDashScene extends Phaser.Scene {
 
     this.resetScarf(p.x - 24, p.y - 12);
     this.initAmbientSystems();
+  }
+
+  public setLocale(nextLocale: GameLocale): void {
+    this.copy = getPixelDashCopy(nextLocale);
   }
 
   private initAmbientSystems(): void {
@@ -2034,13 +2037,18 @@ export class PixelDashScene extends Phaser.Scene {
       return { x: x0, y: y0, w: bw, h: bh };
     };
 
+    const labels = this.copy.objectLabels;
+    const foxEditableProps: readonly StageEditablePropSpec[] = [
+      { key: "scarfAccent", label: labels.scarfAccent, type: "color" },
+      { key: "trailGlow", label: labels.trailGlow, type: "boolean" },
+    ];
     const playerBounds = toBounds(s.player.x, s.player.y, 28);
     const parentId = "scene-root";
     const sceneRoot: ProjectedObject = {
       sceneId: s.sceneId,
       objectId: parentId,
       kind: "scene",
-      label: "Pixel Dash",
+      label: labels.scene,
       zIndex: 0,
       depth: 0,
       worldPos: { x: 0, y: 0 },
@@ -2054,14 +2062,14 @@ export class PixelDashScene extends Phaser.Scene {
       {
         sceneId: s.sceneId,
         objectId: "hero-fox",
-        label: "赛博赤狐跑酷侠",
+        label: labels.hero,
         kind: "player",
         parentId,
         zIndex: 10,
         depth: 8,
         assetSlotId: "hero-fox",
         tuningKeys: ["runSpeed", "jumpVelocity", "gravity", "coyoteMs", "doubleJump", "reducedMotion"],
-        editableProps: FOX_EDITABLE_PROPS,
+        editableProps: foxEditableProps,
         worldPos: { x: s.player.x, y: s.player.y },
         visible: Boolean(playerBounds),
         props: {
@@ -2082,7 +2090,7 @@ export class PixelDashScene extends Phaser.Scene {
         sceneId: s.sceneId,
         objectId: lan.id,
         parentId,
-        label: lan.bonus ? "隐藏霓虹星币" : "金色星币",
+        label: lan.bonus ? labels.bonusCoin : labels.coin,
         kind: "collectible",
         zIndex: 6,
         depth: 5,
@@ -2100,7 +2108,7 @@ export class PixelDashScene extends Phaser.Scene {
         sceneId: s.sceneId,
         objectId: pad.id,
         parentId,
-        label: "霓虹弹跳垫",
+        label: labels.jumpPad,
         kind: "prop",
         zIndex: 5,
         depth: 4,
@@ -2119,7 +2127,7 @@ export class PixelDashScene extends Phaser.Scene {
         sceneId: s.sceneId,
         objectId: crys.id,
         parentId,
-        label: "冲刺充能水晶",
+        label: labels.crystal,
         kind: "prop",
         zIndex: 6,
         depth: 5,
@@ -2136,7 +2144,7 @@ export class PixelDashScene extends Phaser.Scene {
       sceneId: s.sceneId,
       objectId: "neon-portal",
       parentId,
-      label: "霓虹传送门",
+      label: labels.portal,
       kind: "goal",
       zIndex: 7,
       depth: 5,

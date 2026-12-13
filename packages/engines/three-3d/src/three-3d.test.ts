@@ -338,7 +338,7 @@ describe("@pressmake/engine-three-3d — Flagship 3D scaffold, constrained Three
     const reedlightBuilt = await engine.build(reedlightWs, path.join(root, "reedlight-out"), { timeoutMs: 30_000 });
     expect(reedlightBuilt.manifest.files.some((f) => f.path.toLowerCase().endsWith(".wasm"))).toBe(false);
 
-    // 3. Confirm unbound-nightline validates, builds with InlineDracoLoader + zero .wasm sidecars, and seals all 6 manifest assets
+    // 3. Confirm unbound-nightline validates, builds with InlineDracoLoader + zero .wasm sidecars, and seals all 7 manifest assets
     const unboundWs = path.join(root, "unbound-draco-proj");
     await engine.scaffold(unboundWs, "unbound-nightline", "Unbound Draco Check");
     const unboundBuilt = await engine.validateAndBuild(unboundWs, path.join(root, "unbound-out"), { timeoutMs: 30_000 });
@@ -348,7 +348,7 @@ describe("@pressmake/engine-three-3d — Flagship 3D scaffold, constrained Three
     const unboundManifest = JSON.parse(
       await readFile(path.join(unboundWs, "src", "assets.manifest.json"), "utf8"),
     ) as { slots: Array<{ slotId: string; adoptedPath: string; adoptedHash: string }> };
-    expect(unboundManifest.slots).toHaveLength(6);
+    expect(unboundManifest.slots).toHaveLength(7);
     for (const slot of unboundManifest.slots) {
       expect(unboundBuilt.artifact!.manifest.files).toContainEqual(
         expect.objectContaining({ path: slot.adoptedPath, sha256Hex: slot.adoptedHash }),

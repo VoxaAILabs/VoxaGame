@@ -911,6 +911,7 @@ const TuningCategorySchema = z.preprocess(
 export const NumberTuningParamSpecBaseSchema = z.object({
   key: z.string().min(1),
   label: z.string().min(1),
+  labelEn: z.string().min(1).optional(),
   type: z.literal("number"),
   unit: z.string().optional(),
   min: z.number().finite(),
@@ -965,6 +966,7 @@ export const NumberTuningParamSpecSchema = NumberTuningParamSpecBaseSchema.super
 export const BooleanTuningParamSpecSchema = z.object({
   key: z.string().min(1),
   label: z.string().min(1),
+  labelEn: z.string().min(1).optional(),
   type: z.literal("boolean"),
   defaultValue: z.boolean(),
   category: TuningCategorySchema,

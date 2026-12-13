@@ -35,7 +35,9 @@ export interface CanonicalTemplateSpec {
   readonly coverImage?: string;
   readonly palette: readonly [string, string, string];
   readonly highlights: readonly string[];
+  readonly highlightsEn?: readonly string[];
   readonly starterPromptRecipes: readonly string[];
+  readonly starterPromptRecipesEn?: readonly string[];
   readonly runtimePackages: readonly string[];
   readonly recommendedSkills: readonly string[];
   readonly coreVerbs: readonly string[];
@@ -65,10 +67,16 @@ export const CANONICAL_TEMPLATE_CATALOG: readonly CanonicalTemplateSpec[] = [
     defaultSceneId: "rooftop-run",
     palette: ["#1E1B4B", "#34D399", "#FBBF24"],
     highlights: ["土狼时间 & 输入缓冲", "空中冲刺穿障", "屋顶霓虹视差"],
+    highlightsEn: ["Coyote Time & Jump Buffering", "8-Way Air Dash", "Neon Rooftop Parallax"],
     starterPromptRecipes: [
       "加入二段跳残影与踩踏弹跳弹簧垫，让屋顶连跳更流畅",
       "增加可收集的隐藏金色星币路线，并加入实时速通计时器与 S 级评价",
       "把视觉主题改成赛博雨夜像素都市，加入雨滴粒子和霓虹招牌",
+    ],
+    starterPromptRecipesEn: [
+      "Add double-jump afterimages and bouncy rooftop spring pads for smoother aerial chains",
+      "Add hidden golden star-coin routes with a live speedrun timer and S-rank grading",
+      "Restyle the skyline into a rainy cyber-pixel city with rain particles and neon billboards",
     ],
     runtimePackages: ["phaser"],
     recommendedSkills: ["game-studio", "phaser-2d", "platformer-3c", "sprite-2d-pipeline", "game-playtest-qa"],
@@ -89,10 +97,16 @@ export const CANONICAL_TEMPLATE_CATALOG: readonly CanonicalTemplateSpec[] = [
     defaultSceneId: "gate-highway",
     palette: ["#0F172A", "#38BDF8", "#F5B95B"],
     highlights: ["3 关战役 · 多阶段机制 Boss", "射击养门 · 4 阶武器进化", "3 槽战术技能 · 战地三选一"],
+    highlightsEn: ["3-Stage Boss Campaign", "Shoot-to-Charge Gates & 4 Weapon Tiers", "3 Tactical Skills & Field Upgrades"],
     starterPromptRecipes: [
       "新增第 4 关「星穹圣殿」与双子巨像 Boss，加入电浆迫击炮支援技能",
       "为战地强化池新增「纳米修复」与「激光折射」词条，提升高难战役构筑深度",
       "把视觉主题改成极昼浮空雪峰天桥，加入暴风雪粒子与寒冰星门特效",
+    ],
+    starterPromptRecipesEn: [
+      "Add Stage 4 Celestial Sanctum with a Twin Colossus boss and a plasma mortar support skill",
+      "Add Nano-Repair and Laser Refraction relics to the field upgrade pool for deeper campaign builds",
+      "Restyle the skybridge into a sunlit snow-peak citadel with blizzard particles and frost gates",
     ],
     runtimePackages: ["phaser"],
     recommendedSkills: ["game-studio", "phaser-2d", "playable-ad-9x16", "visual-juice-vfx", "game-playtest-qa"],
@@ -114,10 +128,16 @@ export const CANONICAL_TEMPLATE_CATALOG: readonly CanonicalTemplateSpec[] = [
     coverImage: "./media/tpl-reedlight-post.webp",
     palette: ["#246F98", "#49A9C5", "#DBC49A"],
     highlights: ["水豚惯性堆叠与落水救援", "浅滩折射、倒影与柔光焦散", "键盘与触屏划船"],
+    highlightsEn: ["Capybara Inertia Stacking & Rescue", "Shallow Water Caustics & Reflections", "Keyboard & Touch Rowing"],
     starterPromptRecipes: [
       "在上游加一条浅水支流，布置新的接客浮台和一段需要慢划的弯道",
       "增加黄昏场景，让码头灯笼点亮，并在水面留下暖色倒影",
       "为水豚设计不同的性格和重量，让接客顺序影响堆叠与转弯",
+    ],
+    starterPromptRecipesEn: [
+      "Add a shallow upstream tributary with a new pickup dock and a gentle bend requiring careful rowing",
+      "Add a sunset mode where pier lanterns glow and cast warm reflections across the river",
+      "Give each capybara distinct weight and personality so pickup order affects balance and turning",
     ],
     runtimePackages: ["three", "@pressmake/game-sdk", "@pressmake/three-runtime"],
     recommendedSkills: ["game-studio", "three-3d-creator", "3d-asset-pipeline", "game-playtest-qa"],
@@ -139,10 +159,16 @@ export const CANONICAL_TEMPLATE_CATALOG: readonly CanonicalTemplateSpec[] = [
     coverImage: "./media/tpl-alpine-drift.webp",
     palette: ["#E8F4FF", "#668631", "#DDA469"],
     highlights: ["六位原创 3D 滑手与专属载具", "整片草甸、雪脊与沙坡自由走线", "喷气飞跃与空中特技"],
+    highlightsEn: ["Six Original 3D Riders & Boards", "Free-Carve Meadows, Snow Ridges & Sand", "Jetpack Boosts & Air Tricks"],
     starterPromptRecipes: [
       "加入雪崩追逐与连续跳台空翻加分机制，落地连击越高喷气充能越快",
       "新增极光夜滑天气模式，让雪面反射角色能量光晕并点亮沿途雪岭灯塔",
       "加入计时竞速幽灵回放与第 7 位原创机甲滑手，自定义他的专属浮空坐骑与特效",
+    ],
+    starterPromptRecipesEn: [
+      "Add an avalanche chase and ramp-flip combo scoring that recharges the jetpack faster on clean landings",
+      "Add an aurora night-run weather mode where snow reflects rider energy glow and lights ridge beacons",
+      "Add a time-trial ghost replay and a 7th original mecha rider with a custom hoverboard and VFX",
     ],
     runtimePackages: ["three", "@pressmake/three-runtime"],
     recommendedSkills: ["game-studio", "three-3d-creator", "3d-asset-pipeline", "visual-juice-vfx", "game-playtest-qa"],
@@ -166,10 +192,16 @@ export const CANONICAL_TEMPLATE_CATALOG: readonly CanonicalTemplateSpec[] = [
     coverImage: "./media/tpl-toy-warehouse-night-race.webp",
     palette: ["#192536", "#FFCC58", "#62EFCE"],
     highlights: ["可换车身与车手", "漂移蓄力、加速带与完赛排名", "键盘与触屏竞速"],
+    highlightsEn: ["Swappable Karts & Drivers", "Drift Boosts, Speed Pads & Live Rankings", "Keyboard & Touch Racing"],
     starterPromptRecipes: [
       "把玩具仓库改成热带海岛赛道，保持漂移手感、检查点和真实排名",
       "为不同级别的车手调难度，增加新手驾驶提示和漂移训练",
       "换成新的原创车身与车手，保留四轮转向、座位挂点和追尾可见性",
+    ],
+    starterPromptRecipesEn: [
+      "Transform the toy warehouse into a tropical island circuit while keeping drift feel, checkpoints, and rankings",
+      "Tune rival difficulty tiers and add beginner driving cues with a drift practice mode",
+      "Swap in a new original kart chassis and driver while preserving four-wheel steering and chase visibility",
     ],
     runtimePackages: ["three", "@pressmake/game-sdk", "@pressmake/three-runtime"],
     recommendedSkills: ["game-studio", "three-3d-creator", "3d-asset-pipeline", "game-playtest-qa"],
@@ -182,7 +214,7 @@ export const CANONICAL_TEMPLATE_CATALOG: readonly CanonicalTemplateSpec[] = [
     engineId: "three-3d",
     archetypeId: "custom-3d-runtime",
     name: "Unbound Nightline",
-    nameZh: "霓虹雨夜",
+    nameZh: "午夜赛线",
     genre: "街头竞速 · 闭合赛道",
     genreEn: "Street Racing · Closed Circuit",
     aspect: "16:9",
@@ -192,10 +224,16 @@ export const CANONICAL_TEMPLATE_CATALOG: readonly CanonicalTemplateSpec[] = [
     coverImage: "./media/tpl-unbound-nightline.webp",
     palette: ["#121B2D", "#FA3188", "#C8FF2E"],
     highlights: ["2.2km 闭合霓虹赛道", "四车同场漂移竞速", "湿路镜面反射", "漫画氮气光翼"],
+    highlightsEn: ["2.2km Closed Neon Circuit", "4-Car Drift Racing", "Wet-Road Specular Reflections", "Comic Nitro Wings"],
     starterPromptRecipes: [
       "把赛道夜景改为午夜霓虹暴雨氛围，加大雨丝密度和湿路水花反光，保留四车竞速与漂移蓄氮气",
       "把对手车速度再拉快一档并增加一条隧道捷径岔路，保持湿路倒影和漫画光翼特效",
       "增加夜晚警察追缉警灯闪烁氛围和更多加速垫，保留两圈冲线排名与小地图",
+    ],
+    starterPromptRecipesEn: [
+      "Intensify the midnight neon storm with denser rain streaks and wet-road spray while keeping 4-car drift nitro",
+      "Boost rival pace and add a tunnel shortcut split while preserving wet reflections and comic nitro wings",
+      "Add midnight pursuit lightbar ambience and extra boost pads while keeping two-lap rankings and minimap",
     ],
     runtimePackages: ["three", "@pressmake/game-sdk", "@pressmake/three-runtime"],
     recommendedSkills: ["game-studio", "three-3d-creator", "visual-juice-vfx", "game-playtest-qa"],
@@ -216,10 +254,16 @@ export const CANONICAL_TEMPLATE_CATALOG: readonly CanonicalTemplateSpec[] = [
     defaultSceneId: "lantern-main",
     palette: ["#1E1B4B", "#F59E0B", "#EC4899"],
     highlights: ["纯 GDScript 原生工程", "17 MB 精简 Web 导出", "无缝切本地 Godot 编辑"],
+    highlightsEn: ["Pure GDScript Native Project", "17 MB Compact Web Export", "Seamless Local Godot Editing"],
     starterPromptRecipes: [
       "给灯笼主角增加跳跃蓄力缩放动画与落地萤火虫粒子特效",
       "新增移动浮木平台与高分连跳奖励机制",
       "加入夜空渐变背景与收集灯笼时的清脆风铃音阶递增",
+    ],
+    starterPromptRecipesEn: [
+      "Add charge-jump squash animations and landing firefly particles to the lantern hero",
+      "Add moving driftwood platforms and a high-score chain-hop bonus",
+      "Add a twilight gradient sky and ascending wind-chime tones when collecting lanterns",
     ],
     runtimePackages: ["godot-4"],
     recommendedSkills: ["game-studio", "godot-4-creator", "platformer-3c", "sprite-2d-pipeline", "game-playtest-qa"],
@@ -240,10 +284,16 @@ export const CANONICAL_TEMPLATE_CATALOG: readonly CanonicalTemplateSpec[] = [
     defaultSceneId: "puzzle-room-main",
     palette: ["#182236", "#38BDF8", "#FBBF24"],
     highlights: ["GL Compatibility 3D 渲染", "免虚拟摇杆直触拖拽", "镜头缩放与符文辉光调参"],
+    highlightsEn: ["GL Compatibility 3D Renderer", "Direct Touch & Drag Controls", "Camera Zoom & Rune Glow Tuning"],
     starterPromptRecipes: [
       "新增第 2 间双层升降机关密室与激光折射棱镜，并加入通关步数星级评价",
       "给推动符文石箱加上石屑扬尘粒子、压板激光连线与清脆水晶共振音效",
       "加入撤销上一步（Z 键）按钮与 3D 视角旋转微调，让解谜观察更顺手",
+    ],
+    starterPromptRecipesEn: [
+      "Add a second multi-level lift puzzle chamber with laser prisms and star-rated step scoring",
+      "Add stone dust particles, pressure-plate beam links, and crystal resonance audio when pushing crates",
+      "Add an Undo Step (Z) button and subtle 3D camera orbit for easier puzzle inspection",
     ],
     runtimePackages: ["godot-4"],
     recommendedSkills: ["game-studio", "godot-4-creator", "3d-asset-pipeline", "game-playtest-qa"],
@@ -265,10 +315,16 @@ export const CANONICAL_TEMPLATE_CATALOG: readonly CanonicalTemplateSpec[] = [
     minimumGodotVersion: "4.7",
     palette: ["#081120", "#38BDF8", "#F59E0B"],
     highlights: ["雨夜与金色海岸光照", "氮气加速与追车镜头", "原生 Forward+ 截帧"],
+    highlightsEn: ["Rainy-Night & Golden Coast Lighting", "Nitro Boost & Chase Camera", "Native Forward+ Capture"],
     starterPromptRecipes: [
       "给雨夜高速路加入弯道与计时赛",
       "为氮气超车加入路段计时和奖励",
       "加一段由霓虹灯标记的沿海捷径",
+    ],
+    starterPromptRecipesEn: [
+      "Add sweeping corners and time-trial splits to the rainy-night highway",
+      "Add sector timers and rewards for nitro overtakes",
+      "Add a neon-lit coastal shortcut section",
     ],
     runtimePackages: ["godot-4"],
     recommendedSkills: ["game-studio", "godot-4-creator", "visual-juice-vfx", "game-playtest-qa"],
@@ -827,7 +883,7 @@ export const STUDIO_ENGINE_CATALOG: readonly StudioEngineCatalogItem[] = [
   {
     engineId: "three-3d",
     displayName: "Three.js 3D",
-    tagline: "内置 4 款 3D 旗舰可玩模板（苇灯邮航 / 霓虹雨夜 / 玩具仓库夜赛 / 极雪御行），支持 @pressmake/three-runtime 底座与实时调参",
+    tagline: "内置 4 款 3D 旗舰可玩模板（苇灯邮航 / 午夜赛线 / 玩具仓库夜赛 / 极雪御行），支持 @pressmake/three-runtime 底座与实时调参",
     defaultSkeletonId: "reedlight-post",
     defaultProjectName: "Reedlight Post",
     blankSkeletonId: "blank",

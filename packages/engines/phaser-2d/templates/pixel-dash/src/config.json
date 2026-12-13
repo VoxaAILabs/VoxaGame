@@ -4,6 +4,7 @@
     {
       "key": "runSpeed",
       "label": "屋檐奔跑速度",
+      "labelEn": "Rooftop Run Speed",
       "type": "number",
       "unit": "px/s",
       "min": 180,
@@ -15,6 +16,7 @@
     {
       "key": "jumpVelocity",
       "label": "起跳初速度",
+      "labelEn": "Jump Velocity",
       "type": "number",
       "unit": "px/s",
       "min": 360,
@@ -26,6 +28,7 @@
     {
       "key": "gravity",
       "label": "重力加速度",
+      "labelEn": "Gravity",
       "type": "number",
       "unit": "px/s²",
       "min": 800,
@@ -37,6 +40,7 @@
     {
       "key": "coyoteMs",
       "label": "土狼时间窗口",
+      "labelEn": "Coyote Time",
       "type": "number",
       "unit": "ms",
       "min": 40,
@@ -48,6 +52,7 @@
     {
       "key": "doubleJump",
       "label": "启用空中二段跳",
+      "labelEn": "Air Double Jump",
       "type": "boolean",
       "defaultValue": true,
       "category": "feel"
@@ -55,6 +60,7 @@
     {
       "key": "reducedMotion",
       "label": "减弱镜头震动与闪动",
+      "labelEn": "Reduced Motion",
       "type": "boolean",
       "defaultValue": false,
       "category": "accessibility"

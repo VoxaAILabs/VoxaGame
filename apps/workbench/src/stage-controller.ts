@@ -79,10 +79,19 @@ export interface StageCandidateSwapOptions {
   frameReadyTimeoutMs?: number;
 }
 
+export type PreviewRuntimeLocale = "zh-CN" | "en";
+
+export function toPreviewRuntimeLocale(locale?: string | null): PreviewRuntimeLocale {
+  const normalized = (locale ?? "").trim().toLowerCase();
+  if (!normalized || normalized.startsWith("zh")) return "zh-CN";
+  return "en";
+}
+
 export interface StageMountOptions {
   preview: PreviewSessionInfo;
   enableBridge?: boolean;
   muted?: boolean;
+  locale?: string;
   captureFreezeFrame?: boolean;
   onFreezeFrame?: (dataUrl: string | null) => void;
   captureRect?: () => Promise<string | null>;
@@ -117,6 +126,7 @@ export class SingleStageController {
   private currentBridgeEnabled = true;
   private currentTuningSpecs: readonly TuningParamSpec[] | undefined;
   private currentMuted = false;
+  private currentLocale: PreviewRuntimeLocale = "zh-CN";
   private muteAwaitingGesture = false;
   private muteRequestSeq = 0;
   private mountSeq = 0;
@@ -324,6 +334,32 @@ export class SingleStageController {
     return this.currentMuted;
   }
 
+  getPreviewLocale(): PreviewRuntimeLocale {
+    return this.currentLocale;
+  }
+
+  setPreviewLocale(locale: string): boolean {
+    const runtimeLocale = toPreviewRuntimeLocale(locale);
+    this.currentLocale = runtimeLocale;
+    const activePreview = this.currentPreview ?? this.loadingPreview;
+    const targetWindow = this.activeIframe?.contentWindow;
+    if (!activePreview || !targetWindow) {
+      return false;
+    }
+    try {
+      targetWindow.postMessage(
+        {
+          type: "pressmake:set-locale",
+          locale: runtimeLocale,
+        },
+        activePreview.origin || "*",
+      );
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   isCandidatePreview(): boolean {
     return Boolean((this.loadingPreview ?? this.currentPreview)?.candidateId);
   }
@@ -355,7 +391,8 @@ export class SingleStageController {
     }
   }
 
-  buildPreviewUrl(preview: PreviewSessionInfo, enableBridge = true, muted = false): string {
+  buildPreviewUrl(preview: PreviewSessionInfo, enableBridge = true, muted = false, locale?: string): string {
+    const runtimeLocale = toPreviewRuntimeLocale(locale ?? this.currentLocale);
     try {
       const url = new URL(preview.baseUrl);
       if (!url.pathname.endsWith("/") && !/\.html?$/i.test(url.pathname)) {
@@ -363,6 +400,7 @@ export class SingleStageController {
       }
       url.searchParams.set("seed", String(preview.seed));
       url.searchParams.set("scene", preview.sceneId);
+      url.searchParams.set("lang", runtimeLocale);
       if (typeof preview.revision === "number") {
         url.searchParams.set("pm_rev", String(preview.revision));
       } else if (preview.artifactDigestLabel) {
@@ -378,11 +416,13 @@ export class SingleStageController {
       }
       return url.toString();
     } catch {
-      const [baseOnly = preview.baseUrl, rawSearch = ""] = preview.baseUrl.split("?");
+      const [beforeHash = preview.baseUrl, rawHash] = preview.baseUrl.split("#");
+      const [baseOnly = beforeHash, rawSearch = ""] = beforeHash.split("?");
       const normalizedBase = baseOnly.replace(/\/+$/, "");
       const query = new URLSearchParams(rawSearch);
       query.set("seed", String(preview.seed));
       query.set("scene", preview.sceneId);
+      query.set("lang", runtimeLocale);
       if (typeof preview.revision === "number") {
         query.set("pm_rev", String(preview.revision));
       } else if (preview.artifactDigestLabel) {
@@ -396,7 +436,8 @@ export class SingleStageController {
       } else {
         query.delete("pm_muted");
       }
-      return `${normalizedBase}/?${query.toString()}`;
+      const hashSuffix = rawHash !== undefined ? `#${rawHash}` : "";
+      return `${normalizedBase}/?${query.toString()}${hashSuffix}`;
     }
   }
 
@@ -598,6 +639,11 @@ export class SingleStageController {
       this.activeIframe = iframe;
       this.loadingPreview = opts.preview;
 
+      if (opts.locale !== undefined) {
+        this.currentLocale = toPreviewRuntimeLocale(opts.locale);
+      }
+      const mountLocale = this.currentLocale;
+
       // Leaving Game or starting a newer mount cancels the navigation immediately.
       mountAbort.signal.addEventListener("abort", cancelNavigation, { once: true });
       const enableBridge = opts.enableBridge !== false;
@@ -624,7 +670,7 @@ export class SingleStageController {
         cancelLoad = onLoad;
         iframe.addEventListener("load", onLoad);
         iframe.addEventListener("error", onError);
-        iframe.src = this.buildPreviewUrl(opts.preview, enableBridge, Boolean(swap || opts.muted));
+        iframe.src = this.buildPreviewUrl(opts.preview, enableBridge, Boolean(swap || opts.muted), mountLocale);
       });
 
       if (!canContinue()) {
@@ -673,6 +719,9 @@ export class SingleStageController {
       this.currentBridgeEnabled = enableBridge;
       this.currentTuningSpecs = opts.tuningSpecs;
       this.muteAwaitingGesture = false;
+      if (this.currentLocale !== mountLocale) {
+        this.setPreviewLocale(this.currentLocale);
+      }
       if (opts.muted || swap) this.setPreviewMuted(this.currentMuted);
       if (opts.abState) this.setAbState(opts.abState);
       return { preview: opts.preview, bridge: bridgeResult, mounted: true };

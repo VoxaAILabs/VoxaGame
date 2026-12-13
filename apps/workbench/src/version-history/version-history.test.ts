@@ -237,11 +237,12 @@ describe("version-history pure helpers", () => {
     const zh = createWorkbenchI18n({ initialLocale: "zh-CN", storage: null });
     const en = createWorkbenchI18n({ initialLocale: "en-US", storage: null });
 
-    // Clean saved v3
+    // Clean saved v3 (latest)
     expect(
       deriveVersionPillState({
         hasProject: true,
         mountedRev: 3,
+        latestRev: 3,
         hasDirty: false,
         isBlankPreV1: false,
         revisionCount: 3,
@@ -251,6 +252,51 @@ describe("version-history pure helpers", () => {
         t: zh.t,
       }),
     ).toMatchObject({ label: "v3", disabled: false, tone: "clean", showDot: false });
+
+    // Historical preview (viewing v1 while v3 exists) -> subtle sky dot, no noisy label
+    expect(
+      deriveVersionPillState({
+        hasProject: true,
+        mountedRev: 1,
+        latestRev: 3,
+        hasDirty: false,
+        isBlankPreV1: false,
+        revisionCount: 3,
+        syncPending: false,
+        needsRepair: false,
+        locale: "zh-CN",
+        t: zh.t,
+      }),
+    ).toMatchObject({
+      label: "v1",
+      disabled: false,
+      tone: "history",
+      showDot: true,
+      dotClass: "status-dot sky",
+      title: "当前正在查看历史版本 v1（最新为 v3），点击切换或恢复",
+    });
+
+    expect(
+      deriveVersionPillState({
+        hasProject: true,
+        mountedRev: 1,
+        latestRev: 3,
+        hasDirty: false,
+        isBlankPreV1: false,
+        revisionCount: 3,
+        syncPending: false,
+        needsRepair: false,
+        locale: "en-US",
+        t: en.t,
+      }),
+    ).toMatchObject({
+      label: "v1",
+      disabled: false,
+      tone: "history",
+      showDot: true,
+      dotClass: "status-dot sky",
+      title: "Viewing earlier version v1 (latest is v3) — click to switch or restore",
+    });
 
     // Unsaved live edits on v3
     expect(

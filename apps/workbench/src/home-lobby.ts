@@ -6,6 +6,7 @@ import {
 import type { WorkbenchLocale } from "./i18n.js";
 import { engineShortDimensionLabel } from "./rail-templates-craft/index.js";
 import { formatAbsoluteTimestamp, formatRelativeTime } from "./state.js";
+import { resolveDisplayedProjectName } from "./template-catalog.js";
 import type {
   ListManagedProjectsOptions,
   ManagedProjectSummary,
@@ -379,12 +380,13 @@ export function createHomeRecentsController(options: HomeRecentsControllerOption
     handle.button.dataset.workspaceDir = proj.workspaceDir;
     handle.button.dataset.engine = proj.engineId;
     handle.procedural.dataset.tone = computeProceduralTone(proj);
-    handle.nameEl.textContent = proj.name;
+    const displayName = resolveDisplayedProjectName(proj, locale);
+    handle.nameEl.textContent = displayName;
     handle.subEl.textContent = formatSubline(proj, locale);
     handle.continuePill.textContent = locale === "en-US" ? "Continue" : "继续创作";
     const absTs = formatAbsoluteTimestamp(proj.updatedAt, locale);
     handle.subEl.title = absTs;
-    handle.button.title = absTs ? `${proj.name} · ${absTs}` : proj.name;
+    handle.button.title = absTs ? `${displayName} · ${absTs}` : displayName;
     syncCardCover(handle, getVerifiedHomeCover(proj));
   }
 

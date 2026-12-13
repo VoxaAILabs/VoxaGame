@@ -18,6 +18,7 @@ import { createRacingAudioEngine } from './audio';
 import { createMinimapRenderer } from './minimap';
 import { createRaceCameraController } from './camera';
 import { StreetRaceSimulation, type PlayerInputState } from './race';
+import { getNightlineCopy, resolveInitialLocale, subscribeLocaleChange, type Locale } from './locale';
 import config from './config.json';
 
 declare global {
@@ -43,19 +44,65 @@ function formatRaceTime(sec: number): string {
   return `${String(mins).padStart(2, '0')}:${String(whole).padStart(2, '0')}.${String(cs).padStart(2, '0')}`;
 }
 
-function ordinalPlace(rank: number): string {
-  if (rank === 1) return '1ST PLACE';
-  if (rank === 2) return '2ND PLACE';
-  if (rank === 3) return '3RD PLACE';
-  return `${rank}TH PLACE`;
-}
+let activeLocale: Locale = resolveInitialLocale();
 
 async function boot() {
+  const loadTitleEl = document.getElementById('load-title')!;
   const loadStatus = document.getElementById('load-status')!;
   const loadingEl = document.getElementById('loading')!;
   const canvas = document.getElementById('webgl') as HTMLCanvasElement;
   const speedLinesCanvas = document.getElementById('speedlines') as HTMLCanvasElement;
   const minimapCanvas = document.getElementById('minimap') as HTMLCanvasElement;
+
+  let loadStage: 'init' | 'hdri' | 'circuit' = 'init';
+  let finishedRank = 1;
+  let refreshRuntimeLocale: (() => void) | null = null;
+
+  const applyStaticLocale = (locale: Locale) => {
+    activeLocale = locale;
+    const copy = getNightlineCopy(locale);
+    document.documentElement.lang = locale;
+    document.title = copy.docTitle;
+    loadTitleEl.textContent = copy.loadTitle;
+    loadStatus.textContent = loadStage === 'hdri'
+      ? copy.loadHdri
+      : loadStage === 'circuit'
+        ? copy.loadCircuit
+        : copy.loadInit;
+    document.getElementById('wrong-way-label')!.textContent = copy.wrongWay;
+    document.getElementById('btn-recover')!.textContent = copy.recoverBtn;
+    document.getElementById('btn-cam')!.title = copy.camTitle;
+    document.getElementById('btn-mode')!.title = copy.modeTitle;
+    document.getElementById('btn-mute')!.title = copy.muteTitle;
+    const restartBtn = document.getElementById('btn-restart')!;
+    restartBtn.title = copy.restartTitle;
+    restartBtn.querySelector('span')!.textContent = copy.restartBtn;
+    document.getElementById('controls-hint-keys')!.innerHTML = copy.controlsHintHtml;
+    document.getElementById('touch-left')!.setAttribute('aria-label', copy.touchLeftAria);
+    document.getElementById('touch-right')!.setAttribute('aria-label', copy.touchRightAria);
+    document.getElementById('touch-drift')!.textContent = copy.touchDrift;
+    document.getElementById('touch-boost')!.textContent = copy.touchBoost;
+    document.getElementById('touch-forward')!.textContent = copy.touchGas;
+    document.getElementById('bar-lbl-nitro')!.textContent = copy.barNitro;
+    document.getElementById('bar-lbl-drift')!.textContent = copy.barDrift;
+    document.getElementById('finish-kicker')!.textContent = copy.finishKicker;
+    document.getElementById('stat-k-time')!.textContent = copy.statTotalTime;
+    document.getElementById('stat-k-best')!.textContent = copy.statBestLap;
+    document.getElementById('stat-k-speed')!.textContent = copy.statTopSpeed;
+    document.getElementById('stat-k-drift')!.textContent = copy.statDriftDist;
+    document.getElementById('btn-race-again')!.querySelector('span')!.textContent = copy.btnRaceAgain;
+    document.getElementById('btn-finish-cruise')!.querySelector('span')!.textContent = copy.btnFreeCruise;
+    for (const btn of document.querySelectorAll<HTMLButtonElement>('.mode-btn')) {
+      const shot = btn.dataset.shot as ShotMode | undefined;
+      if (shot) btn.querySelector('span')!.textContent = copy.shotLabels[shot];
+    }
+    refreshRuntimeLocale?.();
+  };
+
+  applyStaticLocale(activeLocale);
+  const cleanupLocale = subscribeLocaleChange((nextLocale) => {
+    applyStaticLocale(nextLocale);
+  });
 
   // HUD elements
   const posValEl = document.getElementById('pos-val')!;
@@ -127,7 +174,8 @@ async function boot() {
   const camera = new THREE.PerspectiveCamera(58, window.innerWidth / window.innerHeight, 0.15, 760);
 
   // === 2. Shanghai Bund 2K HDRI ===
-  loadStatus.textContent = 'Loading Shanghai Bund 2K HDRI Environment...';
+  loadStage = 'hdri';
+  loadStatus.textContent = getNightlineCopy(activeLocale).loadHdri;
   const pmrem = new THREE.PMREMGenerator(renderer);
   pmrem.compileEquirectangularShader();
 
@@ -154,7 +202,8 @@ async function boot() {
   scene.add(cityBounce);
 
   // === 3. Build Closed Circuit Track, Wet Asphalt Mirror, City & 4-Car Fleet ===
-  loadStatus.textContent = 'Building Closed Neon Circuit, 1024p Wet Mirror & Supercar Fleet...';
+  loadStage = 'circuit';
+  loadStatus.textContent = getNightlineCopy(activeLocale).loadCircuit;
   const track = getCircuitTrack();
   const gltfLoader = createConfiguredGltfLoader();
 
@@ -185,6 +234,7 @@ async function boot() {
   let goBannerTimer = 0;
 
   const renderFinishStandings = () => {
+    const copy = getNightlineCopy(activeLocale);
     const standings = raceSim.getStandings();
     standingsListEl.innerHTML = '';
     standings.forEach((r, idx) => {
@@ -192,16 +242,19 @@ async function boot() {
       row.className = `standing-row${r.isPlayer ? ' player' : ''}`;
       const timeTxt = r.finished
         ? formatRaceTime(r.finishTime)
-        : `RACING · LAP ${r.lap}/${tuning.laps}`;
-      row.innerHTML = `<span>#${idx + 1} &nbsp; ${r.name}</span><span>${timeTxt}</span>`;
+        : copy.racingLapStatus(r.lap, tuning.laps);
+      const racerName = copy.racerNames[r.name] ?? r.name;
+      row.innerHTML = `<span>#${idx + 1} &nbsp; ${racerName}</span><span>${timeTxt}</span>`;
       row.style.borderLeftColor = r.colorHex;
       standingsListEl.appendChild(row);
     });
   };
 
   const populateFinishOverlay = (rank: number) => {
+    finishedRank = rank;
+    const copy = getNightlineCopy(activeLocale);
     const playerFinishTime = raceSim.player.finishTime > 0 ? raceSim.player.finishTime : raceSim.raceTime;
-    finishRankTextEl.textContent = ordinalPlace(rank);
+    finishRankTextEl.textContent = copy.ordinalPlace(rank);
     finTimeEl.textContent = formatRaceTime(playerFinishTime);
     const best = raceSim.player.bestLapTime > 0 ? formatRaceTime(raceSim.player.bestLapTime) : formatRaceTime(playerFinishTime);
     finBestEl.textContent = best;
@@ -478,6 +531,10 @@ async function boot() {
 
   const raceCamera = createRaceCameraController(camera, track);
 
+  const syncCameraButtonLabel = () => {
+    btnCamEl.querySelector('span')!.textContent = getNightlineCopy(activeLocale).camButton(cameraView);
+  };
+
   const cycleCameraView = () => {
     const prevView = cameraView;
     const order: CameraViewMode[] = ['chase', 'close', 'hood'];
@@ -487,15 +544,16 @@ async function boot() {
       raceCamera.resetChaseTracking();
     }
     vfx.setWingsVisible(cameraView !== 'hood');
-    btnCamEl.querySelector('span')!.textContent = `CAM: ${cameraView.toUpperCase()}`;
+    syncCameraButtonLabel();
   };
 
   const syncModeUi = () => {
+    const copy = getNightlineCopy(activeLocale);
     const mode = raceSim.playMode;
     const isShowroom = mode === 'showroom';
     const isCruise = mode === 'cruise';
 
-    btnModeEl.querySelector('span')!.textContent = isShowroom ? 'SHOWROOM' : isCruise ? 'CRUISE' : 'RACE';
+    btnModeEl.querySelector('span')!.textContent = copy.playModes[mode];
     showroomBarEl.hidden = !isShowroom;
     raceClusterEl.hidden = isShowroom || isCruise;
     minimapCardEl.hidden = isShowroom;
@@ -541,12 +599,42 @@ async function boot() {
     setPlayMode(order[(idx + 1) % order.length]);
   };
 
+  const syncMuteButtonLabel = () => {
+    const copy = getNightlineCopy(activeLocale);
+    btnMuteEl.querySelector('span')!.textContent = audio.isMuted() ? copy.sfxOff : copy.sfxOn;
+  };
+
   const toggleMute = () => {
     unlockAudioOnce();
     const nextMuted = !audio.isMuted();
     audio.setMuted(nextMuted);
-    btnMuteEl.querySelector('span')!.textContent = nextMuted ? 'SFX: OFF' : 'SFX: ON';
+    syncMuteButtonLabel();
   };
+
+  refreshRuntimeLocale = () => {
+    const copy = getNightlineCopy(activeLocale);
+    roadRig.setStartBanner(copy.gantryTitle, copy.gantrySubtitle(tuning.laps));
+    syncCameraButtonLabel();
+    syncModeUi();
+    syncMuteButtonLabel();
+    perfLineEl.innerHTML = copy.perfLineHtml(Math.round(fpsSmooth), cameraView);
+    if (raceSim.playMode === 'racing') {
+      lapValEl.innerHTML = copy.lapHtml(raceSim.player.lap, tuning.laps);
+      bestValEl.textContent = raceSim.player.bestLapTime > 0
+        ? copy.bestTime(formatRaceTime(raceSim.player.bestLapTime))
+        : copy.bestEmpty;
+    }
+    if (goBannerTimer > 0) {
+      countdownNumEl.textContent = copy.countdownGo;
+    }
+    if (raceSim.lastBannerTimer > 0 && raceSim.lastBannerText) {
+      tagTextEl.textContent = copy.localizeBanner(raceSim.lastBannerText);
+    }
+    if (finishShown) {
+      populateFinishOverlay(finishedRank);
+    }
+  };
+  refreshRuntimeLocale();
 
   window.addEventListener('keydown', (e) => {
     unlockAudioOnce();
@@ -837,11 +925,12 @@ async function boot() {
     nitroFillEl.style.width = `${Math.round((raceSim.playMode === 'showroom' && activeShot === 'nitro' ? 0.96 : raceSim.nitroGauge) * 100)}%`;
     driftFillEl.style.width = `${Math.round(Math.max(pSim.driftAmount, raceSim.playMode === 'showroom' && activeShot === 'drift' ? 0.94 : 0.08) * 100)}%`;
 
+    const copy = getNightlineCopy(activeLocale);
     if (raceSim.playMode === 'racing') {
       posValEl.textContent = String(raceSim.getPlayerPosition());
-      lapValEl.innerHTML = `LAP <b>${pSim.lap}/${tuning.laps}</b>`;
+      lapValEl.innerHTML = copy.lapHtml(pSim.lap, tuning.laps);
       timeValEl.textContent = formatRaceTime(raceSim.raceTime);
-      bestValEl.textContent = pSim.bestLapTime > 0 ? `BEST ${formatRaceTime(pSim.bestLapTime)}` : 'BEST --:--.--';
+      bestValEl.textContent = pSim.bestLapTime > 0 ? copy.bestTime(formatRaceTime(pSim.bestLapTime)) : copy.bestEmpty;
     }
 
     // Countdown overlay
@@ -856,14 +945,14 @@ async function boot() {
       goBannerTimer = Math.max(0, goBannerTimer - dt);
       countdownPillEl.hidden = false;
       countdownPillEl.classList.add('go');
-      countdownNumEl.textContent = 'GO!';
+      countdownNumEl.textContent = copy.countdownGo;
     } else {
       countdownPillEl.hidden = true;
     }
 
     // Event pop banner & wrong-way indicator
     if (raceSim.lastBannerTimer > 0 && raceSim.lastBannerText) {
-      tagTextEl.textContent = raceSim.lastBannerText;
+      tagTextEl.textContent = copy.localizeBanner(raceSim.lastBannerText);
       tagBannerEl.classList.add('show');
     } else {
       tagBannerEl.classList.remove('show');
@@ -953,6 +1042,8 @@ async function boot() {
       if (typeof patch.roadWetness === 'number') tuning.roadWetness = THREE.MathUtils.clamp(patch.roadWetness, 0.3, 1.2);
       if (typeof patch.reducedMotion === 'boolean') tuning.reducedMotion = patch.reducedMotion;
       raceSim.setTuning({ ...tuning });
+      const copy = getNightlineCopy(activeLocale);
+      roadRig.setStartBanner(copy.gantryTitle, copy.gantrySubtitle(tuning.laps));
       return { ...tuning };
     },
     onRestart: restart,
@@ -963,7 +1054,10 @@ async function boot() {
   });
   const disposeBridge = bridge.mountPreviewBridge();
   window.addEventListener('pagehide', (event) => {
-    if (!event.persisted) disposeBridge();
+    if (!event.persisted) {
+      cleanupLocale();
+      disposeBridge();
+    }
   });
 
   window.__PRESSMAKE__ = {
@@ -1053,7 +1147,7 @@ async function boot() {
     }
     if (now - lastPerfUpdate > 250) {
       lastPerfUpdate = now;
-      perfLineEl.innerHTML = `FPS <em>${Math.round(fpsSmooth)}</em> • CAM <em>${cameraView.toUpperCase()}</em> • REFLECTOR <em>1024P HDR</em>`;
+      perfLineEl.innerHTML = getNightlineCopy(activeLocale).perfLineHtml(Math.round(fpsSmooth), cameraView);
     }
 
     if (!isDeterministicUrl) {
@@ -1072,5 +1166,5 @@ async function boot() {
 boot().catch((err) => {
   console.error('[unbound-nightline] Fatal boot error:', err);
   const el = document.getElementById('load-status');
-  if (el) el.textContent = 'Error: ' + String(err);
+  if (el) el.textContent = getNightlineCopy(activeLocale).loadErrorPrefix + String(err);
 });

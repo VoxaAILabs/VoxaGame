@@ -18,6 +18,7 @@ export interface WetRoadRig {
   reflector: Reflector;
   uniforms: Record<string, THREE.IUniform>;
   setStartLights: (state: 'red' | 'amber' | 'green') => void;
+  setStartBanner: (title: string, subtitle: string) => void;
   pulseCheckpoint: (index: number) => void;
   update: (
     time: number,
@@ -594,7 +595,7 @@ function buildCornerWarningChevrons(track: ClosedCircuitTrack): THREE.Group {
   return group;
 }
 
-function createStartFinishArch(track: ClosedCircuitTrack) {
+function createStartFinishArch(track: ClosedCircuitTrack, renderer: THREE.WebGLRenderer) {
   const smp = track.sampleAtS(0);
   const archGroup = new THREE.Group();
   archGroup.name = 'StartFinishGantry';
@@ -619,51 +620,65 @@ function createStartFinishArch(track: ClosedCircuitTrack) {
 
   // Overhead span truss
   const spanWidth = (ROAD_HALF_WIDTH + 1.6) * 2;
-  const beam = new THREE.Mesh(new THREE.BoxGeometry(spanWidth, 1.65, 1.65), darkSteel);
-  beam.position.set(0, 8.6, 0);
+  const beam = new THREE.Mesh(new THREE.BoxGeometry(spanWidth, 2.2, 1.65), darkSteel);
+  beam.position.set(0, 8.95, 0);
   archGroup.add(beam);
 
-  // Illuminated START / FINISH banner canvas
+  // Illuminated START / FINISH banner canvas (exact 1:1 aspect ratio with the 3D gantry face)
+  const bannerWidth = spanWidth - 3.6;
+  const bannerHeight = 2.0;
+  const canvasHeight = 300;
+  const canvasWidth = Math.round(canvasHeight * (bannerWidth / bannerHeight));
   const c = document.createElement('canvas');
-  c.width = 1024;
-  c.height = 192;
+  c.width = canvasWidth;
+  c.height = canvasHeight;
   const ctx = c.getContext('2d')!;
-  ctx.fillStyle = '#070b15';
-  ctx.fillRect(0, 0, 1024, 192);
-  ctx.strokeStyle = '#c8ff2e';
-  ctx.lineWidth = 8;
-  ctx.strokeRect(8, 8, 1008, 176);
-
-  // Checkered flank squares
-  for (let sideX of [24, 916]) {
-    for (let r = 0; r < 4; r++) {
-      for (let col = 0; col < 2; col++) {
-        ctx.fillStyle = (r + col) % 2 === 0 ? '#ffffff' : '#111622';
-        ctx.fillRect(sideX + col * 42, 24 + r * 36, 42, 36);
-      }
-    }
-  }
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillStyle = '#c8ff2e';
-  ctx.font = '900 48px Inter, system-ui, sans-serif';
-  ctx.fillText('UNBOUND // NIGHTLINE', 512, 72);
-  ctx.fillStyle = '#ffffff';
-  ctx.font = '800 28px Inter, system-ui, sans-serif';
-  ctx.fillText('START  •  FINISH  •  2 LAPS', 512, 134);
-
   const bannerTex = new THREE.CanvasTexture(c);
   bannerTex.colorSpace = THREE.SRGBColorSpace;
+  bannerTex.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+  const paintStartBanner = (title: string, subtitle: string) => {
+    ctx.fillStyle = '#070b15';
+    ctx.fillRect(0, 0, canvasWidth, canvasHeight);
+    ctx.strokeStyle = '#c8ff2e';
+    ctx.lineWidth = 10;
+    ctx.strokeRect(12, 12, canvasWidth - 24, canvasHeight - 24);
+
+    // Square checkered flank tiles (zero horizontal distortion)
+    const tile = 54;
+    const rows = 4;
+    const cols = 3;
+    const padY = (canvasHeight - rows * tile) / 2;
+    const flankXs = [36, canvasWidth - 36 - cols * tile];
+    for (const sideX of flankXs) {
+      for (let r = 0; r < rows; r++) {
+        for (let col = 0; col < cols; col++) {
+          ctx.fillStyle = (r + col) % 2 === 0 ? '#ffffff' : '#111622';
+          ctx.fillRect(sideX + col * tile, padY + r * tile, tile, tile);
+        }
+      }
+    }
+    const maxTextWidth = canvasWidth - (36 + cols * tile + 48) * 2;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#c8ff2e';
+    ctx.font = '900 118px Inter, "PingFang SC", "Microsoft YaHei", system-ui, sans-serif';
+    ctx.fillText(title, canvasWidth / 2, 110, maxTextWidth);
+    ctx.fillStyle = '#f4f8ff';
+    ctx.font = '800 62px Inter, "PingFang SC", "Microsoft YaHei", system-ui, sans-serif';
+    ctx.fillText(subtitle, canvasWidth / 2, 218, maxTextWidth);
+    bannerTex.needsUpdate = true;
+  };
+  paintStartBanner('UNBOUND // NIGHTLINE', 'START  •  FINISH  •  2 LAPS');
   const bannerMat = new THREE.MeshStandardMaterial({
     map: bannerTex,
     emissive: new THREE.Color(0xffffff),
     emissiveMap: bannerTex,
-    emissiveIntensity: 1.35,
+    emissiveIntensity: 1.15,
     roughness: 0.25,
     toneMapped: false,
   });
-  const banner = new THREE.Mesh(new THREE.PlaneGeometry(spanWidth - 3.6, 1.45), bannerMat);
-  banner.position.set(0, 8.6, 0.85);
+  const banner = new THREE.Mesh(new THREE.PlaneGeometry(bannerWidth, bannerHeight), bannerMat);
+  banner.position.set(0, 8.95, 0.85);
   archGroup.add(banner);
   const bannerBack = banner.clone();
   bannerBack.rotation.y = Math.PI;
@@ -689,6 +704,7 @@ function createStartFinishArch(track: ClosedCircuitTrack) {
 
   return {
     archGroup,
+    setStartBanner: paintStartBanner,
     setStartLights(state: 'red' | 'amber' | 'green') {
       const hex = state === 'green' ? 0xb8ff2c : state === 'amber' ? 0xffa812 : 0xff1838;
       for (const m of lightMats) {
@@ -861,7 +877,7 @@ export async function createWetRoadRig(
   group.add(buildClosedTrackBarriers(track));
   group.add(buildCornerWarningChevrons(track));
 
-  const startArch = createStartFinishArch(track);
+  const startArch = createStartFinishArch(track, renderer);
   group.add(startArch.archGroup);
 
   const boostPadsRig = createBoostPadsRig(track);
@@ -877,6 +893,7 @@ export async function createWetRoadRig(
     reflector,
     uniforms,
     setStartLights: startArch.setStartLights,
+    setStartBanner: startArch.setStartBanner,
     pulseCheckpoint: cpGates.pulse,
     update(time, carPos, carForward, carRight, nitro, drift, braking, speed, wetness, rivalPositions, rivalForwards) {
       const dt = Math.max(0, Math.min(0.05, time - prevTime));

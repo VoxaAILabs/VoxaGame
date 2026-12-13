@@ -79,18 +79,80 @@ function batchStatic(root:T.Group) {
   return root;
 }
 
+interface DynamicLabel {
+  material: T.MeshStandardMaterial;
+  paint(text: string, sub?: string): void;
+}
+
+function createDynamicLabel(text: string, background: string, ink: string, sub?: string): DynamicLabel {
+  const cv = document.createElement("canvas");
+  cv.width = 768;
+  cv.height = 256;
+  const c = cv.getContext("2d")!;
+  const tex = new T.CanvasTexture(cv);
+  tex.colorSpace = T.SRGBColorSpace;
+  tex.anisotropy = 4;
+  const paint = (nextText: string, nextSub?: string) => {
+    c.fillStyle = background;
+    c.fillRect(0, 0, 768, 256);
+    c.strokeStyle = ink;
+    c.lineWidth = 6;
+    c.strokeRect(14, 14, 740, 228);
+    c.fillStyle = ink;
+    c.textAlign = "center";
+    c.textBaseline = "middle";
+    c.font = nextSub
+      ? '900 88px "PingFang SC", "Microsoft YaHei", system-ui, sans-serif'
+      : '900 126px "PingFang SC", "Microsoft YaHei", system-ui, sans-serif';
+    c.fillText(nextText, 384, nextSub ? 100 : 132, 700);
+    if (nextSub) {
+      c.font = '700 36px "PingFang SC", "Microsoft YaHei", system-ui, sans-serif';
+      c.fillText(nextSub, 384, 189, 700);
+    }
+    tex.needsUpdate = true;
+  };
+  paint(text, sub);
+  const material = new T.MeshStandardMaterial({
+    map: tex,
+    emissiveMap: tex,
+    emissive: 0xffffff,
+    emissiveIntensity: 0.13,
+    roughness: 0.65,
+  });
+  return { material, paint };
+}
+
 function label(text:string,background:string,ink:string,sub?:string) {
-  const cv=document.createElement("canvas");
-  cv.width=768; cv.height=256;
-  const c=cv.getContext("2d")!;
-  c.fillStyle=background; c.fillRect(0,0,768,256);
-  c.strokeStyle=ink; c.lineWidth=6; c.strokeRect(14,14,740,228);
-  c.fillStyle=ink; c.textAlign="center"; c.textBaseline="middle";
-  c.font=sub?"900 88px sans-serif":"900 126px sans-serif";
-  c.fillText(text,384,sub?100:132,700);
-  if(sub) { c.font="700 35px sans-serif"; c.fillText(sub,384,189,700); }
-  const tex=new T.CanvasTexture(cv); tex.colorSpace=T.SRGBColorSpace; tex.anisotropy=4;
-  return new T.MeshStandardMaterial({map:tex,emissiveMap:tex,emissive:0xffffff,emissiveIntensity:0.13,roughness:0.65});
+  return createDynamicLabel(text, background, ink, sub).material;
+}
+
+interface WarehouseSignSet {
+  blocks: DynamicLabel;
+  sprint: DynamicLabel;
+  zoneA: DynamicLabel;
+  zoneB: DynamicLabel;
+  arch: DynamicLabel;
+}
+
+export interface WarehouseSignCopy {
+  readonly blocksTitle: string;
+  readonly sprintTitle: string;
+  readonly toyBoxSub: string;
+  readonly zoneASub: string;
+  readonly zoneBSub: string;
+  readonly archTitle: string;
+  readonly archSub: string;
+}
+
+let activeWarehouseSigns: WarehouseSignSet | null = null;
+
+export function updateWarehouseSigns(copy: WarehouseSignCopy): void {
+  if (!activeWarehouseSigns) return;
+  activeWarehouseSigns.blocks.paint(copy.blocksTitle, copy.toyBoxSub);
+  activeWarehouseSigns.sprint.paint(copy.sprintTitle, copy.toyBoxSub);
+  activeWarehouseSigns.zoneA.paint("A  /  07", copy.zoneASub);
+  activeWarehouseSigns.zoneB.paint("B  /  12", copy.zoneBSub);
+  activeWarehouseSigns.arch.paint(copy.archTitle, copy.archSub);
 }
 
 export function kartModel() {
@@ -130,13 +192,13 @@ export function kartModel() {
   return g;
 }
 
-function makeToy(labelText:string,color:string,size?:readonly [number,number,number]) {
+function makeToy(labelMat:T.Material,color:string,size?:readonly [number,number,number]) {
   const g=new T.Group();
   const painted=metal(color,0.55);
   const [width,height,depth]=size??[3.1,2.3,2.55];
   rounded(g,painted,0,height/2,0,width,height,depth,0.22);
   const face=size?new T.PlaneGeometry(width*.82,height*.64):panel(2.55,1.48);
-  part(g,face,label(labelText,"#f1dca5","#243448","WIND-UP  /  TOYS"),0,size?height*.52:1.19,size?depth/2+.006:1.281);
+  part(g,face,labelMat,0,size?height*.52:1.19,size?depth/2+.006:1.281);
   return g;
 }
 
@@ -188,7 +250,7 @@ export function driverModel(color:string,i:number) {
   return driver;
 }
 
-function rack() {
+function rack(blocksMat:T.Material,sprintMat:T.Material) {
   const g=new T.Group();
   const beam=metal("#41687c");
   const shelfRail=metal("#b97738");
@@ -217,18 +279,18 @@ function rack() {
       continue;
     }
     rounded(g,shelfRail,0,y,1.56,6.66,.21,.13,.03);
-    for(const [x,box] of [[-1.58,makeToy("BLOCKS","#615d97")],[1.58,makeToy("SPRINT","#c87d48")]] as const){
+    for(const [x,box] of [[-1.58,makeToy(blocksMat,"#615d97")],[1.58,makeToy(sprintMat,"#c87d48")]] as const){
       box.position.set(x,y+.11,0); box.scale.set(.83,.81,.95); g.add(box);
     }
   }
   return g;
 }
 
-function lowCoreStock() {
+function lowCoreStock(blocksMat:T.Material,sprintMat:T.Material) {
   const stock=new T.Group();
-  const blocks=makeToy("BLOCKS","#615d97",[3.1,1.1,2.4]);
+  const blocks=makeToy(blocksMat,"#615d97",[3.1,1.1,2.4]);
   blocks.position.set(-1.38,2.81,-.10);
-  const sprint=makeToy("SPRINT","#c87d48",[1.72,2.12,1.95]);
+  const sprint=makeToy(sprintMat,"#c87d48",[1.72,2.12,1.95]);
   sprint.position.set(1.47,.49,.10);
   stock.add(blocks,sprint);
   return stock;
@@ -249,7 +311,24 @@ export function floorTexture() {
   return t;
 }
 
-export function warehouse(scene:T.Scene,seed:number) {
+export function warehouse(scene:T.Scene,seed:number,signCopy?:WarehouseSignCopy) {
+  const initialCopy: WarehouseSignCopy = signCopy ?? {
+    blocksTitle: "BLOCKS",
+    sprintTitle: "SPRINT",
+    toyBoxSub: "WIND-UP  /  TOYS",
+    zoneASub: "PACKING    •    LOADING",
+    zoneBSub: "STOCK    •    STORAGE",
+    archTitle: "TOY DEPOT",
+    archSub: "START  /  FINISH",
+  };
+  const signs: WarehouseSignSet = {
+    blocks: createDynamicLabel(initialCopy.blocksTitle, "#f1dca5", "#243448", initialCopy.toyBoxSub),
+    sprint: createDynamicLabel(initialCopy.sprintTitle, "#f1dca5", "#243448", initialCopy.toyBoxSub),
+    zoneA: createDynamicLabel("A  /  07", "#233747", "#ffce78", initialCopy.zoneASub),
+    zoneB: createDynamicLabel("B  /  12", "#233747", "#ffce78", initialCopy.zoneBSub),
+    arch: createDynamicLabel(initialCopy.archTitle, "#202b40", "#ffcf79", initialCopy.archSub),
+  };
+  activeWarehouseSigns = signs;
   const g=new T.Group(); g.name="Night shift toy distribution hall"; scene.add(g);
   const cladding=metal("#314354");
   const rib=metal("#263442");
@@ -274,8 +353,8 @@ export function warehouse(scene:T.Scene,seed:number) {
     }
     for(let y=.6;y<5;y+=.43) rounded(panels,shutter,x-Math.sign(x)*.29,y,28,.13,.17,9,.05);
   }
-  for(const [z,title,sub] of [[21,"A  /  07","PACKING    •    LOADING"],[-12,"B  /  12","STOCK    •    STORAGE"]] as const){
-    const sign=part(panels,panel(10,2.55),label(title,"#233747","#ffce78",sub),67.57,6.0,z);
+  for(const [z,signLabel] of [[21,signs.zoneA],[-12,signs.zoneB]] as const){
+    const sign=part(panels,panel(10,2.55),signLabel.material,67.57,6.0,z);
     sign.rotation.y=-Math.PI/2;
   }
   const roof=part(g,panel(143,110),metal("#141d2c"),-3,13,-2);
@@ -290,7 +369,7 @@ export function warehouse(scene:T.Scene,seed:number) {
   }
   const fillA=new T.PointLight("#a6ceff",68,39,1.6); fillA.position.set(32,8,19); g.add(fillA);
   const fillB=new T.PointLight("#ffd495",104,57,1.6); fillB.position.set(-5,9,25); g.add(fillB);
-  const storage=batchStatic(rack());
+  const storage=batchStatic(rack(signs.blocks.material,signs.sprint.material));
   const storagePoints=[
     {x:8,z:23,yaw:0,stocked:true},{x:17,z:23,yaw:0,stocked:true},{x:-4,z:23,yaw:0},{x:-15,z:23,yaw:0},
     {x:33,z:3,yaw:1.57,stocked:true},{x:33,z:-6,yaw:1.57},{x:31,z:-17,yaw:1.57},
@@ -300,7 +379,7 @@ export function warehouse(scene:T.Scene,seed:number) {
   ];
   createKitbashDressing(scene,{
     look:"stylized-cel",style:"custom",seed,
-    prefabs:{storage,robot:batchStatic(robot()),...(lowCore?{stock:lowCoreStock()}:{})},
+    prefabs:{storage,robot:batchStatic(robot()),...(lowCore?{stock:lowCoreStock(signs.blocks.material,signs.sprint.material)}:{})},
     sampleHeight:()=>-.09,distantSkyline:false,useInstancing:true,
     ...(lowCore ? { castShadow: false, outline: false } : {}),
     zones:[
@@ -318,7 +397,7 @@ export function warehouse(scene:T.Scene,seed:number) {
     rounded(finish,lamp,side*7.12,3.33,.35,.11,2,.045,.022);
   }
   rounded(finish,navy,0,4.68,0,14.7,1.1,.57,.19);
-  part(finish,panel(5.2,1.26),label("TOY DEPOT","#202b40","#ffcf79","START  /  FINISH"),-1.6,4.68,.3);
+  part(finish,panel(5.2,1.26),signs.arch.material,-1.6,4.68,.3);
   for(let i=0;i<14;i++) for(let row=0;row<2;row++){
     const tile=part(finish,panel(.95,.42),(i+row)%2?ivory:navy,(i-6.5)*.95,.022,(row-.5)*.42);
     tile.rotation.x=-Math.PI/2; tile.castShadow=false;
