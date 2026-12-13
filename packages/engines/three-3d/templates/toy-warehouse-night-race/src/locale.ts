@@ -66,6 +66,15 @@ export interface WarehouseCopy {
   readonly resultRestartHint: string;
   readonly unavailableText: string;
   readonly finishLineLabel: string;
+  readonly worldSigns: {
+    readonly blocksTitle: string;
+    readonly sprintTitle: string;
+    readonly toyBoxSub: string;
+    readonly zoneASub: string;
+    readonly zoneBSub: string;
+    readonly archTitle: string;
+    readonly archSub: string;
+  };
   readonly countdownStage1: string;
   readonly countdownWait: string;
   readonly countdownGo: string;
@@ -162,6 +171,15 @@ const COPY: Record<Locale, WarehouseCopy> = {
     resultRestartHint: "按 Enter 或 R 立刻开始新赛局",
     unavailableText: "当前设备无法开启 3D。请在支持 WebGL 2 的浏览器中打开。",
     finishLineLabel: "起点 / 终点",
+    worldSigns: {
+      blocksTitle: "积木",
+      sprintTitle: "冲刺",
+      toyBoxSub: "发条  /  玩具",
+      zoneASub: "打包    •    装车",
+      zoneBSub: "仓储    •    货区",
+      archTitle: "玩具总仓",
+      archSub: "起点  /  终点",
+    },
     countdownStage1: "立刻踩油门 · 冲刺起步！",
     countdownWait: "准备发车 · 倒数到 1 踩油门触发完美起步",
     countdownGo: "出发!",
@@ -273,6 +291,15 @@ const COPY: Record<Locale, WarehouseCopy> = {
     resultRestartHint: "Press Enter or R to start a new race",
     unavailableText: "3D graphics are unavailable on this device. Please open in a browser with WebGL 2 support.",
     finishLineLabel: "Start / Finish",
+    worldSigns: {
+      blocksTitle: "BLOCKS",
+      sprintTitle: "SPRINT",
+      toyBoxSub: "WIND-UP  /  TOYS",
+      zoneASub: "PACKING    •    LOADING",
+      zoneBSub: "STOCK    •    STORAGE",
+      archTitle: "TOY DEPOT",
+      archSub: "START  /  FINISH",
+    },
     countdownStage1: "Throttle now for a Rocket Start!",
     countdownWait: "Get ready · Hit throttle at 1→GO for Rocket Start",
     countdownGo: "GO!",

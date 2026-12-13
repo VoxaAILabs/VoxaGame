@@ -26,7 +26,7 @@ import {
   track,
   type ItemKind,
 } from "./race";
-import { floorTexture, warehouse } from "./art";
+import { floorTexture, updateWarehouseSigns, warehouse } from "./art";
 import { heroAppearance } from "./appearance";
 import { createItemSystem } from "./items";
 import { createArcadeAudio } from "./audio";
@@ -178,12 +178,14 @@ async function mount(renderer: T.WebGLRenderer) {
     },
   });
 
-  const finish = warehouse(scene, seed);
+  const finish = warehouse(scene, seed, getWarehouseCopy(currentLocale).worldSigns);
   const bus = new ContactBus();
   const audio = createArcadeAudio(bus, fleet[0]!.id);
   const hud = createRaceHud(currentLocale);
   onLocaleApplied = (nextLocale) => {
-    renderer.domElement.setAttribute("aria-label", getWarehouseCopy(nextLocale).canvasAria);
+    const nextCopy = getWarehouseCopy(nextLocale);
+    renderer.domElement.setAttribute("aria-label", nextCopy.canvasAria);
+    updateWarehouseSigns(nextCopy.worldSigns);
     hud.setLocale(nextLocale);
   };
 

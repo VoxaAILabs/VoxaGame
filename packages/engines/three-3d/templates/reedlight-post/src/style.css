@@ -24,7 +24,7 @@ button.primary:disabled { opacity: .67; cursor: progress; }
 .welcome { position: absolute; top: 49%; left: clamp(22px,5.8vw,104px); max-width: min(360px, 42vw); transform: translateY(-42%); }
 .welcome h1 { margin: 0; font: 760 clamp(40px,5.65vw,101px)/1.06 "Songti SC", "Noto Serif CJK SC", serif; letter-spacing: .02em; text-shadow: 0 4px 15px #153c3d6b; white-space: nowrap; }
 .subtitle { margin-top: 9px; font: 520 clamp(18px,2.2vw,34px)/1.12 "Songti SC", "Noto Serif CJK SC", Georgia, serif; letter-spacing: .12em; color: #efcc94; }
-.welcome p { margin: clamp(13px,3.1vh,30px) 0 22px; font-size: clamp(12px,1.6vw,16px); max-width: 275px; line-height: 1.62; color: var(--mist); }
+.welcome p { margin: clamp(13px,3.1vh,30px) 0 22px; font-size: clamp(12px,1.6vw,16px); max-width: 306px; line-height: 1.62; color: var(--mist); }
 .welcome button span:last-child { padding-left: 12px; }
 html[lang="en"] .welcome { max-width: min(470px, 48vw); }
 html[lang="en"] .welcome h1 { font: 760 clamp(34px,4.55vw,76px)/1.06 Georgia, "Times New Roman", serif; letter-spacing: .01em; }
