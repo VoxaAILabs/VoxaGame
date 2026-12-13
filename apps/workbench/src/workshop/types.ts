@@ -14,6 +14,7 @@ import type {
   WorkspaceMediaAssetPreview,
 } from "../types.js";
 import type { ArtBibleDraft, AssetsWorkshopCategory } from "../workshop-helpers.js";
+import { tr } from "../i18n/runtime-locale.js";
 
 export interface SlotImageDraft {
   prompt: string;
@@ -177,16 +178,28 @@ export function normalizeHexInput(raw: string, fallback: string): string {
 export function formatSlotImageErrorZh(rawMsg: string | undefined, errorCode?: string): string {
   const text = (rawMsg ?? "").trim();
   if (errorCode === "ASSET_ADOPTION_REJECTED" || /Decoded candidate aspect ratio/i.test(text)) {
-    return "采用失败：候选贴图的宽高比例与该槽位要求差异过大，请重新生成或调整尺寸后再采用。";
+    return tr(
+      "采用失败：候选贴图的宽高比例与该槽位要求差异过大，请重新生成或调整尺寸后再采用。",
+      "Adoption failed: the candidate image aspect ratio differs too much from this slot's requirement. Regenerate or resize it first.",
+    );
   }
   if (errorCode === "MANUAL_EDIT_CONFLICT" || /MANUAL_EDIT_CONFLICT/i.test(text)) {
-    return "采用失败：检测到外部编辑修改了工作区文件，请先处理冲突后再采用贴图。";
+    return tr(
+      "采用失败：检测到外部编辑修改了工作区文件，请先处理冲突后再采用贴图。",
+      "Adoption failed: external edits modified workspace files. Resolve the conflict before adopting.",
+    );
   }
   if (/贴图候选已过期|版本已变更|Stale revision/i.test(text)) {
-    return "该候选贴图已过期或项目已更新到新版本，请点击「重新生成」。";
+    return tr(
+      "该候选贴图已过期或项目已更新到新版本，请点击「重新生成」。",
+      "This candidate image expired or the project moved to a newer version. Click Regenerate.",
+    );
   }
-  if (text) return `操作未完成：${text}`;
-  return "未能完成贴图操作，请确认当前版本后重试。";
+  if (text) return tr(`操作未完成：${text}`, `Operation incomplete: ${text}`);
+  return tr(
+    "未能完成贴图操作，请确认当前版本后重试。",
+    "Could not complete the image action. Verify the current version and try again.",
+  );
 }
 
 export function formatAudioStageProvenanceBadge(item: AudioStageItem): string | null {
@@ -194,16 +207,16 @@ export function formatAudioStageProvenanceBadge(item: AudioStageItem): string | 
   if (prov?.badgeLabel?.trim()) return prov.badgeLabel.trim();
   if (prov?.actualSource === "built-in" || prov?.actualProvider === "pressmake-procedural") {
     if (prov.state === "fallback_preview" || prov.originExternalProviderName || prov.originExternalProvider) {
-      const origin = prov.originExternalProviderName || prov.originExternalProvider || "外部音频";
-      return `内置试听 · 原 ${origin} 任务未完成`;
+      const origin = prov.originExternalProviderName || prov.originExternalProvider || tr("外部音频", "External Audio");
+      return tr(`内置试听 · 原 ${origin} 任务未完成`, `Built-in Preview · ${origin} job unfinished`);
     }
-    return "内置音频";
+    return tr("内置音频", "Built-in Audio");
   }
   if (prov?.actualSource === "external" && (prov.actualProviderName || prov.actualProvider)) {
     const providerName = prov.actualProviderName || prov.actualProvider!;
-    return prov.state === "verified" ? `${providerName} · 已生成` : providerName;
+    return prov.state === "verified" ? tr(`${providerName} · 已生成`, `${providerName} · Generated`) : providerName;
   }
-  if (item.sourceKind === "sfx") return "内置音频";
+  if (item.sourceKind === "sfx") return tr("内置音频", "Built-in Audio");
   return null;
 }
 
@@ -220,15 +233,24 @@ export function mediaOperationStatus(result: {
     return result.userNotice.trim();
   }
   if (isVoxaGenerationFeatureDisabled(result.errorMessage)) {
-    return "3D 模型生成服务暂时不可用，请稍后再试，无需重复提交。";
+    return tr(
+      "3D 模型生成服务暂时不可用，请稍后再试，无需重复提交。",
+      "3D model generation service is temporarily unavailable. Please try again later without resubmitting.",
+    );
   }
   if (
     typeof result.errorMessage === "string" &&
     /no_more_concurrent_tasks|active-task limit|排队等待空位/i.test(result.errorMessage)
   ) {
     return result.outcome === "pending"
-      ? "当前 3D 生成通道已满（最多同时处理 2 个任务），正在排队等待空位，请稍候，无需重复提交"
-      : "3D 生成通道仍然繁忙，本次任务已结束，请稍后重新生成";
+      ? tr(
+          "当前 3D 生成通道已满（最多同时处理 2 个任务），正在排队等待空位，请稍候，无需重复提交",
+          "3D generation queue is full (max 2 concurrent jobs). Waiting in queue—no need to resubmit.",
+        )
+      : tr(
+          "3D 生成通道仍然繁忙，本次任务已结束，请稍后重新生成",
+          "3D generation queue is still busy. This task ended—please retry shortly.",
+        );
   }
   if (result.outcome === "pending") {
     const stats: string[] = [];
@@ -236,21 +258,26 @@ export function mediaOperationStatus(result: {
       stats.push(`${Math.round(result.progressPct)}%`);
     }
     if (typeof result.elapsedMs === "number" && Number.isFinite(result.elapsedMs) && result.elapsedMs >= 1000) {
-      stats.push(`已耗时 ${Math.round(result.elapsedMs / 1000)}s`);
+      stats.push(tr(`已耗时 ${Math.round(result.elapsedMs / 1000)}s`, `${Math.round(result.elapsedMs / 1000)}s elapsed`));
     }
-    const suffix = stats.length ? `（${stats.join(" · ")}）` : "";
+    const suffix = stats.length ? tr(`（${stats.join(" · ")}）`, ` (${stats.join(" · ")})`) : "";
     const stageBase = result.stageMessage?.trim()
       ? result.stageMessage.trim().replace(/\s*\(\d+%\)/g, "")
       : result.phase === "queued"
-        ? "排队等待空位，请稍候"
+        ? tr("排队等待空位，请稍候", "Queued for a slot, please wait")
         : result.phase === "exporting"
-          ? "正在导出模型"
+          ? tr("正在导出模型", "Exporting model")
           : result.phase === "generating"
-            ? "正在建模与贴图"
-            : "正在生成中";
-    const label = `${stageBase}${suffix}，完成后会第一时间提醒你`;
-    return result.errorMessage ? `${label}：${result.errorMessage}` : label;
+            ? tr("正在建模与贴图", "Generating mesh & textures")
+            : tr("正在生成中", "Generating");
+    const label = tr(
+      `${stageBase}${suffix}，完成后会第一时间提醒你`,
+      `${stageBase}${suffix} — we'll notify you as soon as it's ready`,
+    );
+    return result.errorMessage ? tr(`${label}：${result.errorMessage}`, `${label}: ${result.errorMessage}`) : label;
   }
-  const label = result.outcome === "unknown_outcome" ? "生成状态待确认" : "生成未完成";
-  return result.errorMessage ? `${label}：${result.errorMessage}` : label;
+  const label = result.outcome === "unknown_outcome"
+    ? tr("生成状态待确认", "Generation status pending confirmation")
+    : tr("生成未完成", "Generation incomplete");
+  return result.errorMessage ? tr(`${label}：${result.errorMessage}`, `${label}: ${result.errorMessage}`) : label;
 }

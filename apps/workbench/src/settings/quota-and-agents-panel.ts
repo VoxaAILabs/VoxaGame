@@ -11,12 +11,13 @@ import {
   getConnectedCustomLlmProvidersFrom,
   hasConfiguredByokProviderFrom,
 } from "./agent-persistence.js";
+import { tr } from "../i18n/runtime-locale.js";
 import {
-  AGENT_ENGINE_TITLES,
-  EFFORT_TOOLTIPS_ZH,
   FALLBACK_ANTIGRAVITY_MODELS,
   FALLBACK_CLAUDE_CODE_MODELS,
-  THINKING_SHORT_LABELS,
+  getAgentEngineTitle,
+  getEffortTooltip,
+  getThinkingShortLabel,
   type AgentOverviewRowSpec,
   type QuotaBarItem,
   type SettingsLocalState,
@@ -76,19 +77,19 @@ export function extractAntigravityQuotaBars(
 }
 
 export function formatQuotaWindowShort(rawWindow: unknown): string {
-  if (typeof rawWindow !== "string") return "配额";
+  if (typeof rawWindow !== "string") return tr("配额", "Quota");
   const trimmed = rawWindow.trim();
-  if (!trimmed) return "配额";
+  if (!trimmed) return tr("配额", "Quota");
   const lower = trimmed.toLowerCase();
-  if (lower.includes("week")) return "周";
+  if (lower.includes("week")) return tr("周", "Wk");
   if (lower.includes("5h")) return "5h";
-  if (lower.includes("24h") || lower.includes("day")) return "日";
+  if (lower.includes("24h") || lower.includes("day")) return tr("日", "Day");
   return trimmed;
 }
 
 export function normalizeQuotaItem(item: Partial<QuotaBarItem> | null | undefined): QuotaBarItem {
   const groupName = typeof item?.groupName === "string" && item.groupName.trim() ? item.groupName.trim() : "Quota";
-  const windowLabel = typeof item?.window === "string" && item.window.trim() ? item.window.trim() : "配额";
+  const windowLabel = typeof item?.window === "string" && item.window.trim() ? item.window.trim() : tr("配额", "Quota");
   const pct =
     typeof item?.pct === "number" && Number.isFinite(item.pct)
       ? Math.max(0, Math.min(100, Math.round(item.pct)))
@@ -105,7 +106,10 @@ export function createQuotaInlineNode(item: QuotaBarItem, includeGroup = false):
   const safe = normalizeQuotaItem(item);
   const wrap = document.createElement("div");
   wrap.className = "quota-inline";
-  wrap.title = `${safe.groupName} · ${safe.window} 剩余 ${safe.pct}%${safe.resetTime ? `（重置：${safe.resetTime}）` : ""}`;
+  wrap.title = tr(
+    `${safe.groupName} · ${safe.window} 剩余 ${safe.pct}%${safe.resetTime ? `（重置：${safe.resetTime}）` : ""}`,
+    `${safe.groupName} · ${safe.window} ${safe.pct}% left${safe.resetTime ? ` (resets: ${safe.resetTime})` : ""}`,
+  );
   const label = document.createElement("span");
   label.className = "quota-label";
   label.textContent = includeGroup
@@ -126,8 +130,11 @@ export function createQuotaMeterRightNode(item: QuotaBarItem): HTMLDivElement {
   const shortWin = formatQuotaWindowShort(safe.window);
   const meter = document.createElement("div");
   meter.className = "quota-meter-right";
-  meter.title = `${safe.groupName} · ${safe.window} 剩余 ${safe.pct}%${safe.resetTime ? `（重置：${safe.resetTime}）` : ""}`;
-  meter.setAttribute("aria-label", `${shortWin} 配额剩余 ${safe.pct}%`);
+  meter.title = tr(
+    `${safe.groupName} · ${safe.window} 剩余 ${safe.pct}%${safe.resetTime ? `（重置：${safe.resetTime}）` : ""}`,
+    `${safe.groupName} · ${safe.window} ${safe.pct}% left${safe.resetTime ? ` (resets: ${safe.resetTime})` : ""}`,
+  );
+  meter.setAttribute("aria-label", tr(`${shortWin} 配额剩余 ${safe.pct}%`, `${shortWin} quota ${safe.pct}% remaining`));
 
   const top = document.createElement("div");
   top.className = "quota-meter-top";
@@ -226,28 +233,31 @@ export function createAgentsPanelController(
   async function setDefaultConversationEngine(engine: AiEngineMode): Promise<void> {
     if (engine === "codex-cli") {
       if (dom.chkCodexEnabled) dom.chkCodexEnabled.checked = true;
+      const model = dom.selCodexModel?.value || settingsState.aiSettings.codex.modelId || tr("默认模型", "Default Model");
       await callbacks.persistAgentSettingsNow({
         overrideActiveEngine: "codex-cli",
         refreshCaps: true,
-        toast: `已设为默认对话大脑：Codex CLI（${dom.selCodexModel?.value || settingsState.aiSettings.codex.modelId || "默认模型"}）`,
+        toast: tr(`已设为默认对话大脑：Codex CLI（${model}）`, `Set default dialogue brain: Codex CLI (${model})`),
       });
       return;
     }
     if (engine === "claude-code") {
       if (dom.chkClaudeEnabled) dom.chkClaudeEnabled.checked = true;
+      const model = dom.selClaudeModel?.value || settingsState.aiSettings.claudeCode?.modelId || tr("默认模型", "Default Model");
       await callbacks.persistAgentSettingsNow({
         overrideActiveEngine: "claude-code",
         refreshCaps: true,
-        toast: `已设为默认对话大脑：Claude Code CLI（${dom.selClaudeModel?.value || settingsState.aiSettings.claudeCode?.modelId || "默认模型"}）`,
+        toast: tr(`已设为默认对话大脑：Claude Code CLI（${model}）`, `Set default dialogue brain: Claude Code CLI (${model})`),
       });
       return;
     }
     if (engine === "acp-cli") {
       if (dom.chkAntigravityEnabled) dom.chkAntigravityEnabled.checked = true;
+      const model = dom.selAntigravityModel?.value || getAntigravitySettingsFrom(settingsState.aiSettings).modelId || tr("默认模型", "Default Model");
       await callbacks.persistAgentSettingsNow({
         overrideActiveEngine: "acp-cli",
         refreshCaps: true,
-        toast: `已设为默认对话大脑：Antigravity CLI（${dom.selAntigravityModel?.value || getAntigravitySettingsFrom(settingsState.aiSettings).modelId || "默认模型"}）`,
+        toast: tr(`已设为默认对话大脑：Antigravity CLI（${model}）`, `Set default dialogue brain: Antigravity CLI (${model})`),
       });
       return;
     }
@@ -259,7 +269,7 @@ export function createAgentsPanelController(
       try {
         await callbacks.persistPendingByokSecretIfPresent(targetProviderId);
       } catch (err) {
-        shell.showToast(`保存 Key 失败：${err instanceof Error ? err.message : String(err)}`);
+        shell.showToast(tr(`保存 Key 失败：${err instanceof Error ? err.message : String(err)}`, `Failed to save key: ${err instanceof Error ? err.message : String(err)}`));
         return;
       }
     } else if (!hasConfiguredByokProviderFrom(settingsState.aiSettings, localState.configuredProviders, targetProviderId)) {
@@ -280,15 +290,19 @@ export function createAgentsPanelController(
     if (!hasConfiguredByokProviderFrom(settingsState.aiSettings, localState.configuredProviders, targetProviderId)) {
       callbacks.openAgentDetail("pi-byok");
       dom.inpByokSecret?.focus();
-      shell.showToast("请先粘贴 API Key，再设为默认引擎");
+      shell.showToast(tr("请先粘贴 API Key，再设为默认引擎", "Paste an API key first before setting as default engine"));
       return;
     }
 
+    const chosenModel = dom.inpByokModel?.value.trim() || targetPreset?.defaultModelId || settingsState.aiSettings.byok.modelId;
     await callbacks.persistAgentSettingsNow({
       overrideActiveEngine: "pi-byok",
       promoteSelectedByok: true,
       refreshCaps: true,
-      toast: `已设为默认对话大脑：${targetPreset?.displayName ?? targetProviderId}（${dom.inpByokModel?.value.trim() || targetPreset?.defaultModelId || settingsState.aiSettings.byok.modelId}）`,
+      toast: tr(
+        `已设为默认对话大脑：${targetPreset?.displayName ?? targetProviderId}（${chosenModel}）`,
+        `Set default dialogue brain: ${targetPreset?.displayName ?? targetProviderId} (${chosenModel})`,
+      ),
     });
   }
 
@@ -297,7 +311,7 @@ export function createAgentsPanelController(
     const setDefaultBtn = document.getElementById("btn-agent-set-default") as HTMLButtonElement | null;
     const engine = localState.agentEngineTab;
     if (titleEl) {
-      titleEl.textContent = AGENT_ENGINE_TITLES[engine];
+      titleEl.textContent = getAgentEngineTitle(engine);
     }
     if (!setDefaultBtn) return;
     const activeEngine = settingsState.aiSettings.activeEngine;
@@ -319,7 +333,7 @@ export function createAgentsPanelController(
     }
     setDefaultBtn.disabled = isCurrentDefault;
     setDefaultBtn.className = isCurrentDefault ? "outline-btn" : "primary-btn";
-    setDefaultBtn.textContent = isCurrentDefault ? "当前默认引擎" : "设为默认引擎";
+    setDefaultBtn.textContent = isCurrentDefault ? tr("当前默认引擎", "Current Default") : tr("设为默认引擎", "Set as Default");
   }
 
   function renderAgentOverviewList(): void {
@@ -355,14 +369,14 @@ export function createAgentsPanelController(
         ready: agReady,
         needsLogin: Boolean(agSt?.found && agSt.compatible && !agSt.signedIn),
         statusLine: !agSt
-          ? "检测中…"
+          ? tr("检测中…", "Checking…")
           : agReady
-            ? `${agSt.models.find((m) => m.id === agSettings.modelId)?.displayName ?? agSettings.modelId ?? "默认模型"}${agSettings.effort ? ` · ${THINKING_SHORT_LABELS[agSettings.effort] ?? agSettings.effort}` : ""}${!agSettings.enabled ? " · 已停用" : ""}`
+            ? `${agSt.models.find((m) => m.id === agSettings.modelId)?.displayName ?? agSettings.modelId ?? tr("默认模型", "Default Model")}${agSettings.effort ? ` · ${getThinkingShortLabel(agSettings.effort)}` : ""}${!agSettings.enabled ? tr(" · 已停用", " · Disabled") : ""}`
             : agSt.found && !agSt.compatible
-              ? `版本不兼容 (${agSt.version ?? ""})`
+              ? tr(`版本不兼容 (${agSt.version ?? ""})`, `Incompatible version (${agSt.version ?? ""})`)
               : agSt.found && !agSt.signedIn
-                ? "待登录 · 在终端运行 agy auth login"
-                : "未安装 · 点击查看配置指引",
+                ? tr("待登录 · 在终端运行 agy auth login", "Sign-in required · Run agy auth login in terminal")
+                : tr("未安装 · 点击查看配置指引", "Not installed · Click for setup guide"),
         quotaItems: extractAntigravityQuotaBars(agSt, agSettings.modelId ?? "", 2),
       },
       {
@@ -374,14 +388,14 @@ export function createAgentsPanelController(
         ready: codexReady,
         needsLogin: Boolean(codexSt?.found && codexSt.compatible && !codexSt.signedIn),
         statusLine: !codexSt
-          ? "检测中…"
+          ? tr("检测中…", "Checking…")
           : codexReady
-            ? `${codexSt.models.find((m) => m.id === settingsState.aiSettings.codex.modelId)?.displayName ?? settingsState.aiSettings.codex.modelId ?? "默认模型"}${settingsState.aiSettings.codex.reasoningEffort ? ` · ${THINKING_SHORT_LABELS[settingsState.aiSettings.codex.reasoningEffort] ?? settingsState.aiSettings.codex.reasoningEffort}` : ""}${!settingsState.aiSettings.codex.enabled ? " · 已停用" : " · 本机已就绪"}`
+            ? `${codexSt.models.find((m) => m.id === settingsState.aiSettings.codex.modelId)?.displayName ?? settingsState.aiSettings.codex.modelId ?? tr("默认模型", "Default Model")}${settingsState.aiSettings.codex.reasoningEffort ? ` · ${getThinkingShortLabel(settingsState.aiSettings.codex.reasoningEffort)}` : ""}${!settingsState.aiSettings.codex.enabled ? tr(" · 已停用", " · Disabled") : tr(" · 本机已就绪", " · Local ready")}`
             : codexSt.found && !codexSt.compatible
-              ? `版本不兼容 (${codexSt.version ?? ""})`
+              ? tr(`版本不兼容 (${codexSt.version ?? ""})`, `Incompatible version (${codexSt.version ?? ""})`)
               : codexSt.found && !codexSt.signedIn
-                ? "待登录 · 在终端运行 codex login"
-                : "未安装 · 点击查看配置指引",
+                ? tr("待登录 · 在终端运行 codex login", "Sign-in required · Run codex login in terminal")
+                : tr("未安装 · 点击查看配置指引", "Not installed · Click for setup guide"),
       },
       {
         engine: "claude-code",
@@ -392,21 +406,21 @@ export function createAgentsPanelController(
         ready: claudeReady,
         needsLogin: Boolean(claudeSt?.found && claudeSt.compatible && !claudeSt.signedIn),
         statusLine: !claudeSt
-          ? "检测中…"
+          ? tr("检测中…", "Checking…")
           : claudeReady
-            ? `${claudeSt.models.find((m) => m.id === settingsState.aiSettings.claudeCode?.modelId)?.displayName ?? settingsState.aiSettings.claudeCode?.modelId ?? "默认模型"}${settingsState.aiSettings.claudeCode?.effort ? ` · ${THINKING_SHORT_LABELS[settingsState.aiSettings.claudeCode.effort] ?? settingsState.aiSettings.claudeCode.effort}` : ""}${!settingsState.aiSettings.claudeCode?.enabled ? " · 已停用" : " · 本机已就绪"}`
+            ? `${claudeSt.models.find((m) => m.id === settingsState.aiSettings.claudeCode?.modelId)?.displayName ?? settingsState.aiSettings.claudeCode?.modelId ?? tr("默认模型", "Default Model")}${settingsState.aiSettings.claudeCode?.effort ? ` · ${getThinkingShortLabel(settingsState.aiSettings.claudeCode.effort)}` : ""}${!settingsState.aiSettings.claudeCode?.enabled ? tr(" · 已停用", " · Disabled") : tr(" · 本机已就绪", " · Local ready")}`
             : claudeSt.found && !claudeSt.compatible
-              ? `版本不兼容 (${claudeSt.version ?? ""})`
+              ? tr(`版本不兼容 (${claudeSt.version ?? ""})`, `Incompatible version (${claudeSt.version ?? ""})`)
               : claudeSt.found && !claudeSt.signedIn
-                ? "待登录 · 在终端运行 claude login"
-                : "未安装 · 点击查看配置指引",
+                ? tr("待登录 · 在终端运行 claude login", "Sign-in required · Run claude login in terminal")
+                : tr("未安装 · 点击查看配置指引", "Not installed · Click for setup guide"),
       },
     ];
 
     const byokRowSpec: AgentOverviewRowSpec = {
       engine: "pi-byok",
       brand: "byok",
-      title: "自带 API Key",
+      title: tr("自带 API Key", "API Key (BYOK)"),
       isDefault: activeEngine === "pi-byok" && callbacks.isAiReady(),
       enabled: activeEngine === "pi-byok" && callbacks.isAiReady(),
       ready: byokReady,
@@ -416,9 +430,12 @@ export function createAgentsPanelController(
           return getActiveConversationModelSummaryFrom(settingsState.aiSettings, localState);
         }
         if (byokConfiguredCount > 0) {
-          return `已配置 ${byokConfiguredCount} 个服务商 · OpenAI / Gemini / DeepSeek`;
+          return tr(
+            `已配置 ${byokConfiguredCount} 个服务商 · OpenAI / Gemini / DeepSeek`,
+            `${byokConfiguredCount} configured · OpenAI / Gemini / DeepSeek`,
+          );
         }
-        return "OpenAI / Gemini / Claude / DeepSeek 或自定义网关";
+        return tr("OpenAI / Gemini / Claude / DeepSeek 或自定义网关", "OpenAI / Gemini / Claude / DeepSeek or custom gateway");
       })(),
     };
 
@@ -429,7 +446,7 @@ export function createAgentsPanelController(
       if (item.isDefault) row.dataset.isDefault = "true";
       row.tabIndex = 0;
       row.setAttribute("role", "button");
-      row.setAttribute("aria-label", `配置 ${item.title}`);
+      row.setAttribute("aria-label", tr(`配置 ${item.title}`, `Configure ${item.title}`));
 
       const left = document.createElement("div");
       left.className = "settings-row-left";
@@ -469,14 +486,14 @@ export function createAgentsPanelController(
       if (item.isDefault) {
         const defPill = document.createElement("span");
         defPill.className = "settings-default-pill";
-        defPill.textContent = "默认";
+        defPill.textContent = tr("默认", "Default");
         right.appendChild(defPill);
       } else if (item.ready) {
         const setDefaultBtn = document.createElement("button");
         setDefaultBtn.type = "button";
         setDefaultBtn.className = "settings-set-default-btn";
-        setDefaultBtn.textContent = "设为默认";
-        setDefaultBtn.setAttribute("aria-label", `将 ${item.title} 设为默认对话大脑`);
+        setDefaultBtn.textContent = tr("设为默认", "Set Default");
+        setDefaultBtn.setAttribute("aria-label", tr(`将 ${item.title} 设为默认对话大脑`, `Set ${item.title} as default dialogue brain`));
         setDefaultBtn.addEventListener("click", (ev) => {
           ev.stopPropagation();
           callbacks.markInteraction();
@@ -489,8 +506,8 @@ export function createAgentsPanelController(
         const actBtn = document.createElement("button");
         actBtn.type = "button";
         actBtn.className = "settings-connect-btn";
-        actBtn.textContent = item.needsLogin ? "登录" : "配置";
-        actBtn.setAttribute("aria-label", item.needsLogin ? `登录 ${item.title}` : `配置 ${item.title}`);
+        actBtn.textContent = item.needsLogin ? tr("登录", "Sign In") : tr("配置", "Configure");
+        actBtn.setAttribute("aria-label", item.needsLogin ? tr(`登录 ${item.title}`, `Sign in to ${item.title}`) : tr(`配置 ${item.title}`, `Configure ${item.title}`));
         actBtn.addEventListener("click", (ev) => {
           ev.stopPropagation();
           callbacks.markInteraction();
@@ -528,7 +545,7 @@ export function createAgentsPanelController(
     subSection.className = "settings-section-block";
     const subCaption = document.createElement("div");
     subCaption.className = "settings-section-caption";
-    subCaption.textContent = "本机订阅";
+    subCaption.textContent = tr("本机订阅", "Local Subscriptions");
     const subCard = document.createElement("div");
     subCard.className = "settings-group-card";
     for (const item of localSubscriptionRows) {
@@ -540,7 +557,7 @@ export function createAgentsPanelController(
     keySection.className = "settings-section-block";
     const keyCaption = document.createElement("div");
     keyCaption.className = "settings-section-caption";
-    keyCaption.textContent = "API Key 与指令";
+    keyCaption.textContent = tr("API Key 与指令", "API Keys & Instructions");
     const keyCard = document.createElement("div");
     keyCard.className = "settings-group-card";
     keyCard.appendChild(buildEngineRow(byokRowSpec));
@@ -550,7 +567,7 @@ export function createAgentsPanelController(
     instrRow.dataset.overviewAction = "global-instructions";
     instrRow.tabIndex = 0;
     instrRow.setAttribute("role", "button");
-    instrRow.setAttribute("aria-label", "配置全局创作指令");
+    instrRow.setAttribute("aria-label", tr("配置全局创作指令", "Configure global creation instructions"));
 
     const instrLeft = document.createElement("div");
     instrLeft.className = "settings-row-left";
@@ -559,16 +576,16 @@ export function createAgentsPanelController(
     instrText.className = "settings-row-text";
     const instrTitle = document.createElement("strong");
     instrTitle.className = "settings-row-title";
-    instrTitle.textContent = "全局创作指令";
+    instrTitle.textContent = tr("全局创作指令", "Global Creation Instructions");
     const instrSub = document.createElement("span");
     instrSub.className = "settings-row-sub";
     const savedInstr = (settingsState.aiSettings.customInstructions ?? "").trim();
     if (savedInstr) {
       const firstLine = savedInstr.split(/\r?\n/, 1)[0]?.trim() ?? "";
       const preview = firstLine.length > 36 ? `${firstLine.slice(0, 36)}…` : firstLine;
-      instrSub.textContent = `已配置（${savedInstr.length} 字）· ${preview}`;
+      instrSub.textContent = tr(`已配置（${savedInstr.length} 字）· ${preview}`, `Configured (${savedInstr.length} chars) · ${preview}`);
     } else {
-      instrSub.textContent = "设定语言偏好、画风倾向与双端手感规则";
+      instrSub.textContent = tr("设定语言偏好、画风倾向与双端手感规则", "Set language preference, art style tendencies, and desktop/mobile feel rules");
     }
     instrText.append(instrTitle, instrSub);
     instrLeft.append(instrMark, instrText);
@@ -622,7 +639,7 @@ export function createAgentsPanelController(
     const options = ["", ...levels].map((level) => {
       const option = document.createElement("option");
       option.value = level;
-      option.textContent = level ? `${THINKING_SHORT_LABELS[level] ?? level} (${level})` : "自动";
+      option.textContent = level ? `${getThinkingShortLabel(level)} (${level})` : tr("自动", "Auto");
       return option;
     });
     dom.selCodexEffort.replaceChildren(...options);
@@ -636,20 +653,23 @@ export function createAgentsPanelController(
     const selectedMcp = new Set(initial?.allowedMcpServers ?? renderedMcp.filter((el) => el.checked).map((el) => el.value));
     const st = localState.codexStatus;
     if (!st) {
-      dom.codexStatusTitle.textContent = "正在检测本机 Codex CLI…";
-      dom.codexStatusDetail.textContent = "自动复用本机已登录的 Codex / ChatGPT 订阅，绝不读取或复制凭据。";
+      dom.codexStatusTitle.textContent = tr("正在检测本机 Codex CLI…", "Detecting local Codex CLI…");
+      dom.codexStatusDetail.textContent = tr("自动复用本机已登录的 Codex / ChatGPT 订阅，绝不读取或复制凭据。", "Reuses your locally signed-in Codex / ChatGPT subscription without reading or copying credentials.");
     } else if (!st.found) {
-      dom.codexStatusTitle.textContent = "未检测到本机 Codex CLI";
-      dom.codexStatusDetail.textContent = st.diagnostic ?? "请先安装 Codex 桌面端或 npm i -g @openai/codex。";
+      dom.codexStatusTitle.textContent = tr("未检测到本机 Codex CLI", "Local Codex CLI Not Detected");
+      dom.codexStatusDetail.textContent = st.diagnostic ?? tr("请先安装 Codex 桌面端或 npm i -g @openai/codex。", "Install Codex Desktop or run `npm i -g @openai/codex`.");
     } else if (!st.compatible) {
-      dom.codexStatusTitle.textContent = `检测到 Codex ${st.version ?? ""}（协议不兼容）`;
-      dom.codexStatusDetail.textContent = st.diagnostic ?? "请升级 Codex CLI 后点击重新检测。";
+      dom.codexStatusTitle.textContent = tr(`检测到 Codex ${st.version ?? ""}（协议不兼容）`, `Codex ${st.version ?? ""} Detected (Incompatible Protocol)`);
+      dom.codexStatusDetail.textContent = st.diagnostic ?? tr("请升级 Codex CLI 后点击重新检测。", "Upgrade Codex CLI and click Re-check.");
     } else if (!st.signedIn) {
-      dom.codexStatusTitle.textContent = `已检测到 Codex ${st.version ?? ""}（待登录）`;
-      dom.codexStatusDetail.textContent = st.diagnostic ?? "请在终端执行 `codex login` 登录后点击重新检测。";
+      dom.codexStatusTitle.textContent = tr(`已检测到 Codex ${st.version ?? ""}（待登录）`, `Codex ${st.version ?? ""} Detected (Sign-in Required)`);
+      dom.codexStatusDetail.textContent = st.diagnostic ?? tr("请在终端执行 `codex login` 登录后点击重新检测。", "Run `codex login` in your terminal, then click Re-check.");
     } else {
-      dom.codexStatusTitle.textContent = `已就绪 · Codex ${st.version ?? ""}${st.accountEmail ? ` (${st.accountEmail})` : ""}`;
-      dom.codexStatusDetail.textContent = `可执行路径：${st.binaryPath ?? ""} · 共发现 ${st.models.length} 个模型 · 支持原生自动生图`;
+      dom.codexStatusTitle.textContent = tr(`已就绪 · Codex ${st.version ?? ""}${st.accountEmail ? ` (${st.accountEmail})` : ""}`, `Ready · Codex ${st.version ?? ""}${st.accountEmail ? ` (${st.accountEmail})` : ""}`);
+      dom.codexStatusDetail.textContent = tr(
+        `可执行路径：${st.binaryPath ?? ""} · 共发现 ${st.models.length} 个模型 · 支持原生自动生图`,
+        `Executable: ${st.binaryPath ?? ""} · ${st.models.length} models discovered · Native image gen supported`,
+      );
     }
 
     dom.selCodexModel.innerHTML = "";
@@ -657,7 +677,7 @@ export function createAgentsPanelController(
     if (modelId && !models.some((model) => model.id === modelId)) {
       models.unshift({ id: modelId, displayName: modelId, reasoningEfforts: [], serviceTiers: [] });
     }
-    if (!models.length) models.push({ id: "gpt-6.2-sol", displayName: "默认模型", reasoningEfforts: [], serviceTiers: [] });
+    if (!models.length) models.push({ id: "gpt-6.2-sol", displayName: tr("默认模型", "Default Model"), reasoningEfforts: [], serviceTiers: [] });
     for (const m of models) {
       const opt = document.createElement("option");
       opt.value = m.id;
@@ -673,7 +693,7 @@ export function createAgentsPanelController(
     if (caps?.apps) capLabels.push("Apps");
     if (caps?.hooks) capLabels.push("Hooks");
     if (caps?.multiAgent) capLabels.push("Multi-Agent");
-    dom.codexCapabilitiesBadge.textContent = capLabels.length ? capLabels.join(" · ") : "标准能力";
+    dom.codexCapabilitiesBadge.textContent = capLabels.length ? capLabels.join(" · ") : tr("标准能力", "Standard");
 
     const allNames = Array.from(new Set([
       ...(st?.discoveredMcpServers ?? []), ...renderedMcp.map((el) => el.value), ...selectedMcp,
@@ -682,7 +702,7 @@ export function createAgentsPanelController(
     if (allNames.length === 0) {
       const empty = document.createElement("span");
       empty.className = "agent-muted";
-      empty.textContent = "未在本机 Codex 配置中发现外部 MCP 服务器（所有外部 MCP 默认保持关闭）。";
+      empty.textContent = tr("未在本机 Codex 配置中发现外部 MCP 服务器（所有外部 MCP 默认保持关闭）。", "No external MCP servers found in local Codex config (all external MCPs stay off by default).");
       dom.codexMcpList.appendChild(empty);
     } else {
       for (const name of allNames) {
@@ -706,7 +726,7 @@ export function createAgentsPanelController(
   async function probeCodexSettings(forceRefresh = false): Promise<void> {
     const sequence = ++localState.codexProbeSequence;
     const binaryPath = dom.inpCodexBinary.value.trim();
-    dom.codexStatusTitle.textContent = "正在检测本机 Codex CLI…";
+    dom.codexStatusTitle.textContent = tr("正在检测本机 Codex CLI…", "Detecting local Codex CLI…");
     const isCurrent = () => sequence === localState.codexProbeSequence &&
       dom.aiSettingsModal.classList.contains("open") && dom.inpCodexBinary.value.trim() === binaryPath;
     try {
@@ -720,7 +740,7 @@ export function createAgentsPanelController(
       callbacks.renderProvidersIfOpen();
     } catch (err) {
       if (!isCurrent()) return;
-      dom.codexStatusTitle.textContent = "检测失败";
+      dom.codexStatusTitle.textContent = tr("检测失败", "Detection Failed");
       dom.codexStatusDetail.textContent = err instanceof Error ? err.message : String(err);
     }
   }
@@ -743,22 +763,25 @@ export function createAgentsPanelController(
       (localState.claudeModelEdited ? dom.selClaudeModel.value : settingsState.aiSettings.claudeCode?.modelId ?? "");
     const st = localState.claudeStatus;
     if (!st) {
-      dom.claudeStatusTitle.textContent = "正在检测本机 Claude Code CLI…";
-      dom.claudeStatusDetail.textContent = "自动检测本机 `claude` CLI 版本与登录状态，绝不读取或复制凭据。";
+      dom.claudeStatusTitle.textContent = tr("正在检测本机 Claude Code CLI…", "Detecting local Claude Code CLI…");
+      dom.claudeStatusDetail.textContent = tr("自动检测本机 `claude` CLI 版本与登录状态，绝不读取或复制凭据。", "Checks local `claude` CLI version and sign-in status without reading or copying credentials.");
     } else if (!st.found) {
-      dom.claudeStatusTitle.textContent = "未检测到本机 Claude Code CLI";
+      dom.claudeStatusTitle.textContent = tr("未检测到本机 Claude Code CLI", "Local Claude Code CLI Not Detected");
       dom.claudeStatusDetail.textContent =
-        st.diagnostic ?? "请先安装 Claude Code CLI（npm i -g @anthropic-ai/claude-code），或下方填写自定义路径。";
+        st.diagnostic ?? tr("请先安装 Claude Code CLI（npm i -g @anthropic-ai/claude-code），或下方填写自定义路径。", "Install Claude Code CLI (`npm i -g @anthropic-ai/claude-code`) or specify a custom path below.");
     } else if (!st.compatible) {
-      dom.claudeStatusTitle.textContent = `检测到 Claude Code ${st.version ?? ""}（协议不兼容）`;
-      dom.claudeStatusDetail.textContent = st.diagnostic ?? "请升级 Claude Code CLI 后点击重新检测。";
+      dom.claudeStatusTitle.textContent = tr(`检测到 Claude Code ${st.version ?? ""}（协议不兼容）`, `Claude Code ${st.version ?? ""} Detected (Incompatible Protocol)`);
+      dom.claudeStatusDetail.textContent = st.diagnostic ?? tr("请升级 Claude Code CLI 后点击重新检测。", "Upgrade Claude Code CLI and click Re-check.");
     } else if (!st.signedIn) {
-      dom.claudeStatusTitle.textContent = `已检测到 Claude Code ${st.version ?? ""}（待登录）`;
-      dom.claudeStatusDetail.textContent = st.diagnostic ?? "请在终端执行 `claude login` 登录后点击重新检测。";
+      dom.claudeStatusTitle.textContent = tr(`已检测到 Claude Code ${st.version ?? ""}（待登录）`, `Claude Code ${st.version ?? ""} Detected (Sign-in Required)`);
+      dom.claudeStatusDetail.textContent = st.diagnostic ?? tr("请在终端执行 `claude login` 登录后点击重新检测。", "Run `claude login` in your terminal, then click Re-check.");
     } else {
       const acct = [st.accountEmail, st.subscriptionType].filter(Boolean).join(" · ");
-      dom.claudeStatusTitle.textContent = `已就绪 · Claude Code ${st.version ?? ""}${acct ? ` (${acct})` : ""}`;
-      dom.claudeStatusDetail.textContent = `可执行路径：${st.binaryPath ?? ""} · 共发现 ${st.models.length || FALLBACK_CLAUDE_CODE_MODELS.length} 个可用模型`;
+      dom.claudeStatusTitle.textContent = tr(`已就绪 · Claude Code ${st.version ?? ""}${acct ? ` (${acct})` : ""}`, `Ready · Claude Code ${st.version ?? ""}${acct ? ` (${acct})` : ""}`);
+      dom.claudeStatusDetail.textContent = tr(
+        `可执行路径：${st.binaryPath ?? ""} · 共发现 ${st.models.length || FALLBACK_CLAUDE_CODE_MODELS.length} 个可用模型`,
+        `Executable: ${st.binaryPath ?? ""} · ${st.models.length || FALLBACK_CLAUDE_CODE_MODELS.length} models available`,
+      );
     }
 
     dom.selClaudeModel.innerHTML = "";
@@ -782,12 +805,12 @@ export function createAgentsPanelController(
 
   async function probeClaudeCodeSettings(forceRefresh = false): Promise<void> {
     if (typeof desktop.probeClaudeCodeStatus !== "function") {
-      dom.claudeStatusTitle.textContent = "当前宿主暂未启用 Claude Code CLI 检测";
+      dom.claudeStatusTitle.textContent = tr("当前宿主暂未启用 Claude Code CLI 检测", "Claude Code CLI detection is not enabled in this host");
       return;
     }
     const sequence = ++localState.claudeProbeSequence;
     const binaryPath = dom.inpClaudeBinary.value.trim();
-    dom.claudeStatusTitle.textContent = "正在检测本机 Claude Code CLI…";
+    dom.claudeStatusTitle.textContent = tr("正在检测本机 Claude Code CLI…", "Detecting local Claude Code CLI…");
     const isCurrent = () =>
       sequence === localState.claudeProbeSequence &&
       dom.aiSettingsModal.classList.contains("open") &&
@@ -803,7 +826,7 @@ export function createAgentsPanelController(
       callbacks.renderProvidersIfOpen();
     } catch (err) {
       if (!isCurrent()) return;
-      dom.claudeStatusTitle.textContent = "检测失败";
+      dom.claudeStatusTitle.textContent = tr("检测失败", "Detection Failed");
       dom.claudeStatusDetail.textContent = err instanceof Error ? err.message : String(err);
     }
   }
@@ -822,20 +845,20 @@ export function createAgentsPanelController(
     if (supported.length === 0) {
       const note = document.createElement("span");
       note.className = "agent-muted";
-      note.textContent = "当前模型不支持调节推理力度";
+      note.textContent = tr("当前模型不支持调节推理力度", "This model does not support reasoning effort control");
       dom.antigravityEffortPills.appendChild(note);
       return;
     }
     const opts = [
-      { value: "", label: "自动" },
-      ...supported.map((v) => ({ value: v, label: THINKING_SHORT_LABELS[v] ?? v })),
+      { value: "", label: tr("自动", "Auto") },
+      ...supported.map((v) => ({ value: v, label: getThinkingShortLabel(v) })),
     ];
     for (const opt of opts) {
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "switcher-thinking-pill";
       btn.dataset.antigravityEffort = opt.value;
-      btn.title = EFFORT_TOOLTIPS_ZH[opt.value] ?? opt.value;
+      btn.title = getEffortTooltip(opt.value);
       const active = localState.antigravityEffortDraft === opt.value;
       btn.classList.toggle("active", active);
       btn.setAttribute("aria-checked", String(active));
@@ -857,25 +880,28 @@ export function createAgentsPanelController(
         : getAntigravitySettingsFrom(settingsState.aiSettings).modelId ?? "");
     const st = localState.antigravityStatus;
     if (!st) {
-      dom.antigravityStatusTitle.textContent = "正在检测本机 Antigravity CLI…";
+      dom.antigravityStatusTitle.textContent = tr("正在检测本机 Antigravity CLI…", "Detecting local Antigravity CLI…");
       dom.antigravityStatusDetail.textContent =
-        "自动检测本机 `agy` CLI 版本、ACP 协议与登录状态，绝不读取或复制凭据。";
+        tr("自动检测本机 `agy` CLI 版本、ACP 协议与登录状态，绝不读取或复制凭据。", "Checks local `agy` CLI version, ACP protocol, and sign-in status without reading or copying credentials.");
     } else if (!st.found) {
-      dom.antigravityStatusTitle.textContent = "未检测到本机 Antigravity CLI";
+      dom.antigravityStatusTitle.textContent = tr("未检测到本机 Antigravity CLI", "Local Antigravity CLI Not Detected");
       dom.antigravityStatusDetail.textContent =
-        st.diagnostic ?? "请先安装 Google Antigravity CLI（`agy`），或在下方填写自定义可执行路径。";
+        st.diagnostic ?? tr("请先安装 Google Antigravity CLI（`agy`），或在下方填写自定义可执行路径。", "Install Google Antigravity CLI (`agy`) or enter a custom executable path below.");
     } else if (!st.compatible) {
-      dom.antigravityStatusTitle.textContent = `检测到 Antigravity ${st.version ?? ""}（协议不兼容）`;
+      dom.antigravityStatusTitle.textContent = tr(`检测到 Antigravity ${st.version ?? ""}（协议不兼容）`, `Antigravity ${st.version ?? ""} Detected (Incompatible Protocol)`);
       dom.antigravityStatusDetail.textContent =
-        st.diagnostic ?? "请升级 Antigravity CLI 至支持 ACP v1 与 `--process-per-session` 的版本后重新检测。";
+        st.diagnostic ?? tr("请升级 Antigravity CLI 至支持 ACP v1 与 `--process-per-session` 的版本后重新检测。", "Upgrade Antigravity CLI to a version supporting ACP v1 and `--process-per-session`, then Re-check.");
     } else if (!st.signedIn) {
-      dom.antigravityStatusTitle.textContent = `已检测到 Antigravity ${st.version ?? ""}（待登录）`;
+      dom.antigravityStatusTitle.textContent = tr(`已检测到 Antigravity ${st.version ?? ""}（待登录）`, `Antigravity ${st.version ?? ""} Detected (Sign-in Required)`);
       dom.antigravityStatusDetail.textContent =
-        st.diagnostic ?? "请在终端运行 `agy auth login` 完成登录后点击重新检测。";
+        st.diagnostic ?? tr("请在终端运行 `agy auth login` 完成登录后点击重新检测。", "Run `agy auth login` in your terminal, then click Re-check.");
     } else {
       const tier = st.tierName ? ` (${st.tierName})` : "";
-      dom.antigravityStatusTitle.textContent = `已就绪 · Antigravity ${st.version ?? ""}${tier}`;
-      dom.antigravityStatusDetail.textContent = `可执行路径：${st.binaryPath ?? ""} · 共发现 ${st.models.length || FALLBACK_ANTIGRAVITY_MODELS.length} 个可用模型`;
+      dom.antigravityStatusTitle.textContent = tr(`已就绪 · Antigravity ${st.version ?? ""}${tier}`, `Ready · Antigravity ${st.version ?? ""}${tier}`);
+      dom.antigravityStatusDetail.textContent = tr(
+        `可执行路径：${st.binaryPath ?? ""} · 共发现 ${st.models.length || FALLBACK_ANTIGRAVITY_MODELS.length} 个可用模型`,
+        `Executable: ${st.binaryPath ?? ""} · ${st.models.length || FALLBACK_ANTIGRAVITY_MODELS.length} models available`,
+      );
     }
 
     const quotaBarsEl = document.getElementById("antigravity-quota-bars");
@@ -898,7 +924,7 @@ export function createAgentsPanelController(
           return bucketSummary ? `${group.name} (${bucketSummary})` : group.name;
         })
         .filter(Boolean);
-      dom.antigravityQuotaSummary.textContent = parts.length ? `配额剩余：${parts.join(" · ")}` : "";
+      dom.antigravityQuotaSummary.textContent = parts.length ? tr(`配额剩余：${parts.join(" · ")}`, `Quota remaining: ${parts.join(" · ")}`) : "";
       dom.antigravityQuotaSummary.classList.toggle("hidden", quotaItems.length > 0 || parts.length === 0);
     } else {
       dom.antigravityQuotaSummary.textContent = "";
@@ -926,12 +952,12 @@ export function createAgentsPanelController(
 
   async function probeAntigravitySettings(forceRefresh = false): Promise<void> {
     if (typeof desktop.probeAcpAgentStatus !== "function") {
-      dom.antigravityStatusTitle.textContent = "当前宿主暂未启用 Antigravity CLI 检测";
+      dom.antigravityStatusTitle.textContent = tr("当前宿主暂未启用 Antigravity CLI 检测", "Antigravity CLI detection is not enabled in this host");
       return;
     }
     const sequence = ++localState.antigravityProbeSequence;
     const binaryPath = dom.inpAntigravityBinary.value.trim();
-    dom.antigravityStatusTitle.textContent = "正在检测本机 Antigravity CLI…";
+    dom.antigravityStatusTitle.textContent = tr("正在检测本机 Antigravity CLI…", "Detecting local Antigravity CLI…");
     const isCurrent = () =>
       sequence === localState.antigravityProbeSequence &&
       dom.aiSettingsModal.classList.contains("open") &&
@@ -948,7 +974,7 @@ export function createAgentsPanelController(
       callbacks.renderProvidersIfOpen();
     } catch (err) {
       if (!isCurrent()) return;
-      dom.antigravityStatusTitle.textContent = "检测失败";
+      dom.antigravityStatusTitle.textContent = tr("检测失败", "Detection Failed");
       dom.antigravityStatusDetail.textContent = err instanceof Error ? err.message : String(err);
       renderAgentOverviewList();
     }

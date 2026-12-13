@@ -2,6 +2,7 @@ import {
   PROJECTS_AND_MODEL_EN_US,
   PROJECTS_AND_MODEL_ZH_CN,
 } from "./i18n/projects-and-model-messages.js";
+import { EXTRA_EN_US_MESSAGES, EXTRA_ZH_CN_MESSAGES } from "./i18n/extra-messages.js";
 
 export type WorkbenchLocale = "zh-CN" | "en-US";
 export type WorkbenchLocalePreference = "system" | WorkbenchLocale;
@@ -1098,6 +1099,7 @@ const ZH_CN_DICTIONARY = {
   "artRecipe.switcherRedo": "重做",
   "artRecipe.switcherRedoTitle": "重做画风编辑（⌘⇧Z）",
   ...PROJECTS_AND_MODEL_ZH_CN,
+  ...EXTRA_ZH_CN_MESSAGES,
 } as const;
 
 export type I18nKey = keyof typeof ZH_CN_DICTIONARY;
@@ -2189,6 +2191,7 @@ const EN_US_DICTIONARY: Readonly<Record<I18nKey, string>> = {
   "artRecipe.switcherRedo": "Redo",
   "artRecipe.switcherRedoTitle": "Redo style edit (⌘⇧Z)",
   ...PROJECTS_AND_MODEL_EN_US,
+  ...EXTRA_EN_US_MESSAGES,
 };
 
 export const I18N_DICTIONARIES: Readonly<Record<WorkbenchLocale, Readonly<Record<I18nKey, string>>>> = {
@@ -2398,6 +2401,15 @@ export function createWorkbenchI18n(options?: CreateWorkbenchI18nOptions): Workb
       const key = el.getAttribute("data-i18n-label");
       if (key && isKnownKey(key)) {
         el.setAttribute("label", t(key));
+        applied++;
+      }
+    }
+
+    for (const el of root.querySelectorAll("[data-i18n-alt]")) {
+      const key = el.getAttribute("data-i18n-alt");
+      if (key && isKnownKey(key)) {
+        const params = parseParamsAttribute(el.getAttribute("data-i18n-params"));
+        el.setAttribute("alt", t(key, params));
         applied++;
       }
     }

@@ -1,6 +1,7 @@
 import { SKILL_SLUG_PATTERN } from "@pressmake/protocol";
 import type { WorkbenchAppContext } from "./app-context.js";
 import { shouldSubmitComposerKeydown } from "./bridge-client.js";
+import { tr } from "./i18n/runtime-locale.js";
 import type { ProjectSkillSummary, StudioProjectSnapshot } from "./types.js";
 import {
   applySkillCompletion,
@@ -84,9 +85,9 @@ export function createSkillsStudio(context: SkillsStudioContext) {
   }
 
   function skillScopeLabel(scope: ProjectSkillSummary["scope"]): string {
-    if (scope === "project") return "项目自定义";
-    if (scope === "engine") return "引擎技能";
-    return "工坊技能";
+    if (scope === "project") return tr("项目自定义", "Project Custom");
+    if (scope === "engine") return tr("引擎技能", "Engine Skill");
+    return tr("工坊技能", "Studio Skill");
   }
 
   function renderSkillMentionPopover(): void {
@@ -193,7 +194,9 @@ export function createSkillsStudio(context: SkillsStudioContext) {
       const empty = document.createElement("div");
       empty.className = "agent-muted";
       empty.style.padding = "8px";
-      empty.textContent = snap ? "当前项目暂无已加载技能，点右上角「+ 新建项目技能」创建。" : "请先打开或创建一个项目。";
+      empty.textContent = snap
+        ? tr("当前项目暂无已加载技能，点右上角「+ 新建项目技能」创建。", "No skills loaded for this project yet. Click \"+ New Project Skill\" above to create one.")
+        : tr("请先打开或创建一个项目。", "Please open or create a project first.");
       dom.skillsStudioList.appendChild(empty);
     }
     for (const s of skills) {
@@ -224,7 +227,11 @@ export function createSkillsStudio(context: SkillsStudioContext) {
 
     const editable = canWriteSkillDraft(draft, snap?.projectSessionId, projectState.projectSwitching);
     const busy = localState.skillMutation?.projectSessionId === snap?.projectSessionId && Boolean(snap);
-    dom.skillEditorScopeBadge.textContent = creating ? "新建项目技能" : active ? skillScopeLabel(active.scope) : "只读";
+    dom.skillEditorScopeBadge.textContent = creating
+      ? tr("新建项目技能", "New Project Skill")
+      : active
+        ? skillScopeLabel(active.scope)
+        : tr("只读", "Read-only");
     dom.btnSkillInsertComposer.classList.toggle("hidden", !active || creating);
     dom.btnSkillDelete.classList.toggle("hidden", !active?.editable || !editable || creating);
     dom.btnSkillSave.classList.toggle("hidden", !editable);
@@ -242,11 +249,16 @@ export function createSkillsStudio(context: SkillsStudioContext) {
     dom.inpSkillBody.value = draft?.body ?? "";
 
     if (creating) {
-      dom.skillEditorHint.textContent = "项目自定义技能保存在 .pressmake/skills/<slug>/SKILL.md，随时可用 $<slug> 显式调用";
+      dom.skillEditorHint.textContent = tr(
+        "项目自定义技能保存在 .pressmake/skills/<slug>/SKILL.md，随时可用 $<slug> 显式调用",
+        "Custom project skills are saved in .pressmake/skills/<slug>/SKILL.md and can be invoked anytime with $<slug>",
+      );
     } else {
       dom.skillEditorHint.textContent = editable
-        ? "可编辑项目自定义技能；修改保存后下次对话立即生效"
-        : active ? "内置技能为只读；如需定制同名规则，可点击「+ 新建项目技能」用相同 slug 覆盖" : "";
+        ? tr("可编辑项目自定义技能；修改保存后下次对话立即生效", "Editable custom project skill — changes take effect immediately on the next turn")
+        : active
+          ? tr("内置技能为只读；如需定制同名规则，可点击「+ 新建项目技能」用相同 slug 覆盖", "Built-in skills are read-only. To override one, click \"+ New Project Skill\" with the same slug")
+          : "";
     }
   }
 
@@ -254,7 +266,7 @@ export function createSkillsStudio(context: SkillsStudioContext) {
     closeSkillMentionPopover();
     const snap = projectState.snapshot;
     if (!snap || projectState.projectSwitching) {
-      shell.showToast("请先打开或创建一个项目");
+      shell.showToast(tr("请先打开或创建一个项目", "Please open or create a project first"));
       return;
     }
     localState.skillsModalCreatingNew = false;
@@ -297,11 +309,11 @@ export function createSkillsStudio(context: SkillsStudioContext) {
     const description = draft.description.trim();
     const body = draft.body.trim();
     if (!SKILL_SLUG_PATTERN.test(slug)) {
-      shell.showToast("技能短名需为 2-48 位小写字母、数字或短横线，且至少含一个字母（如 boss-waves）", 3600);
+      shell.showToast(tr("技能短名需为 2-48 位小写字母、数字或短横线，且至少含一个字母（如 boss-waves）", "Skill slug must be 2–48 lowercase letters, numbers, or hyphens with at least one letter (e.g. boss-waves)"), 3600);
       return;
     }
     if (!body) {
-      shell.showToast("请填写技能规范正文（Markdown）");
+      shell.showToast(tr("请填写技能规范正文（Markdown）", "Please enter the skill specification body (Markdown)"));
       return;
     }
     const sessionId = draft.projectSessionId;
@@ -330,9 +342,9 @@ export function createSkillsStudio(context: SkillsStudioContext) {
         localState.skillsModalSelectedSlug = res.skill.slug;
       }
       await refreshProjectSkills(snap);
-      if (isCurrent()) shell.showToast(`已保存项目技能 $${res.skill.slug}`);
+      if (isCurrent()) shell.showToast(tr(`已保存项目技能 $${res.skill.slug}`, `Saved project skill $${res.skill.slug}`));
     } catch (err) {
-      if (isCurrent()) shell.showToast(`保存技能失败：${err instanceof Error ? err.message : String(err)}`, 4000);
+      if (isCurrent()) shell.showToast(tr(`保存技能失败：${err instanceof Error ? err.message : String(err)}`, `Failed to save skill: ${err instanceof Error ? err.message : String(err)}`), 4000);
     } finally {
       if (isCurrent()) {
         localState.skillMutation = null;
@@ -366,9 +378,9 @@ export function createSkillsStudio(context: SkillsStudioContext) {
       localState.skillDrafts.delete(skillDraftKey(sessionId, slug));
       if (localState.skillsModalSelectedSlug === slug) localState.skillsModalSelectedSlug = null;
       await refreshProjectSkills(snap);
-      if (isCurrent()) shell.showToast(`已删除项目技能 $${slug}`);
+      if (isCurrent()) shell.showToast(tr(`已删除项目技能 $${slug}`, `Deleted project skill $${slug}`));
     } catch (err) {
-      if (isCurrent()) shell.showToast(`删除技能失败：${err instanceof Error ? err.message : String(err)}`, 4000);
+      if (isCurrent()) shell.showToast(tr(`删除技能失败：${err instanceof Error ? err.message : String(err)}`, `Failed to delete skill: ${err instanceof Error ? err.message : String(err)}`), 4000);
     } finally {
       if (isCurrent()) {
         localState.skillMutation = null;
@@ -487,6 +499,7 @@ export function createSkillsStudio(context: SkillsStudioContext) {
     closeSkillMentionPopover,
     closeSkillsStudioModal,
     refreshProjectSkills,
+    renderSkillsStudioModal,
     resetProjectSkillContext,
   };
 }

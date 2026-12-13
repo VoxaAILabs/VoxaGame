@@ -15,6 +15,7 @@ import type {
   StagePatchAck,
 } from "@pressmake/protocol";
 import { hasCompleteStageObjectList } from "../bridge-client.js";
+import { tr } from "../i18n/runtime-locale.js";
 import type { SingleStageController } from "../stage-controller.js";
 import type {
   PressMakeDesktopBridge,
@@ -1008,10 +1009,10 @@ export class CreatorSessionClient {
     const clicked = this.snapshot;
     return this.serialize(async () => {
       if (!project || !clicked || !this.isCurrent(project, clicked.projectSessionEpoch) || !this.canEditLive()) {
-        return { ok: false, reason: "当前项目或舞台不可编辑" };
+        return { ok: false, reason: tr("当前项目或舞台不可编辑", "Current project or stage is not editable") };
       }
       const apply = this.opts.desktop.applyArtRecipe;
-      if (!apply) return { ok: false, reason: "当前环境未接入视觉家族编辑" };
+      if (!apply) return { ok: false, reason: tr("当前环境未接入视觉家族编辑", "Visual theme editing is not available in this environment") };
       const mountGeneration = this.opts.stage.getMountGeneration?.();
       const response = await apply({
         projectId: project.project.projectId,
@@ -1245,13 +1246,13 @@ export class CreatorSessionClient {
     const preSnap = this.snapshot;
     if (options) {
       if (!preSnap || !this.isCurrent(projectSnap, options.expectedProjectSessionEpoch)) {
-        return { handled: true, kind: "not_declared", rejected: true, rejectReason: "项目或会话已变更，请重新点选。" };
+        return { handled: true, kind: "not_declared", rejected: true, rejectReason: tr("项目或会话已变更，请重新点选。", "Project or session changed. Please select again.") };
       }
       if (options.expectedDocumentRevision !== undefined && preSnap.documentRevision !== options.expectedDocumentRevision) {
-        return { handled: true, kind: "not_declared", rejected: true, rejectReason: "当前草稿版本已更新，请重新点选后再试。" };
+        return { handled: true, kind: "not_declared", rejected: true, rejectReason: tr("当前草稿版本已更新，请重新点选后再试。", "Draft revision updated. Please select again and retry.") };
       }
       if (this.opts.canEdit?.() === false || this.getRecoveryState().degraded) {
-        return { handled: true, kind: "not_declared", rejected: true, rejectReason: "当前会话为只读或正在恢复，暂无法直接编辑。" };
+        return { handled: true, kind: "not_declared", rejected: true, rejectReason: tr("当前会话为只读或正在恢复，暂无法直接编辑。", "Session is read-only or recovering and cannot be edited directly.") };
       }
     }
     const epoch = preSnap?.projectSessionEpoch;
@@ -1262,14 +1263,14 @@ export class CreatorSessionClient {
       ...(selectedEntityId !== undefined ? { selectedEntityId } : {}),
     });
     if (!this.isCurrent(projectSnap, epoch)) {
-      return { handled: true, kind: "not_declared", rejected: true, rejectReason: "项目或会话已变更，请重新点选。" };
+      return { handled: true, kind: "not_declared", rejected: true, rejectReason: tr("项目或会话已变更，请重新点选。", "Project or session changed. Please select again.") };
     }
     if (options) {
       if (!this.snapshot || this.opts.canEdit?.() === false || this.getRecoveryState().degraded) {
-        return { handled: true, kind: "not_declared", rejected: true, rejectReason: "当前会话已变为只读或不可用，请重试。" };
+        return { handled: true, kind: "not_declared", rejected: true, rejectReason: tr("当前会话已变为只读或不可用，请重试。", "Session became read-only or unavailable. Please try again.") };
       }
       if (options.expectedDocumentRevision !== undefined && this.snapshot.documentRevision !== options.expectedDocumentRevision) {
-        return { handled: true, kind: "not_declared", rejected: true, rejectReason: "当前草稿版本已更新，请重新点选后再试。" };
+        return { handled: true, kind: "not_declared", rejected: true, rejectReason: tr("当前草稿版本已更新，请重新点选后再试。", "Draft revision updated. Please select again and retry.") };
       }
     }
     if (resolution.kind === "not_declared") {
@@ -1308,7 +1309,7 @@ export class CreatorSessionClient {
         handled: true,
         kind: "not_declared",
         rejected: true,
-        rejectReason: "草稿版本或会话代际已变化，请重新点选后再试。",
+        rejectReason: tr("草稿版本或会话代际已变化，请重新点选后再试。", "Draft revision or session epoch changed. Please select again and retry."),
         resolution,
       };
     }

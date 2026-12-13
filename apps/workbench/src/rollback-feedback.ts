@@ -1,3 +1,4 @@
+import { tr } from "./i18n/runtime-locale.js";
 import type { PreviewSessionInfo, StageProjectionSnapshot, TurnExecutionResult } from "./types.js";
 
 export async function measureFirstInteractiveMs(
@@ -27,8 +28,8 @@ export function formatRollbackTiming(
   timing: NonNullable<TurnExecutionResult["rollbackTimingMs"]>,
   firstInteractiveMs: number | null,
 ): string {
-  const host = `SQL ${timing.sqlCommitMs}ms · 宿主回退总计 ${timing.totalMs}ms`;
+  const host = tr(`SQL ${timing.sqlCommitMs}ms · 宿主回退总计 ${timing.totalMs}ms`, `SQL ${timing.sqlCommitMs}ms · Host rollback ${timing.totalMs}ms`);
   return firstInteractiveMs === null
-    ? `${host}（未收到实时投影，未确认首帧可操作）`
-    : `${host} · 首帧可操作 ${firstInteractiveMs}ms`;
+    ? `${host}${tr("（未收到实时投影，未确认首帧可操作）", " (no live projection; first interactive frame unconfirmed)")}`
+    : `${host} · ${tr(`首帧可操作 ${firstInteractiveMs}ms`, `First interactive ${firstInteractiveMs}ms`)}`;
 }

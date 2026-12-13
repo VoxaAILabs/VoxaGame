@@ -2,6 +2,7 @@ import type { LockedRule, TuningParamSpec } from "@pressmake/protocol";
 import type { WorkbenchAppContext } from "./app-context.js";
 import { rebaseTuningDraft } from "./creator-flow.js";
 import type { I18nKey, I18nParams, WorkbenchLocale } from "./i18n.js";
+import { tr } from "./i18n/runtime-locale.js";
 import { formatRollbackTiming, measureFirstInteractiveMs } from "./rollback-feedback.js";
 import { formatSpecValue, makeTurnToken } from "./state.js";
 import type { PreviewSessionInfo, StudioProjectSnapshot, TurnExecutionResult } from "./types.js";
@@ -701,7 +702,7 @@ export function createTuningPanel(context: TuningPanelContext) {
   async function handleResetDraft(): Promise<void> {
     if (context.creatorSession?.isSupported() && projectState.snapshot?.config) {
       await context.creatorSession.dispatchEdit({ target: { kind: "param" },
-        patch: projectState.snapshot.config.values, source: "slider", label: "恢复已保存参数" });
+        patch: projectState.snapshot.config.values, source: "slider", label: tr("恢复已保存参数", "Restore saved parameters") });
       return;
     }
     if (stage.getAbState()?.active || turnState.isMutatingTurn || stageState.aiPreviewPending) return;
@@ -730,19 +731,19 @@ export function createTuningPanel(context: TuningPanelContext) {
       ...(reason ? { reason } : {}),
       ...extra,
     });
-    if (preparingSave) return emptyReceipt("blocked", "正在整理未保存修改，请稍候");
+    if (preparingSave) return emptyReceipt("blocked", tr("正在整理未保存修改，请稍候", "Preparing unsaved changes, please wait"));
     const snap = projectState.snapshot;
-    if (!snap) return emptyReceipt("blocked", "当前未打开项目");
+    if (!snap) return emptyReceipt("blocked", tr("当前未打开项目", "No project is currently open"));
     if (snap.pointers.previewRev === null && (snap.project.skeletonId === "blank" || !stage.getCurrentPreview())) {
-      return emptyReceipt("blocked", "当前没有可保存的游戏预览");
+      return emptyReceipt("blocked", tr("当前没有可保存的游戏预览", "No playable preview available to save"));
     }
-    if (snap.needsRepair) return emptyReceipt("blocked", "当前项目工作区需要修复");
-    if (snap.busyByOtherProcess) return emptyReceipt("blocked", "项目正被其他进程占用");
-    if (projectState.projectSwitching) return emptyReceipt("blocked", "正在切换项目");
-    if (snap.activeTurn || shell.isAnyWriteRunning()) return emptyReceipt("blocked", "当前已有保存或生成任务正在进行");
-    if (stageState.aiPreviewPending) return emptyReceipt("blocked", "请先切换到新版本预览后再保存");
-    if (stage.getAbState()?.active) return emptyReceipt("blocked", "请先退出 A/B 版本对比后再保存");
-    if (shell.isSyncPendingSnapshot(snap)) return emptyReceipt("sync_pending", "工作区同步尚未完成，请先恢复工作区");
+    if (snap.needsRepair) return emptyReceipt("blocked", tr("当前项目工作区需要修复", "Project workspace needs repair"));
+    if (snap.busyByOtherProcess) return emptyReceipt("blocked", tr("项目正被其他进程占用", "Project is busy in another process"));
+    if (projectState.projectSwitching) return emptyReceipt("blocked", tr("正在切换项目", "Switching project"));
+    if (snap.activeTurn || shell.isAnyWriteRunning()) return emptyReceipt("blocked", tr("当前已有保存或生成任务正在进行", "A save or build task is already running"));
+    if (stageState.aiPreviewPending) return emptyReceipt("blocked", tr("请先切换到新版本预览后再保存", "Switch to the new preview version before saving"));
+    if (stage.getAbState()?.active) return emptyReceipt("blocked", tr("请先退出 A/B 版本对比后再保存", "Exit A/B comparison before saving"));
+    if (shell.isSyncPendingSnapshot(snap)) return emptyReceipt("sync_pending", tr("工作区同步尚未完成，请先恢复工作区", "Workspace sync is pending. Restore workspace first."));
 
     // Let accepted slider/inspector intents finish before the save busy flag
     // blocks new edits; otherwise the last queued drag sample can be dropped.
@@ -753,7 +754,7 @@ export function createTuningPanel(context: TuningPanelContext) {
     if (!current || !shell.isCurrentWorkspaceRevision(snap) || shell.isAnyWriteRunning() ||
         projectState.projectSwitching || current.needsRepair || current.busyByOtherProcess || current.activeTurn ||
         stageState.aiPreviewPending || stage.getAbState()?.active || shell.isSyncPendingSnapshot(current)) {
-      return emptyReceipt("superseded", "保存前项目状态已变更，请重试", {
+      return emptyReceipt("superseded", tr("保存前项目状态已变更，请重试", "Project state changed before saving. Please retry."), {
         projectSessionId: snap.projectSessionId,
       });
     }
@@ -777,7 +778,7 @@ export function createTuningPanel(context: TuningPanelContext) {
     const token = makeTurnToken("tune");
     const isCurrentTurn = () => !projectState.projectSwitching &&
       projectState.snapshot?.projectSessionId === snap.projectSessionId && turnState.activeTurnToken === token;
-    const superseded = () => emptyReceipt("superseded", "保存期间项目或版本已变更", {
+    const superseded = () => emptyReceipt("superseded", tr("保存期间项目或版本已变更", "Project or version changed during save"), {
       projectSessionId: snap.projectSessionId,
     });
 
@@ -798,7 +799,7 @@ export function createTuningPanel(context: TuningPanelContext) {
         captureFreeze: true,
       }).catch(() => null);
       if (!isCurrentTurn() || !shell.isCurrentWorkspaceRevision(latest)) return superseded();
-      shell.showToast(mountedPreview ? message : `v${revision} 已保存，请重新挂载到舞台`);
+      shell.showToast(mountedPreview ? message : tr(`v${revision} 已保存，请重新挂载到舞台`, `v${revision} saved. Remount it on the stage.`));
       return emptyReceipt("committed", undefined, {
         projectSessionId: latest.projectSessionId,
         revision,
@@ -812,7 +813,7 @@ export function createTuningPanel(context: TuningPanelContext) {
     try {
       turnState.isMutatingTurn = true;
       turnState.activeTurnToken = token;
-      turnState.activeTurnPhase = hasDocumentChanges ? "保存完整作品文档并验证" : "构建与试玩验证";
+      turnState.activeTurnPhase = hasDocumentChanges ? tr("保存完整作品文档并验证", "Saving project document & verifying") : tr("构建与试玩验证", "Building & verifying playtest");
       shell.updateStatusChrome();
 
       if (
@@ -821,7 +822,7 @@ export function createTuningPanel(context: TuningPanelContext) {
         hasCreatorDraft
       ) {
         const promoted = await context.creatorSession.createCheckpoint({
-          label: hasDocumentChanges ? "保存对象与手感正式版本" : "保存手感正式版本",
+          label: hasDocumentChanges ? tr("保存对象与手感正式版本", "Save object & tuning version") : tr("保存手感正式版本", "Save tuning version"),
           promoteToRevision: true,
           turnToken: token,
         });
@@ -830,7 +831,10 @@ export function createTuningPanel(context: TuningPanelContext) {
         if (promoted?.ok && promoted.committedRevision !== null) {
           if (shell.isSyncPendingSnapshot(latestSnap)) {
             projectState.workspaceSyncPending = true;
-            const reason = `v${promoted.committedRevision} 已提交但工作区同步待恢复`;
+            const reason = tr(
+              `v${promoted.committedRevision} 已提交但工作区同步待恢复`,
+              `v${promoted.committedRevision} committed, but workspace sync recovery is pending`,
+            );
             shell.showToast(reason, 4200);
             return emptyReceipt("sync_pending", reason, {
               projectSessionId: snap.projectSessionId,
@@ -839,13 +843,13 @@ export function createTuningPanel(context: TuningPanelContext) {
             });
           } else {
             return await remountCommittedRevision(latestSnap, promoted.committedRevision,
-              promoted.reason ?? `已保存完整正式版本并通过验收：v${promoted.committedRevision}`);
+              promoted.reason ?? tr(`已保存完整正式版本并通过验收：v${promoted.committedRevision}`, `Saved & verified version v${promoted.committedRevision}`));
           }
         } else {
-          const reason = promoted?.reason ?? "验证门禁未通过";
+          const reason = promoted?.reason ?? tr("验证门禁未通过", "Verification gate failed");
           const cancelled = /cancel|已取消|取消验证/i.test(reason);
-          context.stream.addNote("agent", `保存正式版本未通过验收（草稿已保留）：${reason}`);
-          shell.showToast(`验收未通过，草稿已保留：${reason}`, 4000);
+          context.stream.addNote("agent", tr(`保存正式版本未通过验收（草稿已保留）：${reason}`, `Version save failed verification (draft preserved): ${reason}`));
+          shell.showToast(tr(`验收未通过，草稿已保留：${reason}`, `Verification failed; draft preserved: ${reason}`), 4000);
           return emptyReceipt(cancelled ? "cancelled" : "failed", reason, {
             projectSessionId: snap.projectSessionId,
             casVersion: latestSnap?.pointers.casVersion ?? snap.pointers.casVersion,
@@ -870,16 +874,22 @@ export function createTuningPanel(context: TuningPanelContext) {
           projectState.workspaceSyncPending = true;
           context.stream.addNote(
             "agent",
-            `v${res.revision.revision} 已写入账本，但工作区同步失败（待恢复）。`,
+            tr(
+              `v${res.revision.revision} 已写入账本，但工作区同步失败（待恢复）。`,
+              `v${res.revision.revision} was committed to the ledger, but workspace sync failed (recovery pending).`,
+            ),
             {
-              subtext: "请点击下方按钮重新打开项目自动恢复工作区一致性。",
-              actionLabel: "重新打开恢复工作区",
+              subtext: tr("请点击下方按钮重新打开项目自动恢复工作区一致性。", "Click below to reopen the project and automatically restore workspace consistency."),
+              actionLabel: tr("重新打开恢复工作区", "Reopen & Restore Workspace"),
               onAction: () => {
                 if (latestSnap) void context.projects.openProjectByPath(latestSnap.workspaceDir);
               },
             },
           );
-          const reason = `v${res.revision.revision} 已提交但工作区同步待恢复`;
+          const reason = tr(
+            `v${res.revision.revision} 已提交但工作区同步待恢复`,
+            `v${res.revision.revision} committed, but workspace sync recovery is pending`,
+          );
           shell.showToast(reason, 4200);
           return emptyReceipt("sync_pending", reason, {
             projectSessionId: snap.projectSessionId,
@@ -890,10 +900,10 @@ export function createTuningPanel(context: TuningPanelContext) {
           });
         } else {
           return await remountCommittedRevision(latestSnap, res.revision.revision,
-            `已保存并通过试玩验收：v${res.revision.revision}`);
+            tr(`已保存并通过试玩验收：v${res.revision.revision}`, `Saved & passed playtest verification: v${res.revision.revision}`));
         }
       } else if (res.errorCode === "TURN_CANCELLED") {
-        const reason = "本次验证已取消，主舞台未受影响";
+        const reason = tr("本次验证已取消，主舞台未受影响", "Verification cancelled; main stage unchanged");
         shell.showToast(reason);
         return emptyReceipt("cancelled", reason, {
           projectSessionId: snap.projectSessionId,
@@ -902,17 +912,17 @@ export function createTuningPanel(context: TuningPanelContext) {
       } else if (res.workspaceConflict) {
         turnState.pendingConflictRetry = {
           projectSessionId: snap.projectSessionId,
-          label: "继续保存手感调整",
+          label: tr("继续保存手感调整", "Continue Saving Tuning"),
           retry: () => void handleSaveTuning(),
         };
-        return emptyReceipt("conflict", res.errorMessage ?? "工作区发生变更冲突，请重试保存", {
+        return emptyReceipt("conflict", res.errorMessage ?? tr("工作区发生变更冲突，请重试保存", "Workspace conflict detected. Please retry saving."), {
           projectSessionId: snap.projectSessionId,
           casVersion: latestSnap?.pointers.casVersion ?? snap.pointers.casVersion,
         });
       } else {
-        const reason = res.errorMessage ?? "断言未通过";
-        context.stream.addNote("agent", `尝试修改被试玩门禁拦截（未覆盖主舞台）：${reason}`);
-        shell.showToast(`验收未通过，已保持原版本：${res.errorMessage ?? ""}`, 4000);
+        const reason = res.errorMessage ?? tr("断言未通过", "Assertions failed");
+        context.stream.addNote("agent", tr(`尝试修改被试玩门禁拦截（未覆盖主舞台）：${reason}`, `Changes blocked by playtest gate (stage kept intact): ${reason}`));
+        shell.showToast(tr(`验收未通过，已保持原版本：${res.errorMessage ?? ""}`, `Verification failed; kept previous version: ${res.errorMessage ?? ""}`), 4000);
         return emptyReceipt("failed", reason, {
           projectSessionId: snap.projectSessionId,
           casVersion: latestSnap?.pointers.casVersion ?? snap.pointers.casVersion,
@@ -921,7 +931,7 @@ export function createTuningPanel(context: TuningPanelContext) {
     } catch (err) {
       const reason = err instanceof Error ? err.message : String(err);
       if (projectState.snapshot?.projectSessionId === snap.projectSessionId) {
-        shell.showToast(`保存失败：${reason}`, 4000);
+        shell.showToast(tr(`保存失败：${reason}`, `Save failed: ${reason}`), 4000);
       }
       return emptyReceipt("failed", reason, {
         projectSessionId: snap.projectSessionId,
@@ -959,7 +969,7 @@ export function createTuningPanel(context: TuningPanelContext) {
     try {
       turnState.isMutatingTurn = true;
       turnState.activeTurnToken = token;
-      turnState.activeTurnPhase = `回退至 v${targetRevision}`;
+      turnState.activeTurnPhase = tr(`回退至 v${targetRevision}`, `Rolling back to v${targetRevision}`);
       shell.updateStatusChrome();
       context.assets.renderArtBibleCard();
 
@@ -992,16 +1002,19 @@ export function createTuningPanel(context: TuningPanelContext) {
           projectState.workspaceSyncPending = true;
           context.stream.addNote(
             "agent",
-            `账本指针已切回 v${targetRevision}，但本地工作区同步失败（工作区与产物暂不一致）。`,
+            tr(
+              `账本指针已切回 v${targetRevision}，但本地工作区同步失败（工作区与产物暂不一致）。`,
+              `Ledger switched back to v${targetRevision}, but local workspace sync failed (workspace and artifact are out of sync).`,
+            ),
             {
-              subtext: "请点击下方按钮重新打开项目以自动完成工作区恢复，恢复前已暂停进一步写入。",
-              actionLabel: "重新打开恢复工作区",
+              subtext: tr("请点击下方按钮重新打开项目以自动完成工作区恢复，恢复前已暂停进一步写入。", "Click below to reopen the project and restore the workspace. Further writes are paused until recovery completes."),
+              actionLabel: tr("重新打开恢复工作区", "Reopen & Restore Workspace"),
               onAction: () => {
                 void context.projects.openProjectByPath(latestSnap.workspaceDir);
               },
             },
           );
-          shell.showToast(`账本已切回 v${targetRevision}，但工作区同步待恢复`, 4500);
+          shell.showToast(tr(`账本已切回 v${targetRevision}，但工作区同步待恢复`, `Ledger reverted to v${targetRevision}; workspace sync recovery pending`), 4500);
         } else {
           syncDraftFromSnapshot(draftToKeep);
           stage.setAbState(null);
@@ -1017,16 +1030,22 @@ export function createTuningPanel(context: TuningPanelContext) {
           if (!isCurrent() || !shell.isCurrentWorkspaceRevision(latestSnap)) return;
           const timing = res.rollbackTimingMs && formatRollbackTiming(res.rollbackTimingMs, firstInteractiveMs);
           context.revisions.setRollbackBadge(timing ?? "");
-          shell.showToast(`已回退至 v${targetRevision}${timing ? `（${timing}）` : ""}`);
+          shell.showToast(tr(`已回退至 v${targetRevision}${timing ? `（${timing}）` : ""}`, `Rolled back to v${targetRevision}${timing ? ` (${timing})` : ""}`));
         }
       } else if (res.errorCode === "TURN_CANCELLED") {
-        shell.showToast("回退已取消");
+        shell.showToast(tr("回退已取消", "Rollback cancelled"));
       } else {
-        shell.showToast(`回退失败：${res.errorMessage ?? (res.workspaceConflict ? "工作区已变更，请刷新后重试" : "未知错误")}`, 4000);
+        shell.showToast(
+          tr(
+            `回退失败：${res.errorMessage ?? (res.workspaceConflict ? "工作区已变更，请刷新后重试" : "未知错误")}`,
+            `Rollback failed: ${res.errorMessage ?? (res.workspaceConflict ? "Workspace changed. Refresh and retry." : "Unknown error")}`,
+          ),
+          4000,
+        );
       }
 
     } catch (err) {
-      if (isCurrent()) shell.showToast(`回退异常：${err instanceof Error ? err.message : String(err)}`, 4000);
+      if (isCurrent()) shell.showToast(tr(`回退异常：${err instanceof Error ? err.message : String(err)}`, `Rollback error: ${err instanceof Error ? err.message : String(err)}`), 4000);
     } finally {
       if (turnState.activeTurnToken === token) {
         turnState.isMutatingTurn = false;
@@ -1059,7 +1078,9 @@ export function createTuningPanel(context: TuningPanelContext) {
     turnState.isMutatingTurn = true;
     turnState.activeTurnToken = turnToken;
     turnState.activeTurnPhase =
-      customInstructions !== undefined ? "保存项目级 AI 指令" : "更新创作护栏";
+      customInstructions !== undefined
+        ? tr("保存项目级 AI 指令", "Saving project AI instructions")
+        : tr("更新创作护栏", "Updating creator guardrails");
     shell.updateStatusChrome();
     renderTuningPanel();
     try {
@@ -1078,19 +1099,19 @@ export function createTuningPanel(context: TuningPanelContext) {
       renderTuningPanel();
       context.revisions.renderVersionPopover();
       if (res.workspaceSyncPending) {
-        shell.showToast("已保存项目设置，重新打开项目可恢复本地工作区同步。", 4200);
+        shell.showToast(tr("已保存项目设置，重新打开项目可恢复本地工作区同步。", "Project settings saved. Reopen the project to restore local workspace sync."), 4200);
       } else if (res.committed) {
         shell.showToast(
           customInstructions !== undefined
-            ? "已保存项目级 AI 指令"
-            : `已更新创作护栏（当前共 ${lockedRules.length} 条）`,
+            ? tr("已保存项目级 AI 指令", "Project AI instructions saved")
+            : tr(`已更新创作护栏（当前共 ${lockedRules.length} 条）`, `Guardrails updated (${lockedRules.length} total)`),
         );
       } else {
-        shell.showToast(`更新护栏失败：${res.errorMessage ?? "未知错误"}`);
+        shell.showToast(tr(`更新护栏失败：${res.errorMessage ?? "未知错误"}`, `Failed to update guardrails: ${res.errorMessage ?? "Unknown error"}`));
       }
     } catch (err) {
       if (isCurrent()) {
-        shell.showToast(`更新护栏失败：${err instanceof Error ? err.message : String(err)}`);
+        shell.showToast(tr(`更新护栏失败：${err instanceof Error ? err.message : String(err)}`, `Failed to update guardrails: ${err instanceof Error ? err.message : String(err)}`));
       }
     } finally {
       const wasCurrent = turnState.activeTurnToken === turnToken;
@@ -1189,9 +1210,9 @@ export function createTuningPanel(context: TuningPanelContext) {
         settingsState.aiSettings = await desktop.saveAiSettings({ customInstructions: trimmed });
         dom.inpGlobalCustomInstructions.value = settingsState.aiSettings.customInstructions ?? "";
         dom.globalInstructionsCount.textContent = `${dom.inpGlobalCustomInstructions.value.length} / 4000`;
-        shell.showToast(trimmed ? "已保存全局创作指令（立即对新对话生效）" : "已清空全局创作指令");
+        shell.showToast(trimmed ? tr("已保存全局创作指令（立即对新对话生效）", "Global creator instructions saved (active for new chats)") : tr("已清空全局创作指令", "Global creator instructions cleared"));
       } catch (err) {
-        shell.showToast(`保存全局指令失败：${err instanceof Error ? err.message : String(err)}`, 3600);
+        shell.showToast(tr(`保存全局指令失败：${err instanceof Error ? err.message : String(err)}`, `Failed to save global instructions: ${err instanceof Error ? err.message : String(err)}`), 3600);
       } finally {
         dom.btnSaveGlobalInstructions.disabled = false;
       }

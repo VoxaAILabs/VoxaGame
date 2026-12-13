@@ -7,9 +7,10 @@ import type {
 import { resolveByokProfileForPreset } from "../ai-config.js";
 import { resolveByokModelEfforts, sanitizeEffortForModel } from "../model-switcher/effort-catalog.js";
 import type { ByokModelCatalogItem, ByokModelDiscoveryResult } from "../types.js";
+import { tr } from "../i18n/runtime-locale.js";
 import { hasConfiguredByokProviderFrom } from "./agent-persistence.js";
 import {
-  BYOK_KEY_GUIDES,
+  getByokKeyGuide,
   type SettingsLocalState,
   type SettingsModalContext,
 } from "./types.js";
@@ -92,7 +93,7 @@ export function createByokFormController(
       }
       select.value = selectedEffort ?? "";
     }
-    dom.byokSelectedModelName.textContent = found?.name ?? (selectedId || "未选择");
+    dom.byokSelectedModelName.textContent = found?.name ?? (selectedId || tr("未选择", "None selected"));
     dom.byokSelectedModelId.textContent =
       selectedId && found && found.name !== selectedId ? selectedId : selectedId ? "" : "";
     if (selectedId && (!found || found.name !== selectedId)) {
@@ -108,16 +109,16 @@ export function createByokFormController(
     const qLower = query.toLowerCase();
 
     if (loading) {
-      dom.byokModelsSource.textContent = "正在拉取模型…";
+      dom.byokModelsSource.textContent = tr("正在拉取模型…", "Fetching models…");
       dom.byokModelsSource.classList.remove("saved");
     } else if (catalog.source === "live") {
-      dom.byokModelsSource.textContent = `在线同步 · ${catalog.models.length} 个模型`;
+      dom.byokModelsSource.textContent = tr(`在线同步 · ${catalog.models.length} 个模型`, `Live sync · ${catalog.models.length} models`);
       dom.byokModelsSource.classList.add("saved");
     } else if (catalog.source === "builtin") {
-      dom.byokModelsSource.textContent = `内置目录 · ${catalog.models.length} 个模型`;
+      dom.byokModelsSource.textContent = tr(`内置目录 · ${catalog.models.length} 个模型`, `Built-in · ${catalog.models.length} models`);
       dom.byokModelsSource.classList.remove("saved");
     } else {
-      dom.byokModelsSource.textContent = `预设推荐 · ${catalog.models.length} 个`;
+      dom.byokModelsSource.textContent = tr(`预设推荐 · ${catalog.models.length} 个`, `Presets · ${catalog.models.length}`);
       dom.byokModelsSource.classList.remove("saved");
     }
     dom.btnByokRefreshModels.disabled = loading;
@@ -166,12 +167,12 @@ export function createByokFormController(
       if (model.recommended) {
         const rec = document.createElement("span");
         rec.className = "byok-model-pill rec";
-        rec.textContent = "推荐";
+        rec.textContent = tr("推荐", "Recommended");
         top.appendChild(rec);
       } else if (isCustomPinned) {
         const cust = document.createElement("span");
         cust.className = "byok-model-pill custom";
-        cust.textContent = "自定义";
+        cust.textContent = tr("自定义", "Custom");
         top.appendChild(cust);
       }
       main.appendChild(top);
@@ -194,13 +195,13 @@ export function createByokFormController(
       if (model.reasoning) {
         const p = document.createElement("span");
         p.className = "byok-model-pill";
-        p.textContent = "思考";
+        p.textContent = tr("思考", "Reasoning");
         meta.appendChild(p);
       }
       if (model.supportsImages) {
         const p = document.createElement("span");
         p.className = "byok-model-pill";
-        p.textContent = "视觉";
+        p.textContent = tr("视觉", "Vision");
         meta.appendChild(p);
       }
       const check = document.createElement("span");
@@ -234,10 +235,10 @@ export function createByokFormController(
       main.className = "byok-model-row-main";
       const nameSpan = document.createElement("span");
       nameSpan.className = "byok-model-row-name";
-      nameSpan.textContent = `使用自定义模型 ID：「${query}」`;
+      nameSpan.textContent = tr(`使用自定义模型 ID：「${query}」`, `Use custom model ID: "${query}"`);
       const idSpan = document.createElement("span");
       idSpan.className = "byok-model-row-id";
-      idSpan.textContent = "列表未收录的预览版或私有中转模型也可直接使用";
+      idSpan.textContent = tr("列表未收录的预览版或私有中转模型也可直接使用", "Preview or private proxy models not listed can also be used directly");
       main.append(nameSpan, idSpan);
       customRow.appendChild(main);
       customRow.addEventListener("click", () => {
@@ -259,12 +260,17 @@ export function createByokFormController(
     } else if (capped.length === 0) {
       const empty = document.createElement("div");
       empty.className = "byok-model-empty";
-      empty.textContent = loading ? "正在从服务商拉取模型列表…" : "暂无匹配模型";
+      empty.textContent = loading
+        ? tr("正在从服务商拉取模型列表…", "Fetching models from provider…")
+        : tr("暂无匹配模型", "No matching models");
       dom.byokModelList.appendChild(empty);
     } else if (filtered.length > capped.length) {
       const more = document.createElement("div");
       more.className = "byok-model-empty";
-      more.textContent = `仅展示前 ${capped.length} 个（共 ${filtered.length} 个），请输入关键词快速筛选`;
+      more.textContent = tr(
+        `仅展示前 ${capped.length} 个（共 ${filtered.length} 个），请输入关键词快速筛选`,
+        `Showing first ${capped.length} of ${filtered.length} models — type a keyword to filter`,
+      );
       dom.byokModelList.appendChild(more);
     }
   }
@@ -353,7 +359,7 @@ export function createByokFormController(
       nameEl.textContent = preset.displayName;
       const statusEl = document.createElement("span");
       statusEl.className = hasKey ? "byok-provider-status saved" : "byok-provider-status";
-      statusEl.textContent = hasKey ? "已存 Key" : "未配置";
+      statusEl.textContent = hasKey ? tr("已存 Key", "Key Saved") : tr("未配置", "Not Set");
       card.append(nameEl, statusEl);
       card.addEventListener("click", () => {
         if (dom.selByokPreset.value === preset.id) return;
@@ -400,14 +406,14 @@ export function createByokFormController(
 
     const hasKey = localState.configuredProviders.includes(preset.providerId);
     dom.byokSecretSectionTitle.textContent = `2. ${preset.displayName} API Key`;
-    dom.byokKeyBadge.textContent = hasKey ? "已存 Key（加密）" : "未保存";
+    dom.byokKeyBadge.textContent = hasKey ? tr("已存 Key（加密）", "Key Saved (Encrypted)") : tr("未保存", "Not saved");
     dom.byokKeyBadge.classList.toggle("saved", hasKey);
     dom.btnByokDeleteKey.classList.toggle("hidden", !hasKey);
     dom.btnByokSaveFetch.classList.toggle("hidden", dom.inpByokSecret.value.trim().length === 0);
     dom.inpByokSecret.placeholder = hasKey
-      ? "已独立加密保存（如需更换，粘贴新 Key 后点右侧保存覆盖）"
-      : `粘贴 ${preset.displayName} API Key，点右侧保存并自动拉取全部模型…`;
-    dom.byokKeyGuide.textContent = BYOK_KEY_GUIDES[preset.id] ?? "";
+      ? tr("已独立加密保存（如需更换，粘贴新 Key 后点右侧保存覆盖）", "Saved encrypted (paste a new key and click Save to replace)")
+      : tr(`粘贴 ${preset.displayName} API Key，点右侧保存并自动拉取全部模型…`, `Paste ${preset.displayName} API key, then click Save to fetch models…`);
+    dom.byokKeyGuide.textContent = getByokKeyGuide(preset.id);
     callbacks.syncAgentDetailHeader();
     callbacks.updateSettingsFooterButton();
     callbacks.updateSettingsNavBadges();

@@ -49,6 +49,7 @@ import {
   type AudioStageProvenance,
   type Studio3dActiveModel,
 } from "./types.js";
+import { getActiveWorkbenchLocale, tr } from "../i18n/runtime-locale.js";
 
 export const OPEN_3D_AI_GENERATOR_EVENT = "pressmake:open-3d-ai-generator";
 export const MAX_AI3D_REFERENCE_IMAGE_BYTES = 10 * 1024 * 1024;
@@ -57,11 +58,11 @@ export const HERO_AI3D_TARGET_POLYCOUNT = MODEL3D_HERO_POLYCOUNT;
 
 const PROCEDURAL_PROVIDER_ID = "pressmake-procedural";
 
-const WORKSHOP_AUDIO_PROVIDER_LABELS: Readonly<Record<string, string>> = {
-  elevenlabs: "ElevenLabs",
-  minimax: "MiniMax 音频",
-  fal: "fal.ai 音效与音乐",
-  "pressmake-procedural": "内置音频",
+const WORKSHOP_AUDIO_PROVIDER_LABELS: Readonly<Record<string, readonly [string, string]>> = {
+  elevenlabs: ["ElevenLabs", "ElevenLabs"],
+  minimax: ["MiniMax 音频", "MiniMax Audio"],
+  fal: ["fal.ai 音效与音乐", "fal.ai SFX & Music"],
+  "pressmake-procedural": ["内置音频", "Built-in Audio"],
 };
 
 type ExtendedAudioOutcome = WorkbenchAudioAssetOutcome & {
@@ -85,10 +86,11 @@ export function resolveWorkshopAudioProviderName(
   caps?: Pick<MediaCapabilitiesStatus, "providers">,
 ): string {
   const clean = providerId?.trim() || "";
-  if (!clean) return "外部音频服务商";
-  if (clean === PROCEDURAL_PROVIDER_ID) return "内置音频";
+  if (!clean) return tr("外部音频服务商", "External Audio Provider");
+  if (clean === PROCEDURAL_PROVIDER_ID) return tr("内置音频", "Built-in Audio");
   const fromCaps = caps?.providers.find((p) => p.id === clean)?.displayName?.trim();
-  return sanitizeWorkshopAudioText(fromCaps || WORKSHOP_AUDIO_PROVIDER_LABELS[clean] || clean);
+  const mapped = WORKSHOP_AUDIO_PROVIDER_LABELS[clean];
+  return sanitizeWorkshopAudioText(fromCaps || (mapped ? tr(mapped[0], mapped[1]) : clean));
 }
 
 export function sanitizeWorkshopAudioText(text: string): string {
@@ -112,21 +114,25 @@ export function formatWorkshopAudioNoticeCopy(params: {
   if (params.userNotice?.trim()) {
     return sanitizeWorkshopAudioText(params.userNotice.trim());
   }
-  const capLabel = params.kind === "music" ? "音乐" : "音效";
+  const capLabel = params.kind === "music" ? tr("音乐", "music") : tr("音效", "SFX");
+  const capLabelTitle = params.kind === "music" ? tr("音乐", "Music") : tr("音效", "SFX");
   const providerName = sanitizeWorkshopAudioText(
     params.providerName?.trim() || resolveWorkshopAudioProviderName(params.providerId),
   );
   const isBuiltin = params.providerId === PROCEDURAL_PROVIDER_ID;
   if (params.outcome === "failed" && isBuiltin) {
-    return `内置${capLabel}生成失败，请重试。`;
+    return tr(`内置${capLabel}生成失败，请重试。`, `Built-in ${capLabel} generation failed. Please try again.`);
   }
   if (params.outcome === "completed") {
     if (isBuiltin) {
       return params.originExternalProviderName
-        ? `内置试听 · 原 ${sanitizeWorkshopAudioText(params.originExternalProviderName)} 任务未完成`
-        : "内置音频";
+        ? tr(
+            `内置试听 · 原 ${sanitizeWorkshopAudioText(params.originExternalProviderName)} 任务未完成`,
+            `Built-in Preview · Original ${sanitizeWorkshopAudioText(params.originExternalProviderName)} job unfinished`,
+          )
+        : tr("内置音频", "Built-in Audio");
     }
-    const parts = [`${providerName} · 已生成`];
+    const parts = [tr(`${providerName} · 已生成`, `${providerName} · Generated`)];
     if (params.durationSec !== undefined && Number.isFinite(params.durationSec) && params.durationSec > 0) {
       parts.push(formatAudioDuration(params.durationSec));
     }
@@ -134,13 +140,16 @@ export function formatWorkshopAudioNoticeCopy(params: {
     return parts.join(" · ");
   }
   if (params.outcome === "pending") {
-    if (isBuiltin) return `正在生成内置试听${capLabel}。`;
-    return `${providerName} 已收到请求。可在音频任务中查看进度。`;
+    if (isBuiltin) return tr(`正在生成内置试听${capLabel}。`, `Generating built-in preview ${capLabel}.`);
+    return tr(`${providerName} 已收到请求。可在音频任务中查看进度。`, `${providerName} received the request. Track progress in Audio Tasks.`);
   }
   if (params.outcome === "unknown_outcome") {
-    return `${providerName} 任务状态暂无法确认。请先查看原任务结果。`;
+    return tr(`${providerName} 任务状态暂无法确认。请先查看原任务结果。`, `${providerName} job status cannot be confirmed yet. Check the original task first.`);
   }
-  return `${providerName} ${capLabel}暂不可用。请检查服务商连接，或选择「试用内置${capLabel}」。`;
+  return tr(
+    `${providerName} ${capLabel}暂不可用。请检查服务商连接，或选择「试用内置${capLabel}」。`,
+    `${providerName} ${capLabel} is unavailable. Check provider connection or choose "Try Built-in ${capLabelTitle}".`,
+  );
 }
 
 /**
@@ -152,7 +161,7 @@ export function resolveWorkshopAudioIntent(
   kind: "sfx" | "music",
 ): WorkshopResolvedAudioIntent {
   if (!caps || !caps.configuredDefaults || !caps.resolvedDefaults) {
-    return { providerName: "外部音频服务商", isExternal: false, isUnavailable: false };
+    return { providerName: tr("外部音频服务商", "External Audio Provider"), isExternal: false, isUnavailable: false };
   }
   const configured = caps.configuredDefaults[kind];
   if (configured) {
@@ -193,7 +202,7 @@ export function resolveWorkshopAudioIntent(
       // An offline Auto result is only a display hint. Main must reevaluate Auto
       // if capabilities changed after the Workbench last loaded its settings.
       ...(isExternal ? { providerId: resolved.providerId, model: resolved.modelId } : {}),
-      providerName: isExternal ? resolved.providerName : "内置音频",
+      providerName: isExternal ? resolved.providerName : tr("内置音频", "Built-in Audio"),
       isExternal,
       isUnavailable: false,
     };
@@ -223,7 +232,7 @@ export function resolveWorkshopAudioIntent(
   }
 
   return {
-    providerName: "内置音频",
+    providerName: tr("内置音频", "Built-in Audio"),
     isExternal: false,
     isUnavailable: false,
   };
@@ -481,7 +490,7 @@ export function buildAi3dGeneratePayload(params: {
   const effectivePrompt =
     composedPrompt ||
     (params.referenceImage
-      ? composeAi3dPrompt("根据参考图生成 3D 模型", params.activePresets, params.maxPromptChars)
+      ? composeAi3dPrompt(tr("根据参考图生成 3D 模型", "Generate 3D model from reference image"), params.activePresets, params.maxPromptChars)
       : "");
 
   return {
@@ -523,18 +532,26 @@ export function formatModel3dPendingTaskTitle(
   pct: number | null,
 ): string {
   const pctSuffix = pct !== null ? ` (${pct}%)` : "";
-  if (kindWord === "3D 模型" && detail) {
-    if (/排队|no_more_concurrent_tasks|active-task limit/i.test(detail)) {
-      return cleanLabel ? `排队等待空位「${cleanLabel}」…${pctSuffix}` : `排队等待空位…${pctSuffix}`;
+  if ((kindWord === "3D 模型" || kindWord === "3D model") && detail) {
+    if (/排队|no_more_concurrent_tasks|active-task limit|queued/i.test(detail)) {
+      return cleanLabel
+        ? tr(`排队等待空位「${cleanLabel}」…${pctSuffix}`, `Queued "${cleanLabel}"…${pctSuffix}`)
+        : tr(`排队等待空位…${pctSuffix}`, `Queued…${pctSuffix}`);
     }
-    if (/正在导出/.test(detail)) {
-      return cleanLabel ? `正在导出模型「${cleanLabel}」…${pctSuffix}` : `正在导出模型…${pctSuffix}`;
+    if (/正在导出|exporting/i.test(detail)) {
+      return cleanLabel
+        ? tr(`正在导出模型「${cleanLabel}」…${pctSuffix}`, `Exporting "${cleanLabel}"…${pctSuffix}`)
+        : tr(`正在导出模型…${pctSuffix}`, `Exporting model…${pctSuffix}`);
     }
-    if (/正在建模/.test(detail)) {
-      return cleanLabel ? `正在建模与贴图「${cleanLabel}」…${pctSuffix}` : `正在建模与贴图…${pctSuffix}`;
+    if (/正在建模|generating mesh/i.test(detail)) {
+      return cleanLabel
+        ? tr(`正在建模与贴图「${cleanLabel}」…${pctSuffix}`, `Generating mesh & textures "${cleanLabel}"…${pctSuffix}`)
+        : tr(`正在建模与贴图…${pctSuffix}`, `Generating mesh & textures…${pctSuffix}`);
     }
   }
-  return cleanLabel ? `正在生成 ${kindWord}「${cleanLabel}」…${pctSuffix}` : `正在生成 ${kindWord}…${pctSuffix}`;
+  return cleanLabel
+    ? tr(`正在生成 ${kindWord}「${cleanLabel}」…${pctSuffix}`, `Generating ${kindWord} "${cleanLabel}"…${pctSuffix}`)
+    : tr(`正在生成 ${kindWord}…${pctSuffix}`, `Generating ${kindWord}…${pctSuffix}`);
 }
 
 export interface MediaTasksAndAiGenCallbacks {
@@ -594,7 +611,10 @@ export function createMediaTasksAndAiGenController(
       textEl.textContent = "";
       return;
     }
-    textEl.textContent = `为「${activeSlotContext.label}」生成备选模型，预览后再决定是否替换`;
+    textEl.textContent = tr(
+      `为「${activeSlotContext.label}」生成备选模型，预览后再决定是否替换`,
+      `Generating alternate model for "${activeSlotContext.label}" — preview before replacing`,
+    );
     banner.classList.remove("hidden");
   }
 
@@ -641,7 +661,7 @@ export function createMediaTasksAndAiGenController(
     if (!snap || images.length === 0) {
       const empty = document.createElement("div");
       empty.className = "studio3d-ref-picker-empty";
-      empty.textContent = "当前项目还没有可用的 2D 图片，可点击「本地选图」上传参考图";
+      empty.textContent = tr("当前项目还没有可用的 2D 图片，可点击「本地选图」上传参考图", "No 2D images in this project yet. Click Local Image to upload a reference.");
       grid.appendChild(empty);
       return;
     }
@@ -663,7 +683,7 @@ export function createMediaTasksAndAiGenController(
 
       const thumbHolder = document.createElement("div");
       thumbHolder.className = "studio3d-ref-picker-placeholder";
-      thumbHolder.textContent = "图片";
+      thumbHolder.textContent = tr("图片", "Image");
       const caption = document.createElement("span");
       caption.className = "studio3d-ref-picker-caption";
       caption.textContent = item.label;
@@ -737,13 +757,13 @@ export function createMediaTasksAndAiGenController(
       selectedEl.classList.add("hidden");
       if (thumbEl) thumbEl.removeAttribute("src");
       if (nameEl) nameEl.textContent = "";
-      dom.btnAi3dGenerate.textContent = "生成 3D";
+      dom.btnAi3dGenerate.textContent = tr("生成 3D", "Generate 3D");
       return;
     }
     emptyEl.classList.add("hidden");
     selectedEl.classList.remove("hidden");
     if (nameEl) nameEl.textContent = selected.label;
-    if (modeTagEl) modeTagEl.textContent = "用参考图生成 3D";
+    if (modeTagEl) modeTagEl.textContent = tr("用参考图生成 3D", "Image-to-3D");
     if (thumbEl) {
       if (RASTER_PREVIEW_URL_RE.test(selected.previewUrl)) {
         thumbEl.src = selected.previewUrl;
@@ -776,7 +796,7 @@ export function createMediaTasksAndAiGenController(
         }
       }
     }
-    dom.btnAi3dGenerate.textContent = "用参考图生成 3D";
+    dom.btnAi3dGenerate.textContent = tr("用参考图生成 3D", "Generate 3D from Image");
   }
 
   function setSelectedReferenceImage(selection: Ai3dReferenceImageSelection | null): void {
@@ -895,8 +915,8 @@ export function createMediaTasksAndAiGenController(
       btn.type = "button";
       btn.className = "outline-btn studio3d-2d-to-3d-btn";
       btn.dataset.action = "send-to-3d-ref";
-      btn.textContent = "生成 3D";
-      btn.title = `以「${label}」为参考图生成 3D 模型`;
+      btn.textContent = tr("生成 3D", "To 3D");
+      btn.title = tr(`以「${label}」为参考图生成 3D 模型`, `Use "${label}" as reference to generate a 3D model`);
       btn.addEventListener("click", () => {
         const currentSnap = projectState.snapshot;
         if (currentSnap?.projectSessionId !== snap.projectSessionId || projectState.projectSwitching || localState.ai3dBusy) return;
@@ -910,7 +930,7 @@ export function createMediaTasksAndAiGenController(
         switchTo3dAiWorkshop();
         autoGrowAi3dTextarea(dom.ai3dPromptInput);
         dom.ai3dPromptInput.focus();
-        shell.showToast(`已将「${label}」设为 3D 参考图，可直接点击生成 3D`, 3000);
+        shell.showToast(tr(`已将「${label}」设为 3D 参考图，可直接点击生成 3D`, `Set "${label}" as 3D reference image — click Generate 3D`), 3000);
       });
       actions.appendChild(btn);
     }
@@ -973,11 +993,11 @@ export function createMediaTasksAndAiGenController(
       fileInput.value = "";
       const mime = file.type.toLowerCase();
       if (mime !== "image/png" && mime !== "image/jpeg" && mime !== "image/webp") {
-        shell.showToast("仅支持 PNG、JPG 或 WebP 格式的参考图");
+        shell.showToast(tr("仅支持 PNG、JPG 或 WebP 格式的参考图", "Only PNG, JPG, or WebP reference images are supported"));
         return;
       }
       if (file.size <= 0 || file.size > MAX_AI3D_REFERENCE_IMAGE_BYTES) {
-        shell.showToast("参考图文件过大，请选择 10 MB 以内的图片");
+        shell.showToast(tr("参考图文件过大，请选择 10 MB 以内的图片", "Reference image is too large. Choose an image under 10 MB."));
         return;
       }
       const reader = new FileReader();
@@ -989,7 +1009,7 @@ export function createMediaTasksAndAiGenController(
         if (!isCurrentSelection()) return;
         const dataUrl = typeof reader.result === "string" ? reader.result : "";
         if (!RASTER_PREVIEW_URL_RE.test(dataUrl)) {
-          shell.showToast("读取参考图失败，请重新选择");
+          shell.showToast(tr("读取参考图失败，请重新选择", "Failed to read reference image. Please select again."));
           return;
         }
         setSelectedReferenceImage({
@@ -1000,7 +1020,7 @@ export function createMediaTasksAndAiGenController(
         });
       };
       reader.onerror = () => {
-        if (isCurrentSelection()) shell.showToast("读取参考图失败，请重新选择");
+        if (isCurrentSelection()) shell.showToast(tr("读取参考图失败，请重新选择", "Failed to read reference image. Please select again."));
       };
       reader.readAsDataURL(file);
     });
@@ -1084,7 +1104,11 @@ export function createMediaTasksAndAiGenController(
           tasks = upsertMediaTask(tasks, {
             operationId: legacyId,
             kind,
-            label: kind === "model3d" ? "上次 3D 生成任务" : kind === "music" ? "上次 AI 背景音乐任务" : "上次 AI 音效任务",
+            label: kind === "model3d"
+              ? tr("上次 3D 生成任务", "Previous 3D task")
+              : kind === "music"
+                ? tr("上次 AI 背景音乐任务", "Previous AI music task")
+                : tr("上次 AI 音效任务", "Previous AI SFX task"),
             status: "pending",
           });
         }
@@ -1173,7 +1197,7 @@ export function createMediaTasksAndAiGenController(
     const isCurrent = () => !projectState.projectSwitching && projectState.snapshot?.projectSessionId === projectSessionId &&
       projectState.snapshot?.project.projectId === projectId;
     container.classList.remove("hidden");
-    const kindWord = kindGroup === "model3d" ? "3D 模型" : "音频";
+    const kindWord = kindGroup === "model3d" ? tr("3D 模型", "3D model") : tr("音频", "audio");
     for (const task of tasks) {
       const row = document.createElement("div");
       row.className = `studio3d-task-row is-${task.status}`;
@@ -1213,7 +1237,7 @@ export function createMediaTasksAndAiGenController(
         const checkBtn = document.createElement("button");
         checkBtn.type = "button";
         checkBtn.className = "quiet-btn studio3d-task-btn";
-        checkBtn.textContent = "查看进度";
+        checkBtn.textContent = tr("查看进度", "Check Status");
         checkBtn.disabled = busy;
         checkBtn.addEventListener("click", () => { if (isCurrent()) onRecover(task); });
         actions.appendChild(checkBtn);
@@ -1226,8 +1250,8 @@ export function createMediaTasksAndAiGenController(
         const text = document.createElement("span");
         text.className = "studio3d-task-title";
         text.textContent = cleanLabel
-          ? `新 ${kindWord}「${cleanLabel}」已生成好`
-          : `新 ${kindWord}已生成好`;
+          ? tr(`新 ${kindWord}「${cleanLabel}」已生成好`, `New ${kindWord} "${cleanLabel}" is ready`)
+          : tr(`新 ${kindWord}已生成好`, `New ${kindWord} is ready`);
 
         info.append(badge, text);
 
@@ -1237,14 +1261,14 @@ export function createMediaTasksAndAiGenController(
         const importBtn = document.createElement("button");
         importBtn.type = "button";
         importBtn.className = "primary-btn studio3d-task-btn";
-        importBtn.textContent = "放入项目";
+        importBtn.textContent = tr("放入项目", "Add to Project");
         importBtn.disabled = busy;
         importBtn.addEventListener("click", () => { if (isCurrent()) onRecover(task); });
 
         const dismissBtn = document.createElement("button");
         dismissBtn.type = "button";
         dismissBtn.className = "quiet-btn studio3d-task-btn";
-        dismissBtn.textContent = "暂不导入";
+        dismissBtn.textContent = tr("暂不导入", "Later");
         dismissBtn.disabled = busy;
         dismissBtn.addEventListener("click", () => deleteMediaTask(projectId, task.operationId, task.kind));
 
@@ -1252,22 +1276,26 @@ export function createMediaTasksAndAiGenController(
         row.append(info, actions);
       } else {
         const isConcurrencyBusy = Boolean(
-          task.detail && /no_more_concurrent_tasks|active-task limit|排队等待空位|生成通道仍然繁忙/i.test(task.detail),
+          task.detail && /no_more_concurrent_tasks|active-task limit|排队等待空位|生成通道仍然繁忙|queue is (?:full|still busy)/i.test(task.detail),
         );
         const badge = document.createElement("span");
         badge.className = "secret-badge warn";
-        badge.textContent = isConcurrencyBusy ? "通道繁忙" : "未完成";
+        badge.textContent = isConcurrencyBusy ? tr("通道繁忙", "Queue Busy") : tr("未完成", "Incomplete");
 
         const text = document.createElement("span");
         text.className = "studio3d-task-title";
         text.textContent = kindGroup === "audio" && task.detail
           ? sanitizeWorkshopAudioText(task.detail)
           : isConcurrencyBusy
-          ? (cleanLabel ? `${kindWord}「${cleanLabel}」排队通道已满，请稍后重试` : `${kindWord}排队通道已满，请稍后重试`)
-          : (cleanLabel ? `${kindWord}「${cleanLabel}」生成未完成` : `${kindWord}生成未完成`);
+          ? (cleanLabel
+              ? tr(`${kindWord}「${cleanLabel}」排队通道已满，请稍后重试`, `Queue full for ${kindWord} "${cleanLabel}". Retry shortly.`)
+              : tr(`${kindWord}排队通道已满，请稍后重试`, `${kindWord} queue is full. Retry shortly.`))
+          : (cleanLabel
+              ? tr(`${kindWord}「${cleanLabel}」生成未完成`, `Generation incomplete for ${kindWord} "${cleanLabel}"`)
+              : tr(`${kindWord}生成未完成`, `${kindWord} generation incomplete`));
         if (task.detail) {
           text.title = isConcurrencyBusy
-            ? "本次任务已结束，请稍后重新生成"
+            ? tr("本次任务已结束，请稍后重新生成", "This task ended. Please regenerate shortly.")
             : task.detail;
         }
 
@@ -1279,16 +1307,16 @@ export function createMediaTasksAndAiGenController(
         const retryBtn = document.createElement("button");
         retryBtn.type = "button";
         retryBtn.className = "outline-btn studio3d-task-btn";
-        retryBtn.textContent = kindGroup === "audio" && task.detail?.includes("任务状态暂无法确认")
-          ? "查看原任务结果"
-          : "重新检查";
+        retryBtn.textContent = kindGroup === "audio" && task.detail && /任务状态暂无法确认|cannot be confirmed/i.test(task.detail)
+          ? tr("查看原任务结果", "Check Original Task")
+          : tr("重新检查", "Recheck");
         retryBtn.disabled = busy;
         retryBtn.addEventListener("click", () => { if (isCurrent()) onRecover(task); });
 
         const clearBtn = document.createElement("button");
         clearBtn.type = "button";
         clearBtn.className = "quiet-btn studio3d-task-btn";
-        clearBtn.textContent = "忽略";
+        clearBtn.textContent = tr("忽略", "Dismiss");
         clearBtn.disabled = busy;
         clearBtn.addEventListener("click", () => deleteMediaTask(projectId, task.operationId, task.kind));
 
@@ -1296,23 +1324,23 @@ export function createMediaTasksAndAiGenController(
         row.append(info, actions);
       }
 
-      if (task.kind !== "model3d" && task.status === "failed" && task.detail?.includes("暂不可用")) {
+      if (task.kind !== "model3d" && task.status === "failed" && task.detail && /暂不可用|unavailable/i.test(task.detail)) {
         const settingsBtn = document.createElement("button");
         settingsBtn.type = "button";
         settingsBtn.className = "outline-btn studio3d-task-btn";
-        settingsBtn.textContent = "检查服务商连接";
+        settingsBtn.textContent = tr("检查服务商连接", "Check Provider");
         settingsBtn.addEventListener("click", () => {
           if (isCurrent()) void context.settings.openAiSettingsModal("providers", undefined, { providerFilter: "audio" });
         });
         row.appendChild(settingsBtn);
       }
       if (task.kind !== "model3d" && (task.status === "failed" || task.status === "pending") &&
-          task.providerLabel && !task.providerLabel.startsWith("内置")) {
+          task.providerLabel && !/^(?:内置|Built-in)/i.test(task.providerLabel)) {
         const kind = task.kind;
         const previewBtn = document.createElement("button");
         previewBtn.type = "button";
         previewBtn.className = "quiet-btn studio3d-task-btn";
-        previewBtn.textContent = kind === "music" ? "试用内置音乐" : "试用内置音效";
+        previewBtn.textContent = kind === "music" ? tr("试用内置音乐", "Try Built-in Music") : tr("试用内置音效", "Try Built-in SFX");
         previewBtn.disabled = busy;
         previewBtn.addEventListener("click", () => {
           if (!isCurrent()) return;
@@ -1451,7 +1479,7 @@ export function createMediaTasksAndAiGenController(
     settingsBtn.type = "button";
     settingsBtn.className = "outline-btn studio3d-task-btn";
     settingsBtn.dataset.audioNoticeAction = "check-provider";
-    settingsBtn.textContent = "检查服务商连接";
+    settingsBtn.textContent = tr("检查服务商连接", "Check Provider");
     settingsBtn.addEventListener("click", () => {
       if (!isCurrent()) return;
       void context.settings.openAiSettingsModal("providers", undefined, { providerFilter: "audio" });
@@ -1463,7 +1491,7 @@ export function createMediaTasksAndAiGenController(
       checkTaskBtn.type = "button";
       checkTaskBtn.className = "outline-btn studio3d-task-btn";
       checkTaskBtn.dataset.audioNoticeAction = "check-original-task";
-      checkTaskBtn.textContent = "查看原任务结果";
+      checkTaskBtn.textContent = tr("查看原任务结果", "Check Original Task");
       checkTaskBtn.addEventListener("click", () => {
         if (!isCurrent()) return;
         dom.aiAudioKindSelect.value = params.kind;
@@ -1474,12 +1502,11 @@ export function createMediaTasksAndAiGenController(
     }
 
     if (params.canOfferBuiltinPreview && params.providerId !== PROCEDURAL_PROVIDER_ID) {
-      const capLabel = params.kind === "music" ? "音乐" : "音效";
       const previewBtn = document.createElement("button");
       previewBtn.type = "button";
       previewBtn.className = "quiet-btn studio3d-task-btn";
       previewBtn.dataset.audioNoticeAction = "try-builtin-preview";
-      previewBtn.textContent = `试用内置${capLabel}`;
+      previewBtn.textContent = params.kind === "music" ? tr("试用内置音乐", "Try Built-in Music") : tr("试用内置音效", "Try Built-in SFX");
       previewBtn.addEventListener("click", () => {
         if (!isCurrent()) return;
         dom.aiAudioKindSelect.value = params.kind;
@@ -1526,13 +1553,15 @@ export function createMediaTasksAndAiGenController(
         providerId: providerId ?? "external-audio",
         providerName,
         message: copy,
-        taskLabel: dom.aiAudioPromptInput.value.trim() || (kind === "music" ? "AI 背景音乐" : "AI 音效"),
+        taskLabel: dom.aiAudioPromptInput.value.trim() || (kind === "music" ? tr("AI 背景音乐", "AI Music") : tr("AI 音效", "AI SFX")),
         canOfferBuiltinPreview: Boolean(canOffer),
       });
       return;
     }
     element.textContent = status.outcome === "completed"
-      ? (kind === "model3d" ? "新 3D 模型已生成好，点击「放入项目」即可预览" : "新音频已生成好，点击「放入项目」即可试听")
+      ? (kind === "model3d"
+          ? tr("新 3D 模型已生成好，点击「放入项目」即可预览", "New 3D model is ready — click Add to Project to preview")
+          : tr("新音频已生成好，点击「放入项目」即可试听", "New audio is ready — click Add to Project to audition"))
       : mediaOperationStatus(status);
   }
 
@@ -1568,11 +1597,16 @@ export function createMediaTasksAndAiGenController(
         localState.mediaNotices.set(notice.kind, notice);
       }
       const fallbackLabel =
-        notice.kind === "model3d" ? "新 3D 模型" : notice.kind === "music" ? "新背景音乐" : "新游戏音效";
+        notice.kind === "model3d"
+          ? tr("新 3D 模型", "New 3D Model")
+          : notice.kind === "music"
+            ? tr("新背景音乐", "New Background Music")
+            : tr("新游戏音效", "New Game SFX");
+      const isExistingBuiltinPreview = Boolean(existingTask?.providerLabel && /^(?:内置试听|Built-in Preview)/i.test(existingTask.providerLabel));
       const audioNoticeCopy =
         notice.kind === "sfx" || notice.kind === "music"
-          ? notice.outcome === "completed" && existingTask?.providerLabel?.startsWith("内置试听")
-            ? existingTask.providerLabel
+          ? notice.outcome === "completed" && isExistingBuiltinPreview
+            ? existingTask!.providerLabel
             : formatWorkshopAudioNoticeCopy({
               kind: notice.kind,
               outcome: notice.outcome,
@@ -1587,8 +1621,8 @@ export function createMediaTasksAndAiGenController(
         status: nextStatus,
         ...(normalizedOutput ? { outputPath: normalizedOutput } : {}),
         ...(notice.kind !== "model3d" ? {
-          providerLabel: existingTask?.providerLabel?.startsWith("内置试听")
-            ? existingTask.providerLabel
+          providerLabel: isExistingBuiltinPreview
+            ? existingTask!.providerLabel
             : resolveWorkshopAudioProviderName(notice.provider, context.settings?.getEffectiveMediaCapabilities()),
         } : {}),
         ...(audioNoticeCopy
@@ -1604,8 +1638,8 @@ export function createMediaTasksAndAiGenController(
               task.kind === notice.kind && task.operationId === notice.operationId && task.status === "ready")) return;
           shell.showToast(
             notice.kind === "model3d"
-              ? "新 3D 模型已生成好，点击「放入项目」即可查看"
-              : "新音频已生成好，点击「放入项目」即可试听",
+              ? tr("新 3D 模型已生成好，点击「放入项目」即可查看", "New 3D model ready — click Add to Project to inspect")
+              : tr("新音频已生成好，点击「放入项目」即可试听", "New audio ready — click Add to Project to audition"),
             3200,
           );
         });
@@ -1633,7 +1667,7 @@ export function createMediaTasksAndAiGenController(
     const generate = kind === "music" ? desktop.generateMusicAsset : desktop.generateSfxAsset;
     const recover = desktop.resumeMediaOperation;
     if ((resume && !recover) || (!resume && !generate)) {
-      shell.showToast("当前宿主不支持此音频操作");
+      shell.showToast(tr("当前宿主不支持此音频操作", "This audio operation is unavailable in this host"));
       return;
     }
     const forcePreview = !resume ? opts?.forceBuiltinPreview : undefined;
@@ -1641,9 +1675,9 @@ export function createMediaTasksAndAiGenController(
       ? readProjectMediaTasks(projectId).find((task) => task.kind === kind && task.operationId === forcePreview.originExternalOperationId)?.audioSettings
       : undefined;
     const prompt = originSettings?.prompt ?? (dom.aiAudioPromptInput.value.trim() ||
-      (forcePreview ? (taskLabelOverride?.trim() || (kind === "music" ? "游戏背景音乐试听" : "游戏音效试听")) : ""));
+      (forcePreview ? (taskLabelOverride?.trim() || (kind === "music" ? tr("游戏背景音乐试听", "Game BGM preview") : tr("游戏音效试听", "Game SFX preview"))) : ""));
     if (!resume && !prompt) {
-      shell.showToast("请先输入音效或音乐提示词");
+      shell.showToast(tr("请先输入音效或音乐提示词", "Enter an SFX or music prompt first"));
       return;
     }
     const duration = dom.aiAudioDurationInput;
@@ -1651,7 +1685,7 @@ export function createMediaTasksAndAiGenController(
     const minDuration = kind === "music" ? 3 : 0.5;
     const maxDuration = kind === "music" ? 180 : 30;
     if (!resume && (!Number.isFinite(durationSec) || durationSec < minDuration || durationSec > maxDuration)) {
-      shell.showToast(`时长须为 ${minDuration}–${maxDuration} 秒`);
+      shell.showToast(tr(`时长须为 ${minDuration}–${maxDuration} 秒`, `Duration must be ${minDuration}–${maxDuration}s`));
       return;
     }
     const isCurrent = workshopRequest("audio", projectSessionId);
@@ -1663,13 +1697,13 @@ export function createMediaTasksAndAiGenController(
           ? await builtinPreviewOperationId(projectSessionId, forcePreview.originExternalOperationId)
           : allocateFreshAudioOperationId(dom.aiAudioOperationId.value);
     } catch {
-      if (isCurrent()) shell.showToast("无法创建内置试听任务，请重试。");
+      if (isCurrent()) shell.showToast(tr("无法创建内置试听任务，请重试。", "Could not start built-in preview task. Please retry."));
       return;
     }
     if (!isCurrent()) return;
     const id = MediaOperationIdSchema.safeParse(rawOperationId);
     if (!id.success) {
-      shell.showToast("请输入有效的音频任务 ID");
+      shell.showToast(tr("请输入有效的音频任务 ID", "Enter a valid audio operation ID"));
       return;
     }
     const operationId = id.data;
@@ -1685,7 +1719,7 @@ export function createMediaTasksAndAiGenController(
       ? {
           providerId: PROCEDURAL_PROVIDER_ID,
           model: kind === "music" ? "procedural-bgm" : "procedural-sfx",
-          providerName: "内置音频",
+          providerName: tr("内置音频", "Built-in Audio"),
           isExternal: false,
           isUnavailable: false,
         }
@@ -1693,7 +1727,7 @@ export function createMediaTasksAndAiGenController(
         ? {
             ...(priorTask?.audioSettings?.providerId ? { providerId: priorTask.audioSettings.providerId } : {}),
             ...(priorTask?.audioSettings?.model ? { model: priorTask.audioSettings.model } : {}),
-            providerName: priorTask?.providerLabel || "外部音频服务商",
+            providerName: priorTask?.providerLabel || tr("外部音频服务商", "External Audio Provider"),
             isExternal: false,
             isUnavailable: false,
           }
@@ -1702,8 +1736,8 @@ export function createMediaTasksAndAiGenController(
       ? resolveWorkshopAudioProviderName(forcePreview.originExternalProvider, caps)
       : undefined;
     const taskLabel = resume
-      ? (taskLabelOverride || priorTask?.label || (kind === "music" ? "AI 背景音乐" : "AI 音效"))
-      : (taskLabelOverride || prompt || (kind === "music" ? "AI 背景音乐" : "AI 音效"));
+      ? (taskLabelOverride || priorTask?.label || (kind === "music" ? tr("AI 背景音乐", "AI Music") : tr("AI 音效", "AI SFX")))
+      : (taskLabelOverride || prompt || (kind === "music" ? tr("AI 背景音乐", "AI Music") : tr("AI 音效", "AI SFX")));
     const loop = originSettings?.loop ?? dom.aiAudioLoopCheck.checked;
     const audioSettings: AudioGenerationSettings | undefined = shouldRecover
       ? priorTask?.audioSettings
@@ -1727,22 +1761,22 @@ export function createMediaTasksAndAiGenController(
       recordMediaTask(projectId, {
         operationId,
         kind,
-        label: forcePreview ? `${taskLabel}（内置试听）` : taskLabel,
+        label: forcePreview ? tr(`${taskLabel}（内置试听）`, `${taskLabel} (Built-in Preview)`) : taskLabel,
         status: "pending",
         providerLabel: originExternalProviderName
-          ? `内置试听 · 原 ${originExternalProviderName} 任务未完成`
+          ? tr(`内置试听 · 原 ${originExternalProviderName} 任务未完成`, `Built-in Preview · Original ${originExternalProviderName} job unfinished`)
           : intent.providerName,
         ...(audioSettings ? { audioSettings } : {}),
       });
     }
-    const capLabel = kind === "music" ? "音乐" : "音效";
+    const capLabel = kind === "music" ? tr("音乐", "music") : tr("音效", "SFX");
     dom.aiAudioStatusHint.textContent = resume
-      ? "正在读取任务结果…"
+      ? tr("正在读取任务结果…", "Loading task result…")
       : forcePreview
-        ? `正在生成内置试听${capLabel}。`
+        ? tr(`正在生成内置试听${capLabel}。`, `Generating built-in preview ${capLabel}…`)
         : kind === "music"
-          ? "正在生成 AI 背景音乐…"
-          : "正在生成 AI 音效…";
+          ? tr("正在生成 AI 背景音乐…", "Generating AI background music…")
+          : tr("正在生成 AI 音效…", "Generating AI SFX…");
     try {
       const session = { projectId, projectSessionId };
       let res: ExtendedAudioOutcome | null = null;
@@ -1821,9 +1855,9 @@ export function createMediaTasksAndAiGenController(
       const originProviderName = originExternalProviderName ?? (originProvider ? resolveWorkshopAudioProviderName(originProvider, caps) : undefined);
       const badgeLabel = isBuiltinResult
         ? preview && originProviderName
-          ? `内置试听 · 原 ${originProviderName} 任务未完成`
-          : "内置音频"
-        : `${resolvedProviderName} · 已生成`;
+          ? tr(`内置试听 · 原 ${originProviderName} 任务未完成`, `Built-in Preview · Original ${originProviderName} job unfinished`)
+          : tr("内置音频", "Built-in Audio")
+        : tr(`${resolvedProviderName} · 已生成`, `${resolvedProviderName} · Generated`);
       const budget = res.budget ? ` · ${res.budget.kb.toFixed(1)} KB (${res.budget.budgetStatus})` : "";
       const aiAudioMetaText = `${badgeLabel} · ${sanitizeWorkshopAudioText(res.model)} · ${res.durationSec.toFixed(1)}s${budget}`;
       dom.aiAudioPreviewMeta.textContent = aiAudioMetaText;
@@ -1853,7 +1887,7 @@ export function createMediaTasksAndAiGenController(
       };
       const aiAudioStageItem: AudioStageItem = {
         key: preview ? `mem:ai-audio-preview:${operationId}` : "mem:ai-audio",
-        title: (taskLabel.slice(0, 24) || (kind === "music" ? "AI 背景音乐" : "AI 音效")),
+        title: (taskLabel.slice(0, 24) || (kind === "music" ? tr("AI 背景音乐", "AI Music") : tr("AI 音效", "AI SFX"))),
         operationId,
         dataUrl: aiAudioDataUrl,
         durationSec: res.durationSec,
@@ -1874,7 +1908,7 @@ export function createMediaTasksAndAiGenController(
       recordMediaTask(projectId, {
         operationId,
         kind,
-        label: forcePreview ? `${taskLabel}（内置试听）` : taskLabel,
+        label: forcePreview ? tr(`${taskLabel}（内置试听）`, `${taskLabel} (Built-in Preview)`) : taskLabel,
         status: "ready",
         providerLabel: badgeLabel,
         detail: `${badgeLabel} · ${res.durationSec.toFixed(1)}s`,
@@ -1949,14 +1983,16 @@ export function createMediaTasksAndAiGenController(
     const tooLong = !imageOnly && rawPrompt.length > limit;
     const presetTrimmed = !imageOnly && !tooLong && appliedExtraChars < fullExtraChars;
     const presetHint = presetTrimmed
-      ? (appliedExtraChars > 0 ? ` · 预设另占 ${appliedExtraChars} 字（部分预设因上限省略）` : " · 剩余空间不足，已自动省略预设")
-      : (fullExtraChars > 0 ? ` · 预设另占 ${fullExtraChars} 字` : "");
+      ? (appliedExtraChars > 0
+          ? tr(` · 预设另占 ${appliedExtraChars} 字（部分预设因上限省略）`, ` · Presets +${appliedExtraChars} chars (some omitted due to limit)`)
+          : tr(" · 剩余空间不足，已自动省略预设", " · Not enough room; presets omitted"))
+      : (fullExtraChars > 0 ? tr(` · 预设另占 ${fullExtraChars} 字`, ` · Presets +${fullExtraChars} chars`) : "");
     dom.ai3dPromptInput.disabled = imageOnly || localState.ai3dBusy;
     document.getElementById("ai-3d-preset-chips")?.classList.toggle("hidden", imageOnly);
     dom.ai3dPromptLimit.hidden = !(isVoxa || tooLong || presetTrimmed);
     dom.ai3dPromptLimit.textContent = imageOnly
-      ? "Voxa 3D 会根据参考图生成模型"
-      : `${rawPrompt.length}/${limit}${presetHint}${tooLong ? " · 字数超出上限" : ""}`;
+      ? tr("Voxa 3D 会根据参考图生成模型", "Voxa 3D will generate from your reference image")
+      : `${rawPrompt.length}/${limit}${presetHint}${tooLong ? tr(" · 字数超出上限", " · Over character limit") : ""}`;
     if (tooLong) dom.ai3dPromptInput.setAttribute("aria-invalid", "true");
     else dom.ai3dPromptInput.removeAttribute("aria-invalid");
     dom.btnAi3dGenerate.disabled = localState.ai3dBusy || tooLong;
@@ -1984,7 +2020,7 @@ export function createMediaTasksAndAiGenController(
     const generate = desktop.generateModel3dAsset;
     const recover = desktop.resumeMediaOperation;
     if ((resume && !recover) || (!resume && !generate)) {
-      shell.showToast("当前宿主不支持此 3D 操作");
+      shell.showToast(tr("当前宿主不支持此 3D 操作", "This 3D operation is unavailable in this host"));
       return;
     }
     const reference = selectedRefImage;
@@ -1992,12 +2028,12 @@ export function createMediaTasksAndAiGenController(
     const imageOnly = hasRefImage && isVoxaSelected();
     const rawPrompt = imageOnly ? "" : dom.ai3dPromptInput.value.trim();
     if (!resume && !context.settings.getEffectiveMediaCapabilities().model3dAvailable) {
-      shell.showToast("请先连接 AI 3D 服务商，或切换到「免费程序化 3D」", 3400);
+      shell.showToast(tr("请先连接 AI 3D 服务商，或切换到「免费程序化 3D」", "Connect an AI 3D provider first, or switch to Free Low-Poly 3D"), 3400);
       void context.settings.openAiSettingsModal("providers", undefined, { providerFilter: "model3d" });
       return;
     }
     if (!resume && !rawPrompt && !hasRefImage) {
-      shell.showToast("请先输入 3D 模型描述，或选择一张参考图");
+      shell.showToast(tr("请先输入 3D 模型描述，或选择一张参考图", "Describe the 3D model or pick a reference image first"));
       dom.ai3dPromptInput.focus();
       return;
     }
@@ -2005,7 +2041,7 @@ export function createMediaTasksAndAiGenController(
     const rawOpId = resume ? (opts?.operationId ?? dom.ai3dOperationId.value) : crypto.randomUUID();
     const id = MediaOperationIdSchema.safeParse(rawOpId);
     if (!id.success) {
-      shell.showToast("请输入有效的 3D 任务 ID");
+      shell.showToast(tr("请输入有效的 3D 任务 ID", "Enter a valid 3D operation ID"));
       return;
     }
     const projectId = snap.project.projectId;
@@ -2015,8 +2051,8 @@ export function createMediaTasksAndAiGenController(
     const priorTask = readProjectMediaTasks(projectId).find((task) => task.kind === "model3d" && task.operationId === operationId);
     const panelAssetProfile = dom.ai3dProfileSelect.value as GlbRuntimeProfile;
     const taskLabel = resume
-      ? (taskLabelOverride || priorTask?.label || "AI 3D 模型")
-      : (taskLabelOverride || rawPrompt || (selectedRefImage ? `参考图 · ${selectedRefImage.label}` : "AI 3D 模型"));
+      ? (taskLabelOverride || priorTask?.label || tr("AI 3D 模型", "AI 3D Model"))
+      : (taskLabelOverride || rawPrompt || (selectedRefImage ? tr(`参考图 · ${selectedRefImage.label}`, `Ref · ${selectedRefImage.label}`) : tr("AI 3D 模型", "AI 3D Model")));
     rememberMediaOperationId(projectId, "model3d", operationId);
     dom.ai3dOperationId.value = operationId;
     localState.mediaNotices.delete("model3d");
@@ -2031,10 +2067,10 @@ export function createMediaTasksAndAiGenController(
       });
     }
     dom.ai3dStatusHint.textContent = resume
-      ? "正在读取 3D 任务结果…"
+      ? tr("正在读取 3D 任务结果…", "Loading 3D task result…")
       : hasRefImage
-        ? "正在用参考图生成 3D 模型…"
-        : "正在生成 3D 模型…";
+        ? tr("正在用参考图生成 3D 模型…", "Generating 3D model from reference image…")
+        : tr("正在生成 3D 模型…", "Generating 3D model…");
     try {
       const session = { projectId, projectSessionId };
       let res: Awaited<ReturnType<NonNullable<typeof generate>>> | null = null;
@@ -2094,29 +2130,35 @@ export function createMediaTasksAndAiGenController(
       const r = res.readiness;
       if (r) {
         const reasons: Record<(typeof r.issues)[number], string> = {
-          "not-self-contained": "依赖外部资源或文件不完整",
-          "no-drawable-geometry": "没有可显示的模型结构",
-          "triangle-budget": "面数偏高，建议简化后使用",
-          "byte-budget": "文件体积偏大",
-          "texture-dimension-budget": "贴图尺寸偏大",
-          "missing-humanoid-rig": "未检测到可用人体骨骼",
-          "missing-independent-wheels": "未检测到独立车轮结构",
-          "unverified-compressed-geometry": "包含压缩网格，需要进一步转换",
-          "invalid-skinning": "骨骼绑定或权重有误",
-          "unsupported-skinning-influences": "请将每个顶点限制为最多四个骨骼权重后重新导出",
+          "not-self-contained": tr("依赖外部资源或文件不完整", "depends on external files or incomplete"),
+          "no-drawable-geometry": tr("没有可显示的模型结构", "no renderable geometry"),
+          "triangle-budget": tr("面数偏高，建议简化后使用", "high triangle count; simplify recommended"),
+          "byte-budget": tr("文件体积偏大", "file size exceeds budget"),
+          "texture-dimension-budget": tr("贴图尺寸偏大", "texture dimensions exceed budget"),
+          "missing-humanoid-rig": tr("未检测到可用人体骨骼", "missing humanoid rig"),
+          "missing-independent-wheels": tr("未检测到独立车轮结构", "missing independent wheels"),
+          "unverified-compressed-geometry": tr("包含压缩网格，需要进一步转换", "compressed mesh requires conversion"),
+          "invalid-skinning": tr("骨骼绑定或权重有误", "invalid skinning or weights"),
+          "unsupported-skinning-influences": tr("请将每个顶点限制为最多四个骨骼权重后重新导出", "limit each vertex to at most 4 bone weights and re-export"),
         };
-        const stats = `${r.actual.triangles.toLocaleString("zh-CN")} 面 · ${formatBytes(r.actual.bytes)}`;
+        const stats = tr(
+          `${r.actual.triangles.toLocaleString("zh-CN")} 面 · ${formatBytes(r.actual.bytes)}`,
+          `${r.actual.triangles.toLocaleString(getActiveWorkbenchLocale())} tris · ${formatBytes(r.actual.bytes)}`,
+        );
         dom.ai3dStatusHint.textContent = r.status === "source-only"
-          ? `已生成 · 仅作源模型（${r.issues.map(issue => reasons[issue] ?? issue).join("、")}） · ${stats}`
-          : `模型已生成，可以先预览效果 · ${stats}`;
+          ? tr(
+              `已生成 · 仅作源模型（${r.issues.map(issue => reasons[issue] ?? issue).join("、")}） · ${stats}`,
+              `Generated · Source only (${r.issues.map(issue => reasons[issue] ?? issue).join(", ")}) · ${stats}`,
+            )
+          : tr(`模型已生成，可以先预览效果 · ${stats}`, `Model ready to preview · ${stats}`);
       } else {
         dom.ai3dStatusHint.textContent = res.readinessUnavailable
-          ? `模型已生成（${meta}），暂时无法确认是否适合放进游戏`
-          : `模型已生成（${meta}）`;
+          ? tr(`模型已生成（${meta}），暂时无法确认是否适合放进游戏`, `Model generated (${meta}); game-readiness check unavailable`)
+          : tr(`模型已生成（${meta}）`, `Model generated (${meta})`);
       }
       const glbDataUrl = `data:model/gltf-binary;base64,${res.glbBase64}`;
       const cleanTaskLabel = formatPlain3dTaskLabel(taskLabel);
-      const modelTitle = resume ? (cleanTaskLabel || "新 3D 模型") : (rawPrompt || taskLabel).slice(0, 28);
+      const modelTitle = resume ? (cleanTaskLabel || tr("新 3D 模型", "New 3D Model")) : (rawPrompt || taskLabel).slice(0, 28);
       localState.ai3dLastPreview = {
         title: modelTitle,
         meta,
@@ -2141,14 +2183,14 @@ export function createMediaTasksAndAiGenController(
         operationId,
         metaFallback: meta,
       });
-      shell.showToast("新 3D 模型已生成", 3000);
+      shell.showToast(tr("新 3D 模型已生成", "New 3D model generated"), 3000);
     } catch (err) {
       if (isCurrent()) {
         const rawErr = err instanceof Error ? err.message : String(err);
         const friendlyErr = /no_more_concurrent_tasks|active-task limit/i.test(rawErr)
-          ? "当前 3D 生成通道已满（最多同时处理 2 个任务），请稍候重试"
+          ? tr("当前 3D 生成通道已满（最多同时处理 2 个任务），请稍候重试", "3D generation queue is full (max 2 concurrent jobs). Please try again shortly.")
           : rawErr;
-        dom.ai3dStatusHint.textContent = `3D 任务未完成：${friendlyErr}`;
+        dom.ai3dStatusHint.textContent = tr(`3D 任务未完成：${friendlyErr}`, `3D task incomplete: ${friendlyErr}`);
         if (!resume) {
           recordMediaTask(projectId, {
             operationId,
@@ -2176,16 +2218,16 @@ export function createMediaTasksAndAiGenController(
   async function handleProbeBlender(): Promise<void> {
     if (!desktop.probeBlenderStatus || dom.btnBlenderProbe.disabled) return;
     const isCurrent = workshopRequest("blender", projectState.snapshot?.projectSessionId);
-    dom.blenderStatusHint.textContent = "正在检测本机 Blender 4.0+ CLI…";
+    dom.blenderStatusHint.textContent = tr("正在检测本机 Blender 4.0+ CLI…", "Checking local Blender 4.0+ CLI…");
     setBlenderBusy(true);
     try {
       const status = await desktop.probeBlenderStatus();
       if (!isCurrent()) return;
       dom.blenderStatusHint.textContent = status.found && status.compatible
-        ? `已检测到 Blender ${status.version ?? ""}（${status.binaryPath ?? ""}）`
-        : `未检测到可用 Blender 4.0+：${status.diagnostic ?? "请安装 Blender 4.0 或更高版本"}`;
+        ? tr(`已检测到 Blender ${status.version ?? ""}（${status.binaryPath ?? ""}）`, `Detected Blender ${status.version ?? ""} (${status.binaryPath ?? ""})`)
+        : tr(`未检测到可用 Blender 4.0+：${status.diagnostic ?? "请安装 Blender 4.0 或更高版本"}`, `Blender 4.0+ not found: ${status.diagnostic ?? "Please install Blender 4.0 or newer"}`);
     } catch (err) {
-      if (isCurrent()) dom.blenderStatusHint.textContent = `检测失败：${err instanceof Error ? err.message : String(err)}`;
+      if (isCurrent()) dom.blenderStatusHint.textContent = tr(`检测失败：${err instanceof Error ? err.message : String(err)}`, `Detection failed: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
       if (isCurrent()) setBlenderBusy(false);
     }
@@ -2197,7 +2239,7 @@ export function createMediaTasksAndAiGenController(
     isCurrent: () => boolean,
     run: (req: WorkshopAssetWriteRequest) => Promise<WorkshopAssetWriteResult<T>>,
   ): Promise<{ asset: T; revision: number; syncPending: boolean } | null> {
-    if (shell.isAnyWriteRunning()) throw new Error("当前有其他写入任务正在运行，请稍候");
+    if (shell.isAnyWriteRunning()) throw new Error(tr("当前有其他写入任务正在运行，请稍候", "Another write operation is running. Please wait."));
     const turnToken = makeTurnToken("asset");
     turnState.isMutatingTurn = true;
     turnState.activeTurnToken = turnToken;
@@ -2212,7 +2254,7 @@ export function createMediaTasksAndAiGenController(
       const latest = await context.projects.refreshSnapshot(snap.projectSessionId);
       if (!isCurrent()) return null;
       if (!res.committed || !res.revision || !res.assetResult) {
-        throw new Error(res.errorMessage ?? "资产变更未通过验证");
+        throw new Error(res.errorMessage ?? tr("资产变更未通过验证", "Asset change did not pass verification"));
       }
       const syncPending = Boolean(res.workspaceSyncPending || shell.isSyncPendingSnapshot(latest));
       if (syncPending) projectState.workspaceSyncPending = true;
@@ -2239,19 +2281,22 @@ export function createMediaTasksAndAiGenController(
     const inputRelPath = dom.blenderInputPath.value.trim();
     const outputRelPath = dom.blenderOutputPath.value.trim();
     if (!inputRelPath || !outputRelPath) {
-      shell.showToast("请填写工作区内 .blend 输入路径与 .glb 输出路径");
+      shell.showToast(tr("请填写工作区内 .blend 输入路径与 .glb 输出路径", "Enter workspace .blend input path and .glb output path"));
       return;
     }
     const isCurrent = workshopRequest("blender", snap.projectSessionId);
     setBlenderBusy(true);
-    dom.blenderStatusHint.textContent = "正在转换并验证 .glb…";
+    dom.blenderStatusHint.textContent = tr("正在转换并验证 .glb…", "Converting & verifying .glb…");
     try {
-      const saved = await runVerifiedAssetWrite(snap, "Blender 转换", isCurrent, (req) =>
+      const saved = await runVerifiedAssetWrite(snap, tr("Blender 转换", "Blender Conversion"), isCurrent, (req) =>
         convert({ ...req, inputRelPath, outputRelPath }));
       if (!saved || !isCurrent()) return;
-      dom.blenderStatusHint.textContent = `已保存 ${saved.asset.outputPath} 至 v${saved.revision}${saved.syncPending ? "，工作区待同步" : ""}`;
+      dom.blenderStatusHint.textContent = tr(
+        `已保存 ${saved.asset.outputPath} 至 v${saved.revision}${saved.syncPending ? "，工作区待同步" : ""}`,
+        `Saved ${saved.asset.outputPath} as v${saved.revision}${saved.syncPending ? " (workspace sync pending)" : ""}`,
+      );
     } catch (err) {
-      if (isCurrent()) dom.blenderStatusHint.textContent = `转换失败：${err instanceof Error ? err.message : String(err)}`;
+      if (isCurrent()) dom.blenderStatusHint.textContent = tr(`转换失败：${err instanceof Error ? err.message : String(err)}`, `Conversion failed: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
       if (isCurrent()) setBlenderBusy(false);
     }
@@ -2262,7 +2307,7 @@ export function createMediaTasksAndAiGenController(
     if (!snap || !desktop.searchAssetLibrary) return;
     const isCurrent = workshopRequest("librarySearch", snap.projectSessionId);
     dom.libraryResultsList.replaceChildren();
-    dom.libraryStatusHint.textContent = "正在检索本地资产库…";
+    dom.libraryStatusHint.textContent = tr("正在检索本地资产库…", "Searching local asset library…");
     try {
       const query = dom.librarySearchInput.value.trim();
       const rawKind = dom.libraryKindSelect.value;
@@ -2279,7 +2324,7 @@ export function createMediaTasksAndAiGenController(
       if (items.length === 0) {
         const empty = document.createElement("div");
         empty.className = "agent-muted";
-        empty.textContent = "未找到匹配资产。点击「导入到资产库」可跨项目沉淀常用素材。";
+        empty.textContent = tr("未找到匹配资产。点击「导入到资产库」可跨项目沉淀常用素材。", "No matching assets found. Click Import to Library to save reusable assets across projects.");
         dom.libraryResultsList.appendChild(empty);
       } else {
         for (const item of items) {
@@ -2291,12 +2336,12 @@ export function createMediaTasksAndAiGenController(
           const meta = document.createElement("div");
           meta.className = "agent-muted";
           const lic = item.attribution?.license ? ` · ${item.attribution.license}` : "";
-          meta.textContent = `${item.source === "library" ? "全局库" : "当前项目"} · ${item.kind} · ${formatBytes(item.bytes)}${lic}`;
+          meta.textContent = `${item.source === "library" ? tr("全局库", "Global Library") : tr("当前项目", "Current Project")} · ${item.kind} · ${formatBytes(item.bytes)}${lic}`;
           info.append(title, meta);
           const btnUse = document.createElement("button");
           btnUse.type = "button";
           btnUse.className = "outline-btn";
-          btnUse.textContent = "导入当前项目";
+          btnUse.textContent = tr("导入当前项目", "Import to Project");
           btnUse.disabled = item.source === "workspace" || !desktop.useAssetFromLibrary;
           btnUse.addEventListener("click", async () => {
             if (!isCurrent() || btnUse.disabled) return;
@@ -2304,17 +2349,20 @@ export function createMediaTasksAndAiGenController(
             const latest = projectState.snapshot;
             if (!use || !latest) return;
             if (shell.isAnyWriteRunning()) {
-              shell.showToast("当前有其他写入任务正在运行，请稍候");
+              shell.showToast(tr("当前有其他写入任务正在运行，请稍候", "Another write operation is running. Please wait."));
               return;
             }
             const isUseCurrent = workshopRequest("libraryUse", snap.projectSessionId);
             const fileName = item.path.split("/").pop() || "imported-asset";
             btnUse.disabled = true;
             try {
-              const saved = await runVerifiedAssetWrite(latest, "资产库导入", isUseCurrent, (req) =>
+              const saved = await runVerifiedAssetWrite(latest, tr("资产库导入", "Library Import"), isUseCurrent, (req) =>
                 use({ ...req, assetId: item.id, targetPath: `assets/library/${fileName}` }));
               if (saved && isUseCurrent()) {
-                shell.showToast(`已保存 ${saved.asset.targetPath} 至 v${saved.revision}${saved.syncPending ? "，工作区待同步" : ""}`);
+                shell.showToast(tr(
+                  `已保存 ${saved.asset.targetPath} 至 v${saved.revision}${saved.syncPending ? "，工作区待同步" : ""}`,
+                  `Saved ${saved.asset.targetPath} as v${saved.revision}${saved.syncPending ? " (workspace sync pending)" : ""}`,
+                ));
               }
             } catch (err) {
               if (isUseCurrent()) shell.showToast(err instanceof Error ? err.message : String(err));
@@ -2326,9 +2374,9 @@ export function createMediaTasksAndAiGenController(
           dom.libraryResultsList.appendChild(card);
         }
       }
-      dom.libraryStatusHint.textContent = `共检索到 ${items.length} 项跨项目资产`;
+      dom.libraryStatusHint.textContent = tr(`共检索到 ${items.length} 项跨项目资产`, `Found ${items.length} cross-project asset(s)`);
     } catch (err) {
-      if (isCurrent()) dom.libraryStatusHint.textContent = `检索失败：${err instanceof Error ? err.message : String(err)}`;
+      if (isCurrent()) dom.libraryStatusHint.textContent = tr(`检索失败：${err instanceof Error ? err.message : String(err)}`, `Search failed: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
 
@@ -2348,10 +2396,10 @@ export function createMediaTasksAndAiGenController(
         attribution: { license: "Creator Imported (Local)" },
       });
       if (!isCurrent()) return;
-      shell.showToast(`已收录到跨项目资产库：${entry.path}`);
+      shell.showToast(tr(`已收录到跨项目资产库：${entry.path}`, `Imported to asset library: ${entry.path}`));
       void handleRefreshAssetLibrary();
     } catch (err) {
-      if (isCurrent()) shell.showToast(`入库失败：${err instanceof Error ? err.message : String(err)}`);
+      if (isCurrent()) shell.showToast(tr(`入库失败：${err instanceof Error ? err.message : String(err)}`, `Import failed: ${err instanceof Error ? err.message : String(err)}`));
     }
   }
 

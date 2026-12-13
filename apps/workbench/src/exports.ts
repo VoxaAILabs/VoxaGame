@@ -11,6 +11,7 @@ import {
 import type { WorkbenchAppContext } from "./app-context.js";
 import { el } from "./dom.js";
 import { setLocalizedText, type I18nKey, type I18nParams } from "./i18n.js";
+import { tr } from "./i18n/runtime-locale.js";
 import {
   evaluateSealedStageTargetSnapshot,
   formatQrSvgDataUrl,
@@ -159,13 +160,16 @@ export function createExportPopover(
       if (!current()) return;
       context.stream.addNote(
         "agent",
-        `已导出纯净独立源码 ZIP（${target.label}，${res.fileCount} 个源码与资源文件，${Math.round(res.zipBytes / 1024)} KB）。`,
+        tr(
+          `已导出纯净独立源码 ZIP（${target.label}，${res.fileCount} 个源码与资源文件，${Math.round(res.zipBytes / 1024)} KB）。`,
+          `Exported clean standalone source ZIP (${target.label}, ${res.fileCount} source & asset files, ${Math.round(res.zipBytes / 1024)} KB).`,
+        ),
         { subtext: res.outZipPath },
       );
-      shell.showToast(`纯净源码 ZIP 导出成功（${res.fileCount} 个文件）`, 3600);
+      shell.showToast(tr(`纯净源码 ZIP 导出成功（${res.fileCount} 个文件）`, `Clean source ZIP exported (${res.fileCount} files)`), 3600);
     } catch (err) {
       if (!current()) return;
-      shell.showToast(`导出源码 ZIP 失败：${err instanceof Error ? err.message : String(err)}`, 4200);
+      shell.showToast(tr(`导出源码 ZIP 失败：${err instanceof Error ? err.message : String(err)}`, `Source ZIP export failed: ${err instanceof Error ? err.message : String(err)}`), 4200);
     }
   }
 
@@ -178,7 +182,11 @@ export function createExportPopover(
     const revision = ab?.active
       ? (ab.showing === "A" ? ab.revA : ab.revB)
       : mountedRev ?? snap.pointers.previewRev ?? 0;
-    const label = ab?.active ? `${ab.showing} 侧 · v${revision}` : revision ? `v${revision}` : "未发布的项目源码";
+    const label = ab?.active
+      ? tr(`${ab.showing} 侧 · v${revision}`, `Side ${ab.showing} · v${revision}`)
+      : revision
+        ? `v${revision}`
+        : tr("未发布的项目源码", "Unpublished Project Source");
     return {
       scope: { projectId: snap.project.projectId, projectSessionId: snap.projectSessionId },
       revision,
@@ -207,13 +215,16 @@ export function createExportPopover(
       if (!current()) return;
       context.stream.addNote(
         "agent",
-        `已导出 itch.io HTML5 ZIP（v${revision}，${res.fileCount} 个文件，${Math.round(res.zipBytes / 1024)} KB），并通过相对路径与离线完整性校验。`,
+        tr(
+          `已导出 itch.io HTML5 ZIP（v${revision}，${res.fileCount} 个文件，${Math.round(res.zipBytes / 1024)} KB），并通过相对路径与离线完整性校验。`,
+          `Exported itch.io HTML5 ZIP (v${revision}, ${res.fileCount} files, ${Math.round(res.zipBytes / 1024)} KB) with relative-path and offline integrity checks passed.`,
+        ),
         { subtext: res.outZipPath },
       );
-      shell.showToast(`导出成功并通过 itch.io 校验（${res.fileCount} 个文件）`, 3600);
+      shell.showToast(tr(`导出成功并通过 itch.io 校验（${res.fileCount} 个文件）`, `Exported & passed itch.io check (${res.fileCount} files)`), 3600);
     } catch (err) {
       if (!current()) return;
-      shell.showToast(`导出失败：${err instanceof Error ? err.message : String(err)}`, 4200);
+      shell.showToast(tr(`导出失败：${err instanceof Error ? err.message : String(err)}`, `Export failed: ${err instanceof Error ? err.message : String(err)}`), 4200);
     }
   }
 
@@ -247,8 +258,8 @@ export function createExportPopover(
       btn.className = "export-ship-check-btn";
       btn.disabled = fullShipCheckBusy;
       btn.textContent = fullShipCheckBusy
-        ? "正在运行发布前全量体检…"
-        : (stateInfo.runButtonLabel ?? "运行发布前全量体检");
+        ? tr("正在运行发布前全量体检…", "Running pre-publish verification…")
+        : (stateInfo.runButtonLabel ?? tr("运行发布前全量体检", "Run Pre-Publish Check"));
       btn.addEventListener("click", (e) => {
         e.stopPropagation();
         void handleRunFullShipVerification(target);
@@ -290,16 +301,16 @@ export function createExportPopover(
       return;
     }
     metaEl.removeAttribute("data-i18n");
-    const revBadgeText = target.revision > 0 ? `v${target.revision}` : "未封存源码";
+    const revBadgeText = target.revision > 0 ? `v${target.revision}` : tr("未封存源码", "Unsealed Source");
     const badge = document.createElement("span");
     badge.className = target.abSide ? "publish-target-badge is-ab" : "publish-target-badge";
     badge.textContent = target.abSide
-      ? `${target.projectName} · ${revBadgeText} · ${target.abSide} 侧`
+      ? tr(`${target.projectName} · ${revBadgeText} · ${target.abSide} 侧`, `${target.projectName} · ${revBadgeText} · Side ${target.abSide}`)
       : `${target.projectName} · ${revBadgeText}`;
     const detail = document.createElement("span");
     detail.className = "publish-target-engine";
     detail.textContent = target.abSide
-      ? ` · ${engineDisplayName(target.engineId)} · 当前导出 A/B 对比 ${target.abSide} 侧版本`
+      ? tr(` · ${engineDisplayName(target.engineId)} · 当前导出 A/B 对比 ${target.abSide} 侧版本`, ` · ${engineDisplayName(target.engineId)} · Exporting A/B Side ${target.abSide}`)
       : ` · ${engineDisplayName(target.engineId)}`;
     metaEl.replaceChildren(badge, detail);
   }
@@ -307,8 +318,8 @@ export function createExportPopover(
   function formatShipCheckFailMessage(reasons?: readonly string[]): string {
     const cleaned = (reasons ?? []).map((item) => item.trim()).filter(Boolean);
     return cleaned.length > 0
-      ? `发布前全量体检未通过 · 点击重试：${cleaned.join("；")}`
-      : "发布前全量体检未通过 · 点击重试";
+      ? tr(`发布前全量体检未通过 · 点击重试：${cleaned.join("；")}`, `Pre-publish check failed · Retry: ${cleaned.join("; ")}`)
+      : tr("发布前全量体检未通过 · 点击重试", "Pre-publish check failed · Click to retry");
   }
 
   async function handleRunFullShipVerification(
@@ -317,7 +328,7 @@ export function createExportPopover(
   ): Promise<boolean> {
     if (fullShipCheckBusy || !target.revision) return false;
     if (typeof desktop.runFullShipVerification !== "function") {
-      shell.showToast("当前宿主版本暂不支持按需全量体检", 3200);
+      shell.showToast(tr("当前宿主版本暂不支持按需全量体检", "On-demand pre-publish verification is unavailable in this host"), 3200);
       return false;
     }
     const revKey = `${target.scope.projectSessionId}:${target.revision}`;
@@ -328,7 +339,7 @@ export function createExportPopover(
     shipCheckOwnerKey = revKey;
     fullShipCheckBusy = true;
     renderShipCheckBannerState(
-      { tone: "warn", message: "正在运行发布前全量体检…", showRunButton: true },
+      { tone: "warn", message: tr("正在运行发布前全量体检…", "Running pre-publish verification…"), showRunButton: true },
       target,
     );
     let failureMessage: string | undefined;
@@ -391,7 +402,7 @@ export function createExportPopover(
       shipCheckStateByKey.set(revKey, {
         revKey,
         status: "passed",
-        message: "已通过双视口发布体检，可直接在线分享",
+        message: tr("已通过双视口发布体检，可直接在线分享", "Dual-viewport publish check passed — ready to share online"),
         ...(receiptDigestHex ? { artifactDigestHex: receiptDigestHex } : {}),
       });
     }
@@ -405,21 +416,22 @@ export function createExportPopover(
     requests.shareSummary++;
     if (failureMessage) {
       renderShipCheckBannerState(
-        { tone: "fail", message: failureMessage, showRunButton: true, runButtonLabel: "重试发布前全量体检" },
+        { tone: "fail", message: failureMessage, showRunButton: true, runButtonLabel: tr("重试发布前全量体检", "Retry Pre-Publish Check") },
         target,
       );
       shell.showToast(failureMessage, 4200);
       return false;
     }
 
+    const passMsg = tr("已通过双视口发布体检，可直接在线分享", "Dual-viewport publish check passed — ready to share online");
     renderShipCheckBannerState(
-      { tone: "pass", message: "已通过双视口发布体检，可直接在线分享", showRunButton: false },
+      { tone: "pass", message: passMsg, showRunButton: false },
       target,
     );
     await context.projects.refreshSnapshot(target.scope.projectSessionId).catch(() => {});
     if (!current() || getExportTarget()?.revision !== target.revision) return false;
     shell.updateStatusChrome();
-    shell.showToast("已通过双视口发布体检，可直接在线分享", 3600);
+    shell.showToast(passMsg, 3600);
     return true;
   }
 
@@ -468,12 +480,12 @@ export function createExportPopover(
         tone: "fail",
         message: failMessage,
         showRunButton: true,
-        runButtonLabel: "重试发布前全量体检",
+        runButtonLabel: tr("重试发布前全量体检", "Retry Pre-Publish Check"),
       };
     }
     if (readinessStatus === "unverified") {
       shipCheckVerifiedKeys.delete(revKey);
-      const msg = summary.readiness.reasonZh || "尚未记录当前版本的试玩验收证据，建议先运行发布前全量体检";
+      const msg = summary.readiness.reasonZh || tr("尚未记录当前版本的试玩验收证据，建议先运行发布前全量体检", "No playtest verification recorded for this version yet. Run Pre-Publish Check first.");
       shipCheckStateByKey.set(revKey, {
         revKey,
         status: "needs_check",
@@ -488,7 +500,9 @@ export function createExportPopover(
       const failMessage =
         shipCheckFailureMessages.get(revKey) ??
         formatShipCheckFailMessage(summary.readiness.reasonZh ? [summary.readiness.reasonZh] : undefined);
-      const msg = isFail ? failMessage : "当前版本经快轨微调生成（仅快速冒烟检查，建议发布前全量体检）";
+      const msg = isFail
+        ? failMessage
+        : tr("当前版本经快轨微调生成（仅快速冒烟检查，建议发布前全量体检）", "Fast-tweak build (quick smoke check only — full pre-publish check recommended)");
       shipCheckStateByKey.set(revKey, {
         revKey,
         status: isFail ? "failed" : "needs_check",
@@ -499,20 +513,21 @@ export function createExportPopover(
         tone: isFail ? "fail" : "warn",
         message: msg,
         showRunButton: true,
-        ...(isFail ? { runButtonLabel: "重试发布前全量体检" } : {}),
+        ...(isFail ? { runButtonLabel: tr("重试发布前全量体检", "Retry Pre-Publish Check") } : {}),
       };
     }
     if (summary.readiness.readyForInstantShare) {
       shipCheckVerifiedKeys.add(revKey);
       shipCheckFailureMessages.delete(revKey);
       shipCheckFailureReasons.delete(revKey);
+      const readyMsg = tr("已通过双视口发布体检，可直接在线分享", "Dual-viewport publish check passed — ready to share online");
       shipCheckStateByKey.set(revKey, {
         revKey,
         status: "passed",
-        message: "已通过双视口发布体检，可直接在线分享",
+        message: readyMsg,
         ...(digestHex ? { artifactDigestHex: digestHex } : {}),
       });
-      return { tone: "pass", message: "已通过双视口发布体检，可直接在线分享", showRunButton: false };
+      return { tone: "pass", message: readyMsg, showRunButton: false };
     }
     return null;
   }
@@ -544,7 +559,7 @@ export function createExportPopover(
     const cachedFail = shipCheckFailureMessages.get(revKey);
     if (fullShipCheckBusy && shipCheckOwnerKey === revKey) {
       renderShipCheckBannerState(
-        { tone: "warn", message: "正在运行发布前全量体检…", showRunButton: true },
+        { tone: "warn", message: tr("正在运行发布前全量体检…", "Running pre-publish verification…"), showRunButton: true },
         target,
       );
     } else if (cachedFail || localFailed) {
@@ -553,7 +568,7 @@ export function createExportPopover(
           tone: "fail",
           message: cachedFail ?? formatShipCheckFailMessage(),
           showRunButton: true,
-          runButtonLabel: "重试发布前全量体检",
+          runButtonLabel: tr("重试发布前全量体检", "Retry Pre-Publish Check"),
         },
         target,
       );
@@ -561,21 +576,21 @@ export function createExportPopover(
       renderShipCheckBannerState(
         {
           tone: "warn",
-          message: "当前版本经快轨微调生成（仅快速冒烟检查，建议发布前全量体检）",
+          message: tr("当前版本经快轨微调生成（仅快速冒烟检查，建议发布前全量体检）", "Fast-tweak build (quick smoke check only — full pre-publish check recommended)"),
           showRunButton: true,
         },
         target,
       );
     } else if (hasConfirmedFullEvidence) {
       renderShipCheckBannerState(
-        { tone: "pass", message: "已通过双视口发布体检，可直接在线分享", showRunButton: false },
+        { tone: "pass", message: tr("已通过双视口发布体检，可直接在线分享", "Dual-viewport publish check passed — ready to share online"), showRunButton: false },
         target,
       );
     } else {
       renderShipCheckBannerState(
         {
           tone: "warn",
-          message: "当前版本尚未完成发布前全量体检，建议先运行检查后再公开发布",
+          message: tr("当前版本尚未完成发布前全量体检，建议先运行检查后再公开发布", "Pre-publish check not yet completed for this version. Run check before publishing publicly."),
           showRunButton: true,
         },
         target,
@@ -718,7 +733,7 @@ export function createExportPopover(
       dom.btnLanPreview.click();
       return;
     }
-    shell.showToast("请先打开可试玩的游戏版本，再生成手机扫码二维码", 3200);
+    shell.showToast(tr("请先打开可试玩的游戏版本，再生成手机扫码二维码", "Open a playable version first to generate a mobile QR code"), 3200);
   }
 
   function renderExportPopover(): void {
@@ -735,7 +750,9 @@ export function createExportPopover(
           snap.needsRepair),
     );
 
-    dom.exportTargetLabel.textContent = target ? `导出目标：${target.label}` : "当前无法导出";
+    dom.exportTargetLabel.textContent = target
+      ? tr(`导出目标：${target.label}`, `Target: ${target.label}`)
+      : tr("当前无法导出", "Unavailable for export");
     refreshExportShipReadiness(target);
     refreshStudioUxPublishSurfaces(target);
     const shareFeedbackBtn =
@@ -750,13 +767,13 @@ export function createExportPopover(
     dom.btnExportItchZip.disabled = !canExportBuilt;
     dom.btnExportSingleHtml.disabled = !canExportBuilt || isGodot;
     dom.exportSingleHtmlSub.textContent = isGodot
-      ? "含 Godot WASM / PCK 请改用下方网页发布包 (.zip) · 单文件上限 24 MiB"
-      : "上限 24 MiB · 若含 Godot WASM / PCK 请改用网页发布包 .zip";
+      ? tr("含 Godot WASM / PCK 请改用下方网页发布包 (.zip) · 单文件上限 24 MiB", "Use Web ZIP below for Godot WASM / PCK · Single-file limit 24 MiB")
+      : tr("上限 24 MiB · 若含 Godot WASM / PCK 请改用网页发布包 .zip", "Up to 24 MiB · Use Web ZIP for Godot WASM / PCK");
     dom.btnExportMraidHtml.disabled = !canExportBuilt || isGodot;
     dom.exportMraidCtaInput.disabled = !canExportBuilt || isGodot;
     dom.exportMraidHtmlSub.textContent = isGodot
-      ? "Godot 4 项目暂不支持单文件 MRAID 导出"
-      : "内置试玩 CTA · 显示原始 HTML 体积与 2/5 MiB gzip 估算档位";
+      ? tr("Godot 4 项目暂不支持单文件 MRAID 导出", "Single-file MRAID export is not supported for Godot 4")
+      : tr("内置试玩 CTA · 显示原始 HTML 体积与 2/5 MiB gzip 估算档位", "Built-in playable CTA · Shows raw HTML size & 2/5 MiB gzip tier");
     dom.btnExportMenuSourceZip.disabled = !target;
     dom.btnOpenExportFactory.disabled = !canExportBuilt;
     dom.btnOpenCloudPublish.disabled = !snap || projectState.projectSwitching;
@@ -818,7 +835,7 @@ export function createExportPopover(
       return {
         revKey,
         status: "running",
-        message: "正在运行发布前全量体检…",
+        message: tr("正在运行发布前全量体检…", "Running pre-publish verification…"),
         ...(digestHex ? { artifactDigestHex: digestHex } : {}),
       };
     }
@@ -828,7 +845,7 @@ export function createExportPopover(
       return {
         revKey,
         status: "passed",
-        message: "已通过双视口发布体检，可直接在线分享",
+        message: tr("已通过双视口发布体检，可直接在线分享", "Dual-viewport publish check passed — ready to share online"),
         ...(digestHex ? { artifactDigestHex: digestHex } : {}),
       };
     }
@@ -853,7 +870,7 @@ export function createExportPopover(
       return {
         revKey,
         status: "needs_check",
-        message: "当前版本尚未完成发布前全量体检，建议先运行检查后再公开发布",
+        message: tr("当前版本尚未完成发布前全量体检，建议先运行检查后再公开发布", "Pre-publish check not yet completed for this version. Run check before publishing publicly."),
       };
     }
     const revRecord = snap.revisions.find((r) => r.revision === target.revision);
@@ -872,7 +889,7 @@ export function createExportPopover(
       return {
         revKey,
         status: "needs_check",
-        message: "当前版本经快轨微调生成（仅快速冒烟检查，建议发布前全量体检）",
+        message: tr("当前版本经快轨微调生成（仅快速冒烟检查，建议发布前全量体检）", "Fast-tweak build (quick smoke check only — full pre-publish check recommended)"),
         artifactDigestHex: digestHex,
       };
     }
@@ -887,14 +904,14 @@ export function createExportPopover(
       return {
         revKey,
         status: "passed",
-        message: "已通过双视口发布体检，可直接在线分享",
+        message: tr("已通过双视口发布体检，可直接在线分享", "Dual-viewport publish check passed — ready to share online"),
         ...(digestHex ? { artifactDigestHex: digestHex } : {}),
       };
     }
     return {
       revKey,
       status: "needs_check",
-      message: "当前版本尚未完成发布前全量体检，建议先运行检查后再公开发布",
+      message: tr("当前版本尚未完成发布前全量体检，建议先运行检查后再公开发布", "Pre-publish check not yet completed for this version. Run check before publishing publicly."),
       ...(digestHex ? { artifactDigestHex: digestHex } : {}),
     };
   }
@@ -1252,7 +1269,7 @@ export function createExportPopover(
 
     if (actionId === "save-and-publish") {
       if (typeof context.tuning?.handleSaveTuning !== "function") {
-        return { ok: false, errorMessage: t("pmCloud.guard.saveFailed", { reason: "当前宿主暂不支持保存修改" }) };
+        return { ok: false, errorMessage: t("pmCloud.guard.saveFailed", { reason: tr("当前宿主暂不支持保存修改", "Saving edits is unavailable in this host") }) };
       }
       const expectedCasVersion = snap.pointers.casVersion + 1;
       const nextRev = Math.max(0, ...snap.revisions.map((r) => r.revision)) + 1;
@@ -1341,7 +1358,7 @@ export function createExportPopover(
       }
       return {
         ok: false,
-        errorMessage: t("pmCloud.guard.saveFailed", { reason: receipt.reason ?? "试玩门禁未通过" }),
+        errorMessage: t("pmCloud.guard.saveFailed", { reason: receipt.reason ?? tr("试玩门禁未通过", "Playtest verification failed") }),
       };
     }
 
@@ -1512,7 +1529,7 @@ export function createExportPopover(
           scope: { projectId: guard.target.projectId, projectSessionId: guard.target.projectSessionId },
           revision: guard.target.revision,
           casVersion: guard.target.casVersion ?? snap.pointers.casVersion,
-          label: guard.target.abSide ? `${guard.target.abSide} 侧 · v${guard.target.revision}` : `v${guard.target.revision}`,
+          label: guard.target.abSide ? tr(`${guard.target.abSide} 侧 · v${guard.target.revision}`, `Side ${guard.target.abSide} · v${guard.target.revision}`) : `v${guard.target.revision}`,
           projectName: guard.target.projectName,
           abSide: guard.target.abSide ?? null,
           engineId: guard.target.engineId,
@@ -1788,7 +1805,10 @@ export function createExportPopover(
       if (projectState.snapshot?.projectSessionId === target.scope.projectSessionId) {
         context.stream.addNote(
           "agent",
-          `已通过多渠道导出工坊输出「${profile.label}」（v${target.revision}，${formatBytes(res.bytes)}，gzip ${formatBytes(res.gzipBytes)}）。`,
+          tr(
+            `已通过多渠道导出工坊输出「${profile.label}」（v${target.revision}，${formatBytes(res.bytes)}，gzip ${formatBytes(res.gzipBytes)}）。`,
+            `Exported "${profile.label}" via Export Factory (v${target.revision}, ${formatBytes(res.bytes)}, gzip ${formatBytes(res.gzipBytes)}).`,
+          ),
           { subtext: res.outPath },
         );
       }
@@ -1915,7 +1935,10 @@ export function createExportPopover(
       if (projectState.snapshot?.projectSessionId === target.scope.projectSessionId) {
         context.stream.addNote(
           "agent",
-          `已导出 Godot 4 原生桌面包（${res.platform} / ${res.arch}，v${target.revision}，${formatBytes(res.bytes)}）。`,
+          tr(
+            `已导出 Godot 4 原生桌面包（${res.platform} / ${res.arch}，v${target.revision}，${formatBytes(res.bytes)}）。`,
+            `Exported Godot 4 native desktop bundle (${res.platform} / ${res.arch}, v${target.revision}, ${formatBytes(res.bytes)}).`,
+          ),
           { subtext: res.outPath },
         );
       }
@@ -1977,7 +2000,7 @@ export function createExportPopover(
     const hasToken = configuredDeployProviders.has("cloudflare-pages");
     const cfConfigured = hasAccountId && hasToken;
     if (badge) {
-      badge.textContent = cfConfigured ? "已配置" : hasAccountId ? "待保存令牌" : "首次需填写";
+      badge.textContent = cfConfigured ? tr("已配置", "Configured") : hasAccountId ? tr("待保存令牌", "Token Needed") : tr("首次需填写", "First-Time Setup");
       badge.classList.toggle("is-ready", cfConfigured);
     }
     if (details && autoToggleOpen) {
@@ -2255,7 +2278,10 @@ export function createExportPopover(
       if (res.url) {
         const liveUrl = res.url;
         const projectTitle = projectState.snapshot?.project.name ?? target.slug;
-        const shareCopy = `我刚用 VoxaGame 做了可玩游戏「${projectTitle}」，打开链接就能直接玩：${liveUrl}`;
+        const shareCopy = tr(
+          `我刚用 VoxaGame 做了可玩游戏「${projectTitle}」，打开链接就能直接玩：${liveUrl}`,
+          `I just built "${projectTitle}" with VoxaGame — click to play right in your browser: ${liveUrl}`,
+        );
 
         const shareCard = document.createElement("div");
         shareCard.className = "cloud-share-card";
@@ -2274,7 +2300,7 @@ export function createExportPopover(
         if (res.qrSvg) {
           const qrImg = document.createElement("img");
           qrImg.className = "cloud-share-qr";
-          qrImg.alt = "在线试玩二维码";
+          qrImg.alt = tr("在线试玩二维码", "Online playtest QR code");
           qrImg.src = formatQrSvgDataUrl(res.qrSvg);
           shareMain.appendChild(qrImg);
         }
@@ -2384,14 +2410,14 @@ export function createExportPopover(
     const target = getExportTarget();
     if (!target?.revision) return;
     if (target.engineId === "godot-4") {
-      shell.showToast("Godot 4 项目请使用「导出 itch.io HTML5 ZIP」", 3400);
+      shell.showToast(tr("Godot 4 项目请使用「导出 itch.io HTML5 ZIP」", "For Godot 4 projects, use Export itch.io HTML5 ZIP"), 3400);
       return;
     }
     if (
       typeof desktop.pickExportHtmlPath !== "function" ||
       typeof desktop.exportSingleFileHtml !== "function"
     ) {
-      shell.showToast("当前桌面桥接暂不支持单文件 HTML 导出", 3200);
+      shell.showToast(tr("当前桌面桥接暂不支持单文件 HTML 导出", "Single-file HTML export is unavailable in this host"), 3200);
       return;
     }
     const { scope, revision, slug } = target;
@@ -2409,18 +2435,23 @@ export function createExportPopover(
       });
       if (!current()) return;
       const budget = formatPlayableAdBudgetBadge(res.htmlBytes, res.gzipBytes, res.budgetTier);
-      const modeLabel = res.playableAdMode === "mraid" ? "MRAID 试玩广告单文件 HTML" : "单文件离线 HTML";
+      const modeLabel = res.playableAdMode === "mraid"
+        ? tr("MRAID 试玩广告单文件 HTML", "MRAID Playable Ad Single-File HTML")
+        : tr("单文件离线 HTML", "Single-File Offline HTML");
       if (projectState.snapshot?.projectSessionId === scope.projectSessionId) {
         context.stream.addNote(
           "agent",
-          `已导出${modeLabel}（v${revision}，内嵌 ${res.embeddedAssetCount} 个运行资源）。`,
+          tr(
+            `已导出${modeLabel}（v${revision}，内嵌 ${res.embeddedAssetCount} 个运行资源）。`,
+            `Exported ${modeLabel} (v${revision}, ${res.embeddedAssetCount} embedded runtime assets).`,
+          ),
           { subtext: `${budget.detailZh} · ${budget.labelZh} · ${res.outHtmlPath}` },
         );
       }
-      shell.showToast(`已导出${modeLabel}（${budget.detailZh}）`, 4200);
+      shell.showToast(tr(`已导出${modeLabel}（${budget.detailZh}）`, `Exported ${modeLabel} (${budget.detailZh})`), 4200);
     } catch (err) {
       if (!current()) return;
-      shell.showToast(`单文件 HTML 导出失败：${err instanceof Error ? err.message : String(err)}`, 4200);
+      shell.showToast(tr(`单文件 HTML 导出失败：${err instanceof Error ? err.message : String(err)}`, `Single-file HTML export failed: ${err instanceof Error ? err.message : String(err)}`), 4200);
     }
   }
 

@@ -4,6 +4,7 @@ import type {
   EditablePropGroup,
   EditablePropSpec,
 } from "@pressmake/protocol";
+import { tr } from "../i18n/runtime-locale.js";
 import type { ProjectedStageObject } from "../types.js";
 import type { CreatorSessionClient } from "./creator-session-client.js";
 
@@ -15,12 +16,18 @@ export interface StageObjectInspectorOptions {
   readonly showToast?: (msg: string, durationMs?: number) => void;
 }
 
-const GROUP_LABELS: Record<EditablePropGroup, string> = {
-  material: "材质",
-  transform: "变换",
-  camera: "镜头",
-  prop: "属性",
-};
+function getGroupLabel(group: EditablePropGroup): string {
+  switch (group) {
+    case "material":
+      return tr("材质", "Material");
+    case "transform":
+      return tr("变换", "Transform");
+    case "camera":
+      return tr("镜头", "Camera");
+    default:
+      return tr("属性", "Prop");
+  }
+}
 
 function targetForProp(entityId: string, prop: EditablePropSpec): EditCommandTarget {
   if (prop.group === "camera") return { kind: "camera", entityId };
@@ -114,19 +121,19 @@ export class StageObjectInspectorPanel {
     header.className = "pm-obj-inspector-head";
     const titleWrap = document.createElement("div");
     titleWrap.className = "pm-obj-inspector-title";
-    titleWrap.textContent = `${obj.label} · 实时属性`;
+    titleWrap.textContent = tr(`${obj.label} · 实时属性`, `${obj.label} · Live Properties`);
     const actionsWrap = document.createElement("div");
     actionsWrap.className = "pm-obj-inspector-actions";
 
     const undoBtn = document.createElement("button");
     undoBtn.type = "button";
     undoBtn.className = "pm-obj-inspector-btn";
-    undoBtn.textContent = "撤销";
+    undoBtn.textContent = tr("撤销", "Undo");
     undoBtn.disabled = !snap?.canUndo;
     undoBtn.addEventListener("click", () => {
       void this.opts.creatorSession.undo().then((out) => {
         if (out.ok) {
-          this.ackText = `已撤销 · r${out.snapshot?.documentRevision ?? 0}`;
+          this.ackText = tr(`已撤销 · r${out.snapshot?.documentRevision ?? 0}`, `Undone · r${out.snapshot?.documentRevision ?? 0}`);
           this.opts.onStatusChange?.();
         }
       });
@@ -135,12 +142,12 @@ export class StageObjectInspectorPanel {
     const redoBtn = document.createElement("button");
     redoBtn.type = "button";
     redoBtn.className = "pm-obj-inspector-btn";
-    redoBtn.textContent = "重做";
+    redoBtn.textContent = tr("重做", "Redo");
     redoBtn.disabled = !snap?.canRedo;
     redoBtn.addEventListener("click", () => {
       void this.opts.creatorSession.redo().then((out) => {
         if (out.ok) {
-          this.ackText = `已重做 · r${out.snapshot?.documentRevision ?? 0}`;
+          this.ackText = tr(`已重做 · r${out.snapshot?.documentRevision ?? 0}`, `Redone · r${out.snapshot?.documentRevision ?? 0}`);
           this.opts.onStatusChange?.();
         }
       });
@@ -160,12 +167,12 @@ export class StageObjectInspectorPanel {
 
       const labelMeta = document.createElement("div");
       labelMeta.className = "pm-obj-inspector-label";
-      const groupTag = GROUP_LABELS[spec.group ?? "prop"];
+      const groupTag = getGroupLabel(spec.group ?? "prop");
       const nameSpan = document.createElement("span");
       nameSpan.textContent = spec.label ?? spec.key;
       const badge = document.createElement("span");
       badge.className = "pm-obj-inspector-group";
-      badge.textContent = spec.applyPolicy === "next_restart" ? `${groupTag} · 下局` : groupTag;
+      badge.textContent = spec.applyPolicy === "next_restart" ? `${groupTag}${tr(" · 下局", " · Next Run")}` : groupTag;
       labelMeta.append(nameSpan, badge);
       row.appendChild(labelMeta);
 
@@ -183,13 +190,13 @@ export class StageObjectInspectorPanel {
         if (outcome.ok) {
           const rev = outcome.result?.documentRevision ?? 0;
           this.ackText = outcome.stageAck?.ok
-            ? `舞台已确认 r${outcome.stageAck.appliedRevision}`
+            ? tr(`舞台已确认 r${outcome.stageAck.appliedRevision}`, `Stage ACK r${outcome.stageAck.appliedRevision}`)
             : outcome.result?.applyPolicy === "next_restart"
-              ? `已保存草稿 r${rev}（下局生效）`
-              : `已保存草稿 r${rev}`;
+              ? tr(`已保存草稿 r${rev}（下局生效）`, `Draft saved r${rev} (next run)`)
+              : tr(`已保存草稿 r${rev}`, `Draft saved r${rev}`);
           this.opts.onStatusChange?.();
         } else if (outcome.reason) {
-          this.opts.showToast?.(`属性更新被拒绝：${outcome.reason}`, 2400);
+          this.opts.showToast?.(tr(`属性更新被拒绝：${outcome.reason}`, `Property update rejected: ${outcome.reason}`), 2400);
         }
       };
 
@@ -276,9 +283,9 @@ export class StageObjectInspectorPanel {
       this.ackText ||
       (snap
         ? snap.dirty
-          ? `草稿已自动落盘 r${snap.documentRevision} · 舞台 ACK r${snap.lastStageAckRevision}`
-          : `已同步 r${snap.documentRevision} · 舞台 ACK r${snap.lastStageAckRevision}`
-        : "实时直操（无需重建代码）");
+          ? tr(`草稿已自动落盘 r${snap.documentRevision} · 舞台 ACK r${snap.lastStageAckRevision}`, `Draft auto-saved r${snap.documentRevision} · Stage ACK r${snap.lastStageAckRevision}`)
+          : tr(`已同步 r${snap.documentRevision} · 舞台 ACK r${snap.lastStageAckRevision}`, `Synced r${snap.documentRevision} · Stage ACK r${snap.lastStageAckRevision}`)
+        : tr("实时直操（无需重建代码）", "Live editing (no rebuild needed)"));
     footer.appendChild(statusLine);
 
     if (snap && (snap.dirty || this.opts.creatorSession.hasEntityOverlayChanges())) {
@@ -288,18 +295,21 @@ export class StageObjectInspectorPanel {
       const draftBtn = document.createElement("button");
       draftBtn.type = "button";
       draftBtn.className = "pm-obj-inspector-btn";
-      draftBtn.textContent = "保存草稿快照";
+      draftBtn.textContent = tr("保存草稿快照", "Save Draft Snapshot");
       draftBtn.addEventListener("click", () => {
         draftBtn.disabled = true;
         void this.opts.creatorSession
-          .createCheckpoint({ label: `${obj.label} 草稿快照`, promoteToRevision: false })
+          .createCheckpoint({ label: tr(`${obj.label} 草稿快照`, `${obj.label} draft snapshot`), promoteToRevision: false })
           .then((res) => {
             if (res?.ok) {
-              this.ackText = `草稿快照已保存 (${res.checkpointId?.slice(0, 12) ?? "CAS"})`;
-              this.opts.showToast?.("已保存本地草稿快照（无需重编）", 2200);
+              this.ackText = tr(
+                `草稿快照已保存 (${res.checkpointId?.slice(0, 12) ?? "CAS"})`,
+                `Draft snapshot saved (${res.checkpointId?.slice(0, 12) ?? "CAS"})`,
+              );
+              this.opts.showToast?.(tr("已保存本地草稿快照（无需重编）", "Local draft snapshot saved (no rebuild needed)"), 2200);
               this.opts.onStatusChange?.();
             } else if (res?.reason) {
-              this.opts.showToast?.(`草稿快照失败：${res.reason}`, 2600);
+              this.opts.showToast?.(tr(`草稿快照失败：${res.reason}`, `Draft snapshot failed: ${res.reason}`), 2600);
             }
           })
           .finally(() => {
@@ -310,7 +320,7 @@ export class StageObjectInspectorPanel {
       const promoteBtn = document.createElement("button");
       promoteBtn.type = "button";
       promoteBtn.className = "pm-obj-inspector-btn pm-obj-inspector-btn-primary";
-      promoteBtn.textContent = "保存为正式版本";
+      promoteBtn.textContent = tr("保存为正式版本", "Save as Version");
       promoteBtn.disabled = !this.opts.onPromoteVersion;
       promoteBtn.addEventListener("click", () => {
         this.opts.onPromoteVersion?.();

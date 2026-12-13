@@ -5,10 +5,12 @@ import type {
   ProjectSkillSummary,
   Prop3DPresetId,
 } from "@pressmake/protocol";
+import { tr } from "./i18n/runtime-locale.js";
 
 export interface SfxPresetDescriptor {
   id: AudioPresetId;
   labelZh: string;
+  labelEn: string;
   defaultDurationSec: number;
   defaultFrequencyHz: number;
   defaultFileName: string;
@@ -16,17 +18,21 @@ export interface SfxPresetDescriptor {
 }
 
 export const SFX_STUDIO_PRESETS: readonly SfxPresetDescriptor[] = [
-  { id: "jump", labelZh: "跳跃", defaultDurationSec: 0.22, defaultFrequencyHz: 440, defaultFileName: "sfx_jump.wav" },
-  { id: "coin", labelZh: "金币/拾取", defaultDurationSec: 0.22, defaultFrequencyHz: 520, defaultFileName: "sfx_coin.wav" },
-  { id: "laser", labelZh: "激光/射击", defaultDurationSec: 0.2, defaultFrequencyHz: 680, defaultFileName: "sfx_laser.wav" },
-  { id: "hit", labelZh: "受击/碰撞", defaultDurationSec: 0.24, defaultFrequencyHz: 260, defaultFileName: "sfx_hit.wav" },
-  { id: "explosion", labelZh: "爆炸", defaultDurationSec: 0.55, defaultFrequencyHz: 180, defaultFileName: "sfx_explosion.wav" },
-  { id: "click", labelZh: "按钮点击", defaultDurationSec: 0.08, defaultFrequencyHz: 780, defaultFileName: "sfx_click.wav" },
-  { id: "powerup", labelZh: "升级/强化", defaultDurationSec: 0.38, defaultFrequencyHz: 440, defaultFileName: "sfx_powerup.wav" },
-  { id: "win", labelZh: "通关/胜利", defaultDurationSec: 0.65, defaultFrequencyHz: 523, defaultFileName: "sfx_win.wav" },
-  { id: "bgm_chiptune", labelZh: "复古芯片 BGM", defaultDurationSec: 4.0, defaultFrequencyHz: 440, defaultFileName: "bgm_chiptune.wav", isBgm: true },
-  { id: "bgm_ambient", labelZh: "氛围环境 BGM", defaultDurationSec: 4.0, defaultFrequencyHz: 330, defaultFileName: "bgm_ambient.wav", isBgm: true },
+  { id: "jump", labelZh: "跳跃", labelEn: "Jump", defaultDurationSec: 0.22, defaultFrequencyHz: 440, defaultFileName: "sfx_jump.wav" },
+  { id: "coin", labelZh: "金币/拾取", labelEn: "Coin / Pickup", defaultDurationSec: 0.22, defaultFrequencyHz: 520, defaultFileName: "sfx_coin.wav" },
+  { id: "laser", labelZh: "激光/射击", labelEn: "Laser / Shoot", defaultDurationSec: 0.2, defaultFrequencyHz: 680, defaultFileName: "sfx_laser.wav" },
+  { id: "hit", labelZh: "受击/碰撞", labelEn: "Hit / Impact", defaultDurationSec: 0.24, defaultFrequencyHz: 260, defaultFileName: "sfx_hit.wav" },
+  { id: "explosion", labelZh: "爆炸", labelEn: "Explosion", defaultDurationSec: 0.55, defaultFrequencyHz: 180, defaultFileName: "sfx_explosion.wav" },
+  { id: "click", labelZh: "按钮点击", labelEn: "UI Click", defaultDurationSec: 0.08, defaultFrequencyHz: 780, defaultFileName: "sfx_click.wav" },
+  { id: "powerup", labelZh: "升级/强化", labelEn: "Power-Up", defaultDurationSec: 0.38, defaultFrequencyHz: 440, defaultFileName: "sfx_powerup.wav" },
+  { id: "win", labelZh: "通关/胜利", labelEn: "Win / Victory", defaultDurationSec: 0.65, defaultFrequencyHz: 523, defaultFileName: "sfx_win.wav" },
+  { id: "bgm_chiptune", labelZh: "复古芯片 BGM", labelEn: "Retro Chiptune BGM", defaultDurationSec: 4.0, defaultFrequencyHz: 440, defaultFileName: "bgm_chiptune.wav", isBgm: true },
+  { id: "bgm_ambient", labelZh: "氛围环境 BGM", labelEn: "Ambient BGM", defaultDurationSec: 4.0, defaultFrequencyHz: 330, defaultFileName: "bgm_ambient.wav", isBgm: true },
 ] as const;
+
+export function getSfxPresetLabel(preset: Pick<SfxPresetDescriptor, "labelZh" | "labelEn">): string {
+  return tr(preset.labelZh, preset.labelEn);
+}
 
 export interface McpSetupSnippets {
   serverName: string;
@@ -216,7 +222,7 @@ export function resolveSkillDraft(
   const cached = drafts.get(skillDraftKey(projectSessionId, loadedSlug));
   if (cached) return cached;
   if (loadedSlug === null) {
-    return { projectSessionId, loadedSlug, slug: "", name: "", description: "", body: "# 技能要点\n- ", expectedSha256Hex: null };
+    return { projectSessionId, loadedSlug, slug: "", name: "", description: "", body: tr("# 技能要点\n- ", "# Skill Notes\n- "), expectedSha256Hex: null };
   }
   if (!skill || skill.slug !== loadedSlug) return null;
   return {
@@ -261,19 +267,24 @@ export function refreshArtBibleDraft(current: ArtBibleDraft | null, latest: ArtB
 export interface Prop3DPresetDescriptor {
   id: Prop3DPresetId;
   labelZh: string;
+  labelEn: string;
   defaultPrimaryHex: string;
   defaultAccentHex: string;
   defaultFileName: string;
 }
 
 export const PROP_3D_STUDIO_PRESETS: readonly Prop3DPresetDescriptor[] = [
-  { id: "crate", labelZh: "补给木箱", defaultPrimaryHex: "#B47B46", defaultAccentHex: "#475569", defaultFileName: "prop_crate.glb" },
-  { id: "crystal", labelZh: "能量水晶", defaultPrimaryHex: "#38BDF8", defaultAccentHex: "#A855F7", defaultFileName: "prop_crystal.glb" },
-  { id: "tree", labelZh: "低模松树", defaultPrimaryHex: "#22C55E", defaultAccentHex: "#78350F", defaultFileName: "prop_tree.glb" },
-  { id: "spaceship", labelZh: "星际战机", defaultPrimaryHex: "#E2E8F0", defaultAccentHex: "#38BDF8", defaultFileName: "prop_spaceship.glb" },
-  { id: "tower", labelZh: "防御哨塔", defaultPrimaryHex: "#64748B", defaultAccentHex: "#FBBF24", defaultFileName: "prop_tower.glb" },
-  { id: "coin", labelZh: "星耀金币", defaultPrimaryHex: "#FBBF24", defaultAccentHex: "#FEF08A", defaultFileName: "prop_coin.glb" },
+  { id: "crate", labelZh: "补给木箱", labelEn: "Supply Crate", defaultPrimaryHex: "#B47B46", defaultAccentHex: "#475569", defaultFileName: "prop_crate.glb" },
+  { id: "crystal", labelZh: "能量水晶", labelEn: "Energy Crystal", defaultPrimaryHex: "#38BDF8", defaultAccentHex: "#A855F7", defaultFileName: "prop_crystal.glb" },
+  { id: "tree", labelZh: "低模松树", labelEn: "Low-Poly Pine", defaultPrimaryHex: "#22C55E", defaultAccentHex: "#78350F", defaultFileName: "prop_tree.glb" },
+  { id: "spaceship", labelZh: "星际战机", labelEn: "Starfighter", defaultPrimaryHex: "#E2E8F0", defaultAccentHex: "#38BDF8", defaultFileName: "prop_spaceship.glb" },
+  { id: "tower", labelZh: "防御哨塔", labelEn: "Defense Tower", defaultPrimaryHex: "#64748B", defaultAccentHex: "#FBBF24", defaultFileName: "prop_tower.glb" },
+  { id: "coin", labelZh: "星耀金币", labelEn: "Gold Coin", defaultPrimaryHex: "#FBBF24", defaultAccentHex: "#FEF08A", defaultFileName: "prop_coin.glb" },
 ] as const;
+
+export function getProp3dPresetLabel(preset: Pick<Prop3DPresetDescriptor, "labelZh" | "labelEn">): string {
+  return tr(preset.labelZh, preset.labelEn);
+}
 
 export function formatPlayableAdBudgetBadge(
   htmlBytes: number,
@@ -283,28 +294,31 @@ export function formatPlayableAdBudgetBadge(
   const formatSize = (bytes: number) => bytes < 1024 * 1024
     ? `${(bytes / 1024).toFixed(1)} KiB`
     : `${(bytes / (1024 * 1024)).toFixed(2)} MiB`;
-  const detailZh = `原始 HTML ${formatSize(htmlBytes)} · gzip 估算 ${formatSize(gzipBytes)}`;
+  const detailZh = tr(
+    `原始 HTML ${formatSize(htmlBytes)} · gzip 估算 ${formatSize(gzipBytes)}`,
+    `Raw HTML ${formatSize(htmlBytes)} · Est. gzip ${formatSize(gzipBytes)}`,
+  );
   if (tier === "ad_ready_2mb") {
-    return { labelZh: "gzip 估算 ≤ 2 MiB", status: "ok", detailZh };
+    return { labelZh: tr("gzip 估算 ≤ 2 MiB", "Est. gzip ≤ 2 MiB"), status: "ok", detailZh };
   }
   if (tier === "ad_ready_5mb") {
-    return { labelZh: "gzip 估算介于 2–5 MiB", status: "warn", detailZh };
+    return { labelZh: tr("gzip 估算介于 2–5 MiB", "Est. gzip 2–5 MiB"), status: "warn", detailZh };
   }
-  return { labelZh: "gzip 估算 > 5 MiB", status: "over", detailZh };
+  return { labelZh: tr("gzip 估算 > 5 MiB", "Est. gzip > 5 MiB"), status: "over", detailZh };
 }
 
 export function validatePlayableCtaUrlInput(raw: string): { ok: true; url?: string } | { ok: false; error: string } {
   const trimmed = raw.trim();
   if (!trimmed) return { ok: true };
-  if (trimmed.length > 512) return { ok: false, error: "CTA 链接不能超过 512 字符" };
+  if (trimmed.length > 512) return { ok: false, error: tr("CTA 链接不能超过 512 字符", "CTA URL cannot exceed 512 characters") };
   try {
     const parsed = new URL(trimmed);
     if (!/^https?:\/\/[^/\\\s?#]/i.test(trimmed)) {
-      return { ok: false, error: "CTA 链接仅支持 http:// 或 https:// 协议" };
+      return { ok: false, error: tr("CTA 链接仅支持 http:// 或 https:// 协议", "CTA URL must use http:// or https://") };
     }
     return { ok: true, url: parsed.toString() };
   } catch {
-    return { ok: false, error: "请输入合法的 http:// 或 https:// 商店跳转链接" };
+    return { ok: false, error: tr("请输入合法的 http:// 或 https:// 商店跳转链接", "Enter a valid http:// or https:// store link") };
   }
 }
 
@@ -575,11 +589,11 @@ export function formatStudio3dDisplayName(relPath: string, friendlyLabel?: strin
   const label = friendlyLabel?.trim();
   if (label) return label;
   const base = (relPath.split("/").pop() ?? relPath).replace(/\.glb$/i, "").trim();
-  if (!base) return "3D 模型";
+  if (!base) return tr("3D 模型", "3D Model");
   const lower = base.toLowerCase();
   for (const preset of PROP_3D_STUDIO_PRESETS) {
     if (lower === `prop_${preset.id}` || lower === preset.id || lower.startsWith(`${preset.id}-`)) {
-      return preset.labelZh;
+      return getProp3dPresetLabel(preset);
     }
   }
   return base.replace(/[_]+/g, " ").trim() || base;
@@ -622,12 +636,20 @@ export function buildEquip3dModelPrompt(params: {
   const relPath = params.relPath?.trim();
   const label = params.label?.trim();
   if (relPath) {
-    const display = label ? `「${label}」（\`${relPath}\`）` : `\`${relPath}\``;
-    return `请将 3D 模型 ${display} 放入当前游戏中，自动调整合适的缩放比例、朝向、光照与碰撞体积，保持现有玩法流畅。`;
+    const displayZh = label ? `「${label}」（\`${relPath}\`）` : `\`${relPath}\``;
+    const displayEn = label ? `"${label}" (\`${relPath}\`)` : `\`${relPath}\``;
+    return tr(
+      `请将 3D 模型 ${displayZh} 放入当前游戏中，自动调整合适的缩放比例、朝向、光照与碰撞体积，保持现有玩法流畅。`,
+      `Place the 3D model ${displayEn} into the current game, automatically adjusting scale, orientation, lighting, and collision bounds while keeping gameplay smooth.`,
+    );
   }
   const hint = params.promptHint?.trim();
-  const opPart = params.operationId?.trim() ? `（任务 ${params.operationId.trim()}）` : "";
-  return `请将刚生成的 3D 模型${hint ? `「${hint}」` : ""}${opPart}保存到 assets/models/ 并放入当前游戏中，自动调整合适的尺寸、朝向与光照。`;
+  const opPartZh = params.operationId?.trim() ? `（任务 ${params.operationId.trim()}）` : "";
+  const opPartEn = params.operationId?.trim() ? ` (task ${params.operationId.trim()})` : "";
+  return tr(
+    `请将刚生成的 3D 模型${hint ? `「${hint}」` : ""}${opPartZh}保存到 assets/models/ 并放入当前游戏中，自动调整合适的尺寸、朝向与光照。`,
+    `Save the newly generated 3D model${hint ? ` "${hint}"` : ""}${opPartEn} to assets/models/ and place it into the current game with appropriate scale, orientation, and lighting.`,
+  );
 }
 
 export function buildAudioToChatPrompt(params: {
@@ -636,23 +658,32 @@ export function buildAudioToChatPrompt(params: {
 }): string {
   const relPath = params.relPath?.trim();
   if (relPath) {
-    return `请将音频 ${relPath} 绑定到游戏对应事件`;
+    return tr(
+      `请将音频 ${relPath} 绑定到游戏对应事件`,
+      `Bind the audio ${relPath} to the matching game event`,
+    );
   }
   const label = params.label?.trim();
   return label
-    ? `请将音频「${label}」保存到 assets/audio/ 并绑定到游戏对应事件`
-    : "请将当前音频保存到 assets/audio/ 并绑定到游戏对应事件";
+    ? tr(
+        `请将音频「${label}」保存到 assets/audio/ 并绑定到游戏对应事件`,
+        `Save audio "${label}" to assets/audio/ and bind it to the matching game event`,
+      )
+    : tr(
+        "请将当前音频保存到 assets/audio/ 并绑定到游戏对应事件",
+        "Save the current audio to assets/audio/ and bind it to the matching game event",
+      );
 }
 
 export function formatAudioStudioDisplayName(relPath: string, friendlyLabel?: string | null): string {
   const label = friendlyLabel?.trim();
   if (label) return label;
   const base = (relPath.split("/").pop() ?? relPath).replace(/\.(wav|mp3|ogg|m4a|webm)$/i, "").trim();
-  if (!base) return "音频素材";
+  if (!base) return tr("音频素材", "Audio Asset");
   const lower = base.toLowerCase();
   for (const preset of SFX_STUDIO_PRESETS) {
     if (lower === `sfx_${preset.id}` || lower === preset.id || lower.startsWith(`${preset.id}-`)) {
-      return preset.labelZh;
+      return getSfxPresetLabel(preset);
     }
   }
   return base.replace(/[_]+/g, " ").trim() || base;

@@ -1,6 +1,7 @@
 import type { AssetSlotEntry, CreatorSessionSnapshot } from "@pressmake/protocol";
 import { resolveComposerQuickSlotApplyState } from "../creator-flow.js";
 import type { I18nKey, I18nParams } from "../i18n.js";
+import { tr } from "../i18n/runtime-locale.js";
 import type { CreatorSessionClient } from "../session/creator-session-client.js";
 import type { SingleStageController } from "../stage-controller.js";
 import type { WorkbenchState } from "../state.js";
@@ -578,7 +579,7 @@ export function createSlotAdoptionController(opts: SlotAdoptionControllerOptions
 
   function formatSpecSubtitle(slot: AssetSlotEntry): string {
     if (slot.kind === "model3d") {
-      return "当前游戏中的 3D 模型";
+      return tr("当前游戏中的 3D 模型", "Active 3D model in the game");
     }
     if (slot.expectedWidth && slot.expectedHeight) {
       return t("slotAdopt.specSummary", {
@@ -614,7 +615,9 @@ export function createSlotAdoptionController(opts: SlotAdoptionControllerOptions
     const summary = buildModel3dSlotSummary(slot, {
       ...(baseline?.bytes !== undefined ? { bytes: baseline.bytes } : {}),
       ...(baseline?.triangleCount !== undefined ? { triangleCount: baseline.triangleCount } : {}),
-      statusLabel: status === "saved" && savedInfo ? `已保存 v${savedInfo.revision}` : "已接入舞台",
+      statusLabel: status === "saved" && savedInfo
+        ? tr(`已保存 v${savedInfo.revision}`, `Saved v${savedInfo.revision}`)
+        : tr("已接入舞台", "Live on Stage"),
     });
 
     const card = document.createElement("div");
@@ -871,7 +874,7 @@ export function createSlotAdoptionController(opts: SlotAdoptionControllerOptions
         ai3dBtn.className = "pm-slot-btn-primary";
         ai3dBtn.dataset.slotAction = "ai-generate-3d";
         const ai3dLabel = document.createElement("span");
-        ai3dLabel.textContent = "用 AI 生成备选模型";
+        ai3dLabel.textContent = tr("用 AI 生成备选模型", "Generate Alternate with AI");
         ai3dBtn.append(createSparkIconSvg(), ai3dLabel);
         ai3dBtn.disabled = isBusy;
         ai3dBtn.addEventListener("click", () => open3dAiGeneratorForSlot(slot, false));
@@ -881,7 +884,7 @@ export function createSlotAdoptionController(opts: SlotAdoptionControllerOptions
         pickBtn.type = "button";
         pickBtn.className = "pm-slot-btn-tonal";
         pickBtn.dataset.slotAction = "pick-local";
-        pickBtn.textContent = "导入本地 3D 模型…";
+        pickBtn.textContent = tr("导入本地 3D 模型…", "Import Local 3D Model…");
         pickBtn.disabled = isBusy;
         pickBtn.addEventListener("click", () => void pickAndPreviewLocalAsset());
         sourceRow.appendChild(pickBtn);
@@ -1586,7 +1589,7 @@ export function createSlotAdoptionController(opts: SlotAdoptionControllerOptions
       opts.updateStatusChrome();
 
       const checkpoint = {
-        label: `替换槽位 ${slotLabel}`,
+        label: tr(`替换槽位 ${slotLabel}`, `Replace slot ${slotLabel}`),
         promoteToRevision: true,
         turnToken: token,
         expectedSlotPreview: {
