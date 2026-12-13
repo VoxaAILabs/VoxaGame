@@ -544,7 +544,7 @@ export function renderVisualAssetsStage(
 
     const thumbBtn = document.createElement("button");
     thumbBtn.type = "button";
-    thumbBtn.className = `vg-art-thumb-btn${slot.kind === "sprite" || slot.kind === "spritesheet" ? " is-sprite-contain" : ""}`;
+    thumbBtn.className = "vg-art-thumb-btn";
 
     const overlay = document.createElement("div");
     overlay.className = "vg-art-overlay";

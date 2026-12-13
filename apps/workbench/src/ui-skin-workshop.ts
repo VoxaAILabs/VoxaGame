@@ -507,7 +507,7 @@ export function createUiSkinWorkshopController(
 
     const toggleBtn = document.createElement("button");
     toggleBtn.type = "button";
-    toggleBtn.className = "vg-btn-text";
+    toggleBtn.className = "vg-row-toggle";
     toggleBtn.id = "btn-toggle-ui-skin";
     toggleBtn.dataset.uiSkinToggleBtn = "true";
     toggleBtn.setAttribute("aria-expanded", String(isOpen));
@@ -517,7 +517,7 @@ export function createUiSkinWorkshopController(
     labelSpan.textContent = isOpen ? tr("收起", "Hide") : tr("展开", "Show");
     toggleBtn.appendChild(labelSpan);
 
-    const chevHtml = `<svg class="vg-chevron${isOpen ? " open" : ""}" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M4.5 6.5L8 10l3.5-3.5"/></svg>`;
+    const chevHtml = `<svg class="vg-chevron${isOpen ? " open" : ""}" width="10" height="10" viewBox="3.5 5 9 6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 6.5L8 10l3.5-3.5"/></svg>`;
     if (typeof toggleBtn.insertAdjacentHTML === "function") {
       toggleBtn.insertAdjacentHTML("beforeend", chevHtml);
     }

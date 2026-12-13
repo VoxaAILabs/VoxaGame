@@ -3064,13 +3064,34 @@ describe("Workbench Phase 2/3 Studio UX — Real Chromium Regression", () => {
     const zhText = (await page.locator("#view-assets").innerText()).trim();
     expect(zhText).not.toMatch(forbiddenJargon);
 
-    // 3. Expand Art Style custom details + Game UI Skin drawer -> visual color pickers & zero duplicate image model select
+    // 3. Expand Art Style custom details + Game UI Skin drawer -> visual color pickers, flush right-edge toggles, chevron on more-details & zero duplicate select
     await page.locator("#btn-toggle-art-style").click();
     expect(await page.locator("#art-bible-drawer").isVisible()).toBe(true);
     expect(await page.locator('#art-bible-palette-swatches input[type="color"]').count()).toBeGreaterThanOrEqual(4);
+    expect(await page.locator("#art-bible-more-details > summary svg.vg-more-chev").count()).toBe(1);
     await page.locator("#btn-toggle-ui-skin").click();
     expect(await page.locator("[data-ui-skin-drawer]").isVisible()).toBe(true);
     expect(await page.locator("[data-ui-skin-drawer] select").count()).toBe(0);
+    await page.mouse.move(10, 10);
+    const toggleAlignment = await page.evaluate(() => {
+      const stack = document.getElementById("assets-visual-utility-stack");
+      const artToggle = document.getElementById("btn-toggle-art-style");
+      const skinToggle = document.getElementById("btn-toggle-ui-skin");
+      if (!stack || !artToggle || !skinToggle) return null;
+      const sr = stack.getBoundingClientRect();
+      const ar = artToggle.getBoundingClientRect();
+      const kr = skinToggle.getBoundingClientRect();
+      return {
+        artRightGapPx: Math.abs(sr.right - ar.right),
+        skinRightGapPx: Math.abs(sr.right - kr.right),
+        artBg: getComputedStyle(artToggle).backgroundColor,
+        skinBg: getComputedStyle(skinToggle).backgroundColor,
+      };
+    });
+    expect(toggleAlignment?.artRightGapPx).toBeLessThanOrEqual(1.5);
+    expect(toggleAlignment?.skinRightGapPx).toBeLessThanOrEqual(1.5);
+    expect(toggleAlignment?.artBg).toBe("rgba(0, 0, 0, 0)");
+    expect(toggleAlignment?.skinBg).toBe("rgba(0, 0, 0, 0)");
 
     // 4. Switch to en-US -> 0 Chinese leak and 0 engineering jargon
     await page.evaluate(() => (window as UxFixtureWindow).__PM_WORKBENCH_TEST__.setLocale("en-US"));

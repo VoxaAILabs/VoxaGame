@@ -108,7 +108,7 @@
   --vg-text-2: rgba(255, 255, 255, 0.56);
   --vg-text-3: rgba(255, 255, 255, 0.36);
   gap: 24px;
-  padding: 20px 28px 28px;
+  padding: 20px 28px 40px;
 }
 
 #view-assets > .clean-panel:has(#assets-visual-section:not(.hidden)) .assets-subnav {
@@ -314,6 +314,42 @@
   cursor: not-allowed;
 }
 
+.vg-row-toggle {
+  border: 0;
+  background: transparent;
+  color: var(--vg-text-2, rgba(255, 255, 255, 0.56));
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  padding: 4px 0 4px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+  transition: color 150ms ease;
+}
+
+.vg-row-toggle:hover:not(:disabled) {
+  color: var(--vg-text-1, rgba(255, 255, 255, 0.92));
+  background: transparent;
+}
+
+.vg-row-toggle:focus {
+  outline: none;
+}
+
+.vg-row-toggle:focus-visible {
+  outline: 2px solid rgba(255, 255, 255, 0.34);
+  outline-offset: 2px;
+}
+
+.vg-row-toggle:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
 /* ---------- 5. Borderless Artwork Gallery Grid (Apple TV+ / Arcade Style) ---------- */
 .vg-section-head {
   display: flex;
@@ -422,15 +458,6 @@
   height: 100%;
   object-fit: cover;
   display: block;
-}
-
-.vg-art-thumb-btn.is-sprite-contain {
-  background: radial-gradient(circle at 50% 44%, rgba(255, 255, 255, 0.06) 0%, rgba(15, 17, 22, 0.92) 100%);
-}
-
-.vg-art-thumb-btn.is-sprite-contain img {
-  object-fit: contain;
-  padding: 10px;
 }
 
 .vg-art-overlay {
@@ -551,7 +578,7 @@
 
 #assets-ui-skin-section.vg-utility-row {
   border-bottom: 0;
-  padding-bottom: 4px;
+  padding-bottom: 8px;
 }
 
 .vg-row-bar {
@@ -815,6 +842,10 @@
   color: var(--vg-text-2, rgba(255, 255, 255, 0.56));
 }
 
+.vg-more-details[open] > summary .vg-more-chev {
+  transform: rotate(180deg);
+}
+
 .vg-more-grid {
   margin-top: 10px;
   display: grid;
@@ -915,6 +946,10 @@
 
 [data-theme="light"] .vg-btn-text:hover:not(:disabled) {
   background: rgba(15, 20, 28, 0.05);
+}
+
+[data-theme="light"] .vg-row-toggle:focus-visible {
+  outline-color: rgba(15, 20, 28, 0.34);
 }
 
 [data-theme="light"] .vg-art-frame {
