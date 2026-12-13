@@ -1349,8 +1349,7 @@ describe("Voxa 3D MCP adapter (voxa-mcp.ts)", () => {
     );
     const imgCall = seenCalls.find((c) => c.name === "image_to_3d")!;
     expect(imgCall.args.image_id).toBe("img_f1_ref");
-    expect(typeof imgCall.args.prompt).toBe("string");
-    expect((imgCall.args.prompt as string).length).toBeLessThanOrEqual(MAX_VOXA_PROMPT_CHARS);
-    expect(imgCall.args.prompt as string).toContain(CANONICAL_ARTICULATED_VEHICLE_CLAUSE);
+    // Voxa3D MCP `image_to_3d` rejects unexpected additional property `prompt` at runtime.
+    expect(imgCall.args).not.toHaveProperty("prompt");
   });
 });

@@ -5,7 +5,7 @@
       "slotId": "voxa-kart",
       "kind": "model3d",
       "label": "赛博卡丁车",
-      "adoptedHash": "f7fca35345ea0b464155b5d86dc355640d0e54c803cf25a7d0f7c2e7881029e8",
+      "adoptedHash": "5b4f5c293d326df9c0cbfe9db04939a67c28d7b4113482def5f9ca4d9444fa38",
       "adoptedPath": "assets/models/voxa_kart.glb",
       "provenance": {
         "source": "generated",
@@ -17,7 +17,7 @@
       "slotId": "voxa-driver",
       "kind": "model3d",
       "label": "赛博赛车手",
-      "adoptedHash": "dc86884e836103e8c592a38a5fc06926f20ab92b99f6c122fb733873ec46b376",
+      "adoptedHash": "79f7aeb671f56b689d898643ad548a634380dc2a8447594f09583984d8ac7c59",
       "adoptedPath": "assets/models/voxa_driver.glb",
       "provenance": {
         "source": "generated",
