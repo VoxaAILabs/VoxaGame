@@ -269,7 +269,7 @@ const safeSimplifier = {
   },
 };
 
-const ATTRIBUTE_SIMPLIFY_NORMAL_WEIGHT = 0.6;
+const ATTRIBUTE_SIMPLIFY_NORMAL_WEIGHT = 1.0;
 const ATTRIBUTE_SIMPLIFY_TEXCOORD_WEIGHT = 0.5;
 
 function readAccessorAsFloat32(accessor: Accessor, elemSize: number): Float32Array {
@@ -412,7 +412,9 @@ async function simplifyDocumentPreservingAttributes(
         }
       }
 
-      const flags: ("LockBorder")[] = opts.lockBorder ? ["LockBorder"] : [];
+      const flags: ("LockBorder" | "RegularizeLight" | "PreserveFolds")[] = opts.lockBorder
+        ? ["LockBorder", "RegularizeLight", "PreserveFolds"]
+        : ["RegularizeLight", "PreserveFolds"];
       const [nextIndices] = MeshoptSimplifier.simplifyWithAttributes(
         indices32,
         positions,
@@ -1408,7 +1410,7 @@ export async function optimizeGlbZeroBlender(
       }
       let outBuf: Buffer;
       if (mime === "image/webp") {
-        outBuf = await pipeline.webp({ quality: 85, effort: 4, lossless: isDataTexture, exact: isDataTexture }).toBuffer();
+        outBuf = await pipeline.webp({ quality: 90, effort: 4, lossless: isDataTexture, exact: isDataTexture }).toBuffer();
       } else if (mime === "image/jpeg") {
         outBuf = await pipeline.jpeg({ quality: 90 }).toBuffer();
       } else {

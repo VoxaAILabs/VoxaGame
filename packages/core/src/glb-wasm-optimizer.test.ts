@@ -808,8 +808,9 @@ describe("Zero-Blender 50k/100k model3d tiering & WASM optimizer", () => {
     expect(sumNormErrDeg / vCount).toBeLessThan(0.05);
     expect(maxNormErrDeg).toBeLessThan(0.15);
 
-    // Confirm zero UV-chart cross-stretching triangles across the 6 UV islands.
+    // Confirm zero UV-chart cross-stretching triangles and zero inverted/folded faces across the 6 UV islands.
     let stretchedUvTris = 0;
+    let foldedTris = 0;
     for (let t = 0; t < idx.length; t += 3) {
       const a = idx[t]!;
       const b = idx[t + 1]!;
@@ -820,7 +821,25 @@ describe("Zero-Blender 50k/100k model3d tiering & WASM optimizer", () => {
         Math.hypot(uv[c * 2]! - uv[a * 2]!, uv[c * 2 + 1]! - uv[a * 2 + 1]!),
       );
       if (maxUvEdge > 0.25) stretchedUvTris++;
+
+      const e1x = pos[b * 3]! - pos[a * 3]!;
+      const e1y = pos[b * 3 + 1]! - pos[a * 3 + 1]!;
+      const e1z = pos[b * 3 + 2]! - pos[a * 3 + 2]!;
+      const e2x = pos[c * 3]! - pos[a * 3]!;
+      const e2y = pos[c * 3 + 1]! - pos[a * 3 + 1]!;
+      const e2z = pos[c * 3 + 2]! - pos[a * 3 + 2]!;
+      const fnx = e1y * e2z - e1z * e2y;
+      const fny = e1z * e2x - e1x * e2z;
+      const fnz = e1x * e2y - e1y * e2x;
+      const fl = Math.hypot(fnx, fny, fnz);
+      if (fl > 1e-12) {
+        const avgNx = (norm[a * 3]! + norm[b * 3]! + norm[c * 3]!) / 3;
+        const avgNy = (norm[a * 3 + 1]! + norm[b * 3 + 1]! + norm[c * 3 + 1]!) / 3;
+        const avgNz = (norm[a * 3 + 2]! + norm[b * 3 + 2]! + norm[c * 3 + 2]!) / 3;
+        if (fnx * avgNx + fny * avgNy + fnz * avgNz < 0) foldedTris++;
+      }
     }
     expect(stretchedUvTris).toBe(0);
+    expect(foldedTris).toBe(0);
   }, 30_000);
 });
