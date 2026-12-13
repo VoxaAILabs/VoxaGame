@@ -264,7 +264,7 @@ describe("Workbench interface language", () => {
     i18n.setLocale("en-US", root);
     expect(all.slice(0, 5).map((node) => node.textContent)).toEqual([
       "Queued Prompts (2)", "Rate limited. Retrying in 4s (attempt 1/3).",
-      "Export Factory", "Cloud Publish", "Studio settings and extensions",
+      "Export Factory", "Publish", "Studio settings and extensions",
     ]);
     expect(options.getAttribute("label")).toBe("Ad networks");
     expect(status.textContent).toBe("Uploaded, live verification pending (s3-r2)");

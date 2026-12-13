@@ -279,16 +279,29 @@ export function createExportPopover(
     target?: ReturnType<typeof getExportTarget>,
   ): void {
     renderBannerInto(dom.exportShipCheckBanner, stateInfo, target, "btn-run-full-ship-check");
-    const cloudReadinessBanner =
-      typeof document !== "undefined"
-        ? document.getElementById("cloud-publish-readiness-banner")
-        : null;
-    if (pressmakeCloudPanel?.getMode() === "pressmake-cloud") {
-      renderBannerInto(cloudReadinessBanner, null, target, "btn-cloud-run-full-ship-check");
-      pressmakeCloudPanel.notifyShipCheckChanged();
-    } else {
-      renderBannerInto(cloudReadinessBanner, stateInfo, target, "btn-cloud-run-full-ship-check");
+    pressmakeCloudPanel?.notifyShipCheckChanged();
+  }
+
+  function formatCloudModalEngineLabel(engineId: string): string {
+    if (engineId === "three-3d") return t("pmCloud.subtitle.engine3d");
+    if (engineId === "phaser-2d") return t("pmCloud.subtitle.engine2d");
+    if (engineId === "godot-4") return t("pmCloud.subtitle.engineGodot");
+    return engineDisplayName(engineId);
+  }
+
+  function renderCloudPublishTargetMeta(
+    metaEl: HTMLElement,
+    target: ReturnType<typeof getExportTarget>,
+  ): void {
+    const snap = projectState.snapshot;
+    const projectName = target?.projectName ?? snap?.project.name;
+    const engineId = target?.engineId ?? snap?.project.engineId;
+    if (!projectName || !engineId) {
+      localizedText(metaEl, "cloud.intro");
+      return;
     }
+    metaEl.removeAttribute("data-i18n");
+    metaEl.textContent = `${projectName} · ${formatCloudModalEngineLabel(engineId)}`;
   }
 
   function renderConfirmedTargetMeta(
@@ -649,11 +662,6 @@ export function createExportPopover(
       typeof document !== "undefined" ? document.getElementById("export-modal-qualification") : null,
       report,
       { variant: "detailed" },
-    );
-    renderQualificationBadges(
-      typeof document !== "undefined" ? document.getElementById("cloud-publish-qualification") : null,
-      report,
-      { variant: "compact" },
     );
     renderGroupedExportTargets(
       typeof document !== "undefined" ? document.getElementById("export-grouped-panel") : null,
@@ -1209,6 +1217,47 @@ export function createExportPopover(
     return guard.kind === "ready" ? guard.target : null;
   }
 
+  function getCloudPublishDraftContext(): {
+    readonly projectId: string;
+    readonly projectSessionId: string;
+    readonly projectName: string;
+    readonly engineId: string;
+    readonly revision: number;
+    readonly coverDataUrl?: string | null;
+    readonly hasCover?: boolean;
+    readonly remixAttribution?: CloudRemixAttributionRecord | null;
+  } | null {
+    const snap = projectState.snapshot;
+    if (!snap || projectState.projectSwitching) return null;
+    const managed = projectState.managedProjects.find((p) => p.projectId === snap.project.projectId);
+    const remixAttribution = resolveSnapshotRemixAttribution(snap.project.projectId, snap, managed);
+    return {
+      projectId: snap.project.projectId,
+      projectSessionId: snap.projectSessionId,
+      projectName: snap.project.name,
+      engineId: snap.project.engineId,
+      revision: snap.pointers.previewRev ?? 0,
+      ...(managed?.coverDataUrl ? { hasCover: true, coverDataUrl: managed.coverDataUrl } : {}),
+      ...(remixAttribution ? { remixAttribution } : {}),
+    };
+  }
+
+  async function ensureSealedRevisionForExport(): Promise<boolean> {
+    if (getExportTarget()?.revision) return true;
+    const guard = evaluateCloudStageGuard();
+    if (guard.kind === "ready" && guard.target.revision > 0) return true;
+    if (guard.kind === "blocked" && (guard.action?.id === "verify-v1" || guard.action?.id === "save-and-publish")) {
+      const res = await handleCloudStageGuardAction(guard.action.id, guard);
+      if (!res.ok) {
+        if (res.errorMessage) shell.showToast(res.errorMessage, 4200);
+        return false;
+      }
+      return Boolean(getExportTarget()?.revision);
+    }
+    shell.showToast(t("export.noRevision"), 3600);
+    return false;
+  }
+
   async function prepareBeforeCloudPublish(
     expectedTarget?: CloudPublishTargetInfo | null,
   ): Promise<CloudPrepareBeforePublishResult> {
@@ -1330,7 +1379,7 @@ export function createExportPopover(
           };
         }
         const exportTarget = getExportTarget();
-        renderConfirmedTargetMeta(dom.cloudPublishTargetMeta, exportTarget, "cloud.noRevision");
+        renderCloudPublishTargetMeta(dom.cloudPublishTargetMeta, exportTarget);
         refreshExportShipReadiness(exportTarget);
         return {
           ok: true,
@@ -1427,7 +1476,7 @@ export function createExportPopover(
       return { ok: false };
     }
     const exportTarget = getExportTarget();
-    renderConfirmedTargetMeta(dom.cloudPublishTargetMeta, exportTarget, "cloud.noRevision");
+    renderCloudPublishTargetMeta(dom.cloudPublishTargetMeta, exportTarget);
     refreshExportShipReadiness(exportTarget);
     const nextGuard = evaluateCloudStageGuard();
     return {
@@ -1446,9 +1495,11 @@ export function createExportPopover(
       container,
       modeBar: document.getElementById("cloud-publish-mode-bar"),
       legacyHost: document.getElementById("cloud-publish-legacy-host"),
+      legacyDetails: document.getElementById("cloud-publish-selfhost-details") as HTMLDetailsElement | null,
       legacyFooterElements: [dom.btnCloudPublishRun, dom.cloudPublishStatus],
       bridge: desktop,
       getTarget: getCloudPublishTargetInfo,
+      getDraftContext: getCloudPublishDraftContext,
       getProjectScope: () => {
         const snap = projectState.snapshot;
         return snap ? { projectId: snap.project.projectId, projectSessionId: snap.projectSessionId } : null;
@@ -1470,8 +1521,15 @@ export function createExportPopover(
         openUnifiedLanPreview();
       },
       onOpenExportFallback: () => {
-        closeCloudPublishModal();
-        openExportFactoryModal();
+        pressmakeCloudPanel?.setMode("self-host");
+      },
+      onExportSingleHtml: async () => {
+        if (!(await ensureSealedRevisionForExport())) return;
+        await handleExportSingleHtml("standard");
+      },
+      onExportZip: async () => {
+        if (!(await ensureSealedRevisionForExport())) return;
+        await handleExportZip();
       },
       onCaptureCover: () => {
         closeCloudPublishModal();
@@ -2024,7 +2082,7 @@ export function createExportPopover(
   function openCloudPublishModal(options?: OpenCloudPublishModalOptions): void {
     dom.exportPopover.classList.remove("open");
     const target = getExportTarget();
-    renderConfirmedTargetMeta(dom.cloudPublishTargetMeta, target, "cloud.noRevision");
+    renderCloudPublishTargetMeta(dom.cloudPublishTargetMeta, target);
     refreshExportShipReadiness(target);
     if (target && !dom.inpCfProjectName.value.trim()) {
       dom.inpCfProjectName.value = target.slug.slice(0, 56);
@@ -2048,6 +2106,13 @@ export function createExportPopover(
       localizedText(dom.cloudPublishStatus, "app.ready");
       dom.cloudPublishResult.classList.add("hidden");
       dom.cloudPublishResult.replaceChildren();
+    }
+    const selfHostDetails =
+      typeof document !== "undefined"
+        ? (document.getElementById("cloud-publish-selfhost-details") as HTMLDetailsElement | null)
+        : null;
+    if (selfHostDetails) {
+      selfHostDetails.open = Boolean(liveUpload);
     }
     renderCloudPublishForm();
     syncCloudflareTechDetails(true);
