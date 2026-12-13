@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { mkdtemp, readdir, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { encodePngRgba, type PlaytestExecutor } from "@pressmake/core";
 import { PlaytestSessionLifecycle, PlaytestSessionManager } from "@pressmake/playtest";
 import { PlaytestEvidenceSchema, type CodingRunRequest, type CodingSession, type SessionSnapshot } from "@pressmake/protocol";
@@ -18,6 +18,19 @@ const hosts: StudioHost[] = [];
 async function makeTempDir(prefix: string): Promise<string> {
   const dir = await mkdtemp(path.join(os.tmpdir(), prefix));
   tempDirs.push(dir);
+  return dir;
+}
+
+function makeTestProjectDir(host: StudioHost, prefix: string): Promise<string> {
+  const dir = mkdtemp(path.join(os.tmpdir(), prefix));
+  // A timed-out hook can still be running when Vitest starts the next case.
+  onTestFinished(async () => {
+    try {
+      await host.closeProject();
+    } finally {
+      await rm(await dir, { recursive: true, force: true });
+    }
+  });
   return dir;
 }
 
