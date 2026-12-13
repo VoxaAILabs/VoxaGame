@@ -26,7 +26,7 @@ export function resolveInitialRider(): RiderId {
 }
 
 export function riderArt(id: RiderId, kind: "rider" | "board"): string {
-  return `/assets/fb/riders/${id}/${kind}-studio.webp`;
+  return `./assets/fb/riders/${id}/${kind}-studio.webp`;
 }
 
 export function createRosterUi(onSelect: (id: RiderId) => void) {

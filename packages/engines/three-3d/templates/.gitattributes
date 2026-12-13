@@ -1,0 +1,3 @@
+# Keep the vendored binary data and bundled CSS string byte-for-byte.
+alpine-drift/assets/cdn/**/*.bin binary
+alpine-drift/assets/cdn/**/Inspector-C1JFe961.js whitespace=-blank-at-eol

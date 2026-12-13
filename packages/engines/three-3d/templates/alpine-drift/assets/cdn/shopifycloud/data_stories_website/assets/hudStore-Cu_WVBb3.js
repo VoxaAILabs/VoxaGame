@@ -1,0 +1,2 @@
+import{u as e}from"./react-XMpEB8Iu.js";import{Wr as t,no as n}from"./three.core-BpIcZScr.js";var r=e({hud:()=>i}),i=new class{riderPosition=new n;riderQuaternion=new t;rider=null;sim=null;data={speed:0,grounded:!1,airborne:!1,casper:!1,grinding:!1,launching:!1,launchWay:new n(0,0,-1),launchLeft:1/0,landIn:1/0,switch:!1};publish(e){this.sim=e,e.hud(this.data)}};export{r as n,i as t};
+//# sourceMappingURL=hudStore-Cu_WVBb3.js.map

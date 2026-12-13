@@ -1,5 +1,6 @@
 import { applyValleyHeights, applyValleyMaterials, falls, riverAt, riverLimits, valleyBridgeZ, valleyCenter, valleyHeight, valleyStart } from "./valley-layout.js";
 import { broadleaves, conifers, makeBroadleaf, makeConifer } from "./valley-trees.js";
+import { indexTerrainFacets } from "./terrain-facets.js";
 
 var __defProp = Object.defineProperty;
 var __getOwnPropNames = Object.getOwnPropertyNames;
@@ -84523,53 +84524,13 @@ var init_worldmaps = __esm({
 });
 
 // src/rider/glb.js
-let _dracoPromise = null;
-async function loadOfflineDraco() {
-  if (!_dracoPromise) {
-    _dracoPromise = (async () => {
-      const wrapperUrl = new URL("./draco/draco_wasm_wrapper.js", import.meta.url).href;
-      const wasmUrl = new URL("./draco/draco_decoder.wasm", import.meta.url).href;
-      const [mod, wasmRes] = await Promise.all([
-        import(wrapperUrl),
-        fetch(wasmUrl),
-      ]);
-      if (!wasmRes.ok) throw new Error(`[rider] Draco WASM fetch failed: ${wasmRes.status}`);
-      const wasmBinary = await wasmRes.arrayBuffer();
-      const factory = mod.default || mod.DracoDecoderModule;
-      return await new Promise((resolve, reject) => {
-        let settled = false;
-        const done = (d) => { if (!settled) { settled = true; resolve(d); } };
-        try {
-          const ret = factory({ wasmBinary, onModuleLoaded: done, onAbort: (e) => { if (!settled) { settled = true; reject(new Error(String(e))); } } });
-          if (ret && typeof ret.then === "function") ret.then(done, (e) => { if (!settled) { settled = true; reject(e); } });
-          else if (ret && typeof ret.Decoder === "function") done(ret);
-        } catch (e) {
-          if (!settled) { settled = true; reject(e); }
-        }
-      });
-    })();
-  }
-  return _dracoPromise;
-}
-function dracoTypeForComponent(draco, ct) {
-  switch (ct) {
-    case 5120: return draco.DT_INT8;
-    case 5121: return draco.DT_UINT8;
-    case 5122: return draco.DT_INT16;
-    case 5123: return draco.DT_UINT16;
-    case 5125: return draco.DT_UINT32;
-    case 5126: return draco.DT_FLOAT32;
-    default: return draco.DT_FLOAT32;
-  }
-}
 function parseGlb(buffer3) {
   const dv = new DataView(buffer3);
   if (dv.getUint32(0, true) !== 1179937895) throw new Error("[rider] not a GLB file");
   const jsonLength = dv.getUint32(12, true);
   const json = JSON.parse(new TextDecoder().decode(new Uint8Array(buffer3, 20, jsonLength)));
   const binStart = 20 + jsonLength + 8;
-  const unsupported = (json.extensionsRequired || []).filter((e) => e !== "KHR_draco_mesh_compression");
-  if (unsupported.length) throw new Error(`[rider] GLB needs ${unsupported.join(", ")}: unsupported extension`);
+  if (json.extensionsRequired && json.extensionsRequired.length) throw new Error(`[rider] GLB needs ${json.extensionsRequired.join(", ")}: this reader takes plain glTF only`);
   const accessor = (index) => {
     const a = json.accessors[index], view = json.bufferViews[a.bufferView];
     const itemSize = TYPE_SIZE[a.type], Arr = ARRAYS[a.componentType], bytes = Arr.BYTES_PER_ELEMENT;
@@ -84583,76 +84544,20 @@ function parseGlb(buffer3) {
     }
     return { array: array2, itemSize, count: a.count, normalized: !!a.normalized };
   };
-  return { json, binStart, accessor };
+  return { json, accessor };
 }
-async function decodeDracoPrimitive(buffer3, binStart, json, prim) {
-  const ext = prim.extensions.KHR_draco_mesh_compression;
-  const view = json.bufferViews[ext.bufferView];
-  const compBytes = new Int8Array(buffer3, binStart + (view.byteOffset || 0), view.byteLength);
-  const draco = await loadOfflineDraco();
-  const decoder = new draco.Decoder();
-  const mesh = new draco.Mesh();
-  const status = decoder.DecodeArrayToMesh(compBytes, compBytes.byteLength, mesh);
-  try {
-    if (!status.ok()) throw new Error(`[rider] Draco decode failed: ${status.error_msg()}`);
-    const numPoints = mesh.num_points();
-    const numFaces = mesh.num_faces();
-    const numIndices = numFaces * 3;
-    const idxByteLen = numIndices * 4;
-    const idxPtr = draco._malloc(idxByteLen);
-    let index;
-    try {
-      decoder.GetTrianglesUInt32Array(mesh, idxByteLen, idxPtr);
-      const u32 = new Uint32Array(draco.HEAPU8.buffer, idxPtr, numIndices);
-      index = numPoints <= 65535 ? Uint16Array.from(u32) : u32.slice();
-    } finally {
-      draco._free(idxPtr);
-    }
-    const attributes = {};
-    for (const [attrName, accIdx] of Object.entries(prim.attributes)) {
-      const acc = json.accessors[accIdx];
-      const itemSize = TYPE_SIZE[acc.type];
-      const Arr = ARRAYS[acc.componentType];
-      const uid = ext.attributes[attrName];
-      const da = decoder.GetAttributeByUniqueId(mesh, uid);
-      const dracoDt = dracoTypeForComponent(draco, acc.componentType);
-      const countValues = numPoints * itemSize;
-      const byteLen = countValues * Arr.BYTES_PER_ELEMENT;
-      const ptr = draco._malloc(byteLen);
-      try {
-        decoder.GetAttributeDataArrayForAllPoints(mesh, da, dracoDt, byteLen, ptr);
-        const array2 = new Arr(draco.HEAPU8.buffer, ptr, countValues).slice();
-        attributes[attrName] = { array: array2, itemSize, count: numPoints, normalized: !!acc.normalized };
-      } finally {
-        draco._free(ptr);
-        if (da && da.ptr && da.__class__ && draco.getCache) delete draco.getCache(da.__class__)[da.ptr];
-      }
-    }
-    return { attributes, index };
-  } finally {
-    if (status && status.ptr && status.__class__ && draco.getCache) delete draco.getCache(status.__class__)[status.ptr];
-    draco.destroy(mesh);
-    draco.destroy(decoder);
-  }
-}
-async function readSkinnedMesh(buffer3) {
-  const { json, binStart, accessor } = parseGlb(buffer3);
+function readSkinnedMesh(buffer3) {
+  const { json, accessor } = parseGlb(buffer3);
   const node = json.nodes.find((n) => n.mesh !== void 0 && n.skin !== void 0);
   if (!node) throw new Error("[rider] GLB has no skinned mesh");
   const prim = json.meshes[node.mesh].primitives[0];
-  let attributes, index;
-  if (prim.extensions && prim.extensions.KHR_draco_mesh_compression) {
-    ({ attributes, index } = await decodeDracoPrimitive(buffer3, binStart, json, prim));
-  } else {
-    attributes = {};
-    for (const [name, idx] of Object.entries(prim.attributes)) attributes[name] = accessor(idx);
-    index = accessor(prim.indices).array;
-  }
+  const attributes = {};
+  for (const [name, index] of Object.entries(prim.attributes)) attributes[name] = accessor(index);
   const skin = json.skins[node.skin];
   const inverseBind = accessor(skin.inverseBindMatrices).array;
   const rest = new Float32Array(inverseBind.length);
   for (let j = 0; j < skin.joints.length; j++) invert4(inverseBind, j * 16, rest, j * 16);
-  return { name: node.name, attributes, index, joints: skin.joints.map((i) => json.nodes[i].name), inverseBind, rest };
+  return { name: node.name, attributes, index: accessor(prim.indices).array, joints: skin.joints.map((i) => json.nodes[i].name), inverseBind, rest };
 }
 function invert4(a, ao, out, oo) {
   const a00 = a[ao], a01 = a[ao + 1], a02 = a[ao + 2], a03 = a[ao + 3], a10 = a[ao + 4], a11 = a[ao + 5], a12 = a[ao + 6], a13 = a[ao + 7];
@@ -84687,6 +84592,7 @@ var init_glb = __esm({
     ARRAYS = { 5120: Int8Array, 5121: Uint8Array, 5122: Int16Array, 5123: Uint16Array, 5125: Uint32Array, 5126: Float32Array };
   }
 });
+
 // src/rider/pose.js
 function orthonormalise(a, o) {
   _y2.set(a[o + 4], a[o + 5], a[o + 6]).normalize();
@@ -85759,7 +85665,7 @@ async function initRider(stage, world = null, opts = {}) {
     fetchBuffer(cfg.base + "drifter.glb"),
     fetchBuffer(cfg.base + "board.glb")
   ]);
-  const [bodySrc, boardSrc] = await Promise.all([readSkinnedMesh(bodyBuf), readSkinnedMesh(boardBuf)]);
+  const bodySrc = readSkinnedMesh(bodyBuf), boardSrc = readSkinnedMesh(boardBuf);
   for (const src of [bodySrc, boardSrc]) {
     if (src.joints.length !== JOINTS.length || src.joints.some((name, i) => name !== JOINTS[i])) throw new Error(`[rider] ${src.name}: skin joints do not match core/joints.js`);
   }
@@ -86077,7 +85983,7 @@ var init_rider = __esm({
     init_pose();
     init_motion();
     RIDER_DEFAULTS = {
-      base: "/assets/fb/riders/pressmake/",
+      base: "./assets/fb/riders/pressmake/",
       // where drifter.glb, board.glb and drifter.json are served
       ink: true,
       // inverted-hull outline
@@ -90025,12 +89931,386 @@ async function createStage(canvas2, { forceWebGL = false } = {}) {
 init_space();
 init_joints();
 
+// src/sim/skate/boot.js
+var A = "../cdn/shopifycloud/data_stories_website/assets/";
+var sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function until(test, what, timeout = 3e4, signal) {
+  const t0 = performance.now();
+  for (; ; ) {
+    signal?.throwIfAborted();
+    const v = test();
+    if (v) return v;
+    if (performance.now() - t0 > timeout) throw new Error(`[sim] timed out waiting for ${what}`);
+    await sleep(30);
+  }
+}
+async function bootSkate(signal) {
+  const early = window.__fbBoot;
+  if (!early) throw new Error("[sim] the early module did not run: open the page built by tools/play/build_play.mjs (/play)");
+  await until(() => early.events["skate-loader-done"], "skate-loader-done", 6e4, signal);
+  const S = globalThis[/* @__PURE__ */ Symbol.for("@pmndrs/scheduler")];
+  const root = [...S.roots.values()][0];
+  const st = root.getState();
+  const [{ t: hud }, app, meta] = await Promise.all([
+    import("../cdn/shopifycloud/data_stories_website/assets/hudStore-Cu_WVBb3.js"),
+    import("../cdn/shopifycloud/data_stories_website/assets/application-DzXrTmrs.js"),
+    early.level
+  ]);
+  await until(() => window.sim && window.sim.ctrl && window.rider && hud.rider && hud.rider.root, "the rider", 3e4, signal);
+  const their = st.renderer || st.gl;
+  if (their && !early.keepGpu) for (const m of ["render", "compute", "clear"]) their[m] = function() {
+  };
+  const sim = window.sim, ctrl = sim.ctrl;
+  const Q = ctrl.body.linearVelocity.constructor;
+  const Quat = ctrl.body.rotation.constructor;
+  const ctx = {
+    A,
+    S,
+    root,
+    st,
+    hud,
+    app,
+    meta,
+    early,
+    sim,
+    ctrl,
+    rb: sim.rb,
+    rapier: sim.R,
+    rapierWorld: sim.world.world,
+    Q,
+    Quat,
+    Y0: meta.yOffset || 0
+    // our ground level in their world (see build_level.mjs)
+  };
+  return ctx;
+}
+var mayDrive = (ctx) => {
+  try {
+    return ctx.app.O();
+  } catch {
+    return true;
+  }
+};
+async function untilRidable(ctx, timeout = 8e3, signal) {
+  const t0 = performance.now();
+  while (!signal?.aborted && !mayDrive(ctx) && performance.now() - t0 < timeout) await sleep(30);
+  return mayDrive(ctx);
+}
+function disableLeftovers(ctx) {
+  const { rapierWorld: w, sim } = ctx;
+  let n = 0;
+  w.forEachRigidBody((rb) => {
+    if (rb.handle === sim.rb.handle || rb.handle === ctx.levelBody) return;
+    if (rb.isEnabled()) {
+      rb.setEnabled(false);
+      n++;
+    }
+  });
+  return n;
+}
+function setAudioLevels(ctx, T2) {
+  const a = window.skateAudio;
+  if (!a) return;
+  for (const [bus, level] of [["board", T2.boardBus], ["music", T2.musicBus], ["ambience", T2.ambienceBus], ["world", T2.worldBus]]) {
+    try {
+      a.setBusLevel(bus, level, 0.1);
+    } catch {
+    }
+  }
+}
+function overrideSurface(T2) {
+  const sfx = window.skateSfx;
+  if (!sfx || sfx.__fb) return;
+  const update = sfx.update;
+  sfx.update = function(view, dt) {
+    if (view && T2.surface) view.surface = T2.surface;
+    return update.call(this, view, dt);
+  };
+  sfx.__fb = true;
+}
+
+// src/sim/skate/wrap.js
+init_space();
+var TERRAIN_GROUPS = 131166;
+var REBASE_AT = 640;
+var STRIP = 896 - 512;
+function installTerrain(ctx) {
+  const { rapierWorld: w, rapier: R2, sim, meta } = ctx;
+  const t0 = performance.now();
+  const { nx, nz, step: step2, x0, z0 } = meta;
+  let terrain = null;
+  w.forEachCollider((co) => {
+    if (terrain || co.shapeType() !== R2.ShapeType.TriMesh) return;
+    if (co.shape.vertices.length / 3 === nx * nz) terrain = co;
+  });
+  if (!terrain) throw new Error(`[sim] the terrain collider (${nx * nz} vertices) is not in their world: rebuild the level (node tools/build.mjs)`);
+  const body = terrain.parent();
+  ctx.levelBody = body.handle;
+  const grid = ctx.early.indexTerrain(w, terrain) ?? indexTerrainFacets(terrain.shape, meta);
+  if (!grid) throw new Error("[sim] incorrect terrain grid for the collision level");
+  const { heights: H, makeTable: indexed, main } = grid;
+  const idx2 = main.indices;
+  const facets = new Map([[terrain.handle, main]]);
+  const t1 = performance.now();
+  const ns = Math.min(nx - 1, Math.round(STRIP / step2));
+  const copies = [terrain];
+  for (const lap of [-1, 1]) {
+    const i0 = lap > 0 ? 0 : nx - 1 - ns, cols = ns + 1;
+    const V = new Float32Array(cols * nz * 3), I = new Uint32Array(ns * (nz - 1) * 6);
+    for (let j = 0; j < nz; j++) for (let i = 0; i < cols; i++) {
+      const v = j * cols + i, g = j * nx + i0 + i;
+      V[v * 3] = x0 + (i0 + i) * step2;
+      V[v * 3 + 1] = H[g];
+      V[v * 3 + 2] = z0 + j * step2;
+    }
+    let q = 0;
+    for (let j = 0; j < nz - 1; j++) for (let i = 0; i < ns; i++) {
+      const a = j * cols + i, b = a + cols, c = a + 1, d = b + 1;
+      I[q++] = a;
+      I[q++] = b;
+      I[q++] = c;
+      I[q++] = c;
+      I[q++] = b;
+      I[q++] = d;
+    }
+    const desc = R2.ColliderDesc.trimesh(V, I, R2.TriMeshFlags.FIX_INTERNAL_EDGES).setTranslation(lap * P, 0, 0).setFriction(0).setRestitution(0).setCollisionGroups(terrain.collisionGroups() || TERRAIN_GROUPS);
+    const co = w.createCollider(desc, body);
+    facets.set(co.handle, indexed(V, I, (v) => Math.floor(v / cols) * nx + i0 + v % cols));
+    copies.push(co);
+  }
+  const fill2 = (s) => {
+    const queries = new Set([s.world, s.ctrl?.body?.world, s.cam?.body?.world]);
+    for (const query of queries) {
+      if (query?.world !== w || !(query.facets instanceof Map)) continue;
+      for (const [h, f] of facets) query.facets.set(h, f);
+    }
+  };
+  fill2(sim);
+  const Y0 = ctx.Y0, last = nz - 1;
+  const surface = (x, z) => {
+    let u = (x - x0) / step2;
+    u -= (nx - 1) * Math.floor(u / (nx - 1));
+    let v = (z - z0) / step2;
+    v = v < 0 ? 0 : v > last ? last : v;
+    let i = Math.floor(u), j = Math.floor(v);
+    if (i > nx - 2) i = nx - 2;
+    if (j > nz - 2) j = nz - 2;
+    u -= i;
+    v -= j;
+    const a = H[j * nx + i], b = H[(j + 1) * nx + i], c = H[j * nx + i + 1], d = H[(j + 1) * nx + i + 1];
+    return (u + v <= 1 ? a + (c - a) * u + (b - a) * v : d + (b - d) * (1 - u) + (c - d) * (1 - v)) - Y0;
+  };
+  ctx.terrain = { copies, handles: new Set(copies.map((c) => c.handle)), triangles: idx2.length / 3, stripTriangles: ns * (nz - 1) * 2, surface, fill: fill2, normalsMs: t1 - t0, collidersMs: performance.now() - t1 };
+  return ctx.terrain;
+}
+var SKIP = /* @__PURE__ */ new Set(["world", "R", "rb", "cameraWorld", "input", "mixer", "clips", "root", "skeleton", "geometry", "material", "parent", "children"]);
+var isVec = (o) => typeof o.x === "number" && typeof o.y === "number" && typeof o.z === "number" && typeof o.w !== "number";
+function shiftPositions(root, dx, riderX, seen, out) {
+  const stack2 = [[root, 0]];
+  while (stack2.length) {
+    const [o, depth2] = stack2.pop();
+    if (o === null || typeof o !== "object" || seen.has(o)) continue;
+    seen.add(o);
+    if (++out.visited > 6e4) {
+      out.capped = true;
+      return;
+    }
+    if (ArrayBuffer.isView(o) || o instanceof ArrayBuffer || o.isObject3D || o.isBufferGeometry || o.isMaterial || o.isSkeleton || o.isTexture || typeof Node !== "undefined" && o instanceof Node) continue;
+    if (isVec(o)) {
+      if (Math.abs(o.x - riderX) < 300 && Math.abs(o.x) > 340) {
+        o.x += dx;
+        out.shifted++;
+      }
+      continue;
+    }
+    if (depth2 >= 7) continue;
+    if (Array.isArray(o)) {
+      if (o.length <= 4096) {
+        for (const v of o) if (v && typeof v === "object") stack2.push([v, depth2 + 1]);
+      }
+      continue;
+    }
+    if (o instanceof Map || o instanceof Set) {
+      if (o.size <= 4096) {
+        for (const v of o.values()) if (v && typeof v === "object") stack2.push([v, depth2 + 1]);
+      }
+      continue;
+    }
+    for (const k of Object.keys(o)) {
+      if (SKIP.has(k)) continue;
+      const d = Object.getOwnPropertyDescriptor(o, k);
+      if (!d || !("value" in d)) continue;
+      const v = d.value;
+      if (v && typeof v === "object") stack2.push([v, depth2 + 1]);
+    }
+  }
+}
+function installRebase(ctx, onRebase) {
+  const { rapierWorld: w } = ctx;
+  const state = ctx.wrap = { xBase: 0, rebases: 0, lastMs: 0, lastShifted: 0, limit: REBASE_AT };
+  const original = w.forEachRigidBody;
+  if (typeof original !== "function") {
+    console.warn("[sim] rapier World.forEachRigidBody not found: no rebase");
+    return state;
+  }
+  const hook = function(fn) {
+    try {
+      maybeRebase();
+    } catch (e) {
+      console.error("[sim] rebase failed", e);
+    }
+    return original.call(this, fn);
+  };
+  w.forEachRigidBody = hook;
+  function maybeRebase() {
+    const sim = ctx.sim, c = sim.ctrl;
+    if (!c || c.SpawnPending || sim.teleportPending) return;
+    const x = c.body.position.x;
+    if (Math.abs(x) <= state.limit) return;
+    rebase(-Math.sign(x) * P);
+  }
+  function rebase(dx) {
+    const t0 = performance.now();
+    const sim = ctx.sim, riderX = sim.ctrl.body.position.x;
+    const seen = /* @__PURE__ */ new WeakSet(), out = { visited: 0, shifted: 0, capped: false };
+    shiftPositions(sim, dx, riderX, seen, out);
+    const rig = ctx.hud.rider;
+    if (rig && rig.layers) shiftPositions(rig.layers, dx, riderX, seen, out);
+    if (window.rider) {
+      for (const k of ["procedural", "flipBoard", "darkFeet", "somersault"]) if (window.rider[k]) shiftPositions(window.rider[k], dx, riderX, seen, out);
+    }
+    shiftPositions(ctx.hud.riderPosition, dx, riderX, seen, out);
+    const t = sim.rb.translation();
+    sim.rb.setTranslation({ x: t.x + dx, y: t.y, z: t.z }, true);
+    state.xBase -= dx;
+    state.rebases++;
+    state.lastShifted = out.shifted;
+    state.lastMs = performance.now() - t0;
+    if (out.capped) console.warn("[sim] rebase walk hit its node cap");
+    onRebase && onRebase(dx, out);
+  }
+  state.rebase = rebase;
+  state.uninstall = () => {
+    if (w.forEachRigidBody === hook) w.forEachRigidBody = original;
+  };
+  return state;
+}
+
+// src/sim/skate/feel.js
+init_space();
+var clamp01 = (t) => t < 0 ? 0 : t > 1 ? 1 : t;
+var smooth = (a, b, v) => {
+  const t = clamp01((v - a) / (b - a));
+  return t * t * (3 - 2 * t);
+};
+function installFeel(ctx, T2) {
+  const c = ctx.ctrl, proto2 = Object.getPrototypeOf(c), Q = ctx.Q;
+  const feel = { cap: T2.speedCapFlat, descending: 0, glide: 0, boostTop: 0, restoresBlocked: 0, lastLandings: c.LandingCount, gravityScale: 1 };
+  const stepPush = proto2.stepPush;
+  c.stepPush = function(v, dt) {
+    if (!T2.pump) return stepPush.call(this, v, dt);
+    this.sinceStroke += dt;
+    this.sinceTouchdown += dt;
+    v = this.landStepOnCarry(v, dt);
+    this.pushStrokeTime = this.strokeLength;
+    this.pushQueued = false;
+    this.pushWasHeld = this.pushHeld;
+    this.steppingOn = false;
+    this.strokeStepOn = false;
+    if (!this.pushHeld || this.braking || this.manualing || this.casperState === "slide" || this.crouchHeld || this.sinceTouchdown < 0.25) return v;
+    if (this.surfaceNormal.y < 0.7) return v;
+    const n = v.magnitude, top = T2.pumpTop;
+    if (n >= top) return v;
+    const a = T2.pumpAccel * (1 - (n / top) ** 4) + 0.42;
+    return v.add(this.pushDirection.mul(Math.min(a * dt, top - n)));
+  };
+  const standOff = proto2.standOff;
+  c.standOff = function(kick) {
+    if (!T2.noStepOff) return standOff.call(this, kick);
+  };
+  const strapIn2 = () => {
+    if (T2.noStepOff && (c.standingOff || c.standOffAtSpawn)) {
+      c.standingOff = false;
+      c.standOffAtSpawn = false;
+      c.steppingOn = false;
+      c.footStopTime = Infinity;
+    }
+  };
+  strapIn2();
+  const restoreSafe = proto2.restoreSafe;
+  c.restoreSafe = function(why) {
+    if (!T2.noRestore) return restoreSafe.call(this, why);
+    feel.restoresBlocked++;
+    this.underTime = 0;
+    return false;
+  };
+  const capGetter = Object.getOwnPropertyDescriptor(proto2, "SpeedCap").get;
+  Object.defineProperty(c, "SpeedCap", { configurable: true, get() {
+    return Math.max(capGetter.call(this), feel.cap);
+  } });
+  const applyFriction = proto2.applyFriction;
+  c.applyFriction = function(v, dt) {
+    const n = v.magnitude;
+    const out = applyFriction.call(this, v, dt);
+    const d = feel.glide;
+    const keep = T2.flatDrag + (T2.descentDrag - T2.flatDrag) * d;
+    if (keep >= 1 || n <= 12 || this.braking) return out;
+    const r = 0.5 * (1 + (0.65 - 1) * this.bodyCrouch) * (1 - Math.max(this.boostCarry, this.rampCarry));
+    const back = (n - 12) * r * (1 - keep) * dt;
+    const m = out.magnitude;
+    return m > 1e-4 && m + back <= this.SpeedCap ? out.mul((m + back) / m) : out;
+  };
+  const steerTurn = proto2.steerTurn;
+  c.steerTurn = function(speed, dt) {
+    const a = steerTurn.call(this, speed, dt);
+    return T2.carveGain > 1 ? a * (1 + (T2.carveGain - 1) * smooth(T2.carveGainFrom, T2.carveGainFull, speed)) : a;
+  };
+  const gravityGetter = Object.getOwnPropertyDescriptor(proto2, "AirGravity").get;
+  Object.defineProperty(c, "AirGravity", {
+    configurable: true,
+    get() {
+      const g = gravityGetter.call(this);
+      if (this.movementState !== "Airborne" || !(T2.gravityFade > 0)) {
+        feel.gravityScale = 1;
+        return g;
+      }
+      const y = this.body.position.y - 0.85 - ctx.Y0;
+      const k = 1 - T2.gravityFade * smooth(T2.gravityFadeFrom, T2.gravityFadeTo * R, y);
+      feel.gravityScale = k;
+      return new Q(g.x, g.y * k, g.z);
+    }
+  });
+  feel.step = (dt) => {
+    strapIn2();
+    const riding = c.movementState === "Riding";
+    const v = c.body.linearVelocity, n = v.magnitude;
+    if (c.LandingCount !== feel.lastLandings) {
+      feel.lastLandings = c.LandingCount;
+      feel.cap = Math.max(feel.cap, Math.min(n, T2.landCarryMax));
+    }
+    feel.descending = riding && n > 1 ? smooth(T2.descentFrom, T2.descentFull, -v.y / n) : 0;
+    feel.glide = riding ? Math.max(feel.descending, feel.glide - dt / Math.max(0.05, T2.glideHold)) : feel.glide;
+    let target = T2.speedCapFlat + (T2.speedCapDescent - T2.speedCapFlat) * feel.descending;
+    if (feel.boostTop > 0) target = Math.max(target, feel.boostTop);
+    feel.boostTop = 0;
+    if (riding) feel.cap = target > feel.cap ? Math.min(target, feel.cap + T2.capRise * dt) : Math.max(target, feel.cap - T2.capDecay * dt);
+    if (!riding && c.movementState === "Airborne" && T2.terminalSink > T2.sinkDragFrom && -v.y > T2.sinkDragFrom) {
+      const g = -c.AirGravity.y, k = (-v.y - T2.sinkDragFrom) / (T2.terminalSink - T2.sinkDragFrom);
+      c.body.linearVelocity = v.withY(Math.min(v.y + g * k * k * dt, -T2.sinkDragFrom));
+    }
+  };
+  feel.uninstall = () => {
+    for (const k of ["stepPush", "standOff", "restoreSafe", "applyFriction", "steerTurn", "SpeedCap", "AirGravity"]) delete c[k];
+  };
+  return feel;
+}
+
 // src/sim/skate/solids.js
 init_space();
 var CELL = 8;
-function createSolidsSolver(T2, world, emit3) {
-  const NX2 = Math.round(P / CELL);
-  const key2 = (ix, iz) => ((ix % NX2) + NX2) % NX2 + 4096 * (iz + 2048);
+function installSolids(ctx, T2, world, emit3) {
+  const Q = ctx.Q, NX2 = Math.round(P / CELL);
+  const key2 = (ix, iz) => (ix % NX2 + NX2) % NX2 + 4096 * (iz + 2048);
   let grid = /* @__PURE__ */ new Map();
   const solids = { count: 0, hits: 0, cool: 0, last: null };
   solids.set = (list) => {
@@ -90038,52 +90318,358 @@ function createSolidsSolver(T2, world, emit3) {
     solids.count = 0;
     for (const s of list || []) {
       if (!(s.radius > 0)) continue;
-      const x = wrapX(s.x);
-      const it = { x, z: s.z, r: s.radius, top: world.height(x, s.z) + s.height * T2.solidHeight, kind: s.kind };
-      const reach2 = it.r + T2.solidRider + 0.5;
-      const ix0 = Math.floor((x - reach2) / CELL), ix1 = Math.floor((x + reach2) / CELL);
-      const iz0 = Math.floor((s.z - reach2) / CELL), iz1 = Math.floor((s.z + reach2) / CELL);
-      for (let iz = iz0; iz <= iz1; iz++) for (let ix = ix0; ix <= ix1; ix++) {
-        const k = key2(ix, iz);
-        let bucket = grid.get(k);
-        if (!bucket) grid.set(k, bucket = []);
-        bucket.push(it);
-      }
+      const x = wrapX(s.x), it = { x, z: s.z, r: s.radius, top: world.height(x, s.z) + s.height * T2.solidHeight, kind: s.kind };
+      const pad = it.r + T2.solidRider + 2;
+      for (let ix = Math.floor((x - pad) / CELL); ix <= Math.floor((x + pad) / CELL); ix++)
+        for (let iz = Math.floor((s.z - pad) / CELL); iz <= Math.floor((s.z + pad) / CELL); iz++) {
+          const k = key2(ix, iz);
+          let cell = grid.get(k);
+          if (!cell) grid.set(k, cell = []);
+          cell.push(it);
+        }
       solids.count++;
     }
   };
-  solids.step = (pos, vel, dt) => {
+  solids.step = (dt) => {
     solids.cool = Math.max(0, solids.cool - dt);
-    if (!T2.solids || !solids.count) return;
-    const fx = wrapX(pos[0]), fz = pos[2];
-    const bucket = grid.get(key2(Math.floor(fx / CELL), Math.floor(fz / CELL)));
-    if (!bucket) return;
-    for (const it of bucket) {
-      if (pos[1] > it.top) continue;
-      const dx = deltaX(fx, it.x), dz = fz - it.z;
-      const dist = Math.hypot(dx, dz), minD = it.r + T2.solidRider;
-      if (dist >= minD || dist < 1e-6) continue;
-      const nx = dx / dist, nz = dz / dist;
-      pos[0] += nx * (minD - dist);
-      pos[2] += nz * (minD - dist);
-      const vn = vel[0] * nx + vel[2] * nz;
-      if (vn < 0) {
-        const speedIn = -vn;
-        vel[0] -= nx * vn * (1 + T2.solidBounce);
-        vel[2] -= nz * vn * (1 + T2.solidBounce);
-        vel[0] *= 1 - T2.solidScrub * 0.4;
-        vel[2] *= 1 - T2.solidScrub * 0.4;
-        if (speedIn >= T2.solidBonkFrom && solids.cool <= 0) {
-          solids.cool = 0.35;
-          solids.hits++;
-          solids.last = it;
-          emit3({ type: "bonk", speed: +speedIn.toFixed(2), kind: it.kind });
+    if (!solids.count || !T2.solids) return;
+    const c = ctx.sim.ctrl;
+    if (c.SpawnPending || c.movementState === "Grinding") return;
+    const foot = c.FootPosition, v = c.body.linearVelocity;
+    const px2 = wrapX(foot.x), pz2 = -foot.z, y = foot.y - ctx.Y0;
+    const cell = grid.get(key2(Math.floor(px2 / CELL), Math.floor(pz2 / CELL)));
+    if (!cell) return;
+    const vx = v.x, vz = -v.z, sx = vx * dt, sz = vz * dt, a = sx * sx + sz * sz;
+    let best = 2, nx = 0, nz = 0, hit = null, inside = false;
+    for (let i = 0; i < cell.length; i++) {
+      const it = cell[i];
+      if (y > it.top) continue;
+      const dx = wrapX(px2 - it.x), dz = pz2 - it.z, R2 = it.r + T2.solidRider, cc = dx * dx + dz * dz - R2 * R2;
+      if (cc <= 0) {
+        const l = Math.hypot(dx, dz);
+        if (l > 1e-4) {
+          nx = dx / l;
+          nz = dz / l;
+        } else {
+          const n = Math.hypot(vx, vz) || 1;
+          nx = -vx / n;
+          nz = -vz / n;
         }
+        hit = it;
+        inside = true;
+        best = 0;
+        break;
       }
+      const b = dx * sx + dz * sz;
+      if (b >= 0 || a < 1e-12) continue;
+      const disc = b * b - a * cc;
+      if (disc < 0) continue;
+      const t = (-b - Math.sqrt(disc)) / a;
+      if (t > 1 || t >= best) continue;
+      best = t;
+      hit = it;
+      nx = (dx + t * sx) / R2;
+      nz = (dz + t * sz) / R2;
+    }
+    if (!hit) return;
+    const vn = vx * nx + vz * nz;
+    let ox, oz;
+    if (inside) {
+      if (vn >= T2.solidPush) return;
+      ox = vx + (T2.solidPush - vn) * nx;
+      oz = vz + (T2.solidPush - vn) * nz;
+    } else {
+      const speed = Math.hypot(vx, vz) || 1, square = Math.min(1, -vn / speed);
+      const tx = vx - vn * nx, tz = vz - vn * nz, keep = 1 - T2.solidScrub * square;
+      const out = Math.max(-vn * T2.solidBounce, T2.solidPush * square);
+      ox = tx * keep + nx * out;
+      oz = tz * keep + nz * out;
+    }
+    c.body.linearVelocity = new Q(ox, v.y, -oz);
+    solids.hits++;
+    if (-vn > T2.solidBonkFrom && solids.cool === 0) {
+      solids.cool = 0.3;
+      solids.last = { kind: hit.kind, speed: +(-vn).toFixed(2), x: hit.x, z: hit.z };
+      emit3({ type: "bonk", ...solids.last });
     }
   };
   return solids;
 }
+
+// src/sim/skate/jet.js
+init_space();
+var clamp3 = (v, a, b) => v < a ? a : v > b ? b : v;
+var lerp2 = (a, b, t) => a + (b - a) * t;
+function installJet(ctx, T2, world, emit3) {
+  const Q = ctx.Q, Quat = ctx.Quat;
+  const jet = {
+    fuel: 1,
+    thrust: 0,
+    on: false,
+    flying: false,
+    auto: false,
+    boosting: false,
+    pitch: 0,
+    bank: 0,
+    free: false,
+    shiftWas: false,
+    flare: false,
+    agl: 0,
+    reserve: T2.flareReserve,
+    // seconds of flare burn kept apart from the tank, refilled on the ground
+    off: 0,
+    // seconds since the last thrust in this flight
+    hold: false,
+    // scripted thrust (tests, gamepad layer): same as holding Shift
+    burned: 0,
+    flightTime: 0,
+    flights: 0,
+    aim: { pitch: 0, steer: 0, heading: null, strafe: false, active: false },
+    // where the camera looks (set by the game page): W flies along it
+    cross: false,
+    crossHold: 0,
+    crossLatch: false,
+    groundTime: 0
+  };
+  const proto2 = Object.getPrototypeOf(ctx.ctrl), spinProto = proto2.spinKeyRate, lineUpProto = proto2.lineUpInAir;
+  const bindSpin = (c) => {
+    c.spinKeyRate = function() {
+      return jet.flying ? clamp3((jet.free ? 0 : this.readSteering()) + (jet.aim.active ? jet.aim.steer : 0), -1.3, 1.3) * T2.jetYawRate : spinProto.call(this);
+    };
+    c.lineUpInAir = function(v, dt) {
+      if (!jet.flying || this.landingPredicted && this.predictedLandingTime <= T2.jetHandback) return lineUpProto.call(this, v, dt);
+      const h0 = Q.projectOnPlane(this.heading, Q.up), was = this.landingPredicted;
+      this.landingPredicted = false;
+      try {
+        lineUpProto.call(this, v, dt);
+      } finally {
+        this.landingPredicted = was;
+      }
+      const h1 = Q.projectOnPlane(this.heading, Q.up);
+      if (h0.sqrMagnitude > 1e-4 && h1.sqrMagnitude > 1e-4) {
+        const a = Q.signedAngle(h1, h0, Q.up);
+        if (Math.abs(a) > 1e-4) {
+          const q = Quat.angleAxis(a, Q.up);
+          this.heading = q.rotate(this.heading);
+          this.boardUp = q.rotate(this.boardUp);
+        }
+      }
+    };
+  };
+  bindSpin(ctx.ctrl);
+  jet.rebind = (c) => bindSpin(c);
+  const setOn = (on, auto) => {
+    if (on === jet.on) {
+      jet.auto = on && auto;
+      return;
+    }
+    jet.on = on;
+    jet.auto = on && auto;
+    emit3({ type: "jet", phase: on ? "start" : "stop", auto: !!auto, ...on && auto && jet.flareAt ? { flare: jet.flareAt } : {} });
+  };
+  const burn = (share, dt) => {
+    const d = share * dt / T2.jetBurnSeconds;
+    jet.burned += Math.min(d, jet.fuel);
+    const was = jet.fuel;
+    jet.fuel = Math.max(0, jet.fuel - d);
+    if (was > 0 && jet.fuel === 0) emit3({ type: "jet", phase: "empty" });
+  };
+  jet.step = (dt, control) => {
+    const sim = ctx.sim, c = sim.ctrl;
+    const drive = control && mayDrive(ctx) && !c.SpawnPending;
+    const down = sim.input && sim.input.down;
+    const shift = drive && (jet.hold || !!down && (down.has("ShiftLeft") || down.has("ShiftRight") || down.has("Space")));
+    const fresh = shift && !jet.shiftWas;
+    jet.shiftWas = shift;
+    if (!shift) jet.crossLatch = false;
+    const pad = c.sampledInput || {};
+    let v = c.body.linearVelocity;
+    const foot = c.FootPosition, y = foot.y - ctx.Y0;
+    jet.agl = y - world.height(foot.x, -foot.z);
+    let riding = c.movementState === "Riding";
+    let thrust = 0, on = false, auto = false, wrote = false;
+    jet.boosting = false;
+    jet.bank = clamp3(c.steering || 0, -1, 1);
+    jet.crossHold = Math.max(0, jet.crossHold - dt);
+    if (c.movementState === "Grinding" || sim.awaitWorldStep || jet.cross) {
+      jet.thrust = 0;
+      setOn(false);
+      return;
+    }
+    if (riding) {
+      jet.flying = false;
+      jet.flare = false;
+      jet.pitch = 0;
+      jet.reserve = T2.flareReserve;
+      jet.groundTime += dt;
+      jet.crossLatch = false;
+      const relaunch = T2.jetGroundLift && shift && T2.jetRelaunch > 0 && jet.groundTime > T2.jetRelaunch;
+      const jumpKey = shift && !!down && down.has("Space");
+      if ((T2.jetGroundLift && fresh || relaunch || jumpKey) && jet.fuel > T2.jetLiftMinFuel) {
+        const sn = c.surfaceNormal, vn = v.dot(sn);
+        if (vn < T2.jetHop) v = v.add(sn.mul(T2.jetHop - vn));
+        v = v.withY(Math.max(v.y, T2.jetHop));
+        c.beginFlight(v, false);
+        c.takeoffVelocity = v;
+        c.jumpGraceAvailable = false;
+        c.body.linearVelocity = v;
+        jet.flying = true;
+        jet.flights++;
+        jet.flightTime = 0;
+        jet.off = 0;
+        riding = false;
+      } else if (shift && jet.fuel > 0 && T2.jetGroundBoost > 0 && !pad.b && (!c.braking || c.standingOff)) {
+        if (c.standingOff) c.standingOff = false;
+        const n = v.magnitude;
+        if (n < T2.jetBoostTop) {
+          c.body.linearVelocity = v.add(c.pushDirection.mul(Math.min(T2.jetGroundBoost * dt, T2.jetBoostTop - n)));
+        }
+        ctx.feel.boostTop = T2.jetBoostTop;
+        burn(T2.jetBoostBurn, dt);
+        thrust = T2.jetBoostBurn;
+        on = true;
+        jet.boosting = true;
+      } else if (!shift) {
+        jet.fuel = Math.min(1, jet.fuel + lerp2(T2.fuelRefillIdle, T2.fuelRefillSpeed, clamp3(v.magnitude / T2.fuelRefillSpeedAt, 0, 1)) * dt);
+      }
+    }
+    if (!riding) {
+      const g = -c.AirGravity.y;
+      jet.groundTime = 0;
+      const ry = clamp3(pad.rightY || 0, -1, 1) * (T2.jetInvertPitch ? -1 : 1);
+      jet.pitch = 0;
+      let vy = v.y, hv = v.withY(0);
+      if (T2.autoFlare && (jet.fuel > 0 || jet.reserve > 0)) {
+        const tl = c.TimeToLanding;
+        const n = tl >= 0 && c.PredictedLandingNormal ? c.PredictedLandingNormal : Q.up;
+        const closing = -v.dot(n);
+        const aNet = Math.max(8, T2.flareAccel - g * n.y);
+        const stop2 = (closing * closing - T2.flareTarget * T2.flareTarget) / (2 * aNet);
+        const dist = tl >= 0 ? Math.max(0, closing * tl * 0.9) : jet.agl * n.y;
+        if (!jet.flare && closing > T2.flareSink && dist < Math.max(Math.min(T2.flareHeight, stop2 * 2 + 2), stop2 + 1.5) && (tl >= 0 || jet.agl < T2.flareHeight * 2)) {
+          jet.flare = true;
+          jet.flareAt = { closing: +closing.toFixed(2), n: [+n.x.toFixed(2), +n.y.toFixed(2), +n.z.toFixed(2)], tl: +tl.toFixed(2), dist: +dist.toFixed(2), agl: +jet.agl.toFixed(2), vy: +v.y.toFixed(2) };
+        }
+        if (jet.flare && (closing < 0 || shift && jet.fuel > 0 && closing <= T2.flareTarget + 0.5 || jet.agl > T2.flareHeight * 3)) jet.flare = false;
+        if (jet.flare) {
+          const ny = Math.max(0.35, n.y);
+          const a = Math.min(clamp3((closing - T2.flareTarget) / (ny * dt) + g, 0, T2.flareAccel), Math.max(0, (T2.flareMaxRise - v.y) / dt + g));
+          v = v.withY(v.y + a * dt);
+          vy = v.y;
+          hv = v.withY(0);
+          const share = T2.flareBurn * Math.max(0.2, a / T2.flareAccel);
+          if (jet.fuel > 0) burn(share, dt);
+          else jet.reserve -= share * dt;
+          thrust = Math.max(0.35, a / T2.flareAccel);
+          on = true;
+          auto = true;
+          wrote = true;
+        }
+      } else jet.flare = false;
+      const armed = jet.flying || (c.AirTime || 0) >= T2.jetAirArm || !!down && down.has("Space");
+      if (shift && armed && jet.fuel > 0 && !jet.flare && jet.crossHold <= 0 && !jet.crossLatch) {
+        if (!jet.flying) {
+          jet.flying = true;
+          jet.flights++;
+          jet.flightTime = 0;
+        }
+        jet.off = 0;
+        const upKey = !!down && (down.has("Space") || down.has("KeyE")), downKey = !!down && (down.has("KeyQ") || down.has("ControlLeft"));
+        let f = Q.projectOnPlane(c.heading.mul(c.rollingDirection), Q.up);
+        f = f.sqrMagnitude > 1e-6 ? f.normalized : Q.forward;
+        const aim = jet.aim;
+        jet.free = !!(aim.active && aim.strafe);
+        const fwd = aim.active && aim.heading != null ? new Q(-Math.sin(aim.heading), 0, Math.cos(aim.heading)) : f;
+        const right = new Q(fwd.z, 0, -fwd.x);
+        const pitch = aim.active && Math.abs(aim.pitch) > 0.05 ? aim.pitch : 0;
+        const strafe = jet.free ? clamp3(pad.leftX || 0, -1, 1) : 0;
+        const hs0 = hv.magnitude;
+        let want = new Q(), vyT = 0;
+        if (ry > 0) {
+          const sp = Math.max(T2.jetFlySpeed, Math.min(hs0, T2.jetMaxSpeed)) * ry;
+          want = fwd.mul(sp * Math.cos(pitch));
+          vyT = sp * Math.sin(pitch);
+        } else if (ry < 0) want = fwd.mul(T2.jetBackSpeed * ry);
+        if (strafe !== 0) want = want.add(right.mul(T2.jetStrafeSpeed * strafe));
+        if (upKey) vyT = Math.max(vyT, T2.jetClimb);
+        else if (downKey) vyT = Math.min(vyT, -T2.jetDescend);
+        if (!downKey) {
+          let need = (T2.jetHoverAgl - jet.agl) * T2.jetHoverGain;
+          for (let k = 1; k <= 2; k++) {
+            const tau = T2.jetHoverLook * k;
+            need = Math.max(need, (world.height(foot.x + hv.x * tau, -(foot.z + hv.z * tau)) + T2.jetHoverAgl - y) / tau * 1.25);
+          }
+          vyT = Math.max(vyT, Math.min(T2.jetHoverClimb, need));
+        }
+        if (T2.jetCeiling) vyT = Math.min(vyT, Math.max(-4, (CEILING - T2.jetCeilingMargin - y) * T2.jetCeilingGain));
+        const climbness = clamp3(vyT / T2.jetClimb, 0, 1);
+        jet.pitch = ry > 0 ? lerp2(-ry, 1, climbness) : climbness;
+        const ay = clamp3(g + (vyT - vy) * T2.jetVertGain, 0, T2.jetAccel);
+        let ah = 0;
+        if (ry !== 0 || strafe !== 0) {
+          let dv = want.sub(hv).mul(1 - Math.exp(-T2.jetMoveGain * dt));
+          const room = Math.sqrt(Math.max(0, T2.jetAccel * T2.jetAccel - ay * ay)), cap = Math.min(T2.jetMoveAccel, room) * dt, n = dv.magnitude;
+          if (n > cap) dv = dv.mul(cap / n);
+          hv = hv.add(dv);
+          ah = Math.min(n, cap) / dt;
+        } else hv = hv.mul(Math.exp(-T2.jetHoverDrag * dt));
+        vy += ay * dt;
+        v = new Q(hv.x, vy, hv.z);
+        thrust = Math.min(1, Math.hypot(ay, ah) / T2.jetAccel);
+        burn(Math.max(T2.jetIdleBurn, thrust), dt);
+        on = true;
+        wrote = true;
+      } else jet.free = false;
+      jet.off = on ? 0 : jet.off + dt;
+      if (jet.flying && !on && jet.off > T2.jetFlightLinger) {
+        jet.flying = false;
+        c.windAir = false;
+      }
+      if (jet.flying) {
+        jet.flightTime += dt;
+        c.vertAir = false;
+        c.airCurve = 0;
+        c.airPull = new Q();
+        c.landingPick = null;
+        c.launchGravity = 0;
+        c.stuckClock = 0;
+        c.windAir = true;
+        c.takeoffSpeed = v.magnitude;
+        let h2 = v.withY(0);
+        const hs = h2.magnitude;
+        if (hs > T2.jetMaxSpeed) h2 = h2.mul(Math.max(T2.jetMaxSpeed, hs - T2.jetOverSpeedDecel * dt) / hs);
+        else if (!on) h2 = h2.mul(Math.exp(-T2.jetCoastDrag * dt));
+        v = new Q(h2.x, v.y, h2.z);
+        wrote = true;
+      }
+      if (T2.axisCross) {
+        if (y > R - T2.axisCrossAt && v.y > 0 && jet.crossHold <= 0) {
+          jet.cross = true;
+          jet.crossHold = T2.axisCrossHold;
+          jet.crossLatch = true;
+        }
+      } else if (y > R - 5 && v.y > 0) {
+        v = v.withY(v.y * Math.exp(-8 * dt));
+        wrote = true;
+      }
+      const z3 = -foot.z, az = Math.abs(z3) - T2.endPushFrom;
+      if (az > 0) {
+        const s = Math.sign(z3);
+        let out = -v.z * s;
+        out -= az * T2.endPush * dt;
+        if (out > 0) out *= Math.exp(-2.5 * dt);
+        v = new Q(v.x, v.y, -out * s);
+        wrote = true;
+      }
+      if (wrote) c.body.linearVelocity = v;
+    }
+    jet.thrust += (thrust - jet.thrust) * (1 - Math.exp(-dt / 0.06));
+    if (jet.thrust < 0.01 && !on) jet.thrust = 0;
+    setOn(on, auto);
+  };
+  return jet;
+}
+
 // src/sim/skate/spawn.js
 init_space();
 function spawnOf(world) {
@@ -91289,31 +91875,212 @@ function makeLayer(rig = new Rig(REST.names, REST.parents, REST.rest)) {
   return { rig, bind, blend, flight, mirror, apply, info };
 }
 
+// src/sim/anim/index.js
+var POS_EPS = 1e-6;
+var ROT_EPS = 1e-5;
+async function installAnim({ rider, sim = null, ctrl = null } = {}) {
+  if (!rider || !rider.root) throw new Error("[anim] installAnim needs the rider handle ({ rider: window.rider })");
+  const layer = makeLayer();
+  const { rig, bind, blend } = layer;
+  const I = rig.idx;
+  const state = { weight: 0, weights: blend.weights, bank: 0, stance: 0, ankleBefore: 0, pelvisDrop: 0, grab: 0, frames: 0, rebinds: 0 };
+  let live = null, bones = null, patched = [];
+  const saved = [];
+  const pose = rig.restPose(), base = rig.restPose();
+  function bindTo(r) {
+    const found = new Array(rig.n).fill(null);
+    const top = r.root.getObjectByName ? r.root.getObjectByName("Root") || r.root : r.root;
+    top.traverse((o) => {
+      const i = I[sanitize(o.name || "")];
+      if (i !== void 0 && !found[i]) found[i] = o;
+    });
+    const missing = rig.names.filter((n, i) => !found[i]);
+    if (missing.length) throw new Error(`[anim] the rider skeleton has no joint named ${missing.join(", ")}`);
+    live = r;
+    bones = found;
+    hook(r);
+  }
+  function patch(obj, key2, make) {
+    if (!obj || typeof obj[key2] !== "function") return false;
+    const own = Object.prototype.hasOwnProperty.call(obj, key2), was = obj[key2];
+    obj[key2] = make(was);
+    patched.push(() => {
+      if (own) obj[key2] = was;
+      else delete obj[key2];
+    });
+    return true;
+  }
+  function hook(r) {
+    const fb = r.flipBoard, pr = r.procedural, df = r.darkFeet;
+    if (!patch(fb, "undo", (was) => function() {
+      undo();
+      return was.apply(this, arguments);
+    })) console.warn("[anim] flipBoard.undo not found: the take-back runs inside update() only");
+    if (fb) {
+      try {
+        fb.undo();
+        fb.reset && fb.reset();
+      } catch {
+      }
+    }
+    patch(fb, "apply", () => function(_anim, _dt, pump) {
+      if (this.out) {
+        this.out.weight = 0;
+        if (this.out.wrap) this.out.wrap.on = false;
+      }
+      if (pump !== void 0) this.pump = pump;
+    });
+    patch(pr, "flipWobble", () => function() {
+      this.wobble = 0;
+      this.wobbleT = 0;
+      this.pumpLeg = "";
+      this.pumpFade = 0;
+      this.frontShare = 0;
+      if (this.out) {
+        this.out.flipWobble = 0;
+        this.out.pumpShift && this.out.pumpShift.set(0, 0, 0);
+      }
+      this.frontShift && this.frontShift.set(0, 0, 0);
+    });
+    patch(pr, "brakeDrag", (was) => function() {
+      const had = Object.prototype.hasOwnProperty.call(this, "turnBoard"), tb = this.turnBoard;
+      this.turnBoard = () => {
+      };
+      try {
+        return was.apply(this, arguments);
+      } finally {
+        if (had) this.turnBoard = tb;
+        else delete this.turnBoard;
+        if (this.out) this.out.brakeChatter = 0;
+      }
+    });
+    patch(df, "apply", () => function() {
+      if (this.out) {
+        this.out.k = 0;
+        this.out.pushL = 0;
+        this.out.pushR = 0;
+      }
+    });
+  }
+  function unhook() {
+    for (let k = patched.length - 1; k >= 0; k--) patched[k]();
+    patched = [];
+  }
+  function undo() {
+    for (let k = saved.length - 1; k >= 0; k--) {
+      const s = saved[k];
+      s.b.position.set(s.px, s.py, s.pz);
+      s.b.quaternion.set(s.qx, s.qy, s.qz, s.qw);
+    }
+    saved.length = 0;
+  }
+  function read(out) {
+    for (let i = 0; i < rig.n; i++) {
+      const b = bones[i], p = b.position, q = b.quaternion;
+      out.p[i] = [p.x, p.y, p.z];
+      out.q[i] = [q.x, q.y, q.z, q.w];
+    }
+    return out;
+  }
+  function write() {
+    for (let i = 0; i < rig.n; i++) {
+      if (i === rig.root) continue;
+      const moved = vdist(pose.p[i], base.p[i]) > POS_EPS, turned = qangle(pose.q[i], base.q[i]) > ROT_EPS;
+      if (!moved && !turned) continue;
+      const b = bones[i], p = b.position, q = b.quaternion;
+      saved.push({ b, px: p.x, py: p.y, pz: p.z, qx: q.x, qy: q.y, qz: q.z, qw: q.w });
+      if (moved) p.set(pose.p[i][0], pose.p[i][1], pose.p[i][2]);
+      if (turned) q.set(pose.q[i][0], pose.q[i][1], pose.q[i][2], pose.q[i][3]);
+    }
+  }
+  bindTo(rider);
+  function update(dt, inputs = {}) {
+    const now = typeof window !== "undefined" && window.rider || live;
+    if (now !== live && now && now.root) {
+      undo();
+      unhook();
+      bindTo(now);
+      state.rebinds++;
+    }
+    undo();
+    read(base);
+    rig.copyPose(pose, base);
+    const A2 = live.anim || {};
+    const stance = typeof A2.stanceBlend === "number" ? A2.stanceBlend : A2.flipped ? 1 : 0;
+    const c = typeof window !== "undefined" && window.sim && window.sim.ctrl || sim && sim.ctrl || ctrl;
+    const vel = c && c.Velocity, cur = A2.current;
+    const grabbing = !!(A2.grabLoop || cur && /^Grab/.test(cur.name || ""));
+    const r = layer.apply(pose, dt, inputs, { stance, vy: vel ? vel.y : 0, grabbing });
+    write();
+    state.weight = r.weight;
+    state.bank = r.bank;
+    state.stance = r.stance;
+    state.grab = r.grab;
+    state.ankleBefore = r.ankleBefore;
+    state.pelvisDrop = r.pelvisDrop;
+    state.frames++;
+    return state;
+  }
+  return {
+    update,
+    /** Force one flight pose ('hover' | 'climb' | 'dash' | 'brake' | 'fall'), or null for automatic. */
+    setFlightPose(name) {
+      if (name === "flare") name = "brake";
+      if (name != null && !FLIGHT_NAMES.includes(name)) throw new Error(`[anim] no flight pose "${name}" (have ${FLIGHT_NAMES.join(", ")})`);
+      blend.forced = name || null;
+    },
+    dispose() {
+      undo();
+      unhook();
+    },
+    names: FLIGHT_NAMES,
+    state,
+    /** Largest ankle-to-binding distance (m) in the skeleton as it stands now. */
+    ankleError() {
+      return ankleError(rig, read(rig.restPose()), bind);
+    }
+  };
+}
+
 // src/sim/skate/index.js
+var RIDER_ORIGIN = 0.58;
 var DEG2 = Math.PI / 180;
 var clamp5 = (v, a, b) => v < a ? a : v > b ? b : v;
-var smooth01 = (a, b, v) => {
-  const t = clamp5((v - a) / (b - a), 0, 1);
-  return t * t * (3 - 2 * t);
-};
-var lerp5 = (a, b, t) => a + (b - a) * t;
-var wrapAngle5 = (a) => Math.atan2(Math.sin(a), Math.cos(a));
-
-async function createSim({ world }) {
+async function warmFacets(ctx, signal) {
+  try {
+    const qs = [ctx.sim?.ctrl?.body?.world, ctx.sim?.cam?.body?.world].filter((q) => q && typeof q.facetsOf === "function" && q.facets instanceof Map && q.world?.forEachCollider);
+    const first = qs[0];
+    if (!first) return;
+    const colliders = [];
+    first.world.forEachCollider((c) => colliders.push(c));
+    for (const c of colliders) {
+      if (signal?.aborted) return;
+      const fresh = !first.facets.has(c.handle);
+      const table = first.facetsOf(c);
+      for (const q of qs) if (q !== first && q.world === first.world && !q.facets.has(c.handle)) q.facets.set(c.handle, table);
+      if (fresh && table) await new Promise((res) => setTimeout(res, 0));
+    }
+  } catch (e) {
+    console.warn("[sim] could not build the ground tables ahead of time; the first push will pause", e);
+  }
+}
+async function createSim({ world, signal }) {
   if (!world) throw new Error("[sim] createSim({ world }) needs the world");
+  const ctx = await bootSkate(signal);
+  signal?.throwIfAborted();
+  const { S, root, st, hud, app, Q, Y0 } = ctx;
+  if (ctx.meta.source && /STAND-IN/.test(ctx.meta.source) !== !!world.standIn) console.warn(`[sim] the collision level was baked from "${ctx.meta.source}" but the page runs a ${world.standIn ? "stand-in" : "real"} world: run node tools/build.mjs`);
   const T2 = { ...TUNING };
-  const rig = new Rig(REST.names, REST.parents, REST.rest);
-  const layer = makeLayer(rig);
-  const { bind } = layer;
-  const ik = rig.newIkState();
-  const rootDropOffset = -REST.rest[rig.idx.Board].p[1]; // 0.2789734m from Deck/Board base to Root
-
+  if (T2.pictureFix == null) T2.pictureFix = ctx.meta.step > 1;
+  ctx.control = true;
+  ctx.frozen = false;
+  ctx.ff = false;
   const frame2 = {
     time: 0,
     dt: 0,
     view: { matrixWorld: new Float32Array(16), fov: 60, originX: 0 },
     rider: {
-      present: true,
+      present: false,
       bones: new Float32Array(JOINTS.length * 16),
       position: [0, 0, 0],
       velocity: [0, 0, 0],
@@ -91325,6 +92092,7 @@ async function createSim({ world }) {
       carve: 0,
       state: "idle",
       board: new Float32Array(16),
+      // beyond the contract (documented in docs/sim-notes.md)
       speed3: 0,
       heading: 0,
       lap: 0,
@@ -91334,12 +92102,11 @@ async function createSim({ world }) {
       crouch: 0,
       braking: false,
       landIn: -1,
-      steer: 0,
+      steer: 0
     },
     jet: { on: false, thrust: 0, fuel: 1, pitch: 0, bank: 0, flying: false, auto: false, boosting: false },
-    events: [],
+    events: []
   };
-
   const queue = [];
   const log3 = [];
   let emitted = 0;
@@ -91348,724 +92115,498 @@ async function createSim({ world }) {
     log3.push({ n: ++emitted, t: +frame2.time.toFixed(2), ...e });
     if (log3.length > 400) log3.shift();
   };
-
-  const solids = createSolidsSolver(T2, world, emit3);
-  const zones = takeoffZones(world);
-  const stats = { rescues: 0, zClamps: 0, respawns: 0, teleports: 0, blockedRewinds: 0, lastRebaseAt: -1, leftovers: 0, simMs: 0, ourMs: 0, steps: 0, microAirs: 0, crossings: 0 };
-
-  const downKeys = new Set();
-  const onKeyDown = (ev) => {
-    if (ev.code) downKeys.add(ev.code);
-  };
-  const onKeyUp = (ev) => {
-    if (ev.code) downKeys.delete(ev.code);
-  };
-  const clearKeys = () => downKeys.clear();
-  if (typeof window !== "undefined") {
-    window.addEventListener("keydown", onKeyDown, true);
-    window.addEventListener("keyup", onKeyUp, true);
-    window.addEventListener("blur", clearKeys);
+  const terrain = installTerrain(ctx);
+  const leftovers = disableLeftovers(ctx);
+  const wrap2 = installRebase(ctx, (dx) => {
+    stats.lastRebaseAt = frame2.time;
+    safe.x += dx;
+  });
+  const feel = ctx.feel = installFeel(ctx, T2);
+  const jet = installJet(ctx, T2, world, emit3);
+  const solids = installSolids(ctx, T2, world, emit3);
+  overrideSurface(T2);
+  setAudioLevels(ctx, T2);
+  const stats = { rescues: 0, zClamps: 0, respawns: 0, teleports: 0, blockedRewinds: 0, lastRebaseAt: -1, leftovers, simMs: 0, ourMs: 0, steps: 0, microAirs: 0 };
+  const safe = { x: 0, y: 0, z: 0, heading: 0, has: false, clock: 0 };
+  window.addEventListener("fb:rewind-blocked", () => {
+    stats.blockedRewinds++;
+  });
+  const poll = { state: "Riding", pops: 0, landings: 0, generation: 0, own: 0, announce: false, preLandSpeed: 0, preLandAngle: 0, airStart: 0, airborne: false };
+  function keepBoardAboveCollider(sim2) {
+    const c = sim2.ctrl;
+    if (c.SpawnPending || sim2.teleportPending) return;
+    const foot = c.FootPosition;
+    const z = -foot.z;
+    const depth = terrain.surface(foot.x, z) + Y0 - foot.y;
+    // The controller's tilted capsule can brush the surface during a carve.
+    if (depth <= 0.18) return;
+    const p = c.body.position;
+    c.body.position = p.withY(p.y + depth + 0.03);
+    const [nx, ny, flatNZ] = world.normal(foot.x, z);
+    const normal = new Q(nx, ny, -flatNZ);
+    const v = c.body.linearVelocity;
+    const inward = v.x * normal.x + v.y * normal.y + v.z * normal.z;
+    if (inward < 0) c.body.linearVelocity = v.sub(normal.mul(inward));
+    stats.rescues++;
   }
-
-  let control = false;
-  let frozen = true;
-  const sp0 = spawnOf(world);
-  const simState = {
-    x: sp0.x,
-    y: world.height(sp0.x, sp0.z),
-    z: sp0.z,
-    vx: 0,
-    vy: 0,
-    vz: 0,
-    heading: sp0.heading,
-    grounded: true,
-    airTime: 0,
-    groundTime: 0,
-    crouch: 0,
-    braking: false,
-    carve: 0,
-    steer: 0,
-    driving: false,
-    spaceWas: false,
-    airSpinAccum: 0,
-    comboPoints: 0,
-    comboCount: 0,
-    comboTimer: 0,
-    surfUp: [0, 1, 0],
-    feelCap: T2.speedCapFlat,
-    glide: 0,
-    jetOn: false,
-    jetFlying: false,
-    jetThrust: 0,
-    jetFuel: 1,
-    jetPitch: 0,
-    jetBank: 0,
-    jetBoosting: false,
-    jetHold: false,
-    jetShiftWas: false,
-    jetOff: 0,
-    jetCrossHold: 0,
-    jetCrossLatch: false,
-    aim: { pitch: 0, steer: 0, heading: null, strafe: false, active: false },
-    camPos: null,
-    camLook: null,
-    camFov: 60,
-    lapRef: sp0.x,
-    laps: 0,
-    lastZone: null,
-    lastAlong: 0,
-    lipElev: 0,
-  };
-
-  function setJetOn(on) {
-    if (on === simState.jetOn) return;
-    simState.jetOn = on;
-    emit3({ type: "jet", phase: on ? "start" : "stop", auto: false });
+  function preStep(sim2, dt) {
+    const c = sim2.ctrl;
+    if (c.SpawnPending) return;
+    const p = c.body.position;
+    if (Math.abs(p.z) > T2.zLimit) {
+      const s = Math.sign(p.z), v = c.body.linearVelocity;
+      c.body.position = new Q(p.x, p.y, s * T2.zLimit);
+      if (v.z * s > 0) c.body.linearVelocity = new Q(v.x, v.y, 0);
+      stats.zClamps++;
+    }
+    keepBoardAboveCollider(sim2);
+    feel.step(dt);
+    jet.step(dt, ctx.control);
+    solids.step(dt);
+    if (c.movementState === "Airborne") {
+      const v = c.body.linearVelocity, h = v.withY(0);
+      poll.preLandSpeed = v.magnitude;
+      const f = Q.projectOnPlane(c.heading.mul(c.rollingDirection), Q.up);
+      poll.preLandAngle = h.magnitude > 2 && f.sqrMagnitude > 1e-6 ? Math.abs(Q.angle(h, f)) : 0;
+    }
   }
-
-  function burnFuel(share, dt) {
-    const d = share * dt / T2.jetBurnSeconds;
-    const was = simState.jetFuel;
-    simState.jetFuel = Math.max(0, simState.jetFuel - d);
-    if (was > 0 && simState.jetFuel === 0) emit3({ type: "jet", phase: "empty" });
-  }
-
-  const tmpNormal = [0, 1, 0];
-  const zoneHit = { zone: null, along: 0 };
-
-  function stepPhysics(dt) {
-    const s = simState;
+  function postStep(sim2, dt) {
+    const c = sim2.ctrl;
     stats.steps++;
-    const left = control && (downKeys.has("KeyA") || downKeys.has("ArrowLeft"));
-    const right = control && (downKeys.has("KeyD") || downKeys.has("ArrowRight"));
-    const fwdKey = control && (downKeys.has("KeyW") || downKeys.has("ArrowUp"));
-    const backKey = control && (downKeys.has("KeyS") || downKeys.has("ArrowDown"));
-    const spaceKey = control && downKeys.has("Space");
-    const shiftKey = control && (s.jetHold || downKeys.has("ShiftLeft") || downKeys.has("ShiftRight"));
-    const upKey = control && (downKeys.has("Space") || downKeys.has("KeyE"));
-    const downKey = control && (downKeys.has("KeyQ") || downKeys.has("ControlLeft"));
-
-    const freshSpace = spaceKey && !s.spaceWas;
-    s.spaceWas = spaceKey;
-    const freshShift = shiftKey && !s.jetShiftWas;
-    s.jetShiftWas = shiftKey;
-    if (!shiftKey) s.jetCrossLatch = false;
-
-    const steerIn = (left ? 1 : 0) - (right ? 1 : 0);
-    s.steer += (steerIn - s.steer) * (1 - Math.exp(-12 * dt));
-    s.driving = left || right || fwdKey || backKey || spaceKey || shiftKey;
-    s.jetCrossHold = Math.max(0, s.jetCrossHold - dt);
-    s.jetBoosting = false;
-    s.braking = false;
-
-    const wx = wrapX(s.x);
-    const gy = world.height(wx, s.z);
-    world.normal(wx, s.z, tmpNormal);
-    const nx = tmpNormal[0], ny = tmpNormal[1], nz = tmpNormal[2];
-
-    const hSpeed = Math.hypot(s.vx, s.vz);
-    const speed3 = Math.hypot(s.vx, s.vy, s.vz);
-    let jetWanted = false;
-    let thrustTarget = 0;
-
-    if (s.grounded) {
-      s.airTime = 0;
-      s.groundTime += dt;
-      s.jetFlying = false;
-      s.jetPitch = 0;
-
-      // Steering with speed-scaled carve gain
-      const carveFactor = T2.carveGain > 1
-        ? 1 + (T2.carveGain - 1) * smooth01(T2.carveGainFrom, T2.carveGainFull, hSpeed)
-        : T2.carveGain;
-      const turnRate = 1.65 * carveFactor;
-      s.heading = wrapAngle5(s.heading + steerIn * turnRate * dt);
-
-      const hx = -Math.sin(s.heading), hz = -Math.cos(s.heading);
-      // Project horizontal forward onto surface tangent plane
-      const fDotN = hx * nx + hz * nz;
-      let fx = hx - fDotN * nx, fy = -fDotN * ny, fz = hz - fDotN * nz;
-      const fLen = Math.hypot(fx, fy, fz) || 1;
-      fx /= fLen; fy /= fLen; fz /= fLen;
-      // Right vector on surface tangent plane: cross(f, n)
-      const rx = fy * nz - fz * ny;
-      const ry = fz * nx - fx * nz;
-      const rz = fx * ny - fy * nx;
-
-      // Decompose current velocity into forward & lateral edge components
-      let vFwd = s.vx * fx + s.vy * fy + s.vz * fz;
-      let vSide = s.vx * rx + s.vy * ry + s.vz * rz;
-      // Carving redirects lateral slip into forward travel with slight carve energy
-      const carveRedirect = Math.abs(vSide) * (1 - Math.exp(-8.5 * dt));
-      vFwd += Math.sign(vFwd || 1) * carveRedirect * 0.25;
-      vSide *= Math.exp(-9.0 * dt);
-
-      // Slope gravity along board forward
-      const gSlope = -13.734 * fy;
-      vFwd += gSlope * dt;
-
-      // Pump / Push with W / ArrowUp
-      if (fwdKey && vFwd < T2.pumpTop) {
-        vFwd += (T2.pumpAccel * (1 - Math.pow(Math.max(0, vFwd) / T2.pumpTop, 4)) + 1.8) * dt;
+    keepBoardAboveCollider(sim2);
+    if (zones.length) takeoffZone(c);
+    const state = c.movementState, popped = c.PopCount !== poll.pops;
+    poll.pops = c.PopCount;
+    if (c.LandingCount !== poll.landings) {
+      poll.landings = c.LandingCount;
+      if (poll.state === "Riding" && !poll.airborne) stats.microAirs++;
+      else {
+        const impact = c.LastLandingImpact;
+        emit3({ type: "land", impact: +impact.toFixed(2), clean: impact < T2.cleanImpact && poll.preLandAngle < T2.cleanAngle, airTime: +(c.lastFlightTime || 0).toFixed(2), speed: +c.Speed.toFixed(2) });
       }
-
-      // Brake & Crouch with S / ArrowDown
-      if (backKey) {
-        s.braking = true;
-        if (vFwd > 0.25) vFwd = Math.max(0, vFwd - 18 * dt);
-        else if (vFwd < -0.25) vFwd = Math.min(0, vFwd + 18 * dt);
-      }
-
-      // Ground jetpack boost with Shift
-      let boostTop = 0;
-      if (shiftKey && s.jetFuel > 0 && T2.jetGroundBoost > 0 && !backKey) {
-        if (vFwd < T2.jetBoostTop) {
-          vFwd = Math.min(T2.jetBoostTop, vFwd + T2.jetGroundBoost * dt);
-        }
-        boostTop = T2.jetBoostTop;
-        burnFuel(T2.jetBoostBurn, dt);
-        thrustTarget = T2.jetBoostBurn;
-        jetWanted = true;
-        s.jetBoosting = true;
-      } else if (!shiftKey) {
-        s.jetFuel = Math.min(1, s.jetFuel + lerp5(T2.fuelRefillIdle, T2.fuelRefillSpeed, clamp5(hSpeed / T2.fuelRefillSpeedAt, 0, 1)) * dt);
-      }
-
-      // Descent glide & speed cap
-      const descending = speed3 > 1 ? smooth01(T2.descentFrom, T2.descentFull, -s.vy / speed3) : 0;
-      s.glide = Math.max(descending, s.glide - dt / Math.max(0.05, T2.glideHold));
-      let capTarget = T2.speedCapFlat + (T2.speedCapDescent - T2.speedCapFlat) * s.glide;
-      if (boostTop > 0) capTarget = Math.max(capTarget, boostTop);
-      s.feelCap = capTarget > s.feelCap ? Math.min(capTarget, s.feelCap + T2.capRise * dt) : Math.max(capTarget, s.feelCap - T2.capDecay * dt);
-
-      // Friction & high-speed drag
-      const absV = Math.abs(vFwd);
-      if (absV > 0.01) {
-        const keep = T2.flatDrag + (T2.descentDrag - T2.flatDrag) * s.glide;
-        const drag = (0.42 + 0.5 * Math.max(0, absV - 12) * keep) * dt;
-        const nextMag = Math.max(0, absV - drag);
-        vFwd = Math.sign(vFwd) * Math.min(nextMag, s.feelCap);
-      }
-
-      s.vx = fx * vFwd + rx * vSide;
-      s.vy = fy * vFwd + ry * vSide;
-      s.vz = fz * vFwd + rz * vSide;
-
-      // Advance along terrain
-      s.x += s.vx * dt;
-      s.z = clamp5(s.z + s.vz * dt, -T2.zLimit, T2.zLimit);
-      const nextWx = wrapX(s.x);
-      const nextGy = world.height(nextWx, s.z);
-      s.y = nextGy;
-      // Keep velocity tangent to new surface
-      world.normal(nextWx, s.z, tmpNormal);
-      const vDotN = s.vx * tmpNormal[0] + s.vy * tmpNormal[1] + s.vz * tmpNormal[2];
-      if (vDotN < 0 || Math.abs(vDotN) < 2) {
-        s.vx -= tmpNormal[0] * vDotN;
-        s.vy -= tmpNormal[1] * vDotN;
-        s.vz -= tmpNormal[2] * vDotN;
-      }
-
-      // Check takeoff zones (kickers & Wind-Lip) and jump input
-      zoneAt(zones, nextWx, s.z, s.vx, s.vz, zoneHit);
-      const wasZone = s.lastZone, prevAlong = s.lastAlong;
-      if (zoneHit.zone !== wasZone) {
-        s.lastZone = zoneHit.zone;
-        s.lipElev = 0;
-      }
-      s.lastAlong = zoneHit.along;
-      if (s.lastZone && s.lastZone.lip && s.lastAlong <= 0 && s.lastAlong > -T2.lipRampLength) {
-        s.lipElev = Math.min(s.lastZone.maxElev, Math.max(s.lipElev, Math.atan2(s.vy, Math.hypot(s.vx, s.vz))));
-      }
-      const lipTriggered = T2.lipLaunch && wasZone && wasZone === s.lastZone && prevAlong <= 0 && s.lastAlong > 0 && s.lipElev > T2.lipMinAngle * DEG2;
-
-      // Crest separation check at high speed
-      const lookDt = 0.08;
-      const aheadGy = world.height(wrapX(s.x + s.vx * lookDt), clamp5(s.z + s.vz * lookDt, -T2.zLimit, T2.zLimit));
-      const ballisticY = s.y + s.vy * lookDt - 0.5 * 21.582 * lookDt * lookDt;
-      const crestLaunch = hSpeed > 13 && (ballisticY - aheadGy) > 0.22;
-
-      if (freshSpace || lipTriggered || crestLaunch) {
-        const pop = freshSpace ? 6.9 : 0;
-        if (pop > 0) {
-          s.vx += tmpNormal[0] * pop * 0.35;
-          s.vy += Math.max(pop * tmpNormal[1], pop * 0.88);
-          s.vz += tmpNormal[2] * pop * 0.35;
-        } else if (lipTriggered && s.lastZone.add > 0 && T2.updrafts) {
-          const vyNeed = s.lastZone.vyNeeded > 0 ? Math.min(s.vy + s.lastZone.add, s.lastZone.vyNeeded * T2.updraftOvershoot) : s.vy + s.lastZone.add;
-          if (vyNeed > s.vy) {
-            emit3({ type: "updraft", name: s.lastZone.name, add: +(vyNeed - s.vy).toFixed(2), vy: +vyNeed.toFixed(2) });
-            s.vy = vyNeed;
-          }
-        }
-        s.grounded = false;
-        s.groundTime = 0;
-        s.airSpinAccum = 0;
-        emit3({ type: "jump", pop: freshSpace, speed: +Math.hypot(s.vx, s.vz).toFixed(2), lip: lipTriggered ? s.lastZone?.name : void 0 });
-      } else if (T2.jetGroundLift && freshShift && s.jetFuel > T2.jetLiftMinFuel) {
-        s.vy = Math.max(s.vy, T2.jetHop);
-        s.grounded = false;
-        s.groundTime = 0;
-        s.jetFlying = true;
-        s.airSpinAccum = 0;
-        emit3({ type: "jump", pop: false, speed: +hSpeed.toFixed(2) });
-      }
+      poll.airborne = false;
     }
-
-    if (!s.grounded) {
-      s.airTime += dt;
-      // Airborne gravity with drum fade & terminal sink
-      const fadeK = 1 - T2.gravityFade * smooth01(T2.gravityFadeFrom, T2.gravityFadeTo * R, s.y);
-      const gEff = 21.582 * fadeK;
-      s.vy -= gEff * dt;
-      if (T2.terminalSink > T2.sinkDragFrom && -s.vy > T2.sinkDragFrom) {
-        const k = (-s.vy - T2.sinkDragFrom) / (T2.terminalSink - T2.sinkDragFrom);
-        s.vy = Math.min(s.vy + gEff * k * k * dt, -T2.sinkDragFrom);
+    if (state !== poll.state) {
+      if (state === "Airborne" && poll.state !== "Airborne") {
+        poll.airborne = true;
+        emit3({ type: "jump", pop: popped, speed: +c.Speed.toFixed(2), lip: lip.launched ? lip.zone && lip.zone.name : void 0 });
+        if (poll.state === "Riding" && lip.zone && lip.zone.add > 0 && T2.updrafts && !jet.flying) updraft(c, lip.zone, popped);
       }
-
-      // Air steering / spin
-      const yawRateDeg = s.jetFlying ? T2.jetYawRate : 270;
-      const aimSteer = s.jetFlying && s.aim.active ? s.aim.steer : 0;
-      const yawDelta = clamp5(steerIn + aimSteer, -1.3, 1.3) * yawRateDeg * DEG2 * dt;
-      s.heading = wrapAngle5(s.heading + yawDelta);
-      if (!s.jetFlying) s.airSpinAccum += yawDelta;
-
-      // Jetpack flight
-      const armed = s.jetFlying || s.airTime >= T2.jetAirArm || spaceKey;
-      if (shiftKey && armed && s.jetFuel > 0 && s.jetCrossHold <= 0 && !s.jetCrossLatch) {
-        s.jetFlying = true;
-        s.jetOff = 0;
-        const aim = s.aim;
-        const flyYaw = aim.active && aim.heading != null ? aim.heading : s.heading;
-        const fwdX = -Math.sin(flyYaw), fwdZ = -Math.cos(flyYaw);
-        const rightX = fwdZ, rightZ = -fwdX;
-        const pitch = aim.active && Math.abs(aim.pitch) > 0.05 ? aim.pitch : 0;
-        const ry = (fwdKey ? 1 : 0) - (backKey ? 1 : 0);
-        const strafe = aim.active && aim.strafe ? -steerIn : 0;
-
-        let wantVx = 0, wantVz = 0, vyT = 0;
-        if (ry > 0) {
-          const sp = Math.max(T2.jetFlySpeed, Math.min(hSpeed, T2.jetMaxSpeed)) * ry;
-          wantVx = fwdX * sp * Math.cos(pitch);
-          wantVz = fwdZ * sp * Math.cos(pitch);
-          vyT = sp * Math.sin(pitch);
-        } else if (ry < 0) {
-          wantVx = fwdX * T2.jetBackSpeed * ry;
-          wantVz = fwdZ * T2.jetBackSpeed * ry;
-        }
-        if (strafe !== 0) {
-          wantVx += rightX * T2.jetStrafeSpeed * strafe;
-          wantVz += rightZ * T2.jetStrafeSpeed * strafe;
-        }
-        if (upKey) vyT = Math.max(vyT, T2.jetClimb);
-        else if (downKey) vyT = Math.min(vyT, -T2.jetDescend);
-        if (!downKey) {
-          const agl = s.y - gy;
-          let need = (T2.jetHoverAgl - agl) * T2.jetHoverGain;
-          for (let k = 1; k <= 2; k++) {
-            const tau = T2.jetHoverLook * k;
-            const lookH = world.height(wrapX(s.x + s.vx * tau), clamp5(s.z + s.vz * tau, -T2.zLimit, T2.zLimit));
-            need = Math.max(need, (lookH + T2.jetHoverAgl - s.y) / tau * 1.25);
-          }
-          vyT = Math.max(vyT, Math.min(T2.jetHoverClimb, need));
-        }
-
-        const climbness = clamp5(vyT / T2.jetClimb, 0, 1);
-        s.jetPitch = ry > 0 ? lerp5(-ry, 1, climbness) : climbness;
-
-        const ay = clamp5(gEff + (vyT - s.vy) * T2.jetVertGain, 0, T2.jetAccel);
-        let ax = 0, az = 0;
-        if (ry !== 0 || strafe !== 0) {
-          const gain = 1 - Math.exp(-T2.jetMoveGain * dt);
-          let dvx = (wantVx - s.vx) * gain, dvz = (wantVz - s.vz) * gain;
-          const room = Math.sqrt(Math.max(0, T2.jetAccel * T2.jetAccel - ay * ay));
-          const cap = Math.min(T2.jetMoveAccel, room) * dt;
-          const dvMag = Math.hypot(dvx, dvz);
-          if (dvMag > cap && dvMag > 1e-6) { dvx *= cap / dvMag; dvz *= cap / dvMag; }
-          s.vx += dvx; s.vz += dvz;
-          ax = dvx / dt; az = dvz / dt;
-        } else {
-          const damp = Math.exp(-T2.jetHoverDrag * dt);
-          s.vx *= damp; s.vz *= damp;
-        }
-        s.vy += ay * dt;
-        thrustTarget = Math.min(1, Math.hypot(ay, Math.hypot(ax, az)) / T2.jetAccel);
-        burnFuel(Math.max(T2.jetIdleBurn, thrustTarget), dt);
-        jetWanted = true;
-      } else {
-        s.jetOff += dt;
-        if (s.jetFlying && s.jetOff > T2.jetFlightLinger) s.jetFlying = false;
-        if (s.jetFlying) {
-          const hs = Math.hypot(s.vx, s.vz);
-          if (hs > T2.jetMaxSpeed) {
-            const scale = Math.max(T2.jetMaxSpeed, hs - T2.jetOverSpeedDecel * dt) / hs;
-            s.vx *= scale; s.vz *= scale;
-          } else {
-            const drag = Math.exp(-T2.jetCoastDrag * dt);
-            s.vx *= drag; s.vz *= drag;
-          }
-        }
-      }
-
-      // Drum axis crossing & z-boundary pushback
-      if (T2.axisCross && s.y > R - T2.axisCrossAt && s.vy > 0 && s.jetCrossHold <= 0) {
-        s.x += P / 2;
-        s.y = 2 * R - s.y;
-        s.vx = -s.vx; s.vy = -s.vy; s.vz = -s.vz;
-        s.heading = wrapAngle5(-s.heading);
-        s.jetCrossHold = T2.axisCrossHold;
-        s.jetCrossLatch = true;
-        stats.crossings++;
-        emit3({ type: "axis", count: stats.crossings });
-      }
-      const az = Math.abs(s.z) - T2.endPushFrom;
-      if (az > 0) {
-        const sign = Math.sign(s.z);
-        s.vz -= sign * az * T2.endPush * dt;
-      }
-
-      // Advance position
-      s.x += s.vx * dt;
-      s.y += s.vy * dt;
-      s.z = clamp5(s.z + s.vz * dt, -T2.zLimit, T2.zLimit);
-
-      // Ground landing check
-      const lwx = wrapX(s.x);
-      const lgy = world.height(lwx, s.z);
-      if (s.y <= lgy && s.vy <= 0) {
-        world.normal(lwx, s.z, tmpNormal);
-        const lnx = tmpNormal[0], lny = tmpNormal[1], lnz = tmpNormal[2];
-        const impact = Math.max(0, -(s.vx * lnx + s.vy * lny + s.vz * lnz));
-        const hx = -Math.sin(s.heading), hz = -Math.cos(s.heading);
-        const hSp = Math.hypot(s.vx, s.vz);
-        const boardCos = hSp > 1 ? clamp5((s.vx * hx + s.vz * hz) / hSp, -1, 1) : 1;
-        const boardAngDeg = Math.acos(Math.abs(boardCos)) / DEG2;
-        const clean = impact < T2.cleanImpact && boardAngDeg < T2.cleanAngle;
-
-        s.y = lgy;
-        s.grounded = true;
-        s.jetFlying = false;
-        // Project velocity onto surface tangent
-        const vn = s.vx * lnx + s.vy * lny + s.vz * lnz;
-        s.vx -= lnx * vn; s.vy -= lny * vn; s.vz -= lnz * vn;
-        s.feelCap = Math.max(s.feelCap, Math.min(Math.hypot(s.vx, s.vy, s.vz), T2.landCarryMax));
-
-        if (s.airTime > 0.14) {
-          emit3({ type: "land", impact: +impact.toFixed(2), clean, airTime: +s.airTime.toFixed(2), speed: +Math.hypot(s.vx, s.vz).toFixed(2) });
-          const spins = Math.round(Math.abs(s.airSpinAccum) / Math.PI);
-          if (clean && (spins >= 1 || s.airTime >= 0.65)) {
-            const trickName = spins >= 4 ? "720 Cork" : spins >= 2 ? "360 Shifty" : spins === 1 ? "Backside 180" : "Big Air Method";
-            const pts = 150 + spins * 200 + Math.round(s.airTime * 120);
-            s.comboPoints += pts;
-            s.comboCount += 1;
-            s.comboTimer = 3.2;
-            emit3({ type: "trick", name: trickName, points: pts });
-          }
-        }
-        s.airTime = 0;
-        s.airSpinAccum = 0;
-      }
+      poll.state = state;
     }
-
-    // Solid tree/rock collision
-    if (T2.solids && solids.count) {
-      const pTmp = [s.x, s.y, s.z];
-      const vTmp = [s.vx, s.vy, s.vz];
-      solids.step(pTmp, vTmp, dt);
-      s.x = pTmp[0]; s.y = pTmp[1]; s.z = pTmp[2];
-      s.vx = vTmp[0]; s.vy = vTmp[1]; s.vz = vTmp[2];
-    }
-
-    // Combo bank timer
-    if (s.comboTimer > 0) {
-      s.comboTimer -= dt;
-      if (s.comboTimer <= 0 && s.comboCount > 0) {
-        emit3({ type: "combo", points: s.comboPoints, count: s.comboCount, total: s.comboPoints });
-        s.comboPoints = 0;
-        s.comboCount = 0;
+    lip.launched = false;
+    if (state === "Riding" && c.surfaceNormal.y > 0.86 && c.Speed > 1) {
+      safe.clock += dt;
+      if (safe.clock > 1.5) {
+        const f = c.FootPosition, h = c.heading;
+        safe.x = f.x;
+        safe.y = f.y - Y0;
+        safe.z = -f.z;
+        safe.heading = Math.atan2(-h.x, h.z);
+        safe.has = true;
+        safe.clock = 0;
       }
-    }
-
-    // Smooth jet thrust & bank
-    s.jetThrust += (thrustTarget - s.jetThrust) * (1 - Math.exp(-dt / 0.06));
-    if (s.jetThrust < 0.01 && !jetWanted) s.jetThrust = 0;
-    s.jetBank = clamp5(s.steer, -1, 1);
-    setJetOn(jetWanted);
-
-    // Smooth carve lean
-    const yawRateApprox = s.grounded ? steerIn * 1.8 : 0;
-    const targetCarve = s.grounded ? clamp5((hSpeed * yawRateApprox) / 14, -1, 1) : 0;
-    s.carve += (targetCarve - s.carve) * (1 - Math.exp(-dt * 12));
-    if (Math.abs(s.carve) < 1e-3) s.carve = 0;
-
-    // Smooth crouch
-    const crouchTarget = s.braking ? 0.65 : spaceKey && s.grounded ? 0.45 : clamp5(hSpeed / 40, 0, 0.35);
-    s.crouch += (crouchTarget - s.crouch) * (1 - Math.exp(-dt * 10));
-
-    // Smooth surface up vector for rider orientation
-    const targetUp = s.grounded ? tmpNormal : [0, 1, 0];
-    const upRate = 1 - Math.exp(-dt * (s.grounded ? 16 : 6));
-    s.surfUp[0] += (targetUp[0] - s.surfUp[0]) * upRate;
-    s.surfUp[1] += (targetUp[1] - s.surfUp[1]) * upRate;
-    s.surfUp[2] += (targetUp[2] - s.surfUp[2]) * upRate;
-    const ul = Math.hypot(s.surfUp[0], s.surfUp[1], s.surfUp[2]) || 1;
-    s.surfUp[0] /= ul; s.surfUp[1] /= ul; s.surfUp[2] /= ul;
+    } else safe.clock = 0;
   }
-
-  function updatePoseAndView(dt) {
-    const s = simState;
-    const r = frame2.rider;
-    const flatX = wrapX(s.x);
-    const lap = lapOf(s.x);
-
-    r.present = true;
-    r.position[0] = flatX;
-    r.position[1] = s.y;
-    r.position[2] = s.z;
-    r.velocity[0] = s.vx;
-    r.velocity[1] = s.vy;
-    r.velocity[2] = s.vz;
-    r.speed = Math.hypot(s.vx, s.vz);
-    r.speed3 = Math.hypot(s.vx, s.vy, s.vz);
-
-    const hx = -Math.sin(s.heading), hz = -Math.cos(s.heading);
-    const [ux, uy, uz] = s.surfUp;
-    // Orthogonalize forward against surfUp
-    const fDotU = hx * ux + hz * uz;
-    let fx = hx - fDotU * ux, fy = -fDotU * uy, fz = hz - fDotU * uz;
-    const fl = Math.hypot(fx, fy, fz) || 1;
-    fx /= fl; fy /= fl; fz /= fl;
-
-    r.forward[0] = fx; r.forward[1] = fy; r.forward[2] = fz;
-    r.up[0] = ux; r.up[1] = uy; r.up[2] = uz;
-    r.heading = s.heading;
-    r.grounded = s.grounded;
-    r.airTime = s.airTime;
-    r.carve = s.carve;
-    r.steer = s.steer;
-    r.crouch = s.crouch;
-    r.braking = s.braking;
-    r.lap = lap;
-    r.xTotal = s.x;
-
-    while (Math.abs(s.x - s.lapRef) >= P) {
-      const dir = Math.sign(s.x - s.lapRef);
-      s.lapRef += dir * P;
-      s.laps += dir;
-      emit3({ type: "lap", dir, laps: s.laps });
+  const zones = takeoffZones(world);
+  const lip = { zone: null, along: 0, elev: 0, launched: false, launches: 0 }, hit = { zone: null, along: 0 };
+  const setTakeoff = (c, nv) => {
+    c.body.linearVelocity = nv;
+    c.takeoffVelocity = nv;
+    c.takeoffSpeed = nv.magnitude;
+    c.leftGroundVelocity = nv;
+    c.flightIntent = nv.withY(0);
+    c.vertAir = false;
+    c.airCurve = 0;
+    c.landingPick = null;
+  };
+  const atElevation = (v, elev) => {
+    const h = v.withY(0), n = h.magnitude;
+    return n < 1e-3 ? v : h.mul(v.magnitude * Math.cos(elev) / n).withY(v.magnitude * Math.sin(elev));
+  };
+  const lipReady = (c) => T2.lipLaunch && lip.zone && lip.zone.lip && lip.elev > T2.lipMinAngle * DEG2 && !jet.flying && !c.standingOff;
+  function takeoffZone(c) {
+    const foot = c.FootPosition, v = c.body.linearVelocity, was = lip.zone, before = lip.along;
+    zoneAt(zones, foot.x, -foot.z, v.x, -v.z, hit);
+    if (hit.zone !== was) {
+      lip.zone = hit.zone;
+      lip.elev = 0;
     }
-
-    const groundY = world.height(flatX, s.z);
-    r.agl = Math.max(0, s.y - groundY);
-    r.state = !s.grounded ? (s.jetFlying || s.jetOn ? "fly" : "air") : r.speed3 < T2.idleSpeed && !s.driving ? "idle" : "ride";
-
-    const j = frame2.jet;
-    j.on = s.jetOn;
-    j.thrust = s.jetThrust;
-    j.fuel = s.jetFuel;
-    j.pitch = s.jetPitch;
-    j.bank = s.jetBank;
-    j.flying = s.jetFlying;
-    j.auto = false;
-    j.boosting = s.jetBoosting;
-
-    // Build 36-joint rider + board pose in Root space (nose = +X, up = +Y, chest faces +Z)
-    const pose = rig.restPose();
-    const I = rig.idx;
-    pose.q[I.Board] = qaxis([0, 1, 0], Math.PI / 2);
-    // Grounded riding stance: soft knees, crouch & carve lean, arms balanced
-    const crouchDrop = 0.055 + 0.095 * s.crouch + 0.04 * Math.abs(s.carve);
-    pose.p[I.Hip] = [0.01 * Math.abs(s.carve), 0.585 - crouchDrop, -0.04 - 0.03 * s.carve];
-    turn(rig, pose, "Hip", qmul(qaxis([0, 1, 0], 0.24 * Math.PI * 0.5), qaxis([1, 0, 0], 0.22 + 0.25 * s.carve)));
-    tilt(rig, pose, qmul(qaxis([0, 1, 0], 0.35), qaxis([0, 0, 1], -0.18 * s.crouch)), ["Spine1", "Spine2", "Chest"], [0.3, 0.35, 0.35]);
-    look(rig, pose, vnorm([0.88, -0.06, 0.42 - 0.2 * s.carve]), 0.9);
-    // Arm poses for balance
-    for (const h of rig.arms) {
-      const left = h.side === "L";
-      const sh = rig.world(pose, h.u).p;
-      const off = left ? [0.28, -0.16 + 0.1 * s.carve, 0.12] : [-0.26, -0.16 - 0.1 * s.carve, 0.08];
-      const el = left ? [0.45, -0.2, -0.85] : [-0.45, -0.2, -0.85];
-      rig.solveLimbPole(pose, h, vadd(sh, off), vnorm(el), 0.04);
-    }
-    // Blend flight pose & enforce foot lock on Deck
-    layer.apply(pose, dt, { flying: s.jetFlying, thrust: s.jetThrust, pitch: s.jetPitch, bank: s.jetBank, grounded: s.grounded }, { stance: 0, vy: s.vy });
-
-    // Transform FK bones from Root space to flat World space
-    const fk = rig.fk(pose);
-    // Root basis: +X -> boardFwd (f), +Y -> boardUp (u), +Z -> right = cross(f, u)
-    const rx = fy * uz - fz * uy, ry = fz * ux - fx * uz, rz = fx * uy - fy * ux;
-    const qRoot = qbasis([fx, fy, fz], [ux, uy, uz], [rx, ry, rz]);
-    const pRoot = [flatX + ux * rootDropOffset, s.y + uy * rootDropOffset, s.z + uz * rootDropOffset];
-
-    const outBones = r.bones;
-    for (let i = 0; i < rig.n; i++) {
-      const wp = vadd(pRoot, qrot(qRoot, fk.p[i]));
-      const wq = qmul(qRoot, fk.q[i]);
-      const bx = qrot(wq, [1, 0, 0]), by = qrot(wq, [0, 1, 0]), bz = qrot(wq, [0, 0, 1]);
-      const o = i * 16;
-      outBones[o] = bx[0]; outBones[o + 1] = bx[1]; outBones[o + 2] = bx[2]; outBones[o + 3] = 0;
-      outBones[o + 4] = by[0]; outBones[o + 5] = by[1]; outBones[o + 6] = by[2]; outBones[o + 7] = 0;
-      outBones[o + 8] = bz[0]; outBones[o + 9] = bz[1]; outBones[o + 10] = bz[2]; outBones[o + 11] = 0;
-      outBones[o + 12] = wp[0]; outBones[o + 13] = wp[1]; outBones[o + 14] = wp[2]; outBones[o + 15] = 1;
-    }
-    const deckOff = JOINT_INDEX.Deck * 16;
-    for (let k = 0; k < 16; k++) r.board[k] = outBones[deckOff + k];
-
-    // Smooth 3rd-person chase camera
-    const speedRatio = clamp5(r.speed / 38, 0, 1);
-    const camDist = lerp5(3.9, 4.9, speedRatio);
-    const camHeight = lerp5(1.65, 1.95, speedRatio);
-    const wantCam = [flatX - hx * camDist, s.y + camHeight, s.z - hz * camDist];
-    const wantLook = [flatX + hx * 2.4, s.y + 1.0, s.z + hz * 2.4];
-
-    if (!s.camPos) {
-      s.camPos = wantCam.slice();
-      s.camLook = wantLook.slice();
-    } else {
-      // Handle periodic X wrap seamlessly
-      s.camPos[0] = flatX + deltaX(s.camPos[0], flatX);
-      s.camLook[0] = flatX + deltaX(s.camLook[0], flatX);
-      const cpRate = 1 - Math.exp(-dt * 12);
-      const clRate = 1 - Math.exp(-dt * 16);
-      for (let k = 0; k < 3; k++) {
-        s.camPos[k] += (wantCam[k] - s.camPos[k]) * cpRate;
-        s.camLook[k] += (wantLook[k] - s.camLook[k]) * clRate;
-      }
-    }
-    const camFloor = world.height(wrapX(s.camPos[0]), clamp5(s.camPos[2], -T2.zLimit, T2.zLimit)) + 0.85;
-    if (s.camPos[1] < camFloor) s.camPos[1] = camFloor;
-
-    const camM4 = new Matrix4();
-    const camEye = new Vector3(...s.camPos);
-    const camAt = new Vector3(...s.camLook);
-    const camUp = new Vector3(0, 1, 0);
-    camM4.lookAt(camEye, camAt, camUp).setPosition(camEye);
-    camM4.toArray(frame2.view.matrixWorld);
-    s.camFov = lerp5(60, 72, speedRatio);
-    frame2.view.fov = s.camFov;
-    frame2.view.originX = flatX;
+    lip.along = hit.along;
+    const zn = lip.zone;
+    if (!zn || !zn.lip || c.movementState !== "Riding" || poll.state !== "Riding") return;
+    if (lip.along <= 0 && lip.along > -T2.lipRampLength) lip.elev = Math.min(zn.maxElev, Math.max(lip.elev, Math.atan2(v.y, Math.hypot(v.x, v.z))));
+    if (was === zn && before <= 0 && lip.along > 0 && lipReady(c) && c.PopCount === poll.pops) c.leaveGround(v, false);
   }
-
-  let acc = 0;
+  function hookLeaveGround(c) {
+    const original = Object.getPrototypeOf(c).leaveGround;
+    c.leaveGround = function(v, popped) {
+      original.call(this, v, popped);
+      if (popped || !lipReady(this)) return;
+      const foot = this.FootPosition, zn = lip.zone;
+      const along2 = deltaX(foot.x, zn.x) * zn.fx + (-foot.z - zn.z) * zn.fz;
+      if (along2 < -T2.lipEarly || along2 > zn.after) return;
+      setTakeoff(this, atElevation(v, lip.elev));
+      lip.launched = true;
+      lip.launches++;
+    };
+  }
+  function updraft(c, zn, popped) {
+    const v = c.body.linearVelocity;
+    const vy = zn.vyNeeded > 0 ? Math.max(v.y, Math.min(v.y + zn.add, zn.vyNeeded * (popped ? T2.updraftOvershoot : 1))) : v.y + zn.add;
+    setTakeoff(c, v.withY(vy));
+    emit3({ type: "updraft", name: zn.name, add: +(vy - v.y).toFixed(2), vy: +vy.toFixed(2) });
+  }
+  function hookStep(sim2) {
+    hookLeaveGround(sim2.ctrl);
+    const original = Object.getPrototypeOf(sim2).fixedUpdate;
+    sim2.fixedUpdate = function() {
+      if (ctx.frozen) return;
+      if (this.awaitWorldStep) return original.call(this);
+      try {
+        preStep(this, 0.02);
+      } catch (e) {
+        reportOnce("preStep", e);
+      }
+      const r = original.call(this);
+      try {
+        postStep(this, 0.02);
+      } catch (e) {
+        reportOnce("postStep", e);
+      }
+      return r;
+    };
+  }
+  const reported = /* @__PURE__ */ new Set();
+  const reportOnce = (where, e) => {
+    if (!reported.has(where)) {
+      reported.add(where);
+      console.error(`[sim] ${where} failed`, e);
+    }
+    stats.error = `${where}: ${e && e.message}`;
+  };
+  hookStep(ctx.sim);
+  let bones = [], rigRoot = null;
+  function bindRig() {
+    rigRoot = hud.rider && hud.rider.root;
+    bones = new Array(JOINTS.length).fill(null);
+    if (!rigRoot) return;
+    rigRoot.traverse((o) => {
+      if (!o.isBone) return;
+      const i = JOINT_INDEX[o.name] ?? JOINTS.findIndex((n) => n.replace(/\./g, "") === o.name.replace(/[._]/g, (m) => m === "." ? "" : m));
+      if (i >= 0 && !bones[i]) bones[i] = o;
+    });
+  }
+  bindRig();
+  let anim = null;
+  if (installAnim) {
+    try {
+      anim = await installAnim({ rider: window.rider, sim: ctx.sim, ctrl: ctx.ctrl });
+    } catch (e) {
+      console.error("[sim] installAnim failed; riding on their animation as it is", e);
+    }
+  }
+  const animState = { flying: false, thrust: 0, pitch: 0, bank: 0, grounded: true, speed: 0, carve: 0 };
+  let offScore = null;
+  const bindScore = () => {
+    if (offScore || !window.score || !window.score.on) return;
+    offScore = window.score.on((e) => {
+      if (e.type === "trick" && e.entry) emit3({ type: "trick", name: e.entry.name, points: e.entry.points });
+      else if (e.type === "bank") emit3({ type: "combo", points: e.amount, count: e.names && e.names.length || 1, total: e.total });
+      else if (e.type === "drop") emit3({ type: "combo", points: 0, count: 0, dropped: true });
+    });
+  };
+  bindScore();
+  let carve = 0, lapRef = null, laps = 0;
+  function rebindIfRebuilt() {
+    if (window.sim && window.sim !== ctx.sim) {
+      ctx.sim = window.sim;
+      ctx.ctrl = ctx.sim.ctrl;
+      ctx.rb = ctx.sim.rb;
+      feel.uninstall();
+      Object.assign(feel, installFeel(ctx, T2));
+      jet.rebind(ctx.ctrl);
+      hookStep(ctx.sim);
+      warmFacets(ctx);
+      terrain.fill(ctx.sim);
+    }
+    if (hud.rider && hud.rider.root !== rigRoot) bindRig();
+    if (!offScore) bindScore();
+  }
   function update(dt) {
-    const safeDt = clamp5(dt || 1 / 60, 0, 0.1);
-    frame2.dt = safeDt;
-    frame2.time += safeDt;
+    rebindIfRebuilt();
+    const sim2 = ctx.sim, c = sim2.ctrl, r = frame2.rider;
+    frame2.dt = dt;
+    frame2.time += dt;
     frame2.events.length = 0;
-
-    if (!frozen) {
-      const t0 = performance.now();
-      acc = Math.min(0.1, acc + safeDt);
-      const STEP = 1 / 60;
-      while (acc >= STEP) {
-        stepPhysics(STEP);
-        acc -= STEP;
-      }
-      stats.simMs += (performance.now() - t0 - stats.simMs) * 0.05;
+    if (jet.cross) {
+      jet.cross = false;
+      const foot = c.FootPosition, vv = c.body.linearVelocity, hh = c.Forward, hold = jet.crossHold;
+      teleport(foot.x + P / 2, 2 * R - (foot.y - Y0), -foot.z, -Math.atan2(-hh.x, hh.z), { air: true, flying: true, rawY: true, velocity: [-vv.x, -vv.y, -vv.z] });
+      jet.crossHold = hold;
+      stats.crossings = (stats.crossings || 0) + 1;
+      emit3({ type: "axis", count: stats.crossings });
     }
-
-    updatePoseAndView(safeDt);
+    const rp = hud.riderPosition, rq = hud.riderQuaternion;
+    const qx = rq.x, qy = rq.y, qz = rq.z, qw = rq.w;
+    const ux = 2 * (qx * qy - qw * qz), uy = 1 - 2 * (qx * qx + qz * qz), uz = 2 * (qy * qz + qw * qx);
+    const sx = rp.x - ux * RIDER_ORIGIN, sy = rp.y - uy * RIDER_ORIGIN, sz = rp.z - uz * RIDER_ORIGIN;
+    const lap = lapOf(sx), dx = -lap * P;
+    const v = c.Velocity, h = c.Forward;
+    const grounded = c.movementState === "Riding";
+    r.present = !!rigRoot && sim2.generation > 0;
+    const pictureFloor = world.height(sx + dx, sz);
+    let fix = 0;
+    if (T2.pictureFix) {
+      const cs = terrain.surface(sx, sz), up2 = (sy - Y0 - cs) / 2;
+      if (up2 < 1) fix = (pictureFloor - cs) * (up2 <= 0 ? 1 : 1 - up2 * up2 * (3 - 2 * up2));
+    }
+    // The animated pose is interpolated independently of the fixed physics step.
+    if (r.present) fix = Math.max(fix, pictureFloor - (sy - Y0));
+    const dy = fix - Y0;
+    r.position[0] = sx + dx;
+    r.position[1] = sy + dy;
+    r.position[2] = sz;
+    r.velocity[0] = v.x;
+    r.velocity[1] = v.y;
+    r.velocity[2] = -v.z;
+    r.speed = Math.hypot(v.x, v.z);
+    r.speed3 = Math.hypot(v.x, v.y, v.z);
+    r.forward[0] = h.x;
+    r.forward[1] = h.y;
+    r.forward[2] = -h.z;
+    r.up[0] = ux;
+    r.up[1] = uy;
+    r.up[2] = uz;
+    r.heading = Math.atan2(-h.x, h.z);
+    r.grounded = grounded;
+    r.airTime = grounded ? 0 : c.AirTime;
+    const lean = grounded ? clamp5(Math.atan2(r.speed * (c.carveYawRate || 0), 30) / (30 * DEG2), -1, 1) : 0;
+    carve += (lean - carve) * (1 - Math.exp(-dt * 12));
+    r.carve = Math.abs(carve) < 1e-3 ? 0 : carve;
+    r.steer = c.steering || 0;
+    r.fakie = !!c.RidingFakie;
+    r.crouch = c.bodyCrouch || 0;
+    r.braking = !!c.BrakeOn;
+    r.landIn = grounded ? -1 : c.TimeToLanding;
+    r.lap = lap + Math.round(wrap2.xBase / P);
+    r.xTotal = sx + wrap2.xBase;
+    if (lapRef == null) lapRef = r.xTotal;
+    while (Math.abs(r.xTotal - lapRef) >= P) {
+      const dir = Math.sign(r.xTotal - lapRef);
+      lapRef += dir * P;
+      laps += dir;
+      emit3({ type: "lap", dir, laps });
+    }
+    r.agl = Math.max(0, r.position[1] - pictureFloor);
+    r.state = c.movementState === "Grinding" ? "grind" : !grounded ? jet.flying || jet.on ? "fly" : "air" : r.speed3 < T2.idleSpeed && !sim2.driving ? "idle" : "ride";
+    const j = frame2.jet;
+    j.on = jet.on;
+    j.thrust = jet.thrust;
+    j.fuel = jet.fuel;
+    j.pitch = jet.pitch;
+    j.bank = jet.bank;
+    j.flying = jet.flying;
+    j.auto = jet.auto;
+    j.boosting = jet.boosting;
+    if (anim && anim.update) {
+      animState.flying = jet.flying;
+      animState.thrust = jet.thrust;
+      animState.pitch = jet.pitch;
+      animState.bank = jet.bank;
+      animState.grounded = grounded;
+      animState.speed = r.speed;
+      animState.carve = r.carve;
+      try {
+        anim.update(dt, animState);
+      } catch (e) {
+        reportOnce("anim.update", e);
+      }
+    }
+    if (rigRoot) {
+      rigRoot.updateWorldMatrix(true, true);
+      const out = r.bones;
+      for (let i = 0; i < bones.length; i++) {
+        const b = bones[i];
+        if (!b) continue;
+        const e = b.matrixWorld.elements, o = i * 16;
+        for (let k = 0; k < 16; k++) out[o + k] = e[k];
+        out[o + 12] += dx;
+        out[o + 13] += dy;
+      }
+      const d = JOINT_INDEX.Deck * 16;
+      for (let k = 0; k < 16; k++) r.board[k] = out[d + k];
+    }
+    const cam = st.camera;
+    cam.updateMatrixWorld();
+    const m = frame2.view.matrixWorld, ce = cam.matrixWorld.elements;
+    for (let k = 0; k < 16; k++) m[k] = ce[k];
+    m[12] += dx;
+    m[13] += dy;
+    frame2.view.fov = cam.fov;
+    frame2.view.originX = r.position[0];
+    if (sim2.generation !== poll.generation) {
+      if (poll.own > 0) {
+        poll.own--;
+        if (poll.announce) emit3({ type: "respawn" });
+      } else if (poll.generation !== 0) {
+        emit3({ type: "respawn", unexpected: true });
+        stats.respawns++;
+      }
+      poll.announce = false;
+      poll.generation = sim2.generation;
+    }
     for (let i = 0; i < queue.length; i++) frame2.events.push(queue[i]);
     queue.length = 0;
     return frame2;
   }
-
-  let rafId = 0;
+  let tStart = 0, offStart = null, offLoop = null;
+  offStart = S.register(() => {
+    tStart = performance.now();
+  }, { id: "frostburn-start", rootId: root.id, phase: "start" });
   function loop(fn) {
-    if (rafId) cancelAnimationFrame(rafId);
-    let lastT = performance.now();
-    const tick = (now) => {
-      const dt = Math.min(0.1, Math.max(1e-4, (now - lastT) / 1000));
-      lastT = now;
+    if (offLoop) offLoop();
+    offLoop = S.register((state, dt) => {
       const t1 = performance.now();
+      stats.simMs += (t1 - tStart - stats.simMs) * 0.05;
+      if (ctx.ff) {
+        update(typeof dt === "number" ? dt : 1 / 60);
+        return;
+      }
       try {
-        fn(dt);
+        fn(typeof dt === "number" ? dt : 1 / 60);
       } catch (e) {
-        console.error("[sim] loop failed", e);
+        reportOnce("loop", e);
       }
       stats.ourMs += (performance.now() - t1 - stats.ourMs) * 0.05;
-      rafId = requestAnimationFrame(tick);
-    };
-    rafId = requestAnimationFrame(tick);
-    return () => {
-      if (rafId) cancelAnimationFrame(rafId);
-      rafId = 0;
-    };
+    }, { id: "frostburn", rootId: root.id, phase: "finish" });
+    return offLoop;
   }
-
-  function teleport(x, y, z, heading = simState.heading, opts = {}) {
+  const toHeadingQ = (heading) => new Q(-Math.sin(heading), 0, Math.cos(heading));
+  function teleport(x, y, z, heading = frame2.rider.heading, opts = {}) {
     const gx = wrapX(x);
     z = clamp5(z, -T2.zLimit + 2, T2.zLimit - 2);
-    const gy = world.height(gx, z);
+    const gy = terrain.surface(gx, z);
     const air = opts.air ?? (y != null && y > gy + 1.5);
-    simState.x = gx;
-    simState.z = z;
-    simState.y = air ? clamp5(y ?? gy + 0.6, gy + 0.05, R - (opts.rawY ? 0.1 : 6)) : gy;
-    simState.heading = heading;
-    const vel = opts.velocity || [0, 0, 0];
-    simState.vx = vel[0];
-    simState.vy = air ? vel[1] : 0;
-    simState.vz = vel[2];
-    simState.grounded = !air;
-    simState.jetFlying = !!opts.flying;
-    simState.carve = 0;
-    simState.camPos = null;
-    simState.camLook = null;
-    simState.lapRef = gx;
+    carve = 0;
+    safe.clock = 0;
+    poll.own = 1;
     stats.teleports++;
-    emit3({ type: "respawn" });
+    lapRef = null;
+    if (!air) {
+      window.dispatchEvent(new CustomEvent("skate-teleport", { detail: { x: gx, y: gy + Y0 + RIDER_ORIGIN + 0.25, z, yawDeg: heading / DEG2, fb: true } }));
+    } else {
+      const vel = opts.velocity || [0, 0, 0];
+      const height = clamp5(y ?? gy + 0.6, gy + 0.05, R - (opts.rawY ? 0.1 : 6));
+      ctx.sim.placeAt(new Q(gx, height + Y0, -z), toHeadingQ(heading), new Q(vel[0], vel[1], -vel[2]));
+    }
+    jet.flying = !!opts.flying;
+    jet.flare = false;
   }
-
   function dropIn(opts = {}) {
     const sp = spawnOf(world), gy = world.height(sp.x, sp.z);
     const y = opts.height != null ? gy + opts.height : sp.y ?? gy + (sp.dropHeight ?? 90);
-    simState.jetFuel = 1;
+    jet.fuel = 1;
     teleport(sp.x, y, sp.z, opts.heading ?? sp.heading, { air: true, flying: true, velocity: opts.velocity || [0, -3, 0] });
     return { x: sp.x, y, z: sp.z, heading: sp.heading };
   }
-
   function respawn() {
-    const sp = spawnOf(world);
-    teleport(sp.x, null, sp.z, sp.heading);
-    stats.respawns++;
+    poll.announce = true;
+    if (safe.has) teleport(safe.x, null, safe.z, safe.heading);
+    else {
+      const sp = spawnOf(world);
+      teleport(sp.x, null, sp.z, sp.heading);
+    }
   }
-
   function resetToSpawn() {
-    simState.jetFuel = 1;
-    simState.jetFlying = false;
-    simState.jetThrust = 0;
-    simState.jetOn = false;
-    simState.jetBoosting = false;
-    simState.jetShiftWas = false;
-    simState.groundTime = 0;
-    simState.airTime = 0;
-    simState.comboPoints = 0;
-    simState.comboCount = 0;
-    simState.comboTimer = 0;
-    simState.feelCap = T2.speedCapFlat;
-    simState.glide = 0;
+    safe.has = false;
+    safe.clock = 0;
+    poll.announce = true;
+    jet.fuel = 1;
+    jet.flying = false;
+    jet.flare = false;
+    jet.shiftWas = false;
+    jet.groundTime = 0;
+    jet.crossHold = 0;
+    jet.crossLatch = false;
+    jet.flights = 0;
+    jet.flightTime = 0;
     const sp = spawnOf(world);
+    const gy = world.height(sp.x, sp.z);
     teleport(sp.x, null, sp.z, sp.heading);
-    updatePoseAndView(1 / 60);
+    try {
+      if (ctx.ctrl?.body) {
+        ctx.ctrl.body.linearVelocity = new Q(0, 0, 0);
+      }
+    } catch {}
+    frame2.rider.position[0] = sp.x;
+    frame2.rider.position[1] = gy;
+    frame2.rider.position[2] = sp.z;
+    frame2.rider.velocity[0] = 0;
+    frame2.rider.velocity[1] = 0;
+    frame2.rider.velocity[2] = 0;
+    frame2.rider.speed = 0;
+    frame2.jet.fuel = 1;
+    frame2.jet.on = false;
+    frame2.jet.thrust = 0;
   }
-
   function setControl(enabled, opts = {}) {
-    control = !!enabled;
-    frozen = !enabled && !!opts.freeze;
-    if (!control) clearKeys();
+    ctx.control = !!enabled;
+    ctx.frozen = !enabled && !!opts.freeze;
+    try {
+      app.D(!enabled, "frostburn");
+    } catch (e) {
+      reportOnce("setControl", e);
+    }
   }
-
-  const key2 = (type, code2) => {
-    if (type === "keydown") downKeys.add(code2);
-    else downKeys.delete(code2);
-    if (typeof window !== "undefined") {
-      window.dispatchEvent(new KeyboardEvent(type, { code: code2, key: code2.startsWith("Key") ? code2.slice(3).toLowerCase() : code2, bubbles: true, cancelable: true }));
+  const key2 = (type, code2) => window.dispatchEvent(new KeyboardEvent(type, { code: code2, key: code2.startsWith("Key") ? code2.slice(3).toLowerCase() : code2, bubbles: true, cancelable: true }));
+  const input = {
+    down: (code2) => key2("keydown", code2),
+    up: (code2) => key2("keyup", code2),
+    press: (code2, ms = 80) => {
+      key2("keydown", code2);
+      return new Promise((res) => setTimeout(() => {
+        key2("keyup", code2);
+        res();
+      }, ms));
+    },
+    held: (code2) => !!(ctx.sim.input && ctx.sim.input.down.has(code2))
+  };
+  const debug2 = {
+    ctx,
+    log: log3,
+    jet,
+    feel,
+    wrap: wrap2,
+    terrain,
+    safe,
+    poll,
+    lip,
+    zones,
+    /** Runs their frame loop faster than real time (tests): `seconds` of sim at 60 Hz, our drawing skipped. */
+    async fastForward(seconds, { chunk = 240, each = null } = {}) {
+      const n = Math.round(seconds * 60);
+      S.stop();
+      ctx.ff = true;
+      let t = performance.now();
+      try {
+        for (let i = 0; i < n; i++) {
+          t += 1e3 / 60;
+          S.step(t);
+          if (each) each(i);
+          if (i % chunk === chunk - 1) await new Promise((res) => setTimeout(res, 0));
+        }
+      } finally {
+        ctx.ff = false;
+        const now = performance.now();
+        if (S.loopState) S.loopState.lastTime = now;
+        for (const r of S.roots.values()) if ("lastTickTime" in r) r.lastTickTime = now;
+        S.start();
+      }
     }
   };
-
-  updatePoseAndView(1 / 60);
-
-  return {
+  let disposed = false;
+  const sim = {
     update,
     loop,
     frame: frame2,
@@ -92074,41 +92615,63 @@ async function createSim({ world }) {
     respawn,
     resetToSpawn,
     setControl,
-    setJetHold: (on) => { simState.jetHold = !!on; },
-    setFuel: (v) => { simState.jetFuel = clamp5(v, 0, 1); },
-    addFuel: (dv) => { simState.jetFuel = clamp5(simState.jetFuel + dv, 0, 1); },
-    setAim: (pitch, steer, active, heading = null, strafe = false) => {
-      const a = simState.aim;
-      a.pitch = pitch; a.steer = steer; a.active = !!active; a.heading = heading; a.strafe = !!strafe;
+    setJetHold: (on) => {
+      jet.hold = !!on;
     },
+    setFuel: (v) => {
+      jet.fuel = clamp5(v, 0, 1);
+    },
+    addFuel: (dv) => {
+      jet.fuel = clamp5(jet.fuel + dv, 0, 1);
+    },
+    /** Where the camera looks, relative to the board: W + jetpack flies along it. pitch rad (+ up), steer -1..1, active, heading rad (the camera's own heading, same convention as rider.heading), strafe: A/D slide sideways (the mouse has the view). */
+    setAim: (pitch, steer, active, heading = null, strafe = false) => {
+      const a = jet.aim;
+      a.pitch = pitch;
+      a.steer = steer;
+      a.active = !!active;
+      a.heading = heading;
+      a.strafe = !!strafe;
+    },
+    /** Trunks that stop the rider: [{ x, z, radius, height, kind }] (props.colliders); kinds in tuning.solidKinds. */
     setSolids: (list) => solids.set((list || []).filter((s) => T2.solidKinds.includes(s.kind))),
     solids,
-    input: {
-      down: (code2) => key2("keydown", code2),
-      up: (code2) => key2("keyup", code2),
-      press: (code2, ms = 80) => {
-        key2("keydown", code2);
-        return new Promise((res) => setTimeout(() => { key2("keyup", code2); res(); }, ms));
-      },
-      held: (code2) => downKeys.has(code2),
-    },
+    input,
     tuning: T2,
     original: ORIGINAL,
     stats,
-    debug: { log: log3, zones, solids },
-    get ridable() { return control; },
-    spawn: () => spawnOf(world),
-    setAudio: () => {},
-    dispose() {
-      if (rafId) cancelAnimationFrame(rafId);
-      if (typeof window !== "undefined") {
-        window.removeEventListener("keydown", onKeyDown, true);
-        window.removeEventListener("keyup", onKeyUp, true);
-        window.removeEventListener("blur", clearKeys);
-      }
+    debug: debug2,
+    get ridable() {
+      return mayDrive(ctx) && ctx.control;
     },
+    spawn: () => spawnOf(world),
+    setAudio: () => setAudioLevels(ctx, T2),
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      offLoop && offLoop();
+      offStart && offStart();
+      offScore && offScore();
+      feel.uninstall();
+      wrap2.uninstall && wrap2.uninstall();
+      delete ctx.sim.fixedUpdate;
+      delete ctx.ctrl.leaveGround;
+      delete ctx.ctrl.spinKeyRate;
+      delete ctx.ctrl.lineUpInAir;
+    }
   };
+  signal?.addEventListener("abort", () => sim.dispose(), { once: true });
+  await untilRidable(ctx, 8e3, signal);
+  signal?.throwIfAborted();
+  await warmFacets(ctx, signal);
+  signal?.throwIfAborted();
+  poll.generation = ctx.sim.generation;
+  poll.pops = ctx.ctrl.PopCount;
+  poll.landings = ctx.ctrl.LandingCount;
+  poll.state = ctx.ctrl.movementState;
+  return sim;
 }
+
 // src/world/index.js
 init_space();
 
@@ -95388,7 +95951,7 @@ let alpineDetail;
 // ATD1 contains Float64 gradient scales, Float32 terrain heights, the byte
 // material grids, then the six original RGBA textures. All numbers are little-endian.
 async function loadTerrainData() {
-  const response = await fetch("/assets/fb/terrain-static.u8z");
+  const response = await fetch(new URL("./terrain-static.u8z", import.meta.url));
   if (!response.ok || !response.body) throw new Error("Alpine Drift terrain data could not be loaded");
   const bytes = await new Response(response.body.pipeThrough(new DecompressionStream("gzip"))).arrayBuffer();
   const gradientBytes = 8 * ALPINE_DETAIL_TEXTURES.length;
@@ -100276,16 +100839,7 @@ function createTitle({ emit: emit3, reduced }) {
       return new Promise((done) => { resolve = done; });
     },
     start,
-    setLoading(progress) { if (progress >= 1) ready = true; },
-    dispose() {
-      cancelAnimationFrame(pollId);
-      clearTimeout(finishId);
-      pollId = 0;
-      finishId = 0;
-      visible = false;
-      leaving = false;
-      resolve = null;
-    }
+    setLoading(progress) { if (progress >= 1) ready = true; }
   };
 }
 
@@ -101063,7 +101617,6 @@ function initUI({ root, game, sim, prefs, host: host2 } = {}) {
       window.removeEventListener("keydown", onKey, true);
       removeEscGuard?.();
       title.dispose?.();
-      if (root) root.innerHTML = "";
     },
     hud,
     moments,
@@ -103047,18 +103600,90 @@ function createAudio(opts = {}) {
 init_space();
 
 // src/host.js
-function connectHost() {
-  return {
-    on: false,
-    embedded: false,
+var CONTROL = "input, select, textarea, button, a[href]";
+var SCROLL_KEYS = /* @__PURE__ */ new Set(["Tab", "Space", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "PageUp", "PageDown", "Home", "End"]);
+function connectHost(signal) {
+  const og = window.OpenGame?.og;
+  const host2 = {
+    on: !!og,
+    /** true inside the page's frame: the page has the full-screen button, the game gives its own up */
+    embedded: !!og && window.self !== window.top,
     paused: false,
     muted: false,
-    ready() {},
-    onPause() {},
-    onMute() {},
-    fullscreen() { return false; },
+    /** call once, on the first frame the player can act in */
+    ready() {
+      try {
+        og?.ready();
+      } catch {
+      }
+    },
+    onPause(fn) {
+      listeners.pause.push(fn);
+      if (host2.paused) fn(true);
+    },
+    onMute(fn) {
+      listeners.mute.push(fn);
+      if (host2.muted) fn(true);
+    },
+    /** from a click or a key press; false when there is no page to ask */
+    fullscreen() {
+      if (!host2.embedded) return false;
+      try {
+        if (!og.fullscreen.active) og.fullscreen.request();
+      } catch {
+      }
+      return true;
+    }
   };
+  const listeners = { pause: [], mute: [] };
+  if (!og) return host2;
+  try {
+    og.init();
+  } catch {
+  }
+  try {
+    const unsubscribe = og.onPause((p) => {
+      host2.paused = !!p;
+      for (const fn of listeners.pause) fn(host2.paused);
+    });
+    signal?.addEventListener("abort", unsubscribe, { once: true });
+  } catch {
+  }
+  try {
+    const unsubscribe = og.audio.onHostMute((m) => {
+      host2.muted = !!m;
+      for (const fn of listeners.mute) fn(host2.muted);
+    });
+    signal?.addEventListener("abort", unsubscribe, { once: true });
+  } catch {
+  }
+  const control = (t) => t instanceof Element && !!t.closest(CONTROL);
+  const held = /* @__PURE__ */ new Map();
+  window.addEventListener("keydown", (e) => {
+    if (e.isTrusted) held.set(e.code, e);
+    if (SCROLL_KEYS.has(e.code) && !control(e.target)) e.preventDefault();
+  }, { capture: true, signal });
+  window.addEventListener("keyup", (e) => {
+    if (e.isTrusted) held.delete(e.code);
+  }, { capture: true, signal });
+  const release2 = () => {
+    for (const down of held.values()) {
+      const target = down.target instanceof Node && down.target.isConnected ? down.target : document;
+      target.dispatchEvent(new KeyboardEvent("keyup", { code: down.code, key: down.key, keyCode: down.keyCode, which: down.which, bubbles: true }));
+    }
+    held.clear();
+  };
+  window.addEventListener("blur", release2, { signal });
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) release2();
+  }, { signal });
+  window.addEventListener("wheel", (e) => {
+    if (!control(e.target)) e.preventDefault();
+  }, { passive: false, capture: true, signal });
+  if (host2.embedded) document.documentElement.classList.add("is-embedded");
+  return host2;
 }
+
 // src/render/autores.js
 var LATE_MS = 22;
 var GAP_MS = 250;
@@ -103161,7 +103786,6 @@ function createAutoRes({ apply, steps = STEPS, enabled = true } = {}) {
 
 // src/play.js
 var query = new URLSearchParams(location.search);
-var host = connectHost();
 var noMusic = !!document.querySelector('meta[name="fb-music"][content="off"]');
 var canvas = document.getElementById("fb");
 var uiRoot = document.getElementById("fb-ui");
@@ -103182,7 +103806,7 @@ var TRICK_NAMES = [
   [/Ollie/g, "Pop"]
 ];
 var snowName = (n) => TRICK_NAMES.reduce((s, [re, to]) => s.replace(re, to), String(n ?? ""));
-async function runAlpinePlayBoot() {
+async function runAlpinePlayBoot(host) {
   const bootGuard = window.__PM_ALPINE_BOOT__ ?? null;
   const bootToken = bootGuard?.token ?? null;
   const isBootCancelled = () =>
@@ -103190,7 +103814,8 @@ async function runAlpinePlayBoot() {
     Boolean(bootGuard?.aborted || bootGuard?.signal?.aborted) ||
     (bootToken !== null && Boolean(window.__PM_ALPINE_BOOT__) && window.__PM_ALPINE_BOOT__.token !== bootToken);
   if (isBootCancelled() || !canvas || !uiRoot) return;
-  window.__fb = Object.assign(window.__fb || {}, { ready: false, error: null });
+  const runtime = { ready: false, error: null };
+  window.__fb = runtime;
 
   let stage = null;
   let picture = null;
@@ -103199,6 +103824,7 @@ async function runAlpinePlayBoot() {
   let ui = null;
   let removeEscGuard = null;
   let stopSimLoop = null;
+  let saveGame = null;
   const boundListeners = [];
   const addManagedListener = (target, type, fn, opts) => {
     target.addEventListener(type, fn, opts);
@@ -103224,6 +103850,10 @@ async function runAlpinePlayBoot() {
     }
   }
   function teardownBoot() {
+    if (bootGuard?.signal.reason === "pagehide" && saveGame) {
+      try { saveGame(); } catch {}
+      saveGame = null;
+    }
     if (stopSimLoop) {
       const stop = stopSimLoop;
       stopSimLoop = null;
@@ -103259,8 +103889,10 @@ async function runAlpinePlayBoot() {
     if (currentStage || currentPicture) {
       disposeGraphics(currentStage, currentPicture);
     }
-    if (window.__fb && !window.__fb.ready) {
-      window.__fb.aborted = true;
+    if (window.__fb === runtime) {
+      runtime.ready = false;
+      runtime.aborted = true;
+      delete window.__fb;
     }
   }
   bootGuard?.registerCleanup?.(teardownBoot);
@@ -103363,7 +103995,8 @@ async function runAlpinePlayBoot() {
     // Decode scans while the terrain and the graphics device are being prepared.
     const sceneScans = loadAlpineScans();
     performance.mark("alpine:graphics-and-assets:start");
-    const [terrainData, initialStage] = await Promise.all([
+    const [level, terrainData, initialStage] = await Promise.all([
+      window.__fbBoot.level,
       loadTerrainData(),
       createStage(canvas).then((createdStage) => {
         if (isBootCancelled()) {
@@ -103381,7 +104014,7 @@ async function runAlpinePlayBoot() {
       return;
     }
     stage = initialStage;
-    const world = createWorld(terrainData);
+    const world = /STAND-IN/.test(level.source || "") ? createWorld2() : createWorld(terrainData);
     let storage = null;
     try { storage = window.localStorage; } catch {}
     const prefs = createPrefs(storage);
@@ -103395,7 +104028,7 @@ async function runAlpinePlayBoot() {
       post: !query.has("nopost"),
       fx: !query.has("nofx"),
       rider: !query.has("norider"),
-      riderOpts: { base: `/assets/fb/riders/${encodeURIComponent(activeRiderId)}/` },
+      riderOpts: { base: `./assets/fb/riders/${encodeURIComponent(activeRiderId)}/` },
       riderId: activeRiderId,
       grass: !query.has("nograss"),
       // Board ribbons are off by default. Use ?ribbon to show them.
@@ -103408,7 +104041,7 @@ async function runAlpinePlayBoot() {
     // The native scene has its own rider, terrain and textures. Prepare it
     // while the legacy simulation finishes loading its collision geometry.
     const [initialSim, initialPicture] = await Promise.all([
-      createSim({ world }).then((createdSim) => {
+      createSim({ world, signal: bootGuard?.signal }).then((createdSim) => {
         if (isBootCancelled()) {
           createdSim?.dispose?.();
           return null;
@@ -103446,8 +104079,10 @@ async function runAlpinePlayBoot() {
     sim = initialSim;
     picture = initialPicture;
     removeEscGuard = installEscapeGuard(window);
+    host ??= connectHost(bootGuard?.signal);
     audio = createAudio();
     const game = createGame({ world, sim });
+    saveGame = () => game.save();
     ui = initUI({ root: uiRoot, game, sim, prefs, host });
     uiRoot.style.zIndex = "20001";
     if (!started) ui.showTitle({ loading: true, onStart: () => start() });
@@ -103494,7 +104129,16 @@ async function runAlpinePlayBoot() {
     });
     game.on("bonus", (e) => audio.event("callout", e));
     game.on("drop", (e) => audio.event("drop", e));
-    const simAudio = () => {};
+    const simAudio = (muted) => {
+      try {
+        window.skateAudio?.setBusLevel?.("board", 0, 0.1);
+        window.skateAudio?.setBusLevel?.("impacts", muted ? 0 : 0.24, 0.1);
+        window.skateAudio?.setBusLevel?.("tricks", muted ? 0 : 0.48, 0.1);
+        window.skateMusic?.setVolume?.(muted || noMusic || audio.hasTrack ? 0 : 0.55);
+      } catch {
+      }
+    };
+    audio.duckExternal((bus, lvl, t) => window.skateAudio?.setBusLevel?.(bus, lvl, t));
     const isMuted = () => !!ui.muted || host.muted;
     const applyMute = () => {
       audio.setMuted(isMuted());
@@ -103520,7 +104164,7 @@ async function runAlpinePlayBoot() {
       applyPause();
     };
     addManagedListener(document, "visibilitychange", applyPause);
-    addManagedListener(window, "pagehide", () => game.save());
+    if (!bootGuard) addManagedListener(window, "pagehide", saveGame);
     const titleView = { matrixWorld: new Float32Array(16), fov: 62, originX: 0 };
     const m4 = new Matrix4(), eye = new Vector3(), at = new Vector3(), upv = new Vector3();
     const qa = new Quaternion(), qb = new Quaternion(), pa = new Vector3(), pb = new Vector3(), one3 = new Vector3(1, 1, 1);
@@ -103674,6 +104318,12 @@ async function runAlpinePlayBoot() {
     }
     try {
       audio.prepare();
+      const theirs = window.skateAudio;
+      if (theirs?.unlock && !theirs.ctx) {
+        theirs.unlock();
+        theirs.ctx?.suspend?.().catch?.(() => {
+        });
+      }
     } catch (e) {
       console.warn("[frostburn] audio prepare", e);
     }
@@ -103784,7 +104434,7 @@ async function runAlpinePlayBoot() {
         if (!clean || graphicsStatus !== "ready" || isBootCancelled()) return picture?.rider;
         const request = ++riderSwapRequest;
         const currentPicture = picture;
-        const next = await currentPicture.setRider(`/assets/fb/riders/${encodeURIComponent(clean)}/`);
+        const next = await currentPicture.setRider(`./assets/fb/riders/${encodeURIComponent(clean)}/`);
         if (request !== riderSwapRequest || graphicsStatus !== "ready" || currentPicture !== picture || isBootCancelled()) return picture?.rider;
         activeRiderId = clean;
         window.__fb.activeRider = clean;
@@ -103794,9 +104444,9 @@ async function runAlpinePlayBoot() {
         return next;
       },
       events: lastEvents,
-      press: (code2, ms = 80) => sim.input.press(code2, ms),
-      down: (code2) => sim.input.down(code2),
-      up: (code2) => sim.input.up(code2),
+      press: (code2, ms = 80) => sim?.input.press(code2, ms),
+      down: (code2) => sim?.input.down(code2),
+      up: (code2) => sim?.input.up(code2),
       look: look2,
       state() {
         const r = frame2.rider, f2 = (v) => +(+v || 0).toFixed(2);
