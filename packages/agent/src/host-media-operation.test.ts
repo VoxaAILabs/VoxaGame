@@ -1047,18 +1047,47 @@ function buildSelfContainedVehicleTestGlb(kind: "fused-open-wheel" | "closed-bod
     addBox(-0.42, 0.14, -1.45, 0.42, 1.02, 1.45, 5);
     addBox(-0.64, 0.16, -0.44, -0.40, 0.56, 0.50, 4);
     addBox(0.40, 0.16, -0.44, 0.64, 0.56, 0.50, 4);
-    const frontAxle = addCylX(-0.72, 0.72, 0.31, -0.82, 0.05, 16, 4);
-    const rearAxle = addCylX(-0.78, 0.78, 0.33, 0.88, 0.05, 16, 4);
+    const frontAxle = addCylX(-0.59, 0.59, 0.31, -0.82, 0.05, 16, 6);
+    const rearAxle = addCylX(-0.65, 0.65, 0.33, 0.88, 0.05, 16, 6);
     const fl = addCylX(-0.88, -0.56, 0.31, -0.82, 0.31, 32, 6);
     const fr = addCylX(0.56, 0.88, 0.31, -0.82, 0.31, 32, 6);
     const rl = addCylX(-0.96, -0.62, 0.33, 0.88, 0.33, 32, 6);
     const rr = addCylX(0.62, 0.96, 0.33, 0.88, 0.33, 32, 6);
-    // Fuse all parts into a single connected topological component.
+    // Fuse chassis, sidepods, and axles together.
     for (let i = 1; i < 5; i++) indices.push(0, partStarts[i]!, 1);
-    indices.push(frontAxle, fl, frontAxle + 1);
-    indices.push(frontAxle + 4 * 16, fr, frontAxle + 4 * 16 + 1);
-    indices.push(rearAxle, rl, rearAxle + 1);
-    indices.push(rearAxle + 4 * 16, rr, rearAxle + 4 * 16 + 1);
+    // Connect each wheel's inner hub center concentrically to its axle end ring (r = 0.05m <= 0.16R)
+    // and bridge the inner hub center radially to the wheel's inner sidewall ring inside the wheel.
+    const weldWheelHub = (
+      axleRingStart: number,
+      wheelBase: number,
+      hubX: number,
+      cy: number,
+      cz: number,
+      isLeft: boolean,
+    ) => {
+      const hubCenter = positions.length / 3;
+      positions.push(hubX, cy, cz);
+      normals.push(isLeft ? 1 : -1, 0, 0);
+      uvs.push(0.5, 0.5);
+      // Inner wheel cylinder ring is rx=6 for left wheels (x = x1 = -0.56/-0.62), rx=0 for right wheels (x = x0 = +0.56/+0.62).
+      const innerRingStart = wheelBase + (isLeft ? 6 * 32 : 0);
+      for (let s = 0; s < 32; s++) {
+        const a = innerRingStart + s;
+        const b = innerRingStart + ((s + 1) % 32);
+        if (isLeft) indices.push(hubCenter, a, b);
+        else indices.push(hubCenter, b, a);
+      }
+      for (let s = 0; s < 16; s++) {
+        const a = axleRingStart + s;
+        const b = axleRingStart + ((s + 1) % 16);
+        if (isLeft) indices.push(a, hubCenter, b);
+        else indices.push(a, b, hubCenter);
+      }
+    };
+    weldWheelHub(frontAxle, fl, -0.60, 0.31, -0.82, true);
+    weldWheelHub(frontAxle + 6 * 16, fr, 0.60, 0.31, -0.82, false);
+    weldWheelHub(rearAxle, rl, -0.66, 0.33, 0.88, true);
+    weldWheelHub(rearAxle + 6 * 16, rr, 0.66, 0.33, 0.88, false);
   }
 
   let minX = Infinity, minY = Infinity, minZ = Infinity;
@@ -1232,6 +1261,93 @@ it("auto-separates fused open-wheel articulated-vehicle GLBs via cylindrical fal
       },
     });
     await expect(readFile(path.join(root, "assets/models/closed-block.glb"))).rejects.toMatchObject({ code: "ENOENT" });
+
+    // Round 3 P1-5: Unknown optional & required primitive extensions MUST fail closed BEFORE
+    // optimizeGlbZeroBlender strips them — never writing a stripped runtime GLB, and preserving
+    // byte-identical original GLB when recovered with assetUsage="source".
+    const injectPrimExt = (raw: Buffer, extName: string, required: boolean): Buffer => {
+      const jsonLen = raw.readUInt32LE(12);
+      const json = JSON.parse(raw.subarray(20, 20 + jsonLen).toString("utf8")) as {
+        extensionsUsed?: string[];
+        extensionsRequired?: string[];
+        meshes: Array<{ primitives: Array<{ extensions?: Record<string, unknown> }> }>;
+      };
+      json.extensionsUsed = [...(json.extensionsUsed ?? []), extName];
+      if (required) json.extensionsRequired = [...(json.extensionsRequired ?? []), extName];
+      json.meshes[0]!.primitives[0]!.extensions = {
+        ...(json.meshes[0]!.primitives[0]!.extensions ?? {}),
+        [extName]: { custom: true },
+      };
+      const nextJsonBuf = Buffer.from(JSON.stringify(json));
+      const jsonPad = Buffer.alloc((4 - (nextJsonBuf.length % 4)) % 4, 0x20);
+      const nextJsonChunk = Buffer.concat([nextJsonBuf, jsonPad]);
+      const binSection = raw.subarray(20 + jsonLen);
+      const header = Buffer.alloc(20);
+      header.write("glTF", 0, "ascii");
+      header.writeUInt32LE(2, 4);
+      header.writeUInt32LE(20 + nextJsonChunk.length + binSection.length, 8);
+      header.writeUInt32LE(nextJsonChunk.length, 12);
+      header.writeUInt32LE(0x4e4f534a, 16);
+      return Buffer.concat([header, nextJsonChunk, binSection]);
+    };
+
+    for (const [label, extName, required] of [
+      ["opt", "VENDOR_host_opt_ext", false],
+      ["req", "VENDOR_host_req_ext", true],
+    ] as const) {
+      const extKart = injectPrimExt(fusedKart, extName, required);
+      const opId = `op-ext-${label}`;
+      const extProviderResult = {
+        outcome: "completed" as const,
+        bytes: extKart,
+        mediaType: "model/gltf-binary" as const,
+        provider: "voxa3d",
+        model: "textured",
+        costUsd: 0.2,
+      };
+      const extCtx = {
+        workspaceDir: root,
+        ops,
+        mode: "execute" as const,
+        toolSurface: "unified" as const,
+        callbacks: {
+          generateModel3d: vi.fn(async () => extProviderResult),
+          resumeMediaOperation: vi.fn(async (_kind: string, operationId: string) => ({
+            kind: "model3d" as const,
+            operationId,
+            result: extProviderResult,
+          })),
+        },
+      };
+      const rtRes = await executeUnifiedHostTool(extCtx, "pressmake_asset", {
+        action: "generate_3d_model",
+        prompt: "Open-wheel kart with custom primitive extension",
+        assetProfile: "articulated-vehicle",
+        outputPath: `assets/models/ext-${label}.glb`,
+        operationId: opId,
+      });
+      expect(rtRes.ok, rtRes.text).toBe(false);
+      expect(rtRes.details).toMatchObject({
+        outcome: "game_asset_role_rejected",
+        workspaceFileWritten: false,
+        providerResultRetained: true,
+        unsupportedExtension: extName,
+        extensionReason: `unsupported-primitive-extension:${extName}`,
+      });
+      await expect(readFile(path.join(root, `assets/models/ext-${label}.glb`))).rejects.toMatchObject({ code: "ENOENT" });
+
+      // Recovering the retained receipt to art-source/ writes exact untouched original bytes with extension intact.
+      const srcRes = await executeUnifiedHostTool(extCtx, "pressmake_asset", {
+        action: "resume_media",
+        kind: "model3d",
+        operationId: opId,
+        assetUsage: "source",
+        outputPath: `art-source/ext-${label}.glb`,
+      });
+      expect(srcRes.ok, srcRes.text).toBe(true);
+      const recovered = await readFile(path.join(root, `art-source/ext-${label}.glb`));
+      expect(recovered.equals(extKart)).toBe(true);
+    }
   } finally {
     await rm(root, { recursive: true, force: true });
   }

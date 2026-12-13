@@ -516,10 +516,11 @@ export async function buildFusedOpenWheelVehicleGlb(opts: {
   pushPart(() => pushBoxPart(acc, -0.52, 0.36, 0.03, 0.24, 0.40, 0.94, [0.85, 0.14, 0.12, 1], 2, 4));
   pushPart(() => pushBoxPart(acc, 0.52, 0.36, 0.03, 0.24, 0.40, 0.94, [0.85, 0.14, 0.12, 1], 2, 4));
   // Physical through-axles connecting chassis core straight into all four wheel inner hubs.
+  // Front inner hub center sits at |x| = 0.72 - 0.16*0.76 = 0.5984; rear sits at |x| = 0.79 - 0.17*0.76 = 0.6608.
   const frontAxleStart = acc.positions.length / 3;
-  pushPart(() => pushCylinderXPart(acc, -0.66, 0.66, 0.31, -0.82, 0.05, 16, 4));
+  pushPart(() => pushCylinderXPart(acc, -0.594, 0.594, 0.31, -0.82, 0.05, 16, 6));
   const rearAxleStart = acc.positions.length / 3;
-  pushPart(() => pushCylinderXPart(acc, -0.72, 0.72, 0.33, 0.88, 0.05, 16, 4));
+  pushPart(() => pushCylinderXPart(acc, -0.654, 0.654, 0.33, 0.88, 0.05, 16, 6));
   // Four protruding open cylindrical wheels (FL, FR, RL, RR).
   const flStart = acc.positions.length / 3;
   pushPart(() => pushRoundedTireMesh(acc, -0.72, 0.31, -0.82, 0.31, 0.32, 32));
@@ -531,15 +532,37 @@ export async function buildFusedOpenWheelVehicleGlb(opts: {
   pushPart(() => pushRoundedTireMesh(acc, 0.79, 0.33, 0.88, 0.33, 0.34, 32));
 
   // Fuse chassis, sidepods, axles, and all four wheels into ONE connected topological component
-  // via tiny local inner-hub weld bridges (strictly on the inner wheel bead/axle neck, r<=0.52R, xFrac<=0.35).
+  // via concentric inner-hub axle joints (r = 0.05m <= 0.16R, centroid offset = 0, xFrac <= 0.12).
   for (let i = 1; i < 6; i++) {
     acc.indices.push(0, partStarts[i]!, 1);
   }
-  // profile[7] is the +X inner bead for left wheels; profile[0] is the -X inner bead for right wheels.
-  acc.indices.push(frontAxleStart, flStart + 7, frontAxleStart + 1);
-  acc.indices.push(frontAxleStart + 4 * 16, frStart, frontAxleStart + 4 * 16 + 1);
-  acc.indices.push(rearAxleStart, rlStart + 7, rearAxleStart + 1);
-  acc.indices.push(rearAxleStart + 4 * 16, rrStart, rearAxleStart + 4 * 16 + 1);
+  const weldAxleToWheelHub = (
+    axleRingStart: number,
+    wheelStart: number,
+    isLeftWheel: boolean,
+  ) => {
+    // In pushRoundedTireMesh(..., radialSegments=32):
+    // tread vertices occupy [0 .. 33*8-1] = 264 verts (profile[0] is -X bead, profile[7] is +X bead);
+    // side=-1 hub disc starts at +264 (centerIdx=+264, ring=+265..+297);
+    // side=+1 hub disc starts at +298 (centerIdx=+298, ring=+299..+331).
+    const innerHubCenter = wheelStart + (isLeftWheel ? 298 : 264);
+    const innerHubRing0 = innerHubCenter + 1;
+    const innerBead0 = wheelStart + (isLeftWheel ? 7 : 0);
+    const innerBead1 = innerBead0 + 8;
+    // Manifold radial spoke bridge strictly inside the wheel connecting inner hub disc to tire bead.
+    acc.indices.push(innerHubRing0, innerBead0, innerBead1);
+    // Watertight 16-segment concentric axle-to-hub cone around the wheel axis (r = 0.05m).
+    for (let s = 0; s < 16; s++) {
+      const a = axleRingStart + s;
+      const b = axleRingStart + ((s + 1) % 16);
+      if (isLeftWheel) acc.indices.push(a, innerHubCenter, b);
+      else acc.indices.push(a, b, innerHubCenter);
+    }
+  };
+  weldAxleToWheelHub(frontAxleStart, flStart, true);
+  weldAxleToWheelHub(frontAxleStart + 6 * 16, frStart, false);
+  weldAxleToWheelHub(rearAxleStart, rlStart, true);
+  weldAxleToWheelHub(rearAxleStart + 6 * 16, rrStart, false);
 
   const prim = addAccumulatorPrimitive(doc, acc, mat, {
     includeTangent: opts.includeTangent ?? true,

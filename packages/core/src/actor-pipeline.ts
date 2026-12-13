@@ -46,9 +46,11 @@ import {
 import {
   attachStationaryAxleBridgesToDocument,
   buildWheelFitFromDetectedNodes,
+  estimateVehicleWheelFitFromBounds,
   estimateVehicleWheelFitFromDoc,
   findGlbWheelNodes,
   fitOuterTireCircleYZ,
+  inspectGlbPrimitiveExtensions,
   inspectVehicleWheelAxleConnectivity,
   measureWheelSpinEccentricity,
   separateFusedOpenWheelsCylindrical,
@@ -57,6 +59,7 @@ import {
   type ActorWheelFitEntry,
   type AttachStationaryAxleBridgesOptions,
   type AttachStationaryAxleBridgesResult,
+  type GlbPrimitiveExtensionAudit,
   type OuterTireCircleFit,
   type SeparateFusedOpenWheelsOptions,
   type SeparateFusedOpenWheelsResult,
@@ -74,8 +77,10 @@ import {
 export {
   attachStationaryAxleBridgesToDocument,
   buildWheelFitFromDetectedNodes,
+  estimateVehicleWheelFitFromBounds,
   estimateVehicleWheelFitFromDoc,
   fitOuterTireCircleYZ,
+  inspectGlbPrimitiveExtensions,
   inspectVehicleWheelAxleConnectivity,
   measureWheelSpinEccentricity,
   separateFusedOpenWheelsCylindrical,
@@ -84,6 +89,7 @@ export {
   type ActorWheelFitEntry,
   type AttachStationaryAxleBridgesOptions,
   type AttachStationaryAxleBridgesResult,
+  type GlbPrimitiveExtensionAudit,
   type OuterTireCircleFit,
   type SeparateFusedOpenWheelsOptions,
   type SeparateFusedOpenWheelsResult,
@@ -1131,6 +1137,8 @@ export async function processActorGlbInWorkspace(options: ProcessActorGlbOptions
   const inputDracoCoverage = inspectGlbDracoCoverage(input);
   const inputHasDraco = inputDracoCoverage.compressedPrimitives > 0 || inspection.extensionsUsed?.includes("KHR_draco_mesh_compression") === true;
   const inputFullDraco = inputDracoCoverage.fullCoverage;
+  const rawExtAudit = inspectGlbPrimitiveExtensions(input);
+  const hasUnsupportedExtension = Boolean(rawExtAudit.unsupportedExtension && rawExtAudit.reason);
   let previousLocalRig: ActorContractFile | undefined;
   let embeddedCloudRig: { clipMap?: Record<string, string> } | undefined;
   if (inspection.hasSkinningAttributes) {
@@ -1328,7 +1336,13 @@ export async function processActorGlbInWorkspace(options: ProcessActorGlbOptions
     (autoRig || options.landmarkOverrides !== undefined),
   );
 
-  if (needsProcessing) {
+  if (hasUnsupportedExtension) {
+    warnings.push(
+      `Preserved original GLB bytes without WASM optimization or wheel separation (${rawExtAudit.reason}).`,
+    );
+  }
+
+  if (needsProcessing && !hasUnsupportedExtension) {
     let handledByLocalAutoRig = false;
     if (wantsLocalAutoRig) {
       // Tier 2 · Zero-Blender local auto-rigging: simplify static mesh first only when explicitly over budget.
@@ -1604,6 +1618,22 @@ export async function processActorGlbInWorkspace(options: ProcessActorGlbOptions
         vehicleCenter,
         wheels: rigMeta.wheelBounds,
       });
+    } else if (hasUnsupportedExtension && rawExtAudit.reason) {
+      const extReason = rawExtAudit.reason;
+      wheelFit = estimateVehicleWheelFitFromBounds(inspection.bounds, inputSha256, extReason);
+      wheelSeparationSummary = {
+        status: "rejected-geometry",
+        separated: false,
+        wheelNodes: [],
+        wheelNodeIndices: [],
+        wheelFit,
+        inputTriangles,
+        outputTriangles: inputTriangles,
+        texturesPreserved: true,
+        maxSurfaceDeviation: 0,
+        dracoCoverage: inputDracoCoverage,
+        reason: extReason,
+      };
     } else if (!hasDeformation && inspection.geometryVerified !== false && inspection.triangleCount >= 16) {
       const canAttemptSeparation =
         options.detachWheels !== false &&
@@ -1658,7 +1688,7 @@ export async function processActorGlbInWorkspace(options: ProcessActorGlbOptions
     throw new Error(`Processed actor did not meet its file byte budget: ${bytes.length} bytes, limit ${defaultBudget.maxBytes}`);
   }
   const outputDeforming = inspection.skinCount > 0 || inspection.hasSkinningAttributes || inspection.hasMorphTargets;
-  if (requireDraco && !outputDeforming && !inspectGlbDracoCoverage(bytes).fullCoverage) {
+  if (requireDraco && !outputDeforming && !hasUnsupportedExtension && !inspectGlbDracoCoverage(bytes).fullCoverage) {
     throw new Error("Processed actor failed required Draco compression coverage check");
   }
   if (sourceTextures) {

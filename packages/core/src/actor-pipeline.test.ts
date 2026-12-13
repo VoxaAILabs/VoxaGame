@@ -1748,3 +1748,69 @@ it("preserves articulated 4-wheel detection on Draco GLBs whose parent or wheel 
   expect(res.contract.wheelFit?.source).toBe("glb-wheel-nodes");
   expect(res.metrics.dracoCoverage.fullCoverage).toBe(true);
 }, 30_000);
+
+it("preserves original untouched bytes fail-closed when actor input carries unknown optional or required primitive extensions (Round 3 P1-5)", async () => {
+  const ws = await mkdtemp(path.join(os.tmpdir(), "pm-actor-unknown-prim-ext-"));
+  tempDirs.push(ws);
+  await mkdir(path.join(ws, "art-source"), { recursive: true });
+  const baseKart = await buildFusedOpenWheelVehicleGlb({ draco: false, includeTextures: true });
+
+  const injectPrimExt = (raw: Buffer, extName: string, required: boolean): Buffer => {
+    const jsonLen = raw.readUInt32LE(12);
+    const json = JSON.parse(raw.subarray(20, 20 + jsonLen).toString("utf8")) as {
+      extensionsUsed?: string[];
+      extensionsRequired?: string[];
+      meshes: Array<{ primitives: Array<{ extensions?: Record<string, unknown> }> }>;
+    };
+    json.extensionsUsed = [...(json.extensionsUsed ?? []), extName];
+    if (required) json.extensionsRequired = [...(json.extensionsRequired ?? []), extName];
+    json.meshes[0]!.primitives[0]!.extensions = {
+      ...(json.meshes[0]!.primitives[0]!.extensions ?? {}),
+      [extName]: { tag: required ? "req" : "opt" },
+    };
+    const nextJsonBuf = Buffer.from(JSON.stringify(json));
+    const jsonPad = Buffer.alloc((4 - (nextJsonBuf.length % 4)) % 4, 0x20);
+    const nextJsonChunk = Buffer.concat([nextJsonBuf, jsonPad]);
+    const binSection = raw.subarray(20 + jsonLen);
+    const header = Buffer.alloc(20);
+    header.write("glTF", 0, "ascii");
+    header.writeUInt32LE(2, 4);
+    header.writeUInt32LE(20 + nextJsonChunk.length + binSection.length, 8);
+    header.writeUInt32LE(nextJsonChunk.length, 12);
+    header.writeUInt32LE(0x4e4f534a, 16);
+    return Buffer.concat([header, nextJsonChunk, binSection]);
+  };
+
+  for (const [label, extName, required] of [
+    ["optional", "VENDOR_custom_opt_prim_ext", false],
+    ["required", "VENDOR_custom_req_prim_ext", true],
+  ] as const) {
+    const inputGlb = injectPrimExt(baseKart, extName, required);
+    const inRel = `art-source/kart_${label}.glb`;
+    const outRel = `assets/models/kart_${label}.glb`;
+    await writeFile(path.join(ws, inRel), inputGlb);
+
+    const res = await processActorGlbInWorkspace({
+      workspaceDir: ws,
+      inputRelPath: inRel,
+      outputRelPath: outRel,
+      role: "vehicle_prop",
+      budgetTier: "hero",
+    });
+    expect(res.ok).toBe(true);
+    expect(res.readyForAnimation).toBe(false);
+    expect(res.outputSha256).toBe(sha256Hex(inputGlb));
+    expect(res.wheelSeparation?.separated).toBe(false);
+    expect(res.wheelSeparation?.status).toBe("rejected-geometry");
+    expect(res.wheelSeparation?.reason).toBe(`unsupported-primitive-extension:${extName}`);
+    expect(res.warnings.join(" ")).toContain(`unsupported-primitive-extension:${extName}`);
+
+    const outBytes = await readFile(path.join(ws, outRel));
+    expect(outBytes.equals(inputGlb)).toBe(true);
+    const outJsonLen = outBytes.readUInt32LE(12);
+    const outJson = JSON.parse(outBytes.subarray(20, 20 + outJsonLen).toString("utf8")) as {
+      meshes: Array<{ primitives: Array<{ extensions?: Record<string, unknown> }> }>;
+    };
+    expect(outJson.meshes[0]!.primitives[0]!.extensions?.[extName]).toBeDefined();
+  }
+}, 30_000);

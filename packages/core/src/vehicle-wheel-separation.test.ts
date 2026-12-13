@@ -1,4 +1,4 @@
-import { Document, NodeIO } from "@gltf-transform/core";
+import { Document, NodeIO, type Primitive } from "@gltf-transform/core";
 import { KHRDracoMeshCompression, KHRMaterialsVariants, type MappingList } from "@gltf-transform/extensions";
 import { sha256Hex } from "@pressmake/protocol/node";
 import { describe, expect, it } from "vitest";
@@ -1188,5 +1188,497 @@ describe("Zero-Blender discrete connected-component four-wheel vehicle separatio
     expect(ovalRes.separated).toBe(false);
     expect(ovalRes.bytes.equals(overlyOval)).toBe(true);
     expect(ovalRes.fallbackReason).toMatch(/wheel-eccentricity-failed|outer-circle-fit-failed/);
+  }, 30_000);
+
+  it("rejects 0.52R inner-bead welded fenders and X=0.961m flat circular wheel caps with exact diagnostic codes (Round 3 P1-1)", async () => {
+    const { io, dracoEncoder } = await createConfiguredNodeIO(true);
+    const encodeDraco = async (doc: Document): Promise<Buffer> => {
+      const scope = scopeDracoEncoder(dracoEncoder as object);
+      io.registerDependencies({ "draco3d.encoder": scope.binding });
+      try {
+        const { draco } = await import("@gltf-transform/functions");
+        await doc.transform(draco({ quantizePosition: 16, quantizeNormal: 12, quantizeTexcoord: 16, quantizeGeneric: 16 }));
+        return Buffer.from(await io.writeBinary(doc));
+      } finally {
+        scope.release();
+      }
+    };
+    const appendGeometry = (
+      prim: Primitive,
+      extraVerts: readonly [number, number, number][],
+      extraTris: readonly [number, number, number][],
+    ) => {
+      const posAcc = prim.getAttribute("POSITION")!;
+      const normAcc = prim.getAttribute("NORMAL")!;
+      const uvAcc = prim.getAttribute("TEXCOORD_0")!;
+      const tanAcc = prim.getAttribute("TANGENT");
+      const colAcc = prim.getAttribute("COLOR_0");
+      const idxAcc = prim.getIndices()!;
+      const oldCount = posAcc.getCount();
+      const nextCount = oldCount + extraVerts.length;
+
+      const nextPos = new Float32Array(nextCount * 3);
+      nextPos.set(posAcc.getArray() as Float32Array);
+      const nextNorm = new Float32Array(nextCount * 3);
+      nextNorm.set(normAcc.getArray() as Float32Array);
+      const nextUv = new Float32Array(nextCount * 2);
+      nextUv.set(uvAcc.getArray() as Float32Array);
+      for (let i = 0; i < extraVerts.length; i++) {
+        const [x, y, z] = extraVerts[i]!;
+        nextPos[(oldCount + i) * 3] = x;
+        nextPos[(oldCount + i) * 3 + 1] = y;
+        nextPos[(oldCount + i) * 3 + 2] = z;
+        nextNorm[(oldCount + i) * 3] = 1;
+        nextUv[(oldCount + i) * 2] = 0.5;
+        nextUv[(oldCount + i) * 2 + 1] = 0.5;
+      }
+      posAcc.setArray(nextPos);
+      normAcc.setArray(nextNorm);
+      uvAcc.setArray(nextUv);
+      if (tanAcc) {
+        const nextTan = new Float32Array(nextCount * 4);
+        nextTan.set(tanAcc.getArray() as Float32Array);
+        for (let i = 0; i < extraVerts.length; i++) {
+          nextTan[(oldCount + i) * 4 + 2] = 1;
+          nextTan[(oldCount + i) * 4 + 3] = 1;
+        }
+        tanAcc.setArray(nextTan);
+      }
+      if (colAcc) {
+        const nextCol = new Float32Array(nextCount * 4);
+        nextCol.set(colAcc.getArray() as Float32Array);
+        for (let i = 0; i < extraVerts.length; i++) {
+          nextCol[(oldCount + i) * 4 + 3] = 1;
+        }
+        colAcc.setArray(nextCol);
+      }
+      const oldIdx = Array.from(idxAcc.getArray() as Uint16Array | Uint32Array);
+      for (const [a, b, c] of extraTris) oldIdx.push(a, b, c);
+      idxAcc.setArray(new Uint32Array(oldIdx));
+      return oldCount;
+    };
+
+    const baseKart = await buildFusedOpenWheelVehicleGlb({ draco: false, includeTextures: true });
+
+    // Repro 1: 2-triangle stationary fender welded to RR's inner tire bead (X ≈ 0.6404m, r = 0.52R = 0.1716m).
+    const innerFenderDoc = await io.readBinary(baseKart);
+    const innerFenderPrim = innerFenderDoc.getRoot().listMeshes()[0]!.listPrimitives()[0]!;
+    const posAcc = innerFenderPrim.getAttribute("POSITION")!;
+    const rrCy = 0.33;
+    const rrCz = 0.88;
+    const innerBeadVerts: number[] = [];
+    const tmp = [0, 0, 0];
+    for (let i = 0; i < posAcc.getCount(); i++) {
+      posAcc.getElement(i, tmp);
+      const r = Math.hypot(tmp[1]! - rrCy, tmp[2]! - rrCz);
+      if (tmp[0]! > 0.63 && tmp[0]! < 0.65 && Math.abs(r - 0.33 * 0.52) < 0.01 && tmp[1]! > rrCy + 0.10) {
+        innerBeadVerts.push(i);
+        if (innerBeadVerts.length >= 2) break;
+      }
+    }
+    expect(innerBeadVerts).toHaveLength(2);
+    const ifBase = posAcc.getCount();
+    appendGeometry(
+      innerFenderPrim,
+      [
+        [0.44, rrCy + 0.22, rrCz - 0.08],
+        [0.44, rrCy + 0.22, rrCz + 0.08],
+      ],
+      [
+        [innerBeadVerts[0]!, ifBase, ifBase + 1],
+        [innerBeadVerts[0]!, ifBase + 1, innerBeadVerts[1]!],
+      ],
+    );
+    const innerFenderGlb = await encodeDraco(innerFenderDoc);
+    const innerFenderRes = await separateVehicleWheelsZeroBlender(innerFenderGlb, { draco: true, requireDraco: true });
+    expect(innerFenderRes.separated).toBe(false);
+    expect(innerFenderRes.status).toBe("fused-unseparable");
+    expect(innerFenderRes.bytes.equals(innerFenderGlb)).toBe(true);
+    expect(innerFenderRes.fallbackReason).toBe("non-axle-wheel-weld-seam-RR");
+
+    // Repro 2: Opaque flat circular wheel cap at X = 0.961m, R = 0.322m covering ~95% of RR's outer projection.
+    const capDoc = await io.readBinary(baseKart);
+    const capPrim = capDoc.getRoot().listMeshes()[0]!.listPrimitives()[0]!;
+    const capSegs = 24;
+    const capVerts: [number, number, number][] = [[0.961, rrCy, rrCz]];
+    for (let s = 0; s < capSegs; s++) {
+      const th = (s / capSegs) * Math.PI * 2;
+      capVerts.push([0.961, rrCy + Math.sin(th) * 0.322, rrCz + Math.cos(th) * 0.322]);
+    }
+    const capBase = capPrim.getAttribute("POSITION")!.getCount();
+    const capTris: [number, number, number][] = [];
+    for (let s = 0; s < capSegs; s++) {
+      const a = capBase + 1 + s;
+      const b = capBase + 1 + ((s + 1) % capSegs);
+      capTris.push([capBase, a, b]);
+    }
+    capTris.push([0, capBase, 1]); // Weld flat cap to chassis
+    appendGeometry(capPrim, capVerts, capTris);
+    const capGlb = await encodeDraco(capDoc);
+    const capRes = await separateVehicleWheelsZeroBlender(capGlb, { draco: true, requireDraco: true });
+    expect(capRes.separated).toBe(false);
+    expect(capRes.status).toBe("fused-unseparable");
+    expect(capRes.bytes.equals(capGlb)).toBe(true);
+    expect(capRes.fallbackReason).toBe("outer-wheel-occluded-by-shell-RR");
+  }, 30_000);
+
+  it("retains an independent-material 0.88R five-spoke alloy rim inside Wheel_RR instead of kicking it to the chassis (Round 3 P1-2)", async () => {
+    const { io } = await createConfiguredNodeIO(false);
+    const baseKart = await buildFusedOpenWheelVehicleGlb({ draco: false, includeTextures: true });
+
+    for (const rimX of [0.918, 0.86] as const) {
+      const doc = await io.readBinary(baseKart);
+      const buf = doc.getRoot().listBuffers()[0] ?? doc.createBuffer();
+      const alloyMat = doc
+        .createMaterial("AlloyRim")
+        .setBaseColorFactor([0.82, 0.85, 0.9, 1])
+        .setMetallicFactor(0.92)
+        .setRoughnessFactor(0.2);
+
+      // Build a 5-spoke concentric alloy rim (outer radius 0.29m = 0.88R, inner hub 0.06m) on RR (cy=0.33, cz=0.88).
+      const rrCy = 0.33;
+      const rrCz = 0.88;
+      const rimPositions: number[] = [];
+      const rimNormals: number[] = [];
+      const rimUvs: number[] = [];
+      const rimIndices: number[] = [];
+      const pushVert = (x: number, y: number, z: number) => {
+        const idx = rimPositions.length / 3;
+        rimPositions.push(x, y, z);
+        rimNormals.push(1, 0, 0);
+        rimUvs.push(0.5 + (z - rrCz), 0.5 + (y - rrCy));
+        return idx;
+      };
+      // Outer annular rim lip (r = 0.255..0.290m, 20 segments = 40 tris)
+      const segs = 20;
+      const rIn = 0.255;
+      const rOut = 0.29;
+      const lipBase = rimPositions.length / 3;
+      for (let s = 0; s < segs; s++) {
+        const th = (s / segs) * Math.PI * 2;
+        pushVert(rimX, rrCy + Math.sin(th) * rIn, rrCz + Math.cos(th) * rIn);
+        pushVert(rimX, rrCy + Math.sin(th) * rOut, rrCz + Math.cos(th) * rOut);
+      }
+      for (let s = 0; s < segs; s++) {
+        const sn = (s + 1) % segs;
+        const a0 = lipBase + s * 2;
+        const a1 = a0 + 1;
+        const b0 = lipBase + sn * 2;
+        const b1 = b0 + 1;
+        rimIndices.push(a0, a1, b1, a0, b1, b0);
+      }
+      // 5 radial spokes connecting central hub boss (r = 0.06m) to outer rim lip (r = 0.26m)
+      const hubCenter = pushVert(rimX, rrCy, rrCz);
+      for (let sp = 0; sp < 5; sp++) {
+        const th = (sp / 5) * Math.PI * 2;
+        const perpY = Math.cos(th) * 0.018;
+        const perpZ = -Math.sin(th) * 0.018;
+        const dirY = Math.sin(th);
+        const dirZ = Math.cos(th);
+        const p0 = pushVert(rimX, rrCy + dirY * 0.05 + perpY, rrCz + dirZ * 0.05 + perpZ);
+        const p1 = pushVert(rimX, rrCy + dirY * 0.05 - perpY, rrCz + dirZ * 0.05 - perpZ);
+        const p2 = pushVert(rimX, rrCy + dirY * 0.26 - perpY, rrCz + dirZ * 0.26 - perpZ);
+        const p3 = pushVert(rimX, rrCy + dirY * 0.26 + perpY, rrCz + dirZ * 0.26 + perpZ);
+        rimIndices.push(hubCenter, p0, p1, p0, p3, p2, p0, p2, p1);
+      }
+
+      const expectedRimTris = rimIndices.length / 3;
+      const rimPrim = doc
+        .createPrimitive()
+        .setMaterial(alloyMat)
+        .setAttribute("POSITION", doc.createAccessor().setType("VEC3").setArray(new Float32Array(rimPositions)).setBuffer(buf))
+        .setAttribute("NORMAL", doc.createAccessor().setType("VEC3").setArray(new Float32Array(rimNormals)).setBuffer(buf))
+        .setAttribute("TEXCOORD_0", doc.createAccessor().setType("VEC2").setArray(new Float32Array(rimUvs)).setBuffer(buf))
+        .setIndices(doc.createAccessor().setType("SCALAR").setArray(new Uint16Array(rimIndices)).setBuffer(buf));
+      doc.getRoot().listMeshes()[0]!.addPrimitive(rimPrim);
+
+      const inputGlb = Buffer.from(await io.writeBinary(doc));
+      const res = await separateVehicleWheelsZeroBlender(inputGlb, { draco: true, requireDraco: true });
+      expect(res.separated, `rimX=${rimX} failed: ${res.reason}`).toBe(true);
+      expect(res.separationMethod).toBe("cylindrical-open-wheels");
+
+      const outDoc = await io.readBinary(res.bytes);
+      let rimTrisOnWheelRR = 0;
+      let rimTrisOnChassis = 0;
+      for (const node of outDoc.getRoot().listNodes()) {
+        const mesh = node.getMesh();
+        if (!mesh) continue;
+        for (const prim of mesh.listPrimitives()) {
+          if (prim.getMaterial()?.getName() !== "AlloyRim") continue;
+          const triCount = Math.floor((prim.getIndices()?.getCount() ?? 0) / 3);
+          if (node.getName() === "Wheel_RR") rimTrisOnWheelRR += triCount;
+          else rimTrisOnChassis += triCount;
+        }
+      }
+      expect(rimTrisOnWheelRR).toBe(expectedRimTris);
+      expect(rimTrisOnChassis).toBe(0);
+    }
+  }, 30_000);
+
+  it("keeps static axle weld seam <1mm, preserves NORMAL/TANGENT orthogonality, and reports truthful deviation under 3.8% oval micro-circularization (Round 3 P1-3)", async () => {
+    const { io } = await createConfiguredNodeIO(false);
+    const baseKart = await buildFusedOpenWheelVehicleGlb({
+      draco: false,
+      includeTextures: true,
+      includeTangent: true,
+    });
+    const doc = await io.readBinary(baseKart);
+    const prim = doc.getRoot().listMeshes()[0]!.listPrimitives()[0]!;
+    const posAcc = prim.getAttribute("POSITION")!;
+    const posArr = posAcc.getArray() as Float32Array;
+    const normAcc = prim.getAttribute("NORMAL")!;
+    const normArr = normAcc.getArray() as Float32Array;
+    const tanAcc = prim.getAttribute("TANGENT")!;
+    const tanArr = tanAcc.getArray() as Float32Array;
+
+    // Make RL & RR 3.8% oval around (0.33, 0.88) while keeping initial N and T orthonormal.
+    const syIn = 1.019;
+    const szIn = 1 / 1.019;
+    for (let i = 0; i < posAcc.getCount(); i++) {
+      const x = posArr[i * 3]!;
+      const y = posArr[i * 3 + 1]!;
+      const z = posArr[i * 3 + 2]!;
+      if (Math.abs(x) >= 0.60 && z >= 0.50 && Math.hypot(y - 0.33, z - 0.88) <= 0.35) {
+        posArr[i * 3 + 1] = 0.33 + (y - 0.33) * syIn;
+        posArr[i * 3 + 2] = 0.88 + (z - 0.88) * szIn;
+        const nx = normArr[i * 3]!;
+        const ny = normArr[i * 3 + 1]! / syIn;
+        const nz = normArr[i * 3 + 2]! / szIn;
+        const nLen = Math.hypot(nx, ny, nz) || 1;
+        normArr[i * 3] = nx / nLen;
+        normArr[i * 3 + 1] = ny / nLen;
+        normArr[i * 3 + 2] = nz / nLen;
+        let tx = tanArr[i * 4]!;
+        let ty = tanArr[i * 4 + 1]! * syIn;
+        let tz = tanArr[i * 4 + 2]! * szIn;
+        const dot = tx * normArr[i * 3]! + ty * normArr[i * 3 + 1]! + tz * normArr[i * 3 + 2]!;
+        tx -= dot * normArr[i * 3]!;
+        ty -= dot * normArr[i * 3 + 1]!;
+        tz -= dot * normArr[i * 3 + 2]!;
+        const tLen = Math.hypot(tx, ty, tz) || 1;
+        tanArr[i * 4] = tx / tLen;
+        tanArr[i * 4 + 1] = ty / tLen;
+        tanArr[i * 4 + 2] = tz / tLen;
+      }
+    }
+    posAcc.setArray(posArr);
+    normAcc.setArray(normArr);
+    tanAcc.setArray(tanArr);
+    const ovalInput = Buffer.from(await io.writeBinary(doc));
+
+    const res = await separateVehicleWheelsZeroBlender(ovalInput, { draco: true, requireDraco: true });
+    expect(res.separated, res.reason).toBe(true);
+    expect(res.separationMethod).toBe("cylindrical-open-wheels");
+    expect(res.dracoCoverage.fullCoverage).toBe(true);
+    // Truthful maxSurfaceDeviation must reflect the real tread micro-circularization (~6mm), never fake 0!
+    expect(res.maxSurfaceDeviation).toBeGreaterThan(0.002);
+
+    const outDoc = await io.readBinary(res.bytes);
+    const outNodes = outDoc.getRoot().listNodes();
+    const wheelIdxSet = new Set(res.wheelNodeIndices);
+    const chassisWorld: number[] = [];
+    const tmp = [0, 0, 0];
+    for (let i = 0; i < outNodes.length; i++) {
+      if (wheelIdxSet.has(i)) continue;
+      const m = outNodes[i]!.getMesh();
+      if (!m) continue;
+      const wm = outNodes[i]!.getWorldMatrix();
+      for (const p of m.listPrimitives()) {
+        const pos = p.getAttribute("POSITION")!;
+        for (let vi = 0; vi < pos.getCount(); vi++) {
+          pos.getElement(vi, tmp);
+          chassisWorld.push(
+            wm[0]! * tmp[0]! + wm[4]! * tmp[1]! + wm[8]! * tmp[2]! + wm[12]!,
+            wm[1]! * tmp[0]! + wm[5]! * tmp[1]! + wm[9]! * tmp[2]! + wm[13]!,
+            wm[2]! * tmp[0]! + wm[6]! * tmp[1]! + wm[10]! * tmp[2]! + wm[14]!,
+          );
+        }
+      }
+    }
+
+    // Verify every wheel: <1mm static axle seam gap, continuous 360 drift <10mm, and max |N·T| at Draco floor (<0.005).
+    for (const slot of ["FL", "FR", "RL", "RR"] as const) {
+      const wheelNode = outNodes.find((n) => n.getName() === `Wheel_${slot}`)!;
+      const wm = wheelNode.getWorldMatrix();
+      const localPts: number[] = [];
+      let maxAbsNT = 0;
+      let minAxleSeamGap = Infinity;
+      const nTmp = [0, 0, 0];
+      const tTmp = [0, 0, 0, 1];
+      for (const p of wheelNode.getMesh()!.listPrimitives()) {
+        const pos = p.getAttribute("POSITION")!;
+        const norm = p.getAttribute("NORMAL")!;
+        const tan = p.getAttribute("TANGENT")!;
+        expect(tan).not.toBeNull();
+        for (let vi = 0; vi < pos.getCount(); vi++) {
+          pos.getElement(vi, tmp);
+          localPts.push(tmp[0]!, tmp[1]!, tmp[2]!);
+          norm.getElement(vi, nTmp);
+          tan.getElement(vi, tTmp);
+          const dot = Math.abs(nTmp[0]! * tTmp[0]! + nTmp[1]! * tTmp[1]! + nTmp[2]! * tTmp[2]!);
+          if (dot > maxAbsNT) maxAbsNT = dot;
+
+          // Check axle ring vertices (r < 0.08m) against decoded chassis axle vertices.
+          if (Math.hypot(tmp[1]!, tmp[2]!) < 0.08) {
+            const wx = wm[0]! * tmp[0]! + wm[4]! * tmp[1]! + wm[8]! * tmp[2]! + wm[12]!;
+            const wy = wm[1]! * tmp[0]! + wm[5]! * tmp[1]! + wm[9]! * tmp[2]! + wm[13]!;
+            const wz = wm[2]! * tmp[0]! + wm[6]! * tmp[1]! + wm[10]! * tmp[2]! + wm[14]!;
+            for (let cj = 0; cj < chassisWorld.length; cj += 3) {
+              const d = Math.hypot(wx - chassisWorld[cj]!, wy - chassisWorld[cj + 1]!, wz - chassisWorld[cj + 2]!);
+              if (d < minAxleSeamGap) minAxleSeamGap = d;
+            }
+          }
+        }
+      }
+      const spin = measureWheelSpinEccentricity(localPts, [0, 0, 0]);
+      expect(spin.minYDrift, `${slot} continuous drift`).toBeLessThan(0.01);
+      expect(spin.centerOffsetY).toBeLessThan(0.005);
+      expect(spin.centerOffsetZ).toBeLessThan(0.005);
+      expect(minAxleSeamGap, `${slot} decoded static axle seam gap`).toBeLessThan(0.001);
+      expect(maxAbsNT, `${slot} decoded max |N·T|`).toBeLessThan(0.005);
+    }
+  }, 30_000);
+
+  it("catches symmetric +/-2.5% 8-lobed tires via exact continuous 360-degree convex-hull drift with zero sampling blind spots (Round 3 P1-4)", async () => {
+    // 1. Direct unit check on synthetic 8-lobed tire (equal Y/Z spans, 0 wobble at 45-degree multiples, ~14.6mm real continuous drift).
+    const lobePts: number[] = [];
+    const R = 0.33;
+    for (let i = 0; i < 64; i++) {
+      const th = (i / 64) * Math.PI * 2;
+      const r = R * (1 + 0.025 * Math.cos(8 * th));
+      lobePts.push(0.79, 0.33 + Math.sin(th) * r, 0.88 + Math.cos(th) * r);
+    }
+    const lobeReport = measureWheelSpinEccentricity(lobePts, [0.79, 0.33, 0.88]);
+    expect(lobeReport.aspectDelta).toBeLessThan(0.001);
+    expect(lobeReport.minYDrift).toBeGreaterThan(0.013);
+    expect(lobeReport.maxYDrift).toBeGreaterThan(0.013);
+
+    // 2. End-to-end fused open-wheel kart with +/-2.5% 8-lobed rear tires MUST fail closed!
+    const { io } = await createConfiguredNodeIO(false);
+    const baseKart = await buildFusedOpenWheelVehicleGlb({ draco: false, includeTextures: false });
+    const doc = await io.readBinary(baseKart);
+    const prim = doc.getRoot().listMeshes()[0]!.listPrimitives()[0]!;
+    const posAcc = prim.getAttribute("POSITION")!;
+    const posArr = posAcc.getArray() as Float32Array;
+    for (let i = 0; i < posAcc.getCount(); i++) {
+      const x = posArr[i * 3]!;
+      const y = posArr[i * 3 + 1]!;
+      const z = posArr[i * 3 + 2]!;
+      if (Math.abs(x) >= 0.60 && z >= 0.50) {
+        const dy = y - 0.33;
+        const dz = z - 0.88;
+        const r = Math.hypot(dy, dz);
+        if (r > 0.20 && r <= 0.36) {
+          const th = Math.atan2(dy, dz);
+          const scale = 1 + 0.025 * Math.cos(8 * th);
+          posArr[i * 3 + 1] = 0.33 + dy * scale;
+          posArr[i * 3 + 2] = 0.88 + dz * scale;
+        }
+      }
+    }
+    posAcc.setArray(posArr);
+    const lobedGlb = Buffer.from(await io.writeBinary(doc));
+    const res = await separateVehicleWheelsZeroBlender(lobedGlb, { draco: true, requireDraco: true });
+    expect(res.separated).toBe(false);
+    expect(res.bytes.equals(lobedGlb)).toBe(true);
+    expect(res.fallbackReason).toMatch(/^wheel-eccentricity-failed-R[LR]$/);
+    const failedSlot = res.fallbackReason!.endsWith("RL") ? "RL" : "RR";
+    expect(res.wheelMetrics?.[failedSlot]?.minYDrift ?? 0).toBeGreaterThan(0.01);
+  }, 30_000);
+
+  it("reconciles mixed variant-mapped and unmapped primitives per fragment and rejects unknown required extensions without throwing (Round 3 P1-5)", async () => {
+    const { io } = await createConfiguredNodeIO(false);
+    const baseKart = await buildFusedOpenWheelVehicleGlb({ draco: false, includeTextures: true });
+    const doc = await io.readBinary(baseKart);
+    const buf = doc.getRoot().listBuffers()[0] ?? doc.createBuffer();
+
+    // Primitive 0 (chassis + tires) has KHR_materials_variants (Blue => BluePaint).
+    const variantsExt = doc.createExtension(KHRMaterialsVariants);
+    const blueVariant = variantsExt.createVariant("Blue");
+    const blueMat = doc.createMaterial("BluePaint").setBaseColorFactor([0.1, 0.3, 0.9, 1]);
+    const basePrim = doc.getRoot().listMeshes()[0]!.listPrimitives()[0]!;
+    basePrim.setExtension(
+      "KHR_materials_variants",
+      variantsExt.createMappingList().addMapping(variantsExt.createMapping().addVariant(blueVariant).setMaterial(blueMat)),
+    );
+
+    // Primitive 1 (independent concentric hubcap on RR, r=0.22m) has NO KHR_materials_variants.
+    const unmappedMat = doc.createMaterial("PlainChrome").setBaseColorFactor([0.85, 0.85, 0.88, 1]);
+    const hubPos: number[] = [0.915, 0.33, 0.88];
+    const hubNorm: number[] = [1, 0, 0];
+    const hubIdx: number[] = [];
+    for (let s = 0; s < 16; s++) {
+      const th = (s / 16) * Math.PI * 2;
+      hubPos.push(0.915, 0.33 + Math.sin(th) * 0.22, 0.88 + Math.cos(th) * 0.22);
+      hubNorm.push(1, 0, 0);
+      hubIdx.push(0, 1 + s, 1 + ((s + 1) % 16));
+    }
+    const unmappedPrim = doc
+      .createPrimitive()
+      .setMaterial(unmappedMat)
+      .setAttribute("POSITION", doc.createAccessor().setType("VEC3").setArray(new Float32Array(hubPos)).setBuffer(buf))
+      .setAttribute("NORMAL", doc.createAccessor().setType("VEC3").setArray(new Float32Array(hubNorm)).setBuffer(buf))
+      .setIndices(doc.createAccessor().setType("SCALAR").setArray(new Uint16Array(hubIdx)).setBuffer(buf));
+    doc.getRoot().listMeshes()[0]!.addPrimitive(unmappedPrim);
+
+    const mixedGlb = Buffer.from(await io.writeBinary(doc));
+    const mixedRes = await separateVehicleWheelsZeroBlender(mixedGlb, { draco: true, requireDraco: true });
+    expect(mixedRes.separated, mixedRes.reason).toBe(true);
+    const outDoc = await io.readBinary(mixedRes.bytes);
+    let mappedFragments = 0;
+    let unmappedFragments = 0;
+    for (const mesh of outDoc.getRoot().listMeshes()) {
+      for (const p of mesh.listPrimitives()) {
+        const ml = p.getExtension<MappingList>("KHR_materials_variants");
+        if (p.getMaterial()?.getName() === "PlainChrome") {
+          expect(ml).toBeNull();
+          unmappedFragments += 1;
+        } else {
+          expect(ml).not.toBeNull();
+          expect(ml!.listMappings()[0]!.getMaterial()?.getName()).toBe("BluePaint");
+          mappedFragments += 1;
+        }
+      }
+    }
+    expect(mappedFragments).toBe(5); // 1 chassis + 4 wheels from Primitive 0
+    expect(unmappedFragments).toBe(1); // 1 hubcap on Wheel_RR from Primitive 1
+
+    // Unknown REQUIRED primitive extension MUST fail closed cleanly (NEVER throw Missing required extension).
+    const rawFused = await buildFusedOpenWheelVehicleGlb({ draco: false, includeTextures: false });
+    const jsonLen = rawFused.readUInt32LE(12);
+    const rawJson = JSON.parse(rawFused.subarray(20, 20 + jsonLen).toString("utf8")) as {
+      extensionsUsed?: string[];
+      extensionsRequired?: string[];
+      meshes: Array<{ primitives: Array<{ extensions?: Record<string, unknown> }> }>;
+    };
+    rawJson.extensionsUsed = [...(rawJson.extensionsUsed ?? []), "VENDOR_required_prim_ext"];
+    rawJson.extensionsRequired = [...(rawJson.extensionsRequired ?? []), "VENDOR_required_prim_ext"];
+    rawJson.meshes[0]!.primitives[0]!.extensions = {
+      ...(rawJson.meshes[0]!.primitives[0]!.extensions ?? {}),
+      VENDOR_required_prim_ext: { version: 1 },
+    };
+    const nextJsonBuf = Buffer.from(JSON.stringify(rawJson));
+    const jsonPad = Buffer.alloc((4 - (nextJsonBuf.length % 4)) % 4, 0x20);
+    const nextJsonChunk = Buffer.concat([nextJsonBuf, jsonPad]);
+    const binSection = rawFused.subarray(20 + jsonLen);
+    const header = Buffer.alloc(20);
+    header.write("glTF", 0, "ascii");
+    header.writeUInt32LE(2, 4);
+    header.writeUInt32LE(20 + nextJsonChunk.length + binSection.length, 8);
+    header.writeUInt32LE(nextJsonChunk.length, 12);
+    header.writeUInt32LE(0x4e4f534a, 16);
+    const requiredExtGlb = Buffer.concat([header, nextJsonChunk, binSection]);
+
+    const pubRes = await separateVehicleWheelsZeroBlender(requiredExtGlb, { draco: true });
+    expect(pubRes.separated).toBe(false);
+    expect(pubRes.status).toBe("rejected-geometry");
+    expect(pubRes.reason).toBe("unsupported-primitive-extension:VENDOR_required_prim_ext");
+    expect(pubRes.bytes.equals(requiredExtGlb)).toBe(true);
+
+    const cylRes = await separateFusedOpenWheelsCylindrical(requiredExtGlb, { draco: true });
+    expect(cylRes.separated).toBe(false);
+    expect(cylRes.status).toBe("rejected-geometry");
+    expect(cylRes.reason).toBe("unsupported-primitive-extension:VENDOR_required_prim_ext");
+    expect(cylRes.bytes.equals(requiredExtGlb)).toBe(true);
   }, 30_000);
 });
