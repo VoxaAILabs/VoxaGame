@@ -1,5 +1,6 @@
 import {
   buildFourWheelGlb,
+  buildFusedOpenWheelVehicleGlb,
   buildFusedWeldedVehicleGlb,
   buildRealisticF1ArticulatedGlb,
   buildSingleMeshDiscreteWheelVehicleGlb,
@@ -1645,6 +1646,57 @@ it("enforces honest readyForAnimation=false on fused/wheel-less vehicles and aut
       JSON.parse(await readFile(path.join(ws, separatedRes.contractPath), "utf8")),
     );
     expect(savedSidecar.wheelFit).toEqual(separatedRes.contract.wheelFit);
+
+    // 4. Single-connected-component fused open-wheel kart -> auto-falls back to cylindrical radial separation!
+    const fusedOpenWheel = await buildFusedOpenWheelVehicleGlb({
+      draco: true,
+      includeTextures: true,
+      includeTangent: true,
+      includeVertexColor: true,
+      scale: 1.35,
+      offset: [0.4, -0.2, 0.3],
+    });
+    const beforeOpenTexShas = inspectGlbTextureAudit(fusedOpenWheel).map((t) => t.sha256);
+    await writeFile(path.join(ws, "art-source/fused_open_kart.glb"), fusedOpenWheel);
+    const cylRes = await processActorGlbInWorkspace({
+      workspaceDir: ws,
+      inputRelPath: "art-source/fused_open_kart.glb",
+      outputRelPath: "assets/models/fused_open_kart.glb",
+      role: "vehicle_prop",
+      budgetTier: "hero",
+      targetHeightMeters: 1.15,
+    });
+    expect(discovery).not.toHaveBeenCalled();
+    expect(cylRes.readyForAnimation).toBe(true);
+    expect(cylRes.contract.readyForAnimation).toBe(true);
+    expect(cylRes.contract.rigStatus).toBe("articulated-wheels");
+    expect(cylRes.contract.wheelNodes).toEqual(["Wheel_FL", "Wheel_FR", "Wheel_RL", "Wheel_RR"]);
+    expect(cylRes.contract.wheelNodeIndices).toHaveLength(4);
+    expect(cylRes.contract.wheelFit?.articulated).toBe(true);
+    expect(cylRes.contract.wheelFit?.source).toBe("separated-wheel-nodes");
+    expect(cylRes.contract.wheelFit?.glbSha256).toBe(cylRes.outputSha256);
+    expect(cylRes.wheelSeparation?.separated).toBe(true);
+    expect(cylRes.wheelSeparation?.separationMethod).toBe("cylindrical-open-wheels");
+    expect(cylRes.wheelSeparation?.texturesPreserved).toBe(true);
+    expect(cylRes.metrics.dracoCoverage.fullCoverage).toBe(true);
+    expect(cylRes.metrics.textures.map((t) => t.sha256)).toEqual(beforeOpenTexShas);
+    for (const slot of ["FL", "FR", "RL", "RR"] as const) {
+      const m = cylRes.wheelSeparation!.wheelMetrics![slot]!;
+      expect(m).toBeDefined();
+      expect(m.aspectDelta).toBeLessThan(0.05);
+      expect(m.centerOffsetY).toBeLessThan(0.005);
+      expect(m.centerOffsetZ).toBeLessThan(0.005);
+      expect(m.minYDrift).toBeLessThan(0.01);
+      expect(m.maxYDrift).toBeLessThan(0.01);
+    }
+    const publishedOpenBytes = await readFile(path.join(ws, cylRes.outputPath));
+    const openIntake = await assessGlbRuntimeIntakeAsync(publishedOpenBytes, {
+      profile: "articulated-vehicle",
+      budgetTier: "hero",
+    });
+    expect(openIntake.status).toBe("eligible-for-scene-review");
+    expect(openIntake.issues).toEqual([]);
+    expect(openIntake.actual.wheelNodes).toBe(4);
   } finally {
     discovery.mockRestore();
   }
@@ -1695,4 +1747,95 @@ it("preserves articulated 4-wheel detection on Draco GLBs whose parent or wheel 
   expect(res.contract.wheelFit?.articulated).toBe(true);
   expect(res.contract.wheelFit?.source).toBe("glb-wheel-nodes");
   expect(res.metrics.dracoCoverage.fullCoverage).toBe(true);
+}, 30_000);
+
+it("preserves original untouched bytes fail-closed when actor input carries unknown optional or required primitive extensions (Round 3 P1-5)", async () => {
+  const ws = await mkdtemp(path.join(os.tmpdir(), "pm-actor-unknown-prim-ext-"));
+  tempDirs.push(ws);
+  await mkdir(path.join(ws, "art-source"), { recursive: true });
+  const baseKart = await buildFusedOpenWheelVehicleGlb({ draco: false, includeTextures: true });
+
+  const injectPrimExt = (raw: Buffer, extName: string, required: boolean): Buffer => {
+    const jsonLen = raw.readUInt32LE(12);
+    const json = JSON.parse(raw.subarray(20, 20 + jsonLen).toString("utf8")) as {
+      extensionsUsed?: string[];
+      extensionsRequired?: string[];
+      meshes: Array<{ primitives: Array<{ extensions?: Record<string, unknown> }> }>;
+    };
+    json.extensionsUsed = [...(json.extensionsUsed ?? []), extName];
+    if (required) json.extensionsRequired = [...(json.extensionsRequired ?? []), extName];
+    json.meshes[0]!.primitives[0]!.extensions = {
+      ...(json.meshes[0]!.primitives[0]!.extensions ?? {}),
+      [extName]: { tag: required ? "req" : "opt" },
+    };
+    const nextJsonBuf = Buffer.from(JSON.stringify(json));
+    const jsonPad = Buffer.alloc((4 - (nextJsonBuf.length % 4)) % 4, 0x20);
+    const nextJsonChunk = Buffer.concat([nextJsonBuf, jsonPad]);
+    const binSection = raw.subarray(20 + jsonLen);
+    const header = Buffer.alloc(20);
+    header.write("glTF", 0, "ascii");
+    header.writeUInt32LE(2, 4);
+    header.writeUInt32LE(20 + nextJsonChunk.length + binSection.length, 8);
+    header.writeUInt32LE(nextJsonChunk.length, 12);
+    header.writeUInt32LE(0x4e4f534a, 16);
+    return Buffer.concat([header, nextJsonChunk, binSection]);
+  };
+
+  for (const [label, extName, required] of [
+    ["optional", "VENDOR_custom_opt_prim_ext", false],
+    ["required", "VENDOR_custom_req_prim_ext", true],
+  ] as const) {
+    const inputGlb = injectPrimExt(baseKart, extName, required);
+    const inRel = `art-source/kart_${label}.glb`;
+    const outRel = `assets/models/kart_${label}.glb`;
+    await writeFile(path.join(ws, inRel), inputGlb);
+
+    const res = await processActorGlbInWorkspace({
+      workspaceDir: ws,
+      inputRelPath: inRel,
+      outputRelPath: outRel,
+      role: "vehicle_prop",
+      budgetTier: "hero",
+    });
+    expect(res.ok).toBe(true);
+    expect(res.readyForAnimation).toBe(false);
+    expect(res.outputSha256).toBe(sha256Hex(inputGlb));
+    expect(res.wheelSeparation?.separated).toBe(false);
+    expect(res.wheelSeparation?.status).toBe("rejected-geometry");
+    expect(res.wheelSeparation?.reason).toBe(`unsupported-primitive-extension:${extName}`);
+    expect(res.warnings.join(" ")).toContain(`unsupported-primitive-extension:${extName}`);
+
+    const outBytes = await readFile(path.join(ws, outRel));
+    expect(outBytes.equals(inputGlb)).toBe(true);
+    const outJsonLen = outBytes.readUInt32LE(12);
+    const outJson = JSON.parse(outBytes.subarray(20, 20 + outJsonLen).toString("utf8")) as {
+      meshes: Array<{ primitives: Array<{ extensions?: Record<string, unknown> }> }>;
+    };
+    expect(outJson.meshes[0]!.primitives[0]!.extensions?.[extName]).toBeDefined();
+  }
+
+  // Round 4 P1-1: Already-articulated 4-wheel vehicle with an unknown REQUIRED primitive extension
+  // MUST NOT be marked readyForAnimation=true or articulated-wheels; original bytes stay untouched.
+  const articulatedBase = await buildRealisticF1ArticulatedGlb({ draco: false, includeTextures: true });
+  const articulatedReqExt = injectPrimExt(articulatedBase, "VENDOR_articulated_req_ext", true);
+  await writeFile(path.join(ws, "art-source/articulated_req.glb"), articulatedReqExt);
+  const artRes = await processActorGlbInWorkspace({
+    workspaceDir: ws,
+    inputRelPath: "art-source/articulated_req.glb",
+    outputRelPath: "assets/models/articulated_req.glb",
+    role: "vehicle_prop",
+    budgetTier: "hero",
+  });
+  expect(artRes.ok).toBe(true);
+  expect(artRes.readyForAnimation).toBe(false);
+  expect(artRes.contract.readyForAnimation).toBe(false);
+  expect(artRes.contract.rigStatus).toBe("static-prop");
+  expect(artRes.contract.wheelNodes).toEqual([]);
+  expect(artRes.contract.wheelFit?.articulated).toBe(false);
+  expect(artRes.outputSha256).toBe(sha256Hex(articulatedReqExt));
+  expect(artRes.wheelSeparation?.separated).toBe(false);
+  expect(artRes.wheelSeparation?.status).toBe("rejected-geometry");
+  expect(artRes.wheelSeparation?.reason).toBe("unsupported-primitive-extension:VENDOR_articulated_req_ext");
+  expect(artRes.warnings.join(" ")).toContain("unsupported-primitive-extension:VENDOR_articulated_req_ext");
+  expect((await readFile(path.join(ws, "assets/models/articulated_req.glb"))).equals(articulatedReqExt)).toBe(true);
 }, 30_000);

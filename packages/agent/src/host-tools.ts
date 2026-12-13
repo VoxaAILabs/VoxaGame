@@ -15,6 +15,7 @@ import {
   inspectGlbInWorkspace,
   inspectGlbBufferAsync,
   inspectGlbDracoCoverage,
+  inspectGlbPrimitiveExtensions,
   inspectGlbRigMetadata,
   loadOfflineArtKitManifest,
   materializeArtKitFiles,
@@ -1227,9 +1228,11 @@ async function finishMediaTool(
     let finalBytes = bytes;
     let finalReport = report;
     let finalReadiness = readiness;
+    const rawExtAudit = inspectGlbPrimitiveExtensions(finalBytes);
+    const hasUnsupportedExtension = Boolean(rawExtAudit.unsupportedExtension && rawExtAudit.reason);
     const wantsStaticDraco = modelIntake?.usage === "realtime" && modelIntake.profile !== "animated-humanoid" &&
       report.geometryVerified === true && report.skinCount === 0 && !report.hasSkinningAttributes && !report.hasMorphTargets;
-    if (wantsStaticDraco && readiness.issues.every(issue =>
+    if (wantsStaticDraco && !hasUnsupportedExtension && readiness.issues.every(issue =>
       issue === "missing-independent-wheels" || issue === "texture-dimension-budget")) {
       if (!inspectGlbDracoCoverage(finalBytes).fullCoverage || readiness.issues.includes("texture-dimension-budget")) {
         const candidate = await optimizeGlbZeroBlender(finalBytes, {
@@ -1268,6 +1271,7 @@ async function finishMediaTool(
 
     // Tier 2 · Staged local auto-rigging for static humanoid outputs before runtime rejection.
     if (
+      !hasUnsupportedExtension &&
       finalReadiness.status === "source-only" &&
       modelIntake?.usage === "realtime" &&
       modelIntake.profile === "animated-humanoid" &&
@@ -1384,10 +1388,10 @@ async function finishMediaTool(
     }
 
     const dracoMissing = wantsStaticDraco && !inspectGlbDracoCoverage(finalBytes).fullCoverage;
-    if ((finalReadiness.status === "source-only" || dracoMissing) && modelIntake?.usage === "realtime") {
-      const budget = dracoMissing || finalReadiness.issues.includes("triangle-budget") || finalReadiness.issues.includes("byte-budget") ||
+    if ((finalReadiness.status === "source-only" || dracoMissing || hasUnsupportedExtension) && modelIntake?.usage === "realtime") {
+      const budget = !hasUnsupportedExtension && (dracoMissing || finalReadiness.issues.includes("triangle-budget") || finalReadiness.issues.includes("byte-budget") ||
         finalReadiness.issues.includes("texture-dimension-budget") ||
-        localRigReasonCodes?.includes("budget_exceeded") === true;
+        localRigReasonCodes?.includes("budget_exceeded") === true);
       const summary = {
         operationId,
         outcome: budget ? "game_asset_budget_rejected" : "game_asset_role_rejected",
@@ -1395,6 +1399,12 @@ async function finishMediaTool(
         providerResultRetained: true,
         workspaceFileWritten: false,
         originalSourceGlbSha256,
+        ...(hasUnsupportedExtension
+          ? {
+              unsupportedExtension: rawExtAudit.unsupportedExtension,
+              extensionReason: rawExtAudit.reason,
+            }
+          : {}),
         ...(localRigOutcome ? { rigOutcome: localRigOutcome } : {}),
         ...(localRigReasonCodes && localRigReasonCodes.length > 0 ? { rigReasonCodes: localRigReasonCodes } : {}),
         ...(localRigDiagnosticZh ? { diagnosticZh: localRigDiagnosticZh } : {}),
