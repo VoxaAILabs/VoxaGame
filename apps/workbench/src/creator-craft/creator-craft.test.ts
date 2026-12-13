@@ -53,6 +53,9 @@ describe("Wave 1B creator-craft pure-DOM helpers & stylesheet contract", () => {
     const doc = createFakeDoc();
     for (const [status, expectedPath] of [
       ["passed", "M5.3 8.2l1.8 1.8 3.6-3.8"],
+      ["legacy", "M5.3 8.2l1.8 1.8 3.6-3.8"],
+      ["pending_visual", "M8 4.8v3.4l2.2 1.4"],
+      ["needs_refinement", "M8 4.8v3.6M8 10.9h.01"],
       ["failed", "M5.8 5.8l4.4 4.4M10.2 5.8l-4.4 4.4"],
       ["unchecked", "M5.6 8h4.8"],
     ] as const) {
@@ -139,6 +142,11 @@ describe("Wave 1B creator-craft pure-DOM helpers & stylesheet contract", () => {
     expect(css).toContain("backdrop-filter: blur(18px)");
     expect(css).toContain('[data-theme="light"]');
     expect(css).toContain("tabular-nums");
+    // Apple Craft verify pill restraint: strictly neutral monochrome surface + hairline, never neon green pill
+    expect(css).toContain(".turn-verify-pill.is-verify-pending_visual");
+    expect(css).toContain(".turn-verify-pill.is-verify-needs_refinement");
+    expect(css).toContain(".turn-verify-pill.is-verify-legacy");
+    expect(css).not.toMatch(/\.turn-verify-pill[^}]*var\(--pm-mint\)/);
 
     const streamTs = await readFile(new URL("../stream-view.ts", import.meta.url), "utf8");
     expect(streamTs).not.toMatch(/\.innerHTML\s*=/);
