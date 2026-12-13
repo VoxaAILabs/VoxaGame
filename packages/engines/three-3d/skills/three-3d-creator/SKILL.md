@@ -1,26 +1,26 @@
 ---
 name: three-3d-creator
-description: Three.js ArtRecipe, RuntimeSession, offline assets, live edits and verification.
+description: Three.js ArtRecipe, RuntimeSession, offline assets, live edits, verification.
 ---
 
 # Three.js 3D Creator
 
 ## 0. First-60-Second Vertical Slice Order
-1. **Land minimal `src/main.ts` first**: real camera, lit playfield, playable subject, desktop/touch state input, HUD, seeded reset; separate attract from play.
+1. **Land minimal `src/main.ts` first**: camera, lit playfield, playable subject, desktop/touch input, HUD, seeded reset; separate attract/play.
 2. **Queue slow 3D/image/audio in parallel** (`waitSeconds: 0`) without blocking on `resume_media`.
-3. Split track/HUD/AI modules, adopt assets with fallbacks, add VFX/audio, verify (`references/live-growth-workflow.md`).
+3. Split modules, adopt assets with fallbacks, add VFX/audio, verify (`references/live-growth-workflow.md`).
 
 ## 1. Imports (offline only)
 Relative, `three`, `three/addons/*`, `@pressmake/game-sdk`, `@pressmake/three-runtime` (`/craft`, `/procedural-sculpt`, `/procedural-foliage`, `/rig`, `/runtime-session`, `/look-spec-adapter`, `/editable-props`, `/audio-bridge`, `/skill-indicators`, `/world-hud-overlay`, `/reactive-water`, `/capabilities/*`). No `node:*`/npm deps. API: `references/three-runtime-api.md`.
 
 ## 2. ArtRecipe, Capabilities & RuntimeSession
 - **ArtRecipes**: `sunlit-craft-ceramic`, `kinetic-arcade-coastal`, `tactile-clockwork-diorama`, `atmospheric-twilight-noir` (static import).
-- **Capabilities**: `/capabilities/{action-driving,tactile-object-studio,rule-puzzle-mechanics,world-dressing}`; `/craft` for materials/sky/camera/audio.
-- Load doc + behavior modules into `RuntimeSession` (60 Hz step, `present` interpolation); pass epoch + expected revision to `applyEditCommand`.
+- **Capabilities**: `/capabilities/{action-driving,tactile-object-studio,rule-puzzle-mechanics,world-dressing}`; `/craft` (materials/sky/camera/audio).
+- Load doc+behavior into `RuntimeSession` (60 Hz step, `present`); pass epoch+revision to `applyEditCommand`.
 
 ## 3. LookSpec, 120 Hz Anti-Jitter & Schemas
-Pass `lookSpec` + `./art-recipe.json` to `createOriginalThreeGame` (`onFixedStep`, `onReset`, `onFrame`).
-- **120 Hz Anti-Jitter (MUST)**: Any `while (accumulator >= FIXED_DT)` loop MUST use `@pressmake/game-sdk` `createFixedStepPresentation` (`lerpPresentationValue`/`lerpPresentationAngle`) or `alpha = accumulator / FIXED_DT` dual-snapshot interpolation: `capture()` per step, `reset()` on spawn/teleport/restart, **one** `sample()`/frame for player, rivals, camera & VFX; drive shake/ripples/spin with continuous `renderTime += frameDt` (never stepped `simTime`).
+Pass `lookSpec`+`./art-recipe.json` to `createOriginalThreeGame` (`onFixedStep`/`onReset`/`onFrame`).
+- **120 Hz Anti-Jitter (MUST)**: Fixed-step loops MUST use `@pressmake/game-sdk` `createFixedStepPresentation` (`lerpPresentationValue`/`lerpPresentationAngle`) or `alpha=accumulator/FIXED_DT` interpolation: `capture()`/step, `reset()` on spawn/teleport/restart, one `sample()`/frame (actors, camera, VFX); drive shake/ripples/spin with continuous `renderTime+=frameDt` (never `simTime`).
 
 ```ts
 import { BoxGeometry, Group, Mesh, type AnimationClip } from "three";
@@ -54,7 +54,7 @@ export function mountOriginalSample(container: HTMLElement, clips: readonly Anim
 }
 ```
 
-Wire `createStageDirectEditBridge` (`getObjects: () => game.getProjectionObjects()`, `getStateSummary`, `isReady`, `depthOrder: "lower-first"`), stable IDs/`aliases`/`object3d`, `tuningKeys` read in `onFixedStep`, and `onLiveObjectPatch` → `game.applyObjectPatch(id, patch, meta)` ACK.
+Wire `createStageDirectEditBridge` (`getObjects:()=>game.getProjectionObjects()`, `getStateSummary`, `isReady`, `depthOrder:"lower-first"`), stable IDs/`aliases`/`object3d`, `tuningKeys` in `onFixedStep`, `onLiveObjectPatch`→`game.applyObjectPatch(id,patch,meta)` ACK.
 
 `src/config.json` (`feel|difficulty|presentation|accessibility`, `min+k*step`, 1:1 keys):
 ```json
@@ -64,18 +64,18 @@ Wire `createStageDirectEditBridge` (`getObjects: () => game.getProjectionObjects
 ```json
 {"schemaVersion":1,"gameTitle":"My 3D","engineId":"three-3d","coreFantasy":"3D arena.","coreLoop":"Move, clash, score.","keyChoices":["Risk vs position"],"lockedRules":[],"visualDirection":{"palette":["#f59e0b","#38bdf8"],"camera":"Third-person","readabilityHierarchy":["Hero","Arena"],"uiSafeZones":"Clear center.","referenceAssetHashes":[]},"audioDirection":{"mood":"Playful","eventCues":["hit"]},"accessibility":{"reducedMotionDefault":false,"reducedFlashDefault":false}}
 ```
-`src/assets.manifest.json` (start empty; add `sprite|spritesheet|background|poster|audio|model3d|font` with real SHA-256 `adoptedHash`, never zeros):
+`src/assets.manifest.json` (start empty; real SHA-256 `adoptedHash`, never zeros):
 ```json
 {"schemaVersion":1,"slots":[]}
 ```
 
 ## 4. Assets, Batching, Clean Cover & Verification
 - `pressmake_asset` (`generate_3d_model`, `waitSeconds: 0`, `assetProfile: "animated-humanoid"|"articulated-vehicle"`; T-pose humanoids: `rig: true` + `animationPresets|animationActions|animationPrompts`, <=5 clips) → `resume_media` → `process_3d_actor` (`stylePreset`).
-- **Sculpted 3D (no block-men/cone-trees)**: Use `/procedural-sculpt`, `/procedural-foliage` & `/rig` (`procedural-sculpt-and-foliage`).
+- **Sculpted 3D**: Pick `/procedural-sculpt`+`/procedural-foliage`+`/rig` or 2D→Voxa3D by form/rig/camera; check camera graybox massing, hard/`0.83` normals (`openEnds`), low-`polish` `stylized-classic` rim + 1–2 `glimmer` foci, & silhouette→AO→rim→animated shadow QA (`procedural-sculpt-and-foliage`).
 - Batch props via `mergeStaticProps` (`/scene-dressing`); use `shellOptions.lightingPreset` (no 2nd rig). `createOriginalThreeGame` handles `pressmake:capture-clean-cover` & `audioTelemetry`.
 - **3D Audio**: `pressmake_audio` + `resume_media` → `assets/audio/`, wire `createThreeAudioBridge` + telemetry (`combat-and-telemetry`, `racing-audio`).
 - **GPU VFX**: `createVfxLabManager(ctx.scene, { surfaceMode: "daylight", onScreenCue })` (`/vfx-presets`), `.vfx.json` via `create_vfx_recipe` + `vfx.registerRecipe` (`custom-vfx-authoring`), `vfx.update(ctx.tick / 60)`, `vfx.reset()`.
-- **Diegetic UI**: 3D-world cards (`generate_ui_skin`/`generate_image` + `mountUiSkinBundle`/`mountDiegeticCardSurface`; no SaaS cards); keep `user-scalable=no`, `touch-action: none`, zero bottom-right pills.
+- **Diegetic UI**: 3D cards (`generate_ui_skin`/`generate_image` + `mountUiSkinBundle`/`mountDiegeticCardSurface`; no SaaS cards); `user-scalable=no`, `touch-action:none`, no bottom-right pills.
 
 ```ts
 import { ContactBus, type ArcadeCarState } from "@pressmake/three-runtime";

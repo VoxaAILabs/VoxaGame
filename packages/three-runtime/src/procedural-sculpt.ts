@@ -56,6 +56,17 @@ export type SculptSweepPointSpec = readonly [
   glimmer?: number,
 ];
 
+export interface SculptLoftOptions {
+  /** Omit both start and end caps (shorthand for `capStart: false, capEnd: false`). */
+  readonly openEnds?: boolean;
+  /** Cap the start (first) ring (defaults to true unless `openEnds` is true). */
+  readonly capStart?: boolean;
+  /** Cap the end (last) ring (defaults to true unless `openEnds` is true). */
+  readonly capEnd?: boolean;
+  /** Optional polish override in [0, 1]. */
+  readonly polish?: number;
+}
+
 export interface SculptSweepOptions {
   /** Optional vertical squash/stretch ratio along the sweep binormal (default 1). */
   readonly aspect?: number;
@@ -63,7 +74,9 @@ export interface SculptSweepOptions {
   readonly initialNormal?: readonly [number, number, number];
   /** Override smooth normal generation (defaults to true when sides >= 6). */
   readonly smoothNormals?: boolean;
-  /** Cap start/end rings (defaults to true). */
+  /** Omit both start and end caps (shorthand for `capStart: false, capEnd: false`). */
+  readonly openEnds?: boolean;
+  /** Cap start/end rings (defaults to true unless `openEnds` is true). */
   readonly capStart?: boolean;
   readonly capEnd?: boolean;
   /** Optional polish override in [0, 1]. */
@@ -130,6 +143,8 @@ export interface SculptRibbonPoint {
   readonly secondaryWeight?: number;
 }
 
+export type VoxelAOSamplingMode = "sparse" | "dense";
+
 export interface VoxelAOOptions {
   /** Voxel grid resolution [nx, ny, nz] (default [64, 64, 96]). */
   readonly resolution?: readonly [number, number, number];
@@ -145,6 +160,12 @@ export interface VoxelAOOptions {
   readonly marchSteps?: number;
   /** Optional explicit uniform voxel scale; when omitted, auto-fits mesh AABB with margin. */
   readonly voxelScale?: number;
+  /**
+   * Triangle occupancy sampling density:
+   * - "sparse" (default): vertices + edge midpoints (matches classic stylized AO density without over-darkening).
+   * - "dense": additionally rasterizes centroids and subdivides long edges (>2.2 voxels).
+   */
+  readonly sampling?: VoxelAOSamplingMode;
 }
 
 export interface ProceduralSculptBuilderOptions {
@@ -160,10 +181,18 @@ export interface ProceduralSculptBuilderOptions {
   readonly voxelAO?: VoxelAOOptions;
 }
 
+export type SculptedMaterialPreset = "default" | "stylized-classic";
+
 export interface SculptedMaterialOptions {
-  /** Base specular color for Phong/Rim mode (default 0xb8bccc). */
+  /**
+   * Shading preset for `createSculptedRimMaterial`:
+   * - "default": existing platform defaults (backward compatible).
+   * - "stylized-classic": exact classic stylized Phong + linear rim + rolloff response.
+   */
+  readonly preset?: SculptedMaterialPreset;
+  /** Base specular color for Phong/Rim mode (default 0xb8bccc; stylized-classic 0xb4bbca). */
   readonly specular?: THREE.ColorRepresentation;
-  /** Base shininess for Phong/Rim mode (default 32). */
+  /** Base shininess for Phong/Rim mode (default 32; stylized-classic 31); scales shader shininess range. */
   readonly shininess?: number;
   /** Minimum roughness at polish=1 for PBR mode (default 0.22). */
   readonly minRoughness?: number;
@@ -313,14 +342,18 @@ export function bakeVoxelAO(
   }
 
   const markVoxel = (vx: number, vy: number, vz: number): void => {
-    const ix = vx | 0;
-    const iy = vy | 0;
-    const iz = vz | 0;
+    const ix = Math.floor(vx);
+    const iy = Math.floor(vy);
+    const iz = Math.floor(vz);
     if (ix < 0 || ix >= rx || iy < 0 || iy >= ry || iz < 0 || iz >= rz) return;
     grid[ix + strideY * iy + strideZ * iz] = 1;
   };
 
-  // Rasterize triangles (vertices, edges, centroid) into the occupancy grid
+  const sampling: VoxelAOSamplingMode = options.sampling ?? "sparse";
+
+  // Rasterize triangles into the occupancy grid:
+  // - "sparse" (default): vertices + edge midpoints (prevents excessive self-darkening)
+  // - "dense": also marks centroids and subdivides long edges for large plates/wings
   for (let i = 0; i + 8 < pos.length; i += 9) {
     const ax = pos[i]! * scaleX + offX;
     const ay = pos[i + 1]! * scaleY + offY;
@@ -338,22 +371,25 @@ export function bakeVoxelAO(
     markVoxel((ax + bx) * 0.5, (ay + by) * 0.5, (az + bz) * 0.5);
     markVoxel((bx + cx) * 0.5, (by + cy) * 0.5, (bz + cz) * 0.5);
     markVoxel((cx + ax) * 0.5, (cy + ay) * 0.5, (cz + az) * 0.5);
-    markVoxel((ax + bx + cx) / 3, (ay + by + cy) / 3, (az + bz + cz) / 3);
 
-    // Subdivide long triangle edges for large creatures/wings so thin plates occlude reliably
-    const maxEdge = Math.max(
-      Math.hypot(bx - ax, by - ay, bz - az),
-      Math.hypot(cx - bx, cy - by, cz - bz),
-      Math.hypot(ax - cx, ay - cy, az - cz),
-    );
-    if (maxEdge > 2.2) {
-      const steps = Math.min(8, Math.ceil(maxEdge * 0.5));
-      for (let s = 1; s < steps; s++) {
-        const t = s / steps;
-        const u = 1 - t;
-        markVoxel(ax * u + bx * t, ay * u + by * t, az * u + bz * t);
-        markVoxel(bx * u + cx * t, by * u + cy * t, bz * u + cz * t);
-        markVoxel(cx * u + ax * t, cy * u + ay * t, cz * u + az * t);
+    if (sampling === "dense") {
+      markVoxel((ax + bx + cx) / 3, (ay + by + cy) / 3, (az + bz + cz) / 3);
+
+      // Subdivide long triangle edges for large creatures/wings so thin plates occlude reliably
+      const maxEdge = Math.max(
+        Math.hypot(bx - ax, by - ay, bz - az),
+        Math.hypot(cx - bx, cy - by, cz - bz),
+        Math.hypot(ax - cx, ay - cy, az - cz),
+      );
+      if (maxEdge > 2.2) {
+        const steps = Math.min(8, Math.ceil(maxEdge * 0.5));
+        for (let s = 1; s < steps; s++) {
+          const t = s / steps;
+          const u = 1 - t;
+          markVoxel(ax * u + bx * t, ay * u + by * t, az * u + bz * t);
+          markVoxel(bx * u + cx * t, by * u + cy * t, bz * u + cz * t);
+          markVoxel(cx * u + ax * t, cy * u + ay * t, cz * u + az * t);
+        }
       }
     }
   }
@@ -380,9 +416,9 @@ export function bakeVoxelAO(
     let occ = 0;
     for (let k = 1; k <= marchSteps; k++) {
       const step = k * 1.25;
-      const ix = (vx + nx * step) | 0;
-      const iy = (vy + ny * step) | 0;
-      const iz = (vz + nz * step) | 0;
+      const ix = Math.floor(vx + nx * step);
+      const iy = Math.floor(vy + ny * step);
+      const iz = Math.floor(vz + nz * step);
       if (ix >= 1 && ix < rx - 1 && iy >= 1 && iy < ry - 1 && iz >= 1 && iz < rz - 1) {
         const idx = ix + strideY * iy + strideZ * iz;
         const hits =
@@ -411,23 +447,40 @@ export function bakeVoxelAO(
 export function createSculptedRimMaterial(
   options: SculptedMaterialOptions = {},
 ): THREE.MeshPhongMaterial {
-  const rimCol = new THREE.Color(options.rimColor ?? 0x264468);
-  const rimStrength = options.rimStrength ?? 0.42;
-  const rimAlbedoEcho = options.rimAlbedoEcho ?? 0.34;
-  const glimmerStrength = options.glimmerStrength ?? 0.85;
-  const ambientLift = options.ambientLift ?? 0.065;
+  const preset: SculptedMaterialPreset = options.preset ?? "default";
+  const isClassic = preset === "stylized-classic";
+
+  const baseShininess = isClassic ? 31 : 32;
+  const shininess = Math.max(1, options.shininess ?? baseShininess);
+  const shininessScale = shininess / baseShininess;
+  const shininessMin = 13.0 * shininessScale;
+  const shininessMax = (isClassic ? 54.0 : 62.0) * shininessScale;
+  const specularSlope = isClassic ? 0.51 : 0.56;
+  const specularColorMix = isClassic ? 0.39 : 0.42;
+
+  const rimCol =
+    options.rimColor !== undefined
+      ? new THREE.Color(options.rimColor)
+      : isClassic
+        ? new THREE.Color().setRGB(0.016, 0.027, 0.047, THREE.LinearSRGBColorSpace)
+        : new THREE.Color(0x264468);
+  const rimStrength =
+    options.rimStrength ?? (isClassic && options.rimColor === undefined ? 1.0 : 0.42);
+  const rimAlbedoEcho = options.rimAlbedoEcho ?? (isClassic ? 0.32 : 0.34);
+  const glimmerStrength = options.glimmerStrength ?? (isClassic ? 0.78 : 0.85);
+  const ambientLift = options.ambientLift ?? (isClassic ? 0.055 : 0.065);
   const highlightThreshold = options.highlightThreshold ?? 0.68;
   const highlightRolloff = options.highlightRolloff ?? 3.1;
 
   const mat = new THREE.MeshPhongMaterial({
     vertexColors: true,
-    shininess: options.shininess ?? 32,
-    specular: options.specular ?? 0xb8bccc,
+    shininess,
+    specular: options.specular ?? (isClassic ? 0xb4bbca : 0xb8bccc),
     side: options.side ?? THREE.FrontSide,
   });
 
   mat.customProgramCacheKey = () =>
-    `pressmake-sculpted-rim-v1-${rimCol.getHexString()}-${rimStrength.toFixed(2)}-${glimmerStrength.toFixed(2)}`;
+    `pressmake-sculpted-rim-v2-${preset}-${rimCol.r.toFixed(3)}-${rimCol.g.toFixed(3)}-${rimCol.b.toFixed(3)}-${rimStrength.toFixed(2)}-${glimmerStrength.toFixed(2)}-${shininess.toFixed(1)}`;
 
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uSculptRimColor = { value: rimCol.clone() };
@@ -437,6 +490,10 @@ export function createSculptedRimMaterial(
     shader.uniforms.uSculptAmbientLift = { value: ambientLift };
     shader.uniforms.uSculptHighlightThresh = { value: highlightThreshold };
     shader.uniforms.uSculptHighlightRolloff = { value: highlightRolloff };
+    shader.uniforms.uSculptSpecularSlope = { value: specularSlope };
+    shader.uniforms.uSculptShininessMin = { value: shininessMin };
+    shader.uniforms.uSculptShininessMax = { value: shininessMax };
+    shader.uniforms.uSculptSpecularColorMix = { value: specularColorMix };
 
     shader.vertexShader =
       "attribute float glimmer;\nattribute float polish;\nvarying vec2 vSculptFinish;\n" +
@@ -454,14 +511,18 @@ uniform float uSculptGlimmerStrength;
 uniform float uSculptAmbientLift;
 uniform float uSculptHighlightThresh;
 uniform float uSculptHighlightRolloff;
+uniform float uSculptSpecularSlope;
+uniform float uSculptShininessMin;
+uniform float uSculptShininessMax;
+uniform float uSculptSpecularColorMix;
 varying vec2 vSculptFinish;\n` +
       shader.fragmentShader
         .replace(
           "#include <lights_phong_fragment>",
           `#include <lights_phong_fragment>
-          material.specularStrength *= 0.035 + 0.56 * vSculptFinish.y;
-          material.specularShininess = mix(13.0, 62.0, vSculptFinish.y);
-          material.specularColor *= mix(vec3(1.0), vColor.rgb * 1.9, 0.42 * vSculptFinish.y);`,
+          material.specularStrength *= 0.035 + uSculptSpecularSlope * vSculptFinish.y;
+          material.specularShininess = mix(uSculptShininessMin, uSculptShininessMax, vSculptFinish.y);
+          material.specularColor *= mix(vec3(1.0), vColor.rgb * 1.9, uSculptSpecularColorMix * vSculptFinish.y);`,
         )
         .replace(
           "#include <emissivemap_fragment>",
@@ -731,32 +792,43 @@ export class ProceduralSculptBuilder {
     d: SculptVertex,
     flip = false,
   ): void {
+    // Always split both front and back along the same a-c diagonal so non-coplanar
+    // double-sided quads (drape, membraneGrid) form identical coincident surfaces.
     if (flip) {
-      this.emitTri(d, c, b);
-      this.emitTri(d, b, a);
+      this.emitTri(a, c, b);
+      this.emitTri(a, d, c);
     } else {
       this.emitTri(a, b, c);
       this.emitTri(a, c, d);
     }
   }
 
-  private emitBand(r0: readonly SculptVertex[], r1: readonly SculptVertex[]): void {
+  private emitBand(
+    r0: readonly SculptVertex[],
+    r1: readonly SculptVertex[],
+    flip = false,
+  ): void {
     const len = r1.length;
     for (let i = 0; i < len; i++) {
       const next = (i + 1) % len;
-      this.emitQuad(r0[i]!, r0[next]!, r1[next]!, r1[i]!);
+      this.emitQuad(r0[i]!, r0[next]!, r1[next]!, r1[i]!, flip);
     }
   }
 
   private emitCap(ring: readonly SculptVertex[], flip: boolean): void {
+    // Strip radial side-wall custom normals so end caps always receive exact planar face normals.
+    const toFlatCapVert = (v: SculptVertex): SculptVertex => (v.n ? { ...v, n: null } : v);
+    const v0 = toFlatCapVert(ring[0]!);
     for (let i = 1; i < ring.length - 1; i++) {
-      if (flip) this.emitTri(ring[0]!, ring[i]!, ring[i + 1]!);
-      else this.emitTri(ring[0]!, ring[i + 1]!, ring[i]!);
+      const vi = toFlatCapVert(ring[i]!);
+      const vi1 = toFlatCapVert(ring[i + 1]!);
+      if (flip) this.emitTri(v0, vi, vi1);
+      else this.emitTri(v0, vi1, vi);
     }
   }
 
   /**
-   * Multi-ring vertical tapered loft with automatic end caps.
+   * Multi-ring vertical tapered loft with automatic end caps (or optional open ends).
    * Each ring is `[y, rx, rz?, zOff?, xOff?, color?, glimmer?]`.
    */
   public loft(
@@ -768,9 +840,15 @@ export class ProceduralSculptBuilder {
     glimmer = 0,
     phase = 0,
     smoothNormals = false,
+    options?: SculptLoftOptions,
   ): this {
     if (rings.length < 2 || sides < 3) return this;
-    this.activePolish = this.currentPolish(smoothNormals ? 0.08 : rings.length === 2 ? 0.85 : 0.34);
+    this.activePolish = this.currentPolish(
+      options?.polish ?? (smoothNormals ? 0.08 : rings.length === 2 ? 0.85 : 0.34),
+    );
+    const openEnds = options?.openEnds ?? false;
+    const capStart = options?.capStart ?? !openEnds;
+    const capEnd = options?.capEnd ?? !openEnds;
     let prev: SculptVertex[] | null = null;
     for (let r = 0; r < rings.length; r++) {
       const spec = rings[r]!;
@@ -798,10 +876,10 @@ export class ProceduralSculptBuilder {
         );
       }
       if (prev) this.emitBand(prev, cur);
-      else this.emitCap(cur, false);
+      else if (capStart) this.emitCap(cur, false);
       prev = cur;
     }
-    if (prev) this.emitCap(prev, true);
+    if (prev && capEnd) this.emitCap(prev, true);
     return this;
   }
 
@@ -856,8 +934,9 @@ export class ProceduralSculptBuilder {
     this.activePolish = this.currentPolish(options?.polish ?? (sides >= 7 ? 0.22 : 0.42));
     const aspect = options?.aspect ?? 1;
     const smooth = options?.smoothNormals ?? sides >= 6;
-    const capStart = options?.capStart ?? true;
-    const capEnd = options?.capEnd ?? true;
+    const openEnds = options?.openEnds ?? false;
+    const capStart = options?.capStart ?? !openEnds;
+    const capEnd = options?.capEnd ?? !openEnds;
     const secBone =
       options?.secondaryBone !== undefined ? this.resolveBoneIndex(options.secondaryBone) : 0;
     const secWgt = clamp(options?.secondaryWeight ?? 0, 0, 1);
@@ -972,6 +1051,12 @@ export class ProceduralSculptBuilder {
       return this.makeVert(p.x, p.y, p.z, colHex, glimmer);
     };
 
+    // Account for orientation-reversing axis permutations (x/y swap two coordinates => det = -1, z => det = +1)
+    // combined with any reflection in the optional transform matrix (det < 0).
+    const axisDetSign = axis === "z" ? 1 : -1;
+    const matrixDetSign = mat && mat.determinant() < 0 ? -1 : 1;
+    const invertWinding = axisDetSign * matrixDetSign < 0;
+
     const frontApex = mapPt(cx, cy, centerOffset + halfThick, apexColor);
     const backApex = mapPt(cx, cy, centerOffset - halfThick, apexColor);
 
@@ -988,13 +1073,15 @@ export class ProceduralSculptBuilder {
           faceColor,
         ),
       );
+      const flipSide = (side < 0) !== invertWinding;
       for (let i = 0; i < outer.length; i++) {
         const next = (i + 1) % outer.length;
-        if (side > 0) this.emitTri(inner[i]!, inner[next]!, frontApex);
-        else this.emitTri(inner[next]!, inner[i]!, backApex);
-        this.emitQuad(outer[i]!, outer[next]!, inner[next]!, inner[i]!, side < 0);
+        const apex = side > 0 ? frontApex : backApex;
+        if (flipSide) this.emitTri(inner[next]!, inner[i]!, apex);
+        else this.emitTri(inner[i]!, inner[next]!, apex);
+        this.emitQuad(outer[i]!, outer[next]!, inner[next]!, inner[i]!, flipSide);
       }
-      if (firstEdge) this.emitBand(firstEdge, outer);
+      if (firstEdge) this.emitBand(firstEdge, outer, invertWinding);
       firstEdge = outer;
     }
     return this;
