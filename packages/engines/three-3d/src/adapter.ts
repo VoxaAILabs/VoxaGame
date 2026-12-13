@@ -189,6 +189,8 @@ const THREE_RUNTIME_IMPORTS = new Set([
   `${THREE_RUNTIME_PACKAGE}/capabilities/tactile-object-studio`,
   `${THREE_RUNTIME_PACKAGE}/capabilities/rule-puzzle-mechanics`,
   `${THREE_RUNTIME_PACKAGE}/capabilities/world-dressing`,
+  `${THREE_RUNTIME_PACKAGE}/procedural-sculpt`,
+  `${THREE_RUNTIME_PACKAGE}/procedural-foliage`,
 ]);
 const RESERVED_STATIC_ASSET_NAMES_LOWER = new Set(["main.js", "style.css"]);
 const NON_RUNTIME_STATIC_ASSET_DOC_EXTENSIONS = new Set([".md", ".markdown"]);
