@@ -9,9 +9,6 @@ on:
       - "win-arm64*"
   pull_request:
     branches: [main]
-  schedule:
-    # Nightly full verification (includes heavy playtest-pilots, soak/stage1 evals & desktop packaging)
-    - cron: "0 19 * * *"
   workflow_dispatch:
     inputs:
       full_ci:
