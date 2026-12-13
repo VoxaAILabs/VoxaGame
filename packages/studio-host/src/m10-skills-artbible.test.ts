@@ -37,6 +37,13 @@ async function makeTempDir(prefix: string): Promise<string> {
   return dir;
 }
 
+function makeFoxSlotPng(color: readonly [number, number, number, number]): Buffer {
+  const width = 192;
+  const height = 128;
+  const rgba = Buffer.alloc(width * height * 4, Buffer.from(color));
+  return encodePngRgba({ width, height, rgba });
+}
+
 function makePassingPlaytest(): PlaytestExecutor {
   const png1x1 = encodePngRgba({ width: 1, height: 1, rgba: new Uint8Array([0, 120, 255, 255]) });
   return {
@@ -249,6 +256,7 @@ describe("M10 — $skill Studio, Project-Local Custom Skills & Art Style Bible",
       const initial = await host.createProject({
         targetDir: projectDir,
         name: "M10 Craft Studio",
+        skeletonId: "gate-rush",
         initialPrompt: "Use the Gate Rush template",
         autoBootstrapV1: false,
       });
@@ -650,7 +658,7 @@ describe("M10 — $skill Studio, Project-Local Custom Skills & Art Style Bible",
   });
 
   it("previews a generated slot image and later adopts the verified bytes without a provider", async () => {
-    const png = encodePngRgba({ width: 1, height: 1, rgba: new Uint8Array([48, 190, 148, 255]) });
+    const png = makeFoxSlotPng([48, 190, 148, 255]);
     const provider: MediaProvider = {
       id: "preview-fixture", displayName: "Preview fixture", kind: "byok-http",
       guaranteesIdempotencyKeyDedup: true,
@@ -693,8 +701,8 @@ describe("M10 — $skill Studio, Project-Local Custom Skills & Art Style Bible",
   });
 
   it.each(["registered", "legacy"])("recovers a %s pending image job after a style and slot change", async (opFormat) => {
-    const firstPng = encodePngRgba({ width: 1, height: 1, rgba: new Uint8Array([10, 20, 30, 255]) });
-    const nextPng = encodePngRgba({ width: 1, height: 1, rgba: new Uint8Array([200, 10, 15, 255]) });
+    const firstPng = makeFoxSlotPng([10, 20, 30, 255]);
+    const nextPng = makeFoxSlotPng([200, 10, 15, 255]);
     const requests: ImageGenerationRequest[] = [];
     const checkJobStatus = vi.fn<NonNullable<MediaProvider["checkJobStatus"]>>()
       .mockResolvedValueOnce({ status: "pending" })

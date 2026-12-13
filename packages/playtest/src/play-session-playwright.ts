@@ -109,6 +109,10 @@ async function openPlaywrightSessionPage(
   try {
     const resolvedBin = await resolveChromiumBinary(options.executablePath);
     signal.throwIfAborted();
+    const renderingArgs = chromiumRenderingArgs(params.requiresWebGL, options.requireHardware3D);
+    const softwareRendering =
+      renderingArgs.includes("--enable-unsafe-swiftshader") ||
+      renderingArgs.includes("--disable-gpu");
     browser = await chromium.launch({
       headless: options.headless ?? true,
       chromiumSandbox: true,
@@ -133,7 +137,7 @@ async function openPlaywrightSessionPage(
         `--proxy-server=http://127.0.0.1:${params.port}`,
         `--proxy-bypass-list=<-loopback>;127.0.0.1:${params.port}`,
         ...chromiumPlatformArgs(),
-        ...chromiumRenderingArgs(params.requiresWebGL, options.requireHardware3D),
+        ...renderingArgs,
       ],
     });
     signal.throwIfAborted();
@@ -284,7 +288,12 @@ async function openPlaywrightSessionPage(
         await page.setViewportSize({ width: viewport.width, height: viewport.height });
         await setTouchEmulationSafe(context, page, viewport.hasTouch);
       },
-      capture: () => page.screenshot({ type: "png" }),
+      capture: () =>
+        page.screenshot(
+          softwareRendering
+            ? { type: "png", timeout: 60_000, animations: "disabled" }
+            : { type: "png", timeout: 30_000 },
+        ),
       close: () => browser!.close(),
     };
   } catch (err) {

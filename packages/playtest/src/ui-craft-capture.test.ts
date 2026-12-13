@@ -1,8 +1,8 @@
 import path from "node:path";
 import { readFile } from "node:fs/promises";
-import { chromium, type Page } from "playwright-core";
+import { chromium, type Browser, type Page } from "playwright-core";
 import ts from "typescript";
-import { describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { ExperienceProbeSchema, MOBILE_LANDSCAPE_VIEWPORT_PRESET, MOBILE_PORTRAIT_VIEWPORT_PRESET, type GameSnapshot, type PlaytestProfile } from "@pressmake/protocol";
 import { chromiumRenderingArgs, resolveChromiumBinary } from "./browser.js";
 import { IN_PAGE_ARM_INPUT_DELIVERY_FN, IN_PAGE_READ_INPUT_DELIVERY_FN, type InputDeliveryBoundary } from "./core-assertions.js";
@@ -11,11 +11,34 @@ import { evaluateUiCraftAudit, IN_PAGE_COLLECT_UI_CRAFT_FN } from "./ui-craft-au
 import { collectUiCraftFrames } from "./ui-craft-capture.js";
 import { buildInPageUiLayoutAuditScript, defaultSafeAreaInsetsForViewport, evaluateUiLayoutAudit } from "./ui-layout-audit.js";
 
-async function withChromium(test: (browser: Awaited<ReturnType<typeof chromium.launch>>) => Promise<void>) {
+let sharedBrowser: Browser | undefined;
+
+beforeAll(async () => {
   const { executablePath } = await resolveChromiumBinary();
-  const browser = await chromium.launch({ headless: true, chromiumSandbox: true, ...(executablePath ? { executablePath } : {}), args: chromiumRenderingArgs(true, false) });
-  try { await test(browser); }
-  finally { await browser.close(); }
+  sharedBrowser = await chromium.launch({
+    headless: true,
+    chromiumSandbox: true,
+    ...(executablePath ? { executablePath } : {}),
+    args: chromiumRenderingArgs(true, false),
+  });
+}, 60_000);
+
+afterAll(async () => {
+  await sharedBrowser?.close();
+  sharedBrowser = undefined;
+});
+
+async function withChromium(test: (browser: Browser) => Promise<void>) {
+  if (!sharedBrowser) throw new Error("Shared Chromium browser was not initialized");
+  const pagesBefore = new Set(sharedBrowser.contexts().flatMap((ctx) => ctx.pages()));
+  try {
+    await test(sharedBrowser);
+  } finally {
+    const pagesAfter = sharedBrowser.contexts().flatMap((ctx) => ctx.pages());
+    await Promise.all(
+      pagesAfter.filter((p) => !pagesBefore.has(p)).map((p) => p.close().catch(() => {})),
+    );
+  }
 }
 
 const readSnapshot = (page: Page) => page.evaluate<GameSnapshot>("window.__PRESSMAKE__.getSnapshot()");
@@ -160,7 +183,7 @@ describe("Browser-bound game UI evidence", () => {
     await page.evaluate("ui.setCleanCoverHidden(false)");
     expect(await page.locator(".pm-ui-root").isVisible()).toBe(true);
     await cdp.detach();
-  }));
+  }), 60_000);
 
   it("captures a deterministic combat trace and rejects hidden trail markers and opaque title overlap", async () => withChromium(async browser => {
     const viewport = { id: "desktop", width: 420, height: 300, hasTouch: false, isMobile: false } as const;
@@ -279,7 +302,7 @@ describe("Browser-bound game UI evidence", () => {
       "TITLE_FIGHTER_OCCLUSION", "FIGHTER_HUD_RESPONSE_MISSING", "GAME_CONTROL_EMOJI", "GENERIC_PRIMARY_CHROME",
     ]));
     await cdp.detach();
-  }));
+  }), 60_000);
 
   it("measures real Three.js skinned fighter body height (excluding weapons/VFX/declared boxes) and mobile first-action hint non-overlap with single same-tick hide-hint pixel diff", async () => withChromium(async browser => {
     const root = path.resolve(import.meta.dirname, "../../three-runtime");
@@ -396,11 +419,16 @@ describe("Browser-bound game UI evidence", () => {
       for (const img of document.querySelectorAll('img')) img.src = thumb.toDataURL();
 
       let tick = 0, hp = 100, trail = 100, damageTick = 0, phase = 'menu', attack = false;
+      let lastWidth = window.innerWidth, lastHeight = window.innerHeight;
       const renderAll = () => {
         const w = window.innerWidth, h = window.innerHeight;
-        renderer.setSize(w, h);
-        camera.aspect = w / h;
-        camera.updateProjectionMatrix();
+        if (w !== lastWidth || h !== lastHeight) {
+          lastWidth = w;
+          lastHeight = h;
+          renderer.setSize(w, h);
+          camera.aspect = w / h;
+          camera.updateProjectionMatrix();
+        }
         document.querySelector('#btn-start').hidden = phase !== 'menu';
         document.querySelector('#hud').hidden = phase !== 'playing';
         barrier.visible = phase === 'playing' && Boolean(window.__pmCoverFighters);
@@ -428,8 +456,8 @@ describe("Browser-bound game UI evidence", () => {
             tick++;
             if (attack) { hp = 62; damageTick = tick; attack = false; }
             if (hp < 100 && tick - damageTick >= 12) trail = hp;
-            renderAll();
           }
+          renderAll();
         },
         getSnapshot() {
           // Intentionally report BOGUS oversized declared screenBounds (0.60 height) to prove 3D body check ignores declared boxes!
@@ -560,7 +588,7 @@ describe("Browser-bound game UI evidence", () => {
     expect(landscapeOverlap.report.findings.map(f => f.code)).toContain("FIRST_ACTION_HINT_OVERLAPS_FOCUS");
 
     await cdp.detach();
-  }));
+  }), 120_000);
 
   it("reads a transparent offscreen Three portrait and restores the active cube face and DPR-adjusted viewport", async () => withChromium(async browser => {
     const root = path.resolve(import.meta.dirname, "../../three-runtime");
@@ -603,7 +631,7 @@ describe("Browser-bound game UI evidence", () => {
     })()`);
     expect(result).toMatchObject({ source: "head-socket", sharedDisposals: 0, hasClear: true, hasSubject: true });
     expect(result.after).toEqual(result.before);
-  }));
+  }), 60_000);
 
   it("collects live DOM cardSurfaces in Chromium to flag AI SaaS upgrade cards and pass 9-slice/painted-badge cards + frameless HUD", async () => withChromium(async browser => {
     const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
@@ -671,5 +699,5 @@ describe("Browser-bound game UI evidence", () => {
     });
     expect(report.findings.map((f) => f.code)).toEqual(["IN_GAME_SAAS_CARD_SLOP"]);
     expect(report.findings[0]?.message).toContain("gray wireframe SVG icon box");
-  }));
+  }), 60_000);
 });

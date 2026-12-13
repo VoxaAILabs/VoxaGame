@@ -245,8 +245,8 @@ describe("@pressmake/evals — Stage 1.5 M2 30-Turn Mixed Soak Test", () => {
       expect(encryptedRaw).not.toContain(canarySecret);
       expect(await secretStore.getSecret("openai")).toBe(canarySecret);
 
-      const boatPngA = makeRealPng(64, 64, [242, 165, 65]);
-      const boatPngB = makeRealPng(64, 64, [90, 200, 235]);
+      const foxPngA = makeRealPng(192, 128, [242, 165, 65]);
+      const foxPngB = makeRealPng(192, 128, [90, 200, 235]);
       const backdropPng = makeRealPng(128, 72, [28, 72, 128]);
       const screenshotDataUrl = `data:image/png;base64,${makeRealPng(16, 16, [40, 120, 180]).toString("base64")}`;
 
@@ -395,7 +395,7 @@ describe("@pressmake/evals — Stage 1.5 M2 30-Turn Mixed Soak Test", () => {
                 modelId: "gpt-6.2-sol",
                 env: {
                   ...sanitized,
-                  SOAK_PNG_B64: boatPngA.toString("base64"),
+                  SOAK_PNG_B64: foxPngA.toString("base64"),
                 },
                 spawnSpec: { command: process.execPath, args: [codexServerScript] },
                 ...(initialSnapshot ? { initialSnapshot } : {}),
@@ -424,7 +424,7 @@ describe("@pressmake/evals — Stage 1.5 M2 30-Turn Mixed Soak Test", () => {
               },
               async generateImage(req) {
                 mediaProviderCalls++;
-                const bytes = req.prompt.includes("backdrop") ? backdropPng : boatPngB;
+                const bytes = req.prompt.includes("backdrop") ? backdropPng : foxPngB;
                 return {
                   outcome: "completed",
                   bytes,

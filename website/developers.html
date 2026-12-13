@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>VoxaGame for Developers — Engines, CLI, MCP &amp; Architecture</title>
+  <meta name="description" content="Technical architecture of VoxaGame: Three.js 3D, Phaser 2D, optional Godot 4 sync, 16 local MCP tools, CLI workflow, and bring-your-own AI." />
+  <link rel="icon" type="image/svg+xml" href="./assets/brand/voxagame-favicon.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body class="dev-page">
+  <header class="nav nav-paper">
+    <div class="wrap nav-in">
+      <a class="brand" href="./index.html">
+        <img src="./assets/brand/voxagame-icon.svg" alt="VoxaGame" />
+        <span>VoxaGame</span>
+      </a>
+
+      <nav class="nav-links" aria-label="Developer sections">
+        <a href="#architecture">Architecture</a>
+        <a href="#stack">Stack</a>
+        <a href="#mcp">MCP &amp; CLI</a>
+      </nav>
+
+      <div class="nav-end">
+        <a class="nav-gh" href="https://github.com/VoxaAILabs/VoxaGame" target="_blank" rel="noopener noreferrer" aria-label="VoxaGame on GitHub">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <path d="M12 2C6.48 2 2 6.58 2 12.26c0 4.53 2.87 8.37 6.84 9.73.5.09.68-.22.68-.49 0-.24-.01-.88-.01-1.73-2.78.62-3.37-1.37-3.37-1.37-.46-1.18-1.11-1.5-1.11-1.5-.91-.64.07-.62.07-.62 1 .07 1.53 1.06 1.53 1.06.89 1.57 2.34 1.12 2.91.85.09-.66.35-1.12.63-1.37-2.22-.26-4.55-1.14-4.55-5.08 0-1.12.39-2.04 1.03-2.76-.1-.26-.45-1.31.1-2.73 0 0 .84-.28 2.75 1.05A9.3 9.3 0 0 1 12 6.84c.85 0 1.71.12 2.51.35 1.91-1.33 2.75-1.05 2.75-1.05.55 1.42.2 2.47.1 2.73.64.72 1.03 1.64 1.03 2.76 0 3.95-2.34 4.82-4.57 5.07.36.32.68.94.68 1.9 0 1.37-.01 2.48-.01 2.82 0 .27.18.59.69.49A10.27 10.27 0 0 0 22 12.26C22 6.58 17.52 2 12 2Z"/>
+          </svg>
+          <span>GitHub</span>
+        </a>
+      </div>
+    </div>
+  </header>
+
+  <main class="paper-main">
+    <section class="dev-hero" id="architecture">
+      <div class="wrap">
+        <a class="dev-back" href="./index.html">← Back to playable homepage</a>
+        <p class="eyebrow">For Developers · Apache 2.0</p>
+        <h1 class="section-title">
+          Local-first multi-engine studio, <span class="soft">built to stay inspectable.</span>
+        </h1>
+        <p class="section-lead">
+          Every project is a plain folder on disk with TypeScript source, esbuild bundling, automated Chromium playtest gates, and an open 16-tool local MCP server. Press ⌘⇧D / Ctrl+Shift+D inside the app anytime to inspect code diffs.
+        </p>
+
+        <div class="dev-arch-frame">
+          <img
+            src="./assets/images/architecture-en.jpg"
+            alt="VoxaGame 4-layer local-first multi-engine architecture diagram"
+          />
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="stack">
+      <div class="wrap">
+        <p class="eyebrow">Engines, AI &amp; Export</p>
+        <h2 class="section-title">Your engines, your models, your disk.</h2>
+
+        <div class="spec-columns">
+          <div class="spec-col">
+            <h3>Engines &amp; Asset Pipeline</h3>
+            <p>Web-native runtimes ship out of the box; Godot 4 plugs in when you need native exports.</p>
+            <ul class="spec-list">
+              <li>Three.js 3D runtime + 4 flagship 3D worlds</li>
+              <li>Phaser 2D runtime + 2 flagship 2D worlds</li>
+              <li>Optional Godot 4 plugin (4.3+ / 4.7+ two-way sync)</li>
+              <li>GLB optimization, Draco, Voxa3D auto-rigging &amp; ambientCG PBR</li>
+              <li>ElevenLabs SFX/BGM, Gemini TTS &amp; offline synth</li>
+            </ul>
+          </div>
+
+          <div class="spec-col">
+            <h3>Bring Your Own AI</h3>
+            <p>Connect the coding agents or models you already pay for — or run completely offline.</p>
+            <ul class="spec-list">
+              <li>Claude Code, Codex CLI &amp; Antigravity (ACP)</li>
+              <li>Direct API keys: OpenAI, Anthropic, Gemini, DeepSeek, OpenRouter</li>
+              <li>Local models via Ollama &amp; LM Studio</li>
+              <li>Shadow-copy builds with desktop (1280×720) &amp; mobile touch QA</li>
+              <li>Atomic revision history with instant rollback</li>
+            </ul>
+          </div>
+
+          <div class="spec-col">
+            <h3>Publishing &amp; Commercial Export</h3>
+            <p>Ship to the web, phones, stores, or ad networks directly from one workspace.</p>
+            <ul class="spec-list">
+              <li>One-click LAN QR phone playtesting</li>
+              <li>Cloudflare Pages, GitHub Pages, S3 / R2 &amp; VoxaGame Cloud</li>
+              <li>itch.io web ZIP &amp; single-file offline HTML</li>
+              <li>WeChat, Douyin, Telegram &amp; Discord mini-game scaffolds</li>
+              <li>9 playable ad networks (MRAID, AppLovin, Meta, TikTok…)</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="mcp">
+      <div class="wrap">
+        <p class="eyebrow">Automation &amp; External Agents</p>
+        <h2 class="section-title">16 local MCP tools and a full CLI.</h2>
+        <p class="section-lead">
+          Open <strong>Settings → External Agent (MCP)</strong> in VoxaGame to copy a ready-made config for Claude Code, Codex CLI, Cursor, or OpenCode.
+        </p>
+
+        <div class="mcp-table" id="mcpTable"></div>
+
+        <div class="dev-two-col">
+          <div class="launch-plate">
+            <div class="launch-plate-head">
+              <span class="launch-plate-label">Build &amp; launch desktop app</span>
+              <button type="button" class="copy-cmd-btn" data-copy-source>Copy</button>
+            </div>
+            <pre><span class="cmd-accent">git clone</span> https://github.com/VoxaAILabs/VoxaGame.git
+<span class="cmd-accent">cd</span> VoxaGame
+<span class="cmd-accent">pnpm</span> install
+<span class="cmd-accent">pnpm</span> build
+<span class="cmd-accent">pnpm --dir</span> apps/desktop start</pre>
+            <div class="launch-plate-foot">
+              <span>Live UI hot-rebuild: pnpm dev:ui</span>
+              <span>Node.js 22.19+ · pnpm 10.x</span>
+            </div>
+          </div>
+
+          <div class="launch-plate">
+            <div class="launch-plate-head">
+              <span class="launch-plate-label">Headless CLI &amp; MCP server</span>
+              <button type="button" class="copy-cmd-btn" data-copy-target="cliSnippet">Copy</button>
+            </div>
+            <pre id="cliSnippet"><span class="cmd-accent">node</span> cli/dist/index.js init ./my-game --skeleton unbound-nightline
+<span class="cmd-accent">node</span> cli/dist/index.js build ./my-game
+<span class="cmd-accent">node</span> cli/dist/index.js playtest ./my-game --seed 42
+<span class="cmd-accent">node</span> cli/dist/index.js rollback ./my-game rev-002
+<span class="cmd-accent">node</span> cli/dist/index.js mcp --workspace ./my-game</pre>
+            <div class="launch-plate-foot">
+              <span>Inspect all flags: node cli/dist/index.js --help</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="wrap footer-in">
+      <a class="brand" href="./index.html">
+        <img src="./assets/brand/voxagame-icon.svg" alt="VoxaGame" />
+        <span>VoxaGame</span>
+      </a>
+
+      <div class="footer-links">
+        <a href="./index.html">Playable Homepage</a>
+        <a href="https://github.com/VoxaAILabs/VoxaGame/blob/main/docs/ARCHITECTURE-MVP.md" target="_blank" rel="noopener noreferrer">Architecture Doc</a>
+        <a href="https://github.com/VoxaAILabs/VoxaGame/blob/main/CONTRIBUTING.md" target="_blank" rel="noopener noreferrer">Contributing</a>
+        <a href="https://github.com/VoxaAILabs/VoxaGame" target="_blank" rel="noopener noreferrer">GitHub</a>
+        <a href="https://github.com/VoxaAILabs/VoxaGame/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">Apache 2.0</a>
+      </div>
+
+      <span class="footer-meta">v0.1.0</span>
+    </div>
+  </footer>
+
+  <div class="toast" id="voxaToast" role="status" aria-live="polite"></div>
+
+  <script src="./config.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>

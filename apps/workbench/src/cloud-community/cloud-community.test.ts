@@ -1729,16 +1729,40 @@ describe("PressMake Cloud Phase 1.5 — Community Gallery & Sandboxed Player UI"
     expect(storage.getItem(COMMUNITY_FEED_CACHE_KEY)).toBeNull();
   });
 
-  it("schedules idle communityGallery.prefetch() in main.ts only after init finishes and cleans up on beforeunload", () => {
+  it("skips all background Cloud calls during prefetch() when cloudFetchFeed is unavailable (e.g. pure LAN / partial bridge)", async () => {
+    const authMock = vi.fn(async () => makeSignedInStatus());
+    const originMock = vi.fn(async () => ({
+      portalOrigin: "https://play.bigsmart.cc",
+      sandboxHostPattern: "*.sandbox.bigsmart.cc",
+      allowLocalhostHttp: false,
+    }));
+    const h = setupHarness({
+      locale: "en-US",
+      storage: makeMemoryStorage(),
+      bridge: {
+        cloudGetAuthStatus: authMock,
+        cloudGetPortalOrigin: originMock,
+      },
+    });
+    delete h.bridge.cloudFetchFeed;
+    h.gallery.prefetch();
+    await flushMicrotasks();
+    expect(authMock).not.toHaveBeenCalled();
+    expect(originMock).not.toHaveBeenCalled();
+  });
+
+  it("schedules idle community prefetch only on Home after online init and cancels it on surface leave / unload", () => {
     const main = readFileSync(new URL("../main.ts", import.meta.url), "utf8");
     expect(main).toContain("scheduleCommunityIdlePrefetch()");
     expect(main).toContain("cancelScheduledCommunityPrefetch()");
     expect(main).toContain("communityGallery.prefetch()");
     expect(main).toMatch(/requestIdleCallback/);
-    // Ensure prefetch is scheduled strictly AFTER resolveInitReady() (never on critical cold-boot path)
+    expect(main).toContain('shellState.surface !== "home"');
+    // Ensure prefetch is scheduled strictly AFTER resolveInitReady() and only on online Home surface
     const initReadyIdx = main.indexOf("resolveInitReady();");
-    const scheduleCallIdx = main.indexOf("scheduleCommunityIdlePrefetch();", initReadyIdx);
     expect(initReadyIdx).toBeGreaterThan(-1);
-    expect(scheduleCallIdx).toBeGreaterThan(initReadyIdx);
+    expect(main.slice(initReadyIdx)).toMatch(
+      /^resolveInitReady\(\);\s*initCompleted = true;\s*if \(!initFailed && !shellState\.desktopInfo\?\.offlineVerification && shellState\.surface === "home"\) \{\s*scheduleCommunityIdlePrefetch\(\);/,
+    );
   });
 });

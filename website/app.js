@@ -1,104 +1,33 @@
 /**
- * VoxaGame Official Website — Interactive Studio Logic (v2)
+ * VoxaGame Official Website — Playable Hero, Real-Time Presets & Honest Download UI
  */
 (function () {
-  const CFG = window.PRESSMAKE_CONFIG;
-  const I18N = window.PRESSMAKE_I18N;
-  const SOURCE_CMD =
-    "git clone https://github.com/VoxaAILabs/VoxaGame.git\ncd VoxaGame\npnpm install\npnpm build\npnpm --filter @pressmake/desktop start";
+  const CFG = window.VOXAGAME_CONFIG;
+  if (!CFG) return;
 
-  const WORKBENCH_PROJECTS = [
-    {
-      id: "toy-warehouse-night-race",
-      cover: "./assets/covers/tpl-toy-warehouse-night-race.webp",
-      nameZh: "玩具仓库夜赛",
-      nameEn: "Toy Warehouse Night Race",
-      engine: "Three.js 3D",
-      promptZh: "把玩具仓库改成热带黄昏赛道，保留漂移手感、检查点和真实排名。",
-      promptEn: "Turn the toy depot into a sunset coastal circuit while keeping drift feel and lap rankings.",
-      diffFile: "stage/track-config.ts",
-      diffOld: "-   skyPreset: 'night-depot', driftBoost: 1.18,",
-      diffNew: "+   skyPreset: 'sunset-amber', driftBoost: 1.32,",
-      circleCx: 68,
-      circleCy: 52,
-    },
-    {
-      id: "reedlight-post",
-      cover: "./assets/covers/tpl-reedlight-post.webp",
-      nameZh: "苇灯邮航",
-      nameEn: "Reedlight Post",
-      engine: "Three.js 3D",
-      promptZh: "增加黄昏灯笼暖光倒影，并在水豚堆叠晃动时加入轻微水花粒子。",
-      promptEn: "Add dusk pier lantern reflections and gentle water splash particles when the capybara stack sways.",
-      diffFile: "stage/ferry-water.ts",
-      diffOld: "-   lanternGlow: 0.4, wakeParticles: false,",
-      diffNew: "+   lanternGlow: 1.25, wakeParticles: true,",
-      circleCx: 44,
-      circleCy: 62,
-    },
-    {
-      id: "sand-kite-rescue",
-      cover: "./assets/covers/tpl-sand-kite-rescue.webp",
-      nameZh: "沙海风筝救援",
-      nameEn: "Sand Kite Rescue",
-      engine: "Three.js 3D",
-      promptZh: "加强滑沙转向时的金色沙尘尾迹，并提高牵引风筝抬升时的镜头拉远。",
-      promptEn: "Boost golden sand-carve trails and widen dynamic chase camera framing on kite lift.",
-      diffFile: "stage/kite-physics.ts",
-      diffOld: "-   kiteLiftScale: 1.0, trailDensity: 0.5,",
-      diffNew: "+   kiteLiftScale: 1.28, trailDensity: 0.92,",
-      circleCx: 50,
-      circleCy: 38,
-    },
-  ];
+  const DRIVE_KEYS = new Set([
+    "w",
+    "a",
+    "s",
+    "d",
+    "arrowup",
+    "arrowdown",
+    "arrowleft",
+    "arrowright",
+    " ",
+    "shift",
+    "r",
+    "c",
+  ]);
 
-  const TILE_ICONS = {
-    phaser: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="M9 12h6M12 9v6"/></svg>`,
-    three: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3 3 8v8l9 5 9-5V8l-9-5Z"/><path d="M12 12 3 8M12 12l9-4M12 12v9"/></svg>`,
-    godot: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="8"/><circle cx="9.5" cy="11" r="1.2" fill="currentColor"/><circle cx="14.5" cy="11" r="1.2" fill="currentColor"/><path d="M9 15h6"/></svg>`,
-    blender: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="13" cy="13" r="5"/><circle cx="13" cy="13" r="2"/><path d="M4 13h4M6 8l4 2M10 5l2 3"/></svg>`,
-    mesh3d: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 22 8.5 12 15 2 8.5 12 2"/><polyline points="2 15.5 12 22 22 15.5"/></svg>`,
-    pixel: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="4" width="6" height="6"/><rect x="14" y="4" width="6" height="6"/><rect x="4" y="14" width="6" height="6"/><rect x="14" y="14" width="6" height="6"/></svg>`,
-    synth: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 12h3l2-6 4 12 3-8 2 2h6"/></svg>`,
-    voice: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>`,
-    cf: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6.5 18h11a4.5 4.5 0 0 0 1-8.88A6 6 0 0 0 7 7.5 4 4 0 0 0 6.5 18Z"/></svg>`,
-    cloud: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>`,
-    itch: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>`,
-    desktop: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>`,
-    mini: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="6" y="2" width="12" height="20" rx="2.5"/><line x1="11" y1="18" x2="13" y2="18"/></svg>`,
-    social: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5Z"/></svg>`,
-    ads: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="6 4 20 12 6 20 6 4"/></svg>`,
-    video: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="6" width="14" height="12" rx="2"/><path d="m16 10 6-3v10l-6-3"/></svg>`,
-  };
-
-  let lang = "zh";
-  let worldFilter = "all";
-  let devTab = "start";
-  let wbProjIndex = 0;
-  let wbTab = "game";
-  let wbCircled = true;
-  let wbQrOpen = false;
-  let audioCtx = null;
-
-  function detectOS() {
-    const ua = navigator.userAgent || "";
-    const plat = navigator.platform || "";
-    if (/Win/i.test(plat) || /Windows/i.test(ua)) return "winX64";
-    if (/Mac/i.test(plat) || /Macintosh/i.test(ua)) {
-      try {
-        const c = document.createElement("canvas");
-        const gl = c.getContext("webgl");
-        const ext = gl && gl.getExtension("WEBGL_debug_renderer_info");
-        const r = ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : "";
-        if (/Intel/i.test(r)) return "macX64";
-      } catch (_) {}
-      return "macArm64";
-    }
-    return "macArm64";
-  }
+  let mode = "poster"; // 'webgl' | 'video' | 'poster'
+  let activePreset = "nightline";
+  let presetHistory = [];
+  let gameReady = false;
+  let lowFpsStreak = 0;
 
   function showToast(msg) {
-    const t = document.getElementById("pmToast");
+    const t = document.getElementById("voxaToast");
     if (!t) return;
     t.textContent = msg;
     t.classList.add("show");
@@ -119,519 +48,422 @@
       document.execCommand("copy");
       document.body.removeChild(ta);
     }
-    showToast(msg || I18N[lang].dev.copied);
+    showToast(msg || "Copied to clipboard");
   }
 
-  function playRetroChime() {
-    const AC = window.AudioContext || window.webkitAudioContext;
-    if (!AC) return;
-    if (!audioCtx) audioCtx = new AC();
-    if (audioCtx.state === "suspended") audioCtx.resume();
-    const now = audioCtx.currentTime;
-    [523.25, 659.25, 783.99, 1046.5].forEach((freq, i) => {
-      const osc = audioCtx.createOscillator();
-      const g = audioCtx.createGain();
-      osc.type = i % 2 === 0 ? "triangle" : "sine";
-      osc.frequency.setValueAtTime(freq, now + i * 0.055);
-      g.gain.setValueAtTime(0.09, now + i * 0.055);
-      g.gain.exponentialRampToValueAtTime(0.001, now + i * 0.055 + 0.2);
-      osc.connect(g);
-      g.connect(audioCtx.destination);
-      osc.start(now + i * 0.055);
-      osc.stop(now + i * 0.055 + 0.22);
+  function supportsWebGL2() {
+    try {
+      const c = document.createElement("canvas");
+      const gl = c.getContext("webgl2");
+      return Boolean(gl);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function shouldUseVideoFallback() {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("fallback") === "video") return true;
+    if (params.get("forceWebgl") === "1") return false;
+    const isCoarse = window.matchMedia && window.matchMedia("(pointer: coarse)").matches;
+    const isSmall = window.innerWidth < 900;
+    const reducedMotion =
+      window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const lowCores = typeof navigator.hardwareConcurrency === "number" && navigator.hardwareConcurrency <= 2;
+    return isCoarse || isSmall || reducedMotion || lowCores || !supportsWebGL2();
+  }
+
+  function findPreset(id) {
+    return CFG.heroPresets.find((p) => p.id === id) || CFG.heroPresets[0];
+  }
+
+  function updatePresetButtons() {
+    document.querySelectorAll("[data-preset-id]").forEach((btn) => {
+      const id = btn.getAttribute("data-preset-id");
+      const isActive = id === activePreset;
+      btn.classList.toggle("active", isActive);
+      btn.setAttribute("aria-pressed", String(isActive));
     });
-    showToast(lang === "zh" ? "离线 Web Audio 合成音效已播放" : "Offline Web Audio synth chime played");
+    const undoBtn = document.getElementById("heroUndoBtn");
+    if (undoBtn) {
+      undoBtn.hidden = presetHistory.length === 0;
+    }
   }
 
-  function resolveKey(obj, path) {
-    return path.split(".").reduce((acc, k) => (acc ? acc[k] : undefined), obj);
-  }
-
-  function openDownloadModal(platformKey) {
-    const key = platformKey || detectOS();
-    const info = CFG.downloads[key] || CFG.downloads.macArm64;
-    if (info && info.directUrl) {
-      window.location.href = info.directUrl;
+  function setFeedback(html) {
+    const el = document.getElementById("remixFeedback");
+    if (!el) return;
+    if (!html) {
+      el.hidden = true;
+      el.innerHTML = "";
       return;
     }
-    const modal = document.getElementById("downloadModal");
-    if (!modal) return;
-    document.getElementById("dlModalFile").textContent = `${info.filename} · ${
-      lang === "zh" ? info.requirementZh : info.requirementEn
-    }`;
-    document.getElementById("dlModalReleaseLink").href = info.fallbackUrl || CFG.releasesUrl;
-    modal.classList.add("open");
+    el.innerHTML = html;
+    el.hidden = false;
   }
 
-  function updatePrimaryDownloadLabels() {
-    const os = detectOS();
-    const h = I18N[lang].hero;
-    const label =
-      os === "winX64" ? h.dlWinX64 : os === "macX64" ? h.dlMacIntel : h.dlMacArm;
-
-    document.querySelectorAll("[data-primary-dl-label]").forEach((el) => {
-      el.textContent = label;
-    });
-    document.querySelectorAll("[data-sys-badge]").forEach((el) => {
-      const target = el.getAttribute("data-sys-badge");
-      el.hidden = target !== os;
-      el.textContent = lang === "zh" ? "当前系统" : "Your system";
-    });
+  function switchVideoPreset(presetId) {
+    const p = findPreset(presetId);
+    const poster = document.getElementById("heroPoster");
+    const video = document.getElementById("heroVideo");
+    if (poster) poster.src = p.poster;
+    if (!video) return;
+    video.poster = p.poster;
+    const currentSrc = video.getAttribute("data-src-active");
+    if (currentSrc !== p.video) {
+      video.setAttribute("data-src-active", p.video);
+      video.src = p.video;
+      video.load();
+      video.play().catch(() => {});
+    }
   }
 
-  function renderWorkbench() {
-    const p = WORKBENCH_PROJECTS[wbProjIndex];
-    const name = lang === "zh" ? p.nameZh : p.nameEn;
-    const prompt = lang === "zh" ? p.promptZh : p.promptEn;
+  function activateVideoFallback(reason) {
+    if (mode === "video") return;
+    mode = "video";
+    gameReady = false;
 
-    const img = document.getElementById("wbStagePhoto");
-    if (img) {
-      img.src = p.cover;
-      img.alt = name;
-    }
-    const promptEl = document.getElementById("wbPromptMsg");
-    if (promptEl) promptEl.textContent = prompt;
-    const diffFileEl = document.getElementById("wbDiffFile");
-    if (diffFileEl) diffFileEl.textContent = p.diffFile;
-    const diffOldEl = document.getElementById("wbDiffOld");
-    if (diffOldEl) diffOldEl.textContent = p.diffOld;
-    const diffNewEl = document.getElementById("wbDiffNew");
-    if (diffNewEl) diffNewEl.textContent = p.diffNew;
-
-    const lassoEll = document.getElementById("wbLassoEllipse");
-    if (lassoEll) {
-      lassoEll.setAttribute("cx", String(p.circleCx));
-      lassoEll.setAttribute("cy", String(p.circleCy));
+    const frame = document.getElementById("heroGameFrame");
+    if (frame) {
+      frame.classList.remove("ready");
+      frame.hidden = true;
+      frame.removeAttribute("src");
     }
 
-    document.querySelectorAll(".wb-proj-chip").forEach((chip, idx) => {
-      chip.classList.toggle("active", idx === wbProjIndex);
-      const sp = chip.querySelector("span");
-      if (sp) {
-        const item = WORKBENCH_PROJECTS[idx];
-        sp.textContent = lang === "zh" ? item.nameZh : item.nameEn;
+    const video = document.getElementById("heroVideo");
+    if (video) {
+      video.hidden = false;
+      video.oncanplay = () => {
+        video.classList.add("ready");
+      };
+      switchVideoPreset(activePreset);
+    }
+
+    const hint = document.getElementById("driveHintText");
+    if (hint) {
+      hint.textContent =
+        reason === "low-fps"
+          ? "Switched to recorded gameplay for smooth playback · Tap a look below to swap"
+          : "Real gameplay capture · Tap any preset below to swap the scene";
+    }
+    const hud = document.getElementById("liveHudPill");
+    if (hud) hud.hidden = true;
+  }
+
+  function applyHeroPreset(nextId, opts = {}) {
+    const p = findPreset(nextId);
+    if (!p) return;
+
+    if (!opts.isUndo && p.id !== activePreset) {
+      presetHistory.push(activePreset);
+      if (presetHistory.length > 12) presetHistory.shift();
+    }
+    activePreset = p.id;
+    updatePresetButtons();
+
+    const poster = document.getElementById("heroPoster");
+    if (poster) poster.src = p.poster;
+
+    if (mode === "webgl") {
+      const frame = document.getElementById("heroGameFrame");
+      if (frame && frame.contentWindow) {
+        frame.contentWindow.postMessage({ type: "voxa:preset", preset: p.id }, "*");
+      }
+    } else if (mode === "video") {
+      switchVideoPreset(p.id);
+    }
+
+    if (opts.feedbackHtml !== undefined) {
+      setFeedback(opts.feedbackHtml);
+    } else if (opts.fromChip) {
+      setFeedback("");
+    }
+  }
+
+  function bootPlayableHero() {
+    const stage = document.getElementById("heroStage");
+    if (!stage) return;
+
+    const params = new URLSearchParams(window.location.search);
+    const urlPreset = params.get("preset");
+    if (urlPreset && CFG.heroPresets.some((p) => p.id === urlPreset)) {
+      activePreset = urlPreset;
+    }
+
+    const presetRow = document.getElementById("presetRow");
+    if (presetRow) {
+      presetRow.innerHTML =
+        CFG.heroPresets
+          .map(
+            (p) => `
+          <button type="button" class="preset-chip${p.id === activePreset ? " active" : ""}" data-preset-id="${p.id}" aria-pressed="${p.id === activePreset}">
+            <span class="chip-dot" aria-hidden="true"></span>
+            <span>${p.label}</span>
+          </button>`
+          )
+          .join("") +
+        `<button type="button" class="undo-chip" id="heroUndoBtn" hidden>↶ Undo change</button>`;
+
+      presetRow.querySelectorAll("[data-preset-id]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          applyHeroPreset(btn.getAttribute("data-preset-id"), { fromChip: true });
+        });
+      });
+
+      document.getElementById("heroUndoBtn")?.addEventListener("click", () => {
+        if (presetHistory.length === 0) return;
+        const prev = presetHistory.pop();
+        applyHeroPreset(prev, {
+          isUndo: true,
+          feedbackHtml: `Rolled back to <strong>${findPreset(prev).label}</strong> — just like one-click undo inside VoxaGame.`,
+        });
+      });
+    }
+
+    // Prompt bar submit — honest, zero fake AI calls
+    const form = document.getElementById("remixForm");
+    const input = document.getElementById("remixInput");
+    form?.addEventListener("submit", (e) => {
+      e.preventDefault();
+      const raw = (input?.value || "").trim();
+      if (!raw) {
+        input?.focus();
+        return;
+      }
+      const lower = raw.toLowerCase();
+      const matched = CFG.heroPresets.find((p) => p.keywords.some((kw) => lower.includes(kw)));
+      if (matched) {
+        applyHeroPreset(matched.id, {
+          feedbackHtml: `Switched to the built-in <strong>${matched.label}</strong> preset. In the desktop app, any sentence edits the actual game live — <a href="#download">get VoxaGame</a>.`,
+        });
+      } else {
+        setFeedback(
+          `This browser demo only includes the 4 live presets above (no cloud AI here). To reshape a game with your own sentences, <a href="#download">run VoxaGame locally</a>.`
+        );
       }
     });
 
-    document.querySelectorAll(".wb-tab").forEach((t) => {
-      t.classList.toggle("active", t.getAttribute("data-wb-tab") === wbTab);
-    });
+    // Expose safe test hooks
+    window.__voxaHero = {
+      getMode: () => mode,
+      getPreset: () => activePreset,
+      isGameReady: () => gameReady,
+      applyPreset: (id) => applyHeroPreset(id, { fromChip: true }),
+    };
 
-    const paneGame = document.getElementById("wbPaneGame");
-    const paneSliders = document.getElementById("wbPaneSliders");
-    const paneCode = document.getElementById("wbPaneCode");
-    if (paneGame) paneGame.hidden = wbTab !== "game";
-    if (paneSliders) paneSliders.hidden = wbTab !== "sliders";
-    if (paneCode) paneCode.hidden = wbTab !== "code";
-
-    const right = document.getElementById("wbStageRight");
-    if (right) right.classList.toggle("circled", wbCircled);
-    document.getElementById("wbCircleBtn")?.classList.toggle("active", wbCircled);
-
-    const qrPop = document.getElementById("wbQrPopover");
-    if (qrPop) qrPop.hidden = !wbQrOpen;
-    document.getElementById("wbQrBtn")?.classList.toggle("active", wbQrOpen);
-  }
-
-  function applyStageSliders() {
-    const warmth = Number(document.getElementById("wbSliderWarmth")?.value || 50);
-    const fov = Number(document.getElementById("wbSliderFov")?.value || 100);
-    const contrast = Number(document.getElementById("wbSliderContrast")?.value || 100);
-    const img = document.getElementById("wbStagePhoto");
-    if (!img) return;
-    const sepia = Math.max(0, (warmth - 50) * 0.008);
-    const sat = 0.8 + (warmth / 100) * 0.45;
-    const con = contrast / 100;
-    const scale = fov / 100;
-    img.style.filter = `sepia(${sepia.toFixed(2)}) saturate(${sat.toFixed(2)}) contrast(${con.toFixed(2)})`;
-    img.style.transform = `scale(${scale.toFixed(3)})`;
-  }
-
-  function initRailSimulator() {
-    const btnFail = document.getElementById("railBtnFail");
-    const btnPass = document.getElementById("railBtnPass");
-    const note = document.getElementById("railSimNote");
-    const runner = document.getElementById("railDot");
-    const v2Box = document.getElementById("railV2");
-    if (!btnFail || !btnPass || !runner) return;
-
-    let rafId = null;
-
-    function runPath(pts, ms, color, done) {
-      cancelAnimationFrame(rafId);
-      const t0 = performance.now();
-      runner.setAttribute("opacity", "1");
-      runner.setAttribute("fill", color);
-      function tick(now) {
-        const p = Math.min(1, (now - t0) / ms);
-        const seg = p * (pts.length - 1);
-        const idx = Math.min(pts.length - 2, Math.floor(seg));
-        const f = seg - idx;
-        const x = pts[idx][0] + (pts[idx + 1][0] - pts[idx][0]) * f;
-        const y = pts[idx][1] + (pts[idx + 1][1] - pts[idx][1]) * f;
-        runner.setAttribute("cx", x.toFixed(1));
-        runner.setAttribute("cy", y.toFixed(1));
-        if (p < 1) rafId = requestAnimationFrame(tick);
-        else if (done) done();
-      }
-      rafId = requestAnimationFrame(tick);
+    if (shouldUseVideoFallback()) {
+      activateVideoFallback("mobile-or-low-end");
+      return;
     }
 
-    btnFail.addEventListener("click", () => {
-      btnFail.classList.add("active");
-      btnPass.classList.remove("active");
-      note.textContent = I18N[lang].safety.hintFail;
-      v2Box.setAttribute("opacity", "0.38");
-      runPath(
-        [
-          [72, 62],
-          [82, 120],
-          [160, 130],
-          [322, 130],
-          [344, 158],
-          [266, 178],
-          [184, 158],
-          [192, 130],
-          [295, 130],
-        ],
-        1750,
-        "#FF5333"
-      );
+    // Desktop WebGL2 path: poster renders immediately (<1s), game lazy-loads right after first paint
+    mode = "webgl";
+    const frame = document.getElementById("heroGameFrame");
+    const hudPill = document.getElementById("liveHudPill");
+    const speedEl = document.getElementById("liveSpeedVal");
+    const stateEl = document.getElementById("liveModeLabel");
+    const resetBtn = document.getElementById("hudResetBtn");
+
+    const mountIframe = () => {
+      if (!frame || mode !== "webgl") return;
+      frame.hidden = false;
+      frame.src = `./game/nightline/index.html?embed=1&preset=${encodeURIComponent(activePreset)}`;
+    };
+
+    if ("requestIdleCallback" in window) {
+      window.requestIdleCallback(mountIframe, { timeout: 220 });
+    } else {
+      setTimeout(mountIframe, 60);
+    }
+
+    // Listen for ready, telemetry, and error messages from embedded game
+    window.addEventListener("message", (ev) => {
+      const data = ev.data;
+      if (!data || typeof data !== "object") return;
+      if (data.type === "voxa:webglError") {
+        activateVideoFallback("webgl-error");
+        return;
+      }
+      if (data.type === "voxa:ready") {
+        gameReady = true;
+        frame?.classList.add("ready");
+        if (hudPill) hudPill.hidden = false;
+        if (activePreset !== data.preset && frame?.contentWindow) {
+          frame.contentWindow.postMessage({ type: "voxa:preset", preset: activePreset }, "*");
+        }
+      } else if (data.type === "voxa:state") {
+        if (!gameReady) {
+          gameReady = true;
+          frame?.classList.add("ready");
+          if (hudPill) hudPill.hidden = false;
+        }
+        if (speedEl) speedEl.textContent = `${data.speedKmh} KM/H`;
+        if (stateEl) {
+          stateEl.textContent = data.manual ? "Driving" : "Live Demo";
+        }
+        // Automatic low-FPS safeguard on weak integrated GPUs
+        if (typeof data.fps === "number" && data.fps > 0 && data.fps < 12) {
+          lowFpsStreak += 1;
+          if (lowFpsStreak >= 20) {
+            activateVideoFallback("low-fps");
+          }
+        } else {
+          lowFpsStreak = 0;
+        }
+      }
     });
 
-    btnPass.addEventListener("click", () => {
-      btnPass.classList.add("active");
-      btnFail.classList.remove("active");
-      note.textContent = I18N[lang].safety.hintPass;
-      v2Box.setAttribute("opacity", "0.55");
-      runPath(
-        [
-          [72, 62],
-          [82, 120],
-          [160, 130],
-          [372, 130],
-          [428, 98],
-          [480, 62],
-        ],
-        1300,
-        "#10B981",
-        () => v2Box.setAttribute("opacity", "1")
-      );
+    resetBtn?.addEventListener("click", () => {
+      if (frame?.contentWindow) {
+        frame.contentWindow.postMessage({ type: "voxa:reset", autopilot: false }, "*");
+      }
+    });
+
+    // Forward driving keys immediately from the page without needing an extra click inside the iframe
+    const isTypingTarget = (el) => {
+      if (!el) return false;
+      const tag = (el.tagName || "").toLowerCase();
+      return tag === "input" || tag === "textarea" || el.isContentEditable;
+    };
+
+    const isHeroVisible = () => window.scrollY < stage.offsetHeight * 0.65;
+
+    window.addEventListener("keydown", (e) => {
+      if (mode !== "webgl" || !frame?.contentWindow) return;
+      if (isTypingTarget(document.activeElement)) return;
+      if (!isHeroVisible()) return;
+      const k = e.key.toLowerCase();
+      if (!DRIVE_KEYS.has(k)) return;
+      if (k.startsWith("arrow") || k === " ") {
+        e.preventDefault();
+      }
+      frame.contentWindow.postMessage({ type: "voxa:key", event: "down", key: k }, "*");
+    });
+
+    window.addEventListener("keyup", (e) => {
+      if (mode !== "webgl" || !frame?.contentWindow) return;
+      const k = e.key.toLowerCase();
+      if (!DRIVE_KEYS.has(k)) return;
+      frame.contentWindow.postMessage({ type: "voxa:key", event: "up", key: k }, "*");
     });
   }
 
   function renderWorlds() {
-    const grid = document.getElementById("worldsGrid");
-    if (!grid) return;
-    const list =
-      worldFilter === "all"
-        ? CFG.worlds
-        : CFG.worlds.filter((w) => w.engine === worldFilter);
-    const cta = I18N[lang].worlds.inspectBtn;
-
-    grid.innerHTML = list
-      .map((w) => {
-        const name = lang === "zh" ? w.nameZh : w.nameEn;
-        const genre = lang === "zh" ? w.genreZh : w.genreEn;
-        return `
-          <button type="button" class="world-tile" data-world="${w.id}">
-            <div class="world-tile-img">
-              <img src="${w.cover}" alt="${name}" loading="lazy" />
-              <span class="world-inspect-pill">${cta}</span>
-            </div>
-            <div class="world-tile-meta">
-              <strong>${name}</strong>
-              <span>${w.engineLabel} · ${genre}</span>
-            </div>
-          </button>
-        `;
-      })
+    const gallery = document.getElementById("worldsGallery");
+    if (!gallery) return;
+    gallery.innerHTML = CFG.worlds
+      .map(
+        (w) => `
+      <article class="world-piece">
+        <div class="world-frame">
+          <img src="${w.cover}" alt="${w.name}" loading="lazy" />
+        </div>
+        <div class="world-caption">
+          <div class="world-title-row">
+            <h3>${w.name}</h3>
+            ${
+              w.playableOnHero
+                ? `<a class="world-play-link" href="#top" data-drive-hero>Playable right above ↑</a>`
+                : ""
+            }
+          </div>
+          <p>${w.summary}</p>
+        </div>
+      </article>`
+      )
       .join("");
 
-    grid.querySelectorAll(".world-tile").forEach((el) => {
-      el.addEventListener("click", () => {
-        const w = CFG.worlds.find((item) => item.id === el.getAttribute("data-world"));
-        if (!w) return;
-        const modal = document.getElementById("worldModal");
-        const name = lang === "zh" ? w.nameZh : w.nameEn;
-        const desc = lang === "zh" ? w.taglineZh : w.taglineEn;
-        const prompt = lang === "zh" ? w.promptZh : w.promptEn;
-        document.getElementById("worldModalTitle").textContent = `${name} · ${w.engineLabel}`;
-        document.getElementById("worldModalImg").src = w.cover;
-        document.getElementById("worldModalImg").alt = name;
-        document.getElementById("worldModalDesc").textContent = desc;
-        document.getElementById("worldModalRecipeLabel").textContent = I18N[lang].worlds.modalRecipe;
-        document.getElementById("worldModalRecipeText").textContent = prompt;
-        const copyBtn = document.getElementById("worldModalCopyBtn");
-        copyBtn.textContent = I18N[lang].worlds.copy;
-        copyBtn.onclick = () => copyText(prompt, I18N[lang].worlds.copied);
-        modal.classList.add("open");
+    gallery.querySelectorAll("[data-drive-hero]").forEach((a) => {
+      a.addEventListener("click", (e) => {
+        e.preventDefault();
+        window.scrollTo({ top: 0, behavior: "smooth" });
+        document.getElementById("remixInput")?.blur();
       });
     });
   }
 
-  function renderEcosystemTiles() {
-    const e = I18N[lang].eco;
-    const renderList = (elId, items) => {
-      const container = document.getElementById(elId);
-      if (!container) return;
-      container.innerHTML = items
-        .map(
-          (item) => `
-          <${item.playable ? 'button type="button"' : "div"} class="eco-tile${
-            item.playable ? " playable" : ""
-          }" ${item.playable ? 'data-play-sfx="1"' : ""}>
-            <div class="eco-tile-icon" aria-hidden="true">${TILE_ICONS[item.key] || ""}</div>
-            <div>
-              <strong>${item.name}</strong>
-              <span>${item.role}</span>
-            </div>
-          </${item.playable ? "button" : "div"}>`
-        )
-        .join("");
+  function renderDownloadState() {
+    const statusEl = document.getElementById("installerStatus");
+    if (!statusEl) return;
 
-      container.querySelectorAll("[data-play-sfx]").forEach((btn) => {
-        btn.addEventListener("click", playRetroChime);
-      });
-    };
-    renderList("ecoTiles1", e.tiles1);
-    renderList("ecoTiles2", e.tiles2);
-  }
-
-  function renderDevTerminal() {
-    const body = document.getElementById("devTerminalBody");
-    const copyBtn = document.getElementById("devCopyBtn");
-    if (!body) return;
-
-    document.querySelectorAll(".dev-tab").forEach((t) => {
-      t.classList.toggle("active", t.getAttribute("data-dev-tab") === devTab);
-    });
-
-    if (devTab === "start") {
-      if (copyBtn) copyBtn.hidden = false;
-      body.innerHTML = `<pre class="code-pre"><span class="dim"># Node.js 22.19+ & pnpm 10.x</span>
-<span class="hi">git clone</span> https://github.com/VoxaAILabs/VoxaGame.git
-<span class="hi">cd</span> VoxaGame
-<span class="hi">pnpm</span> install && <span class="hi">pnpm</span> build
-<span class="hi">pnpm --filter @pressmake/desktop start</span></pre>`;
-    } else if (devTab === "cli") {
-      if (copyBtn) copyBtn.hidden = false;
-      body.innerHTML = `<pre class="code-pre"><span class="dim"># End-to-end local game CLI</span>
-node cli/dist/index.js <span class="hi">init</span> ./my-game --skeleton sunlit-cove
-node cli/dist/index.js <span class="hi">build</span> ./my-game
-node cli/dist/index.js <span class="hi">playtest</span> ./my-game --seed 42
-node cli/dist/index.js <span class="hi">tune</span> ./my-game jumpForce=1.18 gravity=0.92
-node cli/dist/index.js <span class="hi">rollback</span> ./my-game rev-004
-node cli/dist/index.js <span class="hi">publish</span> ./my-game --target cloudflare-pages
-node cli/dist/index.js <span class="hi">mcp</span> --workspace ./my-game</pre>`;
+    const available = Object.values(CFG.downloads).filter((d) => Boolean(d.directUrl));
+    if (available.length > 0) {
+      statusEl.innerHTML = `
+        <div class="installer-pill">
+          <span class="installer-dot live" aria-hidden="true"></span>
+          <span>Desktop installers ready for download</span>
+        </div>
+        <div class="installer-links">
+          ${available
+            .map(
+              (d) =>
+                `<a class="btn-outline" href="${d.directUrl}" download>${d.label}</a>`
+            )
+            .join("")}
+        </div>
+      `;
     } else {
-      if (copyBtn) copyBtn.hidden = true;
-      body.innerHTML = `<div class="mcp-grid">${CFG.mcpTools
-        .map(
-          (g) => `<div><h4>${lang === "zh" ? g.groupZh : g.groupEn}</h4><p>${g.tools.join(" · ")}</p></div>`
-        )
-        .join("")}</div>`;
+      statusEl.innerHTML = `
+        <div class="installer-pill">
+          <span class="installer-dot" aria-hidden="true"></span>
+          <span>Desktop installers coming soon (macOS &amp; Windows)</span>
+        </div>
+        <span>Signed .dmg and .exe builds are on the way. Until then, clone from GitHub and start in a minute with the commands on the right.</span>
+      `;
     }
   }
 
-  function renderTrustAndFaq() {
-    const trustWrap = document.getElementById("trustGrid");
-    if (trustWrap) {
-      trustWrap.innerHTML = I18N[lang].trust
-        .map((t) => `<div class="trust-col"><h3>${t.t}</h3><p>${t.d}</p></div>`)
-        .join("");
-    }
+  function renderMcpTable() {
+    const table = document.getElementById("mcpTable");
+    if (!table) return;
+    table.innerHTML = CFG.mcpTools
+      .map(
+        (g) => `
+      <div class="mcp-row">
+        <div class="mcp-group">${g.group}</div>
+        <div class="mcp-tools">${g.tools.join("  ·  ")}</div>
+      </div>`
+      )
+      .join("");
+  }
 
-    const faqWrap = document.getElementById("faqList");
-    if (faqWrap) {
-      faqWrap.innerHTML = I18N[lang].faq.items
-        .map(
-          (item, i) => `
-          <div class="faq-row${i === 0 ? " open" : ""}">
-            <button type="button" class="faq-q">
-              <span>${item.q}</span>
-              <span class="faq-plus">+</span>
-            </button>
-            <div class="faq-a" style="${i === 0 ? "max-height:240px" : ""}">
-              <p>${item.a}</p>
-            </div>
-          </div>`
-        )
-        .join("");
+  function initScrollNav() {
+    const nav = document.getElementById("topNav");
+    const hero = document.getElementById("heroStage");
+    if (!nav || !hero) return;
 
-      faqWrap.querySelectorAll(".faq-q").forEach((btn) => {
-        btn.addEventListener("click", () => {
-          const row = btn.closest(".faq-row");
-          const ans = row.querySelector(".faq-a");
-          const isOpen = row.classList.toggle("open");
-          ans.style.maxHeight = isOpen ? ans.scrollHeight + 24 + "px" : "0px";
-        });
+    const onScroll = () => {
+      const threshold = Math.max(120, hero.offsetHeight - 80);
+      nav.classList.toggle("scrolled", window.scrollY > threshold);
+    };
+    window.addEventListener("scroll", onScroll, { passive: true });
+    onScroll();
+  }
+
+  function initCopyButtons() {
+    document.querySelectorAll("[data-copy-source]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        copyText(CFG.sourceLaunchCmd, "Launch commands copied");
       });
-    }
-  }
-
-  function applyLang(next) {
-    lang = next === "en" ? "en" : "zh";
-    document.documentElement.lang = lang === "zh" ? "zh-CN" : "en";
-    try {
-      localStorage.setItem("pressmake_lang", lang);
-    } catch (_) {}
-
-    const dict = I18N[lang];
-    document.title = dict.pageTitle;
-    document.querySelector('meta[name="description"]')?.setAttribute("content", dict.pageDesc);
-
-    document.querySelectorAll("[data-i18n]").forEach((el) => {
-      const val = resolveKey(dict, el.getAttribute("data-i18n"));
-      if (typeof val === "string") el.textContent = val;
     });
 
-    document.querySelectorAll(".lang-switch button").forEach((b) => {
-      b.classList.toggle("active", b.getAttribute("data-lang") === lang);
+    document.querySelectorAll("[data-copy-target]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const target = document.getElementById(btn.getAttribute("data-copy-target"));
+        if (target) {
+          copyText(target.textContent.trim(), "Commands copied");
+        }
+      });
     });
-
-    updatePrimaryDownloadLabels();
-    renderWorkbench();
-    renderWorlds();
-    renderEcosystemTiles();
-    renderDevTerminal();
-    renderTrustAndFaq();
   }
 
   function boot() {
-    // Language toggle
-    document.querySelectorAll(".lang-switch button").forEach((btn) => {
-      btn.addEventListener("click", () => applyLang(btn.getAttribute("data-lang")));
-    });
-
-    // Split dropdown menus
-    document.querySelectorAll(".btn-split-caret").forEach((caret) => {
-      caret.addEventListener("click", (e) => {
-        e.stopPropagation();
-        const menu = caret.closest(".btn-split").querySelector(".split-menu");
-        const wasOpen = !menu.hidden;
-        document.querySelectorAll(".split-menu").forEach((m) => (m.hidden = true));
-        menu.hidden = wasOpen;
-      });
-    });
-    document.addEventListener("click", () => {
-      document.querySelectorAll(".split-menu").forEach((m) => (m.hidden = true));
-    });
-
-    document.querySelectorAll("[data-dl-primary]").forEach((btn) => {
-      btn.addEventListener("click", () => openDownloadModal(detectOS()));
-    });
-    document.querySelectorAll("[data-dl-key]").forEach((btn) => {
-      btn.addEventListener("click", () => openDownloadModal(btn.getAttribute("data-dl-key")));
-    });
-
-    // Hero Bento 2 Audio Audition
-    document.getElementById("bentoAudioChip")?.addEventListener("click", playRetroChime);
-
-    // Hero Bento 3 Interactive iOS/macOS Engine Toggles
-    document.querySelectorAll(".toggle-row").forEach((row) => {
-      row.addEventListener("click", () => row.classList.toggle("on"));
-    });
-
-    // Hero Bento 4 Publish Cover Switcher
-    document.querySelectorAll(".pub-thumb").forEach((thumb) => {
-      thumb.addEventListener("click", () => {
-        document.querySelectorAll(".pub-thumb").forEach((t) => t.classList.remove("active"));
-        thumb.classList.add("active");
-        const main = document.getElementById("bentoPubMain");
-        const title = document.getElementById("bentoPubName");
-        if (main) main.src = thumb.getAttribute("data-src");
-        if (title) title.textContent = thumb.getAttribute("data-name");
-      });
-    });
-
-    // Workbench Interactive Controls
-    document.querySelectorAll(".wb-proj-chip").forEach((chip, idx) => {
-      chip.addEventListener("click", () => {
-        wbProjIndex = idx;
-        renderWorkbench();
-      });
-    });
-    document.querySelectorAll(".wb-tab").forEach((tab) => {
-      tab.addEventListener("click", () => {
-        wbTab = tab.getAttribute("data-wb-tab");
-        renderWorkbench();
-      });
-    });
-    document.getElementById("wbCircleBtn")?.addEventListener("click", () => {
-      wbCircled = !wbCircled;
-      renderWorkbench();
-    });
-    document.getElementById("wbQrBtn")?.addEventListener("click", () => {
-      wbQrOpen = !wbQrOpen;
-      renderWorkbench();
-    });
-    ["wbSliderWarmth", "wbSliderFov", "wbSliderContrast"].forEach((id) => {
-      document.getElementById(id)?.addEventListener("input", applyStageSliders);
-    });
-
-    // Cmd/Ctrl+Shift+D toggles Developer Code Diff inside Workbench!
-    window.addEventListener("keydown", (ev) => {
-      if ((ev.metaKey || ev.ctrlKey) && ev.shiftKey && ev.key.toLowerCase() === "d") {
-        ev.preventDefault();
-        wbTab = wbTab === "code" ? "game" : "code";
-        renderWorkbench();
-      }
-      if (ev.key === "Escape") {
-        document.querySelectorAll(".modal-bg.open").forEach((m) => m.classList.remove("open"));
-      }
-    });
-
-    // Worlds filter
-    document.querySelectorAll(".filter-bar button").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        worldFilter = btn.getAttribute("data-filter");
-        document.querySelectorAll(".filter-bar button").forEach((b) => b.classList.toggle("active", b === btn));
-        renderWorlds();
-      });
-    });
-
-    // Dev terminal tabs & copy
-    document.querySelectorAll(".dev-tab").forEach((tab) => {
-      tab.addEventListener("click", () => {
-        devTab = tab.getAttribute("data-dev-tab");
-        renderDevTerminal();
-      });
-    });
-    document.getElementById("devCopyBtn")?.addEventListener("click", () => {
-      const cmd =
-        devTab === "start"
-          ? SOURCE_CMD
-          : "node cli/dist/index.js init ./my-game --skeleton sunlit-cove\nnode cli/dist/index.js build ./my-game\nnode cli/dist/index.js playtest ./my-game --seed 42";
-      copyText(cmd, I18N[lang].dev.copied);
-    });
-
-    // Source copy buttons
-    document.getElementById("closingCopySrcBtn")?.addEventListener("click", () => {
-      copyText(SOURCE_CMD, I18N[lang].dev.copied);
-    });
-    document.getElementById("dlModalCopyBtn")?.addEventListener("click", () => {
-      copyText(SOURCE_CMD, I18N[lang].dev.copied);
-    });
-
-    // Modals close
-    document.querySelectorAll(".modal-bg").forEach((bg) => {
-      bg.addEventListener("click", (e) => {
-        if (e.target === bg) bg.classList.remove("open");
-      });
-    });
-    document.querySelectorAll("[data-close]").forEach((btn) => {
-      btn.addEventListener("click", () => btn.closest(".modal-bg")?.classList.remove("open"));
-    });
-
-    initRailSimulator();
-
-    let saved = "zh";
-    try {
-      const s = localStorage.getItem("pressmake_lang");
-      if (s === "en" || s === "zh") saved = s;
-    } catch (_) {}
-    applyLang(saved);
+    bootPlayableHero();
+    renderWorlds();
+    renderDownloadState();
+    renderMcpTable();
+    initScrollNav();
+    initCopyButtons();
   }
 
   if (document.readyState === "loading") {

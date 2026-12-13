@@ -1,9 +1,8 @@
 import type { WebGLRenderer } from "three";
 
-/** Detect CPU software WebGL rasterizers (SwiftShader / llvmpipe / lavapipe) without affecting hardware GPUs or mock renderers. */
-export function isSoftwareWebGlContext(gl: unknown): boolean {
+function readWebGlRendererString(gl: unknown): string | null {
   if (!gl || typeof gl !== "object" || typeof (gl as WebGLRenderingContext).getParameter !== "function") {
-    return false;
+    return null;
   }
   try {
     const ctx = gl as WebGLRenderingContext;
@@ -11,10 +10,22 @@ export function isSoftwareWebGlContext(gl: unknown): boolean {
     const raw =
       (dbg ? ctx.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : null) ??
       (typeof ctx.RENDERER === "number" ? ctx.getParameter(ctx.RENDERER) : null);
-    return typeof raw === "string" && /swiftshader|llvmpipe|lavapipe|softpipe|software/i.test(raw);
+    return typeof raw === "string" ? raw : null;
   } catch {
-    return false;
+    return null;
   }
+}
+
+/** Detect CPU software WebGL rasterizers (SwiftShader / llvmpipe / lavapipe) without affecting hardware GPUs or mock renderers. */
+export function isSoftwareWebGlContext(gl: unknown): boolean {
+  const raw = readWebGlRendererString(gl);
+  return raw !== null && /swiftshader|llvmpipe|lavapipe|softpipe|software/i.test(raw);
+}
+
+/** Detect paravirtualized VM GPUs (e.g. Apple Paravirtual device, VMware, VirtualBox, VirGL) whose VM bridge pacing can trigger spurious adaptive downgrades. */
+export function isVirtualizedWebGlContext(gl: unknown): boolean {
+  const raw = readWebGlRendererString(gl);
+  return raw !== null && /\b(?:paravirtual|virtualbox|vmware|parallels|virgl|virtio)\b/i.test(raw);
 }
 
 interface HalfFloatTargetSupport {

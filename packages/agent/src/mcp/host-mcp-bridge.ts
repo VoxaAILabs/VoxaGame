@@ -114,6 +114,7 @@ export interface HostMcpBridgeOptions {
   toolCallTimeoutMs?: number;
   /** Bounded wait budget (ms) for slow background-managed media operations over MCP (default 90s). */
   mediaWaitBudgetMs?: number;
+  onActivity?: () => void;
   onToolStarted?: (info: HostMcpToolStartedInfo) => void;
   onToolFinished?: (info: HostMcpToolFinishedInfo) => void;
 }
@@ -668,6 +669,7 @@ export class HostMcpBridge {
     }
 
     const method = msg.method;
+    this.options.onActivity?.();
     if (id === undefined) return null;
     const params = asRecord(paramsValue) ?? {};
 

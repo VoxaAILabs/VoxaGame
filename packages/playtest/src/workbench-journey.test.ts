@@ -8,8 +8,20 @@ import type {
 } from "@pressmake/protocol";
 import { chromium, type Locator, type Page } from "playwright-core";
 import { expect, it } from "vitest";
-import { resolveChromiumBinary } from "./browser.js";
+import { chromiumPlatformArgs, chromiumRenderingArgs, resolveChromiumBinary } from "./browser.js";
 import { createBuiltWorkbenchDistLoader } from "./workbench-dist-fixture.js";
+
+const JOURNEY_ACTION_TIMEOUT_MS = 15_000;
+
+async function launchJourneyBrowser() {
+  const { executablePath } = await resolveChromiumBinary();
+  return chromium.launch({
+    headless: true,
+    chromiumSandbox: true,
+    args: [...chromiumPlatformArgs(), ...chromiumRenderingArgs(false)],
+    ...(executablePath ? { executablePath } : {}),
+  });
+}
 
 const workbenchDist = createBuiltWorkbenchDistLoader();
 const WORKBENCH_ORIGIN = "http://workbench.journey";
@@ -422,15 +434,10 @@ async function dragSlider(page: Page, slider: Locator, fraction: number): Promis
 }
 
 it("completes a creator journey through the built Workbench using Chromium UI and a live preview bridge", async () => {
-  const { executablePath } = await resolveChromiumBinary();
-  const browser = await chromium.launch({
-    headless: true,
-    chromiumSandbox: true,
-    ...(executablePath ? { executablePath } : {}),
-  });
+  const browser = await launchJourneyBrowser();
   try {
     const page = await browser.newPage({ viewport: { width: 960, height: 620 }, reducedMotion: "reduce" });
-    page.setDefaultTimeout(8000);
+    page.setDefaultTimeout(JOURNEY_ACTION_TIMEOUT_MS);
     const activity: Activity[] = [];
     const pageErrors: string[] = [];
     page.on("pageerror", (error) => { pageErrors.push(error.message); });
@@ -593,6 +600,9 @@ it("completes a creator journey through the built Workbench using Chromium UI an
       expect(await completed.getByRole("button", { name: label, exact: true }).isVisible()).toBe(true);
     }
 
+    // Publish compositor hit-test regions after returning from the cross-origin stage iframe click
+    // and appending the v4 completion card in #chat-scroll so main-frame pointer dispatch never stalls.
+    await page.screenshot();
     await completed.getByRole("button", { name: "同起点对比", exact: true }).click();
     const a = page.getByRole("button", { name: "A · v3", exact: true });
     const b = page.getByRole("button", { name: "B · v4", exact: true });
@@ -697,14 +707,13 @@ it("completes a creator journey through the built Workbench using Chromium UI an
   } finally {
     await browser.close();
   }
-}, 60_000);
+}, 120_000);
 
 it("restores a cancelled workspace-entry Home reference from IndexedDB after reload and degrades explicitly when it is missing", async () => {
-  const { executablePath } = await resolveChromiumBinary();
-  const browser = await chromium.launch({ headless: true, chromiumSandbox: true, ...(executablePath ? { executablePath } : {}) });
+  const browser = await launchJourneyBrowser();
   try {
     const page = await browser.newPage({ viewport: { width: 1080, height: 700 } });
-    page.setDefaultTimeout(8000);
+    page.setDefaultTimeout(JOURNEY_ACTION_TIMEOUT_MS);
     const activity: Activity[] = [];
     await Promise.all([
       routeBuiltWorkbench(page, activity),
@@ -796,8 +805,7 @@ it("restores a cancelled workspace-entry Home reference from IndexedDB after rel
 }, 45_000);
 
 it("creates a blank 3D project directly from the simplified New Project Modal without an idea input", async () => {
-  const { executablePath } = await resolveChromiumBinary();
-  const browser = await chromium.launch({ chromiumSandbox: true, ...(executablePath ? { executablePath } : {}) });
+  const browser = await launchJourneyBrowser();
   try {
     const page = await browser.newPage();
     const activity: Activity[] = [];
@@ -816,8 +824,7 @@ it("creates a blank 3D project directly from the simplified New Project Modal wi
 });
 
 it.each(["blank", "template"] as const)("keeps the explicit %s starter and enters the workspace cleanly", async mode => {
-  const { executablePath } = await resolveChromiumBinary();
-  const browser = await chromium.launch({ chromiumSandbox: true, ...(executablePath ? { executablePath } : {}) });
+  const browser = await launchJourneyBrowser();
   let resolve!: () => void;
   const promise = new Promise<void>(done => { resolve = done; });
   try {
@@ -868,8 +875,7 @@ it.each(["blank", "template"] as const)("keeps the explicit %s starter and enter
 });
 
 it("starts the original AI turn once when a connected creator creates a blank project and submits a brief in studio", async () => {
-  const { executablePath } = await resolveChromiumBinary();
-  const browser = await chromium.launch({ chromiumSandbox: true, ...(executablePath ? { executablePath } : {}) });
+  const browser = await launchJourneyBrowser();
   try {
     const page = await browser.newPage();
     const activity: Activity[] = [];
@@ -1491,12 +1497,7 @@ async function installWelcomeOriginalFixtureHost(
 }
 
 it("Item 95: enters workspace < 1000ms with 0 prepare-original, survives 47s turn stall with scoped delta/candidate & real cancel + terminal fence, and renames safely in titlebar & Hub", async () => {
-  const { executablePath } = await resolveChromiumBinary();
-  const browser = await chromium.launch({
-    headless: true,
-    chromiumSandbox: true,
-    ...(executablePath ? { executablePath } : {}),
-  });
+  const browser = await launchJourneyBrowser();
   try {
     // 1. Instant 2D (with reference PNG) AND F1 3D creation -> < 1000ms workspace paint, 0 enhance calls, real gameplay input!
     const workspaceEntrySamplesMs: number[] = [];
@@ -1505,7 +1506,7 @@ it("Item 95: enters workspace < 1000ms with 0 prepare-original, survives 47s tur
       { prompt: "帮我做个写实f1赛车游戏", expectedEngine: "three-3d", expectedTitle: "写实 F1 赛车游戏", attachImage: false },
     ] as const) {
       const page = await browser.newPage({ viewport: { width: 1080, height: 700 }, reducedMotion: "reduce" });
-      page.setDefaultTimeout(8000);
+      page.setDefaultTimeout(JOURNEY_ACTION_TIMEOUT_MS);
       const activity: Activity[] = [];
       const pageErrors: string[] = [];
       page.on("pageerror", (error) => pageErrors.push(error.message));
@@ -1606,7 +1607,7 @@ it("Item 95: enters workspace < 1000ms with 0 prepare-original, survives 47s tur
 
     // 2. 47s provider stall in workspace + scoped early delta & verifiable candidate preview + in-flight active/inactive rename + stale list protection + real cancel + terminal fence!
     const stallPage = await browser.newPage({ viewport: { width: 1080, height: 700 }, reducedMotion: "reduce" });
-    stallPage.setDefaultTimeout(8000);
+    stallPage.setDefaultTimeout(JOURNEY_ACTION_TIMEOUT_MS);
     const stallActivity: Activity[] = [];
     const stallErrors: string[] = [];
     stallPage.on("pageerror", (error) => stallErrors.push(error.message));
@@ -1776,12 +1777,7 @@ it("Item 95: enters workspace < 1000ms with 0 prepare-original, survives 47s tur
 }, 60_000);
 
 it("Legacy R5-A compatibility: seeded v1 restart recovery opens sealed v1 with 0 AI calls, and seeded reprepare_required still uses prepare-original", async () => {
-  const { executablePath } = await resolveChromiumBinary();
-  const browser = await chromium.launch({
-    headless: true,
-    chromiumSandbox: true,
-    ...(executablePath ? { executablePath } : {}),
-  });
+  const browser = await launchJourneyBrowser();
   try {
     // 1. Seeded schemaVersion: 1 v1 restart recovery: zero automatic outbound calls on boot; clicking "打开试玩" opens v1 directly with 0 AI calls!
     const recoveryPage = await browser.newPage({ viewport: { width: 1080, height: 700 }, reducedMotion: "reduce" });

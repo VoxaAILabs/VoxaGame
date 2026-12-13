@@ -79,6 +79,31 @@ function godotStatus(executablePath: string) {
   };
 }
 
+it.each([undefined, false, true])("reports offline verification only when enabled (%s)", async (offlineVerification) => {
+  const frame = { url: WORKBENCH_ORIGIN + "/index.html" };
+  const sender = Object.assign(new EventEmitter(), { mainFrame: frame });
+  const controller = registerDesktopIpc({
+    mainWindow: { isDestroyed: () => false, webContents: sender } as unknown as BrowserWindow,
+    worker: { onEvent: () => () => {} } as unknown as StudioWorkerBridge,
+    secretStore: new InMemorySecretStore(),
+    managedProjectsRoot: os.tmpdir(),
+    isPackaged: false,
+    ...(offlineVerification === undefined ? {} : { offlineVerification }),
+  });
+  try {
+    const getDesktopInfo = handlers.get(IPC_CHANNELS.getDesktopInfo)!;
+    const info = await getDesktopInfo({ sender, senderFrame: frame });
+    if (offlineVerification) {
+      expect(info).toHaveProperty("offlineVerification", true);
+    } else {
+      expect(info).not.toHaveProperty("offlineVerification");
+    }
+    await expect(getDesktopInfo({ sender, senderFrame: { url: frame.url } })).rejects.toThrow(/non-main subframe/);
+  } finally {
+    controller.dispose();
+  }
+});
+
 it("binds draft preview IPC to the active session and stops late origins from being authorized", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "pressmake-draft-ipc-"));
   const frame = { url: WORKBENCH_ORIGIN + "/index.html" };

@@ -243,7 +243,7 @@ describe("Wave 2A-1 Session Asset Adoption Router — Deterministic Preview / Sa
         ).rejects.toThrow(/aspect ratio/i);
 
         // Stale CAS version guard
-        const goodDronePng = makeSolidPng(64, 64, [245, 70, 150]);
+        const goodDronePng = makeSolidPng(192, 128, [245, 70, 150]);
         const goodDroneHash = sha256Hex(goodDronePng);
         const goodDronePath = path.join(root, "hero-drone-crimson.png");
         await writeFile(goodDronePath, goodDronePng);
@@ -278,8 +278,8 @@ describe("Wave 2A-1 Session Asset Adoption Router — Deterministic Preview / Sa
         expect(previewRes.sessionAdoption?.result.status).toBe("accepted");
         expect(previewRes.sessionAdoption?.contentHash).toBe(goodDroneHash);
         expect(previewRes.sessionAdoption?.mediaType).toBe("image/png");
-        expect(previewRes.sessionAdoption?.width).toBe(64);
-        expect(previewRes.sessionAdoption?.height).toBe(64);
+        expect(previewRes.sessionAdoption?.width).toBe(192);
+        expect(previewRes.sessionAdoption?.height).toBe(128);
         expect(previewRes.sessionAdoption?.previewDataUrl).toBe(
           `data:image/png;base64,${goodDronePng.toString("base64")}`,
         );

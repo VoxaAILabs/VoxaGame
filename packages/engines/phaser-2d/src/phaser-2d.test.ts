@@ -399,4 +399,22 @@ describe("@pressmake/engine-phaser-2d — Pixel Dash & Gate Rush scaffold, const
     await adapter.build(workspaceDir, esmOutput, { timeoutMs: 30_000 });
     expect(await readFile(path.join(esmOutput, "assets/main.js"), "utf8")).toContain("__pmSafeFocusGuarded");
   });
+
+  it("excludes non-runtime markdown docs under assets/ from built output while preserving them in source", async () => {
+    const adapter = new Phaser2DEngineAdapter();
+    const workspaceDir = path.join(tmpRoot, "doc-filter-ws");
+    const outDir = path.join(tmpRoot, "doc-filter-out");
+
+    await adapter.scaffold(workspaceDir, "pixel-dash", "Doc Filter Test");
+    const sourcesDocPath = path.join(workspaceDir, "assets", "SOURCES.md");
+    await writeFile(sourcesDocPath, "# Asset Sources\nCC0 attribution.\n", "utf8");
+
+    const built = await adapter.build(workspaceDir, outDir, { timeoutMs: 30_000 });
+    const builtPaths = built.manifest.files.map((file) => file.path);
+    expect(builtPaths).not.toContain("assets/SOURCES.md");
+    expect(builtPaths.some((p) => p.toLowerCase().endsWith(".md"))).toBe(false);
+    expect(builtPaths).toContain("assets/hero-fox.png");
+    await expect(readFile(path.join(outDir, "assets", "SOURCES.md"), "utf8")).rejects.toThrow();
+    expect(await readFile(sourcesDocPath, "utf8")).toContain("CC0 attribution.");
+  });
 });
