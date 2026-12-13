@@ -57,15 +57,31 @@ export interface WebGpuTslModuleLike {
   readonly reflector?: (params?: Record<string, unknown>) => {
     readonly target?: THREE.Object3D;
     readonly uvNode?: unknown;
+    readonly rgb?: unknown;
+    readonly reflector?: {
+      readonly target?: THREE.Object3D;
+      bounces?: boolean;
+      forceUpdate?: boolean;
+      updateBefore?(frame: unknown): unknown;
+    };
     dispose?(): void;
   };
   readonly mrt?: (outputMap: Record<string, unknown>) => unknown;
   readonly output?: unknown;
   readonly normalView?: unknown;
+  readonly positionViewDirection?: unknown;
   readonly metalness?: unknown;
   readonly roughness?: unknown;
+  readonly uv?: () => unknown;
+  readonly texture?: (tex: THREE.Texture, uvNode?: unknown) => unknown;
   readonly uniform?: (value: unknown) => { value: unknown };
   readonly float?: (value: number) => unknown;
+  readonly clamp?: (v: unknown, min: unknown, max: unknown) => unknown;
+  readonly dot?: (a: unknown, b: unknown) => unknown;
+  readonly pow?: (base: unknown, exp: unknown) => unknown;
+  readonly sub?: (a: unknown, b: unknown) => unknown;
+  readonly add?: (a: unknown, b: unknown) => unknown;
+  readonly mul?: (a: unknown, b: unknown) => unknown;
   readonly mix?: (a: unknown, b: unknown, t: unknown) => unknown;
 }
 
@@ -75,6 +91,7 @@ export interface WebGpuReflectorOptions {
   readonly bounces?: boolean;
   readonly generateMipmaps?: boolean;
   readonly tslModule?: WebGpuTslModuleLike | null;
+  readonly webgpuModule?: WebGpuNodeModuleLike | null;
 }
 
 export interface WebGpuReflectorHandle {
@@ -82,6 +99,8 @@ export interface WebGpuReflectorHandle {
   readonly resolutionScale: number;
   readonly node: unknown | null;
   readonly target: THREE.Object3D | null;
+  readonly webgpuModule: WebGpuNodeModuleLike | null;
+  readonly tslModule: WebGpuTslModuleLike | null;
   dispose(): void;
 }
 
@@ -160,12 +179,29 @@ function nowMilliseconds(custom?: () => number): number {
   return Date.now();
 }
 
+let cachedWebGpuNodeModule: WebGpuNodeModuleLike | null = null;
+let cachedTslModule: WebGpuTslModuleLike | null = null;
+
+export function getCachedThreeWebGpuNodeModule(): WebGpuNodeModuleLike | null {
+  return cachedWebGpuNodeModule;
+}
+
+export function getCachedThreeTslModule(): WebGpuTslModuleLike | null {
+  return cachedTslModule;
+}
+
 export async function loadThreeWebGpuNodeModule(): Promise<WebGpuNodeModuleLike> {
-  return (await import("three/webgpu")) as unknown as WebGpuNodeModuleLike;
+  if (cachedWebGpuNodeModule) return cachedWebGpuNodeModule;
+  const mod = (await import("three/webgpu")) as unknown as WebGpuNodeModuleLike;
+  cachedWebGpuNodeModule = mod;
+  return mod;
 }
 
 export async function loadThreeTslModule(): Promise<WebGpuTslModuleLike> {
-  return (await import("three/tsl")) as unknown as WebGpuTslModuleLike;
+  if (cachedTslModule) return cachedTslModule;
+  const mod = (await import("three/tsl")) as unknown as WebGpuTslModuleLike;
+  cachedTslModule = mod;
+  return mod;
 }
 
 function buildStandardMaterialParams(options: WebGpuPbrMaterialOptions): THREE.MeshStandardMaterialParameters {
@@ -271,6 +307,14 @@ export async function createWebGpuReflectorNode(
       tsl = null;
     }
   }
+  let webgpuMod: WebGpuNodeModuleLike | null = options.webgpuModule ?? null;
+  if (!webgpuMod) {
+    try {
+      webgpuMod = await loadThreeWebGpuNodeModule();
+    } catch {
+      webgpuMod = null;
+    }
+  }
 
   if (!tsl || typeof tsl.reflector !== "function") {
     return {
@@ -278,6 +322,8 @@ export async function createWebGpuReflectorNode(
       resolutionScale,
       node: null,
       target: null,
+      webgpuModule: webgpuMod,
+      tslModule: tsl,
       dispose() {
         // Nothing to dispose
       },
@@ -295,6 +341,8 @@ export async function createWebGpuReflectorNode(
       resolutionScale,
       node: refNode,
       target: refNode?.target ?? null,
+      webgpuModule: webgpuMod,
+      tslModule: tsl,
       dispose() {
         try {
           refNode?.dispose?.();
@@ -309,6 +357,8 @@ export async function createWebGpuReflectorNode(
       resolutionScale,
       node: null,
       target: null,
+      webgpuModule: webgpuMod,
+      tslModule: tsl,
       dispose() {
         // Nothing to dispose
       },

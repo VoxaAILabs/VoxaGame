@@ -972,6 +972,8 @@ export {
   createWebGpuPbrMaterialAsync,
   createWebGpuPostProcessing,
   createWebGpuReflectorNode,
+  getCachedThreeTslModule,
+  getCachedThreeWebGpuNodeModule,
   loadThreeTslModule,
   loadThreeWebGpuNodeModule,
   type WebGpuFrameMetrics,
@@ -992,6 +994,7 @@ export {
 
 export {
   createWetAsphaltSurface,
+  createWetAsphaltSurfaceAsync,
   evaluateSchlickFresnel,
   resolveWetReflectionStrategy,
   sampleOrganicPuddleMask,

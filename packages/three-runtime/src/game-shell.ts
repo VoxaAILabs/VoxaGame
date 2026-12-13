@@ -1023,6 +1023,7 @@ export async function createAsyncThreeGameShell(
   );
 
   let recovering: Promise<RendererBackendHandle> | null = null;
+  let recoveryGen = 0;
   let webgpuRunner: WebGpuFrameRunnerHandle | null = null;
   let recoveredWebGlRenderer: THREE.WebGLRenderer | null = null;
   let shellDisposed = false;
@@ -1123,13 +1124,23 @@ export async function createAsyncThreeGameShell(
   ): Promise<RendererBackendHandle> => {
     if (shellDisposed) return backendHandle;
     if (recovering) return recovering;
+    const myGen = ++recoveryGen;
     recovering = (async () => {
       try {
         webgpuRunner?.dispose();
         webgpuRunner = null;
         await backendHandle.recreate(nextRequestedBackend);
-        if (shellDisposed) return backendHandle;
+        if (shellDisposed || myGen !== recoveryGen) {
+          if (shellDisposed) backendHandle.dispose();
+          return backendHandle;
+        }
         await rebuildWebGpuRunnerIfNeeded(backendHandle, scene, camera);
+        if (shellDisposed || myGen !== recoveryGen) {
+          (webgpuRunner as WebGpuFrameRunnerHandle | null)?.dispose();
+          webgpuRunner = null;
+          if (shellDisposed) backendHandle.dispose();
+          return backendHandle;
+        }
         recoveredWebGlRenderer =
           backendHandle.activeBackend === "webgl2" ? backendHandle.webglRenderer : null;
         options.onBackendRecovered?.(backendHandle);
@@ -1183,13 +1194,14 @@ export async function createAsyncThreeGameShell(
   const dispose = (): void => {
     if (shellDisposed) return;
     shellDisposed = true;
+    recoveryGen += 1;
     webgpuRunner?.dispose();
     webgpuRunner = null;
     recoveredWebGlRenderer = null;
     try {
-      shellRef?.dispose();
-    } finally {
       backendHandle.dispose();
+    } finally {
+      shellRef?.dispose();
     }
   };
 

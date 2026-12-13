@@ -2,10 +2,12 @@ import * as THREE from "three";
 import { describe, expect, it, vi } from "vitest";
 import {
   createWetAsphaltSurface,
+  createWetAsphaltSurfaceAsync,
   evaluateSchlickFresnel,
   resolveWetReflectionStrategy,
   sampleOrganicPuddleMask,
 } from "./wet-surface.js";
+import { createWebGpuReflectorNode } from "./render-webgpu.js";
 
 function makeCurvedRoadGeometry(): THREE.BufferGeometry {
   const geo = new THREE.PlaneGeometry(20, 60, 4, 8);
@@ -231,5 +233,55 @@ describe("wet-surface", () => {
     expect(surface.uniforms.uHasPlanarReflection!.value).toBe(1.0);
 
     surface.dispose();
+  });
+
+  it("P1-3: wires TSL reflector into MeshPhysicalNodeMaterial on WebGPU with surface-aligned target and single-bounce isolation", async () => {
+    const reflector = await createWebGpuReflectorNode({ qualityTier: "high" });
+    expect(reflector.active).toBe(true);
+    expect(reflector.target).toBeInstanceOf(THREE.Object3D);
+    expect((reflector.node as { reflector?: { bounces?: boolean } })?.reflector?.bounces).toBe(false);
+
+    const surface = createWetAsphaltSurface({
+      backend: "webgpu",
+      webgpuReflector: reflector,
+      width: 12,
+      length: 24,
+      wetness: 0.9,
+      puddleCoverage: 0.72,
+    });
+
+    const mat = surface.material as THREE.Material & Record<string, unknown>;
+    expect(mat.isNodeMaterial).toBe(true);
+    expect(mat.roughnessMap).toBeInstanceOf(THREE.DataTexture);
+    expect(mat.emissiveNode).toBeTruthy();
+
+    // Target is mounted under mesh so local +Z points straight +Y in world space and tracks group transform.
+    surface.group.position.set(3, 1.5, -4);
+    surface.update(1 / 60);
+    const targetWorldPos = new THREE.Vector3();
+    reflector.target!.getWorldPosition(targetWorldPos);
+    expect(targetWorldPos.x).toBeCloseTo(3, 4);
+    expect(targetWorldPos.y).toBeCloseTo(1.5, 4);
+    expect(targetWorldPos.z).toBeCloseTo(-4, 4);
+
+    const targetWorldQuat = new THREE.Quaternion();
+    reflector.target!.getWorldQuaternion(targetWorldQuat);
+    const planeNormal = new THREE.Vector3(0, 0, 1).applyQuaternion(targetWorldQuat).normalize();
+    expect(planeNormal.x).toBeCloseTo(0, 4);
+    expect(planeNormal.y).toBeCloseTo(1, 4);
+    expect(planeNormal.z).toBeCloseTo(0, 4);
+
+    // Async factory also yields a NodeMaterial with reflector wired cleanly
+    const asyncSurface = await createWetAsphaltSurfaceAsync({
+      backend: "webgpu",
+      width: 10,
+      length: 10,
+    });
+    expect((asyncSurface.material as unknown as Record<string, unknown>).isNodeMaterial).toBe(true);
+    expect((asyncSurface.material as unknown as Record<string, unknown>).emissiveNode).toBeTruthy();
+
+    asyncSurface.dispose();
+    surface.dispose();
+    reflector.dispose();
   });
 });

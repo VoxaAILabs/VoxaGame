@@ -175,7 +175,7 @@ export interface RendererBackendHandle {
   readonly canvas: HTMLCanvasElement | null;
   readonly isWebGpu: boolean;
   readonly probe: GpuCapabilityProbe;
-  readonly limits?: GpuAdapterLimitsSummary;
+  readonly limits?: GpuAdapterLimitsSummary | undefined;
   getProbe(): GpuCapabilityProbe;
   recordFirstFrame(ms: number): void;
   resize(width: number, height: number, dpr?: number): void;
@@ -676,15 +676,6 @@ export async function createRendererBackend(
   const rollbackForced = isLegacyWebGl2RollbackForced();
   const effectiveRequested: RequestedRendererBackend = rollbackForced ? "webgl2" : requestedBackend;
 
-  const preProbe = await probeGpuBackendCapabilities({
-    requestedBackend: effectiveRequested,
-    ...(options.isSecureContext !== undefined ? { isSecureContext: options.isSecureContext } : {}),
-    ...(options.navigatorGpu !== undefined ? { navigatorGpu: options.navigatorGpu } : {}),
-    ...(options.powerPreference ? { powerPreference: options.powerPreference } : {}),
-    ...(options.canvasFactory ? { canvasFactory: options.canvasFactory } : {}),
-    probeWebGl2: false,
-  });
-
   const lowCore =
     typeof navigator !== "undefined" &&
     typeof navigator.hardwareConcurrency === "number" &&
@@ -701,15 +692,38 @@ export async function createRendererBackend(
   let ownsCanvas = false;
   let firstFrameMs: number | undefined;
   let deviceLostCount = 0;
-  let fallbackReason: string | undefined = preProbe.probe.fallbackReason;
-  let adapterName: string | undefined = preProbe.probe.adapterName;
-  let adapterInfoRedacted = preProbe.probe.adapterInfoRedacted;
-  let isSoftwareFallback = preProbe.probe.isSoftwareFallback;
-  let confidence: GpuCapabilityConfidence = preProbe.probe.confidence;
-  const limits = preProbe.limits;
+  let fallbackReason: string | undefined;
+  let adapterName: string | undefined;
+  let adapterInfoRedacted = true;
+  let isSoftwareFallback = false;
+  let confidence: GpuCapabilityConfidence = "unknown";
+  let isSecureContextVal = resolveSecureContext(options.isSecureContext);
+  let hasNavigatorGpuVal = resolveNavigatorGpu(options.navigatorGpu) !== null;
+  let limits: GpuAdapterLimitsSummary | undefined;
   let disposed = false;
-  let canvasContextLostCleanup: (() => void) | null = null;
+  let recoveryGeneration = 0;
+  let activeLossCleanup: (() => void) | null = null;
   let detachGlobalProbe: (() => void) | null = null;
+
+  interface InitializedBackendAttempt {
+    readonly activeBackend: ActiveRendererBackend;
+    readonly renderer: UnifiedRendererLike | null;
+    readonly webglRenderer: THREE.WebGLRenderer | null;
+    readonly webgpuRenderer: WebGpuRendererLike | null;
+    readonly canvas: HTMLCanvasElement | null;
+    readonly ownsCanvas: boolean;
+    readonly firstFrameMs?: number;
+    readonly fallbackReason?: string;
+    readonly adapterName?: string;
+    readonly adapterInfoRedacted: boolean;
+    readonly isSoftwareFallback: boolean;
+    readonly confidence: GpuCapabilityConfidence;
+    readonly isSecureContext: boolean;
+    readonly hasNavigatorGpu: boolean;
+    readonly limits?: GpuAdapterLimitsSummary;
+    readonly attachLossListener: (onLost: (reason: string) => void) => () => void;
+    readonly disposeAttempt: () => void;
+  }
 
   const makeCanvas = (preferCallerCanvas: boolean): { canvas: HTMLCanvasElement | null; owned: boolean } => {
     if (preferCallerCanvas && options.canvas) {
@@ -722,8 +736,8 @@ export async function createRendererBackend(
   };
 
   const buildProbeSnapshot = (): GpuCapabilityProbe => ({
-    isSecureContext: preProbe.probe.isSecureContext,
-    hasNavigatorGpu: preProbe.probe.hasNavigatorGpu,
+    isSecureContext: isSecureContextVal,
+    hasNavigatorGpu: hasNavigatorGpuVal,
     ...(adapterName ? { adapterName } : {}),
     adapterInfoRedacted,
     isSoftwareFallback,
@@ -735,8 +749,12 @@ export async function createRendererBackend(
     ...(fallbackReason ? { fallbackReason } : {}),
   });
 
-  const handleLossEvent = (lostBackend: ActiveRendererBackend, reason: string): void => {
-    if (disposed) return;
+  const handleLossEvent = (
+    expectedGen: number,
+    lostBackend: ActiveRendererBackend,
+    reason: string,
+  ): void => {
+    if (disposed || expectedGen !== recoveryGeneration) return;
     deviceLostCount += 1;
     fallbackReason = sanitizeOptionalString(reason, 400);
     refreshPublishedRuntimeGpuCapabilityProbe();
@@ -748,199 +766,369 @@ export async function createRendererBackend(
     });
   };
 
-  const tryInitWebGpu = async (forceWebGL: boolean): Promise<boolean> => {
-    const candidateBackend: ActiveRendererBackend = forceWebGL ? "webgpu-force-webgl" : "webgpu";
-    const { canvas, owned } = makeCanvas(!forceWebGL);
-    if (!canvas) {
-      fallbackReason = "canvas-unavailable-for-webgpu";
-      return false;
+  const attachWebGlContextLost = (
+    canvas: HTMLCanvasElement,
+    onLost: (reason: string) => void,
+  ): (() => void) => {
+    if (typeof canvas.addEventListener !== "function") return () => {};
+    let fired = false;
+    const onContextLost = (ev: Event) => {
+      if (typeof (ev as { preventDefault?: () => void }).preventDefault === "function") {
+        (ev as { preventDefault: () => void }).preventDefault();
+      }
+      if (fired) return;
+      fired = true;
+      onLost("webglcontextlost");
+    };
+    canvas.addEventListener("webglcontextlost", onContextLost, false);
+    return () => {
+      canvas.removeEventListener?.("webglcontextlost", onContextLost, false);
+    };
+  };
+
+  const attachWebGpuDeviceLost = (
+    renderer: WebGpuRendererLike,
+    onLost: (reason: string) => void,
+  ): (() => void) => {
+    let detached = false;
+    const gpuDevice = renderer.backend?.device;
+    if (gpuDevice?.lost && typeof gpuDevice.lost.then === "function") {
+      void gpuDevice.lost.then((lostInfo) => {
+        if (detached) return;
+        const msg = lostInfo?.message || lostInfo?.reason || "webgpu-device-lost";
+        onLost(`webgpu-device-lost: ${msg}`);
+      });
     }
-    let renderer: WebGpuRendererLike | null = null;
-    try {
-      const mod = await (options.loadWebGpuModule ?? defaultLoadWebGpuModule)();
-      renderer = new mod.WebGPURenderer({
-        canvas,
+    return () => {
+      detached = true;
+    };
+  };
+
+  const initBackendAttempt = async (
+    attemptRequested: RequestedRendererBackend,
+    preferCallerCanvas: boolean,
+    isAborted: () => boolean,
+  ): Promise<InitializedBackendAttempt> => {
+    const attemptRollbackForced = isLegacyWebGl2RollbackForced();
+    const attemptEffectiveRequested: RequestedRendererBackend = attemptRollbackForced
+      ? "webgl2"
+      : attemptRequested;
+
+    const preProbe = await probeGpuBackendCapabilities({
+      requestedBackend: attemptEffectiveRequested,
+      ...(options.isSecureContext !== undefined ? { isSecureContext: options.isSecureContext } : {}),
+      ...(options.navigatorGpu !== undefined ? { navigatorGpu: options.navigatorGpu } : {}),
+      ...(options.powerPreference ? { powerPreference: options.powerPreference } : {}),
+      ...(options.canvasFactory ? { canvasFactory: options.canvasFactory } : {}),
+      probeWebGl2: false,
+    });
+
+    let attemptFallbackReason: string | undefined = preProbe.probe.fallbackReason;
+    const attemptAdapterName = preProbe.probe.adapterName;
+    const attemptRedacted = preProbe.probe.adapterInfoRedacted;
+    const attemptSoftware = preProbe.probe.isSoftwareFallback;
+    const attemptConfidence = preProbe.probe.confidence;
+    const attemptLimits = preProbe.limits;
+
+    const makeUnavailableAttempt = (reason?: string): InitializedBackendAttempt => {
+      const cleanReason = sanitizeOptionalString(
+        reason ?? attemptFallbackReason ?? "no-supported-3d-renderer-backend",
+        400,
+      );
+      return {
+        activeBackend: "unavailable",
+        renderer: null,
+        webglRenderer: null,
+        webgpuRenderer: null,
+        canvas: null,
+        ownsCanvas: false,
+        ...(cleanReason ? { fallbackReason: cleanReason } : {}),
+        ...(attemptAdapterName ? { adapterName: attemptAdapterName } : {}),
+        adapterInfoRedacted: attemptRedacted,
+        isSoftwareFallback: attemptSoftware,
+        confidence: attemptConfidence,
+        isSecureContext: preProbe.probe.isSecureContext,
+        hasNavigatorGpu: preProbe.probe.hasNavigatorGpu,
+        ...(attemptLimits ? { limits: attemptLimits } : {}),
+        attachLossListener: () => () => {},
+        disposeAttempt: () => {},
+      };
+    };
+
+    if (isAborted()) {
+      return makeUnavailableAttempt("backend-init-aborted");
+    }
+
+    const tryInitWebGpu = async (forceWebGL: boolean): Promise<InitializedBackendAttempt | null> => {
+      const candidateBackend: ActiveRendererBackend = forceWebGL ? "webgpu-force-webgl" : "webgpu";
+      const { canvas, owned } = makeCanvas(preferCallerCanvas && !forceWebGL);
+      if (!canvas) {
+        attemptFallbackReason = "canvas-unavailable-for-webgpu";
+        return null;
+      }
+      let renderer: WebGpuRendererLike | null = null;
+      const cleanupFailed = (): void => {
+        try {
+          renderer?.dispose?.();
+        } catch {
+          // Ignore failed init cleanup
+        }
+        if (owned) {
+          removeCanvasFromDom(canvas);
+        }
+      };
+
+      try {
+        const mod = await (options.loadWebGpuModule ?? defaultLoadWebGpuModule)();
+        if (isAborted()) {
+          cleanupFailed();
+          return null;
+        }
+        renderer = new mod.WebGPURenderer({
+          canvas,
+          antialias,
+          alpha,
+          powerPreference,
+          ...(forceWebGL ? { forceWebGL: true } : {}),
+        });
+        renderer.setPixelRatio?.(currentDpr);
+        renderer.setSize?.(currentWidth, currentHeight, false);
+        renderer.toneMapping = THREE.ACESFilmicToneMapping;
+        renderer.toneMappingExposure = 1.0;
+        renderer.outputColorSpace = THREE.SRGBColorSpace;
+
+        const t0 = nowMilliseconds(options.nowMs);
+        await renderer.init();
+        if (isAborted()) {
+          cleanupFailed();
+          return null;
+        }
+
+        // Verify the ACTUAL runtime backend initialized by Three.js before running first-frame / committing canvas.
+        // In three@0.174.0, if WebGPURenderer's internal adapter request returns null, Three.js silently
+        // switches to internal WebGLBackend (`isWebGPUBackend=false`, `isWebGLBackend=true`).
+        const runtimeBackend = renderer.backend;
+        const isActualWebGpu = runtimeBackend?.isWebGPUBackend === true;
+        const isActualInternalWebGl =
+          runtimeBackend?.isWebGLBackend === true || runtimeBackend?.isWebGPUBackend === false;
+
+        let resolvedBackend: ActiveRendererBackend;
+        if (!forceWebGL) {
+          if (isActualInternalWebGl || (runtimeBackend !== undefined && !isActualWebGpu)) {
+            attemptFallbackReason = "webgpu-silent-internal-webgl-fallback";
+            cleanupFailed();
+            return null;
+          }
+          resolvedBackend = "webgpu";
+        } else {
+          if (isActualWebGpu) {
+            resolvedBackend = "webgpu";
+          } else if (isActualInternalWebGl || runtimeBackend === undefined) {
+            resolvedBackend = "webgpu-force-webgl";
+          } else {
+            attemptFallbackReason = "webgpu-force-webgl-unverified-backend";
+            cleanupFailed();
+            return null;
+          }
+        }
+
+        await (options.verifyFirstFrame ?? runDefaultFirstFrameCheck)(renderer, resolvedBackend);
+        if (isAborted()) {
+          cleanupFailed();
+          return null;
+        }
+        const measuredFirstFrameMs = Math.max(0, Number((nowMilliseconds(options.nowMs) - t0).toFixed(2)));
+        const boundRenderer = renderer;
+
+        const forceFallbackReason =
+          resolvedBackend === "webgpu-force-webgl"
+            ? sanitizeOptionalString(attemptFallbackReason ?? "webgpu-force-webgl-enabled", 400)
+            : undefined;
+        return {
+          activeBackend: resolvedBackend,
+          renderer: boundRenderer,
+          webglRenderer: null,
+          webgpuRenderer: boundRenderer,
+          canvas,
+          ownsCanvas: owned,
+          firstFrameMs: measuredFirstFrameMs,
+          ...(forceFallbackReason ? { fallbackReason: forceFallbackReason } : {}),
+          ...(attemptAdapterName ? { adapterName: attemptAdapterName } : {}),
+          adapterInfoRedacted: attemptRedacted,
+          isSoftwareFallback: attemptSoftware,
+          confidence: attemptConfidence,
+          isSecureContext: preProbe.probe.isSecureContext,
+          hasNavigatorGpu: preProbe.probe.hasNavigatorGpu,
+          ...(attemptLimits ? { limits: attemptLimits } : {}),
+          attachLossListener: (onLost) =>
+            resolvedBackend === "webgpu-force-webgl"
+              ? attachWebGlContextLost(canvas, onLost)
+              : attachWebGpuDeviceLost(boundRenderer, onLost),
+          disposeAttempt: () => {
+            try {
+              boundRenderer.dispose?.();
+            } catch {
+              // Ignore disposal failures on partial mocks
+            }
+            if (owned) {
+              removeCanvasFromDom(canvas);
+            }
+          },
+        };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        attemptFallbackReason = sanitizeOptionalString(
+          `${candidateBackend}-init-failed: ${msg}`,
+          400,
+        );
+        cleanupFailed();
+        return null;
+      }
+    };
+
+    const tryInitWebGl2 = async (useCallerCanvas: boolean): Promise<InitializedBackendAttempt | null> => {
+      if (isAborted()) return null;
+      const { canvas, owned } = makeCanvas(useCallerCanvas);
+      if (!canvas || typeof canvas.getContext !== "function") {
+        attemptFallbackReason = sanitizeOptionalString(
+          attemptFallbackReason
+            ? `${attemptFallbackReason}; webgl2-canvas-unavailable`
+            : "webgl2-canvas-unavailable",
+          400,
+        );
+        return null;
+      }
+      const attrs: THREE.WebGLRendererParameters = {
         antialias,
         alpha,
         powerPreference,
-        ...(forceWebGL ? { forceWebGL: true } : {}),
-      });
-      renderer.setPixelRatio?.(currentDpr);
-      renderer.setSize?.(currentWidth, currentHeight, false);
-      renderer.toneMapping = THREE.ACESFilmicToneMapping;
-      renderer.toneMappingExposure = 1.0;
-      renderer.outputColorSpace = THREE.SRGBColorSpace;
+      };
+      let renderer: THREE.WebGLRenderer | null = null;
+      const cleanupFailed = (): void => {
+        try {
+          renderer?.dispose?.();
+        } catch {
+          // Ignore cleanup failure
+        }
+        if (owned) removeCanvasFromDom(canvas);
+      };
 
-      const t0 = nowMilliseconds(options.nowMs);
-      await renderer.init();
-      await (options.verifyFirstFrame ?? runDefaultFirstFrameCheck)(renderer, candidateBackend);
-      firstFrameMs = Math.max(0, Number((nowMilliseconds(options.nowMs) - t0).toFixed(2)));
-
-      // Commit canvas to container ONLY after init + first-frame pipeline check succeeded.
-      attachCanvasToContainer(options.container, canvas);
-      activeBackend = candidateBackend;
-      activeRenderer = renderer;
-      activeWebgpuRenderer = renderer;
-      activeWebglRenderer = null;
-      activeCanvas = canvas;
-      ownsCanvas = owned;
-      fallbackReason = forceWebGL
-        ? sanitizeOptionalString(fallbackReason ?? "webgpu-force-webgl-enabled", 400)
-        : undefined;
-
-      // Monitor WebGPU device loss when exposed on backend.
-      const gpuDevice = renderer.backend?.device;
-      if (gpuDevice?.lost && typeof gpuDevice.lost.then === "function") {
-        void gpuDevice.lost.then((lostInfo) => {
-          const msg = lostInfo?.message || lostInfo?.reason || "webgpu-device-lost";
-          handleLossEvent(candidateBackend, `webgpu-device-lost: ${msg}`);
-        });
-      }
-      return true;
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      fallbackReason = sanitizeOptionalString(
-        `${forceWebGL ? "webgpu-force-webgl" : "webgpu"}-init-failed: ${msg}`,
-        400,
-      );
       try {
-        renderer?.dispose?.();
-      } catch {
-        // Ignore failed init cleanup
-      }
-      if (owned) {
-        removeCanvasFromDom(canvas);
-      }
-      return false;
-    }
-  };
+        const gl2 = canvas.getContext("webgl2", attrs as WebGLContextAttributes) as WebGL2RenderingContext | null;
+        if (!gl2) {
+          attemptFallbackReason = sanitizeOptionalString(
+            attemptFallbackReason
+              ? `${attemptFallbackReason}; webgl2-context-unavailable`
+              : "webgl2-context-unavailable",
+            400,
+          );
+          cleanupFailed();
+          return null;
+        }
 
-  const tryInitWebGl2 = async (preferCallerCanvas: boolean): Promise<boolean> => {
-    const { canvas, owned } = makeCanvas(preferCallerCanvas);
-    if (!canvas || typeof canvas.getContext !== "function") {
-      fallbackReason = sanitizeOptionalString(
-        fallbackReason ? `${fallbackReason}; webgl2-canvas-unavailable` : "webgl2-canvas-unavailable",
-        400,
-      );
-      return false;
-    }
-    const attrs: THREE.WebGLRendererParameters = {
-      antialias,
-      alpha,
-      powerPreference,
-    };
-    let renderer: THREE.WebGLRenderer | null = null;
-    try {
-      const gl2 = canvas.getContext("webgl2", attrs as WebGLContextAttributes) as WebGL2RenderingContext | null;
-      if (!gl2) {
-        fallbackReason = sanitizeOptionalString(
-          fallbackReason ? `${fallbackReason}; webgl2-context-unavailable` : "webgl2-context-unavailable",
+        const glInfo = readWebGl2InfoFromContext(gl2);
+        const glClass = classifyGpuAdapterInfo({
+          adapterName: glInfo.renderer ?? attemptAdapterName ?? null,
+          vendor: glInfo.vendor ?? null,
+          isFallbackAdapter: false,
+        });
+
+        renderer = options.createWebGlRenderer
+          ? options.createWebGlRenderer({ canvas, context: gl2, attrs })
+          : new THREE.WebGLRenderer({ canvas, context: gl2, ...attrs });
+        renderer.setPixelRatio?.(glClass.isSoftwareFallback ? Math.min(currentDpr, 1) : currentDpr);
+        renderer.setSize?.(currentWidth, currentHeight, false);
+        renderer.toneMapping = THREE.ACESFilmicToneMapping;
+        renderer.toneMappingExposure = 1.0;
+        renderer.outputColorSpace = THREE.SRGBColorSpace;
+
+        const t0 = nowMilliseconds(options.nowMs);
+        await (options.verifyFirstFrame ?? runDefaultFirstFrameCheck)(renderer, "webgl2");
+        if (isAborted()) {
+          cleanupFailed();
+          return null;
+        }
+        const measuredFirstFrameMs = Math.max(0, Number((nowMilliseconds(options.nowMs) - t0).toFixed(2)));
+        const boundRenderer = renderer;
+
+        const finalFallbackReason =
+          attemptRollbackForced
+            ? "forced-legacy-webgl2-switch"
+            : attemptRequested === "webgl2"
+              ? undefined
+              : attemptFallbackReason;
+
+        return {
+          activeBackend: "webgl2",
+          renderer: boundRenderer,
+          webglRenderer: boundRenderer,
+          webgpuRenderer: null,
+          canvas,
+          ownsCanvas: owned,
+          firstFrameMs: measuredFirstFrameMs,
+          ...(finalFallbackReason ? { fallbackReason: finalFallbackReason } : {}),
+          ...(glClass.adapterName ? { adapterName: glClass.adapterName } : {}),
+          adapterInfoRedacted: glClass.adapterInfoRedacted,
+          isSoftwareFallback: glClass.isSoftwareFallback,
+          confidence: glClass.confidence,
+          isSecureContext: preProbe.probe.isSecureContext,
+          hasNavigatorGpu: preProbe.probe.hasNavigatorGpu,
+          ...(attemptLimits ? { limits: attemptLimits } : {}),
+          attachLossListener: (onLost) => attachWebGlContextLost(canvas, onLost),
+          disposeAttempt: () => {
+            try {
+              boundRenderer.dispose?.();
+            } catch {
+              // Ignore disposal failures on partial mocks
+            }
+            if (owned) removeCanvasFromDom(canvas);
+          },
+        };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        attemptFallbackReason = sanitizeOptionalString(
+          attemptFallbackReason ? `${attemptFallbackReason}; webgl2-init-failed: ${msg}` : `webgl2-init-failed: ${msg}`,
           400,
         );
-        if (owned) removeCanvasFromDom(canvas);
-        return false;
+        cleanupFailed();
+        return null;
       }
+    };
 
-      const glInfo = readWebGl2InfoFromContext(gl2);
-      const glClass = classifyGpuAdapterInfo({
-        adapterName: glInfo.renderer ?? adapterName ?? null,
-        vendor: glInfo.vendor ?? null,
-        isFallbackAdapter: false,
-      });
-      adapterName = glClass.adapterName;
-      adapterInfoRedacted = glClass.adapterInfoRedacted;
-      isSoftwareFallback = glClass.isSoftwareFallback;
-      confidence = glClass.confidence;
-
-      renderer = options.createWebGlRenderer
-        ? options.createWebGlRenderer({ canvas, context: gl2, attrs })
-        : new THREE.WebGLRenderer({ canvas, context: gl2, ...attrs });
-      renderer.setPixelRatio?.(isSoftwareFallback ? Math.min(currentDpr, 1) : currentDpr);
-      renderer.setSize?.(currentWidth, currentHeight, false);
-      renderer.toneMapping = THREE.ACESFilmicToneMapping;
-      renderer.toneMappingExposure = 1.0;
-      renderer.outputColorSpace = THREE.SRGBColorSpace;
-
-      const t0 = nowMilliseconds(options.nowMs);
-      await (options.verifyFirstFrame ?? runDefaultFirstFrameCheck)(renderer, "webgl2");
-      firstFrameMs = Math.max(0, Number((nowMilliseconds(options.nowMs) - t0).toFixed(2)));
-
-      attachCanvasToContainer(options.container, canvas);
-      activeBackend = "webgl2";
-      activeRenderer = renderer;
-      activeWebglRenderer = renderer;
-      activeWebgpuRenderer = null;
-      activeCanvas = canvas;
-      ownsCanvas = owned;
-      if (requestedBackend === "webgl2" && !rollbackForced) {
-        fallbackReason = undefined;
-      } else if (rollbackForced) {
-        fallbackReason = "forced-legacy-webgl2-switch";
+    let webgpuAttempted = false;
+    let succeeded: InitializedBackendAttempt | null = null;
+    if (attemptEffectiveRequested !== "webgl2") {
+      if (options.forceWebGpuForceWebGl) {
+        webgpuAttempted = true;
+        succeeded = await tryInitWebGpu(true);
+      } else if (
+        preProbe.probe.activeBackend === "webgpu" &&
+        (attemptEffectiveRequested === "webgpu" || !preProbe.probe.isSoftwareFallback)
+      ) {
+        webgpuAttempted = true;
+        succeeded = await tryInitWebGpu(false);
+        if (!succeeded && !isAborted() && options.allowWebGpuForceWebGl) {
+          succeeded = await tryInitWebGpu(true);
+        }
+      } else if (preProbe.probe.activeBackend === "webgpu" && preProbe.probe.isSoftwareFallback) {
+        attemptFallbackReason = "webgpu-software-fallback-prefer-webgl2";
+      } else if (options.allowWebGpuForceWebGl) {
+        webgpuAttempted = true;
+        succeeded = await tryInitWebGpu(true);
       }
-
-      if (typeof canvas.addEventListener === "function") {
-        const onContextLost = (ev: Event) => {
-          if (typeof (ev as { preventDefault?: () => void }).preventDefault === "function") {
-            (ev as { preventDefault: () => void }).preventDefault();
-          }
-          handleLossEvent("webgl2", "webglcontextlost");
-        };
-        canvas.addEventListener("webglcontextlost", onContextLost, false);
-        canvasContextLostCleanup = () => {
-          canvas.removeEventListener?.("webglcontextlost", onContextLost, false);
-        };
-      }
-      return true;
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      fallbackReason = sanitizeOptionalString(
-        fallbackReason ? `${fallbackReason}; webgl2-init-failed: ${msg}` : `webgl2-init-failed: ${msg}`,
-        400,
-      );
-      try {
-        renderer?.dispose?.();
-      } catch {
-        // Ignore cleanup failure
-      }
-      if (owned) removeCanvasFromDom(canvas);
-      return false;
     }
+
+    if (!succeeded && !isAborted() && options.allowWebGl2Fallback !== false) {
+      // Always use a fresh canvas if WebGPU previously touched the first canvas.
+      succeeded = await tryInitWebGl2(preferCallerCanvas && !webgpuAttempted);
+    }
+
+    return succeeded ?? makeUnavailableAttempt();
   };
 
-  let webgpuAttempted = false;
-  if (effectiveRequested !== "webgl2") {
-    if (options.forceWebGpuForceWebGl) {
-      webgpuAttempted = true;
-      await tryInitWebGpu(true);
-    } else if (
-      preProbe.probe.activeBackend === "webgpu" &&
-      (effectiveRequested === "webgpu" || !preProbe.probe.isSoftwareFallback)
-    ) {
-      webgpuAttempted = true;
-      const ok = await tryInitWebGpu(false);
-      if (!ok && options.allowWebGpuForceWebGl) {
-        await tryInitWebGpu(true);
-      }
-    } else if (preProbe.probe.activeBackend === "webgpu" && preProbe.probe.isSoftwareFallback) {
-      fallbackReason = "webgpu-software-fallback-prefer-webgl2";
-    } else if (options.allowWebGpuForceWebGl) {
-      webgpuAttempted = true;
-      await tryInitWebGpu(true);
-    }
-  }
-
-  if (activeBackend === "unavailable" && options.allowWebGl2Fallback !== false) {
-    // Always use a fresh canvas if WebGPU previously touched the first canvas.
-    await tryInitWebGl2(!webgpuAttempted);
-  }
-
-  if (activeBackend === "unavailable" && !fallbackReason) {
-    fallbackReason = "no-supported-3d-renderer-backend";
-  }
-
   const disposeCurrent = (): void => {
-    canvasContextLostCleanup?.();
-    canvasContextLostCleanup = null;
+    activeLossCleanup?.();
+    activeLossCleanup = null;
     if (activeRenderer) {
       try {
         activeRenderer.dispose?.();
@@ -957,6 +1145,45 @@ export async function createRendererBackend(
     activeCanvas = null;
     ownsCanvas = false;
   };
+
+  const installAttempt = (attempt: InitializedBackendAttempt, expectedGen: number): boolean => {
+    if (disposed || expectedGen !== recoveryGeneration) {
+      attempt.disposeAttempt();
+      return false;
+    }
+    disposeCurrent();
+    activeBackend = attempt.activeBackend;
+    activeRenderer = attempt.renderer;
+    activeWebglRenderer = attempt.webglRenderer;
+    activeWebgpuRenderer = attempt.webgpuRenderer;
+    activeCanvas = attempt.canvas;
+    ownsCanvas = attempt.ownsCanvas;
+    if (attempt.firstFrameMs !== undefined) {
+      firstFrameMs = attempt.firstFrameMs;
+    }
+    fallbackReason = attempt.fallbackReason;
+    adapterName = attempt.adapterName;
+    adapterInfoRedacted = attempt.adapterInfoRedacted;
+    isSoftwareFallback = attempt.isSoftwareFallback;
+    confidence = attempt.confidence;
+    isSecureContextVal = attempt.isSecureContext;
+    hasNavigatorGpuVal = attempt.hasNavigatorGpu;
+    limits = attempt.limits;
+
+    // Commit canvas to container ONLY after verifying outer handle is still live and generation matches.
+    if (activeCanvas) {
+      attachCanvasToContainer(options.container, activeCanvas);
+    }
+    activeLossCleanup = attempt.attachLossListener((reason) => {
+      handleLossEvent(expectedGen, attempt.activeBackend, reason);
+    });
+    refreshPublishedRuntimeGpuCapabilityProbe();
+    return true;
+  };
+
+  const initialGen = recoveryGeneration;
+  const initialAttempt = await initBackendAttempt(requestedBackend, true, () => disposed || initialGen !== recoveryGeneration);
+  installAttempt(initialAttempt, initialGen);
 
   const handle: RendererBackendHandle = {
     requestedBackend,
@@ -981,7 +1208,9 @@ export async function createRendererBackend(
     get probe() {
       return buildProbeSnapshot();
     },
-    ...(limits ? { limits } : {}),
+    get limits() {
+      return limits;
+    },
     getProbe: buildProbeSnapshot,
     recordFirstFrame(ms: number): void {
       if (!Number.isFinite(ms) || ms < 0) return;
@@ -1003,41 +1232,25 @@ export async function createRendererBackend(
       }
     },
     async recreate(nextRequestedBackend?: RequestedRendererBackend): Promise<RendererBackendHandle> {
-      const priorLostCount = deviceLostCount;
+      if (disposed) return handle;
+      const priorBackend = activeBackend;
+      recoveryGeneration += 1;
+      const gen = recoveryGeneration;
       disposeCurrent();
       const nextRequested =
-        nextRequestedBackend ?? (activeBackend === "webgpu" ? "webgl2" : requestedBackend);
-      const rebuilt = await createRendererBackend({
-        ...options,
-        requestedBackend: nextRequested,
-        // Never reuse the old lost canvas on recreate.
-        canvas: null,
-        width: currentWidth,
-        height: currentHeight,
-        dpr: currentDpr,
-        publishGlobalProbe: false,
-      });
-      // Transfer state into this handle so existing holders see the recovered backend.
-      const nextProbe = rebuilt.getProbe();
-      activeBackend = rebuilt.activeBackend;
-      activeRenderer = rebuilt.renderer;
-      activeWebglRenderer = rebuilt.webglRenderer;
-      activeWebgpuRenderer = rebuilt.webgpuRenderer;
-      activeCanvas = rebuilt.canvas;
-      ownsCanvas = Boolean(rebuilt.canvas);
-      firstFrameMs = nextProbe.firstFrameMs ?? firstFrameMs;
-      deviceLostCount = Math.max(priorLostCount, nextProbe.deviceLostCount);
-      fallbackReason = nextProbe.fallbackReason;
-      adapterName = nextProbe.adapterName;
-      adapterInfoRedacted = nextProbe.adapterInfoRedacted;
-      isSoftwareFallback = nextProbe.isSoftwareFallback;
-      confidence = nextProbe.confidence;
-      refreshPublishedRuntimeGpuCapabilityProbe();
+        nextRequestedBackend ?? (priorBackend === "webgpu" ? "webgl2" : requestedBackend);
+      const attempt = await initBackendAttempt(
+        nextRequested,
+        false,
+        () => disposed || gen !== recoveryGeneration,
+      );
+      installAttempt(attempt, gen);
       return handle;
     },
     dispose(): void {
       if (disposed) return;
       disposed = true;
+      recoveryGeneration += 1;
       detachGlobalProbe?.();
       detachGlobalProbe = null;
       disposeCurrent();

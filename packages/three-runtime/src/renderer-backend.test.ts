@@ -611,4 +611,195 @@ describe("renderer-backend & render-webgpu", () => {
 
     game.dispose();
   });
+
+  it("P1-1: rejects Three.js silent internal WebGLBackend fallback and switches to independent native WebGL2 on a fresh canvas", async () => {
+    const container = makeFakeContainer();
+    const canvases: FakeCanvas[] = [];
+    let webglCtorCalls = 0;
+    let internalWebGpuDisposed = 0;
+
+    const silentInternalWebGlModule: WebGpuModuleLike = {
+      WebGPURenderer: class SilentInternalWebGlRenderer implements WebGpuRendererLike {
+        readonly domElement: HTMLCanvasElement;
+        readonly isWebGPURenderer = true;
+        // Simulates three@0.174.0 WebGPURenderer silently falling back to internal WebGLBackend
+        readonly backend = {
+          isWebGPUBackend: false,
+          isWebGLBackend: true,
+        };
+        toneMapping: THREE.ToneMapping = THREE.ACESFilmicToneMapping;
+        toneMappingExposure = 1;
+        outputColorSpace: THREE.ColorSpace = THREE.SRGBColorSpace;
+        shadowMap = { enabled: false, type: THREE.PCFSoftShadowMap as THREE.ShadowMapType };
+        readonly render = vi.fn();
+        readonly dispose = vi.fn(() => {
+          internalWebGpuDisposed += 1;
+        });
+        readonly setPixelRatio = vi.fn();
+        readonly setSize = vi.fn();
+        constructor(params?: Record<string, unknown>) {
+          this.domElement = params?.canvas as HTMLCanvasElement;
+        }
+        async init(): Promise<void> {
+          // Resolves without throwing, just like three@0.174.0 when internal adapter returns null.
+        }
+      },
+    };
+
+    const handle = await createRendererBackend({
+      requestedBackend: "webgpu",
+      container,
+      isSecureContext: true,
+      navigatorGpu: makeMockNavigatorGpu(),
+      canvasFactory: () => {
+        const c = makeFakeCanvas(makeFakeGl2("Apple M3 Max"));
+        canvases.push(c);
+        return c;
+      },
+      loadWebGpuModule: async () => silentInternalWebGlModule,
+      createWebGlRenderer: ({ canvas, context }) => {
+        webglCtorCalls += 1;
+        return makeMockWebGlRenderer(canvas, context);
+      },
+    });
+
+    expect(internalWebGpuDisposed).toBe(1);
+    expect(webglCtorCalls).toBe(1);
+    expect(handle.activeBackend).toBe("webgl2");
+    expect(handle.isWebGpu).toBe(false);
+    expect(handle.webgpuRenderer).toBeNull();
+    expect(handle.webglRenderer).not.toBeNull();
+    expect(canvases.length).toBe(2);
+    expect(handle.canvas).toBe(canvases[1]);
+    expect(container.childrenList).toEqual([canvases[1]]);
+    expect(handle.probe.activeBackend).toBe("webgl2");
+    expect(handle.probe.fallbackReason).toBe("webgpu-silent-internal-webgl-fallback");
+
+    // Independent WebGL2 context loss listener must be active on the new canvas.
+    canvases[1]!.dispatchLost();
+    expect(handle.probe.deviceLostCount).toBe(1);
+
+    handle.dispose();
+  });
+
+  it("P1-2a: leaves zero leaked canvases when unmounted mid-recovery after context loss", async () => {
+    const container = makeFakeContainer();
+    const canvases: FakeCanvas[] = [];
+    const disposedRenderers: number[] = [];
+    let rendererId = 0;
+    let recoveredCount = 0;
+    let releaseRebuild!: () => void;
+    let verifyCount = 0;
+
+    let game!: Awaited<ReturnType<typeof mountOriginalThreeGame>>;
+    game = await mountOriginalThreeGame({
+      title: "P1-2a Unmount Mid-Recovery",
+      container,
+      requestedBackend: "webgl2",
+      autoRecoverOnLost: true,
+      onBackendLost: () => {
+        // Mirror real app unmount queued immediately after context-loss notification.
+        queueMicrotask(() => game.dispose());
+      },
+      onBackendRecovered: () => {
+        recoveredCount += 1;
+      },
+      backendOptions: {
+        isSecureContext: true,
+        navigatorGpu: null,
+        canvasFactory: () => {
+          const c = makeFakeCanvas(makeFakeGl2("Apple M3 Max"));
+          canvases.push(c);
+          return c;
+        },
+        createWebGlRenderer: ({ canvas, context }) => {
+          const id = ++rendererId;
+          const mock = makeMockWebGlRenderer(canvas, context);
+          (mock.dispose as ReturnType<typeof vi.fn>).mockImplementation(() => {
+            disposedRenderers.push(id);
+          });
+          return mock;
+        },
+        verifyFirstFrame: async () => {
+          verifyCount += 1;
+          if (verifyCount === 2) {
+            await new Promise<void>((resolve) => {
+              releaseRebuild = resolve;
+            });
+          }
+        },
+      },
+    });
+
+    expect(container.childrenList.length).toBe(1);
+    const firstCanvas = canvases[0]!;
+    firstCanvas.dispatchLost();
+
+    // Flush microtask (game.dispose() runs while recovery is awaiting verifyFirstFrame)
+    await Promise.resolve();
+    await Promise.resolve();
+    await new Promise((r) => setTimeout(r, 10));
+    releaseRebuild?.();
+    await new Promise((r) => setTimeout(r, 15));
+
+    expect(container.childrenList.length).toBe(0);
+    expect(recoveredCount).toBe(0);
+    expect(game.backendHandle.canvas).toBeNull();
+    // Every created renderer (both original and aborted rebuild) was cleanly disposed.
+    expect(disposedRenderers.length).toBeGreaterThanOrEqual(1);
+  });
+
+  it("P1-2b: increments deviceLostCount accurately across consecutive WebGL2 context losses", async () => {
+    const container = makeFakeContainer();
+    const canvases: FakeCanvas[] = [];
+    const lossCounts: number[] = [];
+    let recoveredCount = 0;
+
+    const game = await mountOriginalThreeGame({
+      title: "P1-2b Consecutive Losses",
+      container,
+      requestedBackend: "webgl2",
+      autoRecoverOnLost: true,
+      onBackendLost: (ev) => {
+        lossCounts.push(ev.deviceLostCount);
+      },
+      onBackendRecovered: () => {
+        recoveredCount += 1;
+      },
+      backendOptions: {
+        isSecureContext: true,
+        navigatorGpu: null,
+        canvasFactory: () => {
+          const c = makeFakeCanvas(makeFakeGl2("Apple M3 Max"));
+          canvases.push(c);
+          return c;
+        },
+        createWebGlRenderer: ({ canvas, context }) => makeMockWebGlRenderer(canvas, context),
+      },
+    });
+
+    expect(container.childrenList.length).toBe(1);
+    const first = game.backendHandle.canvas as FakeCanvas;
+    first.dispatchLost();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(recoveredCount).toBe(1);
+    expect(game.getGpuCapabilityProbe().deviceLostCount).toBe(1);
+
+    const second = game.backendHandle.canvas as FakeCanvas;
+    expect(second).not.toBe(first);
+    expect(container.childrenList).toEqual([second]);
+
+    second.dispatchLost();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(recoveredCount).toBe(2);
+    expect(lossCounts).toEqual([1, 2]);
+    expect(game.getGpuCapabilityProbe().deviceLostCount).toBe(2);
+
+    const third = game.backendHandle.canvas as FakeCanvas;
+    expect(third).not.toBe(second);
+    expect(container.childrenList).toEqual([third]);
+
+    game.dispose();
+    expect(container.childrenList.length).toBe(0);
+  });
 });

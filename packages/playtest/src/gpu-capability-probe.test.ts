@@ -202,4 +202,63 @@ describe("GPU/WebGPU capability probe calibration", () => {
     const parsed = PlaytestEvidenceSchema.parse(evidence);
     expect(parsed.gpuCapabilityProbe).toEqual(gpuCapabilityProbe);
   });
+
+  it("P1-1: trusts actual drawn canvas backend over conflicting runtime self-report", () => {
+    // Runtime falsely claims webgpu while canvas actually drew with webgl2
+    const conflictProbe = buildGpuCapabilityProbe({
+      runtimeProbe: {
+        webgl2Available: true,
+        renderer: "Apple M3 Max",
+        vendor: "Apple",
+        scrollW: 1280,
+        clientW: 1280,
+        hasCanvas: true,
+        hasHook: true,
+        isSecureContext: true,
+        hasNavigatorGpu: true,
+        runtimeGpuProbe: {
+          isSecureContext: true,
+          hasNavigatorGpu: true,
+          adapterName: "Spoofed WebGPU Adapter",
+          adapterInfoRedacted: false,
+          isSoftwareFallback: false,
+          confidence: "verified",
+          requestedBackend: "webgpu",
+          activeBackend: "webgpu",
+          deviceLostCount: 0,
+        },
+      },
+      canvasProbe: {
+        backend: "webgl2",
+        renderer: "ANGLE (Apple, Apple M3 Max, OpenGL 4.1)",
+        vendor: "Apple",
+        isSecureContext: true,
+        hasNavigatorGpu: true,
+        firstFrameMs: 8.5,
+        deviceLostCount: 0,
+      },
+    });
+    expect(conflictProbe.activeBackend).toBe("webgl2");
+    expect(conflictProbe.adapterName).toBe("ANGLE (Apple, Apple M3 Max, OpenGL 4.1)");
+    expect(conflictProbe.fallbackReason).toContain("runtime-probe-canvas-backend-mismatch");
+
+    // Consistent opt-in webgpu-force-webgl with webgl2 canvas remains valid
+    const forceWebGlProbe = buildGpuCapabilityProbe({
+      canvasProbe: {
+        backend: "webgl2",
+        renderer: "Apple M3 Max",
+        vendor: "Apple",
+        isSecureContext: true,
+        hasNavigatorGpu: true,
+        runtimeGpuProbe: {
+          isSecureContext: true,
+          hasNavigatorGpu: true,
+          requestedBackend: "auto",
+          activeBackend: "webgpu-force-webgl",
+          deviceLostCount: 0,
+        },
+      },
+    });
+    expect(forceWebGlProbe.activeBackend).toBe("webgpu-force-webgl");
+  });
 });

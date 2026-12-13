@@ -223,8 +223,8 @@ export function buildGpuCapabilityProbe(params: {
           : false;
 
   const rawAdapterName =
-    cleanProbeString(runtimeGpu?.adapterName, 200) ??
     cleanProbeString(params.canvasProbe?.renderer, 200) ??
+    cleanProbeString(runtimeGpu?.adapterName, 200) ??
     cleanProbeString(params.runtimeProbe?.renderer, 200) ??
     cleanProbeString(params.env?.gpuRenderer, 200);
 
@@ -262,19 +262,38 @@ export function buildGpuCapabilityProbe(params: {
     ? runtimeGpu.requestedBackend
     : params.requestedBackend ?? "auto";
 
-  const observedBackend: ActiveRendererBackend = isValidActiveBackend(runtimeGpu?.activeBackend)
+  const runtimeClaimedBackend: ActiveRendererBackend | undefined = isValidActiveBackend(
+    runtimeGpu?.activeBackend,
+  )
     ? runtimeGpu.activeBackend
-    : params.canvasProbe?.backend === "webgpu"
+    : undefined;
+
+  const observedCanvasRaw = params.canvasProbe?.backend ?? params.env?.gameplayCanvasBackend;
+  const canvasObservedBackend: ActiveRendererBackend | undefined =
+    observedCanvasRaw === "webgpu"
       ? "webgpu"
-      : params.canvasProbe?.backend === "webgl2"
+      : observedCanvasRaw === "webgl2"
         ? "webgl2"
-        : params.env?.gameplayCanvasBackend === "webgpu"
-          ? "webgpu"
-          : params.env?.gameplayCanvasBackend === "webgl2" ||
-              params.runtimeProbe?.webgl2Available ||
-              params.env?.webgl2Available
-            ? "webgl2"
-            : "unavailable";
+        : observedCanvasRaw === "webgl" || observedCanvasRaw === "canvas2d"
+          ? "unavailable"
+          : undefined;
+
+  // Prefer actual drawn canvas observation whenever runtime self-reporting conflicts with it.
+  // Allow `webgpu-force-webgl` when the canvas genuinely drew with a WebGL2 context.
+  const runtimeConflictsWithCanvas =
+    runtimeClaimedBackend !== undefined &&
+    canvasObservedBackend !== undefined &&
+    runtimeClaimedBackend !== canvasObservedBackend &&
+    !(runtimeClaimedBackend === "webgpu-force-webgl" && canvasObservedBackend === "webgl2");
+
+  const observedBackend: ActiveRendererBackend =
+    runtimeConflictsWithCanvas && canvasObservedBackend !== undefined
+      ? canvasObservedBackend
+      : runtimeClaimedBackend ??
+        canvasObservedBackend ??
+        (params.runtimeProbe?.webgl2Available || params.env?.webgl2Available
+          ? "webgl2"
+          : "unavailable");
 
   const rawFirstFrameMs =
     typeof runtimeGpu?.firstFrameMs === "number" &&
@@ -302,11 +321,13 @@ export function buildGpuCapabilityProbe(params: {
 
   const fallbackReason =
     cleanProbeString(runtimeGpu?.fallbackReason, 400) ??
-    (observedBackend === "unavailable"
-      ? "no-webgl2-or-webgpu-context-available"
-      : observedBackend === "webgl2" && requestedBackend === "webgpu"
-        ? "webgpu-unavailable-fallback-webgl2"
-        : undefined);
+    (runtimeConflictsWithCanvas
+      ? `runtime-probe-canvas-backend-mismatch: claimed=${runtimeClaimedBackend}, observed=${canvasObservedBackend}`
+      : observedBackend === "unavailable"
+        ? "no-webgl2-or-webgpu-context-available"
+        : observedBackend === "webgl2" && requestedBackend === "webgpu"
+          ? "webgpu-unavailable-fallback-webgl2"
+          : undefined);
 
   return GpuCapabilityProbeSchema.parse({
     isSecureContext,
