@@ -218,6 +218,22 @@
     "./procedural-foliage": {
       "types": "./dist/procedural-foliage.d.ts",
       "import": "./dist/procedural-foliage.js"
+    },
+    "./renderer-backend": {
+      "types": "./dist/renderer-backend.d.ts",
+      "import": "./dist/renderer-backend.js"
+    },
+    "./render-webgpu": {
+      "types": "./dist/render-webgpu.d.ts",
+      "import": "./dist/render-webgpu.js"
+    },
+    "./wet-surface": {
+      "types": "./dist/wet-surface.d.ts",
+      "import": "./dist/wet-surface.js"
+    },
+    "./environment-lighting": {
+      "types": "./dist/environment-lighting.d.ts",
+      "import": "./dist/environment-lighting.js"
     }
   },
   "scripts": {

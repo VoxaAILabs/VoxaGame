@@ -39,6 +39,7 @@ import {
   type BuiltArtifact,
   type ExperienceProbe,
   type GameSnapshot,
+  type GpuCapabilityProbe,
   type InputTraceStep,
   type MobileGestureProbeEvidence,
   type PlaytestEvidence,
@@ -65,6 +66,7 @@ import {
   IN_PAGE_READ_INPUT_DELIVERY_FN,
   IN_PAGE_RELEASE_POINTER_LOCK_FN,
   REAL_RESTART_SELECTORS,
+  buildGpuCapabilityProbe,
   classifyRenderMode,
   decodeStandardPngRgba,
   evaluateRestartCleanliness,
@@ -81,6 +83,7 @@ import {
   withQualityGameplayInput,
   type DrainedTrajectory,
   type GameplayCanvasProbe,
+  type RuntimeProbeResult,
   type GameplayVerificationMode,
   type InputDeliveryBoundary,
 } from "./core-assertions.js";
@@ -317,6 +320,7 @@ export class PlaywrightPlaytestRunner {
         quality?: ViewportQuality;
         frames: VisualReviewCapturedFrameInput[];
       }> = [];
+      let primaryGpuCapabilityProbe: GpuCapabilityProbe | undefined;
       let allViewportsDetectedHook = true;
 
       for (const vp of params.profile.viewports) {
@@ -349,6 +353,9 @@ export class PlaywrightPlaytestRunner {
           if (frameCadence) vpResult.env.frameCadence = frameCadence;
         }
         environments.push(vpResult.env);
+        if (vpResult.gpuCapabilityProbe && (!primaryGpuCapabilityProbe || vp.id === "desktop")) {
+          primaryGpuCapabilityProbe = vpResult.gpuCapabilityProbe;
+        }
         if (vpResult.quality) qualityRuns.push(vpResult.quality);
         if (vpResult.visualReviewFrames?.length) {
           viewportVisualCaptures.push({
@@ -445,6 +452,7 @@ export class PlaywrightPlaytestRunner {
         contactSheetPaths,
         qualityRuns,
         ...(visualReviewEvidence ? { visualReviewEvidence } : {}),
+        ...(primaryGpuCapabilityProbe ? { gpuCapabilityProbe: primaryGpuCapabilityProbe } : {}),
         tracePath,
         consoleErrors: allConsoleErrors,
         waivedConsoleErrors: allWaivedConsoleErrors,
@@ -547,6 +555,7 @@ export class PlaywrightPlaytestRunner {
     let smokeTick: number | undefined;
     let capturedSmoke = false;
     let frameSha256Hex: string | undefined;
+    let smokeGpuCapabilityProbe: GpuCapabilityProbe | undefined;
     const frameSmoke = path.join(framesDir, `01-${vp.id}-smoke.png`);
     let canvasCheck: NonBlankCanvasAssessment = {
       nonBlank: false,
@@ -613,6 +622,17 @@ export class PlaywrightPlaytestRunner {
               renderer = String(gl.getParameter(gl.RENDERER) ?? "");
             }
           }
+          let runtimeGpuProbe: Partial<GpuCapabilityProbe> | null = null;
+          try {
+            const win = window as unknown as {
+              __PRESSMAKE__?: { getGpuCapabilityProbe?: () => Partial<GpuCapabilityProbe> | null };
+              __PRESSMAKE_GPU_CAPABILITY_PROBE__?: Partial<GpuCapabilityProbe>;
+            };
+            runtimeGpuProbe =
+              win.__PRESSMAKE__?.getGpuCapabilityProbe?.() ??
+              win.__PRESSMAKE_GPU_CAPABILITY_PROBE__ ??
+              null;
+          } catch {}
           return {
             webgl2Available: Boolean(gl2),
             vendor,
@@ -622,6 +642,9 @@ export class PlaywrightPlaytestRunner {
               (window as unknown as { __PRESSMAKE__?: { getSnapshot?: unknown } }).__PRESSMAKE__
                 ?.getSnapshot,
             ),
+            isSecureContext: Boolean(window.isSecureContext),
+            hasNavigatorGpu: Boolean(typeof navigator !== "undefined" && "gpu" in navigator && (navigator as { gpu?: unknown }).gpu),
+            runtimeGpuProbe,
           };
         })
         .catch(() => ({
@@ -630,6 +653,9 @@ export class PlaywrightPlaytestRunner {
           renderer: undefined,
           hasCanvas: false,
           hasHook: false,
+          isSecureContext: false,
+          hasNavigatorGpu: false,
+          runtimeGpuProbe: null,
         }));
 
       hookDetected = probe.hasHook;
@@ -757,14 +783,31 @@ export class PlaywrightPlaytestRunner {
         }
       }
 
-      if (params.profile.engineId === "three-3d" || params.profile.requiresWebGL || params.profile.requireHardware3D) {
-        const canvasProbe = await page
+      let smokeCanvasProbe: GameplayCanvasProbe | null = null;
+      if (params.profile.engineId === "three-3d" || params.profile.requiresWebGL || params.profile.requireHardware3D || hasCanvas) {
+        smokeCanvasProbe = await page
           .evaluate<GameplayCanvasProbe | null>(IN_PAGE_READ_GAMEPLAY_CANVAS_FN)
           .catch(() => null);
-        if (canvasProbe) {
-          env = withGameplayCanvasEnvironment(env, canvasProbe);
+        if (smokeCanvasProbe) {
+          env = withGameplayCanvasEnvironment(env, smokeCanvasProbe);
         }
       }
+      smokeGpuCapabilityProbe = buildGpuCapabilityProbe({
+        runtimeProbe: {
+          webgl2Available: probe.webgl2Available,
+          ...(probe.vendor ? { vendor: probe.vendor } : {}),
+          ...(probe.renderer ? { renderer: probe.renderer } : {}),
+          scrollW: vp.width,
+          clientW: vp.width,
+          hasCanvas: probe.hasCanvas,
+          hasHook: probe.hasHook,
+          isSecureContext: probe.isSecureContext,
+          hasNavigatorGpu: probe.hasNavigatorGpu,
+          runtimeGpuProbe: probe.runtimeGpuProbe,
+        },
+        canvasProbe: smokeCanvasProbe,
+        env,
+      });
 
       const rawCanvasRect = await page
         .evaluate<unknown>(IN_PAGE_FIND_LARGEST_CANVAS_RECT_FN)
@@ -822,7 +865,7 @@ export class PlaywrightPlaytestRunner {
       "utf8",
     );
 
-    const finalEvidence = finalizeFastSmokeEvidence({
+    const rawFastSmokeEvidence = finalizeFastSmokeEvidence({
       evidenceId,
       artifactDigestHex: params.artifact.artifactDigestHex,
       suiteVersion: this.suiteVersion,
@@ -850,6 +893,10 @@ export class PlaywrightPlaytestRunner {
       missingAssets,
       nonBlockingWarnings,
       durationMs: Math.max(0, Date.now() - startMs),
+    });
+    const finalEvidence = PlaytestEvidenceSchema.parse({
+      ...rawFastSmokeEvidence,
+      gpuCapabilityProbe: smokeGpuCapabilityProbe ?? buildGpuCapabilityProbe({ env }),
     });
 
     await writeFile(
@@ -1125,6 +1172,7 @@ export class PlaywrightPlaytestRunner {
     frames: string[];
     quality?: ViewportQuality;
     visualReviewFrames?: VisualReviewCapturedFrameInput[];
+    gpuCapabilityProbe?: GpuCapabilityProbe;
     consoleErrors: string[];
     waivedConsoleErrors: string[];
     pageErrors: string[];
@@ -1172,6 +1220,8 @@ export class PlaywrightPlaytestRunner {
     let snapCtrlStart: GameSnapshot | null = null;
     let ctrlDrained: DrainedTrajectory = { points: [], violations: [] };
     let fallbackScreenshot: string | undefined;
+    let latestRuntimeProbe: RuntimeProbeResult | null = null;
+    let latestCanvasProbe: GameplayCanvasProbe | null = null;
     const gameplayMode = params.profile.gameplayMode ?? "action";
     const hasExtendedProbes = Boolean(
       params.profile.experienceProbe || params.profile.regressionProbes?.length,
@@ -1241,6 +1291,17 @@ export class PlaywrightPlaytestRunner {
               renderer = String(gl.getParameter(gl.RENDERER) ?? "");
             }
           }
+          let runtimeGpuProbe: Partial<GpuCapabilityProbe> | null = null;
+          try {
+            const win = window as unknown as {
+              __PRESSMAKE__?: { getGpuCapabilityProbe?: () => Partial<GpuCapabilityProbe> | null };
+              __PRESSMAKE_GPU_CAPABILITY_PROBE__?: Partial<GpuCapabilityProbe>;
+            };
+            runtimeGpuProbe =
+              win.__PRESSMAKE__?.getGpuCapabilityProbe?.() ??
+              win.__PRESSMAKE_GPU_CAPABILITY_PROBE__ ??
+              null;
+          } catch {}
           return {
             webgl2Available: Boolean(gl2),
             vendor,
@@ -1252,6 +1313,9 @@ export class PlaywrightPlaytestRunner {
               (window as unknown as { __PRESSMAKE__?: { getSnapshot?: unknown } }).__PRESSMAKE__
                 ?.getSnapshot,
             ),
+            isSecureContext: Boolean(window.isSecureContext),
+            hasNavigatorGpu: Boolean(typeof navigator !== "undefined" && "gpu" in navigator && (navigator as { gpu?: unknown }).gpu),
+            runtimeGpuProbe,
           };
         })
         .catch(() => ({
@@ -1262,7 +1326,23 @@ export class PlaywrightPlaytestRunner {
           clientW: 0,
           hasCanvas: false,
           hasHook: false,
+          isSecureContext: false,
+          hasNavigatorGpu: false,
+          runtimeGpuProbe: null,
         }));
+
+      latestRuntimeProbe = {
+        webgl2Available: probe.webgl2Available,
+        ...(probe.vendor ? { vendor: probe.vendor } : {}),
+        ...(probe.renderer ? { renderer: probe.renderer } : {}),
+        scrollW: probe.scrollW,
+        clientW: probe.clientW,
+        hasCanvas: probe.hasCanvas,
+        hasHook: probe.hasHook,
+        isSecureContext: probe.isSecureContext,
+        hasNavigatorGpu: probe.hasNavigatorGpu,
+        runtimeGpuProbe: probe.runtimeGpuProbe,
+      };
 
       hookDetected = probe.hasHook;
       env = {
@@ -1995,6 +2075,7 @@ export class PlaywrightPlaytestRunner {
         ...(startOk ? { startGameplay: () => triggerRealStart(inputContext, page, vp, []) } : {}),
         observeGameplayCanvas: async () => {
           const probe = await page.evaluate<GameplayCanvasProbe | null>(IN_PAGE_READ_GAMEPLAY_CANVAS_FN);
+          if (probe) latestCanvasProbe = probe;
           if (probe || params.profile.engineId === "three-3d" || params.profile.requireHardware3D) {
             env = withGameplayCanvasEnvironment(env, probe);
           }
@@ -2441,10 +2522,17 @@ export class PlaywrightPlaytestRunner {
           })
         : undefined;
 
+    const gpuCapabilityProbe = buildGpuCapabilityProbe({
+      runtimeProbe: latestRuntimeProbe,
+      canvasProbe: latestCanvasProbe,
+      env,
+    });
+
     return {
       env,
       ...(quality ? { quality } : {}),
       ...(visualReviewFrames?.length ? { visualReviewFrames } : {}),
+      gpuCapabilityProbe,
       assertions,
       ...(vpTerminalEvidence.length ? { terminalEvidence: vpTerminalEvidence } : {}),
       ...(vpWheelRotationEvidence ? { wheelRotationEvidence: vpWheelRotationEvidence } : {}),

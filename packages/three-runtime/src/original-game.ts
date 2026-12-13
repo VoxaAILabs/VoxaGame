@@ -18,12 +18,25 @@ import {
 } from "./editable-props.js";
 import {
   SHELL_FRAME_ERROR_CODE,
+  createAsyncThreeGameShell,
   createThreeGameShell,
   resolveStageSelectable,
+  type AsyncThreeGameShellHandle,
+  type AsyncThreeGameShellOptions,
   type ThreeGameShellFrameError,
   type ThreeGameShellHandle,
   type ThreeGameShellOptions,
 } from "./game-shell.js";
+import {
+  getActiveRuntimeGpuCapabilityProbe,
+  type ActiveRendererBackend,
+  type CreateRendererBackendOptions,
+  type GpuCapabilityProbe,
+  type RendererBackendHandle,
+  type RendererBackendLostEvent,
+  type RequestedRendererBackend,
+} from "./renderer-backend.js";
+import type { WebGpuQualityTier, WebGpuToneMappingMode } from "./render-webgpu.js";
 import { computeVisibleObjectBounds } from "./manifest-model-loader.js";
 export { computeVisibleObjectBounds };
 import {
@@ -279,11 +292,15 @@ export interface OriginalThreeGameContext<
   readonly sceneId: string;
   readonly tick: number;
   readonly elapsed: number;
+  readonly simulationHz: number;
+  readonly fixedDt: number;
+  readonly interpolationAlpha: number;
   readonly rng: () => number;
   readonly tuning: Readonly<TConfig>;
   readonly reducedMotion: boolean;
   readonly audioContext: AudioContext | null;
   readonly artRecipe: BoundArtRecipe | null;
+  getGpuCapabilityProbe(): GpuCapabilityProbe | null;
   getTuning(): TConfig;
   setTuning(patch: Partial<TConfig> | Record<string, unknown>): TConfig;
   setFocalObject(hero: THREE.Object3D | null, opts?: { readonly occluders?: readonly THREE.Object3D[] }): void;
@@ -345,6 +362,21 @@ export interface OriginalThreeGameOptions<
   /** Optional opt-in mobile-native gesture/analog controls feeding buffered actions into the fixed tick. */
   readonly mobileControls?: OriginalGameMobileControlsAdapter;
   readonly shellOptions?: ThreeGameShellOptions;
+  /** Optional fixed simulation step rate in Hz (defaults to 60 in `createOriginalThreeGame`, 120 in `mountOriginalThreeGame`). */
+  readonly simulationHz?: number;
+  /** Maximum fixed simulation substeps executed per display frame (frame-drop protection). */
+  readonly maxSubSteps?: number;
+  /** Optional render interpolation hook invoked every display frame with `alpha` in `[0, 1]`. */
+  readonly onInterpolate?: (
+    ctx: OriginalThreeGameContext<TConfig>,
+    alpha: number,
+    dt: number,
+    elapsed: number,
+  ) => void;
+  /** Optional pre-mounted shell (used internally by `mountOriginalThreeGame`). */
+  readonly preCreatedShell?: ThreeGameShellHandle;
+  /** Optional live GPU capability probe provider attached to `window.__PRESSMAKE__`. */
+  readonly getGpuCapabilityProbe?: () => GpuCapabilityProbe | null;
   readonly onInit?: (ctx: OriginalThreeGameContext<TConfig>) => void;
   readonly onReset?: (ctx: OriginalThreeGameContext<TConfig>, seed: number) => void;
   readonly onStart?: (ctx: OriginalThreeGameContext<TConfig>) => void;
@@ -425,6 +457,7 @@ export interface PressMakeOriginalGameHook<
   ): RuntimeObjectPatchAck;
   getAppliedRevision(): number;
   getUiLayout?(): readonly object[];
+  getGpuCapabilityProbe?(): GpuCapabilityProbe | null;
   runSelfTests(): OriginalGameSelfTestResult | Promise<OriginalGameSelfTestResult>;
   isReady(): boolean;
 }
@@ -440,9 +473,15 @@ export interface OriginalThreeGameHandle<
   readonly seed: number;
   readonly sceneId: string;
   readonly tick: number;
+  readonly simulationHz: number;
+  readonly fixedDt: number;
+  readonly interpolationAlpha: number;
   readonly rng: () => number;
   readonly artRecipe: BoundArtRecipe | null;
   readonly context: OriginalThreeGameContext<TConfig>;
+  getGpuCapabilityProbe(): GpuCapabilityProbe | null;
+  /** Advance one display frame delta (`dtSec`), stepping the fixed simulation accumulator with spiral-of-death protection and returning interpolation `alpha`. */
+  advanceRenderFrame(dtSec: number): { readonly subSteps: number; readonly alpha: number; readonly tick: number };
   start(): void;
   pause(): void;
   resume(): void;
@@ -1071,7 +1110,21 @@ export function createOriginalThreeGame<
   const bindStarterLiveRecipe = Boolean(scaffoldRecipe && !options.runtimeSession);
   let activeFrameError: ThreeGameShellFrameError | null = null;
   let handleShellFrameError: ((info: ThreeGameShellFrameError) => void) | null = null;
-  const shell = createThreeGameShell({
+  const simulationHz =
+    typeof options.simulationHz === "number" && Number.isFinite(options.simulationHz) && options.simulationHz >= 15
+      ? Math.min(240, Math.round(options.simulationHz))
+      : Math.round(1 / FIXED_DT);
+  const stepDt =
+    typeof options.simulationHz === "number" && Number.isFinite(options.simulationHz) && options.simulationHz >= 15
+      ? 1 / simulationHz
+      : FIXED_DT;
+  const maxSubSteps =
+    typeof options.maxSubSteps === "number" && Number.isFinite(options.maxSubSteps) && options.maxSubSteps >= 1
+      ? Math.min(32, Math.floor(options.maxSubSteps))
+      : typeof options.simulationHz === "number" && Number.isFinite(options.simulationHz) && options.simulationHz >= 15
+        ? Math.max(MAX_FIXED_SUBSTEPS, Math.ceil(simulationHz / 12))
+        : MAX_FIXED_SUBSTEPS;
+  const shell = options.preCreatedShell ?? createThreeGameShell({
     ...(options.lookSpec !== undefined ? { lookSpec: options.lookSpec } : {}),
     ...(options.shellOptions ?? {}),
     ...(scaffoldRecipe && lookSpec == null ? {
@@ -1159,6 +1212,8 @@ export function createOriginalThreeGame<
   let playElapsed = 0;
   let frameElapsed = 0;
   let accumSec = 0;
+  let interpolationAlpha = 0;
+  let advanceRenderFrameRef: ((rawDt: number) => { readonly subSteps: number; readonly alpha: number; readonly tick: number }) | null = null;
   let manualVerificationClock = false;
   let disposed = false;
   let ready = false;
@@ -2345,16 +2400,30 @@ export function createOriginalThreeGame<
     return candidates[0]!.obj;
   };
 
+  const readGpuCapabilityProbe = (): GpuCapabilityProbe | null =>
+    options.getGpuCapabilityProbe?.() ?? getActiveRuntimeGpuCapabilityProbe();
+
   const getSnapshot = (): OriginalGameSnapshot => {
     const worldTel = shell.getTelemetry();
+    const gpuProbe = readGpuCapabilityProbe();
     const state = options.getState?.(ctx) ?? undefined;
     const metrics: Record<string, number | string | boolean> = {
-      rendererBackend: shell.renderer.capabilities?.isWebGL2 ? "webgl2" : "unknown",
-      degraded: disposed || !worldTel.postProcessActive || shell.renderer.getContext?.()?.isContextLost?.() === true,
+      rendererBackend: gpuProbe?.activeBackend ?? (shell.renderer.capabilities?.isWebGL2 ? "webgl2" : "unknown"),
+      degraded:
+        disposed ||
+        gpuProbe?.activeBackend === "unavailable" ||
+        (!gpuProbe && !worldTel.postProcessActive) ||
+        shell.renderer.getContext?.()?.isContextLost?.() === true,
       lookPreset: worldTel.lookPreset,
       postProcessActive: worldTel.postProcessActive,
       iblLoaded: worldTel.iblLoaded && shell.scene.environmentIntensity > 0,
       renderCapabilityTier: worldTel.tier,
+      ...(gpuProbe
+        ? {
+            deviceLostCount: gpuProbe.deviceLostCount,
+            ...(gpuProbe.firstFrameMs !== undefined ? { firstFrameMs: gpuProbe.firstFrameMs } : {}),
+          }
+        : {}),
     };
     if (options.runtimeSession) {
       const rtDiag = options.runtimeSession.getDiagnostics();
@@ -2593,6 +2662,7 @@ export function createOriginalThreeGame<
     playElapsed = 0;
     frameElapsed = 0;
     accumSec = 0;
+    interpolationAlpha = 0;
     pushedEvents.length = 0;
     outcomeDetail = null;
     statusText = "";
@@ -2770,27 +2840,29 @@ export function createOriginalThreeGame<
     for (; advanced < count; advanced++) {
       if (phase !== "playing" || disposed) break;
       tick += 1;
-      playElapsed += FIXED_DT;
+      playElapsed += stepDt;
       const tickActions = normalizedActions.filter((a) => a.tick === tick);
       const endOfTick: Array<() => void> = [];
       const mobileFrames = drainMobileControlFrames(tick, endOfTick);
       if (options.runtimeSession) {
         const liveSample = runtimeInput?.sample(activeTouchActions, mobileFrames) ?? mobileFrames;
         const merged = tickActions.length > 0 ? [...liveSample, ...tickActions] : liveSample;
-        options.runtimeSession.step(merged, FIXED_DT);
+        options.runtimeSession.step(merged, stepDt);
       }
       const dispatchedActions = mobileFrames.length > 0 ? [...mobileFrames, ...tickActions] : tickActions;
       if (dispatchedActions.length > 0) {
         options.onDeterministicActions?.(dispatchedActions, ctx);
       }
-      options.uiSurface?.step?.(FIXED_DT * 1000);
-      options.onFixedStep?.(ctx, FIXED_DT, playElapsed);
+      options.uiSurface?.step?.(stepDt * 1000);
+      options.onFixedStep?.(ctx, stepDt, playElapsed);
       for (const release of endOfTick) release();
       samplePlaytestTick();
     }
-    const frameDelta = advanced * FIXED_DT;
+    const frameDelta = advanced * stepDt;
     frameElapsed += frameDelta;
+    interpolationAlpha = 0;
     options.runtimeSession?.present(1);
+    options.onInterpolate?.(ctx, 1, frameDelta, frameElapsed);
     syncStarterCamera(frameDelta);
     options.onFrame?.(ctx, frameDelta, frameElapsed);
     shell.render(frameDelta);
@@ -2859,12 +2931,13 @@ export function createOriginalThreeGame<
     playElapsed =
       typeof rec.elapsedSec === "number" && Number.isFinite(rec.elapsedSec) && rec.elapsedSec >= 0
         ? rec.elapsedSec
-        : targetTick * FIXED_DT;
+        : targetTick * stepDt;
     if (typeof rec.seed === "number" && Number.isSafeInteger(rec.seed)) {
       seed = rec.seed;
       rng = createSeededRng(seed);
     }
     accumSec = 0;
+    interpolationAlpha = 0;
     outcomeDetail = null;
     phase = "playing";
     syncHudDom();
@@ -2894,6 +2967,11 @@ export function createOriginalThreeGame<
     get elapsed() {
       return playElapsed;
     },
+    simulationHz,
+    fixedDt: stepDt,
+    get interpolationAlpha() {
+      return interpolationAlpha;
+    },
     rng: random,
     get tuning() {
       return getTuning();
@@ -2907,6 +2985,7 @@ export function createOriginalThreeGame<
     get artRecipe() {
       return activeArtRecipe;
     },
+    getGpuCapabilityProbe: readGpuCapabilityProbe,
     getTuning,
     setTuning,
     setFocalObject,
@@ -2974,6 +3053,7 @@ export function createOriginalThreeGame<
     ...(options.mobileControls?.getUiLayoutEntries
       ? { getUiLayout: () => options.mobileControls?.getUiLayoutEntries?.() ?? [] }
       : {}),
+    getGpuCapabilityProbe: readGpuCapabilityProbe,
     runSelfTests,
     isReady: () => ready && assetsReadyFlag && !disposed,
   };
@@ -3154,40 +3234,49 @@ export function createOriginalThreeGame<
       });
     }
 
-    shell.start((dt) => {
-      if (disposed) return false;
-      if (activeFrameError !== null) return activeFrameError.renderHalted ? false : undefined;
-      if (manualVerificationClock || !assetsReadyFlag) return undefined;
-      frameElapsed += dt;
+    const advanceRenderFrame = (rawDt: number): { readonly subSteps: number; readonly alpha: number; readonly tick: number } => {
+      const clampedDt = Number.isFinite(rawDt) ? Math.min(0.1, Math.max(0, rawDt)) : 0;
+      frameElapsed += clampedDt;
+      let subSteps = 0;
       if (phase === "playing") {
-        accumSec += Math.min(0.1, Math.max(0, dt));
-        let subSteps = 0;
-        while (accumSec >= FIXED_DT && subSteps < MAX_FIXED_SUBSTEPS && phase === "playing" && !disposed) {
-          accumSec -= FIXED_DT;
+        accumSec += clampedDt;
+        while (accumSec >= stepDt && subSteps < maxSubSteps && phase === "playing" && !disposed) {
+          accumSec -= stepDt;
           tick += 1;
-          playElapsed += FIXED_DT;
+          playElapsed += stepDt;
           const endOfTick: Array<() => void> = [];
           const mobileFrames = drainMobileControlFrames(tick, endOfTick);
           if (options.runtimeSession) {
-            options.runtimeSession.step(runtimeInput?.sample(activeTouchActions, mobileFrames) ?? mobileFrames, FIXED_DT);
+            options.runtimeSession.step(runtimeInput?.sample(activeTouchActions, mobileFrames) ?? mobileFrames, stepDt);
           }
           if (mobileFrames.length > 0) {
             options.onDeterministicActions?.(mobileFrames, ctx);
           }
-          options.uiSurface?.step?.(FIXED_DT * 1000);
-          options.onFixedStep?.(ctx, FIXED_DT, playElapsed);
+          options.uiSurface?.step?.(stepDt * 1000);
+          options.onFixedStep?.(ctx, stepDt, playElapsed);
           for (const release of endOfTick) release();
           samplePlaytestTick();
           subSteps += 1;
         }
-        if (subSteps >= MAX_FIXED_SUBSTEPS && accumSec >= FIXED_DT) accumSec %= FIXED_DT;
+        if (subSteps >= maxSubSteps && accumSec >= stepDt) accumSec %= stepDt;
       }
-      options.runtimeSession?.present(Math.min(1, accumSec / FIXED_DT));
-      syncStarterCamera(dt);
+      interpolationAlpha = stepDt > 0 ? Math.max(0, Math.min(1, accumSec / stepDt)) : 0;
+      options.runtimeSession?.present(interpolationAlpha);
+      options.onInterpolate?.(ctx, interpolationAlpha, clampedDt, frameElapsed);
+      syncStarterCamera(clampedDt);
       if (starterAudio && !starterMuted) {
         starterAudio.getAudioTelemetry();
       }
-      options.onFrame?.(ctx, dt, frameElapsed);
+      options.onFrame?.(ctx, clampedDt, frameElapsed);
+      return { subSteps, alpha: interpolationAlpha, tick };
+    };
+    advanceRenderFrameRef = advanceRenderFrame;
+
+    shell.start((dt) => {
+      if (disposed) return false;
+      if (activeFrameError !== null) return activeFrameError.renderHalted ? false : undefined;
+      if (manualVerificationClock || !assetsReadyFlag) return undefined;
+      advanceRenderFrame(dt);
       return undefined;
     });
   } catch (error) {
@@ -3212,11 +3301,25 @@ export function createOriginalThreeGame<
     get tick() {
       return tick;
     },
+    simulationHz,
+    fixedDt: stepDt,
+    get interpolationAlpha() {
+      return interpolationAlpha;
+    },
     rng: random,
     get artRecipe() {
       return activeArtRecipe;
     },
     context: ctx,
+    getGpuCapabilityProbe: readGpuCapabilityProbe,
+    advanceRenderFrame: (dtSec: number) => {
+      if (disposed || !advanceRenderFrameRef) {
+        return { subSteps: 0, alpha: interpolationAlpha, tick };
+      }
+      const res = advanceRenderFrameRef(dtSec);
+      shell.render(dtSec);
+      return res;
+    },
     start,
     pause,
     resume,
@@ -3249,5 +3352,166 @@ export function createOriginalThreeGame<
     assetsReady: assetsReadyPromise,
     isReady: () => ready && assetsReadyFlag && !disposed,
     dispose,
+  };
+}
+
+export interface MountOriginalThreeGameOptions<
+  TConfig extends Record<string, number | boolean> = Record<string, number | boolean>,
+> extends Omit<OriginalThreeGameOptions<TConfig>, "preCreatedShell" | "getGpuCapabilityProbe"> {
+  /** Requested rendering backend (`"auto"` tries WebGPU first then falls back independently to WebGL2). */
+  readonly requestedBackend?: RequestedRendererBackend;
+  /** Optional low-level options forwarded to `createRendererBackend`. */
+  readonly backendOptions?: Partial<CreateRendererBackendOptions>;
+  /** Quality tier for WebGPU TSL post-processing (`"high" | "medium" | "low"`). */
+  readonly webgpuQualityTier?: WebGpuQualityTier;
+  /** Tone mapping mode for WebGPU linear HDR (`"aces" | "agx"`). */
+  readonly webgpuToneMapping?: WebGpuToneMappingMode;
+  /** Enable WebGPU TSL PostProcessing wrapper (default true when WebGPU is active). */
+  readonly webgpuUsePostProcessing?: boolean;
+  /** Optional observer invoked when WebGPU `device.lost` or WebGL2 `webglcontextlost` occurs. */
+  readonly onBackendLost?: (event: RendererBackendLostEvent) => void;
+  /** Automatically attempt safe canvas/backend recreation on device/context loss (default true). */
+  readonly autoRecoverOnLost?: boolean;
+  /** Optional observer invoked after `recoverBackend()` succeeds. */
+  readonly onBackendRecovered?: (handle: RendererBackendHandle) => void;
+}
+
+export interface MountedOriginalThreeGameHandle<
+  TConfig extends Record<string, number | boolean> = Record<string, number | boolean>,
+> extends OriginalThreeGameHandle<TConfig> {
+  readonly asyncShell: AsyncThreeGameShellHandle;
+  readonly backendHandle: RendererBackendHandle;
+  readonly activeBackend: ActiveRendererBackend;
+  getGpuCapabilityProbe(): GpuCapabilityProbe;
+  recoverBackend(nextRequestedBackend?: RequestedRendererBackend): Promise<RendererBackendHandle>;
+}
+
+/**
+ * Async next-generation 3D game mount entry point:
+ * - Initializes WebGPU (`three/webgpu`) -> independent WebGL2 -> clear `"unavailable"` fallback via `createRendererBackend`.
+ * - Decouples fixed simulation stepping (default `120` Hz, configurable via `simulationHz`) from 30/60/120Hz display
+ *   refresh rates with interpolation factor `alpha`, frame-drop protection, and deterministic restarts.
+ * - Publishes truthful `GpuCapabilityProbe` telemetry onto `window.__PRESSMAKE__.getGpuCapabilityProbe()` and
+ *   `globalThis.__PRESSMAKE_GPU_CAPABILITY_PROBE__`.
+ * - Recovers cleanly from `device.lost` / `webglcontextlost` onto a fresh canvas without resetting gameplay state.
+ */
+export async function mountOriginalThreeGame<
+  TConfig extends Record<string, number | boolean> = Record<string, number | boolean>,
+>(
+  options: MountOriginalThreeGameOptions<TConfig>,
+): Promise<MountedOriginalThreeGameHandle<TConfig>> {
+  const container =
+    options.shellOptions?.container === undefined
+      ? options.container ?? null
+      : options.shellOptions.container;
+  const lookSpec =
+    options.shellOptions?.lookSpec === undefined ? options.lookSpec : options.shellOptions.lookSpec;
+  const lookBackendPref = (lookSpec as { readonly backendPreference?: unknown } | null | undefined)
+    ?.backendPreference;
+  const inferredBackend: RequestedRendererBackend =
+    lookBackendPref === "webgpu" || lookBackendPref === "webgl2" || lookBackendPref === "auto"
+      ? lookBackendPref
+      : "auto";
+  const requestedBackend: RequestedRendererBackend =
+    options.requestedBackend ?? inferredBackend;
+
+  const scaffoldRecipe = coerceBoundArtRecipe(options.artRecipe);
+  const initialDoc =
+    options.editableDocument !== undefined ? options.editableDocument : readInitialEditableDocument();
+  const initialOverrides = extractInitialEntityOverrides(initialDoc);
+  const declaredRecipeId =
+    typeof initialDoc?.artRecipeId === "string" ? initialDoc.artRecipeId.trim() : undefined;
+  const declaredRecipe = coerceBoundArtRecipe(declaredRecipeId);
+  const savedEntityRecipeId = initialOverrides.get(LIVE_ART_RECIPE_OBJECT_ID)?.artRecipeId;
+  const savedRecipeId =
+    declaredRecipe || declaredRecipeId === "original" ? declaredRecipeId : savedEntityRecipeId;
+  const persistedRecipe = scaffoldRecipe ? coerceBoundArtRecipe(savedRecipeId) : declaredRecipe;
+  const bindStarterLiveRecipe = Boolean(scaffoldRecipe && !options.runtimeSession);
+
+  const asyncShellOpts: AsyncThreeGameShellOptions = {
+    ...(options.lookSpec !== undefined ? { lookSpec: options.lookSpec } : {}),
+    ...(options.shellOptions ?? {}),
+    ...(scaffoldRecipe && lookSpec == null
+      ? {
+          world: {
+            ...resolveShellOptionsFromArtRecipe(scaffoldRecipe),
+            ...options.shellOptions?.world,
+          },
+        }
+      : {}),
+    ...(!bindStarterLiveRecipe && persistedRecipe
+      ? resolveShellOptionsFromArtRecipe(persistedRecipe)
+      : {}),
+    container,
+    auditOriginalGeometry: true,
+    requestedBackend,
+    ...(options.backendOptions ? { backendOptions: options.backendOptions } : {}),
+    ...(options.webgpuQualityTier ? { webgpuQualityTier: options.webgpuQualityTier } : {}),
+    ...(options.webgpuToneMapping ? { webgpuToneMapping: options.webgpuToneMapping } : {}),
+    ...(options.webgpuUsePostProcessing !== undefined
+      ? { webgpuUsePostProcessing: options.webgpuUsePostProcessing }
+      : {}),
+    ...(options.onBackendLost ? { onBackendLost: options.onBackendLost } : {}),
+    ...(options.autoRecoverOnLost !== undefined
+      ? { autoRecoverOnLost: options.autoRecoverOnLost }
+      : {}),
+    ...(options.onBackendRecovered ? { onBackendRecovered: options.onBackendRecovered } : {}),
+  };
+
+  const asyncShell = await createAsyncThreeGameShell(asyncShellOpts);
+  let game: OriginalThreeGameHandle<TConfig>;
+  try {
+    const {
+      requestedBackend: _req,
+      backendOptions: _bOpts,
+      webgpuQualityTier: _wgTier,
+      webgpuToneMapping: _wgTm,
+      webgpuUsePostProcessing: _wgPp,
+      onBackendLost: _onLost,
+      autoRecoverOnLost: _autoRecover,
+      onBackendRecovered: _onRec,
+      ...originalOpts
+    } = options;
+    game = createOriginalThreeGame({
+      ...originalOpts,
+      simulationHz: options.simulationHz ?? 120,
+      preCreatedShell: asyncShell,
+      getGpuCapabilityProbe: () => asyncShell.getGpuCapabilityProbe(),
+    });
+  } catch (err) {
+    asyncShell.dispose();
+    throw err;
+  }
+
+  return {
+    ...game,
+    get renderer() {
+      return asyncShell.renderer;
+    },
+    get phase() {
+      return game.phase;
+    },
+    get seed() {
+      return game.seed;
+    },
+    get sceneId() {
+      return game.sceneId;
+    },
+    get tick() {
+      return game.tick;
+    },
+    get interpolationAlpha() {
+      return game.interpolationAlpha;
+    },
+    get artRecipe() {
+      return game.artRecipe;
+    },
+    asyncShell,
+    backendHandle: asyncShell.backendHandle,
+    get activeBackend() {
+      return asyncShell.activeBackend;
+    },
+    getGpuCapabilityProbe: () => asyncShell.getGpuCapabilityProbe(),
+    recoverBackend: (nextRequested) => asyncShell.recoverBackend(nextRequested),
   };
 }

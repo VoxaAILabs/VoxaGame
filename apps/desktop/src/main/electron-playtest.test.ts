@@ -465,6 +465,9 @@ describe("ElectronPlaytestRunner fastSmoke mode", () => {
       expect(portraitEvidence.promotable).toBe(true);
       expect(portraitEvidence.environments[0]?.viewportId).toBe("mobile");
       expect(portraitEvidence.contactSheetPaths).toEqual(["evidence/frames/01-mobile-smoke.png"]);
+      expect(portraitEvidence.gpuCapabilityProbe).toBeDefined();
+      expect(portraitEvidence.gpuCapabilityProbe?.activeBackend).toBe("webgl2");
+      expect(portraitEvidence.gpuCapabilityProbe?.deviceLostCount).toBe(0);
 
       // Inert Start button that stays on "menu" MUST fail fastSmoke!
       mockBehavior.phase = "menu";
@@ -1361,6 +1364,10 @@ describe("ElectronPlaytestRunner fastSmoke mode", () => {
       );
       expect(verifiedFrames.ok, verifiedFrames.errors.join("; ")).toBe(true);
       expect(verifiedFrames.verifiedFrames).toBe(v2Evidence.visualReviewEvidence!.frames.length);
+      expect(v2Evidence.gpuCapabilityProbe).toBeDefined();
+      expect(["webgpu", "webgpu-force-webgl", "webgl2", "unavailable"]).toContain(
+        v2Evidence.gpuCapabilityProbe?.activeBackend,
+      );
       expect(browserWindowInstances.destroyedCount).toBe(browserWindowInstances.count);
 
       // 3. Missing outcome PNG capture MUST fail terminal run and MUST NOT append missing frame to contactSheetPaths!

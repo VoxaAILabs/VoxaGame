@@ -1,16 +1,19 @@
 import { randomUUID } from "node:crypto";
 import { release } from "node:os";
 import { BrowserWindow, session } from "electron";
-import { canonicalJson, type BuiltArtifact } from "@pressmake/protocol";
+import { canonicalJson, type BuiltArtifact, type GpuCapabilityProbe } from "@pressmake/protocol";
 import { sha256Hex } from "@pressmake/protocol/node";
 import {
   IN_PAGE_FIND_LARGEST_CANVAS_RECT_FN,
   IN_PAGE_INSTALL_DELIVERY_HEALTH_PROBE_FN,
+  IN_PAGE_INSTALL_GAMEPLAY_CANVAS_PROBE_FN,
   IN_PAGE_PROBE_RUNTIME_FN,
   IN_PAGE_READ_DELIVERY_HEALTH_PROBE_FN,
+  IN_PAGE_READ_GAMEPLAY_CANVAS_FN,
   UI_LAYOUT_AUDIT_DEFAULTS,
   UI_LAYOUT_REPAIR_GUARDRAIL,
   assessNonBlankCanvasFrame,
+  buildGpuCapabilityProbe,
   classifyAssetUrlKind,
   classifyHttpResponseAssetFailure,
   classifyRenderMode,
@@ -25,6 +28,7 @@ import {
   rankAndCapUiLayoutFixHints,
   sanitizeDiagnosticUrl,
   startSealedArtifactServer,
+  type GameplayCanvasProbe,
   type RuntimeProbeResult,
   type SealedArtifactServer,
   type UiLayoutAuditIssue,
@@ -42,6 +46,35 @@ import { ELECTRON_OFFLINE_SCRIPT } from "./electron-offline-script.js";
 
 export const ELECTRON_SHARED_VERIFICATION_DRIVER_VERSION =
   "electron-shared-verification@1.3.0";
+
+function asGameplayCanvasProbe(raw: unknown): GameplayCanvasProbe | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const backend = (raw as { backend?: unknown }).backend;
+  if (backend !== "webgl2" && backend !== "webgpu" && backend !== "webgl" && backend !== "canvas2d") {
+    return null;
+  }
+  return raw as GameplayCanvasProbe;
+}
+
+function asRuntimeProbeResult(raw: unknown): RuntimeProbeResult | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  if (typeof (raw as { webgl2Available?: unknown }).webgl2Available !== "boolean") return null;
+  return raw as RuntimeProbeResult;
+}
+
+/**
+ * Shared Electron GPU/WebGPU capability probe builder ensuring 100% schema & classification
+ * parity with Playwright playtest evidence.
+ */
+export function buildElectronGpuCapabilityProbe(params: {
+  readonly runtimeProbe?: RuntimeProbeResult | null;
+  readonly canvasProbe?: GameplayCanvasProbe | null;
+}): GpuCapabilityProbe {
+  return buildGpuCapabilityProbe({
+    runtimeProbe: params.runtimeProbe ?? null,
+    canvasProbe: params.canvasProbe ?? null,
+  });
+}
 
 // Electron keeps named in-memory sessions for the lifetime of the app.
 // Reuse scrubbed sessions so successive milestone pages do not accumulate them.
@@ -556,6 +589,12 @@ async function createElectronOffscreenPage(params: {
       8_000,
       params.signal,
     );
+    await cdpSend(
+      "Page.addScriptToEvaluateOnNewDocument",
+      { source: IN_PAGE_INSTALL_GAMEPLAY_CANVAS_PROBE_FN },
+      8_000,
+      params.signal,
+    );
     await cdpSend("Page.addScriptToEvaluateOnNewDocument", { source: ELECTRON_OFFLINE_SCRIPT }, 8_000, params.signal);
     if (viewport.isMobile) {
       await cdpSend(
@@ -874,6 +913,7 @@ export function createElectronSharedVerificationTransport(
       }
       signal?.throwIfAborted();
       const renderMode = probe.renderer ? classifyRenderMode(probe.renderer) : probe.webgl2Available ? "unknown" : "none";
+      const gpuCapabilityProbe = buildElectronGpuCapabilityProbe({ runtimeProbe: probe });
       if (input.requiresWebGL && !probe.renderer && !probe.webgl2Available) {
         throw new Error("Shared browser verification requires an available WebGL context");
       }
@@ -889,6 +929,12 @@ export function createElectronSharedVerificationTransport(
           renderer: probe.renderer ?? null,
           vendor: probe.vendor ?? null,
           webgl2: Boolean(probe.webgl2Available),
+          isSecureContext: gpuCapabilityProbe.isSecureContext,
+          hasNavigatorGpu: gpuCapabilityProbe.hasNavigatorGpu,
+          activeBackend: gpuCapabilityProbe.activeBackend,
+          adapterInfoRedacted: gpuCapabilityProbe.adapterInfoRedacted,
+          isSoftwareFallback: gpuCapabilityProbe.isSoftwareFallback,
+          confidence: gpuCapabilityProbe.confidence,
           forceCanvas2d: Boolean(options.forceCanvas2d),
           requiresWebGL: input.requiresWebGL,
           requireHardware3D: Boolean(input.requireHardware3D),
@@ -1113,6 +1159,27 @@ export function createElectronSharedVerificationTransport(
                     pageErrors.push(
                       `[${vp.id}] [BLANK_FRAME:CONTEXT_LOST] WebGL rendering context lost during shared verification`,
                     );
+                  }
+
+                  const rawCanvasProbe = await page
+                    .evaluate<unknown>(IN_PAGE_READ_GAMEPLAY_CANVAS_FN, 3_000, signal)
+                    .catch((err) => {
+                      if ((err as Error).name === "AbortError") throw err;
+                      return null;
+                    });
+                  const canvasProbe = asGameplayCanvasProbe(rawCanvasProbe);
+                  const rawRuntimeProbe = await page
+                    .evaluate<unknown>(IN_PAGE_PROBE_RUNTIME_FN, 3_000, signal)
+                    .catch((err) => {
+                      if ((err as Error).name === "AbortError") throw err;
+                      return null;
+                    });
+                  const runtimeProbe = asRuntimeProbeResult(rawRuntimeProbe);
+                  if (canvasProbe || runtimeProbe) {
+                    final.metrics.gpuCapabilityProbe = buildElectronGpuCapabilityProbe({
+                      runtimeProbe,
+                      canvasProbe,
+                    });
                   }
 
                   await uiAudit?.sampleCanvas(inputExercised);
