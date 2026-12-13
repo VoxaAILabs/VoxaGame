@@ -1,4 +1,5 @@
 import { ITEM_BOX_FRACTIONS, ITEM_META, type ItemSystem } from "./items";
+import { getWarehouseCopy, type Locale } from "./locale";
 import { BOOST_PAD_FRACTIONS, TOTAL_LAPS, fleet, track, type DriftTier, type RaceController } from "./race";
 
 const BEST_TIME_STORAGE_KEY = "toy-warehouse-night-race:best-time-v1";
@@ -46,8 +47,9 @@ export type BannerTone = "gold" | "cyan" | "purple" | "coral" | "mint";
 
 export type RaceHud = ReturnType<typeof createRaceHud>;
 
-export function createRaceHud() {
+export function createRaceHud(initialLocale: Locale = "zh-CN") {
   const el = <E extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as E;
+  let locale: Locale = initialLocale;
 
   const rankNumEl = el("rank");
   const rankSuffixEl = el("rank-suffix");
@@ -94,6 +96,14 @@ export function createRaceHud() {
   let lastCountdownStage = 3;
   let toastText = "";
   let toastTimer = 0;
+  let lastResultState: { race: RaceController; finalRank: number; isNewRecord: boolean; prevBestTotal: number | null; totalTime: number; bestLap: number } | null = null;
+
+  function setLocale(nextLocale: Locale) {
+    locale = nextLocale;
+    if (lastResultState) {
+      paintResult(lastResultState);
+    }
+  }
 
   function showBanner(title: string, subtitle = "", tone: BannerTone = "gold", durationSec = 1.6) {
     bannerTitleEl.textContent = title;
@@ -217,15 +227,14 @@ export function createRaceHud() {
       if (toastTimer === 0) toastText = "";
     }
 
+    const copy = getWarehouseCopy(locale);
     // 1. Countdown Traffic Lights
     if (!race.countdownDone) {
       countdownOverlayEl.hidden = false;
       const stage = race.countdownStage;
       countdownNumEl.textContent = String(stage);
       countdownOverlayEl.dataset.stage = String(stage);
-      countdownSubEl.textContent = stage === 1
-        ? "立刻踩油门 · 冲刺起步！"
-        : "准备发车 · 1→GO 踩油门触发完美起步";
+      countdownSubEl.textContent = stage === 1 ? copy.countdownStage1 : copy.countdownWait;
       countdownLights[0]!.dataset.lit = stage <= 3 ? "red" : "off";
       countdownLights[1]!.dataset.lit = stage <= 2 ? "red" : "off";
       countdownLights[2]!.dataset.lit = stage <= 1 ? "amber" : "off";
@@ -237,8 +246,8 @@ export function createRaceHud() {
       goFlashTimer = Math.max(0, goFlashTimer - dt);
       countdownOverlayEl.hidden = goFlashTimer === 0;
       countdownOverlayEl.dataset.stage = "go";
-      countdownNumEl.textContent = "GO!";
-      countdownSubEl.textContent = race.launchResult === "perfect" ? "PERFECT START!" : "";
+      countdownNumEl.textContent = copy.countdownGo;
+      countdownSubEl.textContent = race.launchResult === "perfect" ? copy.countdownPerfect : "";
       countdownLights[0]!.dataset.lit = "green";
       countdownLights[1]!.dataset.lit = "green";
       countdownLights[2]!.dataset.lit = "green";
@@ -251,7 +260,7 @@ export function createRaceHud() {
 
     // 2. Top Race Readout (Rank, Lap 1/3, Clock & Lap Split)
     const rank = finalRank || (race.standings().indexOf(0) + 1);
-    const ord = ordinalRank(rank);
+    const ord = copy.rankOrdinal(rank);
     rankNumEl.textContent = ord.num;
     rankSuffixEl.textContent = ord.suffix;
     rankNumEl.dataset.rank = String(rank);
@@ -262,7 +271,7 @@ export function createRaceHud() {
 
     clockEl.textContent = formatRaceTime(race.raceClock);
     const curLapTime = Math.max(0, race.raceClock - extra.lapStartTime);
-    lapClockEl.textContent = `圈速 ${formatRaceTime(curLapTime)}`;
+    lapClockEl.textContent = copy.lapClock(formatRaceTime(curLapTime));
 
     const totalFrac = Math.min(1, ((displayLap - 1) + player.lapProgress) / TOTAL_LAPS);
     progressFillEl.style.width = `${(totalFrac * 100).toFixed(1)}%`;
@@ -277,24 +286,25 @@ export function createRaceHud() {
     itemSlotEl.classList.toggle("ready", Boolean((activeItem && !isRolling) || activeNitro || activeShield));
     if (activeItem) {
       const meta = ITEM_META[activeItem];
+      const itemCopy = copy.items[activeItem];
       itemSlotEl.style.setProperty("--item-accent", meta.color);
       itemIconEl.textContent = meta.icon;
-      itemLabelEl.textContent = isRolling ? "抽取中" : meta.label;
-      itemKeyEl.textContent = isRolling ? "" : touch ? "点击" : "SPACE";
+      itemLabelEl.textContent = isRolling ? copy.itemRolling : itemCopy.label;
+      itemKeyEl.textContent = isRolling ? "" : touch ? copy.itemTapKey : "SPACE";
     } else if (activeNitro) {
       itemSlotEl.style.setProperty("--item-accent", ITEM_META.nitro.color);
       itemIconEl.textContent = ITEM_META.nitro.icon;
-      itemLabelEl.textContent = `氮气加速 ${extra.itemNitroTime.toFixed(1)}s`;
-      itemKeyEl.textContent = "ACTIVE";
+      itemLabelEl.textContent = copy.activeNitro(extra.itemNitroTime.toFixed(1));
+      itemKeyEl.textContent = copy.itemActiveTag;
     } else if (activeShield) {
       itemSlotEl.style.setProperty("--item-accent", ITEM_META.shield.color);
       itemIconEl.textContent = ITEM_META.shield.icon;
-      itemLabelEl.textContent = `能量护盾 ${extra.shieldTimer.toFixed(1)}s`;
-      itemKeyEl.textContent = "ACTIVE";
+      itemLabelEl.textContent = copy.activeShield(extra.shieldTimer.toFixed(1));
+      itemKeyEl.textContent = copy.itemActiveTag;
     } else {
       itemSlotEl.style.removeProperty("--item-accent");
       itemIconEl.textContent = "◇";
-      itemLabelEl.textContent = "道具槽";
+      itemLabelEl.textContent = copy.itemSlotEmpty;
       itemKeyEl.textContent = "";
     }
 
@@ -306,27 +316,37 @@ export function createRaceHud() {
     if (extra.itemNitroTime > 0) {
       barPct = (extra.itemNitroTime / 2.4) * 100;
       barMode = "tier3";
-      driftTagEl.textContent = "NITRO!";
+      driftTagEl.textContent = copy.driftTags.nitro;
     } else if (extra.perfectStartTime > 0) {
       barPct = (extra.perfectStartTime / 1.25) * 100;
       barMode = "tier1";
-      driftTagEl.textContent = "ROCKET";
+      driftTagEl.textContent = copy.driftTags.rocket;
     } else if (extra.tierBoostTime > 0) {
       barPct = Math.min(100, (extra.tierBoostTime / 1.85) * 100);
       barMode = `tier${extra.tierBoostLevel}`;
-      driftTagEl.textContent = extra.tierBoostLevel === 3 ? "ULTRA!" : extra.tierBoostLevel === 2 ? "SUPER!" : "TURBO";
+      driftTagEl.textContent = extra.tierBoostLevel === 3
+        ? copy.driftTags.ultra
+        : extra.tierBoostLevel === 2
+          ? copy.driftTags.superTurbo
+          : copy.driftTags.turbo;
     } else if (player.drifting) {
       barPct = Math.min(100, (extra.driftChargeSec / 2.15) * 100);
       barMode = tier > 0 ? `tier${tier}` : "charging";
-      driftTagEl.textContent = tier === 3 ? "LV3 紫金" : tier === 2 ? "LV2 橙金" : tier === 1 ? "LV1 蓝火" : "蓄力中";
+      driftTagEl.textContent = tier === 3
+        ? copy.driftTags.lv3
+        : tier === 2
+          ? copy.driftTags.lv2
+          : tier === 1
+            ? copy.driftTags.lv1
+            : copy.driftTags.charging;
     } else if (extra.shieldTimer > 0) {
       barPct = (extra.shieldTimer / 6.0) * 100;
       barMode = "shield";
-      driftTagEl.textContent = "护盾";
+      driftTagEl.textContent = copy.driftTags.shield;
     } else {
       barPct = Math.min(100, ((player.nitroSlots + player.nitroGauge) / 2) * 100);
       barMode = player.nitroSlots > 0 ? "tier2" : "idle";
-      driftTagEl.textContent = player.nitroSlots > 0 ? `氮气 ×${player.nitroSlots}` : "";
+      driftTagEl.textContent = player.nitroSlots > 0 ? copy.nitroSlots(player.nitroSlots) : "";
     }
     energyFillEl.style.width = `${Math.max(0, Math.min(100, barPct)).toFixed(1)}%`;
     energyFillEl.dataset.mode = barMode;
@@ -336,7 +356,7 @@ export function createRaceHud() {
     nitroTouchBtn.hidden = player.nitroSlots === 0;
     itemTouchBtn.hidden = !items.heldItem;
     if (items.heldItem) {
-      itemTouchBtn.textContent = ITEM_META[items.heldItem].shortLabel;
+      itemTouchBtn.textContent = copy.items[items.heldItem].shortLabel;
     }
 
     // 6. Auto-fading bottom controls hint (shown during countdown & first 5.5s of Lap 1)
@@ -344,12 +364,12 @@ export function createRaceHud() {
     controlsHintEl.classList.toggle("faded", !showControlsHint);
 
     // 7. Compact status/toast
-    const msg = toastTimer > 0 ? toastText : (player.drifting && tier > 0 ? `松开 Shift 释放 LV${tier} 小喷` : "");
+    const msg = toastTimer > 0 ? toastText : (player.drifting && tier > 0 ? copy.releaseDriftHint(tier) : "");
     if (statusEl.textContent !== msg) statusEl.textContent = msg;
     const turnHint = !race.countdownDone
       ? ""
       : displayedTurn === "方向反了 · 掉头"
-        ? "方向反了 · 请掉头"
+        ? copy.wrongWayHint
         : "";
     if (hintEl.textContent !== turnHint) hintEl.textContent = turnHint;
 
@@ -357,40 +377,41 @@ export function createRaceHud() {
     drawMinimap(race);
   }
 
-  function renderResult(race: RaceController, finalRank: number) {
-    const ord = ordinalRank(finalRank);
-    const totalTime = race.times[0] || race.raceClock;
+  function paintResult(state: {
+    race: RaceController;
+    finalRank: number;
+    isNewRecord: boolean;
+    prevBestTotal: number | null;
+    totalTime: number;
+    bestLap: number;
+  }) {
+    const { race, finalRank, isNewRecord, prevBestTotal, totalTime, bestLap } = state;
+    const copy = getWarehouseCopy(locale);
+    const ord = copy.rankOrdinal(finalRank);
     const playerLaps = race.extras[0]!.lapTimes;
-    const bestLap = race.bestLapTime || (playerLaps.length > 0 ? Math.min(...playerLaps) : totalTime);
-
-    const prevBestTotal = safeReadBest(BEST_TIME_STORAGE_KEY);
-    const prevBestLap = safeReadBest(BEST_LAP_STORAGE_KEY);
-    const isNewRecord = prevBestTotal === null || totalTime < prevBestTotal;
-    if (isNewRecord && totalTime > 1) safeWriteBest(BEST_TIME_STORAGE_KEY, totalTime);
-    if ((prevBestLap === null || bestLap < prevBestLap) && bestLap > 1) {
-      safeWriteBest(BEST_LAP_STORAGE_KEY, bestLap);
-    }
 
     const badgeEl = el("result-badge");
-    badgeEl.textContent = `${ord.num}${ord.suffix} · ${ord.label}`;
+    badgeEl.textContent = ord.badgeText;
     badgeEl.className = `result-badge ${ord.badgeClass}`;
 
-    el("result-title").textContent = finalRank === 1 ? "制霸夜赛！" : finalRank <= 3 ? `登上领奖台 · 第 ${finalRank} 名` : "完赛冲线";
+    el("result-title").textContent = copy.resultTitle(finalRank);
 
     const recordBadge = el("result-record");
     if (isNewRecord) {
-      recordBadge.textContent = prevBestTotal === null ? "★ 首次完赛纪录" : `★ 刷新个人最佳 (-${(prevBestTotal - totalTime).toFixed(2)}s)`;
+      recordBadge.textContent = prevBestTotal === null
+        ? copy.recordFirst()
+        : copy.recordNewBest((prevBestTotal - totalTime).toFixed(2));
       recordBadge.hidden = false;
     } else {
-      recordBadge.textContent = `历史最佳 ${formatRaceTime(prevBestTotal)}`;
+      recordBadge.textContent = copy.recordHistory(formatRaceTime(prevBestTotal!));
       recordBadge.hidden = false;
     }
 
     el("stat-total-time").textContent = formatRaceTime(totalTime);
     el("stat-best-lap").textContent = formatRaceTime(bestLap);
     el("stat-lap-splits").textContent = playerLaps.length > 0
-      ? playerLaps.map((t, idx) => `L${idx + 1} ${formatRaceTime(t)}`).join(" · ")
-      : `L1 ${formatRaceTime(totalTime)}`;
+      ? playerLaps.map((t, idx) => copy.lapSplit(idx + 1, formatRaceTime(t))).join(" · ")
+      : copy.lapSplit(1, formatRaceTime(totalTime));
 
     const fullTimes = race.estimateRemainingFinishTimes();
     const standings = race.standings();
@@ -407,7 +428,10 @@ export function createRaceHud() {
         dot.style.background = fleet[idx]!.color;
         const name = document.createElement("span");
         name.className = "racer-name";
-        name.textContent = idx === 0 ? `${fleet[idx]!.name} · #0${fleet[idx]!.number}` : `${fleet[idx]!.name} · #${fleet[idx]!.number}`;
+        const localizedName = copy.racerNames[fleet[idx]!.id] ?? fleet[idx]!.name;
+        name.textContent = idx === 0
+          ? `${localizedName} · #0${fleet[idx]!.number}`
+          : `${localizedName} · #${fleet[idx]!.number}`;
         const timeSpan = document.createElement("span");
         timeSpan.className = "racer-time";
         const t = fullTimes[idx] ?? 0;
@@ -417,7 +441,23 @@ export function createRaceHud() {
         return li;
       }),
     );
+  }
 
+  function renderResult(race: RaceController, finalRank: number) {
+    const totalTime = race.times[0] || race.raceClock;
+    const playerLaps = race.extras[0]!.lapTimes;
+    const bestLap = race.bestLapTime || (playerLaps.length > 0 ? Math.min(...playerLaps) : totalTime);
+
+    const prevBestTotal = safeReadBest(BEST_TIME_STORAGE_KEY);
+    const prevBestLap = safeReadBest(BEST_LAP_STORAGE_KEY);
+    const isNewRecord = prevBestTotal === null || totalTime < prevBestTotal;
+    if (isNewRecord && totalTime > 1) safeWriteBest(BEST_TIME_STORAGE_KEY, totalTime);
+    if ((prevBestLap === null || bestLap < prevBestLap) && bestLap > 1) {
+      safeWriteBest(BEST_LAP_STORAGE_KEY, bestLap);
+    }
+
+    lastResultState = { race, finalRank, isNewRecord, prevBestTotal, totalTime, bestLap };
+    paintResult(lastResultState);
     return { totalTime, bestLap, isNewRecord };
   }
 
@@ -427,6 +467,7 @@ export function createRaceHud() {
     lastCountdownStage = 3;
     toastText = "";
     toastTimer = 0;
+    lastResultState = null;
     bannerEl.hidden = true;
     countdownOverlayEl.hidden = true;
     statusEl.textContent = "";
@@ -437,6 +478,7 @@ export function createRaceHud() {
   return {
     showBanner,
     showToast,
+    setLocale,
     update,
     renderResult,
     reset,

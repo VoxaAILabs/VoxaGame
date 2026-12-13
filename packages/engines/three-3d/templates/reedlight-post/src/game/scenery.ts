@@ -479,7 +479,7 @@ export function wood(dark: boolean): T.MeshStandardMaterial {
   return new T.MeshStandardMaterial({ map: paint, color: "#ffe8cb", roughness: dark ? .87 : .67 });
 }
 
-function makeBerth(scene: T.Scene, timber: T.Material, rail: T.Material): void {
+function makeBerth(scene: T.Scene, timber: T.Material, rail: T.Material): { paintSign: (text: string, english?: boolean) => void } {
   const berth = new T.Group();
   berth.position.set(PIER.x,.36,PIER.z);
   const roof = new T.MeshStandardMaterial({ color: "#507f74", roughness: .64 });
@@ -496,14 +496,21 @@ function makeBerth(scene: T.Scene, timber: T.Material, rail: T.Material): void {
   const sign = document.createElement("canvas");
   sign.width=448; sign.height=150;
   const ctx=sign.getContext("2d")!;
-  ctx.fillStyle="#335f5a"; ctx.fillRect(0,0,448,150);
-  ctx.strokeStyle="#eabfa2"; ctx.lineWidth=4; ctx.strokeRect(11,11,426,128);
-  ctx.fillStyle="#ffedcc"; ctx.textAlign="center"; ctx.font='700 58px serif'; ctx.fillText("苇灯邮站",224,89);
   const tex=new T.CanvasTexture(sign); tex.colorSpace=T.SRGBColorSpace;
+  const paintSign = (text: string, english = false) => {
+    ctx.fillStyle="#335f5a"; ctx.fillRect(0,0,448,150);
+    ctx.strokeStyle="#eabfa2"; ctx.lineWidth=4; ctx.strokeRect(11,11,426,128);
+    ctx.fillStyle="#ffedcc"; ctx.textAlign="center";
+    ctx.font=english ? '700 36px Georgia, serif' : '700 58px serif';
+    ctx.fillText(text,224,english ? 86 : 89);
+    tex.needsUpdate=true;
+  };
+  paintSign("苇灯邮站", false);
   const board=new T.Mesh(new T.PlaneGeometry(1.60,.54),new T.MeshBasicMaterial({map:tex,side:T.DoubleSide}));
   board.position.set(0,1.40,-1.22);
   berth.add(board);
   scene.add(berth);
+  return { paintSign };
 }
 
 function marker(scene: T.Scene, data: (typeof RIDER_STOPS)[number], index: number, timber: T.Material) {
@@ -681,11 +688,12 @@ export function buildRiver(scene: T.Scene, bed: T.Scene | null) {
     });
   }
   const timber=wood(false), rail=wood(true);
-  makeBerth(scene,timber,rail);
+  const berthSign=makeBerth(scene,timber,rail);
   const markers=RIDER_STOPS.map((post,index)=>marker(scene,post,index,timber));
   const fish=bed ? fishSchool(bed,rng,uniforms) : null;
   return {
     markers, timber, rail,
+    setSignText(text: string, english = false) { berthSign.paintSign(text, english); },
     reset() { fish?.reset(); },
     update(seconds:number,pile:Pile,glow:number,boat:Pose,dt:number) {
       uniforms.time.value=seconds;

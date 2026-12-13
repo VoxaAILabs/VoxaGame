@@ -28,10 +28,11 @@ import {
 } from "./race";
 import { floorTexture, warehouse } from "./art";
 import { heroAppearance } from "./appearance";
-import { ITEM_META, createItemSystem } from "./items";
+import { createItemSystem } from "./items";
 import { createArcadeAudio } from "./audio";
 import { createArcadeEffects, type BoostFlamePalette } from "./effects";
 import { createRaceHud, formatRaceTime } from "./hud";
+import { getWarehouseCopy, resolveInitialLocale, subscribeLocaleChange, type Locale } from "./locale";
 
 export const initialConfig = configData;
 
@@ -43,7 +44,53 @@ const seed = (Number(launch.get("seed")) || 0) | 0;
 const sceneId = launch.get("scene") || "main";
 const skipCountdownQuery = launch.get("nocountdown") === "1";
 
-el("race-format").textContent = heroAppearance.caption;
+let currentLocale: Locale = resolveInitialLocale();
+let onLocaleApplied: ((locale: Locale) => void) | null = null;
+
+function applyWarehouseLocale(locale: Locale) {
+  currentLocale = locale;
+  const copy = getWarehouseCopy(locale);
+  document.documentElement.lang = locale;
+  document.title = copy.docTitle;
+  el("brand-main").textContent = copy.brandMain;
+  el("brand-edition").textContent = copy.brandEdition;
+  el("lap-label").textContent = copy.lapLabel;
+  const muteBtn = el("btn-mute");
+  muteBtn.setAttribute("aria-label", copy.muteAria);
+  muteBtn.title = copy.muteTitle;
+  const hudRestartBtn = el("btn-hud-restart");
+  hudRestartBtn.setAttribute("aria-label", copy.restartAria);
+  hudRestartBtn.title = copy.restartAria;
+  el("menu-eyebrow").textContent = copy.menuEyebrow;
+  el("menu-title").innerHTML = copy.menuTitleHtml;
+  el("race-format").textContent = copy.menuSubtitle;
+  el("menu-features").setAttribute("aria-label", copy.menuFeaturesAria);
+  el("feature-0").textContent = copy.menuFeatures[0];
+  el("feature-1").textContent = copy.menuFeatures[1];
+  el("feature-2").textContent = copy.menuFeatures[2];
+  el("btn-start-label").textContent = copy.startBtn;
+  el("map").setAttribute("aria-label", copy.mapAria);
+  el("item-slot").setAttribute("aria-label", copy.itemSlotAria);
+  el("controls-hint").textContent = copy.controlsHint;
+  el("touch-left").setAttribute("aria-label", copy.touchLeftAria);
+  el("touch-right").setAttribute("aria-label", copy.touchRightAria);
+  el("touch-brake").textContent = copy.touchBrake;
+  el("touch-item").textContent = copy.touchItem;
+  el("nitro").textContent = copy.touchNitro;
+  el("touch-drift").textContent = copy.touchDrift;
+  el("touch-gas").textContent = copy.touchGas;
+  el("stat-total-label").textContent = copy.statTotalTimeLabel;
+  el("stat-best-label").textContent = copy.statBestLapLabel;
+  el("btn-restart-label").textContent = copy.resultRestartBtn;
+  el("restart-kbd").textContent = copy.resultRestartHint;
+  el("unavailable").textContent = copy.unavailableText;
+  onLocaleApplied?.(locale);
+}
+
+applyWarehouseLocale(currentLocale);
+subscribeLocaleChange((nextLocale) => {
+  applyWarehouseLocale(nextLocale);
+});
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
 const touchMedia = matchMedia("(pointer: coarse)");
 const lowCore =
@@ -73,7 +120,7 @@ async function mount(renderer: T.WebGLRenderer) {
   const scene = new T.Scene();
   scene.background = new T.Color("#192536");
   const camera = new T.PerspectiveCamera(58, innerWidth / innerHeight, 0.085, 190);
-  renderer.domElement.setAttribute("aria-label", "玩具仓库卡丁车赛道");
+  renderer.domElement.setAttribute("aria-label", getWarehouseCopy(currentLocale).canvasAria);
   renderer.domElement.tabIndex = -1;
   root.append(renderer.domElement);
 
@@ -134,7 +181,11 @@ async function mount(renderer: T.WebGLRenderer) {
   const finish = warehouse(scene, seed);
   const bus = new ContactBus();
   const audio = createArcadeAudio(bus, fleet[0]!.id);
-  const hud = createRaceHud();
+  const hud = createRaceHud(currentLocale);
+  onLocaleApplied = (nextLocale) => {
+    renderer.domElement.setAttribute("aria-label", getWarehouseCopy(nextLocale).canvasAria);
+    hud.setLocale(nextLocale);
+  };
 
   const recentEvents: string[] = [];
   function pushEvent(name: string) {
@@ -151,14 +202,15 @@ async function mount(renderer: T.WebGLRenderer) {
       if (stage === 0) pushEvent("race-go");
     },
     onStartLaunch(result) {
+      const copy = getWarehouseCopy(currentLocale);
       audio.playStartLaunch(result);
       if (result === "perfect") {
         pushEvent("perfect-start");
-        hud.showBanner("PERFECT START!", "完美起步 · 火箭喷射！", "cyan", 1.75);
+        hud.showBanner(copy.bannerPerfectTitle, copy.bannerPerfectSub, "cyan", 1.75);
         follow?.triggerImpulse(0.95);
       } else if (result === "good") {
         pushEvent("good-start");
-        hud.showToast("顺利起步！", 1.0);
+        hud.showToast(copy.toastGoodStart, 1.0);
       }
     },
     onDriftTierUp(tier) {
@@ -166,35 +218,28 @@ async function mount(renderer: T.WebGLRenderer) {
       pushEvent(`drift-tier-${tier}`);
     },
     onDriftReleaseBoost(tier) {
+      const copy = getWarehouseCopy(currentLocale);
       audio.playDriftReleaseBoost(tier);
       pushEvent(`drift-boost-lv${tier}`);
-      const labels = ["", "LV1 蓝火小喷！", "LV2 橙金强喷！", "LV3 紫金超喷！"] as const;
       const tones = ["gold", "cyan", "gold", "purple"] as const;
       if (tier >= 2) {
-        hud.showBanner(labels[tier]!, "", tones[tier]!, 1.1);
+        hud.showBanner(copy.driftReleaseLabels[tier]!, "", tones[tier]!, 1.1);
       } else {
-        hud.showToast(labels[1]!, 1.0);
+        hud.showToast(copy.driftReleaseLabels[1]!, 1.0);
       }
       follow?.triggerImpulse(0.35 + tier * 0.22);
     },
     onLapComplete(completedLap, lapTime, isBest, isFinalLap) {
+      const copy = getWarehouseCopy(currentLocale);
       audio.playLapComplete(isFinalLap);
       pushEvent(isFinalLap ? "final-lap" : `lap-${completedLap}-done`);
       if (isFinalLap) {
-        hud.showBanner(
-          "FINAL LAP! · 最后一圈",
-          `第 ${completedLap} 圈 ${formatRaceTime(lapTime)}${isBest ? " · 最快圈速!" : ""}`,
-          "coral",
-          2.4,
-        );
+        const b = copy.finalLapBanner(completedLap, formatRaceTime(lapTime), isBest);
+        hud.showBanner(b.title, b.sub, "coral", 2.4);
         follow?.triggerImpulse(0.6);
       } else {
-        hud.showBanner(
-          `LAP ${completedLap + 1} / ${TOTAL_LAPS}`,
-          `第 ${completedLap} 圈 ${formatRaceTime(lapTime)}${isBest ? " · BEST LAP" : ""}`,
-          "gold",
-          1.7,
-        );
+        const b = copy.nextLapBanner(completedLap + 1, TOTAL_LAPS, completedLap, formatRaceTime(lapTime), isBest);
+        hud.showBanner(b.title, b.sub, "gold", 1.7);
       }
     },
     onCarBump(x, y, z, intensity, involvesPlayer) {
@@ -208,7 +253,7 @@ async function mount(renderer: T.WebGLRenderer) {
     onShieldBlock(carIndex, x, y, z) {
       arcadeVfx?.emitPulseExplosion(x, y, z, true);
       if (carIndex === 0) {
-        hud.showToast("能量护盾抵挡攻击！", 1.3);
+        hud.showToast(getWarehouseCopy(currentLocale).toastShieldBlock, 1.3);
         pushEvent("shield-block");
       }
     },
@@ -226,31 +271,35 @@ async function mount(renderer: T.WebGLRenderer) {
       audio.playRouletteTick();
     },
     onRouletteLock(item) {
+      const copy = getWarehouseCopy(currentLocale);
       audio.playRouletteLock();
       pushEvent(`item-ready-${item}`);
-      hud.showToast(`获得道具 · ${ITEM_META[item].label} (按 Space 使用)`, 1.6);
+      hud.showToast(copy.itemReadyToast(copy.items[item].label), 1.6);
     },
     onItemUsed(item, carIndex) {
       if (carIndex !== 0) return;
+      const copy = getWarehouseCopy(currentLocale);
       audio.playItemUse(item);
       pushEvent(`item-use-${item}`);
       if (item === "nitro") {
-        hud.showBanner("NITRO BOOST!", "氮气涡轮全开！", "purple", 1.35);
+        hud.showBanner(copy.bannerNitroTitle, copy.bannerNitroSub, "purple", 1.35);
         follow?.triggerImpulse(1.0);
       } else if (item === "pulse") {
-        hud.showToast("发射玩具脉冲弹！", 1.1);
+        hud.showToast(copy.toastPulseFired, 1.1);
         follow?.triggerImpulse(0.35);
       } else if (item === "shield") {
-        hud.showBanner("PLASMA SHIELD", "能量护盾激活 · 免疫减速", "mint", 1.35);
+        hud.showBanner(copy.bannerShieldTitle, copy.bannerShieldSub, "mint", 1.35);
       }
     },
-    onPulseHit(_targetIdx, targetName, blockedByShield, x, y, z) {
+    onPulseHit(targetIdx, targetName, blockedByShield, x, y, z) {
+      const copy = getWarehouseCopy(currentLocale);
+      const localizedTarget = copy.racerNames[fleet[targetIdx]?.id ?? ""] ?? targetName;
       arcadeVfx?.emitPulseExplosion(x, y, z, blockedByShield);
       audio.playPulseHit();
       pushEvent(blockedByShield ? "pulse-blocked" : "pulse-hit");
       hud.showBanner(
-        blockedByShield ? `${targetName} 的护盾挡下了脉冲弹` : `脉冲弹命中 ${targetName}！`,
-        blockedByShield ? "" : "对手打转失速！",
+        copy.pulseHitTitle(localizedTarget, blockedByShield),
+        blockedByShield ? "" : copy.pulseHitSub,
         blockedByShield ? "mint" : "cyan",
         1.4,
       );
@@ -403,23 +452,24 @@ async function mount(renderer: T.WebGLRenderer) {
 
   bus.subscribe((e) => {
     if (e.objectId !== fleet[0]!.id) return;
+    const copy = getWarehouseCopy(currentLocale);
     contacts++;
     if (e.kind === "boost_ignite") {
       pushEvent(e.tag || "boost");
       if (e.tag === "boost-pad") {
         audio.playBoostPad();
         arcadeVfx?.emitBoostPadPulse(e.position[0], e.position[1], e.position[2]);
-        hud.showToast("踏中加速带 · 涡轮冲刺！", 1.2);
+        hud.showToast(copy.toastBoostPad, 1.2);
         follow?.triggerImpulse(0.65);
       } else if (e.tag === "nitro" && race.extras[0]!.itemNitroTime <= 0) {
-        hud.showToast("氮气加速！", 1.2);
+        hud.showToast(copy.toastDriftNitro, 1.2);
       }
     }
     if (e.kind === "hazard_hit") {
       pushEvent(e.tag || "wall-contact");
       arcadeVfx?.emitImpactSparks(e.position[0], e.position[1], e.position[2], 0xff9f43, 12);
       follow?.addTrauma(e.tag === "wall-crash" ? 0.42 : 0.2);
-      hud.showToast(e.tag === "wall-crash" ? "撞击护栏 · 反打回正" : "轻擦护栏", 1.0);
+      hud.showToast(e.tag === "wall-crash" ? copy.toastWallCrash : copy.toastWallGraze, 1.0);
     }
   });
 
@@ -643,7 +693,7 @@ async function mount(renderer: T.WebGLRenderer) {
     if (controlsInput.driftPressed && race.countdownDone) {
       driftAttempts++;
       if (!player.drifting && player.speed < 7.5) {
-        hud.showToast("先加速，再按住 Shift 转向漂移", 1.0);
+        hud.showToast(getWarehouseCopy(currentLocale).toastDriftNeedSpeed, 1.0);
       }
     }
     if (player.drifting && !oldDrift) {
@@ -936,15 +986,16 @@ async function mount(renderer: T.WebGLRenderer) {
   });
 
   function getSceneObjects() {
+    const copy = getWarehouseCopy(currentLocale);
     return [
       ...fleet.map((f, i) => ({
         sceneId,
         objectId: f.id,
         kind: i === 0 ? "player" : "rival",
-        label: f.name,
+        label: copy.racerNames[f.id] ?? f.name,
         screenBounds: bounds(actors[i]!.root, i),
       })),
-      { sceneId, objectId: "finish-line", kind: "finish", label: "起点 / 终点", screenBounds: bounds(finish) },
+      { sceneId, objectId: "finish-line", kind: "finish", label: copy.finishLineLabel, screenBounds: bounds(finish) },
     ];
   }
 

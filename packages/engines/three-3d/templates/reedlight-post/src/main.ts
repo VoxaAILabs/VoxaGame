@@ -5,6 +5,7 @@ import { BERTH } from "./game/river.ts";
 import { initDormantPreviewBridge, type TuningSpecLike } from "./game/previewBridge.ts";
 import { createView } from "./game/view.ts";
 import { DECK_PILE, RIDER_STOPS } from "./game/stack.ts";
+import { getReedlightCopy, resolveInitialLocale, subscribeLocaleChange, type Locale } from "./game/locale.ts";
 
 function find<T extends HTMLElement>(id: string): T {
   const node = document.getElementById(id);
@@ -16,11 +17,16 @@ const shell = find("game-shell");
 const stage = find("three-root");
 const view = createView(stage);
 const welcome = find("welcome"), dash = find("playing-ui"), end = find("end");
-const touchPad = find("touch-pad");
+const titleEl = find("title"), subtitleEl = find("subtitle"), welcomeNote = find("welcome-note");
+const startBtnLabel = find("btn-start-label");
+const touchPad = find("touch-pad"), keysHint = find("keys-hint");
+const touchPaddles = find("touch-paddles"), touchRudder = find("touch-rudder");
+const touchForward = find("touch-forward"), touchReverse = find("touch-reverse");
+const touchLeft = find("touch-left"), touchRight = find("touch-right");
 const endTitle = find("end-title"), endDesc = find("end-desc"), replay = find<HTMLButtonElement>("continue");
 const count = find("count"), direction = find("direction"), clock = find<HTMLTimeElement>("clock"), toast = find("toast");
 const startButton = find<HTMLButtonElement>("btn-start"), balance = find("balance");
-const glowButton = find<HTMLButtonElement>("glow"), pauseButton = find<HTMLButtonElement>("pause");
+const glowButton = find<HTMLButtonElement>("glow"), pauseButton = find<HTMLButtonElement>("pause"), restartButton = find<HTMLButtonElement>("restart");
 const passengerIcons = find("passenger-icons");
 const parcelIcons = RIDER_STOPS.map(() => passengerIcons.appendChild(document.createElement("i")));
 const prefs = new URLSearchParams(location.search);
@@ -35,6 +41,15 @@ const renderPose: Pose = { ...run };
 const neutral: Drive = { gas: 0, steer: 0 };
 let scripted: Drive | null = null;
 let alertUntil = 0;
+let activeToast:
+  | { kind: "drop" }
+  | { kind: "allAboard" }
+  | { kind: "rescued"; riderId: number }
+  | { kind: "boarded"; riderId: number }
+  | { kind: "contact"; contact: "fence" | "bank" | "pier" }
+  | null = null;
+let loadFailed = false;
+let currentLocale: Locale = resolveInitialLocale();
 let causticOn = true;
 let automatic = true;
 let accumulator = 0;
@@ -46,8 +61,48 @@ let nextStrokeTick = 0;
 let shownPhase: Phase | null = null;
 let shownCargo = -1;
 let updateAfter = 0;
+
+function formatToast(): string {
+  if (!activeToast) return "";
+  const copy = getReedlightCopy(currentLocale);
+  switch (activeToast.kind) {
+    case "drop": return copy.toastDrop;
+    case "allAboard": return copy.toastAllAboard;
+    case "rescued": return copy.toastRescued(copy.stops[activeToast.riderId]?.name ?? RIDER_STOPS[activeToast.riderId]!.name);
+    case "boarded": return copy.toastBoarded(copy.stops[activeToast.riderId]?.name ?? RIDER_STOPS[activeToast.riderId]!.name);
+    case "contact": return copy.contacts[activeToast.contact];
+  }
+}
+
+function applyLocale(locale: Locale): void {
+  currentLocale = locale;
+  const copy = getReedlightCopy(locale);
+  document.documentElement.lang = locale;
+  document.title = copy.docTitle;
+  stage.setAttribute("aria-label", copy.stageAria);
+  titleEl.textContent = copy.title;
+  subtitleEl.textContent = copy.subtitle;
+  welcomeNote.textContent = loadFailed ? copy.loadError : copy.welcomeNote;
+  startBtnLabel.textContent = copy.startBtn;
+  balance.setAttribute("aria-label", copy.balanceAria);
+  glowButton.textContent = copy.glowText;
+  glowButton.setAttribute("aria-label", copy.glowAria);
+  restartButton.setAttribute("aria-label", copy.restartAria);
+  keysHint.innerHTML = copy.keysHtml;
+  touchPaddles.setAttribute("aria-label", copy.paddlesAria);
+  touchRudder.setAttribute("aria-label", copy.rudderAria);
+  touchForward.textContent = copy.touchForward;
+  touchReverse.textContent = copy.touchReverse;
+  touchLeft.textContent = copy.touchLeft;
+  touchRight.textContent = copy.touchRight;
+  view.setLocale(locale);
+  toast.textContent = run.tick < alertUntil ? formatToast() : "";
+  ui(true);
+}
+
 void view.ready.then(() => { startButton.disabled = false; }).catch(() => {
-  find("welcome-note").textContent = "小水豚模型还没加载好。请重新打开这一版试玩。";
+  loadFailed = true;
+  welcomeNote.textContent = getReedlightCopy(currentLocale).loadError;
 });
 
 function cue(notes: readonly number[], volume = .105, duration = .24): boolean {
@@ -94,33 +149,34 @@ function timeLabel(seconds: number): string {
 }
 
 function ui(force = false): void {
+  const copy = getReedlightCopy(currentLocale);
   const passengers = run.pile.order.length;
   if (shownPhase !== run.phase || force) {
     shell.dataset.phase = run.phase;
     welcome.hidden = run.phase !== "menu";
     dash.hidden = run.phase === "menu";
     end.hidden = run.phase !== "paused" && run.phase !== "cleared";
-    pauseButton.setAttribute("aria-label", run.phase === "paused" ? "继续" : "暂停");
+    pauseButton.setAttribute("aria-label", run.phase === "paused" ? copy.resumeAria : copy.pauseAria);
     if (run.phase === "paused") {
-      endTitle.textContent = "邮航暂停";
-      endDesc.textContent = "小船在水上等你。";
-      replay.textContent = "继续划船";
+      endTitle.textContent = copy.pausedTitle;
+      endDesc.textContent = copy.pausedDesc;
+      replay.textContent = copy.pausedBtn;
     } else if (run.phase === "cleared") {
-      endTitle.textContent = `${RIDER_STOPS.length} 只水豚都到站了`;
-      endDesc.textContent = "这一趟用了 " + timeLabel(run.tick * STEP) + "。";
-      replay.textContent = "再跑一趟";
+      endTitle.textContent = copy.clearedTitle(RIDER_STOPS.length);
+      endDesc.textContent = copy.clearedDesc(timeLabel(run.tick * STEP));
+      replay.textContent = copy.clearedBtn;
     }
     shownPhase = run.phase;
   }
   if (shownCargo !== passengers || force) {
-    count.textContent = `${passengers} / ${RIDER_STOPS.length} 水豚`;
+    count.textContent = copy.countText(passengers, RIDER_STOPS.length);
     parcelIcons.forEach((icon, index) => icon.classList.toggle("filled", index < passengers));
     shownCargo = passengers;
   }
   if (run.phase === "menu" || run.tick < updateAfter && !force) return;
   updateAfter = run.tick + 6;
   let closest = BERTH as {x:number;z:number};
-  let label = "苇灯邮站";
+  let label = copy.berthLabel;
   let distance = Infinity;
   const hasSwimmer = run.pile.riders.some((rider) => rider.mode === "swimming");
   run.pile.riders.forEach((rider, index) => {
@@ -128,8 +184,8 @@ function ui(force = false): void {
     const d = Math.hypot(run.x-rider.x, run.z-rider.z);
     if (d < distance) {
       closest = rider;
-      const info = RIDER_STOPS[index]!;
-      label = hasSwimmer ? "接回" + info.name : info.label;
+      const stopCopy = copy.stops[index] ?? RIDER_STOPS[index]!;
+      label = hasSwimmer ? copy.rescueLabel(stopCopy.name) : stopCopy.label;
       distance = d;
     }
   });
@@ -144,7 +200,10 @@ function ui(force = false): void {
   const seconds = run.tick * STEP;
   clock.textContent = timeLabel(seconds);
   clock.dateTime = `PT${seconds.toFixed(1)}S`;
-  if (run.tick >= alertUntil) toast.textContent = "";
+  if (run.tick >= alertUntil) {
+    activeToast = null;
+    toast.textContent = "";
+  }
 }
 
 type Start = { seed?: number; sceneId?: string; startSceneId?: string };
@@ -156,6 +215,7 @@ function restart(start?: Start | number, play = true) {
   accumulator = 0;
   updateAfter = 0;
   alertUntil = 0;
+  activeToast = null;
   nextStrokeTick = 0;
   toast.textContent = "";
   view.reset();
@@ -174,7 +234,7 @@ function togglePause(): void {
 }
 
 startButton.addEventListener("click", () => { enableAudio(); restart(); });
-find("restart").addEventListener("click", () => restart());
+restartButton.addEventListener("click", () => restart());
 pauseButton.addEventListener("click", togglePause);
 replay.addEventListener("click", () => { if (run.phase === "paused") togglePause(); else restart(); });
 glowButton.addEventListener("click", () => {
@@ -236,24 +296,25 @@ function step(input: Drive): void {
     nextStrokeTick = run.tick + 31;
   }
   if (run.pile.drops > dropped) {
-    toast.textContent = "有水豚落水了，掉头接它！";
+    activeToast = { kind: "drop" };
+    toast.textContent = formatToast();
     alertUntil = run.tick + 152;
     cue([349.23,277.18]);
     updateAfter = 0;
   } else if (run.pile.order.length > count) {
-    const latest = RIDER_STOPS[run.pile.order.at(-1)!]!.name;
-    toast.textContent = run.pile.order.length === RIDER_STOPS.length ? "全部上船了，去上游木栈桥" :
-      run.pile.recoveries > rescued ? latest + "接回来了" : latest + "上船了";
+    const riderId = run.pile.order.at(-1)!;
+    activeToast = run.pile.order.length === RIDER_STOPS.length
+      ? { kind: "allAboard" }
+      : run.pile.recoveries > rescued
+        ? { kind: "rescued", riderId }
+        : { kind: "boarded", riderId };
+    toast.textContent = formatToast();
     alertUntil = run.tick + 112;
     cue([523.25,698.46]);
     updateAfter = 0;
   } else if (run.lastContactTick === run.tick && run.contact && run.tick >= alertUntil - 45) {
-    const messages = {
-      fence: "到外缘护栏了，倒划一点再转向",
-      bank: "前面水太浅，倒划一点绕过岸滩",
-      pier: "船头碰到栈桥了，倒划一点",
-    };
-    toast.textContent = messages[run.contact];
+    activeToast = { kind: "contact", contact: run.contact };
+    toast.textContent = formatToast();
     alertUntil = run.tick + 100;
   }
   if (run.phase === "cleared") { cue([523.25,659.26,783.99,1046.5]); clearControls(); }
@@ -344,10 +405,15 @@ const cleanupBridge = initDormantPreviewBridge({
   restartRun: (seed, autoPlay) => { restart(seed, autoPlay); },
 });
 
+const cleanupLocale = subscribeLocaleChange((nextLocale) => {
+  applyLocale(nextLocale);
+});
+
 let animation = 0;
 window.addEventListener("pagehide", event => {
   if (event.persisted) return;
   cancelAnimationFrame(animation);
+  cleanupLocale();
   cleanupBridge();
   void audio?.close().catch(() => {});
   view.dispose();
@@ -373,5 +439,5 @@ function frame(now: number): void {
   ui();
   animation = requestAnimationFrame(frame);
 }
-ui(true);
+applyLocale(currentLocale);
 animation = requestAnimationFrame(frame);

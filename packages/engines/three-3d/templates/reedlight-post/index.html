@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-  <title>苇灯邮航 · Reedlight Post</title>
+  <title>苇灯邮航</title>
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="./assets/style.css">
 </head>
@@ -13,9 +13,9 @@
     <div class="menu-shade" aria-hidden="true"></div>
     <section class="welcome" id="welcome" aria-labelledby="title">
       <h1 id="title">苇灯邮航</h1>
-      <div class="subtitle" lang="en">Reedlight Post</div>
+      <div class="subtitle" id="subtitle">河湾水豚邮递</div>
       <p id="welcome-note">沿河湾接上八只水豚，再到上游邮站靠泊。浅滩绕行，转弯前松桨能稳住堆叠。</p>
-      <button class="primary" id="btn-start" type="button" disabled>开始邮航 <span aria-hidden="true">↗</span></button>
+      <button class="primary" id="btn-start" type="button" disabled><span id="btn-start-label">开始邮航</span> <span aria-hidden="true">↗</span></button>
     </section>
     <div class="game-ui" id="playing-ui" hidden>
       <header class="dash">
@@ -32,13 +32,13 @@
         <button id="restart" data-pm-action="restart" type="button" aria-label="重开邮航">↻</button>
       </div>
       <div class="toast" id="toast" role="status"></div>
-      <p class="keys">↑／空格　划桨 <span>← →　转向</span> ↓　倒划</p>
+      <p class="keys" id="keys-hint">↑／空格　划桨 <span>← →　转向</span> ↓　倒划</p>
       <div class="touch-pad" id="touch-pad">
-        <div class="paddles" role="group" aria-label="前进和后退">
+        <div class="paddles" id="touch-paddles" role="group" aria-label="前进和后退">
           <button id="touch-forward" data-pm-action="move-forward" data-move="gas" type="button">前进</button>
           <button id="touch-reverse" data-move="reverse" type="button">后退</button>
         </div>
-        <div class="rudder" role="group" aria-label="转向">
+        <div class="rudder" id="touch-rudder" role="group" aria-label="转向">
           <button id="touch-left" data-move="left" type="button">左转</button>
           <button id="touch-right" data-move="right" type="button">右转</button>
         </div>

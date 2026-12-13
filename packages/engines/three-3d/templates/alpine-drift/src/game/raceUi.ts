@@ -1,3 +1,4 @@
+import { getAlpineCopy, type Locale } from "./locale.js";
 import { findUi } from "./rosterUi.js";
 import type { AlpineSurface } from "./terrain.js";
 import type { Phase } from "./types.js";
@@ -11,7 +12,6 @@ interface RaceReadout {
   seconds: number;
 }
 
-const SURFACES: Record<AlpineSurface, string> = { snow: "雪地", grass: "草地", sand: "沙地", ice: "冰面", rock: "岩地" };
 const SPEED_DIAL_MAX_KMH = 162;
 
 function formatClock(seconds: number): string {
@@ -24,7 +24,7 @@ function setText(element: HTMLElement, text: string): void {
   if (element.textContent !== text) element.textContent = text;
 }
 
-export function createRaceUi(onPhaseChange: (phase: Phase) => void) {
+export function createRaceUi(onPhaseChange: (phase: Phase) => void, initialLocale: Locale = "zh-CN") {
   const shell = findUi("game-shell");
   const welcome = findUi("welcome");
   const hud = findUi("playing-ui");
@@ -42,14 +42,34 @@ export function createRaceUi(onPhaseChange: (phase: Phase) => void) {
   const summary = findUi("run-summary");
   const panelTitle = findUi("end-title");
   const replay = findUi<HTMLButtonElement>("btn-replay");
+  const replayLabel = findUi("btn-replay-label");
+  let locale: Locale = initialLocale;
   let phase: Phase | null = null;
+  let lastReadout: RaceReadout | null = null;
   let fuelPct = -1;
   let speedKmh = -1;
   let toastTimer: number;
 
-  function update(next: Phase, readout: RaceReadout): void {
+  function renderPhaseCopy(currentPhase: Phase, readout: RaceReadout): void {
+    const copy = getAlpineCopy(locale);
     const time = formatClock(readout.seconds);
-    const score = readout.score.toLocaleString("zh-CN");
+    const score = readout.score.toLocaleString(locale);
+    panelTitle.textContent = currentPhase === "cleared" ? copy.endClearedTitle : copy.endPausedTitle;
+    replayLabel.textContent = currentPhase === "cleared" ? copy.endReplayBtn : copy.endResumeBtn;
+    if (currentPhase === "cleared") {
+      setText(findUi("end-speed"), `${Math.round(readout.topSpeed * 3.6)} KM/H`);
+      setText(findUi("end-score"), score);
+      setText(findUi("end-time"), time);
+    }
+    setText(surfaceEl, copy.surfaces[readout.surface]);
+    setText(scoreEl, score);
+  }
+
+  function update(next: Phase, readout: RaceReadout): void {
+    lastReadout = readout;
+    const copy = getAlpineCopy(locale);
+    const time = formatClock(readout.seconds);
+    const score = readout.score.toLocaleString(locale);
     if (phase !== next) {
       const restoreFocus = !panel.hidden && panel.contains(document.activeElement);
       phase = next;
@@ -58,13 +78,7 @@ export function createRaceUi(onPhaseChange: (phase: Phase) => void) {
       hud.hidden = next !== "playing";
       panel.hidden = next !== "cleared" && next !== "paused";
       summary.hidden = next !== "cleared";
-      panelTitle.textContent = next === "cleared" ? "抵达终点" : "已暂停";
-      replay.firstChild!.textContent = next === "cleared" ? "再滑一趟 " : "继续速降 ";
-      if (next === "cleared") {
-        setText(findUi("end-speed"), `${Math.round(readout.topSpeed * 3.6)} km/h`);
-        setText(findUi("end-score"), score);
-        setText(findUi("end-time"), time);
-      }
+      renderPhaseCopy(next, readout);
       if (next !== "playing") toast.hidden = true;
       onPhaseChange(next);
       if (!panel.hidden) replay.focus();
@@ -81,7 +95,7 @@ export function createRaceUi(onPhaseChange: (phase: Phase) => void) {
     }
     if (hud.dataset.surface !== readout.surface) {
       hud.dataset.surface = readout.surface;
-      setText(surfaceEl, SURFACES[readout.surface]);
+      setText(surfaceEl, copy.surfaces[readout.surface]);
     }
     setText(scoreEl, score);
     setText(clock, time);
@@ -96,6 +110,18 @@ export function createRaceUi(onPhaseChange: (phase: Phase) => void) {
     }
   }
 
+  function setLocale(nextLocale: Locale): void {
+    locale = nextLocale;
+    if (phase && lastReadout) {
+      renderPhaseCopy(phase, lastReadout);
+    } else {
+      const copy = getAlpineCopy(locale);
+      setText(surfaceEl, copy.surfaces.snow);
+      panelTitle.textContent = copy.endPausedTitle;
+      replayLabel.textContent = copy.endResumeBtn;
+    }
+  }
+
   function showToast(message: string): void {
     if (phase !== "playing") return;
     toast.textContent = message;
@@ -104,7 +130,7 @@ export function createRaceUi(onPhaseChange: (phase: Phase) => void) {
     toastTimer = window.setTimeout(() => { toast.hidden = true; }, 1700);
   }
 
-  return { update, showToast };
+  return { update, setLocale, showToast };
 }
 
 export function bindTouchControls(onHold: (move: string, held: boolean) => void, canPlay: () => boolean) {

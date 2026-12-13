@@ -2,7 +2,7 @@
 html, body {
   width: 100%; height: 100%; overflow: hidden;
   background: #04060b;
-  font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', 'Segoe UI', sans-serif;
   color: #f4f7ff;
   touch-action: none;
 }
@@ -109,8 +109,8 @@ html, body {
 .hud-btn {
   appearance: none; border: 1.5px solid #080a10; cursor: pointer;
   background: rgba(8, 12, 22, 0.82); color: #c7d6ed;
-  font-family: inherit; font-weight: 800; font-size: 10px; letter-spacing: 0.1em;
-  text-transform: uppercase; padding: 5px 9px; transform: skewX(-10deg);
+  font-family: inherit; font-weight: 800; font-size: 11px; letter-spacing: 0.08em;
+  text-transform: uppercase; min-height: 34px; padding: 6px 10px; transform: skewX(-10deg);
   box-shadow: 2px 2px 0 rgba(0, 0, 0, 0.75);
   transition: background 0.14s ease, color 0.14s ease;
 }
@@ -230,7 +230,7 @@ html, body {
 .finish-actions { display: flex; gap: 10px; }
 .finish-btn {
   flex: 1; appearance: none; border: 2px solid #080a10; cursor: pointer;
-  padding: 10px 14px; font-family: inherit; font-weight: 900; font-size: 12px;
+  min-height: 44px; padding: 10px 14px; font-family: inherit; font-weight: 900; font-size: 12px;
   letter-spacing: 0.1em; text-transform: uppercase; transform: skewX(-8deg);
   background: rgba(22, 32, 54, 0.95); color: #e8f0ff; box-shadow: 3px 3px 0 #00f0ff;
 }
@@ -275,7 +275,7 @@ html, body {
   .race-meta { padding: 5px 9px; }
   .pos-card { padding: 5px 10px; }
   .steer-btn { width: 48px; height: 48px; font-size: 18px; }
-  .action-btn { height: 42px; padding: 0 9px; font-size: 10px; }
+  .action-btn { height: 44px; padding: 0 9px; font-size: 10px; }
   .speed-card { padding: 6px 11px; }
   .gear-badge { width: 24px; height: 24px; font-size: 14px; }
   .speed-num { font-size: 26px; }

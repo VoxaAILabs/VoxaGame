@@ -18,6 +18,7 @@ export interface WetRoadRig {
   reflector: Reflector;
   uniforms: Record<string, THREE.IUniform>;
   setStartLights: (state: 'red' | 'amber' | 'green') => void;
+  setStartBanner: (title: string, subtitle: string) => void;
   pulseCheckpoint: (index: number) => void;
   update: (
     time: number,
@@ -628,32 +629,35 @@ function createStartFinishArch(track: ClosedCircuitTrack) {
   c.width = 1024;
   c.height = 192;
   const ctx = c.getContext('2d')!;
-  ctx.fillStyle = '#070b15';
-  ctx.fillRect(0, 0, 1024, 192);
-  ctx.strokeStyle = '#c8ff2e';
-  ctx.lineWidth = 8;
-  ctx.strokeRect(8, 8, 1008, 176);
-
-  // Checkered flank squares
-  for (let sideX of [24, 916]) {
-    for (let r = 0; r < 4; r++) {
-      for (let col = 0; col < 2; col++) {
-        ctx.fillStyle = (r + col) % 2 === 0 ? '#ffffff' : '#111622';
-        ctx.fillRect(sideX + col * 42, 24 + r * 36, 42, 36);
-      }
-    }
-  }
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillStyle = '#c8ff2e';
-  ctx.font = '900 48px Inter, system-ui, sans-serif';
-  ctx.fillText('UNBOUND // NIGHTLINE', 512, 72);
-  ctx.fillStyle = '#ffffff';
-  ctx.font = '800 28px Inter, system-ui, sans-serif';
-  ctx.fillText('START  •  FINISH  •  2 LAPS', 512, 134);
-
   const bannerTex = new THREE.CanvasTexture(c);
   bannerTex.colorSpace = THREE.SRGBColorSpace;
+  const paintStartBanner = (title: string, subtitle: string) => {
+    ctx.fillStyle = '#070b15';
+    ctx.fillRect(0, 0, 1024, 192);
+    ctx.strokeStyle = '#c8ff2e';
+    ctx.lineWidth = 8;
+    ctx.strokeRect(8, 8, 1008, 176);
+
+    // Checkered flank squares
+    for (const sideX of [24, 916]) {
+      for (let r = 0; r < 4; r++) {
+        for (let col = 0; col < 2; col++) {
+          ctx.fillStyle = (r + col) % 2 === 0 ? '#ffffff' : '#111622';
+          ctx.fillRect(sideX + col * 42, 24 + r * 36, 42, 36);
+        }
+      }
+    }
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#c8ff2e';
+    ctx.font = '900 48px Inter, "PingFang SC", "Microsoft YaHei", system-ui, sans-serif';
+    ctx.fillText(title, 512, 72);
+    ctx.fillStyle = '#ffffff';
+    ctx.font = '800 28px Inter, "PingFang SC", "Microsoft YaHei", system-ui, sans-serif';
+    ctx.fillText(subtitle, 512, 134);
+    bannerTex.needsUpdate = true;
+  };
+  paintStartBanner('UNBOUND // NIGHTLINE', 'START  •  FINISH  •  2 LAPS');
   const bannerMat = new THREE.MeshStandardMaterial({
     map: bannerTex,
     emissive: new THREE.Color(0xffffff),
@@ -689,6 +693,7 @@ function createStartFinishArch(track: ClosedCircuitTrack) {
 
   return {
     archGroup,
+    setStartBanner: paintStartBanner,
     setStartLights(state: 'red' | 'amber' | 'green') {
       const hex = state === 'green' ? 0xb8ff2c : state === 'amber' ? 0xffa812 : 0xff1838;
       for (const m of lightMats) {
@@ -877,6 +882,7 @@ export async function createWetRoadRig(
     reflector,
     uniforms,
     setStartLights: startArch.setStartLights,
+    setStartBanner: startArch.setStartBanner,
     pulseCheckpoint: cpGates.pulse,
     update(time, carPos, carForward, carRight, nitro, drift, braking, speed, wetness, rivalPositions, rivalForwards) {
       const dt = Math.max(0, Math.min(0.05, time - prevTime));

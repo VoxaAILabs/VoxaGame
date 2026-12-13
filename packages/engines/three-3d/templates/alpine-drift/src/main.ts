@@ -2,6 +2,7 @@ import { createFixedStepPresentation, lerpPresentationAngle, lerpPresentationVal
 import { webGpuPhysicsTuning } from "./game/liveTuning.js";
 import configFile from "./config.json" with { type: "json" };
 import { createAlpineAudio } from "./game/audio.js";
+import { getAlpineCopy, resolveInitialLocale, subscribeLocaleChange, type Locale } from "./game/locale.js";
 import { initDormantPreviewBridge, type TuningSpecLike } from "./game/previewBridge.js";
 import { bindTouchControls, createRaceUi } from "./game/raceUi.js";
 import { createRosterUi, findUi, isRiderId, resolveInitialRider, saveRider } from "./game/rosterUi.js";
@@ -112,6 +113,9 @@ const initialTuning: AlpineTuning = {
 const shellEl = findUi("game-shell");
 const startBtn = findUi<HTMLButtonElement>("btn-start");
 const launchStatus = findUi("launch-status");
+let currentLocale: Locale = resolveInitialLocale();
+let launchStatusKind: "none" | "preparing" | "loadingRider" | "riderLoadFailed" = "preparing";
+let refreshGpuLocaleOverlay: (() => void) | null = null;
 let requestedRider = resolveInitialRider();
 let selectLiveRider: ((id: RiderId) => void) | undefined;
 let clearGameplayInput = () => {};
@@ -119,20 +123,89 @@ const rosterUi = createRosterUi((id) => {
   requestedRider = id;
   if (selectLiveRider) selectLiveRider(id);
   else rosterUi.setActive(id);
-});
+}, currentLocale);
 rosterUi.setActive(requestedRider);
 
 const raceUi = createRaceUi((phase) => {
   clearGameplayInput();
   if (phase !== "playing") rosterUi.closeDrawer();
   if (phase !== "menu") shellEl.querySelector("details.controls")?.removeAttribute("open");
-});
+}, currentLocale);
 
-function setLaunchStatus(message = "", pending = false): void {
+function setLaunchStatus(kind: "none" | "preparing" | "loadingRider" | "riderLoadFailed" = "none", pending = false): void {
+  launchStatusKind = kind;
   startBtn.disabled = pending;
+  const copy = getAlpineCopy(currentLocale);
+  const message = kind === "preparing"
+    ? copy.statusPreparing
+    : kind === "loadingRider"
+      ? copy.statusLoadingRider
+      : kind === "riderLoadFailed"
+        ? copy.statusRiderLoadFailed
+        : "";
   launchStatus.textContent = message;
   launchStatus.hidden = !message;
 }
+
+function applyAlpineLocale(locale: Locale): void {
+  currentLocale = locale;
+  const copy = getAlpineCopy(locale);
+  document.documentElement.lang = locale;
+  document.title = copy.docTitle;
+  findUi("three-root").setAttribute("aria-label", copy.stageAria);
+  findUi("welcome").setAttribute("aria-label", copy.welcomeAria);
+  findUi("wordmark-text").innerHTML = copy.wordmarkHtml;
+  findUi("game-subtitle").textContent = copy.gameSubtitle;
+  findUi("controls-summary-label").textContent = copy.controlsSummary;
+  findUi("ctrl-carve").textContent = copy.ctrlCarve;
+  findUi("ctrl-jump").textContent = copy.ctrlJump;
+  findUi("ctrl-boost").textContent = copy.ctrlBoost;
+  findUi("ctrl-switch").textContent = copy.ctrlSwitchRider;
+  findUi("ctrl-pause").textContent = copy.ctrlPauseRestart;
+  const isFallback = shellEl.dataset.renderer === "fallback";
+  shellEl.querySelector("[data-jump-key]")!.textContent = isFallback ? "Shift" : copy.keySpace;
+  shellEl.querySelector("[data-boost-key]")!.textContent = isFallback ? copy.keySpace : "Shift";
+  findUi("section-select-rider").textContent = copy.sectionSelectRider;
+  findUi("label-board").textContent = copy.labelBoard;
+  findUi("label-pack").textContent = copy.labelPack;
+  findUi("btn-start-label").textContent = copy.startBtn;
+  findUi("title-roster-dock").setAttribute("aria-label", copy.rosterNavAria);
+  findUi("hud-brand").textContent = copy.hudBrand;
+  findUi("hud-terrain").setAttribute("aria-label", copy.terrainAria);
+  findUi("hud-score-label").textContent = copy.hudScoreLabel;
+  const pauseBtn = findUi("btn-pause");
+  pauseBtn.setAttribute("aria-label", copy.pauseAria);
+  pauseBtn.title = copy.pauseTitle;
+  findUi("hud-fuel-label").textContent = copy.hudFuelLabel;
+  findUi("hud-fuel-meter").setAttribute("aria-label", copy.hudFuelLabel);
+  findUi("hud-swap-label").textContent = copy.hudSwapLabel;
+  findUi("touch-steer-cluster").setAttribute("aria-label", copy.touchSteerAria);
+  findUi("touch-left").setAttribute("aria-label", copy.touchLeftAria);
+  findUi("touch-right").setAttribute("aria-label", copy.touchRightAria);
+  findUi("touch-action-cluster").setAttribute("aria-label", copy.touchActionAria);
+  findUi("touch-jump").textContent = copy.touchJump;
+  findUi("touch-boost").textContent = copy.touchBoost;
+  findUi("roster-title").textContent = copy.rosterDrawerTitle;
+  findUi("btn-roster-close").setAttribute("aria-label", copy.rosterDrawerCloseAria);
+  findUi("end-stat-speed-label").textContent = copy.endStatTopSpeed;
+  findUi("end-stat-score-label").textContent = copy.endStatScore;
+  findUi("end-stat-time-label").textContent = copy.endStatTime;
+  findUi("btn-hud-restart").textContent = copy.endRestartBtn;
+  findUi("btn-back-roster").textContent = copy.endBackRosterBtn;
+  findUi("btn-graphics-fallback").textContent = copy.graphicsFallbackBtn;
+  for (const button of shellEl.querySelectorAll<HTMLButtonElement>("[data-setting='fullscreen']")) {
+    button.textContent = copy.settingFullscreen;
+  }
+  rosterUi.setLocale(locale);
+  raceUi.setLocale(locale);
+  setLaunchStatus(launchStatusKind, startBtn.disabled);
+  refreshGpuLocaleOverlay?.();
+}
+
+applyAlpineLocale(currentLocale);
+subscribeLocaleChange((nextLocale) => {
+  applyAlpineLocale(nextLocale);
+});
 
 window.addEventListener("keydown", (event) => {
   if (event.altKey || event.ctrlKey || event.metaKey || shellEl.hasAttribute("data-graphics-blocked")) return;
@@ -376,21 +449,20 @@ function bootWebGpuEdition(): void {
         setLaunchStatus();
         return;
       }
-      setLaunchStatus("正在装载角色", true);
+      setLaunchStatus("loadingRider", true);
       try {
         await fb.setRider?.(id);
         if (request !== swapRequest || fb.activeRider !== id) return;
         requestedRider = id;
         saveRider(id);
-        const rider = DEFAULT_RIDERS.find((entry) => entry.id === id)!;
-        raceUi.showToast(`${rider.cnName} · ${rider.rideName}`);
+        const riderCopy = getAlpineCopy(currentLocale).riders[id];
+        raceUi.showToast(`${riderCopy.displayName} · ${riderCopy.rideName}`);
         setLaunchStatus();
       } catch {
         if (request !== swapRequest) return;
         if (isRiderId(fb.activeRider)) requestedRider = fb.activeRider;
-        const message = "角色加载失败，已保留当前滑手";
-        setLaunchStatus(message);
-        raceUi.showToast(message);
+        setLaunchStatus("riderLoadFailed");
+        raceUi.showToast(getAlpineCopy(currentLocale).statusRiderLoadFailed);
       } finally {
         if (request === swapRequest) rosterUi.setActive(requestedRider);
       }
@@ -406,14 +478,16 @@ function bootWebGpuEdition(): void {
     });
 
     const updateSettings = () => {
-      const quality = ["低", "中", "高", "极高"][fb.ui?.quality ?? 2];
+      const copy = getAlpineCopy(currentLocale);
       for (const button of shellEl.querySelectorAll<HTMLButtonElement>("[data-setting]")) {
         const setting = button.dataset.setting;
         if (setting === "mute") {
-          button.textContent = fb.ui?.muted ? "声音关" : "声音开";
+          button.textContent = fb.ui?.muted ? copy.settingSoundOff : copy.settingSoundOn;
           button.setAttribute("aria-pressed", String(!fb.ui?.muted));
         } else if (setting === "quality") {
-          button.textContent = `画质 ${quality}`;
+          button.textContent = copy.qualityLabel(fb.ui?.quality ?? 2);
+        } else if (setting === "fullscreen") {
+          button.textContent = copy.settingFullscreen;
         }
       }
     };
@@ -446,7 +520,8 @@ function bootWebGpuEdition(): void {
         graphicsWasInterrupted = true;
         clearGameplayInput();
         rosterUi.closeDrawer();
-        graphicsMessage.textContent = status === "recovering" ? "正在恢复画面…" : "图形设备暂时无法使用。";
+        const copy = getAlpineCopy(currentLocale);
+        graphicsMessage.textContent = status === "recovering" ? copy.graphicsRecovering : copy.graphicsUnavailable;
         if (status === "unavailable") graphicsFallback.focus();
       } else if (graphicsWasInterrupted) {
         graphicsWasInterrupted = false;
@@ -456,9 +531,17 @@ function bootWebGpuEdition(): void {
           rosterUi.setActive(requestedRider);
         }
         setLaunchStatus();
-        raceUi.showToast("画面已恢复");
+        raceUi.showToast(getAlpineCopy(currentLocale).graphicsRestored);
       }
     }
+    refreshGpuLocaleOverlay = () => {
+      updateSettings();
+      const status = fb.graphicsStatus ?? "ready";
+      if (status !== "ready") {
+        const copy = getAlpineCopy(currentLocale);
+        graphicsMessage.textContent = status === "recovering" ? copy.graphicsRecovering : copy.graphicsUnavailable;
+      }
+    };
     graphicsFallback.addEventListener("click", () => {
       const url = new URL(entryUrl);
       url.searchParams.set("fallback", "2d");
@@ -638,8 +721,9 @@ function bootFallbackEdition(): void {
   document.getElementById("fb-ui")?.remove();
   document.getElementById("fb-ui-css")?.remove();
   shellEl.dataset.renderer = "fallback";
+  refreshGpuLocaleOverlay = null;
   shellEl.querySelector("[data-jump-key]")!.textContent = "Shift";
-  shellEl.querySelector("[data-boost-key]")!.textContent = "空格";
+  shellEl.querySelector("[data-boost-key]")!.textContent = getAlpineCopy(currentLocale).keySpace;
   const stageEl = findUi("three-root");
   const audio = createAlpineAudio();
   const sim = new AlpineDriftSim(initialTuning, initialSeed, initialSceneId, requestedRider);
@@ -707,8 +791,8 @@ function bootFallbackEdition(): void {
     await view.setRider(id, announce && sim.state.phase === "playing");
     if (announce && sim.state.riderId === id) {
       audio.playSwap(RIDER_IDS.indexOf(id));
-      const entry = DEFAULT_RIDERS.find((rider) => rider.id === id)!;
-      raceUi.showToast(`${entry.cnName} · ${entry.rideName}`);
+      const riderCopy = getAlpineCopy(currentLocale).riders[id];
+      raceUi.showToast(`${riderCopy.displayName} · ${riderCopy.rideName}`);
     }
   }
   selectLiveRider = (id) => { void selectRider(id); };
@@ -730,7 +814,7 @@ function bootFallbackEdition(): void {
       if (ev.event === "objective_hit") {
         audio.playRing(sim.state.combo);
         view.triggerRingBurst(ev.objectId);
-        raceUi.showToast(`穿过光环 · ${sim.state.combo} 连击`);
+        raceUi.showToast(getAlpineCopy(currentLocale).ringComboToast(sim.state.combo));
       } else if (ev.event === "jump") {
         audio.playJump();
         view.triggerJumpBurst();

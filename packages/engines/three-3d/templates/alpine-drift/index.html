@@ -7,7 +7,7 @@
 <meta name="fb-music" content="off">
 <!-- the OpenGame SDK (window.OpenGame), before the game: src/host.js -->
 <script src="./assets/fb/opengame.js"></script>
-<title>极雪御行 · Alpine Drift</title>
+<title>极雪御行</title>
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <meta name="theme-color" content="#f4f2eb">
 <link rel="stylesheet" href="./assets/fb/play.css">
@@ -159,22 +159,22 @@
   <div id="three-root" aria-label="极雪御行游戏画面"></div>
   <section class="lobby" id="welcome" aria-label="极雪御行 · 选择角色">
     <header class="lobby-header">
-      <div class="wordmark"><i class="mountain" aria-hidden="true"></i><span lang="en">ALPINE<br>DRIFT<span>.</span></span></div>
-      <span class="game-title">极雪御行</span>
+      <div class="wordmark"><i class="mountain" aria-hidden="true"></i><span id="wordmark-text">极雪<br>御行<span>.</span></span></div>
+      <span class="game-title" id="game-subtitle">雪岭速降</span>
       <div class="lobby-settings" data-gpu-only hidden>
         <button type="button" data-setting="mute">声音</button>
         <button type="button" data-setting="quality">画质</button>
         <button type="button" data-setting="fullscreen">全屏</button>
       </div>
       <details class="controls">
-        <summary>操作<span aria-hidden="true">＋</span></summary>
+        <summary><span id="controls-summary-label">操作</span><span aria-hidden="true">＋</span></summary>
         <div class="control-guide">
           <dl>
-            <div><dt>切弯</dt><dd><kbd>A</kbd> <kbd>D</kbd></dd></div>
-            <div><dt>跳跃</dt><dd><kbd data-jump-key>空格</kbd></dd></div>
-            <div><dt>喷气</dt><dd><kbd data-boost-key>Shift</kbd></dd></div>
-            <div><dt>换角色</dt><dd><kbd>1–6</kbd></dd></div>
-            <div><dt>暂停 / 重开</dt><dd><kbd>Esc</kbd> <kbd>R</kbd></dd></div>
+            <div><dt id="ctrl-carve">切弯</dt><dd><kbd>A</kbd> <kbd>D</kbd></dd></div>
+            <div><dt id="ctrl-jump">跳跃</dt><dd><kbd data-jump-key>空格</kbd></dd></div>
+            <div><dt id="ctrl-boost">喷气</dt><dd><kbd data-boost-key>Shift</kbd></dd></div>
+            <div><dt id="ctrl-switch">换角色</dt><dd><kbd>1–6</kbd></dd></div>
+            <div><dt id="ctrl-pause">暂停 / 重开</dt><dd><kbd>Esc</kbd> <kbd>R</kbd></dd></div>
           </dl>
         </div>
       </details>
@@ -182,17 +182,17 @@
 
     <div class="lobby-content">
       <section class="rider-profile" aria-labelledby="rider-name">
-        <p class="section-label">选择滑手</p>
+        <p class="section-label" id="section-select-rider">选择滑手</p>
         <div class="rider-identity" aria-live="polite">
           <h1 id="rider-name">黑曜鸦影</h1>
-          <p id="rider-callsign" lang="en">CORVUS-X</p>
+          <p id="rider-callsign">代号 · 鸦影一号</p>
         </div>
         <dl class="loadout">
-          <div><dt>载具</dt><dd id="rider-board-name">黑曜绯红巨剑</dd></div>
-          <div><dt>推进器</dt><dd id="rider-pack-name">机械鸦翼推进器</dd></div>
+          <div><dt id="label-board">载具</dt><dd id="rider-board-name">黑曜绯红巨剑</dd></div>
+          <div><dt id="label-pack">推进器</dt><dd id="rider-pack-name">机械鸦翼推进器</dd></div>
         </dl>
         <div class="launch">
-          <button class="primary" id="btn-start" type="button" disabled>开始速降 <span aria-hidden="true">↗</span></button>
+          <button class="primary" id="btn-start" type="button" disabled><span id="btn-start-label">开始速降</span> <span aria-hidden="true">↗</span></button>
           <p id="launch-status" role="status">正在准备赛道</p>
         </div>
       </section>
@@ -207,10 +207,10 @@
 
   <div class="game-ui" id="playing-ui" hidden>
     <header class="hud-top">
-      <div class="hud-route"><i class="mountain" aria-hidden="true"></i><div><b>极雪御行</b><time id="hud-clock">0:00.0</time></div></div>
-      <div class="hud-terrain" role="group" aria-label="地形"><strong id="hud-surface">雪地</strong></div>
+      <div class="hud-route"><i class="mountain" aria-hidden="true"></i><div><b id="hud-brand">极雪御行</b><time id="hud-clock">0:00.0</time></div></div>
+      <div class="hud-terrain" id="hud-terrain" role="group" aria-label="地形"><strong id="hud-surface">雪地</strong></div>
       <div class="hud-stats">
-        <div class="hud-score"><span>积分</span><strong id="hud-score">0</strong></div>
+        <div class="hud-score"><span id="hud-score-label">积分</span><strong id="hud-score">0</strong></div>
         <button id="btn-pause" type="button" aria-label="暂停" title="暂停 · Esc">Ⅱ</button>
       </div>
     </header>
@@ -220,20 +220,20 @@
         <i id="hud-speed-track" class="speed-track" aria-hidden="true"></i>
       </div>
       <div class="hud-fuel">
-        <div><span>喷气燃料</span><output id="hud-fuel-value">100%</output></div>
+        <div><span id="hud-fuel-label">喷气燃料</span><output id="hud-fuel-value">100%</output></div>
         <div id="hud-fuel-meter" class="fuel-track" role="meter" aria-label="喷气燃料" aria-valuemin="0" aria-valuemax="100" aria-valuenow="100"><i id="hud-fuel-bar"></i></div>
       </div>
       <button id="btn-roster-toggle" type="button" aria-haspopup="dialog" aria-controls="roster-drawer" aria-expanded="false">
-        <img id="hud-hero-avatar" alt=""><span id="hud-hero-chip">黑曜鸦影</span><span class="hud-swap">换角色</span>
+        <img id="hud-hero-avatar" alt=""><span id="hud-hero-chip">黑曜鸦影</span><span class="hud-swap" id="hud-swap-label">换角色</span>
       </button>
     </div>
     <p class="toast" id="hud-toast" role="status" hidden></p>
     <div class="touch-pad" id="touch-pad">
-      <div class="touch-cluster" role="group" aria-label="转向">
+      <div class="touch-cluster" id="touch-steer-cluster" role="group" aria-label="转向">
         <button id="touch-left" data-move="left" type="button" aria-label="向左切弯">‹</button>
         <button id="touch-right" data-move="right" type="button" aria-label="向右切弯">›</button>
       </div>
-      <div class="touch-cluster" role="group" aria-label="跳跃与喷气">
+      <div class="touch-cluster" id="touch-action-cluster" role="group" aria-label="跳跃与喷气">
         <button id="touch-jump" data-move="jump" type="button">跳跃</button>
         <button id="touch-boost" data-move="boost" type="button">喷气</button>
       </div>
@@ -249,12 +249,12 @@
     <div class="panel">
       <h2 id="end-title">已暂停</h2>
       <dl id="run-summary" class="summary" hidden>
-        <div><dt>最高速度</dt><dd id="end-speed"></dd></div>
-        <div><dt>积分</dt><dd id="end-score"></dd></div>
-        <div><dt>用时</dt><dd id="end-time"></dd></div>
+        <div><dt id="end-stat-speed-label">最高速度</dt><dd id="end-speed"></dd></div>
+        <div><dt id="end-stat-score-label">积分</dt><dd id="end-score"></dd></div>
+        <div><dt id="end-stat-time-label">用时</dt><dd id="end-time"></dd></div>
       </dl>
       <div class="panel-actions">
-        <button class="primary" id="btn-replay" type="button">继续速降 <span aria-hidden="true">↗</span></button>
+        <button class="primary" id="btn-replay" type="button"><span id="btn-replay-label">继续速降</span> <span aria-hidden="true">↗</span></button>
         <button id="btn-hud-restart" type="button">重开</button>
         <button id="btn-back-roster" type="button">返回选人</button>
       </div>
