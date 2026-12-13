@@ -350,7 +350,7 @@ export function createCompactModelSwitcherController(
     dom.btnComposerAi.classList?.remove("is-disconnected");
 
     if (iconSlot) {
-      iconSlot.replaceChildren(createVendorIconSvg(active.vendor, 15));
+      iconSlot.replaceChildren(createUiIconSvg("model", 13.5));
       iconSlot.classList.remove("hidden");
     }
     if (nameSlot) {

@@ -1,3 +1,8 @@
+import {
+  PROJECTS_AND_MODEL_EN_US,
+  PROJECTS_AND_MODEL_ZH_CN,
+} from "./i18n/projects-and-model-messages.js";
+
 export type WorkbenchLocale = "zh-CN" | "en-US";
 export type WorkbenchLocalePreference = "system" | WorkbenchLocale;
 
@@ -933,7 +938,7 @@ const ZH_CN_DICTIONARY = {
 
   // Compact Model & Thinking Depth Switcher
   "ms.defaultModel": "默认模型",
-  "ms.disconnectedPill": "连接 AI",
+  "ms.disconnectedPill": "未连接 AI",
   "ms.triggerTitleDisconnected": "点击连接 AI 模型或打开设置",
   "ms.triggerTitleConnected": "当前模型：{summary}（点击切换模型与思考深度）",
   "ms.searchPlaceholder": "搜索模型",
@@ -1092,6 +1097,7 @@ const ZH_CN_DICTIONARY = {
   "artRecipe.switcherUndoTitle": "撤销上一次实时编辑（⌘Z）",
   "artRecipe.switcherRedo": "重做",
   "artRecipe.switcherRedoTitle": "重做画风编辑（⌘⇧Z）",
+  ...PROJECTS_AND_MODEL_ZH_CN,
 } as const;
 
 export type I18nKey = keyof typeof ZH_CN_DICTIONARY;
@@ -2182,6 +2188,7 @@ const EN_US_DICTIONARY: Readonly<Record<I18nKey, string>> = {
   "artRecipe.switcherUndoTitle": "Undo last live edit (⌘Z)",
   "artRecipe.switcherRedo": "Redo",
   "artRecipe.switcherRedoTitle": "Redo style edit (⌘⇧Z)",
+  ...PROJECTS_AND_MODEL_EN_US,
 };
 
 export const I18N_DICTIONARIES: Readonly<Record<WorkbenchLocale, Readonly<Record<I18nKey, string>>>> = {

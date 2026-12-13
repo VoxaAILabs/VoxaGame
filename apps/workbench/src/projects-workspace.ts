@@ -224,7 +224,12 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
   }
 
   function currentLocale(): "zh-CN" | "en-US" {
-    return /^en/i.test(context.settings?.getLocale?.() ?? "zh-CN") ? "en-US" : "zh-CN";
+    const fromSettings = context.settings?.getLocale?.();
+    if (fromSettings) return /^en/i.test(fromSettings) ? "en-US" : "zh-CN";
+    if (typeof document !== "undefined" && /^en/i.test(document.documentElement?.lang ?? "")) {
+      return "en-US";
+    }
+    return "zh-CN";
   }
 
   function tNewProj(key: I18nKey, params?: I18nParams): string {
@@ -237,6 +242,156 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
       }
     }
     return text;
+  }
+
+  function tHub(key: I18nKey, params?: I18nParams): string {
+    if (context.settings?.t) {
+      const translated = context.settings.t(key, params);
+      if (translated && translated !== key) return translated;
+    }
+    const dict = I18N_DICTIONARIES[currentLocale()];
+    let text = dict[key];
+    if (params) {
+      for (const [k, v] of Object.entries(params)) {
+        text = text.replaceAll(`{${k}}`, String(v));
+      }
+    }
+    return text;
+  }
+
+  function isMacPlatform(): boolean {
+    if (typeof document !== "undefined") {
+      const appWin = document.getElementById?.("appWindow");
+      const platform = appWin?.getAttribute?.("data-platform");
+      if (platform) return platform === "darwin";
+    }
+    if (typeof navigator !== "undefined") {
+      return /mac/i.test(navigator.platform || navigator.userAgent || "");
+    }
+    return false;
+  }
+
+  function createHubIconSvg(
+    kind: "more" | "rename" | "clone" | "reveal" | "prune" | "trash",
+  ): SVGSVGElement | HTMLSpanElement {
+    if (typeof document === "undefined" || typeof document.createElementNS !== "function") {
+      const fallback = document.createElement("span");
+      fallback.setAttribute("aria-hidden", "true");
+      return fallback;
+    }
+    const SVG_NS = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(SVG_NS, "svg");
+    const size = kind === "more" ? "15" : "13.5";
+    svg.setAttribute("width", size);
+    svg.setAttribute("height", size);
+    svg.setAttribute("viewBox", "0 0 16 16");
+    svg.setAttribute("fill", "none");
+    svg.setAttribute("stroke", "currentColor");
+    svg.setAttribute("stroke-width", "1.5");
+    svg.setAttribute("stroke-linecap", "round");
+    svg.setAttribute("stroke-linejoin", "round");
+    svg.setAttribute("aria-hidden", "true");
+    const add = (tag: string, attrs: Record<string, string>) => {
+      const elNode = document.createElementNS(SVG_NS, tag);
+      for (const [k, v] of Object.entries(attrs)) elNode.setAttribute(k, v);
+      svg.appendChild(elNode);
+    };
+    if (kind === "more") {
+      svg.setAttribute("fill", "currentColor");
+      svg.setAttribute("stroke", "none");
+      add("circle", { cx: "3.5", cy: "8", r: "1.25" });
+      add("circle", { cx: "8", cy: "8", r: "1.25" });
+      add("circle", { cx: "12.5", cy: "8", r: "1.25" });
+    } else if (kind === "rename") {
+      add("path", { d: "M10.8 2.7l2.5 2.5-7.4 7.4-3.1.6.6-3.1 7.4-7.4z" });
+    } else if (kind === "clone") {
+      add("rect", { x: "5.2", y: "5.2", width: "8.2", height: "8.2", rx: "1.6" });
+      add("path", { d: "M10.8 5.2V3.6a1.4 1.4 0 0 0-1.4-1.4H3.6a1.4 1.4 0 0 0-1.4 1.4v5.8a1.4 1.4 0 0 0 1.4 1.4h1.6" });
+    } else if (kind === "reveal") {
+      add("path", { d: "M2.2 4.4A1.4 1.4 0 0 1 3.6 3h2.8l1.3 1.5h4.7a1.4 1.4 0 0 1 1.4 1.4v5.7a1.4 1.4 0 0 1-1.4 1.4H3.6a1.4 1.4 0 0 1-1.4-1.4V4.4z" });
+    } else if (kind === "prune") {
+      add("path", { d: "M3 13l4.2-4.2" });
+      add("path", { d: "M6.6 7.4l2 2 4.2-4.2a1.4 1.4 0 0 0-2-2L6.6 7.4z" });
+      add("path", { d: "M9.5 11.5h3.5" });
+    } else {
+      add("path", { d: "M2.8 4.4h10.4" });
+      add("path", { d: "M6 4.4V3.1a.9.9 0 0 1 .9-.9h2.2a.9.9 0 0 1 .9.9v1.3" });
+      add("path", { d: "M4.2 4.4l.7 8.4a1.2 1.2 0 0 0 1.2 1.1h3.8a1.2 1.2 0 0 0 1.2-1.1l.7-8.4" });
+    }
+    return svg;
+  }
+
+  let activeHubMenu: {
+    dir: string;
+    card: HTMLDivElement;
+    button: HTMLButtonElement;
+    menu: HTMLDivElement;
+  } | null = null;
+  let hubMenuGlobalListenersBound = false;
+
+  function closeHubCardMenu(opts?: { restoreFocus?: boolean }): void {
+    const current = activeHubMenu;
+    if (!current) return;
+    activeHubMenu = null;
+    current.menu.classList.add("hidden");
+    current.menu.classList.remove("is-upward");
+    current.card.classList.remove("has-menu-open");
+    current.button.setAttribute("aria-expanded", "false");
+    if (opts?.restoreFocus) {
+      current.button.focus?.();
+    }
+  }
+
+  function openHubCardMenu(
+    dir: string,
+    card: HTMLDivElement,
+    button: HTMLButtonElement,
+    menu: HTMLDivElement,
+  ): void {
+    const wasSame = activeHubMenu?.menu === menu;
+    closeHubCardMenu();
+    if (wasSame) return;
+
+    let openUpward = false;
+    if (typeof button.getBoundingClientRect === "function") {
+      const btnRect = button.getBoundingClientRect();
+      const scrollHost = dom.hubProjectGrid?.parentElement as HTMLElement | null;
+      const hostBottom =
+        scrollHost && typeof scrollHost.getBoundingClientRect === "function"
+          ? scrollHost.getBoundingClientRect().bottom
+          : typeof window !== "undefined"
+            ? window.innerHeight
+            : 800;
+      if (hostBottom - btnRect.bottom < 196) {
+        openUpward = true;
+      }
+    }
+    menu.classList.toggle("is-upward", openUpward);
+    menu.classList.remove("hidden");
+    card.classList.add("has-menu-open");
+    button.setAttribute("aria-expanded", "true");
+    activeHubMenu = { dir, card, button, menu };
+  }
+
+  function ensureHubMenuGlobalListeners(): void {
+    if (hubMenuGlobalListenersBound || typeof document === "undefined" || typeof document.addEventListener !== "function") {
+      return;
+    }
+    hubMenuGlobalListenersBound = true;
+    document.addEventListener("pointerdown", (ev) => {
+      if (!activeHubMenu) return;
+      const target = ev.target as Node | null;
+      if (target && (activeHubMenu.menu.contains?.(target) || activeHubMenu.button.contains?.(target))) {
+        return;
+      }
+      closeHubCardMenu();
+    }, true);
+    document.addEventListener("keydown", (ev) => {
+      if (!activeHubMenu || ev.key !== "Escape") return;
+      ev.preventDefault();
+      ev.stopImmediatePropagation();
+      closeHubCardMenu({ restoreFocus: true });
+    }, true);
   }
 
   function getNewProjectEngineBlankDescription(item: StudioEngineCatalogItem): string {
@@ -1050,7 +1205,10 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
       );
     } catch (err) {
       if (projectState.snapshot?.projectSessionId === origSessionId) {
-        shell.showToast(`清理缓存失败：${err instanceof Error ? err.message : String(err)}`, 4000);
+        shell.showToast(
+          tHub("hub.toastPruneFailed", { reason: err instanceof Error ? err.message : String(err) }),
+          4000,
+        );
       }
     } finally {
       if (localState.pruningStorageSessionId === origSessionId) {
@@ -1064,6 +1222,7 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
 
   function openProjectsHub(): void {
     cancelWelcomePreparation();
+    closeHubCardMenu();
     localState.hubConfirmDeleteDir = null;
     localState.hubRenamingProjectId = null;
     localState.hubRenamingWorkspaceDir = null;
@@ -1088,6 +1247,7 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
 
   function closeProjectsHub(): void {
     hubBackfillSeq += 1;
+    closeHubCardMenu();
     localState.hubConfirmDeleteDir = null;
     localState.hubRenamingProjectId = null;
     localState.hubRenamingWorkspaceDir = null;
@@ -1113,18 +1273,26 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
   }
 
   function formatHubRevText(proj: ManagedProjectSummary): string {
-    return proj.previewRev
-      ? `v${proj.previewRev}（共 ${proj.revisionCount ?? 1} 版）`
-      : "尚未生成 v1";
+    const engineLabel = engineDisplayName(proj.engineId);
+    if (!proj.previewRev) {
+      return `${engineLabel} · ${tHub("hub.noV1Yet")}`;
+    }
+    const revCount = proj.revisionCount ?? 1;
+    const revSummary = tHub(revCount === 1 ? "hub.revSummaryOne" : "hub.revSummaryMany", {
+      rev: proj.previewRev,
+      count: revCount,
+    });
+    return `${engineLabel} · ${revSummary}`;
   }
 
   function formatHubSizeText(proj: ManagedProjectSummary): string {
     const sizeLabel = proj.missing
       ? formatBytes(proj.diskBytes ?? 0)
       : proj.diskBytes === undefined
-        ? "统计中…"
+        ? tHub("hub.sizeCalculating")
         : formatBytes(proj.diskBytes);
-    return `${sizeLabel} · ${formatRelativeTime(proj.updatedAt)}`;
+    const relTime = formatRelativeTime(proj.updatedAt, currentLocale());
+    return relTime ? `${sizeLabel} · ${relTime}` : sizeLabel;
   }
 
   function applyHubCardCover(handle: HubCardHandle, proj: ManagedProjectSummary, hubCoverSrc: string | null): void {
@@ -1166,29 +1334,27 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
     const cover = document.createElement("div");
     cover.className = "proj-cover";
     cover.setAttribute("data-engine", proj.engineId);
-    const badges = document.createElement("div");
-    badges.className = "proj-cover-badges";
-    const engineBadge = document.createElement("span");
-    engineBadge.className = "proj-badge";
-    engineBadge.textContent = engineDisplayName(proj.engineId);
-    badges.appendChild(engineBadge);
-    if (proj.missing) {
-      const warn = document.createElement("span");
-      warn.className = "proj-badge warn";
-      warn.textContent = "目录已移动";
-      badges.appendChild(warn);
-    } else if (isActive) {
-      const cur = document.createElement("span");
-      cur.className = "proj-badge active";
-      cur.textContent = "当前打开";
-      badges.appendChild(cur);
-    } else if (proj.isExternal) {
-      const ext = document.createElement("span");
-      ext.className = "proj-badge";
-      ext.textContent = "外部目录";
-      badges.appendChild(ext);
+    if (proj.missing || isActive || proj.isExternal) {
+      const badges = document.createElement("div");
+      badges.className = "proj-cover-badges";
+      if (proj.missing) {
+        const warn = document.createElement("span");
+        warn.className = "proj-badge warn";
+        warn.textContent = tHub("hub.badgeMissing");
+        badges.appendChild(warn);
+      } else if (isActive) {
+        const cur = document.createElement("span");
+        cur.className = "proj-badge active";
+        cur.textContent = tHub("hub.badgeCurrent");
+        badges.appendChild(cur);
+      } else if (proj.isExternal) {
+        const ext = document.createElement("span");
+        ext.className = "proj-badge";
+        ext.textContent = tHub("hub.badgeExternal");
+        badges.appendChild(ext);
+      }
+      cover.appendChild(badges);
     }
-    cover.appendChild(badges);
     card.appendChild(cover);
 
     const body = document.createElement("div");
@@ -1228,18 +1394,15 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
       inp.className = "text-field";
       inp.value = localState.hubRenameDraft ?? proj.name;
       inp.maxLength = 80;
-      inp.setAttribute(
-        "aria-label",
-        context.settings?.t ? context.settings.t("titlebar.renameInputAria") : "重命名项目",
-      );
+      inp.setAttribute("aria-label", tHub("titlebar.renameInputAria"));
       const saveBtn = document.createElement("button");
       saveBtn.type = "button";
       saveBtn.className = "primary-btn";
-      saveBtn.textContent = context.settings?.t ? context.settings.t("titlebar.renameSave") : "保存";
+      saveBtn.textContent = tHub("titlebar.renameSave");
       const cancelBtn = document.createElement("button");
       cancelBtn.type = "button";
       cancelBtn.className = "outline-btn";
-      cancelBtn.textContent = context.settings?.t ? context.settings.t("titlebar.renameCancel") : "取消";
+      cancelBtn.textContent = tHub("titlebar.renameCancel");
       const feedbackEl = document.createElement("div");
       feedbackEl.className = `proj-rename-feedback${localState.hubRenameError ? " is-error" : ""}`;
       feedbackEl.setAttribute("role", "status");
@@ -1411,12 +1574,14 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
       confirmRow.className = "proj-delete-confirm";
       const confirmBtn = document.createElement("button");
       confirmBtn.type = "button";
-      confirmBtn.className = "danger-btn";
-      confirmBtn.textContent = proj.missing ? "确认移除记录" : "确认移入废纸篓";
+      confirmBtn.className = "danger-btn is-solid proj-confirm-danger-btn";
+      confirmBtn.dataset.hubAction = "confirm-delete";
+      confirmBtn.textContent = proj.missing ? tHub("hub.confirmRemoveEntry") : tHub("hub.confirmMoveToTrash");
       const cancelBtn = document.createElement("button");
       cancelBtn.type = "button";
-      cancelBtn.className = "outline-btn";
-      cancelBtn.textContent = "取消";
+      cancelBtn.className = "outline-btn proj-confirm-cancel-btn";
+      cancelBtn.dataset.hubAction = "cancel-delete";
+      cancelBtn.textContent = tHub("hub.cancel");
       confirmBtn.addEventListener("click", async () => {
         const curProj = handle.proj;
         const closingActive = isActive && !projectState.projectSwitching &&
@@ -1438,11 +1603,14 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
           await refreshManagedProjects({ mode: "full", includeDiskBytes: true });
           shell.showToast(
             curProj.missing
-              ? `已从最近列表中移除「${curProj.name}」`
-              : `已将「${curProj.name}」安全移入系统废纸篓`,
+              ? tHub("hub.toastRemovedRecent", { name: curProj.name })
+              : tHub("hub.toastMovedToTrash", { name: curProj.name }),
           );
         } catch (err) {
-          shell.showToast(`删除失败：${err instanceof Error ? err.message : String(err)}`, 4200);
+          shell.showToast(
+            tHub("hub.toastDeleteFailed", { reason: err instanceof Error ? err.message : String(err) }),
+            4200,
+          );
         } finally {
           if (closingActive) {
             projectState.projectSwitching = false;
@@ -1465,9 +1633,11 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
       if (proj.missing) {
         const removeBtn = document.createElement("button");
         removeBtn.type = "button";
-        removeBtn.className = "danger-btn";
-        removeBtn.textContent = "从列表移除";
+        removeBtn.className = "proj-remove-btn";
+        removeBtn.dataset.hubAction = "delete";
+        removeBtn.textContent = tHub("hub.actionRemoveEntry");
         removeBtn.addEventListener("click", () => {
+          closeHubCardMenu();
           localState.hubConfirmDeleteDir = handle.proj.workspaceDir;
           renderProjectsHubGrid();
         });
@@ -1475,19 +1645,53 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
       } else {
         const openBtn = document.createElement("button");
         openBtn.type = "button";
-        openBtn.className = isActive ? "outline-btn" : "primary-btn";
-        openBtn.textContent = isActive ? "继续编辑" : "打开";
+        openBtn.className = "proj-open-btn";
+        openBtn.dataset.hubAction = "open";
+        openBtn.textContent = isActive ? tHub("hub.actionContinue") : tHub("hub.actionOpen");
         openBtn.addEventListener("click", () => {
           closeProjectsHub();
           void openProjectByPath(handle.proj.workspaceDir, { resumeIfCurrent: true });
         });
         actions.appendChild(openBtn);
 
-        const renameBtn = document.createElement("button");
-        renameBtn.type = "button";
-        renameBtn.className = "outline-btn";
-        renameBtn.textContent = "重命名";
+        const moreWrap = document.createElement("div");
+        moreWrap.className = "proj-card-more-wrap";
+
+        const moreBtn = document.createElement("button");
+        moreBtn.type = "button";
+        moreBtn.className = "proj-more-btn";
+        moreBtn.dataset.hubCardMenu = "true";
+        moreBtn.title = tHub("hub.actionMore");
+        moreBtn.setAttribute("aria-label", tHub("hub.actionMore"));
+        moreBtn.setAttribute("aria-haspopup", "menu");
+        moreBtn.setAttribute("aria-expanded", "false");
+        moreBtn.appendChild(createHubIconSvg("more"));
+
+        const menu = document.createElement("div");
+        menu.className = "proj-card-menu hidden";
+        menu.dataset.hubCardMenuPanel = "true";
+        menu.setAttribute("aria-label", tHub("hub.actionMore"));
+
+        const makeMenuItem = (
+          iconKind: "rename" | "clone" | "reveal" | "prune" | "trash",
+          label: string,
+          action: string,
+          danger = false,
+        ) => {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = danger ? "proj-card-menu-item is-danger" : "proj-card-menu-item";
+          btn.dataset.hubAction = action;
+          btn.appendChild(createHubIconSvg(iconKind));
+          const span = document.createElement("span");
+          span.textContent = label;
+          btn.appendChild(span);
+          return btn;
+        };
+
+        const renameBtn = makeMenuItem("rename", tHub("hub.actionRename"), "rename");
         renameBtn.addEventListener("click", () => {
+          closeHubCardMenu();
           const curProj = handle.proj;
           const activeNow =
             !curProj.missing &&
@@ -1512,60 +1716,74 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
           inputEl?.focus?.();
           inputEl?.select?.();
         });
-        actions.appendChild(renameBtn);
+        menu.appendChild(renameBtn);
 
-        if (isActive) {
-          const pruneBtn = document.createElement("button");
-          pruneBtn.type = "button";
-          pruneBtn.className = "outline-btn";
-          pruneBtn.textContent = "清理缓存";
-          pruneBtn.addEventListener("click", () => void handlePruneProjectCache());
-          actions.appendChild(pruneBtn);
-        }
-
-        const dupBtn = document.createElement("button");
-        dupBtn.type = "button";
-        dupBtn.className = "outline-btn";
-        dupBtn.textContent = "克隆";
+        const dupBtn = makeMenuItem("clone", tHub("hub.actionClone"), "clone");
         dupBtn.addEventListener("click", async () => {
+          closeHubCardMenu();
           const curProj = handle.proj;
           dupBtn.disabled = true;
           try {
-            const copyName = `${curProj.name.slice(0, 68)} 副本`;
+            const copyName = tHub("hub.cloneCopyName", { name: curProj.name.slice(0, 68) });
             await desktop.duplicateProject({
               sourceWorkspaceDir: curProj.workspaceDir,
               newName: copyName,
             });
             await refreshManagedProjects({ mode: "full", includeDiskBytes: true });
-            shell.showToast(`已克隆为新项目「${copyName}」`);
+            shell.showToast(tHub("hub.toastCloned", { name: copyName }));
           } catch (err) {
-            shell.showToast(`克隆失败：${err instanceof Error ? err.message : String(err)}`, 4200);
+            shell.showToast(
+              tHub("hub.toastCloneFailed", { reason: err instanceof Error ? err.message : String(err) }),
+              4200,
+            );
           } finally {
             dupBtn.disabled = false;
           }
         });
-        actions.appendChild(dupBtn);
+        menu.appendChild(dupBtn);
 
-        const revealBtn = document.createElement("button");
-        revealBtn.type = "button";
-        revealBtn.className = "outline-btn";
-        revealBtn.textContent = "显示目录";
+        const revealLabel = tHub(isMacPlatform() ? "hub.actionRevealFinder" : "hub.actionRevealFolder");
+        const revealBtn = makeMenuItem("reveal", revealLabel, "reveal");
         revealBtn.addEventListener("click", () => {
+          closeHubCardMenu();
           void desktop.revealProjectInFolder({ workspaceDir: handle.proj.workspaceDir }).catch((err) => {
-            shell.showToast(`打开目录失败：${err instanceof Error ? err.message : String(err)}`);
+            shell.showToast(
+              tHub("hub.toastRevealFailed", { reason: err instanceof Error ? err.message : String(err) }),
+            );
           });
         });
-        actions.appendChild(revealBtn);
+        menu.appendChild(revealBtn);
 
-        const delBtn = document.createElement("button");
-        delBtn.type = "button";
-        delBtn.className = "danger-btn";
-        delBtn.textContent = "删除";
+        if (isActive) {
+          const pruneBtn = makeMenuItem("prune", tHub("hub.actionClearCache"), "prune");
+          pruneBtn.addEventListener("click", () => {
+            closeHubCardMenu();
+            void handlePruneProjectCache();
+          });
+          menu.appendChild(pruneBtn);
+        }
+
+        const sep = document.createElement("div");
+        sep.className = "proj-card-menu-sep";
+        sep.setAttribute("role", "separator");
+        menu.appendChild(sep);
+
+        const delBtn = makeMenuItem("trash", tHub("hub.actionMoveToTrash"), "delete", true);
         delBtn.addEventListener("click", () => {
+          closeHubCardMenu();
           localState.hubConfirmDeleteDir = handle.proj.workspaceDir;
           renderProjectsHubGrid();
         });
-        actions.appendChild(delBtn);
+        menu.appendChild(delBtn);
+
+        moreBtn.addEventListener("click", (ev) => {
+          ev.stopPropagation?.();
+          ensureHubMenuGlobalListeners();
+          openHubCardMenu(handle.proj.workspaceDir, card, moreBtn, menu);
+        });
+
+        moreWrap.append(moreBtn, menu);
+        actions.appendChild(moreWrap);
       }
       body.appendChild(actions);
     }
@@ -1576,6 +1794,7 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
 
   function renderProjectsHubGrid(): void {
     syncProjectsHubEngineFilterPills();
+    const locale = currentLocale();
     const q = localState.hubSearch.trim().toLowerCase();
     const filtered = projectState.managedProjects
       .filter((p) => {
@@ -1599,25 +1818,33 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
     const totalBytes = projectState.managedProjects.reduce((acc, p) => acc + (p.diskBytes ?? 0), 0);
     const totalSizeLabel = hasPendingDiskBytes
       ? localState.hubSort === "size"
-        ? "正在计算大小以排序…"
-        : "统计中…"
+        ? tHub("hub.sizeSorting")
+        : tHub("hub.sizeCalculating")
       : formatBytes(totalBytes);
-    dom.hubModalSub.textContent = `共 ${projectState.managedProjects.length} 个项目 · 总占用 ${totalSizeLabel} · 删除操作安全移入系统废纸篓`;
+    const totalCount = projectState.managedProjects.length;
+    dom.hubModalSub.textContent = tHub(totalCount === 1 ? "hub.subtitleOne" : "hub.subtitleMany", {
+      count: totalCount,
+      size: totalSizeLabel,
+    });
 
     if (filtered.length === 0) {
+      closeHubCardMenu();
       hubCardCache.clear();
       clearElementChildren(dom.hubProjectGrid);
       const empty = document.createElement("div");
       empty.className = "hub-empty";
       empty.textContent =
         projectState.managedProjects.length === 0
-          ? "还没有游戏项目，点击右上角「+ 新建项目」创建 Phaser 2D、Three.js 3D 或 Godot 4 游戏吧。"
-          : "没有匹配当前筛选条件的项目。";
+          ? tHub("hub.emptyNoProjects")
+          : tHub("hub.emptyNoMatch");
       dom.hubProjectGrid.appendChild(empty);
       return;
     }
 
     const nextKeys = new Set(filtered.map((p) => p.workspaceDir));
+    if (activeHubMenu && !nextKeys.has(activeHubMenu.dir)) {
+      closeHubCardMenu();
+    }
     for (const [dir, existing] of hubCardCache) {
       if (!nextKeys.has(dir)) {
         existing.card.remove?.();
@@ -1642,7 +1869,7 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
         (localState.hubRenamingWorkspaceDir === proj.workspaceDir ||
           (isActive && localState.hubRenamingProjectId === proj.projectId));
       const isConfirmingDelete = localState.hubConfirmDeleteDir === proj.workspaceDir;
-      const modeKey = `${isActive ? 1 : 0}|${proj.missing ? 1 : 0}|${proj.isExternal ? 1 : 0}|${isRenaming ? 1 : 0}|${isConfirmingDelete ? 1 : 0}|${proj.engineId}`;
+      const modeKey = `${isActive ? 1 : 0}|${proj.missing ? 1 : 0}|${proj.isExternal ? 1 : 0}|${isRenaming ? 1 : 0}|${isConfirmingDelete ? 1 : 0}|${proj.engineId}|${locale}`;
       const hubCoverSrc = resolveProjectCoverUrl({
         coverDataUrl: proj.coverDataUrl,
         previewImage: (proj as { previewImage?: string | null }).previewImage,
@@ -4290,6 +4517,9 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
         updateNewProjectLocationUi();
         renderNewProjectEngineCards();
       }
+      if (dom.projectsHubModal?.classList?.contains("open")) {
+        renderProjectsHubGrid();
+      }
     }
     dom.selStudioLocale?.addEventListener?.("change", () => {
       refreshLocaleUi();
@@ -4448,16 +4678,16 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
         renderProjectsHubGrid();
       });
     }
-    const refreshHub = document.createElement("button");
-    refreshHub.type = "button";
-    refreshHub.className = "outline-btn";
-    refreshHub.textContent = "刷新";
-    refreshHub.addEventListener("click", () => {
+    const refreshHub =
+      dom.projectsHubModal.querySelector?.<HTMLButtonElement>("#btn-hub-refresh") ??
+      (typeof document !== "undefined"
+        ? (document.getElementById?.("btn-hub-refresh") as HTMLButtonElement | null)
+        : null);
+    refreshHub?.addEventListener("click", () => {
       refreshHub.disabled = true;
       void refreshManagedProjects({ mode: "full", includeDiskBytes: true, bypassDiskBytesCache: true })
         .finally(() => { refreshHub.disabled = false; });
     });
-    dom.hubSortSelect.parentElement?.appendChild(refreshHub);
     dom.hubSortSelect.addEventListener("change", () => {
       localState.hubSort = dom.hubSortSelect.value as "updated" | "name" | "size";
       renderProjectsHubGrid();
@@ -4618,6 +4848,9 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
         }
         updateNewProjectLocationUi();
         renderNewProjectEngineCards();
+      }
+      if (dom.projectsHubModal?.classList?.contains("open")) {
+        renderProjectsHubGrid();
       }
     },
     renderBlankStageBanner,

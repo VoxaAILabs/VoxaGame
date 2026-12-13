@@ -600,33 +600,72 @@ html[data-ui-mode="creator"] #appWindow[data-surface="workspace"][data-active-ta
   background: rgba(18, 22, 30, 0.06);
 }
 
+#appWindow #home-composer-tools-slot #btn-composer-ai .pm-model-pill-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  color: rgba(255, 255, 255, 0.48);
+  flex-shrink: 0;
+  transition: color 140ms ease;
+}
+
+#appWindow #home-composer-tools-slot #btn-composer-ai .pm-model-pill-icon.hidden {
+  display: none;
+}
+
+#appWindow #home-composer-tools-slot #btn-composer-ai:hover .pm-model-pill-icon,
+#appWindow #home-composer-tools-slot #btn-composer-ai.open .pm-model-pill-icon {
+  color: rgba(255, 255, 255, 0.72);
+}
+
 #appWindow #home-composer-tools-slot #btn-composer-ai .pm-model-pill-name {
-  color: inherit;
+  color: rgba(255, 255, 255, 0.82);
+  font-weight: 500;
+}
+
+#appWindow #home-composer-tools-slot #btn-composer-ai:hover .pm-model-pill-name,
+#appWindow #home-composer-tools-slot #btn-composer-ai.open .pm-model-pill-name {
+  color: rgba(255, 255, 255, 0.94);
+}
+
+#appWindow #home-composer-tools-slot #btn-composer-ai.is-disconnected .pm-model-pill-name {
+  color: rgba(255, 255, 255, 0.56);
 }
 
 #appWindow #home-composer-tools-slot #btn-composer-ai .pm-model-pill-effort,
-#appWindow #home-composer-tools-slot #btn-composer-ai .pm-model-pill-speed,
+#appWindow #home-composer-tools-slot #btn-composer-ai .pm-model-pill-speed {
+  color: rgba(255, 255, 255, 0.48);
+  font-size: 11px;
+  font-weight: 450;
+}
+
 #appWindow #home-composer-tools-slot #btn-composer-ai .composer-ai-caret {
-  color: var(--hl-ink-3);
+  color: rgba(255, 255, 255, 0.42);
 }
 
-/* Home small green dot: ONLY visible when active model is truly ready; clear .has-vendor-icon occlusion */
-#appWindow #home-composer-tools-slot #btn-composer-ai.composer-ai-btn.pm-model-pill .pm-model-pill-icon {
-  display: none;
+#appWindow[data-theme="light"] #home-composer-tools-slot #btn-composer-ai .pm-model-pill-icon {
+  color: rgba(22, 23, 26, 0.48);
 }
 
+#appWindow[data-theme="light"] #home-composer-tools-slot #btn-composer-ai .pm-model-pill-name {
+  color: rgba(22, 23, 26, 0.84);
+}
+
+#appWindow[data-theme="light"] #home-composer-tools-slot #btn-composer-ai.is-disconnected .pm-model-pill-name {
+  color: rgba(22, 23, 26, 0.56);
+}
+
+#appWindow[data-theme="light"] #home-composer-tools-slot #btn-composer-ai .pm-model-pill-effort,
+#appWindow[data-theme="light"] #home-composer-tools-slot #btn-composer-ai .pm-model-pill-speed,
+#appWindow[data-theme="light"] #home-composer-tools-slot #btn-composer-ai .composer-ai-caret {
+  color: rgba(22, 23, 26, 0.46);
+}
+
+/* Status dot permanently retired from model selector trigger (Apple Craft neutral typography) */
 #appWindow #home-composer-tools-slot #btn-composer-ai.composer-ai-btn.pm-model-pill #composer-ai-dot {
-  display: none;
-}
-
-#appWindow #home-composer-tools-slot #btn-composer-ai.composer-ai-btn.pm-model-pill:not(.is-disconnected) #composer-ai-dot {
-  display: inline-block;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--hl-green);
-  opacity: 1;
-  flex-shrink: 0;
+  display: none !important;
 }
 
 /* Sole High-Emphasis White CTA on Home */
