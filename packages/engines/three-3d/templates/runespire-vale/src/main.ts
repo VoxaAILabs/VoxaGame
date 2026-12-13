@@ -465,6 +465,7 @@ async function bootstrap(): Promise<void> {
     lobby.setLocale(locale);
     hud.setLocale(locale);
     renderer.setLocale(locale);
+    sim.setLocale(locale);
   };
   applyLocale(locale);
 
@@ -818,7 +819,21 @@ async function bootstrap(): Promise<void> {
     },
     advanceSec: (sec) => {
       const steps = clamp(Math.round((Number.isFinite(sec) ? sec : 0) / FIXED_DT), 0, 3600);
-      for (let i = 0; i < steps; i++) {
+      const tailTicks = Math.min(steps, 15);
+      const fastTicks = Math.max(0, steps - tailTicks);
+      for (let i = 0; i < fastTicks; i++) {
+        sim.step(FIXED_DT);
+        tick += 1;
+        if (i % 30 === 29) {
+          sim.consumeEvents();
+        }
+      }
+      if (fastTicks > 0) {
+        clearPendingEvents();
+        currSnapshot = sim.getRenderSnapshot();
+        prevSnapshot = currSnapshot;
+      }
+      for (let i = 0; i < tailTicks; i++) {
         stepOneTick();
       }
       const events = flushPendingEvents();
@@ -828,7 +843,7 @@ async function bootstrap(): Promise<void> {
         1,
         events.vfx,
         events.popups,
-        events.audio,
+        fastTicks > 0 ? [] : events.audio,
       );
       renderer.renderWithInterpolation(renderSnap, FIXED_DT, getEffectiveAimPreview(), 1);
       hud.update(sim.getHudSnapshot(), getEffectiveAimPreview());
@@ -873,6 +888,7 @@ async function bootstrap(): Promise<void> {
     },
     isCleanCoverActive: () => cleanCoverActive,
     getRenderedHeroModels: () => renderer.getRenderedHeroModels(),
+    getRendererMemoryInfo: () => renderer.getRendererMemoryInfo(),
   });
 
   // Responsive viewport resize handling

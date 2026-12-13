@@ -1,1931 +1,1518 @@
 /**
- * Runespire Vale (圣符峡谷) — Stats, Combat Math, Damage Pipeline, Economy & Shop
+ * Runespire Vale (圣符峡谷) — 1:1 Port of Original Hero Growth, Items (`Ns`/`K0`) & Combat Core
  *
- * Implements all formulas from riftfall-mechanics-spec.md Section 1 & Section 2.1.
  * Pure TypeScript, zero DOM/THREE dependencies.
  */
 
 import {
+  BASIC_SKILL_LEARN_LEVELS,
+  HEROES,
   MAX_HERO_LEVEL,
   TALENT_UNLOCK_LEVELS,
+  ULT_SKILL_LEARN_LEVELS,
   xpRequiredForLevel,
 } from "../data/heroes.ts";
-import {
-  BOOTS_ITEM_IDS,
-  ITEM_UNDO_WINDOW_SEC,
-  ITEMS_BY_ID,
-  MAX_INVENTORY_SLOTS,
-} from "../data/items.ts";
+import { ITEMS, ITEMS_BY_ID } from "../data/items.ts";
+import { NEUTRAL_CREEPS, sampleElevationTier } from "../data/map-topology.ts";
 import { WARDS } from "../data/utilities.ts";
 import type {
+  ItemDef,
   SimActionResult,
   SkillSlotIndex,
-  TeamId,
+  Vec2,
 } from "../types.ts";
+import { dist2, distSq2, findDashDestination } from "./nav.ts";
 import {
-  emitAudio,
-  emitKillFeed,
-  emitPopup,
-  emitVfx,
-  getAllUnits,
-  getPlayerHero,
-  getUnitDisplayNameEn,
-  getUnitDisplayNameZh,
-  isBuildingUnit,
-  isMinionUnit,
-  opposingTeam,
-  type InternalCore,
-  type InternalHero,
-  type InternalNeutral,
-  type InternalTower,
-  type InternalUnit,
+  attackReach,
+  BOOTS_ITEM_INDICES,
+  effectiveMoveSpeed,
+  HERO_BUFF_TIMERS,
+  isAlive,
+  isBuilding,
+  isHero,
+  isLaneCreep,
   type QuickBuySuggestion,
-  type WorldState,
+  type SimUnit,
+  type SimWorldState,
+  UNIT_STATUS_TIMERS,
 } from "./state.ts";
-import {
-  isCoreProtectedCheck,
-  isTowerProtectedCheck,
-  isUnitProtected,
-} from "./targeting.ts";
-import { isUnitVisibleToTeam, UPHILL_VISION_RADIUS_SQ } from "./vision.ts";
+
+// ---------------------------------------------------------------------------
+// Exact Original Constants (`H0`, `G0`, `q0`, `Mo`, `Cf`)
+// ---------------------------------------------------------------------------
+
+export const HERO_RECOMMENDED_ITEM_INDICES: readonly (readonly number[])[] = [
+  [18, 27, 21, 42, 44, 43, 45, 41],
+  [17, 20, 29, 39, 38, 46, 40, 37],
+  [16, 22, 19, 35, 33, 47, 48, 36],
+  [16, 32, 19, 36, 34, 47, 45, 33],
+  [17, 30, 20, 41, 40, 38, 49, 45],
+  [18, 30, 21, 41, 43, 40, 49, 42],
+  [16, 19, 25, 34, 39, 47, 37, 38],
+  [18, 21, 26, 42, 37, 44, 43, 49],
+  [17, 25, 24, 39, 46, 40, 49, 38],
+  [18, 27, 21, 44, 42, 43, 45, 41],
+  [18, 21, 27, 42, 44, 41, 45, 43],
+  [17, 20, 25, 38, 39, 40, 46, 49],
+  [16, 22, 19, 35, 33, 47, 48, 36],
+  [16, 32, 19, 34, 36, 47, 45, 48],
+  [18, 30, 21, 41, 42, 49, 40, 45],
+];
+
+export const SKILL_MAX_RANKS: readonly [4, 4, 4, 3] = [4, 4, 4, 3];
+
+export const SKILL_LEARN_LEVELS: readonly (readonly number[])[] = [
+  BASIC_SKILL_LEARN_LEVELS,
+  BASIC_SKILL_LEARN_LEVELS,
+  BASIC_SKILL_LEARN_LEVELS,
+  ULT_SKILL_LEARN_LEVELS,
+];
+
+export const ITEM_PART_INDICES: readonly (readonly number[])[] = ITEMS.map((item) =>
+  (item.components ?? [])
+    .map((cid) => ITEMS_BY_ID.get(cid)?.index ?? -1)
+    .filter((idx) => idx >= 0),
+);
+
+function roundDec(v: number, digits = 1): number {
+  const m = 10 ** digits;
+  return Math.round(v * m) / m;
+}
 
 function clamp(v: number, lo: number, hi: number): number {
-  return Math.min(hi, Math.max(lo, v));
+  return v < lo ? lo : v > hi ? hi : v;
 }
 
 export interface ComputedSkillStats {
+  readonly slot: SkillSlotIndex;
   readonly rank: number;
-  readonly value: number;
-  readonly cooldownSec: number;
+  readonly jump: boolean;
+  readonly line: boolean;
+  readonly directed: boolean;
+  readonly target: "enemy" | "ally" | null;
   readonly range: number;
   readonly radius: number;
-  readonly manaCost: number;
+  readonly cd: number;
+  readonly cost: number;
+  readonly value: number;
+}
+
+export interface ItemPurchasePlan {
+  readonly id: number;
+  readonly item: ItemDef;
+  readonly parts: number[];
+  readonly cost: number;
+  readonly remaining: number[];
+  readonly blockedZh: string;
+  readonly blockedEn: string;
 }
 
 /**
- * Recomputes all derived stats on a hero from base stats, level, training points,
- * equipped items, and selected talents.
+ * Callback bridge to `RunespireSimEngine` methods (avoids circular module imports).
  */
-export function recomputeHeroStats(hero: InternalHero): void {
-  const def = hero.heroDef;
-  const base = def.stats;
-  const g = def.growth;
-  const lvlDelta = hero.level - 1;
-  const tr = hero.trainingPoints;
+export interface CombatCallbacks {
+  random(): number;
+  after(delaySec: number, fn: () => void): void;
+  emit(
+    type: string,
+    source: SimUnit,
+    target: SimUnit | null,
+    extra?: Record<string, unknown>,
+  ): void;
+  visible(target: SimUnit | null | undefined, viewerTeam?: 0 | 1): boolean;
+  defenses(): void;
+  expire(u: SimUnit): void;
+  aggroMonster(monster: SimUnit, attacker: SimUnit): void;
+  neutralReward(killer: SimUnit, victim: SimUnit): void;
+  triggerPassive(attacker: SimUnit, target: SimUnit): void;
+}
 
-  let bonusHp = 0;
-  let bonusMp = 0;
-  let bonusDmg = 0;
-  let bonusArmor = 0;
-  let bonusSpeed = 0;
-  let bonusHaste = 0;
-  let bonusLifesteal = 0;
-  let bonusPower = 0;
-  let bonusResist = 0;
-  let bonusCdr = 0;
-  let bonusRegen = 0;
-  let bonusFocus = 0;
-  let bonusCrit = 0;
-  let bonusPierce = 0;
-  let bonusRenew = 0;
-  let bonusRange = 0;
-  let bonusTenacity = 0;
+// ---------------------------------------------------------------------------
+// 1. Hero Growth, Skill Value & Stat Recomputation (`Aa`, `Cd`, `hp`, `qs`, `pi`)
+// ---------------------------------------------------------------------------
 
-  for (let i = 0; i < hero.itemIds.length; i++) {
-    const item = ITEMS_BY_ID.get(hero.itemIds[i]!);
-    if (!item) continue;
-    const s = item.stats;
-    if (s.hp) bonusHp += s.hp;
-    if (s.mp) bonusMp += s.mp;
-    if (s.damage) bonusDmg += s.damage;
-    if (s.armor) bonusArmor += s.armor;
-    if (s.speed) bonusSpeed += s.speed;
-    if (s.haste) bonusHaste += s.haste;
-    if (s.lifesteal) bonusLifesteal += s.lifesteal;
-    if (s.power) bonusPower += s.power;
-    if (s.resist) bonusResist += s.resist;
-    if (s.cdr) bonusCdr += s.cdr;
-    if (s.regen) bonusRegen += s.regen;
-    if (s.focus) bonusFocus += s.focus;
-    if (s.crit) bonusCrit += s.crit;
-    if (s.pierce) bonusPierce += s.pierce;
-    if (s.renew) bonusRenew += s.renew;
-    if (s.range) bonusRange += s.range;
-    if (s.tenacity) bonusTenacity += s.tenacity;
-  }
-
-  for (let tier = 0; tier < 4; tier++) {
-    const choiceIdx = hero.talents[tier]!;
-    if (choiceIdx !== 0 && choiceIdx !== 1) continue;
-    const bonus = def.talents[tier]!.choices[choiceIdx]!.bonus;
-    if (bonus.hp) bonusHp += bonus.hp;
-    if (bonus.mp) bonusMp += bonus.mp;
-    if (bonus.damage) bonusDmg += bonus.damage;
-    if (bonus.armor) bonusArmor += bonus.armor;
-    if (bonus.speed) bonusSpeed += bonus.speed;
-    if (bonus.haste) bonusHaste += bonus.haste;
-    if (bonus.power) bonusPower += bonus.power;
-    if (bonus.resist) bonusResist += bonus.resist;
-    if (bonus.focus) bonusFocus += bonus.focus;
-    if (bonus.pierce) bonusPierce += bonus.pierce;
-    if (bonus.tenacity) bonusTenacity += bonus.tenacity;
-  }
-
-  const prevMaxHp = Math.max(1, hero.maxHp);
-  const prevMaxMp = Math.max(1, hero.maxMp);
-
-  const newMaxHp = Math.round(base.hp + lvlDelta * g.hpPerLevel + tr * g.hpPerTraining + bonusHp);
-  const newMaxMp = Math.round(base.mp + lvlDelta * g.mpPerLevel + tr * g.mpPerTraining + bonusMp);
-
-  hero.maxHp = newMaxHp;
-  hero.maxMp = newMaxMp;
-  if (!hero.dead) {
-    const hpGain = newMaxHp - prevMaxHp;
-    const mpGain = newMaxMp - prevMaxMp;
-    hero.hp = clamp(hero.hp + (hpGain > 0 ? hpGain : 0), 1, newMaxHp);
-    hero.mp = clamp(hero.mp + (mpGain > 0 ? mpGain : 0), 0, newMaxMp);
-  }
-
-  hero.damage = Math.round(
-    base.damage +
-      lvlDelta * g.damagePerLevel +
-      tr * g.damagePerTraining +
-      bonusDmg +
-      (hero.solar > 0 ? hero.solarBonusDmg : 0),
-  );
-  hero.armor = Math.round((base.armor + lvlDelta * g.armorPerLevel + tr * g.armorPerTraining + bonusArmor) * 100) / 100;
-  hero.moveSpeed = Math.min(9.8, base.moveSpeed + bonusSpeed);
-  hero.haste = lvlDelta * g.hastePerLevel + bonusHaste;
-  hero.basePeriod = base.attackPeriod / (1 + Math.min(hero.haste, 2.0));
-  hero.range = base.attackRange >= 4 ? base.attackRange + bonusRange : base.attackRange;
-
-  hero.lifesteal = Math.min(0.58, bonusLifesteal);
-  hero.power = bonusPower;
-  hero.resist = Math.min(0.65, bonusResist);
-  hero.cdr = Math.min(0.38, bonusCdr);
-  hero.regen = 1.6 + bonusRegen;
-  hero.focus = 1.8 + bonusFocus;
-  hero.crit = bonusCrit;
-  hero.pierce = bonusPierce;
-  hero.renew = Math.min(1.0, bonusRenew);
-  hero.tenacity = Math.min(0.6, bonusTenacity);
+export function initHeroProgression(hero: SimUnit): void {
+  hero.level = 1;
+  hero.xp = 0;
+  hero.nextXp = xpRequiredForLevel(1);
+  hero.ranks = [0, 0, 0, 0];
+  hero.points = 1;
+  hero.training = 0;
+  hero.talents = [-1, -1, -1, -1];
+  hero.cd = [0, 0, 0, 0];
+  hero.gearCD = {};
+  hero.items = [];
+  hero.revision = 0;
+  hero.undo = null;
+  recomputeHeroStats(hero, true);
 }
 
 /**
- * Computes scaled skill numbers for a hero's skill slot at its current or specified rank.
+ * Original `Aa(hero, fullReset)`: exact hero attribute recomputation from base + level + training + items + talents.
+ */
+export function recomputeHeroStats(hero: SimUnit, fullReset = false): void {
+  const def = HEROES[hero.role] ?? HEROES[0]!;
+  const lvDelta = hero.level - 1;
+  const tr = hero.training;
+  const stats = {
+    hp: def.stats.hp + lvDelta * 76 + tr * 30,
+    mp: def.stats.mp + lvDelta * 22 + tr * 12,
+    damage: def.stats.damage + lvDelta * 5 + tr * 2,
+    armor: def.stats.armor + lvDelta * 0.34 + tr * 0.18,
+    speed: def.stats.moveSpeed,
+    haste: lvDelta * 0.008,
+    lifesteal: 0,
+    power: 0,
+    resist: 0,
+    cdr: 0,
+    regen: 0,
+    focus: 0,
+    crit: 0,
+    pierce: 0,
+    renew: 0,
+    range: def.stats.attackRange,
+    tenacity: 0,
+  };
+
+  const addBonus = (b: Record<string, number | undefined>): void => {
+    for (const k of Object.keys(stats) as (keyof typeof stats)[]) {
+      const val = b[k];
+      if (typeof val === "number") stats[k] += val;
+    }
+  };
+
+  for (let i = 0; i < hero.items.length; i++) {
+    const item = ITEMS[hero.items[i]!];
+    if (item) addBonus(item.stats as Record<string, number | undefined>);
+  }
+  for (let tier = 0; tier < 4; tier++) {
+    const choice = hero.talents[tier]!;
+    if (choice !== -1) {
+      const talent = def.talents[tier]?.choices[choice];
+      if (talent) {
+        addBonus(talent.bonus as Record<string, number | undefined>);
+      }
+    }
+  }
+
+  const missingHp = fullReset ? 0 : hero.maxHp - hero.hp;
+  const missingMp = fullReset ? 0 : hero.maxMp - hero.mp;
+
+  hero.maxHp = stats.hp;
+  hero.maxMp = stats.mp;
+  hero.damage = stats.damage;
+  hero.armor = roundDec(stats.armor, 2);
+  hero.moveSpeed = Math.min(9.8, stats.speed);
+  hero.haste = stats.haste;
+  hero.lifesteal = Math.min(0.58, stats.lifesteal);
+  hero.power = stats.power;
+  hero.resist = Math.min(0.65, stats.resist);
+  hero.cdr = Math.min(0.38, stats.cdr);
+  hero.regen = stats.regen;
+  hero.focus = stats.focus;
+  hero.crit = stats.crit;
+  hero.pierce = stats.pierce;
+  hero.renew = Math.min(1, stats.renew);
+  hero.range = def.stats.attackRange < 4 ? def.stats.attackRange : stats.range;
+  hero.tenacity = Math.min(0.6, stats.tenacity);
+  hero.period = def.stats.attackPeriod / (1 + Math.min(stats.haste, 2));
+
+  hero.hp = hero.dead ? 0 : Math.max(1, Math.min(hero.maxHp, hero.maxHp - missingHp));
+  hero.mp = Math.max(0, Math.min(hero.maxMp, hero.maxMp - missingMp));
+  hero.revision += 1;
+}
+
+/**
+ * Original `Cd(hero)`: recompute stats preserving HP/MP percentage (used on buy/sell).
+ */
+export function recomputePreserveRatio(hero: SimUnit): void {
+  const hpPct = hero.maxHp > 0 ? hero.hp / hero.maxHp : 1;
+  const mpPct = hero.maxMp > 0 ? hero.mp / hero.maxMp : 1;
+  recomputeHeroStats(hero, false);
+  hero.hp = hero.dead ? 0 : Math.max(1, hpPct * hero.maxHp);
+  hero.mp = mpPct * hero.maxMp;
+}
+
+/**
+ * Original `hp(hero, slot, rank)`: computes numeric skill/passive value with talent scaling.
+ */
+export function getSkillValue(hero: SimUnit, slot: SkillSlotIndex, rank = hero.ranks[slot]): number {
+  if (!rank) return 0;
+  const def = HEROES[hero.role] ?? HEROES[0]!;
+  const values = def.skills[slot].values;
+  const base = values[Math.min(values.length - 1, Math.max(0, rank - 1))] ?? 0;
+  const mult =
+    slot === 2
+      ? hero.talents[2] === 0
+        ? 1.45
+        : 1
+      : slot === 0 && hero.talents[0] === 0
+        ? 1.28
+        : slot === 3 && hero.talents[3] === 0
+          ? 1.45
+          : 1;
+  return roundDec(base * mult, hero.role === 7 && slot === 2 ? 2 : 0);
+}
+
+/**
+ * Original `qs(hero)`: passive E value.
+ */
+export function getHeroPassiveValue(hero: SimUnit): number {
+  return getSkillValue(hero, 2, hero.ranks[2]);
+}
+
+/**
+ * Original `pi(hero, slot, rank)`: exact skill range, radius, CD, mana cost, value & flags.
  */
 export function computeSkillStats(
-  hero: InternalHero,
+  hero: SimUnit,
   slot: SkillSlotIndex,
-  overrideRank?: number,
+  rank = Math.max(1, hero.ranks[slot]),
 ): ComputedSkillStats {
-  const skill = hero.heroDef.skills[slot]!;
-  const rank = overrideRank ?? hero.skillRanks[slot]!;
-  const effectiveRank = Math.max(1, Math.min(skill.maxRank, rank));
-  const a = effectiveRank - 1;
+  const def = HEROES[hero.role] ?? HEROES[0]!;
+  const skillDef = def.skills[slot];
   const isUlt = slot === 3;
+  const r = hero.role;
+  const a = rank - 1;
+  const jump =
+    (slot === 0 && (r === 1 || r === 3)) ||
+    (slot === 1 && (r === 0 || r === 2 || r === 9 || r === 12 || r === 13)) ||
+    (isUlt && (r === 3 || r === 6));
+  const line =
+    ((r === 5 || r === 11 || r === 12 || r === 14) && slot === 0) ||
+    (r === 6 && (slot === 0 || slot === 3)) ||
+    (r === 9 && isUlt) ||
+    (r === 13 && slot === 1);
+  const directed = line && !jump;
+  const target: "enemy" | "ally" | null =
+    r === 13 && isUlt ? "enemy" : r === 14 && slot === 1 ? "ally" : null;
+  const cd = roundDec(
+    skillDef.cooldownSec *
+      (1 - hero.cdr) *
+      (1 - a * (isUlt ? 0.12 : 0.08)) *
+      (isUlt && hero.talents[3] === 1 ? 0.62 : slot === 1 && hero.talents[0] === 1 ? 0.7 : 1) *
+      (hero.timeWarp > 0 ? 0.7 : 1),
+  );
+  const range = skillDef.range
+    ? roundDec((skillDef.range + (jump ? 0.52 : 0.23) * a) * (hero.talents[2] === 1 ? 1.18 : 1), 2)
+    : 0;
+  const radius = roundDec(skillDef.radius * (1 + (line ? 0.07 : 0.036) * a), 2);
+  const value = r === 2 && slot === 1 ? range : getSkillValue(hero, slot, rank);
+  const cost = slot === 2 ? 0 : Math.round(skillDef.manaCost * (1 + a * (isUlt ? 0.24 : 0.08)));
 
-  let talentMult = 1;
-  if (slot === 0 && hero.talents[0] === 0) talentMult = 1.28;
-  else if (slot === 2 && hero.talents[2] === 0) talentMult = 1.45;
-  else if (slot === 3 && hero.talents[3] === 0) talentMult = 1.45;
-
-  const rawVal = skill.values[a] ?? skill.values[0] ?? 0;
-  const value = rawVal * talentMult;
-
-  const cdTalentMult =
-    isUlt && hero.talents[3] === 1
-      ? 0.62
-      : slot === 1 && hero.talents[0] === 1
-        ? 0.7
-        : 1;
-  const cooldownSec =
-    skill.cooldownSec *
-    (1 - hero.cdr) *
-    (1 - a * (isUlt ? 0.12 : 0.08)) *
-    cdTalentMult *
-    (hero.timeWarp > 0 ? 0.7 : 1);
-
-  const isJump = skill.castKind === "dash_jump";
-  const isLine = skill.castKind === "line_skillshot";
-  const range =
-    skill.range > 0
-      ? (skill.range + (isJump ? 0.52 : 0.23) * a) * (hero.talents[2] === 1 ? 1.18 : 1)
-      : 0;
-  const radius = skill.radius * (1 + (isLine ? 0.07 : 0.036) * a);
-  const manaCost = skill.isPassive
-    ? 0
-    : Math.round(skill.manaCost * (1 + a * (isUlt ? 0.24 : 0.08)));
-
-  return { rank, value, cooldownSec, range, radius, manaCost };
+  return {
+    slot,
+    rank,
+    jump,
+    line,
+    directed,
+    target,
+    range,
+    radius,
+    cd,
+    cost,
+    value,
+  };
 }
 
-export function getHeroPassiveValue(hero: InternalHero): number {
-  const rank = hero.skillRanks[2]!;
-  if (rank <= 0) return 0;
-  return computeSkillStats(hero, 2, rank).value;
+export function getEffectiveMoveSpeed(u: SimUnit): number {
+  return effectiveMoveSpeed(u);
 }
 
-export function getEffectiveMoveSpeed(unit: InternalUnit): number {
+export function getEffectiveAttackPeriod(u: SimUnit): number {
   return (
-    unit.moveSpeed *
-    (unit.slow > 0 ? 0.52 : 1) *
+    u.period /
     (1 +
-      (unit.wind > 0 ? 0.25 : 0) +
-      (unit.hurry > 0 ? 0.28 : 0) +
-      (unit.banner > 0 ? 0.15 : 0))
+      (u.wind > 0 ? 0.3 : 0) +
+      (u.frenzy > 0 ? 0.53 : 0) +
+      (u.banner > 0 ? u.bonusHaste || 0 : 0) +
+      (u.feather > 0 ? u.featherHaste : 0))
   );
 }
 
-export function getEffectiveAttackPeriod(unit: InternalUnit): number {
-  const hasteBonus =
-    (unit.wind > 0 ? 0.3 : 0) +
-    (unit.frenzy > 0 ? 0.53 : 0) +
-    (unit.banner > 0 ? unit.bannerHaste : 0) +
-    (unit.feather > 0 ? unit.featherHaste : 0);
-  return Math.max(0.24, unit.basePeriod / (1 + hasteBonus));
-}
+// ---------------------------------------------------------------------------
+// 2. Skill Learning, Talents & XP (`Zi`, `lp`, `cp`, `Bh`, `Tl`, `$0`)
+// ---------------------------------------------------------------------------
 
-export function isEscortedByMinions(
-  world: WorldState,
-  attackerTeam: TeamId,
-  building: InternalUnit,
-): boolean {
-  const rSq = 12 * 12;
-  for (let i = 0; i < world.minions.length; i++) {
-    const m = world.minions[i]!;
-    if (m.dead || m.team !== attackerTeam) continue;
-    if (m.kind !== "creep" && m.kind !== "ranged" && m.kind !== "guardian") continue;
-    const dx = m.x - building.x;
-    const dz = m.z - building.z;
-    if (dx * dx + dz * dz <= rSq) return true;
-  }
-  return false;
-}
-
-export function computeSiegeFactor(world: WorldState, building: InternalUnit): number {
-  const phase = world.phase;
-  let base = 0.044;
-  let start = 272;
-  let span = 88;
-  if (building.kind === "tower") {
-    const t = building as InternalTower;
-    if (t.tier === 1) {
-      base = 0.32;
-      start = 100;
-      span = 110;
-    } else {
-      base = 0.151;
-      start = 201;
-      span = 104;
+export function canLearnSkillReason(hero: SimUnit, slot: SkillSlotIndex | 4): SimActionResult | null {
+  if (slot === 4) {
+    if (hero.level < 9) {
+      return { ok: false, reasonZh: "9 级可修炼属性", reasonEn: "Training unlocks at Lv.9" };
     }
-  }
-  const ramp = base + (1 - base) * clamp((phase - start) / span, 0, 1);
-  const late1 = 1 + Math.max(0, phase - 314) / 55;
-  const late2 = 1 + Math.max(0, phase - 397) / 52;
-  return ramp * late1 * late2;
-}
-
-export function applyShield(unit: InternalUnit, amount: number, durationSec: number): void {
-  if (unit.dead || amount <= 0 || durationSec <= 0) return;
-  unit.shields.push({ amount, remaining: durationSec });
-  recalcShieldTotal(unit);
-}
-
-export function recalcShieldTotal(unit: InternalUnit): void {
-  let total = 0;
-  for (let i = 0; i < unit.shields.length; i++) {
-    total += unit.shields[i]!.amount;
-  }
-  unit.shield = Math.round(total);
-}
-
-export function tickShields(unit: InternalUnit, dt: number): void {
-  if (unit.shields.length === 0) {
-    unit.shield = 0;
-    return;
-  }
-  let writeIdx = 0;
-  let total = 0;
-  for (let i = 0; i < unit.shields.length; i++) {
-    const layer = unit.shields[i]!;
-    layer.remaining -= dt;
-    if (layer.remaining > 0 && layer.amount > 0.5) {
-      unit.shields[writeIdx++] = layer;
-      total += layer.amount;
+    if (hero.training >= 15) {
+      return { ok: false, reasonZh: "属性已满", reasonEn: "Attribute training maxed" };
     }
-  }
-  unit.shields.length = writeIdx;
-  unit.shield = Math.round(total);
-}
-
-export function applyHeal(
-  world: WorldState,
-  healer: InternalUnit | null,
-  target: InternalUnit,
-  rawAmount: number,
-  showVfx = true,
-): number {
-  if (target.dead || rawAmount <= 0) return 0;
-  const renewAmp = healer && healer.kind === "hero" ? 1 + healer.renew : 1;
-  const amount = Math.round(rawAmount * renewAmp);
-  const before = target.hp;
-  target.hp = Math.min(target.maxHp, target.hp + amount);
-  const actual = target.hp - before;
-  if (actual > 0 && showVfx) {
-    emitPopup(world, {
-      kind: "heal",
-      x: target.x,
-      y: target.y,
-      z: target.z,
-      text: `+${actual}`,
-      colorHex: "#55D999",
-    });
-    emitVfx(world, {
-      kind: "heal",
-      sourceId: healer?.id ?? target.id,
-      targetId: target.id,
-      team: target.team,
-      heroIndex: healer?.kind === "hero" ? (healer as InternalHero).heroIndex : null,
-      x: target.x,
-      z: target.z,
-      radius: target.bodyRadius + 0.9,
-      durationSec: 0.45,
-      colorHex: "#55D999",
-    });
-    if (target.id === world.playerId || healer?.id === world.playerId) {
-      emitAudio(world, {
-        kind: "heal",
-        x: target.x,
-        z: target.z,
-        own: healer?.id === world.playerId,
-        incoming: target.id === world.playerId,
-        intensity: 0.7,
-      });
-    }
-  }
-  return actual;
-}
-
-export type CcKind = "stun" | "slow" | "silence" | "root" | "taunt";
-
-export function applyCC(
-  target: InternalUnit,
-  kind: CcKind,
-  durationSec: number,
-  sourceId?: number,
-): boolean {
-  if (target.dead || isBuildingUnit(target) || target.kind === "ward" || durationSec <= 0) {
-    return false;
-  }
-  if (target.ccImmune > 0) return false;
-  const effDur = target.kind === "hero" ? durationSec * (1 - target.tenacity) : durationSec;
-  if (effDur <= 0.02) return false;
-
-  if (kind === "stun") target.stun = Math.max(target.stun, effDur);
-  else if (kind === "slow") target.slow = Math.max(target.slow, effDur);
-  else if (kind === "silence") target.silence = Math.max(target.silence, effDur);
-  else if (kind === "root") target.root = Math.max(target.root, effDur);
-  else if (kind === "taunt") {
-    target.taunt = Math.max(target.taunt, effDur);
-    target.tauntTargetId = sourceId ?? null;
-  }
-
-  if (target.kind === "hero" && (kind === "stun" || kind === "silence" || kind === "taunt")) {
-    (target as InternalHero).recallRemainingSec = 0;
-  }
-  return true;
-}
-
-export function cleanseUnit(target: InternalUnit, hardOnly = false): void {
-  target.slow = 0;
-  target.root = 0;
-  if (!hardOnly) {
-    target.stun = 0;
-    target.silence = 0;
-    target.taunt = 0;
-    target.tauntTargetId = null;
-  }
-}
-
-export interface DamageOptions {
-  readonly isSpell?: boolean;
-  readonly isCrit?: boolean;
-  readonly isReflected?: boolean;
-  readonly slotIndex?: number;
-}
-
-/**
- * Full damage pipeline matching riftfall-mechanics-spec.md Section 1.3.
- */
-export function applyDamage(
-  world: WorldState,
-  attacker: InternalUnit,
-  target: InternalUnit,
-  rawDamage: number,
-  opts?: DamageOptions,
-): number {
-  if (world.winner !== null || target.dead || rawDamage <= 0) return 0;
-  if (isUnitProtected(world, target)) return 0;
-
-  const isSpell = opts?.isSpell ?? false;
-  const isCrit = opts?.isCrit ?? false;
-  const isReflected = opts?.isReflected ?? false;
-
-  // Friendly fire guard: only denying ally minions below 50% HP is permitted
-  const isFriendly = attacker.team === target.team;
-  if (isFriendly) {
-    const canDeny =
-      !isSpell &&
-      attacker.kind === "hero" &&
-      (target.kind === "creep" || target.kind === "ranged") &&
-      target.hp < target.maxHp * 0.5;
-    if (!canDeny) return 0;
-  }
-
-  // Wards only take 1 hit damage from hero basic attacks
-  if (target.kind === "ward") {
-    if (isSpell || attacker.kind !== "hero" || isFriendly) return 0;
-    target.hp = Math.max(0, target.hp - 1);
-    target.hitFlash = 1;
-    if (target.hp <= 0) {
-      handleUnitDeath(world, attacker, target);
-    }
-    return 1;
-  }
-
-  // Yan Feng W Parry check
-  if (
-    target.kind === "hero" &&
-    target.parry > 0 &&
-    !isBuildingUnit(attacker) &&
-    !isReflected &&
-    !isFriendly
-  ) {
-    const defender = target as InternalHero;
-    defender.parry = 0;
-    if (defender.buildIndex === 1) {
-      defender.skillCooldowns[0] = 0;
-    }
-    emitVfx(world, {
-      kind: "parry",
-      sourceId: defender.id,
-      targetId: attacker.id,
-      team: defender.team,
-      heroIndex: defender.heroIndex,
-      x: defender.x,
-      z: defender.z,
-      radius: 4.2,
-      durationSec: 0.45,
-      colorHex: "#F2D17B",
-    });
-    const counterDmg = defender.parryCounterDmg;
-    const allUnits = getAllUnits(world);
-    for (let i = 0; i < allUnits.length; i++) {
-      const u = allUnits[i]!;
-      if (u.dead || u.team === defender.team || isBuildingUnit(u) || u.kind === "ward") continue;
-      const dx = u.x - defender.x;
-      const dz = u.z - defender.z;
-      if (dx * dx + dz * dz <= 4.2 * 4.2) {
-        applyCC(u, "stun", 0.92, defender.id);
-        applyDamage(world, defender, u, counterDmg, { isSpell: true });
-      }
-    }
-    return 0;
-  }
-
-  let dmg = rawDamage;
-
-  if (!isReflected) {
-    if (isSpell && attacker.kind === "hero") {
-      dmg *= 1 + attacker.power;
-    }
-    if (attacker.fury > 0) {
-      dmg *= 1.32;
-    }
-    if (attacker.tide > 0) {
-      dmg *= isBuildingUnit(target) ? 1.48 : 1.14;
-    }
-    if (attacker.frenzy > 0 && !isSpell) {
-      dmg *= 1.28;
-    }
-
-    if (isSpell) {
-      dmg *= 1 - target.resist;
-    }
-
-    const effArmor = Math.max(0, target.armor - (isSpell ? 0 : attacker.pierce));
-    dmg /= 1 + effArmor * (isSpell ? 0.012 : 0.051);
-
-    // Hero damage-reduction passives
-    if (target.kind === "hero") {
-      const th = target as InternalHero;
-      const passiveVal = getHeroPassiveValue(th);
-      if (th.heroIndex === 4 && passiveVal > 0) {
-        // Ming Xuan E: flat % reduction
-        dmg *= 1 - passiveVal * 0.01;
-      } else if (th.heroIndex === 11 && passiveVal > 0 && !isSpell && !isBuildingUnit(attacker)) {
-        // Pan Zhong E: flat physical block capped at 45%
-        dmg -= Math.min(passiveVal, dmg * 0.45);
-      }
-    }
-
-    // Friendly building aura: 0.84x when within 8m of allied living tower/core
-    if (!isBuildingUnit(attacker) && (target.team === "azure" || target.team === "vermilion")) {
-      const nearTower = hasFriendlyBuildingAura(world, target.team, target.x, target.z);
-      if (nearTower) {
-        dmg *= 0.84;
-      }
-    }
-
-    // Building backdoor protection & siege factor
-    if (isBuildingUnit(target)) {
-      if (attacker.team === "azure" || attacker.team === "vermilion") {
-        if (!isMinionUnit(attacker) && !isEscortedByMinions(world, attacker.team, target)) {
-          dmg *= 0.18;
-        }
-      }
-      if (isMinionUnit(attacker)) {
-        dmg *= 1.16 + world.phase / 280;
-      }
-      dmg *= computeSiegeFactor(world, target);
-    }
-  }
-
-  dmg = Math.max(0, dmg);
-
-  // Absorb with shields FIFO
-  let remaining = dmg;
-  if (target.shields.length > 0 && remaining > 0) {
-    for (let i = 0; i < target.shields.length && remaining > 0; i++) {
-      const layer = target.shields[i]!;
-      const used = Math.min(layer.amount, remaining);
-      layer.amount -= used;
-      remaining -= used;
-    }
-    recalcShieldTotal(target);
-  }
-
-  const hpLoss = Math.min(target.hp, Math.max(0, Math.round(remaining)));
-  target.hp -= hpLoss;
-  target.hitFlash = 1;
-  target.lastHitTime = world.time;
-
-  // Popups & VFX
-  if (hpLoss > 0 || dmg >= 1) {
-    const shown = Math.max(1, Math.round(dmg));
-    const popupKind = isCrit ? "crit" : isSpell ? "magic" : "phys";
-    const popupColor = isCrit ? "#FFD56B" : isSpell ? "#82D8FF" : "#FFF3E0";
-    if (
-      target.kind === "hero" ||
-      attacker.id === world.playerId ||
-      target.id === world.playerId ||
-      isCrit
-    ) {
-      emitPopup(world, {
-        kind: popupKind,
-        x: target.x,
-        y: target.y,
-        z: target.z,
-        text: isCrit ? `${shown}!` : `${shown}`,
-        colorHex: popupColor,
-      });
-    }
-    emitVfx(world, {
-      kind: "hit",
-      sourceId: attacker.id,
-      targetId: target.id,
-      team: attacker.team,
-      heroIndex: attacker.kind === "hero" ? (attacker as InternalHero).heroIndex : null,
-      x: target.x,
-      z: target.z,
-      radius: target.bodyRadius + 0.4,
-      durationSec: 0.22,
-      colorHex: popupColor,
-      isCrit,
-    });
-    if (attacker.id === world.playerId || target.id === world.playerId) {
-      emitAudio(world, {
-        kind: isCrit ? "crit" : "hit",
-        x: target.x,
-        z: target.z,
-        own: attacker.id === world.playerId,
-        incoming: target.id === world.playerId,
-        intensity: isCrit ? 1 : 0.7,
-      });
-    }
-  }
-
-  // Hero damage side effects: interrupt recall, clear undo, assist tracking, aggro pull
-  if (target.kind === "hero" && !isFriendly) {
-    const victimHero = target as InternalHero;
-    victimHero.recallRemainingSec = 0;
-    victimHero.undoRecord = null;
-    if (attacker.kind === "hero") {
-      victimHero.lastHeroHitTime = world.time;
-      victimHero.lastHits.set(attacker.id, world.time);
-      pullAlliedAggro(world, attacker, victimHero);
-    }
-  }
-
-  // Neutral camp retaliation aggro
-  if (target.kind === "beast" && !isFriendly) {
-    const neutral = target as InternalNeutral;
-    neutral.aggroTargetId = attacker.id;
-    neutral.aggroTimer = 4.5;
-  }
-
-  // Basic-attack lifesteal for heroes vs non-building enemies
-  if (!isSpell && !isReflected && !isFriendly && attacker.kind === "hero" && !isBuildingUnit(target) && hpLoss > 0) {
-    const ah = attacker as InternalHero;
-    const yanYuePassive = ah.heroIndex === 1 ? getHeroPassiveValue(ah) * 0.01 : 0;
-    const effLs = Math.min(0.85, ah.lifesteal + yanYuePassive + (ah.frenzy > 0 ? 0.28 : 0));
-    if (effLs > 0) {
-      applyHeal(world, ah, ah, hpLoss * effLs, false);
-    }
-  }
-
-  // Thorns reflection
-  if (
-    !isReflected &&
-    !isFriendly &&
-    target.mirror > 0 &&
-    target.thorns > 0 &&
-    !isBuildingUnit(attacker) &&
-    !attacker.dead &&
-    dmg > 0
-  ) {
-    const reflected = Math.min(800, dmg * target.thorns);
-    applyDamage(world, target, attacker, reflected, { isSpell: true, isReflected: true });
-  }
-
-  if (target.hp <= 0) {
-    handleUnitDeath(world, attacker, target);
-  }
-
-  return hpLoss;
-}
-
-function hasFriendlyBuildingAura(
-  world: WorldState,
-  team: TeamId,
-  x: number,
-  z: number,
-): boolean {
-  const rSq = 8 * 8;
-  for (let i = 0; i < world.towers.length; i++) {
-    const t = world.towers[i]!;
-    if (t.dead || t.team !== team) continue;
-    const dx = t.x - x;
-    const dz = t.z - z;
-    if (dx * dx + dz * dz <= rSq) return true;
-  }
-  const core = team === "azure" ? world.cores[0] : world.cores[1];
-  if (!core.dead) {
-    const dx = core.x - x;
-    const dz = core.z - z;
-    if (dx * dx + dz * dz <= rSq) return true;
-  }
-  return false;
-}
-
-function pullAlliedAggro(world: WorldState, attacker: InternalUnit, victim: InternalHero): void {
-  const rVicSq = 9 * 9;
-  const rAtkSq = 12 * 12;
-  for (let i = 0; i < world.minions.length; i++) {
-    const m = world.minions[i]!;
-    if (m.dead || m.team !== victim.team) continue;
-    const dVic = (m.x - victim.x) ** 2 + (m.z - victim.z) ** 2;
-    const dAtk = (m.x - attacker.x) ** 2 + (m.z - attacker.z) ** 2;
-    if (dVic <= rVicSq && dAtk <= rAtkSq) {
-      m.aggroTargetId = attacker.id;
-      m.aggroTimer = 2.4;
-    }
-  }
-  for (let i = 0; i < world.towers.length; i++) {
-    const t = world.towers[i]!;
-    if (t.dead || t.team !== victim.team) continue;
-    const dVic = (t.x - victim.x) ** 2 + (t.z - victim.z) ** 2;
-    const dAtk = (t.x - attacker.x) ** 2 + (t.z - attacker.z) ** 2;
-    if (dVic <= rVicSq && dAtk <= rAtkSq) {
-      t.aggroTargetId = attacker.id;
-      t.aggroTimer = 2.4;
-    }
-  }
-}
-
-/**
- * Resolves a basic attack impact, including uphill 23% miss, crits, and hero on-hit passives.
- */
-export function resolveBasicAttackHit(
-  world: WorldState,
-  attacker: InternalUnit,
-  target: InternalUnit,
-): void {
-  if (attacker.dead || target.dead || world.winner !== null) return;
-
-  // Uphill ranged 23% miss check
-  if (
-    !isBuildingUnit(attacker) &&
-    attacker.range > 4 &&
-    attacker.elevationTier < target.elevationTier
-  ) {
-    const dSq = (target.x - attacker.x) ** 2 + (target.z - attacker.z) ** 2;
-    if (dSq > UPHILL_VISION_RADIUS_SQ && world.rng.chance(0.23)) {
-      emitPopup(world, {
-        kind: "miss",
-        x: target.x,
-        y: target.y,
-        z: target.z,
-        text: "失手",
-        colorHex: "#D4CFC4",
-      });
-      emitVfx(world, {
-        kind: "miss",
-        sourceId: attacker.id,
-        targetId: target.id,
-        team: attacker.team,
-        x: target.x,
-        z: target.z,
-        radius: 0.7,
-        durationSec: 0.3,
-        colorHex: "#D4CFC4",
-      });
-      return;
-    }
-  }
-
-  let rawDmg = attacker.damage;
-  let isCrit = false;
-  const isEnemy = attacker.team !== target.team;
-
-  if (attacker.kind === "hero" && isEnemy && !isBuildingUnit(target) && target.kind !== "ward") {
-    const hero = attacker as InternalHero;
-    const passiveVal = getHeroPassiveValue(hero);
-
-    // Zhu Ling Build 1 empowered shots
-    if (hero.heroIndex === 2 && hero.empoweredShots > 0) {
-      rawDmg *= 1.6;
-      hero.empoweredShots--;
-    }
-
-    // Mo Ying E: bonus damage vs <45% HP
-    if (hero.heroIndex === 3 && passiveVal > 0 && target.hp < target.maxHp * 0.45) {
-      rawDmg *= 1 + passiveVal * 0.01;
-    }
-
-    // Crit check (Zhu Ling E adds crit chance)
-    const critChance = Math.min(0.8, hero.crit + (hero.heroIndex === 2 ? passiveVal * 0.01 : 0));
-    if (critChance > 0 && world.rng.chance(critChance)) {
-      rawDmg *= 1.84;
-      isCrit = true;
-    }
-  }
-
-  const dealt = applyDamage(world, attacker, target, rawDmg, { isSpell: false, isCrit });
-
-  // Hero on-hit passives (trigger against non-building enemy units)
-  if (
-    attacker.kind === "hero" &&
-    isEnemy &&
-    !isBuildingUnit(target) &&
-    target.kind !== "ward" &&
-    dealt > 0
-  ) {
-    const hero = attacker as InternalHero;
-    const passiveVal = getHeroPassiveValue(hero);
-    hero.autoHitCount++;
-
-    if (passiveVal > 0) {
-      switch (hero.heroIndex) {
-        case 0: {
-          // Su Xue E: restore mana on auto hit
-          hero.mp = Math.min(hero.maxMp, hero.mp + passiveVal);
-          break;
-        }
-        case 5: {
-          // Bi Xi E: every 3rd hit shields lowest-HP% ally within 11m (4s)
-          if (hero.autoHitCount % 3 === 0) {
-            const ally = findLowestPctAllyHero(world, hero.team, hero.x, hero.z, 11);
-            if (ally) {
-              applyShield(ally, passiveVal, 4);
-              emitPopup(world, {
-                kind: "shield",
-                x: ally.x,
-                y: ally.y,
-                z: ally.z,
-                text: `+${Math.round(passiveVal)}盾`,
-                colorHex: "#7AE8DF",
-              });
-            }
-          }
-          break;
-        }
-        case 6: {
-          // Yan Feng E: every 3rd hit cleaves 3.25m for val% of ATK
-          if (hero.autoHitCount % 3 === 0) {
-            const cleaveDmg = hero.damage * (passiveVal * 0.01);
-            const allUnits = getAllUnits(world);
-            for (let i = 0; i < allUnits.length; i++) {
-              const u = allUnits[i]!;
-              if (u.dead || u.id === target.id || u.team === hero.team || isBuildingUnit(u) || u.kind === "ward") {
-                continue;
-              }
-              const dSq = (u.x - target.x) ** 2 + (u.z - target.z) ** 2;
-              if (dSq <= 3.25 * 3.25) {
-                applyDamage(world, hero, u, cleaveDmg, { isSpell: false });
-              }
-            }
-            emitVfx(world, {
-              kind: "pulse",
-              sourceId: hero.id,
-              targetId: target.id,
-              team: hero.team,
-              heroIndex: hero.heroIndex,
-              x: target.x,
-              z: target.z,
-              radius: 3.25,
-              durationSec: 0.3,
-              colorHex: "#FF8F7A",
-            });
-          }
-          break;
-        }
-        case 7: {
-          // Lu Qiao E: reduce Q & W remaining CD by val sec
-          hero.skillCooldowns[0] = Math.max(0, hero.skillCooldowns[0] - passiveVal);
-          hero.skillCooldowns[1] = Math.max(0, hero.skillCooldowns[1] - passiveVal);
-          break;
-        }
-        case 9: {
-          // Lei Xing E: every 4th hit AOE 3.25m magic zap
-          if (hero.autoHitCount % 4 === 0) {
-            const allUnits = getAllUnits(world);
-            for (let i = 0; i < allUnits.length; i++) {
-              const u = allUnits[i]!;
-              if (u.dead || u.team === hero.team || isBuildingUnit(u) || u.kind === "ward") continue;
-              const dSq = (u.x - target.x) ** 2 + (u.z - target.z) ** 2;
-              if (dSq <= 3.25 * 3.25) {
-                applyDamage(world, hero, u, passiveVal, { isSpell: true });
-              }
-            }
-            emitVfx(world, {
-              kind: "pulse",
-              sourceId: hero.id,
-              targetId: target.id,
-              team: hero.team,
-              heroIndex: hero.heroIndex,
-              x: target.x,
-              z: target.z,
-              radius: 3.25,
-              durationSec: 0.32,
-              colorHex: "#A8C0FF",
-            });
-          }
-          break;
-        }
-        case 10: {
-          // Ci Heng E: every 4th hit bonus magic dmg + restore 20% as MP
-          if (hero.autoHitCount % 4 === 0 && !target.dead) {
-            applyDamage(world, hero, target, passiveVal, { isSpell: true });
-            hero.mp = Math.min(hero.maxMp, hero.mp + passiveVal * 0.2);
-          }
-          break;
-        }
-        case 12: {
-          // Xi Wu E: ricochet 6.8m to visible enemy (2 bounces during R solar buff)
-          const maxBounces = hero.solar > 0 ? 2 : 1;
-          const bounced = new Set<number>([target.id]);
-          let originX = target.x;
-          let originZ = target.z;
-          const bounceDmg = rawDmg * (passiveVal * 0.01);
-          const allUnits = getAllUnits(world);
-          const visionList = allUnits.map((u) => ({
-            id: u.id,
-            kind: u.kind,
-            team: u.team,
-            x: u.x,
-            z: u.z,
-            visionRadius: u.visionRadius,
-            elevationTier: u.elevationTier,
-            dead: u.dead,
-            invisible: u.veil > 0,
-          }));
-          for (let b = 0; b < maxBounces; b++) {
-            let nextTarget: InternalUnit | null = null;
-            let bestDistSq = 6.8 * 6.8;
-            for (let i = 0; i < allUnits.length; i++) {
-              const cand = allUnits[i]!;
-              if (
-                cand.dead ||
-                bounced.has(cand.id) ||
-                cand.team === hero.team ||
-                isBuildingUnit(cand) ||
-                cand.kind === "ward"
-              ) {
-                continue;
-              }
-              const dSq = (cand.x - originX) ** 2 + (cand.z - originZ) ** 2;
-              if (dSq > bestDistSq) continue;
-              if (
-                !isUnitVisibleToTeam(
-                  world.treeGrid,
-                  visionList[i]!,
-                  hero.team,
-                  visionList,
-                  world.duskFactor,
-                )
-              ) {
-                continue;
-              }
-              bestDistSq = dSq;
-              nextTarget = cand;
-            }
-            if (!nextTarget) break;
-            bounced.add(nextTarget.id);
-            emitVfx(world, {
-              kind: "beam",
-              sourceId: hero.id,
-              targetId: nextTarget.id,
-              team: hero.team,
-              heroIndex: hero.heroIndex,
-              fromX: originX,
-              fromZ: originZ,
-              x: nextTarget.x,
-              z: nextTarget.z,
-              radius: 0.4,
-              durationSec: 0.2,
-              colorHex: "#FFE07D",
-              isLine: true,
-            });
-            applyDamage(world, hero, nextTarget, bounceDmg, { isSpell: false });
-            originX = nextTarget.x;
-            originZ = nextTarget.z;
-          }
-          break;
-        }
-        case 13: {
-          // Shu Jian E: 5s ICD bonus magic dmg + heal self 45% of bonus
-          if (hero.shuJianPassiveCd <= 0 && !target.dead) {
-            hero.shuJianPassiveCd = 5.0;
-            applyDamage(world, hero, target, passiveVal, { isSpell: true });
-            applyHeal(world, hero, hero, passiveVal * 0.45, true);
-          }
-          break;
-        }
-        case 14: {
-          // Yu Sheng E: every 3rd hit heals lowest-HP% ally within 11m
-          if (hero.autoHitCount % 3 === 0) {
-            const ally = findLowestPctAllyHero(world, hero.team, hero.x, hero.z, 11);
-            if (ally) {
-              applyHeal(world, hero, ally, passiveVal, true);
-            }
-          }
-          break;
-        }
-      }
-    }
-  }
-}
-
-export function findLowestPctAllyHero(
-  world: WorldState,
-  team: TeamId,
-  x: number,
-  z: number,
-  radius: number,
-): InternalHero | null {
-  const rSq = radius * radius;
-  let best: InternalHero | null = null;
-  let bestPct = Infinity;
-  for (let i = 0; i < world.heroes.length; i++) {
-    const h = world.heroes[i]!;
-    if (h.dead || h.team !== team) continue;
-    const dSq = (h.x - x) ** 2 + (h.z - z) ** 2;
-    if (dSq > rSq) continue;
-    const pct = h.hp / Math.max(1, h.maxHp);
-    if (pct < bestPct) {
-      bestPct = pct;
-      best = h;
-    }
-  }
-  return best;
-}
-
-/**
- * Initiates a basic attack swing/projectile from `attacker` onto `target`.
- */
-export function launchBasicAttack(
-  world: WorldState,
-  attacker: InternalUnit,
-  target: InternalUnit,
-): void {
-  const dx = target.x - attacker.x;
-  const dz = target.z - attacker.z;
-  if (dx * dx + dz * dz > 1e-6) {
-    attacker.yaw = Math.atan2(dx, dz);
-  }
-
-  attacker.veil = 0; // Attacking breaks invisibility
-  if (attacker.kind === "hero") {
-    const h = attacker as InternalHero;
-    h.recallRemainingSec = 0;
-    h.undoRecord = null;
-  }
-
-  const period = getEffectiveAttackPeriod(attacker);
-  attacker.attackLeft = period;
-  attacker.attackAnimDur = Math.min(0.45, period * 0.65);
-  attacker.attackAnim = attacker.attackAnimDur;
-
-  const isRanged = attacker.range > 4 && attacker.projectileSpeed > 0;
-  const dist = Math.hypot(dx, dz);
-  const colorHex =
-    attacker.kind === "hero"
-      ? (attacker as InternalHero).heroDef.visual.glowHex
-      : attacker.team === "azure"
-        ? "#6CE8DE"
-        : attacker.team === "vermilion"
-          ? "#FF7F5C"
-          : "#F2C76E";
-
-  emitVfx(world, {
-    kind: "attack",
-    sourceId: attacker.id,
-    targetId: target.id,
-    team: attacker.team,
-    heroIndex: attacker.kind === "hero" ? (attacker as InternalHero).heroIndex : null,
-    fromX: attacker.x,
-    fromZ: attacker.z,
-    x: target.x,
-    z: target.z,
-    radius: isRanged ? 0.35 : attacker.range * 0.65,
-    durationSec: 0.22,
-    colorHex,
-  });
-
-  if (attacker.id === world.playerId || target.id === world.playerId) {
-    emitAudio(world, {
-      kind: isRanged ? "attack_ranged" : "attack_melee",
-      x: attacker.x,
-      z: attacker.z,
-      own: attacker.id === world.playerId,
-      incoming: target.id === world.playerId,
-      intensity: 0.65,
-    });
-  }
-
-  if (isRanged) {
-    const travelDur = Math.max(0.105, 0.105 + dist / Math.max(10, attacker.projectileSpeed));
-    world.projectiles.push({
-      id: world.nextEventId++,
-      sourceId: attacker.id,
-      targetId: target.id,
-      team: attacker.team,
-      startX: attacker.x,
-      startZ: attacker.z,
-      x: attacker.x,
-      y: attacker.y + 1.15,
-      z: attacker.z,
-      targetX: target.x,
-      targetZ: target.z,
-      elapsed: 0,
-      duration: travelDur,
-      colorHex,
-      radius: attacker.kind === "tower" || attacker.kind === "core" ? 0.34 : 0.22,
-      isSpell: false,
-      onHit: (w) => {
-        resolveBasicAttackHit(w, attacker, target);
-      },
-    });
   } else {
-    // Melee impact after windup (0.19s)
-    const windup = attacker.attackWindupSec > 0 ? attacker.attackWindupSec : 0.19;
-    world.delayedEffects.push({
-      id: world.nextEventId++,
-      triggerAt: world.time + windup,
-      execute: (w) => {
-        resolveBasicAttackHit(w, attacker, target);
-      },
-    });
-  }
-}
-
-/**
- * Handles unit death, Boss rebirth, denies, bounties, assists, XP sharing, tower/core victory.
- */
-export function handleUnitDeath(
-  world: WorldState,
-  killer: InternalUnit,
-  victim: InternalUnit,
-): void {
-  if (victim.dead) return;
-
-  // Boss Rebirth check for heroes
-  if (victim.kind === "hero" && victim.rebirth > 0) {
-    const vh = victim as InternalHero;
-    vh.rebirth = 0;
-    vh.dead = true;
-    vh.hp = 0;
-    vh.shield = 0;
-    vh.shields.length = 0;
-    vh.rising = true;
-    vh.risingX = vh.x;
-    vh.risingZ = vh.z;
-    vh.respawnRemainingSec = 3.2;
-    vh.recallRemainingSec = 0;
-    vh.stun = vh.slow = vh.silence = vh.root = vh.taunt = 0;
-    emitVfx(world, {
-      kind: "rebirth",
-      sourceId: vh.id,
-      team: vh.team,
-      heroIndex: vh.heroIndex,
-      x: vh.x,
-      z: vh.z,
-      radius: 2.8,
-      durationSec: 3.2,
-      colorHex: "#E8C468",
-    });
-    return;
-  }
-
-  victim.dead = true;
-  victim.hp = 0;
-  victim.shield = 0;
-  victim.shields.length = 0;
-  victim.deathProgress = 0;
-  victim.stun = victim.slow = victim.silence = victim.root = victim.taunt = 0;
-  victim.currentSpeed = 0;
-
-  emitVfx(world, {
-    kind: "death",
-    sourceId: killer.id,
-    targetId: victim.id,
-    team: victim.team,
-    heroIndex: victim.kind === "hero" ? (victim as InternalHero).heroIndex : null,
-    x: victim.x,
-    z: victim.z,
-    radius: victim.bodyRadius + 1.0,
-    durationSec: 0.65,
-    colorHex: victim.team === "azure" ? "#5CD6CC" : "#E86C54",
-  });
-
-  const goldScale = world.pace.goldScale;
-  const xpScale = world.pace.xpScale;
-
-  // 1. Deny (friendly hero kills ally minion)
-  if (killer.team === victim.team && killer.kind === "hero" && (victim.kind === "creep" || victim.kind === "ranged")) {
-    const kh = killer as InternalHero;
-    kh.denies++;
-    emitPopup(world, {
-      kind: "deny",
-      x: victim.x,
-      y: victim.y,
-      z: victim.z,
-      text: "反补!",
-      colorHex: "#9BE5FF",
-    });
-    const enemyTeam = opposingTeam(kh.team);
-    grantAreaXp(world, enemyTeam, victim.x, victim.z, 15, 30 * xpScale);
-    return;
-  }
-
-  // 2. Minion death
-  if (victim.kind === "creep" || victim.kind === "ranged") {
-    const baseGold = victim.kind === "creep" ? 73 : 98;
-    if (killer.kind === "hero") {
-      const kh = killer as InternalHero;
-      const g = Math.round(baseGold * goldScale);
-      kh.gold += g;
-      kh.cs++;
-      if (kh.id === world.playerId) {
-        emitPopup(world, {
-          kind: "gold",
-          x: victim.x,
-          y: victim.y,
-          z: victim.z,
-          text: `+${g}金`,
-          colorHex: "#F5D77A",
-        });
-      }
+    if (!Number.isInteger(slot) || slot < 0 || slot > 3) {
+      return { ok: false, reasonZh: "请选择技能", reasonEn: "Invalid ability slot" };
     }
-    if (killer.team === "azure" || killer.team === "vermilion") {
-      grantAreaXp(world, killer.team, victim.x, victim.z, 15, 69 * xpScale);
+    const curRank = hero.ranks[slot]!;
+    if (curRank >= SKILL_MAX_RANKS[slot]!) {
+      return { ok: false, reasonZh: "技能已满级", reasonEn: "Ability already at max rank" };
     }
-    return;
-  }
-
-  // 3. Ward death
-  if (victim.kind === "ward") {
-    if (killer.kind === "hero") {
-      const kh = killer as InternalHero;
-      const g = Math.round(112 * goldScale);
-      kh.gold += g;
-      if (kh.id === world.playerId) {
-        emitPopup(world, {
-          kind: "gold",
-          x: victim.x,
-          y: victim.y,
-          z: victim.z,
-          text: `+${g}金`,
-          colorHex: "#F5D77A",
-        });
-      }
-    }
-    return;
-  }
-
-  // 4. Summon (turret / guardian) death
-  if (victim.kind === "turret" || victim.kind === "guardian") {
-    if (killer.kind === "hero") {
-      const kh = killer as InternalHero;
-      const g = Math.round(62 * goldScale);
-      kh.gold += g;
-      kh.cs++;
-    }
-    return;
-  }
-
-  // 5. Neutral / Boss death
-  if (victim.kind === "beast") {
-    const n = victim as InternalNeutral;
-    if (n.isBoss) {
-      const killerTeam: TeamId =
-        killer.team === "azure" || killer.team === "vermilion" ? killer.team : "azure";
-      const gTeam = Math.round(n.bountyGold * goldScale);
-      const xpTeam = n.bountyXp * xpScale;
-      for (let i = 0; i < world.heroes.length; i++) {
-        const h = world.heroes[i]!;
-        if (h.team !== killerTeam) continue;
-        h.gold += gTeam;
-        grantXp(world, h, xpTeam);
-        if (!h.dead) {
-          h.tide = world.topology.bossPit.teamSiegeBuffSec;
-        }
-      }
-      if (killer.kind === "hero") {
-        const kh = killer as InternalHero;
-        kh.cs++;
-        kh.rebirth = world.topology.bossPit.killerRebirthBuffSec;
-      }
-      world.bossRespawnAt = world.time + Math.max(100, world.pace.campIntervalSec * 2.7);
-      emitAudio(world, { kind: "boss_slain", x: n.x, z: n.z, own: killerTeam === getPlayerHero(world).team, intensity: 1 });
-      emitKillFeed(world, {
-        killerNameZh: getUnitDisplayNameZh(killer),
-        killerNameEn: getUnitDisplayNameEn(killer),
-        killerTeam,
-        killerHeroIndex: killer.kind === "hero" ? (killer as InternalHero).heroIndex : null,
-        victimNameZh: "秘法古龙",
-        victimNameEn: "Arcane Elder Wyrm",
-        victimTeam: "neutral",
-        victimHeroIndex: null,
-        bountyGold: gTeam,
-        streak: 0,
-        isShutdown: false,
-        isObjective: true,
-        summaryZh: `${getUnitDisplayNameZh(killer)} 击杀秘法古龙！全队获得攻城强化`,
-        summaryEn: `${getUnitDisplayNameEn(killer)} slew the Arcane Elder Wyrm! Team siege fury granted.`,
-      });
-    } else if (killer.kind === "hero") {
-      const kh = killer as InternalHero;
-      const g = Math.round(n.bountyGold * goldScale);
-      kh.gold += g;
-      kh.cs++;
-      grantXp(world, kh, n.bountyXp * xpScale);
-      if (kh.id === world.playerId) {
-        emitPopup(world, {
-          kind: "gold",
-          x: n.x,
-          y: n.y,
-          z: n.z,
-          text: `+${g}金`,
-          colorHex: "#F5D77A",
-        });
-      }
-    }
-    return;
-  }
-
-  // 6. Tower death
-  if (victim.kind === "tower") {
-    const t = victim as InternalTower;
-    const killerTeam = opposingTeam(t.team);
-    const gTeam = Math.round(t.bountyGoldTeam * goldScale);
-    const xpTeam = t.bountyXpTeam * xpScale;
-    for (let i = 0; i < world.heroes.length; i++) {
-      const h = world.heroes[i]!;
-      if (h.team !== killerTeam) continue;
-      h.gold += gTeam;
-      grantXp(world, h, xpTeam);
-    }
-    emitAudio(world, { kind: "tower_fall", x: t.x, z: t.z, own: killerTeam === getPlayerHero(world).team, intensity: 1 });
-    emitKillFeed(world, {
-      killerNameZh: getUnitDisplayNameZh(killer),
-      killerNameEn: getUnitDisplayNameEn(killer),
-      killerTeam,
-      killerHeroIndex: killer.kind === "hero" ? (killer as InternalHero).heroIndex : null,
-      victimNameZh: getUnitDisplayNameZh(t),
-      victimNameEn: getUnitDisplayNameEn(t),
-      victimTeam: t.team,
-      victimHeroIndex: null,
-      bountyGold: gTeam,
-      streak: 0,
-      isShutdown: false,
-      isObjective: true,
-      summaryZh: `${getUnitDisplayNameZh(t)} 已被摧毁！`,
-      summaryEn: `${getUnitDisplayNameEn(t)} has been destroyed!`,
-    });
-    return;
-  }
-
-  // 7. Core death -> match victory!
-  if (victim.kind === "core") {
-    const c = victim as InternalCore;
-    const winTeam = opposingTeam(c.team);
-    world.winner = winTeam;
-    const playerWon = winTeam === getPlayerHero(world).team;
-    emitAudio(world, {
-      kind: playerWon ? "victory" : "defeat",
-      x: c.x,
-      z: c.z,
-      own: playerWon,
-      intensity: 1,
-    });
-    emitKillFeed(world, {
-      killerNameZh: getUnitDisplayNameZh(killer),
-      killerNameEn: getUnitDisplayNameEn(killer),
-      killerTeam: winTeam,
-      killerHeroIndex: killer.kind === "hero" ? (killer as InternalHero).heroIndex : null,
-      victimNameZh: getUnitDisplayNameZh(c),
-      victimNameEn: getUnitDisplayNameEn(c),
-      victimTeam: c.team,
-      victimHeroIndex: null,
-      bountyGold: 0,
-      streak: 0,
-      isShutdown: false,
-      isObjective: true,
-      summaryZh: `${winTeam === "azure" ? "秩序圣殿" : "烈焰军团"} 摧毁敌方圣符核心，获得胜利！`,
-      summaryEn: `${winTeam === "azure" ? "Order Spire" : "Crimson Citadel"} shattered the enemy Runespire Core!`,
-    });
-    return;
-  }
-
-  // 8. Hero death
-  if (victim.kind === "hero") {
-    const vh = victim as InternalHero;
-    vh.deaths++;
-    vh.recallRemainingSec = 0;
-    vh.undoRecord = null;
-    vh.timeAnchorRemainingSec = 0;
-    vh.joyVx = 0;
-    vh.joyVz = 0;
-    vh.joyActive = false;
-
-    const killerTeam = opposingTeam(vh.team);
-    if (killerTeam === "azure") world.scores[0]++;
-    else world.scores[1]++;
-
-    // Resolve credited hero killer (direct hero or most recent enemy hero hitter within 9s)
-    let creditHero: InternalHero | null = killer.kind === "hero" ? (killer as InternalHero) : null;
-    if (!creditHero) {
-      let latestTime = -1;
-      for (const [hid, t] of vh.lastHits.entries()) {
-        if (world.time - t <= 9 && t > latestTime) {
-          const found = world.heroes.find((h) => h.id === hid && h.team === killerTeam);
-          if (found) {
-            latestTime = t;
-            creditHero = found;
-          }
-        }
-      }
-    }
-
-    const streakAtDeath = vh.streak;
-    let bountyGold = 0;
-    if (creditHero) {
-      creditHero.kills++;
-      creditHero.streak++;
-      const rawGold =
-        204 +
-        vh.level * 19 +
-        Math.min(800, Math.max(0, streakAtDeath - 1) * 130) +
-        Math.min(95, creditHero.streak * 11);
-      bountyGold = Math.round(rawGold * goldScale);
-      creditHero.gold += bountyGold;
-
-      const rawXp = 161 + vh.level * 16 + Math.max(0, vh.level - creditHero.level) * 40;
-      grantXp(world, creditHero, rawXp * xpScale);
-
-      if (creditHero.id === world.playerId) {
-        emitPopup(world, {
-          kind: "gold",
-          x: vh.x,
-          y: vh.y,
-          z: vh.z,
-          text: `+${bountyGold}金`,
-          colorHex: "#FFD56B",
-        });
-      }
-    }
-
-    // Assists
-    for (const [hid, hitTime] of vh.lastHits.entries()) {
-      if (world.time - hitTime > 9) continue;
-      if (creditHero && hid === creditHero.id) continue;
-      const assister = world.heroes.find((h) => h.id === hid && h.team === killerTeam);
-      if (assister) {
-        assister.assists++;
-        assister.gold += Math.round(108 * goldScale);
-        grantXp(world, assister, 113 * xpScale);
-      }
-    }
-
-    const isShutdown = streakAtDeath >= 3;
-    const killerLabel = creditHero ? creditHero.heroDef.nameZh : getUnitDisplayNameZh(killer);
-    const killerLabelEn = creditHero ? creditHero.heroDef.nameEn : getUnitDisplayNameEn(killer);
-    emitVfx(world, {
-      kind: "kill",
-      sourceId: creditHero?.id ?? killer.id,
-      targetId: vh.id,
-      team: killerTeam,
-      heroIndex: creditHero?.heroIndex ?? null,
-      x: vh.x,
-      z: vh.z,
-      radius: 2.2,
-      durationSec: 0.7,
-      colorHex: isShutdown ? "#FFD56B" : "#FF6B57",
-    });
-    emitAudio(world, {
-      kind: isShutdown ? "shutdown" : "kill",
-      x: vh.x,
-      z: vh.z,
-      own: creditHero?.id === world.playerId,
-      incoming: vh.id === world.playerId,
-      intensity: 1,
-    });
-    emitKillFeed(world, {
-      killerNameZh: killerLabel,
-      killerNameEn: killerLabelEn,
-      killerTeam,
-      killerHeroIndex: creditHero?.heroIndex ?? null,
-      victimNameZh: vh.heroDef.nameZh,
-      victimNameEn: vh.heroDef.nameEn,
-      victimTeam: vh.team,
-      victimHeroIndex: vh.heroIndex,
-      bountyGold,
-      streak: creditHero?.streak ?? 0,
-      isShutdown,
-      isObjective: false,
-      summaryZh: isShutdown
-        ? `${killerLabel} 终结了 ${vh.heroDef.nameZh} 的连胜！`
-        : `${killerLabel} 击败了 ${vh.heroDef.nameZh}`,
-      summaryEn: isShutdown
-        ? `${killerLabelEn} shut down ${vh.heroDef.nameEn}'s streak!`
-        : `${killerLabelEn} has slain ${vh.heroDef.nameEn}`,
-    });
-
-    // Gold loss & respawn timer
-    const goldLoss = Math.round(Math.min(355, 33 + vh.level * 12) * goldScale);
-    vh.gold = Math.max(0, vh.gold - goldLoss);
-    vh.streak = 0;
-    vh.lastHits.clear();
-    vh.respawnRemainingSec = Math.min(33, 6 + vh.level * 0.86) * world.pace.respawnScale;
-  }
-}
-
-function grantAreaXp(
-  world: WorldState,
-  team: TeamId,
-  x: number,
-  z: number,
-  radius: number,
-  amount: number,
-): void {
-  const rSq = radius * radius;
-  for (let i = 0; i < world.heroes.length; i++) {
-    const h = world.heroes[i]!;
-    if (h.dead || h.team !== team) continue;
-    const dSq = (h.x - x) ** 2 + (h.z - z) ** 2;
-    if (dSq <= rSq) {
-      grantXp(world, h, amount);
+    const reqLevel = SKILL_LEARN_LEVELS[slot]![curRank]!;
+    if (hero.level < reqLevel) {
+      return {
+        ok: false,
+        reasonZh: `英雄 ${reqLevel} 级可学`,
+        reasonEn: `Requires hero Lv.${reqLevel}`,
+      };
     }
   }
-}
-
-export function grantXp(world: WorldState, hero: InternalHero, amount: number): void {
-  if (amount <= 0 || hero.level >= MAX_HERO_LEVEL) return;
-  hero.xp += amount;
-  let leveled = false;
-  while (hero.level < MAX_HERO_LEVEL && hero.xp >= hero.nextXp) {
-    hero.xp -= hero.nextXp;
-    hero.level++;
-    hero.skillPoints++;
-    hero.nextXp = xpRequiredForLevel(hero.level);
-    leveled = true;
+  if (hero.points <= 0) {
+    return { ok: false, reasonZh: "没有可用技能点", reasonEn: "No skill points available" };
   }
-  if (hero.level >= MAX_HERO_LEVEL) {
-    hero.xp = 0;
-  }
-  if (leveled) {
-    recomputeHeroStats(hero);
-    emitVfx(world, {
-      kind: "level_up",
-      sourceId: hero.id,
-      team: hero.team,
-      heroIndex: hero.heroIndex,
-      x: hero.x,
-      z: hero.z,
-      radius: 1.9,
-      durationSec: 0.8,
-      colorHex: "#F5D77A",
-    });
-    if (hero.id === world.playerId) {
-      emitAudio(world, { kind: "level_up", x: hero.x, z: hero.z, own: true, intensity: 0.9 });
-    }
-    if (!hero.isPlayer || world.autoLearn) {
-      autoLearnSkillsAndTalents(world, hero);
-    }
-  }
+  return null;
 }
 
 export function levelUpHeroSkill(
-  world: WorldState,
-  hero: InternalHero,
+  world: SimWorldState,
+  hero: SimUnit,
   slot: SkillSlotIndex | 4,
 ): SimActionResult {
-  if (hero.skillPoints <= 0) {
-    return { ok: false, reasonZh: "当前没有可用技能点" };
+  if (world.winner !== null) {
+    return { ok: false, reasonZh: "对局已结束", reasonEn: "Match has ended" };
   }
+  const err = canLearnSkillReason(hero, slot);
+  if (err) return err;
+  hero.points -= 1;
   if (slot === 4) {
-    if (hero.level < 9) {
-      return { ok: false, reasonZh: "9 级起方可进行属性修炼", reasonEn: "Stat training unlocks at Lv.9" };
-    }
-    if (hero.trainingPoints >= 15) {
-      return { ok: false, reasonZh: "属性修炼已达上限", reasonEn: "Stat training maxed" };
-    }
-    hero.trainingPoints++;
-    hero.skillPoints--;
+    hero.training += 1;
     recomputeHeroStats(hero);
-    return { ok: true };
-  }
-
-  const skill = hero.heroDef.skills[slot]!;
-  const curRank = hero.skillRanks[slot]!;
-  if (curRank >= skill.maxRank) {
-    return { ok: false, reasonZh: "该技能已达最高等级" };
-  }
-  const reqLevel = skill.learnLevels[curRank] ?? 99;
-  if (hero.level < reqLevel) {
-    return { ok: false, reasonZh: `需达到 ${reqLevel} 级方可升级` };
-  }
-  hero.skillRanks[slot] = curRank + 1;
-  hero.skillPoints--;
-  if (slot === 2) {
-    recomputeHeroStats(hero);
+  } else {
+    hero.ranks[slot] = (hero.ranks[slot] ?? 0) + 1;
+    hero.revision += 1;
   }
   return { ok: true };
 }
 
 export function selectHeroTalent(
-  hero: InternalHero,
-  tierIndex: 0 | 1 | 2 | 3,
-  choiceIndex: 0 | 1,
+  world: SimWorldState,
+  hero: SimUnit,
+  tier: 0 | 1 | 2 | 3,
+  choice: 0 | 1,
 ): SimActionResult {
-  const reqLevel = TALENT_UNLOCK_LEVELS[tierIndex]!;
-  if (hero.level < reqLevel) {
-    return { ok: false, reasonZh: `需达到 ${reqLevel} 级方可解锁该层天赋` };
+  if (world.winner !== null) {
+    return { ok: false, reasonZh: "对局已结束", reasonEn: "Match has ended" };
   }
-  if (hero.talents[tierIndex] !== -1) {
-    return { ok: false, reasonZh: "该层天赋已选择" };
+  if (!Number.isInteger(tier) || tier < 0 || tier >= 4 || (choice !== 0 && choice !== 1)) {
+    return { ok: false, reasonZh: "天赋无效", reasonEn: "Invalid talent selection" };
   }
-  hero.talents[tierIndex] = choiceIndex;
+  const reqLv = TALENT_UNLOCK_LEVELS[tier]!;
+  if (hero.level < reqLv) {
+    return { ok: false, reasonZh: `${reqLv} 级可选`, reasonEn: `Unlocks at Lv.${reqLv}` };
+  }
+  if (hero.talents[tier] !== -1) {
+    return { ok: false, reasonZh: "本层天赋已选", reasonEn: "Talent tier already chosen" };
+  }
+  hero.talents[tier] = choice;
   recomputeHeroStats(hero);
   return { ok: true };
 }
 
-export function autoLearnSkillsAndTalents(world: WorldState, hero: InternalHero): void {
-  // Always try ultimate first, then defaultSkillOrder, then training
-  let safety = 12;
-  while (hero.skillPoints > 0 && safety-- > 0) {
-    if (levelUpHeroSkill(world, hero, 3).ok) continue;
-    let learned = false;
-    for (let i = 0; i < hero.heroDef.defaultSkillOrder.length; i++) {
-      const slot = hero.heroDef.defaultSkillOrder[i] as SkillSlotIndex;
-      if (levelUpHeroSkill(world, hero, slot).ok) {
-        learned = true;
-        break;
-      }
-    }
-    if (!learned) {
-      if (!levelUpHeroSkill(world, hero, 4).ok) break;
-    }
+function nextAutoLearnSlot(hero: SimUnit): SkillSlotIndex | 4 | -1 {
+  if (!hero.points) return -1;
+  if (!canLearnSkillReason(hero, 3)) return 3;
+  const def = HEROES[hero.role] ?? HEROES[0]!;
+  const order = [...new Set<number>([hero.path, ...def.defaultSkillOrder, 0, 1, 2])] as SkillSlotIndex[];
+  for (const s of order) {
+    if (!hero.ranks[s] && !canLearnSkillReason(hero, s)) return s;
   }
+  for (const s of order) {
+    if (!canLearnSkillReason(hero, s)) return s;
+  }
+  return canLearnSkillReason(hero, 4) ? -1 : 4;
+}
 
-  // Auto-select unlocked talents deterministically using hero build affinity
-  for (let tier = 0; tier < 4; tier++) {
-    const tIdx = tier as 0 | 1 | 2 | 3;
-    if (hero.talents[tIdx] === -1 && hero.level >= TALENT_UNLOCK_LEVELS[tIdx]!) {
-      const choice: 0 | 1 = (tier + hero.buildIndex) % 2 === 0 ? 0 : 1;
-      selectHeroTalent(hero, tIdx, choice);
-    }
+export function autoLearnSkillsAndTalents(
+  world: SimWorldState,
+  hero: SimUnit,
+  pickTalents = true,
+): void {
+  let slot: SkillSlotIndex | 4 | -1;
+  while ((slot = nextAutoLearnSlot(hero)) >= 0) {
+    levelUpHeroSkill(world, hero, slot as SkillSlotIndex | 4);
+  }
+  if (!pickTalents) return;
+  let tierIdx: number;
+  while (
+    (tierIdx = TALENT_UNLOCK_LEVELS.findIndex((lv, idx) => lv <= hero.level && hero.talents[idx]! < 0)) >= 0
+  ) {
+    const choices: readonly [0 | 1, 0 | 1, 0 | 1, 0 | 1] = [
+      hero.path,
+      hero.deaths > hero.kills ? 1 : 0,
+      hero.role === 0 || hero.role === 5 || hero.role === 7 || hero.role === 8 ? 1 : 0,
+      ((hero.role + hero.path) % 2) as 0 | 1,
+    ];
+    selectHeroTalent(world, hero, tierIdx as 0 | 1 | 2 | 3, choices[tierIdx]!);
   }
 }
 
-export interface ItemPurchasePlan {
-  readonly ok: boolean;
-  readonly reasonZh?: string;
-  readonly effectiveCost: number;
-  readonly consumedSlotIndices: readonly number[];
+export function grantXp(
+  world: SimWorldState,
+  hero: SimUnit,
+  rawXp: number,
+  onLevelUp?: () => void,
+): void {
+  if (hero.level >= MAX_HERO_LEVEL) return;
+  const autoAll = !hero.isPlayer || world.auto;
+  hero.xp += Math.round(rawXp);
+  while (hero.xp >= hero.nextXp && hero.level < MAX_HERO_LEVEL) {
+    hero.xp -= hero.nextXp;
+    hero.level += 1;
+    hero.points += 1;
+    hero.nextXp = xpRequiredForLevel(hero.level);
+    if (hero.level === MAX_HERO_LEVEL) {
+      hero.xp = hero.nextXp;
+    }
+    recomputeHeroStats(hero);
+    if (autoAll || hero.autolearn) {
+      autoLearnSkillsAndTalents(world, hero, autoAll);
+    }
+    onLevelUp?.();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 3. Items, Recursive Synthesis, 12s Exact Undo, Sell & Buyback (`Ns`, `np`, `K0`)
+// ---------------------------------------------------------------------------
+
+/**
+ * Original `Ns(ownedIndices, targetIdx)`: recursive component deduction + single-boots + duplicate + 6-slot check.
+ */
+export function planItemPurchaseByIndex(
+  ownedIndices: readonly number[],
+  targetIdx: number,
+): ItemPurchasePlan | null {
+  const item = ITEMS[targetIdx];
+  if (!item) return null;
+  const ownedSet = new Set<number>(ownedIndices);
+  const consumed: number[] = [];
+
+  function collectRecursive(idx: number): void {
+    if (ownedSet.delete(idx)) {
+      consumed.push(idx);
+      return;
+    }
+    const subParts = ITEM_PART_INDICES[idx] ?? [];
+    for (let i = 0; i < subParts.length; i++) {
+      collectRecursive(subParts[i]!);
+    }
+  }
+
+  const rootParts = ITEM_PART_INDICES[targetIdx] ?? [];
+  for (let i = 0; i < rootParts.length; i++) {
+    collectRecursive(rootParts[i]!);
+  }
+
+  const remaining = ownedIndices.filter((c) => !consumed.includes(c));
+  const deducted = consumed.reduce((acc, idx) => acc + (ITEMS[idx]?.cost ?? 0), 0);
+  const cost = Math.max(0, item.cost - deducted);
+
+  let blockedZh = "";
+  let blockedEn = "";
+  if (ownedIndices.includes(targetIdx)) {
+    blockedZh = "已装备";
+    blockedEn = "Already owned";
+  } else if (BOOTS_ITEM_INDICES.has(targetIdx) && remaining.some((c) => BOOTS_ITEM_INDICES.has(c))) {
+    blockedZh = "只能装备一双鞋";
+    blockedEn = "Only one pair of boots allowed";
+  } else if (remaining.length >= 6) {
+    blockedZh = "装备栏已满";
+    blockedEn = "Inventory full";
+  }
+
+  return {
+    id: targetIdx,
+    item,
+    parts: consumed,
+    cost,
+    remaining,
+    blockedZh,
+    blockedEn,
+  };
+}
+
+export function planItemPurchase(
+  ownedItemIds: readonly string[],
+  itemId: string,
+): ItemPurchasePlan | null {
+  const def = ITEMS_BY_ID.get(itemId);
+  if (!def) return null;
+  const indices = ownedItemIds
+    .map((id) => ITEMS_BY_ID.get(id)?.index ?? -1)
+    .filter((idx) => idx >= 0);
+  return planItemPurchaseByIndex(indices, def.index);
 }
 
 /**
- * Calculates effective gold cost after synthesis component deduction & single-boots check.
+ * Original `np(hero, allHeroes)`: dynamic recommended item indices (adds counter-defense item when behind).
  */
-export function planItemPurchase(hero: InternalHero, itemId: string): ItemPurchasePlan {
-  const item = ITEMS_BY_ID.get(itemId);
-  if (!item) {
-    return { ok: false, reasonZh: "未找到该装备", effectiveCost: 0, consumedSlotIndices: [] };
+export function getRecommendedItemIndices(hero: SimUnit, allHeroes: readonly SimUnit[]): number[] {
+  const topEnemy = allHeroes
+    .filter((h) => h.team !== hero.team && !h.dead)
+    .sort((a, b) => b.kills * 3 + b.level - (a.kills * 3 + a.level))[0];
+  const counterIdx =
+    topEnemy && [0, 5, 7, 9, 10, 14].includes(topEnemy.role) ? 45 : 38;
+  const list = [...(HERO_RECOMMENDED_ITEM_INDICES[hero.role] ?? HERO_RECOMMENDED_ITEM_INDICES[0]!)];
+  if (hero.deaths >= 2 || hero.level >= 11) {
+    list.splice(3, 0, counterIdx);
   }
-
-  const usedSlots = new Set<number>();
-  const consumed: number[] = [];
-  let deductedGold = 0;
-
-  if (item.components) {
-    for (let c = 0; c < item.components.length; c++) {
-      const compId = item.components[c]!;
-      const compDef = ITEMS_BY_ID.get(compId);
-      if (!compDef) continue;
-      for (let slot = 0; slot < hero.itemIds.length; slot++) {
-        if (!usedSlots.has(slot) && hero.itemIds[slot] === compId) {
-          usedSlots.add(slot);
-          consumed.push(slot);
-          deductedGold += compDef.cost;
-          break;
-        }
-      }
-    }
+  const covered = new Set<number>();
+  function markCovered(idx: number): void {
+    covered.add(idx);
+    const parts = ITEM_PART_INDICES[idx] ?? [];
+    for (let i = 0; i < parts.length; i++) markCovered(parts[i]!);
   }
+  for (let i = 0; i < hero.items.length; i++) markCovered(hero.items[i]!);
 
-  // Single-boots enforcement: disallow holding 2 different boots at once
-  if (item.isBoots) {
-    for (let slot = 0; slot < hero.itemIds.length; slot++) {
-      if (usedSlots.has(slot)) continue;
-      if (BOOTS_ITEM_IDS.has(hero.itemIds[slot]!)) {
-        return {
-          ok: false,
-          reasonZh: "已穿戴战靴装备，请先出售原战靴",
-          effectiveCost: Math.max(0, item.cost - deductedGold),
-          consumedSlotIndices: consumed,
-        };
-      }
-    }
-  }
-
-  const resultingSlots = hero.itemIds.length - consumed.length + 1;
-  if (resultingSlots > MAX_INVENTORY_SLOTS) {
-    return {
-      ok: false,
-      reasonZh: "行囊已满（最多 6 件装备）",
-      effectiveCost: Math.max(0, item.cost - deductedGold),
-      consumedSlotIndices: consumed,
-    };
-  }
-
-  const effectiveCost = Math.max(0, item.cost - deductedGold);
-  if (hero.gold < effectiveCost) {
-    return {
-      ok: false,
-      reasonZh: `金币不足（还差 ${Math.ceil(effectiveCost - hero.gold)} 金）`,
-      effectiveCost,
-      consumedSlotIndices: consumed,
-    };
-  }
-
-  return { ok: true, effectiveCost, consumedSlotIndices: consumed };
+  const unique = [...new Set(list)];
+  return unique.filter((idx) => {
+    if (covered.has(idx)) return false;
+    const plan = planItemPurchaseByIndex(hero.items, idx);
+    return Boolean(plan && !plan.blockedZh);
+  });
 }
 
-export function buyHeroItem(world: WorldState, hero: InternalHero, itemId: string): SimActionResult {
-  const plan = planItemPurchase(hero, itemId);
-  if (!plan.ok) {
-    return { ok: false, ...(plan.reasonZh ? { reasonZh: plan.reasonZh } : {}) };
+export function getHeroNetWorth(hero: SimUnit): number {
+  return hero.items.reduce((sum, idx) => sum + (ITEMS[idx]?.cost ?? 0), 0);
+}
+
+export function getItemSellValue(itemIdx: number): number {
+  return Math.floor((ITEMS[itemIdx]?.cost ?? 0) * 0.65);
+}
+
+export function getHeroBuybackCost(hero: SimUnit): number {
+  return Math.floor(145 + hero.level * 31 + getHeroNetWorth(hero) * 0.045);
+}
+
+export function buyHeroItemByIndex(
+  world: SimWorldState,
+  hero: SimUnit,
+  itemIdx: number,
+  cb: CombatCallbacks,
+): SimActionResult {
+  if (world.winner !== null || !Number.isInteger(itemIdx) || !ITEMS[itemIdx]) {
+    return { ok: false, reasonZh: "无法购买", reasonEn: "Cannot purchase item" };
+  }
+  const plan = planItemPurchaseByIndex(hero.items, itemIdx);
+  if (!plan) {
+    return { ok: false, reasonZh: "无法购买", reasonEn: "Cannot purchase item" };
+  }
+  if (plan.blockedZh) {
+    return { ok: false, reasonZh: plan.blockedZh, reasonEn: plan.blockedEn };
+  }
+  if (hero.gold < plan.cost) {
+    const lack = plan.cost - hero.gold;
+    return {
+      ok: false,
+      reasonZh: `还差 ${lack} 金币`,
+      reasonEn: `Need ${lack} more gold`,
+    };
   }
 
-  const prevItems = [...hero.itemIds];
-  const consumedSet = new Set(plan.consumedSlotIndices);
-  const nextItems: string[] = [];
-  for (let i = 0; i < hero.itemIds.length; i++) {
-    if (!consumedSet.has(i)) nextItems.push(hero.itemIds[i]!);
-  }
-  nextItems.push(itemId);
-
-  hero.gold -= plan.effectiveCost;
-  hero.itemIds = nextItems;
-  hero.undoRecord = {
-    itemId,
-    goldSpent: plan.effectiveCost,
-    prevItems,
-    boughtAt: world.time,
+  const before = [...hero.items];
+  const prevHp = hero.hp;
+  const prevMp = hero.mp;
+  const insertPos = plan.parts.length
+    ? before.findIndex((c) => plan.parts.includes(c))
+    : before.length;
+  plan.remaining.splice(insertPos < 0 ? plan.remaining.length : insertPos, 0, itemIdx);
+  hero.items = plan.remaining;
+  hero.gold -= plan.cost;
+  recomputePreserveRatio(hero);
+  hero.undo = {
+    before,
+    id: itemIdx,
+    cost: plan.cost,
+    time: world.time,
+    hp: prevHp,
+    mp: prevMp,
+    revision: hero.revision,
   };
-  recomputeHeroStats(hero);
-
-  if (hero.id === world.playerId) {
-    emitAudio(world, { kind: "buy_item", x: hero.x, z: hero.z, own: true, intensity: 0.75 });
-  }
+  cb.emit("buy", hero, hero, { slot: itemIdx, amount: plan.cost });
   return { ok: true };
 }
 
-export function sellHeroItem(hero: InternalHero, invSlot: number): SimActionResult {
-  if (invSlot < 0 || invSlot >= hero.itemIds.length) {
-    return { ok: false, reasonZh: "装备栏位无效" };
+export function buyHeroItem(
+  world: SimWorldState,
+  hero: SimUnit,
+  itemId: string,
+  cb: CombatCallbacks,
+): SimActionResult {
+  const def = ITEMS_BY_ID.get(itemId);
+  if (!def) return { ok: false, reasonZh: "未知装备", reasonEn: "Unknown item" };
+  return buyHeroItemByIndex(world, hero, def.index, cb);
+}
+
+/**
+ * Original `undoBuy()`: restores exact pre-purchase HP & MP (0 free HP exploit) within 12s out of combat.
+ */
+export function undoHeroPurchase(world: SimWorldState, hero: SimUnit): SimActionResult {
+  const undo = hero.undo;
+  if (
+    world.winner !== null ||
+    !undo ||
+    world.time - undo.time > 12 ||
+    undo.revision !== hero.revision
+  ) {
+    return {
+      ok: false,
+      reasonZh: "仅可撤销 12 秒内未参与战斗的上次购买",
+      reasonEn: "Can only undo last purchase within 12s out of combat",
+    };
   }
-  const item = ITEMS_BY_ID.get(hero.itemIds[invSlot]!);
-  if (!item) {
-    return { ok: false, reasonZh: "装备不存在" };
-  }
-  hero.itemIds.splice(invSlot, 1);
-  hero.gold += item.sellValue;
-  hero.undoRecord = null;
+  hero.gold += undo.cost;
+  hero.items = [...undo.before];
+  hero.undo = null;
   recomputeHeroStats(hero);
+  hero.hp = hero.dead ? 0 : Math.min(hero.maxHp, undo.hp);
+  hero.mp = Math.min(hero.maxMp, undo.mp);
   return { ok: true };
 }
 
-export function undoHeroPurchase(world: WorldState, hero: InternalHero): SimActionResult {
-  if (!hero.undoRecord) {
-    return { ok: false, reasonZh: "当前无可撤回的购买记录" };
+export function sellHeroItem(
+  world: SimWorldState,
+  hero: SimUnit,
+  invSlot: number,
+): SimActionResult {
+  const itemIdx = hero.items[invSlot];
+  if (world.winner !== null || !Number.isInteger(invSlot) || itemIdx === undefined || !ITEMS[itemIdx]) {
+    return {
+      ok: false,
+      reasonZh: "请先选中一件已装备的物品",
+      reasonEn: "Select an equipped item to sell",
+    };
   }
-  if (world.time - hero.undoRecord.boughtAt > ITEM_UNDO_WINDOW_SEC) {
-    hero.undoRecord = null;
-    return { ok: false, reasonZh: "已超过 12 秒撤回时限" };
-  }
-  hero.gold += hero.undoRecord.goldSpent;
-  hero.itemIds = [...hero.undoRecord.prevItems];
-  hero.undoRecord = null;
-  recomputeHeroStats(hero);
+  hero.undo = null;
+  hero.items.splice(invSlot, 1);
+  hero.gold += getItemSellValue(itemIdx);
+  recomputePreserveRatio(hero);
   return { ok: true };
 }
 
 export function buyHeroWard(
-  world: WorldState,
-  hero: InternalHero,
-  wardKind: "ward_obs" | "ward_sentry",
+  world: SimWorldState,
+  hero: SimUnit,
+  wardIdx: 0 | 1,
+  cb: CombatCallbacks,
 ): SimActionResult {
-  const idx = wardKind === "ward_obs" ? 0 : 1;
-  const wardDef = WARDS[idx]!;
-  if (hero.wardCharges[idx]! >= wardDef.maxCarry) {
-    return { ok: false, reasonZh: `${wardDef.nameZh}携带已达上限` };
+  const wardDef = WARDS[wardIdx];
+  if (!wardDef || world.winner !== null) {
+    return { ok: false, reasonZh: "无法购买", reasonEn: "Cannot purchase ward" };
+  }
+  if (hero.wards[wardIdx] >= 3) {
+    return { ok: false, reasonZh: "每种晶灯最多携带 3 个", reasonEn: "Max 3 charges per ward type" };
   }
   if (hero.gold < wardDef.cost) {
-    return { ok: false, reasonZh: "金币不足" };
+    return { ok: false, reasonZh: "金币不足", reasonEn: "Not enough gold" };
   }
+  hero.wards[wardIdx] += 1;
   hero.gold -= wardDef.cost;
-  hero.wardCharges[idx] = hero.wardCharges[idx]! + 1;
-  if (hero.id === world.playerId) {
-    emitAudio(world, { kind: "buy_item", x: hero.x, z: hero.z, own: true, intensity: 0.6 });
-  }
+  hero.undo = null;
+  cb.emit("buyWard", hero, hero, { slot: wardIdx, amount: wardDef.cost });
   return { ok: true };
 }
 
-export function getHeroBuybackCost(hero: InternalHero): number {
-  let itemWorth = 0;
-  for (let i = 0; i < hero.itemIds.length; i++) {
-    const item = ITEMS_BY_ID.get(hero.itemIds[i]!);
-    if (item) itemWorth += item.cost;
-  }
-  return Math.floor(145 + hero.level * 31 + itemWorth * 0.045);
-}
-
-export function executeHeroBuyback(world: WorldState, hero: InternalHero): SimActionResult {
-  if (!hero.dead || hero.rising) {
-    return { ok: false, reasonZh: "英雄存活或正在复生中" };
-  }
-  if (hero.buybackCooldownSec > 0) {
-    return { ok: false, reasonZh: `圣光买活冷却中（${Math.ceil(hero.buybackCooldownSec)} 秒）`, reasonEn: `Buyback on cooldown (${Math.ceil(hero.buybackCooldownSec)}s)` };
-  }
+export function executeHeroBuyback(
+  world: SimWorldState,
+  hero: SimUnit,
+  cb: CombatCallbacks,
+): SimActionResult {
   const cost = getHeroBuybackCost(hero);
+  if (world.winner !== null || !hero.dead) {
+    return { ok: false, reasonZh: "仅阵亡期间可买活", reasonEn: "Buyback is only available while dead" };
+  }
+  if (hero.rising) {
+    return { ok: false, reasonZh: "古龙不朽护符生效中，无需买活", reasonEn: "Rebirth Aegis active" };
+  }
+  if (hero.buyback > 0) {
+    return { ok: false, reasonZh: "买活冷却中", reasonEn: "Buyback on cooldown" };
+  }
   if (hero.gold < cost) {
-    return { ok: false, reasonZh: `金币不足（需要 ${cost} 金）` };
+    const lack = cost - hero.gold;
+    return { ok: false, reasonZh: `还差 ${lack} 金币`, reasonEn: `Need ${lack} more gold` };
   }
   hero.gold -= cost;
-  hero.buybackCooldownSec = world.pace.buybackCdSec;
-  respawnHeroAtFountain(world, hero);
-  emitVfx(world, {
-    kind: "buyback",
-    sourceId: hero.id,
-    team: hero.team,
-    heroIndex: hero.heroIndex,
-    x: hero.x,
-    z: hero.z,
-    radius: 2.4,
-    durationSec: 0.9,
-    colorHex: "#FFD56B",
-  });
+  hero.buyback = world.mode.buybackCdSec;
+  hero.undo = null;
+  respawnUnit(world, hero, cb);
+  cb.emit("buyback", hero, hero, { amount: cost });
   return { ok: true };
 }
 
-export function respawnHeroAtFountain(world: WorldState, hero: InternalHero): void {
-  const fountain = hero.team === "azure" ? world.topology.fountains[0] : world.topology.fountains[1];
-  const angle = (hero.heroIndex % 5) * ((Math.PI * 2) / 5);
-  hero.x = fountain.position.x + Math.cos(angle) * 2.2;
-  hero.z = fountain.position.z + Math.sin(angle) * 2.2;
-  hero.y = world.topology.sampleGroundHeight(hero.x, hero.z);
-  hero.elevationTier = world.topology.sampleElevationTier(hero.x, hero.z);
-  hero.dead = false;
-  hero.rising = false;
-  hero.respawnRemainingSec = 0;
-  hero.hp = hero.maxHp;
-  hero.mp = hero.maxMp;
-  hero.shield = 0;
-  hero.shields.length = 0;
-  hero.deathProgress = 0;
-  hero.hasMoveGoal = false;
-  hero.targetId = null;
-  emitVfx(world, {
-    kind: "spawn",
-    sourceId: hero.id,
-    team: hero.team,
-    heroIndex: hero.heroIndex,
-    x: hero.x,
-    z: hero.z,
-    radius: 1.8,
-    durationSec: 0.65,
-    colorHex: hero.team === "azure" ? "#6CE8DE" : "#FF8A65",
+export function getHeroQuickBuySuggestions(
+  world: SimWorldState,
+  hero: SimUnit,
+  limit = 2,
+): QuickBuySuggestion[] {
+  const rec = getRecommendedItemIndices(hero, world.heroes);
+  const out: QuickBuySuggestion[] = [];
+  const seen = new Set<number>();
+  for (let i = 0; i < rec.length && out.length < limit; i++) {
+    const idx = rec[i]!;
+    const plan = planItemPurchaseByIndex(hero.items, idx);
+    if (!plan || plan.blockedZh) continue;
+    if (hero.gold >= plan.cost) {
+      if (!seen.has(idx)) {
+        seen.add(idx);
+        out.push({
+          itemId: plan.item.id,
+          effectiveCost: plan.cost,
+          affordable: true,
+          isComponent: false,
+        });
+      }
+      continue;
+    }
+    const subParts = ITEM_PART_INDICES[idx] ?? [];
+    for (let k = 0; k < subParts.length && out.length < limit; k++) {
+      const pid = subParts[k]!;
+      const pPlan = planItemPurchaseByIndex(hero.items, pid);
+      if (
+        pPlan &&
+        !pPlan.blockedZh &&
+        !pPlan.parts.some((c) => plan.parts.includes(c) && c !== pid) &&
+        !seen.has(pid)
+      ) {
+        seen.add(pid);
+        out.push({
+          itemId: pPlan.item.id,
+          effectiveCost: pPlan.cost,
+          affordable: hero.gold >= pPlan.cost,
+          isComponent: true,
+        });
+      }
+    }
+    if (out.length < limit && !seen.has(idx)) {
+      seen.add(idx);
+      out.push({
+        itemId: plan.item.id,
+        effectiveCost: plan.cost,
+        affordable: false,
+        isComponent: false,
+      });
+    }
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// 4. Active Item Validation & Execution (`activeError`, `useItem`)
+// ---------------------------------------------------------------------------
+
+export function getActiveItemError(
+  world: SimWorldState,
+  hero: SimUnit,
+  invSlot: number,
+): SimActionResult | null {
+  const itemIdx = hero.items[invSlot];
+  const item = itemIdx !== undefined ? ITEMS[itemIdx] : undefined;
+  if (!item) {
+    return { ok: false, reasonZh: "该栏位尚未装备物品", reasonEn: "Empty inventory slot" };
+  }
+  const active = item.active;
+  if (!active) {
+    return { ok: false, reasonZh: "这件装备只有被动效果", reasonEn: "This item has no active ability" };
+  }
+  if (hero.dead || world.winner !== null) {
+    return { ok: false, reasonZh: "当前不可使用装备", reasonEn: "Cannot use item right now" };
+  }
+  const kind = active.activeEffectKey;
+  if (hero.challenged > 0 && kind !== "cleanse") {
+    return { ok: false, reasonZh: "嘲讽中", reasonEn: "Taunted" };
+  }
+  if (hero.stun > 0 && kind !== "cleanse") {
+    return { ok: false, reasonZh: "眩晕中", reasonEn: "Stunned" };
+  }
+  if ((hero.gearCD[kind] ?? 0) > 0) {
+    return { ok: false, reasonZh: "装备冷却中", reasonEn: "Item on cooldown" };
+  }
+  if (kind === "blink" && hero.rooted > 0) {
+    return { ok: false, reasonZh: "定身中", reasonEn: "Rooted" };
+  }
+  if (kind === "blink" && world.time - hero.lastHeroHit < 3) {
+    return {
+      ok: false,
+      reasonZh: "受英雄攻击后 3 秒内不能闪烁",
+      reasonEn: "Blink disabled for 3s after taking hero damage",
+    };
+  }
+  return null;
+}
+
+export function useHeroActiveItem(
+  world: SimWorldState,
+  hero: SimUnit,
+  invSlot: number,
+  targetX: number | undefined,
+  targetZ: number | undefined,
+  cb: CombatCallbacks,
+): SimActionResult {
+  const err = getActiveItemError(world, hero, invSlot);
+  if (err) return err;
+
+  const itemIdx = hero.items[invSlot]!;
+  const active = ITEMS[itemIdx]!.active!;
+  const kind = active.activeEffectKey;
+
+  let tx = active.range ? (targetX ?? hero.x) : hero.x;
+  let tz = active.range ? (targetZ ?? hero.z) : hero.z;
+  if (!Number.isFinite(tx) || !Number.isFinite(tz)) {
+    return { ok: false, reasonZh: "请选择施放位置", reasonEn: "Invalid target position" };
+  }
+
+  const dist = Math.hypot(tx - hero.x, tz - hero.z);
+  let dest: Vec2 = { x: tx, z: tz };
+  if (active.range && dist > active.range + 0.01 && kind !== "blink") {
+    return { ok: false, reasonZh: "超出使用距离", reasonEn: "Target out of range" };
+  }
+  if (kind === "blink") {
+    dest = findDashDestination(world.nav, hero, dest, active.range);
+  }
+  if (kind === "reset" && !hero.cd[0] && !hero.cd[1]) {
+    return { ok: false, reasonZh: "Q 和 W 均已就绪", reasonEn: "Q and W are already ready" };
+  }
+
+  hero.undo = null;
+  hero.recall = 0;
+  hero.veil = 0;
+  hero.gearCD[kind] = active.cooldownSec;
+
+  const isUpgraded = itemIdx >= 33;
+  const delay = kind === "meteor" ? 0.9 : 0.1;
+  const fromX = hero.x;
+  const fromZ = hero.z;
+
+  switch (kind) {
+    case "blink":
+      hero.x = dest.x;
+      hero.z = dest.z;
+      hero.speed = 0;
+      hero.nav = null;
+      if (hero === world.player) {
+        world.order = null;
+        world.hold = false;
+      }
+      break;
+    case "reset":
+      hero.cd[0] = 0;
+      hero.cd[1] = 0;
+      break;
+    case "cleanse":
+      purifyUnit(hero);
+      hero.immune = 3;
+      break;
+    case "frenzy":
+      hero.frenzy = 6;
+      hero.silence = Math.max(6, hero.silence);
+      break;
+    case "shroud":
+      hero.veil = 7;
+      hero.hurry = 7;
+      break;
+    case "reflect":
+      hero.mirror = isUpgraded ? 5 : 4;
+      hero.thorns = isUpgraded ? 0.55 : 0.34;
+      break;
+    case "bloom":
+      applyHeal(hero, hero, hero.maxHp * 0.32, false, cb);
+      break;
+    case "flame":
+      applyHeal(hero, hero, 310, false, cb);
+      break;
+  }
+
+  cb.emit("item", hero, null, {
+    x: dest.x,
+    z: dest.z,
+    fromX,
+    fromZ,
+    slot: itemIdx,
+    radius: active.radius,
+    kind,
+    duration: delay,
+  });
+
+  if (active.radius && kind !== "blink") {
+    cb.after(delay, () => {
+      forEachWithin(world, dest, active.radius, (u) => {
+        if (u.team === hero.team) {
+          if (kind === "guard" && u.type === "hero") applyShield(u, 530, 7);
+          else if (kind === "heal") {
+            applyHeal(hero, u, isUpgraded ? 495 : 280, false, cb);
+            if (isUpgraded) {
+              u.slow = 0;
+              u.rooted = 0;
+            }
+          } else if (kind === "tide" && u.type === "hero") {
+            u.mp = Math.min(u.maxMp, u.mp + 155);
+          } else if (kind === "march") {
+            u.banner = isUpgraded ? 8 : 6;
+            u.bonusHaste = isUpgraded ? 0.55 : 0.35;
+          }
+        } else {
+          if (kind === "shock") {
+            if (isUpgraded) applyDisable(u, "stun", 0.6);
+            applyDamage(world, hero, u, isUpgraded ? 480 : 270, true, false, false, cb);
+          } else if (kind === "meteor") {
+            applyDisable(u, "stun", 1.1);
+            applyDamage(world, hero, u, 590, true, false, false, cb);
+          } else if (kind === "execute") {
+            applyDamage(
+              world,
+              hero,
+              u,
+              175 + Math.min(700, 0.14 * (u.maxHp - u.hp)),
+              true,
+              false,
+              false,
+              cb,
+            );
+          } else if (kind === "flame") {
+            applyDamage(world, hero, u, 174, true, false, false, cb);
+          } else if (kind === "freeze") {
+            applyDisable(u, "rooted", 1.45);
+          } else if (kind === "silence") {
+            applyDisable(u, "silence", 2.8);
+          }
+        }
+      });
+    });
+  }
+
+  return { ok: true };
+}
+
+// ---------------------------------------------------------------------------
+// 5. Core Combat Primitives (`shield`, `disable`, `purify`, `heal`, `shoot`, `hurt`, `die`, `respawn`)
+// ---------------------------------------------------------------------------
+
+export function purifyUnit(u: SimUnit): void {
+  u.stun = 0;
+  u.slow = 0;
+  u.rooted = 0;
+  u.silence = 0;
+  u.challenged = 0;
+  u.challenger = null;
+}
+
+/**
+ * Original `shield(unit, amount, duration)`: max-stack model (`Math.max`).
+ */
+export function applyShield(u: SimUnit, amount: number, duration: number): void {
+  if (u.dead) return;
+  u.shield = Math.max(u.shield, Math.round(amount));
+  u.shieldTime = Math.max(u.shieldTime, duration);
+}
+
+/**
+ * Original `disable(unit, kind, duration)`: tenacity-reduced CC with immunity/parry/boss/building guards.
+ */
+export function applyDisable(
+  u: SimUnit,
+  kind: "stun" | "slow" | "silence" | "rooted" | "challenged",
+  duration: number,
+): boolean {
+  if (u.dead || u.parry > 0 || u.immune > 0 || u.boss || isBuilding(u) || u.type === "ward") {
+    return false;
+  }
+  const effective = duration * (1 - (u.tenacity || 0));
+  u[kind] = Math.max(u[kind] || 0, effective);
+  if (kind === "stun" || kind === "challenged") {
+    u.recall = 0;
+  }
+  return true;
+}
+
+export function applyHeal(
+  source: SimUnit,
+  target: SimUnit,
+  amount: number,
+  silent: boolean,
+  cb: CombatCallbacks,
+): void {
+  if (!isAlive(target) || target.hp >= target.maxHp || amount <= 0) return;
+  const gain = Math.min(target.maxHp - target.hp, amount * (silent ? 1 : 1 + (source.renew || 0)));
+  target.hp += gain;
+  if (!silent && isHero(source)) {
+    source.restored += gain;
+  }
+  if (!silent && gain >= 1) {
+    cb.emit("heal", source, target, { amount: Math.round(gain) });
+  }
+}
+
+export function forEachWithin(
+  world: SimWorldState,
+  center: Vec2,
+  radius: number,
+  fn: (u: SimUnit) => void,
+): void {
+  const list = world.units;
+  for (let i = 0; i < list.length; i++) {
+    const u = list[i]!;
+    if (!u.dead && !isBuilding(u) && u.type !== "ward" && distSq2(u, center) <= (radius + u.body * 0.45) ** 2) {
+      fn(u);
+    }
+  }
+}
+
+export function isEscortedByMinions(world: SimWorldState, team: 0 | 1 | 2, structure: SimUnit): boolean {
+  for (let i = 0; i < world.units.length; i++) {
+    const u = world.units[i]!;
+    if (!u.dead && isLaneCreep(u) && u.team === team && distSq2(u, structure) < 12 * 12) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function computeSiegeFactor(world: SimWorldState, structure: SimUnit): number {
+  const phase = world.time / world.mode.pace;
+  const isT1 = structure.tier === 1;
+  const isT2 = structure.tier === 2;
+  const base = isT1 ? 0.32 : isT2 ? 0.151 : 0.044;
+  const start = isT1 ? 100 : isT2 ? 201 : 272;
+  const span = isT1 ? 110 : isT2 ? 104 : 88;
+  return (
+    (base + (1 - base) * clamp((phase - start) / span, 0, 1)) *
+    (1 + Math.max(0, phase - 314) / 55) *
+    (1 + Math.max(0, phase - 397) / 52)
+  );
+}
+
+export function awardGold(world: SimWorldState, hero: SimUnit, rawGold: number): number {
+  const gained = Math.round(rawGold * world.mode.goldScale);
+  hero.gold += gained;
+  hero.earned += gained;
+  return gained;
+}
+
+export function awardExperience(
+  world: SimWorldState,
+  hero: SimUnit,
+  rawXp: number,
+  cb: CombatCallbacks,
+): void {
+  grantXp(world, hero, rawXp * world.mode.xpScale, () => {
+    cb.emit("level", hero, hero, { amount: hero.level });
   });
 }
 
-export function getHeroQuickBuySuggestions(hero: InternalHero): readonly QuickBuySuggestion[] {
-  const suggestions: QuickBuySuggestion[] = [];
-  const seen = new Set<string>();
-  const ownedCounts = new Map<string, number>();
-  for (let i = 0; i < hero.itemIds.length; i++) {
-    const id = hero.itemIds[i]!;
-    ownedCounts.set(id, (ownedCounts.get(id) ?? 0) + 1);
+/**
+ * Original `shoot(attacker, target)`:
+ * - Melee 0.19s windup (misses if dead or target moves > range + body + 1.8m)
+ * - Ranged 0.105 + dist/30 flight (still lands even if attacker dies)
+ * - 23% uphill ranged miss when attacker tier < target tier and dist > 5.35m
+ */
+export function launchBasicAttack(
+  world: SimWorldState,
+  attacker: SimUnit,
+  target: SimUnit,
+  cb: CombatCallbacks,
+): void {
+  attacker.angle = Math.atan2(target.x - attacker.x, target.z - attacker.z);
+  if (attacker.attackLeft > 0 || attacker.dead || target.dead) return;
+
+  const isRanged = attacker.range > 4;
+  attacker.attackLeft = getEffectiveAttackPeriod(attacker);
+  attacker.veil = 0;
+  if (isHero(attacker)) attacker.undo = null;
+
+  let dmg = attacker.damage + (attacker.solar > 0 ? attacker.solarPower : 0);
+  let isCrit = false;
+
+  if (
+    attacker.charges > 0 &&
+    attacker.team !== target.team &&
+    !isBuilding(target) &&
+    target.type !== "ward"
+  ) {
+    dmg *= 1.6;
+    attacker.charges -= 1;
   }
 
-  for (let i = 0; i < hero.heroDef.recommendedItemIds.length && suggestions.length < 4; i++) {
-    const recId = hero.heroDef.recommendedItemIds[i]!;
-    if ((ownedCounts.get(recId) ?? 0) > 0) continue;
-    const recDef = ITEMS_BY_ID.get(recId);
-    if (!recDef) continue;
-
-    // Skip boots recommendations if hero already owns upgraded boots not used as component
-    const fullPlan = planItemPurchase(hero, recId);
-    if (fullPlan.ok && !seen.has(recId)) {
-      seen.add(recId);
-      suggestions.push({
-        itemId: recId,
-        nameZh: recDef.nameZh,
-        effectiveCost: fullPlan.effectiveCost,
-        affordable: true,
-        isComponentOf: null,
-      });
-      continue;
+  if (isHero(attacker) && attacker.team !== target.team && !isBuilding(target)) {
+    const critChance = attacker.crit + (attacker.role === 2 ? getHeroPassiveValue(attacker) * 0.01 : 0);
+    if (critChance > 0 && cb.random() < Math.min(0.8, critChance)) {
+      dmg *= 1.84;
+      isCrit = true;
     }
+    if (attacker.role === 3 && target.hp < target.maxHp * 0.45) {
+      dmg *= 1 + getHeroPassiveValue(attacker) * 0.01;
+    }
+  }
 
-    // Suggest first unowned component if full item is not yet affordable
-    if (recDef.components && fullPlan.effectiveCost > hero.gold) {
-      let addedComp = false;
-      for (let c = 0; c < recDef.components.length; c++) {
-        const compId = recDef.components[c]!;
-        if ((ownedCounts.get(compId) ?? 0) > 0 || seen.has(compId)) continue;
-        const compDef = ITEMS_BY_ID.get(compId);
-        if (!compDef) continue;
-        const compPlan = planItemPurchase(hero, compId);
-        if (compPlan.ok || compPlan.effectiveCost > hero.gold) {
-          seen.add(compId);
-          suggestions.push({
-            itemId: compId,
-            nameZh: compDef.nameZh,
-            effectiveCost: compPlan.effectiveCost,
-            affordable: compPlan.ok,
-            isComponentOf: recId,
-          });
-          addedComp = true;
-          break;
+  const delay = isRanged ? 0.105 + dist2(attacker, target) / 30 : 0.19;
+  attacker.shotAt = world.time;
+  cb.emit("attack", attacker, target, { duration: delay, crit: isCrit });
+
+  const uphillMissEligible =
+    isRanged &&
+    !isBuilding(attacker) &&
+    sampleElevationTier(attacker.x, attacker.z) < sampleElevationTier(target.x, target.z) &&
+    distSq2(attacker, target) > 5.35 * 5.35;
+
+  cb.after(delay, () => {
+    if (target.dead) return;
+    if (!isRanged && (attacker.dead || dist2(attacker, target) > attackReach(attacker, target) + 1.8)) {
+      return;
+    }
+    if (uphillMissEligible && cb.random() < 0.23) {
+      cb.emit("miss", attacker, target);
+      return;
+    }
+    applyDamage(world, attacker, target, dmg, false, isCrit, false, cb);
+    if (isHero(attacker) && !attacker.dead) {
+      cb.triggerPassive(attacker, target);
+    }
+  });
+}
+
+/**
+ * Original `hurt(attacker, victim, rawDmg, isSpell, isCrit, isReflected)`.
+ */
+export function applyDamage(
+  world: SimWorldState,
+  attacker: SimUnit,
+  victim: SimUnit,
+  rawDmg: number,
+  isSpell = false,
+  isCrit = false,
+  isReflected = false,
+  cb: CombatCallbacks,
+): void {
+  if (
+    !isAlive(victim) ||
+    victim.protected ||
+    world.winner !== null ||
+    (victim.team === attacker.team && (!isLaneCreep(victim) || victim.hp > victim.maxHp * 0.5)) ||
+    (victim.type === "ward" && (!isHero(attacker) || isSpell))
+  ) {
+    return;
+  }
+
+  const creditOwner = attacker.owner ?? attacker;
+
+  // Valerian W parry stance blocks next non-building attack/spell and counter-stuns
+  if (victim.parry > 0 && !isBuilding(attacker) && !isReflected) {
+    victim.parry = 0;
+    if (victim.path === 1) victim.cd[0] = 0;
+    cb.emit("parry", victim, victim, { radius: 4.2 });
+    forEachWithin(world, victim, 4.2, (other) => {
+      if (other.team !== victim.team) {
+        applyDisable(other, "stun", 0.92);
+        applyDamage(world, victim, other, victim.counter, true, false, true, cb);
+      }
+    });
+    return;
+  }
+
+  let dmg = rawDmg;
+  if (!isReflected) {
+    if (isSpell) dmg *= 1 + (attacker.power || 0);
+    if (attacker.fury > 0) dmg *= 1.32;
+    if (attacker.tide > 0) dmg *= isBuilding(victim) ? 1.48 : 1.14;
+    if (attacker.frenzy > 0 && !isSpell) dmg *= 1.28;
+    if (isSpell) dmg *= 1 - (victim.resist || 0);
+
+    const effArmor = Math.max(0, victim.armor - (isSpell ? 0 : attacker.pierce || 0));
+    dmg /= 1 + effArmor * (isSpell ? 0.012 : 0.051);
+
+    if (isHero(victim)) {
+      if (victim.role === 4) {
+        dmg *= 1 - getHeroPassiveValue(victim) * 0.01;
+      }
+      if (victim.role === 11 && !isSpell && !isBuilding(attacker)) {
+        dmg -= Math.min(getHeroPassiveValue(victim), dmg * 0.45);
+      }
+      if (
+        !isBuilding(attacker) &&
+        world.buildings.some((b) => b.team === victim.team && !b.dead && distSq2(b, victim) < 64)
+      ) {
+        dmg *= 0.84;
+      }
+    }
+  }
+
+  if (isBuilding(victim)) {
+    if (!isLaneCreep(attacker) && !isEscortedByMinions(world, attacker.team, victim)) {
+      dmg *= 0.18;
+    }
+    if (isLaneCreep(attacker)) {
+      const phase = world.time / world.mode.pace;
+      dmg *= 1.16 + phase / 280;
+    }
+    dmg *= computeSiegeFactor(world, victim);
+  }
+  if (victim.type === "ward") {
+    dmg = 1;
+  }
+
+  const absorbed = Math.min(victim.shield, dmg);
+  victim.shield -= absorbed;
+  const hpLoss = Math.min(victim.hp, Math.max(0, Math.round(dmg - absorbed)));
+  victim.hp -= hpLoss;
+  victim.lastHurt = world.time;
+  victim.hitAt = world.time;
+
+  if (isHero(victim)) {
+    victim.undo = null;
+    victim.recall = 0;
+    victim.damageTaken += hpLoss;
+    if (isHero(creditOwner)) {
+      victim.lastHeroHit = world.time;
+      victim.lastHits.set(creditOwner, world.time);
+      creditOwner.done += hpLoss;
+      if (!isReflected) {
+        for (let i = 0; i < world.units.length; i++) {
+          const ally = world.units[i]!;
+          if (
+            ally.team !== victim.team ||
+            ally.dead ||
+            isHero(ally) ||
+            ally.type === "ward" ||
+            distSq2(ally, victim) > 81 ||
+            distSq2(ally, attacker) > 144
+          ) {
+            continue;
+          }
+          ally.threat = attacker;
+          ally.taunt = 2.4;
         }
       }
-      if (addedComp) continue;
-    }
-
-    if (!seen.has(recId) && fullPlan.reasonZh !== "已穿戴战靴装备，请先出售原战靴") {
-      seen.add(recId);
-      suggestions.push({
-        itemId: recId,
-        nameZh: recDef.nameZh,
-        effectiveCost: fullPlan.effectiveCost,
-        affordable: fullPlan.ok,
-        isComponentOf: null,
-      });
     }
   }
 
-  return suggestions;
+  if (victim.type === "beast" && !victim.retreat) {
+    cb.aggroMonster(victim, attacker);
+  }
+
+  if (
+    hpLoss > 0 &&
+    isHero(attacker) &&
+    !isSpell &&
+    !isReflected &&
+    !isBuilding(victim) &&
+    attacker.team !== victim.team &&
+    victim.type !== "ward"
+  ) {
+    const ls = Math.min(
+      0.85,
+      attacker.lifesteal +
+        (attacker.role === 1 ? getHeroPassiveValue(attacker) * 0.01 : 0) +
+        (attacker.frenzy > 0 ? 0.28 : 0),
+    );
+    if (ls > 0) {
+      applyHeal(attacker, attacker, hpLoss * ls, true, cb);
+    }
+  }
+
+  cb.emit("hit", attacker, victim, {
+    amount: Math.round(hpLoss),
+    crit: isCrit,
+    spell: isSpell,
+    absorbed,
+  });
+
+  const shouldReflect =
+    !isReflected &&
+    victim.mirror > 0 &&
+    !isBuilding(attacker) &&
+    isAlive(attacker) &&
+    attacker.team !== victim.team;
+
+  if (victim.hp <= 0) {
+    killUnit(world, creditOwner, victim, cb);
+  }
+  if (shouldReflect) {
+    applyDamage(world, victim, attacker, Math.min(800, dmg * victim.thorns), true, false, true, cb);
+  }
 }
 
-export function isTowerProtected(world: WorldState, tower: InternalTower): boolean {
-  return isTowerProtectedCheck(world, tower);
+/**
+ * Original `die(killer, victim)`.
+ */
+export function killUnit(
+  world: SimWorldState,
+  killer: SimUnit,
+  victim: SimUnit,
+  cb: CombatCallbacks,
+): void {
+  const isDeny = killer.team === victim.team;
+  victim.wasSeen = [cb.visible(victim, 0), cb.visible(victim, 1)];
+  let finalKiller = killer;
+  let goldReward = 0;
+  const hasRebirth = isHero(victim) && victim.rebirth > 0;
+
+  cb.expire(victim);
+  victim.shield = 0;
+  victim.stun = 0;
+  victim.slow = 0;
+  victim.recall = 0;
+  victim.challenged = 0;
+  victim.nav = null;
+  victim.challenger = null;
+  victim.anchor = null;
+  victim.trail = null;
+
+  if (isHero(victim)) {
+    if (victim === world.player) {
+      world.order = null;
+      world.hold = false;
+    }
+    victim.undo = null;
+    if (hasRebirth) {
+      victim.rebirth = 0;
+      victim.rising = true;
+      victim.respawn = 3.2;
+      victim.lastHits.clear();
+      cb.emit("rebirth", victim, victim);
+      return;
+    }
+
+    victim.deaths += 1;
+    victim.streakAtDeath = victim.streak;
+    victim.streak = 0;
+    victim.gold = Math.max(0, victim.gold - Math.min(355, 33 + victim.level * 12));
+    victim.respawn = Math.min(33, 6 + victim.level * 0.86) * world.mode.respawnScale;
+
+    const recentDamagers = [...victim.lastHits.entries()]
+      .filter(([, t]) => world.time - t <= 9)
+      .sort((a, b) => b[1] - a[1]);
+    if (!isHero(finalKiller) && recentDamagers.length > 0) {
+      finalKiller = recentDamagers[0]![0];
+    }
+    if (finalKiller.team !== 2) {
+      world.scores[finalKiller.team] += 1;
+    } else {
+      victim.neutralDeaths += 1;
+    }
+    if (isHero(finalKiller)) {
+      finalKiller.kills += 1;
+      finalKiller.streak += 1;
+      finalKiller.best = Math.max(finalKiller.best, finalKiller.streak);
+      goldReward = awardGold(
+        world,
+        finalKiller,
+        204 +
+          victim.level * 19 +
+          Math.min(800, Math.max(0, victim.streakAtDeath - 1) * 130) +
+          Math.min(95, finalKiller.streak * 11),
+      );
+      awardExperience(
+        world,
+        finalKiller,
+        161 + victim.level * 16 + Math.max(0, victim.level - finalKiller.level) * 40,
+        cb,
+      );
+    }
+    for (const [assister] of recentDamagers) {
+      if (assister !== finalKiller) {
+        assister.assists += 1;
+        awardGold(world, assister, 108);
+        awardExperience(world, assister, 113, cb);
+      }
+    }
+    victim.lastHits.clear();
+    cb.emit("kill", finalKiller, victim, {
+      amount: goldReward,
+      shutdown: victim.streakAtDeath >= 3,
+      streak: finalKiller.streak || 0,
+    });
+  } else if (isBuilding(victim)) {
+    cb.defenses();
+    if (isHero(killer)) killer.buildingsDestroyed += 1;
+    if (victim.type === "core") {
+      world.winner = (1 - victim.team) as 0 | 1;
+    } else {
+      for (const h of world.heroes) {
+        if (h.team !== victim.team) {
+          awardGold(world, h, 180);
+          awardExperience(world, h, 83, cb);
+        }
+      }
+    }
+  } else if (victim.type === "ward") {
+    if (isHero(killer)) {
+      killer.wardsKilled += 1;
+      goldReward = awardGold(world, killer, 112);
+    }
+  } else if (victim.type === "beast") {
+    if (isHero(killer)) killer.cs += 1;
+    const prevGold = killer.gold;
+    cb.neutralReward(killer, victim);
+    if (isHero(killer)) goldReward = killer.gold - prevGold;
+  } else if (isLaneCreep(victim)) {
+    if (isHero(killer)) {
+      if (isDeny) {
+        killer.denies += 1;
+      } else {
+        killer.cs += 1;
+        goldReward = awardGold(world, killer, victim.type === "ranged" ? 98 : 73);
+      }
+    }
+    for (const h of world.heroes) {
+      if (!h.dead && h.team !== victim.team && (h === killer || distSq2(h, victim) < 225)) {
+        awardExperience(world, h, isDeny ? 30 : 69, cb);
+      }
+    }
+  } else if (isHero(killer)) {
+    goldReward = awardGold(world, killer, 62);
+  }
+
+  cb.emit("death", finalKiller, victim, { denied: isDeny, amount: goldReward });
 }
 
-export function isCoreProtected(world: WorldState, core: InternalCore): boolean {
-  return isCoreProtectedCheck(world, core);
+/**
+ * Original `respawnUnit(hero)`: clears all temporary statuses while preserving `buyback`, `tide`, `runeLock`.
+ */
+export function respawnUnit(
+  _world: SimWorldState,
+  hero: SimUnit,
+  cb: CombatCallbacks,
+): void {
+  if (!hero.rising) {
+    hero.x = hero.home.x;
+    hero.z = hero.home.z;
+  }
+  hero.rising = false;
+  hero.hp = hero.maxHp;
+  hero.mp = hero.maxMp;
+  hero.dead = false;
+  hero.retreat = false;
+  hero.respawn = 0;
+  hero.turnAt = 0;
+  hero.charges = 0;
+  for (let i = 0; i < UNIT_STATUS_TIMERS.length; i++) {
+    hero[UNIT_STATUS_TIMERS[i]!] = 0;
+  }
+  for (let i = 0; i < HERO_BUFF_TIMERS.length; i++) {
+    const key = HERO_BUFF_TIMERS[i]!;
+    if (key !== "buyback" && key !== "tide" && key !== "runeLock") {
+      hero[key] = 0;
+    }
+  }
+  hero.shield = 0;
+  hero.target = null;
+  hero.threat = null;
+  hero.mission = null;
+  hero.goal = null;
+  hero.nav = null;
+  hero.bypass = null;
+  hero.undo = null;
+  hero.challenger = null;
+  hero.painter = null;
+  hero.anchor = null;
+  hero.trail = null;
+  hero.angle = hero.team === 1 ? -Math.PI / 4 : (3 * Math.PI) / 4;
+  cb.emit("spawn", hero, hero);
+}
+
+/**
+ * Helper to look up neutral creep definition cleanly.
+ */
+export function getNeutralDef(kind: number) {
+  return NEUTRAL_CREEPS[kind] ?? NEUTRAL_CREEPS[0]!;
 }

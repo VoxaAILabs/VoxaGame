@@ -1,20 +1,20 @@
 /**
- * Runespire Vale (圣符峡谷) — 93x93 Navigation Grid, A* Pathfinding & Continuous Joystick Movement
+ * Runespire Vale (圣符峡谷) — 1:1 Port of Original Spatial Tree Grid, LOS, 93×93 Nav Graph & Movement
  *
  * Pure TypeScript, zero DOM/THREE dependencies.
  */
 
+import { sampleElevationTier } from "../data/map-topology.ts";
 import type { MapTopology, ObstacleTreeDef, Vec2 } from "../types.ts";
 
-export const NAV_GRID_SIZE = 93; // [-46, 46] at 1m resolution
+export const NAV_GRID_SIZE = 93;
 export const NAV_HALF_EXTENT = 46;
-const TREE_GRID_CELL = 4;
-const TREE_GRID_MIN = -50;
-const TREE_GRID_DIM = 26; // covers [-50, 54)
-const SQRT2 = Math.SQRT2;
+const NAV_CELL_COUNT = NAV_GRID_SIZE * NAV_GRID_SIZE;
+const TREE_CELL_SIZE = 4;
+const TREE_GRID_DIM = 26;
 
 export interface DynamicObstacleCircle {
-  readonly id: number;
+  readonly id?: number;
   readonly x: number;
   readonly z: number;
   readonly radius: number;
@@ -26,7 +26,7 @@ export interface MovableBody {
   x: number;
   z: number;
   yaw: number;
-  readonly bodyRadius: number;
+  bodyRadius: number;
   currentSpeed: number;
   bypassObstacleId?: number | null;
   bypassSide?: number;
@@ -34,943 +34,645 @@ export interface MovableBody {
   bypassDirZ?: number;
 }
 
-export interface ContinuousMoveOptions {
-  readonly ignoreBypassObstacleId?: number | null;
-  /**
-   * Keep committed bypass side across ticks for steady lane-marching creeps.
-   * Defaults to false so manual joystick, chases, and neutrals prioritize direct
-   * walkable travel and never move backward along a changed direction.
-   */
-  readonly keepBypassMemory?: boolean;
+export interface NavRouteCache {
+  x: number;
+  z: number;
+  until: number;
+  route: Vec2[];
+}
+
+export interface NavUnitLike {
+  x: number;
+  z: number;
+  body: number;
+  nav: NavRouteCache | null;
 }
 
 export interface NavGrid {
-  readonly size: number;
-  readonly halfExtent: number;
-  readonly staticBlocked: Uint8Array;
+  readonly topology: MapTopology;
   readonly trees: readonly ObstacleTreeDef[];
-  readonly treeCells: readonly (readonly ObstacleTreeDef[])[];
+  readonly treeBuckets: readonly (readonly ObstacleTreeDef[])[];
+  readonly nodes: readonly Vec2[];
+  readonly walkable: Uint8Array;
+  readonly reachable: Uint8Array;
+  readonly neighbors: readonly (readonly number[])[];
 }
 
 function clamp(v: number, lo: number, hi: number): number {
-  return Math.min(hi, Math.max(lo, v));
+  return v < lo ? lo : v > hi ? hi : v;
 }
 
-function worldToGrid(coord: number): number {
-  return clamp(Math.round(coord + NAV_HALF_EXTENT), 0, NAV_GRID_SIZE - 1);
+export function distSq2(a: Vec2, b: Vec2): number {
+  return (a.x - b.x) ** 2 + (a.z - b.z) ** 2;
 }
 
-function gridToWorld(idx: number): number {
-  return idx - NAV_HALF_EXTENT;
-}
-
-function treeCellCoord(coord: number): number {
-  return clamp(Math.floor((coord - TREE_GRID_MIN) / TREE_GRID_CELL), 0, TREE_GRID_DIM - 1);
-}
-
-export function createNavGrid(topology: MapTopology): NavGrid {
-  const staticBlocked = new Uint8Array(NAV_GRID_SIZE * NAV_GRID_SIZE);
-  const treeBuckets: ObstacleTreeDef[][] = Array.from(
-    { length: TREE_GRID_DIM * TREE_GRID_DIM },
-    () => [],
-  );
-
-  for (const tree of topology.trees) {
-    const cx = treeCellCoord(tree.x);
-    const cz = treeCellCoord(tree.z);
-    treeBuckets[cz * TREE_GRID_DIM + cx]!.push(tree);
-
-    const padR = tree.radius + 0.38;
-    const minIx = worldToGrid(tree.x - padR);
-    const maxIx = worldToGrid(tree.x + padR);
-    const minIz = worldToGrid(tree.z - padR);
-    const maxIz = worldToGrid(tree.z + padR);
-    const rSq = padR * padR;
-    for (let iz = minIz; iz <= maxIz; iz++) {
-      const wz = gridToWorld(iz);
-      for (let ix = minIx; ix <= maxIx; ix++) {
-        const wx = gridToWorld(ix);
-        const dx = wx - tree.x;
-        const dz = wz - tree.z;
-        if (dx * dx + dz * dz <= rSq) {
-          staticBlocked[iz * NAV_GRID_SIZE + ix] = 1;
-        }
-      }
-    }
-  }
-
-  // Keep fountains and core spawn plazas clear
-  for (const fountain of topology.fountains) {
-    const minIx = worldToGrid(fountain.position.x - 4);
-    const maxIx = worldToGrid(fountain.position.x + 4);
-    const minIz = worldToGrid(fountain.position.z - 4);
-    const maxIz = worldToGrid(fountain.position.z + 4);
-    for (let iz = minIz; iz <= maxIz; iz++) {
-      for (let ix = minIx; ix <= maxIx; ix++) {
-        staticBlocked[iz * NAV_GRID_SIZE + ix] = 0;
-      }
-    }
-  }
-
-  return {
-    size: NAV_GRID_SIZE,
-    halfExtent: NAV_HALF_EXTENT,
-    staticBlocked,
-    trees: topology.trees,
-    treeCells: treeBuckets,
-  };
+export function dist2(a: Vec2, b: Vec2): number {
+  return Math.hypot(a.x - b.x, a.z - b.z);
 }
 
 /**
- * Checks if a circle of `radius` at `(x, z)` collides with map bounds, trees, or living buildings.
+ * Squared distance from point (px, pz) to line segment [a, b].
  */
-export function isPositionBlocked(
-  nav: NavGrid,
-  x: number,
-  z: number,
-  radius: number,
-  buildings?: readonly DynamicObstacleCircle[],
-): boolean {
-  const limit = nav.halfExtent - radius;
-  if (x < -limit || x > limit || z < -limit || z > limit) {
-    return true;
-  }
-
-  const minCx = treeCellCoord(x - radius - 1.2);
-  const maxCx = treeCellCoord(x + radius + 1.2);
-  const minCz = treeCellCoord(z - radius - 1.2);
-  const maxCz = treeCellCoord(z + radius + 1.2);
-
-  for (let cz = minCz; cz <= maxCz; cz++) {
-    for (let cx = minCx; cx <= maxCx; cx++) {
-      const bucket = nav.treeCells[cz * TREE_GRID_DIM + cx]!;
-      for (let i = 0; i < bucket.length; i++) {
-        const tree = bucket[i]!;
-        const minDist = radius + tree.radius * 0.88;
-        const dx = x - tree.x;
-        const dz = z - tree.z;
-        if (dx * dx + dz * dz < minDist * minDist) {
-          return true;
-        }
-      }
-    }
-  }
-
-  if (buildings) {
-    for (let i = 0; i < buildings.length; i++) {
-      const b = buildings[i]!;
-      if (!b.alive) continue;
-      const minDist = radius + b.radius;
-      const dx = x - b.x;
-      const dz = z - b.z;
-      if (dx * dx + dz * dz < minDist * minDist) {
-        return true;
-      }
-    }
-  }
-
-  return false;
+export function pointToSegmentDistSq(px: number, pz: number, a: Vec2, b: Vec2): number {
+  const dx = b.x - a.x;
+  const dz = b.z - a.z;
+  const lenSq = dx * dx + dz * dz;
+  const t = lenSq < 1e-6 ? 0 : clamp(((px - a.x) * dx + (pz - a.z) * dz) / lenSq, 0, 1);
+  return (px - a.x - dx * t) ** 2 + (pz - a.z - dz * t) ** 2;
 }
 
-function isCellBlocked(
-  nav: NavGrid,
-  ix: number,
-  iz: number,
-  buildings?: readonly DynamicObstacleCircle[],
-): boolean {
-  if (ix < 0 || ix >= NAV_GRID_SIZE || iz < 0 || iz >= NAV_GRID_SIZE) return true;
-  if (nav.staticBlocked[iz * NAV_GRID_SIZE + ix] === 1) return true;
-  if (buildings) {
-    const wx = gridToWorld(ix);
-    const wz = gridToWorld(iz);
-    for (let i = 0; i < buildings.length; i++) {
-      const b = buildings[i]!;
-      if (!b.alive) continue;
-      const r = b.radius + 0.45;
-      const dx = wx - b.x;
-      const dz = wz - b.z;
-      if (dx * dx + dz * dz < r * r) return true;
-    }
+function treeBucketCoord(v: number): number {
+  return clamp(Math.floor((v + 50) / TREE_CELL_SIZE), 0, TREE_GRID_DIM - 1);
+}
+
+export function getTreesAt(nav: NavGrid, x: number, z: number): readonly ObstacleTreeDef[] {
+  return nav.treeBuckets[treeBucketCoord(x) + TREE_GRID_DIM * treeBucketCoord(z)]!;
+}
+
+/**
+ * Original `xa(x, z, pad)`: tests whether point overlaps any tree trunk (+ padding).
+ */
+export function hitsTree(nav: NavGrid, x: number, z: number, pad = 0): boolean {
+  const list = getTreesAt(nav, x, z);
+  for (let i = 0; i < list.length; i++) {
+    const t = list[i]!;
+    if ((x - t.x) ** 2 + (z - t.z) ** 2 < (t.radius + pad) ** 2) return true;
   }
   return false;
 }
 
-function findNearestWalkableCell(
-  nav: NavGrid,
-  startIx: number,
-  startIz: number,
-  buildings?: readonly DynamicObstacleCircle[],
-): [number, number] {
-  if (!isCellBlocked(nav, startIx, startIz, buildings)) {
-    return [startIx, startIz];
+/**
+ * Original `tm(pt)`: checks whether a unit is near woodland trees (Oakveil E passive 2x regen).
+ */
+export function isNearTree(nav: NavGrid, pt: Vec2): boolean {
+  const list = getTreesAt(nav, pt.x, pt.z);
+  for (let i = 0; i < list.length; i++) {
+    const t = list[i]!;
+    if (distSq2(pt, t) < (t.radius + 2.2) ** 2) return true;
   }
-  for (let r = 1; r <= 8; r++) {
-    for (let dz = -r; dz <= r; dz++) {
-      for (let dx = -r; dx <= r; dx++) {
-        if (Math.abs(dx) !== r && Math.abs(dz) !== r) continue;
-        const nx = startIx + dx;
-        const nz = startIz + dz;
-        if (!isCellBlocked(nav, nx, nz, buildings)) {
-          return [nx, nz];
-        }
-      }
-    }
-  }
-  return [startIx, startIz];
+  return false;
 }
 
 /**
- * Checks whether a straight segment between two world coordinates is clear of static & building obstacles.
+ * Original `em(unit)`: 3-iteration tree collision pushout.
  */
-export function hasWalkableLine(
-  nav: NavGrid,
-  ax: number,
-  az: number,
-  bx: number,
-  bz: number,
-  bodyRadius = 0.55,
-  buildings?: readonly DynamicObstacleCircle[],
-): boolean {
-  const dx = bx - ax;
-  const dz = bz - az;
-  const dist = Math.hypot(dx, dz);
-  if (dist < 0.2) return true;
-  const steps = Math.max(1, Math.ceil(dist / 0.48));
-  for (let i = 1; i <= steps; i++) {
-    const t = i / steps;
-    if (isPositionBlocked(nav, ax + dx * t, az + dz * t, bodyRadius, buildings)) {
-      return false;
+export function pushOutOfTrees(nav: NavGrid, unit: { x: number; z: number; body: number }): void {
+  const capBody = Math.min(unit.body, 0.72);
+  for (let iter = 0; iter < 6; iter++) {
+    let pushed = false;
+    const list = getTreesAt(nav, unit.x, unit.z);
+    for (let i = 0; i < list.length; i++) {
+      const t = list[i]!;
+      const dx = unit.x - t.x;
+      const dz = unit.z - t.z;
+      const minD = t.radius + capBody;
+      const d2 = dx * dx + dz * dz;
+      if (d2 >= minD * minD - 1e-4) continue;
+      const scale = (minD + 1e-3) / (Math.sqrt(d2) || 1);
+      unit.x = t.x + (dx || 1e-4) * scale;
+      unit.z = t.z + dz * scale;
+      pushed = true;
+    }
+    if (!pushed) break;
+  }
+}
+
+/**
+ * Original `mr(a, b, pad)`: exact segment line-of-sight / clearance check against trees.
+ */
+export function hasTreeClearance(nav: NavGrid, a: Vec2, b: Vec2, pad = 0): boolean {
+  const dx = b.x - a.x;
+  const dz = b.z - a.z;
+  const steps = Math.max(1, Math.ceil(Math.max(Math.abs(dx), Math.abs(dz)) / 3));
+  let prevBucket: readonly ObstacleTreeDef[] | null = null;
+  for (let i = 0; i <= steps; i++) {
+    const bucket = getTreesAt(nav, a.x + (dx * i) / steps, a.z + (dz * i) / steps);
+    if (bucket !== prevBucket) {
+      prevBucket = bucket;
+      for (let k = 0; k < bucket.length; k++) {
+        const t = bucket[k]!;
+        if (pointToSegmentDistSq(t.x, t.z, a, b) < (t.radius + pad) ** 2 - 2e-4) {
+          return false;
+        }
+      }
     }
   }
   return true;
 }
 
-interface HeapNode {
-  readonly idx: number;
-  readonly f: number;
+/**
+ * Original `yo(viewer, target)`: elevation-aware + tree-LOS vision test.
+ */
+export function canUnitSeePoint(
+  nav: NavGrid,
+  viewer: { x: number; z: number; vision: number; type: string },
+  target: Vec2,
+): boolean {
+  const d2 = distSq2(viewer, target);
+  if (d2 > viewer.vision * viewer.vision) return false;
+  if (d2 < 2.8 * 2.8) return true;
+  if (
+    d2 > 5.35 * 5.35 &&
+    viewer.type !== "ward" &&
+    viewer.type !== "tower" &&
+    viewer.type !== "core" &&
+    sampleElevationTier(viewer.x, viewer.z) < sampleElevationTier(target.x, target.z)
+  ) {
+    return false;
+  }
+  return hasTreeClearance(nav, viewer, target, 0);
 }
 
-class MinHeap {
-  private readonly data: HeapNode[] = [];
-
-  get length(): number {
-    return this.data.length;
-  }
-
-  push(node: HeapNode): void {
-    this.data.push(node);
-    let i = this.data.length - 1;
-    while (i > 0) {
-      const p = (i - 1) >> 1;
-      if (this.compare(this.data[i]!, this.data[p]!) >= 0) break;
-      const tmp = this.data[i]!;
-      this.data[i] = this.data[p]!;
-      this.data[p] = tmp;
-      i = p;
-    }
-  }
-
-  pop(): HeapNode | undefined {
-    if (this.data.length === 0) return undefined;
-    const top = this.data[0]!;
-    const last = this.data.pop()!;
-    if (this.data.length > 0) {
-      this.data[0] = last;
-      let i = 0;
-      const n = this.data.length;
-      while (true) {
-        const l = i * 2 + 1;
-        const r = l + 1;
-        let smallest = i;
-        if (l < n && this.compare(this.data[l]!, this.data[smallest]!) < 0) smallest = l;
-        if (r < n && this.compare(this.data[r]!, this.data[smallest]!) < 0) smallest = r;
-        if (smallest === i) break;
-        const tmp = this.data[i]!;
-        this.data[i] = this.data[smallest]!;
-        this.data[smallest] = tmp;
-        i = smallest;
-      }
-    }
-    return top;
-  }
-
-  private compare(a: HeapNode, b: HeapNode): number {
-    if (a.f !== b.f) return a.f - b.f;
-    return a.idx - b.idx;
-  }
+function navNodeIdx(x: number, z: number): number {
+  const gx = clamp(Math.round(x), -NAV_HALF_EXTENT, NAV_HALF_EXTENT) + NAV_HALF_EXTENT;
+  const gz = clamp(Math.round(z), -NAV_HALF_EXTENT, NAV_HALF_EXTENT) + NAV_HALF_EXTENT;
+  return gx + NAV_GRID_SIZE * gz;
 }
 
-const DIRS: readonly (readonly [number, number, number])[] = [
-  [1, 0, 1],
-  [-1, 0, 1],
-  [0, 1, 1],
-  [0, -1, 1],
-  [1, 1, SQRT2],
-  [1, -1, SQRT2],
-  [-1, 1, SQRT2],
-  [-1, -1, SQRT2],
-];
+const navCache = new WeakMap<MapTopology, NavGrid>();
 
 /**
- * Computes an A* path across the 93x93 navigation grid, followed by raycast string-pulling smoothing.
+ * Builds (and caches per topology) the exact 93×93 connected nav graph (`Xn`, `If`, `gp`, `aa`).
  */
+export function createNavGrid(topology: MapTopology): NavGrid {
+  const cached = navCache.get(topology);
+  if (cached) return cached;
+
+  const treeBuckets: ObstacleTreeDef[][] = Array.from(
+    { length: TREE_GRID_DIM * TREE_GRID_DIM },
+    () => [],
+  );
+  for (let i = 0; i < topology.trees.length; i++) {
+    const t = topology.trees[i]!;
+    const x0 = treeBucketCoord(t.x - 2.4);
+    const x1 = treeBucketCoord(t.x + 2.4);
+    const z0 = treeBucketCoord(t.z - 2.4);
+    const z1 = treeBucketCoord(t.z + 2.4);
+    for (let bx = x0; bx <= x1; bx++) {
+      for (let bz = z0; bz <= z1; bz++) {
+        treeBuckets[bx + TREE_GRID_DIM * bz]!.push(t);
+      }
+    }
+  }
+
+  const nodes: Vec2[] = Array.from({ length: NAV_CELL_COUNT }, (_, idx) => ({
+    x: (idx % NAV_GRID_SIZE) - NAV_HALF_EXTENT,
+    z: Math.floor(idx / NAV_GRID_SIZE) - NAV_HALF_EXTENT,
+  }));
+
+  const stubNav: NavGrid = {
+    topology,
+    trees: topology.trees,
+    treeBuckets,
+    nodes,
+    walkable: new Uint8Array(NAV_CELL_COUNT),
+    reachable: new Uint8Array(NAV_CELL_COUNT),
+    neighbors: [],
+  };
+
+  for (let i = 0; i < NAV_CELL_COUNT; i++) {
+    const n = nodes[i]!;
+    stubNav.walkable[i] = hitsTree(stubNav, n.x, n.z, 0.78) ? 0 : 1;
+  }
+
+  const offsets = [-1, 1, NAV_GRID_SIZE, -NAV_GRID_SIZE, NAV_GRID_SIZE + 1, NAV_GRID_SIZE - 1, 1 - NAV_GRID_SIZE, -NAV_GRID_SIZE - 1];
+  const neighbors: number[][] = nodes.map((n, idx) => {
+    if (!stubNav.walkable[idx]) return [];
+    const list: number[] = [];
+    for (let k = 0; k < offsets.length; k++) {
+      const nb = idx + offsets[k]!;
+      if (nb < 0 || nb >= NAV_CELL_COUNT || !stubNav.walkable[nb]) continue;
+      const rn = nodes[nb]!;
+      if (Math.abs(n.x - rn.x) <= 1 && hasTreeClearance(stubNav, n, rn, 0.74)) {
+        list.push(nb);
+      }
+    }
+    return list;
+  });
+
+  // BFS flood-fill from (0, 0) to guarantee a single connected navigable component (`aa`)
+  const reachable = stubNav.reachable;
+  const centerIdx = navNodeIdx(0, 0);
+  const queue: number[] = [centerIdx];
+  reachable[centerIdx] = 1;
+  for (let q = 0; q < queue.length; q++) {
+    const cur = queue[q]!;
+    const adj = neighbors[cur]!;
+    for (let k = 0; k < adj.length; k++) {
+      const nb = adj[k]!;
+      if (!reachable[nb]) {
+        reachable[nb] = 1;
+        queue.push(nb);
+      }
+    }
+  }
+
+  const grid: NavGrid = {
+    topology,
+    trees: topology.trees,
+    treeBuckets,
+    nodes,
+    walkable: stubNav.walkable,
+    reachable,
+    neighbors,
+  };
+  navCache.set(topology, grid);
+  return grid;
+}
+
+/**
+ * Original `Gl(pt, needLos, clearance)`: nearest reachable nav node.
+ */
+export function findNearestNavNode(
+  nav: NavGrid,
+  pt: Vec2,
+  needLos = false,
+  clearance = 0.58,
+): number {
+  let bestIdx = -1;
+  let bestDistSq = Infinity;
+  const rx = Math.round(pt.x);
+  const rz = Math.round(pt.z);
+  for (let ring = 0; ring <= 14; ring++) {
+    const xLo = Math.max(-NAV_HALF_EXTENT, rx - ring);
+    const xHi = Math.min(NAV_HALF_EXTENT, rx + ring);
+    const zLo = Math.max(-NAV_HALF_EXTENT, rz - ring);
+    const zHi = Math.min(NAV_HALF_EXTENT, rz + ring);
+    for (let gx = xLo; gx <= xHi; gx++) {
+      for (let gz = zLo; gz <= zHi; gz++) {
+        if (Math.max(Math.abs(gx - rx), Math.abs(gz - rz)) !== ring) continue;
+        const idx = gx + NAV_HALF_EXTENT + NAV_GRID_SIZE * (gz + NAV_HALF_EXTENT);
+        if (!nav.reachable[idx]) continue;
+        const node = nav.nodes[idx]!;
+        const d2 = distSq2(pt, node);
+        if (d2 < bestDistSq && (!needLos || hasTreeClearance(nav, pt, node, clearance))) {
+          bestIdx = idx;
+          bestDistSq = d2;
+        }
+      }
+    }
+    if (bestDistSq <= (ring + 0.5) ** 2) break;
+  }
+  return bestIdx;
+}
+
+/**
+ * Original `hc(x, z, pad)`: snaps a world point to the nearest reachable open position.
+ */
+export function snapSafePoint(nav: NavGrid, x: number, z: number, pad = 0.61): Vec2 {
+  const pt: Vec2 = { x: clamp(x, -NAV_HALF_EXTENT, NAV_HALF_EXTENT), z: clamp(z, -NAV_HALF_EXTENT, NAV_HALF_EXTENT) };
+  const idx = navNodeIdx(pt.x, pt.z);
+  if (
+    (!hitsTree(nav, pt.x, pt.z, pad) &&
+      nav.reachable[idx] &&
+      hasTreeClearance(nav, pt, nav.nodes[idx]!, pad)) ||
+    (!hitsTree(nav, pt.x, pt.z, pad) && findNearestNavNode(nav, pt, true, pad) >= 0)
+  ) {
+    return pt;
+  }
+  const near = findNearestNavNode(nav, pt, false, pad);
+  return near >= 0 ? nav.nodes[near]! : pt;
+}
+
+/**
+ * Original `ea(from, to, maxDist)`: furthest valid dash/blink/knockback landing spot.
+ */
+export function findDashDestination(nav: NavGrid, from: Vec2, to: Vec2, maxDist: number): Vec2 {
+  const dist = Math.hypot(to.x - from.x, to.z - from.z);
+  if (dist < 1e-6) return { x: from.x, z: from.z };
+  const ux = (to.x - from.x) / dist;
+  const uz = (to.z - from.z) / dist;
+  for (let d = Math.min(maxDist, dist); d > 0.05; d -= 0.2) {
+    const px = clamp(from.x + ux * d, -NAV_HALF_EXTENT, NAV_HALF_EXTENT);
+    const pz = clamp(from.z + uz * d, -NAV_HALF_EXTENT, NAV_HALF_EXTENT);
+    if (!hitsTree(nav, px, pz, 0.62) && nav.reachable[navNodeIdx(px, pz)]) {
+      return { x: px, z: pz };
+    }
+  }
+  return { x: from.x, z: from.z };
+}
+
+// Reusable A* scratch buffers (zero allocations per pathfind)
+const aStarF = new Float64Array(NAV_CELL_COUNT);
+const aStarG = new Float64Array(NAV_CELL_COUNT);
+const aStarParent = new Int32Array(NAV_CELL_COUNT);
+const aStarState = new Uint8Array(NAV_CELL_COUNT);
+
+/**
+ * Original `nm(from, to, clearance)`: A* on 93×93 connected graph + greedy string-pulling.
+ */
+export function findNavRoute(nav: NavGrid, from: Vec2, to: Vec2, clearance: number): Vec2[] {
+  const start = findNearestNavNode(nav, from, true, clearance);
+  const goal = findNearestNavNode(nav, to, true, clearance);
+  if (start < 0 || goal < 0) return [];
+
+  const open: number[] = [start];
+  aStarState.fill(0);
+  aStarState[start] = 1;
+  aStarParent[start] = -1;
+  aStarG[start] = 0;
+  aStarF[start] = 0;
+
+  while (open.length > 0) {
+    let bestPos = 0;
+    for (let i = 1; i < open.length; i++) {
+      if (aStarF[open[i]!]! < aStarF[open[bestPos]!]!) bestPos = i;
+    }
+    const cur = open[bestPos]!;
+    open[bestPos] = open[open.length - 1]!;
+    open.pop();
+    aStarState[cur] = 2;
+
+    if (cur === goal) {
+      const rev: Vec2[] = [to];
+      for (let p = cur; p >= 0; p = aStarParent[p]!) {
+        rev.push(nav.nodes[p]!);
+      }
+      const smoothed: Vec2[] = [];
+      let anchor = from;
+      for (let p = rev.length - 1; p >= 0; ) {
+        let furthest = 0;
+        while (furthest < p && !hasTreeClearance(nav, anchor, rev[furthest]!, clearance)) {
+          furthest++;
+        }
+        anchor = rev[furthest]!;
+        smoothed.push(anchor);
+        p = furthest - 1;
+      }
+      return smoothed;
+    }
+
+    const adj = nav.neighbors[cur]!;
+    const curNode = nav.nodes[cur]!;
+    const goalNode = nav.nodes[goal]!;
+    for (let k = 0; k < adj.length; k++) {
+      const nb = adj[k]!;
+      if (aStarState[nb] === 2) continue;
+      const nbNode = nav.nodes[nb]!;
+      const stepCost = distSq2(curNode, nbNode) === 2 ? Math.SQRT2 : 1;
+      const nextG = aStarG[cur]! + stepCost;
+      if (aStarState[nb] && aStarG[nb]! <= nextG + 1e-4) continue;
+      aStarParent[nb] = cur;
+      aStarG[nb] = nextG;
+      aStarF[nb] = nextG + Math.sqrt(distSq2(nbNode, goalNode));
+      if (!aStarState[nb]) {
+        aStarState[nb] = 1;
+        open.push(nb);
+      }
+    }
+  }
+  return [];
+}
+
+/**
+ * Original `im(unit, goal, time)`: cached waypoint navigation with shortcut shifting.
+ */
+export function resolveNavStep(nav: NavGrid, unit: NavUnitLike, goal: Vec2, time: number): Vec2 {
+  const clearance = Math.min(0.69, unit.body);
+  if (hasTreeClearance(nav, unit, goal, clearance)) {
+    unit.nav = null;
+    return goal;
+  }
+  const cached = unit.nav;
+  if (!cached || distSq2(goal, cached) > 2.25 || time >= cached.until) {
+    const safeGoal = snapSafePoint(nav, goal.x, goal.z, clearance + 0.01);
+    const route = findNavRoute(nav, unit, safeGoal, clearance);
+    unit.nav = {
+      x: goal.x,
+      z: goal.z,
+      until: time + (route.length > 0 ? 1.6 : 0.36),
+      route,
+    };
+  }
+  const activeNav = unit.nav;
+  if (!activeNav) return goal;
+  const route = activeNav.route;
+  while (
+    route.length > 1 &&
+    (distSq2(unit, route[0]!) < 0.14 || hasTreeClearance(nav, unit, route[1]!, clearance))
+  ) {
+    route.shift();
+  }
+  return route[0] ?? goal;
+}
+
+// ---------------------------------------------------------------------------
+// Backward-compatible public helpers exported from `src/sim/index.ts`
+// ---------------------------------------------------------------------------
+
+export function isPositionBlocked(
+  nav: NavGrid,
+  x: number,
+  z: number,
+  bodyRadius: number,
+  buildings: readonly DynamicObstacleCircle[] = [],
+): boolean {
+  const limit = nav.topology.playableHalfExtent;
+  if (Math.abs(x) > limit || Math.abs(z) > limit) return true;
+  if (hitsTree(nav, x, z, Math.min(bodyRadius, 0.72) - 0.02)) return true;
+  for (let i = 0; i < buildings.length; i++) {
+    const b = buildings[i]!;
+    if (!b.alive) continue;
+    const minD = b.radius + bodyRadius - 0.02;
+    if ((x - b.x) ** 2 + (z - b.z) ** 2 < minD * minD) return true;
+  }
+  return false;
+}
+
+export function hasWalkableLine(
+  nav: NavGrid,
+  x0: number,
+  z0: number,
+  x1: number,
+  z1: number,
+  bodyRadius: number,
+  buildings: readonly DynamicObstacleCircle[] = [],
+): boolean {
+  const a: Vec2 = { x: x0, z: z0 };
+  const b: Vec2 = { x: x1, z: z1 };
+  if (!hasTreeClearance(nav, a, b, Math.min(bodyRadius, 0.69))) return false;
+  for (let i = 0; i < buildings.length; i++) {
+    const o = buildings[i]!;
+    if (!o.alive) continue;
+    const r = o.radius + bodyRadius * 0.85;
+    if (pointToSegmentDistSq(o.x, o.z, a, b) < r * r) return false;
+  }
+  return true;
+}
+
 export function findPath(
   nav: NavGrid,
   startX: number,
   startZ: number,
   goalX: number,
   goalZ: number,
-  bodyRadius = 0.55,
-  buildings?: readonly DynamicObstacleCircle[],
+  bodyRadius: number,
+  _buildings: readonly DynamicObstacleCircle[] = [],
 ): Vec2[] {
-  const safeGoal = resolveSafePosition(nav, goalX, goalZ, bodyRadius, buildings);
-  if (hasWalkableLine(nav, startX, startZ, safeGoal.x, safeGoal.z, bodyRadius, buildings)) {
+  const clearance = Math.min(0.69, Math.max(0.45, bodyRadius));
+  const safeGoal = snapSafePoint(nav, goalX, goalZ, clearance + 0.01);
+  if (hasTreeClearance(nav, { x: startX, z: startZ }, safeGoal, clearance)) {
     return [safeGoal];
   }
-
-  const [sx, sz] = findNearestWalkableCell(nav, worldToGrid(startX), worldToGrid(startZ), buildings);
-  const [gx, gz] = findNearestWalkableCell(nav, worldToGrid(safeGoal.x), worldToGrid(safeGoal.z), buildings);
-
-  const startIdx = sz * NAV_GRID_SIZE + sx;
-  const goalIdx = gz * NAV_GRID_SIZE + gx;
-  if (startIdx === goalIdx) {
-    return [safeGoal];
-  }
-
-  const total = NAV_GRID_SIZE * NAV_GRID_SIZE;
-  const gScore = new Float32Array(total);
-  gScore.fill(1e9);
-  const cameFrom = new Int32Array(total);
-  cameFrom.fill(-1);
-  const closed = new Uint8Array(total);
-
-  const heap = new MinHeap();
-  gScore[startIdx] = 0;
-  heap.push({ idx: startIdx, f: Math.hypot(gx - sx, gz - sz) });
-
-  let bestIdx = startIdx;
-  let bestH = Math.hypot(gx - sx, gz - sz);
-  let expanded = 0;
-  const maxExpand = 2600;
-
-  while (heap.length > 0 && expanded < maxExpand) {
-    const cur = heap.pop()!;
-    const idx = cur.idx;
-    if (closed[idx] === 1) continue;
-    closed[idx] = 1;
-    expanded++;
-
-    if (idx === goalIdx) {
-      bestIdx = goalIdx;
-      break;
-    }
-
-    const cx = idx % NAV_GRID_SIZE;
-    const cz = (idx - cx) / NAV_GRID_SIZE;
-    const curG = gScore[idx]!;
-
-    const curH = Math.hypot(gx - cx, gz - cz);
-    if (curH < bestH) {
-      bestH = curH;
-      bestIdx = idx;
-    }
-
-    for (let d = 0; d < DIRS.length; d++) {
-      const [dx, dz, cost] = DIRS[d]!;
-      const nx = cx + dx;
-      const nz = cz + dz;
-      if (isCellBlocked(nav, nx, nz, buildings)) continue;
-      // Prevent corner cutting on diagonal moves
-      if (
-        dx !== 0 &&
-        dz !== 0 &&
-        (isCellBlocked(nav, cx + dx, cz, buildings) || isCellBlocked(nav, cx, cz + dz, buildings))
-      ) {
-        continue;
-      }
-      const nIdx = nz * NAV_GRID_SIZE + nx;
-      if (closed[nIdx] === 1) continue;
-      const tentativeG = curG + cost;
-      if (tentativeG < gScore[nIdx]!) {
-        cameFrom[nIdx] = idx;
-        gScore[nIdx] = tentativeG;
-        const h = Math.hypot(gx - nx, gz - nz);
-        heap.push({ idx: nIdx, f: tentativeG + h });
-      }
-    }
-  }
-
-  const rawPoints: Vec2[] = [];
-  let trace = bestIdx;
-  while (trace !== -1 && trace !== startIdx) {
-    const tx = trace % NAV_GRID_SIZE;
-    const tz = (trace - tx) / NAV_GRID_SIZE;
-    rawPoints.push({ x: gridToWorld(tx), z: gridToWorld(tz) });
-    trace = cameFrom[trace]!;
-  }
-  rawPoints.reverse();
-  if (bestIdx === goalIdx && rawPoints.length > 0) {
-    rawPoints[rawPoints.length - 1] = safeGoal;
-  } else if (rawPoints.length === 0) {
-    return [safeGoal];
-  }
-
-  return smoothPath(nav, { x: startX, z: startZ }, rawPoints, bodyRadius, buildings);
+  const route = findNavRoute(nav, { x: startX, z: startZ }, safeGoal, clearance);
+  return route.length > 0 ? route : [safeGoal];
 }
 
-/**
- * Raycast string-pulling smoothing to remove zigzag grid artifacts.
- */
 export function smoothPath(
   nav: NavGrid,
-  origin: Vec2,
-  waypoints: readonly Vec2[],
-  bodyRadius = 0.55,
-  buildings?: readonly DynamicObstacleCircle[],
+  path: readonly Vec2[],
+  bodyRadius: number,
+  buildings: readonly DynamicObstacleCircle[] = [],
 ): Vec2[] {
-  if (waypoints.length <= 1) return [...waypoints];
-  const smoothed: Vec2[] = [];
-  let anchor = origin;
-  let i = 0;
-
-  while (i < waypoints.length) {
-    let farthest = i;
-    for (let j = waypoints.length - 1; j > i; j--) {
-      const candidate = waypoints[j]!;
-      if (hasWalkableLine(nav, anchor.x, anchor.z, candidate.x, candidate.z, bodyRadius, buildings)) {
-        farthest = j;
-        break;
-      }
+  if (path.length <= 2) return [...path];
+  const out: Vec2[] = [path[0]!];
+  let idx = 0;
+  while (idx < path.length - 1) {
+    let furthest = path.length - 1;
+    while (furthest > idx + 1) {
+      const a = path[idx]!;
+      const b = path[furthest]!;
+      if (hasWalkableLine(nav, a.x, a.z, b.x, b.z, bodyRadius, buildings)) break;
+      furthest--;
     }
-    const nextPt = waypoints[farthest]!;
-    smoothed.push(nextPt);
-    anchor = nextPt;
-    i = farthest + 1;
+    out.push(path[furthest]!);
+    idx = furthest;
   }
-
-  return smoothed;
+  return out;
 }
 
-/**
- * Resolves any target position (from blinks, dashes, knockbacks, summons) to a valid non-overlapping point.
- */
 export function resolveSafePosition(
   nav: NavGrid,
   x: number,
   z: number,
-  radius: number,
-  buildings?: readonly DynamicObstacleCircle[],
+  bodyRadius: number,
+  buildings: readonly DynamicObstacleCircle[] = [],
 ): Vec2 {
-  const limit = nav.halfExtent - radius;
-  let cx = clamp(Number.isFinite(x) ? x : 0, -limit, limit);
-  let cz = clamp(Number.isFinite(z) ? z : 0, -limit, limit);
-
-  if (!isPositionBlocked(nav, cx, cz, radius, buildings)) {
-    return { x: cx, z: cz };
-  }
-
-  // Iterative circle pushout first for minimal displacement
-  for (let iter = 0; iter < 4; iter++) {
-    let pushed = false;
-    const minCx = treeCellCoord(cx - radius - 1.2);
-    const maxCx = treeCellCoord(cx + radius + 1.2);
-    const minCz = treeCellCoord(cz - radius - 1.2);
-    const maxCz = treeCellCoord(cz + radius + 1.2);
-
-    for (let czIdx = minCz; czIdx <= maxCz; czIdx++) {
-      for (let cxIdx = minCx; cxIdx <= maxCx; cxIdx++) {
-        const bucket = nav.treeCells[czIdx * TREE_GRID_DIM + cxIdx]!;
-        for (let i = 0; i < bucket.length; i++) {
-          const tree = bucket[i]!;
-          const minDist = radius + tree.radius * 0.88 + 0.04;
-          const dx = cx - tree.x;
-          const dz = cz - tree.z;
-          const dSq = dx * dx + dz * dz;
-          if (dSq < minDist * minDist) {
-            const d = Math.sqrt(dSq);
-            const nx = d > 1e-5 ? dx / d : 1;
-            const nz = d > 1e-5 ? dz / d : 0;
-            cx = clamp(tree.x + nx * minDist, -limit, limit);
-            cz = clamp(tree.z + nz * minDist, -limit, limit);
-            pushed = true;
-          }
-        }
-      }
-    }
-
-    if (buildings) {
-      for (let i = 0; i < buildings.length; i++) {
-        const b = buildings[i]!;
-        if (!b.alive) continue;
-        const minDist = radius + b.radius + 0.04;
-        const dx = cx - b.x;
-        const dz = cz - b.z;
-        const dSq = dx * dx + dz * dz;
-        if (dSq < minDist * minDist) {
-          const d = Math.sqrt(dSq);
-          const nx = d > 1e-5 ? dx / d : 1;
-          const nz = d > 1e-5 ? dz / d : 0;
-          cx = clamp(b.x + nx * minDist, -limit, limit);
-          cz = clamp(b.z + nz * minDist, -limit, limit);
-          pushed = true;
-        }
-      }
-    }
-
-    if (!pushed || !isPositionBlocked(nav, cx, cz, radius, buildings)) {
-      return { x: cx, z: cz };
-    }
-  }
-
-  // Spiral search fallback
-  for (let dist = 0.6; dist <= 6.0; dist += 0.6) {
-    for (let a = 0; a < 12; a++) {
-      const ang = (a / 12) * Math.PI * 2;
-      const tx = clamp(x + Math.cos(ang) * dist, -limit, limit);
-      const tz = clamp(z + Math.sin(ang) * dist, -limit, limit);
-      if (!isPositionBlocked(nav, tx, tz, radius, buildings)) {
-        return { x: tx, z: tz };
-      }
-    }
-  }
-
-  return { x: cx, z: cz };
-}
-
-const SLIDE_ANGLES_RAD: readonly number[] = [
-  0.42,
-  -0.42,
-  0.84,
-  -0.84,
-  1.22,
-  -1.22,
-  1.52,
-  -1.52,
-  1.72,
-  -1.72,
-];
-
-function computeCircularBypassDirection(
-  unit: MovableBody,
-  startX: number,
-  startZ: number,
-  dirX: number,
-  dirZ: number,
-  buildings: readonly DynamicObstacleCircle[],
-  ignoreObstacleId?: number | null,
-  keepBypassMemory = false,
-): { readonly dirX: number; readonly dirZ: number; readonly altDirX: number; readonly altDirZ: number; readonly obstacleId: number } | null {
-  const r = unit.bodyRadius;
-  const perpX = -dirZ;
-  const perpZ = dirX;
-
-  let nearest: DynamicObstacleCircle | null = null;
-  let nearestFwd = Infinity;
-  let nearestObsSide = 0;
-  let nearestToX = 0;
-  let nearestToZ = 0;
-  let nearestDist = 0;
-  let nearestAvoidR = 0;
-
+  const pt = snapSafePoint(nav, x, z, Math.min(0.61, bodyRadius));
+  const tmp = { x: pt.x, z: pt.z, body: bodyRadius };
   for (let i = 0; i < buildings.length; i++) {
     const b = buildings[i]!;
     if (!b.alive) continue;
-    if (ignoreObstacleId !== undefined && ignoreObstacleId !== null && b.id === ignoreObstacleId) {
-      continue;
-    }
-    const toX = b.x - startX;
-    const toZ = b.z - startZ;
-    const distSq = toX * toX + toZ * toZ;
-    const maxLook = r + b.radius + 4.2;
-    if (distSq > maxLook * maxLook) continue;
-
-    const fwd = dirX * toX + dirZ * toZ;
-    if (fwd <= 0.02) continue;
-
-    const avoidR = r + b.radius + 0.24;
-    const obsSide = perpX * toX + perpZ * toZ;
-    if (Math.abs(obsSide) >= avoidR) continue;
-
-    if (fwd < nearestFwd) {
-      nearestFwd = fwd;
-      nearest = b;
-      nearestObsSide = obsSide;
-      nearestToX = toX;
-      nearestToZ = toZ;
-      nearestDist = Math.sqrt(distSq);
-      nearestAvoidR = avoidR;
+    const minD = b.radius + bodyRadius;
+    const dx = tmp.x - b.x;
+    const dz = tmp.z - b.z;
+    const d2 = dx * dx + dz * dz;
+    if (d2 < minD * minD) {
+      const d = Math.sqrt(d2);
+      tmp.x = b.x + (d > 1e-5 ? dx / d : 1) * (minD + 0.02);
+      tmp.z = b.z + (d > 1e-5 ? dz / d : 0) * (minD + 0.02);
     }
   }
-
-  if (!nearest) {
-    // Clear cached bypass once no obstacle lies ahead
-    if (unit.bypassObstacleId !== undefined && unit.bypassObstacleId !== null) {
-      unit.bypassObstacleId = null;
-      unit.bypassSide = 0;
-      unit.bypassDirX = 0;
-      unit.bypassDirZ = 0;
-    }
-    return null;
-  }
-
-  const d = Math.max(0.01, nearestDist);
-  const uX = nearestToX / d;
-  const uZ = nearestToZ / d;
-
-  const buildTangent = (sign: number): { x: number; z: number } => {
-    if (d > nearestAvoidR) {
-      const sinA = Math.min(1, nearestAvoidR / d);
-      const cosA = Math.sqrt(Math.max(0, 1 - sinA * sinA));
-      return {
-        x: uX * cosA - uZ * (sign * sinA),
-        z: uZ * cosA + uX * (sign * sinA),
-      };
-    }
-    // Already hugging the obstacle rim: glide purely tangentially with slight outward clearance
-    const tx = -uZ * sign - uX * 0.22;
-    const tz = uX * sign - uZ * 0.22;
-    const tLen = Math.hypot(tx, tz) || 1;
-    return { x: tx / tLen, z: tz / tLen };
-  };
-
-  const posTangent = buildTangent(1);
-  const negTangent = buildTangent(-1);
-  const posDot = posTangent.x * dirX + posTangent.z * dirZ;
-  const negDot = negTangent.x * dirX + negTangent.z * dirZ;
-
-  const hasCommitted =
-    unit.bypassObstacleId === nearest.id &&
-    (unit.bypassSide === 1 || unit.bypassSide === -1);
-  const prevDirDot =
-    hasCommitted &&
-    typeof unit.bypassDirX === "number" &&
-    typeof unit.bypassDirZ === "number" &&
-    Math.hypot(unit.bypassDirX, unit.bypassDirZ) > 0.5
-      ? unit.bypassDirX * dirX + unit.bypassDirZ * dirZ
-      : 1;
-  const committedDot = hasCommitted ? (unit.bypassSide === 1 ? posDot : negDot) : -Infinity;
-  const otherDot = hasCommitted ? (unit.bypassSide === 1 ? negDot : posDot) : Infinity;
-
-  // Only reuse committed bypass side when lane-marching in a steady direction AND the cached side
-  // still makes non-negative forward progress along the desired direction.
-  let steerSign: number;
-  if (
-    keepBypassMemory &&
-    hasCommitted &&
-    prevDirDot >= 0.85 &&
-    committedDot >= -0.02 &&
-    committedDot >= otherDot - 0.35
-  ) {
-    steerSign = unit.bypassSide!;
-  } else if (Math.abs(posDot - negDot) > 0.04) {
-    steerSign = posDot > negDot ? 1 : -1;
-  } else if (Math.abs(nearestObsSide) > 0.08) {
-    steerSign = nearestObsSide > 0 ? -1 : 1;
-  } else if (hasCommitted && prevDirDot >= 0.92 && committedDot >= -0.02) {
-    steerSign = unit.bypassSide!;
-  } else {
-    steerSign = ((unit.id ?? 0) & 1) === 0 ? 1 : -1;
-  }
-
-  unit.bypassObstacleId = nearest.id;
-  unit.bypassSide = steerSign;
-  unit.bypassDirX = dirX;
-  unit.bypassDirZ = dirZ;
-
-  const primary = steerSign === 1 ? posTangent : negTangent;
-  const alt = steerSign === 1 ? negTangent : posTangent;
+  pushOutOfTrees(nav, tmp);
   return {
-    dirX: primary.x,
-    dirZ: primary.z,
-    altDirX: alt.x,
-    altDirZ: alt.z,
-    obstacleId: nearest.id,
+    x: clamp(tmp.x, -NAV_HALF_EXTENT, NAV_HALF_EXTENT),
+    z: clamp(tmp.z, -NAV_HALF_EXTENT, NAV_HALF_EXTENT),
   };
-}
-
-function findBlockingCircle(
-  nav: NavGrid,
-  x: number,
-  z: number,
-  radius: number,
-  buildings?: readonly DynamicObstacleCircle[],
-): { readonly x: number; readonly z: number; readonly minDist: number } | null {
-  let best: { x: number; z: number; minDist: number } | null = null;
-  let bestPen = -Infinity;
-
-  if (buildings) {
-    for (let i = 0; i < buildings.length; i++) {
-      const b = buildings[i]!;
-      if (!b.alive) continue;
-      const minDist = radius + b.radius;
-      const d = Math.hypot(x - b.x, z - b.z);
-      const pen = minDist - d;
-      if (pen > 0 && pen > bestPen) {
-        bestPen = pen;
-        best = { x: b.x, z: b.z, minDist };
-      }
-    }
-  }
-
-  const minCx = treeCellCoord(x - radius - 1.2);
-  const maxCx = treeCellCoord(x + radius + 1.2);
-  const minCz = treeCellCoord(z - radius - 1.2);
-  const maxCz = treeCellCoord(z + radius + 1.2);
-  for (let cz = minCz; cz <= maxCz; cz++) {
-    for (let cx = minCx; cx <= maxCx; cx++) {
-      const bucket = nav.treeCells[cz * TREE_GRID_DIM + cx]!;
-      for (let i = 0; i < bucket.length; i++) {
-        const tree = bucket[i]!;
-        const minDist = radius + tree.radius * 0.88;
-        const d = Math.hypot(x - tree.x, z - tree.z);
-        const pen = minDist - d;
-        if (pen > 0 && pen > bestPen) {
-          bestPen = pen;
-          best = { x: tree.x, z: tree.z, minDist };
-        }
-      }
-    }
-  }
-
-  return best;
 }
 
 /**
- * King-of-Glory style 360-degree continuous joystick movement with smooth obstacle sliding:
- * 1. Proactive deterministic tangent bypass around static circular towers/cores
- * 2. Instant 360° facing alignment
- * 3. Full step test -> X/Z axis slide -> tangent angular & exact circle-tangent slide
- * 4. Safe playable bounds clamping without NaN or wall/tower sticking
+ * Smooth 360-degree continuous joystick/WASD movement with zero backward sliding
+ * around towers/cores and woodland trees.
  */
 export function applyContinuousMove(
   nav: NavGrid,
-  unit: MovableBody,
-  vx: number,
-  vz: number,
-  speed: number,
+  body: MovableBody,
+  dirX: number,
+  dirZ: number,
+  moveSpeed: number,
   dt: number,
-  buildings?: readonly DynamicObstacleCircle[],
-  ignoreOrOptions?: number | null | ContinuousMoveOptions,
+  buildings: readonly DynamicObstacleCircle[] = [],
 ): boolean {
-  if (!Number.isFinite(vx) || !Number.isFinite(vz) || !Number.isFinite(speed) || dt <= 0) {
-    unit.currentSpeed = 0;
+  const mag = Math.hypot(dirX, dirZ);
+  if (mag < 1e-4 || moveSpeed <= 0 || dt <= 0) {
+    body.currentSpeed = 0;
     return false;
   }
+  const ux = dirX / mag;
+  const uz = dirZ / mag;
+  const stepDist = moveSpeed * dt;
+  const prevX = body.x;
+  const prevZ = body.z;
 
-  const rawMag = Math.hypot(vx, vz);
-  if (rawMag < 1e-4 || speed <= 0) {
-    unit.currentSpeed = 0;
-    return false;
+  let mx = ux;
+  let mz = uz;
+
+  // Tangent bypass if moving directly into a building circle (never moves backward!)
+  for (let i = 0; i < buildings.length; i++) {
+    const b = buildings[i]!;
+    if (!b.alive) continue;
+    const minD = b.radius + body.bodyRadius;
+    const toBx = b.x - body.x;
+    const toBz = b.z - body.z;
+    const dist = Math.hypot(toBx, toBz);
+    if (dist > minD + stepDist + 0.85) continue;
+    const nx = dist > 1e-5 ? toBx / dist : 1;
+    const nz = dist > 1e-5 ? toBz / dist : 0;
+    const into = mx * nx + mz * nz;
+    if (into <= 0) continue;
+
+    // Cross product picks the natural forward tangent side so dot(tangent, desired) >= 0
+    const cross = mx * nz - mz * nx;
+    const side = Math.abs(cross) > 0.04 ? (cross >= 0 ? 1 : -1) : ((body.id ?? 0) % 2 === 0 ? 1 : -1);
+    // Tangent perpendicular to normal: (-nz, nx) or (nz, -nx)
+    const tx = -nz * side;
+    const tz = nx * side;
+    // Ensure tangent has non-negative projection onto desired direction
+    const tSign = tx * ux + tz * uz >= 0 ? 1 : -1;
+    const ftx = tx * tSign;
+    const ftz = tz * tSign;
+    const proximity = clamp(1 - (dist - minD) / (stepDist + 0.75), 0, 1);
+    const bx = mx * (1 - proximity * 0.85) + ftx * (proximity * 0.85 + 0.25);
+    const bz = mz * (1 - proximity * 0.85) + ftz * (proximity * 0.85 + 0.25);
+    const bLen = Math.hypot(bx, bz) || 1;
+    mx = bx / bLen;
+    mz = bz / bLen;
+    break;
   }
 
-  const ignoreBypassObstacleId =
-    typeof ignoreOrOptions === "object" && ignoreOrOptions !== null
-      ? ignoreOrOptions.ignoreBypassObstacleId
-      : ignoreOrOptions;
-  const keepBypassMemory =
-    typeof ignoreOrOptions === "object" && ignoreOrOptions !== null
-      ? Boolean(ignoreOrOptions.keepBypassMemory)
-      : false;
+  body.x += mx * stepDist;
+  body.z += mz * stepDist;
 
-  const baseDirX = vx / rawMag;
-  const baseDirZ = vz / rawMag;
-  const throttle = Math.min(1, rawMag);
-  const stepDist = speed * throttle * dt;
-
-  const r = unit.bodyRadius;
-  const limit = nav.halfExtent - r;
-  const startX = unit.x;
-  const startZ = unit.z;
-
-  // For manual heroes, chases, and neutrals (`!keepBypassMemory`):
-  // 1. Always try the direct raw input direction FIRST so unobstructed turns never deflect or reverse.
-  if (!keepBypassMemory) {
-    unit.yaw = Math.atan2(baseDirX, baseDirZ);
-    const rawFullX = clamp(startX + baseDirX * stepDist, -limit, limit);
-    const rawFullZ = clamp(startZ + baseDirZ * stepDist, -limit, limit);
-    if (!isPositionBlocked(nav, rawFullX, rawFullZ, r, buildings)) {
-      unit.x = rawFullX;
-      unit.z = rawFullZ;
-      unit.currentSpeed = Math.hypot(rawFullX - startX, rawFullZ - startZ) / dt;
-      // Clear stale bypass memory once moving freely along a new direction
-      if (
-        typeof unit.bypassDirX === "number" &&
-        typeof unit.bypassDirZ === "number" &&
-        unit.bypassDirX * baseDirX + unit.bypassDirZ * baseDirZ < 0.85
-      ) {
-        unit.bypassObstacleId = null;
-        unit.bypassSide = 0;
-        unit.bypassDirX = 0;
-        unit.bypassDirZ = 0;
-      }
-      return true;
-    }
-  }
-
-  let dirX = baseDirX;
-  let dirZ = baseDirZ;
-  const bypass =
-    keepBypassMemory && buildings && buildings.length > 0
-      ? computeCircularBypassDirection(
-          unit,
-          startX,
-          startZ,
-          baseDirX,
-          baseDirZ,
-          buildings,
-          ignoreBypassObstacleId,
-          true,
-        )
-      : null;
-  if (bypass) {
-    dirX = bypass.dirX;
-    dirZ = bypass.dirZ;
-  }
-
-  const stepX = dirX * stepDist;
-  const stepZ = dirZ * stepDist;
-
-  // Instant 360° yaw alignment
-  unit.yaw = Math.atan2(dirX, dirZ);
-
-  // 1. Try full step along desired / lane-bypass tangent direction (must not move backward vs baseDir)
-  const fullX = clamp(startX + stepX, -limit, limit);
-  const fullZ = clamp(startZ + stepZ, -limit, limit);
-  if (
-    !isPositionBlocked(nav, fullX, fullZ, r, buildings) &&
-    (fullX - startX) * baseDirX + (fullZ - startZ) * baseDirZ >= -1e-5
-  ) {
-    unit.x = fullX;
-    unit.z = fullZ;
-    unit.currentSpeed = Math.hypot(fullX - startX, fullZ - startZ) / dt;
-    return true;
-  }
-
-  // 1b. If preferred bypass side was blocked (e.g. adjacent tree/wall), try opposite bypass tangent
-  if (bypass) {
-    const altX = clamp(startX + bypass.altDirX * stepDist, -limit, limit);
-    const altZ = clamp(startZ + bypass.altDirZ * stepDist, -limit, limit);
-    if (
-      !isPositionBlocked(nav, altX, altZ, r, buildings) &&
-      (altX - startX) * baseDirX + (altZ - startZ) * baseDirZ >= -1e-5
-    ) {
-      unit.bypassSide = -(unit.bypassSide || 1);
-      unit.yaw = Math.atan2(bypass.altDirX, bypass.altDirZ);
-      unit.x = altX;
-      unit.z = altZ;
-      unit.currentSpeed = Math.hypot(altX - startX, altZ - startZ) / dt;
-      return true;
-    }
-  }
-
-  // 2. Try X-only and Z-only sliding components, pick best forward progress along `baseDir`
-  let bestX = startX;
-  let bestZ = startZ;
-  let bestProj = 0;
-
-  const tryCandidate = (cx: number, cz: number): void => {
-    const clampedX = clamp(cx, -limit, limit);
-    const clampedZ = clamp(cz, -limit, limit);
-    if (isPositionBlocked(nav, clampedX, clampedZ, r, buildings)) return;
-    const dx = clampedX - startX;
-    const dz = clampedZ - startZ;
-    const proj = dx * baseDirX + dz * baseDirZ;
-    if (proj > bestProj + 1e-5) {
-      bestProj = proj;
-      bestX = clampedX;
-      bestZ = clampedZ;
-    }
-  };
-
-  tryCandidate(startX + baseDirX * stepDist, startZ);
-  tryCandidate(startX, startZ + baseDirZ * stepDist);
-
-  // 3. Try tangent angular deflections around `baseDir` to smoothly glide around circular trunks/towers
-  for (let i = 0; i < SLIDE_ANGLES_RAD.length; i++) {
-    const ang = SLIDE_ANGLES_RAD[i]!;
-    const c = Math.cos(ang);
-    const s = Math.sin(ang);
-    const rx = (baseDirX * c - baseDirZ * s) * stepDist * 0.92;
-    const rz = (baseDirX * s + baseDirZ * c) * stepDist * 0.92;
-    tryCandidate(startX + rx, startZ + rz);
-  }
-
-  if (bestProj > 1e-5) {
-    unit.x = bestX;
-    unit.z = bestZ;
-    unit.currentSpeed = Math.hypot(bestX - startX, bestZ - startZ) / dt;
-    return true;
-  }
-
-  // 4. Exact circle-tangent glide for dead-center head-on collision with a circular tower/tree
-  const blocker = findBlockingCircle(nav, startX + baseDirX * stepDist, startZ + baseDirZ * stepDist, r, buildings);
-  if (blocker) {
-    const radX = startX - blocker.x;
-    const radZ = startZ - blocker.z;
-    const radD = Math.hypot(radX, radZ) || 1;
-    const nX = radX / radD;
-    const nZ = radZ / radD;
-
-    const buildGlide = (sign: number) => {
-      const tX = -nZ * sign + nX * 0.14;
-      const tZ = nX * sign + nZ * 0.14;
-      const tLen = Math.hypot(tX, tZ) || 1;
-      const ux = tX / tLen;
-      const uz = tZ / tLen;
-      return { sign, ux, uz, dot: ux * baseDirX + uz * baseDirZ };
-    };
-
-    const gPos = buildGlide(1);
-    const gNeg = buildGlide(-1);
-
-    // Order tangent candidates by highest alignment with desired `baseDir`.
-    // Only use cached `bypassSide` as a tie-breaker when both sides are nearly symmetric and direction is unchanged.
-    let ordered: readonly [typeof gPos, typeof gNeg];
-    if (Math.abs(gPos.dot - gNeg.dot) > 0.04) {
-      ordered = gPos.dot > gNeg.dot ? [gPos, gNeg] : [gNeg, gPos];
-    } else {
-      const prevDirDot =
-        typeof unit.bypassDirX === "number" &&
-        typeof unit.bypassDirZ === "number" &&
-        Math.hypot(unit.bypassDirX, unit.bypassDirZ) > 0.5
-          ? unit.bypassDirX * baseDirX + unit.bypassDirZ * baseDirZ
-          : 1;
-      const prefSign =
-        (unit.bypassSide === 1 || unit.bypassSide === -1) && prevDirDot >= 0.92
-          ? unit.bypassSide
-          : ((unit.id ?? 0) & 1) === 0
-            ? 1
-            : -1;
-      ordered = prefSign === 1 ? [gPos, gNeg] : [gNeg, gPos];
-    }
-
-    for (const cand of ordered) {
-      // Never step sharply backward relative to `baseDir`
-      if (cand.dot < -0.25) continue;
-      const candX = clamp(startX + cand.ux * stepDist * 0.9, -limit, limit);
-      const candZ = clamp(startZ + cand.uz * stepDist * 0.9, -limit, limit);
-      if (!isPositionBlocked(nav, candX, candZ, r, buildings)) {
-        unit.bypassSide = cand.sign;
-        unit.bypassDirX = baseDirX;
-        unit.bypassDirZ = baseDirZ;
-        unit.yaw = Math.atan2(candX - startX, candZ - startZ);
-        unit.x = candX;
-        unit.z = candZ;
-        unit.currentSpeed = Math.hypot(candX - startX, candZ - startZ) / dt;
-        return true;
+  // Exact building circle pushout (guarantees zero overlap)
+  for (let i = 0; i < buildings.length; i++) {
+    const b = buildings[i]!;
+    if (!b.alive) continue;
+    const minD = b.radius + body.bodyRadius;
+    const dx = body.x - b.x;
+    const dz = body.z - b.z;
+    const d2 = dx * dx + dz * dz;
+    if (d2 < minD * minD) {
+      const d = Math.sqrt(d2);
+      if (d > 1e-5) {
+        body.x = b.x + (dx / d) * minD;
+        body.z = b.z + (dz / d) * minD;
+      } else {
+        body.x = b.x + ux * minD;
+        body.z = b.z + uz * minD;
       }
     }
   }
 
-  // If unit was already slightly overlapping (e.g. from knockback), gently push out
-  if (isPositionBlocked(nav, startX, startZ, r, buildings)) {
-    const safe = resolveSafePosition(nav, startX + baseDirX * stepDist * 0.25, startZ + baseDirZ * stepDist * 0.25, r, buildings);
-    unit.x = safe.x;
-    unit.z = safe.z;
-    unit.currentSpeed = Math.hypot(safe.x - startX, safe.z - startZ) / dt;
-    return true;
+  // Tree pushout (`em` style)
+  const treeTmp = { x: body.x, z: body.z, body: body.bodyRadius };
+  pushOutOfTrees(nav, treeTmp);
+  body.x = clamp(treeTmp.x, -NAV_HALF_EXTENT, NAV_HALF_EXTENT);
+  body.z = clamp(treeTmp.z, -NAV_HALF_EXTENT, NAV_HALF_EXTENT);
+
+  // Guard against tight 3-tree wedges: never leave body inside an obstacle
+  if (isPositionBlocked(nav, body.x, body.z, body.bodyRadius, buildings)) {
+    body.x = prevX;
+    body.z = prevZ;
   }
 
-  unit.currentSpeed = 0;
+  const movedX = body.x - prevX;
+  const movedZ = body.z - prevZ;
+  const movedDist = Math.hypot(movedX, movedZ);
+  if (movedDist > 1e-5) {
+    body.yaw = Math.atan2(movedX, movedZ);
+    body.currentSpeed = movedDist / dt;
+    return true;
+  }
+  body.currentSpeed = 0;
   return false;
 }

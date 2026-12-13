@@ -404,7 +404,6 @@ export class RunespireHudView implements IHudView {
 
     const miniItemsEl = document.createElement("div");
     miniItemsEl.className = "rs-status-items";
-    miniItemsEl.addEventListener("click", () => this.openPanel("shop"));
     this.miniItemsEl = miniItemsEl;
 
     const statusChips = document.createElement("div");
@@ -584,8 +583,8 @@ export class RunespireHudView implements IHudView {
     const xpPct = Math.min(100, Math.max(0, (player.xp / Math.max(1, player.nextXp)) * 100));
     if (this.xpFillEl) this.xpFillEl.style.width = `${xpPct.toFixed(1)}%`;
 
-    // Mini 6-slot items
-    this.updateMiniItems(player.itemIds);
+    // Mini 6-slot items (active relics directly clickable with per-slot cooldown overlay!)
+    this.updateMiniItems(player.itemIds, player.itemCooldowns);
 
     // Talent ready badge (check if any unlocked tier 10/15/20/25 is unchosen)
     const hasPendingTalent = heroDef.talents.some(
@@ -773,24 +772,64 @@ export class RunespireHudView implements IHudView {
     }
   }
 
-  private updateMiniItems(itemIds: readonly string[]): void {
+  private updateMiniItems(
+    itemIds: readonly string[],
+    itemCooldowns: readonly number[],
+  ): void {
     if (!this.miniItemsEl) return;
     const sig = itemIds.join(",");
-    if (sig === this.lastMiniItemsSig && this.miniItemsEl.childElementCount === MAX_INVENTORY_SLOTS) {
-      return;
-    }
-    this.lastMiniItemsSig = sig;
-    this.miniItemsEl.innerHTML = "";
-    for (let i = 0; i < MAX_INVENTORY_SLOTS; i++) {
-      const id = itemIds[i];
-      const def = id ? ITEMS_BY_ID.get(id) : undefined;
-      const cell = document.createElement("span");
-      cell.className = `rs-mini-item${def ? " is-filled" : ""}`;
-      if (def) {
-        applyAtlasStyle(cell, getItemDefStyle(def));
-        cell.title = pickText(def.nameZh, def.nameEn, this.locale);
+    const needsRebuild =
+      sig !== this.lastMiniItemsSig || this.miniItemsEl.childElementCount !== MAX_INVENTORY_SLOTS;
+
+    if (needsRebuild) {
+      this.lastMiniItemsSig = sig;
+      this.miniItemsEl.innerHTML = "";
+      for (let i = 0; i < MAX_INVENTORY_SLOTS; i++) {
+        const id = itemIds[i];
+        const def = id ? ITEMS_BY_ID.get(id) : undefined;
+        const hasActive = Boolean(def?.active);
+        const slotIdx = i;
+        const cell = document.createElement("button");
+        cell.type = "button";
+        cell.className = `rs-mini-item${def ? " is-filled" : ""}${hasActive ? " is-active-relic" : ""}`;
+        cell.dataset.invSlot = String(slotIdx);
+        if (def) {
+          applyAtlasStyle(cell, getItemDefStyle(def));
+          const name = pickText(def.nameZh, def.nameEn, this.locale);
+          cell.title = def.active
+            ? `${name} — ${pickText(def.active.titleZh, def.active.titleEn, this.locale)}`
+            : name;
+        }
+        const cdMask = document.createElement("span");
+        cdMask.className = "rs-mini-item-cd";
+        cell.appendChild(cdMask);
+
+        cell.addEventListener("pointerdown", (ev) => {
+          ev.stopPropagation();
+        });
+        cell.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          if (hasActive) {
+            this.callbacks.onCommand?.({ type: "use_active_item", invSlot: slotIdx });
+          } else {
+            this.openPanel("shop");
+          }
+        });
+        this.miniItemsEl.appendChild(cell);
       }
-      this.miniItemsEl.appendChild(cell);
+    }
+
+    // Live cooldown updates on all 6 slots without DOM thrashing
+    for (let i = 0; i < MAX_INVENTORY_SLOTS; i++) {
+      const cell = this.miniItemsEl.children[i] as HTMLElement | undefined;
+      if (!cell) continue;
+      const cd = itemCooldowns[i] ?? 0;
+      const cdMask = cell.firstElementChild as HTMLElement | null;
+      const onCd = cd > 0.05;
+      cell.classList.toggle("is-on-cd", onCd);
+      if (cdMask) {
+        cdMask.textContent = onCd ? `${Math.ceil(cd)}` : "";
+      }
     }
   }
 

@@ -15,6 +15,15 @@ export {
   smoothPath,
   resolveSafePosition,
   applyContinuousMove,
+  hitsTree,
+  isNearTree,
+  pushOutOfTrees,
+  hasTreeClearance,
+  canUnitSeePoint,
+  snapSafePoint,
+  findDashDestination,
+  findNavRoute,
+  resolveNavStep,
   type DynamicObstacleCircle,
   type MovableBody,
   type NavGrid,
@@ -43,6 +52,7 @@ export {
   isTowerProtectedCheck,
   isCoreProtectedCheck,
   isUnitProtected,
+  acquireOriginalTarget,
   type SmartAimSpec,
 } from "./targeting.ts";
 export {
@@ -55,15 +65,15 @@ export {
   computeSiegeFactor,
   applyShield,
   applyHeal,
-  applyCC,
-  cleanseUnit,
+  applyDisable,
+  purifyUnit,
   applyDamage,
-  resolveBasicAttackHit,
   launchBasicAttack,
   grantXp,
   levelUpHeroSkill,
   selectHeroTalent,
   planItemPurchase,
+  planItemPurchaseByIndex,
   buyHeroItem,
   sellHeroItem,
   undoHeroPurchase,
@@ -75,12 +85,11 @@ export {
   type ItemPurchasePlan,
 } from "./combat.ts";
 export {
-  tickHeroPassives,
   executeHeroSkill,
-  executeActiveItem,
   executeUtility,
   applyRuneEffect,
+  triggerHeroPassive,
 } from "./skills-exec.ts";
 export { updateTeamMacro, tickHeroAi } from "./ai.ts";
 export { FIXED_DT, RunespireSimEngine, createRunespireSim } from "./engine.ts";
-export type { QuickBuySuggestion } from "./state.ts";
+export type { QuickBuySuggestion, SimUnit, SimWorldState } from "./state.ts";

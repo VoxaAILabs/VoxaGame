@@ -127,6 +127,10 @@ export interface PressMakeBridgeDeps {
     readonly variantKey: string;
     readonly rigName: string;
   }>;
+  readonly getRendererMemoryInfo?: () => {
+    readonly geometries: number;
+    readonly textures: number;
+  };
 }
 
 interface BridgeHandshakeMeta {
@@ -742,6 +746,9 @@ export function mountPressMakeBridge(deps: PressMakeBridgeDeps): () => void {
     },
     getRenderedHeroModels() {
       return deps.getRenderedHeroModels?.() ?? [];
+    },
+    getRendererMemoryInfo() {
+      return deps.getRendererMemoryInfo?.() ?? { geometries: 0, textures: 0 };
     },
     getStats() {
       return {
