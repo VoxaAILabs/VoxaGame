@@ -199,6 +199,8 @@ export function findBasicAttackTarget(
     ) {
       return explicit;
     }
+    // Explicit target was invalid/protected/invisible: do NOT fall back to auto-searching nearby heroes.
+    return null;
   }
 
   // Main Attack (`auto`): absolute priority for visible enemy heroes within pursuit/lock radius

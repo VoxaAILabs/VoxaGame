@@ -141,6 +141,8 @@ export interface InternalUnit {
   pathRepathTimer: number;
   bypassObstacleId: number | null;
   bypassSide: number;
+  bypassDirX: number;
+  bypassDirZ: number;
 }
 
 export interface PurchaseUndoRecord {
@@ -206,6 +208,7 @@ export interface InternalHero extends InternalUnit {
   joyVz: number;
   joyActive: boolean;
   chaseTarget: boolean;
+  moveGoalFromTargetLock: boolean;
   marchLaneActive: boolean;
 
   // AI state
@@ -516,6 +519,8 @@ export function createBaseUnitFields(params: {
     pathRepathTimer: 0,
     bypassObstacleId: null,
     bypassSide: 0,
+    bypassDirX: 0,
+    bypassDirZ: 0,
   };
 }
 

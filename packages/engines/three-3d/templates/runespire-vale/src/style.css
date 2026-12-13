@@ -87,6 +87,8 @@ button:disabled {
   width: 100%;
   height: 100%;
   overflow: hidden;
+  touch-action: none;
+  overscroll-behavior: none;
 }
 
 #game-canvas {
@@ -1553,6 +1555,16 @@ button:disabled {
 
 .rs-combat-pad > * {
   z-index: 1;
+}
+
+/* Decorative children / overhanging badges must never expand touch hit-areas into gaps */
+.rs-skill-btn > *,
+.rs-attack-btn > *,
+.rs-sub-attack-btn > *,
+.rs-util-btn > *,
+.rs-active-item-btn > *,
+.rs-rank-pips {
+  pointer-events: none;
 }
 
 /* Center Big Crimson Crossed-Broadswords Basic Attack Button */

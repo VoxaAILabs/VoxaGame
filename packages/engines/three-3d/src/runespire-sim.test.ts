@@ -929,4 +929,265 @@ describe("runespire-vale deterministic 5v5 simulation engine", () => {
     expect(zhGuide).not.toMatch(/右键点击地面|点击地面移动/);
     expect(enGuide).not.toMatch(/right-click.*ground|click ground to move/i);
   });
+
+  it("never moves backward when heroes or neutrals switch direction beside a tower (P1 bypass regression)", () => {
+    const sim = createRunespireSim({
+      playerHeroId: "valerian",
+      playerLane: 1,
+      playerBuildIndex: 0,
+      paceId: "blitz",
+      difficultyId: "normal",
+      seed: 20261216,
+      autoPlay: false,
+      autoLearn: false,
+    });
+
+    // Step 15s so jungle camps spawn cleanly
+    for (let i = 0; i < 450; i++) sim.step(FIXED_DT);
+
+    type MutableHero = {
+      id: number;
+      isPlayer: boolean;
+      team: string;
+      x: number;
+      z: number;
+      bodyRadius: number;
+      elevationTier: number;
+      dead: boolean;
+      stun: number;
+      root: number;
+    };
+    type MutableNeutral = {
+      id: number;
+      x: number;
+      z: number;
+      homeX: number;
+      homeZ: number;
+      bodyRadius: number;
+      elevationTier: number;
+      dead: boolean;
+      stun: number;
+      root: number;
+      leashing: boolean;
+      aggroTargetId: number | null;
+      leashRadius: number;
+    };
+    type MutableTower = {
+      id: number;
+      team: string;
+      lane: number;
+      tier: number;
+      x: number;
+      z: number;
+      bodyRadius: number;
+      dead: boolean;
+    };
+    const internalWorld = (sim as unknown as {
+      world: {
+        heroes: MutableHero[];
+        neutrals: MutableNeutral[];
+        towers: MutableTower[];
+      };
+    }).world;
+
+    const player = internalWorld.heroes.find((h) => h.isPlayer)!;
+    const azureMidOuter = internalWorld.towers.find(
+      (t) => t.team === "azure" && t.lane === 1 && t.tier === 1,
+    )!;
+    expect(azureMidOuter.dead).toBe(false);
+
+    // Place Valerian west of Azure Mid Outer Tower, 0.08m outside the collision rim
+    const rimDist = player.bodyRadius + azureMidOuter.bodyRadius;
+    player.x = azureMidOuter.x - (rimDist + 0.08);
+    player.z = azureMidOuter.z;
+    player.elevationTier = MAP_TOPOLOGY.sampleElevationTier(player.x, player.z);
+    player.stun = 0;
+    player.root = 0;
+
+    // Frame 1: push straight east (1, 0) into the tower
+    sim.setMoveVector(1, 0);
+    sim.step(FIXED_DT);
+
+    // Frame 2..31: switch joystick to (0.52, 0.855) — EVERY single frame MUST have strictly positive projection!
+    const newDx = 0.52;
+    const newDz = 0.855;
+    const newMag = Math.hypot(newDx, newDz);
+    const ux = newDx / newMag;
+    const uz = newDz / newMag;
+    sim.setMoveVector(newDx, newDz);
+
+    for (let frame = 0; frame < 30; frame++) {
+      const prevX = player.x;
+      const prevZ = player.z;
+      sim.step(FIXED_DT);
+      const proj = (player.x - prevX) * ux + (player.z - prevZ) * uz;
+      expect(
+        proj,
+        `Hero moved backward on frame ${frame} after switching direction beside tower: proj=${proj.toFixed(5)}m`,
+      ).toBeGreaterThan(0);
+      const towerClearance = Math.hypot(player.x - azureMidOuter.x, player.z - azureMidOuter.z);
+      expect(towerClearance).toBeGreaterThanOrEqual(rimDist - 1e-4);
+    }
+    sim.clearMoveVector();
+
+    // Neutral beast beside the same tower switching from chasing (east) to returning home (south-east)
+    const neutral = internalWorld.neutrals.find((n) => !n.dead)!;
+    expect(neutral).toBeDefined();
+    const neutralRim = neutral.bodyRadius + azureMidOuter.bodyRadius;
+    neutral.x = azureMidOuter.x - (neutralRim + 0.08);
+    neutral.z = azureMidOuter.z;
+    neutral.elevationTier = MAP_TOPOLOGY.sampleElevationTier(neutral.x, neutral.z);
+    neutral.leashing = false;
+    neutral.stun = 0;
+    neutral.root = 0;
+    // Chase target directly east through the tower for 1 frame
+    const enemyDummy = internalWorld.heroes.find((h) => h.team === "vermilion" && !h.dead)!;
+    enemyDummy.x = azureMidOuter.x + 4.0;
+    enemyDummy.z = azureMidOuter.z;
+    neutral.aggroTargetId = enemyDummy.id;
+    neutral.leashRadius = 40;
+    sim.step(FIXED_DT);
+
+    // Now switch neutral to leashing/returning home (south-east of the tower)
+    const prevNx = neutral.x;
+    const prevNz = neutral.z;
+    neutral.leashing = true;
+    neutral.aggroTargetId = null;
+    // Place home direction at (0.52, 0.855) from neutral
+    (neutral as { homeX: number; homeZ: number }).homeX = prevNx + 5.2;
+    (neutral as { homeX: number; homeZ: number }).homeZ = prevNz + 8.55;
+    sim.step(FIXED_DT);
+
+    const homeDx = neutral.homeX - prevNx;
+    const homeDz = neutral.homeZ - prevNz;
+    const homeMag = Math.hypot(homeDx, homeDz);
+    const neutralProj =
+      ((neutral.x - prevNx) * homeDx + (neutral.z - prevNz) * homeDz) / homeMag;
+    expect(
+      neutralProj,
+      `Neutral moved backward on first leash frame beside tower: proj=${neutralProj.toFixed(5)}m`,
+    ).toBeGreaterThan(0);
+  });
+
+  it("clears expired target locks even while stunned without leaking chase paths, and preserves locks when explicit target is protected (P2 #4 & #5)", () => {
+    const sim = createRunespireSim({
+      playerHeroId: "valerian",
+      playerLane: 1,
+      playerBuildIndex: 0,
+      paceId: "blitz",
+      difficultyId: "normal",
+      seed: 20261217,
+      autoPlay: false,
+      autoLearn: false,
+    });
+
+    for (let i = 0; i < 60; i++) sim.step(FIXED_DT);
+
+    type MutableUnit = {
+      id: number;
+      isPlayer?: boolean;
+      team: string;
+      x: number;
+      z: number;
+      elevationTier: number;
+      hp: number;
+      maxHp: number;
+      dead: boolean;
+      stun: number;
+      veil: number;
+      targetId: number | null;
+      hasMoveGoal?: boolean;
+      aiDecisionTimer?: number;
+    };
+    const internalWorld = (sim as unknown as {
+      world: {
+        heroes: MutableUnit[];
+        minions: MutableUnit[];
+        towers: Array<MutableUnit & { lane: number; tier: number }>;
+      };
+    }).world;
+
+    const place = (u: MutableUnit, x: number, z: number): void => {
+      u.x = x;
+      u.z = z;
+      u.elevationTier = MAP_TOPOLOGY.sampleElevationTier(x, z);
+    };
+
+    const player = internalWorld.heroes.find((h) => h.isPlayer)!;
+    const enemyHero = internalWorld.heroes.find((h) => h.team === "vermilion" && !h.dead)!;
+    const enemyMinion = internalWorld.minions.find((m) => m.team === "vermilion" && !m.dead)!;
+    const enemyInnerMid = internalWorld.towers.find(
+      (t) => t.team === "vermilion" && t.lane === 1 && t.tier === 2,
+    )!;
+    const enemyOuterMid = internalWorld.towers.find(
+      (t) => t.team === "vermilion" && t.lane === 1 && t.tier === 1,
+    )!;
+    expect(enemyOuterMid.dead).toBe(false);
+
+    // Park other heroes away
+    for (const h of internalWorld.heroes) {
+      if (h.id !== player.id && h.id !== enemyHero.id) {
+        place(h, h.team === "azure" ? -43 : 43, h.team === "azure" ? 43 : -43);
+      }
+      if (typeof h.aiDecisionTimer === "number") h.aiDecisionTimer = 99;
+    }
+
+    // --- Regression #4: Lock enemy 4.67m away -> stun player -> enemy turns invisible ->
+    //     targetId MUST clear immediately during stun, and after stun expires hero MUST NOT walk along stale chase path!
+    place(player, -10, 10);
+    place(enemyHero, -10 + 3.3, 10 - 3.3); // 4.67m along mid lane (outside melee range -> creates chase path)
+    enemyHero.targetId = null;
+    enemyHero.hasMoveGoal = false;
+    sim.step(FIXED_DT);
+
+    expect(sim.issueBasicAttack("auto").ok).toBe(true);
+    expect(player.targetId).toBe(enemyHero.id);
+    expect(player.hasMoveGoal).toBe(true);
+
+    // Stun player and make enemy invisible simultaneously
+    player.stun = 0.4;
+    enemyHero.veil = 5.0;
+    sim.step(FIXED_DT);
+
+    // Bridge/HUD snapshot MUST already report targetId === null while stunned (matches hidden 3D ring)
+    expect(sim.getHudSnapshot().player.targetId).toBeNull();
+    expect(sim.getRenderSnapshot().heroes.find((h) => h.isPlayer)!.targetId).toBeNull();
+
+    // Advance past stun expiry (20 ticks = 0.67s > 0.4s stun) -> ZERO residual chase movement!
+    const xWhileStunned = player.x;
+    const zWhileStunned = player.z;
+    for (let i = 0; i < 20; i++) sim.step(FIXED_DT);
+    const residualDrift = Math.hypot(player.x - xWhileStunned, player.z - zWhileStunned);
+    expect(residualDrift, `Leaked chase path moved player ${residualDrift.toFixed(3)}m after stun`).toBeLessThan(0.02);
+
+    // Independent issueMoveTo command MUST still work cleanly
+    expect(sim.issueMoveTo(player.x + 3.0, player.z - 3.0).ok).toBe(true);
+    for (let i = 0; i < 15; i++) sim.step(FIXED_DT);
+    expect(Math.hypot(player.x - xWhileStunned, player.z - zWhileStunned)).toBeGreaterThan(1.5);
+
+    // --- Regression #5: Explicitly clicking a protected inner tower MUST fail & preserve existing lock,
+    //     NEVER falling back to auto-lock a nearby enemy hero!
+    enemyHero.veil = 0;
+    place(player, enemyInnerMid.x - 4.0, enemyInnerMid.z + 4.0);
+    place(enemyHero, player.x + 2.5, player.z - 2.5); // visible enemy hero right next to player
+    place(enemyMinion, player.x + 1.8, player.z - 1.2);
+    sim.step(FIXED_DT);
+
+    // Establish an existing lock on enemyMinion first
+    expect(sim.issueBasicAttack("minion").ok).toBe(true);
+    expect(player.targetId).toBe(enemyMinion.id);
+
+    // Explicitly click protected inner tower (outer tower is still alive!)
+    const clickProtected = sim.issueBasicAttack("auto", enemyInnerMid.id);
+    expect(clickProtected.ok).toBe(false);
+    // Original lock MUST be preserved — MUST NOT switch to nearby enemyHero!
+    expect(player.targetId).toBe(enemyMinion.id);
+
+    // Also test with no existing lock: clicking protected inner tower keeps targetId === null
+    sim.stop();
+    expect(player.targetId).toBeNull();
+    const clickProtectedIdle = sim.issueBasicAttack("auto", enemyInnerMid.id);
+    expect(clickProtectedIdle.ok).toBe(false);
+    expect(player.targetId).toBeNull();
+  });
 });

@@ -152,8 +152,8 @@ export class RunespireInputController implements IInputController {
     window.addEventListener("keydown", this.onKeyDownBound);
     window.addEventListener("keyup", this.onKeyUpBound);
     window.addEventListener("blur", this.onWindowBlurBound);
-    viewportEl.addEventListener("pointermove", this.onViewportPointerMoveBound);
     viewportEl.addEventListener("pointerdown", this.onViewportPointerDownBound);
+    window.addEventListener("pointermove", this.onViewportPointerMoveBound);
     window.addEventListener("pointerup", this.onViewportPointerUpBound);
     window.addEventListener("pointercancel", this.onViewportPointerUpBound);
     viewportEl.addEventListener("contextmenu", this.onViewportContextMenuBound);
@@ -326,7 +326,6 @@ export class RunespireInputController implements IInputController {
 
   public detach(): void {
     if (this.viewportEl) {
-      this.viewportEl.removeEventListener("pointermove", this.onViewportPointerMoveBound);
       this.viewportEl.removeEventListener("pointerdown", this.onViewportPointerDownBound);
       this.viewportEl.removeEventListener("contextmenu", this.onViewportContextMenuBound);
       this.viewportEl.removeEventListener("wheel", this.onViewportWheelBound);
@@ -334,6 +333,7 @@ export class RunespireInputController implements IInputController {
     window.removeEventListener("keydown", this.onKeyDownBound);
     window.removeEventListener("keyup", this.onKeyUpBound);
     window.removeEventListener("blur", this.onWindowBlurBound);
+    window.removeEventListener("pointermove", this.onViewportPointerMoveBound);
     window.removeEventListener("pointerup", this.onViewportPointerUpBound);
     window.removeEventListener("pointercancel", this.onViewportPointerUpBound);
     document.removeEventListener("gesturestart", this.onGesturePreventBound);
@@ -694,10 +694,15 @@ export class RunespireInputController implements IInputController {
     this.heldMoveKeys.clear();
     this.keyboardAttackHeld = null;
     if (this.floatingJoyPointerId !== null) {
+      this.releaseFloatingTouchCapture(this.floatingJoyPointerId);
       this.floatingJoyPointerId = null;
       if (this.floatingJoyEngaged) {
         this.floatingJoyEngaged = false;
-        this.callbacks?.onCommand({ type: "clear_move_vector" });
+        if (this.joystick) {
+          this.joystick.setFloatingScreenVector(0, 0, false);
+        } else {
+          this.callbacks?.onCommand({ type: "clear_move_vector" });
+        }
       }
     }
     this.syncKeyboardMovement();
@@ -944,6 +949,16 @@ export class RunespireInputController implements IInputController {
     }
   }
 
+  private releaseFloatingTouchCapture(pointerId: number): void {
+    try {
+      if (this.viewportEl?.hasPointerCapture(pointerId)) {
+        this.viewportEl.releasePointerCapture(pointerId);
+      }
+    } catch {
+      // Ignore synthetic pointer capture release errors
+    }
+  }
+
   private handleViewportPointerMove(ev: PointerEvent): void {
     this.cursorClientX = ev.clientX;
     this.cursorClientY = ev.clientY;
@@ -958,21 +973,36 @@ export class RunespireInputController implements IInputController {
       if (dist > 12) {
         this.floatingJoyEngaged = true;
         const mag = Math.min(1, (dist - 12) / 42);
-        const worldVec = projectScreenVectorToWorld(
-          (dx / dist) * Math.max(0.35, mag),
-          (dy / dist) * Math.max(0.35, mag),
-          this.getGroundBasis(),
-        );
-        this.callbacks.onCommand({ type: "set_move_vector", vx: worldVec.x, vz: worldVec.z });
+        const effMag = Math.max(0.35, mag);
+        const sx = (dx / dist) * effMag;
+        const sy = (dy / dist) * effMag;
+        if (this.joystick) {
+          this.joystick.setFloatingScreenVector(sx, sy, true);
+        } else {
+          const worldVec = projectScreenVectorToWorld(sx, sy, this.getGroundBasis());
+          this.callbacks.onCommand({ type: "set_move_vector", vx: worldVec.x, vz: worldVec.z });
+        }
+      } else if (this.floatingJoyEngaged) {
+        // Finger dragged back into center deadzone: stop moving immediately while retaining pointer until pointerup
+        this.floatingJoyEngaged = false;
+        if (this.joystick) {
+          this.joystick.setFloatingScreenVector(0, 0, true);
+        } else {
+          this.callbacks.onCommand({ type: "clear_move_vector" });
+        }
       }
     }
   }
 
   private handleViewportPointerUp(ev: PointerEvent): void {
     if (this.floatingJoyPointerId !== ev.pointerId) return;
+    this.releaseFloatingTouchCapture(ev.pointerId);
     this.floatingJoyPointerId = null;
-    if (this.floatingJoyEngaged) {
-      this.floatingJoyEngaged = false;
+    const wasEngaged = this.floatingJoyEngaged;
+    this.floatingJoyEngaged = false;
+    if (this.joystick) {
+      this.joystick.setFloatingScreenVector(0, 0, false);
+    } else if (wasEngaged) {
       this.callbacks?.onCommand({ type: "clear_move_vector" });
     }
   }
@@ -1043,6 +1073,11 @@ export class RunespireInputController implements IInputController {
         this.floatingJoyStartX = ev.clientX;
         this.floatingJoyStartY = ev.clientY;
         this.floatingJoyEngaged = false;
+        try {
+          this.viewportEl?.setPointerCapture(ev.pointerId);
+        } catch {
+          // Ignore synthetic events without capture
+        }
       }
       return;
     }

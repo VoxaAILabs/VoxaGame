@@ -901,6 +901,20 @@ export class SkillWheel {
     }
   }
 
+  private isPointerInsideCircularHitArea(ev: PointerEvent, btnEl: HTMLElement): boolean {
+    const rect = btnEl.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return false;
+    // Strict circular hit-area check rejects browser touch-fuzzing events originating
+    // 4-8px outside the round button rim (e.g. near overhanging decorative badges).
+    const cx = rect.left + rect.width * 0.5;
+    const cy = rect.top + rect.height * 0.5;
+    const rx = rect.width * 0.5;
+    const ry = rect.height * 0.5;
+    const nx = (ev.clientX - cx) / rx;
+    const ny = (ev.clientY - cy) / ry;
+    return nx * nx + ny * ny <= 1.0 + 1e-4;
+  }
+
   private bindHoldAttackButton(
     btn: HTMLButtonElement,
     filter: "auto" | "minion" | "tower",
@@ -916,6 +930,7 @@ export class SkillWheel {
       if (ev.pointerType === "mouse" && ev.button !== 0) return;
       ev.preventDefault();
       ev.stopPropagation();
+      if (!this.isPointerInsideCircularHitArea(ev, btn)) return;
 
       this.stopRepeatAttack();
       this.repeatAttackPointerId = ev.pointerId;
@@ -959,6 +974,7 @@ export class SkillWheel {
     if (ev.pointerType === "mouse" && ev.button !== 0) return;
     ev.preventDefault();
     ev.stopPropagation();
+    if (!this.isPointerInsideCircularHitArea(ev, btnEl)) return;
 
     const snap = this.getSnapshot();
     if (!snap || snap.player.dead) return;
@@ -1008,6 +1024,7 @@ export class SkillWheel {
     if (ev.pointerType === "mouse" && ev.button !== 0) return;
     ev.preventDefault();
     ev.stopPropagation();
+    if (!this.isPointerInsideCircularHitArea(ev, btnEl)) return;
 
     const snap = this.getSnapshot();
     if (!snap || snap.player.dead) return;
@@ -1057,6 +1074,7 @@ export class SkillWheel {
     if (ev.pointerType === "mouse" && ev.button !== 0) return;
     ev.preventDefault();
     ev.stopPropagation();
+    if (!this.isPointerInsideCircularHitArea(ev, ref.btn)) return;
 
     const snap = this.getSnapshot();
     if (!snap || snap.player.dead) return;
