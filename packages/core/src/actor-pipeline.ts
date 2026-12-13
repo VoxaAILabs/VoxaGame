@@ -523,6 +523,7 @@ export function buildActorContractFromInspection(params: {
   sourceGlbSha256: string;
   originalSourceGlbSha256?: string;
   targetHeightMeters?: number;
+  unsupportedExtensionReason?: string;
   inspection: GlbInspectionReport;
 }): ActorContractFile {
   const { inspection, role } = params;
@@ -571,6 +572,7 @@ export function buildActorContractFromInspection(params: {
   const rigStatus = params.rigStatus ?? deriveRigStatus({ role, inspection, wheelNodes });
 
   const hasVerifiedGeometry =
+    !params.unsupportedExtensionReason &&
     inspection.geometryVerified !== false &&
     inspection.vertexCount > 0 &&
     (inspection.heightMeters ?? 0) > 0;
@@ -584,6 +586,12 @@ export function buildActorContractFromInspection(params: {
         ? rigStatus === "articulated-wheels" && isValidWheelCount(wheelNodes.length)
         : true
   );
+
+  if (params.unsupportedExtensionReason) {
+    warnings.push(
+      `Actor carries unsupported glTF extension (${params.unsupportedExtensionReason}); marked readyForAnimation=false and preserved original bytes without runtime decoding/mutation.`,
+    );
+  }
 
   if (role === "humanoid_actor" && !readyForAnimation) {
     warnings.push(
@@ -1611,14 +1619,7 @@ export async function processActorGlbInWorkspace(options: ProcessActorGlbOptions
           (inspection.bounds.min[2] + inspection.bounds.max[2]) * 0.5,
         ]
       : [0, 0, 0];
-    if (rigMeta.wheelNodes.length > 0 && rigMeta.wheelBounds && rigMeta.wheelBounds.length === rigMeta.wheelNodes.length) {
-      wheelFit = buildWheelFitFromDetectedNodes({
-        glbSha256: sha256Hex(bytes),
-        source: "glb-wheel-nodes",
-        vehicleCenter,
-        wheels: rigMeta.wheelBounds,
-      });
-    } else if (hasUnsupportedExtension && rawExtAudit.reason) {
+    if (hasUnsupportedExtension && rawExtAudit.reason) {
       const extReason = rawExtAudit.reason;
       wheelFit = estimateVehicleWheelFitFromBounds(inspection.bounds, inputSha256, extReason);
       wheelSeparationSummary = {
@@ -1634,6 +1635,13 @@ export async function processActorGlbInWorkspace(options: ProcessActorGlbOptions
         dracoCoverage: inputDracoCoverage,
         reason: extReason,
       };
+    } else if (rigMeta.wheelNodes.length > 0 && rigMeta.wheelBounds && rigMeta.wheelBounds.length === rigMeta.wheelNodes.length) {
+      wheelFit = buildWheelFitFromDetectedNodes({
+        glbSha256: sha256Hex(bytes),
+        source: "glb-wheel-nodes",
+        vehicleCenter,
+        wheels: rigMeta.wheelBounds,
+      });
     } else if (!hasDeformation && inspection.geometryVerified !== false && inspection.triangleCount >= 16) {
       const canAttemptSeparation =
         options.detachWheels !== false &&
@@ -1752,15 +1760,16 @@ export async function processActorGlbInWorkspace(options: ProcessActorGlbOptions
     stylePreset,
     styleMode,
     hasSmoothNormals,
-    wheelNodes: rigMeta.wheelNodes,
-    wheelNodeIndices: rigMeta.wheelNodeIndices,
+    wheelNodes: hasUnsupportedExtension ? [] : rigMeta.wheelNodes,
+    wheelNodeIndices: hasUnsupportedExtension ? [] : rigMeta.wheelNodeIndices,
     ...(wheelFit ? { wheelFit } : {}),
     meshCount: rigMeta.meshCount,
     materialCount: rigMeta.materialCount,
-    rigStatus: rigMeta.rigStatus,
-    ...(rigRoute ? { rigRoute } : {}),
-    ...rigProvenance,
-    ...(rigMeta.rigidAttachments ? { rigidAttachments: rigMeta.rigidAttachments } : {}),
+    rigStatus: hasUnsupportedExtension ? "static-prop" : rigMeta.rigStatus,
+    ...(rigRoute && !hasUnsupportedExtension ? { rigRoute } : {}),
+    ...(hasUnsupportedExtension ? {} : rigProvenance),
+    ...(rigMeta.rigidAttachments && !hasUnsupportedExtension ? { rigidAttachments: rigMeta.rigidAttachments } : {}),
+    ...(hasUnsupportedExtension && rawExtAudit.reason ? { unsupportedExtensionReason: rawExtAudit.reason } : {}),
     sourceGlbPath: outputPath,
     sourceGlbSha256: outputSha256,
     ...(originalSourceGlbSha256 !== outputSha256 || isSourceMaster || localRigSummary

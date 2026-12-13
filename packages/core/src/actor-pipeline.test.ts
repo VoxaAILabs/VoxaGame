@@ -1813,4 +1813,29 @@ it("preserves original untouched bytes fail-closed when actor input carries unkn
     };
     expect(outJson.meshes[0]!.primitives[0]!.extensions?.[extName]).toBeDefined();
   }
+
+  // Round 4 P1-1: Already-articulated 4-wheel vehicle with an unknown REQUIRED primitive extension
+  // MUST NOT be marked readyForAnimation=true or articulated-wheels; original bytes stay untouched.
+  const articulatedBase = await buildRealisticF1ArticulatedGlb({ draco: false, includeTextures: true });
+  const articulatedReqExt = injectPrimExt(articulatedBase, "VENDOR_articulated_req_ext", true);
+  await writeFile(path.join(ws, "art-source/articulated_req.glb"), articulatedReqExt);
+  const artRes = await processActorGlbInWorkspace({
+    workspaceDir: ws,
+    inputRelPath: "art-source/articulated_req.glb",
+    outputRelPath: "assets/models/articulated_req.glb",
+    role: "vehicle_prop",
+    budgetTier: "hero",
+  });
+  expect(artRes.ok).toBe(true);
+  expect(artRes.readyForAnimation).toBe(false);
+  expect(artRes.contract.readyForAnimation).toBe(false);
+  expect(artRes.contract.rigStatus).toBe("static-prop");
+  expect(artRes.contract.wheelNodes).toEqual([]);
+  expect(artRes.contract.wheelFit?.articulated).toBe(false);
+  expect(artRes.outputSha256).toBe(sha256Hex(articulatedReqExt));
+  expect(artRes.wheelSeparation?.separated).toBe(false);
+  expect(artRes.wheelSeparation?.status).toBe("rejected-geometry");
+  expect(artRes.wheelSeparation?.reason).toBe("unsupported-primitive-extension:VENDOR_articulated_req_ext");
+  expect(artRes.warnings.join(" ")).toContain("unsupported-primitive-extension:VENDOR_articulated_req_ext");
+  expect((await readFile(path.join(ws, "assets/models/articulated_req.glb"))).equals(articulatedReqExt)).toBe(true);
 }, 30_000);

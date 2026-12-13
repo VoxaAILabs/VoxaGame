@@ -3064,7 +3064,11 @@ export interface SeparateFusedOpenWheelsOptions {
   requireDraco?: boolean;
   /** Radial margin beyond fitted outer tire radius for cylindrical containment (default: 0.035). */
   radialMarginRatio?: number;
-  /** Shift wheel nodes vertically so every tire's lowest tread vertex sits flush at vehicle minY (default: false). */
+  /**
+   * Shift unwelded wheel nodes vertically so each tire's lowest tread vertex sits flush at vehicle minY
+   * (default: false). Wheels sharing welded axle seam vertices with the chassis skip this rigid shift
+   * so rest-pose axle seams are never torn apart.
+   */
   groundWheelsFlush?: boolean;
   /**
    * When true, gently circularize slightly oval AI-generated tires (aspect delta <= 6%) around
@@ -4859,11 +4863,13 @@ export async function separateFusedOpenWheelsCylindrical(
       );
     }
   }
+  const maxAllowedQuantErr = Math.max(0.002, Math.max(W, H, L) * 0.002);
+  const baseAabbTolerance = Math.max(0.004, Math.max(W, H, L) * 0.005);
   const maxAllowedAabbDeviation = options.groundWheelsFlush
     ? Math.max(0.05, Math.max(W, H, L) * 0.03)
     : didAnyCircularize
-      ? Math.max(0.012, Math.max(W, H, L) * 0.012)
-      : Math.max(0.004, Math.max(W, H, L) * 0.005);
+      ? Math.max(baseAabbTolerance, preDracoMaxVertexShift + maxAllowedQuantErr)
+      : baseAabbTolerance;
 
   const expectedTriangles = inputTriangles + addedBridgeTriangles;
   const outRawDoc = readGlbDocument(outBuf).doc;
@@ -4913,9 +4919,13 @@ export async function separateFusedOpenWheelsCylindrical(
   // Final post-Draco decoded output verification:
   // 1) Re-measure continuous 360-degree spin eccentricity on actual decoded wheel geometry.
   // 2) Verify static rest-pose chassis-to-wheel axle weld-seam separation <= 1.0mm.
-  // 3) Verify actual decoded vertex fidelity against pre-Draco targets (no fake 0 from AABB).
+  // 3) Verify actual decoded vertex fidelity against pre-Draco targets on the EXACT same
+  //    active-scene TRIANGLES primitive scope (never mistaking preserved LINES primitives or
+  //    unreferenced hidden nodes for chassis surface drift).
   const decodedOutDoc = await readOptimizationDocument(io, outBuf);
   const decodedNodes = decodedOutDoc.getRoot().listNodes();
+  const decodedNodeIndexMap = new Map<GltfNode, number>();
+  for (let ni = 0; ni < decodedNodes.length; ni++) decodedNodeIndexMap.set(decodedNodes[ni]!, ni);
   const wheelIndexToSlot = new Map<number, "FL" | "FR" | "RL" | "RR">();
   for (let i = 0; i < slots.length; i++) {
     wheelIndexToSlot.set(wheelNodeIndices[i]!, slots[i]!);
@@ -4924,16 +4934,22 @@ export async function separateFusedOpenWheelsCylindrical(
   const decodedWheelWorldPts: Record<"FL" | "FR" | "RL" | "RR", number[]> = { FL: [], FR: [], RL: [], RR: [] };
   const decodedWheelLocalPts: Record<"FL" | "FR" | "RL" | "RR", number[]> = { FL: [], FR: [], RL: [], RR: [] };
   const tmpElem: Vec3 = [0, 0, 0];
-  for (let ni = 0; ni < decodedNodes.length; ni++) {
-    const dNode = decodedNodes[ni]!;
+  const decodedScene = decodedOutDoc.getRoot().getDefaultScene() ?? decodedOutDoc.getRoot().listScenes()[0];
+  decodedScene?.traverse((dNode) => {
+    const ni = decodedNodeIndexMap.get(dNode);
+    if (ni === undefined) return;
     const dMesh = dNode.getMesh();
-    if (!dMesh) continue;
-    if (addedBridgeTriangles > 0 && dNode.getName() === "Chassis_Axle_Bridges") continue;
+    if (!dMesh) return;
+    if (addedBridgeTriangles > 0 && dNode.getName() === "Chassis_Axle_Bridges") return;
     const wm = dNode.getWorldMatrix();
     const slot = wheelIndexToSlot.get(ni);
     for (const prim of dMesh.listPrimitives()) {
+      if (prim.getMode() !== 4) continue;
       const pos = prim.getAttribute("POSITION");
-      if (!pos) continue;
+      if (!pos || pos.getCount() < 3) continue;
+      const idxAcc = prim.getIndices();
+      const triCount = Math.floor((idxAcc ? idxAcc.getCount() : pos.getCount()) / 3);
+      if (triCount < 1) continue;
       for (let vi = 0; vi < pos.getCount(); vi++) {
         pos.getElement(vi, tmpElem);
         const wx = transformGltfCoordinate(wm, tmpElem[0], tmpElem[1], tmpElem[2], 0);
@@ -4947,7 +4963,7 @@ export async function separateFusedOpenWheelsCylindrical(
         }
       }
     }
-  }
+  });
 
   const buildPointSpatialGrid = (pts: readonly number[], cellSize: number) => {
     const inv = 1 / cellSize;
@@ -5022,7 +5038,6 @@ export async function separateFusedOpenWheelsCylindrical(
   }
 
   let maxWheelQuantErr = 0;
-  const maxAllowedQuantErr = Math.max(0.002, Math.max(W, H, L) * 0.002);
   const maxAllowedStaticSeamGap = 0.001; // 1.0mm hard cap on decoded static axle weld separation
 
   for (const slot of slots) {

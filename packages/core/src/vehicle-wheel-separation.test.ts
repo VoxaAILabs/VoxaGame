@@ -1496,13 +1496,49 @@ describe("Zero-Blender discrete connected-component four-wheel vehicle separatio
       }
     }
 
-    // Verify every wheel: <1mm static axle seam gap, continuous 360 drift <10mm, and max |N·T| at Draco floor (<0.005).
+    // Verify every wheel: MAX decoded static axle seam gap across ALL source axle-ring seam vertices <1mm,
+    // continuous 360 drift <10mm, and max |N·T| at Draco floor (<0.005).
+    const sourceSeamRings: Record<"FL" | "FR" | "RL" | "RR", Array<[number, number, number]>> = {
+      FL: [],
+      FR: [],
+      RL: [],
+      RR: [],
+    };
+    for (let s = 0; s < 16; s++) {
+      const th = (s / 16) * Math.PI * 2;
+      const sy = Math.sin(th) * 0.05;
+      const sz = Math.cos(th) * 0.05;
+      sourceSeamRings.FL.push([-0.594, 0.31 + sy, -0.82 + sz]);
+      sourceSeamRings.FR.push([0.594, 0.31 + sy, -0.82 + sz]);
+      sourceSeamRings.RL.push([-0.654, 0.33 + sy, 0.88 + sz]);
+      sourceSeamRings.RR.push([0.654, 0.33 + sy, 0.88 + sz]);
+    }
+    const nearestWorldPt = (pts: readonly number[], qx: number, qy: number, qz: number): [number, number, number] => {
+      let bestSq = Infinity;
+      let bx = qx;
+      let by = qy;
+      let bz = qz;
+      for (let j = 0; j < pts.length; j += 3) {
+        const dx = qx - pts[j]!;
+        const dy = qy - pts[j + 1]!;
+        const dz = qz - pts[j + 2]!;
+        const sq = dx * dx + dy * dy + dz * dz;
+        if (sq < bestSq) {
+          bestSq = sq;
+          bx = pts[j]!;
+          by = pts[j + 1]!;
+          bz = pts[j + 2]!;
+        }
+      }
+      return [bx, by, bz];
+    };
+
     for (const slot of ["FL", "FR", "RL", "RR"] as const) {
       const wheelNode = outNodes.find((n) => n.getName() === `Wheel_${slot}`)!;
       const wm = wheelNode.getWorldMatrix();
       const localPts: number[] = [];
+      const wheelWorld: number[] = [];
       let maxAbsNT = 0;
-      let minAxleSeamGap = Infinity;
       const nTmp = [0, 0, 0];
       const tTmp = [0, 0, 0, 1];
       for (const p of wheelNode.getMesh()!.listPrimitives()) {
@@ -1513,28 +1549,29 @@ describe("Zero-Blender discrete connected-component four-wheel vehicle separatio
         for (let vi = 0; vi < pos.getCount(); vi++) {
           pos.getElement(vi, tmp);
           localPts.push(tmp[0]!, tmp[1]!, tmp[2]!);
+          wheelWorld.push(
+            wm[0]! * tmp[0]! + wm[4]! * tmp[1]! + wm[8]! * tmp[2]! + wm[12]!,
+            wm[1]! * tmp[0]! + wm[5]! * tmp[1]! + wm[9]! * tmp[2]! + wm[13]!,
+            wm[2]! * tmp[0]! + wm[6]! * tmp[1]! + wm[10]! * tmp[2]! + wm[14]!,
+          );
           norm.getElement(vi, nTmp);
           tan.getElement(vi, tTmp);
           const dot = Math.abs(nTmp[0]! * tTmp[0]! + nTmp[1]! * tTmp[1]! + nTmp[2]! * tTmp[2]!);
           if (dot > maxAbsNT) maxAbsNT = dot;
-
-          // Check axle ring vertices (r < 0.08m) against decoded chassis axle vertices.
-          if (Math.hypot(tmp[1]!, tmp[2]!) < 0.08) {
-            const wx = wm[0]! * tmp[0]! + wm[4]! * tmp[1]! + wm[8]! * tmp[2]! + wm[12]!;
-            const wy = wm[1]! * tmp[0]! + wm[5]! * tmp[1]! + wm[9]! * tmp[2]! + wm[13]!;
-            const wz = wm[2]! * tmp[0]! + wm[6]! * tmp[1]! + wm[10]! * tmp[2]! + wm[14]!;
-            for (let cj = 0; cj < chassisWorld.length; cj += 3) {
-              const d = Math.hypot(wx - chassisWorld[cj]!, wy - chassisWorld[cj + 1]!, wz - chassisWorld[cj + 2]!);
-              if (d < minAxleSeamGap) minAxleSeamGap = d;
-            }
-          }
         }
+      }
+      let maxAxleSeamGap = 0;
+      for (const [sx, sy, sz] of sourceSeamRings[slot]) {
+        const [wx, wy, wz] = nearestWorldPt(wheelWorld, sx, sy, sz);
+        const [bx, by, bz] = nearestWorldPt(chassisWorld, sx, sy, sz);
+        const gap = Math.hypot(wx - bx, wy - by, wz - bz);
+        if (gap > maxAxleSeamGap) maxAxleSeamGap = gap;
       }
       const spin = measureWheelSpinEccentricity(localPts, [0, 0, 0]);
       expect(spin.minYDrift, `${slot} continuous drift`).toBeLessThan(0.01);
       expect(spin.centerOffsetY).toBeLessThan(0.005);
       expect(spin.centerOffsetZ).toBeLessThan(0.005);
-      expect(minAxleSeamGap, `${slot} decoded static axle seam gap`).toBeLessThan(0.001);
+      expect(maxAxleSeamGap, `${slot} decoded max static axle seam gap across all 16 ring vertices`).toBeLessThan(0.001);
       expect(maxAbsNT, `${slot} decoded max |N·T|`).toBeLessThan(0.005);
     }
   }, 30_000);
@@ -1680,5 +1717,76 @@ describe("Zero-Blender discrete connected-component four-wheel vehicle separatio
     expect(cylRes.status).toBe("rejected-geometry");
     expect(cylRes.reason).toBe("unsupported-primitive-extension:VENDOR_required_prim_ext");
     expect(cylRes.bytes.equals(requiredExtGlb)).toBe(true);
+  }, 30_000);
+
+  it("separates fused open-wheel vehicles cleanly while preserving auxiliary LINES primitives and unreferenced hidden nodes (Round 4 P1-2)", async () => {
+    const { io } = await createConfiguredNodeIO(false);
+    const baseKart = await buildFusedOpenWheelVehicleGlb({ draco: false, includeTextures: true });
+
+    // Case A: Chassis mesh carries an auxiliary LINES primitive (mode=1) inside the vehicle AABB.
+    const linesDoc = await io.readBinary(baseKart);
+    const linesBuf = linesDoc.getRoot().listBuffers()[0] ?? linesDoc.createBuffer();
+    const linesPrim = linesDoc
+      .createPrimitive()
+      .setMode(1) // LINES
+      .setAttribute(
+        "POSITION",
+        linesDoc.createAccessor().setType("VEC3").setArray(new Float32Array([0, 0.85, -0.8, 0, 1.01, 0.8])).setBuffer(linesBuf),
+      );
+    linesDoc.getRoot().listMeshes()[0]!.addPrimitive(linesPrim);
+    const linesGlb = Buffer.from(await io.writeBinary(linesDoc));
+
+    const linesRes = await separateVehicleWheelsZeroBlender(linesGlb, { draco: false });
+    expect(linesRes.separated, linesRes.reason).toBe(true);
+    expect(linesRes.separationMethod).toBe("cylindrical-open-wheels");
+    expect(linesRes.wheelNodes).toEqual(["Wheel_FL", "Wheel_FR", "Wheel_RL", "Wheel_RR"]);
+    const outLinesDoc = await io.readBinary(linesRes.bytes);
+    const preservedLinesPrims = outLinesDoc
+      .getRoot()
+      .listMeshes()
+      .flatMap((m) => m.listPrimitives())
+      .filter((p) => p.getMode() === 1);
+    expect(preservedLinesPrims).toHaveLength(1);
+    const linePos = preservedLinesPrims[0]!.getAttribute("POSITION")!;
+    expect(linePos.getCount()).toBe(2);
+    const lp0 = linePos.getElement(0, []);
+    const lp1 = linePos.getElement(1, []);
+    expect(lp0[0]).toBeCloseTo(0, 5);
+    expect(lp0[1]).toBeCloseTo(0.85, 5);
+    expect(lp0[2]).toBeCloseTo(-0.8, 5);
+    expect(lp1[0]).toBeCloseTo(0, 5);
+    expect(lp1[1]).toBeCloseTo(1.01, 5);
+    expect(lp1[2]).toBeCloseTo(0.8, 5);
+
+    // Case B: Document contains an unreferenced hidden triangle node at X=100m outside the active scene.
+    const hiddenDoc = await io.readBinary(baseKart);
+    const hiddenBuf = hiddenDoc.getRoot().listBuffers()[0] ?? hiddenDoc.createBuffer();
+    const hiddenPrim = hiddenDoc
+      .createPrimitive()
+      .setMode(4)
+      .setAttribute(
+        "POSITION",
+        hiddenDoc
+          .createAccessor()
+          .setType("VEC3")
+          .setArray(new Float32Array([100, 0, 0, 100.5, 0, 0, 100, 0.5, 0]))
+          .setBuffer(hiddenBuf),
+      )
+      .setIndices(hiddenDoc.createAccessor().setType("SCALAR").setArray(new Uint16Array([0, 1, 2])).setBuffer(hiddenBuf));
+    const hiddenMesh = hiddenDoc.createMesh("HiddenUnreferencedMesh").addPrimitive(hiddenPrim);
+    hiddenDoc.createNode("HiddenUnreferencedNode").setMesh(hiddenMesh);
+    // Intentionally NOT added to the active scene.
+    const hiddenGlb = Buffer.from(await io.writeBinary(hiddenDoc));
+
+    const hiddenRes = await separateVehicleWheelsZeroBlender(hiddenGlb, { draco: false });
+    expect(hiddenRes.separated, hiddenRes.reason).toBe(true);
+    expect(hiddenRes.separationMethod).toBe("cylindrical-open-wheels");
+    expect(hiddenRes.wheelNodes).toEqual(["Wheel_FL", "Wheel_FR", "Wheel_RL", "Wheel_RR"]);
+    const outHiddenDoc = await io.readBinary(hiddenRes.bytes);
+    const outHiddenNode = outHiddenDoc.getRoot().listNodes().find((n) => n.getName() === "HiddenUnreferencedNode");
+    expect(outHiddenNode).toBeDefined();
+    expect(outHiddenNode!.getMesh()).not.toBeNull();
+    const hiddenPos = outHiddenNode!.getMesh()!.listPrimitives()[0]!.getAttribute("POSITION")!;
+    expect(hiddenPos.getElement(0, [])).toEqual([100, 0, 0]);
   }, 30_000);
 });
