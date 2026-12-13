@@ -230,18 +230,20 @@ function buildBlankGuidance(
     .join("\n");
 }
 
-/**
- * Assembles the system prompt in 3 KV-cache-friendly layers:
- * 1. Stable safety, quality, determinism, and lock contract prefix
- * 2. Engine, turn-kind-scoped workflow, and invoked skill guidance
- * 3. Per-turn dynamic context (design constraints, pending media, dynamic hints)
- */
-export function buildSystemPrompt(
+interface AssembledSystemPromptLayers {
+  readonly layer1: string;
+  readonly layer2Static: string;
+  readonly layer2Skills: string;
+  readonly layer3Dynamic: string;
+  readonly systemPrompt: string;
+}
+
+function assembleSystemPromptLayers(
   project: ProjectMeta,
   constraintsBlock: string,
   extraSystemPromptBlocks: readonly string[] = [],
   options?: BuildSystemPromptOptions,
-): string {
+): AssembledSystemPromptLayers {
   const toolSurface = resolvePromptToolSurface(options?.toolSurface);
   const turnKind: PromptTurnKind = options?.turnKind ?? "create";
   const playtestCandTool = promptToolRef(
@@ -287,7 +289,7 @@ export function buildSystemPrompt(
   const hasLookSpec = skillBlocks.some((block) => block.includes("<pressmake-look-spec"));
   const hasInlineThreeCreator = hasInlineSkill(skillBlocks, "three-3d-creator");
   const hasInline3dAssetSkill = hasInlineSkill(skillBlocks, "3d-asset-pipeline");
-  const layer2 = [
+  const layer2StaticParts = [
     buildBlankGuidance(project, playtestCandTool, turnKind),
     isThree3d
       ? project.skeletonId === "blank"
@@ -300,15 +302,39 @@ export function buildSystemPrompt(
         : "",
     is3d && !media.blocked.includes("model3d") ? buildModelAssetWorkflow(toolSurface, turnKind, hasInline3dAssetSkill) : "",
     is2dAssetCapable ? buildImageAssetWorkflow(toolSurface, turnKind, media) : "",
-    ...skillBlocks,
-  ]
+  ].filter(Boolean);
+  const layer2Static = layer2StaticParts.join("\n\n");
+  const layer2Skills = skillBlocks.join("\n\n");
+  const layer2 = [...layer2StaticParts, ...skillBlocks].filter(Boolean).join("\n\n");
+
+  // Layer 3: Per-turn dynamic context (design constraints, pending media, dynamic hints)
+  const layer3Dynamic = [formatCreatorMediaLimits(creatorRequests), constraintsBlock.trim(), ...dynamicExtraBlocks]
     .filter(Boolean)
     .join("\n\n");
 
-  // Layer 3: Per-turn dynamic context (design constraints, pending media, dynamic hints)
-  const layer3 = [formatCreatorMediaLimits(creatorRequests), constraintsBlock.trim(), ...dynamicExtraBlocks].filter(Boolean).join("\n\n");
+  const systemPrompt = [layer1, layer2, layer3Dynamic].filter(Boolean).join("\n\n");
+  return {
+    layer1,
+    layer2Static,
+    layer2Skills,
+    layer3Dynamic,
+    systemPrompt,
+  };
+}
 
-  return [layer1, layer2, layer3].filter(Boolean).join("\n\n");
+/**
+ * Assembles the system prompt in 3 KV-cache-friendly layers:
+ * 1. Stable safety, quality, determinism, and lock contract prefix
+ * 2. Engine, turn-kind-scoped workflow, and invoked skill guidance
+ * 3. Per-turn dynamic context (design constraints, pending media, dynamic hints)
+ */
+export function buildSystemPrompt(
+  project: ProjectMeta,
+  constraintsBlock: string,
+  extraSystemPromptBlocks: readonly string[] = [],
+  options?: BuildSystemPromptOptions,
+): string {
+  return assembleSystemPromptLayers(project, constraintsBlock, extraSystemPromptBlocks, options).systemPrompt;
 }
 
 export function buildUserPrompt(command: Extract<TurnCommand, { kind: "create" | "edit" }>): string {
@@ -376,4 +402,292 @@ export function buildResumeRepairPrompt(
   ]
     .filter(Boolean)
     .join("\n\n");
+}
+
+const UTF8_ENCODER = new TextEncoder();
+
+export function measureUtf8Bytes(text: string): number {
+  if (!text) return 0;
+  return UTF8_ENCODER.encode(text).byteLength;
+}
+
+/**
+ * Reproducible token estimate from UTF-8 byte length (ceil(bytes / 4)).
+ * Provides a deterministic cross-run metric independent of provider tokenizer drift.
+ */
+export function estimatePromptTokensFromBytes(bytes: number): number {
+  if (!Number.isFinite(bytes) || bytes <= 0) return 0;
+  return Math.ceil(bytes / 4);
+}
+
+function normalizePromptTextParts(input?: string | readonly string[]): string[] {
+  if (!input) return [];
+  if (typeof input === "string") return input.length > 0 ? [input] : [];
+  return input.filter((part) => part.length > 0);
+}
+
+function sumUtf8Bytes(parts: readonly string[]): number {
+  let total = 0;
+  for (const part of parts) {
+    total += measureUtf8Bytes(part);
+  }
+  return total;
+}
+
+function extractParagraphBlocks(parts: readonly string[], minBytes: number): string[] {
+  const blocks: string[] = [];
+  for (const part of parts) {
+    for (const raw of part.split(/\r?\n\s*\r?\n/)) {
+      const normalized = raw.trim();
+      if (normalized && measureUtf8Bytes(normalized) >= minBytes) {
+        blocks.push(normalized);
+      }
+    }
+  }
+  return blocks;
+}
+
+function detectRepeatedContextBytes(
+  currentParts: readonly string[],
+  previousTurnBlocks: readonly string[] | undefined,
+  minRepeatBlockBytes: number,
+): number {
+  const minBytes = Math.max(1, Math.floor(minRepeatBlockBytes));
+  const seen = new Set<string>(extractParagraphBlocks(previousTurnBlocks ?? [], minBytes));
+  let repeatedBytes = 0;
+  for (const block of extractParagraphBlocks(currentParts, minBytes)) {
+    if (seen.has(block)) {
+      repeatedBytes += measureUtf8Bytes(block);
+    } else {
+      seen.add(block);
+    }
+  }
+  return repeatedBytes;
+}
+
+function roundRatio(numerator: number, denominator: number): number {
+  if (denominator <= 0) return 0;
+  return Number((numerator / denominator).toFixed(6));
+}
+
+export interface PromptBudgetBreakdownInput {
+  /** Fixed platform/engine/safety/workflow instructions injected regardless of user prompt. */
+  staticPlatformInstructions?: string | readonly string[];
+  /** Per-stage dynamic docs: invoked skills, look-spec, design constraints, stage evidence, repair diagnostics. */
+  stageDynamicDocs?: string | readonly string[];
+  /** Original user prompt (plus edit selection/annotations if present). */
+  userPrompt?: string | readonly string[];
+  /** Serialized tool schemas / tool definitions sent alongside the prompt. */
+  toolSchemas?: string | readonly string[];
+  /** Explicit repeated context payload re-sent in this turn (counted in both repeatedContextBytes and totalMeasuredBytes). */
+  repeatedContext?: string | readonly string[];
+  /** Optional prior-turn prompt segments used to auto-detect verbatim repeated blocks without double-counting totalMeasuredBytes. */
+  previousTurnBlocks?: readonly string[];
+  /** Minimum UTF-8 byte length for a paragraph block to count as repeated context (default 48). */
+  minRepeatBlockBytes?: number;
+}
+
+export interface PromptBudgetTokenEstimates {
+  staticPlatformInstructionsTokens: number;
+  stageDynamicDocsTokens: number;
+  userPromptTokens: number;
+  toolSchemasTokens: number;
+  repeatedContextTokens: number;
+  totalTokens: number;
+}
+
+export interface PromptBudgetBreakdown {
+  schemaVersion: 1;
+  staticPlatformInstructionsBytes: number;
+  stageDynamicDocsBytes: number;
+  userPromptBytes: number;
+  toolSchemasBytes: number;
+  repeatedContextBytes: number;
+  totalMeasuredBytes: number;
+  /** Fraction in [0, 1] of staticPlatformInstructionsBytes / totalMeasuredBytes. */
+  staticShareRatio: number;
+  /** Fraction in [0, 1] of (staticPlatformInstructionsBytes + toolSchemasBytes) / totalMeasuredBytes. */
+  platformOverheadRatio: number;
+  estimatedTokens: PromptBudgetTokenEstimates;
+}
+
+/**
+ * Pure, reproducible UTF-8 byte & token budget classifier separating:
+ * - static platform instructions
+ * - stage dynamic docs
+ * - verbatim user prompt
+ * - tool schemas
+ * - repeated context (explicit + verbatim paragraph repeats across turns or within turn)
+ */
+export function computePromptBudgetBreakdown(
+  input: PromptBudgetBreakdownInput,
+): PromptBudgetBreakdown {
+  const staticParts = normalizePromptTextParts(input.staticPlatformInstructions);
+  const dynamicParts = normalizePromptTextParts(input.stageDynamicDocs);
+  const userParts = normalizePromptTextParts(input.userPrompt);
+  const toolParts = normalizePromptTextParts(input.toolSchemas);
+  const explicitRepeatedParts = normalizePromptTextParts(input.repeatedContext);
+
+  const staticPlatformInstructionsBytes = sumUtf8Bytes(staticParts);
+  const stageDynamicDocsBytes = sumUtf8Bytes(dynamicParts);
+  const userPromptBytes = sumUtf8Bytes(userParts);
+  const toolSchemasBytes = sumUtf8Bytes(toolParts);
+  const explicitRepeatedBytes = sumUtf8Bytes(explicitRepeatedParts);
+
+  const detectedRepeatedBytes = detectRepeatedContextBytes(
+    [...staticParts, ...dynamicParts, ...userParts],
+    input.previousTurnBlocks,
+    input.minRepeatBlockBytes ?? 48,
+  );
+  const repeatedContextBytes = explicitRepeatedBytes + detectedRepeatedBytes;
+
+  const totalMeasuredBytes =
+    staticPlatformInstructionsBytes +
+    stageDynamicDocsBytes +
+    userPromptBytes +
+    toolSchemasBytes +
+    explicitRepeatedBytes;
+
+  const staticShareRatio = roundRatio(staticPlatformInstructionsBytes, totalMeasuredBytes);
+  const platformOverheadRatio = roundRatio(
+    staticPlatformInstructionsBytes + toolSchemasBytes,
+    totalMeasuredBytes,
+  );
+
+  return {
+    schemaVersion: 1,
+    staticPlatformInstructionsBytes,
+    stageDynamicDocsBytes,
+    userPromptBytes,
+    toolSchemasBytes,
+    repeatedContextBytes,
+    totalMeasuredBytes,
+    staticShareRatio,
+    platformOverheadRatio,
+    estimatedTokens: {
+      staticPlatformInstructionsTokens: estimatePromptTokensFromBytes(staticPlatformInstructionsBytes),
+      stageDynamicDocsTokens: estimatePromptTokensFromBytes(stageDynamicDocsBytes),
+      userPromptTokens: estimatePromptTokensFromBytes(userPromptBytes),
+      toolSchemasTokens: estimatePromptTokensFromBytes(toolSchemasBytes),
+      repeatedContextTokens: estimatePromptTokensFromBytes(repeatedContextBytes),
+      totalTokens: estimatePromptTokensFromBytes(totalMeasuredBytes),
+    },
+  };
+}
+
+export interface AuditSystemPromptBudgetParams {
+  project: ProjectMeta;
+  constraintsBlock: string;
+  extraSystemPromptBlocks?: readonly string[];
+  options?: BuildSystemPromptOptions;
+  userPrompt?: string | readonly string[];
+  toolSchemas?: string | readonly string[];
+  repeatedContext?: string | readonly string[];
+  previousTurnBlocks?: readonly string[];
+  minRepeatBlockBytes?: number;
+}
+
+export interface SystemPromptBudgetAudit {
+  systemPrompt: string;
+  layers: {
+    layer1: string;
+    layer2Static: string;
+    layer2Skills: string;
+    layer3Dynamic: string;
+  };
+  breakdown: PromptBudgetBreakdown;
+}
+
+/**
+ * Builds the exact system prompt and returns its reproducible `PromptBudgetBreakdown`
+ * by cleanly separating static platform instructions (Layer 1 + Layer 2 static workflow)
+ * from stage-scoped dynamic docs (invoked skills + Layer 3 constraints/hints).
+ */
+export function auditSystemPromptBudget(
+  params: AuditSystemPromptBudgetParams,
+): SystemPromptBudgetAudit {
+  const assembled = assembleSystemPromptLayers(
+    params.project,
+    params.constraintsBlock,
+    params.extraSystemPromptBlocks ?? [],
+    params.options,
+  );
+  const breakdown = computePromptBudgetBreakdown({
+    staticPlatformInstructions: [assembled.layer1, assembled.layer2Static].filter(Boolean),
+    stageDynamicDocs: [assembled.layer2Skills, assembled.layer3Dynamic].filter(Boolean),
+    ...(params.userPrompt !== undefined ? { userPrompt: params.userPrompt } : {}),
+    ...(params.toolSchemas !== undefined ? { toolSchemas: params.toolSchemas } : {}),
+    ...(params.repeatedContext !== undefined ? { repeatedContext: params.repeatedContext } : {}),
+    ...(params.previousTurnBlocks !== undefined ? { previousTurnBlocks: params.previousTurnBlocks } : {}),
+    ...(params.minRepeatBlockBytes !== undefined ? { minRepeatBlockBytes: params.minRepeatBlockBytes } : {}),
+  });
+
+  return {
+    systemPrompt: assembled.systemPrompt,
+    layers: {
+      layer1: assembled.layer1,
+      layer2Static: assembled.layer2Static,
+      layer2Skills: assembled.layer2Skills,
+      layer3Dynamic: assembled.layer3Dynamic,
+    },
+    breakdown,
+  };
+}
+
+export interface PromptBudgetComparison {
+  baselineStaticBytes: number;
+  candidateStaticBytes: number;
+  staticBytesDelta: number;
+  /** Positive ratio indicating reduction in staticPlatformInstructionsBytes (e.g. 0.55 = 55% smaller). */
+  staticBytesReductionRatio: number;
+  baselinePlatformOverheadBytes: number;
+  candidatePlatformOverheadBytes: number;
+  platformOverheadReductionRatio: number;
+  baselineTotalBytes: number;
+  candidateTotalBytes: number;
+  totalBytesDelta: number;
+  staticShareRatioDelta: number;
+  /** True when candidate cuts staticPlatformInstructionsBytes by >= 50% vs baseline. */
+  meetsFiftyPercentStaticReductionTarget: boolean;
+}
+
+/**
+ * Compares a baseline vs candidate `PromptBudgetBreakdown` to deterministically quantify
+ * static platform instruction tax reductions (e.g. Wave 1C >= 50% reduction gate).
+ */
+export function comparePromptBudgetBreakdowns(
+  baseline: PromptBudgetBreakdown,
+  candidate: PromptBudgetBreakdown,
+): PromptBudgetComparison {
+  const staticBytesDelta = candidate.staticPlatformInstructionsBytes - baseline.staticPlatformInstructionsBytes;
+  const staticBytesReductionRatio = roundRatio(
+    baseline.staticPlatformInstructionsBytes - candidate.staticPlatformInstructionsBytes,
+    baseline.staticPlatformInstructionsBytes,
+  );
+  const baselinePlatformOverheadBytes =
+    baseline.staticPlatformInstructionsBytes + baseline.toolSchemasBytes;
+  const candidatePlatformOverheadBytes =
+    candidate.staticPlatformInstructionsBytes + candidate.toolSchemasBytes;
+  const platformOverheadReductionRatio = roundRatio(
+    baselinePlatformOverheadBytes - candidatePlatformOverheadBytes,
+    baselinePlatformOverheadBytes,
+  );
+  const totalBytesDelta = candidate.totalMeasuredBytes - baseline.totalMeasuredBytes;
+  const staticShareRatioDelta = Number((candidate.staticShareRatio - baseline.staticShareRatio).toFixed(6));
+
+  return {
+    baselineStaticBytes: baseline.staticPlatformInstructionsBytes,
+    candidateStaticBytes: candidate.staticPlatformInstructionsBytes,
+    staticBytesDelta,
+    staticBytesReductionRatio,
+    baselinePlatformOverheadBytes,
+    candidatePlatformOverheadBytes,
+    platformOverheadReductionRatio,
+    baselineTotalBytes: baseline.totalMeasuredBytes,
+    candidateTotalBytes: candidate.totalMeasuredBytes,
+    totalBytesDelta,
+    staticShareRatioDelta,
+    meetsFiftyPercentStaticReductionTarget:
+      baseline.staticPlatformInstructionsBytes > 0 && staticBytesReductionRatio >= 0.5,
+  };
 }

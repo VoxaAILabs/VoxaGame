@@ -1,0 +1,254 @@
+import { z } from "zod";
+import { SafeNonNegativeIntSchema } from "./artifact.js";
+import { assertSafeRelativePosixPath, isValidSha256Hex } from "./codec.js";
+
+const SafeRelativePosixPathSchema = z.string().refine((value) => {
+  try {
+    return assertSafeRelativePosixPath(value) === value;
+  } catch {
+    return false;
+  }
+}, "Expected a safe workspace-relative POSIX path");
+
+/**
+ * Lifecycle stage for a single creation job.
+ * Explicitly separates technical playable preview (`playable_draft`) from formal
+ * visual delivery (`deliverable`) and incomplete termination (`stopped_with_gaps`).
+ */
+export const CreationStageIdSchema = z.enum([
+  "workspace_ready",
+  "playable_draft",
+  "visual_review",
+  "refining",
+  "deliverable",
+  "stopped_with_gaps",
+]);
+export type CreationStageId = z.infer<typeof CreationStageIdSchema>;
+
+/**
+ * Formal visual review status attached to a creation job or playtest evidence record.
+ * `legacy_proxy_only` records historical proxy-score evaluations that MUST NOT be
+ * promoted as formal visual delivery under `visual-review-v2`.
+ */
+export const VisualReviewStatusSchema = z.enum([
+  "not_captured",
+  "pending_visual_review",
+  "visual_passed",
+  "visual_needs_refinement",
+  "legacy_proxy_only",
+]);
+export type VisualReviewStatus = z.infer<typeof VisualReviewStatusSchema>;
+
+/**
+ * High-level delivery state separating technical playability from visual delivery.
+ */
+export const VisualDeliveryStateSchema = z.enum([
+  "not_playable",
+  "playable_draft",
+  "visual_review_pending",
+  "visual_reviewed",
+  "visual_deliverable",
+  "visual_needs_refinement",
+]);
+export type VisualDeliveryState = z.infer<typeof VisualDeliveryStateSchema>;
+
+export const VisualReviewDefectSeveritySchema = z.enum(["critical", "major", "minor"]);
+export type VisualReviewDefectSeverity = z.infer<typeof VisualReviewDefectSeveritySchema>;
+
+export const VisualReviewDefectCategorySchema = z.enum([
+  "composition_depth",
+  "geometry_scale",
+  "lighting_pbr_reflection",
+  "atmosphere_palette",
+  "motion_camera",
+  "gameplay_readability",
+  "brief_requirement_gap",
+]);
+export type VisualReviewDefectCategory = z.infer<typeof VisualReviewDefectCategorySchema>;
+
+export const VisualReviewDefectSchema = z
+  .object({
+    id: z.string().trim().min(1).max(120).optional(),
+    severity: VisualReviewDefectSeveritySchema,
+    category: VisualReviewDefectCategorySchema,
+    frameRef: z.string().trim().min(1).max(200),
+    regionHint: z.string().trim().min(1).max(320),
+    reproducibleCheck: z.string().trim().min(1).max(500),
+    requirementGap: z.string().trim().min(1).max(500).optional(),
+    confidence: z.number().finite().min(0).max(1),
+    summary: z.string().trim().min(1).max(400).optional(),
+  })
+  .strict();
+export type VisualReviewDefect = z.infer<typeof VisualReviewDefectSchema>;
+
+export const VisualReviewFrameKindSchema = z.enum(["clean_frame", "hud_frame", "burst_frame"]);
+export type VisualReviewFrameKind = z.infer<typeof VisualReviewFrameKindSchema>;
+
+export const VisualReviewEvidenceFrameSchema = z
+  .object({
+    id: z.string().trim().min(1).max(120),
+    kind: VisualReviewFrameKindSchema,
+    tick: SafeNonNegativeIntSchema,
+    timestampMs: SafeNonNegativeIntSchema,
+    relPath: SafeRelativePosixPathSchema,
+    sha256Hex: z.string().refine(isValidSha256Hex, "Invalid SHA-256 hex"),
+    cameraLabel: z.string().trim().min(1).max(120).optional(),
+    weatherLabel: z.string().trim().min(1).max(120).optional(),
+  })
+  .strict();
+export type VisualReviewEvidenceFrame = z.infer<typeof VisualReviewEvidenceFrameSchema>;
+
+export const VisualReviewBackendSchema = z.enum([
+  "webgpu",
+  "webgl2",
+  "webgl",
+  "canvas2d",
+  "software",
+  "unknown",
+]);
+export type VisualReviewBackend = z.infer<typeof VisualReviewBackendSchema>;
+
+export const VisualReviewViewportSchema = z
+  .object({
+    id: z.enum(["desktop", "mobile", "mobile-landscape"]),
+    width: z.number().int().positive(),
+    height: z.number().int().positive(),
+    dpr: z.number().finite().positive().max(8).optional(),
+  })
+  .strict();
+export type VisualReviewViewport = z.infer<typeof VisualReviewViewportSchema>;
+
+export const VisualReviewEvidenceManifestSchema = z
+  .object({
+    schemaVersion: z.literal(2),
+    artifactDigestHex: z.string().refine(isValidSha256Hex, "Invalid SHA-256 hex"),
+    seed: z.number().int().refine(Number.isSafeInteger, "Seed must be a safe integer"),
+    backend: VisualReviewBackendSchema,
+    viewport: VisualReviewViewportSchema,
+    exposure: z.number().finite().positive().max(16),
+    qualityTier: z.string().trim().min(1).max(64),
+    frames: z.array(VisualReviewEvidenceFrameSchema).min(1).max(128),
+    shortClipRef: SafeRelativePosixPathSchema.optional(),
+    shortClipSha256Hex: z.string().refine(isValidSha256Hex, "Invalid SHA-256 hex").optional(),
+    inputTraceDigest: z.string().refine(isValidSha256Hex, "Invalid SHA-256 hex").optional(),
+    createdAt: z.string().datetime().optional(),
+  })
+  .strict()
+  .superRefine((manifest, ctx) => {
+    const seenIds = new Set<string>();
+    const seenPaths = new Set<string>();
+    for (const frame of manifest.frames) {
+      if (seenIds.has(frame.id)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: `Duplicate visual review frame id: ${frame.id}`,
+        });
+      }
+      seenIds.add(frame.id);
+      if (seenPaths.has(frame.relPath)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: `Duplicate visual review frame relPath: ${frame.relPath}`,
+        });
+      }
+      seenPaths.add(frame.relPath);
+    }
+  });
+export type VisualReviewEvidenceManifest = z.infer<typeof VisualReviewEvidenceManifestSchema>;
+
+export const CreationJobReceiptSchema = z
+  .object({
+    schemaVersion: z.literal(1).default(1),
+    jobId: z.string().trim().min(1).max(120),
+    projectId: z.string().trim().min(1).max(120),
+    promptSha256: z.string().refine(isValidSha256Hex, "Invalid SHA-256 hex"),
+    /** Verbatim original creator prompt (never truncated). */
+    originalPrompt: z.string().min(1),
+    hardConstraints: z.array(z.string().trim().min(1)).default([]),
+    stage: CreationStageIdSchema,
+    playabilityVerified: z.boolean(),
+    visualReviewStatus: VisualReviewStatusSchema,
+    activeDraftRevision: SafeNonNegativeIntSchema.optional(),
+    deliverableRevision: SafeNonNegativeIntSchema.optional(),
+    refinementRound: SafeNonNegativeIntSchema.default(0),
+    maxRefinementRounds: z.number().int().min(0).max(20).default(3),
+    unmetRequirements: z.array(z.string().trim().min(1)).default([]),
+    openDefects: z.array(VisualReviewDefectSchema).default([]),
+    updatedAt: z.string().datetime(),
+  })
+  .strict()
+  .superRefine((receipt, ctx) => {
+    if (receipt.refinementRound > receipt.maxRefinementRounds) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: `refinementRound (${receipt.refinementRound}) exceeds maxRefinementRounds (${receipt.maxRefinementRounds})`,
+      });
+    }
+    const hasCriticalDefect = receipt.openDefects.some((defect) => defect.severity === "critical");
+    if (receipt.stage === "deliverable") {
+      if (!receipt.playabilityVerified) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: 'CreationJobReceipt stage "deliverable" requires playabilityVerified=true',
+        });
+      }
+      if (receipt.visualReviewStatus !== "visual_passed") {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: `CreationJobReceipt stage "deliverable" requires visualReviewStatus="visual_passed" (got "${receipt.visualReviewStatus}")`,
+        });
+      }
+      if (receipt.unmetRequirements.length > 0) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: 'CreationJobReceipt stage "deliverable" cannot have unmetRequirements',
+        });
+      }
+      if (hasCriticalDefect) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: 'CreationJobReceipt stage "deliverable" cannot have critical openDefects',
+        });
+      }
+    }
+    if (receipt.deliverableRevision !== undefined) {
+      if (!receipt.playabilityVerified || receipt.visualReviewStatus !== "visual_passed") {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: "deliverableRevision requires playabilityVerified=true and visualReviewStatus='visual_passed'",
+        });
+      }
+    }
+  });
+export type CreationJobReceipt = z.infer<typeof CreationJobReceiptSchema>;
+
+/**
+ * Returns true strictly when a creation job has passed BOTH technical playability
+ * and formal visual review with zero unmet requirements and zero critical open defects.
+ */
+export function isCreationJobDeliverable(receipt: CreationJobReceipt): boolean {
+  return (
+    receipt.playabilityVerified === true &&
+    receipt.visualReviewStatus === "visual_passed" &&
+    receipt.unmetRequirements.length === 0 &&
+    !receipt.openDefects.some((defect) => defect.severity === "critical")
+  );
+}
+
+/**
+ * Classifies a CreationJobReceipt into the explicit delivery state separating
+ * technical playable previews from formal visual review and final delivery.
+ */
+export function deriveVisualDeliveryState(receipt: CreationJobReceipt): VisualDeliveryState {
+  if (!receipt.playabilityVerified) return "not_playable";
+  if (receipt.visualReviewStatus === "visual_passed") {
+    return isCreationJobDeliverable(receipt) ? "visual_deliverable" : "visual_reviewed";
+  }
+  if (receipt.visualReviewStatus === "visual_needs_refinement") {
+    return "visual_needs_refinement";
+  }
+  if (receipt.visualReviewStatus === "pending_visual_review") {
+    return "visual_review_pending";
+  }
+  return "playable_draft";
+}

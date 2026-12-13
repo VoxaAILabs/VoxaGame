@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { assertSafeRelativePosixPath, isValidSha256Hex } from "./codec.js";
 import { classifyPromptEngineAndDimension, hasPositiveKartGameplay } from "./catalog.js";
+import { CreationStageIdSchema } from "./creative-job.js";
 import { formatCreatorMediaLimits, readCreatorMediaLimits } from "./creator-media.js";
 
 /**
@@ -607,7 +608,19 @@ export const OriginalIdeaDirectionSchema = z.object({
 }).strict();
 export type OriginalIdeaDirection = z.infer<typeof OriginalIdeaDirectionSchema>;
 
-export function formatDirectorSpecPromptBlock(spec?: DirectorSpec | null): string {
+export interface FormatDirectorSpecOptions {
+  /**
+   * When false, renders the director spec as non-binding adjustable suggestions
+   * instead of wrapping unapproved defaults in `MUST HONOR`. Defaults to true
+   * for backward compatibility with approved plans and legacy callers.
+   */
+  approved?: boolean;
+}
+
+export function formatDirectorSpecPromptBlock(
+  spec?: DirectorSpec | null,
+  options?: FormatDirectorSpecOptions,
+): string {
   if (!spec) return "";
   const lines: string[] = [];
   if (spec.openingShot) lines.push(`- Opening Shot (First 2 Seconds): ${spec.openingShot}`);
@@ -625,7 +638,84 @@ export function formatDirectorSpecPromptBlock(spec?: DirectorSpec | null): strin
   }
   lines.push(...formatGameplayDepthPromptLines(spec));
   if (lines.length === 0) return "";
-  return ["[Director Production Specification — MUST HONOR]", ...lines].join("\n");
+  const header =
+    options?.approved === false
+      ? "[Director Suggestions — Adjustable Defaults (Unapproved)]"
+      : "[Director Production Specification — MUST HONOR]";
+  return [header, ...lines].join("\n");
+}
+
+/**
+ * Lightweight staged creative context passed to a single creation stage.
+ * - Preserves `originalPrompt` verbatim with zero truncation.
+ * - Separates explicit `userHardConstraints` and `approvedConventions` from non-binding `adjustableSuggestions`.
+ * - Gates optional platform tax (`uiSkinRequired`, `directEditRequired`) behind explicit opt-in flags.
+ */
+export const StagedCreativeContextSchema = z
+  .object({
+    schemaVersion: z.literal(1).default(1),
+    stage: CreationStageIdSchema,
+    /** Verbatim original creator prompt (never truncated). */
+    originalPrompt: z.string().min(1),
+    userHardConstraints: z.array(z.string().trim().min(1)).default([]),
+    approvedConventions: z.array(z.string().trim().min(1)).default([]),
+    adjustableSuggestions: z.array(z.string().trim().min(1)).default([]),
+    uiSkinRequired: z.boolean().default(false),
+    directEditRequired: z.boolean().default(false),
+    activeStageGoal: z.string().trim().min(1).optional(),
+    relevantEvidenceSummary: z.array(z.string().trim().min(1)).default([]),
+    directorSpec: DirectorSpecSchema.optional(),
+    directorSpecApproved: z.boolean().default(false),
+  })
+  .strict();
+export type StagedCreativeContext = z.infer<typeof StagedCreativeContextSchema>;
+
+/**
+ * Formats a lightweight stage-scoped creative context block without boilerplate tax.
+ * Never truncates `originalPrompt`, never forces opt-in UI skin / direct-edit glue unless
+ * explicitly declared, and never wraps unapproved suggestions in `MUST HONOR`.
+ */
+export function formatStagedCreativeContextPromptBlock(context: StagedCreativeContext): string {
+  const parsed = StagedCreativeContextSchema.parse(context);
+  const sections: string[] = [
+    `[Original Creator Prompt (Verbatim)]\n${parsed.originalPrompt}`,
+  ];
+  if (parsed.userHardConstraints.length > 0) {
+    sections.push(
+      `[User Hard Constraints]\n${parsed.userHardConstraints.map((item) => `- ${item}`).join("\n")}`,
+    );
+  }
+  if (parsed.approvedConventions.length > 0) {
+    sections.push(
+      `[Approved Conventions]\n${parsed.approvedConventions.map((item) => `- ${item}`).join("\n")}`,
+    );
+  }
+  if (parsed.activeStageGoal) {
+    sections.push(`[Stage Goal (${parsed.stage})]\n${parsed.activeStageGoal}`);
+  }
+  if (parsed.relevantEvidenceSummary.length > 0) {
+    sections.push(
+      `[Stage Evidence & Open Targets]\n${parsed.relevantEvidenceSummary.map((item) => `- ${item}`).join("\n")}`,
+    );
+  }
+  const optInFlags: string[] = [];
+  if (parsed.uiSkinRequired) optInFlags.push("- uiSkinRequired: true (author opted into custom UI skin generation)");
+  if (parsed.directEditRequired) optInFlags.push("- directEditRequired: true (author opted into explicit direct-edit bindings)");
+  if (optInFlags.length > 0) {
+    sections.push(`[Opt-In Capabilities]\n${optInFlags.join("\n")}`);
+  }
+  if (parsed.adjustableSuggestions.length > 0) {
+    sections.push(
+      `[Adjustable Suggestions (Non-Binding Defaults)]\n${parsed.adjustableSuggestions.map((item) => `- ${item}`).join("\n")}`,
+    );
+  }
+  if (parsed.directorSpec) {
+    const formatted = formatDirectorSpecPromptBlock(parsed.directorSpec, {
+      approved: parsed.directorSpecApproved,
+    });
+    if (formatted) sections.push(formatted);
+  }
+  return sections.join("\n\n");
 }
 
 export interface DirectorPromptEnhancerParams {
@@ -846,6 +936,14 @@ export const DesignConstraintsSchema = z
     assetPlan: z.array(AssetPlanItemSchema).max(MAX_ASSET_PLAN_ITEMS).optional(),
     /** Verified experience probes locked for regression replay. Later turns may append but never silently drop them. */
     regressionProbes: z.array(ExperienceProbeSchema).max(MAX_REGRESSION_PROBES).optional(),
+    /** Optional user-declared hard constraints & exclusions persisted verbatim across stages. */
+    userHardConstraints: z.array(z.string().trim().min(1)).optional(),
+    /** Opt-in flag: true only when the author explicitly requests custom UI skin generation. */
+    uiSkinRequired: z.boolean().optional(),
+    /** Opt-in flag: true only when the author declares explicit direct-edit slots/bindings. */
+    directEditRequired: z.boolean().optional(),
+    /** Distinguishes user-approved director specs from unapproved default suggestions. */
+    directorSpecApproved: z.boolean().optional(),
     /** A source file records progress. Verification belongs to digest-bound playtest evidence. */
     productionStage: z.enum(["director", "art-bible", "assets", "runtime", "vertical-slice", "critic-verified"])
       .transform(stage => stage === "critic-verified" ? "vertical-slice" : stage).optional(),

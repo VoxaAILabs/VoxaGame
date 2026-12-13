@@ -3,10 +3,16 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { ProjectMeta } from "@pressmake/protocol";
 import {
   CREATOR_REPORTING_PROMPT_BLOCK,
+  auditSystemPromptBudget,
   buildCreatorReportingPromptBlock,
   buildSystemPrompt,
+  comparePromptBudgetBreakdowns,
+  computePromptBudgetBreakdown,
+  estimatePromptTokensFromBytes,
+  measureUtf8Bytes,
   resolvePromptToolSurface,
 } from "./prompt-budget.js";
+import * as coreIndex from "./index.js";
 import { listAvailableSkills, resolveInvokedSkills } from "./skills.js";
 
 function makeProject(overrides: Partial<ProjectMeta> = {}): ProjectMeta {
@@ -313,5 +319,93 @@ describe("prompt-budget — KV-cache layering, turnKind scoping & unified tool s
       turnKind: "edit",
     });
     expect(editBare.length).toBeLessThan(createBare.length * 0.55);
+  });
+
+  it("computes reproducible UTF-8 byte & token PromptBudgetBreakdown, detects repeated context, and quantifies >=50% static tax reduction", () => {
+    // Re-exported from @pressmake/core entry point for Wave 1C studio-host consumption
+    expect(coreIndex.computePromptBudgetBreakdown).toBe(computePromptBudgetBreakdown);
+    expect(coreIndex.auditSystemPromptBudget).toBe(auditSystemPromptBudget);
+    expect(coreIndex.comparePromptBudgetBreakdowns).toBe(comparePromptBudgetBreakdowns);
+
+    const staticText = "Static platform rules with 中文说明.".repeat(40);
+    const dynamicText = "Stage dynamic docs and look-spec context for turn 1.";
+    const userText = "做一个写实赛博雨夜赛车游戏，保留 120Hz 物理和真实路面反射。";
+    const toolText = JSON.stringify({ name: "pressmake_verify", actions: ["playtest_candidate"] });
+    const repeatedParagraph =
+      "Repeated prior-turn instruction block exceeding forty-eight bytes for deterministic repeat auditing.";
+
+    const baseline = computePromptBudgetBreakdown({
+      staticPlatformInstructions: [staticText, repeatedParagraph],
+      stageDynamicDocs: [dynamicText, repeatedParagraph],
+      userPrompt: userText,
+      toolSchemas: toolText,
+      previousTurnBlocks: [repeatedParagraph],
+    });
+
+    const expectedStaticBytes = measureUtf8Bytes(staticText) + measureUtf8Bytes(repeatedParagraph);
+    const expectedDynamicBytes = measureUtf8Bytes(dynamicText) + measureUtf8Bytes(repeatedParagraph);
+    const expectedUserBytes = measureUtf8Bytes(userText);
+    const expectedToolBytes = measureUtf8Bytes(toolText);
+    const expectedTotalBytes =
+      expectedStaticBytes + expectedDynamicBytes + expectedUserBytes + expectedToolBytes;
+
+    expect(baseline.schemaVersion).toBe(1);
+    expect(baseline.staticPlatformInstructionsBytes).toBe(expectedStaticBytes);
+    expect(baseline.stageDynamicDocsBytes).toBe(expectedDynamicBytes);
+    expect(baseline.userPromptBytes).toBe(expectedUserBytes);
+    expect(baseline.toolSchemasBytes).toBe(expectedToolBytes);
+    // Repeated paragraph appears twice in current segments and once in previousTurnBlocks -> both occurrences counted!
+    expect(baseline.repeatedContextBytes).toBe(measureUtf8Bytes(repeatedParagraph) * 2);
+    expect(baseline.totalMeasuredBytes).toBe(expectedTotalBytes);
+    expect(baseline.staticShareRatio).toBeCloseTo(expectedStaticBytes / expectedTotalBytes, 5);
+    expect(baseline.estimatedTokens.staticPlatformInstructionsTokens).toBe(
+      estimatePromptTokensFromBytes(expectedStaticBytes),
+    );
+    expect(baseline.estimatedTokens.totalTokens).toBe(estimatePromptTokensFromBytes(expectedTotalBytes));
+
+    // Candidate cuts static platform instructions by > 50%
+    const slimStatic = "Minimal stage-safe contract.";
+    const candidate = computePromptBudgetBreakdown({
+      staticPlatformInstructions: slimStatic,
+      stageDynamicDocs: dynamicText,
+      userPrompt: userText,
+      toolSchemas: toolText,
+    });
+    const comparison = comparePromptBudgetBreakdowns(baseline, candidate);
+    expect(comparison.staticBytesReductionRatio).toBeGreaterThanOrEqual(0.5);
+    expect(comparison.meetsFiftyPercentStaticReductionTarget).toBe(true);
+    expect(comparison.staticBytesDelta).toBeLessThan(0);
+
+    // 40% reduction does NOT meet the >=50% target
+    const partialCandidate = computePromptBudgetBreakdown({
+      staticPlatformInstructions: "a".repeat(Math.ceil(expectedStaticBytes * 0.6)),
+      stageDynamicDocs: dynamicText,
+      userPrompt: userText,
+      toolSchemas: toolText,
+    });
+    expect(comparePromptBudgetBreakdowns(baseline, partialCandidate).meetsFiftyPercentStaticReductionTarget).toBe(false);
+
+    // auditSystemPromptBudget matches buildSystemPrompt byte-for-byte and isolates Layer 1+2 static vs dynamic docs
+    const project = makeProject({ sceneAuditPolicy: { lighting: "daylight", setting: "land" } });
+    const skillBlock = "## Project Craft Skills\n### $three-3d-creator (three-3d-creator · engine)\nKeep 60 Hz sim.";
+    const constraints = "## Versioned Design Constraints (Sunlit Drift 3D)\nCore Loop: Drift.";
+    const directPrompt = buildSystemPrompt(project, constraints, [skillBlock], { turnKind: "create" });
+    const audited = auditSystemPromptBudget({
+      project,
+      constraintsBlock: constraints,
+      extraSystemPromptBlocks: [skillBlock],
+      options: { turnKind: "create" },
+      userPrompt: userText,
+      toolSchemas: toolText,
+    });
+    expect(audited.systemPrompt).toBe(directPrompt);
+    expect(audited.breakdown.staticPlatformInstructionsBytes).toBe(
+      measureUtf8Bytes(audited.layers.layer1) + measureUtf8Bytes(audited.layers.layer2Static),
+    );
+    expect(audited.breakdown.stageDynamicDocsBytes).toBe(
+      measureUtf8Bytes(audited.layers.layer2Skills) + measureUtf8Bytes(audited.layers.layer3Dynamic),
+    );
+    expect(audited.breakdown.userPromptBytes).toBe(expectedUserBytes);
+    expect(audited.breakdown.toolSchemasBytes).toBe(expectedToolBytes);
   });
 });

@@ -48,15 +48,216 @@ export type SceneAuditDefectCode = z.infer<typeof SceneAuditDefectCodeSchema>;
 export const SceneAuditFindingSeveritySchema = z.enum(["blocking", "warning"]);
 export type SceneAuditFindingSeverity = z.infer<typeof SceneAuditFindingSeveritySchema>;
 
+export const SceneAuditMetricRoleSchema = z.enum(["hard_technical_defect", "diagnostic_telemetry"]);
+export type SceneAuditMetricRole = z.infer<typeof SceneAuditMetricRoleSchema>;
+
+export const SceneAuditDefectClassificationSchema = SceneAuditMetricRoleSchema;
+export type SceneAuditDefectClassification = z.infer<typeof SceneAuditDefectClassificationSchema>;
+
+export const HardTechnicalDefectCategorySchema = z.enum([
+  "black_or_blank_canvas",
+  "fully_transparent_or_missing_subject",
+  "unresponsive_input",
+  "camera_clipping_or_occlusion",
+  "hud_overflow_or_safe_area",
+]);
+export type HardTechnicalDefectCategory = z.infer<typeof HardTechnicalDefectCategorySchema>;
+
+export interface SceneAuditMetricClassificationInfo {
+  readonly role: SceneAuditMetricRole;
+  /** When false, this metric MUST NOT act as an aesthetic veto or anti-box topology gate. */
+  readonly aestheticVetoAllowed: boolean;
+  readonly hardTechnicalCategory?: HardTechnicalDefectCategory;
+  readonly description: string;
+}
+
+/**
+ * Authoritative metadata distinguishing hard technical defect signals
+ * (black/missing subject, camera clipping/occlusion, HUD safe-area overlap)
+ * from diagnostic telemetry (box coverage, primitive counts, surface heuristics)
+ * that must never be used as an aesthetic veto or anti-box topology pressure.
+ */
+export const SCENE_AUDIT_METRIC_CLASSIFICATIONS = Object.freeze({
+  probeDetected: Object.freeze({
+    role: "hard_technical_defect",
+    aestheticVetoAllowed: false,
+    hardTechnicalCategory: "fully_transparent_or_missing_subject",
+    description: "Confirms a live rendered 3D scene probe is attached and observable.",
+  }),
+  focalGeometry: Object.freeze({
+    role: "hard_technical_defect",
+    aestheticVetoAllowed: false,
+    hardTechnicalCategory: "fully_transparent_or_missing_subject",
+    description: "Missing focal geometry is a hard technical defect; plain-box classification is diagnostic telemetry only.",
+  }),
+  heroClipped: Object.freeze({
+    role: "hard_technical_defect",
+    aestheticVetoAllowed: false,
+    hardTechnicalCategory: "camera_clipping_or_occlusion",
+    description: "Camera frustum clipping of the playable subject is a hard technical defect.",
+  }),
+  heroOcclusionRatio: Object.freeze({
+    role: "hard_technical_defect",
+    aestheticVetoAllowed: false,
+    hardTechnicalCategory: "camera_clipping_or_occlusion",
+    description: "Opaque geometry hiding the playable subject from the camera is a hard technical defect.",
+  }),
+  heroInSafeArea: Object.freeze({
+    role: "hard_technical_defect",
+    aestheticVetoAllowed: false,
+    hardTechnicalCategory: "hud_overflow_or_safe_area",
+    description: "Playable subject placement inside canvas safe area.",
+  }),
+  heroSafeAreaClipped: Object.freeze({
+    role: "hard_technical_defect",
+    aestheticVetoAllowed: false,
+    hardTechnicalCategory: "hud_overflow_or_safe_area",
+    description: "HUD or touch controls covering the playable subject is a hard technical defect.",
+  }),
+  foregroundBoxScreenCoverage: Object.freeze({
+    role: "diagnostic_telemetry",
+    aestheticVetoAllowed: false,
+    description: "Diagnostic telemetry only: box screen coverage must not trigger aesthetic vetoes or anti-box topology pressure.",
+  }),
+  repeatedPrimitiveDressingInstances: Object.freeze({
+    role: "diagnostic_telemetry",
+    aestheticVetoAllowed: false,
+    description: "Diagnostic telemetry only: primitive instance counts inform review context without acting as an aesthetic veto.",
+  }),
+  verifiedTrackStructureInstances: Object.freeze({
+    role: "diagnostic_telemetry",
+    aestheticVetoAllowed: false,
+    description: "Diagnostic telemetry for batched track/arena structure counts.",
+  }),
+  texturedWorldSurfaceCount: Object.freeze({
+    role: "diagnostic_telemetry",
+    aestheticVetoAllowed: false,
+    description: "Diagnostic telemetry for textured world surface counts (supports minimalist/monochrome/voxel styles).",
+  }),
+  unlitOpaqueWorldMeshRatio: Object.freeze({
+    role: "diagnostic_telemetry",
+    aestheticVetoAllowed: false,
+    description: "Diagnostic telemetry for unlit opaque mesh ratio.",
+  }),
+  unlitOpaqueWorldTriangleRatio: Object.freeze({
+    role: "diagnostic_telemetry",
+    aestheticVetoAllowed: false,
+    description: "Diagnostic telemetry for unlit opaque triangle ratio.",
+  }),
+  worldLuminanceSpreadP95P10: Object.freeze({
+    role: "diagnostic_telemetry",
+    aestheticVetoAllowed: false,
+    description: "Diagnostic luminance spread telemetry (black/blank canvas is enforced by dedicated hard canvas gates).",
+  }),
+  heroLuminanceSpreadP95P10: Object.freeze({
+    role: "diagnostic_telemetry",
+    aestheticVetoAllowed: false,
+    description: "Diagnostic hero luminance spread telemetry.",
+  }),
+  shadowReceiverDeltaRatio: Object.freeze({
+    role: "diagnostic_telemetry",
+    aestheticVetoAllowed: false,
+    description: "Diagnostic shadow lighting delta telemetry.",
+  }),
+  detectedCoastalKitInstances: Object.freeze({
+    role: "diagnostic_telemetry",
+    aestheticVetoAllowed: false,
+    description: "Diagnostic theme-kit provenance telemetry.",
+  }),
+  visibleDriverDetected: Object.freeze({
+    role: "diagnostic_telemetry",
+    aestheticVetoAllowed: false,
+    description: "Diagnostic seated-driver check telemetry.",
+  }),
+  rivalPrimitiveBlobCount: Object.freeze({
+    role: "diagnostic_telemetry",
+    aestheticVetoAllowed: false,
+    description: "Diagnostic rival mesh cohesion telemetry.",
+  }),
+  rivalGlbCount: Object.freeze({
+    role: "diagnostic_telemetry",
+    aestheticVetoAllowed: false,
+    description: "Diagnostic rival GLB count telemetry.",
+  }),
+} as const satisfies Record<string, SceneAuditMetricClassificationInfo>);
+export type ClassifiedSceneAuditMetric = keyof typeof SCENE_AUDIT_METRIC_CLASSIFICATIONS;
+
+export const SCENE_AUDIT_DEFECT_CLASSIFICATIONS: Readonly<
+  Record<SceneAuditDefectCode, SceneAuditDefectClassification>
+> = Object.freeze({
+  HERO_FRAMING_OFF: "hard_technical_defect",
+  HERO_OCCLUDED: "hard_technical_defect",
+  HERO_SAFE_AREA_CLIPPED: "hard_technical_defect",
+  PRIMITIVE_DRESSING_SPAM: "diagnostic_telemetry",
+  SHADOWLESS_SUNLIT_WORLD: "diagnostic_telemetry",
+  UNLIT_WORLD_MATERIALS: "diagnostic_telemetry",
+  UNTEXTURED_WORLD_SURFACES: "diagnostic_telemetry",
+  LOW_WORLD_CONTRAST: "diagnostic_telemetry",
+  OFF_BRIEF_THEME_KIT: "diagnostic_telemetry",
+  HERO_OR_FLEET_COHESION: "diagnostic_telemetry",
+});
+
+export function classifySceneAuditMetric(
+  metric: ClassifiedSceneAuditMetric,
+): SceneAuditMetricClassificationInfo {
+  return SCENE_AUDIT_METRIC_CLASSIFICATIONS[metric];
+}
+
+export function isDiagnosticSceneAuditMetric(metric: ClassifiedSceneAuditMetric): boolean {
+  return SCENE_AUDIT_METRIC_CLASSIFICATIONS[metric].role === "diagnostic_telemetry";
+}
+
 export const SceneAuditFindingSchema = z
   .object({
     code: SceneAuditDefectCodeSchema,
     severity: SceneAuditFindingSeveritySchema,
+    classification: SceneAuditDefectClassificationSchema.optional(),
     message: z.string().min(1),
     metric: z.number().finite().optional(),
   })
   .strict();
 export type SceneAuditFinding = z.infer<typeof SceneAuditFindingSchema>;
+
+const MISSING_FOCAL_GEOMETRY_RE = /no registered focal object has rendered geometry/i;
+
+/**
+ * Classifies a SceneAuditFinding into a hard technical defect (camera clipping,
+ * occlusion, HUD safe-area overlap, missing rendered focal object) vs diagnostic
+ * telemetry (anti-box coverage, primitive counts, surface/lighting heuristics).
+ */
+export function classifySceneAuditFinding(
+  finding: Pick<SceneAuditFinding, "code" | "message" | "classification">,
+): SceneAuditDefectClassification {
+  if (finding.classification) return finding.classification;
+  if (finding.code === "HERO_OR_FLEET_COHESION" && MISSING_FOCAL_GEOMETRY_RE.test(finding.message)) {
+    return "hard_technical_defect";
+  }
+  return SCENE_AUDIT_DEFECT_CLASSIFICATIONS[finding.code];
+}
+
+export function isHardTechnicalSceneAuditDefect(
+  finding: Pick<SceneAuditFinding, "code" | "message" | "classification">,
+): boolean {
+  return classifySceneAuditFinding(finding) === "hard_technical_defect";
+}
+
+export function partitionSceneAuditFindings<T extends Pick<SceneAuditFinding, "code" | "message" | "classification">>(
+  findings: readonly T[],
+): {
+  hardTechnicalDefects: T[];
+  diagnosticTelemetry: T[];
+} {
+  const hardTechnicalDefects: T[] = [];
+  const diagnosticTelemetry: T[] = [];
+  for (const finding of findings) {
+    if (isHardTechnicalSceneAuditDefect(finding)) {
+      hardTechnicalDefects.push(finding);
+    } else {
+      diagnosticTelemetry.push(finding);
+    }
+  }
+  return { hardTechnicalDefects, diagnosticTelemetry };
+}
 
 export const SceneAuditViewportReportSchema = z
   .object({
@@ -185,6 +386,16 @@ export function resolveEffectiveSceneAuditCameraStyle(
   return "third-person";
 }
 
+export interface EvaluateSceneAuditOptions {
+  /**
+   * `"legacy-proxy"` (default) preserves historical blocking severities for legacy archives & tests.
+   * `"visual-review-v2"` attaches explicit `classification` and downgrades diagnostic telemetry
+   * (`foregroundBoxScreenCoverage`, `repeatedPrimitiveDressingInstances`, aesthetic heuristics)
+   * to non-blocking warnings while keeping hard technical defects blocking.
+   */
+  readonly mode?: "legacy-proxy" | "visual-review-v2";
+}
+
 /**
  * Deterministically evaluates measured live scene-graph & pixel metrics into actionable
  * blocking/warning visual craft defects.
@@ -194,6 +405,7 @@ export function evaluateSceneAuditFindings(
   lookPreset?: LookPresetId | string,
   policy?: SceneAuditPolicy,
   cameraContext?: SceneAuditCameraContext,
+  options?: EvaluateSceneAuditOptions,
 ): SceneAuditFinding[] {
   if (!audit.probeDetected) return [];
 
@@ -408,6 +620,17 @@ export function evaluateSceneAuditFindings(
     });
   }
 
+  if (options?.mode === "visual-review-v2") {
+    return findings.map((finding) => {
+      const classification = classifySceneAuditFinding(finding);
+      return {
+        ...finding,
+        classification,
+        severity: classification === "diagnostic_telemetry" ? "warning" : finding.severity,
+      };
+    });
+  }
+
   return findings;
 }
 
@@ -419,8 +642,9 @@ export function normalizeSceneAuditViewportReport(
   lookPreset?: LookPresetId | string,
   policy?: SceneAuditPolicy,
   cameraContext?: SceneAuditCameraContext,
+  options?: EvaluateSceneAuditOptions,
 ): SceneAuditViewportReport {
-  const defects = evaluateSceneAuditFindings(audit, lookPreset, policy, cameraContext);
+  const defects = evaluateSceneAuditFindings(audit, lookPreset, policy, cameraContext, options);
   return SceneAuditViewportReportSchema.parse({
     schemaVersion: 2,
     ...(audit.viewportId !== undefined ? { viewportId: audit.viewportId } : {}),
@@ -481,8 +705,9 @@ export function summarizeSceneAudits(
   lookPreset?: LookPresetId | string,
   policy?: SceneAuditPolicy,
   cameraContext?: SceneAuditCameraContext,
+  options?: EvaluateSceneAuditOptions,
 ): SceneAuditSummary {
-  const viewports = reports.slice(0, 3).map((report) => normalizeSceneAuditViewportReport(report, lookPreset, policy, cameraContext));
+  const viewports = reports.slice(0, 3).map((report) => normalizeSceneAuditViewportReport(report, lookPreset, policy, cameraContext, options));
   const probeDetected = viewports.some((vp) => vp.probeDetected);
   const blockingCodes = new Set<SceneAuditDefectCode>();
   const warningCodes = new Set<SceneAuditDefectCode>();

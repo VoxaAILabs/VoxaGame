@@ -10,11 +10,25 @@ import {
   type ExperienceProbe,
   type TerminalPlaytest,
 } from "./creative.js";
+import {
+  VisualReviewEvidenceManifestSchema,
+  VisualReviewStatusSchema,
+  type VisualReviewEvidenceManifest,
+  type VisualReviewStatus,
+} from "./creative-job.js";
 import { findStudioTemplate } from "./catalog.js";
 import type { PlaytestProfile, ViewportPreset } from "./engine.js";
 
+export const VisualGateModeSchema = z.enum(["legacy-proxy", "visual-review-v2"]);
+export type VisualGateMode = z.infer<typeof VisualGateModeSchema>;
+
+export const PlayabilityStatusSchema = z.enum(["verified", "failed"]);
+export type PlayabilityStatus = z.infer<typeof PlayabilityStatusSchema>;
+
 declare module "./engine.js" {
   interface PlaytestProfile {
+    /** Visual gate mode: `"legacy-proxy"` (default for historical archives) or `"visual-review-v2"` (separates playable preview from formal visual review). */
+    visualGateMode?: VisualGateMode;
     /** Optional locked regression probes from design-constraints.json replayed on every required viewport. */
     regressionProbes?: readonly ExperienceProbe[];
     /** Optional terminal reachability contract (`finite` requires real outcome + single dialog + clean restart; `endless` skips). */
@@ -595,6 +609,9 @@ export const VisualAssessmentSchema = z
     viewportEvidence: z.array(VisualViewportEvidenceSchema).max(3).optional(),
     sceneAudit: SceneAuditSummarySchema.optional(),
     uiCraft: UiCraftReportSchema.optional(),
+    visualGateMode: VisualGateModeSchema.optional(),
+    visualDeliveryStatus: VisualReviewStatusSchema.optional(),
+    visualReviewEvidence: VisualReviewEvidenceManifestSchema.optional(),
     createdAt: z.string().datetime(),
   })
   .strict();
@@ -867,6 +884,14 @@ export const PlaytestEvidenceSchema = z
     terminalEvidence: z.array(TerminalOutcomeRunEvidenceSchema).max(12).optional(),
     /** Real scene-graph 4-wheel spin, front steer, and stationary caliper evidence. */
     wheelRotationEvidence: z.array(WheelRotationEvidenceSchema).max(6).optional(),
+    /** Visual gate mode; omitted on historical records and interpreted as `"legacy-proxy"`. */
+    visualGateMode: VisualGateModeSchema.optional(),
+    /** Explicit technical playability status decoupled from formal visual delivery. */
+    playabilityStatus: PlayabilityStatusSchema.optional(),
+    /** Explicit formal visual delivery review status. */
+    visualDeliveryStatus: VisualReviewStatusSchema.optional(),
+    /** Digest-bound real-play visual review evidence manifest (frames/clips/backend/viewport). */
+    visualReviewEvidence: VisualReviewEvidenceManifestSchema.optional(),
     createdAt: z.string().datetime(),
   })
   .superRefine((ev, ctx) => {
@@ -876,6 +901,35 @@ export const PlaytestEvidenceSchema = z
     }
     if (ev.visualAssessment && ev.visualAssessment.artifactDigestHex !== ev.artifactDigestHex) {
       ctx.addIssue({ code: z.ZodIssueCode.custom, message: "Visual assessment artifactDigestHex does not match evidence" });
+    }
+    if (ev.visualReviewEvidence && ev.visualReviewEvidence.artifactDigestHex !== ev.artifactDigestHex) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: "Visual review evidence artifactDigestHex does not match evidence" });
+    }
+    if (
+      ev.visualAssessment?.visualReviewEvidence &&
+      ev.visualAssessment.visualReviewEvidence.artifactDigestHex !== ev.artifactDigestHex
+    ) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: "Nested visualAssessment.visualReviewEvidence artifactDigestHex does not match evidence" });
+    }
+    if (
+      ev.visualGateMode &&
+      ev.visualAssessment?.visualGateMode &&
+      ev.visualGateMode !== ev.visualAssessment.visualGateMode
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: `Conflicting visualGateMode between evidence (${ev.visualGateMode}) and visualAssessment (${ev.visualAssessment.visualGateMode})`,
+      });
+    }
+    if (
+      ev.visualDeliveryStatus &&
+      ev.visualAssessment?.visualDeliveryStatus &&
+      ev.visualDeliveryStatus !== ev.visualAssessment.visualDeliveryStatus
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: `Conflicting visualDeliveryStatus between evidence (${ev.visualDeliveryStatus}) and visualAssessment (${ev.visualAssessment.visualDeliveryStatus})`,
+      });
     }
     const seenAssertions = new Set<string>();
     const seenViewports = new Set<string>();
@@ -975,6 +1029,101 @@ export interface PromotionGateDecision {
   reasons: string[];
 }
 
+/**
+ * Resolves the effective visual gate mode for a playtest evidence record.
+ * Legacy records omitting `visualGateMode` default to `"legacy-proxy"`.
+ */
+export function resolveVisualGateMode(
+  evidence?: Pick<PlaytestEvidence, "visualGateMode" | "visualAssessment">,
+  profile?: Pick<PlaytestProfile, "visualGateMode">,
+): VisualGateMode {
+  return profile?.visualGateMode ?? evidence?.visualGateMode ?? evidence?.visualAssessment?.visualGateMode ?? "legacy-proxy";
+}
+
+/**
+ * Resolves explicit or inferred technical playability status.
+ */
+export function resolvePlayabilityStatus(
+  evidence: Pick<PlaytestEvidence, "playabilityStatus" | "verificationLevel" | "promotable">,
+): PlayabilityStatus {
+  if (evidence.playabilityStatus) return evidence.playabilityStatus;
+  if (evidence.verificationLevel === "failed" || !evidence.promotable) return "failed";
+  return "verified";
+}
+
+/**
+ * Resolves the canonical visual delivery review status for a playtest evidence record.
+ */
+export function resolveVisualDeliveryStatus(
+  evidence: Pick<
+    PlaytestEvidence,
+    "visualGateMode" | "visualDeliveryStatus" | "visualReviewEvidence" | "visualAssessment"
+  >,
+  profile?: Pick<PlaytestProfile, "visualGateMode">,
+): VisualReviewStatus {
+  const explicit = evidence.visualDeliveryStatus ?? evidence.visualAssessment?.visualDeliveryStatus;
+  if (explicit) return explicit;
+  const mode = resolveVisualGateMode(evidence, profile);
+  if (mode === "legacy-proxy") {
+    return evidence.visualAssessment ? "legacy_proxy_only" : "not_captured";
+  }
+  return evidence.visualReviewEvidence || evidence.visualAssessment?.visualReviewEvidence
+    ? "pending_visual_review"
+    : "not_captured";
+}
+
+/**
+ * Authoritative helper determining whether a playtest evidence record qualifies as
+ * formally visually deliverable.
+ *
+ * - Under `"visual-review-v2"`: STRICTLY FORBIDS auto-passing on legacy proxy
+ *   `visualAssessment.verdict === "ship"`. Requires `playabilityStatus === "verified"`
+ *   AND `visualDeliveryStatus === "visual_passed"` (with digest-bound review manifest if present).
+ * - Under `"legacy-proxy"`: preserves backward compatibility for historical archives.
+ */
+export function isVisuallyDeliverable(
+  evidence: Pick<
+    PlaytestEvidence,
+    | "artifactDigestHex"
+    | "promotable"
+    | "verificationLevel"
+    | "visualGateMode"
+    | "playabilityStatus"
+    | "visualDeliveryStatus"
+    | "visualReviewEvidence"
+    | "visualAssessment"
+  >,
+  profile?: Pick<PlaytestProfile, "visualGateMode" | "lookPreset">,
+): boolean {
+  if (resolvePlayabilityStatus(evidence) !== "verified") return false;
+  const manifest = evidence.visualReviewEvidence ?? evidence.visualAssessment?.visualReviewEvidence;
+  if (manifest && manifest.artifactDigestHex !== evidence.artifactDigestHex) return false;
+
+  const mode = resolveVisualGateMode(evidence, profile);
+  const deliveryStatus = resolveVisualDeliveryStatus(evidence, profile);
+
+  if (mode === "visual-review-v2") {
+    return deliveryStatus === "visual_passed";
+  }
+
+  // Legacy-proxy compatibility path for historical archives.
+  if (deliveryStatus === "visual_passed") return true;
+  if (deliveryStatus === "visual_needs_refinement" || deliveryStatus === "pending_visual_review") {
+    return false;
+  }
+  const va = evidence.visualAssessment;
+  if (va) {
+    return (
+      va.artifactDigestHex === evidence.artifactDigestHex &&
+      va.verdict === "ship" &&
+      va.blockingIssues.length === 0 &&
+      va.score0to100 >= VISUAL_CRAFT_POLICY.minimumScore
+    );
+  }
+  if (profile && requiresVisualCraft(profile)) return false;
+  return evidence.promotable;
+}
+
 export function playtestProfileRequiresFullGate(profile: PlaytestProfile): boolean {
   return profile.uiCraftProfile === "fighting-ui-v1" ||
     profile.terminalPlaytest?.kind === "finite" || profile.requiresFourWheelRotation === true;
@@ -1037,6 +1186,13 @@ export function evaluatePromotionGate(
     startSceneId: string;
     gameplayMode?: GameplayMode;
     allowFastTrackSmoke?: boolean;
+    /**
+     * When true under `visual-review-v2`, requires formal visual delivery
+     * (`visualDeliveryStatus === "visual_passed"`) in addition to technical playability.
+     * Defaults to false so `visual-review-v2` allows technically verified playable drafts
+     * into preview without granting formal visual delivery.
+     */
+    requireVisualDelivery?: boolean;
   },
 ): PromotionGateDecision {
   const reasons: string[] = [];
@@ -1281,9 +1437,11 @@ export function evaluatePromotionGate(
     }
   }
 
-  const craftRequired = requiresVisualCraft(profile);
+  const visualGateMode = resolveVisualGateMode(ev, profile);
+  const isVisualReviewV2 = visualGateMode === "visual-review-v2";
+  const craftRequired = !isVisualReviewV2 && requiresVisualCraft(profile);
   const va = ev.visualAssessment;
-  const v2Required = Boolean(profile.sceneAuditPolicy);
+  const v2Required = !isVisualReviewV2 && Boolean(profile.sceneAuditPolicy);
   const usesV2 = va?.rubricVersion === VISUAL_CRAFT_POLICY.sceneAuditRubricVersion;
   if (v2Required && !usesV2) reasons.push("Project policy requires a visual-craft-v2 scene audit");
   const quality = ev.qualityAssessment;
@@ -1294,10 +1452,10 @@ export function evaluatePromotionGate(
     reasons.push("Visual assessment requires passing craft and gameplay frame quality checks");
   }
   const sceneAuditCheck = quality?.checks.find(check => check.id === "visual_scene_craft_audit");
-  if (sceneAuditCheck && sceneAuditCheck.required && !sceneAuditCheck.passed) {
+  if (!isVisualReviewV2 && sceneAuditCheck && sceneAuditCheck.required && !sceneAuditCheck.passed) {
     reasons.push(`Visual scene craft audit failed: ${sceneAuditCheck.detail}`);
   }
-  if (quality?.tier === "graybox_rejected") {
+  if (!isVisualReviewV2 && quality?.tier === "graybox_rejected") {
     reasons.push("Visual assessment rejected the graybox: " + quality.rejectionReasons.join("; "));
   }
 
@@ -1305,7 +1463,13 @@ export function evaluatePromotionGate(
   const cameraContext = sceneAuditCameraContextForProfile(profile);
   const enforceSceneAuditReport = (report: SceneAuditViewportReport | undefined, fallbackViewport?: string) => {
     if (!report?.probeDetected) return;
-    const findings = evaluateSceneAuditFindings(report, profile.lookPreset, profile.sceneAuditPolicy, cameraContext);
+    const findings = evaluateSceneAuditFindings(
+      report,
+      profile.lookPreset,
+      profile.sceneAuditPolicy,
+      cameraContext,
+      isVisualReviewV2 ? { mode: "visual-review-v2" } : undefined,
+    );
     const vpLabel = report.viewportId ?? fallbackViewport ?? "scene";
     for (const finding of findings) {
       if (finding.severity !== "blocking") continue;
@@ -1475,6 +1639,35 @@ export function evaluatePromotionGate(
     }
   }
 
+  if (isVisualReviewV2) {
+    const reviewManifest = ev.visualReviewEvidence ?? va?.visualReviewEvidence;
+    if (reviewManifest) {
+      if (reviewManifest.artifactDigestHex !== expected.artifactDigestHex) {
+        reasons.push(
+          `Visual review evidence artifactDigestHex mismatch: manifest=${reviewManifest.artifactDigestHex}, expected=${expected.artifactDigestHex}`,
+        );
+      }
+      if (reviewManifest.seed !== expected.seed) {
+        reasons.push(
+          `Visual review evidence seed mismatch: manifest=${reviewManifest.seed}, expected=${expected.seed}`,
+        );
+      }
+    }
+    if (ev.playabilityStatus === "failed") {
+      reasons.push('Evidence playabilityStatus is "failed"');
+    }
+    if (va?.sceneAudit?.probeDetected) {
+      for (const report of va.sceneAudit.viewports) {
+        enforceSceneAuditReport(report);
+      }
+    }
+    if (expected.requireVisualDelivery === true && !isVisuallyDeliverable(ev, profile)) {
+      const deliveryStatus = resolveVisualDeliveryStatus(ev, profile);
+      reasons.push(
+        `Visual review v2 requires visualDeliveryStatus="visual_passed" for formal visual delivery (got "${deliveryStatus}"; legacy proxy verdict is not sufficient)`,
+      );
+    }
+  } else {
   if (craftRequired && !va) reasons.push("Missing host visual assessment");
   if (va) {
     if (va.artifactDigestHex !== expected.artifactDigestHex) {
@@ -1536,6 +1729,7 @@ export function evaluatePromotionGate(
         }
       }
     }
+  }
   }
   }
 
