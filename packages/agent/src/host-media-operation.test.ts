@@ -1,7 +1,8 @@
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
+import { CompiledEnvironmentAssetReceiptSchema } from "@pressmake/protocol";
 import {
   assessGlbRuntimeIntake,
   createRestrictedWorkspaceOps,
@@ -16,7 +17,13 @@ import {
   synthesizeProceduralWavBuffer,
 } from "@pressmake/core";
 import { sha256Hex } from "@pressmake/protocol/node";
-import { buildCodexDynamicToolSpecs, executeUnifiedHostTool, type UnifiedHostToolCallbacks } from "./host-tools.js";
+import {
+  buildCodexDynamicToolSpecs,
+  executeUnifiedHostTool,
+  type EnvironmentAssetCompileStreamEvent,
+  type UnifiedHostToolCallbacks,
+} from "./host-tools.js";
+import { buildUnifiedHostTools, resolveUnifiedToolDispatch } from "./unified-tools.js";
 
 function makeWavFixture(label: string): Buffer {
   const payload = Buffer.from(label || "fixture", "utf8");
@@ -1350,5 +1357,155 @@ it("auto-separates fused open-wheel articulated-vehicle GLBs via cylindrical fal
     }
   } finally {
     await rm(root, { recursive: true, force: true });
+  }
+}, 30_000);
+
+it("registers and executes compile_environment_asset end-to-end with strict-original auto-lock, stream events, and workspace path-escape guards", async () => {
+  const tempRoot = await mkdtemp(path.join(os.tmpdir(), "pressmake-env-tool-"));
+  const workspaceDir = path.join(tempRoot, "ws");
+  const outsideDir = path.join(tempRoot, "outside");
+  try {
+    await mkdir(path.join(workspaceDir, "assets"), { recursive: true });
+    await mkdir(outsideDir, { recursive: true });
+    const ops = createRestrictedWorkspaceOps(workspaceDir);
+
+    // 1. Unified schema registration: present in execute mode, absent in plan mode, matching Codex unified specs
+    const execSpecs = buildUnifiedHostTools({ mode: "execute", engineId: "three-3d", callbacks: {} });
+    const codexExecSpecs = buildCodexDynamicToolSpecs({ mode: "execute", engineId: "three-3d", toolSurface: "unified", callbacks: {} });
+    expect(codexExecSpecs).toEqual(execSpecs);
+    const assetExecSpec = execSpecs.find((s) => s.name === "pressmake_asset")!;
+    const execActions = ((assetExecSpec.inputSchema.properties as Record<string, { enum?: string[] }>).action?.enum) ?? [];
+    expect(execActions).toContain("compile_environment_asset");
+
+    const planSpecs = buildUnifiedHostTools({ mode: "plan", engineId: "three-3d", callbacks: {} });
+    const assetPlanSpec = planSpecs.find((s) => s.name === "pressmake_asset")!;
+    const planActions = ((assetPlanSpec.inputSchema.properties as Record<string, { enum?: string[] }>).action?.enum) ?? [];
+    expect(planActions).not.toContain("compile_environment_asset");
+
+    expect(
+      resolveUnifiedToolDispatch("pressmake_asset", { action: "compile_environment_asset", slotId: "tokyo-block" }),
+    ).toMatchObject({
+      unifiedToolName: "pressmake_asset",
+      action: "compile_environment_asset",
+      readOnly: false,
+    });
+
+    // Plan mode execution is strictly blocked
+    const planBlocked = await executeUnifiedHostTool(
+      { workspaceDir, ops, mode: "plan", engineId: "three-3d" },
+      "pressmake_asset",
+      {
+        action: "compile_environment_asset",
+        slotId: "tokyo-block",
+        archetype: "street-block",
+        seed: 77,
+        dimensionsMeters: { width: 32, height: 18, depth: 14 },
+        styleIntent: "rainy Tokyo commercial street block",
+      },
+    );
+    expect(planBlocked.ok).toBe(false);
+    expect(planBlocked.text).toContain("Plan Mode");
+
+    // 2. End-to-end compilation via pressmake_asset (with strict-original auto-lock from blockedMediaKinds)
+    const capturedEvents: EnvironmentAssetCompileStreamEvent[] = [];
+    const strictCtx = {
+      workspaceDir,
+      ops,
+      mode: "execute" as const,
+      engineId: "three-3d",
+      blockedMediaKinds: ["model3d" as const],
+      callbacks: {
+        onEnvironmentAssetEvent: (ev: EnvironmentAssetCompileStreamEvent) => capturedEvents.push(ev),
+      },
+    };
+    const res = await executeUnifiedHostTool(strictCtx, "pressmake_asset", {
+      action: "compile_environment_asset",
+      slotId: "shinjuku-block-01",
+      archetype: "street-block",
+      originMode: "platform-licensed", // MUST be auto-locked to strict-original!
+      seed: 1337,
+      dimensionsMeters: { width: 34, height: 20, depth: 15 },
+      styleIntent: "rainy midnight Tokyo street block with recessed shops and weathered concrete",
+      variantCount: 3,
+    });
+    expect(res.ok, res.text).toBe(true);
+    expect(res.details).toMatchObject({
+      lockedStrictOriginal: true,
+      outputDir: "assets/env/shinjuku-block-01",
+      manifestRelPath: "assets/env/shinjuku-block-01/slot-manifest.json",
+      receiptRelPath: "assets/env/shinjuku-block-01/receipt.json",
+      statusLabel: "正在编译近景街区资产",
+    });
+    const receipt = CompiledEnvironmentAssetReceiptSchema.parse(res.details!.receipt);
+    expect(receipt.status).toBe("compiled");
+    expect(receipt.originMode).toBe("strict-original");
+    expect(receipt.entries).toHaveLength(3);
+    expect(capturedEvents.length).toBeGreaterThanOrEqual(4);
+    expect(capturedEvents.some((e) => e.label.includes("正在编译近景街区资产"))).toBe(true);
+    expect(capturedEvents.some((e) => e.phase === "done")).toBe(true);
+
+    // Written GLB and manifest files exist inside workspace and pass inspection
+    const nearGlbPath = path.join(workspaceDir, receipt.entries.find((e) => e.lodTier === "near-0-30m")!.glbRelPath);
+    const glbBytes = await readFile(nearGlbPath);
+    const inspected = inspectGlbBuffer(glbBytes);
+    expect(inspected.valid).toBe(true);
+    expect(inspected.selfContained).toBe(true);
+    expect(inspected.pivotGrounded).toBe(true);
+    expect(inspected.triangleCount).toBeGreaterThan(0);
+
+    // 3. Direct tool invocation `compile_environment_asset` for road-corridor into custom safe outputDir
+    const roadRes = await executeUnifiedHostTool(
+      { workspaceDir, ops, mode: "execute", engineId: "three-3d" },
+      "compile_environment_asset",
+      {
+        slotId: "bay-road-01",
+        archetype: "road-corridor",
+        seed: 99,
+        dimensionsMeters: { width: 14, height: 6.5, depth: 36 },
+        styleIntent: "wet asphalt bay highway with curbs and street lights",
+        outputDir: "assets/env/custom-roads/bay-01",
+      },
+    );
+    expect(roadRes.ok, roadRes.text).toBe(true);
+    expect(roadRes.details).toMatchObject({
+      outputDir: "assets/env/custom-roads/bay-01",
+      collision: { kind: "spline-ribbon" },
+    });
+
+    // 4. Path escape & symlink escape attempts MUST be blocked with zero external writes
+    await symlink(
+      outsideDir,
+      path.join(workspaceDir, "assets", "linked-escape"),
+      process.platform === "win32" ? "junction" : "dir",
+    );
+    const unsafeOutputDirs = [
+      "../outside",
+      "assets/../../outside",
+      outsideDir,
+      "C:/escape/env",
+      "src/env-escape",
+      "art-source/env-escape",
+      "assets/linked-escape/sub",
+    ];
+    for (const badDir of unsafeOutputDirs) {
+      const rejected = await executeUnifiedHostTool(
+        { workspaceDir, ops, mode: "execute", engineId: "three-3d" },
+        "pressmake_asset",
+        {
+          action: "compile_environment_asset",
+          slotId: "escape-test",
+          archetype: "signage-kit",
+          seed: 1,
+          dimensionsMeters: { width: 2, height: 3, depth: 1 },
+          styleIntent: "steel sign",
+          outputDir: badDir,
+        },
+      );
+      expect(rejected.ok, `expected path escape "${badDir}" to be rejected`).toBe(false);
+    }
+    await expect(readFile(path.join(outsideDir, "sub", "receipt.json"))).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(readFile(path.join(outsideDir, "receipt.json"))).rejects.toMatchObject({ code: "ENOENT" });
+  } finally {
+    await rm(tempRoot, { recursive: true, force: true });
   }
 }, 30_000);

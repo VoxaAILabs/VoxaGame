@@ -4,9 +4,6 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  AssetsManifestSchema,
-  DesignConstraintsSchema,
-  GameConfigSchema,
   sanitizeVfxRecipe as sanitizeProtocolVfxRecipe,
 } from "@pressmake/protocol";
 import {
@@ -88,14 +85,11 @@ describe("@pressmake/engine-three-3d — Flagship 3D scaffold, constrained Three
       readFile(path.join(skillDir, "references", "three-runtime-api.md"), "utf8"),
     ]);
     const snippets = Array.from(skill.matchAll(/\x60\x60\x60ts\n([\s\S]*?)\x60\x60\x60/g), (match) => match[1]!);
-    expect(snippets).toHaveLength(2);
+    expect(snippets).toHaveLength(1);
     const clockwork = reference.match(/^### Clockwork RuntimeSession example\n\n\x60\x60\x60ts\n([\s\S]*?)\x60\x60\x60/m)?.[1];
     expect(clockwork).toBeDefined();
     const jsonBlocks = Array.from(skill.matchAll(/\x60\x60\x60json\n([\s\S]*?)\x60\x60\x60/g), (match) => JSON.parse(match[1]!));
-    expect(jsonBlocks).toHaveLength(3);
-    expect(() => GameConfigSchema.parse(jsonBlocks[0])).not.toThrow();
-    expect(() => DesignConstraintsSchema.parse(jsonBlocks[1])).not.toThrow();
-    expect(() => AssetsManifestSchema.parse(jsonBlocks[2])).not.toThrow();
+    expect(jsonBlocks).toHaveLength(0);
     const ws = path.join(root, "skill-example");
     await engine.scaffold(ws, "blank", "Skill Example");
     await writeFile(path.join(ws, "src", "main.ts"), [

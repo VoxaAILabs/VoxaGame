@@ -10,7 +10,7 @@ description: Three.js 3D composition, lighting/PBR/reflections, 120 Hz feel, and
 - **Async assets & refinement**: Queue heavy 3D/audio jobs (`waitSeconds: 0`), split modules, adopt assets under `assets/`, and iterate from real frames via `pressmake_verify` (`playtest_candidate`). First playable is a draft, not final visual delivery.
 
 ## 2. Composition, Lighting, PBR & Reflections
-- **Allocate detail by camera distance**: Focus silhouette, geometry, and 2K PBR on the hero and 0–30m foreground (architecture, slopes, curbs, props, landmarks); use instancing and clean silhouettes for mid/far skyline.
+- **Camera-distance detail & compiled environment GLBs**: Focus hero/0–30m detail via `pressmake_asset` (`action: "compile_environment_asset"`) for street blocks, roads, and terrain GLBs instead of hand-coded cylinders/striped canvases; instance mid/far silhouettes.
 - **Decoupled atmosphere & real reflections**: Honor the brief's lighting, weather transitions, and wet surfaces instead of static preset locks. Vary roughness/normal detail, use planar/SSR reflections on wet roads/water/mirrors, and degrade cleanly across `WebGPU`/`WebGL2`.
 - **Offline imports only**: Relative modules, `three`, `three/addons/*`, `@pressmake/game-sdk`, `@pressmake/three-runtime` (`/craft`, `/procedural-sculpt`, `/procedural-foliage`, `/rig`, `/audio-bridge`, `/reactive-water`, `/capabilities/*`).
 
