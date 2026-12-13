@@ -1087,6 +1087,7 @@ export function executeHeroSkill(
         ownerId: hero.id,
         expiresInSec: 13.0,
         laneArcDist: 0,
+        laneLateral: 0,
       };
       world.minions.push(turret);
       emitVfx(world, {
@@ -1218,6 +1219,7 @@ export function executeHeroSkill(
           ownerId: hero.id,
           expiresInSec: 23.0,
           laneArcDist,
+          laneLateral: 0,
         };
         world.minions.push(guardian);
         emitVfx(world, {

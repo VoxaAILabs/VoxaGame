@@ -52,6 +52,12 @@ export interface IndicatorsVfxHandle {
     entityPosLookup: ReadonlyMap<number, THREE.Vector3>,
     elapsedSec: number,
   ): void;
+  updateTargetLockRing(
+    targetId: number | null,
+    targetRadius: number,
+    entityPosLookup: ReadonlyMap<number, THREE.Vector3>,
+    elapsedSec: number,
+  ): void;
   spawnClickRipple(x: number, z: number, colorHex?: string): void;
   consumeVfxEvents(events: readonly VfxEvent[], playerTeamIsVermilion: boolean, playerId: number): void;
   syncProjectilesAndZones(
@@ -592,6 +598,20 @@ export function createIndicatorsVfx(
   lockReticleMesh.renderOrder = 14;
   root.add(lockReticleMesh);
 
+  const activeTargetRingMat = new THREE.MeshBasicMaterial({
+    color: theme.vfx.aimEnemyTarget,
+    transparent: true,
+    opacity: 0.88,
+    side: THREE.DoubleSide,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    toneMapped: false,
+  });
+  const activeTargetRingMesh = new THREE.Mesh(lockReticleGeo, activeTargetRingMat);
+  activeTargetRingMesh.visible = false;
+  activeTargetRingMesh.renderOrder = 14;
+  root.add(activeTargetRingMesh);
+
   // -------------------------------------------------------------------------
   // 3. Pooled Active Projectiles & Persistent Ground Zones
   // -------------------------------------------------------------------------
@@ -813,6 +833,24 @@ export function createIndicatorsVfx(
       }
     },
 
+    updateTargetLockRing(targetId, targetRadius, entityPosLookup, elapsedSec): void {
+      if (targetId === null) {
+        activeTargetRingMesh.visible = false;
+        return;
+      }
+      const pos = entityPosLookup.get(targetId);
+      if (!pos) {
+        activeTargetRingMesh.visible = false;
+        return;
+      }
+      const ringY = groundY(pos.x, pos.z) + 0.15;
+      activeTargetRingMesh.visible = true;
+      activeTargetRingMesh.position.set(pos.x, ringY, pos.z);
+      activeTargetRingMesh.rotation.y = elapsedSec * 2.6;
+      const baseScale = max(1.0, targetRadius * 1.45);
+      activeTargetRingMesh.scale.setScalar(baseScale * (1.0 + 0.08 * sin(elapsedSec * 7.5)));
+    },
+
     spawnClickRipple(x, z, colorHex): void {
       const y = groundY(x, z) + 0.08;
       groundIndicators.spawnClickRipple(
@@ -927,6 +965,7 @@ export function createIndicatorsVfx(
       aoeDecalMat.dispose();
       lockReticleGeo.dispose();
       lockReticleMat.dispose();
+      activeTargetRingMat.dispose();
       projCoreGeo.dispose();
       projGlowGeo.dispose();
       zoneQuadGeo.dispose();

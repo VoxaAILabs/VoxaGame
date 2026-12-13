@@ -139,6 +139,8 @@ export interface InternalUnit {
   path: Vec2[];
   pathIndex: number;
   pathRepathTimer: number;
+  bypassObstacleId: number | null;
+  bypassSide: number;
 }
 
 export interface PurchaseUndoRecord {
@@ -203,6 +205,7 @@ export interface InternalHero extends InternalUnit {
   joyVx: number;
   joyVz: number;
   joyActive: boolean;
+  chaseTarget: boolean;
   marchLaneActive: boolean;
 
   // AI state
@@ -234,6 +237,7 @@ export interface InternalMinion extends InternalUnit {
   readonly ownerId: number | null;
   expiresInSec: number | null;
   laneArcDist: number;
+  laneLateral: number;
 }
 
 export interface InternalTower extends InternalUnit {
@@ -510,6 +514,8 @@ export function createBaseUnitFields(params: {
     path: [],
     pathIndex: 0,
     pathRepathTimer: 0,
+    bypassObstacleId: null,
+    bypassSide: 0,
   };
 }
 

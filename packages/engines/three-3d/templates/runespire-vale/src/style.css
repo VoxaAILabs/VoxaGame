@@ -1531,10 +1531,28 @@ button:disabled {
   white-space: nowrap;
 }
 
-/* Combat Pad inside Skill Wheel */
+/* Combat Pad inside Skill Wheel (anti-misclick fan shield catches button-gap slips without shifting buttons) */
 .rs-combat-pad {
   position: absolute;
   inset: 0;
+  z-index: 2;
+  pointer-events: none;
+}
+
+.rs-combat-pad::before {
+  content: "";
+  position: absolute;
+  right: -8px;
+  bottom: -8px;
+  width: 238px;
+  height: 248px;
+  border-top-left-radius: 238px;
+  pointer-events: auto;
+  z-index: 0;
+}
+
+.rs-combat-pad > * {
+  z-index: 1;
 }
 
 /* Center Big Crimson Crossed-Broadswords Basic Attack Button */
@@ -1836,17 +1854,21 @@ button:disabled {
   position: absolute;
   right: 234px;
   bottom: 10px;
+  z-index: 3;
   display: flex;
   gap: 6px;
   align-items: flex-end;
+  pointer-events: auto;
 }
 
 .rs-active-items-arc {
   position: absolute;
   right: 234px;
   bottom: 62px;
+  z-index: 3;
   display: flex;
   gap: 6px;
+  pointer-events: auto;
 }
 
 .rs-util-btn,

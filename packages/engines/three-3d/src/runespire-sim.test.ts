@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { HEROES } from "../templates/runespire-vale/src/data/heroes.ts";
 import { ITEMS } from "../templates/runespire-vale/src/data/items.ts";
-import { MAP_TOPOLOGY } from "../templates/runespire-vale/src/data/map-topology.ts";
+import { MAP_TOPOLOGY, projectOntoLane, sampleLanePoint } from "../templates/runespire-vale/src/data/map-topology.ts";
+import { getUiStrings } from "../templates/runespire-vale/src/i18n.ts";
 import {
   applyContinuousMove,
   createRunespireSim,
@@ -577,5 +578,355 @@ describe("runespire-vale deterministic 5v5 simulation engine", () => {
     expect(maxLevel).toBeGreaterThanOrEqual(5);
     expect(totalItemsBought).toBeGreaterThanOrEqual(10);
     expect(totalKills + damagedTowers).toBeGreaterThan(0);
+  });
+
+  it("navigates all 6 lane creep routes past friendly towers & cores for 180s with zero tower-blocking stalls", () => {
+    const sim = createRunespireSim({
+      playerHeroId: "valerian",
+      playerLane: 1,
+      playerBuildIndex: 0,
+      paceId: "blitz",
+      difficultyId: "normal",
+      seed: 20261214,
+      autoPlay: false,
+      autoLearn: false,
+    });
+
+    // Park all 10 heroes at their fountains so we strictly observe pure creep lane marching & tower bypass
+    // across all 6 routes (azure/vermilion x top/mid/bot) over 180 full seconds.
+    type InternalUnitLike = {
+      id: number;
+      kind: string;
+      team: string;
+      x: number;
+      z: number;
+      dead: boolean;
+      stun: number;
+      root: number;
+      lane?: number;
+      aiDecisionTimer?: number;
+    };
+    const internalWorld = (sim as unknown as {
+      world: {
+        heroes: InternalUnitLike[];
+        minions: InternalUnitLike[];
+        towers: InternalUnitLike[];
+        cores: [InternalUnitLike, InternalUnitLike];
+      };
+    }).world;
+
+    const maxProgressByRoute = new Map<string, number>();
+    const checkpointByMinion = new Map<
+      number,
+      { time: number; x: number; z: number; team: string; lane: number }
+    >();
+    const stallViolations: string[] = [];
+
+    const totalTicks = 180 * 30;
+    for (let tick = 0; tick < totalTicks; tick++) {
+      // Keep heroes safely parked at fountain so lane waves clash cleanly without hero interference
+      if (tick % 10 === 0) {
+        for (const h of internalWorld.heroes) {
+          h.x = h.team === "azure" ? -42 : 42;
+          h.z = h.team === "azure" ? 42 : -42;
+          if (typeof h.aiDecisionTimer === "number") h.aiDecisionTimer = 99;
+        }
+      }
+
+      sim.step(FIXED_DT);
+
+      // Inspect every 0.5s (15 ticks)
+      if (tick % 15 !== 0) continue;
+      const now = (tick + 1) * FIXED_DT;
+      const snap = sim.getRenderSnapshot();
+      const enemiesByTeam = {
+        azure: [
+          ...snap.minions.filter((u) => !u.dead && u.team === "vermilion"),
+          ...snap.towers.filter((u) => !u.dead && u.team === "vermilion"),
+          ...snap.cores.filter((u) => !u.dead && u.team === "vermilion"),
+        ],
+        vermilion: [
+          ...snap.minions.filter((u) => !u.dead && u.team === "azure"),
+          ...snap.towers.filter((u) => !u.dead && u.team === "azure"),
+          ...snap.cores.filter((u) => !u.dead && u.team === "azure"),
+        ],
+      };
+
+      for (const m of snap.minions) {
+        if (m.dead || m.kind === "turret") continue;
+        const laneLen = MAP_TOPOLOGY.lanes[m.lane]!.totalLength;
+        const rawArc = projectOntoLane(m.lane, m);
+        const progress = m.team === "vermilion" ? laneLen - rawArc : rawArc;
+        const routeKey = `${m.team}-lane${m.lane}`;
+        maxProgressByRoute.set(routeKey, Math.max(maxProgressByRoute.get(routeKey) ?? 0, progress));
+
+        // Ensure minion never clips inside any living tower or core
+        for (const t of snap.towers) {
+          if (t.dead) continue;
+          const dist = Math.hypot(m.x - t.x, m.z - t.z);
+          expect(dist, `minion ${m.id} clipped into tower ${t.id}`).toBeGreaterThanOrEqual(
+            m.bodyRadius + t.bodyRadius - 0.08,
+          );
+        }
+
+        // Check whether minion is in non-combat marching state (no enemy within acquire range 9.0m)
+        const enemies = m.team === "azure" ? enemiesByTeam.azure : enemiesByTeam.vermilion;
+        const hasNearbyEnemy = enemies.some((e) => Math.hypot(e.x - m.x, e.z - m.z) <= 9.2);
+        if (hasNearbyEnemy || m.stunned || m.rooted) {
+          checkpointByMinion.delete(m.id);
+          continue;
+        }
+
+        const prev = checkpointByMinion.get(m.id);
+        if (!prev) {
+          checkpointByMinion.set(m.id, { time: now, x: m.x, z: m.z, team: m.team, lane: m.lane });
+        } else if (now - prev.time >= 3.0) {
+          const moved = Math.hypot(m.x - prev.x, m.z - prev.z);
+          if (moved < 0.5) {
+            stallViolations.push(
+              `minion ${m.id} (${m.team} lane ${m.lane}) stalled at (${m.x.toFixed(2)}, ${m.z.toFixed(2)}), moved ${moved.toFixed(3)}m in 3s`,
+            );
+          }
+          checkpointByMinion.set(m.id, { time: now, x: m.x, z: m.z, team: m.team, lane: m.lane });
+        }
+      }
+
+      if (tick % 300 === 0) sim.consumeEvents();
+    }
+
+    expect(stallViolations, `Stalled minions detected:\n${stallViolations.join("\n")}`).toEqual([]);
+
+    // Every single one of the 6 routes MUST cleanly bypass both its own Tier 2 (0.159) & Tier 1 (0.335) towers
+    // and advance all the way to the mid-lane clash zone (>= 0.45 * laneLen)
+    for (const team of ["azure", "vermilion"] as const) {
+      for (const lane of [0, 1, 2] as const) {
+        const laneLen = MAP_TOPOLOGY.lanes[lane]!.totalLength;
+        const routeKey = `${team}-lane${lane}`;
+        const reached = maxProgressByRoute.get(routeKey) ?? 0;
+        expect(
+          reached,
+          `Route ${routeKey} only reached ${reached.toFixed(1)}m / ${laneLen.toFixed(1)}m`,
+        ).toBeGreaterThanOrEqual(laneLen * 0.45);
+      }
+    }
+
+    // Dead-center head-on tower bypass test for heroes/units on all 3 lanes (lateral = 0)
+    const nav = createNavGrid(MAP_TOPOLOGY);
+    const allBuildings: DynamicObstacleCircle[] = MAP_TOPOLOGY.towers.map((t, idx) => ({
+      id: 100 + idx,
+      x: t.position.x,
+      z: t.position.z,
+      radius: t.bodyRadius,
+      alive: true,
+    }));
+    for (const lane of [0, 1, 2] as const) {
+      const laneLen = MAP_TOPOLOGY.lanes[lane]!.totalLength;
+      const towerDist = laneLen * 0.159;
+      const startPt = sampleLanePoint(lane, "azure", towerDist - 4.0, 0);
+      const goalPt = sampleLanePoint(lane, "azure", towerDist + 5.0, 0);
+      const body = {
+        id: 500 + lane,
+        x: startPt.x,
+        z: startPt.z,
+        yaw: 0,
+        bodyRadius: 0.62,
+        currentSpeed: 0,
+      };
+      for (let step = 0; step < 120; step++) {
+        applyContinuousMove(nav, body, goalPt.x - body.x, goalPt.z - body.z, 5.2, FIXED_DT, allBuildings);
+        expect(isPositionBlocked(nav, body.x, body.z, body.bodyRadius, allBuildings)).toBe(false);
+      }
+      const finalArc = projectOntoLane(lane, body);
+      expect(finalArc, `Dead-center hero failed to pass lane ${lane} tower`).toBeGreaterThan(towerDist + 2.5);
+    }
+  });
+
+  it("strictly prioritizes enemy heroes on Main Attack, prevents mode poisoning, supports dedicated Creep/Tower keys, and enables smooth Walk-A", () => {
+    // Test with a MELEE hero (valerian, range ~2.25) so an enemy hero at 5.0m is OUTSIDE basic attack range
+    // while enemy minion (2.0m) and enemy tower (3.0m) are CLOSER / INSIDE range!
+    const sim = createRunespireSim({
+      playerHeroId: "valerian",
+      playerLane: 1,
+      playerBuildIndex: 0,
+      paceId: "blitz",
+      difficultyId: "normal",
+      seed: 20261215,
+      autoPlay: false,
+      autoLearn: false,
+    });
+
+    // Step 2s so first wave spawns
+    for (let i = 0; i < 60; i++) sim.step(FIXED_DT);
+
+    type MutableUnit = {
+      id: number;
+      isPlayer?: boolean;
+      team: string;
+      kind: string;
+      x: number;
+      z: number;
+      elevationTier: number;
+      hp: number;
+      maxHp: number;
+      dead: boolean;
+      range: number;
+      targetId: number | null;
+      attackLeft: number;
+      hasMoveGoal?: boolean;
+      aiDecisionTimer?: number;
+    };
+    const placeUnit = (u: MutableUnit, x: number, z: number): void => {
+      u.x = x;
+      u.z = z;
+      u.elevationTier = MAP_TOPOLOGY.sampleElevationTier(x, z);
+    };
+    const internalWorld = (sim as unknown as {
+      world: {
+        heroes: MutableUnit[];
+        minions: MutableUnit[];
+        towers: Array<MutableUnit & { lane: number; tier: number }>;
+      };
+    }).world;
+
+    const player = internalWorld.heroes.find((h) => h.isPlayer)!;
+    const enemyHeroes = internalWorld.heroes.filter((h) => h.team === "vermilion");
+    const enemyHeroA = enemyHeroes[0]!;
+    const enemyHeroB = enemyHeroes[1]!;
+    const enemyMinion = internalWorld.minions.find((m) => m.team === "vermilion" && !m.dead)!;
+    const enemyOuterMid = internalWorld.towers.find(
+      (t) => t.team === "vermilion" && t.lane === 1 && t.tier === 1,
+    )!;
+
+    // Move unrelated heroes far away so test scenario is isolated
+    for (const h of internalWorld.heroes) {
+      if (h.id !== player.id && h.id !== enemyHeroA.id && h.id !== enemyHeroB.id) {
+        h.x = h.team === "azure" ? -43 : 43;
+        h.z = h.team === "azure" ? 43 : -43;
+      }
+      if (typeof h.aiDecisionTimer === "number") h.aiDecisionTimer = 99;
+    }
+
+    // Scenario A:
+    // Player near enemy outer mid tower (3.0m away), enemy minion (2.0m away, inside melee range!),
+    // enemy hero A (5.0m away, OUTSIDE melee range +2.75m!).
+    player.x = enemyOuterMid.x - 3.0;
+    player.z = enemyOuterMid.z;
+    enemyMinion.x = player.x + 2.0;
+    enemyMinion.z = player.z + 0.2;
+    enemyMinion.hp = 150;
+    enemyHeroA.x = player.x + 5.0;
+    enemyHeroA.z = player.z;
+    enemyHeroA.hp = enemyHeroA.maxHp;
+    enemyHeroB.x = 40;
+    enemyHeroB.z = -40;
+    sim.step(FIXED_DT);
+
+    // First tap Creep ("minion") and Tower ("tower") to verify neither poisons Main Attack!
+    expect(sim.issueBasicAttack("minion").ok).toBe(true);
+    expect(player.targetId).toBe(enemyMinion.id);
+
+    expect(sim.issueBasicAttack("tower").ok).toBe(true);
+    expect(player.targetId).toBe(enemyOuterMid.id);
+
+    // Pre-lock stale minion target again, then trigger Main Attack ("auto")
+    player.targetId = enemyMinion.id;
+    expect(sim.issueBasicAttack("auto").ok).toBe(true);
+    expect(player.targetId).toBe(enemyHeroA.id);
+    expect(sim.getHudSnapshot().player.targetId).toBe(enemyHeroA.id);
+
+    // Scenario B: Two enemy heroes inside lock radius -> lowest_hp vs nearest
+    enemyHeroA.x = player.x + 3.2;
+    enemyHeroA.z = player.z;
+    enemyHeroA.hp = enemyHeroA.maxHp; // higher HP, closer
+    enemyHeroB.x = player.x + 5.8;
+    enemyHeroB.z = player.z;
+    enemyHeroB.hp = 140; // lower HP, farther
+    sim.step(FIXED_DT);
+
+    sim.setTargetPriority("lowest_hp");
+    expect(sim.issueBasicAttack("auto").ok).toBe(true);
+    expect(player.targetId).toBe(enemyHeroB.id);
+
+    sim.setTargetPriority("nearest");
+    expect(sim.issueBasicAttack("auto").ok).toBe(true);
+    expect(player.targetId).toBe(enemyHeroA.id);
+
+    // Scenario C: No enemy hero in lock radius -> Main Attack falls back to minion, then tower
+    enemyHeroA.x = 42;
+    enemyHeroA.z = -42;
+    enemyHeroB.x = 42;
+    enemyHeroB.z = -42;
+    sim.step(FIXED_DT);
+
+    expect(sim.issueBasicAttack("auto").ok).toBe(true);
+    expect(player.targetId).toBe(enemyMinion.id);
+
+    // Dedicated Tower key still locks enemy outer tower even while minion is alive
+    expect(sim.issueBasicAttack("tower").ok).toBe(true);
+    expect(player.targetId).toBe(enemyOuterMid.id);
+
+    // Remove nearby minions -> Main Attack falls back cleanly to enemy outer tower
+    for (const m of internalWorld.minions) {
+      if (m.team === "vermilion") {
+        m.x = 42;
+        m.z = -42;
+      }
+    }
+    sim.step(FIXED_DT);
+    expect(sim.issueBasicAttack("auto").ok).toBe(true);
+    expect(player.targetId).toBe(enemyOuterMid.id);
+
+    // Scenario D: Walk-A (chase enemy hero -> interrupt via joystick -> release stays stopped -> re-tap Attack re-locks!)
+    placeUnit(player, -10, 10);
+    placeUnit(enemyHeroA, -5.5, 5.5); // ~6.36m along open mid-lane highland diagonal (same elevationTier = 1)
+    enemyHeroA.hp = enemyHeroA.maxHp;
+    enemyHeroA.targetId = null;
+    enemyHeroA.hasMoveGoal = false;
+    sim.step(FIXED_DT);
+
+    // 1. Tap Main Attack -> locks enemyHeroA and starts chasing toward (+X, -Z)
+    expect(sim.issueBasicAttack("auto").ok).toBe(true);
+    expect(player.targetId).toBe(enemyHeroA.id);
+    const startDist = Math.hypot(enemyHeroA.x - player.x, enemyHeroA.z - player.z);
+    for (let i = 0; i < 12; i++) sim.step(FIXED_DT);
+    const chasedDist = Math.hypot(enemyHeroA.x - player.x, enemyHeroA.z - player.z);
+    expect(chasedDist).toBeLessThan(startDist - 1.0);
+
+    // 2. Push left joystick away (-X, +Z along mid lane) -> immediately interrupts chase and kites away
+    sim.setMoveVector(-0.707, 0.707);
+    for (let i = 0; i < 12; i++) sim.step(FIXED_DT);
+    const kitedDist = Math.hypot(enemyHeroA.x - player.x, enemyHeroA.z - player.z);
+    expect(kitedDist).toBeGreaterThan(chasedDist + 1.0);
+
+    // 3. Release joystick -> player stays stopped (does NOT snap back toward enemyHeroA)
+    sim.clearMoveVector();
+    const stoppedX = player.x;
+    const stoppedZ = player.z;
+    for (let i = 0; i < 10; i++) sim.step(FIXED_DT);
+    expect(Math.hypot(player.x - stoppedX, player.z - stoppedZ)).toBeLessThan(0.05);
+
+    // 4. Tap Main Attack again -> immediately re-locks enemyHeroA and resumes chasing/attacking!
+    expect(sim.issueBasicAttack("auto").ok).toBe(true);
+    expect(player.targetId).toBe(enemyHeroA.id);
+    const relockStartDist = Math.hypot(enemyHeroA.x - player.x, enemyHeroA.z - player.z);
+    for (let i = 0; i < 12; i++) sim.step(FIXED_DT);
+    const relockEndDist = Math.hypot(enemyHeroA.x - player.x, enemyHeroA.z - player.z);
+    expect(relockEndDist).toBeLessThan(relockStartDist - 1.0);
+
+    // 5. While holding joystick with enemyHeroA inside attack range, tapping Main Attack fires immediately
+    placeUnit(enemyHeroA, player.x + 1.4, player.z - 1.4);
+    player.attackLeft = 0;
+    const hpBefore = enemyHeroA.hp;
+    sim.setMoveVector(-0.707, 0.707);
+    expect(sim.issueBasicAttack("auto").ok).toBe(true);
+    for (let i = 0; i < 10; i++) sim.step(FIXED_DT);
+    expect(enemyHeroA.hp).toBeLessThan(hpBefore);
+    sim.clearMoveVector();
+
+    // Verify bilingual Guide copy has zero legacy ground-click-to-move strings
+    const zhGuide = JSON.stringify(getUiStrings("zh-CN").guide);
+    const enGuide = JSON.stringify(getUiStrings("en").guide);
+    expect(zhGuide).not.toMatch(/右键点击地面|点击地面移动/);
+    expect(enGuide).not.toMatch(/right-click.*ground|click ground to move/i);
   });
 });
