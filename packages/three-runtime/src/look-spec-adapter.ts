@@ -1,5 +1,8 @@
 import type { CinemaLookPreset } from "./render-pipeline.js";
+import type { RequestedRendererBackend } from "./renderer-backend.js";
 import type { StudioIblPreset } from "./studio-ibl.js";
+import type { WeatherAtmosphereState, WeatherPresetId } from "./environment-lighting.js";
+import type { ReflectionStrategy } from "./wet-surface.js";
 import type { CelSkyOptions, WorldPresentationOptions } from "./world-presentation.js";
 
 export const BOUND_LOOK_PRESET_IDS = [
@@ -40,6 +43,25 @@ export type BoundOutlineMode = (typeof BOUND_OUTLINE_MODES)[number];
 export const BOUND_WET_REFLECTION_MODES = ["planar-coplanar", "ssr-hybrid", "ibl-only"] as const;
 export type BoundWetReflectionMode = (typeof BOUND_WET_REFLECTION_MODES)[number];
 
+export const BOUND_REFLECTION_MODES = ["ibl-only", "planar", "ssr", "auto"] as const;
+export type BoundReflectionMode = (typeof BOUND_REFLECTION_MODES)[number];
+
+export const BOUND_REFLECTION_STRATEGIES = ["planar", "ssr-probe", "probe-only", "off"] as const;
+export type BoundReflectionStrategy = ReflectionStrategy;
+
+export const BOUND_ATMOSPHERE_INTENTS = [
+  "daylight",
+  "overcast-rain",
+  "dusk",
+  "night-rain",
+  "cyberpunk-rain",
+  "dynamic",
+] as const;
+export type BoundAtmosphereIntent = (typeof BOUND_ATMOSPHERE_INTENTS)[number];
+
+export const BOUND_BACKEND_PREFERENCES = ["auto", "webgpu", "webgl2"] as const;
+export type BoundBackendPreference = RequestedRendererBackend;
+
 export const BOUND_ART_RECIPE_FAMILY_IDS = [
   "sunlit-craft-ceramic",
   "kinetic-arcade-coastal",
@@ -76,6 +98,12 @@ export interface BoundThreeLookSpec {
   };
   readonly outlines?: BoundOutlineMode;
   readonly wetReflections?: BoundWetReflectionMode;
+  readonly reflectionMode?: BoundReflectionMode;
+  readonly reflectionStrategy?: BoundReflectionStrategy;
+  readonly atmosphereIntent?: BoundAtmosphereIntent;
+  readonly weatherAtmosphere?: WeatherAtmosphereState;
+  readonly backendPreference?: BoundBackendPreference;
+  readonly strictLegacyLookLock?: boolean;
   readonly directorBrief?: string;
 }
 
@@ -93,6 +121,12 @@ export type BoundThreeLookSpecInput =
       readonly postProcess?: { readonly bloom?: boolean; readonly grade?: string };
       readonly outlines?: string;
       readonly wetReflections?: string;
+      readonly reflectionMode?: string;
+      readonly reflectionStrategy?: string;
+      readonly atmosphereIntent?: string;
+      readonly weatherAtmosphere?: Partial<WeatherAtmosphereState> & { readonly preset?: string };
+      readonly backendPreference?: string;
+      readonly strictLegacyLookLock?: boolean;
       readonly directorBrief?: string;
     };
 
@@ -103,7 +137,60 @@ const ART_MEDIUM_SET = new Set<string>(BOUND_ART_MEDIUM_IDS);
 const GRADE_SET = new Set<string>(BOUND_POST_PROCESS_GRADES);
 const OUTLINE_SET = new Set<string>(BOUND_OUTLINE_MODES);
 const WET_REFLECTION_SET = new Set<string>(BOUND_WET_REFLECTION_MODES);
+const REFLECTION_MODE_SET = new Set<string>(BOUND_REFLECTION_MODES);
+const REFLECTION_STRATEGY_SET = new Set<string>(BOUND_REFLECTION_STRATEGIES);
+const ATMOSPHERE_INTENT_SET = new Set<string>(BOUND_ATMOSPHERE_INTENTS);
+const BACKEND_PREF_SET = new Set<string>(BOUND_BACKEND_PREFERENCES);
+const WEATHER_PRESET_SET = new Set<string>(["clear", "sunlit-shower", "rain-night", "overcast", "custom"]);
 const ART_RECIPE_FAMILY_SET = new Set<string>(BOUND_ART_RECIPE_FAMILY_IDS);
+
+function coerceWeatherAtmosphereState(raw: unknown): WeatherAtmosphereState | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const w = raw as Record<string, unknown>;
+  const preset = typeof w.preset === "string" && WEATHER_PRESET_SET.has(w.preset) ? (w.preset as WeatherPresetId) : undefined;
+  const num = (key: string, min: number, max: number): number | undefined => {
+    const val = w[key];
+    return typeof val === "number" && Number.isFinite(val) && val >= min && val <= max ? val : undefined;
+  };
+  const skyLuminance = num("skyLuminance", 0, 10);
+  const cloudCoverage = num("cloudCoverage", 0, 1);
+  const fogDensity = num("fogDensity", 0, 1);
+  const wetness = num("wetness", 0, 1);
+  const puddleCoverage = num("puddleCoverage", 0, 1);
+  const rainIntensity = num("rainIntensity", 0, 1);
+  const windowSignEmissive = num("windowSignEmissive", 0, 10);
+  const sunElevationDeg = num("sunElevationDeg", -90, 90);
+  const sunAzimuthDeg = num("sunAzimuthDeg", -360, 360);
+  const transitionDurationSec = num("transitionDurationSec", 0, 3600);
+  if (
+    !preset ||
+    skyLuminance === undefined ||
+    cloudCoverage === undefined ||
+    fogDensity === undefined ||
+    wetness === undefined ||
+    puddleCoverage === undefined ||
+    rainIntensity === undefined ||
+    windowSignEmissive === undefined ||
+    sunElevationDeg === undefined ||
+    sunAzimuthDeg === undefined ||
+    transitionDurationSec === undefined
+  ) {
+    return undefined;
+  }
+  return {
+    preset,
+    skyLuminance,
+    cloudCoverage,
+    fogDensity,
+    wetness,
+    puddleCoverage,
+    rainIntensity,
+    windowSignEmissive,
+    sunElevationDeg,
+    sunAzimuthDeg,
+    transitionDurationSec,
+  };
+}
 
 /**
  * Safely normalizes an untyped JSON import (`import lookSpec from "./look-spec.json"`)
@@ -146,6 +233,24 @@ export function coerceBoundThreeLookSpec(raw: unknown): BoundThreeLookSpec {
       : {}),
     ...(typeof r.wetReflections === "string" && WET_REFLECTION_SET.has(r.wetReflections)
       ? { wetReflections: r.wetReflections as BoundWetReflectionMode }
+      : {}),
+    ...(typeof r.reflectionMode === "string" && REFLECTION_MODE_SET.has(r.reflectionMode)
+      ? { reflectionMode: r.reflectionMode as BoundReflectionMode }
+      : {}),
+    ...(typeof r.reflectionStrategy === "string" && REFLECTION_STRATEGY_SET.has(r.reflectionStrategy)
+      ? { reflectionStrategy: r.reflectionStrategy as BoundReflectionStrategy }
+      : {}),
+    ...(typeof r.atmosphereIntent === "string" && ATMOSPHERE_INTENT_SET.has(r.atmosphereIntent)
+      ? { atmosphereIntent: r.atmosphereIntent as BoundAtmosphereIntent }
+      : {}),
+    ...(coerceWeatherAtmosphereState(r.weatherAtmosphere)
+      ? { weatherAtmosphere: coerceWeatherAtmosphereState(r.weatherAtmosphere)! }
+      : {}),
+    ...(typeof r.backendPreference === "string" && BACKEND_PREF_SET.has(r.backendPreference)
+      ? { backendPreference: r.backendPreference as BoundBackendPreference }
+      : {}),
+    ...(typeof r.strictLegacyLookLock === "boolean"
+      ? { strictLegacyLookLock: r.strictLegacyLookLock }
       : {}),
     ...(typeof r.directorBrief === "string" && r.directorBrief.trim()
       ? { directorBrief: r.directorBrief.trim() }
@@ -201,12 +306,38 @@ export function resolveShellOptionsFromLookSpec(
 ): Partial<WorldPresentationOptions> {
   const s = spec ? coerceBoundThreeLookSpec(spec) : {};
   const look = resolveWebGlLookPreset(s);
+  const strictLegacyLock = s.strictLegacyLookLock === true;
   const isDiorama =
     s.artMedium === "diorama" || look === "pixel-diorama-3d" || s.postProcess?.grade === "pixel-diorama";
+  const intentIsNocturnal =
+    !strictLegacyLock &&
+    (s.atmosphereIntent === "night-rain" ||
+      s.atmosphereIntent === "cyberpunk-rain" ||
+      (s.weatherAtmosphere !== undefined && s.weatherAtmosphere.sunElevationDeg < 4));
+  const intentIsDusk =
+    !strictLegacyLock &&
+    (s.atmosphereIntent === "dusk" ||
+      (s.weatherAtmosphere !== undefined &&
+        s.weatherAtmosphere.sunElevationDeg >= 4 &&
+        s.weatherAtmosphere.sunElevationDeg < 22));
+  const intentIsOvercastRain =
+    !strictLegacyLock &&
+    (s.atmosphereIntent === "overcast-rain" ||
+      s.weatherAtmosphere?.preset === "overcast" ||
+      s.weatherAtmosphere?.preset === "sunlit-shower");
   const isNocturnal =
     s.lighting === "nocturnal" ||
+    intentIsNocturnal ||
     (s.lighting === undefined &&
       (look === "unbound-neon" || s.worldTheme === "urban-neon" || s.iblPreset === "night-city"));
+
+  const decoupledWeatherFields = !strictLegacyLock
+    ? {
+        ...(s.atmosphereIntent ? { atmosphereIntent: s.atmosphereIntent } : {}),
+        ...(s.weatherAtmosphere ? { weatherAtmosphere: s.weatherAtmosphere } : {}),
+        ...(s.reflectionStrategy ? { reflectionStrategy: s.reflectionStrategy } : {}),
+      }
+    : {};
 
   // 1. Nocturnal scenes (e.g., rainy rooftop night delivery, moon rover, neon city):
   // deep atmospheric night sky/fog (#0b1222), crisp cool moonlight + subtle warm fill contrast
@@ -238,7 +369,65 @@ export function resolveShellOptionsFromLookSpec(
       iblIntensity: 0.85,
       exposure: resolveGradeExposure(s.postProcess?.grade, 1.02),
       sky,
+      ...decoupledWeatherFields,
       ...(look === "pixel-diorama-3d" ? { pixelDiorama: { outline: s.outlines !== "none", dither: true } } : {}),
+    };
+  }
+
+  // 1b. Decoupled dusk or overcast-rain atmosphere intents on standard-pbr / modern scenes
+  // (breaks the historical `standard-pbr => alpine-day / ibl-only` hard lock while preserving legacy defaults).
+  if (intentIsDusk && !isDiorama) {
+    return {
+      look,
+      preset: s.iblPreset ?? "golden-coast",
+      enableShadows: true,
+      sunDirection: [0.62, 0.22, -0.75],
+      sunColor: "#ffc27a",
+      sunIntensity: 2.35,
+      hemiSkyColor: "#f2b886",
+      hemiGroundColor: "#483654",
+      hemiIntensity: 0.72,
+      shadowTint: "#3e2f56",
+      fogColor: "#d68a62",
+      fogDensity: 0.00072,
+      fogWarmColor: "#e69666",
+      fogCoolColor: "#6d5276",
+      iblIntensity: 0.92,
+      exposure: resolveGradeExposure(s.postProcess?.grade, 1.0),
+      sky: {
+        preset: "desert-dusk",
+        cloudQuality: "mobile",
+        cloudCount: 4,
+      },
+      ...decoupledWeatherFields,
+    };
+  }
+
+  if (intentIsOvercastRain && !isDiorama) {
+    return {
+      look,
+      preset: s.iblPreset ?? "golden-coast",
+      enableShadows: true,
+      sunDirection: [0.46, 0.44, -0.77],
+      sunColor: "#d7e2ec",
+      sunIntensity: 1.75,
+      hemiSkyColor: "#9eb3c7",
+      hemiGroundColor: "#3c4654",
+      hemiIntensity: 0.86,
+      shadowTint: "#364459",
+      fogColor: "#7c8fa3",
+      fogDensity: 0.0014,
+      fogWarmColor: "#9aaaba",
+      fogCoolColor: "#5c6f85",
+      iblIntensity: 0.88,
+      exposure: resolveGradeExposure(s.postProcess?.grade, 0.98),
+      sky: {
+        preset: "alpine-day",
+        cloudQuality: "high",
+        cloudCount: 6,
+        sunDiscIntensity: 0.16,
+      },
+      ...decoupledWeatherFields,
     };
   }
 
@@ -433,7 +622,10 @@ export function resolveShellOptionsFromLookSpec(
   const preset: StudioIblPreset =
     s.iblPreset ?? (look === "standard-pbr" ? "alpine-day" : "golden-coast");
   const skyMood = preset === "alpine-day" ? "alpine-day" : "golden-hour";
-  const cleanStudioSky = look === "standard-pbr" && s.artMedium !== "low-poly";
+  const cleanStudioSky =
+    look === "standard-pbr" &&
+    s.artMedium !== "low-poly" &&
+    (strictLegacyLock || (!s.atmosphereIntent && !s.weatherAtmosphere));
   return {
     look,
     preset,
@@ -462,6 +654,7 @@ export function resolveShellOptionsFromLookSpec(
           cloudQuality: "mobile",
           cloudCount: 4,
         },
+    ...decoupledWeatherFields,
   };
 }
 

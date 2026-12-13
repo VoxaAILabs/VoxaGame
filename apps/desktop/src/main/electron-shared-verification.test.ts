@@ -7,6 +7,7 @@ import type { BuiltArtifact } from "@pressmake/protocol";
 import { normalizeAndHashManifest, sha256Hex } from "@pressmake/protocol/node";
 import type { SharedBrowserVerificationTransportRequest } from "@pressmake/studio-host/main";
 import {
+  buildElectronGpuCapabilityProbe,
   createElectronSharedVerificationTransport,
   ELECTRON_SHARED_VERIFICATION_DRIVER_VERSION,
   type ElectronSharedVerificationPageLike,
@@ -663,5 +664,68 @@ describe("createElectronSharedVerificationTransport", () => {
     expect(obs?.metrics.viewportsVerified).toBe(2);
     expect(obs?.mobileObservation?.metrics.uiLayoutAudit).toMatchObject({ viewport: "mobile", passed: false });
     expect(JSON.stringify(obs)).not.toContain("GAME_AUTHORED_");
+  });
+
+  it("calibrates Electron GPU/WebGPU capability probes identically to Playwright across hardware, software, and redacted adapters", async () => {
+    const hwProbe = buildElectronGpuCapabilityProbe({
+      runtimeProbe: {
+        webgl2Available: true,
+        vendor: "Apple",
+        renderer: "Apple M3 Max",
+        scrollW: 1280,
+        clientW: 1280,
+        hasCanvas: true,
+        hasHook: true,
+        isSecureContext: true,
+        hasNavigatorGpu: true,
+      },
+      canvasProbe: {
+        backend: "webgpu",
+        vendor: "Apple",
+        renderer: "Apple M3 Max",
+        isSecureContext: true,
+        hasNavigatorGpu: true,
+        firstFrameMs: 9.5,
+        deviceLostCount: 0,
+      },
+    });
+    expect(hwProbe.activeBackend).toBe("webgpu");
+    expect(hwProbe.isSecureContext).toBe(true);
+    expect(hwProbe.hasNavigatorGpu).toBe(true);
+    expect(hwProbe.confidence).toBe("verified");
+    expect(hwProbe.isSoftwareFallback).toBe(false);
+    expect(hwProbe.adapterInfoRedacted).toBe(false);
+    expect(hwProbe.firstFrameMs).toBe(9.5);
+
+    const swProbe = buildElectronGpuCapabilityProbe({
+      runtimeProbe: {
+        webgl2Available: true,
+        renderer: "Google SwiftShader",
+        scrollW: 1280,
+        clientW: 1280,
+        hasCanvas: true,
+        hasHook: true,
+        isSecureContext: true,
+        hasNavigatorGpu: false,
+      },
+    });
+    expect(swProbe.isSoftwareFallback).toBe(true);
+    expect(swProbe.activeBackend).toBe("webgl2");
+
+    const redactedProbe = buildElectronGpuCapabilityProbe({
+      runtimeProbe: {
+        webgl2Available: true,
+        renderer: "ANGLE (Google)",
+        scrollW: 1280,
+        clientW: 1280,
+        hasCanvas: true,
+        hasHook: true,
+        isSecureContext: true,
+        hasNavigatorGpu: false,
+      },
+    });
+    expect(redactedProbe.adapterInfoRedacted).toBe(true);
+    expect(redactedProbe.confidence).toBe("unknown");
+    expect(redactedProbe.isSoftwareFallback).toBe(false);
   });
 });

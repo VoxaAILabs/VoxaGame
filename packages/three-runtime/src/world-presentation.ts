@@ -36,6 +36,8 @@ import {
   type StudioIblPreset,
   type StudioIblSource,
 } from "./studio-ibl.js";
+import type { WeatherAtmosphereState } from "./environment-lighting.js";
+import type { ReflectionStrategy } from "./wet-surface.js";
 
 export type CelSkyMood = "golden-hour" | "alpine-day" | "desert-dusk" | "night-city";
 
@@ -123,6 +125,12 @@ export interface WorldPresentationOptions {
   readonly fogColor?: THREE.ColorRepresentation;
   readonly fogDensity?: number;
   readonly sky?: boolean | CelSkyOptions;
+  /** Optional Wave 2 decoupled atmosphere intent (prevents hard-locking `standard-pbr` to `alpine-day`). */
+  readonly atmosphereIntent?: "daylight" | "overcast-rain" | "dusk" | "night-rain" | "cyberpunk-rain" | "dynamic";
+  /** Optional Wave 2 continuous weather/atmosphere state. */
+  readonly weatherAtmosphere?: WeatherAtmosphereState;
+  /** Optional Wave 2 wet-surface reflection strategy hint. */
+  readonly reflectionStrategy?: ReflectionStrategy;
   readonly pixelDiorama?: PixelDioramaPipelineOptions;
   readonly getHeroObject?: () => THREE.Object3D | null | undefined;
   readonly registerProbe?: boolean;
@@ -313,11 +321,19 @@ function toNormalizedDir(source: Vec3Like, fallback: readonly [number, number, n
 function resolveSkyMood(
   look: CinemaLookPreset,
   preset?: StudioIblPreset | CelSkyMood,
+  atmosphereIntent?: WorldPresentationOptions["atmosphereIntent"],
+  weatherAtmosphere?: WeatherAtmosphereState,
 ): CelSkyMood {
   if (preset === "golden-hour" || preset === "alpine-day" || preset === "desert-dusk" || preset === "night-city") {
     return preset;
   }
   if (preset === "golden-coast") return "golden-hour";
+  if (atmosphereIntent === "night-rain" || atmosphereIntent === "cyberpunk-rain") return "night-city";
+  if (atmosphereIntent === "dusk") return "desert-dusk";
+  if (weatherAtmosphere) {
+    if (weatherAtmosphere.sunElevationDeg < 4) return "night-city";
+    if (weatherAtmosphere.sunElevationDeg < 22) return "desert-dusk";
+  }
   return look === "unbound-neon"
     ? "night-city"
     : look === "standard-pbr" || look === "pixel-diorama-3d"
@@ -741,7 +757,7 @@ export function createWorldPresentation(
       ? getArenaLightingPreset(opts.lightingPreset)
       : null;
   const resolvedLightingPreset: WorldLightingPresetId = arenaPreset ? arenaPreset.id : "world";
-  const skyMood = resolveSkyMood(look, opts.preset);
+  const skyMood = resolveSkyMood(look, opts.preset, opts.atmosphereIntent, opts.weatherAtmosphere);
   const pal = SKY_PALETTES[skyMood];
   const tier = opts.tier ?? detectRenderCapabilityTier(renderer, {
     ...(opts.width !== undefined ? { width: opts.width } : {}),

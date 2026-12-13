@@ -13,6 +13,7 @@ import {
   summarizeSceneAudits,
   type AssertionResult,
   type GameSnapshot,
+  type GpuCapabilityProbe,
   type InputTraceStep,
   type PlayabilityStatus,
   type PlaytestEvidence,
@@ -28,6 +29,8 @@ import {
 
 import {
   REQUIRED_GAMEPLAY_NUMERIC_METRICS,
+  buildGpuCapabilityProbe,
+  classifyGpuAdapterCapabilities,
   classifyRenderMode,
   getFiniteMetric,
   missingRequiredMetrics,
@@ -36,6 +39,7 @@ import {
   type DrainedTrajectory,
   type GameplayCanvasProbe,
   type GameplayVerificationMode,
+  type GpuAdapterClassification,
   type InputDeliveryBoundary,
   type QualityInputCommand,
   type RuntimeProbeResult,
@@ -43,6 +47,8 @@ import {
 } from "./assertion-primitives.js";
 export {
   REQUIRED_GAMEPLAY_NUMERIC_METRICS,
+  buildGpuCapabilityProbe,
+  classifyGpuAdapterCapabilities,
   classifyRenderMode,
   getFiniteMetric,
   missingRequiredMetrics,
@@ -51,6 +57,7 @@ export {
   type DrainedTrajectory,
   type GameplayCanvasProbe,
   type GameplayVerificationMode,
+  type GpuAdapterClassification,
   type InputDeliveryBoundary,
   type QualityInputCommand,
   type RuntimeProbeResult,
@@ -1068,6 +1075,7 @@ export function finalizeGatedEvidence(params: {
   qualityRuns?: ViewportQuality[];
   visualAssessment?: VisualAssessment;
   visualReviewEvidence?: VisualReviewEvidenceManifest;
+  gpuCapabilityProbe?: GpuCapabilityProbe;
   uiCraft?: import("@pressmake/protocol").UiCraftReport;
   gestureProbeEvidence?: readonly import("@pressmake/protocol").MobileGestureProbeEvidence[];
   terminalEvidence?: readonly TerminalOutcomeRunEvidence[];
@@ -1249,6 +1257,7 @@ export function finalizeGatedEvidence(params: {
     ...(params.profile.terminalPlaytest ? { terminalPlaytest: params.profile.terminalPlaytest } : {}),
     ...(params.terminalEvidence?.length ? { terminalEvidence: [...params.terminalEvidence].slice(0, 12) } : {}),
     ...(params.wheelRotationEvidence?.length ? { wheelRotationEvidence: [...params.wheelRotationEvidence].slice(0, 6) } : {}),
+    ...(params.gpuCapabilityProbe ? { gpuCapabilityProbe: params.gpuCapabilityProbe } : {}),
     ...(isVisualReviewV2
       ? {
           visualGateMode: "visual-review-v2" as const,
@@ -1337,6 +1346,20 @@ export const IN_PAGE_INSTALL_GAMEPLAY_CANVAS_PROBE_FN = `(() => {
   const framebuffers = new WeakMap();
   const adapters = new WeakMap();
   const configured = new WeakMap();
+  const contextCreatedAt = new WeakMap();
+  const firstDrawMs = new WeakMap();
+  const deviceLostCounts = new WeakMap();
+  const readRuntimeGpuProbe = () => {
+    try {
+      const fromHook = window.__PRESSMAKE__?.getGpuCapabilityProbe?.();
+      if (fromHook && typeof fromHook === "object") return fromHook;
+    } catch {}
+    try {
+      const globalProbe = window.__PRESSMAKE_GPU_CAPABILITY_PROBE__;
+      if (globalProbe && typeof globalProbe === "object") return globalProbe;
+    } catch {}
+    return null;
+  };
   const wrap = (proto, key, observe) => {
     const original = proto?.[key];
     if (typeof original !== "function") return;
@@ -1353,6 +1376,15 @@ export const IN_PAGE_INSTALL_GAMEPLAY_CANVAS_PROBE_FN = `(() => {
     const backend = kind === "2d" ? "canvas2d" : kind === "experimental-webgl" ? "webgl" : kind;
     if (gl && ["canvas2d", "webgl", "webgl2", "webgpu"].includes(backend)) {
       contexts.set(canvas, { backend, context: gl });
+      if (!contextCreatedAt.has(gl)) contextCreatedAt.set(gl, performance.now());
+      if ((backend === "webgl" || backend === "webgl2") && !deviceLostCounts.has(canvas)) {
+        deviceLostCounts.set(canvas, 0);
+        try {
+          canvas.addEventListener("webglcontextlost", () => {
+            deviceLostCounts.set(canvas, (deviceLostCounts.get(canvas) ?? 0) + 1);
+          }, false);
+        } catch {}
+      }
     }
   });
   for (const proto of [window.WebGLRenderingContext?.prototype, window.WebGL2RenderingContext?.prototype]) {
@@ -1362,6 +1394,10 @@ export const IN_PAGE_INSTALL_GAMEPLAY_CANVAS_PROBE_FN = `(() => {
     for (const method of ["drawArrays", "drawElements", "drawArraysInstanced", "drawElementsInstanced", "drawRangeElements"]) {
       wrap(proto, method, gl => {
         drawn.add(gl);
+        if (!firstDrawMs.has(gl)) {
+          const started = contextCreatedAt.get(gl) ?? performance.now();
+          firstDrawMs.set(gl, Math.max(0, Number((performance.now() - started).toFixed(2))));
+        }
         if (!framebuffers.get(gl)) {
           visibleDraws.add(gl);
           drawSequence.set(gl, (drawSequence.get(gl) ?? 0) + 1);
@@ -1377,7 +1413,12 @@ export const IN_PAGE_INSTALL_GAMEPLAY_CANVAS_PROBE_FN = `(() => {
     }
   }
   wrap(window.GPUAdapter?.prototype, "requestDevice", (adapter, _, device) => {
-    void device.then(value => adapters.set(value, adapter.info), () => {});
+    void device.then(value => {
+      adapters.set(value, adapter.info);
+      void value?.lost?.then(() => {
+        deviceLostCounts.set(value, (deviceLostCounts.get(value) ?? 0) + 1);
+      }, () => {});
+    }, () => {});
   });
   wrap(window.GPUCanvasContext?.prototype, "configure", (context, [config]) => {
     configured.set(context, config.device);
@@ -1387,7 +1428,13 @@ export const IN_PAGE_INSTALL_GAMEPLAY_CANVAS_PROBE_FN = `(() => {
     configured.delete(context);
     drawn.delete(context);
   });
-  wrap(window.GPUCanvasContext?.prototype, "getCurrentTexture", context => drawn.add(context));
+  wrap(window.GPUCanvasContext?.prototype, "getCurrentTexture", context => {
+    drawn.add(context);
+    if (!firstDrawMs.has(context)) {
+      const started = contextCreatedAt.get(context) ?? performance.now();
+      firstDrawMs.set(context, Math.max(0, Number((performance.now() - started).toFixed(2))));
+    }
+  });
 
   const selectGameplayCanvas = () => {
     let largest;
@@ -1483,16 +1530,26 @@ export const IN_PAGE_INSTALL_GAMEPLAY_CANVAS_PROBE_FN = `(() => {
         cssWidth: css.width,
         cssHeight: css.height,
       };
-      if (backend === "canvas2d") return { backend, size, software: true };
+      const meta = {
+        isSecureContext: Boolean(window.isSecureContext),
+        hasNavigatorGpu: Boolean(typeof navigator !== "undefined" && "gpu" in navigator && navigator.gpu),
+        ...(firstDrawMs.has(context) ? { firstFrameMs: firstDrawMs.get(context) } : {}),
+        deviceLostCount: deviceLostCounts.get(canvas) ?? 0,
+        runtimeGpuProbe: readRuntimeGpuProbe(),
+      };
+      if (backend === "canvas2d") return { backend, size, software: true, ...meta };
       if (!drawn.has(context)) return null;
       if (backend === "webgpu") {
-        const info = adapters.get(configured.get(context));
+        const device = configured.get(context);
+        const info = adapters.get(device);
         return {
           backend,
           size,
           vendor: info?.vendor,
           renderer: info ? [info.vendor, info.architecture, info.device, info.description].filter(Boolean).join(" ") : undefined,
           software: info?.isFallbackAdapter === true,
+          ...meta,
+          deviceLostCount: Math.max(meta.deviceLostCount, deviceLostCounts.get(device) ?? 0),
         };
       }
       if (context.isContextLost()) return null;
@@ -1502,6 +1559,7 @@ export const IN_PAGE_INSTALL_GAMEPLAY_CANVAS_PROBE_FN = `(() => {
         size,
         vendor: String(context.getParameter(dbg?.UNMASKED_VENDOR_WEBGL ?? context.VENDOR) ?? ""),
         renderer: String(context.getParameter(dbg?.UNMASKED_RENDERER_WEBGL ?? context.RENDERER) ?? ""),
+        ...meta,
       };
     },
   });
@@ -1660,6 +1718,13 @@ export const IN_PAGE_PROBE_RUNTIME_FN = `(() => {
       renderer = String(gl.getParameter(gl.RENDERER) ?? "");
     }
   }
+  let runtimeGpuProbe = null;
+  try {
+    runtimeGpuProbe =
+      window.__PRESSMAKE__?.getGpuCapabilityProbe?.() ??
+      window.__PRESSMAKE_GPU_CAPABILITY_PROBE__ ??
+      null;
+  } catch {}
   return {
     webgl2Available: Boolean(gl2),
     vendor,
@@ -1668,6 +1733,9 @@ export const IN_PAGE_PROBE_RUNTIME_FN = `(() => {
     clientW: document.documentElement.clientWidth,
     hasCanvas: Boolean(document.querySelector("canvas")),
     hasHook: Boolean(window.__PRESSMAKE__ && typeof window.__PRESSMAKE__.getSnapshot === "function"),
+    isSecureContext: Boolean(window.isSecureContext),
+    hasNavigatorGpu: Boolean(typeof navigator !== "undefined" && "gpu" in navigator && navigator.gpu),
+    runtimeGpuProbe,
   };
 })()`;
 

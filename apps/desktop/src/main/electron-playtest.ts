@@ -15,6 +15,7 @@ import {
   type BuiltArtifact,
   type ExperienceProbe,
   type GameSnapshot,
+  type GpuCapabilityProbe,
   type InputTraceStep,
   type MobileGestureProbeEvidence,
   type PlaytestEvidence,
@@ -65,6 +66,7 @@ import {
   IN_PAGE_READ_INPUT_DELIVERY_FN,
   IN_PAGE_RELEASE_POINTER_LOCK_FN,
   REAL_RESTART_SELECTORS,
+  buildGpuCapabilityProbe,
   classifyRenderMode,
   decodeStandardPngRgba,
   evaluateRestartCleanliness,
@@ -388,6 +390,7 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
         quality?: ViewportQuality;
         frames: VisualReviewCapturedFrameInput[];
       }> = [];
+      let primaryGpuCapabilityProbe: GpuCapabilityProbe | undefined;
       let allViewportsDetectedHook = true;
 
       for (const vp of params.profile.viewports) {
@@ -407,6 +410,9 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
           signal: effectiveSignal,
         });
         environments.push(vpResult.env);
+        if (vpResult.gpuCapabilityProbe && (!primaryGpuCapabilityProbe || vp.id === "desktop")) {
+          primaryGpuCapabilityProbe = vpResult.gpuCapabilityProbe;
+        }
         if (vpResult.quality) qualityRuns.push(vpResult.quality);
         if (vpResult.visualReviewFrames?.length) {
           viewportVisualCaptures.push({
@@ -500,6 +506,7 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
         contactSheetPaths,
         qualityRuns,
         ...(visualReviewEvidence ? { visualReviewEvidence } : {}),
+        ...(primaryGpuCapabilityProbe ? { gpuCapabilityProbe: primaryGpuCapabilityProbe } : {}),
         tracePath,
         consoleErrors: allConsoleErrors,
         waivedConsoleErrors: allWaivedConsoleErrors,
@@ -595,6 +602,7 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
     let smokeTick: number | undefined;
     let capturedSmoke = false;
     let frameSha256Hex: string | undefined;
+    let smokeGpuCapabilityProbe: GpuCapabilityProbe | undefined;
     let env: RuntimeEnvironmentInfo = {
       browserName: "chromium",
       browserVersion,
@@ -780,12 +788,14 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
         }
       }
 
+      let smokeCanvasProbe: GameplayCanvasProbe | null = null;
       if (
         params.profile.engineId === "three-3d" ||
         params.profile.requiresWebGL ||
-        params.profile.requireHardware3D
+        params.profile.requireHardware3D ||
+        hasCanvas
       ) {
-        const canvasProbe = await evalJson<GameplayCanvasProbe | null>(
+        smokeCanvasProbe = await evalJson<GameplayCanvasProbe | null>(
           handle,
           IN_PAGE_READ_GAMEPLAY_CANVAS_FN,
           signal,
@@ -793,10 +803,15 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
           if ((err as Error).name === "AbortError") throw err;
           return null;
         });
-        if (canvasProbe) {
-          env = withGameplayCanvasEnvironment(env, canvasProbe);
+        if (smokeCanvasProbe) {
+          env = withGameplayCanvasEnvironment(env, smokeCanvasProbe);
         }
       }
+      smokeGpuCapabilityProbe = buildGpuCapabilityProbe({
+        runtimeProbe: probe,
+        canvasProbe: smokeCanvasProbe,
+        env,
+      });
 
       const rawCanvasRect = await evalJson<unknown>(
         handle,
@@ -871,7 +886,7 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
       writeOptions,
     );
 
-    const finalEvidence = finalizeFastSmokeEvidence({
+    const rawFastSmokeEvidence = finalizeFastSmokeEvidence({
       evidenceId,
       artifactDigestHex: params.artifact.artifactDigestHex,
       suiteVersion: this.suiteVersion,
@@ -899,6 +914,10 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
       missingAssets,
       nonBlockingWarnings,
       durationMs: Math.max(0, Date.now() - startMs),
+    });
+    const finalEvidence = PlaytestEvidenceSchema.parse({
+      ...rawFastSmokeEvidence,
+      gpuCapabilityProbe: smokeGpuCapabilityProbe ?? buildGpuCapabilityProbe({ env }),
     });
 
     await writeFile(
@@ -1366,6 +1385,7 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
     frames: string[];
     quality?: ViewportQuality;
     visualReviewFrames?: VisualReviewCapturedFrameInput[];
+    gpuCapabilityProbe?: GpuCapabilityProbe;
     consoleErrors: string[];
     waivedConsoleErrors: string[];
     pageErrors: string[];
@@ -1402,6 +1422,8 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
     let snapCtrlStart: GameSnapshot | null = null;
     let ctrlDrained: DrainedTrajectory = { points: [], violations: [] };
     let fallbackScreenshot: string | undefined;
+    let latestRuntimeProbe: RuntimeProbeResult | null = null;
+    let latestCanvasProbe: GameplayCanvasProbe | null = null;
     const gameplayMode = params.profile.gameplayMode ?? "action";
     const hasExtendedProbes = Boolean(
       params.profile.experienceProbe || params.profile.regressionProbes?.length,
@@ -1469,6 +1491,7 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
         };
       });
 
+      latestRuntimeProbe = probe;
       hookDetected = probe.hasHook;
       env = {
         browserName: "chromium",
@@ -2209,6 +2232,7 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
         },
         observeGameplayCanvas: async () => {
           const probe = await evalJson<GameplayCanvasProbe | null>(inputHandle, IN_PAGE_READ_GAMEPLAY_CANVAS_FN, params.signal);
+          if (probe) latestCanvasProbe = probe;
           if (probe || params.profile.engineId === "three-3d" || params.profile.requireHardware3D) {
             env = withGameplayCanvasEnvironment(env, probe);
           }
@@ -2668,10 +2692,17 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
           })
         : undefined;
 
+    const gpuCapabilityProbe = buildGpuCapabilityProbe({
+      runtimeProbe: latestRuntimeProbe,
+      canvasProbe: latestCanvasProbe,
+      env,
+    });
+
     return {
       env,
       ...(quality ? { quality } : {}),
       ...(visualReviewFrames?.length ? { visualReviewFrames } : {}),
+      gpuCapabilityProbe,
       assertions,
       ...(vpTerminalEvidence.length ? { terminalEvidence: vpTerminalEvidence } : {}),
       ...(vpWheelRotationEvidence ? { wheelRotationEvidence: vpWheelRotationEvidence } : {}),

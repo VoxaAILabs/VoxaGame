@@ -3,6 +3,23 @@ import {
   resolveShellOptionsFromLookSpec,
   type BoundThreeLookSpecInput,
 } from "./look-spec-adapter.js";
+import {
+  createRendererBackend,
+  type ActiveRendererBackend,
+  type CreateRendererBackendOptions,
+  type GpuCapabilityProbe,
+  type RendererBackendHandle,
+  type RendererBackendLostEvent,
+  type RequestedRendererBackend,
+  type WebGpuRendererLike,
+} from "./renderer-backend.js";
+import {
+  createWebGpuFrameRunner,
+  type WebGpuFrameMetrics,
+  type WebGpuFrameRunnerHandle,
+  type WebGpuQualityTier,
+  type WebGpuToneMappingMode,
+} from "./render-webgpu.js";
 import { getActiveSceneProbe, type PressMakeSceneProbeEntry } from "./scene-probe.js";
 import {
   createWorldPresentation,
@@ -816,5 +833,387 @@ export function createThreeGameShell(options: ThreeGameShellOptions = {}): Three
     getTelemetry: () => world.getTelemetry(),
     dispose,
     ...picker,
+  };
+}
+
+export interface AsyncThreeGameShellOptions extends ThreeGameShellOptions {
+  /** Requested rendering backend (`"auto"` tries WebGPU first then falls back independently to WebGL2). */
+  readonly requestedBackend?: RequestedRendererBackend;
+  /** Optional low-level options forwarded to `createRendererBackend`. */
+  readonly backendOptions?: Partial<CreateRendererBackendOptions>;
+  /** Quality tier for WebGPU TSL post-processing (`"high" | "medium" | "low"`). */
+  readonly webgpuQualityTier?: WebGpuQualityTier;
+  /** Linear HDR tone mapping mode for WebGPU (`"aces" | "agx"`). */
+  readonly webgpuToneMapping?: WebGpuToneMappingMode;
+  /** Enable WebGPU TSL PostProcessing wrapper (default true when WebGPU is active). */
+  readonly webgpuUsePostProcessing?: boolean;
+  /** Optional observer invoked when WebGPU `device.lost` or WebGL2 `webglcontextlost` occurs. */
+  readonly onBackendLost?: (event: RendererBackendLostEvent) => void;
+  /** Automatically attempt safe canvas/backend recreation on device/context loss (default true). */
+  readonly autoRecoverOnLost?: boolean;
+  /** Optional observer invoked after `recoverBackend()` succeeds. */
+  readonly onBackendRecovered?: (handle: RendererBackendHandle) => void;
+}
+
+export interface AsyncThreeGameShellHandle extends ThreeGameShellHandle {
+  readonly backendHandle: RendererBackendHandle;
+  readonly activeBackend: ActiveRendererBackend;
+  readonly webgpuFrameRunner: WebGpuFrameRunnerHandle | null;
+  getGpuCapabilityProbe(): GpuCapabilityProbe;
+  getWebGpuFrameMetrics(): WebGpuFrameMetrics | null;
+  recoverBackend(nextRequestedBackend?: RequestedRendererBackend): Promise<RendererBackendHandle>;
+}
+
+function createNonWebGlRendererAdapter(
+  backendHandle: RendererBackendHandle,
+  getWebGpuRunner: () => WebGpuFrameRunnerHandle | null,
+): THREE.WebGLRenderer {
+  let toneMapping: THREE.ToneMapping = THREE.ACESFilmicToneMapping;
+  let toneMappingExposure = 1.0;
+  let outputColorSpace: THREE.ColorSpace = THREE.SRGBColorSpace;
+  let pixelRatio = 1;
+  let width = 1280;
+  let height = 720;
+  const shadowMap = {
+    enabled: true,
+    type: THREE.PCFSoftShadowMap as THREE.ShadowMapType,
+  };
+
+  const syncToActive = (): void => {
+    const active = backendHandle.renderer;
+    if (!active) return;
+    try {
+      active.toneMapping = toneMapping;
+      active.toneMappingExposure = toneMappingExposure;
+      active.outputColorSpace = outputColorSpace;
+      if (active.shadowMap) {
+        active.shadowMap.enabled = shadowMap.enabled;
+        active.shadowMap.type = shadowMap.type;
+      }
+    } catch {
+      // Ignore readonly/partial mock properties
+    }
+  };
+
+  let webgpuRenderInFlight = false;
+  const adapter = {
+    get domElement() {
+      return backendHandle.canvas as unknown as HTMLCanvasElement;
+    },
+    capabilities: { isWebGL2: false },
+    get shadowMap() {
+      return backendHandle.renderer?.shadowMap ?? shadowMap;
+    },
+    get toneMapping() {
+      return backendHandle.renderer?.toneMapping ?? toneMapping;
+    },
+    set toneMapping(value: THREE.ToneMapping) {
+      toneMapping = value;
+      syncToActive();
+    },
+    get toneMappingExposure() {
+      return backendHandle.renderer?.toneMappingExposure ?? toneMappingExposure;
+    },
+    set toneMappingExposure(value: number) {
+      toneMappingExposure = value;
+      syncToActive();
+    },
+    get outputColorSpace() {
+      return (backendHandle.renderer?.outputColorSpace ?? outputColorSpace) as THREE.ColorSpace;
+    },
+    set outputColorSpace(value: THREE.ColorSpace) {
+      outputColorSpace = value;
+      syncToActive();
+    },
+    getContext: () => null,
+    getPixelRatio: () => pixelRatio,
+    setPixelRatio: (dpr: number) => {
+      if (Number.isFinite(dpr) && dpr > 0) pixelRatio = dpr;
+      backendHandle.resize(width, height, pixelRatio);
+    },
+    getSize: (target: THREE.Vector2) => target.set(width, height),
+    setSize: (w: number, h: number) => {
+      if (Number.isFinite(w) && w > 0) width = Math.floor(w);
+      if (Number.isFinite(h) && h > 0) height = Math.floor(h);
+      const runner = getWebGpuRunner();
+      if (runner) {
+        runner.resize(width, height, pixelRatio);
+      } else {
+        backendHandle.resize(width, height, pixelRatio);
+      }
+    },
+    render: (scene: THREE.Scene, camera: THREE.Camera) => {
+      const runner = getWebGpuRunner();
+      if (runner) {
+        if (webgpuRenderInFlight) return;
+        webgpuRenderInFlight = true;
+        void runner
+          .renderFrame()
+          .then((metrics) => {
+            if (metrics.firstFrameMs !== null) {
+              backendHandle.recordFirstFrame(metrics.firstFrameMs);
+            }
+          })
+          .catch(() => {
+            // Render errors are surfaced by backend loss / frame observers.
+          })
+          .finally(() => {
+            webgpuRenderInFlight = false;
+          });
+        return;
+      }
+      const active = backendHandle.renderer;
+      if (!active) return;
+      if (backendHandle.isWebGpu) {
+        if (webgpuRenderInFlight) return;
+        webgpuRenderInFlight = true;
+        const gpu = active as WebGpuRendererLike;
+        const promise =
+          typeof gpu.renderAsync === "function"
+            ? gpu.renderAsync(scene, camera)
+            : Promise.resolve(gpu.render(scene, camera));
+        void promise
+          .catch(() => {})
+          .finally(() => {
+            webgpuRenderInFlight = false;
+          });
+      } else {
+        (active as THREE.WebGLRenderer).render(scene, camera);
+      }
+    },
+    dispose: () => {
+      // Lifecycle is owned by AsyncThreeGameShellHandle / backendHandle.
+    },
+  };
+
+  return adapter as unknown as THREE.WebGLRenderer;
+}
+
+/**
+ * Async PressMake 3D game shell powered by `createRendererBackend` (WebGPU -> independent WebGL2 -> unavailable),
+ * preserving full compatibility with `ThreeGameShellHandle` while adding live GPU capability probing
+ * and safe device/context-loss recovery without resetting the scene or gameplay state.
+ */
+export async function createAsyncThreeGameShell(
+  options: AsyncThreeGameShellOptions = {},
+): Promise<AsyncThreeGameShellHandle> {
+  const maxDpr =
+    typeof options.maxDpr === "number" && Number.isFinite(options.maxDpr) && options.maxDpr > 0
+      ? options.maxDpr
+      : 2;
+  const initialWidth = measureDimension(
+    options.width,
+    options.container?.clientWidth,
+    typeof window !== "undefined" ? window.innerWidth : undefined,
+    1280,
+  );
+  const initialHeight = measureDimension(
+    options.height,
+    options.container?.clientHeight,
+    typeof window !== "undefined" ? window.innerHeight : undefined,
+    720,
+  );
+  const initialDpr = Math.min(
+    maxDpr,
+    typeof options.dpr === "number" && Number.isFinite(options.dpr) && options.dpr > 0
+      ? options.dpr
+      : typeof window !== "undefined" && Number.isFinite(window.devicePixelRatio) && window.devicePixelRatio > 0
+        ? window.devicePixelRatio
+        : 1,
+  );
+
+  let recovering: Promise<RendererBackendHandle> | null = null;
+  let webgpuRunner: WebGpuFrameRunnerHandle | null = null;
+  let recoveredWebGlRenderer: THREE.WebGLRenderer | null = null;
+  let shellDisposed = false;
+  let shellRef: ThreeGameShellHandle | null = null;
+
+  const rebuildWebGpuRunnerIfNeeded = async (
+    handle: RendererBackendHandle,
+    scene: THREE.Scene,
+    camera: THREE.Camera,
+  ): Promise<void> => {
+    webgpuRunner?.dispose();
+    webgpuRunner = null;
+    if (handle.isWebGpu && handle.webgpuRenderer) {
+      webgpuRunner = await createWebGpuFrameRunner(handle.webgpuRenderer, scene, camera, {
+        ...(options.webgpuQualityTier ? { qualityTier: options.webgpuQualityTier } : {}),
+        ...(options.webgpuToneMapping ? { toneMapping: options.webgpuToneMapping } : {}),
+        ...(options.exposure !== undefined ? { exposure: options.exposure } : {}),
+        ...(options.bloom !== undefined ? { bloom: options.bloom } : {}),
+        ...(options.reducedMotion !== undefined ? { reducedMotion: options.reducedMotion } : {}),
+        ...(options.webgpuUsePostProcessing !== undefined
+          ? { usePostProcessing: options.webgpuUsePostProcessing }
+          : {}),
+      });
+    }
+  };
+
+  const backendHandle = await createRendererBackend({
+    ...(options.backendOptions ?? {}),
+    requestedBackend:
+      options.requestedBackend ?? options.backendOptions?.requestedBackend ?? "auto",
+    ...(options.container !== undefined ? { container: options.container } : {}),
+    ...(options.canvas !== undefined ? { canvas: options.canvas } : {}),
+    width: initialWidth,
+    height: initialHeight,
+    dpr: initialDpr,
+    maxDpr,
+    ...(options.ariaLabel ? { ariaLabel: options.ariaLabel } : {}),
+    onBackendLost: (ev) => {
+      options.onBackendLost?.(ev);
+      if (options.autoRecoverOnLost !== false && !shellDisposed) {
+        void recoverBackend();
+      }
+    },
+  });
+
+  const scene = options.scene ?? new THREE.Scene();
+  const camera =
+    options.camera ??
+    new THREE.PerspectiveCamera(
+      options.fov ?? 58,
+      initialWidth / Math.max(1, initialHeight),
+      options.near ?? 0.1,
+      options.far ?? 500,
+    );
+  if (!options.camera) {
+    const pos = options.cameraPosition ?? [0, 3, 6];
+    const look = options.cameraLookAt ?? [0, 0, 0];
+    camera.position.set(pos[0], pos[1], pos[2]);
+    camera.lookAt(look[0], look[1], look[2]);
+  }
+
+  await rebuildWebGpuRunnerIfNeeded(backendHandle, scene, camera);
+
+  const rendererForShell: THREE.WebGLRenderer =
+    backendHandle.activeBackend === "webgl2" && backendHandle.webglRenderer
+      ? backendHandle.webglRenderer
+      : createNonWebGlRendererAdapter(backendHandle, () => webgpuRunner);
+
+  const {
+    requestedBackend: _reqBackend,
+    backendOptions: _backendOpts,
+    webgpuQualityTier: _wgTier,
+    webgpuToneMapping: _wgTm,
+    webgpuUsePostProcessing: _wgPp,
+    onBackendLost: _onLost,
+    autoRecoverOnLost: _autoRecover,
+    onBackendRecovered: _onRecovered,
+    ...syncShellOpts
+  } = options;
+
+  const baseShell = createThreeGameShell({
+    ...syncShellOpts,
+    // CelSky uses GLSL ShaderMaterial which is incompatible with WebGPURenderer; disable default CelSky on WebGPU.
+    ...(backendHandle.isWebGpu && syncShellOpts.sky === undefined ? { sky: false } : {}),
+    renderer: rendererForShell,
+    scene,
+    camera,
+    width: initialWidth,
+    height: initialHeight,
+    dpr: initialDpr,
+    maxDpr,
+    disposeRenderer: false,
+  });
+  shellRef = baseShell;
+
+  const recoverBackend = async (
+    nextRequestedBackend?: RequestedRendererBackend,
+  ): Promise<RendererBackendHandle> => {
+    if (shellDisposed) return backendHandle;
+    if (recovering) return recovering;
+    recovering = (async () => {
+      try {
+        webgpuRunner?.dispose();
+        webgpuRunner = null;
+        await backendHandle.recreate(nextRequestedBackend);
+        if (shellDisposed) return backendHandle;
+        await rebuildWebGpuRunnerIfNeeded(backendHandle, scene, camera);
+        recoveredWebGlRenderer =
+          backendHandle.activeBackend === "webgl2" ? backendHandle.webglRenderer : null;
+        options.onBackendRecovered?.(backendHandle);
+        return backendHandle;
+      } finally {
+        recovering = null;
+      }
+    })();
+    return recovering;
+  };
+
+  const render = (dt?: number, params?: WorldPresentationUpdateParams): void => {
+    if (shellDisposed) return;
+    if (recoveredWebGlRenderer && recoveredWebGlRenderer !== baseShell.renderer) {
+      if (params || dt !== undefined) {
+        baseShell.world.update({ ...(params ?? {}), ...(dt !== undefined ? { dt } : {}) });
+      }
+      recoveredWebGlRenderer.render(scene, camera);
+      return;
+    }
+    baseShell.render(dt, params);
+  };
+
+  const resize = (width?: number, height?: number, dpr?: number): void => {
+    if (shellDisposed) return;
+    baseShell.resize(width, height, dpr);
+    const w = measureDimension(
+      width,
+      options.container?.clientWidth,
+      typeof window !== "undefined" ? window.innerWidth : undefined,
+      initialWidth,
+    );
+    const h = measureDimension(
+      height,
+      options.container?.clientHeight,
+      typeof window !== "undefined" ? window.innerHeight : undefined,
+      initialHeight,
+    );
+    const resolvedDpr =
+      typeof dpr === "number" && Number.isFinite(dpr) && dpr > 0 ? Math.min(maxDpr, dpr) : undefined;
+    webgpuRunner?.resize(w, h, resolvedDpr);
+    backendHandle.resize(w, h, resolvedDpr);
+  };
+
+  const setReducedMotion = (reduced: boolean): void => {
+    if (shellDisposed) return;
+    baseShell.setReducedMotion(reduced);
+    webgpuRunner?.setReducedMotion(reduced);
+  };
+
+  const dispose = (): void => {
+    if (shellDisposed) return;
+    shellDisposed = true;
+    webgpuRunner?.dispose();
+    webgpuRunner = null;
+    recoveredWebGlRenderer = null;
+    try {
+      shellRef?.dispose();
+    } finally {
+      backendHandle.dispose();
+    }
+  };
+
+  return {
+    ...baseShell,
+    get renderer() {
+      return recoveredWebGlRenderer ?? baseShell.renderer;
+    },
+    get domElement() {
+      return backendHandle.canvas ?? baseShell.domElement;
+    },
+    backendHandle,
+    get activeBackend() {
+      return backendHandle.activeBackend;
+    },
+    get webgpuFrameRunner() {
+      return webgpuRunner;
+    },
+    getGpuCapabilityProbe: () => backendHandle.getProbe(),
+    getWebGpuFrameMetrics: () => webgpuRunner?.getMetrics() ?? null,
+    recoverBackend,
+    render,
+    resize,
+    setReducedMotion,
+    dispose,
   };
 }

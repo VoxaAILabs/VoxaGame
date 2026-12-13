@@ -1,0 +1,614 @@
+import * as THREE from "three";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  classifyGpuAdapterInfo,
+  createRendererBackend,
+  getActiveRuntimeGpuCapabilityProbe,
+  probeGpuBackendCapabilities,
+  type GpuDeviceLostInfoLike,
+  type NavigatorGpuLike,
+  type WebGpuModuleLike,
+  type WebGpuRendererLike,
+} from "./renderer-backend.js";
+import {
+  createWebGpuFrameRunner,
+  createWebGpuPbrMaterial,
+  createWebGpuPostProcessing,
+  createWebGpuReflectorNode,
+} from "./render-webgpu.js";
+import { mountOriginalThreeGame } from "./original-game.js";
+
+interface FakeCanvas extends HTMLCanvasElement {
+  readonly __events: Map<string, Array<(ev: Event) => void>>;
+  __removed: boolean;
+  __parent: FakeContainer | null;
+  __gl2: WebGL2RenderingContext | null;
+  dispatchLost(): void;
+}
+
+interface FakeContainer extends HTMLElement {
+  readonly childrenList: FakeCanvas[];
+}
+
+function makeFakeContainer(): FakeContainer {
+  const childrenList: FakeCanvas[] = [];
+  return {
+    clientWidth: 1280,
+    clientHeight: 720,
+    childrenList,
+    setAttribute: () => {},
+    appendChild(node: FakeCanvas) {
+      if (!childrenList.includes(node)) childrenList.push(node);
+      node.__parent = this as FakeContainer;
+      return node;
+    },
+    removeChild(node: FakeCanvas) {
+      const idx = childrenList.indexOf(node);
+      if (idx >= 0) childrenList.splice(idx, 1);
+      node.__parent = null;
+      node.__removed = true;
+      return node;
+    },
+  } as unknown as FakeContainer;
+}
+
+function makeFakeGl2(rendererString = "Apple M3 Max", vendorString = "Apple"): WebGL2RenderingContext {
+  const dbg = {
+    UNMASKED_RENDERER_WEBGL: 0x9246,
+    UNMASKED_VENDOR_WEBGL: 0x9245,
+  };
+  return {
+    RENDERER: 0x1f01,
+    VENDOR: 0x1f00,
+    getExtension(name: string) {
+      if (name === "WEBGL_debug_renderer_info") return dbg;
+      if (name === "WEBGL_lose_context") return { loseContext: () => {} };
+      return null;
+    },
+    getParameter(param: number) {
+      if (param === dbg.UNMASKED_RENDERER_WEBGL || param === 0x1f01) return rendererString;
+      if (param === dbg.UNMASKED_VENDOR_WEBGL || param === 0x1f00) return vendorString;
+      return null;
+    },
+    isContextLost: () => false,
+  } as unknown as WebGL2RenderingContext;
+}
+
+function makeFakeCanvas(gl2: WebGL2RenderingContext | null): FakeCanvas {
+  const events = new Map<string, Array<(ev: Event) => void>>();
+  const canvas: Record<string, unknown> = {
+    style: {},
+    width: 1280,
+    height: 720,
+    __events: events,
+    __removed: false,
+    __parent: null,
+    __gl2: gl2,
+    get parentElement() {
+      return canvas.__parent;
+    },
+    setAttribute: () => {},
+    getContext(kind: string) {
+      if (kind === "webgl2") return gl2;
+      return null;
+    },
+    addEventListener(type: string, fn: (ev: Event) => void) {
+      const list = events.get(type) ?? [];
+      list.push(fn);
+      events.set(type, list);
+    },
+    removeEventListener(type: string, fn: (ev: Event) => void) {
+      const list = events.get(type);
+      if (!list) return;
+      const idx = list.indexOf(fn);
+      if (idx >= 0) list.splice(idx, 1);
+    },
+    remove() {
+      const p = canvas.__parent as FakeContainer | null;
+      if (p) p.removeChild(canvas as unknown as FakeCanvas);
+      canvas.__removed = true;
+    },
+    dispatchLost() {
+      const list = events.get("webglcontextlost") ?? [];
+      for (const fn of [...list]) {
+        fn({ preventDefault: () => {} } as unknown as Event);
+      }
+    },
+  };
+  return canvas as unknown as FakeCanvas;
+}
+
+function makeMockWebGlRenderer(canvas: HTMLCanvasElement, gl2: WebGL2RenderingContext): THREE.WebGLRenderer {
+  const size = { w: 1280, h: 720 };
+  let pixelRatio = 1;
+  return {
+    domElement: canvas,
+    capabilities: { isWebGL2: true },
+    shadowMap: { enabled: false, type: THREE.PCFSoftShadowMap },
+    toneMapping: THREE.ACESFilmicToneMapping,
+    toneMappingExposure: 1,
+    outputColorSpace: THREE.SRGBColorSpace,
+    getContext: () => gl2,
+    getPixelRatio: () => pixelRatio,
+    setPixelRatio: (v: number) => {
+      pixelRatio = v;
+    },
+    getSize: (target: THREE.Vector2) => target.set(size.w, size.h),
+    setSize: (w: number, h: number) => {
+      size.w = w;
+      size.h = h;
+    },
+    getRenderTarget: () => null,
+    setRenderTarget: () => {},
+    render: vi.fn(),
+    dispose: vi.fn(),
+  } as unknown as THREE.WebGLRenderer;
+}
+
+function makeMockNavigatorGpu(opts?: {
+  vendor?: string;
+  architecture?: string;
+  device?: string;
+  description?: string;
+  isFallbackAdapter?: boolean;
+  failAdapter?: boolean;
+  failDevice?: boolean;
+}): NavigatorGpuLike {
+  return {
+    getPreferredCanvasFormat: () => "bgra8unorm",
+    async requestAdapter() {
+      if (opts?.failAdapter) return null;
+      return {
+        info: {
+          vendor: opts?.vendor ?? "apple",
+          architecture: opts?.architecture ?? "common-3",
+          device: opts?.device ?? "Apple M3 Max",
+          description: opts?.description ?? "Apple M3 Max GPU",
+          ...(opts?.isFallbackAdapter !== undefined ? { isFallbackAdapter: opts.isFallbackAdapter } : {}),
+        },
+        ...(opts?.isFallbackAdapter !== undefined ? { isFallbackAdapter: opts.isFallbackAdapter } : {}),
+        async requestDevice() {
+          if (opts?.failDevice) throw new Error("mock device creation failed");
+          return {
+            limits: {
+              maxTextureDimension2D: 16384,
+              maxColorAttachments: 8,
+              maxBufferSize: 268435456,
+            },
+            destroy: () => {},
+          };
+        },
+      };
+    },
+  };
+}
+
+function makeMockWebGpuModule(opts?: {
+  failInit?: boolean;
+  onInit?: () => void;
+  lostDeferred?: { promise: Promise<GpuDeviceLostInfoLike> };
+}): WebGpuModuleLike {
+  return {
+    WebGPURenderer: class MockWebGpuRenderer implements WebGpuRendererLike {
+      readonly domElement: HTMLCanvasElement;
+      readonly isWebGPURenderer = true;
+      readonly backend: {
+        readonly isWebGPUBackend: boolean;
+        readonly isWebGLBackend: boolean;
+        readonly device?: { readonly lost?: Promise<GpuDeviceLostInfoLike> };
+      };
+      toneMapping: THREE.ToneMapping = THREE.ACESFilmicToneMapping;
+      toneMappingExposure = 1;
+      outputColorSpace: THREE.ColorSpace = THREE.SRGBColorSpace;
+      shadowMap = { enabled: false, type: THREE.PCFSoftShadowMap as THREE.ShadowMapType };
+      readonly render = vi.fn();
+      readonly dispose = vi.fn();
+      readonly setPixelRatio = vi.fn();
+      readonly setSize = vi.fn();
+
+      constructor(params?: Record<string, unknown>) {
+        this.domElement = params?.canvas as HTMLCanvasElement;
+        const forceWebGL = params?.forceWebGL === true;
+        this.backend = {
+          isWebGPUBackend: !forceWebGL,
+          isWebGLBackend: forceWebGL,
+          ...(opts?.lostDeferred ? { device: { lost: opts.lostDeferred.promise } } : {}),
+        };
+      }
+
+      async init(): Promise<void> {
+        opts?.onInit?.();
+        if (opts?.failInit) {
+          throw new Error("WebGPU init rejected");
+        }
+      }
+    },
+  };
+}
+
+afterEach(() => {
+  delete (globalThis as { __VOXAGAME_FORCE_LEGACY_WEBGL2__?: boolean }).__VOXAGAME_FORCE_LEGACY_WEBGL2__;
+  delete (globalThis as { __PRESSMAKE_GPU_CAPABILITY_PROBE__?: unknown }).__PRESSMAKE_GPU_CAPABILITY_PROBE__;
+});
+
+describe("renderer-backend & render-webgpu", () => {
+  it("classifies redacted, software, and verified hardware adapters honestly without fabricating hardware", () => {
+    const sw = classifyGpuAdapterInfo({ adapterName: "ANGLE (Google, SwiftShader Device)" });
+    expect(sw.isSoftwareFallback).toBe(true);
+
+    const basic = classifyGpuAdapterInfo({ adapterName: "Microsoft Basic Render Driver" });
+    expect(basic.isSoftwareFallback).toBe(true);
+
+    const appleSw = classifyGpuAdapterInfo({ adapterName: "Apple Software Renderer" });
+    expect(appleSw.isSoftwareFallback).toBe(true);
+
+    const redactedEmpty = classifyGpuAdapterInfo({ adapterName: "" });
+    expect(redactedEmpty.adapterInfoRedacted).toBe(true);
+    expect(redactedEmpty.isSoftwareFallback).toBe(false);
+    expect(redactedEmpty.confidence).toBe("unknown");
+
+    const redactedGeneric = classifyGpuAdapterInfo({ adapterName: "ANGLE (Google)" });
+    expect(redactedGeneric.adapterInfoRedacted).toBe(true);
+    expect(redactedGeneric.confidence).toBe("unknown");
+
+    const hw = classifyGpuAdapterInfo({ adapterName: "NVIDIA GeForce RTX 4080" });
+    expect(hw.adapterInfoRedacted).toBe(false);
+    expect(hw.isSoftwareFallback).toBe(false);
+    expect(hw.confidence).toBe("verified");
+  });
+
+  it("probes real WebGPU adapter/device limits and commits canvas ONLY after init + first-frame check", async () => {
+    const container = makeFakeContainer();
+    const createdCanvases: FakeCanvas[] = [];
+    let containerCountDuringInit = -1;
+
+    const handle = await createRendererBackend({
+      requestedBackend: "auto",
+      container,
+      isSecureContext: true,
+      navigatorGpu: makeMockNavigatorGpu(),
+      canvasFactory: () => {
+        const c = makeFakeCanvas(makeFakeGl2());
+        createdCanvases.push(c);
+        return c;
+      },
+      loadWebGpuModule: async () =>
+        makeMockWebGpuModule({
+          onInit: () => {
+            containerCountDuringInit = container.childrenList.length;
+          },
+        }),
+    });
+
+    expect(containerCountDuringInit).toBe(0);
+    expect(container.childrenList.length).toBe(1);
+    expect(handle.activeBackend).toBe("webgpu");
+    expect(handle.isWebGpu).toBe(true);
+    expect(handle.limits?.maxTextureDimension2D).toBe(16384);
+    expect(handle.limits?.preferredCanvasFormat).toBe("bgra8unorm");
+
+    const probe = handle.getProbe();
+    expect(probe.isSecureContext).toBe(true);
+    expect(probe.hasNavigatorGpu).toBe(true);
+    expect(probe.activeBackend).toBe("webgpu");
+    expect(probe.confidence).toBe("verified");
+    expect(probe.isSoftwareFallback).toBe(false);
+    expect(probe.firstFrameMs).toBeGreaterThanOrEqual(0);
+    expect(probe.deviceLostCount).toBe(0);
+    expect(getActiveRuntimeGpuCapabilityProbe()?.activeBackend).toBe("webgpu");
+
+    handle.dispose();
+    expect(getActiveRuntimeGpuCapabilityProbe()).toBeNull();
+  });
+
+  it("independently falls back to native WebGL2 on a FRESH canvas when WebGPU init fails", async () => {
+    const container = makeFakeContainer();
+    const createdCanvases: FakeCanvas[] = [];
+    let webglCtorCalls = 0;
+
+    const handle = await createRendererBackend({
+      requestedBackend: "webgpu",
+      container,
+      isSecureContext: true,
+      navigatorGpu: makeMockNavigatorGpu(),
+      canvasFactory: () => {
+        const c = makeFakeCanvas(makeFakeGl2("Apple M3 Max"));
+        createdCanvases.push(c);
+        return c;
+      },
+      loadWebGpuModule: async () => makeMockWebGpuModule({ failInit: true }),
+      createWebGlRenderer: ({ canvas, context }) => {
+        webglCtorCalls += 1;
+        return makeMockWebGlRenderer(canvas, context);
+      },
+    });
+
+    expect(handle.activeBackend).toBe("webgl2");
+    expect(handle.isWebGpu).toBe(false);
+    expect(webglCtorCalls).toBe(1);
+    // First canvas belonged to failed WebGPU attempt; WebGL2 got a clean fresh canvas.
+    expect(createdCanvases.length).toBe(2);
+    expect(handle.canvas).toBe(createdCanvases[1]);
+    expect(container.childrenList).toEqual([createdCanvases[1]]);
+    expect(handle.probe.fallbackReason).toContain("webgpu-init-failed");
+    handle.dispose();
+  });
+
+  it("supports explicit webgpu-force-webgl tier ONLY when opted in", async () => {
+    const container = makeFakeContainer();
+    const handle = await createRendererBackend({
+      requestedBackend: "auto",
+      container,
+      isSecureContext: true,
+      navigatorGpu: makeMockNavigatorGpu({ failAdapter: true }),
+      allowWebGpuForceWebGl: true,
+      canvasFactory: () => makeFakeCanvas(makeFakeGl2()),
+      loadWebGpuModule: async () => makeMockWebGpuModule(),
+    });
+
+    expect(handle.activeBackend).toBe("webgpu-force-webgl");
+    expect(handle.isWebGpu).toBe(true);
+    handle.dispose();
+  });
+
+  it("returns activeBackend 'unavailable' with clear fallbackReason when both WebGPU and WebGL2 fail", async () => {
+    const handle = await createRendererBackend({
+      requestedBackend: "auto",
+      isSecureContext: false,
+      navigatorGpu: null,
+      canvasFactory: () => makeFakeCanvas(null),
+    });
+
+    expect(handle.activeBackend).toBe("unavailable");
+    expect(handle.renderer).toBeNull();
+    expect(handle.canvas).toBeNull();
+    expect(handle.probe.fallbackReason).toContain("webgl2-context-unavailable");
+    handle.dispose();
+  });
+
+  it("honors the global __VOXAGAME_FORCE_LEGACY_WEBGL2__ rollback switch", async () => {
+    (globalThis as { __VOXAGAME_FORCE_LEGACY_WEBGL2__?: boolean }).__VOXAGAME_FORCE_LEGACY_WEBGL2__ = true;
+    const loadWebGpu = vi.fn(async () => makeMockWebGpuModule());
+
+    const handle = await createRendererBackend({
+      requestedBackend: "webgpu",
+      isSecureContext: true,
+      navigatorGpu: makeMockNavigatorGpu(),
+      loadWebGpuModule: loadWebGpu,
+      canvasFactory: () => makeFakeCanvas(makeFakeGl2()),
+      createWebGlRenderer: ({ canvas, context }) => makeMockWebGlRenderer(canvas, context),
+    });
+
+    expect(loadWebGpu).not.toHaveBeenCalled();
+    expect(handle.activeBackend).toBe("webgl2");
+    expect(handle.probe.fallbackReason).toBe("forced-legacy-webgl2-switch");
+    handle.dispose();
+  });
+
+  it("handles WebGPU device.lost and recovers cleanly onto a fresh WebGL2 canvas while preserving state", async () => {
+    let resolveLost!: (info: GpuDeviceLostInfoLike) => void;
+    const lostPromise = new Promise<GpuDeviceLostInfoLike>((res) => {
+      resolveLost = res;
+    });
+    const lostEvents: number[] = [];
+    const container = makeFakeContainer();
+    const canvases: FakeCanvas[] = [];
+
+    const handle = await createRendererBackend({
+      requestedBackend: "auto",
+      container,
+      isSecureContext: true,
+      navigatorGpu: makeMockNavigatorGpu(),
+      canvasFactory: () => {
+        const c = makeFakeCanvas(makeFakeGl2("Apple M3 Max"));
+        canvases.push(c);
+        return c;
+      },
+      loadWebGpuModule: async () => makeMockWebGpuModule({ lostDeferred: { promise: lostPromise } }),
+      createWebGlRenderer: ({ canvas, context }) => makeMockWebGlRenderer(canvas, context),
+      onBackendLost: (ev) => {
+        lostEvents.push(ev.deviceLostCount);
+      },
+    });
+
+    expect(handle.activeBackend).toBe("webgpu");
+    const firstCanvas = handle.canvas;
+    resolveLost({ reason: "destroyed", message: "simulated GPU reset" });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(lostEvents).toEqual([1]);
+    expect(handle.probe.deviceLostCount).toBe(1);
+
+    await handle.recreate("webgl2");
+    expect(handle.activeBackend).toBe("webgl2");
+    expect(handle.canvas).not.toBe(firstCanvas);
+    expect(handle.probe.deviceLostCount).toBe(1);
+    handle.dispose();
+  });
+
+  it("probes capabilities honestly when adapter info is missing or software fallback", async () => {
+    const res = await probeGpuBackendCapabilities({
+      requestedBackend: "auto",
+      isSecureContext: true,
+      navigatorGpu: makeMockNavigatorGpu({
+        vendor: "",
+        architecture: "",
+        device: "",
+        description: "",
+        isFallbackAdapter: true,
+      }),
+      probeWebGl2: false,
+    });
+    expect(res.probe.activeBackend).toBe("webgpu");
+    expect(res.probe.isSoftwareFallback).toBe(true);
+    expect(res.probe.adapterInfoRedacted).toBe(true);
+  });
+
+  it("supports WebGPU PBR NodeMaterials, TSL reflector, PostProcessing, and FrameRunner metrics", async () => {
+    class MockStandardNodeMat extends THREE.MeshStandardMaterial {
+      colorNode?: unknown;
+    }
+    class MockPhysicalNodeMat extends THREE.MeshPhysicalMaterial {
+      roughnessNode?: unknown;
+    }
+    class MockPostProcessing {
+      outputNode: unknown = null;
+      render = vi.fn();
+      dispose = vi.fn();
+    }
+
+    const mockMod = {
+      MeshStandardNodeMaterial: MockStandardNodeMat,
+      MeshPhysicalNodeMaterial: MockPhysicalNodeMat,
+      PostProcessing: MockPostProcessing,
+    };
+
+    const stdMat = createWebGpuPbrMaterial({
+      variant: "standard",
+      color: 0x336699,
+      roughness: 0.4,
+      webgpuModule: mockMod,
+    });
+    expect(stdMat).toBeInstanceOf(MockStandardNodeMat);
+
+    const carPaint = createWebGpuPbrMaterial({
+      variant: "car-paint",
+      color: 0xcc1122,
+      webgpuModule: mockMod,
+    }) as MockPhysicalNodeMat;
+    expect(carPaint).toBeInstanceOf(MockPhysicalNodeMat);
+    expect(carPaint.clearcoat).toBeGreaterThan(0.8);
+
+    const refl = await createWebGpuReflectorNode({
+      qualityTier: "medium",
+      tslModule: {
+        reflector: (p) => ({ target: new THREE.Object3D(), uvNode: p }),
+      },
+    });
+    expect(refl.active).toBe(true);
+    expect(refl.resolutionScale).toBe(0.35);
+    expect(refl.target).toBeInstanceOf(THREE.Object3D);
+
+    const bloomStrength = { value: 0.34 };
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera();
+    const gpuRenderer = new (makeMockWebGpuModule().WebGPURenderer)({ canvas: makeFakeCanvas(null) });
+    const pp = await createWebGpuPostProcessing(gpuRenderer, scene, camera, {
+      qualityTier: "high",
+      toneMapping: "agx",
+      reducedMotion: false,
+      webgpuModule: mockMod,
+      tslModule: {
+        pass: () => ({ getTextureNode: () => ({ add: (b: unknown) => b }) }),
+      },
+      loadBloom: async () => ({ bloom: () => ({ strength: bloomStrength }) }),
+    });
+    expect(pp.active).toBe(true);
+    expect(pp.bloomEnabled).toBe(true);
+    expect(gpuRenderer.toneMapping).toBe(THREE.AgXToneMapping);
+
+    pp.setReducedMotion(true);
+    expect(bloomStrength.value).toBeLessThan(0.34);
+    pp.setQualityTier("low");
+    expect(bloomStrength.value).toBe(0);
+
+    let fakeNow = 100;
+    const runner = await createWebGpuFrameRunner(gpuRenderer, scene, camera, {
+      usePostProcessing: false,
+      nowMs: () => {
+        fakeNow += 4;
+        return fakeNow;
+      },
+    });
+    const m1 = await runner.renderFrame();
+    const m2 = await runner.renderFrame();
+    expect(m1.firstFrameMs).toBe(4);
+    expect(m2.submittedFrames).toBe(2);
+    runner.dispose();
+    pp.dispose();
+    refl.dispose();
+  });
+
+  it("mountOriginalThreeGame decouples 120Hz simulation from 30/60/120Hz render frames and preserves state across backend recovery", async () => {
+    const container = makeFakeContainer();
+    let position = 0;
+    const alphas: number[] = [];
+
+    const game = await mountOriginalThreeGame({
+      title: "Wave2B Async 120Hz Test",
+      container,
+      requestedBackend: "auto",
+      simulationHz: 120,
+      backendOptions: {
+        isSecureContext: true,
+        navigatorGpu: makeMockNavigatorGpu(),
+        canvasFactory: () => makeFakeCanvas(makeFakeGl2("Apple M3 Max")),
+        loadWebGpuModule: async () => makeMockWebGpuModule(),
+        createWebGlRenderer: ({ canvas, context }) => makeMockWebGlRenderer(canvas, context),
+      },
+      onReset: () => {
+        position = 0;
+      },
+      onFixedStep: (_ctx, dt) => {
+        position += 120 * dt; // exactly +1.0 per 120Hz tick
+      },
+      onInterpolate: (_ctx, alpha) => {
+        alphas.push(alpha);
+      },
+      getState: () => ({
+        score: Math.round(position),
+        metrics: { position },
+      }),
+    });
+
+    expect(game.activeBackend).toBe("webgpu");
+    expect(game.simulationHz).toBe(120);
+    expect(game.fixedDt).toBeCloseTo(1 / 120, 6);
+    expect(game.getGpuCapabilityProbe().activeBackend).toBe("webgpu");
+
+    const hook = (globalThis as unknown as { __PRESSMAKE__?: { getGpuCapabilityProbe?: () => { activeBackend: string } } }).__PRESSMAKE__;
+    expect(hook?.getGpuCapabilityProbe?.()?.activeBackend).toBe("webgpu");
+
+    game.start();
+
+    // 30Hz render frame (dt = 1/30) => 4 simulation ticks at 120Hz
+    const r30 = game.advanceRenderFrame(1 / 30);
+    expect(r30.subSteps).toBe(4);
+    expect(game.tick).toBe(4);
+
+    // 60Hz render frame (dt = 1/60) => 2 simulation ticks at 120Hz
+    const r60 = game.advanceRenderFrame(1 / 60);
+    expect(r60.subSteps).toBe(2);
+    expect(game.tick).toBe(6);
+
+    // 120Hz render frame (dt = 1/120) => 1 simulation tick at 120Hz
+    const r120 = game.advanceRenderFrame(1 / 120);
+    expect(r120.subSteps).toBe(1);
+    expect(game.tick).toBe(7);
+
+    // Partial frame produces fractional interpolation alpha in (0, 1)
+    const rHalf = game.advanceRenderFrame(1 / 240);
+    expect(rHalf.subSteps).toBe(0);
+    expect(rHalf.alpha).toBeCloseTo(0.5, 2);
+    expect(alphas.at(-1)).toBeCloseTo(0.5, 2);
+
+    // Recover backend from webgpu -> webgl2 while keeping scene & gameplay state intact
+    const sceneBefore = game.scene;
+    const tickBefore = game.tick;
+    const posBefore = position;
+    await game.recoverBackend("webgl2");
+    expect(game.activeBackend).toBe("webgl2");
+    expect(game.scene).toBe(sceneBefore);
+    expect(game.tick).toBe(tickBefore);
+    expect(position).toBe(posBefore);
+
+    // Deterministic restart resets tick, position, and accumulator cleanly
+    game.restart(99, true);
+    expect(game.tick).toBe(0);
+    expect(position).toBe(0);
+    expect(game.interpolationAlpha).toBe(0);
+
+    game.dispose();
+  });
+});
