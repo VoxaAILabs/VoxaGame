@@ -33,6 +33,19 @@ afterEach(() => {
 });
 
 describe("prompt-budget — KV-cache layering, turnKind scoping & unified tool surface default", () => {
+  it("omits image generation guidance when the original request only bans generated images", () => {
+    const project = makeProject({ engineId: "phaser-2d", archetypeId: "custom-2d-runtime" });
+    const options = { toolSurface: "unified" as const, creatorRequests: ["不要生图，合法图库可用。"] };
+    const prompt = buildSystemPrompt(project, "", [], options);
+    expect(prompt).toContain("AI generation is prohibited for: image");
+    expect(prompt).not.toContain("generate_image");
+    expect(prompt).toContain("library_search");
+    expect(prompt).toContain('action: "music"');
+    expect(buildSystemPrompt(project, "", [], { ...options, creatorRequests: ["不要 AI 对手；允许用 AI 生图。"] }))
+      .toContain("generate_image");
+    expect(buildSystemPrompt(makeProject(), "", [], { ...options, creatorRequests: ["不用 AI 素材。"] }))
+      .not.toContain("generate_3d_model");
+  });
   it("defaults resolvePromptToolSurface() to unified while preserving explicit and env legacy overrides", () => {
     delete process.env.PRESSMAKE_TOOL_SURFACE;
     expect(resolvePromptToolSurface()).toBe("unified");
@@ -90,6 +103,10 @@ describe("prompt-budget — KV-cache layering, turnKind scoping & unified tool s
 
     expect(createPrompt).toContain("Develop an original game around the creator's idea.");
     expect(createPrompt).toContain("First-2-seconds opening shot & live world menu");
+    expect(createPrompt).toContain("Preserve every requested mode, number, unit and exclusion");
+    expect(createPrompt).toContain("director suggestions as adjustable defaults");
+    expect(createPrompt).toContain("real desktop and touch inputs");
+    expect(createPrompt).toContain("clean repeated restarts");
 
     for (const followUp of [editPrompt, repairPrompt]) {
       expect(followUp).toContain("Edit-mode invariants");
@@ -98,6 +115,7 @@ describe("prompt-budget — KV-cache layering, turnKind scoping & unified tool s
       expect(followUp).toContain('pressmake_verify (action: "playtest_candidate")');
       expect(followUp).not.toContain("Develop an original game around the creator's idea.");
       expect(followUp).not.toContain("First-2-seconds opening shot & live world menu");
+      expect(followUp).not.toContain("director suggestions as adjustable defaults");
       expect(followUp.length).toBeLessThan(createPrompt.length * 0.55);
     }
   });
@@ -133,6 +151,17 @@ describe("prompt-budget — KV-cache layering, turnKind scoping & unified tool s
     });
 
     const threeBlank = makeProject();
+    const original = "做水墨风 2D 拼图，只用程序绘制，不用 AI 素材。";
+    const phaserBlank = makeProject({ engineId: "phaser-2d", archetypeId: "custom-2d-runtime" });
+    const ink = resolveInvokedSkills(original, phaserSkills, phaserBlank);
+    expect(ink.block).not.toMatch(/generate_image|generate_ui_skin|generate_3d_model/);
+    expect(ink.block).toContain("IN_GAME_SAAS_CARD_SLOP");
+    expect(ink.block).toContain("createAudioDirector");
+    const restricted3d = resolveInvokedSkills("Tune the camera", threeSkills, threeBlank, {
+      projectCreatorRequest: "做 3D 滚球，不用 AI 素材。",
+    });
+    expect(restricted3d.block).not.toMatch(/generate_image|generate_ui_skin|generate_3d_model/);
+    expect(restricted3d.block).toContain("pressmake_process_3d_actor");
     const threeCreateInvoked = resolveInvokedSkills(
       "Build a 3D stylized cartoon kart racing game with sunlit coastal curves, turbo boost pads, drift sparks, and rivals",
       threeSkills,

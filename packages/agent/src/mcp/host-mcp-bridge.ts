@@ -9,6 +9,7 @@ import { assertNoSymlinkPath, isProcessAlive, type RestrictedWorkspaceOps } from
 import type {
   ArtDirection,
   ExecutionPlanProposal,
+  MediaOperationKind,
   TurnQuestionnaire,
 } from "@pressmake/protocol";
 import { resolveHealthyTempDir } from "../codex/discovery.js";
@@ -101,6 +102,7 @@ export interface HostMcpBridgeOptions {
   baseSourceRev?: string;
   baseRevision?: number;
   baselineArtDirection?: ArtDirection | null;
+  blockedMediaKinds?: readonly MediaOperationKind[];
   userPrompt?: string;
   signal?: AbortSignal;
   callbacks?: UnifiedHostToolCallbacks;
@@ -325,6 +327,7 @@ export class HostMcpBridge {
         ? { baselineArtDirection: options.baselineArtDirection }
         : {}),
       ...(options.userPrompt !== undefined ? { userPrompt: options.userPrompt } : {}),
+      ...(options.blockedMediaKinds ? { blockedMediaKinds: options.blockedMediaKinds } : {}),
       signal: this.signal,
       mediaAsyncDefaults: true,
       ...(options.mediaWaitBudgetMs !== undefined

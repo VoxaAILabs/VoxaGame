@@ -26,6 +26,7 @@ import {
   formatPbrMaterialSchemaHint,
   type CreatorToolSurface,
   type EditImpactScope,
+  type MediaOperationKind,
 } from "@pressmake/protocol";
 import { AUDIO_PRESETS } from "./media-tools.js";
 import type {
@@ -80,6 +81,7 @@ export type OperationAvailabilityContext = {
   readonly mode: UnifiedHostToolContext["mode"];
   readonly engineId?: string | undefined;
   readonly toolSurface?: HostToolSurface | undefined;
+  readonly blockedMediaKinds?: readonly MediaOperationKind[] | undefined;
   readonly callbacks?:
     | (Partial<Record<keyof UnifiedHostToolCallbacks, unknown>> & {
         readonly godot?: { probeStatus?: unknown; runHeadless?: unknown; exportWeb?: unknown } | undefined;
@@ -150,6 +152,7 @@ export type OperationPermissionCheckResult =
         | "PLAN_MODE_READ_ONLY"
         | "PLAN_MODE_REQUIRED"
         | "ENGINE_MISMATCH"
+        | "CREATOR_MEDIA_RESTRICTED"
         | "CALLBACK_UNAVAILABLE";
       readonly reason: string;
     };
@@ -160,6 +163,7 @@ export type OperationErrorCode =
   | "PLAN_MODE_READ_ONLY"
   | "PLAN_MODE_REQUIRED"
   | "ENGINE_MISMATCH"
+  | "CREATOR_MEDIA_RESTRICTED"
   | "CALLBACK_UNAVAILABLE"
   | "UNSUPPORTED_TOOL"
   | "INVALID_ARGUMENTS"
@@ -411,6 +415,27 @@ function isAbortLikeError(err: unknown, signal?: AbortSignal): boolean {
   }
   const msg = err instanceof Error ? err.message : String(err ?? "");
   return /\b(?:aborted|cancelled|canceled)\b/i.test(msg);
+}
+
+const GENERATED_MEDIA_BY_CALLBACK: Partial<Record<OperationCallbackRequirement, MediaOperationKind>> = {
+  generateImage: "image",
+  generateModel3d: "model3d",
+  generateSfx: "sfx",
+  generateMusic: "music",
+  generateTts: "speech",
+};
+
+function blockedMediaKind(
+  ctx: OperationAvailabilityContext,
+  operation: CanonicalOperationSpec,
+  args?: Record<string, unknown>,
+): MediaOperationKind | undefined {
+  if (!ctx.blockedMediaKinds?.length || operation.permission !== "external_media") return;
+  const callback = operation.requiredCallback;
+  const kind = callback === "resumeMediaOperation"
+    ? MediaOperationKindSchema.safeParse(args?.kind).data
+    : callback && GENERATED_MEDIA_BY_CALLBACK[callback];
+  return kind && ctx.blockedMediaKinds.includes(kind) ? kind : undefined;
 }
 
 function hasRequiredCallback(
@@ -777,7 +802,8 @@ export class OperationRegistry {
       (op) =>
         op.allowedInModes.includes(ctx.mode as "execute" | "plan") &&
         isEngineAllowed(ctx, op.engineConstraint) &&
-        hasRequiredCallback(ctx, op.requiredCallback),
+        hasRequiredCallback(ctx, op.requiredCallback) &&
+        !blockedMediaKind(ctx, op),
     );
   }
 
@@ -1182,6 +1208,10 @@ export class OperationRegistry {
       };
     }
 
+    const blockedKind = blockedMediaKind(ctx, invocation.operation, invocation.normalizedArgs);
+    if (blockedKind) {
+      return { allowed: false, code: "CREATOR_MEDIA_RESTRICTED", reason: `The creator's original request prohibits generated ${blockedKind} assets.` };
+    }
     if (!hasRequiredCallback(ctx, invocation.operation.requiredCallback)) {
       return { allowed: false, code: "CALLBACK_UNAVAILABLE", reason: `Operation "${invocation.operationId}" is unavailable in this session.` };
     }

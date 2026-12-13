@@ -434,6 +434,7 @@ export interface UnifiedHostToolContext {
   baseSourceRev?: string;
   baseRevision?: number;
   baselineArtDirection?: ArtDirection | null;
+  blockedMediaKinds?: readonly MediaOperationKind[];
   userPrompt?: string;
   signal?: AbortSignal;
   /** Enable per-kind async submit/resume wait defaults (0s 3D, 5s music, 15s image/sfx/speech, 0s resume). */

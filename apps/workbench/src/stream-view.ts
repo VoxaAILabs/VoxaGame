@@ -189,6 +189,7 @@ export function createStreamView(context: StreamViewContext) {
         | "plan"
         | "questionnaire"
         | "planPrompt"
+        | "planOriginalIntent"
         | "planSelectedObject"
         | "planUserAttachments"
         | "failedDiagnosis"
@@ -243,6 +244,7 @@ export function createStreamView(context: StreamViewContext) {
       ...(opts?.plan ? { plan: opts.plan } : {}),
       ...(opts?.questionnaire ? { questionnaire: opts.questionnaire } : {}),
       ...(opts?.planPrompt ? { planPrompt: opts.planPrompt } : {}),
+      ...(opts?.planOriginalIntent ? { planOriginalIntent: opts.planOriginalIntent } : {}),
       ...(opts?.planSelectedObject ? { planSelectedObject: opts.planSelectedObject } : {}),
       ...(opts?.planUserAttachments?.length ? { planUserAttachments: opts.planUserAttachments } : {}),
       ...(opts?.failedDiagnosis ? { failedDiagnosis: opts.failedDiagnosis } : {}),
@@ -2238,6 +2240,7 @@ export function createStreamView(context: StreamViewContext) {
             localState.submittedQuestionnaireIds.add(q.questionnaireId);
             renderStream();
             void context.turns.runAiPlanTurn(note.planPrompt ?? note.text, {
+              ...(note.planOriginalIntent ? { originalIntent: note.planOriginalIntent } : {}),
               ...(note.planSelectedObject ? { selectedObject: note.planSelectedObject } : {}),
               ...(note.planUserAttachments?.length ? { userAttachments: note.planUserAttachments } : {}),
               questionnaireAnswers: { ...answers! },

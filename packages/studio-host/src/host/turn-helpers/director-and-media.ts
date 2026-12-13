@@ -8,6 +8,8 @@ import {
   EnhancePromptResultSchema,
   ExecutionPlanProposalSchema,
   buildDirectorPromptEnhancerMessages,
+  classifyPromptEngineAndDimension,
+  formatCreatorMediaLimits,
   resolveLookSpecForPrompt,
   resolveWorldThemeForPrompt,
   type CodingSession,
@@ -203,16 +205,23 @@ export async function enhancePromptOp(
       : null;
 
   let constraints: DesignConstraints | null = null;
+  let revision = 0;
   if (matchedCtx) {
     try {
       const current = host.resolveCurrentSourceRev(matchedCtx);
+      revision = current.revision;
       constraints = await readDesignConstraintsFromSourceRev(matchedCtx.store, current.sourceRev);
     } catch {
       constraints = null;
     }
   }
 
-  const rawEngineId = matchedCtx ? (req.engineId ?? matchedCtx.project.engineId) : (req.engineId ?? "three-3d");
+  const isExistingEdit = matchedCtx && (matchedCtx.project.skeletonId !== "blank" || revision > 0);
+  const preparingOriginal = req.scope === "prepare-original";
+  const intent = classifyPromptEngineAndDimension(req.prompt);
+  const rawEngineId = isExistingEdit ? matchedCtx.project.engineId
+    : intent.explicitEngine ?? (intent.explicitDimension || intent.excludes3D ? intent.engineId
+      : req.engineId ?? matchedCtx?.project.engineId ?? intent.engineId);
   const engineId: EngineId =
     rawEngineId === "phaser-2d" || rawEngineId === "godot-4" || rawEngineId === "three-3d"
       ? rawEngineId
@@ -222,7 +231,6 @@ export async function enhancePromptOp(
   const artDirectionHint = formatArtDirectionHint(artDirection);
 
   const is3dOrGodot = engineId === "three-3d" || engineId === "godot-4";
-  const preparingOriginal = req.scope === "prepare-original";
   const inferredLookSpec = is3dOrGodot && !preparingOriginal
     ? resolveLookSpecForPrompt(req.prompt, engineId, artDirectionHint)
     : undefined;
@@ -247,13 +255,15 @@ export async function enhancePromptOp(
   const { systemPrompt, userPrompt } = buildDirectorPromptEnhancerMessages({
     rawPrompt: req.prompt,
     engineId,
-    ...(req.scope ? { scope: "first-playable" as const } : {}),
+    ...(isExistingEdit ? { scope: "edit" as const }
+      : req.scope || matchedCtx ? { scope: "first-playable" as const } : {}),
     ...(preparingOriginal ? { preparingOriginal: true } : {}),
     ...(projectName ? { projectName } : {}),
     ...(lookPreset ? { lookPreset } : {}),
     ...(worldTheme ? { worldTheme } : {}),
     ...(artDirection ? { artDirection } : {}),
     ...(existingSummary ? { existingSummary } : {}),
+    ...(constraints?.creatorRequest ? { projectCreatorRequest: constraints.creatorRequest } : {}),
   });
 
   let tmpRoot: string;
@@ -502,6 +512,8 @@ export async function submitPlanTurnOp(
 ): Promise<StudioPlanTurnResult> {
   const toolSurface = resolveHostToolSurface(turnOpts?.toolSurface);
   const req = SubmitPlanTurnRequestSchema.parse(rawReq);
+  const originalPrompt = req.originalPrompt ?? req.prompt;
+  const supplementalPrompt = originalPrompt === req.prompt ? undefined : req.prompt;
   const ctx = host.requireProject();
   host.assertNotClosing(ctx);
   host.assertMatchingProjectId(ctx, req.projectId, req.projectSessionId);
@@ -517,14 +529,15 @@ export async function submitPlanTurnOp(
     const attemptId = `plan-${randomUUID().slice(0, 8)}`;
     const constraints = await readDesignConstraintsFromSourceRev(ctx.store, baseSourceRev);
     const artDirectionHint = formatArtDirectionHint(constraints?.artDirection);
-    const planProject = resolveInitialTurnProject(ctx.project, baseRevision, req.prompt, artDirectionHint);
+    const planProject = resolveInitialTurnProject(ctx.project, baseRevision, originalPrompt, artDirectionHint);
     const skills = await host.listSkillsForProject(ctx);
     const invoked = resolveInvokedSkills(
-      req.prompt,
+      originalPrompt,
       skills,
       planProject,
       {
         ...(artDirectionHint ? { artDirectionHint } : {}),
+        ...(constraints?.creatorRequest ? { projectCreatorRequest: constraints.creatorRequest } : {}),
         turnKind: baseRevision === 0 ? "create" : "edit",
         toolSurface,
       },
@@ -576,14 +589,17 @@ export async function submitPlanTurnOp(
             toolSurface === "unified"
               ? "You are in STRICT READ-ONLY PLAN MODE. Inspect files, optionally ask 1-3 crisp multiple-choice questions via pressmake_plan (action: \"ask_questionnaire\"), and submit a concrete plan via pressmake_plan (action: \"submit_plan\")."
               : "You are in STRICT READ-ONLY PLAN MODE. Inspect files, optionally ask 1-3 crisp multiple-choice questions via pressmake_ask_questionnaire, and submit a concrete plan via pressmake_submit_plan.",
+            "Use the creator's original request as requirements. Treat any supplemental draft as suggestions and keep the plan within the requested scope.",
+            "For a narrow change, describe the change, the behaviors to keep and the checks for that change. Include all explicitly requested modes when planning a first playable.",
+            formatCreatorMediaLimits([constraints?.creatorRequest ?? "", originalPrompt]),
             [
               toolSurface === "unified"
                 ? "Whenever planning a new game or any major visual/gameplay feature, populate `directorSpec` thoroughly inside `pressmake_plan` (`action: \"submit_plan\"`) (with NO artificial low word/character limit):"
                 : "Whenever planning a new game or any major visual/gameplay feature, populate `directorSpec` thoroughly inside `pressmake_submit_plan` (with NO artificial low word/character limit):",
               "- `openingShot`: Exact first-2-seconds camera framing, foreground hero, moving mid-ground landmark, far horizon silhouette, live attract-mode menu composition, and 9:16 mobile portrait legibility.",
               "- `paletteAndLighting`: Concrete sky/key-light/shadow color triad, surface palette, dynamic lighting, and shading/post-pass recipe.",
-              "- `landmarksAndLife`: 3-6 unmistakable landmarks and continuous living ambient motion (trains, crowds, flags, birds, windmills, waterfalls, beacons).",
-              "- `distinctSilhouettes`: Distinct silhouettes and liveries for player hero (prioritizing 3rd-person back/shoulder/tail details) and rival/enemy classes.",
+              "- `landmarksAndLife`: Recognizable landmarks and ambient motion where they help the requested gameplay or presentation.",
+              "- `distinctSilhouettes`: Readable silhouettes for the characters and vehicles the request needs.",
               "- `feelAndSecondaryMotion`: Concrete physics/tuning numbers, single-table physics/visual/audio coupling, secondary inertia motion, and impact/feedback cues.",
               "- `moduleContract`: Coordinate conventions, shared state/physics table, and single-source event bus contract.",
               "- `verificationChecklist`: 5-8 game-specific failure-mode QA checks to inspect on desktop and mobile screenshots during candidate playtest.",
@@ -594,7 +610,9 @@ export async function submitPlanTurnOp(
               : []),
             invoked.block,
           ].filter(Boolean).join("\n\n"),
-          userPrompt: req.prompt,
+          userPrompt: supplementalPrompt
+            ? `[Creator's Original Request]\n${originalPrompt}\n\n[Supplemental draft]\n${supplementalPrompt}`
+            : originalPrompt,
           ...(req.stageScreenshotDataUrl ? { stageScreenshotDataUrl: req.stageScreenshotDataUrl } : {}),
           ...(req.userAttachments?.length ? { userAttachments: req.userAttachments } : {}),
           command: {
@@ -604,7 +622,7 @@ export async function submitPlanTurnOp(
             expectedCasVersion: req.expectedCasVersion,
             workerEpoch: ctx.ledger.getProject(ctx.project.projectId)?.pointers.workerEpoch ?? 1,
             kind: "edit",
-            prompt: req.prompt,
+            prompt: originalPrompt,
             ...(req.selectedObject ? { selectedObject: req.selectedObject } : {}),
             createdAt: new Date().toISOString(),
             expiresAt: new Date(Date.now() + 15 * 60_000).toISOString(),
@@ -628,7 +646,7 @@ export async function submitPlanTurnOp(
     const ok = res.settled && !res.cancelled && !res.errorMessage;
     const rawPlan = ok && res.plan
       ? ExecutionPlanProposalSchema.parse({
-          ...res.plan, planId: randomUUID(), baseSourceRev, baseRevision, prompt: req.prompt,
+          ...res.plan, planId: randomUUID(), baseSourceRev, baseRevision, prompt: originalPrompt,
         })
       : undefined;
     const boundPlan = rawPlan ? sanitizePlanDisplayFields(rawPlan) : undefined;
@@ -652,7 +670,7 @@ export async function submitPlanTurnOp(
       ].filter(Boolean).join("\n"));
       ctx.ledger.appendVisibleChat(
         ctx.project.projectId, baseRevision, req.expectedCasVersion,
-        createVisibleChatTurn(req.prompt, reply || "规划完成（未提出修改步骤）。", res.snapshot.adapterKind),
+        createVisibleChatTurn(originalPrompt, reply || "规划完成（未提出修改步骤）。", res.snapshot.adapterKind),
       );
     }
     if (rawPlan) {
@@ -661,6 +679,7 @@ export async function submitPlanTurnOp(
         projectSessionId: ctx.projectSessionId,
         baseCasVersion: req.expectedCasVersion,
         plan: rawPlan,
+        ...(supplementalPrompt ? { supplementalPrompt } : {}),
         invokedSkillsFingerprint: invoked.fingerprint,
         selectedObject: req.selectedObject,
         questionnaireAnswers,

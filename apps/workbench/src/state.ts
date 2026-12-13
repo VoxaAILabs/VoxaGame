@@ -49,6 +49,7 @@ export interface StreamNote {
   plan?: ExecutionPlanProposal;
   questionnaire?: TurnQuestionnaire;
   planPrompt?: string;
+  planOriginalIntent?: string;
   planSelectedObject?: StableObjectRef;
   planUserAttachments?: UserPromptImageAttachment[];
   failedDiagnosis?: FailedPlaytestDiagnosis;

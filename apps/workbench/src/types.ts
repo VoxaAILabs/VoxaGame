@@ -1019,6 +1019,7 @@ export interface PressMakeDesktopBridge extends Partial<PressMakeCloudDesktopBri
     projectId: string;
     projectSessionId: string;
     prompt: string;
+    originalPrompt?: string;
     expectedRevision: number;
     expectedCasVersion: number;
     selectedObject?: StableObjectRef;

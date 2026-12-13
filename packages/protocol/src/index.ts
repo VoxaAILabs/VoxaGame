@@ -1,6 +1,7 @@
 export * from "./codec.js";
 export * from "./artifact.js";
 export * from "./creative.js";
+export * from "./creator-media.js";
 export * from "./engine.js";
 export * from "./playtest.js";
 export * from "./turn.js";

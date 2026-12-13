@@ -356,6 +356,7 @@ export class PiCodingSession implements CodingSession {
               ...(request.baseSourceRev ? { baseSourceRev: request.baseSourceRev } : {}),
               ...(request.baseRevision !== undefined ? { baseRevision: request.baseRevision } : {}),
               ...(request.baselineArtDirection !== undefined ? { baselineArtDirection: request.baselineArtDirection } : {}),
+              ...(request.blockedMediaKinds ? { blockedMediaKinds: request.blockedMediaKinds } : {}),
               userPrompt: request.userPrompt,
               ...(request.signal ? { signal: request.signal } : {}),
               mediaAsyncDefaults: true,

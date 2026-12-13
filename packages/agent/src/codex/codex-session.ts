@@ -596,6 +596,8 @@ export class CodexCodingSession implements CodingSession {
       this.options.sandboxBaseDir ?? path.join(os.homedir(), ".pressmake-runtime", "codex-work");
     const modelId = this.options.modelId?.trim() || "gpt-6.2-sol";
     const mode = request.mode ?? "execute";
+    const allowInlineImages = mode === "execute" && this.options.imageGenerationEnabled !== false &&
+      !request.blockedMediaKinds?.includes("image");
     const isReadOnlyMode = mode === "plan" || mode === "text";
     const useServerPool = Boolean(this.options.serverPool) && mode !== "text";
     const onAbort = () => {
@@ -702,6 +704,7 @@ export class CodexCodingSession implements CodingSession {
         ...(request.baseSourceRev ? { baseSourceRev: request.baseSourceRev } : {}),
         ...(request.baseRevision !== undefined ? { baseRevision: request.baseRevision } : {}),
         ...(request.baselineArtDirection !== undefined ? { baselineArtDirection: request.baselineArtDirection } : {}),
+        ...(request.blockedMediaKinds ? { blockedMediaKinds: request.blockedMediaKinds } : {}),
         userPrompt: request.userPrompt,
         signal: attemptAbort.signal,
         mediaAsyncDefaults: true,
@@ -1026,6 +1029,7 @@ export class CodexCodingSession implements CodingSession {
             const itemId = typeof item?.id === "string" ? item.id : undefined;
             const itemType = typeof item?.type === "string" ? item.type : undefined;
             const normType = itemType?.toLowerCase();
+            if (normType === "imagegeneration" && !allowInlineImages) return;
             if (normType === "reasoning") {
               const reasoningText = extractCodexReasoningText(item);
               if (reasoningText && !thinkingBuffer.includes(reasoningText.slice(0, 48))) {
@@ -1248,7 +1252,7 @@ export class CodexCodingSession implements CodingSession {
         permissions: { [profile]: { filesystem: fsPerm, network: { enabled: networkEnabled } } },
         project_root_markers: [],
         ...CODEX_ISOLATION_CONFIG,
-        "features.image_generation": mode === "execute" && this.options.imageGenerationEnabled !== false,
+        "features.image_generation": allowInlineImages,
         "features.apps": false,
         "features.plugins": false,
         "features.multi_agent": false,

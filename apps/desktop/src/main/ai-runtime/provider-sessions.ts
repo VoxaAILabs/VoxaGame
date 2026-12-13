@@ -413,6 +413,7 @@ export async function runDesktopAgentTurn(
       toolSurface === "unified" && turnMode !== "text"
         ? formatUnifiedToolGuidance({
             mode: turnMode,
+            blockedMediaKinds: params.request.blockedMediaKinds,
             engineId: params.project.engineId,
             toolSurface,
             audioProviders: {

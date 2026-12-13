@@ -4,6 +4,7 @@ import { lstat, open, readFile, realpath, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
 import {
+  readCreatorMediaLimits,
   DesignConstraintsSchema,
   GameConfigSchema,
   GameplayModeSchema,
@@ -1054,6 +1055,9 @@ export class TurnOrchestrator {
               : command.kind === "edit"
                 ? "edit"
                 : "create";
+            const creatorRequests = [baselineConstraints?.creatorRequest, options?.visibleUserPrompt ?? options?.originalRequest ?? command.prompt]
+              .filter((request): request is string => Boolean(request));
+            const blockedMediaKinds = readCreatorMediaLimits(creatorRequests.join("\n")).blocked;
             const systemPrompt = buildSystemPrompt(
               this.deps.project,
               constraintsContext,
@@ -1061,6 +1065,7 @@ export class TurnOrchestrator {
               {
                 ...(options?.toolSurface ? { toolSurface: options.toolSurface } : {}),
                 turnKind,
+                creatorRequests,
               },
             );
             const baseUserPrompt = repairFeedback
@@ -1075,7 +1080,9 @@ export class TurnOrchestrator {
                   ? buildResumeInterruptedPrompt(command, options.resumeFromCandidateSourceRev)
                   : buildUserPrompt(command);
             const userPrompt = [
-              baseUserPrompt,
+              options?.visibleUserPrompt && options.visibleUserPrompt !== command.prompt
+                ? `[Creator's Original Request]\n${options.visibleUserPrompt}\n\n[Supplemental draft]\n${baseUserPrompt}`
+                : baseUserPrompt,
               options?.approvedPlanContext,
             ].filter(Boolean).join("\n\n");
 
@@ -1093,6 +1100,7 @@ export class TurnOrchestrator {
                 nextRevision,
                 baseSourceRev: baselineSourceRev,
                 baselineArtDirection: baselineConstraints?.artDirection ?? null,
+                ...(blockedMediaKinds.length ? { blockedMediaKinds } : {}),
                 ...(options?.skills ? { skills: options.skills } : {}),
                 ...(options?.resumeFromCandidateSourceRev
                   ? { resumeFromCandidateSourceRev: options.resumeFromCandidateSourceRev }

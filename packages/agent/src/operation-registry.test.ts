@@ -11,6 +11,7 @@ import {
   buildGenerate3dModelToolCallPayload,
   buildInflateImageTo3dToolCallPayload,
   formatAudioOrMediaEnumHint,
+  readCreatorMediaLimits,
 } from "@pressmake/protocol";
 import {
   DEFAULT_OPERATION_REGISTRY,
@@ -22,6 +23,7 @@ import {
   assertNoNewLegacyDualWrite,
   buildUnifiedHostTools,
   createDefaultOperationRegistry,
+  formatUnifiedToolGuidance,
   inspectToolSurfaceResolution,
   isQuarantinedLegacyToolName,
   resolveQuarantinedLegacyAlias,
@@ -30,6 +32,33 @@ import {
 } from "./index.js";
 
 describe("OperationRegistry & Legacy Compat Quarantine (ADR-006)", () => {
+  it("enforces original media exclusions before unified and legacy operations can run", async () => {
+    const blockedMediaKinds = readCreatorMediaLimits("不生图。不要 AI 对手。可以用合法图库，也可以生成音乐。").blocked;
+    const unused = async () => { throw new Error("Expected to use the stub executor."); };
+    const ctx: UnifiedHostToolContext = {
+      workspaceDir: "/unused", ops: {} as UnifiedHostToolContext["ops"], mode: "execute",
+      blockedMediaKinds,
+      callbacks: { generateImage: unused, generateMusic: unused, resumeMediaOperation: unused },
+    };
+    const execute = vi.fn(async () => ({ ok: true, text: "{}" }));
+    const guidance = formatUnifiedToolGuidance({ ...ctx, toolSurface: "unified" });
+    expect(guidance).not.toMatch(/generate_image|generate_ui_skin/);
+    expect(guidance).toContain("library_search");
+    expect(guidance).toContain('"music"');
+    const image = { prompt: "the plan says to generate this", outputPath: "assets/director/ink.png" };
+    for (const [name, args] of [
+      ["pressmake_asset", { action: "generate_image", ...image }],
+      ["pressmake_generate_image", image],
+      ["pressmake_asset", { action: "resume_media", kind: "image", operationId: "old-image-job", outputPath: image.outputPath }],
+    ] as const) {
+      expect(await DEFAULT_OPERATION_REGISTRY.executeOperation(ctx, name, args, execute))
+        .toMatchObject({ ok: false, errorCode: "CREATOR_MEDIA_RESTRICTED" });
+    }
+    expect(execute).not.toHaveBeenCalled();
+    await DEFAULT_OPERATION_REGISTRY.executeOperation(ctx, "pressmake_asset", { action: "library_search", query: "ink" }, execute);
+    await DEFAULT_OPERATION_REGISTRY.executeOperation(ctx, "pressmake_audio", { action: "music", prompt: "ink", outputPath: "assets/ink.mp3" }, execute);
+    expect(execute).toHaveBeenCalledTimes(2);
+  });
   it("registers all canonical operations once with permission, impactScope, idempotency, and longRunning metadata", () => {
     const all = DEFAULT_OPERATION_REGISTRY.listAll();
     expect(all).toHaveLength(35);

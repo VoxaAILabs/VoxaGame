@@ -25,6 +25,7 @@ import {
   formatLookSpecPromptBlock,
   getLookSpecForPreset,
   parseSkillMentions,
+  readCreatorMediaLimits,
   resolveArchetypeSkills,
   resolveLookSpecForPrompt,
   type ProjectMeta,
@@ -577,6 +578,7 @@ export interface FormatInvokedSkillsOptions {
 export interface ResolveInvokedSkillsOptions {
   artDirectionHint?: string;
   creatorPrompt?: string;
+  projectCreatorRequest?: string;
   toolSurface?: PromptToolSurface;
   turnKind?: SkillTurnKind;
   referenceMode?: SkillReferenceRenderMode;
@@ -907,6 +909,39 @@ export function formatInvokedSkillsPromptBlock(
   return formatInvokedSkillsPromptResult(skills, options).block;
 }
 
+// Only adapt the bundled examples in the prompt. Keep authored skills, their
+// fingerprints, and the surrounding UI, physics and QA requirements intact.
+function scopeBundledMediaExamples(skill: LoadedSkillEntry, { blocked }: ReturnType<typeof readCreatorMediaLimits>): LoadedSkillEntry {
+  if (!blocked.length || skill.scope === "project") return skill;
+  let body = skill.body;
+  if (blocked.includes("image")) {
+    body = body
+      .replace(/(?: via `pressmake_asset`)? \([^()\n]*\bgenerate_(?:ui_skin|image)\b[^()\n]*\)/g, "")
+      .replace(/ via `generate_image` → `bg_remove` \+ `trim`/g, " drawn in code")
+      .replace(/ while queuing slow sprites\/tiles [^\n]+/g, ".")
+      .replace(/## 1\. Generate for cutout\n[\s\S]*?(?=\n## 2\.)/, "");
+  }
+  if (blocked.includes("model3d") || blocked.includes("music")) {
+    body = body.replace(/^2\. \*\*Async Hero production\*\*:.+$/m,
+      "2. Use permitted assets and verify their integration before playtesting.");
+  }
+  if (blocked.includes("model3d")) {
+    body = body
+      .replace(" or `generate_3d_model`", "")
+      .replace(" vs. Cloud 360° (`generate_3d_model`)", "")
+      .replace(/ Reserve Voxa3D `generate_3d_model`.+/g, "")
+      .replace(/Queue `pressmake_asset` \(`action: "generate_3d_model"`.+?run `inspect_glb`/g, "For permitted models, run `inspect_glb`")
+      .replace(/^- (?:For AI humanoids |`pressmake_asset` )\(`generate_3d_model`.*$/gm, "")
+      .replace(/: generate with `assetProfile: "articulated-vehicle"`.+?; process with/g, ": process with")
+      .replace(/^2\. \*\*Queue slow 3D\/image\/audio.+$/m,
+        "2. Use permitted assets or procedural geometry and verify materials, scale and articulation.");
+  }
+  if (blocked.includes("sfx") || blocked.includes("music")) {
+    body = body.replace(/`pressmake_audio` \([^()\n]*\)/g, "permitted sounds");
+  }
+  return { ...skill, body };
+}
+
 export function resolveInvokedSkills(
   prompt: string,
   skills: readonly LoadedSkillEntry[],
@@ -1011,7 +1046,10 @@ export function resolveInvokedSkills(
     ...(opts?.stagedSkillsRoot ? { stagedSkillsRoot: opts.stagedSkillsRoot } : {}),
   };
   const matchedReferences = selectMatchingReferences(invoked, formatOptions);
-  const formattedSkills = renderInvokedSkillsPrompt(invoked, matchedReferences, formatOptions);
+  const media = readCreatorMediaLimits([opts?.projectCreatorRequest, opts?.creatorPrompt ?? prompt].join("\n"));
+  const formattedSkills = renderInvokedSkillsPrompt(
+    invoked.map(skill => scopeBundledMediaExamples(skill, media)), matchedReferences, formatOptions,
+  );
   const fingerprints = invoked.map(({ slug, scope, sha256Hex }) => [slug, scope, sha256Hex]);
   // A plan binds the selected content even when a particular prompt cannot fit its index.
   for (const { skillSlug, ref } of matchedReferences) {

@@ -1,4 +1,4 @@
-import type { DesignConstraints } from "@pressmake/protocol";
+import { readCreatorMediaLimits, type DesignConstraints } from "@pressmake/protocol";
 import path from "node:path";
 import { DirectorAsyncMediaBridge } from "../director/director-async-media-bridge.js";
 import type { OpenProjectSession, StudioHostOpsContext } from "./types.js";
@@ -8,14 +8,18 @@ import type { OpenProjectSession, StudioHostOpsContext } from "./types.js";
  * project-level `DirectorAsyncMediaBridge` (no separate 90-second turn-coupled side-chain).
  */
 export function startDirectorArtwork(params: {
-  host: StudioHostOpsContext;
+  host: Pick<StudioHostOpsContext, "mediaProviderFactory">;
   ctx: OpenProjectSession;
   constraints: DesignConstraints;
+  originalRequest?: string;
   turnToken: string | undefined;
   signal: AbortSignal;
 }) {
   const { host, ctx, constraints, turnToken } = params;
   if (!host.mediaProviderFactory) return undefined;
+  if ([constraints.creatorRequest, params.originalRequest].some(request =>
+    request && readCreatorMediaLimits(request).blocked.includes("image"),
+  )) return undefined;
   const assetPlan = constraints.directorSpec?.assetPlan ?? [];
   if (assetPlan.length === 0) return undefined;
 
