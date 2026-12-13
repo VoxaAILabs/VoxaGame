@@ -372,13 +372,56 @@
   height: 28px;
   padding: 0 9px;
   border-radius: 7px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--hl-ink-2);
   font-size: 12px;
   font-weight: 500;
   white-space: nowrap;
 }
 
-#appWindow #tb-ws-right .tb-lan-btn.is-live {
-  color: var(--hl-green);
+#appWindow #tb-ws-right .tb-pick-btn:hover:not(:disabled),
+#appWindow #tb-ws-right .tb-lan-btn:hover:not(:disabled) {
+  border-color: transparent;
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--hl-ink);
+}
+
+#appWindow #tb-ws-right .tb-lan-btn.is-live,
+#appWindow #tb-ws-right .tb-lan-btn.active,
+#appWindow #tb-ws-right .tb-pick-btn.active {
+  border-color: transparent;
+  background: rgba(255, 255, 255, 0.12);
+  color: rgba(255, 255, 255, 0.94);
+}
+
+#appWindow #tb-ws-right .tb-lan-btn.is-live:hover:not(:disabled),
+#appWindow #tb-ws-right .tb-lan-btn.active:hover:not(:disabled),
+#appWindow #tb-ws-right .tb-pick-btn.active:hover:not(:disabled) {
+  border-color: transparent;
+  background: rgba(255, 255, 255, 0.16);
+  color: #ffffff;
+}
+
+#appWindow[data-theme="light"] #tb-ws-right .tb-pick-btn:hover:not(:disabled),
+#appWindow[data-theme="light"] #tb-ws-right .tb-lan-btn:hover:not(:disabled) {
+  background: rgba(18, 22, 30, 0.06);
+  color: #16171a;
+}
+
+#appWindow[data-theme="light"] #tb-ws-right .tb-lan-btn.is-live,
+#appWindow[data-theme="light"] #tb-ws-right .tb-lan-btn.active,
+#appWindow[data-theme="light"] #tb-ws-right .tb-pick-btn.active {
+  border-color: transparent;
+  background: rgba(18, 22, 30, 0.1);
+  color: #16171a;
+}
+
+#appWindow[data-theme="light"] #tb-ws-right .tb-lan-btn.is-live:hover:not(:disabled),
+#appWindow[data-theme="light"] #tb-ws-right .tb-lan-btn.active:hover:not(:disabled),
+#appWindow[data-theme="light"] #tb-ws-right .tb-pick-btn.active:hover:not(:disabled) {
+  background: rgba(18, 22, 30, 0.14);
+  color: #16171a;
 }
 
 /* Align Community Overlay below 48px titlebar */
@@ -494,8 +537,8 @@ html[data-ui-mode="creator"] #appWindow[data-surface="workspace"][data-active-ta
 }
 
 #appWindow #welcome-overlay #welcome-hero-form.is-drag-over {
-  border-color: rgba(52, 211, 153, 0.55);
-  box-shadow: 0 14px 38px rgba(0, 0, 0, 0.45), 0 0 0 3px rgba(52, 211, 153, 0.16);
+  border-color: rgba(255, 255, 255, 0.34);
+  box-shadow: 0 14px 38px rgba(0, 0, 0, 0.45), 0 0 0 3px rgba(255, 255, 255, 0.09);
 }
 
 #appWindow #welcome-overlay .pm-home-attachments-slot {

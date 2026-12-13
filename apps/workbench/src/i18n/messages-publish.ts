@@ -138,7 +138,7 @@ export const PUBLISH_EN_US: Readonly<Record<keyof typeof PUBLISH_ZH_CN, string>>
   "cloudModal.secretHintDefault": "Stored encrypted in your local keychain only — never written to game code or exports.",
 
   "lanModal.title": "Phone QR Playtest",
-  "lanModal.sub": "Connect your phone to the same Wi-Fi and scan to play immediately",
+  "lanModal.sub": "Scan with your phone camera on the same Wi-Fi to play",
   "lanModal.closeTitle": "Close dialog (keep sharing in background)",
   "lanModal.closeAria": "Close dialog",
   "lanModal.wifiBadge": "Same Wi-Fi · Local LAN",

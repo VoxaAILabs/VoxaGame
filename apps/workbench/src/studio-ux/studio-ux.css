@@ -13,44 +13,35 @@
   gap: 4px;
   padding: 2px 8px;
   border-radius: 999px;
-  border: 1px solid var(--pm-line-strong, rgba(255, 255, 255, 0.14));
-  background: var(--pm-surface-2, rgba(255, 255, 255, 0.06));
-  color: var(--pm-text-2, #cbd5e1);
+  border: 0;
+  background: rgba(255, 255, 255, 0.07);
+  color: var(--pm-text-2, rgba(255, 255, 255, 0.68));
   font-size: 11px;
   line-height: 1.35;
   white-space: nowrap;
 }
 
 .pm-studio-pill-lane {
-  border-color: rgba(47, 129, 247, 0.45);
-  background: rgba(47, 129, 247, 0.14);
-  color: var(--pm-text, #f4f4f5);
+  background: rgba(255, 255, 255, 0.1);
+  color: var(--pm-text, rgba(255, 255, 255, 0.9));
   font-weight: 600;
 }
 
 .pm-studio-pill-pack {
-  border-color: rgba(52, 211, 153, 0.35);
-  background: rgba(52, 211, 153, 0.12);
-  color: var(--pm-mint, #34d399);
+  background: rgba(255, 255, 255, 0.07);
+  color: var(--pm-text-2, rgba(255, 255, 255, 0.72));
 }
 
 .pm-studio-pill-req {
-  border-color: rgba(245, 158, 11, 0.35);
-  background: rgba(245, 158, 11, 0.1);
-  color: var(--pm-amber, #f59e0b);
+  background: rgba(255, 255, 255, 0.07);
+  color: var(--pm-text-2, rgba(255, 255, 255, 0.72));
 }
 
 .pm-studio-pill.is-core,
-.pm-studio-pill.is-lan {
-  border-color: rgba(52, 211, 153, 0.4);
-  background: rgba(52, 211, 153, 0.12);
-  color: var(--pm-mint, #34d399);
-}
-
+.pm-studio-pill.is-lan,
 .pm-studio-pill.is-public {
-  border-color: rgba(47, 129, 247, 0.45);
-  background: rgba(47, 129, 247, 0.14);
-  color: var(--pm-text, #f4f4f5);
+  background: rgba(255, 255, 255, 0.085);
+  color: var(--pm-text, rgba(255, 255, 255, 0.88));
 }
 
 .pm-ux-card-head {
@@ -98,21 +89,21 @@
 }
 
 .pm-ux-alert.is-fail {
-  background: rgba(248, 113, 113, 0.12);
-  border-color: rgba(248, 113, 113, 0.36);
-  color: var(--pm-rose, #f87171);
+  background: rgba(255, 69, 58, 0.09);
+  border-color: transparent;
+  color: #ff6961;
 }
 
 .pm-ux-alert.is-warn {
-  background: rgba(245, 158, 11, 0.12);
-  border-color: rgba(245, 158, 11, 0.36);
-  color: var(--pm-amber, #f59e0b);
+  background: rgba(255, 255, 255, 0.05);
+  border-color: var(--pm-line, rgba(255, 255, 255, 0.1));
+  color: var(--pm-text, rgba(255, 255, 255, 0.88));
 }
 
 .pm-ux-alert.is-pass {
-  background: rgba(52, 211, 153, 0.12);
-  border-color: rgba(52, 211, 153, 0.36);
-  color: var(--pm-mint, #34d399);
+  background: rgba(255, 255, 255, 0.05);
+  border-color: var(--pm-line, rgba(255, 255, 255, 0.1));
+  color: var(--pm-text-2, rgba(255, 255, 255, 0.78));
 }
 
 /* 1. Calm Fixed-Height Composer Input Guard */
@@ -441,7 +432,7 @@
 }
 
 .pm-feel-variant-box.is-b {
-  border-color: rgba(47, 129, 247, 0.35);
+  border-color: var(--pm-line-strong, rgba(255, 255, 255, 0.16));
 }
 
 .pm-feel-variant-tag {
@@ -559,13 +550,13 @@
 }
 
 .pm-qual-overall.is-pass {
-  background: rgba(52, 211, 153, 0.16);
-  color: var(--pm-mint, #34d399);
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--pm-text, rgba(255, 255, 255, 0.88));
 }
 
 .pm-qual-overall.is-warn {
-  background: rgba(245, 158, 11, 0.15);
-  color: var(--pm-amber, #f59e0b);
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--pm-text-2, rgba(255, 255, 255, 0.72));
 }
 
 .pm-qual-grid {
@@ -606,18 +597,19 @@
 }
 
 .pm-qual-status-pill.is-pass {
-  background: rgba(52, 211, 153, 0.16);
-  color: var(--pm-mint, #34d399);
+  background: rgba(255, 255, 255, 0.075);
+  color: var(--pm-text-2, rgba(255, 255, 255, 0.8));
 }
 
 .pm-qual-status-pill.is-warn {
-  background: rgba(245, 158, 11, 0.16);
-  color: var(--pm-amber, #f59e0b);
+  background: rgba(255, 255, 255, 0.055);
+  color: var(--pm-text-2, rgba(255, 255, 255, 0.68));
 }
 
 .pm-qual-status-pill.is-fail {
-  background: rgba(248, 113, 113, 0.18);
-  color: var(--pm-rose, #f87171);
+  background: transparent;
+  padding-inline: 2px;
+  color: #ff6961;
 }
 
 .pm-qual-item-detail {
@@ -784,10 +776,10 @@
 .pm-scaffold-tag {
   padding: 0 5px;
   border-radius: 4px;
-  background: rgba(245, 158, 11, 0.18);
-  color: var(--pm-amber, #f59e0b);
+  background: rgba(255, 255, 255, 0.07);
+  color: var(--pm-text-2, rgba(255, 255, 255, 0.68));
   font-size: 10px;
-  font-weight: 600;
+  font-weight: 550;
 }
 
 /* 5. Stateful Share & Real-Device Feedback Reflow Panel */
@@ -842,8 +834,8 @@
 }
 
 .pm-share-channel-pill.is-active {
-  border-color: var(--pm-switch-on, #2f81f7);
-  background: rgba(47, 129, 247, 0.14);
+  border-color: rgba(255, 255, 255, 0.24);
+  background: rgba(255, 255, 255, 0.085);
 }
 
 .pm-share-gen-controls {
@@ -967,6 +959,10 @@
   width: min(408px, 92vw);
 }
 
+.lan-modal-card .modal-sub {
+  text-wrap: balance;
+}
+
 .lan-modal-body {
   align-items: center;
   text-align: center;
@@ -1008,23 +1004,31 @@
 
 .lan-primary-actions {
   display: flex;
+  align-items: center;
   justify-content: center;
+  gap: 10px;
   width: 100%;
 }
 
 .lan-copy-btn {
   min-width: 148px;
   height: 36px;
-  padding: 0 20px;
-  border-radius: 10px;
+  padding: 0 18px;
+  border: 0;
+  border-radius: 8px;
   font-size: 13px;
   font-weight: 600;
 }
 
 .lan-copy-btn.is-copied {
-  background: var(--pm-mint, #10b981);
+  background: rgba(255, 255, 255, 0.18);
   border-color: transparent;
-  color: #091310;
+  color: rgba(255, 255, 255, 0.96);
+}
+
+[data-theme="light"] .lan-copy-btn.is-copied {
+  background: rgba(18, 22, 30, 0.14);
+  color: #16171a;
 }
 
 .lan-alt-details {
@@ -1097,15 +1101,59 @@
   gap: 8px;
 }
 
+.lan-foot-actions > button {
+  height: 30px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 7px;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+}
+
+#btn-lan-close-keep {
+  border: 0;
+  background: rgba(255, 255, 255, 0.075);
+  color: rgba(255, 255, 255, 0.86);
+}
+
+#btn-lan-close-keep:hover:not(:disabled) {
+  border-color: transparent;
+  background: rgba(255, 255, 255, 0.13);
+  color: #ffffff;
+}
+
 .lan-stop-btn {
-  color: var(--pm-rose, #f87171);
-  border-color: rgba(248, 113, 113, 0.32);
+  border: 0;
+  background: transparent;
+  color: #ff6961;
 }
 
 .lan-stop-btn:hover:not(:disabled) {
-  background: rgba(248, 113, 113, 0.12);
-  border-color: rgba(248, 113, 113, 0.5);
-  color: var(--pm-rose, #f87171);
+  border-color: transparent;
+  background: rgba(255, 69, 58, 0.14);
+  color: #ff7e77;
+}
+
+[data-theme="light"] #btn-lan-close-keep {
+  background: rgba(18, 22, 30, 0.065);
+  color: #16171a;
+}
+
+[data-theme="light"] #btn-lan-close-keep:hover:not(:disabled) {
+  background: rgba(18, 22, 30, 0.11);
+  color: #16171a;
+}
+
+[data-theme="light"] .lan-stop-btn {
+  border: 0;
+  background: transparent;
+  color: #d9383a;
+}
+
+[data-theme="light"] .lan-stop-btn:hover:not(:disabled) {
+  background: rgba(217, 56, 58, 0.1);
+  color: #c53032;
 }
 
 /* 7. Calm 3D Model Workshop UX (Dark & Light Themes + 960px Fit) */
@@ -1257,9 +1305,9 @@
   border-radius: 999px;
   font-size: 11.5px;
   font-weight: 550;
-  background: rgba(245, 158, 11, 0.14);
-  border: 1px solid rgba(245, 158, 11, 0.32);
-  color: #fbbf24;
+  background: rgba(255, 255, 255, 0.08);
+  border: 0;
+  color: rgba(255, 255, 255, 0.78);
 }
 
 .studio3d-large-guard-title {
@@ -1352,11 +1400,11 @@
 }
 
 .studio3d-task-ready-dot {
-  width: 8px;
-  height: 8px;
+  width: 5px;
+  height: 5px;
   border-radius: 999px;
-  background: #34d399;
-  box-shadow: 0 0 0 3px rgba(52, 211, 153, 0.18);
+  background: rgba(255, 255, 255, 0.76);
+  box-shadow: none;
   flex-shrink: 0;
 }
 
@@ -1470,9 +1518,9 @@
 }
 
 [data-theme="light"] .studio3d-large-guard-badge {
-  background: rgba(217, 119, 6, 0.1);
-  border-color: rgba(217, 119, 6, 0.25);
-  color: #b45309;
+  background: rgba(15, 23, 42, 0.07);
+  border: 0;
+  color: #334155;
 }
 
 [data-theme="light"] .studio3d-large-guard-title {

@@ -119,27 +119,27 @@
 }
 
 .pm-cloud-alert.is-warn {
-  border-color: rgba(245, 158, 11, 0.38);
-  background: rgba(245, 158, 11, 0.1);
-  color: var(--pm-amber, #f59e0b);
+  border-color: var(--pm-line-strong, rgba(255, 255, 255, 0.12));
+  background: var(--pm-surface-2, rgba(255, 255, 255, 0.045));
+  color: var(--pm-text, rgba(255, 255, 255, 0.88));
 }
 
 .pm-cloud-alert.is-fail {
-  border-color: rgba(248, 113, 113, 0.38);
-  background: rgba(248, 113, 113, 0.1);
-  color: var(--pm-rose, #f87171);
+  border-color: transparent;
+  background: rgba(255, 69, 58, 0.09);
+  color: #ff6961;
 }
 
 .pm-cloud-alert.is-pass {
-  border-color: rgba(52, 211, 153, 0.36);
-  background: rgba(52, 211, 153, 0.1);
-  color: var(--pm-mint, #34d399);
+  border-color: var(--pm-line, rgba(255, 255, 255, 0.09));
+  background: var(--pm-surface-2, rgba(255, 255, 255, 0.045));
+  color: var(--pm-text, rgba(255, 255, 255, 0.9));
 }
 
 .pm-cloud-alert.is-info {
-  border-color: rgba(47, 129, 247, 0.34);
-  background: rgba(47, 129, 247, 0.09);
-  color: var(--pm-text, #f4f4f5);
+  border-color: var(--pm-line, rgba(255, 255, 255, 0.09));
+  background: var(--pm-surface-2, rgba(255, 255, 255, 0.045));
+  color: var(--pm-text-2, rgba(255, 255, 255, 0.72));
 }
 
 .pm-cloud-pill {
@@ -148,9 +148,9 @@
   gap: 4px;
   padding: 2px 8px;
   border-radius: 999px;
-  border: 1px solid var(--pm-line-strong, rgba(255, 255, 255, 0.14));
-  background: var(--pm-surface-2, #222226);
-  color: var(--pm-text-2, #a1a1aa);
+  border: 0;
+  background: rgba(255, 255, 255, 0.07);
+  color: var(--pm-text-2, rgba(255, 255, 255, 0.68));
   font-size: 11px;
   font-weight: 500;
   line-height: 1.35;
@@ -158,33 +158,29 @@
 }
 
 .pm-cloud-pill.is-public {
-  border-color: rgba(47, 129, 247, 0.42);
-  background: rgba(47, 129, 247, 0.14);
-  color: var(--pm-text, #f4f4f5);
+  background: rgba(255, 255, 255, 0.09);
+  color: var(--pm-text, rgba(255, 255, 255, 0.88));
 }
 
 .pm-cloud-pill.is-unlisted {
-  border-color: var(--pm-line-strong, rgba(255, 255, 255, 0.16));
-  background: var(--pm-surface-2, #222226);
-  color: var(--pm-text-2, #a1a1aa);
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--pm-text-2, rgba(255, 255, 255, 0.64));
 }
 
 .pm-cloud-pill.is-active {
-  border-color: rgba(52, 211, 153, 0.38);
-  background: rgba(52, 211, 153, 0.12);
-  color: var(--pm-mint, #34d399);
+  background: rgba(255, 255, 255, 0.09);
+  color: var(--pm-text, rgba(255, 255, 255, 0.88));
 }
 
 .pm-cloud-pill.is-warn {
-  border-color: rgba(245, 158, 11, 0.38);
-  background: rgba(245, 158, 11, 0.12);
-  color: var(--pm-amber, #f59e0b);
+  background: rgba(255, 255, 255, 0.07);
+  color: var(--pm-text-2, rgba(255, 255, 255, 0.76));
 }
 
 .pm-cloud-pill.is-danger {
-  border-color: rgba(248, 113, 113, 0.38);
-  background: rgba(248, 113, 113, 0.12);
-  color: var(--pm-rose, #f87171);
+  background: transparent;
+  padding-inline: 2px;
+  color: #ff6961;
 }
 
 .pm-cloud-btn {
@@ -229,13 +225,15 @@
 }
 
 .pm-cloud-btn.is-danger {
-  border-color: rgba(248, 113, 113, 0.42);
-  background: rgba(248, 113, 113, 0.12);
-  color: var(--pm-rose, #f87171);
+  border-color: transparent;
+  background: transparent;
+  color: #ff6961;
 }
 
 .pm-cloud-btn.is-danger:hover:not(:disabled) {
-  background: rgba(248, 113, 113, 0.2);
+  border-color: transparent;
+  background: rgba(255, 69, 58, 0.14);
+  color: #ff7e77;
 }
 
 .pm-cloud-btn.is-compact {
@@ -428,8 +426,8 @@
 }
 
 .pm-cloud-vis-card.is-selected {
-  border-color: var(--pm-switch-on, #2f81f7);
-  background: rgba(47, 129, 247, 0.1);
+  border-color: rgba(255, 255, 255, 0.26);
+  background: rgba(255, 255, 255, 0.075);
 }
 
 .pm-cloud-vis-head {
@@ -583,8 +581,8 @@
   gap: 4px;
   padding: 10px 12px;
   border-radius: 10px;
-  background: rgba(10, 132, 255, 0.085);
-  box-shadow: inset 0 0 0 1px rgba(10, 132, 255, 0.22);
+  background: rgba(255, 255, 255, 0.04);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.09);
 }
 
 .pm-cloud-stable-title {
@@ -704,16 +702,16 @@
 }
 
 .pm-cloud-step.is-active {
-  border-color: rgba(47, 129, 247, 0.45);
-  background: rgba(47, 129, 247, 0.12);
+  border-color: transparent;
+  background: rgba(255, 255, 255, 0.12);
   color: var(--pm-text, #f4f4f5);
   font-weight: 600;
 }
 
 .pm-cloud-step.is-done {
-  border-color: rgba(52, 211, 153, 0.35);
-  background: rgba(52, 211, 153, 0.1);
-  color: var(--pm-mint, #34d399);
+  border-color: transparent;
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--pm-text-2, rgba(255, 255, 255, 0.78));
 }
 
 .pm-cloud-progress-track {
@@ -750,7 +748,7 @@
 
 /* Publish Success Result Card */
 .pm-cloud-result-card {
-  border-color: rgba(52, 211, 153, 0.36);
+  border-color: var(--pm-line-strong, rgba(255, 255, 255, 0.14));
 }
 
 .pm-cloud-result-main {
@@ -874,8 +872,20 @@
 }
 
 .pm-cloud-release-confirm-box {
-  border-color: rgba(248, 113, 113, 0.36);
-  background: rgba(248, 113, 113, 0.08);
+  border-color: var(--pm-line-strong, rgba(255, 255, 255, 0.14));
+  background: var(--pm-surface-2, rgba(255, 255, 255, 0.04));
+}
+
+.pm-cloud-release-confirm-box .pm-cloud-btn.is-danger {
+  border-color: transparent;
+  background: #d9383a;
+  color: #ffffff;
+}
+
+.pm-cloud-release-confirm-box .pm-cloud-btn.is-danger:hover:not(:disabled) {
+  border-color: transparent;
+  background: #e5484d;
+  color: #ffffff;
 }
 
 /* Light theme refinements */
@@ -888,34 +898,60 @@
 }
 
 [data-theme="light"] .pm-cloud-vis-card.is-selected {
-  background: rgba(37, 99, 235, 0.08);
+  border-color: rgba(15, 20, 28, 0.24);
+  background: rgba(15, 20, 28, 0.06);
 }
 
-[data-theme="light"] .pm-cloud-pill.is-public {
-  border-color: rgba(37, 99, 235, 0.35);
-  background: rgba(37, 99, 235, 0.1);
-  color: #1d4ed8;
+[data-theme="light"] .pm-cloud-pill {
+  background: rgba(15, 20, 28, 0.06);
+  color: rgba(22, 22, 24, 0.66);
+}
+
+[data-theme="light"] .pm-cloud-pill.is-public,
+[data-theme="light"] .pm-cloud-pill.is-active {
+  background: rgba(15, 20, 28, 0.09);
+  color: #161618;
+}
+
+[data-theme="light"] .pm-cloud-pill.is-danger {
+  background: transparent;
+  color: #d9383a;
+}
+
+[data-theme="light"] .pm-cloud-btn.is-danger {
+  color: #d9383a;
+}
+
+[data-theme="light"] .pm-cloud-btn.is-danger:hover:not(:disabled) {
+  background: rgba(217, 56, 58, 0.1);
+  color: #c53032;
+}
+
+[data-theme="light"] .pm-cloud-alert.is-fail {
+  background: rgba(217, 56, 58, 0.08);
+  color: #c53032;
 }
 
 [data-theme="light"] .pm-cloud-alert.is-info {
-  background: rgba(37, 99, 235, 0.07);
+  background: rgba(15, 20, 28, 0.045);
 }
 
 [data-theme="light"] .pm-cloud-step.is-active {
-  background: rgba(37, 99, 235, 0.1);
-  color: #1d4ed8;
+  background: rgba(15, 20, 28, 0.1);
+  color: #161618;
+}
+
+[data-theme="light"] .pm-cloud-step.is-done {
+  background: rgba(15, 20, 28, 0.055);
+  color: rgba(22, 22, 24, 0.72);
 }
 
 [data-theme="light"] .pm-cloud-cover-row,
 [data-theme="light"] .pm-cloud-remix-row,
-[data-theme="light"] .pm-cloud-attribution-banner {
+[data-theme="light"] .pm-cloud-attribution-banner,
+[data-theme="light"] .pm-cloud-stable-banner {
   background: rgba(15, 20, 28, 0.035);
   box-shadow: inset 0 0 0 1px rgba(15, 20, 28, 0.08);
-}
-
-[data-theme="light"] .pm-cloud-stable-banner {
-  background: rgba(10, 132, 255, 0.07);
-  box-shadow: inset 0 0 0 1px rgba(10, 132, 255, 0.22);
 }
 
 [data-theme="light"] .pm-cloud-stable-title,
@@ -976,17 +1012,27 @@
 }
 
 #btn-lan-preview.active {
-  border-color: rgba(52, 211, 153, 0.48);
-  background: rgba(52, 211, 153, 0.12);
-  color: var(--pm-text, #f4f4f5);
+  border-color: transparent;
+  background: rgba(255, 255, 255, 0.12);
+  color: rgba(255, 255, 255, 0.94);
+}
+
+#btn-lan-preview.active:hover:not(:disabled) {
+  border-color: transparent;
+  background: rgba(255, 255, 255, 0.16);
+  color: #ffffff;
 }
 
 .lan-version-bar {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
+  gap: 8px;
   flex-wrap: wrap;
+  font-size: 12px;
+  line-height: 1.4;
+  color: rgba(255, 255, 255, 0.56);
+  font-variant-numeric: tabular-nums;
 }
 
 .lan-version-bar.hidden,
@@ -1000,26 +1046,31 @@
 .lan-wifi-pill {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  padding: 2px 9px;
-  border-radius: 999px;
-  font-size: 11.5px;
+  gap: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  font-size: 12px;
   line-height: 1.4;
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 
 .lan-version-pill {
-  font-family: var(--pm-font-mono, ui-monospace, SFMono-Regular, monospace);
-  font-weight: 600;
-  border: 1px solid rgba(52, 211, 153, 0.4);
-  background: rgba(52, 211, 153, 0.12);
-  color: var(--pm-mint, #34d399);
+  font-family: var(--pm-font-sans, inherit);
+  font-weight: 560;
+  color: rgba(255, 255, 255, 0.78);
 }
 
 .lan-wifi-pill {
-  border: 1px solid var(--pm-line-strong, rgba(255, 255, 255, 0.14));
-  background: var(--pm-surface-2, #222226);
-  color: var(--pm-text-2, #a1a1aa);
+  color: rgba(255, 255, 255, 0.54);
+}
+
+.lan-version-pill:not(:empty) + .lan-wifi-pill::before {
+  content: "·";
+  margin-right: 8px;
+  color: rgba(255, 255, 255, 0.28);
 }
 
 .lan-action-card {
@@ -1030,24 +1081,24 @@
   gap: 10px;
   padding: 14px 16px;
   border-radius: 12px;
-  border: 1px solid var(--pm-line-strong, rgba(255, 255, 255, 0.14));
-  background: var(--pm-surface, #1a1a1d);
+  border: 1px solid var(--pm-line-strong, rgba(255, 255, 255, 0.12));
+  background: var(--pm-surface-2, rgba(255, 255, 255, 0.045));
   text-align: left;
 }
 
-.lan-action-card.is-warn {
-  border-color: rgba(245, 158, 11, 0.42);
-  background: rgba(245, 158, 11, 0.08);
+.lan-action-card.is-warn,
+.lan-action-card.is-info {
+  border-color: var(--pm-line-strong, rgba(255, 255, 255, 0.12));
+  background: var(--pm-surface-2, rgba(255, 255, 255, 0.045));
 }
 
 .lan-action-card.is-error {
-  border-color: rgba(248, 113, 113, 0.42);
-  background: rgba(248, 113, 113, 0.08);
+  border-color: transparent;
+  background: rgba(255, 69, 58, 0.09);
 }
 
-.lan-action-card.is-info {
-  border-color: rgba(47, 129, 247, 0.36);
-  background: rgba(47, 129, 247, 0.08);
+.lan-action-card.is-error .lan-action-title {
+  color: #ff6961;
 }
 
 .lan-action-title {
@@ -1088,36 +1139,45 @@
 }
 
 [data-theme="light"] #btn-lan-preview.active {
-  border-color: rgba(16, 185, 129, 0.45);
-  background: rgba(16, 185, 129, 0.1);
-  color: #065f46;
+  border-color: transparent;
+  background: rgba(18, 22, 30, 0.1);
+  color: #16171a;
+}
+
+[data-theme="light"] .lan-version-bar {
+  color: rgba(22, 22, 24, 0.58);
 }
 
 [data-theme="light"] .lan-version-pill {
-  border-color: rgba(16, 185, 129, 0.42);
-  background: rgba(16, 185, 129, 0.1);
-  color: #047857;
+  border: 0;
+  background: transparent;
+  color: rgba(22, 22, 24, 0.84);
 }
 
 [data-theme="light"] .lan-wifi-pill {
-  background: var(--pm-surface-2, #f0f0ee);
-  color: var(--pm-text-2, #52525b);
+  border: 0;
+  background: transparent;
+  color: rgba(22, 22, 24, 0.56);
 }
 
-[data-theme="light"] .lan-action-card {
-  background: var(--pm-surface, #ffffff);
+[data-theme="light"] .lan-version-pill:not(:empty) + .lan-wifi-pill::before {
+  color: rgba(22, 22, 24, 0.28);
 }
 
-[data-theme="light"] .lan-action-card.is-warn {
-  background: rgba(245, 158, 11, 0.07);
+[data-theme="light"] .lan-action-card,
+[data-theme="light"] .lan-action-card.is-warn,
+[data-theme="light"] .lan-action-card.is-info {
+  background: var(--pm-surface-2, #f4f4f1);
+  border-color: rgba(15, 20, 28, 0.1);
 }
 
 [data-theme="light"] .lan-action-card.is-error {
-  background: rgba(239, 68, 68, 0.06);
+  border-color: transparent;
+  background: rgba(217, 56, 58, 0.07);
 }
 
-[data-theme="light"] .lan-action-card.is-info {
-  background: rgba(37, 99, 235, 0.06);
+[data-theme="light"] .lan-action-card.is-error .lan-action-title {
+  color: #c53032;
 }
 
 /* R5-B: LAN QR Secondary Public Link CTA & Shared Stage Guard Banner */
@@ -1125,12 +1185,38 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 8px;
+  gap: 10px;
   flex-wrap: wrap;
 }
 
 .lan-public-link-btn {
+  height: 36px;
+  min-width: 148px;
+  padding: 0 18px;
+  border: 0;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.08);
+  color: rgba(255, 255, 255, 0.88);
+  font-size: 13px;
+  font-weight: 500;
   white-space: nowrap;
+  transition: background 140ms ease, color 140ms ease;
+}
+
+.lan-public-link-btn:hover:not(:disabled) {
+  border-color: transparent;
+  background: rgba(255, 255, 255, 0.13);
+  color: #ffffff;
+}
+
+[data-theme="light"] .lan-public-link-btn {
+  background: rgba(18, 22, 30, 0.065);
+  color: #16171a;
+}
+
+[data-theme="light"] .lan-public-link-btn:hover:not(:disabled) {
+  background: rgba(18, 22, 30, 0.11);
+  color: #16171a;
 }
 
 .lan-public-link-scope {

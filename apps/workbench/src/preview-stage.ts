@@ -1779,7 +1779,7 @@ export function createPreviewStage(context: PreviewStageContext) {
     lanModalMode = view.primaryAction?.disabled ? "saving" : "action";
     lanCurrentActionId = view.primaryAction?.id ?? null;
     clearLanQrDisplay();
-    dom.lanMetaLabel.textContent = tr("手机连同一个 Wi-Fi，微信或相机扫码即可试玩", "Connect your phone to the same Wi-Fi and scan with camera to play");
+    dom.lanMetaLabel.textContent = tr("手机连同一个 Wi-Fi，微信或相机扫码即可试玩", "Scan with your phone camera on the same Wi-Fi to play");
     const extra = getLanExtraNodes();
     if (extra.actionCard) {
       dom.lanStatusText.classList.add("hidden");
@@ -1827,7 +1827,7 @@ export function createPreviewStage(context: PreviewStageContext) {
     clearLanQrDisplay();
     const extra = getLanExtraNodes();
     extra.actionCard?.classList.add("hidden");
-    dom.lanMetaLabel.textContent = tr("手机连同一个 Wi-Fi，微信或相机扫码即可试玩", "Connect your phone to the same Wi-Fi and scan with camera to play");
+    dom.lanMetaLabel.textContent = tr("手机连同一个 Wi-Fi，微信或相机扫码即可试玩", "Scan with your phone camera on the same Wi-Fi to play");
     dom.lanStatusText.textContent = statusText;
     dom.lanStatusText.classList.remove("hidden");
     syncLanModalFooter(tr("正在准备局域网试玩链接…", "Preparing LAN playtest link…"));
@@ -2229,7 +2229,7 @@ export function createPreviewStage(context: PreviewStageContext) {
 
   function renderLanPreviewModal(): void {
     const info = stageState.lanPreview;
-    dom.lanMetaLabel.textContent = tr("手机连同一个 Wi-Fi，微信或相机扫码即可试玩", "Connect your phone to the same Wi-Fi and scan with camera to play");
+    dom.lanMetaLabel.textContent = tr("手机连同一个 Wi-Fi，微信或相机扫码即可试玩", "Scan with your phone camera on the same Wi-Fi to play");
     const extra = getLanExtraNodes();
     if (!info || !info.active || isLanSessionExpired(info)) {
       lanModalMode = "idle";
