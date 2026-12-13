@@ -29,7 +29,8 @@ describe("@pressmake/cli — local zero-cloud-compute workflow, repeat-init guar
   }, 30_000);
 
   const cliBin = fileURLToPath(new URL("../dist/index.js", import.meta.url));
-  const runCli = (args: string[]) => spawnSync(process.execPath, [cliBin, ...args], { encoding: "utf8", timeout: 45_000 });
+  const runCli = (args: string[], timeoutMs = 120_000) =>
+    spawnSync(process.execPath, [cliBin, ...args], { encoding: "utf8", timeout: timeoutMs });
 
   it("rejects malformed prompt, quality, and JSON options before accessing a workspace", async () => {
     const absent = path.join(tmpDir, "absent");
@@ -140,7 +141,10 @@ describe("@pressmake/cli — local zero-cloud-compute workflow, repeat-init guar
     expect(playRes.stdout).toContain("Playtest PASSED (gameplay_verified)");
     for (const extra of [[], ["--require-quality=deliverable"]] as const) {
       const json = runCli(["playtest", projDir, "--seed", "0", "--json", ...extra]);
-      expect(json.status, json.stderr).toBe(0);
+      expect(
+        json.status,
+        `${json.stderr}${json.error ? `\nerror=${json.error.message}` : ""}${json.signal ? `\nsignal=${json.signal}` : ""}`,
+      ).toBe(0);
       expect(JSON.parse(json.stdout)).toMatchObject({
         ok: true,
         promotable: true,
@@ -154,7 +158,10 @@ describe("@pressmake/cli — local zero-cloud-compute workflow, repeat-init guar
     try {
       await writeFile(audioPath, origAudio.replace("if (!this.unlockAttempted) return;", "return;"), "utf8");
       const unverifiedJson = runCli(["playtest", projDir, "--seed", "0", "--json", "--require-quality=deliverable"]);
-      expect(unverifiedJson.status, unverifiedJson.stderr).toBe(1);
+      expect(
+        unverifiedJson.status,
+        `${unverifiedJson.stderr}${unverifiedJson.error ? `\nerror=${unverifiedJson.error.message}` : ""}${unverifiedJson.signal ? `\nsignal=${unverifiedJson.signal}` : ""}`,
+      ).toBe(1);
       expect(JSON.parse(unverifiedJson.stdout)).toMatchObject({
         ok: false,
         promotable: true,

@@ -99,6 +99,7 @@ import path from "node:path";
 const args = process.argv.slice(2);
 const scenario = process.env.FAKE_ACP_SCENARIO || "execute-http";
 const logFile = process.env.FAKE_ACP_LOG || "";
+const startupDelayMs = Number(process.env.FAKE_ACP_STARTUP_DELAY_MS || "0");
 
 function logRecord(entry) {
   if (!logFile) return;
@@ -296,6 +297,9 @@ async function handleMessage(msg) {
   logRecord({ event: "rpc", method, params });
 
   if (method === "initialize") {
+    if (Number.isFinite(startupDelayMs) && startupDelayMs > 0) {
+      await new Promise((r) => setTimeout(r, startupDelayMs));
+    }
     send({
       jsonrpc: "2.0",
       id,
@@ -365,6 +369,17 @@ async function handleMessage(msg) {
   if (method === "session/prompt") {
     const sess = sessions.get(params.sessionId);
     const mcp = sess?.mcpServers?.[0];
+
+    if (scenario === "hang-after-tool" && mcp && mcp.type === "http") {
+      await callHttpMcp(mcp, "initialize", { protocolVersion: "2025-03-26", clientInfo: { name: "fake-acp", version: "1.0" }, capabilities: {} });
+      await callHttpMcp(mcp, "tools/call", {
+        name: "pressmake_verify",
+        arguments: { action: "playtest_candidate" },
+      });
+      await new Promise((resolve) => { activeCancelResolve = resolve; });
+      send({ jsonrpc: "2.0", id, result: { stopReason: "cancelled" } });
+      return;
+    }
 
     if (scenario === "cancel-hang") {
       send({
@@ -1494,13 +1509,18 @@ describe("AcpCodingSession end-to-end lifecycle (execute, stdio relay, fork/fall
     const slowToolSession = new AcpCodingSession({
       agentId: "antigravity",
       toolSurface: "unified",
-      idleTimeoutMs: 140,
+      idleTimeoutMs: 200,
       spawnSpec: { command: process.execPath, argsPrefix: [scriptPath] },
-      env: { ...buildAcpChildEnv(ANTIGRAVITY_ACP_PROFILE), FAKE_ACP_SCENARIO: "execute-http" },
+      env: {
+        ...buildAcpChildEnv(ANTIGRAVITY_ACP_PROFILE),
+        FAKE_ACP_SCENARIO: "execute-http",
+        // Simulate slow Windows/CI cold-start latency exceeding idleTimeoutMs before initialize replies
+        FAKE_ACP_STARTUP_DELAY_MS: "260",
+      },
       hostToolCallbacks: {
         playtestCandidate: async () => {
           playtestCalls += 1;
-          await new Promise((r) => setTimeout(r, 280));
+          await new Promise((r) => setTimeout(r, 320));
           return {
             ok: true,
             promotable: true,
@@ -1517,15 +1537,48 @@ describe("AcpCodingSession end-to-end lifecycle (execute, stdio relay, fork/fall
 
     const t0 = Date.now();
     const slowRes = await slowToolSession.run(makeRunRequest(ws));
-    expect(Date.now() - t0).toBeGreaterThanOrEqual(450);
+    expect(Date.now() - t0).toBeGreaterThanOrEqual(550);
     expect(slowRes.settled).toBe(true);
     expect(slowRes.disposition).toBe("settled");
     expect(playtestCalls).toBe(2);
 
+    // Once a slow host MCP tool finishes, the watchdog resumes and times out if CLI then hangs
+    let hangAfterToolCalls = 0;
+    const hangAfterToolSession = new AcpCodingSession({
+      agentId: "antigravity",
+      toolSurface: "unified",
+      idleTimeoutMs: 200,
+      spawnSpec: { command: process.execPath, argsPrefix: [scriptPath] },
+      env: { ...buildAcpChildEnv(ANTIGRAVITY_ACP_PROFILE), FAKE_ACP_SCENARIO: "hang-after-tool" },
+      hostToolCallbacks: {
+        playtestCandidate: async () => {
+          hangAfterToolCalls += 1;
+          await new Promise((r) => setTimeout(r, 300));
+          return {
+            ok: true,
+            promotable: true,
+            passedCount: 1,
+            totalCount: 1,
+            failedAssertions: [],
+            consoleErrors: [],
+            summary: "Tool finished before hang",
+            screenshotDataUrls: [],
+          };
+        },
+      },
+    });
+    const tHangAfter = Date.now();
+    const hangAfterRes = await hangAfterToolSession.run(makeRunRequest(ws));
+    expect(hangAfterToolCalls).toBe(1);
+    expect(Date.now() - tHangAfter).toBeGreaterThanOrEqual(450);
+    expect(hangAfterRes.settled).toBe(false);
+    expect(hangAfterRes.disposition).toBe("failed");
+    expect(hangAfterRes.errorMessage).toContain("无响应超时");
+
     // Without any active host tool, a silent hanging CLI still triggers the idle watchdog
     const hangSession = new AcpCodingSession({
       agentId: "antigravity",
-      idleTimeoutMs: 140,
+      idleTimeoutMs: 200,
       spawnSpec: { command: process.execPath, argsPrefix: [scriptPath] },
       env: { ...buildAcpChildEnv(ANTIGRAVITY_ACP_PROFILE), FAKE_ACP_SCENARIO: "cancel-hang" },
     });

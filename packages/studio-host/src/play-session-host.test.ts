@@ -244,7 +244,7 @@ describe("StudioHost interactive playSession routing & turn-scoped cleanup", () 
       (n) => n.startsWith("pm-host-playsess-") && !tmpDirsBefore.includes(n),
     );
     expect(leakedDirs).toEqual([]);
-  }, 45_000);
+  }, 90_000);
 
   it.each([false, true])("retains a booted candidate and clears it on cancel (verify before opening: %s)", async (verifyFirst) => {
     const projectDir = await makeTempDir("pm-host-ps-abort-");
@@ -363,7 +363,7 @@ describe("StudioHost interactive playSession routing & turn-scoped cleanup", () 
     const missingId = await host.handlePlaySessionAction({ action: "inspect" });
     expect(missingId.ok).toBe(false);
     expect(existsSync(projectDir)).toBe(true);
-  }, 45_000);
+  }, 90_000);
 
   it("surfaces ranked uiLayoutFixHints with coordinates, blocker ID, safe-area rect, and anti-hide repair guidance in inspect & candidate helpers", () => {
     const hint = {

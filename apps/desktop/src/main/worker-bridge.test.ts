@@ -86,6 +86,13 @@ function untilAborted(signal: AbortSignal): Promise<never> {
   });
 }
 
+function makeFoxSlotPng(color: readonly [number, number, number, number]): Buffer {
+  const width = 192;
+  const height = 128;
+  const rgba = Buffer.alloc(width * height * 4, Buffer.from(color));
+  return encodePngRgba({ width, height, rgba });
+}
+
 it("cancels the Worker build by candidate run ID and binds concurrent planning RPCs to their own token", async () => {
   fixture.root = await mkdtemp(path.join(os.tmpdir(), "pressmake-worker-cancel-"));
   fixture.attach = attachStudioHost;
@@ -516,7 +523,7 @@ it("Wave B: forwards fastSmoke across Worker<->Main playtest bridge and handles 
   fixture.attach = attachStudioHost;
   const recordedFastSmoke: Array<boolean | undefined> = [];
   const generateImage = vi.fn(async () => { throw new Error("Image response timed out"); });
-  const png = encodePngRgba({ width: 1, height: 1, rgba: Uint8Array.of(255, 120, 22, 255) });
+  const png = makeFoxSlotPng([255, 120, 22, 255]);
   const recoverWorkerImage = vi.fn(async () => ({
     outcome: "completed", mediaType: "image/png", bytesBase64: png.toString("base64"),
     provider: "original-provider", model: "original-model", costUsd: 0.01,
@@ -951,7 +958,7 @@ it("wires Electron shared verification transport and CreatorSession verified ass
     expect(forged.result.rejectionCode).toBe("UNDECLARED_TARGET");
 
     // Local desktop upload routed via importAndAdoptLocalAsset(promoteToRevision: false) enters unified undo stack
-    const crimsonBoat = encodePngRgba({ width: 64, height: 64, rgba: new Uint8Array(64 * 64 * 4).fill(210) });
+    const crimsonBoat = makeFoxSlotPng([210, 60, 40, 255]);
     const crimsonHash = sha256Hex(crimsonBoat);
     const crimsonFile = path.join(fixture.root, "boat-crimson.png");
     await writeFile(crimsonFile, crimsonBoat);
@@ -1000,7 +1007,7 @@ it("wires Electron shared verification transport and CreatorSession verified ass
     expect(promoted).toMatchObject({ ok: true, committedRevision: 3 });
 
     // Direct desktop adoptVerifiedAssetToSession RPC also works over studio-worker
-    const emeraldBoat = encodePngRgba({ width: 64, height: 64, rgba: new Uint8Array(64 * 64 * 4).fill(90) });
+    const emeraldBoat = makeFoxSlotPng([35, 190, 95, 255]);
     const emeraldHash = sha256Hex(emeraldBoat);
     const emeraldFile = path.join(fixture.root, "boat-emerald.png");
     await writeFile(emeraldFile, emeraldBoat);

@@ -32,27 +32,28 @@ export const PLATFORM_SHARDS = Object.freeze([
   { shard: "workbench-cli", script: "test:ci:workbench-cli" },
 ]);
 
-export const HEAVY_WEBGL_SHARDS = Object.freeze([
+export const CORE_MAC_BROWSER_SHARDS = Object.freeze([
   { shard: "host-templates", script: "test:ci:host-templates" },
   { shard: "host-warehouse", script: "test:ci:host-warehouse" },
+  { shard: "mobile-shell", script: "test:ci:mobile-shell" },
+]);
+
+export const HEAVY_EVAL_SHARDS = Object.freeze([
   { shard: "playtest-pilots", script: "test:ci:playtest-pilots" },
+  { shard: "heavy-evals", script: "test:ci:heavy-evals" },
+]);
+
+export const PR_CORE_SHARD_DEFS = Object.freeze([
+  ...PLATFORM_SHARDS,
+  ...CORE_MAC_BROWSER_SHARDS,
 ]);
 
 export const ALL_SHARD_DEFS = Object.freeze([
-  ...PLATFORM_SHARDS,
-  ...HEAVY_WEBGL_SHARDS,
+  ...PR_CORE_SHARD_DEFS,
+  ...HEAVY_EVAL_SHARDS,
 ]);
 
-const SHARD_SCRIPT_MAP = new Map(ALL_SHARD_DEFS.map((entry) => [entry.shard, entry.script]));
-
-const PILOT_TEMPLATE_NAMES = new Set([
-  "harbor-post-pilot",
-  "clockwork-puzzle-pilot",
-  "gate-rush",
-  "skyward-drift",
-  "sunlit-cove",
-  "blank",
-]);
+const PLAYTEST_MOBILE_SHELL_TEST_FILE = "packages/playtest/src/cloud-mobile-play-shell.test.ts";
 
 const PLAYTEST_PILOT_TEST_FILES = new Set([
   "packages/playtest/src/original-3d-pilots.test.ts",
@@ -60,13 +61,17 @@ const PLAYTEST_PILOT_TEST_FILES = new Set([
   "packages/playtest/src/starter-art-recipe-playable.test.ts",
   "packages/playtest/src/harbor-post-playable.test.ts",
   "packages/playtest/src/original-stage-second-sentence.test.ts",
-  "packages/playtest/src/cloud-mobile-play-shell.test.ts",
   "packages/playtest/src/f1-gates.browser.test.ts",
   "packages/playtest/src/creator-chat-boundary.browser.test.ts",
   "packages/playtest/src/f1-actor.browser.test.ts",
   "packages/playtest/src/f1-audio.browser.test.ts",
   "packages/playtest/src/f1-first-playable.browser.test.ts",
   "packages/playtest/src/creator-chat-display.browser.test.ts",
+]);
+
+const HEAVY_EVAL_TEST_FILES = new Set([
+  "evals/src/m2-soak.test.ts",
+  "evals/src/stage1-eval.test.ts",
 ]);
 
 const HOST_WAREHOUSE_TEST_FILES = new Set([
@@ -117,6 +122,23 @@ function isSkillOrAgentGuideMarkdown(file) {
   return false;
 }
 
+function isTestFilePath(file) {
+  return /\.(?:test|spec)\.[cm]?[jt]sx?$/i.test(file);
+}
+
+export function isDesktopPackagingTriggerPath(rawPath) {
+  const file = normalizeChangedPath(rawPath);
+  if (!file) return false;
+  if (file.startsWith("apps/desktop/") && !isTestFilePath(file)) return true;
+  if (file.startsWith("packages/core/scripts/")) return true;
+  if (file.startsWith("packages/engines/godot-4/scripts/") || file.startsWith("packages/engines/godot-4/native/")) {
+    return true;
+  }
+  if (file === "pnpm-lock.yaml") return true;
+  if (/(?:^|\/)electron-builder[^/]*$/i.test(file)) return true;
+  return false;
+}
+
 function isFullCiTriggerPath(file) {
   if (ROOT_FULL_CI_FILES.has(file)) return true;
   if (file.startsWith(".github/workflows/") || file.startsWith(".github/scripts/")) return true;
@@ -155,27 +177,33 @@ function isLightUnitPath(file) {
 export function classifyChangedFile(rawPath) {
   const file = normalizeChangedPath(rawPath);
   if (!file) {
-    return { tier: "full", shards: ALL_SHARD_DEFS.map((s) => s.shard), reason: "empty path" };
+    return {
+      tier: "full",
+      shards: PR_CORE_SHARD_DEFS.map((s) => s.shard),
+      triggersPackageSmoke: false,
+      reason: "empty path",
+    };
   }
 
   if (isFullCiTriggerPath(file)) {
     return {
       tier: "full",
-      shards: ALL_SHARD_DEFS.map((s) => s.shard),
+      shards: PR_CORE_SHARD_DEFS.map((s) => s.shard),
+      triggersPackageSmoke: isDesktopPackagingTriggerPath(file),
       reason: `core/packaging/ci path (${file})`,
     };
   }
 
   if (isDocsOnlyPath(file)) {
-    return { tier: "docs-only", shards: [], reason: `docs/brand metadata (${file})` };
+    return { tier: "docs-only", shards: [], triggersPackageSmoke: false, reason: `docs/brand metadata (${file})` };
   }
 
   if (isLightUnitPath(file)) {
-    return { tier: "light-unit", shards: [], reason: `static media/copy/css (${file})` };
+    return { tier: "light-unit", shards: [], triggersPackageSmoke: false, reason: `static media/copy/css (${file})` };
   }
 
   if (file.startsWith("apps/workbench/")) {
-    return { tier: "targeted", shards: ["workbench-cli"], reason: `workbench (${file})` };
+    return { tier: "targeted", shards: ["workbench-cli"], triggersPackageSmoke: false, reason: `workbench (${file})` };
   }
 
   const templateMatch = /^packages\/engines\/(?:three-3d|phaser-2d|godot-4)\/templates\/([^/]+)\//.exec(file);
@@ -185,87 +213,103 @@ export function classifyChangedFile(rawPath) {
     if (templateName === "toy-warehouse-night-race") {
       shards.push("host-warehouse");
     }
-    if (PILOT_TEMPLATE_NAMES.has(templateName) || templateName.includes("pilot")) {
-      shards.push("playtest-pilots");
-    }
-    return { tier: "targeted", shards, reason: `engine template ${templateName} (${file})` };
+    return { tier: "targeted", shards, triggersPackageSmoke: false, reason: `engine template ${templateName} (${file})` };
   }
 
   if (file === "packages/engines/wave3-template-projections.test.ts") {
-    return { tier: "targeted", shards: ["workbench-cli"], reason: `template projection test (${file})` };
+    return { tier: "targeted", shards: ["workbench-cli"], triggersPackageSmoke: false, reason: `template projection test (${file})` };
   }
 
   if (
     file === "packages/engines/m9-preview-bridge.test.ts" ||
     /^packages\/engines\/[^/]+\/skills\//.test(file)
   ) {
-    return { tier: "targeted", shards: [], reason: `engine unit/skill check (${file})` };
+    return { tier: "targeted", shards: [], triggersPackageSmoke: false, reason: `engine unit/skill check (${file})` };
   }
 
   if (file.startsWith("packages/engines/")) {
     return {
       tier: "targeted",
       shards: ["host-core", "host-templates", "playtest-core"],
+      triggersPackageSmoke: false,
       reason: `engine adapter/core (${file})`,
     };
   }
 
   if (file.startsWith("packages/playtest/")) {
     if (file.startsWith("packages/playtest/src/workbench-")) {
-      return { tier: "targeted", shards: ["workbench-cli"], reason: `playtest workbench spec (${file})` };
+      return { tier: "targeted", shards: ["workbench-cli"], triggersPackageSmoke: false, reason: `playtest workbench spec (${file})` };
+    }
+    if (file === PLAYTEST_MOBILE_SHELL_TEST_FILE) {
+      return { tier: "targeted", shards: ["mobile-shell"], triggersPackageSmoke: false, reason: `playtest mobile shell spec (${file})` };
     }
     if (PLAYTEST_PILOT_TEST_FILES.has(file)) {
-      return { tier: "targeted", shards: ["playtest-pilots"], reason: `playtest pilot spec (${file})` };
+      return { tier: "targeted", shards: [], triggersPackageSmoke: false, reason: `heavy playtest pilot spec (deferred to release/nightly: ${file})` };
     }
-    return { tier: "targeted", shards: ["playtest-core"], reason: `playtest core (${file})` };
+    return { tier: "targeted", shards: ["playtest-core"], triggersPackageSmoke: false, reason: `playtest core (${file})` };
   }
 
   if (file.startsWith("packages/studio-host/")) {
     if (file === "packages/studio-host/src/m9-templates.test.ts") {
-      return { tier: "targeted", shards: ["host-templates"], reason: `studio-host template spec (${file})` };
+      return { tier: "targeted", shards: ["host-templates"], triggersPackageSmoke: false, reason: `studio-host template spec (${file})` };
     }
     if (HOST_WAREHOUSE_TEST_FILES.has(file)) {
-      return { tier: "targeted", shards: ["host-warehouse"], reason: `studio-host warehouse spec (${file})` };
+      return { tier: "targeted", shards: ["host-warehouse"], triggersPackageSmoke: false, reason: `studio-host warehouse spec (${file})` };
     }
-    return { tier: "targeted", shards: ["host-core"], reason: `studio-host (${file})` };
+    return { tier: "targeted", shards: ["host-core"], triggersPackageSmoke: false, reason: `studio-host (${file})` };
   }
 
   if (file.startsWith("apps/pressmake-cloud/") || file.startsWith("packages/cloud-contract/")) {
-    return { tier: "targeted", shards: [], reason: `cloud/contract unit (${file})` };
+    return { tier: "targeted", shards: [], triggersPackageSmoke: false, reason: `cloud/contract unit (${file})` };
+  }
+
+  if (HEAVY_EVAL_TEST_FILES.has(file)) {
+    return { tier: "targeted", shards: [], triggersPackageSmoke: false, reason: `heavy eval spec (deferred to release/nightly: ${file})` };
   }
 
   if (file.startsWith("packages/agent/") || file.startsWith("cli/") || file.startsWith("evals/")) {
-    return { tier: "targeted", shards: ["workbench-cli"], reason: `agent/cli/evals (${file})` };
+    return { tier: "targeted", shards: ["workbench-cli"], triggersPackageSmoke: false, reason: `agent/cli/evals (${file})` };
   }
 
   if (file.startsWith("scripts/")) {
-    return { tier: "targeted", shards: [], reason: `repo script (${file})` };
+    return { tier: "targeted", shards: [], triggersPackageSmoke: false, reason: `repo script (${file})` };
   }
 
   return {
     tier: "full",
-    shards: ALL_SHARD_DEFS.map((s) => s.shard),
+    shards: PR_CORE_SHARD_DEFS.map((s) => s.shard),
+    triggersPackageSmoke: false,
     reason: `unclassified path fallback (${file})`,
   };
 }
 
-function buildFullMatrix({ incMac, incWinArm64, reason, changedFiles }) {
+function buildFullMatrix({
+  incMac,
+  incWinArm64,
+  macShardPlatform,
+  evalShardPlatform,
+  includeHeavyEvals,
+  runPackageAndSmoke,
+  reason,
+  changedFiles,
+}) {
   const platforms = [];
   if (incMac) platforms.push({ ...PLATFORM_MACOS_ARM64 });
   platforms.push({ ...PLATFORM_WINDOWS_X64 });
   if (incWinArm64) platforms.push({ ...PLATFORM_WINDOWS_ARM64 });
 
   const browserShards = [
-    ...platforms.flatMap((p) => {
-      const shardsForPlatform = p.platform === "macos"
-        ? ALL_SHARD_DEFS
-        : PLATFORM_SHARDS;
-      return shardsForPlatform.map((s) => ({ ...p, ...s }));
-    }),
-    ...HEAVY_WEBGL_SHARDS.map((s) => ({
-      ...PLATFORM_LINUX_X64,
+    ...platforms.flatMap((p) => PLATFORM_SHARDS.map((s) => ({ ...p, ...s }))),
+    ...CORE_MAC_BROWSER_SHARDS.map((s) => ({
+      ...macShardPlatform,
       ...s,
     })),
+    ...(includeHeavyEvals
+      ? [
+          { ...macShardPlatform, ...HEAVY_EVAL_SHARDS[0] },
+          { ...evalShardPlatform, ...HEAVY_EVAL_SHARDS[1] },
+        ]
+      : []),
   ];
 
   return {
@@ -275,7 +319,7 @@ function buildFullMatrix({ incMac, incWinArm64, reason, changedFiles }) {
     changedFiles,
     run_unit_and_typecheck: true,
     run_browser_gates: true,
-    run_package_and_smoke: true,
+    run_package_and_smoke: runPackageAndSmoke,
     platforms,
     browser_shards: browserShards,
   };
@@ -287,7 +331,9 @@ export function planCiMatrix({
   inputs = {},
   changedFiles = null,
 } = {}) {
+  const isPullRequest = eventName === "pull_request";
   const isDispatch = eventName === "workflow_dispatch";
+  const isSchedule = eventName === "schedule";
   const fullCiInput = Boolean(inputs.full_ci);
   const runAllInput = Boolean(inputs.run_all_platforms);
   const incMacInput = Boolean(inputs.include_macos);
@@ -308,15 +354,31 @@ export function planCiMatrix({
     ref.startsWith("refs/tags/win-arm64") ||
     (isDispatch && (runAllInput || incWinArm64Input));
 
+  const unitPlatform = isPullRequest ? PLATFORM_WINDOWS_X64 : PLATFORM_LINUX_X64;
+  const macShardPlatform = isPullRequest || incMac ? PLATFORM_MACOS_ARM64 : PLATFORM_LINUX_X64;
+  const evalShardPlatform = PLATFORM_LINUX_X64;
+  const fullMatrixPlatforms = { incMac, incWinArm64, macShardPlatform, evalShardPlatform };
+
   const normalizedFiles = Array.isArray(changedFiles)
     ? Array.from(new Set(changedFiles.map(normalizeChangedPath).filter(Boolean)))
     : null;
 
   if (isReleaseTag) {
     return buildFullMatrix({
-      incMac,
-      incWinArm64,
+      ...fullMatrixPlatforms,
+      includeHeavyEvals: true,
+      runPackageAndSmoke: true,
       reason: `release tag (${ref})`,
+      changedFiles: normalizedFiles,
+    });
+  }
+
+  if (isSchedule) {
+    return buildFullMatrix({
+      ...fullMatrixPlatforms,
+      includeHeavyEvals: true,
+      runPackageAndSmoke: true,
+      reason: "scheduled nightly full verification",
       changedFiles: normalizedFiles,
     });
   }
@@ -329,8 +391,9 @@ export function planCiMatrix({
       incWinArm64Input && "include_win_arm64",
     ].filter(Boolean);
     return buildFullMatrix({
-      incMac,
-      incWinArm64,
+      ...fullMatrixPlatforms,
+      includeHeavyEvals: true,
+      runPackageAndSmoke: true,
       reason: `workflow_dispatch (${flags.join(", ")})`,
       changedFiles: normalizedFiles,
     });
@@ -338,8 +401,9 @@ export function planCiMatrix({
 
   if (!normalizedFiles || normalizedFiles.length === 0) {
     return buildFullMatrix({
-      incMac,
-      incWinArm64,
+      ...fullMatrixPlatforms,
+      includeHeavyEvals: !isPullRequest,
+      runPackageAndSmoke: true,
       reason: normalizedFiles === null
         ? "changed files unavailable (safe fallback to full CI)"
         : "empty changed file list (safe fallback to full CI)",
@@ -351,11 +415,15 @@ export function planCiMatrix({
   const shardSet = new Set();
   const fullReasons = [];
   const tierReasons = [];
+  let triggersPackageSmoke = false;
 
   for (const file of normalizedFiles) {
     const result = classifyChangedFile(file);
     if (TIER_RANK[result.tier] > TIER_RANK[highestTier]) {
       highestTier = result.tier;
+    }
+    if (result.triggersPackageSmoke) {
+      triggersPackageSmoke = true;
     }
     for (const shard of result.shards) {
       shardSet.add(shard);
@@ -369,8 +437,9 @@ export function planCiMatrix({
 
   if (highestTier === "full") {
     return buildFullMatrix({
-      incMac,
-      incWinArm64,
+      ...fullMatrixPlatforms,
+      includeHeavyEvals: false,
+      runPackageAndSmoke: triggersPackageSmoke,
       reason: fullReasons.slice(0, 3).join("; "),
       changedFiles: normalizedFiles,
     });
@@ -390,7 +459,7 @@ export function planCiMatrix({
     };
   }
 
-  const fastPlatforms = [{ ...PLATFORM_LINUX_X64 }];
+  const fastPlatforms = [{ ...unitPlatform }];
 
   if (highestTier === "light-unit") {
     return {
@@ -407,12 +476,11 @@ export function planCiMatrix({
   }
 
   // Tier 3: targeted
-  const orderedShards = ALL_SHARD_DEFS
+  const orderedShards = PR_CORE_SHARD_DEFS
     .filter((def) => shardSet.has(def.shard))
     .map((def) => ({
-      ...PLATFORM_LINUX_X64,
-      shard: def.shard,
-      script: SHARD_SCRIPT_MAP.get(def.shard),
+      ...(CORE_MAC_BROWSER_SHARDS.includes(def) ? macShardPlatform : unitPlatform),
+      ...def,
     }));
 
   const shardListLabel = orderedShards.length > 0
