@@ -629,136 +629,139 @@ describe("@pressmake/studio-host — M0 host lifecycle, env sandbox, credentials
     });
 
     const host = new StudioHost({ playtest });
-    const events: number[] = [];
-    host.subscribe((ev) => events.push(ev.seq));
+    try {
+      const events: number[] = [];
+      host.subscribe((ev) => events.push(ev.seq));
 
-    const projDir = path.join(tmpRoot, "sunlit-project");
-    const initial = await host.createProject({
-      targetDir: projDir,
-      name: "My Cove",
-      skeletonId: "pixel-dash",
-      autoBootstrapV1: false,
-    });
-    expect(initial.bootstrapState).toBe("uninitialized");
-    expect(initial.pointers.previewRev).toBeNull();
+      const projDir = path.join(tmpRoot, "sunlit-project");
+      const initial = await host.createProject({
+        targetDir: projDir,
+        name: "My Cove",
+        skeletonId: "pixel-dash",
+        autoBootstrapV1: false,
+      });
+      expect(initial.bootstrapState).toBe("uninitialized");
+      expect(initial.pointers.previewRev).toBeNull();
 
-    // 1. Zero-key v1 bootstrap
-    const projectId = initial.project.projectId;
-    const v1Res = await host.ensureV1Bootstrapped({ projectId });
-    expect(v1Res?.committed).toBe(true);
-    expect(v1Res?.revision?.revision).toBe(1);
+      // 1. Zero-key v1 bootstrap
+      const projectId = initial.project.projectId;
+      const v1Res = await host.ensureV1Bootstrapped({ projectId });
+      expect(v1Res?.committed).toBe(true);
+      expect(v1Res?.revision?.revision).toBe(1);
 
-    const stateAfterV1 = await host.getProjectState();
-    expect(stateAfterV1.bootstrapState).toBe("ready");
-    expect(stateAfterV1.pointers.previewRev).toBe(1);
-    expect(stateAfterV1.config?.values.runSpeed).toBeTypeOf("number");
+      const stateAfterV1 = await host.getProjectState();
+      expect(stateAfterV1.bootstrapState).toBe("ready");
+      expect(stateAfterV1.pointers.previewRev).toBe(1);
+      expect(stateAfterV1.config?.values.runSpeed).toBeTypeOf("number");
 
-    // 2. Start desktop-preview server with exact Workbench origin & per-mount random nonce
-    const preview = await host.startPreview({
-      projectId,
-      frameAncestorsOrigin: "pressmake://workbench",
-    });
-    expect(preview.revision).toBe(1);
-    expect(preview.bridgeNonce).toHaveLength(48);
-    const htmlRes = await fetch(`${preview.baseUrl}/`);
-    expect(htmlRes.status).toBe(200);
-    expect(htmlRes.headers.get("content-security-policy")).toContain(
-      "frame-ancestors pressmake://workbench",
-    );
-    const jsRes = await fetch(`${preview.baseUrl}/assets/main.js`);
-    expect(jsRes.status).toBe(200);
-    expect(jsRes.headers.get("content-security-policy")).toContain("frame-ancestors 'none'");
-
-    // 3. Submit tuning save -> v2
-    const tuneRes = await host.submitTuningSave({
-      projectId,
-      expectedRevision: 1,
-      expectedCasVersion: stateAfterV1.pointers.casVersion,
-      tuningPatch: { runSpeed: 300, jumpVelocity: 560 },
-    });
-    expect(tuneRes.committed).toBe(true);
-    expect(tuneRes.revision?.revision).toBe(2);
-
-    // 4. Local image import & adopt -> v3 with `source: "user-upload"` provenance!
-    const userBoatPath = path.join(tmpRoot, "my-boat.png");
-    await writeFile(userBoatPath, makeRealPng(192, 128, [210, 80, 50]));
-    const s2 = await host.getProjectState();
-    const adoptRes = await host.importAndAdoptLocalAsset({
-      projectId,
-      slotId: "hero-fox",
-      sourceFilePath: userBoatPath,
-      expectedRevision: s2.pointers.previewRev!,
-      expectedCasVersion: s2.pointers.casVersion,
-    });
-    expect(adoptRes.committed).toBe(true);
-    expect(adoptRes.revision?.revision).toBe(3);
-    const s3 = await host.getProjectState();
-    const heroSlot = s3.assetsManifest?.slots.find((s) => s.slotId === "hero-fox");
-    expect(heroSlot?.provenance.source).toBe("user-upload");
-    expect(heroSlot?.provenance.license).toBe("user-supplied");
-
-    // 5. Export verified v3 to itch.io HTML5 ZIP & verify byte-for-byte unpack!
-    const outZip = path.join(tmpRoot, "exports", "my-cove-v3.zip");
-    const zipRes = await host.exportRevisionZip({ projectId, revision: 3, outZipPath: outZip });
-    expect(zipRes.fileCount).toBeGreaterThanOrEqual(5);
-    const zipEntries = extractZipEntries(await readFile(outZip));
-    expect(zipEntries.has("index.html")).toBe(true);
-    expect(zipEntries.has("assets/main.js")).toBe(true);
-    expect(zipEntries.has(heroSlot!.adoptedPath)).toBe(true);
-
-    // 6. Cancel an in-flight turn BEFORE SQLite commit -> status === 'cancelled', v3 preserved!
-    // Also verify P1-4 scoped turnToken cancel does NOT cancel an unrelated active turn!
-    holdNextPlaytest = true;
-    const reachedPlaytest = new Promise<void>((r) => {
-      enteredPlaytest = r;
-    });
-    const pendingTurn = host.submitTuningSave(
-      {
+      // 2. Start desktop-preview server with exact Workbench origin & per-mount random nonce
+      const preview = await host.startPreview({
         projectId,
-        expectedRevision: s3.pointers.previewRev!,
-        expectedCasVersion: s3.pointers.casVersion,
-        tuningPatch: { runSpeed: 290 },
-      },
-      { turnToken: "rpc-live-turn-1" },
-    );
-    await reachedPlaytest;
-    const wrongTokenCancel = await host.cancelActiveTurn({ turnToken: "rpc-stale-turn-0" });
-    expect(wrongTokenCancel.outcome).toBe("no_active_turn");
-    const cancelOutcome = await host.cancelActiveTurn({ turnToken: "rpc-live-turn-1" });
-    expect(cancelOutcome.outcome).toBe("cancelled");
-    const cancelledRes = await pendingTurn;
-    expect(cancelledRes.committed).toBe(false);
-    expect(cancelledRes.errorCode).toBe("TURN_CANCELLED");
-    expect((await host.getProjectState()).pointers.previewRev).toBe(3);
+        frameAncestorsOrigin: "pressmake://workbench",
+      });
+      expect(preview.revision).toBe(1);
+      expect(preview.bridgeNonce).toHaveLength(48);
+      const htmlRes = await fetch(`${preview.baseUrl}/`);
+      expect(htmlRes.status).toBe(200);
+      expect(htmlRes.headers.get("content-security-policy")).toContain(
+        "frame-ancestors pressmake://workbench",
+      );
+      const jsRes = await fetch(`${preview.baseUrl}/assets/main.js`);
+      expect(jsRes.status).toBe(200);
+      expect(jsRes.headers.get("content-security-policy")).toContain("frame-ancestors 'none'");
 
-    // 7. Rollback v3 -> v1 and verify sequence monotonicity
-    const sBeforeRb = await host.getProjectState();
-    const rbRes = await host.submitRollback({
-      projectId,
-      targetRevision: 1,
-      expectedRevision: sBeforeRb.pointers.previewRev!,
-      expectedCasVersion: sBeforeRb.pointers.casVersion,
-    });
-    expect(rbRes.committed).toBe(true);
-    expect((await host.getProjectState()).pointers.previewRev).toBe(1);
-    for (let i = 1; i < events.length; i++) {
-      expect(events[i]!).toBeGreaterThan(events[i - 1]!);
+      // 3. Submit tuning save -> v2
+      const tuneRes = await host.submitTuningSave({
+        projectId,
+        expectedRevision: 1,
+        expectedCasVersion: stateAfterV1.pointers.casVersion,
+        tuningPatch: { runSpeed: 300, jumpVelocity: 560 },
+      });
+      expect(tuneRes.committed).toBe(true);
+      expect(tuneRes.revision?.revision).toBe(2);
+
+      // 4. Local image import & adopt -> v3 with `source: "user-upload"` provenance!
+      const userBoatPath = path.join(tmpRoot, "my-boat.png");
+      await writeFile(userBoatPath, makeRealPng(192, 128, [210, 80, 50]));
+      const s2 = await host.getProjectState();
+      const adoptRes = await host.importAndAdoptLocalAsset({
+        projectId,
+        slotId: "hero-fox",
+        sourceFilePath: userBoatPath,
+        expectedRevision: s2.pointers.previewRev!,
+        expectedCasVersion: s2.pointers.casVersion,
+      });
+      expect(adoptRes.committed).toBe(true);
+      expect(adoptRes.revision?.revision).toBe(3);
+      const s3 = await host.getProjectState();
+      const heroSlot = s3.assetsManifest?.slots.find((s) => s.slotId === "hero-fox");
+      expect(heroSlot?.provenance.source).toBe("user-upload");
+      expect(heroSlot?.provenance.license).toBe("user-supplied");
+
+      // 5. Export verified v3 to itch.io HTML5 ZIP & verify byte-for-byte unpack!
+      const outZip = path.join(tmpRoot, "exports", "my-cove-v3.zip");
+      const zipRes = await host.exportRevisionZip({ projectId, revision: 3, outZipPath: outZip });
+      expect(zipRes.fileCount).toBeGreaterThanOrEqual(5);
+      const zipEntries = extractZipEntries(await readFile(outZip));
+      expect(zipEntries.has("index.html")).toBe(true);
+      expect(zipEntries.has("assets/main.js")).toBe(true);
+      expect(zipEntries.has(heroSlot!.adoptedPath)).toBe(true);
+
+      // 6. Cancel an in-flight turn BEFORE SQLite commit -> status === 'cancelled', v3 preserved!
+      // Also verify P1-4 scoped turnToken cancel does NOT cancel an unrelated active turn!
+      holdNextPlaytest = true;
+      const reachedPlaytest = new Promise<void>((r) => {
+        enteredPlaytest = r;
+      });
+      const pendingTurn = host.submitTuningSave(
+        {
+          projectId,
+          expectedRevision: s3.pointers.previewRev!,
+          expectedCasVersion: s3.pointers.casVersion,
+          tuningPatch: { runSpeed: 290 },
+        },
+        { turnToken: "rpc-live-turn-1" },
+      );
+      await reachedPlaytest;
+      const wrongTokenCancel = await host.cancelActiveTurn({ turnToken: "rpc-stale-turn-0" });
+      expect(wrongTokenCancel.outcome).toBe("no_active_turn");
+      const cancelOutcome = await host.cancelActiveTurn({ turnToken: "rpc-live-turn-1" });
+      expect(cancelOutcome.outcome).toBe("cancelled");
+      const cancelledRes = await pendingTurn;
+      expect(cancelledRes.committed).toBe(false);
+      expect(cancelledRes.errorCode).toBe("TURN_CANCELLED");
+      expect((await host.getProjectState()).pointers.previewRev).toBe(3);
+
+      // 7. Rollback v3 -> v1 and verify sequence monotonicity
+      const sBeforeRb = await host.getProjectState();
+      const rbRes = await host.submitRollback({
+        projectId,
+        targetRevision: 1,
+        expectedRevision: sBeforeRb.pointers.previewRev!,
+        expectedCasVersion: sBeforeRb.pointers.casVersion,
+      });
+      expect(rbRes.committed).toBe(true);
+      expect((await host.getProjectState()).pointers.previewRev).toBe(1);
+      for (let i = 1; i < events.length; i++) {
+        expect(events[i]!).toBeGreaterThan(events[i - 1]!);
+      }
+
+      // 8. Close, corrupt committed v1 artifact AND its backing blob on disk, reopen -> MUST enter `needs_repair`!
+      const v1Digest = v1Res!.revision!.artifactDigestHex;
+      await host.closeProject();
+      const v1HtmlPath = path.join(projDir, ".pressmake", "cas", "artifacts", v1Digest, "files", "index.html");
+      const v1HtmlHash = sha256Hex(await readFile(v1HtmlPath));
+      await rm(v1HtmlPath);
+      await rm(path.join(projDir, ".pressmake", "cas", "blobs", v1HtmlHash.slice(0, 2), v1HtmlHash), { force: true });
+
+      const repairedCheck = await host.openProject({ projectDir: projDir, autoBootstrapV1: false });
+      expect(repairedCheck.needsRepair).toBe(true);
+      expect(repairedCheck.bootstrapState).toBe("needs_repair");
+      expect(repairedCheck.repairReason).toMatch(/missing or corrupted/i);
+    } finally {
+      (gatePlaytest as (() => void) | null)?.();
+      await host.closeProject();
     }
-
-    // 8. Close, corrupt committed v1 artifact AND its backing blob on disk, reopen -> MUST enter `needs_repair`!
-    const v1Digest = v1Res!.revision!.artifactDigestHex;
-    await host.closeProject();
-    const v1HtmlPath = path.join(projDir, ".pressmake", "cas", "artifacts", v1Digest, "files", "index.html");
-    const v1HtmlHash = sha256Hex(await readFile(v1HtmlPath));
-    await rm(v1HtmlPath);
-    await rm(path.join(projDir, ".pressmake", "cas", "blobs", v1HtmlHash.slice(0, 2), v1HtmlHash), { force: true });
-
-    const repairedCheck = await host.openProject({ projectDir: projDir, autoBootstrapV1: false });
-    expect(repairedCheck.needsRepair).toBe(true);
-    expect(repairedCheck.bootstrapState).toBe("needs_repair");
-    expect(repairedCheck.repairReason).toMatch(/missing or corrupted/i);
-    await host.closeProject();
-    void gatePlaytest;
   }, 60_000);
 
   it.each(["close", "cancel"])("%s drains or cancels an import during the CAS candidate write", async (action) => {
@@ -925,61 +928,66 @@ describe("@pressmake/studio-host — M0 host lifecycle, env sandbox, credentials
     };
 
     const host = new StudioHost({ playtest });
-    const projDir = path.join(tmpRoot, "compat-project");
-    const createdCompat = await host.createProject({
-      targetDir: projDir,
-      name: "Legacy Compat",
-      skeletonId: "pixel-dash",
-      autoBootstrapV1: false,
-    });
-    const compatId = createdCompat.project.projectId;
-    const v1 = await host.ensureV1Bootstrapped({ projectId: compatId });
-    expect(v1?.committed).toBe(true);
+    let otherHost: StudioHost | null = null;
+    try {
+      const projDir = path.join(tmpRoot, "compat-project");
+      const createdCompat = await host.createProject({
+        targetDir: projDir,
+        name: "Legacy Compat",
+        skeletonId: "pixel-dash",
+        autoBootstrapV1: false,
+      });
+      const compatId = createdCompat.project.projectId;
+      const v1 = await host.ensureV1Bootstrapped({ projectId: compatId });
+      expect(v1?.committed).toBe(true);
 
-    const ev = await host.getRevisionEvidence({ projectId: compatId, revision: 1 });
-    expect(ev.resolvedFramePaths).toHaveLength(2);
-    expect(ev.resolvedFramePaths[0]).toMatch(/\.pressmake[\\/]cas[\\/]evidence[\\/]att-1[\\/]frames[\\/]desktop-01-boot\.png$/);
-    expect(ev.resolvedFramePaths[1]).toMatch(/\.pressmake[\\/]cas[\\/]evidence[\\/]att-1[\\/]frames[\\/]mobile-02-title\.png$/);
+      const ev = await host.getRevisionEvidence({ projectId: compatId, revision: 1 });
+      expect(ev.resolvedFramePaths).toHaveLength(2);
+      expect(ev.resolvedFramePaths[0]).toMatch(/\.pressmake[\\/]cas[\\/]evidence[\\/]att-1[\\/]frames[\\/]desktop-01-boot\.png$/);
+      expect(ev.resolvedFramePaths[1]).toMatch(/\.pressmake[\\/]cas[\\/]evidence[\\/]att-1[\\/]frames[\\/]mobile-02-title\.png$/);
 
-    // Traversal path MUST be rejected!
-    injectPaths = [...customPaths, "../../../etc/passwd"];
-    const s1 = await host.getProjectState();
-    const v2 = await host.submitTuningSave({
-      projectId: compatId,
-      expectedRevision: 1,
-      expectedCasVersion: s1.pointers.casVersion,
-      tuningPatch: { runSpeed: 250 },
-    });
-    expect(v2.committed).toBe(true);
-    await expect(host.getRevisionEvidence({ projectId: compatId, revision: 2 })).rejects.toThrow(
-      /escapes project evidence directory/i,
-    );
+      // Traversal path MUST be rejected!
+      injectPaths = [...customPaths, "../../../etc/passwd"];
+      const s1 = await host.getProjectState();
+      const v2 = await host.submitTuningSave({
+        projectId: compatId,
+        expectedRevision: 1,
+        expectedCasVersion: s1.pointers.casVersion,
+        tuningPatch: { runSpeed: 250 },
+      });
+      expect(v2.committed).toBe(true);
+      await expect(host.getRevisionEvidence({ projectId: compatId, revision: 2 })).rejects.toThrow(
+        /escapes project evidence directory/i,
+      );
 
-    await host.closeProject();
+      await host.closeProject();
 
-    // Opening with a DIFFERENT runner suiteVersion MUST preserve the original DB-bound policy ("1.0.0")!
-    const otherHost = new StudioHost({
-      playtest: {
-        suiteVersion: "9.9.9-different",
-        async run(params) {
-          const base = await playtest.run(params);
-          return { ...base, testSuiteVersion: "9.9.9-different" };
+      // Opening with a DIFFERENT runner suiteVersion MUST preserve the original DB-bound policy ("1.0.0")!
+      otherHost = new StudioHost({
+        playtest: {
+          suiteVersion: "9.9.9-different",
+          async run(params) {
+            const base = await playtest.run(params);
+            return { ...base, testSuiteVersion: "9.9.9-different" };
+          },
         },
-      },
-    });
-    const reopened = await otherHost.openProject({ projectDir: projDir, autoBootstrapV1: false });
-    expect(reopened.needsRepair).toBe(false);
-    expect(reopened.pointers.previewRev).toBe(2);
-    // Attempt to save under mismatched suiteVersion MUST be blocked by the immutable DB-bound "1.0.0" policy!
-    await expect(
-      otherHost.submitTuningSave({
-        projectId: reopened.project.projectId,
-        expectedRevision: 2,
-        expectedCasVersion: reopened.pointers.casVersion,
-        tuningPatch: { runSpeed: 260 },
-      }),
-    ).rejects.toThrow(/Refusing to overwrite immutable PlaytestPolicy/i);
-    await otherHost.closeProject();
+      });
+      const reopened = await otherHost.openProject({ projectDir: projDir, autoBootstrapV1: false });
+      expect(reopened.needsRepair).toBe(false);
+      expect(reopened.pointers.previewRev).toBe(2);
+      // Attempt to save under mismatched suiteVersion MUST be blocked by the immutable DB-bound "1.0.0" policy!
+      await expect(
+        otherHost.submitTuningSave({
+          projectId: reopened.project.projectId,
+          expectedRevision: 2,
+          expectedCasVersion: reopened.pointers.casVersion,
+          tuningPatch: { runSpeed: 260 },
+        }),
+      ).rejects.toThrow(/Refusing to overwrite immutable PlaytestPolicy/i);
+    } finally {
+      await otherHost?.closeProject();
+      await host.closeProject();
+    }
   }, 60_000);
 
   it("preserves concurrent secret writes and rejects inconsistent ZIP central directories", async () => {
