@@ -43,6 +43,7 @@ class FakeElement {
   autocomplete = "";
   disabled = false;
   checked = false;
+  open = false;
   tabIndex = 0;
   dataset: Record<string, string> = {};
   readonly classList = new FakeClassList();
@@ -107,8 +108,20 @@ class FakeElement {
     return node;
   }
 
+  insertBefore(node: FakeElement, ref: FakeElement | null): FakeElement {
+    node.parentElement = this;
+    const idx = ref ? this.children.indexOf(ref) : -1;
+    if (idx >= 0) this.children.splice(idx, 0, node);
+    else this.children.push(node);
+    return node;
+  }
+
   setAttribute(name: string, val: string): void {
     this.attributes.set(name, val);
+  }
+
+  getAttribute(name: string): string | null {
+    return this.attributes.get(name) ?? null;
   }
 
   removeAttribute(name: string): void {
@@ -123,6 +136,13 @@ class FakeElement {
 
   async click(): Promise<void> {
     const fns = this.listeners.get("click") ?? [];
+    for (const fn of fns) {
+      await fn({ stopPropagation() {}, preventDefault() {}, target: this, currentTarget: this });
+    }
+  }
+
+  async change(): Promise<void> {
+    const fns = this.listeners.get("change") ?? [];
     for (const fn of fns) {
       await fn({ stopPropagation() {}, preventDefault() {}, target: this, currentTarget: this });
     }
@@ -251,6 +271,13 @@ describe("providers-panel unreadable secret UX and bilingual completeness", () =
         };
       }),
       saveAiSettings: vi.fn(async (next) => next),
+      testByokConnection: vi.fn(async ({ providerId }: { providerId?: string }) => ({
+        ok: true,
+        latencyMs: 84,
+        providerId: providerId ?? "elevenlabs",
+        modelId: "eleven_flash_v2_5",
+        replyPreview: "ElevenLabs (6 models)",
+      })),
     };
 
     const state = {
@@ -292,7 +319,7 @@ describe("providers-panel unreadable secret UX and bilingual completeness", () =
       },
     );
 
-    return { dom, connections, desktop, panel, showToast };
+    return { dom, connections, desktop, panel, showToast, state };
   }
 
   it("renders a subtle monochrome re-enter hint (never falsely Connected) in en-US with 0 CJK leaks and recovers on save", async () => {
@@ -365,5 +392,126 @@ describe("providers-panel unreadable secret UX and bilingual completeness", () =
     const clearedCard = dom.providersAvailableList.children.find((el) => el.dataset.providerId === "voxa3d")!;
     expect(clearedCard.querySelector('[data-secret-unreadable="true"]')).toBeNull();
     expect(clearedCard.querySelector('[data-secret-unreadable-hint="true"]')).toBeNull();
+  });
+
+  it("renders ElevenLabs default drawer cleanly with auto summary, readable voice dropdown, Test Connection, and collapsed Advanced in en-US and zh-CN", async () => {
+    setActiveWorkbenchLocale("en-US");
+    const { dom, desktop, panel } = createHarness({ configured: ["elevenlabs"], unreadable: [] });
+    panel.setSelection("all", "elevenlabs");
+    panel.render();
+
+    const card = dom.providersConnectedList.children.find((el) => el.dataset.providerId === "elevenlabs")!;
+    expect(card).toBeDefined();
+    expect(CJK_RE.test(card.textContent)).toBe(false);
+
+    // Clean Saved badge (never awkward "Key Saved (Untested)")
+    const secretBadge = card.querySelector(".secret-badge")!;
+    expect(secretBadge.textContent).toBe("Saved");
+    expect(card.textContent).not.toContain("Key Saved (Untested)");
+
+    // One-line auto summary
+    const autoSummary = card.querySelector('[data-provider-auto-summary="true"]')!;
+    expect(autoSummary.textContent).toBe("Models are selected automatically for Voice, SFX & Music.");
+
+    // Friendly Default Voice dropdown with Auto default and human-readable labels (zero raw hash)
+    const voiceSelect = card.querySelector('[data-provider-voice-select="true"]')!;
+    expect(voiceSelect.value).toBe("");
+    const optionTexts = voiceSelect.options.map((o) => o.textContent);
+    expect(optionTexts[0]).toBe("Auto (Recommended)");
+    expect(optionTexts.some((t) => t.includes("George"))).toBe(true);
+    expect(optionTexts.some((t) => t.includes("Sarah"))).toBe(true);
+    expect(optionTexts.some((t) => t.includes("Rachel"))).toBe(true);
+    expect(optionTexts.some((t) => t.includes("JBFqnCBsd6RMkjVDRZzb"))).toBe(false);
+    expect(card.textContent).not.toContain("JBFqnCBsd6RMkjVDRZzb");
+    expect(card.textContent).not.toContain("eleven_flash_v2_5");
+    expect(card.textContent).not.toContain("eleven_text_to_sound_v3");
+    expect(card.textContent).not.toContain("music_v2_5");
+
+    // Advanced disclosure is collapsed by default with no active override tag
+    const advToggle = card.querySelector('[data-provider-advanced="true"]')!;
+    const advBody = card.querySelector('[data-provider-advanced-body="true"]')!;
+    expect(advToggle.getAttribute("aria-expanded")).toBe("false");
+    expect(advBody.classList.contains("hidden")).toBe(true);
+    expect(advToggle.querySelector('[data-provider-advanced-active="true"]')).toBeNull();
+
+    // Selecting a curated voice saves immediately without opening Advanced
+    voiceSelect.value = "EXAVITQu4vr4xnSDxMaL";
+    await voiceSelect.change();
+    expect(desktop.saveAiSettings).toHaveBeenCalledTimes(1);
+    const savedSettings = desktop.saveAiSettings.mock.calls[0]![0];
+    expect(savedSettings.providers.elevenlabs.defaultSpeechVoice).toBe("EXAVITQu4vr4xnSDxMaL");
+
+    // Test Connection works for ElevenLabs
+    const refreshedCard = dom.providersConnectedList.children.find((el) => el.dataset.providerId === "elevenlabs")!;
+    const testBtn = refreshedCard.querySelector('[data-provider-test-btn="true"]')!;
+    expect(testBtn.textContent).toBe("Test Connection");
+    await testBtn.click();
+    expect(desktop.testByokConnection).toHaveBeenCalledWith(
+      expect.objectContaining({ providerId: "elevenlabs" }),
+    );
+    const testedCard = dom.providersConnectedList.children.find((el) => el.dataset.providerId === "elevenlabs")!;
+    expect(testedCard.querySelector(".secret-badge")!.textContent).toBe("Connected");
+
+    // Chinese locale check
+    setActiveWorkbenchLocale("zh-CN");
+    panel.render();
+    const zhCard = dom.providersConnectedList.children.find((el) => el.dataset.providerId === "elevenlabs")!;
+    expect(zhCard.querySelector('[data-provider-auto-summary="true"]')!.textContent).toContain("已自动配置配音、音效与背景音乐");
+    expect(zhCard.querySelector('[data-provider-voice-select="true"]')!.options[0]!.textContent).toBe("自动选择（推荐）");
+  });
+
+  it("renders Voxa3D default drawer without voice row and preserves backward-compatible custom overrides inside Advanced", async () => {
+    setActiveWorkbenchLocale("en-US");
+    const { dom, panel, state } = createHarness({ configured: ["voxa3d", "elevenlabs"], unreadable: [] });
+    state.settings.aiSettings.providers = {
+      elevenlabs: {
+        enabled: true,
+        baseUrl: "https://proxy.example.com/v1",
+        sfxModels: ["eleven_text_to_sound_v3"],
+        defaultSpeechVoice: "cloned_voice_xyz_999",
+      },
+    };
+
+    panel.setSelection("all", "voxa3d");
+    panel.render();
+    const voxaCard = dom.providersConnectedList.children.find((el) => el.dataset.providerId === "voxa3d")!;
+    expect(voxaCard.querySelector('[data-provider-auto-summary="true"]')!.textContent).toBe(
+      "3D generation modes are configured automatically.",
+    );
+    expect(voxaCard.querySelector('[data-provider-voice-row="true"]')).toBeNull();
+    expect(voxaCard.querySelector('[data-provider-test-btn="true"]')).not.toBeNull();
+    expect(voxaCard.querySelector('[data-provider-advanced="true"]')!.getAttribute("aria-expanded")).toBe("false");
+    expect(voxaCard.querySelector('[data-provider-advanced-body="true"]')!.classList.contains("hidden")).toBe(true);
+    expect(CJK_RE.test(voxaCard.textContent)).toBe(false);
+
+    // ElevenLabs with saved custom overrides shows subtle indicator on Advanced summary and hides raw voice hash from default dropdown
+    panel.setSelection("all", "elevenlabs");
+    panel.render();
+    const elevenCard = dom.providersConnectedList.children.find((el) => el.dataset.providerId === "elevenlabs")!;
+    expect(elevenCard.querySelector('[data-provider-advanced-active="true"]')?.textContent).toContain("Custom overrides active");
+    const voiceSelect = elevenCard.querySelector('[data-provider-voice-select="true"]')!;
+    expect(voiceSelect.value).toBe("__custom__");
+    expect(voiceSelect.options.some((o) => o.textContent.includes("cloned_voice_xyz_999"))).toBe(false);
+    const customVoiceInput = elevenCard.querySelector('[data-advanced-field="customVoiceId"]')!;
+    expect(customVoiceInput.value).toBe("cloned_voice_xyz_999");
+    const baseUrlInput = elevenCard.querySelector('[data-advanced-field="baseUrl"]')!;
+    expect(baseUrlInput.value).toBe("https://proxy.example.com/v1");
+  });
+
+  it("shows clean Saved status (never Key Saved Untested) when saving a key on media-only non-testable providers", async () => {
+    setActiveWorkbenchLocale("en-US");
+    const { dom, panel } = createHarness({ configured: [], unreadable: [] });
+    panel.setSelection("all", "tripo");
+    panel.render();
+
+    const tripoCard = dom.providersAvailableList.children.find((el) => el.dataset.providerId === "tripo")!;
+    const keyInput = tripoCard.querySelector(".secret-row")!.querySelector("input")!;
+    keyInput.value = "tripo-secret-123";
+    await tripoCard.querySelector(".secret-row")!.querySelector(".primary-btn")!.click();
+
+    const savedCard = dom.providersConnectedList.children.find((el) => el.dataset.providerId === "tripo")!;
+    expect(savedCard.querySelector(".secret-badge")!.textContent).toBe("Saved");
+    expect(savedCard.querySelector('[data-provider-test-btn="true"]')).toBeNull();
+    expect(savedCard.textContent).not.toContain("Untested");
   });
 });

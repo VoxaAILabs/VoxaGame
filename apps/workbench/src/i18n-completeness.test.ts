@@ -2,9 +2,11 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  formatProviderAutoSummary,
   formatUnreadableSecretBadgeLabel,
   formatUnreadableSecretHint,
   formatUnreadableSecretShortStatus,
+  getCuratedSpeechVoicePresets,
 } from "./ai-config.js";
 import { validateComposerAttachment } from "./composer-attachments.js";
 import { evidenceFrameLabel, summarizeRevisionEvidence } from "./evidence.js";
@@ -193,6 +195,14 @@ describe("App-wide i18n completeness regression gate", () => {
       formatUnreadableSecretBadgeLabel(),
       formatUnreadableSecretShortStatus(),
       formatUnreadableSecretHint(),
+      formatProviderAutoSummary({ id: "elevenlabs", capabilities: ["speech", "sfx", "music"] }),
+      formatProviderAutoSummary({ id: "voxa3d", capabilities: ["model3d"] }),
+      formatProviderAutoSummary({ id: "openai", capabilities: ["llm", "image", "speech"] }),
+      formatProviderAutoSummary({ id: "minimax", capabilities: ["speech", "music"] }),
+      ...getCuratedSpeechVoicePresets("elevenlabs-tts").map((v) => v.label),
+      ...getCuratedSpeechVoicePresets("gemini-tts").map((v) => v.label),
+      ...getCuratedSpeechVoicePresets("openai-speech").map((v) => v.label),
+      ...getCuratedSpeechVoicePresets("minimax-tts").map((v) => v.label),
     ];
 
     for (const sample of samples) {

@@ -1,5 +1,7 @@
 import {
   BUILTIN_PROVIDER_DEFINITIONS,
+  DEFAULT_ELEVENLABS_BASE_URL,
+  DEFAULT_ELEVENLABS_TTS_MODEL,
   DEFAULT_VOXA_MCP_URL,
   DEFAULT_VOXA_MODEL,
   discoverByokModels,
@@ -12,6 +14,7 @@ import {
   redactSecrets,
   resolveToolSurface,
   testByokConnection,
+  testElevenLabsConnection,
   testVoxaMcpConnection,
   type ByokConnectionTestResult,
   type ByokModelDiscoveryResult,
@@ -314,6 +317,67 @@ export async function testByokWithSettings(
     });
     const preview = probe.ok
       ? `Voxa3D MCP 鉴权通过（${probe.toolCount ?? 0} 个工具${probe.balanceSummary ? ` · ${probe.balanceSummary}` : ""}；未试跑生成）`
+      : undefined;
+    return {
+      ok: probe.ok,
+      latencyMs: probe.latencyMs,
+      providerId,
+      modelId,
+      ...(preview ? { replyPreview: redactSecrets(preview, secrets) } : {}),
+      ...(probe.errorMessage ? { errorMessage: redactSecrets(probe.errorMessage, secrets) } : {}),
+    };
+  }
+
+  const isElevenLabs =
+    requestedId === "elevenlabs" ||
+    requestedCustom?.speechProtocol === "elevenlabs-tts" ||
+    requestedCustom?.sfxProtocol === "elevenlabs-sfx" ||
+    requestedCustom?.musicProtocol === "elevenlabs-music";
+  if (isElevenLabs) {
+    const providerId = requestedId || "elevenlabs";
+    const modelId =
+      overrides?.modelId?.trim() ||
+      requestedCustom?.speechModels?.[0] ||
+      DEFAULT_ELEVENLABS_TTS_MODEL;
+    const baseUrl =
+      overrides?.baseUrl?.trim() ||
+      settings.providers?.[providerId]?.baseUrl?.trim() ||
+      requestedCustom?.baseUrl?.trim() ||
+      DEFAULT_ELEVENLABS_BASE_URL;
+    let apiKey = "";
+    try {
+      apiKey = (await deps.getAiSecret(providerId))?.trim() || "";
+    } catch (err) {
+      return {
+        ok: false,
+        latencyMs: 0,
+        providerId,
+        modelId,
+        errorMessage: err instanceof Error ? err.message : String(err),
+      };
+    }
+    const keylessAllowed = isLoopbackBaseUrl(baseUrl);
+    if (!apiKey && !keylessAllowed) {
+      return {
+        ok: false,
+        latencyMs: 0,
+        providerId,
+        modelId,
+        errorMessage: `尚未保存 "${providerId}" 的 API Key，请先填写并保存。`,
+      };
+    }
+    const secrets = await deps.collectAllStoredSecrets(apiKey);
+    const probe = await testElevenLabsConnection({
+      providerId,
+      baseUrl,
+      ...(apiKey ? { apiKey } : {}),
+      ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}),
+      diagnosticSecrets: secrets,
+    });
+    const preview = probe.ok
+      ? probe.modelCount !== undefined
+        ? `ElevenLabs (${probe.modelCount} models)`
+        : "ElevenLabs"
       : undefined;
     return {
       ok: probe.ok,
