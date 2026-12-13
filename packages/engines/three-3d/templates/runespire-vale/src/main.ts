@@ -870,6 +870,7 @@ async function bootstrap(): Promise<void> {
       audioSynth.setMuted(true);
     },
     isCleanCoverActive: () => cleanCoverActive,
+    getRenderedHeroModels: () => renderer.getRenderedHeroModels(),
   });
 
   // Responsive viewport resize handling

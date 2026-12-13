@@ -280,7 +280,8 @@ describe("Real HTTP LAN Feedback Server & Mobile Playwright E2E Closed Loop", ()
       expect(range.headers.get("content-range")).toBe("bytes 2-4/10");
       expect(await range.text()).toBe("234");
 
-      // 1. Open real LAN share page in Playwright mobile viewport, play, and submit live-state feedback via overlay UI!
+      // 1. Open real LAN share page in Playwright mobile viewport: verify zero floating Feedback UI,
+      //    hardened anti-zoom viewport/guard, gameplay responsiveness, and headless live-state feedback POST!
       const resolvedBin = await resolveChromiumBinary();
       const browser = await chromium.launch({
         headless: true,
@@ -297,7 +298,16 @@ describe("Real HTTP LAN Feedback Server & Mobile Playwright E2E Closed Loop", ()
         });
         const page = await mobileCtx.newPage();
         await page.goto(lanServer.localUrl, { waitUntil: "domcontentloaded" });
-        await page.waitForSelector('[data-pm-feedback-trigger="true"]');
+        await page.waitForFunction(() => Boolean((window as unknown as { __PRESSMAKE_FEEDBACK__?: unknown }).__PRESSMAKE_FEEDBACK__));
+
+        // Floating Feedback button/overlay must NOT be injected over mobile games
+        expect(await page.locator("#pm-lan-feedback-root").count()).toBe(0);
+        expect(await page.locator('[data-pm-feedback-trigger="true"]').count()).toBe(0);
+        const viewportMeta = await page.locator('meta[name="viewport"]').getAttribute("content");
+        expect(viewportMeta).toContain("user-scalable=no");
+        expect(viewportMeta).toContain("maximum-scale=1.0");
+        const mobileGuardActive = await page.evaluate(() => Boolean((window as unknown as { __PRESSMAKE_MOBILE_ANTI_ZOOM_GUARD__?: boolean }).__PRESSMAKE_MOBILE_ANTI_ZOOM_GUARD__));
+        expect(mobileGuardActive).toBe(true);
 
         // Play the game in mobile viewport first so live state advances
         await page.click("#throttle");
@@ -330,18 +340,25 @@ describe("Real HTTP LAN Feedback Server & Mobile Playwright E2E Closed Loop", ()
         });
         expect(uncaptured).not.toHaveProperty("replayBookmark");
 
-        // Open non-blocking mobile feedback overlay and submit via real UI click -> real HTTP POST!
-        await page.click('[data-pm-feedback-trigger="true"]');
-        await page.selectOption('[data-pm-feedback-category="true"]', "camera_blocked");
-        await page.fill('[data-pm-feedback-note="true"]', "Arch clips the camera on turn 2 on phone");
-        await page.click('[data-pm-feedback-submit="true"]');
-
-        await page.waitForFunction(() => {
-          const root = document.getElementById("pm-lan-feedback-root");
-          return Boolean(root && root.getAttribute("data-pm-last-feedback-id"));
+        // Submit live-state feedback via headless LAN bridge -> real HTTP POST!
+        const submitResult = await page.evaluate(async () => {
+          const fb = (window as unknown as {
+            __PRESSMAKE_FEEDBACK__?: {
+              submitFeedback: (opts: { category: string; note: string }) => Promise<{
+                status: number;
+                ok: boolean;
+                data?: { feedbackId?: string };
+              }>;
+            };
+          }).__PRESSMAKE_FEEDBACK__;
+          return fb?.submitFeedback({
+            category: "camera_blocked",
+            note: "Arch clips the camera on turn 2 on phone",
+          });
         });
-        capturedFeedbackId =
-          (await page.getAttribute("#pm-lan-feedback-root", "data-pm-last-feedback-id")) ?? "";
+        expect(submitResult?.ok).toBe(true);
+        expect(submitResult?.status).toBe(201);
+        capturedFeedbackId = submitResult?.data?.feedbackId ?? "";
         expect(capturedFeedbackId).toBeTruthy();
         await mobileCtx.close();
       } finally {
@@ -625,17 +642,20 @@ describe("Real HTTP LAN Feedback Server & Mobile Playwright E2E Closed Loop", ()
         expect((await fetch(`http://127.0.0.1:${lan.port}/`)).status).toBe(403);
         expect((await fetch(`http://127.0.0.1:${lan.port}/s/deadbeef/`)).status).toBe(403);
 
-        // Production LAN page injects the non-blocking mobile feedback overlay script
+        // Production LAN page injects mobile anti-zoom guard + headless feedback bridge (no floating Feedback button)
         const token = fbCtx!.handle.sessionToken;
         const pageRes = await fetch(`http://127.0.0.1:${lan.port}/s/${token}/?seed=77&scene=rooftop-run`);
         expect(pageRes.status).toBe(200);
         const pageHtml = await pageRes.text();
         expect(pageHtml).toContain(`/s/${token}/__pm_lan_feedback.js`);
+        expect(pageHtml).toContain("user-scalable=no");
 
         const overlayRes = await fetch(`http://127.0.0.1:${lan.port}/s/${token}/__pm_lan_feedback.js`);
         expect(overlayRes.status).toBe(200);
         const overlayJs = await overlayRes.text();
         expect(overlayJs).toContain(fbCtx!.handle.sharePayload.shareCheckpointId);
+        expect(overlayJs).not.toContain("pm-lan-feedback-root");
+        expect(overlayJs).not.toContain("data-pm-feedback-trigger");
 
         // Signed feedback POST lands directly in the project's real StatefulShareFeedbackService inbox
         const submitRes = await fetch(fbCtx!.handle.localFeedbackEndpoint, {

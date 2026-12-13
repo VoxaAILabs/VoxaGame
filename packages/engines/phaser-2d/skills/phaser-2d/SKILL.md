@@ -31,7 +31,7 @@ description: Phaser 3 2D craft — deterministic sim/render split, ArtRecipe v1,
 
 ## 6. Diegetic In-Game UI, layout & touch
 - **Dual-Track UI (Zero SaaS Cards)**: Minimal dark glass is ONLY for frameless top numeric HUDs. In-game upgrade/blessing/shop/chapter cards, skill bars & settlement plaques MUST match world materials via `pressmake_asset` (`generate_ui_skin`) 9-slice frames (`mountNineSliceSkinLayer` / `mountDiegeticCardSurface` / Phaser `add.nineslice`) + painted full-color badge `<img>`/sprites (`generate_image` → `bg_remove` + `trim`). NEVER ship dark rounded translucent SaaS boxes (`1px solid rgba(255,255,255,0.1x)`) + gray-box monochrome stroke `<svg>` icons.
-- 1280×720 & 390×844 (`Phaser.Scale.FIT`/`RESIZE`); HUD inside `env(safe-area-inset-*)` (≥16 px), zero overflow, phone text ≥14 px; touch targets ≥44×44 px, ≥8 px gap, `data-pm-action`.
+- 1280×720 & 390×844 (`Phaser.Scale.FIT`/`RESIZE`); HUD inside `env(safe-area-inset-*)` (≥16 px), zero overflow, phone text ≥14 px; touch targets ≥44×44 px, ≥8 px gap, `data-pm-action`; keep anti-zoom viewport (`user-scalable=no`), `touch-action: none` on stage/pads, zero bottom-right floating pills.
 
 ## 7. Stage direct-edit bridge & verify
 - Stable `sceneId`/`objectId`/aliases/depth; project bounds on `RENDER` normalized to canvas; declare real setters, ACK applied values, call `bridge.hydrateInitialDocument()` + `bridge.mountPreviewBridge()`, record replay checkpoints (`initial`, `core_action`, `success`).

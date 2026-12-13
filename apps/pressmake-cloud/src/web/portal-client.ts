@@ -691,5 +691,29 @@ export const PORTAL_CLIENT_JS = `(function () {
       });
     }
   }
+  // 10. Mobile play shell anti-zoom guard (prevents iOS pinch/double-tap zoom on play pages)
+  if (document.body && document.body.classList && document.body.classList.contains("pm-page-play")) {
+    var isEditablePlayTarget = function (t) {
+      if (!t || typeof t !== "object") return false;
+      var tag = typeof t.tagName === "string" ? t.tagName.toUpperCase() : "";
+      return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || Boolean(t.isContentEditable);
+    };
+    var preventPlayGesture = function (ev) {
+      if (ev && ev.cancelable) ev.preventDefault();
+    };
+    document.addEventListener("gesturestart", preventPlayGesture, { passive: false });
+    document.addEventListener("gesturechange", preventPlayGesture, { passive: false });
+    document.addEventListener("gestureend", preventPlayGesture, { passive: false });
+    var preventPlayMultiTouch = function (ev) {
+      if (ev && ev.touches && ev.touches.length >= 2 && ev.cancelable && !isEditablePlayTarget(ev.target)) {
+        ev.preventDefault();
+      }
+    };
+    document.addEventListener("touchstart", preventPlayMultiTouch, { passive: false });
+    document.addEventListener("touchmove", preventPlayMultiTouch, { passive: false });
+    document.addEventListener("dblclick", function (ev) {
+      if (ev && ev.cancelable && !isEditablePlayTarget(ev.target)) ev.preventDefault();
+    }, { passive: false });
+  }
 })();
 `;

@@ -61,6 +61,14 @@ describe("@pressmake/engine-phaser-2d — Pixel Dash & Gate Rush scaffold, const
 
     const mainJsStat = await stat(path.join(outDir, "assets/main.js"));
     expect(mainJsStat.size).toBeGreaterThan(100_000);
+    const builtIndexHtml = await readFile(path.join(outDir, "index.html"), "utf8");
+    const builtMainJs = await readFile(path.join(outDir, "assets/main.js"), "utf8");
+    expect(builtIndexHtml).toContain("user-scalable=no");
+    expect(builtIndexHtml).toContain("maximum-scale=1.0");
+    expect(builtIndexHtml).toContain("pm-mobile-anti-zoom-style");
+    expect(builtIndexHtml).not.toContain("pm-lan-feedback-root");
+    expect(builtMainJs).toContain("__PRESSMAKE_MOBILE_ANTI_ZOOM_GUARD__");
+    expect(builtMainJs).toContain("gesturestart");
 
     // Determinism check: building identical source twice yields exact same digest
     const built2 = await adapter.build(workspaceDir, path.join(tmpRoot, "out2"), {

@@ -45,6 +45,7 @@ function clamp01(v: number): number {
 export interface IndicatorsVfxHandle {
   readonly root: THREE.Group;
   makeShape(shape: string, color: number | string, opacity?: number): THREE.Mesh;
+  recycleShape(shape: string, mesh: THREE.Mesh): void;
   placeFlat(mesh: THREE.Mesh, x: number, y: number, z: number, scale: number, opacity: number, rotZ?: number): void;
   updateAimPreview(
     preview: ActiveAimPreview | null,
@@ -652,6 +653,17 @@ export function createIndicatorsVfx(
   return {
     root,
     makeShape,
+    recycleShape(shape: string, mesh: THREE.Mesh): void {
+      mesh.visible = false;
+      let bucket = freePool.get(shape);
+      if (!bucket) {
+        bucket = [];
+        freePool.set(shape, bucket);
+      }
+      if (!bucket.includes(mesh)) {
+        bucket.push(mesh);
+      }
+    },
     placeFlat,
 
     updateAimPreview(preview, entityPosLookup, elapsedSec): void {

@@ -6,10 +6,12 @@ import * as esbuild from "esbuild";
 import { z } from "zod";
 import {
   AssetsManifestSchema,
+  MOBILE_ANTI_ZOOM_GUARD_JS,
   PersistedEditableDocumentSchema,
   STUDIO_ENGINE_CATALOG,
   DesignConstraintsSchema,
   GameConfigSchema,
+  hardenGameHtmlForMobilePlay,
   type BuiltArtifact,
   type EngineAdapter,
   type EngineCompileResult,
@@ -681,6 +683,7 @@ export class Phaser2DEngineAdapter implements EngineAdapter {
         format: "esm",
         platform: "browser",
         target: ["es2022"],
+        banner: { js: MOBILE_ANTI_ZOOM_GUARD_JS },
         nodePaths: [this.engineNodeModules],
         plugins: [
           createConstrainedResolverPlugin(
@@ -733,15 +736,15 @@ export class Phaser2DEngineAdapter implements EngineAdapter {
       readVerifiedBuildSource(indexHtml),
       readVerifiedBuildSource(styleCss),
     ]);
-    let indexBytes = rawIndexBytes;
-    let indexDigest = indexHtml.sha256Hex;
+    let html = rawIndexBytes.toString("utf8");
     const editableDocEntry = immutableSourceFiles.get("src/editable-document.json");
     if (editableDocEntry) {
       const parsedEditableDoc = JSON.parse((await readVerifiedBuildSource(editableDocEntry)).toString("utf8")) as unknown;
-      const injectedHtml = embedEditableDocumentInHtml(rawIndexBytes.toString("utf8"), parsedEditableDoc);
-      indexBytes = Buffer.from(injectedHtml, "utf8");
-      indexDigest = sha256Hex(indexBytes);
+      html = embedEditableDocumentInHtml(html, parsedEditableDoc);
     }
+    html = hardenGameHtmlForMobilePlay(html, { includeInlineScript: false });
+    const indexBytes = Buffer.from(html, "utf8");
+    const indexDigest = sha256Hex(indexBytes);
     const generated = [
       { relative: "index.html", data: indexBytes, digest: indexDigest },
       { relative: "assets/style.css", data: styleBytes, digest: styleCss.sha256Hex },

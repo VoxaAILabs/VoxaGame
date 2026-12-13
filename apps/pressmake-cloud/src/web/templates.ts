@@ -1237,6 +1237,12 @@ body.pm-fs-open{position:fixed;inset:0;overflow:hidden;overscroll-behavior:none}
     height:100dvh;
     display:grid;
     grid-template-rows:auto minmax(0,1fr);
+    overscroll-behavior:none;
+    -webkit-user-select:none;
+    user-select:none;
+    -webkit-touch-callout:none;
+    -webkit-tap-highlight-color:transparent;
+    touch-action:manipulation;
   }
   .pm-play-nav{position:relative}
   .pm-play-nav-in{
@@ -1465,7 +1471,7 @@ function renderLayout(params: {
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1${params.playPage ? ", viewport-fit=cover" : ""}" />
+  <meta name="viewport" content="${params.playPage ? "width=device-width, initial-scale=1.0, maximum-scale=1.0, minimum-scale=1.0, user-scalable=no, viewport-fit=cover" : "width=device-width, initial-scale=1"}" />
   ${robotsTag}${extraHeadMeta}
   <title>${escapeHtmlText(params.title)}</title>
   <style>${SHARED_STYLES}${params.playPage ? PLAY_SHELL_STYLES : ""}</style>

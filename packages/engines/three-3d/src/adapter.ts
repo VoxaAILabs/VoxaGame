@@ -9,11 +9,13 @@ import {
   AssetsManifestSchema,
   LOCAL_PLAYABLE_PILOTS,
   LOCAL_PLAYABLE_PILOT_SKELETON_IDS,
+  MOBILE_ANTI_ZOOM_GUARD_JS,
   PersistedEditableDocumentSchema,
   STUDIO_ENGINE_CATALOG,
   DesignConstraintsSchema,
   GameConfigSchema,
   formatCreatorJsonFileSchemaHint,
+  hardenGameHtmlForMobilePlay,
   isLocalPlayablePilotSkeleton,
   isOfflineArtSourcePath,
   type BuiltArtifact,
@@ -742,6 +744,7 @@ export class Three3DEngineAdapter implements EngineAdapter {
         format: "esm",
         platform: "browser",
         target: ["es2022"],
+        banner: { js: MOBILE_ANTI_ZOOM_GUARD_JS },
         tsconfigRaw: {},
         nodePaths: [this.engineNodeModules],
         plugins: [
@@ -864,6 +867,7 @@ export class Three3DEngineAdapter implements EngineAdapter {
       const parsedEditableDoc = JSON.parse((await readVerifiedBuildSource(editableDocEntry)).toString("utf8")) as unknown;
       html = embedJsonInHtml(html, "pm-editable-document", parsedEditableDoc);
     }
+    html = hardenGameHtmlForMobilePlay(html, { includeInlineScript: false });
     const indexBytes = Buffer.from(html, "utf8");
     const indexDigest = sha256Hex(indexBytes);
     const generated = [

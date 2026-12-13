@@ -4064,7 +4064,7 @@ describe("PressMake Cloud Phase 2 (Worker 3A): stable projects, fail-closed, SSR
       expect(res.status).toBe(200);
       expect(res.headers.get("x-frame-options")).toBe("DENY");
       const html = await res.text();
-      expect(html).toContain('content="width=device-width, initial-scale=1, viewport-fit=cover"');
+      expect(html).toContain('content="width=device-width, initial-scale=1.0, maximum-scale=1.0, minimum-scale=1.0, user-scalable=no, viewport-fit=cover"');
       expect(html).toContain('<body class="pm-page-play">');
       expect(html).toContain('id="pm-play-stage"');
       expect(html).toContain('data-fullscreen-state="idle"');

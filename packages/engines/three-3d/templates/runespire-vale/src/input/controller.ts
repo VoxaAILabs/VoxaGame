@@ -91,6 +91,7 @@ export class RunespireInputController implements IInputController {
   private touchMoveStartX = 0;
   private touchMoveStartY = 0;
   private touchMoveDragging = false;
+  private lastTouchEndMs = 0;
   private attached = false;
 
   private readonly onKeyDownBound: (ev: KeyboardEvent) => void;
@@ -104,6 +105,10 @@ export class RunespireInputController implements IInputController {
   private readonly onMinimapPointerDownBound: (ev: PointerEvent) => void;
   private readonly onMinimapPointerMoveBound: (ev: PointerEvent) => void;
   private readonly onMinimapPointerUpBound: (ev: PointerEvent) => void;
+  private readonly onGesturePreventBound: (ev: Event) => void;
+  private readonly onDocMultiTouchBound: (ev: TouchEvent) => void;
+  private readonly onDocTouchEndBound: (ev: TouchEvent) => void;
+  private readonly onDocDblClickBound: (ev: MouseEvent) => void;
 
   constructor(options: RunespireInputControllerOptions = {}) {
     this.smartCast = options.smartCast ?? true;
@@ -122,6 +127,13 @@ export class RunespireInputController implements IInputController {
     this.onMinimapPointerDownBound = (ev) => this.handleMinimapPointerDown(ev);
     this.onMinimapPointerMoveBound = (ev) => this.handleMinimapPointerMove(ev);
     this.onMinimapPointerUpBound = (ev) => this.handleMinimapPointerUp(ev);
+
+    this.onGesturePreventBound = (ev) => {
+      if (ev.cancelable) ev.preventDefault();
+    };
+    this.onDocMultiTouchBound = (ev) => this.handleDocMultiTouch(ev);
+    this.onDocTouchEndBound = (ev) => this.handleDocTouchEnd(ev);
+    this.onDocDblClickBound = (ev) => this.handleDocDblClick(ev);
   }
 
   public attach(
@@ -146,6 +158,19 @@ export class RunespireInputController implements IInputController {
     window.addEventListener("pointercancel", this.onViewportPointerUpBound);
     viewportEl.addEventListener("contextmenu", this.onViewportContextMenuBound);
     viewportEl.addEventListener("wheel", this.onViewportWheelBound, { passive: false });
+
+    // Mobile anti-zoom guard: block iOS pinch gestures, multi-touch pinch zoom, and double-tap zoom
+    // while preserving PointerEvents dual-thumb joystick + skill/attack controls and modal scrolling.
+    document.addEventListener("gesturestart", this.onGesturePreventBound, { passive: false });
+    document.addEventListener("gesturechange", this.onGesturePreventBound, { passive: false });
+    document.addEventListener("gestureend", this.onGesturePreventBound, { passive: false });
+    window.addEventListener("gesturestart", this.onGesturePreventBound, { passive: false });
+    window.addEventListener("gesturechange", this.onGesturePreventBound, { passive: false });
+    window.addEventListener("gestureend", this.onGesturePreventBound, { passive: false });
+    document.addEventListener("touchstart", this.onDocMultiTouchBound, { passive: false });
+    document.addEventListener("touchmove", this.onDocMultiTouchBound, { passive: false });
+    document.addEventListener("touchend", this.onDocTouchEndBound, { passive: false });
+    document.addEventListener("dblclick", this.onDocDblClickBound, { passive: false });
   }
 
   public bindJoystick(joystick: VirtualJoystick | null): void {
@@ -315,8 +340,19 @@ export class RunespireInputController implements IInputController {
     window.removeEventListener("blur", this.onWindowBlurBound);
     window.removeEventListener("pointerup", this.onViewportPointerUpBound);
     window.removeEventListener("pointercancel", this.onViewportPointerUpBound);
+    document.removeEventListener("gesturestart", this.onGesturePreventBound);
+    document.removeEventListener("gesturechange", this.onGesturePreventBound);
+    document.removeEventListener("gestureend", this.onGesturePreventBound);
+    window.removeEventListener("gesturestart", this.onGesturePreventBound);
+    window.removeEventListener("gesturechange", this.onGesturePreventBound);
+    window.removeEventListener("gestureend", this.onGesturePreventBound);
+    document.removeEventListener("touchstart", this.onDocMultiTouchBound);
+    document.removeEventListener("touchmove", this.onDocMultiTouchBound);
+    document.removeEventListener("touchend", this.onDocTouchEndBound);
+    document.removeEventListener("dblclick", this.onDocDblClickBound);
     this.touchMovePointerId = null;
     this.touchMoveDragging = false;
+    this.lastTouchEndMs = 0;
 
     this.bindMinimap(null);
     this.cancelAiming();
@@ -358,6 +394,53 @@ export class RunespireInputController implements IInputController {
     if (!(target instanceof HTMLElement)) return false;
     const tag = target.tagName;
     return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target.isContentEditable;
+  }
+
+  private isInsideScrollableOverlay(target: EventTarget | null): boolean {
+    if (!(target instanceof Element)) return false;
+    return Boolean(
+      target.closest(
+        ".rs-modal-body, .rs-shop-catalog, .rs-team-table-wrap, .rs-lobby-roster, .rs-lobby-detail",
+      ),
+    );
+  }
+
+  private isCombatTouchSurface(target: EventTarget | null): boolean {
+    if (!(target instanceof Element)) return false;
+    if (this.isInsideScrollableOverlay(target) || target.closest(".rs-overlay-backdrop, .rs-lobby")) {
+      return false;
+    }
+    return Boolean(
+      target.closest(
+        "#stage-root, #game-canvas, .rs-joystick-zone, .rs-skill-wheel, .rs-minimap-canvas",
+      ),
+    );
+  }
+
+  private handleDocMultiTouch(ev: TouchEvent): void {
+    if (ev.touches.length >= 2 && ev.cancelable && !this.isInsideScrollableOverlay(ev.target)) {
+      ev.preventDefault();
+    }
+  }
+
+  private handleDocTouchEnd(ev: TouchEvent): void {
+    if (ev.touches.length > 0) return;
+    const now = performance.now();
+    if (
+      now - this.lastTouchEndMs <= 320 &&
+      ev.cancelable &&
+      !this.isTypingTarget(ev.target) &&
+      this.isCombatTouchSurface(ev.target)
+    ) {
+      ev.preventDefault();
+    }
+    this.lastTouchEndMs = now;
+  }
+
+  private handleDocDblClick(ev: MouseEvent): void {
+    if (ev.cancelable && !this.isTypingTarget(ev.target)) {
+      ev.preventDefault();
+    }
   }
 
   private handleKeyDown(ev: KeyboardEvent): void {
