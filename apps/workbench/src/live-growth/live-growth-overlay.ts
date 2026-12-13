@@ -1,3 +1,4 @@
+import { tr } from "../i18n/runtime-locale.js";
 import {
   formatAudioDurationLabel,
   formatModel3dMetrics,
@@ -259,7 +260,7 @@ export class LiveGrowthOverlay {
       swapBtn.className = "pm-lg-swap-btn";
       swapBtn.dataset.action = "apply-pending-candidate";
       swapBtn.dataset.candidateId = snap.pendingCandidate.candidateId;
-      swapBtn.textContent = "✨ 有新画面 · 点击切换";
+      swapBtn.textContent = tr("✨ 有新画面 · 点击切换", "✨ New Preview · Click to Switch");
       swapBtn.addEventListener("click", (ev) => {
         ev.stopPropagation();
         this.deps.onApplyPendingCandidate();
@@ -289,13 +290,13 @@ export class LiveGrowthOverlay {
     title.textContent =
       isBuilding && snap.statusMessage
         ? snap.statusMessage
-        : snap.latestBadgeLabel ?? "新画面可查看";
+        : snap.latestBadgeLabel ?? tr("新画面可查看", "New Preview Ready");
     copy.appendChild(title);
 
     if (isBuilding && snap.keepingLastGood) {
       const sub = document.createElement("span");
       sub.className = "pm-lg-pill-sub";
-      sub.textContent = "当前画面保持运行";
+      sub.textContent = tr("当前画面保持运行", "Current preview stays playable");
       copy.appendChild(sub);
     }
 
@@ -308,19 +309,19 @@ export class LiveGrowthOverlay {
       muteBtn.dataset.action = "toggle-mute";
       muteBtn.setAttribute("aria-pressed", String(snap.autoMuted));
       muteBtn.title = snap.autoMuted
-        ? "当前自动静音，点此实时开启游戏声音"
+        ? tr("当前自动静音，点此实时开启游戏声音", "Auto-muted — click to enable game audio")
         : snap.muteAwaitingGesture
-          ? "浏览器需要一次点击手势，请点一下游戏画面开启声音"
-          : "点击静音当前实时画面";
+          ? tr("浏览器需要一次点击手势，请点一下游戏画面开启声音", "Browser requires a click — click the game canvas to enable sound")
+          : tr("点击静音当前实时画面", "Click to mute live preview");
 
       muteBtn.appendChild(createSpeakerIcon(snap.autoMuted));
       const muteLabel = document.createElement("span");
       muteLabel.className = "pm-lg-mute-label";
       muteLabel.textContent = snap.autoMuted
-        ? "已静音 · 点此开启声音"
+        ? tr("已静音 · 点此开启声音", "Muted · Click to Unmute")
         : snap.muteAwaitingGesture
-          ? "点一下画面开启声音"
-          : "静音";
+          ? tr("点一下画面开启声音", "Click Canvas for Audio")
+          : tr("静音", "Mute");
       muteBtn.appendChild(muteLabel);
 
       muteBtn.addEventListener("click", (ev) => {
@@ -356,12 +357,12 @@ export class LiveGrowthOverlay {
     toggleBtn.setAttribute("aria-expanded", String(!snap.bubblesCollapsed));
 
     const toggleTitle = document.createElement("span");
-    toggleTitle.textContent = `实时动态 · ${items.length}`;
+    toggleTitle.textContent = tr(`实时动态 · ${items.length}`, `Live Feed · ${items.length}`);
     toggleBtn.appendChild(toggleTitle);
 
     const toggleChevron = document.createElement("span");
     toggleChevron.className = "pm-lg-bubbles-chevron";
-    toggleChevron.textContent = snap.bubblesCollapsed ? "展开" : "收起";
+    toggleChevron.textContent = snap.bubblesCollapsed ? tr("展开", "Expand") : tr("收起", "Collapse");
     toggleBtn.appendChild(toggleChevron);
 
     toggleBtn.addEventListener("click", (ev) => {
@@ -376,8 +377,8 @@ export class LiveGrowthOverlay {
       clearBtn.type = "button";
       clearBtn.className = "pm-lg-bubbles-clear";
       clearBtn.dataset.action = "clear-bubbles";
-      clearBtn.textContent = "清空";
-      clearBtn.title = "清空当前动态卡片";
+      clearBtn.textContent = tr("清空", "Clear");
+      clearBtn.title = tr("清空当前动态卡片", "Clear live feed cards");
       clearBtn.addEventListener("click", (ev) => {
         ev.stopPropagation();
         this.stopAudio();
@@ -417,7 +418,7 @@ export class LiveGrowthOverlay {
     dismissBtn.type = "button";
     dismissBtn.className = "pm-lg-bubble-dismiss";
     dismissBtn.dataset.action = "dismiss-bubble";
-    dismissBtn.setAttribute("aria-label", "关闭动态");
+    dismissBtn.setAttribute("aria-label", tr("关闭动态", "Dismiss card"));
     dismissBtn.textContent = "×";
     dismissBtn.addEventListener("click", (ev) => {
       ev.stopPropagation();
@@ -466,14 +467,14 @@ export class LiveGrowthOverlay {
     if (payload.kind === "vfx") {
       const safePalette = (payload.vfxSummary?.palette ?? []).filter((hex) => isSafeHexColor(hex)).slice(0, 6);
       const layerSubtitle = payload.vfxSummary
-        ? `${payload.vfxSummary.layerCount} 层特效${payload.subtitle ? ` · ${payload.subtitle}` : ""}`
+        ? `${tr(`${payload.vfxSummary.layerCount} 层特效`, `${payload.vfxSummary.layerCount} VFX layers`)}${payload.subtitle ? ` · ${payload.subtitle}` : ""}`
         : payload.subtitle;
       card.appendChild(this.buildBubbleTextBlock(payload.title, layerSubtitle));
 
       if (safePalette.length > 0) {
         const swatches = document.createElement("div");
         swatches.className = "pm-lg-vfx-swatches";
-        swatches.setAttribute("aria-label", "特效配色");
+        swatches.setAttribute("aria-label", tr("特效配色", "VFX Palette"));
         for (const hex of safePalette) {
           const dot = document.createElement("span");
           dot.className = "pm-lg-vfx-swatch";
@@ -500,11 +501,11 @@ export class LiveGrowthOverlay {
     audioBtn.dataset.action = "play-audio";
     audioBtn.dataset.audioState = isLoading ? "loading" : isPlaying ? "playing" : "idle";
     audioBtn.disabled = isLoading;
-    audioBtn.setAttribute("aria-label", isPlaying ? "暂停试听" : "试听音频");
+    audioBtn.setAttribute("aria-label", isPlaying ? tr("暂停试听", "Pause preview") : tr("试听音频", "Preview audio"));
     audioBtn.appendChild(createPlayPauseIcon(isPlaying));
 
     const btnText = document.createElement("span");
-    btnText.textContent = isLoading ? "加载…" : isPlaying ? "暂停" : "试听";
+    btnText.textContent = isLoading ? tr("加载…", "Loading…") : isPlaying ? tr("暂停", "Pause") : tr("试听", "Play");
     audioBtn.appendChild(btnText);
 
     audioBtn.addEventListener("click", (ev) => {
@@ -513,7 +514,7 @@ export class LiveGrowthOverlay {
     });
 
     const durationText = formatAudioDurationLabel(payload.durationSec);
-    const kindTag = payload.kind === "audio_music" ? "背景音乐" : "音效";
+    const kindTag = payload.kind === "audio_music" ? tr("背景音乐", "BGM") : tr("音效", "SFX");
     const subParts = [kindTag, durationText, payload.subtitle].filter(Boolean);
     row.appendChild(audioBtn);
     row.appendChild(this.buildBubbleTextBlock(payload.title, subParts.join(" · ")));

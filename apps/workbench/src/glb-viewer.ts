@@ -8,6 +8,7 @@
 
 import { MAX_MODEL3D_FILE_BYTES } from "@pressmake/protocol";
 import { readGlbTextureDimensions } from "./glb-texture-budget.js";
+import { tr } from "./i18n/runtime-locale.js";
 
 const GLB_MAGIC = 0x46546c67; // "glTF"
 const GLB_VERSION_2 = 2;
@@ -812,7 +813,10 @@ export function parseGlbTrianglesForViewer(
   if (triangles.length === 0 || !Number.isFinite(minX)) {
     if (sawDracoPrimitive || glbMetadataFromRoot(root).hasDraco) {
       throw new Error(
-        "当前预览模式无法显示这个压缩模型，请启用 3D 加速后重试。",
+        tr(
+          "当前预览模式无法显示这个压缩模型，请启用 3D 加速后重试。",
+          "This compressed model cannot be rendered in the current preview mode. Enable 3D acceleration and try again.",
+        ),
       );
     }
     throw new Error("GLB contains no renderable triangle geometry");

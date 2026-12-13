@@ -11,6 +11,7 @@ import {
   type BridgeProjectedStageObject,
   type PointEditFrameIdentity,
 } from "./bridge-client.js";
+import { tr } from "./i18n/runtime-locale.js";
 import { canonicalizeEditablePropSpec } from "./session/creator-session-client.js";
 import {
   computeScaledDimensions,
@@ -407,7 +408,7 @@ export function mapNormalizedRectToImageCrop(params: {
   const minY = Math.max(0, Math.ceil(contentTopPx));
   const maxX = Math.min(imgW, Math.floor(contentLeftPx + contentPxW));
   const maxY = Math.min(imgH, Math.floor(contentTopPx + contentPxH));
-  if (maxX <= minX || maxY <= minY) throw new Error("选中的画面不在截图范围内");
+  if (maxX <= minX || maxY <= minY) throw new Error(tr("选中的画面不在截图范围内", "Selected area is outside the captured frame"));
 
   const selLeftPx = contentLeftPx + clamp(params.normalizedRect.x, 0, 1) * contentPxW;
   const selTopPx = contentTopPx + clamp(params.normalizedRect.y, 0, 1) * contentPxH;
@@ -868,29 +869,32 @@ export function describePointEditAttachmentHint(input: {
         input.verifiedEntityBinding.stableObjectRef.label.trim() ||
         input.verifiedEntityBinding.entityId;
       const examples: string[] = [];
-      if (liveProps.some((spec) => spec.type === "color")) examples.push("改成红色");
-      if (liveProps.some((spec) => spec.key === "scale")) examples.push("放大一点");
+      if (liveProps.some((spec) => spec.type === "color")) examples.push(tr("改成红色", "make it red"));
+      if (liveProps.some((spec) => spec.key === "scale")) examples.push(tr("放大一点", "make it bigger"));
       return {
         mode: "direct_entity",
-        chipLabel: `已点中「${label}」· 可直接调整`,
-        placeholder: `已点中物体「${label}」，可以直接调整${examples.length ? `（如${examples.join("、")}）` : ""}`,
-        statusSummary: "已点中物体，可以直接调整",
+        chipLabel: tr(`已点中「${label}」· 可直接调整`, `Selected "${label}" · Direct edit ready`),
+        placeholder: tr(
+          `已点中物体「${label}」，可以直接调整${examples.length ? `（如${examples.join("、")}）` : ""}`,
+          `Selected "${label}" — describe direct edits${examples.length ? ` (e.g., ${examples.join(", ")})` : ""}`,
+        ),
+        statusSummary: tr("已点中物体，可以直接调整", "Object selected — ready for direct edits"),
       };
     }
     if (stageDeclared && input.synchronizing) {
       return {
         mode: "synchronizing",
-        chipLabel: "正在确认点选对象",
-        placeholder: "正在同步对象的可编辑属性，可以先输入想改的内容",
-        statusSummary: "正在确认点选对象",
+        chipLabel: tr("正在确认点选对象", "Confirming selected object"),
+        placeholder: tr("正在同步对象的可编辑属性，可以先输入想改的内容", "Syncing editable properties — you can type your change now"),
+        statusSummary: tr("正在确认点选对象", "Confirming selected object"),
       };
     }
   }
   return {
     mode: "pixel_reference",
-    chipLabel: "这是一张位置参考图",
-    placeholder: "这是一张位置参考图，描述想改的内容后会交给 AI 处理",
-    statusSummary: "这是一张位置参考图",
+    chipLabel: tr("这是一张位置参考图", "Position reference snapshot"),
+    placeholder: tr("这是一张位置参考图，描述想改的内容后会交给 AI 处理", "Position reference snapshot — describe what to change for AI"),
+    statusSummary: tr("这是一张位置参考图", "Position reference snapshot"),
   };
 }
 
@@ -1278,10 +1282,10 @@ export function isPointEditSampleStale(
   current: { readonly projectSessionId: string | null; readonly currentDigestHex: string | null },
 ): { stale: false } | { stale: true; reason: string } {
   if (current.projectSessionId !== sample.projectSessionId) {
-    return { stale: true, reason: "圈选的区域属于其他项目，请重新选取。" };
+    return { stale: true, reason: tr("圈选的区域属于其他项目，请重新选取。", "Selection belongs to another project. Please select again.") };
   }
   if (!sample.artifactDigestHex || sample.artifactDigestHex !== current.currentDigestHex) {
-    return { stale: true, reason: "圈选的画面已更新或尚未保存，请在当前版本重新选取。" };
+    return { stale: true, reason: tr("圈选的画面已更新或尚未保存，请在当前版本重新选取。", "The selected frame has changed or is unsaved. Please select again on the current version.") };
   }
   return { stale: false };
 }
@@ -1438,7 +1442,7 @@ export function createStagePointEditController(
 
   function rejectStale(expectedSeq: number): void {
     if (expectedSeq !== sessionSeq) return;
-    cancel({ toastMessage: "画面或项目已变化，请重新选取。" });
+    cancel({ toastMessage: tr("画面或项目已变化，请重新选取。", "Stage or project changed. Please select again.") });
   }
 
   function isSelectionCurrent(current: ActivePointEditSession): boolean {
@@ -1468,7 +1472,7 @@ export function createStagePointEditController(
     deps.toggleButton.classList.add("active");
     deps.toggleButton.setAttribute("aria-pressed", "true");
     deps.onActiveChange?.(true);
-    deps.hintText.textContent = "正在截取游戏画面…";
+    deps.hintText.textContent = tr("正在截取游戏画面…", "Capturing game frame…");
     deps.overlay.classList.remove("hidden");
     deps.overlay.focus({ preventScroll: true });
 
@@ -1495,7 +1499,7 @@ export function createStagePointEditController(
       const y = Math.max(contentRect.top, overlayRect.top);
       const width = Math.min(contentRect.left + contentRect.width, overlayRect.left + overlayRect.width) - x;
       const height = Math.min(contentRect.top + contentRect.height, overlayRect.top + overlayRect.height) - y;
-      if (width < 2 || height < 2) throw new Error("游戏画面不可见");
+      if (width < 2 || height < 2) throw new Error(tr("游戏画面不可见", "Game stage is not visible"));
 
       // Hide only Workbench elements in the stage while the compositor takes its snapshot.
       deps.stageFrameBox.classList.add("point-edit-capturing");
@@ -1514,7 +1518,7 @@ export function createStagePointEditController(
       const objectListIncomplete = (before && !hasCompleteStageObjectList(before)) || (after && !hasCompleteStageObjectList(after));
       const projection = before && after && matchesStablePointEditProjection(after, before) ? after : null;
       const projectionChangedDuringCapture = Boolean(before && after && !projection && !objectListIncomplete);
-      if (!capture.dataUrl || !capture.boundsCss) throw new Error("无法截取当前游戏画面");
+      if (!capture.dataUrl || !capture.boundsCss) throw new Error(tr("无法截取当前游戏画面", "Could not capture current game frame"));
       const bounds = capture.boundsCss;
       const captureRect = { left: bounds.x, top: bounds.y, width: bounds.width, height: bounds.height };
       const baseImage = await loadImageFn(capture.dataUrl);
@@ -1523,7 +1527,7 @@ export function createStagePointEditController(
         return false;
       }
       const imagePx = resolveImageDimensions(baseImage as AnnotatorImageSource);
-      if (imagePx.width <= 0 || imagePx.height <= 0) throw new Error("游戏截图尺寸无效");
+      if (imagePx.width <= 0 || imagePx.height <= 0) throw new Error(tr("游戏截图尺寸无效", "Invalid screenshot dimensions"));
 
       deps.frameCanvas.width = imagePx.width;
       deps.frameCanvas.height = imagePx.height;
@@ -1532,7 +1536,7 @@ export function createStagePointEditController(
       deps.frameCanvas.style.width = `${captureRect.width}px`;
       deps.frameCanvas.style.height = `${captureRect.height}px`;
       const ctx = deps.frameCanvas.getContext("2d");
-      if (!ctx) throw new Error("无法显示游戏截图");
+      if (!ctx) throw new Error(tr("无法显示游戏截图", "Could not render screenshot"));
       ctx.drawImage(baseImage as CanvasImageSource, 0, 0, imagePx.width, imagePx.height);
 
       session = {
@@ -1559,17 +1563,20 @@ export function createStagePointEditController(
         ),
       );
       if (projectionChangedDuringCapture) {
-        deps.hintText.textContent = "截取时画面已变化：拖框可附上位置参考图，点选物体请重新截取 · Esc 取消";
+        deps.hintText.textContent = tr(
+          "截取时画面已变化：拖框可附上位置参考图，点选物体请重新截取 · Esc 取消",
+          "Frame changed during capture: drag to attach a reference box, or recapture to click an object · Esc to cancel",
+        );
       } else {
         deps.hintText.textContent = hasEditableTargets
-          ? "单击想调整的物体，或拖框附上位置参考图 · Esc 取消"
+          ? tr("单击想调整的物体，或拖框附上位置参考图 · Esc 取消", "Click an object to edit, or drag a box as a reference · Esc to cancel")
           : objectListIncomplete
-            ? "当前画面无法确认点选目标：单击或拖框将作为位置参考图 · Esc 取消"
-            : "当前画面未声明可点改物体：单击或拖框将作为位置参考图 · Esc 取消";
+            ? tr("当前画面无法确认点选目标：单击或拖框将作为位置参考图 · Esc 取消", "Selectable objects unavailable: click or drag to attach a position reference · Esc to cancel")
+            : tr("当前画面未声明可点改物体：单击或拖框将作为位置参考图 · Esc 取消", "No direct-edit objects declared: click or drag to attach a position reference · Esc to cancel");
       }
       return true;
     } catch {
-      if (seq === sessionSeq) cancel({ toastMessage: "未能截取当前游戏画面，请重试。" });
+      if (seq === sessionSeq) cancel({ toastMessage: tr("未能截取当前游戏画面，请重试。", "Could not capture game frame. Please try again.") });
       return false;
     }
   }
@@ -1699,7 +1706,10 @@ export function createStagePointEditController(
     } catch (err) {
       cancel({
         restoreFocus: true,
-        toastMessage: `裁剪选中区域失败：${err instanceof Error ? err.message : "请重试"}`,
+        toastMessage: tr(
+          `裁剪选中区域失败：${err instanceof Error ? err.message : "请重试"}`,
+          `Failed to crop selection: ${err instanceof Error ? err.message : "Please try again"}`,
+        ),
       });
       return;
     }

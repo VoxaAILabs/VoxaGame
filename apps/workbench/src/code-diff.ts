@@ -2,6 +2,7 @@ import type { RevisionCodeDiff } from "@pressmake/protocol";
 import type { WorkbenchAppContext } from "./app-context.js";
 import { CodeEditorController } from "./code-editor.js";
 import { RevisionEvidenceCache, evidenceFrameLabel, evidenceFrameViewport } from "./evidence.js";
+import { tr } from "./i18n/runtime-locale.js";
 import { formatBytes, makeTurnToken } from "./state.js";
 import type {
   RevisionDiffSummary,
@@ -54,8 +55,10 @@ export function createCodeDiff(context: CodeDiffContext) {
       parent: dom.codeEditorHost,
       theme: shellState.theme,
       readOnly: true,
-      placeholder:
+      placeholder: tr(
         "在左侧点击任意源码文件即可查看或手工编辑（Cmd/Ctrl+S 触发自动构建与双视口试玩门禁，Cmd/Ctrl+F 查找，绝不破坏当前可玩版本）…",
+        "Click any source file on the left to inspect or edit (Cmd/Ctrl+S builds and verifies on desktop + touch without breaking the current playable version; Cmd/Ctrl+F to find)…",
+      ),
       onChange: (value) => {
         const draft = selectedCodeDraft();
         if (!draft || codeEditor?.isReadOnly()) return;
@@ -128,13 +131,20 @@ export function createCodeDiff(context: CodeDiffContext) {
     const versionConflict = Boolean(dirty && snap && draft && !isDraftBoundToSnapshot(draft, snap));
     const diskConflict = Boolean(dirty && draft?.diskChanged);
     if (localState.codeLoading) {
-      dom.codeActivePath.textContent = localState.codeLoadingPath ? `正在读取 ${localState.codeLoadingPath}…` : "正在扫描源码…";
+      dom.codeActivePath.textContent = localState.codeLoadingPath
+        ? tr(`正在读取 ${localState.codeLoadingPath}…`, `Loading ${localState.codeLoadingPath}…`)
+        : tr("正在扫描源码…", "Scanning source files…");
     } else {
-      dom.codeActivePath.textContent = localState.codeSelectedPath ?? "请选择左侧源码文件";
+      dom.codeActivePath.textContent = localState.codeSelectedPath ?? tr("请选择左侧源码文件", "Select a source file on the left");
     }
     dom.codeDirtyBadge.textContent = versionConflict
-      ? `版本冲突：草稿基于 ${draft?.revision === null ? "草稿" : `v${draft?.revision}`}，请复制修改后还原文件`
-      : diskConflict ? "文件已在磁盘上变更，请复制修改后还原文件" : "未保存";
+      ? tr(
+          `版本冲突：草稿基于 ${draft?.revision === null ? "草稿" : `v${draft?.revision}`}，请复制修改后还原文件`,
+          `Version conflict: draft based on ${draft?.revision === null ? "draft" : `v${draft?.revision}`}. Copy your edits and revert the file.`,
+        )
+      : diskConflict
+        ? tr("文件已在磁盘上变更，请复制修改后还原文件", "File changed on disk. Copy your edits and revert the file.")
+        : tr("未保存", "Unsaved");
     dom.codeDirtyBadge.classList.toggle("hidden", !dirty);
     dom.btnCodeFind.disabled = !draft || localState.codeLoading;
     dom.btnExportSourceZip.disabled = !context.exporter.getExportTarget();
@@ -143,7 +153,7 @@ export function createCodeDiff(context: CodeDiffContext) {
     const buildingDraft = Boolean(snap && buildingDraftSession === snap.projectSessionId);
     dom.btnCodePreview.disabled = !desktop.startDraftPreview || !desktop.stopDraftPreview ||
       (!buildingDraft && (!canEdit || !snap || getCodeDraftEdits(snap) === null));
-    dom.btnCodePreview.textContent = buildingDraft ? "取消草稿构建" : "预览草稿";
+    dom.btnCodePreview.textContent = buildingDraft ? tr("取消草稿构建", "Cancel Draft Build") : tr("预览草稿", "Preview Draft");
 
     const content = draft?.content.replace(/\r\n?/g, "\n") ?? "";
     if (codeEditor) {
@@ -152,8 +162,8 @@ export function createCodeDiff(context: CodeDiffContext) {
         owner: JSON.stringify([snap.project.projectId, snap.workspaceDir, snap.projectSessionId]),
       } : undefined);
       dom.codeLangBadge.textContent = localState.codeSelectedPath
-        ? `${codeEditor.getLanguageLabel()}${!draft || !canEdit ? " · 只读" : ""}`
-        : "未选择文件";
+        ? `${codeEditor.getLanguageLabel()}${!draft || !canEdit ? tr(" · 只读", " · Read-only") : ""}`
+        : tr("未选择文件", "No file selected");
     }
   }
 
@@ -194,7 +204,7 @@ export function createCodeDiff(context: CodeDiffContext) {
       const draft = localState.codeDrafts.get(relPath);
       if (draft && isDirtyCodeDraft(draft)) draft.diskChanged = true;
       else localState.codeDrafts.delete(relPath);
-      shell.showToast(`读取源码失败：${err instanceof Error ? err.message : String(err)}`, 3600);
+      shell.showToast(tr(`读取源码失败：${err instanceof Error ? err.message : String(err)}`, `Failed to read file: ${err instanceof Error ? err.message : String(err)}`), 3600);
     } finally {
       if (isCurrent()) {
         localState.codeLoading = false;
@@ -211,7 +221,9 @@ export function createCodeDiff(context: CodeDiffContext) {
       const empty = document.createElement("div");
       empty.className = "agent-muted";
       empty.style.padding = "8px";
-      empty.textContent = projectState.snapshot ? "未找到可编辑源码文件。" : "打开项目后显示源码目录。";
+      empty.textContent = projectState.snapshot
+        ? tr("未找到可编辑源码文件。", "No editable source files found.")
+        : tr("打开项目后显示源码目录。", "Open a project to browse source files.");
       dom.codeFileTree.appendChild(empty);
       return;
     }
@@ -262,7 +274,7 @@ export function createCodeDiff(context: CodeDiffContext) {
             }
           }
           renderCodeFileTree();
-          shell.showToast(`当前工作区没有可打开的文件：${requestedPath}`);
+          shell.showToast(tr(`当前工作区没有可打开的文件：${requestedPath}`, `File not found in workspace: ${requestedPath}`));
           return;
         }
         await openCodeFile(requestedPath);
@@ -282,7 +294,7 @@ export function createCodeDiff(context: CodeDiffContext) {
       }
     } catch (err) {
       if (!isCurrent()) return;
-      shell.showToast(`扫描项目文件失败：${err instanceof Error ? err.message : String(err)}`);
+      shell.showToast(tr(`扫描项目文件失败：${err instanceof Error ? err.message : String(err)}`, `Failed to scan project files: ${err instanceof Error ? err.message : String(err)}`));
     } finally {
       if (isCurrent()) {
         localState.codeLoading = false;
@@ -302,7 +314,7 @@ export function createCodeDiff(context: CodeDiffContext) {
     const turnToken = makeTurnToken("manual");
     turnState.isMutatingTurn = true;
     turnState.activeTurnToken = turnToken;
-    turnState.activeTurnPhase = `校验手工编辑 (${targetPath})`;
+    turnState.activeTurnPhase = tr(`校验手工编辑 (${targetPath})`, `Verifying manual edit (${targetPath})`);
     shell.updateStatusChrome();
 
     try {
@@ -326,23 +338,32 @@ export function createCodeDiff(context: CodeDiffContext) {
         renderVersionPopover();
         context.stream.renderStream();
         if (res.workspaceSyncPending || shell.isSyncPendingSnapshot(latest)) {
-          context.stream.addNote("agent", `v${res.revision.revision} 已写入账本，重新打开项目可恢复工作区同步。`);
-          shell.showToast("版本已保存，工作区待恢复同步", 4200);
+          context.stream.addNote("agent", tr(
+            `v${res.revision.revision} 已写入账本，重新打开项目可恢复工作区同步。`,
+            `v${res.revision.revision} was committed to the ledger. Reopen the project to restore workspace sync.`,
+          ));
+          shell.showToast(tr("版本已保存，工作区待恢复同步", "Version saved; workspace sync recovery pending"), 4200);
         } else {
-          context.stream.addNote("agent", `手工编辑 ${targetPath} 已通过自动试玩检查并保存为 v${res.revision.revision}。`);
+          context.stream.addNote("agent", tr(
+            `手工编辑 ${targetPath} 已通过自动试玩检查并保存为 v${res.revision.revision}。`,
+            `Manual edit to ${targetPath} passed playtest verification and was saved as v${res.revision.revision}.`,
+          ));
           await context.preview.mountPreviewRevision({ revision: res.revision.revision, captureFreeze: true });
-          shell.showToast(`已保存为 v${res.revision.revision}`);
+          shell.showToast(tr(`已保存为 v${res.revision.revision}`, `Saved as v${res.revision.revision}`));
         }
       } else {
-        context.stream.addNote("agent", `手工编辑未通过检查，已安全保留当前可玩版本：${res.errorMessage ?? "验证失败"}`, {
-          subtext: "代码草稿已保留。",
+        context.stream.addNote("agent", tr(
+          `手工编辑未通过检查，已安全保留当前可玩版本：${res.errorMessage ?? "验证失败"}`,
+          `Manual edit did not pass verification. Current playable version kept intact: ${res.errorMessage ?? "Verification failed"}`,
+        ), {
+          subtext: tr("代码草稿已保留。", "Code draft preserved."),
           ...(res.failedDiagnosis ? { failedDiagnosis: res.failedDiagnosis } : {}),
         });
-        shell.showToast(`校验未通过：${res.errorMessage ?? "请检查代码"}`, 4200);
+        shell.showToast(tr(`校验未通过：${res.errorMessage ?? "请检查代码"}`, `Verification failed: ${res.errorMessage ?? "Check your code"}`), 4200);
       }
     } catch (err) {
       if (projectState.snapshot?.projectSessionId === draft.projectSessionId) {
-        shell.showToast(`保存失败：${err instanceof Error ? err.message : String(err)}`, 4200);
+        shell.showToast(tr(`保存失败：${err instanceof Error ? err.message : String(err)}`, `Save failed: ${err instanceof Error ? err.message : String(err)}`), 4200);
       }
     } finally {
       if (turnState.activeTurnToken === turnToken) {
@@ -374,8 +395,11 @@ export function createCodeDiff(context: CodeDiffContext) {
     const countSpan = document.createElement("span");
     countSpan.textContent =
       fileDiff.filesChanged === 0
-        ? "无文件级内容变更"
-        : `${fileDiff.filesChanged} 个文件变更${fileDiff.truncatedFiles ? `（展示前 ${fileDiff.files.length} 个）` : ""}`;
+        ? tr("无文件级内容变更", "No file content changes")
+        : tr(
+            `${fileDiff.filesChanged} 个文件变更${fileDiff.truncatedFiles ? `（展示前 ${fileDiff.files.length} 个）` : ""}`,
+            `${fileDiff.filesChanged} file${fileDiff.filesChanged === 1 ? "" : "s"} changed${fileDiff.truncatedFiles ? ` (showing first ${fileDiff.files.length})` : ""}`,
+          );
     const statSpan = document.createElement("span");
     statSpan.className = "code-diff-file-stats";
     const addBadge = document.createElement("span");
@@ -391,7 +415,10 @@ export function createCodeDiff(context: CodeDiffContext) {
     if (fileDiff.files.length === 0) {
       const empty = document.createElement("div");
       empty.className = "code-diff-note";
-      empty.textContent = "两个版本之间的源码文件内容完全一致（可能是仅元信息重建或相同快照）。";
+      empty.textContent = tr(
+        "两个版本之间的源码文件内容完全一致（可能是仅元信息重建或相同快照）。",
+        "Source files are identical between these two versions (metadata-only rebuild or identical snapshot).",
+      );
       wrap.appendChild(empty);
       return wrap;
     }
@@ -407,7 +434,11 @@ export function createCodeDiff(context: CodeDiffContext) {
       const badge = document.createElement("span");
       badge.className = `code-diff-badge is-${file.status}`;
       badge.textContent =
-        file.status === "added" ? "新增" : file.status === "deleted" ? "删除" : "修改";
+        file.status === "added"
+          ? tr("新增", "Added")
+          : file.status === "deleted"
+            ? tr("删除", "Deleted")
+            : tr("修改", "Modified");
 
       const pathEl = document.createElement("code");
       pathEl.className = "code-diff-path";
@@ -417,7 +448,7 @@ export function createCodeDiff(context: CodeDiffContext) {
       const stats = document.createElement("span");
       stats.className = "code-diff-file-stats";
       if (file.isBinary) {
-        stats.textContent = `二进制 · ${formatBytes(file.oldBytes)} → ${formatBytes(file.newBytes)}`;
+        stats.textContent = `${tr("二进制", "Binary")} · ${formatBytes(file.oldBytes)} → ${formatBytes(file.newBytes)}`;
       } else {
         const a = document.createElement("span");
         a.className = "rev-diff-stat-add";
@@ -429,7 +460,7 @@ export function createCodeDiff(context: CodeDiffContext) {
         if (file.truncated) {
           const trunc = document.createElement("span");
           trunc.className = "agent-muted";
-          trunc.textContent = file.approximate ? "近似差异 · 已截断" : "已截断";
+          trunc.textContent = file.approximate ? tr("近似差异 · 已截断", "Approx diff · Truncated") : tr("已截断", "Truncated");
           stats.appendChild(trunc);
         }
       }
@@ -440,7 +471,7 @@ export function createCodeDiff(context: CodeDiffContext) {
         const openBtn = document.createElement("button");
         openBtn.type = "button";
         openBtn.className = "outline-btn code-diff-open-btn";
-        openBtn.textContent = targetRev === snap.pointers.previewRev ? "在代码页打开" : "打开当前工作区副本";
+        openBtn.textContent = targetRev === snap.pointers.previewRev ? tr("在代码页打开", "Open in Code") : tr("打开当前工作区副本", "Open Workspace Copy");
         openBtn.addEventListener("click", (ev) => {
           ev.preventDefault();
           ev.stopPropagation();
@@ -453,14 +484,17 @@ export function createCodeDiff(context: CodeDiffContext) {
       if (file.isBinary) {
         const note = document.createElement("div");
         note.className = "code-diff-note";
-        note.textContent = `二进制资产文件变更（${formatBytes(file.oldBytes)} → ${formatBytes(file.newBytes)}），请前往「素材」页预览。`;
+        note.textContent = tr(
+          `二进制资产文件变更（${formatBytes(file.oldBytes)} → ${formatBytes(file.newBytes)}），请前往「素材」页预览。`,
+          `Binary asset changed (${formatBytes(file.oldBytes)} → ${formatBytes(file.newBytes)}). Preview it in the Assets tab.`,
+        );
         details.appendChild(note);
       } else if (file.lines.length === 0) {
         const note = document.createElement("div");
         note.className = "code-diff-note";
         note.textContent = file.truncated
-          ? "超过差异展示上限，可在代码页查看当前工作区文件。"
-          : "（无可显示的文本差异行）";
+          ? tr("超过差异展示上限，可在代码页查看当前工作区文件。", "Diff exceeds display limit. View the current file in the Code tab.")
+          : tr("（无可显示的文本差异行）", "(No displayable text diff lines)");
         details.appendChild(note);
       } else {
         const table = document.createElement("div");
@@ -486,7 +520,7 @@ export function createCodeDiff(context: CodeDiffContext) {
             if (line.noNewlineAtEnd) {
               const marker = document.createElement("span");
               marker.className = "agent-muted";
-              marker.textContent = "\n\\ 文件末尾无换行";
+              marker.textContent = tr("\n\\ 文件末尾无换行", "\n\\ No newline at end of file");
               text.appendChild(marker);
             }
             row.append(oldLn, newLn, sign, text);
@@ -549,7 +583,7 @@ export function createCodeDiff(context: CodeDiffContext) {
     } catch (err) {
       if (projectState.snapshot?.projectSessionId !== origSessionId) return;
       localState.openDiffRevs.delete(revNum);
-      shell.showToast(`加载 v${revNum} 文件变更失败：${err instanceof Error ? err.message : String(err)}`, 3600);
+      shell.showToast(tr(`加载 v${revNum} 文件变更失败：${err instanceof Error ? err.message : String(err)}`, `Failed to load v${revNum} file diff: ${err instanceof Error ? err.message : String(err)}`), 3600);
     } finally {
       if (projectState.snapshot?.projectSessionId === origSessionId) context.stream.renderStream();
     }
@@ -582,7 +616,7 @@ export function createCodeDiff(context: CodeDiffContext) {
     dom.diffFromSelect.innerHTML = "";
     const autoOpt = document.createElement("option");
     autoOpt.value = "";
-    autoOpt.textContent = "自动（上一版）";
+    autoOpt.textContent = tr("自动（上一版）", "Auto (previous)");
     dom.diffFromSelect.appendChild(autoOpt);
     for (const rev of [...revisions].reverse()) {
       const opt = document.createElement("option");
@@ -596,7 +630,7 @@ export function createCodeDiff(context: CodeDiffContext) {
     for (const rev of [...revisions].reverse()) {
       const opt = document.createElement("option");
       opt.value = String(rev.revision);
-      opt.textContent = `v${rev.revision}${rev.revision === snap.pointers.previewRev ? "（当前）" : ""}`;
+      opt.textContent = `v${rev.revision}${rev.revision === snap.pointers.previewRev ? tr("（当前）", " (Current)") : ""}`;
       dom.diffToSelect.appendChild(opt);
     }
     dom.diffToSelect.value = String(targetRev);
@@ -619,10 +653,10 @@ export function createCodeDiff(context: CodeDiffContext) {
     syncDiffRevisionSelectors();
 
     if (!snap || defaultRev === null) {
-      dom.diffHeading.textContent = "改动明细";
-      dom.diffMeta.textContent = "对比任意两个已验证版本的代码、参数和素材变化";
+      dom.diffHeading.textContent = tr("改动明细", "Change Details");
+      dom.diffMeta.textContent = tr("对比任意两个已验证版本的代码、参数和素材变化", "Compare code, tuning, and asset changes between any two verified versions");
       dom.diffStatsPill.textContent = "";
-      dom.diffBody.textContent = "尚未挂载已验证版本，等待 v1 验收完成并挂载后即可查看差异。";
+      dom.diffBody.textContent = tr("尚未挂载已验证版本，等待 v1 验收完成并挂载后即可查看差异。", "No verified version mounted yet. Diff will appear once v1 is verified and mounted.");
       return;
     }
 
@@ -638,9 +672,9 @@ export function createCodeDiff(context: CodeDiffContext) {
 
     const expectedSessionId = snap.projectSessionId;
     dom.diffHeading.textContent = compareToRev
-      ? `v${compareToRev} → v${revNum} 代码与参数变更`
-      : `v${revNum} 变更明细`;
-    dom.diffBody.textContent = "正在对比两个版本的画面、参数与代码变化…";
+      ? tr(`v${compareToRev} → v${revNum} 代码与参数变更`, `v${compareToRev} → v${revNum} Code & Parameter Changes`)
+      : tr(`v${revNum} 变更明细`, `v${revNum} Change Details`);
+    dom.diffBody.textContent = tr("正在对比两个版本的画面、参数与代码变化…", "Comparing visuals, parameters, and code between versions…");
     try {
       const summary = await fetchRevisionSummaryCached(revNum, compareToRev);
       // Guard against stale async responses after project switch or newer revision mount!
@@ -653,8 +687,14 @@ export function createCodeDiff(context: CodeDiffContext) {
       }
 
       dom.diffMeta.textContent = summary.previousRevision
-        ? `对比 v${summary.previousRevision.revision} → v${summary.revision.revision} · 产物 ${summary.revision.artifactDigestLabel} · ${summary.revision.summary}`
-        : `初始版本 v${summary.revision.revision} · 产物 ${summary.revision.artifactDigestLabel} · ${summary.revision.summary}`;
+        ? tr(
+            `对比 v${summary.previousRevision.revision} → v${summary.revision.revision} · 产物 ${summary.revision.artifactDigestLabel} · ${summary.revision.summary}`,
+            `Compare v${summary.previousRevision.revision} → v${summary.revision.revision} · Artifact ${summary.revision.artifactDigestLabel} · ${summary.revision.summary}`,
+          )
+        : tr(
+            `初始版本 v${summary.revision.revision} · 产物 ${summary.revision.artifactDigestLabel} · ${summary.revision.summary}`,
+            `Initial version v${summary.revision.revision} · Artifact ${summary.revision.artifactDigestLabel} · ${summary.revision.summary}`,
+          );
 
       void refreshDiffEvidenceFilmstrip(
         snap,
@@ -665,7 +705,7 @@ export function createCodeDiff(context: CodeDiffContext) {
       dom.diffStatsPill.innerHTML = "";
       if (summary.fileDiff) {
         const fTxt = document.createElement("span");
-        fTxt.textContent = `${summary.fileDiff.filesChanged} 文件`;
+        fTxt.textContent = tr(`${summary.fileDiff.filesChanged} 文件`, `${summary.fileDiff.filesChanged} files`);
         const aTxt = document.createElement("span");
         aTxt.className = "rev-diff-stat-add";
         aTxt.textContent = `+${summary.fileDiff.totalAdded}`;
@@ -685,7 +725,7 @@ export function createCodeDiff(context: CodeDiffContext) {
       metaDetails.className = "diff-meta-details";
       metaDetails.open = !summary.fileDiff || summary.fileDiff.filesChanged === 0;
       const metaSum = document.createElement("summary");
-      metaSum.textContent = "展开手感参数（src/config.json）与素材槽摘要";
+      metaSum.textContent = tr("展开手感参数（src/config.json）与素材槽摘要", "Expand tuning parameters (src/config.json) & asset slot summary");
       metaDetails.appendChild(metaSum);
 
       const header = document.createElement("div");
@@ -743,7 +783,7 @@ export function createCodeDiff(context: CodeDiffContext) {
         const note = document.createElement("div");
         note.style.marginTop = "6px";
         note.style.color = "var(--pm-text-3)";
-        note.textContent = "（两个版本之间无配置字段或源码文件差异）";
+        note.textContent = tr("（两个版本之间无配置字段或源码文件差异）", "(No config or source file differences between these versions)");
         metaDetails.appendChild(note);
       }
       dom.diffBody.appendChild(metaDetails);
@@ -753,7 +793,10 @@ export function createCodeDiff(context: CodeDiffContext) {
       dom.diffBody.innerHTML = "";
       const errNode = document.createElement("div");
       errNode.className = "diff-del";
-      errNode.textContent = `读取 v${revNum} 差异失败（CAS 快照不可读或损坏）：${err instanceof Error ? err.message : String(err)}`;
+      errNode.textContent = tr(
+        `读取 v${revNum} 差异失败（CAS 快照不可读或损坏）：${err instanceof Error ? err.message : String(err)}`,
+        `Failed to load v${revNum} diff (CAS snapshot unreadable or corrupted): ${err instanceof Error ? err.message : String(err)}`,
+      );
       dom.diffBody.appendChild(errNode);
     }
   }
@@ -790,14 +833,14 @@ export function createCodeDiff(context: CodeDiffContext) {
     const expectedSessionId = snap.projectSessionId;
     const targets: Array<{ rev: number; roleLabel: string }> = [];
     if (fromRev !== null && fromRev !== toRev) {
-      targets.push({ rev: fromRev, roleLabel: `基准 v${fromRev}` });
-      targets.push({ rev: toRev, roleLabel: `目标 v${toRev}` });
+      targets.push({ rev: fromRev, roleLabel: tr(`基准 v${fromRev}`, `Base v${fromRev}`) });
+      targets.push({ rev: toRev, roleLabel: tr(`目标 v${toRev}`, `Target v${toRev}`) });
     } else {
-      targets.push({ rev: toRev, roleLabel: `版本 v${toRev}` });
+      targets.push({ rev: toRev, roleLabel: tr(`版本 v${toRev}`, `Version v${toRev}`) });
     }
 
     dom.diffFilmstripSection.classList.remove("hidden");
-    dom.diffFilmstripMeta.textContent = "正在加载双端验收关键帧…";
+    dom.diffFilmstripMeta.textContent = tr("正在加载双端验收关键帧…", "Loading desktop & touch verification frames…");
     dom.diffFilmstripGrid.replaceChildren();
 
     const results = await Promise.all(
@@ -816,8 +859,8 @@ export function createCodeDiff(context: CodeDiffContext) {
 
     dom.diffFilmstripMeta.textContent =
       targets.length === 2
-        ? `对比 v${fromRev} ↔ v${toRev} 自动试玩帧 · 点击任意缩略图放大检视`
-        : `v${toRev} 自动试玩帧 · 点击任意缩略图放大检视`;
+        ? tr(`对比 v${fromRev} ↔ v${toRev} 自动试玩帧 · 点击任意缩略图放大检视`, `Compare v${fromRev} ↔ v${toRev} playtest frames · Click any thumbnail to inspect`)
+        : tr(`v${toRev} 自动试玩帧 · 点击任意缩略图放大检视`, `v${toRev} playtest frames · Click any thumbnail to inspect`);
     dom.diffFilmstripGrid.replaceChildren();
 
     for (const item of results) {
@@ -833,13 +876,13 @@ export function createCodeDiff(context: CodeDiffContext) {
         const assertions = ev.assertions ?? [];
         const passed = assertions.filter((a) => a.passed).length;
         pill.className = `diff-filmstrip-pill ${ev.promotable ? "ok" : "fail"}`;
-        pill.textContent = `${ev.promotable ? "验收通过" : "门禁未通过"} ${passed}/${assertions.length}`;
+        pill.textContent = `${ev.promotable ? tr("验收通过", "Passed") : tr("门禁未通过", "Gate Failed")} ${passed}/${assertions.length}`;
         if (ev.promotable && assertions.some((a) => !a.mandatory && !a.passed)) {
-          pill.title = "含未通过的可选检查";
+          pill.title = tr("含未通过的可选检查", "Includes failed optional checks");
         }
       } else {
         pill.className = "diff-filmstrip-pill";
-        pill.textContent = "无验收摘要";
+        pill.textContent = tr("无验收摘要", "No summary");
       }
       head.append(title, pill);
       col.appendChild(head);
@@ -850,14 +893,14 @@ export function createCodeDiff(context: CodeDiffContext) {
       if (frames.length === 0) {
         const empty = document.createElement("span");
         empty.className = "agent-muted";
-        empty.textContent = "该版本暂无可展示截图";
+        empty.textContent = tr("该版本暂无可展示截图", "No screenshots for this version");
         thumbs.appendChild(empty);
       } else {
         for (const frame of frames) {
           const btn = document.createElement("button");
           btn.type = "button";
           btn.className = "diff-filmstrip-thumb";
-          btn.setAttribute("aria-label", `放大 ${item.roleLabel} ${frame.label}`);
+          btn.setAttribute("aria-label", tr(`放大 ${item.roleLabel} ${frame.label}`, `Inspect ${item.roleLabel} ${frame.label}`));
           const img = document.createElement("img");
           img.src = frame.dataUrl;
           img.alt = "";
@@ -867,7 +910,7 @@ export function createCodeDiff(context: CodeDiffContext) {
           btn.addEventListener("click", () => {
             context.assets.openInspectionLightbox(
               `${item.roleLabel} · ${frame.label}`,
-              "自动试玩原图 · 手机为模拟触控",
+              tr("自动试玩原图 · 手机为模拟触控", "Automated playtest capture · Mobile uses simulated touch"),
               frame.dataUrl,
               btn,
             );
@@ -919,12 +962,12 @@ export function createCodeDiff(context: CodeDiffContext) {
       if (!drawerIsOpen()) return;
       if (!localState.evidenceCache.get(snap.projectSessionId, revNum)) {
         localState.openProofRevs.delete(revNum);
-        shell.showToast(`v${revNum} 验收帧超出工作台缓存预算`);
+        shell.showToast(tr(`v${revNum} 验收帧超出工作台缓存预算`, `v${revNum} verification frames exceed cache budget`));
       }
     } catch (err) {
       if (!drawerIsOpen()) return;
       localState.openProofRevs.delete(revNum);
-      shell.showToast(`加载 v${revNum} 验收帧失败：${err instanceof Error ? err.message : String(err)}`);
+      shell.showToast(tr(`加载 v${revNum} 验收帧失败：${err instanceof Error ? err.message : String(err)}`, `Failed to load v${revNum} verification frames: ${err instanceof Error ? err.message : String(err)}`));
     }
     context.stream.renderStream();
   }

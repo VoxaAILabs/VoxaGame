@@ -10,6 +10,16 @@ import {
   type ArtBibleDraft,
 } from "../workshop-helpers.js";
 import type { AssetsWorkshopContext, AssetsWorkshopLocalState } from "./types.js";
+import { tr } from "../i18n/runtime-locale.js";
+
+const ART_PRESET_EN: Readonly<Record<string, { label: string; tagline: string }>> = {
+  "pixel-retro": { label: "Pixel Retro", tagline: "Crisp 16-bit outlines, high-contrast blocks & arcade charm" },
+  "cozy-watercolor": { label: "Cozy Watercolor", tagline: "Warm storybook brushwork, soft sunlight & gentle palette" },
+  "neon-cyber": { label: "Neon Cyber", tagline: "Midnight navy backdrop with glowing cyan & magenta arcade energy" },
+  "cel-anime": { label: "Cel Anime", tagline: "Clean anime cel shading, crisp ink lines & vibrant highlights" },
+  "lowpoly-3d": { label: "Low-Poly 3D", tagline: "Faceted geometric planes, matte toy-like PBR & soft sky light" },
+  "ink-handdrawn": { label: "Ink & Brush", tagline: "Rice-paper negative space, ink wash brushwork & vermilion accents" },
+};
 
 export interface LightboxAndArtBibleCallbacks {
   resetWorkspaceMedia(): void;
@@ -40,22 +50,25 @@ export function createLightboxAndArtBibleController(
   function initLightboxViewers(): void {
     spritePlayer = new SpriteSheetPlayer(dom.lightboxSpriteCanvas, {
       onFrameRendered: (rect) => {
-        setLightboxFrameStatus(`帧 ${rect.index + 1} / ${rect.totalFrames} (${rect.sw}×${rect.sh})`, true);
+        setLightboxFrameStatus(tr(`帧 ${rect.index + 1} / ${rect.totalFrames} (${rect.sw}×${rect.sh})`, `Frame ${rect.index + 1} / ${rect.totalFrames} (${rect.sw}×${rect.sh})`), true);
       },
       onInvalidGrid: ({ imageWidth, imageHeight, cols, rows }) => {
-        setLightboxFrameStatus(`图片 ${imageWidth}×${imageHeight} 无法按 ${cols}×${rows} 等分，请调整行列。`);
+        setLightboxFrameStatus(tr(`图片 ${imageWidth}×${imageHeight} 无法按 ${cols}×${rows} 等分，请调整行列。`, `Image ${imageWidth}×${imageHeight} cannot divide evenly into ${cols}×${rows}. Adjust columns/rows.`));
       },
       onPlayStateChange: (playing) => {
-        dom.btnLightboxPlayToggle.textContent = playing ? "暂停" : "播放";
+        dom.btnLightboxPlayToggle.textContent = playing ? tr("暂停", "Pause") : tr("播放", "Play");
       },
     });
     glbViewer = new AdaptiveGlbViewer(dom.lightboxGlbCanvas, {
       onSceneLoaded: (scene) => {
         const dims = scene.bounds.size.map((n) => n.toFixed(1)).join("×");
         const modeTag = scene.renderer === "webgl" ? "WebGL PBR" : "Canvas2D";
-        const texPart = scene.textureCount > 0 ? ` · ${scene.textureCount} 贴图` : "";
-        const animPart = scene.animations.length > 0 ? ` · ${scene.animations.length} 动画` : "";
-        dom.lightboxGlbStats.textContent = `${modeTag} · ${scene.totalTriangles.toLocaleString()} 三角面${scene.truncated ? "（已抽稀显示）" : ""} · ${scene.materialCount} 材质${texPart}${animPart} · 包围盒 ${dims}`;
+        const texPart = scene.textureCount > 0 ? tr(` · ${scene.textureCount} 贴图`, ` · ${scene.textureCount} textures`) : "";
+        const animPart = scene.animations.length > 0 ? tr(` · ${scene.animations.length} 动画`, ` · ${scene.animations.length} anims`) : "";
+        dom.lightboxGlbStats.textContent = tr(
+          `${modeTag} · ${scene.totalTriangles.toLocaleString()} 三角面${scene.truncated ? "（已抽稀显示）" : ""} · ${scene.materialCount} 材质${texPart}${animPart} · 包围盒 ${dims}`,
+          `${modeTag} · ${scene.totalTriangles.toLocaleString()} tris${scene.truncated ? " (decimated)" : ""} · ${scene.materialCount} mats${texPart}${animPart} · Bounds ${dims}`,
+        );
         if (scene.animations.length > 0) {
           dom.lightboxGlbClipSelect.replaceChildren();
           for (const clip of scene.animations) {
@@ -65,7 +78,7 @@ export function createLightboxAndArtBibleController(
             dom.lightboxGlbClipSelect.appendChild(opt);
           }
           dom.lightboxGlbAnimControls.classList.remove("hidden");
-          dom.btnLightboxGlbAnimToggle.textContent = "暂停动画";
+          dom.btnLightboxGlbAnimToggle.textContent = tr("暂停动画", "Pause Anim");
           localState.glbAnimPlaying = true;
         } else {
           dom.lightboxGlbAnimControls.classList.add("hidden");
@@ -75,8 +88,13 @@ export function createLightboxAndArtBibleController(
         dom.lightboxGlbCanvas.classList.add("hidden");
         dom.lightboxGlbButtons.classList.add("hidden");
         dom.lightboxGlbAnimControls.classList.add("hidden");
-        const reason = err instanceof GlbViewerBudgetError ? "模型超出交互预览预算" : "无法显示交互预览";
-        dom.lightboxGlbStats.textContent = `${reason} · 已显示模型体检信息（${err.message}）`;
+        const reason = err instanceof GlbViewerBudgetError
+          ? tr("模型超出交互预览预算", "Model exceeds interactive preview budget")
+          : tr("无法显示交互预览", "Cannot render interactive preview");
+        dom.lightboxGlbStats.textContent = tr(
+          `${reason} · 已显示模型体检信息（${err.message}）`,
+          `${reason} · Showing inspection stats (${err.message})`,
+        );
       },
     });
   }
@@ -108,13 +126,13 @@ export function createLightboxAndArtBibleController(
       };
       const showLoadError = () => {
         spritePlayer?.dispose();
-        setLightboxFrameStatus("无法加载雪碧图");
+        setLightboxFrameStatus(tr("无法加载雪碧图", "Failed to load spritesheet"));
       };
       if (img.complete) {
         if (img.naturalWidth > 0) applyFromLoadedImage();
         else showLoadError();
       } else {
-        setLightboxFrameStatus("正在加载雪碧图…");
+        setLightboxFrameStatus(tr("正在加载雪碧图…", "Loading spritesheet…"));
         const loading = new AbortController();
         lightboxImageLoad = loading;
         const complete = (apply: () => void) => () => {
@@ -128,7 +146,7 @@ export function createLightboxAndArtBibleController(
     } else {
       spritePlayer?.dispose();
       setLightboxFrameStatus("");
-      dom.btnLightboxPlayToggle.textContent = "播放";
+      dom.btnLightboxPlayToggle.textContent = tr("播放", "Play");
     }
   }
 
@@ -176,7 +194,7 @@ export function createLightboxAndArtBibleController(
     dom.lightboxGlbButtons.classList.remove("hidden");
     dom.lightboxGlbAnimControls.classList.add("hidden");
     dom.lightboxGlbLightingSelect.value = "studio";
-    dom.lightboxGlbStats.textContent = "正在加载 WebGL PBR / glTF 2.0 预览…";
+    dom.lightboxGlbStats.textContent = tr("正在加载 WebGL PBR / glTF 2.0 预览…", "Loading WebGL PBR / glTF 2.0 preview…");
     dom.assetLightboxModal.classList.add("open");
     dom.assetLightboxModal.setAttribute("aria-hidden", "false");
     if (glbViewer) {
@@ -250,13 +268,13 @@ export function createLightboxAndArtBibleController(
         glbViewer?.setAnimationClip(idx);
         glbViewer?.setAnimationPlaying(true);
         localState.glbAnimPlaying = true;
-        dom.btnLightboxGlbAnimToggle.textContent = "暂停动画";
+        dom.btnLightboxGlbAnimToggle.textContent = tr("暂停动画", "Pause Anim");
       }
     });
     dom.btnLightboxGlbAnimToggle.addEventListener("click", () => {
       localState.glbAnimPlaying = !localState.glbAnimPlaying;
       glbViewer?.setAnimationPlaying(localState.glbAnimPlaying);
-      dom.btnLightboxGlbAnimToggle.textContent = localState.glbAnimPlaying ? "暂停动画" : "播放动画";
+      dom.btnLightboxGlbAnimToggle.textContent = localState.glbAnimPlaying ? tr("暂停动画", "Pause Anim") : tr("播放动画", "Play Anim");
     });
   }
 
@@ -277,13 +295,19 @@ export function createLightboxAndArtBibleController(
       localState.pixelArtCheckByPath.set(relPath, report);
       shell.showToast(
         report.passed
-          ? `像素画体检通过（逻辑网格 ${report.logicalWidth}×${report.logicalHeight}，${report.paletteSize} 色）`
-          : `发现像素画问题：${report.items.filter((i) => i.status === "fail").map((i) => i.labelZh).join("、")}`,
+          ? tr(
+              `像素画体检通过（逻辑网格 ${report.logicalWidth}×${report.logicalHeight}，${report.paletteSize} 色）`,
+              `Pixel art check passed (logical grid ${report.logicalWidth}×${report.logicalHeight}, ${report.paletteSize} colors)`,
+            )
+          : tr(
+              `发现像素画问题：${report.items.filter((i) => i.status === "fail").map((i) => i.labelZh).join("、")}`,
+              `Pixel art issues found: ${report.items.filter((i) => i.status === "fail").map((i) => i.labelZh).join(", ")}`,
+            ),
         3600,
       );
     } catch (err) {
       if (isCurrent()) {
-        shell.showToast(`像素画体检失败：${err instanceof Error ? err.message : String(err)}`, 4000);
+        shell.showToast(tr(`像素画体检失败：${err instanceof Error ? err.message : String(err)}`, `Pixel art check failed: ${err instanceof Error ? err.message : String(err)}`), 4000);
       }
     } finally {
       if (seq === localState.pixelArtCheckSeq) localState.pixelArtCheckingPath = null;
@@ -301,22 +325,22 @@ export function createLightboxAndArtBibleController(
   ): Promise<void> {
     const snap = projectState.snapshot;
     if (!snap || snap.pointers.previewRev === null) {
-      shell.showToast("请等待项目初始化完成后再处理图片");
+      shell.showToast(tr("请等待项目初始化完成后再处理图片", "Wait for project initialization to finish before processing images"));
       return;
     }
     if (typeof desktop.processWorkspaceImage !== "function") {
-      shell.showToast("当前宿主暂不支持图片工坊处理");
+      shell.showToast(tr("当前宿主暂不支持图片工坊处理", "Image workshop processing is unavailable in this host"));
       return;
     }
     if (shell.isAnyWriteRunning()) {
-      shell.showToast("当前有其他写入任务正在运行，请稍候");
+      shell.showToast(tr("当前有其他写入任务正在运行，请稍候", "Another write operation is running. Please wait."));
       return;
     }
     const origSessionId = snap.projectSessionId;
     const turnToken = makeTurnToken("img-op");
     turnState.isMutatingTurn = true;
     turnState.activeTurnToken = turnToken;
-    turnState.activeTurnPhase = `图片工坊：${actionLabel}`;
+    turnState.activeTurnPhase = tr(`图片工坊：${actionLabel}`, `Image Workshop: ${actionLabel}`);
     shell.updateStatusChrome();
     callbacks.renderAssetsPanel();
 
@@ -341,21 +365,27 @@ export function createLightboxAndArtBibleController(
       void callbacks.refreshWorkspaceMediaSection();
       if (res.committed && res.revision) {
         if (syncPending) {
-          context.stream.addNote("agent", `图片工坊「${actionLabel}」已随 v${res.revision.revision} 写入账本，重新打开项目可恢复工作区同步。`);
-          shell.showToast("图片版本已保存，工作区待恢复同步", 4200);
+          context.stream.addNote("agent", tr(
+            `图片工坊「${actionLabel}」已随 v${res.revision.revision} 写入账本，重新打开项目可恢复工作区同步。`,
+            `Image Workshop "${actionLabel}" saved with v${res.revision.revision}. Reopen the project to restore workspace sync.`,
+          ));
+          shell.showToast(tr("图片版本已保存，工作区待恢复同步", "Image version saved; workspace sync pending"), 4200);
         } else {
-          context.stream.addNote("agent", `图片工坊「${actionLabel}」已完成（${inputPath}，保存为 v${res.revision.revision}）。`);
+          context.stream.addNote("agent", tr(
+            `图片工坊「${actionLabel}」已完成（${inputPath}，保存为 v${res.revision.revision}）。`,
+            `Image Workshop "${actionLabel}" completed (${inputPath}, saved as v${res.revision.revision}).`,
+          ));
           await context.preview.mountPreviewRevision({ revision: res.revision.revision, captureFreeze: true });
           if (projectState.snapshot?.projectSessionId === origSessionId) {
-            shell.showToast(`已${actionLabel}并提交新版本（v${res.revision.revision}）`);
+            shell.showToast(tr(`已${actionLabel}并提交新版本（v${res.revision.revision}）`, `Completed "${actionLabel}" and saved v${res.revision.revision}`));
           }
         }
       } else {
-        shell.showToast(`${actionLabel}未通过验证门禁：${res.errorMessage ?? "已保留旧版"}`, 4200);
+        shell.showToast(tr(`${actionLabel}未通过验证门禁：${res.errorMessage ?? "已保留旧版"}`, `"${actionLabel}" did not pass verification: ${res.errorMessage ?? "kept previous version"}`), 4200);
       }
     } catch (err) {
       if (projectState.snapshot?.projectSessionId === origSessionId) {
-        shell.showToast(`${actionLabel}失败：${err instanceof Error ? err.message : String(err)}`, 4200);
+        shell.showToast(tr(`${actionLabel}失败：${err instanceof Error ? err.message : String(err)}`, `"${actionLabel}" failed: ${err instanceof Error ? err.message : String(err)}`), 4200);
       }
     } finally {
       if (turnState.activeTurnToken === turnToken) {
@@ -389,7 +419,7 @@ export function createLightboxAndArtBibleController(
     tolLabel.style.fontSize = "11px";
     tolLabel.style.color = "var(--pm-text-2)";
     const tolSpan = document.createElement("span");
-    tolSpan.textContent = "容差";
+    tolSpan.textContent = tr("容差", "Tolerance");
     const tolInput = document.createElement("input");
     tolInput.type = "number";
     tolInput.min = "0";
@@ -401,20 +431,20 @@ export function createLightboxAndArtBibleController(
     const btnBgRemove = document.createElement("button");
     btnBgRemove.type = "button";
     btnBgRemove.className = "outline-btn";
-    btnBgRemove.textContent = "抠图去背景";
+    btnBgRemove.textContent = tr("抠图去背景", "Remove BG");
     btnBgRemove.disabled = actionsDisabled;
     btnBgRemove.addEventListener("click", () => {
       const tol = Math.max(0, Math.min(255, Number(tolInput.value) || 28));
-      void handleWorkshopProcess(relPath, { op: "bg_remove", tolerance: tol, feather: 6 }, "抠图去背景");
+      void handleWorkshopProcess(relPath, { op: "bg_remove", tolerance: tol, feather: 6 }, tr("抠图去背景", "Remove Background"));
     });
 
     const btnTrim = document.createElement("button");
     btnTrim.type = "button";
     btnTrim.className = "outline-btn";
-    btnTrim.textContent = "自动裁边";
+    btnTrim.textContent = tr("自动裁边", "Auto Trim");
     btnTrim.disabled = actionsDisabled;
     btnTrim.addEventListener("click", () => {
-      void handleWorkshopProcess(relPath, { op: "trim", padding: 2 }, "自动裁边");
+      void handleWorkshopProcess(relPath, { op: "trim", padding: 2 }, tr("自动裁边", "Auto Trim"));
     });
 
     const pixelGridSelect = document.createElement("select");
@@ -423,7 +453,7 @@ export function createLightboxAndArtBibleController(
     pixelGridSelect.style.fontSize = "11px";
     pixelGridSelect.style.width = "auto";
     for (const [val, label] of [
-      ["auto", "网格:自动"],
+      ["auto", tr("网格:自动", "Grid: Auto")],
       ["16", "16×16"],
       ["32", "32×32"],
       ["64", "64×64"],
@@ -437,7 +467,7 @@ export function createLightboxAndArtBibleController(
     const btnFixPixel = document.createElement("button");
     btnFixPixel.type = "button";
     btnFixPixel.className = "primary-btn";
-    btnFixPixel.textContent = "像素画修复";
+    btnFixPixel.textContent = tr("像素画修复", "Fix Pixel Art");
     btnFixPixel.disabled = actionsDisabled;
     btnFixPixel.addEventListener("click", () => {
       const chosen = pixelGridSelect.value;
@@ -449,14 +479,16 @@ export function createLightboxAndArtBibleController(
           ...(dim ? { targetWidth: dim, targetHeight: dim } : {}),
           preserveScale: true,
         },
-        "像素画修复",
+        tr("像素画修复", "Fix Pixel Art"),
       );
     });
 
     const btnCheckPixel = document.createElement("button");
     btnCheckPixel.type = "button";
     btnCheckPixel.className = "outline-btn";
-    btnCheckPixel.textContent = localState.pixelArtCheckingPath === relPath ? "体检中…" : "像素画体检";
+    btnCheckPixel.textContent = localState.pixelArtCheckingPath === relPath
+      ? tr("体检中…", "Checking…")
+      : tr("像素画体检", "Check Pixel Art");
     btnCheckPixel.disabled = !projectState.snapshot || localState.pixelArtCheckingPath === relPath;
     btnCheckPixel.addEventListener("click", () => {
       void handleCheckPixelArt(relPath);
@@ -480,14 +512,14 @@ export function createLightboxAndArtBibleController(
     rowsInput.value = "1";
     rowsInput.className = "text-field sprite-workshop-num";
     const splitLabel = document.createElement("label");
-    splitLabel.append("切帧 ", colsInput, "×", rowsInput);
+    splitLabel.append(tr("切帧 ", "Slice "), colsInput, "×", rowsInput);
 
     const btnSplit = document.createElement("button");
     btnSplit.type = "button";
     btnSplit.className = "outline-btn";
     btnSplit.style.height = "24px";
     btnSplit.style.fontSize = "11px";
-    btnSplit.textContent = "雪碧图切帧";
+    btnSplit.textContent = tr("雪碧图切帧", "Slice Sheet");
     btnSplit.disabled = actionsDisabled;
     btnSplit.addEventListener("click", () => {
       const cols = Math.max(1, Math.min(32, Math.round(Number(colsInput.value) || 4)));
@@ -495,7 +527,7 @@ export function createLightboxAndArtBibleController(
       void handleWorkshopProcess(
         relPath,
         { op: "grid_split", cols, rows, skipEmpty: true, emitAtlasJson: true },
-        `雪碧图切帧与图集 (${cols}×${rows})`,
+        tr(`雪碧图切帧与图集 (${cols}×${rows})`, `Slice Spritesheet & Atlas (${cols}×${rows})`),
       );
     });
 
@@ -517,8 +549,8 @@ export function createLightboxAndArtBibleController(
     interpSelect.style.fontSize = "11px";
     interpSelect.style.width = "auto";
     for (const [val, lbl] of [
-      ["nearest", "最近邻(像素)"],
-      ["bilinear", "双线性"],
+      ["nearest", tr("最近邻(像素)", "Nearest (Pixel)")],
+      ["bilinear", tr("双线性", "Bilinear")],
     ] as const) {
       const o = document.createElement("option");
       o.value = val;
@@ -526,20 +558,20 @@ export function createLightboxAndArtBibleController(
       interpSelect.appendChild(o);
     }
     const resizeLabel = document.createElement("label");
-    resizeLabel.append("缩放 ", wInput, "×", hInput);
+    resizeLabel.append(tr("缩放 ", "Resize "), wInput, "×", hInput);
 
     const btnResize = document.createElement("button");
     btnResize.type = "button";
     btnResize.className = "outline-btn";
     btnResize.style.height = "24px";
     btnResize.style.fontSize = "11px";
-    btnResize.textContent = "应用缩放";
+    btnResize.textContent = tr("应用缩放", "Apply Resize");
     btnResize.disabled = actionsDisabled;
     btnResize.addEventListener("click", () => {
       const width = Math.max(4, Math.min(2048, Math.round(Number(wInput.value) || 64)));
       const height = Math.max(4, Math.min(2048, Math.round(Number(hInput.value) || 64)));
       const interpolation = interpSelect.value === "bilinear" ? "bilinear" : "nearest";
-      void handleWorkshopProcess(relPath, { op: "resize", width, height, interpolation }, `缩放至 ${width}×${height}`);
+      void handleWorkshopProcess(relPath, { op: "resize", width, height, interpolation }, tr(`缩放至 ${width}×${height}`, `Resize to ${width}×${height}`));
     });
 
     row2.append(splitLabel, btnSplit, resizeLabel, interpSelect, btnResize);
@@ -552,13 +584,16 @@ export function createLightboxAndArtBibleController(
       const head = document.createElement("div");
       head.className = "pixel-check-head";
       const summary = document.createElement("strong");
-      summary.textContent = `${report.passed ? "✓ 像素画体检通过" : "⚠ 检测到像素画瑕疵"} · 逻辑网格 ${report.logicalWidth}×${report.logicalHeight} · ${report.scale}x · ${report.paletteSize} 色`;
+      summary.textContent = tr(
+        `${report.passed ? "✓ 像素画体检通过" : "⚠ 检测到像素画瑕疵"} · 逻辑网格 ${report.logicalWidth}×${report.logicalHeight} · ${report.scale}x · ${report.paletteSize} 色`,
+        `${report.passed ? "✓ Pixel Art Check Passed" : "⚠ Pixel Art Issues Found"} · Grid ${report.logicalWidth}×${report.logicalHeight} · ${report.scale}x · ${report.paletteSize} colors`,
+      );
       const clearBtn = document.createElement("button");
       clearBtn.type = "button";
       clearBtn.className = "outline-btn";
       clearBtn.style.height = "20px";
       clearBtn.style.fontSize = "11px";
-      clearBtn.textContent = "收起报告";
+      clearBtn.textContent = tr("收起报告", "Dismiss");
       clearBtn.addEventListener("click", () => {
         localState.pixelArtCheckByPath.delete(relPath);
         callbacks.renderAssetsPanel();
@@ -575,7 +610,9 @@ export function createLightboxAndArtBibleController(
         const nameEl = document.createElement("strong");
         nameEl.textContent = `${icon} ${item.labelZh}`;
         const detailEl = document.createElement("span");
-        detailEl.textContent = item.expected ? `${item.value}（期望 ${item.expected}）` : item.value;
+        detailEl.textContent = item.expected
+          ? tr(`${item.value}（期望 ${item.expected}）`, `${item.value} (expected ${item.expected})`)
+          : item.value;
         pill.append(nameEl, detailEl);
         grid.appendChild(pill);
       }
@@ -647,11 +684,17 @@ export function createLightboxAndArtBibleController(
 
     if (savedArt) {
       const presetMeta = ART_DIRECTION_PRESETS.find((p) => p.id === savedArt.presetId);
-      dom.artBibleStatusBadge.textContent = presetMeta ? `已启用 · ${presetMeta.labelZh}` : "已启用 · 自定义";
+      const presetLabel = presetMeta ? tr(presetMeta.labelZh, ART_PRESET_EN[presetMeta.id]?.label ?? presetMeta.id) : "";
+      dom.artBibleStatusBadge.textContent = presetMeta
+        ? tr(`已启用 · ${presetLabel}`, `Active · ${presetLabel}`)
+        : tr("已启用 · 自定义", "Active · Custom");
       dom.artBibleStatusBadge.classList.add("saved");
     } else {
       dom.artBibleStatusBadge.textContent = localState.artBibleDraft?.waitingForCasVersion !== undefined
-        ? "等待版本更新" : snap ? "未设定" : "需打开项目";
+        ? tr("等待版本更新", "Waiting for revision")
+        : snap
+          ? tr("未设定", "Not set")
+          : tr("需打开项目", "Open a project");
       dom.artBibleStatusBadge.classList.remove("saved");
     }
 
@@ -660,8 +703,8 @@ export function createLightboxAndArtBibleController(
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = `art-preset-chip${localState.artBiblePresetId === preset.id ? " active" : ""}`;
-      btn.textContent = preset.labelZh;
-      btn.title = preset.taglineZh;
+      btn.textContent = tr(preset.labelZh, ART_PRESET_EN[preset.id]?.label ?? preset.id);
+      btn.title = tr(preset.taglineZh, ART_PRESET_EN[preset.id]?.tagline ?? preset.stylePrompt);
       btn.disabled = !canEdit;
       btn.addEventListener("click", () => {
         if (!canEditArtBible(projectState.snapshot)) return;
@@ -697,9 +740,9 @@ export function createLightboxAndArtBibleController(
       const { colors, invalid, excessCount } = parseHexPaletteInput(dom.artBiblePaletteInput.value);
       if (invalid.length || excessCount) {
         shell.showToast([
-          invalid.length ? `色板格式有误（需 #RRGGBB）：${invalid.join(", ")}` : "",
-          excessCount ? `色板最多 8 色，超出 ${excessCount} 色` : "",
-        ].filter(Boolean).join("。"), 4000);
+          invalid.length ? tr(`色板格式有误（需 #RRGGBB）：${invalid.join(", ")}`, `Invalid hex colors (use #RRGGBB): ${invalid.join(", ")}`) : "",
+          excessCount ? tr(`色板最多 8 色，超出 ${excessCount} 色`, `Palette supports at most 8 colors (${excessCount} extra)`) : "",
+        ].filter(Boolean).join(tr("。", ". ")), 4000);
         return;
       }
       const stylePrompt = dom.artBibleStyleInput.value.trim();
@@ -707,7 +750,7 @@ export function createLightboxAndArtBibleController(
       const cameraStyle = dom.artBibleCameraInput.value.trim();
       const avoidList = parseAvoidListInput(dom.artBibleAvoidInput.value);
       if (!stylePrompt && colors.length === 0 && !lighting && !cameraStyle && avoidList.length === 0) {
-        shell.showToast("请先选择预设或填写至少一项画风圣经内容");
+        shell.showToast(tr("请先选择预设或填写至少一项画风圣经内容", "Pick a preset or fill in at least one Art Bible field first"));
         return;
       }
       payload = {
@@ -724,7 +767,9 @@ export function createLightboxAndArtBibleController(
     const turnToken = `artbible-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     turnState.isMutatingTurn = true;
     turnState.activeTurnToken = turnToken;
-    turnState.activeTurnPhase = clear ? "清除画风圣经" : "保存画风圣经";
+    turnState.activeTurnPhase = clear
+      ? tr("清除画风圣经", "Clearing Art Bible")
+      : tr("保存画风圣经", "Saving Art Bible");
     shell.updateStatusChrome();
     renderArtBibleCard();
 
@@ -748,21 +793,21 @@ export function createLightboxAndArtBibleController(
           context.stream.addNote(
             "agent",
             clear
-              ? `已清除项目画风圣经（保存为 v${latest.pointers.previewRev}）。`
-              : `已保存项目画风圣经（v${latest.pointers.previewRev}）。后续 AI 对话与生图会带上这套设定。`,
+              ? tr(`已清除项目画风圣经（保存为 v${latest.pointers.previewRev}）。`, `Cleared project Art Bible (saved as v${latest.pointers.previewRev}).`)
+              : tr(`已保存项目画风圣经（v${latest.pointers.previewRev}）。后续 AI 对话与生图会带上这套设定。`, `Saved project Art Bible (v${latest.pointers.previewRev}). Future AI chats and image generations will follow this style.`),
           );
         }
         if (res.workspaceSyncPending || shell.isSyncPendingSnapshot(latest)) {
-          shell.showToast("画风设置已写入版本，重新打开项目可恢复工作区同步。");
+          shell.showToast(tr("画风设置已写入版本，重新打开项目可恢复工作区同步。", "Art Bible saved to revision. Reopen the project to restore workspace sync."));
         } else {
-          shell.showToast(clear ? "画风圣经已清除" : "画风圣经已保存");
+          shell.showToast(clear ? tr("画风圣经已清除", "Art Bible cleared") : tr("画风圣经已保存", "Art Bible saved"));
         }
       } else {
-        shell.showToast(`保存画风圣经未通过：${res.errorMessage ?? "请稍后重试"}`, 4000);
+        shell.showToast(tr(`保存画风圣经未通过：${res.errorMessage ?? "请稍后重试"}`, `Failed to save Art Bible: ${res.errorMessage ?? "Please try again"}`), 4000);
       }
     } catch (err) {
       if (projectState.snapshot?.projectSessionId === sessionId) {
-        shell.showToast(`保存画风圣经失败：${err instanceof Error ? err.message : String(err)}`, 4000);
+        shell.showToast(tr(`保存画风圣经失败：${err instanceof Error ? err.message : String(err)}`, `Failed to save Art Bible: ${err instanceof Error ? err.message : String(err)}`), 4000);
       }
     } finally {
       if (turnState.activeTurnToken === turnToken) {

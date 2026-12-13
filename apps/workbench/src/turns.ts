@@ -21,6 +21,7 @@ import {
   MAX_COMPOSER_ATTACHMENTS,
 } from "./composer-attachments.js";
 import { parseDirectTuning, parseZeroKeyTuning } from "./creator-flow.js";
+import { tr } from "./i18n/runtime-locale.js";
 import {
   PromptQueueController,
   RetryAfterController,
@@ -853,7 +854,7 @@ export function createTurnController(context: TurnControllerContext) {
       const isAbort = err instanceof Error && (err.name === "AbortError" || /已取消/.test(err.message));
       if (!isAbort) {
         const msg = err instanceof Error ? err.message : String(err);
-        shell.showToast(`扩写失败：${msg}`, 4200);
+        shell.showToast(tr(`扩写失败：${msg}`, `Enhance failed: ${msg}`), 4200);
       }
     } finally {
       finishComposerEnhance(request.seq);
@@ -877,8 +878,8 @@ export function createTurnController(context: TurnControllerContext) {
   }
 
   function showPlanConnectionPrompt(): void {
-    context.stream.addNote("agent", "请先在 Agent 设置中连接一个对话引擎，再使用规划模式。", {
-      actionLabel: "打开 AI 设置",
+    context.stream.addNote("agent", tr("请先在 Agent 设置中连接一个对话引擎，再使用规划模式。", "Connect an AI model in Settings before using Plan mode."), {
+      actionLabel: tr("打开 AI 设置", "Open AI Settings"),
       onAction: () => void context.settings.openAiSettingsModal("agent"),
     });
   }
@@ -891,8 +892,8 @@ export function createTurnController(context: TurnControllerContext) {
     if (projectState.snapshot?.projectSessionId !== projectSessionId) return;
     const latest = await context.projects.refreshSnapshot(projectSessionId);
     if (latest?.projectSessionId !== projectSessionId) return;
-    context.stream.addNote("agent", "该方案已过期。请基于当前版本重新规划。", {
-      actionLabel: "基于最新版重新规划",
+    context.stream.addNote("agent", tr("该方案已过期。请基于当前版本重新规划。", "This plan is outdated. Re-plan based on the current version."), {
+      actionLabel: tr("基于最新版重新规划", "Re-plan from Latest"),
       onAction: () => {
         if (projectState.snapshot?.projectSessionId !== projectSessionId) return;
         setComposerMode("plan");
@@ -914,7 +915,7 @@ export function createTurnController(context: TurnControllerContext) {
     if (baseline) context.stream.markStaleFailureAttempt(baseline.attemptId);
     await context.projects.refreshSnapshot(projectSessionId);
     if (projectState.snapshot?.projectSessionId !== projectSessionId) return;
-    context.stream.addNote("agent", "无法载入旧候选。原诊断仍可查看，请在诊断卡片上选择「基于当前版本重新修改」。");
+    context.stream.addNote("agent", tr("无法载入旧候选。原诊断仍可查看，请在诊断卡片上选择「基于当前版本重新修改」。", "Could not load the previous candidate. View the diagnosis card and click Retry from Current Version."));
   }
 
   // Attachment IDs survive queue cloning, Plan cards and retry closures. Keep only
@@ -1766,7 +1767,7 @@ export function createTurnController(context: TurnControllerContext) {
           return;
         }
       }
-      dom.composerInput.placeholder = "这是一张位置参考图，描述想改的内容后会交给 AI 处理";
+      dom.composerInput.placeholder = tr("这是一张位置参考图，描述想改的内容后会交给 AI 处理", "Position reference snapshot — describe what to change for AI");
       return;
     }
     dom.composerInput.placeholder = context.settings.t(
@@ -1792,27 +1793,27 @@ export function createTurnController(context: TurnControllerContext) {
       const img = document.createElement("img");
       img.className = "composer-att-thumb";
       img.src = att.dataUrl;
-      img.alt = att.name ?? "参考图";
-      img.title = `${att.name ?? "参考图"}（点击放大）`;
+      img.alt = att.name ?? tr("参考图", "Reference image");
+      img.title = `${att.name ?? tr("参考图", "Reference image")}${tr("（点击放大）", " (click to inspect)")}`;
       img.addEventListener("click", () => {
-        context.assets.openAssetLightbox(att.name ?? "参考图", att.mediaType, att.dataUrl);
+        context.assets.openAssetLightbox(att.name ?? tr("参考图", "Reference image"), att.mediaType, att.dataUrl);
       });
 
       const name = document.createElement("span");
       name.className = "composer-att-name";
       const displayLabel = pointEntry
-        ? (items.length === 1 ? pointEntry.attachmentHint.chipLabel : "这是一张位置参考图")
-        : (att.name ?? "参考图");
+        ? (items.length === 1 ? pointEntry.attachmentHint.chipLabel : tr("这是一张位置参考图", "Position reference snapshot"))
+        : (att.name ?? tr("参考图", "Reference image"));
       name.textContent = displayLabel;
       name.title = pointEntry
-        ? (items.length === 1 ? pointEntry.attachmentHint.statusSummary : "这是一张位置参考图")
+        ? (items.length === 1 ? pointEntry.attachmentHint.statusSummary : tr("这是一张位置参考图", "Position reference snapshot"))
         : displayLabel;
 
       const rm = document.createElement("button");
       rm.type = "button";
       rm.className = "composer-att-remove";
-      rm.title = "移除此参考图";
-      rm.setAttribute("aria-label", `移除参考图 ${att.name ?? ""}`.trim());
+      rm.title = tr("移除此参考图", "Remove image");
+      rm.setAttribute("aria-label", `${tr("移除参考图", "Remove image")} ${att.name ?? ""}`.trim());
       rm.textContent = "×";
       rm.addEventListener("click", () => {
         const ownerAtClick = activeAttachmentOwner;
@@ -1837,7 +1838,7 @@ export function createTurnController(context: TurnControllerContext) {
     const rawDataUrl = await new Promise<string>((resolve, reject) => {
       const reader = new FileReader();
       reader.onload = () => resolve(String(reader.result ?? ""));
-      reader.onerror = () => reject(new Error("读取图片文件失败"));
+      reader.onerror = () => reject(new Error(tr("读取图片文件失败", "Failed to read image file")));
       reader.readAsDataURL(file);
     });
 
@@ -1876,7 +1877,7 @@ export function createTurnController(context: TurnControllerContext) {
           resolve(rawDataUrl);
         }
       };
-      img.onerror = () => reject(new Error("无法解码图片"));
+      img.onerror = () => reject(new Error(tr("无法解码图片", "Unable to decode image")));
       img.src = rawDataUrl;
     });
 
@@ -1917,12 +1918,12 @@ export function createTurnController(context: TurnControllerContext) {
       for (const file of files) {
         if (!isOwnerStillValid()) break;
         if (!ALLOWED_ATTACHMENT_MIME_TYPES.has(file.type.toLowerCase() as UserPromptImageAttachment["mediaType"])) {
-          shell.showToast(`跳过不支持的格式：${file.name || file.type}（仅支持 PNG / JPEG / WebP）`);
+          shell.showToast(tr(`跳过不支持的格式：${file.name || file.type}（仅支持 PNG / JPEG / WebP）`, `Skipped unsupported format: ${file.name || file.type} (PNG / JPEG / WebP only)`));
           continue;
         }
         const currentList = getDraftAttachments(owner);
         if (currentList.length >= MAX_COMPOSER_ATTACHMENTS) {
-          shell.showToast(`最多附带 ${MAX_COMPOSER_ATTACHMENTS} 张参考图`);
+          shell.showToast(tr(`最多附带 ${MAX_COMPOSER_ATTACHMENTS} 张参考图`, `Up to ${MAX_COMPOSER_ATTACHMENTS} reference images allowed`));
           break;
         }
         try {
@@ -1930,7 +1931,7 @@ export function createTurnController(context: TurnControllerContext) {
           if (!isOwnerStillValid()) break;
           const latestList = getDraftAttachments(owner);
           if (latestList.some((item) => item.dataUrl === att.dataUrl)) {
-            shell.showToast("这张参考图已添加");
+            shell.showToast(tr("这张参考图已添加", "This reference image is already attached"));
             continue;
           }
           const res = appendComposerAttachment(latestList, att);
@@ -1945,7 +1946,7 @@ export function createTurnController(context: TurnControllerContext) {
           added++;
         } catch (err) {
           if (isOwnerStillValid()) {
-            shell.showToast(`添加图片失败：${err instanceof Error ? err.message : String(err)}`);
+            shell.showToast(tr(`添加图片失败：${err instanceof Error ? err.message : String(err)}`, `Failed to attach image: ${err instanceof Error ? err.message : String(err)}`));
           }
         }
       }
@@ -1958,16 +1959,16 @@ export function createTurnController(context: TurnControllerContext) {
       if (owner === activeAttachmentOwner) {
         renderComposerAttachments();
       }
-      shell.showToast(`已添加 ${added} 张参考图`);
+      shell.showToast(tr(`已添加 ${added} 张参考图`, `Added ${added} reference image${added === 1 ? "" : "s"}`));
     }
   }
 
   async function handleCompactChatSession(): Promise<void> {
     if (typeof desktop.compactChatSession !== "function") {
-      shell.showToast("当前宿主暂不支持一键压缩上下文");
+      shell.showToast(tr("当前宿主暂不支持一键压缩上下文", "Context compaction is not supported in this host"));
       return;
     }
-    await mutateChatSession("压缩上下文", async (snap, isCurrent) => {
+    await mutateChatSession(tr("压缩上下文", "Compact Context"), async (snap, isCurrent) => {
       const res = await desktop.compactChatSession({
         projectId: snap.project.projectId,
         projectSessionId: snap.projectSessionId,
@@ -1979,34 +1980,44 @@ export function createTurnController(context: TurnControllerContext) {
       }
       const tokenInfo =
         res.estimatedTokensBefore !== undefined && res.estimatedTokensAfter !== undefined
-          ? ` · 约 ${formatCompactTokens(res.estimatedTokensBefore)} → ${formatCompactTokens(res.estimatedTokensAfter)} tokens`
+          ? tr(
+              ` · 约 ${formatCompactTokens(res.estimatedTokensBefore)} → ${formatCompactTokens(res.estimatedTokensAfter)} tokens`,
+              ` · ~${formatCompactTokens(res.estimatedTokensBefore)} → ${formatCompactTokens(res.estimatedTokensAfter)} tokens`,
+            )
           : "";
-      context.stream.addNote("divider", `上下文已压缩（${res.beforeEntries} → ${res.afterEntries} 条${tokenInfo}）`, {
-        ...(res.summary ? { subtext: res.summary } : {}),
-      });
+      context.stream.addNote(
+        "divider",
+        tr(
+          `上下文已压缩（${res.beforeEntries} → ${res.afterEntries} 条${tokenInfo}）`,
+          `Context compacted (${res.beforeEntries} → ${res.afterEntries} items${tokenInfo})`,
+        ),
+        {
+          ...(res.summary ? { subtext: res.summary } : {}),
+        },
+      );
       resetContextPressure();
-      shell.showToast(`对话上下文已压缩（${res.beforeEntries} → ${res.afterEntries} 条）`);
+      shell.showToast(tr(`对话上下文已压缩（${res.beforeEntries} → ${res.afterEntries} 条）`, `Chat context compacted (${res.beforeEntries} → ${res.afterEntries})`));
     });
   }
 
   async function handleResetChatSession(): Promise<void> {
     if (typeof desktop.resetChatSession !== "function") {
-      shell.showToast("当前宿主暂不支持开启新对话");
+      shell.showToast(tr("当前宿主暂不支持开启新对话", "Starting a new chat is not supported in this host"));
       return;
     }
-    await mutateChatSession("新开对话", async (snap, isCurrent) => {
+    await mutateChatSession(tr("新开对话", "New Chat"), async (snap, isCurrent) => {
       const res = await desktop.resetChatSession({
         projectId: snap.project.projectId,
         projectSessionId: snap.projectSessionId,
       });
       if (!isCurrent()) return;
-      if (!res.ok) throw new Error("宿主未能开启新对话");
+      if (!res.ok) throw new Error(tr("宿主未能开启新对话", "Host failed to start a new chat"));
       context.stream.clearHistory();
       context.stream.clearNotes();
       context.stream.collapseSavedTimelines();
-      context.stream.addNote("divider", "已开启新对话，当前游戏版本已保留");
+      context.stream.addNote("divider", tr("已开启新对话，当前游戏版本已保留", "New chat started — current game version preserved"));
       resetContextPressure();
-      shell.showToast("已开启新对话");
+      shell.showToast(tr("已开启新对话", "New chat started"));
     });
   }
 
@@ -2025,7 +2036,7 @@ export function createTurnController(context: TurnControllerContext) {
     try {
       await run(snap, isCurrent);
     } catch (err) {
-      if (isCurrent()) shell.showToast(`${label}失败：${err instanceof Error ? err.message : String(err)}`, 4000);
+      if (isCurrent()) shell.showToast(tr(`${label}失败：${err instanceof Error ? err.message : String(err)}`, `${label} failed: ${err instanceof Error ? err.message : String(err)}`), 4000);
     } finally {
       if (turnState.activeTurnToken === token) {
         turnState.isMutatingTurn = false;
@@ -2095,17 +2106,17 @@ export function createTurnController(context: TurnControllerContext) {
   function getTurnReadyProject(): StudioProjectSnapshot | null {
     const snap = projectState.snapshot;
     if (!snap) {
-      shell.showToast("请先打开或创建一个项目。");
+      shell.showToast(tr("请先打开或创建一个项目。", "Open or create a project first."));
     } else if (projectState.projectSwitching || shell.isAnyWriteRunning() || snap.busyByOtherProcess || snap.activeTurn) {
-      shell.showToast("项目正在处理其他任务，请稍候再发送。");
+      shell.showToast(tr("项目正在处理其他任务，请稍候再发送。", "Project is busy — please wait before sending."));
     } else if (stage.getAbState()?.active) {
-      shell.showToast("退出版本对比后即可继续修改游戏。");
+      shell.showToast(tr("退出版本对比后即可继续修改游戏。", "Exit A/B comparison before editing the game."));
     } else if (shell.isSyncPendingSnapshot(snap)) {
-      shell.showToast("工作区正在等待同步，请在同步完成后再发送。");
+      shell.showToast(tr("工作区正在等待同步，请在同步完成后再发送。", "Workspace sync is pending. Wait for recovery before sending."));
     } else if (snap.needsRepair) {
-      shell.showToast("项目需要修复，请在恢复后再发送。");
+      shell.showToast(tr("项目需要修复，请在恢复后再发送。", "Project needs repair before sending."));
     } else if (snap.pointers.previewRev === null && snap.project.skeletonId !== "blank") {
-      shell.showToast("请等待初始版本 v1 准备完成后再发送。");
+      shell.showToast(tr("请等待初始版本 v1 准备完成后再发送。", "Wait for initial version v1 to finish preparing."));
     } else {
       return snap;
     }
@@ -2149,7 +2160,7 @@ export function createTurnController(context: TurnControllerContext) {
       return false;
     }
     if (typeof desktop.submitPlanTurn !== "function") {
-      shell.showToast("当前宿主暂不支持 AI 规划。");
+      shell.showToast(tr("当前宿主暂不支持 AI 规划。", "AI planning is not supported in this host."));
       return false;
     }
 
@@ -2160,8 +2171,8 @@ export function createTurnController(context: TurnControllerContext) {
     turnState.isMutatingTurn = true;
     turnState.activeTurnToken = turnToken;
     turnState.activeTurnCancelledLocally = false;
-    turnState.activeTurnPhase = "只读规划中";
-    beginTurnTimeline("阅读项目结构并制定方案（只读模式）");
+    turnState.activeTurnPhase = tr("只读规划中", "Planning (read-only)");
+    beginTurnTimeline(tr("阅读项目结构并制定方案（只读模式）", "Inspecting project & drafting plan (read-only)"));
     shell.updateStatusChrome();
     context.stream.renderStream();
 
@@ -2208,11 +2219,11 @@ export function createTurnController(context: TurnControllerContext) {
 
       if (res.cancelled) {
         turnCancelled = true;
-        context.stream.addNote("agent", "已取消本轮规划。", captureTimelineSnapshot("cancelled"));
+        context.stream.addNote("agent", tr("已取消本轮规划。", "Plan cancelled."), captureTimelineSnapshot("cancelled"));
         return false;
       }
       if (!res.ok) {
-        const errText = res.errorMessage ?? "未知错误";
+        const errText = res.errorMessage ?? tr("未知错误", "Unknown error");
         const diag = classifyAiRequestError(errText, context.stream.getCurrentAiErrorContext());
         const retryDelayMs = resolveRateLimitRetryDelayMs(errText, diag.category);
         const nextAttempt = (opts?.retryAttempt ?? 0) + 1;
@@ -2228,10 +2239,13 @@ export function createTurnController(context: TurnControllerContext) {
       }
       const settledTimeline = captureTimelineSnapshot("done");
       const usageNote = res.usage
-        ? `规划消耗 ${formatCompactTokens(res.usage.inputTokens + res.usage.outputTokens)} tokens${res.usage.cachedInputTokens ? `（缓存命中 ${formatCompactTokens(res.usage.cachedInputTokens)}）` : ""}`
+        ? tr(
+            `规划消耗 ${formatCompactTokens(res.usage.inputTokens + res.usage.outputTokens)} tokens${res.usage.cachedInputTokens ? `（缓存命中 ${formatCompactTokens(res.usage.cachedInputTokens)}）` : ""}`,
+            `Plan used ${formatCompactTokens(res.usage.inputTokens + res.usage.outputTokens)} tokens${res.usage.cachedInputTokens ? ` (${formatCompactTokens(res.usage.cachedInputTokens)} cached)` : ""}`,
+          )
         : undefined;
       if (res.questionnaire) {
-        context.stream.addNote("agent", res.finalText || "开始动手前，先确认下面几个细节：", {
+        context.stream.addNote("agent", res.finalText || tr("开始动手前，先确认下面几个细节：", "Before we start, please confirm a few details:"), {
           ...settledTimeline,
           ...(usageNote ? { subtext: usageNote } : {}),
           questionnaire: res.questionnaire,
@@ -2241,7 +2255,7 @@ export function createTurnController(context: TurnControllerContext) {
           ...(opts?.userAttachments?.length ? { planUserAttachments: opts.userAttachments } : {}),
         });
       } else if (res.plan) {
-        context.stream.addNote("agent", res.finalText || `已生成执行方案「${res.plan.title}」，确认无误后点击下方按钮开始修改：`, {
+        context.stream.addNote("agent", res.finalText || tr(`已生成执行方案「${res.plan.title}」，确认无误后点击下方按钮开始修改：`, `Plan "${res.plan.title}" is ready. Review and click below to build:`), {
           ...settledTimeline,
           ...(usageNote ? { subtext: usageNote } : {}),
           plan: res.plan,
@@ -2250,10 +2264,10 @@ export function createTurnController(context: TurnControllerContext) {
           ...(opts?.userAttachments?.length ? { planUserAttachments: opts.userAttachments } : {}),
         });
       } else {
-        context.stream.addNote("agent", res.finalText || "规划完成（未提出修改步骤）。", {
+        context.stream.addNote("agent", res.finalText || tr("规划完成（未提出修改步骤）。", "Planning complete (no edit steps proposed)."), {
           ...settledTimeline,
           ...(usageNote ? { subtext: usageNote } : {}),
-          actionLabel: "切回执行模式并直接改游",
+          actionLabel: tr("切回执行模式并直接改游", "Switch to Edit & Apply"),
           onAction: () => {
             setComposerMode("execute");
             void runAiAgentTurn(prompt, {
@@ -2346,12 +2360,12 @@ export function createTurnController(context: TurnControllerContext) {
     if (!snap || !validatePointEditAttachments(opts?.userAttachments, snap)) return;
     const approvingLockedRules = Boolean(opts?.resumeFromCandidateSourceRev && opts?.authorizedRuleChangeIds?.length);
     if (!approvingLockedRules && !context.settings.isAiReady()) {
-      shell.showToast("请先连接 AI 引擎。");
+      shell.showToast(tr("请先连接 AI 引擎。", "Connect an AI engine first."));
       void context.settings.openAiSettingsModal();
       return;
     }
     if (typeof desktop.submitAgentTurn !== "function") {
-      shell.showToast("当前宿主暂不支持 AI 修改。");
+      shell.showToast(tr("当前宿主暂不支持 AI 修改。", "AI editing is not supported in this host."));
       return;
     }
 
@@ -2361,8 +2375,8 @@ export function createTurnController(context: TurnControllerContext) {
     const origSessionId = snap.projectSessionId;
     const isBlankPreV1Turn = snap.project.skeletonId === "blank" && (snap.pointers.previewRev ?? 0) === 0;
     const cancelledNoPlayableCopy = isBlankPreV1Turn && !stage.getCurrentPreview()
-      ? "已取消本轮 AI 创作，已保留你的项目与输入草稿。"
-      : "已取消本轮 AI 修改，当前可玩版本与参数草稿均已保留。";
+      ? tr("已取消本轮 AI 创作，已保留你的项目与输入草稿。", "AI build cancelled — your project and prompt draft are preserved.")
+      : tr("已取消本轮 AI 修改，当前可玩版本与参数草稿均已保留。", "AI edit cancelled — current playable version and draft are preserved.");
     let turnCancelled = false;
     let turnOutcome: "committed" | "cancelled" | "failed" = "failed";
     let pendingRetry: ScheduledRetry | null = null;
@@ -2371,15 +2385,15 @@ export function createTurnController(context: TurnControllerContext) {
     agentTurnBeforeSubmitToken = turnToken;
     turnState.activeTurnCancelledLocally = false;
     turnState.activeTurnPhase = opts?.initialPhaseLabel ?? (
-      approvingLockedRules ? "继续验收已有候选" :
-        opts?.resumeFromCandidateSourceRev ? "定向续修候选版本" : "思考与修改代码"
+      approvingLockedRules ? tr("继续验收已有候选", "Continuing verification") :
+        opts?.resumeFromCandidateSourceRev ? tr("定向续修候选版本", "Resuming targeted repair") : tr("思考与修改代码", "Thinking & editing code")
     );
     beginTurnTimeline(
       opts?.initialPhaseLabel
         ? opts.initialPhaseLabel
         : opts?.resumeFromCandidateSourceRev
-          ? "载入失败候选快照并准备定向修复"
-          : "准备隔离候选环境",
+          ? tr("载入失败候选快照并准备定向修复", "Loading failed snapshot for targeted repair")
+          : tr("准备隔离候选环境", "Preparing isolated sandbox"),
     );
     context.liveGrowth?.beginTurn(turnToken, origSessionId);
     shell.updateStatusChrome();
@@ -2597,18 +2611,21 @@ export function createTurnController(context: TurnControllerContext) {
         stageState.aiPreviewPending = true;
         const repairNote =
           res.repairAttempts && res.repairAttempts > 0
-            ? `（自动修复 ${res.repairAttempts} 次后通过试玩检查）`
+            ? tr(`（自动修复 ${res.repairAttempts} 次后通过试玩检查）`, ` (passed after ${res.repairAttempts} auto-repair${res.repairAttempts === 1 ? "" : "s"})`)
             : "";
         const cacheNote = res.usage?.cachedInputTokens
-          ? `（缓存命中 ${formatCompactTokens(res.usage.cachedInputTokens)}）`
+          ? tr(`（缓存命中 ${formatCompactTokens(res.usage.cachedInputTokens)}）`, ` (${formatCompactTokens(res.usage.cachedInputTokens)} cached)`)
           : "";
-        const reuseNote = res.reusedCandidatePlaytest ? " · 复用已验证试玩" : "";
+        const reuseNote = res.reusedCandidatePlaytest ? tr(" · 复用已验证试玩", " · Reused verified playtest") : "";
         const usageNote = res.usage
-          ? `消耗 ${formatCompactTokens(res.usage.inputTokens + res.usage.outputTokens)} tokens${cacheNote}${res.usage.costUsd > 0 ? ` · $${res.usage.costUsd.toFixed(4)}` : ""}${reuseNote}`
+          ? tr(
+              `消耗 ${formatCompactTokens(res.usage.inputTokens + res.usage.outputTokens)} tokens${cacheNote}${res.usage.costUsd > 0 ? ` · $${res.usage.costUsd.toFixed(4)}` : ""}${reuseNote}`,
+              `Used ${formatCompactTokens(res.usage.inputTokens + res.usage.outputTokens)} tokens${cacheNote}${res.usage.costUsd > 0 ? ` · $${res.usage.costUsd.toFixed(4)}` : ""}${reuseNote}`,
+            )
           : res.reusedCandidatePlaytest
-            ? "复用已验证试玩"
+            ? tr("复用已验证试玩", "Reused verified playtest")
             : undefined;
-        const details = [playing ? `v${revision} 已可试玩，当前这局正在继续。` : "", ...draftNotices, usageNote]
+        const details = [playing ? tr(`v${revision} 已可试玩，当前这局正在继续。`, `v${revision} is ready to play; your current run continues.`) : "", ...draftNotices, usageNote]
           .filter(Boolean).join(" ");
         context.stream.addNote(
           "agent",
@@ -2622,18 +2639,18 @@ export function createTurnController(context: TurnControllerContext) {
         );
         updateContextPressure(res.usage?.contextInputTokens);
         void desktop.notifyTurnFinished?.({
-          title: `${latest.project.name} · v${revision} 已可试玩`,
+          title: tr(`${latest.project.name} · v${revision} 已可试玩`, `${latest.project.name} · v${revision} Ready to Play`),
           body: (res.assistantMessage || res.revision.summary).replace(/\s+/g, " ").slice(0, 140),
           ok: true,
         }).catch(() => {});
         if (!playing) {
           const preview = await context.preview.mountPreviewRevision({ projectSessionId: origSessionId, revision, captureFreeze: true }).catch((err: unknown) => {
             if (shell.isCurrentWorkspaceRevision(latest)) {
-              shell.showToast(`v${revision} 已保存。预览启动失败：${err instanceof Error ? err.message : String(err)}`);
+              shell.showToast(tr(`v${revision} 已保存。预览启动失败：${err instanceof Error ? err.message : String(err)}`, `v${revision} saved. Preview failed to start: ${err instanceof Error ? err.message : String(err)}`));
             }
             return null;
           });
-          if (preview) shell.showToast(`已更新至 v${revision}`);
+          if (preview) shell.showToast(tr(`已更新至 v${revision}`, `Updated to v${revision}`));
         }
       } else if (res.errorCode === "LOCKED_RULE_VIOLATION" && res.violatedRuleIds?.length && res.lockedRuleCandidate) {
         const { candidateSourceRev, ...baseline } = res.lockedRuleCandidate;
@@ -2739,7 +2756,12 @@ export function createTurnController(context: TurnControllerContext) {
             : undefined);
 
         if (diagnosis) {
-          context.stream.addNote("agent", isBlankPreV1Turn ? "本轮候选未通过验收。" : "本轮候选未通过验收，当前可玩版本已安全保留。", {
+          context.stream.addNote(
+            "agent",
+            isBlankPreV1Turn
+              ? tr("本轮候选未通过验收。", "Candidate did not pass verification.")
+              : tr("本轮候选未通过验收，当前可玩版本已安全保留。", "Candidate did not pass verification. Current playable version kept intact."),
+            {
             ...settledTimeline,
             failedDiagnosis: diagnosis,
             failedIntent: opts?.originalIntent ?? prompt,
@@ -2923,11 +2945,11 @@ export function createTurnController(context: TurnControllerContext) {
     }
     const hasPointEdit = hasPointEditAttachments(attachments);
     if (hasPointEdit && !rawInput) {
-      shell.showToast("请先描述想改的内容。");
+      shell.showToast(tr("请先描述想改的内容。", "Describe what you want to change first."));
       dom.composerInput.focus();
       return;
     }
-    const basePrompt = rawInput || "请参考我附上的参考图片来调整当前游戏。";
+    const basePrompt = rawInput || tr("请参考我附上的参考图片来调整当前游戏。", "Adjust the current game based on my attached reference image.");
     const manualOriginal = getComposerEnhancementOriginal()?.trim();
     const raw = manualOriginal || basePrompt;
     retryAfter.cancel("user_submit");
@@ -3308,10 +3330,16 @@ export function createTurnController(context: TurnControllerContext) {
     context.stream.addNote(
       "agent",
       isBlankUninitializedProject(snap)
-        ? "当前空白项目尚未连接 AI 引擎：请先连接 API Key、本机 Codex 或 Claude Code CLI，再让我从零生成游戏；也可以切到「代码」标签直接编写。"
-        : "尚未连接 AI 引擎：你可以直接拖动下方滑条微调手感，或一键连接本机 Codex / Claude Code CLI / 自有 API Key。",
+        ? tr(
+            "当前空白项目尚未连接 AI 引擎：请先连接 API Key、本机 Codex 或 Claude Code CLI，再让我从零生成游戏；也可以切到「代码」标签直接编写。",
+            "No AI engine connected for this blank project yet: connect an API Key, local Codex, or Claude Code CLI to build from scratch, or open the Code tab to write directly.",
+          )
+        : tr(
+            "尚未连接 AI 引擎：你可以直接拖动下方滑条微调手感，或一键连接本机 Codex / Claude Code CLI / 自有 API Key。",
+            "No AI engine connected yet: drag the sliders below to tune game feel live, or connect Codex / Claude Code CLI / an API Key in Settings.",
+          ),
       {
-        actionLabel: "连接 AI 引擎",
+        actionLabel: tr("连接 AI 引擎", "Connect AI Engine"),
         onAction: () => void context.settings.openAiSettingsModal(),
       },
     );
@@ -3433,10 +3461,10 @@ export function createTurnController(context: TurnControllerContext) {
               fenceTurnToken(token);
               pendingCancelTokens.delete(token);
             }
-            shell.showToast("已取消当前更新任务");
+            shell.showToast(tr("已取消当前更新任务", "Current update cancelled"));
           } else if (res.outcome === "already_committed_syncing") {
             if (token) pendingCancelTokens.delete(token);
-            shell.showToast("新版本已完成保存，正在完成最后同步");
+            shell.showToast(tr("新版本已完成保存，正在完成最后同步", "New version already saved — finishing final sync"));
           } else if (res.outcome === "no_active_turn") {
             // Keep pendingCancelTokens[token] alive while submitAgentTurn is still in-flight
             // so `turn_started` reconciles and immediately cancels the turn on the Host.
@@ -3446,7 +3474,7 @@ export function createTurnController(context: TurnControllerContext) {
           }
         })
         .catch((err) => {
-          shell.showToast(`取消请求失败：${err instanceof Error ? err.message : String(err)}`);
+          shell.showToast(tr(`取消请求失败：${err instanceof Error ? err.message : String(err)}`, `Cancel failed: ${err instanceof Error ? err.message : String(err)}`));
         });
     });
     dom.composerInput.addEventListener("input", () => {

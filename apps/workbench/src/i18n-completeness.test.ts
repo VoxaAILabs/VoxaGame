@@ -1,0 +1,190 @@
+import fs from "node:fs";
+import path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { validateComposerAttachment } from "./composer-attachments.js";
+import { evidenceFrameLabel, summarizeRevisionEvidence } from "./evidence.js";
+import {
+  I18N_DICTIONARIES,
+  createWorkbenchI18n,
+  type I18nKey,
+} from "./i18n.js";
+import {
+  getActiveWorkbenchLocale,
+  setActiveWorkbenchLocale,
+  tr,
+} from "./i18n/runtime-locale.js";
+import { formatModel3dMetrics } from "./live-growth/live-growth-state.js";
+import { formatLanExpiryLabel } from "./preview-stage.js";
+import { formatRollbackTiming } from "./rollback-feedback.js";
+import { formatQualificationStatusZh } from "./studio-ux/qualification-badge.js";
+import {
+  SFX_STUDIO_PRESETS,
+  getSfxPresetLabel,
+} from "./workshop-helpers.js";
+
+const CJK_RE = /[\u4e00-\u9fff]/;
+const PLACEHOLDER_RE = /\{([a-zA-Z0-9_]+)\}/g;
+
+// Explicit language selector self-name ("简体中文") is intentionally in Chinese
+// so users in English mode can always recognize and switch back to Chinese.
+const ALLOWED_CJK_EN_KEYS = new Set<string>(["settings.languageZh"]);
+
+function extractPlaceholders(value: string): string[] {
+  return [...value.matchAll(PLACEHOLDER_RE)].map((m) => m[1]!).sort();
+}
+
+describe("App-wide i18n completeness regression gate", () => {
+  afterEach(() => {
+    setActiveWorkbenchLocale("zh-CN");
+  });
+
+  it("keeps zh-CN and en-US dictionaries aligned with 0 accidental Chinese in en-US", () => {
+    const zh = I18N_DICTIONARIES["zh-CN"] as Record<string, string>;
+    const en = I18N_DICTIONARIES["en-US"] as Record<string, string>;
+
+    const zhKeys = Object.keys(zh).sort();
+    const enKeys = Object.keys(en).sort();
+    expect(enKeys).toEqual(zhKeys);
+
+    const leakedEnKeys: Array<{ key: string; value: string }> = [];
+    const placeholderMismatches: Array<{ key: string; zh: string[]; en: string[] }> = [];
+
+    for (const key of zhKeys) {
+      const zhVal = zh[key]!;
+      const enVal = en[key]!;
+      expect(enVal.trim().length, `Empty en-US translation for ${key}`).toBeGreaterThan(0);
+
+      if (!ALLOWED_CJK_EN_KEYS.has(key) && CJK_RE.test(enVal)) {
+        leakedEnKeys.push({ key, value: enVal });
+      }
+      const zhPh = extractPlaceholders(zhVal);
+      const enPh = extractPlaceholders(enVal);
+      if (zhPh.join(",") !== enPh.join(",")) {
+        placeholderMismatches.push({ key, zh: zhPh, en: enPh });
+      }
+    }
+
+    expect(leakedEnKeys).toEqual([]);
+    expect(placeholderMismatches).toEqual([]);
+  });
+
+  it("ensures every HTML partial has valid data-i18n* keys and 0 Chinese leaks after en-US translation", () => {
+    const srcDir = path.resolve(path.dirname(new URL(import.meta.url).pathname));
+    const partialsDir = path.join(srcDir, "partials");
+    const htmlFiles: Array<{ name: string; fullPath: string }> = [
+      { name: "index.html", fullPath: path.join(srcDir, "index.html") },
+      ...fs
+        .readdirSync(partialsDir)
+        .filter((f) => f.endsWith(".html"))
+        .sort()
+        .map((f) => ({ name: f, fullPath: path.join(partialsDir, f) })),
+    ];
+
+    const en = I18N_DICTIONARIES["en-US"] as Record<string, string>;
+    const invalidKeys: Array<{ file: string; attr: string; key: string }> = [];
+    const untranslatedLeaks: Array<{ file: string; kind: string; snippet: string }> = [];
+
+    for (const { name, fullPath } of htmlFiles) {
+      const raw = fs.readFileSync(fullPath, "utf8");
+      const cleaned = raw
+        .replace(/<!--[\s\S]*?-->/g, "")
+        .replace(/<script[\s\S]*?<\/script>/gi, "")
+        .replace(/<style[\s\S]*?<\/style>/gi, "");
+
+      // 1. Validate every data-i18n* key exists in en-US dictionary
+      const keyAttrRe = /\b(data-i18n(?:-[a-z-]+)?|data-blank-idea-key)="([^"]+)"/g;
+      for (const m of cleaned.matchAll(keyAttrRe)) {
+        const attr = m[1]!;
+        const key = m[2]!;
+        if (!(key in en)) {
+          invalidKeys.push({ file: name, attr, key });
+        }
+      }
+
+      // 2. Check every opening tag's user-facing attributes
+      const tagRe = /<([a-zA-Z0-9-]+)([^>]*)>/g;
+      const attrMap: ReadonlyArray<readonly [string, string]> = [
+        ["title", "data-i18n-title"],
+        ["placeholder", "data-i18n-placeholder"],
+        ["aria-label", "data-i18n-aria-label"],
+        ["label", "data-i18n-label"],
+        ["alt", "data-i18n-alt"],
+      ];
+      for (const m of cleaned.matchAll(tagRe)) {
+        const attrs = m[2] ?? "";
+        for (const [attr, i18nAttr] of attrMap) {
+          const valMatch = new RegExp(`(?:^|\\s)${attr}="([^"]*)"`).exec(attrs);
+          if (!valMatch) continue;
+          const val = valMatch[1]!;
+          if (!CJK_RE.test(val)) continue;
+          const keyMatch = new RegExp(`(?:^|\\s)${i18nAttr}="([^"]*)"`).exec(attrs);
+          if (!keyMatch) {
+            untranslatedLeaks.push({ file: name, kind: `attr:${attr}`, snippet: val.slice(0, 80) });
+          } else {
+            const translated = en[keyMatch[1]!] ?? "";
+            if (!ALLOWED_CJK_EN_KEYS.has(keyMatch[1]!) && CJK_RE.test(translated)) {
+              untranslatedLeaks.push({ file: name, kind: `en-attr:${attr}`, snippet: translated.slice(0, 80) });
+            }
+          }
+        }
+      }
+
+      // 3. Check text nodes directly inside elements: strip tags that carry data-i18n="..."
+      //    (simulating applyToDom replacing their textContent with en-US).
+      const simulatedEn = cleaned.replace(
+        /<([a-zA-Z0-9-]+)([^>]*\bdata-i18n="([^"]+)"[^>]*)>([^<]*)<\/\1>/g,
+        (_full, tag: string, attrs: string, key: string) => {
+          const translated = en[key] ?? "";
+          return `<${tag}${attrs}>${translated}</${tag}>`;
+        },
+      );
+      // Remove allowed language self-name option ("简体中文")
+      const withoutLangSelfName = simulatedEn.replace(
+        /<option\b[^>]*value="zh-CN"[^>]*>[^<]*<\/option>/g,
+        "",
+      );
+      const textOnly = withoutLangSelfName.replace(/<[^>]+>/g, "\n");
+      for (const line of textOnly.split("\n")) {
+        const trimmed = line.trim();
+        if (trimmed && CJK_RE.test(trimmed)) {
+          untranslatedLeaks.push({ file: name, kind: "text", snippet: trimmed.slice(0, 80) });
+        }
+      }
+    }
+
+    expect(invalidKeys).toEqual([]);
+    expect(untranslatedLeaks).toEqual([]);
+  });
+
+  it("switches runtime UI helpers cleanly between en-US (0 Chinese) and zh-CN", () => {
+    const i18n = createWorkbenchI18n({ storage: null, navigatorLanguage: "en-US" });
+    expect(i18n.getLocale()).toBe("en-US");
+    setActiveWorkbenchLocale("en-US");
+    expect(getActiveWorkbenchLocale()).toBe("en-US");
+
+    const invalidAtt = validateComposerAttachment(null);
+    const samples = [
+      tr("中文测试", "English Test"),
+      getSfxPresetLabel(SFX_STUDIO_PRESETS[0]!),
+      evidenceFrameLabel("desktop-action.png"),
+      summarizeRevisionEvidence(undefined).label,
+      formatModel3dMetrics({ triangles: 1200, meshes: 3, animations: 1, bytes: 1024 }),
+      formatLanExpiryLabel(undefined),
+      formatRollbackTiming({ sqlCommitMs: 5, totalMs: 25 }, 42),
+      formatQualificationStatusZh("engineering_runnable", "passed").label,
+      formatQualificationStatusZh("target_device_budget", "unverified_on_target_device").label,
+      invalidAtt.ok ? "" : invalidAtt.reason,
+      i18n.t("settings.title" as I18nKey),
+      i18n.t("stage.tabTuning" as I18nKey),
+    ];
+
+    for (const sample of samples) {
+      expect(sample.length).toBeGreaterThan(0);
+      expect(CJK_RE.test(sample), `Unexpected Chinese in en-US output: "${sample}"`).toBe(false);
+    }
+
+    setActiveWorkbenchLocale("zh-CN");
+    expect(tr("中文测试", "English Test")).toBe("中文测试");
+    expect(getSfxPresetLabel(SFX_STUDIO_PRESETS[0]!)).toBe("跳跃");
+  });
+});

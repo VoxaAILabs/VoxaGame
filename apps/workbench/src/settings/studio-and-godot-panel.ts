@@ -5,6 +5,7 @@ import {
 } from "@pressmake/protocol";
 import { createGodotStatusRequestGate } from "../godot-status.js";
 import type { I18nKey, I18nParams, WorkbenchI18n } from "../i18n.js";
+import { tr } from "../i18n/runtime-locale.js";
 import { engineDisplayName, formatBytes, isBlankUninitializedProject } from "../state.js";
 import type { GodotEnvironmentStatus } from "../types.js";
 import { buildMcpSetupSnippets } from "../workshop-helpers.js";
@@ -124,13 +125,15 @@ export function createStudioAndGodotPanelController(
       context.projects.renderWelcomeRemixGallery?.();
       shell.updateStatusChrome();
       shell.showToast(
-        settingsState.godotPluginEnabled ? "已启用 Godot 4 原生引擎插件" : "已关闭 Godot 4 原生引擎插件",
+        settingsState.godotPluginEnabled
+          ? tr("已启用 Godot 4 原生引擎插件", "Enabled Godot 4 native engine plugin")
+          : tr("已关闭 Godot 4 原生引擎插件", "Disabled Godot 4 native engine plugin"),
       );
     } catch (err) {
       settingsState.godotPluginEnabled = previousEnabled;
       localState.godotPluginBusy = false;
       syncGodotPluginVisibility();
-      shell.showToast(`切换 Godot 4 插件失败：${err instanceof Error ? err.message : String(err)}`, 4000);
+      shell.showToast(tr(`切换 Godot 4 插件失败：${err instanceof Error ? err.message : String(err)}`, `Failed to toggle Godot 4 plugin: ${err instanceof Error ? err.message : String(err)}`), 4000);
     }
   }
 
@@ -491,32 +494,38 @@ export function createStudioAndGodotPanelController(
       inst.totalBytes > 0 ? Math.min(100, Math.round((inst.receivedBytes / inst.totalBytes) * 100)) : 0;
 
     if (!st) {
-      dom.godotStatusTitle.textContent = "正在检测本机 Godot 4…";
-      dom.godotStatusDetail.textContent = "支持 macOS 应用目录 / Homebrew 及 Windows Release / WinGet / Scoop / Steam 自动发现。";
-      dom.godotTplBadge.textContent = "检测中";
+      dom.godotStatusTitle.textContent = tr("正在检测本机 Godot 4…", "Detecting local Godot 4…");
+      dom.godotStatusDetail.textContent = tr("支持 macOS 应用目录 / Homebrew 及 Windows Release / WinGet / Scoop / Steam 自动发现。", "Auto-discovers Godot 4.3+ Standard from Applications / Homebrew / WinGet / Scoop / Steam.");
+      dom.godotTplBadge.textContent = tr("检测中", "Checking");
     } else if (!st.found) {
-      dom.godotStatusTitle.textContent = "未检测到本机 Godot 4.3+";
-      dom.godotStatusDetail.textContent = st.details ?? "请安装标准版 Godot 4.3+ 或点击「浏览」指定可执行文件。";
-      dom.godotTplBadge.textContent = "未安装 Godot";
+      dom.godotStatusTitle.textContent = tr("未检测到本机 Godot 4.3+", "Local Godot 4.3+ Not Found");
+      dom.godotStatusDetail.textContent = st.details ?? tr("请安装标准版 Godot 4.3+ 或点击「浏览」指定可执行文件。", "Install Godot 4.3+ Standard or click Browse to pick the executable.");
+      dom.godotTplBadge.textContent = tr("未安装 Godot", "Godot Not Installed");
     } else if (st.problem === "unknown") {
-      dom.godotStatusTitle.textContent = "已找到 Godot · 无法读取版本";
-      dom.godotStatusDetail.textContent = st.details ?? "请确认 Godot 可启动后重新检测。";
-      dom.godotTplBadge.textContent = "模板未检测";
+      dom.godotStatusTitle.textContent = tr("已找到 Godot · 无法读取版本", "Godot Found · Version Unreadable");
+      dom.godotStatusDetail.textContent = st.details ?? tr("请确认 Godot 可启动后重新检测。", "Verify Godot can launch, then click Re-check.");
+      dom.godotTplBadge.textContent = tr("模板未检测", "Template Unchecked");
       dom.godotTplDetail.textContent = "";
     } else if (st.problem !== null) {
-      dom.godotStatusTitle.textContent = `检测到不兼容版本 · Godot ${st.version ?? ""}`;
-      dom.godotStatusDetail.textContent = st.details ?? "请使用 Godot 4.3+ 标准版（非 .NET/Mono）。";
-      dom.godotTplBadge.textContent = "版本不兼容";
+      dom.godotStatusTitle.textContent = tr(`检测到不兼容版本 · Godot ${st.version ?? ""}`, `Incompatible Version · Godot ${st.version ?? ""}`);
+      dom.godotStatusDetail.textContent = st.details ?? tr("请使用 Godot 4.3+ 标准版（非 .NET/Mono）。", "Please use Godot 4.3+ Standard (non-.NET/Mono).");
+      dom.godotTplBadge.textContent = tr("版本不兼容", "Incompatible");
     } else if (st.webTemplatesInstalled) {
-      dom.godotStatusTitle.textContent = `已就绪 · Godot ${st.version ?? "4"}`;
-      dom.godotStatusDetail.textContent = `可执行文件：${st.executablePath ?? ""}${st.selfContained ? "（便携模式）" : ""}`;
-      dom.godotTplBadge.textContent = "已安装";
-      dom.godotTplDetail.textContent = `模板目录：${st.templatesFolder ?? ""}`;
+      dom.godotStatusTitle.textContent = tr(`已就绪 · Godot ${st.version ?? "4"}`, `Ready · Godot ${st.version ?? "4"}`);
+      dom.godotStatusDetail.textContent = tr(
+        `可执行文件：${st.executablePath ?? ""}${st.selfContained ? "（便携模式）" : ""}`,
+        `Executable: ${st.executablePath ?? ""}${st.selfContained ? " (Portable)" : ""}`,
+      );
+      dom.godotTplBadge.textContent = tr("已安装", "Installed");
+      dom.godotTplDetail.textContent = tr(`模板目录：${st.templatesFolder ?? ""}`, `Templates folder: ${st.templatesFolder ?? ""}`);
     } else {
-      dom.godotStatusTitle.textContent = `已检测到 Godot ${st.version ?? "4"}（待下载 Web 模板）`;
-      dom.godotStatusDetail.textContent = `可执行文件：${st.executablePath ?? ""}`;
-      dom.godotTplBadge.textContent = isRunning ? "下载中" : "未安装";
-      dom.godotTplDetail.textContent = `将通过 HTTP Range 仅提取约 17 MB 单线程 Web 模板到：${st.templatesFolder ?? ""}`;
+      dom.godotStatusTitle.textContent = tr(`已检测到 Godot ${st.version ?? "4"}（待下载 Web 模板）`, `Godot ${st.version ?? "4"} Detected (Web Template Needed)`);
+      dom.godotStatusDetail.textContent = tr(`可执行文件：${st.executablePath ?? ""}`, `Executable: ${st.executablePath ?? ""}`);
+      dom.godotTplBadge.textContent = isRunning ? tr("下载中", "Downloading") : tr("未安装", "Not Installed");
+      dom.godotTplDetail.textContent = tr(
+        `将通过 HTTP Range 仅提取约 17 MB 单线程 Web 模板到：${st.templatesFolder ?? ""}`,
+        `Will extract only the ~17 MB single-threaded Web template via HTTP Range to: ${st.templatesFolder ?? ""}`,
+      );
     }
 
     dom.godotTplProgressWrap.classList.toggle("hidden", !isRunning && inst.state !== "failed");
@@ -525,10 +534,13 @@ export function createStudioAndGodotPanelController(
     dom.godotStageProgressFill.style.width = `${pct}%`;
     const progText = isRunning
       ? inst.totalBytes > 0
-        ? `正在下载 ${inst.currentFile ?? "Web 模板"}：${formatBytes(inst.receivedBytes)} / ${formatBytes(inst.totalBytes)} (${pct}%)`
-        : "正在解析官方模板索引（HTTP Range）…"
+        ? tr(
+            `正在下载 ${inst.currentFile ?? "Web 模板"}：${formatBytes(inst.receivedBytes)} / ${formatBytes(inst.totalBytes)} (${pct}%)`,
+            `Downloading ${inst.currentFile ?? "Web template"}: ${formatBytes(inst.receivedBytes)} / ${formatBytes(inst.totalBytes)} (${pct}%)`,
+          )
+        : tr("正在解析官方模板索引（HTTP Range）…", "Resolving official template index (HTTP Range)…")
       : inst.state === "failed"
-        ? `下载失败：${inst.error ?? "请检查网络或代理设置"}`
+        ? tr(`下载失败：${inst.error ?? "请检查网络或代理设置"}`, `Download failed: ${inst.error ?? "Check your network or proxy settings"}`)
         : "";
     dom.godotTplProgressText.textContent = progText;
     dom.godotStageProgressText.textContent = progText;
@@ -552,24 +564,24 @@ export function createStudioAndGodotPanelController(
     if (showStageBanner) {
       dom.godotStageBadge.textContent = st?.version ? `Godot ${st.version}` : "Godot 4";
       if (turnState.isBootstrapping) {
-        dom.godotStageTitle.textContent = "正在通过本机 Godot 导出并自动试玩 v1…";
-        dom.godotStageDesc.textContent = "首次导出会执行 60 帧无头检查与单线程 Web 构建，随后立即在右侧舞台呈现。";
+        dom.godotStageTitle.textContent = tr("正在通过本机 Godot 导出并自动试玩 v1…", "Exporting and playtesting v1 via local Godot…");
+        dom.godotStageDesc.textContent = tr("首次导出会执行 60 帧无头检查与单线程 Web 构建，随后立即在右侧舞台呈现。", "The first export runs a 60-frame headless check and single-threaded Web build before launching on stage.");
       } else if (st?.problem === "unknown") {
-        dom.godotStageTitle.textContent = "Godot 尚未完成环境检测";
-        dom.godotStageDesc.textContent = st.details ?? "请确认 Godot 可启动后重新检测。";
+        dom.godotStageTitle.textContent = tr("Godot 尚未完成环境检测", "Godot Environment Check Incomplete");
+        dom.godotStageDesc.textContent = st.details ?? tr("请确认 Godot 可启动后重新检测。", "Verify Godot can launch, then click Re-check.");
       } else if (!st?.found || st.problem !== null || !versionReady) {
-        dom.godotStageTitle.textContent = `请先关联本机 Godot ${minimum}+ 标准版`;
+        dom.godotStageTitle.textContent = tr(`请先关联本机 Godot ${minimum}+ 标准版`, `Link Local Godot ${minimum}+ Standard First`);
         dom.godotStageDesc.textContent = st?.version && !versionReady
-          ? `当前版本为 Godot ${st.version}。请点击「配置 Godot 路径」选择 Godot ${minimum}+。`
-          : st?.details ?? `未检测到本机 Godot ${minimum}+，请点击「配置 Godot 路径」指定应用或可执行文件。`;
+          ? tr(`当前版本为 Godot ${st.version}。请点击「配置 Godot 路径」选择 Godot ${minimum}+。`, `Detected Godot ${st.version}. Click Configure Godot Path to select Godot ${minimum}+.`)
+          : st?.details ?? tr(`未检测到本机 Godot ${minimum}+，请点击「配置 Godot 路径」指定应用或可执行文件。`, `Godot ${minimum}+ not detected. Click Configure Godot Path to select the app or executable.`);
       } else if (!st.webTemplatesInstalled) {
-        dom.godotStageTitle.textContent = `已找到 Godot ${st.version ?? "4"} · 点击下载 17 MB Web 模板`;
+        dom.godotStageTitle.textContent = tr(`已找到 Godot ${st.version ?? "4"} · 点击下载 17 MB Web 模板`, `Godot ${st.version ?? "4"} Found · Download 17 MB Web Template`);
         dom.godotStageDesc.textContent = isBlankGodot
-          ? "下载约 17 MB 的单线程 Web 模板后，即可在 VoxaGame 舞台中自动导出与试玩你的 Godot 4 游戏。"
-          : "只需下载约 17 MB 的单线程 Web 模板（无需 1 GB 完整包），完成后可点击「构建并试玩 v1」。";
+          ? tr("下载约 17 MB 的单线程 Web 模板后，即可在 VoxaGame 舞台中自动导出与试玩你的 Godot 4 游戏。", "Download the ~17 MB single-threaded Web template to auto-export and playtest your Godot 4 game right on stage.")
+          : tr("只需下载约 17 MB 的单线程 Web 模板（无需 1 GB 完整包），完成后可点击「构建并试玩 v1」。", "Only the ~17 MB single-threaded Web template is needed (not the full 1 GB pack), then click Build & Play v1.");
       } else {
-        dom.godotStageTitle.textContent = `Godot ${st.version ?? "4"} 与 Web 模板已就绪`;
-        dom.godotStageDesc.textContent = "点击「构建并试玩 v1」运行 60 帧脚本检查与 Web 导出，即可在舞台中直接试玩与调参。";
+        dom.godotStageTitle.textContent = tr(`Godot ${st.version ?? "4"} 与 Web 模板已就绪`, `Godot ${st.version ?? "4"} & Web Template Ready`);
+        dom.godotStageDesc.textContent = tr("点击「构建并试玩 v1」运行 60 帧脚本检查与 Web 导出，即可在舞台中直接试玩与调参。", "Click Build & Play v1 to run the 60-frame script check and Web export so you can play and tune on stage.");
       }
       dom.btnGodotStageInstall.classList.toggle("hidden", !canInstall || !versionReady);
       dom.btnGodotStageCancel.classList.toggle("hidden", !isRunning);
@@ -636,7 +648,7 @@ export function createStudioAndGodotPanelController(
             stopGodotInstallPolling();
             const st = await refreshGodotStatus();
             if (inst.state === "done" && st?.available) {
-              shell.showToast("Godot Web 导出模板安装完成！");
+              shell.showToast(tr("Godot Web 导出模板安装完成！", "Godot Web export template installed!"));
             }
           }
         })
@@ -664,10 +676,10 @@ export function createStudioAndGodotPanelController(
         startGodotInstallPolling();
       } else if (inst.state === "done") {
         await refreshGodotStatus();
-        shell.showToast("Godot Web 导出模板已就绪");
+        shell.showToast(tr("Godot Web 导出模板已就绪", "Godot Web export template is ready"));
       }
     } catch (err) {
-      shell.showToast(`启动下载失败：${err instanceof Error ? err.message : String(err)}`, 4200);
+      shell.showToast(tr(`启动下载失败：${err instanceof Error ? err.message : String(err)}`, `Failed to start download: ${err instanceof Error ? err.message : String(err)}`), 4200);
     }
   }
 
@@ -675,7 +687,7 @@ export function createStudioAndGodotPanelController(
     stopGodotInstallPolling();
     localState.godotInstall = await desktop.cancelGodotTemplateInstall().catch(() => localState.godotInstall);
     renderGodotUi();
-    shell.showToast("已取消 Web 模板下载");
+    shell.showToast(tr("已取消 Web 模板下载", "Cancelled Web template download"));
   }
 
   async function handleOpenProjectInGodot(): Promise<void> {
@@ -686,9 +698,9 @@ export function createStudioAndGodotPanelController(
         projectId: snap.project.projectId,
         projectSessionId: snap.projectSessionId,
       });
-      shell.showToast("已在本地 Godot 编辑器中打开当前项目");
+      shell.showToast(tr("已在本地 Godot 编辑器中打开当前项目", "Opened project in local Godot editor"));
     } catch (err) {
-      shell.showToast(`打开 Godot 失败：${err instanceof Error ? err.message : String(err)}`, 4200);
+      shell.showToast(tr(`打开 Godot 失败：${err instanceof Error ? err.message : String(err)}`, `Failed to open Godot: ${err instanceof Error ? err.message : String(err)}`), 4200);
     }
   }
 
@@ -701,13 +713,16 @@ export function createStudioAndGodotPanelController(
     });
     dom.mcpWorkspaceLabel.textContent = workspaceDir
       ? workspaceDir
-      : "尚未打开项目（下方示例路径可替换为任意 VoxaGame 项目文件夹）";
+      : tr("尚未打开项目（下方示例路径可替换为任意 VoxaGame 项目文件夹）", "No project open (replace the example path below with any VoxaGame project directory)");
     dom.mcpCliPrerequisite.classList.toggle("hidden", !snippets.requiresCliInstall);
     const launcherStatus = shellState.desktopInfo?.isPackaged
-      ? "桌面打包版需要另行准备 VoxaGame CLI。"
-      : "当前需要准备 VoxaGame CLI。";
+      ? tr("桌面打包版需要另行准备 VoxaGame CLI。", "The packaged desktop app requires VoxaGame CLI to be set up separately. ")
+      : tr("当前需要准备 VoxaGame CLI。", "VoxaGame CLI setup is required. ");
     dom.mcpCliPrerequisite.textContent = snippets.requiresCliInstall
-      ? `${launcherStatus}使用 Node.js 22.19+，在 VoxaGame 源码目录运行 pnpm install 和 pnpm build。请将 pressmake 加入 PATH，或在下方配置中用 node 和 cli/dist/index.js 的绝对路径替换 pressmake。自动试玩需要本机 Chromium，可运行 pnpm --filter @pressmake/playtest install:chromium 安装。`
+      ? tr(
+          `${launcherStatus}使用 Node.js 22.19+，在 VoxaGame 源码目录运行 pnpm install 和 pnpm build。请将 pressmake 加入 PATH，或在下方配置中用 node 和 cli/dist/index.js 的绝对路径替换 pressmake。自动试玩需要本机 Chromium，可运行 pnpm --filter @pressmake/playtest install:chromium 安装。`,
+          `${launcherStatus}With Node.js 22.19+, run \`pnpm install && pnpm build\` in the VoxaGame repo. Add \`pressmake\` to PATH or replace it below with \`node\` and the absolute path to \`cli/dist/index.js\`. Automated playtest requires local Chromium (\`pnpm --filter @pressmake/playtest install:chromium\`).`,
+        )
       : "";
     dom.mcpClaudePre.textContent = snippets.claudeCliCommand;
     dom.mcpCodexPre.textContent = snippets.codexCliCommand;
@@ -720,17 +735,29 @@ export function createStudioAndGodotPanelController(
     const connectedCount = caps.providers.filter((p) => p.connected).length;
     const snap = projectState.snapshot;
     const rows: Array<[string, string]> = [
-      ["VoxaGame 版本", `v${info?.appVersion ?? "0.1.0"}${info?.isPackaged ? " (打包版)" : " (开发版)"}`],
-      ["Electron / Chromium", `${info?.electronVersion ?? "--"} / ${info?.chromiumVersion ?? "--"}`],
-      ["Node.js / 系统架构", `${info?.nodeVersion ?? "--"} · ${info?.platform ?? "--"} (${info?.arch ?? "--"})`],
-      ["密钥保险箱加密", info?.encryptionAvailable ? "系统钥匙串/DPAPI 已启用" : "未就绪"],
-      ["当前对话引擎", settingsState.aiSettings.activeEngine],
-      ["已连接服务商", `${connectedCount} 个（已存 Key ${localState.configuredProviders.length} 个）`],
       [
-        "当前项目状态",
+        tr("VoxaGame 版本", "VoxaGame Version"),
+        `v${info?.appVersion ?? "0.1.0"}${info?.isPackaged ? tr(" (打包版)", " (Packaged)") : tr(" (开发版)", " (Dev)")}`,
+      ],
+      ["Electron / Chromium", `${info?.electronVersion ?? "--"} / ${info?.chromiumVersion ?? "--"}`],
+      [tr("Node.js / 系统架构", "Node.js / OS Arch"), `${info?.nodeVersion ?? "--"} · ${info?.platform ?? "--"} (${info?.arch ?? "--"})`],
+      [
+        tr("密钥保险箱加密", "Keychain Encryption"),
+        info?.encryptionAvailable ? tr("系统钥匙串/DPAPI 已启用", "OS Keychain / DPAPI Active") : tr("未就绪", "Unavailable"),
+      ],
+      [tr("当前对话引擎", "Active Dialogue Engine"), settingsState.aiSettings.activeEngine],
+      [
+        tr("已连接服务商", "Connected Providers"),
+        tr(`${connectedCount} 个（已存 Key ${localState.configuredProviders.length} 个）`, `${connectedCount} (${localState.configuredProviders.length} keys saved)`),
+      ],
+      [
+        tr("当前项目状态", "Current Project"),
         snap
-          ? `${engineDisplayName(snap.project.engineId)} · v${snap.pointers.previewRev ?? 0}（${snap.revisions.length} 版）`
-          : "未打开项目",
+          ? tr(
+              `${engineDisplayName(snap.project.engineId)} · v${snap.pointers.previewRev ?? 0}（${snap.revisions.length} 版）`,
+              `${engineDisplayName(snap.project.engineId)} · v${snap.pointers.previewRev ?? 0} (${snap.revisions.length} revs)`,
+            )
+          : tr("未打开项目", "No project open"),
       ],
     ];
     dom.diagSummaryGrid.replaceChildren();
@@ -753,7 +780,7 @@ export function createStudioAndGodotPanelController(
       typeof desktop.pickExportDiagnosticsPath !== "function" ||
       typeof desktop.exportDiagnosticsZip !== "function"
     ) {
-      shell.showToast("当前桌面桥接暂不支持导出诊断包", 3000);
+      shell.showToast(tr("当前桌面桥接暂不支持导出诊断包", "Diagnostics bundle export is not supported in this host"), 3000);
       return;
     }
     const stamp = new Date().toISOString().slice(0, 10);
@@ -761,20 +788,23 @@ export function createStudioAndGodotPanelController(
     if (picked.canceled) return;
     localState.diagnosticsExportBusy = true;
     dom.btnExportDiagnosticsZip.disabled = true;
-    dom.diagExportStatus.textContent = "正在生成脱敏诊断包…";
+    dom.diagExportStatus.textContent = tr("正在生成脱敏诊断包…", "Generating sanitized diagnostics bundle…");
     try {
       const res = await desktop.exportDiagnosticsZip({ outZipPath: picked.path });
       if (res.redactionDegraded) {
-        dom.diagExportStatus.textContent = "安全存储读取不完整，已导出故障说明。";
-        shell.showToast("诊断包已导出，仅包含故障说明", 4000);
+        dom.diagExportStatus.textContent = tr("安全存储读取不完整，已导出故障说明。", "Keychain read incomplete; exported failure report.");
+        shell.showToast(tr("诊断包已导出，仅包含故障说明", "Diagnostics exported with failure report only"), 4000);
       } else {
-        dom.diagExportStatus.textContent = `已导出（${res.fileCount} 个文件，${Math.max(1, Math.round(res.zipBytes / 1024))} KB，不含任何密钥或源码）`;
-        shell.showToast("脱敏诊断包导出成功", 3200);
+        dom.diagExportStatus.textContent = tr(
+          `已导出（${res.fileCount} 个文件，${Math.max(1, Math.round(res.zipBytes / 1024))} KB，不含任何密钥或源码）`,
+          `Exported (${res.fileCount} files, ${Math.max(1, Math.round(res.zipBytes / 1024))} KB, no keys or source code)`,
+        );
+        shell.showToast(tr("脱敏诊断包导出成功", "Sanitized diagnostics bundle exported"), 3200);
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      dom.diagExportStatus.textContent = `导出失败：${msg}`;
-      shell.showToast(`诊断包导出失败：${msg}`, 4000);
+      dom.diagExportStatus.textContent = tr(`导出失败：${msg}`, `Export failed: ${msg}`);
+      shell.showToast(tr(`诊断包导出失败：${msg}`, `Diagnostics export failed: ${msg}`), 4000);
     } finally {
       localState.diagnosticsExportBusy = false;
       dom.btnExportDiagnosticsZip.disabled = false;

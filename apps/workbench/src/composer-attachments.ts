@@ -1,4 +1,5 @@
 import type { UserPromptImageAttachment } from "@pressmake/protocol";
+import { tr } from "./i18n/runtime-locale.js";
 
 export const MAX_COMPOSER_ATTACHMENTS = 4;
 
@@ -14,27 +15,27 @@ export function validateComposerAttachment(
   input: unknown,
 ): { ok: true; attachment: UserPromptImageAttachment } | { ok: false; reason: string } {
   if (!input || typeof input !== "object" || Array.isArray(input)) {
-    return { ok: false, reason: "附件格式无效" };
+    return { ok: false, reason: tr("附件格式无效", "Invalid attachment format") };
   }
   const obj = input as Record<string, unknown>;
   const id = typeof obj.id === "string" ? obj.id.trim() : "";
   if (!id || id.length > 64) {
-    return { ok: false, reason: "附件 ID 无效" };
+    return { ok: false, reason: tr("附件 ID 无效", "Invalid attachment ID") };
   }
   const mediaType = typeof obj.mediaType === "string" ? obj.mediaType.toLowerCase() : "";
   if (!ALLOWED_ATTACHMENT_MIME_TYPES.has(mediaType as UserPromptImageAttachment["mediaType"])) {
-    return { ok: false, reason: "仅支持 PNG、JPEG 或 WebP 格式图片" };
+    return { ok: false, reason: tr("仅支持 PNG、JPEG 或 WebP 格式图片", "Only PNG, JPEG, or WebP images are supported") };
   }
   const dataUrl = typeof obj.dataUrl === "string" ? obj.dataUrl.trim() : "";
   if (dataUrl.length < 20 || dataUrl.length > MAX_ATTACHMENT_DATA_URL_LENGTH) {
-    return { ok: false, reason: "图片大小超出限制" };
+    return { ok: false, reason: tr("图片大小超出限制", "Image size exceeds limit") };
   }
   const prefixMatch = /^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/=\s]+)$/i.exec(dataUrl);
   if (!prefixMatch) {
-    return { ok: false, reason: "图片必须是有效的 base64 PNG/JPEG/WebP Data URL" };
+    return { ok: false, reason: tr("图片必须是有效的 base64 PNG/JPEG/WebP Data URL", "Image must be a valid base64 PNG/JPEG/WebP Data URL") };
   }
   if (prefixMatch[1]!.toLowerCase() !== mediaType) {
-    return { ok: false, reason: "图片 MIME 类型与 Data URL 不一致" };
+    return { ok: false, reason: tr("图片 MIME 类型与 Data URL 不一致", "Image MIME type does not match Data URL") };
   }
   const name = typeof obj.name === "string" && obj.name.trim() ? obj.name.trim().slice(0, 160) : undefined;
   return {
@@ -53,7 +54,7 @@ export function appendComposerAttachment(
   candidate: unknown,
 ): { ok: true; next: UserPromptImageAttachment[] } | { ok: false; reason: string } {
   if (list.length >= MAX_COMPOSER_ATTACHMENTS) {
-    return { ok: false, reason: `最多附带 ${MAX_COMPOSER_ATTACHMENTS} 张参考图片` };
+    return { ok: false, reason: tr(`最多附带 ${MAX_COMPOSER_ATTACHMENTS} 张参考图片`, `Up to ${MAX_COMPOSER_ATTACHMENTS} reference images allowed`) };
   }
   const validated = validateComposerAttachment(candidate);
   if (!validated.ok) return validated;
@@ -132,7 +133,7 @@ export async function saveWelcomeDraftAttachments(
 ): Promise<{ ok: true } | { ok: false; reason: string }> {
   const cleanKey = key.trim();
   if (!cleanKey || cleanKey.length > 128) {
-    return { ok: false, reason: "附件草稿标识无效" };
+    return { ok: false, reason: tr("附件草稿标识无效", "Invalid attachment draft key") };
   }
   const validated: UserPromptImageAttachment[] = [];
   for (const item of attachments.slice(0, MAX_COMPOSER_ATTACHMENTS)) {
@@ -141,11 +142,11 @@ export async function saveWelcomeDraftAttachments(
     validated.push(check.attachment);
   }
   if (validated.length === 0) {
-    return { ok: false, reason: "没有可保存的参考图" };
+    return { ok: false, reason: tr("没有可保存的参考图", "No reference images to save") };
   }
   const db = await openWelcomeAttachmentsDb(opts?.indexedDB);
   if (!db) {
-    return { ok: false, reason: "本地图片暂存不可用" };
+    return { ok: false, reason: tr("本地图片暂存不可用", "Local image staging unavailable") };
   }
   const now = opts?.nowMs ?? Date.now();
   const record: StoredWelcomeAttachmentsRecord = {
@@ -164,15 +165,15 @@ export async function saveWelcomeDraftAttachments(
       };
       tx.onerror = () => {
         db.close();
-        resolve({ ok: false, reason: "保存参考图草稿失败" });
+        resolve({ ok: false, reason: tr("保存参考图草稿失败", "Failed to save reference image draft") });
       };
       tx.onabort = () => {
         db.close();
-        resolve({ ok: false, reason: "保存参考图草稿被中断" });
+        resolve({ ok: false, reason: tr("保存参考图草稿被中断", "Reference image draft save aborted") });
       };
     } catch {
       db.close();
-      resolve({ ok: false, reason: "保存参考图草稿异常" });
+      resolve({ ok: false, reason: tr("保存参考图草稿异常", "Error saving reference image draft") });
     }
   });
 }

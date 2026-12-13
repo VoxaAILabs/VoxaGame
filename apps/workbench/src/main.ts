@@ -10,6 +10,8 @@ import { createCodeDiff } from "./code-diff.js";
 import { bindWorkbenchDom, el } from "./dom.js";
 import { createExportPopover } from "./exports.js";
 import { createHomeSharedToolsController } from "./home-lobby.js";
+import type { I18nKey } from "./i18n.js";
+import { tr } from "./i18n/runtime-locale.js";
 import { createLiveGrowthController } from "./live-growth/index.js";
 import { MODEL_SWITCHER_DISMISS_EVENT } from "./model-switcher/index.js";
 import { createPreviewStage, formatQrSvgDataUrl } from "./preview-stage.js";
@@ -171,8 +173,8 @@ function startWorkbench(): void {
       updateStatusChrome();
       showToast(
         mode === "developer"
-          ? "已切换为开发者模式（显示代码、变更与专业参数）"
-          : "已切换为极简创作模式（专注试玩、改编与分享）",
+          ? tr("已切换为开发者模式（显示代码、变更与专业参数）", "Switched to Developer Mode (code, diffs & advanced settings)")
+          : tr("已切换为极简创作模式（专注试玩、改编与分享）", "Switched to Creator Mode (play, remix & share)"),
         2400,
       );
     },
@@ -988,7 +990,7 @@ function startWorkbench(): void {
       }
       tuning.syncFloatingTuningLayout();
       if (isWorkspaceForeground && prevTab === "tuning" && tab === "game" && tuningState.dirtyKeys.size > 0 && !stage.getAbState()?.active) {
-        showToast("手感草稿仍在生效中，可随时点「调手感」还原或保存", 3200);
+        showToast(tr("手感草稿仍在生效中，可随时点「调手感」还原或保存", "Unsaved tuning draft is active — open Tuning anytime to reset or save"), 3200);
       }
     }
     const isFloatingTuning =
@@ -1101,7 +1103,7 @@ function startWorkbench(): void {
     );
     syncDocumentTitle();
     if (controllersReady) projects.syncTitlebarRenameUi?.();
-    dom.topProjectEngine.textContent = snap ? engineDisplayName(snap.project.engineId) : "多引擎";
+    dom.topProjectEngine.textContent = snap ? engineDisplayName(snap.project.engineId) : tr("多引擎", "Multi-Engine");
     const showGodotStageControls = snap?.project.engineId === "godot-4" && settings.isGodotSurfaceVisible();
     dom.btnOpenInGodot.classList.toggle("hidden", !showGodotStageControls);
     dom.btnGodotSetup.classList.toggle("hidden", !showGodotStageControls);
@@ -1128,10 +1130,10 @@ function startWorkbench(): void {
       (!currentPreview && snap?.pointers.previewRev === null && !syncPending && !snap?.needsRepair);
     preview.syncLanPreviewModalWithWorkspace();
     dom.btnLanPreview.title = stageState.lanPreview?.active
-      ? "手机扫码试玩运行中（点击查看二维码或停止）"
+      ? tr("手机扫码试玩运行中（点击查看二维码或停止）", "Mobile QR playtest is live (click to view QR or stop)")
       : hasDirty
-        ? "当前有未保存修改，点击保存并生成手机扫码二维码"
-        : "生成同 Wi-Fi 二维码，手机扫码直接试玩";
+        ? tr("当前有未保存修改，点击保存并生成手机扫码二维码", "Unsaved edits — click to save & generate mobile QR code")
+        : tr("生成同 Wi-Fi 二维码，手机扫码直接试玩", "Generate same-Wi-Fi QR code to play on your phone");
     dom.btnCaptureCover.disabled = !currentPreview || stageState.coverCaptureBusy || projectState.projectSwitching;
     preview.renderRecordingControl(currentPreview);
     preview.renderWave3StageChrome(currentPreview);
@@ -1148,42 +1150,48 @@ function startWorkbench(): void {
     // Honest, creator-friendly status pill
     dom.stageStateDot.className = "status-dot";
     if (!snap) {
-      dom.stageStateText.textContent = "准备就绪";
+      dom.stageStateText.textContent = tr("准备就绪", "Ready");
     } else if (snap.needsRepair) {
       dom.stageStateDot.classList.add("rose");
-      dom.stageStateText.textContent = "需要修复";
+      dom.stageStateText.textContent = tr("需要修复", "Needs Repair");
     } else if (syncPending) {
       dom.stageStateDot.classList.add("rose");
-      dom.stageStateText.textContent = "待恢复同步";
+      dom.stageStateText.textContent = tr("待恢复同步", "Sync Pending");
     } else if (inAb && ab) {
       dom.stageStateDot.classList.add("amber");
-      dom.stageStateText.textContent = `对比中 · ${ab.showing} (v${ab.showing === "A" ? ab.revA : ab.revB})`;
+      dom.stageStateText.textContent = tr(
+        `对比中 · ${ab.showing} (v${ab.showing === "A" ? ab.revA : ab.revB})`,
+        `Comparing · ${ab.showing} (v${ab.showing === "A" ? ab.revA : ab.revB})`,
+      );
     } else if (isAnyWriteRunning()) {
       dom.stageStateDot.classList.add("pulse");
       dom.stageStateText.textContent = turnState.activeTurnPhase
         ? `${turnState.activeTurnPhase}…`
-        : "正在更新…";
+        : tr("正在更新…", "Updating…");
     } else if (isBlankPreV1 && !currentPreview) {
       dom.stageStateDot.classList.add("amber");
-      dom.stageStateText.textContent = "空白项目 · 待首版构建";
+      dom.stageStateText.textContent = tr("空白项目 · 待首版构建", "Blank Project · Awaiting v1");
     } else if (isPilot && (!currentPreview || bridgeMode !== "connected")) {
       dom.stageStateDot.classList.add("amber");
       dom.stageStateText.textContent = snap.pointers.previewRev === null
-        ? "待构建与验收 v1"
-        : `v${snap.pointers.previewRev} 已封存 · 舞台待加载`;
+        ? tr("待构建与验收 v1", "Awaiting v1 Build")
+        : tr(`v${snap.pointers.previewRev} 已封存 · 舞台待加载`, `v${snap.pointers.previewRev} Sealed · Stage Loading`);
     } else if (stageState.aiPreviewPending) {
       dom.stageStateDot.classList.add("amber");
-      dom.stageStateText.textContent = `v${snap.pointers.previewRev} 可试玩${mountedRev === null ? "" : ` · 当前 v${mountedRev}`}`;
+      dom.stageStateText.textContent = tr(
+        `v${snap.pointers.previewRev} 可试玩${mountedRev === null ? "" : ` · 当前 v${mountedRev}`}`,
+        `v${snap.pointers.previewRev} Ready${mountedRev === null ? "" : ` · Viewing v${mountedRev}`}`,
+      );
     } else if (hasDirty || currentPreview?.isPrebuiltSample || mountedRev === null) {
       dom.stageStateDot.classList.add("amber");
       dom.stageStateText.textContent =
         mountedRev === null
           ? snap.pointers.previewRev !== null
-            ? `试玩草稿（v${snap.pointers.previewRev} 已就绪）`
-            : "试玩草稿"
-          : `试玩草稿（基于 v${mountedRev}）`;
+            ? tr(`试玩草稿（v${snap.pointers.previewRev} 已就绪）`, `Playable Draft (v${snap.pointers.previewRev} ready)`)
+            : tr("试玩草稿", "Playable Draft")
+          : tr(`试玩草稿（基于 v${mountedRev}）`, `Draft (based on v${mountedRev})`);
     } else {
-      dom.stageStateText.textContent = `已保存 v${mountedRev}`;
+      dom.stageStateText.textContent = tr(`已保存 v${mountedRev}`, `Saved v${mountedRev}`);
     }
 
     const tuningTabBtn = dom.stageTabs.querySelector<HTMLButtonElement>('[data-tab="tuning"]');
@@ -1196,12 +1204,12 @@ function startWorkbench(): void {
         dom.turnProgressLabel.textContent = turnState.activeTurnPhase
           ? `${turnState.activeTurnPhase}…`
           : isPilot
-            ? "正在构建与验收首版 v1…"
+            ? tr("正在构建与验收首版 v1…", "Building & verifying initial v1…")
             : settings.t("stream.turnRunningBlank");
       } else {
         dom.turnProgressLabel.textContent = turnState.activeTurnPhase
-          ? `${turnState.activeTurnPhase}（当前游戏仍可继续试玩）`
-          : "正在后台生成与检查，当前游戏仍可继续试玩…";
+          ? tr(`${turnState.activeTurnPhase}（当前游戏仍可继续试玩）`, `${turnState.activeTurnPhase} (keep playing meanwhile)`)
+          : tr("正在后台生成与检查，当前游戏仍可继续试玩…", "Building & checking in background — keep playing meanwhile…");
       }
     }
 
@@ -1268,7 +1276,7 @@ function startWorkbench(): void {
       dom.btnAbB.textContent = `B · v${ab.revB}`;
       dom.btnAbA.classList.toggle("active", ab.showing === "A");
       dom.btnAbB.classList.toggle("active", ab.showing === "B");
-      dom.abSeedLabel.textContent = `同随机起点 · seed=${ab.seed}`;
+      dom.abSeedLabel.textContent = tr(`同随机起点 · seed=${ab.seed}`, `Same RNG seed · seed=${ab.seed}`);
     }
 
     projects.renderBlankStageBanner();
@@ -1295,9 +1303,9 @@ function startWorkbench(): void {
   async function copyTextWithToast(text: string, label: string): Promise<void> {
     try {
       await writeClipboardText(text);
-      showToast(`已复制 ${label}`);
+      showToast(tr(`已复制 ${label}`, `Copied ${label}`));
     } catch {
-      showToast("剪贴板复制失败，请手动选中复制");
+      showToast(tr("剪贴板复制失败，请手动选中复制", "Clipboard copy failed — please copy manually"));
     }
   }
 
@@ -1506,8 +1514,18 @@ function startWorkbench(): void {
           syncWindowsTitlebarOverlayInset();
           window.addEventListener("resize", syncWindowsTitlebarOverlayInset);
         }
-        dom.bridgePopTitle.textContent = `本机运行环境 · ${info.platform} (${info.arch})`;
-        dom.bridgePopBody.textContent = `Electron ${info.electronVersion} · Node ${info.nodeVersion} · 游戏运行在离线安全沙箱，API Key 仅存本机系统保险箱。`;
+        dom.bridgePopTitle.textContent = tr(
+          `本机运行环境 · ${info.platform} (${info.arch})`,
+          `Local Runtime · ${info.platform} (${info.arch})`,
+        );
+        dom.bridgePopBody.textContent = tr(
+          `Electron ${info.electronVersion} · Node ${info.nodeVersion} · 游戏运行在离线安全沙箱，API Key 仅存本机系统保险箱。`,
+          `Electron ${info.electronVersion} · Node ${info.nodeVersion} · Games run in an offline sandbox; API keys stay in your local keychain.`,
+        );
+      }
+      for (const chip of document.querySelectorAll<HTMLElement>(".blank-idea-chip[data-blank-idea-key]")) {
+        const key = chip.dataset.blankIdeaKey as I18nKey | undefined;
+        if (key) chip.setAttribute("data-blank-idea", settings.t(key));
       }
 
       projectState.engineCatalog = engineCatalog;
@@ -1588,7 +1606,7 @@ function startWorkbench(): void {
     });
     dom.btnThemeToggle.addEventListener("click", () => {
       void applyTheme(shellState.theme === "dark" ? "light" : "dark").catch((err) => {
-        showToast(`主题切换失败：${err instanceof Error ? err.message : String(err)}`);
+        showToast(tr(`主题切换失败：${err instanceof Error ? err.message : String(err)}`, `Theme switch failed: ${err instanceof Error ? err.message : String(err)}`));
       });
     });
     dom.verBtn.addEventListener("click", (e) => {
@@ -1651,8 +1669,33 @@ function startWorkbench(): void {
       }
     });
     const syncWorkbenchLocaleChrome = () => {
+      const info = shellState.desktopInfo;
+      if (info) {
+        dom.bridgePopTitle.textContent = tr(
+          `本机运行环境 · ${info.platform} (${info.arch})`,
+          `Local Runtime · ${info.platform} (${info.arch})`,
+        );
+        dom.bridgePopBody.textContent = tr(
+          `Electron ${info.electronVersion} · Node ${info.nodeVersion} · 游戏运行在离线安全沙箱，API Key 仅存本机系统保险箱。`,
+          `Electron ${info.electronVersion} · Node ${info.nodeVersion} · Games run in an offline sandbox; API keys stay in your local keychain.`,
+        );
+      }
+      for (const chip of document.querySelectorAll<HTMLElement>(".blank-idea-chip[data-blank-idea-key]")) {
+        const key = chip.dataset.blankIdeaKey as I18nKey | undefined;
+        if (key) chip.setAttribute("data-blank-idea", settings.t(key));
+      }
       projects.refreshLocaleUi();
       tuning.renderTuningPanel();
+      assets.renderAssetsPanel();
+      stream.renderStream();
+      preview.refreshLocale();
+      turns.renderPromptLocale();
+      revisions.updateCodeEditorChrome();
+      revisions.renderCodeFileTree();
+      revisions.renderVersionPopover();
+      if (shellState.activeTab === "diff") void revisions.refreshDiffPanel();
+      if (dom.exportPopover.classList.contains("open")) exporter.renderExportPopover();
+      if (stageState.selectedObject) objectInspector.render(stageState.selectedObject);
       updateStatusChrome();
       versionHistory.syncPill();
       syncExportTopButtonLabel();
@@ -1983,7 +2026,7 @@ function startWorkbench(): void {
             ev.preventDefault();
             void creatorSession.undo().then((out) => {
               if (out.ok) {
-                showToast(`已撤销实时编辑（r${out.snapshot?.documentRevision ?? 0}）`, 2200);
+                showToast(tr(`已撤销实时编辑（r${out.snapshot?.documentRevision ?? 0}）`, `Undid live edit (r${out.snapshot?.documentRevision ?? 0})`), 2200);
               }
             });
             return;
@@ -2008,7 +2051,7 @@ function startWorkbench(): void {
           ev.preventDefault();
           void creatorSession.redo().then((out) => {
             if (out.ok) {
-              showToast(`已重做实时编辑（r${out.snapshot?.documentRevision ?? 0}）`, 2200);
+              showToast(tr(`已重做实时编辑（r${out.snapshot?.documentRevision ?? 0}）`, `Redid live edit (r${out.snapshot?.documentRevision ?? 0})`), 2200);
             }
           });
           return;

@@ -1,3 +1,5 @@
+import { tr } from "./i18n/runtime-locale.js";
+
 /**
  * Records the stage across engine types by drawing captured Electron frames
  * onto an offscreen canvas. The canvas stream needs no screen-capture permission.
@@ -68,12 +70,12 @@ export class StageClipRecorder {
     this.phase = "starting";
     try {
       if (typeof MediaRecorder === "undefined") {
-        throw new Error("当前运行环境不支持 MediaRecorder 录屏");
+        throw new Error(tr("当前运行环境不支持 MediaRecorder 录屏", "MediaRecorder screen recording is not supported in this environment"));
       }
       const firstFrame = await this.opts.captureFrame();
       if (this.phase !== "starting") return false;
       if (!firstFrame) {
-        throw new Error("无法截取当前舞台画面，请确保游戏正在试玩页运行");
+        throw new Error(tr("无法截取当前舞台画面，请确保游戏正在试玩页运行", "Could not capture the stage frame. Make sure the game is running in the Play tab."));
       }
       const image = await loadImage(firstFrame);
       if (this.phase !== "starting") return false;
@@ -82,7 +84,7 @@ export class StageClipRecorder {
       canvas.width = Math.max(2, image.naturalWidth - (image.naturalWidth % 2));
       canvas.height = Math.max(2, image.naturalHeight - (image.naturalHeight % 2));
       const ctx = canvas.getContext("2d");
-      if (!ctx) throw new Error("无法创建录制画布上下文");
+      if (!ctx) throw new Error(tr("无法创建录制画布上下文", "Could not create recording canvas context"));
       ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
 
       const defaultFps = this.opts.frameSession ? 24 : 12;

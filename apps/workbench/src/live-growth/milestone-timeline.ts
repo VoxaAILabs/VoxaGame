@@ -1,3 +1,4 @@
+import { tr } from "../i18n/runtime-locale.js";
 import { formatRelativeTime } from "../state.js";
 import {
   formatMilestoneStepCode,
@@ -197,7 +198,7 @@ export class MilestoneTimelineView {
 
     const toggleLabel = document.createElement("span");
     toggleLabel.className = "pm-lg-timeline-title";
-    toggleLabel.textContent = "本轮试玩";
+    toggleLabel.textContent = tr("本轮试玩", "This Turn");
     toggleBtn.appendChild(toggleLabel);
 
     toggleBtn.addEventListener("click", (ev) => {
@@ -225,7 +226,7 @@ export class MilestoneTimelineView {
     const popover = document.createElement("div");
     popover.className = "pm-lg-milestone-popover hidden";
     popover.setAttribute("role", "dialog");
-    popover.setAttribute("aria-label", "里程碑预览");
+    popover.setAttribute("aria-label", tr("里程碑预览", "Milestone Preview"));
     popover.addEventListener("mouseenter", () => {
       this.clearCloseTimer();
     });
@@ -354,8 +355,8 @@ export class MilestoneTimelineView {
       const hint = document.createElement("span");
       hint.textContent =
         entry.source === "live_candidate"
-          ? "本轮临时画面（未保存为版本）"
-          : `已保存正式版本 v${entry.revision ?? entry.order}`;
+          ? tr("本轮临时画面（未保存为版本）", "Temporary turn preview (unsaved)")
+          : tr(`已保存正式版本 v${entry.revision ?? entry.order}`, `Saved version v${entry.revision ?? entry.order}`);
       placeholder.appendChild(hint);
       previewBox.appendChild(placeholder);
     }
@@ -365,7 +366,7 @@ export class MilestoneTimelineView {
 
     const stepTag = document.createElement("span");
     stepTag.className = "pm-lg-popover-code";
-    stepTag.textContent = `本轮试玩 · ${formatMilestoneStepCode(entry)}`;
+    stepTag.textContent = `${tr("本轮试玩", "This Turn")} · ${formatMilestoneStepCode(entry)}`;
     metaHead.appendChild(stepTag);
 
     const timeText = formatRelativeTime(entry.createdAt);
@@ -399,7 +400,7 @@ export class MilestoneTimelineView {
       mountBtn.type = "button";
       mountBtn.className = "pm-lg-popover-btn is-primary";
       mountBtn.dataset.action = "popover-mount-live";
-      mountBtn.textContent = isSelected ? "重新加载此节点" : "试玩此节点";
+      mountBtn.textContent = isSelected ? tr("重新加载此节点", "Reload Milestone") : tr("试玩此节点", "Play Milestone");
       mountBtn.addEventListener("click", (ev) => {
         ev.stopPropagation();
         this.closePopover();
