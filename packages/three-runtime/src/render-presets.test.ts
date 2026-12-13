@@ -774,6 +774,51 @@ describe("Web 3D rendering primitives (@pressmake/three-runtime)", () => {
       expect(explicit.getTelemetry().tier).toBe("mobile-portrait");
       explicit.dispose();
     });
+
+    it("preserves full post-processing while disabling default autoDowngrade churn on paravirtualized VM GPUs", () => {
+      const { renderer, gl } = createMockWebGL2Renderer({ maxSamples: 4, sampleCounts: [4, 2, 1], width: 1280, height: 720, dpr: 1 });
+      (gl as unknown as { RENDERER: number }).RENDERER = 0x1f01;
+      gl.getParameter.mockImplementation((key: number) =>
+        key === 0x1f01 ? "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)" : null,
+      );
+
+      const pipeline = createCinemaPostPipeline(renderer, new THREE.Scene(), new THREE.PerspectiveCamera(), {
+        preset: "standard-pbr",
+        tier: "high-desktop",
+        width: 1280,
+        height: 720,
+        dpr: 1,
+        frameBudgetMs: 24,
+        downgradeWindowFrames: 10,
+        downgradeCooldownFrames: 10,
+      });
+      expect(pipeline.bloomPass).not.toBeNull();
+      expect(pipeline.getTelemetry()).toMatchObject({
+        postProcessActive: true,
+        tier: "high-desktop",
+        adaptiveQuality: "disabled",
+      });
+      for (let i = 0; i < 60; i++) pipeline.recordFrameTimeMs(80);
+      expect(pipeline.getTelemetry()).toMatchObject({
+        postProcessActive: true,
+        tier: "high-desktop",
+        adaptiveQuality: "disabled",
+      });
+      pipeline.dispose();
+
+      const explicit = createCinemaPostPipeline(renderer, new THREE.Scene(), new THREE.PerspectiveCamera(), {
+        preset: "standard-pbr",
+        tier: "high-desktop",
+        autoDowngrade: true,
+        frameBudgetMs: 24,
+        downgradeWindowFrames: 10,
+        downgradeCooldownFrames: 10,
+      });
+      expect(explicit.getTelemetry().adaptiveQuality).toBe("sampling");
+      for (let i = 0; i < 10; i++) explicit.recordFrameTimeMs(80);
+      expect(explicit.getTelemetry().tier).toBe("balanced-laptop");
+      explicit.dispose();
+    });
   });
 
   describe("createStudioIblEnvironment", () => {

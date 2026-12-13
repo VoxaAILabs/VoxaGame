@@ -16,7 +16,7 @@ concurrency:
 jobs:
   verify-commit-identity:
     name: Verify Commit Author & Committer Identity
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event_name == 'pull_request' && 'macos-latest' || 'ubuntu-latest' }}
     timeout-minutes: 5
     steps:
       - name: Checkout git history

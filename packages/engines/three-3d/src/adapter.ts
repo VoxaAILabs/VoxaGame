@@ -182,6 +182,12 @@ const THREE_RUNTIME_IMPORTS = new Set([
   `${THREE_RUNTIME_PACKAGE}/capabilities/world-dressing`,
 ]);
 const RESERVED_STATIC_ASSET_NAMES_LOWER = new Set(["main.js", "style.css"]);
+const NON_RUNTIME_STATIC_ASSET_DOC_EXTENSIONS = new Set([".md", ".markdown"]);
+
+function isNonRuntimeStaticAssetDoc(relativePath: string): boolean {
+  const ext = path.posix.extname(relativePath).toLowerCase();
+  return NON_RUNTIME_STATIC_ASSET_DOC_EXTENSIONS.has(ext);
+}
 const DRACO_ASSET_RE = /[\\/]draco[\\/]gltf[\\/](?:draco_wasm_wrapper\.js|draco_decoder\.wasm)$/;
 const BUILD_IO_CONCURRENCY = 8;
 const REQUIRED_FILES = [
@@ -683,7 +689,13 @@ export class Three3DEngineAdapter implements EngineAdapter {
       canonicalStaging,
       canonicalOutDir,
       (relative) => {
-        if (!relative.startsWith("assets/") || isOfflineArtSourcePath(relative)) return undefined;
+        if (
+          !relative.startsWith("assets/") ||
+          isOfflineArtSourcePath(relative) ||
+          isNonRuntimeStaticAssetDoc(relative)
+        ) {
+          return undefined;
+        }
         const assetRel = relative.slice("assets/".length);
         if (RESERVED_STATIC_ASSET_NAMES_LOWER.has(assetRel.toLowerCase())) {
           throw new Error(`Static asset "assets/${assetRel}" conflicts with reserved generated bundle filename`);

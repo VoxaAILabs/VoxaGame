@@ -231,6 +231,7 @@ export interface DesktopInfo {
   isPackaged: boolean;
   workbenchOrigin: string;
   managedProjectsRoot: string;
+  offlineVerification?: true;
   encryptionAvailable: boolean;
   mcpCliPath?: string;
 }

@@ -12,7 +12,7 @@ on:
   workflow_dispatch:
     inputs:
       full_ci:
-        description: "Run full 9/9 CI gate + desktop package & smoke"
+        description: "Run full CI gate including heavy playtest-pilots, soak/stage1 evals & desktop package smoke"
         required: false
         default: false
         type: boolean
@@ -39,7 +39,7 @@ concurrency:
 jobs:
   plan:
     name: Plan CI Matrix
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event_name == 'pull_request' && 'macos-latest' || 'ubuntu-latest' }}
     timeout-minutes: 5
     outputs:
       tier: ${{ steps.matrix.outputs.tier }}
@@ -81,7 +81,7 @@ jobs:
     needs: plan
     if: needs.plan.outputs.run_unit_and_typecheck == 'true'
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
@@ -112,6 +112,9 @@ jobs:
         run: pnpm typecheck
 
       - name: Run fast unit, core, agent, desktop & script tests
+        env:
+          # Unit tests launch zero browsers; allow 2 workers on Windows CI too (vitest.config.ts defaults to 1 for Chromium shards).
+          PRESSMAKE_VITEST_MAX_WORKERS: "2"
         run: pnpm test:unit
 
   browser-gates:
@@ -151,6 +154,10 @@ jobs:
             if [ "$(sysctl -n kernel.apparmor_restrict_unprivileged_userns 2>/dev/null || echo 0)" = "1" ]; then
               sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
             fi
+          elif [ "${{ runner.os }}" = "macOS" ] &&
+               ([ "${{ matrix.shard }}" = "mobile-shell" ] || [ "${{ matrix.shard }}" = "playtest-pilots" ]); then
+            # The mobile play shell and pilot gates need full Chromium for out-of-process iframes on macOS.
+            pnpm --filter @pressmake/playtest exec playwright-core install chromium
           elif [ "${{ runner.os }}" = "Windows" ] && [ "${{ runner.arch }}" = "ARM64" ]; then
             echo "Windows arm64 uses system Edge/Chromium for Playwright CLI/CI tests (Electron uses bundled Chromium)."
             pnpm --filter @pressmake/playtest exec playwright-core install chromium --only-shell || true

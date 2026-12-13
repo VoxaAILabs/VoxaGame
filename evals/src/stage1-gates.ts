@@ -91,24 +91,36 @@ function makeRealValidPng(width: number, height: number, rgb: [number, number, n
 export async function runStage1HardGates(): Promise<Stage1GateReport> {
   const startMs = Date.now();
   const root = await mkdtemp(path.join(os.tmpdir(), "pressmake-stage1-evals-"));
-  const workspaceDir = path.join(root, "sunlit-workspace");
+  const workspaceDir = path.join(root, "gate-rush-workspace");
   const dbPath = path.join(root, "eval-ledger.sqlite");
   const casDir = path.join(root, "eval-cas");
 
   const project: ProjectMeta = {
-    projectId: "eval-sunlit-cove",
-    name: "Sunlit Cove",
+    projectId: "eval-gate-rush",
+    name: "Gatefront Legion",
     engineId: "phaser-2d",
-    skeletonId: "sunlit-cove",
+    skeletonId: "gate-rush",
     servingProfile: "standard-static",
     createdAt: new Date().toISOString(),
   };
 
   const engine = new Phaser2DEngineAdapter();
+  const profile = engine.playtestProfile(project);
   const playtest = new PlaywrightPlaytestRunner();
   const store = new LocalCasStore(casDir);
   await store.init();
-  await engine.scaffold(workspaceDir, "sunlit-cove", "Sunlit Cove");
+  await engine.scaffold(workspaceDir, project.skeletonId, project.name);
+
+  // Report the fixture's manifest hash through the real game hook. The visual gate
+  // also verifies the HTTP bytes, the loaded texture, and pixels over the squad.
+  const entryPath = path.join(workspaceDir, "src/main.ts");
+  const entry = await readFile(entryPath, "utf8");
+  const heroTextureMetric = "heroTextureLoaded: phaserScene.isHeroTextureLoaded(),";
+  if (!entry.includes(heroTextureMetric)) {
+    throw new Error("Gate Rush fixture is missing the hero texture metric");
+  }
+  await writeFile(entryPath, entry.replace(heroTextureMetric, `${heroTextureMetric}
+        heroAssetHash: assetsManifest.slots.find((slot) => slot.slotId === "hero-trooper")?.adoptedHash ?? "",`));
 
   // Capture raw scaffold digest to prove Gate 1 sim.ts + config.json edits actually changed artifact!
   const rawScaffoldBuilt = await engine.build(workspaceDir, path.join(root, "raw-out"), {
@@ -133,7 +145,7 @@ export async function runStage1HardGates(): Promise<Stage1GateReport> {
   let ledger = new LocalLedger(dbPath);
   try {
     ledger.createProject(project, {
-      profile: engine.playtestProfile(project),
+      profile,
       expectedSuiteVersion: playtest.suiteVersion,
     });
 
@@ -152,15 +164,15 @@ export async function runStage1HardGates(): Promise<Stage1GateReport> {
     faux.setResponses([
       fauxAssistantMessage([
         fauxToolCall("update_tuning_config", {
-          patch: { cruiseSpeed: 250, boostMultiplier: 1.75 },
+          patch: { forwardSpeed: 220, fireRate: 1.1 },
         }),
         fauxToolCall("edit_file", {
           path: "src/game/sim.ts",
-          target: 'message: "扬帆起航",',
-          replacement: 'message: "日落海湾 · 扬帆起航!",',
+          target: 'message: `星门战团出击 · ${stage.nameZh}！`,',
+          replacement: 'message: `黎明星门出击 · ${stage.nameZh}！`,',
         }),
       ]),
-      fauxAssistantMessage("Created Sunlit Cove v1 with crisp cruise & custom sim.ts launch cue."),
+      fauxAssistantMessage("Created Gatefront Legion v1 with new advance speed and launch cue."),
     ]);
 
     let orch = new TurnOrchestrator({
@@ -180,7 +192,7 @@ export async function runStage1HardGates(): Promise<Stage1GateReport> {
       expectedCasVersion: 0,
       workerEpoch: 1,
       kind: "create",
-      prompt: "Build Sunlit Cove golden-hour sailing run with crisp boost feel",
+      prompt: "Build Gatefront Legion with a faster advance and a new launch cue",
       createdAt,
       expiresAt: futureExpiry,
     });
@@ -189,6 +201,8 @@ export async function runStage1HardGates(): Promise<Stage1GateReport> {
       r1.committed === true &&
       r1.revision?.revision === 1 &&
       r1.revision.artifactDigestHex !== rawScaffoldBuilt.artifactDigestHex &&
+      JSON.parse(await readFile(path.join(workspaceDir, "src/config.json"), "utf8")).values.forwardSpeed === 220 &&
+      (await readFile(path.join(workspaceDir, "src/game/sim.ts"), "utf8")).includes("黎明星门出击") &&
       r1.evidence?.promotable === true &&
       r1.evidence.verificationLevel === "gameplay_verified" &&
       r1.evidence.environments.length === 2;
@@ -234,14 +248,14 @@ export async function runStage1HardGates(): Promise<Stage1GateReport> {
 
       faux.setResponses([
         fauxAssistantMessage([
-          fauxToolCall("update_tuning_config", { patch: { turnRate: 3.4 } }),
+          fauxToolCall("update_tuning_config", { patch: { strafeSpeed: 320 } }),
           fauxToolCall("edit_file", {
             path: "index.html",
-            target: "SUNLIT COVE · GOLDEN HOUR RUN",
-            replacement: "SUNLIT COVE · TWILIGHT HARBOR RUN",
+            target: "GATEFRONT LEGION · SKYBRIDGE CAMPAIGN",
+            replacement: "GATEFRONT LEGION · TWILIGHT CAMPAIGN",
           }),
         ]),
-        fauxAssistantMessage("Refined steering turnRate to 3.4 and updated twilight subtitle."),
+        fauxAssistantMessage("Refined strafeSpeed to 320 and updated the campaign subtitle."),
       ]);
 
       const session = new PiCodingSession({
@@ -271,7 +285,7 @@ export async function runStage1HardGates(): Promise<Stage1GateReport> {
         expectedCasVersion: 1,
         workerEpoch: 1,
         kind: "edit",
-        prompt: "Make steering snappier and update subtitle to Twilight Harbor Run",
+        prompt: "Make steering snappier and update the subtitle to Twilight Campaign",
         createdAt: new Date().toISOString(),
         expiresAt: "2099-01-01T00:00:00.000Z",
       });
@@ -303,15 +317,15 @@ export async function runStage1HardGates(): Promise<Stage1GateReport> {
       const ctxStr = JSON.stringify(sm.buildSessionContext().messages);
       lineageVerified =
         branchIds.includes(v1Snap.activeLeafId) &&
-        ctxStr.includes("Created Sunlit Cove v1") &&
-        ctxStr.includes("Refined steering turnRate to 3.4");
+        ctxStr.includes("Created Gatefront Legion v1") &&
+        ctxStr.includes("Refined strafeSpeed to 320");
     }
 
     const gate2ChildProcessRestartAndLineagePassed =
       Boolean(v2Rev) &&
       lineageVerified &&
       (await readFile(path.join(workspaceDir, "index.html"), "utf8")).includes(
-        "TWILIGHT HARBOR RUN",
+        "TWILIGHT CAMPAIGN",
       );
 
     if (!gate2ChildProcessRestartAndLineagePassed || !v2Rev || !v2Snap) {
@@ -384,13 +398,11 @@ export async function runStage1HardGates(): Promise<Stage1GateReport> {
       costAfterBad.entryCount === 3;
 
     // =========================================================================
-    // GATE 4: 3 Mutation Fault Variants against real Sunlit Cove Phaser 3 bundle
+    // GATE 4: 3 Mutation Fault Variants against a real Gate Rush Phaser 3 bundle
     // =========================================================================
-    const profile = engine.playtestProfile(project);
-
     // Variant A: Broken restart
     const mutADir = path.join(root, "mut-a-work");
-    await engine.scaffold(mutADir, "sunlit-cove", "Mutated Restart");
+    await engine.scaffold(mutADir, project.skeletonId, "Mutated Restart");
     const origMain = await readFile(path.join(mutADir, "src/main.ts"), "utf8");
     await writeFile(
       path.join(mutADir, "src/main.ts"),
@@ -407,7 +419,7 @@ export async function runStage1HardGates(): Promise<Stage1GateReport> {
       artifact: builtMutA,
       profile,
       seed: 42,
-      startSceneId: "cove-main",
+      startSceneId: profile.defaultSceneId,
       evidenceOutputDir: path.join(root, "ev-mut-a"),
     });
     const gate4MutationBrokenRestartCaught =
@@ -416,11 +428,10 @@ export async function runStage1HardGates(): Promise<Stage1GateReport> {
 
     // Variant B: Missing __PRESSMAKE__ hook
     const mutBDir = path.join(root, "mut-b-work");
-    await engine.scaffold(mutBDir, "sunlit-cove", "Mutated No Hook");
-    const hookIdx = origMain.indexOf("window.__PRESSMAKE__ = {");
+    await engine.scaffold(mutBDir, project.skeletonId, "Mutated No Hook");
     await writeFile(
       path.join(mutBDir, "src/main.ts"),
-      `${origMain.slice(0, hookIdx)}\nvoid game;\n`,
+      origMain.replace("window.__PRESSMAKE__ = {", "void {"),
       "utf8",
     );
     const builtMutB = await engine.build(mutBDir, path.join(root, "mut-b-out"), {
@@ -430,20 +441,22 @@ export async function runStage1HardGates(): Promise<Stage1GateReport> {
       artifact: builtMutB,
       profile,
       seed: 42,
-      startSceneId: "cove-main",
+      startSceneId: profile.defaultSceneId,
       evidenceOutputDir: path.join(root, "ev-mut-b"),
     });
     const gate4MutationMissingHookCaught =
       evMutB.promotable === false && evMutB.hookDetected === false;
 
-    // Variant C (P0-2 / P1-4): Disconnected steering & boost controls (auto-cruise only!)
+    // Variant C: disconnect keyboard/touch steering and skills while the squad still advances automatically.
     const mutCDir = path.join(root, "mut-c-work");
-    await engine.scaffold(mutCDir, "sunlit-cove", "Mutated AutoCruise");
+    await engine.scaffold(mutCDir, project.skeletonId, "Mutated AutoAdvance");
     const brokenCtrlMain = origMain
       .replaceAll("input.left = true;", "// disconnected left")
       .replaceAll("input.right = true;", "// disconnected right")
-      .replaceAll("input.boost = true;", "// disconnected boost")
-      .replace("input[key] = true;", "// disconnected touch");
+      .replace("input.dragTargetX = Math.max(-PLAYER_CLAMP_X, Math.min(PLAYER_CLAMP_X, dragAnchorPlayerX + deltaWorldX));", "input.dragTargetX = null;")
+      .replace("input.boost = true;", "// disconnected boost")
+      .replace(/input\.skill[123] = true;/g, "// disconnected skill input")
+      .replace("const evs = sim.activateSkill(skillId);", "const evs: SimEvent[] = []; // disconnected skill activation");
     await writeFile(path.join(mutCDir, "src/main.ts"), brokenCtrlMain, "utf8");
     const builtMutC = await engine.build(mutCDir, path.join(root, "mut-c-out"), {
       timeoutMs: 30_000,
@@ -452,7 +465,7 @@ export async function runStage1HardGates(): Promise<Stage1GateReport> {
       artifact: builtMutC,
       profile,
       seed: 42,
-      startSceneId: "cove-main",
+      startSceneId: profile.defaultSceneId,
       evidenceOutputDir: path.join(root, "ev-mut-c"),
     });
     const gate4MutationDisconnectedControlsCaught =
@@ -462,12 +475,13 @@ export async function runStage1HardGates(): Promise<Stage1GateReport> {
     // =========================================================================
     // GATE 5: Interleaved 10-Turn Compound Stability + Real Visible Asset Adoption
     // ALL committed turns run through REAL PlaywrightPlaytestRunner (zero mocked playtest!)
-    // plus real Chromium HTTP/Phaser/canvas RGB verification of the adopted crimson boat PNG!
+    // plus real Chromium HTTP/Phaser/canvas RGB verification of the adopted trooper PNG.
     // =========================================================================
 
-    // Turn 4: Generate & adopt real valid 64x64 crimson-sail PNG into `hero-boat` slot!
+    // Turn 4: Generate & adopt a real PNG matching the 78x160 hero-trooper slot.
     const crimsonRgb: [number, number, number] = [224, 92, 66];
-    const customBoatPng = makeRealValidPng(64, 64, crimsonRgb);
+    const trooperSlotId = "hero-trooper";
+    const customTrooperPng = makeRealValidPng(78, 160, crimsonRgb);
     const fakeMedia: MediaProvider = {
       id: "eval-media",
       displayName: "EvalMedia",
@@ -479,7 +493,7 @@ export async function runStage1HardGates(): Promise<Stage1GateReport> {
       async generateImage() {
         return {
           outcome: "completed",
-          bytes: customBoatPng,
+          bytes: customTrooperPng,
           mediaType: "image/png",
           provider: "eval-media",
           model: "pixel-1",
@@ -492,11 +506,11 @@ export async function runStage1HardGates(): Promise<Stage1GateReport> {
       provider: fakeMedia,
       modelName: "pixel-1",
       request: {
-        idempotencyKey: "eval-boat-v4",
+        idempotencyKey: "eval-trooper-v4",
         providerAccountId: "eval",
-        slotId: "hero-boat",
-        prompt: "Crimson-sailed cozy boat",
-        aspectRatio: "1:1",
+        slotId: trooperSlotId,
+        prompt: "Crimson trooper sprite",
+        aspectRatio: "9:16",
         transparentBackground: true,
         references: [],
       },
@@ -512,7 +526,7 @@ export async function runStage1HardGates(): Promise<Stage1GateReport> {
       expectedCasVersion: p.casVersion,
       workerEpoch: p.workerEpoch,
       kind: "adopt_asset",
-      adoptAsset: { slotId: "hero-boat", candidateId: cand.candidateId },
+      adoptAsset: { slotId: trooperSlotId, candidateId: cand.candidateId },
       createdAt: new Date().toISOString(),
       expiresAt: futureExpiry,
     });
@@ -522,7 +536,7 @@ export async function runStage1HardGates(): Promise<Stage1GateReport> {
       );
     }
 
-    // Turn 5: Tune boostDurationMs -> 1050 (REAL dual-viewport Playwright verification!)
+    // Turn 5: Tune fire rate with real dual-viewport Playwright verification.
     p = ledger.getProject(project.projectId)!.pointers;
     const t5 = await orch.execute({
       commandId: "eval-turn-5-tune",
@@ -531,7 +545,7 @@ export async function runStage1HardGates(): Promise<Stage1GateReport> {
       expectedCasVersion: p.casVersion,
       workerEpoch: p.workerEpoch,
       kind: "tune_apply",
-      tuningPatch: { boostDurationMs: 1050 },
+      tuningPatch: { fireRate: 1.2 },
       createdAt: new Date().toISOString(),
       expiresAt: futureExpiry,
     });
@@ -560,7 +574,7 @@ export async function runStage1HardGates(): Promise<Stage1GateReport> {
       expiresAt: futureExpiry,
     });
 
-    // Turn 7: Tune headwindStrength -> 85 (REAL dual-viewport Playwright verification!)
+    // Turn 7: Tune starting squad size with real dual-viewport Playwright verification.
     p = ledger.getProject(project.projectId)!.pointers;
     const t7 = await orch.execute({
       commandId: "eval-turn-7-tune",
@@ -569,12 +583,12 @@ export async function runStage1HardGates(): Promise<Stage1GateReport> {
       expectedCasVersion: p.casVersion,
       workerEpoch: p.workerEpoch,
       kind: "tune_apply",
-      tuningPatch: { headwindStrength: 85 },
+      tuningPatch: { startSquad: 7 },
       createdAt: new Date().toISOString(),
       expiresAt: futureExpiry,
     });
 
-    // Turn 8: Rollback one step to v4 (keeping adopted hero-boat!)
+    // Turn 8: Roll back to the adopted trooper revision.
     p = ledger.getProject(project.projectId)!.pointers;
     const t8 = await orch.execute({
       commandId: "eval-turn-8-rb",
@@ -588,7 +602,7 @@ export async function runStage1HardGates(): Promise<Stage1GateReport> {
       expiresAt: futureExpiry,
     });
 
-    // Turn 9: Tune cruiseSpeed -> 260 on rolled-back v4 branch (REAL dual-viewport Playwright verification!)
+    // Turn 9: Tune advance and steering on the rolled-back branch.
     p = ledger.getProject(project.projectId)!.pointers;
     const t9 = await orch.execute({
       commandId: "eval-turn-9-tune",
@@ -597,7 +611,7 @@ export async function runStage1HardGates(): Promise<Stage1GateReport> {
       expectedCasVersion: p.casVersion,
       workerEpoch: p.workerEpoch,
       kind: "tune_apply",
-      tuningPatch: { cruiseSpeed: 260, turnDamping: 0.86 },
+      tuningPatch: { forwardSpeed: 230, strafeSpeed: 330 },
       createdAt: new Date().toISOString(),
       expiresAt: futureExpiry,
     });
@@ -608,11 +622,11 @@ export async function runStage1HardGates(): Promise<Stage1GateReport> {
       fauxAssistantMessage([
         fauxToolCall("edit_file", {
           path: "src/game/sim.ts",
-          target: 'message: "尾浪冲刺!",',
-          replacement: 'message: "金色尾浪冲刺!",',
+          target: 'message: "齐射超载！全军穿透等离子暴雨！",',
+          replacement: 'message: "金色齐射超载！全军穿透等离子暴雨！",',
         }),
       ]),
-      fauxAssistantMessage("Polished turn-10 wake boost callout while preserving all locked rules."),
+      fauxAssistantMessage("Polished the turn-10 volley callout while preserving all locked rules."),
     ]);
     const t10 = await orch.execute({
       commandId: "eval-turn-10-final",
@@ -621,17 +635,16 @@ export async function runStage1HardGates(): Promise<Stage1GateReport> {
       expectedCasVersion: p.casVersion,
       workerEpoch: p.workerEpoch,
       kind: "edit",
-      prompt: "Polish wake boost toast message on turn 10",
+      prompt: "Polish the volley toast message on turn 10",
       createdAt: new Date().toISOString(),
       expiresAt: futureExpiry,
     });
 
-    // Verify Turn 10 artifact contains adopted crimson boat PNG, manifest matches, AND Chromium
-    // ACTUALLY fetches the exact PNG bytes (HTTP 200), loads Phaser texture, & renders crimson boat pixels!
+    // Verify the manifest, artifact, HTTP bytes, Phaser texture and visible pixels for the adopted sprite.
     const finalManifestRaw = JSON.parse(
       await readFile(path.join(workspaceDir, "src/assets.manifest.json"), "utf8"),
     ) as { slots: Array<{ slotId: string; adoptedHash: string; adoptedPath: string }> };
-    const finalHeroSlot = finalManifestRaw.slots.find((s) => s.slotId === "hero-boat");
+    const finalHeroSlot = finalManifestRaw.slots.find((s) => s.slotId === trooperSlotId);
     const heroInArtifact = Boolean(
       t10.artifact?.manifest.files.some((f) => f.path === finalHeroSlot?.adoptedPath),
     );
@@ -642,9 +655,9 @@ export async function runStage1HardGates(): Promise<Stage1GateReport> {
             assetRelPath: finalHeroSlot.adoptedPath,
             expectedSha256: cand.contentHash,
             expectedRgb: crimsonRgb,
-            targetObjectId: "hero-sailboat",
+            targetObjectId: "hero-squad",
             seed: 42,
-            startSceneId: "cove-main",
+            startSceneId: profile.defaultSceneId,
           })
         : null;
 

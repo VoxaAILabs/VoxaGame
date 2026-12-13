@@ -581,6 +581,7 @@ function startWorkbench(): void {
   }
 
   let syncingSurface = false;
+  let initCompleted = false;
 
   function transitionSurface(
     requested: WorkbenchSurface,
@@ -665,14 +666,19 @@ function startWorkbench(): void {
       }
 
       if (onCommunity) {
+        cancelScheduledCommunityPrefetch();
         projects.onHomeSurfaceChange("community");
         if (!communityGallery.isOpen()) communityGallery.open();
       } else if (onHome) {
         projects.enterHomeSurface();
+        if (initCompleted && !shellState.desktopInfo?.offlineVerification) {
+          scheduleCommunityIdlePrefetch();
+        }
         if (opts?.focus) {
           dom.inpWelcomeHeroIdea.focus();
         }
       } else {
+        cancelScheduledCommunityPrefetch();
         projects.onHomeSurfaceChange("workspace");
         setActiveTab(opts?.tab ?? shellState.activeTab);
         preview.resumeFromBackgroundSurface();
@@ -721,11 +727,21 @@ function startWorkbench(): void {
 
   function scheduleCommunityIdlePrefetch(): void {
     cancelScheduledCommunityPrefetch();
+    if (shellState.desktopInfo?.offlineVerification || shellState.surface !== "home") {
+      return;
+    }
     communityPrefetchDelayTimer = setTimeout(() => {
       communityPrefetchDelayTimer = null;
       const runPrefetch = () => {
         communityPrefetchIdleId = null;
-        if (projectState.projectSwitching || turnState.isBootstrapping) return;
+        if (
+          shellState.surface !== "home" ||
+          shellState.desktopInfo?.offlineVerification ||
+          projectState.projectSwitching ||
+          turnState.isBootstrapping
+        ) {
+          return;
+        }
         communityGallery.prefetch();
       };
       if (typeof window !== "undefined" && typeof window.requestIdleCallback === "function") {
@@ -1526,7 +1542,8 @@ function startWorkbench(): void {
       throw err;
     } finally {
       resolveInitReady();
-      if (!initFailed) {
+      initCompleted = true;
+      if (!initFailed && !shellState.desktopInfo?.offlineVerification && shellState.surface === "home") {
         scheduleCommunityIdlePrefetch();
       }
     }

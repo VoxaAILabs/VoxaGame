@@ -239,7 +239,14 @@ export class CloudCommunityGalleryView {
    * Safe to call multiple times (idempotent & throttled).
    */
   prefetch(): void {
-    if (this.disposed || this.opened || !this.isDefaultPublicQuery()) return;
+    if (
+      this.disposed ||
+      this.opened ||
+      !this.isDefaultPublicQuery() ||
+      typeof this.opts.bridge.cloudFetchFeed !== "function"
+    ) {
+      return;
+    }
 
     // 1. Synchronously hydrate public SWR cache if memory is empty
     if (this.items.length === 0) {
@@ -261,10 +268,7 @@ export class CloudCommunityGalleryView {
     }
 
     // 4. Silently pre-warm default public feed if not already fresh or in-flight
-    if (
-      typeof this.opts.bridge.cloudFetchFeed !== "function" ||
-      this.inFlightPrefetchFeed !== null
-    ) {
+    if (this.inFlightPrefetchFeed !== null) {
       return;
     }
     const revalidateMs = this.getPublicFeedRevalidateMs();
