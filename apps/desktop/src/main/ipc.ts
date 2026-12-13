@@ -568,6 +568,7 @@ export function registerDesktopIpc(params: {
   godotService?: DesktopGodotService;
   recentProjectsFilePath?: string;
   managedProjectsRoot: string;
+  offlineVerification?: boolean;
   isPackaged: boolean;
   driveHelperPath?: string;
   mcpCliPath?: string;
@@ -896,6 +897,7 @@ export function registerDesktopIpc(params: {
     isPackaged: params.isPackaged,
     workbenchOrigin: WORKBENCH_ORIGIN,
     managedProjectsRoot: params.managedProjectsRoot,
+    ...(params.offlineVerification ? { offlineVerification: true } : {}),
     encryptionAvailable: await params.secretStore.isEncryptionAvailable(),
     ...(params.mcpCliPath ? { mcpCliPath: params.mcpCliPath } : {}),
   }));
