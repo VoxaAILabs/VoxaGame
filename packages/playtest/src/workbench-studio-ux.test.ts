@@ -1348,8 +1348,12 @@ describe("Workbench Phase 2/3 Studio UX — Real Chromium Regression", () => {
     await verPop.waitFor({ state: "hidden" });
     expect(await page.evaluate(() => document.activeElement?.id)).toBe("verBtn");
 
-    // Switch to en-US -> clean English copy, zero raw i18n keys
+    // Switch to en-US -> clean English copy across topbar & popover, zero mixed zh/en or raw i18n keys
     await page.evaluate(() => (window as unknown as { __PM_WORKBENCH_TEST__: { setLocale(l: "en-US"): void } }).__PM_WORKBENCH_TEST__.setLocale("en-US"));
+    expect(await page.locator("#btn-rail-home").textContent()).toContain("Home");
+    expect(await page.locator('#stage-tabs [data-tab="game"]').textContent()).toBe("Play");
+    expect(await page.locator('#stage-tabs [data-tab="tuning"]').textContent()).toBe("Tuning");
+    expect(await page.locator('#stage-tabs [data-tab="assets"]').textContent()).toBe("Assets");
     await verBtn.click();
     await verPop.waitFor({ state: "visible" });
     const enPopText = await verPop.textContent();

@@ -9331,27 +9331,28 @@ input[type="radio"] {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  height: 22px;
+  height: 26px;
   padding: 0 7px;
-  border-radius: 6px;
-  background: var(--pm-surface);
-  border: 1px solid var(--pm-line);
-  font-size: 11.5px;
-  font-weight: 550;
-  font-family: var(--pm-font-mono);
+  border-radius: 6.5px;
+  background: transparent;
+  border: 1px solid transparent;
+  font-size: 12px;
+  font-weight: 500;
+  font-family: var(--pm-font-sans);
+  font-variant-numeric: tabular-nums;
   color: var(--pm-text-2);
 }
 
 .tb-ver-pill:hover:not(:disabled) {
-  background: var(--pm-hover);
-  border-color: var(--pm-line-strong);
+  background: rgba(255, 255, 255, 0.06);
+  border-color: transparent;
   color: var(--pm-text);
 }
 
 .tb-ver-pill .status-dot {
-  width: 5px;
-  height: 5px;
-  opacity: 0.72;
+  width: 5.5px;
+  height: 5.5px;
+  opacity: 0.92;
 }
 
 .tb-stage-tabs {

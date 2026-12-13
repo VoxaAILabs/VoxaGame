@@ -44,6 +44,7 @@ export function computeVersionPopoverPosition(
 export interface VersionPillStateInput {
   hasProject: boolean;
   mountedRev: number | null;
+  latestRev?: number | null;
   hasDirty: boolean;
   isBlankPreV1: boolean;
   revisionCount: number;
@@ -56,7 +57,7 @@ export interface VersionPillStateInput {
 export interface VersionPillDisplay {
   label: string;
   disabled: boolean;
-  tone: "empty" | "clean" | "unsaved" | "repair";
+  tone: "empty" | "clean" | "history" | "unsaved" | "repair";
   showDot: boolean;
   dotClass: string;
   title: string;
@@ -66,6 +67,7 @@ export function deriveVersionPillState(input: VersionPillStateInput): VersionPil
   const {
     hasProject,
     mountedRev,
+    latestRev = null,
     hasDirty,
     isBlankPreV1,
     syncPending,
@@ -119,6 +121,17 @@ export function deriveVersionPillState(input: VersionPillStateInput): VersionPil
       showDot: true,
       dotClass: "status-dot amber",
       title: t("ver.pill.unsavedTitle"),
+    };
+  }
+
+  if (mountedRev !== null && latestRev !== null && mountedRev < latestRev) {
+    return {
+      label,
+      disabled: false,
+      tone: "history",
+      showDot: true,
+      dotClass: "status-dot sky",
+      title: t("ver.pill.historyTitle", { version: mountedRev, latest: latestRev }),
     };
   }
 
@@ -211,9 +224,13 @@ export function createVersionHistoryController(
   function syncPill(): void {
     const snap = deps.getSnapshot();
     const hasProject = Boolean(snap);
+    const latestRev = snap && snap.revisions.length > 0
+      ? snap.revisions.reduce((max, rev) => Math.max(max, rev.revision), 0)
+      : null;
     const display = deriveVersionPillState({
       hasProject,
       mountedRev: deps.getMountedRevision(),
+      latestRev,
       hasDirty: deps.hasUnsavedDraft(),
       isBlankPreV1: deps.isBlankPreV1(),
       revisionCount: snap?.revisions.length ?? 0,
@@ -229,6 +246,7 @@ export function createVersionHistoryController(
     deps.verBtnDot.className = display.dotClass;
     deps.verBtn.title = display.title;
     deps.verBtn.classList.toggle("is-unsaved", display.tone === "unsaved");
+    deps.verBtn.classList.toggle("is-history", display.tone === "history");
     deps.verBtn.classList.toggle("is-repair", display.tone === "repair");
     deps.verBtn.setAttribute("aria-haspopup", "dialog");
     deps.verBtn.setAttribute("aria-expanded", String(isOpen()));
