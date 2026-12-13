@@ -8,11 +8,12 @@ import {
   resolveVisualGateMode,
   type UiCraftFindingCode,
   type VisualCriticDefect,
+  type VisualCriticDimensionId,
   type VisualCriticVerdict,
   type VisualGateMode,
   type VisualReviewStatus,
 } from "@pressmake/protocol";
-import { tr } from "./i18n/runtime-locale.js";
+import { getActiveWorkbenchLocale, tr } from "./i18n/runtime-locale.js";
 import type { RevisionEvidenceResponse } from "./types.js";
 
 export const MAX_EVIDENCE_CACHE_BYTES = 32 * 1024 * 1024;
@@ -83,17 +84,76 @@ const CRITIC_DEFECT_PRIORITY: Record<VisualCriticDefect["severity"], number> = {
   minor: 1,
 };
 
+const CRITIC_CJK_RE = /[\u4e00-\u9fff\u3400-\u4dbf\u3000-\u303f\uff00-\uffef]/;
+
+const CRITIC_DIMENSION_EN_LABELS: Record<VisualCriticDimensionId, string> = {
+  composition_spatial_depth: "Composition & spatial depth",
+  geometry_proportion: "Geometry & proportion",
+  lighting_pbr_reflections: "Lighting, PBR & reflections",
+  atmosphere_color_cohesion: "Atmosphere & color cohesion",
+  motion_camera_craft: "Motion & camera craft",
+  gameplay_readability: "Gameplay readability",
+};
+
+const CRITIC_SEVERITY_EN_LABELS: Record<VisualCriticDefect["severity"], string> = {
+  blocker: "Blocker",
+  major: "Major",
+  minor: "Minor",
+};
+
+function sanitizeSlotHintForEn(rawSlot: string | undefined): string | undefined {
+  const trimmed = rawSlot?.trim();
+  if (!trimmed || CRITIC_CJK_RE.test(trimmed)) return undefined;
+  const cleaned = trimmed.replace(/^.*?([^/\\]+)$/, "$1").slice(0, 64);
+  return cleaned && !CRITIC_CJK_RE.test(cleaned) ? cleaned : undefined;
+}
+
+export function formatCriticDefectForActiveLocale(
+  defect: VisualCriticDefect,
+): VisualCriticDefectItem {
+  const rawRegion = defect.regionHint.trim();
+  const rawProblem = defect.observedProblem.trim();
+  if (getActiveWorkbenchLocale() !== "en-US") {
+    return {
+      regionHint: rawRegion,
+      observedProblem: rawProblem,
+      severity: defect.severity,
+    };
+  }
+  const dimLabel = CRITIC_DIMENSION_EN_LABELS[defect.dimension] ?? "Visual craft";
+  const severityLabel = CRITIC_SEVERITY_EN_LABELS[defect.severity] ?? "Major";
+  const safeSlot = sanitizeSlotHintForEn(defect.targetSlotOrModule);
+  const regionHint = CRITIC_CJK_RE.test(rawRegion)
+    ? (safeSlot ? `${dimLabel} (${safeSlot})` : dimLabel)
+    : rawRegion;
+  const observedProblem = CRITIC_CJK_RE.test(rawProblem)
+    ? `${severityLabel} issue in ${dimLabel}${safeSlot ? ` [${safeSlot}]` : ""}`
+    : rawProblem;
+  return {
+    regionHint,
+    observedProblem,
+    severity: defect.severity,
+  };
+}
+
+function sanitizeDynamicVisualTextForActiveLocale(
+  text: string,
+  enFallback: string,
+): string {
+  const trimmed = text.trim();
+  if (getActiveWorkbenchLocale() === "en-US" && CRITIC_CJK_RE.test(trimmed)) {
+    return enFallback;
+  }
+  return trimmed;
+}
+
 function selectTopCriticDefectsForDisplay(
   verdict: VisualCriticVerdict,
 ): VisualCriticDefectItem[] {
   return [...verdict.defects]
     .sort((a, b) => CRITIC_DEFECT_PRIORITY[b.severity] - CRITIC_DEFECT_PRIORITY[a.severity])
     .slice(0, 2)
-    .map((defect) => ({
-      regionHint: defect.regionHint.trim(),
-      observedProblem: defect.observedProblem.trim(),
-      severity: defect.severity,
-    }));
+    .map(formatCriticDefectForActiveLocale);
 }
 
 function formatVisualCriticRefinementLabel(
@@ -299,8 +359,20 @@ export function summarizeRevisionEvidence(
               tr(`${d.regionHint}：${d.observedProblem}`, `${d.regionHint}: ${d.observedProblem}`),
             )
           : matchedCriticVerdict.unmetUserRequirements.length > 0
-            ? matchedCriticVerdict.unmetUserRequirements.slice(0, 2)
-            : extractVisualDefectSummary(evidence);
+            ? matchedCriticVerdict.unmetUserRequirements
+                .slice(0, 2)
+                .map((req) =>
+                  sanitizeDynamicVisualTextForActiveLocale(
+                    req,
+                    "Unmet visual requirement from creator brief",
+                  ),
+                )
+            : extractVisualDefectSummary(evidence).map((item) =>
+                sanitizeDynamicVisualTextForActiveLocale(
+                  item,
+                  "Localized visual defect requires targeted refinement",
+                ),
+              );
       const defectCount =
         matchedCriticVerdict.defects.length > 0
           ? matchedCriticVerdict.defects.length

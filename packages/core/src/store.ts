@@ -2485,6 +2485,23 @@ export class LocalCasStore {
     return filePath;
   }
 
+  /**
+   * Writes an immutable evidence bundle JSON file for a unique `evidenceId`, refusing to
+   * overwrite an already-persisted evidence file with conflicting contents.
+   */
+  async saveEvidenceBundleImmutable(evidence: PlaytestEvidence): Promise<string> {
+    const dir = path.join(this.evidenceDir, evidence.evidenceId);
+    const filePath = await this.checkStorePath(path.join(dir, "evidence.json"), "file", true);
+    const serialized = JSON.stringify(evidence, null, 2);
+    if (await this.exists(filePath)) {
+      const existing = await readFile(filePath, "utf8");
+      if (existing === serialized) return filePath;
+      throw new Error(`Immutable evidence bundle "${evidence.evidenceId}" already exists with conflicting payload`);
+    }
+    await writeFileAtomicDurable(filePath, serialized);
+    return filePath;
+  }
+
   async writeCandidateAsset(
     candidateId: string,
     extension: string,

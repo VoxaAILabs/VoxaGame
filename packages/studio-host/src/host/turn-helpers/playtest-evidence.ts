@@ -61,7 +61,13 @@ import {
   runHostSharedVerificationIfDeclared,
   type HostSharedVerificationResult,
 } from "../../verification/host-verification-bridge.js";
-import { computeVisualReviewEvidenceManifestHash } from "../../verification/visual-critic.js";
+import {
+  buildPendingVisualReviewVerdict,
+  computeVisualReviewEvidenceManifestHash,
+  evaluateBlindVisualCritic,
+  getProjectVisualCriticAdapter,
+} from "../../verification/visual-critic.js";
+import { loadCreationJobReceipt } from "../../director/creation-job.js";
 import {
   buildCandidateInspectionOp,
   extractCandidatePlaytestUiLayoutHints,
@@ -1047,11 +1053,60 @@ export async function runFullShipVerificationOp(
         },
       },
     });
+    const effectiveVisualCriticAdapter =
+      host.visualCriticAdapter ?? getProjectVisualCriticAdapter(ctx.project.projectId);
     const res = await orch.runFullShipVerification({
       ...(target != null ? { revision: target } : {}),
       ...(declared ? { skipIfAlreadyVerified: false } : req.skipIfAlreadyVerified !== undefined ? { skipIfAlreadyVerified: req.skipIfAlreadyVerified } : {}),
       signal: ac.signal,
       onEvent: (ev) => host.emit(ev, ev.attemptId, effectiveTurnToken),
+      ...(effectiveVisualCriticAdapter
+        ? {
+            evaluateVisualCritic: async ({
+              revision: targetRev,
+              evidence: shipEvidence,
+              evidenceBaseDir,
+              originalPrompt,
+              signal,
+            }) => {
+              const manifest =
+                shipEvidence.visualReviewEvidence ??
+                shipEvidence.visualAssessment?.visualReviewEvidence;
+              if (!manifest) {
+                return buildPendingVisualReviewVerdict({
+                  artifactDigestHex: targetRev.artifactDigestHex,
+                  evidenceManifestHash: "0".repeat(64),
+                  reviewerModelId: effectiveVisualCriticAdapter.modelId,
+                  blindIsolationVerified: false,
+                  reason:
+                    "No VisualReviewEvidenceManifest frames were captured during ship verification; refusing visual pass.",
+                });
+              }
+              const jobReceipt = await loadCreationJobReceipt(ctx.canonicalWorkspaceDir).catch(
+                () => null,
+              );
+              const promptForReview =
+                jobReceipt?.originalPrompt?.trim() ||
+                originalPrompt.trim() ||
+                ctx.project.name;
+              const evaluated = await evaluateBlindVisualCritic({
+                manifest,
+                evidenceBaseDir,
+                fallbackEvidenceDir: ctx.store.evidenceDir,
+                originalPrompt: promptForReview,
+                ...(jobReceipt?.hardConstraints.length
+                  ? { hardConstraints: jobReceipt.hardConstraints }
+                  : {}),
+                ...(host.visualCriticOutputLocale
+                  ? { outputLocale: host.visualCriticOutputLocale }
+                  : {}),
+                adapter: effectiveVisualCriticAdapter,
+                ...(signal ? { signal } : {}),
+              });
+              return evaluated.verdict;
+            },
+          }
+        : {}),
     });
     ac.signal.throwIfAborted();
     host.assertNotClosing(ctx);

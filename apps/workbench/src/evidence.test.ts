@@ -848,5 +848,60 @@ describe("Wave 1B — Workbench Honest Status Badges (visual-review-v2 vs legacy
     const forgedResp = { revision: { revision: 4 }, evidence: forgedEv, frames: [] } as unknown as RevisionEvidenceResponse;
     expect(summarizeRevisionEvidence(forgedEv).visualDeliveryStatus).toBe("visual_needs_refinement");
     expect(resolveVerifyPillState(baseRev, forgedResp).status).toBe("needs_refinement");
+
+    // Dynamic Chinese critic defects rendered in en-US MUST fall back to clean English with ZERO CJK leaks
+    const zhDefectsEv = makeV2Evidence({
+      visualDeliveryStatus: "visual_needs_refinement",
+      visualCriticVerdict: {
+        reviewVersion: 1,
+        artifactDigestHex: digest,
+        evidenceManifestHash: manifestHash,
+        reviewerModelId: "blind-critic-v1",
+        blindIsolationVerified: true,
+        dimensionScores: [
+          { dimension: "lighting_pbr_reflections", score: 61, rationale: "湿路反射失真" },
+        ],
+        overallScore: 68,
+        minCriticalScore: 61,
+        defects: [
+          {
+            defectId: "def-zh-1",
+            severity: "blocker",
+            dimension: "lighting_pbr_reflections",
+            frameIds: ["Frame 1"],
+            regionHint: "左下角湿滑路面",
+            observedProblem: "水洼泛白且缺乏真实倒影",
+            targetSlotOrModule: "src/render/wet-road.ts",
+            reproducibleCheck: "检查直道倒影",
+          },
+        ],
+        unmetUserRequirements: ["缺少真实雨夜动态反射"],
+        confidence: 0.9,
+        decision: "needs_targeted_refinement",
+        reviewedAtIso: "2026-12-14T00:12:00.000Z",
+      },
+    });
+    const zhDefectsResp = { revision: { revision: 5 }, evidence: zhDefectsEv, frames: [] } as unknown as RevisionEvidenceResponse;
+
+    setActiveWorkbenchLocale("en-US");
+    const enSummary = summarizeRevisionEvidence(zhDefectsEv, { refinementRound: 1, maxRefinementRounds: 3 });
+    expect(/[\u4e00-\u9fff]/.test(enSummary.label)).toBe(false);
+    expect(enSummary.visualCriticDefects).toHaveLength(1);
+    expect(/[\u4e00-\u9fff]/.test(enSummary.visualCriticDefects![0]!.regionHint)).toBe(false);
+    expect(/[\u4e00-\u9fff]/.test(enSummary.visualCriticDefects![0]!.observedProblem)).toBe(false);
+    expect(enSummary.visualCriticDefects![0]!.regionHint).toContain("Lighting, PBR & reflections");
+    expect(enSummary.visualCriticDefects![0]!.observedProblem).toContain("Blocker");
+    for (const line of enSummary.visualDefectSummary ?? []) {
+      expect(/[\u4e00-\u9fff]/.test(line)).toBe(false);
+    }
+    const enPill = resolveVerifyPillState(baseRev, zhDefectsResp, { refinementRound: 1, maxRefinementRounds: 3 });
+    expect(/[\u4e00-\u9fff]/.test(enPill.label)).toBe(false);
+    for (const line of enPill.defectSummary ?? []) {
+      expect(/[\u4e00-\u9fff]/.test(line)).toBe(false);
+    }
+    for (const d of enPill.visualCriticDefects ?? []) {
+      expect(/[\u4e00-\u9fff]/.test(d.regionHint)).toBe(false);
+      expect(/[\u4e00-\u9fff]/.test(d.observedProblem)).toBe(false);
+    }
   });
 });

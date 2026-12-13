@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -19,15 +19,14 @@ import { sha256Hex } from "@pressmake/protocol/node";
 import {
   LedgerConflictError,
   LocalLedger,
+  PromotionGateError,
   encodePngRgba,
   formatDesignConstraintsPromptBlock,
+  withExclusiveWorkspaceLock,
   type PlaytestExecutor,
 } from "@pressmake/core";
 import { StudioHost } from "../host.js";
-import {
-  registerVisualCriticForProject,
-  unregisterVisualCriticForProject,
-} from "../host/turn-helpers/agent-turn.js";
+import type { VisualCriticModelAdapter } from "../verification/visual-critic.js";
 import { initStudioProject, resolveBlank3dProjectPolicyBinding } from "../project-lifecycle.js";
 import { planFastFirstPlayable } from "./fast-first-playable-director.js";
 import {
@@ -691,12 +690,18 @@ describe("Wave 2D — Targeted Refinement Loop (<= 3 rounds), Top-2 Defect Selec
       decision: "visual_passed",
     });
 
+    const passingHardGates = {
+      gameplayHardGatePassed: true,
+      performanceHardGatePassed: true,
+      hardConstraintsRegressed: false,
+    };
+
     // Reject if gameplay hard gate regressed even with higher visual score
     expect(
       shouldAdoptRefinedCandidate({
         baseline,
         candidate: better,
-        hardGates: { gameplayHardGatePassed: false },
+        hardGates: { ...passingHardGates, gameplayHardGatePassed: false },
       }).adopt,
     ).toBe(false);
 
@@ -705,7 +710,7 @@ describe("Wave 2D — Targeted Refinement Loop (<= 3 rounds), Top-2 Defect Selec
       shouldAdoptRefinedCandidate({
         baseline,
         candidate: better,
-        hardGates: { performanceHardGatePassed: false },
+        hardGates: { ...passingHardGates, performanceHardGatePassed: false },
       }).adopt,
     ).toBe(false);
 
@@ -718,6 +723,7 @@ describe("Wave 2D — Targeted Refinement Loop (<= 3 rounds), Top-2 Defect Selec
           minCriticalScore: 75,
           unmetUserRequirements: ["Missing rain weather transition"],
         }),
+        hardGates: passingHardGates,
       }).adopt,
     ).toBe(false);
 
@@ -734,6 +740,7 @@ describe("Wave 2D — Targeted Refinement Loop (<= 3 rounds), Top-2 Defect Selec
           scoreDelta: -4,
           rationale: "Baseline A had cleaner silhouettes.",
         },
+        hardGates: passingHardGates,
       }).adopt,
     ).toBe(false);
 
@@ -749,24 +756,19 @@ describe("Wave 2D — Targeted Refinement Loop (<= 3 rounds), Top-2 Defect Selec
         scoreDelta: 7,
         rationale: "Candidate B fixes wet reflections cleanly.",
       },
-      hardGates: {
-        gameplayHardGatePassed: true,
-        performanceHardGatePassed: true,
-        hardConstraintsRegressed: false,
-      },
+      hardGates: passingHardGates,
     });
     expect(adopted.adopt).toBe(true);
     expect(adopted.scoreDelta).toBe(7);
   });
 
-  it("wires blind visual critic & CAS-guarded refinement loop into StudioHost.submitAgentTurn with regression rollback and pass promotion", async () => {
-    const projectDir = await mkdtemp(path.join(os.tmpdir(), "pm-wave2d-agent-loop-"));
+  it("P1-1 E2E: persists StudioHost visualCriticAdapter 86-score verdict into SQLite across Host reopen so getRevisionEvidence, publishVerifiedRevision, and runFullShipVerification truly pass (while rejecting low score/blocker/unmet/missing frame)", async () => {
+    const projectDir = await mkdtemp(path.join(os.tmpdir(), "pm-p1-1-sqlite-e2e-"));
     tempDirs.push(projectDir);
-    const png1 = encodePngRgba({ width: 2, height: 2, rgba: new Uint8Array(16).fill(120) });
-    const png2 = encodePngRgba({ width: 2, height: 2, rgba: new Uint8Array(16).fill(180) });
-    const png3 = encodePngRgba({ width: 2, height: 2, rgba: new Uint8Array(16).fill(220) });
+    const png1 = encodePngRgba({ width: 2, height: 2, rgba: new Uint8Array(16).fill(140) });
 
-    const makePassPlaytest = (): PlaytestExecutor => ({
+    let omitManifest = false;
+    const makeShipPlaytest = (): PlaytestExecutor => ({
       suiteVersion: PLAYTEST_SUITE_VERSION,
       async run(params): Promise<PlaytestEvidence> {
         const framesDir = path.join(params.evidenceOutputDir, "frames");
@@ -790,7 +792,416 @@ describe("Wave 2D — Targeted Refinement Loop (<= 3 rounds), Top-2 Defect Selec
           ]),
         );
         return {
-          evidenceId: `ev-w2d-${Date.now()}-${Math.random().toString(16).slice(2, 6)}`,
+          evidenceId: `ev-p11-${Date.now()}-${Math.random().toString(16).slice(2, 6)}`,
+          artifactDigestHex: params.artifact.artifactDigestHex,
+          testSuiteVersion: PLAYTEST_SUITE_VERSION,
+          verificationLevel: "gameplay_verified",
+          verificationTrack: "full_gate",
+          needsFullShipCheck: false,
+          promotable: true,
+          hookDetected: true,
+          smokePromotionAuthorized: false,
+          gameplayMode: params.profile.gameplayMode ?? "action",
+          ...(params.profile.experienceProbe ? { experienceProbe: params.profile.experienceProbe } : {}),
+          visualGateMode: params.profile.visualGateMode ?? "visual-review-v2",
+          playabilityStatus: "verified",
+          visualDeliveryStatus: "pending_visual_review",
+          ...(!omitManifest
+            ? {
+                visualReviewEvidence: {
+                  schemaVersion: 2,
+                  artifactDigestHex: params.artifact.artifactDigestHex,
+                  seed: params.seed,
+                  backend: "webgl2",
+                  viewport: { id: "desktop", width: 1280, height: 720, dpr: 1 },
+                  exposure: 1,
+                  qualityTier: "high-desktop",
+                  frames: [
+                    {
+                      id: "clean-1",
+                      kind: "clean_frame",
+                      tick: 15,
+                      timestampMs: 250,
+                      relPath: cleanRel,
+                      sha256Hex: sha256Hex(png1),
+                    },
+                  ],
+                  createdAt: "2026-12-14T00:00:00.000Z",
+                },
+              }
+            : {}),
+          seed: params.seed,
+          startSceneId: params.startSceneId,
+          environments: params.profile.viewports.map((vp) => ({
+            browserName: "chromium",
+            browserVersion: "136",
+            gpuBackend: "angle-metal",
+            renderMode: "hardware",
+            webgl2Available: true,
+            viewportId: vp.id,
+            viewportWidth: vp.width,
+            viewportHeight: vp.height,
+          })),
+          assertions: params.profile.viewports.flatMap((vp) =>
+            requiredIds.map((id) => ({
+              id,
+              viewportId: vp.id,
+              name: id,
+              mandatory: true,
+              passed: true,
+              screenshotPath: framePathByVp.get(vp.id),
+            })),
+          ),
+          contactSheetPaths,
+          consoleErrors: [],
+          waivedConsoleErrors: [],
+          pageErrors: [],
+          durationMs: 25,
+          createdAt: "2026-12-14T00:00:00.000Z",
+        };
+      },
+    });
+
+    const mockSnap: SessionSnapshot = {
+      formatVersion: 1,
+      adapterKind: "mock",
+      provider: "mock",
+      modelId: "mock-model",
+      headerJson: "{}",
+      entriesJson: "[]",
+      activeLeafId: "leaf-1",
+      savedAt: "2026-12-14T00:00:00.000Z",
+    };
+
+    const passingAdapter: VisualCriticModelAdapter = {
+      modelId: "blind-critic-prod-v1",
+      async evaluateBlindFrames() {
+        return {
+          dimensionScores: [
+            { dimension: "composition_spatial_depth", score: 86, rationale: "Strong depth." },
+            { dimension: "geometry_proportion", score: 85, rationale: "Crisp vehicle." },
+            { dimension: "lighting_pbr_reflections", score: 88, rationale: "Real reflections." },
+            { dimension: "atmosphere_color_cohesion", score: 85, rationale: "Cohesive dusk." },
+            { dimension: "motion_camera_craft", score: 84, rationale: "Clean chase cam." },
+            { dimension: "gameplay_readability", score: 88, rationale: "High clarity." },
+          ],
+          overallScore: 86,
+          minCriticalScore: 84,
+          defects: [],
+          unmetUserRequirements: [],
+          confidence: 0.95,
+          decision: "visual_passed",
+        };
+      },
+    };
+
+    // Host 1: officially configured via StudioHost({ visualCriticAdapter })
+    const host1 = new StudioHost({
+      playtest: makeShipPlaytest(),
+      visualCriticAdapter: passingAdapter,
+      codingSessionFactory: () => ({
+        adapterKind: "mock",
+        async run(runReq) {
+          await writeFile(
+            path.join(runReq.workspaceDir, "design-constraints.json"),
+            JSON.stringify({
+              schemaVersion: 1,
+              gameTitle: "SQLite Verified Drift",
+              engineId: "three-3d",
+              creatorRequest: "prompt" in runReq.command ? runReq.command.prompt : "SQLite Verified Drift",
+              coreFantasy: "Rainy neon drift",
+              coreLoop: "Accelerate and drift",
+              keyChoices: ["Apex drift"],
+              lockedRules: [],
+              visualDirection: {
+                palette: ["#0B1026", "#22D3EE"],
+                camera: "Low chase camera",
+                readabilityHierarchy: ["Player car", "Wet track"],
+                uiSafeZones: "Top bar HUD",
+                referenceAssetHashes: [],
+              },
+              audioDirection: { mood: "Synthwave", eventCues: ["engine"] },
+              experienceProbe: {
+                action: "Hold W",
+                expected: "Car accelerates",
+                desktop: [{ type: "key", code: "KeyW", holdMs: 200 }],
+                mobile: [{ type: "tap", at: { x: 0.5, y: 0.5 } }],
+              },
+              updatedAt: "2026-12-14T00:00:00.000Z",
+            }, null, 2),
+            "utf8",
+          );
+          return {
+            attemptId: runReq.attemptId,
+            disposition: "settled",
+            settled: true,
+            cancelled: false,
+            finalText: "Built playable draft.",
+            provider: "mock",
+            modelId: "mock-model",
+            inputTokens: 10,
+            outputTokens: 10,
+            costUsd: 0,
+            snapshot: mockSnap,
+          };
+        },
+        async cancel() {},
+        async awaitSettled() {},
+        async exportSnapshot() {
+          return mockSnap;
+        },
+        async restore() {},
+      }),
+    });
+
+    let projectId = "";
+    try {
+      const opened1 = await host1.createProject({
+        targetDir: projectDir,
+        name: "SQLite Verified Drift",
+        engineId: "three-3d",
+        skeletonId: "blank",
+        autoBootstrapV1: false,
+      });
+      projectId = opened1.project.projectId;
+      const v1 = await host1.submitAgentTurn({
+        projectId,
+        projectSessionId: opened1.projectSessionId,
+        prompt: "Build a rain-soaked neon street drift game with authentic reflections.",
+        expectedRevision: 0,
+        expectedCasVersion: opened1.pointers.casVersion,
+      });
+      expect(v1.committed, v1.errorMessage).toBe(true);
+      expect(v1.revision?.revision).toBe(1);
+      expect(v1.evidence?.visualCriticVerdict?.overallScore).toBe(86);
+      expect(v1.evidence?.visualDeliveryStatus).toBe("visual_passed");
+    } finally {
+      // Close Host 1 & SQLite completely!
+      await host1.closeProject().catch(() => {});
+    }
+
+    // Host 2: brand-new StudioHost opening the same project from disk (NO visualCriticAdapter passed!)
+    const host2 = new StudioHost({
+      playtest: makeShipPlaytest(),
+      visualCriticAdapter: null,
+    });
+    try {
+      const reopened = await host2.openProject({ projectDir, autoBootstrapV1: false });
+      const revEv = await host2.getRevisionEvidence({
+        projectId: reopened.project.projectId,
+        projectSessionId: reopened.projectSessionId,
+        revision: 1,
+      });
+      // SQLite persisted the 86-score verdict across full Host reopen!
+      expect(revEv.evidence.visualCriticVerdict?.overallScore).toBe(86);
+      expect(revEv.evidence.visualCriticVerdict?.decision).toBe("visual_passed");
+      expect(revEv.evidence.visualDeliveryStatus).toBe("visual_passed");
+
+      // Formal runFullShipVerification passes BOTH with skipIfAlreadyVerified=true AND fresh run!
+      const shipReuse = await host2.runFullShipVerification({
+        projectId: reopened.project.projectId,
+        projectSessionId: reopened.projectSessionId,
+        revision: 1,
+        skipIfAlreadyVerified: true,
+      });
+      expect(shipReuse.ok, shipReuse.reasons.join("; ")).toBe(true);
+      expect(shipReuse.alreadyFullVerified).toBe(true);
+
+      const shipFresh = await host2.runFullShipVerification({
+        projectId: reopened.project.projectId,
+        projectSessionId: reopened.projectSessionId,
+        revision: 1,
+        skipIfAlreadyVerified: false,
+      });
+      expect(shipFresh.ok, shipFresh.reasons.join("; ")).toBe(true);
+      await host2.closeProject();
+
+      // Formal SQLite publishVerifiedRevision SUCCEEDS!
+      const ledger = new LocalLedger(path.join(projectDir, ".pressmake", "ledger.sqlite"));
+      try {
+        const published = ledger.publishVerifiedRevision(projectId, 1);
+        expect(published.publishedRev).toBe(1);
+      } finally {
+        ledger.close();
+      }
+    } finally {
+      await host2.closeProject().catch(() => {});
+    }
+
+    // Negative gate verification: low score / blocker / unmet / missing manifest MUST still reject ship & publish!
+    const badProjectDir = await mkdtemp(path.join(os.tmpdir(), "pm-p1-1-reject-e2e-"));
+    tempDirs.push(badProjectDir);
+    const lowScoreAdapter: VisualCriticModelAdapter = {
+      modelId: "blind-critic-strict",
+      async evaluateBlindFrames() {
+        return {
+          dimensionScores: [
+            { dimension: "lighting_pbr_reflections", score: 62, rationale: "Chalky fake puddles." },
+          ],
+          overallScore: 71,
+          minCriticalScore: 62,
+          defects: [
+            {
+              defectId: "def-blocker",
+              severity: "blocker",
+              dimension: "lighting_pbr_reflections",
+              frameIds: ["Frame 1"],
+              regionHint: "Foreground road",
+              observedProblem: "Missing real reflections",
+              targetSlotOrModule: "src/render/wet.ts",
+              reproducibleCheck: "Inspect wet straight",
+            },
+          ],
+          unmetUserRequirements: ["Missing real wet reflections"],
+          confidence: 0.92,
+          decision: "visual_passed", // Model lies; host MUST downgrade!
+        };
+      },
+    };
+    const badHost = new StudioHost({
+      playtest: makeShipPlaytest(),
+      visualCriticAdapter: lowScoreAdapter,
+      codingSessionFactory: () => ({
+        adapterKind: "mock",
+        async run(runReq) {
+          await writeFile(
+            path.join(runReq.workspaceDir, "design-constraints.json"),
+            JSON.stringify({
+              schemaVersion: 1,
+              gameTitle: "Reject Low Visual",
+              engineId: "three-3d",
+              creatorRequest: "Build wet street drift game",
+              coreFantasy: "Rainy neon drift racing",
+              coreLoop: "Accelerate and drift corners",
+              keyChoices: ["Apex drift"],
+              lockedRules: [],
+              visualDirection: {
+                palette: ["#0B1026", "#22D3EE"],
+                camera: "Low chase camera",
+                readabilityHierarchy: ["Player car", "Wet track"],
+                uiSafeZones: "Top bar HUD",
+                referenceAssetHashes: [],
+              },
+              audioDirection: { mood: "Synthwave", eventCues: ["engine"] },
+              experienceProbe: {
+                action: "Hold W",
+                expected: "Car accelerates",
+                desktop: [{ type: "key", code: "KeyW", holdMs: 200 }],
+                mobile: [{ type: "tap", at: { x: 0.5, y: 0.5 } }],
+              },
+              updatedAt: "2026-12-14T00:00:00.000Z",
+            }, null, 2),
+            "utf8",
+          );
+          return {
+            attemptId: runReq.attemptId,
+            disposition: "settled",
+            settled: true,
+            cancelled: false,
+            finalText: "Built draft.",
+            provider: "mock",
+            modelId: "mock-model",
+            inputTokens: 10,
+            outputTokens: 10,
+            costUsd: 0,
+            snapshot: mockSnap,
+          };
+        },
+        async cancel() {},
+        async awaitSettled() {},
+        async exportSnapshot() {
+          return mockSnap;
+        },
+        async restore() {},
+      }),
+    });
+    try {
+      const openedBad = await badHost.createProject({
+        targetDir: badProjectDir,
+        name: "Reject Low Visual",
+        engineId: "three-3d",
+        skeletonId: "blank",
+        autoBootstrapV1: false,
+      });
+      const v1Bad = await badHost.submitAgentTurn({
+        projectId: openedBad.project.projectId,
+        projectSessionId: openedBad.projectSessionId,
+        prompt: "Build wet street drift game",
+        expectedRevision: 0,
+        expectedCasVersion: openedBad.pointers.casVersion,
+      });
+      expect(v1Bad.committed, v1Bad.errorMessage).toBe(true);
+      expect(v1Bad.evidence?.visualCriticVerdict?.decision).toBe("needs_targeted_refinement");
+
+      // Ship check rejects low score / blocker / unmet
+      const badShip = await badHost.runFullShipVerification({
+        projectId: openedBad.project.projectId,
+        projectSessionId: openedBad.projectSessionId,
+        revision: 1,
+        skipIfAlreadyVerified: false,
+      });
+      expect(badShip.ok).toBe(false);
+
+      // Missing manifest frames also rejects ship check
+      omitManifest = true;
+      const missingFrameShip = await badHost.runFullShipVerification({
+        projectId: openedBad.project.projectId,
+        projectSessionId: openedBad.projectSessionId,
+        revision: 1,
+        skipIfAlreadyVerified: false,
+      });
+      expect(missingFrameShip.ok).toBe(false);
+      omitManifest = false;
+
+      await badHost.closeProject();
+      const badLedger = new LocalLedger(path.join(badProjectDir, ".pressmake", "ledger.sqlite"));
+      try {
+        expect(() => badLedger.publishVerifiedRevision(openedBad.project.projectId, 1)).toThrow(
+          PromotionGateError,
+        );
+      } finally {
+        badLedger.close();
+      }
+    } finally {
+      await badHost.closeProject().catch(() => {});
+    }
+  });
+
+  it("P1-2 E2E: rejects regressed round 1 preserving v1, truly commits isolated round 2 candidate as SQLite v2 with matching verdict/receipt, and blocks stale CAS/uncommitted misattribution", async () => {
+    const projectDir = await mkdtemp(path.join(os.tmpdir(), "pm-p1-2-refine-v2-"));
+    tempDirs.push(projectDir);
+    const png1 = encodePngRgba({ width: 2, height: 2, rgba: new Uint8Array(16).fill(110) });
+    const png2 = encodePngRgba({ width: 2, height: 2, rgba: new Uint8Array(16).fill(175) });
+    const png3 = encodePngRgba({ width: 2, height: 2, rgba: new Uint8Array(16).fill(230) });
+    let playtestSeq = 0;
+
+    const makePassPlaytest = (): PlaytestExecutor => ({
+      suiteVersion: PLAYTEST_SUITE_VERSION,
+      async run(params): Promise<PlaytestEvidence> {
+        playtestSeq += 1;
+        const pngBytes = playtestSeq === 1 ? png1 : playtestSeq === 2 ? png2 : png3;
+        const framesDir = path.join(params.evidenceOutputDir, "frames");
+        await mkdir(framesDir, { recursive: true });
+        const contactSheetPaths: string[] = [];
+        const framePathByVp = new Map<string, string>();
+        for (const vp of params.profile.viewports) {
+          const abs = path.join(framesDir, `01-${vp.id}-playing.png`);
+          await writeFile(abs, pngBytes);
+          const rel = params.evidenceBaseDir
+            ? path.relative(params.evidenceBaseDir, abs).split(path.sep).join("/")
+            : abs;
+          contactSheetPaths.push(rel);
+          framePathByVp.set(vp.id, rel);
+        }
+        const cleanRel = framePathByVp.get("desktop") ?? contactSheetPaths[0]!;
+        const requiredIds = Array.from(
+          new Set([
+            ...params.profile.mandatoryAssertions,
+            ...(params.profile.experienceProbe ? ["representative_action_replayed"] : []),
+          ]),
+        );
+        return {
+          evidenceId: `ev-p12-${playtestSeq}-${Math.random().toString(16).slice(2, 6)}`,
           artifactDigestHex: params.artifact.artifactDigestHex,
           testSuiteVersion: PLAYTEST_SUITE_VERSION,
           verificationLevel: "gameplay_verified",
@@ -814,12 +1225,12 @@ describe("Wave 2D — Targeted Refinement Loop (<= 3 rounds), Top-2 Defect Selec
             qualityTier: "high-desktop",
             frames: [
               {
-                id: "clean-1",
+                id: `clean-${playtestSeq}`,
                 kind: "clean_frame",
                 tick: 15,
                 timestampMs: 250,
                 relPath: cleanRel,
-                sha256Hex: sha256Hex(png1),
+                sha256Hex: sha256Hex(pngBytes),
               },
             ],
             createdAt: "2026-12-14T00:00:00.000Z",
@@ -867,8 +1278,132 @@ describe("Wave 2D — Targeted Refinement Loop (<= 3 rounds), Top-2 Defect Selec
       savedAt: "2026-12-14T00:00:00.000Z",
     };
 
+    const rejectedRounds: number[] = [];
+    let evalCall = 0;
+
     const host = new StudioHost({
       playtest: makePassPlaytest(),
+      maxVisualRefinementRounds: 3,
+      visualCriticAdapter: {
+        modelId: "blind-critic-p12",
+        async evaluateBlindFrames() {
+          evalCall += 1;
+          if (evalCall === 1) {
+            // Baseline v1: 72, 1 blocker -> needs targeted refinement
+            return {
+              dimensionScores: [
+                { dimension: "composition_spatial_depth", score: 76, rationale: "Okay depth." },
+                { dimension: "geometry_proportion", score: 74, rationale: "Decent car." },
+                { dimension: "lighting_pbr_reflections", score: 62, rationale: "Fake white puddles." },
+                { dimension: "atmosphere_color_cohesion", score: 75, rationale: "Good mood." },
+                { dimension: "motion_camera_craft", score: 74, rationale: "Steady cam." },
+                { dimension: "gameplay_readability", score: 78, rationale: "Readable." },
+              ],
+              overallScore: 72,
+              minCriticalScore: 62,
+              defects: [
+                {
+                  defectId: "def-puddles",
+                  severity: "blocker",
+                  dimension: "lighting_pbr_reflections",
+                  frameIds: ["Frame 1"],
+                  regionHint: "Wet asphalt foreground",
+                  observedProblem: "Fake milky puddles without reflection.",
+                  targetSlotOrModule: "src/render/puddles.ts",
+                  reproducibleCheck: "Check wet reflection under neon arch.",
+                },
+              ],
+              unmetUserRequirements: [],
+              confidence: 0.9,
+              decision: "needs_targeted_refinement",
+            };
+          }
+          if (evalCall === 2) {
+            // Round 1: regression (score 65) -> MUST be rejected, v1 preserved!
+            return {
+              dimensionScores: [
+                { dimension: "composition_spatial_depth", score: 65, rationale: "Over-darkened." },
+                { dimension: "geometry_proportion", score: 68, rationale: "Clipped barrier." },
+                { dimension: "lighting_pbr_reflections", score: 64, rationale: "Muddy." },
+                { dimension: "atmosphere_color_cohesion", score: 65, rationale: "Washed out." },
+                { dimension: "motion_camera_craft", score: 66, rationale: "Jittery." },
+                { dimension: "gameplay_readability", score: 65, rationale: "Hard to read." },
+              ],
+              overallScore: 65,
+              minCriticalScore: 64,
+              defects: [],
+              unmetUserRequirements: [],
+              confidence: 0.88,
+              decision: "needs_targeted_refinement",
+            };
+          }
+          // Round 2: clean pass (86/100) -> MUST be truly committed as SQLite v2!
+          return {
+            dimensionScores: [
+              { dimension: "composition_spatial_depth", score: 86, rationale: "Crisp layered skyline." },
+              { dimension: "geometry_proportion", score: 85, rationale: "Well-proportioned coupe." },
+              { dimension: "lighting_pbr_reflections", score: 88, rationale: "True planar wet reflection." },
+              { dimension: "atmosphere_color_cohesion", score: 85, rationale: "Cohesive dusk neon." },
+              { dimension: "motion_camera_craft", score: 84, rationale: "Smooth drift chase." },
+              { dimension: "gameplay_readability", score: 88, rationale: "High clarity." },
+            ],
+            overallScore: 86,
+            minCriticalScore: 84,
+            defects: [],
+            unmetUserRequirements: [],
+            confidence: 0.95,
+            decision: "visual_passed",
+          };
+        },
+        async compareBlindPairwise(packet) {
+          const isRound2 = evalCall >= 3;
+          const bIsLeft = packet.presentedOrder[0] === "B";
+          if (isRound2) {
+            return {
+              winner: bIsLeft ? "left" : "right",
+              scoreDelta: bIsLeft ? -14 : 14,
+              rationale: "Refined candidate cleanly resolves wet reflections.",
+            };
+          }
+          return {
+            winner: bIsLeft ? "right" : "left",
+            scoreDelta: bIsLeft ? 7 : -7,
+            rationale: "Baseline retains better readability than regressed round 1.",
+          };
+        },
+      },
+      async onTargetedRefinementRound({ roundIndex, plan }) {
+        expect(plan.selectedDefectIds).toEqual(["def-puddles"]);
+        // Create an isolated copy of the live project workspace and make a real source edit
+        const isolatedDir = await mkdtemp(path.join(os.tmpdir(), `pm-p12-iso-r${roundIndex}-`));
+        tempDirs.push(isolatedDir);
+        const entries = ["src", "index.html", "package.json", "design-constraints.json"];
+        for (const name of entries) {
+          await cp(path.join(projectDir, name), path.join(isolatedDir, name), {
+            recursive: true,
+          }).catch(() => {});
+        }
+        // Real distinct source change bundled into output so artifactDigestHex genuinely changes!
+        const mainPath = path.join(isolatedDir, "src", "main.ts");
+        const mainSrc = await readFile(mainPath, "utf8");
+        await writeFile(
+          mainPath,
+          `${mainSrc}\n;(globalThis as Record<string, unknown>).__PM_REFINEMENT_ROUND = ${roundIndex};\n`,
+          "utf8",
+        );
+        return {
+          candidateWorkspaceDir: isolatedDir,
+          summary: `Targeted visual refinement round ${roundIndex}`,
+          hardGates: {
+            gameplayHardGatePassed: true,
+            performanceHardGatePassed: true,
+            hardConstraintsRegressed: false,
+          },
+          onRejected() {
+            rejectedRounds.push(roundIndex);
+          },
+        };
+      },
       codingSessionFactory: () => ({
         adapterKind: "mock",
         async run(runReq) {
@@ -924,154 +1459,19 @@ describe("Wave 2D — Targeted Refinement Loop (<= 3 rounds), Top-2 Defect Selec
       }),
     });
 
+    let projectId = "";
     try {
       const opened = await host.createProject({
         targetDir: projectDir,
-        name: "Wave 2D Critic Loop",
+        name: "Wave 2D Isolated Commit",
         engineId: "three-3d",
         skeletonId: "blank",
         autoBootstrapV1: false,
       });
-
-      const rejectedRounds: number[] = [];
-      let evalCall = 0;
-
-      const candDir = await mkdtemp(path.join(os.tmpdir(), "pm-wave2d-cands-"));
-      tempDirs.push(candDir);
-      await mkdir(path.join(candDir, "frames"), { recursive: true });
-      await writeFile(path.join(candDir, "frames/r1.png"), png2);
-      await writeFile(path.join(candDir, "frames/r2.png"), png3);
-
-      registerVisualCriticForProject(opened.project.projectId, {
-        maxRefinementRounds: 3,
-        visualCriticAdapter: {
-          modelId: "blind-critic-e2e",
-          async evaluateBlindFrames() {
-            evalCall += 1;
-            if (evalCall === 1) {
-              // Baseline: 72, 1 blocker -> needs targeted refinement
-              return {
-                dimensionScores: [
-                  { dimension: "composition_spatial_depth", score: 76, rationale: "Okay depth." },
-                  { dimension: "geometry_proportion", score: 74, rationale: "Decent car." },
-                  { dimension: "lighting_pbr_reflections", score: 62, rationale: "Fake white puddles." },
-                  { dimension: "atmosphere_color_cohesion", score: 75, rationale: "Good mood." },
-                  { dimension: "motion_camera_craft", score: 74, rationale: "Steady cam." },
-                  { dimension: "gameplay_readability", score: 78, rationale: "Readable." },
-                ],
-                overallScore: 72,
-                minCriticalScore: 62,
-                defects: [
-                  {
-                    defectId: "def-puddles",
-                    severity: "blocker",
-                    dimension: "lighting_pbr_reflections",
-                    frameIds: ["Frame 1"],
-                    regionHint: "Wet asphalt foreground",
-                    observedProblem: "Fake milky puddles without reflection.",
-                    targetSlotOrModule: "src/render/puddles.ts",
-                    reproducibleCheck: "Check wet reflection under neon arch.",
-                  },
-                ],
-                unmetUserRequirements: [],
-                confidence: 0.9,
-                decision: "needs_targeted_refinement",
-              };
-            }
-            if (evalCall === 2) {
-              // Round 1: regression (score drops to 65) -> MUST be rejected!
-              return {
-                dimensionScores: [
-                  { dimension: "composition_spatial_depth", score: 65, rationale: "Over-darkened." },
-                  { dimension: "geometry_proportion", score: 68, rationale: "Clipped barrier." },
-                  { dimension: "lighting_pbr_reflections", score: 64, rationale: "Still muddy." },
-                  { dimension: "atmosphere_color_cohesion", score: 65, rationale: "Washed out." },
-                  { dimension: "motion_camera_craft", score: 66, rationale: "Jittery." },
-                  { dimension: "gameplay_readability", score: 65, rationale: "Hard to see turn." },
-                ],
-                overallScore: 65,
-                minCriticalScore: 64,
-                defects: [],
-                unmetUserRequirements: [],
-                confidence: 0.88,
-                decision: "needs_targeted_refinement",
-              };
-            }
-            // Round 2: clean pass (86/100) -> adopted and promoted to deliverable!
-            return {
-              dimensionScores: [
-                { dimension: "composition_spatial_depth", score: 86, rationale: "Crisp layered skyline." },
-                { dimension: "geometry_proportion", score: 85, rationale: "Well-proportioned coupe." },
-                { dimension: "lighting_pbr_reflections", score: 88, rationale: "True planar wet reflection." },
-                { dimension: "atmosphere_color_cohesion", score: 85, rationale: "Cohesive dusk neon." },
-                { dimension: "motion_camera_craft", score: 84, rationale: "Smooth drift chase." },
-                { dimension: "gameplay_readability", score: 88, rationale: "High clarity." },
-              ],
-              overallScore: 86,
-              minCriticalScore: 84,
-              defects: [],
-              unmetUserRequirements: [],
-              confidence: 0.95,
-              decision: "visual_passed",
-            };
-          },
-          async compareBlindPairwise(packet) {
-            // Round 1 loses to baseline A; Round 2 beats baseline A decisively
-            const isRound2 = evalCall >= 3;
-            const bIsLeft = packet.presentedOrder[0] === "B";
-            if (isRound2) {
-              return {
-                winner: bIsLeft ? "left" : "right",
-                scoreDelta: bIsLeft ? -14 : 14,
-                rationale: "Refined candidate cleanly resolves wet reflections.",
-              };
-            }
-            return {
-              winner: bIsLeft ? "right" : "left",
-              scoreDelta: bIsLeft ? 7 : -7,
-              rationale: "Baseline retains better readability than regressed round 1.",
-            };
-          },
-        },
-        async onTargetedRefinementRound({ roundIndex, plan }) {
-          expect(plan.selectedDefectIds).toEqual(["def-puddles"]);
-          const isR1 = roundIndex === 1;
-          return {
-            manifest: {
-              schemaVersion: 2,
-              artifactDigestHex: isR1 ? "1".repeat(64) : "2".repeat(64),
-              seed: 42,
-              backend: "webgl2",
-              viewport: { id: "desktop", width: 1280, height: 720, dpr: 1 },
-              exposure: 1,
-              qualityTier: "high-desktop",
-              frames: [
-                {
-                  id: `r${roundIndex}-clean`,
-                  kind: "clean_frame",
-                  tick: 15,
-                  timestampMs: 250,
-                  relPath: isR1 ? "frames/r1.png" : "frames/r2.png",
-                  sha256Hex: sha256Hex(isR1 ? png2 : png3),
-                },
-              ],
-              createdAt: "2026-12-14T00:05:00.000Z",
-            },
-            evidenceBaseDir: candDir,
-            hardGates: {
-              gameplayHardGatePassed: true,
-              performanceHardGatePassed: true,
-              hardConstraintsRegressed: false,
-            },
-            onRejected() {
-              rejectedRounds.push(roundIndex);
-            },
-          };
-        },
-      });
+      projectId = opened.project.projectId;
 
       const res = await host.submitAgentTurn({
-        projectId: opened.project.projectId,
+        projectId,
         projectSessionId: opened.projectSessionId,
         prompt: "Build a rain-soaked neon street drift game with real wet reflections.",
         expectedRevision: 0,
@@ -1080,17 +1480,87 @@ describe("Wave 2D — Targeted Refinement Loop (<= 3 rounds), Top-2 Defect Selec
 
       expect(res.committed, res.errorMessage).toBe(true);
       expect(rejectedRounds).toEqual([1]);
+      // Round 2 was TRULY committed as v2 in SQLite (NOT stamped onto old v1!)
+      expect(res.revision?.revision).toBe(2);
+      expect(res.evidence?.visualCriticVerdict?.overallScore).toBe(86);
+      expect(res.evidence?.visualDeliveryStatus).toBe("visual_passed");
+
+      const v1Ev = await host.getRevisionEvidence({
+        projectId,
+        projectSessionId: opened.projectSessionId,
+        revision: 1,
+      });
+      const v2Ev = await host.getRevisionEvidence({
+        projectId,
+        projectSessionId: opened.projectSessionId,
+        revision: 2,
+      });
+      // v1 MUST stay needs_targeted_refinement (72/100); v2 holds visual_passed (86/100) for its own digest!
+      expect(v1Ev.evidence.visualCriticVerdict?.overallScore).toBe(72);
+      expect(v1Ev.evidence.visualDeliveryStatus).toBe("visual_needs_refinement");
+      expect(v2Ev.evidence.visualCriticVerdict?.overallScore).toBe(86);
+      expect(v2Ev.evidence.visualDeliveryStatus).toBe("visual_passed");
+      expect(v2Ev.revision.artifactDigestHex).toBe(v2Ev.evidence.visualCriticVerdict?.artifactDigestHex);
+      expect(v2Ev.revision.artifactDigestHex).not.toBe(v1Ev.revision.artifactDigestHex);
 
       const receipt = await loadCreationJobReceipt(projectDir);
       expect(receipt).not.toBeNull();
       expect(receipt!.stage).toBe("deliverable");
       expect(receipt!.visualReviewStatus).toBe("visual_passed");
+      expect(receipt!.activeDraftRevision).toBe(2);
+      expect(receipt!.deliverableRevision).toBe(2);
       expect(receipt!.refinementRoundsCompleted).toBe(2);
-      expect(receipt!.latestCriticVerdictHash).toMatch(/^[0-9a-f]{64}$/);
-      expect(receipt!.targetedRefinementPlan?.stopReason).toBe("visual_passed");
       expect(isCreationJobDeliverable(receipt!)).toBe(true);
+
+      await host.closeProject();
+
+      // Reopen SQLite directly: v1 CANNOT be published; v2 CAN be published; stale CAS attach is rejected!
+      const ledger = new LocalLedger(path.join(projectDir, ".pressmake", "ledger.sqlite"));
+      try {
+        expect(() => ledger.publishVerifiedRevision(projectId, 1)).toThrow(PromotionGateError);
+        const pub2 = ledger.publishVerifiedRevision(projectId, 2);
+        expect(pub2.publishedRev).toBe(2);
+
+        // Cross-artifact misattribution rejected by SQLite transaction!
+        expect(() =>
+          ledger.attachVisualCriticVerdict({
+            projectId,
+            revision: 1,
+            expectedCasVersion: pub2.casVersion,
+            expectedArtifactDigestHex: v1Ev.revision.artifactDigestHex,
+            verdict: v2Ev.evidence.visualCriticVerdict!,
+          }),
+        ).toThrow(PromotionGateError);
+
+        // Stale CAS conflict rejected by SQLite transaction AND locked CreationJobManager!
+        expect(() =>
+          ledger.attachVisualCriticVerdict({
+            projectId,
+            revision: 2,
+            expectedCasVersion: pub2.casVersion - 1,
+            expectedArtifactDigestHex: v2Ev.revision.artifactDigestHex,
+            verdict: v2Ev.evidence.visualCriticVerdict!,
+          }),
+        ).toThrow(LedgerConflictError);
+
+        const manager = (await CreationJobManager.load(projectDir))!;
+        const locksDir = path.join(projectDir, ".pressmake", "cas", "locks");
+        const staleWrite = await manager.recordVisualCriticVerdict(
+          makeCriticVerdictFixture({ artifactDigestHex: v1Ev.revision.artifactDigestHex }),
+          undefined,
+          {
+            casGuard: () => false,
+            withLock: (fn) => withExclusiveWorkspaceLock(locksDir, projectDir, fn),
+          },
+        );
+        expect(staleWrite.persisted).toBe(false);
+        const receiptAfterStale = await loadCreationJobReceipt(projectDir);
+        expect(receiptAfterStale!.deliverableRevision).toBe(2);
+        expect(receiptAfterStale!.stage).toBe("deliverable");
+      } finally {
+        ledger.close();
+      }
     } finally {
-      unregisterVisualCriticForProject("unused");
       await host.closeProject().catch(() => {});
     }
   });

@@ -66,6 +66,8 @@ export interface BuildBlindVisualCriticPacketInput {
   readonly originalPrompt: string;
   readonly hardConstraints?: readonly string[];
   readonly maxFrames?: number;
+  /** Optional explicit output language for critic rationales and defect descriptions. */
+  readonly outputLocale?: "en-US" | "zh-CN";
 }
 
 export interface BlindPairwiseComparisonPacket {
@@ -122,6 +124,7 @@ export interface CompareCandidatesBlindABInput {
   /** Deterministic seed for randomized Left/Right slot presentation in tests. */
   readonly orderSeed?: number | string;
   readonly maxFramesPerCandidate?: number;
+  readonly outputLocale?: "en-US" | "zh-CN";
   readonly signal?: AbortSignal;
 }
 
@@ -341,6 +344,7 @@ function buildBlindEvaluationUserPrompt(params: {
   originalPrompt: string;
   hardConstraints: readonly string[];
   frames: readonly BlindVisualCriticFrame[];
+  outputLocale?: "en-US" | "zh-CN";
 }): string {
   const lines: string[] = [
     "Creator Original Prompt:",
@@ -355,6 +359,17 @@ function buildBlindEvaluationUserPrompt(params: {
   lines.push("", "Anonymized Rendered Frames (in order):");
   for (const frame of params.frames) {
     lines.push(`- ${frame.slotLabel} [${frame.role}]`);
+  }
+  if (params.outputLocale === "en-US") {
+    lines.push(
+      "",
+      "Output Language Requirement: Write every prose field (rationale, regionHint, observedProblem, reproducibleCheck, unmetUserRequirements) strictly in English (en-US) with zero non-English characters.",
+    );
+  } else if (params.outputLocale === "zh-CN") {
+    lines.push(
+      "",
+      "Output Language Requirement: Write every prose field (rationale, regionHint, observedProblem, reproducibleCheck, unmetUserRequirements) in concise Simplified Chinese (zh-CN).",
+    );
   }
   lines.push(
     "",
@@ -455,6 +470,7 @@ export async function buildBlindVisualCriticPacket(
     originalPrompt,
     hardConstraints,
     frames: blindFrames,
+    ...(input.outputLocale ? { outputLocale: input.outputLocale } : {}),
   });
 
   return {
@@ -825,6 +841,11 @@ export async function compareCandidatesBlindAB(
     "",
     `Candidate Left frames (${leftFrames.length}): ${leftFrames.map((f) => `${f.slotLabel} [${f.role}]`).join(", ")}`,
     `Candidate Right frames (${rightFrames.length}): ${rightFrames.map((f) => `${f.slotLabel} [${f.role}]`).join(", ")}`,
+    ...(input.outputLocale === "en-US"
+      ? ["", "Output Language Requirement: Write the rationale strictly in English (en-US)."]
+      : input.outputLocale === "zh-CN"
+        ? ["", "Output Language Requirement: Write the rationale in concise Simplified Chinese (zh-CN)."]
+        : []),
     "",
     "Compare Candidate Left vs Candidate Right strictly on rendered visual quality and brief fidelity.",
   ];
@@ -1058,4 +1079,76 @@ export function createGeminiVisualCriticAdapter(
       );
     },
   };
+}
+
+/**
+ * Resolves a production multimodal visual critic adapter from environment variables when
+ * explicitly configured, returning `undefined` when unconfigured (preserving honest
+ * `pending_visual_review` behavior in offline/test environments).
+ *
+ * Supported env vars:
+ * - `PRESSMAKE_VISUAL_CRITIC_API_KEY` (required to enable)
+ * - `PRESSMAKE_VISUAL_CRITIC_MODEL` (required to enable)
+ * - `PRESSMAKE_VISUAL_CRITIC_PROVIDER` (`"gemini"` | `"openai"`, optional auto-detected)
+ * - `PRESSMAKE_VISUAL_CRITIC_BASE_URL` (required for custom OpenAI-compatible endpoints; defaults to `https://api.openai.com/v1` for `"openai"`)
+ * - `PRESSMAKE_VISUAL_CRITIC_TIMEOUT_MS` (optional positive integer ms)
+ */
+export function resolveVisualCriticAdapterFromEnv(
+  env: Readonly<Record<string, string | undefined>> = process.env,
+  fetchImpl?: typeof fetch,
+): VisualCriticModelAdapter | undefined {
+  const apiKey = env.PRESSMAKE_VISUAL_CRITIC_API_KEY?.trim();
+  const modelId = env.PRESSMAKE_VISUAL_CRITIC_MODEL?.trim();
+  if (!apiKey || !modelId) return undefined;
+
+  const rawProvider = env.PRESSMAKE_VISUAL_CRITIC_PROVIDER?.trim().toLowerCase();
+  const baseUrl = env.PRESSMAKE_VISUAL_CRITIC_BASE_URL?.trim();
+  const rawTimeout = env.PRESSMAKE_VISUAL_CRITIC_TIMEOUT_MS?.trim();
+  const parsedTimeout = rawTimeout ? Number(rawTimeout) : undefined;
+  const timeoutMs =
+    parsedTimeout !== undefined && Number.isFinite(parsedTimeout) && parsedTimeout > 0
+      ? Math.floor(parsedTimeout)
+      : undefined;
+
+  const useGemini =
+    rawProvider === "gemini" ||
+    (!rawProvider && !baseUrl && modelId.toLowerCase().startsWith("gemini"));
+
+  if (useGemini) {
+    return createGeminiVisualCriticAdapter({
+      apiKey,
+      modelId,
+      ...(baseUrl ? { baseUrl } : {}),
+      ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+      ...(fetchImpl ? { fetchImpl } : {}),
+    });
+  }
+
+  return createOpenAiCompatibleVisualCriticAdapter({
+    apiKey,
+    modelId,
+    baseUrl: baseUrl || "https://api.openai.com/v1",
+    ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+    ...(fetchImpl ? { fetchImpl } : {}),
+  });
+}
+
+const projectVisualCriticAdapters = new Map<string, VisualCriticModelAdapter>();
+
+export function setProjectVisualCriticAdapter(
+  projectId: string,
+  adapter: VisualCriticModelAdapter | undefined,
+): void {
+  if (adapter) projectVisualCriticAdapters.set(projectId, adapter);
+  else projectVisualCriticAdapters.delete(projectId);
+}
+
+export function getProjectVisualCriticAdapter(
+  projectId: string,
+): VisualCriticModelAdapter | undefined {
+  return projectVisualCriticAdapters.get(projectId);
+}
+
+export function clearProjectVisualCriticAdaptersForTest(): void {
+  projectVisualCriticAdapters.clear();
 }

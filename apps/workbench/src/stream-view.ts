@@ -14,7 +14,7 @@ import {
 } from "@pressmake/protocol";
 import type { WorkbenchAppContext } from "./app-context.js";
 import type { I18nKey } from "./i18n.js";
-import { tr } from "./i18n/runtime-locale.js";
+import { getActiveWorkbenchLocale, tr } from "./i18n/runtime-locale.js";
 import {
   createCraftEmptyStreamIntro,
   createCraftVerifyIcon,
@@ -1554,17 +1554,25 @@ export function createStreamView(context: StreamViewContext) {
       disclosure.appendChild(summary);
       const defectList = document.createElement("ul");
       defectList.className = "proof-visual-defects";
+      const isEnglishLocale = getActiveWorkbenchLocale() === "en-US";
+      const hasCjk = (text: string) => /[\u4e00-\u9fff\u3400-\u4dbf\u3000-\u303f\uff00-\uffef]/.test(text);
       for (const defect of proof.visualCriticDefects) {
         const li = document.createElement("li");
         const region = document.createElement("span");
         region.className = "proof-critic-defect-region";
-        region.textContent = sanitizeLocalPathsForDisplay(defect.regionHint);
+        const sanitizedRegion = sanitizeLocalPathsForDisplay(defect.regionHint);
+        region.textContent =
+          isEnglishLocale && hasCjk(sanitizedRegion) ? "Visual region" : sanitizedRegion;
         const sep = document.createElement("span");
         sep.className = "proof-critic-defect-sep";
         sep.textContent = tr("：", ": ");
         const problem = document.createElement("span");
         problem.className = "proof-critic-defect-problem";
-        problem.textContent = sanitizeLocalPathsForDisplay(defect.observedProblem);
+        const sanitizedProblem = sanitizeLocalPathsForDisplay(defect.observedProblem);
+        problem.textContent =
+          isEnglishLocale && hasCjk(sanitizedProblem)
+            ? `${defect.severity} localized visual defect`
+            : sanitizedProblem;
         li.append(region, sep, problem);
         defectList.appendChild(li);
       }

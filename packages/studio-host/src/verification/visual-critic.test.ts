@@ -13,6 +13,7 @@ import {
   createGeminiVisualCriticAdapter,
   createOpenAiCompatibleVisualCriticAdapter,
   evaluateBlindVisualCritic,
+  resolveVisualCriticAdapterFromEnv,
   type BlindPairwiseComparisonPacket,
   type BlindVisualCriticPacket,
   type VisualCriticModelAdapter,
@@ -503,5 +504,33 @@ describe("Host Multimodal Blind Visual Critic (Wave 2D)", () => {
       expect(body).not.toContain("voxa_kart_100k");
       expect(body).not.toContain(baseDir);
     }
+  });
+
+  it("supports explicit outputLocale prompt guidance and env-based visual critic auto-resolution", async () => {
+    const { baseDir, manifest } = await createVerifiedManifestFixture();
+    const builtEn = await buildBlindVisualCriticPacket({
+      manifest,
+      evidenceBaseDir: baseDir,
+      originalPrompt: "Wet neon circuit",
+      outputLocale: "en-US",
+    });
+    expect(builtEn.ok).toBe(true);
+    if (builtEn.ok) {
+      expect(builtEn.packet.userPrompt).toContain("strictly in English (en-US)");
+    }
+
+    expect(resolveVisualCriticAdapterFromEnv({})).toBeUndefined();
+    const geminiFromEnv = resolveVisualCriticAdapterFromEnv({
+      PRESSMAKE_VISUAL_CRITIC_API_KEY: "k-gem",
+      PRESSMAKE_VISUAL_CRITIC_MODEL: "gemini-2.5-pro",
+    });
+    expect(geminiFromEnv?.modelId).toBe("gemini-2.5-pro");
+
+    const openAiFromEnv = resolveVisualCriticAdapterFromEnv({
+      PRESSMAKE_VISUAL_CRITIC_API_KEY: "k-oa",
+      PRESSMAKE_VISUAL_CRITIC_MODEL: "gpt-4.1",
+      PRESSMAKE_VISUAL_CRITIC_BASE_URL: "https://example.invalid/v1",
+    });
+    expect(openAiFromEnv?.modelId).toBe("gpt-4.1");
   });
 });

@@ -113,16 +113,17 @@ export interface RecordVisualCriticVerdictOptions {
 }
 
 export interface CandidateAdoptionHardGates {
-  readonly gameplayHardGatePassed?: boolean;
-  readonly performanceHardGatePassed?: boolean;
-  readonly hardConstraintsRegressed?: boolean;
+  readonly gameplayHardGatePassed: boolean;
+  readonly performanceHardGatePassed: boolean;
+  readonly hardConstraintsRegressed: boolean;
 }
 
 export interface ShouldAdoptRefinedCandidateInput {
   readonly baseline: VisualCriticVerdict;
   readonly candidate: VisualCriticVerdict;
   readonly pairwise?: VisualCriticPairwiseResult;
-  readonly hardGates?: CandidateAdoptionHardGates;
+  /** Required real hard-gate proof bound to the candidate artifact. */
+  readonly hardGates: CandidateAdoptionHardGates;
   readonly minOverallScore?: number;
   readonly minCriticalScore?: number;
 }
@@ -289,23 +290,35 @@ export function shouldAdoptRefinedCandidate(
   const baseline = VisualCriticVerdictSchema.parse(input.baseline);
   const candidate = VisualCriticVerdictSchema.parse(input.candidate);
   const scoreDelta = Number((candidate.overallScore - baseline.overallScore).toFixed(2));
-  const hardGates = input.hardGates ?? {};
+  const hardGates = input.hardGates;
 
-  if (hardGates.gameplayHardGatePassed === false) {
+  if (
+    !hardGates ||
+    typeof hardGates.gameplayHardGatePassed !== "boolean" ||
+    typeof hardGates.performanceHardGatePassed !== "boolean" ||
+    typeof hardGates.hardConstraintsRegressed !== "boolean"
+  ) {
+    return {
+      adopt: false,
+      reason: "Rejected refined candidate: explicit hard-gate attestation (gameplay, performance, hard constraints) is required.",
+      scoreDelta,
+    };
+  }
+  if (hardGates.gameplayHardGatePassed !== true) {
     return {
       adopt: false,
       reason: "Rejected refined candidate: gameplay hard gate regressed.",
       scoreDelta,
     };
   }
-  if (hardGates.performanceHardGatePassed === false) {
+  if (hardGates.performanceHardGatePassed !== true) {
     return {
       adopt: false,
       reason: "Rejected refined candidate: performance hard gate regressed.",
       scoreDelta,
     };
   }
-  if (hardGates.hardConstraintsRegressed === true) {
+  if (hardGates.hardConstraintsRegressed !== false) {
     return {
       adopt: false,
       reason: "Rejected refined candidate: user hard constraints regressed.",
@@ -1078,14 +1091,20 @@ export class CreationJobManager {
   }
 
   async markVisualPassed(
-    params: MarkVisualPassedParams & { readonly casGuard?: () => boolean } = {},
+    params: MarkVisualPassedParams & {
+      readonly casGuard?: () => boolean;
+      readonly withLock?: <T>(fn: () => Promise<T>) => Promise<T>;
+    } = {},
   ): Promise<CreationJobReceipt | null> {
-    if (params.casGuard && !params.casGuard()) return null;
-    this.receipt = await saveCreationJobReceipt(
-      this.projectDir,
-      markCreationJobVisualPassed(this.receipt, params),
-    );
-    return this.receipt;
+    const run = async (): Promise<CreationJobReceipt | null> => {
+      if (params.casGuard && !params.casGuard()) return null;
+      this.receipt = await saveCreationJobReceipt(
+        this.projectDir,
+        markCreationJobVisualPassed(this.receipt, params),
+      );
+      return this.receipt;
+    };
+    return params.withLock ? params.withLock(run) : run();
   }
 
   async recordVisualCriticVerdict(
@@ -1093,6 +1112,7 @@ export class CreationJobManager {
     plan?: TargetedRefinementPlan,
     options?: Omit<RecordVisualCriticVerdictOptions, "verdict" | "plan"> & {
       readonly casGuard?: () => boolean;
+      readonly withLock?: <T>(fn: () => Promise<T>) => Promise<T>;
     },
   ): Promise<{
     readonly persisted: boolean;
@@ -1100,25 +1120,28 @@ export class CreationJobManager {
     readonly stopReason?: TargetedRefinementStopReason;
     readonly selectedDefects: VisualCriticDefect[];
   }> {
-    const computed = recordCreationJobVisualCriticVerdict(this.receipt, {
-      ...options,
-      verdict,
-      ...(plan ? { plan } : {}),
-    });
-    if (options?.casGuard && !options.casGuard()) {
+    const run = async () => {
+      const computed = recordCreationJobVisualCriticVerdict(this.receipt, {
+        ...options,
+        verdict,
+        ...(plan ? { plan } : {}),
+      });
+      if (options?.casGuard && !options.casGuard()) {
+        return {
+          persisted: false,
+          receipt: this.receipt,
+          ...(computed.stopReason ? { stopReason: computed.stopReason } : {}),
+          selectedDefects: computed.selectedDefects,
+        };
+      }
+      this.receipt = await saveCreationJobReceipt(this.projectDir, computed.receipt);
       return {
-        persisted: false,
+        persisted: true,
         receipt: this.receipt,
         ...(computed.stopReason ? { stopReason: computed.stopReason } : {}),
         selectedDefects: computed.selectedDefects,
       };
-    }
-    this.receipt = await saveCreationJobReceipt(this.projectDir, computed.receipt);
-    return {
-      persisted: true,
-      receipt: this.receipt,
-      ...(computed.stopReason ? { stopReason: computed.stopReason } : {}),
-      selectedDefects: computed.selectedDefects,
     };
+    return options?.withLock ? options.withLock(run) : run();
   }
 }
