@@ -235,7 +235,7 @@ function applyOrientationCopy(el,lang){
   var subEl=el.querySelector(".pm-og-sub");
   var btnEl=el.querySelector("[data-pm-orientation-dismiss]");
   if(titleEl)titleEl.textContent=isZh?"请将手机横屏游玩":"Rotate to Landscape";
-  if(subEl)subEl.textContent=isZh?"横屏可获得完整视野与双摇杆操控体验":"Turn your phone sideways for full view and controls";
+  if(subEl)subEl.textContent=isZh?"横屏可获得完整视野与最佳操控体验":"Turn your phone sideways for full view and best controls";
   if(btnEl)btnEl.textContent=isZh?"仍要竖屏继续":"Continue in portrait";
   el.setAttribute("aria-label",isZh?"请将手机横屏游玩":"Rotate to Landscape");
 }

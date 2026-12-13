@@ -234,7 +234,7 @@ describe("mobile-play-guard", () => {
     expect(overlay!.getAttribute("data-visible")).toBe("true");
     expect(overlay!.getAttribute("data-lang")).toBe("zh");
     expect(overlay!.querySelector(".pm-og-title")!.textContent).toBe("请将手机横屏游玩");
-    expect(overlay!.querySelector(".pm-og-sub")!.textContent).toBe("横屏可获得完整视野与双摇杆操控体验");
+    expect(overlay!.querySelector(".pm-og-sub")!.textContent).toBe("横屏可获得完整视野与最佳操控体验");
     expect(overlay!.querySelector("[data-pm-orientation-dismiss]")!.textContent).toBe("仍要竖屏继续");
 
     // Rotating to landscape auto-dismisses the overlay smoothly
@@ -273,7 +273,7 @@ describe("mobile-play-guard", () => {
     expect(overlay.getAttribute("data-visible")).toBe("true");
     expect(overlay.getAttribute("data-lang")).toBe("en");
     expect(overlay.querySelector(".pm-og-title")!.textContent).toBe("Rotate to Landscape");
-    expect(overlay.querySelector(".pm-og-sub")!.textContent).toBe("Turn your phone sideways for full view and controls");
+    expect(overlay.querySelector(".pm-og-sub")!.textContent).toBe("Turn your phone sideways for full view and best controls");
     expect(overlay.querySelector("[data-pm-orientation-dismiss]")!.textContent).toBe("Continue in portrait");
   });
 
