@@ -687,10 +687,10 @@ describe("@pressmake/three-runtime/procedural-sculpt", () => {
     expect(cu.uSculptHighlightThresh?.value).toBeCloseTo(0.68, 6);
     expect(cu.uSculptHighlightRolloff?.value).toBeCloseTo(3.1, 6);
 
-    // Classic preset uses exact zero-guarded length(vViewPosition) without additive + vec3(1e-5) bias
+    // Classic preset uses exact zero-guarded normalize(vViewPosition) without additive + vec3(1e-5) bias
     expect(classicShader.fragmentShader).not.toContain("vViewPosition + vec3(1e-5)");
-    expect(classicShader.fragmentShader).toContain("length(vViewPosition)");
-    expect(classicShader.fragmentShader).toContain("scViewLen > 0.0");
+    expect(classicShader.fragmentShader).toContain("length(vViewPosition) > 0.0");
+    expect(classicShader.fragmentShader).toContain("normalize(vViewPosition)");
 
     // Dynamic shininess scaling uses Three.js built-in `shininess` uniform + safe upper clamp
     expect(classicShader.fragmentShader).toContain("min(max(shininess, 1.0), 1024.0)");

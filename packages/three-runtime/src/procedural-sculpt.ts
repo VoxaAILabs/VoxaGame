@@ -193,19 +193,19 @@ export interface ProceduralSculptBuilderOptions {
 export type SculptedMaterialPreset = "default" | "stylized-classic";
 
 interface SculptedSharedMaterialOptions {
-  /** Rim light tint added along silhouettes (default 0x264468 cool twilight; stylized-classic uses linear (0.016, 0.027, 0.047)). */
+  /** Rim light tint along silhouettes (Rim/Phong default 0x264468, classic linear (0.016, 0.027, 0.047); PBR default 0x36648c). */
   readonly rimColor?: THREE.ColorRepresentation;
-  /** Fresnel rim intensity multiplier (default 0.42; stylized-classic defaults to 1.0 with its linear rimColor). */
+  /** Fresnel rim intensity multiplier (Rim/Phong default 0.42, classic 1.0 with its linear rimColor; PBR default 0.46). */
   readonly rimStrength?: number;
-  /** Fresnel rim color-echo factor multiplying vertex color (default 0.34; stylized-classic 0.32). */
+  /** Fresnel rim color-echo factor multiplying vertex color (Rim/Phong default 0.34, classic 0.32; PBR default 0.30). */
   readonly rimAlbedoEcho?: number;
-  /** Per-vertex glimmer emissive multiplier (default 0.85; stylized-classic 0.78). */
+  /** Per-vertex glimmer emissive multiplier (Rim/Phong default 0.85, classic 0.78; PBR default 0.92). */
   readonly glimmerStrength?: number;
-  /** Subtle ambient self-lift so dark obsidian details remain legible (default 0.065; stylized-classic 0.055). */
+  /** Subtle ambient self-lift so dark obsidian details remain legible (Rim/Phong default 0.065, classic 0.055; PBR default 0.055). */
   readonly ambientLift?: number;
-  /** Highlight compression threshold in linear space to prevent washout (default 0.68). */
+  /** Highlight compression threshold in linear space to prevent washout (Rim/Phong default 0.68; PBR default 0.78). */
   readonly highlightThreshold?: number;
-  /** Highlight rolloff slope (default 3.1). */
+  /** Highlight rolloff slope (Rim/Phong default 3.1; PBR default 2.6). */
   readonly highlightRolloff?: number;
   /** Material side (default FrontSide). */
   readonly side?: THREE.Side;
@@ -515,8 +515,7 @@ export function createSculptedRimMaterial(
   });
 
   const rimViewExpr = isClassic
-    ? `float scViewLen = length(vViewPosition);
-          vec3 scViewDir = scViewLen > 0.0 ? (vViewPosition / scViewLen) : vec3(0.0, 0.0, 1.0);
+    ? `vec3 scViewDir = length(vViewPosition) > 0.0 ? normalize(vViewPosition) : vec3(0.0, 0.0, 1.0);
           float scRim = 1.0 - clamp(dot(normal, scViewDir), 0.0, 1.0);`
     : `float scRim = 1.0 - clamp(dot(normal, normalize(vViewPosition + vec3(1e-5))), 0.0, 1.0);`;
 

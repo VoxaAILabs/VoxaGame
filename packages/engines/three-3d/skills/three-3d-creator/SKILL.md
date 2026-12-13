@@ -70,7 +70,7 @@ Wire `createStageDirectEditBridge` (`getObjects:()=>game.getProjectionObjects()`
 ```
 
 ## 4. Assets, Batching, Clean Cover & Verification
-- `pressmake_asset` (`generate_3d_model`, `waitSeconds: 0`, `assetProfile: "animated-humanoid"|"articulated-vehicle"`; T-pose humanoids: `rig: true` + `animationPresets|animationActions|animationPrompts`, <=5 clips/batch on Voxa3D/Tripo, <=10 on Meshy v2) → `resume_media` → `process_3d_actor` (`stylePreset`).
+- `pressmake_asset` (`generate_3d_model`, `waitSeconds:0`, `assetProfile:"animated-humanoid"|"articulated-vehicle"`; T-pose humanoids: `rig:true` + `animationPresets` (<=10 schema; <=5/batch Voxa3D/Tripo, <=10 Meshy v2) | `animationActions` | `animationPrompts` (Voxa3D only, <=5)) → `resume_media` → `process_3d_actor` (`stylePreset`).
 - **Sculpted 3D**: Pick `/procedural-sculpt`+`/procedural-foliage`+`/rig` or 2D→Voxa3D by form/rig/camera; check camera graybox massing, hard/`0.83` normals (hide joined caps via `capStart`/`capEnd`/`openEnds`), low-`polish` Rim `stylized-classic` + 1–2 `glimmer` foci, & silhouette→AO→rim→animated shadow QA (`procedural-sculpt-and-foliage`).
 - Batch props via `mergeStaticProps` (`/scene-dressing`); use `shellOptions.lightingPreset` (no 2nd rig). `createOriginalThreeGame` handles `pressmake:capture-clean-cover` & `audioTelemetry`.
 - **3D Audio**: `pressmake_audio` + `resume_media` → `assets/audio/`, wire `createThreeAudioBridge` + telemetry (`combat-and-telemetry`, `racing-audio`).
