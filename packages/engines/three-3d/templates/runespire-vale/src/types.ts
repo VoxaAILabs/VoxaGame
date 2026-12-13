@@ -1000,6 +1000,11 @@ export interface VfxEvent {
   readonly isJump?: boolean;
   readonly isCrit?: boolean;
   readonly itemEffectKey?: ItemActiveEffectKey;
+  readonly buildIndex?: 0 | 1;
+  readonly absorbed?: number;
+  readonly isMajorUnit?: boolean;
+  readonly sourceKind?: UnitKind;
+  readonly targetKind?: UnitKind;
 }
 
 export type DamagePopupKind = "phys" | "magic" | "crit" | "heal" | "shield" | "gold" | "miss" | "deny";
@@ -1046,6 +1051,13 @@ export interface AudioEvent {
   readonly own: boolean;
   readonly incoming: boolean;
   readonly intensity: number;
+  readonly heroIndex?: number | null;
+  readonly slotIndex?: number;
+  readonly durationSec?: number;
+  readonly amount?: number;
+  readonly isCrit?: boolean;
+  readonly absorbed?: number;
+  readonly rawType?: string;
 }
 
 export interface KillFeedEvent {
@@ -1136,6 +1148,15 @@ export interface HudSnapshot {
   readonly inspectedUnit: UnitEntity | null;
 }
 
+export interface CampOverlayInfo {
+  readonly id: number;
+  readonly x: number;
+  readonly z: number;
+  readonly stacks: number;
+  readonly spawnInSec: number;
+  readonly visible: boolean;
+}
+
 export interface RenderSnapshot {
   readonly timeSec: number;
   readonly duskFactor: number;
@@ -1153,6 +1174,12 @@ export interface RenderSnapshot {
   readonly vfxEvents: readonly VfxEvent[];
   readonly damagePopups: readonly DamagePopupEvent[];
   readonly audioEvents: readonly AudioEvent[];
+  readonly camps?: readonly CampOverlayInfo[];
+  readonly bossRespawnInSec?: number;
+  readonly bossAlive?: boolean;
+  readonly playerRuneLockSec?: number;
+  readonly inspectedUnitId?: number | null;
+  readonly orderTargetId?: number | null;
 }
 
 export interface ISimEngine {

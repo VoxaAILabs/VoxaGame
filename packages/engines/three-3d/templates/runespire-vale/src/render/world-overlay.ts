@@ -11,9 +11,10 @@
  */
 
 import { HEROES } from "../data/heroes.ts";
-import { NEUTRAL_CREEPS, sampleRiverSignedDist } from "../data/map-topology.ts";
+import { BOSS_PIT, NEUTRAL_CREEPS, sampleGroundHeight, sampleRiverSignedDist } from "../data/map-topology.ts";
 import { pickText } from "../i18n.ts";
 import type {
+  ActiveAimPreview,
   DamagePopupEvent,
   DamagePopupKind,
   HeroEntity,
@@ -27,10 +28,16 @@ import type {
   UnitEntity,
 } from "../types.ts";
 
+export interface OverlayCameraMetrics {
+  readonly pxPerMeter: number;
+  readonly tiltSin: number;
+}
+
 export interface WorldOverlayHandle {
   readonly canvas: HTMLCanvasElement;
   setLocale(locale: Locale): void;
   resize(width: number, height: number): void;
+  reset(): void;
   consumePopups(popups: readonly DamagePopupEvent[], nowSec: number): void;
   render(
     snapshot: RenderSnapshot,
@@ -38,6 +45,8 @@ export interface WorldOverlayHandle {
     entityPosLookup: ReadonlyMap<number, { x: number; y: number; z: number }>,
     dt: number,
     nowSec: number,
+    aimPreview?: ActiveAimPreview | null,
+    camMetrics?: OverlayCameraMetrics,
   ): void;
   dispose(): void;
 }
@@ -338,6 +347,8 @@ export function createWorldOverlay(
     entityPosLookup: ReadonlyMap<number, { x: number; y: number; z: number }>,
     dt: number,
     _nowSec: number,
+    aimPreview: ActiveAimPreview | null = null,
+    camMetrics: OverlayCameraMetrics = { pxPerMeter: 29, tiltSin: 0.79 },
   ): void {
     if (!ctx) return;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -346,6 +357,391 @@ export function createWorldOverlay(
     const playerHero = snapshot.heroes.find((h) => h.id === snapshot.playerId);
     const playerTeam: TeamId = playerHero?.team === "vermilion" ? "vermilion" : "azure";
     const uiScale = clamp(Math.min(cssHeight / 820, cssWidth / 620), 0.78, 1.3);
+    const k = camMetrics.pxPerMeter;
+    const cz = camMetrics.tiltSin;
+
+    const projectGround = (x: number, z: number): ScreenPoint =>
+      worldToScreen(x, Math.max(0, sampleGroundHeight(x, z)) + 0.08, z);
+
+    const strokePath = (style: string, lineWidth = 1): void => {
+      ctx.strokeStyle = style;
+      ctx.lineWidth = lineWidth;
+      ctx.stroke();
+    };
+
+    // Original `Vn()`: slender perspective-foreshortened 2D ground ellipse (zero tree clipping!)
+    const drawGroundEllipse = (
+      x: number,
+      z: number,
+      radius: number,
+      strokeColor: string,
+      fillColor: string | null,
+      lineWidth = 1.5,
+      dash: readonly number[] = [],
+    ): void => {
+      const sp = projectGround(x, z);
+      if (!sp.visible) return;
+      ctx.save();
+      ctx.beginPath();
+      ctx.ellipse(sp.x, sp.y, radius * k, radius * k * cz, 0, 0, Math.PI * 2);
+      if (fillColor) {
+        ctx.fillStyle = fillColor;
+        ctx.fill();
+      }
+      ctx.setLineDash(dash as number[]);
+      strokePath("#030e1859", lineWidth + 1.8);
+      strokePath(strokeColor, lineWidth);
+      ctx.restore();
+    };
+
+    // Original `ir()`: compact dark-glass tactical pill badge
+    const drawBadge = (text: string, sx: number, sy: number, color: string): void => {
+      if (isInsideTopScoreHud(sx, sy, cssWidth)) return;
+      ctx.save();
+      ctx.font = `600 ${Math.round(12 * uiScale)}px system-ui, -apple-system, sans-serif`;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "alphabetic";
+      const w = ctx.measureText(text).width + 18;
+      const bx = clamp(sx, w * 0.5 + 8, cssWidth - w * 0.5 - 8);
+      const by = clamp(sy, 68, cssHeight - 18);
+      ctx.fillStyle = "#051019e2";
+      ctx.fillRect(bx - w * 0.5, by - 14, w, 21);
+      ctx.fillStyle = color;
+      ctx.fillText(text, bx, by);
+      ctx.restore();
+    };
+
+    // -----------------------------------------------------------------------
+    // 1. Original `hm()` Tactical Battlefield Helpers (Boss, Camps, Runes)
+    // -----------------------------------------------------------------------
+    if (snapshot.bossAlive === false && (snapshot.bossRespawnInSec ?? 0) > 0.5) {
+      const bp = projectGround(BOSS_PIT.position.x, BOSS_PIT.position.z);
+      if (bp.visible && bp.x > -80 && bp.x < cssWidth + 80 && bp.y > -30 && bp.y < cssHeight + 120) {
+        const sec = Math.ceil(snapshot.bossRespawnInSec ?? 0);
+        const txt = pickText(`秘法古龙苏醒  ${sec}s`, `Elder Wyrm  ${sec}s`, locale);
+        drawBadge(txt, bp.x, bp.y, "#ebc780");
+      }
+    }
+
+    if (snapshot.camps && playerHero) {
+      for (let i = 0; i < snapshot.camps.length; i++) {
+        const c = snapshot.camps[i]!;
+        if (!c.visible) continue;
+        const distSq = (playerHero.x - c.x) ** 2 + (playerHero.z - c.z) ** 2;
+        if (distSq > 14 * 14) continue;
+        const sp = projectGround(c.x, c.z);
+        if (!sp.visible || sp.x < -80 || sp.x > cssWidth + 80 || sp.y < -30 || sp.y > cssHeight + 120) continue;
+        const sec = Math.ceil(c.spawnInSec);
+        if (sec <= 6 || c.stacks > 1 || c.stacks === 0) {
+          drawGroundEllipse(c.x, c.z, 3.65, "#e9c977a4", null, 1, [4, 7]);
+          const stackPrefix =
+            c.stacks > 1
+              ? pickText(`叠野 ×${c.stacks}  `, `Stack ×${c.stacks}  `, locale)
+              : "";
+          const label = `${stackPrefix}${pickText(`刷新 ${sec}s`, `Respawn ${sec}s`, locale)}`;
+          drawBadge(label, sp.x, sp.y + k * 2.2, "#efd6a1");
+        }
+      }
+    }
+
+    for (let i = 0; i < snapshot.runes.length; i++) {
+      const r = snapshot.runes[i]!;
+      const sp = projectGround(r.x, r.z);
+      if (!sp.visible || sp.x < -80 || sp.x > cssWidth + 80 || sp.y < -30 || sp.y > cssHeight + 120) continue;
+      const readySec = Math.ceil(r.readyInSec);
+      if (!r.active && readySec > 10) continue;
+      drawGroundEllipse(r.x, r.z, 1.55, `${r.color}aa`, `${r.color}16`, 1, [5, 5]);
+      const rName = pickText(r.nameZh, r.nameEn ?? r.nameZh, locale);
+      if (!r.active) {
+        drawBadge(`${rName} · ${readySec}s`, sp.x, sp.y - 6, r.color);
+      } else {
+        const lockSec = snapshot.playerRuneLockSec ?? 0;
+        const suffix = lockSec > 0.2 ? ` · ${Math.ceil(lockSec)}s` : "";
+        drawBadge(`${rName}${suffix}`, sp.x, sp.y - Math.min(48, k * 1.4), r.color);
+      }
+    }
+
+    // -----------------------------------------------------------------------
+    // 2. Original `dm()` Slender 2D Aiming, Tower Danger, Lock & Anchor Rings
+    // -----------------------------------------------------------------------
+    if (playerHero && !playerHero.dead) {
+      // Vesper Time Anchor countdown ring
+      if (playerHero.hasTimeAnchor && playerHero.timeAnchorPos) {
+        const rem = Math.max(0, playerHero.timeAnchorRemainingSec);
+        const ax = playerHero.timeAnchorPos.x;
+        const az = playerHero.timeAnchorPos.z;
+        const sp = projectGround(ax, az);
+        drawGroundEllipse(ax, az, 1.24, "#d7bb7e", "#6993f032", 1.8, [5, 4]);
+        drawGroundEllipse(ax, az, 0.28 + (0.91 * rem) / 4, "#bed8ff", null, 1.5);
+        if (sp.visible) {
+          drawBadge(
+            pickText(`归针  ${rem.toFixed(1)}`, `Anchor  ${rem.toFixed(1)}`, locale),
+            sp.x,
+            sp.y + k * 1.62,
+            "#c5e1ff",
+          );
+        }
+      }
+
+      // Vesper Q Time Trail rewind markers on visible heroes
+      for (let i = 0; i < snapshot.heroes.length; i++) {
+        const h = snapshot.heroes[i]!;
+        if (h.hasTimeTrail && h.timeTrailPos && h.visibleToPlayer) {
+          drawGroundEllipse(
+            h.timeTrailPos.x,
+            h.timeTrailPos.z,
+            1.15,
+            h.team === playerTeam ? "#ffa58a" : "#86e7ff",
+            null,
+            1.7,
+            [6, 3],
+          );
+        }
+      }
+
+      if (!aimPreview || !aimPreview.active) {
+        // Enemy tower proximity danger range circle
+        const nearEnemyTower = snapshot.towers.find(
+          (t) =>
+            !t.dead &&
+            t.team !== playerTeam &&
+            Math.hypot(playerHero.x - t.x, playerHero.z - t.z) < t.range + 2.3,
+        );
+        if (nearEnemyTower) {
+          drawGroundEllipse(
+            nearEnemyTower.x,
+            nearEnemyTower.z,
+            nearEnemyTower.range + playerHero.bodyRadius,
+            "#ff8a65cc",
+            null,
+            1.1,
+            [5, 7],
+          );
+        }
+
+        // Crisp underfoot locked-target ring
+        const lockId = snapshot.orderTargetId ?? playerHero.targetId ?? null;
+        if (lockId !== null) {
+          const locked =
+            snapshot.heroes.find((u) => u.id === lockId) ??
+            snapshot.minions.find((u) => u.id === lockId) ??
+            snapshot.towers.find((u) => u.id === lockId) ??
+            snapshot.cores.find((u) => u.id === lockId) ??
+            snapshot.neutrals.find((u) => u.id === lockId) ??
+            snapshot.wards.find((u) => u.id === lockId) ??
+            null;
+          if (locked && !locked.dead && locked.visibleToPlayer) {
+            const lPos = entityPosLookup.get(locked.id);
+            drawGroundEllipse(
+              lPos ? lPos.x : locked.x,
+              lPos ? lPos.z : locked.z,
+              locked.bodyRadius + 0.44,
+              "#ff704a",
+              null,
+              2.1,
+            );
+          }
+        }
+      } else {
+        // Slender translucent 2D Skill Wheel Aim Indicators (zero plastic rings, zero tree clipping!)
+        const canceling = aimPreview.isCanceling;
+        const warn = canceling || aimPreview.isOutOfRange || aimPreview.isBlocked;
+        const mainCol = canceling
+          ? "#ff6a5c"
+          : warn
+            ? "#ff8564"
+            : aimPreview.targetFilter === "ally"
+              ? "#84ffb2"
+              : aimPreview.castKind === "unit_target"
+                ? "#ffe184"
+                : "#8cf2ff";
+        const rangeCol = canceling
+          ? "#ff6a5cc4"
+          : aimPreview.isOutOfRange
+            ? "#ffa47e"
+            : "#a7ecf4b8";
+
+        const pPos = entityPosLookup.get(playerHero.id);
+        const ox = pPos ? pPos.x : aimPreview.originX;
+        const oz = pPos ? pPos.z : aimPreview.originZ;
+        let tx = aimPreview.targetX;
+        let tz = aimPreview.targetZ;
+        if (aimPreview.castKind === "unit_target" && aimPreview.lockedEntityId !== null) {
+          const lPos = entityPosLookup.get(aimPreview.lockedEntityId);
+          if (lPos) {
+            tx = lPos.x;
+            tz = lPos.z;
+          }
+        }
+
+        const spOrig = projectGround(ox, oz);
+        const spTarg = projectGround(tx, tz);
+
+        // 1. Slender dashed outer range ellipse
+        if (aimPreview.range > 0.5) {
+          drawGroundEllipse(ox, oz, aimPreview.range, rangeCol, null, 1.3, [8, 5]);
+        }
+
+        // Ward sight radius preview
+        if (aimPreview.sourceKind === "utility" && (aimPreview.slotIndex === 3 || aimPreview.slotIndex === 4)) {
+          const wardSight = aimPreview.slotIndex === 4 ? 10 : 12;
+          drawGroundEllipse(tx, tz, wardSight, `${mainCol}b3`, `${mainCol}0d`, 1, [3, 5]);
+        }
+
+        const dx = tx - ox;
+        const dz = tz - oz;
+        const distWorld = Math.hypot(dx, dz);
+
+        if (aimPreview.castKind === "line_skillshot" || aimPreview.castKind === "dash_jump") {
+          const len =
+            aimPreview.castKind === "line_skillshot"
+              ? Math.max(1.5, aimPreview.range || distWorld)
+              : Math.max(1.0, distWorld || aimPreview.range);
+          const dirLen = Math.hypot(aimPreview.dirX, aimPreview.dirZ) || 1;
+          const ux = aimPreview.dirX / dirLen;
+          const uz = aimPreview.dirZ / dirLen;
+          const ex = aimPreview.castKind === "line_skillshot" ? ox + ux * len : tx;
+          const ez = aimPreview.castKind === "line_skillshot" ? oz + uz * len : tz;
+          const halfW = Math.max(0.55, aimPreview.radius || aimPreview.width * 0.5 || 0.8);
+
+          const c0 = projectGround(ox - uz * halfW, oz + ux * halfW);
+          const c1 = projectGround(ex - uz * halfW, ez + ux * halfW);
+          const c2 = projectGround(ex + uz * halfW, ez - ux * halfW);
+          const c3 = projectGround(ox + uz * halfW, oz - ux * halfW);
+
+          ctx.save();
+          ctx.beginPath();
+          ctx.moveTo(c0.x, c0.y);
+          ctx.lineTo(c1.x, c1.y);
+          ctx.lineTo(c2.x, c2.y);
+          ctx.lineTo(c3.x, c3.y);
+          ctx.closePath();
+          ctx.fillStyle = `${mainCol}26`;
+          ctx.fill();
+          strokePath("#030e1859", 3.2);
+          strokePath(mainCol, 1.5);
+          ctx.restore();
+
+          const spEnd = projectGround(ex, ez);
+          const segPx = Math.hypot(spEnd.x - spOrig.x, spEnd.y - spOrig.y);
+          if (segPx > 20) {
+            ctx.save();
+            ctx.translate(spOrig.x, spOrig.y);
+            ctx.rotate(Math.atan2(spEnd.y - spOrig.y, spEnd.x - spOrig.x));
+            ctx.beginPath();
+            ctx.moveTo(10, 0);
+            ctx.lineTo(segPx - 8, 0);
+            ctx.setLineDash([6, 4]);
+            strokePath(`${mainCol}c8`, 1.5);
+            ctx.setLineDash([]);
+            ctx.beginPath();
+            ctx.moveTo(segPx - 16, -6.5);
+            ctx.lineTo(segPx - 5, 0);
+            ctx.lineTo(segPx - 16, 6.5);
+            strokePath("#030e1875", 4.0);
+            strokePath(mainCol, 2.2);
+            ctx.restore();
+          }
+
+          if (aimPreview.castKind === "dash_jump") {
+            drawGroundEllipse(
+              ex,
+              ez,
+              aimPreview.radius > 1.2 ? aimPreview.radius : 0.62,
+              mainCol,
+              `${mainCol}24`,
+              1.8,
+            );
+          }
+        } else if (aimPreview.castKind === "cone") {
+          const coneLen = Math.max(2, aimPreview.range || aimPreview.radius || 5);
+          const baseAng = Math.atan2(aimPreview.dirZ, aimPreview.dirX);
+          const halfRad = ((aimPreview.coneAngleDeg || 60) * Math.PI) / 360;
+          const samples = 22;
+          ctx.save();
+          ctx.beginPath();
+          ctx.moveTo(spOrig.x, spOrig.y);
+          for (let s = 0; s <= samples; s++) {
+            const a = baseAng - halfRad + (s / samples) * halfRad * 2;
+            const pt = projectGround(ox + Math.cos(a) * coneLen, oz + Math.sin(a) * coneLen);
+            ctx.lineTo(pt.x, pt.y);
+          }
+          ctx.closePath();
+          ctx.fillStyle = `${mainCol}24`;
+          ctx.fill();
+          strokePath("#030e1859", 3.2);
+          strokePath(mainCol, 1.6);
+          ctx.restore();
+        } else if (aimPreview.castKind === "circle_aoe" || aimPreview.castKind === "delayed_zone") {
+          const rad = Math.max(1.1, aimPreview.radius || 3.2);
+          drawGroundEllipse(tx, tz, rad, mainCol, `${mainCol}24`, 2.0);
+
+          // Delicate dashed sightline from caster to AOE center
+          const segPx = Math.hypot(spTarg.x - spOrig.x, spTarg.y - spOrig.y);
+          if (aimPreview.range > 0.5 && segPx > 24) {
+            ctx.save();
+            ctx.translate(spOrig.x, spOrig.y);
+            ctx.rotate(Math.atan2(spTarg.y - spOrig.y, spTarg.x - spOrig.x));
+            ctx.beginPath();
+            ctx.moveTo(12, 0);
+            ctx.lineTo(segPx - 8, 0);
+            ctx.setLineDash([6, 4]);
+            strokePath(`${mainCol}b8`, 1.4);
+            ctx.restore();
+          }
+
+          // Crisp center crosshair + dot
+          if (spTarg.visible) {
+            ctx.save();
+            ctx.beginPath();
+            ctx.moveTo(spTarg.x - 6, spTarg.y);
+            ctx.lineTo(spTarg.x + 6, spTarg.y);
+            ctx.moveTo(spTarg.x, spTarg.y - 6);
+            ctx.lineTo(spTarg.x, spTarg.y + 6);
+            strokePath("#030e1880", 3.0);
+            strokePath(mainCol, 1.4);
+            ctx.beginPath();
+            ctx.arc(spTarg.x, spTarg.y, 2.8, 0, Math.PI * 2);
+            ctx.fillStyle = mainCol;
+            ctx.fill();
+            ctx.restore();
+          }
+        } else if (aimPreview.castKind === "unit_target") {
+          drawGroundEllipse(tx, tz, 1.05, mainCol, `${mainCol}26`, 2.0);
+          const segPx = Math.hypot(spTarg.x - spOrig.x, spTarg.y - spOrig.y);
+          if (segPx > 24) {
+            ctx.save();
+            ctx.translate(spOrig.x, spOrig.y);
+            ctx.rotate(Math.atan2(spTarg.y - spOrig.y, spTarg.x - spOrig.x));
+            ctx.beginPath();
+            ctx.moveTo(12, 0);
+            ctx.lineTo(segPx - 10, 0);
+            ctx.setLineDash([6, 4]);
+            strokePath(`${mainCol}c0`, 1.5);
+            ctx.restore();
+          }
+        } else {
+          // Self instant AOE preview
+          const selfRad = Math.max(1.2, aimPreview.radius || 3.4);
+          drawGroundEllipse(ox, oz, selfRad, mainCol, `${mainCol}20`, 1.8);
+        }
+
+        // Cancel / status pill near aim target
+        if (canceling && spTarg.visible) {
+          drawBadge(
+            pickText("松手取消施法", "Release to Cancel", locale),
+            spTarg.x,
+            spTarg.y - 24,
+            "#ff6a5c",
+          );
+        } else if ((aimPreview.isOutOfRange || aimPreview.isBlocked) && spTarg.visible) {
+          const msg = aimPreview.isBlocked
+            ? pickText("当前无法施法", "Cannot Cast", locale)
+            : pickText("超出施法距离", "Out of Range", locale);
+          drawBadge(msg, spTarg.x, spTarg.y - 24, "#ff8564");
+        }
+      }
+    }
 
     const bars: BarEntry[] = [];
 
@@ -726,6 +1122,10 @@ export function createWorldOverlay(
       locale = next;
     },
     resize,
+    reset(): void {
+      popups.length = 0;
+      seenPopupIds.clear();
+    },
     consumePopups,
     render,
     dispose(): void {

@@ -1027,23 +1027,29 @@ export class RunespireInputController implements IInputController {
         return;
       }
       const snap = this.sim.getHudSnapshot();
-      const pickedEnemy = this.renderer.pickEntityAtScreen(
+      const canClickTarget = (u: UnitEntity): boolean =>
+        !u.dead &&
+        u.visibleToPlayer &&
+        (u.team !== snap.player.team ||
+          ((u.kind === "creep" || u.kind === "ranged") && u.hp <= u.maxHp * 0.5));
+      const pickedTarget = this.renderer.pickEntityAtScreen(
         ev.clientX,
         ev.clientY,
-        (u) => !u.dead && u.visibleToPlayer && u.team !== snap.player.team,
+        canClickTarget,
       );
-      if (pickedEnemy) {
-        this.callbacks.onInspectUnit(pickedEnemy.id);
+      if (pickedTarget) {
+        this.callbacks.onInspectUnit(pickedTarget.id);
         this.callbacks.onCommand({
           type: "basic_attack",
           filter: "auto",
-          targetEntityId: pickedEnemy.id,
+          targetEntityId: pickedTarget.id,
         });
       }
       return;
     }
 
-    // Touch on 3D canvas: commit active aim if aiming, or lock onto an explicitly tapped enemy unit.
+    // Touch on 3D canvas: commit active aim if aiming, or lock onto an explicitly tapped enemy unit
+    // (or friendly <=50% HP lane minion for manual deny).
     // Tapping empty ground NEVER triggers movement, chase interruption, or target clearing.
     // Deliberate touch-drag (>12px) on the lower-left thumbstick half acts as Honor-of-Kings floating joystick.
     if (ev.pointerType === "touch") {
@@ -1053,17 +1059,22 @@ export class RunespireInputController implements IInputController {
         return;
       }
       const snap = this.sim.getHudSnapshot();
-      const pickedEnemy = this.renderer.pickEntityAtScreen(
+      const canTapTarget = (u: UnitEntity): boolean =>
+        !u.dead &&
+        u.visibleToPlayer &&
+        (u.team !== snap.player.team ||
+          ((u.kind === "creep" || u.kind === "ranged") && u.hp <= u.maxHp * 0.5));
+      const pickedTarget = this.renderer.pickEntityAtScreen(
         ev.clientX,
         ev.clientY,
-        (u) => !u.dead && u.visibleToPlayer && u.team !== snap.player.team,
+        canTapTarget,
       );
-      if (pickedEnemy) {
-        this.callbacks.onInspectUnit(pickedEnemy.id);
+      if (pickedTarget) {
+        this.callbacks.onInspectUnit(pickedTarget.id);
         this.callbacks.onCommand({
           type: "basic_attack",
           filter: "auto",
-          targetEntityId: pickedEnemy.id,
+          targetEntityId: pickedTarget.id,
         });
         return;
       }
@@ -1087,7 +1098,8 @@ export class RunespireInputController implements IInputController {
       return;
     }
 
-    // Left-click: confirm active aim if aiming; otherwise lock explicitly clicked enemy unit or inspect unit.
+    // Left-click: confirm active aim if aiming; otherwise lock explicitly clicked enemy unit,
+    // deny friendly <=50% HP lane minion, or inspect friendly unit.
     // Clicking empty ground does NOT move the hero, interrupt chase, or clear current target.
     if (ev.button === 0) {
       if (this.keyboardAim && !this.keyboardAim.canceled) {
@@ -1096,17 +1108,22 @@ export class RunespireInputController implements IInputController {
         return;
       }
       const snap = this.sim.getHudSnapshot();
-      const pickedEnemy = this.renderer.pickEntityAtScreen(
+      const canClickAttack = (u: UnitEntity): boolean =>
+        !u.dead &&
+        u.visibleToPlayer &&
+        (u.team !== snap.player.team ||
+          ((u.kind === "creep" || u.kind === "ranged") && u.hp <= u.maxHp * 0.5));
+      const pickedTarget = this.renderer.pickEntityAtScreen(
         ev.clientX,
         ev.clientY,
-        (u) => !u.dead && u.visibleToPlayer && u.team !== snap.player.team,
+        canClickAttack,
       );
-      if (pickedEnemy) {
-        this.callbacks.onInspectUnit(pickedEnemy.id);
+      if (pickedTarget) {
+        this.callbacks.onInspectUnit(pickedTarget.id);
         this.callbacks.onCommand({
           type: "basic_attack",
           filter: "auto",
-          targetEntityId: pickedEnemy.id,
+          targetEntityId: pickedTarget.id,
         });
         return;
       }

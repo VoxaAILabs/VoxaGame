@@ -28,7 +28,8 @@ export interface EffectiveItemCost {
 }
 
 /**
- * Computes effective gold cost after deducting owned direct components from inventory.
+ * Computes effective gold cost after recursively deducting owned components from inventory
+ * (1:1 aligned with original `Ns` recursive synthesis deduction).
  */
 export function computeEffectiveItemCost(
   item: ItemDef,
@@ -49,18 +50,30 @@ export function computeEffectiveItemCost(
   const missingComponentIds: string[] = [];
   let deduction = 0;
 
-  for (const compId of item.components) {
+  const consumeRecursive = (compId: string, isDirect: boolean): boolean => {
     const idx = pool.indexOf(compId);
     if (idx !== -1) {
       pool.splice(idx, 1);
       ownedComponentIds.push(compId);
       const compDef = ITEMS_BY_ID.get(compId);
-      if (compDef) {
-        deduction += compDef.cost;
-      }
-    } else {
-      missingComponentIds.push(compId);
+      if (compDef) deduction += compDef.cost;
+      return true;
     }
+    const compDef = ITEMS_BY_ID.get(compId);
+    if (compDef?.components && compDef.components.length > 0) {
+      let anyMatched = false;
+      for (const subId of compDef.components) {
+        if (consumeRecursive(subId, false)) anyMatched = true;
+      }
+      if (isDirect) missingComponentIds.push(compId);
+      return anyMatched;
+    }
+    if (isDirect) missingComponentIds.push(compId);
+    return false;
+  };
+
+  for (const compId of item.components) {
+    consumeRecursive(compId, true);
   }
 
   const craftCost = Math.max(0, item.cost - deduction);

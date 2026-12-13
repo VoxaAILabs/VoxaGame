@@ -1557,13 +1557,16 @@ export interface HeroModelLibrary {
   createNeutralInstance(neutralKind: NeutralKindIndex, castShadows: boolean): InstantiatedRig;
   createWardInstance(wardKind: "ward_obs" | "ward_sentry", team: TeamId, castShadows: boolean): InstantiatedRig;
   createRuneMesh(colorHex: string): THREE.Group;
+  updateRuneColor(group: THREE.Group, colorHex: string): void;
+  disposeRuneInstance(group: THREE.Group): void;
   dispose(): void;
 }
 
 export function createHeroModelLibrary(): HeroModelLibrary {
   const cache = new Map<string, CompiledRigTemplate>();
-  const runeGeos: THREE.BufferGeometry[] = [];
-  const runeMats: THREE.Material[] = [];
+  let sharedRuneOctGeo: THREE.OctahedronGeometry | null = null;
+  let sharedRuneRingGeo: THREE.TorusGeometry | null = null;
+  const runeMats = new Set<THREE.Material>();
 
   const getOrBuild = (key: string, factory: () => CompiledRigTemplate): CompiledRigTemplate => {
     let tpl = cache.get(key);
@@ -1619,9 +1622,13 @@ export function createHeroModelLibrary(): HeroModelLibrary {
 
     createRuneMesh(colorHex): THREE.Group {
       const g = new THREE.Group();
-      const octGeo = new THREE.OctahedronGeometry(0.46, 0);
-      const ringGeo = new THREE.TorusGeometry(0.68, 0.045, 8, 24);
-      ringGeo.rotateX(PI / 2);
+      if (!sharedRuneOctGeo) {
+        sharedRuneOctGeo = new THREE.OctahedronGeometry(0.46, 0);
+      }
+      if (!sharedRuneRingGeo) {
+        sharedRuneRingGeo = new THREE.TorusGeometry(0.68, 0.045, 8, 24);
+        sharedRuneRingGeo.rotateX(PI / 2);
+      }
       const col = new THREE.Color(colorHex);
       const crystalMat = new THREE.MeshPhongMaterial({
         color: col,
@@ -1635,15 +1642,15 @@ export function createHeroModelLibrary(): HeroModelLibrary {
         opacity: 0.72,
         toneMapped: false,
       });
-      runeGeos.push(octGeo, ringGeo);
-      runeMats.push(crystalMat, ringMat);
+      runeMats.add(crystalMat);
+      runeMats.add(ringMat);
 
-      const crystal = new THREE.Mesh(octGeo, crystalMat);
+      const crystal = new THREE.Mesh(sharedRuneOctGeo, crystalMat);
       crystal.name = "runeCrystal";
       crystal.scale.set(0.85, 1.38, 0.85);
       crystal.position.y = 1.05;
 
-      const ring = new THREE.Mesh(ringGeo, ringMat);
+      const ring = new THREE.Mesh(sharedRuneRingGeo, ringMat);
       ring.name = "runeRing";
       ring.position.y = 0.25;
 
@@ -1651,15 +1658,43 @@ export function createHeroModelLibrary(): HeroModelLibrary {
       return g;
     },
 
+    updateRuneColor(group: THREE.Group, colorHex: string): void {
+      const col = new THREE.Color(colorHex);
+      const crystal = group.getObjectByName("runeCrystal") as THREE.Mesh | undefined;
+      if (crystal && crystal.material instanceof THREE.MeshPhongMaterial) {
+        crystal.material.color.copy(col);
+        crystal.material.emissive.copy(col).multiplyScalar(0.55);
+      }
+      const ring = group.getObjectByName("runeRing") as THREE.Mesh | undefined;
+      if (ring && ring.material instanceof THREE.MeshBasicMaterial) {
+        ring.material.color.copy(col);
+      }
+    },
+
+    disposeRuneInstance(group: THREE.Group): void {
+      const crystal = group.getObjectByName("runeCrystal") as THREE.Mesh | undefined;
+      if (crystal && crystal.material instanceof THREE.Material) {
+        crystal.material.dispose();
+        runeMats.delete(crystal.material);
+      }
+      const ring = group.getObjectByName("runeRing") as THREE.Mesh | undefined;
+      if (ring && ring.material instanceof THREE.Material) {
+        ring.material.dispose();
+        runeMats.delete(ring.material);
+      }
+    },
+
     dispose(): void {
       for (const tpl of cache.values()) {
         tpl.geo.dispose();
       }
       cache.clear();
-      for (const geo of runeGeos) geo.dispose();
+      sharedRuneOctGeo?.dispose();
+      sharedRuneOctGeo = null;
+      sharedRuneRingGeo?.dispose();
+      sharedRuneRingGeo = null;
       for (const mat of runeMats) mat.dispose();
-      runeGeos.length = 0;
-      runeMats.length = 0;
+      runeMats.clear();
     },
   };
 }

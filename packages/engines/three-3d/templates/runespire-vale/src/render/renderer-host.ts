@@ -390,15 +390,24 @@ export class RunespireRenderer implements IRendererHost {
     return out;
   }
 
+  public getRendererMemoryInfo(): { readonly geometries: number; readonly textures: number } {
+    return {
+      geometries: this.renderer?.info.memory.geometries ?? 0,
+      textures: this.renderer?.info.memory.textures ?? 0,
+    };
+  }
+
   public resetInterpolation(): void {
     this.lastSimTimeSec = -1;
     this.interpAccumSec = 0;
     this.indicatorsVfx?.clearActiveEffects();
+    this.worldOverlay?.reset();
     for (const rec of this.unitActors.values()) {
       this.disposeActorRecord(rec);
     }
     this.unitActors.clear();
     for (const entry of this.runeNodes.values()) {
+      this.modelLib?.disposeRuneInstance(entry.group);
       this.scene?.remove(entry.group);
     }
     this.runeNodes.clear();
@@ -610,38 +619,24 @@ export class RunespireRenderer implements IRendererHost {
     this.arenaWorld?.updateShadows(this.tmpShadowBuf);
 
     const playerTeamIsVermilion = playerHero?.team === "vermilion";
-    let lockedTargetId: number | null = null;
-    let lockedTargetRadius = 0.7;
-    if (playerHero && !playerHero.dead && playerHero.targetId != null) {
-      const candidateTarget =
-        snapshot.heroes.find((u) => u.id === playerHero.targetId) ??
-        snapshot.minions.find((u) => u.id === playerHero.targetId) ??
-        snapshot.towers.find((u) => u.id === playerHero.targetId) ??
-        snapshot.cores.find((u) => u.id === playerHero.targetId) ??
-        snapshot.neutrals.find((u) => u.id === playerHero.targetId) ??
-        snapshot.wards.find((u) => u.id === playerHero.targetId) ??
-        null;
-      if (candidateTarget && !candidateTarget.dead && candidateTarget.visibleToPlayer) {
-        lockedTargetId = candidateTarget.id;
-        lockedTargetRadius = candidateTarget.bodyRadius;
-      }
-    }
-    this.indicatorsVfx?.updateAimPreview(aimPreview, this.entityPosLookup, this.elapsedSec);
-    this.indicatorsVfx?.updateTargetLockRing(
-      lockedTargetId,
-      lockedTargetRadius,
+    this.indicatorsVfx?.consumeVfxEvents(
+      snapshot.vfxEvents,
+      playerTeamIsVermilion,
+      snapshot.playerId,
       this.entityPosLookup,
-      this.elapsedSec,
     );
-    this.indicatorsVfx?.consumeVfxEvents(snapshot.vfxEvents, playerTeamIsVermilion, snapshot.playerId);
     this.indicatorsVfx?.syncProjectilesAndZones(snapshot.projectiles, snapshot.zones, this.elapsedSec);
     this.indicatorsVfx?.update(safeDt, this.elapsedSec);
 
     this.audioSynth.setListenerPosition(camPose.x, camPose.z);
     this.audioSynth.consumeEvents(snapshot.audioEvents);
 
-    // 4. Render WebGL2 scene & world-space 2D HUD overlay
+    // 4. Render WebGL2 scene & world-space slender 2D overlay (`dm` + `hm` + plates + popups)
     this.renderer.render(this.scene, this.camera);
+
+    const orthoSpan = Math.max(0.1, this.camera.top - this.camera.bottom);
+    const pxPerMeter = this.viewHeight / orthoSpan;
+    const tiltSin = Math.sin(this.camPitchRad);
 
     this.worldOverlay?.consumePopups(snapshot.damagePopups, this.elapsedSec);
     this.worldOverlay?.render(
@@ -650,6 +645,8 @@ export class RunespireRenderer implements IRendererHost {
       this.entityPosLookup,
       safeDt,
       this.elapsedSec,
+      aimPreview,
+      { pxPerMeter, tiltSin },
     );
   }
 
@@ -798,28 +795,31 @@ export class RunespireRenderer implements IRendererHost {
       }
 
       rec.lastSeenFrame = this.frameCounter;
-      const visible = m.visibleToPlayer && !m.dead;
+      const visible = m.visibleToPlayer && (!m.dead || m.deathProgress < 0.99);
       rec.rig.root.visible = visible;
 
       if (simStepped) {
         rec.presentation.capture({ x: m.x, y: gy, z: m.z, yaw: m.yaw });
       }
       const pose = rec.presentation.sample(alpha * FIXED_SIM_DT, FIXED_SIM_DT);
-      rec.rig.root.position.set(pose.x, pose.y, pose.z);
+      const sinkY = m.dead && m.deathProgress > 0.65 ? (m.deathProgress - 0.65) * 2.5 : 0;
+      rec.rig.root.position.set(pose.x, pose.y - sinkY, pose.z);
       rec.rig.root.rotation.y = pose.yaw;
       this.entityPosLookup.set(m.id, new THREE.Vector3(pose.x, pose.y, pose.z));
 
       if (visible) {
         updateRigAnimation(rec.rig, rec.animState, tSec, dt, {
-          speed: m.currentSpeed,
+          speed: m.dead ? 0 : m.currentSpeed,
           attack: m.attackAnimProgress,
           cast: m.castAnimProgress,
           slot: m.castAnimSlot,
-          dead: 0,
+          dead: m.dead ? m.deathProgress : 0,
           hit: m.hitFlash,
           stun: m.stunned,
         });
-        this.tmpShadowBuf.push({ x: pose.x, y: pose.y, z: pose.z, radius: m.kind === "guardian" ? 1.0 : 0.73 });
+        if (!m.dead) {
+          this.tmpShadowBuf.push({ x: pose.x, y: pose.y, z: pose.z, radius: m.kind === "guardian" ? 1.0 : 0.73 });
+        }
       }
     }
   }
@@ -861,33 +861,36 @@ export class RunespireRenderer implements IRendererHost {
       }
 
       rec.lastSeenFrame = this.frameCounter;
-      const visible = n.visibleToPlayer && !n.dead;
+      const visible = n.visibleToPlayer && (!n.dead || n.deathProgress < 0.99);
       rec.rig.root.visible = visible;
 
       if (simStepped) {
         rec.presentation.capture({ x: n.x, y: gy, z: n.z, yaw: n.yaw });
       }
       const pose = rec.presentation.sample(alpha * FIXED_SIM_DT, FIXED_SIM_DT);
-      rec.rig.root.position.set(pose.x, pose.y, pose.z);
+      const sinkY = n.dead && n.deathProgress > 0.65 ? (n.deathProgress - 0.65) * 2.5 : 0;
+      rec.rig.root.position.set(pose.x, pose.y - sinkY, pose.z);
       rec.rig.root.rotation.y = pose.yaw;
       this.entityPosLookup.set(n.id, new THREE.Vector3(pose.x, pose.y, pose.z));
 
       if (visible) {
         updateRigAnimation(rec.rig, rec.animState, tSec, dt, {
-          speed: n.currentSpeed,
+          speed: n.dead ? 0 : n.currentSpeed,
           attack: n.attackAnimProgress,
           cast: n.castAnimProgress,
           slot: n.castAnimSlot,
-          dead: 0,
+          dead: n.dead ? n.deathProgress : 0,
           hit: n.hitFlash,
           stun: n.stunned,
         });
-        this.tmpShadowBuf.push({
-          x: pose.x,
-          y: pose.y,
-          z: pose.z,
-          radius: n.isBoss ? 2.37 : 1.33,
-        });
+        if (!n.dead) {
+          this.tmpShadowBuf.push({
+            x: pose.x,
+            y: pose.y,
+            z: pose.z,
+            radius: n.isBoss ? 2.37 : 1.33,
+          });
+        }
       }
     }
   }
@@ -977,14 +980,15 @@ export class RunespireRenderer implements IRendererHost {
     for (let i = 0; i < snapshot.runes.length; i++) {
       const r = snapshot.runes[i]!;
       let entry = this.runeNodes.get(r.id);
-      if (!entry || entry.kind !== r.kind) {
-        if (entry) {
-          this.scene.remove(entry.group);
-        }
+      if (!entry) {
         const group = this.modelLib.createRuneMesh(r.color);
         this.scene.add(group);
         entry = { group, kind: r.kind, lastSeenFrame: this.frameCounter };
         this.runeNodes.set(r.id, entry);
+      } else if (entry.kind !== r.kind) {
+        // Reuse exact geometry & mesh, only re-tint color (zero WebGL geometry leak across rotations!)
+        this.modelLib.updateRuneColor(entry.group, r.color);
+        entry.kind = r.kind;
       }
       entry.lastSeenFrame = this.frameCounter;
       entry.group.visible = r.active;
@@ -1014,6 +1018,7 @@ export class RunespireRenderer implements IRendererHost {
     }
     for (const [id, entry] of this.runeNodes) {
       if (entry.lastSeenFrame !== this.frameCounter) {
+        this.modelLib?.disposeRuneInstance(entry.group);
         this.scene?.remove(entry.group);
         this.runeNodes.delete(id);
       }
@@ -1029,6 +1034,7 @@ export class RunespireRenderer implements IRendererHost {
     }
     this.unitActors.clear();
     for (const entry of this.runeNodes.values()) {
+      this.modelLib?.disposeRuneInstance(entry.group);
       this.scene?.remove(entry.group);
     }
     this.runeNodes.clear();

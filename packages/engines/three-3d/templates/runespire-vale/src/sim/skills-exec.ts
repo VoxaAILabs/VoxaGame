@@ -1,2289 +1,1083 @@
 /**
- * Runespire Vale (圣符峡谷) — Complete 60-Skill, 30-Build, 24-Active-Item & 5-Utility Executor
+ * Runespire Vale (圣符峡谷) — 1:1 Port of All 15 Heroes × 60 Skills × 30 Builds (`sm`) & Utilities
  *
- * Implements 100% of riftfall-mechanics-spec.md Section 2.2 & Section 2.3.
  * Pure TypeScript, zero DOM/THREE dependencies.
  */
 
-import { ITEMS_BY_ID } from "../data/items.ts";
-import { projectOntoLane } from "../data/map-topology.ts";
-import { UTILITIES_BY_KIND, WARDS } from "../data/utilities.ts";
+import { HEROES } from "../data/heroes.ts";
+import { RIVER_RUNES } from "../data/map-topology.ts";
+import { UTILITIES_BY_KIND } from "../data/utilities.ts";
 import type {
-  ItemDef,
-  LaneId,
   SimActionResult,
   SkillAimPayload,
   SkillSlotIndex,
-  TeamId,
   UtilityKind,
+  Vec2,
 } from "../types.ts";
 import {
-  applyCC,
   applyDamage,
+  applyDisable,
   applyHeal,
   applyShield,
-  cleanseUnit,
+  awardExperience,
+  awardGold,
   computeSkillStats,
-  findLowestPctAllyHero,
+  forEachWithin,
   getHeroPassiveValue,
-  grantXp,
-  recomputeHeroStats,
+  purifyUnit,
+  type CombatCallbacks,
+  type ComputedSkillStats,
 } from "./combat.ts";
-import { resolveSafePosition } from "./nav.ts";
 import {
-  addZoneEffect,
-  createBaseUnitFields,
-  emitAudio,
-  emitPopup,
-  emitVfx,
-  findUnitById,
-  getAllUnits,
-  getBuildingObstacles,
-  isBuildingUnit,
-  scheduleDelayedEffect,
-  syncUnitTerrain,
-  type InternalHero,
-  type InternalMinion,
-  type InternalUnit,
-  type InternalWard,
-  type WorldState,
+  dist2,
+  distSq2,
+  findDashDestination,
+  pointToSegmentDistSq,
+  snapSafePoint,
+} from "./nav.ts";
+import {
+  isBuilding,
+  isHero,
+  type SimUnit,
+  type SimWorldState,
 } from "./state.ts";
-import { resolveSmartAim } from "./targeting.ts";
-import { isNearAnyTree } from "./vision.ts";
+
+export interface SkillExecCallbacks extends CombatCallbacks {
+  spawnHelper(owner: SimUnit, pos: Vec2, isTurret: boolean, dmg: number): SimUnit;
+  beginRecall(hero: SimUnit): void;
+  placeWard(wardIdx: 0 | 1, x: number, z: number, actor: SimUnit): SimActionResult;
+}
+
+export interface ResolvedCastPoint {
+  readonly point: Vec2;
+  readonly jumps: boolean;
+  readonly tooFar: boolean;
+  readonly skill: ComputedSkillStats;
+}
 
 function clamp(v: number, lo: number, hi: number): number {
-  return Math.min(hi, Math.max(lo, v));
+  return v < lo ? lo : v > hi ? hi : v;
 }
 
-function pointToSegDistSq(
-  px: number,
-  pz: number,
-  ax: number,
-  az: number,
-  bx: number,
-  bz: number,
-): number {
-  const dx = bx - ax;
-  const dz = bz - az;
-  const lenSq = dx * dx + dz * dz;
-  const t = lenSq < 1e-6 ? 0 : clamp(((px - ax) * dx + (pz - az) * dz) / lenSq, 0, 1);
-  const rx = px - (ax + dx * t);
-  const rz = pz - (az + dz * t);
-  return rx * rx + rz * rz;
+/**
+ * Original `Df(hero, slot, targetX, targetZ)`: computes clamped/directed/dash cast destination.
+ */
+export function resolveCastDestination(
+  world: SimWorldState,
+  hero: SimUnit,
+  slot: SkillSlotIndex,
+  tx: number,
+  tz: number,
+): ResolvedCastPoint {
+  const skill = computeSkillStats(hero, slot);
+  const rawDist = Math.hypot(tx - hero.x, tz - hero.z);
+  const dir: Vec2 =
+    rawDist > 0.001
+      ? { x: (tx - hero.x) / rawDist, z: (tz - hero.z) / rawDist }
+      : { x: Math.sin(hero.angle), z: Math.cos(hero.angle) };
+  const tooFarRaw = Boolean(skill.range && !skill.directed && !skill.jump && rawDist > skill.range + 0.01);
+  const castLen = skill.directed ? skill.range : Math.min(skill.range, rawDist);
+
+  let point: Vec2 = {
+    x: hero.x + dir.x * castLen,
+    z: hero.z + dir.z * castLen,
+  };
+  if (skill.jump) {
+    point = findDashDestination(world.nav, hero, { x: tx, z: tz }, skill.range);
+  } else if (skill.range && !skill.directed) {
+    point = {
+      x: clamp(point.x, -46, 46),
+      z: clamp(point.z, -46, 46),
+    };
+    if ((hero.role === 7 && slot === 1) || (hero.role === 8 && slot === 3)) {
+      point = snapSafePoint(world.nav, point.x, point.z);
+    }
+  } else if (!skill.range) {
+    point = { x: hero.x, z: hero.z };
+  }
+
+  return {
+    point,
+    jumps: skill.jump,
+    tooFar: tooFarRaw || (!skill.directed && dist2(point, hero) > skill.range + 0.03),
+    skill,
+  };
 }
 
-function collectEnemiesInCircle(
-  world: WorldState,
-  team: TeamId,
-  cx: number,
-  cz: number,
+export function getUnitTargetError(
+  hero: SimUnit,
+  filter: "enemy" | "ally" | null,
+  target: SimUnit | null | undefined,
+  cb: CombatCallbacks,
+): SimActionResult | null {
+  if (!filter) return null;
+  if (!isHero(target) || target!.dead || (target!.team === hero.team) !== (filter === "ally")) {
+    return filter === "ally"
+      ? { ok: false, reasonZh: "点选自己或友方英雄", reasonEn: "Target self or an allied champion" }
+      : { ok: false, reasonZh: "点选一名敌方英雄", reasonEn: "Target an enemy champion" };
+  }
+  if (!cb.visible(target, hero.team as 0 | 1)) {
+    return { ok: false, reasonZh: "目标不在视野内", reasonEn: "Target is not in vision" };
+  }
+  return null;
+}
+
+export function getSkillCastError(
+  world: SimWorldState,
+  hero: SimUnit,
+  slot: SkillSlotIndex,
+): SimActionResult | null {
+  if (hero.dead || world.winner !== null) {
+    return { ok: false, reasonZh: "英雄无法施法", reasonEn: "Champion cannot cast right now" };
+  }
+  if (slot !== 0 && slot !== 1 && slot !== 3) {
+    return { ok: false, reasonZh: "被动技能自动生效", reasonEn: "Passive ability triggers automatically" };
+  }
+  if (!hero.ranks[slot]) {
+    return slot === 3 && hero.level < 6
+      ? { ok: false, reasonZh: "6 级可学习大招", reasonEn: "Ultimate unlocks at Lv.6" }
+      : { ok: false, reasonZh: "尚未学习此技能", reasonEn: "Ability not learned yet" };
+  }
+  if (hero.stun > 0) return { ok: false, reasonZh: "眩晕中", reasonEn: "Stunned" };
+  if (hero.challenged > 0) return { ok: false, reasonZh: "嘲讽中，无法施法", reasonEn: "Taunted — cannot cast" };
+  if (hero.silence > 0) return { ok: false, reasonZh: "沉默中，无法施法", reasonEn: "Silenced — cannot cast" };
+  if (slot === 1 && hero.anchor) {
+    return hero.rooted > 0
+      ? { ok: false, reasonZh: "定身中，无法回溯", reasonEn: "Rooted — cannot recall to anchor" }
+      : null;
+  }
+  if (hero.cd[slot] > 0.001) {
+    return { ok: false, reasonZh: "技能冷却中", reasonEn: "Ability on cooldown" };
+  }
+  const stats = computeSkillStats(hero, slot);
+  if ((stats.jump || stats.target === "enemy") && hero.rooted > 0) {
+    return { ok: false, reasonZh: "定身中，无法位移", reasonEn: "Rooted — cannot dash" };
+  }
+  if (hero.mp < stats.cost) {
+    return { ok: false, reasonZh: "法力不足", reasonEn: "Not enough mana" };
+  }
+  return null;
+}
+
+export function relocateUnit(
+  world: SimWorldState,
+  u: SimUnit,
+  dest: Vec2,
+  clearPlayerOrder = false,
+): void {
+  u.x = dest.x;
+  u.z = dest.z;
+  u.nav = null;
+  u.bypass = null;
+  u.speed = 0;
+  u.recall = 0;
+  if (clearPlayerOrder && u === world.player) {
+    world.order = null;
+  }
+}
+
+export function forEachAlong(
+  world: SimWorldState,
+  from: Vec2,
+  to: Vec2,
   radius: number,
-): InternalUnit[] {
-  const out: InternalUnit[] = [];
-  const all = getAllUnits(world);
-  for (let i = 0; i < all.length; i++) {
-    const u = all[i]!;
-    if (u.dead || u.team === team || isBuildingUnit(u) || u.kind === "ward") continue;
-    const r = radius + u.bodyRadius * 0.45;
-    const dx = u.x - cx;
-    const dz = u.z - cz;
-    if (dx * dx + dz * dz <= r * r) {
-      out.push(u);
+  fn: (u: SimUnit) => void,
+): void {
+  for (let i = 0; i < world.units.length; i++) {
+    const u = world.units[i]!;
+    if (
+      !u.dead &&
+      !isBuilding(u) &&
+      u.type !== "ward" &&
+      pointToSegmentDistSq(u.x, u.z, from, to) <= (radius + u.body * 0.45) ** 2
+    ) {
+      fn(u);
     }
   }
-  return out;
 }
 
-function collectAlliesInCircle(
-  world: WorldState,
-  team: TeamId,
-  cx: number,
-  cz: number,
-  radius: number,
-  heroesOnly = false,
-): InternalUnit[] {
-  const out: InternalUnit[] = [];
-  for (let i = 0; i < world.heroes.length; i++) {
-    const h = world.heroes[i]!;
-    if (h.dead || h.team !== team) continue;
-    const r = radius + h.bodyRadius * 0.45;
-    if ((h.x - cx) ** 2 + (h.z - cz) ** 2 <= r * r) out.push(h);
-  }
-  if (!heroesOnly) {
-    for (let i = 0; i < world.minions.length; i++) {
-      const m = world.minions[i]!;
-      if (m.dead || m.team !== team) continue;
-      const r = radius + m.bodyRadius * 0.45;
-      if ((m.x - cx) ** 2 + (m.z - cz) ** 2 <= r * r) out.push(m);
-    }
-  }
-  return out;
-}
+/**
+ * 1:1 port of original `sm.skill(hero, slot, tx, tz, targetId)`.
+ */
+export function executeHeroSkillRaw(
+  world: SimWorldState,
+  hero: SimUnit,
+  slot: SkillSlotIndex,
+  txInput: number,
+  tzInput: number,
+  targetId: number | undefined,
+  cb: SkillExecCallbacks,
+): SimActionResult {
+  const err = getSkillCastError(world, hero, slot);
+  if (err) return err;
 
-function collectEnemiesAlongLine(
-  world: WorldState,
-  team: TeamId,
-  ax: number,
-  az: number,
-  bx: number,
-  bz: number,
-  halfWidth: number,
-): InternalUnit[] {
-  const out: InternalUnit[] = [];
-  const all = getAllUnits(world);
-  for (let i = 0; i < all.length; i++) {
-    const u = all[i]!;
-    if (u.dead || u.team === team || isBuildingUnit(u) || u.kind === "ward") continue;
-    const r = halfWidth + u.bodyRadius * 0.5;
-    if (pointToSegDistSq(u.x, u.z, ax, az, bx, bz) <= r * r) {
-      out.push(u);
-    }
-  }
-  return out;
-}
+  const role = hero.role;
+  const isQ = slot === 0;
+  const isW = slot === 1;
+  const isR = slot === 3;
+  const build0 = isQ && hero.path === 0;
+  const build1 = isW && hero.path === 1;
+  const targetFilter = computeSkillStats(hero, slot).target;
+  let targetUnit: SimUnit | null = targetFilter && targetId !== undefined ? (world.byId.get(targetId) ?? null) : null;
 
-function collectAlliesAlongLine(
-  world: WorldState,
-  team: TeamId,
-  ax: number,
-  az: number,
-  bx: number,
-  bz: number,
-  halfWidth: number,
-): InternalUnit[] {
-  const out: InternalUnit[] = [];
-  for (let i = 0; i < world.heroes.length; i++) {
-    const h = world.heroes[i]!;
-    if (h.dead || h.team !== team) continue;
-    const r = halfWidth + h.bodyRadius * 0.5;
-    if (pointToSegDistSq(h.x, h.z, ax, az, bx, bz) <= r * r) out.push(h);
-  }
-  for (let i = 0; i < world.minions.length; i++) {
-    const m = world.minions[i]!;
-    if (m.dead || m.team !== team) continue;
-    const r = halfWidth + m.bodyRadius * 0.5;
-    if (pointToSegDistSq(m.x, m.z, ax, az, bx, bz) <= r * r) out.push(m);
-  }
-  return out;
-}
-
-function resolveAimPointAndDir(
-  hero: InternalHero,
-  aim: SkillAimPayload,
-  maxRange: number,
-  limit: number,
-): { targetX: number; targetZ: number; dirX: number; dirZ: number } {
-  let dx = aim.targetX - hero.x;
-  let dz = aim.targetZ - hero.z;
-  let dist = Math.hypot(dx, dz);
-
-  let dirX = aim.dirX;
-  let dirZ = aim.dirZ;
-  const dirMag = Math.hypot(dirX, dirZ);
-  if (dirMag > 1e-4) {
-    dirX /= dirMag;
-    dirZ /= dirMag;
-  } else if (dist > 1e-4) {
-    dirX = dx / dist;
-    dirZ = dz / dist;
-  } else {
-    dirX = Math.sin(hero.yaw);
-    dirZ = Math.cos(hero.yaw);
-  }
-
-  if (maxRange <= 0) {
-    return { targetX: hero.x, targetZ: hero.z, dirX, dirZ };
-  }
-
-  if (!Number.isFinite(aim.targetX) || !Number.isFinite(aim.targetZ)) {
-    dist = maxRange;
-    dx = dirX * maxRange;
-    dz = dirZ * maxRange;
-  }
-
-  const clampedDist = Math.min(dist, maxRange);
-  const tx = clamp(hero.x + (dist > 1e-4 ? (dx / dist) * clampedDist : dirX * maxRange), -limit, limit);
-  const tz = clamp(hero.z + (dist > 1e-4 ? (dz / dist) * clampedDist : dirZ * maxRange), -limit, limit);
-  return { targetX: tx, targetZ: tz, dirX, dirZ };
-}
-
-function relocateHeroSafely(world: WorldState, hero: InternalHero, tx: number, tz: number): void {
-  const safe = resolveSafePosition(
-    world.nav,
-    tx,
-    tz,
-    hero.bodyRadius,
-    getBuildingObstacles(world),
-  );
-  hero.x = safe.x;
-  hero.z = safe.z;
-  hero.hasMoveGoal = false;
-  syncUnitTerrain(world, hero);
-}
-
-function findNearestLaneId(world: WorldState, x: number, z: number): LaneId {
-  let bestLane: LaneId = 1;
-  let bestDistSq = Infinity;
-  for (let laneIdx = 0; laneIdx < 3; laneIdx++) {
-    const lane = world.topology.lanes[laneIdx]!;
-    for (let i = 0; i < lane.waypoints.length; i++) {
-      const wp = lane.waypoints[i]!;
-      const dSq = (wp.x - x) ** 2 + (wp.z - z) ** 2;
-      if (dSq < bestDistSq) {
-        bestDistSq = dSq;
-        bestLane = lane.id;
+  // Smart fallback for unit-targeted skills if caller passed coordinates instead of exact entity ID
+  if (targetFilter && !targetUnit) {
+    const candidates = world.heroes.filter(
+      (h) =>
+        !h.dead &&
+        (h.team === hero.team) === (targetFilter === "ally") &&
+        cb.visible(h, hero.team as 0 | 1),
+    );
+    let best: SimUnit | null = null;
+    let bestD2 = Infinity;
+    for (let i = 0; i < candidates.length; i++) {
+      const c = candidates[i]!;
+      const d2 = (c.x - txInput) ** 2 + (c.z - tzInput) ** 2;
+      if (d2 < bestD2) {
+        bestD2 = d2;
+        best = c;
       }
     }
+    if (best) targetUnit = best;
   }
-  return bestLane;
-}
 
-function enforceSummonCap(
-  world: WorldState,
-  ownerId: number,
-  kind: "turret" | "guardian",
-  maxCount: number,
-): void {
-  const owned: InternalMinion[] = [];
-  for (let i = 0; i < world.minions.length; i++) {
-    const m = world.minions[i]!;
-    if (!m.dead && m.ownerId === ownerId && m.kind === kind) {
-      owned.push(m);
-    }
+  let tx = txInput;
+  let tz = tzInput;
+  if (targetFilter) {
+    const uErr = getUnitTargetError(hero, targetFilter, targetUnit, cb);
+    if (uErr) return uErr;
+    tx = targetUnit!.x;
+    tz = targetUnit!.z;
   }
-  while (owned.length >= maxCount) {
-    const oldest = owned.shift()!;
-    oldest.dead = true;
-    oldest.hp = 0;
+
+  const baseDef = HEROES[role]!.skills[slot];
+  if (!baseDef.range) {
+    tx = hero.x;
+    tz = hero.z;
   }
-}
-
-/**
- * Ticks continuous hero passives (such as Song Bo E tree-proximity HP regeneration).
- */
-export function tickHeroPassives(world: WorldState, hero: InternalHero, dt: number): void {
-  if (hero.dead) return;
-  if (hero.heroIndex === 8) {
-    const passiveVal = getHeroPassiveValue(hero);
-    if (passiveVal > 0) {
-      const nearTree = isNearAnyTree(world.treeGrid, hero.x, hero.z, 2.2);
-      const rate = nearTree ? passiveVal * 2 : passiveVal;
-      hero.hp = Math.min(hero.maxHp, hero.hp + rate * dt);
-    }
+  if (!Number.isFinite(tx) || !Number.isFinite(tz)) {
+    return { ok: false, reasonZh: "请选择施法位置", reasonEn: "Invalid cast position" };
   }
-  if (hero.qResetIcd > 0) hero.qResetIcd = Math.max(0, hero.qResetIcd - dt);
-  if (hero.shuJianPassiveCd > 0) hero.shuJianPassiveCd = Math.max(0, hero.shuJianPassiveCd - dt);
-  if (hero.timeAnchorRecastLock > 0) {
-    hero.timeAnchorRecastLock = Math.max(0, hero.timeAnchorRecastLock - dt);
+
+  const { point: dest, jumps, tooFar, skill } = resolveCastDestination(world, hero, slot, tx, tz);
+  if (tooFar) {
+    return { ok: false, reasonZh: "超出施法距离", reasonEn: "Target out of cast range" };
   }
-  if (hero.timeAnchorRemainingSec > 0) {
-    hero.timeAnchorRemainingSec = Math.max(0, hero.timeAnchorRemainingSec - dt);
-    if (hero.timeAnchorRemainingSec <= 0) {
-      const wStats = computeSkillStats(hero, 1);
-      hero.skillCooldowns[1] = wStats.cooldownSec;
-    }
+  if (jumps && dist2(hero, dest) < 0.12 && !(role === 1 || role === 3)) {
+    return { ok: false, reasonZh: "请选择可到达的落点", reasonEn: "Choose a reachable landing spot" };
   }
-}
 
-/**
- * Executes any of the 60 hero skills (with 30 build overrides and talent scaling).
- */
-export function executeHeroSkill(
-  world: WorldState,
-  hero: InternalHero,
-  slot: SkillSlotIndex,
-  rawAim: SkillAimPayload,
-): SimActionResult {
-  if (world.winner !== null) return { ok: false, reasonZh: "对局已结束" };
-  if (hero.dead) return { ok: false, reasonZh: "阵亡期间无法施法" };
-  if (rawAim.canceled) return { ok: false, reasonZh: "已取消施法" };
+  const origin: Vec2 = { x: hero.x, z: hero.z };
+  const rad = skill.radius;
+  const val = skill.value;
+  const rank = skill.rank;
+  const windup = jumps
+    ? 0.12
+    : isR
+      ? role === 9
+        ? 0.62
+        : 0.4
+      : isQ
+        ? role === 7
+          ? 0.52
+          : 0.23
+        : 0.1;
 
-  const skill = hero.heroDef.skills[slot]!;
-  if (skill.isPassive) return { ok: false, reasonZh: "被动技能无需主动施放" };
+  const isEnemy = (u: SimUnit): boolean => u.team !== hero.team;
+  const dealSpell = (u: SimUnit, dmg: number): void =>
+    applyDamage(world, hero, u, dmg, true, false, false, cb);
+  const healUnit = (u: SimUnit, amount: number): void =>
+    applyHeal(hero, u, amount, false, cb);
+  const ccUnit = (
+    u: SimUnit,
+    kind: "stun" | "slow" | "silence" | "rooted" | "challenged",
+    dur: number,
+  ): boolean => applyDisable(u, kind, dur);
 
-  const rank = hero.skillRanks[slot]!;
-  if (rank <= 0) return { ok: false, reasonZh: "尚未学习该技能" };
-
-  if (hero.stun > 0 || hero.taunt > 0) return { ok: false, reasonZh: "受控期间无法施法" };
-  if (hero.silence > 0) return { ok: false, reasonZh: "沉默期间无法施法" };
-
-  // Special two-stage recast for Ci Heng W (`time_anchor_recall`)
-  if (skill.effectKey === "time_anchor_recall" && hero.timeAnchorRemainingSec > 0) {
-    if (hero.timeAnchorRecastLock > 0) {
-      return { ok: false, reasonZh: "时序锚点回溯准备中" };
-    }
-    const fromX = hero.x;
-    const fromZ = hero.z;
-    const lostHp = Math.max(0, hero.timeAnchorHp - hero.hp);
-    const healAmt = Math.min(lostHp, hero.timeAnchorMaxHeal);
-    relocateHeroSafely(world, hero, hero.timeAnchorX, hero.timeAnchorZ);
-    if (healAmt > 0) {
-      applyHeal(world, hero, hero, healAmt, true);
-    }
-    if (hero.buildIndex === 1) {
-      applyShield(hero, 210, 3.5);
-    }
-    hero.timeAnchorRemainingSec = 0;
-    const stats = computeSkillStats(hero, slot, rank);
-    hero.skillCooldowns[slot] = stats.cooldownSec;
+  // Vesper (role 10) W second-stage anchor recast
+  if (isW && hero.anchor) {
+    const anchor = hero.anchor;
+    hero.anchor = null;
+    hero.undo = null;
     hero.veil = 0;
-    hero.recallRemainingSec = 0;
-    hero.undoRecord = null;
-    emitVfx(world, {
-      kind: "cast",
-      sourceId: hero.id,
-      team: hero.team,
-      heroIndex: hero.heroIndex,
-      fromX,
-      fromZ,
+    hero.castAt = world.time;
+    hero.castSlot = slot;
+    relocateUnit(world, hero, anchor, true);
+    cb.emit("cast", hero, null, {
       x: hero.x,
       z: hero.z,
-      radius: 1.8,
-      durationSec: 0.45,
-      colorHex: hero.heroDef.visual.glowHex,
-      slotIndex: slot,
-      isJump: true,
+      slot,
+      fromX: origin.x,
+      fromZ: origin.z,
+      duration: 0.12,
+      radius: rad,
+      jump: true,
+    });
+    healUnit(hero, Math.min(anchor.value, anchor.hp - hero.hp) / (1 + hero.renew));
+    if (build1) applyShield(hero, 210, 3.5);
+    cb.emit("pulse", hero, null, { x: origin.x, z: origin.z, radius: 1.4, slot });
+    return { ok: true };
+  }
+
+  // Spend mana, start CD, face target, trigger jump if dash/blink
+  hero.mp -= skill.cost;
+  hero.cd[slot] = skill.cd;
+  hero.veil = 0;
+  hero.undo = null;
+  hero.recall = 0;
+  hero.castAt = world.time;
+  hero.castSlot = slot;
+  if (distSq2(hero, dest) > 0.01) {
+    hero.angle = Math.atan2(dest.x - hero.x, dest.z - hero.z);
+  }
+  if (jumps) {
+    relocateUnit(world, hero, dest, true);
+  }
+  if (hero === world.player) {
+    world.hold = false;
+  }
+
+  cb.emit("cast", hero, null, {
+    x: dest.x,
+    z: dest.z,
+    slot,
+    fromX: origin.x,
+    fromZ: origin.z,
+    duration: windup,
+    radius: rad,
+    line: skill.line,
+    jump: jumps,
+  });
+
+  const delayedWithin = (
+    center: Vec2,
+    r: number,
+    fn: (u: SimUnit) => void,
+    delay = windup,
+  ): void => {
+    cb.after(delay, () => forEachWithin(world, center, r, fn));
+  };
+
+  const hitEnemy = (u: SimUnit, dmg: number, stunSec = 0, slowSec = 0): void => {
+    if (!isEnemy(u)) return;
+    if (stunSec > 0) ccUnit(u, "stun", stunSec);
+    if (slowSec > 0) ccUnit(u, "slow", slowSec);
+    dealSpell(u, dmg);
+  };
+
+  const emitPulse = (pt: Vec2, r: number, type = "pulse"): void => {
+    cb.emit(type, hero, null, { x: pt.x, z: pt.z, slot, radius: r });
+  };
+
+  const delayedEcho = (mult: number, extraDelay: number): void => {
+    cb.after(windup + extraDelay, () => {
+      emitPulse(dest, rad, role === 0 ? "echo" : "pulse");
+      forEachWithin(world, dest, rad, (u) => hitEnemy(u, val * mult));
+    });
+  };
+
+  switch (role) {
+    // 0: Elara — Frost Archmage
+    case 0:
+      if (isQ) {
+        delayedWithin(dest, rad, (u) => hitEnemy(u, val, 0, 1.8 + 0.24 * rank));
+        if (build0) delayedEcho(0.55, 0.65);
+      } else if (isW) {
+        applyShield(hero, val, 3.5);
+        if (build1) {
+          emitPulse(origin, 3.1, "frostTrail");
+          forEachWithin(world, origin, 3.1, (u) => {
+            if (isEnemy(u)) ccUnit(u, "stun", 1);
+          });
+        }
+      } else {
+        delayedWithin(dest, rad, (u) => hitEnemy(u, val, 1.58 + rank * 0.26));
+      }
+      break;
+
+    // 1: Theron — Dragon-Knight
+    case 1:
+      if (isQ) {
+        delayedWithin(dest, rad, (u) => hitEnemy(u, val, build0 ? 0.75 : 0));
+      } else if (isW) {
+        applyShield(hero, val, 4.2);
+        delayedWithin(dest, rad, (u) => {
+          if (isEnemy(u) && build1 && isHero(u)) {
+            healUnit(hero, hero.maxHp * 0.12);
+          }
+          hitEnemy(u, val * 0.61);
+        });
+      } else {
+        delayedWithin(dest, rad, (u) => hitEnemy(u, val, 1.35 + rank * 0.29));
+      }
+      break;
+
+    // 2: Lyra — Woodland Ranger
+    case 2:
+      if (isQ) {
+        delayedWithin(dest, rad, (u) => hitEnemy(u, val, 0, build0 ? 2 : 0));
+      } else if (isW) {
+        if (build1) hero.charges = 3;
+      } else {
+        delayedWithin(dest, rad, (u) => hitEnemy(u, val, 1.51 + rank * 0.31));
+      }
+      break;
+
+    // 3: Kael — Shadow Assassin
+    case 3:
+      if (isW) {
+        applyShield(hero, val, 3.7);
+        if (build1) applyShield(hero, val * 1.5, 3.7);
+      }
+      delayedWithin(dest, rad, (u) => {
+        if (!isEnemy(u)) return;
+        if (build0 && isHero(u) && u.hp < u.maxHp * 0.45 && world.time >= hero.resetAt) {
+          hero.resetAt = world.time + 6;
+          hero.cd[0] = 0;
+          cb.emit("refresh", hero, hero);
+        }
+        const dmg = isR ? val * (1 + (1 - u.hp / u.maxHp) * 0.86) : isW ? val * 0.77 : val;
+        hitEnemy(u, dmg, 0, build1 ? 2.5 : 0);
+      });
+      break;
+
+    // 4: Aldric — Dawn Paladin
+    case 4:
+      delayedWithin(dest, rad, (u) => {
+        if (isEnemy(u)) {
+          if (isW) {
+            if (build1) hitEnemy(u, 150);
+          } else {
+            hitEnemy(u, val, isQ ? 1 + rank * 0.13 : 0);
+          }
+        } else {
+          if (build0 && isHero(u)) applyShield(u, 180, 4);
+          if (!isQ) healUnit(u, val);
+        }
+      });
+      break;
+
+    // 5: Serina — Tide Priestess
+    case 5:
+      if (isQ) {
+        cb.after(windup, () => forEachAlong(world, origin, dest, rad, (u) => hitEnemy(u, val, 0, 1.8)));
+        cb.after(windup + 0.58, () => {
+          cb.emit("beam", hero, null, {
+            x: origin.x,
+            z: origin.z,
+            fromX: dest.x,
+            fromZ: dest.z,
+            radius: rad,
+            slot,
+          });
+          forEachAlong(world, origin, dest, rad, (u) => {
+            if (isEnemy(u)) {
+              if (build0) dealSpell(u, val * 0.45);
+            } else {
+              healUnit(u, val * 0.72);
+            }
+          });
+        });
+      } else if (isW) {
+        for (let tickIdx = 0; tickIdx < 4; tickIdx++) {
+          cb.after(windup + tickIdx, () => {
+            emitPulse(dest, rad);
+            forEachWithin(world, dest, rad, (u) => {
+              if (isEnemy(u)) hitEnemy(u, val * 0.68, 0, build1 ? 1.18 : 0);
+              else healUnit(u, val);
+            });
+          });
+        }
+      } else {
+        delayedWithin(dest, rad, (u) => {
+          if (!isEnemy(u)) return;
+          if (!u.boss && !u.immune && !u.parry && u.type !== "turret") {
+            relocateUnit(world, u, findDashDestination(world.nav, u, dest, dist2(u, dest) * 0.71));
+          }
+          hitEnemy(u, val, 1.2 + 0.3 * rank);
+        });
+      }
+      break;
+
+    // 6: Valerian — Crimson Lancer
+    case 6:
+      if (isQ) {
+        cb.after(windup, () =>
+          forEachAlong(world, origin, dest, rad, (u) => {
+            if (!isEnemy(u)) return;
+            const freshBleed = u.bleed <= 0;
+            u.bleed = 3.2;
+            hitEnemy(u, val * (!freshBleed && build0 ? 1.5 : 1));
+            for (let bTick = 1; bTick <= 3; bTick++) {
+              cb.after(bTick, () => {
+                if (!u.dead && u.bleed > 0) dealSpell(u, val * 0.2);
+              });
+            }
+          }),
+        );
+      } else if (isW) {
+        hero.parry = 1.6;
+        hero.counter = val;
+      } else {
+        applyShield(hero, val * 0.82, 5);
+        cb.after(windup, () =>
+          forEachAlong(world, origin, dest, rad, (u) => hitEnemy(u, val, 1.15 + rank * 0.34)),
+        );
+      }
+      break;
+
+    // 7: Garrick — Runesmith Artificer
+    case 7:
+      if (isQ) {
+        delayedWithin(dest, rad, (u) => hitEnemy(u, val, 0, 1.3));
+        if (build0) delayedEcho(0.45, 0.8);
+      } else if (isW) {
+        cb.spawnHelper(hero, dest, true, val * (build1 ? 1.4 : 1));
+      } else {
+        for (let waveIdx = 0; waveIdx < 4; waveIdx++) {
+          cb.after(windup + waveIdx * 0.58, () => {
+            emitPulse(dest, rad);
+            forEachWithin(world, dest, rad, (u) => hitEnemy(u, val, waveIdx === 3 ? 0.78 : 0));
+          });
+        }
+      }
+      break;
+
+    // 8: Oakveil — Elder Archdruid
+    case 8:
+      if (isQ) {
+        delayedWithin(dest, rad, (u) => {
+          if (!isEnemy(u)) return;
+          ccUnit(u, "rooted", 1.24 + 0.19 * rank + (build0 ? 0.8 : 0));
+          dealSpell(u, val);
+        });
+      } else if (isW) {
+        applyShield(hero, val, 5);
+        hero.mirror = 5;
+        hero.thorns = 0.18 + 0.045 * rank;
+        if (build1) {
+          forEachWithin(world, origin, 6, (u) => {
+            if (!isEnemy(u)) healUnit(u, val * 0.7);
+          });
+        }
+      } else {
+        delayedWithin(dest, rad, (u) => {
+          if (!isEnemy(u)) healUnit(u, val);
+        });
+        for (const ox of [-1, 1] as const) {
+          cb.spawnHelper(hero, { x: dest.x + ox, z: dest.z }, false, 58 + 33 * rank);
+        }
+      }
+      break;
+
+    // 9: Torvin — Stormlord
+    case 9:
+      if (isQ) {
+        const hitSet = new Set<SimUnit>();
+        const bounce = (fromPt: Vec2, searchCenter: Vec2, searchRad: number, hop: number): void => {
+          let best: SimUnit | null = null;
+          let bestD2 = Infinity;
+          forEachWithin(world, searchCenter, searchRad, (u) => {
+            if (isEnemy(u) && !hitSet.has(u) && distSq2(u, searchCenter) < bestD2) {
+              best = u;
+              bestD2 = distSq2(u, searchCenter);
+            }
+          });
+          if (!best) return;
+          const target: SimUnit = best;
+          hitSet.add(target);
+          cb.emit("beam", hero, target, {
+            fromX: fromPt.x,
+            fromZ: fromPt.z,
+            radius: 0.32,
+            slot,
+          });
+          dealSpell(target, val * (build0 ? 1 : 0.82 ** hop));
+          if (hop < 2 + rank) {
+            cb.after(0.12, () => bounce(target, target, 5.8, hop + 1));
+          }
+        };
+        cb.after(windup, () => bounce(origin, dest, rad, 0));
+      } else if (isW) {
+        if (build1) applyShield(hero, val, 3.5);
+        cb.after(0.6, () => {
+          emitPulse(origin, rad);
+          forEachWithin(world, origin, rad, (u) => hitEnemy(u, val, 0, 1.5));
+        });
+      } else {
+        cb.after(windup, () =>
+          forEachAlong(world, origin, dest, rad, (u) => {
+            if (isEnemy(u)) {
+              ccUnit(u, "silence", 1.85 + 0.35 * rank);
+              dealSpell(u, val);
+            }
+          }),
+        );
+      }
+      break;
+
+    // 10: Vesper — Astral Chronomancer
+    case 10:
+      if (isQ) {
+        delayedWithin(dest, rad, (u) => {
+          if (!isEnemy(u)) return;
+          const markPt: Vec2 = { x: u.x, z: u.z };
+          ccUnit(u, "slow", 1.25);
+          u.trail = { x: markPt.x, z: markPt.z, until: world.time + 1.25 };
+          cb.after(1.25, () => {
+            if (u.dead || !u.trail) return;
+            u.trail = null;
+            if (!u.boss && !u.immune && !u.parry && u.type !== "turret") {
+              relocateUnit(world, u, markPt);
+            }
+            if (build0) ccUnit(u, "silence", 1.2);
+            emitPulse(markPt, 1.45);
+            dealSpell(u, val);
+          });
+        });
+      } else if (isW) {
+        hero.anchor = {
+          x: origin.x,
+          z: origin.z,
+          hp: hero.hp,
+          value: val,
+          until: world.time + 4,
+        };
+      } else {
+        delayedWithin(dest, rad, (u) => {
+          if (isEnemy(u)) {
+            ccUnit(u, "rooted", 2);
+            ccUnit(u, "silence", 2);
+          }
+        });
+        cb.after(windup, () =>
+          cb.emit("field", hero, null, { x: dest.x, z: dest.z, slot, radius: rad, duration: 2 }),
+        );
+        delayedEcho(1, 2);
+      }
+      break;
+
+    // 11: Bastian — Iron Colossus
+    case 11:
+      if (isQ) {
+        cb.after(windup, () =>
+          forEachAlong(world, origin, dest, rad, (u) => {
+            if (!isEnemy(u)) return;
+            const scale = 2.8 / (skill.range || 1);
+            if (!u.boss && !u.immune && !u.parry && u.type !== "turret") {
+              relocateUnit(
+                world,
+                u,
+                findDashDestination(
+                  world.nav,
+                  u,
+                  {
+                    x: u.x + (dest.x - origin.x) * scale,
+                    z: u.z + (dest.z - origin.z) * scale,
+                  },
+                  2.8,
+                ),
+              );
+            }
+            hitEnemy(u, val, build0 ? 0.75 : 0);
+          }),
+        );
+      } else if (isW) {
+        applyShield(hero, val, 4);
+        forEachWithin(world, origin, rad, (u) => {
+          if (!isEnemy(u) || u.type === "turret") return;
+          if (ccUnit(u, "challenged", build1 ? 1.75 : 1.1)) {
+            u.challenger = hero;
+            u.turnAt = 0;
+          }
+        });
+      } else {
+        cb.emit("field", hero, null, {
+          x: dest.x,
+          z: dest.z,
+          slot,
+          radius: rad,
+          duration: windup + 1.42,
+        });
+        for (let k = 0; k < 3; k++) {
+          cb.after(windup + 0.71 * k, () => {
+            emitPulse(dest, rad);
+            forEachWithin(world, dest, rad, (u) => hitEnemy(u, val, k === 0 ? 0.85 : 0, k > 0 ? 1.1 : 0));
+          });
+        }
+      }
+      break;
+
+    // 12: Soraya — Solaris Dancer
+    case 12:
+      if (isQ) {
+        cb.after(windup, () => forEachAlong(world, origin, dest, rad, (u) => hitEnemy(u, val)));
+        cb.after(0.65, () => {
+          const cur: Vec2 = { x: hero.x, z: hero.z };
+          cb.emit("beam", hero, null, {
+            x: cur.x,
+            z: cur.z,
+            fromX: dest.x,
+            fromZ: dest.z,
+            radius: rad,
+            slot,
+          });
+          forEachAlong(world, dest, cur, rad, (u) => hitEnemy(u, val, 0, build0 ? 2 : 0));
+        });
+      } else if (isW) {
+        hero.feather = 4;
+        hero.featherHaste = val / 100;
+        if (build1) hero.hurry = Math.max(hero.hurry, 3);
+      } else {
+        hero.solar = 7;
+        hero.solarPower = val;
+      }
+      break;
+
+    // 13: Lucian — Arcane Duelist
+    case 13:
+      if (isQ) {
+        delayedWithin(dest, rad, (u) => {
+          if (!isEnemy(u)) return;
+          u.ink = build0 ? 8 : 5;
+          u.painter = hero;
+          hitEnemy(u, val, 0, 1.55);
+        });
+      } else if (isW) {
+        cb.after(windup, () =>
+          forEachAlong(world, origin, dest, rad, (u) => {
+            if (!isEnemy(u)) return;
+            if (u.ink > 0 && u.painter === hero) {
+              ccUnit(u, "rooted", 1.4);
+              if (build1 && isHero(u)) healUnit(hero, 180);
+            }
+            dealSpell(u, val);
+          }),
+        );
+      } else if (targetUnit) {
+        const hasMark = targetUnit.ink > 0 && targetUnit.painter === hero;
+        if (dist2(hero, targetUnit) > 1.2) {
+          relocateUnit(world, hero, findDashDestination(world.nav, targetUnit, hero, 1.2), true);
+        }
+        if (hasMark) {
+          targetUnit.ink = 0;
+          if (hero.cd[1] > 0) {
+            hero.cd[1] = 0;
+            cb.emit("refresh", hero, hero, { slot: 1 });
+          }
+        }
+        cb.emit("beam", hero, targetUnit, {
+          fromX: origin.x,
+          fromZ: origin.z,
+          radius: 0.66,
+          slot,
+        });
+        dealSpell(targetUnit, val * (hasMark ? 1.55 : 1));
+      }
+      break;
+
+    // 14: Aurelia — Seraphic Harpist
+    case 14:
+      if (isQ) {
+        cb.after(windup, () =>
+          forEachAlong(world, origin, dest, rad, (u) => {
+            if (isEnemy(u)) {
+              ccUnit(u, "silence", build0 ? 2.5 : 1.6);
+              dealSpell(u, val);
+            }
+          }),
+        );
+      } else if (isW && targetUnit) {
+        purifyUnit(targetUnit);
+        applyShield(targetUnit, val, 4);
+        if (build1) healUnit(targetUnit, 185);
+        cb.emit("beam", hero, targetUnit, {
+          fromX: origin.x,
+          fromZ: origin.z,
+          radius: 0.34,
+          slot,
+        });
+      } else {
+        for (let i = 0; i < world.heroes.length; i++) {
+          const ally = world.heroes[i]!;
+          if (!ally.dead && !isEnemy(ally)) {
+            healUnit(ally, val);
+            ally.hurry = Math.max(ally.hurry, 5);
+            emitPulse({ x: ally.x, z: ally.z }, 1.9);
+          }
+        }
+      }
+      break;
+  }
+
+  return { ok: true };
+}
+
+/**
+ * Wrapper converting `SkillAimPayload` into `executeHeroSkillRaw`.
+ */
+export function executeHeroSkill(
+  world: SimWorldState,
+  hero: SimUnit,
+  slot: SkillSlotIndex,
+  aim: SkillAimPayload,
+  cb: SkillExecCallbacks,
+): SimActionResult {
+  if (aim.canceled) {
+    return { ok: false, reasonZh: "已取消施法", reasonEn: "Cast canceled" };
+  }
+  const stats = computeSkillStats(hero, slot);
+  let tx = aim.targetX;
+  let tz = aim.targetZ;
+  if (!Number.isFinite(tx) || !Number.isFinite(tz)) {
+    const dLen = Math.hypot(aim.dirX, aim.dirZ) || 1;
+    const dist = stats.range || 0;
+    tx = hero.x + (aim.dirX / dLen) * dist;
+    tz = hero.z + (aim.dirZ / dLen) * dist;
+  }
+  return executeHeroSkillRaw(world, hero, slot, tx, tz, aim.targetEntityId, cb);
+}
+
+/**
+ * 1:1 port of original `sm.triggerPassive(attacker, target)`.
+ */
+export function triggerHeroPassive(
+  world: SimWorldState,
+  attacker: SimUnit,
+  target: SimUnit,
+  cb: CombatCallbacks,
+): void {
+  const val = getHeroPassiveValue(attacker);
+  if (!val || target.team === attacker.team || isBuilding(target) || target.type === "ward") {
+    return;
+  }
+  attacker.hits += 1;
+
+  switch (attacker.role) {
+    case 0:
+      if (!attacker.dead) attacker.mp = Math.min(attacker.maxMp, attacker.mp + val);
+      break;
+    case 5:
+    case 14:
+      if (attacker.hits % 3 === 0) {
+        let lowest: SimUnit | null = null;
+        let lowestRatio = 2;
+        for (let i = 0; i < world.heroes.length; i++) {
+          const ally = world.heroes[i]!;
+          if (
+            !ally.dead &&
+            ally.team === attacker.team &&
+            distSq2(ally, attacker) <= 121 &&
+            ally.hp / ally.maxHp < lowestRatio
+          ) {
+            lowestRatio = ally.hp / ally.maxHp;
+            lowest = ally;
+          }
+        }
+        if (lowest) {
+          if (attacker.role === 5) applyShield(lowest, val, 4);
+          else applyHeal(attacker, lowest, val, false, cb);
+        }
+      }
+      break;
+    case 6:
+    case 9:
+      if (attacker.hits % (attacker.role === 6 ? 3 : 4) === 0) {
+        const dmg = attacker.role === 6 ? val * 0.01 * attacker.damage : val;
+        cb.emit("pulse", attacker, target, { radius: 3.25, slot: 2 });
+        forEachWithin(world, target, 3.25, (u) => {
+          if (u.team !== attacker.team) {
+            applyDamage(world, attacker, u, dmg, true, false, false, cb);
+          }
+        });
+      }
+      break;
+    case 10:
+      if (attacker.hits % 4 === 0) {
+        applyDamage(world, attacker, target, val, true, false, false, cb);
+        attacker.mp = Math.min(attacker.maxMp, attacker.mp + val * 0.2);
+        cb.emit("pulse", attacker, target, { radius: 1.4, slot: 2 });
+      }
+      break;
+    case 12: {
+      const bounced = new Set<SimUnit>([target]);
+      let cur = target;
+      const hops = attacker.solar > 0 ? 2 : 1;
+      for (let h = 0; h < hops; h++) {
+        let next: SimUnit | null = null;
+        let bestD2 = Infinity;
+        forEachWithin(world, cur, 6.8, (u) => {
+          if (
+            u.team !== attacker.team &&
+            !bounced.has(u) &&
+            distSq2(cur, u) < bestD2 &&
+            cb.visible(u, attacker.team as 0 | 1)
+          ) {
+            next = u;
+            bestD2 = distSq2(cur, u);
+          }
+        });
+        if (!next) break;
+        const nextUnit: SimUnit = next;
+        cb.emit("beam", attacker, nextUnit, {
+          fromX: cur.x,
+          fromZ: cur.z,
+          radius: 0.27,
+          slot: 2,
+        });
+        applyDamage(
+          world,
+          attacker,
+          nextUnit,
+          (attacker.damage + (attacker.solar > 0 ? attacker.solarPower : 0)) * val * 0.01,
+          false,
+          false,
+          false,
+          cb,
+        );
+        bounced.add(nextUnit);
+        cur = nextUnit;
+      }
+      break;
+    }
+    case 13:
+      if (world.time >= attacker.resetAt) {
+        attacker.resetAt = world.time + 5;
+        applyDamage(world, attacker, target, val, true, false, false, cb);
+        applyHeal(attacker, attacker, val * 0.45, false, cb);
+        cb.emit("pulse", attacker, target, { radius: 1.5, slot: 2 });
+      }
+      break;
+    case 7:
+      attacker.cd[0] = Math.max(0, attacker.cd[0] - val);
+      attacker.cd[1] = Math.max(0, attacker.cd[1] - val);
+      break;
+  }
+}
+
+/**
+ * Honor-of-Kings Universal Utilities (`recall`, `heal`, `flash`, `ward_obs`, `ward_sentry`).
+ */
+export function executeUtility(
+  world: SimWorldState,
+  hero: SimUnit,
+  kind: UtilityKind,
+  aim: SkillAimPayload | undefined,
+  cb: SkillExecCallbacks,
+): SimActionResult {
+  if (world.winner !== null || hero.dead) {
+    return { ok: false, reasonZh: "等待复活", reasonEn: "Wait for respawn" };
+  }
+  if (hero.stun > 0) return { ok: false, reasonZh: "眩晕中", reasonEn: "Stunned" };
+  if (hero.challenged > 0) return { ok: false, reasonZh: "嘲讽中", reasonEn: "Taunted" };
+
+  if (kind === "recall") {
+    if (hero.recall > 0) {
+      hero.recall = 0;
+      return { ok: true };
+    }
+    world.hold = false;
+    world.order = null;
+    world.joyActive = false;
+    cb.beginRecall(hero);
+    return { ok: true };
+  }
+
+  if (kind === "ward_obs" || kind === "ward_sentry") {
+    const wardIdx: 0 | 1 = kind === "ward_sentry" ? 1 : 0;
+    const def = UTILITIES_BY_KIND[kind];
+    let wx = aim?.targetX;
+    let wz = aim?.targetZ;
+    if (wx === undefined || wz === undefined || !Number.isFinite(wx + wz)) {
+      const ang = hero.angle;
+      const cand = snapSafePoint(world.nav, hero.x + Math.sin(ang) * Math.min(4.2, def.range), hero.z + Math.cos(ang) * Math.min(4.2, def.range), 0.35);
+      wx = cand.x;
+      wz = cand.z;
+    }
+    return cb.placeWard(wardIdx, wx, wz, hero);
+  }
+
+  const def = UTILITIES_BY_KIND[kind];
+  if ((hero.utilityCd[kind] ?? 0) > 0.05) {
+    return { ok: false, reasonZh: "冷却中", reasonEn: "On cooldown" };
+  }
+
+  if (kind === "heal") {
+    hero.utilityCd.heal = def.cooldownSec;
+    hero.undo = null;
+    hero.recall = 0;
+    const healAmt = 140 + hero.level * 18;
+    forEachWithin(world, hero, def.radius || 6.5, (u) => {
+      if (u.team === hero.team && isHero(u)) {
+        applyHeal(hero, u, healAmt, false, cb);
+        u.hurry = Math.max(u.hurry, 2.0);
+      }
+    });
+    cb.emit("item", hero, hero, { x: hero.x, z: hero.z, fromX: hero.x, fromZ: hero.z, radius: 3.5, kind: "heal", duration: 0.25 });
+    return { ok: true };
+  }
+
+  if (kind === "flash") {
+    if (hero.rooted > 0) {
+      return { ok: false, reasonZh: "定身中，无法闪现", reasonEn: "Rooted — cannot flash" };
+    }
+    const dx = aim ? (Number.isFinite(aim.targetX) ? aim.targetX - hero.x : aim.dirX * def.range) : Math.sin(hero.angle) * def.range;
+    const dz = aim ? (Number.isFinite(aim.targetZ) ? aim.targetZ - hero.z : aim.dirZ * def.range) : Math.cos(hero.angle) * def.range;
+    const rawDest: Vec2 = { x: hero.x + dx, z: hero.z + dz };
+    const dest = findDashDestination(world.nav, hero, rawDest, def.range);
+    const fromX = hero.x;
+    const fromZ = hero.z;
+    hero.utilityCd.flash = def.cooldownSec;
+    hero.undo = null;
+    hero.veil = 0;
+    relocateUnit(world, hero, dest, true);
+    cb.emit("item", hero, null, {
+      x: dest.x,
+      z: dest.z,
+      fromX,
+      fromZ,
+      radius: 1.2,
+      kind: "blink",
+      duration: 0.14,
     });
     return { ok: true };
   }
 
-  if (hero.skillCooldowns[slot]! > 0.01) {
-    return { ok: false, reasonZh: `${skill.nameZh}冷却中` };
-  }
-
-  const stats = computeSkillStats(hero, slot, rank);
-  if (hero.mp < stats.manaCost) {
-    return { ok: false, reasonZh: "法力不足" };
-  }
-
-  if (skill.castKind === "dash_jump" && hero.root > 0) {
-    return { ok: false, reasonZh: "被定身期间无法位移" };
-  }
-
-  const limit = world.topology.playableHalfExtent - 0.6;
-  const resolved = resolveAimPointAndDir(hero, rawAim, stats.range, limit);
-  const { targetX, targetZ, dirX, dirZ } = resolved;
-
-  // Validate unit-target hero skills before spending mana
-  let unitTarget: InternalUnit | null = null;
-  if (skill.effectKey === "unit_blink_consume_mark") {
-    if (hero.root > 0) return { ok: false, reasonZh: "被定身期间无法瞬移" };
-    const candidate = findUnitById(world, rawAim.targetEntityId);
-    if (candidate && !candidate.dead && candidate.kind === "hero" && candidate.team !== hero.team) {
-      const dist = Math.hypot(candidate.x - hero.x, candidate.z - hero.z);
-      if (dist <= stats.range + 1.5) unitTarget = candidate;
-    }
-    if (!unitTarget) {
-      const smart = resolveSmartAim(world, hero, {
-        castKind: skill.castKind,
-        targetFilter: skill.targetFilter,
-        range: stats.range,
-        radius: stats.radius,
-        effectKey: skill.effectKey,
-      });
-      const fallback = findUnitById(world, smart.targetEntityId);
-      if (fallback && !fallback.dead && fallback.kind === "hero" && fallback.team !== hero.team) {
-        unitTarget = fallback;
-      }
-    }
-    if (!unitTarget) {
-      return { ok: false, reasonZh: "射程内无可选敌方英雄" };
-    }
-  } else if (skill.effectKey === "ally_cleanse_shield") {
-    const candidate = findUnitById(world, rawAim.targetEntityId);
-    if (candidate && !candidate.dead && candidate.kind === "hero" && candidate.team === hero.team) {
-      const dist = Math.hypot(candidate.x - hero.x, candidate.z - hero.z);
-      if (dist <= stats.range + 1.5) unitTarget = candidate;
-    }
-    if (!unitTarget) {
-      unitTarget = findLowestPctAllyHero(world, hero.team, hero.x, hero.z, stats.range) ?? hero;
-    }
-  }
-
-  // Commit cast: pay mana, set cooldown, trigger animations & audio
-  hero.mp = Math.max(0, hero.mp - stats.manaCost);
-  if (skill.effectKey !== "time_anchor_recall") {
-    hero.skillCooldowns[slot] = stats.cooldownSec;
-  }
-  hero.yaw = Math.atan2(dirX, dirZ);
-  hero.veil = 0;
-  hero.recallRemainingSec = 0;
-  hero.undoRecord = null;
-  hero.castAnimDur = Math.max(0.24, skill.windupSec + 0.16);
-  hero.castAnim = hero.castAnimDur;
-  hero.castAnimSlot = slot;
-
-  const colorHex = hero.heroDef.visual.glowHex;
-  const decalKey = hero.heroDef.visual.rig.groundDecalKey;
-  const val = stats.value;
-  const radius = stats.radius;
-  const range = stats.range;
-  const build = hero.buildIndex;
-  const originX = hero.x;
-  const originZ = hero.z;
-
-  emitVfx(world, {
-    kind: "cast",
-    sourceId: hero.id,
-    targetId: unitTarget?.id ?? null,
-    team: hero.team,
-    heroIndex: hero.heroIndex,
-    fromX: originX,
-    fromZ: originZ,
-    x: targetX,
-    z: targetZ,
-    radius: Math.max(1, radius),
-    durationSec: Math.max(0.35, skill.windupSec + 0.2),
-    colorHex,
-    slotIndex: slot,
-    isLine: skill.castKind === "line_skillshot",
-    isJump: skill.castKind === "dash_jump",
-  });
-
-  if (hero.id === world.playerId || slot === 3) {
-    emitAudio(world, {
-      kind: slot === 3 ? "ult_cast" : "skill_cast",
-      x: hero.x,
-      z: hero.z,
-      own: hero.id === world.playerId,
-      intensity: slot === 3 ? 1 : 0.8,
-    });
-  }
-
-  switch (skill.effectKey) {
-    // ================= 0: Su Xue (素雪) =================
-    case "frost_orb_burst": {
-      const slowDur = 1.8 + 0.24 * rank;
-      const hit = collectEnemiesInCircle(world, hero.team, targetX, targetZ, radius);
-      for (let i = 0; i < hit.length; i++) {
-        applyCC(hit[i]!, "slow", slowDur, hero.id);
-        applyDamage(world, hero, hit[i]!, val, { isSpell: true, slotIndex: slot });
-      }
-      addZoneEffect(world, {
-        sourceId: hero.id,
-        team: hero.team,
-        decalKey,
-        x: targetX,
-        z: targetZ,
-        radius,
-        durationSec: build === 0 ? 0.65 : 0.4,
-        colorHex,
-      });
-      if (build === 0) {
-        scheduleDelayedEffect(world, 0.65, (w) => {
-          const echoHits = collectEnemiesInCircle(w, hero.team, targetX, targetZ, radius);
-          for (let i = 0; i < echoHits.length; i++) {
-            applyDamage(w, hero, echoHits[i]!, val * 0.55, { isSpell: true, slotIndex: slot });
-          }
-          emitVfx(w, {
-            kind: "echo",
-            sourceId: hero.id,
-            team: hero.team,
-            heroIndex: hero.heroIndex,
-            x: targetX,
-            z: targetZ,
-            radius,
-            durationSec: 0.4,
-            colorHex,
-            slotIndex: slot,
-          });
-        });
-      }
-      break;
-    }
-
-    case "frost_blink_shield": {
-      if (build === 1) {
-        const originHits = collectEnemiesInCircle(world, hero.team, originX, originZ, 3.1);
-        for (let i = 0; i < originHits.length; i++) {
-          applyCC(originHits[i]!, "stun", 1.0, hero.id);
-        }
-        emitVfx(world, {
-          kind: "frost_trail",
-          sourceId: hero.id,
-          team: hero.team,
-          heroIndex: hero.heroIndex,
-          x: originX,
-          z: originZ,
-          radius: 3.1,
-          durationSec: 0.6,
-          colorHex,
-          slotIndex: slot,
-        });
-      }
-      relocateHeroSafely(world, hero, targetX, targetZ);
-      applyShield(hero, val, 3.5);
-      break;
-    }
-
-    case "blizzard_freeze_zone": {
-      const stunDur = 1.58 + 0.26 * rank;
-      const hit = collectEnemiesInCircle(world, hero.team, targetX, targetZ, radius);
-      for (let i = 0; i < hit.length; i++) {
-        applyCC(hit[i]!, "stun", stunDur, hero.id);
-        applyDamage(world, hero, hit[i]!, val, { isSpell: true, slotIndex: slot });
-      }
-      addZoneEffect(world, {
-        sourceId: hero.id,
-        team: hero.team,
-        decalKey,
-        x: targetX,
-        z: targetZ,
-        radius,
-        durationSec: 0.9,
-        colorHex,
-      });
-      break;
-    }
-
-    // ================= 1: Yan Yue (炎岳) =================
-    case "leap_slam_aoe": {
-      relocateHeroSafely(world, hero, targetX, targetZ);
-      const hit = collectEnemiesInCircle(world, hero.team, hero.x, hero.z, radius);
-      for (let i = 0; i < hit.length; i++) {
-        if (build === 0) applyCC(hit[i]!, "stun", 0.75, hero.id);
-        applyDamage(world, hero, hit[i]!, val, { isSpell: true, slotIndex: slot });
-      }
-      emitVfx(world, {
-        kind: "slam",
-        sourceId: hero.id,
-        team: hero.team,
-        heroIndex: hero.heroIndex,
-        x: hero.x,
-        z: hero.z,
-        radius,
-        durationSec: 0.45,
-        colorHex,
-        slotIndex: slot,
-      });
-      break;
-    }
-
-    case "furnace_shield_burn": {
-      applyShield(hero, val, 4.2);
-      const hit = collectEnemiesInCircle(world, hero.team, hero.x, hero.z, radius);
-      let heroHits = 0;
-      for (let i = 0; i < hit.length; i++) {
-        if (hit[i]!.kind === "hero") heroHits++;
-        applyDamage(world, hero, hit[i]!, val * 0.61, { isSpell: true, slotIndex: slot });
-      }
-      if (build === 1 && heroHits > 0) {
-        applyHeal(world, hero, hero, hero.maxHp * 0.12 * heroHits, true);
-      }
-      emitVfx(world, {
-        kind: "pulse",
-        sourceId: hero.id,
-        team: hero.team,
-        heroIndex: hero.heroIndex,
-        x: hero.x,
-        z: hero.z,
-        radius,
-        durationSec: 0.45,
-        colorHex,
-        slotIndex: slot,
-      });
-      break;
-    }
-
-    case "magma_eruption_stun": {
-      const stunDur = 1.35 + 0.29 * rank;
-      const hit = collectEnemiesInCircle(world, hero.team, targetX, targetZ, radius);
-      for (let i = 0; i < hit.length; i++) {
-        applyCC(hit[i]!, "stun", stunDur, hero.id);
-        applyDamage(world, hero, hit[i]!, val, { isSpell: true, slotIndex: slot });
-      }
-      emitVfx(world, {
-        kind: "slam",
-        sourceId: hero.id,
-        team: hero.team,
-        heroIndex: hero.heroIndex,
-        x: targetX,
-        z: targetZ,
-        radius,
-        durationSec: 0.6,
-        colorHex,
-        slotIndex: slot,
-      });
-      break;
-    }
-
-    // ================= 2: Zhu Ling (竹翎) =================
-    case "arrow_rain_aoe": {
-      const hit = collectEnemiesInCircle(world, hero.team, targetX, targetZ, radius);
-      for (let i = 0; i < hit.length; i++) {
-        if (build === 0) applyCC(hit[i]!, "slow", 2.0, hero.id);
-        applyDamage(world, hero, hit[i]!, val, { isSpell: true, slotIndex: slot });
-      }
-      addZoneEffect(world, {
-        sourceId: hero.id,
-        team: hero.team,
-        decalKey,
-        x: targetX,
-        z: targetZ,
-        radius,
-        durationSec: 0.5,
-        colorHex,
-      });
-      break;
-    }
-
-    case "wind_dash_reposition": {
-      const dashDist = Math.max(range, val);
-      const dx = clamp(originX + dirX * dashDist, -limit, limit);
-      const dz = clamp(originZ + dirZ * dashDist, -limit, limit);
-      relocateHeroSafely(world, hero, dx, dz);
-      if (build === 1) {
-        hero.empoweredShots = 3;
-      }
-      break;
-    }
-
-    case "vine_entangle_stun": {
-      const stunDur = 1.51 + 0.31 * rank;
-      const hit = collectEnemiesInCircle(world, hero.team, targetX, targetZ, radius);
-      for (let i = 0; i < hit.length; i++) {
-        applyCC(hit[i]!, "stun", stunDur, hero.id);
-        applyDamage(world, hero, hit[i]!, val, { isSpell: true, slotIndex: slot });
-      }
-      addZoneEffect(world, {
-        sourceId: hero.id,
-        team: hero.team,
-        decalKey,
-        x: targetX,
-        z: targetZ,
-        radius,
-        durationSec: 0.85,
-        colorHex,
-      });
-      break;
-    }
-
-    // ================= 3: Mo Ying (墨影) =================
-    case "shadow_dash_aoe": {
-      relocateHeroSafely(world, hero, targetX, targetZ);
-      const hit = collectEnemiesInCircle(world, hero.team, hero.x, hero.z, radius);
-      let triggerReset = false;
-      for (let i = 0; i < hit.length; i++) {
-        const u = hit[i]!;
-        const wasLow = u.kind === "hero" && u.hp < u.maxHp * 0.45;
-        applyDamage(world, hero, u, val, { isSpell: true, slotIndex: slot });
-        const nowLow = u.kind === "hero" && (u.dead || u.hp < u.maxHp * 0.45);
-        if (build === 0 && (wasLow || nowLow)) {
-          triggerReset = true;
-        }
-      }
-      if (triggerReset && hero.qResetIcd <= 0) {
-        hero.skillCooldowns[0] = 0;
-        hero.qResetIcd = 6.0;
-      }
-      break;
-    }
-
-    case "shadow_shield_nova": {
-      const shieldVal = build === 1 ? val * 1.5 : val;
-      applyShield(hero, shieldVal, 3.7);
-      const hit = collectEnemiesInCircle(world, hero.team, hero.x, hero.z, radius);
-      for (let i = 0; i < hit.length; i++) {
-        if (build === 1) applyCC(hit[i]!, "slow", 2.5, hero.id);
-        applyDamage(world, hero, hit[i]!, val * 0.77, { isSpell: true, slotIndex: slot });
-      }
-      emitVfx(world, {
-        kind: "pulse",
-        sourceId: hero.id,
-        team: hero.team,
-        heroIndex: hero.heroIndex,
-        x: hero.x,
-        z: hero.z,
-        radius,
-        durationSec: 0.4,
-        colorHex,
-        slotIndex: slot,
-      });
-      break;
-    }
-
-    case "shadow_execute_blink": {
-      relocateHeroSafely(world, hero, targetX, targetZ);
-      const hit = collectEnemiesInCircle(world, hero.team, hero.x, hero.z, radius);
-      for (let i = 0; i < hit.length; i++) {
-        const u = hit[i]!;
-        const missingRatio = clamp(1 - u.hp / Math.max(1, u.maxHp), 0, 1);
-        const execDmg = val * (1 + 0.86 * missingRatio);
-        applyDamage(world, hero, u, execDmg, { isSpell: true, slotIndex: slot });
-      }
-      emitVfx(world, {
-        kind: "slam",
-        sourceId: hero.id,
-        team: hero.team,
-        heroIndex: hero.heroIndex,
-        x: hero.x,
-        z: hero.z,
-        radius,
-        durationSec: 0.5,
-        colorHex,
-        slotIndex: slot,
-      });
-      break;
-    }
-
-    // ================= 4: Ming Xuan (明轩) =================
-    case "radiant_seal_stun": {
-      const stunDur = 1.0 + 0.13 * rank;
-      const hit = collectEnemiesInCircle(world, hero.team, targetX, targetZ, radius);
-      for (let i = 0; i < hit.length; i++) {
-        applyCC(hit[i]!, "stun", stunDur, hero.id);
-        applyDamage(world, hero, hit[i]!, val, { isSpell: true, slotIndex: slot });
-      }
-      if (build === 0) {
-        const allies = collectAlliesInCircle(world, hero.team, targetX, targetZ, radius, true);
-        for (let i = 0; i < allies.length; i++) {
-          applyShield(allies[i]!, 180, 4.0);
-        }
-      }
-      addZoneEffect(world, {
-        sourceId: hero.id,
-        team: hero.team,
-        decalKey,
-        x: targetX,
-        z: targetZ,
-        radius,
-        durationSec: 0.45,
-        colorHex,
-      });
-      break;
-    }
-
-    case "radiant_aoe_heal": {
-      const allies = collectAlliesInCircle(world, hero.team, hero.x, hero.z, radius, false);
-      for (let i = 0; i < allies.length; i++) {
-        applyHeal(world, hero, allies[i]!, val, true);
-      }
-      if (build === 1) {
-        const enemies = collectEnemiesInCircle(world, hero.team, hero.x, hero.z, radius);
-        for (let i = 0; i < enemies.length; i++) {
-          applyDamage(world, hero, enemies[i]!, 150, { isSpell: true, slotIndex: slot });
-        }
-      }
-      emitVfx(world, {
-        kind: "pulse",
-        sourceId: hero.id,
-        team: hero.team,
-        heroIndex: hero.heroIndex,
-        x: hero.x,
-        z: hero.z,
-        radius,
-        durationSec: 0.5,
-        colorHex,
-        slotIndex: slot,
-      });
-      break;
-    }
-
-    case "dawn_sanctuary_heal_dmg": {
-      const allies = collectAlliesInCircle(world, hero.team, targetX, targetZ, radius, false);
-      for (let i = 0; i < allies.length; i++) {
-        applyHeal(world, hero, allies[i]!, val, true);
-      }
-      const enemies = collectEnemiesInCircle(world, hero.team, targetX, targetZ, radius);
-      for (let i = 0; i < enemies.length; i++) {
-        applyDamage(world, hero, enemies[i]!, val, { isSpell: true, slotIndex: slot });
-      }
-      addZoneEffect(world, {
-        sourceId: hero.id,
-        team: hero.team,
-        decalKey,
-        x: targetX,
-        z: targetZ,
-        radius,
-        durationSec: 0.9,
-        colorHex,
-      });
-      break;
-    }
-
-    // ================= 5: Bi Xi (碧汐) =================
-    case "tidal_wave_boomerang": {
-      const endX = clamp(originX + dirX * range, -limit, limit);
-      const endZ = clamp(originZ + dirZ * range, -limit, limit);
-      const outHits = collectEnemiesAlongLine(world, hero.team, originX, originZ, endX, endZ, radius);
-      for (let i = 0; i < outHits.length; i++) {
-        applyCC(outHits[i]!, "slow", 1.8, hero.id);
-        applyDamage(world, hero, outHits[i]!, val, { isSpell: true, slotIndex: slot });
-      }
-      emitVfx(world, {
-        kind: "beam",
-        sourceId: hero.id,
-        team: hero.team,
-        heroIndex: hero.heroIndex,
-        fromX: originX,
-        fromZ: originZ,
-        x: endX,
-        z: endZ,
-        radius,
-        durationSec: 0.45,
-        colorHex,
-        slotIndex: slot,
-        isLine: true,
-      });
-      scheduleDelayedEffect(world, 0.58, (w) => {
-        const retToX = hero.dead ? originX : hero.x;
-        const retToZ = hero.dead ? originZ : hero.z;
-        const allies = collectAlliesAlongLine(w, hero.team, endX, endZ, retToX, retToZ, radius);
-        for (let i = 0; i < allies.length; i++) {
-          applyHeal(w, hero, allies[i]!, val * 0.72, true);
-        }
-        if (build === 0) {
-          const enemies = collectEnemiesAlongLine(w, hero.team, endX, endZ, retToX, retToZ, radius);
-          for (let i = 0; i < enemies.length; i++) {
-            applyDamage(w, hero, enemies[i]!, val * 0.45, { isSpell: true, slotIndex: slot });
-          }
-        }
-        emitVfx(w, {
-          kind: "echo",
-          sourceId: hero.id,
-          team: hero.team,
-          heroIndex: hero.heroIndex,
-          fromX: endX,
-          fromZ: endZ,
-          x: retToX,
-          z: retToZ,
-          radius,
-          durationSec: 0.4,
-          colorHex,
-          slotIndex: slot,
-          isLine: true,
-        });
-      });
-      break;
-    }
-
-    case "healing_pool_dot_hot": {
-      addZoneEffect(world, {
-        sourceId: hero.id,
-        team: hero.team,
-        decalKey,
-        x: targetX,
-        z: targetZ,
-        radius,
-        durationSec: 4.0,
-        colorHex,
-      });
-      for (let tick = 0; tick < 4; tick++) {
-        scheduleDelayedEffect(world, tick * 1.0, (w) => {
-          const allies = collectAlliesInCircle(w, hero.team, targetX, targetZ, radius, false);
-          for (let i = 0; i < allies.length; i++) {
-            applyHeal(w, hero, allies[i]!, val, tick === 0);
-          }
-          const enemies = collectEnemiesInCircle(w, hero.team, targetX, targetZ, radius);
-          for (let i = 0; i < enemies.length; i++) {
-            if (build === 1) applyCC(enemies[i]!, "slow", 1.18, hero.id);
-            applyDamage(w, hero, enemies[i]!, val * 0.68, { isSpell: true, slotIndex: slot });
-          }
-        });
-      }
-      break;
-    }
-
-    case "vortex_pull_stun": {
-      const stunDur = 1.2 + 0.3 * rank;
-      const buildings = getBuildingObstacles(world);
-      const hit = collectEnemiesInCircle(world, hero.team, targetX, targetZ, radius);
-      for (let i = 0; i < hit.length; i++) {
-        const u = hit[i]!;
-        if (u.ccImmune <= 0) {
-          const pullX = u.x + (targetX - u.x) * 0.71;
-          const pullZ = u.z + (targetZ - u.z) * 0.71;
-          const safe = resolveSafePosition(world.nav, pullX, pullZ, u.bodyRadius, buildings);
-          u.x = safe.x;
-          u.z = safe.z;
-          syncUnitTerrain(world, u);
-        }
-        applyCC(u, "stun", stunDur, hero.id);
-        applyDamage(world, hero, u, val, { isSpell: true, slotIndex: slot });
-      }
-      addZoneEffect(world, {
-        sourceId: hero.id,
-        team: hero.team,
-        decalKey,
-        x: targetX,
-        z: targetZ,
-        radius,
-        durationSec: 0.9,
-        colorHex,
-      });
-      break;
-    }
-
-    // ================= 6: Yan Feng (燕锋) =================
-    case "lance_thrust_bleed": {
-      const endX = clamp(originX + dirX * range, -limit, limit);
-      const endZ = clamp(originZ + dirZ * range, -limit, limit);
-      const hit = collectEnemiesAlongLine(world, hero.team, originX, originZ, endX, endZ, radius);
-      for (let i = 0; i < hit.length; i++) {
-        const u = hit[i]!;
-        const alreadyBleeding = u.bleedTimer > 0;
-        const hitDmg = build === 0 && alreadyBleeding ? val * 1.5 : val;
-        applyDamage(world, hero, u, hitDmg, { isSpell: true, slotIndex: slot });
-        if (!u.dead) {
-          u.bleedTimer = Math.max(u.bleedTimer, 3.2);
-          for (let t = 1; t <= 3; t++) {
-            scheduleDelayedEffect(world, t, (w) => {
-              if (!u.dead) {
-                applyDamage(w, hero, u, val * 0.2, { isSpell: true, slotIndex: slot });
-              }
-            });
-          }
-        }
-      }
-      emitVfx(world, {
-        kind: "beam",
-        sourceId: hero.id,
-        team: hero.team,
-        heroIndex: hero.heroIndex,
-        fromX: originX,
-        fromZ: originZ,
-        x: endX,
-        z: endZ,
-        radius,
-        durationSec: 0.35,
-        colorHex,
-        slotIndex: slot,
-        isLine: true,
-      });
-      break;
-    }
-
-    case "parry_counter_stun": {
-      hero.parry = 1.6;
-      hero.parryCounterDmg = val;
-      emitVfx(world, {
-        kind: "parry",
-        sourceId: hero.id,
-        team: hero.team,
-        heroIndex: hero.heroIndex,
-        x: hero.x,
-        z: hero.z,
-        radius: 1.5,
-        durationSec: 1.6,
-        colorHex,
-        slotIndex: slot,
-      });
-      break;
-    }
-
-    case "lance_charge_shield_stun": {
-      const endX = clamp(originX + dirX * range, -limit, limit);
-      const endZ = clamp(originZ + dirZ * range, -limit, limit);
-      relocateHeroSafely(world, hero, endX, endZ);
-      applyShield(hero, val * 0.82, 5.0);
-      const stunDur = 1.15 + 0.34 * rank;
-      const hit = collectEnemiesAlongLine(world, hero.team, originX, originZ, hero.x, hero.z, radius);
-      for (let i = 0; i < hit.length; i++) {
-        applyCC(hit[i]!, "stun", stunDur, hero.id);
-        applyDamage(world, hero, hit[i]!, val, { isSpell: true, slotIndex: slot });
-      }
-      emitVfx(world, {
-        kind: "beam",
-        sourceId: hero.id,
-        team: hero.team,
-        heroIndex: hero.heroIndex,
-        fromX: originX,
-        fromZ: originZ,
-        x: hero.x,
-        z: hero.z,
-        radius,
-        durationSec: 0.45,
-        colorHex,
-        slotIndex: slot,
-        isLine: true,
-        isJump: true,
-      });
-      break;
-    }
-
-    // ================= 7: Lu Qiao (鲁巧) =================
-    case "delayed_bomb_slow": {
-      addZoneEffect(world, {
-        sourceId: hero.id,
-        team: hero.team,
-        decalKey,
-        x: targetX,
-        z: targetZ,
-        radius,
-        durationSec: build === 0 ? 1.32 : 0.52,
-        colorHex,
-      });
-      scheduleDelayedEffect(world, 0.52, (w) => {
-        const hit = collectEnemiesInCircle(w, hero.team, targetX, targetZ, radius);
-        for (let i = 0; i < hit.length; i++) {
-          applyCC(hit[i]!, "slow", 1.3, hero.id);
-          applyDamage(w, hero, hit[i]!, val, { isSpell: true, slotIndex: slot });
-        }
-        emitVfx(w, {
-          kind: "slam",
-          sourceId: hero.id,
-          team: hero.team,
-          heroIndex: hero.heroIndex,
-          x: targetX,
-          z: targetZ,
-          radius,
-          durationSec: 0.4,
-          colorHex,
-          slotIndex: slot,
-        });
-      });
-      if (build === 0) {
-        scheduleDelayedEffect(world, 1.32, (w) => {
-          const hit = collectEnemiesInCircle(w, hero.team, targetX, targetZ, radius);
-          for (let i = 0; i < hit.length; i++) {
-            applyDamage(w, hero, hit[i]!, val * 0.45, { isSpell: true, slotIndex: slot });
-          }
-          emitVfx(w, {
-            kind: "echo",
-            sourceId: hero.id,
-            team: hero.team,
-            heroIndex: hero.heroIndex,
-            x: targetX,
-            z: targetZ,
-            radius,
-            durationSec: 0.4,
-            colorHex,
-            slotIndex: slot,
-          });
-        });
-      }
-      break;
-    }
-
-    case "deploy_auto_turret": {
-      enforceSummonCap(world, hero.id, "turret", 2);
-      const safe = resolveSafePosition(world.nav, targetX, targetZ, 0.49, getBuildingObstacles(world));
-      const turretHp = Math.round(300 + 18 * hero.level);
-      const turretAtk = Math.round(val * (build === 1 ? 1.4 : 1));
-      const base = createBaseUnitFields({
-        id: world.nextEntityId++,
-        kind: "turret",
-        team: hero.team,
-        x: safe.x,
-        y: world.topology.sampleGroundHeight(safe.x, safe.z),
-        z: safe.z,
-        elevationTier: world.topology.sampleElevationTier(safe.x, safe.z),
-        hp: turretHp,
-        damage: turretAtk,
-        armor: 4,
-        range: 8.7,
-        moveSpeed: 0,
-        bodyRadius: 0.49,
-        visionRadius: 10,
-        basePeriod: 0.86,
-        attackWindupSec: 0.1,
-        projectileSpeed: 28,
-      });
-      const turret: InternalMinion = {
-        ...base,
-        kind: "turret",
-        team: hero.team,
-        lane: hero.lane,
-        ownerId: hero.id,
-        expiresInSec: 13.0,
-        laneArcDist: 0,
-        laneLateral: 0,
-      };
-      world.minions.push(turret);
-      emitVfx(world, {
-        kind: "summon",
-        sourceId: hero.id,
-        targetId: turret.id,
-        team: hero.team,
-        heroIndex: hero.heroIndex,
-        x: turret.x,
-        z: turret.z,
-        radius: 1.4,
-        durationSec: 0.5,
-        colorHex,
-        slotIndex: slot,
-      });
-      break;
-    }
-
-    case "four_wave_artillery": {
-      addZoneEffect(world, {
-        sourceId: hero.id,
-        team: hero.team,
-        decalKey,
-        x: targetX,
-        z: targetZ,
-        radius,
-        durationSec: 2.3,
-        colorHex,
-      });
-      for (let wave = 0; wave < 4; wave++) {
-        const isFinal = wave === 3;
-        scheduleDelayedEffect(world, 0.4 + wave * 0.58, (w) => {
-          const hit = collectEnemiesInCircle(w, hero.team, targetX, targetZ, radius);
-          for (let i = 0; i < hit.length; i++) {
-            if (isFinal) applyCC(hit[i]!, "stun", 0.78, hero.id);
-            applyDamage(w, hero, hit[i]!, val, { isSpell: true, slotIndex: slot });
-          }
-          emitVfx(w, {
-            kind: "slam",
-            sourceId: hero.id,
-            team: hero.team,
-            heroIndex: hero.heroIndex,
-            x: targetX,
-            z: targetZ,
-            radius,
-            durationSec: 0.42,
-            colorHex,
-            slotIndex: slot,
-          });
-        });
-      }
-      break;
-    }
-
-    // ================= 8: Song Bo (松伯) =================
-    case "root_zone_dmg": {
-      const rootDur = 1.24 + 0.19 * rank + (build === 0 ? 0.8 : 0);
-      const hit = collectEnemiesInCircle(world, hero.team, targetX, targetZ, radius);
-      for (let i = 0; i < hit.length; i++) {
-        applyCC(hit[i]!, "root", rootDur, hero.id);
-        applyDamage(world, hero, hit[i]!, val, { isSpell: true, slotIndex: slot });
-      }
-      addZoneEffect(world, {
-        sourceId: hero.id,
-        team: hero.team,
-        decalKey,
-        x: targetX,
-        z: targetZ,
-        radius,
-        durationSec: 0.75,
-        colorHex,
-      });
-      break;
-    }
-
-    case "bark_shield_thorns": {
-      applyShield(hero, val, 5.0);
-      hero.mirror = Math.max(hero.mirror, 5.0);
-      hero.thorns = Math.max(hero.thorns, (18 + 4.5 * rank) * 0.01);
-      if (build === 1) {
-        const allies = collectAlliesInCircle(world, hero.team, hero.x, hero.z, 6.0, false);
-        for (let i = 0; i < allies.length; i++) {
-          applyHeal(world, hero, allies[i]!, val * 0.7, true);
-        }
-      }
-      break;
-    }
-
-    case "summon_two_guardians_heal": {
-      const allies = collectAlliesInCircle(world, hero.team, targetX, targetZ, radius, false);
-      for (let i = 0; i < allies.length; i++) {
-        applyHeal(world, hero, allies[i]!, val, true);
-      }
-      const laneId = findNearestLaneId(world, targetX, targetZ);
-      const laneLen = world.topology.lanes[laneId]!.totalLength;
-      const gHp = Math.round(520 + 28 * hero.level);
-      const gAtk = Math.round(58 + 33 * rank);
-      const buildings = getBuildingObstacles(world);
-      for (let idx = 0; idx < 2; idx++) {
-        enforceSummonCap(world, hero.id, "guardian", 4);
-        const offset = idx === 0 ? -1.1 : 1.1;
-        const safe = resolveSafePosition(world.nav, targetX + offset, targetZ - offset, 0.57, buildings);
-        const rawArc = projectOntoLane(laneId, safe);
-        const laneArcDist = hero.team === "azure" ? rawArc : laneLen - rawArc;
-        const base = createBaseUnitFields({
-          id: world.nextEntityId++,
-          kind: "guardian",
-          team: hero.team,
-          x: safe.x,
-          y: world.topology.sampleGroundHeight(safe.x, safe.z),
-          z: safe.z,
-          elevationTier: world.topology.sampleElevationTier(safe.x, safe.z),
-          hp: gHp,
-          damage: gAtk,
-          armor: 5,
-          range: 2.4,
-          moveSpeed: 4.9,
-          bodyRadius: 0.57,
-          visionRadius: 9,
-          basePeriod: 1.05,
-          attackWindupSec: 0.19,
-          projectileSpeed: 0,
-        });
-        const guardian: InternalMinion = {
-          ...base,
-          kind: "guardian",
-          team: hero.team,
-          lane: laneId,
-          ownerId: hero.id,
-          expiresInSec: 23.0,
-          laneArcDist,
-          laneLateral: 0,
-        };
-        world.minions.push(guardian);
-        emitVfx(world, {
-          kind: "summon",
-          sourceId: hero.id,
-          targetId: guardian.id,
-          team: hero.team,
-          heroIndex: hero.heroIndex,
-          x: guardian.x,
-          z: guardian.z,
-          radius: 1.5,
-          durationSec: 0.55,
-          colorHex,
-          slotIndex: slot,
-        });
-      }
-      break;
-    }
-
-    // ================= 9: Lei Xing (雷行) =================
-    case "chain_lightning_bounce": {
-      const initialCandidates = collectEnemiesInCircle(world, hero.team, targetX, targetZ, Math.max(radius, 2.4));
-      let first: InternalUnit | null = null;
-      let bestDistSq = Infinity;
-      for (let i = 0; i < initialCandidates.length; i++) {
-        const u = initialCandidates[i]!;
-        const dSq = (u.x - targetX) ** 2 + (u.z - targetZ) ** 2;
-        if (dSq < bestDistSq) {
-          bestDistSq = dSq;
-          first = u;
-        }
-      }
-      if (first) {
-        const visited = new Set<number>([first.id]);
-        applyDamage(world, hero, first, val, { isSpell: true, slotIndex: slot });
-        emitVfx(world, {
-          kind: "beam",
-          sourceId: hero.id,
-          targetId: first.id,
-          team: hero.team,
-          heroIndex: hero.heroIndex,
-          fromX: originX,
-          fromZ: originZ,
-          x: first.x,
-          z: first.z,
-          radius: 0.5,
-          durationSec: 0.25,
-          colorHex,
-          slotIndex: slot,
-          isLine: true,
-        });
-
-        const maxJumps = 2 + rank;
-        let lastX = first.x;
-        let lastZ = first.z;
-        const doJump = (jumpNum: number): void => {
-          if (jumpNum > maxJumps) return;
-          scheduleDelayedEffect(world, 0.12, (w) => {
-            const nearby = collectEnemiesInCircle(w, hero.team, lastX, lastZ, 5.8);
-            let next: InternalUnit | null = null;
-            let bestSq = Infinity;
-            for (let i = 0; i < nearby.length; i++) {
-              const cand = nearby[i]!;
-              if (visited.has(cand.id)) continue;
-              const dSq = (cand.x - lastX) ** 2 + (cand.z - lastZ) ** 2;
-              if (dSq < bestSq) {
-                bestSq = dSq;
-                next = cand;
-              }
-            }
-            if (!next) return;
-            visited.add(next.id);
-            const decay = build === 0 ? 1 : Math.pow(0.82, jumpNum);
-            emitVfx(w, {
-              kind: "beam",
-              sourceId: hero.id,
-              targetId: next.id,
-              team: hero.team,
-              heroIndex: hero.heroIndex,
-              fromX: lastX,
-              fromZ: lastZ,
-              x: next.x,
-              z: next.z,
-              radius: 0.45,
-              durationSec: 0.24,
-              colorHex,
-              slotIndex: slot,
-              isLine: true,
-            });
-            applyDamage(w, hero, next, val * decay, { isSpell: true, slotIndex: slot });
-            lastX = next.x;
-            lastZ = next.z;
-            doJump(jumpNum + 1);
-          });
-        };
-        doJump(1);
-      }
-      break;
-    }
-
-    case "blink_delayed_origin_strike": {
-      relocateHeroSafely(world, hero, targetX, targetZ);
-      if (build === 1) {
-        applyShield(hero, val, 3.5);
-      }
-      addZoneEffect(world, {
-        sourceId: hero.id,
-        team: hero.team,
-        decalKey,
-        x: originX,
-        z: originZ,
-        radius: 2.8,
-        durationSec: 0.6,
-        colorHex,
-      });
-      scheduleDelayedEffect(world, 0.6, (w) => {
-        const hit = collectEnemiesInCircle(w, hero.team, originX, originZ, 2.8);
-        for (let i = 0; i < hit.length; i++) {
-          applyCC(hit[i]!, "slow", 1.5, hero.id);
-          applyDamage(w, hero, hit[i]!, val, { isSpell: true, slotIndex: slot });
-        }
-        emitVfx(w, {
-          kind: "pulse",
-          sourceId: hero.id,
-          team: hero.team,
-          heroIndex: hero.heroIndex,
-          x: originX,
-          z: originZ,
-          radius: 2.8,
-          durationSec: 0.35,
-          colorHex,
-          slotIndex: slot,
-        });
-      });
-      break;
-    }
-
-    case "long_beam_silence": {
-      const endX = clamp(originX + dirX * range, -limit, limit);
-      const endZ = clamp(originZ + dirZ * range, -limit, limit);
-      const silenceDur = 1.85 + 0.35 * rank;
-      scheduleDelayedEffect(world, 0.62, (w) => {
-        const hit = collectEnemiesAlongLine(w, hero.team, originX, originZ, endX, endZ, radius);
-        for (let i = 0; i < hit.length; i++) {
-          applyCC(hit[i]!, "silence", silenceDur, hero.id);
-          applyDamage(w, hero, hit[i]!, val, { isSpell: true, slotIndex: slot });
-        }
-        emitVfx(w, {
-          kind: "beam",
-          sourceId: hero.id,
-          team: hero.team,
-          heroIndex: hero.heroIndex,
-          fromX: originX,
-          fromZ: originZ,
-          x: endX,
-          z: endZ,
-          radius,
-          durationSec: 0.55,
-          colorHex,
-          slotIndex: slot,
-          isLine: true,
-        });
-      });
-      break;
-    }
-
-    // ================= 10: Ci Heng (瓷衡) =================
-    case "time_mark_snapback": {
-      const hit = collectEnemiesInCircle(world, hero.team, targetX, targetZ, radius);
-      const marked: Array<{ unit: InternalUnit; markX: number; markZ: number }> = [];
-      for (let i = 0; i < hit.length; i++) {
-        const u = hit[i]!;
-        applyCC(u, "slow", 1.25, hero.id);
-        u.timeTrail = 1.25;
-        u.timeTrailX = u.x;
-        u.timeTrailZ = u.z;
-        marked.push({ unit: u, markX: u.x, markZ: u.z });
-      }
-      addZoneEffect(world, {
-        sourceId: hero.id,
-        team: hero.team,
-        decalKey,
-        x: targetX,
-        z: targetZ,
-        radius,
-        durationSec: 1.25,
-        colorHex,
-      });
-      scheduleDelayedEffect(world, 1.25, (w) => {
-        const buildings = getBuildingObstacles(w);
-        for (let i = 0; i < marked.length; i++) {
-          const entry = marked[i]!;
-          if (entry.unit.dead) continue;
-          if (entry.unit.ccImmune <= 0) {
-            const safe = resolveSafePosition(w.nav, entry.markX, entry.markZ, entry.unit.bodyRadius, buildings);
-            entry.unit.x = safe.x;
-            entry.unit.z = safe.z;
-            syncUnitTerrain(w, entry.unit);
-          }
-          if (build === 0) applyCC(entry.unit, "silence", 1.2, hero.id);
-          applyDamage(w, hero, entry.unit, val, { isSpell: true, slotIndex: slot });
-        }
-        emitVfx(w, {
-          kind: "echo",
-          sourceId: hero.id,
-          team: hero.team,
-          heroIndex: hero.heroIndex,
-          x: targetX,
-          z: targetZ,
-          radius,
-          durationSec: 0.4,
-          colorHex,
-          slotIndex: slot,
-        });
-      });
-      break;
-    }
-
-    case "time_anchor_recall": {
-      hero.timeAnchorRemainingSec = 4.0;
-      hero.timeAnchorX = hero.x;
-      hero.timeAnchorZ = hero.z;
-      hero.timeAnchorHp = hero.hp;
-      hero.timeAnchorMaxHeal = val;
-      hero.timeAnchorRecastLock = 0.25;
-      addZoneEffect(world, {
-        sourceId: hero.id,
-        team: hero.team,
-        decalKey,
-        x: hero.x,
-        z: hero.z,
-        radius: 1.2,
-        durationSec: 4.0,
-        colorHex,
-      });
-      break;
-    }
-
-    case "chrono_cage_root_silence_pop": {
-      const initialHits = collectEnemiesInCircle(world, hero.team, targetX, targetZ, radius);
-      for (let i = 0; i < initialHits.length; i++) {
-        applyCC(initialHits[i]!, "root", 2.0, hero.id);
-        applyCC(initialHits[i]!, "silence", 2.0, hero.id);
-      }
-      addZoneEffect(world, {
-        sourceId: hero.id,
-        team: hero.team,
-        decalKey,
-        x: targetX,
-        z: targetZ,
-        radius,
-        durationSec: 2.0,
-        colorHex,
-      });
-      scheduleDelayedEffect(world, 2.0, (w) => {
-        const popHits = collectEnemiesInCircle(w, hero.team, targetX, targetZ, radius);
-        for (let i = 0; i < popHits.length; i++) {
-          applyDamage(w, hero, popHits[i]!, val, { isSpell: true, slotIndex: slot });
-        }
-        emitVfx(w, {
-          kind: "slam",
-          sourceId: hero.id,
-          team: hero.team,
-          heroIndex: hero.heroIndex,
-          x: targetX,
-          z: targetZ,
-          radius,
-          durationSec: 0.5,
-          colorHex,
-          slotIndex: slot,
-        });
-      });
-      break;
-    }
-
-    // ================= 11: Pan Zhong (磐钟) =================
-    case "shockwave_knockback": {
-      const endX = clamp(originX + dirX * range, -limit, limit);
-      const endZ = clamp(originZ + dirZ * range, -limit, limit);
-      const buildings = getBuildingObstacles(world);
-      const hit = collectEnemiesAlongLine(world, hero.team, originX, originZ, endX, endZ, radius);
-      for (let i = 0; i < hit.length; i++) {
-        const u = hit[i]!;
-        if (u.ccImmune <= 0) {
-          const safe = resolveSafePosition(world.nav, u.x + dirX * 2.8, u.z + dirZ * 2.8, u.bodyRadius, buildings);
-          u.x = safe.x;
-          u.z = safe.z;
-          syncUnitTerrain(world, u);
-        }
-        if (build === 0) applyCC(u, "stun", 0.75, hero.id);
-        applyDamage(world, hero, u, val, { isSpell: true, slotIndex: slot });
-      }
-      emitVfx(world, {
-        kind: "beam",
-        sourceId: hero.id,
-        team: hero.team,
-        heroIndex: hero.heroIndex,
-        fromX: originX,
-        fromZ: originZ,
-        x: endX,
-        z: endZ,
-        radius,
-        durationSec: 0.4,
-        colorHex,
-        slotIndex: slot,
-        isLine: true,
-      });
-      break;
-    }
-
-    case "shield_aoe_taunt": {
-      applyShield(hero, val, 4.0);
-      const tauntDur = build === 1 ? 1.75 : 1.1;
-      const hit = collectEnemiesInCircle(world, hero.team, hero.x, hero.z, Math.max(radius, 4.85));
-      for (let i = 0; i < hit.length; i++) {
-        applyCC(hit[i]!, "taunt", tauntDur, hero.id);
-      }
-      emitVfx(world, {
-        kind: "pulse",
-        sourceId: hero.id,
-        team: hero.team,
-        heroIndex: hero.heroIndex,
-        x: hero.x,
-        z: hero.z,
-        radius: Math.max(radius, 4.85),
-        durationSec: 0.5,
-        colorHex,
-        slotIndex: slot,
-      });
-      break;
-    }
-
-    case "three_pulse_seismic_zone": {
-      addZoneEffect(world, {
-        sourceId: hero.id,
-        team: hero.team,
-        decalKey,
-        x: targetX,
-        z: targetZ,
-        radius,
-        durationSec: 1.7,
-        colorHex,
-      });
-      for (let pulse = 0; pulse < 3; pulse++) {
-        scheduleDelayedEffect(world, pulse * 0.71, (w) => {
-          const hit = collectEnemiesInCircle(w, hero.team, targetX, targetZ, radius);
-          for (let i = 0; i < hit.length; i++) {
-            if (pulse === 0) applyCC(hit[i]!, "stun", 0.85, hero.id);
-            else applyCC(hit[i]!, "slow", 1.1, hero.id);
-            applyDamage(w, hero, hit[i]!, val, { isSpell: true, slotIndex: slot });
-          }
-          emitVfx(w, {
-            kind: "slam",
-            sourceId: hero.id,
-            team: hero.team,
-            heroIndex: hero.heroIndex,
-            x: targetX,
-            z: targetZ,
-            radius,
-            durationSec: 0.4,
-            colorHex,
-            slotIndex: slot,
-          });
-        });
-      }
-      break;
-    }
-
-    // ================= 12: Xi Wu (曦舞) =================
-    case "chakram_boomerang": {
-      const endX = clamp(originX + dirX * range, -limit, limit);
-      const endZ = clamp(originZ + dirZ * range, -limit, limit);
-      const outHits = collectEnemiesAlongLine(world, hero.team, originX, originZ, endX, endZ, radius);
-      for (let i = 0; i < outHits.length; i++) {
-        applyDamage(world, hero, outHits[i]!, val, { isSpell: true, slotIndex: slot });
-      }
-      emitVfx(world, {
-        kind: "beam",
-        sourceId: hero.id,
-        team: hero.team,
-        heroIndex: hero.heroIndex,
-        fromX: originX,
-        fromZ: originZ,
-        x: endX,
-        z: endZ,
-        radius,
-        durationSec: 0.4,
-        colorHex,
-        slotIndex: slot,
-        isLine: true,
-      });
-      scheduleDelayedEffect(world, 0.65, (w) => {
-        const retX = hero.dead ? originX : hero.x;
-        const retZ = hero.dead ? originZ : hero.z;
-        const retHits = collectEnemiesAlongLine(w, hero.team, endX, endZ, retX, retZ, radius);
-        for (let i = 0; i < retHits.length; i++) {
-          if (build === 0) applyCC(retHits[i]!, "slow", 2.0, hero.id);
-          applyDamage(w, hero, retHits[i]!, val, { isSpell: true, slotIndex: slot });
-        }
-        emitVfx(w, {
-          kind: "echo",
-          sourceId: hero.id,
-          team: hero.team,
-          heroIndex: hero.heroIndex,
-          fromX: endX,
-          fromZ: endZ,
-          x: retX,
-          z: retZ,
-          radius,
-          durationSec: 0.4,
-          colorHex,
-          slotIndex: slot,
-          isLine: true,
-        });
-      });
-      break;
-    }
-
-    case "dash_attack_speed_buff": {
-      relocateHeroSafely(world, hero, targetX, targetZ);
-      hero.feather = 4.0;
-      hero.featherHaste = val * 0.01;
-      if (build === 1) {
-        hero.hurry = Math.max(hero.hurry, 3.0);
-      }
-      break;
-    }
-
-    case "solar_buff_extra_bounce": {
-      hero.solar = 7.0;
-      hero.solarBonusDmg = val;
-      recomputeHeroStats(hero);
-      emitVfx(world, {
-        kind: "pulse",
-        sourceId: hero.id,
-        team: hero.team,
-        heroIndex: hero.heroIndex,
-        x: hero.x,
-        z: hero.z,
-        radius: 2.4,
-        durationSec: 0.6,
-        colorHex,
-        slotIndex: slot,
-      });
-      break;
-    }
-
-    // ================= 13: Shu Jian (书剑) =================
-    case "ink_splash_mark_slow": {
-      const markDur = build === 0 ? 8.0 : 5.0;
-      const hit = collectEnemiesInCircle(world, hero.team, targetX, targetZ, radius);
-      for (let i = 0; i < hit.length; i++) {
-        const u = hit[i]!;
-        applyCC(u, "slow", 1.55, hero.id);
-        u.inkMark = Math.max(u.inkMark, markDur);
-        u.inkMarkSourceId = hero.id;
-        applyDamage(world, hero, u, val, { isSpell: true, slotIndex: slot });
-      }
-      addZoneEffect(world, {
-        sourceId: hero.id,
-        team: hero.team,
-        decalKey,
-        x: targetX,
-        z: targetZ,
-        radius,
-        durationSec: 0.55,
-        colorHex,
-      });
-      break;
-    }
-
-    case "line_dash_root_marked": {
-      const endX = clamp(originX + dirX * range, -limit, limit);
-      const endZ = clamp(originZ + dirZ * range, -limit, limit);
-      relocateHeroSafely(world, hero, endX, endZ);
-      const hit = collectEnemiesAlongLine(world, hero.team, originX, originZ, hero.x, hero.z, radius);
-      let markedHeroHits = 0;
-      for (let i = 0; i < hit.length; i++) {
-        const u = hit[i]!;
-        if (u.inkMark > 0) {
-          applyCC(u, "root", 1.4, hero.id);
-          if (u.kind === "hero") markedHeroHits++;
-        }
-        applyDamage(world, hero, u, val, { isSpell: true, slotIndex: slot });
-      }
-      if (build === 1 && markedHeroHits > 0) {
-        applyHeal(world, hero, hero, 180 * markedHeroHits, true);
-      }
-      break;
-    }
-
-    case "unit_blink_consume_mark": {
-      if (unitTarget && !unitTarget.dead) {
-        const offsetAngle = Math.atan2(originX - unitTarget.x, originZ - unitTarget.z);
-        const blinkX = unitTarget.x + Math.sin(offsetAngle) * 1.1;
-        const blinkZ = unitTarget.z + Math.cos(offsetAngle) * 1.1;
-        relocateHeroSafely(world, hero, blinkX, blinkZ);
-        let dmg = val;
-        if (unitTarget.inkMark > 0) {
-          unitTarget.inkMark = 0;
-          dmg = val * 1.55;
-          hero.skillCooldowns[1] = 0;
-        }
-        applyDamage(world, hero, unitTarget, dmg, { isSpell: true, slotIndex: slot });
-        emitVfx(world, {
-          kind: "slam",
-          sourceId: hero.id,
-          targetId: unitTarget.id,
-          team: hero.team,
-          heroIndex: hero.heroIndex,
-          x: unitTarget.x,
-          z: unitTarget.z,
-          radius: 2.2,
-          durationSec: 0.45,
-          colorHex,
-          slotIndex: slot,
-        });
-      }
-      break;
-    }
-
-    // ================= 14: Yu Sheng (玉笙) =================
-    case "sonic_line_silence": {
-      const endX = clamp(originX + dirX * range, -limit, limit);
-      const endZ = clamp(originZ + dirZ * range, -limit, limit);
-      const silenceDur = build === 0 ? 2.5 : 1.6;
-      const hit = collectEnemiesAlongLine(world, hero.team, originX, originZ, endX, endZ, radius);
-      for (let i = 0; i < hit.length; i++) {
-        applyCC(hit[i]!, "silence", silenceDur, hero.id);
-        applyDamage(world, hero, hit[i]!, val, { isSpell: true, slotIndex: slot });
-      }
-      emitVfx(world, {
-        kind: "beam",
-        sourceId: hero.id,
-        team: hero.team,
-        heroIndex: hero.heroIndex,
-        fromX: originX,
-        fromZ: originZ,
-        x: endX,
-        z: endZ,
-        radius,
-        durationSec: 0.4,
-        colorHex,
-        slotIndex: slot,
-        isLine: true,
-      });
-      break;
-    }
-
-    case "ally_cleanse_shield": {
-      const targetAlly = unitTarget ?? hero;
-      cleanseUnit(targetAlly, false);
-      applyShield(targetAlly, val, 4.0);
-      if (build === 1) {
-        applyHeal(world, hero, targetAlly, 185, true);
-      }
-      emitVfx(world, {
-        kind: "heal",
-        sourceId: hero.id,
-        targetId: targetAlly.id,
-        team: hero.team,
-        heroIndex: hero.heroIndex,
-        x: targetAlly.x,
-        z: targetAlly.z,
-        radius: 1.8,
-        durationSec: 0.5,
-        colorHex,
-        slotIndex: slot,
-      });
-      break;
-    }
-
-    case "global_team_heal_haste": {
-      for (let i = 0; i < world.heroes.length; i++) {
-        const ally = world.heroes[i]!;
-        if (ally.dead || ally.team !== hero.team) continue;
-        applyHeal(world, hero, ally, val, true);
-        ally.hurry = Math.max(ally.hurry, 5.0);
-      }
-      break;
-    }
-
-    default:
-      return { ok: false, reasonZh: `未识别的技能效果: ${skill.effectKey}` };
-  }
-
-  return { ok: true };
+  return { ok: false, reasonZh: "未知技能", reasonEn: "Unknown utility" };
 }
 
 /**
- * Executes any of the 24 active items across the 17 shared cooldown buckets.
+ * Applies river rune effect (original `checkRunes` body).
  */
-export function executeActiveItem(
-  world: WorldState,
-  hero: InternalHero,
-  invSlot: number,
-  rawAim?: SkillAimPayload,
-): SimActionResult {
-  if (world.winner !== null) return { ok: false, reasonZh: "对局已结束" };
-  if (hero.dead) return { ok: false, reasonZh: "阵亡期间无法使用装备" };
-  if (invSlot < 0 || invSlot >= hero.itemIds.length) {
-    return { ok: false, reasonZh: "装备栏位无效" };
-  }
-  const item: ItemDef | undefined = ITEMS_BY_ID.get(hero.itemIds[invSlot]!);
-  if (!item || !item.active) {
-    return { ok: false, reasonZh: "该装备没有主动技能" };
-  }
-
-  const active = item.active;
-  const key = active.activeEffectKey;
-
-  if (!active.usableWhileStunned && (hero.stun > 0 || hero.taunt > 0)) {
-    return { ok: false, reasonZh: "受控期间无法使用该装备" };
-  }
-  if ((hero.gearCd[key] ?? 0) > 0.01) {
-    return { ok: false, reasonZh: `${active.titleZh}冷却中` };
-  }
-  if (active.blockedByHeroDamageSec && world.time - hero.lastHeroHitTime < active.blockedByHeroDamageSec) {
-    return { ok: false, reasonZh: `受英雄伤害后 ${active.blockedByHeroDamageSec} 秒内不可使用` };
-  }
-  if (key === "blink" && hero.root > 0) {
-    return { ok: false, reasonZh: "被定身期间无法瞬移" };
-  }
-  if (key === "reset" && hero.skillCooldowns[0] <= 0.01 && hero.skillCooldowns[1] <= 0.01) {
-    return { ok: false, reasonZh: "Q/W 均未处于冷却中" };
-  }
-
-  const aim =
-    rawAim ??
-    resolveSmartAim(world, hero, {
-      castKind: active.castKind,
-      targetFilter: active.targetFilter,
-      range: active.range,
-      radius: active.radius,
-    });
-  if (aim.canceled) return { ok: false, reasonZh: "已取消使用" };
-
-  const limit = world.topology.playableHalfExtent - 0.6;
-  const { targetX, targetZ } = resolveAimPointAndDir(hero, aim, active.range, limit);
-  const up = active.isUpgradedTier;
-
-  hero.gearCd[key] = active.cooldownSec;
-  hero.recallRemainingSec = 0;
-  hero.undoRecord = null;
-  if (key !== "shroud") {
-    hero.veil = 0;
-  }
-
-  const colorHex = "#E8C468";
-  emitVfx(world, {
-    kind: "item",
-    sourceId: hero.id,
-    team: hero.team,
-    heroIndex: hero.heroIndex,
-    fromX: hero.x,
-    fromZ: hero.z,
-    x: targetX,
-    z: targetZ,
-    radius: Math.max(1.2, active.radius),
-    durationSec: 0.45,
-    colorHex,
-    itemEffectKey: key,
-  });
-
-  if (hero.id === world.playerId) {
-    emitAudio(world, { kind: "item_use", x: hero.x, z: hero.z, own: true, intensity: 0.85 });
-  }
-
-  switch (key) {
-    case "tide": {
-      const allies = collectAlliesInCircle(world, hero.team, hero.x, hero.z, active.radius, true);
-      for (let i = 0; i < allies.length; i++) {
-        const ally = allies[i] as InternalHero;
-        ally.mp = Math.min(ally.maxMp, ally.mp + 155);
+export function applyRuneEffect(
+  world: SimWorldState,
+  hero: SimUnit,
+  runeKindIdx: number,
+  cb: CombatCallbacks,
+): void {
+  const idx = ((runeKindIdx % RIVER_RUNES.length) + RIVER_RUNES.length) % RIVER_RUNES.length;
+  hero.runeLock = 20;
+  if (idx === 0) {
+    hero.wind = 20;
+  } else if (idx === 1) {
+    applyHeal(hero, hero, hero.maxHp * 0.35, false, cb);
+    hero.mp = Math.min(hero.maxMp, hero.mp + hero.maxMp * 0.35);
+    applyShield(hero, 250, 8);
+  } else if (idx === 2) {
+    hero.fury = 22;
+  } else if (idx === 3) {
+    hero.cd[0] = 0;
+    hero.cd[1] = 0;
+    hero.timeWarp = 18;
+  } else if (idx === 4) {
+    hero.veil = 18;
+  } else if (idx === 5) {
+    for (let i = 0; i < world.heroes.length; i++) {
+      const ally = world.heroes[i]!;
+      if (ally.team === hero.team) {
+        awardGold(world, ally, 124);
+        awardExperience(world, ally, 113, cb);
       }
-      break;
-    }
-
-    case "flame": {
-      applyHeal(world, hero, hero, 310, true);
-      const enemies = collectEnemiesInCircle(world, hero.team, hero.x, hero.z, active.radius);
-      for (let i = 0; i < enemies.length; i++) {
-        applyDamage(world, hero, enemies[i]!, 174, { isSpell: true });
-      }
-      break;
-    }
-
-    case "reflect": {
-      hero.mirror = Math.max(hero.mirror, up ? 5.0 : 4.0);
-      hero.thorns = Math.max(hero.thorns, up ? 0.55 : 0.34);
-      break;
-    }
-
-    case "shock": {
-      const dmg = up ? 480 : 270;
-      const enemies = collectEnemiesInCircle(world, hero.team, targetX, targetZ, active.radius);
-      for (let i = 0; i < enemies.length; i++) {
-        if (up) applyCC(enemies[i]!, "stun", 0.6, hero.id);
-        applyDamage(world, hero, enemies[i]!, dmg, { isSpell: true });
-      }
-      break;
-    }
-
-    case "freeze": {
-      const enemies = collectEnemiesInCircle(world, hero.team, targetX, targetZ, active.radius);
-      for (let i = 0; i < enemies.length; i++) {
-        applyCC(enemies[i]!, "root", 1.45, hero.id);
-      }
-      break;
-    }
-
-    case "march": {
-      const dur = up ? 8.0 : 6.0;
-      const hasteBonus = up ? 0.55 : 0.35;
-      const allies = collectAlliesInCircle(world, hero.team, hero.x, hero.z, active.radius, false);
-      for (let i = 0; i < allies.length; i++) {
-        const a = allies[i]!;
-        a.banner = Math.max(a.banner, dur);
-        a.bannerHaste = Math.max(a.bannerHaste, hasteBonus);
-      }
-      break;
-    }
-
-    case "blink": {
-      relocateHeroSafely(world, hero, targetX, targetZ);
-      break;
-    }
-
-    case "heal": {
-      const healAmt = up ? 495 : 280;
-      const allies = collectAlliesInCircle(world, hero.team, hero.x, hero.z, active.radius, false);
-      for (let i = 0; i < allies.length; i++) {
-        const a = allies[i]!;
-        applyHeal(world, hero, a, healAmt, true);
-        if (up) {
-          cleanseUnit(a, true);
-        }
-      }
-      break;
-    }
-
-    case "frenzy": {
-      hero.frenzy = Math.max(hero.frenzy, 6.0);
-      hero.silence = Math.max(hero.silence, 6.0);
-      break;
-    }
-
-    case "shroud": {
-      hero.veil = Math.max(hero.veil, 7.0);
-      hero.hurry = Math.max(hero.hurry, 7.0);
-      break;
-    }
-
-    case "execute": {
-      const enemies = collectEnemiesInCircle(world, hero.team, targetX, targetZ, active.radius);
-      for (let i = 0; i < enemies.length; i++) {
-        const u = enemies[i]!;
-        const bonus = Math.min(700, 0.14 * Math.max(0, u.maxHp - u.hp));
-        applyDamage(world, hero, u, 175 + bonus, { isSpell: true });
-      }
-      break;
-    }
-
-    case "guard": {
-      const allies = collectAlliesInCircle(world, hero.team, hero.x, hero.z, active.radius, true);
-      for (let i = 0; i < allies.length; i++) {
-        applyShield(allies[i]!, 530, 7.0);
-      }
-      break;
-    }
-
-    case "reset": {
-      hero.skillCooldowns[0] = 0;
-      hero.skillCooldowns[1] = 0;
-      break;
-    }
-
-    case "silence": {
-      const enemies = collectEnemiesInCircle(world, hero.team, targetX, targetZ, active.radius);
-      for (let i = 0; i < enemies.length; i++) {
-        applyCC(enemies[i]!, "silence", 2.8, hero.id);
-      }
-      break;
-    }
-
-    case "meteor": {
-      addZoneEffect(world, {
-        sourceId: hero.id,
-        team: hero.team,
-        decalKey: "crack",
-        x: targetX,
-        z: targetZ,
-        radius: active.radius,
-        durationSec: active.delaySec,
-        colorHex: "#FF8B52",
-      });
-      scheduleDelayedEffect(world, active.delaySec, (w) => {
-        const enemies = collectEnemiesInCircle(w, hero.team, targetX, targetZ, active.radius);
-        for (let i = 0; i < enemies.length; i++) {
-          applyCC(enemies[i]!, "stun", 1.1, hero.id);
-          applyDamage(w, hero, enemies[i]!, 590, { isSpell: true });
-        }
-        emitVfx(w, {
-          kind: "slam",
-          sourceId: hero.id,
-          team: hero.team,
-          heroIndex: hero.heroIndex,
-          x: targetX,
-          z: targetZ,
-          radius: active.radius,
-          durationSec: 0.55,
-          colorHex: "#FF8B52",
-          itemEffectKey: "meteor",
-        });
-      });
-      break;
-    }
-
-    case "cleanse": {
-      cleanseUnit(hero, false);
-      hero.ccImmune = Math.max(hero.ccImmune, 3.0);
-      break;
-    }
-
-    case "bloom": {
-      applyHeal(world, hero, hero, hero.maxHp * 0.32, true);
-      break;
-    }
-  }
-
-  return { ok: true };
-}
-
-/**
- * Executes any of the 5 universal utilities (`recall`, `heal`, `flash`, `ward_obs`, `ward_sentry`).
- */
-export function executeUtility(
-  world: WorldState,
-  hero: InternalHero,
-  kind: UtilityKind,
-  rawAim?: SkillAimPayload,
-): SimActionResult {
-  if (world.winner !== null) return { ok: false, reasonZh: "对局已结束" };
-  if (hero.dead) return { ok: false, reasonZh: "阵亡期间无法使用" };
-  if (hero.stun > 0 || hero.taunt > 0) return { ok: false, reasonZh: "受控期间无法使用" };
-
-  const def = UTILITIES_BY_KIND[kind];
-  if (hero.utilityCooldowns[kind] > 0.01) {
-    return { ok: false, reasonZh: `${def.nameZh}冷却中` };
-  }
-
-  const limit = world.topology.playableHalfExtent - 0.6;
-
-  switch (kind) {
-    case "recall": {
-      if (hero.recallRemainingSec > 0) {
-        return { ok: true };
-      }
-      hero.recallRemainingSec = def.channelSec;
-      hero.hasMoveGoal = false;
-      hero.targetId = null;
-      hero.marchLaneActive = false;
-      hero.joyVx = 0;
-      hero.joyVz = 0;
-      hero.joyActive = false;
-      emitVfx(world, {
-        kind: "recall",
-        sourceId: hero.id,
-        team: hero.team,
-        heroIndex: hero.heroIndex,
-        x: hero.x,
-        z: hero.z,
-        radius: 1.5,
-        durationSec: def.channelSec,
-        colorHex: "#6CE8DE",
-      });
-      if (hero.id === world.playerId) {
-        emitAudio(world, { kind: "recall", x: hero.x, z: hero.z, own: true, intensity: 0.8 });
-      }
-      return { ok: true };
-    }
-
-    case "heal": {
-      hero.utilityCooldowns.heal = def.cooldownSec;
-      hero.recallRemainingSec = 0;
-      hero.undoRecord = null;
-      applyHeal(world, hero, hero, hero.maxHp * 0.15, true);
-      hero.hurry = Math.max(hero.hurry, 2.0);
-      let bestAlly: InternalHero | null = null;
-      let bestPct = Infinity;
-      const rSq = def.radius * def.radius;
-      for (let i = 0; i < world.heroes.length; i++) {
-        const a = world.heroes[i]!;
-        if (a.dead || a.team !== hero.team || a.id === hero.id) continue;
-        if ((a.x - hero.x) ** 2 + (a.z - hero.z) ** 2 > rSq) continue;
-        const pct = a.hp / Math.max(1, a.maxHp);
-        if (pct < bestPct) {
-          bestPct = pct;
-          bestAlly = a;
-        }
-      }
-      if (bestAlly) {
-        applyHeal(world, hero, bestAlly, bestAlly.maxHp * 0.15, true);
-        bestAlly.hurry = Math.max(bestAlly.hurry, 2.0);
-      }
-      return { ok: true };
-    }
-
-    case "flash": {
-      if (hero.root > 0) return { ok: false, reasonZh: "被定身期间无法闪现" };
-      const aim =
-        rawAim ??
-        resolveSmartAim(world, hero, {
-          castKind: def.castKind,
-          targetFilter: def.targetFilter,
-          range: def.range,
-          radius: def.radius,
-        });
-      if (aim.canceled) return { ok: false, reasonZh: "已取消施法" };
-      const { targetX, targetZ } = resolveAimPointAndDir(hero, aim, def.range, limit);
-      const fromX = hero.x;
-      const fromZ = hero.z;
-      relocateHeroSafely(world, hero, targetX, targetZ);
-      hero.utilityCooldowns.flash = def.cooldownSec;
-      hero.recallRemainingSec = 0;
-      hero.undoRecord = null;
-      hero.veil = 0;
-      emitVfx(world, {
-        kind: "cast",
-        sourceId: hero.id,
-        team: hero.team,
-        heroIndex: hero.heroIndex,
-        fromX,
-        fromZ,
-        x: hero.x,
-        z: hero.z,
-        radius: 1.2,
-        durationSec: 0.35,
-        colorHex: "#F5D77A",
-        isJump: true,
-      });
-      if (hero.id === world.playerId) {
-        emitAudio(world, { kind: "skill_cast", x: hero.x, z: hero.z, own: true, intensity: 0.85 });
-      }
-      return { ok: true };
-    }
-
-    case "ward_obs":
-    case "ward_sentry": {
-      const idx = kind === "ward_obs" ? 0 : 1;
-      const wardDef = WARDS[idx]!;
-      if (hero.wardCharges[idx]! <= 0) {
-        return { ok: false, reasonZh: `未携带${wardDef.nameZh}` };
-      }
-      const aim =
-        rawAim ??
-        resolveSmartAim(world, hero, {
-          castKind: def.castKind,
-          targetFilter: def.targetFilter,
-          range: wardDef.placeRange,
-          radius: 0.46,
-        });
-      if (aim.canceled) return { ok: false, reasonZh: "已取消插灯" };
-      const { targetX, targetZ } = resolveAimPointAndDir(hero, aim, wardDef.placeRange, limit);
-      const safe = resolveSafePosition(world.nav, targetX, targetZ, 0.28, getBuildingObstacles(world));
-
-      hero.wardCharges[idx] = hero.wardCharges[idx]! - 1;
-      hero.utilityCooldowns[kind] = def.cooldownSec;
-      hero.recallRemainingSec = 0;
-
-      const base = createBaseUnitFields({
-        id: world.nextEntityId++,
-        kind: "ward",
-        team: hero.team,
-        x: safe.x,
-        y: world.topology.sampleGroundHeight(safe.x, safe.z),
-        z: safe.z,
-        elevationTier: world.topology.sampleElevationTier(safe.x, safe.z),
-        hp: wardDef.hitsToDestroy,
-        damage: 0,
-        armor: 0,
-        range: 0,
-        moveSpeed: 0,
-        bodyRadius: 0.28,
-        visionRadius: wardDef.sightRadius,
-        basePeriod: 1,
-        attackWindupSec: 0,
-        projectileSpeed: 0,
-      });
-      const ward: InternalWard = {
-        ...base,
-        kind: "ward",
-        team: hero.team,
-        wardKind: kind,
-        ownerId: hero.id,
-        expiresInSec: wardDef.lifetimeSec,
-        trueSightRadius: wardDef.trueSightRadius,
-      };
-      world.wards.push(ward);
-
-      emitVfx(world, {
-        kind: "ward",
-        sourceId: hero.id,
-        targetId: ward.id,
-        team: hero.team,
-        heroIndex: hero.heroIndex,
-        x: ward.x,
-        z: ward.z,
-        radius: wardDef.sightRadius * 0.25,
-        durationSec: 0.5,
-        colorHex: wardDef.color,
-      });
-      if (hero.id === world.playerId) {
-        emitAudio(world, { kind: "ward_place", x: ward.x, z: ward.z, own: true, intensity: 0.7 });
-      }
-      return { ok: true };
-    }
-  }
-}
-
-/**
- * Triggers river rune pickup effects for the picking hero and their team.
- */
-export function applyRuneEffect(world: WorldState, hero: InternalHero, runeKind: string): void {
-  switch (runeKind) {
-    case "gale":
-      hero.wind = Math.max(hero.wind, 20);
-      break;
-    case "spring":
-      applyHeal(world, hero, hero, hero.maxHp * 0.35, true);
-      hero.mp = Math.min(hero.maxMp, hero.mp + hero.maxMp * 0.35);
-      applyShield(hero, 250, 8);
-      break;
-    case "edge":
-      hero.fury = Math.max(hero.fury, 22);
-      break;
-    case "hourglass":
-      hero.skillCooldowns[0] = 0;
-      hero.skillCooldowns[1] = 0;
-      hero.timeWarp = Math.max(hero.timeWarp, 18);
-      break;
-    case "mist":
-      hero.veil = Math.max(hero.veil, 18);
-      break;
-    case "bounty": {
-      const g = Math.round(124 * world.pace.goldScale);
-      const xp = 113 * world.pace.xpScale;
-      for (let i = 0; i < world.heroes.length; i++) {
-        const ally = world.heroes[i]!;
-        if (ally.team !== hero.team) continue;
-        ally.gold += g;
-        grantXp(world, ally, xp);
-      }
-      if (hero.id === world.playerId) {
-        emitPopup(world, {
-          kind: "gold",
-          x: hero.x,
-          y: hero.y,
-          z: hero.z,
-          text: `全队+${g}金`,
-          colorHex: "#E8C468",
-        });
-      }
-      break;
     }
   }
 }

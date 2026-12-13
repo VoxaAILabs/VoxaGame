@@ -76,8 +76,11 @@ export function createRunespireAudioSynth(options?: {
   const maxVoices = 16;
   let previousPeak = 0;
   let peakDelta = 0;
-  const lastPlayedAt = new Map<AudioEventKind, number>();
+  const lastPlayedAt = new Map<string, number>();
   const lastEventIdSeen = new Set<number>();
+
+  // Original `Ge()` 15-hero signature fundamental pitches
+  const HERO_CAST_FREQS = [660, 91, 310, 162, 392, 508, 264, 321, 115, 739, 784, 110, 440, 220, 587];
 
   function getAudioCtor(): (typeof AudioContext) | null {
     if (typeof window === "undefined") return null;
@@ -437,6 +440,150 @@ export function createRunespireAudioSynth(options?: {
     return true;
   }
 
+  function playOriginalGeEvent(ev: AudioEvent, amp: number, pan: number): boolean {
+    if (disposed || muted) return false;
+    const audio = ensureContext();
+    if (!audio) return false;
+    if (audio.state === "suspended") {
+      void audio.resume().catch(() => {});
+    }
+    if (audio.state !== "running") return false;
+
+    const raw = ev.rawType;
+    if (!raw) return playKind(ev.kind, amp, pan);
+
+    const throttleSec: Record<string, number> = {
+      hit: 0.088,
+      attack: 0.105,
+      cast: 0.07,
+    };
+    const minCd = throttleSec[raw];
+    const nowSec = audio.currentTime;
+    if (minCd) {
+      const chKey = `${raw}:${ev.own ? "out" : ev.incoming ? "in" : "world"}`;
+      if (nowSec < (lastPlayedAt.get(chKey) ?? 0)) return false;
+      lastPlayedAt.set(chKey, nowSec + minCd * (ev.own ? 0.54 : 1));
+    }
+
+    if (!trackVoice(raw === "slam" || raw === "cast" ? 0.85 : 0.35)) return false;
+    const dest = connectOut(audio, pan);
+    cueCount += 1;
+    const t = clamp(amp * (!ev.own && !ev.incoming ? 0.55 : 1), 0.12, 1.3);
+    const jitter = 1 + (Math.random() - 0.5) * 0.11;
+    const role = ev.heroIndex ?? 0;
+
+    if (raw === "attack") {
+      const isRanged = (ev.durationSec ?? 0.19) > 0.2;
+      noiseBurst(audio, dest, 0, 0.155, 0.28 * t, "bandpass", 580 * jitter, isRanged ? 2700 : 1380, 0.79);
+      if (isRanged) {
+        tone(audio, dest, "triangle", 417 * jitter, 180, 0.044, 0.159, 0.075 * t);
+      } else {
+        tone(audio, dest, "sine", 182 * jitter, 72, 0.067, 0.164, 0.085 * t);
+      }
+      return true;
+    }
+
+    if (raw === "hit") {
+      const heavy = Boolean(ev.isCrit) || (ev.amount ?? 0) >= 175;
+      const g = t * (heavy ? 1.2 : 1);
+      const absorbed = (ev.absorbed ?? 0) > 0;
+      noiseBurst(audio, dest, 0, 0.086, 0.44 * g, "bandpass", 2550 * jitter, 510, 0.79);
+      tone(audio, dest, "sine", 228 * jitter, heavy ? 44 : 69, 0, heavy ? 0.35 : 0.22, 0.31 * g);
+      noiseBurst(audio, dest, 0.01, heavy ? 0.44 : 0.24, 0.48 * g, "bandpass", 584 * jitter, 115, 0.79);
+      if (absorbed || ev.isCrit) {
+        tone(audio, dest, "triangle", (absorbed ? 855 : 670) * jitter, absorbed ? 789 : 512, 0.009, 0.38, 0.098 * t);
+      }
+      if (ev.incoming && heavy) {
+        tone(audio, dest, "sine", 124, 38, 0.016, 0.44, 0.27 * t);
+      }
+      return true;
+    }
+
+    if (raw === "echo" || raw === "frostTrail") {
+      const isEcho = raw === "echo";
+      tone(audio, dest, "triangle", isEcho ? 1350 : 950, isEcho ? 855 : 475, 0.005, 0.29, 0.067 * t);
+      noiseBurst(audio, dest, 0, 0.19, 0.29 * t, "bandpass", 3020, 480, 0.79);
+      tone(audio, dest, "sine", 185, isEcho ? 66 : 112, 0, 0.28, 0.18 * t);
+      return true;
+    }
+
+    if (raw === "cast") {
+      const windup = ev.durationSec ?? 0.18;
+      const isUlt = ev.slotIndex === 3;
+      const baseFreq = (HERO_CAST_FREQS[role % 15] ?? 330) * jitter;
+      const scale = t * (isUlt ? 1.17 : 0.88);
+      noiseBurst(audio, dest, 0, windup + 0.06, 0.28 * scale, "bandpass", 430, 2200, 0.79);
+      tone(audio, dest, "triangle", baseFreq * 0.6, baseFreq, 0, windup + 0.22, 0.105 * scale);
+      const heavyHero = role === 1 || role === 3;
+      tone(audio, dest, "sine", heavyHero ? 145 : 225, isUlt ? 39 : 68, windup, isUlt ? 0.67 : 0.33, (isUlt ? 0.44 : 0.22) * scale);
+      noiseBurst(audio, dest, windup, isUlt ? 0.79 : 0.46, 0.52 * scale, "bandpass", heavyHero ? 910 : 1890, 116, 0.79);
+      if (role === 5) {
+        tone(audio, dest, "sine", 482, 985, windup, 0.46, 0.073 * scale);
+        tone(audio, dest, "triangle", 356, 764, windup + 0.087, 0.48, 0.06 * scale);
+      } else if (role === 6) {
+        noiseBurst(audio, dest, windup, 0.214, 0.4 * scale, "bandpass", 5200, 810, 0.79);
+        tone(audio, dest, "triangle", 835, 654, windup + 0.045, 0.23, 0.11 * scale);
+      } else if (role === 7) {
+        tone(audio, dest, "sine", 142, 52, windup, 0.25, 0.25 * scale);
+        tone(audio, dest, "triangle", 1320, 1072, 0.06, 0.22, 0.18 * scale);
+      } else if (role === 8) {
+        noiseBurst(audio, dest, windup, 0.65, 0.46 * scale, "bandpass", 302, 61, 0.79);
+      } else if (role === 9) {
+        noiseBurst(audio, dest, windup, 0.17, 0.28 * scale, "bandpass", 5656, 1874, 0.79);
+        tone(audio, dest, "sawtooth", 953, 271, windup + 0.045, 0.25, 0.076 * scale);
+      } else if (role === 10) {
+        for (let k = 0; k < 3; k++) {
+          tone(audio, dest, "sine", 1317 - k * 105, 1172, k * 0.118, 0.12, 0.096 * scale);
+        }
+        tone(audio, dest, "triangle", 349, 698, windup, 0.42, 0.054 * scale);
+      } else if (role === 11) {
+        for (const mult of [1, 2.017, 2.87]) {
+          tone(audio, dest, "sine", 190 * mult, 186 * mult, windup, 0.91, (0.146 * scale) / mult);
+        }
+        noiseBurst(audio, dest, windup, 0.39, 0.23 * scale, "bandpass", 178, 49, 0.79);
+      } else if (role === 12) {
+        tone(audio, dest, "triangle", 283, 1612, 0.01, 0.17, 0.084 * scale);
+        if (ev.slotIndex === 0) tone(audio, dest, "triangle", 1338, 351, 0.54, 0.19, 0.104 * scale);
+      } else if (role === 13) {
+        noiseBurst(audio, dest, windup * 0.4, 0.31, 0.34 * scale, "bandpass", 1500, 154, 0.79);
+        tone(audio, dest, "triangle", 215, 86, windup, 0.109, 0.26 * scale);
+      } else if (role === 14) {
+        const notes = isUlt ? 4 : 2;
+        for (let k = 0; k < notes; k++) {
+          const f = baseFreq * [1, 1.5, 2, 2.5][k]!;
+          tone(audio, dest, "sine", f, f, windup + 0.087 * k, 0.67, (0.094 * scale) / (1 + k * 0.33));
+        }
+      } else if (role === 0 || role === 4) {
+        tone(audio, dest, "sine", baseFreq * 1.5, baseFreq * 1.48, windup, 0.62, 0.092 * scale);
+        tone(audio, dest, "sine", baseFreq * 2, baseFreq * 2.01, windup + 0.048, 0.49, 0.048 * scale);
+      } else if (role === 2) {
+        noiseBurst(audio, dest, windup + 0.05, 0.15, 0.3 * scale, "bandpass", 2800, 540, 0.79);
+      } else if (role === 1) {
+        noiseBurst(audio, dest, windup + 0.061, 0.51, 0.4 * scale, "bandpass", 327, 63, 0.79);
+      } else {
+        tone(audio, dest, "triangle", 782, 166, windup + 0.016, 0.24, 0.124 * scale);
+      }
+      return true;
+    }
+
+    if (raw === "slam") {
+      tone(audio, dest, "triangle", 132, 42, 0, 0.88, 0.32 * t);
+      noiseBurst(audio, dest, 0.78, 0.49, 0.48 * t, "bandpass", 420, 66, 0.79);
+      return true;
+    }
+    if (raw === "beam") {
+      noiseBurst(audio, dest, 0, 0.132, 0.22 * t, "bandpass", 2253, 520, 0.79);
+      return true;
+    }
+    if (raw === "item" || raw === "parry") {
+      tone(audio, dest, "triangle", 880, 1280, 0, 0.21, 0.118 * t);
+      tone(audio, dest, "sine", 1678, 930, 0.072, 0.25, 0.09 * t);
+      return true;
+    }
+
+    return playKind(ev.kind, amp, pan);
+  }
+
   function playEvent(ev: AudioEvent): boolean {
     if (lastEventIdSeen.has(ev.id)) return false;
     lastEventIdSeen.add(ev.id);
@@ -463,7 +610,16 @@ export function createRunespireAudioSynth(options?: {
     if (falloff <= 0.06) return false;
     const pan = isGlobal && ev.own ? 0 : clamp(dx / 24, -0.75, 0.75);
     const boost = ev.own ? 1.05 : ev.incoming ? 0.92 : 0.76;
-    return playKind(ev.kind, clamp(ev.intensity * falloff * boost, 0.15, 1.3), pan);
+    const finalAmp = clamp(ev.intensity * falloff * boost, 0.15, 1.3);
+    if (
+      ev.rawType &&
+      ["attack", "hit", "cast", "echo", "frostTrail", "item", "parry", "slam", "beam"].includes(
+        ev.rawType,
+      )
+    ) {
+      return playOriginalGeEvent(ev, finalAmp, pan);
+    }
+    return playKind(ev.kind, finalAmp, pan);
   }
 
   return {
