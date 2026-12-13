@@ -870,10 +870,12 @@ export function injectDitheredOccluderFade(
   options: { readonly innerRadius?: number; readonly outerRadius?: number; readonly depthBias?: number } = {},
 ): void {
   const innerR = options.innerRadius ?? 1.02;
-  const outerR = options.outerRadius ?? 1.88;
+  const outerR = Math.max(innerR + 0.05, options.outerRadius ?? 1.88);
+  const invSpan = 1 / (outerR - innerR);
   const depthBias = options.depthBias ?? -0.8;
 
   shader.uniforms.uHeroCenter = heroCenterUniform;
+  shader.uniforms.uOccluderParams = { value: new THREE.Vector3(innerR, invSpan, depthBias) };
   shader.vertexShader =
     "uniform vec3 uHeroCenter;\nvarying vec3 vOccluderHeroDelta;\n" +
     shader.vertexShader.replace(
@@ -882,12 +884,14 @@ export function injectDitheredOccluderFade(
       vOccluderHeroDelta = (modelViewMatrix * vec4(transformed - uHeroCenter, 0.0)).xyz;`,
     );
   shader.fragmentShader =
-    "varying vec3 vOccluderHeroDelta;\n" +
+    "uniform vec3 uOccluderParams;\nvarying vec3 vOccluderHeroDelta;\n" +
     shader.fragmentShader.replace(
       "#include <color_fragment>",
       `#include <color_fragment>
-      if (vOccluderHeroDelta.z > ${depthBias.toFixed(3)}) {
-        float occHidden = 1.0 - smoothstep(${innerR.toFixed(3)}, ${outerR.toFixed(3)}, length(vOccluderHeroDelta.xy * vec2(1.0, 0.83)));
+      if (vOccluderHeroDelta.z > uOccluderParams.z) {
+        float occDist = length(vOccluderHeroDelta.xy * vec2(1.0, 0.83));
+        float occT = clamp((occDist - uOccluderParams.x) * uOccluderParams.y, 0.0, 1.0);
+        float occHidden = 1.0 - smoothstep(0.0, 1.0, occT);
         float occNoise = fract(52.982 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
         if (occNoise < occHidden) discard;
       }`,
@@ -928,7 +932,8 @@ export function createOrganicFoliageMaterial(
   const windX = options.windStrengthX ?? 0.038;
   const windZ = options.windStrengthZ ?? 0.054;
   const windY0 = options.windStartHeight ?? 1.5;
-  const windY1 = options.windFullHeight ?? 4.5;
+  const windY1 = Math.max(windY0 + 0.05, options.windFullHeight ?? 4.5);
+  const windInvSpan = 1 / (windY1 - windY0);
   const enableFade = options.enableOccluderFade ?? true;
 
   const material = new THREE.MeshLambertMaterial({
@@ -939,24 +944,26 @@ export function createOrganicFoliageMaterial(
   });
 
   material.customProgramCacheKey = () =>
-    `pressmake-organic-foliage-v1-${enableFade ? "fade" : "nofade"}-${windX.toFixed(3)}`;
+    `pressmake-organic-foliage-v1-${enableFade ? "fade" : "nofade"}`;
 
   material.onBeforeCompile = (shader) => {
     shader.uniforms.uFoliageTime = uniforms.uTime;
     shader.uniforms.uLeafWash = { value: paperNoise };
+    shader.uniforms.uWindParams = { value: new THREE.Vector4(windX, windZ, windY0, windInvSpan) };
 
     shader.vertexShader =
-      "uniform float uFoliageTime;\nuniform sampler2D uLeafWash;\n" +
+      "uniform float uFoliageTime;\nuniform sampler2D uLeafWash;\nuniform vec4 uWindParams;\n" +
       shader.vertexShader.replace(
         "#include <begin_vertex>",
         `#include <begin_vertex>
-        float windMask = smoothstep(${windY0.toFixed(2)}, ${windY1.toFixed(2)}, position.y);
+        float windT = clamp((position.y - uWindParams.z) * uWindParams.w, 0.0, 1.0);
+        float windMask = smoothstep(0.0, 1.0, windT);
         float sunClearing = smoothstep(0.35, 0.66, texture2D(uLeafWash, position.xz * 0.018).r);
         #ifdef USE_COLOR
           vColor.rgb *= mix(vec3(0.76, 0.84, 0.96), vec3(1.15, 1.07, 0.94), sunClearing);
         #endif
-        transformed.x += windMask * ${windX.toFixed(4)} * sin(uFoliageTime * 1.25 + position.z * 0.78);
-        transformed.z += windMask * ${windZ.toFixed(4)} * sin(uFoliageTime * 1.63 + position.x * 0.61);`,
+        transformed.x += windMask * uWindParams.x * sin(uFoliageTime * 1.25 + position.z * 0.78);
+        transformed.z += windMask * uWindParams.y * sin(uFoliageTime * 1.63 + position.x * 0.61);`,
       );
 
     shader.fragmentShader = shader.fragmentShader.replace(
