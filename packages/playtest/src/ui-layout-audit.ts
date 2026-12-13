@@ -1893,7 +1893,10 @@ export function parseUiLayoutAuditReport(
  * Reads downsampled RGBA pixels from the largest visible `<canvas>` via an offscreen 2D buffer
  * so bright HUD overlays cannot mask a dead-black, overexposed, or frozen gameplay canvas.
  */
-export const IN_PAGE_SAMPLE_PURE_CANVAS_FN = String.raw`(() => {
+export const IN_PAGE_COLLECT_PURE_CANVAS_FN = String.raw`((readSnapshot = () =>
+  typeof window !== "undefined" && typeof window.__PRESSMAKE__?.getSnapshot === "function"
+    ? window.__PRESSMAKE__.getSnapshot() : null
+) => {
   try {
     const doc = typeof document !== "undefined" ? document : null;
     if (!doc || typeof doc.querySelectorAll !== "function" || typeof doc.createElement !== "function") return null;
@@ -1929,9 +1932,7 @@ export const IN_PAGE_SAMPLE_PURE_CANVAS_FN = String.raw`(() => {
     ctx.clearRect(0, 0, cols, rows);
     ctx.drawImage(target, 0, 0, cols, rows);
     const data = ctx.getImageData(0, 0, cols, rows).data;
-    const snap = typeof window !== "undefined" && window.__PRESSMAKE__ && typeof window.__PRESSMAKE__.getSnapshot === "function"
-      ? window.__PRESSMAKE__.getSnapshot()
-      : null;
+    const snap = readSnapshot();
     const rect = target.getBoundingClientRect();
     const lumaMatrix = new Float32Array(cols * rows);
     const opaqueMask = new Uint8Array(cols * rows);
@@ -2048,13 +2049,15 @@ export const IN_PAGE_SAMPLE_PURE_CANVAS_FN = String.raw`(() => {
   } catch {
     return null;
   }
-})()`;
+})`;
+
+export const IN_PAGE_SAMPLE_PURE_CANVAS_FN = IN_PAGE_COLLECT_PURE_CANVAS_FN + "()";
 
 /**
  * Browser-evaluated DOM layout, hit-occlusion (`elementsFromPoint`), offscreen HUD/control,
  * mobile touch-target, and safe-area collector for all viewports (Desktop 1280x720 + Mobile 390x844).
  */
-const IN_PAGE_COLLECT_UI_LAYOUT_FN = String.raw`((testInsets) => {
+export const IN_PAGE_COLLECT_UI_LAYOUT_FN = String.raw`((testInsets, readSnapshot = () => globalThis.__PRESSMAKE__?.getSnapshot?.()) => {
   const empty = () => ({
     probeDetected: false,
     clientWidth: 0,
@@ -2884,7 +2887,7 @@ const IN_PAGE_COLLECT_UI_LAYOUT_FN = String.raw`((testInsets) => {
     });
 
     let snapshot;
-    try { snapshot = globalThis.__PRESSMAKE__?.getSnapshot?.(); } catch {}
+    try { snapshot = readSnapshot(); } catch {}
     return {
       probeDetected: true,
       clientWidth,

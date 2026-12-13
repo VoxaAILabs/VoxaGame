@@ -788,10 +788,10 @@ describe("M10 — $skill Studio, Project-Local Custom Skills & Art Style Bible",
         constraints.gameTitle = "烈日车球";
         constraints.coreFantasy = "Drive a jet-powered desert rally car in a floodlit canyon stadium and outscore a rival in fast 3D car football.";
         await writeFile(constraintsPath, `${JSON.stringify(constraints, null, 2)}\n`, "utf8");
-        await writeFile(path.join(req.workspaceDir, "assets/title-backdrop.png"), existingImgBytes);
+        await writeFile(path.join(req.workspaceDir, "assets/legacy-poster.png"), existingImgBytes);
         await writeFile(
           path.join(req.workspaceDir, "index.html"),
-          `${await readFile(path.join(req.workspaceDir, "index.html"), "utf8")}\n<!-- backdrop: ./assets/title-backdrop.png -->\n`,
+          `${await readFile(path.join(req.workspaceDir, "index.html"), "utf8")}\n<img src="./assets/legacy-poster.png" alt="backdrop">\n`,
           "utf8",
         );
         const manifestPath = path.join(req.workspaceDir, "src/assets.manifest.json");
@@ -801,7 +801,7 @@ describe("M10 — $skill Studio, Project-Local Custom Skills & Art Style Bible",
           kind: "poster",
           label: "开始界面海报",
           adoptedHash: posterHash,
-          adoptedPath: "assets/title-backdrop.png",
+          adoptedPath: "assets/legacy-poster.png",
           expectedWidth: 1242,
           expectedHeight: 924,
           maxAspectDelta: 0.15,
@@ -873,9 +873,12 @@ describe("M10 — $skill Studio, Project-Local Custom Skills & Art Style Bible",
 
     const updatedHtml = await readFile(path.join(snap.workspaceDir, "index.html"), "utf8");
     expect(updatedHtml).not.toContain("./assets/title-backdrop.png");
+    expect(updatedHtml).not.toContain("./assets/legacy-poster.png");
     expect(updatedHtml).toMatch(/\.\/assets\/poster-[0-9a-f]{10}\.png/);
     const afterAdopt = await host.getProjectState();
     const posterSlot = afterAdopt.assetsManifest!.slots.find((s) => s.slotId === "poster")!;
+    expect(updatedHtml).toContain('<img src="./' + posterSlot.adoptedPath + '" alt="backdrop">');
+    expect(afterAdopt.assetsManifest!.slots.find((s) => s.slotId === "title-backdrop")?.adoptedPath).toBe("assets/title-backdrop.png");
     expect(posterSlot.expectedWidth).toBe(160);
     expect(posterSlot.expectedHeight).toBe(90);
   });

@@ -18,12 +18,13 @@ import {
   type ProviderCapabilityFilter,
 } from "./ai-config.js";
 import {
-  DEFAULT_WORKBENCH_LOCALE,
   createWorkbenchI18n,
+  isSupportedLocale,
   setLocalizedText,
   type I18nKey,
   type I18nParams,
   type WorkbenchLocale,
+  type WorkbenchLocalePreference,
 } from "./i18n.js";
 import { createProvidersPanel } from "./providers-panel.js";
 import {
@@ -107,10 +108,8 @@ export function createSettingsModal(context: SettingsModalContext) {
     updateCheckBusy: false,
   };
 
-  const STUDIO_LOCALE_STORAGE_KEY = "pressmake.locale";
   const i18n = createWorkbenchI18n({
-    storageKey: STUDIO_LOCALE_STORAGE_KEY,
-    useNavigatorFallback: false,
+    ...(desktop.getSystemLanguage && { getSystemLanguage: desktop.getSystemLanguage }),
   });
 
   const studioText = (node: HTMLElement, key?: I18nKey, params?: I18nParams) =>
@@ -122,24 +121,34 @@ export function createSettingsModal(context: SettingsModalContext) {
 
   function syncStudioLocaleUi(): void {
     const loc = i18n.getLocale();
-    dom.selStudioLocale.value = loc;
+    dom.selStudioLocale.value = i18n.getLocalePreference();
     dom.studioLocaleBadge.textContent = loc;
     dom.navBadgeStudio.textContent = loc;
   }
 
-  function applySavedLocale(): void {
-    syncStudioLocaleUi();
-    // Default zh-CN leaves DOM 100% untouched so protected E2E elements stay verbatim.
-    if (i18n.getLocale() !== DEFAULT_WORKBENCH_LOCALE) {
-      i18n.applyToDom(document);
-    }
+  function refreshSystemLocale(): Promise<void> {
+    return i18n.refreshSystemLocale(document);
   }
 
-  function setLocale(next: WorkbenchLocale): WorkbenchLocale {
-    const applied = i18n.setLocale(next, document);
+  async function applySavedLocale(): Promise<void> {
+    const initial = i18n.getLocale();
+    await refreshSystemLocale();
+    // The HTML is authored in zh-CN. A changed locale was already applied above.
+    if (initial === "en-US" && i18n.getLocale() === initial) i18n.applyToDom(document);
     syncStudioLocaleUi();
+    syncStudioUiModeControls();
+  }
+
+  i18n.subscribe(() => {
+    syncStudioLocaleUi();
+    syncStudioUiModeControls();
     context.uiMode?.refreshLabels();
     context.turns.renderPromptLocale();
+  });
+
+  function setLocale(next: WorkbenchLocalePreference) {
+    const applied = i18n.setLocale(next, document);
+    syncStudioLocaleUi();
     return applied;
   }
 
@@ -250,7 +259,7 @@ export function createSettingsModal(context: SettingsModalContext) {
     const isDev = mode === "developer";
     const badge = document.getElementById("studio-ui-mode-badge");
     if (badge) {
-      badge.textContent = isDev ? "开发者模式" : "创作模式";
+      badge.textContent = i18n.t(isDev ? "settings.developerMode" : "settings.creatorMode");
       badge.classList.toggle("is-active", isDev);
     }
     const chk = document.getElementById("chk-studio-dev-mode") as HTMLInputElement | null;
@@ -1099,10 +1108,12 @@ export function createSettingsModal(context: SettingsModalContext) {
       void shell.copyTextWithToast(dom.mcpJsonPre.textContent ?? "", "mcp.json 配置"),
     );
     dom.btnExportDiagnosticsZip.addEventListener("click", () => void studioAndGodot.handleExportDiagnosticsZip());
-    dom.selStudioLocale.addEventListener("change", () => {
-      const next = dom.selStudioLocale.value === "en-US" ? "en-US" : "zh-CN";
-      setLocale(next);
-      shell.showToast(i18n.t("studio.localeChanged"));
+    dom.selStudioLocale.addEventListener("change", async () => {
+      const value = dom.selStudioLocale.value;
+      const next = isSupportedLocale(value) ? value : "system";
+      await setLocale(next);
+      if (next !== i18n.getLocalePreference()) return;
+      shell.showToast(i18n.t(next === "system" ? "studio.followingSystem" : "studio.localeChanged"));
     });
     dom.chkGameServicesOptIn.addEventListener("change", () => void studioAndGodot.handleToggleGameServicesOptIn());
     dom.chkPluginGodot4?.addEventListener("change", () => void studioAndGodot.handleToggleGodotPlugin());
@@ -1124,6 +1135,7 @@ export function createSettingsModal(context: SettingsModalContext) {
 
   return {
     applySavedLocale,
+    refreshSystemLocale,
     bindEvents,
     bindSettingsEntryEvents,
     closeAiSettingsModal,

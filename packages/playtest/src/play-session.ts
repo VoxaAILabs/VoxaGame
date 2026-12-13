@@ -242,8 +242,22 @@ export interface PlaySessionClickOptions {
   touch: boolean;
 }
 
+export type PlaySessionReadbackKind = "open" | "act" | "inspect";
+
+interface RawPlaySessionReadback {
+  snapshot: unknown;
+  interactiveElements: unknown;
+  hostAudio?: unknown;
+  uiLayout?: unknown;
+  uiCraft?: unknown;
+  canvas?: unknown;
+  scene?: unknown;
+  snapshotAuditRecovery?: { hasSceneProbe: boolean };
+}
+
 export interface PlaySessionPage {
   evaluate<T, A = undefined>(script: string | ((arg: A) => T | Promise<T>), arg?: A): Promise<T>;
+  readback?(kind: PlaySessionReadbackKind): Promise<RawPlaySessionReadback>;
   clickTarget(target: { selector: string } | { label: string }, options: PlaySessionClickOptions): Promise<void>;
   click(point: PlaySessionPoint, options: PlaySessionClickOptions): Promise<void>;
   drag(from: PlaySessionPoint, to: PlaySessionPoint, options: { steps: number; holdMs: number; touch: boolean; signal?: AbortSignal | undefined }): Promise<void>;
@@ -464,12 +478,14 @@ export function parseInteractiveElements(raw: unknown): PlaySessionInteractiveEl
   return out;
 }
 
-function computeMotionDeltaSafe(pngA: Buffer, pngB: Buffer): number {
-  const a = decodeStandardPngRgba(pngA);
-  const b = decodeStandardPngRgba(pngB);
-  if (a.width === b.width && a.height === b.height) {
-    return computePngMotionDelta(pngA, pngB);
+function computeMotionDeltaSafe(previous: CapturePlaytestSessionFrame, current: CapturePlaytestSessionFrame): number {
+  // The visual report already measured the exact captures. Avoid decoding
+  // both PNGs just to choose the strict, same-size motion path.
+  if (previous.metrics.width === current.metrics.width && previous.metrics.height === current.metrics.height) {
+    return computePngMotionDelta(previous.buffer, current.buffer);
   }
+  const a = decodeStandardPngRgba(previous.buffer);
+  const b = decodeStandardPngRgba(current.buffer);
   const cols = Math.min(96, Math.max(1, Math.min(a.width, b.width)));
   const rows = Math.min(54, Math.max(1, Math.min(a.height, b.height)));
   let sumDiff = 0;
@@ -493,15 +509,19 @@ function computeMotionDeltaSafe(pngA: Buffer, pngB: Buffer): number {
   return Number((count > 0 ? sumDiff / count : 0).toFixed(4));
 }
 
+export function inPageReadPlaySessionSnapshot(): unknown {
+  const hook = (window as unknown as { __PRESSMAKE__?: { getSnapshot?: () => unknown } }).__PRESSMAKE__;
+  return typeof hook?.getSnapshot === "function" ? hook.getSnapshot() : null;
+}
+
+function parseSnapshot(raw: unknown): GameSnapshot | null {
+  const parsed = GameSnapshotSchema.safeParse(raw);
+  return parsed.success ? parsed.data : null;
+}
+
 async function readSnapshotNullable(page: Pick<PlaySessionPage, "evaluate">): Promise<GameSnapshot | null> {
   try {
-    const raw = await page.evaluate(() => {
-      const hook = (window as unknown as { __PRESSMAKE__?: { getSnapshot?: () => unknown } }).__PRESSMAKE__;
-      return hook?.getSnapshot ? hook.getSnapshot() : null;
-    });
-    if (!raw) return null;
-    const parsed = GameSnapshotSchema.safeParse(raw);
-    return parsed.success ? parsed.data : null;
+    return parseSnapshot(await page.evaluate(inPageReadPlaySessionSnapshot));
   } catch {
     return null;
   }
@@ -525,6 +545,39 @@ async function readHostAudioSafe(page: Pick<PlaySessionPage, "evaluate">): Promi
   }
 }
 
+export const IN_PAGE_INSPECT_SCENE = `(() => { try { window.__pmMarkGameplayCanvas?.(); } catch {} return ${IN_PAGE_RUN_SCENE_AUDIT_FN}; })()`;
+
+async function readSessionPage(page: PlaySessionPage, kind: PlaySessionReadbackKind, signal: AbortSignal) {
+  if (page.readback) {
+    try {
+      const { snapshot, interactiveElements, hostAudio, ...audits } = await page.readback(kind);
+      return {
+        snapshot: parseSnapshot(snapshot),
+        interactiveElements: parseInteractiveElements(interactiveElements),
+        hostAudio: parseHostAudioObservation(hostAudio),
+        ...audits,
+      };
+    } catch {
+      // A failed batch transport or serialization can still leave individual probes available.
+      signal.throwIfAborted();
+    }
+  }
+
+  const inspect = kind === "inspect";
+  const [snapshot, interactiveElements, uiLayout, uiCraft, canvas, hasScene, hostAudio] = await Promise.all([
+    readSnapshotNullable(page),
+    scanInteractiveElementsSafe(page),
+    inspect ? page.evaluate(IN_PAGE_RUN_UI_LAYOUT_AUDIT_FN).catch(() => null) : undefined,
+    inspect ? page.evaluate(IN_PAGE_COLLECT_UI_CRAFT_FN).catch(() => null) : undefined,
+    inspect ? page.evaluate(IN_PAGE_SAMPLE_PURE_CANVAS_FN).catch(() => null) : undefined,
+    inspect ? page.evaluate(() => Boolean((window as unknown as { __PRESSMAKE_SCENE_PROBE__?: unknown }).__PRESSMAKE_SCENE_PROBE__))
+      .catch(() => false) : false,
+    kind !== "open" ? readHostAudioSafe(page) : undefined,
+  ]);
+  const scene = hasScene ? await page.evaluate(IN_PAGE_INSPECT_SCENE).catch(() => null) : undefined;
+  return { snapshot, interactiveElements, hostAudio, uiLayout, uiCraft, canvas, scene, snapshotAuditRecovery: undefined };
+}
+
 async function blurActiveButtonSafe(page: Pick<PlaySessionPage, "evaluate">): Promise<void> {
   await page
     .evaluate(() => {
@@ -532,6 +585,34 @@ async function blurActiveButtonSafe(page: Pick<PlaySessionPage, "evaluate">): Pr
       if (active && active.tagName === "BUTTON") active.blur();
     })
     .catch(() => {});
+}
+
+/** FIFO handoff. A cancelled waiter never acquires or releases the resource. */
+class OpenWaitQueue {
+  private readonly waiters = new Set<() => void>();
+
+  wait(signal?: AbortSignal): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+      const resume = () => {
+        this.waiters.delete(resume);
+        signal?.removeEventListener("abort", cancel);
+        resolve();
+      };
+      const cancel = () => {
+        this.waiters.delete(resume);
+        reject(makeAbortError("Playtest session open aborted"));
+      };
+      if (signal?.aborted) return cancel();
+      this.waiters.add(resume);
+      signal?.addEventListener("abort", cancel, { once: true });
+    });
+  }
+
+  wakeNext(): boolean {
+    const next = this.waiters.values().next().value;
+    next?.();
+    return next !== undefined;
+  }
 }
 
 /**
@@ -547,7 +628,9 @@ export class PlaytestSessionLifecycle {
   private readonly now: () => number;
   private readonly onSessionClosed?: (sessionId: string) => void;
   private readonly sessions = new Map<string, ActivePlaySession>();
-  private openLock: Promise<void> = Promise.resolve();
+  private openLocked = false;
+  private readonly openWaiters = new OpenWaitQueue();
+  private readonly slotWaiters = new OpenWaitQueue();
   private idleTimer: ReturnType<typeof setInterval> | null = null;
   private readonly onManagerAbort = () => {
     void this.closeAll().catch(() => {});
@@ -581,14 +664,10 @@ export class PlaytestSessionLifecycle {
         expiredIds.push(id);
       }
     }
-    const closedIds: string[] = [];
-    for (const id of expiredIds) {
-      const session = this.sessions.get(id);
-      if (!session || session.inFlight !== 0 || session.lastActivityAt > cutoff) continue;
-      const res = await this.closeSessionInternal(id);
-      if (res.closed) closedIds.push(id);
-    }
-    return closedIds;
+    // Claim every expired ID before yielding. No later continuation can start
+    // another eviction after the requesting open has been cancelled.
+    await Promise.all(expiredIds.map((id) => this.closeSessionInternal(id)));
+    return expiredIds;
   }
 
   private ensureIdleTimer(): void {
@@ -607,13 +686,19 @@ export class PlaytestSessionLifecycle {
     }
   }
 
-  private runWithOpenLock<T>(fn: () => Promise<T>): Promise<T> {
-    const prev = this.openLock;
-    let release!: () => void;
-    this.openLock = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    return prev.then(fn).finally(() => release());
+  private async acquireOpenLock(signal?: AbortSignal): Promise<void> {
+    if (this.openLocked) return this.openWaiters.wait(signal);
+    this.openLocked = true;
+  }
+
+  private async runWithOpenLock<T>(fn: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+    await this.acquireOpenLock(signal);
+    try {
+      return await fn();
+    } finally {
+      // Keep the lock reserved across the handoff, including to closeAll.
+      if (!this.openWaiters.wakeNext()) this.openLocked = false;
+    }
   }
 
   private runExclusiveOnSession<T>(
@@ -671,18 +756,29 @@ export class PlaytestSessionLifecycle {
       if (combinedSignal?.aborted) {
         throw makeAbortError("Playtest session open aborted");
       }
-      await this.pruneIdleSessions();
+      // Closing sessions own their shared promises until retirement. Their
+      // original turn's close(id) and project closeAll still join those promises
+      // even if this open is cancelled or obtains a different slot first.
+      void this.pruneIdleSessions().catch(() => {});
       while (this.sessions.size >= this.maxSessions) {
-        const oldestIdle = [...this.sessions.values()]
-          .filter((s) => s.closed || s.inFlight === 0)
-          .sort((a, b) => a.lastActivityAt - b.lastActivityAt)[0];
-        if (!oldestIdle) {
-          throw new Error(
-            `Maximum concurrent playtest sessions (${this.maxSessions}) reached and all sessions are currently busy`,
-          );
+        if (combinedSignal.aborted) throw makeAbortError("Playtest session open aborted");
+        const sessions = [...this.sessions.values()];
+        if (!sessions.some((s) => s.closing)) {
+          const oldestIdle = sessions
+            .filter((s) => s.inFlight === 0)
+            .sort((a, b) => a.lastActivityAt - b.lastActivityAt)[0];
+          if (!oldestIdle) {
+            throw new Error(
+              `Maximum concurrent playtest sessions (${this.maxSessions}) reached and all sessions are currently busy`,
+            );
+          }
+          void this.closeSessionInternal(oldestIdle.sessionId).catch(() => {});
         }
-        await this.closeSessionInternal(oldestIdle.sessionId);
+        // Only the lock holder waits here. Subscribe synchronously with the
+        // capacity check so even a subsequently initiated close can wake us.
+        await this.slotWaiters.wait(combinedSignal);
       }
+      if (combinedSignal.aborted) throw makeAbortError("Playtest session open aborted");
 
       const server = await startSealedArtifactServer(args.artifact, {
         mode: "playtest",
@@ -748,10 +844,7 @@ export class PlaytestSessionLifecycle {
         }
         await sleepWithAbort(150, combinedSignal);
 
-        const [snapshot, interactiveElements] = await Promise.all([
-          readSnapshotNullable(page),
-          scanInteractiveElementsSafe(page),
-        ]);
+        const { snapshot, interactiveElements } = await readSessionPage(page, "open", combinedSignal);
 
         if (combinedSignal?.aborted) throw makeAbortError();
 
@@ -781,7 +874,7 @@ export class PlaytestSessionLifecycle {
       } finally {
         combinedSignal?.removeEventListener("abort", onAbortDuringOpen);
       }
-    });
+    }, combinedSignal);
   }
 
   async act(args: ActPlaytestSessionArgs): Promise<ActPlaytestSessionResult> {
@@ -800,11 +893,7 @@ export class PlaytestSessionLifecycle {
         actionResults.push(stepRes);
       }
 
-      const [snapshot, interactiveElements, hostAudio] = await Promise.all([
-        readSnapshotNullable(session.page),
-        scanInteractiveElementsSafe(session.page),
-        readHostAudioSafe(session.page),
-      ]);
+      const { snapshot, interactiveElements, hostAudio } = await readSessionPage(session.page, "act", operationSignal);
 
       return {
         sessionId: session.sessionId,
@@ -1052,38 +1141,24 @@ export class PlaytestSessionLifecycle {
     const combinedSignal = combineSignals(this.managerSignal, args.signal);
     if (combinedSignal?.aborted) throw makeAbortError();
 
-    return this.runExclusiveOnSession(args.sessionId, combinedSignal, async (session) => {
+    return this.runExclusiveOnSession(args.sessionId, combinedSignal, async (session, operationSignal) => {
       if (combinedSignal?.aborted) throw makeAbortError();
-      const [snapshot, interactiveElements, rawUiAudit, rawUiCraft, rawCanvasSample, hasSceneProbe, hostAudio] = await Promise.all([
-        readSnapshotNullable(session.page),
-        scanInteractiveElementsSafe(session.page),
-        session.page.evaluate(IN_PAGE_RUN_UI_LAYOUT_AUDIT_FN).catch(() => null),
-        session.page.evaluate(IN_PAGE_COLLECT_UI_CRAFT_FN).catch(() => null),
-        session.page.evaluate(IN_PAGE_SAMPLE_PURE_CANVAS_FN).catch(() => null),
-        session.page
-          .evaluate(() => Boolean((window as unknown as { __PRESSMAKE_SCENE_PROBE__?: unknown }).__PRESSMAKE_SCENE_PROBE__))
-          .catch(() => false),
-        readHostAudioSafe(session.page),
-      ]);
-
-      let sceneAudit: SceneAuditViewportReport | undefined;
-      if (hasSceneProbe) {
-        const rawScene = await session.page
-          .evaluate(`(() => { try { window.__pmMarkGameplayCanvas?.(); } catch {} return ${IN_PAGE_RUN_SCENE_AUDIT_FN}; })()`)
-          .catch(() => null);
-        const parsedScene = parseSceneAuditViewportReport(
-          rawScene,
-          session.viewport,
-          undefined,
-          session.sceneAuditPolicy,
-        );
-        if (parsedScene?.probeDetected) {
-          sceneAudit = parsedScene;
+      const { snapshot, interactiveElements, uiCraft, hostAudio, snapshotAuditRecovery, ...audits } =
+        await readSessionPage(session.page, "inspect", operationSignal);
+      if (snapshotAuditRecovery && !operationSignal.aborted && !session.closed) {
+        // Recover each dependent probe's own snapshot read, then run scene marking in its original order.
+        [audits.uiLayout, audits.canvas] = await Promise.all([
+          session.page.evaluate(IN_PAGE_RUN_UI_LAYOUT_AUDIT_FN).catch(() => null),
+          session.page.evaluate(IN_PAGE_SAMPLE_PURE_CANVAS_FN).catch(() => null),
+        ]);
+        if (snapshotAuditRecovery.hasSceneProbe && !operationSignal.aborted && !session.closed) {
+          audits.scene = await session.page.evaluate(IN_PAGE_INSPECT_SCENE).catch(() => null);
         }
       }
-
-      const pureCanvasSample = parsePureCanvasSample(rawCanvasSample);
-      const uiLayoutAudit = evaluateUiLayoutAudit(rawUiAudit, {
+      const parsedScene = parseSceneAuditViewportReport(audits.scene, session.viewport, undefined, session.sceneAuditPolicy);
+      const sceneAudit = parsedScene?.probeDetected ? parsedScene : undefined;
+      const pureCanvasSample = parsePureCanvasSample(audits.canvas);
+      const uiLayoutAudit = evaluateUiLayoutAudit(audits.uiLayout, {
         viewport: session.viewport,
         phase: snapshot?.phase ?? "unknown",
         ...(snapshot?.tick !== undefined ? { tick: snapshot.tick } : {}),
@@ -1092,7 +1167,7 @@ export class PlaytestSessionLifecycle {
         ...(sceneAudit ? { sceneAudit } : {}),
       });
       const uiLayoutFixHints = uiLayoutAudit?.fixHints;
-      const craftDom = rawUiCraft as
+      const craftDom = uiCraft as
         | {
             probeDetected?: boolean;
             textSamples?: UiCraftViewportInput["textSamples"];
@@ -1166,7 +1241,7 @@ export class PlaytestSessionLifecycle {
 
       const motionDeltas: number[] = [];
       for (let i = 1; i < frames.length; i += 1) {
-        motionDeltas.push(computeMotionDeltaSafe(frames[i - 1]!.buffer, frames[i]!.buffer));
+        motionDeltas.push(computeMotionDeltaSafe(frames[i - 1]!, frames[i]!));
       }
 
       const [snapshot, hostAudio] = await Promise.all([
@@ -1204,8 +1279,13 @@ export class PlaytestSessionLifecycle {
     if (!session.closing) {
       session.closed = true;
       session.removeOpenAbortListener?.();
-      session.closing = Promise.allSettled([session.page.close(), session.server.close()]).then(() => {
+      // Publish the shared close before either backend can synchronously reenter.
+      session.closing = Promise.allSettled([
+        Promise.resolve().then(() => session.page.close()),
+        Promise.resolve().then(() => session.server.close()),
+      ]).then(() => {
         this.sessions.delete(sessionId);
+        this.slotWaiters.wakeNext();
         this.maybeStopIdleTimer();
         this.onSessionClosed?.(sessionId);
       });

@@ -137,6 +137,8 @@ export interface StudioProjectSnapshot {
   needsRepair: boolean;
   repairReason?: string;
   workspaceBackupDir?: string;
+  /** Includes earlier recovery transactions and retained pre-publication files. */
+  recoveryPaths?: string[];
   activeTurn: ActiveTurnState | null;
   revisions: RevisionRecord[];
   config: GameConfig | null;
@@ -186,6 +188,7 @@ export interface SequencedStudioEvent {
 export interface StudioCandidatePlaytestResult {
   ok: boolean;
   promotable: boolean;
+  artifactDigestHex?: string;
   partial?: boolean;
   evaluatedViewports?: ViewportId[];
   requiredViewports?: ViewportId[];
@@ -242,9 +245,17 @@ export interface BuiltInteractiveCandidate {
   seed?: number;
   sceneId?: string;
   verified?: boolean;
+  sourceRevocationSignal?: AbortSignal;
+}
+
+export interface PlaySessionReceipt {
+  accept(): void;
+  discard(): Promise<void>;
 }
 
 export interface InteractiveTurnContext {
+  assertCurrent?: () => void;
+  closeSession?: (sessionId: string) => Promise<{ sessionId: string; closed: boolean }>;
   sessionIds?: Set<string>;
   signal?: AbortSignal;
   onCandidate?: (candidate: BuiltInteractiveCandidate) => void;
@@ -254,6 +265,7 @@ export interface InteractiveTurnContext {
 export interface StudioPlaySessionActionRequest {
   action: "open" | "act" | "inspect" | "capture" | "close";
   candidateWorkspaceDir?: string;
+  expectedCandidateSourceRev?: string;
   sessionId?: string;
   viewport?: "desktop" | "mobile";
   seed?: number;
@@ -267,10 +279,13 @@ export interface StudioPlaySessionActionRequest {
 export interface StudioPlaySessionActionResult {
   ok: boolean;
   action: "open" | "act" | "inspect" | "capture" | "close";
+  artifactDigestHex?: string;
   sessionId?: string;
   viewport?: "desktop" | "mobile";
   url?: string;
   closed?: boolean;
+  /** Internal receipt for the turn-owned IDs retired by a close without an ID. */
+  releasedSessionIds?: readonly string[];
   snapshot?: Record<string, unknown> | null;
   interactiveElements?: Array<{
     selector: string;
@@ -301,7 +316,17 @@ export interface StudioPlaySessionActionResult {
   errorMessage?: string;
 }
 
+export interface PrivatePreviewSnapshot {
+  readonly dir: string;
+  readonly sourceRev: string;
+  readonly sequence: number;
+  readonly grant: AbortSignal;
+  readonly signal: AbortSignal;
+}
+
 export interface StudioCodingSessionFactoryParams {
+  /** Worker-only callback. Neither request identity nor path is provided by a renderer or tool. */
+  previewSnapshot?: (request: Parameters<CodingSession["run"]>[0], snapshot: PrivatePreviewSnapshot) => Promise<void>;
   project: ProjectMeta;
   workspaceDir: string;
   turnToken?: string;
@@ -310,12 +335,22 @@ export interface StudioCodingSessionFactoryParams {
   simulateGame?: (opts: SimulateGameRequest) => Promise<MultiSeedSimulationReport>;
   playtestCandidate?: (opts?: {
     candidateWorkspaceDir?: string;
+    expectedCandidateSourceRev?: string;
     signal?: AbortSignal;
+    /** Desktop RPC cancellation or source revocation, persisting past normal run settlement. */
+    evidenceCancelSignal?: AbortSignal;
+    sourceRevocationSignal?: AbortSignal;
     seed?: number;
     sceneId?: string;
     viewports?: readonly ViewportId[];
   }) => Promise<StudioCandidatePlaytestResult>;
-  playSession?: (args: StudioPlaySessionActionRequest) => Promise<StudioPlaySessionActionResult>;
+  playSession?: (args: StudioPlaySessionActionRequest & {
+    sourceRevocationSignal?: AbortSignal;
+  }, delivery?: {
+    /** Worker-owned request reference; neither the reference nor callbacks are serialized. */
+    request: Parameters<CodingSession["run"]>[0];
+    defer: (receipt: PlaySessionReceipt) => void;
+  }) => Promise<StudioPlaySessionActionResult>;
 }
 
 export interface StudioMediaProviderHandle {
@@ -401,6 +436,12 @@ export interface StudioInflateImageTo3DResult {
   errorMessage?: string;
 }
 
+type StudioCodingSession = CodingSession & {
+  /** Same-process capability. Only the active run can authorize its own staging workspace. */
+  getPrivateCandidateSource?: (request: Parameters<CodingSession["run"]>[0]) => AbortSignal | undefined;
+  getInPlaceCandidateSource?: (request: Parameters<CodingSession["run"]>[0]) => AbortSignal | undefined;
+};
+
 export interface StudioHostOptions {
   /** Pluggable Playtest executor: CLI/tests inject PlaywrightPlaytestRunner; Desktop injects ElectronPlaytestRunner! */
   playtest: PlaytestExecutor;
@@ -411,7 +452,7 @@ export interface StudioHostOptions {
   /** Pluggable AI CodingSession factory (Main-proxied in Desktop so secrets never enter UtilityProcess!). */
   codingSessionFactory?: (
     params: StudioCodingSessionFactoryParams,
-  ) => Promise<CodingSession> | CodingSession;
+  ) => Promise<StudioCodingSession> | StudioCodingSession;
   /** Pluggable MediaProvider factory for idempotent AI image generation. */
   mediaProviderFactory?: (params: { turnToken: string | undefined; projectId?: string }) =>
     | Promise<StudioMediaProviderHandle | null>
@@ -700,7 +741,7 @@ export interface StudioHostOpsContext {
   readonly ttsPreviewCandidates: Map<string, TtsPreviewCandidateRecord>;
   readonly verifiedInlineImages: Map<string, VerifiedInlineImageRecord>;
   readonly playSessionTmpDirs: Map<string, string>;
-  readonly playSessionTmpPendingCleanup: Set<Promise<void>>;
+  readonly playSessionTmpPendingCleanup: ReadonlyMap<string, Promise<void>>;
   readonly compilationCache: CompilationReceiptCache;
   getActiveProject(): OpenProjectSession | null;
   getCreatorSession?(): CreatorSession | null;
@@ -721,6 +762,7 @@ export interface StudioHostOpsContext {
   getPlaySessionBuildsInFlight(): number;
   setPlaySessionBuildsInFlight(value: number): void;
   cleanupPlaySessionTmpDir(sessionId: string): Promise<void>;
+  revokePlaySessionCandidate(tmpDir: string): Promise<void>;
   closeAllPlaySessions(): Promise<void>;
   handlePlaySessionAction(
     params: StudioPlaySessionActionRequest,

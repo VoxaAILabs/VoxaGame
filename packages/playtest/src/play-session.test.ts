@@ -1,10 +1,27 @@
+import * as png from "./png.js";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BuiltArtifact } from "@pressmake/protocol";
 import { normalizeAndHashManifest, sha256Hex } from "@pressmake/protocol/node";
-import { PlaytestSessionManager } from "./index.js";
+import { DEFAULT_PLAY_SESSION_IDLE_TTL_MS, PlaytestSessionLifecycle, PlaytestSessionManager, type PlaySessionPage } from "./index.js";
+import { IN_PAGE_SCAN_INTERACTIVE_ELEMENTS_FN } from "./play-session.js";
+
+function stubPage(close: PlaySessionPage["close"]): PlaySessionPage {
+  return {
+    evaluate: vi.fn().mockResolvedValue(true),
+    clickTarget: vi.fn(), click: vi.fn(), drag: vi.fn(), key: vi.fn(), setViewport: vi.fn(), capture: vi.fn(),
+    close,
+  };
+}
+
+function gate(signal?: AbortSignal) {
+  let release!: () => void;
+  const ready = new Promise<void>((resolve) => { release = resolve; });
+  signal?.addEventListener("abort", release, { once: true });
+  return { ready, release };
+}
 
 function makeInteractiveTestHtml(opts: {
   exposeDebug?: boolean;
@@ -88,6 +105,9 @@ function makeInteractiveTestHtml(opts: {
       recentEvents: [],
     };
     const keys = new Set();
+    let snapshotReads = 0;
+    let trustedKeyDown = false;
+    let trustedKeyUp = false;
 
     function syncUi() {
       btnStart.hidden = state.phase !== "menu";
@@ -133,8 +153,14 @@ function makeInteractiveTestHtml(opts: {
       syncUi();
     });
 
-    window.addEventListener("keydown", (e) => { keys.add(e.code); });
-    window.addEventListener("keyup", (e) => { keys.delete(e.code); });
+    window.addEventListener("keydown", (e) => {
+      keys.add(e.code);
+      if (e.code === "ArrowRight") trustedKeyDown = e.isTrusted;
+    });
+    window.addEventListener("keyup", (e) => {
+      keys.delete(e.code);
+      if (e.code === "ArrowRight") trustedKeyUp = e.isTrusted;
+    });
 
     let pointerStart = null;
     canvas.addEventListener("pointerdown", (e) => { pointerStart = { x: e.clientX, y: e.clientY }; });
@@ -194,6 +220,9 @@ function makeInteractiveTestHtml(opts: {
           tick: state.tick,
           seed: state.seed,
           metrics: {
+            snapshotReads: ++snapshotReads,
+            trustedKeyDown,
+            trustedKeyUp,
             level: state.level,
             score: state.score,
             playerX: state.playerX,
@@ -293,6 +322,33 @@ describe("PlaytestSessionManager — interactive multi-turn Chromium QA", () => 
     await rm(tmpRoot, { recursive: true, force: true });
   });
 
+  it("does not decode a same-size burst twice for motion and preserves resized deltas", async () => {
+    const page = stubPage(async () => {});
+    // 4x3 black, 4x3 white and 3x3 gray, all opaque.
+    const images = [
+      "iVBORw0KGgoAAAANSUhEUgAAAAQAAAADCAYAAAC09K7GAAAAEUlEQVR4nGNgYGD4j4YJCAAAHyIL9Remu0oAAAAASUVORK5CYII=",
+      "iVBORw0KGgoAAAANSUhEUgAAAAQAAAADCAYAAAC09K7GAAAAD0lEQVR4nGP4jwYYCAoAAMOnL9EbOor0AAAAAElFTkSuQmCC",
+      "iVBORw0KGgoAAAANSUhEUgAAAAMAAAADCAYAAABWKLW/AAAAEUlEQVR4nGNoaGj4D8MMODkAr5QWeHnC7UwAAAAASUVORK5CYII=",
+    ].map(s => Buffer.from(s, "base64"));
+    const manager = new PlaytestSessionLifecycle({ openPage: async () => page });
+    const decode = vi.spyOn(png, "decodeStandardPngRgba");
+    try {
+      const asset = await buildHtmlArtifact(tmpRoot, "<div>test</div>");
+      const { sessionId } = await manager.open({ artifact: asset });
+      let next = 0;
+      vi.mocked(page.capture).mockImplementation(async () => images[next++]!);
+      const result = await manager.capture({ sessionId, burstCount: 3, intervalMs: 120 });
+      expect(result.frames.map(f => f.metrics.width)).toEqual([4, 4, 3]);
+      expect(result.frames.map(f => f.buffer)).toEqual(images);
+      expect(result.motionDeltas).toEqual([1, 0.498]);
+      // One decode per visual report, one per side of each adjacent pair.
+      expect(decode).toHaveBeenCalledTimes(7);
+    } finally {
+      decode.mockRestore();
+      await manager.closeAll();
+    }
+  });
+
   it("supports open -> act (click/key/drag/debug/viewport) -> inspect -> burst capture -> close in real Chromium", async () => {
     const artifact = await buildHtmlArtifact(
       path.join(tmpRoot, "game-debug"),
@@ -312,6 +368,7 @@ describe("PlaytestSessionManager — interactive multi-turn Chromium QA", () => 
     expect(opened.consoleErrors).toEqual([]);
     expect(opened.pageErrors).toEqual([]);
     expect(opened.snapshot?.phase).toBe("menu");
+    expect(opened.snapshot?.metrics.snapshotReads).toBe(1);
     expect(opened.snapshot?.seed).toBe(7);
     expect(opened.snapshot?.sceneId).toBe("arena");
     expect(opened.interactiveElements.map((el) => el.selector)).toContain("#btn-start");
@@ -333,6 +390,7 @@ describe("PlaytestSessionManager — interactive multi-turn Chromium QA", () => 
     expect(act1.snapshot?.phase).toBe("upgrade");
     expect(act1.snapshot?.metrics.level).toBe(2);
     expect(Number(act1.snapshot?.metrics.playerX)).toBeGreaterThan(100);
+    expect(act1.snapshot?.metrics).toMatchObject({ snapshotReads: 2, trustedKeyDown: true, trustedKeyUp: true });
     expect(Number(act1.snapshot?.metrics.dragCount)).toBeGreaterThanOrEqual(1);
     expect(Number(act1.snapshot?.metrics.dragDeltaX)).toBeGreaterThan(100);
     expect(act1.interactiveElements.map((el) => el.selector)).toContain("#btn-upgrade-shield");
@@ -350,12 +408,14 @@ describe("PlaytestSessionManager — interactive multi-turn Chromium QA", () => 
     expect(act2.actionResults.every((r) => r.ok)).toBe(true);
     expect(act2.viewport).toBe("mobile");
     expect(act2.snapshot?.phase).toBe("playing");
+    expect(act2.snapshot?.metrics.snapshotReads).toBe(3);
     expect(act2.snapshot?.metrics.upgrades).toBe(1);
     expect(act2.snapshot?.metrics.boosts).toBe(1);
 
     // 3) Inspect DOM layout audit + host audio probe
     const inspected = await manager.inspect({ sessionId: opened.sessionId });
     expect(inspected.viewport).toBe("mobile");
+    expect(inspected.snapshot?.metrics.snapshotReads).toBe(4);
     expect(inspected.uiLayoutAudit?.probeDetected).toBe(true);
     expect(inspected.uiLayoutAudit?.passed).toBe(true);
     expect(inspected.hostAudio).toBeDefined();
@@ -369,6 +429,8 @@ describe("PlaytestSessionManager — interactive multi-turn Chromium QA", () => 
       intervalMs: 140,
     });
     expect(captured.frames).toHaveLength(3);
+    // The layout and canvas probes must use the inspected snapshot without invoking the game hook again.
+    expect(captured.snapshot?.metrics.snapshotReads).toBe(5);
     expect(Buffer.isBuffer(captured.buffer)).toBe(true);
     expect(captured.dataUrl.startsWith("data:image/png;base64,")).toBe(true);
     expect(captured.visualMetrics.width).toBe(390);
@@ -389,6 +451,156 @@ describe("PlaytestSessionManager — interactive multi-turn Chromium QA", () => 
       closed: false,
     });
   }, 45_000);
+
+  it.each(["legacy adapter", "failed batch"])("keeps individually available reads after optional probe errors (%s)", async (mode) => {
+    const control = { selector: "#start", label: "Start", role: "button", tag: "button", disabled: false,
+      rect: { x: 1, y: 2, width: 44, height: 44 } };
+    const evaluate = vi.fn(async (script: string | (() => unknown)) => {
+      if (typeof script === "function" && String(script).includes("isReady")) return true;
+      if (script === IN_PAGE_SCAN_INTERACTIVE_ELEMENTS_FN) return [control];
+      throw new Error("probe unavailable");
+    });
+    const batch = vi.fn().mockRejectedValue(new Error("transport failed"));
+    const page = {
+      ...stubPage(async () => {}),
+      evaluate: evaluate as PlaySessionPage["evaluate"],
+      ...(mode === "failed batch" ? { readback: batch } : {}),
+    };
+    const manager = new PlaytestSessionLifecycle({ openPage: async () => page });
+    const artifact = await buildHtmlArtifact(tmpRoot, "<button id='start'>Start</button>");
+    try {
+      const opened = await manager.open({ artifact });
+      expect(opened).toMatchObject({ snapshot: null, interactiveElements: [control] });
+      expect(evaluate).toHaveBeenCalledTimes(3); // Readiness plus the two original reads.
+      evaluate.mockClear();
+
+      const acted = await manager.act({ sessionId: opened.sessionId, actions: [] });
+      expect(acted).toMatchObject({ snapshot: null, interactiveElements: [control], actionResults: [] });
+      expect(acted.hostAudio).toBeUndefined();
+      expect(evaluate).toHaveBeenCalledTimes(3);
+      evaluate.mockClear();
+
+      const inspected = await manager.inspect({ sessionId: opened.sessionId });
+      expect(inspected).toMatchObject({ snapshot: null, interactiveElements: [control] });
+      expect(inspected.uiLayoutAudit).toBeUndefined();
+      expect(inspected.uiCraftAudit).toBeUndefined();
+      expect(inspected.sceneAudit).toBeUndefined();
+      expect(evaluate).toHaveBeenCalledTimes(7);
+      expect(batch.mock.calls).toEqual(mode === "failed batch" ? [["open"], ["act"], ["inspect"]] : []);
+    } finally {
+      await manager.closeAll();
+    }
+  });
+
+  it.each(["throws", "rejects"])("recovers layout and canvas observations when the first inspect snapshot %s", async (failure) => {
+    const html = makeInteractiveTestHtml({ withAudio: true }).replace(
+      "</body>",
+      `<script>
+        let reads = 0;
+        const readSnapshot = window.__PRESSMAKE__.getSnapshot;
+        window.__PRESSMAKE__.getSnapshot = function () {
+          if (++reads === 3) {
+            const error = new Error("first inspect snapshot unavailable");
+            ${failure === "throws" ? "throw error;" : "return Promise.reject(error);"}
+          }
+          return { ...readSnapshot.call(this), tick: 73 };
+        };
+      </script></body>`,
+    );
+    const artifact = await buildHtmlArtifact(tmpRoot, html);
+    const manager = new PlaytestSessionManager();
+    managers.push(manager);
+    const opened = await manager.open({ artifact });
+    const acted = await manager.act({ sessionId: opened.sessionId, actions: [{ type: "click", selector: "#btn-start" }] });
+    expect(acted.snapshot?.phase).toBe("playing");
+    const inspected = await manager.inspect({ sessionId: opened.sessionId });
+    expect({
+      snapshot: inspected.snapshot,
+      phase: inspected.uiLayoutAudit?.phase,
+      tick: inspected.uiLayoutAudit?.tick,
+      canvasSamples: inspected.uiLayoutAudit?.canvasCredibility?.sampleCount,
+    }).toEqual({ snapshot: null, phase: "playing", tick: 73, canvasSamples: 1 });
+    expect(inspected.hostAudio?.contextsCreated).toBeGreaterThanOrEqual(1);
+    expect(inspected.interactiveElements.map((el) => el.selector)).toContain("#btn-hud-restart");
+  });
+
+  it("keeps other browser probes available when the shared snapshot getter throws", async () => {
+    const html = makeInteractiveTestHtml({ withAudio: true }).replace(
+      "</body>",
+      `<script>
+        let failedReads = 0;
+        window.__PRESSMAKE__.getSnapshot = () => {
+          document.getElementById("btn-hud-restart").setAttribute("aria-label", "Read " + ++failedReads);
+          throw new Error("snapshot unavailable");
+        };
+      </script></body>`,
+    );
+    const artifact = await buildHtmlArtifact(tmpRoot, html);
+    const manager = new PlaytestSessionManager();
+    managers.push(manager);
+    const opened = await manager.open({ artifact });
+    expect(opened.snapshot).toBeNull();
+    const acted = await manager.act({ sessionId: opened.sessionId, actions: [{ type: "click", selector: "#btn-start" }] });
+    expect(acted.actionResults[0]?.ok).toBe(true);
+    expect(acted.snapshot).toBeNull();
+    expect(acted.hostAudio?.contextsCreated).toBeGreaterThanOrEqual(1);
+    const inspected = await manager.inspect({ sessionId: opened.sessionId });
+    expect(inspected.snapshot).toBeNull();
+    expect(inspected.uiLayoutAudit).toMatchObject({
+      probeDetected: true,
+      phase: "unknown",
+      canvasCredibility: { sampleCount: 0 },
+    });
+    expect(inspected.uiLayoutAudit?.tick).toBeUndefined();
+    expect(inspected.hostAudio?.contextsCreated).toBeGreaterThanOrEqual(1);
+    const next = await manager.act({ sessionId: opened.sessionId, actions: [] });
+    expect(next.interactiveElements).toEqual(expect.arrayContaining([
+      expect.objectContaining({ selector: "#btn-hud-restart", label: "Read 6" }),
+    ]));
+  });
+
+  it.each(["rejected on abort", "reported recovery on abort", "reported recovery on close"])(
+    "skips recovering from a pending batch after the session ends (%s)",
+    async (outcome) => {
+      const started = gate();
+      const closed = gate();
+      const candidateClose = vi.fn(async () => { closed.release(); });
+      const manualClose = vi.fn(async () => {});
+      const candidate = stubPage(candidateClose);
+      candidate.readback = async (kind) => {
+        if (kind === "open") return { snapshot: null, interactiveElements: [] };
+        started.release();
+        await closed.ready;
+        if (outcome === "rejected on abort") throw new Error("page closed");
+        return { snapshot: null, interactiveElements: [], snapshotAuditRecovery: { hasSceneProbe: true } };
+      };
+      const pages = [stubPage(manualClose), candidate];
+      const manager = new PlaytestSessionLifecycle({ openPage: async () => pages.shift()! });
+      const artifact = await buildHtmlArtifact(tmpRoot, "<button>Start</button>");
+      try {
+        const manual = await manager.open({ artifact });
+        const opened = await manager.open({ artifact });
+        const cancel = new AbortController();
+        const inspected = manager.inspect({ sessionId: opened.sessionId, signal: cancel.signal });
+        await started.ready;
+        if (outcome === "reported recovery on close") {
+          await manager.close(opened.sessionId);
+          await expect(inspected).resolves.toMatchObject({ sessionId: opened.sessionId, snapshot: null });
+        } else {
+          const rejected = expect(inspected).rejects.toMatchObject({ name: "AbortError" });
+          cancel.abort();
+          await rejected;
+        }
+        expect(candidate.evaluate).toHaveBeenCalledTimes(1); // Open readiness only.
+        expect(candidateClose).toHaveBeenCalledTimes(1);
+        expect(manualClose).not.toHaveBeenCalled();
+        expect(manager.listSessionIds()).toEqual([manual.sessionId]);
+        expect((await manager.inspect({ sessionId: manual.sessionId })).sessionId).toBe(manual.sessionId);
+      } finally {
+        await manager.closeAll();
+      }
+    },
+  );
 
   it("returns debugSupported: false safely when __PRESSMAKE__.debug is absent and blocks outbound egress", async () => {
     const artifact = await buildHtmlArtifact(
@@ -440,6 +652,244 @@ describe("PlaytestSessionManager — interactive multi-turn Chromium QA", () => 
     expect(manager.listSessionIds()).toEqual([]);
     expect(closed).toHaveBeenCalledExactlyOnceWith(opened.sessionId);
     await expect(fetch(opened.url)).rejects.toThrow();
+  });
+
+  it("joins a reentrant page close during abort and retires the ID before notifying the host", async () => {
+    const artifact = await buildHtmlArtifact(path.join(tmpRoot, "reentrant-close"), makeInteractiveTestHtml({}));
+    const controller = new AbortController();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let entered!: () => void;
+    const started = new Promise<void>((resolve) => { entered = resolve; });
+    let insidePage: ReturnType<PlaytestSessionLifecycle["close"]> | undefined;
+    let insideCallback: ReturnType<PlaytestSessionLifecycle["close"]> | undefined;
+    let calls = 0;
+    const closed = vi.fn((id: string) => { insideCallback = manager.close(id); });
+    const manager = new PlaytestSessionLifecycle({
+      onSessionClosed: closed,
+      openPage: async () => stubPage(async () => {
+        if (++calls !== 1) return;
+        insidePage = manager.close(sessionId);
+        entered();
+        await gate;
+      }),
+    });
+    managers.push(manager);
+    const { sessionId } = await manager.open({ artifact, signal: controller.signal });
+    controller.abort();
+    const explicit = manager.close(sessionId);
+    try {
+      await started;
+      expect(manager.listSessionIds()).toEqual([]);
+      expect(calls).toBe(1);
+      expect(closed).not.toHaveBeenCalled();
+    } finally {
+      release();
+    }
+    const result = { sessionId, closed: true };
+    await expect(Promise.all([explicit, insidePage])).resolves.toEqual([result, result]);
+    expect(closed).toHaveBeenCalledExactlyOnceWith(sessionId);
+    await expect(insideCallback).resolves.toEqual({ sessionId, closed: false });
+  });
+
+  it("reuses a closing slot without evicting an older live session and allows cancelling the wait", async () => {
+    const artifact = await buildHtmlArtifact(path.join(tmpRoot, "closing-slot"), makeInteractiveTestHtml({}));
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let pages = 0;
+    const closed = vi.fn();
+    const manager = new PlaytestSessionLifecycle({
+      maxSessions: 2,
+      onSessionClosed: closed,
+      async openPage() {
+        const held = ++pages === 2;
+        return stubPage(async () => { if (held) await gate; });
+      },
+    });
+    managers.push(manager);
+    const manual = await manager.open({ artifact });
+    const old = await manager.open({ artifact });
+    const closing = manager.close(old.sessionId);
+    try {
+      const controller = new AbortController();
+      const waiting = manager.open({ artifact, signal: controller.signal });
+      await expect(manager.inspect({ sessionId: old.sessionId })).rejects.toThrow(/closed/);
+      controller.abort();
+      await expect(waiting).rejects.toMatchObject({ name: "AbortError" });
+      expect(manager.listSessionIds()).toEqual([manual.sessionId]);
+      expect(pages).toBe(2);
+      const replacement = manager.open({ artifact });
+      await expect(manager.inspect({ sessionId: old.sessionId })).rejects.toThrow(/closed/);
+      release();
+      const next = await replacement;
+      await closing;
+      expect(manager.listSessionIds()).toEqual([manual.sessionId, next.sessionId]);
+      expect(closed).toHaveBeenCalledExactlyOnceWith(old.sessionId);
+    } finally {
+      release();
+    }
+  });
+
+  describe("open queue", () => {
+    it("removes cancelled waiters without bypassing a failing opener or a queued closeAll", async ({ signal }) => {
+      const artifact = await buildHtmlArtifact(tmpRoot, makeInteractiveTestHtml());
+      const entered = gate();
+      const blocked = gate(signal);
+      const order: string[] = [];
+      const manager = new PlaytestSessionLifecycle({
+        async openPage({ url }) {
+          const seed = new URL(url).searchParams.get("seed");
+          order.push(`open ${seed}`);
+          if (seed === "1") {
+            entered.release();
+            await blocked.ready;
+            throw new Error("page refused");
+          }
+          return stubPage(async () => { order.push(`close ${seed}`); });
+        },
+      });
+      managers.push(manager);
+      const first = manager.open({ artifact, seed: 1 });
+      await entered.ready;
+      const front = new AbortController();
+      const back = new AbortController();
+      const second = manager.open({ artifact, seed: 2, signal: front.signal });
+      const third = manager.open({ artifact, seed: 3 });
+      const closing = manager.closeAll();
+      const fourth = manager.open({ artifact, seed: 4, signal: back.signal });
+      const fifth = manager.open({ artifact, seed: 5 });
+      const all = Promise.allSettled([first, second, third, closing, fourth, fifth]);
+      try {
+        back.abort();
+        front.abort();
+        await expect(fourth).rejects.toMatchObject({ name: "AbortError" });
+        await expect(second).rejects.toMatchObject({ name: "AbortError" });
+        expect(order).toEqual(["open 1"]);
+      } finally {
+        blocked.release();
+      }
+      await all;
+      await expect(first).rejects.toThrow("page refused");
+      await third;
+      await closing;
+      expect(manager.listSessionIds()).toEqual([(await fifth).sessionId]);
+      expect(order).toEqual(["open 1", "open 3", "close 3", "open 5"]);
+    });
+
+    it.for([false, true])("uses the first retired ID even if it started closing later (reverse %s)", async (reverse, { signal }) => {
+      const artifact = await buildHtmlArtifact(tmpRoot, makeInteractiveTestHtml());
+      const release = [gate(signal), gate(signal)];
+      let pages = 0;
+      const manager = new PlaytestSessionLifecycle({
+        async openPage() {
+          const blocked = release[pages++];
+          return stubPage(async () => { await blocked?.ready; });
+        },
+      });
+      managers.push(manager);
+      const a = await manager.open({ artifact });
+      const b = await manager.open({ artifact });
+      const closingA = manager.close(a.sessionId);
+      const next = manager.open({ artifact, seed: 3 });
+      const skip = new AbortController();
+      const cancelled = manager.open({ artifact, seed: 4, signal: skip.signal });
+      const last = manager.open({ artifact, seed: 5 });
+      try {
+        // The first opener is waiting on a full table before B begins closing.
+        await manager.inspect({ sessionId: b.sessionId });
+        skip.abort();
+        await expect(cancelled).rejects.toMatchObject({ name: "AbortError" });
+        const closingB = manager.close(b.sessionId);
+        expect(pages).toBe(2);
+        release[reverse ? 1 : 0]!.release();
+        const third = await next;
+        expect(third.url).toContain("seed=3");
+        expect(pages).toBe(3);
+        expect(manager.listSessionIds()).toEqual([third.sessionId]);
+        release[reverse ? 0 : 1]!.release();
+        const fifth = await last;
+        await Promise.all([closingA, closingB]);
+        expect(fifth.url).toContain("seed=5");
+        expect(manager.listSessionIds()).toEqual([third.sessionId, fifth.sessionId]);
+        expect(pages).toBe(4);
+      } finally {
+        for (const g of release) g.release();
+      }
+    });
+
+    it.for(["LRU", "TTL"])("cancels a request during its own %s close while close and closeAll still join it", async (cause, { signal }) => {
+      const artifact = await buildHtmlArtifact(tmpRoot, makeInteractiveTestHtml());
+      const started = gate();
+      const blocked = gate(signal);
+      const controller = new AbortController();
+      const events: string[] = [];
+      let pages = 0;
+      let now = 0;
+      const manager = new PlaytestSessionLifecycle({
+        maxSessions: 1,
+        now: () => now,
+        async openPage() {
+          pages++;
+          return stubPage(async () => {
+            started.release();
+            await blocked.ready;
+            throw new Error("page close failed");
+          });
+        },
+        onSessionClosed() { events.push("retired"); },
+      });
+      managers.push(manager);
+      const old = await manager.open({ artifact });
+      if (cause === "TTL") now += DEFAULT_PLAY_SESSION_IDLE_TTL_MS;
+      const opening = manager.open({ artifact, signal: controller.signal });
+      await started.ready;
+      const close = manager.close(old.sessionId).then(() => events.push("close"));
+      const all = manager.closeAll().then(() => events.push("all"));
+      try {
+        controller.abort();
+        await expect(opening).rejects.toMatchObject({ name: "AbortError" });
+        await expect(manager.inspect({ sessionId: old.sessionId })).rejects.toThrow(/closed/);
+        expect(events).toEqual([]);
+        expect(pages).toBe(1);
+      } finally {
+        blocked.release();
+      }
+      await Promise.all([close, all]);
+      expect(events).toEqual(["retired", "close", "all"]);
+      const next = await manager.open({ artifact });
+      expect(manager.listSessionIds()).toEqual([next.sessionId]);
+    });
+
+    it("wakes a successor when retirement aborts the first waiter and the notification throws", async ({ signal }) => {
+      const artifact = await buildHtmlArtifact(tmpRoot, makeInteractiveTestHtml());
+      const blocked = gate(signal);
+      const controller = new AbortController();
+      let pages = 0;
+      const manager = new PlaytestSessionLifecycle({
+        maxSessions: 1,
+        async openPage() {
+          pages++;
+          return stubPage(() => blocked.ready);
+        },
+        onSessionClosed() {
+          if (controller.signal.aborted) return;
+          controller.abort();
+          throw new Error("notification failed");
+        },
+      });
+      managers.push(manager);
+      const old = await manager.open({ artifact });
+      const closing = manager.close(old.sessionId);
+      const opening = manager.open({ artifact, signal: controller.signal });
+      const successor = manager.open({ artifact });
+      await expect(manager.inspect({ sessionId: old.sessionId })).rejects.toThrow(/closed/);
+      blocked.release();
+      await expect(closing).rejects.toThrow("notification failed");
+      await expect(opening).rejects.toMatchObject({ name: "AbortError" });
+      const next = await successor;
+      expect(manager.listSessionIds()).toEqual([next.sessionId]);
+      expect(pages).toBe(2);
+    });
   });
 
   it("enforces maxSessions LRU eviction, idle TTL pruning, and AbortSignal closeAll cleanup", async () => {

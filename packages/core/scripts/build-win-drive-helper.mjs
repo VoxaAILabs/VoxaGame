@@ -4,12 +4,15 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-const sourcePath = fileURLToPath(new URL("../native/pressmake-drive-type.c", import.meta.url));
-const outputPath = fileURLToPath(new URL("../dist/bin/pressmake-drive-type.exe", import.meta.url));
-const source = path.basename(sourcePath);
-const exe = path.basename(outputPath);
-
 export function buildWindowsDriveHelper(arch = process.arch) {
+  return buildWindowsHelper("pressmake-drive-type", arch);
+}
+
+export function buildWindowsHelper(name, arch) {
+  const sourcePath = fileURLToPath(new URL("../native/" + name + ".c", import.meta.url));
+  const outputPath = fileURLToPath(new URL("../dist/bin/" + name + ".exe", import.meta.url));
+  const source = path.basename(sourcePath);
+  const exe = path.basename(outputPath);
   if (process.platform !== "win32") return;
   const cpu = { x64: "x86_64", arm64: "aarch64" }[arch];
   const machine = { x64: 0x8664, arm64: 0xaa64 }[arch];

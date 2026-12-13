@@ -902,6 +902,7 @@ async function boot() {
   };
 
   const restart = (nextSeed = seed) => {
+    audio.suspend();
     seed = nextSeed;
     tick = 0;
     simTime = 0;

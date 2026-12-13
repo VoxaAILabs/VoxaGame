@@ -2,9 +2,9 @@ import { existsSync } from "node:fs";
 import { mkdtemp, readdir, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { encodePngRgba, type PlaytestExecutor } from "@pressmake/core";
-import { PlaytestSessionManager } from "@pressmake/playtest";
+import { PlaytestSessionLifecycle, PlaytestSessionManager } from "@pressmake/playtest";
 import { PlaytestEvidenceSchema, type CodingRunRequest, type CodingSession, type SessionSnapshot } from "@pressmake/protocol";
 import { StudioHost, type StudioPlaySessionActionResult } from "./host.js";
 import {
@@ -18,6 +18,19 @@ const hosts: StudioHost[] = [];
 async function makeTempDir(prefix: string): Promise<string> {
   const dir = await mkdtemp(path.join(os.tmpdir(), prefix));
   tempDirs.push(dir);
+  return dir;
+}
+
+function makeTestProjectDir(host: StudioHost, prefix: string): Promise<string> {
+  const dir = mkdtemp(path.join(os.tmpdir(), prefix));
+  // A timed-out hook can still be running when Vitest starts the next case.
+  onTestFinished(async () => {
+    try {
+      await host.closeProject();
+    } finally {
+      await rm(await dir, { recursive: true, force: true });
+    }
+  });
   return dir;
 }
 
@@ -364,6 +377,86 @@ describe("StudioHost interactive playSession routing & turn-scoped cleanup", () 
     expect(missingId.ok).toBe(false);
     expect(existsSync(projectDir)).toBe(true);
   }, 90_000);
+
+  it.for(["cancel", "project close"])("joins a turn-owned LRU eviction after its replacement aborts on %s", async (mode, { signal }) => {
+    let started!: () => void;
+    const evicting = new Promise<void>((resolve) => { started = resolve; });
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    signal.addEventListener("abort", release, { once: true });
+    let answered!: () => void;
+    const cancelled = new Promise<void>((resolve) => { answered = resolve; });
+    const order: string[] = [];
+    const manager = new PlaytestSessionLifecycle({
+      maxSessions: 1,
+      async openPage() {
+        return {
+          evaluate: vi.fn().mockResolvedValue(true),
+          clickTarget: vi.fn(), click: vi.fn(), drag: vi.fn(), key: vi.fn(), setViewport: vi.fn(), capture: vi.fn(),
+          async close() {
+            started();
+            await held;
+            if (mode === "project close") throw new Error("page close failed");
+          },
+        };
+      },
+      onSessionClosed(id) {
+        order.push("retired");
+        host.schedulePlaySessionTmpCleanup(id);
+      },
+    });
+    const opens = vi.spyOn(manager, "open");
+    let replacement: StudioPlaySessionActionResult | undefined;
+    const host = new StudioHost({
+      playSessionManager: manager,
+      playtest: makePassingPlaytestExecutor(),
+      codingSessionFactory: ({ playSession }) => ({
+        adapterKind: "mock",
+        async run(req) {
+          const args = { action: "open", candidateWorkspaceDir: req.workspaceDir } as const;
+          const first = await playSession!(args);
+          if (!first.ok) throw new Error(first.errorMessage);
+          replacement = await playSession!(args);
+          answered();
+          return {
+            attemptId: req.attemptId, disposition: "cancelled", settled: false, cancelled: true, finalText: "",
+            inputTokens: 0, outputTokens: 0, costUsd: 0, provider: "mock", modelId: "mock-ps", snapshot: makeMockSnapshot(),
+          };
+        },
+        async cancel() {},
+        async awaitSettled() {},
+        async exportSnapshot() { return makeMockSnapshot(); },
+        async restore() {},
+      }),
+    });
+    const project = await host.createProject({
+      targetDir: await makeTestProjectDir(host, "pm-eviction-"),
+      name: "Eviction", engineId: "phaser-2d", skeletonId: "pixel-dash", autoBootstrapV1: false,
+    });
+    const scope = { projectId: project.project.projectId, projectSessionId: project.projectSessionId, turnToken: "eviction" };
+    const turn = host.submitAgentTurn({
+      ...scope, expectedRevision: 0, expectedCasVersion: project.pointers.casVersion, prompt: "Inspect two candidates",
+    }).then((result) => { order.push("turn"); return result; });
+    let closing: Promise<void> | undefined;
+    try {
+      await Promise.race([evicting, turn.then((result) => { throw new Error(result.errorMessage ?? "No eviction"); })]);
+      if (mode === "project close") {
+        closing = host.closeProject().then(() => { order.push("project"); });
+      } else {
+        expect((await host.cancelActiveTurn(scope)).outcome).toBe("cancelled");
+      }
+      await cancelled;
+      expect(replacement).toMatchObject({ ok: false, errorMessage: expect.stringMatching(/abort/i) });
+      expect(order).toEqual([]);
+      expect(opens.mock.calls.map(([args]) => existsSync(path.dirname(args.artifact.outDir)))).toEqual([true, false]);
+    } finally {
+      release();
+    }
+    expect((await turn).committed).toBe(false);
+    await closing;
+    expect(order).toEqual(closing ? ["retired", "turn", "project"] : ["retired", "turn"]);
+    expect(opens.mock.calls.map(([args]) => existsSync(path.dirname(args.artifact.outDir)))).toEqual([false, false]);
+  });
 
   it("surfaces ranked uiLayoutFixHints with coordinates, blocker ID, safe-area rect, and anti-hide repair guidance in inspect & candidate helpers", () => {
     const hint = {

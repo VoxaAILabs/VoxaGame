@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { closeSync, constants as fsConstants, createReadStream, createWriteStream, fstatSync, openSync, readSync } from "node:fs";
+import { closeSync, constants as fsConstants, createReadStream, createWriteStream, fstatSync, lstatSync, openSync, readSync, unlinkSync } from "node:fs";
 import {
   chmod,
   copyFile,
@@ -41,6 +41,13 @@ import {
 import {
   assertNoPortablePathCollisions,
   listTrackedSourceFiles,
+  isGeneratedSlotVersion,
+  readOwnedSlotFiles,
+  SLOT_CUSTODY_FILE,
+  slotOwnershipFields,
+  slotFileIdentity,
+  type SlotVersion,
+  type SlotFileWitness,
   runBoundedParallel,
   normalizeAndHashManifest,
   sha256FileStreaming,
@@ -58,7 +65,10 @@ import {
   renameWithWindowsRetry,
 } from "./sandbox.js";
 
+import { moveSlotExclusive } from "./slot-move.js";
 import { isProcessAlive } from "./lock.js";
+import { archiveWorkspaceBackup, checkHistoryCapacity, previousFileDestination } from "./recovery-files.js";
+import { copyOwnedSlotFile, bindSlotWitnesses } from "./asset-slot-history.js";
 
 // Darwin statfs(2) filesystem type for locally mounted APFS volumes.
 const DARWIN_APFS_TYPE = 26;
@@ -274,6 +284,7 @@ async function probeDarwinVolumeHint(dirPath: string): Promise<{ dev: number; is
 interface SourceSnapshotManifest {
   schemaVersion: 1;
   files: Array<{ path: string; sha256Hex: string; bytes: number }>;
+  ownedSlotVersions?: SlotVersion[];
 }
 
 function parseSourceSnapshotManifest(raw: string, sourceRev: string): SourceSnapshotManifest {
@@ -288,6 +299,12 @@ function parseSourceSnapshotManifest(raw: string, sourceRev: string): SourceSnap
     throw new Error(`Invalid source manifest for sourceRev ${sourceRev}`);
   }
   const paths = new Set(manifest.files.map((entry) => assertTrackedSourcePath(entry.path)));
+  if (manifest.ownedSlotVersions !== undefined) {
+    const hashes = new Map(manifest.files.map(f => [f.path, f.sha256Hex]));
+    if (!Array.isArray(manifest.ownedSlotVersions) || manifest.ownedSlotVersions.some(r =>
+      !r || typeof r.path !== "string" || typeof r.hash !== "string" || typeof r.slotId !== "string" ||
+      !isGeneratedSlotVersion(r) || hashes.get(r.path) !== r.hash)) throw new Error("Invalid source slot ownership");
+  }
   if (paths.size !== manifest.files.length) throw new Error("Duplicate paths in source manifest");
   for (const rel of paths) {
     for (let end = rel.indexOf("/"); end !== -1; end = rel.indexOf("/", end + 1)) {
@@ -299,15 +316,22 @@ function parseSourceSnapshotManifest(raw: string, sourceRev: string): SourceSnap
   return manifest;
 }
 
+type SourceFileView = SourceSnapshotManifest["files"][number] & { ownedBySlot?: string };
+function sourceFileViews(manifest: SourceSnapshotManifest): SourceFileView[] {
+  if (!manifest.ownedSlotVersions?.length) return manifest.files;
+  const owners = new Map(manifest.ownedSlotVersions.map(r => [r.path, r.slotId]));
+  return manifest.files.map(file => owners.has(file.path) ? { ...file, ownedBySlot: owners.get(file.path)! } : file);
+}
+
 export function listChangedSourceEntries(
-  before: readonly Readonly<SourceSnapshotManifest["files"][number]>[],
-  after: readonly Readonly<SourceSnapshotManifest["files"][number]>[],
+  before: readonly Readonly<SourceFileView>[],
+  after: readonly Readonly<SourceFileView>[],
 ): string[] {
   const remaining = new Map(before.map((entry) => [entry.path, entry]));
   const changed: string[] = [];
   for (const entry of after) {
     const previous = remaining.get(entry.path);
-    if (previous?.sha256Hex !== entry.sha256Hex || previous.bytes !== entry.bytes) changed.push(entry.path);
+    if (previous?.sha256Hex !== entry.sha256Hex || previous.bytes !== entry.bytes || previous.ownedBySlot !== entry.ownedBySlot) changed.push(entry.path);
     remaining.delete(entry.path);
   }
   return [...changed, ...remaining.keys()].sort();
@@ -349,7 +373,7 @@ export function openSourceSnapshotForCommit(storeRoot: string, sourceRev: string
     sourceRev,
   );
   return {
-    files: manifest.files,
+    files: sourceFileViews(manifest),
     readFile(file: string): string | undefined {
       const entry = manifest.files.find((item) => item.path === file);
       if (!entry) return undefined;
@@ -366,7 +390,7 @@ export function openSourceSnapshotForCommit(storeRoot: string, sourceRev: string
 }
 
 export interface VerifiedSourceSnapshot {
-  files: readonly Readonly<SourceSnapshotManifest["files"][number]>[];
+  files: readonly Readonly<SourceFileView>[];
   readFile(relPath: string, maxBytes: number): Promise<Buffer | null>;
 }
 
@@ -664,6 +688,8 @@ export async function copyFileCowOrStream(
 export async function copyTrackedWorkspace(src: string, dest: string, signal?: AbortSignal): Promise<void> {
   signal?.throwIfAborted();
   const canonicalSrc = await verifyCanonicalWorkspaceRoot(src);
+  const owned = new Map((await readOwnedSlotFiles(canonicalSrc)).map(r => [r.path, r]));
+  const copied: SlotFileWitness[] = [];
   const paths = await listTrackedSourceFiles(canonicalSrc, signal);
   assertNoCaseEquivalentPaths(paths);
   await assertNoSymlinkPath(dest, { leaf: "directory", allowMissing: true });
@@ -690,10 +716,13 @@ export async function copyTrackedWorkspace(src: string, dest: string, signal?: A
   const copyOne = async (item: (typeof sized)[number]): Promise<void> => {
     signal?.throwIfAborted();
     await assertNoSymlinkPath(item.input, { leaf: "file" });
-    await copyFileCowOrStream(item.input, item.destPath, item.size, {
+    const copy = (dest: string) => copyFileCowOrStream(item.input, dest, item.size, {
       skipMkdir: true,
       destVolumeHint,
     });
+    const record = owned.get(path.relative(canonicalDest, item.destPath).split(path.sep).join("/"));
+    if (record) await copyOwnedSlotFile(item.destPath, record, copy, copied);
+    else await copy(item.destPath);
   };
 
   if (process.platform === "darwin") {
@@ -703,6 +732,10 @@ export async function copyTrackedWorkspace(src: string, dest: string, signal?: A
     await runBoundedParallel(cowItems, DARWIN_COW_CONCURRENCY, copyOne, signal);
   } else {
     await runBoundedParallel(sized, IO_CONCURRENCY, copyOne, signal);
+  }
+  if (copied.length) {
+    const stillOwned = new Map((await readOwnedSlotFiles(canonicalSrc)).map(r => [r.path, r.identity]));
+    await bindSlotWitnesses(canonicalDest, copied.filter(r => stillOwned.get(r.path) === owned.get(r.path)?.identity));
   }
   signal?.throwIfAborted();
 }
@@ -805,14 +838,224 @@ async function collectTrackedFilesStrict(rootDir: string, trackedSource: boolean
 
 type FileMove = { from: string; to: string };
 
+interface PublicationInput {
+  workspaceDir: string;
+  publishedSourceRev: string;
+  /** Omit when snapshotting a manual import directly from the active tree. */
+  expectedDisplacedSourceRev?: string;
+}
+
+// A two-lock publication must check the budget before SQL, then honor the
+// same decision after reacquiring the lock. Only this store issues receipts.
+interface HistoryAdmission {
+  readonly sourceRev: string;
+  readonly before: string;
+}
+
+// Reuse only paths proved identical across the live input and the target.
+// For a manual import, a file changed since the last publication must still
+// be retired even if the candidate exactly matches the captured live file.
+function planDisplacement(before: SourceSnapshotManifest, target: SourceSnapshotManifest,
+  published?: SourceSnapshotManifest) {
+  // Bytes alone cannot distinguish a retained author file from a managed version.
+  // Charge exactly the files we will move, including manual changes since publication.
+  const live = sourceFileViews(before);
+  const changed = new Set(listChangedSourceEntries(live, sourceFileViews(target)));
+  if (published && published !== before) {
+    for (const name of listChangedSourceEntries(live, sourceFileViews(published))) changed.add(name);
+  }
+  const unchanged = new Set<string>();
+  const files = before.files.filter(file => {
+    if (changed.has(file.path)) return true;
+    unchanged.add(file.path);
+    return false;
+  });
+  return {
+    unchanged,
+    bytes: files.reduce((sum, file) => sum + Math.max(4096, file.bytes), 0),
+    digest: sha256Hex(canonicalJson({ schemaVersion: 1, files })),
+  };
+}
+
+// Only paths created by this materialization can be retired. A new arrival
+// at an old staging name must never participate in recursive cleanup.
+type StageReceipts = Map<string, string>;
+
+function stageReceipt(st: import("node:fs").BigIntStats | undefined) {
+  return st?.isFile() && st.ino && st.nlink === 1n
+    ? [st.dev, st.ino, st.birthtimeNs, st.mtimeNs, st.size].join(":") : undefined;
+}
+
+function stageIdentity(file: string) {
+  return stageReceipt(lstatSync(file, { bigint: true, throwIfNoEntry: false }));
+}
+
+function recordStageFile(receipts: StageReceipts | undefined, file: string, managed?: SlotFileWitness[]) {
+  if (!receipts) return;
+  const st = lstatSync(file, { bigint: true });
+  if (managed && (!managed.length || slotFileIdentity(st) !== managed[0]!.identity)) {
+    throw new Error("Unowned staged texture retained at " + file);
+  }
+  const id = stageReceipt(st);
+  if (!id) throw new Error("Cannot identify staged file: " + file);
+  receipts.set(file, id);
+}
+
+function retireStageFile(receipts: StageReceipts, file: string) {
+  const id = receipts.get(file);
+  if (!id || id !== stageIdentity(file)) throw new Error("Unowned staged file retained at " + file);
+  // Transfer to a fresh private name FIRST. The receipt is checked on the
+  // object that actually moved. Never unlink the old, observable name.
+  const claimed = path.join(path.dirname(file), ".retire-" + randomUUID());
+  moveSlotExclusive(file, claimed);
+  receipts.delete(file);
+  if (stageIdentity(claimed) !== id) throw new Error("Staging conflict retained at " + claimed);
+  unlinkSync(claimed);
+}
+
+// Exercise the actual volume and helper before materialization or the first
+// live displacement. A missing binary or unsupported move must fail closed.
+async function checkStageTransfer(transaction: string, receipts: StageReceipts) {
+  const probe = path.join(transaction, "transfer-" + randomUUID());
+  const handle = await open(probe, fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | O_NOFOLLOW, 0o600);
+  try {
+    const id = stageReceipt(await handle.stat({ bigint: true }));
+    if (!id) throw new Error("Cannot attest restore transfer");
+    receipts.set(probe, id);
+  } finally { await handle.close(); }
+  retireStageFile(receipts, probe);
+}
+
+async function retireRestoreWork(transaction: string, receipts: StageReceipts) {
+  // Do not descend through replacements or sweep up unlisted notes, even in
+  // the original transaction. A moved subtree is already absent from work.
+  async function clean(dir: string): Promise<void> {
+    await assertNoSymlinkPath(dir, { leaf: "directory" });
+    for (const item of await readdir(dir, { withFileTypes: true })) {
+      const file = path.join(dir, item.name);
+      if (item.isDirectory()) await clean(file);
+      else if (item.isFile()) retireStageFile(receipts, file);
+      else throw new Error("Unexpected recovery entry " + file);
+    }
+    await rmdir(dir);
+  }
+  await clean(transaction);
+}
+
+// Forward and reverse installations get independent inodes. A failed write
+// stays in its own listed recovery root and cannot occupy the public name.
+async function installSlotCopy(from: string, to: string, witness: SlotFileWitness,
+  metadata: string, transferred: (installed: SlotFileWitness) => void): Promise<void> {
+  const scratch = await mkdtemp(path.join(metadata, "restore-"));
+  const ready = path.join(scratch, "work", witness.path);
+  await mkdir(path.dirname(ready), { recursive: true });
+  // Pin the new object before the last writer closes. The final write time
+  // can settle on close, and the public name can inherit a creation time.
+  // Neither boundary permits substituting a different object, even byte-for-byte.
+  let pin: Awaited<ReturnType<typeof openVerifiedRegularFile>> | undefined;
+  try {
+    let written: import("node:fs").BigIntStats;
+    const input = await openVerifiedRegularFile(from);
+    try {
+      const initial = await input.stat({ bigint: true });
+      if (slotFileIdentity(initial) !== witness.identity) throw new Error("Texture source identity changed");
+      const output = await open(ready, fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | O_NOFOLLOW, 0o644);
+      try {
+        const buffer = Buffer.allocUnsafe(256 * 1024);
+        let remaining = Number(initial.size);
+        while (remaining > 0) {
+          const { bytesRead } = await input.read(buffer, 0, Math.min(buffer.length, remaining), null);
+          if (!bytesRead) throw new Error("Source changed during exclusive texture copy");
+          await output.writeFile(buffer.subarray(0, bytesRead));
+          remaining -= bytesRead;
+        }
+        written = await output.stat({ bigint: true });
+        const identity = slotFileIdentity(written);
+        if (!identity || written.size !== initial.size || written.nlink !== 1n ||
+            slotFileIdentity(await input.stat({ bigint: true })) !== witness.identity) {
+          throw new Error("Incomplete or changed texture copy");
+        }
+        pin = await openVerifiedRegularFile(ready);
+        if (slotFileIdentity(await pin.stat({ bigint: true })) !== identity) throw new Error("Texture copy replaced");
+      } finally { await output.close(); }
+    } finally { await input.close(); }
+
+    const before = await pin.stat({ bigint: true });
+    if (before.dev !== written.dev || before.ino !== written.ino || before.birthtimeNs !== written.birthtimeNs ||
+        before.size !== written.size || before.nlink !== 1n) throw new Error("Texture changed at writer close");
+    const identity = slotFileIdentity(before);
+    const actual = await hashRegularFileStreamingNoFollow(ready);
+    await assertNoSymlinkPath(path.dirname(to), { leaf: "directory" });
+    const copy = lstatSync(ready, { bigint: true });
+    if (!identity || actual.sha256Hex !== witness.hash || copy.nlink !== 1n || slotFileIdentity(copy) !== identity ||
+        slotFileIdentity(lstatSync(from, { bigint: true })) !== witness.identity) {
+      throw new Error("Texture changed before publication");
+    }
+    // Register the exact post-move witness even if the helper reported an
+    // error after moving. Otherwise rollback sees the occupied public name.
+    let moved = false;
+    try {
+      moveSlotExclusive(ready, to);
+    } finally {
+      const held = fstatSync(pin.fd, { bigint: true });
+      const live = lstatSync(to, { bigint: true, throwIfNoEntry: false });
+      const installed = slotFileIdentity(held);
+      if (installed && live && held.dev === before.dev && held.ino === before.ino &&
+          held.mtimeNs === before.mtimeNs && held.size === before.size && live.size === held.size &&
+          slotFileIdentity(live) === installed) {
+        moved = true;
+        transferred({ ...witness, identity: installed });
+        if (live.nlink !== 1n || held.nlink !== 1n) throw new Error("Unexpected link to installed texture");
+      }
+    }
+    if (!moved) throw new Error("Published texture replaced");
+  } finally { await pin?.close(); }
+  // A writer may have recreated ready. Never unlink such a replacement.
+  try {
+    for (let dir = path.dirname(ready); dir !== metadata; dir = path.dirname(dir)) await rmdir(dir);
+  } catch (cause) {
+    throw new Error("Texture conflict retained at " + scratch, { cause });
+  }
+}
+
+// Never replace a concurrent save. Rollback copies leave the original named
+// in the backup for editors still holding its inode open.
+async function installIntoEmptyPath(from: string, to: string, metadata: string,
+  proofs: Map<string, SlotFileWitness>, published?: () => void, receipts?: StageReceipts): Promise<void> {
+  if ((await lstat(from)).isFile()) {
+    const proof = proofs.get(to);
+    if (proof) {
+      await installSlotCopy(from, to, proof, metadata, installed => {
+        // Reverse installs also need a valid receipt if cleanup later fails.
+        proofs.set(to, installed);
+        published?.();
+      });
+    } else {
+      await copyFile(from, to, fsConstants.COPYFILE_EXCL | fsConstants.COPYFILE_FICLONE);
+      published?.();
+    }
+    if (published) {
+      if (proof && slotFileIdentity(await lstat(from, { bigint: true })) !== proof.identity) {
+        throw new Error("Staged texture replaced during publication");
+      }
+      if (receipts) retireStageFile(receipts, from);
+      else await rm(from);
+    }
+  } else {
+    await renameWithWindowsRetry(from, to);
+    published?.();
+  }
+}
+
 /**
  * Prepare a reversible move list before modifying the live workspace. Keep directories containing
  * ignored descendants in place, so nested Git metadata and project metadata survive restoration.
  */
-async function prepareRestoreMoves(target: string, staged: string, backup: string): Promise<FileMove[]> {
+async function prepareRestoreMoves(target: string, staged: string, backup: string, unchanged: Set<string>) {
   const backups: FileMove[] = [];
   const installs: FileMove[] = [];
   const retained = new Set<string>();
+  let displacedBytes = 0;
 
   async function inspectExisting(dir: string, depth: number): Promise<boolean> {
     const firstBackup = backups.length;
@@ -826,6 +1069,14 @@ async function prepareRestoreMoves(target: string, staged: string, backup: strin
       const st = await lstat(full);
       if (!st.isFile() && !st.isDirectory()) {
         throw new SandboxViolationError(`Refusing to restore over symlink or special file: ${full}`);
+      }
+      if (st.isFile()) {
+        if (unchanged.has(path.relative(target, full).split(path.sep).join("/"))) {
+          retained.add(full);
+          keepDir = true;
+          continue;
+        }
+        displacedBytes += Math.max(4096, st.size);
       }
       if (st.isDirectory() && await inspectExisting(full, depth + 1)) {
         keepDir = true;
@@ -844,13 +1095,14 @@ async function prepareRestoreMoves(target: string, staged: string, backup: strin
 
   async function inspectReplacement(dir: string): Promise<void> {
     for (const entry of await readdir(dir, { withFileTypes: true })) {
+      if (dir === staged && entry.name === ".pressmake") continue; // Private custody is rebound after installing the staged files.
       const from = path.join(dir, entry.name);
       const to = path.join(target, path.relative(staged, from));
       if (!retained.has(to)) {
         installs.push({ from, to });
       } else if (entry.isDirectory()) {
         await inspectReplacement(from);
-      } else {
+      } else if (!unchanged.has(path.relative(target, to).split(path.sep).join("/"))) {
         throw new SandboxViolationError(`Cannot replace directory containing ignored files: ${to}`);
       }
     }
@@ -859,7 +1111,7 @@ async function prepareRestoreMoves(target: string, staged: string, backup: strin
   await inspectExisting(target, 0);
   await inspectReplacement(staged);
   for (const move of backups) await mkdir(path.dirname(move.to), { recursive: true });
-  return [...backups, ...installs];
+  return { moves: [...backups, ...installs], displacedBytes };
 }
 
 /**
@@ -870,6 +1122,7 @@ async function prepareRestoreMoves(target: string, staged: string, backup: strin
  * - Sealing metadata lives outside user file trees (`sealed.json` / `source-manifest.json` siblings of `tree/` & `files/`)
  */
 export class LocalCasStore {
+  private readonly admissions = new WeakMap<HistoryAdmission, { metadata: string; bytes: number; destination?: string }>();
   readonly storeRoot: string;
   private canonicalStoreRoot?: string;
   readonly blobsDir: string;
@@ -1107,8 +1360,12 @@ export class LocalCasStore {
     return canonical;
   }
 
-  private async readWorkspaceSourceManifest(workspaceDir: string, signal?: AbortSignal): Promise<SourceSnapshotManifest> {
-    const relFiles = await listTrackedSourceFiles(workspaceDir, signal);
+  private async readWorkspaceSourceManifest(workspaceDir: string, signal?: AbortSignal,
+    includeDisplacedFiles = false): Promise<SourceSnapshotManifest> {
+    // An ignored file created inside a directory after the restore plan was made
+    // is user data too. Include it when verifying the actual displaced subtree.
+    const relFiles = includeDisplacedFiles ? await collectTrackedFilesStrict(workspaceDir, false, signal)
+      : await listTrackedSourceFiles(workspaceDir, signal);
     // Keep canonical path order and bound file descriptors while hashing the live tree.
     const files = await runBoundedParallel(
       relFiles,
@@ -1121,7 +1378,7 @@ export class LocalCasStore {
       },
       signal,
     );
-    return { schemaVersion: 1, files };
+    return { schemaVersion: 1, files, ...slotOwnershipFields(await readOwnedSlotFiles(workspaceDir), files) };
   }
 
   /** Computes the canonical sourceRev via streaming SHA-256. */
@@ -1137,15 +1394,8 @@ export class LocalCasStore {
       return null;
     }
     const { manifest: expected } = await this.readSourceManifest(expectedSourceRev);
-    const previous = new Map(expected.files.map((entry) => [entry.path, entry]));
-    const changed: string[] = [];
-    for (const entry of active.files) {
-      const baseline = previous.get(entry.path);
-      if (baseline?.sha256Hex !== entry.sha256Hex || baseline.bytes !== entry.bytes) changed.push(entry.path);
-      previous.delete(entry.path);
-    }
-    for (const removed of previous.keys()) changed.push(removed);
-    return { changedFiles: changed.sort().slice(0, MAX_WORKSPACE_CONFLICT_FILES), changedFileCount: changed.length };
+    const changes = listChangedSourceEntries(sourceFileViews(expected), sourceFileViews(active));
+    return { changedFiles: changes.slice(0, MAX_WORKSPACE_CONFLICT_FILES), changedFileCount: changes.length };
   }
 
   /**
@@ -1167,7 +1417,7 @@ export class LocalCasStore {
    * Snapshots tracked workspace source files into an immutable content-addressed directory
    * keyed by `sourceRev` via streaming SHA-256 & streaming blob dedup (handles >64 MiB .glb/.blend cleanly!).
    */
-  async snapshotSource(workspaceDir: string, signal?: AbortSignal): Promise<{ sourceRev: string; fileCount: number }> {
+  async snapshotSource(workspaceDir: string, signal?: AbortSignal, publication?: PublicationInput): Promise<{ sourceRev: string; fileCount: number }> {
     const relFiles = await collectTrackedFilesStrict(workspaceDir, true, signal);
     assertNoCaseEquivalentPaths(relFiles);
     const index = await runBoundedParallel(
@@ -1192,7 +1442,17 @@ export class LocalCasStore {
       }
     }
 
-    const manifestObj: SourceSnapshotManifest = { schemaVersion: 1, files: index };
+    const manifestObj: SourceSnapshotManifest = { schemaVersion: 1, files: index, ...slotOwnershipFields(await readOwnedSlotFiles(workspaceDir), index) };
+    // Advisory rejection before writing candidate blobs or building. The
+    // publication lock always performs the authoritative second check.
+    if (publication) {
+      const { manifest: published } = await this.readSourceManifest(publication.publishedSourceRev);
+      const live = publication.expectedDisplacedSourceRev;
+      const before = !live ? manifestObj : live === publication.publishedSourceRev
+        ? published : (await this.readSourceManifest(live)).manifest;
+      const { bytes } = planDisplacement(before, manifestObj, published);
+      if (bytes) await checkHistoryCapacity(path.join(publication.workspaceDir, ".pressmake"), "workspace", bytes);
+    }
     const manifestBytes = Buffer.from(canonicalJson(manifestObj), "utf8");
     const sourceRev = sha256Hex(manifestBytes);
     const destDir = await this.checkStorePath(path.join(this.sourcesDir, sourceRev), "directory", true);
@@ -1321,7 +1581,7 @@ export class LocalCasStore {
     manifest: SourceSnapshotManifest,
     isBlobBacked: boolean,
   ): VerifiedSourceSnapshot {
-    const files = manifest.files.map((entry) => Object.freeze(entry));
+    const files = sourceFileViews(manifest).map((entry) => Object.freeze(entry));
     const byPath = new Map(files.map((entry) => [entry.path, entry]));
     return {
       files: Object.freeze(files),
@@ -1457,6 +1717,7 @@ export class LocalCasStore {
     target: string,
     signal?: AbortSignal,
     isBlobBackedHint?: boolean,
+    receipts?: StageReceipts,
   ): Promise<"cow" | "copy"> {
     signal?.throwIfAborted();
     const relPaths = manifest.files.map((entry) => entry.path);
@@ -1475,16 +1736,23 @@ export class LocalCasStore {
     const destVolumeHint = await probeDarwinVolumeHint(canonicalTarget);
 
     let mode: "cow" | "copy" = "copy";
+    const owned = new Map(manifest.ownedSlotVersions?.map(r => [r.path, r]));
+    const copied: SlotFileWitness[] = [];
     const copyEntry = async (entry: SourceSnapshotManifest["files"][number]): Promise<void> => {
       signal?.throwIfAborted();
       const dest = path.join(canonicalTarget, entry.path);
       const src = blobBacked
         ? (await this.checkBlobUnderSafeBlobsDir(safeBlobsDir!, entry.sha256Hex, verifiedShards)).blobPath
         : await this.checkStorePath(path.join(safeTreeDir!, entry.path), "file");
-      const entryMode = await copyFileCowOrStream(src, dest, entry.bytes, {
+      const copy = (file: string) => copyFileCowOrStream(src, file, entry.bytes, {
         skipMkdir: true,
         destVolumeHint,
       });
+      const record = owned.get(entry.path);
+      const entryWitness: SlotFileWitness[] = [];
+      const entryMode = record ? await copyOwnedSlotFile(dest, record, copy, entryWitness) : await copy(dest);
+      copied.push(...entryWitness);
+      recordStageFile(receipts, dest, record ? entryWitness : undefined);
       if (entryMode === "cow") mode = "cow";
     };
 
@@ -1497,7 +1765,31 @@ export class LocalCasStore {
       await runBoundedParallel(manifest.files, IO_CONCURRENCY, copyEntry, signal);
     }
     signal?.throwIfAborted();
+    await bindSlotWitnesses(canonicalTarget, copied);
+    if (copied.length) recordStageFile(receipts, path.join(canonicalTarget, ".pressmake", SLOT_CUSTODY_FILE));
     return mode;
+  }
+
+  private async displacementBytes(before: string, sourceRev: string) {
+    if (before === sourceRev) return 0;
+    const original = await this.readSourceManifest(before);
+    const target = await this.readSourceManifest(sourceRev);
+    return planDisplacement(original.manifest, target.manifest).bytes;
+  }
+
+  async preflightRollback(workspaceDir: string, before: string, sourceRev: string) {
+    const bytes = await this.displacementBytes(before, sourceRev);
+    if (bytes) await checkHistoryCapacity(path.join(workspaceDir, ".pressmake"), "workspace", bytes);
+  }
+
+  /** Caller holds the publication lock and has just verified the live source. */
+  async admitWorkspaceHistory(workspaceDir: string, before: string, sourceRev: string): Promise<HistoryAdmission> {
+    const metadata = path.join(await realpath(workspaceDir), ".pressmake");
+    const bytes = await this.displacementBytes(before, sourceRev);
+    const destination = bytes ? await previousFileDestination(metadata, "workspace", bytes) : undefined;
+    const receipt = Object.freeze({ before, sourceRev });
+    this.admissions.set(receipt, { metadata, bytes, ...(destination ? { destination } : {}) });
+    return receipt;
   }
 
   /** Stages and verifies the full replacement before moving any existing tracked files. */
@@ -1507,6 +1799,11 @@ export class LocalCasStore {
     options?: {
       beforeApply: () => Promise<void>;
       retainBackup?: boolean;
+      /** Expected source before publication, used to verify the bytes actually displaced. */
+      expectedDisplacedSourceRev?: string;
+      /** Last published source when the captured workspace contains manual edits. */
+      publishedSourceRev?: string;
+      admission?: HistoryAdmission;
       /** The caller has proved the two sealed manifests differ only in this file. */
       designConstraintsOnly?: true;
     },
@@ -1519,13 +1816,32 @@ export class LocalCasStore {
     const createdMetadata = await mkdir(metadata, { recursive: true });
     await assertNoSymlinkPath(metadata, { leaf: "directory" });
 
+    const receipts: StageReceipts | undefined = !options?.designConstraintsOnly &&
+      (manifest.ownedSlotVersions?.length || (await readOwnedSlotFiles(canonicalTarget)).length)
+      ? new Map() : undefined;
     const transaction = await mkdtemp(path.join(metadata, "restore-"));
     const staged = path.join(transaction, "work");
     const backup = path.join(transaction, "backup");
     const applied: FileMove[] = [];
+    const originals = new Map<string, SlotFileWitness>();
     let preserveBackup = false;
+    let failure: unknown;
+    let unsupported = false;
+    const relativeBackup = path.relative(canonicalTarget, backup).split(path.sep).join("/");
+    let retainedArchive: string | undefined;
+    let expectedBackup = options?.expectedDisplacedSourceRev;
+    let expectedConstraintsHash: string | undefined;
+    let displacedBytes = 0;
     try {
+      if (receipts) {
+        try { await checkStageTransfer(transaction, receipts); }
+        catch (cause) {
+          unsupported = true;
+          throw new Error("Exclusive texture transfer unavailable. Recovery files at " + transaction, { cause });
+        }
+      }
       await mkdir(staged);
+      let witnessed: SlotFileWitness[] = [];
       let moves: FileMove[];
       if (options?.designConstraintsOnly) {
         const entry = manifest.files.find((file) => file.path === "design-constraints.json");
@@ -1544,14 +1860,50 @@ export class LocalCasStore {
         }
         await mkdir(backup);
         const destination = path.join(canonicalTarget, entry.path);
-        moves = [
+        displacedBytes = Math.max(4096, (await lstat(destination)).size);
+        if (options.expectedDisplacedSourceRev) {
+          const { manifest: before } = await this.readSourceManifest(options.expectedDisplacedSourceRev);
+          expectedConstraintsHash = before.files.find((file) => file.path === entry.path)?.sha256Hex;
+          if (!expectedConstraintsHash) throw new Error("Missing original design constraints");
+        }
+        moves = expectedConstraintsHash === entry.sha256Hex ? [] : [
           { from: destination, to: path.join(backup, entry.path) },
           { from: replacement, to: destination },
         ];
       } else {
-        await this.materializeSource(sourceRev, manifest, staged);
+        await this.materializeSource(sourceRev, manifest, staged, undefined, undefined, receipts);
         await this.verifyWorkspaceMatchesSourceRev(staged, sourceRev);
-        moves = await prepareRestoreMoves(canonicalTarget, staged, backup);
+        witnessed = await readOwnedSlotFiles(staged);
+        // beforeApply validates every reused path, including in small projects.
+        let unchanged = new Set<string>();
+        if (expectedBackup && !options?.retainBackup) {
+          const { manifest: before } = await this.readSourceManifest(expectedBackup);
+          const prior = options?.publishedSourceRev && options.publishedSourceRev !== expectedBackup
+            ? (await this.readSourceManifest(options.publishedSourceRev)).manifest : undefined;
+          const plan = planDisplacement(before, manifest, prior);
+          unchanged = plan.unchanged;
+          witnessed = witnessed.filter(w => !unchanged.has(w.path));
+          expectedBackup = plan.digest;
+        }
+        ({ moves, displacedBytes } = await prepareRestoreMoves(canonicalTarget, staged, backup, unchanged));
+      }
+      const displaces = moves.some(move => move.to.startsWith(backup + path.sep));
+      let previous: string | undefined;
+      if (options?.admission) {
+        const receipt = options.admission;
+        const admitted = this.admissions.get(receipt);
+        this.admissions.delete(receipt);
+        if (!admitted || admitted.metadata !== metadata || receipt.sourceRev !== sourceRev ||
+            receipt.before !== options.expectedDisplacedSourceRev || admitted.bytes !== displacedBytes) {
+          throw new Error("Workspace changed after history admission. External edits remain in place.");
+        }
+        previous = admitted.destination;
+      } else if (displaces && displacedBytes && !options?.retainBackup) {
+        previous = await previousFileDestination(metadata, "workspace", displacedBytes);
+      }
+      const installed = new Map(witnessed.map(w => [path.join(canonicalTarget, w.path), w]));
+      if (displaces && !options?.designConstraintsOnly) {
+        for (const w of await readOwnedSlotFiles(canonicalTarget)) originals.set(path.join(canonicalTarget, w.path), w);
       }
       await options?.beforeApply();
       for (const move of moves) {
@@ -1565,30 +1917,105 @@ export class LocalCasStore {
         if (occupied) {
           throw new SandboxViolationError(`Restore destination already exists: ${move.to}`);
         }
-        await renameWithWindowsRetry(move.from, move.to);
-        applied.push(move);
+        if (move.from.startsWith(staged + path.sep)) {
+          await installIntoEmptyPath(move.from, move.to, metadata, installed, () => applied.push(move), receipts);
+        } else {
+          // Move the live inode intact, including any edit saved after verification.
+          // Assume it may have moved even if the filesystem reports an error.
+          preserveBackup = true;
+          await renameWithWindowsRetry(move.from, move.to);
+          applied.push(move);
+        }
       }
-      if (options?.retainBackup && moves.some((move) => move.to.startsWith(backup + path.sep))) {
+      await bindSlotWitnesses(canonicalTarget, [...installed.values()]);
+      // Keep the moves reversible until the entire installed generation verifies.
+      await this.verifyWorkspaceMatchesSourceRev(canonicalTarget, sourceRev);
+      if (displaces) {
+        // A matching digest classifies the receipt, never permission to unlink
+        // an editor's old inode. A failed archive move leaves the original
+        // restore transaction discoverable, even if the install succeeded.
         preserveBackup = true;
-        return path.relative(canonicalTarget, backup).split(path.sep).join("/");
+        if (options?.retainBackup) return relativeBackup;
+        if (expectedBackup) {
+          const conflict = expectedConstraintsHash !== undefined
+            ? (await hashRegularFileStreamingNoFollow(path.join(backup, "design-constraints.json"))).sha256Hex !== expectedConstraintsHash
+            : sha256Hex(canonicalJson(await this.readWorkspaceSourceManifest(backup, undefined, true))) !== expectedBackup;
+          if (conflict) return relativeBackup;
+        }
+        // Empty directories are outside the source manifest. Retain anything
+        // unexpectedly written there, without charging for an empty tree.
+        if (!previous) {
+          if (!expectedBackup || displacedBytes) return relativeBackup;
+          // Only remove empty directories. A concurrently created file must
+          // leave the transaction visible, even after the manifest check.
+          try {
+            const pruneEmpty = async (dir: string): Promise<void> => {
+              for (const item of await readdir(dir, { withFileTypes: true })) {
+                if (!item.isDirectory()) throw new Error("New file in displaced directory");
+                await pruneEmpty(path.join(dir, item.name));
+              }
+              await rmdir(dir);
+            };
+            await pruneEmpty(backup);
+          } catch { return relativeBackup; }
+          preserveBackup = false;
+          return;
+        }
+        try {
+          const displaced = moves.filter(move => move.to.startsWith(backup + path.sep));
+          const singleFile = receipts && displaced.length === 1 ? displaced[0]!.to : undefined;
+          const archive = await archiveWorkspaceBackup(backup, previous, singleFile);
+          if (!archive) return relativeBackup;
+          retainedArchive = path.relative(canonicalTarget, archive.path).split(path.sep).join("/");
+          preserveBackup = !!lstatSync(backup, { throwIfNoEntry: false });
+          if (archive.interrupted || preserveBackup) return retainedArchive;
+        } catch {
+          return retainedArchive ?? relativeBackup;
+        }
       }
     } catch (err) {
+      failure = err;
       const rollbackErrors: unknown[] = [];
       for (const move of applied.reverse()) {
         try {
-          await renameWithWindowsRetry(move.to, move.from);
+          // Keep any already-installed replacement moved back into staging: an
+          // external writer may have saved new bytes there before the failure.
+          await assertNoSymlinkPath(path.dirname(move.from), { leaf: "directory" });
+          await assertNoSymlinkPath(move.to);
+          if (move.from.startsWith(staged + path.sep)) {
+            preserveBackup = true;
+            // Cleanup may have failed after publication. Never overwrite a
+            // remaining staged file or an editor's replacement during rollback.
+            const retained = lstatSync(move.from, { throwIfNoEntry: false })
+              ? path.join(await mkdtemp(path.join(transaction, "conflict-")), "installed") : move.from;
+            if (receipts && (await lstat(move.to)).isFile()) moveSlotExclusive(move.to, retained);
+            else await renameWithWindowsRetry(move.to, retained);
+          } else {
+            await installIntoEmptyPath(move.to, move.from, metadata, originals);
+          }
         } catch (rollbackError) {
           rollbackErrors.push(rollbackError);
         }
+      }
+      if (applied.length && originals.size) {
+        try { await bindSlotWitnesses(canonicalTarget, [...originals.values()]); }
+        catch (rollbackError) { rollbackErrors.push(rollbackError); }
       }
       if (rollbackErrors.length) {
         preserveBackup = true;
         throw new AggregateError([err, ...rollbackErrors], `Restore interrupted. Workspace backup retained at ${backup}`);
       }
+      if (preserveBackup) throw new Error(`Restore interrupted. Files retained at ${transaction}`, { cause: err });
       throw err;
     } finally {
-      if (!preserveBackup) {
-        await rm(transaction, { recursive: true, force: true }).catch(() => {});
+      if (!preserveBackup && !unsupported) {
+        if (receipts) {
+          try { await retireRestoreWork(transaction, receipts); }
+          catch (cleanupError) {
+            if (failure) throw new AggregateError([failure, cleanupError], "Restore conflict retained at " + transaction);
+            return path.posix.dirname(relativeBackup);
+          }
+        } else await rm(transaction, { recursive: true, force: true }).catch(() => {});
         if (createdMetadata) await rmdir(createdMetadata).catch(() => {});
       }
     }

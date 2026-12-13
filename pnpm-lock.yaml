@@ -313,6 +313,9 @@ importers:
 
   packages/protocol:
     dependencies:
+      acorn:
+        specifier: ^8.19.2
+        version: 8.19.2
       zod:
         specifier: ^3.24.2
         version: 3.25.76
@@ -343,6 +346,12 @@ importers:
       '@pressmake/three-runtime':
         specifier: workspace:*
         version: link:../three-runtime
+      acorn:
+        specifier: ^8.19.2
+        version: 8.19.2
+      acorn-walk:
+        specifier: ^8.3.5
+        version: 8.3.5
       esbuild:
         specifier: ^0.25.12
         version: 0.25.12
@@ -1460,6 +1469,15 @@ packages:
   abbrev@4.0.0:
     resolution: {integrity: sha512-a1wflyaL0tHtJSmLSOVybYhy22vRih4eduhhrkcjgrWGnRfrZtovJ2FRjxuTtkkj47O/baf0R86QU5OuYpz8fA==}
     engines: {node: ^20.17.0 || >=22.9.0}
+
+  acorn-walk@8.3.5:
+    resolution: {integrity: sha512-HEHNfbars9v4pgpW6SO1KSPkfoS0xVOM/9UzkJltjlsHZmJasxg8aXkuZa7SMf8vKGIBhpUsPluQSqhJFCqebw==}
+    engines: {node: '>=0.4.0'}
+
+  acorn@8.19.2:
+    resolution: {integrity: sha512-UlXz1bm+5jr58+6wbIbp2doUeFW8j+aQzLQjdP5o3jymYJ4GzQcYgqEKrMXG+4GSaQ3UB6pF6TmtxQwLmLq6gA==}
+    engines: {node: '>=0.4.0'}
+    hasBin: true
 
   agent-base@7.1.4:
     resolution: {integrity: sha512-MnA+YT8fwfJPgBx3m60MNqakm30XOkyIoH1y6huTQvC0PwZG7ki8NacLBcrPbNoo8vEZy7Jpuk7+jMO+CUovTQ==}
@@ -4019,6 +4037,12 @@ snapshots:
   '@xmldom/xmldom@0.8.15': {}
 
   abbrev@4.0.0: {}
+
+  acorn-walk@8.3.5:
+    dependencies:
+      acorn: 8.19.2
+
+  acorn@8.19.2: {}
 
   agent-base@7.1.4: {}
 

@@ -277,21 +277,32 @@ export async function submitAgentTurnOp(
     const milestoneCounter = { value: 0 };
     const lastGoodDigestRef = { value: null as string | null };
     const pendingPlaySessionActions = new Set<Promise<StudioPlaySessionActionResult>>();
-    const cleanupTurnPlaySessions = async () => {
-      playSessionLifetime.abort();
+    let playSessionCleanup: Promise<void> | undefined;
+    const drainTurnPlaySessions = async () => {
       await Promise.allSettled([...pendingPlaySessionActions, ...pendingCandidatePlaytests]);
       const ids = [...turnPlaySessionIds];
       turnPlaySessionIds.clear();
       const manager = host.getPlaySessionManager();
-      await Promise.allSettled(ids.map((id) => manager?.close({ sessionId: id })));
-      await Promise.allSettled(ids.map((id) => host.cleanupPlaySessionTmpDir(id)));
-      await Promise.allSettled([...host.playSessionTmpPendingCleanup]);
+      await Promise.allSettled(ids.map(async (id) => {
+        try {
+          await manager?.close({ sessionId: id });
+        } finally {
+          await host.cleanupPlaySessionTmpDir(id);
+        }
+      }));
+    };
+    const cleanupTurnPlaySessions = () => {
+      // Publish the shared drain before synchronous abort listeners can reenter.
+      // The turn's finally must join it even after it has claimed the session IDs.
+      playSessionCleanup ??= Promise.resolve().then(drainTurnPlaySessions);
+      playSessionLifetime.abort();
+      return playSessionCleanup;
     };
     const onAbortPlaySessions = () => {
       activeWatcher?.fence();
       if (activeLiveCandidateKey) host.discardInteractiveCandidate(activeLiveCandidateKey);
       if (turnToken && turnToken !== activeLiveCandidateKey) host.discardInteractiveCandidate(turnToken);
-      void cleanupTurnPlaySessions();
+      void cleanupTurnPlaySessions().catch(() => {}); // finally awaits the original promise.
     };
     abortController.signal.addEventListener("abort", onAbortPlaySessions, { once: true });
     const artwork = preparedPrompt && sealedConstraints && revisionMatches && casMatches

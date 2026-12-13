@@ -47,7 +47,10 @@ vi.mock("@pressmake/engine-godot-4", async (importOriginal) => ({
   launchGodotEditor: launchGodotEditorMock,
 }));
 vi.mock("electron", () => ({
-  app: { getPath: (name: string) => getAppPathMock(name) ?? os.tmpdir() },
+  app: {
+    getPath: (name: string) => getAppPathMock(name) ?? os.tmpdir(),
+    getPreferredSystemLanguages: () => ["fr-FR", "zh-CN"],
+  },
   dialog: { showSaveDialog: showSaveDialogMock, showOpenDialog: showOpenDialogMock },
   clipboard: { writeText: writeClipboardMock },
   shell: {
@@ -93,6 +96,9 @@ it.each([undefined, false, true])("reports offline verification only when enable
   try {
     const getDesktopInfo = handlers.get(IPC_CHANNELS.getDesktopInfo)!;
     const info = await getDesktopInfo({ sender, senderFrame: frame });
+    const readLanguage = handlers.get(IPC_CHANNELS.getSystemLanguage)!;
+    await expect(readLanguage({ sender, senderFrame: frame })).resolves.toBe("en-US");
+    await expect(readLanguage({ sender, senderFrame: { url: frame.url } })).rejects.toThrow(/non-main subframe/);
     if (offlineVerification) {
       expect(info).toHaveProperty("offlineVerification", true);
     } else {

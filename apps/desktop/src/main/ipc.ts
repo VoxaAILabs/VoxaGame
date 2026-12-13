@@ -213,6 +213,7 @@ import { CLOUD_SESSION_SECRET_KEY } from "./cloud-auth-manager.js";
 import type { DesktopGodotService } from "./godot-service.js";
 import { RecentProjectsStore, listAllProjects, type RecentProjectRecord } from "./recent-projects.js";
 import { registerCloudPublishIpc } from "./cloud-publish-ipc.js";
+import { systemUiLocale } from "../shared/ui-language.js";
 import type { StudioWorkerBridge } from "./worker-bridge.js";
 
 const StartDesktopDraftPreviewRequestSchema = StartDraftPreviewRequestSchema.omit({ frameAncestorsOrigin: true });
@@ -886,6 +887,8 @@ export function registerDesktopIpc(params: {
       return fn(event, ...args);
     });
   };
+
+  handle(IPC_CHANNELS.getSystemLanguage, () => systemUiLocale(app));
 
   handle(IPC_CHANNELS.getDesktopInfo, async (): Promise<DesktopInfo> => ({
     appVersion: typeof app.getVersion === "function" ? app.getVersion() : "0.1.0",

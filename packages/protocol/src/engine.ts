@@ -114,6 +114,8 @@ export interface EngineAdapter {
   scaffold(targetDir: string, skeletonId: string, projectName: string): Promise<void>;
   /** Optional controlled pre-edit migration/preparation hook invoked on the isolated candidate copy BEFORE edits & source snapshot. */
   prepareCandidateWorkspace?(workspaceDir: string): Promise<void>;
+  /** Verify a registered texture consumer against the sealed baseline or prepared candidate before adoption. */
+  verifyRasterSlotConsumer?(slotId: string, read: (file: string) => Promise<string | Uint8Array | null>, prepared: boolean): Promise<void>;
   validate(workspaceDir: string, limits: RunLimits): Promise<ValidationReport>;
   build(stagingDir: string, outDir: string, limits: RunLimits): Promise<BuiltArtifact>;
   /** Optional single-pass validate+build sharing one compiler invocation without weakening any schema/resolver/hash check. */

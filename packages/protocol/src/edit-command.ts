@@ -515,3 +515,13 @@ export const CreatorCheckpointResultSchema = z
   })
   .strict();
 export type CreatorCheckpointResult = z.infer<typeof CreatorCheckpointResultSchema>;
+
+/** A named point in project history. A draft has no inferred version number. */
+export interface CreatorCheckpointSummary {
+  checkpointId: string;
+  recordDigest: string;
+  label: string;
+  createdAt: string;
+  committedRevision: number | null;
+  status: "available" | "unchanged" | "invalid" | "revisionMismatch" | "sourceUnavailable" | "incompatible";
+}

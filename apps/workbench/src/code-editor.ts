@@ -315,6 +315,7 @@ export class CodeEditorController {
   private currentTheme: WorkbenchTheme;
   private currentLanguage: CodeLanguageId;
   private currentFilePath: string | null;
+  private documentOwner: string | undefined;
   private currentReadOnly: boolean;
   private suppressChange = false;
   private destroyed = false;
@@ -439,21 +440,23 @@ export class CodeEditorController {
   /**
    * Loads a new document (resets undo history when switching files) and updates syntax mode.
    */
-  setDocument(content: string, filePath?: string | null, opts?: { preserveHistory?: boolean }): void {
+  setDocument(content: string, filePath?: string | null, opts?: { preserveHistory?: boolean; owner?: string }): void {
     if (this.destroyed) return;
     const normalized = content.replace(/\r\n?/g, "\n");
     const nextFilePath = filePath !== undefined ? filePath : this.currentFilePath;
     const nextLang = detectCodeLanguage(nextFilePath);
     const fileChanged = nextFilePath !== this.currentFilePath;
+    const ownerChanged = this.documentOwner !== opts?.owner;
+    this.documentOwner = opts?.owner;
     this.currentFilePath = nextFilePath;
     this.currentLanguage = nextLang;
 
     const currentDoc = this.getValue();
-    if (!fileChanged && currentDoc === normalized) {
+    if (!ownerChanged && !fileChanged && currentDoc === normalized) {
       return;
     }
 
-    if (fileChanged && !opts?.preserveHistory) {
+    if (ownerChanged || (fileChanged && !opts?.preserveHistory)) {
       const nextState = EditorState.create({
         doc: normalized,
         extensions: this.buildExtensions(this.placeholderText),

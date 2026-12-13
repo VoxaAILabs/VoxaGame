@@ -1,3 +1,4 @@
+import { createStageDirectEditBridge } from "@pressmake/game-sdk";
 import type { LiveArtRecipeDescriptor, LiveArtRecipePatchResponse } from "@pressmake/three-runtime/live-art-recipe";
 import type { Run, Tuning } from "./state.ts";
 import { RIDER_STOPS } from "./stack.ts";
@@ -41,39 +42,6 @@ const PICK_HIT_PADDING = 0.018;
 
 function isLocalPreviewBridgeHost(hostname: string): boolean {
   return hostname === "127.0.0.1" || hostname === "[::1]" || hostname === "localhost";
-}
-
-function snapToStepGrid(value: number, min: number | undefined, max: number | undefined, step: number | undefined): number {
-  let clamped = value;
-  if (typeof min === "number") clamped = Math.max(min, clamped);
-  if (typeof max === "number") clamped = Math.min(max, clamped);
-  if (typeof step === "number" && Number.isFinite(step) && step > 0) {
-    const origin = typeof min === "number" ? min : 0;
-    const steps = Math.round((clamped - origin) / step);
-    clamped = Number((origin + steps * step).toFixed(6));
-    if (typeof min === "number") clamped = Math.max(min, clamped);
-    if (typeof max === "number") clamped = Math.min(max, clamped);
-  }
-  return clamped;
-}
-
-function sanitizeWhitelistedTuningPatch(
-  rawPatch: unknown,
-  specs: readonly TuningSpecLike[],
-): Partial<Tuning> {
-  if (!rawPatch || typeof rawPatch !== "object" || Array.isArray(rawPatch)) return {};
-  const specByKey = new Map(specs.map((s) => [s.key, s]));
-  const out: Record<string, number | boolean> = {};
-  for (const [key, value] of Object.entries(rawPatch as Record<string, unknown>)) {
-    const spec = specByKey.get(key);
-    if (!spec) continue;
-    if (spec.type === "boolean") {
-      if (typeof value === "boolean") out[key] = value;
-    } else if (spec.type === "number" && typeof value === "number" && Number.isFinite(value)) {
-      out[key] = snapToStepGrid(value, spec.min, spec.max, spec.step);
-    }
-  }
-  return out as Partial<Tuning>;
 }
 
 function hitTestObjectRefs(objects: ReadonlyArray<ObjectRef | LiveArtRecipeDescriptor>, normX: number, normY: number): ObjectRef | null {
@@ -136,16 +104,23 @@ export function initDormantPreviewBridge(deps: BridgeControllerDeps): () => void
 
   const cleanup = () => {
     disposed = true;
+    tuning.dispose();
     window.removeEventListener("message", onWindowMessage);
     window.removeEventListener("pagehide", cleanup);
     stopPort();
   };
 
-  const pushProjection = () => {
-    if (!activePort || disposed) return;
-    if (deps.isReady && !deps.isReady()) return;
+  const tuning = createStageDirectEditBridge({
+    getObjects: () => [],
+    applyInitialEditableDocument: false,
+    tuningSpecs: deps.specs,
+    getTuning: () => ({ ...deps.getTuning() }),
+    onLiveTuningPatch: patch => deps.applyTuningPatch(patch as Partial<Tuning>),
+  });
+  const projection = () => {
     const s = deps.getRun();
-    activePort.postMessage({
+    return {
+      appliedRevision: tuning.getAppliedRevision(),
       type: "pm:bridge:projection",
       protocolVersion: 1,
       phase: s.phase,
@@ -161,7 +136,11 @@ export function initDormantPreviewBridge(deps: BridgeControllerDeps): () => void
       selectedObjectId,
       viewport: { cssWidth: window.innerWidth, cssHeight: window.innerHeight, dpr: window.devicePixelRatio || 1 },
       objects: deps.projectObjects(),
-    });
+    };
+  };
+  const pushProjection = () => {
+    if (!activePort || disposed || (deps.isReady && !deps.isReady())) return;
+    activePort.postMessage(projection());
   };
 
   const handlePortMessage = (ev: MessageEvent) => {
@@ -170,20 +149,8 @@ export function initDormantPreviewBridge(deps: BridgeControllerDeps): () => void
     if (!msg || typeof msg !== "object") return;
     const reqId = typeof msg.reqId === "string" ? msg.reqId : undefined;
 
-    if (msg.type === "pm:bridge:tune") {
-      const sanitized = sanitizeWhitelistedTuningPatch(msg.patch, deps.specs);
-      const appliedKeys = Object.keys(sanitized);
-      if (appliedKeys.length > 0) {
-        deps.applyTuningPatch(sanitized);
-      }
-      activePort.postMessage({
-        type: "pm:bridge:tuned",
-        reqId,
-        appliedKeys,
-        tuning: { ...deps.getTuning() },
-      });
-      pushProjection();
-    } else if (msg.type === "pm:bridge:patch_object") {
+    if (tuning.handleTuningMessage(msg, activePort, projection)) return;
+    if (msg.type === "pm:bridge:patch_object") {
       const objectId = typeof msg.objectId === "string" ? msg.objectId : "";
       const documentRevision =
         typeof msg.documentRevision === "number" && Number.isSafeInteger(msg.documentRevision) && msg.documentRevision >= 0
@@ -301,7 +268,7 @@ export function initDormantPreviewBridge(deps: BridgeControllerDeps): () => void
     stopPort();
     const port = ev.ports[0]!;
     activePort = port;
-    port.onmessage = handlePortMessage;
+    port.onmessage = ev => { if (activePort === port) handlePortMessage(ev); };
     port.start();
     port.postMessage({
       type: "pm:bridge:ready",
@@ -310,6 +277,7 @@ export function initDormantPreviewBridge(deps: BridgeControllerDeps): () => void
       sceneId: deps.getRun().sceneId,
       seed: deps.getRun().seed,
       phase: deps.getRun().phase,
+      tuningReadback: true,
       tuning: { ...deps.getTuning() },
     });
     pushProjection();

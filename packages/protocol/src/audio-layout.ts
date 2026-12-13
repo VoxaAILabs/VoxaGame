@@ -4,6 +4,34 @@ type Timing = { sampleRate: number; durationSec: number };
 type AudioInfo = Timing & { mediaType: AudioAssetMediaType };
 export type DecodedAudioPayload = AudioInfo & { bytes: Buffer };
 
+/** Short, frame-aligned mono/stereo PCM. Both event intake and build capture
+ * must agree on which RIFF files are audio data. A suffix is not a proof. */
+export function isPcm16EventWav(bytes: Buffer): boolean {
+  if (bytes.length < 44 || bytes.toString("latin1", 0, 4) !== "RIFF" ||
+    bytes.toString("latin1", 8, 12) !== "WAVE" || bytes.readUInt32LE(4) + 8 !== bytes.length) return false;
+  let frame = 0, rate = 0, length = 0;
+  for (let i = 12; i < bytes.length;) {
+    const start = i + 8;
+    if (start > bytes.length) return false;
+    const type = bytes.toString("latin1", i, i + 4);
+    const size = bytes.readUInt32LE(i + 4);
+    i = start + size + (size % 2);
+    if (i > bytes.length) return false;
+    if (type === "fmt ") {
+      if (frame || size < 16 || bytes.readUInt16LE(start) !== 1 || bytes.readUInt16LE(start + 14) !== 16) return false;
+      frame = 2 * bytes.readUInt16LE(start + 2);
+      rate = bytes.readUInt32LE(start + 4);
+      if (![2, 4].includes(frame) || rate < 8000 || rate > 96000 ||
+        bytes.readUInt32LE(start + 8) !== rate * frame || bytes.readUInt16LE(start + 12) !== frame) return false;
+    }
+    if (type === "data") {
+      if (length || !frame || !size || size % frame || size > rate * frame * 8) return false;
+      length = size;
+    }
+  }
+  return length > 0;
+}
+
 function readWaveTiming(bytes: Buffer): Timing | undefined {
   if (bytes.length < 44 || bytes.toString("latin1", 0, 4) !== "RIFF" || bytes.toString("latin1", 8, 12) !== "WAVE") {
     return undefined;

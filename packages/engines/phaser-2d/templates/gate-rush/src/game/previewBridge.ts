@@ -180,16 +180,7 @@ export function initDormantPreviewBridge(deps: BridgeControllerDeps): () => void
           const reqId = typeof msg.reqId === "string" ? msg.reqId : undefined;
           const withReq = reqId ? { reqId } : {};
 
-          if (msg.type === "pm:bridge:tune") {
-            const tuned = bridge.applyTuningPatch((msg.patch ?? {}) as Record<string, unknown>);
-            port.postMessage({
-              type: "pm:bridge:tuned",
-              ...withReq,
-              appliedKeys: tuned.appliedKeys,
-              tuning: tuned.tuning,
-            });
-            return;
-          }
+          if (bridge.handleTuningMessage(msg, port)) return;
           if (msg.type === "pm:bridge:patch_object") {
             const objectId = typeof msg.objectId === "string" ? msg.objectId : "";
             const resPatch = bridge.applyObjectPatch(objectId, (msg.patch ?? {}) as Record<string, unknown>);
@@ -307,6 +298,7 @@ export function initDormantPreviewBridge(deps: BridgeControllerDeps): () => void
             seed: deps.sim.state.seed,
             phase: deps.sim.state.phase,
             pointEditFrame: true,
+            tuningReadback: true,
             tuning: deps.sim.getTuning(),
           });
           emitProjection(true);

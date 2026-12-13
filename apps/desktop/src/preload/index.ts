@@ -1,11 +1,29 @@
 import { contextBridge, ipcRenderer } from "electron";
+import { startupMessage } from "../shared/ui-language.js";
 import {
   CLOUD_IPC_CHANNELS,
   IPC_CHANNELS,
+  WORKBENCH_ORIGIN,
   type CloudRemixImportProgressEvent,
   type CloudUploadProgressEvent,
   type PressMakeCloudDesktopBridgePhase2Complete,
 } from "../shared/ipc-contract.js";
+
+// The startup document precedes IPC registration. Read its own origin's
+// preference before the first paint, without starting the workbench.
+if (location.href === WORKBENCH_ORIGIN + "/startup.html") {
+  window.addEventListener("DOMContentLoaded", () => {
+    let language = document.documentElement.lang || navigator.language;
+    try {
+      const saved = localStorage.getItem("pressmake.locale");
+      if (saved === "zh-CN" || saved === "en-US") language = saved;
+    } catch { /* Sandboxed storage can be disabled. */ }
+    const copy = startupMessage(language);
+    document.documentElement.lang = copy.lang;
+    const status = document.querySelector('[role="status"]');
+    if (status) status.textContent = copy.waiting;
+  }, { once: true });
+}
 
 /**
  * Hardened sandboxed preload bridge for Press Make Workbench (`pressmake://workbench`).
@@ -15,6 +33,7 @@ import {
  */
 const api = {
   getDesktopInfo: () => ipcRenderer.invoke(IPC_CHANNELS.getDesktopInfo),
+  getSystemLanguage: () => ipcRenderer.invoke(IPC_CHANNELS.getSystemLanguage),
   getHostStatus: () => ipcRenderer.invoke(IPC_CHANNELS.getHostStatus),
   getProjectState: () => ipcRenderer.invoke(IPC_CHANNELS.getProjectState),
   createManagedProject: (req?: unknown) =>

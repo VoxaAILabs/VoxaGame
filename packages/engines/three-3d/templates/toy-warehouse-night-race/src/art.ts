@@ -130,11 +130,13 @@ export function kartModel() {
   return g;
 }
 
-function makeToy(labelText:string,color:string) {
+function makeToy(labelText:string,color:string,size?:readonly [number,number,number]) {
   const g=new T.Group();
   const painted=metal(color,0.55);
-  rounded(g,painted,0,1.15,0,3.1,2.3,2.55,0.22);
-  part(g,panel(2.55,1.48),label(labelText,"#f1dca5","#243448","WIND-UP  /  TOYS"),0,1.19,1.281);
+  const [width,height,depth]=size??[3.1,2.3,2.55];
+  rounded(g,painted,0,height/2,0,width,height,depth,0.22);
+  const face=size?new T.PlaneGeometry(width*.82,height*.64):panel(2.55,1.48);
+  part(g,face,label(labelText,"#f1dca5","#243448","WIND-UP  /  TOYS"),0,size?height*.52:1.19,size?depth/2+.006:1.281);
   return g;
 }
 
@@ -190,18 +192,46 @@ function rack() {
   const g=new T.Group();
   const beam=metal("#41687c");
   const shelfRail=metal("#b97738");
+  const shelfDeck=lowCore?metal("#ffffff"):navy;
+  const shelfDepth=3.13;
+  if(lowCore){
+    // Paint the edge of the shelf itself, where the full rack has a separate rail.
+    const pigments=[navy.color,shelfRail.color].flatMap(color=>{
+      const hex=color.getHex(T.SRGBColorSpace);
+      return [hex>>16,(hex>>8)&255,hex&255,255];
+    });
+    const paint=new T.DataTexture(new Uint8Array(pigments),2,1);
+    paint.colorSpace=T.SRGBColorSpace;
+    paint.needsUpdate=true;
+    shelfDeck.map=paint;
+  }
   for(const x of [-3.2,3.2]) for(const z of [-1.44,1.44]){
     rounded(g,beam,x,3.45,z,.19,6.9,.21,.035);
     rounded(g,ivory,x,.13,z,.31,.26,.34,.05);
   }
   for(const y of [.38,2.7,5.0]){
-    rounded(g,navy,0,y,0,6.6,.22,3.13,.055);
+    const deck=rounded(g,shelfDeck,0,y,0,6.6,.22,shelfDepth,.055);
+    if(lowCore){
+      const {position,uv}=deck.geometry.attributes;
+      for(let i=0;i<position.count;i++) uv.setXY(i,position.getZ(i)>shelfDepth/2-.005?.75:.25,.5);
+      continue;
+    }
     rounded(g,shelfRail,0,y,1.56,6.66,.21,.13,.03);
     for(const [x,box] of [[-1.58,makeToy("BLOCKS","#615d97")],[1.58,makeToy("SPRINT","#c87d48")]] as const){
       box.position.set(x,y+.11,0); box.scale.set(.83,.81,.95); g.add(box);
     }
   }
   return g;
+}
+
+function lowCoreStock() {
+  const stock=new T.Group();
+  const blocks=makeToy("BLOCKS","#615d97",[3.1,1.1,2.4]);
+  blocks.position.set(-1.38,2.81,-.10);
+  const sprint=makeToy("SPRINT","#c87d48",[1.72,2.12,1.95]);
+  sprint.position.set(1.47,.49,.10);
+  stock.add(blocks,sprint);
+  return stock;
 }
 
 export function floorTexture() {
@@ -261,19 +291,22 @@ export function warehouse(scene:T.Scene,seed:number) {
   const fillA=new T.PointLight("#a6ceff",68,39,1.6); fillA.position.set(32,8,19); g.add(fillA);
   const fillB=new T.PointLight("#ffd495",104,57,1.6); fillB.position.set(-5,9,25); g.add(fillB);
   const storage=batchStatic(rack());
+  const storagePoints=[
+    {x:8,z:23,yaw:0,stocked:true},{x:17,z:23,yaw:0,stocked:true},{x:-4,z:23,yaw:0},{x:-15,z:23,yaw:0},
+    {x:33,z:3,yaw:1.57,stocked:true},{x:33,z:-6,yaw:1.57},{x:31,z:-17,yaw:1.57},
+    {x:2,z:-26,yaw:3.14,stocked:true},{x:11,z:-26,yaw:3.14},{x:-42,z:-13,yaw:1.57},
+    {x:-42,z:-4,yaw:1.57,stocked:true},{x:-67,z:6,yaw:-1.57},{x:60,z:13,yaw:1.57},
+    {x:60,z:4,yaw:1.57},{x:60,z:-5,yaw:1.57},{x:17,z:46,yaw:3.14,stocked:true},{x:-7,z:46,yaw:3.14},
+  ];
   createKitbashDressing(scene,{
-    look:"stylized-cel",style:"custom",seed,prefabs:{storage,robot:batchStatic(robot())},
+    look:"stylized-cel",style:"custom",seed,
+    prefabs:{storage,robot:batchStatic(robot()),...(lowCore?{stock:lowCoreStock()}:{})},
     sampleHeight:()=>-.09,distantSkyline:false,useInstancing:true,
     ...(lowCore ? { castShadow: false, outline: false } : {}),
     zones:[
-      {kind:"points",prefabs:["storage"],points:[
-        {x:8,z:23,yaw:0},{x:17,z:23,yaw:0},{x:-4,z:23,yaw:0},{x:-15,z:23,yaw:0},
-        {x:33,z:3,yaw:1.57},{x:33,z:-6,yaw:1.57},{x:31,z:-17,yaw:1.57},
-        {x:2,z:-26,yaw:3.14},{x:11,z:-26,yaw:3.14},{x:-42,z:-13,yaw:1.57},
-        {x:-42,z:-4,yaw:1.57},{x:-67,z:6,yaw:-1.57},{x:60,z:13,yaw:1.57},
-        {x:60,z:4,yaw:1.57},{x:60,z:-5,yaw:1.57},{x:17,z:46,yaw:3.14},{x:-7,z:46,yaw:3.14},
-      ]},
+      {kind:"points",prefabs:["storage"],points:storagePoints},
       {kind:"points",prefabs:["robot"],points:[{x:30,z:17,yaw:.75,scale:1.46},{x:-41,z:12,yaw:-.7,scale:1.25}]},
+      ...(lowCore?[{kind:"points" as const,prefabs:["stock"],points:storagePoints.filter(point=>point.stocked)}]:[]),
     ],
   });
   const finish=new T.Group(); finish.name="Start finish arch"; g.add(finish);

@@ -194,6 +194,7 @@ export {
   type SynthCueId,
   type SynthCueOptions,
 } from "./audio-director.js";
+export { bindAudioEvent } from "./audio-event.js";
 
 export {
   CameraShake2D,

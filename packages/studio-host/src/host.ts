@@ -12,6 +12,7 @@ import {
   type BuiltArtifact,
   type ChatHistoryItem,
   type CreatorCheckpointResult,
+  type CreatorCheckpointSummary,
   type CreatorSessionSnapshot,
   type DispatchEditCommandResponse,
   type EditCommand,
@@ -41,6 +42,7 @@ import {
   sanitizeCreatorDisplayText,
   sanitizeVisibleErrorMessage,
   saveProjectCustomSkill,
+  workspaceRecoveryInventory,
   type AmbientCgSearchResult,
   type CasPruneResult,
   type CasStorageUsage,
@@ -105,6 +107,7 @@ import {
   verifyCheckpointAssetBindings,
   type HostCreatorSessionBridge,
 } from "./session/host-session-ops.js";
+import { listCreatorCheckpointsOp, restoreCreatorCheckpointOp } from "./session/named-checkpoints.js";
 import { buildUnavailableCreatorSessionSnapshot, runPostCommitDraftHandoff } from "./session/post-commit-draft-handoff.js";
 import { createEnginePluginRegistry, type EnginePluginRegistry } from "./engine-plugins.js";
 import {
@@ -180,6 +183,8 @@ import {
   type CompactChatSessionResult,
   type ConvertBlendToGlbRequest,
   type CreateCreatorCheckpointRequest,
+  type ListCreatorCheckpointsRequest,
+  type RestoreCreatorCheckpointRequest,
   type CreateProjectRequest,
   type CreateStatefulShareBundleRequest,
   type CreateStatefulShareBundleResult,
@@ -210,6 +215,7 @@ import {
   type GenerateTtsAssetRequest,
   type GetChatHistoryRequest,
   type GetCreatorSessionStateRequest,
+  GetProjectStorageStatsRequestSchema,
   type GetProjectStorageStatsRequest,
   type GetRevisionEvidenceRequest,
   type GetRevisionSummaryRequest,
@@ -422,6 +428,7 @@ export type {
  * - Narrow encrypted SecretStore boundary (settings never read raw API keys)
  */
 type InteractiveCandidate = BuiltInteractiveCandidate & {
+  attemptId: string;
   ctx: OpenProjectSession;
   id: string;
   turnToken: string;
@@ -478,7 +485,7 @@ export class StudioHost {
   private readonly prepareTelemetryStore: PrepareOriginalTelemetryStore;
   private readonly prepareTelemetryCleanupFn?: (tmpRoot: string) => Promise<void>;
   private readonly playSessionTmpDirs = new Map<string, string>();
-  private readonly playSessionTmpPendingCleanup = new Set<Promise<void>>();
+  private readonly playSessionTmpPendingCleanup = new Map<string, Promise<void>>();
   private readonly simulateGame?: StudioHostOptions["simulateGame"];
   private readonly codingSessionFactory?: StudioHostOptions["codingSessionFactory"];
   private readonly mediaProviderFactory?: StudioHostOptions["mediaProviderFactory"];
@@ -649,6 +656,7 @@ export class StudioHost {
       getPlaySessionBuildsInFlight: () => this.playSessionBuildsInFlight,
       setPlaySessionBuildsInFlight: (value) => { this.playSessionBuildsInFlight = value; },
       cleanupPlaySessionTmpDir: (sessionId) => this.cleanupPlaySessionTmpDir(sessionId),
+      revokePlaySessionCandidate: (tmpDir) => this.revokePlaySessionCandidate(tmpDir),
       closeAllPlaySessions: () => this.closeAllPlaySessions(),
       handlePlaySessionAction: (params, turnContext) =>
         this.handlePlaySessionAction(params, turnContext),
@@ -720,6 +728,7 @@ export class StudioHost {
       getMediaContext: () => this.activeMediaContext,
       submitTuningSave: (req) => this.submitTuningSave(req),
       promoteDocumentToRevision: async ({ ctx, session, documentRevision, tuningPatch, editableDocument, turnToken }) => {
+        const audioReceipts = session.getAudioReceipts();
         const proj = ctx.ledger.getProject(ctx.project.projectId);
         if (!proj) throw new Error("Project missing from ledger");
         const expectedRevision = proj.pointers.previewRev ?? 0;
@@ -733,6 +742,7 @@ export class StudioHost {
             ctx,
             baselineSourceRev,
             slots: editableDocument?.assetSlots ?? [],
+            audioReceipts,
             uiSkinDescriptors: editableDocument?.uiSkinDescriptors,
             mediaContext: this.activeMediaContext,
           });
@@ -1286,10 +1296,14 @@ export class StudioHost {
         const ctx = this.activeProject;
         this.activeCreatorSession = await openHostCreatorSession({
           ...creatorIdentity,
+          history: ctx,
           workspaceDir: opened.canonicalWorkspaceDir,
           projectSessionEpoch: epoch,
           syncWorkspaceConfig: false,
+          readCommittedBase: () => this.resolveCurrentSourceRev(ctx),
           mediaContext: this.activeMediaContext,
+          isOriginalRevisionGeneration: (revision, sourceRev, casVersion) =>
+            this.isOriginalRevisionGeneration(ctx, revision, sourceRev, casVersion),
           acquireArchiveLease: () => {
             const lease = ctx.ledger.acquireMaintenanceLease(ctx.project.projectId);
             return () => this.safeReleaseMaintenanceLease(ctx, lease.leaseId);
@@ -1544,6 +1558,7 @@ export class StudioHost {
       needsRepair: ctx.needsRepair,
       ...(ctx.repairReason ? { repairReason: ctx.repairReason } : {}),
       ...(ctx.workspaceBackupDir ? { workspaceBackupDir: ctx.workspaceBackupDir } : {}),
+      ...(meta.recoveryPaths.length ? { recoveryPaths: meta.recoveryPaths } : {}),
       activeTurn: this.activeTurnCtx ? { ...this.activeTurnCtx.state } : null,
       revisions,
       config: meta.config,
@@ -1700,6 +1715,18 @@ export class StudioHost {
 
   getProjectStorageStats(rawReq: GetProjectStorageStatsRequest): Promise<CasStorageUsage> {
     return getProjectStorageStatsOp(this.opsCtx, rawReq);
+  }
+
+  /** Separate from prunable CAS data. Only enumerate on an explicit request. */
+  async getProjectRecoveryInfo(rawReq: GetProjectStorageStatsRequest) {
+    const req = GetProjectStorageStatsRequestSchema.parse(rawReq);
+    const ctx = this.requireProject();
+    this.assertNotClosing(ctx);
+    this.assertMatchingProjectId(ctx, req.projectId, req.projectSessionId);
+    const info = await workspaceRecoveryInventory(ctx.canonicalWorkspaceDir);
+    this.assertNotClosing(ctx);
+    this.assertMatchingProjectId(this.requireProject(), req.projectId, req.projectSessionId);
+    return info;
   }
 
   pruneProjectCache(rawReq: PruneProjectCacheRequest): Promise<CasPruneResult> {
@@ -1957,7 +1984,6 @@ export class StudioHost {
     }
     const policy = ctx.ledger.getProjectPolicy(ctx.project.projectId);
     const profile = policy?.profile ?? ctx.engine.playtestProfile(ctx.project);
-    const myGen = ++this.previewGeneration;
     const hasDraftOverrides = Boolean(
       req.edits || req.tuningPatch || req.seed !== undefined || req.sceneId !== undefined,
     );
@@ -1968,22 +1994,25 @@ export class StudioHost {
       const active = this.activeTurnCtx;
       if (
         !active || active.state.sqlCommitted || active.abortController.signal.aborted ||
+        candidate.sourceRevocationSignal?.aborted || active.state.attemptId !== candidate.attemptId ||
         (active.turnToken ?? active.state.attemptId) !== candidate.turnToken ||
         this.interactiveCandidates.get(candidate.id) !== candidate ||
         candidate.ctx !== ctx ||
-        myGen !== this.previewGeneration ||
         this.activeProject !== ctx ||
         this.closingProjects.has(ctx)
       ) {
         return false;
       }
       const sync = ctx.ledger.getProjectSyncState(ctx.project.projectId);
-      return sync?.casVersion === candidate.casVersion && sync.workerEpoch === candidate.workerEpoch;
+      return sync?.activeAttemptId === candidate.attemptId && sync.activeOwnerPid === process.pid &&
+        (sync.previewRev ?? 0) === revision && sync.casVersion === candidate.casVersion &&
+        sync.workerEpoch === candidate.workerEpoch;
     };
     if (req.deferActivation && !req.candidateId) throw new Error("Deferred activation requires a candidate ID");
     if (req.candidateId && (!requestedCandidate || !canPublishCandidate(requestedCandidate) || hasDraftOverrides)) {
       throw new Error("这个试玩候选已不可用。");
     }
+    const myGen = ++this.previewGeneration;
     if (requestedCandidate && canPublishCandidate(requestedCandidate)) {
       const candidate = requestedCandidate;
       const releaseMountingLease = this.acquireCandidateLease(candidate.tmpDir);
@@ -2001,7 +2030,8 @@ export class StudioHost {
             seed: candidate.seed ?? profile.defaultSeed,
             sceneId: candidate.sceneId ?? profile.defaultSceneId,
             ...(req.deferActivation ? { deferActivation: true } : {}),
-            canPublish: () => canPublishCandidate(candidate),
+            ...(candidate.sourceRevocationSignal ? { signal: candidate.sourceRevocationSignal } : {}),
+            canPublish: () => myGen === this.previewGeneration && canPublishCandidate(candidate),
             onActivated: () => this.acquireCandidateLease(candidate.tmpDir),
           });
           if (!preview.superseded && !req.deferActivation) await this.closeActivePreview();
@@ -2011,6 +2041,13 @@ export class StudioHost {
         releaseMountingLease();
       }
     }
+    // A session preview must audition the staged bytes, without modifying the
+    // workspace or the sealed revision. A concurrent undo supersedes this build.
+    const session = this.activeCreatorSession;
+    const snapshot = session && !session.isClosed() ? session.getSnapshot() : null;
+    const audio = snapshot?.documentView.assetSlots.filter(s => s.kind === "audio");
+    const audioReceipts = session?.getAudioReceipts();
+    const mediaContext = this.activeMediaContext;
     return this.draftPreviewManager.buildAndStartDraftPreview({
       projectId: ctx.project.projectId,
       projectSessionId: ctx.projectSessionId,
@@ -2023,7 +2060,16 @@ export class StudioHost {
       frameAncestorsOrigin: req.frameAncestorsOrigin,
       getGameServicesOrigin: () => this.gameServicesOriginFor(ctx),
       canPublish: () => myGen === this.previewGeneration && this.activeProject === ctx && !this.closingProjects.has(ctx) &&
+        (!audio?.length || (session === this.activeCreatorSession && !session?.isClosed() &&
+          session?.getSnapshot().documentRevision === snapshot?.documentRevision)) &&
         ctx.ledger.getProjectSyncState(ctx.project.projectId)?.casVersion === casVersion,
+      ...(audio?.length && { applyDraftAudio: async (workspace: string) => {
+        const { applyVerifiedAssets } = await preparePromotedAssetSlotSync({
+          ctx, mediaContext, baselineSourceRev: sourceRev, slots: audio,
+          ...(audioReceipts ? { audioReceipts } : {}),
+        });
+        await applyVerifiedAssets?.(workspace);
+      } }),
       onPublish: () => { void this.closeActivePreview(); },
       ...(req.seed !== undefined ? { seed: req.seed } : {}),
       ...(req.sceneId ? { sceneId: req.sceneId } : {}),
@@ -2574,6 +2620,18 @@ export class StudioHost {
     return deleteProjectCustomSkill(ctx.canonicalWorkspaceDir, req.slug);
   }
 
+  private isOriginalRevisionGeneration(ctx: OpenProjectSession, revision: number, sourceRev: string, casVersion: number): boolean {
+    const id = ctx.project.projectId;
+    const sync = ctx.ledger.getProjectSyncState(id);
+    if (sync?.previewRev !== revision || sync.casVersion !== casVersion || sync.syncedCasVersion !== casVersion ||
+        sync.pendingSyncSourceRev) return false;
+    const record = ctx.ledger.getRevision(id, revision);
+    if (record?.sourceRev !== sourceRev) return false;
+    const attempt = ctx.ledger.getAttemptByCommandId(record.commandId);
+    return attempt?.projectId === id && attempt.status === "committed" && attempt.committedRevision === revision &&
+      attempt.baseCasVersion + 1 === casVersion;
+  }
+
   private resolveCurrentSourceRev(ctx: OpenProjectSession): { revision: number; sourceRev: string; casVersion: number } {
     const sync = ctx.ledger.getProjectSyncState(ctx.project.projectId);
     if (!sync) throw new Error("Project sync state missing from ledger");
@@ -2653,14 +2711,12 @@ export class StudioHost {
   }
 
   schedulePlaySessionTmpCleanup(sessionId: string): void {
-    const p = this.cleanupPlaySessionTmpDir(sessionId);
-    this.playSessionTmpPendingCleanup.add(p);
-    void p.finally(() => {
-      this.playSessionTmpPendingCleanup.delete(p);
-    });
+    void this.cleanupPlaySessionTmpDir(sessionId);
   }
 
   private async cleanupPlaySessionTmpDir(sessionId: string): Promise<void> {
+    const pending = this.playSessionTmpPendingCleanup.get(sessionId);
+    if (pending) return pending;
     const tmpDir = this.playSessionTmpDirs.get(sessionId);
     if (!tmpDir) return;
     this.playSessionTmpDirs.delete(sessionId);
@@ -2671,7 +2727,9 @@ export class StudioHost {
       return;
     }
     this.deferredTmpDirCleanups.delete(tmpDir);
-    await rm(tmpDir, { recursive: true, force: true }).catch(() => {});
+    const cleanup = rm(tmpDir, { recursive: true, force: true }).catch(() => {});
+    this.playSessionTmpPendingCleanup.set(sessionId, cleanup);
+    try { await cleanup; } finally { this.playSessionTmpPendingCleanup.delete(sessionId); }
   }
 
   private isCandidateTmpDirRetained(tmpDir: string): boolean {
@@ -2768,7 +2826,8 @@ export class StudioHost {
     const activeKey = active.turnToken ?? active.state.attemptId;
     let latest: InteractiveCandidate | undefined;
     for (const candidate of this.interactiveCandidates.values()) {
-      if (candidate.ctx === ctx && candidate.turnToken === activeKey) {
+      if (candidate.ctx === ctx && candidate.attemptId === active.state.attemptId &&
+          candidate.turnToken === activeKey && !candidate.sourceRevocationSignal?.aborted) {
         if (!latest || candidate.order >= latest.order) {
           latest = candidate;
         }
@@ -2818,16 +2877,18 @@ export class StudioHost {
       !active ||
       activeKey !== candidate.turnToken ||
       active.abortController.signal.aborted ||
+      candidate.sourceRevocationSignal?.aborted ||
       active.state.sqlCommitted
     ) {
       return null;
     }
     const sync = ctx.ledger.getProjectSyncState(ctx.project.projectId);
-    if (sync?.casVersion !== candidate.casVersion || sync.workerEpoch !== candidate.workerEpoch) return null;
+    if (sync?.activeAttemptId !== active.state.attemptId || sync.activeOwnerPid !== process.pid || sync.casVersion !== candidate.casVersion ||
+        sync.workerEpoch !== candidate.workerEpoch) return null;
 
     // Clear stale candidates belonging to a prior turn or project session
     for (const [existingId, existing] of this.interactiveCandidates) {
-      if (existing.turnToken !== candidate.turnToken || existing.ctx !== ctx) {
+      if (existing.attemptId !== active.state.attemptId || existing.turnToken !== candidate.turnToken || existing.ctx !== ctx) {
         this.interactiveCandidates.delete(existingId);
         void this.scheduleCandidateTmpCleanup(existing.tmpDir);
       }
@@ -2839,6 +2900,7 @@ export class StudioHost {
     const latest = this.getLatestInteractiveCandidate(ctx);
     const same = [...this.interactiveCandidates.values()].find((entry) =>
       entry.artifact.artifactDigestHex === candidate.artifact.artifactDigestHex &&
+      entry.sourceRevocationSignal === candidate.sourceRevocationSignal &&
       entry.seed === seed && entry.sceneId === sceneId);
     if (same) {
       if (same === latest) same.order = Math.max(same.order, candidate.order);
@@ -2856,6 +2918,7 @@ export class StudioHost {
     const shouldEmitPreviewReady = candidate.emitPreviewReady !== false;
     this.interactiveCandidates.set(id, {
       ...candidate,
+      attemptId: active.state.attemptId,
       seed,
       sceneId,
       ctx,
@@ -2898,6 +2961,17 @@ export class StudioHost {
     });
   }
 
+  /** A failed handoff may have already emitted ready. Retire only this build. */
+  private async revokePlaySessionCandidate(tmpDir: string): Promise<void> {
+    for (const [id, candidate] of this.interactiveCandidates) {
+      if (candidate.tmpDir !== tmpDir) continue;
+      this.interactiveCandidates.delete(id);
+      await this.draftPreviewManager.closeTurnCandidate(candidate.turnToken, id);
+      await this.scheduleCandidateTmpCleanup(tmpDir);
+      return;
+    }
+  }
+
   private async discardInteractiveCandidateAsync(turnToken?: string): Promise<void> {
     const removedTmpDirs = new Set<string>();
     const removedTokens = new Set<string>();
@@ -2929,7 +3003,7 @@ export class StudioHost {
     }
     const ids = [...this.playSessionTmpDirs.keys()];
     await Promise.allSettled(ids.map((id) => this.cleanupPlaySessionTmpDir(id)));
-    await Promise.allSettled([...this.playSessionTmpPendingCleanup]);
+    await Promise.allSettled(this.playSessionTmpPendingCleanup.values());
   }
 
   handlePlaySessionAction(
@@ -3342,6 +3416,14 @@ export class StudioHost {
     return createCreatorCheckpointOp(this.creatorSessionBridge, rawReq);
   }
 
+  listCreatorCheckpoints(req: ListCreatorCheckpointsRequest): Promise<CreatorCheckpointSummary[]> {
+    return listCreatorCheckpointsOp(this.creatorSessionBridge, req);
+  }
+
+  restoreCreatorCheckpoint(req: RestoreCreatorCheckpointRequest): Promise<CreatorSessionSnapshot> {
+    return restoreCreatorCheckpointOp(this.creatorSessionBridge, req);
+  }
+
   resolveDeclaredNaturalLanguageEdit(
     rawReq: ResolveDeclaredNaturalLanguageEditRequest,
   ): Promise<NaturalLanguageEditResolution> {
@@ -3456,22 +3538,39 @@ export class StudioHost {
       ? [...(params.extraSystemPromptBlocks ?? []), CREATOR_REPORTING_PROMPT_BLOCK]
       : params.extraSystemPromptBlocks;
 
+    // Formal validation outlives the provider and its live watcher. A missed
+    // evidence reuse must not launch another playtest for a fenced attempt.
+    const assertCurrent = isCreatorVisibleExecute ? () => {
+      abortController.signal.throwIfAborted();
+      const current = ctx.ledger.getProjectSyncState(ctx.project.projectId);
+      if (this.activeProject !== ctx || this.closingProjects.has(ctx) || this.activeTurnCtx?.state !== turnState ||
+          current?.activeAttemptId !== turnState.attemptId || current.activeOwnerPid !== process.pid ||
+          current.workerEpoch !== params.command.workerEpoch || current.casVersion !== params.command.expectedCasVersion) {
+        const error = new Error("The editing attempt no longer owns formal verification");
+        abortController.abort(error);
+        throw error;
+      }
+    } : undefined;
     const orch = new TurnOrchestrator({
       project: ctx.project,
       workspaceDir: ctx.canonicalWorkspaceDir,
       ledger: ctx.ledger,
       store: ctx.store,
       engine: ctx.engine,
-      ...(ctx.engine.getCompilationFingerprint ? { compilationProvider: this.compilationCache.asOrchestratorProvider() } : {}),
+      ...(ctx.engine.getCompilationFingerprint ? { compilationProvider: this.compilationCache.asOrchestratorProvider(assertCurrent) } : {}),
       session: effectiveSession,
       ...(this.externalStagingBaseDir ? { externalStagingBaseDir: this.externalStagingBaseDir } : {}),
       playtest: {
         suiteVersion: this.playtest.suiteVersion,
-        run: (p) =>
-          this.playtest.run({
+        run: async (p) => {
+          assertCurrent?.();
+          const result = await this.playtest.run({
             ...p,
             ...(params.turnToken ? { turnToken: params.turnToken } : {}),
-          }),
+          });
+          assertCurrent?.();
+          return result;
+        },
       },
       onPhaseHook: (phase) => {
         if (phase === "after_sql_commit") {
@@ -3489,6 +3588,7 @@ export class StudioHost {
       },
     });
 
+    const previousSession = this.activeCreatorSession;
     const settledPromise = orch
       .execute(
         params.command,
@@ -3528,6 +3628,7 @@ export class StudioHost {
         },
         {
           signal: abortController.signal,
+          ...(params.expectedLiveSourceRev ? { expectedLiveSourceRev: params.expectedLiveSourceRev } : {}),
           verifyActiveWorkspace: (baseline) =>
             verifyActiveWorkspaceOp(
               ctx,
@@ -3585,8 +3686,25 @@ export class StudioHost {
         },
       )
       .then(async (res) => {
-        if (res.committed && !res.replayed && !res.workspaceSyncPending && this.activeProject === ctx && !this.closingProjects.has(ctx)) {
-          const previousSession = this.activeCreatorSession;
+        if (res.workspaceBackupDir && this.activeProject === ctx) ctx.workspaceBackupDir = res.workspaceBackupDir;
+        if (res.committed && !res.replayed && !res.workspaceSyncPending && !res.workspaceSyncSuperseded &&
+            this.activeProject === ctx && !this.closingProjects.has(ctx) && this.activeCreatorSession === previousSession) {
+          const stillOwnsSession = () => this.activeProject === ctx && !this.closingProjects.has(ctx) &&
+            this.activeCreatorSession === previousSession;
+          const { publication, revision } = res;
+          let handoffLease: string | undefined;
+          const assertPublication = () => {
+            if (!publication || !revision || !handoffLease) throw new Error("Missing creator handoff identity");
+            const projectId = ctx.project.projectId;
+            ctx.ledger.assertActiveLease(projectId, handoffLease, publication.workerEpoch);
+            const sync = ctx.ledger.getProjectSyncState(projectId)!;
+            if (!stillOwnsSession() ||
+                sync.pendingSyncSourceRev || sync.syncedCasVersion !== publication.casVersion ||
+                sync.casVersion !== publication.casVersion || sync.previewRev !== revision.revision ||
+                ctx.ledger.getRevision(projectId, revision.revision)?.sourceRev !== revision.sourceRev) {
+              throw new Error("The committed project revision changed before creator draft handoff");
+            }
+          };
           const handoffResult = await runPostCommitDraftHandoff({
             workspaceDir: ctx.canonicalWorkspaceDir,
             projectId: ctx.project.projectId,
@@ -3599,37 +3717,49 @@ export class StudioHost {
             previousSession,
             ...(params.creatorPromotion ? { creatorPromotion: params.creatorPromotion } : {}),
             allocateNextEpoch: () => ++this.sessionEpochCounter,
+            ...(publication ? { publicationBase: publication } : {}),
+            assertPublication,
             acquireWorkspaceLease: () => {
               const projectId = ctx.project.projectId;
-              const lease = ctx.ledger.acquireMaintenanceLease(projectId);
-              const release = () => this.safeReleaseMaintenanceLease(ctx, lease.leaseId);
+              if (!publication) throw new Error("Missing creator handoff publication");
+              const lease = ctx.ledger.acquireMaintenanceLease(projectId, { expectedWorkerEpoch: publication.workerEpoch });
+              handoffLease = lease.leaseId;
+              const release = () => {
+                handoffLease = undefined;
+                this.safeReleaseMaintenanceLease(ctx, lease.leaseId);
+              };
               try {
-                const sync = ctx.ledger.getProjectSyncState(projectId);
-                if (!sync || sync.pendingSyncSourceRev || (res.revision && sync.previewRev !== res.revision.revision)) {
-                  throw new Error("The committed project revision changed before creator draft handoff");
-                }
+                assertPublication();
                 return release;
               } catch (error) {
                 release();
                 throw error;
               }
             },
-            openNextSession: (epoch, startFromCommittedSource) =>
+            openNextSession: (epoch, startFromCommittedSource, expectedJournalVersion) =>
               openHostCreatorSession({
                 workspaceDir: ctx.canonicalWorkspaceDir,
+                history: ctx,
                 projectId: ctx.project.projectId,
                 projectSessionId: ctx.projectSessionId,
                 projectSessionEpoch: epoch,
                 engineId: ctx.project.engineId,
                 skeletonId: ctx.project.skeletonId,
                 syncWorkspaceConfig: false,
+                readCommittedBase: () => {
+                  if (handoffLease) assertPublication();
+                  return this.resolveCurrentSourceRev(ctx);
+                },
+                isOriginalRevisionGeneration: (revision, sourceRev, casVersion) =>
+                  this.isOriginalRevisionGeneration(ctx, revision, sourceRev, casVersion),
                 startFromCommittedSource,
+                ...(expectedJournalVersion !== undefined ? { expectedJournalVersion } : {}),
                 ...(res.revision?.sourceRev ? { expectedSourceRev: res.revision.sourceRev } : {}),
                 mediaContext: this.activeMediaContext,
               }),
-            isStillActive: () => this.activeProject === ctx && !this.closingProjects.has(ctx),
+            isStillActive: stillOwnsSession,
           });
-          if (!handoffResult.abortedByClose && this.activeProject === ctx && !this.closingProjects.has(ctx)) {
+          if (!handoffResult.abortedByClose && stillOwnsSession()) {
             if (handoffResult.nextSession) {
               this.activeCreatorSession = handoffResult.nextSession;
               this.degradedCreatorSessionSnapshot = null;

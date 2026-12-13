@@ -2,8 +2,6 @@ import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promis
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { PlaytestExecutor } from "@pressmake/core";
-import { PlaytestEvidenceSchema, type PlaytestEvidence } from "@pressmake/protocol";
 import { computeTrackedSourceDigest } from "@pressmake/protocol/node";
 import { StudioHost } from "../host.js";
 import { createDeterministicStudioSession } from "../project-lifecycle.js";
@@ -22,10 +20,8 @@ import {
   runPostCommitDraftHandoff,
 } from "./post-commit-draft-handoff.js";
 
-const TINY_PNG = Buffer.from(
-  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j7ioAAAAASUVORK5CYII=",
-  "base64",
-);
+import { withDraftWorkspaceLock } from "./draft-journal-storage.js";
+import { makePassingPlaytest } from "./handoff-playtest.fixture.js";
 
 const tempDirs: string[] = [];
 
@@ -40,67 +36,6 @@ afterEach(async () => {
     await rm(dir, { recursive: true, force: true }).catch(() => {});
   }
 });
-
-function makePassingPlaytest(suiteVersion = "handoff-test-v1"): PlaytestExecutor {
-  return {
-    suiteVersion,
-    async run({ artifact, profile, seed, startSceneId, evidenceOutputDir, evidenceBaseDir }): Promise<PlaytestEvidence> {
-      await mkdir(evidenceOutputDir, { recursive: true });
-      const frames = new Map<string, string>();
-      for (const vp of profile.viewports) {
-        const abs = path.join(evidenceOutputDir, `${vp.id}-playing.png`);
-        await writeFile(abs, TINY_PNG);
-        frames.set(
-          vp.id,
-          evidenceBaseDir ? path.relative(evidenceBaseDir, abs).split(path.sep).join("/") : abs,
-        );
-      }
-      return PlaytestEvidenceSchema.parse({
-        schemaVersion: 1,
-        evidenceId: `ev-${seed}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        artifactDigestHex: artifact.artifactDigestHex,
-        artifactDigestLabel: artifact.artifactDigestLabel,
-        seed,
-        startSceneId,
-        testSuiteVersion: suiteVersion,
-        hookDetected: true,
-        gameplayMode: profile.gameplayMode ?? "arcade-action",
-        verificationLevel: "gameplay_verified",
-        verificationTrack: "full_gate",
-        promotable: true,
-        environments: profile.viewports.map((vp) => ({
-          browserName: "chromium",
-          browserVersion: "136.0.0.0",
-          gpuBackend: "angle-metal",
-          renderMode: "hardware",
-          webgl2Available: true,
-          viewportId: vp.id,
-          viewportWidth: vp.width,
-          viewportHeight: vp.height,
-        })),
-        assertions: profile.viewports.flatMap((vp) =>
-          [
-            ...profile.mandatoryAssertions,
-            ...(profile.experienceProbe ? ["representative_action_replayed"] : []),
-          ].map((id) => ({
-            id,
-            viewportId: vp.id,
-            name: id,
-            mandatory: true,
-            passed: true,
-            screenshotPath: frames.get(vp.id)!,
-          })),
-        ),
-        contactSheetPaths: profile.viewports.map((vp) => frames.get(vp.id)!),
-        consoleErrors: [],
-        waivedConsoleErrors: [],
-        pageErrors: [],
-        durationMs: 5,
-        createdAt: new Date().toISOString(),
-      });
-    },
-  };
-}
 
 describe("Post-AI-commit draft handoff in CreatorSession + StudioHost", () => {
   it(
@@ -644,18 +579,22 @@ describe("Post-AI-commit draft handoff in CreatorSession + StudioHost", () => {
     expect(lateOpenedRef.session?.isClosed()).toBe(true);
   });
 
-  it("edge case: fast edit right before commit settles cleanly before handoff and post-handoff edits reject with SESSION_CLOSED", async () => {
+  it.each(["draft-first", "official-first"])("orders fast edit right before commit and closes the old epoch (%s)", async (order) => {
     const dir = await makeTempDir("pm-handoff-fast-edit-");
     await materializePhase1FixtureWorkspace("coastal-kart-3d", dir);
+    let authority = { sourceRev: await computeTrackedSourceDigest(dir), casVersion: 1 };
+    let notifyWriter: (() => void) | undefined;
+    const readCommittedBase = () => { notifyWriter?.(); return authority; };
     const prev = await CreatorSession.open({
-      workspaceDir: dir,
+      workspaceDir: dir, readCommittedBase,
       projectId: "fast-edit",
       projectSessionEpoch: 1,
       engineId: "three-3d",
     });
 
+    const editingUnderLock = new Promise<void>((resolve) => { notifyWriter = resolve; });
     // Dispatch a fast edit WITHOUT awaiting it before kicking off handoff
-    const fastEditPromise = prev.dispatchEditCommand({
+    const edit = () => prev.dispatchEditCommand({
       operationId: "fast-before-commit",
       projectSessionEpoch: 1,
       expectedDocumentRevision: 0,
@@ -664,21 +603,32 @@ describe("Post-AI-commit draft handoff in CreatorSession + StudioHost", () => {
       source: "slider",
     });
 
-    // Simulate unrelated file edit on disk (changes tracked source digest)
-    await writeFile(path.join(dir, "src", "unrelated.ts"), "export const FAST = 1;\n", "utf8");
+    const publish = async () => {
+      await writeFile(path.join(dir, "src", "unrelated.ts"), "export const FAST = 1;\n");
+      authority = { sourceRev: await computeTrackedSourceDigest(dir), casVersion: 2 };
+    };
+    let fastEditPromise!: ReturnType<typeof edit>;
+    if (order === "draft-first") {
+      fastEditPromise = edit();
+      await editingUnderLock;
+      await withDraftWorkspaceLock(dir, publish);
+    } else {
+      await withDraftWorkspaceLock(dir, async () => { fastEditPromise = edit(); await publish(); });
+    }
 
     const handoffPromise = runPostCommitDraftHandoff({
       workspaceDir: dir,
       projectId: "fast-edit",
       projectSessionId: "sess-fast",
       engineId: "three-3d",
-      committedRevision: 2,
+      newBaseRev: authority.sourceRev, committedRevision: 2,
       commandKind: "edit",
       previousSession: prev,
       allocateNextEpoch: () => 2,
-      openNextSession: (epoch) =>
+      openNextSession: (epoch, startFromCommittedSource, expectedJournalVersion) =>
         CreatorSession.open({
-          workspaceDir: dir,
+          workspaceDir: dir, startFromCommittedSource, readCommittedBase,
+          ...(expectedJournalVersion !== undefined ? { expectedJournalVersion } : {}),
           projectId: "fast-edit",
           projectSessionId: "sess-fast",
           projectSessionEpoch: epoch,
@@ -703,13 +653,19 @@ describe("Post-AI-commit draft handoff in CreatorSession + StudioHost", () => {
       handoffPromise,
     ]);
 
-    expect(fastRes.result.status).toBe("accepted");
+    expect(fastRes.result.status).toBe(order === "draft-first" ? "accepted" : "rejected");
+    if (order === "official-first") expect(fastRes.result.rejectionCode).toBe("REVISION_CONFLICT");
     expect(lateRes.result.status).toBe("rejected");
     expect(lateRes.result.rejectionCode).toBe("SESSION_CLOSED");
     expect(handoffRes.nextSession).not.toBeNull();
-    expect(handoffRes.handoff?.status).toBe("replayed");
-    expect(handoffRes.nextSession!.getSnapshot().documentView.values.topSpeed).toBe(46);
-    expect(handoffRes.nextSession!.getSnapshot().undoCount).toBe(1);
+    const expectedSpeed = order === "draft-first" ? 46 : prev.getBaseConfigValues().topSpeed;
+    const expectedUndo = order === "draft-first" ? 1 : 0;
+    if (order === "draft-first") expect(handoffRes.handoff?.status).toBe("replayed");
+    expect(handoffRes.nextSession!.getSnapshot().documentView.values.topSpeed).toBe(expectedSpeed);
+    expect(handoffRes.nextSession!.getSnapshot().undoCount).toBe(expectedUndo);
+    const cold = await CreatorSession.open({ workspaceDir: dir, projectId: "fast-edit", engineId: "three-3d",
+      projectSessionEpoch: 3, readCommittedBase });
+    expect(cold.getSnapshot()).toMatchObject({ undoCount: expectedUndo, documentView: { values: { topSpeed: expectedSpeed } } });
   });
 
   it("edge case: journal write / reopen failure after commit emits structured warning, keeps committed revision playable, and projects reopen_failed", async () => {

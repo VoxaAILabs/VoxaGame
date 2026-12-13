@@ -14,14 +14,11 @@ import { probeImageBytes } from "./image-probe.js";
 import type { LocalLedger } from "./ledger.js";
 import type { LocalCasStore } from "./store.js";
 import { createRestrictedWorkspaceOps } from "./sandbox.js";
+import { recordSlotVersions } from "./asset-slot-history.js";
+export { recordSlotVersions };
 
-export class AssetAdoptionError extends Error {
-  readonly code = "ASSET_ADOPTION_REJECTED" as const;
-  constructor(message: string) {
-    super(message);
-    this.name = "AssetAdoptionError";
-  }
-}
+import { AssetAdoptionError, assertRasterSlotEncoding, rewriteLegacyAssetReferences, usesLegacyAssetPath } from "./asset-slot-consumers.js";
+export { AssetAdoptionError, assertRasterSlotEncoding, rewriteLegacyAssetReferences, usesLegacyAssetPath };
 
 export interface AdoptAssetResult {
   slotId: string;
@@ -559,6 +556,7 @@ export async function adoptCandidateIntoSlot(params: {
     throw new AssetAdoptionError(`Unknown asset slot "${params.slotId}" in ${manifestRel}`);
   }
   const slot = manifest.slots[slotIdx]!;
+  assertRasterSlotEncoding(slot);
   if (slot.kind === "model3d") {
     throw new AssetAdoptionError(
       `Cannot adopt raster image candidate into 3D model slot "${slot.slotId}"; use the GLB model replacement flow`,
@@ -593,7 +591,9 @@ export async function adoptCandidateIntoSlot(params: {
       ? `${slot.slotId}-${actualHash.slice(0, 10)}${probed.extension}`
       : `${destDir}/${slot.slotId}-${actualHash.slice(0, 10)}${probed.extension}`;
 
-  await ops.writeBytes(nextAdoptedPath, candidateBytes);
+  const write = await ops.writeBytes(nextAdoptedPath, candidateBytes, {
+    maxFileBytes: 16 * 1024 * 1024, expectedBaseHash: null, claimCreation: slot.runtimeUsage === "manifest-texture",
+  });
 
   const isLocalUpload =
     params.provenanceOverride?.source === "user-upload" ||
@@ -628,22 +628,12 @@ export async function adoptCandidateIntoSlot(params: {
     slots: updatedSlots,
   });
   await ops.writeText(manifestRel, `${JSON.stringify(updatedManifest, null, 2)}\n`);
+  if (write.created && write.identity) await recordSlotVersions(params.workspaceDir, [updatedSlots[slotIdx]!], new Map([[nextAdoptedPath, write.identity]]));
 
   // Keep games that hardcode the previous slot path (e.g. `<img src="./assets/title-backdrop.png">`)
   // pointing at the newly adopted hash-suffixed asset path so replacements always take effect live.
-  if (prevAdoptedPath && prevAdoptedPath !== nextAdoptedPath) {
-    const files = await ops.listFiles();
-    const manifestNorm = manifestRel.replace(/^\.?\//, "");
-    for (const relPath of files) {
-      if (relPath === manifestNorm) continue;
-      if (relPath !== "index.html" && !relPath.startsWith("src/")) continue;
-      if (!/\.(?:html|css|js|mjs|ts|tsx|jsx|json)$/i.test(relPath)) continue;
-      const st = await ops.statFile(relPath).catch(() => null);
-      if (!st || st.bytes <= 0 || st.bytes > 2 * 1024 * 1024) continue;
-      const content = await ops.readText(relPath);
-      if (!content.includes(prevAdoptedPath)) continue;
-      await ops.writeText(relPath, content.replaceAll(prevAdoptedPath, nextAdoptedPath));
-    }
+  if (prevAdoptedPath && prevAdoptedPath !== nextAdoptedPath && usesLegacyAssetPath(slot, manifest.slots)) {
+    await rewriteLegacyAssetReferences(ops, manifestRel, new Map([[prevAdoptedPath, nextAdoptedPath]]));
   }
 
   return {

@@ -19,7 +19,7 @@ import {
   type ValidationIssue,
   type ValidationReport,
 } from "@pressmake/protocol";
-import { normalizeAndHashManifest, sha256FileStreaming } from "@pressmake/protocol/node";
+import { normalizeAndHashManifest, sha256FileStreaming, upgradeTemplateAssetConsumers } from "@pressmake/protocol/node";
 import {
   diagnoseGodotBuild,
   findGodotExecutable,
@@ -424,6 +424,7 @@ export class Godot4EngineAdapter implements EngineAdapter {
     if (upgraded) {
       await ensureWebExportPreset(workspaceDir);
     }
+    await upgradeTemplateAssetConsumers(workspaceDir, this.templatesRoot, assertNoSymlinkAncestors);
   }
 }
 

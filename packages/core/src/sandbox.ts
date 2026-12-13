@@ -1,12 +1,12 @@
 import { execFile } from "node:child_process";
 import { constants as fsConstants, lstatSync, renameSync, type Stats } from "node:fs";
-import { lstat, mkdir, open, readdir, realpath, rename, unlink, type FileHandle } from "node:fs/promises";
+import { copyFile, link, lstat, mkdir, open, readdir, realpath, rename, unlink, type FileHandle } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { assertSafeRelativePosixPath } from "@pressmake/protocol";
-import { sha256Hex } from "@pressmake/protocol/node";
+import { sha256Hex, slotFileIdentity } from "@pressmake/protocol/node";
 
 export class SandboxViolationError extends Error {
   readonly code = "SANDBOX_VIOLATION" as const;
@@ -463,7 +463,8 @@ export interface RestrictedWorkspaceOps {
     signal?: AbortSignal;
     /** Null expects a missing file. An identical result is always safe to collect again. */
     expectedBaseHash?: string | null;
-  }): Promise<{ bytes: number }>;
+    claimCreation?: boolean;
+  }): Promise<{ bytes: number; created?: boolean; identity?: string }>;
   statFile(relPath: string): Promise<{ bytes: number; identity: string }>;
   readText(relPath: string): Promise<string>;
   writeText(relPath: string, content: string): Promise<{ bytes: number }>;
@@ -517,8 +518,9 @@ export function createRestrictedWorkspaceOps(
 
   async function writeBytesUnlocked(
     relPath: string, bytes: Uint8Array, maxBytes = defaultMaxBytes,
-    signal?: AbortSignal, expectedBaseHash?: string | null,
-  ): Promise<{ bytes: number }> {
+    signal?: AbortSignal, expectedBaseHash?: string | null, claimCreation = false,
+  ): Promise<{ bytes: number; created?: boolean; identity?: string }> {
+    if (claimCreation && expectedBaseHash !== null) throw new Error("An ownership claim requires an absent destination");
     if (bytes.byteLength > maxBytes) {
       throw new SandboxViolationError(`Write exceeds size limit (${maxBytes} bytes): ${relPath}`);
     }
@@ -547,9 +549,11 @@ export function createRestrictedWorkspaceOps(
     const flags =
       fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | O_NOFOLLOW;
     const fh = await open(tmpPath, flags, 0o644);
+    let minted: string | undefined;
     try {
       await fh.writeFile(bytes, { signal });
       await fh.sync();
+      if (claimCreation) minted = slotFileIdentity(await fh.stat({ bigint: true }));
     } catch (err) {
       await fh.close().catch(() => {});
       await unlink(tmpPath).catch(() => {});
@@ -563,6 +567,39 @@ export function createRestrictedWorkspaceOps(
       const relParent = path.relative(canonicalRoot, realParent);
       if (isOutsideRoot(relParent)) {
         throw new SandboxViolationError(`Parent directory escaped workspace root: ${relPath}`);
+      }
+      if (claimCreation) {
+        await assertNoSymlinkPath(parentDir, { leaf: "directory" });
+        signal?.throwIfAborted();
+        try {
+          await link(tmpPath, abs); // Atomic no-replace, including writers outside the workspace mutex.
+        } catch (error) {
+          let code = (error as NodeJS.ErrnoException).code;
+          if (code === "ENOTSUP" || code === "EOPNOTSUPP" || code === "ENOSYS" || code === "EPERM") {
+            // Filesystems without hard links can publish exclusively but cannot inherit the temp inode's custody.
+            try {
+              await copyFile(tmpPath, abs, fsConstants.COPYFILE_EXCL);
+              await unlink(tmpPath);
+              return { bytes: bytes.length, created: true };
+            } catch (fallbackError) {
+              code = (fallbackError as NodeJS.ErrnoException).code;
+              if (code !== "EEXIST") throw fallbackError;
+            }
+          }
+          if (code !== "EEXIST") throw error;
+          const before = await lstat(abs, { bigint: true });
+          const same = await readBytesUnlocked(relPath, maxBytes, signal);
+          const after = await lstat(abs, { bigint: true });
+          if (!same.equals(bytes) || before.dev !== after.dev || before.ino !== after.ino || before.ctimeNs !== after.ctimeNs) {
+            throw new WorkspaceFileHashConflictError(relPath);
+          }
+          await unlink(tmpPath);
+          return { bytes: bytes.length, created: false };
+        }
+        const identity = slotFileIdentity(await lstat(abs, { bigint: true }));
+        if (identity !== minted) throw new WorkspaceFileHashConflictError(relPath);
+        await unlink(tmpPath);
+        return { bytes: bytes.length, created: true, ...(identity && { identity }) };
       }
       if (expectedBaseHash !== undefined) {
         const before = lstatSync(abs, { bigint: true, throwIfNoEntry: false });
@@ -625,7 +662,7 @@ export function createRestrictedWorkspaceOps(
     async writeBytes(relPath, bytes, opts) {
       const key = await lockKeyFor(relPath);
       return withFileLock(key, () =>
-        writeBytesUnlocked(relPath, bytes, opts?.maxFileBytes, opts?.signal, opts?.expectedBaseHash));
+        writeBytesUnlocked(relPath, bytes, opts?.maxFileBytes, opts?.signal, opts?.expectedBaseHash, opts?.claimCreation));
     },
 
     async statFile(relPath) {
@@ -703,7 +740,7 @@ export function createRestrictedWorkspaceOps(
       return withWorkspaceFileLocks(root, lockedPaths, () => run({
         readBytes: (relative, opts) => readBytesUnlocked(requireLockedPath(relative), opts?.maxFileBytes, opts?.signal),
         writeBytes: (relative, bytes, opts) =>
-          writeBytesUnlocked(requireLockedPath(relative), bytes, opts?.maxFileBytes, opts?.signal, opts?.expectedBaseHash),
+          writeBytesUnlocked(requireLockedPath(relative), bytes, opts?.maxFileBytes, opts?.signal, opts?.expectedBaseHash, opts?.claimCreation),
         deleteFile: (relative, expectedBaseHash) => deleteFileUnlocked(requireLockedPath(relative), expectedBaseHash),
       }));
     },

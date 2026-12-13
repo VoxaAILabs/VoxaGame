@@ -32,11 +32,30 @@ var collected: Array[bool] = [false, false, false, false]
 var floor_y := 560.0
 var _web_bridge = null
 var selected_object_id := ""
+var hero_texture: Texture2D
 
 func _ready() -> void:
 	_load_config_json()
+	hero_texture = _load_slot_texture("hero-lantern", "f8b9669de3edeb00ec3986077d50a0c2a1fa3d14852195883b4a8b00c1916be1")
 	_init_web_bridge()
 	_publish_web_snapshot()
+
+func _load_slot_texture(slot_id: String, procedural_default_hash: String) -> Texture2D:
+	var manifest = JSON.parse_string(FileAccess.get_file_as_string("res://src/assets.manifest.json"))
+	if not manifest is Dictionary or not manifest.get("slots") is Array:
+		return null
+	for slot in manifest["slots"]:
+		if not slot is Dictionary or slot.get("slotId") != slot_id:
+			continue
+		if slot.get("adoptedHash") == procedural_default_hash:
+			return null
+		var asset_path := str(slot.get("adoptedPath", ""))
+		if not asset_path.begins_with("assets/") or asset_path != asset_path.simplify_path():
+			return null
+		if asset_path.get_extension().to_lower() not in ["png", "jpg", "jpeg", "webp"]:
+			return null
+		return ResourceLoader.load("res://" + asset_path, "Texture2D") as Texture2D
+	return null
 
 func _init_web_bridge() -> void:
 	if not OS.has_feature("web"):
@@ -234,7 +253,10 @@ func _draw() -> void:
 			draw_circle(pos, 18.0, Color(1.0, 0.84, 0.32))
 			draw_circle(pos, 9.0, Color(1.0, 0.96, 0.82))
 	# Hero lantern sprite silhouette
-	draw_circle(player_pos, 22.0, Color(0.95, 0.42, 0.34))
-	draw_circle(player_pos + Vector2(0, -4), 10.0, Color(1.0, 0.92, 0.65))
+	if hero_texture:
+		draw_texture_rect(hero_texture, Rect2(player_pos - Vector2(22, 22), Vector2(44, 44)), false)
+	else:
+		draw_circle(player_pos, 22.0, Color(0.95, 0.42, 0.34))
+		draw_circle(player_pos + Vector2(0, -4), 10.0, Color(1.0, 0.92, 0.65))
 	if selected_object_id == "hero-lantern":
 		draw_arc(player_pos, 28.0, 0.0, TAU, 32, Color(1.0, 0.83, 0.28), 3.0, true)

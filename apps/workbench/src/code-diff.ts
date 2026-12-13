@@ -148,7 +148,9 @@ export function createCodeDiff(context: CodeDiffContext) {
     const content = draft?.content.replace(/\r\n?/g, "\n") ?? "";
     if (codeEditor) {
       codeEditor.setReadOnly(!draft || !canEdit);
-      codeEditor.setDocument(content, localState.codeSelectedPath);
+      codeEditor.setDocument(content, localState.codeSelectedPath, snap ? {
+        owner: JSON.stringify([snap.project.projectId, snap.workspaceDir, snap.projectSessionId]),
+      } : undefined);
       dom.codeLangBadge.textContent = localState.codeSelectedPath
         ? `${codeEditor.getLanguageLabel()}${!draft || !canEdit ? " · 只读" : ""}`
         : "未选择文件";

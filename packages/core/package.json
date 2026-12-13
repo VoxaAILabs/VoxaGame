@@ -20,7 +20,7 @@
     }
   },
   "scripts": {
-    "build": "tsc -p tsconfig.json && node scripts/build-win-drive-helper.mjs",
+    "build": "tsc -p tsconfig.json && node scripts/build-win-drive-helper.mjs && node scripts/build-slot-move.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "clean": "rm -rf dist"
   },

@@ -16,6 +16,7 @@ import {
 } from "node:fs/promises";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
+import { recoverProjectConfig } from "./session/draft-config-mirror.js";
 import { z } from "zod";
 import {
   ART_RECIPE_PRESETS,
@@ -65,6 +66,8 @@ import {
   isOutsideRoot,
   renameWithWindowsRetry,
   type PlaytestExecutor,
+  withExclusiveWorkspaceLock,
+  workspaceRecoveryPaths,
 } from "@pressmake/core";
 import {
   Godot4EngineAdapter,
@@ -951,6 +954,9 @@ export async function openStudioProject(params: {
     let busyByOtherProcess = false;
     let workspaceBackupDir: string | undefined;
     const syncBefore = ledger.getProjectSyncState(project.projectId);
+    if (!syncBefore?.activeOwnerPid || !isProcessAlive(syncBefore.activeOwnerPid)) {
+      await recoverProjectConfig(canonicalWorkspaceDir);
+    }
     if (syncBefore) {
       if (
         syncBefore.activeAttemptId !== null &&
@@ -1059,21 +1065,25 @@ export async function openStudioProject(params: {
             }
             const latestPolicy = strictPolicy && ledger.getProjectPolicy(project.projectId);
             if (latestPolicy && strictPolicy && isMonotonicGodotUpgrade(latestPolicy, strictPolicy)) {
-              // A committed project's source is prepared only on the next isolated candidate.
-              let baselineSourceRev: string | undefined;
-              if (current.pointers.previewRev === null) {
-                await upgradeLegacyGodotBridgeIfNeeded(
-                  canonicalWorkspaceDir,
-                  params.enginesOptions?.godot?.templatesDir,
-                );
-                await ensureWebExportPreset(canonicalWorkspaceDir);
-                ({ sourceRev: baselineSourceRev } = await store.snapshotSource(canonicalWorkspaceDir));
-              }
-              ledger.upgradeLegacyGodotPolicy({
-                projectId: project.projectId,
-                policy: strictPolicy,
-                lease,
-                ...(baselineSourceRev ? { baselineSourceRev } : {}),
+              // This migration can replace a v0 baseline without incrementing CAS.
+              // Serialize its tracked files and SQL source pointer with draft validation.
+              await withExclusiveWorkspaceLock(store.locksDir, canonicalWorkspaceDir, async () => {
+                ledger.assertActiveLease(project.projectId, lease.leaseId, lease.workerEpoch);
+                let baselineSourceRev: string | undefined;
+                if (current.pointers.previewRev === null) {
+                  await upgradeLegacyGodotBridgeIfNeeded(
+                    canonicalWorkspaceDir,
+                    params.enginesOptions?.godot?.templatesDir,
+                  );
+                  await ensureWebExportPreset(canonicalWorkspaceDir);
+                  ({ sourceRev: baselineSourceRev } = await store.snapshotSource(canonicalWorkspaceDir));
+                }
+                ledger.upgradeLegacyGodotPolicy({
+                  projectId: project.projectId,
+                  policy: strictPolicy,
+                  lease,
+                  ...(baselineSourceRev ? { baselineSourceRev } : {}),
+                });
               });
             }
           } finally {
@@ -1144,6 +1154,7 @@ export async function openStudioProject(params: {
 }
 
 export async function readWorkspaceMetadataFiles(workspaceDir: string): Promise<{
+  recoveryPaths: string[];
   config: GameConfig | null;
   constraints: DesignConstraints | null;
   assetsManifest: AssetsManifest | null;
@@ -1163,5 +1174,6 @@ export async function readWorkspaceMetadataFiles(workspaceDir: string): Promise<
     tryParse("design-constraints.json", (v) => DesignConstraintsSchema.parse(v)),
     tryParse("src/assets.manifest.json", (v) => AssetsManifestSchema.parse(v)),
   ]);
-  return { config, constraints, assetsManifest };
+  const recoveryPaths = await workspaceRecoveryPaths(workspaceDir).catch(() => [META_DIR_NAME]);
+  return { config, constraints, assetsManifest, recoveryPaths };
 }

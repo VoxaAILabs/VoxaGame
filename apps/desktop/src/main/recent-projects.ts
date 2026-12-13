@@ -14,6 +14,7 @@ import {
   probeImageBytes,
   readRegularFileBounded,
   resizeRgba,
+  SandboxViolationError,
   type DecodedRgbaImage,
   type ProbedImageInfo,
 } from "@pressmake/core";
@@ -208,30 +209,64 @@ function projectContainsCoverCache(projectDir: string, userDataDir: string): boo
   return normKey(projectDir) === normKey(cacheDir) || isInsideDir(projectDir, cacheDir);
 }
 
+// A newly activated window can bind its own store while the old window is still recording.
+const recentWrites = new Map<string, Promise<void>>();
+// Only active verified reads need to observe a replacement. Paths do not accumulate here.
+const recentReaders = new Map<string, Set<{ replaced: boolean }>>();
+
+async function readRecentFile(file: string, forUpdate: boolean): Promise<Buffer> {
+  const key = normKey(file);
+  const readers = recentReaders.get(key) ?? new Set<{ replaced: boolean }>();
+  const reader = { replaced: false };
+  readers.add(reader);
+  recentReaders.set(key, readers);
+  let retriedExternalRename = false;
+  try {
+    for (;;) {
+      reader.replaced = false;
+      try {
+        return await readRegularFileBounded(file, 1024 * 1024);
+      } catch (error) {
+        if (!(error instanceof SandboxViolationError) || error.message !== `File changed while opening: ${file}`) throw error;
+        // The reader may observe the rename before the writer's completion callback.
+        if (!forUpdate) await recentWrites.get(key)?.catch(() => {});
+        if (!reader.replaced) {
+          if (retriedExternalRename) throw error;
+          retriedExternalRename = true;
+        }
+      }
+    }
+  } finally {
+    readers.delete(reader);
+    if (!readers.size) recentReaders.delete(key);
+  }
+}
+
 export class RecentProjectsStore {
-  private writeChain: Promise<unknown> = Promise.resolve();
 
   constructor(private readonly filePath: string) {}
 
-  private serializeWrite<T>(fn: () => Promise<T>): Promise<T> {
-    const next = this.writeChain.then(fn, fn);
-    this.writeChain = next.then(
-      () => undefined,
-      () => undefined,
-    );
-    return next;
+  private serializeWrite(fn: () => Promise<void>): Promise<void> {
+    const key = normKey(this.filePath);
+    const previous = recentWrites.get(key) ?? Promise.resolve();
+    const next = previous.then(fn, fn);
+    recentWrites.set(key, next);
+    return next.finally(() => {
+      if (recentWrites.get(key) === next) recentWrites.delete(key);
+    });
   }
 
-  async readEntries(): Promise<RecentProjectRecord[]> {
+  async readEntries(forUpdate = false): Promise<RecentProjectRecord[]> {
     try {
-      const raw = await readRegularFileBounded(this.filePath, 1024 * 1024);
+      const raw = await readRecentFile(this.filePath, forUpdate);
       const parsed = JSON.parse(raw.toString("utf8")) as Partial<RecentProjectsFile>;
-      if (!Array.isArray(parsed.entries)) return [];
+      if (!Array.isArray(parsed.entries)) throw new Error("Invalid recent projects file");
       return parsed.entries.filter(
         (e): e is RecentProjectRecord =>
           Boolean(e && typeof e.workspaceDir === "string" && typeof e.projectId === "string" && typeof e.name === "string"),
       ).slice(0, MAX_RECENT_PROJECTS);
-    } catch {
+    } catch (error) {
+      if (forUpdate && (error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
       return [];
     }
   }
@@ -243,6 +278,7 @@ export class RecentProjectsStore {
     try {
       await writeFile(tmp, `${JSON.stringify(payload, null, 2)}\n`, "utf8");
       await rename(tmp, this.filePath);
+      recentReaders.get(normKey(this.filePath))?.forEach(reader => { reader.replaced = true; });
     } catch (err) {
       await unlink(tmp).catch(() => {});
       throw err;
@@ -251,7 +287,7 @@ export class RecentProjectsStore {
 
   record(entry: RecentProjectRecord): Promise<void> {
     return this.serializeWrite(async () => {
-      const existing = await this.readEntries();
+      const existing = await this.readEntries(true);
       const key = normKey(entry.workspaceDir);
       const filtered = existing.filter((e) => normKey(e.workspaceDir) !== key);
       filtered.unshift(entry);
@@ -261,7 +297,7 @@ export class RecentProjectsStore {
 
   remove(workspaceDir: string): Promise<void> {
     return this.serializeWrite(async () => {
-      const existing = await this.readEntries();
+      const existing = await this.readEntries(true);
       const key = normKey(workspaceDir);
       const next = existing.filter((e) => normKey(e.workspaceDir) !== key);
       if (next.length !== existing.length) {

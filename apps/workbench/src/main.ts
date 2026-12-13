@@ -1357,7 +1357,7 @@ function startWorkbench(): void {
       openProjectsHub: () => projects.openProjectsHub(),
       closeProjectsHub: () => projects.closeProjectsHub(),
       getLocale: () => settings.getLocale(),
-      setLocale: (locale: "zh-CN" | "en-US") => {
+      setLocale: (locale: "system" | "zh-CN" | "en-US") => {
         const applied = settings.setLocale(locale);
         versionHistory.syncPill();
         return applied;
@@ -1432,7 +1432,7 @@ function startWorkbench(): void {
       wireEvents();
       homeSharedTools.mountForSurface("home");
       turns.setAttachmentOwner("home");
-      settings.applySavedLocale();
+      await settings.applySavedLocale();
       studioUx.refreshLocale();
       uiMode.refreshLabels();
       if (uiMode.isCreatorMode()) {
@@ -1646,8 +1646,15 @@ function startWorkbench(): void {
         closeShortcutsHelpModal();
       }
     });
+    // Chromium may only notice changes to its own locale. Read the OS preference
+    // again when the user returns from system settings.
+    const refreshLanguage = () => { void settings.refreshSystemLocale(); };
+    window.addEventListener("languagechange", refreshLanguage);
+    window.addEventListener("focus", refreshLanguage);
     // Global Escape modal dismiss, desktop keyboard accelerators & safe undo/redo revision rollback
     window.addEventListener("beforeunload", () => {
+      window.removeEventListener("languagechange", refreshLanguage);
+      window.removeEventListener("focus", refreshLanguage);
       uiMode.dispose();
       turns.disposePromptQueueAndRetry();
       settings.stopGodotInstallPolling();

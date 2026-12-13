@@ -1,4 +1,5 @@
 import {
+  bindAudioEvent,
   createAudioDirector,
   type AudioBufferLike,
   type AudioBusId,
@@ -7,6 +8,7 @@ import {
   type AudioMetrics,
 } from "@pressmake/game-sdk";
 import type { SimEvent } from "./sim.js";
+import manifest from "../assets.manifest.json";
 
 const COIN_SCALE = [523.25, 587.33, 659.25, 783.99, 880.0, 1046.5, 1174.66, 1318.51];
 
@@ -99,6 +101,7 @@ export class DashAudio {
   private poolsRegistered = false;
   private unlockAttempted: boolean;
   private chimeIdx = 0;
+  private readonly jumpEvent: ReturnType<typeof bindAudioEvent>;
 
   constructor(options: DashAudioOptions = {}) {
     if (options.director) {
@@ -116,21 +119,24 @@ export class DashAudio {
         limiterThresholdDb: -3,
       });
     }
+    this.jumpEvent = bindAudioEvent(this.director, manifest.slots, "jump");
   }
 
   unlock(): Promise<boolean> {
     this.unlockAttempted = true;
-    const res = this.director.unlock();
+    const res = this.jumpEvent?.unlock() ?? this.director.unlock();
     this.ensurePools();
     return res;
   }
 
   suspendAll(): void {
+    this.jumpEvent?.cancelPending();
     this.chimeIdx = 0;
     this.director.stopAll();
   }
 
   setMuted(muted: boolean): void {
+    if (muted) this.jumpEvent?.cancelPending();
     this.director.setMuted(muted);
   }
 
@@ -307,7 +313,8 @@ export class DashAudio {
           if (this.director.has("wall_slide")) this.director.play("wall_slide", { bus: "sfx" });
           return;
         case "jump":
-          this.playKeyOrSynth("jump", "jump", 0.62, "sfx");
+          if (this.jumpEvent) this.jumpEvent.play(() => this.playKeyOrSynth("jump", "jump", 0.62, "sfx"));
+          else this.playKeyOrSynth("jump", "jump", 0.62, "sfx");
           return;
         case "double_jump":
           this.playKeyOrSynth("double_jump", "jump", 0.68, "sfx");
@@ -344,7 +351,7 @@ export class DashAudio {
     switch (ev.event) {
       case "game_start":
       case "game_restart":
-        this.chimeIdx = 0;
+        this.suspendAll();
         this.playKeyOrSynth("game_start", "confirm", 0.45, "music");
         break;
       case "objective_hit": {

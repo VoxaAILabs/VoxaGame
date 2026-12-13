@@ -299,6 +299,9 @@ export interface StageDirectEditBridge {
   /** Applies any unhydrated initial `src/editable-document.json` entity patches to matching live objects. */
   hydrateInitialDocument(): number;
   buildProjection(): StageProjectionPayload;
+  /** Shared tuning transport for templates that handle their own selection and picking. */
+  handleTuningMessage(msg: Record<string, unknown>, port: Pick<StagePortLike, "postMessage">,
+    readProjection?: () => unknown): boolean;
   /** Attach a Workbench `MessagePort` directly (usable in headless tests or custom transport). */
   attachPort<TEvent extends StagePortMessageEvent = StagePortMessageEvent>(port: StagePortLike<TEvent>, onDetach?: () => void): () => void;
   /** Mount onto a browser `window` matching the `?pm_bridge=1` iframe handshake; returns a disposer. */
@@ -578,6 +581,7 @@ export function createStageDirectEditBridge(options: StageDirectEditBridgeOption
 
   let selectedObjectId: string | null = null;
   let lastAppliedRevision = 0;
+  let lastTuningOperation: { id: string; revision: number } | undefined;
   let disposed = false;
   const portDisposers = new Set<() => void>();
   let activeCleanup: (() => void) | null = null;
@@ -795,8 +799,17 @@ export function createStageDirectEditBridge(options: StageDirectEditBridgeOption
           ...(operationId ? { operationId } : {}),
           applyPolicy,
         });
-        nextTuning = returned ?? options.getTuning?.() ?? { ...nextTuning, ...clean };
+        nextTuning = options.getTuning?.() ?? returned ?? { ...nextTuning, ...clean };
+        if (requestedRev !== undefined && applyPolicy === "live" &&
+            (!options.getTuning || !appliedKeys.every(key => Object.is(clean[key], nextTuning[key])))) {
+          const ack: StagePatchAck = { ok: false, ...(operationId ? { operationId } : {}),
+            appliedRevision: lastAppliedRevision, entityId: "__tuning__", appliedProps: {}, applyPolicy,
+            error: "Runtime tuning does not match the requested values" };
+          return { ok: false, appliedKeys: [], rejectedKeys: Object.keys(rawPatch), tuning: nextTuning,
+            appliedRevision: lastAppliedRevision, ...(operationId ? { operationId } : {}), ack };
+        }
         appliedRevision = commitRevision(requestedRev);
+        lastTuningOperation = operationId && requestedRev !== undefined ? { id: operationId, revision: requestedRev } : undefined;
         options.onLivePatch?.({
           target: "tuning",
           ...(targetId ? { objectId: targetId } : {}),
@@ -813,7 +826,8 @@ export function createStageDirectEditBridge(options: StageDirectEditBridgeOption
         ok,
         ...(operationId ? { operationId } : {}),
         appliedRevision,
-        entityId: targetId ?? "__tuning__",
+        entityId: requestedRev !== undefined && !patchOpts.scopeToObject && !patchOpts.objectId
+          ? "__tuning__" : targetId ?? "__tuning__",
         appliedProps: { ...clean },
         applyPolicy,
         ...(!ok ? { error: `Rejected tuning keys: ${rejectedKeys.join(", ")}` } : {}),
@@ -1033,6 +1047,43 @@ export function createStageDirectEditBridge(options: StageDirectEditBridgeOption
       };
     },
 
+    handleTuningMessage(msg, port, readProjection) {
+      if (disposed) return false;
+      const reqId = typeof msg.reqId === "string" ? msg.reqId : undefined;
+      if (msg.type === "pm:bridge:read_tuning") {
+        // A separate request on this port, received after the write reply. No
+        // requested values or identity come from the reader. Sample the game
+        // again on a frame so a deferred rollback cannot pass via the setter.
+        const sample = () => {
+          if (disposed || !options.getTuning || (options.isReady && !options.isReady())) return;
+          const frame = readProjection ? readProjection() : api.buildProjection();
+          port.postMessage({ type: "pm:bridge:tuning_state", reqId, frame,
+            operationId: lastTuningOperation?.revision === lastAppliedRevision ? lastTuningOperation.id : undefined,
+            tuning: { ...options.getTuning() } });
+        };
+        if (typeof requestAnimationFrame === "function") requestAnimationFrame(sample);
+        else queueMicrotask(sample);
+        return true;
+      }
+      if (msg.type !== "pm:bridge:tune") return false;
+      const documentRevision = normalizeRevision(msg.documentRevision);
+      const operationId = typeof msg.operationId === "string" ? msg.operationId.trim() : "";
+      const applyPolicy = msg.applyPolicy ?? "live";
+      if ((msg.documentRevision !== undefined && (documentRevision === undefined || !operationId)) ||
+          (msg.operationId !== undefined && (!operationId || documentRevision === undefined)) ||
+          (applyPolicy !== "live" && applyPolicy !== "next_restart")) {
+        port.postMessage({ type: "pm:bridge:tuned", reqId, appliedKeys: [], tuning: options.getTuning?.() ?? {} });
+        return true;
+      }
+      const result = api.applyTuningPatch((msg.patch ?? {}) as Record<string, unknown>, {
+        ...(documentRevision !== undefined ? { documentRevision, operationId } : {}), applyPolicy,
+      });
+      port.postMessage({ type: "pm:bridge:tuned", reqId, appliedKeys: result.appliedKeys,
+        tuning: result.tuning, appliedRevision: result.appliedRevision,
+        ...(result.operationId ? { operationId: result.operationId } : {}), ack: result.ack });
+      return true;
+    },
+
     attachPort(port, onDetach) {
       if (disposed) {
         port.close?.();
@@ -1050,26 +1101,7 @@ export function createStageDirectEditBridge(options: StageDirectEditBridgeOption
         const reqId = typeof msg.reqId === "string" ? msg.reqId : undefined;
         const withReq = reqId ? { reqId } : {};
 
-        if (msg.type === "pm:bridge:tune") {
-          const documentRevision = normalizeRevision(msg.documentRevision);
-          const operationId = typeof msg.operationId === "string" && msg.operationId.trim() ? msg.operationId.trim() : undefined;
-          const applyPolicy = msg.applyPolicy === "live" || msg.applyPolicy === "next_restart" ? msg.applyPolicy : undefined;
-          const res = api.applyTuningPatch((msg.patch ?? {}) as Record<string, unknown>, {
-            ...(documentRevision !== undefined ? { documentRevision } : {}),
-            ...(operationId ? { operationId } : {}),
-            ...(applyPolicy ? { applyPolicy } : {}),
-          });
-          port.postMessage({
-            type: "pm:bridge:tuned",
-            ...withReq,
-            appliedKeys: res.appliedKeys,
-            tuning: res.tuning,
-            appliedRevision: res.appliedRevision,
-            ...(res.operationId ? { operationId: res.operationId } : {}),
-            ack: res.ack,
-          });
-          return;
-        }
+        if (api.handleTuningMessage(msg, port)) return;
         if (msg.type === "pm:bridge:patch_object") {
           const objectId = typeof msg.objectId === "string" ? msg.objectId : "";
           const documentRevision = normalizeRevision(msg.documentRevision);
@@ -1296,6 +1328,7 @@ export function createStageDirectEditBridge(options: StageDirectEditBridgeOption
                 seed: summary.seed,
                 phase: summary.phase,
                 pointEditFrame: Boolean(options.getStateSummary),
+                tuningReadback: Boolean(options.getTuning && options.onLiveTuningPatch),
                 tuning: options.getTuning?.() ?? {},
               });
               emitIfChanged(true);

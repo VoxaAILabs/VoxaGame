@@ -5,6 +5,7 @@ import { assertSafeRelativePosixPath, type BuiltArtifact } from "@pressmake/prot
 import { sha256Hex, verifyBuiltArtifactOnDisk } from "@pressmake/protocol/node";
 
 import { writeAtomicExportFile, type ExportDestinationOptions } from "./export-destination.js";
+import { verifyZipScriptGraph, zipHtmlDocument, elementText } from "./zip-script-graph.js";
 
 const CRC32_TABLE = (() => {
   const table = new Uint32Array(256);
@@ -383,6 +384,7 @@ export function verifyItchHtml5Zip(zipBuf: Buffer): ItchZipVerificationResult {
     if (decoded.includes("\\") || decoded.includes("\0")) {
       throw new Error(`Exported ${fromEntry} (${context}) contains forbidden path characters: "${rawRef}"`);
     }
+    if (decoded.startsWith("/")) throw new Error(`Exported ${fromEntry} (${context}) uses root-absolute path "${rawRef}"`);
     const baseDir = path.posix.dirname(fromEntry);
     const joined = baseDir === "." ? decoded : path.posix.join(baseDir, decoded);
     const normalized = path.posix.normalize(joined);
@@ -394,6 +396,7 @@ export function verifyItchHtml5Zip(zipBuf: Buffer): ItchZipVerificationResult {
       throw new Error(`Exported ${fromEntry} (${context}) references missing or wrong-case ZIP entry: "${safeRel}"`);
     }
     referencedSet.add(safeRel);
+    return safeRel;
   };
 
   const scanCss = (cssRaw: string, fromEntry: string) => {
@@ -408,26 +411,18 @@ export function verifyItchHtml5Zip(zipBuf: Buffer): ItchZipVerificationResult {
     }
   };
 
-  const scanHtml = (htmlRaw: string, fromEntry: string) => {
-    const html = htmlRaw.replace(/<!--[\s\S]*?-->/g, "");
-    const attrRe =
-      /\b(?:src|href|poster|data)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/gi;
-    for (const m of html.matchAll(attrRe)) {
-      validateRef(m[1] ?? m[2] ?? m[3] ?? "", fromEntry, "html attribute");
-    }
-    const srcsetRe = /\bsrcset\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/gi;
-    for (const m of html.matchAll(srcsetRe)) {
-      for (const urlPart of parseSrcsetUrls(m[1] ?? m[2] ?? m[3] ?? "")) {
-        if (urlPart) validateRef(urlPart, fromEntry, "html srcset");
+  const documents: ReturnType<typeof zipHtmlDocument>[] = [];
+  const scanHtml = (html: string, file: string) => {
+    const doc = zipHtmlDocument(html, file);
+    documents.push(doc);
+    for (const node of [...doc.nodes, ...doc.templateNodes]) {
+      for (const { name, value } of node.attrs) {
+        if (node.tagName === "base" && name === "href") continue;
+        if (["src", "href", "poster", "data"].includes(name)) validateRef(value, doc.base, "html attribute");
+        if (name === "style") scanCss(value, doc.base);
+        if (name === "srcset") for (const ref of parseSrcsetUrls(value)) validateRef(ref, doc.base, "html srcset");
       }
-    }
-    const inlineStyleAttrRe = /\bstyle\s*=\s*(?:"([^"]*)"|'([^']*)')/gi;
-    for (const m of html.matchAll(inlineStyleAttrRe)) {
-      scanCss(m[1] ?? m[2] ?? "", fromEntry);
-    }
-    const styleRe = /<style\b[^>]*>([\s\S]*?)<\/style>/gi;
-    for (const m of html.matchAll(styleRe)) {
-      scanCss(m[1] ?? "", fromEntry);
+      if (node.tagName === "style") scanCss(elementText(node), doc.base);
     }
   };
 
@@ -437,19 +432,9 @@ export function verifyItchHtml5Zip(zipBuf: Buffer): ItchZipVerificationResult {
       scanHtml(data.toString("utf8"), entryPath);
     } else if (lower.endsWith(".css")) {
       scanCss(data.toString("utf8"), entryPath);
-    } else if (lower.endsWith(".js") || lower.endsWith(".mjs")) {
-      const jsText = data.toString("utf8");
-      const adoptedRe = /["']?adoptedPath["']?\s*:\s*["']([^"']+)["']/g;
-      for (const m of jsText.matchAll(adoptedRe)) {
-        validateRef(m[1] ?? "", "index.html", "js adoptedPath");
-      }
-      const staticAssetRe =
-        /["'`](\.\/assets\/[A-Za-z0-9._/-]+\.(?:png|jpg|jpeg|webp|svg|gif|ogg|mp3|wav|json|css|js))["'`]/gi;
-      for (const m of jsText.matchAll(staticAssetRe)) {
-        validateRef(m[1] ?? "", "index.html", "js static asset");
-      }
     }
   }
+  verifyZipScriptGraph(entries, documents, validateRef);
 
   return {
     fileCount: entries.size,

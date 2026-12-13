@@ -294,20 +294,19 @@ export function createAgentAutosaveController(
         : localState.agentAutosaveStatus === "error"
           ? "error"
           : "saved";
-    const nextText =
-      nextState === "saving"
-        ? "正在保存…"
-        : nextState === "error"
-          ? (localState.agentAutosaveError || "保存失败，请重试")
-          : "所有更改已自动保存";
     if (hintEl) {
-      callbacks.studioText(hintEl);
+      if (nextState === "error" && localState.agentAutosaveError) {
+        callbacks.studioText(hintEl);
+        hintEl.textContent = localState.agentAutosaveError;
+      } else {
+        callbacks.studioText(hintEl, nextState === "error" ? "settings.saveError"
+          : nextState === "saving" ? "settings.saving" : "settings.saved");
+      }
       hintEl.classList.add("settings-autosave-status");
       hintEl.classList.toggle("is-saving", nextState === "saving");
       hintEl.classList.toggle("is-saved", nextState === "saved");
       hintEl.classList.toggle("is-error", nextState === "error");
       hintEl.dataset.state = nextState;
-      hintEl.textContent = nextText;
     }
     if (wrapEl) {
       wrapEl.dataset.state = nextState;

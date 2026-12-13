@@ -1,9 +1,11 @@
-import { mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import {
   AssetsManifestSchema,
   AssetProvenanceSchema,
+  canonicalJson,
   assertSafeRelativePosixPath,
   isValidSha256Hex,
   type AssetsManifest,
@@ -12,9 +14,13 @@ import {
   type MediaJobKind,
   type PersistedEditableDocument,
 } from "@pressmake/protocol";
-import { sha256Hex } from "@pressmake/protocol/node";
+import { isGeneratedSlotVersion, sha256Hex } from "@pressmake/protocol/node";
 import {
   MediaJobJournal,
+  assertRasterSlotEncoding,
+  usesLegacyAssetPath,
+  rewriteLegacyAssetReferences,
+  recordSlotVersions,
   assertNoSymlinkPath,
   createRestrictedWorkspaceOps,
   probeImageBytes,
@@ -28,6 +34,8 @@ import {
 import type { OpenProjectSession } from "../host/types.js";
 import {
   CreatorSession,
+  audioReceiptFor,
+  type AudioReceipt,
   createMediaJobAndIntakeAssetVerifier,
   type CreatorSessionOpenOptions,
   type VerifiedAssetAdoptionVerifier,
@@ -36,6 +44,10 @@ import {
 
 const MAX_STAGED_ASSET_BYTES = 64 * 1024 * 1024;
 const MAX_ACTOR_CONTRACT_BYTES = 256 * 1024;
+const stagedProvenancePath = (safePath: string, hash: string) =>
+  `provenance/${sha256Hex(JSON.stringify([hash.toLowerCase(), safePath]))}.json`;
+const stagedContractPath = (safePath: string, hash: string) =>
+  `actor-contracts/${sha256Hex(JSON.stringify([hash.toLowerCase(), safePath]))}.json`;
 
 function boundActorContract(raw: unknown, modelPath: string, hash: string): ActorContractFile {
   const contract = validateActorContractFile(raw);
@@ -46,7 +58,7 @@ function boundActorContract(raw: unknown, modelPath: string, hash: string): Acto
 }
 
 export type StagedSlotProvenance = Readonly<Pick<AssetProvenance, "source"> &
-  Partial<Pick<AssetProvenance, "license" | "provider" | "model" | "prompt">>>;
+  Partial<Omit<AssetProvenance, "source">>>;
 
 export interface HostProjectMediaContextOptions {
   /**
@@ -75,7 +87,7 @@ export interface HostProjectMediaContext {
     contentHash: string,
     maxBytes?: number,
   ): Promise<Buffer>;
-  getStagedProvenance(adoptedPath: string, contentHash: string): Promise<StagedSlotProvenance | undefined>;
+  getStagedProvenance(adoptedPath: string, contentHash: string): Promise<AssetProvenance | undefined>;
   getStagedActorContract(adoptedPath: string, contentHash: string): Promise<ActorContractFile | null | undefined>;
   registerIntakeRecord(record: VerifiedAssetIntakeRecord): void;
   recordCompletedMediaJob(params: {
@@ -95,17 +107,24 @@ export interface HostProjectMediaContext {
 }
 
 export function createHostProjectMediaContext(
-  ctx: Pick<OpenProjectSession, "project" | "metaDir" | "canonicalWorkspaceDir">,
+  ctx: Pick<OpenProjectSession, "metaDir" | "canonicalWorkspaceDir"> & { project: { projectId: string } },
   options?: HostProjectMediaContextOptions,
 ): HostProjectMediaContext {
-  const projectId = ctx.project.projectId;
   const configuredDbPath = options?.mediaJobsDbPath?.trim();
   const mediaJobsDbPath = configuredDbPath
     ? path.resolve(configuredDbPath)
     : path.join(ctx.metaDir, "media-jobs.sqlite");
   const mediaJobJournal = new MediaJobJournal(mediaJobsDbPath);
+  return createMediaContext(ctx, mediaJobJournal, path.join(ctx.metaDir, "staged-assets"));
+}
+
+function createMediaContext(
+  ctx: Pick<OpenProjectSession, "canonicalWorkspaceDir"> & { project: { projectId: string } },
+  mediaJobJournal: MediaJobJournal,
+  stagingAssetRootDir: string,
+): HostProjectMediaContext {
+  const projectId = ctx.project.projectId;
   const verifiedIntakeRegistry = new Map<string, VerifiedAssetIntakeRecord>();
-  const stagingAssetRootDir = path.join(ctx.metaDir, "staged-assets");
   const assetAdoptionVerifier = createMediaJobAndIntakeAssetVerifier({
     projectId,
     mediaJobJournal,
@@ -115,9 +134,7 @@ export function createHostProjectMediaContext(
   });
 
   const provenanceFile = (safePath: string, hash: string): string =>
-    path.join(stagingAssetRootDir, "provenance", `${sha256Hex(JSON.stringify([hash.toLowerCase(), safePath]))}.json`);
-  const stagedContractPath = (safePath: string, hash: string): string =>
-    `actor-contracts/${sha256Hex(JSON.stringify([hash.toLowerCase(), safePath]))}.json`;
+    path.join(stagingAssetRootDir, stagedProvenancePath(safePath, hash));
 
   return {
     projectId,
@@ -256,14 +273,110 @@ export function createHostProjectMediaContext(
   };
 }
 
+export type PublishIntake = (persist: () => Promise<void>) => Promise<void>;
+
+// Called under the session's mutation or promotion fence. Keep the destination
+// locks through the journal commit, so compensation cannot race a later edit.
+async function publishIntake(
+  root: string, entries: ReadonlyMap<string, Buffer>, legacyAudio: ReadonlySet<string>, persist: () => Promise<void>,
+) {
+  if (!entries.size) return persist();
+  await assertNoSymlinkPath(root, { leaf: "directory", allowMissing: true });
+  await mkdir(root, { recursive: true });
+  const limits = { maxFileBytes: MAX_STAGED_ASSET_BYTES };
+  const ops = createRestrictedWorkspaceOps(root, limits);
+  await ops.withWriteLocks!([...entries.keys()], async files => {
+    const rollback: Array<() => Promise<void>> = [];
+    try {
+      for (const [file, data] of entries) {
+        const previous = await files.readBytes(file).catch((error: unknown) => {
+          if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+          return undefined;
+        });
+        if (previous?.equals(data)) continue;
+        // Legacy journals may still reference this cache. An accepted edit
+        // has its own receipt in the journal; do not relabel the shared copy.
+        if (previous && legacyAudio.has(file)) continue;
+        if (previous && !file.startsWith("provenance/") && !file.startsWith("actor-contracts/")) {
+          throw new Error(`Staged asset changed at its content-addressed path: ${file}`);
+        }
+        const written = await files.writeBytes(file, data, previous
+          ? { ...limits, expectedBaseHash: sha256Hex(previous) }
+          : { ...limits, expectedBaseHash: null, claimCreation: true });
+        if (written.created === false) continue;
+        const { identity } = await ops.statFile(file);
+        rollback.push(async () => {
+          if ((await ops.statFile(file)).identity !== identity) return;
+          if (previous) await files.writeBytes(file, previous, { ...limits, expectedBaseHash: sha256Hex(data) });
+          else await files.deleteFile(file, sha256Hex(data));
+        });
+      }
+      await persist();
+    } catch (error) {
+      for (const revert of rollback.reverse()) await revert().catch(reason =>
+        console.warn("[studio-host] Could not revert staged asset", reason));
+      throw error;
+    }
+  });
+}
+
+/** Only the session that accepts the verified command may publish its files. */
+export async function withAssetIntake<T>(
+  ctx: OpenProjectSession, parent: HostProjectMediaContext,
+  run: (intake: HostProjectMediaContext, publish: PublishIntake) => Promise<T>,
+): Promise<T> {
+  const root = await mkdtemp(path.join(os.tmpdir(), "pm-asset-intake-"));
+  try {
+    const local = createMediaContext(ctx, parent.mediaJobJournal, root);
+    const files = new Map<string, Buffer>();
+    const legacyAudio = new Set<string>();
+    const owns = (file: string, hash: string) => files.has(hash + "/" + file);
+    return await run({
+      ...local,
+      // Other slots, including an earlier unsaved edit, use their own staging.
+      readVerifiedSlotBytes: (file, hash, limit) =>
+        (owns(file, hash) ? local : parent).readVerifiedSlotBytes(file, hash, limit),
+      getStagedProvenance: (file, hash) =>
+        (files.has(stagedProvenancePath(file, hash)) ? local : parent).getStagedProvenance(file, hash),
+      getStagedActorContract: (file, hash) =>
+        (files.has(stagedContractPath(file, hash)) ? local : parent).getStagedActorContract(file, hash),
+      async stageVerifiedAssetBytes(file, bytes, provenance, contract) {
+        const saved = await local.stageVerifiedAssetBytes(file, bytes, provenance, contract);
+        const { contentHash, safePath } = saved;
+        files.set(contentHash + "/" + safePath, bytes);
+        if (provenance) {
+          const receipt = await local.getStagedProvenance(safePath, contentHash);
+          const key = stagedProvenancePath(safePath, contentHash);
+          files.set(key, Buffer.from(JSON.stringify(receipt)));
+          if (/\.wav$/i.test(safePath)) legacyAudio.add(key);
+        }
+        if (contract !== undefined) {
+          files.set(stagedContractPath(safePath, contentHash), Buffer.from(JSON.stringify(contract, null, 2) + "\n"));
+        }
+        return saved;
+      },
+      close() { /* The journal belongs to the project. */ },
+    }, persist => publishIntake(parent.stagingAssetRootDir, files, legacyAudio, persist));
+  } finally {
+    await rm(root, { recursive: true, force: true }).catch(error =>
+      console.warn("[studio-host] Could not remove private asset intake", error));
+  }
+}
+
 export async function openHostCreatorSession(
   params: Omit<CreatorSessionOpenOptions, "assetAdoptionVerifier"> & {
     readonly mediaContext: HostProjectMediaContext | null;
+    readonly history?: Pick<OpenProjectSession, "ledger" | "store">;
   },
 ): Promise<CreatorSession> {
-  const { mediaContext, ...openOpts } = params;
+  const { mediaContext, history, ...openOpts } = params;
   return CreatorSession.open({
     ...openOpts,
+    ...(history ? { readCheckpointManifest: async (revision: number, sourceRev: string) => {
+      if (history.ledger.getRevision(params.projectId, revision)?.sourceRev !== sourceRev) return null;
+      const raw = await history.store.readSourceFile(sourceRev, "src/assets.manifest.json");
+      return raw ? AssetsManifestSchema.parse(JSON.parse(raw)) : null;
+    } } : {}),
     ...(mediaContext ? { assetAdoptionVerifier: mediaContext.assetAdoptionVerifier } : {}),
   });
 }
@@ -280,8 +393,21 @@ async function applyVerifiedAssetSlotsToWorkspaceDir(
 ): Promise<void> {
   if (stagedUpdates.length === 0) return;
   const ops = createRestrictedWorkspaceOps(workDir);
+  const manifest = await ops.readText("src/assets.manifest.json").catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== "ENOENT") throw error;
+    return null;
+  });
+  const parsed = manifest && AssetsManifestSchema.safeParse(JSON.parse(manifest));
+  const eventSlots = new Set(parsed && parsed.success
+    ? parsed.data.slots.filter(slot => slot.audioEvent).map(slot => slot.slotId) : []);
+  const created = new Map<string, string>();
   for (const update of stagedUpdates) {
-    await ops.writeBytes(update.safePath, update.bytes, { maxFileBytes: MAX_STAGED_ASSET_BYTES });
+    const generated = isGeneratedSlotVersion({ slotId: update.slot.slotId, path: update.safePath, hash: update.slot.adoptedHash });
+    const written = await ops.writeBytes(update.safePath, update.bytes, {
+      maxFileBytes: MAX_STAGED_ASSET_BYTES,
+      ...(generated || eventSlots.has(update.slot.slotId) ? { expectedBaseHash: null, claimCreation: true } : {}),
+    });
+    if (generated && written.created && written.identity) created.set(update.safePath, written.identity);
     if (update.slot.kind === "model3d" && update.actorContract !== undefined) {
       const contractPath = update.safePath.replace(/\.glb$/i, ".actor.json");
       if (contractPath === update.safePath) throw new Error("Actor contracts require a GLB asset");
@@ -301,32 +427,19 @@ async function applyVerifiedAssetSlotsToWorkspaceDir(
       }
     }
   }
-  let manifestText: string | null = null;
-  try {
-    manifestText = await ops.readText("src/assets.manifest.json");
-  } catch {
-    return;
-  }
-  const parsed = AssetsManifestSchema.safeParse(JSON.parse(manifestText));
-  if (!parsed.success) return;
+  if (!parsed || !parsed.success) return;
   const bySlotId = new Map(stagedUpdates.map((u) => [u.slot.slotId, u]));
-  const pathReplacements: Array<{ prevPath: string; nextPath: string }> = [];
+  const pathReplacements = new Map<string, string>();
   const modelCredits: Array<{ targetPath: string; sha256: string; license: string }> = [];
   const updatedSlots: AssetsManifest["slots"] = parsed.data.slots.map((existing) => {
     const update = bySlotId.get(existing.slotId);
     if (!update) return existing;
     const prevPath = existing.adoptedPath.replace(/^\.?\//, "");
-    if (prevPath && prevPath !== update.safePath) {
-      pathReplacements.push({ prevPath, nextPath: update.safePath });
+    if (prevPath && prevPath !== update.safePath && usesLegacyAssetPath(existing, parsed.data.slots)) {
+      pathReplacements.set(prevPath, update.safePath);
     }
     const nextProvenance = update.provenance
-      ? {
-          source: update.provenance.source,
-          license: update.provenance.license ?? "Unspecified",
-          ...(update.provenance.provider ? { provider: update.provenance.provider } : {}),
-          ...(update.provenance.model ? { model: update.provenance.model } : {}),
-          ...(update.provenance.prompt ? { prompt: update.provenance.prompt } : {}),
-        }
+      ? AssetProvenanceSchema.parse({ ...update.provenance, license: update.provenance.license ?? "Unspecified" })
       : existing.provenance;
     let posterDims: { expectedWidth: number; expectedHeight: number } | undefined;
     if (existing.kind === "poster") {
@@ -357,26 +470,8 @@ async function applyVerifiedAssetSlotsToWorkspaceDir(
     `${JSON.stringify({ ...parsed.data, slots: updatedSlots }, null, 2)}\n`,
   );
 
-  if (pathReplacements.length > 0) {
-    const files = await ops.listFiles();
-    for (const relPath of files) {
-      if (relPath === "src/assets.manifest.json" || relPath === "src/editable-document.json") continue;
-      if (relPath !== "index.html" && !relPath.startsWith("src/")) continue;
-      if (!/\.(?:html|css|js|mjs|ts|tsx|jsx|json)$/i.test(relPath)) continue;
-      const st = await ops.statFile(relPath).catch(() => null);
-      if (!st || st.bytes <= 0 || st.bytes > 2 * 1024 * 1024) continue;
-      const original = await ops.readText(relPath);
-      let updated = original;
-      for (const { prevPath, nextPath } of pathReplacements) {
-        if (updated.includes(prevPath)) {
-          updated = updated.replaceAll(prevPath, nextPath);
-        }
-      }
-      if (updated !== original) {
-        await ops.writeText(relPath, updated);
-      }
-    }
-  }
+  await rewriteLegacyAssetReferences(ops, "src/assets.manifest.json", pathReplacements);
+  await recordSlotVersions(workDir, updatedSlots, created);
 
   for (const credit of modelCredits) {
     let credits: string | null = null;
@@ -399,6 +494,17 @@ async function applyVerifiedAssetSlotsToWorkspaceDir(
   }
 }
 
+// For a legacy, unsealed local WAV the old cache may describe a different
+// take. It cannot grant a procedural license. Preserve the file as project
+// supplied with rights unspecified until a verified receipt is available.
+async function legacyProvenance(slot: EditableAssetSlotBinding, media: HostProjectMediaContext) {
+  const cached = await media.getStagedProvenance(slot.adoptedPath, slot.adoptedHash);
+  if (slot.kind === "audio" && (!cached || cached.source === "procedural")) {
+    return { source: "user-upload" as const, license: "Unspecified" };
+  }
+  return cached;
+}
+
 /**
  * Verifies every declared asset slot binding prior to `promoteToRevision`:
  * - Slots matching `baselineSourceRev` (or untouched legacy placeholder manifests) require no copy.
@@ -408,9 +514,10 @@ async function applyVerifiedAssetSlotsToWorkspaceDir(
  *   `src/editable-document.json` atomically into the new CAS revision.
  */
 export async function preparePromotedAssetSlotSync(params: {
-  readonly ctx: Pick<OpenProjectSession, "store">;
+  readonly ctx: Pick<OpenProjectSession, "store" | "engine">;
   readonly baselineSourceRev: string;
   readonly slots: readonly EditableAssetSlotBinding[];
+  readonly audioReceipts?: ReadonlyMap<string, AudioReceipt>;
   readonly uiSkinDescriptors?: PersistedEditableDocument["uiSkinDescriptors"];
   readonly mediaContext: HostProjectMediaContext | null;
 }): Promise<{ readonly applyVerifiedAssets?: (workDir: string) => Promise<void> }> {
@@ -434,11 +541,14 @@ export async function preparePromotedAssetSlotSync(params: {
   for (const slot of params.slots) {
     const safePath = assertSafeRelativePosixPath(slot.adoptedPath.replace(/^\.\//, ""));
     const legacy = legacySlots.get(slot.slotId);
+    const audio = audioReceiptFor(slot, params.audioReceipts?.get(slot.slotId));
     const isCurrentBinding = legacy?.kind === slot.kind &&
       legacy.adoptedPath.replace(/^\.\//, "") === safePath &&
       legacy.adoptedHash.toLowerCase() === slot.adoptedHash.toLowerCase();
     const isInSealedSource = byPath.get(safePath) === slot.adoptedHash.toLowerCase();
-    if (isCurrentBinding || (!legacy && isInSealedSource)) continue;
+    if ((isCurrentBinding && (!audio || canonicalJson(audio.provenance) === canonicalJson(legacy.provenance))) ||
+        (!legacy && isInSealedSource)) continue;
+    if (legacy) assertRasterSlotEncoding(legacy);
 
     if (!params.mediaContext) {
       throw new Error(`Checkpoint asset "${slot.slotId}" is missing from the sealed source or its digest differs`);
@@ -451,7 +561,7 @@ export async function preparePromotedAssetSlotSync(params: {
     if (!bytes || sha256Hex(bytes) !== slot.adoptedHash.toLowerCase()) {
       throw new Error(`Checkpoint asset "${slot.slotId}" does not match its digest`);
     }
-    const provenance = await params.mediaContext.getStagedProvenance(safePath, slot.adoptedHash);
+    const provenance = audio?.provenance ?? await legacyProvenance(slot, params.mediaContext);
     const actorContract = slot.kind === "model3d"
       ? await params.mediaContext.getStagedActorContract(safePath, slot.adoptedHash)
       : undefined;
@@ -467,6 +577,10 @@ export async function preparePromotedAssetSlotSync(params: {
   if (stagedUpdates.length === 0 && !params.uiSkinDescriptors) return {};
   return {
     applyVerifiedAssets: async (workDir) => {
+      if (params.ctx.engine.verifyRasterSlotConsumer) {
+        const ops = createRestrictedWorkspaceOps(workDir, { maxFileBytes: 16 * 1024 * 1024 });
+        for (const { slot } of stagedUpdates) await params.ctx.engine.verifyRasterSlotConsumer(slot.slotId, ops.readBytes, true);
+      }
       await applyVerifiedAssetSlotsToWorkspaceDir(workDir, stagedUpdates);
       await syncUiSkinDescriptors(workDir, params);
     },
@@ -554,6 +668,7 @@ async function syncUiSkinDescriptors(
 export async function syncStagedAssetsIntoCheckpointDir(params: {
   readonly tmpDir: string;
   readonly slots: readonly EditableAssetSlotBinding[];
+  readonly audioReceipts?: ReadonlyMap<string, AudioReceipt>;
   readonly uiSkinDescriptors?: PersistedEditableDocument["uiSkinDescriptors"];
   readonly mediaContext: HostProjectMediaContext | null;
 }): Promise<void> {
@@ -573,7 +688,8 @@ export async function syncStagedAssetsIntoCheckpointDir(params: {
       await assertNoSymlinkPath(stagedPath, { leaf: "file" });
       const bytes = await readRegularFileBounded(stagedPath, MAX_STAGED_ASSET_BYTES);
       if (sha256Hex(bytes) === normalizedHash) {
-        const provenance = await params.mediaContext.getStagedProvenance(safePath, normalizedHash);
+        const provenance = audioReceiptFor(slot, params.audioReceipts?.get(slot.slotId))?.provenance ??
+          await legacyProvenance(slot, params.mediaContext);
         const actorContract = slot.kind === "model3d"
           ? await params.mediaContext.getStagedActorContract(safePath, normalizedHash)
           : undefined;

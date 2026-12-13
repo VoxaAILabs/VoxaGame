@@ -6,12 +6,12 @@
       "kind": "model3d",
       "label": "原版街头超跑",
       "adoptedPath": "assets/models/supercar_hero.glb",
-      "adoptedHash": "30c1b2e70fda65c8aafdf3d5efe6b6b78c0dcc729b4d9d8a664db353a9470b72",
+      "adoptedHash": "63e8eb2443cee025fcda4437752743bdfa58b54555c5ee0d553c27c24577fb09",
       "provenance": {
         "source": "procedural",
-        "license": "MIT (base model mrdoob/three.js examples/models/gltf/ferrari.glb) + Apache-2.0 (PressMake GT aero kit & PBR materials via Blender, debadged exterior emblems, Draco quantized)",
+        "license": "MIT (base model mrdoob/three.js examples/models/gltf/ferrari.glb) + Apache-2.0 (PressMake GT aero kit & PBR materials via Blender, Draco quantized 16/12/16)",
         "provider": "three.js + Blender",
-        "referenceHash": "30c1b2e70fda65c8aafdf3d5efe6b6b78c0dcc729b4d9d8a664db353a9470b72"
+        "referenceHash": "63e8eb2443cee025fcda4437752743bdfa58b54555c5ee0d553c27c24577fb09"
       }
     },
     {
@@ -29,6 +29,7 @@
     },
     {
       "slotId": "night-skylight",
+      "runtimeUsage": "radiance-environment",
       "kind": "background",
       "label": "原版夜景环境光",
       "adoptedPath": "assets/hdri/shanghai_bund_2k.hdr",
@@ -83,6 +84,24 @@
         "license": "CC0-1.0 (Poly Haven: asphalt_02 1K Roughness JPG, https://polyhaven.com/a/asphalt_02)",
         "provider": "Poly Haven",
         "referenceHash": "70ba3edc65525eb4dc366cf010ca7ae0bd34e0251ff0225c2dad627a873d0712"
+      }
+    },
+    {
+      "slotId": "sfx-checkpoint",
+      "kind": "audio",
+      "label": "通过检查点",
+      "audioEvent": {
+        "cue": "checkpoint",
+        "bus": "sfx",
+        "encoding": "pcm16-wav",
+        "defaultSource": "synth",
+        "defaultHash": "fddb2e8bcf4de49b58dd8a57f0e3d01a2ec5cad8e6d7ce902ce55d91f3a8d1e7"
+      },
+      "adoptedPath": "assets/audio/checkpoint-default.wav",
+      "adoptedHash": "fddb2e8bcf4de49b58dd8a57f0e3d01a2ec5cad8e6d7ce902ce55d91f3a8d1e7",
+      "provenance": {
+        "source": "procedural",
+        "license": "Apache-2.0"
       }
     }
   ]

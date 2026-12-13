@@ -3,6 +3,7 @@
   "slots": [
     {
       "slotId": "hero-fox",
+      "runtimeUsage": "manifest-texture",
       "kind": "sprite",
       "label": "赛博红围巾像素赤狐（站立 A）",
       "adoptedHash": "d42ae5550f1b41459ff208ecdecd86d5d5582955940d6f997fa4e8a0dac986d6",
@@ -225,6 +226,24 @@
       "maxAspectDelta": 0.25,
       "anchor": { "origin": "center", "x": 0.5, "y": 0.5 },
       "provenance": { "source": "generated", "license": "Apache-2.0", "provider": "pressmake-curated" }
+    },
+    {
+      "slotId": "sfx-jump",
+      "kind": "audio",
+      "label": "跳跃",
+      "audioEvent": {
+        "cue": "jump",
+        "bus": "sfx",
+        "encoding": "pcm16-wav",
+        "defaultSource": "pool",
+        "defaultHash": "593340e2016b30d19f9a32fa5aa95217d81cdedb42f5b35af4bdcba67e20657d"
+      },
+      "adoptedPath": "assets/audio/jump-default.wav",
+      "adoptedHash": "593340e2016b30d19f9a32fa5aa95217d81cdedb42f5b35af4bdcba67e20657d",
+      "provenance": {
+        "source": "procedural",
+        "license": "Apache-2.0"
+      }
     }
   ]
 }

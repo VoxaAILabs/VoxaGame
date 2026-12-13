@@ -767,7 +767,12 @@ export async function getChatHistoryOp(
     req.revision === undefined ? (ctx.ledger.getLatestInterruptedTurn(projectId) ?? undefined) : undefined;
   if (interruptedTurn?.candidateSourceRev) {
     try {
-      await ctx.store.verifySealedSource(interruptedTurn.candidateSourceRev);
+      const state = ctx.ledger.getProjectSyncState(projectId);
+      const source = state?.previewRev == null ? state?.baselineSourceRev
+        : ctx.ledger.getRevision(projectId, state.previewRev)?.sourceRev;
+      if (!source || interruptedTurn.baseSourceRev !== source || interruptedTurn.baseCasVersion !== state?.casVersion ||
+          interruptedTurn.baseRevision !== (state?.previewRev ?? 0)) throw new Error("Stale candidate baseline");
+      await Promise.all([ctx.store.verifySealedSource(source), ctx.store.verifySealedSource(interruptedTurn.candidateSourceRev)]);
     } catch {
       // Candidate snapshot was pruned or unavailable; keep the prompt retry without stale resume metadata.
       const { baseCasVersion: _cas, baseSourceRev: _base, candidateSourceRev: _cand, ...rest } = interruptedTurn;
@@ -1211,7 +1216,8 @@ export async function resolveExternalWorkspaceChangesOp(
     }
 
     // mode === "adopt"
-    const { sourceRev: adoptedSourceRev } = await ctx.store.snapshotSource(ctx.canonicalWorkspaceDir);
+    const { sourceRev: adoptedSourceRev } = await ctx.store.snapshotSource(ctx.canonicalWorkspaceDir, signal,
+      sync.previewRev === null ? undefined : { workspaceDir: ctx.canonicalWorkspaceDir, publishedSourceRev: baselineSourceRev });
     if (adoptedSourceRev === baselineSourceRev) {
       return {
         ok: true,

@@ -27,6 +27,8 @@ import {
   sha256FileStreaming,
   sha256Hex,
   captureBuildSourceSinglePass,
+  upgradeTemplateAssetConsumers,
+  installedSlotConsumerContracts,
   assertNoPortablePathCollisions,
   listCapturedBuildOutputs,
   runBoundedParallel,
@@ -399,6 +401,7 @@ export class Phaser2DEngineAdapter implements EngineAdapter {
     );
     const entries = await Promise.all([
       cachedFileSha256(fileURLToPath(import.meta.url)),
+      installedSlotConsumerContracts(this.templatesRoot),
       ...runtimeDigests,
       cachedFileSha256(path.join(phaserRoot, "package.json")),
       cachedImmutableTreeSha256(phaserDist, [path.join(phaserRoot, "package.json"), phaserDist]),
@@ -429,6 +432,10 @@ export class Phaser2DEngineAdapter implements EngineAdapter {
 
   skillsDir(): string {
     return this.skillsRoot;
+  }
+
+  async prepareCandidateWorkspace(workspace: string): Promise<void> {
+    await upgradeTemplateAssetConsumers(workspace, this.templatesRoot, assertNoSymlinkAncestors);
   }
 
   async scaffold(
@@ -651,6 +658,7 @@ export class Phaser2DEngineAdapter implements EngineAdapter {
         return `assets/${assetRel}`;
       },
       limits.signal,
+      this.templatesRoot,
     );
 
     const indexHtml = immutableSourceFiles.get("index.html");

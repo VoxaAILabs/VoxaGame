@@ -1373,6 +1373,24 @@ describe("Phase 3 — 25-Round Long-Evolution Mixed-Edit Regression Defense", ()
         return { assetId: completed.jobId, adoptedPath, adoptedHash };
       };
 
+      // The live tuning undo and redo each mint a new creator operation ID.
+      // Pair it with the runtime readback before advancing to the next edit.
+      const ackTuningHistory = async (
+        change: Awaited<ReturnType<typeof creator.undo>>,
+        applied: ReturnType<typeof session.undo>,
+      ) => {
+        expect(change.result.status).toBe("accepted");
+        expect(applied?.result.status).toBe("accepted");
+        expect(applied!.ack.ok).toBe(true);
+        expect(applied!.ack.appliedRevision).toBe(session.getDocumentRevision());
+        const ack = await creator.ackStageRevision({
+          ...applied!.ack,
+          projectSessionEpoch: 1,
+          operationId: change.result.operationId,
+        });
+        expect(ack.accepted, ack.reason).toBe(true);
+      };
+
       const dispatchEdit = async (
         round: number,
         target: any,
@@ -1540,16 +1558,16 @@ describe("Phase 3 — 25-Round Long-Evolution Mixed-Edit Regression Defense", ()
           expect(ver.simulationPassed).toBe(true);
           ledger.push({ round, kind: "declared_param", operationId: opId, documentRevisionBefore: revBefore, documentRevisionAfter: revAfter, impactScope: "declared_param", verificationPassed: ver.simulationPassed, failedMilestones: [] });
         } else if (round === 5) {
-          expect((await creator.undo()).result.status).toBe("accepted");
+          const change = await creator.undo();
           const undone = session.undo();
-          expect(undone?.result.status).toBe("accepted");
+          await ackTuningHistory(change, undone);
           const ver = await runRoundVerification("declared_param");
           expect(ver.simulationPassed).toBe(true);
           ledger.push({ round, kind: "undo", operationId: undone!.result.operationId, documentRevisionBefore: revBefore, documentRevisionAfter: session.getDocumentRevision(), impactScope: "declared_param", verificationPassed: ver.simulationPassed, failedMilestones: [] });
         } else if (round === 6) {
-          expect((await creator.redo()).result.status).toBe("accepted");
+          const change = await creator.redo();
           const redone = session.redo();
-          expect(redone?.result.status).toBe("accepted");
+          await ackTuningHistory(change, redone);
           const ver = await runRoundVerification("declared_param");
           expect(ver.simulationPassed).toBe(true);
           ledger.push({ round, kind: "redo", operationId: redone!.result.operationId, documentRevisionBefore: revBefore, documentRevisionAfter: session.getDocumentRevision(), impactScope: "declared_param", verificationPassed: ver.simulationPassed, failedMilestones: [] });

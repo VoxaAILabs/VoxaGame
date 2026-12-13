@@ -1,4 +1,5 @@
 import { readFile, realpath } from "node:fs/promises";
+import { displacedFiles, withRecoveryReceipt, type CliReceipt } from "./recovery-receipt.js";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import {
@@ -16,6 +17,7 @@ import {
   buildPlaytestProfileWithDesignProbes,
   readDesignConstraintsFromSourceRev,
   TurnOrchestrator,
+  type TurnExecutionResult,
   assertLocalNonNetworkRoot,
   assertLocalNonNetworkRootAsync,
   assertNoSymlinkPath,
@@ -32,6 +34,7 @@ import {
   createStudioEngineAdapter,
   findStudioTemplate,
   initStudioProject,
+  recoverProjectConfig,
   redactSecrets,
   type DeployProviderId,
   type DeployReceipt,
@@ -43,6 +46,7 @@ import { createMcpStudioSession, servePressMakeMcpStdio } from "./mcp-server.js"
 export interface LocalProjectContext {
   workspaceDir: string;
   metaDir: string;
+  workspaceBackupDir?: string;
   project: ProjectMeta;
   ledger: LocalLedger;
   store: LocalCasStore;
@@ -73,7 +77,7 @@ export async function initLocalProject(params: {
 
 export async function openLocalProject(
   targetDir: string,
-  opts?: { recoverOnOpen?: boolean },
+  opts?: { recoverOnOpen?: boolean; requireSyncedInput?: boolean; onWorkspace?: (workspace: string) => void },
 ): Promise<LocalProjectContext> {
   const requestedDir = await assertLocalNonNetworkRootAsync(targetDir);
   await assertNoSymlinkPath(requestedDir, { leaf: "directory" });
@@ -84,6 +88,7 @@ export async function openLocalProject(
   await assertNoSymlinkPath(projectJson, { leaf: "file" });
   const raw = await readFile(projectJson, "utf8");
   const project = JSON.parse(raw) as ProjectMeta;
+  opts?.onWorkspace?.(workspaceDir);
 
   const ledger = new LocalLedger(path.join(metaDir, "ledger.sqlite"));
   try {
@@ -94,8 +99,17 @@ export async function openLocalProject(
     const playtest = new PlaywrightPlaytestRunner();
 
     // P1-1: Unified crash recovery on cold CLI process open (fences dead worker & reconciles pending sync!)
+    let workspaceBackupDir: string | undefined;
     if (opts?.recoverOnOpen !== false) {
       const sync = ledger.getProjectSyncState(project.projectId);
+      // A commit must snapshot the user's visible input. Recovering a pending
+      // publication first can replace it with an older, already sealed version.
+      if (opts?.requireSyncedInput && sync &&
+          (sync.pendingSyncSourceRev !== null || sync.syncedCasVersion < sync.casVersion)) {
+        throw new Error(`Commit rejected: workspace sync pending for preview v${sync.previewRev ?? 0} (CAS ${sync.casVersion}). ` +
+          "No new revision created. Save your edits separately, then run status to reconcile and review the files before committing.");
+      }
+      await recoverProjectConfig(workspaceDir);
       if (
         sync &&
         (sync.activeAttemptId !== null ||
@@ -115,13 +129,14 @@ export async function openLocalProject(
           session: createPreservingCliSession(existingSnap),
           playtest,
         });
-        await recoveryOrch.recoverAfterProcessRestart();
+        ({ workspaceBackupDir } = await recoveryOrch.recoverAfterProcessRestart());
       }
     }
 
     return {
       workspaceDir,
       metaDir,
+      ...(workspaceBackupDir ? { workspaceBackupDir } : {}),
       project,
       ledger,
       store,
@@ -173,14 +188,47 @@ export interface RunCliCommandOptions {
   fetchImpl?: typeof fetch;
 }
 
+function publicationReceipt(ctx: LocalProjectContext, res: TurnExecutionResult, success: string) {
+  const sync = ctx.ledger.getProjectSyncState(ctx.project.projectId)!;
+  const published = res.publication;
+  const superseded = res.workspaceSyncSuperseded || (published &&
+    (sync.casVersion !== published.casVersion || sync.workerEpoch !== published.workerEpoch));
+  const current = `Current preview v${sync.previewRev ?? 0}, CAS ${sync.casVersion}, epoch ${sync.workerEpoch}.`;
+  const backups = new Set([res.workspaceBackupDir, ctx.workspaceBackupDir]);
+  const details = [
+    superseded ? `Publication was taken over or superseded. ${current}` : "",
+    sync.pendingSyncSourceRev || sync.syncedCasVersion < sync.casVersion ? `Workspace sync pending. ${current}` : "",
+    res.workspaceBackupDir ? "Workspace changed during publication." : "",
+    ...Array.from(backups, backup => backup ? displacedFiles(ctx.workspaceDir, backup) : ""),
+  ].filter(Boolean);
+  if (details.length) {
+    if (res.errorMessage) details.push(res.errorMessage);
+    return { exitCode: superseded || res.workspaceSyncPending || res.workspaceBackupDir ? 1 : 0,
+      stdout: `Recorded v${res.revision!.revision} in SQLite (CAS ${published?.casVersion ?? sync.casVersion}).`,
+      stderr: details.join("\n") };
+  }
+  return { exitCode: 0, stdout: success, stderr: "" };
+}
+
 export async function runCliCommand(
   argv: readonly string[],
   opts?: RunCliCommandOptions,
-): Promise<{
-  exitCode: number;
-  stdout: string;
-  stderr: string;
-}> {
+): Promise<CliReceipt> {
+  let workspace: string | undefined;
+  let recovered: string | undefined;
+  const result = await executeCliCommand(argv, opts, async (dir, options) => {
+    const ctx = await openLocalProject(dir, { ...options, onWorkspace: name => { workspace = name; } });
+    recovered = ctx.workspaceBackupDir;
+    return ctx;
+  });
+  return withRecoveryReceipt(result, argv[0], workspace, recovered);
+}
+
+async function executeCliCommand(
+  argv: readonly string[],
+  opts: RunCliCommandOptions | undefined,
+  openProject: typeof openLocalProject,
+): Promise<CliReceipt> {
   const env = opts?.env ?? process.env;
   const activeSecrets = [
     env.CLOUDFLARE_API_TOKEN,
@@ -244,16 +292,18 @@ export async function runCliCommand(
     }
 
     if (cmd === "status") {
-      const ctx = await openLocalProject(rest[0] ?? ".");
+      const ctx = await openProject(rest[0] ?? ".");
       try {
         const proj = ctx.ledger.getProject(ctx.project.projectId)!;
         const revs = ctx.ledger.listRevisions(ctx.project.projectId);
         const cost = ctx.ledger.getProjectTotalCost(ctx.project.projectId);
+        const sync = ctx.ledger.getProjectSyncState(ctx.project.projectId)!;
         const lines = [
           `Project: ${proj.name} (${proj.projectId})`,
           `Engine:  ${proj.engineId} | Skeleton: ${proj.skeletonId}`,
           `Preview: ${proj.pointers.previewRev !== null ? `v${proj.pointers.previewRev}` : "(none)"} | CAS: ${proj.pointers.casVersion} | Epoch: ${proj.pointers.workerEpoch}`,
           `Publish: ${proj.pointers.publishedRev !== null ? `v${proj.pointers.publishedRev} (${proj.pointers.publishedDigestLabel})` : "(unpublished)"}`,
+          `Workspace sync: ${sync.pendingSyncSourceRev || sync.syncedCasVersion < sync.casVersion ? "pending" : "complete"} (synced CAS ${sync.syncedCasVersion})`,
           `Cost:    $${cost.totalUsd.toFixed(4)} (${cost.entryCount} entries)`,
           `History: ${revs.length} committed revision(s)`,
           ...revs
@@ -267,7 +317,7 @@ export async function runCliCommand(
     }
 
     if (cmd === "build") {
-      const ctx = await openLocalProject(rest[0] ?? ".");
+      const ctx = await openProject(rest[0] ?? ".");
       try {
         const { sourceRev } = await ctx.store.snapshotSource(ctx.workspaceDir);
         const staging = await ctx.store.createIsolatedStagingFromSourceRev(sourceRev);
@@ -341,7 +391,7 @@ export async function runCliCommand(
           : 42;
       const seed = Number.isSafeInteger(parsedSeed) ? parsedSeed : 42;
 
-      const ctx = await openLocalProject(dir);
+      const ctx = await openProject(dir);
       try {
         const { sourceRev } = await ctx.store.snapshotSource(ctx.workspaceDir);
         const staging = await ctx.store.createIsolatedStagingFromSourceRev(sourceRev);
@@ -461,8 +511,14 @@ export async function runCliCommand(
     if (cmd === "commit") {
       const dir = rest[0] && !rest[0].startsWith("--") ? rest[0] : ".";
       const summary = readFlag(rest, "--message") ?? "Commit verified workspace revision";
-      const ctx = await openLocalProject(dir);
+      const ctx = await openProject(dir, { requireSyncedInput: true });
       try {
+        // A concurrent publisher may have advanced between the opening read
+        // and recovery of an abandoned attempt.
+        if (ctx.workspaceBackupDir) {
+          return { exitCode: 1, stdout: "", stderr: "Commit rejected: recovery moved the original input. " +
+            `Review displaced files before committing: ${path.join(ctx.workspaceDir, ctx.workspaceBackupDir)}` };
+        }
         const proj = ctx.ledger.getProject(ctx.project.projectId)!;
         const existingSnap =
           proj.pointers.previewRev !== null
@@ -470,7 +526,10 @@ export async function runCliCommand(
               undefined)
             : undefined;
         // Capture current live edits into the attempt's working copy so CLI commit picks up manual edits!
-        const liveSnap = await ctx.store.snapshotSource(ctx.workspaceDir);
+        const prior = proj.pointers.previewRev !== null
+          ? ctx.ledger.getRevision(ctx.project.projectId, proj.pointers.previewRev) : undefined;
+        const liveSnap = await ctx.store.snapshotSource(ctx.workspaceDir, undefined, prior
+          ? { workspaceDir: ctx.workspaceDir, publishedSourceRev: prior.sourceRev } : undefined);
         const preservingSession = createPreservingCliSession(existingSnap);
         const cliCommitSession: CodingSession = {
           ...preservingSession,
@@ -517,16 +576,22 @@ export async function runCliCommand(
                 expiresAt: new Date(Date.now() + 120_000).toISOString(),
               },
           undefined,
-          strictUiCraft ? { verificationTrack: "full_gate" } : undefined,
+          {
+            ...(strictUiCraft ? { verificationTrack: "full_gate" as const } : {}),
+            // CLI commit adopts the captured manual edits. Compare with that input
+            // again under the publication lock so changes made during build survive.
+            expectedLiveSourceRev: liveSnap.sourceRev,
+            verifyActiveWorkspace: async () => {
+              if (await ctx.store.computeSourceDigest(ctx.workspaceDir) !== liveSnap.sourceRev) {
+                throw new Error("Workspace source changed after it was captured for CLI commit");
+              }
+            },
+          },
         );
         if (!res.committed) {
           return { exitCode: 1, stdout: "", stderr: `Commit rejected: ${res.errorMessage}` };
         }
-        return {
-          exitCode: 0,
-          stdout: `Committed verified v${res.revision!.revision} (${res.revision!.artifactDigestLabel})`,
-          stderr: "",
-        };
+        return publicationReceipt(ctx, res, `Committed verified v${res.revision!.revision} (${res.revision!.artifactDigestLabel})`);
       } finally {
         ctx.ledger.close();
       }
@@ -551,7 +616,7 @@ export async function runCliCommand(
         }
       }
 
-      const ctx = await openLocalProject(dir);
+      const ctx = await openProject(dir);
       try {
         const proj = ctx.ledger.getProject(ctx.project.projectId)!;
         const existingSnap =
@@ -589,11 +654,7 @@ export async function runCliCommand(
         if (!res.committed) {
           return { exitCode: 1, stdout: "", stderr: `Tune rejected: ${res.errorMessage}` };
         }
-        return {
-          exitCode: 0,
-          stdout: `Committed v${res.revision!.revision} (${res.revision!.artifactDigestLabel})`,
-          stderr: "",
-        };
+        return publicationReceipt(ctx, res, `Committed v${res.revision!.revision} (${res.revision!.artifactDigestLabel})`);
       } finally {
         ctx.ledger.close();
       }
@@ -630,7 +691,7 @@ export async function runCliCommand(
         throw new Error(`Invalid --expected-revision "${rawExpectedRev}": must be a non-negative integer`);
       }
 
-      const ctx = await openLocalProject(dir, { recoverOnOpen: false });
+      const ctx = await openProject(dir, { recoverOnOpen: false });
       try {
         const sync = ctx.ledger.getProjectSyncState(ctx.project.projectId);
         if (!sync) {
@@ -684,7 +745,7 @@ export async function runCliCommand(
         };
       }
 
-      const ctx = await openLocalProject(dir);
+      const ctx = await openProject(dir);
       try {
         const proj = ctx.ledger.getProject(ctx.project.projectId)!;
         const existingSnap =
@@ -716,11 +777,7 @@ export async function runCliCommand(
         if (!res.committed) {
           return { exitCode: 1, stdout: "", stderr: `Rollback failed: ${res.errorMessage}` };
         }
-        return {
-          exitCode: 0,
-          stdout: `Rolled back preview to v${res.revision!.revision} (${res.revision!.artifactDigestLabel})`,
-          stderr: "",
-        };
+        return publicationReceipt(ctx, res, `Rolled back preview to v${res.revision!.revision} (${res.revision!.artifactDigestLabel})`);
       } finally {
         ctx.ledger.close();
       }
@@ -735,7 +792,7 @@ export async function runCliCommand(
           stderr: "Cannot combine --local with --target",
         };
       }
-      const ctx = await openLocalProject(parsed.dir);
+      const ctx = await openProject(parsed.dir);
       try {
         const proj = ctx.ledger.getProject(ctx.project.projectId)!;
         const revNum = parsed.revision ?? proj.pointers.previewRev;

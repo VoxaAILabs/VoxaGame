@@ -1239,6 +1239,7 @@ export const AckStageRevisionRequestSchema = z
     operationId: z.string().trim().min(1).max(128).optional(),
     entityId: z.string().trim().min(1).max(128).optional(),
     appliedProps: z.record(z.string().trim().min(1).max(80), EditPatchValueSchema).optional(),
+    tuningReadback: z.record(z.string().min(1).max(80), TuningValueSchema).optional(),
     applyPolicy: EditCommandApplyPolicySchema.optional(),
     error: z.string().min(1).max(400).optional(),
   })
@@ -1263,12 +1264,32 @@ export const RedoEditCommandRequestSchema = z
   .strict();
 export type RedoEditCommandRequest = z.input<typeof RedoEditCommandRequestSchema>;
 
+const CheckpointDraftSchema = z.object({
+  documentRevision: SafeNonNegativeIntSchema,
+  casVersion: SafeNonNegativeIntSchema,
+}).strict();
+
+export const ListCreatorCheckpointsRequestSchema = z.object({
+  ...ProjectSessionFields,
+  projectSessionId: z.string().uuid(),
+}).strict();
+export type ListCreatorCheckpointsRequest = z.input<typeof ListCreatorCheckpointsRequestSchema>;
+
+export const RestoreCreatorCheckpointRequestSchema = ListCreatorCheckpointsRequestSchema.extend({
+  checkpointId: z.string().min(1).max(128),
+  recordDigest: z.string().regex(/^[0-9a-f]{64}$/),
+  projectSessionEpoch: SafeNonNegativeIntSchema,
+  expectedDraft: CheckpointDraftSchema,
+});
+export type RestoreCreatorCheckpointRequest = z.input<typeof RestoreCreatorCheckpointRequestSchema>;
+
 export const CreateCreatorCheckpointRequestSchema = z
   .object({
     ...ProjectSessionFields,
     projectSessionEpoch: SafeNonNegativeIntSchema.optional(),
     label: z.string().trim().min(1).max(200).optional(),
     promoteToRevision: z.boolean().optional(),
+    expectedDraft: CheckpointDraftSchema.optional(),
     expectedSlotPreview: z.object({
       revision: z.number().int().positive(),
       casVersion: SafeNonNegativeIntSchema,
@@ -1278,7 +1299,9 @@ export const CreateCreatorCheckpointRequestSchema = z
     }).strict().optional(),
     turnToken: z.string().trim().min(1).max(128).optional(),
   })
-  .strict();
+  .strict()
+  .refine(req => !req.expectedDraft || (req.projectSessionId && req.projectSessionEpoch !== undefined && req.label &&
+    !req.promoteToRevision && !req.expectedSlotPreview && !req.turnToken), "Named snapshots require a current draft and a name");
 export type CreateCreatorCheckpointRequest = z.input<typeof CreateCreatorCheckpointRequestSchema>;
 
 export const ResolveDeclaredNaturalLanguageEditRequestSchema = z
