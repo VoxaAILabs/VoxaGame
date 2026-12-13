@@ -1,5 +1,9 @@
 import { z } from "zod";
 import type { EngineId } from "./engine.js";
+import {
+  ReflectionStrategySchema,
+  WeatherAtmosphereStateSchema,
+} from "./renderer-backend.js";
 
 export const LookPresetIdSchema = z.enum([
   "stylized-cel",
@@ -91,7 +95,9 @@ export const LookSpecSchema = z
     outlines: OutlineModeSchema,
     wetReflections: WetReflectionModeSchema,
     reflectionMode: ReflectionModeSchema.optional(),
+    reflectionStrategy: ReflectionStrategySchema.optional(),
     atmosphereIntent: AtmosphereIntentSchema.optional(),
+    weatherAtmosphere: WeatherAtmosphereStateSchema.optional(),
     backendPreference: BackendPreferenceSchema.optional(),
     strictLegacyLookLock: z.boolean().optional(),
     recommendedArtKit: z.array(z.string().min(1)),
@@ -121,7 +127,9 @@ export const BoundThreeLookSpecSchema = z
     outlines: OutlineModeSchema,
     wetReflections: WetReflectionModeSchema,
     reflectionMode: ReflectionModeSchema.optional(),
+    reflectionStrategy: ReflectionStrategySchema.optional(),
     atmosphereIntent: AtmosphereIntentSchema.optional(),
+    weatherAtmosphere: WeatherAtmosphereStateSchema.optional(),
     backendPreference: BackendPreferenceSchema.optional(),
     strictLegacyLookLock: z.boolean().optional(),
     directorBrief: z.string().min(1).optional(),

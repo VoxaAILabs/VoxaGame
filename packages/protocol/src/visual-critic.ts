@@ -1,0 +1,285 @@
+import { z } from "zod";
+import { isValidSha256Hex } from "./codec.js";
+
+export const VisualCriticDimensionIdSchema = z.enum([
+  "composition_spatial_depth",
+  "geometry_proportion",
+  "lighting_pbr_reflections",
+  "atmosphere_color_cohesion",
+  "motion_camera_craft",
+  "gameplay_readability",
+]);
+export type VisualCriticDimensionId = z.infer<typeof VisualCriticDimensionIdSchema>;
+
+export const VisualDefectSeveritySchema = z.enum(["blocker", "major", "minor"]);
+export type VisualDefectSeverity = z.infer<typeof VisualDefectSeveritySchema>;
+
+export const VisualCriticDefectSchema = z
+  .object({
+    defectId: z.string().trim().min(1).max(120),
+    severity: VisualDefectSeveritySchema,
+    dimension: VisualCriticDimensionIdSchema,
+    frameIds: z.array(z.string().trim().min(1).max(120)).min(1).max(32),
+    regionHint: z.string().trim().min(1).max(320),
+    observedProblem: z.string().trim().min(1).max(600),
+    targetSlotOrModule: z.string().trim().min(1).max(200),
+    reproducibleCheck: z.string().trim().min(1).max(500),
+    fixBudgetHint: z.string().trim().min(1).max(240).optional(),
+  })
+  .strict();
+export type VisualCriticDefect = z.infer<typeof VisualCriticDefectSchema>;
+
+export const VisualCriticDimensionScoreSchema = z
+  .object({
+    dimension: VisualCriticDimensionIdSchema,
+    score: z.number().finite().min(0).max(100),
+    rationale: z.string().trim().min(1).max(600),
+  })
+  .strict();
+export type VisualCriticDimensionScore = z.infer<typeof VisualCriticDimensionScoreSchema>;
+
+const CandidateSlotSchema = z.enum(["A", "B"]);
+
+export const VisualCriticPairwiseResultSchema = z
+  .object({
+    candidateAId: z.string().trim().min(1).max(120),
+    candidateBId: z.string().trim().min(1).max(120),
+    presentedOrder: z
+      .tuple([CandidateSlotSchema, CandidateSlotSchema])
+      .refine(([first, second]) => first !== second, "presentedOrder must include both A and B"),
+    winner: z.enum(["A", "B", "tie"]),
+    scoreDelta: z.number().finite().min(-100).max(100),
+    rationale: z.string().trim().min(1).max(600),
+  })
+  .strict();
+export type VisualCriticPairwiseResult = z.infer<typeof VisualCriticPairwiseResultSchema>;
+
+export const VisualCriticDecisionSchema = z.enum([
+  "visual_passed",
+  "needs_targeted_refinement",
+  "pending_visual_review",
+  "rejected_regression",
+]);
+export type VisualCriticDecision = z.infer<typeof VisualCriticDecisionSchema>;
+
+export const VisualCriticVerdictSchema = z
+  .object({
+    reviewVersion: z.literal(1),
+    artifactDigestHex: z.string().refine(isValidSha256Hex, "Invalid SHA-256 hex"),
+    evidenceManifestHash: z.string().refine(isValidSha256Hex, "Invalid SHA-256 hex"),
+    reviewerModelId: z.string().trim().min(1).max(160),
+    blindIsolationVerified: z.boolean(),
+    dimensionScores: z.array(VisualCriticDimensionScoreSchema).min(1).max(6),
+    overallScore: z.number().finite().min(0).max(100),
+    minCriticalScore: z.number().finite().min(0).max(100),
+    defects: z.array(VisualCriticDefectSchema).max(64),
+    unmetUserRequirements: z.array(z.string().trim().min(1).max(500)).max(64),
+    confidence: z.number().finite().min(0).max(1),
+    decision: VisualCriticDecisionSchema,
+    pairwise: VisualCriticPairwiseResultSchema.optional(),
+    reviewedAtIso: z.string().datetime(),
+  })
+  .strict()
+  .superRefine((verdict, ctx) => {
+    const seenDims = new Set<string>();
+    for (const entry of verdict.dimensionScores) {
+      if (seenDims.has(entry.dimension)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: `Duplicate visual critic dimension score: ${entry.dimension}`,
+        });
+      }
+      seenDims.add(entry.dimension);
+    }
+    const seenDefects = new Set<string>();
+    for (const defect of verdict.defects) {
+      if (seenDefects.has(defect.defectId)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: `Duplicate visual critic defectId: ${defect.defectId}`,
+        });
+      }
+      seenDefects.add(defect.defectId);
+    }
+  });
+export type VisualCriticVerdict = z.infer<typeof VisualCriticVerdictSchema>;
+
+export const TargetedRefinementStopReasonSchema = z.enum([
+  "visual_passed",
+  "max_rounds_reached",
+  "no_improvement_plateau",
+  "user_cancelled",
+  "budget_exhausted",
+  "critic_unavailable",
+  "no_actionable_evidence",
+]);
+export type TargetedRefinementStopReason = z.infer<typeof TargetedRefinementStopReasonSchema>;
+
+export const TargetedRefinementPlanSchema = z
+  .object({
+    roundIndex: z.number().int().min(1).max(3),
+    maxRounds: z.number().int().min(1).max(3),
+    selectedDefectIds: z.array(z.string().trim().min(1).max(120)).max(2),
+    fixPromptDirectives: z.array(z.string().trim().min(1).max(600)).max(16),
+    baselineArtifactDigestHex: z.string().refine(isValidSha256Hex, "Invalid SHA-256 hex"),
+    baselineOverallScore: z.number().finite().min(0).max(100).optional(),
+    stopReason: TargetedRefinementStopReasonSchema.optional(),
+  })
+  .strict()
+  .superRefine((plan, ctx) => {
+    if (plan.roundIndex > plan.maxRounds) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: `roundIndex (${plan.roundIndex}) exceeds maxRounds (${plan.maxRounds})`,
+      });
+    }
+    if (new Set(plan.selectedDefectIds).size !== plan.selectedDefectIds.length) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "selectedDefectIds must be unique",
+      });
+    }
+  });
+export type TargetedRefinementPlan = z.infer<typeof TargetedRefinementPlanSchema>;
+
+export interface VisualCriticGateOptions {
+  minOverallScore?: number;
+  minCriticalScore?: number;
+}
+
+export interface VisualCriticGateResult {
+  passed: boolean;
+  reasons: string[];
+}
+
+export const DEFAULT_VISUAL_CRITIC_MIN_OVERALL_SCORE = 80;
+export const DEFAULT_VISUAL_CRITIC_MIN_CRITICAL_SCORE = 70;
+
+/**
+ * Evaluates whether a host visual critic verdict satisfies the formal Wave 2 visual release gate:
+ * - `blindIsolationVerified === true`
+ * - `overallScore >= minOverallScore` (default 80)
+ * - `minCriticalScore >= minCriticalScore` (default 70) and no dimension score below threshold
+ * - zero `blocker` defects
+ * - zero `unmetUserRequirements`
+ */
+export function evaluateVisualCriticGate(
+  verdict: VisualCriticVerdict,
+  opts?: VisualCriticGateOptions,
+): VisualCriticGateResult {
+  const minOverallScore = opts?.minOverallScore ?? DEFAULT_VISUAL_CRITIC_MIN_OVERALL_SCORE;
+  const minCriticalScore = opts?.minCriticalScore ?? DEFAULT_VISUAL_CRITIC_MIN_CRITICAL_SCORE;
+  const reasons: string[] = [];
+
+  if (verdict.blindIsolationVerified !== true) {
+    reasons.push("Visual critic blind isolation was not verified");
+  }
+  if (verdict.overallScore < minOverallScore) {
+    reasons.push(
+      `Visual critic overallScore ${verdict.overallScore} is below threshold ${minOverallScore}`,
+    );
+  }
+  const minDimensionScore =
+    verdict.dimensionScores.length > 0
+      ? Math.min(...verdict.dimensionScores.map((entry) => entry.score))
+      : verdict.minCriticalScore;
+  const effectiveMinCritical = Math.min(verdict.minCriticalScore, minDimensionScore);
+  if (effectiveMinCritical < minCriticalScore) {
+    reasons.push(
+      `Visual critic minCriticalScore ${effectiveMinCritical} is below threshold ${minCriticalScore}`,
+    );
+  }
+  const blockers = verdict.defects.filter((defect) => defect.severity === "blocker");
+  if (blockers.length > 0) {
+    reasons.push(
+      `Visual critic reported ${blockers.length} blocker defect(s): ${blockers
+        .slice(0, 3)
+        .map((d) => d.defectId)
+        .join(", ")}`,
+    );
+  }
+  if (verdict.unmetUserRequirements.length > 0) {
+    reasons.push(
+      `Visual critic reported ${verdict.unmetUserRequirements.length} unmet user requirement(s)`,
+    );
+  }
+
+  return {
+    passed: reasons.length === 0,
+    reasons,
+  };
+}
+
+export interface RefinementLoopStopOptions {
+  maxRounds?: number;
+  minGainPoints?: number;
+  minOverallScore?: number;
+  minCriticalScore?: number;
+}
+
+export type RefinementLoopStopDecision =
+  | { stop: false }
+  | { stop: true; reason: TargetedRefinementStopReason };
+
+function isNonImprovingTransition(
+  previous: VisualCriticVerdict,
+  current: VisualCriticVerdict,
+  minGainPoints: number,
+): boolean {
+  if (current.decision === "rejected_regression") return true;
+  const scoreGain = current.overallScore - previous.overallScore;
+  if (scoreGain < minGainPoints) return true;
+  if (
+    current.pairwise &&
+    (current.pairwise.winner === "tie" || current.pairwise.scoreDelta <= 0)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Determines whether the targeted visual refinement loop should stop based on chronological
+ * verdict history `[baseline, round1, round2, ...]`:
+ * - Latest verdict passed gate with `decision === "visual_passed"` -> `visual_passed`
+ * - Completed refinement rounds (`history.length - 1`) >= `maxRounds` (default 3) -> `max_rounds_reached`
+ * - Two consecutive refinement rounds gained `< minGainPoints` (default 3) or failed to achieve a pairwise net win -> `no_improvement_plateau`
+ */
+export function shouldStopRefinementLoop(
+  history: readonly VisualCriticVerdict[],
+  opts?: RefinementLoopStopOptions,
+): RefinementLoopStopDecision {
+  if (history.length === 0) {
+    return { stop: false };
+  }
+
+  const maxRounds = opts?.maxRounds ?? 3;
+  const minGainPoints = opts?.minGainPoints ?? 3;
+  const latest = history[history.length - 1]!;
+
+  const gate = evaluateVisualCriticGate(latest, {
+    ...(opts?.minOverallScore !== undefined ? { minOverallScore: opts.minOverallScore } : {}),
+    ...(opts?.minCriticalScore !== undefined ? { minCriticalScore: opts.minCriticalScore } : {}),
+  });
+  if (latest.decision === "visual_passed" && gate.passed) {
+    return { stop: true, reason: "visual_passed" };
+  }
+
+  const completedRounds = Math.max(0, history.length - 1);
+  if (completedRounds >= maxRounds) {
+    return { stop: true, reason: "max_rounds_reached" };
+  }
+
+  if (history.length >= 3) {
+    const prev2 = history[history.length - 3]!;
+    const prev1 = history[history.length - 2]!;
+    if (
+      isNonImprovingTransition(prev2, prev1, minGainPoints) &&
+      isNonImprovingTransition(prev1, latest, minGainPoints)
+    ) {
+      return { stop: true, reason: "no_improvement_plateau" };
+    }
+  }
+
+  return { stop: false };
+}

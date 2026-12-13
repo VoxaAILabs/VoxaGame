@@ -134,6 +134,17 @@ export async function stageThreePackage(sourceDir, destinationDir) {
     if ([...directories].some((dir) => file.startsWith(`${dir}/`))) continue;
     await stageRegularFile(path.join(canonicalRoot, file), path.join(destinationDir, file), canonicalRoot);
   }
+  for (const requiredRel of [
+    "build/three.module.js",
+    "build/three.core.js",
+    "build/three.webgpu.js",
+    "build/three.tsl.js",
+    "examples/jsm/tsl/display/SSRNode.js",
+  ]) {
+    if (!(await statRegularPayloadEntry(path.join(destinationDir, requiredRel))).isFile()) {
+      throw new Error(`Staged Three.js package is missing required WebGPU/TSL entry: ${requiredRel}`);
+    }
+  }
 }
 
 function isDeclarationPayloadFile(filePath) {
@@ -234,6 +245,16 @@ export async function stageThreeTypecheckPayload(threePkgDir, destinationNodeMod
   for (const file of stagedFiles.sort()) {
     const rel = path.relative(destinationNodeModulesDir, file).split(path.sep).join("/");
     files[rel] = createHash("sha256").update(await readFile(file)).digest("hex");
+  }
+  for (const requiredDecl of [
+    "@types/three/index.d.ts",
+    "@types/three/build/three.webgpu.d.ts",
+    "@types/three/build/three.tsl.d.ts",
+    "@webgpu/types/package.json",
+  ]) {
+    if (!Object.hasOwn(files, requiredDecl)) {
+      throw new Error(`Staged Three.js typecheck payload is missing required declaration: ${requiredDecl}`);
+    }
   }
   await writeFile(path.join(destinationNodeModulesDir, "..", "manifest.json"), JSON.stringify({ schemaVersion: 1, files }) + "\n");
 }

@@ -4,11 +4,12 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { Three3DEngineAdapter } from "@pressmake/engine-three-3d";
 import { resolveChromiumBinary } from "@pressmake/playtest";
 import { normalizeAndHashManifest, sha256Hex } from "@pressmake/protocol/node";
 import { chromium } from "playwright-core";
 import { expect, it } from "vitest";
-import { exportSealedArtifactToSingleHtml } from "./single-file-export.js";
+import { exportSealedArtifactToSingleHtml, MAX_SINGLE_FILE_HTML_BYTES } from "./single-file-export.js";
 
 type TestWindow = typeof window & {
   sdkCalls: string[][];
@@ -139,3 +140,90 @@ it("routes taps on exported MRAID HTML to ready SDKs and skips mraid.open withou
     await rm(root, { recursive: true, force: true });
   }
 });
+
+it("exports a three + three/webgpu + three/tsl + SSRNode build into a self-contained offline single HTML <= 24 MiB", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "pm-webgpu-single-html-"));
+  try {
+    const projectDir = path.join(root, "proj");
+    const outDir = path.join(root, "out");
+    const adapter = new Three3DEngineAdapter();
+    await adapter.scaffold(projectDir, "blank", "WebGPU TSL Export");
+    await writeFile(
+      path.join(projectDir, "src", "main.ts"),
+      [
+        'import * as THREE from "three";',
+        'import { WebGPURenderer, MeshStandardNodeMaterial, MeshPhysicalNodeMaterial, PostProcessing, Scene as WebGPUScene, Vector3 as WebGPUVector3 } from "three/webgpu";',
+        'import { Fn, uniform, texture, uv, mix, smoothstep, pass, mrt, reflector, output, normalView, metalness, roughness, vec3, float } from "three/tsl";',
+        'import { ssr } from "three/addons/tsl/display/SSRNode.js";',
+        'import { bloom } from "three/addons/tsl/display/BloomNode.js";',
+        "const wetness = uniform(0.65);",
+        "const tex = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1);",
+        "const wetFn = Fn(() => mix(texture(tex, uv()).rgb, vec3(0.08, 0.12, 0.18), smoothstep(float(0.1), float(0.9), wetness)));",
+        "const stdMat = new MeshStandardNodeMaterial();",
+        "stdMat.colorNode = wetFn();",
+        "const refl = reflector({ resolution: 0.5 });",
+        "const physMat = new MeshPhysicalNodeMaterial();",
+        "physMat.colorNode = mix(vec3(0.04, 0.05, 0.08), refl.rgb, wetness);",
+        "const scene = new THREE.Scene();",
+        "const camera = new THREE.PerspectiveCamera(60, 16 / 9, 0.1, 200);",
+        "const scenePass = pass(scene, camera);",
+        'scenePass.setMRT(mrt({ output, normal: normalView, metalrough: vec3(metalness, roughness, float(0)) }));',
+        'const ssrPass = ssr(scenePass.getTextureNode("output"), scenePass.getTextureNode("depth"), scenePass.getTextureNode("normal"), scenePass.getTextureNode("metalrough").r, camera);',
+        'const bloomPass = bloom(scenePass.getTextureNode("output").add(ssrPass), 0.25, 0.4, 0.85);',
+        "(window as unknown as Record<string, unknown>).__pmWebGpuSingleHtmlCheck = {",
+        "  singleThreeCore: THREE.Vector3 === WebGPUVector3 && THREE.Scene === WebGPUScene,",
+        "  hasWebGPURenderer: typeof WebGPURenderer === 'function',",
+        "  hasPostProcessing: typeof PostProcessing === 'function',",
+        "  hasNodeMaterials: Boolean(stdMat && physMat),",
+        "  hasTslSsrBloom: Boolean(ssrPass && bloomPass),",
+        "};",
+      ].join("\n"),
+      "utf8",
+    );
+
+    const compiled = await adapter.validateAndBuild(projectDir, outDir, { timeoutMs: 30_000 });
+    expect(compiled.validation.ok, JSON.stringify(compiled.validation.issues)).toBe(true);
+    expect(compiled.artifact).toBeDefined();
+
+    const singleHtmlPath = path.join(root, "webgpu-tsl.html");
+    const exported = await exportSealedArtifactToSingleHtml(compiled.artifact!, singleHtmlPath);
+    expect(exported.htmlBytes).toBeLessThanOrEqual(MAX_SINGLE_FILE_HTML_BYTES);
+    expect(exported.htmlBytes).toBeGreaterThan(200_000);
+    expect(exported.gzipBytes).toBeLessThan(2 * 1024 * 1024);
+
+    const htmlText = await readFile(singleHtmlPath, "utf8");
+    expect(htmlText).not.toMatch(/<script[^>]+src="(?!data:)/i);
+
+    const { executablePath } = await resolveChromiumBinary();
+    const browser = await chromium.launch({
+      headless: true,
+      chromiumSandbox: true,
+      ...(executablePath ? { executablePath } : {}),
+    });
+    try {
+      const page = await browser.newPage({ offline: true });
+      try {
+        const errors: string[] = [];
+        page.on("pageerror", (err) => errors.push(err.message));
+        await page.goto(pathToFileURL(singleHtmlPath).href, { waitUntil: "load" });
+        const result = await page.evaluate(
+          () => (window as unknown as Record<string, unknown>).__pmWebGpuSingleHtmlCheck,
+        );
+        expect(result).toEqual({
+          singleThreeCore: true,
+          hasWebGPURenderer: true,
+          hasPostProcessing: true,
+          hasNodeMaterials: true,
+          hasTslSsrBloom: true,
+        });
+        expect(errors).toEqual([]);
+      } finally {
+        await page.close();
+      }
+    } finally {
+      await browser.close();
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+}, 45_000);

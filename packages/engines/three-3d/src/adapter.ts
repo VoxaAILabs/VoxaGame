@@ -788,6 +788,8 @@ export class Three3DEngineAdapter implements EngineAdapter {
       const externalInputs = Object.keys(result.metafile.inputs).filter(
         (inputKey) => !inputKey.startsWith("pressmake-immutable-src:"),
       );
+      const bundledThreeCorePaths = new Set<string>();
+      const bundledThreeSrcEntries = new Set<string>();
       await runBoundedParallel(
         externalInputs,
         BUILD_IO_CONCURRENCY,
@@ -802,9 +804,31 @@ export class Three3DEngineAdapter implements EngineAdapter {
           ) {
             throw new Error(`esbuild read unauthorized input outside sealed root: ${inputKey}`);
           }
+          if (isInsideDir(realInput, canonicalThree)) {
+            const relInThree = path.relative(canonicalThree, realInput).split(path.sep).join("/");
+            if (relInThree === "build/three.core.js" || relInThree.endsWith("/build/three.core.js")) {
+              bundledThreeCorePaths.add(realInput);
+            } else if (
+              relInThree === "src/Three.Core.js" ||
+              relInThree === "src/Three.js" ||
+              relInThree === "src/Three.WebGPU.js"
+            ) {
+              bundledThreeSrcEntries.add(relInThree);
+            }
+          }
         },
         limits.signal,
       );
+      if (bundledThreeCorePaths.size > 1) {
+        throw new Error(
+          `Duplicate Three.js core bundled into artifact (${[...bundledThreeCorePaths].join(", ")})`,
+        );
+      }
+      if (bundledThreeCorePaths.size > 0 && bundledThreeSrcEntries.size > 0) {
+        throw new Error(
+          `Duplicate Three.js core: mixed build/three.core.js with source entry (${[...bundledThreeSrcEntries].join(", ")})`,
+        );
+      }
     }
 
     if (typecheckOutcome.status === "rejected") throw typecheckOutcome.reason;

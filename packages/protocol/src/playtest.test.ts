@@ -958,4 +958,130 @@ describe("protocol playtest uiCraft canonical helpers & promotion gate", () => {
     expect(hardBlocked.promotable).toBe(false);
     expect(hardBlocked.reasons.some((r) => r.includes("HERO_FRAMING_OFF"))).toBe(true);
   });
+
+  it("wires visualCriticVerdict and gpuCapabilityProbe into resolveVisualDeliveryStatus strictly under visual-review-v2", () => {
+    const v2Profile: PlaytestProfile = {
+      engineId: "three-3d",
+      skeletonId: "blank",
+      archetypeId: "street-racer-3d",
+      lookPreset: "standard-pbr",
+      visualGateMode: "visual-review-v2",
+      viewports: [
+        { id: "desktop", width: 1280, height: 720, isMobile: false, hasTouch: false },
+        { id: "mobile", width: 390, height: 844, isMobile: true, hasTouch: true },
+      ],
+      bootTimeoutMs: 10_000,
+      requiresWebGL: true,
+      requiresPressMakeHook: true,
+      mandatoryAssertions: ["boot_no_errors"],
+      defaultSeed: 42,
+      defaultSceneId: "main",
+    };
+
+    const passingVerdict = {
+      reviewVersion: 1 as const,
+      artifactDigestHex: DIGEST,
+      evidenceManifestHash: HASH("e"),
+      reviewerModelId: "gemini-2.5-pro",
+      blindIsolationVerified: true,
+      dimensionScores: [
+        { dimension: "composition_spatial_depth" as const, score: 86, rationale: "Deep urban street perspective" },
+        { dimension: "lighting_pbr_reflections" as const, score: 84, rationale: "Crisp wet surface reflections" },
+      ],
+      overallScore: 85,
+      minCriticalScore: 84,
+      defects: [],
+      unmetUserRequirements: [],
+      confidence: 0.93,
+      decision: "visual_passed" as const,
+      reviewedAtIso: "2026-12-14T00:00:00.000Z",
+    };
+
+    const gpuProbe = {
+      isSecureContext: true,
+      hasNavigatorGpu: true,
+      adapterName: "Apple M3 Max",
+      adapterInfoRedacted: false,
+      isSoftwareFallback: false,
+      confidence: "verified" as const,
+      requestedBackend: "auto" as const,
+      activeBackend: "webgpu" as const,
+      firstFrameMs: 11.4,
+      deviceLostCount: 0,
+    };
+
+    // Valid digest-matched passing critic verdict promotes visualDeliveryStatus to visual_passed even without explicit status
+    const passedWithVerdict = makeBaseEvidence(v2Profile, {
+      startSceneId: "main",
+      visualGateMode: "visual-review-v2",
+      playabilityStatus: "verified",
+      visualCriticVerdict: passingVerdict,
+      gpuCapabilityProbe: gpuProbe,
+    });
+    expect(PlaytestEvidenceSchema.parse(passedWithVerdict).gpuCapabilityProbe?.activeBackend).toBe("webgpu");
+    expect(resolveVisualDeliveryStatus(passedWithVerdict, v2Profile)).toBe("visual_passed");
+    expect(isVisuallyDeliverable(passedWithVerdict, v2Profile)).toBe(true);
+
+    // Mismatched artifactDigestHex MUST NEVER pass (even if explicit visualDeliveryStatus claims visual_passed)
+    const mismatchedDigestEv = {
+      ...passedWithVerdict,
+      visualDeliveryStatus: "visual_passed" as const,
+      visualCriticVerdict: { ...passingVerdict, artifactDigestHex: HASH("9") },
+    };
+    expect(PlaytestEvidenceSchema.safeParse(mismatchedDigestEv).success).toBe(false);
+    expect(resolveVisualDeliveryStatus(mismatchedDigestEv, v2Profile)).not.toBe("visual_passed");
+    expect(isVisuallyDeliverable(mismatchedDigestEv, v2Profile)).toBe(false);
+
+    // blindIsolationVerified=false MUST NEVER pass
+    const unblindEv = makeBaseEvidence(v2Profile, {
+      startSceneId: "main",
+      visualGateMode: "visual-review-v2",
+      playabilityStatus: "verified",
+      visualDeliveryStatus: "visual_passed",
+      visualCriticVerdict: { ...passingVerdict, blindIsolationVerified: false },
+    });
+    expect(resolveVisualDeliveryStatus(unblindEv, v2Profile)).toBe("visual_needs_refinement");
+    expect(isVisuallyDeliverable(unblindEv, v2Profile)).toBe(false);
+
+    // Low score or blocker defect MUST NEVER pass
+    const lowScoreEv = makeBaseEvidence(v2Profile, {
+      startSceneId: "main",
+      visualGateMode: "visual-review-v2",
+      playabilityStatus: "verified",
+      visualCriticVerdict: { ...passingVerdict, overallScore: 78 },
+    });
+    expect(resolveVisualDeliveryStatus(lowScoreEv, v2Profile)).toBe("visual_needs_refinement");
+    expect(isVisuallyDeliverable(lowScoreEv, v2Profile)).toBe(false);
+
+    const blockerEv = makeBaseEvidence(v2Profile, {
+      startSceneId: "main",
+      visualGateMode: "visual-review-v2",
+      playabilityStatus: "verified",
+      visualCriticVerdict: {
+        ...passingVerdict,
+        defects: [
+          {
+            defectId: "blk-1",
+            severity: "blocker",
+            dimension: "lighting_pbr_reflections",
+            frameIds: ["f1"],
+            regionHint: "asphalt",
+            observedProblem: "Flat reflection",
+            targetSlotOrModule: "wet-road",
+            reproducibleCheck: "check f1",
+          },
+        ],
+      },
+    });
+    expect(resolveVisualDeliveryStatus(blockerEv, v2Profile)).toBe("visual_needs_refinement");
+    expect(isVisuallyDeliverable(blockerEv, v2Profile)).toBe(false);
+
+    // Legacy-proxy mode keeps Wave 1 behavior unchanged
+    const legacyProfile: PlaytestProfile = { ...v2Profile, visualGateMode: "legacy-proxy" };
+    const legacyEv = makeBaseEvidence(legacyProfile, {
+      startSceneId: "main",
+      visualCriticVerdict: passingVerdict,
+    });
+    expect(resolveVisualDeliveryStatus(legacyEv, legacyProfile)).toBe("not_captured");
+  });
 });

@@ -27,3 +27,6 @@ export * from "./ambientcg.js";
 export * from "./fixed-step-guard.js";
 export * from "./glb-inflate.js";
 export * from "./mobile-play-guard.js";
+export * from "./asset-production.js";
+export * from "./visual-critic.js";
+export * from "./renderer-backend.js";

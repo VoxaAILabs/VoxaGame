@@ -36,6 +36,7 @@ async function writeEngineFixtures(stageDir: string): Promise<void> {
     "engine-libs/three/build/three.cjs",
     "engine-libs/three/build/three.webgpu.js",
     "engine-libs/three/build/three.tsl.js",
+    "engine-libs/three/examples/jsm/tsl/display/SSRNode.js",
     "engine-libs/three/examples/jsm/libs/draco/gltf/draco_wasm_wrapper.js",
     "engine-libs/three/examples/jsm/libs/draco/gltf/draco_decoder.wasm",
     "engine-libs/@pressmake/game-sdk/dist/index.js",
@@ -48,6 +49,8 @@ async function writeEngineFixtures(stageDir: string): Promise<void> {
     "typecheck/node_modules/typescript/lib/lib.dom.iterable.d.ts",
     "typecheck/node_modules/@types/three/package.json",
     "typecheck/node_modules/@types/three/index.d.ts",
+    "typecheck/node_modules/@types/three/build/three.webgpu.d.ts",
+    "typecheck/node_modules/@types/three/build/three.tsl.d.ts",
     "typecheck/node_modules/@types/webxr/package.json",
     "typecheck/node_modules/@webgpu/types/package.json",
     "typecheck/node_modules/@types/stats.js/package.json",
@@ -355,15 +358,15 @@ describe("runDesktopReleaseCheck", () => {
     expect(okReport.warnings.length).toBeGreaterThan(0); // missing signing creds advisory
     expect(okReport.engineLibsBreakdown).toBeDefined();
     expect(okReport.engineLibsBreakdown?.phaser.files).toBe(4);
-    expect(okReport.engineLibsBreakdown?.three.files).toBe(8);
+    expect(okReport.engineLibsBreakdown?.three.files).toBe(9);
     expect(okReport.engineLibsBreakdown?.gameSdk.files).toBe(1);
     expect(okReport.engineLibsBreakdown?.threeRuntime.files).toBe(1);
-    expect(okReport.engineLibsBreakdown?.total.files).toBe(14);
+    expect(okReport.engineLibsBreakdown?.total.files).toBe(15);
     expect(okReport.checks.find((c) => c.id === "staged_budget:engine-libs")?.status).toBe("pass");
     expect(okReport.checks.find((c) => c.id === "staged_budget:engine-libs/phaser")?.status).toBe("pass");
     expect(okReport.checks.find((c) => c.id === "staged_budget:engine-libs/three")?.status).toBe("pass");
     expect(okReport.checks.find((c) => c.id === "staged_budget:typecheck")?.status).toBe("pass");
-    expect(okReport.typecheckMetrics?.files).toBe(13);
+    expect(okReport.typecheckMetrics?.files).toBe(15);
     expect(okReport.checks.find((c) => c.id === "staged_hygiene:no_duplicate_main_quickjs_wasm")?.status).toBe("pass");
 
     const stagedPayload = path.join(stagedArtKit, relativePath);
@@ -617,7 +620,7 @@ describe("runDesktopReleaseCheck", () => {
     const fixtureOpts = { appVersion: "1.0.0", desktopDir, repoRoot: root, stageDir, env: {} };
     for (const platform of ["darwin", "win32", "linux"] as const) {
       const exactFit = await runDesktopReleaseCheck({
-        ...fixtureOpts, platform, maxPhaserFiles: 4, maxThreeFiles: 8, maxEngineLibsFiles: 14,
+        ...fixtureOpts, platform, maxPhaserFiles: 4, maxThreeFiles: 9, maxEngineLibsFiles: 15,
       });
       expect(exactFit.ok, JSON.stringify(exactFit.errors)).toBe(true);
     }
@@ -626,12 +629,20 @@ describe("runDesktopReleaseCheck", () => {
     await writeFile(path.join(engineDir, "phaser", "extra.js"), "");
     await writeFile(path.join(engineDir, "three", "extra.js"), "");
     const tooManyFiles = await runDesktopReleaseCheck({
-      ...fixtureOpts, maxPhaserFiles: 4, maxThreeFiles: 8, maxEngineLibsFiles: 14,
+      ...fixtureOpts, maxPhaserFiles: 4, maxThreeFiles: 9, maxEngineLibsFiles: 15,
     });
     expect(tooManyFiles.ok).toBe(false);
     expect(tooManyFiles.errors.length).toBe(3);
     expect(tooManyFiles.engineLibsBreakdown?.total.bytes).toBe(overBudget.engineLibsBreakdown?.total.bytes);
-    expect(tooManyFiles.engineLibsBreakdown?.total.files).toBe(16);
+    expect(tooManyFiles.engineLibsBreakdown?.total.files).toBe(17);
+
+    // Missing WebGPU/TSL declarations or SSRNode must fail release readiness check
+    const missingWebGpuDecl = path.join(stageDir, "extra-runtime", "typecheck", "node_modules", "@types", "three", "build", "three.webgpu.d.ts");
+    await rm(missingWebGpuDecl);
+    const webGpuDeclMissingReport = await runDesktopReleaseCheck(fixtureOpts);
+    expect(webGpuDeclMissingReport.ok).toBe(false);
+    expect(webGpuDeclMissingReport.errors.join(" ")).toContain("three.webgpu.d.ts");
+    await writeFile(missingWebGpuDecl, "fixture");
 
     const symlinkPath = path.join(engineDir, "phaser", "evil-link");
     await symlink(desktopDir, symlinkPath, process.platform === "win32" ? "junction" : "dir");

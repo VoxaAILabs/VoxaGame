@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { cp, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { Three3DEngineAdapter } from "./adapter.js";
 import {
@@ -473,4 +473,139 @@ describe("Three.js candidate semantic typecheck gate", () => {
       message: "Additional 7 warning(s) omitted",
     });
   });
+
+  it("typechecks and bundles three + three/webgpu + three/tsl + SSRNode/BloomNode offline with a single Three core identity", async () => {
+    const stageRoot = await makeTempDir("pm-tc-webgpu-stage-");
+    const { engineLibsDir } = await stageIsolatedRuntime(stageRoot);
+    const stagedEngine = new Three3DEngineAdapter({ nodeModulesDir: engineLibsDir });
+    const projectDir = await makeTempDir("pm-tc-webgpu-proj-");
+    const outDir = await makeTempDir("pm-tc-webgpu-out-");
+    await stagedEngine.scaffold(projectDir, "blank", "WebGPU TSL Single Core");
+
+    const webgpuMain = [
+      'import * as THREE from "three";',
+      "import {",
+      "  WebGPURenderer,",
+      "  MeshStandardNodeMaterial,",
+      "  MeshPhysicalNodeMaterial,",
+      "  PostProcessing,",
+      "  Scene as WebGPUScene,",
+      "  Vector3 as WebGPUVector3,",
+      '} from "three/webgpu";',
+      "import {",
+      "  Fn,",
+      "  uniform,",
+      "  texture,",
+      "  uv,",
+      "  mix,",
+      "  smoothstep,",
+      "  pass,",
+      "  mrt,",
+      "  reflector,",
+      "  output,",
+      "  normalView,",
+      "  metalness,",
+      "  roughness,",
+      "  vec3,",
+      "  float,",
+      '} from "three/tsl";',
+      'import { ssr } from "three/addons/tsl/display/SSRNode.js";',
+      'import { bloom } from "three/addons/tsl/display/BloomNode.js";',
+      "",
+      "export function verifySingleThreeCoreIdentity(): boolean {",
+      "  return THREE.Vector3 === WebGPUVector3 && THREE.Scene === WebGPUScene;",
+      "}",
+      "",
+      "export async function probeWebGpuAdapter(): Promise<boolean> {",
+      "  if (!navigator.gpu) return false;",
+      "  const adapter = await navigator.gpu.requestAdapter();",
+      "  return adapter !== null;",
+      "}",
+      "",
+      "export function createWebGpuTslDemo(canvas: HTMLCanvasElement) {",
+      "  const scene = new THREE.Scene();",
+      "  const camera = new THREE.PerspectiveCamera(60, 16 / 9, 0.1, 200);",
+      "  const renderer = new WebGPURenderer({ canvas, antialias: true, forceWebGL: false });",
+      "  const wetness = uniform(0.75);",
+      "  const dataTex = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1);",
+      "  const tintFn = Fn(() => {",
+      "    const sampled = texture(dataTex, uv());",
+      "    return mix(sampled.rgb, vec3(0.08, 0.12, 0.18), smoothstep(float(0.1), float(0.9), wetness));",
+      "  });",
+      "  const stdMat = new MeshStandardNodeMaterial();",
+      "  stdMat.colorNode = tintFn();",
+      "  const reflection = reflector({ resolution: 0.5 });",
+      "  const physMat = new MeshPhysicalNodeMaterial();",
+      "  physMat.colorNode = mix(vec3(0.05, 0.06, 0.08), reflection.rgb, wetness);",
+      "  const post = new PostProcessing(renderer);",
+      "  const scenePass = pass(scene, camera);",
+      '  scenePass.setMRT(mrt({ output, normal: normalView, metalrough: vec3(metalness, roughness, float(0)) }));',
+      '  const colorNode = scenePass.getTextureNode("output");',
+      '  const depthNode = scenePass.getTextureNode("depth");',
+      '  const normalNode = scenePass.getTextureNode("normal");',
+      '  const metalroughNode = scenePass.getTextureNode("metalrough");',
+      "  const ssrPass = ssr(colorNode, depthNode, normalNode, metalroughNode.r, camera);",
+      "  post.outputNode = bloom(colorNode.add(ssrPass), 0.3, 0.4, 0.85);",
+      "  return { scene, camera, renderer, stdMat, physMat, post };",
+      "}",
+    ].join("\n");
+    await writeFile(path.join(projectDir, "src", "main.ts"), webgpuMain, "utf8");
+
+    // 1. Both dev and isolated staged typecheck & build succeed with 0 diagnostics
+    const devEngine = new Three3DEngineAdapter();
+    const devValidation = await devEngine.validate(projectDir, LIMITS);
+    expect(devValidation.issues).toEqual([]);
+    expect(devValidation.ok).toBe(true);
+
+    const stagedBuilt = await stagedEngine.validateAndBuild(projectDir, outDir, LIMITS);
+    expect(stagedBuilt.validation.issues).toEqual([]);
+    expect(stagedBuilt.validation.ok).toBe(true);
+    expect(stagedBuilt.artifact).toBeDefined();
+
+    // 2. Verify offline self-contained bundle with zero CDN/external imports and single Three core at runtime
+    const mainJsPath = path.join(outDir, "assets", "main.js");
+    const mainJs = await readFile(mainJsPath, "utf8");
+    expect(mainJs).not.toMatch(/https?:\/\/(?:cdn|unpkg|jsdelivr|esm\.sh)/i);
+    expect(mainJs).not.toMatch(/new\s+Worker\s*\(/);
+
+    const prevWindow = (globalThis as Record<string, unknown>).window;
+    const prevDocument = (globalThis as Record<string, unknown>).document;
+    try {
+      (globalThis as Record<string, unknown>).window = {
+        addEventListener() {},
+        removeEventListener() {},
+        location: { href: "https://offline.invalid/" },
+      };
+      (globalThis as Record<string, unknown>).document = {
+        addEventListener() {},
+        documentElement: { style: {} },
+      };
+      const mainUrl = pathToFileURL(mainJsPath).href;
+      const mod = (await import(/* @vite-ignore */ mainUrl)) as {
+        verifySingleThreeCoreIdentity: () => boolean;
+      };
+      expect(mod.verifySingleThreeCoreIdentity()).toBe(true);
+    } finally {
+      (globalThis as Record<string, unknown>).window = prevWindow;
+      (globalThis as Record<string, unknown>).document = prevDocument;
+    }
+
+    // 3. Reject mixing build/three.core.js with three/src/Three.Core.js (duplicate core guard)
+    const dupDir = await makeTempDir("pm-tc-webgpu-dup-");
+    const dupOut = await makeTempDir("pm-tc-webgpu-dup-out-");
+    await devEngine.scaffold(dupDir, "blank", "Duplicate Three Core Guard");
+    await writeFile(
+      path.join(dupDir, "src", "main.ts"),
+      [
+        'import { Vector3 as A } from "three";',
+        'import { Vector3 as B } from "three/src/Three.Core.js";',
+        "export const check = () => [new A(), new B()];",
+      ].join("\n"),
+      "utf8",
+    );
+    const dupRes = await devEngine.validateAndBuild(dupDir, dupOut, LIMITS);
+    expect(dupRes.validation.ok).toBe(false);
+    expect(dupRes.artifact).toBeUndefined();
+    expect(dupRes.validation.issues.some((i) => /Duplicate Three\.js core/i.test(i.message))).toBe(true);
+  }, 45_000);
 });
