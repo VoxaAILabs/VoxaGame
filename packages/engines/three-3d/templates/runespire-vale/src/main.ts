@@ -201,6 +201,7 @@ async function bootstrap(): Promise<void> {
     audioSynth,
     cameraDistance: tuning.cameraDistance,
     cameraPitchDeg: tuning.cameraPitchDeg,
+    locale,
   });
 
   const input = new RunespireInputController({
@@ -461,6 +462,7 @@ async function bootstrap(): Promise<void> {
     if (canvas) canvas.setAttribute("aria-label", ui.meta.canvasAria);
     lobby.setLocale(locale);
     hud.setLocale(locale);
+    renderer.setLocale(locale);
   };
   applyLocale(locale);
 
@@ -849,6 +851,15 @@ async function bootstrap(): Promise<void> {
       if (mode === "playing") hud.openPanel("scoreboard");
     },
     focusMidlaneClash,
+    focusCamera: (x, z, zoom) => {
+      renderer.setCameraFollow(false);
+      if (typeof zoom === "number" && Number.isFinite(zoom)) {
+        renderer.setCameraDistance(24.5 * zoom);
+      }
+      renderer.snapCameraTo(x, z);
+      const snap = buildInterpolatedRenderSnapshot(prevSnapshot, currSnapshot, 1, [], [], []);
+      renderer.renderWithInterpolation(snap, 0.016, getEffectiveAimPreview(), 1);
+    },
     enterCleanCover,
     restoreCleanCover,
     clearInputs: () => {

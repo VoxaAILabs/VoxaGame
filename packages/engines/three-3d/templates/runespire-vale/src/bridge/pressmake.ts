@@ -116,6 +116,7 @@ export interface PressMakeBridgeDeps {
   readonly closeOverlays: () => void;
   readonly openScoreboard: () => void;
   readonly focusMidlaneClash: () => void;
+  readonly focusCamera?: (x: number, z: number, zoom?: number) => void;
   readonly enterCleanCover: () => void;
   readonly restoreCleanCover: () => void;
   readonly clearInputs: () => void;
@@ -707,6 +708,10 @@ export function mountPressMakeBridge(deps: PressMakeBridgeDeps): () => void {
     },
     focusMidlaneClash() {
       deps.focusMidlaneClash();
+      return buildSnapshot();
+    },
+    focusCamera(x: number, z: number, zoom?: number) {
+      deps.focusCamera?.(x, z, zoom);
       return buildSnapshot();
     },
     setLocale(loc: string) {

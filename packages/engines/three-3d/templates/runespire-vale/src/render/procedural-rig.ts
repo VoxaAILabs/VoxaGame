@@ -1,644 +1,426 @@
 /**
- * Runespire Vale (圣符峡谷) — Procedural SkinnedMesh Rig Builder & Chiaroscuro Shader
+ * Runespire Vale (圣符峡谷) — Sculptural Procedural SkinnedMesh Builder & Voxel AO
  *
- * Implements the geometry + skinning pipeline from the mechanics spec:
- * - Primitives: joint, loft, sweep, ball, plate, drape (dual-bone cloth), gem
- * - Custom vertex attributes: position, normal, color, glimmer, polish, skinIndex, skinWeight
- * - Analytic smooth normal blend + vertical hemisphere gradient bake
- * - 64x64x96 voxel-occupancy vertex AO (`bakeVoxelAO`)
- * - Dark-epic chiaroscuro high-contrast Fresnel rim-lit metallic & cloth material
+ * 100% faithful TypeScript port of the original `gv()`, `Oo()`, `Xv()`, and `$v()` rig core:
+ * - Sculptural primitives: `joint`, `use`, `ball`, `sweep`, `loft`, `plate`, `drape` (double-sided
+ *   flowing cloth with secondary bone weights & heraldic inlays), and `gem`
+ * - Smooth normal blending (83%) & vertical directional bounce shading
+ * - 64×64×96 voxel ambient occlusion baker (`bakeVoxelAO`, 393,216 voxels)
+ * - Custom `MeshPhongMaterial` (`createHeroRigMaterial`) with per-vertex `polish` specular,
+ *   per-vertex `glimmer` emissive glow, crisp Fresnel rim edge highlight, and jewel-preserving
+ *   highlight rolloff
  */
 
 import * as THREE from "three";
 
+const TAU = Math.PI * 2;
+const colorCache = new Map<number, THREE.Color>();
+
+function resolveColor(hex: number): THREE.Color {
+  let c = colorCache.get(hex);
+  if (!c) {
+    c = new THREE.Color(hex);
+    colorCache.set(hex, c);
+  }
+  return c;
+}
+
 export interface BoneDef {
   readonly name: string;
-  readonly parentIndex: number;
-  readonly originX: number;
-  readonly originY: number;
-  readonly originZ: number;
-}
-
-export interface LoftRing {
-  readonly y: number;
-  readonly rx: number;
-  readonly rz?: number;
-  readonly dz?: number;
-  readonly dx?: number;
-  readonly color?: string;
-}
-
-export interface SweepPoint {
+  readonly parent: number | string;
   readonly x: number;
   readonly y: number;
   readonly z: number;
-  readonly r: number;
-  readonly color?: string;
-  readonly glimmer?: number;
 }
 
-export interface DrapeRow {
-  readonly y: number;
-  readonly z: number;
-  readonly halfWidth: number;
-  readonly curveZ: number;
-  readonly hemWeight: number;
-  readonly color: string;
-  readonly glimmer?: number;
-}
-
-export interface BuiltRigBlueprint {
-  readonly geometry: THREE.BufferGeometry;
-  readonly boneDefs: readonly BoneDef[];
-  readonly boundingRadius: number;
-  readonly defaultRimHex: string;
-}
-
-export interface ChiaroscuroMaterialUniforms {
-  readonly uRimTint: THREE.IUniform<THREE.Color>;
-  readonly uHitFlash: THREE.IUniform<number>;
-  readonly uRimStrength: THREE.IUniform<number>;
-}
-
-export interface ChiaroscuroCharacterMaterial extends THREE.MeshPhongMaterial {
-  readonly heroUniforms: ChiaroscuroMaterialUniforms;
+export interface CompiledRigTemplate {
+  readonly geo: THREE.BufferGeometry;
+  readonly bones: readonly BoneDef[];
 }
 
 export interface InstantiatedRig {
   readonly root: THREE.Group;
   readonly mesh: THREE.SkinnedMesh;
-  readonly skeleton: THREE.Skeleton;
-  readonly bones: Readonly<Record<string, THREE.Bone>>;
-  readonly boneRestQuats: Readonly<Record<string, THREE.Quaternion>>;
-  readonly boneRestPos: Readonly<Record<string, THREE.Vector3>>;
-  readonly material: ChiaroscuroCharacterMaterial;
+  readonly material: THREE.MeshPhongMaterial;
+  readonly bones: Record<string, THREE.Bone>;
   dispose(): void;
 }
 
-function clamp(v: number, lo: number, hi: number): number {
-  return v < lo ? lo : v > hi ? hi : v;
+export type LoftRingSpec = readonly [
+  y: number,
+  rx: number,
+  rz?: number,
+  zOff?: number,
+  xOff?: number,
+  color?: number,
+];
+
+export type SweepPointSpec = readonly [
+  x: number,
+  y: number,
+  z: number,
+  radius: number,
+  color?: number,
+  glimmer?: number,
+];
+
+export type DrapeRowSpec = readonly [
+  x: number,
+  y: number,
+  z: number,
+  halfWidth: number,
+  arch: number,
+  weight: number,
+  fillColor: number,
+  edgeColor: number,
+];
+
+export type DrapeInlaySpec = readonly [
+  poly: readonly (readonly [number, number])[],
+  color: number,
+];
+
+interface RigVertex {
+  readonly p: THREE.Vector3;
+  readonly c: number;
+  readonly g: number;
+  readonly n: THREE.Vector3 | null;
+  readonly k: number;
+  readonly w: number;
 }
 
-const tmpColor = new THREE.Color();
+/**
+ * 64×64×96 voxel ambient occlusion baker (`gv`) — carves deep sculptural shadows into
+ * armor plates, under-cloaks, pauldrons, and limbs with cool sky bounce tinting.
+ */
+function bakeVoxelAO(
+  pos: number[],
+  norm: number[],
+  col: number[],
+  glimmer: number[],
+): void {
+  const grid = new Uint8Array(393216); // 64 * 64 * 96
+  const voxelIdx = (vx: number, vy: number, vz: number): number =>
+    ((vx + 32) | 0) + 64 * ((vy + 10) | 0) + 4096 * ((vz + 48) | 0);
+  const scale = 14;
 
-export class ProceduralRigBuilder {
-  private readonly boneDefs: BoneDef[] = [];
-  private readonly boneIndexByName = new Map<string, number>();
-  private activeBone = 0;
-  private activePolish = 0.25;
-  private readonly hipY: number;
-
-  private readonly positions: number[] = [];
-  private readonly normals: number[] = [];
-  private readonly colors: number[] = [];
-  private readonly glimmers: number[] = [];
-  private readonly polishes: number[] = [];
-  private readonly skinIndices: number[] = [];
-  private readonly skinWeights: number[] = [];
-
-  constructor(hipY = 1.19) {
-    this.hipY = hipY;
+  for (let i = 0; i < pos.length; i += 3) {
+    const next = i % 9 === 6 ? i - 6 : i + 3;
+    const x0 = pos[i]!;
+    const y0 = pos[i + 1]!;
+    const z0 = pos[i + 2]!;
+    const x1 = pos[next]!;
+    const y1 = pos[next + 1]!;
+    const z1 = pos[next + 2]!;
+    const idxA = voxelIdx(x0 * scale, y0 * scale, z0 * scale);
+    if (idxA >= 0 && idxA < 393216) grid[idxA] = 1;
+    const idxM = voxelIdx((x0 + x1) * scale * 0.5, (y0 + y1) * scale * 0.5, (z0 + z1) * scale * 0.5);
+    if (idxM >= 0 && idxM < 393216) grid[idxM] = 1;
   }
 
-  public joint(name: string, parentName: string | null, x: number, y: number, z: number): number {
-    const parentIndex = parentName === null ? -1 : (this.boneIndexByName.get(parentName) ?? -1);
-    const idx = this.boneDefs.length;
-    this.boneDefs.push({ name, parentIndex, originX: x, originY: y, originZ: z });
-    this.boneIndexByName.set(name, idx);
-    this.activeBone = idx;
-    return idx;
-  }
-
-  public useBone(name: string): number {
-    const idx = this.boneIndexByName.get(name);
-    if (idx !== undefined) {
-      this.activeBone = idx;
-      return idx;
+  for (let i = 0; i < pos.length; i += 3) {
+    if (glimmer[i / 3]! > 0.3) continue;
+    const vx = pos[i]! * scale;
+    const vy = pos[i + 1]! * scale;
+    const vz = pos[i + 2]! * scale;
+    const nx = norm[i]!;
+    const ny = norm[i + 1]!;
+    const nz = norm[i + 2]!;
+    let occ = 0;
+    for (let step = 1.25; step < 4; step += 1.25) {
+      const idx = voxelIdx(vx + nx * step, vy + ny * step, vz + nz * step);
+      if (idx >= 4096 && idx < 393216 - 4096) {
+        const hits =
+          grid[idx]! +
+          grid[idx + 1]! +
+          grid[idx - 1]! +
+          grid[idx + 64]! +
+          grid[idx - 64]! +
+          grid[idx + 4096]! +
+          grid[idx - 4096]!;
+        occ += hits / (2 + step);
+      }
     }
-    return this.activeBone;
+    const shadow = Math.min(0.58, 0.135 * occ);
+    col[i] = col[i]! * (1 - shadow);
+    col[i + 1] = col[i + 1]! * (1 - 0.96 * shadow);
+    col[i + 2] = col[i + 2]! * (1 - 0.76 * shadow);
+  }
+}
+
+export interface ProceduralRigBuilder {
+  joint(name: string, parent: number | string, x: number, y: number, z: number): number;
+  use(boneIndex: number): void;
+  ball(
+    x: number,
+    y: number,
+    z: number,
+    rx: number,
+    ry: number,
+    rz: number,
+    color: number,
+    segs?: number,
+    glimmer?: number,
+  ): void;
+  sweep(points: readonly SweepPointSpec[], color: number, sides?: number, glimmer?: number): void;
+  loft(
+    x: number,
+    z: number,
+    rings: readonly LoftRingSpec[],
+    color: number,
+    sides?: number,
+    glimmer?: number,
+    phase?: number,
+    smoothNormals?: boolean,
+  ): void;
+  plate(
+    poly: readonly (readonly [number, number])[],
+    zCenter: number,
+    halfThick: number,
+    faceColor: number,
+    rimColor?: number,
+    apexColor?: number,
+    glimmer?: number,
+  ): void;
+  drape(
+    rows: readonly DrapeRowSpec[],
+    secondaryBone: number,
+    cols?: number,
+    inlays?: readonly DrapeInlaySpec[] | null,
+  ): void;
+  gem(
+    x: number,
+    y: number,
+    z: number,
+    rx: number,
+    ry: number,
+    rz: number,
+    color: number,
+    glimmer?: number,
+  ): void;
+  finish(): CompiledRigTemplate;
+}
+
+export function createRigBuilder(): ProceduralRigBuilder {
+  const pos: number[] = [];
+  const norm: number[] = [];
+  const col: number[] = [];
+  const skinIdx: number[] = [];
+  const skinWgt: number[] = [];
+  const glimmerAttr: number[] = [];
+  const polishAttr: number[] = [];
+  const bones: BoneDef[] = [];
+
+  let activeBone = 0;
+  let activePolish = 0.12;
+
+  const tmpE1 = new THREE.Vector3();
+  const tmpE2 = new THREE.Vector3();
+  const tmpFaceN = new THREE.Vector3();
+  const tmpVertN = new THREE.Vector3();
+
+  function joint(name: string, parent: number | string, x: number, y: number, z: number): number {
+    activeBone = bones.length;
+    bones.push({ name, parent, x, y, z });
+    return activeBone;
   }
 
-  public getBoneIndex(name: string): number {
-    return this.boneIndexByName.get(name) ?? 0;
+  function use(boneIndex: number): void {
+    activeBone = boneIndex;
   }
 
-  public setPolish(polish: number): void {
-    this.activePolish = clamp(polish, 0, 1);
-  }
-
-  private pushTri(
-    ax: number,
-    ay: number,
-    az: number,
-    anx: number,
-    any: number,
-    anz: number,
-    bx: number,
-    by: number,
-    bz: number,
-    bnx: number,
-    bny: number,
-    bnz: number,
-    cx: number,
-    cy: number,
-    cz: number,
-    cnx: number,
-    cny: number,
-    cnz: number,
-    colorHex: string,
-    glimmer: number,
-    boneA: number,
-    wA: number,
-    boneB = 0,
-    wB = 0,
-    boneA2 = boneA,
-    wA2 = wA,
-    boneB2 = boneB,
-    wB2 = wB,
-    boneA3 = boneA,
-    wA3 = wA,
-    boneB3 = boneB,
-    wB3 = wB,
-  ): void {
-    // Compute face normal for smooth-normal blend (0.83 analytic + 0.17 face)
-    const ux = bx - ax;
-    const uy = by - ay;
-    const uz = bz - az;
-    const vx = cx - ax;
-    const vy = cy - ay;
-    const vz = cz - az;
-    let fx = uy * vz - uz * vy;
-    let fy = uz * vx - ux * vz;
-    let fz = ux * vy - uy * vx;
-    const fl = Math.hypot(fx, fy, fz) || 1;
-    fx /= fl;
-    fy /= fl;
-    fz /= fl;
-
-    tmpColor.set(colorHex);
-    const cr = tmpColor.r;
-    const cg = tmpColor.g;
-    const cb = tmpColor.b;
-    const pol = this.activePolish;
-
-    const emitVert = (
-      x: number,
-      y: number,
-      z: number,
-      nx: number,
-      ny: number,
-      nz: number,
-      b0: number,
-      wt0: number,
-      b1: number,
-      wt1: number,
-    ): void => {
-      let sx = fx * 0.17 + nx * 0.83;
-      let sy = fy * 0.17 + ny * 0.83;
-      let sz = fz * 0.17 + nz * 0.83;
-      const sl = Math.hypot(sx, sy, sz) || 1;
-      sx /= sl;
-      sy /= sl;
-      sz /= sl;
-
-      const p = clamp(y / Math.max(0.4, this.hipY * 1.91), 0, 1);
-      const shade = glimmer > 0.5 ? 1.0 : (0.827 + 0.173 * sy) * (0.63 + 0.37 * p);
-
-      this.positions.push(x, y, z);
-      this.normals.push(sx, sy, sz);
-      this.colors.push(cr * shade, cg * shade, cb * shade);
-      this.glimmers.push(glimmer);
-      this.polishes.push(pol);
-      this.skinIndices.push(b0, b1, 0, 0);
-      this.skinWeights.push(wt0, wt1, 0, 0);
+  function makeVert(
+    coords: readonly number[],
+    color: number,
+    glimmer = 0,
+    customNormal: THREE.Vector3 | null = null,
+  ): RigVertex {
+    return {
+      p: new THREE.Vector3(coords[0]!, coords[1]!, coords[2]!),
+      c: color,
+      g: glimmer,
+      n: customNormal,
+      k: coords[3] ?? 0,
+      w: coords[4] ?? 0,
     };
-
-    emitVert(ax, ay, az, anx, any, anz, boneA, wA, boneB, wB);
-    emitVert(bx, by, bz, bnx, bny, bnz, boneA2, wA2, boneB2, wB2);
-    emitVert(cx, cy, cz, cnx, cny, cnz, boneA3, wA3, boneB3, wB3);
   }
 
-  /**
-   * Stacks elliptical cross-section rings with top & bottom end caps.
-   */
-  public loft(
-    cx: number,
-    cz: number,
-    rings: readonly LoftRing[],
-    defaultColor: string,
+  function emitTri(a: RigVertex, b: RigVertex, c: RigVertex): void {
+    tmpFaceN.crossVectors(tmpE1.subVectors(b.p, a.p), tmpE2.subVectors(c.p, a.p));
+    if (tmpFaceN.lengthSq() < 1e-14) return;
+    tmpFaceN.normalize();
+    const hipY = bones[0]?.y ?? 1;
+    const verts = [a, b, c] as const;
+    for (let i = 0; i < 3; i++) {
+      const v = verts[i]!;
+      tmpVertN.copy(tmpFaceN);
+      if (v.n) tmpVertN.lerp(v.n, 0.83).normalize();
+      const rgb = resolveColor(v.c);
+      pos.push(v.p.x, v.p.y, v.p.z);
+      norm.push(tmpVertN.x, tmpVertN.y, tmpVertN.z);
+      const heightFrac = Math.min(1, v.p.y / (hipY * 1.91));
+      const shade = v.g > 0.5 ? 1 : (0.827 + 0.173 * tmpVertN.y) * (0.63 + 0.37 * heightFrac);
+      const warm = 0.94 + 0.06 * heightFrac;
+      col.push(rgb.r * shade * warm, rgb.g * shade, rgb.b * shade * (1.09 - 0.09 * heightFrac));
+      glimmerAttr.push(v.g);
+      polishAttr.push(activePolish);
+      skinIdx.push(activeBone, v.k, 0, 0);
+      skinWgt.push(1 - v.w, v.w, 0, 0);
+    }
+  }
+
+  function emitQuad(a: RigVertex, b: RigVertex, c: RigVertex, d: RigVertex, flip = false): void {
+    if (flip) {
+      emitTri(d, c, b);
+      emitTri(d, b, a);
+    } else {
+      emitTri(a, b, c);
+      emitTri(a, c, d);
+    }
+  }
+
+  function emitBand(r0: readonly RigVertex[], r1: readonly RigVertex[]): void {
+    const len = r1.length;
+    for (let i = 0; i < len; i++) {
+      const next = (i + 1) % len;
+      emitQuad(r0[i]!, r0[next]!, r1[next]!, r1[i]!);
+    }
+  }
+
+  function emitCap(ring: readonly RigVertex[], flip: boolean): void {
+    for (let i = 1; i < ring.length - 1; i++) {
+      if (flip) emitTri(ring[0]!, ring[i]!, ring[i + 1]!);
+      else emitTri(ring[0]!, ring[i + 1]!, ring[i]!);
+    }
+  }
+
+  function loft(
+    x: number,
+    z: number,
+    rings: readonly LoftRingSpec[],
+    color: number,
+    sides = 8,
+    glimmer = 0,
+    phase = 0,
+    smoothNormals = false,
+  ): void {
+    activePolish = smoothNormals ? 0.05 : rings.length === 2 ? 0.85 : 0.3;
+    let prev: RigVertex[] | null = null;
+    for (let r = 0; r < rings.length; r++) {
+      const spec = rings[r]!;
+      const py = spec[0];
+      const rx = spec[1];
+      const rz = spec[2] ?? rx;
+      const zOff = spec[3] ?? 0;
+      const xOff = spec[4] ?? 0;
+      const colHex = spec[5] ?? color;
+      const cur: RigVertex[] = [];
+      for (let k = 0; k < sides; k++) {
+        const a = (TAU * k) / sides + phase;
+        const sa = Math.sin(a);
+        const ca = Math.cos(a);
+        cur.push(
+          makeVert(
+            [x + xOff + rx * sa, py, z + zOff + rz * ca],
+            colHex,
+            glimmer,
+            smoothNormals ? new THREE.Vector3(sa, 0, ca) : null,
+          ),
+        );
+      }
+      if (prev) emitBand(prev, cur);
+      else emitCap(cur, false);
+      prev = cur;
+    }
+    if (prev) emitCap(prev, true);
+  }
+
+  function ball(
+    x: number,
+    y: number,
+    z: number,
+    rx: number,
+    ry: number,
+    rz: number,
+    color: number,
     segs = 8,
     glimmer = 0,
-    rotOffset = 0,
   ): void {
-    if (rings.length < 2) return;
-    const b = this.activeBone;
-
-    const ringPts: Array<Array<{ x: number; y: number; z: number; nx: number; nz: number; col: string }>> = [];
-    for (let r = 0; r < rings.length; r++) {
-      const ring = rings[r]!;
-      const rx = Math.max(0.004, ring.rx);
-      const rz = Math.max(0.004, ring.rz ?? ring.rx);
-      const ox = cx + (ring.dx ?? 0);
-      const oz = cz + (ring.dz ?? 0);
-      const col = ring.color ?? defaultColor;
-      const pts: Array<{ x: number; y: number; z: number; nx: number; nz: number; col: string }> = [];
-      for (let s = 0; s < segs; s++) {
-        const a = rotOffset + (s / segs) * Math.PI * 2;
-        const ca = Math.cos(a);
-        const sa = Math.sin(a);
-        pts.push({
-          x: ox + ca * rx,
-          y: ring.y,
-          z: oz + sa * rz,
-          nx: ca / rx,
-          nz: sa / rz,
-          col,
-        });
-      }
-      ringPts.push(pts);
-    }
-
-    for (let r = 0; r < rings.length - 1; r++) {
-      const rowA = ringPts[r]!;
-      const rowB = ringPts[r + 1]!;
-      for (let s = 0; s < segs; s++) {
-        const sNext = (s + 1) % segs;
-        const p0 = rowA[s]!;
-        const p1 = rowA[sNext]!;
-        const p2 = rowB[sNext]!;
-        const p3 = rowB[s]!;
-        const col = p3.col;
-        const n0l = Math.hypot(p0.nx, p0.nz) || 1;
-        const n1l = Math.hypot(p1.nx, p1.nz) || 1;
-        const n2l = Math.hypot(p2.nx, p2.nz) || 1;
-        const n3l = Math.hypot(p3.nx, p3.nz) || 1;
-
-        this.pushTri(
-          p0.x, p0.y, p0.z, p0.nx / n0l, 0, p0.nz / n0l,
-          p1.x, p1.y, p1.z, p1.nx / n1l, 0, p1.nz / n1l,
-          p2.x, p2.y, p2.z, p2.nx / n2l, 0, p2.nz / n2l,
-          col, glimmer, b, 1,
-        );
-        this.pushTri(
-          p0.x, p0.y, p0.z, p0.nx / n0l, 0, p0.nz / n0l,
-          p2.x, p2.y, p2.z, p2.nx / n2l, 0, p2.nz / n2l,
-          p3.x, p3.y, p3.z, p3.nx / n3l, 0, p3.nz / n3l,
-          col, glimmer, b, 1,
+    activePolish = 0.08;
+    let prev: RigVertex[] | null = null;
+    const rings = Math.max(4, Math.round(segs * 0.6));
+    for (let r = 0; r <= rings; r++) {
+      const phi = Math.PI * (r / rings - 0.5);
+      const sp = Math.sin(phi);
+      const cp = Math.cos(phi);
+      const cur: RigVertex[] = [];
+      for (let k = 0; k < segs; k++) {
+        const a = (TAU * k) / segs;
+        const dx = cp * Math.sin(a);
+        const dz = cp * Math.cos(a);
+        cur.push(
+          makeVert(
+            [x + dx * rx, y + sp * ry, z + dz * rz],
+            color,
+            glimmer,
+            new THREE.Vector3(dx / rx, sp / ry, dz / rz).normalize(),
+          ),
         );
       }
-    }
-
-    // Bottom & top caps
-    const botRing = rings[0]!;
-    const botPts = ringPts[0]!;
-    const botCx = cx + (botRing.dx ?? 0);
-    const botCz = cz + (botRing.dz ?? 0);
-    for (let s = 0; s < segs; s++) {
-      const p0 = botPts[s]!;
-      const p1 = botPts[(s + 1) % segs]!;
-      this.pushTri(
-        botCx, botRing.y, botCz, 0, -1, 0,
-        p1.x, p1.y, p1.z, 0, -1, 0,
-        p0.x, p0.y, p0.z, 0, -1, 0,
-        p0.col, glimmer, b, 1,
-      );
-    }
-
-    const topRing = rings[rings.length - 1]!;
-    const topPts = ringPts[rings.length - 1]!;
-    const topCx = cx + (topRing.dx ?? 0);
-    const topCz = cz + (topRing.dz ?? 0);
-    for (let s = 0; s < segs; s++) {
-      const p0 = topPts[s]!;
-      const p1 = topPts[(s + 1) % segs]!;
-      this.pushTri(
-        topCx, topRing.y, topCz, 0, 1, 0,
-        p0.x, p0.y, p0.z, 0, 1, 0,
-        p1.x, p1.y, p1.z, 0, 1, 0,
-        p0.col, glimmer, b, 1,
-      );
+      if (prev) emitBand(prev, cur);
+      prev = cur;
     }
   }
 
-  /**
-   * Parallel-transport tube sweep along a 3D polyline (weapons, antlers, horns, staves, bows).
-   */
-  public sweep(
-    points: readonly SweepPoint[],
-    defaultColor: string,
-    segs = 6,
-    defaultGlimmer = 0,
-  ): void {
-    if (points.length < 2) return;
-    const b = this.activeBone;
-
-    const tangents: THREE.Vector3[] = [];
-    for (let i = 0; i < points.length; i++) {
-      const prev = points[Math.max(0, i - 1)]!;
-      const next = points[Math.min(points.length - 1, i + 1)]!;
-      const t = new THREE.Vector3(next.x - prev.x, next.y - prev.y, next.z - prev.z);
-      if (t.lengthSq() < 1e-8) t.set(0, 1, 0);
-      else t.normalize();
-      tangents.push(t);
-    }
-
-    const t0 = tangents[0]!;
-    const upRef = Math.abs(t0.y) > 0.9 ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(0, 1, 0);
-    const right = new THREE.Vector3().crossVectors(upRef, t0).normalize();
-    const binorm = new THREE.Vector3();
-
-    const rings: Array<Array<{ x: number; y: number; z: number; nx: number; ny: number; nz: number }>> = [];
+  function sweep(points: readonly SweepPointSpec[], color: number, sides = 6, glimmer = 0): void {
+    activePolish = sides >= 7 ? 0.18 : 0.4;
+    let refFrame: THREE.Vector3 | null = null;
+    let prev: RigVertex[] | null = null;
     for (let i = 0; i < points.length; i++) {
       const pt = points[i]!;
-      const t = tangents[i]!;
-      // Parallel transport right frame
-      const dot = right.dot(t);
-      right.addScaledVector(t, -dot);
-      if (right.lengthSq() < 1e-6) {
-        right.set(1, 0, 0).addScaledVector(t, -t.x);
+      const center = new THREE.Vector3(pt[0], pt[1], pt[2]);
+      const rad = pt[3];
+      const colHex = pt[4] ?? color;
+      const glim = pt[5] ?? glimmer;
+      const pNext = points[Math.min(points.length - 1, i + 1)]!;
+      const pPrev = points[Math.max(0, i - 1)]!;
+      const tangent = new THREE.Vector3(pNext[0] - pPrev[0], pNext[1] - pPrev[1], pNext[2] - pPrev[2]).normalize();
+      if (!refFrame) {
+        refFrame = Math.abs(tangent.z) < 0.92 ? new THREE.Vector3(0, 0, 1) : new THREE.Vector3(0, 1, 0);
       }
-      right.normalize();
-      binorm.crossVectors(t, right).normalize();
-
-      const ring: Array<{ x: number; y: number; z: number; nx: number; ny: number; nz: number }> = [];
-      for (let s = 0; s < segs; s++) {
-        const a = (s / segs) * Math.PI * 2;
-        const ca = Math.cos(a);
-        const sa = Math.sin(a);
-        const nx = right.x * ca + binorm.x * sa;
-        const ny = right.y * ca + binorm.y * sa;
-        const nz = right.z * ca + binorm.z * sa;
-        ring.push({
-          x: pt.x + nx * pt.r,
-          y: pt.y + ny * pt.r,
-          z: pt.z + nz * pt.r,
-          nx,
-          ny,
-          nz,
-        });
+      refFrame.addScaledVector(tangent, -refFrame.dot(tangent)).normalize();
+      const binorm = tangent.clone().cross(refFrame);
+      const cur: RigVertex[] = [];
+      for (let k = 0; k < sides; k++) {
+        const a = (TAU * k) / sides;
+        const dir = refFrame.clone().multiplyScalar(Math.cos(a)).addScaledVector(binorm, Math.sin(a));
+        const wp = center.clone().addScaledVector(dir, rad);
+        cur.push(makeVert([wp.x, wp.y, wp.z], colHex, glim, sides >= 6 ? dir : null));
       }
-      rings.push(ring);
+      if (prev) emitBand(prev, cur);
+      else emitCap(cur, false);
+      prev = cur;
     }
-
-    for (let i = 0; i < points.length - 1; i++) {
-      const rA = rings[i]!;
-      const rB = rings[i + 1]!;
-      const col = points[i + 1]!.color ?? points[i]!.color ?? defaultColor;
-      const gl = points[i + 1]!.glimmer ?? points[i]!.glimmer ?? defaultGlimmer;
-      for (let s = 0; s < segs; s++) {
-        const sn = (s + 1) % segs;
-        const p0 = rA[s]!;
-        const p1 = rA[sn]!;
-        const p2 = rB[sn]!;
-        const p3 = rB[s]!;
-        this.pushTri(
-          p0.x, p0.y, p0.z, p0.nx, p0.ny, p0.nz,
-          p1.x, p1.y, p1.z, p1.nx, p1.ny, p1.nz,
-          p2.x, p2.y, p2.z, p2.nx, p2.ny, p2.nz,
-          col, gl, b, 1,
-        );
-        this.pushTri(
-          p0.x, p0.y, p0.z, p0.nx, p0.ny, p0.nz,
-          p2.x, p2.y, p2.z, p2.nx, p2.ny, p2.nz,
-          p3.x, p3.y, p3.z, p3.nx, p3.ny, p3.nz,
-          col, gl, b, 1,
-        );
-      }
-    }
+    if (prev) emitCap(prev, true);
   }
 
-  /**
-   * Smooth UV ellipsoid with analytic surface normals.
-   */
-  public ball(
-    cx: number,
-    cy: number,
-    cz: number,
+  function gem(
+    x: number,
+    y: number,
+    z: number,
     rx: number,
     ry: number,
     rz: number,
-    color: string,
-    segs = 8,
-    glimmer = 0,
+    color: number,
+    glimmer = 0.65,
   ): void {
-    const b = this.activeBone;
-    const stacks = Math.max(4, Math.floor(segs * 0.75));
-    for (let st = 0; st < stacks; st++) {
-      const phi0 = (st / stacks) * Math.PI;
-      const phi1 = ((st + 1) / stacks) * Math.PI;
-      const sin0 = Math.sin(phi0);
-      const cos0 = Math.cos(phi0);
-      const sin1 = Math.sin(phi1);
-      const cos1 = Math.cos(phi1);
-
-      for (let sl = 0; sl < segs; sl++) {
-        const th0 = (sl / segs) * Math.PI * 2;
-        const th1 = ((sl + 1) / segs) * Math.PI * 2;
-        const c0 = Math.cos(th0);
-        const s0 = Math.sin(th0);
-        const c1 = Math.cos(th1);
-        const s1 = Math.sin(th1);
-
-        const p00 = [cx + rx * sin0 * c0, cy + ry * cos0, cz + rz * sin0 * s0, sin0 * c0, cos0, sin0 * s0] as const;
-        const p01 = [cx + rx * sin0 * c1, cy + ry * cos0, cz + rz * sin0 * s1, sin0 * c1, cos0, sin0 * s1] as const;
-        const p11 = [cx + rx * sin1 * c1, cy + ry * cos1, cz + rz * sin1 * s1, sin1 * c1, cos1, sin1 * s1] as const;
-        const p10 = [cx + rx * sin1 * c0, cy + ry * cos1, cz + rz * sin1 * s0, sin1 * c0, cos1, sin1 * s0] as const;
-
-        if (st > 0) {
-          this.pushTri(
-            p00[0], p00[1], p00[2], p00[3], p00[4], p00[5],
-            p10[0], p10[1], p10[2], p10[3], p10[4], p10[5],
-            p01[0], p01[1], p01[2], p01[3], p01[4], p01[5],
-            color, glimmer, b, 1,
-          );
-        }
-        if (st < stacks - 1) {
-          this.pushTri(
-            p01[0], p01[1], p01[2], p01[3], p01[4], p01[5],
-            p10[0], p10[1], p10[2], p10[3], p10[4], p10[5],
-            p11[0], p11[1], p11[2], p11[3], p11[4], p11[5],
-            color, glimmer, b, 1,
-          );
-        }
-      }
-    }
-  }
-
-  /**
-   * Beveled 2.5D armor plate, kite shield, axe head, or blade extrusion.
-   * Polygon vertices are in the XY plane around (0,0) shifted by (offsetX, offsetY, zCenter).
-   */
-  public plate(
-    poly2D: readonly (readonly [number, number])[],
-    zCenter: number,
-    thickness: number,
-    faceCol: string,
-    bevelCol: string,
-    glimmer = 0,
-    offsetX = 0,
-    offsetY = 0,
-  ): void {
-    const n = poly2D.length;
-    if (n < 3) return;
-    const b = this.activeBone;
-
-    let avgX = 0;
-    let avgY = 0;
-    for (let i = 0; i < n; i++) {
-      avgX += poly2D[i]![0];
-      avgY += poly2D[i]![1];
-    }
-    avgX = offsetX + avgX / n;
-    avgY = offsetY + avgY / n;
-
-    const halfT = thickness * 0.5;
-    const frontPeak = zCenter + thickness * 0.85;
-    const backPeak = zCenter - thickness * 0.85;
-
-    for (let i = 0; i < n; i++) {
-      const a = poly2D[i]!;
-      const c = poly2D[(i + 1) % n]!;
-      const ax = offsetX + a[0];
-      const ay = offsetY + a[1];
-      const cx = offsetX + c[0];
-      const cy = offsetY + c[1];
-
-      // Front pyramid face
-      this.pushTri(
-        avgX, avgY, frontPeak, 0, 0, 1,
-        ax, ay, zCenter + halfT, 0, 0, 1,
-        cx, cy, zCenter + halfT, 0, 0, 1,
-        faceCol, glimmer, b, 1,
-      );
-      // Back pyramid face
-      this.pushTri(
-        avgX, avgY, backPeak, 0, 0, -1,
-        cx, cy, zCenter - halfT, 0, 0, -1,
-        ax, ay, zCenter - halfT, 0, 0, -1,
-        faceCol, glimmer, b, 1,
-      );
-      // Bevel side edge
-      const ex = cy - ay;
-      const ey = -(cx - ax);
-      const el = Math.hypot(ex, ey) || 1;
-      const enx = ex / el;
-      const eny = ey / el;
-      this.pushTri(
-        ax, ay, zCenter + halfT, enx, eny, 0,
-        ax, ay, zCenter - halfT, enx, eny, 0,
-        cx, cy, zCenter - halfT, enx, eny, 0,
-        bevelCol, glimmer, b, 1,
-      );
-      this.pushTri(
-        ax, ay, zCenter + halfT, enx, eny, 0,
-        cx, cy, zCenter - halfT, enx, eny, 0,
-        cx, cy, zCenter + halfT, enx, eny, 0,
-        bevelCol, glimmer, b, 1,
-      );
-    }
-  }
-
-  /**
-   * Double-sided skinned cape / robe / cloak drape blending between activeBone (chest)
-   * and secondaryBoneIdx (hem) with sinusoidal cloth pleating.
-   */
-  public drape(rows: readonly DrapeRow[], secondaryBoneIdx: number, cols = 8): void {
-    if (rows.length < 2) return;
-    const primary = this.activeBone;
-
-    const grid: Array<Array<{ x: number; y: number; z: number; w: number; col: string; gl: number }>> = [];
-    for (let r = 0; r < rows.length; r++) {
-      const row = rows[r]!;
-      const pts: Array<{ x: number; y: number; z: number; w: number; col: string; gl: number }> = [];
-      for (let c = 0; c <= cols; c++) {
-        const u = (c / cols) * 2 - 1; // -1..1
-        const pleat = 0.04 * Math.cos(3 * Math.PI * u) * row.hemWeight;
-        const x = u * row.halfWidth;
-        const z = row.z + row.curveZ * (1 - u * u) + pleat;
-        pts.push({
-          x,
-          y: row.y,
-          z,
-          w: clamp(row.hemWeight, 0, 1),
-          col: row.color,
-          gl: row.glimmer ?? 0,
-        });
-      }
-      grid.push(pts);
-    }
-
-    for (let r = 0; r < rows.length - 1; r++) {
-      const gA = grid[r]!;
-      const gB = grid[r + 1]!;
-      for (let c = 0; c < cols; c++) {
-        const p0 = gA[c]!;
-        const p1 = gA[c + 1]!;
-        const p2 = gB[c + 1]!;
-        const p3 = gB[c]!;
-
-        // Outer face
-        this.pushTri(
-          p0.x, p0.y, p0.z, 0, 0.1, -1,
-          p1.x, p1.y, p1.z, 0, 0.1, -1,
-          p2.x, p2.y, p2.z, 0, 0.1, -1,
-          p3.col, p3.gl,
-          primary, 1 - p0.w, secondaryBoneIdx, p0.w,
-          primary, 1 - p1.w, secondaryBoneIdx, p1.w,
-          primary, 1 - p2.w, secondaryBoneIdx, p2.w,
-        );
-        this.pushTri(
-          p0.x, p0.y, p0.z, 0, 0.1, -1,
-          p2.x, p2.y, p2.z, 0, 0.1, -1,
-          p3.x, p3.y, p3.z, 0, 0.1, -1,
-          p3.col, p3.gl,
-          primary, 1 - p0.w, secondaryBoneIdx, p0.w,
-          primary, 1 - p2.w, secondaryBoneIdx, p2.w,
-          primary, 1 - p3.w, secondaryBoneIdx, p3.w,
-        );
-
-        // Inner lining face
-        this.pushTri(
-          p0.x, p0.y, p0.z, 0, -0.1, 1,
-          p2.x, p2.y, p2.z, 0, -0.1, 1,
-          p1.x, p1.y, p1.z, 0, -0.1, 1,
-          p0.col, p0.gl * 0.6,
-          primary, 1 - p0.w, secondaryBoneIdx, p0.w,
-          primary, 1 - p2.w, secondaryBoneIdx, p2.w,
-          primary, 1 - p1.w, secondaryBoneIdx, p1.w,
-        );
-        this.pushTri(
-          p0.x, p0.y, p0.z, 0, -0.1, 1,
-          p3.x, p3.y, p3.z, 0, -0.1, 1,
-          p2.x, p2.y, p2.z, 0, -0.1, 1,
-          p0.col, p0.gl * 0.6,
-          primary, 1 - p0.w, secondaryBoneIdx, p0.w,
-          primary, 1 - p3.w, secondaryBoneIdx, p3.w,
-          primary, 1 - p2.w, secondaryBoneIdx, p2.w,
-        );
-      }
-    }
-  }
-
-  /**
-   * 5-sided faceted bipyramid arcane crystal gem.
-   */
-  public gem(
-    cx: number,
-    cy: number,
-    cz: number,
-    rx: number,
-    ry: number,
-    rz: number,
-    color: string,
-    glimmer = 0.72,
-  ): void {
-    this.loft(
-      cx,
-      cz,
+    loft(
+      x,
+      z,
       [
-        { y: cy - ry, rx: 0.005, rz: 0.005 },
-        { y: cy, rx, rz },
-        { y: cy + ry, rx: 0.005, rz: 0.005 },
+        [y - ry, 0],
+        [y, rx, rz],
+        [y + ry, 0],
       ],
       color,
       5,
@@ -646,252 +428,244 @@ export class ProceduralRigBuilder {
     );
   }
 
-  /**
-   * 64x64x96 bit-occupancy voxel ambient occlusion bake along vertex normals.
-   */
-  private bakeVoxelAO(): void {
-    const W = 64;
-    const H = 96;
-    const scale = 14; // voxels per meter
-    const halfW = W * 0.5;
-    const occ = new Uint8Array(W * W * H);
-
-    const mark = (x: number, y: number, z: number): void => {
-      const ix = Math.floor(x * scale + halfW);
-      const iy = Math.floor(y * scale);
-      const iz = Math.floor(z * scale + halfW);
-      if (ix >= 0 && ix < W && iy >= 0 && iy < H && iz >= 0 && iz < W) {
-        occ[(iy * W + iz) * W + ix] = 1;
-      }
-    };
-
-    const vertCount = this.positions.length / 3;
-    for (let i = 0; i < vertCount; i += 3) {
-      const ax = this.positions[i * 3]!;
-      const ay = this.positions[i * 3 + 1]!;
-      const az = this.positions[i * 3 + 2]!;
-      const bx = this.positions[(i + 1) * 3]!;
-      const by = this.positions[(i + 1) * 3 + 1]!;
-      const bz = this.positions[(i + 1) * 3 + 2]!;
-      const cx = this.positions[(i + 2) * 3]!;
-      const cy = this.positions[(i + 2) * 3 + 1]!;
-      const cz = this.positions[(i + 2) * 3 + 2]!;
-
-      mark(ax, ay, az);
-      mark(bx, by, bz);
-      mark(cx, cy, cz);
-      mark((ax + bx) * 0.5, (ay + by) * 0.5, (az + bz) * 0.5);
-      mark((bx + cx) * 0.5, (by + cy) * 0.5, (bz + cz) * 0.5);
-      mark((cx + ax) * 0.5, (cy + ay) * 0.5, (cz + az) * 0.5);
+  function plate(
+    poly: readonly (readonly [number, number])[],
+    zCenter: number,
+    halfThick: number,
+    faceColor: number,
+    rimColor = faceColor,
+    apexColor = faceColor,
+    glimmer = 0,
+  ): void {
+    activePolish = 0.77;
+    let cx = 0;
+    let cy = 0;
+    let area2 = 0;
+    for (let i = 0; i < poly.length; i++) {
+      const [x0, y0] = poly[i]!;
+      const [x1, y1] = poly[(i + 1) % poly.length]!;
+      cx += x0;
+      cy += y0;
+      area2 += x0 * y1 - y0 * x1;
     }
+    cx /= poly.length;
+    cy /= poly.length;
+    const ordered = area2 < 0 ? poly.slice().reverse() : poly;
+    const frontApex = makeVert([cx, cy, zCenter + halfThick], apexColor, glimmer);
+    const backApex = makeVert([cx, cy, zCenter - halfThick], apexColor, glimmer);
 
-    const sample = (ix: number, iy: number, iz: number): number => {
-      if (ix < 0 || ix >= W || iy < 0 || iy >= H || iz < 0 || iz >= W) return 0;
-      return occ[(iy * W + iz) * W + ix]!;
-    };
-
-    const steps: readonly number[] = [1.25, 2.5, 3.75];
-    for (let i = 0; i < vertCount; i++) {
-      if (this.glimmers[i]! > 0.3) continue;
-      const vx = this.positions[i * 3]! * scale + halfW;
-      const vy = this.positions[i * 3 + 1]! * scale;
-      const vz = this.positions[i * 3 + 2]! * scale + halfW;
-      const nx = this.normals[i * 3]!;
-      const ny = this.normals[i * 3 + 1]!;
-      const nz = this.normals[i * 3 + 2]!;
-
-      let ao = 0;
-      for (let s = 0; s < steps.length; s++) {
-        const u = steps[s]!;
-        const ix = Math.round(vx + nx * u);
-        const iy = Math.round(vy + ny * u);
-        const iz = Math.round(vz + nz * u);
-        const hit =
-          sample(ix, iy, iz) +
-          sample(ix + 1, iy, iz) +
-          sample(ix - 1, iy, iz) +
-          sample(ix, iy + 1, iz) +
-          sample(ix, iy - 1, iz) +
-          sample(ix, iy, iz + 1) +
-          sample(ix, iy, iz - 1);
-        ao += hit / (2 + u);
+    let firstEdge: RigVertex[] | null = null;
+    for (const side of [-1, 1] as const) {
+      const outer = ordered.map(([px, py]) => makeVert([px, py, zCenter + side * halfThick * 0.38], rimColor, glimmer));
+      const inner = ordered.map(([px, py]) =>
+        makeVert([cx + (px - cx) * 0.87, cy + (py - cy) * 0.87, zCenter + side * halfThick * 0.64], faceColor, glimmer),
+      );
+      for (let i = 0; i < outer.length; i++) {
+        const next = (i + 1) % outer.length;
+        if (side > 0) emitTri(inner[i]!, inner[next]!, frontApex);
+        else emitTri(inner[next]!, inner[i]!, backApex);
+        emitQuad(outer[i]!, outer[next]!, inner[next]!, inner[i]!, side < 0);
       }
-      const dark = Math.min(0.56, 0.132 * ao);
-      // Cool dark-obsidian crease shadow tint
-      this.colors[i * 3] = this.colors[i * 3]! * (1 - dark);
-      this.colors[i * 3 + 1] = this.colors[i * 3 + 1]! * (1 - 0.94 * dark);
-      this.colors[i * 3 + 2] = this.colors[i * 3 + 2]! * (1 - 0.78 * dark);
+      if (firstEdge) emitBand(firstEdge, outer);
+      firstEdge = outer;
     }
   }
 
-  public build(defaultRimHex: string): BuiltRigBlueprint {
-    if (this.boneDefs.length === 0) {
-      this.joint("root", null, 0, 0, 0);
+  function drape(
+    rows: readonly DrapeRowSpec[],
+    secondaryBone: number,
+    cols = 8,
+    inlays: readonly DrapeInlaySpec[] | null = null,
+  ): void {
+    activePolish = 0.025;
+    let prevRow: RigVertex[] | null = null;
+    const grid: RigVertex[][] = [];
+    for (let r = 0; r < rows.length; r++) {
+      const [ox, oy, oz, halfW, arch, wgt, fillCol, edgeCol] = rows[r]!;
+      const curRow: RigVertex[] = [];
+      for (let k = 0; k <= cols; k++) {
+        const u = (k * 2) / cols - 1;
+        curRow.push(
+          makeVert(
+            [
+              ox + halfW * u,
+              oy + wgt * (0.11 * Math.abs(u) + 0.031 * Math.cos(4 * Math.PI * u)),
+              oz + arch * u * u + 0.04 * Math.cos(3 * Math.PI * u),
+              secondaryBone,
+              wgt,
+            ],
+            k === 0 || k === cols ? edgeCol : fillCol,
+          ),
+        );
+      }
+      if (prevRow) {
+        for (let k = 0; k < cols; k++) {
+          emitQuad(prevRow[k]!, prevRow[k + 1]!, curRow[k + 1]!, curRow[k]!);
+          emitQuad(prevRow[k]!, prevRow[k + 1]!, curRow[k + 1]!, curRow[k]!, true);
+        }
+      }
+      grid.push(curRow);
+      prevRow = curRow;
     }
-    this.bakeVoxelAO();
 
+    if (!inlays) return;
+    const sampleInlayVert = (u: number, rowCoord: number, color: number): RigVertex => {
+      const colCoord = ((u + 1) * cols) / 2;
+      const ci = Math.min(cols - 1, Math.max(0, Math.floor(colCoord)));
+      const cf = colCoord - ci;
+      const ri = Math.min(grid.length - 2, Math.max(0, Math.floor(rowCoord)));
+      const rf = rowCoord - ri;
+      const v00 = grid[ri]![ci]!;
+      const v10 = grid[ri]![ci + 1]!;
+      const v01 = grid[ri + 1]![ci]!;
+      const v11 = grid[ri + 1]![ci + 1]!;
+      const tri = cf >= rf ? [v00, v10, v11] : [v00, v01, v11];
+      const bary = [1 - Math.max(cf, rf), Math.abs(cf - rf), Math.min(cf, rf)];
+      const pt = new THREE.Vector3(0, 0, -0.032);
+      let wAcc = 0;
+      for (let t = 0; t < 3; t++) {
+        pt.addScaledVector(tri[t]!.p, bary[t]!);
+        wAcc += tri[t]!.w * bary[t]!;
+      }
+      return makeVert([pt.x, pt.y, pt.z, secondaryBone, wAcc], color, 0.31);
+    };
+
+    for (const [poly, color] of inlays) {
+      const verts = poly.map(([u, rc]) => sampleInlayVert(u, rc, color));
+      for (let i = 2; i < verts.length; i++) {
+        emitTri(verts[0]!, verts[i - 1]!, verts[i]!);
+        emitTri(verts[0]!, verts[i]!, verts[i - 1]!);
+      }
+    }
+  }
+
+  function finish(): CompiledRigTemplate {
+    if ((bones[0]?.y ?? 0) > 1) {
+      bakeVoxelAO(pos, norm, col, glimmerAttr);
+    }
     const geo = new THREE.BufferGeometry();
-    geo.setAttribute("position", new THREE.Float32BufferAttribute(this.positions, 3));
-    geo.setAttribute("normal", new THREE.Float32BufferAttribute(this.normals, 3));
-    geo.setAttribute("color", new THREE.Float32BufferAttribute(this.colors, 3));
-    geo.setAttribute("glimmer", new THREE.Float32BufferAttribute(this.glimmers, 1));
-    geo.setAttribute("polish", new THREE.Float32BufferAttribute(this.polishes, 1));
-    geo.setAttribute("skinIndex", new THREE.Uint16BufferAttribute(this.skinIndices, 4));
-    geo.setAttribute("skinWeight", new THREE.Float32BufferAttribute(this.skinWeights, 4));
+    geo.setAttribute("polish", new THREE.Float32BufferAttribute(polishAttr, 1));
+    geo.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+    geo.setAttribute("normal", new THREE.Float32BufferAttribute(norm, 3));
+    geo.setAttribute("color", new THREE.Float32BufferAttribute(col, 3));
+    geo.setAttribute("glimmer", new THREE.Float32BufferAttribute(glimmerAttr, 1));
+    geo.setAttribute("skinIndex", new THREE.Uint16BufferAttribute(skinIdx, 4));
+    geo.setAttribute("skinWeight", new THREE.Float32BufferAttribute(skinWgt, 4));
     geo.computeBoundingSphere();
-
-    return {
-      geometry: geo,
-      boneDefs: [...this.boneDefs],
-      boundingRadius: geo.boundingSphere?.radius ?? 1.6,
-      defaultRimHex,
-    };
+    return { geo, bones };
   }
+
+  return { joint, use, ball, sweep, loft, plate, drape, gem, finish };
 }
 
 /**
- * High-contrast dark-epic rim-lit metallic & cloth material (WebGL2 & SwiftShader safe).
+ * Custom sculptural character shader (`Xv`) with per-vertex `polish` specular,
+ * `glimmer` emissive glow, dramatic Fresnel rim lighting, and highlight rolloff.
  */
-export function createHeroChiaroscuroMaterial(
-  rimHex: string,
-  rimStrength = 0.78,
-): ChiaroscuroCharacterMaterial {
+export function createHeroRigMaterial(): THREE.MeshPhongMaterial {
   const mat = new THREE.MeshPhongMaterial({
     vertexColors: true,
     shininess: 32,
-    specular: new THREE.Color("#2a2620"),
-    transparent: false,
-    opacity: 1,
-  }) as ChiaroscuroCharacterMaterial;
-
-  const heroUniforms: ChiaroscuroMaterialUniforms = {
-    uRimTint: { value: new THREE.Color(rimHex) },
-    uHitFlash: { value: 0 },
-    uRimStrength: { value: rimStrength },
-  };
-  Object.defineProperty(mat, "heroUniforms", { value: heroUniforms, enumerable: true });
-
-  mat.customProgramCacheKey = () => "runespire-chiaroscuro-rig-v1";
+    specular: 0xb8bccc,
+  });
   mat.onBeforeCompile = (shader) => {
-    shader.uniforms.uRimTint = heroUniforms.uRimTint;
-    shader.uniforms.uHitFlash = heroUniforms.uHitFlash;
-    shader.uniforms.uRimStrength = heroUniforms.uRimStrength;
-
-    shader.vertexShader = shader.vertexShader
-      .replace(
-        "#include <common>",
-        `#include <common>
-attribute float glimmer;
-attribute float polish;
-varying float vGlimmer;
-varying float vPolish;`,
-      )
-      .replace(
-        "#include <begin_vertex>",
-        `#include <begin_vertex>
-vGlimmer = glimmer;
-vPolish = polish;`,
+    shader.vertexShader =
+      "attribute float glimmer, polish; varying vec2 vFinish;\n" +
+      shader.vertexShader.replace(
+        "#include <color_vertex>",
+        `#include <color_vertex>
+        vFinish = vec2(glimmer, polish);`,
       );
-
-    shader.fragmentShader = shader.fragmentShader
-      .replace(
-        "#include <common>",
-        `#include <common>
-uniform vec3 uRimTint;
-uniform float uHitFlash;
-uniform float uRimStrength;
-varying float vGlimmer;
-varying float vPolish;`,
-      )
-      .replace(
-        "#include <dithering_fragment>",
-        `vec3 nView = normalize(vNormal);
-vec3 vDir = normalize(vViewPosition);
-float ndv = clamp(dot(nView, vDir), 0.0, 1.0);
-float rim = pow(1.0 - ndv, 2.15);
-#ifdef USE_COLOR
-vec3 baseCol = vColor.rgb;
-#else
-vec3 baseCol = diffuseColor.rgb;
-#endif
-vec3 halfVec = normalize(vDir + normalize(vec3(0.45, 0.72, 0.52)));
-float specPow = mix(14.0, 56.0, clamp(vPolish, 0.0, 1.0));
-float specAmt = pow(max(dot(nView, halfVec), 0.0), specPow) * (0.04 + 0.52 * vPolish);
-vec3 rimGlow = rim * uRimStrength * (uRimTint * 0.62 + baseCol * 0.44);
-vec3 emissiveLift = baseCol * (0.075 + vGlimmer * 0.92);
-vec3 lit = gl_FragColor.rgb + rimGlow + emissiveLift + vec3(1.0, 0.93, 0.80) * specAmt;
-float peak = max(lit.r, max(lit.g, lit.b));
-if (peak > 0.90) {
-  lit *= (0.90 + (peak - 0.90) * 0.35) / peak;
-}
-lit = mix(lit, vec3(1.0, 0.95, 0.86), clamp(uHitFlash, 0.0, 1.0) * 0.74);
-gl_FragColor.rgb = lit;
-#include <dithering_fragment>`,
-      );
+    shader.fragmentShader =
+      "varying vec2 vFinish;\n" +
+      shader.fragmentShader
+        .replace(
+          "#include <lights_phong_fragment>",
+          `#include <lights_phong_fragment>
+          material.specularStrength *= 0.035 + 0.52 * vFinish.y;
+          material.specularShininess = mix(13.0, 56.0, vFinish.y);
+          material.specularColor *= mix(vec3(1.0), vColor.rgb * 1.9, 0.39 * vFinish.y);`,
+        )
+        .replace(
+          "#include <emissivemap_fragment>",
+          `#include <emissivemap_fragment>
+          float rim = 1.0 - clamp(dot(normal, normalize(vViewPosition)), 0.0, 1.0);
+          float edge = rim * rim;
+          totalEmissiveRadiance *= (0.55 + 2.8 * edge);
+          totalEmissiveRadiance += vColor.rgb * (0.065 + vFinish.x * 0.80);
+          totalEmissiveRadiance += edge * (vec3(0.022, 0.034, 0.056) + 0.34 * vColor.rgb);`,
+        )
+        .replace(
+          "#include <opaque_fragment>",
+          `// Roll off specular highlights while preserving jewel hues.
+          float peak = max(max(outgoingLight.r, outgoingLight.g), outgoingLight.b);
+          float hot = max(0.0, peak - 0.68);
+          outgoingLight *= (peak - hot + hot / (1.0 + hot * 3.1)) / max(peak, 0.00001);
+          #include <opaque_fragment>`,
+        );
   };
-
   return mat;
 }
 
 /**
- * Instantiates a fresh SkinnedMesh + Skeleton instance from a shared BuiltRigBlueprint.
+ * Instantiates a live `THREE.SkinnedMesh` + `THREE.Bone` hierarchy from a compiled template (`$v`).
  */
 export function instantiateRig(
-  blueprint: BuiltRigBlueprint,
-  rimHexOverride?: string,
-  enableShadow = true,
+  template: CompiledRigTemplate,
+  name: string,
+  castShadows: boolean,
 ): InstantiatedRig {
-  const root = new THREE.Group();
-  const boneArray: THREE.Bone[] = [];
+  const material = createHeroRigMaterial();
+  const mesh = new THREE.SkinnedMesh(template.geo, material);
+  mesh.name = name;
   const boneMap: Record<string, THREE.Bone> = {};
-  const restQuats: Record<string, THREE.Quaternion> = {};
-  const restPos: Record<string, THREE.Vector3> = {};
+  const boneList: THREE.Bone[] = [];
 
-  for (let i = 0; i < blueprint.boneDefs.length; i++) {
-    const def = blueprint.boneDefs[i]!;
+  for (const def of template.bones) {
     const bone = new THREE.Bone();
     bone.name = def.name;
-    if (def.parentIndex >= 0) {
-      const parentDef = blueprint.boneDefs[def.parentIndex]!;
-      bone.position.set(
-        def.originX - parentDef.originX,
-        def.originY - parentDef.originY,
-        def.originZ - parentDef.originZ,
-      );
-      boneArray[def.parentIndex]!.add(bone);
-    } else {
-      bone.position.set(def.originX, def.originY, def.originZ);
-    }
-    boneArray.push(bone);
     boneMap[def.name] = bone;
-    restQuats[def.name] = bone.quaternion.clone();
-    restPos[def.name] = bone.position.clone();
+    boneList.push(bone);
+    const parentBone =
+      typeof def.parent === "string"
+        ? boneMap[def.parent]
+        : def.parent >= 0
+          ? boneList[def.parent]
+          : undefined;
+    bone.position.set(def.x, def.y, def.z);
+    if (parentBone) {
+      bone.position.sub(parentBone.userData.origin as THREE.Vector3);
+      parentBone.add(bone);
+    } else {
+      mesh.add(bone);
+    }
+    bone.userData.origin = new THREE.Vector3(def.x, def.y, def.z);
+    bone.userData.rest = bone.position.clone();
   }
 
-  const material = createHeroChiaroscuroMaterial(rimHexOverride ?? blueprint.defaultRimHex, 0.8);
-  const mesh = new THREE.SkinnedMesh(blueprint.geometry, material);
-  mesh.castShadow = enableShadow;
-  mesh.receiveShadow = false;
-  mesh.frustumCulled = false;
-
-  if (boneArray.length > 0) {
-    mesh.add(boneArray[0]!);
+  mesh.bind(new THREE.Skeleton(boneList));
+  if (template.geo.boundingSphere) {
+    mesh.boundingSphere = new THREE.Sphere(
+      template.geo.boundingSphere.center.clone(),
+      template.geo.boundingSphere.radius * 1.9,
+    );
   }
-  const skeleton = new THREE.Skeleton(boneArray);
-  mesh.bind(skeleton);
+  mesh.castShadow = castShadows;
+  mesh.receiveShadow = true;
+
+  const root = new THREE.Group();
+  root.name = name;
   root.add(mesh);
 
   return {
     root,
     mesh,
-    skeleton,
-    bones: boneMap,
-    boneRestQuats: restQuats,
-    boneRestPos: restPos,
     material,
+    bones: boneMap,
     dispose(): void {
-      skeleton.dispose();
+      mesh.skeleton.dispose();
       material.dispose();
+      root.removeFromParent();
     },
   };
 }
