@@ -444,6 +444,7 @@ export interface PlaytestScreenshotBubbleInput {
   readonly source: "play_session" | "playtest_candidate";
   readonly screenshotDataUrls: readonly string[];
   readonly passed: boolean;
+  readonly visualPassed?: boolean;
   readonly viewport?: "desktop" | "mobile";
   readonly passedCount?: number;
   readonly totalCount?: number;
@@ -761,13 +762,20 @@ export class LiveGrowthWatcher {
     if (this.emittedScreenshotDigests.has(dedupeKey)) return;
     this.emittedScreenshotDigests.add(dedupeKey);
 
+    const isBlankOriginal = this.ctx.project.skeletonId === "blank";
     const title =
       input.source === "playtest_candidate"
-        ? (input.passed ? "实机试玩验收通过" : "实机试玩实况截图")
+        ? input.passed
+          ? isBlankOriginal && input.visualPassed !== true
+            ? "可玩草稿已验证（待视觉评审）"
+            : "实机试玩验收通过"
+          : "实机试玩实况截图"
         : "实机试玩实时截图";
     const subtitle =
       input.source === "playtest_candidate" && input.passedCount !== undefined && input.totalCount !== undefined
-        ? `${input.passedCount}/${input.totalCount} 项检查通过`
+        ? isBlankOriginal && input.passed && input.visualPassed !== true
+          ? `${input.passedCount}/${input.totalCount} 项玩法与基础检查通过 · 正式视觉评审待完成`
+          : `${input.passedCount}/${input.totalCount} 项检查通过`
         : input.viewport === "mobile"
           ? "移动端实机画面"
           : "桌面端实机画面";

@@ -765,8 +765,20 @@ export function resolveActorPipelineBudget(input: ResolveActorBudgetInput = {}):
       outputPath: input.outputPath ?? input.inputPath,
       prompt: input.prompt,
     });
+    const structural = [
+      input.slotId ?? input.actorId ?? "",
+      input.slotLabel ?? "",
+      input.outputPath ?? input.inputPath ?? "",
+    ].join(" ");
+    const explicitNonHeroVehicle =
+      /(?:^|[^a-z0-9])(traffic|parked|wreck|wrecked|wreckage|debris|prop|props|obstacle|enemy|foe|rival|npc)(?:$|[^a-z0-9])/i.test(structural) ||
+      /路边|停放|残骸|障碍|敌方|对手/.test(structural);
+    const articulatedHeroDefault =
+      input.profile === "articulated-vehicle" &&
+      input.role !== "environment_prop" &&
+      !explicitNonHeroVehicle;
     // Environment props never silently promote to hero unless explicitly opted in via budgetTier/assetTier.
-    if (inferred === "hero" && input.role !== "environment_prop") {
+    if ((inferred === "hero" || articulatedHeroDefault) && input.role !== "environment_prop") {
       assetTier = "hero";
       budgetTier = "hero";
     } else {

@@ -276,9 +276,10 @@ describe("Phase 5 — P0 Blank-Project First-Turn Policy Binding & Brief Fidelit
       maxAiRepairRounds: 0,
     };
     const turn = await host.submitAgentTurn(approval);
-    // The stub playtest returned old 6/10 evidence without visualAssessment / V2 sceneAudit, so commit MUST be rejected!
+    // Under visual-review-v2, new blank originals still enforce hard real-input playability gates
+    // (failing representative_action_replayed) without demanding legacy proxy visual-craft-v2 scores.
     expect(turn.committed).toBe(false);
-    expect(turn.errorMessage ?? "").toMatch(/visual-craft-v2|Missing host visual assessment/i);
+    expect(turn.errorMessage ?? "").toMatch(/representative_action_replayed|visual-craft-v2|Missing host visual assessment/i);
     expect(await readFile(lookPath, "utf8")).toBe(scaffoldLook);
     expect((await host.getProjectState()).pointers.casVersion).toBe(baseline.expectedCasVersion);
     await expect(host.submitAgentTurn(approval)).resolves.toMatchObject({ committed: false });
@@ -327,6 +328,7 @@ describe("Phase 5 — P0 Blank-Project First-Turn Policy Binding & Brief Fidelit
 
       const ledgerPolicy = reopened.ledger.getProjectPolicy(reopened.project.projectId);
       expect(ledgerPolicy?.profile.lookPreset).toBe("stylized-cel");
+      expect(ledgerPolicy?.profile.visualGateMode).toBe("visual-review-v2");
       expect(ledgerPolicy?.profile.sceneAuditPolicy?.briefFidelity?.excludeCoastalKit).toBe(true);
 
       const oldEvidence = makeOld6OutOf10Evidence({
@@ -337,15 +339,28 @@ describe("Phase 5 — P0 Blank-Project First-Turn Policy Binding & Brief Fidelit
         startSceneId: ledgerPolicy!.profile.defaultSceneId,
         frameFor: (id) => `frames/${id}.png`,
       });
-      const gate = evaluatePromotionGate(oldEvidence, ledgerPolicy!.profile, {
+      // Under visual-review-v2, formal visual delivery STRICTLY rejects unreviewed/legacy evidence.
+      const v2DeliveryGate = evaluatePromotionGate(oldEvidence, ledgerPolicy!.profile, {
+        artifactDigestHex: "a".repeat(64),
+        testSuiteVersion: ledgerPolicy!.expectedSuiteVersion,
+        seed: 42,
+        startSceneId: ledgerPolicy!.profile.defaultSceneId,
+        requireVisualDelivery: true,
+      });
+      expect(v2DeliveryGate.promotable).toBe(false);
+      expect(v2DeliveryGate.reasons.join("\n")).toContain('visualDeliveryStatus="visual_passed"');
+
+      // Legacy archives omitting visualGateMode still preserve historical visual-craft-v2 proxy enforcement.
+      const { visualGateMode: _v2Mode, ...legacyProfile } = ledgerPolicy!.profile;
+      const legacyGate = evaluatePromotionGate(oldEvidence, legacyProfile, {
         artifactDigestHex: "a".repeat(64),
         testSuiteVersion: ledgerPolicy!.expectedSuiteVersion,
         seed: 42,
         startSceneId: ledgerPolicy!.profile.defaultSceneId,
       });
-      expect(gate.promotable).toBe(false);
-      expect(gate.reasons).toContain("Project policy requires a visual-craft-v2 scene audit");
-      expect(gate.reasons).toContain("Missing host visual assessment");
+      expect(legacyGate.promotable).toBe(false);
+      expect(legacyGate.reasons).toContain("Project policy requires a visual-craft-v2 scene audit");
+      expect(legacyGate.reasons).toContain("Missing host visual assessment");
 
       // 8. Monotonicity: once bound, re-binding the uncommitted blank project MUST be refused!
       const lease = reopened.ledger.acquireMaintenanceLease(reopened.project.projectId);

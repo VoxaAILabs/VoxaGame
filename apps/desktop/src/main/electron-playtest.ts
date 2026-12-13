@@ -1,4 +1,4 @@
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { BrowserWindow, session, type Session } from "electron";
@@ -22,6 +22,7 @@ import {
   type RuntimeEnvironmentInfo,
   type TerminalOutcomeRunEvidence,
   type ViewportPreset,
+  type VisualReviewEvidenceManifest,
   type WheelRotationEvidence,
 } from "@pressmake/protocol";
 import type { PlaytestExecutor } from "@pressmake/core";
@@ -77,6 +78,11 @@ import {
   assessExperienceResult, findDeclaredMobileGesture, replayControlDuration, replayExperience, runMobileGestureProbe,
   observeRepresentativeAudio, type RepresentativeAudio,
   applyRepresentativeAudioFallback, collectViewportQuality, evaluateWheelRotationSamples, IN_PAGE_SAMPLE_WHEEL_RIG_FN, persistViewportQualityFrames, type SampledWheelRigSnapshot, type ViewportQuality,
+  collectVisualReviewFramesFromViewportRun,
+  computeInputTraceDigest,
+  persistVisualReviewEvidenceManifest,
+  resolveVisualReviewBackend,
+  type VisualReviewCapturedFrameInput,
   runTerminalPlaytestForViewport,
   inPageInstallRecorder,
   inPageQualityInputTarget,
@@ -375,6 +381,13 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
       const allWaivedConsoleErrors: string[] = [];
       const allPageErrors: string[] = [];
       const allTrace: InputTraceStep[] = [];
+      const viewportTraceSteps: Array<{ viewportId: string; steps: InputTraceStep[] }> = [];
+      const viewportVisualCaptures: Array<{
+        viewport: ViewportPreset;
+        env: RuntimeEnvironmentInfo;
+        quality?: ViewportQuality;
+        frames: VisualReviewCapturedFrameInput[];
+      }> = [];
       let allViewportsDetectedHook = true;
 
       for (const vp of params.profile.viewports) {
@@ -395,6 +408,14 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
         });
         environments.push(vpResult.env);
         if (vpResult.quality) qualityRuns.push(vpResult.quality);
+        if (vpResult.visualReviewFrames?.length) {
+          viewportVisualCaptures.push({
+            viewport: vp,
+            env: vpResult.env,
+            ...(vpResult.quality ? { quality: vpResult.quality } : {}),
+            frames: vpResult.visualReviewFrames,
+          });
+        }
         assertions.push(...vpResult.assertions);
         if (vpResult.terminalEvidence?.length) terminalEvidence.push(...vpResult.terminalEvidence);
         if (vpResult.wheelRotationEvidence) wheelRotationEvidence.push(vpResult.wheelRotationEvidence);
@@ -403,6 +424,7 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
         allWaivedConsoleErrors.push(...vpResult.waivedConsoleErrors);
         allPageErrors.push(...vpResult.pageErrors);
         allTrace.push(...vpResult.trace);
+        viewportTraceSteps.push({ viewportId: vp.id, steps: vpResult.trace });
         if (!vpResult.hookDetected) allViewportsDetectedHook = false;
       }
 
@@ -414,6 +436,48 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
       const writeOptions = { encoding: "utf8" as const, signal: effectiveSignal };
       await writeFile(tracePath, JSON.stringify(allTrace, null, 2), writeOptions);
       effectiveSignal.throwIfAborted();
+
+      let visualReviewEvidence: VisualReviewEvidenceManifest | undefined;
+      if (params.profile.visualGateMode === "visual-review-v2" && viewportVisualCaptures.length > 0) {
+        const inputTraceDigest = computeInputTraceDigest(params.seed, viewportTraceSteps);
+        const primaryCapture =
+          viewportVisualCaptures.find((entry) => entry.viewport.id === "desktop") ??
+          viewportVisualCaptures[0]!;
+        for (const capture of viewportVisualCaptures) {
+          const isPrimary = capture === primaryCapture;
+          try {
+            const manifest = await persistVisualReviewEvidenceManifest({
+              artifactDigestHex: params.artifact.artifactDigestHex,
+              seed: params.seed,
+              backend: resolveVisualReviewBackend(capture.env),
+              viewport: {
+                id: capture.viewport.id,
+                width: capture.viewport.width,
+                height: capture.viewport.height,
+                dpr: capture.viewport.isMobile ? 2 : 1,
+              },
+              exposure: 1,
+              qualityTier: capture.quality?.runtime.renderCapabilityTier ?? "default",
+              frames: capture.frames,
+              inputTraceDigest,
+              evidenceOutputDir: params.evidenceOutputDir,
+              ...(params.evidenceBaseDir ? { evidenceBaseDir: params.evidenceBaseDir } : {}),
+              manifestFileName: isPrimary
+                ? "visual-review-manifest.json"
+                : `visual-review-manifest-${capture.viewport.id}.json`,
+              signal: effectiveSignal,
+            });
+            if (isPrimary) {
+              visualReviewEvidence = manifest;
+            }
+          } catch (err) {
+            if (effectiveSignal.aborted) throw err;
+            allPageErrors.push(
+              `[${capture.viewport.id}] Failed to persist visual review evidence manifest: ${err instanceof Error ? err.message : String(err)}`,
+            );
+          }
+        }
+      }
 
       const { regressionProbes: lockedRegressionProbes, ...baseProfile } = params.profile;
       const disabledWebglOnHost =
@@ -435,6 +499,7 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
         assertions,
         contactSheetPaths,
         qualityRuns,
+        ...(visualReviewEvidence ? { visualReviewEvidence } : {}),
         tracePath,
         consoleErrors: allConsoleErrors,
         waivedConsoleErrors: allWaivedConsoleErrors,
@@ -1300,6 +1365,7 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
     wheelRotationEvidence?: WheelRotationEvidence;
     frames: string[];
     quality?: ViewportQuality;
+    visualReviewFrames?: VisualReviewCapturedFrameInput[];
     consoleErrors: string[];
     waivedConsoleErrors: string[];
     pageErrors: string[];
@@ -1314,6 +1380,8 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
     const assertions: AssertionResult[] = [];
     const frames: string[] = [];
     const trace: InputTraceStep[] = [];
+    let playingHudCapture: { png: Buffer; tick: number; timestampMs: number } | undefined;
+    let actionHudCapture: { png: Buffer; tick: number; timestampMs: number } | undefined;
     const mandatorySet = new Set(params.profile.mandatoryAssertions);
     const isMandatory = (id: string) => mandatorySet.has(id);
 
@@ -1556,6 +1624,16 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
       if (capturedPlaying) {
         fallbackScreenshot = framePlaying;
         frames.push(framePlaying);
+        if (params.profile.visualGateMode === "visual-review-v2") {
+          const playingPng = await readFile(framePlaying).catch(() => undefined);
+          if (playingPng && playingPng.byteLength > 0) {
+            playingHudCapture = {
+              png: playingPng,
+              tick: ctrlDrained.points.at(-1)?.tick ?? snapCtrlStart?.tick ?? 0,
+              timestampMs: Math.max(0, Date.now() - params.startMs),
+            };
+          }
+        }
       } else if (startOk) {
         pageErrors.push(`[${vp.id}] Failed to capture valid playing evidence screenshot (02-playing)`);
       }
@@ -1955,6 +2033,16 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
       if (capturedAction) {
         fallbackScreenshot = frameAction;
         frames.push(frameAction);
+        if (params.profile.visualGateMode === "visual-review-v2") {
+          const actionPng = await readFile(frameAction).catch(() => undefined);
+          if (actionPng && actionPng.byteLength > 0) {
+            actionHudCapture = {
+              png: actionPng,
+              tick: snapInputEnd?.tick ?? inputDrained.points.at(-1)?.tick ?? 0,
+              timestampMs: Math.max(0, Date.now() - params.startMs),
+            };
+          }
+        }
       } else if (reachedAction) {
         pageErrors.push(`[${vp.id}] Failed to capture valid action evidence screenshot (03-action)`);
       }
@@ -2570,9 +2658,20 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
       }
     }
 
+    const visualReviewFrames =
+      params.profile.visualGateMode === "visual-review-v2"
+        ? collectVisualReviewFramesFromViewportRun({
+            viewportId: vp.id,
+            ...(quality ? { quality } : {}),
+            ...(playingHudCapture ? { playingHudPng: playingHudCapture } : {}),
+            ...(actionHudCapture ? { actionHudPng: actionHudCapture } : {}),
+          })
+        : undefined;
+
     return {
       env,
       ...(quality ? { quality } : {}),
+      ...(visualReviewFrames?.length ? { visualReviewFrames } : {}),
       assertions,
       ...(vpTerminalEvidence.length ? { terminalEvidence: vpTerminalEvidence } : {}),
       ...(vpWheelRotationEvidence ? { wheelRotationEvidence: vpWheelRotationEvidence } : {}),

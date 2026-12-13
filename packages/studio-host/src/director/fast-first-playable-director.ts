@@ -15,6 +15,7 @@ import {
   projectArtRecipeToLookSpec,
   projectArtRecipeToRuntimeBinding,
   resolveArtRecipeForPrompt,
+  resolveDecoupledLookSpecForPrompt,
   readArtRecipePromptPreference,
   type ArtRecipe,
   type ArtRecipeCameraComposition,
@@ -862,8 +863,20 @@ function buildCompactFirstPlayablePromptBlock(params: {
   customModuleIds: readonly string[];
   recipe: ArtRecipe;
   declaredParameters: readonly DeclaredParameterSpec[];
+  explicitArtRecipeSelected?: boolean;
+  decoupledLookSpec?: LookSpec;
 }): string {
-  const { intentRecord, creationLane, matchedPacks, capabilityModules, customModuleIds, recipe, declaredParameters } = params;
+  const {
+    intentRecord,
+    creationLane,
+    matchedPacks,
+    capabilityModules,
+    customModuleIds,
+    recipe,
+    declaredParameters,
+    explicitArtRecipeSelected,
+    decoupledLookSpec,
+  } = params;
   const reqLines = intentRecord.explicitRequirements.map((r) =>
     `- [${r.category}${r.deliveredInFirstPlayable ? " · 首版交付" : " · 后续阶段保留"}] ${r.text}${r.deferredPhaseNote ? ` (${r.deferredPhaseNote})` : ""}`,
   );
@@ -872,17 +885,23 @@ function buildCompactFirstPlayablePromptBlock(params: {
     .slice(0, 8)
     .map((p) => `${p.key}=${String(p.defaultValue)}${p.unit ? p.unit : ""} (${p.applyPolicy})`)
     .join(", ");
+  const visualIntentLine = decoupledLookSpec
+    ? `Visual Intent (Decoupled): preset=${decoupledLookSpec.presetId}, reflections=${decoupledLookSpec.reflectionMode ?? decoupledLookSpec.wetReflections}, atmosphere=${decoupledLookSpec.atmosphereIntent ?? "project-defined"}, backend=${decoupledLookSpec.backendPreference ?? "auto"}`
+    : undefined;
 
   return [
-    `[Fast First-Playable Director Plan]`,
+    `[Fast First-Playable Director Plan — Playable Draft Stage]`,
     `Title: ${intentRecord.normalizedTitle}`,
     `Original Creator Prompt (verbatim; authoritative):\n${intentRecord.rawPrompt}`,
     `Creation Lane: ${creationLane}`,
     `Matched Capability Packs: ${matchedPacks.length > 0 ? matchedPacks.join(", ") : capabilityModules?.length ? "none" : "none (brand-new controlled module)"}`,
     ...(capabilityModules?.length ? [`Capability Modules: ${capabilityModules.join(", ")}`] : []),
     ...(customModuleIds.length > 0 ? [`Custom Behavior Modules: ${customModuleIds.join(", ")}`] : []),
-    `ArtRecipe Family: ${recipe.family} (${recipe.displayName})`,
-    `Camera Shots:`,
+    explicitArtRecipeSelected
+      ? `ArtRecipe Family (Selected): ${recipe.family} (${recipe.displayName})`
+      : `Optional Visual Reference (Adjustable; not a hard lock): ${recipe.family} (${recipe.displayName})`,
+    ...(visualIntentLine ? [visualIntentLine] : []),
+    `Camera Shots (Adjustable Suggestions):`,
     `  - Opening: fov=${cam.opening.fov}, dist=${cam.opening.distance}m, h=${cam.opening.height}m — ${cam.opening.compositionRule}`,
     `  - Core Action: fov=${cam.coreAction.fov}, dist=${cam.coreAction.distance}m, h=${cam.coreAction.height}m — ${cam.coreAction.compositionRule}`,
     `  - Climax: fov=${cam.climax.fov}, dist=${cam.climax.distance}m, h=${cam.climax.height}m — ${cam.climax.compositionRule}`,
@@ -891,7 +910,7 @@ function buildCompactFirstPlayablePromptBlock(params: {
     `Error/Restart: ${intentRecord.firstPlayableScope.errorRecoveryPath} | ${intentRecord.firstPlayableScope.restartPath}`,
     `Creator Explicit Requirements (NEVER drop):`,
     ...reqLines,
-    `Long-form Design Doc: deferred_async (does not block first playable).`,
+    `Stage Status: playable_draft target (<=60s); formal visual review follows (skip round-1 UI skin / handwritten directEditBridge boilerplate unless requested).`,
   ].join("\n");
 }
 
@@ -1065,6 +1084,13 @@ export function planFastFirstPlayable(input: FastFirstPlayableDirectorInput): Fa
     assetPlan: [...starterAssetPlan],
   });
 
+  const decoupledLookSpec =
+    !localPilotMatch && engineId === "three-3d"
+      ? resolveDecoupledLookSpecForPrompt(rawPrompt, {
+          engineId,
+          ...(input.artDirectionHint ? { artDirectionHint: input.artDirectionHint } : {}),
+        })
+      : undefined;
   const firstPlayablePromptBlock = buildCompactFirstPlayablePromptBlock({
     intentRecord,
     creationLane: routing.creationLane,
@@ -1073,6 +1099,8 @@ export function planFastFirstPlayable(input: FastFirstPlayableDirectorInput): Fa
     customModuleIds: routing.customModuleIds,
     recipe: artRecipe,
     declaredParameters,
+    explicitArtRecipeSelected: Boolean(preferredFamily || localPilotMatch),
+    ...(decoupledLookSpec ? { decoupledLookSpec } : {}),
   });
 
   const deferredAsyncDoc = {

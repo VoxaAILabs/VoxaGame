@@ -17,9 +17,12 @@ import {
   WorldThemeIdSchema,
   canonicalJson,
   evaluatePromotionGate,
+  isVisuallyDeliverable,
   assertSafeRelativePosixPath,
   resolveCanonicalUiCraftReport,
   resolveFastSmokeViewport,
+  resolveVisualDeliveryStatus,
+  resolveVisualGateMode,
   type AssetCandidate,
   type AttemptRecord,
   type ChatHistoryItem,
@@ -2657,6 +2660,7 @@ export class LocalLedger {
         policy.profile,
         readCommitDesign(openSourceSnapshotForCommit(path.join(path.dirname(this.dbPath), "cas"), rev.sourceRev)),
       );
+      const requireVisualDelivery = resolveVisualGateMode(evidence, profile) === "visual-review-v2";
       const gate = evaluatePromotionGate(evidence, profile, {
         artifactDigestHex: rev.artifactDigestHex,
         testSuiteVersion: policy.expectedSuiteVersion,
@@ -2664,6 +2668,7 @@ export class LocalLedger {
         startSceneId: params.startSceneId,
         gameplayMode: expectedGameplayMode,
         allowFastTrackSmoke: false,
+        requireVisualDelivery,
       });
       if (!gate.promotable || evidence.verificationLevel !== "gameplay_verified") {
         const detail = gate.reasons.length
@@ -3197,6 +3202,22 @@ export class LocalLedger {
       throw new PromotionGateError(
         `Cannot publish v${revision}: requires full gameplay_verified ship verification (got ${ev.verificationLevel}); run full ship check first`,
       );
+    }
+    if (!options?.allowPreviewPublish) {
+      const policy = this.getProjectPolicy(projectId);
+      const visualGateMode = resolveVisualGateMode(ev, policy?.profile);
+      if (visualGateMode === "visual-review-v2") {
+        const manifest = ev.visualReviewEvidence ?? ev.visualAssessment?.visualReviewEvidence;
+        const digestBound =
+          ev.artifactDigestHex === rev.artifactDigestHex &&
+          (!manifest || manifest.artifactDigestHex === rev.artifactDigestHex);
+        const deliveryStatus = resolveVisualDeliveryStatus(ev, policy?.profile);
+        if (!digestBound || !isVisuallyDeliverable(ev, policy?.profile)) {
+          throw new PromotionGateError(
+            `Cannot publish v${revision}: visual-review-v2 requires digest-matching visualDeliveryStatus="visual_passed" (got "${deliveryStatus}") before formal publication`,
+          );
+        }
+      }
     }
     return rev;
   }

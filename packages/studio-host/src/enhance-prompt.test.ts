@@ -283,10 +283,12 @@ describe("StudioHost.enhancePrompt & Plan Mode directorSpec wiring", () => {
       expect(editingSystemPrompt).toContain("### $playable-ad-9x16");
     }
     if (toolSurface === "legacy") {
-      expect(editingSystemPrompt).toContain('pressmake_play_session (action: "open")');
-      expect(editingSystemPrompt).not.toContain('pressmake_verify (action: "play_session"');
+      expect(editingSystemPrompt).toContain("pressmake_playtest_candidate");
+      expect(editingSystemPrompt).toContain("formal visual review");
+      expect(editingSystemPrompt).not.toContain('pressmake_verify (action: "playtest_candidate")');
     } else {
-      expect(editingSystemPrompt).toContain('pressmake_verify (action: "play_session", sessionAction: "open")');
+      expect(editingSystemPrompt).toContain('pressmake_verify (action: "playtest_candidate")');
+      expect(editingSystemPrompt).toContain("formal visual review");
       expect(editingSystemPrompt).not.toContain("pressmake_play_session");
     }
     expect(textRuns).toBe(1);

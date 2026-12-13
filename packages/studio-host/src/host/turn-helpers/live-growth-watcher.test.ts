@@ -1549,11 +1549,18 @@ describe("LiveGrowthWatcher & StudioHost integration", () => {
       "utf8",
     );
 
-    // Mid-turn live-growth previews never weaken formal commit playtest/visual-craft gates
+    // Under visual-review-v2, a technically verified blank original commits as a playable_draft
+    // and advances its persisted CreationJob receipt into visual_review (pending formal visual review, NOT deliverable).
     releaseTurn();
     const res = await turnPromise;
-    expect(res.committed).toBe(false);
-    expect(res.errorMessage).toContain("Playtest gate rejected candidate");
+    expect(res.committed).toBe(true);
+    const jobReceipt = JSON.parse(
+      await readFile(path.join(projectDir, ".pressmake", "creation-job.json"), "utf8"),
+    ) as { stage: string; playabilityVerified: boolean; visualReviewStatus: string; deliverableRevision?: number };
+    expect(jobReceipt.stage).toBe("visual_review");
+    expect(jobReceipt.playabilityVerified).toBe(true);
+    expect(jobReceipt.visualReviewStatus).toBe("pending_visual_review");
+    expect(jobReceipt.deliverableRevision).toBeUndefined();
   }, 45_000);
 
   it("supports notifyCoordinatedWrite fallback, prioritizes formal verification, blocks uncoordinated shell writes, and prevents late frames after cancel", async () => {

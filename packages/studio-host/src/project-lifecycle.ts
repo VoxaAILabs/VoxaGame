@@ -35,12 +35,15 @@ import {
   readArtRecipePromptPreference,
   requiresVisualCraft,
   resolveArtRecipeForPrompt,
+  resolveDecoupledLookSpecForPrompt,
   resolveLookSpecForPrompt,
   resolveProjectSceneAuditPolicy,
   resolvePromptStart,
   resolveWorldThemeForPrompt,
   type ArtDirection,
   type AssetsManifest,
+  type AtmosphereIntent,
+  type BackendPreference,
   type CodingSession,
   type PlaytestProfile,
   type DesignConstraints,
@@ -49,6 +52,7 @@ import {
   type LookPresetId,
   type OriginalIdeaDirection,
   type ProjectMeta,
+  type ReflectionMode,
   type SceneAuditPolicy,
   type SessionSnapshot,
   type WorldThemeId,
@@ -170,6 +174,10 @@ export interface Blank3dProjectPolicyBinding {
   lookPreset?: LookPresetId;
   worldTheme?: WorldThemeId;
   sceneAuditPolicy?: SceneAuditPolicy;
+  reflectionMode?: ReflectionMode;
+  atmosphereIntent?: AtmosphereIntent;
+  backendPreference?: BackendPreference;
+  strictLegacyLookLock?: boolean;
 }
 
 /**
@@ -232,7 +240,12 @@ export function resolveBlank3dProjectPolicyBinding(params: {
 
   const hasCue = Boolean(prompt || artDirectionHint);
   const resolvedSpec = hasCue
-    ? resolveLookSpecForPrompt(prompt, project.engineId, artDirectionHint)
+    ? project.engineId === "three-3d"
+      ? resolveDecoupledLookSpecForPrompt(prompt, {
+          engineId: project.engineId,
+          ...(artDirectionHint ? { artDirectionHint } : {}),
+        })
+      : resolveLookSpecForPrompt(prompt, project.engineId, artDirectionHint)
     : undefined;
   const requestedLookPreset: LookPresetId | undefined =
     explicitLookPreset ??
@@ -262,6 +275,10 @@ export function resolveBlank3dProjectPolicyBinding(params: {
     lookPreset,
     ...(worldTheme ? { worldTheme } : {}),
     ...(sceneAuditPolicy ? { sceneAuditPolicy } : {}),
+    ...(resolvedSpec?.reflectionMode ? { reflectionMode: resolvedSpec.reflectionMode } : {}),
+    ...(resolvedSpec?.atmosphereIntent ? { atmosphereIntent: resolvedSpec.atmosphereIntent } : {}),
+    ...(resolvedSpec?.backendPreference ? { backendPreference: resolvedSpec.backendPreference } : {}),
+    ...(project.engineId === "three-3d" ? { strictLegacyLookLock: false } : {}),
   };
 }
 
@@ -525,10 +542,14 @@ export async function initStudioProject(
         const design = DesignConstraintsSchema.parse(JSON.parse(await readFile(designPath, "utf8")));
         design.creatorRequest = prompt;
         design.coreFantasy = prompt;
+        // Opt-in platform capabilities: never force UI skin generation or handwritten directEditBridge glue on round 1.
+        design.uiSkinRequired = false;
+        design.directEditRequired = false;
         if (params.preparedOriginal) {
           design.firstPlayablePrompt = params.preparedOriginal.expandedPrompt;
           if (direction) {
             design.directorSpec = direction.directorSpec;
+            design.directorSpecApproved = false;
             design.coreLoop = direction.playerAction + " → " + direction.outcome;
           }
         }
@@ -548,17 +569,28 @@ export async function initStudioProject(
           : resolveArtRecipeForPrompt(policyCue ?? (visualDirection ? "" : (prompt ?? "")), visualDirection);
         const runtimeArtBinding = projectArtRecipeToRuntimeBinding(resolvedArtRecipe);
 
+        // Decoupled Wave 1A look-spec for new blank 3D originals: never hard-lock non-night standard-pbr
+        // to alpine-day + daylight + wetReflections="ibl-only".
         let boundLookSpec = buildBoundThreeLookSpec({
           ...(policyCue ? { prompt: policyCue } : {}),
           ...(visualDirection ? { artDirectionHint: visualDirection } : {}),
           ...(binding.lookPreset ? { lookPreset: binding.lookPreset } : {}),
           ...(binding.worldTheme ? { worldTheme: binding.worldTheme } : {}),
           ...(binding.sceneAuditPolicy ? { sceneAuditPolicy: binding.sceneAuditPolicy } : {}),
+          ...(binding.reflectionMode ? { reflectionMode: binding.reflectionMode } : {}),
+          ...(binding.atmosphereIntent ? { atmosphereIntent: binding.atmosphereIntent } : {}),
+          ...(binding.backendPreference ? { backendPreference: binding.backendPreference } : {}),
+          strictLegacyLookLock: false,
         });
         if (explicitArtPreference && !params.lookPreset && !params.preparedOriginal) {
           const recipeLook = projectArtRecipeToBoundThreeLookSpec(resolvedArtRecipe);
           const { setting, cameraStyle } = boundLookSpec;
-          boundLookSpec = { ...recipeLook, setting, ...(cameraStyle ? { cameraStyle } : {}) };
+          boundLookSpec = {
+            ...recipeLook,
+            setting,
+            strictLegacyLookLock: false,
+            ...(cameraStyle ? { cameraStyle } : {}),
+          };
           binding.lookPreset = recipeLook.presetId;
           binding.worldTheme = resolvedArtRecipe.worldTheme;
           const policy = binding.sceneAuditPolicy;
@@ -620,8 +652,11 @@ export async function initStudioProject(
     const store = new LocalCasStore(path.join(canonicalMetaDir, "cas"));
     try {
       await store.init();
+      const baseProfile = engine.playtestProfile(project);
       const policy = {
-        profile: engine.playtestProfile(project),
+        profile: resolvedSkeletonId === "blank"
+          ? { ...baseProfile, visualGateMode: "visual-review-v2" as const }
+          : baseProfile,
         expectedSuiteVersion: params.playtestSuiteVersion,
       };
       ledger.createProject(project, policy);

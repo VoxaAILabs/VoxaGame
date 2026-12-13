@@ -3099,13 +3099,20 @@ async function continueModel3dJob(
   }
   const now = opts.nowImpl ?? Date.now;
   const resolveEffectiveTargetPolycount = () => {
+    const effectiveProfile = settings.assetProfile ?? job.collectionOptions?.assetProfile;
+    const explicitTier = settings.assetTier ?? job.collectionOptions?.assetTier;
+    const outPath = job.collectionOptions?.outputPath;
+    const inferredArticulatedHero =
+      explicitTier === undefined &&
+      effectiveProfile === "articulated-vehicle" &&
+      !/(?:^|[^a-z0-9])(traffic|parked|wreck|wrecked|wreckage|debris|prop|props|obstacle|enemy|foe|rival|npc)(?:$|[^a-z0-9])/i.test(outPath ?? "");
     const basePoly = resolveModel3dTargetPolycount({
       targetPolycount:
         job.checkpoint?.voxaExportPolycount ??
         settings.targetPolycount ??
         job.collectionOptions?.requestedPolycount,
-      assetTier: settings.assetTier ?? job.collectionOptions?.assetTier,
-      outputPath: job.collectionOptions?.outputPath,
+      assetTier: explicitTier ?? (inferredArticulatedHero ? "hero" : undefined),
+      outputPath: outPath,
     });
     const maxGameCap = job.collectionOptions?.maxGameTriangles;
     return maxGameCap !== undefined ? Math.min(basePoly, maxGameCap) : basePoly;
@@ -3722,17 +3729,25 @@ export function claimModel3dSubmission(
     config.protocol === "voxa-3d-mcp"
       ? resolveVoxaMode(rawModel, req.texture)
       : rawModel;
+  const outputPathHint = params.collectionOptions?.outputPath;
+  const inferredArticulatedHero =
+    req.assetTier === undefined &&
+    params.collectionOptions?.assetTier === undefined &&
+    (req.assetProfile ?? params.collectionOptions?.assetProfile) === "articulated-vehicle" &&
+    !/(?:^|[^a-z0-9])(traffic|parked|wreck|wrecked|wreckage|debris|prop|props|obstacle|enemy|foe|rival|npc)(?:$|[^a-z0-9])/i.test(outputPathHint ?? "");
   const resolvedAssetTier =
     req.assetTier ??
     params.collectionOptions?.assetTier ??
-    classifyModel3dAssetTier({
-      outputPath: params.collectionOptions?.outputPath,
-      prompt: req.prompt,
-    });
+    (inferredArticulatedHero
+      ? "hero"
+      : classifyModel3dAssetTier({
+          outputPath: outputPathHint,
+          prompt: req.prompt,
+        }));
   const effectiveTargetPolycount = resolveModel3dTargetPolycount({
     targetPolycount: req.targetPolycount ?? params.collectionOptions?.requestedPolycount,
-    assetTier: req.assetTier ?? params.collectionOptions?.assetTier,
-    outputPath: params.collectionOptions?.outputPath,
+    assetTier: resolvedAssetTier,
+    outputPath: outputPathHint,
     prompt: req.prompt,
   });
   const model3dResume: Model3dResumeSettings = {

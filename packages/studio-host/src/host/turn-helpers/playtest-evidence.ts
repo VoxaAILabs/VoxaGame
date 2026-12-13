@@ -11,7 +11,9 @@ import {
   evaluatePromotionGate,
   hasCompleteFightingUiCraftFrames,
   isValidSha256Hex,
+  isVisuallyDeliverable,
   resolveCanonicalUiCraftReport,
+  resolveVisualGateMode,
   type BriefFidelityPolicy,
   type PlaytestEvidence,
   type PlaytestProfile,
@@ -22,6 +24,7 @@ import {
   type UiCraftReport,
   type UiCraftViewportReport,
   type ViewportId,
+  type VisualReviewEvidenceManifest,
   type WorldThemeId,
 } from "@pressmake/protocol";
 import {
@@ -546,6 +549,58 @@ export async function relocateVerifiedPlaytestEvidence(
       nextVisualAssessment = { ...nextVisualAssessment, uiCraft: relocatedUiCraft };
     }
 
+    const relocateVisualReviewManifest = async (
+      manifest: VisualReviewEvidenceManifest,
+    ): Promise<VisualReviewEvidenceManifest | null> => {
+      if (manifest.artifactDigestHex !== ev.artifactDigestHex) return null;
+      const nextFrames: VisualReviewEvidenceManifest["frames"] = [];
+      for (const frame of manifest.frames) {
+        if (!isValidSha256Hex(frame.sha256Hex)) return null;
+        const relocated = await relocateFile(frame.relPath, frame.sha256Hex);
+        if (!relocated) return null;
+        nextFrames.push({ ...frame, relPath: relocated });
+      }
+      let nextShortClipRef = manifest.shortClipRef;
+      if (manifest.shortClipRef !== undefined) {
+        if (!manifest.shortClipSha256Hex || !isValidSha256Hex(manifest.shortClipSha256Hex)) {
+          return null;
+        }
+        const relocatedClip = await relocateFile(manifest.shortClipRef, manifest.shortClipSha256Hex);
+        if (!relocatedClip) return null;
+        nextShortClipRef = relocatedClip;
+      }
+      return {
+        ...manifest,
+        frames: nextFrames,
+        ...(nextShortClipRef !== undefined ? { shortClipRef: nextShortClipRef } : {}),
+      };
+    };
+
+    let nextVisualReviewEvidence: VisualReviewEvidenceManifest | undefined;
+    if (ev.visualReviewEvidence) {
+      const relocated = await relocateVisualReviewManifest(ev.visualReviewEvidence);
+      if (!relocated) return null;
+      nextVisualReviewEvidence = relocated;
+    }
+
+    if (nextVisualAssessment?.visualReviewEvidence) {
+      const relocatedVaManifest = await relocateVisualReviewManifest(nextVisualAssessment.visualReviewEvidence);
+      if (!relocatedVaManifest) return null;
+      nextVisualAssessment = { ...nextVisualAssessment, visualReviewEvidence: relocatedVaManifest };
+      if (!nextVisualReviewEvidence) {
+        nextVisualReviewEvidence = relocatedVaManifest;
+      }
+    } else if (nextVisualAssessment && nextVisualReviewEvidence) {
+      nextVisualAssessment = { ...nextVisualAssessment, visualReviewEvidence: nextVisualReviewEvidence };
+    }
+
+    if (nextVisualReviewEvidence) {
+      pendingWrites.set(
+        "visual-review-manifest.json",
+        Buffer.from(JSON.stringify(nextVisualReviewEvidence, null, 2), "utf8"),
+      );
+    }
+
     const candidate = {
       ...ev,
       evidenceId: `ev-${randomUUID().slice(0, 12)}`,
@@ -556,6 +611,7 @@ export async function relocateVerifiedPlaytestEvidence(
       ...(nextQualityAssessment ? { qualityAssessment: nextQualityAssessment } : {}),
       ...(nextUiLayoutAudit ? { uiLayoutAudit: nextUiLayoutAudit } : {}),
       ...(nextVisualAssessment ? { visualAssessment: nextVisualAssessment } : {}),
+      ...(nextVisualReviewEvidence ? { visualReviewEvidence: nextVisualReviewEvidence } : {}),
       ...(relocatedUiCraft ? { uiCraft: relocatedUiCraft } : {}),
     };
     const parsed = PlaytestEvidenceSchema.parse(candidate);
@@ -787,12 +843,16 @@ export async function playtestCandidateWorkspaceOp(
       });
     }
 
+    const isVisualReviewV2 = resolveVisualGateMode(evidence, profile) === "visual-review-v2";
+    const visualDelivered = isVisuallyDeliverable(evidence, profile);
     const baseSummary = !coveredAllBaseViewports
       ? subsetPromotable
         ? `Partial diagnostic playtest (局部诊断，非可晋升) passed on [${evaluatedViewportIds.join(", ")}] (${passedCount}/${evidence.assertions.length}); missing required viewports: [${missingViewportIds.join(", ")}]`
         : `Partial diagnostic playtest (局部诊断，非可晋升) found issues on [${evaluatedViewportIds.join(", ")}] (${passedCount}/${evidence.assertions.length}): ${issueDetails.join("; ") || "Partial subset failed"}`
       : promotable
-        ? `Candidate playtest passed (${passedCount}/${evidence.assertions.length})`
+        ? isVisualReviewV2 && !visualDelivered
+          ? `Candidate playable draft verified (${passedCount}/${evidence.assertions.length}; visual review pending — not yet formal visual deliverable)`
+          : `Candidate playtest passed (${passedCount}/${evidence.assertions.length})`
         : `Candidate playtest found issues (${passedCount}/${evidence.assertions.length}): ${issueDetails.join("; ") || "Promotion gate rejected candidate"}`;
     const uiSummaryNotes = [
       candidateUiLayoutHints.summaryNote,

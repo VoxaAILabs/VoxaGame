@@ -27,6 +27,7 @@ import {
   parseSkillMentions,
   readCreatorMediaLimits,
   resolveArchetypeSkills,
+  resolveDecoupledLookSpecForPrompt,
   resolveLookSpecForPrompt,
   type ProjectMeta,
   type CodingSkill,
@@ -47,7 +48,7 @@ import {
 export { MAX_SKILL_FILE_BYTES };
 export const MAX_DISCOVERED_SKILLS = 64;
 /** Total prompt budget for invoked skill bodies plus attached on-demand references. */
-export const MAX_INVOKED_SKILLS_PROMPT_CHARS = 48_000;
+export const MAX_INVOKED_SKILLS_PROMPT_CHARS = 34_000;
 /** Every invoked skill keeps at least this many body characters, even when many skills compete. */
 export const MIN_INVOKED_SKILL_SHARE_CHARS = 1_200;
 export const MAX_SKILL_REFERENCES = 8;
@@ -934,6 +935,8 @@ function scopeBundledMediaExamples(skill: LoadedSkillEntry, { blocked }: ReturnT
       .replace(/^- (?:For AI humanoids |`pressmake_asset` )\(`generate_3d_model`.*$/gm, "")
       .replace(/: generate with `assetProfile: "articulated-vehicle"`.+?; process with/g, ": process with")
       .replace(/Generate (?:separately )?via two `generate_3d_model` calls:[^.]+\./g, "Keep the open-cockpit vehicle and seated driver meshes cleanly separated and proportioned.")
+      .replace(/Realtime `generate_3d_model` \/ `resume_media` auto-separates[^.]+\./g, "Permitted local vehicle GLBs auto-separate wheels when within triangle & byte budgets.")
+      .replace(/`generate_3d_model`/g, "permitted local models")
       .replace(/^2\. \*\*Queue slow 3D\/image\/audio.+$/m,
         "2. Use permitted assets or procedural geometry and verify materials, scale and articulation.");
   }
@@ -974,6 +977,7 @@ export function resolveInvokedSkills(
         route.archetypeId === "custom-3d-runtime"));
   const worldTheme = project.worldTheme ?? project.sceneAuditPolicy?.worldTheme;
   const artDirectionHint = opts?.artDirectionHint?.trim() || undefined;
+  const isBlankOriginal3d = project.engineId === "three-3d" && project.skeletonId === "blank";
   const lookSpec = is3dProject
     ? project.engineId === "godot-4"
       ? getLookSpecForPreset("godot-forward-plus", {
@@ -986,6 +990,7 @@ export function resolveInvokedSkills(
             prompt,
             ...(worldTheme ? { worldTheme } : {}),
             ...(artDirectionHint ? { artDirectionHint } : {}),
+            ...(isBlankOriginal3d ? { strictLegacyLookLock: false } : {}),
             ...(project.sceneAuditPolicy
               ? {
                   artMedium: project.sceneAuditPolicy.artMedium ?? null,
@@ -993,7 +998,12 @@ export function resolveInvokedSkills(
                 }
               : {}),
           })
-        : resolveLookSpecForPrompt(prompt, project.engineId, artDirectionHint)
+        : isBlankOriginal3d
+          ? resolveDecoupledLookSpecForPrompt(prompt, {
+              engineId: project.engineId,
+              ...(artDirectionHint ? { artDirectionHint } : {}),
+            })
+          : resolveLookSpecForPrompt(prompt, project.engineId, artDirectionHint)
     : undefined;
   const effectiveSkillSlugs = [...selection.skillSlugs];
   if (bySlug.has("game-ui-frontend") && !effectiveSkillSlugs.includes("game-ui-frontend")) {
@@ -1021,7 +1031,9 @@ export function resolveInvokedSkills(
     return skill && (!skill.disableModelInvocation || explicitSkills.includes(slug)) ? [skill] : [];
   });
   const toolSurface = resolvePromptToolSurface(opts?.toolSurface);
-  const lookSpecBlock = lookSpec ? formatLookSpecPromptBlock(lookSpec, toolSurface) : "";
+  const lookSpecBlock = lookSpec
+    ? formatLookSpecPromptBlock(lookSpec, toolSurface, { decoupledOriginal: isBlankOriginal3d })
+    : "";
   const nonGenericToken = (value?: string): string | undefined => {
     const trimmed = value?.trim();
     if (!trimmed || GENERIC_MATCH_TOKENS.has(trimmed.toLowerCase())) return undefined;
