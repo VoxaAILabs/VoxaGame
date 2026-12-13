@@ -14,7 +14,6 @@ type Fixture = {
   session: string;
   calls: Array<{ kind: string; request: Request; savedId?: string | null }>;
   release: Record<string, () => void>;
-  staleCard?: HTMLButtonElement;
 };
 interface FixtureWindow extends Window {
   fixture: Fixture;
@@ -90,16 +89,6 @@ it("scopes Wave 2 asset controls, stored operation IDs and delayed responses to 
           await wait("convert");
           return { committed: true, revision: { revision: 3 }, assetResult: { outputPath: "assets/stale.glb" } };
         },
-        searchAssetLibrary: async (request: Request) => {
-          fixture.calls.push({ kind: "search", request });
-          if (request.query === "slow") await wait("search");
-          return { items: [{ id: "lib0:tile.png", path: `${request.query ?? "first"}.png`, source: "library", kind: "image", bytes: 42 }] };
-        },
-        useAssetFromLibrary: async (request: Request) => {
-          fixture.calls.push({ kind: "use", request });
-          await wait("use");
-          return { committed: true, revision: { revision: 3 }, assetResult: { targetPath: "assets/stale-library.png", creditsUpdated: true } };
-        },
       } });
     }, { previewOrigin });
     await page.goto(`${origin}/?uiMode=developer`);
@@ -147,11 +136,8 @@ it("scopes Wave 2 asset controls, stored operation IDs and delayed responses to 
     await expect.poll(() => page.getByRole("button", { name: "工坊处理" }).count()).toBe(2);
     expect(await page.locator("#assets-ai-audio-section label label, #assets-ai-3d-section label label").count()).toBe(0);
 
-    await button("btn-library-refresh").click();
-    const firstCard = page.getByRole("button", { name: "导入当前项目" });
-    await firstCard.evaluate((el) => { (window as unknown as FixtureWindow).fixture.staleCard = el as HTMLButtonElement; });
-    await button("library-search-input").fill("slow");
-    await button("btn-library-refresh").click();
+    expect(await page.locator('[data-assets-cat="library"]').count()).toBe(0);
+    expect(await page.locator("#assets-library-section").count()).toBe(0);
     await button("btn-ai-audio-generate").click();
     const meshPrompt = button("ai-3d-prompt-input");
     const voxaChoice = button("ai-3d-model-select").locator('option[data-provider-id="voxa3d"][data-model-id="textured"]').first();
@@ -171,7 +157,7 @@ it("scopes Wave 2 asset controls, stored operation IDs and delayed responses to 
     await button("blender-input-path").fill("assets/input.blend");
     await button("blender-output-path").fill("assets/output.glb");
     await button("btn-blender-convert").click();
-    await expect.poll(waits).toEqual(["convert", "model3d", "music", "search"]);
+    await expect.poll(waits).toEqual(["convert", "model3d", "music"]);
     const started = await calls();
     const musicCall = started.find((x) => x.kind === "music")!;
     const meshCall = started.find((x) => x.kind === "model3d")!;
@@ -187,33 +173,21 @@ it("scopes Wave 2 asset controls, stored operation IDs and delayed responses to 
 
     await switchProject("project-b", "session-b");
     await page.locator('[data-assets-cat="all"]').click();
-    await page.evaluate(() => (window as unknown as FixtureWindow).fixture.staleCard?.click());
-    expect((await calls()).some((x) => x.kind === "use")).toBe(false);
     expect(await button("ai-3d-operation-id").inputValue()).toBe("");
     await kind.selectOption("sfx");
     await button("ai-audio-prompt-input").fill("coin B");
     await button("btn-ai-audio-generate").click();
     await expect.poll(waits).toContain("sfx");
-    await release("convert", "model3d", "music", "search");
+    await release("convert", "model3d", "music");
     expect(await button("btn-ai-audio-generate").isDisabled()).toBe(true);
     expect(await button("ai-audio-preview-box").isHidden()).toBe(true);
     expect(await button("asset-lightbox-modal").isHidden()).toBe(true);
     expect(await button("blender-status-hint").textContent()).toBe("");
-    expect(await button("library-results-list").textContent()).toBe("");
 
     await release("sfx");
     await expect.poll(() => button("ai-audio-preview-meta").textContent()).toContain("session-b");
-    await button("library-search-input").fill("current");
-    await button("btn-library-refresh").click();
-    await page.getByRole("button", { name: "导入当前项目" }).click();
-    await expect.poll(waits).toContain("use");
-    expect((await calls()).find((x) => x.kind === "use")?.request).toMatchObject({
-      projectSessionId: "session-b", expectedRevision: 2, expectedCasVersion: 5, turnToken: expect.any(String),
-    });
     await switchProject("project-a", "reopened-a");
     await page.locator('[data-assets-cat="all"]').click();
-    await release("use");
-    expect(await button("toast").textContent()).not.toContain("stale-library");
     expect(await button("ai-3d-operation-id").inputValue()).toBe(meshCall.request.idempotencyKey);
     await kind.selectOption("music");
     expect(await button("ai-audio-operation-id").inputValue()).toBe(musicCall.request.idempotencyKey);

@@ -414,7 +414,7 @@ describe("P0-3, P1-6 & P2-10: Workshop 3D Reference Image, Auto-Grow Textarea, P
       mediaPreviewCache: new Map(),
       assetsCategory: "model3d",
       studio3dMode: "ai",
-      requestSeq: { audio: 0, model3d: 0, blender: 0, librarySearch: 0, libraryUse: 0, libraryImport: 0 },
+      requestSeq: { audio: 0, model3d: 0, blender: 0 },
     } as unknown as AssetsWorkshopLocalState;
 
     const ctrl = createMediaTasksAndAiGenController(context, localState, {
@@ -716,7 +716,7 @@ describe("P0-3, P1-6 & P2-10: Workshop 3D Reference Image, Auto-Grow Textarea, P
       mediaPreviewCache: new Map(),
       assetsCategory: "model3d",
       studio3dMode: "ai",
-      requestSeq: { audio: 0, model3d: 0, blender: 0, librarySearch: 0, libraryUse: 0, libraryImport: 0 },
+      requestSeq: { audio: 0, model3d: 0, blender: 0 },
     } as unknown as AssetsWorkshopLocalState;
 
     // Seed persisted pending tasks (simulating reload after restart)

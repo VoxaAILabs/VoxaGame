@@ -337,7 +337,7 @@ export function parseAvoidListInput(raw: string): string[] {
   return out;
 }
 
-export type AssetsWorkshopCategory = "all" | "visual" | "audio" | "model3d" | "library";
+export type AssetsWorkshopCategory = "all" | "visual" | "audio" | "model3d";
 
 export function resolveDefaultAssetsCategory(engineId: string | null | undefined): AssetsWorkshopCategory {
   return engineId === "three-3d" ? "model3d" : "visual";

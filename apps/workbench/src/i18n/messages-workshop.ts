@@ -5,7 +5,6 @@ export const WORKSHOP_ZH_CN = {
   "assets.tabModel3d": "3D 模型",
   "assets.tabAudio": "音频",
   "assets.tabVfx": "特效",
-  "assets.tabLibrary": "资产库",
   "assets.tabAll": "全部素材",
   "assets.imgCapTitle": "查看或配置 AI 生图服务商",
   "assets.detecting": "检测中…",
@@ -209,23 +208,10 @@ export const WORKSHOP_ZH_CN = {
   "vfx.emptyTitle": "特效预览",
   "vfx.emptySub": "选择一个特效，再点击播放",
 
-  // Workspace Media & Cross-Project Asset Library
+  // Workspace Media
   "assets.mediaHeading": "项目音频素材",
   "assets.mediaRefresh": "刷新扫描",
   "assets.mediaEmpty": "打开项目后将自动扫描音频资产。",
-  "library.title": "跨项目资产库",
-  "library.dedupeBadge": "SHA-256 去重 · 自动写 CREDITS.md",
-  "library.sub": "沉淀与复用 2D 贴图、音频与 3D 模型，一键导入当前项目",
-  "library.searchLabel": "搜索资产库",
-  "library.searchPh": "按名称、路径或标签搜索…",
-  "library.kindLabel": "类型筛选",
-  "library.kindAll": "全部类型",
-  "library.kindImage": "图片 / 贴图",
-  "library.kindAudio": "音效 / 配音",
-  "library.kindModel3d": "3D 模型 (.glb)",
-  "library.statusDefault": "查看跨项目沉淀素材，或导入本地文件复用",
-  "library.importLocal": "导入到资产库",
-  "library.refresh": "刷新检索",
 } as const;
 
 export const WORKSHOP_EN_US: Readonly<Record<keyof typeof WORKSHOP_ZH_CN, string>> = {
@@ -234,7 +220,6 @@ export const WORKSHOP_EN_US: Readonly<Record<keyof typeof WORKSHOP_ZH_CN, string
   "assets.tabModel3d": "3D Models",
   "assets.tabAudio": "Audio",
   "assets.tabVfx": "VFX",
-  "assets.tabLibrary": "Library",
   "assets.tabAll": "All Assets",
   "assets.imgCapTitle": "Inspect or configure AI image providers",
   "assets.detecting": "Checking…",
@@ -437,17 +422,4 @@ export const WORKSHOP_EN_US: Readonly<Record<keyof typeof WORKSHOP_ZH_CN, string
   "assets.mediaHeading": "Project Audio Assets",
   "assets.mediaRefresh": "Rescan",
   "assets.mediaEmpty": "Open a project to scan audio assets automatically.",
-  "library.title": "Cross-Project Asset Library",
-  "library.dedupeBadge": "SHA-256 Dedupe · Auto CREDITS.md",
-  "library.sub": "Collect and reuse 2D textures, audio, and 3D models across projects in one click",
-  "library.searchLabel": "Search Library",
-  "library.searchPh": "Search by name, path, or tag…",
-  "library.kindLabel": "Asset Type",
-  "library.kindAll": "All Types",
-  "library.kindImage": "Images / Textures",
-  "library.kindAudio": "SFX / Voice",
-  "library.kindModel3d": "3D Models (.glb)",
-  "library.statusDefault": "Browse reusable cross-project assets or import local files",
-  "library.importLocal": "Import to Library",
-  "library.refresh": "Refresh",
 };

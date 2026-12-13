@@ -12001,9 +12001,8 @@ html[data-ui-mode="creator"] #studio3d-adv-details:not([open]) {
   margin-bottom: 2px;
 }
 
-/* Clean Image & Library Studio Tabs */
+/* Clean Image Studio Tab */
 #assets-visual-section,
-#assets-library-section,
 #assets-art-bible-section {
   max-width: 1040px;
   width: 100%;

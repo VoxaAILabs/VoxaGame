@@ -403,10 +403,6 @@
             <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 1.8l1.6 4.2 4.4 1.6-4.4 1.6L8 13.4l-1.6-4.2L2 7.6l4.4-1.6L8 1.8z" /></svg>
             <span data-i18n="assets.tabVfx">特效</span>
           </button>
-          <button class="assets-cat-pill" data-assets-cat="library" type="button" role="tab" aria-selected="false">
-            <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 4.2h4.2l1.2 1.4h5.6v6.6a1.2 1.2 0 0 1-1.2 1.2H3.7a1.2 1.2 0 0 1-1.2-1.2V4.2z" /></svg>
-            <span data-i18n="assets.tabLibrary">资产库</span>
-          </button>
           <button class="assets-cat-pill" data-assets-cat="all" data-dev-only="true" type="button" role="tab" aria-selected="false" data-i18n="assets.tabAll">全部素材</button>
         </div>
         <div class="assets-subnav-right">
@@ -1080,42 +1076,6 @@
         </div>
         <div class="workspace-media-list" id="workspace-media-list">
           <span class="agent-muted" data-i18n="assets.mediaEmpty">打开项目后将自动扫描音频资产。</span>
-        </div>
-      </div>
-
-      <!-- Focused Studio 4: Dedicated Cross-Project Asset Library -->
-      <div class="tts-studio-section assets-tab-body hidden" id="assets-library-section">
-        <div class="panel-head">
-          <div class="panel-head-title-row">
-            <h4 data-i18n="library.title">跨项目资产库</h4>
-            <span class="secret-badge saved" data-dev-only="true" data-i18n="library.dedupeBadge">SHA-256 去重 · 自动写 CREDITS.md</span>
-          </div>
-          <span data-i18n="library.sub">沉淀与复用 2D 贴图、音频与 3D 模型，一键导入当前项目</span>
-        </div>
-        <div class="tts-controls-card">
-          <div class="tts-grid">
-            <label class="field-label">
-              <span data-i18n="library.searchLabel">搜索资产库</span>
-              <input id="library-search-input" class="text-field" type="text" placeholder="按名称、路径或标签搜索…" data-i18n-placeholder="library.searchPh" />
-            </label>
-            <label class="field-label">
-              <span data-i18n="library.kindLabel">类型筛选</span>
-              <select id="library-kind-select" class="text-field">
-                <option value="all" data-i18n="library.kindAll">全部类型</option>
-                <option value="image" data-i18n="library.kindImage">图片 / 贴图</option>
-                <option value="audio" data-i18n="library.kindAudio">音效 / 配音</option>
-                <option value="model3d" data-i18n="library.kindModel3d">3D 模型 (.glb)</option>
-              </select>
-            </label>
-          </div>
-          <div class="tts-actions-row">
-            <span class="agent-muted" id="library-status-hint" data-i18n="library.statusDefault">查看跨项目沉淀素材，或导入本地文件复用</span>
-            <div class="tts-btn-group">
-              <button class="outline-btn" id="btn-library-import-local" type="button" data-i18n="library.importLocal">导入到资产库</button>
-              <button class="primary-btn" id="btn-library-refresh" type="button" data-i18n="library.refresh">刷新检索</button>
-            </div>
-          </div>
-          <div class="workspace-media-list" id="library-results-list"></div>
         </div>
       </div>
     </div>
