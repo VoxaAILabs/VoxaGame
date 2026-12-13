@@ -2165,7 +2165,7 @@ describe("Workbench Phase 2/3 Studio UX — Real Chromium Regression", () => {
     await expect.poll(() => modal.locator("#btn-confirm-new-proj").isDisabled()).toBe(true);
     await play.dispatchEvent("click");
     expect(await p.evaluate(() => (window as UxFixtureWindow).uxQa.createdProjects)).toEqual([
-      { name: "Gatefront Legion", skeletonId: "gate-rush" },
+      { name: "星门战团", skeletonId: "gate-rush" },
     ]);
     await p.evaluate(() => (window as UxFixtureWindow).waveOneRace.finishCreate?.());
     await modal.waitFor({ state: "hidden" });

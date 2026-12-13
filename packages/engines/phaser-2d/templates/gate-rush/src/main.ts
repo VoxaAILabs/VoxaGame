@@ -4,7 +4,12 @@ import { getSkillChargeRatio, listOwnedUpgrades } from "@pressmake/engine-phaser
 import assetsManifest from "./assets.manifest.json";
 import configFile from "./config.json";
 import { GateAudio } from "./game/audio.js";
-import { detectGameLocale, getGameCopy } from "./game/i18n.js";
+import {
+  detectGameLocale,
+  getGameCopy,
+  subscribeLocaleChanges,
+  type GameLocale,
+} from "./game/i18n.js";
 import { GateRushScene, type GateRushAssetUrls } from "./game/phaserScene.js";
 import { initDormantPreviewBridge, type TuningSpecLike } from "./game/previewBridge.js";
 import {
@@ -31,8 +36,8 @@ if (requestedScene !== null && requestedScene !== "gate-highway") {
   throw new Error(`Unknown Gatefront Legion scene "${requestedScene}" (expected "gate-highway")`);
 }
 
-const locale = detectGameLocale();
-const copy = getGameCopy(locale);
+let locale: GameLocale = detectGameLocale();
+let copy = getGameCopy(locale);
 document.documentElement.lang = locale;
 document.title = copy.docTitle;
 
@@ -226,15 +231,7 @@ const skillEls = {
 const RING_CIRCUMFERENCE = 2 * Math.PI * 23;
 const BOSS_REVEAL_DIST = 980;
 
-// Apply initial localized static text
-shellEl.setAttribute("data-locale", locale);
-document.getElementById("menu-eyebrow")!.textContent = copy.eyebrow;
-document.getElementById("menu-title")!.textContent = copy.gameTitle;
-document.getElementById("menu-lead")!.textContent = copy.gameLead;
-document.getElementById("btn-start")!.textContent = copy.deployCta;
-document.getElementById("upgrade-title")!.textContent = copy.upgradeTitle;
-document.getElementById("upgrade-subtitle")!.textContent = copy.upgradeSubtitle;
-document.getElementById("upgrade-hint")!.textContent = copy.upgradeHint;
+// Apply localized static text (invoked on boot and on live pressmake:set-locale messages)
 const crestUrl = findAssetUrl("upgrade-crest");
 if (crestUrl) {
   const upgradeCrestEl = document.getElementById("upgrade-crest") as HTMLImageElement | null;
@@ -242,20 +239,51 @@ if (crestUrl) {
   const endCrestEl = document.getElementById("end-crest") as HTMLImageElement | null;
   if (endCrestEl) endCrestEl.src = crestUrl;
 }
-document.getElementById("end-lbl-score")!.textContent = copy.statScore;
-document.getElementById("end-lbl-squad")!.textContent = copy.statSquad;
-document.getElementById("end-lbl-peak")!.textContent = copy.statPeak;
-document.getElementById("end-lbl-stage")!.textContent = copy.statStage;
-retryStageBtnEl.textContent = copy.retryStageCta;
-restartEndBtnEl.textContent = copy.restartCampaignCta;
-muteBtnEl.title = copy.muteTitle;
-restartHudBtnEl.title = copy.restartTitle;
-skillEls.volley.btn.title = `${copy.skillVolley} [1]`;
-skillEls.volley.btn.setAttribute("aria-label", copy.skillVolley);
-skillEls.orbital.btn.title = `${copy.skillOrbital} [2]`;
-skillEls.orbital.btn.setAttribute("aria-label", copy.skillOrbital);
-skillEls.aegis.btn.title = `${copy.skillAegis} [3]`;
-skillEls.aegis.btn.setAttribute("aria-label", copy.skillAegis);
+
+function applyStaticLocaleChrome(): void {
+  document.documentElement.lang = locale;
+  document.title = copy.docTitle;
+  shellEl.setAttribute("data-locale", locale);
+  document.getElementById("phaser-root")?.setAttribute("aria-label", copy.canvasAria);
+  menuEl.setAttribute("aria-label", copy.menuAria);
+  stageSelectorEl.setAttribute("aria-label", copy.stageSelectorAria);
+  hudEl.setAttribute("aria-label", copy.hudAria);
+  upgradesStripEl.setAttribute("aria-label", copy.upgradesStripAria);
+  document.querySelector(".gr-stage-line")?.setAttribute("aria-label", copy.stageProgressAria);
+  skillDockEl.setAttribute("aria-label", copy.skillDockAria);
+  document.getElementById("touch-right")?.setAttribute("aria-label", copy.touchSteerAria);
+  upgradeEl.setAttribute("aria-label", copy.upgradeDialogAria);
+  upgradeCardsEl.setAttribute("aria-label", copy.upgradeCardsAria);
+  endEl.setAttribute("aria-label", copy.endDialogAria);
+  document.getElementById("menu-eyebrow")!.textContent = copy.eyebrow;
+  document.getElementById("menu-title")!.textContent = copy.gameTitle;
+  document.getElementById("menu-lead")!.textContent = copy.gameLead;
+  document.getElementById("btn-start")!.textContent = copy.deployCta;
+  document.getElementById("upgrade-title")!.textContent = copy.upgradeTitle;
+  document.getElementById("upgrade-subtitle")!.textContent = copy.upgradeSubtitle;
+  document.getElementById("upgrade-hint")!.textContent = copy.upgradeHint;
+  document.getElementById("end-lbl-score")!.textContent = copy.statScore;
+  document.getElementById("end-lbl-squad")!.textContent = copy.statSquad;
+  document.getElementById("end-lbl-peak")!.textContent = copy.statPeak;
+  document.getElementById("end-lbl-stage")!.textContent = copy.statStage;
+  retryStageBtnEl.textContent = copy.retryStageCta;
+  restartEndBtnEl.textContent = copy.restartCampaignCta;
+  muteBtnEl.title = copy.muteTitle;
+  muteBtnEl.setAttribute("aria-label", copy.muteAria);
+  restartHudBtnEl.title = copy.restartTitle;
+  restartHudBtnEl.setAttribute("aria-label", copy.restartAria);
+  skillEls.volley.btn.title = `${copy.skillVolley} [1]`;
+  skillEls.volley.btn.setAttribute("aria-label", copy.skillVolley);
+  skillEls.orbital.btn.title = `${copy.skillOrbital} [2]`;
+  skillEls.orbital.btn.setAttribute("aria-label", copy.skillOrbital);
+  skillEls.aegis.btn.title = `${copy.skillAegis} [3]`;
+  skillEls.aegis.btn.setAttribute("aria-label", copy.skillAegis);
+  const gestureLabel = gestureHintEl.querySelector<HTMLElement>(".gr-drag-text");
+  if (gestureLabel) {
+    gestureLabel.textContent = isTouchDeviceViewport() ? copy.dragHintMobile : copy.dragHintDesktop;
+  }
+}
+applyStaticLocaleChrome();
 
 // Official 120ms-hold + 300ms-ease delayed damage trail controller for Boss vitality bar
 let bossBarMaxHp = Math.max(1, initialValues.bossHp);
@@ -376,7 +404,7 @@ function renderStageSelector(): void {
     num.textContent = unlocked ? `0${stage.index + 1}` : `🔒 0${stage.index + 1}`;
     const name = document.createElement("span");
     name.className = "gr-stage-name";
-    name.textContent = locale === "en-US" ? stage.name : stage.nameZh;
+    name.textContent = locale === "en" ? stage.name : stage.nameZh;
 
     btn.append(num, name);
     btn.addEventListener("click", (e) => {
@@ -406,9 +434,9 @@ function renderUpgradeCards(): void {
   offered.forEach((spec, idx) => {
     const currentStack = sim.getUpgradeStacks(spec.id);
     const visual = RELIC_CARD_CATALOG[spec.id] ?? RELIC_CARD_CATALOG["tactical-overclock"]!;
-    const title = locale === "en-US" ? visual.titleEn : visual.titleZh;
-    const descFull = locale === "en-US" ? spec.description : spec.descriptionZh;
-    const lines = locale === "en-US" ? visual.linesEn : visual.linesZh;
+    const title = locale === "en" ? visual.titleEn : visual.titleZh;
+    const descFull = locale === "en" ? spec.description : spec.descriptionZh;
+    const lines = locale === "en" ? visual.linesEn : visual.linesZh;
 
     const card = document.createElement("button");
     card.type = "button";
@@ -472,19 +500,19 @@ function renderUpgradeCards(): void {
 
 function renderOwnedPerksStrip(): void {
   const owned = listOwnedUpgrades(sim.state.upgrades, FIELD_UPGRADE_POOL);
-  const key = owned.map((entry) => `${entry.spec.id}:${entry.stacks}`).join(",");
+  const key = `${locale}:${owned.map((entry) => `${entry.spec.id}:${entry.stacks}`).join(",")}`;
   if (key === lastRenderedPerkKey) return;
   lastRenderedPerkKey = key;
   upgradesStripEl.replaceChildren();
   for (const { spec, stacks } of owned) {
     const chip = document.createElement("span");
     chip.className = "gr-perk-chip";
-    chip.title = locale === "en-US" ? spec.name : spec.nameZh;
+    chip.title = locale === "en" ? spec.name : spec.nameZh;
     const dot = document.createElement("span");
     dot.className = "gr-perk-dot";
     dot.style.background = spec.accentColor;
     const txt = document.createElement("span");
-    const shortName = locale === "en-US" ? spec.name.slice(0, 3).toUpperCase() : spec.nameZh.slice(0, 2);
+    const shortName = locale === "en" ? spec.name.slice(0, 3).toUpperCase() : spec.nameZh.slice(0, 2);
     txt.textContent = stacks > 1 ? `${shortName}×${stacks}` : shortName;
     chip.append(dot, txt);
     upgradesStripEl.appendChild(chip);
@@ -530,16 +558,16 @@ function syncUI(dtMs = 16): void {
 
   // Frameless left metrics
   squadEl.textContent = String(s.squad);
-  scoreEl.textContent = `${s.score.toLocaleString("en-US")} PTS`;
-  const weaponNames = locale === "en-US" ? WEAPON_TIER_NAMES_EN : WEAPON_TIER_NAMES;
-  weaponEl.textContent = `T${s.weaponTier + 1} · ${weaponNames[s.weaponTier] ?? weaponNames[0]}`;
+  scoreEl.textContent = copy.scoreLabel(s.score);
+  const weaponNames = locale === "en" ? WEAPON_TIER_NAMES_EN : WEAPON_TIER_NAMES;
+  weaponEl.textContent = copy.weaponLabel(s.weaponTier, weaponNames[s.weaponTier] ?? weaponNames[0]!);
 
   // Stage banner & hairline progress
   const stageDef = sim.getCurrentStageDef();
   stageLabelEl.textContent = copy.stageBanner(
     stageDef.index + 1,
     CAMPAIGN_STAGES.length,
-    locale === "en-US" ? stageDef.name : stageDef.nameZh,
+    locale === "en" ? stageDef.name : stageDef.nameZh,
   );
   const pct = Math.min(100, Math.max(0, (s.player.y / s.finishY) * 100));
   progressFillEl.style.width = `${pct.toFixed(1)}%`;
@@ -568,7 +596,7 @@ function syncUI(dtMs = 16): void {
   bossLabelEl.hidden = !bossInSight;
   bossTrackEl.hidden = !bossInSight;
   if (bossInSight && boss) {
-    const bossTitle = locale === "en-US" ? stageDef.bossName.toUpperCase() : stageDef.bossNameZh;
+    const bossTitle = locale === "en" ? stageDef.bossName.toUpperCase() : stageDef.bossNameZh;
     const statusTag = boss.vulnerableTicksLeft > 0
       ? ` · ${copy.bossVulnerable}`
       : boss.enraged || boss.bossPhase >= 3
@@ -644,6 +672,18 @@ function handleEvents(events: SimEvent[]): void {
 }
 
 const phaserScene = new GateRushScene(sim, () => input, handleEvents, assetUrls, locale);
+
+function applyLocale(nextLocale: GameLocale): void {
+  locale = nextLocale;
+  copy = getGameCopy(locale);
+  phaserScene.setLocale(locale);
+  lastRenderedStageSelectorKey = "";
+  lastRenderedUpgradeKey = "";
+  lastRenderedPerkKey = "";
+  applyStaticLocaleChrome();
+  syncUI(0);
+}
+subscribeLocaleChanges(applyLocale);
 
 const minRenderSize = 2;
 const game = new Phaser.Game({

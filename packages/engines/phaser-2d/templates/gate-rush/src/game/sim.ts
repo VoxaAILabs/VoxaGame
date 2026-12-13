@@ -460,11 +460,14 @@ export const FIELD_UPGRADE_POOL: readonly FieldUpgradeSpec[] = [
 
 export function formatGateDisplay(
   gate: Pick<MathGate, "op" | "val" | "category" | "locked" | "lockHp">,
+  locale: "zh-CN" | "en" | "en-US" = "zh-CN",
 ): string {
   if (gate.locked && gate.lockHp > 0) {
     return `🔒 ${gate.lockHp}`;
   }
   if (gate.category === "weapon") {
+    const isEn = locale === "en" || locale === "en-US";
+    if (isEn) return gate.val >= 2 ? "EVOLVE +2" : "EVOLVE";
     return gate.val >= 2 ? "进化+2" : "武器进化";
   }
   if (gate.op === "*") return `×${gate.val}`;

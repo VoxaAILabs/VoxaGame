@@ -3,39 +3,39 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-  <title>Pixel Dash · 像素跃迁</title>
+  <title>像素跃迁</title>
   <link rel="icon" href="data:," />
   <link rel="stylesheet" href="./assets/style.css" />
 </head>
 <body>
   <main id="game-shell" class="game-shell" data-phase="menu">
-    <div id="phaser-root" class="phaser-root" aria-label="Pixel Dash game canvas"></div>
+    <div id="phaser-root" class="phaser-root" aria-label="像素跃迁游戏画布"></div>
 
-    <section id="overlay-menu" class="overlay overlay-menu" aria-label="Start Menu">
+    <section id="overlay-menu" class="overlay overlay-menu" aria-label="开始菜单">
       <div class="title-card">
-        <div class="eyebrow">PIXEL DASH // NEON ROOFTOP</div>
-        <h1 class="game-title">像素跃迁</h1>
-        <p class="game-lead">在雨夜霓虹天际线间飞跃冲刺——串联充能水晶、弹跳弹簧与蹬墙反跃，冲破终点漩涡传送门。</p>
+        <div id="menu-eyebrow" class="eyebrow">像素跃迁 · 霓虹天台</div>
+        <h1 id="menu-title" class="game-title">像素跃迁</h1>
+        <p id="menu-lead" class="game-lead">在雨夜霓虹天际线间飞跃冲刺——串联充能水晶、弹跳弹簧与蹬墙反跃，冲破终点漩涡传送门。</p>
         <button id="btn-start" type="button" class="btn-primary" data-pressmake-start="true" data-pm-control="start">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
             <path d="M7 4.5v15l12.5-7.5L7 4.5Z"/>
           </svg>
-          <span>跃入霓虹夜空</span>
+          <span id="btn-start-label">跃入霓虹夜空</span>
         </button>
-        <div class="controls-hint">
-          <span><kbd>A</kbd><kbd>D</kbd> 奔跑·贴壁</span>
-          <span><kbd>Space</kbd> 跳跃·蹬墙</span>
-          <span><kbd>Shift</kbd> 八向冲刺</span>
-          <span><kbd>R</kbd> 重开</span>
+        <div id="controls-hint" class="controls-hint">
+          <span><kbd>A</kbd><kbd>D</kbd> <em id="hint-move-label" style="font-style:normal;">奔跑·贴壁</em></span>
+          <span><kbd id="hint-jump-key">空格</kbd> <em id="hint-jump-label" style="font-style:normal;">跳跃·蹬墙</em></span>
+          <span><kbd>Shift</kbd> <em id="hint-dash-label" style="font-style:normal;">八向冲刺</em></span>
+          <span><kbd>R</kbd> <em id="hint-restart-label" style="font-style:normal;">重开</em></span>
         </div>
       </div>
     </section>
 
-    <section id="hud" class="hud" aria-label="Gameplay HUD" hidden>
+    <section id="hud" class="hud" aria-label="游戏状态栏" hidden>
       <div class="pd-scrim-top" aria-hidden="true"></div>
       <div class="hud-bar">
         <div class="hud-left">
-          <div class="pd-metric" data-pm-hud="stars" aria-label="星币进度">
+          <div id="hud-stars" class="pd-metric" data-pm-hud="stars" aria-label="星币进度">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="#ffd859" aria-hidden="true">
               <path d="M12 2.5 14.9 8.6l6.7.9-4.9 4.7 1.2 6.6L12 17.6 6.1 20.8l1.2-6.6-4.9-4.7 6.7-.9L12 2.5Z"/>
             </svg>
@@ -46,7 +46,7 @@
           </div>
           <span class="pd-divider" aria-hidden="true"></span>
           <span id="hud-timer" class="pd-timer" data-pm-hud="timer" aria-label="速通计时">00:00.00</span>
-          <span id="hud-combo" class="pd-combo" data-pm-hud="combo" hidden>×2 CHAIN</span>
+          <span id="hud-combo" class="pd-combo" data-pm-hud="combo" hidden>×2 连击</span>
         </div>
 
         <div class="hud-right">
@@ -55,8 +55,8 @@
             <svg class="pd-heart" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21.35 10.55 20C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35Z"/></svg>
             <svg class="pd-heart" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21.35 10.55 20C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35Z"/></svg>
           </div>
-          <div class="pd-dash-wrap" data-pm-hud="dash" aria-label="冲刺能量">
-            <span class="pd-dash-label">DASH</span>
+          <div id="hud-dash" class="pd-dash-wrap" data-pm-hud="dash" aria-label="冲刺能量">
+            <span id="hud-dash-label" class="pd-dash-label">冲刺</span>
             <div class="pd-dash-bar"><div id="hud-boost-fill" class="pd-dash-fill"></div></div>
           </div>
           <div class="pd-top-icons">
@@ -79,34 +79,34 @@
       <div id="hud-toast" class="hud-toast" hidden></div>
     </section>
 
-    <section id="overlay-upgrade" class="overlay overlay-center" aria-label="Choose Upgrade" hidden>
+    <section id="overlay-upgrade" class="overlay overlay-center" aria-label="选择强化" hidden>
       <div class="modal-card">
-        <div class="eyebrow">SKYLINE RELAY // 选择强化模块</div>
-        <h2>赛博轻功芯片</h2>
+        <div id="upgrade-eyebrow" class="eyebrow">天际中继 · 选择强化模块</div>
+        <h2 id="upgrade-title">赛博轻功芯片</h2>
         <div id="upgrade-list" class="upgrade-grid"></div>
       </div>
     </section>
 
-    <section id="overlay-end" class="overlay overlay-center" aria-label="Run Summary" hidden>
+    <section id="overlay-end" class="overlay overlay-center" aria-label="本局结算" hidden>
       <div class="modal-card end-card">
         <div class="end-header">
           <div>
-            <div id="end-eyebrow" class="eyebrow">PORTAL BREACHED</div>
+            <div id="end-eyebrow" class="eyebrow">传送门突破 · 速通通关</div>
             <h2 id="end-title">冲破霓虹传送门</h2>
           </div>
           <div id="end-grade" class="grade-badge" data-grade="S">S</div>
         </div>
         <div id="end-metrics" class="end-metrics">
           <div class="metric-cell">
-            <span class="metric-label">速通时间</span>
+            <span id="end-lbl-time" class="metric-label">速通时间</span>
             <strong id="end-time">00:00.00</strong>
           </div>
           <div class="metric-cell">
-            <span class="metric-label">星光收集</span>
+            <span id="end-lbl-coins" class="metric-label">星光收集</span>
             <strong id="end-coins">0 / 18</strong>
           </div>
           <div class="metric-cell">
-            <span class="metric-label">失误次数</span>
+            <span id="end-lbl-deaths" class="metric-label">失误次数</span>
             <strong id="end-deaths">0</strong>
           </div>
         </div>
@@ -117,7 +117,7 @@
               <path d="M3 12a9 9 0 1 0 3-6.7L3 8"/>
               <path d="M3 3v5h5"/>
             </svg>
-            <span>极速刷榜 (R)</span>
+            <span id="btn-restart-label">极速刷榜 (R)</span>
           </button>
         </div>
       </div>
@@ -142,13 +142,13 @@
           <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
             <path d="M13 2 4.5 13.5h6.2L9.5 22l9.5-12h-6.4L13 2Z"/>
           </svg>
-          <span>冲刺</span>
+          <span id="touch-dash-label">冲刺</span>
         </button>
         <button id="touch-boost" type="button" class="touch-btn touch-boost" data-pm-control="jump" aria-label="跳跃">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M18 15l-6-6-6 6"/>
           </svg>
-          <span>跳跃</span>
+          <span id="touch-jump-label">跳跃</span>
         </button>
       </div>
     </div>

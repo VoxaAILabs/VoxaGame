@@ -137,13 +137,15 @@ export function createSettingsModal(context: SettingsModalContext) {
     if (initial === "en-US" && i18n.getLocale() === initial) i18n.applyToDom(document);
     syncStudioLocaleUi();
     syncStudioUiModeControls();
+    context.stage.setPreviewLocale(i18n.getLocale());
   }
 
-  i18n.subscribe(() => {
+  i18n.subscribe((nextLocale) => {
     syncStudioLocaleUi();
     syncStudioUiModeControls();
     context.uiMode?.refreshLabels();
     context.turns.renderPromptLocale();
+    context.stage.setPreviewLocale(nextLocale);
   });
 
   function setLocale(next: WorkbenchLocalePreference) {

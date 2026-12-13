@@ -1,9 +1,47 @@
 import { CANONICAL_TEMPLATE_CATALOG, routePromptToArchetype } from "@pressmake/protocol";
+import type { WorkbenchLocale } from "./i18n.js";
 import type { StudioEngineCatalogItem, StudioTemplateCatalogItem } from "./types.js";
 
 export { routePromptToArchetype };
 
 export const FALLBACK_TEMPLATE_CATALOG: readonly StudioTemplateCatalogItem[] = CANONICAL_TEMPLATE_CATALOG;
+
+const LEGACY_TEMPLATE_NAME_ALIASES: Readonly<Record<string, readonly string[]>> = {
+  "unbound-nightline": ["霓虹雨夜"],
+};
+
+export function resolveLocalizedTemplateName(
+  tpl: Pick<StudioTemplateCatalogItem, "name" | "nameZh">,
+  locale: WorkbenchLocale = "zh-CN",
+): string {
+  return locale === "en-US" ? tpl.name : tpl.nameZh;
+}
+
+/**
+ * Returns the localized display name for a project created with a canonical template's
+ * default name, while always preserving any user-customized project name verbatim.
+ */
+export function resolveDisplayedProjectName(
+  project: { readonly name: string; readonly skeletonId?: string } | null | undefined,
+  locale: WorkbenchLocale = "zh-CN",
+  catalog: readonly StudioEngineCatalogItem[] = [],
+): string {
+  if (!project) return "VoxaGame";
+  const rawName = project.name;
+  const trimmed = rawName.trim();
+  if (!trimmed) return rawName;
+  const tpl = findCatalogTemplateBySkeleton(catalog, project.skeletonId);
+  if (!tpl) return rawName;
+  const canonicalNames = [
+    tpl.name,
+    tpl.nameZh,
+    ...(LEGACY_TEMPLATE_NAME_ALIASES[tpl.skeletonId] ?? []),
+  ];
+  const isDefaultTemplateName = canonicalNames.some(
+    (candidate) => candidate.trim().toLowerCase() === trimmed.toLowerCase(),
+  );
+  return isDefaultTemplateName ? resolveLocalizedTemplateName(tpl, locale) : rawName;
+}
 
 export function resolveTemplatesForEngine(
   catalog: readonly StudioEngineCatalogItem[],
@@ -31,10 +69,24 @@ export function findCatalogTemplateBySkeleton(
 export function resolveStarterPromptRecipes(
   catalog: readonly StudioEngineCatalogItem[],
   skeletonId?: string,
+  locale: WorkbenchLocale = "zh-CN",
 ): string[] {
+  const isEn = locale === "en-US";
   const tpl = findCatalogTemplateBySkeleton(catalog, skeletonId);
-  if (tpl && tpl.starterPromptRecipes.length > 0) {
-    return [...tpl.starterPromptRecipes];
+  if (tpl) {
+    if (isEn && tpl.starterPromptRecipesEn && tpl.starterPromptRecipesEn.length > 0) {
+      return [...tpl.starterPromptRecipesEn];
+    }
+    if (tpl.starterPromptRecipes.length > 0) {
+      return [...tpl.starterPromptRecipes];
+    }
+  }
+  if (isEn) {
+    return [
+      "Design a top-down pixel dungeon adventure with auto-attacks, loot chests, and 3 stages",
+      "Create a 9:16 portrait rhythm-dodge game with one-thumb swipe steering and crisp synth audio",
+      "Build a Three.js 3D low-poly circuit racer with boost pads and lap time leaderboards",
+    ];
   }
   return [
     "设计一个像素风俯视角地牢冒险游戏，带自动攻击、宝箱掉落与 3 个关卡",

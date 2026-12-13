@@ -86,9 +86,12 @@ export {
   formatQrSvgDataUrl,
 } from "./preview-stage.js";
 
+import { resolveDisplayedProjectName } from "./template-catalog.js";
 export {
   resolveTemplatesForEngine,
   findCatalogTemplateBySkeleton,
+  resolveLocalizedTemplateName,
+  resolveDisplayedProjectName,
   resolveStarterPromptRecipes,
   applyStarterPrompt,
   isPortraitSkeleton,
@@ -699,8 +702,12 @@ function startWorkbench(): void {
   function syncDocumentTitle(): void {
     if (typeof document === "undefined") return;
     const snap = projectState.snapshot;
+    const locale = controllersReady ? settings.getLocale() : "zh-CN";
+    const displayName = snap
+      ? resolveDisplayedProjectName(snap.project, locale, projectState.engineCatalog)
+      : "VoxaGame";
     document.title =
-      shellState.surface === "workspace" && snap ? `${snap.project.name} — VoxaGame` : "VoxaGame";
+      shellState.surface === "workspace" && snap ? `${displayName} — VoxaGame` : "VoxaGame";
   }
 
   function openCommunityGallery(): void {
@@ -1077,8 +1084,21 @@ function startWorkbench(): void {
 
     dom.stagePane.dataset.hasProject = String(hasProject);
     dom.quickTuneStrip.classList.toggle("hidden", !hasProject);
-    dom.topProjectName.textContent = snap ? snap.project.name : "VoxaGame";
-    dom.btnOpenProjectTop.setAttribute("aria-label", snap ? `${snap.project.name} · 管理与切换项目` : "管理与切换全部项目");
+    const activeLocale = controllersReady ? settings.getLocale() : "zh-CN";
+    const displayedProjectName = snap
+      ? resolveDisplayedProjectName(snap.project, activeLocale, projectState.engineCatalog)
+      : "VoxaGame";
+    dom.topProjectName.textContent = displayedProjectName;
+    dom.btnOpenProjectTop.setAttribute(
+      "aria-label",
+      snap
+        ? activeLocale === "en-US"
+          ? `${displayedProjectName} · Manage & switch projects`
+          : `${displayedProjectName} · 管理与切换项目`
+        : activeLocale === "en-US"
+          ? "Manage & switch all projects"
+          : "管理与切换全部项目",
+    );
     syncDocumentTitle();
     if (controllersReady) projects.syncTitlebarRenameUi?.();
     dom.topProjectEngine.textContent = snap ? engineDisplayName(snap.project.engineId) : "多引擎";
@@ -1194,49 +1214,52 @@ function startWorkbench(): void {
 
     const tuningSubEl = document.querySelector<HTMLElement>("#view-tuning .tuning-full-only-sub");
     if (inAb) {
-      dom.tuningFootHint.textContent = "版本对比中：已锁定参数与视口，退出对比后恢复编辑";
-      if (tuningSubEl) tuningSubEl.textContent = "版本对比中：已锁定参数，退出对比后恢复编辑";
+      dom.tuningFootHint.textContent = settings.t("tuning.footHintAb");
+      if (tuningSubEl) tuningSubEl.textContent = settings.t("tuning.footHintAbSub");
     } else if (stageState.aiPreviewPending) {
-      dom.tuningFootHint.textContent = `试玩 v${snap?.pointers.previewRev} 后可继续调参`;
-      if (tuningSubEl) tuningSubEl.textContent = `试玩 v${snap?.pointers.previewRev} 后可继续调参`;
+      const pendingHint = settings.t("tuning.footHintAiPending", { version: snap?.pointers.previewRev ?? "" });
+      dom.tuningFootHint.textContent = pendingHint;
+      if (tuningSubEl) tuningSubEl.textContent = pendingHint;
     } else if (syncPending) {
-      dom.tuningFootHint.textContent = "工作区同步尚未完成，重新打开项目即可自动恢复";
-      if (tuningSubEl) tuningSubEl.textContent = "工作区同步尚未完成，重新打开项目即可自动恢复";
+      const syncHint = settings.t("tuning.footHintSyncPending");
+      dom.tuningFootHint.textContent = syncHint;
+      if (tuningSubEl) tuningSubEl.textContent = syncHint;
     } else if (bridgeMode === "connected") {
-      const liveHint = "拖动即时热调，满意后保存为新版本";
+      const liveHint = settings.t("tuning.footHintLive");
       dom.tuningFootHint.textContent = liveHint;
       if (tuningSubEl) tuningSubEl.textContent = liveHint;
     } else {
-      const offlineHint = "当前版本暂不支持热调，修改后点保存生成新版本";
+      const offlineHint = settings.t("tuning.footHintOffline");
       dom.tuningFootHint.textContent = offlineHint;
       if (tuningSubEl) tuningSubEl.textContent = offlineHint;
     }
 
     const nextRevNum = Math.max(0, ...(snap?.revisions.map((r) => r.revision) ?? [])) + 1;
     dom.btnQuickReset.disabled = !hasDirty || turnState.isMutatingTurn || stageState.aiPreviewPending || inAb || syncPending;
+    dom.btnQuickReset.textContent = settings.t("tuning.reset");
     dom.btnQuickSave.disabled = !hasDirty || !canCommit;
     dom.btnQuickSave.textContent = syncPending
-      ? "待恢复"
+      ? settings.t("tuning.statusPending")
       : inAb
-        ? "对比中"
+        ? settings.t("tuning.statusComparing")
         : canCommit
-          ? `保存为 v${nextRevNum}`
+          ? settings.t("tuning.saveAsVersion", { version: nextRevNum })
           : turnState.isBootstrapping
-            ? "初始化中…"
-            : "等待就绪";
+            ? settings.t("tuning.statusInitializing")
+            : settings.t("tuning.statusWaiting");
 
     dom.btnFullReset.disabled = dom.btnQuickReset.disabled;
-    dom.btnFullReset.textContent = "还原";
+    dom.btnFullReset.textContent = settings.t("tuning.reset");
     dom.btnFullSave.disabled = dom.btnQuickSave.disabled;
     dom.btnFullSave.textContent = syncPending
-      ? "待恢复"
+      ? settings.t("tuning.statusPending")
       : inAb
-        ? "对比中"
+        ? settings.t("tuning.statusComparing")
         : canCommit
-          ? (hasDirty ? `保存为 v${nextRevNum}` : "保存参数")
+          ? (hasDirty ? settings.t("tuning.saveAsVersion", { version: nextRevNum }) : settings.t("tuning.saveParams"))
           : turnState.isBootstrapping
-            ? "初始化中…"
-            : "等待就绪";
+            ? settings.t("tuning.statusInitializing")
+            : settings.t("tuning.statusWaiting");
 
     dom.abBar.classList.toggle("open", inAb);
     dom.btnAbToggle.classList.toggle("active", inAb);
@@ -1394,6 +1417,7 @@ function startWorkbench(): void {
         return stage.mount(dom.stageFrame, {
           preview: previewInfo,
           enableBridge,
+          locale: settings.getLocale(),
           captureFreezeFrame: false,
         });
       },
@@ -1409,6 +1433,7 @@ function startWorkbench(): void {
         return stage.mount(dom.stageFrame, {
           preview: session,
           enableBridge: true,
+          locale: settings.getLocale(),
           captureFreezeFrame: true,
           onFreezeFrame: preview.setFreezeFrame,
           captureRect: preview.captureStageFreezeUrl,
@@ -1625,12 +1650,23 @@ function startWorkbench(): void {
         dom.navModeCreate.focus();
       }
     });
-    dom.selStudioLocale.addEventListener("change", () => {
+    const syncWorkbenchLocaleChrome = () => {
+      projects.refreshLocaleUi();
+      tuning.renderTuningPanel();
+      updateStatusChrome();
       versionHistory.syncPill();
       syncExportTopButtonLabel();
+      studioUx.refreshLocale();
       void applyTheme(shellState.theme).catch(() => {});
       if (communityGallery.isOpen()) communityGallery.render();
       if (communityPlayerModal.isOpen()) communityPlayerModal.render();
+    };
+    settings.subscribeLocale(() => {
+      if (!controllersReady) return;
+      syncWorkbenchLocaleChrome();
+    });
+    dom.selStudioLocale.addEventListener("change", () => {
+      syncWorkbenchLocaleChrome();
     });
     dom.btnRailHelp.addEventListener("click", () => {
       if (dom.aiSettingsModal.classList.contains("open")) {

@@ -32,7 +32,21 @@ describe("Layer 3 — Unified Archetype Catalog & One-Sentence Prompt Router", (
       expect(tpl.genreEn).not.toMatch(/[\u4e00-\u9fff]/);
       expect(tpl.taglineEn).toBeTruthy();
       expect(tpl.taglineEn).not.toMatch(/[\u4e00-\u9fff]/);
+      expect(tpl.highlightsEn?.length).toBeGreaterThan(0);
+      for (const h of tpl.highlightsEn ?? []) expect(h).not.toMatch(/[\u4e00-\u9fff]/);
+      expect(tpl.starterPromptRecipesEn?.length).toBeGreaterThan(0);
+      for (const r of tpl.starterPromptRecipesEn ?? []) expect(r).not.toMatch(/[\u4e00-\u9fff]/);
     }
+
+    expect(findStudioTemplate("reedlight-post")).toMatchObject({ name: "Reedlight Post", nameZh: "苇灯邮航" });
+    expect(findStudioTemplate("alpine-drift")).toMatchObject({ name: "Alpine Drift", nameZh: "极雪御行" });
+    expect(findStudioTemplate("toy-warehouse-night-race")).toMatchObject({
+      name: "Toy Warehouse Night Race",
+      nameZh: "玩具仓库夜赛",
+    });
+    expect(findStudioTemplate("unbound-nightline")).toMatchObject({ name: "Unbound Nightline", nameZh: "午夜赛线" });
+    expect(findStudioTemplate("pixel-dash")).toMatchObject({ name: "Pixel Dash", nameZh: "像素跃迁" });
+    expect(findStudioTemplate("gate-rush")).toMatchObject({ name: "Gatefront Legion", nameZh: "星门战团" });
   });
 
   it("routes one-sentence Chinese & English prompts to matching high-craft archetypes instead of bare blank", () => {

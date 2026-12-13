@@ -4,6 +4,7 @@
     {
       "key": "forwardSpeed",
       "label": "行军推进速度",
+      "labelEn": "March Speed",
       "type": "number",
       "unit": "px/s",
       "min": 140,
@@ -15,6 +16,7 @@
     {
       "key": "strafeSpeed",
       "label": "左右变道灵敏度",
+      "labelEn": "Strafe Sensitivity",
       "type": "number",
       "unit": "px/s",
       "min": 180,
@@ -26,6 +28,7 @@
     {
       "key": "startSquad",
       "label": "初始军团人数",
+      "labelEn": "Starting Squad",
       "type": "number",
       "min": 2,
       "max": 20,
@@ -36,6 +39,7 @@
     {
       "key": "fireRate",
       "label": "齐射火力倍率",
+      "labelEn": "Volley Fire Rate",
       "type": "number",
       "unit": "x",
       "min": 0.6,
@@ -47,6 +51,7 @@
     {
       "key": "bossHp",
       "label": "终点要塞血量",
+      "labelEn": "Boss Fortress HP",
       "type": "number",
       "min": 40,
       "max": 200,
@@ -57,6 +62,7 @@
     {
       "key": "reducedMotion",
       "label": "减弱镜头震动与闪动",
+      "labelEn": "Reduced Motion",
       "type": "boolean",
       "defaultValue": false,
       "category": "accessibility"

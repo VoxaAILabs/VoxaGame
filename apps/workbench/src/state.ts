@@ -75,8 +75,11 @@ export function makeTurnToken(prefix: string): string {
   return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
-export function formatSpecValue(value: number | boolean, unit?: string): string {
-  if (typeof value === "boolean") return value ? "开启" : "关闭";
+export function formatSpecValue(value: number | boolean, unit?: string, locale?: string): string {
+  if (typeof value === "boolean") {
+    const isEn = typeof locale === "string" && /^en/i.test(locale);
+    return value ? (isEn ? "On" : "开启") : (isEn ? "Off" : "关闭");
+  }
   const rounded = Number.isInteger(value) ? String(value) : value.toFixed(2).replace(/0$/, "");
   return unit ? `${rounded}${unit === "x" ? "x" : ` ${unit}`}` : rounded;
 }
