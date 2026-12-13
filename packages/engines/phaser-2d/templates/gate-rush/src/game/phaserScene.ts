@@ -220,7 +220,8 @@ function blendRenderSnapshot(
 
 export class GateRushScene extends Phaser.Scene {
   private readonly assetUrls: GateRushAssetUrls;
-  private readonly copy: GameCopy;
+  private locale: GameLocale;
+  private copy: GameCopy;
 
   private duskSkyImg?: Phaser.GameObjects.Image;
   private skybridgeImg?: Phaser.GameObjects.Image;
@@ -289,6 +290,7 @@ export class GateRushScene extends Phaser.Scene {
   ) {
     super("GateRushScene");
     this.assetUrls = typeof assets === "string" ? { heroTrooper: assets } : (assets ?? {});
+    this.locale = locale;
     this.copy = getGameCopy(locale);
     this.juice = createJuice2D<SimInput>({
       reducedMotion: sim.tuning.reducedMotion,
@@ -300,6 +302,11 @@ export class GateRushScene extends Phaser.Scene {
       blendRenderSnapshot,
     );
     this.prevSquadCount = sim.state.squad;
+  }
+
+  public setLocale(nextLocale: GameLocale): void {
+    this.locale = nextLocale;
+    this.copy = getGameCopy(nextLocale);
   }
 
   preload(): void {
@@ -568,7 +575,7 @@ export class GateRushScene extends Phaser.Scene {
         this.juice.shake.addTrauma(0.3);
         this.spawnRing(pt.sx, pt.sy - 18 * pt.k, 90 * pt.k, 0xf5b95b, 0.38);
         this.spawnBurst(pt.sx, pt.sy - 18 * pt.k, 18, [0xf5b95b, 0x7dd3fc, 0xffffff], "spark", 105, 270, 0.44);
-        const text = callout("火力升级!");
+        const text = callout();
         if (text) this.spawnCallout(pt.sx, pt.sy - 34 * pt.k, text, "#FDE68A", 1.22);
         continue;
       }
@@ -599,7 +606,7 @@ export class GateRushScene extends Phaser.Scene {
         this.spawnRing(pt.sx, pt.sy - 64 * pt.k, 118 * pt.k, 0xe86b3a, 0.4);
         this.spawnBurst(pt.sx, pt.sy - 64 * pt.k, 32, [0xe86b3a, 0xf5b95b, 0xfef3c7, 0xffffff], "fire", 90, 320, 0.62);
         this.spawnBurst(pt.sx, pt.sy - 64 * pt.k, 26, [0xf5b95b, 0x7dd3fc, 0x5eead4, 0xffffff], "shard", 130, 340, 0.8);
-        const text = callout("Boss 击破!!");
+        const text = callout();
         if (text) this.spawnCallout(pt.sx, pt.sy - 96 * pt.k, text, "#FDE68A", 1.38);
         continue;
       }
@@ -1641,7 +1648,7 @@ export class GateRushScene extends Phaser.Scene {
     }
 
     // 6. Clean glowing sans-serif gate numeral (zero chunky black cartoon border!)
-    const display = formatGateDisplay(gate);
+    const display = formatGateDisplay(gate, this.locale);
     const fontPx = Math.round(Math.max(14, (isWeapon || isLocked ? 18 : 30) * L.roadScale * k));
     putLabel(
       gx + gw * 0.5,
@@ -2074,11 +2081,12 @@ export class GateRushScene extends Phaser.Scene {
     );
     const parentId = "scene-root";
 
+    const isEn = this.locale === "en";
     const sceneRoot: ProjectedObject = {
       sceneId: s.sceneId,
       objectId: parentId,
       kind: "scene",
-      label: "Gatefront Legion",
+      label: isEn ? "Gatefront Legion" : "星门战团",
       worldPos: { x: 0, y: 0 },
       visible: true,
       zIndex: 0,
@@ -2092,7 +2100,7 @@ export class GateRushScene extends Phaser.Scene {
       {
         sceneId: s.sceneId,
         objectId: "hero-squad",
-        label: "瓷甲枪兵军团",
+        label: isEn ? "Porcelain Vanguard Squad" : "瓷甲枪兵军团",
         kind: "player",
         parentId,
         worldPos: { x: s.player.x, y: s.player.y },
@@ -2101,8 +2109,8 @@ export class GateRushScene extends Phaser.Scene {
         assetSlotId: "hero-trooper",
         tuningKeys: ["startSquad", "strafeSpeed", "fireRate"],
         editableProps: [
-          { key: "squad", label: "当前军团人数", type: "number", min: 1, max: 200, step: 1, group: "prop" },
-          { key: "weaponTier", label: "武器等级", type: "number", min: 0, max: 3, step: 1, group: "prop" },
+          { key: "squad", label: isEn ? "Squad Size" : "当前军团人数", type: "number", min: 1, max: 200, step: 1, group: "prop" },
+          { key: "weaponTier", label: isEn ? "Weapon Tier" : "武器等级", type: "number", min: 0, max: 3, step: 1, group: "prop" },
         ],
         props: { squad: s.squad, weaponTier: s.weaponTier, boostCharge: s.boostCharge },
         ...(s.squad > 0 && squadBounds ? { screenBounds: squadBounds } : {}),
@@ -2116,15 +2124,15 @@ export class GateRushScene extends Phaser.Scene {
       out.push({
         sceneId: s.sceneId,
         objectId: gate.id,
-        label: `星门 ${formatGateDisplay(gate)}`,
+        label: `${isEn ? "Gate" : "星门"} ${formatGateDisplay(gate, this.locale)}`,
         kind: isGatePositive(gate) ? "prop" : "hazard",
         parentId,
         worldPos: { x: gate.x, y: gate.y },
         visible: Boolean(screenBounds),
         zIndex: 6,
         editableProps: [
-          { key: "value", label: "门数值", type: "number", min: 1, max: 99, step: 1, group: "prop" },
-          { key: "operation", label: "运算符", type: "string", options: ["+", "*", "-", "/"], group: "prop" },
+          { key: "value", label: isEn ? "Gate Value" : "门数值", type: "number", min: 1, max: 99, step: 1, group: "prop" },
+          { key: "operation", label: isEn ? "Operator" : "运算符", type: "string", options: ["+", "*", "-", "/"], group: "prop" },
         ],
         props: { side: gate.side, operation: gate.op, value: gate.val, shootable: gate.shootable },
         ...(screenBounds ? { screenBounds } : {}),
@@ -2140,7 +2148,7 @@ export class GateRushScene extends Phaser.Scene {
       out.push({
         sceneId: s.sceneId,
         objectId: barrel.id,
-        label: "战术炸药桶",
+        label: isEn ? "Tactical Barrel" : "战术炸药桶",
         kind: "hazard",
         parentId,
         assetSlotId: "tactical-barrel",
@@ -2148,7 +2156,7 @@ export class GateRushScene extends Phaser.Scene {
         visible: Boolean(b),
         zIndex: 8,
         editableProps: [
-          { key: "hp", label: "引爆血量", type: "number", min: 1, max: 100, step: 1, group: "prop" },
+          { key: "hp", label: isEn ? "Barrel HP" : "引爆血量", type: "number", min: 1, max: 100, step: 1, group: "prop" },
         ],
         props: { hp: barrel.hp, maxHp: barrel.maxHp, blastDamage: barrel.blastDamage },
         ...(b ? { screenBounds: b } : {}),
@@ -2164,7 +2172,7 @@ export class GateRushScene extends Phaser.Scene {
       out.push({
         sceneId: s.sceneId,
         objectId: crate.id,
-        label: "武器补给箱",
+        label: isEn ? "Weapon Supply Crate" : "武器补给箱",
         kind: "collectible",
         parentId,
         worldPos: { x: crate.x, y: crate.y },
@@ -2181,17 +2189,18 @@ export class GateRushScene extends Phaser.Scene {
       const w = (bar.isBoss ? 250 : 96) * L.roadScale * pt.k;
       const h = (bar.isBoss ? 310 : 72) * L.roadScale * pt.k;
       const b = toBounds(pt.sx - w * 0.5, pt.sy - h * 0.9, w, h);
+      const stageDef = this.sim.getCurrentStageDef();
       out.push({
         sceneId: s.sceneId,
         objectId: bar.id,
         parentId,
         label: bar.isBoss
-          ? `${this.sim.getCurrentStageDef().bossNameZh} Boss`
+          ? (isEn ? `${stageDef.bossName} Boss` : `${stageDef.bossNameZh}`)
           : bar.kind === "heavy_mech"
-            ? "重装红甲卫队"
+            ? (isEn ? "Heavy Crimson Guard" : "重装红甲卫队")
             : bar.kind === "shield_wall"
-              ? "盾牌防线"
-              : "红甲突击队",
+              ? (isEn ? "Shield Phalanx" : "盾牌防线")
+              : (isEn ? "Crimson Raiders" : "红甲突击队"),
         kind: bar.isBoss ? "goal" : "hazard",
         assetSlotId: bar.isBoss ? "titan-boss" : "enemy-trooper",
         worldPos: { x: bar.x, y: bar.y },
@@ -2199,7 +2208,7 @@ export class GateRushScene extends Phaser.Scene {
         zIndex: bar.isBoss ? 10 : 8,
         ...(bar.isBoss ? { tuningKeys: ["bossHp"] } : {}),
         editableProps: [
-          { key: "hp", label: "当前血量", type: "number", min: 1, max: 500, step: 5, group: "prop" },
+          { key: "hp", label: isEn ? "Current HP" : "当前血量", type: "number", min: 1, max: 500, step: 5, group: "prop" },
         ],
         props: { hp: bar.hp, maxHp: bar.maxHp, boss: bar.isBoss, kind: bar.kind },
         ...(b ? { screenBounds: b } : {}),

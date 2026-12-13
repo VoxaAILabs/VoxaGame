@@ -100209,6 +100209,38 @@ var thousands = (n) => {
   }
   return (n < 0 ? "-" : "") + out;
 };
+var fbNormalizeLocale = (raw) => {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim().toLowerCase();
+  if (!trimmed) return null;
+  return trimmed.startsWith("zh") ? "zh-CN" : "en";
+};
+var fbGetLocale = () => {
+  if (typeof window !== "undefined") {
+    const active = fbNormalizeLocale(window.__PRESSMAKE_ACTIVE_LOCALE__);
+    if (active) return active;
+    try {
+      const fromQuery = fbNormalizeLocale(new URLSearchParams(window.location.search).get("lang"));
+      if (fromQuery) return fromQuery;
+    } catch {}
+    const fromGlobal = fbNormalizeLocale(window.__PRESSMAKE_LOCALE__);
+    if (fromGlobal) return fromGlobal;
+  }
+  return fbNormalizeLocale(typeof navigator !== "undefined" ? navigator.language : "") || "en";
+};
+var fbIsZh = () => fbGetLocale() === "zh-CN";
+var fbT = (zh, en) => fbIsZh() ? zh : en;
+var RECORD_ZH_LABELS = {
+  topSpeed: "最高时速",
+  airHeight: "最高腾空",
+  airTime: "最长滞空",
+  carve: "最长切弯",
+  combo: "最高连击",
+  flight: "最长飞行",
+  laps: "环谷圈数",
+  rings: "穿过光环",
+  beacons: "点亮路标"
+};
 var RECORDS = {
   topSpeed: { label: "Top speed", floor: 15, format: (v) => `${Math.round(v * KMH)} km/h` },
   airHeight: { label: "Biggest air", floor: 6, format: (v) => `${one2(v)} m` },
@@ -100325,13 +100357,24 @@ function createRecords({ storage: storage2, emit: emit3 }) {
 // src/game/objective.js
 function pickObjective(s) {
   if (!s.jetUsed && s.fuel > 0.15) {
-    return { id: "fly", text: s.airborne ? "按住 Shift 喷气飞行" : "起跳后按住 Shift，喷气飞行" };
+    return {
+      id: "fly",
+      text: s.airborne
+        ? fbT("按住 Shift 喷气飞行", "Hold Shift to fly")
+        : fbT("起跳后按住 Shift，喷气飞行", "Jump, then hold Shift to fly")
+    };
   }
   const here = s.snowSide ? s.unlitSnow : s.unlitDesert;
   const there = s.snowSide ? s.unlitDesert : s.unlitSnow;
-  if (here > 0) return { id: `beacon-here-${here}`, text: `附近还有 ${here} 座未点亮的路标` };
-  if (there > 0) return { id: `beacon-there-${there}`, text: `远处还有 ${there} 座未点亮的路标` };
-  return { id: "free", text: "自由探索山谷" };
+  if (here > 0) return {
+    id: `beacon-here-${here}`,
+    text: fbT(`附近还有 ${here} 座未点亮的路标`, `${here} unlit beacon${here === 1 ? "" : "s"} nearby`)
+  };
+  if (there > 0) return {
+    id: `beacon-there-${there}`,
+    text: fbT(`远处还有 ${there} 座未点亮的路标`, `${there} unlit beacon${there === 1 ? "" : "s"} across the valley`)
+  };
+  return { id: "free", text: fbT("自由探索山谷", "Explore the valley freely") };
 }
 
 // src/game/index.js
@@ -100854,12 +100897,12 @@ var OUT = "cubic-bezier(.16, 1, .3, 1)";
 var BACK = "cubic-bezier(.34, 1.56, .64, 1)";
 var clamp016 = (v) => v < 0 ? 0 : v > 1 ? 1 : v;
 var PROMPTS = [
-  { id: "fly", key: "SHIFT", label: "Fly", limit: 4 },
-  { id: "jump", key: "SPACE", label: "Jump", limit: 4 },
-  { id: "respawn", key: "R", label: "Reset", limit: 3 },
+  { id: "fly", key: "SHIFT", label: "Fly", zhLabel: "喷气飞行", limit: 4 },
+  { id: "jump", key: "SPACE", label: "Jump", zhLabel: "跳跃", limit: 4 },
+  { id: "respawn", key: "R", label: "Reset", zhLabel: "复位", limit: 3 },
   // flight keys, taught the first few times he is flying (they were a line on the title that nobody could read)
-  { id: "up", key: "SPACE", label: "Up", limit: 3 },
-  { id: "down", key: "Q", label: "Down", limit: 3 }
+  { id: "up", key: "SPACE", label: "Up", zhLabel: "拉升", limit: 3 },
+  { id: "down", key: "Q", label: "Down", zhLabel: "俯冲", limit: 3 }
 ];
 var FLIGHT_KEYS = /* @__PURE__ */ new Set(["up", "down"]);
 function createHud({ root, game, prefs, reduced }) {
@@ -100877,13 +100920,13 @@ function createHud({ root, game, prefs, reduced }) {
 <div class="fb-alt" data-r="alt">
   <div class="fb-alt-ticks"></div><div class="fb-alt-fade"></div><div class="fb-alt-line"></div>
   <div class="fb-alt-ground" data-r="altGround"></div>
-  <div class="fb-alt-mark fb-alt-axis"><span>AXIS</span><i></i></div>
-  <div class="fb-alt-mark fb-alt-gnd"><span>SHELL</span><i></i></div>
+  <div class="fb-alt-mark fb-alt-axis"><span data-r="altAxis">${fbT("顶空", "AXIS")}</span><i></i></div>
+  <div class="fb-alt-mark fb-alt-gnd"><span data-r="altGnd">${fbT("雪面", "SHELL")}</span><i></i></div>
   <div class="fb-alt-me" data-r="altMe">${ALT_POINTER}<div class="fb-alt-val"><span data-r="altVal">0</span><small>M</small></div></div>
 </div>
-<div class="fb-prompts">${PROMPTS.map((p) => `<div class="fb-prompt" data-prompt="${p.id}"><span class="fb-key">${p.key}</span><span>${p.label}</span></div>`).join("")}</div>
+<div class="fb-prompts">${PROMPTS.map((p) => `<div class="fb-prompt" data-prompt="${p.id}"><span class="fb-key">${p.key}</span><span>${fbT(p.zhLabel, p.label)}</span></div>`).join("")}</div>
 <div class="fb-heat" data-r="heat">
-  <div class="fb-pips" data-r="pips"><span class="fb-label fb-pips-l">Chain</span>${'<i class="fb-pip"></i>'.repeat(PIPS)}<span class="fb-pips-n" data-r="pipsN"></span></div>
+  <div class="fb-pips" data-r="pips"><span class="fb-label fb-pips-l">${fbT("环链", "Chain")}</span>${'<i class="fb-pip"></i>'.repeat(PIPS)}<span class="fb-pips-n" data-r="pipsN"></span></div>
 </div>`;
   root.appendChild(el);
   const ref = {};
@@ -100892,7 +100935,7 @@ function createHud({ root, game, prefs, reduced }) {
   });
   const pips = [...el.querySelectorAll(".fb-pip")];
   const pipsL = el.querySelector(".fb-pips-l");
-  let pipLabel = "Chain";
+  let pipLabel = fbT("环链", "Chain");
   const prompts = PROMPTS.map((p) => ({ ...p, el: el.querySelector(`[data-prompt="${p.id}"]`), on: false, since: 0, coolUntil: 0, anim: null }));
   const lines = [];
   for (let i = 0; i < LINES; i++) {
@@ -100931,7 +100974,7 @@ function createHud({ root, game, prefs, reduced }) {
     }
     ref.pips.classList.toggle("is-many", n > 14);
     ref.pipsN.textContent = `${c.done}/${c.total}`;
-    const label2 = c.name || "Chain";
+    const label2 = c.name || fbT("环链", "Chain");
     if (label2 !== pipLabel) {
       pipLabel = label2;
       pipsL.textContent = label2;
@@ -101158,7 +101201,7 @@ function createHud({ root, game, prefs, reduced }) {
         const big = p.id === "fly" && prefs.uses("fly") === 0;
         p.el.classList.toggle("is-big", big);
         p.el.firstChild.textContent = p.key;
-        p.el.lastChild.textContent = big ? "Hold to fly" : p.label;
+        p.el.lastChild.textContent = big ? fbT("按住飞行", "Hold to fly") : fbT(p.zhLabel, p.label);
         if (p.anim) p.anim.cancel();
         if (want) {
           p.el.classList.add("is-used");
@@ -101170,6 +101213,18 @@ function createHud({ root, game, prefs, reduced }) {
             if (!p.on) node.classList.remove("is-used");
           };
         }
+      }
+    },
+    syncLocale() {
+      if (ref.altAxis) ref.altAxis.textContent = fbT("顶空", "AXIS");
+      if (ref.altGnd) ref.altGnd.textContent = fbT("雪面", "SHELL");
+      if (pipChain < 0 && pipsL) {
+        pipLabel = fbT("环链", "Chain");
+        pipsL.textContent = pipLabel;
+      }
+      for (const p of prompts) {
+        const big = p.id === "fly" && prefs.uses("fly") === 0;
+        p.el.lastChild.textContent = big ? fbT("按住飞行", "Hold to fly") : fbT(p.zhLabel, p.label);
       }
     }
   };
@@ -101382,9 +101437,16 @@ function createMoments2({ root, hudEl, toastsEl, game, reduced }) {
         const h = pendingRecords.find((r4) => r4.key === "airHeight"), t = pendingRecords.find((r4) => r4.key === "airTime");
         for (const r4 of pendingRecords) {
           if (r4 === t && h) continue;
-          let sub3 = r4.previousText ? `was ${r4.previousText}` : "first one on the board";
-          if (r4 === h && t) sub3 = `${t.text} hang  /  ${sub3}`;
-          api.toast({ kicker: "NEW RECORD", label: r4.label, value: r4.text, sub: sub3 });
+          let sub3 = r4.previousText
+            ? fbT(`原纪录 ${r4.previousText}`, `was ${r4.previousText}`)
+            : fbT("首次上榜", "first one on the board");
+          if (r4 === h && t) sub3 = fbT(`滞空 ${t.text}  /  ${sub3}`, `${t.text} hang  /  ${sub3}`);
+          api.toast({
+            kicker: fbT("新纪录", "NEW RECORD"),
+            label: fbIsZh() ? (RECORD_ZH_LABELS[r4.key] || r4.label) : r4.label,
+            value: r4.text,
+            sub: sub3
+          });
         }
         pendingRecords.length = 0;
       }
@@ -101424,19 +101486,45 @@ function createMoments2({ root, hudEl, toastsEl, game, reduced }) {
   game.on("bonus", (b) => {
     const now = performance.now(), here = seasonCol(game.state.season === "snow");
     if (b.kind === "bigAir") {
-      api.callout({ word: b.label, kicker: `+${thousands(b.points)}`, sub: `${b.time.toFixed(1)} s <em>/</em> ${Math.round(b.height)} m`, c1: here.c, l1: here.hi, dur: b.massive ? 2300 : 1900 }, now);
+      const airWord = b.massive ? fbT("超级腾空", "MASSIVE AIR") : fbT("高空飞跃", "BIG AIR");
+      api.callout({ word: airWord, kicker: `+${thousands(b.points)}`, sub: `${b.time.toFixed(1)} s <em>/</em> ${Math.round(b.height)} m`, c1: here.c, l1: here.hi, dur: b.massive ? 2300 : 1900 }, now);
     } else if (b.kind === "crossing" || b.kind === "seasonChange") {
-      api.toast({ kicker: "地形探索", label: b.to === "snow" ? "雪地" : "沙坡", value: `+${thousands(b.points)}` });
+      api.toast({
+        kicker: fbT("地形探索", "TERRAIN"),
+        label: b.to === "snow" ? fbT("雪地", "SNOW") : fbT("沙坡", "DESERT"),
+        value: `+${thousands(b.points)}`
+      });
     } else if (b.kind === "lap") {
-      api.callout({ word: "FULL LAP", kicker: `+${thousands(b.points)}`, sub: `1024 m <em>/</em> lap ${b.total}`, c1: ICE3, c2: EMBER4, l1: ICE_HI, l2: EMBER_HI, dur: 2200 }, now);
+      api.callout({
+        word: fbT("环谷一周", "FULL LAP"),
+        kicker: `+${thousands(b.points)}`,
+        sub: fbT(`1024 m <em>/</em> 第 ${b.total} 圈`, `1024 m <em>/</em> lap ${b.total}`),
+        c1: ICE3, c2: EMBER4, l1: ICE_HI, l2: EMBER_HI, dur: 2200
+      }, now);
     }
   });
-  game.on("chain", (c) => api.callout({ word: "CHAIN COMPLETE", kicker: c.name ? `${c.name}  +${thousands(c.points)}` : `+${thousands(c.points)}`, sub: `${c.total} rings <em>/</em> heat full`, c1: ICE3, l1: ICE_HI, dur: 2100 }));
+  game.on("chain", (c) => api.callout({
+    word: fbT("环链全通", "CHAIN COMPLETE"),
+    kicker: c.name ? `${c.name}  +${thousands(c.points)}` : `+${thousands(c.points)}`,
+    sub: fbT(`${c.total} 光环 <em>/</em> 燃料补满`, `${c.total} rings <em>/</em> heat full`),
+    c1: ICE3, l1: ICE_HI, dur: 2100
+  }));
   game.on("beacon", (b) => {
     const col2 = seasonCol(b.season === "snow");
-    api.callout({ word: "BEACON LIT", kicker: b.name ? `${b.name}  ${b.lit} of ${b.total}` : `${b.lit} of ${b.total}`, sub: `The <em>${b.season}</em> remembers`, c1: col2.c, l1: col2.hi, dur: 2300, priority: true, keep: true });
+    const seasonName = b.season === "snow" ? fbT("雪域", "snow") : fbT("沙谷", "desert");
+    api.callout({
+      word: fbT("路标点亮", "BEACON LIT"),
+      kicker: b.name ? `${b.name}  ${b.lit} / ${b.total}` : `${b.lit} / ${b.total}`,
+      sub: fbT(`<em>${seasonName}</em>铭记此行`, `The <em>${seasonName}</em> remembers`),
+      c1: col2.c, l1: col2.hi, dur: 2300, priority: true, keep: true
+    });
   });
-  game.on("allBeacons", () => api.callout({ word: "ALL BEACONS LIT", kicker: "The drum wakes", sub: "One world <em>/</em> two seasons <em>/</em> yours", c1: ICE3, c2: EMBER4, l1: ICE_HI, l2: EMBER_HI, dur: 4200, keep: true }));
+  game.on("allBeacons", () => api.callout({
+    word: fbT("全路标点亮", "ALL BEACONS LIT"),
+    kicker: fbT("山谷共鸣", "The drum wakes"),
+    sub: fbT("一谷双季 <em>/</em> 尽在足下", "One world <em>/</em> two seasons <em>/</em> yours"),
+    c1: ICE3, c2: EMBER4, l1: ICE_HI, l2: EMBER_HI, dur: 4200, keep: true
+  }));
   game.on("record", (r) => api.onRecord(r));
   game.on("season", (s) => api.seasonWash(s.snow));
   return api;
@@ -101548,6 +101636,16 @@ function initUI({ root, game, sim, prefs, host: host2 } = {}) {
   };
   const removeEscGuard = installEscapeGuard(window);
   window.addEventListener("keydown", onKey, true);
+  const onLocaleMsg = (ev) => {
+    const data = ev.data;
+    if (!data || data.type !== "pressmake:set-locale" || typeof data.locale !== "string") return;
+    const next = fbNormalizeLocale(data.locale);
+    if (!next) return;
+    window.__PRESSMAKE_ACTIVE_LOCALE__ = next;
+    window.__PRESSMAKE_LOCALE__ = next;
+    hud.syncLocale?.();
+  };
+  window.addEventListener("message", onLocaleMsg);
   const ui = {
     root,
     on,
@@ -101615,6 +101713,7 @@ function initUI({ root, game, sim, prefs, host: host2 } = {}) {
     },
     dispose() {
       window.removeEventListener("keydown", onKey, true);
+      window.removeEventListener("message", onLocaleMsg);
       removeEscGuard?.();
       title.dispose?.();
     },
@@ -104505,7 +104604,9 @@ async function runAlpinePlayBoot(host) {
     console.error("[play] failed to start", e);
     if (window.__fb) window.__fb.error = String(e && e.stack || e);
     uiRoot?.appendChild?.(Object.assign(document.createElement("div"), {
-      textContent: "极雪御行加载失败。",
+      textContent: String(window.__PRESSMAKE_ACTIVE_LOCALE__ || new URLSearchParams(window.location?.search || "").get("lang") || window.__PRESSMAKE_LOCALE__ || (typeof navigator !== "undefined" ? navigator.language : "") || "").trim().toLowerCase().startsWith("zh")
+        ? "极雪御行加载失败。"
+        : "Failed to load Alpine Drift.",
       style: "position:absolute;left:0;right:0;bottom:22%;text-align:center;color:#f4f7ff;font:600 16px/1.4 ui-sans-serif,system-ui,sans-serif"
     }));
   }

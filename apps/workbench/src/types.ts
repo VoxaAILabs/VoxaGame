@@ -299,7 +299,9 @@ export interface StudioTemplateCatalogItem {
   coverImage?: string;
   palette: readonly [string, string, string];
   highlights: readonly string[];
+  highlightsEn?: readonly string[];
   starterPromptRecipes: readonly string[];
+  starterPromptRecipesEn?: readonly string[];
 }
 
 export interface StudioEngineCatalogItem {

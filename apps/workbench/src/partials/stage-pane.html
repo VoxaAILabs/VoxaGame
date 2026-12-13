@@ -325,41 +325,41 @@
     <div class="clean-panel">
       <div class="panel-head">
         <div class="panel-head-title-row">
-          <h3>实时调手感</h3>
-          <span class="agent-muted tuning-full-only-sub">拖动即时生效，满意后保存为新版本</span>
+          <h3 data-i18n="tuning.panelTitle">实时调手感</h3>
+          <span class="agent-muted tuning-full-only-sub" data-i18n="tuning.panelSub">拖动即时生效，满意后保存为新版本</span>
         </div>
         <div class="tuning-head-actions" style="display:flex;align-items:center;gap:6px;">
-          <button class="outline-btn" id="btn-tuning-float-toggle" type="button" title="在实时游戏画面右侧悬浮调参，边玩边看手感变化">边玩边调</button>
-          <button class="quiet-btn hidden" id="btn-tuning-float-close" type="button" title="收起悬浮手感抽屉回到试玩" aria-label="关闭悬浮调手感">×</button>
+          <button class="outline-btn" id="btn-tuning-float-toggle" type="button" title="在实时游戏画面右侧悬浮调参，边玩边看手感变化" data-i18n="tuning.floatToggle" data-i18n-title="tuning.floatToggleTitle">边玩边调</button>
+          <button class="quiet-btn hidden" id="btn-tuning-float-close" type="button" title="收起悬浮手感抽屉回到试玩" aria-label="关闭悬浮调手感" data-i18n-title="tuning.closeFloatTitle" data-i18n-aria-label="tuning.closeFloatAria">×</button>
         </div>
       </div>
       <div class="tune-list" id="full-tune-list"></div>
       <div class="panel-foot">
-        <span id="tuning-foot-hint" style="font-size:11px;color:var(--pm-text-3);">
+        <span id="tuning-foot-hint" style="font-size:11px;color:var(--pm-text-3);" data-i18n="tuning.footHintDefault">
           保存后将自动试玩检查并生成新版本
         </span>
         <div style="display:flex;gap:8px;">
-          <button class="outline-btn" id="btn-full-reset" disabled>还原修改</button>
-          <button class="primary-btn" id="btn-full-save" disabled>保存参数</button>
+          <button class="outline-btn" id="btn-full-reset" disabled data-i18n="tuning.reset">还原</button>
+          <button class="primary-btn" id="btn-full-save" disabled data-i18n="tuning.saveParams">保存参数</button>
         </div>
       </div>
       <section class="pm-feel-ab-section hidden" id="studio-feel-ab-panel" aria-label="固定书签手感 A/B 对比"></section>
       <details class="adv-details tuning-adv-details" id="tuning-adv-details">
-        <summary>护栏与项目 AI 指令</summary>
+        <summary data-i18n="tuning.guardrailsSummary">护栏与项目 AI 指令</summary>
         <div class="guardrails-section" id="guardrails-section">
           <div class="guardrails-head">
-            <h4>创作护栏与项目 AI 指令</h4>
-            <button class="filter-pill creator-guidance-link" id="btn-jump-art-bible" type="button">统一画风设定 →</button>
+            <h4 data-i18n="tuning.guardrailsTitle">创作护栏与项目 AI 指令</h4>
+            <button class="filter-pill creator-guidance-link" id="btn-jump-art-bible" type="button" data-i18n="tuning.jumpArtBible">统一画风设定 →</button>
           </div>
           <div class="guardrails-list" id="guardrails-list"></div>
           <div class="guardrails-add-row">
-            <input id="guardrail-new-input" class="text-field" type="text" placeholder="钉一条护栏，例如：保持方向键操作方式不变…" />
-            <button class="outline-btn" id="btn-add-guardrail" type="button">钉选护栏</button>
+            <input id="guardrail-new-input" class="text-field" type="text" placeholder="钉一条护栏，例如：保持方向键操作方式不变…" data-i18n-placeholder="tuning.guardrailPlaceholder" />
+            <button class="outline-btn" id="btn-add-guardrail" type="button" data-i18n="tuning.guardrailAdd">钉选护栏</button>
           </div>
           <div class="project-instructions-box" id="project-instructions-box">
             <div class="guardrails-head">
-              <h4>项目级 AI 指令</h4>
-              <span>仅对当前项目生效，随版本快照持久化保存</span>
+              <h4 data-i18n="tuning.projectInstructionsTitle">项目级 AI 指令</h4>
+              <span data-i18n="tuning.projectInstructionsSub">仅对当前项目生效，随版本快照持久化保存</span>
             </div>
             <textarea
               id="inp-project-custom-instructions"
@@ -367,10 +367,11 @@
               rows="3"
               maxlength="4000"
               placeholder="例如：保持俯视角像素风格与清脆打击反馈；UI 尽量简洁，不要添加多余弹窗…"
+              data-i18n-placeholder="tuning.projectInstructionsPlaceholder"
             ></textarea>
             <div class="custom-instructions-foot">
               <span class="agent-muted" id="project-instructions-count">0 / 4000</span>
-              <button class="outline-btn" id="btn-save-project-instructions" type="button">保存项目指令</button>
+              <button class="outline-btn" id="btn-save-project-instructions" type="button" data-i18n="tuning.projectInstructionsSave">保存项目指令</button>
             </div>
           </div>
         </div>

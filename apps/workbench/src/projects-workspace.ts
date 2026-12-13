@@ -33,6 +33,8 @@ import {
 } from "./state.js";
 import {
   findCatalogTemplateBySkeleton,
+  resolveDisplayedProjectName,
+  resolveLocalizedTemplateName,
   resolveTemplatesForEngine,
 } from "./template-catalog.js";
 import type {
@@ -427,7 +429,11 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
     setTitlebarRenameFeedback(null);
     syncTitlebarRenameUi();
     if (dom.inpRenameProjectTop) {
-      dom.inpRenameProjectTop.value = snap.project.name;
+      dom.inpRenameProjectTop.value = resolveDisplayedProjectName(
+        snap.project,
+        currentLocale(),
+        projectState.engineCatalog,
+      );
       dom.inpRenameProjectTop.focus?.();
       dom.inpRenameProjectTop.select?.();
     }
@@ -1380,10 +1386,11 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
       renameWrap.append(renameRow, feedbackEl);
       body.appendChild(renameWrap);
     } else {
+      const displayName = resolveDisplayedProjectName(proj, currentLocale(), projectState.engineCatalog);
       titleEl = document.createElement("div");
       titleEl.className = "proj-card-title";
-      titleEl.textContent = proj.name;
-      titleEl.title = proj.name;
+      titleEl.textContent = displayName;
+      titleEl.title = displayName;
       body.appendChild(titleEl);
       handle.titleEl = titleEl;
     }
@@ -1646,9 +1653,10 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
       if (existing && existing.modeKey === modeKey) {
         existing.proj = proj;
         applyHubCardCover(existing, proj, hubCoverSrc);
-        if (existing.titleEl && existing.titleEl.textContent !== proj.name) {
-          existing.titleEl.textContent = proj.name;
-          existing.titleEl.title = proj.name;
+        const displayName = resolveDisplayedProjectName(proj, currentLocale(), projectState.engineCatalog);
+        if (existing.titleEl && existing.titleEl.textContent !== displayName) {
+          existing.titleEl.textContent = displayName;
+          existing.titleEl.title = displayName;
         }
         const nextRevText = formatHubRevText(proj);
         if (existing.revSpan.textContent !== nextRevText) {
@@ -1691,19 +1699,28 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
     mode: "blank" | "template",
     skeletonId?: string,
   ): string {
+    const locale = currentLocale();
+    const isEn = locale === "en-US";
     const matched = projectState.engineCatalog.find((e) => e.engineId === engineId);
     if (mode === "blank") {
-      if (matched?.blankProjectName) return matched.blankProjectName;
-      if (engineId === "three-3d") return "My 3D Game";
-      if (engineId === "godot-4") return "My Godot Game";
-      return "My 2D Game";
+      if (isEn) {
+        if (matched?.blankProjectName) return matched.blankProjectName;
+        if (engineId === "three-3d") return "My 3D Game";
+        if (engineId === "godot-4") return "My Godot Game";
+        return "My 2D Game";
+      }
+      if (engineId === "three-3d") return "我的 3D 游戏";
+      if (engineId === "godot-4") return "我的 Godot 游戏";
+      return "我的 2D 游戏";
     }
     const tpl = findCatalogTemplateBySkeleton(projectState.engineCatalog, skeletonId);
-    if (tpl && tpl.engineId === engineId) return tpl.name;
-    if (matched?.defaultProjectName) return matched.defaultProjectName;
-    if (engineId === "three-3d") return STUDIO_ENGINE_CATALOG.find(item => item.engineId === engineId)!.defaultProjectName;
-    if (engineId === "godot-4") return "Lantern Hopper";
-    return "Pixel Dash";
+    if (tpl && tpl.engineId === engineId) return resolveLocalizedTemplateName(tpl, locale);
+    const defaultTpl = findCatalogTemplateBySkeleton(projectState.engineCatalog, defaultSkeleton(engineId));
+    if (defaultTpl) return resolveLocalizedTemplateName(defaultTpl, locale);
+    if (matched?.defaultProjectName && isEn) return matched.defaultProjectName;
+    if (engineId === "three-3d") return isEn ? STUDIO_ENGINE_CATALOG.find(item => item.engineId === engineId)!.defaultProjectName : "苇灯邮航";
+    if (engineId === "godot-4") return isEn ? "Lantern Hopper" : "灯笼跳跃";
+    return isEn ? "Pixel Dash" : "像素跃迁";
   }
 
   function getHarborPilotInitialPrompt(locale: string): string {
@@ -1757,7 +1774,7 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
         void startZeroKeyQuickStart({
           engineId: card.engineId,
           skeletonId: card.skeletonId,
-          name: card.name,
+          name: resolveLocalizedTemplateName(card, currentLocale()),
           ...(card.initialPrompt ? { initialPrompt: card.initialPrompt } : {}),
         });
       },
@@ -1765,7 +1782,7 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
         void startZeroKeyQuickStart({
           engineId: card.engineId,
           skeletonId: card.skeletonId,
-          name: card.name,
+          name: resolveLocalizedTemplateName(card, currentLocale()),
           remixPrompt: card.remixPrompt,
           ...(card.initialPrompt ? { initialPrompt: card.initialPrompt } : {}),
         });
@@ -1976,15 +1993,7 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
         top.className = "template-card-top pm-arcade-meta-row1";
         const title = document.createElement("span");
         title.className = "template-card-title pm-arcade-title";
-        if (isEn) {
-          title.textContent = tpl.name;
-        } else {
-          title.textContent = tpl.nameZh;
-          const enSep = document.createElement("span");
-          enSep.className = "pm-arcade-en-sub";
-          enSep.textContent = ` · ${tpl.name}`;
-          title.appendChild(enSep);
-        }
+        title.textContent = resolveLocalizedTemplateName(tpl, locale);
 
         const dimLabel = document.createElement("span");
         dimLabel.className = "pm-arcade-dim";
@@ -2018,7 +2027,7 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
           localState.newProjEngineId = tpl.engineId;
           localState.newProjSkeletonId = tpl.skeletonId;
           if (!localState.newProjNameEdited) {
-            dom.inpNewProjName.value = tpl.name;
+            dom.inpNewProjName.value = resolveLocalizedTemplateName(tpl, currentLocale());
           }
           renderNewProjectEngineCards();
           dom.newProjTemplateGrid.querySelector<HTMLButtonElement>(".template-card.selected")?.focus();
@@ -2027,7 +2036,7 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
           localState.newProjEngineId = tpl.engineId;
           localState.newProjSkeletonId = tpl.skeletonId;
           if (!localState.newProjNameEdited) {
-            dom.inpNewProjName.value = tpl.name;
+            dom.inpNewProjName.value = resolveLocalizedTemplateName(tpl, currentLocale());
           }
           void handleCreateProjectFromModal();
         });
@@ -3118,24 +3127,46 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
       return;
     }
 
+    const activeLocale = currentLocale();
+    const isEnLocale = activeLocale === "en-US";
+    const displayedName = resolveDisplayedProjectName(snap.project, activeLocale, projectState.engineCatalog);
     const tplMeta = findCatalogTemplateBySkeleton(projectState.engineCatalog, snap.project.skeletonId);
-    const label =
-      snap.project.skeletonId === "pixel-dash"
-        ? `${snap.project.name}（横版跳跃跑酷模板）已启动！A/D 移动、W/↑/空格跳跃（含土狼时间与缓冲）、Shift 空中冲刺，拖动下方滑条实时调 3C 手感。`
+    const label = isEnLocale
+      ? (snap.project.skeletonId === "pixel-dash"
+        ? `${displayedName} (Side-Scrolling Platformer) is live! Move with A/D, jump with W/↑/Space (coyote time & jump buffering), air-dash with Shift, and tune 3C feel live with sliders.`
         : snap.project.skeletonId === "gate-rush"
-          ? `${snap.project.name}（星门战团 · 3 关战役模板）已启动！已自动切到 9:16 竖屏比例，滑屏或 A/D 走位射击养门进化武器，按 1 / 2 / 3 释放三大战术技能，击败 Boss 解锁战地强化三选一。`
+          ? `${displayedName} (3-Stage Legion Campaign) is live! Switched to 9:16 portrait — swipe or press A/D to steer & shoot-charge gates, press 1 / 2 / 3 for tactical skills, and defeat bosses to forge field upgrades.`
           : snap.project.skeletonId === "reedlight-post"
-            ? `${snap.project.name}（苇灯邮航）已启动。按 ↑ 或空格划桨，← / → 转向，↓ 倒划。触屏可用画面下方的按钮。`
+            ? `${displayedName} is live. Row with ↑ or Space, steer with ← / →, reverse with ↓, or use the on-screen touch buttons.`
             : snap.project.skeletonId === "alpine-drift"
-              ? `${snap.project.name}（极雪御行 · 6 英雄 3D 滑雪模板）已启动！A/D 或左右方向键粉雪切弯、Shift 喷气冲刺、1–6 或 Tab 随时切换 6 位原创英雄与专属载具，拖动下方滑条可实时调参。`
+              ? `${displayedName} (3D Alpine Ski Action) is live! Carve with A/D or Left/Right, boost with Shift, switch between 6 original riders with 1–6 or Tab, and tune physics live with sliders.`
               : snap.project.skeletonId === "toy-warehouse-night-race"
-                ? `${snap.project.name}（玩具仓库夜赛）已启动。↑ 油门、↓ 刹车、左右键转向，空格或 Shift 漂移；触屏用画面下方的按键。`
+                ? `${displayedName} is live. Accelerate with ↑, brake with ↓, steer with ← / →, drift with Space or Shift, or use touch controls.`
                 : snap.project.skeletonId === "unbound-nightline"
-                  ? `${snap.project.name}（霓虹雨夜）已启动。3-2-1-GO 发车后用 WASD / 方向键驾驶、空格漂移蓄氮气、Shift 爆裂氮气、C 切视角、V 切自由巡航。`
+                  ? `${displayedName} is live. After the 3-2-1-GO launch, drive with WASD / arrows, hold Space to drift-charge nitro, press Shift to boost, C for camera, and V for free cruise.`
                   : snap.project.engineId === "three-3d"
-                    ? `${snap.project.name}（${tplMeta?.nameZh ?? "Three.js 3D 项目"}）已启动！你可以立刻试玩，或拖动下方滑条实时调 3D 手感。`
-                    : `${snap.project.name} 试玩草稿已启动！你可以立刻试玩，或直接拖动下方滑条实时调手感。`;
-    context.stream.addNote("agent", label, { subtext: "可直接试玩。保存改动或主动生成可发布版本时才会运行自动验收。" });
+                    ? `${displayedName} (${tplMeta?.name ?? "Three.js 3D Project"}) is live! Play now or drag sliders below to live-tune 3D feel.`
+                    : `${displayedName} playable draft is live! Play now or drag sliders below to live-tune gameplay feel.`)
+      : (snap.project.skeletonId === "pixel-dash"
+        ? `${displayedName}（横版跳跃跑酷模板）已启动！A/D 移动、W/↑/空格跳跃（含土狼时间与缓冲）、Shift 空中冲刺，拖动下方滑条实时调 3C 手感。`
+        : snap.project.skeletonId === "gate-rush"
+          ? `${displayedName}（星门战团 · 3 关战役模板）已启动！已自动切到 9:16 竖屏比例，滑屏或 A/D 走位射击养门进化武器，按 1 / 2 / 3 释放三大战术技能，击败 Boss 解锁战地强化三选一。`
+          : snap.project.skeletonId === "reedlight-post"
+            ? `${displayedName}（苇灯邮航）已启动。按 ↑ 或空格划桨，← / → 转向，↓ 倒划。触屏可用画面下方的按钮。`
+            : snap.project.skeletonId === "alpine-drift"
+              ? `${displayedName}（极雪御行 · 6 英雄 3D 滑雪模板）已启动！A/D 或左右方向键粉雪切弯、Shift 喷气冲刺、1–6 或 Tab 随时切换 6 位原创英雄与专属载具，拖动下方滑条可实时调参。`
+              : snap.project.skeletonId === "toy-warehouse-night-race"
+                ? `${displayedName}（玩具仓库夜赛）已启动。↑ 油门、↓ 刹车、左右键转向，空格或 Shift 漂移；触屏用画面下方的按键。`
+                : snap.project.skeletonId === "unbound-nightline"
+                  ? `${displayedName}（午夜赛线）已启动。3-2-1-GO 发车后用 WASD / 方向键驾驶、空格漂移蓄氮气、Shift 爆裂氮气、C 切视角、V 切自由巡航。`
+                  : snap.project.engineId === "three-3d"
+                    ? `${displayedName}（${tplMeta?.nameZh ?? "Three.js 3D 项目"}）已启动！你可以立刻试玩，或拖动下方滑条实时调 3D 手感。`
+                    : `${displayedName} 试玩草稿已启动！你可以立刻试玩，或直接拖动下方滑条实时调手感。`);
+    context.stream.addNote("agent", label, {
+      subtext: isEnLocale
+        ? "Playable immediately. Automated verification runs when you save changes or build a publishable version."
+        : "可直接试玩。保存改动或主动生成可发布版本时才会运行自动验收。",
+    });
     await context.preview.mountPreviewRevision({ projectSessionId: snap.projectSessionId, captureFreeze: false });
     if (!isCurrent()) return;
     turnState.isBootstrapping = false;
@@ -3170,8 +3201,9 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
       const pilotInitialPrompt = skeletonId === LOCAL_HARBOR_POST_SKELETON_ID
         ? (opts?.initialPrompt?.trim() || getHarborPilotInitialPrompt(currentLocale()))
         : undefined;
+      const defaultName = getDefaultNewProjectName(engineId, "template", skeletonId);
       const snap = await desktop.createManagedProject({
-        name: opts?.name ?? "Pixel Dash",
+        name: opts?.name ?? defaultName,
         engineId,
         skeletonId,
         ...(pilotInitialPrompt ? { initialPrompt: pilotInitialPrompt } : {}),
@@ -3199,7 +3231,9 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
   async function handleCreateProjectFromModal(playTemplate?: StudioTemplateCatalogItem): Promise<void> {
     if (newProjectCreatePending || shell.isAnyWriteRunning() || projectState.projectSwitching) return;
     showNewProjectCreateError(null);
-    const name = playTemplate?.name ?? dom.inpNewProjName.value.trim();
+    const name = playTemplate
+      ? resolveLocalizedTemplateName(playTemplate, currentLocale())
+      : dom.inpNewProjName.value.trim();
     if (!name) {
       showNewProjectCreateError(tNewProj("newProj.errNameRequired"));
       dom.inpNewProjName.focus();
@@ -4238,12 +4272,27 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
       });
     }
     syncWelcomeHeroIdeaPlaceholder();
-    dom.selStudioLocale?.addEventListener?.("change", () => {
+    function refreshLocaleUi(): void {
       welcomeOriginal.render();
       syncWelcomeHeroIdeaPlaceholder();
       updateWelcomeTemplateCount();
       renderWelcomeRemixGalleryView();
       renderWelcomeRecents();
+      renderRail();
+      if (dom.newProjectModal.classList.contains("open")) {
+        if (!localState.newProjNameEdited) {
+          dom.inpNewProjName.value = getDefaultNewProjectName(
+            localState.newProjEngineId,
+            localState.newProjStarterMode,
+            localState.newProjSkeletonId,
+          );
+        }
+        updateNewProjectLocationUi();
+        renderNewProjectEngineCards();
+      }
+    }
+    dom.selStudioLocale?.addEventListener?.("change", () => {
+      refreshLocaleUi();
     });
     let welcomeImeComposing = false;
     let welcomeImeEnter = false;
@@ -4287,7 +4336,7 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
       card.addEventListener("click", () => {
         const engineId = (card.dataset.quickEngine as "phaser-2d" | "three-3d" | "godot-4" | undefined) ?? "phaser-2d";
         const skeletonId = card.dataset.quickSkeleton ?? "pixel-dash";
-        const name = card.dataset.quickName ?? "Pixel Dash";
+        const name = card.dataset.quickName ?? getDefaultNewProjectName(engineId, "template", skeletonId);
         const remixPrompt = card.dataset.remixPrompt;
         void startZeroKeyQuickStart({ engineId, skeletonId, name, ...(remixPrompt ? { remixPrompt } : {}) });
       });
@@ -4552,6 +4601,25 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
     refreshStorageUsage,
     updateWelcomeTemplateCount,
     renderWelcomeRemixGallery: renderWelcomeRemixGalleryView,
+    refreshLocaleUi: () => {
+      welcomeOriginal.render();
+      syncWelcomeHeroIdeaPlaceholder();
+      updateWelcomeTemplateCount();
+      renderWelcomeRemixGalleryView();
+      renderWelcomeRecents();
+      renderRail();
+      if (dom.newProjectModal.classList.contains("open")) {
+        if (!localState.newProjNameEdited) {
+          dom.inpNewProjName.value = getDefaultNewProjectName(
+            localState.newProjEngineId,
+            localState.newProjStarterMode,
+            localState.newProjSkeletonId,
+          );
+        }
+        updateNewProjectLocationUi();
+        renderNewProjectEngineCards();
+      }
+    },
     renderBlankStageBanner,
     renderProjectsHubGrid,
     renderRail,

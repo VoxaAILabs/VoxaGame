@@ -157,8 +157,8 @@ button:focus-visible { outline: 2px solid var(--mint); outline-offset: 3px; }
   pointer-events: auto;
 }
 .utility button {
-  width: 40px;
-  height: 40px;
+  width: 44px;
+  height: 44px;
   border: 0;
   border-radius: 999px;
   background: var(--glass);
@@ -365,6 +365,20 @@ h1 em { font-style: normal; color: var(--gold); }
   gap: 9px;
   font-size: 13px;
   color: rgba(245, 240, 228, 0.88);
+}
+.menu-features li b {
+  font-weight: 500;
+}
+html[lang="en"] .menu-panel {
+  width: min(414px, calc(100% - 36px));
+}
+html[lang="en"] .menu-panel h1 {
+  font-size: clamp(32px, 3.6vw, 46px);
+  line-height: 1.08;
+  letter-spacing: -0.03em;
+}
+html[lang="en"] .eyebrow {
+  letter-spacing: 0.12em;
 }
 .menu-features li span {
   width: 22px;
@@ -738,7 +752,7 @@ h1 em { font-style: normal; color: var(--gold); }
   .readout-lap strong { font-size: 17px; }
   .readout-time strong { font-size: 14px; }
   .readout-time small { display: none; }
-  .utility button { width: 36px; height: 36px; font-size: 16px; }
+  .utility button { width: 44px; height: 44px; font-size: 16px; }
   .progress { top: max(58px, calc(env(safe-area-inset-top) + 48px)); width: min(200px, 52vw); }
   .panel {
     top: auto;

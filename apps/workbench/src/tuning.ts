@@ -1,9 +1,118 @@
-import type { LockedRule } from "@pressmake/protocol";
+import type { LockedRule, TuningParamSpec } from "@pressmake/protocol";
 import type { WorkbenchAppContext } from "./app-context.js";
 import { rebaseTuningDraft } from "./creator-flow.js";
+import type { I18nKey, I18nParams, WorkbenchLocale } from "./i18n.js";
 import { formatRollbackTiming, measureFirstInteractiveMs } from "./rollback-feedback.js";
 import { formatSpecValue, makeTurnToken } from "./state.js";
 import type { PreviewSessionInfo, StudioProjectSnapshot, TurnExecutionResult } from "./types.js";
+
+/**
+ * Authoritative bilingual labels for every tuning parameter across all 6 flagship templates
+ * and fallback sliders, ensuring 100% pure English in en-US and 100% pure Chinese in zh-CN.
+ */
+export const TEMPLATE_TUNING_SPEC_LABELS: Readonly<
+  Record<string, { readonly zh: string; readonly en: string }>
+> = {
+  // Pixel Dash
+  runSpeed: { zh: "屋檐奔跑速度", en: "Rooftop Run Speed" },
+  jumpVelocity: { zh: "起跳初速度", en: "Jump Velocity" },
+  gravity: { zh: "重力加速度", en: "Gravity" },
+  coyoteMs: { zh: "土狼时间窗口", en: "Coyote Time" },
+  doubleJump: { zh: "启用空中二段跳", en: "Air Double Jump" },
+  // Gatefront Legion
+  forwardSpeed: { zh: "行军推进速度", en: "March Speed" },
+  strafeSpeed: { zh: "左右变道灵敏度", en: "Strafe Sensitivity" },
+  startSquad: { zh: "初始军团人数", en: "Starting Squad" },
+  fireRate: { zh: "齐射火力倍率", en: "Volley Fire Rate" },
+  bossHp: { zh: "终点要塞血量", en: "Boss Fortress HP" },
+  // Reedlight Post
+  paddlePower: { zh: "划桨推力", en: "Paddle Power" },
+  glow: { zh: "水底焦散", en: "Water Caustics" },
+  waves: { zh: "波纹强度", en: "Wave Intensity" },
+  // Alpine Drift
+  carveSpeed: { zh: "滑行速度", en: "Carve Speed" },
+  turnGrip: { zh: "切弯灵敏度", en: "Turn Grip" },
+  jetpackThrust: { zh: "喷气推进力", en: "Jetpack Thrust" },
+  vfxIntensity: { zh: "角色粒子强度", en: "Particle Intensity" },
+  // Unbound Nightline
+  laps: { zh: "比赛圈数", en: "Race Laps" },
+  aiDifficulty: { zh: "对手车强度", en: "Rival Difficulty" },
+  driftAssist: { zh: "弯道漂移辅助", en: "Drift Assist" },
+  nitroPower: { zh: "氮气推进倍率", en: "Nitro Boost Power" },
+  roadWetness: { zh: "雨夜路面湿润度", en: "Wet Road Reflection" },
+  // Shared & fallback sliders
+  reducedMotion: { zh: "减弱镜头震动与闪动", en: "Reduced Motion" },
+  turnRate: { zh: "舵向灵敏度", en: "Turn Rate" },
+  boostMultiplier: { zh: "冲刺倍率", en: "Boost Multiplier" },
+};
+
+const TEMPLATE_TUNING_LABEL_ZH_TO_EN: Readonly<Record<string, string>> = {
+  "屋檐奔跑速度": "Rooftop Run Speed",
+  "起跳初速度": "Jump Velocity",
+  "重力加速度": "Gravity",
+  "土狼时间窗口": "Coyote Time",
+  "启用空中二段跳": "Air Double Jump",
+  "行军推进速度": "March Speed",
+  "左右变道灵敏度": "Strafe Sensitivity",
+  "初始军团人数": "Starting Squad",
+  "齐射火力倍率": "Volley Fire Rate",
+  "终点要塞血量": "Boss Fortress HP",
+  "划桨推力": "Paddle Power",
+  "水底焦散": "Water Caustics",
+  "波纹强度": "Wave Intensity",
+  "滑行速度": "Carve Speed",
+  "切弯灵敏度": "Turn Grip",
+  "喷气推进力": "Jetpack Thrust",
+  "角色粒子强度": "Particle Intensity",
+  "比赛圈数": "Race Laps",
+  "对手车强度": "Rival Difficulty",
+  "弯道漂移辅助": "Drift Assist",
+  "氮气推进倍率": "Nitro Boost Power",
+  "雨夜路面湿润度": "Wet Road Reflection",
+  "减弱镜头震动与闪动": "Reduced Motion",
+  "减弱镜头晃动": "Reduced Motion",
+  "减少镜头抖动": "Reduced Motion",
+  "舵向灵敏度": "Turn Rate",
+  "冲刺倍率": "Boost Multiplier",
+};
+
+export function localizeTuningSpecLabel(
+  spec: Pick<TuningParamSpec, "key" | "label"> & { readonly labelEn?: string | undefined },
+  locale: WorkbenchLocale = "zh-CN",
+): string {
+  const isEn = locale === "en-US";
+  if (isEn) {
+    if (spec.labelEn && spec.labelEn.trim()) return spec.labelEn.trim();
+    const mappedByKey = TEMPLATE_TUNING_SPEC_LABELS[spec.key];
+    if (mappedByKey) return mappedByKey.en;
+    const mappedByZh = TEMPLATE_TUNING_LABEL_ZH_TO_EN[spec.label.trim()];
+    if (mappedByZh) return mappedByZh;
+    return spec.label;
+  }
+  const hasCjk = /[\u4e00-\u9fff]/.test(spec.label);
+  if (!hasCjk) {
+    const mappedByKey = TEMPLATE_TUNING_SPEC_LABELS[spec.key];
+    if (mappedByKey) return mappedByKey.zh;
+  }
+  return spec.label;
+}
+
+export function localizeTuningCategoryLabel(
+  category: TuningParamSpec["category"],
+  locale: WorkbenchLocale = "zh-CN",
+): string {
+  const isEn = locale === "en-US";
+  switch (category) {
+    case "feel":
+      return isEn ? "Feel" : "手感";
+    case "difficulty":
+      return isEn ? "Difficulty" : "难度";
+    case "presentation":
+      return isEn ? "Presentation" : "画面";
+    case "accessibility":
+      return isEn ? "Accessibility" : "无障碍";
+  }
+}
 
 export interface SaveTuningReceipt {
   readonly status:
@@ -27,12 +136,46 @@ export interface SaveTuningReceipt {
 type TuningPanelContext = Pick<WorkbenchAppContext,
   "assets" | "desktop" | "dom" | "preview" | "projects" | "revisions" | "shell" | "stage"
   | "state" | "stream" | "turns" | "uiMode"
-> & Partial<Pick<WorkbenchAppContext, "creatorSession">>;
+> & Partial<Pick<WorkbenchAppContext, "creatorSession" | "settings">>;
 
 const TUNING_FLOATING_STORAGE_KEY = "pressmake.tuningFloatingMode";
 
 export function createTuningPanel(context: TuningPanelContext) {
   const { dom, desktop, stage, shell, state } = context;
+
+  const currentLocale = (): WorkbenchLocale => context.settings?.getLocale?.() ?? "zh-CN";
+  const t = (key: I18nKey, params?: I18nParams): string => {
+    if (context.settings?.t) return context.settings.t(key, params);
+    const isEn = currentLocale() === "en-US";
+    const fallbacks: Partial<Record<I18nKey, { zh: string; en: string }>> = {
+      "tuning.reset": { zh: "还原", en: "Reset" },
+      "tuning.saveParams": { zh: "保存参数", en: "Save Tuning" },
+      "tuning.saveAsVersion": { zh: `保存为 v${params?.version ?? ""}`, en: `Save as v${params?.version ?? ""}` },
+      "tuning.floatToggle": { zh: "边玩边调", en: "Play & Tune" },
+      "tuning.fullPageToggle": { zh: "全页显示", en: "Full View" },
+      "tuning.abFullPage": { zh: "A/B 对比全页", en: "A/B Full View" },
+      "tuning.floatToggleTitle": { zh: "开启边玩边调视图，在实时试玩画面右侧直接拖动手感滑条", en: "Open Play & Tune drawer beside the live game canvas" },
+      "tuning.fullPageToggleTitle": { zh: "当前为边玩边调视图，点击切换为全屏参数视图", en: "Play & Tune active — click to switch to full-page tuning view" },
+      "tuning.abFullPageTitle": { zh: "A/B 版本对比期间参数为只读，已自动切换为全页参数视图", en: "Parameters are read-only during A/B comparison" },
+      "tuning.closeFloatAria": { zh: "关闭实时调手感", en: "Close live tuning drawer" },
+      "tuning.footHintAb": { zh: "版本对比中：已锁定参数与视口，退出对比后恢复编辑", en: "A/B compare active: parameters and viewport are locked until you exit compare" },
+      "tuning.footHintAbSub": { zh: "版本对比中：已锁定参数，退出对比后恢复编辑", en: "A/B compare active: parameters are locked until you exit compare" },
+      "tuning.footHintAiPending": { zh: `试玩 v${params?.version ?? ""} 后可继续调参`, en: `Play v${params?.version ?? ""} before tuning further` },
+      "tuning.footHintSyncPending": { zh: "工作区同步尚未完成，重新打开项目即可自动恢复", en: "Workspace sync is pending — reopen the project to recover automatically" },
+      "tuning.footHintLive": { zh: "拖动即时热调，满意后保存为新版本", en: "Drag to tune live, then save as a new version" },
+      "tuning.footHintOffline": { zh: "当前版本暂不支持热调，修改后点保存生成新版本", en: "Live hot-tuning is unavailable on this build — save to build a new version" },
+      "tuning.quickEmpty": { zh: "暂无可调参数 · 对话生成或修改玩法后，这里会自动出现实时手感滑条", en: "No tunable parameters yet — ask AI to expose speed, difficulty, or physics sliders" },
+      "tuning.panelEmptyProject": { zh: "当前版本暂未暴露可调参数，可直接在左侧对话让 AI 为角色速度、难度或物理手感添加滑条。", en: "This version does not expose tuning parameters yet. Ask AI in chat to add sliders for speed, difficulty, or feel." },
+      "tuning.panelEmptyNoProject": { zh: "打开或创建项目后即可热调全部手感与关卡参数。", en: "Open or create a project to live-tune gameplay feel and level parameters." },
+      "tuning.guardrailsEmpty": { zh: "当前没有钉选护栏，AI 可自由改写玩法与画面。", en: "No pinned guardrails yet — AI can freely iterate on mechanics and visuals." },
+      "tuning.guardrailUnpin": { zh: "解除", en: "Unpin" },
+      "tuning.toastFloatingOn": { zh: "已开启「边玩边调」悬浮抽屉", en: "Switched to Play & Tune drawer" },
+      "tuning.toastFullPage": { zh: "已切换为全屏手感参数视图", en: "Switched to full-page tuning view" },
+      "tuning.toastRestored": { zh: "已还原至最近保存的已验证参数", en: "Restored to last saved verified parameters" },
+    };
+    const entry = fallbacks[key];
+    return entry ? (isEn ? entry.en : entry.zh) : key;
+  };
 
   let userOpenedAdvDetails = false;
   let syncingAdvDetails = false;
@@ -76,22 +219,22 @@ export function createTuningPanel(context: TuningPanelContext) {
     const bridgeMode = stage.getBridgeMode();
     const subEl = document.querySelector<HTMLElement>("#view-tuning .tuning-full-only-sub");
     if (inAb) {
-      dom.tuningFootHint.textContent = "版本对比中：已锁定参数与视口，退出对比后恢复编辑";
-      if (subEl) subEl.textContent = "版本对比中：已锁定参数，退出对比后恢复编辑";
+      dom.tuningFootHint.textContent = t("tuning.footHintAb");
+      if (subEl) subEl.textContent = t("tuning.footHintAbSub");
     } else if (stageState.aiPreviewPending) {
-      const hint = `试玩 v${snap?.pointers.previewRev} 后可继续调参`;
+      const hint = t("tuning.footHintAiPending", { version: snap?.pointers.previewRev ?? "" });
       dom.tuningFootHint.textContent = hint;
       if (subEl) subEl.textContent = hint;
     } else if (syncPending) {
-      const hint = "工作区同步尚未完成，重新打开项目即可自动恢复";
+      const hint = t("tuning.footHintSyncPending");
       dom.tuningFootHint.textContent = hint;
       if (subEl) subEl.textContent = hint;
     } else if (bridgeMode === "connected") {
-      const hint = "拖动即时热调，满意后保存为新版本";
+      const hint = t("tuning.footHintLive");
       dom.tuningFootHint.textContent = hint;
       if (subEl) subEl.textContent = hint;
     } else {
-      const hint = "当前版本暂不支持热调，修改后点保存生成新版本";
+      const hint = t("tuning.footHintOffline");
       dom.tuningFootHint.textContent = hint;
       if (subEl) subEl.textContent = hint;
     }
@@ -168,17 +311,21 @@ export function createTuningPanel(context: TuningPanelContext) {
     if (btnToggle) {
       btnToggle.disabled = inAbCompare;
       btnToggle.classList.toggle("active", floatingEnabled && !inAbCompare);
-      btnToggle.textContent = inAbCompare ? "A/B 对比全页" : floatingEnabled ? "全页显示" : "边玩边调";
-      btnToggle.title = inAbCompare
-        ? "A/B 版本对比期间参数为只读，已自动切换为全页参数视图"
+      btnToggle.textContent = inAbCompare
+        ? t("tuning.abFullPage")
         : floatingEnabled
-          ? "当前为边玩边调视图，点击切换为全屏参数视图"
-          : "开启边玩边调视图，在实时试玩画面右侧直接拖动手感滑条";
+          ? t("tuning.fullPageToggle")
+          : t("tuning.floatToggle");
+      btnToggle.title = inAbCompare
+        ? t("tuning.abFullPageTitle")
+        : floatingEnabled
+          ? t("tuning.fullPageToggleTitle")
+          : t("tuning.floatToggleTitle");
     }
     if (btnClose) {
       btnClose.classList.toggle("hidden", !activeFloating);
       btnClose.textContent = "×";
-      btnClose.setAttribute("aria-label", "关闭实时调手感");
+      btnClose.setAttribute("aria-label", t("tuning.closeFloatAria"));
     }
     const advDetails = document.getElementById("tuning-adv-details") as HTMLDetailsElement | null;
     if (advDetails && activeFloating && !userOpenedAdvDetails && advDetails.dataset.userOpened !== "true" && advDetails.open) {
@@ -188,12 +335,14 @@ export function createTuningPanel(context: TuningPanelContext) {
     }
     const tuningTabBtn = dom.stageTabs.querySelector<HTMLButtonElement>('[data-tab="tuning"]');
     tuningTabBtn?.classList.toggle("has-draft", !inAbCompare && tuningState.dirtyKeys.size > 0);
-    dom.btnFullReset.textContent = "还原";
+    dom.btnFullReset.textContent = t("tuning.reset");
     syncTuningBridgeHints();
     const curSaveText = dom.btnFullSave.textContent?.trim() ?? "";
-    if (!curSaveText || curSaveText === "保存参数" || curSaveText === "保存版本") {
+    if (!curSaveText || curSaveText === "保存参数" || curSaveText === "保存版本" || curSaveText === "Save Tuning" || curSaveText === "Save Version") {
       const nextRevNum = Math.max(0, ...(projectState.snapshot?.revisions.map((r) => r.revision) ?? [])) + 1;
-      dom.btnFullSave.textContent = !inAbCompare && tuningState.dirtyKeys.size > 0 ? `保存为 v${nextRevNum}` : "保存参数";
+      dom.btnFullSave.textContent = !inAbCompare && tuningState.dirtyKeys.size > 0
+        ? t("tuning.saveAsVersion", { version: nextRevNum })
+        : t("tuning.saveParams");
     }
   }
 
@@ -267,14 +416,20 @@ export function createTuningPanel(context: TuningPanelContext) {
   ];
 
   function getQuickSliderSpecs(): QuickSliderDescriptor[] {
-    if (!projectState.snapshot) return [...FALLBACK_QUICK_SPECS];
+    const locale = currentLocale();
+    if (!projectState.snapshot) {
+      return FALLBACK_QUICK_SPECS.map((s) => ({
+        ...s,
+        label: localizeTuningSpecLabel(s, locale),
+      }));
+    }
     const specs = projectState.snapshot.config?.specs ?? [];
     const numeric = specs
       .filter((s): s is Extract<typeof s, { type: "number" }> => s.type === "number")
       .slice(0, 3)
       .map((s) => ({
         key: s.key,
-        label: s.label,
+        label: localizeTuningSpecLabel(s, locale),
         min: s.min,
         max: s.max,
         step: s.step,
@@ -282,23 +437,30 @@ export function createTuningPanel(context: TuningPanelContext) {
         ...(s.unit ? { unit: s.unit } : {}),
       }));
     if (numeric.length > 0) return numeric;
-    return projectState.snapshot.config ? [] : [...FALLBACK_QUICK_SPECS];
+    return projectState.snapshot.config
+      ? []
+      : FALLBACK_QUICK_SPECS.map((s) => ({
+          ...s,
+          label: localizeTuningSpecLabel(s, locale),
+        }));
   }
 
   function renderQuickSliders(disabled: boolean): void {
+    const locale = currentLocale();
     const descriptors = getQuickSliderSpecs();
     if (descriptors.length === 0) {
-      if (dom.quickSliders.dataset.sig !== "__empty__") {
-        dom.quickSliders.dataset.sig = "__empty__";
+      const emptySig = `__empty__:${locale}`;
+      if (dom.quickSliders.dataset.sig !== emptySig) {
+        dom.quickSliders.dataset.sig = emptySig;
         dom.quickSliders.innerHTML = "";
         const empty = document.createElement("span");
         empty.className = "quick-sliders-empty";
-        empty.textContent = "暂无可调参数 · 对话生成或修改玩法后，这里会自动出现实时手感滑条";
+        empty.textContent = t("tuning.quickEmpty");
         dom.quickSliders.appendChild(empty);
       }
       return;
     }
-    const signature = JSON.stringify(descriptors.map((d) => [d.key, d.label, d.unit ?? "", d.min, d.max, d.step]));
+    const signature = JSON.stringify([locale, ...descriptors.map((d) => [d.key, d.label, d.unit ?? "", d.min, d.max, d.step])]);
     if (dom.quickSliders.dataset.sig !== signature) {
       dom.quickSliders.dataset.sig = signature;
       dom.quickSliders.innerHTML = "";
@@ -320,7 +482,7 @@ export function createTuningPanel(context: TuningPanelContext) {
         valSpan.id = `quick-${d.key}-val`;
         input.addEventListener("input", () => {
           const nextVal = Number(input.value);
-          valSpan.textContent = formatSpecValue(nextVal, d.unit);
+          valSpan.textContent = formatSpecValue(nextVal, d.unit, currentLocale());
           void handleLiveParamChange(d.key, nextVal, getSliderCoalesceKey(d.key));
         });
         input.addEventListener("change", () => clearSliderCoalesceKey(d.key));
@@ -339,7 +501,7 @@ export function createTuningPanel(context: TuningPanelContext) {
         input.value = String(curVal);
       }
       if (valSpan) {
-        valSpan.textContent = formatSpecValue(curVal, d.unit);
+        valSpan.textContent = formatSpecValue(curVal, d.unit, locale);
       }
     }
   }
@@ -367,7 +529,7 @@ export function createTuningPanel(context: TuningPanelContext) {
     if (rules.length === 0) {
       const empty = document.createElement("div");
       empty.className = "agent-muted";
-      empty.textContent = "当前没有钉选护栏，AI 可自由改写玩法与画面。";
+      empty.textContent = t("tuning.guardrailsEmpty");
       dom.guardrailsList.appendChild(empty);
       return;
     }
@@ -379,7 +541,7 @@ export function createTuningPanel(context: TuningPanelContext) {
       text.textContent = `${rule.statement}`;
       const unpinBtn = document.createElement("button");
       unpinBtn.className = "text-link";
-      unpinBtn.textContent = "解除";
+      unpinBtn.textContent = t("tuning.guardrailUnpin");
       unpinBtn.disabled = !canMutate;
       unpinBtn.addEventListener("click", () => {
         const remaining = rules.filter((r) => r.id !== rule.id);
@@ -394,6 +556,7 @@ export function createTuningPanel(context: TuningPanelContext) {
     const focused = document.activeElement;
     if (focused instanceof HTMLInputElement && focused.type === "range" &&
         dom.fullTuneList.contains(focused)) return;
+    const locale = currentLocale();
     syncFloatingTuningLayout();
     dom.fullTuneList.innerHTML = "";
     const specs = projectState.snapshot?.config?.specs ?? [];
@@ -401,8 +564,8 @@ export function createTuningPanel(context: TuningPanelContext) {
       const p = document.createElement("p");
       p.className = "agent-muted";
       p.textContent = projectState.snapshot
-        ? "当前版本暂未暴露可调参数，可直接在左侧对话让 AI 为角色速度、难度或物理手感添加滑条。"
-        : "打开或创建项目后即可热调全部手感与关卡参数。";
+        ? t("tuning.panelEmptyProject")
+        : t("tuning.panelEmptyNoProject");
       dom.fullTuneList.appendChild(p);
       renderGuardrailsSection();
       return;
@@ -421,10 +584,10 @@ export function createTuningPanel(context: TuningPanelContext) {
       row.className = "tune-row";
 
       const label = document.createElement("span");
-      label.textContent = spec.label;
+      label.textContent = localizeTuningSpecLabel(spec, locale);
       const valSpan = document.createElement("span");
       const curVal = getEffectiveValue(spec.key, spec.defaultValue);
-      valSpan.textContent = formatSpecValue(curVal, spec.type === "number" ? spec.unit : undefined);
+      valSpan.textContent = formatSpecValue(curVal, spec.type === "number" ? spec.unit : undefined, locale);
 
       row.append(label, valSpan);
       item.appendChild(row);
@@ -435,7 +598,7 @@ export function createTuningPanel(context: TuningPanelContext) {
         check.checked = Boolean(curVal);
         check.disabled = disabled;
         check.addEventListener("change", () => {
-          valSpan.textContent = formatSpecValue(check.checked);
+          valSpan.textContent = formatSpecValue(check.checked, undefined, currentLocale());
           void handleLiveParamChange(spec.key, check.checked);
         });
         item.appendChild(check);
@@ -460,7 +623,7 @@ export function createTuningPanel(context: TuningPanelContext) {
         slider.addEventListener("input", () => {
           const nextNum = Number(slider.value);
           setSliderFill(nextNum);
-          valSpan.textContent = formatSpecValue(nextNum, spec.unit);
+          valSpan.textContent = formatSpecValue(nextNum, spec.unit, currentLocale());
           void handleLiveParamChange(spec.key, nextNum, getSliderCoalesceKey(spec.key));
         });
         slider.addEventListener("change", () => clearSliderCoalesceKey(spec.key));
@@ -496,6 +659,7 @@ export function createTuningPanel(context: TuningPanelContext) {
         valNode.textContent = formatSpecValue(
           value,
           spec && spec.type === "number" ? spec.unit : undefined,
+          currentLocale(),
         );
       }
     }
@@ -547,7 +711,7 @@ export function createTuningPanel(context: TuningPanelContext) {
     if (!stage.getCurrentPreview()?.candidateId && stage.getBridgeMode() === "connected" && projectState.snapshot?.config) {
       await stage.bridge.tune(projectState.snapshot.config.values);
     }
-    shell.showToast("已还原至最近保存的已验证参数");
+    shell.showToast(t("tuning.toastRestored"));
   }
 
   async function handleSaveTuning(): Promise<SaveTuningReceipt> {
@@ -969,7 +1133,7 @@ export function createTuningPanel(context: TuningPanelContext) {
         // Ignore storage errors.
       }
       syncFloatingTuningLayout();
-      shell.showToast(next ? "已开启「边玩边调」悬浮抽屉" : "已切换为全屏手感参数视图", 2000);
+      shell.showToast(next ? t("tuning.toastFloatingOn") : t("tuning.toastFullPage"), 2000);
     });
     document.getElementById("btn-tuning-float-close")?.addEventListener("click", () => {
       shell.setActiveTab("game");

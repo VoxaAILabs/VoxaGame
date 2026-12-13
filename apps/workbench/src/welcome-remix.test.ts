@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { resolveDisplayedProjectName } from "./template-catalog.js";
+import { TEMPLATE_TUNING_SPEC_LABELS, localizeTuningSpecLabel } from "./tuning.js";
 import {
   buildWelcomeRemixCards,
   countSelectableTemplates,
@@ -294,5 +296,55 @@ describe("Welcome Remix-First Playable Gallery", () => {
       "2D · 横版跳跃",
       "2D · 9:16 战团战役",
     ]);
+
+    const zhTitles = zhContainer
+      .findAll((n) => n.tagName === "ARTICLE")
+      .map((article) => article.querySelector(".welcome-remix-title")?.textContent ?? "");
+    expect(zhTitles).toEqual([
+      "苇灯邮航",
+      "午夜赛线",
+      "玩具仓库夜赛",
+      "极雪御行",
+      "像素跃迁",
+      "星门战团",
+    ]);
+    const zhQuickNames = zhContainer
+      .findAll((n) => n.dataset.remixAction === "play")
+      .map((btn) => btn.dataset.quickName);
+    expect(zhQuickNames).toEqual(zhTitles);
+
+    const enCards = buildWelcomeRemixCards({ godotEnabled: false, filter: "all", maxFeaturedAll: 10, locale: "en-US" });
+    for (const card of enCards) {
+      expect(card.remixPrompt).not.toMatch(/[\u4e00-\u9fff]/);
+    }
+    const enQuickNames = enContainer
+      .findAll((n) => n.dataset.remixAction === "play")
+      .map((btn) => btn.dataset.quickName);
+    expect(enQuickNames).toEqual([
+      "Reedlight Post",
+      "Unbound Nightline",
+      "Toy Warehouse Night Race",
+      "Alpine Drift",
+      "Pixel Dash",
+      "Gatefront Legion",
+    ]);
+  });
+
+  it("localizes default template project names in topbar/cards while strictly preserving custom names and translating all 6 templates' tuning labels", () => {
+    expect(resolveDisplayedProjectName({ name: "Alpine Drift", skeletonId: "alpine-drift" }, "zh-CN")).toBe("极雪御行");
+    expect(resolveDisplayedProjectName({ name: "极雪御行", skeletonId: "alpine-drift" }, "en-US")).toBe("Alpine Drift");
+    expect(resolveDisplayedProjectName({ name: "霓虹雨夜", skeletonId: "unbound-nightline" }, "zh-CN")).toBe("午夜赛线");
+    expect(resolveDisplayedProjectName({ name: "午夜赛线", skeletonId: "unbound-nightline" }, "en-US")).toBe("Unbound Nightline");
+    expect(resolveDisplayedProjectName({ name: "My Custom Ski Run", skeletonId: "alpine-drift" }, "zh-CN")).toBe("My Custom Ski Run");
+    expect(resolveDisplayedProjectName({ name: "我的极雪二创", skeletonId: "alpine-drift" }, "en-US")).toBe("我的极雪二创");
+
+    for (const [key, pair] of Object.entries(TEMPLATE_TUNING_SPEC_LABELS)) {
+      const enLabel = localizeTuningSpecLabel({ key, label: pair.zh }, "en-US");
+      expect(enLabel).toBe(pair.en);
+      expect(enLabel).not.toMatch(/[\u4e00-\u9fff]/);
+      const zhLabel = localizeTuningSpecLabel({ key, label: pair.en }, "zh-CN");
+      expect(zhLabel).toBe(pair.zh);
+      expect(zhLabel).toMatch(/[\u4e00-\u9fff]/);
+    }
   });
 });

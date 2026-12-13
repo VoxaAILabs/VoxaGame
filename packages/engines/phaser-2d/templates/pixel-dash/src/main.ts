@@ -2,6 +2,12 @@ import Phaser from "phaser";
 import assetsManifest from "./assets.manifest.json";
 import configFile from "./config.json";
 import { DashAudio } from "./game/audio.js";
+import {
+  detectGameLocale,
+  getPixelDashCopy,
+  subscribeLocaleChanges,
+  type GameLocale,
+} from "./game/i18n.js";
 import { PixelDashScene, type PixelDashAssetUrls } from "./game/phaserScene.js";
 import { initDormantPreviewBridge, type TuningSpecLike } from "./game/previewBridge.js";
 import {
@@ -137,6 +143,58 @@ const endCoinsEl = document.getElementById("end-coins")!;
 const endDeathsEl = document.getElementById("end-deaths")!;
 const endStatsEl = document.getElementById("end-stats")!;
 
+let locale: GameLocale = detectGameLocale();
+let copy = getPixelDashCopy(locale);
+
+function applyStaticLocaleChrome(): void {
+  document.documentElement.lang = locale;
+  document.title = copy.docTitle;
+  shellEl.setAttribute("data-locale", locale);
+  document.getElementById("phaser-root")?.setAttribute("aria-label", copy.canvasAria);
+  menuEl.setAttribute("aria-label", copy.menuAria);
+  const setText = (id: string, text: string) => {
+    const node = document.getElementById(id);
+    if (node) node.textContent = text;
+  };
+  setText("menu-eyebrow", copy.menuEyebrow);
+  setText("menu-title", copy.menuTitle);
+  setText("menu-lead", copy.menuLead);
+  setText("btn-start-label", copy.startCta);
+  setText("hint-move-label", copy.hintMove);
+  setText("hint-jump-key", copy.hintJumpKey);
+  setText("hint-jump-label", copy.hintJump);
+  setText("hint-dash-label", copy.hintDash);
+  setText("hint-restart-label", copy.hintRestart);
+  hudEl.setAttribute("aria-label", copy.hudAria);
+  document.getElementById("hud-stars")?.setAttribute("aria-label", copy.starsAria);
+  timerEl.setAttribute("aria-label", copy.timerAria);
+  document.getElementById("hud-hull")?.setAttribute("aria-label", copy.hullAria);
+  document.getElementById("hud-dash")?.setAttribute("aria-label", copy.dashAria);
+  setText("hud-dash-label", copy.dashLabel);
+  muteBtnEl.title = copy.muteTitle;
+  muteBtnEl.setAttribute("aria-label", copy.muteAria);
+  const hudRestartBtn = document.getElementById("btn-hud-restart");
+  if (hudRestartBtn) {
+    hudRestartBtn.title = copy.restartTitle;
+    hudRestartBtn.setAttribute("aria-label", copy.restartAria);
+  }
+  upgradeEl.setAttribute("aria-label", copy.upgradeAria);
+  setText("upgrade-eyebrow", copy.upgradeEyebrow);
+  setText("upgrade-title", copy.upgradeTitle);
+  endEl.setAttribute("aria-label", copy.endAria);
+  setText("end-lbl-time", copy.metricTime);
+  setText("end-lbl-coins", copy.metricCoins);
+  setText("end-lbl-deaths", copy.metricDeaths);
+  setText("btn-restart-label", copy.restartCta);
+  touchHintEl.textContent = copy.touchHint;
+  document.getElementById("touch-left")?.setAttribute("aria-label", copy.touchLeftAria);
+  document.getElementById("touch-right")?.setAttribute("aria-label", copy.touchRightAria);
+  document.getElementById("touch-dash")?.setAttribute("aria-label", copy.touchDashLabel);
+  setText("touch-dash-label", copy.touchDashLabel);
+  document.getElementById("touch-boost")?.setAttribute("aria-label", copy.touchJumpLabel);
+  setText("touch-jump-label", copy.touchJumpLabel);
+}
+
 let toastTimer: number | undefined;
 function showToast(msg: string): void {
   toastEl.textContent = msg;
@@ -207,7 +265,7 @@ function syncUI(): void {
   timerEl.textContent = formatSpeedrunTime(s.speedrunMs);
 
   if (s.combo > 1) {
-    comboEl.textContent = `×${s.combo} CHAIN`;
+    comboEl.textContent = copy.comboText(s.combo);
     comboEl.hidden = false;
   } else {
     comboEl.hidden = true;
@@ -220,37 +278,38 @@ function syncUI(): void {
 
   if (s.phase === "cleared") {
     const grade = s.grade ?? "B";
-    endEyebrowEl.textContent = "PORTAL BREACHED // SPEEDRUN CLEAR";
-    endTitleEl.textContent = "冲破霓虹传送门";
+    endEyebrowEl.textContent = copy.clearedEyebrow;
+    endTitleEl.textContent = copy.clearedTitle;
     endGradeEl.textContent = grade;
     endGradeEl.dataset.grade = grade;
     endTimeEl.textContent = formatSpeedrunTime(s.speedrunMs);
     endCoinsEl.textContent = `${s.lanternsCollected} / ${s.totalLanterns}`;
     endDeathsEl.textContent = String(s.deaths);
-    endStatsEl.textContent = `最终得分 ${s.score} · 评级 ${grade} 级 — 按 R 立即刷新个人速通纪录。`;
+    endStatsEl.textContent = copy.clearedStats(s.score, grade);
   } else if (s.phase === "failed") {
-    endEyebrowEl.textContent = "SIGNAL LOST // RETRY";
-    endTitleEl.textContent = "护盾耗尽 · 连接中断";
+    endEyebrowEl.textContent = copy.failedEyebrow;
+    endTitleEl.textContent = copy.failedTitle;
     endGradeEl.textContent = "F";
     endGradeEl.dataset.grade = "F";
     endTimeEl.textContent = formatSpeedrunTime(s.speedrunMs);
     endCoinsEl.textContent = `${s.lanternsCollected} / ${s.totalLanterns}`;
     endDeathsEl.textContent = String(s.deaths);
-    endStatsEl.textContent = `本局得分 ${s.score} · 收集 ${s.lanternsCollected}/${s.totalLanterns} 枚星光，调整冲刺节奏再冲一局。`;
+    endStatsEl.textContent = copy.failedStats(s.score, s.lanternsCollected, s.totalLanterns);
   }
 }
 
 function renderUpgradeChoices(): void {
   upgradeListEl.innerHTML = "";
   for (const up of DASH_UPGRADES) {
+    const localized = copy.upgrades[up.id];
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = "upgrade-btn";
     btn.dataset.upgradeId = up.id;
     const title = document.createElement("strong");
-    title.textContent = up.title;
+    title.textContent = localized?.title ?? up.title;
     const desc = document.createElement("span");
-    desc.textContent = up.desc;
+    desc.textContent = localized?.desc ?? up.desc;
     btn.append(title, desc);
     btn.addEventListener("click", () => {
       audio.unlock();
@@ -260,10 +319,30 @@ function renderUpgradeChoices(): void {
   }
 }
 
+function resolveEventToast(ev: SimEvent): string | undefined {
+  if (ev.event === "game_start") return undefined;
+  if (ev.event === "game_restart") return copy.toastRestart;
+  if (ev.event === "upgrade_offered") return copy.toastUpgradeOffered;
+  if (ev.event === "upgrade_selected") {
+    const lastId = sim.state.activeUpgradeIds[sim.state.activeUpgradeIds.length - 1];
+    const localized = lastId ? copy.upgrades[lastId] : undefined;
+    const fallbackTitle = DASH_UPGRADES.find((u) => u.id === lastId)?.title ?? "";
+    return copy.toastUpgradeSelected(localized?.title ?? fallbackTitle);
+  }
+  if (ev.cue === "crystal") return copy.toastCrystal;
+  if (ev.cue === "checkpoint") return copy.toastCheckpoint;
+  if (ev.event === "hazard_hit") {
+    return ev.message?.includes("深渊") ? copy.toastHazardFall : copy.toastHazardTrap;
+  }
+  if (ev.event === "run_clear") return copy.toastPortalClear(sim.state.grade ?? "B");
+  return locale === "zh-CN" ? ev.message : undefined;
+}
+
 function handleEvents(events: SimEvent[]): void {
   for (const ev of events) {
     audio.playEvent(ev);
-    if (ev.message && ev.event !== "game_start") showToast(ev.message);
+    const toastMsg = resolveEventToast(ev);
+    if (toastMsg) showToast(toastMsg);
     if (ev.event === "upgrade_offered") renderUpgradeChoices();
   }
   syncUI();
@@ -274,7 +353,21 @@ const phaserScene = new PixelDashScene(
   readInputs,
   handleEvents,
   sceneAssetUrls,
+  locale,
 );
+
+function applyLocale(nextLocale: GameLocale): void {
+  locale = nextLocale;
+  copy = getPixelDashCopy(locale);
+  phaserScene.setLocale(locale);
+  applyStaticLocaleChrome();
+  if (sim.state.phase === "upgrade") {
+    renderUpgradeChoices();
+  }
+  syncUI();
+}
+applyLocale(locale);
+subscribeLocaleChanges(applyLocale);
 
 if (backdropSlot) {
   menuEl.dataset.backdropHash = backdropSlot.adoptedHash;

@@ -3,27 +3,27 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-  <title>Gatefront Legion · 星门战团</title>
+  <title>星门战团</title>
   <link rel="icon" href="data:," />
   <link rel="stylesheet" href="./assets/style.css" />
 </head>
 <body>
   <main id="game-shell" class="game-shell" data-phase="menu">
-    <div id="phaser-root" class="phaser-root" aria-label="Gatefront Legion 9:16 game canvas"></div>
+    <div id="phaser-root" class="phaser-root" aria-label="星门战团 9:16 游戏画布"></div>
 
     <!-- Subtle atmospheric scrims for crisp frameless legibility (zero boxes!) -->
     <div id="scrim-top" class="gr-scrim-top" data-pm-decorative="true" aria-hidden="true" hidden></div>
     <div id="scrim-bottom" class="gr-scrim-bottom" data-pm-decorative="true" aria-hidden="true" hidden></div>
 
     <!-- Editorial Title Overlay (live obsidian skybridge visible right through center!) -->
-    <section id="overlay-menu" class="overlay overlay-menu" aria-label="Start Menu">
+    <section id="overlay-menu" class="overlay overlay-menu" aria-label="开始菜单">
       <div class="title-header">
-        <div id="menu-eyebrow" class="eyebrow">GATEFRONT LEGION · SKYBRIDGE CAMPAIGN</div>
+        <div id="menu-eyebrow" class="eyebrow">天桥防线 · 三幕战团战役</div>
         <h1 id="menu-title" class="game-title">星门战团</h1>
         <p id="menu-lead" class="game-lead">滑屏统御瓷甲战团 · 射击养门进化 · 三大战术技能破阵</p>
       </div>
       <div class="title-footer">
-        <div id="stage-selector" class="gr-stage-selector" role="group" aria-label="Campaign Stages"></div>
+        <div id="stage-selector" class="gr-stage-selector" role="group" aria-label="战役关卡选择"></div>
         <button
           id="btn-start"
           type="button"
@@ -47,8 +47,8 @@
             <span id="hud-squad" class="gr-squad-num">6</span>
           </div>
           <div class="gr-sub-row">
-            <span id="hud-score" class="gr-pts">0 PTS</span>
-            <span id="hud-weapon" class="gr-tier">T1</span>
+            <span id="hud-score" class="gr-pts">0 分</span>
+            <span id="hud-weapon" class="gr-tier">1阶</span>
           </div>
           <div id="hud-upgrades" class="gr-upgrade-strip" aria-label="Active Field Upgrades"></div>
         </div>
@@ -89,8 +89,8 @@
 
       <!-- Frameless Center Stage Header + Boss 5px Vitality Bar (120ms delayed white trail!) -->
       <div class="gr-boss-hud" data-pm-hud="progress">
-        <span id="hud-stage" class="gr-stage-label">STAGE 1/3 · 云海前哨</span>
-        <span id="hud-boss-label" class="gr-boss-label" hidden>BRASS SENTINEL</span>
+        <span id="hud-stage" class="gr-stage-label">第 1/3 关 · 云海前哨</span>
+        <span id="hud-boss-label" class="gr-boss-label" hidden>黄铜守卫</span>
         <div id="hud-boss-track" class="gr-hp-track" hidden>
           <div id="hud-boss-trail" class="gr-hp-trail"></div>
           <div id="hud-boss-fill" class="gr-hp-fill"></div>
@@ -211,7 +211,7 @@
     <section id="overlay-end" class="overlay overlay-center" role="dialog" aria-modal="true" aria-label="Run Summary" hidden>
       <div class="modal-card">
         <img id="end-crest" class="gr-end-crest" src="./assets/upgrade-crest.png" alt="" aria-hidden="true" />
-        <div id="end-eyebrow" class="eyebrow">CITADEL CONQUERED</div>
+        <div id="end-eyebrow" class="eyebrow">黑曜要塞告破 · 战役凯旋</div>
         <h2 id="end-title">黑曜王座已攻破！</h2>
         <div class="end-grid">
           <div class="end-tile">
