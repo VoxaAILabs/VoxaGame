@@ -269,6 +269,180 @@ const safeSimplifier = {
   },
 };
 
+const ATTRIBUTE_SIMPLIFY_NORMAL_WEIGHT = 0.6;
+const ATTRIBUTE_SIMPLIFY_TEXCOORD_WEIGHT = 0.5;
+
+function readAccessorAsFloat32(accessor: Accessor, elemSize: number): Float32Array {
+  const arr = accessor.getArray();
+  const count = accessor.getCount();
+  if (arr instanceof Float32Array && !accessor.getNormalized() && arr.length === count * elemSize) {
+    return arr;
+  }
+  const out = new Float32Array(count * elemSize);
+  const tmp = new Array<number>(elemSize).fill(0);
+  for (let i = 0; i < count; i++) {
+    accessor.getElement(i, tmp);
+    const off = i * elemSize;
+    for (let c = 0; c < elemSize; c++) out[off + c] = tmp[c]!;
+  }
+  return out;
+}
+
+function compactPrimitiveVertices(doc: Document, prim: Primitive, nextIndices: Uint32Array): void {
+  const posAttr = prim.getAttribute("POSITION");
+  if (!posAttr) return;
+  const oldVertexCount = posAttr.getCount();
+  const remap = new Int32Array(oldVertexCount).fill(-1);
+  const usedVertices: number[] = [];
+  const remappedIndices = new Uint32Array(nextIndices.length);
+
+  for (let i = 0; i < nextIndices.length; i++) {
+    const oldV = nextIndices[i]!;
+    let newV = remap[oldV]!;
+    if (newV === -1) {
+      newV = usedVertices.length;
+      remap[oldV] = newV;
+      usedVertices.push(oldV);
+    }
+    remappedIndices[i] = newV;
+  }
+
+  const newVertexCount = usedVertices.length;
+  const defaultBuffer = doc.getRoot().listBuffers()[0] ?? doc.createBuffer();
+  const oldIndices = prim.getIndices();
+  const idxBuffer = oldIndices?.getBuffer() ?? defaultBuffer;
+  const typedIdx = newVertexCount <= 65_534 ? new Uint16Array(remappedIndices) : remappedIndices;
+  const nextIdxAcc = doc.createAccessor().setType("SCALAR").setArray(typedIdx).setBuffer(idxBuffer);
+  prim.setIndices(nextIdxAcc);
+  if (oldIndices && oldIndices.listParents().length === 1) oldIndices.dispose();
+
+  if (newVertexCount === oldVertexCount) return;
+
+  for (const semantic of prim.listSemantics()) {
+    const srcAttr = prim.getAttribute(semantic);
+    if (!srcAttr) continue;
+    const srcArr = srcAttr.getArray();
+    if (!srcArr) continue;
+    const elemSize = srcAttr.getElementSize();
+    const Ctor = srcArr.constructor as new (
+      len: number,
+    ) => Float32Array | Uint32Array | Uint16Array | Uint8Array | Int16Array | Int8Array;
+    const out = new Ctor(newVertexCount * elemSize);
+    for (let i = 0; i < newVertexCount; i++) {
+      const srcOff = usedVertices[i]! * elemSize;
+      const dstOff = i * elemSize;
+      for (let c = 0; c < elemSize; c++) {
+        out[dstOff + c] = srcArr[srcOff + c]!;
+      }
+    }
+    const nextAttr = doc
+      .createAccessor()
+      .setType(srcAttr.getType())
+      .setNormalized(srcAttr.getNormalized())
+      .setArray(out)
+      .setBuffer(srcAttr.getBuffer() ?? defaultBuffer);
+    prim.setAttribute(semantic, nextAttr);
+    if (srcAttr.listParents().length === 1) srcAttr.dispose();
+  }
+}
+
+/**
+ * Attribute-aware mesh simplification using `MeshoptSimplifier.simplifyWithAttributes` so
+ * curved glossy surfaces keep smooth vertex normals and multi-chart UV seams avoid tearing.
+ * Primitives lacking `NORMAL` and `TEXCOORD_0` (or non-triangle modes) fall back cleanly to
+ * `@gltf-transform/functions`'s `simplify()`.
+ */
+async function simplifyDocumentPreservingAttributes(
+  doc: Document,
+  opts: { ratio: number; error: number; lockBorder: boolean },
+): Promise<void> {
+  const canUseAttrSimplify = typeof MeshoptSimplifier.simplifyWithAttributes === "function";
+  let needsPositionOnlyFallback = false;
+
+  for (const mesh of doc.getRoot().listMeshes()) {
+    for (const prim of mesh.listPrimitives()) {
+      const mode = prim.getMode();
+      if (mode !== 4 || prim.listTargets().length > 0) {
+        needsPositionOnlyFallback = true;
+        continue;
+      }
+      const posAttr = prim.getAttribute("POSITION");
+      if (!posAttr) continue;
+      const normAttr = prim.getAttribute("NORMAL");
+      const uvAttr = prim.getAttribute("TEXCOORD_0");
+      if (!canUseAttrSimplify || (!normAttr && !uvAttr)) {
+        needsPositionOnlyFallback = true;
+        continue;
+      }
+
+      const vCount = posAttr.getCount();
+      const srcIdxAttr = prim.getIndices();
+      const srcIdxCount = srcIdxAttr ? srcIdxAttr.getCount() : vCount;
+      const targetIndexCount = Math.floor((opts.ratio * srcIdxCount) / 3) * 3;
+      if (targetIndexCount < 3 || targetIndexCount >= srcIdxCount) continue;
+
+      let indices32: Uint32Array;
+      if (srcIdxAttr) {
+        const raw = srcIdxAttr.getArray();
+        indices32 = raw instanceof Uint32Array ? raw : new Uint32Array(raw ?? srcIdxCount);
+      } else {
+        indices32 = new Uint32Array(vCount);
+        for (let i = 0; i < vCount; i++) indices32[i] = i;
+      }
+
+      const positions = readAccessorAsFloat32(posAttr, 3);
+      const normF32 = normAttr ? readAccessorAsFloat32(normAttr, 3) : null;
+      const uvF32 = uvAttr ? readAccessorAsFloat32(uvAttr, 2) : null;
+      const attrStride = (normF32 ? 3 : 0) + (uvF32 ? 2 : 0);
+      const attributes = new Float32Array(vCount * attrStride);
+      const weights: number[] = [];
+      if (normF32) weights.push(ATTRIBUTE_SIMPLIFY_NORMAL_WEIGHT, ATTRIBUTE_SIMPLIFY_NORMAL_WEIGHT, ATTRIBUTE_SIMPLIFY_NORMAL_WEIGHT);
+      if (uvF32) weights.push(ATTRIBUTE_SIMPLIFY_TEXCOORD_WEIGHT, ATTRIBUTE_SIMPLIFY_TEXCOORD_WEIGHT);
+
+      for (let i = 0; i < vCount; i++) {
+        let outOff = i * attrStride;
+        if (normF32) {
+          attributes[outOff++] = normF32[i * 3]!;
+          attributes[outOff++] = normF32[i * 3 + 1]!;
+          attributes[outOff++] = normF32[i * 3 + 2]!;
+        }
+        if (uvF32) {
+          attributes[outOff++] = uvF32[i * 2]!;
+          attributes[outOff++] = uvF32[i * 2 + 1]!;
+        }
+      }
+
+      const flags: ("LockBorder")[] = opts.lockBorder ? ["LockBorder"] : [];
+      const [nextIndices] = MeshoptSimplifier.simplifyWithAttributes(
+        indices32,
+        positions,
+        3,
+        attributes,
+        attrStride,
+        weights,
+        null,
+        targetIndexCount,
+        opts.error,
+        flags,
+      );
+      if (nextIndices.length >= 3 && nextIndices.length < indices32.length) {
+        compactPrimitiveVertices(doc, prim, nextIndices);
+      }
+    }
+  }
+
+  if (needsPositionOnlyFallback) {
+    await doc.transform(
+      simplify({
+        simplifier: safeSimplifier,
+        ratio: opts.ratio,
+        error: opts.error,
+        lockBorder: opts.lockBorder,
+      }),
+    );
+  }
+}
+
 class BoundedDracoMeshCompression extends KHRDracoMeshCompression {
   private decoder: Awaited<ReturnType<typeof getDracoDecoderModule>> = null;
 
@@ -1122,31 +1296,28 @@ export async function optimizeGlbZeroBlender(
       const afterWeldTris = countDocumentTriangles(doc);
       if (afterWeldTris > 0) {
         const initialRatio = Math.min(1, Math.max(0.001, targetPolycount / afterWeldTris));
-        await doc.transform(
-          simplify({
-            simplifier: safeSimplifier,
-            ratio: initialRatio,
-            error: simplifyError,
-            lockBorder: false,
-          }),
-        );
+        await simplifyDocumentPreservingAttributes(doc, {
+          ratio: initialRatio,
+          error: simplifyError,
+          lockBorder: true,
+        });
         // If tight error threshold stopped far above targetPolycount on a coarse/aggressive mesh,
-        // relax error progressively while still letting meshoptimizer lock seam positions together.
+        // relax error progressively while preserving border locks until the final fallback pass.
         const acceptanceLimit = options.forceSimplify ? targetPolycount : Math.ceil(targetPolycount * 1.15);
-        for (const fallbackError of [0.01, 0.05]) {
-          if (fallbackError <= simplifyError) continue;
+        for (const step of [
+          { error: 0.01, lockBorder: true },
+          { error: 0.05, lockBorder: false },
+        ]) {
+          if (step.error <= simplifyError) continue;
           const currentTris = countDocumentTriangles(doc);
           if (currentTris <= acceptanceLimit) break;
           options.signal?.throwIfAborted();
           const nextRatio = Math.min(1, Math.max(0.001, targetPolycount / currentTris));
-          await doc.transform(
-            simplify({
-              simplifier: safeSimplifier,
-              ratio: nextRatio,
-              error: fallbackError,
-              lockBorder: false,
-            }),
-          );
+          await simplifyDocumentPreservingAttributes(doc, {
+            ratio: nextRatio,
+            error: step.error,
+            lockBorder: step.lockBorder,
+          });
         }
       }
       simplified = countDocumentTriangles(doc) < originalTriangles;
@@ -1290,7 +1461,14 @@ export async function optimizeGlbZeroBlender(
         // The Draco transform welds/reindexes the working document before encoding.
         // Keep the validated uncompressed candidate untouched if the encoded version fails.
         const candidateDoc = sourceDocForEquivalence ? cloneDocument(doc) : doc;
-        await candidateDoc.transform(draco({ quantizeGeneric: 16 }));
+        await candidateDoc.transform(
+          draco({
+            quantizePosition: 16,
+            quantizeNormal: 12,
+            quantizeTexcoord: 16,
+            quantizeGeneric: 16,
+          }),
+        );
         options.signal?.throwIfAborted();
         const candidate = await io.writeBinary(candidateDoc);
         const report = inspectGlbBuffer(candidate);
