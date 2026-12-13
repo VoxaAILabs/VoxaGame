@@ -869,6 +869,7 @@ export interface HeroEntity extends UnitEntity {
   readonly hasTimeTrail: boolean;
   readonly timeTrailPos: Vec2 | null;
   readonly utilityCooldowns: Readonly<Record<UtilityKind, number>>;
+  readonly targetId?: number | null;
   readonly aiStateLabel: string;
 }
 

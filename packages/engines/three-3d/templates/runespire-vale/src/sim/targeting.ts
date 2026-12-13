@@ -170,10 +170,14 @@ function compareByStrategy(
 /**
  * King-of-Glory style smart target lock for basic attacks.
  *
- * - `minion`: strictly locks enemy creeps/neutrals/summons within range/search radius, prioritizing last-hittable minions.
- * - `tower`: strictly locks enemy attackable towers/core.
- * - `hero`: strictly locks enemy heroes using `strategy`.
- * - `auto`: prioritizes in-range enemy heroes first, then wards/minions/towers, falling back to nearest approach target.
+ * - `auto` (Main Attack): STRICTLY prioritizes visible, attackable enemy heroes within the
+ *   hero-lock pursuit radius (`Math.max(range + 4.5, 10.5)`), respecting `strategy`
+ *   (`lowest_hp` | `lowest_pct` | `nearest`), regardless of closer minions/towers/neutrals.
+ *   Only when ZERO enemy heroes exist in that radius does it fall back cleanly in order:
+ *   enemy lane minions/summons/wards -> attackable enemy towers/core -> aggroed or nearby neutrals.
+ * - `hero`: strictly locks visible enemy heroes using `strategy`.
+ * - `minion` (Creep / Last-Hit): strictly locks creeps/summons/neutrals, prioritizing last-hittable minions.
+ * - `tower` (Siege Tower): strictly locks attackable enemy towers/core.
  */
 export function findBasicAttackTarget(
   world: WorldState,
@@ -195,6 +199,85 @@ export function findBasicAttackTarget(
     ) {
       return explicit;
     }
+    // Explicit target was invalid/protected/invisible: do NOT fall back to auto-searching nearby heroes.
+    return null;
+  }
+
+  // Main Attack (`auto`): absolute priority for visible enemy heroes within pursuit/lock radius
+  if (filter === "auto") {
+    const heroLockRadius = searchRadius ?? Math.max(attacker.range + 4.5, 10.5);
+    const heroLockRadiusSq = heroLockRadius * heroLockRadius;
+
+    const heroCandidates: Array<{ unit: InternalUnit; dist: number }> = [];
+    for (let i = 0; i < world.heroes.length; i++) {
+      const h = world.heroes[i]!;
+      if (h.dead || h.team === attacker.team) continue;
+      const dx = h.x - attacker.x;
+      const dz = h.z - attacker.z;
+      const dSq = dx * dx + dz * dz;
+      if (dSq > heroLockRadiusSq) continue;
+      if (!isAttackableTarget(world, attacker, h, visionList)) continue;
+      heroCandidates.push({ unit: h, dist: Math.sqrt(dSq) });
+    }
+
+    if (heroCandidates.length > 0) {
+      heroCandidates.sort((a, b) =>
+        compareByStrategy(a.unit, b.unit, a.dist, b.dist, strategy),
+      );
+      return heroCandidates[0]!.unit;
+    }
+
+    // No visible enemy hero in lock radius: fallback order ->
+    // 0: enemy lane minions / summons / wards
+    // 1: enemy attackable towers / core
+    // 2: aggroed or close-proximity neutral beasts
+    const fallbackRadius = searchRadius ?? Math.max(attacker.range + 4.5, 10.0);
+    const fallbackRadiusSq = fallbackRadius * fallbackRadius;
+    const neutralProximityLimit = Math.max(attacker.range + 1.8, 5.5);
+
+    const fallbackCandidates: Array<{
+      unit: InternalUnit;
+      dist: number;
+      inRange: boolean;
+      tierPriority: number;
+    }> = [];
+
+    for (let i = 0; i < allUnits.length; i++) {
+      const u = allUnits[i]!;
+      if (u.dead || u.team === attacker.team || u.kind === "hero") continue;
+      const dx = u.x - attacker.x;
+      const dz = u.z - attacker.z;
+      const dSq = dx * dx + dz * dz;
+      if (dSq > fallbackRadiusSq) continue;
+      if (!isAttackableTarget(world, attacker, u, visionList)) continue;
+
+      const dist = Math.sqrt(dSq);
+      let tierPriority: number;
+      if (u.team === "neutral") {
+        const isAggroed =
+          u.aggroTargetId !== null || (u.lastHitTime > -100 && world.time - u.lastHitTime <= 6.0);
+        if (!isAggroed && dist > neutralProximityLimit + u.bodyRadius) {
+          continue;
+        }
+        tierPriority = 2;
+      } else if (u.kind === "tower" || u.kind === "core") {
+        tierPriority = 1;
+      } else {
+        tierPriority = 0;
+      }
+
+      const inRange = dist <= attacker.range + u.bodyRadius + 0.35;
+      fallbackCandidates.push({ unit: u, dist, inRange, tierPriority });
+    }
+
+    if (fallbackCandidates.length === 0) return null;
+
+    fallbackCandidates.sort((a, b) => {
+      if (a.tierPriority !== b.tierPriority) return a.tierPriority - b.tierPriority;
+      if (a.inRange !== b.inRange) return a.inRange ? -1 : 1;
+      return compareByStrategy(a.unit, b.unit, a.dist, b.dist, strategy);
+    });
+    return fallbackCandidates[0]!.unit;
   }
 
   const maxSearch = searchRadius ?? Math.max(attacker.range + 6.5, 14.5);
@@ -221,18 +304,15 @@ export function findBasicAttackTarget(
     const dist = Math.sqrt(dSq);
     const inRange = dist <= attacker.range + u.bodyRadius + 0.35;
 
-    let tierPriority = 2;
-    if (filter === "auto") {
-      if (u.kind === "hero") tierPriority = 0;
-      else if (u.kind === "tower" || u.kind === "core") tierPriority = 1;
-      else if (u.kind === "ward") tierPriority = 1;
-      else tierPriority = 2;
-    } else if (filter === "minion") {
-      // Prioritize last-hittable creeps
+    let tierPriority = 0;
+    if (filter === "minion") {
+      // Prioritize last-hittable enemy lane creeps, then lane creeps/summons, then neutrals
       const lastHittable = u.hp <= attacker.damage * 1.18;
-      tierPriority = lastHittable ? 0 : 1;
-    } else {
-      tierPriority = 0;
+      const isNeutral = u.team === "neutral";
+      if (!isNeutral && lastHittable) tierPriority = 0;
+      else if (!isNeutral) tierPriority = 1;
+      else if (lastHittable) tierPriority = 2;
+      else tierPriority = 3;
     }
 
     candidates.push({ unit: u, dist, inRange, tierPriority });
@@ -241,6 +321,9 @@ export function findBasicAttackTarget(
   if (candidates.length === 0) return null;
 
   candidates.sort((a, b) => {
+    if (filter === "hero") {
+      return compareByStrategy(a.unit, b.unit, a.dist, b.dist, strategy);
+    }
     // 1. Targets currently inside attack range come before approach targets
     if (a.inRange !== b.inRange) return a.inRange ? -1 : 1;
     // 2. Category / last-hit tier priority

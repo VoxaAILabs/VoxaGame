@@ -16,6 +16,7 @@ import {
   AI_DIFFICULTIES,
   MAP_TOPOLOGY,
   PACE_PRESETS,
+  projectOntoLane,
   RIVER_RUNES,
   sampleLanePoint,
 } from "../data/map-topology.ts";
@@ -505,6 +506,8 @@ export class RunespireSimEngine implements ISimEngine {
       joyVx: 0,
       joyVz: 0,
       joyActive: false,
+      chaseTarget: false,
+      moveGoalFromTargetLock: false,
       marchLaneActive: false,
       aiStateLabel: isPlayer ? "手操" : "对线",
       aiDecisionTimer: world.rng.range(0.05, 0.35),
@@ -523,6 +526,50 @@ export class RunespireSimEngine implements ISimEngine {
     return hero;
   }
 
+  private clearTargetLockChaseGoal(hero: InternalHero): void {
+    if (hero.moveGoalFromTargetLock) {
+      hero.hasMoveGoal = false;
+      hero.path = [];
+      hero.pathIndex = 0;
+      hero.moveGoalFromTargetLock = false;
+    }
+  }
+
+  private validateHeroTargetLock(
+    hero: InternalHero,
+    visionList: readonly VisionUnitLike[],
+  ): void {
+    const w = this.world;
+    if (hero.dead) {
+      if (hero.targetId !== null || hero.chaseTarget || hero.moveGoalFromTargetLock) {
+        hero.targetId = null;
+        hero.chaseTarget = false;
+        this.clearTargetLockChaseGoal(hero);
+      }
+      return;
+    }
+    if (hero.targetId === null) return;
+    const locked = findUnitById(w, hero.targetId);
+    const isManualPlayer = hero.isPlayer && !w.autoPlay;
+    const keepRadius = Math.max(hero.range + 9.0, 16.0);
+    const outOfKeepRange =
+      isManualPlayer &&
+      !hero.chaseTarget &&
+      locked !== null &&
+      Math.hypot(locked.x - hero.x, locked.z - hero.z) > keepRadius;
+
+    if (
+      !locked ||
+      locked.dead ||
+      !isAttackableTarget(w, hero, locked, visionList) ||
+      outOfKeepRange
+    ) {
+      hero.targetId = null;
+      hero.chaseTarget = false;
+      this.clearTargetLockChaseGoal(hero);
+    }
+  }
+
   // -------------------------------------------------------------------------
   // Public Control & Player Action API (ISimEngine)
   // -------------------------------------------------------------------------
@@ -537,10 +584,23 @@ export class RunespireSimEngine implements ISimEngine {
       this.clearMoveVector();
       return;
     }
+    const prevMag = Math.hypot(player.joyVx, player.joyVz);
+    if (prevMag > 1e-4) {
+      const dot = (player.joyVx * fx + player.joyVz * fz) / (prevMag * mag);
+      if (dot < 0.85) {
+        player.bypassObstacleId = null;
+        player.bypassSide = 0;
+        player.bypassDirX = 0;
+        player.bypassDirZ = 0;
+      }
+    }
     player.joyVx = fx;
     player.joyVz = fz;
     player.joyActive = true;
+    player.chaseTarget = false;
+    player.moveGoalFromTargetLock = false;
     player.hasMoveGoal = false;
+    player.path = [];
     player.marchLaneActive = false;
     player.recallRemainingSec = 0;
   }
@@ -550,6 +610,10 @@ export class RunespireSimEngine implements ISimEngine {
     player.joyVx = 0;
     player.joyVz = 0;
     player.joyActive = false;
+    player.bypassObstacleId = null;
+    player.bypassSide = 0;
+    player.bypassDirX = 0;
+    player.bypassDirZ = 0;
   }
 
   issueMoveTo(x: number, z: number, attackMove = false): SimActionResult {
@@ -565,6 +629,8 @@ export class RunespireSimEngine implements ISimEngine {
     player.joyActive = false;
     player.joyVx = 0;
     player.joyVz = 0;
+    player.chaseTarget = false;
+    player.moveGoalFromTargetLock = false;
     player.marchLaneActive = false;
     player.recallRemainingSec = 0;
     player.moveGoalX = gx;
@@ -594,7 +660,8 @@ export class RunespireSimEngine implements ISimEngine {
     if (player.dead) return { ok: false, reasonZh: "阵亡期间无法攻击" };
     if (player.stun > 0) return { ok: false, reasonZh: "眩晕期间无法攻击" };
 
-    this.world.targetLockMode = filter;
+    // Do NOT overwrite world.targetLockMode permanently with transient minion/tower taps:
+    // main attack (`auto`), last-hit (`minion`), and siege (`tower`) remain strictly independent.
     const target = findBasicAttackTarget(
       this.world,
       player,
@@ -607,12 +674,15 @@ export class RunespireSimEngine implements ISimEngine {
     }
 
     player.targetId = target.id;
+    player.chaseTarget = !player.joyActive;
     player.recallRemainingSec = 0;
     player.marchLaneActive = false;
 
     const dist = Math.hypot(target.x - player.x, target.z - player.z);
     if (dist <= player.range + target.bodyRadius + 0.35) {
       player.hasMoveGoal = false;
+      player.path = [];
+      player.moveGoalFromTargetLock = false;
       if (player.attackLeft <= 0) {
         launchBasicAttack(this.world, player, target);
       }
@@ -620,6 +690,7 @@ export class RunespireSimEngine implements ISimEngine {
       player.moveGoalX = target.x;
       player.moveGoalZ = target.z;
       player.hasMoveGoal = true;
+      player.moveGoalFromTargetLock = true;
       player.path = findPath(
         this.world.nav,
         player.x,
@@ -705,7 +776,10 @@ export class RunespireSimEngine implements ISimEngine {
     player.joyActive = false;
     player.joyVx = 0;
     player.joyVz = 0;
+    player.chaseTarget = false;
+    player.moveGoalFromTargetLock = false;
     player.hasMoveGoal = false;
+    player.path = [];
     player.marchLaneActive = false;
     player.targetId = null;
     player.recallRemainingSec = 0;
@@ -965,6 +1039,7 @@ export class RunespireSimEngine implements ISimEngine {
             ownerId: null,
             expiresInSec: null,
             laneArcDist: startDist,
+            laneLateral: lateral,
           });
         }
       }
@@ -1231,6 +1306,7 @@ export class RunespireSimEngine implements ISimEngine {
     }
 
     if (hero.dead) {
+      this.validateHeroTargetLock(hero, visionList);
       hero.deathProgress = Math.min(1, hero.deathProgress + dt * 1.4);
       hero.respawnRemainingSec = Math.max(0, hero.respawnRemainingSec - dt);
       if (hero.respawnRemainingSec <= 0) {
@@ -1285,6 +1361,8 @@ export class RunespireSimEngine implements ISimEngine {
       hero.hp = Math.min(hero.maxHp, hero.hp + hero.maxHp * fountain.hpRegenPctPerSec * dt);
       hero.mp = Math.min(hero.maxMp, hero.mp + hero.maxMp * fountain.mpRegenPctPerSec * dt);
     }
+
+    this.validateHeroTargetLock(hero, visionList);
 
     if (hero.recallRemainingSec > 0) {
       hero.recallRemainingSec = Math.max(0, hero.recallRemainingSec - dt);
@@ -1344,7 +1422,9 @@ export class RunespireSimEngine implements ISimEngine {
 
     const effSpeed = getEffectiveMoveSpeed(hero);
 
-    if (hero.isPlayer && !w.autoPlay && hero.joyActive) {
+    const isManualPlayer = hero.isPlayer && !w.autoPlay;
+
+    if (isManualPlayer && hero.joyActive) {
       if (hero.root <= 0) {
         applyContinuousMove(w.nav, hero, hero.joyVx, hero.joyVz, effSpeed, dt, buildings);
         syncUnitTerrain(w, hero);
@@ -1360,20 +1440,37 @@ export class RunespireSimEngine implements ISimEngine {
         const dx = target.x - hero.x;
         const dz = target.z - hero.z;
         const dist = Math.hypot(dx, dz);
-        if (dist <= hero.range + target.bodyRadius + 0.35) {
-          hero.currentSpeed = 0;
-          if (hero.attackLeft <= 0) {
-            launchBasicAttack(w, hero, target);
+        if (isManualPlayer && !hero.chaseTarget) {
+          // Player intentionally interrupted chase via joystick and released stick:
+          // stay stopped without snapping back.
+        } else {
+          if (dist <= hero.range + target.bodyRadius + 0.35) {
+            hero.currentSpeed = 0;
+            this.clearTargetLockChaseGoal(hero);
+            if (hero.attackLeft <= 0) {
+              launchBasicAttack(w, hero, target);
+            }
+            return;
+          }
+          if (hero.root <= 0) {
+            applyContinuousMove(
+              w.nav,
+              hero,
+              dx,
+              dz,
+              effSpeed,
+              dt,
+              buildings,
+              { ignoreBypassObstacleId: isBuildingUnit(target) ? target.id : null, keepBypassMemory: false },
+            );
+            syncUnitTerrain(w, hero);
           }
           return;
         }
-        if (hero.root <= 0) {
-          applyContinuousMove(w.nav, hero, dx, dz, effSpeed, dt, buildings);
-          syncUnitTerrain(w, hero);
-        }
-        return;
       } else {
         hero.targetId = null;
+        hero.chaseTarget = false;
+        this.clearTargetLockChaseGoal(hero);
       }
     }
 
@@ -1507,7 +1604,16 @@ export class RunespireSimEngine implements ISimEngine {
           continue;
         }
         if (m.kind !== "turret" && m.root <= 0) {
-          applyContinuousMove(w.nav, m, dx, dz, getEffectiveMoveSpeed(m), dt, buildings);
+          applyContinuousMove(
+            w.nav,
+            m,
+            dx,
+            dz,
+            getEffectiveMoveSpeed(m),
+            dt,
+            buildings,
+            isBuildingUnit(target) ? target.id : null,
+          );
           syncUnitTerrain(w, m);
           continue;
         }
@@ -1521,12 +1627,31 @@ export class RunespireSimEngine implements ISimEngine {
       if (m.root <= 0) {
         const laneLen = this.topology.lanes[m.lane]!.totalLength;
         const effSpeed = getEffectiveMoveSpeed(m);
-        const lookAhead = Math.min(laneLen, m.laneArcDist + 3.2);
-        const wp = sampleLanePoint(m.lane, m.team, lookAhead, 0);
+        const rawArc = projectOntoLane(m.lane, m);
+        const curDist = m.team === "vermilion" ? laneLen - rawArc : rawArc;
+        m.laneArcDist = curDist;
+
+        let lookAhead = Math.min(laneLen, curDist + 5.0);
+        let wp = sampleLanePoint(m.lane, m.team, lookAhead, m.laneLateral);
+
+        // If the look-ahead waypoint falls inside a living tower/core footprint, push look-ahead past it
+        // so the waypoint always pulls the minion around and beyond the structure rather than into its center.
+        for (let bIdx = 0; bIdx < buildings.length; bIdx++) {
+          const b = buildings[bIdx]!;
+          if (!b.alive) continue;
+          const padR = b.radius + m.bodyRadius + 0.55;
+          if ((wp.x - b.x) ** 2 + (wp.z - b.z) ** 2 < padR * padR) {
+            lookAhead = Math.min(laneLen, curDist + 8.0);
+            wp = sampleLanePoint(m.lane, m.team, lookAhead, m.laneLateral);
+            break;
+          }
+        }
+
         const dx = wp.x - m.x;
         const dz = wp.z - m.z;
-        if (applyContinuousMove(w.nav, m, dx, dz, effSpeed, dt, buildings)) {
-          m.laneArcDist = Math.min(laneLen, m.laneArcDist + effSpeed * dt * 0.92);
+        if (applyContinuousMove(w.nav, m, dx, dz, effSpeed, dt, buildings, { keepBypassMemory: true })) {
+          const updatedArc = projectOntoLane(m.lane, m);
+          m.laneArcDist = m.team === "vermilion" ? laneLen - updatedArc : updatedArc;
           syncUnitTerrain(w, m);
         }
       }
@@ -1626,6 +1751,12 @@ export class RunespireSimEngine implements ISimEngine {
 
       const distHome = Math.hypot(n.x - n.homeX, n.z - n.homeZ);
       if (distHome > n.leashRadius) {
+        if (!n.leashing) {
+          n.bypassObstacleId = null;
+          n.bypassSide = 0;
+          n.bypassDirX = 0;
+          n.bypassDirZ = 0;
+        }
         n.leashing = true;
         n.aggroTargetId = null;
       }
@@ -1808,6 +1939,8 @@ export class RunespireSimEngine implements ISimEngine {
         w.duskFactor,
       );
     }
+    // Keep player target lock strictly synchronized with end-of-tick visibility & liveness
+    this.validateHeroTargetLock(player, visionList);
   }
 
   // -------------------------------------------------------------------------
@@ -1906,6 +2039,7 @@ export class RunespireSimEngine implements ISimEngine {
       hasTimeTrail: h.timeTrail > 0,
       timeTrailPos: h.timeTrail > 0 ? { x: h.timeTrailX, z: h.timeTrailZ } : null,
       utilityCooldowns: { ...h.utilityCooldowns },
+      targetId: h.targetId,
       aiStateLabel: h.aiStateLabel,
     };
   }

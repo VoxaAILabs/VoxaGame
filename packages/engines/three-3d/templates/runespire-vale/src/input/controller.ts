@@ -87,16 +87,17 @@ export class RunespireInputController implements IInputController {
   private activePreview: ActiveAimPreview | null = null;
 
   private minimapPointerId: number | null = null;
-  private touchMovePointerId: number | null = null;
-  private touchMoveStartX = 0;
-  private touchMoveStartY = 0;
-  private touchMoveDragging = false;
+  private floatingJoyPointerId: number | null = null;
+  private floatingJoyStartX = 0;
+  private floatingJoyStartY = 0;
+  private floatingJoyEngaged = false;
   private lastTouchEndMs = 0;
   private attached = false;
 
   private readonly onKeyDownBound: (ev: KeyboardEvent) => void;
   private readonly onKeyUpBound: (ev: KeyboardEvent) => void;
   private readonly onWindowBlurBound: () => void;
+  private readonly onVisibilityChangeBound: () => void;
   private readonly onViewportPointerMoveBound: (ev: PointerEvent) => void;
   private readonly onViewportPointerDownBound: (ev: PointerEvent) => void;
   private readonly onViewportPointerUpBound: (ev: PointerEvent) => void;
@@ -118,6 +119,9 @@ export class RunespireInputController implements IInputController {
     this.onKeyDownBound = (ev) => this.handleKeyDown(ev);
     this.onKeyUpBound = (ev) => this.handleKeyUp(ev);
     this.onWindowBlurBound = () => this.handleWindowBlur();
+    this.onVisibilityChangeBound = () => {
+      if (document.hidden) this.handleWindowBlur();
+    };
     this.onViewportPointerMoveBound = (ev) => this.handleViewportPointerMove(ev);
     this.onViewportPointerDownBound = (ev) => this.handleViewportPointerDown(ev);
     this.onViewportPointerUpBound = (ev) => this.handleViewportPointerUp(ev);
@@ -152,8 +156,10 @@ export class RunespireInputController implements IInputController {
     window.addEventListener("keydown", this.onKeyDownBound);
     window.addEventListener("keyup", this.onKeyUpBound);
     window.addEventListener("blur", this.onWindowBlurBound);
-    viewportEl.addEventListener("pointermove", this.onViewportPointerMoveBound);
+    document.addEventListener("visibilitychange", this.onVisibilityChangeBound);
     viewportEl.addEventListener("pointerdown", this.onViewportPointerDownBound);
+    viewportEl.addEventListener("lostpointercapture", this.onViewportPointerUpBound);
+    window.addEventListener("pointermove", this.onViewportPointerMoveBound);
     window.addEventListener("pointerup", this.onViewportPointerUpBound);
     window.addEventListener("pointercancel", this.onViewportPointerUpBound);
     viewportEl.addEventListener("contextmenu", this.onViewportContextMenuBound);
@@ -174,6 +180,9 @@ export class RunespireInputController implements IInputController {
   }
 
   public bindJoystick(joystick: VirtualJoystick | null): void {
+    if (this.joystick && this.joystick !== joystick) {
+      this.joystick.setFloatingScreenVector(0, 0, false);
+    }
     this.joystick = joystick;
   }
 
@@ -314,11 +323,7 @@ export class RunespireInputController implements IInputController {
       this.keyboardAttackTimer += dt;
       if (this.keyboardAttackTimer >= KEYBOARD_REPEAT_ATTACK_SEC) {
         this.keyboardAttackTimer = 0;
-        const filter =
-          this.keyboardAttackHeld === "auto"
-            ? this.sim.getHudSnapshot().targetLockMode
-            : this.keyboardAttackHeld;
-        this.callbacks.onCommand({ type: "basic_attack", filter });
+        this.callbacks.onCommand({ type: "basic_attack", filter: this.keyboardAttackHeld });
       }
     }
 
@@ -330,14 +335,16 @@ export class RunespireInputController implements IInputController {
 
   public detach(): void {
     if (this.viewportEl) {
-      this.viewportEl.removeEventListener("pointermove", this.onViewportPointerMoveBound);
       this.viewportEl.removeEventListener("pointerdown", this.onViewportPointerDownBound);
+      this.viewportEl.removeEventListener("lostpointercapture", this.onViewportPointerUpBound);
       this.viewportEl.removeEventListener("contextmenu", this.onViewportContextMenuBound);
       this.viewportEl.removeEventListener("wheel", this.onViewportWheelBound);
     }
     window.removeEventListener("keydown", this.onKeyDownBound);
     window.removeEventListener("keyup", this.onKeyUpBound);
     window.removeEventListener("blur", this.onWindowBlurBound);
+    document.removeEventListener("visibilitychange", this.onVisibilityChangeBound);
+    window.removeEventListener("pointermove", this.onViewportPointerMoveBound);
     window.removeEventListener("pointerup", this.onViewportPointerUpBound);
     window.removeEventListener("pointercancel", this.onViewportPointerUpBound);
     document.removeEventListener("gesturestart", this.onGesturePreventBound);
@@ -350,8 +357,7 @@ export class RunespireInputController implements IInputController {
     document.removeEventListener("touchmove", this.onDocMultiTouchBound);
     document.removeEventListener("touchend", this.onDocTouchEndBound);
     document.removeEventListener("dblclick", this.onDocDblClickBound);
-    this.touchMovePointerId = null;
-    this.touchMoveDragging = false;
+    this.clearFloatingJoystick();
     this.lastTouchEndMs = 0;
 
     this.bindMinimap(null);
@@ -590,7 +596,7 @@ export class RunespireInputController implements IInputController {
       ev.preventDefault();
       this.keyboardAttackHeld = "auto";
       this.keyboardAttackTimer = 0;
-      this.callbacks.onCommand({ type: "basic_attack", filter: snap.targetLockMode });
+      this.callbacks.onCommand({ type: "basic_attack", filter: "auto" });
       return;
     }
     if (code === "KeyZ") {
@@ -697,13 +703,7 @@ export class RunespireInputController implements IInputController {
   private handleWindowBlur(): void {
     this.heldMoveKeys.clear();
     this.keyboardAttackHeld = null;
-    if (this.touchMovePointerId !== null) {
-      this.touchMovePointerId = null;
-      if (this.touchMoveDragging) {
-        this.touchMoveDragging = false;
-        this.callbacks?.onCommand({ type: "clear_move_vector" });
-      }
-    }
+    this.clearFloatingJoystick();
     this.syncKeyboardMovement();
     this.cancelAiming();
     if (this.minimapPointerId !== null) {
@@ -948,6 +948,16 @@ export class RunespireInputController implements IInputController {
     }
   }
 
+  private releaseFloatingTouchCapture(pointerId: number): void {
+    try {
+      if (this.viewportEl?.hasPointerCapture(pointerId)) {
+        this.viewportEl.releasePointerCapture(pointerId);
+      }
+    } catch {
+      // Ignore synthetic pointer capture release errors
+    }
+  }
+
   private handleViewportPointerMove(ev: PointerEvent): void {
     this.cursorClientX = ev.clientX;
     this.cursorClientY = ev.clientY;
@@ -955,25 +965,51 @@ export class RunespireInputController implements IInputController {
     if (this.keyboardAim && !this.keyboardAim.canceled) {
       this.refreshKeyboardAimPreview();
     }
-    if (this.touchMovePointerId === ev.pointerId && this.callbacks) {
-      const dx = ev.clientX - this.touchMoveStartX;
-      const dy = ev.clientY - this.touchMoveStartY;
+    if (this.floatingJoyPointerId === ev.pointerId && this.callbacks) {
+      const dx = ev.clientX - this.floatingJoyStartX;
+      const dy = ev.clientY - this.floatingJoyStartY;
       const dist = Math.hypot(dx, dy);
-      if (dist > 6) {
-        this.touchMoveDragging = true;
-        const worldVec = projectScreenVectorToWorld(dx / dist, dy / dist, this.getGroundBasis());
-        this.callbacks.onCommand({ type: "set_move_vector", vx: worldVec.x, vz: worldVec.z });
+      if (dist > 12) {
+        this.floatingJoyEngaged = true;
+        const mag = Math.min(1, (dist - 12) / 42);
+        const effMag = Math.max(0.35, mag);
+        const sx = (dx / dist) * effMag;
+        const sy = (dy / dist) * effMag;
+        if (this.joystick) {
+          this.joystick.setFloatingScreenVector(sx, sy, true);
+        } else {
+          const worldVec = projectScreenVectorToWorld(sx, sy, this.getGroundBasis());
+          this.callbacks.onCommand({ type: "set_move_vector", vx: worldVec.x, vz: worldVec.z });
+        }
+      } else if (this.floatingJoyEngaged) {
+        // Finger dragged back into center deadzone: stop moving immediately while retaining pointer until pointerup
+        this.floatingJoyEngaged = false;
+        if (this.joystick) {
+          this.joystick.setFloatingScreenVector(0, 0, true);
+        } else {
+          this.callbacks.onCommand({ type: "clear_move_vector" });
+        }
       }
     }
   }
 
-  private handleViewportPointerUp(ev: PointerEvent): void {
-    if (this.touchMovePointerId !== ev.pointerId) return;
-    this.touchMovePointerId = null;
-    if (this.touchMoveDragging) {
-      this.touchMoveDragging = false;
+  private clearFloatingJoystick(): void {
+    if (this.floatingJoyPointerId !== null) {
+      this.releaseFloatingTouchCapture(this.floatingJoyPointerId);
+      this.floatingJoyPointerId = null;
+    }
+    const wasEngaged = this.floatingJoyEngaged;
+    this.floatingJoyEngaged = false;
+    if (this.joystick) {
+      this.joystick.setFloatingScreenVector(0, 0, false);
+    } else if (wasEngaged) {
       this.callbacks?.onCommand({ type: "clear_move_vector" });
     }
+  }
+
+  private handleViewportPointerUp(ev: PointerEvent): void {
+    if (this.floatingJoyPointerId !== ev.pointerId) return;
+    this.clearFloatingJoystick();
   }
 
   private handleViewportPointerDown(ev: PointerEvent): void {
@@ -982,7 +1018,8 @@ export class RunespireInputController implements IInputController {
     this.cursorClientY = ev.clientY;
     this.hasCursor = true;
 
-    // Right-click: cancel active aim first, otherwise attack enemy or move to ground
+    // Right-click: cancel active aim first, or lock onto an explicitly clicked enemy unit.
+    // Pure Honor-of-Kings controls: empty ground clicks NEVER trigger movement or clear targets.
     if (ev.button === 2) {
       ev.preventDefault();
       if (this.keyboardAim || this.activePreview) {
@@ -996,31 +1033,25 @@ export class RunespireInputController implements IInputController {
         (u) => !u.dead && u.visibleToPlayer && u.team !== snap.player.team,
       );
       if (pickedEnemy) {
+        this.callbacks.onInspectUnit(pickedEnemy.id);
         this.callbacks.onCommand({
           type: "basic_attack",
-          filter: snap.targetLockMode,
+          filter: "auto",
           targetEntityId: pickedEnemy.id,
         });
-        return;
-      }
-      const ground = this.renderer.screenToWorld(ev.clientX, ev.clientY);
-      if (ground) {
-        this.callbacks.onCommand({ type: "move_to", x: ground.x, z: ground.z });
       }
       return;
     }
 
-    // Touch on open battlefield: support direct tap-to-move / drag-to-steer in addition to the virtual joystick
+    // Touch on 3D canvas: commit active aim if aiming, or lock onto an explicitly tapped enemy unit.
+    // Tapping empty ground NEVER triggers movement, chase interruption, or target clearing.
+    // Deliberate touch-drag (>12px) on the lower-left thumbstick half acts as Honor-of-Kings floating joystick.
     if (ev.pointerType === "touch") {
       if (this.keyboardAim && !this.keyboardAim.canceled) {
         this.refreshKeyboardAimPreview();
         this.commitKeyboardAim();
         return;
       }
-      this.touchMovePointerId = ev.pointerId;
-      this.touchMoveStartX = ev.clientX;
-      this.touchMoveStartY = ev.clientY;
-      this.touchMoveDragging = false;
       const snap = this.sim.getHudSnapshot();
       const pickedEnemy = this.renderer.pickEntityAtScreen(
         ev.clientX,
@@ -1028,33 +1059,65 @@ export class RunespireInputController implements IInputController {
         (u) => !u.dead && u.visibleToPlayer && u.team !== snap.player.team,
       );
       if (pickedEnemy) {
+        this.callbacks.onInspectUnit(pickedEnemy.id);
         this.callbacks.onCommand({
           type: "basic_attack",
-          filter: snap.targetLockMode,
+          filter: "auto",
           targetEntityId: pickedEnemy.id,
         });
         return;
       }
-      const ground = this.renderer.screenToWorld(ev.clientX, ev.clientY);
-      if (ground) {
-        this.callbacks.onCommand({ type: "move_to", x: ground.x, z: ground.z });
+      const rect = this.viewportEl?.getBoundingClientRect();
+      if (
+        rect &&
+        this.floatingJoyPointerId === null &&
+        ev.clientX < rect.left + rect.width * 0.48 &&
+        ev.clientY > rect.top + rect.height * 0.42
+      ) {
+        this.floatingJoyPointerId = ev.pointerId;
+        this.floatingJoyStartX = ev.clientX;
+        this.floatingJoyStartY = ev.clientY;
+        this.floatingJoyEngaged = false;
+        try {
+          this.viewportEl?.setPointerCapture(ev.pointerId);
+        } catch {
+          // Ignore synthetic events without capture
+        }
       }
       return;
     }
 
-    // Left-click: confirm active aim if aiming; otherwise inspect unit
+    // Left-click: confirm active aim if aiming; otherwise lock explicitly clicked enemy unit or inspect unit.
+    // Clicking empty ground does NOT move the hero, interrupt chase, or clear current target.
     if (ev.button === 0) {
       if (this.keyboardAim && !this.keyboardAim.canceled) {
         this.refreshKeyboardAimPreview();
         this.commitKeyboardAim();
         return;
       }
-      const picked = this.renderer.pickEntityAtScreen(
+      const snap = this.sim.getHudSnapshot();
+      const pickedEnemy = this.renderer.pickEntityAtScreen(
         ev.clientX,
         ev.clientY,
-        (u) => !u.dead && u.visibleToPlayer,
+        (u) => !u.dead && u.visibleToPlayer && u.team !== snap.player.team,
       );
-      this.callbacks.onInspectUnit(picked ? picked.id : null);
+      if (pickedEnemy) {
+        this.callbacks.onInspectUnit(pickedEnemy.id);
+        this.callbacks.onCommand({
+          type: "basic_attack",
+          filter: "auto",
+          targetEntityId: pickedEnemy.id,
+        });
+        return;
+      }
+      const pickedFriendly = this.renderer.pickEntityAtScreen(
+        ev.clientX,
+        ev.clientY,
+        (u) => !u.dead && u.visibleToPlayer && u.team === snap.player.team,
+      );
+      if (pickedFriendly) {
+        this.callbacks.onInspectUnit(pickedFriendly.id);
+      }
     }
   }
 

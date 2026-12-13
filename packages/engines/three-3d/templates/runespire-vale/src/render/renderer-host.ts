@@ -610,7 +610,29 @@ export class RunespireRenderer implements IRendererHost {
     this.arenaWorld?.updateShadows(this.tmpShadowBuf);
 
     const playerTeamIsVermilion = playerHero?.team === "vermilion";
+    let lockedTargetId: number | null = null;
+    let lockedTargetRadius = 0.7;
+    if (playerHero && !playerHero.dead && playerHero.targetId != null) {
+      const candidateTarget =
+        snapshot.heroes.find((u) => u.id === playerHero.targetId) ??
+        snapshot.minions.find((u) => u.id === playerHero.targetId) ??
+        snapshot.towers.find((u) => u.id === playerHero.targetId) ??
+        snapshot.cores.find((u) => u.id === playerHero.targetId) ??
+        snapshot.neutrals.find((u) => u.id === playerHero.targetId) ??
+        snapshot.wards.find((u) => u.id === playerHero.targetId) ??
+        null;
+      if (candidateTarget && !candidateTarget.dead && candidateTarget.visibleToPlayer) {
+        lockedTargetId = candidateTarget.id;
+        lockedTargetRadius = candidateTarget.bodyRadius;
+      }
+    }
     this.indicatorsVfx?.updateAimPreview(aimPreview, this.entityPosLookup, this.elapsedSec);
+    this.indicatorsVfx?.updateTargetLockRing(
+      lockedTargetId,
+      lockedTargetRadius,
+      this.entityPosLookup,
+      this.elapsedSec,
+    );
     this.indicatorsVfx?.consumeVfxEvents(snapshot.vfxEvents, playerTeamIsVermilion, snapshot.playerId);
     this.indicatorsVfx?.syncProjectilesAndZones(snapshot.projectiles, snapshot.zones, this.elapsedSec);
     this.indicatorsVfx?.update(safeDt, this.elapsedSec);

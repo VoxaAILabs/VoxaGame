@@ -116,6 +116,9 @@ export class VirtualJoystick {
   private originY = 0;
   private pointerScreenX = 0;
   private pointerScreenY = 0;
+  private floatingScreenX = 0;
+  private floatingScreenY = 0;
+  private floatingActive = false;
   private keyboardScreenX = 0;
   private keyboardScreenY = 0;
   private wasEmitting = false;
@@ -175,6 +178,25 @@ export class VirtualJoystick {
   }
 
   /**
+   * Unified arbitration entry for lower-left floating touch-drag joystick.
+   * Returning to deadzone passes `(0, 0, true)` which immediately zeroes movement
+   * while preserving pointer tracking until finger release.
+   */
+  public setFloatingScreenVector(sx: number, sy: number, active: boolean): void {
+    const len = Math.hypot(sx, sy);
+    this.floatingActive = active;
+    if (active && len > 1e-4) {
+      const clamped = Math.min(1, len);
+      this.floatingScreenX = (sx / len) * clamped;
+      this.floatingScreenY = (sy / len) * clamped;
+    } else {
+      this.floatingScreenX = 0;
+      this.floatingScreenY = 0;
+    }
+    this.syncVisualAndEmit();
+  }
+
+  /**
    * Called each frame to keep world projection fresh if camera rotates/moves while held.
    */
   public tick(): void {
@@ -187,6 +209,7 @@ export class VirtualJoystick {
   public isActive(): boolean {
     return (
       this.activePointerId !== null ||
+      this.floatingActive ||
       Math.hypot(this.keyboardScreenX, this.keyboardScreenY) > 1e-4
     );
   }
@@ -199,6 +222,9 @@ export class VirtualJoystick {
     this.activePointerId = null;
     this.pointerScreenX = 0;
     this.pointerScreenY = 0;
+    this.floatingScreenX = 0;
+    this.floatingScreenY = 0;
+    this.floatingActive = false;
     this.keyboardScreenX = 0;
     this.keyboardScreenY = 0;
     this.resetBaseAnchor();
@@ -320,8 +346,17 @@ export class VirtualJoystick {
 
   private syncVisualAndEmit(): void {
     const usingPointer = this.activePointerId !== null;
-    const sx = usingPointer ? this.pointerScreenX : this.keyboardScreenX;
-    const sy = usingPointer ? this.pointerScreenY : this.keyboardScreenY;
+    const usingFloating = !usingPointer && this.floatingActive;
+    const sx = usingPointer
+      ? this.pointerScreenX
+      : usingFloating
+        ? this.floatingScreenX
+        : this.keyboardScreenX;
+    const sy = usingPointer
+      ? this.pointerScreenY
+      : usingFloating
+        ? this.floatingScreenY
+        : this.keyboardScreenY;
     const mag = Math.min(1, Math.hypot(sx, sy));
 
     if (mag > 1e-4) {
@@ -331,7 +366,7 @@ export class VirtualJoystick {
       this.wasEmitting = true;
       this.onMoveVector(worldVec.x, worldVec.z);
     } else {
-      this.setKnobOffset(0, 0, usingPointer);
+      this.setKnobOffset(0, 0, usingPointer || usingFloating);
       this.lastWorldVec = { x: 0, z: 0 };
       if (this.wasEmitting) {
         this.wasEmitting = false;

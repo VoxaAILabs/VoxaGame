@@ -22,11 +22,26 @@ export interface DynamicObstacleCircle {
 }
 
 export interface MovableBody {
+  readonly id?: number;
   x: number;
   z: number;
   yaw: number;
   readonly bodyRadius: number;
   currentSpeed: number;
+  bypassObstacleId?: number | null;
+  bypassSide?: number;
+  bypassDirX?: number;
+  bypassDirZ?: number;
+}
+
+export interface ContinuousMoveOptions {
+  readonly ignoreBypassObstacleId?: number | null;
+  /**
+   * Keep committed bypass side across ticks for steady lane-marching creeps.
+   * Defaults to false so manual joystick, chases, and neutrals prioritize direct
+   * walkable travel and never move backward along a changed direction.
+   */
+  readonly keepBypassMemory?: boolean;
 }
 
 export interface NavGrid {
@@ -529,13 +544,203 @@ const SLIDE_ANGLES_RAD: readonly number[] = [
   -0.84,
   1.22,
   -1.22,
+  1.52,
+  -1.52,
+  1.72,
+  -1.72,
 ];
+
+function computeCircularBypassDirection(
+  unit: MovableBody,
+  startX: number,
+  startZ: number,
+  dirX: number,
+  dirZ: number,
+  buildings: readonly DynamicObstacleCircle[],
+  ignoreObstacleId?: number | null,
+  keepBypassMemory = false,
+): { readonly dirX: number; readonly dirZ: number; readonly altDirX: number; readonly altDirZ: number; readonly obstacleId: number } | null {
+  const r = unit.bodyRadius;
+  const perpX = -dirZ;
+  const perpZ = dirX;
+
+  let nearest: DynamicObstacleCircle | null = null;
+  let nearestFwd = Infinity;
+  let nearestObsSide = 0;
+  let nearestToX = 0;
+  let nearestToZ = 0;
+  let nearestDist = 0;
+  let nearestAvoidR = 0;
+
+  for (let i = 0; i < buildings.length; i++) {
+    const b = buildings[i]!;
+    if (!b.alive) continue;
+    if (ignoreObstacleId !== undefined && ignoreObstacleId !== null && b.id === ignoreObstacleId) {
+      continue;
+    }
+    const toX = b.x - startX;
+    const toZ = b.z - startZ;
+    const distSq = toX * toX + toZ * toZ;
+    const maxLook = r + b.radius + 4.2;
+    if (distSq > maxLook * maxLook) continue;
+
+    const fwd = dirX * toX + dirZ * toZ;
+    if (fwd <= 0.02) continue;
+
+    const avoidR = r + b.radius + 0.24;
+    const obsSide = perpX * toX + perpZ * toZ;
+    if (Math.abs(obsSide) >= avoidR) continue;
+
+    if (fwd < nearestFwd) {
+      nearestFwd = fwd;
+      nearest = b;
+      nearestObsSide = obsSide;
+      nearestToX = toX;
+      nearestToZ = toZ;
+      nearestDist = Math.sqrt(distSq);
+      nearestAvoidR = avoidR;
+    }
+  }
+
+  if (!nearest) {
+    // Clear cached bypass once no obstacle lies ahead
+    if (unit.bypassObstacleId !== undefined && unit.bypassObstacleId !== null) {
+      unit.bypassObstacleId = null;
+      unit.bypassSide = 0;
+      unit.bypassDirX = 0;
+      unit.bypassDirZ = 0;
+    }
+    return null;
+  }
+
+  const d = Math.max(0.01, nearestDist);
+  const uX = nearestToX / d;
+  const uZ = nearestToZ / d;
+
+  const buildTangent = (sign: number): { x: number; z: number } => {
+    if (d > nearestAvoidR) {
+      const sinA = Math.min(1, nearestAvoidR / d);
+      const cosA = Math.sqrt(Math.max(0, 1 - sinA * sinA));
+      return {
+        x: uX * cosA - uZ * (sign * sinA),
+        z: uZ * cosA + uX * (sign * sinA),
+      };
+    }
+    // Already hugging the obstacle rim: glide purely tangentially with slight outward clearance
+    const tx = -uZ * sign - uX * 0.22;
+    const tz = uX * sign - uZ * 0.22;
+    const tLen = Math.hypot(tx, tz) || 1;
+    return { x: tx / tLen, z: tz / tLen };
+  };
+
+  const posTangent = buildTangent(1);
+  const negTangent = buildTangent(-1);
+  const posDot = posTangent.x * dirX + posTangent.z * dirZ;
+  const negDot = negTangent.x * dirX + negTangent.z * dirZ;
+
+  const hasCommitted =
+    unit.bypassObstacleId === nearest.id &&
+    (unit.bypassSide === 1 || unit.bypassSide === -1);
+  const prevDirDot =
+    hasCommitted &&
+    typeof unit.bypassDirX === "number" &&
+    typeof unit.bypassDirZ === "number" &&
+    Math.hypot(unit.bypassDirX, unit.bypassDirZ) > 0.5
+      ? unit.bypassDirX * dirX + unit.bypassDirZ * dirZ
+      : 1;
+  const committedDot = hasCommitted ? (unit.bypassSide === 1 ? posDot : negDot) : -Infinity;
+  const otherDot = hasCommitted ? (unit.bypassSide === 1 ? negDot : posDot) : Infinity;
+
+  // Only reuse committed bypass side when lane-marching in a steady direction AND the cached side
+  // still makes non-negative forward progress along the desired direction.
+  let steerSign: number;
+  if (
+    keepBypassMemory &&
+    hasCommitted &&
+    prevDirDot >= 0.85 &&
+    committedDot >= -0.02 &&
+    committedDot >= otherDot - 0.35
+  ) {
+    steerSign = unit.bypassSide!;
+  } else if (Math.abs(posDot - negDot) > 0.04) {
+    steerSign = posDot > negDot ? 1 : -1;
+  } else if (Math.abs(nearestObsSide) > 0.08) {
+    steerSign = nearestObsSide > 0 ? -1 : 1;
+  } else if (hasCommitted && prevDirDot >= 0.92 && committedDot >= -0.02) {
+    steerSign = unit.bypassSide!;
+  } else {
+    steerSign = ((unit.id ?? 0) & 1) === 0 ? 1 : -1;
+  }
+
+  unit.bypassObstacleId = nearest.id;
+  unit.bypassSide = steerSign;
+  unit.bypassDirX = dirX;
+  unit.bypassDirZ = dirZ;
+
+  const primary = steerSign === 1 ? posTangent : negTangent;
+  const alt = steerSign === 1 ? negTangent : posTangent;
+  return {
+    dirX: primary.x,
+    dirZ: primary.z,
+    altDirX: alt.x,
+    altDirZ: alt.z,
+    obstacleId: nearest.id,
+  };
+}
+
+function findBlockingCircle(
+  nav: NavGrid,
+  x: number,
+  z: number,
+  radius: number,
+  buildings?: readonly DynamicObstacleCircle[],
+): { readonly x: number; readonly z: number; readonly minDist: number } | null {
+  let best: { x: number; z: number; minDist: number } | null = null;
+  let bestPen = -Infinity;
+
+  if (buildings) {
+    for (let i = 0; i < buildings.length; i++) {
+      const b = buildings[i]!;
+      if (!b.alive) continue;
+      const minDist = radius + b.radius;
+      const d = Math.hypot(x - b.x, z - b.z);
+      const pen = minDist - d;
+      if (pen > 0 && pen > bestPen) {
+        bestPen = pen;
+        best = { x: b.x, z: b.z, minDist };
+      }
+    }
+  }
+
+  const minCx = treeCellCoord(x - radius - 1.2);
+  const maxCx = treeCellCoord(x + radius + 1.2);
+  const minCz = treeCellCoord(z - radius - 1.2);
+  const maxCz = treeCellCoord(z + radius + 1.2);
+  for (let cz = minCz; cz <= maxCz; cz++) {
+    for (let cx = minCx; cx <= maxCx; cx++) {
+      const bucket = nav.treeCells[cz * TREE_GRID_DIM + cx]!;
+      for (let i = 0; i < bucket.length; i++) {
+        const tree = bucket[i]!;
+        const minDist = radius + tree.radius * 0.88;
+        const d = Math.hypot(x - tree.x, z - tree.z);
+        const pen = minDist - d;
+        if (pen > 0 && pen > bestPen) {
+          bestPen = pen;
+          best = { x: tree.x, z: tree.z, minDist };
+        }
+      }
+    }
+  }
+
+  return best;
+}
 
 /**
  * King-of-Glory style 360-degree continuous joystick movement with smooth obstacle sliding:
- * 1. Instant 360° facing alignment
- * 2. Full step test -> X/Z axis slide -> tangent angular slide
- * 3. Safe playable bounds clamping without NaN or wall sticking
+ * 1. Proactive deterministic tangent bypass around static circular towers/cores
+ * 2. Instant 360° facing alignment
+ * 3. Full step test -> X/Z axis slide -> tangent angular & exact circle-tangent slide
+ * 4. Safe playable bounds clamping without NaN or wall/tower sticking
  */
 export function applyContinuousMove(
   nav: NavGrid,
@@ -545,6 +750,7 @@ export function applyContinuousMove(
   speed: number,
   dt: number,
   buildings?: readonly DynamicObstacleCircle[],
+  ignoreOrOptions?: number | null | ContinuousMoveOptions,
 ): boolean {
   if (!Number.isFinite(vx) || !Number.isFinite(vz) || !Number.isFinite(speed) || dt <= 0) {
     unit.currentSpeed = 0;
@@ -557,32 +763,107 @@ export function applyContinuousMove(
     return false;
   }
 
-  const dirX = vx / rawMag;
-  const dirZ = vz / rawMag;
+  const ignoreBypassObstacleId =
+    typeof ignoreOrOptions === "object" && ignoreOrOptions !== null
+      ? ignoreOrOptions.ignoreBypassObstacleId
+      : ignoreOrOptions;
+  const keepBypassMemory =
+    typeof ignoreOrOptions === "object" && ignoreOrOptions !== null
+      ? Boolean(ignoreOrOptions.keepBypassMemory)
+      : false;
+
+  const baseDirX = vx / rawMag;
+  const baseDirZ = vz / rawMag;
   const throttle = Math.min(1, rawMag);
   const stepDist = speed * throttle * dt;
-  const stepX = dirX * stepDist;
-  const stepZ = dirZ * stepDist;
-
-  // Instant 360° yaw alignment
-  unit.yaw = Math.atan2(dirX, dirZ);
 
   const r = unit.bodyRadius;
   const limit = nav.halfExtent - r;
   const startX = unit.x;
   const startZ = unit.z;
 
-  // 1. Try full step
+  // For manual heroes, chases, and neutrals (`!keepBypassMemory`):
+  // 1. Always try the direct raw input direction FIRST so unobstructed turns never deflect or reverse.
+  if (!keepBypassMemory) {
+    unit.yaw = Math.atan2(baseDirX, baseDirZ);
+    const rawFullX = clamp(startX + baseDirX * stepDist, -limit, limit);
+    const rawFullZ = clamp(startZ + baseDirZ * stepDist, -limit, limit);
+    if (!isPositionBlocked(nav, rawFullX, rawFullZ, r, buildings)) {
+      unit.x = rawFullX;
+      unit.z = rawFullZ;
+      unit.currentSpeed = Math.hypot(rawFullX - startX, rawFullZ - startZ) / dt;
+      // Clear stale bypass memory once moving freely along a new direction
+      if (
+        typeof unit.bypassDirX === "number" &&
+        typeof unit.bypassDirZ === "number" &&
+        unit.bypassDirX * baseDirX + unit.bypassDirZ * baseDirZ < 0.85
+      ) {
+        unit.bypassObstacleId = null;
+        unit.bypassSide = 0;
+        unit.bypassDirX = 0;
+        unit.bypassDirZ = 0;
+      }
+      return true;
+    }
+  }
+
+  let dirX = baseDirX;
+  let dirZ = baseDirZ;
+  const bypass =
+    keepBypassMemory && buildings && buildings.length > 0
+      ? computeCircularBypassDirection(
+          unit,
+          startX,
+          startZ,
+          baseDirX,
+          baseDirZ,
+          buildings,
+          ignoreBypassObstacleId,
+          true,
+        )
+      : null;
+  if (bypass) {
+    dirX = bypass.dirX;
+    dirZ = bypass.dirZ;
+  }
+
+  const stepX = dirX * stepDist;
+  const stepZ = dirZ * stepDist;
+
+  // Instant 360° yaw alignment
+  unit.yaw = Math.atan2(dirX, dirZ);
+
+  // 1. Try full step along desired / lane-bypass tangent direction (must not move backward vs baseDir)
   const fullX = clamp(startX + stepX, -limit, limit);
   const fullZ = clamp(startZ + stepZ, -limit, limit);
-  if (!isPositionBlocked(nav, fullX, fullZ, r, buildings)) {
+  if (
+    !isPositionBlocked(nav, fullX, fullZ, r, buildings) &&
+    (fullX - startX) * baseDirX + (fullZ - startZ) * baseDirZ >= -1e-5
+  ) {
     unit.x = fullX;
     unit.z = fullZ;
     unit.currentSpeed = Math.hypot(fullX - startX, fullZ - startZ) / dt;
     return true;
   }
 
-  // 2. Try X-only and Z-only sliding components, pick best forward progress
+  // 1b. If preferred bypass side was blocked (e.g. adjacent tree/wall), try opposite bypass tangent
+  if (bypass) {
+    const altX = clamp(startX + bypass.altDirX * stepDist, -limit, limit);
+    const altZ = clamp(startZ + bypass.altDirZ * stepDist, -limit, limit);
+    if (
+      !isPositionBlocked(nav, altX, altZ, r, buildings) &&
+      (altX - startX) * baseDirX + (altZ - startZ) * baseDirZ >= -1e-5
+    ) {
+      unit.bypassSide = -(unit.bypassSide || 1);
+      unit.yaw = Math.atan2(bypass.altDirX, bypass.altDirZ);
+      unit.x = altX;
+      unit.z = altZ;
+      unit.currentSpeed = Math.hypot(altX - startX, altZ - startZ) / dt;
+      return true;
+    }
+  }
+
+  // 2. Try X-only and Z-only sliding components, pick best forward progress along `baseDir`
   let bestX = startX;
   let bestZ = startZ;
   let bestProj = 0;
@@ -593,7 +874,7 @@ export function applyContinuousMove(
     if (isPositionBlocked(nav, clampedX, clampedZ, r, buildings)) return;
     const dx = clampedX - startX;
     const dz = clampedZ - startZ;
-    const proj = dx * dirX + dz * dirZ;
+    const proj = dx * baseDirX + dz * baseDirZ;
     if (proj > bestProj + 1e-5) {
       bestProj = proj;
       bestX = clampedX;
@@ -601,16 +882,16 @@ export function applyContinuousMove(
     }
   };
 
-  tryCandidate(startX + stepX, startZ);
-  tryCandidate(startX, startZ + stepZ);
+  tryCandidate(startX + baseDirX * stepDist, startZ);
+  tryCandidate(startX, startZ + baseDirZ * stepDist);
 
-  // 3. Try tangent angular deflections to smoothly glide around circular trunks/towers
+  // 3. Try tangent angular deflections around `baseDir` to smoothly glide around circular trunks/towers
   for (let i = 0; i < SLIDE_ANGLES_RAD.length; i++) {
     const ang = SLIDE_ANGLES_RAD[i]!;
     const c = Math.cos(ang);
     const s = Math.sin(ang);
-    const rx = (dirX * c - dirZ * s) * stepDist * 0.92;
-    const rz = (dirX * s + dirZ * c) * stepDist * 0.92;
+    const rx = (baseDirX * c - baseDirZ * s) * stepDist * 0.92;
+    const rz = (baseDirX * s + baseDirZ * c) * stepDist * 0.92;
     tryCandidate(startX + rx, startZ + rz);
   }
 
@@ -621,9 +902,69 @@ export function applyContinuousMove(
     return true;
   }
 
+  // 4. Exact circle-tangent glide for dead-center head-on collision with a circular tower/tree
+  const blocker = findBlockingCircle(nav, startX + baseDirX * stepDist, startZ + baseDirZ * stepDist, r, buildings);
+  if (blocker) {
+    const radX = startX - blocker.x;
+    const radZ = startZ - blocker.z;
+    const radD = Math.hypot(radX, radZ) || 1;
+    const nX = radX / radD;
+    const nZ = radZ / radD;
+
+    const buildGlide = (sign: number) => {
+      const tX = -nZ * sign + nX * 0.14;
+      const tZ = nX * sign + nZ * 0.14;
+      const tLen = Math.hypot(tX, tZ) || 1;
+      const ux = tX / tLen;
+      const uz = tZ / tLen;
+      return { sign, ux, uz, dot: ux * baseDirX + uz * baseDirZ };
+    };
+
+    const gPos = buildGlide(1);
+    const gNeg = buildGlide(-1);
+
+    // Order tangent candidates by highest alignment with desired `baseDir`.
+    // Only use cached `bypassSide` as a tie-breaker when both sides are nearly symmetric and direction is unchanged.
+    let ordered: readonly [typeof gPos, typeof gNeg];
+    if (Math.abs(gPos.dot - gNeg.dot) > 0.04) {
+      ordered = gPos.dot > gNeg.dot ? [gPos, gNeg] : [gNeg, gPos];
+    } else {
+      const prevDirDot =
+        typeof unit.bypassDirX === "number" &&
+        typeof unit.bypassDirZ === "number" &&
+        Math.hypot(unit.bypassDirX, unit.bypassDirZ) > 0.5
+          ? unit.bypassDirX * baseDirX + unit.bypassDirZ * baseDirZ
+          : 1;
+      const prefSign =
+        (unit.bypassSide === 1 || unit.bypassSide === -1) && prevDirDot >= 0.92
+          ? unit.bypassSide
+          : ((unit.id ?? 0) & 1) === 0
+            ? 1
+            : -1;
+      ordered = prefSign === 1 ? [gPos, gNeg] : [gNeg, gPos];
+    }
+
+    for (const cand of ordered) {
+      // Never step sharply backward relative to `baseDir`
+      if (cand.dot < -0.25) continue;
+      const candX = clamp(startX + cand.ux * stepDist * 0.9, -limit, limit);
+      const candZ = clamp(startZ + cand.uz * stepDist * 0.9, -limit, limit);
+      if (!isPositionBlocked(nav, candX, candZ, r, buildings)) {
+        unit.bypassSide = cand.sign;
+        unit.bypassDirX = baseDirX;
+        unit.bypassDirZ = baseDirZ;
+        unit.yaw = Math.atan2(candX - startX, candZ - startZ);
+        unit.x = candX;
+        unit.z = candZ;
+        unit.currentSpeed = Math.hypot(candX - startX, candZ - startZ) / dt;
+        return true;
+      }
+    }
+  }
+
   // If unit was already slightly overlapping (e.g. from knockback), gently push out
   if (isPositionBlocked(nav, startX, startZ, r, buildings)) {
-    const safe = resolveSafePosition(nav, startX + stepX * 0.25, startZ + stepZ * 0.25, r, buildings);
+    const safe = resolveSafePosition(nav, startX + baseDirX * stepDist * 0.25, startZ + baseDirZ * stepDist * 0.25, r, buildings);
     unit.x = safe.x;
     unit.z = safe.z;
     unit.currentSpeed = Math.hypot(safe.x - startX, safe.z - startZ) / dt;

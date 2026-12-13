@@ -550,6 +550,7 @@ export function mountPressMakeBridge(deps: PressMakeBridgeDeps): () => void {
         cs: player.cs,
         denies: player.denies,
         dead: player.dead,
+        targetId: player.targetId ?? null,
         itemIds: [...player.itemIds],
         skillRanks: [...player.skillRanks],
         skillCooldowns: player.skillCooldowns.map((v) => Number(v.toFixed(2))),

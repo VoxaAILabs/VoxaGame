@@ -422,6 +422,7 @@ export class SkillWheel {
 
   private readonly handleWindowPointerMoveBound: (ev: PointerEvent) => void;
   private readonly handleWindowPointerUpBound: (ev: PointerEvent) => void;
+  private readonly repeatReleaseHandlers: Array<(ev: PointerEvent) => void> = [];
 
   constructor(options: SkillWheelOptions) {
     this.containerEl = options.containerEl;
@@ -539,8 +540,21 @@ export class SkillWheel {
     this.containerEl.append(activeItemsWrap, utilityRow);
 
     // 3. Main Combat Pad (4 skills arc + sub-attack minion/tower + large basic attack)
+    // Includes anti-misclick shield so 4-8px thumb slips into button gaps never penetrate to canvas.
     const combatPad = document.createElement("div");
     combatPad.className = "rs-combat-pad";
+    const blockPassthrough = (ev: Event): void => {
+      ev.stopPropagation();
+      if (ev.cancelable) ev.preventDefault();
+    };
+    for (const guardEl of [utilityRow, activeItemsWrap, combatPad]) {
+      guardEl.addEventListener("pointerdown", blockPassthrough);
+      guardEl.addEventListener("mousedown", blockPassthrough);
+      guardEl.addEventListener("touchstart", blockPassthrough, { passive: false });
+      guardEl.addEventListener("contextmenu", blockPassthrough);
+      guardEl.addEventListener("click", (ev) => ev.stopPropagation());
+    }
+    this.containerEl.addEventListener("contextmenu", blockPassthrough);
 
     // 4 Skill Buttons in arc
     const makeSkillBtn = (slot: SkillSlotIndex): SkillBtnRefs => {
@@ -625,6 +639,7 @@ export class SkillWheel {
     this.minionBtn = document.createElement("button");
     this.minionBtn.type = "button";
     this.minionBtn.className = "rs-sub-attack-btn rs-sub-attack-btn--minion";
+    this.minionBtn.setAttribute("data-attack-filter", "minion");
     const minionIcon = document.createElement("div");
     minionIcon.className = "rs-sub-attack-icon";
     applyAtlasStyle(minionIcon, getUtilityAtlasStyle("attack_minion"));
@@ -639,6 +654,7 @@ export class SkillWheel {
     this.towerBtn = document.createElement("button");
     this.towerBtn.type = "button";
     this.towerBtn.className = "rs-sub-attack-btn rs-sub-attack-btn--tower";
+    this.towerBtn.setAttribute("data-attack-filter", "tower");
     const towerIcon = document.createElement("div");
     towerIcon.className = "rs-sub-attack-icon";
     applyAtlasStyle(towerIcon, getUtilityAtlasStyle("attack_tower"));
@@ -654,6 +670,7 @@ export class SkillWheel {
     this.attackBtn = document.createElement("button");
     this.attackBtn.type = "button";
     this.attackBtn.className = "rs-attack-btn";
+    this.attackBtn.setAttribute("data-pm-control", "attack");
     applyAtlasStyle(this.attackBtn, getHudControlStyle("attack_button"));
     this.attackLabelEl = document.createElement("span");
     this.attackLabelEl.className = "rs-attack-label";
@@ -850,6 +867,11 @@ export class SkillWheel {
     window.removeEventListener("pointermove", this.handleWindowPointerMoveBound);
     window.removeEventListener("pointerup", this.handleWindowPointerUpBound);
     window.removeEventListener("pointercancel", this.handleWindowPointerUpBound);
+    for (const release of this.repeatReleaseHandlers) {
+      window.removeEventListener("pointerup", release);
+      window.removeEventListener("pointercancel", release);
+    }
+    this.repeatReleaseHandlers.length = 0;
   }
 
   private applyLocaleStrings(): void {
@@ -879,14 +901,28 @@ export class SkillWheel {
     }
   }
 
+  private isPointerInsideCircularHitArea(ev: PointerEvent, btnEl: HTMLElement): boolean {
+    const rect = btnEl.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return false;
+    // Strict circular hit-area check rejects browser touch-fuzzing events originating
+    // 4-8px outside the round button rim (e.g. near overhanging decorative badges).
+    const cx = rect.left + rect.width * 0.5;
+    const cy = rect.top + rect.height * 0.5;
+    const rx = rect.width * 0.5;
+    const ry = rect.height * 0.5;
+    const nx = (ev.clientX - cx) / rx;
+    const ny = (ev.clientY - cy) / ry;
+    return nx * nx + ny * ny <= 1.0 + 1e-4;
+  }
+
   private bindHoldAttackButton(
     btn: HTMLButtonElement,
     filter: "auto" | "minion" | "tower",
   ): void {
     const fire = (): void => {
-      const snap = this.getSnapshot();
-      const effectiveFilter = filter === "auto" ? (snap?.targetLockMode ?? "auto") : filter;
-      this.onCommand({ type: "basic_attack", filter: effectiveFilter });
+      // Main Attack always fires `auto` (strict enemy-hero priority);
+      // Creep (`minion`) and Tower (`tower`) always fire their dedicated filters.
+      this.onCommand({ type: "basic_attack", filter });
     };
 
     btn.addEventListener("pointerdown", (ev) => {
@@ -894,6 +930,7 @@ export class SkillWheel {
       if (ev.pointerType === "mouse" && ev.button !== 0) return;
       ev.preventDefault();
       ev.stopPropagation();
+      if (!this.isPointerInsideCircularHitArea(ev, btn)) return;
 
       this.stopRepeatAttack();
       this.repeatAttackPointerId = ev.pointerId;
@@ -902,11 +939,17 @@ export class SkillWheel {
       this.repeatAttackTimer = window.setInterval(fire, REPEAT_ATTACK_INTERVAL_MS);
     });
 
+    btn.addEventListener("click", (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+    });
+
     const release = (ev: PointerEvent): void => {
       if (this.repeatAttackPointerId !== ev.pointerId) return;
       btn.classList.remove("is-pressed");
       this.stopRepeatAttack();
     };
+    this.repeatReleaseHandlers.push(release);
     window.addEventListener("pointerup", release);
     window.addEventListener("pointercancel", release);
   }
@@ -931,6 +974,7 @@ export class SkillWheel {
     if (ev.pointerType === "mouse" && ev.button !== 0) return;
     ev.preventDefault();
     ev.stopPropagation();
+    if (!this.isPointerInsideCircularHitArea(ev, btnEl)) return;
 
     const snap = this.getSnapshot();
     if (!snap || snap.player.dead) return;
@@ -980,6 +1024,7 @@ export class SkillWheel {
     if (ev.pointerType === "mouse" && ev.button !== 0) return;
     ev.preventDefault();
     ev.stopPropagation();
+    if (!this.isPointerInsideCircularHitArea(ev, btnEl)) return;
 
     const snap = this.getSnapshot();
     if (!snap || snap.player.dead) return;
@@ -1029,6 +1074,7 @@ export class SkillWheel {
     if (ev.pointerType === "mouse" && ev.button !== 0) return;
     ev.preventDefault();
     ev.stopPropagation();
+    if (!this.isPointerInsideCircularHitArea(ev, ref.btn)) return;
 
     const snap = this.getSnapshot();
     if (!snap || snap.player.dead) return;
