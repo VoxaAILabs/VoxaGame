@@ -721,4 +721,187 @@ describe("Wave 1B — Workbench Honest Status Badges (visual-review-v2 vs legacy
       status: "failed",
     });
   });
+
+  it("Wave 2D: renders honest neutral visualCriticVerdict scores, targeted refinement round/defects, and 0 CJK in en-US", () => {
+    const manifestHash = "b".repeat(64);
+    const passedCriticEv = makeV2Evidence({
+      visualDeliveryStatus: "visual_passed",
+      visualCriticVerdict: {
+        reviewVersion: 1,
+        artifactDigestHex: digest,
+        evidenceManifestHash: manifestHash,
+        reviewerModelId: "blind-critic-v1",
+        blindIsolationVerified: true,
+        dimensionScores: [
+          { dimension: "composition_spatial_depth", score: 84, rationale: "Layered skyline depth." },
+          { dimension: "lighting_pbr_reflections", score: 85, rationale: "Perspective wet reflections." },
+        ],
+        overallScore: 84,
+        minCriticalScore: 84,
+        defects: [],
+        unmetUserRequirements: [],
+        confidence: 0.94,
+        decision: "visual_passed",
+        reviewedAtIso: "2026-12-14T00:10:00.000Z",
+      },
+    });
+    const passedResp = { revision: { revision: 2 }, evidence: passedCriticEv, frames: [] } as unknown as RevisionEvidenceResponse;
+
+    setActiveWorkbenchLocale("zh-CN");
+    expect(summarizeRevisionEvidence(passedCriticEv).label).toBe("画质评审通过（84/100）");
+    expect(resolveVerifyPillState(baseRev, passedResp)).toEqual({
+      label: "画质评审通过（84/100）",
+      status: "passed",
+      visualCriticScore: 84,
+    });
+
+    setActiveWorkbenchLocale("en-US");
+    const passedEn = summarizeRevisionEvidence(passedCriticEv);
+    expect(passedEn.label).toBe("Visual review passed (84/100)");
+    expect(/[\u4e00-\u9fff]/.test(passedEn.label)).toBe(false);
+    const passedPillEn = resolveVerifyPillState(baseRev, passedResp);
+    expect(passedPillEn).toEqual({
+      label: "Visual review passed (84/100)",
+      status: "passed",
+      visualCriticScore: 84,
+    });
+    expect(/[\u4e00-\u9fff]/.test(passedPillEn.label)).toBe(false);
+
+    // Targeted refinement with 2 localized defects in Round 1/3
+    const refineCriticEv = makeV2Evidence({
+      visualDeliveryStatus: "visual_needs_refinement",
+      visualCriticVerdict: {
+        reviewVersion: 1,
+        artifactDigestHex: digest,
+        evidenceManifestHash: manifestHash,
+        reviewerModelId: "blind-critic-v1",
+        blindIsolationVerified: true,
+        dimensionScores: [
+          { dimension: "lighting_pbr_reflections", score: 63, rationale: "Chalky puddles." },
+          { dimension: "geometry_proportion", score: 71, rationale: "Coarse barrier props." },
+        ],
+        overallScore: 69,
+        minCriticalScore: 63,
+        defects: [
+          {
+            defectId: "def-1",
+            severity: "blocker",
+            dimension: "lighting_pbr_reflections",
+            frameIds: ["Frame 1"],
+            regionHint: "Wet road foreground",
+            observedProblem: "Puddles appear chalky without perspective reflections",
+            targetSlotOrModule: "src/render/wet-road.ts",
+            reproducibleCheck: "Inspect main straight at tick 24",
+          },
+          {
+            defectId: "def-2",
+            severity: "major",
+            dimension: "geometry_proportion",
+            frameIds: ["Frame 1"],
+            regionHint: "Left skyline",
+            observedProblem: "Repeating striped facade boxes flatten midground depth",
+            targetSlotOrModule: "src/world/buildings.ts",
+            reproducibleCheck: "Inspect clean frame left horizon",
+          },
+        ],
+        unmetUserRequirements: [],
+        confidence: 0.91,
+        decision: "needs_targeted_refinement",
+        reviewedAtIso: "2026-12-14T00:11:00.000Z",
+      },
+    });
+    const refineResp = { revision: { revision: 3 }, evidence: refineCriticEv, frames: [] } as unknown as RevisionEvidenceResponse;
+
+    setActiveWorkbenchLocale("zh-CN");
+    const refineZh = summarizeRevisionEvidence(refineCriticEv, { refinementRound: 1, maxRefinementRounds: 3 });
+    expect(refineZh.label).toBe("待定点精修（2 项缺陷 · 第 1/3 轮）");
+    expect(refineZh.visualCriticDefects).toHaveLength(2);
+    expect(refineZh.visualCriticDefects![0]).toEqual({
+      regionHint: "Wet road foreground",
+      observedProblem: "Puddles appear chalky without perspective reflections",
+      severity: "blocker",
+    });
+    const refinePillZh = resolveVerifyPillState(baseRev, refineResp, { refinementRound: 1, maxRefinementRounds: 3 });
+    expect(refinePillZh.status).toBe("needs_refinement");
+    expect(refinePillZh.label).toBe("待定点精修（2 项缺陷 · 第 1/3 轮）");
+    expect(refinePillZh.visualCriticDefects).toHaveLength(2);
+
+    setActiveWorkbenchLocale("en-US");
+    const refineEn = summarizeRevisionEvidence(refineCriticEv, { refinementRound: 1, maxRefinementRounds: 3 });
+    expect(refineEn.label).toBe("Targeted refinement needed (2 defects · Round 1/3)");
+    expect(/[\u4e00-\u9fff]/.test(refineEn.label)).toBe(false);
+    const refinePillEn = resolveVerifyPillState(baseRev, refineResp, { refinementRound: 1, maxRefinementRounds: 3 });
+    expect(refinePillEn.label).toBe("Targeted refinement needed (2 defects · Round 1/3)");
+    expect(/[\u4e00-\u9fff]/.test(refinePillEn.label)).toBe(false);
+
+    // Forged visual_passed verdict below score 80 MUST NOT render as passed in UI
+    const forgedEv = makeV2Evidence({
+      visualDeliveryStatus: "visual_passed",
+      visualCriticVerdict: {
+        ...passedCriticEv.visualCriticVerdict!,
+        overallScore: 72,
+        minCriticalScore: 72,
+        dimensionScores: [{ dimension: "composition_spatial_depth", score: 72, rationale: "Below gate." }],
+        decision: "visual_passed",
+      },
+    });
+    const forgedResp = { revision: { revision: 4 }, evidence: forgedEv, frames: [] } as unknown as RevisionEvidenceResponse;
+    expect(summarizeRevisionEvidence(forgedEv).visualDeliveryStatus).toBe("visual_needs_refinement");
+    expect(resolveVerifyPillState(baseRev, forgedResp).status).toBe("needs_refinement");
+
+    // Dynamic Chinese critic defects rendered in en-US MUST fall back to clean English with ZERO CJK leaks
+    const zhDefectsEv = makeV2Evidence({
+      visualDeliveryStatus: "visual_needs_refinement",
+      visualCriticVerdict: {
+        reviewVersion: 1,
+        artifactDigestHex: digest,
+        evidenceManifestHash: manifestHash,
+        reviewerModelId: "blind-critic-v1",
+        blindIsolationVerified: true,
+        dimensionScores: [
+          { dimension: "lighting_pbr_reflections", score: 61, rationale: "湿路反射失真" },
+        ],
+        overallScore: 68,
+        minCriticalScore: 61,
+        defects: [
+          {
+            defectId: "def-zh-1",
+            severity: "blocker",
+            dimension: "lighting_pbr_reflections",
+            frameIds: ["Frame 1"],
+            regionHint: "左下角湿滑路面",
+            observedProblem: "水洼泛白且缺乏真实倒影",
+            targetSlotOrModule: "src/render/wet-road.ts",
+            reproducibleCheck: "检查直道倒影",
+          },
+        ],
+        unmetUserRequirements: ["缺少真实雨夜动态反射"],
+        confidence: 0.9,
+        decision: "needs_targeted_refinement",
+        reviewedAtIso: "2026-12-14T00:12:00.000Z",
+      },
+    });
+    const zhDefectsResp = { revision: { revision: 5 }, evidence: zhDefectsEv, frames: [] } as unknown as RevisionEvidenceResponse;
+
+    setActiveWorkbenchLocale("en-US");
+    const enSummary = summarizeRevisionEvidence(zhDefectsEv, { refinementRound: 1, maxRefinementRounds: 3 });
+    expect(/[\u4e00-\u9fff]/.test(enSummary.label)).toBe(false);
+    expect(enSummary.visualCriticDefects).toHaveLength(1);
+    expect(/[\u4e00-\u9fff]/.test(enSummary.visualCriticDefects![0]!.regionHint)).toBe(false);
+    expect(/[\u4e00-\u9fff]/.test(enSummary.visualCriticDefects![0]!.observedProblem)).toBe(false);
+    expect(enSummary.visualCriticDefects![0]!.regionHint).toContain("Lighting, PBR & reflections");
+    expect(enSummary.visualCriticDefects![0]!.observedProblem).toContain("Blocker");
+    for (const line of enSummary.visualDefectSummary ?? []) {
+      expect(/[\u4e00-\u9fff]/.test(line)).toBe(false);
+    }
+    const enPill = resolveVerifyPillState(baseRev, zhDefectsResp, { refinementRound: 1, maxRefinementRounds: 3 });
+    expect(/[\u4e00-\u9fff]/.test(enPill.label)).toBe(false);
+    for (const line of enPill.defectSummary ?? []) {
+      expect(/[\u4e00-\u9fff]/.test(line)).toBe(false);
+    }
+    for (const d of enPill.visualCriticDefects ?? []) {
+      expect(/[\u4e00-\u9fff]/.test(d.regionHint)).toBe(false);
+      expect(/[\u4e00-\u9fff]/.test(d.observedProblem)).toBe(false);
+    }
+  });
 });

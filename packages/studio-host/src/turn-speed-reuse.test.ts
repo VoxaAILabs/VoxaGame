@@ -27,6 +27,7 @@ import {
   extractCandidatePlaytestUiCraftHints,
   relocateVerifiedPlaytestEvidence,
 } from "./host/turn-helpers/playtest-evidence.js";
+import { computeVisualReviewEvidenceManifestHash } from "./verification/visual-critic.js";
 import type { CachedVerifiedCandidatePlaytest } from "./host/types.js";
 
 const tempDirs: string[] = [];
@@ -1853,5 +1854,191 @@ describe("relocateVerifiedPlaytestEvidence uiCraft & layout full relocation + fa
     const snapAfterFail = (await host.getProjectState())!;
     expect(snapAfterFail.pointers.previewRev).toBe(snapAfterPass.pointers.previewRev);
     expect(snapAfterFail.pointers.casVersion).toBe(snapAfterPass.pointers.casVersion);
+  });
+
+  it("Wave 2D: preserves digest-bound visualCriticVerdict and gpuCapabilityProbe across CAS relocation and fails closed on mismatched or forged verdicts", async () => {
+    const tempBaseDir = await makeTempDir("pm-w2d-relocate-src-");
+    const tempEvDir = path.join(tempBaseDir, "evidence");
+    const framesDir = path.join(tempEvDir, "frames");
+    await mkdir(framesDir, { recursive: true });
+
+    const pngBytes = makeDistinctPng(42);
+    const frameAbs = path.join(framesDir, "clean-desktop.png");
+    await writeFile(frameAbs, pngBytes);
+    const frameSha = sha256Hex(pngBytes);
+    const frameRel = "evidence/frames/clean-desktop.png";
+    const artifactDigestHex = "e".repeat(64);
+
+    const manifest = {
+      schemaVersion: 2 as const,
+      artifactDigestHex,
+      seed: 42,
+      backend: "webgpu" as const,
+      viewport: { id: "desktop" as const, width: 1280, height: 720, dpr: 2 },
+      exposure: 1,
+      qualityTier: "high-desktop",
+      frames: [
+        {
+          id: "clean-1",
+          kind: "clean_frame" as const,
+          tick: 24,
+          timestampMs: 400,
+          relPath: frameRel,
+          sha256Hex: frameSha,
+        },
+      ],
+      createdAt: "2026-12-14T00:00:00.000Z",
+    };
+
+    const manifestHash = computeVisualReviewEvidenceManifestHash(manifest);
+    const validVerdict = {
+      reviewVersion: 1 as const,
+      artifactDigestHex,
+      evidenceManifestHash: manifestHash,
+      reviewerModelId: "blind-critic-v1",
+      blindIsolationVerified: true,
+      dimensionScores: [
+        { dimension: "composition_spatial_depth" as const, score: 85, rationale: "Strong depth." },
+        { dimension: "lighting_pbr_reflections" as const, score: 86, rationale: "Real reflections." },
+      ],
+      overallScore: 85,
+      minCriticalScore: 85,
+      defects: [],
+      unmetUserRequirements: [],
+      confidence: 0.93,
+      decision: "visual_passed" as const,
+      reviewedAtIso: "2026-12-14T00:01:00.000Z",
+    };
+
+    const gpuProbe = {
+      isSecureContext: true,
+      hasNavigatorGpu: true,
+      adapterName: "Apple M3 Max",
+      adapterInfoRedacted: false,
+      isSoftwareFallback: false,
+      confidence: "verified" as const,
+      requestedBackend: "webgpu" as const,
+      activeBackend: "webgpu" as const,
+      firstFrameMs: 11.4,
+      deviceLostCount: 0,
+    };
+
+    const baseEvidence = PlaytestEvidenceSchema.parse({
+      evidenceId: "ev-w2d-cas-1",
+      artifactDigestHex,
+      testSuiteVersion: "2.0.0",
+      seed: 42,
+      startSceneId: "main",
+      hookDetected: true,
+      smokePromotionAuthorized: false,
+      verificationLevel: "gameplay_verified",
+      promotable: true,
+      visualGateMode: "visual-review-v2",
+      playabilityStatus: "verified",
+      visualDeliveryStatus: "visual_passed",
+      visualReviewEvidence: manifest,
+      visualCriticVerdict: validVerdict,
+      gpuCapabilityProbe: gpuProbe,
+      environments: [
+        {
+          browserName: "chromium",
+          browserVersion: "136.0.0.0",
+          gpuBackend: "angle-metal",
+          renderMode: "hardware",
+          webgl2Available: true,
+          viewportId: "desktop",
+          viewportWidth: 1280,
+          viewportHeight: 720,
+        },
+      ],
+      assertions: [
+        {
+          id: "boot_no_errors",
+          viewportId: "desktop",
+          name: "boot_no_errors",
+          mandatory: true,
+          passed: true,
+          screenshotPath: frameRel,
+          screenshotSha256Hex: frameSha,
+        },
+      ],
+      contactSheetPaths: [frameRel],
+      consoleErrors: [],
+      waivedConsoleErrors: [],
+      pageErrors: [],
+      durationMs: 120,
+      createdAt: "2026-12-14T00:00:00.000Z",
+    });
+
+    const makeCached = (evidence: PlaytestEvidence): CachedVerifiedCandidatePlaytest => ({
+      artifactDigestHex,
+      seed: 42,
+      startSceneId: "main",
+      testSuiteVersion: "2.0.0",
+      profileFingerprint: "{}",
+      evidenceDir: tempEvDir,
+      evidenceBaseDir: tempBaseDir,
+      origEvidenceDir: tempEvDir,
+      evidence,
+    });
+
+    // 1. Valid verdict & GPU probe survive CAS relocation cleanly
+    const targetOk = await makeTempDir("pm-w2d-relocate-ok-");
+    const relocated = await relocateVerifiedPlaytestEvidence(
+      makeCached(baseEvidence),
+      path.join(targetOk, "evidence", "att-ok"),
+      targetOk,
+    );
+    expect(relocated).not.toBeNull();
+    expect(relocated!.visualCriticVerdict).toEqual(validVerdict);
+    expect(relocated!.gpuCapabilityProbe).toEqual(gpuProbe);
+    expect(relocated!.visualReviewEvidence?.frames[0]?.relPath).toBe("evidence/att-ok/frames/clean-desktop.png");
+
+    // 2. Tampered evidenceManifestHash fails closed (returns null)
+    const targetTamperedHash = await makeTempDir("pm-w2d-relocate-badhash-");
+    const badManifestHashEv = {
+      ...baseEvidence,
+      visualCriticVerdict: { ...validVerdict, evidenceManifestHash: "0".repeat(64) },
+    };
+    expect(
+      await relocateVerifiedPlaytestEvidence(
+        makeCached(badManifestHashEv),
+        path.join(targetTamperedHash, "evidence", "att-bad"),
+        targetTamperedHash,
+      ),
+    ).toBeNull();
+
+    // 3. Mismatched artifactDigestHex on visualCriticVerdict fails closed
+    const targetBadDigest = await makeTempDir("pm-w2d-relocate-baddigest-");
+    const badDigestEv = {
+      ...baseEvidence,
+      visualCriticVerdict: { ...validVerdict, artifactDigestHex: "f".repeat(64) },
+    } as PlaytestEvidence;
+    expect(
+      await relocateVerifiedPlaytestEvidence(
+        makeCached(badDigestEv),
+        path.join(targetBadDigest, "evidence", "att-bad"),
+        targetBadDigest,
+      ),
+    ).toBeNull();
+
+    // 4. Forged visual_passed verdict with overallScore < 80 fails closed
+    const targetForged = await makeTempDir("pm-w2d-relocate-forged-");
+    const forgedPassEv = {
+      ...baseEvidence,
+      visualCriticVerdict: {
+        ...validVerdict,
+        overallScore: 62,
+        minCriticalScore: 62,
+        decision: "visual_passed" as const,
+      },
+    };
+    expect(
+      await relocateVerifiedPlaytestEvidence(
+        makeCached(forgedPassEv),
+        path.join(targetForged, "evidence", "att-forged"),
+        targetForged,
+      ),
+    ).toBeNull();
   });
 });

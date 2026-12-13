@@ -1,15 +1,19 @@
 import {
   collectUiCraftFindings,
+  evaluateVisualCriticGate,
   hasCompleteFightingUiCraftFrames,
   resolveCanonicalUiCraftReport,
   resolvePlayabilityStatus,
   resolveVisualDeliveryStatus,
   resolveVisualGateMode,
   type UiCraftFindingCode,
+  type VisualCriticDefect,
+  type VisualCriticDimensionId,
+  type VisualCriticVerdict,
   type VisualGateMode,
   type VisualReviewStatus,
 } from "@pressmake/protocol";
-import { tr } from "./i18n/runtime-locale.js";
+import { getActiveWorkbenchLocale, tr } from "./i18n/runtime-locale.js";
 import type { RevisionEvidenceResponse } from "./types.js";
 
 export const MAX_EVIDENCE_CACHE_BYTES = 32 * 1024 * 1024;
@@ -50,6 +54,17 @@ function getUiCraftFindingLabel(code: UiCraftFindingCode): string {
   return pair ? tr(pair[0], pair[1]) : code;
 }
 
+export interface VisualCriticDefectItem {
+  readonly regionHint: string;
+  readonly observedProblem: string;
+  readonly severity: VisualCriticDefect["severity"];
+}
+
+export interface SummarizeRevisionEvidenceOptions {
+  readonly refinementRound?: number;
+  readonly maxRefinementRounds?: number;
+}
+
 export interface RevisionEvidenceSummary {
   label: string;
   qualityGaps: string[];
@@ -58,6 +73,104 @@ export interface RevisionEvidenceSummary {
   visualGateMode?: VisualGateMode;
   visualDeliveryStatus?: VisualReviewStatus;
   visualDefectSummary?: string[];
+  visualCriticScore?: number;
+  visualCriticDefects?: VisualCriticDefectItem[];
+  visualCriticRound?: { readonly round: number; readonly maxRounds: number };
+}
+
+const CRITIC_DEFECT_PRIORITY: Record<VisualCriticDefect["severity"], number> = {
+  blocker: 3,
+  major: 2,
+  minor: 1,
+};
+
+const CRITIC_CJK_RE = /[\u4e00-\u9fff\u3400-\u4dbf\u3000-\u303f\uff00-\uffef]/;
+
+const CRITIC_DIMENSION_EN_LABELS: Record<VisualCriticDimensionId, string> = {
+  composition_spatial_depth: "Composition & spatial depth",
+  geometry_proportion: "Geometry & proportion",
+  lighting_pbr_reflections: "Lighting, PBR & reflections",
+  atmosphere_color_cohesion: "Atmosphere & color cohesion",
+  motion_camera_craft: "Motion & camera craft",
+  gameplay_readability: "Gameplay readability",
+};
+
+const CRITIC_SEVERITY_EN_LABELS: Record<VisualCriticDefect["severity"], string> = {
+  blocker: "Blocker",
+  major: "Major",
+  minor: "Minor",
+};
+
+function sanitizeSlotHintForEn(rawSlot: string | undefined): string | undefined {
+  const trimmed = rawSlot?.trim();
+  if (!trimmed || CRITIC_CJK_RE.test(trimmed)) return undefined;
+  const cleaned = trimmed.replace(/^.*?([^/\\]+)$/, "$1").slice(0, 64);
+  return cleaned && !CRITIC_CJK_RE.test(cleaned) ? cleaned : undefined;
+}
+
+export function formatCriticDefectForActiveLocale(
+  defect: VisualCriticDefect,
+): VisualCriticDefectItem {
+  const rawRegion = defect.regionHint.trim();
+  const rawProblem = defect.observedProblem.trim();
+  if (getActiveWorkbenchLocale() !== "en-US") {
+    return {
+      regionHint: rawRegion,
+      observedProblem: rawProblem,
+      severity: defect.severity,
+    };
+  }
+  const dimLabel = CRITIC_DIMENSION_EN_LABELS[defect.dimension] ?? "Visual craft";
+  const severityLabel = CRITIC_SEVERITY_EN_LABELS[defect.severity] ?? "Major";
+  const safeSlot = sanitizeSlotHintForEn(defect.targetSlotOrModule);
+  const regionHint = CRITIC_CJK_RE.test(rawRegion)
+    ? (safeSlot ? `${dimLabel} (${safeSlot})` : dimLabel)
+    : rawRegion;
+  const observedProblem = CRITIC_CJK_RE.test(rawProblem)
+    ? `${severityLabel} issue in ${dimLabel}${safeSlot ? ` [${safeSlot}]` : ""}`
+    : rawProblem;
+  return {
+    regionHint,
+    observedProblem,
+    severity: defect.severity,
+  };
+}
+
+function sanitizeDynamicVisualTextForActiveLocale(
+  text: string,
+  enFallback: string,
+): string {
+  const trimmed = text.trim();
+  if (getActiveWorkbenchLocale() === "en-US" && CRITIC_CJK_RE.test(trimmed)) {
+    return enFallback;
+  }
+  return trimmed;
+}
+
+function selectTopCriticDefectsForDisplay(
+  verdict: VisualCriticVerdict,
+): VisualCriticDefectItem[] {
+  return [...verdict.defects]
+    .sort((a, b) => CRITIC_DEFECT_PRIORITY[b.severity] - CRITIC_DEFECT_PRIORITY[a.severity])
+    .slice(0, 2)
+    .map(formatCriticDefectForActiveLocale);
+}
+
+function formatVisualCriticRefinementLabel(
+  defectCount: number,
+  round: number,
+  maxRounds: number,
+): string {
+  if (defectCount <= 0) {
+    return tr(
+      `待定点精修（第 ${round}/${maxRounds} 轮）`,
+      `Targeted refinement needed (Round ${round}/${maxRounds})`,
+    );
+  }
+  return tr(
+    `待定点精修（${defectCount} 项缺陷 · 第 ${round}/${maxRounds} 轮）`,
+    `Targeted refinement needed (${defectCount} ${defectCount === 1 ? "defect" : "defects"} · Round ${round}/${maxRounds})`,
+  );
 }
 
 function extractVisualDefectSummary(
@@ -149,7 +262,10 @@ function summarizeUiCraftForEvidence(
 }
 
 /** Boot checks, gameplay, and measured quality are different claims. */
-export function summarizeRevisionEvidence(evidence: RevisionEvidenceResponse["evidence"] | undefined): RevisionEvidenceSummary {
+export function summarizeRevisionEvidence(
+  evidence: RevisionEvidenceResponse["evidence"] | undefined,
+  options?: SummarizeRevisionEvidenceOptions,
+): RevisionEvidenceSummary {
   if (!evidence) return { label: tr("查看试玩记录", "View Playtest Log"), qualityGaps: [] };
   const uiCraft = summarizeUiCraftForEvidence(evidence);
   const uiCraftExtra = uiCraft
@@ -195,6 +311,85 @@ export function summarizeRevisionEvidence(evidence: RevisionEvidenceResponse["ev
         ...uiCraftExtra,
       };
     }
+    const matchedCriticVerdict =
+      evidence.visualCriticVerdict &&
+      evidence.visualCriticVerdict.artifactDigestHex === evidence.artifactDigestHex
+        ? evidence.visualCriticVerdict
+        : undefined;
+
+    if (matchedCriticVerdict) {
+      const roundedScore = Math.round(matchedCriticVerdict.overallScore);
+      const gatePassed =
+        matchedCriticVerdict.decision === "visual_passed" &&
+        evaluateVisualCriticGate(matchedCriticVerdict).passed;
+
+      if (gatePassed) {
+        return {
+          label: tr(
+            `画质评审通过（${roundedScore}/100）`,
+            `Visual review passed (${roundedScore}/100)`,
+          ),
+          qualityGaps: [],
+          visualGateMode,
+          visualDeliveryStatus: "visual_passed",
+          visualCriticScore: roundedScore,
+          ...uiCraftExtra,
+        };
+      }
+
+      if (
+        matchedCriticVerdict.decision === "pending_visual_review" ||
+        !matchedCriticVerdict.blindIsolationVerified
+      ) {
+        return {
+          label: tr("可玩检查通过 · 画质待评审", "Playable · Visual review pending"),
+          qualityGaps: [],
+          visualGateMode,
+          visualDeliveryStatus: "pending_visual_review",
+          ...uiCraftExtra,
+        };
+      }
+
+      const maxRounds = Math.min(3, Math.max(1, Math.floor(options?.maxRefinementRounds ?? 3)));
+      const round = Math.min(maxRounds, Math.max(1, Math.floor(options?.refinementRound ?? 1)));
+      const topCriticDefects = selectTopCriticDefectsForDisplay(matchedCriticVerdict);
+      const criticDefectLines =
+        topCriticDefects.length > 0
+          ? topCriticDefects.map((d) =>
+              tr(`${d.regionHint}：${d.observedProblem}`, `${d.regionHint}: ${d.observedProblem}`),
+            )
+          : matchedCriticVerdict.unmetUserRequirements.length > 0
+            ? matchedCriticVerdict.unmetUserRequirements
+                .slice(0, 2)
+                .map((req) =>
+                  sanitizeDynamicVisualTextForActiveLocale(
+                    req,
+                    "Unmet visual requirement from creator brief",
+                  ),
+                )
+            : extractVisualDefectSummary(evidence).map((item) =>
+                sanitizeDynamicVisualTextForActiveLocale(
+                  item,
+                  "Localized visual defect requires targeted refinement",
+                ),
+              );
+      const defectCount =
+        matchedCriticVerdict.defects.length > 0
+          ? matchedCriticVerdict.defects.length
+          : matchedCriticVerdict.unmetUserRequirements.length;
+      return {
+        label: formatVisualCriticRefinementLabel(defectCount, round, maxRounds),
+        qualityGaps: criticDefectLines,
+        visualGateMode,
+        visualDeliveryStatus: "visual_needs_refinement",
+        visualCriticScore: roundedScore,
+        visualCriticRound: { round, maxRounds },
+        ...(topCriticDefects.length ? { visualCriticDefects: topCriticDefects } : {}),
+        ...(criticDefectLines.length ? { visualDefectSummary: criticDefectLines } : {}),
+        ...uiCraftExtra,
+      };
+    }
+
     if (visualDeliveryStatus === "visual_passed") {
       return {
         label: tr("可玩与画质均已通过", "Playable & Visual Verified"),

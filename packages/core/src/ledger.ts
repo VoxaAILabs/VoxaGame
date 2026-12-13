@@ -14,9 +14,12 @@ import {
   SceneAuditPolicySchema,
   SessionSnapshotSchema,
   TurnCommandSchema,
+  VisualCriticVerdictSchema,
+  VisualReviewEvidenceManifestSchema,
   WorldThemeIdSchema,
   canonicalJson,
   evaluatePromotionGate,
+  evaluateVisualCriticGate,
   isVisuallyDeliverable,
   assertSafeRelativePosixPath,
   resolveCanonicalUiCraftReport,
@@ -41,6 +44,8 @@ import {
   type SessionSnapshot,
   type TurnCommand,
   type TurnStatus,
+  type VisualCriticVerdict,
+  type VisualReviewEvidenceManifest,
   type WorldThemeId,
 } from "@pressmake/protocol";
 import { computeCanonicalFingerprint, decodeStandardPngRgba, sha256Hex } from "@pressmake/protocol/node";
@@ -2276,6 +2281,89 @@ export class LocalLedger {
     });
   }
 
+  private verifyVisualReviewManifestFiles(evidence: PlaytestEvidence): void {
+    const verdict = evidence.visualCriticVerdict;
+    const manifest = evidence.visualReviewEvidence ?? evidence.visualAssessment?.visualReviewEvidence;
+    if (!verdict) return;
+
+    if (verdict.artifactDigestHex !== evidence.artifactDigestHex) {
+      throw new PromotionGateError(
+        `Visual critic verdict artifactDigestHex (${verdict.artifactDigestHex}) does not match evidence (${evidence.artifactDigestHex})`,
+      );
+    }
+
+    if (manifest) {
+      const parsedManifest = VisualReviewEvidenceManifestSchema.parse(manifest);
+      const contentHash = sha256Hex(
+        canonicalJson({
+          schemaVersion: parsedManifest.schemaVersion,
+          artifactDigestHex: parsedManifest.artifactDigestHex,
+          seed: parsedManifest.seed,
+          backend: parsedManifest.backend,
+          viewport: parsedManifest.viewport,
+          exposure: parsedManifest.exposure,
+          qualityTier: parsedManifest.qualityTier,
+          frames: parsedManifest.frames.map((frame) => ({
+            id: frame.id,
+            kind: frame.kind,
+            tick: frame.tick,
+            timestampMs: frame.timestampMs,
+            sha256Hex: frame.sha256Hex,
+            ...(frame.cameraLabel ? { cameraLabel: frame.cameraLabel } : {}),
+            ...(frame.weatherLabel ? { weatherLabel: frame.weatherLabel } : {}),
+          })),
+          ...(parsedManifest.shortClipSha256Hex ? { shortClipSha256Hex: parsedManifest.shortClipSha256Hex } : {}),
+          ...(parsedManifest.inputTraceDigest ? { inputTraceDigest: parsedManifest.inputTraceDigest } : {}),
+        }),
+      );
+      const rawHash = sha256Hex(canonicalJson(parsedManifest));
+      if (verdict.evidenceManifestHash !== contentHash && verdict.evidenceManifestHash !== rawHash) {
+        throw new PromotionGateError(
+          "Visual critic verdict evidenceManifestHash does not match visualReviewEvidence manifest",
+        );
+      }
+
+      if (verdict.decision === "visual_passed" && this.dbPath !== ":memory:") {
+        const casRoot = path.join(path.dirname(this.dbPath), "cas");
+        for (const frame of parsedManifest.frames) {
+          const normalized = assertSafeRelativePosixPath(frame.relPath);
+          const candidatePath = path.join(casRoot, normalized);
+          const fallbackPath = path.join(casRoot, "evidence", normalized);
+          const targetPath = existsSync(candidatePath) ? candidatePath : fallbackPath;
+          try {
+            assertNoSymlinkPathSync(targetPath, { leaf: "file" });
+            const fd = openSync(targetPath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | constants.O_NONBLOCK);
+            try {
+              const stat = fstatSync(fd);
+              if (!stat.isFile() || stat.size <= 0 || stat.size > 64 * 1024 * 1024) {
+                throw new Error("Visual review frame must be a nonempty bounded regular file");
+              }
+              const bytes = readFileSync(fd);
+              if (sha256Hex(bytes) !== frame.sha256Hex) {
+                throw new Error("Visual review frame SHA-256 mismatch");
+              }
+            } finally {
+              closeSync(fd);
+            }
+          } catch (error) {
+            throw new PromotionGateError(
+              `Visual review frame verification failed for "${frame.id}" (${frame.relPath}): ${String(error)}`,
+            );
+          }
+        }
+      }
+    }
+
+    if (verdict.decision === "visual_passed") {
+      const gate = evaluateVisualCriticGate(verdict);
+      if (!gate.passed) {
+        throw new PromotionGateError(
+          `Visual critic verdict cannot be visual_passed: ${gate.reasons.join("; ")}`,
+        );
+      }
+    }
+  }
+
   private verifyVisualAssessmentFiles(evidence: PlaytestEvidence, attemptId?: string): void {
     const viewports = evidence.visualAssessment?.viewportEvidence;
     if (!viewports?.length) return;
@@ -2677,6 +2765,7 @@ export class LocalLedger {
         throw new PromotionGateError(`Full ship verification rejected v${params.revision}: ${detail}`);
       }
       this.verifyVisualAssessmentFiles(evidence, params.attemptId);
+      this.verifyVisualReviewManifestFiles(evidence);
       this.verifyUiCraftFiles(evidence, profile, params.attemptId);
       this.verifyTerminalFrames(evidence, profile, params.attemptId);
       const normalizedEvidence = PlaytestEvidenceSchema.parse({
@@ -2874,6 +2963,7 @@ export class LocalLedger {
       }
 
       this.verifyVisualAssessmentFiles(evidence, params.reuseParentEvidence ? undefined : params.attemptId);
+      this.verifyVisualReviewManifestFiles(evidence);
       this.verifyUiCraftFiles(evidence, effectiveProfile, params.reuseParentEvidence ? undefined : params.attemptId);
       this.verifyTerminalFrames(evidence, effectiveProfile, params.reuseParentEvidence ? undefined : params.attemptId);
 
@@ -3406,6 +3496,149 @@ export class LocalLedger {
           aligned.savedAt,
         );
     });
+  }
+
+  /**
+   * Atomically persists a new immutable `PlaytestEvidence` record carrying a validated
+   * `VisualCriticVerdict` and updates the target revision's `evidence_id` pointer inside a
+   * single SQLite transaction guarded by `expectedCasVersion`, `revision`, and `artifactDigestHex`.
+   */
+  attachVisualCriticVerdict(params: {
+    projectId: string;
+    revision: number;
+    expectedCasVersion: number;
+    expectedPreviewRevision?: number;
+    expectedArtifactDigestHex: string;
+    verdict: VisualCriticVerdict;
+    newEvidenceId?: string;
+    attemptId?: string;
+    lease?: { leaseId: string; workerEpoch: number };
+  }): { revision: RevisionRecord; evidence: PlaytestEvidence } {
+    const verdict = VisualCriticVerdictSchema.parse(params.verdict);
+    return this.runTransaction(() => {
+      if (params.lease) {
+        this.assertActiveLease(params.projectId, params.lease.leaseId, params.lease.workerEpoch);
+      }
+      const sync = this.getProjectSyncState(params.projectId);
+      if (!sync) {
+        throw new Error(`Project not found: ${params.projectId}`);
+      }
+      if (sync.casVersion !== params.expectedCasVersion) {
+        throw new LedgerConflictError(
+          `CAS conflict attaching visual critic verdict: current=${sync.casVersion}, expected=${params.expectedCasVersion}`,
+        );
+      }
+      if (
+        params.expectedPreviewRevision !== undefined &&
+        (sync.previewRev ?? 0) !== params.expectedPreviewRevision
+      ) {
+        throw new LedgerConflictError(
+          `Preview revision conflict attaching visual critic verdict: current=${sync.previewRev ?? 0}, expected=${params.expectedPreviewRevision}`,
+        );
+      }
+      const rev = this.getRevision(params.projectId, params.revision);
+      if (!rev) {
+        throw new Error(`Revision v${params.revision} not found for project "${params.projectId}"`);
+      }
+      if (rev.artifactDigestHex !== params.expectedArtifactDigestHex) {
+        throw new PromotionGateError(
+          `Cannot attach visual critic verdict to v${params.revision}: expected artifactDigestHex ${params.expectedArtifactDigestHex}, revision has ${rev.artifactDigestHex}`,
+        );
+      }
+      if (verdict.artifactDigestHex !== rev.artifactDigestHex) {
+        throw new PromotionGateError(
+          `Cannot attach visual critic verdict to v${params.revision}: verdict artifactDigestHex (${verdict.artifactDigestHex}) does not match revision (${rev.artifactDigestHex})`,
+        );
+      }
+      const existingEvidence = this.getEvidence(rev.evidenceId);
+      if (!existingEvidence || existingEvidence.artifactDigestHex !== rev.artifactDigestHex) {
+        throw new PromotionGateError(
+          `Cannot attach visual critic verdict to v${params.revision}: baseline evidence "${rev.evidenceId}" is missing or digest-mismatched`,
+        );
+      }
+
+      const gate = evaluateVisualCriticGate(verdict);
+      if (verdict.decision === "visual_passed" && !gate.passed) {
+        throw new PromotionGateError(
+          `Cannot persist visual_passed verdict for v${params.revision}: ${gate.reasons.join("; ")}`,
+        );
+      }
+      const nextDeliveryStatus =
+        verdict.decision === "visual_passed" && gate.passed
+          ? "visual_passed"
+          : verdict.decision === "pending_visual_review" || !verdict.blindIsolationVerified
+            ? "pending_visual_review"
+            : "visual_needs_refinement";
+
+      const nextEvidenceId = params.newEvidenceId?.trim() || `ev-vc-${randomUUID().slice(0, 12)}`;
+      const nextEvidence = PlaytestEvidenceSchema.parse({
+        ...existingEvidence,
+        evidenceId: nextEvidenceId,
+        visualCriticVerdict: verdict,
+        visualDeliveryStatus: nextDeliveryStatus,
+        ...(existingEvidence.visualAssessment
+          ? {
+              visualAssessment: {
+                ...existingEvidence.visualAssessment,
+                visualDeliveryStatus: nextDeliveryStatus,
+              },
+            }
+          : {}),
+      });
+
+      this.verifyVisualReviewManifestFiles(nextEvidence);
+      this.insertEvidenceImmutable(
+        params.projectId,
+        params.attemptId ?? `visual-critic-v${rev.revision}-${nextEvidence.evidenceId}`,
+        nextEvidence,
+      );
+      this.db
+        .prepare(`UPDATE revisions SET evidence_id = ? WHERE project_id = ? AND revision = ?`)
+        .run(nextEvidence.evidenceId, params.projectId, params.revision);
+
+      const updatedRevision = this.getRevision(params.projectId, params.revision);
+      if (!updatedRevision) {
+        throw new Error(`Revision v${params.revision} disappeared during visual critic attachment`);
+      }
+      return { revision: updatedRevision, evidence: nextEvidence };
+    });
+  }
+
+  /**
+   * Returns the latest persisted evidence carrying a gate-verified `visual_passed` verdict
+   * for the exact `(projectId, artifactDigestHex)` pair, verifying on-disk manifest frames when present.
+   */
+  getVerifiedVisualCriticEvidenceForDigest(
+    projectId: string,
+    artifactDigestHex: string,
+  ): { evidence: PlaytestEvidence; verdict: VisualCriticVerdict; manifest?: VisualReviewEvidenceManifest } | null {
+    const rows = this.db
+      .prepare(
+        `SELECT evidence_json
+         FROM playtest_evidence
+         WHERE project_id = ? AND artifact_digest_hex = ?
+         ORDER BY created_at DESC`,
+      )
+      .all(projectId, artifactDigestHex) as Array<{ evidence_json: string }>;
+    for (const row of rows) {
+      try {
+        const ev = PlaytestEvidenceSchema.parse(JSON.parse(row.evidence_json));
+        const verdict = ev.visualCriticVerdict;
+        if (!verdict || verdict.artifactDigestHex !== artifactDigestHex) continue;
+        if (verdict.decision !== "visual_passed") continue;
+        if (!evaluateVisualCriticGate(verdict).passed) continue;
+        this.verifyVisualReviewManifestFiles(ev);
+        const manifest = ev.visualReviewEvidence ?? ev.visualAssessment?.visualReviewEvidence;
+        return {
+          evidence: ev,
+          verdict,
+          ...(manifest ? { manifest } : {}),
+        };
+      } catch {
+        continue;
+      }
+    }
+    return null;
   }
 
   getEvidence(evidenceId: string): PlaytestEvidence | null {

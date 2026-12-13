@@ -1158,6 +1158,15 @@ const ZH_CN_DICTIONARY = {
   "artRecipe.switcherUndoTitle": "撤销上一次实时编辑（⌘Z）",
   "artRecipe.switcherRedo": "重做",
   "artRecipe.switcherRedoTitle": "重做画风编辑（⌘⇧Z）",
+
+  // Wave 2D Blind Visual Critic & Targeted Refinement (Neutral Apple Craft Copy)
+  "visualCritic.passed": "画质评审通过（{score}/100）",
+  "visualCritic.needsRefinement": "待定点精修（{count} 项缺陷 · 第 {round}/{maxRounds} 轮）",
+  "visualCritic.needsRefinementOne": "待定点精修（1 项缺陷 · 第 {round}/{maxRounds} 轮）",
+  "visualCritic.needsRefinementNoDefects": "待定点精修（第 {round}/{maxRounds} 轮）",
+  "visualCritic.pending": "可玩检查通过 · 画质待评审",
+  "visualCritic.defectsToggle": "查看 {count} 项局部缺陷",
+  "visualCritic.defectsToggleOne": "查看 1 项局部缺陷",
   ...PROJECTS_AND_MODEL_ZH_CN,
   ...EXTRA_ZH_CN_MESSAGES,
 } as const;
@@ -2310,6 +2319,15 @@ const EN_US_DICTIONARY: Readonly<Record<I18nKey, string>> = {
   "artRecipe.switcherUndoTitle": "Undo last live edit (⌘Z)",
   "artRecipe.switcherRedo": "Redo",
   "artRecipe.switcherRedoTitle": "Redo style edit (⌘⇧Z)",
+
+  // Wave 2D Blind Visual Critic & Targeted Refinement (Neutral Apple Craft Copy)
+  "visualCritic.passed": "Visual review passed ({score}/100)",
+  "visualCritic.needsRefinement": "Targeted refinement needed ({count} defects · Round {round}/{maxRounds})",
+  "visualCritic.needsRefinementOne": "Targeted refinement needed (1 defect · Round {round}/{maxRounds})",
+  "visualCritic.needsRefinementNoDefects": "Targeted refinement needed (Round {round}/{maxRounds})",
+  "visualCritic.pending": "Playable · Visual review pending",
+  "visualCritic.defectsToggle": "Inspect {count} localized defects",
+  "visualCritic.defectsToggleOne": "Inspect 1 localized defect",
   ...PROJECTS_AND_MODEL_EN_US,
   ...EXTRA_EN_US_MESSAGES,
 };

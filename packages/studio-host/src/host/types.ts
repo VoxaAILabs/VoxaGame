@@ -63,6 +63,8 @@ import type { CompilationReceiptCache } from "../session/compilation-receipt-cac
 import type { CreatorSession } from "../session/creator-session.js";
 import type { HostProjectMediaContext } from "../session/host-asset-adoption.js";
 import type { SharedBrowserVerificationTransport } from "../verification/desktop-browser-transport.js";
+import type { VisualCriticModelAdapter } from "../verification/visual-critic.js";
+import type { AgentTurnVisualCriticConfig } from "./turn-helpers/agent-turn.js";
 import type {
   OpenedStudioProject,
   StudioEnginesOptions,
@@ -484,6 +486,17 @@ export interface StudioHostOptions {
   initialEnabledEnginePlugins?: readonly string[];
   /** Optional pre-created engine plugin registry instance. */
   enginePluginRegistry?: EnginePluginRegistry;
+  /**
+   * Optional multimodal blind visual critic adapter for `visual-review-v2` turns & ship checks.
+   * Pass `null` to explicitly disable environment-variable auto-discovery.
+   */
+  visualCriticAdapter?: VisualCriticModelAdapter | null;
+  /** Optional isolated targeted refinement round handler (<= 3 rounds) for `visual-review-v2` turns. */
+  onTargetedRefinementRound?: AgentTurnVisualCriticConfig["onTargetedRefinementRound"];
+  /** Optional max targeted visual refinement rounds (0..3, default 3). */
+  maxVisualRefinementRounds?: number;
+  /** Optional output locale hint forwarded to blind visual critic prompts (`"en-US"` | `"zh-CN"`). */
+  visualCriticOutputLocale?: "en-US" | "zh-CN";
 }
 
 export type OpenProjectSession = OpenedStudioProject & {
@@ -732,6 +745,10 @@ export interface StudioHostOpsContext {
   readonly ambientCgFetch?: typeof fetch;
   readonly driveHelperPath?: string;
   readonly externalStagingBaseDir?: string;
+  readonly visualCriticAdapter?: VisualCriticModelAdapter;
+  readonly onTargetedRefinementRound?: AgentTurnVisualCriticConfig["onTargetedRefinementRound"];
+  readonly maxVisualRefinementRounds?: number;
+  readonly visualCriticOutputLocale?: "en-US" | "zh-CN";
   readonly pendingPlans: Map<string, PendingPlan>;
   readonly pendingWrites: Set<PendingProjectWrite>;
   readonly closingProjects: WeakSet<OpenProjectSession>;

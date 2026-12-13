@@ -316,7 +316,14 @@ import {
   updateArtDirectionOp,
   updateLockedRulesOp,
 } from "./host/turn-helpers.js";
-import { registerPrepareOriginalClockSample } from "./host/turn-helpers/agent-turn.js";
+import {
+  resolveVisualCriticAdapterFromEnv,
+  type VisualCriticModelAdapter,
+} from "./verification/visual-critic.js";
+import {
+  registerPrepareOriginalClockSample,
+  type AgentTurnVisualCriticConfig,
+} from "./host/turn-helpers/agent-turn.js";
 import type { LiveGrowthMedia } from "./host/turn-helpers/live-growth-media.js";
 import type { PrepareOriginalClockSample } from "./host/turn-helpers/live-growth-watcher.js";
 import {
@@ -502,6 +509,10 @@ export class StudioHost {
   private readonly externalStagingBaseDir?: string;
   private readonly mediaJobsDbPath?: string;
   private readonly studioSkillsDir?: string;
+  private readonly visualCriticAdapter?: VisualCriticModelAdapter;
+  private readonly onTargetedRefinementRound?: AgentTurnVisualCriticConfig["onTargetedRefinementRound"];
+  private readonly maxVisualRefinementRounds?: number;
+  private readonly visualCriticOutputLocale?: "en-US" | "zh-CN";
   private readonly pendingPlans = new Map<string, PendingPlan>();
   private readonly imagePreviewCandidates = new Map<string, ImagePreviewCandidateRecord>();
   private readonly uiSkinPreviewCandidates = new Map<string, UiSkinPreviewCandidateRecord>();
@@ -584,6 +595,20 @@ export class StudioHost {
     }
     if (options.externalStagingBaseDir) this.externalStagingBaseDir = options.externalStagingBaseDir;
     if (options.mediaJobsDbPath) this.mediaJobsDbPath = options.mediaJobsDbPath;
+    const resolvedCriticAdapter =
+      options.visualCriticAdapter === null
+        ? undefined
+        : (options.visualCriticAdapter ?? resolveVisualCriticAdapterFromEnv());
+    if (resolvedCriticAdapter) this.visualCriticAdapter = resolvedCriticAdapter;
+    if (options.onTargetedRefinementRound) {
+      this.onTargetedRefinementRound = options.onTargetedRefinementRound;
+    }
+    if (options.maxVisualRefinementRounds !== undefined) {
+      this.maxVisualRefinementRounds = options.maxVisualRefinementRounds;
+    }
+    if (options.visualCriticOutputLocale) {
+      this.visualCriticOutputLocale = options.visualCriticOutputLocale;
+    }
     if (options.prepareTelemetryCleanupFn) {
       this.prepareTelemetryCleanupFn = options.prepareTelemetryCleanupFn;
     }
@@ -621,6 +646,16 @@ export class StudioHost {
       ...(this.ambientCgFetch ? { ambientCgFetch: this.ambientCgFetch } : {}),
       ...(this.driveHelperPath ? { driveHelperPath: this.driveHelperPath } : {}),
       ...(this.externalStagingBaseDir ? { externalStagingBaseDir: this.externalStagingBaseDir } : {}),
+      ...(this.visualCriticAdapter ? { visualCriticAdapter: this.visualCriticAdapter } : {}),
+      ...(this.onTargetedRefinementRound
+        ? { onTargetedRefinementRound: this.onTargetedRefinementRound }
+        : {}),
+      ...(this.maxVisualRefinementRounds !== undefined
+        ? { maxVisualRefinementRounds: this.maxVisualRefinementRounds }
+        : {}),
+      ...(this.visualCriticOutputLocale
+        ? { visualCriticOutputLocale: this.visualCriticOutputLocale }
+        : {}),
       pendingPlans: this.pendingPlans,
       pendingWrites: this.pendingWrites,
       closingProjects: this.closingProjects,

@@ -146,7 +146,9 @@ describe("Wave 1B creator-craft pure-DOM helpers & stylesheet contract", () => {
     expect(css).toContain(".turn-verify-pill.is-verify-pending_visual");
     expect(css).toContain(".turn-verify-pill.is-verify-needs_refinement");
     expect(css).toContain(".turn-verify-pill.is-verify-legacy");
+    expect(css).toContain(".proof-critic-disclosure");
     expect(css).not.toMatch(/\.turn-verify-pill[^}]*var\(--pm-mint\)/);
+    expect(css).not.toMatch(/\.proof-critic-disclosure[^}]*var\(--pm-mint\)/);
 
     const streamTs = await readFile(new URL("../stream-view.ts", import.meta.url), "utf8");
     expect(streamTs).not.toMatch(/\.innerHTML\s*=/);
