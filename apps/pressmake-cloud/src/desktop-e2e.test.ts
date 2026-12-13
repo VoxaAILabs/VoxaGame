@@ -43,6 +43,7 @@ import {
   type CloudRemixImportProgressEvent,
   type CloudUploadProgressEvent,
 } from "@pressmake/cloud-contract";
+import { CANONICAL_TEMPLATE_CATALOG } from "../../../packages/protocol/src/catalog.js";
 import {
   PressMakeCloudApiError,
   exchangeDesktopAuthCode,
@@ -1721,7 +1722,21 @@ describe("PressMake Cloud Phase 1.5 real HTTP cross-layer integration (2A <-> 2B
     expect(coverHit.body.equals(midBundle.coverPng)).toBe(true);
   });
 
-  it("publishes all six official flagship seeds within default quotas and skips them on a rerun", async () => {
+  it("publishes all five cloud-publishable official flagship seeds within default quotas (while keeping 6 in-app flagships) and skips them on a rerun", async () => {
+    // Verify `CANONICAL_TEMPLATE_CATALOG` retains all 6 in-app static 2D/3D flagship templates,
+    // including desktop large 3D flagship `alpine-drift` (excluded only from lightweight Web cloud seeding).
+    const inAppStaticFlagships = CANONICAL_TEMPLATE_CATALOG.filter(
+      (t) => t.engineId === "phaser-2d" || t.engineId === "three-3d",
+    );
+    expect(inAppStaticFlagships.map((t) => t.skeletonId)).toEqual([
+      "pixel-dash",
+      "gate-rush",
+      "reedlight-post",
+      "alpine-drift",
+      "toy-warehouse-night-race",
+      "unbound-nightline",
+    ]);
+
     const cloud = await mountRealCloudWorkerOverHttp();
     const officialAccount = await signInDesktopViaGitHub(cloud, "gh-oauth-code-creator");
 
@@ -1766,15 +1781,14 @@ describe("PressMake Cloud Phase 1.5 real HTTP cross-layer integration (2A <-> 2B
     const first = await runSeedCli([]);
     expect(first.ok).toBe(true);
     expect(first.portalOrigin).toBe(cloud.portalOrigin);
-    expect(first.counts).toMatchObject({ total: 6, published: 6, skippedExisting: 0, failed: 0 });
+    expect(first.counts).toMatchObject({ total: 5, published: 5, skippedExisting: 0, failed: 0 });
     expect(first.results.every((r) => r.status === "published" && r.coverUploaded === true)).toBe(true);
     expect(first.results.filter((r) => r.engineId === "phaser-2d")).toHaveLength(2);
-    expect(first.results.filter((r) => r.engineId === "three-3d")).toHaveLength(4);
+    expect(first.results.filter((r) => r.engineId === "three-3d")).toHaveLength(3);
     expect(first.results.map((r) => r.skeletonId)).toEqual([
       "pixel-dash",
       "gate-rush",
       "reedlight-post",
-      "alpine-drift",
       "toy-warehouse-night-race",
       "unbound-nightline",
     ]);
@@ -1814,20 +1828,11 @@ describe("PressMake Cloud Phase 1.5 real HTTP cross-layer integration (2A <-> 2B
       } else {
         expect(sbxCsp).not.toContain("wasm-unsafe-eval");
       }
-      if (seeded.skeletonId === "alpine-drift") {
-        const docRes = await rawHttpRequest({
-          port: cloud.port,
-          hostHeader: `g-${seeded.releaseId!}.bigsmart.cc`,
-          method: "GET",
-          path: "/assets/fb/realism/SOURCES.md",
-        });
-        expect(docRes.status).toBe(404);
-      }
     }
 
     const second = await runSeedCli(["--skip-existing"]);
     expect(second.ok).toBe(true);
-    expect(second.counts).toMatchObject({ total: 6, published: 0, skippedExisting: 6, failed: 0 });
+    expect(second.counts).toMatchObject({ total: 5, published: 0, skippedExisting: 5, failed: 0 });
     expect(second.results.map((r) => [r.skeletonId, r.status, r.releaseId])).toEqual(
       first.results.map((r) => [r.skeletonId, "skipped_existing", r.releaseId]),
     );
@@ -1838,8 +1843,8 @@ describe("PressMake Cloud Phase 1.5 real HTTP cross-layer integration (2A <-> 2B
     });
     expect(meAfterSecond.authenticated).toBe(true);
     if (meAfterSecond.authenticated) {
-      expect(meAfterSecond.quotas.activeReleasesUsed).toBe(6);
-      expect(meAfterSecond.quotas.dailyPublishesUsed).toBe(6);
+      expect(meAfterSecond.quotas.activeReleasesUsed).toBe(5);
+      expect(meAfterSecond.quotas.dailyPublishesUsed).toBe(5);
       expect(meAfterSecond.quotas.dailyUploadBytesUsed).toBeLessThanOrEqual(meAfterSecond.quotas.dailyUploadBytesLimit);
     }
   }, 60_000);

@@ -1404,31 +1404,37 @@ describe("@pressmake/engine-three-3d — Flagship 3D scaffold, constrained Three
     expect(simB.raceTime).toBe(simB.player.finishTime);
   });
 
-  it("excludes non-runtime markdown docs under assets/ (e.g. alpine-drift SOURCES.md) from built output while preserving them in source", async () => {
+  it("excludes non-runtime markdown docs under assets/ from built output while preserving them in source", async () => {
     const engine = new Three3DEngineAdapter();
     const ws = path.join(root, "alpine-drift-doc-filter-ws");
     const outDir = path.join(root, "alpine-drift-doc-filter-out");
 
     await engine.scaffold(ws, "alpine-drift", "Alpine Drift Doc Filter");
-    const sourceSourcesMd = await readFile(path.join(ws, "assets", "fb", "realism", "SOURCES.md"), "utf8");
-    expect(sourceSourcesMd).toContain("Poly Haven");
+    const sourceAssetSourcesMd = await readFile(path.join(ws, "ASSET_SOURCES.md"), "utf8");
+    expect(sourceAssetSourcesMd).toContain("Poly Haven");
     const sourceNoticesMd = await readFile(path.join(ws, "THIRD_PARTY_NOTICES.md"), "utf8");
-    expect(sourceNoticesMd).toContain("assets/fb/realism/SOURCES.md");
+    expect(sourceNoticesMd).toContain("ASSET_SOURCES.md");
+
+    // Place a non-runtime markdown doc inside assets/ in the scaffolded workspace to verify filtering
+    const extraAssetDocPath = path.join(ws, "assets", "fb", "realism", "NOTES.md");
+    const extraAssetDocContent = "# Non-runtime texture attribution notes\n";
+    await writeFile(extraAssetDocPath, extraAssetDocContent, "utf8");
 
     const built = await engine.validateAndBuild(ws, outDir, { timeoutMs: 60_000 });
     expect(built.validation.ok).toBe(true);
     expect(built.artifact).toBeDefined();
 
     const builtPaths = built.artifact!.manifest.files.map((file) => file.path);
-    expect(builtPaths).not.toContain("assets/fb/realism/SOURCES.md");
+    expect(builtPaths).not.toContain("assets/fb/realism/NOTES.md");
     expect(builtPaths.some((p) => p.toLowerCase().endsWith(".md"))).toBe(false);
     expect(builtPaths.some((p) => p.toLowerCase().endsWith(".gz"))).toBe(false);
     expect(builtPaths).toContain("assets/fb/terrain-static.u8z");
     expect(builtPaths).toContain("assets/fb/realism/surfaces.webp");
     expect(builtPaths).toContain("assets/fb/play.js");
-    await expect(readFile(path.join(outDir, "assets", "fb", "realism", "SOURCES.md"), "utf8")).rejects.toThrow();
+    await expect(readFile(path.join(outDir, "assets", "fb", "realism", "NOTES.md"), "utf8")).rejects.toThrow();
 
-    // Source attribution files remain untouched in the project workspace
-    expect(await readFile(path.join(ws, "assets", "fb", "realism", "SOURCES.md"), "utf8")).toBe(sourceSourcesMd);
+    // Source attribution & markdown docs remain untouched in the project workspace
+    expect(await readFile(extraAssetDocPath, "utf8")).toBe(extraAssetDocContent);
+    expect(await readFile(path.join(ws, "ASSET_SOURCES.md"), "utf8")).toBe(sourceAssetSourcesMd);
   });
 });

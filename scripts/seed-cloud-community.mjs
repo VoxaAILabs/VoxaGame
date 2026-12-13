@@ -2,10 +2,12 @@
 /**
  * Official curated template publisher for PressMake Cloud Community cold-start seeding.
  *
- * Scaffolds and compiles the 6 flagship static 2D/3D templates (2 Phaser 2D + 4 Three.js 3D,
- * strictly excluding `blank` and `godot-4`), validates SHA-256 manifests + secret scans +
- * 16:9 cover images, supports idempotent `--skip-existing` checks, and publishes via
- * `publishArtifactToPressMakeCloud`.
+ * Scaffolds and compiles the 5 cloud-publishable flagship static 2D/3D templates
+ * (2 Phaser 2D + 3 Three.js 3D, strictly excluding `blank`, `godot-4`, and the large
+ * desktop-only `alpine-drift` 3D showcase whose full bundle exceeds Cloud Web sandbox
+ * `CLOUD_LIMITS` of 64 files / 30 MiB while staying in `CANONICAL_TEMPLATE_CATALOG`),
+ * validates SHA-256 manifests + secret scans + 16:9 cover images, supports idempotent
+ * `--skip-existing` checks, and publishes via `publishArtifactToPressMakeCloud`.
  *
  * Security:
  * - Reads Bearer token strictly from `PRESSMAKE_CLOUD_TOKEN` env var (never hardcoded or CLI arg).
@@ -49,9 +51,12 @@ export const OFFICIAL_SEED_SKELETON_IDS = Object.freeze([
   // Phaser 2D (2)
   "pixel-dash",
   "gate-rush",
-  // Three.js 3D (4)
+  // Three.js 3D (3 lightweight cloud-publishable flagships)
+  // Note: `alpine-drift` is a desktop flagship large 3D template (>30 MiB / >64 files,
+  // exceeding Cloud Web sandbox `CLOUD_LIMITS`). It remains in the 6 in-app official
+  // flagship templates (`CANONICAL_TEMPLATE_CATALOG`) and is excluded from lightweight
+  // Web cloud community seeding.
   "reedlight-post",
-  "alpine-drift",
   "toy-warehouse-night-race",
   "unbound-nightline",
 ]);
