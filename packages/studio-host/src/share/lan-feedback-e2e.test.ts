@@ -1151,4 +1151,228 @@ describe("Real HTTP LAN Feedback Server & Mobile Playwright E2E Closed Loop", ()
     editableDoc.entities[0]!.tuningKeys.push("unknown");
     await expect(openShare()).rejects.toThrow("Invalid tuning binding: kart.unknown");
   });
+
+  it(
+    "serves all 11 Runespire Vale WebP atlases (HTTP 200) and instant LAN QR right after template creation without prior v1 seal",
+    async () => {
+      const root = await mkdtemp(path.join(os.tmpdir(), "pm-runespire-lan-assets-"));
+      tempDirs.push(root);
+      const projDir = path.join(root, "runespire-vale");
+
+      const hasLanIpv4 = Object.values(os.networkInterfaces()).some((entries) =>
+        (entries ?? []).some(
+          (addr) =>
+            addr.family === "IPv4" &&
+            !addr.internal &&
+            !addr.address.startsWith("127.") &&
+            !addr.address.startsWith("169.254."),
+        ),
+      );
+      const netSpy = !hasLanIpv4
+        ? vi.spyOn(os, "networkInterfaces").mockReturnValue({
+            en0: [
+              {
+                address: "192.168.50.25",
+                netmask: "255.255.255.0",
+                family: "IPv4",
+                mac: "aa:bb:cc:dd:ee:01",
+                internal: false,
+                cidr: "192.168.50.25/24",
+              },
+            ],
+          })
+        : null;
+
+      const EXPECTED_ATLAS_PATHS = [
+        "assets/ui/lobby-canyon.webp",
+        "assets/ui/panel-frame.webp",
+        "assets/ui/hud-controls.webp",
+        "assets/ui/portraits-0.webp",
+        "assets/ui/portraits-1.webp",
+        "assets/ui/portraits-2.webp",
+        "assets/ui/skills-0.webp",
+        "assets/ui/skills-1.webp",
+        "assets/ui/skills-2.webp",
+        "assets/ui/items-0.webp",
+        "assets/ui/items-1.webp",
+      ] as const;
+
+      const neverRunPlaytest: PlaytestExecutor = {
+        suiteVersion: "1.0.0",
+        async run() {
+          throw new Error("Instant template LAN QR must not invoke headless playtest");
+        },
+      };
+
+      const host = new StudioHost({ playtest: neverRunPlaytest });
+      try {
+        // 1. Fresh template creation matching Home click (`autoBootstrapV1: false`, `previewRev === null`)
+        const created = await host.createProject({
+          targetDir: projDir,
+          name: "Runespire Vale",
+          engineId: "three-3d",
+          skeletonId: "runespire-vale",
+          autoBootstrapV1: false,
+        });
+        expect(created.pointers.previewRev).toBeNull();
+        const projectId = created.project.projectId;
+        const projectSessionId = created.projectSessionId;
+
+        // 2. Start desktop preview server and verify all 11 WebP atlases + CSS url() resolve 200 OK
+        const preview = await host.startPreview({
+          projectId,
+          projectSessionId,
+          frameAncestorsOrigin: "pressmake://workbench",
+        });
+        expect(preview.revision).toBeNull();
+        expect(preview.isPrebuiltSample).toBe(true);
+
+        const cssUrl = `${preview.baseUrl}/assets/style.css`;
+        const cssRes = await fetch(cssUrl);
+        expect(cssRes.status).toBe(200);
+        const cssText = await cssRes.text();
+        const cssAssetUrls = [...cssText.matchAll(/url\(\s*["']?([^"')]+)["']?\s*\)/g)].map((m) => m[1]!);
+        expect(cssAssetUrls.length).toBeGreaterThanOrEqual(1);
+        for (const relRef of cssAssetUrls) {
+          const resolved = new URL(relRef, cssUrl).toString();
+          const res = await fetch(resolved);
+          expect(res.status, `CSS url(${relRef}) -> ${resolved}`).toBe(200);
+        }
+        for (const rel of EXPECTED_ATLAS_PATHS) {
+          const res = await fetch(`${preview.baseUrl}/${rel}`);
+          expect(res.status, `desktop preview GET /${rel}`).toBe(200);
+          expect(res.headers.get("content-type")).toContain("image/webp");
+          expect((await res.arrayBuffer()).byteLength).toBeGreaterThan(1024);
+        }
+
+        // 3. Immediately start LAN QR playtest WITHOUT sealing v1 first
+        const lan = await host.startLanPreview({
+          projectId,
+          projectSessionId,
+          seed: preview.seed,
+          sceneId: preview.sceneId,
+        });
+        expect(lan.active).toBe(true);
+        expect(lan.revision).toBeNull();
+        expect(lan.qrSvg).toContain("<svg");
+        expect(lan.url).toMatch(new RegExp(`^http://\\d+\\.\\d+\\.\\d+\\.\\d+:${lan.port}/s/[a-f0-9]{32}/\\?`));
+        const fbCtx = host.getActiveLanFeedbackContext();
+        expect(fbCtx).not.toBeNull();
+        const token = fbCtx!.handle.sessionToken;
+        expect(fbCtx!.info.artifactDigestHex).toBe(preview.artifactDigestHex);
+
+        // Missing trailing slash redirects cleanly so relative ./assets/ui/*.webp never 404
+        const noSlashRes = await fetch(`http://127.0.0.1:${lan.port}/s/${token}?seed=42`, { redirect: "manual" });
+        expect(noSlashRes.status).toBe(302);
+        expect(noSlashRes.headers.get("location")).toBe(`/s/${token}/?seed=42`);
+
+        // Entry HTML + CSS + main.js + ALL 11 WebP atlases return 200 OK over the real LAN server
+        const lanBase = `http://127.0.0.1:${lan.port}/s/${token}/`;
+        const htmlRes = await fetch(`${lanBase}?seed=42&scene=runespire-vale`);
+        expect(htmlRes.status).toBe(200);
+        expect(await htmlRes.text()).toContain("assets/main.js");
+
+        const lanJsRes = await fetch(`${lanBase}assets/main.js`);
+        expect(lanJsRes.status).toBe(200);
+        const lanJsText = await lanJsRes.text();
+        for (const rel of EXPECTED_ATLAS_PATHS) {
+          expect(lanJsText, `main.js preloads/references ${rel}`).toContain(rel);
+          const res = await fetch(`${lanBase}${rel}`);
+          expect(res.status, `LAN GET ${rel}`).toBe(200);
+          expect(res.headers.get("content-type")).toContain("image/webp");
+          expect((await res.arrayBuffer()).byteLength).toBeGreaterThan(1024);
+        }
+      } finally {
+        netSpy?.mockRestore();
+        await host.closeProject().catch(() => {});
+      }
+    },
+    90_000,
+  );
+
+  it(
+    "starts instant LAN QR immediately after opening any of the 7 official web templates",
+    async () => {
+      const hasLanIpv4 = Object.values(os.networkInterfaces()).some((entries) =>
+        (entries ?? []).some(
+          (addr) =>
+            addr.family === "IPv4" &&
+            !addr.internal &&
+            !addr.address.startsWith("127.") &&
+            !addr.address.startsWith("169.254."),
+        ),
+      );
+      const netSpy = !hasLanIpv4
+        ? vi.spyOn(os, "networkInterfaces").mockReturnValue({
+            en0: [
+              {
+                address: "192.168.50.26",
+                netmask: "255.255.255.0",
+                family: "IPv4",
+                mac: "aa:bb:cc:dd:ee:02",
+                internal: false,
+                cidr: "192.168.50.26/24",
+              },
+            ],
+          })
+        : null;
+
+      const templates = [
+        { engineId: "phaser-2d", skeletonId: "pixel-dash" },
+        { engineId: "phaser-2d", skeletonId: "gate-rush" },
+        { engineId: "three-3d", skeletonId: "reedlight-post" },
+        { engineId: "three-3d", skeletonId: "alpine-drift" },
+        { engineId: "three-3d", skeletonId: "toy-warehouse-night-race" },
+        { engineId: "three-3d", skeletonId: "unbound-nightline" },
+        { engineId: "three-3d", skeletonId: "runespire-vale" },
+      ] as const;
+
+      const neverRunPlaytest: PlaytestExecutor = {
+        suiteVersion: "1.0.0",
+        async run() {
+          throw new Error("Instant template LAN QR must not invoke headless playtest");
+        },
+      };
+
+      const host = new StudioHost({ playtest: neverRunPlaytest });
+      try {
+        for (const tpl of templates) {
+          const root = await mkdtemp(path.join(os.tmpdir(), `pm-lan-tpl-${tpl.skeletonId}-`));
+          tempDirs.push(root);
+          const created = await host.createProject({
+            targetDir: path.join(root, tpl.skeletonId),
+            name: `Template ${tpl.skeletonId}`,
+            engineId: tpl.engineId,
+            skeletonId: tpl.skeletonId,
+            autoBootstrapV1: false,
+          });
+          const preview = await host.startPreview({
+            projectId: created.project.projectId,
+            projectSessionId: created.projectSessionId,
+            frameAncestorsOrigin: "pressmake://workbench",
+          });
+          const lan = await host.startLanPreview({
+            projectId: created.project.projectId,
+            projectSessionId: created.projectSessionId,
+            seed: preview.seed,
+            sceneId: preview.sceneId,
+          });
+          expect(lan.active, tpl.skeletonId).toBe(true);
+          expect(lan.revision, tpl.skeletonId).toBeNull();
+          expect(lan.qrSvg, tpl.skeletonId).toContain("<svg");
+          const fbCtx = host.getActiveLanFeedbackContext();
+          expect(fbCtx, tpl.skeletonId).not.toBeNull();
+          expect(fbCtx!.info.artifactDigestHex, tpl.skeletonId).toBe(preview.artifactDigestHex);
+          const localRes = await fetch(fbCtx!.handle.localUrl);
+          expect(localRes.status, `${tpl.skeletonId} LAN HTML 200`).toBe(200);
+          await host.stopLanPreview();
+          await host.closeProject();
+        }
+      } finally {
+        netSpy?.mockRestore();
+        await host.closeProject().catch(() => {});
+      }
+    },
+    180_000,
+  );
 });

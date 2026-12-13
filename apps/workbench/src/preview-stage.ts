@@ -1600,7 +1600,7 @@ export function createPreviewStage(context: PreviewStageContext) {
   interface VerifiedLanTarget {
     readonly projectId: string;
     readonly projectSessionId: string;
-    readonly revision: number;
+    readonly revision: number | null;
     readonly casVersion: number;
     readonly artifactDigestHex: string;
     readonly artifactDigestLabel: string;
@@ -2023,6 +2023,43 @@ export function createPreviewStage(context: PreviewStageContext) {
       };
     }
     if (base.kind === "preset_demo") {
+      const snap = projectState.snapshot;
+      const mounted = stage.getCurrentPreview();
+      const previewSelection = pendingFormalMount ?? localState.pendingMount;
+      const isPreviewSelectionPending =
+        pendingAbSelectionSeq === localState.abRequestSeq ||
+        Boolean(previewSelection && isCurrentMount(previewSelection));
+      const mountedSceneId = typeof mounted?.sceneId === "string" ? mounted.sceneId.trim() : "";
+      if (
+        snap &&
+        snap.project.engineId !== "godot-4" &&
+        mounted &&
+        !isPreviewSelectionPending &&
+        mounted.projectSessionId === snap.projectSessionId &&
+        mounted.isPrebuiltSample &&
+        !mounted.isDraft &&
+        !mounted.candidateId &&
+        mounted.revision === null &&
+        isValidFullSha256Hex(mounted.artifactDigestHex) &&
+        Boolean(mounted.artifactDigestLabel) &&
+        typeof mounted.seed === "number" &&
+        Number.isFinite(mounted.seed) &&
+        Boolean(mountedSceneId)
+      ) {
+        return {
+          kind: "ready",
+          target: {
+            projectId: snap.project.projectId,
+            projectSessionId: snap.projectSessionId,
+            revision: null,
+            casVersion: snap.pointers.casVersion,
+            artifactDigestHex: mounted.artifactDigestHex.toLowerCase(),
+            artifactDigestLabel: mounted.artifactDigestLabel,
+            seed: mounted.seed,
+            sceneId: mountedSceneId,
+          },
+        };
+      }
       return {
         kind: "preset_demo",
         view: {
@@ -2139,6 +2176,10 @@ export function createPreviewStage(context: PreviewStageContext) {
     const { projectId, projectSessionId, revision, casVersion, artifactDigestHex, artifactDigestLabel } =
       eligibility.target;
     closeLanPreviewModal();
+    if (revision === null) {
+      context.exporter?.openCloudPublishModal?.();
+      return;
+    }
     context.exporter?.openCloudPublishModal?.({
       source: "lan_qr_quick_link",
       handoff: {
@@ -2291,6 +2332,12 @@ export function createPreviewStage(context: PreviewStageContext) {
     );
   }
 
+  function formatLanRevisionLabel(revision: number | null | undefined): string {
+    if (revision === null) return tr("当前模板版本", "current template");
+    if (revision === undefined) return "v?";
+    return `v${revision}`;
+  }
+
   function validateLanResponseForTarget(info: LanPreviewSessionInfo, target: VerifiedLanTarget): string | null {
     if (!info || !info.active) return tr("局域网试玩服务未处于运行状态", "LAN playtest server is not running");
     if (!info.url || !Array.isArray(info.allUrls) || !info.allUrls.includes(info.url)) {
@@ -2301,18 +2348,20 @@ export function createPreviewStage(context: PreviewStageContext) {
         !("projectSessionId" in info) || info.projectSessionId !== target.projectSessionId) {
       return tr("局域网服务返回的项目会话与当前舞台不一致", "LAN server returned a different project session");
     }
+    const targetRevLabel = formatLanRevisionLabel(target.revision);
     if (info.revision !== target.revision) {
+      const infoRevLabel = formatLanRevisionLabel(info.revision);
       return tr(
-        `局域网服务返回的版本（v${info.revision ?? "?"}）与当前舞台（v${target.revision}）不一致`,
-        `LAN server version (v${info.revision ?? "?"}) does not match stage (v${target.revision})`,
+        `局域网服务返回的版本（${infoRevLabel}）与当前舞台（${targetRevLabel}）不一致`,
+        `LAN server version (${infoRevLabel}) does not match stage (${targetRevLabel})`,
       );
     }
     if (!("artifactDigestHex" in info) || !isValidFullSha256Hex(info.artifactDigestHex) ||
         info.artifactDigestHex.toLowerCase() !== target.artifactDigestHex ||
         info.artifactDigestLabel !== target.artifactDigestLabel) {
       return tr(
-        `局域网服务返回的 v${target.revision} 产物摘要与当前舞台不一致`,
-        `LAN server artifact digest for v${target.revision} does not match the stage`,
+        `局域网服务返回的 ${targetRevLabel} 产物摘要与当前舞台不一致`,
+        `LAN server artifact digest for ${targetRevLabel} does not match the stage`,
       );
     }
     if (info.seed !== target.seed || info.sceneId !== target.sceneId) {
@@ -2329,13 +2378,13 @@ export function createPreviewStage(context: PreviewStageContext) {
       renderLanActionView(eligibility.view);
       return;
     }
-    const revision = eligibility.target.revision;
+    const revLabel = formatLanRevisionLabel(eligibility.target.revision);
     renderLanActionView({
       tone: "info",
       title: tr("舞台状态已更新", "Stage Updated"),
-      description: tr(`请重新核验当前舞台并为 v${revision} 生成二维码。`, `Re-verify the current stage and generate a QR code for v${revision}.`),
-      statusText: tr(`请重新核验 v${revision} 后生成二维码`, `Re-verify v${revision} to generate QR`),
-      primaryAction: { id: "retry-lan", label: tr(`核验并生成 v${revision} 二维码`, `Verify & Generate v${revision} QR`) },
+      description: tr(`请重新核验当前舞台并为 ${revLabel} 生成二维码。`, `Re-verify the current stage and generate a QR code for ${revLabel}.`),
+      statusText: tr(`请重新核验 ${revLabel} 后生成二维码`, `Re-verify ${revLabel} to generate QR`),
+      primaryAction: { id: "retry-lan", label: tr(`核验并生成 ${revLabel} 二维码`, `Verify & Generate ${revLabel} QR`) },
     });
   }
 
@@ -2379,7 +2428,33 @@ export function createPreviewStage(context: PreviewStageContext) {
       await context.creatorSession?.flushPendingEdits();
       if (!isCurrent()) return;
       if (!snapshot) {
-        if (isLanModalOpen()) renderLanStartFailure(new Error(tr("暂时无法读取当前正式版本，请重试", "Could not read current saved version. Please retry.")));
+        if (isLanModalOpen()) {
+          const liveHostSnap = typeof desktop.getProjectState === "function"
+            ? await desktop.getProjectState().catch(() => null)
+            : undefined;
+          if (!isCurrent() || !isLanModalOpen()) return;
+          const sessionDrifted =
+            liveHostSnap !== undefined &&
+            (!liveHostSnap || liveHostSnap.projectSessionId !== target.projectSessionId);
+          if (
+            sessionDrifted &&
+            projectState.snapshot?.workspaceDir &&
+            typeof context.projects.openProjectByPath === "function"
+          ) {
+            renderLanActionView({
+              tone: "warn",
+              title: tr("项目后台会话已切换或断开", "Project Session Disconnected"),
+              description: tr(
+                "当前舞台与后台项目会话已不同步（例如后台切换了项目或服务重启）。重新连接当前项目后将恢复舞台资源与手机扫码服务。",
+                "The stage is out of sync with the background project session (for example, after a background switch or service restart). Reconnect this project to restore stage assets and mobile QR playtest.",
+              ),
+              statusText: tr("项目会话已断开，请重新连接当前项目后再试", "Project session disconnected — reconnect project to continue"),
+              primaryAction: { id: "reopen-sync", label: tr("重新连接项目并恢复", "Reconnect Project & Restore") },
+            });
+          } else {
+            renderLanStartFailure(new Error(tr("暂时无法读取当前正式版本，请重试", "Could not read current saved version. Please retry.")));
+          }
+        }
         return;
       }
       const recheckBefore = evaluateLanShareEligibility();
@@ -2431,7 +2506,7 @@ export function createPreviewStage(context: PreviewStageContext) {
       const info = await desktop.startLanPreview({
         projectId: target.projectId,
         projectSessionId: target.projectSessionId,
-        revision: target.revision,
+        ...(target.revision !== null ? { revision: target.revision } : {}),
         seed: target.seed,
         sceneId: target.sceneId,
       });
@@ -2477,7 +2552,8 @@ export function createPreviewStage(context: PreviewStageContext) {
 
     const entry = { targetKey, seq, promise: opPromise };
     inFlightLanStart = entry;
-    renderLanLoadingState(tr(`正在准备 v${target.revision} 扫码试玩链接…`, `Preparing v${target.revision} QR playtest link…`));
+    const targetRevLabel = formatLanRevisionLabel(target.revision);
+    renderLanLoadingState(tr(`正在准备 ${targetRevLabel} 扫码试玩链接…`, `Preparing ${targetRevLabel} QR playtest link…`));
     try {
       await opPromise;
     } catch (err) {
