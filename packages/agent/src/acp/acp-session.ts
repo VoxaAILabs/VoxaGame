@@ -504,6 +504,7 @@ export class AcpCodingSession implements CodingSession {
     let emptyTextWorkspace: string | undefined;
     let stagedSkills: Awaited<ReturnType<typeof stageCodingSkills>> = null;
     let idleTimer: NodeJS.Timeout | undefined;
+    let idleWatchdogArmed = false;
     let maxTurnTimer: NodeJS.Timeout | undefined;
     let timeoutError: string | undefined;
     const activeHostToolCalls = new Set<string>();
@@ -544,7 +545,15 @@ export class AcpCodingSession implements CodingSession {
         clearTimeout(idleTimer);
         idleTimer = undefined;
       }
-      if (idleTimeoutMs === undefined || attempt.aborted || activeHostToolCalls.size > 0) return;
+      if (
+        idleTimeoutMs === undefined ||
+        !idleWatchdogArmed ||
+        attempt.aborted ||
+        activeHostToolCalls.size > 0 ||
+        activeApprovals > 0
+      ) {
+        return;
+      }
       idleTimer = setTimeout(() => {
         timeoutError = `${this.profile.displayName} 无响应超时（${Math.round(idleTimeoutMs / 1000)}s），已终止本次执行。`;
         void triggerCancel();
@@ -553,6 +562,7 @@ export class AcpCodingSession implements CodingSession {
     };
 
     const clearWatchdogs = () => {
+      idleWatchdogArmed = false;
       activeHostToolCalls.clear();
       activeCliToolCalls.clear();
       activeApprovals = 0;
@@ -701,6 +711,9 @@ export class AcpCodingSession implements CodingSession {
                 timestamp: new Date().toISOString(),
               });
             },
+          },
+          onActivity: () => {
+            resetIdleTimer();
           },
           onToolStarted: ({ callId, toolName, args }) => {
             activeHostToolCalls.add(callId);
@@ -997,11 +1010,13 @@ export class AcpCodingSession implements CodingSession {
           onServerRequest: async (method, params) => {
             if (method === "session/request_permission") {
               activeApprovals += 1;
+              resetIdleTimer();
               waitTracker.noteProgress(currentWaitPhase());
               try {
                 return await handlePermissionRequest(params);
               } finally {
                 activeApprovals = Math.max(0, activeApprovals - 1);
+                resetIdleTimer();
                 waitTracker.noteProgress(currentWaitPhase());
               }
             }
@@ -1011,7 +1026,6 @@ export class AcpCodingSession implements CodingSession {
       });
       activeClient = client;
 
-      resetIdleTimer();
       if (maxTurnTimeoutMs !== undefined) {
         maxTurnTimer = setTimeout(() => {
           timeoutError = `${this.profile.displayName} 单轮执行超过最大时长限制（${Math.round(maxTurnTimeoutMs / 60_000)} 分钟），已中止。`;
@@ -1306,6 +1320,11 @@ export class AcpCodingSession implements CodingSession {
       }
 
       // 5. Execute turn via `session/prompt`
+      // Arm the turn inactivity watchdog only once `session/prompt` begins; process launch
+      // and ACP `initialize` / `session/new` / `session/fork` handshakes already enforce
+      // their own bounded RPC timeouts and must not be killed by cold-start spawn latency.
+      idleWatchdogArmed = true;
+      resetIdleTimer();
       waitTracker.start(currentWaitPhase());
       const promptResponse = await client.request<Record<string, unknown>>(
         "session/prompt",
@@ -1315,6 +1334,7 @@ export class AcpCodingSession implements CodingSession {
         },
         Infinity,
       );
+      idleWatchdogArmed = false;
       waitTracker.dispose();
 
       // Flush streaming redactors

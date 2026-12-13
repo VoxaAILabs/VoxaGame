@@ -95388,7 +95388,7 @@ let alpineDetail;
 // ATD1 contains Float64 gradient scales, Float32 terrain heights, the byte
 // material grids, then the six original RGBA textures. All numbers are little-endian.
 async function loadTerrainData() {
-  const response = await fetch("/assets/fb/terrain-static.gz");
+  const response = await fetch("/assets/fb/terrain-static.u8z");
   if (!response.ok || !response.body) throw new Error("Alpine Drift terrain data could not be loaded");
   const bytes = await new Response(response.body.pipeThrough(new DecompressionStream("gzip"))).arrayBuffer();
   const gradientBytes = 8 * ALPINE_DETAIL_TEXTURES.length;

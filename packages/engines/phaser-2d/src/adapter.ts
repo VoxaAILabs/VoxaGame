@@ -110,6 +110,12 @@ const ENGINE_RUNTIME_DIST_BY_IMPORT: Readonly<Record<string, string>> = {
 };
 const ENGINE_RUNTIME_IMPORTS = new Set(Object.keys(ENGINE_RUNTIME_DIST_BY_IMPORT));
 const RESERVED_STATIC_ASSET_NAMES_LOWER = new Set(["main.js", "style.css"]);
+const NON_RUNTIME_STATIC_ASSET_DOC_EXTENSIONS = new Set([".md", ".markdown"]);
+
+function isNonRuntimeStaticAssetDoc(relativePath: string): boolean {
+  const ext = path.posix.extname(relativePath).toLowerCase();
+  return NON_RUNTIME_STATIC_ASSET_DOC_EXTENSIONS.has(ext);
+}
 const PHASER_SHIM_NAMESPACE = "pressmake-phaser-shim";
 const PHASER_RAW_IMPORT = "__pressmake_raw_phaser__";
 const PHASER_DIST_RUNTIME = /^dist\/phaser(?:-arcade-physics|-ie9)?(?:\.esm)?(?:\.min)?\.js$/;
@@ -637,7 +643,7 @@ export class Phaser2DEngineAdapter implements EngineAdapter {
       canonicalStaging,
       canonicalOutDir,
       (relative) => {
-        if (!relative.startsWith("assets/")) return undefined;
+        if (!relative.startsWith("assets/") || isNonRuntimeStaticAssetDoc(relative)) return undefined;
         const assetRel = relative.slice("assets/".length);
         if (RESERVED_STATIC_ASSET_NAMES_LOWER.has(assetRel.toLowerCase())) {
           throw new Error(`Static asset "assets/${assetRel}" conflicts with reserved generated bundle filename`);

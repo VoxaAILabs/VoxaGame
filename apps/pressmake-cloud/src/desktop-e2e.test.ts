@@ -1721,7 +1721,7 @@ describe("PressMake Cloud Phase 1.5 real HTTP cross-layer integration (2A <-> 2B
     expect(coverHit.body.equals(midBundle.coverPng)).toBe(true);
   });
 
-  it("publishes all ten official seeds within default quotas and skips them on a rerun", async () => {
+  it("publishes all six official flagship seeds within default quotas and skips them on a rerun", async () => {
     const cloud = await mountRealCloudWorkerOverHttp();
     const officialAccount = await signInDesktopViaGitHub(cloud, "gh-oauth-code-creator");
 
@@ -1766,10 +1766,18 @@ describe("PressMake Cloud Phase 1.5 real HTTP cross-layer integration (2A <-> 2B
     const first = await runSeedCli([]);
     expect(first.ok).toBe(true);
     expect(first.portalOrigin).toBe(cloud.portalOrigin);
-    expect(first.counts).toMatchObject({ total: 10, published: 10, skippedExisting: 0, failed: 0 });
+    expect(first.counts).toMatchObject({ total: 6, published: 6, skippedExisting: 0, failed: 0 });
     expect(first.results.every((r) => r.status === "published" && r.coverUploaded === true)).toBe(true);
-    expect(first.results.filter((r) => r.engineId === "phaser-2d")).toHaveLength(5);
-    expect(first.results.filter((r) => r.engineId === "three-3d")).toHaveLength(5);
+    expect(first.results.filter((r) => r.engineId === "phaser-2d")).toHaveLength(2);
+    expect(first.results.filter((r) => r.engineId === "three-3d")).toHaveLength(4);
+    expect(first.results.map((r) => r.skeletonId)).toEqual([
+      "pixel-dash",
+      "gate-rush",
+      "reedlight-post",
+      "alpine-drift",
+      "toy-warehouse-night-race",
+      "unbound-nightline",
+    ]);
 
     // Seeded games are immediately discoverable in 2B `fetchCloudCommunityFeed`
     const feedAfterSeed = await fetchCloudCommunityFeed({
@@ -1806,11 +1814,20 @@ describe("PressMake Cloud Phase 1.5 real HTTP cross-layer integration (2A <-> 2B
       } else {
         expect(sbxCsp).not.toContain("wasm-unsafe-eval");
       }
+      if (seeded.skeletonId === "alpine-drift") {
+        const docRes = await rawHttpRequest({
+          port: cloud.port,
+          hostHeader: `g-${seeded.releaseId!}.bigsmart.cc`,
+          method: "GET",
+          path: "/assets/fb/realism/SOURCES.md",
+        });
+        expect(docRes.status).toBe(404);
+      }
     }
 
     const second = await runSeedCli(["--skip-existing"]);
     expect(second.ok).toBe(true);
-    expect(second.counts).toMatchObject({ total: 10, published: 0, skippedExisting: 10, failed: 0 });
+    expect(second.counts).toMatchObject({ total: 6, published: 0, skippedExisting: 6, failed: 0 });
     expect(second.results.map((r) => [r.skeletonId, r.status, r.releaseId])).toEqual(
       first.results.map((r) => [r.skeletonId, "skipped_existing", r.releaseId]),
     );
@@ -1821,8 +1838,8 @@ describe("PressMake Cloud Phase 1.5 real HTTP cross-layer integration (2A <-> 2B
     });
     expect(meAfterSecond.authenticated).toBe(true);
     if (meAfterSecond.authenticated) {
-      expect(meAfterSecond.quotas.activeReleasesUsed).toBe(10);
-      expect(meAfterSecond.quotas.dailyPublishesUsed).toBe(10);
+      expect(meAfterSecond.quotas.activeReleasesUsed).toBe(6);
+      expect(meAfterSecond.quotas.dailyPublishesUsed).toBe(6);
       expect(meAfterSecond.quotas.dailyUploadBytesUsed).toBeLessThanOrEqual(meAfterSecond.quotas.dailyUploadBytesLimit);
     }
   }, 60_000);
