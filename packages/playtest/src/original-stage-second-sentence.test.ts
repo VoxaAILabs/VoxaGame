@@ -383,13 +383,52 @@ function sampleRegionRgb(
   return { r: rSum / count, g: gSum / count, b: bSum / count };
 }
 
+function sampleDominantRegionRgb(
+  png: Buffer,
+  bounds: { x: number; y: number; w: number; h: number },
+): { r: number; g: number; b: number } {
+  const { width, height, pixels, channels } = decodeStandardPngRgba(png);
+  const x0 = Math.max(0, Math.floor((bounds.x + bounds.w * 0.3) * width));
+  const x1 = Math.min(width - 1, Math.ceil((bounds.x + bounds.w * 0.7) * width));
+  const y0 = Math.max(0, Math.floor((bounds.y + bounds.h * 0.3) * height));
+  const y1 = Math.min(height - 1, Math.ceil((bounds.y + bounds.h * 0.7) * height));
+  const bins = new Map<number, { count: number; rSum: number; gSum: number; bSum: number }>();
+  for (let y = y0; y <= y1; y += 1) {
+    for (let x = x0; x <= x1; x += 1) {
+      const i = (y * width + x) * channels;
+      const r = pixels[i] ?? 0;
+      const g = pixels[i + 1] ?? 0;
+      const b = pixels[i + 2] ?? 0;
+      const key = ((r >> 4) << 8) | ((g >> 4) << 4) | (b >> 4);
+      const bucket = bins.get(key);
+      if (bucket) {
+        bucket.count += 1;
+        bucket.rSum += r;
+        bucket.gSum += g;
+        bucket.bSum += b;
+      } else {
+        bins.set(key, { count: 1, rSum: r, gSum: g, bSum: b });
+      }
+    }
+  }
+  let best: { count: number; rSum: number; gSum: number; bSum: number } | null = null;
+  for (const bucket of bins.values()) {
+    if (!best || bucket.count > best.count) best = bucket;
+  }
+  if (!best) return { r: 0, g: 0, b: 0 };
+  return { r: best.rSum / best.count, g: best.gSum / best.count, b: best.bSum / best.count };
+}
+
 function countHeroColoredPixels(
   png: Buffer,
   heroBounds: { x: number; y: number; w: number; h: number },
   region: { x: number; y: number; w: number; h: number },
 ): number {
   const { width, height, pixels, channels } = decodeStandardPngRgba(png);
-  const target = sampleRegionRgb(png, heroBounds);
+  // Use the dominant color mode inside heroBounds rather than the arithmetic mean so
+  // bimodal shaded 3D meshes (lit face + shadow/cel ramp) match actual hero body pixels
+  // instead of falling in the gap between modes and counting only anti-aliased edge noise.
+  const target = sampleDominantRegionRgb(png, heroBounds);
   const x0 = Math.max(0, Math.floor(region.x * width));
   const x1 = Math.min(width - 1, Math.ceil((region.x + region.w) * width));
   const y0 = Math.max(0, Math.floor(region.y * height));
@@ -1575,11 +1614,14 @@ async function readStageTimingGate(frame: Frame) {
     return typeof name === "string" && name.length > 0 ? name : "unreported";
   });
   const software = /\b(?:swiftshader|llvmpipe|softpipe|software (?:renderer|rendering|rasterizer)|microsoft basic render driver)\b|^software$/i.test(renderer);
+  const virtualized = /\b(?:paravirtual|virtualbox|vmware|parallels|virgl|virtio)\b/i.test(renderer);
   return {
     renderer,
-    tier: software ? "software-renderer" : "hardware",
-    // Software WebGL (e.g. SwiftShader on shared 4-vCPU CI runners) shares CPU time with stage readback and Host commit.
-    submitAckMs: software ? 250 : 100,
+    tier: software ? "software-renderer" : virtualized ? "virtualized-gpu" : "hardware",
+    // Software WebGL (e.g. SwiftShader on shared 4-vCPU CI runners) and paravirtualized VM GPUs
+    // (e.g. Apple Paravirtual device on GitHub macOS arm64 runners) share CPU/VM bridge time
+    // with stage readback and Host commit.
+    submitAckMs: software ? 250 : virtualized ? 200 : 100,
     clickLabelMs: 150,
   };
 }
