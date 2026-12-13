@@ -413,6 +413,21 @@ async function bootstrap(): Promise<void> {
     },
     getGroundBasis: () => input.getGroundBasis(),
     getUnits: () => input.getAllUnits(),
+    getFogOfWarGrid: () => sim.getFogOfWarGrid(),
+    getMinimapRenderSnapshot: () => currSnapshot,
+    getCameraWorldBounds: () => {
+      const rect = stageRootEl.getBoundingClientRect();
+      if (rect.width <= 16 || rect.height <= 16) return null;
+      const tl = renderer.screenToWorld(rect.left, rect.top);
+      const br = renderer.screenToWorld(rect.right, rect.bottom);
+      if (!tl || !br) return null;
+      return {
+        minX: Math.min(tl.x, br.x),
+        maxX: Math.max(tl.x, br.x),
+        minZ: Math.min(tl.z, br.z),
+        maxZ: Math.max(tl.z, br.z),
+      };
+    },
   });
   hud.mount(hudRootEl, RUNESPIRE_THEME, locale);
 
