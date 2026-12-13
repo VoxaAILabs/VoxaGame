@@ -1173,7 +1173,11 @@ describe("PressMake Cloud Phase 1.5 — Community Gallery & Sandboxed Player UI"
     h.modalBackdrop.querySelector('[data-community-player-action="open-browser"]')!.click();
     expect(h.openExternalUrl).toHaveBeenCalledWith("https://play.bigsmart.cc/p/sunlit-cove");
 
-    // QR popover encodes/shows stable /p/<slug> URL
+    // QR popover encodes/shows stable /p/<slug> URL inside a width-constrained content container
+    const qrContent = h.modalBackdrop.querySelector('[data-community-qr-content="true"]')!;
+    expect(qrContent).not.toBeNull();
+    expect(qrContent.classList.contains("pm-community-qr-content")).toBe(true);
+    expect(h.modalBackdrop.querySelector(".pm-community-qr-title")).not.toBeNull();
     expect(h.modalBackdrop.querySelector(".pm-community-qr-url")!.textContent).toBe(
       "https://play.bigsmart.cc/p/sunlit-cove",
     );
@@ -1199,6 +1203,26 @@ describe("PressMake Cloud Phase 1.5 — Community Gallery & Sandboxed Player UI"
       "https://play.bigsmart.cc/g/relfallback0002",
       expect.any(String),
     );
+  });
+
+  it("keeps the community QR popover content centered and prevents long URL overflow", () => {
+    const css = readFileSync(new URL("./cloud-community.css", import.meta.url), "utf8");
+    const popoverBlock = css.match(/\.pm-community-qr-popover\s*\{([\s\S]*?)\}/)?.[1] ?? "";
+    const contentBlock = css.match(/\.pm-community-qr-content,[\s\S]*?\{([\s\S]*?)\}/)?.[1] ?? "";
+    const imgBlock = css.match(/\.pm-community-qr-img\s*\{([\s\S]*?)\}/)?.[1] ?? "";
+    const urlBlock = css.match(/\.pm-community-qr-url\s*\{([\s\S]*?)\}/)?.[1] ?? "";
+
+    expect(popoverBlock).toContain("box-sizing: border-box;");
+    expect(popoverBlock).toContain("overflow: hidden;");
+    expect(contentBlock).toContain("width: 100%;");
+    expect(contentBlock).toContain("max-width: 100%;");
+    expect(contentBlock).toContain("min-width: 0;");
+    expect(contentBlock).toContain("align-items: center;");
+    expect(imgBlock).toContain("margin: 0 auto;");
+    expect(urlBlock).toContain("max-width: 100%;");
+    expect(urlBlock).toContain("min-width: 0;");
+    expect(urlBlock).toContain("text-overflow: ellipsis;");
+    expect(urlBlock).toContain("white-space: nowrap;");
   });
 
   it("refreshes the Workbench project list after Remix without opening the imported workspace", () => {

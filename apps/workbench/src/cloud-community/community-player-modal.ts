@@ -1291,6 +1291,7 @@ export class CloudCommunityPlayerModal {
     const qrHead = document.createElement("div");
     qrHead.className = "pm-community-qr-head";
     const qrTitle = document.createElement("span");
+    qrTitle.className = "pm-community-qr-title";
     qrTitle.textContent = t("pmCommunity.player.qrTitle");
     const qrClose = document.createElement("button");
     qrClose.type = "button";
@@ -1810,6 +1811,7 @@ export class CloudCommunityPlayerModal {
     if (!preferred) return;
     const url = preferred.url;
     const content = document.createElement("div");
+    content.className = "pm-community-qr-content";
     content.dataset.communityQrContent = "true";
     try {
       const qrImg = document.createElement("img");
