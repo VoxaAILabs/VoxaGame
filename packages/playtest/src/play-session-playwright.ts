@@ -2,14 +2,19 @@ import { chromium, type Browser, type BrowserContext, type Locator, type Page } 
 import { chromiumPlatformArgs, chromiumRenderingArgs, resolveChromiumBinary } from "./browser.js";
 import { IN_PAGE_INSTALL_GAMEPLAY_CANVAS_PROBE_FN } from "./core-assertions.js";
 import { IN_PAGE_INSTALL_DELIVERY_HEALTH_PROBE_FN } from "./delivery-health-gate.js";
-import { IN_PAGE_INSTALL_HOST_AUDIO_PROBE_FN } from "./representative-audio.js";
+import { IN_PAGE_INSTALL_HOST_AUDIO_PROBE_FN, IN_PAGE_READ_HOST_AUDIO_PROBE_FN } from "./representative-audio.js";
+import { IN_PAGE_COLLECT_UI_CRAFT_FN } from "./ui-craft-audit.js";
+import { IN_PAGE_COLLECT_PURE_CANVAS_FN, IN_PAGE_COLLECT_UI_LAYOUT_FN } from "./ui-layout-audit.js";
 import {
+  IN_PAGE_INSPECT_SCENE,
   IN_PAGE_SCAN_INTERACTIVE_ELEMENTS_FN,
   PlaytestSessionLifecycle,
+  inPageReadPlaySessionSnapshot,
   parseInteractiveElements,
   sleepWithAbort,
   type OpenInteractivePageParams,
   type PlaySessionPage,
+  type PlaySessionReadbackKind,
   type PlaytestSessionLifecycleOptions,
 } from "./play-session.js";
 
@@ -18,6 +23,44 @@ export interface PlaytestSessionManagerOptions extends Omit<PlaytestSessionLifec
   headless?: boolean;
   requireHardware3D?: boolean;
 }
+
+function readbackScript(kind: PlaySessionReadbackKind): string {
+  return `(async () => {
+    const recover = (probe, fallback) => {
+      try { return probe(); } catch { return fallback; }
+    };
+    let snapshot;
+    let snapshotReadFailed = false;
+    try { snapshot = (${inPageReadPlaySessionSnapshot.toString()})(); }
+    catch { snapshotReadFailed = true; }
+    const auditSnapshot = () => snapshot;
+    const resolvedSnapshot = Promise.resolve(snapshot).catch(() => {
+      snapshotReadFailed = true;
+      return null;
+    });
+    const facts = {
+      interactiveElements: recover(() => ${IN_PAGE_SCAN_INTERACTIVE_ELEMENTS_FN}, []),
+      ${kind === "inspect" ? `
+        uiLayout: snapshotReadFailed ? null : recover(() => ${IN_PAGE_COLLECT_UI_LAYOUT_FN}(undefined, auditSnapshot), null),
+        uiCraft: recover(() => ${IN_PAGE_COLLECT_UI_CRAFT_FN}, null),
+        canvas: snapshotReadFailed ? null : recover(() => ${IN_PAGE_COLLECT_PURE_CANVAS_FN}(auditSnapshot), null),` : ""}
+      ${kind !== "open" ? `hostAudio: recover(() => ${IN_PAGE_READ_HOST_AUDIO_PROBE_FN}, null),` : ""}
+    };
+    ${kind === "inspect" ? `const hasSceneProbe = recover(() => Boolean(window.__PRESSMAKE_SCENE_PROBE__), false);` : ""}
+    const result = { ...facts, snapshot: await resolvedSnapshot };
+    ${kind === "inspect" ? `
+      // The host can recover the dependent probes if the operation still owns the page.
+      if (snapshotReadFailed) return { ...result, snapshotAuditRecovery: { hasSceneProbe } };
+      if (hasSceneProbe) return { ...result, scene: recover(() => ${IN_PAGE_INSPECT_SCENE}, null) };` : ""}
+    return result;
+  })()`;
+}
+
+const pageReadbackScripts = {
+  open: readbackScript("open"),
+  act: readbackScript("act"),
+  inspect: readbackScript("inspect"),
+};
 
 function isSameOrigin(rawUrl: string, origin: string): boolean {
   try {
@@ -212,8 +255,10 @@ async function openPlaywrightSessionPage(
       throw new Error("Playtest session failed to load the sealed artifact");
     }
     signal.throwIfAborted();
+    const evaluate = page.evaluate.bind(page) as PlaySessionPage["evaluate"];
     return {
-      evaluate: page.evaluate.bind(page) as PlaySessionPage["evaluate"],
+      evaluate,
+      readback: (kind) => evaluate(pageReadbackScripts[kind]),
       async clickTarget(target, options) {
         const loc = "selector" in target
           ? await firstVisibleLocator(page.locator(target.selector))
