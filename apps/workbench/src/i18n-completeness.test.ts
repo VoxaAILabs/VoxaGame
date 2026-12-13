@@ -33,14 +33,6 @@ function extractPlaceholders(value: string): string[] {
   return [...value.matchAll(PLACEHOLDER_RE)].map((m) => m[1]!).sort();
 }
 
-function stripTrack1ExcludedBlocks(html: string, filename: string): string {
-  // Track 1 owns the #btn-composer-ai model picker trigger button inside chat-composer.html.
-  if (filename === "chat-composer.html") {
-    return html.replace(/<button\b[^>]*id="btn-composer-ai"[\s\S]*?<\/button>/i, "");
-  }
-  return html;
-}
-
 describe("App-wide i18n completeness regression gate", () => {
   afterEach(() => {
     setActiveWorkbenchLocale("zh-CN");
@@ -76,14 +68,14 @@ describe("App-wide i18n completeness regression gate", () => {
     expect(placeholderMismatches).toEqual([]);
   });
 
-  it("ensures every HTML partial (outside Track 1 scope) has valid data-i18n* keys and 0 Chinese leaks after en-US translation", () => {
+  it("ensures every HTML partial has valid data-i18n* keys and 0 Chinese leaks after en-US translation", () => {
     const srcDir = path.resolve(path.dirname(new URL(import.meta.url).pathname));
     const partialsDir = path.join(srcDir, "partials");
     const htmlFiles: Array<{ name: string; fullPath: string }> = [
       { name: "index.html", fullPath: path.join(srcDir, "index.html") },
       ...fs
         .readdirSync(partialsDir)
-        .filter((f) => f.endsWith(".html") && f !== "modals-projects.html")
+        .filter((f) => f.endsWith(".html"))
         .sort()
         .map((f) => ({ name: f, fullPath: path.join(partialsDir, f) })),
     ];
@@ -94,7 +86,7 @@ describe("App-wide i18n completeness regression gate", () => {
 
     for (const { name, fullPath } of htmlFiles) {
       const raw = fs.readFileSync(fullPath, "utf8");
-      const cleaned = stripTrack1ExcludedBlocks(raw, name)
+      const cleaned = raw
         .replace(/<!--[\s\S]*?-->/g, "")
         .replace(/<script[\s\S]*?<\/script>/gi, "")
         .replace(/<style[\s\S]*?<\/style>/gi, "");
