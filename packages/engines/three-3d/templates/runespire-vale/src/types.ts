@@ -1,13 +1,15 @@
 /**
- * Jade Spire Arena (青阙演武) — Frozen Wave 0 Core Contracts
+ * Runespire Vale (圣符峡谷) — Frozen Wave 0 Core Contracts
  *
  * Single source of truth for Simulation (Wave 1A), 3D Renderer (Wave 1B),
- * Input + Diegetic HUD (Wave 1C), and Art Atlas pipelines.
+ * Input + Diegetic HUD (Wave 1C), Bilingual i18n (zh-CN / en), and Art Atlas pipelines.
  */
 
 // ---------------------------------------------------------------------------
-// 1. Math & Spatial Primitives
+// 1. Locale, Math & Spatial Primitives
 // ---------------------------------------------------------------------------
+
+export type Locale = "zh-CN" | "en";
 
 export interface Vec2 {
   readonly x: number;
@@ -22,37 +24,42 @@ export interface Vec3 {
 
 export type LaneId = 0 | 1 | 2; // 0 = top (上路), 1 = mid (中路), 2 = bot (下路)
 export type LaneKey = "top" | "mid" | "bot";
+/**
+ * Faction team literals preserved as "azure" | "vermilion" for Wave 1A sim compatibility:
+ * - "azure"     => Order Spire (秩序圣殿)
+ * - "vermilion" => Crimson Citadel (烈焰军团)
+ */
 export type TeamId = "azure" | "vermilion";
 export type FactionId = TeamId | "neutral";
-export type ElevationTier = 0 | 1 | 2; // 0 = river bed, 1 = terrace/jungle, 2 = high-ground citadel
+export type ElevationTier = 0 | 1 | 2; // 0 = river bed, 1 = highland/jungle, 2 = fortress high ground
 
 // ---------------------------------------------------------------------------
-// 2. Theme & Visual Configuration Contracts
+// 2. Theme & Visual Configuration Contracts (Scheme W1 — Runespire Vale)
 // ---------------------------------------------------------------------------
 
 export interface ThemePalette {
-  readonly mineralMountainBase: string;
-  readonly mineralMountainDeep: string;
-  readonly mineralMountainHighlight: string;
-  readonly sandstoneRoadPrimary: string;
-  readonly sandstoneRoadEdge: string;
-  readonly porcelainInlay: string;
-  readonly jadeRiverDeep: string;
-  readonly jadeRiverShallow: string;
-  readonly jadeRiverFoam: string;
+  readonly highlandGrassBase: string;
+  readonly highlandForestDeep: string;
+  readonly highlandSunlit: string;
+  readonly cobbleRoadPrimary: string;
+  readonly cobbleRoadEdge: string;
+  readonly runeStoneInlay: string;
+  readonly valeRiverDeep: string;
+  readonly valeRiverShallow: string;
+  readonly valeRiverFoam: string;
   readonly azurePrimary: string;
   readonly azureGlow: string;
   readonly azureBanner: string;
   readonly vermilionPrimary: string;
   readonly vermilionGlow: string;
   readonly vermilionBanner: string;
-  readonly gildedGold: string;
+  readonly forgedGold: string;
   readonly gildedWarm: string;
-  readonly inkJadeDark: string;
+  readonly obsidianSlate: string;
   readonly inkOutline: string;
-  readonly celadonMist: string;
+  readonly valeMist: string;
   readonly cancelDangerRed: string;
-  readonly allyHealJade: string;
+  readonly allyHealEmerald: string;
   readonly neutralAmber: string;
 }
 
@@ -85,27 +92,28 @@ export interface TerrainTheme {
   readonly laneInlayColor: string;
   readonly mossAccentColor: string;
   readonly cliffRockColor: string;
-  readonly cliffMineralTint: string;
+  readonly cliffSlateTint: string;
   readonly waterSurfaceTint: string;
   readonly waterCausticColor: string;
   readonly waterOpacity: number;
-  readonly brushCanopyPrimary: string;
-  readonly brushCanopyHighlight: string;
-  readonly pineBarkColor: string;
-  readonly bambooCulmColor: string;
-  readonly mossStoneColor: string;
+  readonly oakCanopyPrimary: string;
+  readonly oakCanopyHighlight: string;
+  readonly oakBarkColor: string;
+  readonly pineNeedleColor: string;
+  readonly runeStoneColor: string;
 }
 
 export interface StructureTheme {
-  readonly porcelainBody: string;
-  readonly porcelainShadow: string;
-  readonly gildedTrim: string;
-  readonly lotusPetalAzure: string;
-  readonly lotusPetalVermilion: string;
+  readonly alabasterBody: string;
+  readonly stoneShadow: string;
+  readonly forgedGoldTrim: string;
+  readonly darkBronzeTrim: string;
+  readonly spireCrestAzure: string;
+  readonly spireCrestVermilion: string;
   readonly crystalCoreAzure: string;
   readonly crystalCoreVermilion: string;
-  readonly plinthStone: string;
-  readonly lanternWarmGlow: string;
+  readonly plinthGranite: string;
+  readonly brazierWarmGlow: string;
 }
 
 export interface VfxStyleToken {
@@ -119,38 +127,38 @@ export interface VfxStyleToken {
   readonly aimEnemyTarget: string;
   readonly aimCancelFill: string;
   readonly aimCancelStroke: string;
-  readonly slashInkCore: string;
+  readonly slashSteelCore: string;
   readonly slashGoldEdge: string;
-  readonly shieldLotusRim: string;
-  readonly healJadeMist: string;
+  readonly shieldArcaneRim: string;
+  readonly healEmeraldMist: string;
   readonly stunGoldRing: string;
-  readonly silenceIndigoRing: string;
-  readonly rootVineJade: string;
+  readonly silenceVioletRing: string;
+  readonly rootVineEmerald: string;
   readonly critGoldSpark: string;
   readonly bossSlamTelegraph: string;
 }
 
 export interface DiegeticUiTokens {
-  readonly surfacePorcelain: string;
-  readonly surfaceRicePaper: string;
-  readonly surfaceInkGlass: string;
-  readonly borderGilded: string;
-  readonly borderCeladon: string;
-  readonly sealVermilion: string;
+  readonly surfaceParchment: string;
+  readonly surfaceVellum: string;
+  readonly surfaceObsidianGlass: string;
+  readonly borderForgedGold: string;
+  readonly borderSapphire: string;
+  readonly crestCrimson: string;
   readonly textInkPrimary: string;
   readonly textInkMuted: string;
-  readonly textPorcelainLight: string;
-  readonly shadowCeladon: string;
+  readonly textVellumLight: string;
+  readonly shadowObsidian: string;
   readonly hpBarAzure: string;
   readonly hpBarVermilion: string;
   readonly hpBarNeutral: string;
-  readonly mpBarJade: string;
+  readonly mpBarArcane: string;
   readonly shieldBarGold: string;
   readonly xpBarAmber: string;
 }
 
-export interface JadeSpireTheme {
-  readonly id: "jade-spire-arena";
+export interface RunespireTheme {
+  readonly id: "runespire-vale";
   readonly nameZh: string;
   readonly nameEn: string;
   readonly palette: ThemePalette;
@@ -162,55 +170,55 @@ export interface JadeSpireTheme {
 }
 
 export type ProceduralWeaponArchetype =
-  | "jade_orb"
-  | "heavy_halberd"
-  | "longbow"
-  | "twin_daggers"
-  | "shield_mace"
-  | "water_pearl"
-  | "spear"
-  | "mechanism_lantern"
-  | "pine_fists"
-  | "thunder_seal"
-  | "porcelain_clepsydra"
-  | "bronze_gauntlets"
-  | "twin_chakrams"
-  | "brush_blade"
-  | "jade_flute";
+  | "frost_staff"
+  | "dragon_greataxe"
+  | "elven_longbow"
+  | "shadow_daggers"
+  | "paladin_hammer_shield"
+  | "tide_trident_orb"
+  | "crimson_lance"
+  | "rune_handcannon"
+  | "oak_root_gauntlets"
+  | "storm_scepter"
+  | "astral_astrolabe"
+  | "iron_colossus_fists"
+  | "sun_glaives"
+  | "runeblade_rapier"
+  | "seraphic_harp";
 
 export type ProceduralHeadgearHint =
-  | "jade_hairpin_crown"
-  | "horned_war_helm"
-  | "bamboo_hood_ribbon"
-  | "shadow_veil_mask"
-  | "gilded_halo_crown"
-  | "coral_tide_tiara"
-  | "crimson_plume_topknot"
-  | "brass_goggle_cap"
-  | "antler_branch_crown"
-  | "thunder_crest_helm"
-  | "porcelain_chronometer_halo"
-  | "bronze_lion_mane_helm"
-  | "sun_feather_diadem"
-  | "scholar_jade_bun"
-  | "phoenix_feather_crown";
+  | "frost_archmage_circlet"
+  | "drake_horned_helm"
+  | "emerald_ranger_hood"
+  | "nightblade_cowl_mask"
+  | "dawn_winged_helm"
+  | "oceanic_coral_tiara"
+  | "dragoon_plumed_helm"
+  | "runesmith_brass_goggles"
+  | "archdruid_antler_crown"
+  | "stormlord_horned_crown"
+  | "astral_halo_diadem"
+  | "runeforged_iron_visor"
+  | "solaris_winged_diadem"
+  | "duelist_arcane_crest"
+  | "seraphic_laurel_halo";
 
 export type ProceduralDrapeStyle =
-  | "celadon_robe_hem"
-  | "split_war_banner"
-  | "short_ranger_cloak"
-  | "twin_shadow_ribbons"
-  | "paladin_mantle"
-  | "flowing_water_sleeves"
-  | "vermilion_sash_ribbons"
-  | "artificer_back_pack"
-  | "moss_vine_mantle"
-  | "floating_thunder_ring"
-  | "porcelain_dial_ring"
-  | "armored_shoulder_plates"
-  | "sun_silk_ribbons"
-  | "ink_feather_cape"
-  | "phoenix_wing_ribbons";
+  | "archmage_frost_mantle"
+  | "dragonscale_war_cape"
+  | "woodland_ranger_cloak"
+  | "shadow_assassin_scarf"
+  | "crusader_tabard_cape"
+  | "seafoam_priestess_shawl"
+  | "crimson_dragoon_cloak"
+  | "artificer_rune_pack"
+  | "ancient_moss_mantle"
+  | "floating_storm_halo"
+  | "orbiting_chrono_rings"
+  | "colossus_pauldron_plates"
+  | "sunlit_dancer_ribbons"
+  | "duelist_shoulder_cape"
+  | "seraphic_wing_mantle";
 
 export interface ProceduralRigPartHint {
   readonly bodyScale: number;
@@ -304,6 +312,7 @@ export interface NeutralCreepDef {
 export interface JungleCampDef {
   readonly id: number;
   readonly nameZh: string;
+  readonly nameEn: string;
   readonly position: Vec2;
   readonly kind: 0 | 1 | 2;
   readonly maxStacks: number;
@@ -333,6 +342,7 @@ export interface RuneDef {
   readonly nameZh: string;
   readonly nameEn: string;
   readonly descZh: string;
+  readonly descEn: string;
   readonly color: string;
   readonly durationSec: number;
 }
@@ -365,6 +375,7 @@ export interface LanePathDef {
   readonly id: LaneId;
   readonly key: LaneKey;
   readonly nameZh: string;
+  readonly nameEn: string;
   readonly waypoints: readonly Vec2[];
   readonly totalLength: number;
 }
@@ -377,6 +388,7 @@ export interface PacePreset {
   readonly nameZh: string;
   readonly nameEn: string;
   readonly lengthLabelZh: string;
+  readonly lengthLabelEn: string;
   readonly pace: number;
   readonly waveIntervalSec: number;
   readonly openSec: number;
@@ -404,6 +416,7 @@ export interface AiDifficulty {
   readonly objectiveWeight: number;
   readonly retreatHpRatio: number;
   readonly detailZh: string;
+  readonly detailEn: string;
 }
 
 export interface MapTopology {
@@ -460,7 +473,9 @@ export interface SkillDef {
   readonly nameZh: string;
   readonly nameEn: string;
   readonly descZh: string;
+  readonly descEn: string;
   readonly measureLabelZh: string;
+  readonly measureLabelEn: string;
   readonly effectKey: string;
   readonly castKind: SkillCastKind;
   readonly targetFilter: TargetFilter;
@@ -487,6 +502,7 @@ export interface BuildDef {
   readonly nameZh: string;
   readonly nameEn: string;
   readonly descZh: string;
+  readonly descEn: string;
   readonly affectedSkillSlot: 0 | 1;
   readonly effectOverrideKey: string;
   readonly modifierTags: readonly string[];
@@ -518,6 +534,7 @@ export interface TalentChoice {
   readonly titleZh: string;
   readonly titleEn: string;
   readonly descZh: string;
+  readonly descEn: string;
   readonly bonus: TalentStatBonus;
 }
 
@@ -562,7 +579,9 @@ export interface HeroDef {
   readonly titleEn: string;
   readonly role: HeroRole;
   readonly roleTagZh: string;
+  readonly roleTagEn: string;
   readonly mottoZh: string;
+  readonly mottoEn: string;
   readonly archetypeGroup: 0 | 1 | 2 | 3 | 4; // 5 drafting pods of 3 heroes
   readonly portraitAtlas: 0 | 1 | 2;
   readonly portraitSlot: 0 | 1 | 2 | 3 | 4;
@@ -626,6 +645,7 @@ export interface ItemActiveDef {
   readonly titleZh: string;
   readonly titleEn: string;
   readonly descZh: string;
+  readonly descEn: string;
   readonly castKind: SkillCastKind;
   readonly targetFilter: TargetFilter;
   readonly cooldownSec: number;
@@ -644,6 +664,7 @@ export interface ItemDef {
   readonly nameEn: string;
   readonly category: ItemCategory;
   readonly categoryLabelZh: string;
+  readonly categoryLabelEn: string;
   readonly cost: number;
   readonly sellValue: number;
   readonly stats: ItemStatBonus;
@@ -674,6 +695,7 @@ export interface UtilityDef {
   readonly nameZh: string;
   readonly nameEn: string;
   readonly descZh: string;
+  readonly descEn: string;
   readonly hotkey: string;
   readonly castKind: SkillCastKind;
   readonly targetFilter: TargetFilter;
@@ -703,6 +725,7 @@ export interface WardDef {
   readonly killBountyGold: number;
   readonly color: string;
   readonly descZh: string;
+  readonly descEn: string;
 }
 
 export interface UtilityAtlasEntry {
@@ -841,6 +864,7 @@ export interface HeroEntity extends UnitEntity {
   readonly hasTimeAnchor: boolean;
   readonly timeAnchorPos: Vec2 | null;
   readonly timeAnchorRemainingSec: number;
+  /** Arcane Duelist Mark (Lucian Q); field name preserved for Wave 1A sim compatibility. */
   readonly hasInkMark: boolean;
   readonly hasTimeTrail: boolean;
   readonly timeTrailPos: Vec2 | null;
@@ -882,6 +906,7 @@ export interface RuneEntity {
   readonly id: number;
   readonly kind: RuneKind;
   readonly nameZh: string;
+  readonly nameEn?: string;
   readonly color: string;
   readonly x: number;
   readonly y: number;
@@ -1026,9 +1051,11 @@ export interface KillFeedEvent {
   readonly id: number;
   readonly time: number;
   readonly killerNameZh: string;
+  readonly killerNameEn?: string;
   readonly killerTeam: FactionId;
   readonly killerHeroIndex: number | null;
   readonly victimNameZh: string;
+  readonly victimNameEn?: string;
   readonly victimTeam: FactionId;
   readonly victimHeroIndex: number | null;
   readonly bountyGold: number;
@@ -1036,6 +1063,7 @@ export interface KillFeedEvent {
   readonly isShutdown: boolean;
   readonly isObjective: boolean;
   readonly summaryZh: string;
+  readonly summaryEn?: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -1067,6 +1095,7 @@ export type SimCommand =
 export interface SimActionResult {
   readonly ok: boolean;
   readonly reasonZh?: string;
+  readonly reasonEn?: string;
 }
 
 export interface MatchInitOptions {
@@ -1079,14 +1108,15 @@ export interface MatchInitOptions {
   readonly autoPlay?: boolean;
   readonly autoLearn?: boolean;
   readonly mirrorMatch?: boolean;
+  readonly locale?: Locale;
 }
 
 export interface HudSnapshot {
   readonly timeSec: number;
   readonly phaseSec: number;
-  readonly duskFactor: number; // 0 = bright day, 1 = dusk
+  readonly duskFactor: number; // 0 = bright afternoon day, 1 = twilight dusk
   readonly winner: TeamId | null;
-  readonly scores: readonly [number, number]; // [azure, vermilion]
+  readonly scores: readonly [number, number]; // [azure (Order Spire), vermilion (Crimson Citadel)]
   readonly autoPlay: boolean;
   readonly autoLearn: boolean;
   readonly targetLockMode: TargetLockMode;
@@ -1170,7 +1200,7 @@ export interface ScreenPoint {
 }
 
 export interface IRendererHost {
-  mount(container: HTMLElement, theme: JadeSpireTheme, topology: MapTopology): Promise<void>;
+  mount(container: HTMLElement, theme: RunespireTheme, topology: MapTopology): Promise<void>;
   resize(width: number, height: number): void;
   render(snapshot: RenderSnapshot, dt: number, aimPreview: ActiveAimPreview | null): void;
   setCameraFocus(x: number, z: number): void;
@@ -1204,10 +1234,13 @@ export interface IInputController {
   detach(): void;
 }
 
+export type ToastTone = "info" | "warn" | "emerald" | "gold" | "danger";
+
 export interface IHudView {
-  mount(rootEl: HTMLElement, theme: JadeSpireTheme): void;
+  mount(rootEl: HTMLElement, theme: RunespireTheme, locale?: Locale): void;
+  setLocale?(locale: Locale): void;
   update(snapshot: HudSnapshot, aimPreview: ActiveAimPreview | null): void;
-  showToast(messageZh: string, tone?: "info" | "warn" | "jade" | "danger"): void;
+  showToast(message: string, tone?: ToastTone): void;
   openPanel(panel: "shop" | "growth" | "scoreboard" | "pause" | "guide" | null): void;
   getActivePanel(): "shop" | "growth" | "scoreboard" | "pause" | "guide" | null;
   dispose(): void;
@@ -1216,6 +1249,8 @@ export interface IHudView {
 export interface TemplateConfigSpec {
   readonly key: string;
   readonly label: string;
+  readonly labelZh?: string;
+  readonly labelEn?: string;
   readonly type: "number" | "boolean" | "string";
   readonly min?: number;
   readonly max?: number;

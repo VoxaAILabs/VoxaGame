@@ -1,10 +1,11 @@
 /**
- * Jade Spire Arena (青阙演武) — 5v5 Three-Lane Map Topology & Presets
+ * Runespire Vale (圣符峡谷) — 5v5 Three-Lane Map Topology & Presets
  *
  * World bounds: [-50, 50], playable bounds: [-46, 46].
- * Analytic heightfield with 3 elevation tiers (river bed, terrace/lanes, high-ground bases),
- * 12 towers, 2 cores, 2 fountains, 8 jungle camps, 1 Boss pit, 2 river rune spawns,
- * 6 river runes, deterministic symmetric pine/bamboo tree obstacles, 3 pace presets, 4 AI tiers.
+ * Analytic heightfield with 3 elevation tiers (river bed, highland lanes, fortress high ground),
+ * 12 spire towers, 2 cores, 2 fountains, 8 jungle camps, 1 Elder Wyrm Sanctum Boss pit,
+ * 2 river rune shrines, 6 arcane river runes, deterministic symmetric woodland oak/pine obstacles,
+ * 3 match pace presets, and 4 AI difficulty tiers.
  */
 
 import type {
@@ -41,7 +42,7 @@ function smoothstep(edge0: number, edge1: number, x: number): number {
 }
 
 /**
- * Signed distance to the winding jade river centerline (SW-NE diagonal).
+ * Signed distance to the winding cerulean river centerline (SW-NE diagonal).
  */
 export function sampleRiverSignedDist(x: number, z: number): number {
   return (
@@ -53,7 +54,7 @@ export function sampleRiverSignedDist(x: number, z: number): number {
 
 /**
  * Discrete elevation tier used for high-ground vision occlusion and 23% uphill ranged miss.
- * 0 = river bed, 1 = mid terrace & lanes, 2 = base citadel high ground.
+ * 0 = river bed, 1 = mid highland & lanes, 2 = fortress high ground.
  */
 export function sampleElevationTier(x: number, z: number): ElevationTier {
   const baseDist = Math.hypot(x + (z > x ? 39 : -39), z + (z > x ? -39 : 39));
@@ -99,7 +100,13 @@ interface PolySegment {
   readonly dz: number;
 }
 
-function buildLanePath(id: LaneId, key: "top" | "mid" | "bot", nameZh: string, coords: readonly (readonly [number, number])[]): LanePathDef {
+function buildLanePath(
+  id: LaneId,
+  key: "top" | "mid" | "bot",
+  nameZh: string,
+  nameEn: string,
+  coords: readonly (readonly [number, number])[],
+): LanePathDef {
   const waypoints: Vec2[] = coords.map(([x, z]) => ({ x, z }));
   let totalLength = 0;
   for (let i = 1; i < waypoints.length; i++) {
@@ -107,22 +114,22 @@ function buildLanePath(id: LaneId, key: "top" | "mid" | "bot", nameZh: string, c
     const curr = waypoints[i]!;
     totalLength += Math.hypot(curr.x - prev.x, curr.z - prev.z);
   }
-  return { id, key, nameZh, waypoints, totalLength };
+  return { id, key, nameZh, nameEn, waypoints, totalLength };
 }
 
 export const LANE_PATHS: readonly [LanePathDef, LanePathDef, LanePathDef] = [
-  buildLanePath(0, "top", "上路", [
+  buildLanePath(0, "top", "上路", "Top Lane", [
     [-39, 39],
     [-39, -27],
     [-35, -35],
     [-27, -39],
     [39, -39],
   ]),
-  buildLanePath(1, "mid", "中路", [
+  buildLanePath(1, "mid", "中路", "Mid Lane", [
     [-39, 39],
     [39, -39],
   ]),
-  buildLanePath(2, "bot", "下路", [
+  buildLanePath(2, "bot", "下路", "Bot Lane", [
     [-39, 39],
     [27, 39],
     [35, 35],
@@ -165,7 +172,7 @@ export function sampleLanePoint(laneId: LaneId, team: TeamId, dist: number, late
 }
 
 /**
- * Projects a world position onto the given lane polyline, returning arc-length from Azure base.
+ * Projects a world position onto the given lane polyline, returning arc-length from Order Spire base.
  */
 export function projectOntoLane(laneId: LaneId, pos: Vec2): number {
   const compiled = COMPILED_LANES[laneId]!;
@@ -187,7 +194,7 @@ export function projectOntoLane(laneId: LaneId, pos: Vec2): number {
 }
 
 // ---------------------------------------------------------------------------
-// Cores, Fountains & 12 Defensive Towers
+// Cores, Fountains & 12 Defensive Runespire Towers
 // ---------------------------------------------------------------------------
 
 export const CORES: readonly [CoreDef, CoreDef] = [
@@ -271,15 +278,15 @@ function buildTowers(): readonly TowerDef[] {
 export const TOWERS: readonly TowerDef[] = buildTowers();
 
 // ---------------------------------------------------------------------------
-// 8 Jungle Camps, 3 Original Neutral Species & Boss Pit (沧澜灵兽)
+// 8 Jungle Camps, 3 High-Fantasy Neutral Species & Boss Pit (秘法古龙)
 // ---------------------------------------------------------------------------
 
 export const NEUTRAL_CREEPS: readonly NeutralCreepDef[] = [
   {
     kind: 0,
-    id: "jade_antler_stag",
-    nameZh: "青角玄鹿",
-    nameEn: "Jade-Antler Stag",
+    id: "elder_stag",
+    nameZh: "幽林雄鹿",
+    nameEn: "Elder Stag",
     isBoss: false,
     hp: 710,
     damage: 62,
@@ -291,14 +298,14 @@ export const NEUTRAL_CREEPS: readonly NeutralCreepDef[] = [
     leashRadius: 17.5,
     bountyGold: 155,
     bountyXp: 148,
-    primaryColor: "#4AB5A0",
-    accentColor: "#E8C468",
+    primaryColor: "#5DA669",
+    accentColor: "#D9A74A",
   },
   {
     kind: 1,
-    id: "mountain_stone_golem",
-    nameZh: "镇岳石傀",
-    nameEn: "Mountain Stone Golem",
+    id: "runestone_golem",
+    nameZh: "符石傀儡",
+    nameEn: "Runestone Golem",
     isBoss: false,
     hp: 1170,
     damage: 93,
@@ -310,14 +317,14 @@ export const NEUTRAL_CREEPS: readonly NeutralCreepDef[] = [
     leashRadius: 17.5,
     bountyGold: 215,
     bountyXp: 213,
-    primaryColor: "#63847D",
-    accentColor: "#7DF2E6",
+    primaryColor: "#6B788C",
+    accentColor: "#6EC6FF",
   },
   {
     kind: 2,
-    id: "mistpeak_spirit",
-    nameZh: "幽岚山灵",
-    nameEn: "Mistpeak Mountain Spirit",
+    id: "sylvan_sprite",
+    nameZh: "林精斥候",
+    nameEn: "Sylvan Sprite",
     isBoss: false,
     hp: 630,
     damage: 73,
@@ -329,14 +336,14 @@ export const NEUTRAL_CREEPS: readonly NeutralCreepDef[] = [
     leashRadius: 17.5,
     bountyGold: 172,
     bountyXp: 165,
-    primaryColor: "#6CD9CA",
-    accentColor: "#F2EFE6",
+    primaryColor: "#6EE09A",
+    accentColor: "#EAEFF5",
   },
   {
     kind: 3,
-    id: "canglan_leviathan",
-    nameZh: "沧澜灵兽",
-    nameEn: "Canglan Azure Leviathan",
+    id: "arcane_elder_wyrm",
+    nameZh: "秘法古龙",
+    nameEn: "Arcane Elder Wyrm",
     isBoss: true,
     hp: 6370,
     damage: 160,
@@ -348,26 +355,26 @@ export const NEUTRAL_CREEPS: readonly NeutralCreepDef[] = [
     leashRadius: 12,
     bountyGold: 440,
     bountyXp: 580,
-    primaryColor: "#2C8B96",
-    accentColor: "#E8C468",
+    primaryColor: "#3D56A6",
+    accentColor: "#F2CF7E",
   },
 ];
 
 export const JUNGLE_CAMPS: readonly JungleCampDef[] = [
-  { id: 0, nameZh: "青霄西麓鹿林", position: { x: -26, z: 4 }, kind: 0, maxStacks: 3, stackCheckRadius: 3.65 },
-  { id: 1, nameZh: "青霄南麓鹿林", position: { x: -4, z: 26 }, kind: 0, maxStacks: 3, stackCheckRadius: 3.65 },
-  { id: 2, nameZh: "朱明东麓鹿林", position: { x: 26, z: -4 }, kind: 0, maxStacks: 3, stackCheckRadius: 3.65 },
-  { id: 3, nameZh: "朱明北麓鹿林", position: { x: 4, z: -26 }, kind: 0, maxStacks: 3, stackCheckRadius: 3.65 },
-  { id: 4, nameZh: "玄北石傀壑", position: { x: -14, z: -24 }, kind: 1, maxStacks: 3, stackCheckRadius: 3.65 },
-  { id: 5, nameZh: "苍南石傀壑", position: { x: 14, z: 24 }, kind: 1, maxStacks: 3, stackCheckRadius: 3.65 },
-  { id: 6, nameZh: "西岚山灵台", position: { x: -28, z: -12 }, kind: 2, maxStacks: 3, stackCheckRadius: 3.65 },
-  { id: 7, nameZh: "东岚山灵台", position: { x: 28, z: 12 }, kind: 2, maxStacks: 3, stackCheckRadius: 3.65 },
+  { id: 0, nameZh: "圣殿西林鹿野", nameEn: "Order West Stag Glade", position: { x: -26, z: 4 }, kind: 0, maxStacks: 3, stackCheckRadius: 3.65 },
+  { id: 1, nameZh: "圣殿南林鹿野", nameEn: "Order South Stag Glade", position: { x: -4, z: 26 }, kind: 0, maxStacks: 3, stackCheckRadius: 3.65 },
+  { id: 2, nameZh: "烈焰东林鹿野", nameEn: "Crimson East Stag Glade", position: { x: 26, z: -4 }, kind: 0, maxStacks: 3, stackCheckRadius: 3.65 },
+  { id: 3, nameZh: "烈焰北林鹿野", nameEn: "Crimson North Stag Glade", position: { x: 4, z: -26 }, kind: 0, maxStacks: 3, stackCheckRadius: 3.65 },
+  { id: 4, nameZh: "北境符石营地", nameEn: "Northern Runestone Quarry", position: { x: -14, z: -24 }, kind: 1, maxStacks: 3, stackCheckRadius: 3.65 },
+  { id: 5, nameZh: "南境符石营地", nameEn: "Southern Runestone Quarry", position: { x: 14, z: 24 }, kind: 1, maxStacks: 3, stackCheckRadius: 3.65 },
+  { id: 6, nameZh: "西崖林精圣林", nameEn: "Western Sylvan Grove", position: { x: -28, z: -12 }, kind: 2, maxStacks: 3, stackCheckRadius: 3.65 },
+  { id: 7, nameZh: "东崖林精圣林", nameEn: "Eastern Sylvan Grove", position: { x: 28, z: 12 }, kind: 2, maxStacks: 3, stackCheckRadius: 3.65 },
 ];
 
 export const BOSS_PIT: BossPitDef = {
   id: -1,
-  nameZh: "沧澜秘渊",
-  nameEn: "Canglan Leviathan Basin",
+  nameZh: "古龙秘巢",
+  nameEn: "Elder Wyrm Sanctum",
   position: { x: -20, z: -20 },
   kind: 3,
   slamRadius: 6,
@@ -380,62 +387,68 @@ export const BOSS_PIT: BossPitDef = {
 };
 
 // ---------------------------------------------------------------------------
-// 6 Original River Runes & 2 Spawn Altars
+// 6 Arcane River Runes & 2 River Shrines
 // ---------------------------------------------------------------------------
 
 export const RIVER_RUNES: readonly RuneDef[] = [
   {
     index: 0,
     kind: "gale",
-    nameZh: "御风符",
-    nameEn: "Gale Talisman",
+    nameZh: "疾风符文",
+    nameEn: "Rune of Haste",
     descZh: "移速 +25% · 攻速 +30% · 持续 20 秒",
-    color: "#6FEBD2",
+    descEn: "+25% Move Speed & +30% Attack Speed for 20s",
+    color: "#5CE3D4",
     durationSec: 20,
   },
   {
     index: 1,
     kind: "spring",
-    nameZh: "灵泉符",
-    nameEn: "Spirit Spring Talisman",
+    nameZh: "魔泉符文",
+    nameEn: "Rune of Arcane",
     descZh: "回复 35% 生命与法力 · 获得 250 护盾（8 秒）",
-    color: "#8EE8FF",
+    descEn: "Restores 35% HP & Mana and grants a 250 shield for 8s",
+    color: "#6EC6FF",
     durationSec: 8,
   },
   {
     index: 2,
     kind: "edge",
-    nameZh: "破锋符",
-    nameEn: "Blade-Break Talisman",
+    nameZh: "狂战符文",
+    nameEn: "Rune of Fury",
     descZh: "普攻与技能伤害提高 32% · 持续 22 秒",
-    color: "#F28B66",
+    descEn: "+32% attack and ability damage for 22s",
+    color: "#FF7A45",
     durationSec: 22,
   },
   {
     index: 3,
     kind: "hourglass",
-    nameZh: "流砂符",
-    nameEn: "Flowing Sand Talisman",
+    nameZh: "时砂符文",
+    nameEn: "Rune of Chrono",
     descZh: "重置 Q/W 冷却 · 18 秒内技能冷却缩短 30%",
-    color: "#F5D77A",
+    descEn: "Resets Q/W cooldowns and grants 30% cooldown reduction for 18s",
+    color: "#F2CF7E",
     durationSec: 18,
   },
   {
     index: 4,
     kind: "mist",
-    nameZh: "隐雾符",
-    nameEn: "Hidden Mist Talisman",
+    nameZh: "隐雾符文",
+    nameEn: "Rune of Veil",
     descZh: "隐匿身形 18 秒 · 攻击或施法后显形",
-    color: "#99D2F2",
+    descEn: "Grants stealth for 18s until attacking or casting",
+    color: "#A4B8F5",
     durationSec: 18,
   },
   {
     index: 5,
     kind: "bounty",
-    nameZh: "聚宝符",
-    nameEn: "Treasure Trove Talisman",
+    nameZh: "丰饶符文",
+    nameEn: "Rune of Bounty",
     descZh: "全队立即获得 124 金币与 113 经验",
-    color: "#E8C468",
+    descEn: "Grants the entire team 124 Gold and 113 XP immediately",
+    color: "#D9A74A",
     durationSec: 0,
   },
 ];
@@ -460,7 +473,7 @@ export const RUNE_SPAWNS: readonly [RuneSpawnDef, RuneSpawnDef] = [
 ];
 
 // ---------------------------------------------------------------------------
-// Terrain Zones & Deterministic Symmetric Pine/Bamboo Obstacles
+// Terrain Zones & Deterministic Symmetric Highland Oak/Pine Obstacles
 // ---------------------------------------------------------------------------
 
 export const TERRAIN_ZONES: readonly TerrainZoneDef[] = [
@@ -552,9 +565,10 @@ export const PACE_PRESETS: readonly [PacePreset, PacePreset, PacePreset] = [
   {
     id: "blitz",
     index: 0,
-    nameZh: "疾战",
+    nameZh: "闪电战",
     nameEn: "Blitz",
     lengthLabelZh: "5–8 分钟",
+    lengthLabelEn: "5–8 min",
     pace: 1,
     waveIntervalSec: 14,
     openSec: 65,
@@ -571,9 +585,10 @@ export const PACE_PRESETS: readonly [PacePreset, PacePreset, PacePreset] = [
   {
     id: "rapid",
     index: 1,
-    nameZh: "快局",
+    nameZh: "快节奏",
     nameEn: "Rapid",
     lengthLabelZh: "12–18 分钟",
+    lengthLabelEn: "12–18 min",
     pace: 2.4,
     waveIntervalSec: 19,
     openSec: 160,
@@ -590,9 +605,10 @@ export const PACE_PRESETS: readonly [PacePreset, PacePreset, PacePreset] = [
   {
     id: "standard",
     index: 2,
-    nameZh: "演武",
+    nameZh: "经典对局",
     nameEn: "Standard",
     lengthLabelZh: "25–40 分钟",
+    lengthLabelEn: "25–40 min",
     pace: 5.2,
     waveIntervalSec: 26,
     openSec: 335,
@@ -612,7 +628,7 @@ export const AI_DIFFICULTIES: readonly [AiDifficulty, AiDifficulty, AiDifficulty
   {
     id: "novice",
     index: 0,
-    nameZh: "入门",
+    nameZh: "新兵",
     nameEn: "Novice",
     reactionSec: 0.8,
     aimSpread: 1.72,
@@ -620,11 +636,12 @@ export const AI_DIFFICULTIES: readonly [AiDifficulty, AiDifficulty, AiDifficulty
     objectiveWeight: 0.28,
     retreatHpRatio: 0.19,
     detailZh: "对手出手节奏舒缓，适合演练走位与技能衔接。",
+    detailEn: "Relaxed enemy reactions — ideal for practicing positioning and combos.",
   },
   {
     id: "normal",
     index: 1,
-    nameZh: "寻常",
+    nameZh: "老兵",
     nameEn: "Normal",
     reactionSec: 0.42,
     aimSpread: 0.84,
@@ -632,23 +649,25 @@ export const AI_DIFFICULTIES: readonly [AiDifficulty, AiDifficulty, AiDifficulty
     objectiveWeight: 0.57,
     retreatHpRatio: 0.24,
     detailZh: "对手懂得对线消耗、回城补给与跨路支援。",
+    detailEn: "Balanced opponents that trade in lane, recall to heal, and rotate to help allies.",
   },
   {
     id: "hard",
     index: 2,
-    nameZh: "精锐",
+    nameZh: "骑士长",
     nameEn: "Hard",
     reactionSec: 0.27,
     aimSpread: 0.37,
     skillChance: 0.96,
     objectiveWeight: 0.81,
     retreatHpRatio: 0.3,
-    detailZh: "对手会预判走位、争夺河符与沧澜灵兽，并主动包抄。",
+    detailZh: "对手会预判走位、争夺河道符文与秘法古龙，并主动包抄。",
+    detailEn: "Sharp foes that lead skillshots, contest runes and the Elder Wyrm, and flank.",
   },
   {
     id: "master",
     index: 3,
-    nameZh: "宗师",
+    nameZh: "传奇领主",
     nameEn: "Master",
     reactionSec: 0.16,
     aimSpread: 0.13,
@@ -656,6 +675,7 @@ export const AI_DIFFICULTIES: readonly [AiDifficulty, AiDifficulty, AiDifficulty
     objectiveWeight: 1,
     retreatHpRatio: 0.27,
     detailZh: "高频应变、精准连招、反补控线与集结强攻。",
+    detailEn: "Relentless micro, crisp ability chains, lane denies, and coordinated sieges.",
   },
 ];
 
