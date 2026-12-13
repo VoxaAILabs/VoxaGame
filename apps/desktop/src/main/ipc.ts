@@ -126,6 +126,7 @@ import {
 } from "@pressmake/agent";
 import {
   AiSettingsSchema,
+  ArtDirectionSchema,
   ByokApiProtocolSchema,
   ByokPresetIdSchema,
   CancelEnhancePromptRequestSchema,
@@ -147,6 +148,7 @@ import {
   assertSafeRelativePosixPath,
   assertTrackedSourcePath,
   isDeployCredentialId,
+  type ArtDirection,
   type EnhancePromptResult,
   type Model3dGenerationOutcome,
   type ChatHistoryItem,
@@ -522,6 +524,7 @@ export const model3dRequestSchema = z
     modelId: z.string().trim().min(1).max(160).optional(),
     mode: z.enum(["text-to-3d", "image-to-3d"]).optional(),
     referenceImage: Model3dReferenceImageIpcSchema.optional(),
+    skipReferenceImage: z.boolean().optional(),
     assetProfile: z.enum(GLB_RUNTIME_PROFILES).optional(),
     posePreset: HumanoidPosePresetSchema.optional(),
     assetTier: Model3dAssetTierSchema.optional(),
@@ -1797,6 +1800,7 @@ export function registerDesktopIpc(params: {
       assetTier,
       waitSeconds,
       referenceImage,
+      skipReferenceImage,
       rig,
       animationPreset,
       animationPresets,
@@ -1816,6 +1820,19 @@ export function registerDesktopIpc(params: {
     return await withActiveSession({ projectId: req.projectId, projectSessionId }, async () => {
       const resolvedReferenceImage = await resolveModel3dReferenceImage(referenceImage, activeProject!.workspaceDir);
       currentSessionFor({ projectId: req.projectId, projectSessionId });
+      let projectArtDirection: ArtDirection | undefined;
+      if (!resolvedReferenceImage && skipReferenceImage !== true) {
+        try {
+          const rawConstraints = await readFile(path.join(activeProject!.workspaceDir, "design-constraints.json"), "utf8");
+          const parsedConstraints = JSON.parse(rawConstraints) as { artDirection?: unknown } | null;
+          if (parsedConstraints && typeof parsedConstraints === "object" && parsedConstraints.artDirection !== undefined) {
+            const parsedArt = ArtDirectionSchema.safeParse(parsedConstraints.artDirection);
+            if (parsedArt.success) projectArtDirection = parsedArt.data;
+          }
+        } catch {
+          // Optional project Art Style Bible
+        }
+      }
       const effectiveMode = resolvedReferenceImage ? "image-to-3d" : req.mode;
       const effectivePrompt = req.prompt?.trim() || "Generate a clean game-ready 3D model matching the reference image";
       const result = await requireAiRuntime().generateModel3d(
@@ -1832,6 +1849,8 @@ export function registerDesktopIpc(params: {
           ...(animationInPlace !== undefined ? { animationInPlace } : {}),
           ...(effectiveMode !== undefined ? { mode: effectiveMode } : {}),
           ...(resolvedReferenceImage ? { referenceImage: resolvedReferenceImage } : {}),
+          ...(skipReferenceImage !== undefined ? { skipReferenceImage } : {}),
+          ...(projectArtDirection !== undefined ? { artDirection: projectArtDirection } : {}),
           ...(collectionOptions ? { collectionOptions } : {}),
         },
         new AbortController().signal,

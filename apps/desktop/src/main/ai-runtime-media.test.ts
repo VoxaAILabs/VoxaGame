@@ -294,6 +294,7 @@ it("tests Voxa 3D MCP connection (tools/list + get_balance) and generates + cach
       providerId: "voxa3d",
       modelId: "textured",
       prompt: "Stylized wooden crate",
+      skipReferenceImage: true,
       targetPolycount: 10000,
     },
     signal,
@@ -391,6 +392,7 @@ it("keeps slow Voxa 3D generation running in host background across bounded wait
       providerId: "voxa3d",
       modelId: "textured",
       prompt: "Slow soldier",
+      skipReferenceImage: true,
       targetPolycount: 10000,
     },
     signal,
@@ -523,6 +525,7 @@ it("commits 3D locally in queued state for instant 0-wait return, rejects finger
         providerId: "voxa3d",
         modelId: "textured",
         prompt: "Armored turret",
+        skipReferenceImage: true,
         collectionOptions: { outputPath: "assets/turret.glb", assetProfile: "static" },
       },
       signal,
@@ -1286,5 +1289,316 @@ it("Round 3 Lane C: kill/reopen receipt polling (0 extra POSTs), repeated clicks
     ).rejects.toThrow(/SHA-256/);
   } finally {
     await host.closeProject().catch(() => {});
+  }
+});
+
+it("defaults Voxa3D text requests to concept reference image -> upload_image -> image_to_3d when an image provider is configured, with restart-durable provenance", async () => {
+  const { openRuntime } = await fixture();
+  const glb = generateProceduralGlbBuffer({ preset: "crate" }).glbBuffer;
+  const refPng = encodePngRgba({ width: 4, height: 4, rgba: new Uint8Array(4 * 4 * 4).fill(180) });
+  const operationId = "voxa-auto-ref-first-01";
+  const seenImagePrompts: string[] = [];
+  const seenVoxaTools: string[] = [];
+
+  const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
+    const url = String(input);
+    if (url.includes("/images/generations")) {
+      const body = JSON.parse(String(init?.body)) as { prompt?: string };
+      seenImagePrompts.push(String(body.prompt ?? ""));
+      return Response.json({ data: [{ b64_json: refPng.toString("base64") }] });
+    }
+    if (url === "https://voxa3d.ai/mcp") {
+      const rpc = JSON.parse(String(init?.body)) as { id: number; params?: { name?: string; arguments?: Record<string, unknown> } };
+      const name = rpc.params?.name ?? "";
+      seenVoxaTools.push(name);
+      const wrap = (payload: unknown) =>
+        Response.json({
+          jsonrpc: "2.0",
+          id: rpc.id,
+          result: { content: [{ type: "text", text: JSON.stringify(payload) }], structuredContent: payload },
+        });
+      if (name === "upload_image") {
+        expect(rpc.params?.arguments?.image_base64).toBe(refPng.toString("base64"));
+        return wrap({ id: "img_rt_ref_01" });
+      }
+      if (name === "image_to_3d") {
+        expect(rpc.params?.arguments?.image_id).toBe("img_rt_ref_01");
+        return wrap({ id: "voxa_rt_img23d_01", status: "PENDING" });
+      }
+      if (name === "get_task") {
+        return wrap({
+          id: "voxa_rt_img23d_01",
+          mode: "textured",
+          status: "SUCCEEDED",
+          progress: 100,
+          model_urls: { glb: "https://cdn.voxa3d.ai/auto-ref.glb" },
+        });
+      }
+      throw new Error(`Unexpected Voxa tool: ${name}`);
+    }
+    if (url === "https://cdn.voxa3d.ai/auto-ref.glb") {
+      return new Response(new Uint8Array(glb), { status: 200, headers: { "Content-Type": "model/gltf-binary" } });
+    }
+    throw new Error(`Unexpected URL: ${url}`);
+  });
+
+  const runtime = openRuntime(fetchImpl);
+  const outcome = await runtime.generateModel3d(
+    {
+      projectId,
+      idempotencyKey: operationId,
+      providerId: "voxa3d",
+      modelId: "textured",
+      prompt: "Chibi human kart driver in striped racing helmet",
+      assetProfile: "animated-humanoid",
+      artDirection: {
+        presetId: "lowpoly-3d",
+        stylePrompt: "vibrant toy warehouse diorama",
+        paletteHex: ["#FF6B6B", "#FFD166"],
+        lighting: "soft playful studio highlights",
+        cameraStyle: "3d game",
+        avoidList: ["text"],
+      },
+    },
+    signal,
+  );
+
+  expect(seenImagePrompts).toHaveLength(1);
+  expect(seenImagePrompts[0]).toMatch(/symmetric frontal T-pose/i);
+  expect(seenImagePrompts[0]).toContain("vibrant toy warehouse diorama");
+  expect(seenVoxaTools).toEqual(["upload_image", "image_to_3d", "get_task"]);
+  expect(seenVoxaTools).not.toContain("text_to_3d");
+  expect(outcome).toMatchObject({
+    outcome: "completed",
+    generationMode: "image_to_3d_via_reference",
+    referenceImageSource: "generated",
+    referenceImageProvider: "openai",
+  });
+  if (outcome.outcome === "completed") {
+    expect(outcome.referenceImagePath).toBeTruthy();
+    const persistedRefBytes = await readFile(outcome.referenceImagePath!);
+    expect(sha256Hex(persistedRefBytes)).toBe(sha256Hex(refPng));
+  }
+
+  // Provenance survives restart with 0 network calls
+  await runtime.disposeAll();
+  const offlineFetch = vi.fn<typeof fetch>();
+  const reopened = openRuntime(offlineFetch, new InMemorySecretStore());
+  const resumed = await reopened.resumeMediaOperation(projectId, "model3d", operationId, signal);
+  expect(resumed).toMatchObject({
+    kind: "model3d",
+    result: {
+      outcome: "completed",
+      generationMode: "image_to_3d_via_reference",
+      referenceImageSource: "generated",
+      referenceImageProvider: "openai",
+    },
+  });
+  expect(offlineFetch).not.toHaveBeenCalled();
+});
+
+it("falls back to Voxa3D text_to_3d when no image provider is configured, aborts with 0 Voxa3D calls on cancel, and degrades cleanly on image error", async () => {
+  const { root, openRuntime } = await fixture();
+  const glb = generateProceduralGlbBuffer({ preset: "crate" }).glbBuffer;
+
+  // 1. No image provider configured (only voxa3d secret, codex image disabled)
+  const voxaOnlyStore = new InMemorySecretStore();
+  await voxaOnlyStore.setSecret("voxa3d", "vx_live_only_voxa_key");
+  const noImgTools: string[] = [];
+  const noImgFetch = vi.fn<typeof fetch>(async (input, init) => {
+    const url = String(input);
+    if (url === "https://voxa3d.ai/mcp") {
+      const rpc = JSON.parse(String(init?.body)) as { id: number; params?: { name?: string } };
+      const name = rpc.params?.name ?? "";
+      noImgTools.push(name);
+      const wrap = (payload: unknown) =>
+        Response.json({
+          jsonrpc: "2.0",
+          id: rpc.id,
+          result: { content: [{ type: "text", text: JSON.stringify(payload) }], structuredContent: payload },
+        });
+      if (name === "text_to_3d") return wrap({ id: "voxa_noimg_01", status: "PENDING" });
+      if (name === "get_task") {
+        return wrap({ id: "voxa_noimg_01", mode: "textured", status: "SUCCEEDED", progress: 100, model_urls: { glb: "https://cdn.voxa3d.ai/noimg.glb" } });
+      }
+    }
+    if (url === "https://cdn.voxa3d.ai/noimg.glb") {
+      return new Response(new Uint8Array(glb), { status: 200, headers: { "Content-Type": "model/gltf-binary" } });
+    }
+    throw new Error(`Unexpected URL: ${url}`);
+  });
+  const noImgRuntime = new DesktopAiRuntime(voxaOnlyStore, {
+    settingsFilePath: path.join(root, "no-img-settings.json"),
+    fetchImpl: noImgFetch,
+  });
+  runtimes.push(noImgRuntime);
+  await noImgRuntime.saveSettings({ codex: { imageGenerationEnabled: false } });
+  const noImgRes = await noImgRuntime.generateModel3d(
+    { projectId, idempotencyKey: "voxa-no-img-01", providerId: "voxa3d", prompt: "Wooden barrel" },
+    signal,
+  );
+  expect(noImgTools).toEqual(["text_to_3d", "get_task"]);
+  expect(noImgRes).toMatchObject({ outcome: "completed", generationMode: "text_to_3d_no_image_provider" });
+
+  // 2. Abort during Step 1 reference image -> 0 Voxa3D calls!
+  const cancelAc = new AbortController();
+  const cancelFetch = vi.fn<typeof fetch>(async (input, init) => {
+    const url = String(input);
+    if (url.includes("/images/generations")) {
+      return await new Promise<Response>((_resolve, reject) => {
+        const abortNow = () => {
+          const e = new Error("Aborted");
+          e.name = "AbortError";
+          reject(e);
+        };
+        if (init?.signal?.aborted) {
+          abortNow();
+          return;
+        }
+        init?.signal?.addEventListener("abort", abortNow, { once: true });
+        setTimeout(() => cancelAc.abort(), 10);
+      });
+    }
+    throw new Error(`Voxa3D must NEVER be called after cancel, saw ${url}`);
+  });
+  const cancelRuntime = openRuntime(cancelFetch);
+  await expect(
+    cancelRuntime.generateModel3d(
+      { projectId, idempotencyKey: "voxa-cancel-ref-01", providerId: "voxa3d", prompt: "Toy castle" },
+      cancelAc.signal,
+    ),
+  ).rejects.toThrow();
+  await new Promise((r) => setTimeout(r, 30));
+  expect(cancelFetch.mock.calls.some(([u]) => String(u).includes("voxa3d.ai"))).toBe(false);
+
+  // 3. Non-cancel image HTTP 500 -> redacted warning + graceful text_to_3d fallback
+  const fbTools: string[] = [];
+  const fbFetch = vi.fn<typeof fetch>(async (input, init) => {
+    const url = String(input);
+    if (url.includes("/images/generations")) {
+      return Response.json({ error: { message: "Upstream overload sk-test-openai-runtime-key" } }, { status: 500 });
+    }
+    if (url === "https://voxa3d.ai/mcp") {
+      const rpc = JSON.parse(String(init?.body)) as { id: number; params?: { name?: string } };
+      const name = rpc.params?.name ?? "";
+      fbTools.push(name);
+      const wrap = (payload: unknown) =>
+        Response.json({
+          jsonrpc: "2.0",
+          id: rpc.id,
+          result: { content: [{ type: "text", text: JSON.stringify(payload) }], structuredContent: payload },
+        });
+      if (name === "text_to_3d") return wrap({ id: "voxa_fb_rt_01", status: "PENDING" });
+      if (name === "get_task") {
+        return wrap({ id: "voxa_fb_rt_01", mode: "textured", status: "SUCCEEDED", progress: 100, model_urls: { glb: "https://cdn.voxa3d.ai/fb-rt.glb" } });
+      }
+    }
+    if (url === "https://cdn.voxa3d.ai/fb-rt.glb") {
+      return new Response(new Uint8Array(glb), { status: 200, headers: { "Content-Type": "model/gltf-binary" } });
+    }
+    throw new Error(`Unexpected URL: ${url}`);
+  });
+  const fbRuntime = openRuntime(fbFetch);
+  const fbRes = await fbRuntime.generateModel3d(
+    { projectId, idempotencyKey: "voxa-fb-rt-01", providerId: "voxa3d", prompt: "Toy lighthouse" },
+    signal,
+  );
+  expect(fbTools).toEqual(["text_to_3d", "get_task"]);
+  expect(fbRes).toMatchObject({ outcome: "completed", generationMode: "text_to_3d_reference_fallback" });
+  if (fbRes.outcome === "completed") {
+    expect(fbRes.referenceImageWarning).toBeTruthy();
+    expect(fbRes.referenceImageWarning).not.toContain("sk-test-openai-runtime-key");
+  }
+
+  // 4. User-supplied referenceImage -> skips image generation (0 OpenAI calls) and calls Voxa3D image_to_3d directly
+  const userRefPng = encodePngRgba({ width: 4, height: 4, rgba: new Uint8Array(4 * 4 * 4).fill(120) });
+  const userRefTools: string[] = [];
+  const userRefFetch = vi.fn<typeof fetch>(async (input, init) => {
+    const url = String(input);
+    if (url.includes("/images/")) {
+      throw new Error("Image provider must NOT be called when user supplies referenceImage");
+    }
+    if (url === "https://voxa3d.ai/mcp") {
+      const rpc = JSON.parse(String(init?.body)) as { id: number; params?: { name?: string } };
+      const name = rpc.params?.name ?? "";
+      userRefTools.push(name);
+      const wrap = (payload: unknown) =>
+        Response.json({
+          jsonrpc: "2.0",
+          id: rpc.id,
+          result: { content: [{ type: "text", text: JSON.stringify(payload) }], structuredContent: payload },
+        });
+      if (name === "upload_image") return wrap({ id: "img_user_rt_01" });
+      if (name === "image_to_3d") return wrap({ id: "voxa_user_rt_01", status: "PENDING" });
+      if (name === "get_task") {
+        return wrap({ id: "voxa_user_rt_01", mode: "textured", status: "SUCCEEDED", progress: 100, model_urls: { glb: "https://cdn.voxa3d.ai/u-rt.glb" } });
+      }
+    }
+    if (url === "https://cdn.voxa3d.ai/u-rt.glb") {
+      return new Response(new Uint8Array(glb), { status: 200, headers: { "Content-Type": "model/gltf-binary" } });
+    }
+    throw new Error(`Unexpected URL: ${url}`);
+  });
+  const userRefRuntime = openRuntime(userRefFetch);
+  const userRefRes = await userRefRuntime.generateModel3d(
+    {
+      projectId,
+      idempotencyKey: "voxa-user-ref-rt-01",
+      providerId: "voxa3d",
+      prompt: "Toy truck",
+      mode: "image-to-3d",
+      referenceImage: { dataBase64: userRefPng.toString("base64"), mediaType: "image/png" },
+    },
+    signal,
+  );
+  expect(userRefTools).toEqual(["upload_image", "image_to_3d", "get_task"]);
+  expect(userRefRes).toMatchObject({
+    outcome: "completed",
+    generationMode: "image_to_3d_user_reference",
+    referenceImageSource: "user",
+  });
+
+  // 5. waitBudgetMs=0 immediately exposes generating_reference phase while Step 1 is pending
+  let releaseZeroRef!: () => void;
+  const zeroRefGate = new Promise<void>((resolve) => { releaseZeroRef = resolve; });
+  const zeroRefFetch = vi.fn<typeof fetch>(async (input, init) => {
+    const url = String(input);
+    if (url.includes("/images/generations")) {
+      await zeroRefGate;
+      return Response.json({ data: [{ b64_json: userRefPng.toString("base64") }] });
+    }
+    if (url === "https://voxa3d.ai/mcp") {
+      const rpc = JSON.parse(String(init?.body)) as { id: number; params?: { name?: string } };
+      const name = rpc.params?.name ?? "";
+      const wrap = (payload: unknown) =>
+        Response.json({
+          jsonrpc: "2.0",
+          id: rpc.id,
+          result: { content: [{ type: "text", text: JSON.stringify(payload) }], structuredContent: payload },
+        });
+      if (name === "upload_image") return wrap({ id: "img_zero_ref_01" });
+      if (name === "image_to_3d") return wrap({ id: "voxa_zero_ref_01", status: "PENDING" });
+      if (name === "get_task") {
+        return wrap({ id: "voxa_zero_ref_01", mode: "textured", status: "SUCCEEDED", progress: 100, model_urls: { glb: "https://cdn.voxa3d.ai/zr.glb" } });
+      }
+    }
+    if (url === "https://cdn.voxa3d.ai/zr.glb") {
+      return new Response(new Uint8Array(glb), { status: 200, headers: { "Content-Type": "model/gltf-binary" } });
+    }
+    throw new Error(`Unexpected URL: ${url}`);
+  });
+  const zeroRefRuntime = openRuntime(zeroRefFetch);
+  try {
+    const pendingZero = await zeroRefRuntime.generateModel3d(
+      { projectId, idempotencyKey: "voxa-zero-ref-stage-01", providerId: "voxa3d", prompt: "Toy kart" },
+      signal,
+      { waitBudgetMs: 0 },
+    );
+    expect(pendingZero).toMatchObject({
+      outcome: "pending",
+      phase: "generating_reference",
+    });
+  } finally {
+    releaseZeroRef();
   }
 });

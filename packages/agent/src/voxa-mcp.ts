@@ -28,9 +28,17 @@ export const MAX_VOXA_VEHICLE_PROMPT_CHARS = MAX_VOXA_PROMPT_CHARS;
 export const CANONICAL_ARTICULATED_VEHICLE_CLAUSE =
   "Single vehicle, front facing -Z, no base or loose extra parts. Four complete wheels symmetrically mounted at axle positions, each centered on its rotation pivot with clear gaps between tire outer edges and wheel arches or chassis.";
 
-export type Voxa3dTaskPhase = "queued" | "generating" | "remeshing" | "rigging" | "animating" | "exporting";
+export type Voxa3dTaskPhase =
+  | "generating_reference"
+  | "queued"
+  | "generating"
+  | "remeshing"
+  | "rigging"
+  | "animating"
+  | "exporting";
 
 export const VOXA_3D_PHASE_MESSAGES: Readonly<Record<Voxa3dTaskPhase, string>> = {
+  generating_reference: "正在生成 3D 概念参考图",
   queued: "排队等待空位，请稍候（最多同时生成 2 个 3D 模型）",
   generating: "正在建模与贴图",
   remeshing: "正在优化模型面数",
@@ -80,6 +88,20 @@ export function resolveVoxa3dFriendlyStatus(params: {
   const pct = typeof params.progressPct === "number" && Number.isFinite(params.progressPct)
     ? ` (${Math.max(0, Math.min(100, Math.round(params.progressPct)))}%)`
     : "";
+  if (/正在生成 3D 概念参考图|generating 3d concept reference/i.test(warningText)) {
+    return {
+      phase: "generating_reference",
+      label: "正在生成 3D 概念参考图",
+      hint: `正在生成 3D 概念参考图${pct || "…"}`,
+    };
+  }
+  if (/正在基于参考图调用 Voxa3D|generating 3d model.*reference/i.test(warningText)) {
+    return {
+      phase: "generating",
+      label: "正在基于参考图生成 3D 模型",
+      hint: `正在基于参考图调用 Voxa3D 生成 3D 模型${pct}`,
+    };
+  }
   if (/正在优化模型面数|remesh_model/i.test(warningText)) {
     return {
       phase: "remeshing",

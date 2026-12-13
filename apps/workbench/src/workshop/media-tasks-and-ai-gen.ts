@@ -533,10 +533,35 @@ export function formatModel3dPendingTaskTitle(
 ): string {
   const pctSuffix = pct !== null ? ` (${pct}%)` : "";
   if ((kindWord === "3D 模型" || kindWord === "3D model") && detail) {
+    if (/正在生成 3D 概念参考图|generating 3d concept reference/i.test(detail)) {
+      return cleanLabel
+        ? tr(`正在生成 3D 概念参考图「${cleanLabel}」…${pctSuffix}`, `Generating 3D concept reference for "${cleanLabel}"…${pctSuffix}`)
+        : tr(`正在生成 3D 概念参考图…${pctSuffix}`, `Generating 3D concept reference image…${pctSuffix}`);
+    }
+    if (/正在基于参考图调用 Voxa3D|generating 3d model.*reference/i.test(detail)) {
+      return cleanLabel
+        ? tr(`正在基于参考图生成 3D「${cleanLabel}」…${pctSuffix}`, `Generating 3D from reference "${cleanLabel}"…${pctSuffix}`)
+        : tr(`正在基于参考图调用 Voxa3D 生成 3D 模型…${pctSuffix}`, `Generating 3D model with Voxa3D from reference…${pctSuffix}`);
+    }
     if (/排队|no_more_concurrent_tasks|active-task limit|queued/i.test(detail)) {
       return cleanLabel
         ? tr(`排队等待空位「${cleanLabel}」…${pctSuffix}`, `Queued "${cleanLabel}"…${pctSuffix}`)
         : tr(`排队等待空位…${pctSuffix}`, `Queued…${pctSuffix}`);
+    }
+    if (/正在优化模型面数|optimizing mesh/i.test(detail)) {
+      return cleanLabel
+        ? tr(`正在优化模型面数「${cleanLabel}」…${pctSuffix}`, `Optimizing mesh "${cleanLabel}"…${pctSuffix}`)
+        : tr(`正在优化模型面数…${pctSuffix}`, `Optimizing mesh…${pctSuffix}`);
+    }
+    if (/正在自动绑定骨骼|auto-?rig/i.test(detail)) {
+      return cleanLabel
+        ? tr(`正在自动绑定骨骼「${cleanLabel}」…${pctSuffix}`, `Auto-rigging "${cleanLabel}"…${pctSuffix}`)
+        : tr(`正在自动绑定骨骼…${pctSuffix}`, `Auto-rigging skeleton…${pctSuffix}`);
+    }
+    if (/正在生成角色动作|character animation/i.test(detail)) {
+      return cleanLabel
+        ? tr(`正在生成角色动作「${cleanLabel}」…${pctSuffix}`, `Animating "${cleanLabel}"…${pctSuffix}`)
+        : tr(`正在生成角色动作…${pctSuffix}`, `Generating animations…${pctSuffix}`);
     }
     if (/正在导出|exporting/i.test(detail)) {
       return cleanLabel
@@ -1965,6 +1990,11 @@ export function createMediaTasksAndAiGenController(
     return model?.protocol === "voxa-3d-mcp";
   }
 
+  function isAutoRefImageActive(): boolean {
+    const caps = context.settings.getEffectiveMediaCapabilities();
+    return isVoxaSelected() && !selectedRefImage && caps.imageAvailable;
+  }
+
   function currentModel3dPromptLimit(): number {
     return isVoxaSelected() ? MAX_VOXA_PROMPT_CHARS : MAX_WORKBENCH_MODEL3D_PROMPT_CHARS;
   }
@@ -1974,6 +2004,7 @@ export function createMediaTasksAndAiGenController(
     autoGrowAi3dTextarea(dom.ai3dPromptInput);
     const isVoxa = isVoxaSelected();
     const imageOnly = isVoxa && Boolean(selectedRefImage);
+    const autoRefFirst = isAutoRefImageActive();
     const limit = isVoxa ? MAX_VOXA_PROMPT_CHARS : MAX_WORKBENCH_MODEL3D_PROMPT_CHARS;
     const rawPrompt = dom.ai3dPromptInput.value.trim();
     const fullComposedLength = composeAi3dPrompt(rawPrompt, activePresetIds).length;
@@ -1987,12 +2018,15 @@ export function createMediaTasksAndAiGenController(
           ? tr(` · 预设另占 ${appliedExtraChars} 字（部分预设因上限省略）`, ` · Presets +${appliedExtraChars} chars (some omitted due to limit)`)
           : tr(" · 剩余空间不足，已自动省略预设", " · Not enough room; presets omitted"))
       : (fullExtraChars > 0 ? tr(` · 预设另占 ${fullExtraChars} 字`, ` · Presets +${fullExtraChars} chars`) : "");
+    const autoRefHint = autoRefFirst && !tooLong
+      ? tr(" · 自动先出参考图再图生 3D", " · Auto concept ref → Image-to-3D")
+      : "";
     dom.ai3dPromptInput.disabled = imageOnly || localState.ai3dBusy;
     document.getElementById("ai-3d-preset-chips")?.classList.toggle("hidden", imageOnly);
     dom.ai3dPromptLimit.hidden = !(isVoxa || tooLong || presetTrimmed);
     dom.ai3dPromptLimit.textContent = imageOnly
       ? tr("Voxa 3D 会根据参考图生成模型", "Voxa 3D will generate from your reference image")
-      : `${rawPrompt.length}/${limit}${presetHint}${tooLong ? tr(" · 字数超出上限", " · Over character limit") : ""}`;
+      : `${rawPrompt.length}/${limit}${presetHint}${autoRefHint}${tooLong ? tr(" · 字数超出上限", " · Over character limit") : ""}`;
     if (tooLong) dom.ai3dPromptInput.setAttribute("aria-invalid", "true");
     else dom.ai3dPromptInput.removeAttribute("aria-invalid");
     dom.btnAi3dGenerate.disabled = localState.ai3dBusy || tooLong;
@@ -2070,7 +2104,9 @@ export function createMediaTasksAndAiGenController(
       ? tr("正在读取 3D 任务结果…", "Loading 3D task result…")
       : hasRefImage
         ? tr("正在用参考图生成 3D 模型…", "Generating 3D model from reference image…")
-        : tr("正在生成 3D 模型…", "Generating 3D model…");
+        : isAutoRefImageActive()
+          ? tr("正在生成 3D 概念参考图…", "Generating 3D concept reference image…")
+          : tr("正在生成 3D 模型…", "Generating 3D model…");
     try {
       const session = { projectId, projectSessionId };
       let res: Awaited<ReturnType<NonNullable<typeof generate>>> | null = null;

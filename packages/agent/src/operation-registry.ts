@@ -2369,25 +2369,27 @@ const CANONICAL_CORE_OPERATIONS: readonly CanonicalOperationSpecInput[] = [
     idempotent: true,
     longRunning: true,
     requiredCallback: "generateModel3d",
-    description: "Queue PBR .glb 3D model generation in host background.",
+    description:
+      "Queue PBR .glb 3D model generation in host background. For Voxa3D text requests without referencePath, automatically generates a clean 3D studio concept reference image first (frontal T-pose for characters, clean 3/4 view with empty cockpit for open-cockpit vehicles, clean 3/4 showcase for props, inheriting the project Art Style Bible) whenever an image model is configured, then runs Voxa3D image-to-3D.",
     unifiedActionDoc:
-      "`generate_3d_model` (queue PBR .glb 3D model in host background; defaults to waitSeconds=0 so you can write code immediately and collect later via resume_media)",
+      "`generate_3d_model` (queue PBR .glb 3D model in host background; when targeting Voxa3D with text and an image model is configured, automatically generates a 3D studio reference image first—frontal T-pose for characters, clean 3/4 empty-cockpit view for separate vehicles—then runs Voxa3D image-to-3D; defaults to waitSeconds=0 so you can write code immediately and collect later via resume_media)",
     legacyDescription:
-      "Generate a PBR glTF 2.0 binary (.glb) 3D model via the configured 3D provider with durable host-managed background execution.",
+      "Generate a PBR glTF 2.0 binary (.glb) 3D model via the configured 3D provider with durable host-managed background execution. For Voxa3D text requests without referencePath, automatically generates a studio concept reference image first when an image model is configured, then runs image-to-3D.",
     inputSchema: {
       type: "object",
       properties: {
-        prompt: { type: "string", description: "Visual description for generate_image / generate_3d_model." },
+        prompt: { type: "string", description: "Visual description for generate_image / generate_3d_model. For separate vehicle + driver assets, describe the open-cockpit vehicle (with empty cockpit) and the humanoid driver (with assetProfile: 'animated-humanoid', posePreset: 't-pose', rig: true) in two separate calls." },
         outputPath: { type: "string", description: "Workspace-relative .glb output path." },
         operationId: mediaOperationProperty,
         waitSeconds: mediaWaitSecondsProperty,
         providerId: { type: "string" },
         modelId: { type: "string" },
         mode: { type: "string", enum: ["text-to-3d", "image-to-3d"] },
-        referencePath: { type: "string", description: "generate_3d_model: workspace-relative reference image path." },
+        referencePath: { type: "string", description: "generate_3d_model: workspace-relative reference image path. When omitted on Voxa3D text requests and an image model is configured, the host automatically generates a 3D concept reference image first." },
+        skipReferenceImage: { type: "boolean", description: "Optional override to skip automatic concept reference image generation on Voxa3D and call text-to-3d directly (defaults to false)." },
         targetPolycount: { type: "integer", minimum: 100, maximum: 300000 },
         assetProfile: assetProfileProperty,
-        posePreset: { type: "string", enum: ["a-pose", "t-pose"], description: "Humanoid pose preset (defaults to T-pose for Voxa3D text-to-3D humanoid generation; supports T-pose/A-pose for zero-Blender local auto-rigging)." },
+        posePreset: { type: "string", enum: ["a-pose", "t-pose"], description: "Humanoid pose preset (defaults to symmetric frontal T-pose for Voxa3D reference-image-first and text-to-3D humanoid generation; supports T-pose/A-pose for cloud and local auto-rigging)." },
         maxGameTriangles: { type: "integer", minimum: 100, maximum: 300000 },
         assetUsage: { type: "string", enum: ["realtime", "source"] },
         texture: { type: "boolean" },
@@ -2425,10 +2427,16 @@ const CANONICAL_CORE_OPERATIONS: readonly CanonicalOperationSpecInput[] = [
       },
       required: ["prompt", "outputPath"],
     },
-    resultSchema: makeResultSchema("JSON durable 3D media job receipt (operationId, outcome, outputPath, polycount).", {
+    resultSchema: makeResultSchema("JSON durable 3D media job receipt (operationId, outcome, outputPath, polycount, generationMode, referenceImagePath).", {
       operationId: { type: "string" },
       outcome: mediaOutcomeProperty,
       kind: { type: "string" },
+      generationMode: { type: "string" },
+      referenceImageSource: { type: "string" },
+      referenceImagePath: { type: "string" },
+      referenceImageProvider: { type: "string" },
+      referenceImageModel: { type: "string" },
+      referenceImageWarning: { type: "string" },
     }),
   },
   {

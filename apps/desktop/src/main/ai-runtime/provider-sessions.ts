@@ -383,6 +383,8 @@ export async function runDesktopAgentTurn(
                   ...(args.modelId ? { modelId: args.modelId } : {}),
                   ...(args.mode ? { mode: args.mode } : {}),
                   ...(args.referenceImage ? { referenceImage: args.referenceImage } : {}),
+                  ...(args.skipReferenceImage !== undefined ? { skipReferenceImage: args.skipReferenceImage } : {}),
+                  ...(args.artDirection !== undefined ? { artDirection: args.artDirection } : {}),
                   ...(args.targetPolycount !== undefined ? { targetPolycount: args.targetPolycount } : {}),
                   ...(args.assetProfile !== undefined ? { assetProfile: args.assetProfile } : {}),
                   ...(args.posePreset !== undefined ? { posePreset: args.posePreset } : {}),
