@@ -893,7 +893,9 @@ export {
   type SculptSweepPointSpec,
   type SculptedMaterialOptions,
   type SculptedMaterialPreset,
+  type SculptedPbrMaterialOptions,
   type SculptedRigHandle,
+  type SculptedRimMaterialOptions,
   type VoxelAOOptions,
   type VoxelAOSamplingMode,
 } from "./procedural-sculpt.js";

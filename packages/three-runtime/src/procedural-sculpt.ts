@@ -14,6 +14,9 @@
 import * as THREE from "three";
 
 const TAU = Math.PI * 2;
+const DEFAULT_SPARSE_MAX_VOXEL_SCALE = 14;
+const MIN_SCULPTED_SHININESS = 1;
+const MAX_SCULPTED_SHININESS = 1024;
 const colorCache = new Map<number, THREE.Color>();
 
 function resolveColorHex(hex: number): THREE.Color {
@@ -27,6 +30,11 @@ function resolveColorHex(hex: number): THREE.Color {
 
 function clamp(v: number, lo: number, hi: number): number {
   return v < lo ? lo : v > hi ? hi : v;
+}
+
+function sanitizeSculptedShininess(value: number | undefined, fallback: number): number {
+  if (value === undefined || !Number.isFinite(value)) return fallback;
+  return clamp(value, MIN_SCULPTED_SHININESS, MAX_SCULPTED_SHININESS);
 }
 
 export interface SculptBoneDef {
@@ -162,8 +170,9 @@ export interface VoxelAOOptions {
   readonly voxelScale?: number;
   /**
    * Triangle occupancy sampling density:
-   * - "sparse" (default): vertices + edge midpoints (matches classic stylized AO density without over-darkening).
-   * - "dense": additionally rasterizes centroids and subdivides long edges (>2.2 voxels).
+   * - "sparse" (default): vertices + edge midpoints, with auto-fit scale capped at 14 voxels/unit
+   *   (still auto-shrinking larger meshes to fit inside the voxel grid).
+   * - "dense": additionally rasterizes centroids and subdivides long edges (>2.2 voxels) using full auto-fit scale.
    */
   readonly sampling?: VoxelAOSamplingMode;
 }
@@ -183,34 +192,16 @@ export interface ProceduralSculptBuilderOptions {
 
 export type SculptedMaterialPreset = "default" | "stylized-classic";
 
-export interface SculptedMaterialOptions {
-  /**
-   * Shading preset for `createSculptedRimMaterial`:
-   * - "default": existing platform defaults (backward compatible).
-   * - "stylized-classic": exact classic stylized Phong + linear rim + rolloff response.
-   */
-  readonly preset?: SculptedMaterialPreset;
-  /** Base specular color for Phong/Rim mode (default 0xb8bccc; stylized-classic 0xb4bbca). */
-  readonly specular?: THREE.ColorRepresentation;
-  /** Base shininess for Phong/Rim mode (default 32; stylized-classic 31); scales shader shininess range. */
-  readonly shininess?: number;
-  /** Minimum roughness at polish=1 for PBR mode (default 0.22). */
-  readonly minRoughness?: number;
-  /** Maximum roughness at polish=0 for PBR mode (default 0.84). */
-  readonly maxRoughness?: number;
-  /** Minimum metalness at polish=0 for PBR mode (default 0.04). */
-  readonly minMetalness?: number;
-  /** Maximum metalness at polish=1 for PBR mode (default 0.72). */
-  readonly maxMetalness?: number;
-  /** Rim light tint added along silhouettes (default 0x264468 cool twilight). */
+interface SculptedSharedMaterialOptions {
+  /** Rim light tint added along silhouettes (default 0x264468 cool twilight; stylized-classic uses linear (0.016, 0.027, 0.047)). */
   readonly rimColor?: THREE.ColorRepresentation;
-  /** Fresnel rim intensity multiplier (default 0.42). */
+  /** Fresnel rim intensity multiplier (default 0.42; stylized-classic defaults to 1.0 with its linear rimColor). */
   readonly rimStrength?: number;
-  /** Fresnel rim color-echo factor multiplying vertex color (default 0.34). */
+  /** Fresnel rim color-echo factor multiplying vertex color (default 0.34; stylized-classic 0.32). */
   readonly rimAlbedoEcho?: number;
-  /** Per-vertex glimmer emissive multiplier (default 0.85). */
+  /** Per-vertex glimmer emissive multiplier (default 0.85; stylized-classic 0.78). */
   readonly glimmerStrength?: number;
-  /** Subtle ambient self-lift so dark obsidian details remain legible (default 0.065). */
+  /** Subtle ambient self-lift so dark obsidian details remain legible (default 0.065; stylized-classic 0.055). */
   readonly ambientLift?: number;
   /** Highlight compression threshold in linear space to prevent washout (default 0.68). */
   readonly highlightThreshold?: number;
@@ -219,6 +210,38 @@ export interface SculptedMaterialOptions {
   /** Material side (default FrontSide). */
   readonly side?: THREE.Side;
 }
+
+export interface SculptedRimMaterialOptions extends SculptedSharedMaterialOptions {
+  /**
+   * Shading preset (Rim/Phong only; ignored by `createSculptedPbrMaterial`):
+   * - "default": existing platform defaults (backward compatible).
+   * - "stylized-classic": exact classic stylized Phong + linear rim + rolloff response.
+   */
+  readonly preset?: SculptedMaterialPreset;
+  /** Base specular color (Rim/Phong only; default 0xb8bccc, stylized-classic 0xb4bbca). */
+  readonly specular?: THREE.ColorRepresentation;
+  /**
+   * Base shininess in [1, 1024] (Rim/Phong only; default 32, stylized-classic 31).
+   * Scales the shader shininess curve dynamically via the built-in Phong `shininess` uniform
+   * (runtime updates to `material.shininess` are sanitized to [1, 1024] and reflected live).
+   */
+  readonly shininess?: number;
+}
+
+export interface SculptedPbrMaterialOptions extends SculptedSharedMaterialOptions {
+  /** Minimum roughness at polish=1 for PBR mode (default 0.22). */
+  readonly minRoughness?: number;
+  /** Maximum roughness at polish=0 for PBR mode (default 0.84). */
+  readonly maxRoughness?: number;
+  /** Minimum metalness at polish=0 for PBR mode (default 0.04). */
+  readonly minMetalness?: number;
+  /** Maximum metalness at polish=1 for PBR mode (default 0.74). */
+  readonly maxMetalness?: number;
+}
+
+export interface SculptedMaterialOptions
+  extends SculptedRimMaterialOptions,
+    SculptedPbrMaterialOptions {}
 
 export interface CompiledSculptTemplate {
   readonly geometry: THREE.BufferGeometry;
@@ -310,6 +333,8 @@ export function bakeVoxelAO(
   const spanY = Math.max(1e-4, maxY - minY);
   const spanZ = Math.max(1e-4, maxZ - minZ);
 
+  const sampling: VoxelAOSamplingMode = options.sampling ?? "sparse";
+
   let scaleX: number;
   let scaleY: number;
   let scaleZ: number;
@@ -317,7 +342,7 @@ export function bakeVoxelAO(
   let offY: number;
   let offZ: number;
 
-  if (options.voxelScale !== undefined && options.voxelScale > 0) {
+  if (options.voxelScale !== undefined && Number.isFinite(options.voxelScale) && options.voxelScale > 0) {
     scaleX = options.voxelScale;
     scaleY = options.voxelScale;
     scaleZ = options.voxelScale;
@@ -333,14 +358,17 @@ export function bakeVoxelAO(
       (ry - margin * 2) / spanY,
       (rz - margin * 2) / spanZ,
     );
-    scaleX = fitScale;
-    scaleY = fitScale;
-    scaleZ = fitScale;
+    const effectiveScale =
+      sampling === "sparse" ? Math.min(DEFAULT_SPARSE_MAX_VOXEL_SCALE, fitScale) : fitScale;
+    scaleX = effectiveScale;
+    scaleY = effectiveScale;
+    scaleZ = effectiveScale;
     offX = (rx - spanX * scaleX) * 0.5 - minX * scaleX;
     offY = (ry - spanY * scaleY) * 0.5 - minY * scaleY;
     offZ = (rz - spanZ * scaleZ) * 0.5 - minZ * scaleZ;
   }
 
+  // Per-axis bounds guard skips out-of-range voxel writes instead of clamping or overflowing.
   const markVoxel = (vx: number, vy: number, vz: number): void => {
     const ix = Math.floor(vx);
     const iy = Math.floor(vy);
@@ -349,10 +377,8 @@ export function bakeVoxelAO(
     grid[ix + strideY * iy + strideZ * iz] = 1;
   };
 
-  const sampling: VoxelAOSamplingMode = options.sampling ?? "sparse";
-
   // Rasterize triangles into the occupancy grid:
-  // - "sparse" (default): vertices + edge midpoints (prevents excessive self-darkening)
+  // - "sparse" (default): vertices + edge midpoints (with auto-fit scale capped at 14 voxels/unit)
   // - "dense": also marks centroids and subdivides long edges for large plates/wings
   for (let i = 0; i + 8 < pos.length; i += 9) {
     const ax = pos[i]! * scaleX + offX;
@@ -445,16 +471,15 @@ export function bakeVoxelAO(
  * Fresnel rim silhouette light, and highlight rolloff that preserves saturated jewel hues.
  */
 export function createSculptedRimMaterial(
-  options: SculptedMaterialOptions = {},
+  options: SculptedRimMaterialOptions = {},
 ): THREE.MeshPhongMaterial {
   const preset: SculptedMaterialPreset = options.preset ?? "default";
   const isClassic = preset === "stylized-classic";
 
   const baseShininess = isClassic ? 31 : 32;
-  const shininess = Math.max(1, options.shininess ?? baseShininess);
-  const shininessScale = shininess / baseShininess;
-  const shininessMin = 13.0 * shininessScale;
-  const shininessMax = (isClassic ? 54.0 : 62.0) * shininessScale;
+  let currentShininess = sanitizeSculptedShininess(options.shininess, baseShininess);
+  const shininessMin = 13.0;
+  const shininessMax = isClassic ? 54.0 : 62.0;
   const specularSlope = isClassic ? 0.51 : 0.56;
   const specularColorMix = isClassic ? 0.39 : 0.42;
 
@@ -474,13 +499,29 @@ export function createSculptedRimMaterial(
 
   const mat = new THREE.MeshPhongMaterial({
     vertexColors: true,
-    shininess,
+    shininess: currentShininess,
     specular: options.specular ?? (isClassic ? 0xb4bbca : 0xb8bccc),
     side: options.side ?? THREE.FrontSide,
   });
 
+  // Guard runtime mutations to `mat.shininess` so non-finite or extreme values never reach float32 uniforms.
+  Object.defineProperty(mat, "shininess", {
+    configurable: true,
+    enumerable: true,
+    get: () => currentShininess,
+    set: (value: number) => {
+      currentShininess = sanitizeSculptedShininess(value, baseShininess);
+    },
+  });
+
+  const rimViewExpr = isClassic
+    ? `float scViewLen = length(vViewPosition);
+          vec3 scViewDir = scViewLen > 0.0 ? (vViewPosition / scViewLen) : vec3(0.0, 0.0, 1.0);
+          float scRim = 1.0 - clamp(dot(normal, scViewDir), 0.0, 1.0);`
+    : `float scRim = 1.0 - clamp(dot(normal, normalize(vViewPosition + vec3(1e-5))), 0.0, 1.0);`;
+
   mat.customProgramCacheKey = () =>
-    `pressmake-sculpted-rim-v2-${preset}-${rimCol.r.toFixed(3)}-${rimCol.g.toFixed(3)}-${rimCol.b.toFixed(3)}-${rimStrength.toFixed(2)}-${glimmerStrength.toFixed(2)}-${shininess.toFixed(1)}`;
+    `pressmake-sculpted-rim-v3-${preset}-${rimCol.r.toFixed(3)}-${rimCol.g.toFixed(3)}-${rimCol.b.toFixed(3)}-${rimStrength.toFixed(2)}-${glimmerStrength.toFixed(2)}`;
 
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uSculptRimColor = { value: rimCol.clone() };
@@ -491,6 +532,7 @@ export function createSculptedRimMaterial(
     shader.uniforms.uSculptHighlightThresh = { value: highlightThreshold };
     shader.uniforms.uSculptHighlightRolloff = { value: highlightRolloff };
     shader.uniforms.uSculptSpecularSlope = { value: specularSlope };
+    shader.uniforms.uSculptBaseShininess = { value: baseShininess };
     shader.uniforms.uSculptShininessMin = { value: shininessMin };
     shader.uniforms.uSculptShininessMax = { value: shininessMax };
     shader.uniforms.uSculptSpecularColorMix = { value: specularColorMix };
@@ -512,6 +554,7 @@ uniform float uSculptAmbientLift;
 uniform float uSculptHighlightThresh;
 uniform float uSculptHighlightRolloff;
 uniform float uSculptSpecularSlope;
+uniform float uSculptBaseShininess;
 uniform float uSculptShininessMin;
 uniform float uSculptShininessMax;
 uniform float uSculptSpecularColorMix;
@@ -520,14 +563,16 @@ varying vec2 vSculptFinish;\n` +
         .replace(
           "#include <lights_phong_fragment>",
           `#include <lights_phong_fragment>
+          float scSafeShininess = min(max(shininess, 1.0), 1024.0);
+          float scShininessScale = scSafeShininess / uSculptBaseShininess;
           material.specularStrength *= 0.035 + uSculptSpecularSlope * vSculptFinish.y;
-          material.specularShininess = mix(uSculptShininessMin, uSculptShininessMax, vSculptFinish.y);
+          material.specularShininess = clamp(mix(uSculptShininessMin, uSculptShininessMax, vSculptFinish.y) * scShininessScale, 1.0, 2048.0);
           material.specularColor *= mix(vec3(1.0), vColor.rgb * 1.9, uSculptSpecularColorMix * vSculptFinish.y);`,
         )
         .replace(
           "#include <emissivemap_fragment>",
           `#include <emissivemap_fragment>
-          float scRim = 1.0 - clamp(dot(normal, normalize(vViewPosition + vec3(1e-5))), 0.0, 1.0);
+          ${rimViewExpr}
           float scEdge = scRim * scRim;
           totalEmissiveRadiance *= (0.55 + 2.8 * scEdge);
           totalEmissiveRadiance += vColor.rgb * (uSculptAmbientLift + vSculptFinish.x * uSculptGlimmerStrength);
@@ -549,9 +594,10 @@ varying vec2 vSculptFinish;\n` +
  * Custom WebGL2 / SwiftShader-safe sculptural PBR material (MeshStandardMaterial).
  * Uses per-vertex `polish` to drive roughness/metalness contrast (matte obsidian/cloth vs forged bronze/gold),
  * per-vertex `glimmer` for glowing runes/eyes/crystals, Fresnel rim contour lighting, and highlight rolloff.
+ * Note: Rim/Phong-only options (`preset`, `specular`, `shininess`) do not apply to PBR mode.
  */
 export function createSculptedPbrMaterial(
-  options: SculptedMaterialOptions = {},
+  options: SculptedPbrMaterialOptions = {},
 ): THREE.MeshStandardMaterial {
   const rimCol = new THREE.Color(options.rimColor ?? 0x36648c);
   const rimStrength = options.rimStrength ?? 0.46;
@@ -828,8 +874,11 @@ export class ProceduralSculptBuilder {
   }
 
   /**
-   * Multi-ring vertical tapered loft with automatic end caps (or optional open ends).
+   * Multi-ring vertical tapered loft with planar end caps (or optional open ends).
    * Each ring is `[y, rx, rz?, zOff?, xOff?, color?, glimmer?]`.
+   * Supports both monotonically ascending and monotonically descending `y` ring orders;
+   * `capStart` and `capEnd` always refer to `rings[0]` and `rings[rings.length - 1]`.
+   * Side walls use hard face normals by default; pass `smoothNormals = true` to enable blended radial normals.
    */
   public loft(
     x: number,
@@ -849,6 +898,7 @@ export class ProceduralSculptBuilder {
     const openEnds = options?.openEnds ?? false;
     const capStart = options?.capStart ?? !openEnds;
     const capEnd = options?.capEnd ?? !openEnds;
+    const descending = rings[rings.length - 1]![0] < rings[0]![0];
     let prev: SculptVertex[] | null = null;
     for (let r = 0; r < rings.length; r++) {
       const spec = rings[r]!;
@@ -875,11 +925,11 @@ export class ProceduralSculptBuilder {
           ),
         );
       }
-      if (prev) this.emitBand(prev, cur);
-      else if (capStart) this.emitCap(cur, false);
+      if (prev) this.emitBand(prev, cur, descending);
+      else if (capStart) this.emitCap(cur, descending);
       prev = cur;
     }
-    if (prev && capEnd) this.emitCap(prev, true);
+    if (prev && capEnd) this.emitCap(prev, !descending);
     return this;
   }
 
@@ -1007,7 +1057,8 @@ export class ProceduralSculptBuilder {
   }
 
   /**
-   * 2.5D beveled armor plate, fin, blade, scale, or shield extruded around a 2D polygon.
+   * 2.5D beveled armor plate, fin, blade, scale, or shield extruded around a **convex** 2D polygon
+   * (uses centroid inset + fan triangulation; concave polygons are not supported).
    * Supports optional axis orientation ("z" | "x" | "y") or full 3D Matrix4 placement.
    */
   public plate(

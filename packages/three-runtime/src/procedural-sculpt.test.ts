@@ -557,7 +557,104 @@ describe("@pressmake/three-runtime/procedural-sculpt", () => {
     soComp.geometry.dispose();
   });
 
-  it("supports stylized-classic rim preset and wires shininess into compiled shader uniforms", () => {
+  it("handles descending loft() ring order with positive signed volume, outward FrontSide winding, and capStart/capEnd semantics", () => {
+    const sides = 9;
+    const ascRings = [
+      [0.0, 0.45, 0.38, 0.06, -0.04],
+      [1.0, 0.68, 0.52, -0.05, 0.08],
+      [2.0, 0.34, 0.29, 0.04, 0.02],
+    ] as const;
+    const descRings = [...ascRings].reverse();
+
+    const buildLoft = (
+      rings: readonly (readonly [number, number, number, number, number])[],
+      options?: { capStart?: boolean; capEnd?: boolean; openEnds?: boolean },
+    ) => {
+      const b = createProceduralSculptBuilder({ bakeAO: false });
+      b.joint("root", -1, 0, 1.0, 0);
+      b.loft(0, 0, rings, 0x3b4a5e, sides, 0, 0, true, options);
+      return b.compile();
+    };
+
+    const ascComp = buildLoft(ascRings);
+    const descComp = buildLoft(descRings);
+    const ascVol = computeSignedVolume(ascComp.geometry);
+    const descVol = computeSignedVolume(descComp.geometry);
+
+    expect(ascVol).toBeGreaterThan(0.5);
+    expect(descVol).toBeGreaterThan(0.5);
+    expect(descVol).toBeCloseTo(ascVol, 5);
+
+    const inspectCaps = (geo: THREE.BufferGeometry) => {
+      const pos = geo.getAttribute("position")!;
+      const norm = geo.getAttribute("normal")!;
+      const a = new THREE.Vector3();
+      const bV = new THREE.Vector3();
+      const c = new THREE.Vector3();
+      const faceN = new THREE.Vector3();
+      let topCapTris = 0;
+      let bottomCapTris = 0;
+      let sideTris = 0;
+
+      for (let i = 0; i < pos.count; i += 3) {
+        a.fromBufferAttribute(pos, i);
+        bV.fromBufferAttribute(pos, i + 1);
+        c.fromBufferAttribute(pos, i + 2);
+        faceN.crossVectors(bV.clone().sub(a), c.clone().sub(a)).normalize();
+
+        if (Math.abs(a.y - 2.0) < 1e-6 && Math.abs(bV.y - 2.0) < 1e-6 && Math.abs(c.y - 2.0) < 1e-6) {
+          expect(faceN.y).toBeCloseTo(1, 6);
+          for (let k = 0; k < 3; k++) {
+            expect(norm.getY(i + k)).toBeCloseTo(1, 6);
+          }
+          topCapTris++;
+        } else if (Math.abs(a.y) < 1e-6 && Math.abs(bV.y) < 1e-6 && Math.abs(c.y) < 1e-6) {
+          expect(faceN.y).toBeCloseTo(-1, 6);
+          for (let k = 0; k < 3; k++) {
+            expect(norm.getY(i + k)).toBeCloseTo(-1, 6);
+          }
+          bottomCapTris++;
+        } else {
+          // Side triangle: geometric face normal must agree with outward radial normal from loft centerline
+          const centerY = (a.y + bV.y + c.y) / 3;
+          const triCenter = a.clone().add(bV).add(c).multiplyScalar(1 / 3);
+          const radial = new THREE.Vector3(triCenter.x, 0, triCenter.z);
+          if (radial.lengthSq() > 1e-6) {
+            expect(faceN.dot(radial), `side tri at y=${centerY.toFixed(2)} must face outward`).toBeGreaterThan(0);
+          }
+          sideTris++;
+        }
+      }
+      return { topCapTris, bottomCapTris, sideTris };
+    };
+
+    const ascCaps = inspectCaps(ascComp.geometry);
+    const descCaps = inspectCaps(descComp.geometry);
+    expect(ascCaps).toEqual({ topCapTris: sides - 2, bottomCapTris: sides - 2, sideTris: sides * 4 });
+    expect(descCaps).toEqual({ topCapTris: sides - 2, bottomCapTris: sides - 2, sideTris: sides * 4 });
+
+    // In descending order, rings[0] is top (y=2) and rings[last] is bottom (y=0):
+    // capStart: false omits ONLY top; capEnd: false omits ONLY bottom.
+    const descNoStart = buildLoft(descRings, { capStart: false });
+    expect(inspectCaps(descNoStart.geometry)).toEqual({
+      topCapTris: 0,
+      bottomCapTris: sides - 2,
+      sideTris: sides * 4,
+    });
+    const descNoEnd = buildLoft(descRings, { capEnd: false });
+    expect(inspectCaps(descNoEnd.geometry)).toEqual({
+      topCapTris: sides - 2,
+      bottomCapTris: 0,
+      sideTris: sides * 4,
+    });
+
+    ascComp.geometry.dispose();
+    descComp.geometry.dispose();
+    descNoStart.geometry.dispose();
+    descNoEnd.geometry.dispose();
+  });
+
+  it("supports stylized-classic rim preset, guards shininess finiteness/runtime mutation, and removes view epsilon bias", () => {
     const compileMock = (mat: THREE.MeshPhongMaterial) => {
       const shader = {
         uniforms: {} as Record<string, { value: unknown }>,
@@ -575,6 +672,7 @@ describe("@pressmake/three-runtime/procedural-sculpt", () => {
     const classicShader = compileMock(classicMat);
     const cu = classicShader.uniforms as Record<string, { value: unknown }>;
     expect(cu.uSculptSpecularSlope?.value).toBeCloseTo(0.51, 6);
+    expect(cu.uSculptBaseShininess?.value).toBeCloseTo(31.0, 6);
     expect(cu.uSculptShininessMin?.value).toBeCloseTo(13.0, 6);
     expect(cu.uSculptShininessMax?.value).toBeCloseTo(54.0, 6);
     expect(cu.uSculptSpecularColorMix?.value).toBeCloseTo(0.39, 6);
@@ -588,97 +686,175 @@ describe("@pressmake/three-runtime/procedural-sculpt", () => {
     expect(cu.uSculptGlimmerStrength?.value).toBeCloseTo(0.78, 6);
     expect(cu.uSculptHighlightThresh?.value).toBeCloseTo(0.68, 6);
     expect(cu.uSculptHighlightRolloff?.value).toBeCloseTo(3.1, 6);
+
+    // Classic preset uses exact zero-guarded length(vViewPosition) without additive + vec3(1e-5) bias
+    expect(classicShader.fragmentShader).not.toContain("vViewPosition + vec3(1e-5)");
+    expect(classicShader.fragmentShader).toContain("length(vViewPosition)");
+    expect(classicShader.fragmentShader).toContain("scViewLen > 0.0");
+
+    // Dynamic shininess scaling uses Three.js built-in `shininess` uniform + safe upper clamp
+    expect(classicShader.fragmentShader).toContain("min(max(shininess, 1.0), 1024.0)");
+    expect(classicShader.fragmentShader).toContain("scSafeShininess / uSculptBaseShininess");
     expect(classicShader.fragmentShader).toContain(
-      "mix(uSculptShininessMin, uSculptShininessMax, vSculptFinish.y)",
+      "clamp(mix(uSculptShininessMin, uSculptShininessMax, vSculptFinish.y) * scShininessScale, 1.0, 2048.0)",
     );
 
-    // Passing different shininess values scales shader shininess range instead of being ignored
-    const matteMat = createSculptedRimMaterial({ shininess: 16 });
+    // Default preset retains backward-compatible view expression
     const defaultMat = createSculptedRimMaterial();
-    const glossyMat = createSculptedRimMaterial({ shininess: 64 });
-    const matteU = compileMock(matteMat).uniforms as Record<string, { value: number }>;
-    const defaultU = compileMock(defaultMat).uniforms as Record<string, { value: number }>;
-    const glossyU = compileMock(glossyMat).uniforms as Record<string, { value: number }>;
+    const defaultShader = compileMock(defaultMat);
+    expect(defaultShader.fragmentShader).toContain("vViewPosition + vec3(1e-5)");
 
-    expect(matteU.uSculptShininessMax!.value).toBeCloseTo(31.0, 6);
-    expect(defaultU.uSculptShininessMax!.value).toBeCloseTo(62.0, 6);
-    expect(glossyU.uSculptShininessMax!.value).toBeCloseTo(124.0, 6);
-    expect(matteU.uSculptShininessMin!.value).toBeLessThan(defaultU.uSculptShininessMin!.value);
-    expect(defaultU.uSculptShininessMin!.value).toBeLessThan(glossyU.uSculptShininessMin!.value);
+    // Extreme, non-finite, negative, and valid shininess inputs across both presets stay finite and clamped
+    for (const preset of ["default", "stylized-classic"] as const) {
+      const base = preset === "stylized-classic" ? 31 : 32;
+      const cases: readonly [number, number][] = [
+        [0, 1],
+        [-4, 1],
+        [Number.NaN, base],
+        [Number.POSITIVE_INFINITY, base],
+        [Number.NEGATIVE_INFINITY, base],
+        [2e38, 1024],
+        [Number.MAX_VALUE, 1024],
+        [16, 16],
+        [64, 64],
+      ];
+      for (const [input, expected] of cases) {
+        const m = createSculptedRimMaterial({ preset, shininess: input });
+        expect(m.shininess, `${preset} shininess=${String(input)}`).toBe(expected);
+        expect(Number.isFinite(m.shininess)).toBe(true);
+        const s = compileMock(m);
+        for (const [uKey, uObj] of Object.entries(s.uniforms)) {
+          if (typeof uObj.value === "number") {
+            expect(Number.isFinite(uObj.value), `${preset} uniform ${uKey}`).toBe(true);
+          }
+        }
+        m.dispose();
+      }
+    }
+
+    // Runtime mutation of `mat.shininess` updates safely and matches constructor-configured material
+    const mutatedMat = createSculptedRimMaterial();
+    const constructed64 = createSculptedRimMaterial({ shininess: 64 });
+    mutatedMat.shininess = 64;
+    expect(mutatedMat.shininess).toBe(constructed64.shininess);
+    expect(compileMock(mutatedMat).fragmentShader).toBe(compileMock(constructed64).fragmentShader);
+
+    mutatedMat.shininess = 2e38;
+    expect(mutatedMat.shininess).toBe(1024);
+    mutatedMat.shininess = Number.NaN;
+    expect(mutatedMat.shininess).toBe(32);
+    mutatedMat.shininess = -10;
+    expect(mutatedMat.shininess).toBe(1);
 
     classicMat.dispose();
-    matteMat.dispose();
     defaultMat.dispose();
-    glossyMat.dispose();
+    mutatedMat.dispose();
+    constructed64.dispose();
   });
 
-  it("compares sparse (default) vs dense bakeVoxelAO P90 red-channel attenuation with zero NaNs", () => {
+  it("calibrates default sparse bakeVoxelAO scale cap (14 vox/u) on boss-scale mesh vs dense with zero NaNs", () => {
+    // Representative ~2.6 x 3.0 x 2.0 multi-part articulated boss fixture
     const b = createProceduralSculptBuilder({ bakeAO: false });
-    b.joint("root", -1, 0, 1.4, 0);
-    // Multi-layered closed torso + overlapping armor plates + flanking shoulder sweeps & crest horns
+    b.joint("root", -1, 0, 1.35, 0);
     b.loft(
       0,
       0,
       [
-        [0.2, 0.65, 0.55],
-        [1.0, 0.95, 0.72],
-        [1.8, 0.88, 0.65],
-        [2.4, 0.45, 0.42],
+        [0.15, 0.52, 0.44],
+        [0.95, 0.77, 0.62],
+        [1.65, 0.74, 0.58],
+        [2.25, 0.42, 0.4],
       ],
       0x8899aa,
       9,
     );
     b.loft(
       0,
-      0.28,
+      0.14,
       [
-        [0.5, 0.52, 0.35],
-        [1.3, 0.78, 0.45],
-        [2.0, 0.6, 0.38],
+        [0.65, 0.68, 0.55],
+        [1.35, 0.82, 0.64],
+        [1.95, 0.66, 0.52],
       ],
       0x8899aa,
-      8,
+      9,
     );
+    b.loft(0, 0.16, [[2.05, 0.44, 0.42], [2.42, 0.48, 0.46], [2.68, 0.32, 0.34]], 0x8899aa, 8);
+    b.ball(0, 0.45, 0.05, 0.52, 0.34, 0.44, 0x8899aa, 10);
+    b.ball(0, 2.02, 0.25, 0.34, 0.26, 0.32, 0x8899aa, 10);
     for (const side of [-1, 1] as const) {
-      b.plate(
-        [
-          [side * 0.25, 0.5],
-          [side * 1.45, 0.7],
-          [side * 1.35, 2.1],
-          [side * 0.25, 2.0],
-        ],
-        0.58,
-        0.09,
-        0x8899aa,
-      );
-      b.plate(
-        [
-          [side * 0.25, 0.5],
-          [side * 1.45, 0.7],
-          [side * 1.35, 2.1],
-          [side * 0.25, 2.0],
-        ],
-        -0.58,
-        0.09,
-        0x8899aa,
-      );
+      b.ball(side * 0.72, 1.75, 0.06, 0.36, 0.32, 0.34, 0x8899aa, 10);
+      b.ball(side * 0.42, 0.65, 0.04, 0.32, 0.34, 0.32, 0x8899aa, 10);
       b.sweep(
         [
-          [side * 0.75, 1.85, 0.05, 0.32],
-          [side * 1.15, 1.35, 0.2, 0.28],
-          [side * 1.25, 0.65, 0.32, 0.24],
+          [side * 0.45, 0.68, 0.05, 0.26],
+          [side * 0.52, 0.32, 0.14, 0.24],
+          [side * 0.55, 0.02, 0.22, 0.28],
         ],
         0x8899aa,
         7,
       );
       b.sweep(
         [
-          [side * 0.45, 2.1, -0.1, 0.22],
-          [side * 0.95, 2.55, -0.25, 0.16],
-          [side * 1.25, 2.9, -0.15, 0.06],
+          [side * 0.68, 1.78, 0.05, 0.3],
+          [side * 0.96, 1.25, 0.2, 0.27],
+          [side * 1.05, 0.52, 0.34, 0.24],
         ],
         0x8899aa,
         7,
+      );
+      b.sweep(
+        [
+          [side * 0.65, 1.88, -0.05, 0.24],
+          [side * 1.05, 1.55, -0.15, 0.2],
+          [side * 1.18, 1.1, -0.05, 0.15],
+        ],
+        0x8899aa,
+        7,
+      );
+      b.plate(
+        [
+          [side * 0.22, 0.85],
+          [side * 1.05, 0.98],
+          [side * 0.98, 1.92],
+          [side * 0.22, 1.85],
+        ],
+        0.52,
+        0.1,
+        0x8899aa,
+      );
+      b.plate(
+        [
+          [side * 0.22, 0.85],
+          [side * 1.05, 0.98],
+          [side * 0.98, 1.92],
+          [side * 0.22, 1.85],
+        ],
+        -0.52,
+        0.1,
+        0x8899aa,
+      );
+      for (let h = 0; h < 3; h++) {
+        b.sweep(
+          [
+            [side * (0.28 + h * 0.14), 2.15 + h * 0.08, -0.08 - h * 0.06, 0.16],
+            [side * (0.72 + h * 0.18), 2.55 + h * 0.06, -0.22 - h * 0.08, 0.11],
+            [side * (1.05 + h * 0.12), 2.88 - h * 0.05, -0.15 - h * 0.08, 0.04],
+          ],
+          0x8899aa,
+          7,
+        );
+      }
+    }
+    for (let s = 0; s < 3; s++) {
+      b.sweep(
+        [
+          [0, 0.95 + s * 0.42, -0.46, 0.18],
+          [0, 1.22 + s * 0.42, -0.88, 0.12],
+          [0, 1.48 + s * 0.42, -1.18, 0.04],
+        ],
+        0x8899aa,
+        5,
       );
     }
 
@@ -690,42 +866,61 @@ describe("@pressmake/three-runtime/procedural-sculpt", () => {
 
     const colDefault = colBase.slice();
     const colSparse = colBase.slice();
+    const colSparse14 = colBase.slice();
+    const colSparseUncapped = colBase.slice();
     const colDense = colBase.slice();
 
     bakeVoxelAO(pos, norm, colDefault, glim);
     bakeVoxelAO(pos, norm, colSparse, glim, { sampling: "sparse" });
+    bakeVoxelAO(pos, norm, colSparse14, glim, { sampling: "sparse", voxelScale: 14 });
+    bakeVoxelAO(pos, norm, colSparseUncapped, glim, { sampling: "sparse", voxelScale: 19.4 });
     bakeVoxelAO(pos, norm, colDense, glim, { sampling: "dense" });
 
     // Default must match explicit "sparse"
     expect(colDefault).toEqual(colSparse);
 
     const sparseRedDrop: number[] = [];
+    const sparse14RedDrop: number[] = [];
+    const sparseUncappedRedDrop: number[] = [];
     const denseRedDrop: number[] = [];
     for (let i = 0; i < glim.length; i++) {
       const r0 = colBase[i * 3]!;
       const rS = colSparse[i * 3]!;
+      const rS14 = colSparse14[i * 3]!;
+      const rSU = colSparseUncapped[i * 3]!;
       const rD = colDense[i * 3]!;
       expect(Number.isFinite(rS)).toBe(true);
+      expect(Number.isFinite(rS14)).toBe(true);
       expect(Number.isFinite(rD)).toBe(true);
       expect(Number.isFinite(colSparse[i * 3 + 1]!)).toBe(true);
       expect(Number.isFinite(colDense[i * 3 + 2]!)).toBe(true);
       if (r0 > 1e-6) {
         sparseRedDrop.push((r0 - rS) / r0);
+        sparse14RedDrop.push((r0 - rS14) / r0);
+        sparseUncappedRedDrop.push((r0 - rSU) / r0);
         denseRedDrop.push((r0 - rD) / r0);
       }
     }
 
     const p90Sparse = percentile(sparseRedDrop, 0.9);
+    const p90Sparse14 = percentile(sparse14RedDrop, 0.9);
+    const p90SparseUncapped = percentile(sparseUncappedRedDrop, 0.9);
     const p90Dense = percentile(denseRedDrop, 0.9);
-    expect(p90Sparse).toBeGreaterThan(0.02);
-    expect(p90Sparse).toBeLessThan(0.35);
+
+    // Default sparse caps auto-fit at 14 vox/u so P90 aligns with classic ~17.8% target & explicit voxelScale=14
+    expect(p90Sparse).toBeGreaterThan(0.15);
+    expect(p90Sparse).toBeLessThan(0.21);
+    expect(Math.abs(p90Sparse - p90Sparse14)).toBeLessThan(0.015);
+    expect(p90Sparse - p90SparseUncapped).toBeGreaterThan(0.05);
     expect(p90Dense - p90Sparse).toBeGreaterThan(0.05);
 
-    // Extreme fixed voxelScale out-of-bounds coordinates must remain finite (per-axis clamp preserved)
-    const colOob = colBase.slice();
-    bakeVoxelAO(pos, norm, colOob, glim, { voxelScale: 120, sampling: "sparse" });
-    for (const v of colOob) {
-      expect(Number.isFinite(v)).toBe(true);
+    // Extreme fixed voxelScale out-of-bounds coordinates must remain finite (per-axis skip preserved)
+    for (const sampling of ["sparse", "dense"] as const) {
+      const colOob = colBase.slice();
+      bakeVoxelAO(pos, norm, colOob, glim, { voxelScale: 120, sampling });
+      for (const v of colOob) {
+        expect(Number.isFinite(v)).toBe(true);
+      }
     }
 
     compiled.geometry.dispose();
