@@ -1681,7 +1681,8 @@ it("enforces honest readyForAnimation=false on fused/wheel-less vehicles and aut
     expect(cylRes.metrics.dracoCoverage.fullCoverage).toBe(true);
     expect(cylRes.metrics.textures.map((t) => t.sha256)).toEqual(beforeOpenTexShas);
     for (const slot of ["FL", "FR", "RL", "RR"] as const) {
-      const m = cylRes.wheelSeparation!.wheelMetrics![slot];
+      const m = cylRes.wheelSeparation!.wheelMetrics![slot]!;
+      expect(m).toBeDefined();
       expect(m.aspectDelta).toBeLessThan(0.05);
       expect(m.centerOffsetY).toBeLessThan(0.005);
       expect(m.centerOffsetZ).toBeLessThan(0.005);

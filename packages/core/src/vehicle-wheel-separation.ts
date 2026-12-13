@@ -7,6 +7,7 @@ import {
   type Primitive,
   type Scene,
 } from "@gltf-transform/core";
+import { KHRMaterialsVariants, type MappingList } from "@gltf-transform/extensions";
 import { draco, prune, unpartition } from "@gltf-transform/functions";
 import { sha256Hex } from "@pressmake/protocol/node";
 import {
@@ -293,7 +294,7 @@ export interface SeparateVehicleWheelsResult {
   readonly wheelNodes: readonly string[];
   readonly wheelNodeIndices: readonly number[];
   readonly wheelFit: ActorWheelFit;
-  readonly wheelMetrics?: Readonly<Record<"FL" | "FR" | "RL" | "RR", WheelSpinEccentricityReport>>;
+  readonly wheelMetrics?: Readonly<Partial<Record<"FL" | "FR" | "RL" | "RR", WheelSpinEccentricityReport>>>;
   readonly inputTriangles: number;
   readonly outputTriangles: number;
   readonly texturesPreserved: boolean;
@@ -302,6 +303,7 @@ export interface SeparateVehicleWheelsResult {
   readonly bridgedWheelSlots?: readonly ("FL" | "FR" | "RL" | "RR")[];
   readonly addedBridgeTriangles?: number;
   readonly reason?: string;
+  readonly fallbackReason?: string;
 }
 
 export interface WheelAxleSpec {
@@ -1239,6 +1241,138 @@ export function buildWheelFitFromDetectedNodes(params: {
   };
 }
 
+const SUPPORTED_PRIMITIVE_EXTENSIONS = new Set<string>([
+  DRACO_EXTENSION,
+  "KHR_materials_variants",
+]);
+
+function findUnsupportedPrimitiveExtension(
+  rawDoc: Record<string, unknown>,
+  refs: readonly SourcePrimitiveRef[],
+): string | null {
+  const meshes = Array.isArray(rawDoc.meshes) ? rawDoc.meshes : [];
+  for (const mesh of meshes) {
+    const prims = Array.isArray((mesh as { primitives?: unknown[] } | null)?.primitives)
+      ? (mesh as { primitives: unknown[] }).primitives
+      : [];
+    for (const prim of prims) {
+      const exts = (prim as { extensions?: Record<string, unknown> } | null)?.extensions;
+      if (exts && typeof exts === "object" && !Array.isArray(exts)) {
+        for (const key of Object.keys(exts)) {
+          if (!SUPPORTED_PRIMITIVE_EXTENSIONS.has(key)) return key;
+        }
+      }
+    }
+  }
+  for (const ref of refs) {
+    for (const extProp of ref.primitive.listExtensions()) {
+      if (!SUPPORTED_PRIMITIVE_EXTENSIONS.has(extProp.extensionName)) {
+        return extProp.extensionName;
+      }
+    }
+  }
+  return null;
+}
+
+function cloneSupportedPrimitiveExtensions(doc: Document, srcPrim: Primitive, nextPrim: Primitive): void {
+  const srcVariants = srcPrim.getExtension<MappingList>("KHR_materials_variants");
+  if (srcVariants) {
+    const variantsExt = doc.createExtension(KHRMaterialsVariants);
+    const nextList = variantsExt.createMappingList();
+    for (const srcMapping of srcVariants.listMappings()) {
+      const nextMapping = variantsExt.createMapping();
+      const mat = srcMapping.getMaterial();
+      if (mat) nextMapping.setMaterial(mat);
+      for (const variant of srcMapping.listVariants()) {
+        nextMapping.addVariant(variant);
+      }
+      nextList.addMapping(nextMapping);
+    }
+    nextPrim.setExtension("KHR_materials_variants", nextList);
+  }
+}
+
+function collectRawVariantMappingSignatures(rawDoc: Record<string, unknown>): {
+  variantNames: string[];
+  primitiveSignatures: string[];
+} {
+  const extRoot = (rawDoc.extensions as { KHR_materials_variants?: { variants?: Array<{ name?: string }> } } | undefined)
+    ?.KHR_materials_variants;
+  const variantNames = Array.isArray(extRoot?.variants)
+    ? extRoot.variants.map((v, i) => (typeof v?.name === "string" ? v.name : `variant_${i}`))
+    : [];
+  const materials = Array.isArray(rawDoc.materials) ? rawDoc.materials : [];
+  const matLabel = (idx: unknown): string => {
+    if (typeof idx !== "number" || !Number.isSafeInteger(idx) || idx < 0 || idx >= materials.length) return "none";
+    const name = (materials[idx] as { name?: string } | undefined)?.name;
+    return typeof name === "string" && name.trim() ? `${idx}:${name.trim()}` : `${idx}`;
+  };
+  const meshes = Array.isArray(rawDoc.meshes) ? rawDoc.meshes : [];
+  const primitiveSignatures: string[] = [];
+  for (const mesh of meshes) {
+    const prims = Array.isArray((mesh as { primitives?: unknown[] } | null)?.primitives)
+      ? (mesh as { primitives: unknown[] }).primitives
+      : [];
+    for (const prim of prims) {
+      const mv = (prim as {
+        extensions?: { KHR_materials_variants?: { mappings?: Array<{ material?: number; variants?: number[] }> } };
+      } | null)?.extensions?.KHR_materials_variants;
+      if (!mv || !Array.isArray(mv.mappings) || mv.mappings.length === 0) {
+        primitiveSignatures.push("");
+        continue;
+      }
+      const pairs: string[] = [];
+      for (const m of mv.mappings) {
+        const ml = matLabel(m.material);
+        const vs = Array.isArray(m.variants) ? m.variants : [];
+        for (const vi of vs) {
+          pairs.push(`${variantNames[vi] ?? `variant_${vi}`}=>${ml}`);
+        }
+      }
+      pairs.sort();
+      primitiveSignatures.push(pairs.join("|"));
+    }
+  }
+  return { variantNames, primitiveSignatures };
+}
+
+function verifyPrimitiveVariantsPreserved(
+  inputRawDoc: Record<string, unknown>,
+  outRawDoc: Record<string, unknown>,
+  addedBridgeNodeName?: string,
+): boolean {
+  const inInfo = collectRawVariantMappingSignatures(inputRawDoc);
+  const inNonEmpty = new Set(inInfo.primitiveSignatures.filter((s) => s.length > 0));
+  if (inNonEmpty.size === 0) return true;
+
+  const outInfo = collectRawVariantMappingSignatures(outRawDoc);
+  for (const vName of inInfo.variantNames) {
+    if (!outInfo.variantNames.includes(vName)) return false;
+  }
+  const outMeshes = Array.isArray(outRawDoc.meshes) ? outRawDoc.meshes : [];
+  const allInSigsMapped = inInfo.primitiveSignatures.every((s) => s.length > 0);
+  const seenOutSigs = new Set<string>();
+  let primCursor = 0;
+  for (const mesh of outMeshes) {
+    const meshName = typeof (mesh as { name?: string } | null)?.name === "string"
+      ? (mesh as { name: string }).name
+      : "";
+    const prims = Array.isArray((mesh as { primitives?: unknown[] } | null)?.primitives)
+      ? (mesh as { primitives: unknown[] }).primitives
+      : [];
+    for (let p = 0; p < prims.length; p++) {
+      const sig = outInfo.primitiveSignatures[primCursor++] ?? "";
+      if (addedBridgeNodeName && meshName === addedBridgeNodeName) continue;
+      if (sig.length > 0) seenOutSigs.add(sig);
+      else if (allInSigsMapped) return false;
+    }
+  }
+  for (const expected of inNonEmpty) {
+    if (!seenOutSigs.has(expected)) return false;
+  }
+  return true;
+}
+
 function buildCompactPrimitiveFromTriangles(params: {
   doc: Document;
   sourceRef: SourcePrimitiveRef;
@@ -1272,6 +1406,7 @@ function buildCompactPrimitiveFromTriangles(params: {
   const newVCount = orderedOldVertices.length;
   const nextPrim = doc.createPrimitive().setMode(4);
   if (sourceRef.material) nextPrim.setMaterial(sourceRef.material);
+  cloneSupportedPrimitiveExtensions(doc, srcPrim, nextPrim);
 
   const idxArray = newVCount <= 65_535 ? new Uint16Array(newIndices) : newIndices;
   const idxAccessor = doc.createAccessor().setType("SCALAR").setArray(idxArray).setBuffer(buffer);
@@ -1474,7 +1609,26 @@ export async function separateVehicleWheelsZeroBlender(
     }
   }
 
+  const inputRawDoc = readGlbDocument(inputBuf).doc;
   const { refs, vehicleBox } = collectScenePrimitives(scene);
+  const unsupportedPrimExt = findUnsupportedPrimitiveExtension(inputRawDoc, refs);
+  if (unsupportedPrimExt) {
+    const extReason = `unsupported-primitive-extension:${unsupportedPrimExt}`;
+    return {
+      status: "rejected-geometry",
+      separated: false,
+      bytes: inputBuf,
+      wheelNodes: [],
+      wheelNodeIndices: [],
+      wheelFit: estimateVehicleWheelFitFromDoc(doc, inputSha256, extReason),
+      inputTriangles,
+      outputTriangles: inputTriangles,
+      texturesPreserved: true,
+      maxSurfaceDeviation: 0,
+      dracoCoverage: inputDracoCoverage,
+      reason: extReason,
+    };
+  }
   const [W, H, L] = boxSize(vehicleBox);
   if (!Number.isFinite(W) || Math.min(W, H, L) <= 1e-4) {
     return {
@@ -1497,10 +1651,13 @@ export async function separateVehicleWheelsZeroBlender(
   const components = buildConnectedComponents(refs, weldEps);
   const { clusters, reason } = findFourDiscreteWheelClusters(components, vehicleBox);
   if (!clusters) {
+    let fallbackReason: string | undefined;
+    let fallbackMetrics: SeparateVehicleWheelsResult["wheelMetrics"];
     if (reason && CYLINDRICAL_FALLBACK_TRIGGER_REASONS.has(reason)) {
       const cylindrical = await separateFusedOpenWheelsCylindrical(inputBuf, {
         wheelNodePrefix: "Wheel_",
         draco: wantDraco,
+        circularizeTireAspect: true,
         ...(options.requireDraco !== undefined ? { requireDraco: options.requireDraco } : {}),
         ...(options.bridgeDisconnectedAxles !== undefined
           ? { bridgeDisconnectedAxles: options.bridgeDisconnectedAxles }
@@ -1510,6 +1667,7 @@ export async function separateVehicleWheelsZeroBlender(
           ? { _dracoEncoderOverride: options._dracoEncoderOverride }
           : {}),
       });
+      if (cylindrical.wheelMetrics) fallbackMetrics = cylindrical.wheelMetrics;
       if (cylindrical.separated) {
         const cylReport = await inspectGlbBufferAsync(
           cylindrical.bytes,
@@ -1525,6 +1683,9 @@ export async function separateVehicleWheelsZeroBlender(
         if (intakeDetectedAllFour) {
           return cylindrical;
         }
+        fallbackReason = "cylindrical-intake-wheel-mismatch";
+      } else if (cylindrical.reason) {
+        fallbackReason = cylindrical.reason;
       }
     }
 
@@ -1532,19 +1693,22 @@ export async function separateVehicleWheelsZeroBlender(
       reason === "welded-single-component" || reason === "no-discrete-wheel-components"
         ? "fused-unseparable"
         : "rejected-geometry";
+    const combinedReason = reason && fallbackReason ? `${reason}:${fallbackReason}` : (reason ?? fallbackReason);
     return {
       status,
       separated: false,
       bytes: inputBuf,
       wheelNodes: [],
       wheelNodeIndices: [],
-      wheelFit: estimateVehicleWheelFitFromDoc(doc, inputSha256, reason ?? status),
+      wheelFit: estimateVehicleWheelFitFromDoc(doc, inputSha256, combinedReason ?? status),
+      ...(fallbackMetrics ? { wheelMetrics: fallbackMetrics } : {}),
       inputTriangles,
       outputTriangles: inputTriangles,
       texturesPreserved: true,
       maxSurfaceDeviation: 0,
       dracoCoverage: inputDracoCoverage,
-      ...(reason ? { reason } : {}),
+      ...(combinedReason ? { reason: combinedReason } : {}),
+      ...(fallbackReason ? { fallbackReason } : {}),
     };
   }
 
@@ -1727,23 +1891,32 @@ export async function separateVehicleWheelsZeroBlender(
   const maxAllowedDeviation = Math.max(0.004, Math.max(W, H, L) * 0.005);
 
   const expectedTriangles = inputTriangles + addedBridgeTriangles;
+  const outRawDoc = readGlbDocument(outBuf).doc;
+  const variantsPreserved = verifyPrimitiveVariantsPreserved(
+    inputRawDoc,
+    outRawDoc,
+    addedBridgeTriangles > 0 ? "Chassis_Axle_Bridges" : undefined,
+  );
   const fidelityOk =
     outReport.valid &&
     outReport.selfContained &&
     outReport.geometryVerified === true &&
     outReport.triangleCount === expectedTriangles &&
     texturesMatch &&
+    variantsPreserved &&
     maxSurfaceDeviation <= maxAllowedDeviation &&
     (!(options.requireDraco || (wantDraco && inputDracoCoverage.fullCoverage)) || outDraco.fullCoverage);
 
   if (!fidelityOk) {
     const failReason = !texturesMatch
       ? "texture-hash-mismatch"
-      : outReport.triangleCount !== expectedTriangles
-        ? "triangle-count-mismatch"
-        : maxSurfaceDeviation > maxAllowedDeviation
-          ? "surface-deviation-exceeded"
-          : "draco-or-verification-failed";
+      : !variantsPreserved
+        ? "primitive-extension-lost"
+        : outReport.triangleCount !== expectedTriangles
+          ? "triangle-count-mismatch"
+          : maxSurfaceDeviation > maxAllowedDeviation
+            ? "surface-deviation-exceeded"
+            : "draco-or-verification-failed";
     return {
       status: "rejected-geometry",
       separated: false,
@@ -2422,7 +2595,7 @@ export interface SeparateFusedOpenWheelsOptions {
 }
 
 export interface SeparateFusedOpenWheelsResult extends SeparateVehicleWheelsResult {
-  readonly wheelMetrics?: Readonly<Record<"FL" | "FR" | "RL" | "RR", WheelSpinEccentricityReport>>;
+  readonly wheelMetrics?: Readonly<Partial<Record<"FL" | "FR" | "RL" | "RR", WheelSpinEccentricityReport>>>;
 }
 
 interface DetectedOpenWheelCylinder {
@@ -2435,10 +2608,181 @@ interface DetectedOpenWheelCylinder {
   readonly outerAbsX: number;
 }
 
+function pointInTriangle2DWithInterp(
+  py: number,
+  pz: number,
+  y0: number,
+  z0: number,
+  y1: number,
+  z1: number,
+  y2: number,
+  z2: number,
+  lx0: number,
+  lx1: number,
+  lx2: number,
+): number | null {
+  const v0y = y1 - y0;
+  const v0z = z1 - z0;
+  const v1y = y2 - y0;
+  const v1z = z2 - z0;
+  const det = v0y * v1z - v0z * v1y;
+  if (Math.abs(det) < 1e-10) return null;
+  const invDet = 1 / det;
+  const dy = py - y0;
+  const dz = pz - z0;
+  const u = (dy * v1z - dz * v1y) * invDet;
+  if (u < -1e-6 || u > 1 + 1e-6) return null;
+  const v = (v0y * dz - v0z * dy) * invDet;
+  if (v < -1e-6 || u + v > 1 + 1e-6) return null;
+  const w = 1 - u - v;
+  return w * lx0 + u * lx1 + v * lx2;
+}
+
+function evaluateTriangleOuterClearance(params: {
+  refs: readonly SourcePrimitiveRef[];
+  vcx: number;
+  xSign: -1 | 1;
+  cy: number;
+  cz: number;
+  radius: number;
+  cleanInnerX: number;
+  outerAbsX: number;
+}): { occludedByShell: boolean; obstructedAnnulusSectors: number } {
+  const { refs, vcx, xSign, cy, cz, radius, cleanInnerX, outerAbsX } = params;
+  const annInner = radius * 1.08;
+  const annOuter = radius * 1.38;
+  const shellEps = Math.max(1e-3, radius * 0.01);
+
+  // 9 disk rays on the wheel face (center + 8 points at 0.65R) for outward shell occlusion detection.
+  const diskY = new Float64Array(9);
+  const diskZ = new Float64Array(9);
+  const diskOccluded = new Uint8Array(9);
+  diskY[0] = cy;
+  diskZ[0] = cz;
+  for (let k = 0; k < 8; k++) {
+    const ang = (k / 8) * Math.PI * 2;
+    diskY[k + 1] = cy + Math.sin(ang) * radius * 0.65;
+    diskZ[k + 1] = cz + Math.cos(ang) * radius * 0.65;
+  }
+
+  // 24 angles x 3 radii in the radial annulus [1.14R, 1.26R, 1.35R] grouped into 12 sectors.
+  const annSampleRadii = [radius * 1.14, radius * 1.26, radius * 1.35] as const;
+  const annY = new Float64Array(72);
+  const annZ = new Float64Array(72);
+  const annSec = new Uint8Array(72);
+  for (let a = 0; a < 24; a++) {
+    const ang = ((a + 0.5) / 24) * Math.PI * 2;
+    const s = Math.sin(ang);
+    const c = Math.cos(ang);
+    const sec = Math.floor(a / 2);
+    for (let ri = 0; ri < 3; ri++) {
+      const idx = a * 3 + ri;
+      annY[idx] = cy + s * annSampleRadii[ri]!;
+      annZ[idx] = cz + c * annSampleRadii[ri]!;
+      annSec[idx] = sec;
+    }
+  }
+  const annulusSectors = new Uint8Array(12);
+  const yLo = cy - annOuter;
+  const yHi = cy + annOuter;
+  const zLo = cz - annOuter;
+  const zHi = cz + annOuter;
+
+  const markEdgeAnnulus = (
+    lxA: number, yA: number, zA: number,
+    lxB: number, yB: number, zB: number,
+  ) => {
+    for (let s = 0; s <= 4; s++) {
+      const t = s * 0.25;
+      const lx = lxA + (lxB - lxA) * t;
+      if (lx < cleanInnerX) continue;
+      const dy = yA + (yB - yA) * t - cy;
+      const dz = zA + (zB - zA) * t - cz;
+      const r = Math.hypot(dy, dz);
+      if (r <= annInner || r >= annOuter) continue;
+      let ang = Math.atan2(dy, dz);
+      if (ang < 0) ang += Math.PI * 2;
+      annulusSectors[Math.min(11, Math.floor((ang / (Math.PI * 2)) * 12))] = 1;
+    }
+  };
+
+  for (const ref of refs) {
+    const wp = ref.worldPositions;
+    const indices = ref.indices;
+    for (let t = 0; t < ref.triCount; t++) {
+      const i0 = indices[t * 3]!;
+      const i1 = indices[t * 3 + 1]!;
+      const i2 = indices[t * 3 + 2]!;
+      const lx0 = (wp[i0 * 3]! - vcx) * xSign;
+      const lx1 = (wp[i1 * 3]! - vcx) * xSign;
+      const lx2 = (wp[i2 * 3]! - vcx) * xSign;
+      const maxLX = Math.max(lx0, lx1, lx2);
+      if (maxLX < cleanInnerX) continue;
+
+      const y0 = wp[i0 * 3 + 1]!, z0 = wp[i0 * 3 + 2]!;
+      const y1 = wp[i1 * 3 + 1]!, z1 = wp[i1 * 3 + 2]!;
+      const y2 = wp[i2 * 3 + 1]!, z2 = wp[i2 * 3 + 2]!;
+      const triMinY = Math.min(y0, y1, y2);
+      const triMaxY = Math.max(y0, y1, y2);
+      if (triMaxY < yLo || triMinY > yHi) continue;
+      const triMinZ = Math.min(z0, z1, z2);
+      const triMaxZ = Math.max(z0, z1, z2);
+      if (triMaxZ < zLo || triMinZ > zHi) continue;
+
+      const det2D = (y1 - y0) * (z2 - z0) - (z1 - z0) * (y2 - y0);
+      if (Math.abs(det2D) < 1e-8) {
+        // Edge-on triangle (e.g. horizontal fender roof directly above tire): sample its edges.
+        markEdgeAnnulus(lx0, y0, z0, lx1, y1, z1);
+        markEdgeAnnulus(lx1, y1, z1, lx2, y2, z2);
+        markEdgeAnnulus(lx2, y2, z2, lx0, y0, z0);
+        continue;
+      }
+
+      // 1. Outward shell occlusion check: any triangle lying strictly outside outerAbsX covering wheel disk.
+      if (maxLX > outerAbsX + shellEps) {
+        for (let k = 0; k < 9; k++) {
+          if (diskOccluded[k]) continue;
+          const sy = diskY[k]!;
+          const sz = diskZ[k]!;
+          if (sy < triMinY || sy > triMaxY || sz < triMinZ || sz > triMaxZ) continue;
+          const hitLX = pointInTriangle2DWithInterp(sy, sz, y0, z0, y1, z1, y2, z2, lx0, lx1, lx2);
+          if (hitLX !== null && hitLX > outerAbsX + shellEps) {
+            diskOccluded[k] = 1;
+          }
+        }
+      }
+
+      // 2. Triangle-surface annulus coverage check: any triangle spanning through the outer tire's
+      //    lateral band [cleanInnerX, +inf) at annulus radii [1.14R..1.35R].
+      for (let idx = 0; idx < 72; idx++) {
+        const sec = annSec[idx]!;
+        if (annulusSectors[sec]) continue;
+        const sy = annY[idx]!;
+        const sz = annZ[idx]!;
+        if (sy < triMinY || sy > triMaxY || sz < triMinZ || sz > triMaxZ) continue;
+        const hitLX = pointInTriangle2DWithInterp(sy, sz, y0, z0, y1, z1, y2, z2, lx0, lx1, lx2);
+        if (hitLX !== null && hitLX >= cleanInnerX) {
+          annulusSectors[sec] = 1;
+        }
+      }
+    }
+  }
+
+  let occludedCount = 0;
+  for (let k = 0; k < 9; k++) occludedCount += diskOccluded[k]!;
+  let obstructedAnnulusSectors = 0;
+  for (let s = 0; s < 12; s++) obstructedAnnulusSectors += annulusSectors[s]!;
+  return {
+    occludedByShell: occludedCount >= 2,
+    obstructedAnnulusSectors,
+  };
+}
+
 function detectFourOpenWheelCylinders(
   refs: readonly SourcePrimitiveRef[],
   vehicleBox: Aabb3,
   overrides?: { front?: number; rear?: number },
+  signal?: AbortSignal,
 ): { cylinders: Record<"FL" | "FR" | "RL" | "RR", DetectedOpenWheelCylinder> | null; reason?: string } {
   const [W, H, L] = boxSize(vehicleBox);
   const [vcx, , vcz] = boxCenter(vehicleBox);
@@ -2593,8 +2937,27 @@ function detectFourOpenWheelCylinders(
       return { cylinders: null, reason: `outer-circle-fit-failed-${slot}` };
     }
 
-    // Anti-cookie-cutter gate 2: outer tire tread band must be surrounded by open air in the
-    // immediate radial annulus (1.08R..1.38R), not embedded in a continuous wall or closed fender.
+    // Anti-cookie-cutter gate 2: outer tire tread band must be visible from outside (no enclosing
+    // shell) and surrounded by open air in the immediate radial annulus (1.08R..1.38R), evaluated
+    // against ACTUAL TRIANGLE SURFACES (not just sparse vertices!) plus raw vertices.
+    signal?.throwIfAborted();
+    const triClearance = evaluateTriangleOuterClearance({
+      refs,
+      vcx,
+      xSign,
+      cy: fit.cy,
+      cz: fit.cz,
+      radius: fit.radius,
+      cleanInnerX,
+      outerAbsX: maxAbsX,
+    });
+    if (triClearance.occludedByShell) {
+      return { cylinders: null, reason: `outer-wheel-occluded-by-shell-${slot}` };
+    }
+    if (triClearance.obstructedAnnulusSectors >= 3) {
+      return { cylinders: null, reason: `outer-wheel-annulus-obstructed-${slot}` };
+    }
+
     const annulusSectors = new Uint8Array(12);
     const annInner = fit.radius * 1.08;
     const annOuter = fit.radius * 1.38;
@@ -2641,22 +3004,32 @@ function detectFourOpenWheelCylinders(
         }
         probeSlices.push({ xLo, xHi, nIn, maxR });
       }
-      // Locate peak inner tread density inside the tire width, then walk inward until the sidewall ends.
+      // Locate peak inner tread density inside the tire width, then walk inward until the inner
+      // sidewall ends (allowing empty middle-tread spans on sparse flat-tread tires while stopping
+      // cleanly once inside the narrow axle-only neck or maximum tire width).
       let peakN = 0;
       for (const ps of probeSlices) {
         if (ps.xLo >= cleanInnerX - fineWindow && ps.nIn > peakN) peakN = ps.nIn;
       }
+      const minTireSliceCount = Math.max(8, Math.floor(peakN * 0.08));
+      const maxTireWidth = Math.min(W * 0.36, fit.radius * 1.45);
       innerAbsX = cleanInnerX;
+      let axleNeckStreak = 0;
       for (const ps of probeSlices) {
         if (ps.xHi > cleanInnerX + fineStep) continue;
-        // Stop right before the narrow axle shaft (maxR < 0.68 * R) or sharp drop in tire sidewall vertices.
-        if (ps.maxR < fit.radius * 0.68 || ps.nIn < Math.max(12, peakN * 0.14)) {
-          break;
+        if (maxAbsX - ps.xLo > maxTireWidth) break;
+        if (ps.nIn >= minTireSliceCount && ps.maxR >= fit.radius * 0.68) {
+          innerAbsX = ps.xLo;
+          axleNeckStreak = 0;
+          continue;
         }
-        // Stop if the tire width has already exceeded 1.35 * radius (prevents marching into chassis core).
-        if (maxAbsX - ps.xLo > fit.radius * 1.35) break;
-        innerAbsX = ps.xLo;
+        if (ps.nIn >= 4 && ps.maxR < fit.radius * 0.68) {
+          axleNeckStreak += 1;
+          if (axleNeckStreak >= 2) break;
+        }
       }
+      // Step slightly past the innermost sidewall ring so sidewall triangle centroids stay inside the wheel.
+      innerAbsX = Math.max(W * 0.18, innerAbsX - Math.min(0.006, fit.radius * 0.02));
     }
 
     const tireDiam = 2 * fit.radius;
@@ -2814,7 +3187,26 @@ export async function separateFusedOpenWheelsCylindrical(
     };
   }
 
+  const inputRawDoc = readGlbDocument(inputBuf).doc;
   const { refs, vehicleBox } = collectScenePrimitives(scene);
+  const unsupportedPrimExt = findUnsupportedPrimitiveExtension(inputRawDoc, refs);
+  if (unsupportedPrimExt) {
+    const extReason = `unsupported-primitive-extension:${unsupportedPrimExt}`;
+    return {
+      status: "rejected-geometry",
+      separated: false,
+      bytes: inputBuf,
+      wheelNodes: [],
+      wheelNodeIndices: [],
+      wheelFit: estimateVehicleWheelFitFromDoc(doc, inputSha256, extReason),
+      inputTriangles,
+      outputTriangles: inputTriangles,
+      texturesPreserved: true,
+      maxSurfaceDeviation: 0,
+      dracoCoverage: inputDracoCoverage,
+      reason: extReason,
+    };
+  }
   const [W, H, L] = boxSize(vehicleBox);
   if (!Number.isFinite(W) || Math.min(W, H, L) <= 1e-4) {
     return {
@@ -2837,6 +3229,7 @@ export async function separateFusedOpenWheelsCylindrical(
     refs,
     vehicleBox,
     options.innerAbsXOverrides,
+    options.signal,
   );
   if (!cylinders) {
     return {
@@ -2948,6 +3341,160 @@ export async function separateFusedOpenWheelsCylindrical(
     }
   }
 
+  // Per-wheel connected-component debris pruning: keep the primary tire component (plus any strictly
+  // concentric interior rim/hub sub-components within r <= 0.80R) and return disconnected peripheral
+  // bumper/fender/exhaust fragments back to the chassis bucket.
+  options.signal?.throwIfAborted();
+  for (const slot of slots) {
+    const cyl = cylinders[slot];
+    const slotMap = perSlotRefTris[slot];
+    const allSlotTris: Array<{ refId: number; triIndex: number }> = [];
+    for (const [refId, tris] of slotMap) {
+      for (const triIndex of tris) allSlotTris.push({ refId, triIndex });
+    }
+    if (allSlotTris.length < 12) continue;
+
+    const pruneEps = Math.max(1e-5, cyl.radius * 5e-4);
+    const invPruneEps = 1 / pruneEps;
+    const cellToId = new Map<string, number>();
+    const cellX: number[] = [];
+    const cellY: number[] = [];
+    const cellZ: number[] = [];
+    const triCells = new Int32Array(allSlotTris.length * 3);
+
+    for (let ti = 0; ti < allSlotTris.length; ti++) {
+      const { refId, triIndex } = allSlotTris[ti]!;
+      const ref = refs[refId]!;
+      const wp = ref.worldPositions;
+      const idx = ref.indices;
+      for (let k = 0; k < 3; k++) {
+        const vi = idx[triIndex * 3 + k]!;
+        const x = wp[vi * 3]!;
+        const y = wp[vi * 3 + 1]!;
+        const z = wp[vi * 3 + 2]!;
+        const key = `${Math.round(x * invPruneEps)},${Math.round(y * invPruneEps)},${Math.round(z * invPruneEps)}`;
+        let cid = cellToId.get(key);
+        if (cid === undefined) {
+          cid = cellX.length;
+          cellToId.set(key, cid);
+          cellX.push(x);
+          cellY.push(y);
+          cellZ.push(z);
+        }
+        triCells[ti * 3 + k] = cid;
+      }
+    }
+
+    const uf = new UnionFind(cellX.length);
+    for (let ti = 0; ti < allSlotTris.length; ti++) {
+      const c0 = triCells[ti * 3]!;
+      const c1 = triCells[ti * 3 + 1]!;
+      const c2 = triCells[ti * 3 + 2]!;
+      uf.union(c0, c1);
+      uf.union(c1, c2);
+    }
+
+    const compStats = new Map<
+      number,
+      { count: number; maxR: number; minLX: number; minY: number; maxY: number; minZ: number; maxZ: number }
+    >();
+    for (let ti = 0; ti < allSlotTris.length; ti++) {
+      const root = uf.find(triCells[ti * 3]!);
+      let st = compStats.get(root);
+      if (!st) {
+        st = { count: 0, maxR: 0, minLX: Infinity, minY: Infinity, maxY: -Infinity, minZ: Infinity, maxZ: -Infinity };
+        compStats.set(root, st);
+      }
+      st.count += 1;
+      for (let k = 0; k < 3; k++) {
+        const cid = triCells[ti * 3 + k]!;
+        const lx = (cellX[cid]! - vcx) * cyl.xSign;
+        const y = cellY[cid]!;
+        const z = cellZ[cid]!;
+        const r = Math.hypot(y - cyl.cy, z - cyl.cz);
+        if (r > st.maxR) st.maxR = r;
+        if (lx < st.minLX) st.minLX = lx;
+        if (y < st.minY) st.minY = y;
+        if (y > st.maxY) st.maxY = y;
+        if (z < st.minZ) st.minZ = z;
+        if (z > st.maxZ) st.maxZ = z;
+      }
+    }
+
+    if (compStats.size > 1) {
+      let primaryRoot = -1;
+      let primaryCount = -1;
+      for (const [root, st] of compStats) {
+        if (st.count > primaryCount) {
+          primaryCount = st.count;
+          primaryRoot = root;
+        }
+      }
+      const keepRoots = new Set<number>([primaryRoot]);
+      const minInteriorLX = cyl.innerAbsX - Math.min(0.02, cyl.radius * 0.08);
+      for (const [root, st] of compStats) {
+        if (root === primaryRoot) continue;
+        const cCy = 0.5 * (st.minY + st.maxY);
+        const cCz = 0.5 * (st.minZ + st.maxZ);
+        if (
+          st.maxR <= cyl.radius * 0.80 &&
+          st.minLX >= minInteriorLX &&
+          Math.hypot(cCy - cyl.cy, cCz - cyl.cz) <= cyl.radius * 0.25
+        ) {
+          keepRoots.add(root);
+        }
+      }
+
+      if (keepRoots.size < compStats.size) {
+        const nextSlotMap = new Map<number, number[]>();
+        const nextPts: number[] = [];
+        const nextBox = emptyBox();
+        let nextTriCount = 0;
+        for (let ti = 0; ti < allSlotTris.length; ti++) {
+          const { refId, triIndex } = allSlotTris[ti]!;
+          const ref = refs[refId]!;
+          const wp = ref.worldPositions;
+          const idx = ref.indices;
+          const i0 = idx[triIndex * 3]!;
+          const i1 = idx[triIndex * 3 + 1]!;
+          const i2 = idx[triIndex * 3 + 2]!;
+          const x0 = wp[i0 * 3]!, y0 = wp[i0 * 3 + 1]!, z0 = wp[i0 * 3 + 2]!;
+          const x1 = wp[i1 * 3]!, y1 = wp[i1 * 3 + 1]!, z1 = wp[i1 * 3 + 2]!;
+          const x2 = wp[i2 * 3]!, y2 = wp[i2 * 3 + 1]!, z2 = wp[i2 * 3 + 2]!;
+          const root = uf.find(triCells[ti * 3]!);
+          if (keepRoots.has(root)) {
+            let arr = nextSlotMap.get(refId);
+            if (!arr) {
+              arr = [];
+              nextSlotMap.set(refId, arr);
+            }
+            arr.push(triIndex);
+            nextTriCount += 1;
+            expandBox(nextBox, x0, y0, z0);
+            expandBox(nextBox, x1, y1, z1);
+            expandBox(nextBox, x2, y2, z2);
+            nextPts.push(x0, y0, z0, x1, y1, z1, x2, y2, z2);
+          } else {
+            let bodyArr = perRefBodyTris.get(refId);
+            if (!bodyArr) {
+              bodyArr = [];
+              perRefBodyTris.set(refId, bodyArr);
+            }
+            bodyArr.push(triIndex);
+            bodyTriCount += 1;
+            expandBox(chassisBox, x0, y0, z0);
+            expandBox(chassisBox, x1, y1, z1);
+            expandBox(chassisBox, x2, y2, z2);
+          }
+        }
+        perSlotRefTris[slot] = nextSlotMap;
+        perSlotPts[slot] = nextPts;
+        perSlotBox[slot] = nextBox;
+        perSlotTriCount[slot] = nextTriCount;
+      }
+    }
+  }
+
   // Remaining chassis must be non-empty, non-degenerate, and span across the vehicle centerline.
   const [chW, chH, chL] = boxSize(chassisBox);
   if (
@@ -2973,6 +3520,117 @@ export async function separateFusedOpenWheelsCylindrical(
     };
   }
 
+  // Post-bucketing narrow-axle weld-seam gate: verify EVERY vertex shared between the remaining
+  // chassis and any wheel bucket lies strictly within the inner narrow axle/hub neck (never on
+  // the outer tire tread, sidewall perimeter, or outer face — prevents tearing stationary fenders!).
+  options.signal?.throwIfAborted();
+  const seamEps = Math.max(1e-4, Math.min(W, H, L) * 5e-4);
+  const invSeamEps = 1 / seamEps;
+  const seamEpsSq = seamEps * seamEps;
+  const minWheelInnerX = Math.min(
+    cylinders.FL.innerAbsX,
+    cylinders.FR.innerAbsX,
+    cylinders.RL.innerAbsX,
+    cylinders.RR.innerAbsX,
+  );
+  const bodyVertKeysByRef = new Map<number, Set<number>>();
+  const bodySeamGrid = new Map<string, number[]>();
+  for (const [refId, tris] of perRefBodyTris) {
+    const ref = refs[refId]!;
+    const wp = ref.worldPositions;
+    const idx = ref.indices;
+    const seenVerts = new Set<number>();
+    bodyVertKeysByRef.set(refId, seenVerts);
+    for (let ti = 0; ti < tris.length; ti++) {
+      const t = tris[ti]!;
+      for (let k = 0; k < 3; k++) {
+        const vi = idx[t * 3 + k]!;
+        if (seenVerts.has(vi)) continue;
+        seenVerts.add(vi);
+        const wx = wp[vi * 3]!;
+        if (Math.abs(wx - vcx) < minWheelInnerX - seamEps * 2) continue;
+        const wy = wp[vi * 3 + 1]!;
+        const wz = wp[vi * 3 + 2]!;
+        const cellKey = `${Math.round(wx * invSeamEps)},${Math.round(wy * invSeamEps)},${Math.round(wz * invSeamEps)}`;
+        let bucket = bodySeamGrid.get(cellKey);
+        if (!bucket) {
+          bucket = [];
+          bodySeamGrid.set(cellKey, bucket);
+        }
+        bucket.push(wx, wy, wz);
+      }
+    }
+  }
+
+  const isSharedWithBody = (refId: number, vi: number, wx: number, wy: number, wz: number): boolean => {
+    if (bodyVertKeysByRef.get(refId)?.has(vi)) return true;
+    const ix = Math.round(wx * invSeamEps);
+    const iy = Math.round(wy * invSeamEps);
+    const iz = Math.round(wz * invSeamEps);
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dy = -1; dy <= 1; dy++) {
+        for (let dz = -1; dz <= 1; dz++) {
+          const bucket = bodySeamGrid.get(`${ix + dx},${iy + dy},${iz + dz}`);
+          if (!bucket) continue;
+          for (let j = 0; j < bucket.length; j += 3) {
+            const ddx = wx - bucket[j]!;
+            const ddy = wy - bucket[j + 1]!;
+            const ddz = wz - bucket[j + 2]!;
+            if (ddx * ddx + ddy * ddy + ddz * ddz <= seamEpsSq) return true;
+          }
+        }
+      }
+    }
+    return false;
+  };
+
+  for (const slot of slots) {
+    const cyl = cylinders[slot];
+    const box = perSlotBox[slot];
+    if (!Number.isFinite(box.min[0])) continue;
+    const wheelWidth = Math.max(1e-4, cyl.outerAbsX - cyl.innerAbsX);
+
+    for (const [refId, tris] of perSlotRefTris[slot]) {
+      const ref = refs[refId]!;
+      const wp = ref.worldPositions;
+      const idx = ref.indices;
+      const checkedVerts = new Set<number>();
+      for (let ti = 0; ti < tris.length; ti++) {
+        const t = tris[ti]!;
+        for (let k = 0; k < 3; k++) {
+          const vi = idx[t * 3 + k]!;
+          if (checkedVerts.has(vi)) continue;
+          checkedVerts.add(vi);
+          const wx = wp[vi * 3]!;
+          const wy = wp[vi * 3 + 1]!;
+          const wz = wp[vi * 3 + 2]!;
+          if (!isSharedWithBody(refId, vi, wx, wy, wz)) continue;
+          const rRatio = Math.hypot(wy - cyl.cy, wz - cyl.cz) / Math.max(cyl.radius, 1e-5);
+          const xFrac = ((wx - vcx) * cyl.xSign - cyl.innerAbsX) / wheelWidth;
+          const validAxleSeam =
+            (rRatio <= 0.35 && xFrac <= 0.65) ||
+            (rRatio <= 0.58 && xFrac <= 0.45);
+          if (!validAxleSeam) {
+            return {
+              status: "rejected-geometry",
+              separated: false,
+              bytes: inputBuf,
+              wheelNodes: [],
+              wheelNodeIndices: [],
+              wheelFit: estimateVehicleWheelFitFromDoc(doc, inputSha256, `non-axle-wheel-weld-seam-${slot}`),
+              inputTriangles,
+              outputTriangles: inputTriangles,
+              texturesPreserved: true,
+              maxSurfaceDeviation: 0,
+              dracoCoverage: inputDracoCoverage,
+              reason: `non-axle-wheel-weld-seam-${slot}`,
+            };
+          }
+        }
+      }
+    }
+  }
+
   // Compute exact wheel pivots (lateral X center + fitted outer-tire circle YZ center) and verify invariants!
   const maxAspectDelta = options.maxAspectDelta ?? 0.05;
   const maxCenterOffset = options.maxCenterOffsetMeters ?? 0.005;
@@ -2984,10 +3642,7 @@ export async function separateFusedOpenWheelsCylindrical(
     RL: [1, 1],
     RR: [1, 1],
   };
-  const wheelMetrics: Record<"FL" | "FR" | "RL" | "RR", WheelSpinEccentricityReport> = {} as Record<
-    "FL" | "FR" | "RL" | "RR",
-    WheelSpinEccentricityReport
-  >;
+  const wheelMetrics: Partial<Record<"FL" | "FR" | "RL" | "RR", WheelSpinEccentricityReport>> = {};
 
   for (const slot of slots) {
     const pts = perSlotPts[slot];
@@ -3059,7 +3714,26 @@ export async function separateFusedOpenWheelsCylindrical(
     ];
     let evalPts = pts;
     const rawAspectDelta = finalFit.spanY > 1e-6 ? Math.abs(finalFit.spanY - finalFit.spanZ) / finalFit.spanY : 1;
-    if (options.circularizeTireAspect && rawAspectDelta > 0.004 && rawAspectDelta <= 0.06) {
+    const rawCirc = evaluateCircularity(pts, pivot, boxSize(box));
+    if (!rawCirc.valid || rawAspectDelta >= maxAspectDelta) {
+      wheelMetrics[slot] = measureWheelSpinEccentricity(pts, pivot);
+      return {
+        status: "rejected-geometry",
+        separated: false,
+        bytes: inputBuf,
+        wheelNodes: [],
+        wheelNodeIndices: [],
+        wheelFit: estimateVehicleWheelFitFromDoc(doc, inputSha256, `wheel-eccentricity-failed-${slot}`),
+        inputTriangles,
+        outputTriangles: inputTriangles,
+        texturesPreserved: true,
+        maxSurfaceDeviation: 0,
+        dracoCoverage: inputDracoCoverage,
+        wheelMetrics,
+        reason: `wheel-eccentricity-failed-${slot}`,
+      };
+    }
+    if (options.circularizeTireAspect && rawAspectDelta > 0.004 && rawAspectDelta < maxAspectDelta) {
       const sy = Math.sqrt(finalFit.spanZ / finalFit.spanY);
       const sz = Math.sqrt(finalFit.spanY / finalFit.spanZ);
       wheelAspectScales[slot] = [sy, sz];
@@ -3210,8 +3884,15 @@ export async function separateFusedOpenWheelsCylindrical(
       min: [box.min[0], Number.isFinite(wheelMinY) ? wheelMinY : box.min[1], Number.isFinite(wheelMinZ) ? wheelMinZ : box.min[2]],
       max: [box.max[0], Number.isFinite(wheelMaxY) ? wheelMaxY : box.max[1], Number.isFinite(wheelMaxZ) ? wheelMaxZ : box.max[2]],
     };
+    const didCircularize = Math.abs(scaleY - 1) > 1e-5 || Math.abs(scaleZ - 1) > 1e-5;
     if (options.groundWheelsFlush && Math.abs(shiftedBox.min[1] - vehicleBox.min[1]) > 0.0005) {
       const dy = shiftedBox.min[1] - vehicleBox.min[1];
+      ty -= dy;
+      shiftedBox.min[1] -= dy;
+      shiftedBox.max[1] -= dy;
+    } else if (didCircularize && Math.abs(shiftedBox.min[1] - box.min[1]) > 0.0001) {
+      // Preserve each circularized tire's original bottom ground-contact height so vehicle minY stays conserved.
+      const dy = shiftedBox.min[1] - box.min[1];
       ty -= dy;
       shiftedBox.min[1] -= dy;
       shiftedBox.max[1] -= dy;
@@ -3298,23 +3979,32 @@ export async function separateFusedOpenWheelsCylindrical(
     : Math.max(0.004, Math.max(W, H, L) * 0.005);
 
   const expectedTriangles = inputTriangles + addedBridgeTriangles;
+  const outRawDoc = readGlbDocument(outBuf).doc;
+  const variantsPreserved = verifyPrimitiveVariantsPreserved(
+    inputRawDoc,
+    outRawDoc,
+    addedBridgeTriangles > 0 ? "Chassis_Axle_Bridges" : undefined,
+  );
   const fidelityOk =
     outReport.valid &&
     outReport.selfContained &&
     outReport.geometryVerified === true &&
     outReport.triangleCount === expectedTriangles &&
     texturesMatch &&
+    variantsPreserved &&
     maxSurfaceDeviation <= maxAllowedDeviation &&
     (!(options.requireDraco || (wantDraco && inputDracoCoverage.fullCoverage)) || outDraco.fullCoverage);
 
   if (!fidelityOk) {
     const failReason = !texturesMatch
       ? "texture-hash-mismatch"
-      : outReport.triangleCount !== expectedTriangles
-        ? "triangle-count-mismatch"
-        : maxSurfaceDeviation > maxAllowedDeviation
-          ? "surface-deviation-exceeded"
-          : "draco-or-verification-failed";
+      : !variantsPreserved
+        ? "primitive-extension-lost"
+        : outReport.triangleCount !== expectedTriangles
+          ? "triangle-count-mismatch"
+          : maxSurfaceDeviation > maxAllowedDeviation
+            ? "surface-deviation-exceeded"
+            : "draco-or-verification-failed";
     return {
       status: "rejected-geometry",
       separated: false,

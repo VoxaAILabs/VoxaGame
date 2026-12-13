@@ -515,11 +515,11 @@ export async function buildFusedOpenWheelVehicleGlb(opts: {
   pushPart(() => pushBoxPart(acc, 0, 0.88, 0.24, 0.48, 0.28, 0.68, [0.16, 0.18, 0.22, 1], 2, 2));
   pushPart(() => pushBoxPart(acc, -0.52, 0.36, 0.03, 0.24, 0.40, 0.94, [0.85, 0.14, 0.12, 1], 2, 4));
   pushPart(() => pushBoxPart(acc, 0.52, 0.36, 0.03, 0.24, 0.40, 0.94, [0.85, 0.14, 0.12, 1], 2, 4));
-  // Physical through-axles connecting chassis core straight into all four wheel hubs.
+  // Physical through-axles connecting chassis core straight into all four wheel inner hubs.
   const frontAxleStart = acc.positions.length / 3;
-  pushPart(() => pushCylinderXPart(acc, -0.72, 0.72, 0.31, -0.82, 0.05, 16, 4));
+  pushPart(() => pushCylinderXPart(acc, -0.66, 0.66, 0.31, -0.82, 0.05, 16, 4));
   const rearAxleStart = acc.positions.length / 3;
-  pushPart(() => pushCylinderXPart(acc, -0.78, 0.78, 0.33, 0.88, 0.05, 16, 4));
+  pushPart(() => pushCylinderXPart(acc, -0.72, 0.72, 0.33, 0.88, 0.05, 16, 4));
   // Four protruding open cylindrical wheels (FL, FR, RL, RR).
   const flStart = acc.positions.length / 3;
   pushPart(() => pushRoundedTireMesh(acc, -0.72, 0.31, -0.82, 0.31, 0.32, 32));
@@ -531,13 +531,14 @@ export async function buildFusedOpenWheelVehicleGlb(opts: {
   pushPart(() => pushRoundedTireMesh(acc, 0.79, 0.33, 0.88, 0.33, 0.34, 32));
 
   // Fuse chassis, sidepods, axles, and all four wheels into ONE connected topological component
-  // via tiny local inner-hub weld bridges (strictly inside the chassis/axle junction, never outside tires).
+  // via tiny local inner-hub weld bridges (strictly on the inner wheel bead/axle neck, r<=0.52R, xFrac<=0.35).
   for (let i = 1; i < 6; i++) {
     acc.indices.push(0, partStarts[i]!, 1);
   }
-  acc.indices.push(frontAxleStart, flStart, frontAxleStart + 1);
+  // profile[7] is the +X inner bead for left wheels; profile[0] is the -X inner bead for right wheels.
+  acc.indices.push(frontAxleStart, flStart + 7, frontAxleStart + 1);
   acc.indices.push(frontAxleStart + 4 * 16, frStart, frontAxleStart + 4 * 16 + 1);
-  acc.indices.push(rearAxleStart, rlStart, rearAxleStart + 1);
+  acc.indices.push(rearAxleStart, rlStart + 7, rearAxleStart + 1);
   acc.indices.push(rearAxleStart + 4 * 16, rrStart, rearAxleStart + 4 * 16 + 1);
 
   const prim = addAccumulatorPrimitive(doc, acc, mat, {

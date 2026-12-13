@@ -1,5 +1,5 @@
 import { Document, NodeIO } from "@gltf-transform/core";
-import { KHRDracoMeshCompression } from "@gltf-transform/extensions";
+import { KHRDracoMeshCompression, KHRMaterialsVariants, type MappingList } from "@gltf-transform/extensions";
 import { sha256Hex } from "@pressmake/protocol/node";
 import { describe, expect, it } from "vitest";
 import { inspectGlbBufferAsync, readGlbDocument, visitGltfPositionBounds } from "./glb.js";
@@ -526,7 +526,8 @@ describe("Zero-Blender discrete connected-component four-wheel vehicle separatio
     expect(sep.wheelMetrics).toBeDefined();
 
     for (const slot of ["FL", "FR", "RL", "RR"] as const) {
-      const m = sep.wheelMetrics![slot];
+      const m = sep.wheelMetrics![slot]!;
+      expect(m).toBeDefined();
       expect(m.aspectDelta).toBeLessThanOrEqual(0.05);
       expect(m.centerOffsetY).toBeLessThan(0.005);
       expect(m.centerOffsetZ).toBeLessThan(0.005);
@@ -777,13 +778,13 @@ describe("Zero-Blender discrete connected-component four-wheel vehicle separatio
     });
     // 3. Closed-body car with flush wheelhouses (no open wheels)
     const closedBody = await buildFusedWeldedVehicleGlb();
-    // 4. Asymmetric open-wheel contraption (FR shifted far forward & oversized)
+    // 4. Asymmetric open-wheel contraption (FR shifted far forward in Z within front quadrant)
     const asymmetric = await buildMeshGlb("Asymmetric", (addBox, addCylX, _addCylY, weldAll) => {
       addBox(-0.42, 0.14, -1.45, 0.42, 0.98, 1.45, 6);
       addCylX(-0.72, 0.72, 0.31, -0.82, 0.05, 16, 4);
       addCylX(-0.78, 0.78, 0.33, 0.88, 0.05, 16, 4);
       addCylX(-0.88, -0.56, 0.31, -0.82, 0.31, 32, 6); // FL
-      addCylX(0.56, 0.88, 0.31, -0.30, 0.31, 32, 6);   // FR wildly asymmetric in Z
+      addCylX(0.56, 0.88, 0.31, -0.55, 0.31, 32, 6);   // FR wildly asymmetric in Z
       addCylX(-0.96, -0.62, 0.33, 0.88, 0.33, 32, 6);  // RL
       addCylX(0.62, 0.96, 0.33, 0.88, 0.33, 32, 6);    // RR
       weldAll();
@@ -816,17 +817,17 @@ describe("Zero-Blender discrete connected-component four-wheel vehicle separatio
       weldAll();
     });
 
-    const negativeCases: ReadonlyArray<[string, Buffer]> = [
-      ["solid-subdivided-cube", solidCube],
-      ["solid-brick", solidBrick],
-      ["closed-body-welded-car", closedBody],
-      ["asymmetric-wheels", asymmetric],
-      ["missing-one-wheel", missingOneWheel],
-      ["wheels-only-empty-chassis", wheelsOnlyNoChassis],
-      ["static-humanoid-prop", staticHumanoid],
+    const negativeCases: ReadonlyArray<[string, Buffer, RegExp]> = [
+      ["solid-subdivided-cube", solidCube, /non-circular|outer-wheel-annulus-obstructed|wheel-dimensions/],
+      ["solid-brick", solidBrick, /non-circular|outer-wheel-annulus-obstructed/],
+      ["closed-body-welded-car", closedBody, /non-circular|outer-wheel-annulus-obstructed|outer-wheel-occluded/],
+      ["asymmetric-wheels", asymmetric, /front-axle-z-asymmetry|rear-axle-z-asymmetry|lateral-track-asymmetry|wheelbase/],
+      ["missing-one-wheel", missingOneWheel, /missing-outer-wheel|non-circular|lateral-track-asymmetry/],
+      ["wheels-only-empty-chassis", wheelsOnlyNoChassis, /empty-or-degenerate-chassis|non-circular/],
+      ["static-humanoid-prop", staticHumanoid, /missing-outer-wheel|non-circular|wheel-dimensions|wheelbase/],
     ];
 
-    for (const [label, bytes] of negativeCases) {
+    for (const [label, bytes, expectedReasonPattern] of negativeCases) {
       const res = await separateVehicleWheelsZeroBlender(bytes, { draco: true });
       expect(res.separated, `Expected ${label} to fail-closed`).toBe(false);
       expect(["fused-unseparable", "rejected-geometry"], `Unexpected status for ${label}`).toContain(res.status);
@@ -834,6 +835,358 @@ describe("Zero-Blender discrete connected-component four-wheel vehicle separatio
       expect(res.wheelNodeIndices, `Expected empty wheelNodeIndices for ${label}`).toEqual([]);
       expect(res.wheelFit.articulated, `Expected non-articulated wheelFit for ${label}`).toBe(false);
       expect(res.bytes.equals(bytes), `Expected untouched original bytes for ${label}`).toBe(true);
+      expect(res.fallbackReason ?? res.reason ?? "", `Expected specific gate reason for ${label}`).toMatch(expectedReasonPattern);
     }
+  }, 30_000);
+
+  it("rejects sparse 12-triangle enclosing shells and outer-tread welded stationary fenders with exact diagnostic codes (P1-1)", async () => {
+    const { io, dracoEncoder } = await createConfiguredNodeIO(true);
+
+    const encodeDraco = async (doc: Document): Promise<Buffer> => {
+      const scope = scopeDracoEncoder(dracoEncoder as object);
+      io.registerDependencies({ "draco3d.encoder": scope.binding });
+      try {
+        const { draco } = await import("@gltf-transform/functions");
+        await doc.transform(draco({ quantizePosition: 16, quantizeNormal: 12, quantizeTexcoord: 16, quantizeGeneric: 16 }));
+        return Buffer.from(await io.writeBinary(doc));
+      } finally {
+        scope.release();
+      }
+    };
+
+    // Repro 1: 12-triangle sparse enclosing box (X +/-0.98, Y -0.01..1.06, Z +/-1.50) welded to kart chassis.
+    const baseKart = await buildFusedOpenWheelVehicleGlb({ draco: false, includeTextures: true });
+    const shellDoc = await io.readBinary(baseKart);
+    const shellPrim = shellDoc.getRoot().listMeshes()[0]!.listPrimitives()[0]!;
+    const appendGeometry = (
+      prim: typeof shellPrim,
+      extraVerts: readonly [number, number, number][],
+      extraTris: readonly [number, number, number][],
+    ) => {
+      const posAcc = prim.getAttribute("POSITION")!;
+      const normAcc = prim.getAttribute("NORMAL")!;
+      const uvAcc = prim.getAttribute("TEXCOORD_0")!;
+      const tanAcc = prim.getAttribute("TANGENT");
+      const colAcc = prim.getAttribute("COLOR_0");
+      const idxAcc = prim.getIndices()!;
+      const oldCount = posAcc.getCount();
+      const nextCount = oldCount + extraVerts.length;
+
+      const nextPos = new Float32Array(nextCount * 3);
+      nextPos.set(posAcc.getArray() as Float32Array);
+      const nextNorm = new Float32Array(nextCount * 3);
+      nextNorm.set(normAcc.getArray() as Float32Array);
+      const nextUv = new Float32Array(nextCount * 2);
+      nextUv.set(uvAcc.getArray() as Float32Array);
+      for (let i = 0; i < extraVerts.length; i++) {
+        const [x, y, z] = extraVerts[i]!;
+        nextPos[(oldCount + i) * 3] = x;
+        nextPos[(oldCount + i) * 3 + 1] = y;
+        nextPos[(oldCount + i) * 3 + 2] = z;
+        nextNorm[(oldCount + i) * 3 + 1] = 1;
+        nextUv[(oldCount + i) * 2] = 0.5;
+        nextUv[(oldCount + i) * 2 + 1] = 0.5;
+      }
+      posAcc.setArray(nextPos);
+      normAcc.setArray(nextNorm);
+      uvAcc.setArray(nextUv);
+      if (tanAcc) {
+        const nextTan = new Float32Array(nextCount * 4);
+        nextTan.set(tanAcc.getArray() as Float32Array);
+        for (let i = 0; i < extraVerts.length; i++) {
+          nextTan[(oldCount + i) * 4] = 1;
+          nextTan[(oldCount + i) * 4 + 3] = 1;
+        }
+        tanAcc.setArray(nextTan);
+      }
+      if (colAcc) {
+        const nextCol = new Float32Array(nextCount * 4);
+        nextCol.set(colAcc.getArray() as Float32Array);
+        for (let i = 0; i < extraVerts.length; i++) {
+          nextCol[(oldCount + i) * 4 + 3] = 1;
+        }
+        colAcc.setArray(nextCol);
+      }
+      const oldIdx = Array.from(idxAcc.getArray() as Uint16Array | Uint32Array);
+      for (const [a, b, c] of extraTris) oldIdx.push(a, b, c);
+      idxAcc.setArray(new Uint32Array(oldIdx));
+      return oldCount;
+    };
+
+    const shellBase = shellPrim.getAttribute("POSITION")!.getCount();
+    const shellCorners: [number, number, number][] = [
+      [-0.98, -0.01, -1.50], [0.98, -0.01, -1.50], [0.98, 1.06, -1.50], [-0.98, 1.06, -1.50],
+      [-0.98, -0.01, 1.50],  [0.98, -0.01, 1.50],  [0.98, 1.06, 1.50],  [-0.98, 1.06, 1.50],
+    ];
+    const sb = (k: number) => shellBase + k;
+    const shellTris: [number, number, number][] = [
+      [sb(0), sb(2), sb(1)], [sb(0), sb(3), sb(2)],
+      [sb(4), sb(5), sb(6)], [sb(4), sb(6), sb(7)],
+      [sb(0), sb(4), sb(7)], [sb(0), sb(7), sb(3)],
+      [sb(1), sb(2), sb(6)], [sb(1), sb(6), sb(5)],
+      [sb(3), sb(7), sb(6)], [sb(3), sb(6), sb(2)],
+      [sb(0), sb(1), sb(5)], [sb(0), sb(5), sb(4)],
+      [0, sb(0), 1], // Weld shell to chassis
+    ];
+    appendGeometry(shellPrim, shellCorners, shellTris);
+    const enclosedShellGlb = await encodeDraco(shellDoc);
+
+    const shellRes = await separateVehicleWheelsZeroBlender(enclosedShellGlb, { draco: true, requireDraco: true });
+    expect(shellRes.separated).toBe(false);
+    expect(shellRes.status).toBe("fused-unseparable");
+    expect(shellRes.bytes.equals(enclosedShellGlb)).toBe(true);
+    expect(shellRes.fallbackReason).toMatch(/^outer-wheel-(?:occluded-by-shell|annulus-obstructed)-/);
+    expect(shellRes.reason).toContain(shellRes.fallbackReason!);
+
+    // Repro 2: 2-triangle stationary fender welded to two outer-tread vertices of RR (r = 0.33m).
+    const fenderDoc = await io.readBinary(baseKart);
+    const fenderPrim = fenderDoc.getRoot().listMeshes()[0]!.listPrimitives()[0]!;
+    const posAcc = fenderPrim.getAttribute("POSITION")!;
+    const rrCenterY = 0.33;
+    const rrCenterZ = 0.88;
+    const rrTreadVerts: number[] = [];
+    const tmp = [0, 0, 0];
+    for (let i = 0; i < posAcc.getCount(); i++) {
+      posAcc.getElement(i, tmp);
+      if (tmp[0]! > 0.62 && tmp[0]! < 0.96) {
+        const r = Math.hypot(tmp[1]! - rrCenterY, tmp[2]! - rrCenterZ);
+        if (r > 0.32 && r < 0.35 && tmp[1]! > rrCenterY + 0.28) {
+          rrTreadVerts.push(i);
+          if (rrTreadVerts.length >= 2) break;
+        }
+      }
+    }
+    expect(rrTreadVerts).toHaveLength(2);
+    const fBase = posAcc.getCount();
+    appendGeometry(
+      fenderPrim,
+      [
+        [0.74, rrCenterY + 0.48, rrCenterZ - 0.14],
+        [0.84, rrCenterY + 0.48, rrCenterZ + 0.14],
+      ],
+      [
+        [rrTreadVerts[0]!, fBase, fBase + 1],
+        [rrTreadVerts[0]!, fBase + 1, rrTreadVerts[1]!],
+      ],
+    );
+    const fenderGlb = await encodeDraco(fenderDoc);
+
+    const fenderRes = await separateVehicleWheelsZeroBlender(fenderGlb, { draco: true, requireDraco: true });
+    expect(fenderRes.separated).toBe(false);
+    expect(fenderRes.status).toBe("fused-unseparable");
+    expect(fenderRes.bytes.equals(fenderGlb)).toBe(true);
+    expect(fenderRes.fallbackReason).toBe("non-axle-wheel-weld-seam-RR");
+    expect(fenderRes.reason).toMatch(/^(?:welded-single-component|no-discrete-wheel-components):non-axle-wheel-weld-seam-RR$/);
+  }, 30_000);
+
+  it("preserves KHR_materials_variants mappings across all split primitives under Draco and fails closed on unknown primitive extensions (P1-2)", async () => {
+    const { io } = await createConfiguredNodeIO(false);
+
+    const attachBlueVariant = async (rawGlb: Buffer): Promise<Buffer> => {
+      const doc = await io.readBinary(rawGlb);
+      const variantsExt = doc.createExtension(KHRMaterialsVariants);
+      const blueVariant = variantsExt.createVariant("Blue");
+      const blueMat = doc
+        .createMaterial("BluePaint")
+        .setBaseColorFactor([0.1, 0.32, 0.92, 1])
+        .setMetallicFactor(0.5)
+        .setRoughnessFactor(0.28);
+      for (const mesh of doc.getRoot().listMeshes()) {
+        for (const prim of mesh.listPrimitives()) {
+          const mapping = variantsExt.createMapping().addVariant(blueVariant).setMaterial(blueMat);
+          const list = variantsExt.createMappingList().addMapping(mapping);
+          prim.setExtension("KHR_materials_variants", list);
+        }
+      }
+      return Buffer.from(await io.writeBinary(doc));
+    };
+
+    // 1. Cylindrical fallback path with 3 PBR textures + KHR_materials_variants + forced Draco.
+    const fusedWithVariants = await attachBlueVariant(
+      await buildFusedOpenWheelVehicleGlb({ draco: false, includeTextures: true }),
+    );
+    const beforeTexShas = inspectGlbTextureAudit(fusedWithVariants).map((t) => t.sha256);
+    expect(beforeTexShas.length).toBeGreaterThanOrEqual(3);
+
+    const fusedSep = await separateVehicleWheelsZeroBlender(fusedWithVariants, { draco: true, requireDraco: true });
+    expect(fusedSep.separated).toBe(true);
+    expect(fusedSep.separationMethod).toBe("cylindrical-open-wheels");
+    expect(fusedSep.dracoCoverage.fullCoverage).toBe(true);
+    expect(fusedSep.texturesPreserved).toBe(true);
+    expect(inspectGlbTextureAudit(fusedSep.bytes).map((t) => t.sha256)).toEqual(beforeTexShas);
+
+    const outDoc = await io.readBinary(fusedSep.bytes);
+    const outPrims = outDoc.getRoot().listMeshes().flatMap((m) => m.listPrimitives());
+    expect(outPrims.length).toBe(5); // 1 chassis + 4 wheels
+    for (const prim of outPrims) {
+      const ml = prim.getExtension<MappingList>("KHR_materials_variants");
+      expect(ml, "Every split primitive must retain KHR_materials_variants MappingList").not.toBeNull();
+      const mappings = ml!.listMappings();
+      expect(mappings).toHaveLength(1);
+      expect(mappings[0]!.getMaterial()?.getName()).toBe("BluePaint");
+      expect(mappings[0]!.listVariants().map((v) => v.getName())).toEqual(["Blue"]);
+    }
+
+    // 2. Discrete connected-component path also preserves KHR_materials_variants.
+    const discreteWithVariants = await attachBlueVariant(
+      await buildSingleMeshDiscreteWheelVehicleGlb({ draco: false, includeTextures: true }),
+    );
+    const discreteSep = await separateVehicleWheelsZeroBlender(discreteWithVariants, { draco: true, requireDraco: true });
+    expect(discreteSep.separated).toBe(true);
+    expect(discreteSep.separationMethod).toBe("connected-components");
+    const discDoc = await io.readBinary(discreteSep.bytes);
+    for (const prim of discDoc.getRoot().listMeshes().flatMap((m) => m.listPrimitives())) {
+      const ml = prim.getExtension<MappingList>("KHR_materials_variants");
+      expect(ml).not.toBeNull();
+      expect(ml!.listMappings()[0]!.getMaterial()?.getName()).toBe("BluePaint");
+    }
+
+    // 3. Unknown primitive-level extension MUST fail closed and return untouched original bytes.
+    const rawFused = await buildFusedOpenWheelVehicleGlb({ draco: false, includeTextures: false });
+    const jsonLen = rawFused.readUInt32LE(12);
+    const rawJson = JSON.parse(rawFused.subarray(20, 20 + jsonLen).toString("utf8")) as {
+      extensionsUsed?: string[];
+      meshes: Array<{ primitives: Array<{ extensions?: Record<string, unknown> }> }>;
+    };
+    rawJson.extensionsUsed = [...(rawJson.extensionsUsed ?? []), "VENDOR_custom_prim_ext"];
+    rawJson.meshes[0]!.primitives[0]!.extensions = {
+      ...(rawJson.meshes[0]!.primitives[0]!.extensions ?? {}),
+      VENDOR_custom_prim_ext: { customTag: 1 },
+    };
+    const nextJsonBuf = Buffer.from(JSON.stringify(rawJson));
+    const jsonPad = Buffer.alloc((4 - (nextJsonBuf.length % 4)) % 4, 0x20);
+    const nextJsonChunk = Buffer.concat([nextJsonBuf, jsonPad]);
+    const binSection = rawFused.subarray(20 + jsonLen);
+    const header = Buffer.alloc(20);
+    header.write("glTF", 0, "ascii");
+    header.writeUInt32LE(2, 4);
+    header.writeUInt32LE(20 + nextJsonChunk.length + binSection.length, 8);
+    header.writeUInt32LE(nextJsonChunk.length, 12);
+    header.writeUInt32LE(0x4e4f534a, 16);
+    const unknownExtGlb = Buffer.concat([header, nextJsonChunk, binSection]);
+
+    const extRes = await separateVehicleWheelsZeroBlender(unknownExtGlb, { draco: true });
+    expect(extRes.separated).toBe(false);
+    expect(extRes.status).toBe("rejected-geometry");
+    expect(extRes.reason).toBe("unsupported-primitive-extension:VENDOR_custom_prim_ext");
+    expect(extRes.bytes.equals(unknownExtGlb)).toBe(true);
+  }, 30_000);
+
+  it("prunes disconnected bumper debris near rear tires, handles gently oval AI tires (<5%) within strict <10mm drift, and still rejects >5% oval shapes (P1-3)", async () => {
+    const { io } = await createConfiguredNodeIO(false);
+
+    const buildNoisyKart = async (rearOvalRatio: number, includeInnerBumperDebris: boolean): Promise<Buffer> => {
+      const baseGlb = await buildFusedOpenWheelVehicleGlb({ draco: false, includeTextures: true });
+      const doc = await io.readBinary(baseGlb);
+      const prim = doc.getRoot().listMeshes()[0]!.listPrimitives()[0]!;
+      const posAcc = prim.getAttribute("POSITION")!;
+      const posArr = posAcc.getArray() as Float32Array;
+      // Gently deform RL/RR vertices in Z around cz=0.88 to simulate real AI-generated tire ovality.
+      for (let i = 0; i < posAcc.getCount(); i++) {
+        const x = posArr[i * 3]!;
+        const y = posArr[i * 3 + 1]!;
+        const z = posArr[i * 3 + 2]!;
+        if (Math.abs(x) >= 0.60 && z >= 0.50 && Math.hypot(y - 0.33, z - 0.88) <= 0.35) {
+          posArr[i * 3 + 2] = 0.88 + (z - 0.88) * (1 - rearOvalRatio);
+        }
+      }
+      posAcc.setArray(posArr);
+
+      // Inject disconnected peripheral bumper/exhaust slivers inside the RL/RR radial capture margin
+      // (mimicking real Voxa kart rear diffuser fragments at r = 1.03*R near inner sidewall).
+      if (includeInnerBumperDebris) {
+        const normAcc = prim.getAttribute("NORMAL")!;
+        const uvAcc = prim.getAttribute("TEXCOORD_0")!;
+        const tanAcc = prim.getAttribute("TANGENT");
+        const colAcc = prim.getAttribute("COLOR_0");
+        const idxAcc = prim.getIndices()!;
+        const oldCount = posAcc.getCount();
+        const extraVerts: [number, number, number][] = [
+          [-0.635, 0.27, 0.88 + 0.336], [-0.648, 0.28, 0.88 + 0.334], [-0.635, 0.25, 0.88 + 0.330],
+          [0.635, 0.27, 0.88 + 0.336],  [0.648, 0.28, 0.88 + 0.334],  [0.635, 0.25, 0.88 + 0.330],
+        ];
+        const nextCount = oldCount + extraVerts.length;
+        const nextPos = new Float32Array(nextCount * 3);
+        nextPos.set(posAcc.getArray() as Float32Array);
+        const nextNorm = new Float32Array(nextCount * 3);
+        nextNorm.set(normAcc.getArray() as Float32Array);
+        const nextUv = new Float32Array(nextCount * 2);
+        nextUv.set(uvAcc.getArray() as Float32Array);
+        for (let i = 0; i < extraVerts.length; i++) {
+          const [x, y, z] = extraVerts[i]!;
+          nextPos[(oldCount + i) * 3] = x;
+          nextPos[(oldCount + i) * 3 + 1] = y;
+          nextPos[(oldCount + i) * 3 + 2] = z;
+          nextNorm[(oldCount + i) * 3 + 2] = 1;
+          nextUv[(oldCount + i) * 2] = 0.5;
+          nextUv[(oldCount + i) * 2 + 1] = 0.5;
+        }
+        posAcc.setArray(nextPos);
+        normAcc.setArray(nextNorm);
+        uvAcc.setArray(nextUv);
+        if (tanAcc) {
+          const nextTan = new Float32Array(nextCount * 4);
+          nextTan.set(tanAcc.getArray() as Float32Array);
+          for (let i = 0; i < extraVerts.length; i++) {
+            nextTan[(oldCount + i) * 4] = 1;
+            nextTan[(oldCount + i) * 4 + 3] = 1;
+          }
+          tanAcc.setArray(nextTan);
+        }
+        if (colAcc) {
+          const nextCol = new Float32Array(nextCount * 4);
+          nextCol.set(colAcc.getArray() as Float32Array);
+          for (let i = 0; i < extraVerts.length; i++) {
+            nextCol[(oldCount + i) * 4 + 3] = 1;
+          }
+          colAcc.setArray(nextCol);
+        }
+        const oldIdx = Array.from(idxAcc.getArray() as Uint16Array | Uint32Array);
+        oldIdx.push(oldCount, oldCount + 1, oldCount + 2, oldCount + 3, oldCount + 4, oldCount + 5);
+        idxAcc.setArray(new Uint32Array(oldIdx));
+      }
+
+      return Buffer.from(await io.writeBinary(doc));
+    };
+
+    // 1. Real-world AI kart regime: 3.8% rear ovality (<5%) + peripheral bumper debris -> cleanly pruned & passes <10mm!
+    const noisyValid = await buildNoisyKart(0.038, true);
+    const validRes = await separateVehicleWheelsZeroBlender(noisyValid, { draco: true, requireDraco: true });
+    expect(validRes.separated, validRes.reason).toBe(true);
+    expect(validRes.separationMethod).toBe("cylindrical-open-wheels");
+    expect(validRes.wheelNodes).toEqual(["Wheel_FL", "Wheel_FR", "Wheel_RL", "Wheel_RR"]);
+    expect(validRes.dracoCoverage.fullCoverage).toBe(true);
+    const validInspect = await inspectGlbBufferAsync(validRes.bytes);
+    expect(assessGlbRuntimeIntake(validRes.bytes, { profile: "articulated-vehicle", inspection: validInspect }).status)
+      .toBe("eligible-for-scene-review");
+
+    // Verify decoded wheel vertices strictly pass <5% circularity, <5mm center offset, <10mm spin drift,
+    // and that the peripheral debris sliver at r=0.336 was NOT left inside Wheel_RL/Wheel_RR!
+    const outDoc = await io.readBinary(validRes.bytes);
+    for (const slot of ["FL", "FR", "RL", "RR"] as const) {
+      const node = outDoc.getRoot().listNodes().find((n) => n.getName() === `Wheel_${slot}`)!;
+      const pts: number[] = [];
+      const v = [0, 0, 0];
+      for (const prim of node.getMesh()!.listPrimitives()) {
+        const pos = prim.getAttribute("POSITION")!;
+        for (let i = 0; i < pos.getCount(); i++) {
+          pos.getElement(i, v);
+          pts.push(v[0]!, v[1]!, v[2]!);
+        }
+      }
+      const spin = measureWheelSpinEccentricity(pts, [0, 0, 0]);
+      expect(spin.aspectDelta).toBeLessThan(0.05);
+      expect(spin.centerOffsetY).toBeLessThan(0.005);
+      expect(spin.centerOffsetZ).toBeLessThan(0.005);
+      expect(spin.minYDrift).toBeLessThan(0.01);
+      expect(spin.maxYDrift).toBeLessThan(0.01);
+    }
+
+    // 2. Genuinely non-circular (>5% oval: 6%) MUST still fail closed — circularization never cheats the 5% gate!
+    const overlyOval = await buildNoisyKart(0.06, false);
+    const ovalRes = await separateVehicleWheelsZeroBlender(overlyOval, { draco: true });
+    expect(ovalRes.separated).toBe(false);
+    expect(ovalRes.bytes.equals(overlyOval)).toBe(true);
+    expect(ovalRes.fallbackReason).toMatch(/wheel-eccentricity-failed|outer-circle-fit-failed/);
   }, 30_000);
 });
