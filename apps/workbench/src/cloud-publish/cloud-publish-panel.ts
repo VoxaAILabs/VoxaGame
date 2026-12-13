@@ -196,13 +196,26 @@ export interface ManagedCloudReleaseItem {
   readonly source: "cloud" | "local" | "both";
 }
 
+export interface CloudPublishDraftContext {
+  readonly projectId: string;
+  readonly projectSessionId: string;
+  readonly projectName: string;
+  readonly engineId: string;
+  readonly revision: number;
+  readonly coverDataUrl?: string | null;
+  readonly hasCover?: boolean;
+  readonly remixAttribution?: CloudRemixAttributionRecord | null;
+}
+
 export interface CloudPublishPanelOptions {
   readonly container: HTMLElement | null;
   readonly modeBar?: HTMLElement | null;
   readonly legacyHost?: HTMLElement | null;
+  readonly legacyDetails?: HTMLDetailsElement | null;
   readonly legacyFooterElements?: readonly (HTMLElement | null | undefined)[];
   readonly bridge: Partial<PressMakeCloudDesktopBridge>;
   readonly getTarget: () => CloudPublishTargetInfo | null;
+  readonly getDraftContext?: () => CloudPublishDraftContext | null;
   readonly getProjectScope?: () => CloudProjectScope | null;
   readonly t: (key: I18nKey, params?: I18nParams) => string;
   readonly formatBytes?: (bytes: number) => string;
@@ -212,6 +225,8 @@ export interface CloudPublishPanelOptions {
   readonly showToast?: (message: string, durationMs?: number) => void;
   readonly onOpenLanShare?: () => void;
   readonly onOpenExportFallback?: () => void;
+  readonly onExportSingleHtml?: () => Promise<void> | void;
+  readonly onExportZip?: () => Promise<void> | void;
   readonly onCaptureCover?: () => void;
   readonly onCaptureCleanCover?: (
     target: CloudPublishTargetInfo,
@@ -239,6 +254,7 @@ export interface CloudPublishPanelOptions {
 interface CloudPublishFormDraft {
   title: string;
   description: string;
+  releaseNote: string;
   tags: string[];
   tagDraft: string;
   visibility: CloudVisibility;
@@ -390,26 +406,6 @@ export function formatCloudUploadPercent(event: CloudUploadProgressEvent | null)
     case "error":
     default:
       return 0;
-  }
-}
-
-function getStageStepIndex(stage: CloudUploadStage): number {
-  switch (stage) {
-    case "preflight":
-    case "scanning_secrets":
-      return 0;
-    case "creating_session":
-      return 1;
-    case "uploading_cover":
-      return 2;
-    case "uploading_files":
-      return 3;
-    case "committing":
-    case "verifying":
-    case "done":
-      return 4;
-    default:
-      return -1;
   }
 }
 
@@ -643,6 +639,7 @@ export class CloudPublishPanel {
   private syncedProjectId: string | null = null;
   private title = "";
   private description = "";
+  private releaseNote = "";
   private tags: string[] = [];
   private tagDraft = "";
   private tagError = "";
@@ -658,6 +655,7 @@ export class CloudPublishPanel {
   private shipCheckBusyLocal = false;
   private verifyThenPublishInFlight = false;
   private stageGuardActionBusy = false;
+  private autoSealPhase: "preparing" | null = null;
   private stageGuardActionError = "";
   private quickFlowBusy = false;
   private quickFlowBanner: {
@@ -666,6 +664,13 @@ export class CloudPublishPanel {
     readonly message: string;
   } | null = null;
   private formError = "";
+
+  // Apple HIG progressive disclosure view state
+  private editingUpdateForm = false;
+  private qrExpanded = false;
+  private moreOptionsOpen = false;
+  private pastReleasesOpen = false;
+  private exportBusyKind: "html" | "zip" | null = null;
 
   // Publish & streaming progress state (project-scoped)
   private publishBusy = false;
@@ -804,6 +809,11 @@ export class CloudPublishPanel {
     }
     this.stageGuardActionError = "";
     this.quickFlowBanner = null;
+    this.editingUpdateForm = false;
+    this.qrExpanded = false;
+    this.confirmingUnpublishId = null;
+    this.moreOptionsOpen = false;
+    this.pastReleasesOpen = false;
     this.syncDraftWithTarget();
     this.render();
     if (!this.publishBusy && (this.mode === "pressmake-cloud" || options?.defaultMode === "pressmake-cloud")) {
@@ -883,6 +893,7 @@ export class CloudPublishPanel {
     this.syncedProjectId = null;
     this.title = "";
     this.description = "";
+    this.releaseNote = "";
     this.tags = [];
     this.tagDraft = "";
     this.tagError = "";
@@ -898,10 +909,16 @@ export class CloudPublishPanel {
     this.shipCheckBusyLocal = false;
     this.verifyThenPublishInFlight = false;
     this.stageGuardActionBusy = false;
+    this.autoSealPhase = null;
     this.stageGuardActionError = "";
     this.quickFlowBusy = false;
     this.quickFlowBanner = null;
     this.formError = "";
+    this.editingUpdateForm = false;
+    this.qrExpanded = false;
+    this.moreOptionsOpen = false;
+    this.pastReleasesOpen = false;
+    this.exportBusyKind = null;
 
     this.publishBusy = false;
     this.activePublish = null;
@@ -1031,6 +1048,7 @@ export class CloudPublishPanel {
     this.draftsByKey.set(this.activeDraftKey, {
       title: this.title,
       description: this.description,
+      releaseNote: this.releaseNote,
       tags: [...this.tags],
       tagDraft: this.tagDraft,
       visibility: this.visibility,
@@ -1043,8 +1061,23 @@ export class CloudPublishPanel {
     });
   }
 
+  private getEffectiveDraftSource(): (CloudPublishTargetInfo | CloudPublishDraftContext) | null {
+    return this.getReadyTarget() ?? this.opts.getTarget() ?? this.opts.getDraftContext?.() ?? null;
+  }
+
+  private migrateDraftToTarget(target: CloudPublishTargetInfo): void {
+    const nextKey = makeDraftKey(target);
+    if (!nextKey) return;
+    this.activeDraftKey = nextKey;
+    this.syncedProjectId = target.projectId;
+    if (!this.coverDataUrl && isSafeCoverPreviewSrc(target.coverDataUrl)) {
+      this.coverDataUrl = target.coverDataUrl!;
+    }
+    this.persistActiveDraft();
+  }
+
   private syncDraftWithTarget(): void {
-    const target = this.getReadyTarget() ?? this.opts.getTarget();
+    const target = this.getEffectiveDraftSource();
     const nextKey = makeDraftKey(target);
     if (!target || !nextKey) {
       this.persistActiveDraft();
@@ -1069,6 +1102,7 @@ export class CloudPublishPanel {
     if (existingDraft) {
       this.title = existingDraft.title;
       this.description = existingDraft.description;
+      this.releaseNote = existingDraft.releaseNote;
       this.tags = [...existingDraft.tags];
       this.tagDraft = existingDraft.tagDraft;
       this.visibility = existingDraft.visibility;
@@ -1083,6 +1117,7 @@ export class CloudPublishPanel {
     } else {
       this.title = target.projectName.slice(0, CLOUD_LIMITS.maxTitleLength);
       this.description = "";
+      this.releaseNote = "";
       this.tags = [];
       this.tagDraft = "";
       this.visibility = "unlisted";
@@ -1772,6 +1807,7 @@ export class CloudPublishPanel {
       this.visibilityTouchedByUser = false;
       this.allowRemix = false;
       this.persistActiveDraft();
+      this.editingUpdateForm = true;
       this.confirmExistingProject(pointer);
       return;
     }
@@ -1929,22 +1965,31 @@ export class CloudPublishPanel {
     }
   }
 
-  private validatePublishForm(target: CloudPublishTargetInfo): CloudReleaseMetadataInput | null {
+  private validatePublishForm(target: CloudPublishTargetInfo | CloudPublishDraftContext | null): CloudReleaseMetadataInput | null {
     if (this.tagDraft.trim() && !this.addTag(this.tagDraft)) return null;
 
     const title = this.title.trim();
     const slug = this.projectSlug.trim().toLowerCase();
+    const trimmedDesc = this.description.trim();
+    const trimmedNote = this.releaseNote.trim();
+    const combinedDescription = trimmedNote
+      ? trimmedDesc
+        ? `${trimmedDesc}\n\n${trimmedNote}`
+        : trimmedNote
+      : this.description;
     if (title.length < CLOUD_LIMITS.minTitleLength || title.length > CLOUD_LIMITS.maxTitleLength) {
       this.formError = this.opts.t("pmCloud.form.validationTitle");
-    } else if (this.description.trim().length > CLOUD_LIMITS.maxDescriptionLength) {
+    } else if (combinedDescription.trim().length > CLOUD_LIMITS.maxDescriptionLength) {
       this.formError = this.opts.t("pmCloud.form.validationDesc", { max: CLOUD_LIMITS.maxDescriptionLength });
     } else if (slug && !isValidProjectSlug(slug)) {
       this.formError = this.opts.t("pmCloud.stable.slugInvalidError");
     } else {
-      const attribution = this.resolveProjectRemixAttribution(target);
+      const attribution = target && "engineId" in target
+        ? this.resolveProjectRemixAttribution(target as CloudPublishTargetInfo)
+        : null;
       const validated = validateReleaseMetadataInput({
         title,
-        description: this.description,
+        description: combinedDescription,
         tags: this.tags,
         visibility: this.visibility,
         ...(slug ? { projectSlug: slug } : {}),
@@ -1954,6 +1999,104 @@ export class CloudPublishPanel {
       if (validated.ok) return validated.value;
       this.formError = this.opts.t("pmCloud.form.validationGeneric", { error: validated.error.message });
     }
+    this.render();
+    return null;
+  }
+
+  private isAutoSealableGuard(guard: CloudStageGuardEvaluation): boolean {
+    return (
+      guard.kind === "blocked" &&
+      typeof this.opts.onStageGuardAction === "function" &&
+      ((guard.reason === "preset_demo" && guard.action?.id === "verify-v1") ||
+        (guard.reason === "dirty_draft" && guard.action?.id === "save-and-publish"))
+    );
+  }
+
+  /**
+   * True 1-click publish flow: seamlessly seals unsealed v0 / dirty drafts and runs
+   * pre-publish verification under the hood before uploading.
+   */
+  async handlePrimaryPublishClick(): Promise<CloudDesktopPublishResult | null> {
+    if (this.publishBusy || this.stageGuardActionBusy || this.verifyThenPublishInFlight ||
+        this.shipCheckBusyLocal || this.quickFlowBusy || !this.isModalVisible()) {
+      return null;
+    }
+    this.syncDraftWithTarget();
+    const author = this.authStatus;
+    if (!author?.signedIn || !author.user) {
+      this.formError = this.opts.t("pmCloud.form.signInFirstHint");
+      this.render();
+      return null;
+    }
+    const guard = this.resolveStageGuard();
+    if (guard.kind === "blocked" && this.isAutoSealableGuard(guard) && guard.action) {
+      const draftSource = this.getEffectiveDraftSource();
+      if (draftSource && !this.validatePublishForm(draftSource)) return null;
+      if (!draftSource && this.title.trim().length > CLOUD_LIMITS.maxTitleLength) {
+        this.formError = this.opts.t("pmCloud.form.validationTitle");
+        this.render();
+        return null;
+      }
+      this.persistActiveDraft();
+
+      const gen = this.generation;
+      const flowSeq = ++this.quickFlowSeq;
+      const isCurrent = () => this.isFlowCurrent(flowSeq) && this.matchesAuthor(author);
+      this.autoSealPhase = "preparing";
+      this.stageGuardActionBusy = true;
+      this.stageGuardActionError = "";
+      this.formError = "";
+      this.publishError = "";
+      this.lastPublishResult = null;
+      this.lastPublishReused = false;
+      this.render();
+
+      let sealResult: CloudStageGuardActionResult;
+      try {
+        sealResult = await this.opts.onStageGuardAction!(guard.action.id, guard);
+      } catch (err) {
+        sealResult = { ok: false, errorMessage: errorToMessage(err) };
+      } finally {
+        if (gen === this.generation) {
+          this.stageGuardActionBusy = false;
+          this.autoSealPhase = null;
+        }
+      }
+      if (!isCurrent()) {
+        if (gen === this.generation) this.render();
+        return null;
+      }
+      if (!sealResult.ok || !sealResult.target) {
+        this.formError = sealResult.errorMessage || this.opts.t("pmCloud.autoSeal.failed");
+        this.render();
+        return null;
+      }
+      // Carry over the user's edited title/description/visibility/remix onto the newly sealed revision.
+      if (!this.title.trim()) {
+        this.title = sealResult.target.projectName.slice(0, CLOUD_LIMITS.maxTitleLength);
+      }
+      this.migrateDraftToTarget(sealResult.target);
+      const ship = this.resolveEffectiveShipCheck(sealResult.target);
+      if (!ship.canPublish) {
+        if (typeof this.opts.onRunFullShipCheck === "function") {
+          return this.verifyAndPublish(sealResult.target);
+        }
+        this.formError = this.opts.t("pmCloud.shipCheck.blockedError");
+        this.render();
+        return null;
+      }
+      return this.publish(sealResult.target);
+    }
+
+    if (guard.kind === "ready") {
+      const ship = this.resolveEffectiveShipCheck(guard.target);
+      if (!ship.canPublish && typeof this.opts.onRunFullShipCheck === "function") {
+        return this.verifyAndPublish(guard.target);
+      }
+      return this.publish(guard.target);
+    }
+
+    this.formError = guard.description;
     this.render();
     return null;
   }
@@ -2017,8 +2160,12 @@ export class CloudPublishPanel {
           if (gen === this.generation) this.shipCheckBusyLocal = false;
         }
         if (!isCurrent()) return null;
-        if (passed === false || !this.resolveEffectiveShipCheck(target).canPublish) {
-          this.formError = this.opts.t("pmCloud.shipCheck.blockedError");
+        const shipAfter = this.resolveEffectiveShipCheck(target);
+        if (passed === false || !shipAfter.canPublish) {
+          this.formError =
+            shipAfter.state?.status === "failed" && shipAfter.state.message
+              ? shipAfter.state.message
+              : this.opts.t("pmCloud.shipCheck.blockedError");
           return null;
         }
       }
@@ -2225,6 +2372,9 @@ export class CloudPublishPanel {
       if (!isCurrent()) return null;
 
       this.lastPublishResult = result;
+      this.editingUpdateForm = false;
+      this.qrExpanded = false;
+      this.confirmingUnpublishId = null;
       this.quickFlowBanner = null;
       this.cloudReleases = [
         result.release,
@@ -2636,12 +2786,151 @@ export class CloudPublishPanel {
 
   private syncHostVisibility(): void {
     const showLegacy = this.mode === "self-host";
-    if (this.opts.legacyHost) {
+    if (this.opts.legacyDetails) {
+      this.opts.legacyDetails.classList.toggle("hidden", !showLegacy);
+      this.opts.legacyHost?.classList.remove("hidden");
+    } else if (this.opts.legacyHost) {
       this.opts.legacyHost.classList.toggle("hidden", !showLegacy);
     }
     if (this.opts.legacyFooterElements) {
       for (const node of this.opts.legacyFooterElements) {
         node?.classList.toggle("hidden", !showLegacy);
+      }
+    }
+  }
+
+  private getActivePublishedSummary(): {
+    readonly releaseId: string;
+    readonly title: string;
+    readonly visibility: CloudVisibility;
+    readonly version: number;
+    readonly localRevision: number;
+    readonly primaryUrl: string;
+    readonly hasStableUrl: boolean;
+    readonly playUrl: string;
+    readonly isReused: boolean;
+    readonly digestHex?: string;
+    readonly digestMatches?: boolean;
+    readonly warnings: readonly string[];
+  } | null {
+    const scope = this.getProjectScope();
+    if (this.lastPublishResult && this.lastPublishResult.release.status === "active") {
+      const { release, receipt, warnings } = this.lastPublishResult;
+      const originConfig = getPortalOriginConfig(this.authStatus?.portalOrigin ?? receipt.portalOrigin);
+      const slug = release.projectSlug ?? receipt.projectSlug;
+      const candidate = this.lastPublishResult.projectUrl ?? release.projectUrl ?? receipt.projectUrl;
+      const rawStableUrl = candidate && isAllowedCloudProjectUrl(candidate, originConfig, slug)
+        ? candidate
+        : slug && isValidProjectSlug(slug) ? buildPortalProjectUrl(slug, originConfig) : undefined;
+      const hasStableUrl = Boolean(
+        rawStableUrl &&
+          isSafeExternalHttpUrl(rawStableUrl) &&
+          isAllowedCloudProjectUrl(rawStableUrl, originConfig, slug),
+      );
+      const primaryUrl = hasStableUrl ? canonicalizeCloudQrUrl(rawStableUrl!) : release.playUrl;
+      const receiptDigest = receipt.artifactDigestHex?.trim().toLowerCase() ?? "";
+      const digestMatches =
+        /^[0-9a-f]{64}$/.test(receiptDigest) &&
+        receiptDigest === release.artifactDigestHex?.toLowerCase();
+      return {
+        releaseId: release.releaseId,
+        title: release.title,
+        visibility: release.visibility,
+        version: release.revisionNumber ?? receipt.revision,
+        localRevision: receipt.revision,
+        primaryUrl,
+        hasStableUrl,
+        playUrl: release.playUrl,
+        isReused: this.lastPublishReused,
+        ...(receiptDigest ? { digestHex: receiptDigest, digestMatches } : {}),
+        warnings,
+      };
+    }
+
+    const pointer = scope && this.projectPointer?.projectSessionId === scope.projectSessionId
+      ? this.projectPointer.release
+      : undefined;
+    const activePointer = pointer?.status === "active" ? pointer : null;
+    if (activePointer) {
+      const originConfig = getPortalOriginConfig(this.authStatus?.portalOrigin);
+      const slug = activePointer.projectSlug;
+      const rawStableUrl = activePointer.projectUrl && isAllowedCloudProjectUrl(activePointer.projectUrl, originConfig, slug)
+        ? activePointer.projectUrl
+        : slug && isValidProjectSlug(slug) ? buildPortalProjectUrl(slug, originConfig) : undefined;
+      const hasStableUrl = Boolean(
+        rawStableUrl &&
+          isSafeExternalHttpUrl(rawStableUrl) &&
+          isAllowedCloudProjectUrl(rawStableUrl, originConfig, slug),
+      );
+      const primaryUrl = hasStableUrl ? canonicalizeCloudQrUrl(rawStableUrl!) : activePointer.playUrl;
+      return {
+        releaseId: activePointer.releaseId,
+        title: activePointer.title,
+        visibility: activePointer.visibility,
+        version: activePointer.revisionNumber ?? 1,
+        localRevision: activePointer.revisionNumber ?? 1,
+        primaryUrl,
+        hasStableUrl,
+        playUrl: activePointer.playUrl,
+        isReused: false,
+        warnings: [],
+      };
+    }
+
+    if (pointer === undefined) {
+      const activeLocal = this.localReceipts.find((r) => r.status === "active");
+      if (activeLocal) {
+        const originConfig = getPortalOriginConfig(this.authStatus?.portalOrigin ?? activeLocal.portalOrigin);
+        const slug = activeLocal.projectSlug;
+        const rawStableUrl = activeLocal.projectUrl && isAllowedCloudProjectUrl(activeLocal.projectUrl, originConfig, slug)
+          ? activeLocal.projectUrl
+          : slug && isValidProjectSlug(slug) ? buildPortalProjectUrl(slug, originConfig) : undefined;
+        const hasStableUrl = Boolean(
+          rawStableUrl &&
+            isSafeExternalHttpUrl(rawStableUrl) &&
+            isAllowedCloudProjectUrl(rawStableUrl, originConfig, slug),
+        );
+        const primaryUrl = hasStableUrl ? canonicalizeCloudQrUrl(rawStableUrl!) : activeLocal.playUrl;
+        return {
+          releaseId: activeLocal.releaseId,
+          title: activeLocal.title,
+          visibility: activeLocal.visibility,
+          version: activeLocal.revision,
+          localRevision: activeLocal.revision,
+          primaryUrl,
+          hasStableUrl,
+          playUrl: activeLocal.playUrl,
+          isReused: false,
+          warnings: [],
+        };
+      }
+    }
+
+    return null;
+  }
+
+  private isPublishedViewActive(): boolean {
+    if (!this.authStatus?.signedIn) return false;
+    if (this.publishBusy || this.verifyThenPublishInFlight || this.stageGuardActionBusy || this.quickFlowBusy) {
+      return false;
+    }
+    if (this.editingUpdateForm || this.quickFlowBanner) return false;
+    return this.getActivePublishedSummary() !== null;
+  }
+
+  private async runExportAction(kind: "html" | "zip"): Promise<void> {
+    if (this.exportBusyKind !== null) return;
+    const handler = kind === "html" ? this.opts.onExportSingleHtml : this.opts.onExportZip;
+    if (typeof handler !== "function") return;
+    const gen = this.generation;
+    this.exportBusyKind = kind;
+    this.render();
+    try {
+      await handler();
+    } finally {
+      if (gen === this.generation) {
+        this.exportBusyKind = null;
+        this.render();
       }
     }
   }
@@ -2660,7 +2949,7 @@ export class CloudPublishPanel {
     const children: HTMLElement[] = [];
     if (!modeBarHost) {
       const inlineModeBar = document.createElement("div");
-      inlineModeBar.className = "pm-cloud-mode-bar";
+      inlineModeBar.className = "pm-pub-seg";
       inlineModeBar.setAttribute("role", "tablist");
       inlineModeBar.setAttribute("aria-label", this.opts.t("pmCloud.mode.aria"));
       inlineModeBar.append(...this.buildModeTabs());
@@ -2674,21 +2963,15 @@ export class CloudPublishPanel {
     }
 
     if (this.mode === "self-host") {
-      const notice = document.createElement("div");
-      notice.className = "pm-cloud-alert is-info";
-      notice.dataset.cloudSection = "self-host-notice";
-      const text = document.createElement("span");
-      text.textContent = this.opts.t("pmCloud.selfHost.hint");
-      notice.appendChild(text);
-      children.push(notice);
+      children.push(this.buildExportView());
       container.replaceChildren(...children);
       return;
     }
 
-    // PressMake Cloud mode
+    // Share Link mode (VoxaGame Cloud)
     if (!this.hasCloudBridge()) {
       const unavailable = document.createElement("div");
-      unavailable.className = "pm-cloud-alert is-warn";
+      unavailable.className = "pm-pub-notice";
       unavailable.dataset.cloudAlert = "bridge-unavailable";
       unavailable.textContent = this.opts.t("pmCloud.bridgeUnavailable");
       children.push(unavailable);
@@ -2696,19 +2979,20 @@ export class CloudPublishPanel {
       return;
     }
 
-    children.push(this.buildAuthSection());
-
-    if (this.publishBusy || this.progressEvent) {
-      children.push(this.buildProgressSection());
+    if (!this.authStatus?.signedIn) {
+      children.push(this.buildSignInView());
+      container.replaceChildren(...children);
+      return;
     }
 
-    if (this.lastPublishResult) {
-      children.push(this.buildResultCard(this.lastPublishResult));
+    const activePublished = this.isPublishedViewActive() ? this.getActivePublishedSummary() : null;
+    if (activePublished) {
+      children.push(this.buildPublishedView(activePublished));
+      container.replaceChildren(...children);
+      return;
     }
 
-    children.push(this.buildPublishFormSection());
-    children.push(this.buildReleasesSection());
-
+    children.push(this.buildReadyToPublishView());
     container.replaceChildren(...children);
   }
 
@@ -2716,43 +3000,21 @@ export class CloudPublishPanel {
     const t = this.opts.t;
     const modes: ReadonlyArray<{
       readonly id: CloudPublishPanelMode;
-      readonly title: string;
-      readonly sub: string;
+      readonly label: string;
     }> = [
-      {
-        id: "pressmake-cloud",
-        title: t("pmCloud.mode.cloud"),
-        sub: t("pmCloud.mode.cloudDesc"),
-      },
-      {
-        id: "lan-qr",
-        title: t("pmCloud.mode.lan"),
-        sub: t("pmCloud.mode.lanDesc"),
-      },
-      {
-        id: "self-host",
-        title: t("pmCloud.mode.selfHost"),
-        sub: t("pmCloud.mode.selfHostDesc"),
-      },
+      { id: "pressmake-cloud", label: t("pmCloud.seg.share") },
+      { id: "self-host", label: t("pmCloud.seg.export") },
     ];
 
     return modes.map((entry) => {
+      const active = this.mode === entry.id || (entry.id === "pressmake-cloud" && this.mode === "lan-qr");
       const btn = document.createElement("button");
       btn.type = "button";
-      btn.className = this.mode === entry.id ? "pm-cloud-mode-tab is-active" : "pm-cloud-mode-tab";
+      btn.className = active ? "pm-pub-seg-btn is-active" : "pm-pub-seg-btn";
       btn.setAttribute("role", "tab");
-      btn.setAttribute("aria-selected", this.mode === entry.id ? "true" : "false");
+      btn.setAttribute("aria-selected", active ? "true" : "false");
       btn.dataset.cloudMode = entry.id;
-
-      const title = document.createElement("span");
-      title.className = "pm-cloud-mode-tab-title";
-      title.textContent = entry.title;
-
-      const sub = document.createElement("span");
-      sub.className = "pm-cloud-mode-tab-sub";
-      sub.textContent = entry.sub;
-
-      btn.append(title, sub);
+      btn.textContent = entry.label;
       btn.addEventListener("click", () => {
         this.setMode(entry.id);
         if (entry.id === "pressmake-cloud") {
@@ -2763,30 +3025,89 @@ export class CloudPublishPanel {
     });
   }
 
+  private buildExportView(): HTMLElement {
+    const t = this.opts.t;
+    const draftSource = this.getEffectiveDraftSource();
+    const isGodot = draftSource?.engineId === "godot-4";
+    const list = document.createElement("div");
+    list.className = "pm-pub-export-list";
+    list.dataset.cloudSection = "export-options";
+
+    const rows: ReadonlyArray<{
+      readonly id: "html" | "zip";
+      readonly title: string;
+      readonly desc: string;
+      readonly action: string;
+      readonly disabled: boolean;
+    }> = [
+      {
+        id: "html",
+        title: t("pmCloud.export.htmlTitle"),
+        desc: isGodot ? t("pmCloud.export.htmlGodotDesc") : t("pmCloud.export.htmlDesc"),
+        action: "export-html",
+        disabled: isGodot || this.exportBusyKind !== null || typeof this.opts.onExportSingleHtml !== "function",
+      },
+      {
+        id: "zip",
+        title: t("pmCloud.export.zipTitle"),
+        desc: t("pmCloud.export.zipDesc"),
+        action: "export-zip",
+        disabled: this.exportBusyKind !== null || typeof this.opts.onExportZip !== "function",
+      },
+    ];
+
+    for (const rowSpec of rows) {
+      const item = document.createElement("div");
+      item.className = "pm-pub-export-item";
+
+      const copy = document.createElement("div");
+      copy.className = "pm-pub-export-copy";
+      const titleEl = document.createElement("div");
+      titleEl.className = "pm-pub-export-title";
+      titleEl.textContent = rowSpec.title;
+      const subEl = document.createElement("div");
+      subEl.className = "pm-pub-export-sub";
+      subEl.textContent = rowSpec.desc;
+      copy.append(titleEl, subEl);
+
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "pm-pub-btn-secondary is-sm";
+      btn.dataset.cloudAction = rowSpec.action;
+      btn.disabled = rowSpec.disabled;
+      btn.textContent =
+        this.exportBusyKind === rowSpec.id ? t("pmCloud.export.busyBtn") : t("pmCloud.export.btn");
+      btn.addEventListener("click", () => {
+        void this.runExportAction(rowSpec.id);
+      });
+
+      item.append(copy, btn);
+      list.appendChild(item);
+    }
+
+    return list;
+  }
+
   private buildLanQuickCard(): HTMLElement {
     const t = this.opts.t;
     const card = document.createElement("section");
-    card.className = "pm-cloud-card";
+    card.className = "pm-pub-signin-hero";
     card.dataset.cloudSection = "lan-quick";
 
-    const title = document.createElement("strong");
-    title.className = "pm-cloud-card-title";
+    const title = document.createElement("p");
+    title.className = "pm-pub-signin-h";
     title.textContent = t("pmCloud.lan.title");
 
     const desc = document.createElement("p");
-    desc.className = "pm-cloud-muted";
+    desc.className = "pm-pub-signin-p";
     desc.textContent = t("pmCloud.lan.desc");
 
-    const hint = document.createElement("p");
-    hint.className = "pm-cloud-muted";
-    hint.textContent = t("pmCloud.lan.hint");
-
     const actions = document.createElement("div");
-    actions.className = "pm-cloud-actions-row";
+    actions.className = "pm-pub-signin-actions";
 
     const btnOpen = document.createElement("button");
     btnOpen.type = "button";
-    btnOpen.className = "pm-cloud-btn is-primary";
+    btnOpen.className = "pm-pub-btn-primary";
     btnOpen.dataset.cloudAction = "open-lan-share";
     btnOpen.textContent = t("pmCloud.lan.openBtn");
     btnOpen.addEventListener("click", () => {
@@ -2795,7 +3116,7 @@ export class CloudPublishPanel {
 
     const btnBack = document.createElement("button");
     btnBack.type = "button";
-    btnBack.className = "pm-cloud-btn";
+    btnBack.className = "pm-pub-btn-secondary is-full";
     btnBack.dataset.cloudAction = "switch-to-cloud";
     btnBack.textContent = t("pmCloud.lan.backToCloud");
     btnBack.addEventListener("click", () => {
@@ -2804,623 +3125,354 @@ export class CloudPublishPanel {
     });
 
     actions.append(btnOpen, btnBack);
-    card.append(title, desc, hint, actions);
+    card.append(title, desc, actions);
     return card;
   }
 
-  private buildAuthSection(): HTMLElement {
+  private buildSignInView(): HTMLElement {
     const t = this.opts.t;
-    const card = document.createElement("section");
-    card.className = "pm-cloud-card";
-    card.dataset.cloudSection = "auth";
+    const wrap = document.createElement("section");
+    wrap.className = "pm-pub-signin-hero";
+    wrap.dataset.cloudSection = "auth";
 
     if (this.authLoading && !this.authStatus) {
       const loading = document.createElement("p");
-      loading.className = "pm-cloud-muted";
+      loading.className = "pm-pub-note";
       loading.textContent = t("pmCloud.auth.loading");
-      card.appendChild(loading);
-      return card;
+      wrap.appendChild(loading);
+      return wrap;
     }
 
-    if (this.authStatus?.signedIn && this.authStatus.user) {
-      const user = this.authStatus.user;
-      const row = document.createElement("div");
-      row.className = "pm-cloud-auth-row";
+    const heading = document.createElement("p");
+    heading.className = "pm-pub-signin-h";
+    heading.textContent = t("pmCloud.auth.heroTitle");
 
-      const userBox = document.createElement("div");
-      userBox.className = "pm-cloud-user-box";
+    const sub = document.createElement("p");
+    sub.className = "pm-pub-signin-p";
+    sub.textContent = t("pmCloud.auth.heroDesc");
 
-      if (user.avatarUrl && isSafeExternalHttpUrl(user.avatarUrl)) {
-        const img = document.createElement("img");
-        img.className = "pm-cloud-avatar";
-        img.src = user.avatarUrl;
-        img.alt = "";
-        img.setAttribute("referrerpolicy", "no-referrer");
-        userBox.appendChild(img);
-      } else {
-        const fallback = document.createElement("span");
-        fallback.className = "pm-cloud-avatar-fallback";
-        fallback.textContent = (user.displayName || user.handle || "?").slice(0, 1).toUpperCase();
-        userBox.appendChild(fallback);
-      }
+    wrap.append(heading, sub);
 
-      const meta = document.createElement("div");
-      meta.className = "pm-cloud-user-meta";
+    if (this.pendingLogin) {
+      const pending = document.createElement("div");
+      pending.className = "pm-pub-pending-inline";
+      pending.dataset.cloudPendingLogin = "true";
 
-      const nameRow = document.createElement("div");
-      nameRow.className = "pm-cloud-user-name-row";
+      const statusLine = document.createElement("p");
+      statusLine.className = "pm-pub-pending-status";
+      statusLine.textContent = this.pendingLogin.result.loopbackListening
+        ? t("pmCloud.auth.waitingBrowser")
+        : t("pmCloud.auth.pendingManualOnly");
 
-      const nameEl = document.createElement("span");
-      nameEl.className = "pm-cloud-user-name";
-      nameEl.textContent = user.displayName || user.handle;
-      nameRow.appendChild(nameEl);
+      const links = document.createElement("div");
+      links.className = "pm-pub-inline-links";
 
-      const handleEl = document.createElement("span");
-      handleEl.className = "pm-cloud-user-handle";
-      handleEl.textContent = `@${user.handle}`;
-      nameRow.appendChild(handleEl);
+      const appendSep = () => {
+        if (links.childElementCount > 0) {
+          const sep = document.createElement("span");
+          sep.className = "pm-pub-inline-sep";
+          sep.setAttribute("aria-hidden", "true");
+          sep.textContent = "·";
+          links.appendChild(sep);
+        }
+      };
 
-      for (const provider of user.providers) {
-        const badge = document.createElement("span");
-        badge.className = "pm-cloud-pill";
-        badge.textContent =
-          provider === "github"
-            ? t("pmCloud.auth.providerGithub")
-            : t("pmCloud.auth.providerEmail");
-        nameRow.appendChild(badge);
-      }
-      meta.appendChild(nameRow);
-
-      if (this.authStatus.quotas) {
-        const q = this.authStatus.quotas;
-        const quotaEl = document.createElement("span");
-        quotaEl.className = "pm-cloud-quota-line";
-        quotaEl.dataset.cloudQuota = "true";
-        quotaEl.textContent = t("pmCloud.auth.quotaSummary", {
-          dailyUsed: q.dailyPublishesUsed,
-          dailyLimit: q.dailyPublishesLimit,
-          activeUsed: q.activeReleasesUsed,
-          activeLimit: q.activeReleasesLimit,
-          storageUsed: this.formatBytesValue(q.totalStorageBytesUsed),
-          storageLimit: this.formatBytesValue(q.totalStorageBytesLimit),
+      if (isSafeExternalHttpUrl(this.pendingLogin.result.authorizeUrl)) {
+        const authUrl = this.pendingLogin.result.authorizeUrl;
+        appendSep();
+        const btnReopen = document.createElement("button");
+        btnReopen.type = "button";
+        btnReopen.className = "pm-pub-link-btn";
+        btnReopen.dataset.cloudAction = "reopen-auth-browser";
+        btnReopen.textContent = t("pmCloud.auth.reopenShort");
+        btnReopen.addEventListener("click", () => {
+          this.checkedBrowserReturn = false;
+          this.handleOpenExternal(authUrl);
         });
-        meta.appendChild(quotaEl);
+        links.appendChild(btnReopen);
       }
 
-      userBox.appendChild(meta);
-
-      const actions = document.createElement("div");
-      actions.className = "pm-cloud-actions-row";
-
+      appendSep();
       const btnRefresh = document.createElement("button");
       btnRefresh.type = "button";
-      btnRefresh.className = "pm-cloud-btn is-compact";
-      btnRefresh.dataset.cloudAction = "refresh-auth";
+      btnRefresh.className = "pm-pub-link-btn";
+      btnRefresh.dataset.cloudAction = "check-login-status";
       btnRefresh.disabled = this.authLoading || this.authBusy;
-      btnRefresh.textContent = t("pmCloud.auth.refresh");
+      btnRefresh.textContent = t("pmCloud.auth.refreshShort");
       btnRefresh.addEventListener("click", () => {
         void this.refreshAll();
       });
+      links.appendChild(btnRefresh);
 
-      const btnLogout = document.createElement("button");
-      btnLogout.type = "button";
-      btnLogout.className = "pm-cloud-btn is-compact";
-      btnLogout.dataset.cloudAction = "logout";
-      btnLogout.disabled = this.authBusy || this.publishBusy;
-      btnLogout.textContent = t("pmCloud.auth.logout");
-      btnLogout.addEventListener("click", () => {
-        void this.logout();
+      appendSep();
+      const btnToggleCode = document.createElement("button");
+      btnToggleCode.type = "button";
+      btnToggleCode.className = "pm-pub-link-btn";
+      btnToggleCode.dataset.cloudAction = "toggle-manual-code";
+      btnToggleCode.textContent = t("pmCloud.auth.enterCodeShort");
+      btnToggleCode.addEventListener("click", () => {
+        this.manualCodeOpen = !this.manualCodeOpen;
+        this.render();
       });
+      links.appendChild(btnToggleCode);
 
-      actions.append(btnRefresh, btnLogout);
-      row.append(userBox, actions);
-      card.appendChild(row);
+      appendSep();
+      const btnCancel = document.createElement("button");
+      btnCancel.type = "button";
+      btnCancel.className = "pm-pub-link-btn";
+      btnCancel.dataset.cloudAction = "cancel-login";
+      btnCancel.textContent = t("pmCloud.auth.cancelLogin");
+      btnCancel.addEventListener("click", () => {
+        this.pendingLogin = null;
+        this.manualCodeDraft = "";
+        this.manualCodeOpen = false;
+        this.authError = "";
+        this.render();
+      });
+      links.appendChild(btnCancel);
+
+      pending.append(statusLine, links);
+
+      if (this.manualCodeOpen || !this.pendingLogin.result.loopbackListening) {
+        const codeWrap = document.createElement("div");
+        codeWrap.className = "pm-pub-code-inline";
+        codeWrap.dataset.cloudManualFallback = "true";
+
+        const inputRow = document.createElement("div");
+        inputRow.className = "pm-cloud-inline-input-row";
+
+        const codeInput = document.createElement("input");
+        codeInput.type = "text";
+        codeInput.className = "pm-pub-inline-desc";
+        codeInput.autocomplete = "off";
+        codeInput.placeholder = t("pmCloud.auth.manualPlaceholder");
+        codeInput.value = this.manualCodeDraft;
+        codeInput.disabled = this.authBusy;
+        codeInput.dataset.cloudInput = "auth-code";
+        codeInput.addEventListener("input", () => {
+          this.manualCodeDraft = codeInput.value;
+        });
+        codeInput.addEventListener("keydown", (ev) => {
+          if (ev.key === "Enter") {
+            ev.preventDefault();
+            void this.completeManualLogin(codeInput.value);
+          }
+        });
+
+        const btnSubmitCode = document.createElement("button");
+        btnSubmitCode.type = "button";
+        btnSubmitCode.className = "pm-pub-btn-secondary is-sm";
+        btnSubmitCode.dataset.cloudAction = "complete-login";
+        btnSubmitCode.disabled = this.authBusy;
+        btnSubmitCode.textContent = this.authBusy
+          ? t("pmCloud.auth.completing")
+          : t("pmCloud.auth.manualSubmit");
+        btnSubmitCode.addEventListener("click", () => {
+          void this.completeManualLogin(codeInput.value);
+        });
+
+        inputRow.append(codeInput, btnSubmitCode);
+        codeWrap.appendChild(inputRow);
+        pending.appendChild(codeWrap);
+      }
+
+      wrap.appendChild(pending);
     } else {
-      // Signed out
-      const row = document.createElement("div");
-      row.className = "pm-cloud-auth-row";
-
-      const info = document.createElement("div");
-      info.className = "pm-cloud-user-meta";
-
-      const title = document.createElement("strong");
-      title.className = "pm-cloud-card-title";
-      title.textContent = t("pmCloud.auth.signedOutTitle");
-
-      const desc = document.createElement("p");
-      desc.className = "pm-cloud-muted";
-      desc.textContent = t("pmCloud.auth.signedOutDesc");
-
-      info.append(title, desc);
-
       const actions = document.createElement("div");
-      actions.className = "pm-cloud-actions-row";
+      actions.className = "pm-pub-signin-actions";
 
       const btnGithub = document.createElement("button");
       btnGithub.type = "button";
-      btnGithub.className = "pm-cloud-btn is-primary";
+      btnGithub.className = "pm-pub-btn-primary";
       btnGithub.dataset.cloudAction = "login-github";
       btnGithub.disabled = this.authBusy;
       btnGithub.textContent = this.authBusy
         ? t("pmCloud.auth.startingLogin")
-        : t("pmCloud.auth.loginGithub");
+        : t("pmCloud.auth.continueGithub");
       btnGithub.addEventListener("click", () => {
         void this.startBrowserLogin("github");
       });
 
       const btnEmail = document.createElement("button");
       btnEmail.type = "button";
-      btnEmail.className = "pm-cloud-btn";
+      btnEmail.className = "pm-pub-btn-secondary is-full";
       btnEmail.dataset.cloudAction = "login-email";
       btnEmail.disabled = this.authBusy;
-      btnEmail.textContent = t("pmCloud.auth.loginEmail");
+      btnEmail.textContent = t("pmCloud.auth.continueEmail");
       btnEmail.addEventListener("click", () => {
         void this.startBrowserLogin("email");
       });
 
       actions.append(btnGithub, btnEmail);
-      row.append(info, actions);
-      card.appendChild(row);
-
-      if (this.pendingLogin) {
-        const pendingBox = document.createElement("div");
-        pendingBox.className = "pm-cloud-alert is-info";
-        pendingBox.dataset.cloudPendingLogin = "true";
-
-        const pendingText = document.createElement("span");
-        pendingText.textContent = this.pendingLogin.result.loopbackListening
-          ? `${t("pmCloud.auth.pendingTitle")} ${t("pmCloud.auth.pendingLoopback")}`
-          : `${t("pmCloud.auth.pendingTitle")} ${t("pmCloud.auth.pendingManualOnly")}`;
-
-        const pendingActions = document.createElement("div");
-        pendingActions.className = "pm-cloud-actions-row";
-
-        if (isSafeExternalHttpUrl(this.pendingLogin.result.authorizeUrl)) {
-          const authUrl = this.pendingLogin.result.authorizeUrl;
-          const btnReopen = document.createElement("button");
-          btnReopen.type = "button";
-          btnReopen.className = "pm-cloud-btn is-compact";
-          btnReopen.dataset.cloudAction = "reopen-auth-browser";
-          btnReopen.textContent = t("pmCloud.auth.reopenBrowser");
-          btnReopen.addEventListener("click", () => {
-            this.checkedBrowserReturn = false;
-            this.handleOpenExternal(authUrl);
-          });
-          pendingActions.appendChild(btnReopen);
-        }
-
-        const btnCheck = document.createElement("button");
-        btnCheck.type = "button";
-        btnCheck.className = "pm-cloud-btn is-compact";
-        btnCheck.dataset.cloudAction = "check-login-status";
-        btnCheck.disabled = this.authLoading || this.authBusy;
-        btnCheck.textContent = t("pmCloud.auth.checkStatus");
-        btnCheck.addEventListener("click", () => {
-          void this.refreshAll();
-        });
-
-        const btnCancel = document.createElement("button");
-        btnCancel.type = "button";
-        btnCancel.className = "pm-cloud-btn is-compact";
-        btnCancel.dataset.cloudAction = "cancel-login";
-        btnCancel.textContent = t("pmCloud.auth.cancelLogin");
-        btnCancel.addEventListener("click", () => {
-          this.pendingLogin = null;
-          this.manualCodeDraft = "";
-          this.manualCodeOpen = false;
-          this.authError = "";
-          this.render();
-        });
-
-        pendingActions.append(btnCheck, btnCancel);
-        pendingBox.append(pendingText, pendingActions);
-        card.appendChild(pendingBox);
-      }
-
-      // Collapsible manual one-time code fallback
-      const details = document.createElement("details");
-      details.className = "pm-cloud-code-fallback";
-      details.dataset.cloudManualFallback = "true";
-      details.open = this.manualCodeOpen;
-      details.addEventListener("toggle", () => {
-        this.manualCodeOpen = details.open;
-      });
-
-      const summary = document.createElement("summary");
-      summary.textContent = t("pmCloud.auth.manualSummary");
-
-      const body = document.createElement("div");
-      body.className = "pm-cloud-code-fallback-body";
-
-      const hint = document.createElement("p");
-      hint.className = "pm-cloud-muted";
-      hint.textContent = t("pmCloud.auth.manualHint");
-
-      const inputRow = document.createElement("div");
-      inputRow.className = "pm-cloud-inline-input-row";
-
-      const codeInput = document.createElement("input");
-      codeInput.type = "text";
-      codeInput.className = "pm-cloud-input";
-      codeInput.autocomplete = "off";
-      codeInput.placeholder = t("pmCloud.auth.manualPlaceholder");
-      codeInput.value = this.manualCodeDraft;
-      codeInput.disabled = this.authBusy;
-      codeInput.dataset.cloudInput = "auth-code";
-      codeInput.addEventListener("input", () => {
-        this.manualCodeDraft = codeInput.value;
-      });
-      codeInput.addEventListener("keydown", (ev) => {
-        if (ev.key === "Enter") {
-          ev.preventDefault();
-          void this.completeManualLogin(codeInput.value);
-        }
-      });
-
-      const btnSubmitCode = document.createElement("button");
-      btnSubmitCode.type = "button";
-      btnSubmitCode.className = "pm-cloud-btn";
-      btnSubmitCode.dataset.cloudAction = "complete-login";
-      btnSubmitCode.disabled = this.authBusy;
-      btnSubmitCode.textContent = this.authBusy
-        ? t("pmCloud.auth.completing")
-        : t("pmCloud.auth.manualSubmit");
-      btnSubmitCode.addEventListener("click", () => {
-        void this.completeManualLogin(codeInput.value);
-      });
-
-      inputRow.append(codeInput, btnSubmitCode);
-      body.append(hint, inputRow);
-      details.append(summary, body);
-      card.appendChild(details);
+      wrap.appendChild(actions);
     }
 
     if (this.authError) {
-      const errEl = document.createElement("div");
-      errEl.className = "pm-cloud-alert is-fail";
+      const errEl = document.createElement("p");
+      errEl.className = "pm-pub-error-text";
       errEl.setAttribute("role", "alert");
       errEl.dataset.cloudAlert = "auth-error";
       errEl.textContent = this.authError;
-      card.appendChild(errEl);
+      wrap.appendChild(errEl);
     }
 
-    return card;
+    const foot = document.createElement("div");
+    foot.className = "pm-pub-foot is-start";
+    const note = document.createElement("p");
+    note.className = "pm-pub-note";
+    const prefixSpan = document.createElement("span");
+    prefixSpan.textContent = t("pmCloud.auth.lanTipPrefix");
+    note.appendChild(prefixSpan);
+    if (typeof this.opts.onOpenLanShare === "function") {
+      const lanBtn = document.createElement("button");
+      lanBtn.type = "button";
+      lanBtn.className = "pm-pub-tip-link";
+      lanBtn.dataset.cloudAction = "open-lan-share";
+      lanBtn.textContent = t("pmCloud.auth.lanTipLink");
+      lanBtn.addEventListener("click", () => {
+        this.opts.onOpenLanShare?.();
+      });
+      note.appendChild(lanBtn);
+    } else {
+      const linkSpan = document.createElement("span");
+      linkSpan.textContent = t("pmCloud.auth.lanTipLink");
+      note.appendChild(linkSpan);
+    }
+    const suffixSpan = document.createElement("span");
+    suffixSpan.textContent = t("pmCloud.auth.lanTipSuffix");
+    note.appendChild(suffixSpan);
+    foot.appendChild(note);
+    wrap.appendChild(foot);
+
+    return wrap;
   }
 
-  private buildPublishFormSection(): HTMLElement {
+  private buildReadyToPublishView(): HTMLElement {
     const t = this.opts.t;
     const guard = this.resolveStageGuard();
+    const draftSource = this.getEffectiveDraftSource();
     const target = guard.kind === "ready" ? guard.target : this.opts.getTarget();
-    const support = isCloudEngineSupported(target);
-    const hasRevision = Boolean(guard.kind === "ready" && target && target.revision > 0);
+    const autoSealable = this.isAutoSealableGuard(guard);
+    const engineCheckTarget = draftSource ?? target;
+    const support = engineCheckTarget
+      ? isCloudEngineSupported(engineCheckTarget)
+      : { supported: autoSealable };
+    const hasWorkableTarget = Boolean((guard.kind === "ready" && target && target.revision > 0) || autoSealable);
     const signedIn = Boolean(this.authStatus?.signedIn);
     const shipCheck = this.resolveEffectiveShipCheck(guard.kind === "ready" ? guard.target : null);
     const existingStable = this.resolveExistingStableProject(target);
-    const remixAttribution = this.resolveProjectRemixAttribution(target);
-    const formDisabled =
-      this.publishBusy ||
+    const remixAttribution = this.resolveProjectRemixAttribution(
+      target ?? (draftSource ? (draftSource as CloudPublishTargetInfo) : null),
+    );
+    const isPreparing =
+      this.autoSealPhase === "preparing" ||
       this.stageGuardActionBusy ||
+      this.shipCheckBusyLocal ||
       this.verifyThenPublishInFlight ||
-      this.quickFlowBusy ||
-      guard.kind !== "ready" ||
-      !hasRevision ||
-      !support.supported;
-    const publishBlockedByShipCheck = shipCheck.required && !shipCheck.canPublish;
-    const canVerifyAndPublish =
-      guard.kind === "ready" &&
-      hasRevision &&
-      support.supported &&
-      signedIn &&
-      publishBlockedByShipCheck &&
-      typeof this.opts.onRunFullShipCheck === "function";
+      shipCheck.state?.status === "running";
+    const busy = this.publishBusy || isPreparing || this.quickFlowBusy;
+    const formDisabled = busy || !hasWorkableTarget || !support.supported;
 
-    const card = document.createElement("section");
-    card.className = "pm-cloud-card";
-    card.dataset.cloudSection = "publish-form";
-
-    const head = document.createElement("div");
-    head.className = "pm-cloud-card-head";
-    const sectionTitle = document.createElement("strong");
-    sectionTitle.className = "pm-cloud-card-title";
-    sectionTitle.textContent = t("pmCloud.form.sectionTitle");
-    head.appendChild(sectionTitle);
-    if (target && hasRevision) {
-      const verPill = document.createElement("span");
-      verPill.className = "pm-cloud-pill";
-      verPill.textContent = target.abSide ? `${target.abSide} · v${target.revision}` : `v${target.revision}`;
-      head.appendChild(verPill);
-    }
-    card.appendChild(head);
+    const wrap = document.createElement("section");
+    wrap.className = "pm-pub-published-view";
+    wrap.dataset.cloudSection = "publish-form";
 
     if (this.quickFlowBusy) {
       const checking = document.createElement("div");
-      checking.className = "pm-cloud-alert is-info";
+      checking.className = "pm-pub-notice";
       checking.dataset.cloudQuickStatus = "checking";
       checking.textContent = t("pmCloud.quick.checking");
-      card.appendChild(checking);
+      wrap.appendChild(checking);
     } else if (this.quickFlowBanner) {
       const notice = document.createElement("div");
-      notice.className = `pm-cloud-alert is-${this.quickFlowBanner.tone}`;
+      notice.className = "pm-pub-notice";
       notice.dataset.cloudQuickNotice = this.quickFlowBanner.kind;
       notice.textContent = this.quickFlowBanner.message;
-      card.appendChild(notice);
+      wrap.appendChild(notice);
     }
 
-    // Shared Stage Target Guard & Preflight banners
-    if (guard.kind === "blocked") {
-      if (guard.reason === "unsupported_engine") {
-        const banner = document.createElement("div");
-        banner.className = "pm-cloud-alert is-warn";
-        banner.dataset.cloudAlert = "unsupported-engine";
-        banner.dataset.cloudStageGuard = "unsupported_engine";
+    // 1. Compact borderless game preview strip (84x48 pure 16:9 thumbnail + title + 1-line description)
+    const gameStrip = document.createElement("div");
+    gameStrip.className = "pm-pub-game-strip";
 
-        const msg = document.createElement("span");
-        msg.textContent = guard.description;
-        banner.appendChild(msg);
+    const effectiveCoverSrc = isSafeCoverPreviewSrc(this.coverDataUrl)
+      ? this.coverDataUrl!
+      : isSafeCoverPreviewSrc(draftSource?.coverDataUrl)
+        ? draftSource!.coverDataUrl!
+        : null;
 
-        const fallbackBtn = document.createElement("button");
-        fallbackBtn.type = "button";
-        fallbackBtn.className = "pm-cloud-btn is-compact";
-        fallbackBtn.dataset.cloudAction = "open-export-fallback";
-        fallbackBtn.dataset.cloudGuardAction = "open-export-fallback";
-        fallbackBtn.textContent = t("pmCloud.preflight.openExportFallback");
-        fallbackBtn.addEventListener("click", () => {
-          void this.runStageGuardAction(guard);
-        });
-        banner.appendChild(fallbackBtn);
-        card.appendChild(banner);
-      } else if (!this.opts.getStageGuard && guard.reason === "no_project") {
-        const banner = document.createElement("div");
-        banner.className = "pm-cloud-alert is-warn";
-        banner.dataset.cloudAlert = "no-revision";
-        banner.dataset.cloudStageGuard = guard.reason;
-        banner.textContent = guard.description;
-        card.appendChild(banner);
-      } else {
-        const guardBox = document.createElement("div");
-        guardBox.className = `pm-cloud-alert pm-cloud-stage-guard is-${guard.tone === "error" ? "fail" : guard.tone}`;
-        guardBox.dataset.cloudStageGuard = guard.reason;
-        if (guard.reason === "no_project" || guard.reason === "blank_project") {
-          guardBox.dataset.cloudAlert = "no-revision";
-        }
-
-        const guardHead = document.createElement("div");
-        guardHead.className = "pm-cloud-stage-guard-head";
-        const guardTitle = document.createElement("strong");
-        guardTitle.className = "pm-cloud-stage-guard-title";
-        guardTitle.textContent = guard.title;
-        guardHead.appendChild(guardTitle);
-        guardBox.appendChild(guardHead);
-
-        const guardDesc = document.createElement("p");
-        guardDesc.className = "pm-cloud-stage-guard-desc";
-        guardDesc.textContent = guard.description;
-        guardBox.appendChild(guardDesc);
-
-        if (guard.action) {
-          const guardActions = document.createElement("div");
-          guardActions.className = "pm-cloud-stage-guard-actions";
-          const actionBtn = document.createElement("button");
-          actionBtn.type = "button";
-          actionBtn.className =
-            guard.action.id === "save-and-publish" ? "pm-cloud-btn is-primary" : "pm-cloud-btn is-compact";
-          actionBtn.dataset.cloudGuardAction = guard.action.id;
-          actionBtn.disabled = this.stageGuardActionBusy || this.publishBusy || this.shipCheckBusyLocal ||
-            this.verifyThenPublishInFlight || this.quickFlowBusy ||
-            (guard.action.id === "save-and-publish" && this.authLoading);
-          actionBtn.textContent =
-            this.stageGuardActionBusy && guard.action.id === "save-and-publish"
-              ? t("pmCloud.guard.savingBtn", {
-                  nextRev: guard.nextRevision ?? (guard.revision ?? 0) + 1,
-                })
-              : guard.action.label;
-          actionBtn.addEventListener("click", () => {
-            void this.runStageGuardAction(guard);
-          });
-          guardActions.appendChild(actionBtn);
-          guardBox.appendChild(guardActions);
-        }
-
-        card.appendChild(guardBox);
-      }
-
+    const thumb = document.createElement("div");
+    thumb.className = effectiveCoverSrc ? "pm-pub-thumb" : "pm-pub-thumb is-fallback";
+    if (effectiveCoverSrc) {
+      const img = document.createElement("img");
+      img.className = "pm-pub-thumb-img";
+      img.src = effectiveCoverSrc;
+      img.alt = "";
+      thumb.appendChild(img);
     }
 
-    if (this.stageGuardActionError) {
-      const guardErr = document.createElement("div");
-      guardErr.className = "pm-cloud-alert is-fail";
-      guardErr.setAttribute("role", "alert");
-      guardErr.dataset.cloudAlert = "stage-guard-error";
-      guardErr.textContent = this.stageGuardActionError;
-      card.appendChild(guardErr);
-    }
+    const gameMeta = document.createElement("div");
+    gameMeta.className = "pm-pub-game-meta";
 
-    // Phase 2: In-place pre-publish full ship-check readiness bar (preserves draft & modal)
-    if (hasRevision && support.supported && shipCheck.state) {
-      const sc = shipCheck.state;
-      const toneClass =
-        sc.status === "passed"
-          ? "is-pass"
-          : sc.status === "failed"
-            ? "is-fail"
-            : "is-warn";
-      const scBanner = document.createElement("div");
-      scBanner.className = `pm-cloud-alert pm-cloud-ship-check ${toneClass}`;
-      scBanner.dataset.cloudShipCheck = sc.status;
-      scBanner.dataset.cloudShipCheckKey = sc.revKey;
+    const titleInput = document.createElement("input");
+    titleInput.type = "text";
+    titleInput.className = "pm-pub-inline-input";
+    titleInput.maxLength = CLOUD_LIMITS.maxTitleLength + 20;
+    titleInput.placeholder = t("pmCloud.form.titlePlaceholder");
+    titleInput.setAttribute("aria-label", t("pmCloud.form.titleLabel"));
+    titleInput.value = this.title;
+    titleInput.disabled = formDisabled;
+    titleInput.dataset.cloudInput = "title";
+    titleInput.addEventListener("input", () => {
+      this.title = titleInput.value;
+      this.persistActiveDraft();
+    });
 
-      const scTextWrap = document.createElement("div");
-      scTextWrap.className = "pm-cloud-ship-check-copy";
-      const scMain = document.createElement("span");
-      scMain.textContent = sc.message;
-      scTextWrap.appendChild(scMain);
+    const descInput = document.createElement("input");
+    descInput.type = "text";
+    descInput.className = "pm-pub-inline-desc";
+    descInput.maxLength = CLOUD_LIMITS.maxDescriptionLength;
+    descInput.placeholder = t("pmCloud.form.descShortPlaceholder");
+    descInput.setAttribute("aria-label", t("pmCloud.form.descLabel"));
+    descInput.value = this.description;
+    descInput.disabled = formDisabled;
+    descInput.dataset.cloudInput = "description";
+    descInput.addEventListener("input", () => {
+      this.description = descInput.value;
+      this.persistActiveDraft();
+    });
 
-      if (sc.status === "failed" && sc.reasons && sc.reasons.length > 0) {
-        const scDetail = document.createElement("span");
-        scDetail.className = "pm-cloud-ship-check-reasons";
-        scDetail.textContent = sc.reasons.join(" · ");
-        scTextWrap.appendChild(scDetail);
-      }
-      scBanner.appendChild(scTextWrap);
+    gameMeta.append(titleInput, descInput);
+    gameStrip.append(thumb, gameMeta);
+    wrap.appendChild(gameStrip);
 
-      if (sc.status !== "passed" && typeof this.opts.onRunFullShipCheck === "function") {
-        const btnShip = document.createElement("button");
-        btnShip.type = "button";
-        btnShip.className = "pm-cloud-btn is-compact";
-        btnShip.dataset.cloudAction = "run-ship-check";
-        btnShip.disabled = sc.status === "running" || this.shipCheckBusyLocal || this.publishBusy;
-        btnShip.textContent =
-          sc.status === "running" || this.shipCheckBusyLocal
-            ? t("pmCloud.shipCheck.runningBtn")
-            : sc.status === "failed"
-              ? t("pmCloud.shipCheck.retryBtn")
-              : t("pmCloud.shipCheck.runBtn");
-        btnShip.addEventListener("click", () => {
-          void this.runFullShipCheck();
-        });
-        scBanner.appendChild(btnShip);
-      }
-      card.appendChild(scBanner);
-    }
+    // 2. Clean 2-choice visibility grid (neutral elevated active state — zero pills/glow)
+    const visBlock = document.createElement("div");
+    visBlock.className = "pm-pub-field-block";
 
-    // Phase 2: Existing stable project in-place update banner + reopened canonical QR share details
-    if (hasRevision && support.supported && existingStable) {
-      const stableBanner = document.createElement("div");
-      stableBanner.className = "pm-cloud-stable-banner";
-      stableBanner.dataset.cloudStableUpdate = "true";
-      stableBanner.dataset.cloudProjectSlug = existingStable.slug;
-
-      const stableHead = document.createElement("div");
-      stableHead.className = "pm-cloud-stable-title";
-      stableHead.textContent = t("pmCloud.stable.updatingTitle", {
-        url: formatUrlHostAndPath(existingStable.projectUrl),
-        from: existingStable.latestRevisionNumber,
-        to: existingStable.nextRevisionNumber,
-      });
-
-      const stableSub = document.createElement("p");
-      stableSub.className = "pm-cloud-muted";
-      stableSub.textContent = t("pmCloud.stable.updatingHint");
-
-      stableBanner.append(stableHead, stableSub);
-
-      // When reopening publish details for an already-published project, render its exact canonical
-      // `/p/<slug>` share link & offline local SVG QR (NEVER falling back to `/g/<releaseId>` QR).
-      if (!this.lastPublishResult && isSafeExternalHttpUrl(existingStable.projectUrl)) {
-        const reopenedBox = document.createElement("div");
-        reopenedBox.className = "pm-cloud-result-main";
-        reopenedBox.dataset.cloudReopenedShare = "true";
-
-        const qrPair = this.resolveValidatedQrPairForUrl(existingStable.projectUrl);
-
-        if (qrPair) {
-          const qrWrap = document.createElement("div");
-          qrWrap.className = "pm-cloud-qr-wrap";
-          const qrImg = document.createElement("img");
-          qrImg.className = "pm-cloud-result-qr";
-          qrImg.alt = t("pmCloud.result.scanPhone");
-          qrImg.dataset.cloudQrUrl = qrPair.canonicalUrl;
-          qrImg.src = this.formatQrUrl(qrPair.qrSvg);
-          const qrLabel = document.createElement("span");
-          qrLabel.className = "pm-cloud-muted";
-          qrLabel.textContent = t("pmCloud.result.scanPhone");
-          qrWrap.append(qrImg, qrLabel);
-          reopenedBox.appendChild(qrWrap);
-        }
-
-        const shareInfo = document.createElement("div");
-        shareInfo.className = "pm-cloud-result-info";
-
-        const urlCode = document.createElement("code");
-        urlCode.className = "pm-cloud-result-url";
-        urlCode.dataset.cloudReopenedPrimaryUrl = existingStable.projectUrl;
-        urlCode.textContent = existingStable.projectUrl;
-        shareInfo.appendChild(urlCode);
-
-        const shareActions = document.createElement("div");
-        shareActions.className = "pm-cloud-actions-row";
-
-        const btnCopyStable = document.createElement("button");
-        btnCopyStable.type = "button";
-        btnCopyStable.className = "pm-cloud-btn is-compact";
-        btnCopyStable.dataset.cloudAction = "stable-copy-link";
-        btnCopyStable.textContent = t("pmCloud.result.copyPlayable");
-        btnCopyStable.addEventListener("click", () => {
-          this.handleCopy(existingStable.projectUrl, t("pmCloud.result.stableUrlLabel"));
-        });
-        shareActions.appendChild(btnCopyStable);
-
-        if (!qrPair) {
-          const btnRetryQr = document.createElement("button");
-          btnRetryQr.type = "button";
-          btnRetryQr.className = "pm-cloud-btn is-compact";
-          btnRetryQr.dataset.cloudAction = "stable-retry-qr";
-          btnRetryQr.textContent = t("pmCloud.result.retryQr");
-          btnRetryQr.addEventListener("click", () => {
-            this.retryQrForUrl(existingStable.projectUrl);
-          });
-          shareActions.appendChild(btnRetryQr);
-        }
-
-        shareInfo.appendChild(shareActions);
-        reopenedBox.appendChild(shareInfo);
-        stableBanner.appendChild(reopenedBox);
-      }
-
-      card.appendChild(stableBanner);
-    }
-
-    // Phase 2: Read-only Remix attribution lineage notice when project was remixed
-    if (remixAttribution) {
-      const attrBox = document.createElement("div");
-      attrBox.className = "pm-cloud-attribution-banner";
-      attrBox.dataset.cloudRemixAttribution = "true";
-      attrBox.dataset.remixedFromReleaseId = remixAttribution.remixedFromReleaseId;
-
-      const attrTitle = document.createElement("span");
-      attrTitle.className = "pm-cloud-attribution-title";
-      attrTitle.textContent = t("pmCloud.remix.attributionReadonly", {
-        handle: remixAttribution.remixedFromAuthorHandle,
-        title: remixAttribution.remixedFromTitle,
-      });
-
-      const attrSub = document.createElement("span");
-      attrSub.className = "pm-cloud-muted";
-      attrSub.textContent = t("pmCloud.remix.attributionNote");
-
-      attrBox.append(attrTitle, attrSub);
-      card.appendChild(attrBox);
-    }
-
-    // Visibility two-option cards
-    const visField = document.createElement("div");
-    visField.className = "pm-cloud-field";
     const visLabel = document.createElement("span");
-    visLabel.className = "pm-cloud-label";
-    visLabel.textContent = t("pmCloud.form.visibilityLabel");
+    visLabel.className = "pm-pub-field-label";
+    visLabel.textContent = t("pmCloud.form.visHeading");
 
     const visGrid = document.createElement("div");
-    visGrid.className = "pm-cloud-visibility-grid";
+    visGrid.className = "pm-pub-vis-grid";
     visGrid.setAttribute("role", "radiogroup");
-    visGrid.setAttribute("aria-label", t("pmCloud.form.visibilityLabel"));
+    visGrid.setAttribute("aria-label", t("pmCloud.form.visHeading"));
 
     const visOptions: ReadonlyArray<{
       readonly id: CloudVisibility;
       readonly title: string;
-      readonly badge: string;
       readonly desc: string;
     }> = [
       {
         id: "unlisted",
-        title: t("pmCloud.form.unlistedTitle"),
-        badge: t("pmCloud.form.unlistedBadge"),
-        desc: t("pmCloud.form.unlistedDesc"),
+        title: t("pmCloud.form.visUnlistedTitle"),
+        desc: t("pmCloud.form.visUnlistedDesc"),
       },
       {
         id: "public",
-        title: t("pmCloud.form.publicTitle"),
-        badge: t("pmCloud.form.publicBadge"),
-        desc: t("pmCloud.form.publicDesc"),
+        title: t("pmCloud.form.visPublicTitle"),
+        desc: t("pmCloud.form.visPublicDesc"),
       },
     ];
 
@@ -3428,30 +3480,21 @@ export class CloudPublishPanel {
       const selected = this.visibility === opt.id;
       const btn = document.createElement("button");
       btn.type = "button";
-      btn.className = selected ? "pm-cloud-vis-card is-selected" : "pm-cloud-vis-card";
+      btn.className = selected ? "pm-pub-vis-opt is-selected" : "pm-pub-vis-opt";
       btn.setAttribute("role", "radio");
       btn.setAttribute("aria-checked", selected ? "true" : "false");
       btn.dataset.cloudVisibility = opt.id;
       btn.disabled = formDisabled;
 
-      const visHead = document.createElement("div");
-      visHead.className = "pm-cloud-vis-head";
-
-      const titleEl = document.createElement("span");
-      titleEl.className = "pm-cloud-vis-title";
-      titleEl.textContent = opt.title;
-
-      const badgeEl = document.createElement("span");
-      badgeEl.className = opt.id === "public" ? "pm-cloud-pill is-public" : "pm-cloud-pill is-unlisted";
-      badgeEl.textContent = opt.badge;
-
-      visHead.append(titleEl, badgeEl);
+      const nameEl = document.createElement("span");
+      nameEl.className = "pm-pub-vis-name";
+      nameEl.textContent = opt.title;
 
       const descEl = document.createElement("span");
-      descEl.className = "pm-cloud-vis-desc";
+      descEl.className = "pm-pub-vis-desc";
       descEl.textContent = opt.desc;
 
-      btn.append(visHead, descEl);
+      btn.append(nameEl, descEl);
       btn.addEventListener("click", () => {
         if (this.visibility === opt.id) return;
         this.visibility = opt.id;
@@ -3462,54 +3505,197 @@ export class CloudPublishPanel {
       visGrid.appendChild(btn);
     }
 
-    visField.append(visLabel, visGrid);
-    card.appendChild(visField);
+    visBlock.append(visLabel, visGrid);
+    wrap.appendChild(visBlock);
 
-    // Title input
-    const titleField = document.createElement("label");
-    titleField.className = "pm-cloud-field";
-    const titleHead = document.createElement("div");
-    titleHead.className = "pm-cloud-field-head";
-    const titleLabel = document.createElement("span");
-    titleLabel.className = "pm-cloud-label";
-    titleLabel.textContent = t("pmCloud.form.titleLabel");
-    const titleCounter = document.createElement("span");
-    titleCounter.className =
-      this.title.trim().length > CLOUD_LIMITS.maxTitleLength
-        ? "pm-cloud-counter is-over"
-        : "pm-cloud-counter";
-    titleCounter.dataset.cloudCounter = "title";
-    titleCounter.textContent = `${this.title.trim().length} / ${CLOUD_LIMITS.maxTitleLength}`;
-    titleHead.append(titleLabel, titleCounter);
+    // 3. Compact blocking notice ONLY for genuinely non-auto-sealable states (e.g. Godot 4, blank project)
+    if (guard.kind === "blocked" && !autoSealable) {
+      const notice = document.createElement("div");
+      notice.className = "pm-pub-notice";
+      notice.dataset.cloudStageGuard = guard.reason;
+      if (guard.reason === "unsupported_engine") {
+        notice.dataset.cloudAlert = "unsupported-engine";
+      } else if (guard.reason === "no_project" || guard.reason === "blank_project") {
+        notice.dataset.cloudAlert = "no-revision";
+      }
 
-    const titleInput = document.createElement("input");
-    titleInput.type = "text";
-    titleInput.className = "pm-cloud-input";
-    titleInput.maxLength = CLOUD_LIMITS.maxTitleLength + 20;
-    titleInput.placeholder = t("pmCloud.form.titlePlaceholder");
-    titleInput.value = this.title;
-    titleInput.disabled = formDisabled;
-    titleInput.dataset.cloudInput = "title";
-    titleInput.addEventListener("input", () => {
-      this.title = titleInput.value;
-      this.persistActiveDraft();
-      const len = this.title.trim().length;
-      titleCounter.textContent = `${len} / ${CLOUD_LIMITS.maxTitleLength}`;
-      titleCounter.classList.toggle("is-over", len > CLOUD_LIMITS.maxTitleLength);
+      const msg = document.createElement("span");
+      msg.textContent = guard.description;
+      notice.appendChild(msg);
+
+      if (guard.action) {
+        const actionBtn = document.createElement("button");
+        actionBtn.type = "button";
+        actionBtn.className = "pm-pub-btn-secondary is-sm";
+        actionBtn.dataset.cloudGuardAction = guard.action.id;
+        if (guard.action.id === "open-export-fallback") {
+          actionBtn.dataset.cloudAction = "open-export-fallback";
+        }
+        actionBtn.disabled = busy;
+        actionBtn.textContent = guard.action.label;
+        actionBtn.addEventListener("click", () => {
+          void this.runStageGuardAction(guard);
+        });
+        notice.appendChild(actionBtn);
+      }
+      wrap.appendChild(notice);
+    }
+
+    // 4. Slim inline progress bar during active upload
+    if (this.publishBusy && this.progressEvent) {
+      wrap.appendChild(this.buildSlimProgressSection());
+    }
+
+    // 5. Single primary full-width white CTA button + plain-language error + subtle auto-seal caption
+    const ctaStack = document.createElement("div");
+    ctaStack.className = "pm-pub-cta-stack";
+
+    const isUpdateTarget = Boolean(
+      this.editingUpdateForm ||
+        (target && this.getProjectPointer(target)) ||
+        existingStable,
+    );
+
+    const publishBlockedWithoutAutoVerify =
+      guard.kind === "ready" &&
+      shipCheck.required &&
+      !shipCheck.canPublish &&
+      typeof this.opts.onRunFullShipCheck !== "function";
+
+    const btnPublish = document.createElement("button");
+    btnPublish.type = "button";
+    btnPublish.className = "pm-pub-btn-primary";
+    btnPublish.dataset.cloudAction = "publish";
+    btnPublish.disabled = formDisabled || !signedIn || publishBlockedWithoutAutoVerify;
+    btnPublish.textContent = isPreparing
+      ? t("pmCloud.form.preparingBtn")
+      : this.publishBusy
+        ? t("pmCloud.form.publishingBtn")
+        : t(isUpdateTarget ? "pmCloud.form.publishUpdateBtn" : "pmCloud.form.publishGameBtn");
+    btnPublish.addEventListener("click", () => {
+      void this.handlePrimaryPublishClick();
     });
-    titleField.append(titleHead, titleInput);
-    card.appendChild(titleField);
+    ctaStack.appendChild(btnPublish);
 
-    // Phase 2: Optional custom stable slug input for first-time publish
-    if (!existingStable && target) {
+    const combinedError = this.formError || this.publishError || this.stageGuardActionError;
+    if (combinedError) {
+      const errEl = document.createElement("p");
+      errEl.className = "pm-pub-error-text";
+      errEl.setAttribute("role", "alert");
+      errEl.dataset.cloudAlert = "form-error";
+      errEl.textContent = combinedError;
+      ctaStack.appendChild(errEl);
+    }
+
+    const hint = document.createElement("p");
+    hint.className = "pm-pub-note is-centered";
+    hint.textContent = t("pmCloud.form.autoSealHint");
+    ctaStack.appendChild(hint);
+
+    wrap.appendChild(ctaStack);
+
+    // 6. Collapsed-by-default Apple disclosure: More options (Remix, release note, slug, tags, cover, account)
+    wrap.appendChild(
+      this.buildMoreOptionsDisclosure({
+        formDisabled,
+        draftSource,
+        existingStable,
+        remixAttribution,
+        effectiveCoverSrc,
+      }),
+    );
+
+    if (this.editingUpdateForm && this.getActivePublishedSummary() !== null) {
+      const foot = document.createElement("div");
+      foot.className = "pm-pub-foot is-start";
+      const backBtn = document.createElement("button");
+      backBtn.type = "button";
+      backBtn.className = "pm-pub-btn-ghost";
+      backBtn.dataset.cloudAction = "back-to-published";
+      backBtn.disabled = busy;
+      backBtn.textContent = t("pmCloud.form.backToPublished");
+      backBtn.addEventListener("click", () => {
+        this.editingUpdateForm = false;
+        this.formError = "";
+        this.publishError = "";
+        this.render();
+      });
+      foot.appendChild(backBtn);
+      wrap.appendChild(foot);
+    }
+
+    return wrap;
+  }
+
+  private buildMoreOptionsDisclosure(ctx: {
+    readonly formDisabled: boolean;
+    readonly draftSource: (CloudPublishTargetInfo | CloudPublishDraftContext) | null;
+    readonly existingStable: ExistingStableProjectContext | null;
+    readonly remixAttribution: ResolvedRemixAttributionSummary | null;
+    readonly effectiveCoverSrc: string | null;
+  }): HTMLElement {
+    const t = this.opts.t;
+    const { formDisabled, draftSource, existingStable, remixAttribution, effectiveCoverSrc } = ctx;
+
+    const details = document.createElement("details");
+    details.className = "pm-pub-disclosure";
+    details.dataset.cloudMoreOptions = "true";
+    details.open = this.moreOptionsOpen;
+    details.addEventListener("toggle", () => {
+      this.moreOptionsOpen = details.open;
+    });
+
+    const summary = document.createElement("summary");
+    summary.textContent = t("pmCloud.form.moreOptions");
+
+    const body = document.createElement("div");
+    body.className = "pm-pub-disclosure-body";
+
+    // Remix toggle (strictly unchecked by default)
+    const remixLabel = document.createElement("label");
+    remixLabel.className = "pm-pub-check-row";
+    const remixCheck = document.createElement("input");
+    remixCheck.type = "checkbox";
+    remixCheck.checked = this.allowRemix;
+    remixCheck.disabled = formDisabled;
+    remixCheck.dataset.cloudInput = "allow-remix";
+    remixCheck.addEventListener("change", () => {
+      this.allowRemix = remixCheck.checked;
+      this.persistActiveDraft();
+    });
+    const remixSpan = document.createElement("span");
+    remixSpan.textContent = t("pmCloud.form.remixSimpleLabel");
+    remixLabel.append(remixCheck, remixSpan);
+    body.appendChild(remixLabel);
+
+    // Optional release note
+    const noteField = document.createElement("label");
+    noteField.className = "pm-pub-field-block";
+    const noteLabel = document.createElement("span");
+    noteLabel.className = "pm-pub-field-label";
+    noteLabel.textContent = t("pmCloud.form.releaseNoteLabel");
+    const noteInput = document.createElement("input");
+    noteInput.type = "text";
+    noteInput.className = "pm-pub-inline-desc";
+    noteInput.maxLength = 200;
+    noteInput.placeholder = t("pmCloud.form.releaseNotePlaceholder");
+    noteInput.value = this.releaseNote;
+    noteInput.disabled = formDisabled;
+    noteInput.dataset.cloudInput = "release-note";
+    noteInput.addEventListener("input", () => {
+      this.releaseNote = noteInput.value;
+      this.persistActiveDraft();
+    });
+    noteField.append(noteLabel, noteInput);
+    body.appendChild(noteField);
+
+    // Optional custom stable slug on first publish
+    if (!existingStable && draftSource) {
       const slugField = document.createElement("label");
-      slugField.className = "pm-cloud-field";
-      const slugHead = document.createElement("div");
-      slugHead.className = "pm-cloud-field-head";
+      slugField.className = "pm-pub-field-block";
       const slugLabel = document.createElement("span");
-      slugLabel.className = "pm-cloud-label";
+      slugLabel.className = "pm-pub-field-label";
       slugLabel.textContent = t("pmCloud.stable.slugLabel");
-      slugHead.appendChild(slugLabel);
 
       const slugRow = document.createElement("div");
       slugRow.className = "pm-cloud-slug-row";
@@ -3528,7 +3714,7 @@ export class CloudPublishPanel {
       slugInput.type = "text";
       slugInput.className = "pm-cloud-input pm-cloud-slug-input";
       slugInput.maxLength = CLOUD_LIMITS.maxProjectSlugLength;
-      slugInput.placeholder = formatProjectSlugCandidate(this.title || target.projectName);
+      slugInput.placeholder = formatProjectSlugCandidate(this.title || draftSource.projectName);
       slugInput.value = this.projectSlug;
       slugInput.disabled = formDisabled;
       slugInput.dataset.cloudInput = "project-slug";
@@ -3538,66 +3724,17 @@ export class CloudPublishPanel {
       });
 
       slugRow.append(slugPrefix, slugInput);
-
-      const slugHint = document.createElement("p");
-      slugHint.className = "pm-cloud-muted";
-      slugHint.textContent = t("pmCloud.stable.slugHint");
-
-      slugField.append(slugHead, slugRow, slugHint);
-      card.appendChild(slugField);
+      slugField.append(slugLabel, slugRow);
+      body.appendChild(slugField);
     }
-
-    // Description textarea
-    const descField = document.createElement("label");
-    descField.className = "pm-cloud-field";
-    const descHead = document.createElement("div");
-    descHead.className = "pm-cloud-field-head";
-    const descLabel = document.createElement("span");
-    descLabel.className = "pm-cloud-label";
-    descLabel.textContent = t("pmCloud.form.descLabel");
-    const descCounter = document.createElement("span");
-    descCounter.className =
-      this.description.length > CLOUD_LIMITS.maxDescriptionLength
-        ? "pm-cloud-counter is-over"
-        : "pm-cloud-counter";
-    descCounter.dataset.cloudCounter = "description";
-    descCounter.textContent = `${this.description.length} / ${CLOUD_LIMITS.maxDescriptionLength}`;
-    descHead.append(descLabel, descCounter);
-
-    const descTextarea = document.createElement("textarea");
-    descTextarea.className = "pm-cloud-textarea";
-    descTextarea.rows = 3;
-    descTextarea.placeholder = t("pmCloud.form.descPlaceholder");
-    descTextarea.value = this.description;
-    descTextarea.disabled = formDisabled;
-    descTextarea.dataset.cloudInput = "description";
-    descTextarea.addEventListener("input", () => {
-      this.description = descTextarea.value;
-      this.persistActiveDraft();
-      const len = this.description.length;
-      descCounter.textContent = `${len} / ${CLOUD_LIMITS.maxDescriptionLength}`;
-      descCounter.classList.toggle("is-over", len > CLOUD_LIMITS.maxDescriptionLength);
-    });
-    descField.append(descHead, descTextarea);
-    card.appendChild(descField);
 
     // Tags chip editor
     const tagsField = document.createElement("div");
-    tagsField.className = "pm-cloud-field";
-    const tagsHead = document.createElement("div");
-    tagsHead.className = "pm-cloud-field-head";
+    tagsField.className = "pm-pub-field-block";
     const tagsLabel = document.createElement("span");
-    tagsLabel.className = "pm-cloud-label";
+    tagsLabel.className = "pm-pub-field-label";
     tagsLabel.textContent = t("pmCloud.form.tagsLabel");
-    const tagsCount = document.createElement("span");
-    tagsCount.className = "pm-cloud-counter";
-    tagsCount.dataset.cloudCounter = "tags";
-    tagsCount.textContent = t("pmCloud.form.tagsCount", {
-      count: this.tags.length,
-      max: CLOUD_LIMITS.maxTagsPerRelease,
-    });
-    tagsHead.append(tagsLabel, tagsCount);
-    tagsField.appendChild(tagsHead);
+    tagsField.appendChild(tagsLabel);
 
     if (this.tags.length > 0) {
       const chipsWrap = document.createElement("div");
@@ -3607,10 +3744,8 @@ export class CloudPublishPanel {
         const chip = document.createElement("span");
         chip.className = "pm-cloud-tag-chip";
         chip.dataset.cloudTag = tag;
-
         const textSpan = document.createElement("span");
         textSpan.textContent = tag;
-
         const removeBtn = document.createElement("button");
         removeBtn.type = "button";
         removeBtn.className = "pm-cloud-tag-remove";
@@ -3621,7 +3756,6 @@ export class CloudPublishPanel {
         removeBtn.addEventListener("click", () => {
           this.removeTag(tag);
         });
-
         chip.append(textSpan, removeBtn);
         chipsWrap.appendChild(chip);
       }
@@ -3632,7 +3766,7 @@ export class CloudPublishPanel {
     tagRow.className = "pm-cloud-inline-input-row";
     const tagInput = document.createElement("input");
     tagInput.type = "text";
-    tagInput.className = "pm-cloud-input";
+    tagInput.className = "pm-pub-inline-desc";
     tagInput.maxLength = CLOUD_LIMITS.maxTagLength + 8;
     tagInput.placeholder = t("pmCloud.form.tagsPlaceholder");
     tagInput.value = this.tagDraft;
@@ -3651,7 +3785,7 @@ export class CloudPublishPanel {
 
     const btnAddTag = document.createElement("button");
     btnAddTag.type = "button";
-    btnAddTag.className = "pm-cloud-btn";
+    btnAddTag.className = "pm-pub-btn-secondary is-sm";
     btnAddTag.dataset.cloudAction = "add-tag";
     btnAddTag.disabled = formDisabled;
     btnAddTag.textContent = t("pmCloud.form.tagsAdd");
@@ -3662,24 +3796,23 @@ export class CloudPublishPanel {
     tagsField.appendChild(tagRow);
 
     if (this.tagError) {
-      const tagErr = document.createElement("div");
-      tagErr.className = "pm-cloud-alert is-fail";
+      const tagErr = document.createElement("p");
+      tagErr.className = "pm-pub-error-text";
       tagErr.setAttribute("role", "alert");
       tagErr.dataset.cloudAlert = "tag-error";
       tagErr.textContent = this.tagError;
       tagsField.appendChild(tagErr);
     }
-    card.appendChild(tagsField);
+    body.appendChild(tagsField);
 
-    // Cover toggle, 16:9 preview & one-click clean HD capture (without closing modal)
-    const coverRow = document.createElement("div");
-    coverRow.className = "pm-cloud-cover-row";
-
-    const coverLeft = document.createElement("div");
-    coverLeft.className = "pm-cloud-cover-left";
+    // Cover toggle + optional clean HD capture
+    const coverControls = document.createElement("div");
+    coverControls.className = "pm-pub-account-row";
+    coverControls.style.borderTop = "none";
+    coverControls.style.paddingTop = "0";
 
     const coverLabel = document.createElement("label");
-    coverLabel.className = "pm-cloud-checkbox-label";
+    coverLabel.className = "pm-pub-check-row";
     const coverCheck = document.createElement("input");
     coverCheck.type = "checkbox";
     coverCheck.checked = this.includeCover;
@@ -3689,84 +3822,15 @@ export class CloudPublishPanel {
       this.includeCover = coverCheck.checked;
       this.persistActiveDraft();
     });
-    const coverText = document.createElement("span");
-    coverText.textContent = t("pmCloud.form.coverToggle");
-    coverLabel.append(coverCheck, coverText);
-
-    const effectiveCoverSrc = isSafeCoverPreviewSrc(this.coverDataUrl)
-      ? this.coverDataUrl!
-      : isSafeCoverPreviewSrc(target?.coverDataUrl)
-        ? target!.coverDataUrl!
-        : null;
-    const hasPreviewImg = effectiveCoverSrc !== null;
-    const coverHint = document.createElement("p");
-    coverHint.className = "pm-cloud-muted";
-    coverHint.textContent =
-      hasPreviewImg || target?.hasCover
-        ? t("pmCloud.form.coverAttachedHint")
-        : t("pmCloud.form.coverMissingHint");
-
-    coverLeft.append(coverLabel, coverHint);
-
-    if (this.coverMeta) {
-      const metaRow = document.createElement("div");
-      metaRow.className = "pm-cloud-cover-meta-row";
-      metaRow.dataset.cloudCoverMeta = "true";
-
-      const modeBadge = document.createElement("span");
-      modeBadge.className =
-        this.coverMeta.captureMode === "clean_hudless"
-          ? "pm-cloud-pill is-active"
-          : "pm-cloud-pill";
-      modeBadge.dataset.cloudCoverMode = this.coverMeta.captureMode;
-      modeBadge.textContent =
-        this.coverMeta.captureMode === "clean_hudless"
-          ? t("pmCloud.cover.modeCleanHudless")
-          : this.coverMeta.captureMode === "stage_fallback"
-            ? t("pmCloud.cover.modeStageFallback")
-            : t("pmCloud.cover.modeCustomUpload");
-
-      const resText = document.createElement("span");
-      resText.className = "pm-cloud-cover-res";
-      resText.dataset.cloudCoverResolution = `${this.coverMeta.width}x${this.coverMeta.height}`;
-      resText.textContent = t("pmCloud.cover.resolutionMeta", {
-        width: this.coverMeta.width,
-        height: this.coverMeta.height,
-        bytes: this.formatBytesValue(this.coverMeta.bytes),
-      });
-
-      metaRow.append(modeBadge, resText);
-      coverLeft.appendChild(metaRow);
-    }
-
-    if (this.coverCaptureError) {
-      const coverErr = document.createElement("div");
-      coverErr.className = "pm-cloud-alert is-fail";
-      coverErr.dataset.cloudAlert = "cover-error";
-      coverErr.textContent = this.coverCaptureError;
-      coverLeft.appendChild(coverErr);
-    }
-
-    coverRow.appendChild(coverLeft);
-
-    const coverRight = document.createElement("div");
-    coverRight.className = "pm-cloud-cover-right";
-
-    if (hasPreviewImg && effectiveCoverSrc) {
-      const thumbFrame = document.createElement("div");
-      thumbFrame.className = "pm-cloud-cover-frame";
-      const thumb = document.createElement("img");
-      thumb.className = "pm-cloud-cover-thumb";
-      thumb.src = effectiveCoverSrc;
-      thumb.alt = "";
-      thumbFrame.appendChild(thumb);
-      coverRight.appendChild(thumbFrame);
-    }
+    const coverSpan = document.createElement("span");
+    coverSpan.textContent = t("pmCloud.form.coverToggle");
+    coverLabel.append(coverCheck, coverSpan);
+    coverControls.appendChild(coverLabel);
 
     if (typeof this.opts.onCaptureCleanCover === "function") {
       const btnCaptureHd = document.createElement("button");
       btnCaptureHd.type = "button";
-      btnCaptureHd.className = "pm-cloud-btn is-compact";
+      btnCaptureHd.className = "pm-pub-btn-ghost";
       btnCaptureHd.dataset.cloudAction = "capture-clean-cover";
       btnCaptureHd.disabled = formDisabled || this.capturingCover;
       btnCaptureHd.textContent = this.capturingCover
@@ -3775,138 +3839,157 @@ export class CloudPublishPanel {
       btnCaptureHd.addEventListener("click", () => {
         void this.captureCleanCover();
       });
-      coverRight.appendChild(btnCaptureHd);
-    } else if (!hasPreviewImg && this.opts.onCaptureCover) {
+      coverControls.appendChild(btnCaptureHd);
+    } else if (!effectiveCoverSrc && this.opts.onCaptureCover) {
       const btnCapture = document.createElement("button");
       btnCapture.type = "button";
-      btnCapture.className = "pm-cloud-btn is-compact";
+      btnCapture.className = "pm-pub-btn-ghost";
       btnCapture.dataset.cloudAction = "capture-cover";
       btnCapture.disabled = formDisabled;
       btnCapture.textContent = t("pmCloud.form.coverCaptureBtn");
       btnCapture.addEventListener("click", () => {
         this.opts.onCaptureCover?.();
       });
-      coverRight.appendChild(btnCapture);
+      coverControls.appendChild(btnCapture);
     }
+    body.appendChild(coverControls);
 
-    if (coverRight.children.length > 0) {
-      coverRow.appendChild(coverRight);
-    }
-    card.appendChild(coverRow);
-
-    // Phase 2: Opt-in Remix toggle (strictly unchecked by default)
-    const remixRow = document.createElement("div");
-    remixRow.className = "pm-cloud-remix-row";
-    const remixLabel = document.createElement("label");
-    remixLabel.className = "pm-cloud-checkbox-label";
-    const remixCheck = document.createElement("input");
-    remixCheck.type = "checkbox";
-    remixCheck.checked = this.allowRemix;
-    remixCheck.disabled = formDisabled;
-    remixCheck.dataset.cloudInput = "allow-remix";
-    remixCheck.addEventListener("change", () => {
-      this.allowRemix = remixCheck.checked;
-      this.persistActiveDraft();
-    });
-    const remixText = document.createElement("span");
-    remixText.textContent = t("pmCloud.remix.optInLabel");
-    remixLabel.append(remixCheck, remixText);
-
-    const remixHint = document.createElement("p");
-    remixHint.className = "pm-cloud-muted";
-    remixHint.textContent = t("pmCloud.remix.optInHint");
-
-    remixRow.append(remixLabel, remixHint);
-    card.appendChild(remixRow);
-
-    if (this.formError || this.publishError) {
-      const errBanner = document.createElement("div");
-      errBanner.className = "pm-cloud-alert is-fail";
-      errBanner.setAttribute("role", "alert");
-      errBanner.dataset.cloudAlert = "form-error";
-      errBanner.textContent = this.formError || this.publishError;
-      card.appendChild(errBanner);
-    }
-
-    // Form footer & primary publish CTA
-    const foot = document.createElement("div");
-    foot.className = "pm-cloud-form-foot";
-
-    const footHint = document.createElement("span");
-    footHint.className = "pm-cloud-muted";
-    footHint.textContent = !signedIn
-      ? t("pmCloud.form.signInFirstHint")
-      : publishBlockedByShipCheck
-        ? t("pmCloud.shipCheck.blockedError")
-        : this.visibility === "public"
-          ? t("pmCloud.form.publicDesc")
-          : t("pmCloud.form.unlistedDesc");
-
-    const footActions = document.createElement("div");
-    footActions.className = "pm-cloud-form-foot-actions";
-
-    const isUpdateTarget = Boolean((target && this.getProjectPointer(target)) || existingStable);
-
-    if (canVerifyAndPublish) {
-      const btnVerifyAndPublish = document.createElement("button");
-      btnVerifyAndPublish.type = "button";
-      btnVerifyAndPublish.className = "pm-cloud-btn is-primary";
-      btnVerifyAndPublish.dataset.cloudAction = "verify-and-publish";
-      btnVerifyAndPublish.disabled =
-        formDisabled ||
-        !signedIn ||
-        this.shipCheckBusyLocal ||
-        shipCheck.state?.status === "running";
-      btnVerifyAndPublish.textContent =
-        this.verifyThenPublishInFlight || this.shipCheckBusyLocal || shipCheck.state?.status === "running"
-          ? t("pmCloud.shipCheck.verifyingAndPublishingBtn")
-          : t(isUpdateTarget ? "pmCloud.shipCheck.verifyAndUpdateBtn" : "pmCloud.shipCheck.verifyAndPublishBtn");
-      btnVerifyAndPublish.addEventListener("click", () => {
-        void this.verifyAndPublish();
+    if (this.coverMeta) {
+      const metaLine = document.createElement("p");
+      metaLine.className = "pm-pub-note";
+      metaLine.dataset.cloudCoverMeta = "true";
+      metaLine.dataset.cloudCoverMode = this.coverMeta.captureMode;
+      metaLine.dataset.cloudCoverResolution = `${this.coverMeta.width}x${this.coverMeta.height}`;
+      metaLine.textContent = t("pmCloud.cover.resolutionMeta", {
+        width: this.coverMeta.width,
+        height: this.coverMeta.height,
+        bytes: this.formatBytesValue(this.coverMeta.bytes),
       });
-      footActions.appendChild(btnVerifyAndPublish);
+      body.appendChild(metaLine);
     }
 
-    const btnPublish = document.createElement("button");
-    btnPublish.type = "button";
-    btnPublish.className = canVerifyAndPublish ? "pm-cloud-btn" : "pm-cloud-btn is-primary";
-    btnPublish.dataset.cloudAction = "publish";
-    btnPublish.disabled = formDisabled || !signedIn || publishBlockedByShipCheck;
-    btnPublish.textContent = this.publishBusy
-      ? t("pmCloud.form.publishingBtn")
-      : t(isUpdateTarget ? "pmCloud.form.updatePlayable" : "pmCloud.form.publishPlayable");
-    btnPublish.addEventListener("click", () => {
-      void this.publish();
-    });
-    footActions.appendChild(btnPublish);
+    if (this.coverCaptureError) {
+      const coverErr = document.createElement("p");
+      coverErr.className = "pm-pub-error-text";
+      coverErr.dataset.cloudAlert = "cover-error";
+      coverErr.textContent = this.coverCaptureError;
+      body.appendChild(coverErr);
+    }
 
-    foot.append(footHint, footActions);
-    card.appendChild(foot);
+    if (remixAttribution) {
+      const attrNote = document.createElement("p");
+      attrNote.className = "pm-pub-note";
+      attrNote.dataset.cloudRemixAttribution = "true";
+      attrNote.dataset.remixedFromReleaseId = remixAttribution.remixedFromReleaseId;
+      attrNote.textContent = t("pmCloud.remix.attributionReadonly", {
+        handle: remixAttribution.remixedFromAuthorHandle,
+        title: remixAttribution.remixedFromTitle,
+      });
+      body.appendChild(attrNote);
+    }
 
-    return card;
+    // Past releases (nested collapsible so power users can still manage all releases)
+    const managedItems = this.getManagedReleases();
+    if (managedItems.length > 0) {
+      const relDetails = document.createElement("details");
+      relDetails.className = "pm-pub-disclosure";
+      relDetails.open = this.pastReleasesOpen;
+      relDetails.addEventListener("toggle", () => {
+        this.pastReleasesOpen = relDetails.open;
+      });
+      const relSummary = document.createElement("summary");
+      relSummary.textContent = t("pmCloud.releases.manageSummary", { count: managedItems.length });
+      const relBody = document.createElement("div");
+      relBody.className = "pm-pub-disclosure-body";
+      relBody.appendChild(this.buildReleasesSection());
+      relDetails.append(relSummary, relBody);
+      body.appendChild(relDetails);
+    }
+
+    // Signed-in account & sign-out footer row
+    if (this.authStatus?.signedIn && this.authStatus.user) {
+      const user = this.authStatus.user;
+      const acctRow = document.createElement("div");
+      acctRow.className = "pm-pub-account-row";
+      acctRow.dataset.cloudSection = "auth";
+
+      const acctText = document.createElement("span");
+      acctText.textContent = t("pmCloud.form.accountSignedInAs", {
+        name: `@${user.handle}`,
+      });
+      if (this.authStatus.quotas) {
+        const q = this.authStatus.quotas;
+        acctText.dataset.cloudQuota = "true";
+        acctText.title = t("pmCloud.auth.quotaSummary", {
+          dailyUsed: q.dailyPublishesUsed,
+          dailyLimit: q.dailyPublishesLimit,
+          activeUsed: q.activeReleasesUsed,
+          activeLimit: q.activeReleasesLimit,
+          storageUsed: this.formatBytesValue(q.totalStorageBytesUsed),
+          storageLimit: this.formatBytesValue(q.totalStorageBytesLimit),
+        });
+      }
+
+      const acctActions = document.createElement("div");
+      acctActions.className = "pm-pub-account-actions";
+
+      const btnRefresh = document.createElement("button");
+      btnRefresh.type = "button";
+      btnRefresh.className = "pm-pub-btn-ghost";
+      btnRefresh.dataset.cloudAction = "refresh-auth";
+      btnRefresh.disabled = this.authLoading || this.authBusy;
+      btnRefresh.textContent = t("pmCloud.auth.refresh");
+      btnRefresh.addEventListener("click", () => {
+        void this.refreshAll();
+      });
+
+      const btnLogout = document.createElement("button");
+      btnLogout.type = "button";
+      btnLogout.className = "pm-pub-btn-ghost";
+      btnLogout.dataset.cloudAction = "logout";
+      btnLogout.disabled = this.authBusy || this.publishBusy;
+      btnLogout.textContent = t("pmCloud.auth.logout");
+      btnLogout.addEventListener("click", () => {
+        void this.logout();
+      });
+
+      acctActions.append(btnRefresh, btnLogout);
+      acctRow.append(acctText, acctActions);
+      body.appendChild(acctRow);
+    }
+
+    details.append(summary, body);
+    return details;
   }
 
-  private buildProgressSection(): HTMLElement {
+  private buildSlimProgressSection(): HTMLElement {
     const t = this.opts.t;
     const ev = this.progressEvent;
     const stage: CloudUploadStage = ev?.stage ?? "preflight";
     const pct = formatCloudUploadPercent(ev);
-    const activeStepIdx = getStageStepIndex(stage);
 
-    const card = document.createElement("section");
-    card.className = "pm-cloud-card";
-    card.dataset.cloudSection = "progress";
+    const wrap = document.createElement("div");
+    wrap.className = "pm-pub-progress-inline";
+    wrap.dataset.cloudSection = "progress";
 
     const head = document.createElement("div");
-    head.className = "pm-cloud-card-head";
+    head.className = "pm-pub-progress-head";
 
-    const title = document.createElement("strong");
-    title.className = "pm-cloud-card-title";
-    title.textContent = t(`pmCloud.stage.${stage}` as I18nKey);
+    const stageParts: string[] = [t(`pmCloud.stage.${stage}` as I18nKey), `${pct}%`];
+    if (ev && ev.totalFiles > 0) {
+      stageParts.push(
+        t("pmCloud.progress.filesCount", {
+          completed: ev.completedFiles,
+          total: ev.totalFiles,
+        }),
+      );
+    }
+    const stageLabel = document.createElement("span");
+    stageLabel.textContent = stageParts.join(" · ");
 
     const btnCancel = document.createElement("button");
     btnCancel.type = "button";
-    btnCancel.className = "pm-cloud-btn is-compact";
+    btnCancel.className = "pm-pub-btn-danger-ghost";
     btnCancel.dataset.cloudAction = "cancel-publish";
     btnCancel.disabled = !this.publishBusy || this.canceling;
     btnCancel.textContent = this.canceling
@@ -3916,329 +3999,264 @@ export class CloudPublishPanel {
       void this.cancelPublish();
     });
 
-    head.append(title, btnCancel);
-    card.appendChild(head);
+    head.append(stageLabel, btnCancel);
 
-    // 5-stage stepper
-    const stepsWrap = document.createElement("div");
-    stepsWrap.className = "pm-cloud-progress-steps";
-    const stepKeys: readonly I18nKey[] = [
-      "pmCloud.progress.stepCheck",
-      "pmCloud.progress.stepPrepare",
-      "pmCloud.progress.stepCover",
-      "pmCloud.progress.stepUpload",
-      "pmCloud.progress.stepCommit",
-    ];
-    stepKeys.forEach((key, idx) => {
-      const pill = document.createElement("span");
-      const cls =
-        stage === "done" || idx < activeStepIdx
-          ? "pm-cloud-step is-done"
-          : idx === activeStepIdx
-            ? "pm-cloud-step is-active"
-            : "pm-cloud-step";
-      pill.className = cls;
-      pill.textContent = t(key);
-      stepsWrap.appendChild(pill);
-    });
-    card.appendChild(stepsWrap);
-
-    // Progress bar
     const track = document.createElement("div");
-    track.className = "pm-cloud-progress-track";
+    track.className = "pm-pub-progress-track";
     track.setAttribute("role", "progressbar");
     track.setAttribute("aria-valuemin", "0");
     track.setAttribute("aria-valuemax", "100");
     track.setAttribute("aria-valuenow", String(pct));
 
     const fill = document.createElement("div");
-    fill.className = "pm-cloud-progress-fill";
+    fill.className = "pm-pub-progress-fill";
     fill.style.width = `${pct}%`;
     track.appendChild(fill);
-    card.appendChild(track);
 
-    // Progress metadata
-    const meta = document.createElement("div");
-    meta.className = "pm-cloud-progress-meta";
-
-    const leftMeta = document.createElement("span");
-    const parts: string[] = [`${pct}%`];
-    if (ev && ev.totalFiles > 0) {
-      parts.push(
-        t("pmCloud.progress.filesCount", {
-          completed: ev.completedFiles,
-          total: ev.totalFiles,
-        }),
-      );
-    }
-    if (ev && ev.totalBytes > 0) {
-      parts.push(`${this.formatBytesValue(ev.uploadedBytes)} / ${this.formatBytesValue(ev.totalBytes)}`);
-    }
-    leftMeta.textContent = parts.join(" · ");
-    meta.appendChild(leftMeta);
-
+    wrap.append(head, track);
     if (ev?.currentFilePath) {
       const fileEl = document.createElement("span");
       fileEl.className = "pm-cloud-mono";
       fileEl.textContent = ev.currentFilePath;
-      meta.appendChild(fileEl);
+      wrap.appendChild(fileEl);
     }
-    card.appendChild(meta);
-
-    return card;
+    return wrap;
   }
 
-  private buildResultCard(result: CloudDesktopPublishResult): HTMLElement {
+  private buildPublishedView(summary: NonNullable<ReturnType<CloudPublishPanel["getActivePublishedSummary"]>>): HTMLElement {
     const t = this.opts.t;
-    const { release, receipt } = result;
-    const originConfig = getPortalOriginConfig(this.authStatus?.portalOrigin ?? receipt.portalOrigin);
-    const slug = release.projectSlug ?? receipt.projectSlug;
-    const candidate = result.projectUrl ?? release.projectUrl ?? receipt.projectUrl;
-    const rawStableUrl = candidate && isAllowedCloudProjectUrl(candidate, originConfig, slug)
-      ? candidate
-      : slug && isValidProjectSlug(slug) ? buildPortalProjectUrl(slug, originConfig) : undefined;
-    const hasStableUrl = Boolean(
-      rawStableUrl &&
-        isSafeExternalHttpUrl(rawStableUrl) &&
-        isAllowedCloudProjectUrl(rawStableUrl, originConfig, release.projectSlug ?? receipt.projectSlug),
-    );
-    const primaryUrl = hasStableUrl ? canonicalizeCloudQrUrl(rawStableUrl!) : release.playUrl;
-    const isUpdatedRelease = Boolean(release.previousReleaseId || receipt.previousReleaseId);
+    const isMutating = this.mutatingReleaseId === summary.releaseId;
+    const originConfig = getPortalOriginConfig(this.authStatus?.portalOrigin);
+    const canQr =
+      summary.hasStableUrl ||
+      isAllowedCloudPlayUrl(summary.primaryUrl, originConfig, summary.releaseId);
 
-    // Strictly bind QR SVG to the exact displayed canonical share URL.
-    // NEVER fall back to `/g/<releaseId>` `result.qrSvg` or `receipt.qrSvg` when displaying `/p/<slug>`.
-    const primaryQrPair = hasStableUrl || isAllowedCloudPlayUrl(primaryUrl, originConfig, release.releaseId)
-      ? this.resolveValidatedQrPairForUrl(primaryUrl)
-      : null;
-
-    const card = document.createElement("section");
-    card.className = "pm-cloud-card pm-cloud-result-card";
-    card.dataset.cloudSection = "result";
-
-    const head = document.createElement("div");
-    head.className = "pm-cloud-card-head";
-
-    const title = document.createElement("strong");
-    title.className = "pm-cloud-card-title";
-    title.textContent = t(
-      this.lastPublishReused
-        ? "pmCloud.quick.reusedTitle"
-        : isUpdatedRelease
-          ? "pmCloud.result.updatedPlayable"
-          : "pmCloud.result.title",
-    );
-
-    const badges = document.createElement("div");
-    badges.className = "pm-cloud-actions-row";
-
-    const visPill = document.createElement("span");
-    visPill.className =
-      release.visibility === "public" ? "pm-cloud-pill is-public" : "pm-cloud-pill is-unlisted";
-    visPill.dataset.cloudResultVisibility = release.visibility;
-    visPill.textContent =
-      release.visibility === "public" ? t("pmCloud.badge.public") : t("pmCloud.badge.unlisted");
-
-    const verPill = document.createElement("span");
-    verPill.className = "pm-cloud-pill is-active";
-    verPill.dataset.cloudResultVersion = String(release.revisionNumber ?? receipt.revision);
-    verPill.textContent = `v${release.revisionNumber ?? receipt.revision}`;
-
-    badges.append(visPill, verPill);
-
-    if (release.allowRemix === true) {
-      const remixPill = document.createElement("span");
-      remixPill.className = "pm-cloud-pill";
-      remixPill.dataset.cloudResultRemix = "true";
-      remixPill.textContent = t("pmCloud.badge.remixOn");
-      badges.appendChild(remixPill);
+    const wrap = document.createElement("section");
+    wrap.className = "pm-pub-published-view";
+    wrap.dataset.cloudSection = "result";
+    wrap.dataset.cloudResultCloudRevision = String(summary.version);
+    wrap.dataset.cloudResultSourceRevision = String(summary.localRevision);
+    if (summary.digestMatches !== undefined) {
+      wrap.dataset.cloudResultDigestVerified = String(summary.digestMatches);
+    }
+    if (summary.digestHex) {
+      wrap.dataset.cloudResultDigest = summary.digestHex;
     }
 
-    head.append(title, badges);
-    card.appendChild(head);
+    // 1. Clean status line with tiny emerald check icon (NO green pill!)
+    const statusLine = document.createElement("div");
+    statusLine.className = "pm-pub-status-line";
 
-    if (this.lastPublishReused) {
-      const reusedBanner = document.createElement("div");
-      reusedBanner.className = "pm-cloud-alert is-pass";
-      reusedBanner.dataset.cloudResultReused = "true";
-      reusedBanner.textContent = t("pmCloud.quick.reusedNotice", { localRev: receipt.revision });
-      card.appendChild(reusedBanner);
+    const checkIcon = document.createElement("span");
+    checkIcon.className = "pm-pub-check";
+    checkIcon.setAttribute("aria-hidden", "true");
+    checkIcon.textContent = "✓";
+
+    const visLabel =
+      summary.visibility === "public"
+        ? t("pmCloud.form.visPublicTitle")
+        : t("pmCloud.form.visUnlistedTitle");
+    const statusText = document.createElement("span");
+    statusText.dataset.cloudResultVisibility = summary.visibility;
+    statusText.dataset.cloudResultVersion = String(summary.version);
+    statusText.dataset.cloudResultCloudRevision = String(summary.version);
+    statusText.dataset.cloudResultSourceRevision = String(summary.localRevision);
+    if (summary.digestMatches !== undefined) {
+      statusText.dataset.cloudResultDigestVerified = String(summary.digestMatches);
     }
-
-    const main = document.createElement("div");
-    main.className = "pm-cloud-result-main";
-
-    if (primaryQrPair) {
-      const qrWrap = document.createElement("div");
-      qrWrap.className = "pm-cloud-qr-wrap";
-      const qrImg = document.createElement("img");
-      qrImg.className = "pm-cloud-result-qr";
-      qrImg.alt = t("pmCloud.result.scanPhone");
-      qrImg.dataset.cloudQrUrl = primaryQrPair.canonicalUrl;
-      qrImg.src = this.formatQrUrl(primaryQrPair.qrSvg);
-      const qrCaption = document.createElement("span");
-      qrCaption.className = "pm-cloud-muted";
-      qrCaption.textContent = t("pmCloud.result.scanPhone");
-      qrWrap.append(qrImg, qrCaption);
-      main.appendChild(qrWrap);
+    if (summary.isReused) {
+      statusText.dataset.cloudResultReused = "true";
     }
+    statusText.textContent = t("pmCloud.published.statusLine", {
+      version: summary.version,
+      visibility: visLabel,
+    });
 
-    const info = document.createElement("div");
-    info.className = "pm-cloud-result-info";
+    statusLine.append(checkIcon, statusText);
+    wrap.appendChild(statusLine);
 
-    if (hasStableUrl) {
-      const stableLabel = document.createElement("span");
-      stableLabel.className = "pm-cloud-result-url-label";
-      stableLabel.textContent = t("pmCloud.result.stableUrlTitle");
-      info.appendChild(stableLabel);
-    }
+    // 2. Single-row copyable permanent URL box with crisp white Copy Link button
+    const linkBox = document.createElement("div");
+    linkBox.className = "pm-pub-link-box";
 
-    const urlCode = document.createElement("code");
-    urlCode.className = "pm-cloud-result-url";
-    urlCode.dataset.cloudResultPrimaryUrl = primaryUrl;
-    urlCode.textContent = primaryUrl;
-    info.appendChild(urlCode);
+    const urlSpan = document.createElement("span");
+    urlSpan.className = "pm-pub-link-url";
+    urlSpan.dataset.cloudResultPrimaryUrl = summary.primaryUrl;
+    urlSpan.title = summary.primaryUrl;
+    urlSpan.textContent = summary.primaryUrl;
 
-    const actions = document.createElement("div");
-    actions.className = "pm-cloud-actions-row";
-
-    const btnCopyLink = document.createElement("button");
-    btnCopyLink.type = "button";
-    btnCopyLink.className = "pm-cloud-btn is-primary";
-    btnCopyLink.dataset.cloudAction = "result-copy-link";
-    btnCopyLink.textContent = t("pmCloud.result.copyPlayable");
-    btnCopyLink.addEventListener("click", () => {
+    const btnCopy = document.createElement("button");
+    btnCopy.type = "button";
+    btnCopy.className = "pm-pub-link-copy";
+    btnCopy.dataset.cloudAction = "result-copy-link";
+    btnCopy.textContent = t("pmCloud.result.copyLink");
+    btnCopy.addEventListener("click", () => {
       this.handleCopy(
-        primaryUrl,
-        hasStableUrl ? t("pmCloud.result.stableUrlLabel") : t("pmCloud.result.playUrlLabel"),
+        summary.primaryUrl,
+        summary.hasStableUrl ? t("pmCloud.result.stableUrlLabel") : t("pmCloud.result.playUrlLabel"),
       );
     });
-    actions.appendChild(btnCopyLink);
 
-    if (!primaryQrPair && isSafeExternalHttpUrl(primaryUrl)) {
-      const btnRetryQr = document.createElement("button");
-      btnRetryQr.type = "button";
-      btnRetryQr.className = "pm-cloud-btn";
-      btnRetryQr.dataset.cloudAction = "result-retry-qr";
-      btnRetryQr.textContent = t("pmCloud.result.retryQr");
-      btnRetryQr.addEventListener("click", () => {
-        this.retryQrForUrl(primaryUrl);
-      });
-      actions.appendChild(btnRetryQr);
-    }
+    linkBox.append(urlSpan, btnCopy);
+    wrap.appendChild(linkBox);
 
-    const shareCopy = t("pmCloud.result.shareCopyTemplate", {
-      title: release.title,
-      url: primaryUrl,
+    // 3. Equal-height 2-column secondary actions: Open in Browser + QR Code
+    const rowActions = document.createElement("div");
+    rowActions.className = "pm-pub-row-actions";
+
+    const btnOpen = document.createElement("button");
+    btnOpen.type = "button";
+    btnOpen.className = "pm-pub-btn-secondary";
+    btnOpen.dataset.cloudAction = "result-open-play";
+    btnOpen.disabled = !isSafeExternalHttpUrl(summary.primaryUrl);
+    btnOpen.textContent = t("pmCloud.result.openPlay");
+    btnOpen.addEventListener("click", () => {
+      this.handleOpenExternal(summary.primaryUrl);
     });
-    const btnCopyShare = document.createElement("button");
-    btnCopyShare.type = "button";
-    btnCopyShare.className = "pm-cloud-btn";
-    btnCopyShare.dataset.cloudAction = "result-copy-share";
-    btnCopyShare.textContent = t("pmCloud.result.copyShare");
-    btnCopyShare.addEventListener("click", () => {
-      this.handleCopy(shareCopy, t("pmCloud.result.shareCopyLabel"));
+
+    const btnQr = document.createElement("button");
+    btnQr.type = "button";
+    btnQr.className = "pm-pub-btn-secondary";
+    btnQr.dataset.cloudAction = "toggle-qr";
+    btnQr.setAttribute("aria-expanded", this.qrExpanded ? "true" : "false");
+    btnQr.disabled = !canQr;
+    btnQr.textContent = this.qrExpanded ? t("pmCloud.published.hideQr") : t("pmCloud.published.showQr");
+    btnQr.addEventListener("click", () => {
+      this.qrExpanded = !this.qrExpanded;
+      this.render();
     });
-    actions.appendChild(btnCopyShare);
 
-    if (isSafeExternalHttpUrl(primaryUrl)) {
-      const btnOpen = document.createElement("button");
-      btnOpen.type = "button";
-      btnOpen.className = "pm-cloud-btn";
-      btnOpen.dataset.cloudAction = "result-open-play";
-      btnOpen.textContent = t("pmCloud.result.openPlay");
-      btnOpen.addEventListener("click", () => {
-        this.handleOpenExternal(primaryUrl);
-      });
-      actions.appendChild(btnOpen);
-    }
+    rowActions.append(btnOpen, btnQr);
+    wrap.appendChild(rowActions);
 
-    info.appendChild(actions);
+    // 4. Clean inline QR drawer on click (strictly canonicalized to exact primaryUrl)
+    if (this.qrExpanded && canQr) {
+      const qrDrawer = document.createElement("div");
+      qrDrawer.className = "pm-pub-qr-drawer";
+      qrDrawer.dataset.cloudQrDrawer = "true";
 
-    // Historical fixed version link tucked cleanly under version details (no raw releaseId jargon)
-    if (hasStableUrl && release.playUrl && release.playUrl !== primaryUrl) {
-      const verLinkDetails = document.createElement("details");
-      verLinkDetails.className = "pm-cloud-result-secondary-link";
-      verLinkDetails.dataset.cloudResultVersionLink = release.playUrl;
-
-      const verLinkSummary = document.createElement("summary");
-      verLinkSummary.className = "pm-cloud-result-url-label";
-      verLinkSummary.textContent = t("pmCloud.result.versionDetails");
-
-      const verLinkInline = document.createElement("div");
-      verLinkInline.className = "pm-cloud-result-secondary-row";
-
-      const verUrlCode = document.createElement("code");
-      verUrlCode.className = "pm-cloud-mono";
-      verUrlCode.textContent = release.playUrl;
-
-      const btnCopyVer = document.createElement("button");
-      btnCopyVer.type = "button";
-      btnCopyVer.className = "pm-cloud-btn is-compact";
-      btnCopyVer.dataset.cloudAction = "result-copy-version-link";
-      btnCopyVer.textContent = t("pmCloud.result.copyVersionLink");
-      btnCopyVer.addEventListener("click", () => {
-        this.handleCopy(release.playUrl, t("pmCloud.result.versionUrlLabel"));
-      });
-
-      verLinkInline.append(verUrlCode, btnCopyVer);
-      verLinkDetails.append(verLinkSummary, verLinkInline);
-      info.appendChild(verLinkDetails);
-    }
-
-    const cloudRevisionNumber = release.revisionNumber ?? receipt.revision;
-    const receiptDigest = receipt.artifactDigestHex?.trim().toLowerCase() ?? "";
-    const digestMatchesTarget = /^[0-9a-f]{64}$/.test(receiptDigest) &&
-      receiptDigest === release.artifactDigestHex?.toLowerCase();
-    const lineage = document.createElement("div");
-    lineage.className = "pm-cloud-result-lineage";
-    lineage.dataset.cloudResultCloudRevision = String(cloudRevisionNumber);
-    lineage.dataset.cloudResultSourceRevision = String(receipt.revision);
-    lineage.dataset.cloudResultDigestVerified = String(digestMatchesTarget);
-    if (receiptDigest) {
-      lineage.dataset.cloudResultDigest = receiptDigest;
-    }
-    const revLine = document.createElement("span");
-    revLine.textContent = t("pmCloud.result.cloudAndLocalVersion", {
-      cloudRev: cloudRevisionNumber,
-      localRev: receipt.revision,
-    });
-    lineage.appendChild(revLine);
-    if (digestMatchesTarget) {
-      const digestLine = document.createElement("span");
-      digestLine.className = "pm-cloud-mono";
-      digestLine.textContent = t("pmCloud.result.digestVerified", {
-        digest: receiptDigest.slice(0, 12),
-      });
-      lineage.appendChild(digestLine);
-    }
-    info.appendChild(lineage);
-
-    const stats = document.createElement("p");
-    stats.className = "pm-cloud-muted";
-    stats.textContent = t("pmCloud.result.stats", {
-      files: release.fileCount,
-      bytes: this.formatBytesValue(release.totalBytes),
-    });
-    info.appendChild(stats);
-
-    main.appendChild(info);
-    card.appendChild(main);
-
-    if (result.warnings.length > 0) {
-      const details = document.createElement("details");
-      details.className = "pm-cloud-alert is-warn";
-      const summary = document.createElement("summary");
-      summary.textContent = t("pmCloud.result.warnings");
-      details.appendChild(summary);
-      for (const warning of result.warnings) {
-        const notice = document.createElement("p");
-        notice.textContent = warning;
-        details.appendChild(notice);
+      const primaryQrPair = this.resolveValidatedQrPairForUrl(summary.primaryUrl);
+      if (primaryQrPair) {
+        const qrImg = document.createElement("img");
+        qrImg.className = "pm-cloud-result-qr";
+        qrImg.alt = t("pmCloud.result.scanPhone");
+        qrImg.dataset.cloudQrUrl = primaryQrPair.canonicalUrl;
+        qrImg.src = this.formatQrUrl(primaryQrPair.qrSvg);
+        const qrCaption = document.createElement("span");
+        qrCaption.className = "pm-pub-note";
+        qrCaption.textContent = t("pmCloud.result.scanPhone");
+        qrDrawer.append(qrImg, qrCaption);
+      } else {
+        const btnRetryQr = document.createElement("button");
+        btnRetryQr.type = "button";
+        btnRetryQr.className = "pm-pub-btn-secondary is-sm";
+        btnRetryQr.dataset.cloudAction = "result-retry-qr";
+        btnRetryQr.textContent = t("pmCloud.result.retryQr");
+        btnRetryQr.addEventListener("click", () => {
+          this.retryQrForUrl(summary.primaryUrl);
+        });
+        qrDrawer.appendChild(btnRetryQr);
       }
-      card.appendChild(details);
+      wrap.appendChild(qrDrawer);
     }
 
-    return card;
+    if (summary.warnings.length > 0) {
+      const warnDetails = document.createElement("details");
+      warnDetails.className = "pm-pub-disclosure";
+      const warnSummary = document.createElement("summary");
+      warnSummary.textContent = t("pmCloud.result.warnings");
+      const warnBody = document.createElement("div");
+      warnBody.className = "pm-pub-disclosure-body";
+      for (const warning of summary.warnings) {
+        const p = document.createElement("p");
+        p.className = "pm-pub-note";
+        p.textContent = warning;
+        warnBody.appendChild(p);
+      }
+      warnDetails.append(warnSummary, warnBody);
+      wrap.appendChild(warnDetails);
+    }
+
+    // 5. Safe inline Unpublish confirmation (solid red confirm — ZERO 1px red border!)
+    if (this.confirmingUnpublishId === summary.releaseId) {
+      const confirmBar = document.createElement("div");
+      confirmBar.className = "pm-pub-unpublish-confirm";
+      confirmBar.dataset.cloudUnpublishConfirm = summary.releaseId;
+
+      const warnText = document.createElement("span");
+      warnText.className = "pm-pub-note";
+      warnText.textContent = t("pmCloud.published.unpublishConfirm");
+
+      const confirmActions = document.createElement("div");
+      confirmActions.className = "pm-pub-unpublish-confirm-actions";
+
+      const btnCancel = document.createElement("button");
+      btnCancel.type = "button";
+      btnCancel.className = "pm-pub-btn-ghost";
+      btnCancel.dataset.cloudReleaseAction = "cancel-unpublish";
+      btnCancel.disabled = isMutating;
+      btnCancel.textContent = t("pmCloud.releases.unpublishCancelBtn");
+      btnCancel.addEventListener("click", () => {
+        this.confirmingUnpublishId = null;
+        this.render();
+      });
+
+      const btnConfirm = document.createElement("button");
+      btnConfirm.type = "button";
+      btnConfirm.className = "pm-pub-btn-danger-solid";
+      btnConfirm.dataset.cloudReleaseAction = "confirm-unpublish";
+      btnConfirm.disabled = isMutating;
+      btnConfirm.textContent = t("pmCloud.releases.unpublishConfirmBtn");
+      btnConfirm.addEventListener("click", () => {
+        void this.confirmUnpublishRelease(summary.releaseId);
+      });
+
+      confirmActions.append(btnCancel, btnConfirm);
+      confirmBar.append(warnText, confirmActions);
+      wrap.appendChild(confirmBar);
+    }
+
+    if (this.releasesError) {
+      const errEl = document.createElement("p");
+      errEl.className = "pm-pub-error-text";
+      errEl.setAttribute("role", "alert");
+      errEl.textContent = this.releasesError;
+      wrap.appendChild(errEl);
+    }
+
+    // 6. Clean hairline footer: left Publish Update ghost, right borderless #FF6961 Unpublish ghost
+    const foot = document.createElement("div");
+    foot.className = "pm-pub-foot";
+
+    const btnUpdate = document.createElement("button");
+    btnUpdate.type = "button";
+    btnUpdate.className = "pm-pub-btn-ghost";
+    btnUpdate.dataset.cloudAction = "start-update";
+    btnUpdate.disabled = isMutating;
+    btnUpdate.textContent = t("pmCloud.published.updateLatest");
+    btnUpdate.addEventListener("click", () => {
+      this.editingUpdateForm = true;
+      this.qrExpanded = false;
+      this.confirmingUnpublishId = null;
+      this.render();
+    });
+
+    const btnUnpublish = document.createElement("button");
+    btnUnpublish.type = "button";
+    btnUnpublish.className = "pm-pub-btn-danger-ghost";
+    btnUnpublish.dataset.cloudAction = "unpublish-current";
+    btnUnpublish.disabled = isMutating || typeof this.opts.bridge.cloudUnpublishRelease !== "function";
+    btnUnpublish.textContent = t("pmCloud.published.unpublish");
+    btnUnpublish.addEventListener("click", () => {
+      this.confirmingUnpublishId =
+        this.confirmingUnpublishId === summary.releaseId ? null : summary.releaseId;
+      this.render();
+    });
+
+    foot.append(btnUpdate, btnUnpublish);
+    wrap.appendChild(foot);
+
+    return wrap;
   }
 
   private buildReleasesSection(): HTMLElement {

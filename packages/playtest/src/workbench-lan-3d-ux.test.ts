@@ -1013,13 +1013,12 @@ describe("Workbench LAN Mobile QR Modal & 3D Assets Workshop UX", () => {
     await p.locator("#btn-lan-stop").click();
     await modal.waitFor({ state: "hidden" });
 
-    // 2) Cloud Publish panel LAN CTA invokes the EXACT same preview-stage controller
+    // 2) Cloud Publish panel LAN quick shortcut invokes the EXACT same preview-stage controller
     await p.evaluate(() => {
       (window as unknown as Lan3dFixtureWindow & { __PM_WORKBENCH_TEST__: { openCloudPublish(): void } })
         .__PM_WORKBENCH_TEST__.openCloudPublish();
     });
     await p.locator("#cloud-publish-modal").waitFor({ state: "visible" });
-    await p.locator('[data-cloud-mode="lan-qr"]').click();
     await p.locator('[data-cloud-action="open-lan-share"]').click();
     await p.locator("#cloud-publish-modal").waitFor({ state: "hidden" });
     await modal.waitFor({ state: "visible" });
@@ -1455,10 +1454,11 @@ describe("Workbench LAN Mobile QR Modal & 3D Assets Workshop UX", () => {
     expect(await p.locator("#stage-frame").getAttribute("src")).toBe(iframeSrcBefore);
     expect(await p.locator("#stage-frame").getAttribute("data-desktop-state-marker")).toBe("r5b-live-v1");
 
-    // Copy Link URL strictly equals decoded ISO-18004 QR SVG payload (/p/<slug>)
+    // Copy Link URL strictly equals decoded ISO-18004 QR SVG payload (/p/<slug>) when QR drawer is opened
     await resultCard.locator('[data-cloud-action="result-copy-link"]').click();
     const copiedUrl = await p.evaluate(() => (window as unknown as Lan3dFixtureWindow).qaLan3d.copiedTexts.at(-1)!);
     expect(copiedUrl).toBe("https://play.bigsmart.cc/p/plush-brawl-3d");
+    await resultCard.locator('[data-cloud-action="toggle-qr"]').click();
     const qrSrc = await resultCard.locator(".pm-cloud-result-qr").getAttribute("src");
     expect(qrSrc).not.toBeNull();
     expect(decodeByteModeQrSvgDataUrl(qrSrc!)).toBe(copiedUrl);
@@ -1472,6 +1472,7 @@ describe("Workbench LAN Mobile QR Modal & 3D Assets Workshop UX", () => {
     await p.locator("#cloud-publish-modal").waitFor({ state: "visible" });
     await p.locator('[data-cloud-result-reused="true"]').waitFor({ state: "visible" });
     expect(await p.evaluate(() => (window as unknown as Lan3dFixtureWindow).qaLan3d.cloudPublishCalls.length)).toBe(1);
+    await p.locator('[data-cloud-section="result"] [data-cloud-action="toggle-qr"]').click();
     const reusedQrSrc = await p.locator('[data-cloud-section="result"] .pm-cloud-result-qr').getAttribute("src");
     expect(decodeByteModeQrSvgDataUrl(reusedQrSrc!)).toBe("https://play.bigsmart.cc/p/plush-brawl-3d");
 
@@ -1500,16 +1501,16 @@ describe("Workbench LAN Mobile QR Modal & 3D Assets Workshop UX", () => {
           .__PM_WORKBENCH_TEST__.openCloudPublish();
       });
       await p.locator("#cloud-publish-modal").waitFor({ state: "visible" });
-      await p.locator('[data-cloud-stage-guard="dirty_draft"]').waitFor({ state: "visible" });
-      const saveAndPubBtn = p.locator('[data-cloud-guard-action="save-and-publish"]');
-      expect(await saveAndPubBtn.textContent()).toBe("保存并生成公网链接");
+      const publishBtn = p.locator('[data-cloud-action="publish"]');
+      await publishBtn.waitFor({ state: "visible" });
+      expect(await publishBtn.textContent()).toBe("一键发布");
 
-      // Save fails -> 0 upload, draft preserved
+      // Save fails -> 0 upload, draft preserved, plain error beneath button
       await p.evaluate(() => {
         (window as unknown as Lan3dFixtureWindow).qaLan3d.saveOutcome = "fail";
       });
-      await saveAndPubBtn.click();
-      await p.locator('[data-cloud-alert="stage-guard-error"]').waitFor({ state: "visible" });
+      await publishBtn.click();
+      await p.locator('[data-cloud-alert="form-error"]').waitFor({ state: "visible" });
       expect(await p.evaluate(() => (window as unknown as Lan3dFixtureWindow).qaLan3d.cloudPublishCalls.length)).toBe(0);
       expect(await p.locator("#btn-quick-save").isDisabled()).toBe(false);
 
@@ -1517,7 +1518,7 @@ describe("Workbench LAN Mobile QR Modal & 3D Assets Workshop UX", () => {
       await p.evaluate(() => {
         (window as unknown as Lan3dFixtureWindow).qaLan3d.saveOutcome = "pass";
       });
-      await saveAndPubBtn.click();
+      await publishBtn.click();
       await p.locator('[data-cloud-section="result"]').waitFor({ state: "visible" });
       const pubReqs = await p.evaluate(() => (window as unknown as Lan3dFixtureWindow).qaLan3d.cloudPublishCalls);
       expect(pubReqs).toHaveLength(1);
@@ -1525,6 +1526,7 @@ describe("Workbench LAN Mobile QR Modal & 3D Assets Workshop UX", () => {
         revision: 2,
         expectedArtifactDigestHex: "b".repeat(64),
       });
+      await p.locator('[data-cloud-section="result"] [data-cloud-action="toggle-qr"]').click();
       const qrSrc = await p.locator('[data-cloud-section="result"] .pm-cloud-result-qr').getAttribute("src");
       expect(decodeByteModeQrSvgDataUrl(qrSrc!)).toBe("https://play.bigsmart.cc/p/plush-brawl-3d");
       expect(pageErrors).toEqual([]);
@@ -1532,7 +1534,7 @@ describe("Workbench LAN Mobile QR Modal & 3D Assets Workshop UX", () => {
       await p.close();
     }
 
-    // 2) Fast-track unverified build -> 「体检并发布」 (fail = 0 upload; pass = 1 check + 1 upload)
+    // 2) Fast-track unverified build -> 1-click 「一键发布」 auto-verifies (fail = 0 upload; pass = 1 check + 1 upload)
     {
       const { page: p, pageErrors, consoleErrors } = await openLan3dWorkbench({
         lanMode: "single",
@@ -1546,17 +1548,17 @@ describe("Workbench LAN Mobile QR Modal & 3D Assets Workshop UX", () => {
       await p.locator("#btn-lan-create-public-link").click();
       await p.locator("#cloud-publish-modal").waitFor({ state: "visible" });
 
-      const verifyBtn = p.locator('[data-cloud-action="verify-and-publish"]');
-      await verifyBtn.waitFor({ state: "visible" });
-      expect(await verifyBtn.textContent()).toBe("体检并发布");
+      const publishBtn = p.locator('[data-cloud-action="publish"]');
+      await publishBtn.waitFor({ state: "visible" });
+      expect(await publishBtn.textContent()).toBe("一键发布");
       expect(await p.evaluate(() => (window as unknown as Lan3dFixtureWindow).qaLan3d.cloudPublishCalls.length)).toBe(0);
 
       // Ship check fails -> 1 check, 0 upload
       await p.evaluate(() => {
         (window as unknown as Lan3dFixtureWindow).qaLan3d.shipCheckOutcome = "fail";
       });
-      await verifyBtn.click();
-      await p.locator('[data-cloud-ship-check="failed"]').waitFor({ state: "visible" });
+      await publishBtn.click();
+      await p.locator('[data-cloud-alert="form-error"]').waitFor({ state: "visible" });
       expect(await p.evaluate(() => ({
         checks: (window as unknown as Lan3dFixtureWindow).qaLan3d.shipCheckCalls.length,
         publishes: (window as unknown as Lan3dFixtureWindow).qaLan3d.cloudPublishCalls.length,
@@ -1566,8 +1568,8 @@ describe("Workbench LAN Mobile QR Modal & 3D Assets Workshop UX", () => {
       await p.evaluate(() => {
         (window as unknown as Lan3dFixtureWindow).qaLan3d.shipCheckOutcome = "mismatched-receipt";
       });
-      await verifyBtn.click();
-      await expect.poll(() => p.locator('[data-cloud-ship-check="failed"]').textContent())
+      await publishBtn.click();
+      await expect.poll(() => p.locator('[data-cloud-alert="form-error"]').textContent())
         .toContain("体检回执未确认当前封存产物");
       expect(await p.evaluate(() => ({
         checks: (window as unknown as Lan3dFixtureWindow).qaLan3d.shipCheckCalls.length,
@@ -1578,7 +1580,7 @@ describe("Workbench LAN Mobile QR Modal & 3D Assets Workshop UX", () => {
       await p.evaluate(() => {
         (window as unknown as Lan3dFixtureWindow).qaLan3d.shipCheckOutcome = "pass";
       });
-      await verifyBtn.click();
+      await publishBtn.click();
       await p.locator('[data-cloud-section="result"]').waitFor({ state: "visible" });
       expect(await p.evaluate(() => ({
         checks: (window as unknown as Lan3dFixtureWindow).qaLan3d.shipCheckCalls.length,
@@ -1604,7 +1606,8 @@ describe("Workbench LAN Mobile QR Modal & 3D Assets Workshop UX", () => {
       await p.locator("#btn-lan-create-public-link").click();
       await p.locator("#cloud-publish-modal").waitFor({ state: "visible" });
       await p.locator('[data-cloud-action="login-github"]').waitFor({ state: "visible" });
-      expect(await p.locator('[data-cloud-manual-fallback="true"]').isVisible()).toBe(true);
+      // Progressive disclosure: publish form is hidden behind sign-in
+      expect(await p.locator('[data-cloud-action="publish"]').count()).toBe(0);
       expect(await p.evaluate(() => (window as unknown as Lan3dFixtureWindow).qaLan3d.cloudPublishCalls.length)).toBe(0);
 
       // Complete browser login and return focus to desktop window -> auto refreshes auth & preserves Public visibility, 0 auto-uploads
@@ -1612,7 +1615,6 @@ describe("Workbench LAN Mobile QR Modal & 3D Assets Workshop UX", () => {
         (window as unknown as Lan3dFixtureWindow).qaLan3d.cloudSignedIn = true;
         window.dispatchEvent(new Event("focus"));
       });
-      await p.locator('[data-cloud-action="logout"]').waitFor({ state: "visible" });
       await expect
         .poll(() => p.locator('[data-cloud-visibility="public"]').getAttribute("aria-checked"))
         .toBe("true");

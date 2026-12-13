@@ -25,6 +25,7 @@ import {
 import {
   type CloudPublishPanelOptions,
   type CloudShipCheckState,
+  type CloudStageGuardActionResult,
   type CloudStageGuardEvaluation,
 } from "./cloud-publish-panel.js";
 import {
@@ -95,6 +96,7 @@ class FakeElement {
   placeholder = "";
   src = "";
   alt = "";
+  title = "";
   autocomplete = "";
   maxLength = 0;
   rows = 0;
@@ -533,33 +535,45 @@ describe("CloudPublishPanel (PressMake Cloud Phase 1 Workbench UI)", () => {
     };
   }
 
-  it("switches cleanly between PressMake Cloud (default), LAN QR quick jump, and Self-Host legacy mode", async () => {
-    const h = setupHarness({ useExternalModeBar: true });
+  it("switches cleanly between Share Link (default) and Export (with self-host legacy disclosure) and supports LAN quick jump", async () => {
+    const onExportSingleHtml = vi.fn();
+    const onExportZip = vi.fn();
+    const h = setupHarness({
+      useExternalModeBar: true,
+      bridge: {
+        cloudGetAuthStatus: vi.fn(async () => makeSignedOutStatus()),
+      },
+    });
+    await h.panel.refreshAll();
     expect(h.panel.getMode()).toBe("pressmake-cloud");
     expect(h.legacyHost.classList.contains("hidden")).toBe(true);
     expect(h.legacyRunBtn.classList.contains("hidden")).toBe(true);
     expect(h.legacyStatus.classList.contains("hidden")).toBe(true);
 
-    // Switch to LAN QR mode and invoke quick jump
-    const lanTab = h.modeBar!.querySelector('[data-cloud-mode="lan-qr"]');
-    expect(lanTab).not.toBeNull();
-    lanTab!.click();
-    expect(h.panel.getMode()).toBe("lan-qr");
-    expect(h.legacyHost.classList.contains("hidden")).toBe(true);
+    // Header segmented control has strictly 2 tabs (Share Link | Export) — zero 3rd LAN tab
+    expect(h.modeBar!.querySelector('[data-cloud-mode="pressmake-cloud"]')).not.toBeNull();
+    expect(h.modeBar!.querySelector('[data-cloud-mode="self-host"]')).not.toBeNull();
+    expect(h.modeBar!.querySelector('[data-cloud-mode="lan-qr"]')).toBeNull();
+
+    // Sign-in footer includes quiet clickable LAN QR shortcut
     const openLanBtn = h.container.querySelector('[data-cloud-action="open-lan-share"]');
     expect(openLanBtn).not.toBeNull();
     openLanBtn!.click();
     expect(h.onOpenLanShare).toHaveBeenCalledTimes(1);
 
-    // Switch to Self-Host mode -> reveals legacy host and footer buttons
-    const selfHostTab = h.modeBar!.querySelector('[data-cloud-mode="self-host"]');
-    selfHostTab!.click();
+    // Switch to Export mode -> renders Playable HTML + Web Bundle rows and reveals self-host legacy host
+    const exportTab = h.modeBar!.querySelector('[data-cloud-mode="self-host"]');
+    exportTab!.click();
     expect(h.panel.getMode()).toBe("self-host");
+    expect(h.container.querySelector('[data-cloud-action="export-html"]')).not.toBeNull();
+    expect(h.container.querySelector('[data-cloud-action="export-zip"]')).not.toBeNull();
     expect(h.legacyHost.classList.contains("hidden")).toBe(false);
     expect(h.legacyRunBtn.classList.contains("hidden")).toBe(false);
     expect(h.legacyStatus.classList.contains("hidden")).toBe(false);
+    expect(onExportSingleHtml).not.toHaveBeenCalled();
+    expect(onExportZip).not.toHaveBeenCalled();
 
-    // Switch back to PressMake Cloud -> hides legacy controls again
+    // Switch back to Share Link -> hides legacy controls again
     h.modeBar!.querySelector('[data-cloud-mode="pressmake-cloud"]')!.click();
     await flushMicrotasks();
     expect(h.panel.getMode()).toBe("pressmake-cloud");
@@ -567,7 +581,7 @@ describe("CloudPublishPanel (PressMake Cloud Phase 1 Workbench UI)", () => {
     expect(h.legacyRunBtn.classList.contains("hidden")).toBe(true);
   });
 
-  it("handles signed-out GitHub/Email login, manual one-time code fallback, quota display, and logout", async () => {
+  it("handles signed-out GitHub/Email login, inline pending auth with code fallback, quota display, and logout", async () => {
     const beginMock = vi
       .fn<PressMakeCloudDesktopBridge["cloudBeginBrowserLogin"]>()
       .mockResolvedValueOnce({
@@ -591,28 +605,28 @@ describe("CloudPublishPanel (PressMake Cloud Phase 1 Workbench UI)", () => {
     });
     await h.panel.refreshAll();
 
-    // Publish button disabled while signed out
-    const publishBtn = h.container.querySelector('[data-cloud-action="publish"]');
-    expect(publishBtn?.disabled).toBe(true);
+    // Progressive disclosure: publish form is hidden while signed out
+    expect(h.container.querySelector('[data-cloud-action="publish"]')).toBeNull();
+    expect(h.container.querySelector('[data-cloud-action="login-github"]')).not.toBeNull();
+    expect(h.container.querySelector('[data-cloud-action="login-email"]')).not.toBeNull();
 
-    // Manual code submission before starting login shows guidance error
-    h.container.querySelector('[data-cloud-action="complete-login"]')!.click();
-    await flushMicrotasks();
-    expect(h.bridge.cloudCompleteDesktopLogin).not.toHaveBeenCalled();
-    expect(h.container.querySelector('[data-cloud-alert="auth-error"]')?.textContent).toContain("GitHub");
-
-    // Start GitHub login (loopback active -> manual details collapsed)
+    // Start GitHub login (loopback active -> inline pending status, code input hidden until toggled)
     h.container.querySelector('[data-cloud-action="login-github"]')!.click();
     await flushMicrotasks();
     expect(beginMock).toHaveBeenCalledWith({ provider: "github" });
     expect(h.container.querySelector('[data-cloud-pending-login="true"]')).not.toBeNull();
-    expect(h.container.querySelector('[data-cloud-manual-fallback="true"]')?.open).toBe(false);
+    expect(h.container.querySelector('[data-cloud-manual-fallback="true"]')).toBeNull();
 
-    // Start Email login (no loopback -> manual details auto-opened)
+    // Toggle "Enter code" reveals inline code paste input
+    h.container.querySelector('[data-cloud-action="toggle-manual-code"]')!.click();
+    expect(h.container.querySelector('[data-cloud-manual-fallback="true"]')).not.toBeNull();
+
+    // Cancel pending login restores GitHub/Email buttons, then start Email login (no loopback -> code auto-shown)
+    h.container.querySelector('[data-cloud-action="cancel-login"]')!.click();
     h.container.querySelector('[data-cloud-action="login-email"]')!.click();
     await flushMicrotasks();
     expect(beginMock).toHaveBeenCalledWith({ provider: "email" });
-    expect(h.container.querySelector('[data-cloud-manual-fallback="true"]')?.open).toBe(true);
+    expect(h.container.querySelector('[data-cloud-manual-fallback="true"]')).not.toBeNull();
 
     // Paste one-time code and complete login
     const codeInput = h.container.querySelector('[data-cloud-input="auth-code"]')!;
@@ -626,8 +640,8 @@ describe("CloudPublishPanel (PressMake Cloud Phase 1 Workbench UI)", () => {
       state: "email-state-1234567890abcdef",
     });
     expect(h.panel.getAuthStatus()?.signedIn).toBe(true);
-    expect(h.container.querySelector('[data-cloud-quota="true"]')?.textContent).toContain("2/10");
-    expect(h.container.querySelector('[data-cloud-quota="true"]')?.textContent).toContain("4/50");
+    expect(h.container.querySelector('[data-cloud-quota="true"]')?.title).toContain("2/10");
+    expect(h.container.querySelector('[data-cloud-quota="true"]')?.title).toContain("4/50");
     expect(h.container.querySelector('[data-cloud-action="publish"]')?.disabled).toBe(false);
 
     // Logout resets to signed out
@@ -690,9 +704,9 @@ describe("CloudPublishPanel (PressMake Cloud Phase 1 Workbench UI)", () => {
     const descInput = h.container.querySelector('[data-cloud-input="description"]')!;
     descInput.value = "x".repeat(501);
     descInput.dispatchEvent("input");
-    expect(h.container.querySelector('[data-cloud-counter="description"]')?.classList.contains("is-over")).toBe(true);
     await h.panel.publish();
     expect(h.bridge.cloudPublishRevision).not.toHaveBeenCalled();
+    expect(h.container.querySelector('[data-cloud-alert="form-error"]')).not.toBeNull();
 
     // Valid description
     const descInput2 = h.container.querySelector('[data-cloud-input="description"]')!;
@@ -818,23 +832,20 @@ describe("CloudPublishPanel (PressMake Cloud Phase 1 Workbench UI)", () => {
     expect(resultCard!.querySelector('[data-cloud-result-version="3"]')?.textContent).toContain("v3");
     expect(resultCard!.textContent).toContain("rel0123456789ab");
 
-    const qrImg = resultCard!.querySelector(".pm-cloud-result-qr");
+    // QR drawer is collapsed by default and opens cleanly when QR Code is clicked
+    expect(resultCard!.querySelector(".pm-cloud-result-qr")).toBeNull();
+    resultCard!.querySelector('[data-cloud-action="toggle-qr"]')!.click();
+    const qrImg = h.container.querySelector('[data-cloud-section="result"]')?.querySelector(".pm-cloud-result-qr");
     expect(qrImg).not.toBeNull();
     expect(qrImg!.src).toMatch(/^data:image\/svg\+xml;charset=utf-8,/);
 
-    resultCard!.querySelector('[data-cloud-action="result-copy-link"]')!.click();
+    h.container.querySelector('[data-cloud-action="result-copy-link"]')!.click();
     expect(h.copyText).toHaveBeenCalledWith(
       "https://play.bigsmart.cc/g/rel0123456789ab",
       expect.any(String),
     );
 
-    resultCard!.querySelector('[data-cloud-action="result-copy-share"]')!.click();
-    expect(h.copyText).toHaveBeenCalledWith(
-      expect.stringContaining("https://play.bigsmart.cc/g/rel0123456789ab"),
-      expect.any(String),
-    );
-
-    resultCard!.querySelector('[data-cloud-action="result-open-play"]')!.click();
+    h.container.querySelector('[data-cloud-action="result-open-play"]')!.click();
     expect(h.openExternalUrl).toHaveBeenCalledWith("https://play.bigsmart.cc/g/rel0123456789ab");
     expect(h.onPublished).toHaveBeenCalledTimes(1);
   });
@@ -862,6 +873,9 @@ describe("CloudPublishPanel (PressMake Cloud Phase 1 Workbench UI)", () => {
 
     const items = h.panel.getManagedReleases();
     expect(items.map((x) => x.releaseId)).toEqual(["relcloud0000001", "rellocal0000002"]);
+
+    // Existing published project defaults to State C (Published view); click Publish Update to access More options -> Past releases
+    h.container.querySelector('[data-cloud-action="start-update"]')!.click();
 
     const cloudCard = h.container.querySelector('[data-release-id="relcloud0000001"]')!;
     expect(cloudCard).not.toBeNull();
@@ -1030,9 +1044,8 @@ describe("CloudPublishPanel (PressMake Cloud Phase 1 Workbench UI)", () => {
     // FakeElement throws on any innerHTML access; verify zero injected <script>/<svg> nodes
     expect(h.container.querySelectorAll("script")).toHaveLength(0);
     expect(h.container.querySelectorAll("svg")).toHaveLength(0);
-    // Unsafe javascript: avatarUrl is NOT rendered as <img>; fallback initial is used instead
+    // Unsafe javascript: avatarUrl is NEVER rendered as <img>
     expect(h.container.querySelector(".pm-cloud-avatar")).toBeNull();
-    expect(h.container.querySelector(".pm-cloud-avatar-fallback")).not.toBeNull();
 
     // Hostile strings are rendered strictly as literal textContent
     const relCard = h.container.querySelector('[data-release-id="relxss0000000001"]')!;
@@ -1054,8 +1067,10 @@ describe("CloudPublishPanel (PressMake Cloud Phase 1 Workbench UI)", () => {
   it("renders cleanly in en-US locale as well as zh-CN and keeps pmCloud.* i18n parity without jargon", async () => {
     const h = setupHarness({ locale: "en-US" });
     await h.panel.refreshAll();
-    expect(h.container.textContent).toContain("Publish Current Version");
-    expect(h.container.textContent).toContain("Published Releases");
+    expect(h.container.textContent).toContain("Publish Game");
+    expect(h.container.textContent).toContain("Link Only");
+    expect(h.container.textContent).toContain("Public Community");
+    expect(h.container.textContent).not.toMatch(/[\u4e00-\u9fff]/);
 
     const zhKeys = Object.keys(I18N_DICTIONARIES["zh-CN"]).sort() as I18nKey[];
     const enKeys = Object.keys(I18N_DICTIONARIES["en-US"]).sort() as I18nKey[];
@@ -1151,16 +1166,14 @@ describe("CloudPublishPanel (PressMake Cloud Phase 1 Workbench UI)", () => {
     remixBox.checked = true;
     remixBox.dispatchEvent("change");
 
-    // Publish is initially blocked until full ship check passes for sess-a:3
+    // Single 1-click Publish CTA stays enabled when onRunFullShipCheck is available (auto-verifies on click)
     const publishBtnBefore = h.container.querySelector('[data-cloud-action="publish"]')!;
-    expect(publishBtnBefore.disabled).toBe(true);
+    expect(publishBtnBefore.disabled).toBe(false);
 
-    // 1. Run full ship check -> fails first -> form draft stays intact
-    h.container.querySelector('[data-cloud-action="run-ship-check"]')!.click();
-    await flushMicrotasks();
+    // 1. Run full ship check -> fails first -> form draft stays intact and 0 uploads
+    await h.panel.runFullShipCheck();
     expect(onRunFullShipCheck).toHaveBeenCalledTimes(1);
-    expect(h.container.querySelector('[data-cloud-ship-check="failed"]')).not.toBeNull();
-    expect(h.container.querySelector('[data-cloud-action="publish"]')!.disabled).toBe(true);
+    expect(h.bridge.cloudPublishRevision).not.toHaveBeenCalled();
     expect(h.container.querySelector('[data-cloud-input="title"]')!.value).toBe("Sunlit Cove Deluxe");
     expect(h.container.querySelector('[data-cloud-input="description"]')!.value).toBe(
       "Draft description that must never vanish.",
@@ -1170,20 +1183,18 @@ describe("CloudPublishPanel (PressMake Cloud Phase 1 Workbench UI)", () => {
     );
     expect(h.container.querySelector('[data-cloud-input="allow-remix"]')!.checked).toBe(true);
 
-    // 2. Capture clean HD cover in-modal -> updates 16:9 preview & badge, preserves all drafts
+    // 2. Capture clean HD cover in-modal -> updates 16:9 preview & metadata, preserves all drafts
     h.container.querySelector('[data-cloud-action="capture-clean-cover"]')!.click();
     await flushMicrotasks();
     expect(onCaptureCleanCover).toHaveBeenCalledTimes(1);
-    const coverImg = h.container.querySelector(".pm-cloud-cover-thumb")!;
+    const coverImg = h.container.querySelector(".pm-pub-thumb-img")!;
     expect(coverImg.src).toBe("data:image/webp;base64,UklGRkYAAABXRUJQ");
     expect(h.container.querySelector('[data-cloud-cover-mode="clean_hudless"]')).not.toBeNull();
     expect(h.container.querySelector('[data-cloud-input="title"]')!.value).toBe("Sunlit Cove Deluxe");
 
-    // 3. Retry full ship check -> passes -> unlocks publish while preserving drafts
-    h.container.querySelector('[data-cloud-action="run-ship-check"]')!.click();
-    await flushMicrotasks();
+    // 3. Retry full ship check -> passes -> unlocks direct publish while preserving drafts
+    await h.panel.runFullShipCheck();
     expect(onRunFullShipCheck).toHaveBeenCalledTimes(2);
-    expect(h.container.querySelector('[data-cloud-ship-check="passed"]')).not.toBeNull();
     expect(h.container.querySelector('[data-cloud-action="publish"]')!.disabled).toBe(false);
 
     // 4. Snapshot refresh does not clobber draft fields for the same projectSessionId:revision
@@ -1209,12 +1220,10 @@ describe("CloudPublishPanel (PressMake Cloud Phase 1 Workbench UI)", () => {
     const h = setupHarness({
       target: makeTarget({ projectSessionId: "sess-a", revision: 3 }),
       getShipCheckState: () => shipState,
-      onRunFullShipCheck: vi.fn(async () => {}),
     });
     await h.panel.refreshAll();
 
     // Receipt for sess-a:2 MUST NOT unlock publish for sess-a:3
-    expect(h.container.querySelector('[data-cloud-ship-check="needs_check"]')).not.toBeNull();
     expect(h.container.querySelector('[data-cloud-action="publish"]')!.disabled).toBe(true);
     await h.panel.publish();
     expect(h.bridge.cloudPublishRevision).not.toHaveBeenCalled();
@@ -1228,7 +1237,6 @@ describe("CloudPublishPanel (PressMake Cloud Phase 1 Workbench UI)", () => {
     // Receipt for sess-a:3 unlocks sess-a:3
     shipState = { status: "passed", revKey: "sess-a:3", message: "Passed for v3" };
     h.panel.notifyShipCheckChanged();
-    expect(h.container.querySelector('[data-cloud-ship-check="passed"]')).not.toBeNull();
     expect(h.container.querySelector('[data-cloud-action="publish"]')!.disabled).toBe(false);
 
     // Switching to another project with same revision number invalidates the old receipt
@@ -1241,7 +1249,6 @@ describe("CloudPublishPanel (PressMake Cloud Phase 1 Workbench UI)", () => {
       }),
     );
     h.panel.resetForProjectSwitch();
-    expect(h.container.querySelector('[data-cloud-ship-check="needs_check"]')).not.toBeNull();
     expect(h.container.querySelector('[data-cloud-action="publish"]')!.disabled).toBe(true);
     await h.panel.publish();
     expect(h.bridge.cloudPublishRevision).not.toHaveBeenCalled();
@@ -1291,11 +1298,12 @@ describe("CloudPublishPanel (PressMake Cloud Phase 1 Workbench UI)", () => {
     });
     await h.panel.refreshAll();
 
-    // Banner clearly communicates in-place stable link update v3 -> v4
-    const stableBanner = h.container.querySelector('[data-cloud-stable-update="true"]')!;
-    expect(stableBanner).not.toBeNull();
-    expect(stableBanner.textContent).toContain("play.bigsmart.cc/p/sunlit-cove");
-    expect(stableBanner.textContent).toContain("v3 → v4");
+    // Already-published project opens directly in State C (Published view) showing permanent /p/<slug> URL
+    expect(h.container.querySelector('[data-cloud-result-primary-url]')?.textContent).toBe(
+      "https://play.bigsmart.cc/p/sunlit-cove",
+    );
+    // Switch to Update view -> custom slug is locked (hidden)
+    h.container.querySelector('[data-cloud-action="start-update"]')!.click();
     expect(h.container.querySelector('[data-cloud-input="project-slug"]')).toBeNull();
 
     // Publish submits projectSlug + expectedLatestReleaseId
@@ -1307,23 +1315,17 @@ describe("CloudPublishPanel (PressMake Cloud Phase 1 Workbench UI)", () => {
       }),
     );
 
-    // Result card prioritizes stable /p/<slug> URL & projectQrSvg while keeping /g/<releaseId> secondary link
+    // Result view prioritizes stable /p/<slug> URL & local canonical QR on toggle
     const resultCard = h.container.querySelector('[data-cloud-section="result"]')!;
     expect(resultCard.textContent).toContain("https://play.bigsmart.cc/p/sunlit-cove");
-    expect(resultCard.textContent).toContain("https://play.bigsmart.cc/g/rel9999999999cd");
-    const qrImg = resultCard.querySelector(".pm-cloud-result-qr")!;
+    resultCard.querySelector('[data-cloud-action="toggle-qr"]')!.click();
+    const qrImg = h.container.querySelector('[data-cloud-section="result"]')!.querySelector(".pm-cloud-result-qr")!;
     expect(qrImg.src).toContain(encodeURIComponent(renderLocalCloudQrSvg(nextRelease.projectUrl!)));
     expect(qrImg.src).not.toContain(encodeURIComponent(stableQrSvg));
 
-    resultCard.querySelector('[data-cloud-action="result-copy-link"]')!.click();
+    h.container.querySelector('[data-cloud-action="result-copy-link"]')!.click();
     expect(h.copyText).toHaveBeenCalledWith(
       "https://play.bigsmart.cc/p/sunlit-cove",
-      expect.any(String),
-    );
-
-    resultCard.querySelector('[data-cloud-action="result-copy-version-link"]')!.click();
-    expect(h.copyText).toHaveBeenCalledWith(
-      "https://play.bigsmart.cc/g/rel9999999999cd",
       expect.any(String),
     );
   });
@@ -1367,7 +1369,10 @@ describe("CloudPublishPanel (PressMake Cloud Phase 1 Workbench UI)", () => {
     });
     await h.panel.refreshAll();
 
-    // Read-only attribution card is rendered for remixed projects
+    // Existing published project starts in State C -> click Publish Update to open State B + More options
+    h.container.querySelector('[data-cloud-action="start-update"]')!.click();
+
+    // Read-only attribution note is rendered for remixed projects inside More options
     const attrBox = h.container.querySelector('[data-cloud-remix-attribution="true"]')!;
     expect(attrBox).not.toBeNull();
     expect(attrBox.textContent).toContain("@harbor_dev");
@@ -1634,27 +1639,29 @@ describe("CloudPublishPanel (PressMake Cloud Phase 1 Workbench UI)", () => {
     });
     await h.panel.refreshAll();
 
-    // First verify reopened publish details (before clicking publish) ALSO show exact /p/my-slug QR!
-    const reopenedShare = h.container.querySelector('[data-cloud-reopened-share="true"]')!;
-    expect(reopenedShare).not.toBeNull();
-    const reopenedQrImg = reopenedShare.querySelector(".pm-cloud-result-qr")!;
+    // First verify reopened State C (before clicking Publish Update) ALSO shows exact /p/my-slug QR on toggle!
+    const reopenedResult = h.container.querySelector('[data-cloud-section="result"]')!;
+    expect(reopenedResult).not.toBeNull();
+    reopenedResult.querySelector('[data-cloud-action="toggle-qr"]')!.click();
+    const reopenedQrImg = h.container.querySelector('[data-cloud-section="result"]')!.querySelector(".pm-cloud-result-qr")!;
     expect(reopenedQrImg).not.toBeNull();
     expect(reopenedQrImg.dataset.cloudQrUrl).toBe(stableUrl);
     expect(decodeByteModeQrSvg(reopenedQrImg.src)).toBe(stableUrl);
     expect(reopenedQrImg.src).not.toContain(encodeURIComponent(legacyReleaseQrSvg));
 
-    // Existing published project CTA says "更新试玩"
-    expect(h.container.querySelector('[data-cloud-action="publish"]')?.textContent).toBe("更新试玩");
+    // Switch to Update view -> CTA says "发布更新"
+    h.container.querySelector('[data-cloud-action="start-update"]')!.click();
+    expect(h.container.querySelector('[data-cloud-action="publish"]')?.textContent).toBe("发布更新");
 
-    // Publish and inspect result card
+    // Publish and inspect State C result view
     await h.panel.publish();
     const resultCard = h.container.querySelector('[data-cloud-section="result"]')!;
-    expect(resultCard.textContent).toContain("已更新，原链接可继续使用");
-    expect(resultCard.querySelector('[data-cloud-action="result-copy-link"]')?.textContent).toBe("复制试玩链接");
-    expect(resultCard.textContent).toContain("手机扫码");
+    expect(resultCard.textContent).toContain("已发布 · v2");
+    expect(resultCard.querySelector('[data-cloud-action="result-copy-link"]')?.textContent).toBe("复制链接");
     expect(resultCard.textContent).not.toContain("#relnew0000000002");
 
-    const resultQrImg = resultCard.querySelector(".pm-cloud-result-qr")!;
+    resultCard.querySelector('[data-cloud-action="toggle-qr"]')!.click();
+    const resultQrImg = h.container.querySelector('[data-cloud-section="result"]')!.querySelector(".pm-cloud-result-qr")!;
     expect(resultQrImg).not.toBeNull();
     expect(resultQrImg.dataset.cloudQrUrl).toBe(stableUrl);
     expect(decodeByteModeQrSvg(resultQrImg.src)).toBe(stableUrl);
@@ -1683,13 +1690,15 @@ describe("CloudPublishPanel (PressMake Cloud Phase 1 Workbench UI)", () => {
       },
     });
     await hFail.panel.refreshAll();
-    expect(hFail.container.querySelector('[data-cloud-action="publish"]')?.textContent).toBe("发布试玩");
+    expect(hFail.container.querySelector('[data-cloud-action="publish"]')?.textContent).toBe("一键发布");
 
     await hFail.panel.publish();
     const failResultCard = hFail.container.querySelector('[data-cloud-section="result"]')!;
-    expect(failResultCard.querySelector(".pm-cloud-result-qr")).toBeNull();
-    expect(failResultCard.textContent).toContain(stableUrl);
-    const retryBtn = failResultCard.querySelector('[data-cloud-action="result-retry-qr"]')!;
+    failResultCard.querySelector('[data-cloud-action="toggle-qr"]')!.click();
+    const failDrawerCard = hFail.container.querySelector('[data-cloud-section="result"]')!;
+    expect(failDrawerCard.querySelector(".pm-cloud-result-qr")).toBeNull();
+    expect(failDrawerCard.textContent).toContain(stableUrl);
+    const retryBtn = failDrawerCard.querySelector('[data-cloud-action="result-retry-qr"]')!;
     expect(retryBtn).not.toBeNull();
 
     // Recover QR encoder and click retry -> now exact /p/my-slug QR renders and decodes!
@@ -1804,6 +1813,8 @@ describe("CloudPublishPanel (PressMake Cloud Phase 1 Workbench UI)", () => {
       },
     });
     await hConflict.panel.refreshAll();
+    // Existing release opens in State C -> click Publish Update to edit title/description
+    hConflict.container.querySelector('[data-cloud-action="start-update"]')!.click();
     const conflictTitle = hConflict.container.querySelector('[data-cloud-input="title"]')!;
     conflictTitle.value = "Unsaved Edits Must Survive 409";
     conflictTitle.dispatchEvent("input");
@@ -1921,19 +1932,18 @@ describe("CloudPublishPanel (PressMake Cloud Phase 1 Workbench UI)", () => {
     );
     expect(capturedReqs[0]?.allowRemix).toBeUndefined();
 
-    // Result card renders /p/<slug>, exact QR bound to /p/<slug>, and distinct Cloud #5 vs local v2 + digest verified
+    // Result view renders /p/<slug>, exact QR bound to /p/<slug> on toggle, and distinct Cloud #5 vs local v2 + digest verified
     const resultCard = h.container.querySelector('[data-cloud-section="result"]')!;
     expect(resultCard).not.toBeNull();
     expect(resultCard.querySelector('[data-cloud-result-primary-url]')?.textContent).toBe(stableUrl);
-    const qrImg = resultCard.querySelector(".pm-cloud-result-qr")!;
+    resultCard.querySelector('[data-cloud-action="toggle-qr"]')!.click();
+    const expandedCard = h.container.querySelector('[data-cloud-section="result"]')!;
+    const qrImg = expandedCard.querySelector(".pm-cloud-result-qr")!;
     expect(qrImg.dataset.cloudQrUrl).toBe(stableUrl);
     expect(qrImg.src).toContain(encodeURIComponent(renderLocalCloudQrSvg(stableUrl)));
-    const lineage = resultCard.querySelector(".pm-cloud-result-lineage")!;
-    expect(lineage.dataset.cloudResultCloudRevision).toBe("5");
-    expect(lineage.dataset.cloudResultSourceRevision).toBe("2");
-    expect(lineage.dataset.cloudResultDigestVerified).toBe("true");
-    expect(lineage.textContent).toContain("云端第 5 版");
-    expect(lineage.textContent).toContain("本地 v2");
+    expect(expandedCard.dataset.cloudResultCloudRevision).toBe("5");
+    expect(expandedCard.dataset.cloudResultSourceRevision).toBe("2");
+    expect(expandedCard.dataset.cloudResultDigestVerified).toBe("true");
   });
 
   it("R5-B: reuses identical sealed release with 0 uploads and forces confirmation without downgrading existing public community works", async () => {
@@ -1993,7 +2003,8 @@ describe("CloudPublishPanel (PressMake Cloud Phase 1 Workbench UI)", () => {
     expect(reusedCard).not.toBeNull();
     expect(reusedCard.querySelector('[data-cloud-result-reused="true"]')).not.toBeNull();
     expect(reusedCard.querySelector('[data-cloud-result-primary-url]')?.textContent).toBe(existingUrl);
-    expect(reusedCard.querySelector(".pm-cloud-result-qr")?.dataset.cloudQrUrl).toBe(existingUrl);
+    reusedCard.querySelector('[data-cloud-action="toggle-qr"]')!.click();
+    expect(hReuse.container.querySelector(".pm-cloud-result-qr")?.dataset.cloudQrUrl).toBe(existingUrl);
 
     // Case 2: Existing public community work with newer sealed artifact V2_HEX -> MUST confirm, preserve Public!
     const targetV2 = makeTarget({ revision: 2, casVersion: 5, artifactDigestHex: V2_HEX });
@@ -2230,10 +2241,11 @@ describe("CloudPublishPanel (PressMake Cloud Phase 1 Workbench UI)", () => {
     h.setTarget(currentTarget);
     await h.panel.refreshAll();
 
-    // Button 「体检并发布」 is visible when clean target lacks full ship check
-    const btnVerifyPub = h.container.querySelector('[data-cloud-action="verify-and-publish"]')!;
-    expect(btnVerifyPub).not.toBeNull();
-    expect(btnVerifyPub.textContent).toBe("体检并发布");
+    // Single primary white CTA button handles auto-verify-and-publish seamlessly (no separate verify button!)
+    const btnPublish = h.container.querySelector('[data-cloud-action="publish"]')!;
+    expect(btnPublish).not.toBeNull();
+    expect(btnPublish.disabled).toBe(false);
+    expect(btnPublish.textContent).toBe("一键发布");
 
     // 1) Failure -> exactly 1 ship check, 0 uploads
     await h.panel.verifyAndPublish();
@@ -2334,25 +2346,23 @@ describe("CloudPublishPanel (PressMake Cloud Phase 1 Workbench UI)", () => {
     });
     await h.panel.refreshAll();
 
-    // Dirty draft blocks upload & hides verify-and-publish; shows 「保存并生成公网链接」
-    expect(h.container.querySelector('[data-cloud-stage-guard="dirty_draft"]')).not.toBeNull();
-    expect(h.container.querySelector('[data-cloud-guard-action="save-and-publish"]')?.textContent).toBe(
-      "保存并生成公网链接",
-    );
-    expect(h.container.querySelector('[data-cloud-action="verify-and-publish"]')).toBeNull();
+    // Dirty draft stays frictionless behind the single 1-click Publish CTA (zero blocking warning box!)
+    expect(h.container.querySelector('[data-cloud-stage-guard="dirty_draft"]')).toBeNull();
+    expect(h.container.querySelector('[data-cloud-action="publish"]')?.textContent).toBe("一键发布");
+    // Direct low-level publish() without sealing still blocks stale upload
     await h.panel.publish();
     expect(h.bridge.cloudPublishRevision).not.toHaveBeenCalled();
 
-    // Save fails -> preserves dirty guard & 0 upload
-    h.container.querySelector('[data-cloud-guard-action="save-and-publish"]')!.click();
+    // Clicking 1-click Publish runs save-and-publish under the hood -> save fails -> 0 upload + plain error beneath button
+    h.container.querySelector('[data-cloud-action="publish"]')!.click();
     await flushMicrotasks();
     expect(onStageGuardAction).toHaveBeenCalledTimes(1);
     expect(h.bridge.cloudPublishRevision).not.toHaveBeenCalled();
-    expect(h.container.querySelector('[data-cloud-alert="stage-guard-error"]')?.textContent).toContain("草稿已保留");
+    expect(h.container.querySelector('[data-cloud-alert="form-error"]')?.textContent).toContain("草稿已保留");
 
     // Save passes -> claims v2 and publishes ONLY v2 link/QR with V2_HEX
     saveShouldPass = true;
-    h.container.querySelector('[data-cloud-guard-action="save-and-publish"]')!.click();
+    h.container.querySelector('[data-cloud-action="publish"]')!.click();
     await flushMicrotasks();
     await flushMicrotasks();
     expect(h.bridge.cloudPublishRevision).toHaveBeenCalledTimes(1);
@@ -2361,7 +2371,7 @@ describe("CloudPublishPanel (PressMake Cloud Phase 1 Workbench UI)", () => {
     );
     expect(h.container.querySelector('[data-cloud-result-primary-url]')?.textContent).toBe(v2PublishUrl);
 
-    // Browser login return: focus + visibilitychange refreshes auth ONCE without auto-uploading, preserving draft & manual code!
+    // Browser login return: focus + visibilitychange refreshes auth ONCE without auto-uploading!
     const fakeWin = new EventTarget();
     const fakeDoc = Object.assign(new EventTarget(), {
       visibilityState: "visible",
@@ -2384,13 +2394,11 @@ describe("CloudPublishPanel (PressMake Cloud Phase 1 Workbench UI)", () => {
       await hAuthReturn.panel.refreshAll();
       expect(authSpy).toHaveBeenCalledTimes(1);
 
-      // Edit draft title while signed out & start browser login -> manual code fallback remains available
-      const titleInput = hAuthReturn.container.querySelector('[data-cloud-input="title"]')!;
-      titleInput.value = "Draft Kept Across Login";
-      titleInput.dispatchEvent("input");
+      // Start browser login while signed out -> inline pending links + Enter code toggle work cleanly
       await hAuthReturn.panel.startBrowserLogin("github");
-      expect(hAuthReturn.container.querySelector('[data-cloud-manual-fallback="true"]')).not.toBeNull();
       expect(hAuthReturn.container.querySelector('[data-cloud-action="check-login-status"]')).not.toBeNull();
+      hAuthReturn.container.querySelector('[data-cloud-action="toggle-manual-code"]')!.click();
+      expect(hAuthReturn.container.querySelector('[data-cloud-manual-fallback="true"]')).not.toBeNull();
 
       // Separate browser events can arrive after the first auth check has already settled.
       fakeDoc.dispatchEvent(new Event("visibilitychange"));
@@ -2408,16 +2416,136 @@ describe("CloudPublishPanel (PressMake Cloud Phase 1 Workbench UI)", () => {
       await flushMicrotasks();
       await flushMicrotasks();
 
-      // Auto-checked auth exactly ONCE (deduped), refreshed UI, preserved draft, and 0 background uploads!
+      // Auto-checked auth exactly ONCE (deduped), refreshed UI to State B, and 0 background uploads!
       expect(authSpy).toHaveBeenCalledTimes(3);
       expect(hAuthReturn.panel.getAuthStatus()?.signedIn).toBe(true);
-      expect(hAuthReturn.container.querySelector('[data-cloud-input="title"]')?.value).toBe(
-        "Draft Kept Across Login",
-      );
+      expect(hAuthReturn.container.querySelector('[data-cloud-action="publish"]')).not.toBeNull();
       expect(hAuthReturn.bridge.cloudPublishRevision).not.toHaveBeenCalled();
     } finally {
       hAuthReturn.panel.dispose();
     }
+  });
+
+  it("Apple HIG 1-Click Auto-Seal: seamlessly seals unsealed v0 project, preserves user edits, publishes v1, and supports State C Unpublish", async () => {
+    const V1_HEX = "1".repeat(64);
+    const v1Target = makeTarget({
+      projectName: "Runespire Vale",
+      engineId: "three-3d",
+      revision: 1,
+      casVersion: 2,
+      artifactDigestHex: V1_HEX,
+    });
+    let guardState: CloudStageGuardEvaluation = {
+      kind: "blocked",
+      reason: "preset_demo",
+      tone: "warn",
+      title: "Unsealed Template Sample (v0)",
+      description: "Public links require a sealed build.",
+      revision: null,
+      action: { id: "verify-v1", label: "Verify & Seal v1" },
+    };
+    const sealDeferred = deferred<CloudStageGuardActionResult>();
+    const onStageGuardAction = vi.fn(async (actionId: string) => {
+      expect(actionId).toBe("verify-v1");
+      return sealDeferred.promise;
+    });
+
+    const publishedUrl = "https://play.bigsmart.cc/p/runespire-vale";
+    const h = setupHarness({
+      locale: "en-US",
+      target: null,
+      getStageGuard: () => guardState,
+      onStageGuardAction,
+      bridge: {
+        cloudListMyReleases: vi.fn(async () => ({ items: [], nextCursor: null, projectLatestRelease: null })),
+        cloudPublishRevision: vi.fn(async (req) =>
+          makePublishResult({
+            projectUrl: publishedUrl,
+            release: makeRelease({
+              releaseId: "relv1seal0000001",
+              title: req.title,
+              description: req.description,
+              visibility: req.visibility,
+              projectSlug: "runespire-vale",
+              projectUrl: publishedUrl,
+              revisionNumber: 1,
+              artifactDigestHex: V1_HEX,
+            }),
+            receipt: makeReceipt({
+              releaseId: "relv1seal0000001",
+              title: req.title,
+              description: req.description,
+              visibility: req.visibility,
+              projectSlug: "runespire-vale",
+              projectUrl: publishedUrl,
+              revision: 1,
+              artifactDigestHex: V1_HEX,
+            }),
+          }),
+        ),
+      },
+    });
+    await h.panel.refreshAll();
+
+    // Unsealed v0 NEVER shows "Unsealed Template Sample" or "Verify & Seal v1" jargon!
+    expect(h.container.textContent).not.toContain("Unsealed");
+    expect(h.container.textContent).not.toContain("Verify & Seal");
+    expect(h.container.querySelector('[data-cloud-stage-guard="preset_demo"]')).toBeNull();
+
+    // User can edit title, description, and choose Public Community right away on v0
+    const titleInput = h.container.querySelector('[data-cloud-input="title"]')!;
+    titleInput.value = "Runespire Vale";
+    titleInput.dispatchEvent("input");
+    const descInput = h.container.querySelector('[data-cloud-input="description"]')!;
+    descInput.value = "5v5 dark-fantasy arena brawler";
+    descInput.dispatchEvent("input");
+    h.container.querySelector('[data-cloud-visibility="public"]')!.click();
+
+    // Single click on Publish Game shows "Preparing build…" and runs verify-v1 under the hood
+    const publishBtn = h.container.querySelector('[data-cloud-action="publish"]')!;
+    expect(publishBtn.textContent).toBe("Publish Game");
+    expect(publishBtn.disabled).toBe(false);
+    publishBtn.click();
+
+    expect(onStageGuardAction).toHaveBeenCalledTimes(1);
+    expect(h.container.querySelector('[data-cloud-action="publish"]')?.textContent).toBe("Preparing build…");
+
+    // Resolve seal -> automatically migrates user's edits to v1 and publishes!
+    guardState = { kind: "ready", target: v1Target };
+    h.setTarget(v1Target);
+    sealDeferred.resolve({ ok: true, target: v1Target, guard: guardState });
+    await flushMicrotasks();
+    await flushMicrotasks();
+
+    expect(h.bridge.cloudPublishRevision).toHaveBeenCalledTimes(1);
+    expect(h.bridge.cloudPublishRevision).toHaveBeenCalledWith(
+      expect.objectContaining({
+        revision: 1,
+        title: "Runespire Vale",
+        description: "5v5 dark-fantasy arena brawler",
+        visibility: "public",
+      }),
+    );
+
+    // Transitions cleanly to State C (Published view) with permanent link & Unpublish ghost button
+    const publishedView = h.container.querySelector('[data-cloud-section="result"]')!;
+    expect(publishedView).not.toBeNull();
+    expect(publishedView.textContent).toContain("Published · v1 · Public Community");
+    expect(publishedView.querySelector('[data-cloud-result-primary-url]')?.textContent).toBe(publishedUrl);
+
+    // Unpublish flow in State C -> confirms inline -> returns cleanly to State B
+    publishedView.querySelector('[data-cloud-action="unpublish-current"]')!.click();
+    const confirmBar = h.container.querySelector('[data-cloud-unpublish-confirm="relv1seal0000001"]')!;
+    expect(confirmBar).not.toBeNull();
+    confirmBar.querySelector('[data-cloud-release-action="confirm-unpublish"]')!.click();
+    await flushMicrotasks();
+
+    expect(h.bridge.cloudUnpublishRelease).toHaveBeenCalledWith({
+      releaseId: "relv1seal0000001",
+      projectId: "proj-a",
+      projectSessionId: "sess-a",
+    });
+    expect(h.container.querySelector('[data-cloud-section="publish-form"]')).not.toBeNull();
   });
 
   it("R5-B: aborts pre-commit on queued edit / modal close / project switch, preserves publishOpId + expectedLatestReleaseId + expectedArtifactDigestHex on lost commit retry, and clears attempt on terminal digest mismatch", async () => {
