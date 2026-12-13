@@ -1,12 +1,12 @@
 /**
- * Runespire Vale (圣符峡谷) — Scheme W1 Classical Western High-Fantasy Theme
+ * Runespire Vale (圣符峡谷) — Dark Epic Chiaroscuro Western High-Fantasy Theme
  *
- * Bright, sun-drenched afternoon high-fantasy canyon:
- * Sunlit emerald highlands, weathered grey-slate runestones, golden-sandstone
- * three-lane avenues with inlaid arcane forged-gold sigils, crystal-clear
- * cerulean valley river, Order Spire (Sapphire #2B79C2 / Alabaster #EAEFF5 /
- * Forged Gold #D9A74A) vs Crimson Citadel (Ruby #C83B32 / Warm Flame #FF7A45 /
- * Dark Bronze #7A3E2A), and forged-gold parchment Diegetic UI tokens.
+ * Weathered mossy basalt dark floor (#1F272B / #324436), ancient cracked stone
+ * three-lane avenues (#4B4F54) with gilded arcane rune inlays, cool twilight mist,
+ * dramatic golden-eclipse directional sunlight, flickering iron braziers,
+ * radiant sapphire Order Spire (#2D8CE8 / #63DAFF) vs blazing crimson Citadel
+ * (#D93829 / #FF5E3A), high-contrast molten gold / arcane blue / crimson spell
+ * bursts, and forged dark-iron & antique-bronze Diegetic UI tokens.
  */
 
 import type { RunespireTheme } from "../types.ts";
@@ -17,144 +17,147 @@ export const RUNESPIRE_THEME: RunespireTheme = {
   nameEn: "Runespire Vale",
 
   palette: {
-    // Sunlit emerald alpine meadows & deep woodland ridges
-    highlandGrassBase: "#4C8C58",
-    highlandForestDeep: "#2D5A3E",
-    highlandSunlit: "#7AB86A",
+    // Rain-washed mossy highland & dark basalt forest ridges (dark, never muddy)
+    highlandGrassBase: "#28382D",
+    highlandForestDeep: "#18241E",
+    highlandSunlit: "#3D5540",
 
-    // Carved cobblestone three-lane avenues & inlaid forged-gold runestones
-    cobbleRoadPrimary: "#D4BE92",
-    cobbleRoadEdge: "#B49B6E",
-    runeStoneInlay: "#E8E2D4",
+    // Weathered basalt flagstone three-lane avenues & gilded runestone inlays
+    cobbleRoadPrimary: "#4B4F54",
+    cobbleRoadEdge: "#31363C",
+    runeStoneInlay: "#C8A054",
 
-    // Crystal cerulean valley river bisecting the canyon
-    valeRiverDeep: "#1F5685",
-    valeRiverShallow: "#3E92CC",
-    valeRiverFoam: "#D6F0FF",
+    // Dark reflective arcane river bisecting the canyon
+    valeRiverDeep: "#0E1E30",
+    valeRiverShallow: "#1C4063",
+    valeRiverFoam: "#72C8FF",
 
     // Factions: Order Spire (秩序圣殿) vs Crimson Citadel (烈焰军团)
-    azurePrimary: "#2B79C2",
-    azureGlow: "#6EC6FF",
-    azureBanner: "#1F5A96",
-    vermilionPrimary: "#C83B32",
-    vermilionGlow: "#FF7A45",
-    vermilionBanner: "#9A2922",
+    azurePrimary: "#2D8CE8",
+    azureGlow: "#63DAFF",
+    azureBanner: "#19528E",
+    vermilionPrimary: "#D93829",
+    vermilionGlow: "#FF6240",
+    vermilionBanner: "#8F221A",
 
-    // Forged gold metalwork, obsidian slate shadows, crisp sky haze
-    forgedGold: "#D9A74A",
-    gildedWarm: "#F2CF7E",
-    obsidianSlate: "#1A2130",
-    inkOutline: "#121722",
-    valeMist: "#CFE3F5",
+    // Forged antique gold metalwork, weathered basalt slate, dramatic twilight mist
+    forgedGold: "#D9A443",
+    gildedWarm: "#FFD475",
+    obsidianSlate: "#1F272B",
+    inkOutline: "#0C1015",
+    valeMist: "#24354A",
 
-    // Semantic feedback accents
-    cancelDangerRed: "#E5484D",
-    allyHealEmerald: "#4CD98B",
-    neutralAmber: "#E5B24C",
+    // High-contrast semantic combat accents
+    cancelDangerRed: "#FF333E",
+    allyHealEmerald: "#3DE68D",
+    neutralAmber: "#E8AE42",
   },
 
   lighting: {
-    // Bright crisp afternoon western-fantasy sunlight — luminous silhouette readability
-    sunColor: "#FFF3D8",
-    sunIntensity: 2.45,
-    sunDirection: { x: 0.54, y: 0.77, z: 0.34 },
-    skyHemisphereColor: "#B8DCF5",
-    groundHemisphereColor: "#8EA66B",
-    hemisphereIntensity: 1.08,
-    fillLightColor: "#92C5F2",
-    fillLightIntensity: 0.52,
-    fillLightDirection: { x: -0.6, y: 0.46, z: -0.64 },
-    fogColor: "#C8DFF0",
-    fogNear: 60,
-    fogFar: 142,
-    // Luminous royal-blue twilight dusk cycle
-    duskAmbientTint: "#5E79A8",
-    duskSunScale: 0.6,
-    duskFogColor: "#506992",
-    exposure: 1.12,
-    shadowBias: -0.00045,
+    // Dramatic golden-eclipse oblique sunlight carving sculptural rim & terrain relief
+    sunColor: "#FFD79C",
+    sunIntensity: 2.38,
+    sunDirection: { x: 0.56, y: 0.68, z: 0.42 },
+    // Cool slate-azure twilight sky fill over dark mossy earth bounce
+    skyHemisphereColor: "#638BC0",
+    groundHemisphereColor: "#1E2822",
+    hemisphereIntensity: 0.92,
+    // Crisp cold-azure opposite rim light to pop hero silhouettes on dark basalt
+    fillLightColor: "#62AEEC",
+    fillLightIntensity: 0.62,
+    fillLightDirection: { x: -0.62, y: 0.44, z: -0.64 },
+    // Atmospheric twilight mist framing outer cliffs without darkening combat center
+    fogColor: "#1A2534",
+    fogNear: 56,
+    fogFar: 138,
+    // Deepening midnight-eclipse dusk cycle (maintains crisp readability)
+    duskAmbientTint: "#31496E",
+    duskSunScale: 0.58,
+    duskFogColor: "#111A28",
+    exposure: 1.18,
+    shadowBias: -0.00042,
     shadowMapSize: 2048,
   },
 
   terrain: {
-    riverBedColor: "#1B466E",
-    bankTerraceColor: "#468352",
-    highGroundColor: "#5E9B63",
-    lanePavingColor: "#D4BE92",
-    laneInlayColor: "#E8E2D4",
-    mossAccentColor: "#6EA968",
-    cliffRockColor: "#536073",
-    cliffSlateTint: "#6E7F94",
-    waterSurfaceTint: "#3589C4",
-    waterCausticColor: "#A6E2FF",
-    waterOpacity: 0.84,
-    oakCanopyPrimary: "#356F46",
-    oakCanopyHighlight: "#67A95E",
-    oakBarkColor: "#5A4232",
-    pineNeedleColor: "#2C5944",
-    runeStoneColor: "#7F8D9E",
+    riverBedColor: "#101E2E",
+    bankTerraceColor: "#26362C",
+    highGroundColor: "#324436",
+    lanePavingColor: "#4B4F54",
+    laneInlayColor: "#B8934B",
+    mossAccentColor: "#3A543E",
+    cliffRockColor: "#1F272B",
+    cliffSlateTint: "#2E3942",
+    waterSurfaceTint: "#183B5C",
+    waterCausticColor: "#78D2FF",
+    waterOpacity: 0.86,
+    oakCanopyPrimary: "#1D382B",
+    oakCanopyHighlight: "#2F543D",
+    oakBarkColor: "#2B221D",
+    pineNeedleColor: "#162E24",
+    runeStoneColor: "#4D5A68",
   },
 
   structures: {
-    // Alabaster stone spires with forged-gold trim & Order sapphire / Crimson ruby crystal cores
-    alabasterBody: "#EAEFF5",
-    stoneShadow: "#B8C3D1",
-    forgedGoldTrim: "#D9A74A",
-    darkBronzeTrim: "#7A3E2A",
-    spireCrestAzure: "#2B79C2",
-    spireCrestVermilion: "#C83B32",
-    crystalCoreAzure: "#6EC6FF",
-    crystalCoreVermilion: "#FF7A45",
-    plinthGranite: "#7A8596",
-    brazierWarmGlow: "#FFB85C",
+    // Obsidian carved basalt towers with antique bronze & forged-gold filigree
+    alabasterBody: "#2A313C",
+    stoneShadow: "#161B23",
+    forgedGoldTrim: "#D9A443",
+    darkBronzeTrim: "#6B4529",
+    spireCrestAzure: "#2D8CE8",
+    spireCrestVermilion: "#D93829",
+    crystalCoreAzure: "#63DAFF",
+    crystalCoreVermilion: "#FF5E3A",
+    plinthGranite: "#363F4B",
+    brazierWarmGlow: "#FF9638",
   },
 
   vfx: {
-    // Arcane sapphire aim arrows, forged-gold rings, emerald heals, crimson cancel zone
-    aimRangeRing: "#6EC6FF",
-    aimArrowFill: "#2B79C2",
-    aimArrowStroke: "#D9A74A",
-    aimAoeFill: "#4BA8EB",
-    aimAoeStroke: "#D9A74A",
-    aimAllyFill: "#4CD98B",
-    aimAllyStroke: "#D6FBE6",
-    aimEnemyTarget: "#F2C04E",
-    aimCancelFill: "#E5484D",
-    aimCancelStroke: "#FFB3B6",
-    slashSteelCore: "#1A2130",
-    slashGoldEdge: "#F2CF7E",
-    shieldArcaneRim: "#85D6FF",
-    healEmeraldMist: "#63E6A0",
-    stunGoldRing: "#F5CF5B",
-    silenceVioletRing: "#9A8CFF",
-    rootVineEmerald: "#52BD6F",
-    critGoldSpark: "#FFE173",
-    bossSlamTelegraph: "#E5484D",
+    // Luminous sapphire-gold ground skill wheels, molten slashes, crimson cancel alert
+    aimRangeRing: "#5FD4FF",
+    aimArrowFill: "#2584E8",
+    aimArrowStroke: "#F5CA63",
+    aimAoeFill: "#3DA8FF",
+    aimAoeStroke: "#F5CA63",
+    aimAllyFill: "#3DE68D",
+    aimAllyStroke: "#CCFFE2",
+    aimEnemyTarget: "#FFBE42",
+    aimCancelFill: "#FF2E38",
+    aimCancelStroke: "#FFA8AD",
+    slashSteelCore: "#12161E",
+    slashGoldEdge: "#FFD870",
+    shieldArcaneRim: "#7AE2FF",
+    healEmeraldMist: "#4CF09C",
+    stunGoldRing: "#FFD659",
+    silenceVioletRing: "#B28CFF",
+    rootVineEmerald: "#49D47C",
+    critGoldSpark: "#FFE56E",
+    bossSlamTelegraph: "#FF3842",
   },
 
   ui: {
-    // Forged-gold & parchment-vellum Diegetic HUD with obsidian slate contrast anchors
-    surfaceParchment: "rgba(244, 238, 224, 0.93)",
-    surfaceVellum: "rgba(250, 246, 236, 0.97)",
-    surfaceObsidianGlass: "rgba(20, 27, 40, 0.88)",
-    borderForgedGold: "#D9A74A",
-    borderSapphire: "#3A88CF",
-    crestCrimson: "#C83B32",
-    textInkPrimary: "#1A2130",
-    textInkMuted: "#4B586E",
-    textVellumLight: "#F5F1E6",
-    shadowObsidian: "rgba(15, 21, 34, 0.28)",
-    hpBarAzure: "#2B79C2",
-    hpBarVermilion: "#C83B32",
-    hpBarNeutral: "#D9A74A",
-    mpBarArcane: "#3C9CE8",
-    shieldBarGold: "#F2CF7E",
-    xpBarAmber: "#E5B24C",
+    // Dark forged-iron & antique-bronze Diegetic HUD tokens with high-contrast parchment ink
+    surfaceParchment: "rgba(24, 29, 38, 0.93)",
+    surfaceVellum: "rgba(33, 40, 52, 0.96)",
+    surfaceObsidianGlass: "rgba(12, 16, 23, 0.92)",
+    borderForgedGold: "#C99A44",
+    borderSapphire: "#3C96E8",
+    crestCrimson: "#D93829",
+    textInkPrimary: "#EFE7D6",
+    textInkMuted: "#9BA7BA",
+    textVellumLight: "#FAF3E4",
+    shadowObsidian: "rgba(5, 8, 13, 0.64)",
+    hpBarAzure: "#2D8CE8",
+    hpBarVermilion: "#D93829",
+    hpBarNeutral: "#E5AA3E",
+    mpBarArcane: "#3CA6F2",
+    shieldBarGold: "#FFD475",
+    xpBarAmber: "#E8AE42",
   },
 };
 
 /**
- * Generates CSS custom properties for Wave 1C Forged-Gold & Parchment Diegetic HUD styling.
+ * Generates CSS custom properties for Wave 1C Dark-Iron & Antique-Bronze Diegetic HUD styling.
  */
 export function buildThemeCssVariables(theme: RunespireTheme = RUNESPIRE_THEME): Record<string, string> {
   return {
