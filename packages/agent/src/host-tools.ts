@@ -1,11 +1,16 @@
 import { randomUUID } from "node:crypto";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import { Type } from "typebox";
 import { defineTool, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import {
   KITBASH_RECIPES,
   assessGlbRuntimeIntake,
   buildActorContractFromInspection,
+  compileEnvironmentAssetOrder,
   fetchAmbientCgAsset,
+  formatArchetypeCompileLabel,
   MAX_MEDIA_FILE_BYTES,
   MAX_MODEL3D_FILE_BYTES,
   findModel3dSlotsAtPath,
@@ -26,6 +31,7 @@ import {
   publishCollectedActor,
   reconcileWrittenImages,
   resolveActorPipelineBudget,
+  resolveWorkspacePath,
   runLocalHumanoidAutoRigInWorker,
   sanitizeLocalPathsForStorage,
   searchAmbientCgAssets,
@@ -33,6 +39,8 @@ import {
   writeInflated3DPropToWorkspace,
   WorkspaceFileHashConflictError,
   type ActorContractFile,
+  type EnvironmentAssetCompileProgressEvent,
+  type EnvironmentCompilePhase,
   type KitbashRecipe,
   type LandmarkOverrides,
   type RestrictedWorkspaceOps,
@@ -42,7 +50,12 @@ import {
   AUDIO_ASSET_EXTENSIONS,
   AssetsManifestSchema,
   type ActorBudgetTier,
+  type AssetOriginMode,
   DesignConstraintsSchema,
+  EnvironmentAssetOrderSchema,
+  EnvironmentLodTierSchema,
+  type EnvironmentArchetype,
+  type EnvironmentLodTier,
   ExecutionPlanProposalSchema,
   FetchPbrMaterialInputSchema,
   GameConfigSchema,
@@ -117,8 +130,11 @@ import {
   type ResolvedOperationInvocation,
 } from "./operation-registry.js";
 import {
+  COMPILE_ENVIRONMENT_ASSET_ACTION,
+  COMPILE_ENVIRONMENT_ASSET_TOOL_NAME,
   UNIFIED_READ_ONLY_TOOLS,
   UNIFIED_TOOL_NAMES,
+  buildUnifiedHostTools,
   resolveToolSurface,
   type HostToolSurface,
 } from "./unified-tools.js";
@@ -426,6 +442,18 @@ export interface UnifiedHostToolCallbacks {
   ambientCgFetch?: typeof fetch;
   onQuestionnaire?: (q: TurnQuestionnaire) => void;
   onPlanProposed?: (p: ExecutionPlanProposal) => void;
+  /** Optional structured progress event hook for environment asset compilation in creator streams. */
+  onEnvironmentAssetEvent?: (event: EnvironmentAssetCompileStreamEvent) => void;
+}
+
+export interface EnvironmentAssetCompileStreamEvent {
+  readonly type: "environment_asset_compile";
+  readonly phase: EnvironmentCompilePhase;
+  readonly orderId: string;
+  readonly slotId: string;
+  readonly archetype: EnvironmentArchetype;
+  readonly lodTier?: EnvironmentLodTier;
+  readonly label: string;
 }
 
 export interface UnifiedHostToolContext {
@@ -438,6 +466,10 @@ export interface UnifiedHostToolContext {
   baseRevision?: number;
   baselineArtDirection?: ArtDirection | null;
   blockedMediaKinds?: readonly MediaOperationKind[];
+  /** Explicit strict zero-external-asset project flag (auto-locks environment compilation to strict-original). */
+  strictZeroExternalAssets?: boolean;
+  /** Explicit project origin mode policy. */
+  originMode?: AssetOriginMode;
   userPrompt?: string;
   signal?: AbortSignal;
   /** Enable per-kind async submit/resume wait defaults (0s 3D, 5s music, 15s image/sfx/speech, 0s resume). */
@@ -1506,6 +1538,12 @@ type ToolAvailability = {
 };
 
 export function buildCodexDynamicToolSpecs<T extends ToolAvailability>(ctx: T): CodexDynamicToolSpec[] {
+  if (ctx.mode === "text") return [];
+  const requestedSurface = ctx.toolSurface ?? ctx.callbacks?.toolSurface;
+  const surface = resolveToolSurface(requestedSurface, { defaultSurface: "legacy" });
+  if (surface === "unified") {
+    return buildUnifiedHostTools(ctx);
+  }
   return DEFAULT_OPERATION_REGISTRY.buildToolSpecsForSurface(ctx, { defaultSurface: "legacy" });
 }
 
@@ -1552,11 +1590,236 @@ export async function executeUnifiedHostTool(
   return result;
 }
 
+function sanitizeEnvironmentSlotDirSegment(slotId: string): string {
+  const cleaned = slotId
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  return cleaned || "env-slot";
+}
+
+async function resolveSafeEnvironmentOutputDir(
+  workspaceDir: string,
+  slotId: string,
+  rawOutputDir: unknown,
+): Promise<string> {
+  if (rawOutputDir === undefined || rawOutputDir === null || rawOutputDir === "") {
+    const defaultRel = assertSafeRelativePosixPath(`assets/env/${sanitizeEnvironmentSlotDirSegment(slotId)}`);
+    await resolveWorkspacePath(workspaceDir, `${defaultRel}/slot-manifest.json`, { allowMissingLeaf: true });
+    return defaultRel;
+  }
+  if (typeof rawOutputDir !== "string") {
+    throw new Error("outputDir must be a safe workspace-relative POSIX path string under assets/");
+  }
+  const trimmed = rawOutputDir.trim().replace(/\/+$/g, "");
+  if (!trimmed) {
+    throw new Error("outputDir must be a non-empty workspace-relative POSIX path under assets/");
+  }
+  if (trimmed.includes("\\") || /^[a-zA-Z]:/.test(trimmed) || trimmed.startsWith("/")) {
+    throw new Error(`Invalid outputDir "${rawOutputDir}": must be a relative POSIX path inside workspace assets/`);
+  }
+  const safeRel = assertSafeRelativePosixPath(trimmed);
+  if (safeRel !== "assets" && !safeRel.startsWith("assets/")) {
+    throw new Error(`Invalid outputDir "${safeRel}": environment assets must be written inside assets/`);
+  }
+  if (isOfflineArtSourcePath(safeRel)) {
+    throw new Error(`Invalid outputDir "${safeRel}": environment outputDir cannot live inside art-source/`);
+  }
+  assertTrackedSourcePath(`${safeRel}/slot-manifest.json`);
+  await resolveWorkspacePath(workspaceDir, `${safeRel}/slot-manifest.json`, { allowMissingLeaf: true });
+  return safeRel;
+}
+
+function shouldAutoLockStrictOriginalEnvironment(ctx: UnifiedHostToolContext): boolean {
+  if (ctx.strictZeroExternalAssets === true || ctx.originMode === "strict-original") {
+    return true;
+  }
+  if (ctx.blockedMediaKinds?.includes("model3d")) {
+    return true;
+  }
+  return false;
+}
+
+async function executeCompileEnvironmentAssetOperation(
+  ctx: UnifiedHostToolContext,
+  rawArgs: Record<string, unknown>,
+): Promise<UnifiedHostToolResult & { errorCode?: string; cancelled?: boolean }> {
+  const abortSignal = ctx.signal;
+  if (abortSignal?.aborted) {
+    return {
+      ok: false,
+      cancelled: true,
+      errorCode: "ABORTED",
+      text: "Error: Environment asset compilation was aborted.",
+    };
+  }
+  try {
+    const {
+      action: _omitAction,
+      outputDir: rawOutputDir,
+      lodTiers: rawLodTiers,
+      ...orderFields
+    } = rawArgs;
+
+    const slotId = typeof orderFields.slotId === "string" ? orderFields.slotId.trim() : "";
+    if (!slotId) {
+      return {
+        ok: false,
+        errorCode: "INVALID_ARGUMENTS",
+        text: "Error: compile_environment_asset requires a non-empty string slotId.",
+      };
+    }
+
+    const safeOutputDir = await resolveSafeEnvironmentOutputDir(ctx.workspaceDir, slotId, rawOutputDir);
+
+    let lodTiers: EnvironmentLodTier[] | undefined;
+    if (rawLodTiers !== undefined) {
+      if (!Array.isArray(rawLodTiers) || rawLodTiers.length === 0) {
+        return {
+          ok: false,
+          errorCode: "INVALID_ARGUMENTS",
+          text: "Error: lodTiers must be a non-empty array of valid LOD tiers (near-0-30m, mid-30-120m, far-120m-plus).",
+        };
+      }
+      lodTiers = rawLodTiers.map((tier) => EnvironmentLodTierSchema.parse(tier));
+    }
+
+    const lockedStrictOriginal = shouldAutoLockStrictOriginalEnvironment(ctx);
+    const resolvedOriginMode: AssetOriginMode = lockedStrictOriginal
+      ? "strict-original"
+      : orderFields.originMode === "platform-licensed"
+        ? "platform-licensed"
+        : "strict-original";
+    const resolvedStrictZeroExternal = lockedStrictOriginal
+      ? true
+      : orderFields.strictZeroExternalAssets !== undefined
+        ? Boolean(orderFields.strictZeroExternalAssets)
+        : resolvedOriginMode === "strict-original";
+
+    const orderId =
+      typeof orderFields.orderId === "string" && orderFields.orderId.trim().length > 0
+        ? orderFields.orderId.trim()
+        : `env-${sanitizeEnvironmentSlotDirSegment(slotId)}-${randomUUID().slice(0, 8)}`;
+
+    const parsedOrder = EnvironmentAssetOrderSchema.parse({
+      ...orderFields,
+      orderId,
+      slotId,
+      originMode: resolvedOriginMode,
+      track: orderFields.track ?? "zero-blender",
+      strictZeroExternalAssets: resolvedStrictZeroExternal,
+    });
+
+    const events: EnvironmentAssetCompileStreamEvent[] = [];
+    const emitEvent = (progress: EnvironmentAssetCompileProgressEvent) => {
+      const event: EnvironmentAssetCompileStreamEvent = {
+        type: "environment_asset_compile",
+        phase: progress.phase,
+        orderId: parsedOrder.orderId,
+        slotId: progress.slotId,
+        archetype: progress.archetype,
+        ...(progress.lodTier ? { lodTier: progress.lodTier } : {}),
+        label: progress.label,
+      };
+      events.push(event);
+      ctx.callbacks?.onEnvironmentAssetEvent?.(event);
+    };
+
+    const stagingDir = await mkdtemp(path.join(os.tmpdir(), "pressmake-env-compile-"));
+    try {
+      const compiled = await compileEnvironmentAssetOrder(parsedOrder, stagingDir, {
+        relPathPrefix: safeOutputDir,
+        ...(lodTiers ? { lodTiers } : {}),
+        ...(abortSignal ? { signal: abortSignal } : {}),
+        onProgress: emitEvent,
+      });
+
+      // Persist all compiled GLB + manifest + receipt files through RestrictedWorkspaceOps
+      // to guarantee atomic symlink-safe writes strictly jailed inside workspaceDir.
+      for (const file of compiled.writtenFiles) {
+        abortSignal?.throwIfAborted();
+        const bytes = await readFile(file.absPath);
+        await ctx.ops.writeBytes(file.relPath, bytes, {
+          maxFileBytes: MAX_MODEL3D_FILE_BYTES,
+          ...(abortSignal ? { signal: abortSignal } : {}),
+        });
+      }
+
+      const glbPaths: Record<string, string> = {};
+      for (const entry of compiled.receipt.entries) {
+        glbPaths[entry.lodTier] = entry.glbRelPath;
+      }
+
+      const payload: Record<string, unknown> = {
+        ok: compiled.receipt.status === "compiled",
+        statusLabel: formatArchetypeCompileLabel(parsedOrder.archetype),
+        lockedStrictOriginal,
+        outputDir: safeOutputDir,
+        manifestRelPath: `${safeOutputDir}/slot-manifest.json`,
+        receiptRelPath: `${safeOutputDir}/receipt.json`,
+        glbPaths,
+        receipt: compiled.receipt,
+        collision: compiled.manifest.collision,
+        ...(compiled.manifest.architecturalVariants
+          ? { architecturalVariants: compiled.manifest.architecturalVariants }
+          : {}),
+        compileDurationMs: compiled.compileDurationMs,
+        events,
+      };
+
+      return {
+        ok: compiled.receipt.status === "compiled",
+        text: JSON.stringify(payload, null, 2),
+        details: payload,
+      };
+    } finally {
+      await rm(stagingDir, { recursive: true, force: true }).catch(() => {});
+    }
+  } catch (err) {
+    if (abortSignal?.aborted) {
+      return {
+        ok: false,
+        cancelled: true,
+        errorCode: "ABORTED",
+        text: "Error: Environment asset compilation was aborted.",
+      };
+    }
+    return {
+      ok: false,
+      errorCode: "EXECUTION_ERROR",
+      text: `Error: ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+}
+
 async function executeUnifiedHostToolInner(
   ctx: UnifiedHostToolContext,
   requestedToolName: string,
   requestedArgs: Record<string, unknown>,
 ): Promise<UnifiedHostToolResult> {
+  const isCompileEnvCall =
+    requestedToolName === COMPILE_ENVIRONMENT_ASSET_TOOL_NAME ||
+    (requestedToolName === "pressmake_asset" && requestedArgs.action === COMPILE_ENVIRONMENT_ASSET_ACTION);
+  if (isCompileEnvCall) {
+    if (ctx.mode === "text") {
+      return {
+        ok: false,
+        text: `Error: Tool "${requestedToolName}" is disabled in pure-text mode.`,
+        details: { errorCode: "TEXT_MODE_DISABLED" },
+      } as UnifiedHostToolResult;
+    }
+    if (ctx.mode === "plan") {
+      return Object.assign(
+        {
+          ok: false,
+          text: `Error: Tool "${requestedToolName}" (action "${COMPILE_ENVIRONMENT_ASSET_ACTION}") is blocked in Plan Mode (read-only). Submit a plan via pressmake_plan (submit_plan) or pressmake_submit_plan for creator approval first.`,
+        },
+        { errorCode: "PLAN_MODE_READ_ONLY" },
+      );
+    }
+    return executeCompileEnvironmentAssetOperation(ctx, requestedArgs);
+  }
   const { operationId: _, impactScope: _scope, permission: _permission, idempotent: _idempotent, viaQuarantinedLegacySurface: _legacy, ...result } =
     await DEFAULT_OPERATION_REGISTRY.executeOperation(ctx, requestedToolName, requestedArgs, executeHostOperation);
   return result;

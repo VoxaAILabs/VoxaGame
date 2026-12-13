@@ -7,6 +7,7 @@ description: Produce, normalize, rig, and texture 3D actors and props at full he
 
 ## 1. Sourcing & Async Production
 - **Reuse & instant 2D->3D props**: Check `pressmake_asset` (`action: "library_search"`) first. Use `inflate_image_to_3d` (`preset: "sign"|"sticker"|"plush"|"food"|"pillow"`) for zero-wait 2D->3D signs/badges/props.
+- **Offline environment GLBs**: For cities, roads, terrain, signage, props, or PBR foliage, call `pressmake_asset` (`action: "compile_environment_asset"`) for LOD GLBs + embedded PBR maps + colliders under `assets/env/<slotId>/` instead of hand-coded cylinders or striped canvases in `main.ts`.
 - **Async 360° models**: Queue `pressmake_asset` (`action: "generate_3d_model"`, `waitSeconds: 0`) for hero vehicles, characters, and focal props; keep coding and collect via `resume_media` (`waitSeconds: 0`), then run `inspect_glb` -> `pressmake_process_3d_actor`.
 - **Open-cockpit vehicles & drivers**: Generate empty-cockpit vehicle (`assetProfile: "articulated-vehicle"`, `budgetTier: "hero"`) and humanoid driver (`assetProfile: "animated-humanoid"`, `posePreset: "t-pose"`, `rig: true`) separately; clone processed vehicles across rivals with distinct liveries.
 

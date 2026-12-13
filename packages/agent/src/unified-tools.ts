@@ -1,3 +1,10 @@
+import {
+  AssetOriginModeSchema,
+  AssetProductionTrackSchema,
+  EnvironmentArchetypeSchema,
+  EnvironmentLodTierSchema,
+  EnvironmentSlotColliderKindSchema,
+} from "@pressmake/protocol";
 import type {
   CodexDynamicToolSpec,
   UnifiedHostToolCallbacks,
@@ -37,6 +44,7 @@ export type AssetWriteAction =
   | "generate_3d_model"
   | "generate_3d_prop"
   | "inflate_image_to_3d"
+  | "compile_environment_asset"
   | "generate_kitbash"
   | "materialize_art_kit"
   | "process_3d_actor"
@@ -70,12 +78,194 @@ export const ASSET_CORE_WRITE_ACTIONS: readonly AssetWriteAction[] = [
   "process_image",
   "generate_3d_prop",
   "inflate_image_to_3d",
+  "compile_environment_asset",
   "generate_kitbash",
   "materialize_art_kit",
   "process_3d_actor",
   "blend_to_glb",
   "create_vfx_recipe",
 ];
+
+export const COMPILE_ENVIRONMENT_ASSET_ACTION = "compile_environment_asset" as const;
+export const COMPILE_ENVIRONMENT_ASSET_TOOL_NAME = "compile_environment_asset" as const;
+
+export const COMPILE_ENVIRONMENT_ASSET_UNIFIED_DOC =
+  "`compile_environment_asset` (zero-Blender offline deterministic 3D environment GLB compiler: street-block/road-corridor/terrain-chunk/signage-kit/landmark-prop/foliage-cluster with embedded PBR PNGs, LODs & collision manifest)";
+
+export const COMPILE_ENVIRONMENT_ASSET_INPUT_PROPERTIES: Readonly<Record<string, Record<string, unknown>>> =
+  Object.freeze({
+    orderId: {
+      type: "string",
+      minLength: 1,
+      maxLength: 120,
+      description: "compile_environment_asset: optional deterministic order ID (defaults to derived slot order ID).",
+    },
+    slotId: {
+      type: "string",
+      minLength: 1,
+      maxLength: 120,
+      description: "compile_environment_asset: target environment slot ID (writes to assets/env/<slotId>/ by default).",
+    },
+    archetype: {
+      type: "string",
+      enum: [...EnvironmentArchetypeSchema.options],
+      description:
+        "compile_environment_asset: environment archetype (street-block | road-corridor | terrain-chunk | landmark-prop | signage-kit | foliage-cluster).",
+    },
+    originMode: {
+      type: "string",
+      enum: [...AssetOriginModeSchema.options],
+      description:
+        'compile_environment_asset: provenance mode ("strict-original" | "platform-licensed"; automatically locked to "strict-original" in strict zero-external-asset projects).',
+    },
+    track: {
+      type: "string",
+      enum: [...AssetProductionTrackSchema.options],
+      description: 'compile_environment_asset: production track (defaults to "zero-blender").',
+    },
+    seed: {
+      type: "integer",
+      description: "compile_environment_asset: deterministic integer seed for reproducible geometry & PBR maps.",
+    },
+    dimensionsMeters: {
+      type: "object",
+      description: "compile_environment_asset: target real-world dimensions in meters { width, height, depth }.",
+      properties: {
+        width: { type: "number", exclusiveMinimum: 0, maximum: 10_000 },
+        height: { type: "number", exclusiveMinimum: 0, maximum: 10_000 },
+        depth: { type: "number", exclusiveMinimum: 0, maximum: 10_000 },
+      },
+      required: ["width", "height", "depth"],
+    },
+    styleIntent: {
+      type: "string",
+      minLength: 1,
+      maxLength: 500,
+      description:
+        "compile_environment_asset: architectural/biome style intent driving realistic PBR palette, wetness, and nocturnal lighting.",
+    },
+    materialHints: {
+      type: "array",
+      maxItems: 24,
+      items: { type: "string", minLength: 1, maxLength: 120 },
+      description: "compile_environment_asset: optional material cue keywords (e.g. wet-asphalt, concrete, basalt).",
+    },
+    lodBudget: {
+      type: "object",
+      description:
+        "compile_environment_asset: optional LOD triangle & texture resolution caps ({ near0to30mMaxTris, mid30to120mMaxTris, far120mPlusMaxTris, nearTextureSize, midTextureSize, farTextureSize }).",
+      properties: {
+        near0to30mMaxTris: { type: "integer", minimum: 1, maximum: 2_000_000 },
+        mid30to120mMaxTris: { type: "integer", minimum: 1, maximum: 1_000_000 },
+        far120mPlusMaxTris: { type: "integer", minimum: 1, maximum: 500_000 },
+        nearTextureSize: { type: "integer", minimum: 64, maximum: 4096 },
+        midTextureSize: { type: "integer", minimum: 64, maximum: 4096 },
+        farTextureSize: { type: "integer", minimum: 64, maximum: 4096 },
+      },
+    },
+    colliderKind: {
+      type: "string",
+      enum: [...EnvironmentSlotColliderKindSchema.options],
+      description:
+        'compile_environment_asset: optional collider kind override ("none"|"box"|"heightfield"|"spline-ribbon"|"trimesh").',
+    },
+    variantCount: {
+      type: "integer",
+      minimum: 1,
+      maximum: 16,
+      description:
+        "compile_environment_asset: number of structural building/tree variants (street-block defaults to >=3 distinct prototypes).",
+    },
+    strictZeroExternalAssets: {
+      type: "boolean",
+      description:
+        "compile_environment_asset: enforce 100% offline procedural geometry + embedded PBR textures with zero external assets.",
+    },
+    streetLayout: {
+      type: "object",
+      description:
+        "compile_environment_asset: optional street/road dimensions ({ roadWidthMeters, sidewalkWidthMeters, buildingStoriesMin, buildingStoriesMax, storefrontDepthMeters }).",
+      properties: {
+        roadWidthMeters: { type: "number", exclusiveMinimum: 0, maximum: 200 },
+        sidewalkWidthMeters: { type: "number", minimum: 0, maximum: 50 },
+        buildingStoriesMin: { type: "integer", minimum: 1, maximum: 120 },
+        buildingStoriesMax: { type: "integer", minimum: 1, maximum: 120 },
+        storefrontDepthMeters: { type: "number", exclusiveMinimum: 0, maximum: 100 },
+      },
+    },
+    terrainLayout: {
+      type: "object",
+      description:
+        "compile_environment_asset: optional terrain parameters ({ nearGridSpacingMeters, farGridSpacingMeters, cliffHeightMeters, hasWaterfall, hasRiverbank }).",
+      properties: {
+        nearGridSpacingMeters: { type: "number", exclusiveMinimum: 0, maximum: 100 },
+        farGridSpacingMeters: { type: "number", exclusiveMinimum: 0, maximum: 500 },
+        cliffHeightMeters: { type: "number", minimum: 0, maximum: 2000 },
+        hasWaterfall: { type: "boolean" },
+        hasRiverbank: { type: "boolean" },
+      },
+    },
+    outputDir: {
+      type: "string",
+      minLength: 1,
+      maxLength: 256,
+      description:
+        "compile_environment_asset: optional safe workspace-relative output directory under assets/ (defaults to assets/env/<slotId>).",
+    },
+    lodTiers: {
+      type: "array",
+      minItems: 1,
+      maxItems: 3,
+      items: { type: "string", enum: [...EnvironmentLodTierSchema.options] },
+      description:
+        'compile_environment_asset: optional subset of LOD tiers to compile (defaults to ["near-0-30m", "mid-30-120m", "far-120m-plus"]).',
+    },
+  });
+
+function augmentUnifiedSpecsWithEnvironmentCompiler(
+  specs: CodexDynamicToolSpec[],
+  ctx: UnifiedToolAvailability,
+): CodexDynamicToolSpec[] {
+  if (ctx.mode !== "execute") return specs;
+  return specs.map((spec) => {
+    if (spec.name !== "pressmake_asset") return spec;
+    const cloned = structuredClone(spec);
+    const props = (cloned.inputSchema.properties ?? {}) as Record<string, Record<string, unknown>>;
+    const actionProp = props.action;
+    const existingEnum = Array.isArray(actionProp?.enum) ? [...actionProp.enum] : [];
+    if (!existingEnum.includes(COMPILE_ENVIRONMENT_ASSET_ACTION)) {
+      const inflateIdx = existingEnum.indexOf("inflate_image_to_3d");
+      if (inflateIdx >= 0) {
+        existingEnum.splice(inflateIdx + 1, 0, COMPILE_ENVIRONMENT_ASSET_ACTION);
+      } else {
+        existingEnum.push(COMPILE_ENVIRONMENT_ASSET_ACTION);
+      }
+      if (actionProp) {
+        actionProp.enum = existingEnum;
+      }
+    }
+    for (const [key, propSchema] of Object.entries(COMPILE_ENVIRONMENT_ASSET_INPUT_PROPERTIES)) {
+      if (!Object.hasOwn(props, key)) {
+        props[key] = structuredClone(propSchema);
+      } else if (typeof propSchema.description === "string") {
+        const existingDesc = typeof props[key]?.description === "string" ? props[key]!.description : "";
+        if (!existingDesc.includes("compile_environment_asset")) {
+          props[key] = {
+            ...props[key],
+            description: existingDesc ? `${existingDesc} | ${propSchema.description}` : propSchema.description,
+          };
+        }
+      }
+    }
+    cloned.inputSchema.properties = props;
+    if (!cloned.description.includes(COMPILE_ENVIRONMENT_ASSET_ACTION)) {
+      cloned.description = cloned.description.endsWith(".")
+        ? `${cloned.description.slice(0, -1)}; ${COMPILE_ENVIRONMENT_ASSET_UNIFIED_DOC}.`
+        : `${cloned.description}; ${COMPILE_ENVIRONMENT_ASSET_UNIFIED_DOC}.`;
+    }
+    return cloned;
+  });
+}
 
 export const UNIFIED_READ_ONLY_TOOLS: ReadonlySet<string> = new Set<UnifiedToolName>([
   "pressmake_context",
@@ -152,7 +342,7 @@ export function isGodotToolEnabled(ctx: Pick<UnifiedToolAvailability, "engineId"
  * single authoritative `DEFAULT_OPERATION_REGISTRY` (zero duplicate schema catalogs!).
  */
 export function buildUnifiedHostTools<T extends UnifiedToolAvailability>(ctx: T): CodexDynamicToolSpec[] {
-  return DEFAULT_OPERATION_REGISTRY.buildUnifiedToolSpecs(ctx);
+  return augmentUnifiedSpecsWithEnvironmentCompiler(DEFAULT_OPERATION_REGISTRY.buildUnifiedToolSpecs(ctx), ctx);
 }
 
 function isProceduralAudioProvider(info: UnifiedAudioProviderInfo | null | undefined): boolean {
@@ -313,6 +503,19 @@ export function resolveUnifiedToolDispatch(
   toolName: string,
   rawArgs: Record<string, unknown>,
 ): ResolvedHostToolDispatch | null {
+  if (
+    toolName === COMPILE_ENVIRONMENT_ASSET_TOOL_NAME ||
+    (toolName === "pressmake_asset" && rawArgs.action === COMPILE_ENVIRONMENT_ASSET_ACTION)
+  ) {
+    const { action: _action, ...restArgs } = rawArgs;
+    return {
+      unifiedToolName: "pressmake_asset",
+      action: COMPILE_ENVIRONMENT_ASSET_ACTION,
+      legacyToolName: COMPILE_ENVIRONMENT_ASSET_TOOL_NAME,
+      legacyArgs: restArgs,
+      readOnly: false,
+    };
+  }
   const resolved = DEFAULT_OPERATION_REGISTRY.resolveUnifiedInvocation(toolName, rawArgs);
   if (!resolved || !resolved.legacyToolName) {
     return null;
