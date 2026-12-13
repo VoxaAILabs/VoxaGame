@@ -2865,4 +2865,49 @@ describe("hero line-of-sight occlusion & HUD safe-area audit", () => {
     expect(sampled.wheels).toEqual([]);
 
   });
+
+  it("Wave 1B: parseSceneAuditViewportReport in visual-review-v2 downgrades anti-box & aesthetic telemetry to warnings while keeping hard technical defects blocking", () => {
+    const raw = {
+      probeDetected: true,
+      shadowMapEnabled: false,
+      activeShadowLightCount: 0,
+      visibleShadowCasterCount: 0,
+      visibleShadowReceiverCount: 0,
+      unlitOpaqueWorldMeshRatio: 0.8,
+      unlitOpaqueWorldTriangleRatio: 0.8,
+      repeatedPrimitiveDressingInstances: 150,
+      texturedWorldSurfaceCount: 0,
+      foregroundBoxScreenCoverage: 0.85,
+      focalGeometry: "plain-box",
+      heroClipped: false,
+      heroViewportWidthRatio: 0.2,
+      worldLuminanceSpreadP95P10: 0.03,
+      heroOcclusionRatio: 0.85,
+      heroSafeAreaClipped: true,
+    };
+
+    const legacy = parseSceneAuditViewportReport(raw, "desktop", "standard-pbr");
+    expect(legacy?.defects.some((d) => d.code === "PRIMITIVE_DRESSING_SPAM" && d.severity === "blocking")).toBe(true);
+
+    const v2 = parseSceneAuditViewportReport(raw, "desktop", "standard-pbr", undefined, undefined, {
+      mode: "visual-review-v2",
+    });
+    expect(v2).toBeDefined();
+    const blockingCodes = v2!.defects.filter((d) => d.severity === "blocking").map((d) => d.code);
+    const warningCodes = v2!.defects.filter((d) => d.severity === "warning").map((d) => d.code);
+
+    // Hard technical defects remain blocking
+    expect(blockingCodes).toContain("HERO_OCCLUDED");
+    expect(blockingCodes).toContain("HERO_SAFE_AREA_CLIPPED");
+    // Anti-box and aesthetic heuristics are downgraded to non-blocking diagnostic telemetry
+    expect(blockingCodes).not.toContain("PRIMITIVE_DRESSING_SPAM");
+    expect(blockingCodes).not.toContain("UNLIT_WORLD_MATERIALS");
+    expect(blockingCodes).not.toContain("LOW_WORLD_CONTRAST");
+    expect(warningCodes).toContain("PRIMITIVE_DRESSING_SPAM");
+    expect(
+      v2!.defects
+        .filter((d) => d.code === "PRIMITIVE_DRESSING_SPAM")
+        .every((d) => d.classification === "diagnostic_telemetry" && d.severity === "warning"),
+    ).toBe(true);
+  });
 });

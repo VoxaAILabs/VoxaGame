@@ -1,7 +1,13 @@
 import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { VISUAL_CRAFT_POLICY, resolveProjectSceneAuditPolicy } from "@pressmake/protocol";
+import {
+  VISUAL_CRAFT_POLICY,
+  evaluatePromotionGate,
+  isVisuallyDeliverable,
+  resolveProjectSceneAuditPolicy,
+  resolveVisualDeliveryStatus,
+} from "@pressmake/protocol";
 import { sha256Hex } from "@pressmake/protocol/node";
 import { deflateSync } from "node:zlib";
 import { createContext, runInContext } from "node:vm";
@@ -2103,5 +2109,406 @@ describe("Visual Craft Pipeline Gate & Authoritative VisualAssessment in finaliz
     } finally {
       await rm(root, { recursive: true, force: true });
     }
+  });
+});
+
+describe("Wave 1B — visual-review-v2 Honest Gate (No Fake-100 Visual Ship, No Anti-Box Pressure, Strict Hard Technical Facts)", () => {
+  const mkRainbowStripePng = (shift: number) =>
+    encodeSyntheticPng(96, 54, (x, y) => {
+      const band = (x + shift * 7 + y * 3) % 6;
+      const colors: [number, number, number][] = [
+        [255, 24, 36],
+        [255, 210, 0],
+        [24, 240, 80],
+        [0, 220, 255],
+        [40, 80, 255],
+        [235, 35, 220],
+      ];
+      return colors[band]!;
+    });
+
+  const mkMonochrome2DPng = (shift: number) =>
+    encodeSyntheticPng(96, 54, (x, y) => {
+      // Strictly 2 colors: deep ink background + crisp white player/platforms
+      const isSprite = x >= 20 + shift && x <= 38 + shift && y >= 22 && y <= 36;
+      const isFloor = y >= 46;
+      return isSprite || isFloor ? [242, 242, 242] : [8, 8, 8];
+    });
+
+  const mkNocturnalPng = (shift: number) =>
+    encodeSyntheticPng(96, 54, (x, y) => {
+      // Intentional dark nocturnal scene (~5% non-black pixels, low color bin count)
+      const isCarHeadlight = x >= 40 + shift && x <= 52 + shift && y >= 32 && y <= 40;
+      const isLamp = (x === 16 || x === 76) && y >= 10 && y <= 14;
+      if (isCarHeadlight) return [190, 200, 225];
+      if (isLamp) return [150, 110, 60];
+      return [4, 5, 9];
+    });
+
+  const mkAllBlackPng = () => encodeSyntheticPng(96, 54, () => [0, 0, 0]);
+  const mkSolidBlankPng = () => encodeSyntheticPng(96, 54, () => [128, 128, 128]);
+
+  const v2Profile: PlaytestProfile = {
+    engineId: "three-3d",
+    archetypeId: "custom-3d-runtime",
+    defaultSeed: 42,
+    defaultSceneId: "main",
+    lookPreset: "standard-pbr",
+    visualGateMode: "visual-review-v2",
+    bootTimeoutMs: 10_000,
+    requiresPressMakeHook: true,
+    requiresWebGL: true,
+    requireHardware3D: true,
+    requireAudioResponse: true,
+    viewports: [
+      { id: "desktop", width: 1280, height: 720, isMobile: false, hasTouch: false },
+    ],
+    mandatoryAssertions: ["boot_no_errors", "real_input_moves_player", "restart_resets_state_cleanly"],
+  };
+
+  const hwEnv: RuntimeEnvironmentInfo[] = [
+    {
+      browserName: "chromium",
+      browserVersion: "156.0.0.0",
+      gpuBackend: "ANGLE Metal",
+      gpuRenderer: "ANGLE (Apple, Apple M5 Pro)",
+      renderMode: "hardware",
+      gameplayCanvasBackend: "webgl2",
+      webgl2Available: true,
+      viewportId: "desktop",
+      viewportWidth: 1280,
+      viewportHeight: 720,
+    },
+  ];
+
+  const passingAssertions = [
+    { id: "boot_no_errors", viewportId: "desktop" as const, name: "Boot", mandatory: true, passed: true, screenshotPath: "frames/02-desktop-playing.png" },
+    { id: "real_input_moves_player", viewportId: "desktop" as const, name: "Input", mandatory: true, passed: true, screenshotPath: "frames/03-desktop-action.png" },
+    { id: "restart_resets_state_cleanly", viewportId: "desktop" as const, name: "Restart", mandatory: true, passed: true },
+  ];
+
+  it("1-point rainbow-stripe + 8-sided-cylinder sample gets playabilityStatus=verified under visual-review-v2, NEVER visual_passed or verdict=ship", () => {
+    const p1 = mkRainbowStripePng(0);
+    const p2 = mkRainbowStripePng(3);
+    const actionHash = sha256Hex(p2);
+
+    // High-variance rainbow stripes + low box ratio (octagonal cylinders spoofed legacy proxy to 100/100 ship!)
+    const rainbowRun: ViewportQuality = {
+      viewport: "desktop",
+      frames: {
+        playingViewport: "desktop",
+        actionViewport: "desktop",
+        playingTick: 10,
+        actionTick: 34,
+        playingPng: p1,
+        actionPng: p2,
+        inputExercised: true,
+      },
+      capturedFrames: {
+        playing: { path: "frames/quality-desktop-playing.png", sha256Hex: sha256Hex(p1), tick: 10 },
+        action: { path: "frames/quality-desktop-action.png", sha256Hex: actionHash, tick: 34 },
+      },
+      runtime: {
+        ...BASE_RUNTIME,
+        rendererBackend: "webgl2",
+        lookPreset: "standard-pbr",
+        postProcessActive: true,
+        iblLoaded: true,
+        heroAssetKind: "glb",
+        foregroundBoxCityRatio: 0.001,
+        renderCapabilityTier: "high-desktop",
+        sceneAudit: {
+          schemaVersion: 2,
+          viewportId: "desktop",
+          actionFrame: { tick: 34, sha256Hex: actionHash },
+          probeDetected: true,
+          shadowMapEnabled: true,
+          activeShadowLightCount: 1,
+          visibleShadowCasterCount: 4,
+          visibleShadowReceiverCount: 4,
+          shadowReceiverDeltaRatio: 0.04,
+          unlitOpaqueWorldMeshRatio: 0,
+          unlitOpaqueWorldTriangleRatio: 0,
+          repeatedPrimitiveDressingInstances: 0,
+          texturedWorldSurfaceCount: 19,
+          focalGeometry: "detailed",
+          foregroundBoxScreenCoverage: 0.0013,
+          heroClipped: false,
+          heroViewportWidthRatio: 0.24,
+          worldLuminanceSpreadP95P10: 0.52,
+          defects: [],
+        },
+      },
+    };
+
+    const evidence = finalizeGatedEvidence({
+      evidenceId: "ev-v2-rainbow",
+      artifactDigestHex: DIGEST,
+      suiteVersion: "1.1.0",
+      profile: v2Profile,
+      seed: 42,
+      startSceneId: "main",
+      environments: hwEnv,
+      assertions: passingAssertions,
+      contactSheetPaths: ["frames/02-desktop-playing.png", "frames/03-desktop-action.png"],
+      tracePath: "trace.json",
+      consoleErrors: [],
+      waivedConsoleErrors: [],
+      pageErrors: [],
+      allViewportsDetectedHook: true,
+      durationMs: 1200,
+      qualityRuns: [rainbowRun],
+    });
+
+    // Technically playable draft is allowed into preview
+    expect(evidence.visualGateMode).toBe("visual-review-v2");
+    expect(evidence.playabilityStatus).toBe("verified");
+    expect(evidence.promotable).toBe(true);
+    // MUST NEVER grant formal visual pass or fake 100/100 ship!
+    expect(evidence.visualDeliveryStatus).toBe("pending_visual_review");
+    expect(resolveVisualDeliveryStatus(evidence, v2Profile)).toBe("pending_visual_review");
+    expect(evidence.visualAssessment?.verdict).not.toBe("ship");
+    expect(evidence.visualAssessment?.score0to100).toBe(0);
+    expect(isVisuallyDeliverable(evidence, v2Profile)).toBe(false);
+    expect(
+      evaluatePromotionGate(evidence, v2Profile, {
+        artifactDigestHex: DIGEST,
+        testSuiteVersion: "1.1.0",
+        seed: 42,
+        startSceneId: "main",
+        requireVisualDelivery: true,
+      }).promotable,
+    ).toBe(false);
+
+    // Diagnostic telemetry checks are explicitly non-required
+    expect(evidence.qualityAssessment?.checks.find((c) => c.id === "visual_non_graybox_variance")?.required).toBe(false);
+    expect(evidence.qualityAssessment?.checks.find((c) => c.id === "visual_craft_pipeline")?.required).toBe(false);
+
+    // Even if a forged legacy proxy visualAssessment with verdict="ship" is passed in, v2 refuses to promote it to visual_passed!
+    const forgedEvidence = finalizeGatedEvidence({
+      evidenceId: "ev-v2-forged-ship",
+      artifactDigestHex: DIGEST,
+      suiteVersion: "1.1.0",
+      profile: v2Profile,
+      seed: 42,
+      startSceneId: "main",
+      environments: hwEnv,
+      assertions: passingAssertions,
+      contactSheetPaths: ["frames/02-desktop-playing.png", "frames/03-desktop-action.png"],
+      tracePath: "trace.json",
+      consoleErrors: [],
+      waivedConsoleErrors: [],
+      pageErrors: [],
+      allViewportsDetectedHook: true,
+      durationMs: 1200,
+      qualityRuns: [rainbowRun],
+      visualAssessment: {
+        schemaVersion: 1,
+        artifactDigestHex: DIGEST,
+        rubricVersion: "visual-craft-v2",
+        score0to100: 100,
+        threshold0to100: 75,
+        verdict: "ship",
+        subscores: {
+          heroSilhouette: 100,
+          worldComposition: 100,
+          lightingMaterials: 100,
+          artCohesion: 100,
+          motionEffects: 100,
+          gameplayReadability: 100,
+        },
+        blockingIssues: [],
+        createdAt: new Date().toISOString(),
+      },
+    });
+    expect(forgedEvidence.visualDeliveryStatus).toBe("pending_visual_review");
+    expect(forgedEvidence.visualAssessment?.verdict).not.toBe("ship");
+    expect(isVisuallyDeliverable(forgedEvidence, v2Profile)).toBe(false);
+  });
+
+  it("never falsely rejects monochrome 2D, dark nocturnal, or voxel/box-architecture games under visual-review-v2", () => {
+    // 1. Monochrome 2D (strictly 2 color bins)
+    const mono1 = mkMonochrome2DPng(0);
+    const mono2 = mkMonochrome2DPng(10);
+    expect(analyzePngVisualMetrics(mono1).distinctColorBins).toBe(2);
+    const monoEval = evaluateDeliverableQuality({
+      artifactDigestHex: DIGEST,
+      suiteVersion: "1.1.0",
+      archetypeId: "custom-2d-runtime",
+      visualGateMode: "visual-review-v2",
+      requireHardwareBackend: false,
+      requireAudioResponse: true,
+      frames: { ...pair, playingPng: mono1, actionPng: mono2 },
+      runtime: { ...BASE_RUNTIME, rendererBackend: "canvas2d" },
+    });
+    expect(monoEval.rejectionReasons).toEqual([]);
+    expect(monoEval.tier).not.toBe("graybox_rejected");
+
+    // 2. Dark nocturnal scene (very low nonBlackRatio ~0.04, 3 color bins, NO special nocturnal policy required!)
+    const night1 = mkNocturnalPng(0);
+    const night2 = mkNocturnalPng(10);
+    const nightMetrics = analyzePngVisualMetrics(night1);
+    expect(nightMetrics.nonBlackRatio).toBeLessThan(0.15);
+    expect(nightMetrics.distinctColorBins).toBeLessThan(10);
+    const nightEval = evaluateDeliverableQuality({
+      artifactDigestHex: DIGEST,
+      suiteVersion: "1.1.0",
+      archetypeId: "custom-3d-runtime",
+      visualGateMode: "visual-review-v2",
+      requireHardwareBackend: true,
+      requireAudioResponse: true,
+      frames: { ...pair, playingPng: night1, actionPng: night2 },
+      runtime: { ...BASE_RUNTIME, rendererBackend: "webgl2" },
+    });
+    expect(nightEval.rejectionReasons).toEqual([]);
+    expect(nightEval.tier).not.toBe("graybox_rejected");
+
+    // 3. Voxel / box-architecture aesthetic (high foregroundBoxScreenCoverage=0.9, 120 primitive instances, plain-box focal)
+    const voxelAction = makeRichScenePng(10);
+    const voxelRun: ViewportQuality = {
+      viewport: "desktop",
+      frames: { ...pair, playingPng: makeRichScenePng(0), actionPng: voxelAction },
+      capturedFrames: {
+        playing: { path: "frames/quality-desktop-playing.png", sha256Hex: sha256Hex(makeRichScenePng(0)), tick: 2 },
+        action: { path: "frames/quality-desktop-action.png", sha256Hex: sha256Hex(voxelAction), tick: 18 },
+      },
+      runtime: {
+        ...BASE_RUNTIME,
+        rendererBackend: "webgl2",
+        foregroundBoxCityRatio: 0.92,
+        heroAssetKind: "primitive-box",
+        postProcessActive: false,
+        iblLoaded: false,
+        sceneAudit: {
+          schemaVersion: 2,
+          viewportId: "desktop",
+          actionFrame: { tick: 18, sha256Hex: sha256Hex(voxelAction) },
+          probeDetected: true,
+          shadowMapEnabled: false,
+          activeShadowLightCount: 0,
+          visibleShadowCasterCount: 0,
+          visibleShadowReceiverCount: 0,
+          unlitOpaqueWorldMeshRatio: 0.6,
+          unlitOpaqueWorldTriangleRatio: 0.6,
+          repeatedPrimitiveDressingInstances: 120,
+          texturedWorldSurfaceCount: 0,
+          focalGeometry: "plain-box",
+          foregroundBoxScreenCoverage: 0.88,
+          heroClipped: false,
+          heroViewportWidthRatio: 0.25,
+          worldLuminanceSpreadP95P10: 0.05,
+          defects: [],
+        },
+      },
+    };
+    const voxelEvidence = finalizeGatedEvidence({
+      evidenceId: "ev-v2-voxel",
+      artifactDigestHex: DIGEST,
+      suiteVersion: "1.1.0",
+      profile: v2Profile,
+      seed: 42,
+      startSceneId: "main",
+      environments: hwEnv,
+      assertions: passingAssertions,
+      contactSheetPaths: ["frames/02-desktop-playing.png", "frames/03-desktop-action.png"],
+      tracePath: "trace.json",
+      consoleErrors: [],
+      waivedConsoleErrors: [],
+      pageErrors: [],
+      allViewportsDetectedHook: true,
+      durationMs: 900,
+      qualityRuns: [voxelRun],
+    });
+    expect(voxelEvidence.playabilityStatus).toBe("verified");
+    expect(voxelEvidence.promotable).toBe(true);
+    expect(voxelEvidence.sceneAudit?.passed).toBe(true);
+    expect(voxelEvidence.sceneAudit?.blockingDefectCodes).toEqual([]);
+    expect(voxelEvidence.visualAssessment?.blockingIssues).toEqual([]);
+    expect(voxelEvidence.qualityAssessment?.rejectionReasons).toEqual([]);
+    // Zero anti-box repair directives in rejectionReasons or blockingIssues
+    expect(JSON.stringify(voxelEvidence.qualityAssessment?.rejectionReasons)).not.toMatch(/foregroundBox|primitive-box|plain box/i);
+  });
+
+  it("strictly fails playabilityStatus on hard technical failures under visual-review-v2 (black/blank/frozen frame, HUD clip, hero occluded, software fallback, dead audio)", () => {
+    const rich1 = makeRichScenePng(0);
+    const rich2 = makeRichScenePng(10);
+
+    const runWith = (runOverride: Partial<ViewportQuality>, envOverride?: Partial<RuntimeEnvironmentInfo>) =>
+      finalizeGatedEvidence({
+        evidenceId: "ev-v2-hard-fail",
+        artifactDigestHex: DIGEST,
+        suiteVersion: "1.1.0",
+        profile: v2Profile,
+        seed: 42,
+        startSceneId: "main",
+        environments: [{ ...hwEnv[0]!, ...envOverride }],
+        assertions: passingAssertions,
+        contactSheetPaths: ["frames/02-desktop-playing.png", "frames/03-desktop-action.png"],
+        tracePath: "trace.json",
+        consoleErrors: [],
+        waivedConsoleErrors: [],
+        pageErrors: [],
+        allViewportsDetectedHook: true,
+        durationMs: 800,
+        qualityRuns: [
+          {
+            viewport: "desktop",
+            frames: { ...pair, playingPng: rich1, actionPng: rich2 },
+            runtime: { ...BASE_RUNTIME, rendererBackend: "webgl2" },
+            ...runOverride,
+          },
+        ],
+      });
+
+    // 1. All-black dead canvas
+    const black = runWith({ frames: { ...pair, playingPng: mkAllBlackPng(), actionPng: mkAllBlackPng() } });
+    expect(black.playabilityStatus).toBe("failed");
+    expect(black.promotable).toBe(false);
+
+    // 2. Flat uniform blank canvas
+    const blank = runWith({ frames: { ...pair, playingPng: mkSolidBlankPng(), actionPng: mkSolidBlankPng() } });
+    expect(blank.playabilityStatus).toBe("failed");
+    expect(blank.promotable).toBe(false);
+
+    // 3. Frozen identical colorful frames across input window
+    const frozen = runWith({ frames: { ...pair, playingPng: rich1, actionPng: rich1 } });
+    expect(frozen.playabilityStatus).toBe("failed");
+    expect(frozen.promotable).toBe(false);
+
+    // 4. Hard scene-audit occlusion (HERO_OCCLUDED >= 0.75)
+    const occluded = runWith({
+      runtime: {
+        ...BASE_RUNTIME,
+        rendererBackend: "webgl2",
+        sceneAudit: {
+          schemaVersion: 2,
+          viewportId: "desktop",
+          actionFrame: { tick: 18, sha256Hex: sha256Hex(rich2) },
+          probeDetected: true,
+          shadowMapEnabled: true,
+          activeShadowLightCount: 1,
+          visibleShadowCasterCount: 2,
+          visibleShadowReceiverCount: 2,
+          unlitOpaqueWorldMeshRatio: 0,
+          unlitOpaqueWorldTriangleRatio: 0,
+          repeatedPrimitiveDressingInstances: 0,
+          texturedWorldSurfaceCount: 4,
+          heroOcclusionRatio: 0.9,
+          defects: [],
+        },
+      },
+    });
+    expect(occluded.playabilityStatus).toBe("failed");
+    expect(occluded.promotable).toBe(false);
+
+    // 5. Software renderer fallback when hardware backend is required
+    const swFallback = runWith({}, { renderMode: "software", gpuRenderer: "Google SwiftShader" });
+    expect(swFallback.playabilityStatus).toBe("failed");
+    expect(swFallback.promotable).toBe(false);
+
+    // 6. Dead/muted audio when audio response is required
+    const deadAudio = runWith({ runtime: { ...BASE_RUNTIME, rendererBackend: "webgl2", audioMuted: true, audioCueCount: 0 } });
+    expect(deadAudio.playabilityStatus).toBe("failed");
+    expect(deadAudio.promotable).toBe(false);
   });
 });

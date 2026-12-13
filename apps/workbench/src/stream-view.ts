@@ -1,4 +1,7 @@
 import {
+  resolvePlayabilityStatus,
+  resolveVisualDeliveryStatus,
+  resolveVisualGateMode,
   scrubCredentialPatterns,
   type AiRequestErrorDiagnosis,
   type ChatHistoryItem,
@@ -16,6 +19,7 @@ import {
   createCraftEmptyStreamIntro,
   createCraftVerifyIcon,
   resolveTimelineToneClass,
+  type CraftVerifyStatus,
 } from "./creator-craft/index.js";
 import { auditedActionEvidenceFrames, buildPlaytestPolishPrompt, evidenceFrameLabel, selectPlayableEvidenceFrames, summarizeRevisionEvidence } from "./evidence.js";
 import { projectSafeStreamingText, renderSafeMarkdown, sanitizeLocalPathsForDisplay } from "./markdown.js";
@@ -112,6 +116,119 @@ export function createPlanDirectorSpecElement(
   }
   details.appendChild(body);
   return details;
+}
+
+export type VerifyPillStatus = CraftVerifyStatus;
+
+export interface VerifyPillState {
+  label: string;
+  status: VerifyPillStatus;
+  defectSummary?: string[];
+}
+
+export function resolveVerifyPillState(
+  rev: Pick<
+    StudioProjectSnapshot["revisions"][number],
+    "artifactSourceRev" | "evidenceId" | "verificationTrack" | "needsFullShipCheck"
+  >,
+  evidence: RevisionEvidenceResponse | undefined,
+): VerifyPillState {
+  const reusedSuffix = rev.artifactSourceRev ? tr("（沿用）", " (Reused)") : "";
+  const ev = evidence?.evidence;
+  if (ev) {
+    const proof = summarizeRevisionEvidence(ev);
+    const hasMandatoryFailure = Array.isArray(ev.assertions) && ev.assertions.some((a) => a.mandatory && !a.passed);
+    const hasRuntimeError = (ev.pageErrors?.length ?? 0) > 0 || (ev.consoleErrors?.length ?? 0) > 0;
+    const playabilityStatus = resolvePlayabilityStatus(ev);
+    if (
+      ev.verificationLevel === "failed" ||
+      ev.promotable === false ||
+      playabilityStatus === "failed" ||
+      hasMandatoryFailure ||
+      hasRuntimeError
+    ) {
+      return { label: tr("自动检查未通过", "Auto-check failed"), status: "failed" };
+    }
+    if (ev.verificationLevel === "boot_smoke_only") {
+      return { label: `${tr("仅启动检查通过", "Boot check passed")}${reusedSuffix}`, status: "legacy" };
+    }
+    const visualGateMode = resolveVisualGateMode(ev);
+    const visualDeliveryStatus = resolveVisualDeliveryStatus(ev);
+    if (visualGateMode === "visual-review-v2") {
+      if (visualDeliveryStatus === "visual_passed") {
+        return {
+          label: `${tr("可玩与画质均已通过", "Playable & Visual Verified")}${reusedSuffix}`,
+          status: "passed",
+        };
+      }
+      if (visualDeliveryStatus === "visual_needs_refinement") {
+        const defects = proof.visualDefectSummary ?? proof.qualityGaps;
+        return {
+          label: `${tr("可玩通过 · 画质待精修", "Playable · Visual refinement needed")}${reusedSuffix}`,
+          status: "needs_refinement",
+          ...(defects.length ? { defectSummary: defects } : {}),
+        };
+      }
+      return {
+        label: `${tr("可玩检查通过 · 画质待评审", "Playable · Visual review pending")}${reusedSuffix}`,
+        status: "pending_visual",
+      };
+    }
+
+    if (ev.verificationLevel === "gameplay_verified") {
+      if (proof.qualityGaps.length > 0 && ev.qualityAssessment?.tier === "graybox_rejected") {
+        return { label: tr("自动检查未通过", "Auto-check failed"), status: "failed" };
+      }
+      const viewports = new Set((ev.environments ?? []).map((item) => item.viewportId));
+      const isDualViewport =
+        viewports.has("desktop") &&
+        viewports.has("mobile") &&
+        ev.verificationTrack !== "fast_tweak" &&
+        !ev.needsFullShipCheck &&
+        rev.verificationTrack !== "fast_tweak" &&
+        !rev.needsFullShipCheck;
+      return {
+        label: `${
+          isDualViewport
+            ? tr("兼容技术检查通过（双视口）", "Legacy technical check passed (Desktop + Touch)")
+            : tr("兼容技术检查通过", "Legacy technical check passed")
+        }${reusedSuffix}`,
+        status: "legacy",
+      };
+    }
+    if (ev.promotable) {
+      const viewports = new Set((ev.environments ?? []).map((item) => item.viewportId));
+      const isDualViewport =
+        (viewports.has("desktop") && viewports.has("mobile")) ||
+        (rev.verificationTrack === "full_gate" && !rev.needsFullShipCheck);
+      return {
+        label: `${
+          isDualViewport
+            ? tr("兼容技术检查通过（双视口）", "Legacy technical check passed (Desktop + Touch)")
+            : tr("兼容技术检查通过", "Legacy technical check passed")
+        }${reusedSuffix}`,
+        status: "legacy",
+      };
+    }
+    return { label: tr("自动检查未通过", "Auto-check failed"), status: "failed" };
+  }
+
+  if (!rev.evidenceId?.trim()) {
+    return { label: tr("未运行自动检查", "Not verified"), status: "unchecked" };
+  }
+  if (rev.verificationTrack === "full_gate" && !rev.needsFullShipCheck) {
+    return {
+      label: `${tr("技术检查已通过（双视口）", "Technical check passed (Desktop + Touch)")}${reusedSuffix}`,
+      status: "legacy",
+    };
+  }
+  if (rev.verificationTrack === "fast_tweak" || rev.needsFullShipCheck) {
+    return {
+      label: `${tr("基础可玩技术检查通过", "Technical playability check passed")}${reusedSuffix}`,
+      status: "legacy",
+    };
+  }
+  return { label: tr("未运行自动检查", "Not verified"), status: "unchecked" };
 }
 
 export function createStreamView(context: StreamViewContext) {
@@ -1393,7 +1510,30 @@ export function createStreamView(context: StreamViewContext) {
       `Checks ${passed}/${total} · ${cached.frames.length} frames · Click to inspect`,
     );
     meta.append(leftTxt);
-    if (proof.qualityGaps.length) {
+    const statusLine = document.createElement("p");
+    statusLine.className = "proof-visual-status";
+    statusLine.textContent = proof.label;
+    drawer.appendChild(statusLine);
+    const reviewManifest = cached.evidence.visualReviewEvidence ?? cached.evidence.visualAssessment?.visualReviewEvidence;
+    if (reviewManifest) {
+      const manifestMeta = document.createElement("p");
+      manifestMeta.className = "proof-visual-meta";
+      manifestMeta.textContent = tr(
+        `视觉证据包：${reviewManifest.frames.length} 帧 · ${reviewManifest.backend} · seed ${reviewManifest.seed}`,
+        `Visual review pack: ${reviewManifest.frames.length} frames · ${reviewManifest.backend} · seed ${reviewManifest.seed}`,
+      );
+      drawer.appendChild(manifestMeta);
+    }
+    if (proof.visualDefectSummary?.length) {
+      const defectList = document.createElement("ul");
+      defectList.className = "proof-visual-defects";
+      for (const defect of proof.visualDefectSummary) {
+        const li = document.createElement("li");
+        li.textContent = sanitizeLocalPathsForDisplay(defect);
+        defectList.appendChild(li);
+      }
+      drawer.appendChild(defectList);
+    } else if (proof.qualityGaps.length) {
       const gaps = document.createElement("p");
       gaps.className = "agent-muted";
       gaps.textContent = tr("待验证：", "Unverified: ") + proof.qualityGaps.join(tr("、", ", "));
@@ -1423,66 +1563,6 @@ export function createStreamView(context: StreamViewContext) {
       meta.append(polish);
     }
     drawer.appendChild(meta);
-  }
-
-  type VerifyPillStatus = "passed" | "unchecked" | "failed";
-
-  function resolveVerifyPillState(
-    rev: StudioProjectSnapshot["revisions"][number],
-    evidence: RevisionEvidenceResponse | undefined,
-  ): { label: string; status: VerifyPillStatus } {
-    const reusedSuffix = rev.artifactSourceRev ? tr("（沿用）", " (Reused)") : "";
-    const ev = evidence?.evidence;
-    if (ev) {
-      const proof = summarizeRevisionEvidence(ev);
-      const hasMandatoryFailure = Array.isArray(ev.assertions) && ev.assertions.some((a) => a.mandatory && !a.passed);
-      const hasRuntimeError = (ev.pageErrors?.length ?? 0) > 0 || (ev.consoleErrors?.length ?? 0) > 0;
-      if (ev.verificationLevel === "failed" || ev.promotable === false || hasMandatoryFailure || hasRuntimeError) {
-        return { label: tr("自动检查未通过", "Auto-check failed"), status: "failed" };
-      }
-      if (ev.verificationLevel === "boot_smoke_only") {
-        return { label: `${tr("仅启动检查通过", "Boot check passed")}${reusedSuffix}`, status: "passed" };
-      }
-      if (ev.verificationLevel === "gameplay_verified") {
-        if (proof.qualityGaps.length > 0 && ev.qualityAssessment?.tier === "graybox_rejected") {
-          return { label: tr("自动检查未通过", "Auto-check failed"), status: "failed" };
-        }
-        const viewports = new Set((ev.environments ?? []).map((item) => item.viewportId));
-        const isDualViewport =
-          viewports.has("desktop") &&
-          viewports.has("mobile") &&
-          ev.verificationTrack !== "fast_tweak" &&
-          !ev.needsFullShipCheck &&
-          rev.verificationTrack !== "fast_tweak" &&
-          !rev.needsFullShipCheck;
-        return {
-          label: `${isDualViewport ? tr("双视口自动检查通过", "Desktop + Touch verified") : tr("玩法自动检查通过", "Gameplay verified")}${reusedSuffix}`,
-          status: "passed",
-        };
-      }
-      if (ev.promotable) {
-        const viewports = new Set((ev.environments ?? []).map((item) => item.viewportId));
-        const isDualViewport =
-          (viewports.has("desktop") && viewports.has("mobile")) ||
-          (rev.verificationTrack === "full_gate" && !rev.needsFullShipCheck);
-        return {
-          label: `${isDualViewport ? tr("双视口自动检查通过", "Desktop + Touch verified") : tr("玩法自动检查通过", "Gameplay verified")}${reusedSuffix}`,
-          status: "passed",
-        };
-      }
-      return { label: tr("自动检查未通过", "Auto-check failed"), status: "failed" };
-    }
-
-    if (!rev.evidenceId?.trim()) {
-      return { label: tr("未运行自动检查", "Not verified"), status: "unchecked" };
-    }
-    if (rev.verificationTrack === "full_gate" && !rev.needsFullShipCheck) {
-      return { label: `${tr("双视口自动检查通过", "Desktop + Touch verified")}${reusedSuffix}`, status: "passed" };
-    }
-    if (rev.verificationTrack === "fast_tweak" || rev.needsFullShipCheck) {
-      return { label: `${tr("玩法自动检查通过", "Gameplay verified")}${reusedSuffix}`, status: "passed" };
-    }
-    return { label: tr("未运行自动检查", "Not verified"), status: "unchecked" };
   }
 
   function createVerifyStatusIcon(status: VerifyPillStatus): HTMLSpanElement {

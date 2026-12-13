@@ -14,11 +14,15 @@ import {
   type AssertionResult,
   type GameSnapshot,
   type InputTraceStep,
+  type PlayabilityStatus,
   type PlaytestEvidence,
   type PlaytestProfile,
   type RuntimeEnvironmentInfo,
   type TerminalOutcomeRunEvidence,
   type VisualAssessment,
+  type VisualGateMode,
+  type VisualReviewEvidenceManifest,
+  type VisualReviewStatus,
   type WheelRotationEvidence,
 } from "@pressmake/protocol";
 
@@ -1063,6 +1067,7 @@ export function finalizeGatedEvidence(params: {
   evidenceBaseDir?: string;
   qualityRuns?: ViewportQuality[];
   visualAssessment?: VisualAssessment;
+  visualReviewEvidence?: VisualReviewEvidenceManifest;
   uiCraft?: import("@pressmake/protocol").UiCraftReport;
   gestureProbeEvidence?: readonly import("@pressmake/protocol").MobileGestureProbeEvidence[];
   terminalEvidence?: readonly TerminalOutcomeRunEvidence[];
@@ -1157,18 +1162,32 @@ export function finalizeGatedEvidence(params: {
   );
   const storedTracePath = formatStoredEvidencePath(params.tracePath, params.evidenceBaseDir);
 
+  const explicitVisualGateMode = params.profile.visualGateMode;
+  const visualGateMode: VisualGateMode = explicitVisualGateMode ?? "legacy-proxy";
+  const isVisualReviewV2 = visualGateMode === "visual-review-v2";
+
   const qualityAssessment = assessViewportQuality(params.artifactDigestHex, params.suiteVersion, params.profile,
     params.environments, qualityRuns, hookDetected && !hasErrors && !missingEvidenceFrames && gameplayAssertionsPassed);
-  const measuredVisual = assessVisualCraft(params.profile, qualityAssessment, qualityRuns);
+  const measuredVisual = assessVisualCraft(
+    params.profile,
+    qualityAssessment,
+    qualityRuns,
+    params.visualReviewEvidence ? { visualReviewEvidence: params.visualReviewEvidence } : undefined,
+  );
   const detectedSceneAudits = qualityRuns.flatMap((run) =>
     run.runtime.sceneAudit?.probeDetected && run.runtime.sceneAudit.viewportId === run.viewport ? [run.runtime.sceneAudit] : [],
   );
   const sceneAuditSummary = detectedSceneAudits.length > 0
-    ? summarizeSceneAudits(detectedSceneAudits, params.profile.lookPreset, params.profile.sceneAuditPolicy,
-        sceneAuditCameraContextForProfile(params.profile))
+    ? summarizeSceneAudits(
+        detectedSceneAudits,
+        params.profile.lookPreset,
+        params.profile.sceneAuditPolicy,
+        sceneAuditCameraContextForProfile(params.profile),
+        isVisualReviewV2 ? { mode: "visual-review-v2" } : undefined,
+      )
     : undefined;
   let visualAssessment = params.visualAssessment ?? measuredVisual;
-  if (params.visualAssessment && measuredVisual) {
+  if (params.visualAssessment && measuredVisual && !isVisualReviewV2) {
     const canonicalFrames = (assessment: VisualAssessment) =>
       canonicalJson(JSON.parse(JSON.stringify(assessment.viewportEvidence ?? [])));
     if (canonicalFrames(params.visualAssessment) !== canonicalFrames(measuredVisual)) {
@@ -1179,6 +1198,42 @@ export function finalizeGatedEvidence(params: {
       };
     }
   }
+  const hasVisualReviewFrames = Boolean(
+    params.visualReviewEvidence?.frames.length ||
+      visualAssessment?.viewportEvidence?.some((vp) => Boolean(vp.playing || vp.action)) ||
+      storedContactSheets.length > 0,
+  );
+  const effectiveVisualDeliveryStatusV2: VisualReviewStatus =
+    params.visualAssessment?.visualDeliveryStatus === "visual_needs_refinement"
+      ? "visual_needs_refinement"
+      : hasVisualReviewFrames
+        ? "pending_visual_review"
+        : "not_captured";
+  if (isVisualReviewV2 && visualAssessment) {
+    // Under visual-review-v2, never allow a legacy proxy "ship" verdict or proxy scores
+    // to masquerade as formal visual delivery.
+    visualAssessment = {
+      ...visualAssessment,
+      rubricVersion: "visual-review-v2",
+      visualGateMode: "visual-review-v2",
+      visualDeliveryStatus: effectiveVisualDeliveryStatusV2,
+      verdict: visualAssessment.blockingIssues.length > 0 ? "fix_first" : "needs_polish",
+      score0to100: 0,
+      subscores: {
+        heroSilhouette: 0,
+        worldComposition: 0,
+        lightingMaterials: 0,
+        artCohesion: 0,
+        motionEffects: 0,
+        gameplayReadability: 0,
+      },
+      ...(params.visualReviewEvidence ? { visualReviewEvidence: params.visualReviewEvidence } : {}),
+    };
+  }
+  const hardQualityChecksOkV2 =
+    !qualityAssessment.checks.some((check) => check.required && !check.passed) &&
+    sceneAuditSummary?.passed !== false;
+  const preGatePlayableV2 = provisionalPromotable && hardQualityChecksOkV2;
   const effectiveUiCraft = params.uiCraft ?? visualAssessment?.uiCraft ?? assessUiCraftEvidence(params.profile, params.artifactDigestHex, qualityRuns);
   const gestureProbeEvidence = params.gestureProbeEvidence ?? qualityRuns.flatMap((run) => run.gestureProbeEvidence ? [run.gestureProbeEvidence] : []);
   const candidateEvidence: PlaytestEvidence = {
@@ -1194,6 +1249,20 @@ export function finalizeGatedEvidence(params: {
     ...(params.profile.terminalPlaytest ? { terminalPlaytest: params.profile.terminalPlaytest } : {}),
     ...(params.terminalEvidence?.length ? { terminalEvidence: [...params.terminalEvidence].slice(0, 12) } : {}),
     ...(params.wheelRotationEvidence?.length ? { wheelRotationEvidence: [...params.wheelRotationEvidence].slice(0, 6) } : {}),
+    ...(isVisualReviewV2
+      ? {
+          visualGateMode: "visual-review-v2" as const,
+          playabilityStatus: (preGatePlayableV2 ? "verified" : "failed") as PlayabilityStatus,
+          visualDeliveryStatus: effectiveVisualDeliveryStatusV2,
+          ...(params.visualReviewEvidence ? { visualReviewEvidence: params.visualReviewEvidence } : {}),
+        }
+      : explicitVisualGateMode === "legacy-proxy"
+        ? {
+            visualGateMode: "legacy-proxy" as const,
+            playabilityStatus: (provisionalPromotable ? "verified" : "failed") as PlayabilityStatus,
+            visualDeliveryStatus: (visualAssessment ? "legacy_proxy_only" : "not_captured") as VisualReviewStatus,
+          }
+        : {}),
     artifactDigestHex: params.artifactDigestHex,
     testSuiteVersion: params.suiteVersion,
     seed: params.seed,
@@ -1227,10 +1296,20 @@ export function finalizeGatedEvidence(params: {
     rawVisualAssessment && rawVisualAssessment.artifactDigestHex === params.artifactDigestHex
       ? rawVisualAssessment
       : undefined;
+  const finalPlayabilityStatus: PlayabilityStatus | undefined = isVisualReviewV2
+    ? gate.promotable && preGatePlayableV2
+      ? "verified"
+      : "failed"
+    : explicitVisualGateMode === "legacy-proxy"
+      ? gate.promotable
+        ? "verified"
+        : "failed"
+      : undefined;
 
   return PlaytestEvidenceSchema.parse({
     ...baseCandidate,
     ...(boundVisualAssessment ? { visualAssessment: boundVisualAssessment } : {}),
+    ...(finalPlayabilityStatus ? { playabilityStatus: finalPlayabilityStatus } : {}),
     promotable: gate.promotable,
     verificationLevel: gate.promotable ? candidateEvidence.verificationLevel : "failed",
   });

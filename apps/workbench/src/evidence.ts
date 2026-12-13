@@ -2,7 +2,12 @@ import {
   collectUiCraftFindings,
   hasCompleteFightingUiCraftFrames,
   resolveCanonicalUiCraftReport,
+  resolvePlayabilityStatus,
+  resolveVisualDeliveryStatus,
+  resolveVisualGateMode,
   type UiCraftFindingCode,
+  type VisualGateMode,
+  type VisualReviewStatus,
 } from "@pressmake/protocol";
 import { tr } from "./i18n/runtime-locale.js";
 import type { RevisionEvidenceResponse } from "./types.js";
@@ -50,6 +55,31 @@ export interface RevisionEvidenceSummary {
   qualityGaps: string[];
   uiCraftStatus?: "pass" | "fix_first" | "missing" | "advisory";
   uiCraftFindings?: string[];
+  visualGateMode?: VisualGateMode;
+  visualDeliveryStatus?: VisualReviewStatus;
+  visualDefectSummary?: string[];
+}
+
+function extractVisualDefectSummary(
+  evidence: RevisionEvidenceResponse["evidence"],
+): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const push = (raw: string | undefined) => {
+    const cleaned = raw?.trim();
+    if (!cleaned || seen.has(cleaned)) return;
+    seen.add(cleaned);
+    out.push(cleaned);
+  };
+  for (const issue of evidence.visualAssessment?.blockingIssues ?? []) {
+    push(issue);
+  }
+  for (const defect of evidence.sceneAudit?.defects ?? []) {
+    if (defect.severity === "blocking") {
+      push(defect.message);
+    }
+  }
+  return out.slice(0, 4);
 }
 
 function summarizeUiCraftForEvidence(
@@ -138,6 +168,62 @@ export function summarizeRevisionEvidence(evidence: RevisionEvidenceResponse["ev
       ...uiCraftExtra,
     };
   }
+  const visualGateMode = resolveVisualGateMode(evidence);
+  const playabilityStatus = resolvePlayabilityStatus(evidence);
+  const visualDeliveryStatus = resolveVisualDeliveryStatus(evidence);
+  const hasExplicitLegacyMarker =
+    evidence.visualGateMode === "legacy-proxy" ||
+    evidence.visualDeliveryStatus === "legacy_proxy_only" ||
+    Boolean(evidence.visualAssessment);
+
+  if (visualGateMode === "visual-review-v2") {
+    if (playabilityStatus === "failed") {
+      return {
+        label: tr("自动试玩未通过", "Automated playtest failed"),
+        qualityGaps: uiCraft?.blocking ? uiCraft.gapLabels : [],
+        visualGateMode,
+        visualDeliveryStatus,
+        ...uiCraftExtra,
+      };
+    }
+    if (uiCraft?.blocking) {
+      return {
+        label: tr(`可玩通过 · ${uiCraft.noticeZh}`, `Playable · ${uiCraft.noticeZh}`),
+        qualityGaps: uiCraft.gapLabels,
+        visualGateMode,
+        visualDeliveryStatus,
+        ...uiCraftExtra,
+      };
+    }
+    if (visualDeliveryStatus === "visual_passed") {
+      return {
+        label: tr("可玩与画质均已通过", "Playable & Visual Verified"),
+        qualityGaps: [],
+        visualGateMode,
+        visualDeliveryStatus,
+        ...uiCraftExtra,
+      };
+    }
+    if (visualDeliveryStatus === "visual_needs_refinement") {
+      const defectSummary = extractVisualDefectSummary(evidence);
+      return {
+        label: tr("可玩通过 · 画质待精修", "Playable · Visual refinement needed"),
+        qualityGaps: defectSummary,
+        visualGateMode,
+        visualDeliveryStatus,
+        ...(defectSummary.length ? { visualDefectSummary: defectSummary } : {}),
+        ...uiCraftExtra,
+      };
+    }
+    return {
+      label: tr("可玩检查通过 · 画质待评审", "Playable · Visual review pending"),
+      qualityGaps: [],
+      visualGateMode,
+      visualDeliveryStatus,
+      ...uiCraftExtra,
+    };
+  }
+
   const quality = evidence.qualityAssessment?.artifactDigestHex === evidence.artifactDigestHex &&
     evidence.qualityAssessment?.suiteVersion === evidence.testSuiteVersion
     ? evidence.qualityAssessment : undefined;
@@ -149,7 +235,25 @@ export function summarizeRevisionEvidence(evidence: RevisionEvidenceResponse["ev
         ...uiCraftExtra,
       };
     }
-    return { label: tr("玩法与自动质量检查通过", "Gameplay & quality checks passed"), qualityGaps: [], ...uiCraftExtra };
+    if (hasExplicitLegacyMarker) {
+      return {
+        label: tr("兼容技术检查通过（历史代理）", "Legacy technical check passed"),
+        qualityGaps: [],
+        visualGateMode: "legacy-proxy",
+        visualDeliveryStatus,
+        ...uiCraftExtra,
+      };
+    }
+    return { label: tr("玩法与自动质量检查通过", "Gameplay & technical checks passed (legacy)"), qualityGaps: [], ...uiCraftExtra };
+  }
+  if (!quality && hasExplicitLegacyMarker && !uiCraft?.blocking && evidence.promotable) {
+    return {
+      label: tr("兼容技术检查通过（历史代理）", "Legacy technical check passed"),
+      qualityGaps: [],
+      visualGateMode: "legacy-proxy",
+      visualDeliveryStatus,
+      ...uiCraftExtra,
+    };
   }
   const baseQualityGaps = quality?.checks.filter(c => c.required && !c.passed).slice(0, 3)
     .map(c => getQualityCheckLabel(c.id, c.name)) ?? [];

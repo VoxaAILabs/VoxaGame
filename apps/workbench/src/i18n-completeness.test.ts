@@ -10,6 +10,7 @@ import {
 } from "./ai-config.js";
 import { validateComposerAttachment } from "./composer-attachments.js";
 import { evidenceFrameLabel, summarizeRevisionEvidence } from "./evidence.js";
+import { resolveVerifyPillState } from "./stream-view.js";
 import {
   I18N_DICTIONARIES,
   createWorkbenchI18n,
@@ -171,12 +172,68 @@ describe("App-wide i18n completeness regression gate", () => {
     setActiveWorkbenchLocale("en-US");
     expect(getActiveWorkbenchLocale()).toBe("en-US");
 
+    const v2Base = {
+      evidenceId: "ev-i18n",
+      artifactDigestHex: "a".repeat(64),
+      testSuiteVersion: "1.1.0",
+      seed: 1,
+      startSceneId: "main",
+      hookDetected: true,
+      smokePromotionAuthorized: false,
+      verificationLevel: "gameplay_verified" as const,
+      promotable: true,
+      visualGateMode: "visual-review-v2" as const,
+      playabilityStatus: "verified" as const,
+      environments: [
+        {
+          browserName: "chromium",
+          browserVersion: "156.0",
+          gpuBackend: "ANGLE Metal",
+          renderMode: "hardware" as const,
+          webgl2Available: true,
+          viewportId: "desktop" as const,
+          viewportWidth: 1280,
+          viewportHeight: 720,
+        },
+        {
+          browserName: "chromium",
+          browserVersion: "156.0",
+          gpuBackend: "ANGLE Metal",
+          renderMode: "hardware" as const,
+          webgl2Available: true,
+          viewportId: "mobile" as const,
+          viewportWidth: 390,
+          viewportHeight: 844,
+        },
+      ],
+      assertions: [],
+      contactSheetPaths: [],
+      consoleErrors: [],
+      waivedConsoleErrors: [],
+      pageErrors: [],
+      durationMs: 100,
+      createdAt: "2026-12-14T00:00:00.000Z",
+    };
+    const revStub = {
+      evidenceId: "ev-i18n",
+      verificationTrack: "full_gate" as const,
+      needsFullShipCheck: false,
+    };
+
     const invalidAtt = validateComposerAttachment(null);
     const samples = [
       tr("中文测试", "English Test"),
       getSfxPresetLabel(SFX_STUDIO_PRESETS[0]!),
       evidenceFrameLabel("desktop-action.png"),
       summarizeRevisionEvidence(undefined).label,
+      summarizeRevisionEvidence({ ...v2Base, visualDeliveryStatus: "pending_visual_review" }).label,
+      summarizeRevisionEvidence({ ...v2Base, visualDeliveryStatus: "visual_passed" }).label,
+      summarizeRevisionEvidence({ ...v2Base, visualDeliveryStatus: "visual_needs_refinement" }).label,
+      summarizeRevisionEvidence({ ...v2Base, visualGateMode: "legacy-proxy", visualDeliveryStatus: "legacy_proxy_only" }).label,
+      resolveVerifyPillState(revStub, { revision: { revision: 1 }, evidence: { ...v2Base, visualDeliveryStatus: "pending_visual_review" }, frames: [] } as never).label,
+      resolveVerifyPillState(revStub, { revision: { revision: 1 }, evidence: { ...v2Base, visualDeliveryStatus: "visual_passed" }, frames: [] } as never).label,
+      resolveVerifyPillState(revStub, { revision: { revision: 1 }, evidence: { ...v2Base, visualDeliveryStatus: "visual_needs_refinement" }, frames: [] } as never).label,
+      resolveVerifyPillState(revStub, { revision: { revision: 1 }, evidence: { ...v2Base, visualGateMode: "legacy-proxy", visualDeliveryStatus: "legacy_proxy_only" }, frames: [] } as never).label,
       formatModel3dMetrics({ triangles: 1200, meshes: 3, animations: 1, bytes: 1024 }),
       formatLanExpiryLabel(undefined),
       formatRollbackTiming({ sqlCommitMs: 5, totalMs: 25 }, 42),

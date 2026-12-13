@@ -13233,7 +13233,22 @@ button.pm-switch[aria-checked="true"]::after {
 .turn-verify-icon.is-passed,
 .turn-verify-pill[data-verify-status="passed"] .turn-verify-icon,
 .turn-verify-pill.is-verify-passed .turn-verify-icon {
-  color: var(--pm-mint);
+  color: var(--pm-text-2);
+}
+
+.turn-verify-icon.is-pending_visual,
+.turn-verify-pill[data-verify-status="pending_visual"] .turn-verify-icon,
+.turn-verify-pill.is-verify-pending_visual .turn-verify-icon,
+.turn-verify-icon.is-legacy,
+.turn-verify-pill[data-verify-status="legacy"] .turn-verify-icon,
+.turn-verify-pill.is-verify-legacy .turn-verify-icon {
+  color: var(--pm-text-3);
+}
+
+.turn-verify-icon.is-needs_refinement,
+.turn-verify-pill[data-verify-status="needs_refinement"] .turn-verify-icon,
+.turn-verify-pill.is-verify-needs_refinement .turn-verify-icon {
+  color: var(--pm-text-2);
 }
 
 .turn-verify-icon.is-unchecked,
