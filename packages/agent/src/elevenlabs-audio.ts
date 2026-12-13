@@ -162,7 +162,25 @@ interface ElevenLabsErrorMeta {
   retryAfterMs?: number;
 }
 
-type ElevenLabsOperation = "ElevenLabs TTS" | "ElevenLabs SFX" | "ElevenLabs Music";
+type ElevenLabsOperation = "ElevenLabs" | "ElevenLabs TTS" | "ElevenLabs SFX" | "ElevenLabs Music";
+
+export interface ElevenLabsConnectionTestRequest {
+  providerId?: string;
+  baseUrl?: string;
+  apiKey?: string;
+  signal?: AbortSignal;
+  fetchImpl?: typeof fetch;
+  timeoutMs?: number;
+  diagnosticSecrets?: readonly string[];
+}
+
+export interface ElevenLabsConnectionTestResult {
+  ok: boolean;
+  latencyMs: number;
+  endpointUrl: string;
+  modelCount?: number;
+  errorMessage?: string;
+}
 
 function makeRedactedError(
   message: string,
@@ -1160,5 +1178,130 @@ export function estimateAudioBudgetSummary(
     mediaType,
     bitrateKbps,
     budgetStatus: "ok",
+  };
+}
+
+/**
+ * Lightweight, zero-generation connection check against ElevenLabs (`GET /v1/models`).
+ * Verifies API key authentication and endpoint reachability without consuming audio credits.
+ */
+export async function testElevenLabsConnection(
+  req: ElevenLabsConnectionTestRequest,
+): Promise<ElevenLabsConnectionTestResult> {
+  const started = Date.now();
+  const rawApiKey = req.apiKey?.trim() || "";
+  const secrets = [...(req.diagnosticSecrets ?? []), ...(rawApiKey ? [rawApiKey] : [])];
+  let baseUrl: string;
+  try {
+    baseUrl = normalizeAudioBaseUrl(
+      req.baseUrl?.trim() || DEFAULT_ELEVENLABS_BASE_URL,
+      "ElevenLabs",
+      rawApiKey,
+    );
+  } catch (err) {
+    return {
+      ok: false,
+      latencyMs: Date.now() - started,
+      endpointUrl: req.baseUrl?.trim() || DEFAULT_ELEVENLABS_BASE_URL,
+      errorMessage: redactAudioDiagnostics(err instanceof Error ? err.message : String(err), secrets),
+    };
+  }
+
+  if (!rawApiKey && !isLoopbackBaseUrl(baseUrl)) {
+    return {
+      ok: false,
+      latencyMs: Date.now() - started,
+      endpointUrl: baseUrl,
+      errorMessage: "ElevenLabs API key (xi-api-key) is required for non-loopback endpoints",
+    };
+  }
+
+  const timeoutMs = req.timeoutMs ?? 12_000;
+  const signal = combineSignal(req.signal, timeoutMs);
+  const headers: Record<string, string> = { accept: "application/json" };
+  if (rawApiKey) {
+    headers["xi-api-key"] = rawApiKey;
+  }
+
+  let response: Response;
+  try {
+    response = await requestAudioHttp(
+      new URL(`${baseUrl}/models`),
+      { method: "GET", headers, signal },
+      {
+        loopbackOrigin: configuredAudioLoopbackOrigin(baseUrl),
+        fetchImpl: req.fetchImpl,
+        allowedFakeIpHosts: builtinProviderApiHosts("elevenlabs", req.providerId ?? "elevenlabs"),
+      },
+    );
+  } catch (err) {
+    const isTimeout = isAudioRequestTimeout(signal, err);
+    const reason = isTimeout
+      ? "ElevenLabs connection test timed out"
+      : err instanceof Error
+        ? err.message
+        : String(err);
+    return {
+      ok: false,
+      latencyMs: Date.now() - started,
+      endpointUrl: baseUrl,
+      errorMessage: redactAudioDiagnostics(reason, secrets),
+    };
+  }
+
+  if ((response.status >= 300 && response.status < 400) || response.redirected) {
+    cancelAudioBody(response);
+    return {
+      ok: false,
+      latencyMs: Date.now() - started,
+      endpointUrl: baseUrl,
+      errorMessage: `ElevenLabs refused an API redirect (HTTP ${response.status})`,
+    };
+  }
+
+  if (!response.ok) {
+    const { text: errorBodyText, truncated } = await readBoundedElevenLabsErrorBody(response, {
+      maxBytes: MAX_ELEVENLABS_ERROR_BODY_BYTES,
+      signal,
+      readTimeoutMs: Math.min(DEFAULT_ELEVENLABS_ERROR_READ_TIMEOUT_MS, timeoutMs),
+    });
+    const parsed = parseElevenLabsErrorResponse({
+      operation: "ElevenLabs",
+      status: response.status,
+      bodyText: errorBodyText,
+      headers: response.headers,
+      apiKey: rawApiKey,
+      truncated,
+    });
+    return {
+      ok: false,
+      latencyMs: Date.now() - started,
+      endpointUrl: baseUrl,
+      errorMessage: redactAudioDiagnostics(parsed.message, secrets),
+    };
+  }
+
+  let modelCount: number | undefined;
+  try {
+    const { text } = await readBoundedElevenLabsErrorBody(response, {
+      maxBytes: 128 * 1024,
+      signal,
+      readTimeoutMs: Math.min(DEFAULT_ELEVENLABS_ERROR_READ_TIMEOUT_MS, timeoutMs),
+    });
+    if (text) {
+      const parsed: unknown = JSON.parse(text);
+      if (Array.isArray(parsed)) {
+        modelCount = parsed.length;
+      }
+    }
+  } catch {
+    // 200 OK already confirms authentication; model count is optional metadata.
+  }
+
+  return {
+    ok: true,
+    latencyMs: Date.now() - started,
+    endpointUrl: baseUrl,
+    ...(modelCount !== undefined ? { modelCount } : {}),
   };
 }

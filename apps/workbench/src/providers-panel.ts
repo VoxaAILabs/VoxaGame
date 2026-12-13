@@ -24,17 +24,23 @@ import {
 import {
   applyMediaDefaultChange,
   audioProviderUrlError,
+  CUSTOM_SPEECH_VOICE_SENTINEL,
   decodeMediaModelRef,
   encodeMediaModelRef,
   filterProvidersCatalog,
+  formatProviderAutoSummary,
   formatUnreadableSecretBadgeLabel,
   formatUnreadableSecretHint,
   formatUnreadableSecretShortStatus,
+  getCuratedSpeechVoicePresets,
   getProviderCapabilityLabel,
+  hasBuiltinProviderAdvancedOverrides,
+  isCuratedSpeechVoiceId,
   isLoopbackBaseUrl,
   parseModelIdList,
   removeCustomProviderFromSettings,
   slugifyProviderId,
+  supportsProviderConnectionTest,
   validateCustomProviderDraft,
   type MediaDefaultCapabilityKey,
   type ProviderCapabilityFilter,
@@ -91,6 +97,7 @@ export function createProvidersPanel(
     connectedOnly: false,
     providerSearch: "",
     expandedProviderId: null as string | null,
+    expandedAdvancedProviderId: null as string | null,
     providerAddOpen: false,
     customProvIdManuallyEdited: false,
     providerTestStatusById: new Map<string, string>(),
@@ -828,14 +835,17 @@ export function createProvidersPanel(
     if (provider.kind === "byok-cloud") {
       const override = settingsState.aiSettings.providers?.[provider.id];
       const secretUnreadable = isProviderSecretUnreadable(provider);
+      const displayTitle = formatProviderDisplayTitle(provider);
+      const supportsConnectionTest = supportsProviderConnectionTest(provider);
+      const hasAdvancedOverrides = hasBuiltinProviderAdvancedOverrides(provider, override);
 
-      // API Key Row (independent per provider.id!)
+      // 1. API Key Row (independent per provider.id)
       const keySection = document.createElement("div");
       keySection.className = "field-label";
       const keyHead = document.createElement("div");
       keyHead.className = "settings-section-head";
       const keyTitle = document.createElement("span");
-      keyTitle.textContent = `${provider.displayName} API Key`;
+      keyTitle.textContent = `${displayTitle} API Key`;
       const savedTestState = localState.providerTestStateById.get(provider.id);
       const keyBadge = document.createElement("span");
       keyBadge.className = provider.hasSecret ? "secret-badge saved" : "secret-badge";
@@ -843,11 +853,11 @@ export function createProvidersPanel(
         ? secretUnreadable
           ? formatUnreadableSecretShortStatus()
           : tr("未保存", "Not saved")
-        : savedTestState === "untested"
-          ? tr("已保存 Key（待测试）", "Key Saved (Untested)")
-          : savedTestState === "fail"
-            ? tr("连接失败", "Connection Failed")
-            : tr("已独立加密保存", "Saved Encrypted");
+        : savedTestState === "fail"
+          ? tr("连接失败", "Connection Failed")
+          : savedTestState === "ok"
+            ? tr("已连接", "Connected")
+            : tr("已保存", "Saved");
       keyHead.append(keyTitle, keyBadge);
 
       const keyRow = document.createElement("div");
@@ -859,8 +869,8 @@ export function createProvidersPanel(
       keyInput.placeholder = provider.hasSecret
         ? tr("已保存在系统钥匙串（粘贴新 Key 可覆盖）", "Saved in OS keychain (paste a new key to overwrite)")
         : secretUnreadable
-          ? tr(`重新粘贴 ${provider.displayName} API Key 并保存…`, `Re-enter and save ${provider.displayName} API key…`)
-          : tr(`粘贴 ${provider.displayName} API Key…`, `Paste ${provider.displayName} API key…`);
+          ? tr(`重新粘贴 ${displayTitle} API Key 并保存…`, `Re-enter and save ${displayTitle} API key…`)
+          : tr(`粘贴 ${displayTitle} API Key…`, `Paste ${displayTitle} API key…`);
       const saveKeyBtn = document.createElement("button");
       saveKeyBtn.type = "button";
       saveKeyBtn.className = "primary-btn";
@@ -877,8 +887,15 @@ export function createProvidersPanel(
           connections.configuredProviders = res.configuredProviders;
           syncUnreadableAfterSecretChange(provider.id, res.unreadableSecretProviders);
           keyInput.value = "";
-          localState.providerTestStateById.set(provider.id, "untested");
-          localState.providerTestStatusById.set(provider.id, tr("已保存 Key（待测试）", "Key saved (untested)"));
+          localState.providerTestStateById.delete(provider.id);
+          if (supportsConnectionTest) {
+            localState.providerTestStatusById.set(
+              provider.id,
+              tr("已保存 Key，可点击测试连接", "Key saved — ready to test"),
+            );
+          } else {
+            localState.providerTestStatusById.delete(provider.id);
+          }
           if (settingsState.aiSettings.providers?.[provider.id]?.enabled === false) {
             const prevProviders: Record<string, BuiltinProviderOverride> = {
               ...(settingsState.aiSettings.providers ?? {}),
@@ -894,7 +911,7 @@ export function createProvidersPanel(
           renderProvidersPanel();
           context.assets.renderAssetsPanel();
           updateAiFooterChrome();
-          shell.showToast(tr(`已加密保存 ${provider.displayName} API Key`, `Saved encrypted ${provider.displayName} API key`));
+          shell.showToast(tr(`已加密保存 ${displayTitle} API Key`, `Saved encrypted ${displayTitle} API key`));
         } catch (err) {
           shell.showToast(tr(`保存 Key 失败：${err instanceof Error ? err.message : String(err)}`, `Failed to save key: ${err instanceof Error ? err.message : String(err)}`));
         }
@@ -917,7 +934,7 @@ export function createProvidersPanel(
             renderProvidersPanel();
             context.assets.renderAssetsPanel();
             updateAiFooterChrome();
-            shell.showToast(tr(`已清除 ${provider.displayName} API Key`, `Cleared ${provider.displayName} API key`));
+            shell.showToast(tr(`已清除 ${displayTitle} API Key`, `Cleared ${displayTitle} API key`));
           } catch (err) {
             shell.showToast(tr(`清除 Key 失败：${err instanceof Error ? err.message : String(err)}`, `Failed to clear key: ${err instanceof Error ? err.message : String(err)}`));
           }
@@ -934,81 +951,211 @@ export function createProvidersPanel(
       }
       drawer.appendChild(keySection);
 
-      // Optional Base URL override
+      // 2. Clean one-line automatic configuration summary
+      const autoSummary = document.createElement("p");
+      autoSummary.className = "provider-auto-summary";
+      autoSummary.dataset.providerAutoSummary = "true";
+      autoSummary.textContent = formatProviderAutoSummary(provider);
+      drawer.appendChild(autoSummary);
+
+      // 3. Human-friendly Default Voice selector (ONLY for speech-capable providers)
+      let voiceSelect: HTMLSelectElement | null = null;
+      const savedVoiceOverride = override?.defaultSpeechVoice?.trim() ?? "";
+      const hasCustomVoiceOverride = Boolean(
+        savedVoiceOverride && !isCuratedSpeechVoiceId(provider.speechProtocol, savedVoiceOverride),
+      );
+      if (provider.capabilities.includes("speech")) {
+        const voiceRow = document.createElement("div");
+        voiceRow.className = "provider-voice-row";
+        voiceRow.dataset.providerVoiceRow = "true";
+
+        const voiceLabel = document.createElement("span");
+        voiceLabel.className = "provider-voice-label";
+        voiceLabel.textContent = tr("默认音色", "Default Voice");
+
+        const voiceWrap = document.createElement("div");
+        voiceWrap.className = "settings-inline-select-wrap provider-voice-select-wrap";
+
+        voiceSelect = document.createElement("select");
+        voiceSelect.className = "settings-inline-select provider-voice-select";
+        voiceSelect.dataset.providerVoiceSelect = "true";
+        voiceSelect.setAttribute("aria-label", tr(`${displayTitle} 默认音色`, `${displayTitle} default voice`));
+
+        const autoOpt = document.createElement("option");
+        autoOpt.value = "";
+        autoOpt.textContent = tr("自动选择（推荐）", "Auto (Recommended)");
+        voiceSelect.appendChild(autoOpt);
+
+        for (const preset of getCuratedSpeechVoicePresets(provider.speechProtocol)) {
+          const opt = document.createElement("option");
+          opt.value = preset.id;
+          opt.textContent = preset.label;
+          voiceSelect.appendChild(opt);
+        }
+
+        if (hasCustomVoiceOverride) {
+          const customOpt = document.createElement("option");
+          customOpt.value = CUSTOM_SPEECH_VOICE_SENTINEL;
+          customOpt.textContent = tr("自定义音色（高级设置）", "Custom Voice (Advanced)");
+          voiceSelect.appendChild(customOpt);
+          voiceSelect.value = CUSTOM_SPEECH_VOICE_SENTINEL;
+        } else if (savedVoiceOverride) {
+          voiceSelect.value = savedVoiceOverride;
+        } else {
+          voiceSelect.value = "";
+        }
+
+        const selEl = voiceSelect;
+        selEl.addEventListener("change", async () => {
+          if (selEl.value === CUSTOM_SPEECH_VOICE_SENTINEL) return;
+          const nextVoice = selEl.value.trim() || undefined;
+          const prevProviders: Record<string, BuiltinProviderOverride> = {
+            ...(settingsState.aiSettings.providers ?? {}),
+          };
+          prevProviders[provider.id] = {
+            ...prevProviders[provider.id],
+            enabled: prevProviders[provider.id]?.enabled ?? true,
+            defaultSpeechVoice: nextVoice,
+          };
+          try {
+            settingsState.aiSettings = await desktop.saveAiSettings({
+              ...settingsState.aiSettings,
+              providers: prevProviders,
+            });
+            await refreshMediaCapabilities();
+            renderProvidersPanel();
+            context.assets.renderAssetsPanel();
+            shell.showToast(
+              nextVoice
+                ? tr(`已更新 ${displayTitle} 默认音色`, `Updated ${displayTitle} default voice`)
+                : tr(`已切换 ${displayTitle} 为自动选择音色`, `Switched ${displayTitle} voice to Auto`),
+            );
+          } catch (err) {
+            shell.showToast(tr(`保存默认音色失败：${err instanceof Error ? err.message : String(err)}`, `Failed to save default voice: ${err instanceof Error ? err.message : String(err)}`));
+            renderProvidersPanel();
+          }
+        });
+
+        voiceWrap.appendChild(voiceSelect);
+        voiceRow.append(voiceLabel, voiceWrap);
+        drawer.appendChild(voiceRow);
+      }
+
+      // 4. Unified Footer Bar (Advanced disclosure toggle on left, Test Connection on right)
+      const advExpanded = localState.expandedAdvancedProviderId === provider.id;
+      const footerRow = document.createElement("div");
+      footerRow.className = "provider-drawer-footer";
+
+      const advToggleBtn = document.createElement("button");
+      advToggleBtn.type = "button";
+      advToggleBtn.className = advExpanded ? "provider-advanced-toggle is-open" : "provider-advanced-toggle";
+      advToggleBtn.dataset.providerAdvanced = "true";
+      advToggleBtn.setAttribute("aria-expanded", String(advExpanded));
+      const advTitle = document.createElement("span");
+      advTitle.textContent = tr("高级设置", "Advanced");
+      advToggleBtn.appendChild(advTitle);
+      if (hasAdvancedOverrides) {
+        const advTag = document.createElement("span");
+        advTag.className = "provider-advanced-tag";
+        advTag.dataset.providerAdvancedActive = "true";
+        advTag.textContent = tr("· 已自定义", "· Custom overrides active");
+        advToggleBtn.appendChild(advTag);
+      }
+
+      const footerRight = document.createElement("div");
+      footerRight.className = "provider-drawer-footer-right";
+
+      const statusText = localState.providerTestStatusById.get(provider.id) ?? "";
+      const testStatus = document.createElement("span");
+      testStatus.className = "agent-muted provider-test-status";
+      testStatus.textContent = statusText;
+      if (statusText) {
+        footerRight.appendChild(testStatus);
+      }
+
+      const advBody = document.createElement("div");
+      advBody.className = advExpanded ? "provider-advanced-body" : "provider-advanced-body hidden";
+      advBody.dataset.providerAdvancedBody = "true";
+
+      advToggleBtn.addEventListener("click", () => {
+        const nextOpen = localState.expandedAdvancedProviderId !== provider.id;
+        localState.expandedAdvancedProviderId = nextOpen ? provider.id : null;
+        advToggleBtn.classList.toggle("is-open", nextOpen);
+        advToggleBtn.setAttribute("aria-expanded", String(nextOpen));
+        advBody.classList.toggle("hidden", !nextOpen);
+      });
+
       const baseUrlLabel = document.createElement("label");
       baseUrlLabel.className = "field-label";
       const baseUrlSpan = document.createElement("span");
       baseUrlSpan.textContent =
         provider.model3dProtocol === "voxa-3d-mcp"
-          ? tr("MCP 端点地址（留空使用 https://voxa3d.ai/mcp，支持本机 http://127.0.0.1:.../mcp）", "MCP Endpoint URL (defaults to https://voxa3d.ai/mcp; supports local http://127.0.0.1:.../mcp)")
-          : tr("自定义 Base URL（可选，用于代理或镜像覆盖，留空使用官方地址）", "Custom Base URL (optional proxy/mirror override; leave blank for official endpoint)");
+          ? tr("MCP 端点地址（留空使用官方默认）", "MCP Endpoint (leave blank for official default)")
+          : tr("自定义 Base URL（留空使用官方默认）", "Custom Base URL (leave blank for official default)");
       const baseUrlInput = document.createElement("input");
       baseUrlInput.className = "text-field";
       baseUrlInput.type = "text";
+      baseUrlInput.dataset.advancedField = "baseUrl";
       baseUrlInput.value = override?.baseUrl ?? "";
       baseUrlInput.placeholder = provider.baseUrl ?? "https://api.example.com/v1";
       baseUrlLabel.append(baseUrlSpan, baseUrlInput);
-      drawer.appendChild(baseUrlLabel);
+      advBody.appendChild(baseUrlLabel);
 
       let imgModelsInput: HTMLInputElement | null = null;
       if (provider.capabilities.includes("image")) {
         const lbl = document.createElement("label");
         lbl.className = "field-label";
         const sp = document.createElement("span");
-        sp.textContent = tr("生图模型列表（逗号分隔，留空使用内置列表）", "Image models (comma-separated; leave blank for built-in list)");
+        sp.textContent = tr("生图模型（逗号分隔，留空自动选择）", "Image models (comma-separated; leave blank for auto)");
         imgModelsInput = document.createElement("input");
         imgModelsInput.className = "text-field";
         imgModelsInput.type = "text";
-        imgModelsInput.value = provider.imageModels.join(", ");
-        imgModelsInput.placeholder = tr("例如：gpt-image-2.6, gpt-image-1.5", "e.g. gpt-image-2.6, gpt-image-1.5");
+        imgModelsInput.dataset.advancedField = "imageModels";
+        imgModelsInput.value = (override?.imageModels ?? []).join(", ");
+        imgModelsInput.placeholder = provider.imageModels.join(", ") || "gpt-image-2.6, gpt-image-1.5";
         lbl.append(sp, imgModelsInput);
-        drawer.appendChild(lbl);
+        advBody.appendChild(lbl);
       }
 
       let speechModelsInput: HTMLInputElement | null = null;
-      let speechVoiceInput: HTMLInputElement | null = null;
+      let customVoiceInput: HTMLInputElement | null = null;
       if (provider.capabilities.includes("speech")) {
-        const grid = document.createElement("div");
-        grid.className = "field-grid";
-
         const mLbl = document.createElement("label");
         mLbl.className = "field-label";
         const mSp = document.createElement("span");
-        mSp.textContent = tr("配音模型列表（逗号分隔）", "Voice models (comma-separated)");
+        mSp.textContent = tr("配音模型（逗号分隔，留空自动选择）", "Voice models (comma-separated; leave blank for auto)");
         speechModelsInput = document.createElement("input");
         speechModelsInput.className = "text-field";
         speechModelsInput.type = "text";
-        speechModelsInput.value = (override?.speechModels ?? provider.speechModels).join(", ");
+        speechModelsInput.dataset.advancedField = "speechModels";
+        speechModelsInput.value = (override?.speechModels ?? []).join(", ");
         speechModelsInput.placeholder =
-          provider.speechProtocol === "gemini-tts"
-            ? tr("例如：gemini-3.1-flash-tts-preview", "e.g. gemini-3.1-flash-tts-preview")
+          provider.speechModels.join(", ") ||
+          (provider.speechProtocol === "gemini-tts"
+            ? "gemini-3.1-flash-tts-preview"
             : provider.speechProtocol === "minimax-tts"
-              ? tr("例如：speech-02-hd, speech-02-turbo", "e.g. speech-02-hd, speech-02-turbo")
+              ? "speech-02-hd, speech-02-turbo"
               : provider.speechProtocol === "elevenlabs-tts"
-                ? tr("例如：eleven_flash_v2_5, eleven_multilingual_v2", "e.g. eleven_flash_v2_5, eleven_multilingual_v2")
-                : tr("例如：gpt-4o-mini-tts, tts-1", "e.g. gpt-4o-mini-tts, tts-1");
+                ? "eleven_flash_v2_5, eleven_v4"
+                : "gpt-4o-mini-tts, tts-1");
         mLbl.append(mSp, speechModelsInput);
+        advBody.appendChild(mLbl);
 
         const vLbl = document.createElement("label");
         vLbl.className = "field-label";
         const vSp = document.createElement("span");
-        vSp.textContent = tr("默认音色（可选）", "Default Voice (Optional)");
-        speechVoiceInput = document.createElement("input");
-        speechVoiceInput.className = "text-field";
-        speechVoiceInput.type = "text";
-        speechVoiceInput.value = override?.defaultSpeechVoice ?? provider.defaultSpeechVoice ?? "";
-        speechVoiceInput.placeholder =
-          provider.speechProtocol === "gemini-tts"
-            ? "Sadaltager"
-            : provider.speechProtocol === "minimax-tts"
-              ? "male-qn-qingse"
-              : provider.speechProtocol === "elevenlabs-tts"
-                ? "JBFqnCBsd6RMkjVDRZzb"
-                : "coral";
-        vLbl.append(vSp, speechVoiceInput);
-
-        grid.append(mLbl, vLbl);
-        drawer.appendChild(grid);
+        vSp.textContent = tr(
+          "自定义音色 ID（可选，用于克隆音色，填写后覆盖上方默认音色）",
+          "Custom Voice ID (optional, for cloned voices; overrides selector above)",
+        );
+        customVoiceInput = document.createElement("input");
+        customVoiceInput.className = "text-field";
+        customVoiceInput.type = "text";
+        customVoiceInput.dataset.advancedField = "customVoiceId";
+        customVoiceInput.value = hasCustomVoiceOverride ? savedVoiceOverride : "";
+        customVoiceInput.placeholder = tr("留空使用上方默认音色", "Leave blank to use voice selector above");
+        vLbl.append(vSp, customVoiceInput);
+        advBody.appendChild(vLbl);
       }
 
       let sfxModelsInput: HTMLInputElement | null = null;
@@ -1016,17 +1163,19 @@ export function createProvidersPanel(
         const lbl = document.createElement("label");
         lbl.className = "field-label";
         const sp = document.createElement("span");
-        sp.textContent = tr("音效模型列表（逗号分隔，留空使用内置列表）", "SFX models (comma-separated; leave blank for built-in list)");
+        sp.textContent = tr("音效模型（逗号分隔，留空自动选择）", "SFX models (comma-separated; leave blank for auto)");
         sfxModelsInput = document.createElement("input");
         sfxModelsInput.className = "text-field";
         sfxModelsInput.type = "text";
-        sfxModelsInput.value = (override?.sfxModels ?? provider.sfxModels).join(", ");
+        sfxModelsInput.dataset.advancedField = "sfxModels";
+        sfxModelsInput.value = (override?.sfxModels ?? []).join(", ");
         sfxModelsInput.placeholder =
-          provider.sfxProtocol === "fal-sfx"
+          provider.sfxModels.join(", ") ||
+          (provider.sfxProtocol === "fal-sfx"
             ? "fal-ai/stable-audio-25/text-to-audio"
-            : "eleven_text_to_sound_v3";
+            : "eleven_text_to_sound_v3");
         lbl.append(sp, sfxModelsInput);
-        drawer.appendChild(lbl);
+        advBody.appendChild(lbl);
       }
 
       let musicModelsInput: HTMLInputElement | null = null;
@@ -1034,19 +1183,21 @@ export function createProvidersPanel(
         const lbl = document.createElement("label");
         lbl.className = "field-label";
         const sp = document.createElement("span");
-        sp.textContent = tr("音乐模型列表（逗号分隔，留空使用内置列表）", "Music models (comma-separated; leave blank for built-in list)");
+        sp.textContent = tr("音乐模型（逗号分隔，留空自动选择）", "Music models (comma-separated; leave blank for auto)");
         musicModelsInput = document.createElement("input");
         musicModelsInput.className = "text-field";
         musicModelsInput.type = "text";
-        musicModelsInput.value = (override?.musicModels ?? provider.musicModels).join(", ");
+        musicModelsInput.dataset.advancedField = "musicModels";
+        musicModelsInput.value = (override?.musicModels ?? []).join(", ");
         musicModelsInput.placeholder =
-          provider.musicProtocol === "minimax-music"
+          provider.musicModels.join(", ") ||
+          (provider.musicProtocol === "minimax-music"
             ? "music-3.0, music-2.6"
             : provider.musicProtocol === "fal-music"
               ? "fal-ai/stable-audio-25/text-to-audio"
-              : "music_v2_5";
+              : "music_v2_5");
         lbl.append(sp, musicModelsInput);
-        drawer.appendChild(lbl);
+        advBody.appendChild(lbl);
       }
 
       let model3dModelsInput: HTMLInputElement | null = null;
@@ -1056,37 +1207,155 @@ export function createProvidersPanel(
         const sp = document.createElement("span");
         sp.textContent =
           provider.model3dProtocol === "voxa-3d-mcp"
-            ? tr("3D 生成模式列表（逗号分隔，例如 textured, mesh, lowpoly_textured, lowpoly）", "3D generation modes (comma-separated, e.g. textured, mesh, lowpoly_textured, lowpoly)")
-            : tr("3D 模型列表（逗号分隔，留空使用内置列表）", "3D models (comma-separated; leave blank for built-in list)");
+            ? tr("3D 生成模式（逗号分隔，留空自动选择）", "3D generation modes (comma-separated; leave blank for auto)")
+            : tr("3D 模型（逗号分隔，留空自动选择）", "3D models (comma-separated; leave blank for auto)");
         model3dModelsInput = document.createElement("input");
         model3dModelsInput.className = "text-field";
         model3dModelsInput.type = "text";
-        model3dModelsInput.value = (override?.model3dModels ?? provider.model3dModels).join(", ");
+        model3dModelsInput.dataset.advancedField = "model3dModels";
+        model3dModelsInput.value = (override?.model3dModels ?? []).join(", ");
         model3dModelsInput.placeholder =
-          provider.model3dProtocol === "voxa-3d-mcp" ? "textured, mesh, lowpoly_textured, lowpoly" : "v3.0-20250812";
+          provider.model3dModels.join(", ") ||
+          (provider.model3dProtocol === "voxa-3d-mcp" ? "textured, mesh, lowpoly_textured, lowpoly" : "v3.0-20250812");
         lbl.append(sp, model3dModelsInput);
-        drawer.appendChild(lbl);
+        advBody.appendChild(lbl);
       }
 
-      const testStatus = document.createElement("span");
-      testStatus.className = "agent-muted";
-      testStatus.textContent = localState.providerTestStatusById.get(provider.id) ?? "";
+      const advActions = document.createElement("div");
+      advActions.className = "provider-advanced-actions";
 
-      const actions = document.createElement("div");
-      actions.className = "provider-config-actions";
+      if (hasAdvancedOverrides) {
+        const resetAdvBtn = document.createElement("button");
+        resetAdvBtn.type = "button";
+        resetAdvBtn.className = "outline-btn";
+        resetAdvBtn.dataset.providerAdvancedReset = "true";
+        resetAdvBtn.textContent = tr("恢复默认", "Reset Defaults");
+        resetAdvBtn.addEventListener("click", async () => {
+          try {
+            const prevProviders: Record<string, BuiltinProviderOverride> = {
+              ...(settingsState.aiSettings.providers ?? {}),
+            };
+            const preservedVoice =
+              override?.defaultSpeechVoice && isCuratedSpeechVoiceId(provider.speechProtocol, override.defaultSpeechVoice)
+                ? override.defaultSpeechVoice
+                : undefined;
+            prevProviders[provider.id] = {
+              ...prevProviders[provider.id],
+              enabled: prevProviders[provider.id]?.enabled ?? true,
+              baseUrl: undefined,
+              imageModels: undefined,
+              speechModels: undefined,
+              sfxModels: undefined,
+              musicModels: undefined,
+              model3dModels: undefined,
+              defaultSpeechVoice: preservedVoice,
+            };
+            settingsState.aiSettings = await desktop.saveAiSettings({
+              ...settingsState.aiSettings,
+              providers: prevProviders,
+            });
+            await refreshMediaCapabilities();
+            renderProvidersPanel();
+            context.assets.renderAssetsPanel();
+            updateAiFooterChrome();
+            shell.showToast(tr(`已恢复 ${displayTitle} 默认高级设置`, `Reset ${displayTitle} advanced settings to defaults`));
+          } catch (err) {
+            shell.showToast(tr(`恢复默认失败：${err instanceof Error ? err.message : String(err)}`, `Failed to reset defaults: ${err instanceof Error ? err.message : String(err)}`));
+          }
+        });
+        advActions.appendChild(resetAdvBtn);
+      }
 
-      const supportsConnectionTest =
-        provider.capabilities.includes("llm") || provider.model3dProtocol === "voxa-3d-mcp";
-      const testBtn = supportsConnectionTest ? document.createElement("button") : null;
-      if (testBtn) {
+      const saveAdvBtn = document.createElement("button");
+      saveAdvBtn.type = "button";
+      saveAdvBtn.className = "primary-btn";
+      saveAdvBtn.dataset.providerAdvancedSave = "true";
+      saveAdvBtn.textContent = tr("保存高级设置", "Save Advanced Settings");
+      saveAdvBtn.addEventListener("click", async () => {
+        try {
+          const customBase = baseUrlInput.value.trim();
+          if (customBase) {
+            const audio = provider.speechProtocol || provider.sfxProtocol || provider.musicProtocol;
+            const addressError = audio
+              ? audioProviderUrlError(customBase)
+              : /^https?:\/\//i.test(customBase) ? null : tr("接口地址须以 http:// 或 https:// 开头", "Endpoint URL must start with http:// or https://");
+            if (addressError) {
+              shell.showToast(addressError);
+              return;
+            }
+          }
+          const pendingKey = keyInput.value.trim();
+          if (pendingKey) {
+            const res = await desktop.setProviderSecret({ providerId: provider.id, secret: pendingKey });
+            connections.configuredProviders = res.configuredProviders;
+            syncUnreadableAfterSecretChange(provider.id, res.unreadableSecretProviders);
+            keyInput.value = "";
+            localState.providerTestStateById.delete(provider.id);
+            if (supportsConnectionTest) {
+              localState.providerTestStatusById.set(
+                provider.id,
+                tr("已保存 Key，可点击测试连接", "Key saved — ready to test"),
+              );
+            } else {
+              localState.providerTestStatusById.delete(provider.id);
+            }
+          }
+          const imgList = imgModelsInput ? parseModelIdList(imgModelsInput.value) : undefined;
+          const speechList = speechModelsInput ? parseModelIdList(speechModelsInput.value) : undefined;
+          const sfxList = sfxModelsInput ? parseModelIdList(sfxModelsInput.value) : undefined;
+          const musicList = musicModelsInput ? parseModelIdList(musicModelsInput.value) : undefined;
+          const model3dList = model3dModelsInput ? parseModelIdList(model3dModelsInput.value) : undefined;
+          const rawCustomVoice = customVoiceInput?.value.trim() || "";
+          const selectedVoice =
+            voiceSelect && voiceSelect.value && voiceSelect.value !== CUSTOM_SPEECH_VOICE_SENTINEL
+              ? voiceSelect.value.trim()
+              : "";
+          const resolvedVoice = rawCustomVoice || selectedVoice || undefined;
+
+          const prevProviders: Record<string, BuiltinProviderOverride> = {
+            ...(settingsState.aiSettings.providers ?? {}),
+          };
+          prevProviders[provider.id] = {
+            ...prevProviders[provider.id],
+            enabled: prevProviders[provider.id]?.enabled ?? true,
+            ...(customBase ? { baseUrl: customBase.replace(/\/+$/, "") } : { baseUrl: undefined }),
+            ...(imgList && imgList.length > 0 ? { imageModels: imgList } : { imageModels: undefined }),
+            ...(speechList && speechList.length > 0 ? { speechModels: speechList } : { speechModels: undefined }),
+            ...(sfxList && sfxList.length > 0 ? { sfxModels: sfxList } : { sfxModels: undefined }),
+            ...(musicList && musicList.length > 0 ? { musicModels: musicList } : { musicModels: undefined }),
+            ...(model3dList && model3dList.length > 0 ? { model3dModels: model3dList } : { model3dModels: undefined }),
+            ...(resolvedVoice ? { defaultSpeechVoice: resolvedVoice } : { defaultSpeechVoice: undefined }),
+          };
+          settingsState.aiSettings = await desktop.saveAiSettings({
+            ...settingsState.aiSettings,
+            providers: prevProviders,
+          });
+          await refreshMediaCapabilities();
+          renderProvidersPanel();
+          context.assets.renderAssetsPanel();
+          updateAiFooterChrome();
+          shell.showToast(tr(`已保存 ${displayTitle} 高级设置`, `Saved ${displayTitle} advanced settings`));
+        } catch (err) {
+          shell.showToast(tr(`保存高级设置失败：${err instanceof Error ? err.message : String(err)}`, `Failed to save advanced settings: ${err instanceof Error ? err.message : String(err)}`));
+        }
+      });
+      advActions.appendChild(saveAdvBtn);
+      advBody.appendChild(advActions);
+
+      if (supportsConnectionTest) {
+        const testBtn = document.createElement("button");
         testBtn.type = "button";
         testBtn.className = "outline-btn";
+        testBtn.dataset.providerTestBtn = "true";
         testBtn.textContent = tr("测试连接", "Test Connection");
         testBtn.addEventListener("click", async () => {
           const pendingKey = keyInput.value.trim();
           const testingMsg = tr("正在测试连接…", "Testing connection…");
           localState.providerTestStatusById.set(provider.id, testingMsg);
           testStatus.textContent = testingMsg;
+          if (!testStatus.parentElement) {
+            footerRight.insertBefore(testStatus, testBtn);
+          }
           try {
             if (pendingKey) {
               const res = await desktop.setProviderSecret({ providerId: provider.id, secret: pendingKey });
@@ -1098,7 +1367,12 @@ export function createProvidersPanel(
             const testRes = await desktop.testByokConnection({
               ...(preset ? { presetId: preset.id } : {}),
               providerId: provider.id,
-              modelId: preset?.defaultModelId ?? provider.llmModels[0] ?? provider.model3dModels[0] ?? "gpt-4.1",
+              modelId:
+                preset?.defaultModelId ??
+                provider.llmModels[0] ??
+                provider.speechModels[0] ??
+                provider.model3dModels[0] ??
+                "gpt-4.1",
               ...(baseUrlInput.value.trim() ? { baseUrl: baseUrlInput.value.trim() } : {}),
               ...(provider.llmProtocol ? { apiProtocol: provider.llmProtocol } : {}),
             });
@@ -1120,79 +1394,11 @@ export function createProvidersPanel(
             renderProvidersPanel();
           }
         });
+        footerRight.appendChild(testBtn);
       }
 
-      const saveBtn = document.createElement("button");
-      saveBtn.type = "button";
-      saveBtn.className = "primary-btn";
-      saveBtn.textContent = tr("保存配置", "Save Settings");
-      saveBtn.addEventListener("click", async () => {
-        try {
-          const customBase = baseUrlInput.value.trim();
-          if (customBase) {
-            const audio = provider.speechProtocol || provider.sfxProtocol || provider.musicProtocol;
-            const addressError = audio
-              ? audioProviderUrlError(customBase)
-              : /^https?:\/\//i.test(customBase) ? null : tr("接口地址须以 http:// 或 https:// 开头", "Endpoint URL must start with http:// or https://");
-            if (addressError) {
-              shell.showToast(addressError);
-              return;
-            }
-          }
-          const pendingKey = keyInput.value.trim();
-          if (pendingKey) {
-            const res = await desktop.setProviderSecret({ providerId: provider.id, secret: pendingKey });
-            connections.configuredProviders = res.configuredProviders;
-            syncUnreadableAfterSecretChange(provider.id, res.unreadableSecretProviders);
-            keyInput.value = "";
-            localState.providerTestStateById.set(provider.id, "untested");
-            localState.providerTestStatusById.set(
-              provider.id,
-              supportsConnectionTest
-                ? tr("已保存 API Key，可测试连接", "API key saved — ready to test")
-                : tr("已保存 API Key", "API key saved"),
-            );
-          }
-          const imgList = imgModelsInput ? parseModelIdList(imgModelsInput.value) : undefined;
-          const speechList = speechModelsInput ? parseModelIdList(speechModelsInput.value) : undefined;
-          const sfxList = sfxModelsInput ? parseModelIdList(sfxModelsInput.value) : undefined;
-          const musicList = musicModelsInput ? parseModelIdList(musicModelsInput.value) : undefined;
-          const model3dList = model3dModelsInput ? parseModelIdList(model3dModelsInput.value) : undefined;
-          const voiceVal = speechVoiceInput?.value.trim() || undefined;
-          const prevProviders: Record<string, BuiltinProviderOverride> = {
-            ...(settingsState.aiSettings.providers ?? {}),
-          };
-          prevProviders[provider.id] = {
-            ...prevProviders[provider.id],
-            enabled: prevProviders[provider.id]?.enabled ?? true,
-            ...(customBase ? { baseUrl: customBase.replace(/\/+$/, "") } : { baseUrl: undefined }),
-            ...(imgList && imgList.length > 0 ? { imageModels: imgList } : { imageModels: undefined }),
-            ...(speechList && speechList.length > 0 ? { speechModels: speechList } : { speechModels: undefined }),
-            ...(sfxList && sfxList.length > 0 ? { sfxModels: sfxList } : { sfxModels: undefined }),
-            ...(musicList && musicList.length > 0 ? { musicModels: musicList } : { musicModels: undefined }),
-            ...(model3dList && model3dList.length > 0 ? { model3dModels: model3dList } : { model3dModels: undefined }),
-            ...(voiceVal ? { defaultSpeechVoice: voiceVal } : { defaultSpeechVoice: undefined }),
-          };
-          settingsState.aiSettings = await desktop.saveAiSettings({
-            ...settingsState.aiSettings,
-            providers: prevProviders,
-          });
-          await refreshMediaCapabilities();
-          renderProvidersPanel();
-          context.assets.renderAssetsPanel();
-          updateAiFooterChrome();
-          shell.showToast(tr(`已保存 ${provider.displayName} 配置`, `Saved ${provider.displayName} settings`));
-        } catch (err) {
-          shell.showToast(tr(`保存配置失败：${err instanceof Error ? err.message : String(err)}`, `Failed to save settings: ${err instanceof Error ? err.message : String(err)}`));
-        }
-      });
-
-      const right = document.createElement("div");
-      right.className = "provider-config-actions-right";
-      if (testBtn) right.append(testBtn, saveBtn);
-      else right.append(saveBtn);
-      actions.append(testStatus, right);
-      drawer.appendChild(actions);
+      footerRow.append(advToggleBtn, footerRight);
+      drawer.append(footerRow, advBody);
       return drawer;
     }
 
@@ -1703,6 +1909,9 @@ export function createProvidersPanel(
 
   function toggleProviderExpanded(providerId: string, focusInput = false): void {
     const nextExpanded = localState.expandedProviderId === providerId ? null : providerId;
+    if (nextExpanded !== localState.expandedProviderId) {
+      localState.expandedAdvancedProviderId = null;
+    }
     localState.expandedProviderId = nextExpanded;
     renderProvidersPanel();
     if (focusInput && nextExpanded) {
@@ -1821,11 +2030,6 @@ export function createProvidersPanel(
       reenterTag.dataset.secretUnreadable = "true";
       reenterTag.textContent = formatUnreadableSecretBadgeLabel();
       nameRow.appendChild(reenterTag);
-    } else if (provider.hasSecret && testState === "untested") {
-      const pendingTag = document.createElement("span");
-      pendingTag.className = "provider-status-pill is-pending";
-      pendingTag.textContent = tr("已保存 Key（待测试）", "Key Saved (Untested)");
-      nameRow.appendChild(pendingTag);
     } else if (provider.connected && !provider.enabled) {
       const disabledTag = document.createElement("span");
       const isDefaultDisabled = isProviderReferencedAsDefault(provider.id);
@@ -2248,7 +2452,12 @@ export function createProvidersPanel(
       localState.providerFilter = filter;
       localState.connectedOnly = false;
     }
-    if (expandedProviderId !== undefined) localState.expandedProviderId = expandedProviderId;
+    if (expandedProviderId !== undefined) {
+      if (expandedProviderId !== localState.expandedProviderId) {
+        localState.expandedAdvancedProviderId = null;
+      }
+      localState.expandedProviderId = expandedProviderId;
+    }
   }
 
   function prepareForOpen(filter: ProviderCapabilityFilter | undefined, expandedProviderId: string | null): void {

@@ -1300,16 +1300,56 @@ describe("DesktopAiRuntime — multi-provider BYOK profiles, Gemini image/TTS ro
       expect(cachedAgain).toEqual(defaultCodexStatus);
       expect(probeCodexStatusMock).toHaveBeenCalledTimes(2);
 
-      // Non-LLM built-in media providers return a clear media-only diagnostic instead of falling through to OpenAI chat test
+      // Non-LLM built-in media providers without a probe return a clear media-only diagnostic instead of falling through to OpenAI chat test
       const tripoTest = await runtime.testByok({ providerId: "tripo" });
       expect(tripoTest.ok).toBe(false);
       expect(tripoTest.providerId).toBe("tripo");
       expect(tripoTest.errorMessage).toContain("媒体素材生成");
 
-      const elevenTest = await runtime.testByok({ providerId: "elevenlabs" });
-      expect(elevenTest.ok).toBe(false);
-      expect(elevenTest.providerId).toBe("elevenlabs");
-      expect(elevenTest.errorMessage).toContain("媒体素材生成");
+      // ElevenLabs supports lightweight connection probing (fails cleanly when no key is saved)
+      const elevenMissingKey = await runtime.testByok({ providerId: "elevenlabs" });
+      expect(elevenMissingKey.ok).toBe(false);
+      expect(elevenMissingKey.providerId).toBe("elevenlabs");
+      expect(elevenMissingKey.errorMessage).toContain("API Key");
+    } finally {
+      await runtime.disposeAll();
+    }
+  });
+
+  it("tests ElevenLabs connection via lightweight GET /v1/models and redacts secrets on failure", async () => {
+    const fetchMock = vi.fn<typeof fetch>();
+    const runtime = new DesktopAiRuntime(secretStore, {
+      settingsFilePath,
+      fetchImpl: fetchMock,
+    });
+    try {
+      await secretStore.setSecret("elevenlabs", "xi_test_canary_987654");
+      fetchMock.mockResolvedValueOnce(
+        new Response(JSON.stringify([{ model_id: "eleven_flash_v2_5" }, { model_id: "eleven_v4" }]), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
+      );
+
+      const okRes = await runtime.testByok({ providerId: "elevenlabs" });
+      expect(okRes.ok).toBe(true);
+      expect(okRes.providerId).toBe("elevenlabs");
+      expect(okRes.replyPreview).toBe("ElevenLabs (2 models)");
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      const [reqUrl, reqInit] = fetchMock.mock.calls[0]!;
+      expect(String(reqUrl)).toBe("https://api.elevenlabs.io/v1/models");
+      expect((reqInit?.headers as Record<string, string>)["xi-api-key"]).toBe("xi_test_canary_987654");
+
+      fetchMock.mockResolvedValueOnce(
+        new Response(JSON.stringify({ detail: { status: "invalid_api_key", message: "Invalid key xi_test_canary_987654" } }), {
+          status: 401,
+          headers: { "content-type": "application/json" },
+        }),
+      );
+      const failRes = await runtime.testByok({ providerId: "elevenlabs" });
+      expect(failRes.ok).toBe(false);
+      expect(failRes.providerId).toBe("elevenlabs");
+      expect(failRes.errorMessage).not.toContain("xi_test_canary_987654");
     } finally {
       await runtime.disposeAll();
     }

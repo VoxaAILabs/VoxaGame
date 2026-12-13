@@ -19,6 +19,7 @@ import {
   resolveLegacyAutoGeminiModel,
   type AcpDiscoveryStatus,
   type AiSettings,
+  type BuiltinProviderOverride,
   type ByokApiProtocol,
   type ByokPresetId,
   type ByokProviderProfile,
@@ -68,6 +69,170 @@ export function formatUnreadableSecretHint(): string {
     "此前保存的 API Key 无法由当前系统钥匙串解密（常见于应用更名、签名变更或系统恢复），请重新粘贴并保存一次。",
     "Your previously saved API key can no longer be decrypted by the OS keychain (e.g. after an app rename, signing change, or OS restore). Paste and save your API key once to reconnect.",
   );
+}
+
+export interface SpeechVoicePresetOption {
+  readonly id: string;
+  readonly label: string;
+}
+
+export function getCuratedSpeechVoicePresets(
+  protocol: SpeechAdapterProtocol | undefined,
+): SpeechVoicePresetOption[] {
+  if (protocol === "elevenlabs-tts") {
+    return [
+      { id: "JBFqnCBsd6RMkjVDRZzb", label: tr("George — 沉稳旁白（男声）", "George — Warm Narrator") },
+      { id: "EXAVITQu4vr4xnSDxMaL", label: tr("Sarah — 清晰女声", "Sarah — Clear Female") },
+      { id: "21m00Tcm4TlvDq8ikWAM", label: tr("Rachel — 温和叙事（女声）", "Rachel — Calm Storyteller") },
+      { id: "pNInz6obpgDQGcFmaJgB", label: tr("Adam — 低沉英雄（男声）", "Adam — Deep Hero") },
+      { id: "9BWtsMINqrJLrRacOk9x", label: tr("Aria — 富有表现力（女声）", "Aria — Expressive") },
+      { id: "TX3LPaxmHKxFdv7VOQHJ", label: tr("Liam — 轻快男声", "Liam — Crisp Male") },
+      { id: "XB0fDUnXU5powFXDhCwa", label: tr("Charlotte — 温柔女声", "Charlotte — Soft Female") },
+    ];
+  }
+  if (protocol === "gemini-tts") {
+    return [
+      { id: "Sadaltager", label: tr("Sadaltager（男声 · 沉稳旁白）", "Sadaltager (Male)") },
+      { id: "Leda", label: tr("Leda（女声 · 清晰自然）", "Leda (Female)") },
+      { id: "Aoede", label: tr("Aoede（女声 · 温和叙事）", "Aoede (Female)") },
+      { id: "Puck", label: tr("Puck（男声 · 轻快活泼）", "Puck (Male)") },
+      { id: "Kore", label: tr("Kore（女声 · 干练清晰）", "Kore (Female)") },
+      { id: "Fenrir", label: tr("Fenrir（男声 · 力量播报）", "Fenrir (Male)") },
+      { id: "Zephyr", label: tr("Zephyr（女声 · 明亮舒展）", "Zephyr (Female)") },
+      { id: "Charon", label: tr("Charon（男声 · 低沉神秘）", "Charon (Male)") },
+      { id: "Orus", label: tr("Orus（男声 · 利落清晰）", "Orus (Male)") },
+    ];
+  }
+  if (protocol === "openai-speech") {
+    return [
+      { id: "coral", label: tr("Coral（自然女声）", "Coral") },
+      { id: "alloy", label: tr("Alloy（中性平衡）", "Alloy") },
+      { id: "nova", label: tr("Nova（明快女声）", "Nova") },
+      { id: "onyx", label: tr("Onyx（低沉男声）", "Onyx") },
+      { id: "echo", label: tr("Echo（温和男声）", "Echo") },
+      { id: "ash", label: tr("Ash（沉稳男声）", "Ash") },
+      { id: "fable", label: tr("Fable（故事感中性）", "Fable") },
+      { id: "sage", label: tr("Sage（知性女声）", "Sage") },
+      { id: "shimmer", label: tr("Shimmer（柔和女声）", "Shimmer") },
+    ];
+  }
+  if (protocol === "minimax-tts") {
+    return [
+      { id: "male-qn-qingse", label: tr("青涩青年（男声）", "Youthful Male") },
+      { id: "female-shaonv", label: tr("活力少女（女声）", "Lively Female") },
+      { id: "male-qn-jingying", label: tr("沉稳精英（男声）", "Calm Narrator (Male)") },
+      { id: "female-yujie", label: tr("御姐音色（女声）", "Confident Female") },
+      { id: "presenter_male", label: tr("播音男声", "Broadcast Male") },
+      { id: "presenter_female", label: tr("播音女声", "Broadcast Female") },
+    ];
+  }
+  return [];
+}
+
+export function isCuratedSpeechVoiceId(
+  protocol: SpeechAdapterProtocol | undefined,
+  voiceId: string | undefined,
+): boolean {
+  const trimmed = voiceId?.trim();
+  if (!trimmed) return false;
+  return getCuratedSpeechVoicePresets(protocol).some((v) => v.id === trimmed);
+}
+
+export function supportsProviderConnectionTest(
+  provider: Pick<
+    ProviderCatalogEntry,
+    "id" | "capabilities" | "model3dProtocol" | "speechProtocol" | "sfxProtocol" | "musicProtocol"
+  >,
+): boolean {
+  return (
+    provider.capabilities.includes("llm") ||
+    provider.model3dProtocol === "voxa-3d-mcp" ||
+    provider.id === "elevenlabs" ||
+    provider.speechProtocol === "elevenlabs-tts" ||
+    provider.sfxProtocol === "elevenlabs-sfx" ||
+    provider.musicProtocol === "elevenlabs-music"
+  );
+}
+
+export function formatProviderAutoSummary(
+  provider: Pick<ProviderCatalogEntry, "id" | "capabilities">,
+): string {
+  switch (provider.id) {
+    case "elevenlabs":
+      return tr(
+        "已自动配置配音、音效与背景音乐默认模型，粘贴 Key 即可使用。",
+        "Models are selected automatically for Voice, SFX & Music.",
+      );
+    case "voxa3d":
+      return tr(
+        "已自动配置 3D 生成模式，粘贴 Key 即可使用。",
+        "3D generation modes are configured automatically.",
+      );
+    case "tripo":
+    case "meshy":
+      return tr(
+        "已自动配置 3D 生成模型，粘贴 Key 即可使用。",
+        "3D generation models are configured automatically.",
+      );
+    case "minimax":
+      return tr(
+        "已自动配置配音与背景音乐默认模型，粘贴 Key 即可使用。",
+        "Models are selected automatically for Voice & Music.",
+      );
+    case "fal":
+      return tr(
+        "已自动配置音效与背景音乐默认模型，粘贴 Key 即可使用。",
+        "Models are selected automatically for SFX & Music.",
+      );
+    case "openai":
+      return tr(
+        "已自动配置对话、图片与配音默认模型，粘贴 Key 即可使用。",
+        "Models are selected automatically for Chat, Image & Voice.",
+      );
+    case "google":
+      return tr(
+        "已自动配置对话、生图与配音默认模型，粘贴 Key 即可使用。",
+        "Models are selected automatically for Chat, Image & Voice.",
+      );
+    case "openrouter":
+      return tr(
+        "已自动配置对话与生图默认模型，粘贴 Key 即可使用。",
+        "Models are selected automatically for Chat & Image.",
+      );
+    case "anthropic":
+    case "deepseek":
+      return tr(
+        "已自动配置默认对话与编程模型，粘贴 Key 即可使用。",
+        "Default chat and coding models are configured automatically.",
+      );
+    default: {
+      const capText = provider.capabilities.map((cap) => getProviderCapabilityLabel(cap)).join(tr("、", ", "));
+      return capText
+        ? tr(`已自动配置${capText}默认模型，粘贴 Key 即可使用。`, `Models are selected automatically for ${capText}.`)
+        : tr("已自动配置默认模型，粘贴 Key 即可使用。", "Models are configured automatically.");
+    }
+  }
+}
+
+export function hasBuiltinProviderAdvancedOverrides(
+  provider: Pick<ProviderCatalogEntry, "capabilities" | "speechProtocol">,
+  override: BuiltinProviderOverride | undefined,
+): boolean {
+  if (!override) return false;
+  if (override.baseUrl?.trim()) return true;
+  if (override.imageModels && override.imageModels.length > 0) return true;
+  if (override.speechModels && override.speechModels.length > 0) return true;
+  if (override.sfxModels && override.sfxModels.length > 0) return true;
+  if (override.musicModels && override.musicModels.length > 0) return true;
+  if (override.model3dModels && override.model3dModels.length > 0) return true;
+  if (
+    provider.capabilities.includes("speech") &&
+    override.defaultSpeechVoice?.trim() &&
+    !isCuratedSpeechVoiceId(provider.speechProtocol, override.defaultSpeechVoice)
+  ) {
+    return true;
+  }
+  return false;
 }
 
 export function resolveByokProfileForPreset(
