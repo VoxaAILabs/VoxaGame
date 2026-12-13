@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdir, mkdtemp, open, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, open, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -23,7 +23,7 @@ function cli(command: string, save: "sql" | "before-move" | "" = "", target = "1
 }
 
 beforeEach(async () => {
-  root = await mkdtemp(path.join(os.tmpdir(), "pm-compiled-recovery-"));
+  root = await realpath(await mkdtemp(path.join(os.tmpdir(), "pm-compiled-recovery-")));
   dir = path.join(root, "game");
   file = path.join(dir, "src/config.json");
   expect(cli("init").status).toBe(0);

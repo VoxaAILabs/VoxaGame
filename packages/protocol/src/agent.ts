@@ -886,15 +886,41 @@ const REDACTED_SECRET = "[REDACTED_SECRET]";
 
 /** Removes common credentials from messages in both the main process and renderer. */
 export function scrubCredentialPatterns(text: string): string {
+  return scrubDiagnosticFields(text, 0);
+}
+
+function scrubDiagnosticFields(text: string, depth: number): string {
+  // A provider may serialize its response body again inside a log message.
+  // Decode complete string literals only. Keep the surrounding log, line
+  // breaks and non-sensitive fields verbatim, including JSON escape style.
+  if (text.includes('\\"')) {
+    text = text.replace(/"(?:[^"\\\r\n]|\\.)*"/g, (literal) => {
+      if (!literal.includes('\\"')) return literal;
+      let value: string;
+      try { value = JSON.parse(literal) as string; }
+      catch { return literal; }
+      if (!/["'][\w-]+["']\s*:/.test(value) && !value.includes('\\"')) return literal;
+      if (depth >= 6) return JSON.stringify(REDACTED_SECRET);
+      const safe = scrubDiagnosticFields(value, depth + 1);
+      return safe === value ? literal : JSON.stringify(safe);
+    });
+  }
   return text
+    // Serialized headers may group several cookies in one string array.
+    .replace(/(\b(?:set-)?cookie"\s*:\s*)\[(?:"(?:[^"\\\r\n]|\\.)*"|[\s,])*\]/gi, `$1"${REDACTED_SECRET}"`)
+    // Cookie names are provider-defined. Remove the whole header value,
+    // including secondary cookies, while keeping subsequent diagnostic lines.
+    .replace(/(\b(?:set-)?cookie["']?[ \t]*:[ \t]*)("(?:[^"\\\r\n]|\\.)*"|'(?:[^'\\\r\n]|\\.)*'|[^\r\n]+)/gi, redactField)
     .replace(/(\b(?:https?|socks[45][ah]?):\/\/)[^\s/?#<>"]+@(?=[^\s/?#<>"'])/gi, `$1${REDACTED_SECRET}@`)
-    .replace(/(\b(?:(?:proxy-authorization|authorization|x-api-key|api[_-]?key|access[_-]?token|client[_-]?secret)["']?\s*[:=]|key\s*=)\s*)("[^"\r\n]*"|'[^'\r\n]*'|(?:basic|bearer)\s+(?:\[REDACTED_SECRET\]|[^\s,;\]}"']+)|\[REDACTED_SECRET\]|[^\s&#,;\[\]{}<>"']+)/gi,
-      (_match, prefix: string, value: string) => {
-        const quote = value[0] === '"' || value[0] === "'" ? value[0] : "";
-        return `${prefix}${quote}${REDACTED_SECRET}${quote}`;
-      })
+    .replace(/(\b(?:(?:proxy-authorization|authorization|x-api-key|(?:[a-z0-9]+_)*api[_-]?key|(?:access|refresh)[_-]?token|client[_-]?secret)["']?\s*[:=]|token["']\s*:|(?:key|token)\s*=)\s*)("(?:[^"\\\r\n]|\\.)*"|'(?:[^'\\\r\n]|\\.)*'|(?:basic|bearer)\s+(?:\[REDACTED_SECRET\]|[^\s,;\]}"']+)|\[REDACTED_SECRET\]|[^\s&#,;\[\]{}<>"']+)/gi,
+      redactField)
     .replace(/(\bBearer\s+)(?:\[REDACTED_SECRET\]|[A-Za-z0-9._~+/=-]+)/gi, `$1${REDACTED_SECRET}`)
     .replace(/\b(?:sk-[A-Za-z0-9_-]{12,}|AIza[0-9A-Za-z_-]{20,})\b/g, REDACTED_SECRET);
+}
+
+function redactField(_match: string, prefix: string, value: string): string {
+  const quote = value[0] === '"' || value[0] === "'" ? value[0] : "";
+  return `${prefix}${quote}${REDACTED_SECRET}${quote}`;
 }
 
 /** Media provider diagnostics can contain signed URLs, including credentials in their paths. */

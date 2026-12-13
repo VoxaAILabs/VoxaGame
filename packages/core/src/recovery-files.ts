@@ -146,7 +146,7 @@ export async function previousFileDestination(
 ): Promise<string> {
   const limit = limits[kind];
   const dir = path.join(ownerDir, limit.directory);
-  await assertNoSymlinkPath(ownerDir, { leaf: "directory" });
+  await assertNoSymlinkPath(ownerDir, { leaf: "directory", allowMissing: true });
   const charge = await checkHistoryCapacity(ownerDir, kind, bytes);
   await mkdir(dir, { recursive: true, mode: 0o700 });
   await assertNoSymlinkPath(dir, { leaf: "directory" });
