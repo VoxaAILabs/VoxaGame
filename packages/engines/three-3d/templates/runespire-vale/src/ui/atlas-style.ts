@@ -53,6 +53,7 @@ export const ALL_UI_ATLAS_URLS: readonly string[] = [
 ] as const;
 
 const preloadedAtlasImages: HTMLImageElement[] = [];
+const preloadedPortraitImages: Array<HTMLImageElement | null> = [null, null, null];
 let atlasesPreloaded = false;
 
 /**
@@ -71,8 +72,30 @@ export function preloadAllUiAtlases(): readonly HTMLImageElement[] {
     img.decoding = "async";
     img.src = url;
     preloadedAtlasImages.push(img);
+    const portraitIdx = PORTRAIT_ATLAS_URLS.indexOf(url);
+    if (portraitIdx >= 0 && portraitIdx < 3) {
+      preloadedPortraitImages[portraitIdx] = img;
+    }
   }
   return preloadedAtlasImages;
+}
+
+/**
+ * Returns the shared preloaded HTMLImageElement for a champion portrait sheet
+ * (`portraits-0..2.webp`, 5x1 grid) so canvas consumers like the tactical minimap
+ * reuse already-cached textures with zero duplicate network requests.
+ */
+export function getPortraitAtlasImage(atlas: 0 | 1 | 2): HTMLImageElement | null {
+  if (typeof Image === "undefined") return null;
+  const safeAtlas = clampInt(atlas, 0, 2) as 0 | 1 | 2;
+  let img = preloadedPortraitImages[safeAtlas] ?? null;
+  if (!img) {
+    img = new Image();
+    img.decoding = "async";
+    img.src = PORTRAIT_ATLAS_URLS[safeAtlas];
+    preloadedPortraitImages[safeAtlas] = img;
+  }
+  return img;
 }
 
 export type HudControlSpriteKey =

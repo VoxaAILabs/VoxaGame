@@ -17,7 +17,6 @@
 
 import { HEROES } from "../data/heroes.ts";
 import { ITEMS_BY_ID, MAX_INVENTORY_SLOTS } from "../data/items.ts";
-import { BOSS_PIT, LANE_PATHS, MAP_TOPOLOGY } from "../data/map-topology.ts";
 import {
   getUiStrings,
   pickText,
@@ -30,6 +29,7 @@ import type {
   HudSnapshot,
   IHudView,
   Locale,
+  RenderSnapshot,
   RunespireTheme,
   SimCommand,
   ToastTone,
@@ -54,6 +54,11 @@ import {
   formatMatchClock,
   type QuickBuyCandidate,
 } from "./item-helpers.ts";
+import {
+  MINIMAP_RESOLUTION,
+  RunespireMinimapRenderer,
+  type CameraWorldBounds,
+} from "./minimap.ts";
 import { type OverlayPanelId, RunespireOverlays } from "./overlays.ts";
 
 export interface HudViewCallbacks {
@@ -67,6 +72,9 @@ export interface HudViewCallbacks {
   readonly onRecenterCamera?: () => void;
   readonly getGroundBasis?: () => ScreenGroundBasis;
   readonly getUnits?: () => readonly UnitEntity[];
+  readonly getFogOfWarGrid?: () => Uint8Array | null;
+  readonly getMinimapRenderSnapshot?: () => RenderSnapshot | null;
+  readonly getCameraWorldBounds?: () => CameraWorldBounds | null;
 }
 
 export class RunespireHudView implements IHudView {
@@ -85,9 +93,11 @@ export class RunespireHudView implements IHudView {
   private joystick: VirtualJoystick | null = null;
   private skillWheel: SkillWheel | null = null;
   private overlays: RunespireOverlays | null = null;
+  private readonly minimapRenderer = new RunespireMinimapRenderer(MINIMAP_RESOLUTION);
 
   // Key DOM refs
   private minimapCanvas: HTMLCanvasElement | null = null;
+  private recenterBtn: HTMLButtonElement | null = null;
   private quickBuyWrap: HTMLDivElement | null = null;
   private shopGoldEl: HTMLSpanElement | null = null;
   private shopLabelEl: HTMLSpanElement | null = null;
@@ -155,13 +165,17 @@ export class RunespireHudView implements IHudView {
     const topLeft = document.createElement("div");
     topLeft.className = "rs-hud-top-left";
 
+    const minimapWrap = document.createElement("div");
+    minimapWrap.className = "rs-minimap-wrap";
+
     const minimapFrame = document.createElement("div");
     minimapFrame.className = "rs-minimap-frame";
     const minimapCanvas = document.createElement("canvas");
     minimapCanvas.className = "rs-minimap-canvas";
-    minimapCanvas.width = 240;
-    minimapCanvas.height = 240;
+    minimapCanvas.width = MINIMAP_RESOLUTION;
+    minimapCanvas.height = MINIMAP_RESOLUTION;
     this.minimapCanvas = minimapCanvas;
+    minimapFrame.appendChild(minimapCanvas);
 
     const recenterBtn = document.createElement("button");
     recenterBtn.type = "button";
@@ -171,7 +185,9 @@ export class RunespireHudView implements IHudView {
       ev.stopPropagation();
       this.callbacks.onRecenterCamera?.();
     });
-    minimapFrame.append(minimapCanvas, recenterBtn);
+    this.recenterBtn = recenterBtn;
+    minimapWrap.append(minimapFrame, recenterBtn);
+    this.minimapRenderer.ensureBaked();
 
     const quickBuyWrap = document.createElement("div");
     quickBuyWrap.className = "rs-quickbuy-stack";
@@ -195,7 +211,11 @@ export class RunespireHudView implements IHudView {
     this.shopLabelEl = shopLabelEl;
     this.shopGoldEl = shopGoldEl;
 
-    topLeft.append(minimapFrame, quickBuyWrap, shopBtn);
+    const shopRail = document.createElement("div");
+    shopRail.className = "rs-shop-rail";
+    shopRail.append(quickBuyWrap, shopBtn);
+
+    topLeft.append(minimapWrap, shopRail);
 
     // ---- TOP-CENTER: Forged-Iron Heraldic Score Crest ----
     const topCenter = document.createElement("div");
@@ -592,9 +612,12 @@ export class RunespireHudView implements IHudView {
     );
     if (this.talentReadyBtn) {
       this.talentReadyBtn.classList.toggle("is-hidden", !hasPendingTalent && player.trainingPoints <= 0);
-      this.talentReadyBtn.textContent = hasPendingTalent
+      this.talentReadyBtn.title = hasPendingTalent
         ? `${ui.hud.growthButton} · ${ui.growth.talentReadyBadge}`
         : `${ui.growth.trainStats} (${player.trainingPoints})`;
+      this.talentReadyBtn.textContent = hasPendingTalent
+        ? pickText("天赋可选", "Talents!", this.locale)
+        : pickText(`修炼(${player.trainingPoints})`, `Train(${player.trainingPoints})`, this.locale);
     }
 
     // Buyback button when dead
@@ -687,6 +710,8 @@ export class RunespireHudView implements IHudView {
     }
     this.hudEl = null;
     this.minimapCanvas = null;
+    this.recenterBtn = null;
+    this.minimapRenderer.resetFogCache();
   }
 
   public destroy(): void {
@@ -713,6 +738,13 @@ export class RunespireHudView implements IHudView {
     if (this.guideBtn) this.guideBtn.textContent = ui.hud.guideButton;
     if (this.restartBtn) this.restartBtn.textContent = this.locale === "zh-CN" ? "重开" : "Restart";
     if (this.pauseBtn) this.pauseBtn.textContent = ui.hud.pauseButton;
+    if (this.recenterBtn) {
+      this.recenterBtn.title = pickText("视角回中 (C)", "Center Camera (C)", this.locale);
+      this.recenterBtn.setAttribute(
+        "aria-label",
+        pickText("视角回中", "Center Camera", this.locale),
+      );
+    }
     this.updateMuteLabel();
   }
 
@@ -855,109 +887,13 @@ export class RunespireHudView implements IHudView {
   private drawMinimap(snapshot: HudSnapshot): void {
     const canvas = this.minimapCanvas;
     if (!canvas) return;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return;
-
-    const w = canvas.width;
-    const h = canvas.height;
-    const extent = MAP_TOPOLOGY.worldHalfExtent;
-    const toX = (wx: number): number => ((wx + extent) / (extent * 2)) * w;
-    const toY = (wz: number): number => ((wz + extent) / (extent * 2)) * h;
-
-    // Obsidian emerald highland ground
-    ctx.fillStyle = "#18241E";
-    ctx.fillRect(0, 0, w, h);
-
-    // Subtle forest canopy shading
-    ctx.fillStyle = "#213328";
-    ctx.fillRect(w * 0.08, h * 0.08, w * 0.84, h * 0.84);
-
-    // Diagonal cerulean valley river (NW to SE across center)
-    ctx.strokeStyle = "#225B89";
-    ctx.lineWidth = w * 0.08;
-    ctx.lineCap = "round";
-    ctx.beginPath();
-    ctx.moveTo(toX(-36), toY(-36));
-    ctx.lineTo(toX(36), toY(36));
-    ctx.stroke();
-
-    // 3 sandstone cobble lanes
-    ctx.strokeStyle = "#8C7A56";
-    ctx.lineWidth = w * 0.042;
-    ctx.lineJoin = "round";
-    for (const lane of LANE_PATHS) {
-      ctx.beginPath();
-      lane.waypoints.forEach((pt, idx) => {
-        const px = toX(pt.x);
-        const py = toY(pt.z);
-        if (idx === 0) ctx.moveTo(px, py);
-        else ctx.lineTo(px, py);
-      });
-      ctx.stroke();
-    }
-
-    // Elder Wyrm pit marker
-    const bx = toX(BOSS_PIT.position.x);
-    const by = toY(BOSS_PIT.position.z);
-    ctx.fillStyle = snapshot.bossAlive ? "#E6A845" : "rgba(230, 168, 69, 0.28)";
-    ctx.beginPath();
-    ctx.arc(bx, by, 5.5, 0, Math.PI * 2);
-    ctx.fill();
-
-    // Active river runes
-    for (const rune of snapshot.runes) {
-      if (!rune.active) continue;
-      ctx.fillStyle = rune.color;
-      ctx.beginPath();
-      ctx.arc(toX(rune.x), toY(rune.z), 3.6, 0, Math.PI * 2);
-      ctx.fill();
-    }
-
-    // Towers & Cores
-    for (const tower of snapshot.towers) {
-      if (tower.dead) continue;
-      const tx = toX(tower.x);
-      const ty = toY(tower.z);
-      ctx.fillStyle = tower.team === "azure" ? "#4FA8E8" : "#DF4D42";
-      ctx.fillRect(tx - 3.5, ty - 3.5, 7, 7);
-      ctx.strokeStyle = "#12151C";
-      ctx.lineWidth = 1;
-      ctx.strokeRect(tx - 3.5, ty - 3.5, 7, 7);
-    }
-
-    for (const core of snapshot.cores) {
-      if (core.dead) continue;
-      const cx = toX(core.x);
-      const cy = toY(core.z);
-      ctx.fillStyle = core.team === "azure" ? "#7AD0FF" : "#FF7A45";
-      ctx.beginPath();
-      ctx.arc(cx, cy, 6.5, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.strokeStyle = "#E6A845";
-      ctx.lineWidth = 1.6;
-      ctx.stroke();
-    }
-
-    // Visible heroes
-    for (const hero of snapshot.heroes) {
-      if (hero.dead) continue;
-      if (!hero.isPlayer && hero.team !== snapshot.player.team && !hero.visibleToPlayer) {
-        continue;
-      }
-      const hx = toX(hero.x);
-      const hy = toY(hero.z);
-      ctx.fillStyle = hero.isPlayer
-        ? "#F8E7B4"
-        : hero.team === "azure"
-          ? "#5AC4FF"
-          : "#F0564A";
-      ctx.beginPath();
-      ctx.arc(hx, hy, hero.isPlayer ? 5.6 : 4.2, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.strokeStyle = hero.isPlayer ? "#E6A845" : "#0F1218";
-      ctx.lineWidth = hero.isPlayer ? 2 : 1.2;
-      ctx.stroke();
-    }
+    this.minimapRenderer.render(canvas, {
+      snapshot,
+      renderSnapshot: this.callbacks.getMinimapRenderSnapshot?.() ?? null,
+      fogGrid: this.callbacks.getFogOfWarGrid?.() ?? null,
+      cameraBounds: this.callbacks.getCameraWorldBounds?.() ?? null,
+      locale: this.locale,
+    });
   }
 }
 

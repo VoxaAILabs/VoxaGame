@@ -821,16 +821,22 @@ button:disabled {
   max-width: calc(36vw - 10px);
 }
 
+.rs-minimap-wrap {
+  position: relative;
+  width: fit-content;
+}
+
 .rs-minimap-frame {
   position: relative;
   width: 152px;
   height: 152px;
-  border: 3px solid var(--rs-bronze-mid);
-  border-radius: 4px;
-  background: #101613;
+  border: 2.5px solid var(--rs-bronze-mid);
+  border-radius: 5px;
+  background: #0d1414;
   box-shadow:
-    0 6px 22px rgba(0, 0, 0, 0.65),
-    inset 0 0 0 1px rgba(247, 213, 139, 0.4);
+    0 8px 24px rgba(0, 0, 0, 0.72),
+    0 0 0 1px rgba(10, 13, 19, 0.9),
+    inset 0 0 0 1px rgba(247, 213, 139, 0.42);
   overflow: hidden;
 }
 
@@ -844,13 +850,29 @@ button:disabled {
 
 .rs-minimap-recenter {
   position: absolute;
-  right: 4px;
-  bottom: 4px;
-  width: 24px;
-  height: 24px;
-  border: 1px solid var(--rs-gold-bright);
+  left: calc(100% + 5px);
+  top: 2px;
+  width: 22px;
+  height: 22px;
+  border: 1px solid rgba(230, 168, 69, 0.72);
   border-radius: 50%;
-  background-color: rgba(16, 19, 25, 0.85);
+  background-color: rgba(14, 18, 25, 0.84);
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.58);
+  opacity: 0.84;
+  transition: opacity 0.14s ease, border-color 0.14s ease, transform 0.12s ease;
+}
+
+.rs-minimap-recenter:hover {
+  opacity: 1;
+  border-color: var(--rs-gold-radiant);
+  transform: scale(1.06);
+}
+
+.rs-shop-rail {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
 }
 
 .rs-quickbuy-stack {
@@ -1051,6 +1073,7 @@ button:disabled {
   position: absolute;
   top: 10px;
   right: 10px;
+  max-width: calc(50vw - 116px);
   display: flex;
   flex-direction: column;
   align-items: flex-end;
@@ -1194,17 +1217,17 @@ button:disabled {
   position: absolute;
   left: 12px;
   bottom: 12px;
-  width: 210px;
-  height: 210px;
+  width: 136px;
+  height: 136px;
   touch-action: none;
 }
 
 .rs-joystick-base {
   position: absolute;
-  left: 24px;
-  bottom: 24px;
-  width: 132px;
-  height: 132px;
+  left: 4px;
+  bottom: 4px;
+  width: 128px;
+  height: 128px;
   border-radius: 50%;
   display: flex;
   align-items: center;
@@ -1237,18 +1260,19 @@ button:disabled {
 
 /* ==========================================================================
    BOTTOM-CENTER: Compact Champion Status Bar
+   Centered strictly in the safe zone between Left Joystick and Right Utility Bar
    ========================================================================== */
 
 .rs-hud-bottom-center {
   position: absolute;
-  left: calc(50% - 44px);
+  left: calc(50% - 146px);
   bottom: 12px;
   transform: translateX(-50%);
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 5px;
-  max-width: min(420px, calc(100vw - 520px));
+  max-width: min(392px, calc(100vw - 604px));
 }
 
 .rs-channel-bar {
@@ -1288,8 +1312,8 @@ button:disabled {
 .rs-status-bar {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 6px 10px;
+  gap: 7px;
+  padding: 6px 9px;
   border: 1px solid var(--rs-bronze-mid);
   border-top: 2px solid var(--rs-gold-bright);
   border-radius: 4px;
@@ -1332,7 +1356,7 @@ button:disabled {
 }
 
 .rs-status-bars {
-  width: 158px;
+  width: 138px;
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -1401,7 +1425,7 @@ button:disabled {
 
 .rs-status-items {
   display: grid;
-  grid-template-columns: repeat(6, 22px);
+  grid-template-columns: repeat(6, 24px);
   gap: 3px;
   cursor: pointer;
 }
@@ -1412,8 +1436,8 @@ button:disabled {
   align-items: center;
   justify-content: center;
   padding: 0;
-  width: 22px;
-  height: 22px;
+  width: 24px;
+  height: 24px;
   border-radius: 2px;
   border: 1px solid rgba(157, 119, 62, 0.42);
   background-color: rgba(14, 17, 23, 0.9);
@@ -1457,10 +1481,11 @@ button:disabled {
   display: flex;
   align-items: center;
   gap: 4px;
+  max-width: 162px;
 }
 
 .rs-talent-alert-btn {
-  padding: 2px 7px;
+  padding: 2px 6px;
   border: 1px solid var(--rs-gold-radiant);
   border-radius: 2px;
   background: linear-gradient(180deg, #a67222, #67410f);
@@ -1468,11 +1493,14 @@ button:disabled {
   font-size: 10px;
   font-weight: 700;
   white-space: nowrap;
+  max-width: 88px;
+  overflow: hidden;
+  text-overflow: ellipsis;
   box-shadow: 0 0 10px rgba(230, 168, 69, 0.45);
 }
 
 .rs-buyback-btn {
-  padding: 2px 7px;
+  padding: 2px 6px;
   border: 1px solid var(--rs-gold-bright);
   border-radius: 2px;
   background: linear-gradient(180deg, #8e2b24, #571511);
@@ -1480,10 +1508,13 @@ button:disabled {
   font-size: 10px;
   font-weight: 700;
   white-space: nowrap;
+  max-width: 96px;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .rs-lock-chip {
-  padding: 2px 7px;
+  padding: 2px 6px;
   border: 1px solid rgba(157, 119, 62, 0.48);
   border-radius: 2px;
   background: rgba(18, 22, 30, 0.9);
@@ -1491,6 +1522,9 @@ button:disabled {
   font-size: 10px;
   font-weight: 600;
   white-space: nowrap;
+  max-width: 80px;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .rs-lock-chip:hover {
@@ -1510,8 +1544,8 @@ button:disabled {
 }
 
 .rs-skill-wheel {
-  width: 276px;
-  height: 256px;
+  width: 224px;
+  height: 244px;
   transform-origin: right bottom;
   transform: scale(var(--rs-pad-scale));
 }
@@ -1579,11 +1613,11 @@ button:disabled {
 .rs-combat-pad::before {
   content: "";
   position: absolute;
-  right: -8px;
-  bottom: -8px;
-  width: 238px;
-  height: 248px;
-  border-top-left-radius: 238px;
+  right: -6px;
+  bottom: -6px;
+  width: 220px;
+  height: 238px;
+  border-top-left-radius: 220px;
   pointer-events: auto;
   z-index: 0;
 }
@@ -1607,8 +1641,8 @@ button:disabled {
   position: absolute;
   right: 6px;
   bottom: 6px;
-  width: 82px;
-  height: 82px;
+  width: 80px;
+  height: 80px;
   border: none;
   border-radius: 50%;
   background-color: rgba(138, 28, 24, 0.82);
@@ -1639,8 +1673,8 @@ button:disabled {
 /* Minion (Z) & Tower (X) Secondary Attack Buttons */
 .rs-sub-attack-btn {
   position: absolute;
-  width: 44px;
-  height: 44px;
+  width: 42px;
+  height: 42px;
   border: none;
   border-radius: 50%;
   background: #171b23;
@@ -1654,13 +1688,13 @@ button:disabled {
 }
 
 .rs-sub-attack-btn--minion {
-  right: 98px;
+  right: 94px;
   bottom: 10px;
 }
 
 .rs-sub-attack-btn--tower {
-  right: 90px;
-  bottom: 62px;
+  right: 88px;
+  bottom: 60px;
 }
 
 .rs-sub-attack-icon {
@@ -1687,30 +1721,30 @@ button:disabled {
 /* 4 Outer-Arc Forged-Bronze Skill Buttons */
 .rs-skill-slot {
   position: absolute;
-  width: 60px;
-  height: 60px;
+  width: 58px;
+  height: 58px;
 }
 
 .rs-skill-slot--0 {
-  right: 160px;
+  right: 152px;
   bottom: 8px;
 }
 
 .rs-skill-slot--1 {
-  right: 150px;
-  bottom: 78px;
+  right: 142px;
+  bottom: 76px;
 }
 
 .rs-skill-slot--2 {
-  right: 96px;
-  bottom: 138px;
+  right: 90px;
+  bottom: 134px;
 }
 
 .rs-skill-slot--3 {
-  right: 20px;
-  bottom: 164px;
-  width: 66px;
-  height: 66px;
+  right: 18px;
+  bottom: 160px;
+  width: 64px;
+  height: 64px;
 }
 
 .rs-skill-btn {
@@ -1899,30 +1933,30 @@ button:disabled {
 /* Utilities Arc (Recall / Heal / Flash / Wards) & Active Relics (5/6) */
 .rs-utility-arc {
   position: absolute;
-  right: 234px;
-  bottom: 10px;
+  right: 220px;
+  bottom: 12px;
   z-index: 3;
   display: flex;
-  gap: 6px;
+  gap: 5px;
   align-items: flex-end;
   pointer-events: auto;
 }
 
 .rs-active-items-arc {
   position: absolute;
-  right: 234px;
-  bottom: 72px;
+  right: 220px;
+  bottom: 74px;
   z-index: 3;
   display: flex;
-  gap: 6px;
+  gap: 5px;
   pointer-events: auto;
 }
 
 .rs-util-btn,
 .rs-active-item-btn {
   position: relative;
-  width: 40px;
-  height: 40px;
+  width: 38px;
+  height: 38px;
   border: none;
   border-radius: 50%;
   background: #141820;
@@ -2718,12 +2752,171 @@ button:disabled {
 }
 
 /* ==========================================================================
+   RESPONSIVE BREAKPOINT 0: Compact Desktop & Embedded Modals (1024x640, 1120x680)
+   Guarantees zero bottom-HUD overlap and zero top-right clipping while preserving
+   crisp desktop-grade minimap and full Quick-Buy plaques.
+   ========================================================================== */
+
+@media (max-width: 1200px) and (min-height: 501px) and (min-width: 601px) {
+  :root {
+    --rs-pad-scale: 0.88;
+  }
+
+  .rs-hud-top-left {
+    top: 8px;
+    left: 8px;
+    width: 144px;
+    gap: 5px;
+  }
+
+  .rs-minimap-frame {
+    width: 144px;
+    height: 144px;
+  }
+
+  .rs-hud-top-right {
+    top: 8px;
+    right: 10px;
+    max-width: calc(50vw - 110px);
+    gap: 4px;
+  }
+
+  .rs-topright-bar {
+    flex-direction: column-reverse;
+    align-items: flex-end;
+    gap: 4px;
+  }
+
+  .rs-kda-plaque {
+    padding: 3px 9px;
+    gap: 7px;
+    font-size: 11px;
+    white-space: nowrap;
+  }
+
+  .rs-cs-val {
+    font-size: 10.5px;
+  }
+
+  .rs-hud-icon-actions {
+    gap: 4px;
+  }
+
+  .rs-hud-pill-btn {
+    padding: 4px 7px;
+    font-size: 11px;
+  }
+
+  .rs-hud-bottom-left {
+    left: 10px;
+    bottom: 10px;
+    width: 124px;
+    height: 124px;
+  }
+
+  .rs-joystick-base {
+    left: 4px;
+    bottom: 4px;
+    width: 116px;
+    height: 116px;
+  }
+
+  .rs-joystick-knob {
+    width: 50px;
+    height: 50px;
+  }
+
+  .rs-hud-bottom-center {
+    left: calc(50% - 120px);
+    bottom: 10px;
+    max-width: calc(100vw - 524px);
+  }
+
+  .rs-status-bar {
+    padding: 5px 8px;
+    gap: 6px;
+  }
+
+  .rs-status-portrait-wrap,
+  .rs-status-portrait {
+    width: 42px;
+    height: 42px;
+  }
+
+  .rs-status-bars {
+    width: 122px;
+  }
+
+  .rs-status-items {
+    grid-template-columns: repeat(6, 22px);
+    gap: 2px;
+  }
+
+  .rs-mini-item {
+    width: 22px;
+    height: 22px;
+  }
+
+  .rs-status-chips {
+    max-width: 146px;
+  }
+
+  .rs-hud-bottom-right {
+    right: 8px;
+    bottom: 8px;
+  }
+
+  .rs-utility-arc {
+    right: 218px;
+    bottom: 12px;
+    gap: 4px;
+  }
+
+  .rs-active-items-arc {
+    right: 218px;
+    bottom: 72px;
+    gap: 4px;
+  }
+
+  .rs-util-btn,
+  .rs-active-item-btn {
+    width: 36px;
+    height: 36px;
+  }
+}
+
+@media (max-width: 960px) and (min-height: 501px) and (min-width: 601px) {
+  :root {
+    --rs-pad-scale: 0.78;
+  }
+
+  .rs-hud-bottom-center {
+    left: calc(50% - 98px);
+    max-width: calc(100vw - 472px);
+  }
+
+  .rs-status-bars {
+    width: 108px;
+  }
+
+  .rs-status-items {
+    grid-template-columns: repeat(6, 19px);
+    gap: 2px;
+  }
+
+  .rs-mini-item {
+    width: 19px;
+    height: 19px;
+  }
+}
+
+/* ==========================================================================
    RESPONSIVE BREAKPOINT 1: Mobile Landscape (844x390, 932x430 & short viewports)
    ========================================================================== */
 
-@media (max-height: 500px), (max-width: 1024px) and (orientation: landscape) {
+@media (max-height: 500px) {
   :root {
-    --rs-pad-scale: 0.74;
+    --rs-pad-scale: 0.72;
   }
 
   .rs-lobby-shell {
@@ -2781,37 +2974,53 @@ button:disabled {
     font-size: 14px;
   }
 
-  /* Top-Left: crisp 104px minimap + single-line quickbuy & armory plaques */
+  /* Top-Left: Honor-of-Kings mobile landscape — dynamic minimap + shop rail to its RIGHT
+     so the entire bottom-left quadrant below the minimap stays 100% clear for the joystick */
   .rs-hud-top-left {
     top: 6px;
     left: 6px;
-    width: auto;
-    min-width: 104px;
-    max-width: 156px;
+    flex-direction: row;
     align-items: flex-start;
-    gap: 4px;
+    width: auto;
+    min-width: 0;
+    max-width: none;
+    gap: 6px;
   }
 
   .rs-minimap-frame {
-    width: 104px;
-    height: 104px;
+    width: clamp(72px, 24vh, 102px);
+    height: clamp(72px, 24vh, 102px);
+  }
+
+  .rs-minimap-recenter {
+    left: 0;
+    top: calc(100% + 4px);
+    width: 20px;
+    height: 20px;
+  }
+
+  .rs-shop-rail {
+    width: auto;
+    gap: 3px;
+    align-items: flex-start;
   }
 
   .rs-quickbuy-stack {
     width: auto;
+    gap: 3px;
     align-items: flex-start;
   }
 
   .rs-quickbuy-plaque {
     width: max-content;
-    min-width: 104px;
-    padding: 3px 6px;
-    gap: 5px;
+    min-width: 84px;
+    padding: 2px 6px;
+    gap: 4px;
   }
 
   .rs-quickbuy-icon {
-    width: 24px;
-    height: 24px;
+    width: 20px;
+    height: 20px;
   }
 
   .rs-quickbuy-name {
@@ -2819,31 +3028,31 @@ button:disabled {
   }
 
   .rs-quickbuy-cost {
-    font-size: 10.5px;
+    font-size: 10px;
     white-space: nowrap;
   }
 
   .rs-shop-trigger {
     width: max-content;
-    min-width: 104px;
-    padding: 4px 7px;
-    gap: 5px;
+    min-width: 84px;
+    padding: 3px 6px;
+    gap: 4px;
     white-space: nowrap;
   }
 
   .rs-shop-trigger-icon {
-    width: 18px;
-    height: 18px;
+    width: 16px;
+    height: 16px;
   }
 
   .rs-shop-trigger-label {
-    font-size: 10.5px;
+    font-size: 10px;
     white-space: nowrap;
   }
 
   .rs-shop-trigger-gold {
-    font-size: 11px;
-    margin-left: 4px;
+    font-size: 10.5px;
+    margin-left: 3px;
     white-space: nowrap;
   }
 
@@ -2912,13 +3121,13 @@ button:disabled {
   .rs-hud-bottom-left {
     left: 6px;
     bottom: 6px;
-    width: 154px;
-    height: 154px;
+    width: 112px;
+    height: 112px;
   }
 
   .rs-joystick-base {
-    left: 14px;
-    bottom: 14px;
+    left: 3px;
+    bottom: 3px;
     width: 106px;
     height: 106px;
   }
@@ -2928,11 +3137,11 @@ button:disabled {
     height: 44px;
   }
 
-  /* Bottom-Center Status Bar: narrowed & nudged left so Recall (B) keeps generous spacing */
+  /* Bottom-Center Status Bar: centered strictly between Joystick and Utility Bar */
   .rs-hud-bottom-center {
-    left: clamp(292px, calc(50% - 86px), 440px);
+    left: calc(50% - 92px);
     bottom: 6px;
-    max-width: calc(100vw - 440px);
+    max-width: calc(100vw - 434px);
   }
 
   .rs-status-bar {
@@ -2947,17 +3156,21 @@ button:disabled {
   }
 
   .rs-status-bars {
-    width: 106px;
+    width: 100px;
   }
 
   .rs-status-items {
-    grid-template-columns: repeat(6, 16px);
+    grid-template-columns: repeat(6, 17px);
     gap: 2px;
   }
 
   .rs-mini-item {
-    width: 16px;
-    height: 16px;
+    width: 17px;
+    height: 17px;
+  }
+
+  .rs-status-chips {
+    max-width: 124px;
   }
 
   .rs-lock-chip,
@@ -2973,20 +3186,21 @@ button:disabled {
   }
 
   .rs-utility-arc {
-    right: 226px;
+    right: 216px;
+    bottom: 12px;
     gap: 4px;
   }
 
   .rs-active-items-arc {
-    right: 226px;
-    bottom: 68px;
+    right: 216px;
+    bottom: 74px;
     gap: 4px;
   }
 
   .rs-util-btn,
   .rs-active-item-btn {
-    width: 38px;
-    height: 38px;
+    width: 36px;
+    height: 36px;
   }
 
   .rs-shop-columns {
@@ -3000,21 +3214,178 @@ button:disabled {
 
 @media (max-width: 780px) and (max-height: 500px) {
   :root {
-    --rs-pad-scale: 0.66;
+    --rs-pad-scale: 0.64;
   }
 
   .rs-hud-bottom-center {
-    left: clamp(260px, calc(50% - 76px), 360px);
+    left: calc(50% - 78px);
+  }
+}
+
+/* Ultra-short mobile landscape (iPhone Chrome with browser address bar, e.g. 750x295 / 844x315) */
+@media (max-height: 360px) {
+  :root {
+    --rs-pad-scale: 0.62;
+  }
+
+  .rs-hud-top-left {
+    top: 5px;
+    left: 5px;
+    gap: 5px;
+  }
+
+  .rs-minimap-recenter {
+    top: calc(100% + 3px);
+    width: 18px;
+    height: 18px;
+  }
+
+  .rs-quickbuy-plaque {
+    min-width: 74px;
+    padding: 2px 5px;
+  }
+
+  .rs-quickbuy-icon {
+    width: 18px;
+    height: 18px;
+  }
+
+  .rs-shop-trigger {
+    min-width: 74px;
+    padding: 2px 5px;
+  }
+
+  .rs-score-crest {
+    padding: 2px 8px;
+    gap: 5px;
+  }
+
+  .rs-crest-score {
+    font-size: 14px;
+    min-width: 16px;
+  }
+
+  .rs-crest-clock {
+    font-size: 11px;
+  }
+
+  .rs-hud-top-right {
+    top: 5px;
+    right: 6px;
+    gap: 2px;
+  }
+
+  .rs-hud-pill-btn {
+    padding: 2px 5px;
+    font-size: 9.5px;
+  }
+
+  .rs-kda-plaque {
+    padding: 2px 6px;
+    font-size: 9.5px;
+  }
+
+  .rs-kill-feed {
+    max-width: 188px;
+    gap: 2px;
+  }
+
+  .rs-kill-pill {
+    padding: 2px 6px;
+    font-size: 9.5px;
+  }
+
+  .rs-hud-bottom-left {
+    left: 5px;
+    bottom: 5px;
+    width: 96px;
+    height: 96px;
+  }
+
+  .rs-joystick-base {
+    left: 3px;
+    bottom: 3px;
+    width: 90px;
+    height: 90px;
+  }
+
+  .rs-joystick-knob {
+    width: 38px;
+    height: 38px;
+  }
+
+  .rs-hud-bottom-center {
+    left: calc(50% - 76px);
+    bottom: 5px;
+    max-width: calc(100vw - 368px);
+  }
+
+  .rs-status-bar {
+    padding: 3px 5px;
+    gap: 4px;
+  }
+
+  .rs-status-portrait-wrap,
+  .rs-status-portrait {
+    width: 30px;
+    height: 30px;
+  }
+
+  .rs-status-bars {
+    width: 90px;
+    gap: 2px;
+  }
+
+  .rs-bar-track {
+    height: 12px;
+  }
+
+  .rs-bar-track--mp {
+    height: 10px;
+  }
+
+  .rs-bar-track--xp {
+    height: 4px;
+  }
+
+  .rs-bar-text {
+    font-size: 9px;
+  }
+
+  .rs-status-items {
+    grid-template-columns: repeat(6, 15px);
+    gap: 2px;
+  }
+
+  .rs-mini-item {
+    width: 15px;
+    height: 15px;
+  }
+
+  .rs-status-chips {
+    max-width: 112px;
+  }
+
+  .rs-lock-chip,
+  .rs-talent-alert-btn,
+  .rs-buyback-btn {
+    padding: 1px 4px;
+    font-size: 9px;
+  }
+
+  .rs-hud-bottom-right {
+    right: 5px;
+    bottom: 5px;
   }
 }
 
 /* ==========================================================================
-   RESPONSIVE BREAKPOINT 2: Mobile Portrait (390x844 — Zero Horizontal Overflow)
+   RESPONSIVE BREAKPOINT 2: Mobile Portrait (390x844, 390x640 — Zero Hero Occlusion)
    ========================================================================== */
 
-@media (max-width: 600px) {
+@media (max-width: 640px) and (orientation: portrait), (max-width: 600px) {
   :root {
-    --rs-pad-scale: 0.72;
+    --rs-pad-scale: 0.68;
   }
 
   .rs-lobby-shell {
@@ -3102,6 +3473,7 @@ button:disabled {
   .rs-hud-top-left {
     top: 52px;
     left: 6px;
+    flex-direction: column;
     width: 96px;
     max-width: 96px;
     gap: 4px;
@@ -3110,6 +3482,19 @@ button:disabled {
   .rs-minimap-frame {
     width: 96px;
     height: 96px;
+  }
+
+  .rs-minimap-recenter {
+    left: calc(100% + 4px);
+    top: auto;
+    bottom: 0;
+    width: 20px;
+    height: 20px;
+  }
+
+  .rs-shop-rail {
+    width: 100%;
+    gap: 4px;
   }
 
   .rs-quickbuy-name {
@@ -3123,7 +3508,7 @@ button:disabled {
   .rs-hud-top-right {
     top: 52px;
     right: 6px;
-    max-width: calc(100vw - 114px);
+    max-width: calc(100vw - 126px);
   }
 
   .rs-topright-bar {
@@ -3151,65 +3536,65 @@ button:disabled {
     max-width: 210px;
   }
 
-  /* Bottom-left joystick fits x: [6..144] */
+  /* Bottom-left joystick sits cleanly above bottom-anchored status bar (never covers center hero) */
   .rs-hud-bottom-left {
     left: 6px;
-    bottom: 10px;
-    width: 138px;
-    height: 138px;
+    bottom: 62px;
+    width: 116px;
+    height: 116px;
   }
 
   .rs-joystick-base {
-    left: 10px;
-    bottom: 10px;
-    width: 112px;
-    height: 112px;
+    left: 4px;
+    bottom: 4px;
+    width: 108px;
+    height: 108px;
   }
 
   .rs-joystick-knob {
-    width: 48px;
-    height: 48px;
+    width: 44px;
+    height: 44px;
   }
 
-  /* Bottom-right skill wheel fits x: [184..384] */
+  /* Bottom-right skill wheel sits cleanly above bottom-anchored status bar */
   .rs-hud-bottom-right {
     right: 6px;
-    bottom: 10px;
+    bottom: 62px;
   }
 
-  /* Relocate utility & active item rows side-by-side cleanly above combat pad on narrow portrait */
+  /* Relocate utility & active item rows cleanly above right skill wheel without crossing center */
   .rs-utility-arc {
     right: 4px;
-    bottom: 266px;
-    gap: 5px;
+    bottom: 248px;
+    gap: 4px;
   }
 
   .rs-active-items-arc {
-    right: 234px;
-    bottom: 266px;
-    gap: 5px;
+    right: 212px;
+    bottom: 248px;
+    gap: 4px;
   }
 
-  /* Compact status bar floats cleanly above bottom controls with clear central battlefield */
+  /* Status bar anchored flush to the bottom edge so the center battlefield & hero stay 100% clear */
   .rs-hud-bottom-center {
     left: 6px;
     right: 6px;
-    bottom: 244px;
+    bottom: 6px;
     transform: none;
     max-width: none;
-    align-items: flex-start;
+    align-items: stretch;
   }
 
   .rs-status-bar {
     width: 100%;
-    padding: 5px 7px;
+    padding: 4px 7px;
     gap: 6px;
   }
 
   .rs-status-portrait-wrap,
   .rs-status-portrait {
-    width: 38px;
-    height: 38px;
+    width: 36px;
+    height: 36px;
   }
 
   .rs-status-bars {
@@ -3219,12 +3604,17 @@ button:disabled {
   }
 
   .rs-status-items {
-    grid-template-columns: repeat(3, 18px);
+    grid-template-columns: repeat(6, 17px);
+    gap: 2px;
   }
 
   .rs-mini-item {
-    width: 18px;
-    height: 18px;
+    width: 17px;
+    height: 17px;
+  }
+
+  .rs-status-chips {
+    max-width: 120px;
   }
 
   /* Overlays fit 390px cleanly */
