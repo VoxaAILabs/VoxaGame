@@ -171,14 +171,21 @@ export async function runDesktopAgentTurn(
 
   try {
     let configuredProviders: string[] = [];
+    let unreadableSecretProviders: string[] = [];
     let credentialsUnreadable = false;
     try {
       configuredProviders = await host.listAiCredentialIds();
+      unreadableSecretProviders = await host.listUnreadableAiCredentialIds?.().catch(() => []) ?? [];
     } catch {
       credentialsUnreadable = true;
       configuredProviders = [];
     }
-    const mediaCaps = resolveMediaCapabilitiesStatus({ settings, configuredProviders, credentialsUnreadable });
+    const mediaCaps = resolveMediaCapabilitiesStatus({
+      settings,
+      configuredProviders,
+      unreadableSecretProviders,
+      credentialsUnreadable,
+    });
     const sfxIntent = resolveAudioIntentPolicy({
       capability: "sfx",
       settings,

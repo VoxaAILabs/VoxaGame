@@ -48,6 +48,7 @@ export function getEffectiveMediaCapabilitiesFrom(
     localState.codexStatus,
     localState.claudeStatus,
     localState.antigravityStatus,
+    localState.unreadableSecretProviders,
   );
 }
 

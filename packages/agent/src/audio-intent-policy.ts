@@ -838,7 +838,7 @@ export function isIntendedEnabledExternalAudioProvider(
 ): boolean {
   if (!isExternalAudioProviderForCapability(provider, capability)) return false;
   if (!provider.enabled) return false;
-  if (provider.connected) return true;
+  if (provider.connected || provider.secretUnreadable) return true;
   if (provider.kind === "custom") return true;
   const override = settings.providers?.[provider.id];
   if (override !== undefined && override.enabled !== false) return true;
@@ -916,7 +916,7 @@ export function summarizeIntendedExternalAudioProvider(params: {
       providerId: broken.id,
       providerName: broken.displayName,
       usable: false,
-      reasonCode: credentialsUnreadable ? "secret_store_unreadable" : "credentials_missing",
+      reasonCode: credentialsUnreadable || broken.secretUnreadable ? "secret_store_unreadable" : "credentials_missing",
     };
   }
 
@@ -1468,7 +1468,7 @@ function resolveSpecificExternalProvider(params: {
   if (!provider.enabled) {
     return block("provider_disabled");
   }
-  if (credentialsUnreadable && provider.requiresSecret) {
+  if ((credentialsUnreadable || provider.secretUnreadable) && provider.requiresSecret) {
     return block("secret_store_unreadable");
   }
   if (!provider.connected) {
@@ -1715,7 +1715,7 @@ export function resolveAudioIntentPolicy(params: ResolveAudioIntentParams): Audi
   // 3c. If an intended, enabled external provider is configured but unusable, STOP (never fall back to procedural!).
   const brokenIntended = findBrokenIntendedExternalAudioProvider(settings, capabilities.providers, capability);
   if (brokenIntended) {
-    const reasonCode: AudioIntentReasonCode = credentialsUnreadable
+    const reasonCode: AudioIntentReasonCode = credentialsUnreadable || brokenIntended.secretUnreadable
       ? "secret_store_unreadable"
       : "credentials_missing";
     return {

@@ -84,6 +84,17 @@ if (process.platform === "win32") {
 // Allow isolated userData dir for automated smoke/packaged verification runs.
 // In packaged mode without an explicit override, preserve the existing "Press Make"
 // userData directory so Stage-1 branding stays compatible with local projects and settings.
+//
+// macOS Keychain stability invariants (DO NOT CHANGE across releases):
+// - `CFBundleName` MUST remain "VoxaGame" (`electron-builder.yml` `productName` and staged `package.json`),
+//   because Electron `safeStorage` (Chromium OSCrypt) stores the encryption master key under the
+//   Keychain service "<CFBundleName> Safe Storage" ("VoxaGame Safe Storage").
+// - `CFBundleIdentifier` MUST remain "com.pressmake.desktop" (`electron-builder.yml` `appId`),
+//   because the macOS Keychain ACL and codesign Designated Requirement bind access to
+//   `identifier "com.pressmake.desktop"` plus the Apple Developer Team ID.
+// - Never override `app.setName(...)` away from "VoxaGame" in packaged macOS builds.
+//   Changing either invariant silently invalidates existing `credentials.enc.json` and
+//   `cloud-session.enc.json` ciphertexts; `apps/desktop/scripts/verify-mac-app.mjs` locks both at release time.
 if (process.env.PRESSMAKE_USER_DATA_DIR) {
   app.setPath("userData", path.resolve(process.env.PRESSMAKE_USER_DATA_DIR));
 } else if (app.isPackaged) {

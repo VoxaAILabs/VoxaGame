@@ -55,6 +55,21 @@ export type ProviderCapabilityFilter = "all" | "llm" | "image" | "video" | "mode
 
 export type MediaDefaultCapabilityKey = "image" | "video" | "model3d" | "speech" | "sfx" | "music";
 
+export function formatUnreadableSecretBadgeLabel(): string {
+  return tr("需重新保存 Key", "Re-enter Key");
+}
+
+export function formatUnreadableSecretShortStatus(): string {
+  return tr("需重新保存", "Needs Re-save");
+}
+
+export function formatUnreadableSecretHint(): string {
+  return tr(
+    "此前保存的 API Key 无法由当前系统钥匙串解密（常见于应用更名、签名变更或系统恢复），请重新粘贴并保存一次。",
+    "Your previously saved API key can no longer be decrypted by the OS keychain (e.g. after an app rename, signing change, or OS restore). Paste and save your API key once to reconnect.",
+  );
+}
+
 export function resolveByokProfileForPreset(
   settings: AiSettings,
   presets: readonly ByokPresetDefinition[],
@@ -860,9 +875,14 @@ export function buildFallbackMediaCapabilities(
   codexStatus?: CodexDiscoveryStatus | null,
   claudeStatus?: ClaudeCodeDiscoveryStatus | null,
   antigravityStatus?: AcpDiscoveryStatus | null,
+  unreadableSecretProviders?: readonly string[],
 ): MediaCapabilitiesStatus {
   const settings = migrateDeprecatedBuiltinImageSettings(rawSettings).settings;
   const configuredSet = new Set(configuredProviders);
+  const unreadableSet = new Set<string>();
+  for (const id of unreadableSecretProviders ?? []) {
+    if (!configuredSet.has(id)) unreadableSet.add(id);
+  }
   const providers: ProviderCatalogEntry[] = [];
   const availableImage: CapabilityModelOption[] = [];
   const availableSpeech: CapabilityModelOption[] = [];
@@ -873,6 +893,7 @@ export function buildFallbackMediaCapabilities(
   for (const def of FALLBACK_BUILTIN_PROVIDERS) {
     const override = settings.providers?.[def.id];
     const hasSecret = configuredSet.has(def.id);
+    const secretUnreadable = !hasSecret && unreadableSet.has(def.id);
     let connected = false;
     let enabled = override?.enabled ?? true;
     let statusHint: string | undefined;
@@ -884,7 +905,9 @@ export function buildFallbackMediaCapabilities(
         ? tr("已存 Key", "Key saved")
         : loopbackOverride
           ? tr("本机免 Key 已连接", "Connected locally (no key)")
-          : tr("未配置 Key", "Key not configured");
+          : secretUnreadable
+            ? formatUnreadableSecretShortStatus()
+            : tr("未配置 Key", "Key not configured");
     } else if (def.id === "codex-cli") {
       const cliReady = Boolean(codexStatus?.found && codexStatus.compatible && codexStatus.signedIn);
       enabled = Boolean(settings.codex.enabled);
@@ -949,6 +972,7 @@ export function buildFallbackMediaCapabilities(
       connected,
       enabled,
       hasSecret,
+      ...(secretUnreadable ? { secretUnreadable: true } : {}),
       requiresSecret: def.requiresSecret,
       capabilities: [...def.capabilities],
       ...(baseUrl ? { baseUrl } : {}),
@@ -1047,6 +1071,7 @@ export function buildFallbackMediaCapabilities(
   for (const custom of settings.customProviders ?? []) {
     if (providers.some((provider) => provider.id === custom.id)) continue;
     const hasSecret = configuredSet.has(custom.id);
+    const secretUnreadable = !hasSecret && unreadableSet.has(custom.id);
     const keylessLoopback = isLoopbackBaseUrl(custom.baseUrl);
     const connected = hasSecret || keylessLoopback;
     const enabled = custom.enabled !== false;
@@ -1079,6 +1104,7 @@ export function buildFallbackMediaCapabilities(
       connected,
       enabled,
       hasSecret,
+      ...(secretUnreadable ? { secretUnreadable: true } : {}),
       requiresSecret: !keylessLoopback,
       capabilities: effectiveCapabilities,
       baseUrl: custom.baseUrl,
@@ -1099,7 +1125,9 @@ export function buildFallbackMediaCapabilities(
         ? tr("已存 Key", "Key saved")
         : keylessLoopback
           ? tr("本机免 Key", "Local (no key)")
-          : tr("未配置 Key", "Key not configured"),
+          : secretUnreadable
+            ? formatUnreadableSecretShortStatus()
+            : tr("未配置 Key", "Key not configured"),
     });
 
     if (connected && enabled && effectiveCapabilities.includes("image") && imageProtocol) {
@@ -1227,6 +1255,7 @@ export function buildFallbackMediaCapabilities(
 
   return {
     providers,
+    unreadableSecretProviders: [...unreadableSet].sort(),
     availableModels: {
       image: availableImage,
       video: [],

@@ -914,6 +914,7 @@ export function registerDesktopIpc(params: {
       ...workerStatus,
       encryptionAvailable: await params.secretStore.isEncryptionAvailable(),
       configuredProviders: await listAiCredentialIds(),
+      unreadableSecretProviders: await listUnreadableAiCredentialIds().catch(() => [] as string[]),
     };
   });
 
@@ -1516,6 +1517,11 @@ export function registerDesktopIpc(params: {
 
   const listAiCredentialIds = async () =>
     (await params.secretStore.listConfiguredProviders()).filter((id) => !isDeployCredentialId(id));
+
+  const listUnreadableAiCredentialIds = async () =>
+    typeof params.secretStore.listUnreadableProviders === "function"
+      ? (await params.secretStore.listUnreadableProviders()).filter((id) => !isDeployCredentialId(id))
+      : [];
 
   const listDeployCredentialIds = async () => {
     const ids = new Set(await params.secretStore.listConfiguredProviders());
@@ -2530,6 +2536,16 @@ export function registerDesktopIpc(params: {
       } catch {
         recordRedactionFailure("credential_list");
       }
+      if (typeof params.secretStore.listUnreadableProviders === "function") {
+        try {
+          const unreadableIds = await params.secretStore.listUnreadableProviders();
+          if (unreadableIds.some((id) => !(sharedCloudStore && id === CLOUD_SESSION_SECRET_KEY))) {
+            recordRedactionFailure("provider_secret");
+          }
+        } catch {
+          recordRedactionFailure("credential_list");
+        }
+      }
       for (const id of credentialIds) {
         if (sharedCloudStore && id === CLOUD_SESSION_SECRET_KEY) continue;
         try {
@@ -3530,14 +3546,20 @@ export function registerDesktopIpc(params: {
     const req = SetProviderSecretRequestSchema.parse(rawReq);
     await params.secretStore.setSecret(req.providerId, req.secret);
     params.aiRuntime?.invalidateByokModelCache(req.providerId);
-    return { configuredProviders: await listAiCredentialIds() };
+    return {
+      configuredProviders: await listAiCredentialIds(),
+      unreadableSecretProviders: await listUnreadableAiCredentialIds().catch(() => [] as string[]),
+    };
   });
 
   handle(IPC_CHANNELS.deleteProviderSecret, async (_ev, rawReq) => {
     const req = DeleteProviderSecretRequestSchema.parse(rawReq);
     await params.secretStore.deleteSecret(req.providerId);
     params.aiRuntime?.invalidateByokModelCache(req.providerId);
-    return { configuredProviders: await listAiCredentialIds() };
+    return {
+      configuredProviders: await listAiCredentialIds(),
+      unreadableSecretProviders: await listUnreadableAiCredentialIds().catch(() => [] as string[]),
+    };
   });
 
   handle(IPC_CHANNELS.getAiSettings, () => {

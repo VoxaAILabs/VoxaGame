@@ -7,7 +7,14 @@ import type { BrowserWindow } from "electron";
 import { CodexCodingSession, type CodexCodingSessionOptions, type MediaJobReadyNotice } from "@pressmake/agent";
 import { encodePngRgba, extractChatHistoryFromSnapshot, generateProceduralGlbBuffer, optimizeGlbZeroBlender } from "@pressmake/core";
 import type { CodingRunRequest, RuntimeEvent } from "@pressmake/protocol";
-import { CloudflarePagesDeployAdapter, DEFAULT_CLOUDFLARE_API_BASE, InMemorySecretStore, extractZipEntries } from "@pressmake/studio-host/main";
+import {
+  CloudflarePagesDeployAdapter,
+  DEFAULT_CLOUDFLARE_API_BASE,
+  EncryptedFileSecretStore,
+  InMemorySecretStore,
+  extractZipEntries,
+  type SecretCipherBackend,
+} from "@pressmake/studio-host/main";
 import { StudioHost, renameInactiveProjectAtDirOp, type RenameInactiveProjectRequest } from "@pressmake/studio-host";
 import { expect, it, vi } from "vitest";
 import { IPC_CHANNELS, WORKBENCH_ORIGIN } from "../shared/ipc-contract.js";
@@ -3957,5 +3964,100 @@ it.each([false, true])("sets the Windows titlebar theme only when the overlay is
   } finally {
     controller.dispose();
     if (platformDescriptor) Object.defineProperty(process, "platform", platformDescriptor);
+  }
+});
+
+it("excludes undecryptable Keychain entries from configured providers, surfaces unreadable status via IPC, and recovers on re-save", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "pm-ipc-unreadable-creds-"));
+  const secretsPath = path.join(root, "credentials.enc.json");
+  const settingsPath = path.join(root, "ai-settings.json");
+
+  const makeCipher = (prefix: string): SecretCipherBackend => ({
+    isAvailable: () => true,
+    encryptString: async (p) => Buffer.from(`${prefix}:${Buffer.from(p, "utf8").toString("base64")}`, "utf8"),
+    decryptString: async (c) => {
+      const raw = c.toString("utf8");
+      if (!raw.startsWith(`${prefix}:`)) {
+        throw new Error("Error while decrypting the ciphertext provided to safeStorage.decryptString");
+      }
+      return Buffer.from(raw.slice(prefix.length + 1), "base64").toString("utf8");
+    },
+  });
+
+  const legacyStore = new EncryptedFileSecretStore(secretsPath, makeCipher("PRESS_MAKE_OLD"));
+  await legacyStore.setSecret("openai", "sk-old-unreadable-key");
+
+  const currentStore = new EncryptedFileSecretStore(secretsPath, makeCipher("VOXAGAME_NEW"));
+  await currentStore.setSecret("google", "AIza-readable-google-key");
+
+  const aiRuntime = new DesktopAiRuntime(currentStore, { settingsFilePath: settingsPath });
+  const frame = { url: WORKBENCH_ORIGIN + "/index.html" };
+  const sender = { mainFrame: frame, isDestroyed: () => false, send: vi.fn() };
+  const invoke = (channel: string, ...args: unknown[]) =>
+    handlers.get(channel)!({ sender, senderFrame: frame }, ...args);
+
+  const controller = registerDesktopIpc({
+    mainWindow: { isDestroyed: () => false, webContents: sender } as unknown as BrowserWindow,
+    worker: {
+      call: vi.fn(async () => ({ workspaceOpen: false })),
+      onEvent: () => () => {},
+    } as unknown as StudioWorkerBridge,
+    secretStore: currentStore,
+    aiRuntime,
+    managedProjectsRoot: root,
+    isPackaged: true,
+  });
+
+  try {
+    await expect(invoke(IPC_CHANNELS.listConfiguredProviders)).resolves.toEqual(["google"]);
+    await expect(invoke(IPC_CHANNELS.getHostStatus)).resolves.toMatchObject({
+      configuredProviders: ["google"],
+      unreadableSecretProviders: ["openai"],
+    });
+
+    const caps = (await invoke(IPC_CHANNELS.getMediaCapabilities)) as {
+      unreadableSecretProviders: string[];
+      providers: Array<{ id: string; connected: boolean; hasSecret: boolean; secretUnreadable?: boolean }>;
+    };
+    expect(caps.unreadableSecretProviders).toEqual(["openai"]);
+    expect(caps.providers.find((p) => p.id === "openai")).toMatchObject({
+      connected: false,
+      hasSecret: false,
+      secretUnreadable: true,
+    });
+    expect(caps.providers.find((p) => p.id === "google")).toMatchObject({
+      connected: true,
+      hasSecret: true,
+    });
+
+    const testRes = (await invoke(IPC_CHANNELS.testByokConnection, {
+      presetId: "openai",
+      providerId: "openai",
+      modelId: "gpt-4.1",
+    })) as { ok: boolean; errorMessage?: string };
+    expect(testRes.ok).toBe(false);
+    expect(testRes.errorMessage).toContain("Keychain");
+    expect(testRes.errorMessage).not.toContain("safeStorage.decryptString");
+
+    await expect(
+      invoke(IPC_CHANNELS.setProviderSecret, { providerId: "openai", secret: "sk-new-openai-key" }),
+    ).resolves.toEqual({
+      configuredProviders: ["google", "openai"],
+      unreadableSecretProviders: [],
+    });
+
+    const recoveredCaps = (await invoke(IPC_CHANNELS.getMediaCapabilities)) as {
+      unreadableSecretProviders: string[];
+      providers: Array<{ id: string; connected: boolean; hasSecret: boolean; secretUnreadable?: boolean }>;
+    };
+    expect(recoveredCaps.unreadableSecretProviders).toEqual([]);
+    expect(recoveredCaps.providers.find((p) => p.id === "openai")).toMatchObject({
+      connected: true,
+      hasSecret: true,
+    });
+  } finally {
+    await aiRuntime.disposeAll();
+    controller.dispose();
+    await rm(root, { recursive: true, force: true });
   }
 });

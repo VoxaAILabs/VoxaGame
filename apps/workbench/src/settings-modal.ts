@@ -82,6 +82,7 @@ export function createSettingsModal(context: SettingsModalContext) {
     modelSwitcherOpen: false,
     modelSwitcherSearch: "",
     configuredProviders: [] as string[],
+    unreadableSecretProviders: [] as string[],
     codexStatus: null as CodexDiscoveryStatus | null,
     claudeStatus: null as ClaudeCodeDiscoveryStatus | null,
     claudeProbeSequence: 0,
@@ -402,6 +403,7 @@ export function createSettingsModal(context: SettingsModalContext) {
     }
     try {
       settingsState.mediaCaps = await desktop.getMediaCapabilities();
+      localState.unreadableSecretProviders = settingsState.mediaCaps?.unreadableSecretProviders ?? [];
     } catch {
       settingsState.mediaCaps = null;
     }
@@ -1005,6 +1007,9 @@ export function createSettingsModal(context: SettingsModalContext) {
       try {
         const res = await desktop.deleteProviderSecret({ providerId });
         localState.configuredProviders = res.configuredProviders;
+        localState.unreadableSecretProviders =
+          res.unreadableSecretProviders ??
+          (localState.unreadableSecretProviders ?? []).filter((id) => id !== providerId);
         localState.byokModelsByPreset.delete(dom.selByokPreset.value as ByokPresetId);
         byokForm.renderByokPresetFields(dom.selByokPreset.value as ByokPresetId, true);
         void byokForm.loadByokModelsForPreset(dom.selByokPreset.value as ByokPresetId, { forceRefresh: true });

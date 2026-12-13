@@ -6,7 +6,16 @@ import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 
 const run = promisify(execFile);
-const appId = "com.pressmake.desktop";
+// macOS Keychain stability invariants (DO NOT CHANGE across releases):
+// - Electron `safeStorage` (Chromium OSCrypt) derives the Keychain service name from
+//   `CFBundleName` -> "VoxaGame Safe Storage".
+// - The Keychain ACL / codesign Designated Requirement binds access to `CFBundleIdentifier`
+//   (`identifier "com.pressmake.desktop"`) and our Apple Developer Team ID.
+// Changing either field silently invalidates all existing users' saved credentials.
+export const EXPECTED_MAC_BUNDLE_IDENTIFIER = "com.pressmake.desktop";
+export const EXPECTED_MAC_BUNDLE_NAME = "VoxaGame";
+const appId = EXPECTED_MAC_BUNDLE_IDENTIFIER;
+const expectedBundleName = EXPECTED_MAC_BUNDLE_NAME;
 const developerIdIntermediate = "1.2.840.113635.100.6.2.6";
 const developerIdApplication = "1.2.840.113635.100.6.1.13";
 const teamIdPattern = /^[A-Z0-9]{10}$/;
@@ -67,6 +76,14 @@ export async function verifyMacApp(appPath, expectedTeam) {
     if (stdout.trim() !== appId) throw new Error("Bundle identifier mismatch");
   } catch {
     throw new Error("Expected the com.pressmake.desktop macOS app bundle");
+  }
+  try {
+    const { stdout } = await run("/usr/bin/plutil", ["-extract", "CFBundleName", "raw", "-o", "-", plistPath]);
+    if (stdout.trim() !== expectedBundleName) throw new Error("Bundle name mismatch");
+  } catch {
+    throw new Error(
+      `Expected CFBundleName to be "${expectedBundleName}" (required for macOS Keychain "${expectedBundleName} Safe Storage" stability)`,
+    );
   }
 
   try {
