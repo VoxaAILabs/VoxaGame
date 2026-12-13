@@ -697,9 +697,17 @@ await mkdir(engineLibsStageDir, { recursive: true });
 await stagePhaserPackage(path.join(phaserPkgDir, "node_modules", "phaser"), path.join(engineLibsStageDir, "phaser"));
 await stageThreePackage(path.join(threePkgDir, "node_modules", "three"), path.join(engineLibsStageDir, "three"));
 
-// The bundled Phaser adapter locates this game import at ../dist/ relative to either worker entry.
-const combatFeelPath = path.join("dist", "combat-feel-2d.js");
-await stageRegularFile(path.join(phaserPkgDir, combatFeelPath), path.join(extraRuntimeDir, combatFeelPath), repoRoot);
+// The bundled Phaser adapter resolves its allowed game imports from ../dist/.
+// Mirror the package's game-facing subpath exports there. The root export is the adapter itself.
+const phaserEngineManifest = JSON.parse(await readFile(path.join(phaserPkgDir, "package.json"), "utf8"));
+for (const [subpath, conditions] of Object.entries(phaserEngineManifest.exports)) {
+  if (subpath === ".") continue;
+  const target = conditions?.import;
+  if (typeof target !== "string" || !/^\.\/dist\/[\w-]+\.js$/.test(target)) {
+    throw new Error(`Unexpected @pressmake/engine-phaser-2d runtime export target: ${subpath} → ${target}`);
+  }
+  await stageRegularFile(path.join(phaserPkgDir, target), path.join(extraRuntimeDir, target), repoRoot);
+}
 
 const gameSdkDir = path.join(repoRoot, "packages", "game-sdk");
 const gameSdkDistDir = path.join(gameSdkDir, "dist");
