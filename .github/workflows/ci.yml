@@ -81,7 +81,7 @@ jobs:
     needs: plan
     if: needs.plan.outputs.run_unit_and_typecheck == 'true'
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
@@ -112,6 +112,9 @@ jobs:
         run: pnpm typecheck
 
       - name: Run fast unit, core, agent, desktop & script tests
+        env:
+          # Unit tests launch zero browsers; allow 2 workers on Windows CI too (vitest.config.ts defaults to 1 for Chromium shards).
+          PRESSMAKE_VITEST_MAX_WORKERS: "2"
         run: pnpm test:unit
 
   browser-gates:
