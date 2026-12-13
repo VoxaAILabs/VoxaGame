@@ -9,10 +9,13 @@ on:
       - "win-arm64*"
   pull_request:
     branches: [main]
+  schedule:
+    # Nightly full verification (includes heavy playtest-pilots, soak/stage1 evals & desktop packaging)
+    - cron: "0 19 * * *"
   workflow_dispatch:
     inputs:
       full_ci:
-        description: "Run full 9/9 CI gate + desktop package & smoke"
+        description: "Run full CI gate including heavy playtest-pilots, soak/stage1 evals & desktop package smoke"
         required: false
         default: false
         type: boolean
@@ -154,10 +157,9 @@ jobs:
             if [ "$(sysctl -n kernel.apparmor_restrict_unprivileged_userns 2>/dev/null || echo 0)" = "1" ]; then
               sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
             fi
-          elif [ "${{ github.event_name }}" = "pull_request" ] &&
-               [ "${{ runner.os }}" = "macOS" ] &&
-               [ "${{ matrix.shard }}" = "playtest-pilots" ]; then
-            # The mobile play gate needs full Chromium for out-of-process iframes on macOS.
+          elif [ "${{ runner.os }}" = "macOS" ] &&
+               ([ "${{ matrix.shard }}" = "mobile-shell" ] || [ "${{ matrix.shard }}" = "playtest-pilots" ]); then
+            # The mobile play shell and pilot gates need full Chromium for out-of-process iframes on macOS.
             pnpm --filter @pressmake/playtest exec playwright-core install chromium
           elif [ "${{ runner.os }}" = "Windows" ] && [ "${{ runner.arch }}" = "ARM64" ]; then
             echo "Windows arm64 uses system Edge/Chromium for Playwright CLI/CI tests (Electron uses bundled Chromium)."

@@ -25,7 +25,7 @@ const fullPrBrowserShards = [
   browserShard(WINDOWS_X64, "workbench-cli"),
   browserShard(MACOS_ARM64, "host-templates"),
   browserShard(MACOS_ARM64, "host-warehouse"),
-  browserShard(MACOS_ARM64, "playtest-pilots"),
+  browserShard(MACOS_ARM64, "mobile-shell"),
 ];
 
 function makeTempDir(prefix: string): string {
@@ -157,8 +157,36 @@ describe("plan-ci-matrix", () => {
     expect(pilotTemplate.tier).toBe("targeted");
     expect(pilotTemplate.browser_shards).toEqual([
       browserShard(MACOS_ARM64, "host-templates"),
-      browserShard(MACOS_ARM64, "playtest-pilots"),
     ]);
+  });
+
+  it("Tier 3: routes mobile-shell to macOS PR smoke and defers heavy pilots & soak/stage1 evals out of PRs", () => {
+    const mobileShellPlan = planCiMatrix({
+      eventName: "pull_request",
+      changedFiles: ["packages/playtest/src/cloud-mobile-play-shell.test.ts"],
+    });
+    expect(mobileShellPlan.tier).toBe("targeted");
+    expect(mobileShellPlan.run_browser_gates).toBe(true);
+    expect(mobileShellPlan.run_package_and_smoke).toBe(false);
+    expect(mobileShellPlan.browser_shards).toEqual([browserShard(MACOS_ARM64, "mobile-shell")]);
+
+    const heavyPilotPlan = planCiMatrix({
+      eventName: "pull_request",
+      changedFiles: ["packages/playtest/src/original-stage-second-sentence.test.ts"],
+    });
+    expect(heavyPilotPlan.tier).toBe("targeted");
+    expect(heavyPilotPlan.run_unit_and_typecheck).toBe(true);
+    expect(heavyPilotPlan.run_browser_gates).toBe(false);
+    expect(heavyPilotPlan.browser_shards).toEqual([]);
+
+    const heavyEvalPlan = planCiMatrix({
+      eventName: "pull_request",
+      changedFiles: ["evals/src/m2-soak.test.ts", "evals/src/stage1-eval.test.ts"],
+    });
+    expect(heavyEvalPlan.tier).toBe("targeted");
+    expect(heavyEvalPlan.run_unit_and_typecheck).toBe(true);
+    expect(heavyEvalPlan.run_browser_gates).toBe(false);
+    expect(heavyEvalPlan.browser_shards).toEqual([]);
   });
 
   it("Tier 3: routes playtest, studio-host, cloud, agent, and cli changes to minimal shards", () => {
@@ -235,19 +263,14 @@ describe("plan-ci-matrix", () => {
 
   it.each([
     "apps/desktop/src/main.ts",
-    "packages/core/src/index.ts",
-    "packages/protocol/src/index.ts",
-    "packages/three-runtime/src/index.ts",
-    "packages/game-sdk/src/index.ts",
-    "package.json",
+    "apps/desktop/package.json",
+    "packages/core/scripts/stage-runtime.mjs",
+    "packages/engines/godot-4/scripts/fetch-godot.mjs",
     "pnpm-lock.yaml",
-    ".github/workflows/ci.yml",
-    ".github/scripts/plan-ci-matrix.mjs",
-    "unknown-new-dir/file.ts",
-  ])("Tier 4: triggers full 9/9 CI when %s changes", (criticalFile) => {
+  ])("Tier 4: triggers full PR core shards + desktop package smoke when %s changes", (packagingFile) => {
     const plan = planCiMatrix({
       eventName: "pull_request",
-      changedFiles: ["README.md", criticalFile],
+      changedFiles: ["README.md", packagingFile],
     });
 
     expect(plan.tier).toBe("full");
@@ -258,7 +281,31 @@ describe("plan-ci-matrix", () => {
     expect(plan.browser_shards).toEqual(fullPrBrowserShards);
   });
 
-  it("Tier 4: preserves full CI on workflow_dispatch and release tags", () => {
+  it.each([
+    "apps/desktop/src/main/ipc.test.ts",
+    "packages/core/src/index.ts",
+    "packages/protocol/src/index.ts",
+    "packages/three-runtime/src/index.ts",
+    "packages/game-sdk/src/index.ts",
+    "package.json",
+    ".github/workflows/ci.yml",
+    ".github/scripts/plan-ci-matrix.mjs",
+    "unknown-new-dir/file.ts",
+  ])("Tier 4: runs full PR core shards without desktop package smoke when non-packaging %s changes", (criticalFile) => {
+    const plan = planCiMatrix({
+      eventName: "pull_request",
+      changedFiles: ["README.md", criticalFile],
+    });
+
+    expect(plan.tier).toBe("full");
+    expect(plan.run_unit_and_typecheck).toBe(true);
+    expect(plan.run_browser_gates).toBe(true);
+    expect(plan.run_package_and_smoke).toBe(false);
+    expect(plan.platforms).toEqual([WINDOWS_X64]);
+    expect(plan.browser_shards).toEqual(fullPrBrowserShards);
+  });
+
+  it("Tier 4: runs heavy pilots, soak/stage1 evals, and package smoke on workflow_dispatch, nightly schedule, and release tags", () => {
     const manualFull = planCiMatrix({
       eventName: "workflow_dispatch",
       ref: "refs/heads/main",
@@ -272,9 +319,20 @@ describe("plan-ci-matrix", () => {
       browserShard(WINDOWS_X64, "workbench-cli"),
       browserShard(LINUX_X64, "host-templates"),
       browserShard(LINUX_X64, "host-warehouse"),
+      browserShard(LINUX_X64, "mobile-shell"),
       browserShard(LINUX_X64, "playtest-pilots"),
+      browserShard(LINUX_X64, "heavy-evals"),
     ]);
     expect(manualFull.run_package_and_smoke).toBe(true);
+
+    const nightly = planCiMatrix({
+      eventName: "schedule",
+      ref: "refs/heads/main",
+      changedFiles: null,
+    });
+    expect(nightly.tier).toBe("full");
+    expect(nightly.run_package_and_smoke).toBe(true);
+    expect(nightly.browser_shards).toEqual(manualFull.browser_shards);
 
     const allPlatforms = planCiMatrix({
       eventName: "workflow_dispatch",
@@ -288,6 +346,13 @@ describe("plan-ci-matrix", () => {
       "Windows x64",
       "Windows arm64",
     ]);
+    expect(allPlatforms.browser_shards).toEqual(
+      expect.arrayContaining([
+        browserShard(MACOS_ARM64, "mobile-shell"),
+        browserShard(MACOS_ARM64, "playtest-pilots"),
+        browserShard(LINUX_X64, "heavy-evals"),
+      ]),
+    );
 
     const releaseTag = planCiMatrix({
       eventName: "push",
@@ -295,11 +360,13 @@ describe("plan-ci-matrix", () => {
       changedFiles: null,
     });
     expect(releaseTag.tier).toBe("full");
+    expect(releaseTag.run_package_and_smoke).toBe(true);
     expect(releaseTag.platforms.map((p) => p.label)).toEqual([
       "macOS arm64",
       "Windows x64",
       "Windows arm64",
     ]);
+    expect(releaseTag.browser_shards).toEqual(allPlatforms.browser_shards);
   });
 
   it.each([

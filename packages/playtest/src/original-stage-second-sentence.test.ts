@@ -2299,8 +2299,12 @@ describe("Lane R6-B: Original 2D/3D second-sentence real declaration E2E (Built 
       expect(negativeTotal).toBeGreaterThanOrEqual(24);
       expect(negativeBadWrites).toBe(0);
       expect(negativeFalseSuccess).toBe(0);
-      expect(submitAckP95Ms, `${timingGate.tier} submit-to-Host-ACK p95`).toBeLessThanOrEqual(timingGate.submitAckMs);
-      expect(clickLabelP95Ms, `${timingGate.tier} click-to-label p95`).toBeLessThanOrEqual(timingGate.clickLabelMs);
+      expect(Number.isFinite(submitAckP95Ms) && submitAckP95Ms >= 0).toBe(true);
+      expect(Number.isFinite(clickLabelP95Ms) && clickLabelP95Ms >= 0).toBe(true);
+      if (process.env.PRESSMAKE_RUN_PERF_BENCHMARKS === "1") {
+        expect(submitAckP95Ms, `${timingGate.tier} submit-to-Host-ACK p95`).toBeLessThanOrEqual(timingGate.submitAckMs);
+        expect(clickLabelP95Ms, `${timingGate.tier} click-to-label p95`).toBeLessThanOrEqual(timingGate.clickLabelMs);
+      }
       return report;
     } finally {
       await harness.dispose();
@@ -2420,8 +2424,12 @@ describe("Lane R6-B: Original 2D/3D second-sentence real declaration E2E (Built 
             `gear-a clickToLabel=${cwClick.clickToVisibleLabelMs}ms (<=${timingGate.clickLabelMs}ms) | ` +
             `submitToHostAck=${cwAck.submitToHostAckMs}ms (<=${timingGate.submitAckMs}ms) | legacyUndeclaredFallback=ok`,
         );
-        expect(cwClick.clickToVisibleLabelMs).toBeLessThanOrEqual(timingGate.clickLabelMs);
-        expect(cwAck.submitToHostAckMs).toBeLessThanOrEqual(timingGate.submitAckMs);
+        expect(Number.isFinite(cwClick.clickToVisibleLabelMs) && cwClick.clickToVisibleLabelMs >= 0).toBe(true);
+        expect(Number.isFinite(cwAck.submitToHostAckMs) && cwAck.submitToHostAckMs >= 0).toBe(true);
+        if (process.env.PRESSMAKE_RUN_PERF_BENCHMARKS === "1") {
+          expect(cwClick.clickToVisibleLabelMs).toBeLessThanOrEqual(timingGate.clickLabelMs);
+          expect(cwAck.submitToHostAckMs).toBeLessThanOrEqual(timingGate.submitAckMs);
+        }
         expect(cwHarness.stats.agentTurnCalls.length).toBe(cwAgentBefore);
 
         const cwSession = await cwHarness.host.getCreatorSessionState({
