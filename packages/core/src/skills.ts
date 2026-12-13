@@ -933,6 +933,7 @@ function scopeBundledMediaExamples(skill: LoadedSkillEntry, { blocked }: ReturnT
       .replace(/Queue `pressmake_asset` \(`action: "generate_3d_model"`.+?run `inspect_glb`/g, "For permitted models, run `inspect_glb`")
       .replace(/^- (?:For AI humanoids |`pressmake_asset` )\(`generate_3d_model`.*$/gm, "")
       .replace(/: generate with `assetProfile: "articulated-vehicle"`.+?; process with/g, ": process with")
+      .replace(/Generate (?:separately )?via two `generate_3d_model` calls:[^.]+\./g, "Keep the open-cockpit vehicle and seated driver meshes cleanly separated and proportioned.")
       .replace(/^2\. \*\*Queue slow 3D\/image\/audio.+$/m,
         "2. Use permitted assets or procedural geometry and verify materials, scale and articulation.");
   }

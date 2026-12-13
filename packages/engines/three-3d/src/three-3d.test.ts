@@ -371,6 +371,14 @@ describe("@pressmake/engine-three-3d — Flagship 3D scaffold, constrained Three
         expect.objectContaining({ path: slot.adoptedPath, sha256Hex: slot.adoptedHash }),
       );
     }
+    const runespireHtml = await readFile(path.join(root, "runespire-out", "index.html"), "utf8");
+    const runespireMainJs = await readFile(path.join(root, "runespire-out", "assets", "main.js"), "utf8");
+    expect(runespireHtml).toContain("user-scalable=no");
+    expect(runespireHtml).toContain("maximum-scale=1.0");
+    expect(runespireHtml).toContain("pm-mobile-anti-zoom-style");
+    expect(runespireHtml).not.toContain("pm-lan-feedback-root");
+    expect(runespireMainJs).toContain("__PRESSMAKE_MOBILE_ANTI_ZOOM_GUARD__");
+    expect(runespireMainJs).toContain("gesturestart");
   });
 
   it("bundles @pressmake/three-runtime/vfx-presets through the sealed esbuild resolver and runs createVfxLabManager", async () => {

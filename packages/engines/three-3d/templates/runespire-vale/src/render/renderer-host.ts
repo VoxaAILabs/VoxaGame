@@ -64,6 +64,7 @@ interface PoseState {
 interface UnitActorRecord {
   readonly id: number;
   readonly kind: UnitEntity["kind"];
+  readonly variantKey: string;
   readonly isBoss: boolean;
   readonly rig: InstantiatedRig;
   readonly animState: RigAnimatorState;
@@ -362,14 +363,45 @@ export class RunespireRenderer implements IRendererHost {
     this.updateCameraTransform(cx, cz);
   }
 
+  private disposeActorRecord(rec: UnitActorRecord): void {
+    rec.rig.dispose();
+    if (rec.auraMesh) {
+      this.indicatorsVfx?.recycleShape("ring", rec.auraMesh);
+    }
+    if (rec.shieldMesh) {
+      this.indicatorsVfx?.recycleShape("orb", rec.shieldMesh);
+    }
+  }
+
+  public getRenderedHeroModels(): ReadonlyArray<{
+    readonly id: number;
+    readonly variantKey: string;
+    readonly rigName: string;
+  }> {
+    const out: Array<{ readonly id: number; readonly variantKey: string; readonly rigName: string }> = [];
+    for (const rec of this.unitActors.values()) {
+      if (rec.kind !== "hero") continue;
+      out.push({
+        id: rec.id,
+        variantKey: rec.variantKey,
+        rigName: rec.rig.root.name,
+      });
+    }
+    return out;
+  }
+
   public resetInterpolation(): void {
     this.lastSimTimeSec = -1;
     this.interpAccumSec = 0;
     this.indicatorsVfx?.clearActiveEffects();
     for (const rec of this.unitActors.values()) {
-      const p = rec.rig.root.position;
-      rec.presentation.reset({ x: p.x, y: p.y, z: p.z, yaw: rec.rig.root.rotation.y });
+      this.disposeActorRecord(rec);
     }
+    this.unitActors.clear();
+    for (const entry of this.runeNodes.values()) {
+      this.scene?.remove(entry.group);
+    }
+    this.runeNodes.clear();
     if (this.lastSnapshot) {
       this.arenaWorld?.resetFog(this.lastSnapshot);
     }
@@ -617,13 +649,20 @@ export class RunespireRenderer implements IRendererHost {
     const tSec = snapshot.timeSec || this.elapsedSec;
     for (let i = 0; i < snapshot.heroes.length; i++) {
       const h = snapshot.heroes[i]!;
+      const team: TeamId = h.team === "vermilion" ? "vermilion" : "azure";
+      const normalizedHeroIdx = ((h.heroIndex % HEROES.length) + HEROES.length) % HEROES.length;
+      const variantKey = `hero:${normalizedHeroIdx}:${team}`;
       let rec = this.unitActors.get(h.id);
       const gy = Math.max(0, this.topology.sampleGroundHeight(h.x, h.z));
+      if (rec && (rec.kind !== "hero" || rec.variantKey !== variantKey)) {
+        this.disposeActorRecord(rec);
+        this.unitActors.delete(h.id);
+        rec = undefined;
+      }
       if (!rec) {
-        const team: TeamId = h.team === "vermilion" ? "vermilion" : "azure";
-        const rig = this.modelLib.createHeroInstance(h.heroIndex, team, !this.softwareRenderer);
+        const rig = this.modelLib.createHeroInstance(normalizedHeroIdx, team, !this.softwareRenderer);
         this.scene.add(rig.root);
-        const heroDef = HEROES[((h.heroIndex % HEROES.length) + HEROES.length) % HEROES.length]!;
+        const heroDef = HEROES[normalizedHeroIdx]!;
         const auraMesh = this.indicatorsVfx.makeShape("ring", team === "vermilion" ? 0xf56950 : 0x73cee2);
         const shieldMesh = this.indicatorsVfx.makeShape("orb", heroDef.visual.glowHex);
         auraMesh.visible = false;
@@ -631,9 +670,10 @@ export class RunespireRenderer implements IRendererHost {
         rec = {
           id: h.id,
           kind: "hero",
+          variantKey,
           isBoss: false,
           rig,
-          animState: createRigAnimatorState("hero", h.heroIndex),
+          animState: createRigAnimatorState("hero", normalizedHeroIdx),
           presentation: createPosePresentation({ x: h.x, y: gy, z: h.z, yaw: h.yaw }),
           auraMesh,
           shieldMesh,
@@ -709,14 +749,21 @@ export class RunespireRenderer implements IRendererHost {
     for (let i = 0; i < minions.length; i++) {
       const m = minions[i]!;
       const gy = Math.max(0, this.topology.sampleGroundHeight(m.x, m.z));
+      const team: TeamId = m.team === "vermilion" ? "vermilion" : "azure";
+      const variantKey = `minion:${m.kind}:${team}`;
       let rec = this.unitActors.get(m.id);
+      if (rec && (rec.kind !== m.kind || rec.variantKey !== variantKey)) {
+        this.disposeActorRecord(rec);
+        this.unitActors.delete(m.id);
+        rec = undefined;
+      }
       if (!rec) {
-        const team: TeamId = m.team === "vermilion" ? "vermilion" : "azure";
         const rig = this.modelLib.createMinionInstance(m.kind, team, !this.softwareRenderer);
         this.scene.add(rig.root);
         rec = {
           id: m.id,
           kind: m.kind,
+          variantKey,
           isBoss: false,
           rig,
           animState: createRigAnimatorState(m.kind, 0),
@@ -766,13 +813,20 @@ export class RunespireRenderer implements IRendererHost {
     for (let i = 0; i < neutrals.length; i++) {
       const n = neutrals[i]!;
       const gy = Math.max(0, this.topology.sampleGroundHeight(n.x, n.z));
+      const variantKey = `beast:${n.neutralKind}`;
       let rec = this.unitActors.get(n.id);
+      if (rec && (rec.kind !== "beast" || rec.variantKey !== variantKey)) {
+        this.disposeActorRecord(rec);
+        this.unitActors.delete(n.id);
+        rec = undefined;
+      }
       if (!rec) {
         const rig = this.modelLib.createNeutralInstance(n.neutralKind, !this.softwareRenderer);
         this.scene.add(rig.root);
         rec = {
           id: n.id,
           kind: "beast",
+          variantKey,
           isBoss: n.isBoss,
           rig,
           animState: createRigAnimatorState("beast", n.neutralKind),
@@ -847,14 +901,21 @@ export class RunespireRenderer implements IRendererHost {
     for (let i = 0; i < snapshot.wards.length; i++) {
       const w = snapshot.wards[i]!;
       const gy = Math.max(0, this.topology.sampleGroundHeight(w.x, w.z));
+      const team: TeamId = w.team === "vermilion" ? "vermilion" : "azure";
+      const variantKey = `ward:${w.wardKind}:${team}`;
       let rec = this.unitActors.get(w.id);
+      if (rec && (rec.kind !== "ward" || rec.variantKey !== variantKey)) {
+        this.disposeActorRecord(rec);
+        this.unitActors.delete(w.id);
+        rec = undefined;
+      }
       if (!rec) {
-        const team: TeamId = w.team === "vermilion" ? "vermilion" : "azure";
         const rig = this.modelLib.createWardInstance(w.wardKind, team, !this.softwareRenderer);
         this.scene.add(rig.root);
         rec = {
           id: w.id,
           kind: "ward",
+          variantKey,
           isBoss: false,
           rig,
           animState: createRigAnimatorState("ward", w.wardKind === "ward_sentry" ? 1 : 0),
@@ -925,9 +986,7 @@ export class RunespireRenderer implements IRendererHost {
   private pruneStaleActors(): void {
     for (const [id, rec] of this.unitActors) {
       if (rec.lastSeenFrame !== this.frameCounter) {
-        rec.rig.dispose();
-        if (rec.auraMesh) rec.auraMesh.visible = false;
-        if (rec.shieldMesh) rec.shieldMesh.visible = false;
+        this.disposeActorRecord(rec);
         this.unitActors.delete(id);
       }
     }

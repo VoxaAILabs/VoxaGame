@@ -122,6 +122,11 @@ export interface PressMakeBridgeDeps {
   readonly clearInputs: () => void;
   readonly suspendAudio: () => void;
   readonly isCleanCoverActive: () => boolean;
+  readonly getRenderedHeroModels?: () => ReadonlyArray<{
+    readonly id: number;
+    readonly variantKey: string;
+    readonly rigName: string;
+  }>;
 }
 
 interface BridgeHandshakeMeta {
@@ -733,6 +738,9 @@ export function mountPressMakeBridge(deps: PressMakeBridgeDeps): () => void {
     },
     restoreCleanCover() {
       deps.restoreCleanCover();
+    },
+    getRenderedHeroModels() {
+      return deps.getRenderedHeroModels?.() ?? [];
     },
     getStats() {
       return {

@@ -33,7 +33,8 @@ Choose touch controls from the game's core verbs and orientation via `@pressmake
   - **BAN dual persistent gameplay pads in Portrait**.
   - Max concurrent visible gameplay buttons: **<= 2 in Portrait** (`<= 1` fighting), **<= 3 in Landscape** (`<= 2` split-gesture fighting), max **1** ephemeral analog stick.
   - Persistent gameplay chrome union area **<= 15%** of safe play view; portrait primary targets centered in `65–90%` lower safe band.
-  - Own pointers by `pointerId` + pointer capture, suppress tap after swipe/hold, buffer fast down+up pulses into the next fixed tick, scope `touch-action: none` to gameplay surfaces only, and clear all holds on `pointercancel`, lost capture, blur, visibility hide, restart, and rotation.
+  - Own pointers by `pointerId` + capture, suppress tap after swipe/hold, buffer fast pulses to next fixed tick, clear holds on cancel/blur/hide/restart/rotate.
+  - **Anti-Zoom & Zero Obstruction**: Keep `maximum-scale=1.0,user-scalable=no,viewport-fit=cover`, `touch-action:none` + `overscroll-behavior:none` + `-webkit-touch-callout:none` on stage/pads (`pan-y` in modals), block `gesture*`/pinch/dbl-tap zoom (`passive:false`), zero bottom floating pills.
   - Publish declared gesture regions and action IDs through `__PRESSMAKE_UI_LAYOUT__` / `window.__PRESSMAKE__.getUiLayout()`.
 
 ## 4. Two-Second Diegetic First-Action Hint

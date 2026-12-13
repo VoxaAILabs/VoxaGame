@@ -3,11 +3,13 @@ import { createServer, request as httpRequest, type IncomingMessage, type Server
 import { z } from "zod";
 import {
   DevicePerformanceTelemetryReportSchema,
+  MOBILE_ANTI_ZOOM_GUARD_JS,
   PlaytestFeedbackCategorySchema,
   ReplayMilestoneKindSchema,
   SafeNonNegativeIntSchema,
   TargetDeviceProfileIdSchema,
   canonicalJson,
+  hardenMobileViewportMeta,
   isValidSha256Hex,
   type BuiltArtifact,
   type FixedVersionSharePayload,
@@ -137,7 +139,7 @@ export const LanFeedbackClientSubmissionSchema = z
 export type LanFeedbackClientSubmission = z.infer<typeof LanFeedbackClientSubmissionSchema>;
 
 // ============================================================================
-// 3. Minimal Non-Blocking Mobile Feedback Overlay Script
+// 3. Mobile Anti-Zoom Guard & Headless LAN Playtest Feedback Bridge Script
 // ============================================================================
 
 function buildLanFeedbackOverlayScript(config: {
@@ -219,92 +221,8 @@ function buildLanFeedbackOverlayScript(config: {
     captureState: captureLiveState,
     submitFeedback,
   };
-
-  function mountOverlay() {
-    if (!document.body || document.getElementById("pm-lan-feedback-root")) return;
-    const root = document.createElement("div");
-    root.id = "pm-lan-feedback-root";
-    root.style.cssText = "position:fixed;right:12px;bottom:12px;z-index:2147483647;font-family:system-ui,-apple-system,sans-serif;pointer-events:none;";
-
-    const trigger = document.createElement("button");
-    trigger.type = "button";
-    trigger.setAttribute("data-pm-feedback-trigger", "true");
-    trigger.textContent = "Feedback";
-    trigger.style.cssText = "pointer-events:auto;min-width:44px;min-height:36px;padding:6px 12px;border-radius:999px;border:1px solid rgba(255,255,255,0.25);background:rgba(15,23,42,0.88);color:#f8fafc;font-size:13px;font-weight:600;cursor:pointer;";
-
-    const panel = document.createElement("div");
-    panel.setAttribute("data-pm-feedback-panel", "true");
-    panel.style.cssText = "display:none;pointer-events:auto;margin-bottom:8px;width:270px;padding:12px;border-radius:12px;background:rgba(15,23,42,0.96);color:#f8fafc;border:1px solid rgba(148,163,184,0.35);box-shadow:0 8px 24px rgba(0,0,0,0.45);";
-
-    const select = document.createElement("select");
-    select.setAttribute("data-pm-feedback-category", "true");
-    select.style.cssText = "width:100%;margin-bottom:8px;padding:6px;border-radius:6px;background:#1e293b;color:#f8fafc;border:1px solid #475569;";
-    [["camera_blocked", "Camera Blocked"], ["too_hard", "Too Hard"], ["feel_issue", "Feel Issue"], ["visual_note", "Visual Note"], ["bug", "Bug"]].forEach(([v, label]) => {
-      const opt = document.createElement("option");
-      opt.value = v;
-      opt.textContent = label;
-      select.appendChild(opt);
-    });
-
-    const textarea = document.createElement("textarea");
-    textarea.setAttribute("data-pm-feedback-note", "true");
-    textarea.rows = 3;
-    textarea.placeholder = "Describe what felt off right here...";
-    textarea.style.cssText = "width:100%;box-sizing:border-box;margin-bottom:8px;padding:6px;border-radius:6px;background:#1e293b;color:#f8fafc;border:1px solid #475569;resize:vertical;";
-
-    const statusLine = document.createElement("div");
-    statusLine.setAttribute("data-pm-feedback-status", "true");
-    statusLine.style.cssText = "font-size:12px;margin-bottom:6px;color:#93c5fd;min-height:16px;";
-
-    const submitBtn = document.createElement("button");
-    submitBtn.type = "button";
-    submitBtn.setAttribute("data-pm-feedback-submit", "true");
-    submitBtn.textContent = "Send with Current State";
-    submitBtn.style.cssText = "width:100%;padding:8px;border-radius:8px;border:0;background:#38bdf8;color:#0f172a;font-weight:700;cursor:pointer;";
-
-    submitBtn.addEventListener("click", async () => {
-      const note = textarea.value.trim();
-      if (!note) {
-        statusLine.textContent = "Please enter a brief note.";
-        return;
-      }
-      submitBtn.disabled = true;
-      statusLine.textContent = "Sending...";
-      try {
-        const res = await submitFeedback({ category: select.value, note });
-        if (res.ok) {
-          statusLine.textContent = "Sent: " + (res.data && res.data.feedbackId ? res.data.feedbackId : "ok");
-          root.setAttribute("data-pm-last-feedback-id", (res.data && res.data.feedbackId) || "");
-          textarea.value = "";
-        } else {
-          statusLine.textContent = "Error (" + res.status + "): " + ((res.data && res.data.error) || "rejected");
-        }
-      } catch (err) {
-        statusLine.textContent = "Network error";
-      } finally {
-        submitBtn.disabled = false;
-      }
-    });
-
-    trigger.addEventListener("click", () => {
-      panel.style.display = panel.style.display === "none" ? "block" : "none";
-    });
-
-    panel.appendChild(select);
-    panel.appendChild(textarea);
-    panel.appendChild(statusLine);
-    panel.appendChild(submitBtn);
-    root.appendChild(panel);
-    root.appendChild(trigger);
-    document.body.appendChild(root);
-  }
-
-  if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", mountOverlay, { once: true });
-  } else {
-    mountOverlay();
-  }
 })();
+${MOBILE_ANTI_ZOOM_GUARD_JS}
 `;
 }
 
@@ -417,18 +335,20 @@ async function readBoundedBody(req: IncomingMessage, maxBytes: number): Promise<
 }
 
 function injectOverlayScriptIntoHtml(html: string, scriptUrl: string): string {
+  const hardenedHtml = hardenMobileViewportMeta(html);
   const tag = `<script src="${scriptUrl}" defer></script>`;
-  const bodyCloseIdx = html.lastIndexOf("</body>");
+  const bodyCloseIdx = hardenedHtml.lastIndexOf("</body>");
   if (bodyCloseIdx !== -1) {
-    return `${html.slice(0, bodyCloseIdx)}${tag}\n${html.slice(bodyCloseIdx)}`;
+    return `${hardenedHtml.slice(0, bodyCloseIdx)}${tag}\n${hardenedHtml.slice(bodyCloseIdx)}`;
   }
-  return `${html}\n${tag}\n`;
+  return `${hardenedHtml}\n${tag}\n`;
 }
 
 /**
  * Starts a production LAN QR stateful share & HTTP feedback server:
  * - Delegates static sealed artifact verification & byte buffering to `startSealedArtifactServer`
- * - Injects a minimal non-blocking mobile feedback overlay (`/__pm_lan_feedback.js`) into the entry HTML
+ * - Enforces mobile anti-zoom viewport/gesture guards and headless `window.__PRESSMAKE_FEEDBACK__`
+ *   bridge (`/__pm_lan_feedback.js`) without injecting any floating Feedback button over the game HUD
  * - Enforces per-share HMAC anti-forgery tokens binding `(projectId, shareId, shareCheckpointId, artifactDigest, allowedSceneIds, expiresAt)`
  * - Accepts `POST /s/<sessionToken>/__pressmake/feedback` & `POST /__pressmake/feedback` with strict
  *   size cap, schema validation, expiry checks, cross-project rejection, and atomic inbox persistence!

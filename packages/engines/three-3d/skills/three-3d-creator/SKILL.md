@@ -74,7 +74,7 @@ Wire `createStageDirectEditBridge` (`getObjects: () => game.getProjectionObjects
 - Batch props via `mergeStaticProps` (`/scene-dressing`); use `shellOptions.lightingPreset` instead of a 2nd rig. `createOriginalThreeGame` handles `pressmake:capture-clean-cover` & `audioTelemetry`.
 - **3D Audio**: `pressmake_audio` + `resume_media` → `assets/audio/`, wire `createThreeAudioBridge` + telemetry (`combat-and-telemetry`, `racing-audio`).
 - **GPU VFX**: `createVfxLabManager(ctx.scene, { surfaceMode: "daylight", onScreenCue })` (`/vfx-presets`), `.vfx.json` via `create_vfx_recipe` + `vfx.registerRecipe` (`custom-vfx-authoring`), `vfx.update(ctx.tick / 60)`, `vfx.reset()`.
-- **Diegetic In-Game UI**: Keep upgrade/shop/settlement cards & badges native to the 3D world via `pressmake_asset` (`generate_ui_skin` / `generate_image`) + `mountUiSkinBundle` / `mountDiegeticCardSurface`; never ship dark rounded SaaS cards + monochrome wireframe SVGs.
+- **Diegetic UI & Anti-Zoom**: Native 3D-world cards/badges (`generate_ui_skin`/`generate_image` + `mountUiSkinBundle`/`mountDiegeticCardSurface`; no SaaS cards); keep anti-zoom viewport (`user-scalable=no`), `touch-action: none` on canvas/pads, zero bottom-right floating pills.
 
 ```ts
 import { ContactBus, type ArcadeCarState } from "@pressmake/three-runtime";
