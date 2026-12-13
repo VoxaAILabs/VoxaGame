@@ -3144,7 +3144,9 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
                 ? `${displayedName} is live. Accelerate with ↑, brake with ↓, steer with ← / →, drift with Space or Shift, or use touch controls.`
                 : snap.project.skeletonId === "unbound-nightline"
                   ? `${displayedName} is live. After the 3-2-1-GO launch, drive with WASD / arrows, hold Space to drift-charge nitro, press Shift to boost, C for camera, and V for free cruise.`
-                  : snap.project.engineId === "three-3d"
+                  : snap.project.skeletonId === "runespire-vale"
+                    ? `${displayedName} (5v5 High-Fantasy MOBA) is live! Pick a champion and lane to enter the vale — move with WASD / right-click, cast Q/W/E/R abilities, and open Armory (P) or Talents (T) anytime.`
+                    : snap.project.engineId === "three-3d"
                     ? `${displayedName} (${tplMeta?.name ?? "Three.js 3D Project"}) is live! Play now or drag sliders below to live-tune 3D feel.`
                     : `${displayedName} playable draft is live! Play now or drag sliders below to live-tune gameplay feel.`)
       : (snap.project.skeletonId === "pixel-dash"
@@ -3159,7 +3161,9 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
                 ? `${displayedName}（玩具仓库夜赛）已启动。↑ 油门、↓ 刹车、左右键转向，空格或 Shift 漂移；触屏用画面下方的按键。`
                 : snap.project.skeletonId === "unbound-nightline"
                   ? `${displayedName}（午夜赛线）已启动。3-2-1-GO 发车后用 WASD / 方向键驾驶、空格漂移蓄氮气、Shift 爆裂氮气、C 切视角、V 切自由巡航。`
-                  : snap.project.engineId === "three-3d"
+                  : snap.project.skeletonId === "runespire-vale"
+                    ? `${displayedName}（西方暗黑高魔 5v5 峡谷竞技）已启动！选定英雄与分路即可开战，WASD / 右键走位、Q/W/E/R 施放技能，随时按 P 开装备库或 T 选天赋。`
+                    : snap.project.engineId === "three-3d"
                     ? `${displayedName}（${tplMeta?.nameZh ?? "Three.js 3D 项目"}）已启动！你可以立刻试玩，或拖动下方滑条实时调 3D 手感。`
                     : `${displayedName} 试玩草稿已启动！你可以立刻试玩，或直接拖动下方滑条实时调手感。`);
     context.stream.addNote("agent", label, {

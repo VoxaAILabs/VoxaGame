@@ -7,7 +7,7 @@ import { formatSpecValue, makeTurnToken } from "./state.js";
 import type { PreviewSessionInfo, StudioProjectSnapshot, TurnExecutionResult } from "./types.js";
 
 /**
- * Authoritative bilingual labels for every tuning parameter across all 6 flagship templates
+ * Authoritative bilingual labels for every tuning parameter across all 7 flagship templates
  * and fallback sliders, ensuring 100% pure English in en-US and 100% pure Chinese in zh-CN.
  */
 export const TEMPLATE_TUNING_SPEC_LABELS: Readonly<
@@ -40,6 +40,15 @@ export const TEMPLATE_TUNING_SPEC_LABELS: Readonly<
   driftAssist: { zh: "弯道漂移辅助", en: "Drift Assist" },
   nitroPower: { zh: "氮气推进倍率", en: "Nitro Boost Power" },
   roadWetness: { zh: "雨夜路面湿润度", en: "Wet Road Reflection" },
+  // Runespire Vale
+  cameraPitchDeg: { zh: "镜头俯角", en: "Camera Pitch" },
+  cameraDistance: { zh: "镜头距离", en: "Camera Distance" },
+  paceIndex: { zh: "默认节奏（0极速/1疾战/2标准）", en: "Match Pace (0 Blitz / 1 Rapid / 2 Standard)" },
+  difficultyIndex: { zh: "AI 难度（0初阶至3宗师）", en: "AI Difficulty (0 Novice–3 Master)" },
+  floatingJoystick: { zh: "浮动摇杆跟随", en: "Floating Thumbstick" },
+  targetPriorityIndex: { zh: "锁敌策略（0最近/1最低血/2最低血比）", en: "Target Priority (0 Nearest / 1 Lowest HP / 2 Lowest %)" },
+  highShadows: { zh: "高清实时阴影", en: "High-Res Realtime Shadows" },
+  smartCast: { zh: "快捷施法", en: "Smart Cast" },
   // Shared & fallback sliders
   reducedMotion: { zh: "减弱镜头震动与闪动", en: "Reduced Motion" },
   turnRate: { zh: "舵向灵敏度", en: "Turn Rate" },
@@ -69,6 +78,14 @@ const TEMPLATE_TUNING_LABEL_ZH_TO_EN: Readonly<Record<string, string>> = {
   "弯道漂移辅助": "Drift Assist",
   "氮气推进倍率": "Nitro Boost Power",
   "雨夜路面湿润度": "Wet Road Reflection",
+  "镜头俯角": "Camera Pitch",
+  "镜头距离": "Camera Distance",
+  "默认节奏（0极速/1疾战/2标准）": "Match Pace (0 Blitz / 1 Rapid / 2 Standard)",
+  "AI 难度（0初阶至3宗师）": "AI Difficulty (0 Novice–3 Master)",
+  "浮动摇杆跟随": "Floating Thumbstick",
+  "锁敌策略（0最近/1最低血/2最低血比）": "Target Priority (0 Nearest / 1 Lowest HP / 2 Lowest %)",
+  "高清实时阴影": "High-Res Realtime Shadows",
+  "快捷施法": "Smart Cast",
   "减弱镜头震动与闪动": "Reduced Motion",
   "减弱镜头晃动": "Reduced Motion",
   "减少镜头抖动": "Reduced Motion",

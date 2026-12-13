@@ -563,6 +563,7 @@ export class LobbyView {
     summaryEl.textContent = `${pickText(hero.nameZh, hero.nameEn, this.locale)} · ${pickText(selectedBuild.nameZh, selectedBuild.nameEn, this.locale)} · ${pickText(selectedLaneDef.nameZh, selectedLaneDef.nameEn, this.locale)}`;
 
     const startBtn = document.createElement("button");
+    startBtn.id = "btn-start";
     startBtn.type = "button";
     startBtn.className = "rs-start-cta";
     startBtn.setAttribute("data-pressmake-start", "true");

@@ -103,6 +103,7 @@ export class RunespireHudView implements IHudView {
   private muteBtn: HTMLButtonElement | null = null;
   private scoreboardBtn: HTMLButtonElement | null = null;
   private guideBtn: HTMLButtonElement | null = null;
+  private restartBtn: HTMLButtonElement | null = null;
   private pauseBtn: HTMLButtonElement | null = null;
   private killFeedEl: HTMLDivElement | null = null;
   private toastStackEl: HTMLDivElement | null = null;
@@ -283,6 +284,18 @@ export class RunespireHudView implements IHudView {
     });
     this.guideBtn = guideBtn;
 
+    const restartBtn = document.createElement("button");
+    restartBtn.id = "btn-hud-restart";
+    restartBtn.type = "button";
+    restartBtn.className = "rs-hud-pill-btn";
+    restartBtn.setAttribute("data-pm-action", "restart");
+    restartBtn.setAttribute("data-pressmake-restart", "true");
+    restartBtn.addEventListener("click", () => {
+      this.openPanel(null);
+      this.callbacks.onRestartMatch?.();
+    });
+    this.restartBtn = restartBtn;
+
     const pauseBtn = document.createElement("button");
     pauseBtn.type = "button";
     pauseBtn.className = "rs-hud-pill-btn";
@@ -291,7 +304,7 @@ export class RunespireHudView implements IHudView {
     });
     this.pauseBtn = pauseBtn;
 
-    actionStrip.append(scoreboardBtn, muteBtn, guideBtn, pauseBtn);
+    actionStrip.append(scoreboardBtn, muteBtn, guideBtn, restartBtn, pauseBtn);
     topRightBar.append(kdaPlaque, actionStrip);
 
     const killFeedEl = document.createElement("div");
@@ -699,6 +712,7 @@ export class RunespireHudView implements IHudView {
     if (this.shopLabelEl) this.shopLabelEl.textContent = ui.hud.shopButton;
     if (this.scoreboardBtn) this.scoreboardBtn.textContent = ui.hud.scoreboardButton;
     if (this.guideBtn) this.guideBtn.textContent = ui.hud.guideButton;
+    if (this.restartBtn) this.restartBtn.textContent = this.locale === "zh-CN" ? "重开" : "Restart";
     if (this.pauseBtn) this.pauseBtn.textContent = ui.hud.pauseButton;
     this.updateMuteLabel();
   }

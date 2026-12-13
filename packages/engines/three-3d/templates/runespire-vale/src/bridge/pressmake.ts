@@ -208,18 +208,24 @@ function projectUnitBounds(
   const w = Math.max(1, window.innerWidth || 1280);
   const h = Math.max(1, window.innerHeight || 720);
   const sp = worldToScreen(unit.x, unit.y + 1.0, unit.z);
-  if (!sp.visible) return null;
+  if (!sp.visible || !Number.isFinite(sp.x) || !Number.isFinite(sp.y)) return null;
   const halfPx = unit.kind === "core" ? 44 : unit.kind === "tower" ? 32 : 24;
-  const nx = Math.max(0, Math.min(1, (sp.x - halfPx) / w));
-  const ny = Math.max(0, Math.min(1, (sp.y - halfPx) / h));
-  const nw = Math.max(0.01, Math.min(1 - nx, (halfPx * 2) / w));
-  const nh = Math.max(0.01, Math.min(1 - ny, (halfPx * 2) / h));
+  if (sp.x + halfPx <= 0 || sp.x - halfPx >= w || sp.y + halfPx <= 0 || sp.y - halfPx >= h) {
+    return null;
+  }
+  const x1 = Math.max(0, Math.min(1, (sp.x - halfPx) / w));
+  const y1 = Math.max(0, Math.min(1, (sp.y - halfPx) / h));
+  const x2 = Math.max(0, Math.min(1, (sp.x + halfPx) / w));
+  const y2 = Math.max(0, Math.min(1, (sp.y + halfPx) / h));
+  const nw = x2 - x1;
+  const nh = y2 - y1;
+  if (nw <= 0.001 || nh <= 0.001) return null;
   return {
     sceneId,
     objectId,
     kind: unit.kind === "hero" && (unit as { isPlayer?: boolean }).isPlayer ? "player" : unit.kind,
     label,
-    screenBounds: { x: nx, y: ny, w: nw, h: nh },
+    screenBounds: { x: x1, y: y1, w: nw, h: nh },
   };
 }
 
@@ -498,7 +504,9 @@ export function mountPressMakeBridge(deps: PressMakeBridgeDeps): () => void {
       mode === "lobby"
         ? "menu"
         : mode === "ended"
-          ? "ended"
+          ? hud.winner === "azure"
+            ? "cleared"
+            : "failed"
           : deps.isPaused()
             ? "paused"
             : "playing";
@@ -510,11 +518,13 @@ export function mountPressMakeBridge(deps: PressMakeBridgeDeps): () => void {
       sceneId: deps.getSceneId(),
       seed: deps.getSeed(),
       tick: deps.getTick(),
+      elapsedSec: Number(hud.timeSec.toFixed(3)),
       locale: deps.getLocale(),
       timeSec: Number(hud.timeSec.toFixed(3)),
       scores: [hud.scores[0], hud.scores[1]] as const,
       winner: hud.winner,
       activePanel: deps.getActivePanel(),
+      recentEvents: [] as string[],
       player: {
         id: player.id,
         heroId: player.heroId,
@@ -578,6 +588,7 @@ export function mountPressMakeBridge(deps: PressMakeBridgeDeps): () => void {
         audioUnlocked: audio.audioUnlocked,
         audioMuted: audio.audioMuted,
         audioCueCount: audio.audioCueCount,
+        audioPeakDelta: audio.audioPeakDelta,
         audioOutputPeak: audio.audioOutputPeak,
       },
       objects: collectProjectedObjects(deps),

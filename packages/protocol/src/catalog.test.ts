@@ -20,6 +20,7 @@ describe("Layer 3 — Unified Archetype Catalog & One-Sentence Prompt Router", (
       "alpine-drift",
       "toy-warehouse-night-race",
       "unbound-nightline",
+      "runespire-vale",
       "lantern-hopper",
       "puzzle-room-3d",
       "forward-plus-3d",
@@ -45,6 +46,7 @@ describe("Layer 3 — Unified Archetype Catalog & One-Sentence Prompt Router", (
       nameZh: "玩具仓库夜赛",
     });
     expect(findStudioTemplate("unbound-nightline")).toMatchObject({ name: "Unbound Nightline", nameZh: "午夜赛线" });
+    expect(findStudioTemplate("runespire-vale")).toMatchObject({ name: "Runespire Vale", nameZh: "圣符峡谷", defaultSceneId: "runespire-vale" });
     expect(findStudioTemplate("pixel-dash")).toMatchObject({ name: "Pixel Dash", nameZh: "像素跃迁" });
     expect(findStudioTemplate("gate-rush")).toMatchObject({ name: "Gatefront Legion", nameZh: "星门战团" });
   });
@@ -77,6 +79,16 @@ describe("Layer 3 — Unified Archetype Catalog & One-Sentence Prompt Router", (
 
     const platformer = routePromptToArchetype("做一个赛博雨夜像素横版跳跃跑酷");
     expect(platformer.skeletonId).toBe("pixel-dash");
+
+    const mobaZh = routePromptToArchetype("做一个 3D 5v5 MOBA 圣符峡谷推塔竞技游戏");
+    expect(mobaZh.engineId).toBe("three-3d");
+    expect(mobaZh.skeletonId).toBe("runespire-vale");
+    expect(mobaZh.archetypeId).toBe("moba-arena-3d");
+
+    const mobaEn = routePromptToArchetype("Build a 3D 5v5 MOBA battle arena in Runespire Vale");
+    expect(mobaEn.engineId).toBe("three-3d");
+    expect(mobaEn.skeletonId).toBe("runespire-vale");
+    expect(mobaEn.archetypeId).toBe("moba-arena-3d");
 
     const novel3D = routePromptToArchetype("做一个 3D 外星重力滑板探索游戏");
     expect(novel3D.engineId).toBe("three-3d");
@@ -138,6 +150,8 @@ it("starts originals in their chosen medium and respects intentional named remix
   expect(resolvePromptStart("不要用极雪御行模板，做一个水墨推理游戏").skeletonId).toBe("blank");
   expect(resolvePromptStart("请使用《极雪御行》模板改成夜景").skeletonId).toBe("alpine-drift");
   expect(resolvePromptStart("Remix Alpine Drift into a night race").skeletonId).toBe("alpine-drift");
+  expect(resolvePromptStart("请使用《圣符峡谷》模板改成熔岩主题").skeletonId).toBe("runespire-vale");
+  expect(resolvePromptStart("Remix Runespire Vale with a frost champion").skeletonId).toBe("runespire-vale");
   expect(resolvePromptStart("a 3D pottery game", "godot-4").engineId).toBe("godot-4");
 });
 

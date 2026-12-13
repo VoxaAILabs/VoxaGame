@@ -87,6 +87,10 @@ export class RunespireInputController implements IInputController {
   private activePreview: ActiveAimPreview | null = null;
 
   private minimapPointerId: number | null = null;
+  private touchMovePointerId: number | null = null;
+  private touchMoveStartX = 0;
+  private touchMoveStartY = 0;
+  private touchMoveDragging = false;
   private attached = false;
 
   private readonly onKeyDownBound: (ev: KeyboardEvent) => void;
@@ -94,6 +98,7 @@ export class RunespireInputController implements IInputController {
   private readonly onWindowBlurBound: () => void;
   private readonly onViewportPointerMoveBound: (ev: PointerEvent) => void;
   private readonly onViewportPointerDownBound: (ev: PointerEvent) => void;
+  private readonly onViewportPointerUpBound: (ev: PointerEvent) => void;
   private readonly onViewportContextMenuBound: (ev: MouseEvent) => void;
   private readonly onViewportWheelBound: (ev: WheelEvent) => void;
   private readonly onMinimapPointerDownBound: (ev: PointerEvent) => void;
@@ -110,6 +115,7 @@ export class RunespireInputController implements IInputController {
     this.onWindowBlurBound = () => this.handleWindowBlur();
     this.onViewportPointerMoveBound = (ev) => this.handleViewportPointerMove(ev);
     this.onViewportPointerDownBound = (ev) => this.handleViewportPointerDown(ev);
+    this.onViewportPointerUpBound = (ev) => this.handleViewportPointerUp(ev);
     this.onViewportContextMenuBound = (ev) => this.handleViewportContextMenu(ev);
     this.onViewportWheelBound = (ev) => this.handleViewportWheel(ev);
 
@@ -136,6 +142,8 @@ export class RunespireInputController implements IInputController {
     window.addEventListener("blur", this.onWindowBlurBound);
     viewportEl.addEventListener("pointermove", this.onViewportPointerMoveBound);
     viewportEl.addEventListener("pointerdown", this.onViewportPointerDownBound);
+    window.addEventListener("pointerup", this.onViewportPointerUpBound);
+    window.addEventListener("pointercancel", this.onViewportPointerUpBound);
     viewportEl.addEventListener("contextmenu", this.onViewportContextMenuBound);
     viewportEl.addEventListener("wheel", this.onViewportWheelBound, { passive: false });
   }
@@ -305,6 +313,10 @@ export class RunespireInputController implements IInputController {
     window.removeEventListener("keydown", this.onKeyDownBound);
     window.removeEventListener("keyup", this.onKeyUpBound);
     window.removeEventListener("blur", this.onWindowBlurBound);
+    window.removeEventListener("pointerup", this.onViewportPointerUpBound);
+    window.removeEventListener("pointercancel", this.onViewportPointerUpBound);
+    this.touchMovePointerId = null;
+    this.touchMoveDragging = false;
 
     this.bindMinimap(null);
     this.cancelAiming();
@@ -602,6 +614,13 @@ export class RunespireInputController implements IInputController {
   private handleWindowBlur(): void {
     this.heldMoveKeys.clear();
     this.keyboardAttackHeld = null;
+    if (this.touchMovePointerId !== null) {
+      this.touchMovePointerId = null;
+      if (this.touchMoveDragging) {
+        this.touchMoveDragging = false;
+        this.callbacks?.onCommand({ type: "clear_move_vector" });
+      }
+    }
     this.syncKeyboardMovement();
     this.cancelAiming();
     if (this.minimapPointerId !== null) {
@@ -853,6 +872,25 @@ export class RunespireInputController implements IInputController {
     if (this.keyboardAim && !this.keyboardAim.canceled) {
       this.refreshKeyboardAimPreview();
     }
+    if (this.touchMovePointerId === ev.pointerId && this.callbacks) {
+      const dx = ev.clientX - this.touchMoveStartX;
+      const dy = ev.clientY - this.touchMoveStartY;
+      const dist = Math.hypot(dx, dy);
+      if (dist > 6) {
+        this.touchMoveDragging = true;
+        const worldVec = projectScreenVectorToWorld(dx / dist, dy / dist, this.getGroundBasis());
+        this.callbacks.onCommand({ type: "set_move_vector", vx: worldVec.x, vz: worldVec.z });
+      }
+    }
+  }
+
+  private handleViewportPointerUp(ev: PointerEvent): void {
+    if (this.touchMovePointerId !== ev.pointerId) return;
+    this.touchMovePointerId = null;
+    if (this.touchMoveDragging) {
+      this.touchMoveDragging = false;
+      this.callbacks?.onCommand({ type: "clear_move_vector" });
+    }
   }
 
   private handleViewportPointerDown(ev: PointerEvent): void {
@@ -868,6 +906,38 @@ export class RunespireInputController implements IInputController {
         this.cancelAiming();
         return;
       }
+      const snap = this.sim.getHudSnapshot();
+      const pickedEnemy = this.renderer.pickEntityAtScreen(
+        ev.clientX,
+        ev.clientY,
+        (u) => !u.dead && u.visibleToPlayer && u.team !== snap.player.team,
+      );
+      if (pickedEnemy) {
+        this.callbacks.onCommand({
+          type: "basic_attack",
+          filter: snap.targetLockMode,
+          targetEntityId: pickedEnemy.id,
+        });
+        return;
+      }
+      const ground = this.renderer.screenToWorld(ev.clientX, ev.clientY);
+      if (ground) {
+        this.callbacks.onCommand({ type: "move_to", x: ground.x, z: ground.z });
+      }
+      return;
+    }
+
+    // Touch on open battlefield: support direct tap-to-move / drag-to-steer in addition to the virtual joystick
+    if (ev.pointerType === "touch") {
+      if (this.keyboardAim && !this.keyboardAim.canceled) {
+        this.refreshKeyboardAimPreview();
+        this.commitKeyboardAim();
+        return;
+      }
+      this.touchMovePointerId = ev.pointerId;
+      this.touchMoveStartX = ev.clientX;
+      this.touchMoveStartY = ev.clientY;
+      this.touchMoveDragging = false;
       const snap = this.sim.getHudSnapshot();
       const pickedEnemy = this.renderer.pickEntityAtScreen(
         ev.clientX,
