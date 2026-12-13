@@ -199,6 +199,7 @@ export interface MediaExecutionHost {
   getSettings(): Promise<AiSettings>;
   getAiSecret(providerId: string): Promise<string | null>;
   listAiCredentialIds(): Promise<string[]>;
+  listUnreadableAiCredentialIds?(): Promise<string[]>;
   collectAllStoredSecrets(extra?: string | null): Promise<string[]>;
   getOrOpenMediaJobJournal(): MediaJobJournal;
   artifactCacheRoot(): string;
@@ -218,6 +219,7 @@ export interface ProviderSessionHost {
   getSettings(): Promise<AiSettings>;
   getAiSecret(providerId: string): Promise<string | null>;
   listAiCredentialIds(): Promise<string[]>;
+  listUnreadableAiCredentialIds?(): Promise<string[]>;
   collectAllStoredSecrets(extra?: string | null): Promise<string[]>;
   getOrOpenMediaJobJournal(): MediaJobJournal;
 }

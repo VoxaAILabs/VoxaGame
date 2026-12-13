@@ -27,6 +27,9 @@ import {
   decodeMediaModelRef,
   encodeMediaModelRef,
   filterProvidersCatalog,
+  formatUnreadableSecretBadgeLabel,
+  formatUnreadableSecretHint,
+  formatUnreadableSecretShortStatus,
   getProviderCapabilityLabel,
   isLoopbackBaseUrl,
   parseModelIdList,
@@ -46,6 +49,7 @@ interface ProviderConnections {
   readonly claudeStatus: ClaudeCodeDiscoveryStatus | null;
   readonly antigravityStatus: AcpDiscoveryStatus | null;
   configuredProviders: string[];
+  unreadableSecretProviders?: string[];
   readonly customLlmModelsById: Map<string, ByokModelDiscoveryResult>;
 }
 
@@ -92,6 +96,16 @@ export function createProvidersPanel(
     providerTestStatusById: new Map<string, string>(),
     providerTestStateById: new Map<string, "untested" | "ok" | "fail">(),
   };
+
+  function isProviderSecretUnreadable(provider: ProviderCatalogEntry): boolean {
+    if (provider.hasSecret) return false;
+    return Boolean(provider.secretUnreadable) || (connections.unreadableSecretProviders ?? []).includes(provider.id);
+  }
+
+  function syncUnreadableAfterSecretChange(providerId: string, nextUnreadable?: string[]): void {
+    connections.unreadableSecretProviders =
+      nextUnreadable ?? (connections.unreadableSecretProviders ?? []).filter((id) => id !== providerId);
+  }
 
   function resolveProviderBrandKey(providerId: string): string {
     switch (providerId) {
@@ -813,6 +827,7 @@ export function createProvidersPanel(
 
     if (provider.kind === "byok-cloud") {
       const override = settingsState.aiSettings.providers?.[provider.id];
+      const secretUnreadable = isProviderSecretUnreadable(provider);
 
       // API Key Row (independent per provider.id!)
       const keySection = document.createElement("div");
@@ -825,7 +840,9 @@ export function createProvidersPanel(
       const keyBadge = document.createElement("span");
       keyBadge.className = provider.hasSecret ? "secret-badge saved" : "secret-badge";
       keyBadge.textContent = !provider.hasSecret
-        ? tr("未保存", "Not saved")
+        ? secretUnreadable
+          ? formatUnreadableSecretShortStatus()
+          : tr("未保存", "Not saved")
         : savedTestState === "untested"
           ? tr("已保存 Key（待测试）", "Key Saved (Untested)")
           : savedTestState === "fail"
@@ -841,7 +858,9 @@ export function createProvidersPanel(
       keyInput.autocomplete = "off";
       keyInput.placeholder = provider.hasSecret
         ? tr("已保存在系统钥匙串（粘贴新 Key 可覆盖）", "Saved in OS keychain (paste a new key to overwrite)")
-        : tr(`粘贴 ${provider.displayName} API Key…`, `Paste ${provider.displayName} API key…`);
+        : secretUnreadable
+          ? tr(`重新粘贴 ${provider.displayName} API Key 并保存…`, `Re-enter and save ${provider.displayName} API key…`)
+          : tr(`粘贴 ${provider.displayName} API Key…`, `Paste ${provider.displayName} API key…`);
       const saveKeyBtn = document.createElement("button");
       saveKeyBtn.type = "button";
       saveKeyBtn.className = "primary-btn";
@@ -856,6 +875,7 @@ export function createProvidersPanel(
         try {
           const res = await desktop.setProviderSecret({ providerId: provider.id, secret });
           connections.configuredProviders = res.configuredProviders;
+          syncUnreadableAfterSecretChange(provider.id, res.unreadableSecretProviders);
           keyInput.value = "";
           localState.providerTestStateById.set(provider.id, "untested");
           localState.providerTestStatusById.set(provider.id, tr("已保存 Key（待测试）", "Key saved (untested)"));
@@ -880,7 +900,7 @@ export function createProvidersPanel(
         }
       });
       keyRow.append(keyInput, saveKeyBtn);
-      if (provider.hasSecret) {
+      if (provider.hasSecret || secretUnreadable) {
         const clearKeyBtn = document.createElement("button");
         clearKeyBtn.type = "button";
         clearKeyBtn.className = "outline-btn";
@@ -889,6 +909,7 @@ export function createProvidersPanel(
           try {
             const res = await desktop.deleteProviderSecret({ providerId: provider.id });
             connections.configuredProviders = res.configuredProviders;
+            syncUnreadableAfterSecretChange(provider.id, res.unreadableSecretProviders);
             localState.providerTestStateById.delete(provider.id);
             localState.providerTestStatusById.delete(provider.id);
             await refreshMediaCapabilities();
@@ -904,6 +925,13 @@ export function createProvidersPanel(
         keyRow.appendChild(clearKeyBtn);
       }
       keySection.append(keyHead, keyRow);
+      if (secretUnreadable) {
+        const reenterHint = document.createElement("p");
+        reenterHint.className = "provider-secret-reenter-hint";
+        reenterHint.dataset.secretUnreadableHint = "true";
+        reenterHint.textContent = formatUnreadableSecretHint();
+        keySection.appendChild(reenterHint);
+      }
       drawer.appendChild(keySection);
 
       // Optional Base URL override
@@ -1063,6 +1091,7 @@ export function createProvidersPanel(
             if (pendingKey) {
               const res = await desktop.setProviderSecret({ providerId: provider.id, secret: pendingKey });
               connections.configuredProviders = res.configuredProviders;
+              syncUnreadableAfterSecretChange(provider.id, res.unreadableSecretProviders);
               keyInput.value = "";
             }
             const preset = connections.byokPresets.find((p) => p.providerId === provider.id);
@@ -1114,6 +1143,7 @@ export function createProvidersPanel(
           if (pendingKey) {
             const res = await desktop.setProviderSecret({ providerId: provider.id, secret: pendingKey });
             connections.configuredProviders = res.configuredProviders;
+            syncUnreadableAfterSecretChange(provider.id, res.unreadableSecretProviders);
             keyInput.value = "";
             localState.providerTestStateById.set(provider.id, "untested");
             localState.providerTestStatusById.set(
@@ -1195,6 +1225,7 @@ export function createProvidersPanel(
     drawer.appendChild(gridTop);
 
     // Key row
+    const customSecretUnreadable = isProviderSecretUnreadable(provider);
     const keySection = document.createElement("div");
     keySection.className = "field-label";
     const keyHead = document.createElement("div");
@@ -1205,9 +1236,11 @@ export function createProvidersPanel(
     keyBadge.className = provider.hasSecret ? "secret-badge saved" : "secret-badge";
     keyBadge.textContent = provider.hasSecret
       ? tr("已独立加密保存", "Saved Encrypted")
-      : isLoopbackBaseUrl(urlInput.value)
-        ? tr("本地免 Key", "Local (No Key)")
-        : tr("未保存", "Not saved");
+      : customSecretUnreadable
+        ? formatUnreadableSecretShortStatus()
+        : isLoopbackBaseUrl(urlInput.value)
+          ? tr("本地免 Key", "Local (No Key)")
+          : tr("未保存", "Not saved");
     keyHead.append(keySp, keyBadge);
 
     const keyRow = document.createElement("div");
@@ -1218,9 +1251,11 @@ export function createProvidersPanel(
     keyInput.autocomplete = "off";
     keyInput.placeholder = provider.hasSecret
       ? tr("已保存（粘贴新 Key 可覆盖）", "Saved (paste a new key to overwrite)")
-      : tr("可选：粘贴 API Key…", "Optional: paste API key…");
+      : customSecretUnreadable
+        ? tr("重新粘贴 API Key 并保存…", "Re-enter and save API key…")
+        : tr("可选：粘贴 API Key…", "Optional: paste API key…");
     keyRow.appendChild(keyInput);
-    if (provider.hasSecret) {
+    if (provider.hasSecret || customSecretUnreadable) {
       const clearKeyBtn = document.createElement("button");
       clearKeyBtn.type = "button";
       clearKeyBtn.className = "outline-btn";
@@ -1229,6 +1264,7 @@ export function createProvidersPanel(
         try {
           const res = await desktop.deleteProviderSecret({ providerId: provider.id });
           connections.configuredProviders = res.configuredProviders;
+          syncUnreadableAfterSecretChange(provider.id, res.unreadableSecretProviders);
           localState.providerTestStateById.delete(provider.id);
           localState.providerTestStatusById.delete(provider.id);
           await refreshMediaCapabilities();
@@ -1242,6 +1278,13 @@ export function createProvidersPanel(
       keyRow.appendChild(clearKeyBtn);
     }
     keySection.append(keyHead, keyRow);
+    if (customSecretUnreadable) {
+      const reenterHint = document.createElement("p");
+      reenterHint.className = "provider-secret-reenter-hint";
+      reenterHint.dataset.secretUnreadableHint = "true";
+      reenterHint.textContent = formatUnreadableSecretHint();
+      keySection.appendChild(reenterHint);
+    }
     drawer.appendChild(keySection);
 
     // Capabilities checkboxes
@@ -1511,9 +1554,12 @@ export function createProvidersPanel(
       try {
         const nextSettings = removeCustomProviderFromSettings(settingsState.aiSettings, provider.id);
         settingsState.aiSettings = await desktop.saveAiSettings(nextSettings);
-        if (connections.configuredProviders.includes(provider.id)) {
+        if (connections.configuredProviders.includes(provider.id) || isProviderSecretUnreadable(provider)) {
           const res = await desktop.deleteProviderSecret({ providerId: provider.id }).catch(() => null);
-          if (res) connections.configuredProviders = res.configuredProviders;
+          if (res) {
+            connections.configuredProviders = res.configuredProviders;
+            syncUnreadableAfterSecretChange(provider.id, res.unreadableSecretProviders);
+          }
         }
         connections.customLlmModelsById.delete(provider.id);
         localState.expandedProviderId = null;
@@ -1538,6 +1584,7 @@ export function createProvidersPanel(
         if (pendingKey) {
           const res = await desktop.setProviderSecret({ providerId: provider.id, secret: pendingKey });
           connections.configuredProviders = res.configuredProviders;
+          syncUnreadableAfterSecretChange(provider.id, res.unreadableSecretProviders);
           keyInput.value = "";
         }
         const models = parseModelIdList(llmModelsInput.value);
@@ -1626,6 +1673,7 @@ export function createProvidersPanel(
         if (pendingKey) {
           const res = await desktop.setProviderSecret({ providerId: provider.id, secret: pendingKey });
           connections.configuredProviders = res.configuredProviders;
+          syncUnreadableAfterSecretChange(provider.id, res.unreadableSecretProviders);
           keyInput.value = "";
         }
         const nextCustom = (settingsState.aiSettings.customProviders ?? []).map((c) =>
@@ -1767,6 +1815,12 @@ export function createProvidersPanel(
       failTag.className = "provider-status-pill is-error";
       failTag.textContent = tr("连接失败", "Connection Failed");
       nameRow.appendChild(failTag);
+    } else if (isProviderSecretUnreadable(provider)) {
+      const reenterTag = document.createElement("span");
+      reenterTag.className = "provider-status-pill is-muted";
+      reenterTag.dataset.secretUnreadable = "true";
+      reenterTag.textContent = formatUnreadableSecretBadgeLabel();
+      nameRow.appendChild(reenterTag);
     } else if (provider.hasSecret && testState === "untested") {
       const pendingTag = document.createElement("span");
       pendingTag.className = "provider-status-pill is-pending";
@@ -2108,6 +2162,7 @@ export function createProvidersPanel(
       if (rawKey) {
         const secretRes = await desktop.setProviderSecret({ providerId: cfg.id, secret: rawKey });
         connections.configuredProviders = secretRes.configuredProviders;
+        syncUnreadableAfterSecretChange(cfg.id, secretRes.unreadableSecretProviders);
       }
       localState.providerAddOpen = false;
       resetCustomProviderAddForm();

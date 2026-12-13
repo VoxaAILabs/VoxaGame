@@ -1582,10 +1582,10 @@ export interface PressMakeDesktopBridge extends Partial<PressMakeCloudDesktopBri
   setProviderSecret(req: {
     providerId: string;
     secret: string;
-  }): Promise<{ configuredProviders: string[] }>;
+  }): Promise<{ configuredProviders: string[]; unreadableSecretProviders?: string[] }>;
   deleteProviderSecret(req: {
     providerId: string;
-  }): Promise<{ configuredProviders: string[] }>;
+  }): Promise<{ configuredProviders: string[]; unreadableSecretProviders?: string[] }>;
   getAiSettings(): Promise<AiSettings>;
   saveAiSettings(req: Partial<AiSettings>): Promise<AiSettings>;
   getByokPresets(): Promise<ByokPresetDefinition[]>;

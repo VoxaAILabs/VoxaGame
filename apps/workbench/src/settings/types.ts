@@ -107,6 +107,7 @@ export interface SettingsLocalState {
   modelSwitcherOpen: boolean;
   modelSwitcherSearch: string;
   configuredProviders: string[];
+  unreadableSecretProviders?: string[];
   codexStatus: CodexDiscoveryStatus | null;
   claudeStatus: ClaudeCodeDiscoveryStatus | null;
   claudeProbeSequence: number;

@@ -211,9 +211,15 @@ export async function listByokModelsWithCache(
   const settings = await deps.getSettings();
   const effective = resolveLlmEndpoint(settings, overrides);
 
-  const apiKey = (await deps.getAiSecret(effective.providerId)) ?? "";
+  let apiKey = "";
+  let secretWarning: string | undefined;
+  try {
+    apiKey = (await deps.getAiSecret(effective.providerId)) ?? "";
+  } catch (err) {
+    secretWarning = err instanceof Error ? err.message : String(err);
+  }
   const cacheKey = `${effective.providerId}:${effective.presetId}:${effective.baseUrl ?? ""}:${effective.apiProtocol}:${apiKey ? "key" : "nokey"}`;
-  const cached = deps.byokModelsCache.get(cacheKey);
+  const cached = !secretWarning ? deps.byokModelsCache.get(cacheKey) : undefined;
   if (!overrides?.forceRefresh && cached && Date.now() < cached.expiresAt) {
     return cached.result;
   }
@@ -229,12 +235,13 @@ export async function listByokModelsWithCache(
     ...(apiKey ? { apiKey } : {}),
     ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}),
   });
+  const combinedWarning = secretWarning ?? raw.warning;
   const result: ByokModelDiscoveryResult = {
     ...raw,
-    ...(raw.warning ? { warning: redactSecrets(raw.warning, secrets) } : {}),
+    ...(combinedWarning ? { warning: redactSecrets(combinedWarning, secrets) } : {}),
     ...(raw.errorMessage ? { errorMessage: redactSecrets(raw.errorMessage, secrets) } : {}),
   };
-  if (!result.errorMessage) {
+  if (!result.errorMessage && !secretWarning) {
     deps.byokModelsCache.set(cacheKey, {
       expiresAt: Date.now() + 5 * 60_000,
       result,
@@ -274,7 +281,18 @@ export async function testByokWithSettings(
       settings.providers?.[providerId]?.baseUrl?.trim() ||
       requestedCustom?.baseUrl?.trim() ||
       DEFAULT_VOXA_MCP_URL;
-    const apiKey = (await deps.getAiSecret(providerId))?.trim() || "";
+    let apiKey = "";
+    try {
+      apiKey = (await deps.getAiSecret(providerId))?.trim() || "";
+    } catch (err) {
+      return {
+        ok: false,
+        latencyMs: 0,
+        providerId,
+        modelId,
+        errorMessage: err instanceof Error ? err.message : String(err),
+      };
+    }
     const keylessAllowed = isLoopbackBaseUrl(baseUrl);
     if (!apiKey && !keylessAllowed) {
       return {
@@ -332,7 +350,18 @@ export async function testByokWithSettings(
 
   const effective = resolveLlmEndpoint(settings, overrides);
 
-  const apiKey = (await deps.getAiSecret(effective.providerId))?.trim() || "";
+  let apiKey = "";
+  try {
+    apiKey = (await deps.getAiSecret(effective.providerId))?.trim() || "";
+  } catch (err) {
+    return {
+      ok: false,
+      latencyMs: 0,
+      providerId: effective.providerId,
+      modelId: effective.modelId,
+      errorMessage: err instanceof Error ? err.message : String(err),
+    };
+  }
   const keylessAllowed = Boolean(effective.baseUrl && isLoopbackBaseUrl(effective.baseUrl));
   if (!apiKey && !keylessAllowed) {
     return {

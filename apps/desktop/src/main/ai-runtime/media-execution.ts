@@ -1669,13 +1669,20 @@ export class DesktopMediaExecutor {
       return this.readAudioJob(job, { secrets: knownSecrets });
     }
     let configuredProviders: string[] = [];
+    let unreadableSecretProviders: string[] = [];
     let credentialsUnreadable = false;
     try {
       configuredProviders = await this.host.listAiCredentialIds();
+      unreadableSecretProviders = await this.host.listUnreadableAiCredentialIds?.().catch(() => []) ?? [];
     } catch {
       credentialsUnreadable = true;
     }
-    const caps = resolveMediaCapabilitiesStatus({ settings, configuredProviders, credentialsUnreadable });
+    const caps = resolveMediaCapabilitiesStatus({
+      settings,
+      configuredProviders,
+      unreadableSecretProviders,
+      credentialsUnreadable,
+    });
     const provider = caps.providers.find((entry) => entry.id === job.providerAccountId);
     const protocol = job.kind === "sfx" ? provider?.sfxProtocol : provider?.musicProtocol;
     const providerName = resolveAudioProviderDisplayName(job.providerId, caps.providers);
@@ -1712,7 +1719,11 @@ export class DesktopMediaExecutor {
       };
     };
     if (!provider?.connected || !provider.enabled || (protocol !== "fal-sfx" && protocol !== "fal-music")) {
-      return reconnect(credentialsUnreadable ? "secret_store_unreadable" : "credentials_missing");
+      return reconnect(
+        credentialsUnreadable || provider?.secretUnreadable
+          ? "secret_store_unreadable"
+          : "credentials_missing",
+      );
     }
     let apiKey: string | undefined;
     try {
@@ -1868,14 +1879,21 @@ export class DesktopMediaExecutor {
       (caller === "workbench" ? (previewId?.[1] ?? ambientLoopId?.[1]) : undefined);
 
     let configuredProviders: string[] = [];
+    let unreadableSecretProviders: string[] = [];
     let credentialsUnreadable = false;
     try {
       configuredProviders = await this.host.listAiCredentialIds();
+      unreadableSecretProviders = await this.host.listUnreadableAiCredentialIds?.().catch(() => []) ?? [];
     } catch {
       credentialsUnreadable = true;
       configuredProviders = [];
     }
-    const caps = resolveMediaCapabilitiesStatus({ settings, configuredProviders, credentialsUnreadable });
+    const caps = resolveMediaCapabilitiesStatus({
+      settings,
+      configuredProviders,
+      unreadableSecretProviders,
+      credentialsUnreadable,
+    });
     const allSecretsBase = await this.host.collectAllStoredSecrets();
     for (const identity of [projectId, operationId, sessionId, attemptId, collectionOptions?.outputPath]) {
       if (identity && redactAudioDiagnostics(identity, allSecretsBase) !== identity) {

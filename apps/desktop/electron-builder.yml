@@ -1,3 +1,6 @@
+# macOS Keychain stability invariants (locked by scripts/verify-mac-app.mjs):
+# Do NOT change appId or productName across releases — macOS safeStorage binds
+# Keychain access to CFBundleName ("VoxaGame Safe Storage") + CFBundleIdentifier ("com.pressmake.desktop").
 appId: com.pressmake.desktop
 productName: VoxaGame
 copyright: Copyright © VoxaGame

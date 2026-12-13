@@ -135,6 +135,7 @@ export class DesktopAiRuntime {
       getSettings: () => this.getSettings(),
       getAiSecret: (providerId) => this.getAiSecret(providerId),
       listAiCredentialIds: () => this.listAiCredentialIds(),
+      listUnreadableAiCredentialIds: () => this.listUnreadableAiCredentialIds(),
       collectAllStoredSecrets: (extra) => this.collectAllStoredSecrets(extra),
       getOrOpenMediaJobJournal: () => this.getOrOpenMediaJobJournal(),
       artifactCacheRoot: () => this.artifactCacheRoot(),
@@ -233,6 +234,11 @@ export class DesktopAiRuntime {
 
   private async listAiCredentialIds(): Promise<string[]> {
     return (await this.secretStore.listConfiguredProviders()).filter((id) => !isDeployCredentialId(id));
+  }
+
+  private async listUnreadableAiCredentialIds(): Promise<string[]> {
+    if (typeof this.secretStore.listUnreadableProviders !== "function") return [];
+    return (await this.secretStore.listUnreadableProviders()).filter((id) => !isDeployCredentialId(id));
   }
 
   private async collectAllStoredSecrets(extra?: string | null): Promise<string[]> {
@@ -353,6 +359,7 @@ export class DesktopAiRuntime {
         getSettings: () => this.getSettings(),
         getAiSecret: (providerId) => this.getAiSecret(providerId),
         listAiCredentialIds: () => this.listAiCredentialIds(),
+        listUnreadableAiCredentialIds: () => this.listUnreadableAiCredentialIds(),
         collectAllStoredSecrets: (extra) => this.collectAllStoredSecrets(extra),
         getOrOpenMediaJobJournal: () => this.getOrOpenMediaJobJournal(),
       },
@@ -396,8 +403,15 @@ export class DesktopAiRuntime {
 
   async getMediaCapabilities(): Promise<MediaCapabilitiesStatus> {
     const settings = await this.getSettings();
-    const configuredProviders = await this.listAiCredentialIds();
-    return resolveMediaCapabilitiesStatus({ settings, configuredProviders });
+    const [configuredProviders, unreadableSecretProviders] = await Promise.all([
+      this.listAiCredentialIds(),
+      this.listUnreadableAiCredentialIds().catch(() => [] as string[]),
+    ]);
+    return resolveMediaCapabilitiesStatus({
+      settings,
+      configuredProviders,
+      unreadableSecretProviders,
+    });
   }
 
   async generateImage(

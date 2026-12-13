@@ -33,9 +33,22 @@ export interface SecretCipherBackend {
   decryptString(ciphertext: Buffer): Promise<string>;
 }
 
+export class SecretDecryptionError extends Error {
+  readonly code = "SECRET_DECRYPTION_FAILED" as const;
+  readonly providerId: string;
+
+  constructor(providerId: string) {
+    super(
+      `Saved API key for "${providerId}" can no longer be decrypted by the OS Keychain/DPAPI (for example after an app rename, signing change, or OS restore). Please re-enter and save it in Settings.`,
+    );
+    this.name = "SecretDecryptionError";
+    this.providerId = providerId;
+  }
+}
+
 /**
  * Narrow async credential store boundary.
- * Settings UI ONLY reads `listConfiguredProviders()` (never raw API keys);
+ * Settings UI ONLY reads `listConfiguredProviders()` / `listUnreadableProviders()` (never raw API keys);
  * raw secrets are passed strictly in-memory to the chosen Provider client.
  */
 export interface SecretStore {
@@ -44,6 +57,12 @@ export interface SecretStore {
   getSecret(providerId: string): Promise<string | null>;
   deleteSecret(providerId: string): Promise<void>;
   listConfiguredProviders(): Promise<string[]>;
+  /**
+   * Optional: returns sorted provider IDs whose encrypted ciphertext exists on disk
+   * but cannot currently be decrypted by the OS Keychain / DPAPI backend.
+   * Never returns raw secret values.
+   */
+  listUnreadableProviders?(): Promise<string[]>;
 }
 
 const VALID_PROVIDER_ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
@@ -85,6 +104,10 @@ export class InMemorySecretStore implements SecretStore {
 
   async listConfiguredProviders(): Promise<string[]> {
     return [...this.secrets.keys()].sort();
+  }
+
+  async listUnreadableProviders(): Promise<string[]> {
+    return [];
   }
 }
 
@@ -188,7 +211,16 @@ export class EncryptedFileSecretStore implements SecretStore {
     const env = await this.readEnvelope();
     const b64 = env.entries[id];
     if (!b64) return null;
-    return this.backend.decryptString(Buffer.from(b64, "base64"));
+    try {
+      const plaintext = await this.backend.decryptString(Buffer.from(b64, "base64"));
+      if (typeof plaintext !== "string" || plaintext.trim().length === 0) {
+        throw new SecretDecryptionError(id);
+      }
+      return plaintext;
+    } catch (err) {
+      if (err instanceof SecretDecryptionError) throw err;
+      throw new SecretDecryptionError(id);
+    }
   }
 
   async deleteSecret(providerId: string): Promise<void> {
@@ -202,9 +234,50 @@ export class EncryptedFileSecretStore implements SecretStore {
     });
   }
 
-  async listConfiguredProviders(): Promise<string[]> {
+  private async inspectStoredEntries(): Promise<{ configured: string[]; unreadable: string[] }> {
     await this.writeChain.catch(() => {});
     const env = await this.readEnvelope();
-    return Object.keys(env.entries).sort();
+    const ids = Object.keys(env.entries).sort();
+    if (ids.length === 0) {
+      return { configured: [], unreadable: [] };
+    }
+    let available = false;
+    try {
+      available = Boolean(await this.backend.isAvailable());
+    } catch {
+      available = false;
+    }
+    if (!available) {
+      return { configured: [], unreadable: ids };
+    }
+    const configured: string[] = [];
+    const unreadable: string[] = [];
+    for (const id of ids) {
+      const b64 = env.entries[id];
+      if (!b64) {
+        unreadable.push(id);
+        continue;
+      }
+      try {
+        // Verify decryptability only; never return or retain raw plaintext.
+        const plaintext = await this.backend.decryptString(Buffer.from(b64, "base64"));
+        if (typeof plaintext === "string" && plaintext.trim().length > 0) {
+          configured.push(id);
+        } else {
+          unreadable.push(id);
+        }
+      } catch {
+        unreadable.push(id);
+      }
+    }
+    return { configured, unreadable };
+  }
+
+  async listConfiguredProviders(): Promise<string[]> {
+    return (await this.inspectStoredEntries()).configured;
+  }
+
+  async listUnreadableProviders(): Promise<string[]> {
+    return (await this.inspectStoredEntries()).unreadable;
   }
 }

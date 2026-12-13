@@ -1,6 +1,13 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import notarizeMacApp from "./notarize-mac.mjs";
-import { resolveMacSigning, verifyMacApp } from "./verify-mac-app.mjs";
+import {
+  EXPECTED_MAC_BUNDLE_IDENTIFIER,
+  EXPECTED_MAC_BUNDLE_NAME,
+  resolveMacSigning,
+  verifyMacApp,
+} from "./verify-mac-app.mjs";
 
 const { run, readFile } = vi.hoisted(() => ({ run: vi.fn(), readFile: vi.fn() }));
 vi.mock("node:child_process", () => ({ execFile: vi.fn() }));
@@ -22,7 +29,8 @@ beforeEach(() => {
   run.mockReset();
   readFile.mockReset();
   run.mockImplementation(async (_binary: string, args: string[]) => {
-    if (args[0] === "-extract") return { stdout: "com.pressmake.desktop\n" };
+    if (args[0] === "-extract" && args[1] === "CFBundleIdentifier") return { stdout: "com.pressmake.desktop\n" };
+    if (args[0] === "-extract" && args[1] === "CFBundleName") return { stdout: "VoxaGame\n" };
     if (args[0] === "-dv") return { stderr: `TeamIdentifier=${team}\n` };
     if (args[0] === "-d") return { stdout: `designated => ${stableRequirement}\n` };
     return {};
@@ -31,8 +39,14 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllEnvs());
 
 describe("macOS installation signature gate", () => {
-  it("checks the signed bundle and every architecture against a stable Developer ID requirement", async () => {
+  it("checks the signed bundle, Keychain-stable Info.plist invariants, and every architecture against a stable Developer ID requirement", async () => {
     await expect(verifyMacApp(bundle, team)).resolves.toBe(team);
+    expect(run).toHaveBeenCalledWith("/usr/bin/plutil", [
+      "-extract", "CFBundleIdentifier", "raw", "-o", "-", path.join(bundle, "Contents", "Info.plist"),
+    ]);
+    expect(run).toHaveBeenCalledWith("/usr/bin/plutil", [
+      "-extract", "CFBundleName", "raw", "-o", "-", path.join(bundle, "Contents", "Info.plist"),
+    ]);
     expect(run).toHaveBeenCalledWith("/usr/bin/codesign", [
       "--verify", "--deep", "--strict", "--all-architectures", bundle,
     ]);
@@ -41,10 +55,32 @@ describe("macOS installation signature gate", () => {
     ]);
   });
 
-  it("rejects preview identifiers and signatures from a different team", async () => {
+  it("rejects preview identifiers, renamed CFBundleName, and signatures from a different team", async () => {
     run.mockResolvedValueOnce({ stdout: "com.pressmake.preview\n" });
     await expect(verifyMacApp(bundle, team)).rejects.toThrow("Expected the com.pressmake.desktop");
+
+    run.mockResolvedValueOnce({ stdout: "com.pressmake.desktop\n" })
+      .mockResolvedValueOnce({ stdout: "Press Make\n" });
+    await expect(verifyMacApp(bundle, team)).rejects.toThrow(
+      'Expected CFBundleName to be "VoxaGame" (required for macOS Keychain "VoxaGame Safe Storage" stability)',
+    );
+
+    run.mockResolvedValueOnce({ stdout: "com.pressmake.desktop\n" })
+      .mockRejectedValueOnce(new Error("CFBundleName missing"));
+    await expect(verifyMacApp(bundle, team)).rejects.toThrow('Expected CFBundleName to be "VoxaGame"');
+
     await expect(verifyMacApp(bundle, "BBBBB11111")).rejects.toThrow("Signing team mismatch");
+  });
+
+  it("locks electron-builder.yml and stage-app.mjs to Keychain-stable appId and productName", () => {
+    const scriptsDir = path.dirname(new URL(import.meta.url).pathname);
+    const desktopDir = path.resolve(scriptsDir, "..");
+    const builderYaml = readFileSync(path.join(desktopDir, "electron-builder.yml"), "utf8");
+    const stageScript = readFileSync(path.join(scriptsDir, "stage-app.mjs"), "utf8");
+
+    expect(builderYaml).toMatch(new RegExp(`^appId:\\s*${EXPECTED_MAC_BUNDLE_IDENTIFIER}\\s*$`, "m"));
+    expect(builderYaml).toMatch(new RegExp(`^productName:\\s*${EXPECTED_MAC_BUNDLE_NAME}\\s*$`, "m"));
+    expect(stageScript).toContain(`productName: "${EXPECTED_MAC_BUNDLE_NAME}"`);
   });
 
   it("requires a trusted team before inspecting the incoming bundle", async () => {
@@ -54,10 +90,12 @@ describe("macOS installation signature gate", () => {
 
   it("rejects an ad hoc signature or a requirement tied to one code hash", async () => {
     run.mockResolvedValueOnce({ stdout: "com.pressmake.desktop" })
+      .mockResolvedValueOnce({ stdout: "VoxaGame" })
       .mockResolvedValueOnce({ stderr: "Signature=adhoc\nTeamIdentifier=not set\n" });
     await expect(verifyMacApp(bundle, team)).rejects.toThrow("Signing team mismatch");
 
     run.mockResolvedValueOnce({ stdout: "com.pressmake.desktop" })
+      .mockResolvedValueOnce({ stdout: "VoxaGame" })
       .mockResolvedValueOnce({ stderr: `TeamIdentifier=${team}\n` })
       .mockResolvedValueOnce({ stdout: "designated => cdhash H\"0000000000000000000000000000000000000000\"\n" });
     await expect(verifyMacApp(bundle, team)).rejects.toThrow("Designated requirement mismatch");
@@ -65,6 +103,7 @@ describe("macOS installation signature gate", () => {
 
   it("rejects tampered nested code and hides certificate information in system errors", async () => {
     run.mockResolvedValueOnce({ stdout: "com.pressmake.desktop" })
+      .mockResolvedValueOnce({ stdout: "VoxaGame" })
       .mockResolvedValueOnce({ stderr: `TeamIdentifier=${team}\n` })
       .mockResolvedValueOnce({ stdout: `designated => ${stableRequirement}\n` })
       .mockRejectedValueOnce(new Error("nested signature invalid, Developer ID Application: fixture signatory"));

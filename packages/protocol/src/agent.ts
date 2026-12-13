@@ -522,6 +522,7 @@ export const ProviderCatalogEntrySchema = z.object({
   connected: z.boolean(),
   enabled: z.boolean(),
   hasSecret: z.boolean(),
+  secretUnreadable: z.boolean().optional(),
   requiresSecret: z.boolean(),
   capabilities: z.array(ProviderCapabilitySchema),
   baseUrl: z.string().optional(),
@@ -554,6 +555,8 @@ export type MediaGenerationSettings = z.infer<typeof MediaGenerationSettingsSche
 export const MediaCapabilitiesStatusSchema = z.object({
   /** Unified list of all built-in + user-added providers with connection status & capability tags. */
   providers: z.array(ProviderCatalogEntrySchema).default([]),
+  /** Provider IDs whose encrypted ciphertext exists on disk but failed OS Keychain/DPAPI decryption. */
+  unreadableSecretProviders: z.array(z.string()).default([]),
   /** Ready selectable models grouped by capability across all connected & enabled providers. */
   availableModels: z
     .object({

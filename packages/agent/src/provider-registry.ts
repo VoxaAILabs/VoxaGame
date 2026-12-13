@@ -472,6 +472,7 @@ function matchConfiguredModelOption(
 export function resolveMediaCapabilitiesStatus(params: {
   settings: AiSettings;
   configuredProviders: ReadonlySet<string> | readonly string[];
+  unreadableSecretProviders?: ReadonlySet<string> | readonly string[];
   credentialsUnreadable?: boolean;
 }): MediaCapabilitiesStatus {
   const { credentialsUnreadable = false } = params;
@@ -480,6 +481,12 @@ export function resolveMediaCapabilitiesStatus(params: {
     params.configuredProviders instanceof Set
       ? params.configuredProviders
       : new Set(params.configuredProviders);
+  const unreadableSet = new Set<string>();
+  if (params.unreadableSecretProviders) {
+    for (const id of params.unreadableSecretProviders) {
+      if (!configuredSet.has(id)) unreadableSet.add(id);
+    }
+  }
   const legacyMedia = settings.media ?? DEFAULT_MEDIA_GENERATION_SETTINGS;
   const providerOverrides = settings.providers ?? {};
 
@@ -496,6 +503,7 @@ export function resolveMediaCapabilitiesStatus(params: {
   for (const def of BUILTIN_PROVIDER_DEFINITIONS) {
     const override = providerOverrides[def.id];
     const hasSecret = configuredSet.has(def.id);
+    const secretUnreadable = !hasSecret && unreadableSet.has(def.id);
     const overrideBaseUrl = override?.baseUrl?.trim() || undefined;
     const effectiveBaseUrl = overrideBaseUrl || def.baseUrl;
     const loopbackOverride = Boolean(overrideBaseUrl && isLoopbackBaseUrl(overrideBaseUrl));
@@ -532,7 +540,9 @@ export function resolveMediaCapabilitiesStatus(params: {
       enabled = override?.enabled ?? true;
       connected = hasSecret || loopbackOverride;
       if (!connected) {
-        statusHint = "填写 API Key 即可连接";
+        statusHint = secretUnreadable
+          ? "已保存的 Key 无法解密，请重新输入并保存"
+          : "填写 API Key 即可连接";
       } else if (loopbackOverride && !hasSecret) {
         statusHint = "本地网关免 Key 已连接";
       } else if (!enabled) {
@@ -559,6 +569,7 @@ export function resolveMediaCapabilitiesStatus(params: {
       connected,
       enabled,
       hasSecret,
+      ...(secretUnreadable ? { secretUnreadable: true } : {}),
       requiresSecret: def.requiresSecret && !loopbackOverride,
       capabilities: [...def.capabilities],
       ...(effectiveBaseUrl ? { baseUrl: effectiveBaseUrl } : {}),
@@ -656,6 +667,7 @@ export function resolveMediaCapabilitiesStatus(params: {
     if (isDeployCredentialId(custom.id) || providersById.has(custom.id)) continue;
     const baseUrl = custom.baseUrl.trim();
     const hasSecret = configuredSet.has(custom.id);
+    const secretUnreadable = !hasSecret && unreadableSet.has(custom.id);
     const loopback = isLoopbackBaseUrl(baseUrl);
     const requiresSecret = !loopback;
     const connected = hasSecret || loopback;
@@ -750,7 +762,9 @@ export function resolveMediaCapabilitiesStatus(params: {
               : undefined);
 
     const statusHint = !connected
-      ? "填写 API Key 或使用本地地址连接"
+      ? secretUnreadable
+        ? "已保存的 Key 无法解密，请重新输入并保存"
+        : "填写 API Key 或使用本地地址连接"
       : !enabled
         ? "已停用"
         : loopback && !hasSecret
@@ -766,6 +780,7 @@ export function resolveMediaCapabilitiesStatus(params: {
       connected,
       enabled,
       hasSecret,
+      ...(secretUnreadable ? { secretUnreadable: true } : {}),
       requiresSecret,
       capabilities: effectiveCapabilities,
       baseUrl,
@@ -942,6 +957,7 @@ export function resolveMediaCapabilitiesStatus(params: {
 
   return MediaCapabilitiesStatusSchema.parse({
     providers,
+    unreadableSecretProviders: [...unreadableSet].sort(),
     availableModels: {
       image: availableImage,
       video: availableVideo,

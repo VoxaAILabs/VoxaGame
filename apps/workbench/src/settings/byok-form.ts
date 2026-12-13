@@ -4,7 +4,11 @@ import type {
   ByokPresetId,
   ByokThinkingLevel,
 } from "@pressmake/protocol";
-import { resolveByokProfileForPreset } from "../ai-config.js";
+import {
+  formatUnreadableSecretHint,
+  formatUnreadableSecretShortStatus,
+  resolveByokProfileForPreset,
+} from "../ai-config.js";
 import { resolveByokModelEfforts, sanitizeEffortForModel } from "../model-switcher/effort-catalog.js";
 import type { ByokModelCatalogItem, ByokModelDiscoveryResult } from "../types.js";
 import { tr } from "../i18n/runtime-locale.js";
@@ -349,6 +353,7 @@ export function createByokFormController(
     dom.byokProviderGrid.innerHTML = "";
     for (const preset of localState.byokPresets) {
       const hasKey = localState.configuredProviders.includes(preset.providerId);
+      const isUnreadable = !hasKey && (localState.unreadableSecretProviders ?? []).includes(preset.providerId);
       const card = document.createElement("button");
       card.type = "button";
       card.className = "byok-provider-card";
@@ -359,7 +364,11 @@ export function createByokFormController(
       nameEl.textContent = preset.displayName;
       const statusEl = document.createElement("span");
       statusEl.className = hasKey ? "byok-provider-status saved" : "byok-provider-status";
-      statusEl.textContent = hasKey ? tr("已存 Key", "Key Saved") : tr("未配置", "Not Set");
+      statusEl.textContent = hasKey
+        ? tr("已存 Key", "Key Saved")
+        : isUnreadable
+          ? formatUnreadableSecretShortStatus()
+          : tr("未配置", "Not Set");
       card.append(nameEl, statusEl);
       card.addEventListener("click", () => {
         if (dom.selByokPreset.value === preset.id) return;
@@ -405,15 +414,22 @@ export function createByokFormController(
     renderByokModelPicker(preset.id);
 
     const hasKey = localState.configuredProviders.includes(preset.providerId);
+    const isUnreadable = !hasKey && (localState.unreadableSecretProviders ?? []).includes(preset.providerId);
     dom.byokSecretSectionTitle.textContent = `2. ${preset.displayName} API Key`;
-    dom.byokKeyBadge.textContent = hasKey ? tr("已存 Key（加密）", "Key Saved (Encrypted)") : tr("未保存", "Not saved");
+    dom.byokKeyBadge.textContent = hasKey
+      ? tr("已存 Key（加密）", "Key Saved (Encrypted)")
+      : isUnreadable
+        ? formatUnreadableSecretShortStatus()
+        : tr("未保存", "Not saved");
     dom.byokKeyBadge.classList.toggle("saved", hasKey);
-    dom.btnByokDeleteKey.classList.toggle("hidden", !hasKey);
+    dom.btnByokDeleteKey.classList.toggle("hidden", !hasKey && !isUnreadable);
     dom.btnByokSaveFetch.classList.toggle("hidden", dom.inpByokSecret.value.trim().length === 0);
     dom.inpByokSecret.placeholder = hasKey
       ? tr("已独立加密保存（如需更换，粘贴新 Key 后点右侧保存覆盖）", "Saved encrypted (paste a new key and click Save to replace)")
-      : tr(`粘贴 ${preset.displayName} API Key，点右侧保存并自动拉取全部模型…`, `Paste ${preset.displayName} API key, then click Save to fetch models…`);
-    dom.byokKeyGuide.textContent = getByokKeyGuide(preset.id);
+      : isUnreadable
+        ? tr(`重新粘贴 ${preset.displayName} API Key 并点右侧保存…`, `Re-enter ${preset.displayName} API key and click Save…`)
+        : tr(`粘贴 ${preset.displayName} API Key，点右侧保存并自动拉取全部模型…`, `Paste ${preset.displayName} API key, then click Save to fetch models…`);
+    dom.byokKeyGuide.textContent = isUnreadable ? formatUnreadableSecretHint() : getByokKeyGuide(preset.id);
     callbacks.syncAgentDetailHeader();
     callbacks.updateSettingsFooterButton();
     callbacks.updateSettingsNavBadges();
@@ -424,6 +440,9 @@ export function createByokFormController(
     if (!pendingSecret) return false;
     const res = await desktop.setProviderSecret({ providerId, secret: pendingSecret });
     localState.configuredProviders = res.configuredProviders;
+    localState.unreadableSecretProviders =
+      res.unreadableSecretProviders ??
+      (localState.unreadableSecretProviders ?? []).filter((id) => id !== providerId);
     dom.inpByokSecret.value = "";
     dom.btnByokSaveFetch.classList.add("hidden");
     renderByokPresetFields(dom.selByokPreset.value as ByokPresetId, true);

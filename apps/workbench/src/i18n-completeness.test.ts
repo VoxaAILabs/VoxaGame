@@ -1,6 +1,11 @@
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import {
+  formatUnreadableSecretBadgeLabel,
+  formatUnreadableSecretHint,
+  formatUnreadableSecretShortStatus,
+} from "./ai-config.js";
 import { validateComposerAttachment } from "./composer-attachments.js";
 import { evidenceFrameLabel, summarizeRevisionEvidence } from "./evidence.js";
 import {
@@ -185,6 +190,9 @@ describe("App-wide i18n completeness regression gate", () => {
       mediaOperationStatus({ outcome: "pending", phase: "animating", stageMessage: "正在生成角色动作" }),
       formatModel3dPendingTaskTitle("3D model", "Toy Kart", "正在生成 3D 概念参考图…", null),
       formatModel3dPendingTaskTitle("3D model", "Toy Kart", "正在基于参考图调用 Voxa3D 生成 3D 模型", 55),
+      formatUnreadableSecretBadgeLabel(),
+      formatUnreadableSecretShortStatus(),
+      formatUnreadableSecretHint(),
     ];
 
     for (const sample of samples) {
@@ -197,5 +205,8 @@ describe("App-wide i18n completeness regression gate", () => {
     expect(getSfxPresetLabel(SFX_STUDIO_PRESETS[0]!)).toBe("跳跃");
     expect(mediaOperationStatus({ outcome: "pending", phase: "generating_reference" })).toContain("正在生成 3D 概念参考图");
     expect(formatModel3dPendingTaskTitle("3D 模型", "卡丁车", "正在基于参考图调用 Voxa3D 生成 3D 模型", 60)).toContain("正在基于参考图生成 3D");
+    expect(formatUnreadableSecretBadgeLabel()).toBe("需重新保存 Key");
+    expect(formatUnreadableSecretShortStatus()).toBe("需重新保存");
+    expect(formatUnreadableSecretHint()).toContain("系统钥匙串");
   });
 });
