@@ -41,6 +41,7 @@ import {
   type SpeechAdapterProtocol,
 } from "@pressmake/protocol";
 import type { ByokPresetDefinition } from "./types.js";
+import { isEnLocale, tr } from "./i18n/runtime-locale.js";
 
 export {
   getReplacementImageModel,
@@ -163,6 +164,20 @@ export const PROVIDER_CAPABILITY_LABELS: Record<ProviderCapability, string> = {
   music: "音乐",
 };
 
+const PROVIDER_CAPABILITY_LABELS_EN: Record<ProviderCapability, string> = {
+  llm: "Language",
+  image: "Image",
+  video: "Video",
+  model3d: "3D",
+  speech: "Voice",
+  sfx: "SFX",
+  music: "Music",
+};
+
+export function getProviderCapabilityLabel(cap: ProviderCapability): string {
+  return (isEnLocale() ? PROVIDER_CAPABILITY_LABELS_EN[cap] : PROVIDER_CAPABILITY_LABELS[cap]) ?? cap;
+}
+
 const AUDIO_CAPABILITIES = new Set<ProviderCapability>(["speech", "sfx", "music"]);
 
 const CUSTOM_PROVIDER_ID_RE = /^[a-z0-9][a-z0-9._-]{1,47}$/;
@@ -188,7 +203,10 @@ export function audioProviderUrlError(rawUrl: string): string | null {
   } catch {
     // The form reports the same correction for incomplete audio URLs.
   }
-  return "音频接口须使用 HTTPS 或本机 HTTP 地址。请在独立输入框填写 API Key，接口地址不要包含参数或账号密码。";
+  return tr(
+    "音频接口须使用 HTTPS 或本机 HTTP 地址。请在独立输入框填写 API Key，接口地址不要包含参数或账号密码。",
+    "Audio endpoints must use HTTPS or a local HTTP address. Put your API key in the key field and omit query parameters or credentials from the URL.",
+  );
 }
 
 export function slugifyProviderId(displayName: string): string {
@@ -247,33 +265,33 @@ export function validateCustomProviderDraft(
 ): { ok: true; config: CustomProviderConfig } | { ok: false; error: string } {
   const displayName = draft.displayName.trim();
   if (!displayName || displayName.length > 80) {
-    return { ok: false, error: "请填写 1~80 字的服务商名称" };
+    return { ok: false, error: tr("请填写 1~80 字的服务商名称", "Enter a provider name (1–80 characters)") };
   }
   const id = (draft.id.trim() || slugifyProviderId(displayName)).toLowerCase();
   if (!CUSTOM_PROVIDER_ID_RE.test(id)) {
-    return { ok: false, error: "服务商 ID 需为 2~48 位小写字母、数字或 ._-，且以字母或数字开头" };
+    return { ok: false, error: tr("服务商 ID 需为 2~48 位小写字母、数字或 ._-，且以字母或数字开头", "Provider ID must be 2–48 lowercase letters, numbers, or ._- starting with a letter or digit") };
   }
   const normalizedEditing = editingId?.toLowerCase();
   if (id !== normalizedEditing) {
     if (BUILTIN_PROVIDER_IDS.includes(id)) {
-      return { ok: false, error: `服务商 ID「${id}」与内置服务商重名，请更换其他 ID` };
+      return { ok: false, error: tr(`服务商 ID「${id}」与内置服务商重名，请更换其他 ID`, `Provider ID "${id}" conflicts with a built-in provider — choose another ID`) };
     }
     if (existingProviderIds.some((existing) => existing.toLowerCase() === id)) {
-      return { ok: false, error: `服务商 ID「${id}」已存在，请使用唯一 ID` };
+      return { ok: false, error: tr(`服务商 ID「${id}」已存在，请使用唯一 ID`, `Provider ID "${id}" already exists — choose a unique ID`) };
     }
   }
   const baseUrl = draft.baseUrl.trim();
   if (!/^https?:\/\/\S+/i.test(baseUrl) || baseUrl.length > 512) {
-    return { ok: false, error: "Base URL 必须以 http:// 或 https:// 开头" };
+    return { ok: false, error: tr("Base URL 必须以 http:// 或 https:// 开头", "Base URL must start with http:// or https://") };
   }
   try {
     new URL(baseUrl);
   } catch {
-    return { ok: false, error: "Base URL 格式无效，请填写完整地址（例如 https://api.example.com/v1）" };
+    return { ok: false, error: tr("Base URL 格式无效，请填写完整地址（例如 https://api.example.com/v1）", "Invalid Base URL format — enter a complete URL (e.g. https://api.example.com/v1)") };
   }
   const capabilities = Array.from(new Set(draft.capabilities));
   if (capabilities.length === 0) {
-    return { ok: false, error: "请至少选择一项支持的能力（语言 / 3D / 图片 / 配音 / 音效 / 音乐）" };
+    return { ok: false, error: tr("请至少选择一项支持的能力（语言 / 3D / 图片 / 配音 / 音效 / 音乐）", "Select at least one capability (Language / 3D / Image / Voice / SFX / Music)") };
   }
   if (capabilities.some((capability) => AUDIO_CAPABILITIES.has(capability))) {
     const error = audioProviderUrlError(baseUrl);
@@ -343,7 +361,7 @@ export function filterProvidersCatalog(
   for (const p of providers) {
     if (!matchesProviderCapabilityFilter(p, opts.filter)) continue;
     if (q) {
-      const capText = p.capabilities.map((c) => PROVIDER_CAPABILITY_LABELS[c] ?? c).join(" ");
+      const capText = p.capabilities.map((c) => `${PROVIDER_CAPABILITY_LABELS[c] ?? c} ${PROVIDER_CAPABILITY_LABELS_EN[c] ?? c}`).join(" ");
       const haystack = [
         p.id,
         p.displayName,
@@ -862,25 +880,29 @@ export function buildFallbackMediaCapabilities(
     if (def.kind === "byok-cloud") {
       const loopbackOverride = Boolean(override?.baseUrl?.trim() && isLoopbackBaseUrl(override.baseUrl.trim()));
       connected = hasSecret || loopbackOverride;
-      statusHint = hasSecret ? "已存 Key" : loopbackOverride ? "本机免 Key 已连接" : "未配置 Key";
+      statusHint = hasSecret
+        ? tr("已存 Key", "Key saved")
+        : loopbackOverride
+          ? tr("本机免 Key 已连接", "Connected locally (no key)")
+          : tr("未配置 Key", "Key not configured");
     } else if (def.id === "codex-cli") {
       const cliReady = Boolean(codexStatus?.found && codexStatus.compatible && codexStatus.signedIn);
       enabled = Boolean(settings.codex.enabled);
       connected = enabled || cliReady;
       statusHint = cliReady
-        ? `本机已就绪${codexStatus?.version ? ` (${codexStatus.version})` : ""}`
+        ? tr(`本机已就绪${codexStatus?.version ? ` (${codexStatus.version})` : ""}`, `Local ready${codexStatus?.version ? ` (${codexStatus.version})` : ""}`)
         : enabled
-          ? "已启用"
-          : "本机 CLI 未就绪";
+          ? tr("已启用", "Enabled")
+          : tr("本机 CLI 未就绪", "Local CLI not ready");
     } else if (def.id === "claude-code") {
       const cliReady = Boolean(claudeStatus?.found && claudeStatus.compatible && claudeStatus.signedIn);
       enabled = Boolean(settings.claudeCode?.enabled);
       connected = enabled || cliReady;
       statusHint = cliReady
-        ? `本机已就绪${claudeStatus?.version ? ` (${claudeStatus.version})` : ""}`
+        ? tr(`本机已就绪${claudeStatus?.version ? ` (${claudeStatus.version})` : ""}`, `Local ready${claudeStatus?.version ? ` (${claudeStatus.version})` : ""}`)
         : enabled
-          ? "已启用"
-          : "本机 CLI 未就绪";
+          ? tr("已启用", "Enabled")
+          : tr("本机 CLI 未就绪", "Local CLI not ready");
     } else if (def.id === "antigravity-cli") {
       const cliReady = Boolean(
         antigravityStatus?.found && antigravityStatus.compatible && antigravityStatus.signedIn,
@@ -888,14 +910,14 @@ export function buildFallbackMediaCapabilities(
       enabled = Boolean(settings.acp?.agents?.antigravity?.enabled);
       connected = enabled || cliReady;
       statusHint = cliReady
-        ? `本机已就绪${antigravityStatus?.version ? ` (${antigravityStatus.version})` : ""}`
+        ? tr(`本机已就绪${antigravityStatus?.version ? ` (${antigravityStatus.version})` : ""}`, `Local ready${antigravityStatus?.version ? ` (${antigravityStatus.version})` : ""}`)
         : enabled
-          ? "已启用"
-          : "本机 CLI 未就绪";
+          ? tr("已启用", "Enabled")
+          : tr("本机 CLI 未就绪", "Local CLI not ready");
     } else if (def.kind === "local-builtin") {
       connected = true;
       enabled = override?.enabled ?? true;
-      statusHint = "内置离线可用";
+      statusHint = tr("内置离线可用", "Built-in offline");
     }
 
     const imageModels = resolveBuiltinImageModelList(def.id, def.imageModels, settings);
@@ -910,9 +932,17 @@ export function buildFallbackMediaCapabilities(
     const baseUrl = override?.baseUrl?.trim() || def.baseUrl;
     const defaultSpeechVoice = override?.defaultSpeechVoice?.trim() || def.defaultSpeechVoice;
 
+    const localizedDisplayName =
+      def.id === "minimax"
+        ? tr("MiniMax 音频", "MiniMax Audio")
+        : def.id === "fal"
+          ? tr("fal.ai 音效与音乐", "fal.ai SFX & Music")
+          : def.id === "pressmake-procedural"
+            ? tr("内置程序化音频", "Built-in Procedural Audio")
+            : def.displayName;
     providers.push({
       id: def.id,
-      displayName: def.displayName,
+      displayName: localizedDisplayName,
       description: def.description,
       kind: def.kind,
       builtIn: true,
@@ -943,9 +973,9 @@ export function buildFallbackMediaCapabilities(
       for (const modelId of imageModels) {
         availableImage.push({
           providerId: def.id,
-          providerName: def.displayName,
+          providerName: localizedDisplayName,
           modelId,
-          displayName: modelId === "codex-image" ? "Codex 原生生图" : modelId,
+          displayName: modelId === "codex-image" ? tr("Codex 原生生图", "Codex Native Image") : modelId,
           capability: "image",
           protocol: def.imageProtocol,
         });
@@ -980,9 +1010,9 @@ export function buildFallbackMediaCapabilities(
       for (const modelId of sfxModels) {
         availableSfx.push({
           providerId: def.id,
-          providerName: def.displayName,
+          providerName: localizedDisplayName,
           modelId,
-          displayName: def.id === "pressmake-procedural" ? "内置程序化音效" : modelId,
+          displayName: def.id === "pressmake-procedural" ? tr("内置程序化音效", "Built-in Procedural SFX") : modelId,
           capability: "sfx",
           protocol: def.sfxProtocol,
         });
@@ -992,9 +1022,9 @@ export function buildFallbackMediaCapabilities(
       for (const modelId of musicModels) {
         availableMusic.push({
           providerId: def.id,
-          providerName: def.displayName,
+          providerName: localizedDisplayName,
           modelId,
-          displayName: def.id === "pressmake-procedural" ? "内置程序化音乐" : modelId,
+          displayName: def.id === "pressmake-procedural" ? tr("内置程序化音乐", "Built-in Procedural BGM") : modelId,
           capability: "music",
           protocol: def.musicProtocol,
         });
@@ -1065,7 +1095,11 @@ export function buildFallbackMediaCapabilities(
       musicModels: [...(custom.musicModels ?? [])],
       model3dModels: [...(custom.model3dModels ?? [])],
       ...(custom.defaultSpeechVoice ? { defaultSpeechVoice: custom.defaultSpeechVoice } : {}),
-      statusHint: hasSecret ? "已存 Key" : keylessLoopback ? "本机免 Key" : "未配置 Key",
+      statusHint: hasSecret
+        ? tr("已存 Key", "Key saved")
+        : keylessLoopback
+          ? tr("本机免 Key", "Local (no key)")
+          : tr("未配置 Key", "Key not configured"),
     });
 
     if (connected && enabled && effectiveCapabilities.includes("image") && imageProtocol) {

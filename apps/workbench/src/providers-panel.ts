@@ -27,9 +27,9 @@ import {
   decodeMediaModelRef,
   encodeMediaModelRef,
   filterProvidersCatalog,
+  getProviderCapabilityLabel,
   isLoopbackBaseUrl,
   parseModelIdList,
-  PROVIDER_CAPABILITY_LABELS,
   removeCustomProviderFromSettings,
   slugifyProviderId,
   validateCustomProviderDraft,
@@ -37,6 +37,7 @@ import {
   type ProviderCapabilityFilter,
 } from "./ai-config.js";
 import type { WorkbenchAppContext } from "./app-context.js";
+import { tr } from "./i18n/runtime-locale.js";
 import type { ByokModelDiscoveryResult, ByokPresetDefinition } from "./types.js";
 
 interface ProviderConnections {
@@ -218,6 +219,9 @@ export function createProvidersPanel(
   function formatProviderDisplayTitle(provider: ProviderCatalogEntry): string {
     if (provider.id === "voxa3d") return "Voxa3D";
     if (provider.id === "anthropic") return "Anthropic Claude";
+    if (provider.id === "minimax") return tr("MiniMax 音频", "MiniMax Audio");
+    if (provider.id === "fal") return tr("fal.ai 音效与音乐", "fal.ai SFX & Music");
+    if (provider.id === "pressmake-procedural") return tr("内置程序化音频", "Built-in Procedural Audio");
     return provider.displayName;
   }
 
@@ -236,33 +240,33 @@ export function createProvidersPanel(
   function formatProviderConciseDesc(provider: ProviderCatalogEntry): string {
     switch (provider.id) {
       case "voxa3d":
-        return "高精 PBR 模型 · MCP 服务";
+        return tr("高精 PBR 模型 · MCP 服务", "High-detail PBR models · MCP service");
       case "tripo":
-        return "文生 / 图生游戏就绪 3D 资产";
+        return tr("文生 / 图生游戏就绪 3D 资产", "Text/image to game-ready 3D assets");
       case "meshy":
-        return "文本 / 图片转 PBR 贴图模型";
+        return tr("文本 / 图片转 PBR 贴图模型", "Text/image to PBR textured 3D models");
       case "openai":
-        return "GPT 对话、生图与语音合成";
+        return tr("GPT 对话、生图与语音合成", "GPT chat, image generation & voice synthesis");
       case "google":
-        return "Gemini 对话、原生生图与多音色配音";
+        return tr("Gemini 对话、原生生图与多音色配音", "Gemini chat, native image gen & multi-voice TTS");
       case "anthropic":
-        return "Claude 编程与游戏创作模型";
+        return tr("Claude 编程与游戏创作模型", "Claude coding & game creation models");
       case "deepseek":
-        return "高性价比代码与逻辑推理模型";
+        return tr("高性价比代码与逻辑推理模型", "Cost-effective coding & reasoning models");
       case "openrouter":
-        return "统一聚合多家对话与生图模型";
+        return tr("统一聚合多家对话与生图模型", "Unified routing across chat & image models");
       case "elevenlabs":
-        return "高保真游戏配音、音效与配乐";
+        return tr("高保真游戏配音、音效与配乐", "High-fidelity game voiceover, SFX & music");
       case "minimax":
-        return "中文 / 英文配音与原创背景音乐";
+        return tr("中文 / 英文配音与原创背景音乐", "Bilingual voiceover & original background music");
       case "fal":
-        return "文字生成游戏音效和背景音乐";
+        return tr("文字生成游戏音效和背景音乐", "Text-to-SFX and loopable background music");
       case "codex-cli":
       case "claude-code":
       case "antigravity-cli":
-        return "本机已登录订阅 · 免 API Key";
+        return tr("本机已登录订阅 · 免 API Key", "Local signed-in subscription · No API key needed");
       case "pressmake-procedural":
-        return "免 Key · 免费离线合成音效与配乐";
+        return tr("免 Key · 免费离线合成音效与配乐", "No key · Free offline procedural SFX & BGM");
       default:
         return provider.description;
     }
@@ -279,9 +283,9 @@ export function createProvidersPanel(
       renderProvidersPanel();
       context.assets.renderAssetsPanel();
       updateAiFooterChrome();
-      shell.showToast(ref ? `已更新默认模型：${ref.modelId}` : "已切换为自动选择默认模型");
+      shell.showToast(ref ? tr(`已更新默认模型：${ref.modelId}`, `Updated default model: ${ref.modelId}`) : tr("已切换为自动选择默认模型", "Switched default model to Auto"));
     } catch (err) {
-      shell.showToast(`保存默认模型失败：${err instanceof Error ? err.message : String(err)}`, 4000);
+      shell.showToast(tr(`保存默认模型失败：${err instanceof Error ? err.message : String(err)}`, `Failed to save default model: ${err instanceof Error ? err.message : String(err)}`), 4000);
       renderProvidersPanel();
     }
   }
@@ -289,19 +293,22 @@ export function createProvidersPanel(
   function formatCapabilityModelLabel(m: CapabilityModelOption): string {
     if (m.providerId === "voxa3d") {
       const voxaModeNames: Record<string, string> = {
-        textured: "高精 PBR 贴图",
-        mesh: "精细白模网格",
-        lowpoly_textured: "低模 PBR 贴图",
-        lowpoly: "轻量低模网格",
+        textured: tr("高精 PBR 贴图", "High-detail PBR Textured"),
+        mesh: tr("精细白模网格", "High-detail Untextured Mesh"),
+        lowpoly_textured: tr("低模 PBR 贴图", "Low-poly PBR Textured"),
+        lowpoly: tr("轻量低模网格", "Lightweight Low-poly Mesh"),
       };
       const prettyMode = voxaModeNames[m.modelId];
       if (prettyMode) return `Voxa3D · ${prettyMode}`;
       return `Voxa3D · ${m.displayName}`;
     }
-    if (m.displayName === m.providerName || m.displayName.startsWith(m.providerName)) {
+    if (m.providerId === "pressmake-procedural") {
+      if (m.modelId === "procedural-sfx") return tr("内置程序化音效", "Built-in Procedural SFX");
+      if (m.modelId === "procedural-bgm") return tr("内置程序化音乐", "Built-in Procedural BGM");
       return m.displayName;
     }
-    if (m.providerId === "pressmake-procedural") {
+    if (m.modelId === "codex-image") return tr("Codex 原生生图", "Codex Native Image");
+    if (m.displayName === m.providerName || m.displayName.startsWith(m.providerName)) {
       return m.displayName;
     }
     return `${m.providerName} · ${m.displayName}`;
@@ -338,13 +345,13 @@ export function createProvidersPanel(
     if (opts.models.length === 0 && !hasBuiltinAuto) {
       const empty = document.createElement("span");
       empty.className = configuredDisabled ? "provider-default-state is-warn" : "provider-default-empty";
-      empty.textContent = configuredDisabled ? "默认服务已停用" : "先连接对应服务商";
+      empty.textContent = configuredDisabled ? tr("默认服务已停用", "Default provider disabled") : tr("先连接对应服务商", "Connect a provider first");
       ctrl.appendChild(empty);
     } else {
       if (configuredDisabled) {
         const warnBadge = document.createElement("span");
         warnBadge.className = "provider-default-state is-warn";
-        warnBadge.textContent = "默认服务已停用";
+        warnBadge.textContent = tr("默认服务已停用", "Default provider disabled");
         ctrl.appendChild(warnBadge);
       }
       const wrap = document.createElement("div");
@@ -358,8 +365,8 @@ export function createProvidersPanel(
       autoOpt.value = "";
       const autoName = opts.resolvedDefault
         ? formatCapabilityModelLabel(opts.resolvedDefault)
-        : opts.fallbackAutoLabel ?? "自动";
-      autoOpt.textContent = opts.resolvedDefault ? autoName : `自动 · ${autoName}`;
+        : opts.fallbackAutoLabel ?? tr("自动", "Auto");
+      autoOpt.textContent = opts.resolvedDefault ? autoName : tr(`自动 · ${autoName}`, `Auto · ${autoName}`);
       sel.appendChild(autoOpt);
 
       // Group options cleanly by provider
@@ -422,20 +429,20 @@ export function createProvidersPanel(
     // 1. 3D model default row (first-class 3D capability — row #1!)
     if (filter === "all" || filter === "model3d") {
       appendCapabilityDefaultSelectRow(dom.providerDefaultsRows, {
-        label: "3D 模型",
+        label: tr("3D 模型", "3D Models"),
         capability: "model3d",
         models: caps.availableModels.model3d,
         resolvedDefault: caps.resolvedDefaults.model3d,
         configuredRef: configured.model3d,
         providers: caps.providers,
-        fallbackAutoLabel: "内置程序化 3D",
+        fallbackAutoLabel: tr("内置程序化 3D", "Built-in Procedural 3D"),
       });
     }
 
     // 2. Image generation default row
     if (filter === "all" || filter === "image") {
       appendCapabilityDefaultSelectRow(dom.providerDefaultsRows, {
-        label: "图片生成",
+        label: tr("图片生成", "Image Generation"),
         capability: "image",
         models: caps.availableModels.image,
         resolvedDefault: caps.resolvedDefaults.image,
@@ -447,7 +454,7 @@ export function createProvidersPanel(
     // 3. Audio defaults: 配音 (TTS) / 音效 / 配乐
     if (filter === "all" || filter === "audio") {
       appendCapabilityDefaultSelectRow(dom.providerDefaultsRows, {
-        label: "配音 (TTS)",
+        label: tr("配音 (TTS)", "Voiceover (TTS)"),
         capability: "speech",
         models: caps.availableModels.speech,
         resolvedDefault: caps.resolvedDefaults.speech,
@@ -455,22 +462,22 @@ export function createProvidersPanel(
         providers: caps.providers,
       });
       appendCapabilityDefaultSelectRow(dom.providerDefaultsRows, {
-        label: "音效",
+        label: tr("音效", "SFX"),
         capability: "sfx",
         models: caps.availableModels.sfx,
         resolvedDefault: caps.resolvedDefaults.sfx,
         configuredRef: configured.sfx,
         providers: caps.providers,
-        fallbackAutoLabel: "内置程序化音频",
+        fallbackAutoLabel: tr("内置程序化音频", "Built-in Procedural Audio"),
       });
       appendCapabilityDefaultSelectRow(dom.providerDefaultsRows, {
-        label: "配乐",
+        label: tr("配乐", "BGM"),
         capability: "music",
         models: caps.availableModels.music,
         resolvedDefault: caps.resolvedDefaults.music,
         configuredRef: configured.music,
         providers: caps.providers,
-        fallbackAutoLabel: "内置程序化音频",
+        fallbackAutoLabel: tr("内置程序化音频", "Built-in Procedural Audio"),
       });
     }
 
@@ -480,7 +487,7 @@ export function createProvidersPanel(
       chatRow.className = "settings-group-row provider-default-row";
       const chatLabel = document.createElement("span");
       chatLabel.className = "provider-default-label";
-      chatLabel.textContent = "对话模型";
+      chatLabel.textContent = tr("对话模型", "Dialogue Model");
       const chatCtrl = document.createElement("div");
       chatCtrl.className = "provider-default-control";
       const chatBtn = document.createElement("button");
@@ -519,7 +526,7 @@ export function createProvidersPanel(
       renderProvidersPanel();
       context.assets.renderAssetsPanel();
       updateAiFooterChrome();
-      shell.showToast(nextEnabled ? "已启用本机 Codex CLI" : "已停用本机 Codex CLI");
+      shell.showToast(nextEnabled ? tr("已启用本机 Codex CLI", "Enabled local Codex CLI") : tr("已停用本机 Codex CLI", "Disabled local Codex CLI"));
       return;
     }
     if (provider.id === "claude-code") {
@@ -534,7 +541,7 @@ export function createProvidersPanel(
       renderProvidersPanel();
       context.assets.renderAssetsPanel();
       updateAiFooterChrome();
-      shell.showToast(nextEnabled ? "已启用本机 Claude Code CLI" : "已停用本机 Claude Code CLI");
+      shell.showToast(nextEnabled ? tr("已启用本机 Claude Code CLI", "Enabled local Claude Code CLI") : tr("已停用本机 Claude Code CLI", "Disabled local Claude Code CLI"));
       return;
     }
     if (provider.id === "antigravity-cli") {
@@ -556,7 +563,7 @@ export function createProvidersPanel(
       renderProvidersPanel();
       context.assets.renderAssetsPanel();
       updateAiFooterChrome();
-      shell.showToast(nextEnabled ? "已启用本机 Antigravity CLI" : "已停用本机 Antigravity CLI");
+      shell.showToast(nextEnabled ? tr("已启用本机 Antigravity CLI", "Enabled local Antigravity CLI") : tr("已停用本机 Antigravity CLI", "Disabled local Antigravity CLI"));
       return;
     }
     if (!provider.builtIn) {
@@ -575,9 +582,9 @@ export function createProvidersPanel(
       if (nextEnabled && !provider.connected) {
         localState.expandedProviderId = provider.id;
         renderProvidersPanel();
-        shell.showToast(`请为「${provider.displayName}」填写 API Key 或本地地址`);
+        shell.showToast(tr(`请为「${provider.displayName}」填写 API Key 或本地地址`, `Enter an API key or local URL for "${provider.displayName}"`));
       } else {
-        shell.showToast(`${nextEnabled ? "已启用" : "已停用"} ${provider.displayName}`);
+        shell.showToast(tr(`${nextEnabled ? "已启用" : "已停用"} ${provider.displayName}`, `${nextEnabled ? "Enabled" : "Disabled"} ${provider.displayName}`));
       }
       return;
     }
@@ -598,9 +605,9 @@ export function createProvidersPanel(
     await refreshMediaCapabilities();
     if (nextEnabled && provider.requiresSecret && !provider.hasSecret) {
       localState.expandedProviderId = provider.id;
-      shell.showToast(`请展开配置为「${provider.displayName}」填写 API Key`);
+      shell.showToast(tr(`请展开配置为「${provider.displayName}」填写 API Key`, `Expand "${provider.displayName}" to enter an API key`));
     } else {
-      shell.showToast(`${nextEnabled ? "已启用" : "已停用"} ${provider.displayName}`);
+      shell.showToast(tr(`${nextEnabled ? "已启用" : "已停用"} ${provider.displayName}`, `${nextEnabled ? "Enabled" : "Disabled"} ${provider.displayName}`));
     }
     renderProvidersPanel();
     context.assets.renderAssetsPanel();
@@ -614,8 +621,10 @@ export function createProvidersPanel(
     if (provider.kind === "local-builtin") {
       const note = document.createElement("p");
       note.className = "agent-muted";
-      note.textContent =
-        "VoxaGame 内置零依赖程序化音频合成器（procedural-sfx / procedural-bgm），离线即开即用。如需外部音效或音乐模型，连接对应服务商后可在上方「默认模型」切换。";
+      note.textContent = tr(
+        "VoxaGame 内置零依赖程序化音频合成器（procedural-sfx / procedural-bgm），离线即开即用。如需外部音效或音乐模型，连接对应服务商后可在上方「默认模型」切换。",
+        "VoxaGame includes a zero-dependency offline procedural audio synth (procedural-sfx / procedural-bgm). Connect external audio providers above to switch defaults.",
+      );
       drawer.appendChild(note);
       return drawer;
     }
@@ -633,36 +642,36 @@ export function createProvidersPanel(
       if (isCodex) {
         const st = connections.codexStatus;
         statusTitle.textContent = !st
-          ? "等待检测本机 Codex CLI"
+          ? tr("等待检测本机 Codex CLI", "Waiting to detect local Codex CLI")
           : st.found && st.compatible && st.signedIn
-            ? `已就绪 · Codex ${st.version ?? ""}${st.accountEmail ? ` (${st.accountEmail})` : ""}`
+            ? tr(`已就绪 · Codex ${st.version ?? ""}${st.accountEmail ? ` (${st.accountEmail})` : ""}`, `Ready · Codex ${st.version ?? ""}${st.accountEmail ? ` (${st.accountEmail})` : ""}`)
             : st.found
-              ? `已检测到 Codex ${st.version ?? ""}（未登录或版本不兼容）`
-              : "未检测到本机 Codex CLI";
+              ? tr(`已检测到 Codex ${st.version ?? ""}（未登录或版本不兼容）`, `Codex ${st.version ?? ""} detected (not signed in or incompatible)`)
+              : tr("未检测到本机 Codex CLI", "Local Codex CLI not detected");
         statusDetail.textContent =
-          st?.diagnostic ?? (st?.binaryPath ? `路径：${st.binaryPath}` : "复用本机已登录的 Codex CLI，免 API Key。");
+          st?.diagnostic ?? (st?.binaryPath ? tr(`路径：${st.binaryPath}`, `Path: ${st.binaryPath}`) : tr("复用本机已登录的 Codex CLI，免 API Key。", "Reuses locally signed-in Codex CLI with no API key."));
       } else if (isClaude) {
         const st = connections.claudeStatus;
         statusTitle.textContent = !st
-          ? "等待检测本机 Claude Code CLI"
+          ? tr("等待检测本机 Claude Code CLI", "Waiting to detect local Claude Code CLI")
           : st.found && st.compatible && st.signedIn
-            ? `已就绪 · Claude Code ${st.version ?? ""}${st.accountEmail ? ` (${st.accountEmail})` : ""}`
+            ? tr(`已就绪 · Claude Code ${st.version ?? ""}${st.accountEmail ? ` (${st.accountEmail})` : ""}`, `Ready · Claude Code ${st.version ?? ""}${st.accountEmail ? ` (${st.accountEmail})` : ""}`)
             : st.found
-              ? `已检测到 Claude Code ${st.version ?? ""}（未登录或版本不兼容）`
-              : "未检测到本机 Claude Code CLI";
+              ? tr(`已检测到 Claude Code ${st.version ?? ""}（未登录或版本不兼容）`, `Claude Code ${st.version ?? ""} detected (not signed in or incompatible)`)
+              : tr("未检测到本机 Claude Code CLI", "Local Claude Code CLI not detected");
         statusDetail.textContent =
-          st?.diagnostic ?? (st?.binaryPath ? `路径：${st.binaryPath}` : "复用本机已登录的 Claude Code CLI，免 API Key。");
+          st?.diagnostic ?? (st?.binaryPath ? tr(`路径：${st.binaryPath}`, `Path: ${st.binaryPath}`) : tr("复用本机已登录的 Claude Code CLI，免 API Key。", "Reuses locally signed-in Claude Code CLI with no API key."));
       } else if (isAntigravity) {
         const st = connections.antigravityStatus;
         statusTitle.textContent = !st
-          ? "等待检测本机 Antigravity CLI"
+          ? tr("等待检测本机 Antigravity CLI", "Waiting to detect local Antigravity CLI")
           : st.found && st.compatible && st.signedIn
-            ? `已就绪 · Antigravity ${st.version ?? ""}${st.tierName ? ` (${st.tierName})` : ""}`
+            ? tr(`已就绪 · Antigravity ${st.version ?? ""}${st.tierName ? ` (${st.tierName})` : ""}`, `Ready · Antigravity ${st.version ?? ""}${st.tierName ? ` (${st.tierName})` : ""}`)
             : st.found
-              ? `已检测到 Antigravity ${st.version ?? ""}（未登录或协议不兼容）`
-              : "未检测到本机 Antigravity CLI";
+              ? tr(`已检测到 Antigravity ${st.version ?? ""}（未登录或协议不兼容）`, `Antigravity ${st.version ?? ""} detected (not signed in or incompatible)`)
+              : tr("未检测到本机 Antigravity CLI", "Local Antigravity CLI not detected");
         statusDetail.textContent =
-          st?.diagnostic ?? (st?.binaryPath ? `路径：${st.binaryPath}` : "复用本机已登录的 Google Antigravity CLI（ACP），免 API Key。");
+          st?.diagnostic ?? (st?.binaryPath ? tr(`路径：${st.binaryPath}`, `Path: ${st.binaryPath}`) : tr("复用本机已登录的 Google Antigravity CLI（ACP），免 API Key。", "Reuses locally signed-in Google Antigravity CLI (ACP) with no API key."));
       } else {
         statusTitle.textContent = provider.displayName;
         statusDetail.textContent = provider.description;
@@ -671,10 +680,10 @@ export function createProvidersPanel(
       const recheckBtn = document.createElement("button");
       recheckBtn.type = "button";
       recheckBtn.className = "outline-btn";
-      recheckBtn.textContent = "重新检测";
+      recheckBtn.textContent = tr("重新检测", "Re-check");
       recheckBtn.addEventListener("click", async () => {
         recheckBtn.disabled = true;
-        recheckBtn.textContent = "检测中…";
+        recheckBtn.textContent = tr("检测中…", "Checking…");
         try {
           if (isCodex) {
             await probeCodexSettings(true);
@@ -695,7 +704,7 @@ export function createProvidersPanel(
       binLabel.className = "field-label";
       binLabel.setAttribute("data-dev-only", "true");
       const binSpan = document.createElement("span");
-      binSpan.textContent = `自定义 ${provider.displayName} 可执行路径（留空自动发现）`;
+      binSpan.textContent = tr(`自定义 ${provider.displayName} 可执行路径（留空自动发现）`, `Custom ${provider.displayName} executable path (leave blank to auto-detect)`);
       const binInput = document.createElement("input");
       binInput.className = "text-field";
       binInput.type = "text";
@@ -720,7 +729,7 @@ export function createProvidersPanel(
         imgCheck.type = "checkbox";
         imgCheck.checked = Boolean(settingsState.aiSettings.codex.imageGenerationEnabled);
         const imgTxt = document.createElement("span");
-        imgTxt.textContent = "开放 Codex 图片生成能力供画布与 Agent 使用";
+        imgTxt.textContent = tr("开放 Codex 图片生成能力供画布与 Agent 使用", "Enable Codex image generation for canvas and agent workflows");
         imgLbl.append(imgCheck, imgTxt);
         drawer.appendChild(imgLbl);
       }
@@ -730,7 +739,7 @@ export function createProvidersPanel(
       const jumpBtn = document.createElement("button");
       jumpBtn.type = "button";
       jumpBtn.className = "outline-btn";
-      jumpBtn.textContent = "在对话大脑中管理模型 →";
+      jumpBtn.textContent = tr("在对话大脑中管理模型 →", "Manage models in Dialogue Brain →");
       jumpBtn.addEventListener("click", () => {
         openAgentTab(isCodex ? "codex-cli" : isAntigravity ? "acp-cli" : "claude-code");
       });
@@ -738,7 +747,7 @@ export function createProvidersPanel(
       const saveBtn = document.createElement("button");
       saveBtn.type = "button";
       saveBtn.className = "primary-btn";
-      saveBtn.textContent = "保存配置";
+      saveBtn.textContent = tr("保存配置", "Save Settings");
       saveBtn.addEventListener("click", async () => {
         const pathVal = binInput.value.trim();
         let nextSettings: AiSettings;
@@ -788,9 +797,9 @@ export function createProvidersPanel(
           else await probeClaudeCodeSettings(true);
           await refreshMediaCapabilities();
           renderProvidersPanel();
-          shell.showToast(`已保存 ${provider.displayName} 配置`);
+          shell.showToast(tr(`已保存 ${provider.displayName} 配置`, `Saved ${provider.displayName} settings`));
         } catch (err) {
-          shell.showToast(`保存失败：${err instanceof Error ? err.message : String(err)}`);
+          shell.showToast(tr(`保存失败：${err instanceof Error ? err.message : String(err)}`, `Save failed: ${err instanceof Error ? err.message : String(err)}`));
         }
       });
 
@@ -816,12 +825,12 @@ export function createProvidersPanel(
       const keyBadge = document.createElement("span");
       keyBadge.className = provider.hasSecret ? "secret-badge saved" : "secret-badge";
       keyBadge.textContent = !provider.hasSecret
-        ? "未保存"
+        ? tr("未保存", "Not saved")
         : savedTestState === "untested"
-          ? "已保存 Key（待测试）"
+          ? tr("已保存 Key（待测试）", "Key Saved (Untested)")
           : savedTestState === "fail"
-            ? "连接失败"
-            : "已独立加密保存";
+            ? tr("连接失败", "Connection Failed")
+            : tr("已独立加密保存", "Saved Encrypted");
       keyHead.append(keyTitle, keyBadge);
 
       const keyRow = document.createElement("div");
@@ -831,16 +840,16 @@ export function createProvidersPanel(
       keyInput.type = "password";
       keyInput.autocomplete = "off";
       keyInput.placeholder = provider.hasSecret
-        ? "已保存在系统钥匙串（粘贴新 Key 可覆盖）"
-        : `粘贴 ${provider.displayName} API Key…`;
+        ? tr("已保存在系统钥匙串（粘贴新 Key 可覆盖）", "Saved in OS keychain (paste a new key to overwrite)")
+        : tr(`粘贴 ${provider.displayName} API Key…`, `Paste ${provider.displayName} API key…`);
       const saveKeyBtn = document.createElement("button");
       saveKeyBtn.type = "button";
       saveKeyBtn.className = "primary-btn";
-      saveKeyBtn.textContent = "保存 Key";
+      saveKeyBtn.textContent = tr("保存 Key", "Save Key");
       saveKeyBtn.addEventListener("click", async () => {
         const secret = keyInput.value.trim();
         if (!secret) {
-          shell.showToast("请先粘贴 API Key");
+          shell.showToast(tr("请先粘贴 API Key", "Paste an API key first"));
           keyInput.focus();
           return;
         }
@@ -849,7 +858,7 @@ export function createProvidersPanel(
           connections.configuredProviders = res.configuredProviders;
           keyInput.value = "";
           localState.providerTestStateById.set(provider.id, "untested");
-          localState.providerTestStatusById.set(provider.id, "已保存 Key（待测试）");
+          localState.providerTestStatusById.set(provider.id, tr("已保存 Key（待测试）", "Key saved (untested)"));
           if (settingsState.aiSettings.providers?.[provider.id]?.enabled === false) {
             const prevProviders: Record<string, BuiltinProviderOverride> = {
               ...(settingsState.aiSettings.providers ?? {}),
@@ -865,9 +874,9 @@ export function createProvidersPanel(
           renderProvidersPanel();
           context.assets.renderAssetsPanel();
           updateAiFooterChrome();
-          shell.showToast(`已加密保存 ${provider.displayName} API Key`);
+          shell.showToast(tr(`已加密保存 ${provider.displayName} API Key`, `Saved encrypted ${provider.displayName} API key`));
         } catch (err) {
-          shell.showToast(`保存 Key 失败：${err instanceof Error ? err.message : String(err)}`);
+          shell.showToast(tr(`保存 Key 失败：${err instanceof Error ? err.message : String(err)}`, `Failed to save key: ${err instanceof Error ? err.message : String(err)}`));
         }
       });
       keyRow.append(keyInput, saveKeyBtn);
@@ -875,7 +884,7 @@ export function createProvidersPanel(
         const clearKeyBtn = document.createElement("button");
         clearKeyBtn.type = "button";
         clearKeyBtn.className = "outline-btn";
-        clearKeyBtn.textContent = "清除 Key";
+        clearKeyBtn.textContent = tr("清除 Key", "Clear Key");
         clearKeyBtn.addEventListener("click", async () => {
           try {
             const res = await desktop.deleteProviderSecret({ providerId: provider.id });
@@ -887,9 +896,9 @@ export function createProvidersPanel(
             renderProvidersPanel();
             context.assets.renderAssetsPanel();
             updateAiFooterChrome();
-            shell.showToast(`已清除 ${provider.displayName} API Key`);
+            shell.showToast(tr(`已清除 ${provider.displayName} API Key`, `Cleared ${provider.displayName} API key`));
           } catch (err) {
-            shell.showToast(`清除 Key 失败：${err instanceof Error ? err.message : String(err)}`);
+            shell.showToast(tr(`清除 Key 失败：${err instanceof Error ? err.message : String(err)}`, `Failed to clear key: ${err instanceof Error ? err.message : String(err)}`));
           }
         });
         keyRow.appendChild(clearKeyBtn);
@@ -903,8 +912,8 @@ export function createProvidersPanel(
       const baseUrlSpan = document.createElement("span");
       baseUrlSpan.textContent =
         provider.model3dProtocol === "voxa-3d-mcp"
-          ? "MCP 端点地址（留空使用 https://voxa3d.ai/mcp，支持本机 http://127.0.0.1:.../mcp）"
-          : "自定义 Base URL（可选，用于代理或镜像覆盖，留空使用官方地址）";
+          ? tr("MCP 端点地址（留空使用 https://voxa3d.ai/mcp，支持本机 http://127.0.0.1:.../mcp）", "MCP Endpoint URL (defaults to https://voxa3d.ai/mcp; supports local http://127.0.0.1:.../mcp)")
+          : tr("自定义 Base URL（可选，用于代理或镜像覆盖，留空使用官方地址）", "Custom Base URL (optional proxy/mirror override; leave blank for official endpoint)");
       const baseUrlInput = document.createElement("input");
       baseUrlInput.className = "text-field";
       baseUrlInput.type = "text";
@@ -918,12 +927,12 @@ export function createProvidersPanel(
         const lbl = document.createElement("label");
         lbl.className = "field-label";
         const sp = document.createElement("span");
-        sp.textContent = "生图模型列表（逗号分隔，留空使用内置列表）";
+        sp.textContent = tr("生图模型列表（逗号分隔，留空使用内置列表）", "Image models (comma-separated; leave blank for built-in list)");
         imgModelsInput = document.createElement("input");
         imgModelsInput.className = "text-field";
         imgModelsInput.type = "text";
         imgModelsInput.value = provider.imageModels.join(", ");
-        imgModelsInput.placeholder = "例如：gpt-image-2.6, gpt-image-1.5";
+        imgModelsInput.placeholder = tr("例如：gpt-image-2.6, gpt-image-1.5", "e.g. gpt-image-2.6, gpt-image-1.5");
         lbl.append(sp, imgModelsInput);
         drawer.appendChild(lbl);
       }
@@ -937,25 +946,25 @@ export function createProvidersPanel(
         const mLbl = document.createElement("label");
         mLbl.className = "field-label";
         const mSp = document.createElement("span");
-        mSp.textContent = "配音模型列表（逗号分隔）";
+        mSp.textContent = tr("配音模型列表（逗号分隔）", "Voice models (comma-separated)");
         speechModelsInput = document.createElement("input");
         speechModelsInput.className = "text-field";
         speechModelsInput.type = "text";
         speechModelsInput.value = (override?.speechModels ?? provider.speechModels).join(", ");
         speechModelsInput.placeholder =
           provider.speechProtocol === "gemini-tts"
-            ? "例如：gemini-3.1-flash-tts-preview"
+            ? tr("例如：gemini-3.1-flash-tts-preview", "e.g. gemini-3.1-flash-tts-preview")
             : provider.speechProtocol === "minimax-tts"
-              ? "例如：speech-02-hd, speech-02-turbo"
+              ? tr("例如：speech-02-hd, speech-02-turbo", "e.g. speech-02-hd, speech-02-turbo")
               : provider.speechProtocol === "elevenlabs-tts"
-                ? "例如：eleven_flash_v2_5, eleven_multilingual_v2"
-                : "例如：gpt-4o-mini-tts, tts-1";
+                ? tr("例如：eleven_flash_v2_5, eleven_multilingual_v2", "e.g. eleven_flash_v2_5, eleven_multilingual_v2")
+                : tr("例如：gpt-4o-mini-tts, tts-1", "e.g. gpt-4o-mini-tts, tts-1");
         mLbl.append(mSp, speechModelsInput);
 
         const vLbl = document.createElement("label");
         vLbl.className = "field-label";
         const vSp = document.createElement("span");
-        vSp.textContent = "默认音色（可选）";
+        vSp.textContent = tr("默认音色（可选）", "Default Voice (Optional)");
         speechVoiceInput = document.createElement("input");
         speechVoiceInput.className = "text-field";
         speechVoiceInput.type = "text";
@@ -979,7 +988,7 @@ export function createProvidersPanel(
         const lbl = document.createElement("label");
         lbl.className = "field-label";
         const sp = document.createElement("span");
-        sp.textContent = "音效模型列表（逗号分隔，留空使用内置列表）";
+        sp.textContent = tr("音效模型列表（逗号分隔，留空使用内置列表）", "SFX models (comma-separated; leave blank for built-in list)");
         sfxModelsInput = document.createElement("input");
         sfxModelsInput.className = "text-field";
         sfxModelsInput.type = "text";
@@ -997,7 +1006,7 @@ export function createProvidersPanel(
         const lbl = document.createElement("label");
         lbl.className = "field-label";
         const sp = document.createElement("span");
-        sp.textContent = "音乐模型列表（逗号分隔，留空使用内置列表）";
+        sp.textContent = tr("音乐模型列表（逗号分隔，留空使用内置列表）", "Music models (comma-separated; leave blank for built-in list)");
         musicModelsInput = document.createElement("input");
         musicModelsInput.className = "text-field";
         musicModelsInput.type = "text";
@@ -1019,8 +1028,8 @@ export function createProvidersPanel(
         const sp = document.createElement("span");
         sp.textContent =
           provider.model3dProtocol === "voxa-3d-mcp"
-            ? "3D 生成模式列表（逗号分隔，例如 textured, mesh, lowpoly_textured, lowpoly）"
-            : "3D 模型列表（逗号分隔，留空使用内置列表）";
+            ? tr("3D 生成模式列表（逗号分隔，例如 textured, mesh, lowpoly_textured, lowpoly）", "3D generation modes (comma-separated, e.g. textured, mesh, lowpoly_textured, lowpoly)")
+            : tr("3D 模型列表（逗号分隔，留空使用内置列表）", "3D models (comma-separated; leave blank for built-in list)");
         model3dModelsInput = document.createElement("input");
         model3dModelsInput.className = "text-field";
         model3dModelsInput.type = "text";
@@ -1044,11 +1053,12 @@ export function createProvidersPanel(
       if (testBtn) {
         testBtn.type = "button";
         testBtn.className = "outline-btn";
-        testBtn.textContent = "测试连接";
+        testBtn.textContent = tr("测试连接", "Test Connection");
         testBtn.addEventListener("click", async () => {
           const pendingKey = keyInput.value.trim();
-          localState.providerTestStatusById.set(provider.id, "正在测试连接…");
-          testStatus.textContent = "正在测试连接…";
+          const testingMsg = tr("正在测试连接…", "Testing connection…");
+          localState.providerTestStatusById.set(provider.id, testingMsg);
+          testStatus.textContent = testingMsg;
           try {
             if (pendingKey) {
               const res = await desktop.setProviderSecret({ providerId: provider.id, secret: pendingKey });
@@ -1064,8 +1074,8 @@ export function createProvidersPanel(
               ...(provider.llmProtocol ? { apiProtocol: provider.llmProtocol } : {}),
             });
             const msg = testRes.ok
-              ? `连接成功（${testRes.latencyMs}ms）${testRes.replyPreview ? ` · ${testRes.replyPreview}` : ""}`
-              : `连接失败：${testRes.errorMessage ?? "请检查 API Key 或网络"}`;
+              ? tr(`连接成功（${testRes.latencyMs}ms）${testRes.replyPreview ? ` · ${testRes.replyPreview}` : ""}`, `Connected (${testRes.latencyMs}ms)${testRes.replyPreview ? ` · ${testRes.replyPreview}` : ""}`)
+              : tr(`连接失败：${testRes.errorMessage ?? "请检查 API Key 或网络"}`, `Connection failed: ${testRes.errorMessage ?? "Check API key or network"}`);
             localState.providerTestStateById.set(provider.id, testRes.ok ? "ok" : "fail");
             localState.providerTestStatusById.set(provider.id, msg);
             testStatus.textContent = msg;
@@ -1074,7 +1084,7 @@ export function createProvidersPanel(
             }
             renderProvidersPanel();
           } catch (err) {
-            const msg = `连接失败：${err instanceof Error ? err.message : String(err)}`;
+            const msg = tr(`连接失败：${err instanceof Error ? err.message : String(err)}`, `Connection failed: ${err instanceof Error ? err.message : String(err)}`);
             localState.providerTestStateById.set(provider.id, "fail");
             localState.providerTestStatusById.set(provider.id, msg);
             testStatus.textContent = msg;
@@ -1086,7 +1096,7 @@ export function createProvidersPanel(
       const saveBtn = document.createElement("button");
       saveBtn.type = "button";
       saveBtn.className = "primary-btn";
-      saveBtn.textContent = "保存配置";
+      saveBtn.textContent = tr("保存配置", "Save Settings");
       saveBtn.addEventListener("click", async () => {
         try {
           const customBase = baseUrlInput.value.trim();
@@ -1094,7 +1104,7 @@ export function createProvidersPanel(
             const audio = provider.speechProtocol || provider.sfxProtocol || provider.musicProtocol;
             const addressError = audio
               ? audioProviderUrlError(customBase)
-              : /^https?:\/\//i.test(customBase) ? null : "接口地址须以 http:// 或 https:// 开头";
+              : /^https?:\/\//i.test(customBase) ? null : tr("接口地址须以 http:// 或 https:// 开头", "Endpoint URL must start with http:// or https://");
             if (addressError) {
               shell.showToast(addressError);
               return;
@@ -1106,7 +1116,12 @@ export function createProvidersPanel(
             connections.configuredProviders = res.configuredProviders;
             keyInput.value = "";
             localState.providerTestStateById.set(provider.id, "untested");
-            localState.providerTestStatusById.set(provider.id, supportsConnectionTest ? "已保存 API Key，可测试连接" : "已保存 API Key");
+            localState.providerTestStatusById.set(
+              provider.id,
+              supportsConnectionTest
+                ? tr("已保存 API Key，可测试连接", "API key saved — ready to test")
+                : tr("已保存 API Key", "API key saved"),
+            );
           }
           const imgList = imgModelsInput ? parseModelIdList(imgModelsInput.value) : undefined;
           const speechList = speechModelsInput ? parseModelIdList(speechModelsInput.value) : undefined;
@@ -1136,9 +1151,9 @@ export function createProvidersPanel(
           renderProvidersPanel();
           context.assets.renderAssetsPanel();
           updateAiFooterChrome();
-          shell.showToast(`已保存 ${provider.displayName} 配置`);
+          shell.showToast(tr(`已保存 ${provider.displayName} 配置`, `Saved ${provider.displayName} settings`));
         } catch (err) {
-          shell.showToast(`保存配置失败：${err instanceof Error ? err.message : String(err)}`);
+          shell.showToast(tr(`保存配置失败：${err instanceof Error ? err.message : String(err)}`, `Failed to save settings: ${err instanceof Error ? err.message : String(err)}`));
         }
       });
 
@@ -1159,7 +1174,7 @@ export function createProvidersPanel(
     const nameLbl = document.createElement("label");
     nameLbl.className = "field-label";
     const nameSp = document.createElement("span");
-    nameSp.textContent = "服务商名称";
+    nameSp.textContent = tr("服务商名称", "Provider Name");
     const nameInput = document.createElement("input");
     nameInput.className = "text-field";
     nameInput.type = "text";
@@ -1185,14 +1200,14 @@ export function createProvidersPanel(
     const keyHead = document.createElement("div");
     keyHead.className = "settings-section-head";
     const keySp = document.createElement("span");
-    keySp.textContent = "API Key（本地 127.0.0.1 / localhost 网关可留空）";
+    keySp.textContent = tr("API Key（本地 127.0.0.1 / localhost 网关可留空）", "API Key (leave blank for local 127.0.0.1 / localhost gateways)");
     const keyBadge = document.createElement("span");
     keyBadge.className = provider.hasSecret ? "secret-badge saved" : "secret-badge";
     keyBadge.textContent = provider.hasSecret
-      ? "已独立加密保存"
+      ? tr("已独立加密保存", "Saved Encrypted")
       : isLoopbackBaseUrl(urlInput.value)
-        ? "本地免 Key"
-        : "未保存";
+        ? tr("本地免 Key", "Local (No Key)")
+        : tr("未保存", "Not saved");
     keyHead.append(keySp, keyBadge);
 
     const keyRow = document.createElement("div");
@@ -1201,13 +1216,15 @@ export function createProvidersPanel(
     keyInput.className = "text-field";
     keyInput.type = "password";
     keyInput.autocomplete = "off";
-    keyInput.placeholder = provider.hasSecret ? "已保存（粘贴新 Key 可覆盖）" : "可选：粘贴 API Key…";
+    keyInput.placeholder = provider.hasSecret
+      ? tr("已保存（粘贴新 Key 可覆盖）", "Saved (paste a new key to overwrite)")
+      : tr("可选：粘贴 API Key…", "Optional: paste API key…");
     keyRow.appendChild(keyInput);
     if (provider.hasSecret) {
       const clearKeyBtn = document.createElement("button");
       clearKeyBtn.type = "button";
       clearKeyBtn.className = "outline-btn";
-      clearKeyBtn.textContent = "清除 Key";
+      clearKeyBtn.textContent = tr("清除 Key", "Clear Key");
       clearKeyBtn.addEventListener("click", async () => {
         try {
           const res = await desktop.deleteProviderSecret({ providerId: provider.id });
@@ -1217,9 +1234,9 @@ export function createProvidersPanel(
           await refreshMediaCapabilities();
           renderProvidersPanel();
           updateAiFooterChrome();
-          shell.showToast(`已清除 ${provider.displayName} API Key`);
+          shell.showToast(tr(`已清除 ${provider.displayName} API Key`, `Cleared ${provider.displayName} API key`));
         } catch (err) {
-          shell.showToast(`清除 Key 失败：${err instanceof Error ? err.message : String(err)}`);
+          shell.showToast(tr(`清除 Key 失败：${err instanceof Error ? err.message : String(err)}`, `Failed to clear key: ${err instanceof Error ? err.message : String(err)}`));
         }
       });
       keyRow.appendChild(clearKeyBtn);
@@ -1231,7 +1248,7 @@ export function createProvidersPanel(
     const capWrap = document.createElement("div");
     capWrap.className = "field-label";
     const capLabel = document.createElement("span");
-    capLabel.textContent = "支持能力";
+    capLabel.textContent = tr("支持能力", "Capabilities");
     const capChecksRow = document.createElement("div");
     capChecksRow.className = "provider-cap-checks";
     const activeCaps = new Set<ProviderCapability>(customCfg?.capabilities ?? provider.capabilities);
@@ -1245,7 +1262,7 @@ export function createProvidersPanel(
       cb.checked = activeCaps.has(cap);
       capInputs.set(cap, cb);
       const txt = document.createElement("span");
-      txt.textContent = PROVIDER_CAPABILITY_LABELS[cap];
+      txt.textContent = getProviderCapabilityLabel(cap);
       pill.append(cb, txt);
       capChecksRow.appendChild(pill);
     }
@@ -1259,7 +1276,7 @@ export function createProvidersPanel(
     llmProtoLbl.className = "field-label";
     llmProtoLbl.setAttribute("data-dev-only", "true");
     const llmProtoSp = document.createElement("span");
-    llmProtoSp.textContent = "语言协议";
+    llmProtoSp.textContent = tr("语言协议", "Language Protocol");
     const llmProtoSel = document.createElement("select");
     llmProtoSel.className = "text-field";
     for (const [val, text] of [
@@ -1279,12 +1296,12 @@ export function createProvidersPanel(
     const llmModelsLbl = document.createElement("label");
     llmModelsLbl.className = "field-label";
     const llmModelsSp = document.createElement("span");
-    llmModelsSp.textContent = "语言模型 ID（逗号分隔）";
+    llmModelsSp.textContent = tr("语言模型 ID（逗号分隔）", "Language Model IDs (comma-separated)");
     const llmModelsInput = document.createElement("input");
     llmModelsInput.className = "text-field";
     llmModelsInput.type = "text";
     llmModelsInput.value = (customCfg?.llmModels ?? []).join(", ");
-    llmModelsInput.placeholder = "例如：qwen2.5-coder:32b, deepseek-chat";
+    llmModelsInput.placeholder = tr("例如：qwen2.5-coder:32b, deepseek-chat", "e.g. qwen2.5-coder:32b, deepseek-chat");
     llmModelsLbl.append(llmModelsSp, llmModelsInput);
     llmGrid.append(llmProtoLbl, llmModelsLbl);
     drawer.appendChild(llmGrid);
@@ -1295,7 +1312,7 @@ export function createProvidersPanel(
     imgProtoLbl.className = "field-label";
     imgProtoLbl.setAttribute("data-dev-only", "true");
     const imgProtoSp = document.createElement("span");
-    imgProtoSp.textContent = "生图协议";
+    imgProtoSp.textContent = tr("生图协议", "Image Protocol");
     const imgProtoSel = document.createElement("select");
     imgProtoSel.className = "text-field";
     for (const [val, text] of [
@@ -1314,12 +1331,12 @@ export function createProvidersPanel(
     const imgModelsLbl = document.createElement("label");
     imgModelsLbl.className = "field-label";
     const imgModelsSp = document.createElement("span");
-    imgModelsSp.textContent = "生图模型 ID（逗号分隔）";
+    imgModelsSp.textContent = tr("生图模型 ID（逗号分隔）", "Image Model IDs (comma-separated)");
     const imgModelsInput = document.createElement("input");
     imgModelsInput.className = "text-field";
     imgModelsInput.type = "text";
     imgModelsInput.value = (customCfg?.imageModels ?? []).join(", ");
-    imgModelsInput.placeholder = "例如：gpt-image-2.6, flux-dev";
+    imgModelsInput.placeholder = tr("例如：gpt-image-2.6, flux-dev", "e.g. gpt-image-2.6, flux-dev");
     imgModelsLbl.append(imgModelsSp, imgModelsInput);
     imgGrid.append(imgProtoLbl, imgModelsLbl);
     drawer.appendChild(imgGrid);
@@ -1329,14 +1346,14 @@ export function createProvidersPanel(
     const speechProtoLbl = document.createElement("label");
     speechProtoLbl.className = "field-label";
     const speechProtoSp = document.createElement("span");
-    speechProtoSp.textContent = "配音协议";
+    speechProtoSp.textContent = tr("配音协议", "Voice Protocol");
     const speechProtoSel = document.createElement("select");
     speechProtoSel.className = "text-field";
     for (const [val, text] of [
       ["openai-speech", "OpenAI Speech (/audio/speech)"],
       ["gemini-tts", "Gemini TTS (:generateContent)"],
-      ["elevenlabs-tts", "ElevenLabs 配音"],
-      ["minimax-tts", "MiniMax 配音"],
+      ["elevenlabs-tts", tr("ElevenLabs 配音", "ElevenLabs Voice")],
+      ["minimax-tts", tr("MiniMax 配音", "MiniMax Voice")],
     ] as const) {
       const o = document.createElement("option");
       o.value = val;
@@ -1349,12 +1366,12 @@ export function createProvidersPanel(
     const speechModelsLbl = document.createElement("label");
     speechModelsLbl.className = "field-label";
     const speechModelsSp = document.createElement("span");
-    speechModelsSp.textContent = "配音模型 ID（逗号分隔）";
+    speechModelsSp.textContent = tr("配音模型 ID（逗号分隔）", "Voice Model IDs (comma-separated)");
     const speechModelsInput = document.createElement("input");
     speechModelsInput.className = "text-field";
     speechModelsInput.type = "text";
     speechModelsInput.value = (customCfg?.speechModels ?? []).join(", ");
-    speechModelsInput.placeholder = "例如：kokoro-v1, tts-1";
+    speechModelsInput.placeholder = tr("例如：kokoro-v1, tts-1", "e.g. kokoro-v1, tts-1");
     speechModelsLbl.append(speechModelsSp, speechModelsInput);
     speechGrid.append(speechProtoLbl, speechModelsLbl);
     drawer.appendChild(speechGrid);
@@ -1362,12 +1379,12 @@ export function createProvidersPanel(
     const voiceLbl = document.createElement("label");
     voiceLbl.className = "field-label";
     const voiceSp = document.createElement("span");
-    voiceSp.textContent = "默认音色（可选）";
+    voiceSp.textContent = tr("默认音色（可选）", "Default Voice (Optional)");
     const voiceInput = document.createElement("input");
     voiceInput.className = "text-field";
     voiceInput.type = "text";
     voiceInput.value = customCfg?.defaultSpeechVoice ?? "";
-    voiceInput.placeholder = "例如：coral、af_heart";
+    voiceInput.placeholder = tr("例如：coral、af_heart", "e.g. coral, af_heart");
     voiceLbl.append(voiceSp, voiceInput);
     drawer.appendChild(voiceLbl);
 
@@ -1376,13 +1393,13 @@ export function createProvidersPanel(
     const sfxProtoLbl = document.createElement("label");
     sfxProtoLbl.className = "field-label";
     const sfxProtoSp = document.createElement("span");
-    sfxProtoSp.textContent = "音效接口类型";
+    sfxProtoSp.textContent = tr("音效接口类型", "SFX Protocol");
     const sfxProtoSel = document.createElement("select");
     sfxProtoSel.className = "text-field";
     for (const [val, text] of [
-      ["openai-compat-sfx", "通用音频网关 (/audio/sound-effects)"],
-      ["fal-sfx", "fal.ai 音效接口"],
-      ["elevenlabs-sfx", "ElevenLabs 音效接口"],
+      ["openai-compat-sfx", tr("通用音频网关 (/audio/sound-effects)", "Generic Audio Gateway (/audio/sound-effects)")],
+      ["fal-sfx", tr("fal.ai 音效接口", "fal.ai SFX API")],
+      ["elevenlabs-sfx", tr("ElevenLabs 音效接口", "ElevenLabs SFX API")],
     ] as const) {
       const o = document.createElement("option");
       o.value = val;
@@ -1395,12 +1412,12 @@ export function createProvidersPanel(
     const sfxModelsLbl = document.createElement("label");
     sfxModelsLbl.className = "field-label";
     const sfxModelsSp = document.createElement("span");
-    sfxModelsSp.textContent = "音效模型 ID（逗号分隔，可留空）";
+    sfxModelsSp.textContent = tr("音效模型 ID（逗号分隔，可留空）", "SFX Model IDs (comma-separated, optional)");
     const sfxModelsInput = document.createElement("input");
     sfxModelsInput.className = "text-field";
     sfxModelsInput.type = "text";
     sfxModelsInput.value = (customCfg?.sfxModels ?? []).join(", ");
-    sfxModelsInput.placeholder = "例如：sfx-1, fal-ai/stable-audio-25/text-to-audio";
+    sfxModelsInput.placeholder = tr("例如：sfx-1, fal-ai/stable-audio-25/text-to-audio", "e.g. sfx-1, fal-ai/stable-audio-25/text-to-audio");
     sfxModelsLbl.append(sfxModelsSp, sfxModelsInput);
     sfxGrid.append(sfxProtoLbl, sfxModelsLbl);
     drawer.appendChild(sfxGrid);
@@ -1410,14 +1427,14 @@ export function createProvidersPanel(
     const musicProtoLbl = document.createElement("label");
     musicProtoLbl.className = "field-label";
     const musicProtoSp = document.createElement("span");
-    musicProtoSp.textContent = "音乐接口类型";
+    musicProtoSp.textContent = tr("音乐接口类型", "Music Protocol");
     const musicProtoSel = document.createElement("select");
     musicProtoSel.className = "text-field";
     for (const [val, text] of [
-      ["openai-compat-music", "通用音频网关 (/audio/music)"],
-      ["minimax-music", "MiniMax 音乐接口"],
-      ["fal-music", "fal.ai 音乐接口"],
-      ["elevenlabs-music", "ElevenLabs 音乐接口"],
+      ["openai-compat-music", tr("通用音频网关 (/audio/music)", "Generic Audio Gateway (/audio/music)")],
+      ["minimax-music", tr("MiniMax 音乐接口", "MiniMax Music API")],
+      ["fal-music", tr("fal.ai 音乐接口", "fal.ai Music API")],
+      ["elevenlabs-music", tr("ElevenLabs 音乐接口", "ElevenLabs Music API")],
     ] as const) {
       const o = document.createElement("option");
       o.value = val;
@@ -1430,12 +1447,12 @@ export function createProvidersPanel(
     const musicModelsLbl = document.createElement("label");
     musicModelsLbl.className = "field-label";
     const musicModelsSp = document.createElement("span");
-    musicModelsSp.textContent = "音乐模型 ID（逗号分隔，可留空）";
+    musicModelsSp.textContent = tr("音乐模型 ID（逗号分隔，可留空）", "Music Model IDs (comma-separated, optional)");
     const musicModelsInput = document.createElement("input");
     musicModelsInput.className = "text-field";
     musicModelsInput.type = "text";
     musicModelsInput.value = (customCfg?.musicModels ?? []).join(", ");
-    musicModelsInput.placeholder = "例如：music-1, music-3.0";
+    musicModelsInput.placeholder = tr("例如：music-1, music-3.0", "e.g. music-1, music-3.0");
     musicModelsLbl.append(musicModelsSp, musicModelsInput);
     musicGrid.append(musicProtoLbl, musicModelsLbl);
     drawer.appendChild(musicGrid);
@@ -1446,7 +1463,7 @@ export function createProvidersPanel(
     model3dProtoLbl.className = "field-label";
     model3dProtoLbl.setAttribute("data-dev-only", "true");
     const model3dProtoSp = document.createElement("span");
-    model3dProtoSp.textContent = "3D 协议";
+    model3dProtoSp.textContent = tr("3D 协议", "3D Protocol");
     const model3dProtoSel = document.createElement("select");
     model3dProtoSel.className = "text-field";
     for (const [val, text] of [
@@ -1465,12 +1482,12 @@ export function createProvidersPanel(
     const model3dModelsLbl = document.createElement("label");
     model3dModelsLbl.className = "field-label";
     const model3dModelsSp = document.createElement("span");
-    model3dModelsSp.textContent = "3D 模型 / 模式 ID（逗号分隔）";
+    model3dModelsSp.textContent = tr("3D 模型 / 模式 ID（逗号分隔）", "3D Model / Mode IDs (comma-separated)");
     const model3dModelsInput = document.createElement("input");
     model3dModelsInput.className = "text-field";
     model3dModelsInput.type = "text";
     model3dModelsInput.value = (customCfg?.model3dModels ?? []).join(", ");
-    model3dModelsInput.placeholder = "例如：textured, v3.0-20250812, meshy-6";
+    model3dModelsInput.placeholder = tr("例如：textured, v3.0-20250812, meshy-6", "e.g. textured, v3.0-20250812, meshy-6");
     model3dModelsLbl.append(model3dModelsSp, model3dModelsInput);
     model3dGrid.append(model3dProtoLbl, model3dModelsLbl);
     drawer.appendChild(model3dGrid);
@@ -1489,7 +1506,7 @@ export function createProvidersPanel(
     const deleteBtn = document.createElement("button");
     deleteBtn.type = "button";
     deleteBtn.className = "provider-danger-btn";
-    deleteBtn.textContent = "删除服务商";
+    deleteBtn.textContent = tr("删除服务商", "Delete Provider");
     deleteBtn.addEventListener("click", async () => {
       try {
         const nextSettings = removeCustomProviderFromSettings(settingsState.aiSettings, provider.id);
@@ -1504,19 +1521,19 @@ export function createProvidersPanel(
         renderProvidersPanel();
         context.assets.renderAssetsPanel();
         updateAiFooterChrome();
-        shell.showToast(`已删除自定义服务商「${provider.displayName}」并清理相关默认配置`);
+        shell.showToast(tr(`已删除自定义服务商「${provider.displayName}」并清理相关默认配置`, `Deleted custom provider "${provider.displayName}" and cleared its defaults`));
       } catch (err) {
-        shell.showToast(`删除服务商失败：${err instanceof Error ? err.message : String(err)}`);
+        shell.showToast(tr(`删除服务商失败：${err instanceof Error ? err.message : String(err)}`, `Failed to delete provider: ${err instanceof Error ? err.message : String(err)}`));
       }
     });
 
     const testBtn = document.createElement("button");
     testBtn.type = "button";
     testBtn.className = "outline-btn";
-    testBtn.textContent = "测试连接";
+    testBtn.textContent = tr("测试连接", "Test Connection");
     testBtn.addEventListener("click", async () => {
       const pendingKey = keyInput.value.trim();
-      statusLine.textContent = "正在测试连接…";
+      statusLine.textContent = tr("正在测试连接…", "Testing connection…");
       try {
         if (pendingKey) {
           const res = await desktop.setProviderSecret({ providerId: provider.id, secret: pendingKey });
@@ -1532,14 +1549,14 @@ export function createProvidersPanel(
           apiProtocol: llmProtoSel.value as ByokApiProtocol,
         });
         const msg = res.ok
-          ? `连接成功（${res.latencyMs}ms）`
-          : `连接失败：${res.errorMessage ?? "请检查地址或 API Key"}`;
+          ? tr(`连接成功（${res.latencyMs}ms）`, `Connected (${res.latencyMs}ms)`)
+          : tr(`连接失败：${res.errorMessage ?? "请检查地址或 API Key"}`, `Connection failed: ${res.errorMessage ?? "Check URL or API key"}`);
         localState.providerTestStateById.set(provider.id, res.ok ? "ok" : "fail");
         localState.providerTestStatusById.set(provider.id, msg);
         statusLine.textContent = msg;
         renderProvidersPanel();
       } catch (err) {
-        const msg = `连接失败：${err instanceof Error ? err.message : String(err)}`;
+        const msg = tr(`连接失败：${err instanceof Error ? err.message : String(err)}`, `Connection failed: ${err instanceof Error ? err.message : String(err)}`);
         localState.providerTestStateById.set(provider.id, "fail");
         localState.providerTestStatusById.set(provider.id, msg);
         statusLine.textContent = msg;
@@ -1567,7 +1584,7 @@ export function createProvidersPanel(
     const saveBtn = document.createElement("button");
     saveBtn.type = "button";
     saveBtn.className = "primary-btn";
-    saveBtn.textContent = "保存修改";
+    saveBtn.textContent = tr("保存修改", "Save Changes");
     saveBtn.addEventListener("click", async () => {
       const selectedCaps: ProviderCapability[] = [];
       for (const [cap, cb] of capInputs.entries()) {
@@ -1622,9 +1639,9 @@ export function createProvidersPanel(
         renderProvidersPanel();
         context.assets.renderAssetsPanel();
         updateAiFooterChrome();
-        shell.showToast(`已更新服务商「${validated.config.displayName}」`);
+        shell.showToast(tr(`已更新服务商「${validated.config.displayName}」`, `Updated provider "${validated.config.displayName}"`));
       } catch (err) {
-        shell.showToast(`保存修改失败：${err instanceof Error ? err.message : String(err)}`);
+        shell.showToast(tr(`保存修改失败：${err instanceof Error ? err.message : String(err)}`, `Failed to save changes: ${err instanceof Error ? err.message : String(err)}`));
       }
     });
 
@@ -1660,7 +1677,7 @@ export function createProvidersPanel(
     row.className = "provider-row-item settings-group-row";
     row.tabIndex = 0;
     row.setAttribute("role", "button");
-    row.setAttribute("aria-label", "查看内置程序化 3D 说明");
+    row.setAttribute("aria-label", tr("查看内置程序化 3D 说明", "View built-in procedural 3D details"));
 
     const left = document.createElement("div");
     left.className = "settings-row-left";
@@ -1669,10 +1686,10 @@ export function createProvidersPanel(
     text.className = "settings-row-text";
     const nameEl = document.createElement("strong");
     nameEl.className = "provider-card-name settings-row-title";
-    nameEl.textContent = "内置程序化 3D";
+    nameEl.textContent = tr("内置程序化 3D", "Built-in Procedural 3D");
     const descEl = document.createElement("span");
     descEl.className = "provider-card-desc settings-row-sub";
-    descEl.textContent = "免 Key · 免费离线低模";
+    descEl.textContent = tr("免 Key · 免费离线低模", "No key · Free offline low-poly");
     text.append(nameEl, descEl);
     left.append(icon, text);
 
@@ -1680,7 +1697,7 @@ export function createProvidersPanel(
     actions.className = "settings-row-right provider-card-actions";
     const badge = document.createElement("span");
     badge.className = "settings-builtin-badge";
-    badge.textContent = "内置";
+    badge.textContent = tr("内置", "Built-in");
     actions.appendChild(badge);
 
     row.append(left, actions);
@@ -1699,8 +1716,10 @@ export function createProvidersPanel(
       drawer.className = "provider-config-drawer";
       const note = document.createElement("p");
       note.className = "agent-muted";
-      note.textContent =
-        "VoxaGame 内置离线程序化 3D 道具与低模管线，免 API Key 即开即用；连接 Voxa3D / Tripo / Meshy 后可在上方「默认生成模型」切换高精 PBR 3D 生成。";
+      note.textContent = tr(
+        "VoxaGame 内置离线程序化 3D 道具与低模管线，免 API Key 即开即用；连接 Voxa3D / Tripo / Meshy 后可在上方「默认生成模型」切换高精 PBR 3D 生成。",
+        "VoxaGame includes an offline procedural 3D prop & low-poly pipeline with no API key required. Connect Voxa3D / Tripo / Meshy above to switch to high-detail PBR 3D generation.",
+      );
       drawer.appendChild(note);
       wrap.appendChild(drawer);
     }
@@ -1718,7 +1737,7 @@ export function createProvidersPanel(
     row.className = "provider-row-item settings-group-row";
     row.tabIndex = 0;
     row.setAttribute("role", "button");
-    row.setAttribute("aria-label", `配置 ${displayTitle}`);
+    row.setAttribute("aria-label", tr(`配置 ${displayTitle}`, `Configure ${displayTitle}`));
     row.setAttribute("aria-expanded", String(isExpanded));
 
     const left = document.createElement("div");
@@ -1739,25 +1758,25 @@ export function createProvidersPanel(
     if (!provider.builtIn) {
       const customTag = document.createElement("span");
       customTag.className = "settings-default-pill";
-      customTag.textContent = "自定义";
+      customTag.textContent = tr("自定义", "Custom");
       nameRow.appendChild(customTag);
     }
     const testState = localState.providerTestStateById.get(provider.id);
     if (testState === "fail") {
       const failTag = document.createElement("span");
       failTag.className = "provider-status-pill is-error";
-      failTag.textContent = "连接失败";
+      failTag.textContent = tr("连接失败", "Connection Failed");
       nameRow.appendChild(failTag);
     } else if (provider.hasSecret && testState === "untested") {
       const pendingTag = document.createElement("span");
       pendingTag.className = "provider-status-pill is-pending";
-      pendingTag.textContent = "已保存 Key（待测试）";
+      pendingTag.textContent = tr("已保存 Key（待测试）", "Key Saved (Untested)");
       nameRow.appendChild(pendingTag);
     } else if (provider.connected && !provider.enabled) {
       const disabledTag = document.createElement("span");
       const isDefaultDisabled = isProviderReferencedAsDefault(provider.id);
       disabledTag.className = isDefaultDisabled ? "provider-status-pill is-warn" : "provider-status-pill is-muted";
-      disabledTag.textContent = isDefaultDisabled ? "默认服务已停用" : "已停用";
+      disabledTag.textContent = isDefaultDisabled ? tr("默认服务已停用", "Default Disabled") : tr("已停用", "Disabled");
       nameRow.appendChild(disabledTag);
     }
 
@@ -1778,19 +1797,19 @@ export function createProvidersPanel(
     if (provider.kind === "local-builtin") {
       const builtinBadge = document.createElement("span");
       builtinBadge.className = "settings-builtin-badge";
-      builtinBadge.textContent = "内置";
+      builtinBadge.textContent = tr("内置", "Built-in");
       actions.appendChild(builtinBadge);
     } else if (provider.connected) {
       const switchChecked = provider.enabled;
       const switchLabel = document.createElement("label");
       switchLabel.className = switchChecked ? "pm-switch is-on" : "pm-switch";
-      switchLabel.title = provider.enabled ? `停用 ${displayTitle}` : `启用 ${displayTitle}`;
+      switchLabel.title = provider.enabled ? tr(`停用 ${displayTitle}`, `Disable ${displayTitle}`) : tr(`启用 ${displayTitle}`, `Enable ${displayTitle}`);
       switchLabel.addEventListener("click", (ev) => ev.stopPropagation());
       switchLabel.addEventListener("keydown", stopKeyBubble);
       const switchInput = document.createElement("input");
       switchInput.type = "checkbox";
       switchInput.checked = switchChecked;
-      switchInput.setAttribute("aria-label", `启用 ${displayTitle}`);
+      switchInput.setAttribute("aria-label", tr(`启用 ${displayTitle}`, `Enable ${displayTitle}`));
       switchInput.addEventListener("keydown", stopKeyBubble);
       switchInput.addEventListener("change", () => {
         void handleToggleProviderEnabled(provider, switchInput.checked);
@@ -1802,8 +1821,8 @@ export function createProvidersPanel(
       const chevBtn = document.createElement("button");
       chevBtn.type = "button";
       chevBtn.className = isExpanded ? "settings-row-chevron-btn is-expanded" : "settings-row-chevron-btn";
-      chevBtn.title = `展开配置 ${displayTitle}`;
-      chevBtn.setAttribute("aria-label", `配置 ${displayTitle}`);
+      chevBtn.title = tr(`展开配置 ${displayTitle}`, `Expand ${displayTitle} settings`);
+      chevBtn.setAttribute("aria-label", tr(`配置 ${displayTitle}`, `Configure ${displayTitle}`));
       chevBtn.setAttribute("aria-expanded", String(isExpanded));
       chevBtn.textContent = "›";
       chevBtn.addEventListener("click", (ev) => {
@@ -1817,8 +1836,8 @@ export function createProvidersPanel(
       const connectBtn = document.createElement("button");
       connectBtn.type = "button";
       connectBtn.className = "settings-connect-btn";
-      connectBtn.textContent = "连接";
-      connectBtn.setAttribute("aria-label", `连接 ${displayTitle}`);
+      connectBtn.textContent = tr("连接", "Connect");
+      connectBtn.setAttribute("aria-label", tr(`连接 ${displayTitle}`, `Connect ${displayTitle}`));
       connectBtn.setAttribute("aria-expanded", String(isExpanded));
       connectBtn.addEventListener("click", (ev) => {
         ev.stopPropagation();
@@ -1853,10 +1872,15 @@ export function createProvidersPanel(
       existingCaps.add(cb.value);
     }
     for (const [cap, label] of [
-      ["sfx", PROVIDER_CAPABILITY_LABELS.sfx],
-      ["music", PROVIDER_CAPABILITY_LABELS.music],
+      ["sfx", getProviderCapabilityLabel("sfx")],
+      ["music", getProviderCapabilityLabel("music")],
     ] as const) {
-      if (existingCaps.has(cap)) continue;
+      const existingCb = dom.customProvCaps.querySelector<HTMLInputElement>(`input[type="checkbox"][value="${cap}"]`);
+      if (existingCb) {
+        const span = existingCb.nextElementSibling;
+        if (span) span.textContent = label;
+        continue;
+      }
       const pill = document.createElement("label");
       pill.className = "cap-check-pill";
       const cb = document.createElement("input");
@@ -1868,15 +1892,16 @@ export function createProvidersPanel(
       dom.customProvCaps.appendChild(pill);
     }
 
-    const existingSpeechOpts = new Set(
-      Array.from(dom.selCustomProvSpeechProto.options).map((o) => o.value),
-    );
     dom.selCustomProvSpeechProto.closest("label")?.removeAttribute("data-dev-only");
     for (const [val, text] of [
-      ["elevenlabs-tts", "ElevenLabs 配音"],
-      ["minimax-tts", "MiniMax 配音"],
+      ["elevenlabs-tts", tr("ElevenLabs 配音", "ElevenLabs Voice")],
+      ["minimax-tts", tr("MiniMax 配音", "MiniMax Voice")],
     ] as const) {
-      if (existingSpeechOpts.has(val)) continue;
+      const existing = Array.from(dom.selCustomProvSpeechProto.options).find((o) => o.value === val);
+      if (existing) {
+        existing.textContent = text;
+        continue;
+      }
       const opt = document.createElement("option");
       opt.value = val;
       opt.textContent = text;
@@ -1884,7 +1909,8 @@ export function createProvidersPanel(
     }
 
     let anchor: Element = dom.customProvSpeechFields;
-    if (!document.getElementById("custom-prov-sfx-fields")) {
+    const existingSfxSection = document.getElementById("custom-prov-sfx-fields");
+    if (!existingSfxSection) {
       const sfxSection = document.createElement("div");
       sfxSection.className = "provider-proto-section hidden";
       sfxSection.id = "custom-prov-sfx-fields";
@@ -1894,14 +1920,14 @@ export function createProvidersPanel(
       const protoLbl = document.createElement("label");
       protoLbl.className = "field-label";
       const protoSp = document.createElement("span");
-      protoSp.textContent = "音效接口类型";
+      protoSp.textContent = tr("音效接口类型", "SFX Protocol");
       const protoSel = document.createElement("select");
       protoSel.id = "sel-custom-prov-sfx-proto";
       protoSel.className = "text-field";
       for (const [val, text] of [
-        ["openai-compat-sfx", "通用音频网关 (/audio/sound-effects)"],
-        ["fal-sfx", "fal.ai 音效接口"],
-        ["elevenlabs-sfx", "ElevenLabs 音效接口"],
+        ["openai-compat-sfx", tr("通用音频网关 (/audio/sound-effects)", "Generic Audio Gateway (/audio/sound-effects)")],
+        ["fal-sfx", tr("fal.ai 音效接口", "fal.ai SFX API")],
+        ["elevenlabs-sfx", tr("ElevenLabs 音效接口", "ElevenLabs SFX API")],
       ] as const) {
         const opt = document.createElement("option");
         opt.value = val;
@@ -1913,12 +1939,12 @@ export function createProvidersPanel(
       const modelsLbl = document.createElement("label");
       modelsLbl.className = "field-label";
       const modelsSp = document.createElement("span");
-      modelsSp.textContent = "音效模型 ID（逗号分隔，可留空）";
+      modelsSp.textContent = tr("音效模型 ID（逗号分隔，可留空）", "SFX Model IDs (comma-separated, optional)");
       const modelsInput = document.createElement("input");
       modelsInput.id = "inp-custom-prov-sfx-models";
       modelsInput.className = "text-field";
       modelsInput.type = "text";
-      modelsInput.placeholder = "例如：sfx-1, fal-ai/stable-audio-25/text-to-audio";
+      modelsInput.placeholder = tr("例如：sfx-1, fal-ai/stable-audio-25/text-to-audio", "e.g. sfx-1, fal-ai/stable-audio-25/text-to-audio");
       modelsLbl.append(modelsSp, modelsInput);
 
       grid.append(protoLbl, modelsLbl);
@@ -1926,7 +1952,7 @@ export function createProvidersPanel(
       anchor.insertAdjacentElement("afterend", sfxSection);
       anchor = sfxSection;
     } else {
-      anchor = document.getElementById("custom-prov-sfx-fields")!;
+      anchor = existingSfxSection;
     }
 
     if (!document.getElementById("custom-prov-music-fields")) {
@@ -1939,15 +1965,15 @@ export function createProvidersPanel(
       const protoLbl = document.createElement("label");
       protoLbl.className = "field-label";
       const protoSp = document.createElement("span");
-      protoSp.textContent = "音乐接口类型";
+      protoSp.textContent = tr("音乐接口类型", "Music Protocol");
       const protoSel = document.createElement("select");
       protoSel.id = "sel-custom-prov-music-proto";
       protoSel.className = "text-field";
       for (const [val, text] of [
-        ["openai-compat-music", "通用音频网关 (/audio/music)"],
-        ["minimax-music", "MiniMax 音乐接口"],
-        ["fal-music", "fal.ai 音乐接口"],
-        ["elevenlabs-music", "ElevenLabs 音乐接口"],
+        ["openai-compat-music", tr("通用音频网关 (/audio/music)", "Generic Audio Gateway (/audio/music)")],
+        ["minimax-music", tr("MiniMax 音乐接口", "MiniMax Music API")],
+        ["fal-music", tr("fal.ai 音乐接口", "fal.ai Music API")],
+        ["elevenlabs-music", tr("ElevenLabs 音乐接口", "ElevenLabs Music API")],
       ] as const) {
         const opt = document.createElement("option");
         opt.value = val;
@@ -1959,12 +1985,12 @@ export function createProvidersPanel(
       const modelsLbl = document.createElement("label");
       modelsLbl.className = "field-label";
       const modelsSp = document.createElement("span");
-      modelsSp.textContent = "音乐模型 ID（逗号分隔，可留空）";
+      modelsSp.textContent = tr("音乐模型 ID（逗号分隔，可留空）", "Music Model IDs (comma-separated, optional)");
       const modelsInput = document.createElement("input");
       modelsInput.id = "inp-custom-prov-music-models";
       modelsInput.className = "text-field";
       modelsInput.type = "text";
-      modelsInput.placeholder = "例如：music-1, music-3.0";
+      modelsInput.placeholder = tr("例如：music-1, music-3.0", "e.g. music-1, music-3.0");
       modelsLbl.append(modelsSp, modelsInput);
 
       grid.append(protoLbl, modelsLbl);
@@ -1974,6 +2000,7 @@ export function createProvidersPanel(
   }
 
   function syncCustomProviderAddFormUi(): void {
+    ensureCustomAudioAddFormControls();
     dom.providerAddCard.classList.toggle("hidden", !localState.providerAddOpen);
     const checked = new Set<string>();
     for (const cb of dom.customProvCaps.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')) {
@@ -1988,11 +2015,15 @@ export function createProvidersPanel(
 
     const url = dom.inpCustomProvBaseUrl.value.trim();
     if (isLoopbackBaseUrl(url)) {
-      dom.customProvKeyHint.textContent =
-        "检测到本机地址（localhost / 127.0.0.1），API Key 可留空直接连接。";
+      dom.customProvKeyHint.textContent = tr(
+        "检测到本机地址（localhost / 127.0.0.1），API Key 可留空直接连接。",
+        "Local address detected (localhost / 127.0.0.1) — API key can be left blank.",
+      );
     } else {
-      dom.customProvKeyHint.textContent =
-        "支持任意兼容对话、生图、配音、音效或音乐的中转接口与本机服务；填写 Key 将独立加密存储于系统钥匙串。";
+      dom.customProvKeyHint.textContent = tr(
+        "支持任意兼容对话、生图、配音、音效或音乐的中转接口与本机服务；填写 Key 将独立加密存储于系统钥匙串。",
+        "Works with any OpenAI-compatible proxy or local service for chat, image, voice, SFX, or music. Keys are encrypted in your OS keychain.",
+      );
     }
   }
 
@@ -2084,9 +2115,9 @@ export function createProvidersPanel(
       renderProvidersPanel();
       context.assets.renderAssetsPanel();
       updateAiFooterChrome();
-      shell.showToast(`已添加服务商「${cfg.displayName}」`);
+      shell.showToast(tr(`已添加服务商「${cfg.displayName}」`, `Added provider "${cfg.displayName}"`));
     } catch (err) {
-      dom.customProvError.textContent = `添加失败：${err instanceof Error ? err.message : String(err)}`;
+      dom.customProvError.textContent = tr(`添加失败：${err instanceof Error ? err.message : String(err)}`, `Failed to add: ${err instanceof Error ? err.message : String(err)}`);
       dom.customProvError.classList.remove("hidden");
     }
   }

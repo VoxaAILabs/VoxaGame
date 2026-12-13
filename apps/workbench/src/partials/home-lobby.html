@@ -44,6 +44,7 @@
           class="outline-btn welcome-original-cancel-btn hidden"
           id="btn-welcome-original-cancel"
           type="button"
+          data-i18n="settings.cancel"
         >取消</button>
       </div>
       <div
@@ -51,9 +52,10 @@
         id="welcome-original-recovery"
         role="region"
         aria-label="未完成创意恢复"
+        data-i18n-aria-label="home.recoveryAria"
       ></div>
 
-      <div class="pm-inspo-row" id="home-inspo-row" role="group" aria-label="灵感示例">
+      <div class="pm-inspo-row" id="home-inspo-row" role="group" aria-label="灵感示例" data-i18n-aria-label="home.inspoGroupAria">
         <button
           class="pm-inspo-chip"
           type="button"
@@ -80,8 +82,8 @@
       <div class="pm-sec-head">
         <h2 class="pm-sec-title" id="home-templates-heading" data-i18n="home.templatesTitle">精选模板</h2>
         <div class="pm-sec-controls">
-          <div class="pm-filter-strip welcome-remix-filters" id="welcome-remix-filters" role="group" aria-label="按引擎筛选精选模板"></div>
-          <button class="pm-more-link" id="btn-welcome-start" type="button">全部 12 套 ›</button>
+          <div class="pm-filter-strip welcome-remix-filters" id="welcome-remix-filters" role="group" aria-label="按引擎筛选精选模板" data-i18n-aria-label="home.filterTemplatesAria"></div>
+          <button class="pm-more-link" id="btn-welcome-start" type="button" data-i18n="home.templatesAllCount" data-i18n-params='{"count":12}'>全部 12 套 ›</button>
         </div>
       </div>
       <div class="pm-grid-4 welcome-quick-grid welcome-remix-grid" id="welcome-quick-templates"></div>

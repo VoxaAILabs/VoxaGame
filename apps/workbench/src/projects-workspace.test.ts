@@ -574,6 +574,112 @@ describe("projects-workspace — Cut #1 First-Frame Parallelism & Cut #2 Progres
     expect(state.project.managedProjects[1]?.diskBytes).toBe(1_024_000);
     expect(dom.hubProjectGrid.children[0]).toBe(card1Ref);
   });
+
+  it("renders All Projects Hub with zero Chinese copy in en-US and aligns Move to Trash confirmation", () => {
+    let activeLocale: "zh-CN" | "en-US" = "en-US";
+    const dom = makeWelcomeDom();
+    const state = createWorkbenchState();
+    state.project.managedProjects = [
+      {
+        projectId: "proj-en-1",
+        name: "Pixel Dash",
+        engineId: "phaser-2d",
+        skeletonId: "pixel-dash",
+        workspaceDir: "/tmp/pixel-dash",
+        updatedAt: new Date(Date.now() - 86_400_000).toISOString(),
+        previewRev: 1,
+        revisionCount: 1,
+        diskBytes: 3_460_000,
+        isExternal: false,
+        missing: false,
+        coverDataUrl: null,
+      },
+      {
+        projectId: "proj-en-2",
+        name: "Unbound Nightline",
+        engineId: "three-3d",
+        skeletonId: "blank",
+        workspaceDir: "/tmp/unbound-nightline",
+        updatedAt: new Date(Date.now() - 3_600_000).toISOString(),
+        previewRev: null,
+        revisionCount: 0,
+        diskBytes: 22_020_000,
+        isExternal: false,
+        missing: false,
+        coverDataUrl: null,
+      },
+    ];
+
+    const workspace = createProjectsWorkspace({
+      dom: dom as never,
+      state: state as never,
+      desktop: {
+        listManagedProjects: vi.fn(async () => state.project.managedProjects),
+        deleteProject: vi.fn(async () => ({ closedActive: false })),
+      } as never,
+      stage: { getCurrentPreview: () => null, getAbState: () => null } as never,
+      shell: {
+        isAnyWriteRunning: () => false,
+        showToast: vi.fn(),
+        updateStatusChrome: vi.fn(),
+        isCurrentWorkspaceRevision: () => true,
+        setActiveTab: vi.fn(),
+        isSyncPendingSnapshot: () => false,
+      } as never,
+      settings: {
+        getLocale: () => activeLocale,
+        isGodotSurfaceVisible: () => false,
+      } as never,
+      assets: {} as never,
+      exporter: {} as never,
+      preview: {} as never,
+      revisions: {} as never,
+      skills: {} as never,
+      stream: {} as never,
+      tuning: {} as never,
+      turns: {} as never,
+    });
+
+    const collectText = (node: FakeNode): string =>
+      [node.textContent, ...node.children.map(collectText)].filter(Boolean).join(" ");
+    const findByAction = (node: FakeNode, action: string): FakeNode | null => {
+      if (node.dataset.hubAction === action) return node;
+      for (const ch of node.children) {
+        const hit = findByAction(ch, action);
+        if (hit) return hit;
+      }
+      return null;
+    };
+
+    workspace.openProjectsHub();
+    expect(dom.hubModalSub.textContent).toContain("2 projects");
+    expect(dom.hubModalSub.textContent).toContain("Trash");
+    expect(dom.hubModalSub.textContent).not.toMatch(/[\u4e00-\u9fff]/);
+    const gridTextEn = collectText(dom.hubProjectGrid);
+    expect(gridTextEn).toContain("v1 (1 version)");
+    expect(gridTextEn).toContain("No v1 yet");
+    expect(gridTextEn).toContain("Open");
+    expect(gridTextEn).toContain("Move to Trash");
+    expect(gridTextEn).not.toMatch(/[\u4e00-\u9fff]/);
+
+    // Trigger Move to Trash -> renders solid destructive confirmation + Cancel in en-US
+    const firstCard = dom.hubProjectGrid.children[0]!;
+    findByAction(firstCard, "delete")!.dispatchEvent({ type: "click" });
+    const confirmCardEn = dom.hubProjectGrid.children[0]!;
+    const confirmBtnEn = findByAction(confirmCardEn, "confirm-delete")!;
+    const cancelBtnEn = findByAction(confirmCardEn, "cancel-delete")!;
+    expect(confirmBtnEn.textContent).toBe("Move to Trash");
+    expect(confirmBtnEn.className).toContain("is-solid");
+    expect(cancelBtnEn.textContent).toBe("Cancel");
+
+    // Dynamic locale switch to zh-CN updates open modal & confirmation buttons immediately
+    activeLocale = "zh-CN";
+    workspace.refreshLocaleUi();
+    expect(dom.hubModalSub.textContent).toContain("共 2 个项目");
+    const confirmCardZh = dom.hubProjectGrid.children[0]!;
+    expect(findByAction(confirmCardZh, "confirm-delete")!.textContent).toBe("确认移入废纸篓");
+    expect(findByAction(confirmCardZh, "cancel-delete")!.textContent).toBe("取消");
+  });
 });
 
 function makeWelcomeDom() {
@@ -2675,10 +2781,18 @@ describe("Lane R5-A: Welcome Original Immediate Feedback, True Cancel & Epoch Fe
     const inactiveCard = h.dom.hubProjectGrid.children.find(
       (c) => c.dataset.hubProjectDir === "/tmp/pressmake-managed/inactive-proj",
     )!;
-    const findButtonByText = (node: FakeNode, text: string): FakeNode | null => {
-      if (node.tagName === "BUTTON" && node.textContent === text) return node;
+    const findButtonByAction = (node: FakeNode, action: string): FakeNode | null => {
+      if (node.tagName === "BUTTON" && node.dataset.hubAction === action) return node;
       for (const ch of node.children) {
-        const hit = findButtonByText(ch, text);
+        const hit = findButtonByAction(ch, action);
+        if (hit) return hit;
+      }
+      return null;
+    };
+    const findMenuTrigger = (node: FakeNode): FakeNode | null => {
+      if (node.tagName === "BUTTON" && node.dataset.hubCardMenu === "true") return node;
+      for (const ch of node.children) {
+        const hit = findMenuTrigger(ch);
         if (hit) return hit;
       }
       return null;
@@ -2691,7 +2805,8 @@ describe("Lane R5-A: Welcome Original Immediate Feedback, True Cancel & Epoch Fe
       }
       return null;
     };
-    findButtonByText(inactiveCard, "重命名")!.dispatchEvent({ type: "click" });
+    findMenuTrigger(inactiveCard)!.dispatchEvent({ type: "click" });
+    findButtonByAction(inactiveCard, "rename")!.dispatchEvent({ type: "click" });
     const updatedInactiveCard = h.dom.hubProjectGrid.children.find(
       (c) => c.dataset.hubProjectDir === "/tmp/pressmake-managed/inactive-proj",
     )!;

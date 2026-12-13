@@ -271,7 +271,7 @@ export function createVendorIconSvg(vendor: VendorIconKey, size = 16): SVGSVGEle
 }
 
 export function createUiIconSvg(
-  kind: "chevron-right" | "arrow-left" | "check" | "refresh",
+  kind: "chevron-right" | "arrow-left" | "check" | "refresh" | "model",
   size = 14,
 ): SVGSVGElement {
   const s = String(size);
@@ -281,7 +281,7 @@ export function createUiIconSvg(
     viewBox: "0 0 16 16",
     fill: "none",
     stroke: "currentColor",
-    "stroke-width": "1.6",
+    "stroke-width": kind === "model" ? "1.45" : "1.6",
     "stroke-linecap": "round",
     "stroke-linejoin": "round",
     "aria-hidden": "true",
@@ -292,6 +292,12 @@ export function createUiIconSvg(
     svg.append(svgEl("path", { d: "M10.5 3.5L6 8l4.5 4.5" }));
   } else if (kind === "check") {
     svg.append(svgEl("path", { d: "M3.2 8.4l3 3 6.6-6.8" }));
+  } else if (kind === "model") {
+    svg.append(
+      svgEl("path", {
+        d: "M8 2.1C8.55 5.45 10.55 7.45 13.9 8C10.55 8.55 8.55 10.55 8 13.9C7.45 10.55 5.45 8.55 2.1 8C5.45 7.45 7.45 5.45 8 2.1Z",
+      }),
+    );
   } else {
     svg.append(
       svgEl("path", { d: "M13 8a5 5 0 1 1-1.4-3.5" }),

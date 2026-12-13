@@ -18,11 +18,13 @@ import {
   extractMediaTaskProgressPct,
   formatAudioStudioDisplayName,
   formatWaveformTimecode,
+  getSfxPresetLabel,
   readMediaTaskQueue,
   upsertMediaTask,
   writeMediaTaskQueue,
   type PersistedMediaTask,
 } from "../workshop-helpers.js";
+import { tr } from "../i18n/runtime-locale.js";
 import type { WorkbenchAppContext } from "../app-context.js";
 import {
   allocateFreshAudioOperationId,
@@ -218,7 +220,7 @@ export function createAudioWaveformStageController(
     }
     if (playBtn) {
       playBtn.disabled = !hasDecoded;
-      playBtn.setAttribute("aria-label", audioWaveformPlaying ? "暂停音频" : "播放音频");
+      playBtn.setAttribute("aria-label", audioWaveformPlaying ? tr("暂停音频", "Pause audio") : tr("播放音频", "Play audio"));
       playBtn.classList.toggle("is-playing", audioWaveformPlaying);
       playBtn.querySelector(".icon-play")?.classList.toggle("hidden", audioWaveformPlaying);
       playBtn.querySelector(".icon-pause")?.classList.toggle("hidden", !audioWaveformPlaying);
@@ -240,10 +242,10 @@ export function createAudioWaveformStageController(
       );
       regenBtn.disabled = !canRegenerate;
       regenBtn.title = original && !resolveAudioRegenMeta(original)
-        ? "此音频缺少原始生成设置"
-        : "沿用原来的设置生成一份新样品";
-      regenBtn.textContent = audioRegenBusy ? "生成中…" : "重新生成";
-      regenBtn.setAttribute("aria-label", audioRegenBusy ? "正在重新生成音频" : "重新生成");
+        ? tr("此音频缺少原始生成设置", "Original generation settings are unavailable for this audio")
+        : tr("沿用原来的设置生成一份新样品", "Generate a new sample using the original settings");
+      regenBtn.textContent = audioRegenBusy ? tr("生成中…", "Generating…") : tr("重新生成", "Regenerate");
+      regenBtn.setAttribute("aria-label", audioRegenBusy ? tr("正在重新生成音频", "Regenerating audio") : tr("重新生成", "Regenerate"));
       regenBtn.setAttribute("aria-busy", String(audioRegenBusy));
     }
     renderRegenCandidateBar();
@@ -255,8 +257,8 @@ export function createAudioWaveformStageController(
     if (toChatBtn) {
       toChatBtn.disabled = !item || !snap;
       toChatBtn.title = item?.relPath
-        ? `将「${item.relPath}」绑定指令添加到 AI 对话输入框`
-        : "将此音频绑定指令添加到 AI 对话输入框";
+        ? tr(`将「${item.relPath}」绑定指令添加到 AI 对话输入框`, `Add binding instruction for "${item.relPath}" to AI chat`)
+        : tr("将此音频绑定指令添加到 AI 对话输入框", "Add binding instruction for this audio to AI chat");
     }
   }
 
@@ -450,8 +452,8 @@ export function createAudioWaveformStageController(
     adoptBtn?.classList.toggle("hidden", !pendingRegenCandidate);
     if (pendingAudioJob) {
       bar.classList.remove("hidden");
-      if (titleEl) titleEl.textContent = "正在生成新样品";
-      if (metaEl) metaEl.textContent = "原音频可继续试听";
+      if (titleEl) titleEl.textContent = tr("正在生成新样品", "Generating new sample");
+      if (metaEl) metaEl.textContent = tr("原音频可继续试听", "Original audio stays playable");
       if (dismissBtn) dismissBtn.disabled = audioRegenBusy;
       if (resumeBtn) resumeBtn.disabled = audioRegenBusy;
       return;
@@ -464,23 +466,23 @@ export function createAudioWaveformStageController(
     bar.classList.remove("hidden");
     if (titleEl) {
       titleEl.textContent = audioRegenAuditioningCandidate
-        ? `正在试听新样品 · ${pendingRegenCandidate.item.title}`
-        : `新样品已就绪 · ${pendingRegenCandidate.item.title}`;
+        ? tr(`正在试听新样品 · ${pendingRegenCandidate.item.title}`, `Auditioning new sample · ${pendingRegenCandidate.item.title}`)
+        : tr(`新样品已就绪 · ${pendingRegenCandidate.item.title}`, `New sample ready · ${pendingRegenCandidate.item.title}`);
     }
     if (metaEl) {
       metaEl.textContent = pendingRegenCandidate.item.meta;
     }
     if (auditionBtn) {
       auditionBtn.disabled = audioRegenBusy;
-      auditionBtn.textContent = audioRegenAuditioningCandidate ? "回到原音频" : "试听新样品";
-      auditionBtn.setAttribute("aria-label", audioRegenAuditioningCandidate ? "切换回原音频试听" : "试听新生成的音频样品");
+      auditionBtn.textContent = audioRegenAuditioningCandidate ? tr("回到原音频", "Back to Original") : tr("试听新样品", "Audition New");
+      auditionBtn.setAttribute("aria-label", audioRegenAuditioningCandidate ? tr("切换回原音频试听", "Switch back to original audio") : tr("试听新生成的音频样品", "Audition newly generated audio sample"));
     }
     if (adoptBtn) {
       const candidate = pendingRegenCandidate;
       const canSave = Boolean(candidate.sfxParams || candidate.ttsParams?.previewCandidateId);
       const canAdoptSlot = Boolean(candidate.slotId && (candidate.mediaJobId || canSave) && candidate.extension &&
         candidate.outputPath?.toLowerCase().endsWith(candidate.extension));
-      adoptBtn.textContent = canAdoptSlot ? "使用" : canSave ? "保存样品" : "用于当前游戏";
+      adoptBtn.textContent = canAdoptSlot ? tr("使用", "Use") : canSave ? tr("保存样品", "Save Sample") : tr("用于当前游戏", "Use in Game");
       adoptBtn.setAttribute("aria-label", adoptBtn.textContent);
       adoptBtn.disabled = audioRegenBusy || (!candidate.mediaJobId && !canSave);
     }
@@ -537,7 +539,7 @@ export function createAudioWaveformStageController(
     try {
       if (meta.sourceKind === "sfx") {
         if (typeof desktop.synthesizeProceduralAudio !== "function") {
-          shell.showToast("当前宿主暂不支持程序化音效重新生成");
+          shell.showToast(tr("当前宿主暂不支持程序化音效重新生成", "Procedural SFX regeneration is unavailable in this host"));
           return { ok: false };
         }
         const nextSeed = (meta.seed + 1 + Math.floor(Math.random() * 8999)) % 1_000_000;
@@ -559,7 +561,7 @@ export function createAudioWaveformStageController(
         if (!isStillCurrent()) return { ok: false };
         const candidateItem: AudioStageItem = {
           key: `regen:${freshOperationId}`,
-          title: `${baseItem.title}（新样品）`,
+          title: tr(`${baseItem.title}（新样品）`, `${baseItem.title} (New Sample)`),
           operationId: freshOperationId,
           dataUrl: res.wavDataUrl,
           bytes: res.bytes,
@@ -589,18 +591,18 @@ export function createAudioWaveformStageController(
         audioRegenAuditioningCandidate = false;
         audioRegenOriginalItem = baseItem;
         renderRegenCandidateBar();
-        shell.showToast("新音效已就绪，可先试听。", 3200);
+        shell.showToast(tr("新音效已就绪，可先试听。", "New SFX sample ready to audition."), 3200);
         return { ok: true, operationId: freshOperationId };
       }
 
       if (meta.sourceKind === "tts") {
         if (typeof desktop.generateTtsAsset !== "function") {
-          shell.showToast("当前宿主暂不支持配音重新生成");
+          shell.showToast(tr("当前宿主暂不支持配音重新生成", "Voiceover regeneration is unavailable in this host"));
           return { ok: false };
         }
         const text = meta.prompt;
         if (!text) {
-          shell.showToast("缺少原始配音台词，无法重新生成");
+          shell.showToast(tr("缺少原始配音台词，无法重新生成", "Original voiceover script is missing"));
           return { ok: false };
         }
         const request = {
@@ -618,7 +620,7 @@ export function createAudioWaveformStageController(
         const dataUrl = `data:${res.tts.mediaType};base64,${res.tts.bytesBase64}`;
         const candidateItem: AudioStageItem = {
           key: `regen:${freshOperationId}`,
-          title: `${baseItem.title}（新配音）`,
+          title: tr(`${baseItem.title}（新配音）`, `${baseItem.title} (New Take)`),
           operationId: freshOperationId,
           dataUrl,
           ...(res.tts.durationSec !== undefined ? { durationSec: res.tts.durationSec } : {}),
@@ -650,7 +652,7 @@ export function createAudioWaveformStageController(
         audioRegenAuditioningCandidate = false;
         audioRegenOriginalItem = baseItem;
         renderRegenCandidateBar();
-        shell.showToast("新配音已就绪，可先试听。", 3200);
+        shell.showToast(tr("新配音已就绪，可先试听。", "New voiceover take ready to audition."), 3200);
         return { ok: true, operationId: freshOperationId };
       }
 
@@ -658,14 +660,14 @@ export function createAudioWaveformStageController(
       const kind = meta.kind;
       const generate = kind === "music" ? desktop.generateMusicAsset : desktop.generateSfxAsset;
       if (typeof generate !== "function") {
-        shell.showToast("当前宿主暂不支持 AI 音频重新生成");
+        shell.showToast(tr("当前宿主暂不支持 AI 音频重新生成", "AI audio regeneration is unavailable in this host"));
         return { ok: false };
       }
       const session = { projectId, projectSessionId };
       const recordJob = (status: PersistedMediaTask["status"]) => {
         const tasks = readMediaTaskQueue(window.localStorage, projectId);
         writeMediaTaskQueue(window.localStorage, projectId, upsertMediaTask(tasks, {
-          operationId: freshOperationId, kind, label: `${baseItem.title}（新样品）`, status,
+          operationId: freshOperationId, kind, label: tr(`${baseItem.title}（新样品）`, `${baseItem.title} (New Sample)`), status,
           audioSettings: {
             prompt: meta.prompt, durationSec: meta.durationSec, loop: meta.loop,
             providerId: meta.providerId, model: meta.model,
@@ -694,10 +696,10 @@ export function createAudioWaveformStageController(
         recordJob("ready");
         clearPendingAudioJob();
         const isBuiltin = res.provider === "pressmake-procedural";
-        const badgeLabel = isBuiltin ? "内置音频" : `${resolvedName} · 已生成`;
+        const badgeLabel = isBuiltin ? tr("内置音频", "Built-in Audio") : tr(`${resolvedName} · 已生成`, `${resolvedName} · Generated`);
         const candidateItem: AudioStageItem = {
           key: `regen:${freshOperationId}`,
-          title: `${baseItem.title}（新样品）`,
+          title: tr(`${baseItem.title}（新样品）`, `${baseItem.title} (New Sample)`),
           operationId: freshOperationId,
           dataUrl: `data:${res.mediaType};base64,${res.bytesBase64}`,
           durationSec: res.durationSec,
@@ -721,7 +723,7 @@ export function createAudioWaveformStageController(
           outputPath, slotId: declaredSlot?.slotId, slotHash: declaredSlot?.adoptedHash,
           mediaJobId: res.jobId, extension: AUDIO_ASSET_EXTENSIONS[res.mediaType],
         };
-        shell.showToast("新音频样品已就绪，可试听后选择使用。", 3200);
+        shell.showToast(tr("新音频样品已就绪，可试听后选择使用。", "New audio sample ready — audition and choose whether to use."), 3200);
         return { ok: true, operationId: freshOperationId };
       };
       const resume = async () => {
@@ -736,7 +738,7 @@ export function createAudioWaveformStageController(
           const res = await desktop.resumeMediaOperation({ ...session, kind, operationId: freshOperationId, waitSeconds: 0 });
           if (res.kind === kind && res.operationId === freshOperationId) handleResult(res.result);
         } catch {
-          if (isStillCurrent()) shell.showToast("未能读取新样品，请查看原音频任务。");
+          if (isStillCurrent()) shell.showToast(tr("未能读取新样品，请查看原音频任务。", "Could not load the new sample. Check the original audio task."));
         } finally {
           if (isStillCurrent()) finishRegenerationRequest();
         }
@@ -761,7 +763,7 @@ export function createAudioWaveformStageController(
       return handleResult(res);
     } catch {
       if (isStillCurrent()) {
-        shell.showToast("重新生成音频失败，请查看音频任务。", 3600);
+        shell.showToast(tr("重新生成音频失败，请查看音频任务。", "Failed to regenerate audio. Check the audio task."), 3600);
       }
       return { ok: false };
     } finally {
@@ -808,7 +810,7 @@ export function createAudioWaveformStageController(
       : undefined;
     if (candidate.slotId && (!declaredSlot || declaredSlot.adoptedHash !== candidate.slotHash ||
         declaredSlot.adoptedPath !== candidate.outputPath)) {
-      shell.showToast("这个音频槽位已变化，请重新选择原音频。");
+      shell.showToast(tr("这个音频槽位已变化，请重新选择原音频。", "This audio slot has changed. Re-select the original audio."));
       return false;
     }
     const slot = candidate.extension && declaredSlot?.adoptedPath.toLowerCase().endsWith(candidate.extension)
@@ -833,18 +835,22 @@ export function createAudioWaveformStageController(
         });
         if (!isCurrent() || seq !== audioRegenReqSeq) return false;
         if (!adopted.ok) {
-          shell.showToast(`未能应用新音频：${adopted.reason ?? "请检查当前槽位"}`);
+          shell.showToast(tr(`未能应用新音频：${adopted.reason ?? "请检查当前槽位"}`, `Could not apply new audio: ${adopted.reason ?? "Check the current slot"}`));
           return false;
         }
         adoptedPath = adopted.adoptedPath ?? slot.adoptedPath;
       } else if (candidate.mediaJobId && candidate.kind) {
         callbacks.insertInstructionIntoComposer(
-          `请用 asset.resume_media 收集已生成的${candidate.kind === "music" ? "音乐" : "音效"}（operationId=${JSON.stringify(candidate.operationId)}，kind=${candidate.kind}，outputPath=${JSON.stringify(outputPath)}）` +
-          (candidate.baseItem.relPath ? `，替换原音频 ${JSON.stringify(candidate.baseItem.relPath)} 的游戏引用。` : "，接到当前游戏的对应触发点。"),
+          tr(
+            `请用 asset.resume_media 收集已生成的${candidate.kind === "music" ? "音乐" : "音效"}（operationId=${JSON.stringify(candidate.operationId)}，kind=${candidate.kind}，outputPath=${JSON.stringify(outputPath)}）` +
+            (candidate.baseItem.relPath ? `，替换原音频 ${JSON.stringify(candidate.baseItem.relPath)} 的游戏引用。` : "，接到当前游戏的对应触发点。"),
+            `Use asset.resume_media to collect the generated ${candidate.kind === "music" ? "music" : "SFX"} (operationId=${JSON.stringify(candidate.operationId)}, kind=${candidate.kind}, outputPath=${JSON.stringify(outputPath)})` +
+            (candidate.baseItem.relPath ? ` and replace references to ${JSON.stringify(candidate.baseItem.relPath)} in the game.` : " and wire it to the matching game event."),
+          ),
           candidate.operationId,
         );
         dismissRegenCandidate(true);
-        shell.showToast("已把新样品加入对话草稿。");
+        shell.showToast(tr("已把新样品加入对话草稿。", "Added the new sample to your chat draft."));
         return true;
       } else {
         const save = {
@@ -864,7 +870,7 @@ export function createAudioWaveformStageController(
           if (res.turnResult?.committed && !res.turnResult.workspaceSyncPending) adoptedPath = res.outputPath;
         }
         if (!adoptedPath) {
-          shell.showToast("未能保存新样品，请刷新当前项目后重试。");
+          shell.showToast(tr("未能保存新样品，请刷新当前项目后重试。", "Could not save the new sample. Refresh the project and try again."));
           return false;
         }
         await context.projects.refreshSnapshot(projectSessionId);
@@ -880,10 +886,10 @@ export function createAudioWaveformStageController(
       callbacks.resetWorkspaceMedia();
       void callbacks.refreshWorkspaceMediaSection();
       if (!slot) callbacks.insertInstructionIntoComposer(buildAudioToChatPrompt({ relPath: adoptedPath, label: candidate.item.title }), adoptedPath);
-      shell.showToast(slot ? `已采用新音频「${slot.label}」` : "已保存样品并加入对话草稿。");
+      shell.showToast(slot ? tr(`已采用新音频「${slot.label}」`, `Adopted new audio "${slot.label}"`) : tr("已保存样品并加入对话草稿。", "Saved sample and added to chat draft."));
       return true;
     } catch (err) {
-      if (isCurrent()) shell.showToast(`使用新音频失败：${err instanceof Error ? err.message : String(err)}`);
+      if (isCurrent()) shell.showToast(tr(`使用新音频失败：${err instanceof Error ? err.message : String(err)}`, `Failed to apply new audio: ${err instanceof Error ? err.message : String(err)}`));
       return false;
     } finally {
       if (isCurrent() && seq === audioRegenReqSeq) {
@@ -1027,7 +1033,7 @@ export function createAudioWaveformStageController(
     const label = sanitizeWorkshopAudioText(warning.cueLabel).slice(0, 100);
     const text = warning.message?.trim()
       ? sanitizeWorkshopAudioText(warning.message).slice(0, 220)
-      : `本局的「${label}」音效读取失败，暂用内置音效。`;
+      : tr(`本局的「${label}」音效读取失败，暂用内置音效。`, `Failed to load "${label}" audio for this run; using built-in fallback.`);
     const operationId = warning.operationId && /^[A-Za-z0-9_-]{1,128}$/.test(warning.operationId)
       ? sanitizeWorkshopAudioText(warning.operationId)
       : undefined;
@@ -1054,7 +1060,7 @@ export function createAudioWaveformStageController(
       const linkBtn = document.createElement("button");
       linkBtn.type = "button";
       linkBtn.className = "outline-btn studio3d-task-btn";
-      linkBtn.textContent = "查看原音频任务";
+      linkBtn.textContent = tr("查看原音频任务", "View Original Audio Task");
       linkBtn.addEventListener("click", () => {
         if (projectState.projectSwitching || projectState.snapshot?.projectSessionId !== snap.projectSessionId ||
             projectState.snapshot?.project.projectId !== snap.project.projectId) return;
@@ -1086,10 +1092,10 @@ export function createAudioWaveformStageController(
     const emptySubEl = document.getElementById("audio-waveform-empty-sub");
     const fallbackWrap = document.getElementById("audio-waveform-fallback");
     const fallbackAudio = document.getElementById("audio-stage-fallback-audio") as HTMLAudioElement | null;
-    if (titleEl) titleEl.textContent = "音频波形预览台";
-    if (metaEl) metaEl.textContent = "选择左侧音频或在下方合成、生成，点击波形任意位置跳转试听";
-    if (emptyTitleEl) emptyTitleEl.textContent = emptyTitle ?? "Web Audio 波形预览台";
-    if (emptySubEl) emptySubEl.textContent = emptySub ?? "点击左侧项目音频，或在下方合成音效、生成 AI 音频与配音";
+    if (titleEl) titleEl.textContent = tr("音频波形预览台", "Audio Waveform Stage");
+    if (metaEl) metaEl.textContent = tr("选择左侧音频或在下方合成、生成，点击波形任意位置跳转试听", "Select audio on the left or create below; click waveform to scrub");
+    if (emptyTitleEl) emptyTitleEl.textContent = emptyTitle ?? tr("Web Audio 波形预览台", "Web Audio Waveform Stage");
+    if (emptySubEl) emptySubEl.textContent = emptySub ?? tr("点击左侧项目音频，或在下方合成音效、生成 AI 音频与配音", "Pick project audio on the left, or synthesize SFX / generate AI audio & voiceover below");
     emptyEl?.classList.remove("hidden");
     fallbackWrap?.classList.add("hidden");
     if (fallbackAudio) {
@@ -1167,7 +1173,7 @@ export function createAudioWaveformStageController(
         fallbackWrap.classList.toggle("hidden", Boolean(opts?.fallbackAudioEl));
       }
       if (emptyTitleEl) emptyTitleEl.textContent = item.title;
-      if (emptySubEl) emptySubEl.textContent = "波形解码不可用，已切换至原生播放器试听";
+      if (emptySubEl) emptySubEl.textContent = tr("波形解码不可用，已切换至原生播放器试听", "Waveform decode unavailable; switched to native audio player");
       emptyEl?.classList.remove("hidden");
       syncAudioStageControls();
     };
@@ -1209,7 +1215,7 @@ export function createAudioWaveformStageController(
           item.provenance?.actualModel ?? null,
           formatAudioDuration(decoded.duration),
           `${decoded.sampleRate}Hz`,
-          decoded.numberOfChannels > 1 ? `${decoded.numberOfChannels}ch` : "单声道",
+          decoded.numberOfChannels > 1 ? `${decoded.numberOfChannels}ch` : tr("单声道", "Mono"),
           item.bytes !== undefined ? formatBytes(item.bytes) : null,
         ].filter(Boolean);
         metaEl.textContent = sanitizeWorkshopAudioText(metaParts.join(" · "));
@@ -1243,7 +1249,7 @@ export function createAudioWaveformStageController(
       titleEl.textContent = displayTitle;
       titleEl.title = file.path;
     }
-    if (metaEl) metaEl.textContent = `正在加载 ${file.path}（${formatBytes(file.bytes)}）…`;
+    if (metaEl) metaEl.textContent = tr(`正在加载 ${file.path}（${formatBytes(file.bytes)}）…`, `Loading ${file.path} (${formatBytes(file.bytes)})…`);
 
     const loadSeq = ++localState.audioStageLoadSeq;
     const cacheKey = mediaCacheKey(snap, file.path);
@@ -1251,7 +1257,7 @@ export function createAudioWaveformStageController(
     const applyPayload = (payload: WorkspaceMediaAssetPreview) => {
       if (loadSeq !== localState.audioStageLoadSeq || !shell.isCurrentWorkspaceRevision(snap)) return;
       if (!payload.dataUrl) {
-        clearAudioWaveformStage(displayTitle, `${formatBytes(file.bytes)} · 暂无法读取音频预览`);
+        clearAudioWaveformStage(displayTitle, tr(`${formatBytes(file.bytes)} · 暂无法读取音频预览`, `${formatBytes(file.bytes)} · Audio preview unavailable`));
         return;
       }
       if (localState.audioStageItem?.key === key && localState.audioStageItem.dataUrl === payload.dataUrl) {
@@ -1287,7 +1293,7 @@ export function createAudioWaveformStageController(
       applyPayload(payload);
     } catch (err) {
       if (loadSeq !== localState.audioStageLoadSeq) return;
-      clearAudioWaveformStage("加载音频失败", "无法读取当前文件的音频预览");
+      clearAudioWaveformStage(tr("加载音频失败", "Failed to load audio"), tr("无法读取当前文件的音频预览", "Could not read audio preview for this file"));
     }
   }
 
@@ -1398,7 +1404,11 @@ export function createAudioWaveformStageController(
       const provBadge = formatAudioStageProvenanceBadge(mem);
       const subLabel =
         provBadge ??
-        (mem.sourceKind === "sfx" ? "内置音频 · 未保存" : mem.sourceKind === "tts" ? "AI 配音 · 试听" : "AI 音频 · 试听");
+        (mem.sourceKind === "sfx"
+          ? tr("内置音频 · 未保存", "Built-in Audio · Unsaved")
+          : mem.sourceKind === "tts"
+            ? tr("AI 配音 · 试听", "AI Voice · Preview")
+            : tr("AI 音频 · 试听", "AI Audio · Preview"));
       list.appendChild(
         createAudioShelfCard({
           title: mem.title,
@@ -1438,10 +1448,10 @@ export function createAudioWaveformStageController(
       const pct = extractMediaTaskProgressPct(task.detail, task.progressPct);
       const isReady = task.status === "ready";
       const subtitle = isReady
-        ? "已就绪 · 点击试听"
+        ? tr("已就绪 · 点击试听", "Ready · Click to audition")
         : pct !== null
-          ? `生成中 ${pct}%`
-          : "生成中…";
+          ? tr(`生成中 ${pct}%`, `Generating ${pct}%`)
+          : tr("生成中…", "Generating…");
       list.appendChild(
         createAudioShelfCard({
           title: task.label,
@@ -1465,7 +1475,9 @@ export function createAudioWaveformStageController(
     if (totalCount === 0) {
       const empty = document.createElement("div");
       empty.className = "agent-muted audio-studio-shelf-empty";
-      empty.textContent = snap ? "当前项目暂无音频文件，可在下方合成或生成" : "打开项目后自动扫描音频资产";
+      empty.textContent = snap
+        ? tr("当前项目暂无音频文件，可在下方合成或生成", "No audio files in this project yet. Synthesize or generate below.")
+        : tr("打开项目后自动扫描音频资产", "Open a project to scan audio assets");
       list.appendChild(empty);
     }
   }
@@ -1479,7 +1491,10 @@ export function createAudioWaveformStageController(
     });
     callbacks.insertInstructionIntoComposer(instruction, item.relPath ?? null);
     const targetName = item.relPath?.split("/").pop() ?? item.title;
-    shell.showToast(`已将「${targetName}」添加到对话栏，点击发送即可绑定到游戏`, 3200);
+    shell.showToast(
+      tr(`已将「${targetName}」添加到对话栏，点击发送即可绑定到游戏`, `Added "${targetName}" to chat input — click Send to bind into the game`),
+      3200,
+    );
   }
 
   function populateTtsModelAndVoiceSelects(): void {
@@ -1501,8 +1516,8 @@ export function createAudioWaveformStageController(
     defaultOpt.value = "";
     const resolvedDef = caps.resolvedDefaults.speech;
     defaultOpt.textContent = resolvedDef
-      ? `默认（${resolvedDef.providerName} · ${resolvedDef.displayName}）`
-      : "默认（未配置配音模型）";
+      ? tr(`默认（${resolvedDef.providerName} · ${resolvedDef.displayName}）`, `Default (${resolvedDef.providerName} · ${resolvedDef.displayName})`)
+      : tr("默认（未配置配音模型）", "Default (No voiceover model)");
     dom.ttsModelSelect.appendChild(defaultOpt);
     for (const m of speechModels) {
       const opt = document.createElement("option");
@@ -1542,7 +1557,7 @@ export function createAudioWaveformStageController(
       if (selection.customInputValue && (modelChanged || !prevCustom)) {
         dom.ttsVoiceCustomInput.value = selection.customInputValue;
       } else if (!prevCustom && voiceSpec.defaultVoice) {
-        dom.ttsVoiceCustomInput.placeholder = `输入音色 ID（如 ${voiceSpec.defaultVoice}、af_heart）`;
+        dom.ttsVoiceCustomInput.placeholder = tr(`输入音色 ID（如 ${voiceSpec.defaultVoice}、af_heart）`, `Enter voice ID (e.g. ${voiceSpec.defaultVoice}, af_heart)`);
       }
       return;
     }
@@ -1557,7 +1572,7 @@ export function createAudioWaveformStageController(
     if (voiceSpec.supportsFreeform) {
       const customOpt = document.createElement("option");
       customOpt.value = CUSTOM_SPEECH_VOICE_SENTINEL;
-      customOpt.textContent = "自定义音色名…";
+      customOpt.textContent = tr("自定义音色名…", "Custom voice ID…");
       dom.ttsVoiceSelect.appendChild(customOpt);
     }
 
@@ -1580,22 +1595,22 @@ export function createAudioWaveformStageController(
   async function handleGenerateTts(adoptIntoProject: boolean): Promise<void> {
     const snap = projectState.snapshot;
     if (!snap) {
-      shell.showToast("请先打开或创建一个项目");
+      shell.showToast(tr("请先打开或创建一个项目", "Open or create a project first"));
       return;
     }
     if (typeof desktop.generateTtsAsset !== "function") {
-      shell.showToast("当前宿主暂不支持 AI 配音");
+      shell.showToast(tr("当前宿主暂不支持 AI 配音", "AI voiceover is unavailable in this host"));
       return;
     }
     const caps = context.settings.getEffectiveMediaCapabilities();
     if (!caps.speechAvailable) {
-      shell.showToast("先连接一个支持配音的服务商");
+      shell.showToast(tr("先连接一个支持配音的服务商", "Connect a voiceover provider first"));
       void context.settings.openAiSettingsModal("providers", undefined, { providerFilter: "audio" });
       return;
     }
     const text = dom.ttsScriptInput.value.trim();
     if (!text) {
-      shell.showToast("请先输入配音台词或旁白文本");
+      shell.showToast(tr("请先输入配音台词或旁白文本", "Enter a voiceover script or narration first"));
       dom.ttsScriptInput.focus();
       return;
     }
@@ -1612,7 +1627,7 @@ export function createAudioWaveformStageController(
     const rawPath = customPath || autoPath;
     const outputPath = /\.(wav|mp3)$/i.test(rawPath) ? rawPath : `${rawPath}.wav`;
     if (adoptIntoProject && shell.isAnyWriteRunning()) {
-      shell.showToast("当前有其他写入任务正在运行，请稍候");
+      shell.showToast(tr("当前有其他写入任务正在运行，请稍候", "Another write operation is running. Please wait."));
       return;
     }
 
@@ -1621,7 +1636,10 @@ export function createAudioWaveformStageController(
     if (adoptIntoProject && turnToken) {
       turnState.isMutatingTurn = true;
       turnState.activeTurnToken = turnToken;
-      turnState.activeTurnPhase = `AI 配音${activeSpeechModel ? `（${activeSpeechModel.displayName}）` : ""}并导入项目`;
+      turnState.activeTurnPhase = tr(
+        `AI 配音${activeSpeechModel ? `（${activeSpeechModel.displayName}）` : ""}并导入项目`,
+        `Generating AI voiceover${activeSpeechModel ? ` (${activeSpeechModel.displayName})` : ""} & importing`,
+      );
       shell.updateStatusChrome();
     }
     callbacks.renderMediaCapabilitiesUi();
@@ -1659,7 +1677,7 @@ export function createAudioWaveformStageController(
       dom.ttsPreviewBox.classList.remove("hidden");
       const ttsStageItem: AudioStageItem = {
         key: adoptIntoProject && res.outputPath ? `file:${res.outputPath}` : "mem:tts",
-        title: text.slice(0, 22) || "AI 配音",
+        title: text.slice(0, 22) || tr("AI 配音", "AI Voiceover"),
         ...(adoptIntoProject && res.outputPath ? { relPath: res.outputPath } : {}),
         dataUrl: ttsDataUrl,
         meta: ttsMetaText,
@@ -1687,31 +1705,34 @@ export function createAudioWaveformStageController(
         context.revisions.renderVersionPopover();
         callbacks.resetWorkspaceMedia();
         void callbacks.refreshWorkspaceMediaSection();
-        const tr = res.turnResult;
-        if (tr?.workspaceConflict) return;
-        if (tr?.committed && tr.revision) {
-          context.stream.addNote("agent", `已生成 AI 配音并写入 ${res.outputPath ?? outputPath}（保存为 v${tr.revision.revision}）。`, {
+        const turnRes = res.turnResult;
+        if (turnRes?.workspaceConflict) return;
+        if (turnRes?.committed && turnRes.revision) {
+          context.stream.addNote("agent", tr(
+            `已生成 AI 配音并写入 ${res.outputPath ?? outputPath}（保存为 v${turnRes.revision.revision}）。`,
+            `Generated AI voiceover and wrote ${res.outputPath ?? outputPath} (saved as v${turnRes.revision.revision}).`,
+          ), {
             subtext: `${res.tts.provider} · ${res.tts.model} · ${res.tts.voice} · ${formatAudioDuration(res.tts.durationSec)}`,
           });
           await context.preview.mountPreviewRevision({
             projectSessionId: snap.projectSessionId,
-            revision: tr.revision.revision,
+            revision: turnRes.revision.revision,
             captureFreeze: true,
           });
           if (projectState.snapshot?.projectSessionId === snap.projectSessionId && !projectState.projectSwitching) {
-            shell.showToast(`配音已导入项目（v${tr.revision.revision}）`);
+            shell.showToast(tr(`配音已导入项目（v${turnRes.revision.revision}）`, `Voiceover imported into project (v${turnRes.revision.revision})`));
           }
-        } else if (tr && !tr.committed) {
-          shell.showToast(`配音已试听，但导入版本未通过校验：${tr.errorMessage ?? "已保留旧版"}`, 4200);
+        } else if (turnRes && !turnRes.committed) {
+          shell.showToast(tr(`配音已试听，但导入版本未通过校验：${turnRes.errorMessage ?? "已保留旧版"}`, `Voiceover previewed, but import failed verification: ${turnRes.errorMessage ?? "kept previous version"}`), 4200);
         } else {
-          shell.showToast(`配音已写入 ${res.outputPath ?? outputPath}`);
+          shell.showToast(tr(`配音已写入 ${res.outputPath ?? outputPath}`, `Voiceover saved to ${res.outputPath ?? outputPath}`));
         }
       } else {
-        shell.showToast(`已生成试听音频（${formatAudioDuration(res.tts.durationSec)}）`);
+        shell.showToast(tr(`已生成试听音频（${formatAudioDuration(res.tts.durationSec)}）`, `Generated preview audio (${formatAudioDuration(res.tts.durationSec)})`));
       }
     } catch (err) {
       if (projectState.snapshot?.projectSessionId === snap.projectSessionId && !projectState.projectSwitching) {
-        shell.showToast(`AI 配音生成失败：${err instanceof Error ? err.message : String(err)}`, 4200);
+        shell.showToast(tr(`AI 配音生成失败：${err instanceof Error ? err.message : String(err)}`, `AI voiceover failed: ${err instanceof Error ? err.message : String(err)}`), 4200);
       }
     } finally {
       localState.ttsBusy = false;
@@ -1733,13 +1754,13 @@ export function createAudioWaveformStageController(
       chip.type = "button";
       chip.className = `sfx-preset-chip${localState.sfxPreset === preset.id ? " active" : ""}`;
       chip.dataset.sfxPreset = preset.id;
-      chip.textContent = preset.labelZh;
+      chip.textContent = getSfxPresetLabel(preset);
       chip.addEventListener("click", () => {
         localState.sfxPreset = preset.id;
         dom.sfxFreqInput.value = String(preset.defaultFrequencyHz);
         dom.sfxDurationInput.value = String(preset.defaultDurationSec);
         if (!localState.sfxPathManuallyEdited) {
-          dom.sfxOutputPathInput.placeholder = `自动生成 assets/audio/${preset.id}-<id>.wav`;
+          dom.sfxOutputPathInput.placeholder = tr(`自动生成 assets/audio/${preset.id}-<id>.wav`, `Auto: assets/audio/${preset.id}-<id>.wav`);
         }
         renderProceduralSfxStudio();
       });
@@ -1762,24 +1783,25 @@ export function createAudioWaveformStageController(
     dom.btnSfxPreview.disabled = !canPreview;
     dom.btnSfxAdopt.disabled = !canAdopt;
     const activeDesc = SFX_STUDIO_PRESETS.find((p) => p.id === localState.sfxPreset);
+    const activeLabel = activeDesc ? getSfxPresetLabel(activeDesc) : localState.sfxPreset;
     dom.sfxStatusHint.textContent = busy
-      ? `正在合成「${activeDesc?.labelZh ?? localState.sfxPreset}」…`
-      : "点击「即时试听」不会写入磁盘；满意后点击「保存并接入项目」自动验证入库";
+      ? tr(`正在合成「${activeLabel}」…`, `Synthesizing "${activeLabel}"…`)
+      : tr("点击「即时试听」不会写入磁盘；满意后点击「保存并接入项目」自动验证入库", "Preview plays in memory without writing files. Click Save & Wire when happy.");
   }
 
   async function handleSynthesizeProceduralAudio(adoptIntoProject: boolean): Promise<void> {
     const snap = projectState.snapshot;
     if (!snap) {
-      shell.showToast("请先打开或创建一个项目");
+      shell.showToast(tr("请先打开或创建一个项目", "Open or create a project first"));
       return;
     }
     if (projectState.projectSwitching || localState.sfxRequest?.projectSessionId === snap.projectSessionId) return;
     if (typeof desktop.synthesizeProceduralAudio !== "function") {
-      shell.showToast("当前宿主暂不支持程序化音效合成");
+      shell.showToast(tr("当前宿主暂不支持程序化音效合成", "Procedural SFX synthesis is unavailable in this host"));
       return;
     }
     if (adoptIntoProject && shell.isAnyWriteRunning()) {
-      shell.showToast("当前有其他写入任务正在运行，请稍候");
+      shell.showToast(tr("当前有其他写入任务正在运行，请稍候", "Another write operation is running. Please wait."));
       return;
     }
     const origSessionId = snap.projectSessionId;
@@ -1805,7 +1827,7 @@ export function createAudioWaveformStageController(
     if (adoptIntoProject && turnToken) {
       turnState.isMutatingTurn = true;
       turnState.activeTurnToken = turnToken;
-      turnState.activeTurnPhase = `保存程序化音效（${localState.sfxPreset}）`;
+      turnState.activeTurnPhase = tr(`保存程序化音效（${localState.sfxPreset}）`, `Saving procedural SFX (${localState.sfxPreset})`);
       shell.updateStatusChrome();
     }
     renderProceduralSfxStudio();
@@ -1839,10 +1861,11 @@ export function createAudioWaveformStageController(
       dom.sfxPreviewAudio.src = res.wavDataUrl;
       dom.sfxPreviewAudio.classList.remove("hidden");
       const savedPath = res.committed && !syncPending ? res.outputPath : undefined;
-      const sfxMetaText = `${res.preset} · ${formatAudioDuration(res.durationSec)} · ${res.sampleRate}Hz · ${formatBytes(res.bytes)}${savedPath ? ` · ${savedPath}` : "（仅内存试听）"}`;
+      const sfxMetaText = `${res.preset} · ${formatAudioDuration(res.durationSec)} · ${res.sampleRate}Hz · ${formatBytes(res.bytes)}${savedPath ? ` · ${savedPath}` : tr("（仅内存试听）", " (preview only)")}`;
       dom.sfxPreviewMeta.textContent = sfxMetaText;
       dom.sfxPreviewBox.classList.remove("hidden");
-      const activePresetLabel = SFX_STUDIO_PRESETS.find((p) => p.id === res.preset)?.labelZh ?? res.preset;
+      const matchedPreset = SFX_STUDIO_PRESETS.find((p) => p.id === res.preset);
+      const activePresetLabel = matchedPreset ? getSfxPresetLabel(matchedPreset) : res.preset;
       const sfxStageItem: AudioStageItem = {
         key: savedPath ? `file:${savedPath}` : "mem:sfx",
         title: activePresetLabel,
@@ -1855,10 +1878,10 @@ export function createAudioWaveformStageController(
         provenance: {
           capability: "procedural",
           actualProvider: "pressmake-procedural",
-          actualProviderName: "内置音频",
+          actualProviderName: tr("内置音频", "Built-in Audio"),
           actualSource: "built-in",
           state: "verified",
-          badgeLabel: "内置音频",
+          badgeLabel: tr("内置音频", "Built-in Audio"),
         },
       };
       localState.sfxLastPreview = savedPath ? null : sfxStageItem;
@@ -1882,24 +1905,24 @@ export function createAudioWaveformStageController(
         void callbacks.refreshWorkspaceMediaSection();
         if (res.committed && res.revision) {
           if (syncPending) {
-            context.stream.addNote("agent", `音效已随 v${res.revision.revision} 写入账本，重新打开项目可恢复工作区同步。`);
-            shell.showToast("音效版本已保存，工作区待恢复同步", 4200);
+            context.stream.addNote("agent", tr(`音效已随 v${res.revision.revision} 写入账本，重新打开项目可恢复工作区同步。`, `SFX saved with v${res.revision.revision}. Reopen the project to restore workspace sync.`));
+            shell.showToast(tr("音效版本已保存，工作区待恢复同步", "SFX version saved; workspace sync pending"), 4200);
           } else {
-            context.stream.addNote("agent", `已合成程序化音效并写入 ${res.outputPath ?? outputPath}（保存为 v${res.revision.revision}）。`, {
-              subtext: `预设 ${res.preset} · ${formatAudioDuration(res.durationSec)} · ${formatBytes(res.bytes)}`,
+            context.stream.addNote("agent", tr(`已合成程序化音效并写入 ${res.outputPath ?? outputPath}（保存为 v${res.revision.revision}）。`, `Synthesized procedural SFX and wrote ${res.outputPath ?? outputPath} (saved as v${res.revision.revision}).`), {
+              subtext: tr(`预设 ${res.preset} · ${formatAudioDuration(res.durationSec)} · ${formatBytes(res.bytes)}`, `Preset ${res.preset} · ${formatAudioDuration(res.durationSec)} · ${formatBytes(res.bytes)}`),
             });
             await context.preview.mountPreviewRevision({ revision: res.revision.revision, captureFreeze: true });
-            if (isCurrent()) shell.showToast(`音效已保存并接入项目（v${res.revision.revision}）`);
+            if (isCurrent()) shell.showToast(tr(`音效已保存并接入项目（v${res.revision.revision}）`, `SFX saved and wired into project (v${res.revision.revision})`));
           }
         } else {
-          shell.showToast(`音效未通过版本校验：${res.errorMessage ?? "已保留旧版"}`, 4200);
+          shell.showToast(tr(`音效未通过版本校验：${res.errorMessage ?? "已保留旧版"}`, `SFX failed version check: ${res.errorMessage ?? "kept previous version"}`), 4200);
         }
       } else {
-        shell.showToast(`已生成程序化试听音频（${formatAudioDuration(res.durationSec)}）`);
+        shell.showToast(tr(`已生成程序化试听音频（${formatAudioDuration(res.durationSec)}）`, `Synthesized preview SFX (${formatAudioDuration(res.durationSec)})`));
       }
     } catch (err) {
       if (isCurrent()) {
-        shell.showToast(`程序化音效合成失败：${err instanceof Error ? err.message : String(err)}`, 4200);
+        shell.showToast(tr(`程序化音效合成失败：${err instanceof Error ? err.message : String(err)}`, `Procedural SFX synthesis failed: ${err instanceof Error ? err.message : String(err)}`), 4200);
       }
     } finally {
       const shouldRender = isCurrent();

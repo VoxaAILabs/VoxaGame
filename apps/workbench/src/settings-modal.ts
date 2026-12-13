@@ -26,6 +26,7 @@ import {
   type WorkbenchLocale,
   type WorkbenchLocalePreference,
 } from "./i18n.js";
+import { setActiveWorkbenchLocale, tr } from "./i18n/runtime-locale.js";
 import { createProvidersPanel } from "./providers-panel.js";
 import {
   createAgentAutosaveController,
@@ -130,22 +131,49 @@ export function createSettingsModal(context: SettingsModalContext) {
     return i18n.refreshSystemLocale(document);
   }
 
+  function rerenderSettingsDynamicLocale(): void {
+    updateAiFooterChrome();
+    updateSettingsNavBadges();
+    autosave.updateAutosaveStatusFooter();
+    if (dom.aiSettingsModal.classList.contains("open")) {
+      agentsPanel.renderCodexStatusBox();
+      agentsPanel.renderClaudeCodeStatusBox();
+      agentsPanel.renderAntigravityStatusBox();
+      agentsPanel.syncAgentViewVisibility();
+      if (localState.byokPresets.length > 0 && dom.selByokPreset?.value) {
+        byokForm.renderByokPresetFields(dom.selByokPreset.value as ByokPresetId, true);
+      }
+      providersPanel.render();
+      studioAndGodot.renderGodotUi();
+      studioAndGodot.renderMcpSettingsPanel();
+      studioAndGodot.renderDiagnosticsSettingsPanel();
+    }
+    if (localState.modelSwitcherOpen) {
+      modelSwitcher.renderModelSwitcherList();
+    }
+  }
+
   async function applySavedLocale(): Promise<void> {
     const initial = i18n.getLocale();
+    setActiveWorkbenchLocale(initial);
     await refreshSystemLocale();
+    setActiveWorkbenchLocale(i18n.getLocale());
     // The HTML is authored in zh-CN. A changed locale was already applied above.
     if (initial === "en-US" && i18n.getLocale() === initial) i18n.applyToDom(document);
     syncStudioLocaleUi();
     syncStudioUiModeControls();
+    rerenderSettingsDynamicLocale();
     context.stage.setPreviewLocale(i18n.getLocale());
   }
 
   i18n.subscribe((nextLocale) => {
+    setActiveWorkbenchLocale(nextLocale);
     syncStudioLocaleUi();
     syncStudioUiModeControls();
     context.uiMode?.refreshLabels();
     context.turns.renderPromptLocale();
     context.stage.setPreviewLocale(nextLocale);
+    rerenderSettingsDynamicLocale();
   });
 
   function setLocale(next: WorkbenchLocalePreference) {
@@ -271,8 +299,9 @@ export function createSettingsModal(context: SettingsModalContext) {
     const toggleBtn = document.getElementById("btn-studio-ui-mode-toggle") as HTMLButtonElement | null;
     if (toggleBtn) {
       const labelEl = toggleBtn.querySelector("span");
-      if (labelEl) labelEl.textContent = isDev ? "切换为创作模式" : "切换为开发者模式";
-      else toggleBtn.textContent = isDev ? "切换为创作模式" : "切换为开发者模式";
+      const text = isDev ? tr("切换为创作模式", "Switch to Creator Mode") : tr("切换为开发者模式", "Switch to Developer Mode");
+      if (labelEl) labelEl.textContent = text;
+      else toggleBtn.textContent = text;
       toggleBtn.setAttribute("aria-pressed", String(isDev));
     }
     if (!isDev && localState.aiModalTab === "mcp") {
@@ -289,7 +318,7 @@ export function createSettingsModal(context: SettingsModalContext) {
       window.dispatchEvent(new CustomEvent("pressmake:toggle-ui-mode", { detail: { mode: nextMode } }));
     }
     syncStudioUiModeControls();
-    shell.showToast(nextMode === "developer" ? "已切换为开发者模式" : "已切换为创作模式");
+    shell.showToast(nextMode === "developer" ? tr("已切换为开发者模式", "Switched to Developer Mode") : tr("已切换为创作模式", "Switched to Creator Mode"));
   }
 
   function updateAiFooterChrome(): void {
@@ -297,10 +326,20 @@ export function createSettingsModal(context: SettingsModalContext) {
     const canOpenSwitcher = hasAnySwitcherCandidateFrom(settingsState.aiSettings, localState);
     dom.composerAiDot.className = ready ? "status-dot" : "status-dot amber";
     dom.composerAiCaret.classList.toggle("hidden", !canOpenSwitcher);
-    dom.composerModeLabel.textContent = getActiveConversationModelSummary();
+    const summary = getActiveConversationModelSummary();
+    dom.composerModeLabel.textContent = summary;
+    const composerModelNameEl = document.getElementById("composer-model-name");
+    if (!ready && composerModelNameEl) {
+      composerModelNameEl.textContent = i18n.t("ms.disconnectedPill");
+    }
+    if (dom.btnComposerAi) {
+      dom.btnComposerAi.title = ready
+        ? i18n.t("ms.triggerTitleConnected", { summary })
+        : i18n.t("ms.triggerTitleDisconnected");
+    }
     const welcomePill = formatWelcomeOnboardingPill({
       aiReady: ready,
-      activeModelSummary: getActiveConversationModelSummary(),
+      activeModelSummary: summary,
       capabilities: settingsState.onboardingCapabilities,
       localCodexSignedIn: Boolean(
         localState.codexStatus?.found && localState.codexStatus?.compatible && localState.codexStatus?.signedIn,
@@ -324,17 +363,19 @@ export function createSettingsModal(context: SettingsModalContext) {
     if (!cost || (cost.totalInputTokens === 0 && cost.totalOutputTokens === 0 && cost.imageGenerations === 0)) {
       const caps = getEffectiveMediaCapabilities();
       if (settingsState.aiSettings.activeEngine === "codex-cli" && settingsState.aiSettings.codex.enabled) {
-        dom.composerCostLabel.textContent = caps.imageAvailable ? "本机 Codex · 生图已就绪" : "本机 Codex CLI";
+        dom.composerCostLabel.textContent = caps.imageAvailable
+          ? tr("本机 Codex · 生图已就绪", "Local Codex · Image Ready")
+          : tr("本机 Codex CLI", "Local Codex CLI");
       } else if (settingsState.aiSettings.activeEngine === "claude-code" && settingsState.aiSettings.claudeCode?.enabled) {
-        dom.composerCostLabel.textContent = "本机 Claude Code CLI";
+        dom.composerCostLabel.textContent = tr("本机 Claude Code CLI", "Local Claude Code CLI");
       } else if (settingsState.aiSettings.activeEngine === "acp-cli" && getAntigravitySettingsFrom(settingsState.aiSettings).enabled) {
-        dom.composerCostLabel.textContent = "本机 Antigravity CLI";
+        dom.composerCostLabel.textContent = tr("本机 Antigravity CLI", "Local Antigravity CLI");
       } else if (caps.imageAvailable && caps.speechAvailable) {
-        dom.composerCostLabel.textContent = "AI 生图 / 配音已就绪";
+        dom.composerCostLabel.textContent = tr("AI 生图 / 配音已就绪", "AI Image & Voice Ready");
       } else if (caps.imageAvailable) {
-        dom.composerCostLabel.textContent = "AI 生图已就绪";
+        dom.composerCostLabel.textContent = tr("AI 生图已就绪", "AI Image Ready");
       } else if (caps.speechAvailable) {
-        dom.composerCostLabel.textContent = "AI 配音已就绪";
+        dom.composerCostLabel.textContent = tr("AI 配音已就绪", "AI Voice Ready");
       } else {
         dom.composerCostLabel.textContent = "";
       }
@@ -343,7 +384,7 @@ export function createSettingsModal(context: SettingsModalContext) {
       const parts: string[] = [];
       if (totalTok > 0) parts.push(`${formatCompactTokens(totalTok)} tokens`);
       if (cost.totalUsd > 0) parts.push(`$${cost.totalUsd.toFixed(4)}`);
-      if (cost.imageGenerations > 0) parts.push(`生图 ${cost.imageGenerations}`);
+      if (cost.imageGenerations > 0) parts.push(tr(`生图 ${cost.imageGenerations}`, `${cost.imageGenerations} imgs`));
       dom.composerCostLabel.textContent = parts.join(" · ");
     }
   }
@@ -409,50 +450,50 @@ export function createSettingsModal(context: SettingsModalContext) {
   function updateSettingsNavBadges(): void {
     const codexInUse = settingsState.aiSettings.activeEngine === "codex-cli" && settingsState.aiSettings.codex.enabled;
     if (codexInUse) {
-      setNavBadge(dom.navBadgeCodex, "使用中", "active");
+      setNavBadge(dom.navBadgeCodex, tr("使用中", "Active"), "active");
     } else if (localState.codexStatus?.found && localState.codexStatus.compatible && localState.codexStatus.signedIn) {
-      setNavBadge(dom.navBadgeCodex, "已就绪", "ready");
+      setNavBadge(dom.navBadgeCodex, tr("已就绪", "Ready"), "ready");
     } else if (localState.codexStatus) {
-      setNavBadge(dom.navBadgeCodex, "待配置", "default");
+      setNavBadge(dom.navBadgeCodex, tr("待配置", "Setup"), "default");
     } else {
-      setNavBadge(dom.navBadgeCodex, "待检测", "default");
+      setNavBadge(dom.navBadgeCodex, tr("待检测", "Pending"), "default");
     }
 
     const claudeInUse = settingsState.aiSettings.activeEngine === "claude-code" && Boolean(settingsState.aiSettings.claudeCode?.enabled);
     if (claudeInUse) {
-      setNavBadge(dom.navBadgeClaude, "使用中", "active");
+      setNavBadge(dom.navBadgeClaude, tr("使用中", "Active"), "active");
     } else if (localState.claudeStatus?.found && localState.claudeStatus.compatible && localState.claudeStatus.signedIn) {
-      setNavBadge(dom.navBadgeClaude, "已就绪", "ready");
+      setNavBadge(dom.navBadgeClaude, tr("已就绪", "Ready"), "ready");
     } else if (localState.claudeStatus) {
-      setNavBadge(dom.navBadgeClaude, "待配置", "default");
+      setNavBadge(dom.navBadgeClaude, tr("待配置", "Setup"), "default");
     } else {
-      setNavBadge(dom.navBadgeClaude, "待检测", "default");
+      setNavBadge(dom.navBadgeClaude, tr("待检测", "Pending"), "default");
     }
 
     const antigravityInUse =
       settingsState.aiSettings.activeEngine === "acp-cli" && Boolean(getAntigravitySettingsFrom(settingsState.aiSettings).enabled);
     if (antigravityInUse) {
-      setNavBadge(dom.navBadgeAntigravity, "使用中", "active");
+      setNavBadge(dom.navBadgeAntigravity, tr("使用中", "Active"), "active");
     } else if (
       localState.antigravityStatus?.found &&
       localState.antigravityStatus.compatible &&
       localState.antigravityStatus.signedIn
     ) {
-      setNavBadge(dom.navBadgeAntigravity, "已就绪", "ready");
+      setNavBadge(dom.navBadgeAntigravity, tr("已就绪", "Ready"), "ready");
     } else if (localState.antigravityStatus) {
-      setNavBadge(dom.navBadgeAntigravity, "待配置", "default");
+      setNavBadge(dom.navBadgeAntigravity, tr("待配置", "Setup"), "default");
     } else {
-      setNavBadge(dom.navBadgeAntigravity, "待检测", "default");
+      setNavBadge(dom.navBadgeAntigravity, tr("待检测", "Pending"), "default");
     }
 
     const keyCount = localState.configuredProviders.length;
     const byokInUse = settingsState.aiSettings.activeEngine === "pi-byok" && isAiReady();
     if (byokInUse) {
-      setNavBadge(dom.navBadgeByok, "使用中", "active");
+      setNavBadge(dom.navBadgeByok, tr("使用中", "Active"), "active");
     } else if (keyCount > 0) {
-      setNavBadge(dom.navBadgeByok, `${keyCount} 个已存`, "ready");
+      setNavBadge(dom.navBadgeByok, tr(`${keyCount} 个已存`, `${keyCount} saved`), "ready");
     } else {
-      setNavBadge(dom.navBadgeByok, "未配置", "default");
+      setNavBadge(dom.navBadgeByok, tr("未配置", "Not configured"), "default");
     }
 
     if (codexInUse) {
@@ -466,28 +507,28 @@ export function createSettingsModal(context: SettingsModalContext) {
       const preset = localState.byokPresets.find((p) => p.id === settingsState.aiSettings.byok.presetId);
       setNavBadge(dom.navBadgeAgent, custom?.displayName ?? preset?.displayName ?? "BYOK", "active");
     } else {
-      setNavBadge(dom.navBadgeAgent, "未配置", "default");
+      setNavBadge(dom.navBadgeAgent, tr("未配置", "Not configured"), "default");
     }
 
     const caps = getEffectiveMediaCapabilities();
     const connectedCount = caps.providers.filter((p) => p.connected).length;
     setNavBadge(
       dom.navBadgeProviders,
-      `${connectedCount} 已连接`,
+      i18n.t("settings.badgeProvidersConnected", { count: connectedCount }),
       connectedCount > 1 ? "ready" : "default",
     );
 
     const gst = settingsState.godotStatus;
     if (!gst) {
-      setNavBadge(dom.navBadgeGodot, "按需检测", "default");
+      setNavBadge(dom.navBadgeGodot, tr("按需检测", "On-demand"), "default");
     } else if (gst.available) {
-      setNavBadge(dom.navBadgeGodot, "已就绪", "ready");
+      setNavBadge(dom.navBadgeGodot, tr("已就绪", "Ready"), "ready");
     } else if (gst.found && gst.problem === null) {
-      setNavBadge(dom.navBadgeGodot, "缺模板", "default");
+      setNavBadge(dom.navBadgeGodot, tr("缺模板", "Missing tpl"), "default");
     } else {
-      setNavBadge(dom.navBadgeGodot, "未安装", "default");
+      setNavBadge(dom.navBadgeGodot, tr("未安装", "Not installed"), "default");
     }
-    setNavBadge(dom.navBadgeMcp, "13 工具", "ready");
+    setNavBadge(dom.navBadgeMcp, tr("13 工具", "13 tools"), "ready");
     const appVer = `v${shellState.desktopInfo?.appVersion ?? "0.1.0"}`;
     setNavBadge(dom.navBadgeDiagnostics, appVer, "default");
     dom.appUpdateVersionBadge.textContent = appVer;
@@ -591,11 +632,11 @@ export function createSettingsModal(context: SettingsModalContext) {
     const ctxHintEl = document.getElementById("settings-context-hint");
     if (ctxHintEl) {
       const contextualText = opts?.providerFilter === "image"
-        ? "连接支持图片生成的服务商，再为素材槽生成候选贴图。"
+        ? tr("连接支持图片生成的服务商，再为素材槽生成候选贴图。", "Connect an image provider to generate candidate textures for asset slots.")
         : opts?.providerFilter === "model3d"
-          ? "连接支持 3D 生成的服务商（如 Voxa3D / Tripo / Meshy），一键生成 PBR 3D 模型。"
+          ? tr("连接支持 3D 生成的服务商（如 Voxa3D / Tripo / Meshy），一键生成 PBR 3D 模型。", "Connect a 3D provider (Voxa3D / Tripo / Meshy) to generate PBR 3D models in one click.")
           : opts?.providerFilter === "audio"
-            ? "连接支持语音与音频生成的服务商，生成和试听配音、音效与配乐。"
+            ? tr("连接支持语音与音频生成的服务商，生成和试听配音、音效与配乐。", "Connect an audio/voice provider to generate and audition voiceovers, SFX, and BGM.")
             : "";
       ctxHintEl.textContent = contextualText;
       ctxHintEl.classList.toggle("hidden", !contextualText);
@@ -760,9 +801,9 @@ export function createSettingsModal(context: SettingsModalContext) {
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
           localState.agentAutosaveStatus = "error";
-          localState.agentAutosaveError = "保存失败，请重试";
+          localState.agentAutosaveError = i18n.t("settings.saveError");
           autosave.updateAutosaveStatusFooter();
-          shell.showToast(`保存 Godot 路径失败：${msg}`);
+          shell.showToast(tr(`保存 Godot 路径失败：${msg}`, `Failed to save Godot path: ${msg}`));
           return;
         }
       }
@@ -775,9 +816,9 @@ export function createSettingsModal(context: SettingsModalContext) {
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
           localState.agentAutosaveStatus = "error";
-          localState.agentAutosaveError = "保存失败，请重试";
+          localState.agentAutosaveError = i18n.t("settings.saveError");
           autosave.updateAutosaveStatusFooter();
-          shell.showToast(`保存 Key 失败：${msg}`);
+          shell.showToast(tr(`保存 Key 失败：${msg}`, `Failed to save key: ${msg}`));
           return;
         }
       }
@@ -855,16 +896,16 @@ export function createSettingsModal(context: SettingsModalContext) {
         dom.inpGodotPath.value = picked.path;
         const st = await studioAndGodot.saveGodotPath(picked.path);
         if (!st) return;
-        shell.showToast(st.found ? `已关联 Godot ${st.version ?? ""}` : "已保存路径，但未检测到有效 Godot 4");
+        shell.showToast(st.found ? tr(`已关联 Godot ${st.version ?? ""}`, `Linked Godot ${st.version ?? ""}`) : tr("已保存路径，但未检测到有效 Godot 4", "Path saved, but no valid Godot 4 detected"));
       }
     });
     dom.btnGodotSavePath.addEventListener("click", async () => {
       try {
         const st = await studioAndGodot.saveGodotPath(dom.inpGodotPath.value.trim());
         if (!st) return;
-        shell.showToast(st.found ? `已应用 Godot ${st.version ?? ""}` : "已更新路径配置");
+        shell.showToast(st.found ? tr(`已应用 Godot ${st.version ?? ""}`, `Applied Godot ${st.version ?? ""}`) : tr("已更新路径配置", "Updated path setting"));
       } catch (err) {
-        shell.showToast(`保存 Godot 路径失败：${err instanceof Error ? err.message : String(err)}`);
+        shell.showToast(tr(`保存 Godot 路径失败：${err instanceof Error ? err.message : String(err)}`, `Failed to save Godot path: ${err instanceof Error ? err.message : String(err)}`));
       }
     });
     dom.btnGodotInstallTpl.addEventListener("click", () => void studioAndGodot.handleStartGodotTemplateInstall());
@@ -924,7 +965,7 @@ export function createSettingsModal(context: SettingsModalContext) {
       try {
         const saved = await byokForm.persistPendingByokSecretIfPresent(providerId);
         if (saved) {
-          dom.byokTestStatus.textContent = "已保存 Key（待测试）";
+          dom.byokTestStatus.textContent = tr("已保存 Key（待测试）", "Key saved (untested)");
           byokForm.syncByokFeedbackVisibility();
           if (!isAiReady()) {
             await autosave.persistAgentSettingsNow({ overrideActiveEngine: "pi-byok", promoteSelectedByok: true, refreshCaps: true });
@@ -932,14 +973,14 @@ export function createSettingsModal(context: SettingsModalContext) {
             agentsPanel.renderAgentOverviewList();
             agentsPanel.syncAgentDetailHeader();
           }
-          shell.showToast(`已加密保存 ${preset?.displayName ?? providerId} API Key，正在拉取可用模型…`);
+          shell.showToast(tr(`已加密保存 ${preset?.displayName ?? providerId} API Key，正在拉取可用模型…`, `Saved encrypted ${preset?.displayName ?? providerId} API key; fetching models…`));
         }
         const res = await byokForm.loadByokModelsForPreset(presetId, { forceRefresh: true });
         if (res && res.source === "live") {
-          shell.showToast(`已在线拉取 ${res.models.length} 个可用模型`);
+          shell.showToast(tr(`已在线拉取 ${res.models.length} 个可用模型`, `Fetched ${res.models.length} live models`));
         }
       } catch (err) {
-        shell.showToast(`保存 Key 失败：${err instanceof Error ? err.message : String(err)}`);
+        shell.showToast(tr(`保存 Key 失败：${err instanceof Error ? err.message : String(err)}`, `Failed to save key: ${err instanceof Error ? err.message : String(err)}`));
       }
     });
     dom.btnByokRefreshModels.addEventListener("click", async () => {
@@ -950,12 +991,12 @@ export function createSettingsModal(context: SettingsModalContext) {
         await byokForm.persistPendingByokSecretIfPresent(providerId);
         const res = await byokForm.loadByokModelsForPreset(presetId, { forceRefresh: true });
         if (res?.source === "live") {
-          shell.showToast(`已同步 ${res.models.length} 个在线模型`);
+          shell.showToast(tr(`已同步 ${res.models.length} 个在线模型`, `Synced ${res.models.length} live models`));
         } else if (res?.warning) {
           shell.showToast(res.warning, 3600);
         }
       } catch (err) {
-        shell.showToast(`刷新模型列表失败：${err instanceof Error ? err.message : String(err)}`);
+        shell.showToast(tr(`刷新模型列表失败：${err instanceof Error ? err.message : String(err)}`, `Failed to refresh model list: ${err instanceof Error ? err.message : String(err)}`));
       }
     });
     dom.btnByokDeleteKey.addEventListener("click", async () => {
@@ -971,9 +1012,9 @@ export function createSettingsModal(context: SettingsModalContext) {
         updateAiFooterChrome();
         agentsPanel.renderAgentOverviewList();
         agentsPanel.syncAgentDetailHeader();
-        shell.showToast(`已清除 ${providerId} API Key`);
+        shell.showToast(tr(`已清除 ${providerId} API Key`, `Cleared ${providerId} API key`));
       } catch (err) {
-        shell.showToast(`清除 Key 失败：${err instanceof Error ? err.message : String(err)}`);
+        shell.showToast(tr(`清除 Key 失败：${err instanceof Error ? err.message : String(err)}`, `Failed to clear key: ${err instanceof Error ? err.message : String(err)}`));
       }
     });
     dom.btnByokTest.addEventListener("click", async () => {
@@ -981,7 +1022,7 @@ export function createSettingsModal(context: SettingsModalContext) {
       const preset = localState.byokPresets.find((p) => p.id === presetId);
       const providerId = preset?.providerId ?? presetId;
       const isCustom = presetId === "custom-openai";
-      dom.byokTestStatus.textContent = "正在保存 Key 并测试连接…";
+      dom.byokTestStatus.textContent = tr("正在保存 Key 并测试连接…", "Saving key and testing connection…");
       byokForm.syncByokFeedbackVisibility();
       try {
         const savedKey = await byokForm.persistPendingByokSecretIfPresent(providerId);
@@ -1000,11 +1041,11 @@ export function createSettingsModal(context: SettingsModalContext) {
               : {}),
         });
         dom.byokTestStatus.textContent = res.ok
-          ? `连接成功（${res.latencyMs}ms）`
-          : `连接失败：${res.errorMessage ?? "请检查 API Key 或网络"}`;
+          ? tr(`连接成功（${res.latencyMs}ms）`, `Connected (${res.latencyMs}ms)`)
+          : tr(`连接失败：${res.errorMessage ?? "请检查 API Key 或网络"}`, `Connection failed: ${res.errorMessage ?? "Check API key or network"}`);
         byokForm.syncByokFeedbackVisibility();
       } catch (err) {
-        dom.byokTestStatus.textContent = `测试异常：${err instanceof Error ? err.message : String(err)}`;
+        dom.byokTestStatus.textContent = tr(`测试异常：${err instanceof Error ? err.message : String(err)}`, `Test error: ${err instanceof Error ? err.message : String(err)}`);
         byokForm.syncByokFeedbackVisibility();
       }
     });
@@ -1015,7 +1056,7 @@ export function createSettingsModal(context: SettingsModalContext) {
       autosave.triggerImmediateAgentAutosave({
         ...(enabled && !isAiReady() ? { overrideActiveEngine: "codex-cli" } : {}),
         refreshCaps: true,
-        toast: enabled ? "已启用本机 Codex CLI" : "已停用本机 Codex CLI",
+        toast: enabled ? tr("已启用本机 Codex CLI", "Enabled local Codex CLI") : tr("已停用本机 Codex CLI", "Disabled local Codex CLI"),
       });
     });
     dom.chkCodexImage.addEventListener("change", () => {
@@ -1043,7 +1084,7 @@ export function createSettingsModal(context: SettingsModalContext) {
       autosave.triggerImmediateAgentAutosave({
         ...(enabled && !isAiReady() ? { overrideActiveEngine: "claude-code" } : {}),
         refreshCaps: true,
-        toast: enabled ? "已启用本机 Claude Code CLI" : "已停用本机 Claude Code CLI",
+        toast: enabled ? tr("已启用本机 Claude Code CLI", "Enabled local Claude Code CLI") : tr("已停用本机 Claude Code CLI", "Disabled local Claude Code CLI"),
       });
     });
     dom.selClaudeModel.addEventListener("change", () => {
@@ -1068,7 +1109,7 @@ export function createSettingsModal(context: SettingsModalContext) {
       autosave.triggerImmediateAgentAutosave({
         ...(enabled && !isAiReady() ? { overrideActiveEngine: "acp-cli" } : {}),
         refreshCaps: true,
-        toast: enabled ? "已启用本机 Antigravity CLI" : "已停用本机 Antigravity CLI",
+        toast: enabled ? tr("已启用本机 Antigravity CLI", "Enabled local Antigravity CLI") : tr("已停用本机 Antigravity CLI", "Disabled local Antigravity CLI"),
       });
     });
     dom.selAntigravityModel.addEventListener("change", () => {
@@ -1093,7 +1134,7 @@ export function createSettingsModal(context: SettingsModalContext) {
     });
     dom.inpGlobalCustomInstructions.addEventListener("blur", () => void autosave.flushPendingAgentAutosave());
     dom.btnSaveGlobalInstructions.addEventListener("click", () => {
-      void autosave.persistAgentSettingsNow({ toast: "已保存全局创作指令" });
+      void autosave.persistAgentSettingsNow({ toast: tr("已保存全局创作指令", "Saved global creation instructions") });
     });
 
     // Unified exit: #btn-close-ai-modal (×) and #btn-ai-save-apply (完成) share the exact same flush + close path
@@ -1101,13 +1142,13 @@ export function createSettingsModal(context: SettingsModalContext) {
       void flushAndCloseAiSettingsModal({ allowForceAfterError: true });
     });
     dom.btnCopyMcpClaude.addEventListener("click", () =>
-      void shell.copyTextWithToast(dom.mcpClaudePre.textContent ?? "", "Claude Code MCP 命令"),
+      void shell.copyTextWithToast(dom.mcpClaudePre.textContent ?? "", tr("Claude Code MCP 命令", "Claude Code MCP command")),
     );
     dom.btnCopyMcpCodex.addEventListener("click", () =>
-      void shell.copyTextWithToast(dom.mcpCodexPre.textContent ?? "", "Codex CLI MCP 命令"),
+      void shell.copyTextWithToast(dom.mcpCodexPre.textContent ?? "", tr("Codex CLI MCP 命令", "Codex CLI MCP command")),
     );
     dom.btnCopyMcpJson.addEventListener("click", () =>
-      void shell.copyTextWithToast(dom.mcpJsonPre.textContent ?? "", "mcp.json 配置"),
+      void shell.copyTextWithToast(dom.mcpJsonPre.textContent ?? "", tr("mcp.json 配置", "mcp.json config")),
     );
     dom.btnExportDiagnosticsZip.addEventListener("click", () => void studioAndGodot.handleExportDiagnosticsZip());
     dom.selStudioLocale.addEventListener("change", async () => {

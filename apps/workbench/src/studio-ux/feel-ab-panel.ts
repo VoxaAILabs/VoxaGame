@@ -5,19 +5,22 @@ import type {
   PressMakeDesktopBridge,
   StudioProjectSnapshot,
 } from "../types.js";
+import { getActiveWorkbenchLocale, tr } from "../i18n/runtime-locale.js";
+import { localizeTuningSpecLabel } from "../tuning.js";
 
 export interface FeelBookmarkOption {
   readonly id: string;
   readonly label: string;
+  readonly labelEn: string;
   readonly pack: "action-driving" | "tactile-object-studio" | "rule-puzzle-mechanics";
 }
 
 export const FEEL_BOOKMARK_OPTIONS: readonly FeelBookmarkOption[] = [
-  { id: "bm-core-action", label: "核心动作主片段", pack: "action-driving" },
-  { id: "bm-corner-drift", label: "弯道漂移与镜头阻尼", pack: "action-driving" },
-  { id: "bm-brake-recovery", label: "高速制动与回正", pack: "action-driving" },
-  { id: "bm-orbit-settle", label: "展台拖拽阻尼收敛", pack: "tactile-object-studio" },
-  { id: "bm-mechanism-recover", label: "机关啮合与卡死恢复", pack: "rule-puzzle-mechanics" },
+  { id: "bm-core-action", label: "核心动作主片段", labelEn: "Core Action Loop", pack: "action-driving" },
+  { id: "bm-corner-drift", label: "弯道漂移与镜头阻尼", labelEn: "Corner Drift & Camera Damping", pack: "action-driving" },
+  { id: "bm-brake-recovery", label: "高速制动与回正", labelEn: "High-Speed Braking & Recovery", pack: "action-driving" },
+  { id: "bm-orbit-settle", label: "展台拖拽阻尼收敛", labelEn: "Turntable Drag Settle", pack: "tactile-object-studio" },
+  { id: "bm-mechanism-recover", label: "机关啮合与卡死恢复", labelEn: "Mechanism Jam & Recovery", pack: "rule-puzzle-mechanics" },
 ];
 
 export interface FeelABPanelOptions {
@@ -104,13 +107,13 @@ export class FeelABPanel {
     const valA = this.getCurrentValue(spec);
     const valB = this.variantBValue;
     if (valB === null || !isOnTuningStepGrid(valB, spec.min, spec.max, spec.step)) {
-      this.errorText = "请按参数步长输入有效的 B 组值。";
+      this.errorText = tr("请按参数步长输入有效的 B 组值。", "Enter a valid Variant B value aligned to the parameter step.");
       this.render();
       return null;
     }
 
     if (typeof this.opts.desktop.runFeelABReplay !== "function") {
-      this.errorText = "当前运行环境暂未接入无墙钟手感重放通道";
+      this.errorText = tr("当前运行环境暂未接入无墙钟手感重放通道", "Deterministic feel replay is unavailable in this environment");
       this.render();
       return null;
     }
@@ -188,20 +191,20 @@ export class FeelABPanel {
       applyPolicy: "live",
       projectSessionEpoch: basis.epoch,
       expectedDocumentRevision: basis.revision,
-      label: "采用手感 A/B 对比参数",
+      label: tr("采用手感 A/B 对比参数", "Adopt Feel A/B Variant B"),
     });
     if (generation !== this.generation ||
         this.opts.getProjectSnapshot()?.projectSessionId !== basis.sessionId) return false;
     this.busy = false;
     if (!outcome.ok) {
-      this.errorText = outcome.reason ?? "采用参数被拒绝";
+      this.errorText = outcome.reason ?? tr("采用参数被拒绝", "Parameter adoption rejected");
       this.render();
       return false;
     }
     this.lastResult = null;
     this.comparisonBasis = null;
     this.opts.onAdopted?.(spec.key, basis.b);
-    this.opts.showToast?.("已采用 B 组参数（⌘Z 可撤销）", 2400);
+    this.opts.showToast?.(tr("已采用 B 组参数（⌘Z 可撤销）", "Adopted Variant B (⌘Z to undo)"), 2400);
     this.render();
     return true;
   }
@@ -230,15 +233,18 @@ export class FeelABPanel {
     const head = document.createElement("div");
     head.className = "pm-ux-card-head";
     const title = document.createElement("h4");
-    title.textContent = "固定书签手感 A/B 对比";
+    title.textContent = tr("固定书签手感 A/B 对比", "Fixed-Bookmark Feel A/B Compare");
     const badge = document.createElement("span");
     badge.className = "pm-studio-pill";
-    badge.textContent = "无墙钟确定性重放";
+    badge.textContent = tr("无墙钟确定性重放", "Deterministic Replay");
     head.append(title, badge);
 
     const sub = document.createElement("p");
     sub.className = "pm-studio-muted";
-    sub.textContent = "能力基准场景以相同书签和输入对照 A/B。指标来自固定步长回放，采用后可在当前作品试玩。";
+    sub.textContent = tr(
+      "能力基准场景以相同书签和输入对照 A/B。指标来自固定步长回放，采用后可在当前作品试玩。",
+      "Compares A vs B on the same bookmark and deterministic inputs. Metrics come from fixed-step replay; adopt to test live.",
+    );
 
     const controls = document.createElement("div");
     controls.className = "pm-feel-ab-controls";
@@ -247,7 +253,7 @@ export class FeelABPanel {
     const bmLabel = document.createElement("label");
     bmLabel.className = "pm-ux-field";
     const bmSpan = document.createElement("span");
-    bmSpan.textContent = "固定书签";
+    bmSpan.textContent = tr("固定书签", "Bookmark");
     const bmSelect = document.createElement("select");
     bmSelect.className = "text-field pm-ux-select";
     bmSelect.dataset.feelControl = "bookmark";
@@ -255,7 +261,7 @@ export class FeelABPanel {
     for (const bm of FEEL_BOOKMARK_OPTIONS) {
       const opt = document.createElement("option");
       opt.value = bm.id;
-      opt.textContent = bm.label;
+      opt.textContent = tr(bm.label, bm.labelEn);
       if (bm.id === this.selectedBookmarkId) opt.selected = true;
       bmSelect.appendChild(opt);
     }
@@ -271,7 +277,7 @@ export class FeelABPanel {
     const paramLabel = document.createElement("label");
     paramLabel.className = "pm-ux-field";
     const paramSpan = document.createElement("span");
-    paramSpan.textContent = "声明手感参数";
+    paramSpan.textContent = tr("声明手感参数", "Feel Parameter");
     const paramSelect = document.createElement("select");
     paramSelect.className = "text-field pm-ux-select";
     paramSelect.dataset.feelControl = "param";
@@ -279,7 +285,7 @@ export class FeelABPanel {
     for (const item of specs) {
       const opt = document.createElement("option");
       opt.value = item.key;
-      opt.textContent = `${item.label} (${item.key})`;
+      opt.textContent = `${localizeTuningSpecLabel(item, getActiveWorkbenchLocale())} (${item.key})`;
       if (item.key === spec.key) opt.selected = true;
       paramSelect.appendChild(opt);
     }
@@ -302,7 +308,7 @@ export class FeelABPanel {
     boxA.className = "pm-feel-variant-box";
     const labelA = document.createElement("span");
     labelA.className = "pm-feel-variant-tag";
-    labelA.textContent = "A 组 · 当前值";
+    labelA.textContent = tr("A 组 · 当前值", "Variant A · Current");
     const valueAEl = document.createElement("strong");
     valueAEl.dataset.feelVariantA = spec.key;
     valueAEl.textContent = `${valA}${spec.unit ? ` ${spec.unit}` : ""}`;
@@ -312,7 +318,7 @@ export class FeelABPanel {
     boxB.className = "pm-feel-variant-box is-b";
     const labelB = document.createElement("span");
     labelB.className = "pm-feel-variant-tag";
-    labelB.textContent = "B 组 · 对比值";
+    labelB.textContent = tr("B 组 · 对比值", "Variant B · Compare");
     const inputB = document.createElement("input");
     inputB.type = "number";
     inputB.className = "text-field pm-feel-b-input";
@@ -342,7 +348,7 @@ export class FeelABPanel {
     runBtn.className = "primary-btn";
     runBtn.dataset.feelAction = "run";
     runBtn.disabled = this.busy || !this.opts.creatorSession.canEditLive();
-    runBtn.textContent = this.busy ? "重放对比中…" : "无墙钟重放对比";
+    runBtn.textContent = this.busy ? tr("重放对比中…", "Replaying…") : tr("无墙钟重放对比", "Run Replay Compare");
     runBtn.addEventListener("click", () => {
       void this.runComparison();
     });
@@ -352,7 +358,7 @@ export class FeelABPanel {
     adoptBtn.className = "outline-btn";
     adoptBtn.dataset.feelAction = "adopt";
     adoptBtn.disabled = this.busy || !this.currentComparison();
-    adoptBtn.textContent = "采用 B 组参数（⌘Z 可撤销）";
+    adoptBtn.textContent = tr("采用 B 组参数（⌘Z 可撤销）", "Adopt Variant B (⌘Z to undo)");
     adoptBtn.addEventListener("click", () => {
       void this.adoptVariantB();
     });
@@ -382,7 +388,7 @@ export class FeelABPanel {
       table.className = "pm-feel-metrics-table";
       const thead = document.createElement("thead");
       const hRow = document.createElement("tr");
-      for (const h of ["手感指标", "A 组", "B 组", "变化 Δ"]) {
+      for (const h of [tr("手感指标", "Metric"), tr("A 组", "Variant A"), tr("B 组", "Variant B"), tr("变化 Δ", "Delta Δ")]) {
         const th = document.createElement("th");
         th.textContent = h;
         hRow.appendChild(th);

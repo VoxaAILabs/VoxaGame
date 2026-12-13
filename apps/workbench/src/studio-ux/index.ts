@@ -1,4 +1,5 @@
 import type { WorkbenchLocale } from "../i18n.js";
+import { tr } from "../i18n/runtime-locale.js";
 import type { ProjectedStageObject, PressMakeDesktopBridge, StudioProjectSnapshot } from "../types.js";
 import type { CreatorSessionClient } from "../session/creator-session-client.js";
 import type { StageObjectInspectorPanel } from "../session/object-inspector.js";
@@ -110,7 +111,10 @@ export function createStudioUxCoordinator(
       };
       opts.objectInspector.render(projected);
       opts.showToast?.(
-        `已定位反馈对象 ${projected.label}（场景 ${ctx.sceneId} · 书签 ${ctx.bookmarkId}）`,
+        tr(
+          `已定位反馈对象 ${projected.label}（场景 ${ctx.sceneId} · 书签 ${ctx.bookmarkId}）`,
+          `Located feedback object ${projected.label} (scene ${ctx.sceneId} · bookmark ${ctx.bookmarkId})`,
+        ),
         2800,
       );
       return;
@@ -118,7 +122,10 @@ export function createStudioUxCoordinator(
 
     opts.setActiveTab("tuning");
     opts.showToast?.(
-      `反馈场景 ${ctx.sceneId} · 书签 ${ctx.bookmarkId} · 已打开调参`,
+      tr(
+        `反馈场景 ${ctx.sceneId} · 书签 ${ctx.bookmarkId} · 已打开调参`,
+        `Feedback scene ${ctx.sceneId} · bookmark ${ctx.bookmarkId} · Opened Tuning`,
+      ),
       2600,
     );
   };
@@ -165,6 +172,8 @@ export function createStudioUxCoordinator(
     },
     refreshLocale() {
       artRecipeSwitcher.refreshLocale();
+      feelAbPanel.render();
+      shareFeedbackPanel.render();
     },
     syncEditAvailability() {
       const key = JSON.stringify([

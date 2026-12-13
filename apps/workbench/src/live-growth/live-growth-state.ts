@@ -1,3 +1,4 @@
+import { tr } from "../i18n/runtime-locale.js";
 import { formatBytes } from "../state.js";
 import type { PreviewSessionInfo, StudioProjectSnapshot } from "../types.js";
 import {
@@ -107,11 +108,11 @@ export function formatMilestoneStepCode(entry: Pick<GrowthMilestoneEntry, "sourc
 export function formatModel3dMetrics(summary: LiveGrowthModel3dSummary): string {
   const triLabel =
     summary.triangles >= 1000
-      ? `${(summary.triangles / 1000).toFixed(summary.triangles >= 10_000 ? 1 : 1)}k 面`
-      : `${summary.triangles} 面`;
-  const parts = [triLabel, `${summary.meshes} 网格`];
+      ? tr(`${(summary.triangles / 1000).toFixed(summary.triangles >= 10_000 ? 1 : 1)}k 面`, `${(summary.triangles / 1000).toFixed(1)}k tris`)
+      : tr(`${summary.triangles} 面`, `${summary.triangles} tris`);
+  const parts = [triLabel, tr(`${summary.meshes} 网格`, `${summary.meshes} meshes`)];
   if (summary.animations > 0) {
-    parts.push(`${summary.animations} 动画`);
+    parts.push(tr(`${summary.animations} 动画`, `${summary.animations} anims`));
   }
   if (summary.bytes > 0) {
     parts.push(formatBytes(summary.bytes));

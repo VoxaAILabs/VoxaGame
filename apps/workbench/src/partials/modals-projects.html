@@ -1,32 +1,50 @@
 <!-- Projects Management Hub Modal -->
 <div class="modal-backdrop" id="projects-hub-modal" aria-hidden="true">
-  <div class="modal-card modal-card-wide" role="dialog" aria-modal="true" aria-labelledby="hub-modal-title">
-    <div class="modal-head">
-      <div>
-        <h3 id="hub-modal-title">全部项目</h3>
-        <p class="modal-sub" id="hub-modal-sub">查看、切换、重命名或管理你的全部游戏项目</p>
+  <div class="modal-card modal-card-wide hub-modal-card" role="dialog" aria-modal="true" aria-labelledby="hub-modal-title">
+    <div class="modal-head hub-modal-head">
+      <div class="hub-head-copy">
+        <h3 id="hub-modal-title" data-i18n="hub.title">全部项目</h3>
+        <p class="modal-sub hub-modal-sub" id="hub-modal-sub" data-i18n="hub.subtitleDefault">查看、切换、重命名或管理你的全部游戏项目</p>
       </div>
-      <div style="display:flex;align-items:center;gap:8px;">
-        <button class="outline-btn" id="btn-hub-home" type="button">返回开始界面</button>
-        <button class="outline-btn" id="btn-hub-open-folder" type="button">打开本地文件夹…</button>
-        <button class="primary-btn" id="btn-hub-new-project" type="button">+ 新建项目</button>
-        <button class="icon-btn" id="btn-close-hub-modal" type="button" title="关闭">×</button>
+      <div class="hub-head-actions">
+        <button class="hub-ghost-btn" id="btn-hub-home" type="button" data-i18n="hub.backHome">返回首页</button>
+        <button class="hub-ghost-btn" id="btn-hub-open-folder" type="button" data-i18n="hub.openFolder">打开本地文件夹…</button>
+        <button class="primary-btn hub-primary-btn" id="btn-hub-new-project" type="button" data-i18n="hub.newProject">+ 新建项目</button>
+        <button class="icon-btn hub-close-btn" id="btn-close-hub-modal" type="button" title="关闭" aria-label="关闭" data-i18n-title="hub.close" data-i18n-aria-label="hub.close">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" aria-hidden="true">
+            <path d="M4 4l8 8M12 4l-8 8" />
+          </svg>
+        </button>
       </div>
     </div>
 
     <div class="hub-toolbar">
-      <input id="hub-search-input" class="text-field hub-search" type="text" placeholder="搜索项目名称或路径…" />
-      <div class="hub-filter-pills" id="hub-filter-pills">
-        <button class="filter-pill active" data-engine-filter="all" type="button">全部</button>
+      <div class="hub-search-wrap">
+        <svg class="hub-search-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="11" cy="11" r="7" />
+          <path d="M20 20l-3.8-3.8" />
+        </svg>
+        <input id="hub-search-input" class="text-field hub-search" type="text" placeholder="搜索项目名称或路径…" aria-label="搜索项目名称或路径…" data-i18n-placeholder="hub.searchPlaceholder" data-i18n-aria-label="hub.searchPlaceholder" />
+      </div>
+      <div class="hub-filter-pills" id="hub-filter-pills" role="group">
+        <button class="filter-pill active" data-engine-filter="all" type="button" data-i18n="hub.filterAll">全部</button>
         <button class="filter-pill" data-engine-filter="phaser-2d" type="button">Phaser 2D</button>
         <button class="filter-pill" data-engine-filter="three-3d" type="button">Three.js 3D</button>
         <button class="filter-pill" data-engine-filter="godot-4" type="button">Godot 4</button>
       </div>
-      <select id="hub-sort-select" class="text-field hub-sort">
-        <option value="updated">最近更新</option>
-        <option value="name">名称 A-Z</option>
-        <option value="size">磁盘占用</option>
-      </select>
+      <div class="hub-toolbar-right">
+        <select id="hub-sort-select" class="text-field hub-sort" aria-label="排序方式" data-i18n-aria-label="hub.sortAria">
+          <option value="updated" data-i18n="hub.sortUpdated">最近更新</option>
+          <option value="name" data-i18n="hub.sortName">名称 A–Z</option>
+          <option value="size" data-i18n="hub.sortSize">磁盘占用</option>
+        </select>
+        <button class="hub-refresh-btn" id="btn-hub-refresh" type="button" title="刷新项目列表" aria-label="刷新项目列表" data-i18n-title="hub.refreshTitle" data-i18n-aria-label="hub.refreshTitle">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M13 8a5 5 0 1 1-1.4-3.5" />
+            <path d="M13 3.2v2.9h-2.9" />
+          </svg>
+        </button>
+      </div>
     </div>
 
     <div class="modal-body hub-body">
@@ -49,7 +67,7 @@
     <div class="modal-body" id="new-proj-modal-body">
       <label class="field-label">
         <span data-i18n="newProj.nameLabel">项目名称</span>
-        <input id="inp-new-proj-name" class="text-field" type="text" maxlength="80" placeholder="例如：My 2D Game" />
+        <input id="inp-new-proj-name" class="text-field" type="text" maxlength="80" placeholder="例如：My 2D Game" data-i18n-placeholder="newProj.namePlaceholder" data-i18n-params='{"name":"My 2D Game"}' />
       </label>
 
       <div class="field-label">

@@ -10,6 +10,7 @@ import {
 } from "./creator-craft/index.js";
 import { getSelectedObjectAssetSlot, getSelectedObjectTuningKeys } from "./creator-flow.js";
 import { el } from "./dom.js";
+import { tr } from "./i18n/runtime-locale.js";
 import { createSlotAdoptionController } from "./slot-adoption/index.js";
 import { SingleStageController } from "./stage-controller.js";
 import { StageClipRecorder, type StageClip, type StageClipFrameSessionAdapter } from "./stage-recorder.js";
@@ -88,14 +89,14 @@ export function isLanSessionExpired(
 }
 
 export function formatLanExpiryLabel(expiresAt?: string, nowMs = Date.now()): string {
-  if (!expiresAt) return "30 分钟后自动关闭";
+  if (!expiresAt) return tr("30 分钟后自动关闭", "Auto-closes in 30 min");
   const expMs = Date.parse(expiresAt);
-  if (!Number.isFinite(expMs)) return "30 分钟后自动关闭";
+  if (!Number.isFinite(expMs)) return tr("30 分钟后自动关闭", "Auto-closes in 30 min");
   const remainingMs = expMs - nowMs;
-  if (remainingMs <= 0) return "链接已过期，请重新生成";
-  if (remainingMs < 60_000) return "不足 1 分钟后自动关闭";
+  if (remainingMs <= 0) return tr("链接已过期，请重新生成", "Link expired — generate again");
+  if (remainingMs < 60_000) return tr("不足 1 分钟后自动关闭", "Auto-closes in <1 min");
   const mins = Math.ceil(remainingMs / 60_000);
-  return `${mins} 分钟后自动关闭`;
+  return tr(`${mins} 分钟后自动关闭`, `Auto-closes in ${mins} min`);
 }
 
 export function isNoLanAddressError(err: unknown): boolean {
@@ -341,21 +342,21 @@ export function formatDeferredPreviewFailureMessage(
   const raw = err instanceof Error ? err.message : String(err);
   let detail = raw;
   if (/did not draw a ready frame/i.test(raw)) {
-    detail = "新画面首帧加载超时（可能资源较大或初始化卡住）";
+    detail = tr("新画面首帧加载超时（可能资源较大或初始化卡住）", "First frame timed out (large assets or stuck initialization)");
   } else if (/encountered a runtime error/i.test(raw)) {
     const extra = raw.replace(/^Candidate encountered a runtime error:?\s*/i, "").trim();
-    detail = extra ? `运行期报错：${extra}` : "新画面触发运行期报错";
+    detail = extra ? tr(`运行期报错：${extra}`, `Runtime error: ${extra}`) : tr("新画面触发运行期报错", "New preview triggered a runtime error");
   } else if (/iframe load timed out/i.test(raw)) {
-    detail = "预览页面加载超时";
+    detail = tr("预览页面加载超时", "Preview page timed out");
   } else if (/iframe failed to load/i.test(raw)) {
-    detail = "预览页面加载失败";
+    detail = tr("预览页面加载失败", "Preview page failed to load");
   } else if (/mount confirmation was rejected/i.test(raw)) {
-    detail = "预览已过期或被替换，请重新试用";
+    detail = tr("预览已过期或被替换，请重新试用", "Preview expired or was superseded — please try again");
   }
-  const prefix = isCandidate ? "候选预览切换失败" : "草稿预览失败";
+  const prefix = isCandidate ? tr("候选预览切换失败", "Candidate preview switch failed") : tr("草稿预览失败", "Draft preview failed");
   return restoredPrevious
-    ? `${prefix}：${detail}，已保留上一个可用预览`
-    : `${prefix}：${detail}`;
+    ? tr(`${prefix}：${detail}，已保留上一个可用预览`, `${prefix}: ${detail}. Kept previous working preview.`)
+    : tr(`${prefix}：${detail}`, `${prefix}: ${detail}`);
 }
 
 export interface StartDraftPreviewOptions {
@@ -497,7 +498,7 @@ export function createPreviewStage(context: PreviewStageContext) {
         return false;
       }
       clearSelectionUi();
-      shell.showToast("已附上选区。请在对话中描述想改的内容。", 3200);
+      shell.showToast(tr("已附上选区。请在对话中描述想改的内容。", "Selection attached. Describe what you'd like to change in chat."), 3200);
       return true;
     },
     showToast: (msg, durationMs) => shell.showToast(msg, durationMs),
@@ -699,7 +700,7 @@ export function createPreviewStage(context: PreviewStageContext) {
       if (!ownsAnnotation(fixedSessionId, gen)) return;
       if (!dataUrl) {
         closeStageAnnotator();
-        shell.showToast("未能截取当前舞台画面，请确保游戏正在试玩页运行", 3000);
+        shell.showToast(tr("未能截取当前舞台画面，请确保游戏正在试玩页运行", "Could not capture the stage frame. Make sure the game is running in the Play tab."), 3000);
         return;
       }
       await annotator.loadBaseImage(dataUrl, {
@@ -718,7 +719,7 @@ export function createPreviewStage(context: PreviewStageContext) {
     } catch (err) {
       if (!ownsAnnotation(fixedSessionId, gen)) return;
       closeStageAnnotator();
-      shell.showToast(`启动画圈标注失败：${err instanceof Error ? err.message : String(err)}`, 3200);
+      shell.showToast(tr(`启动画圈标注失败：${err instanceof Error ? err.message : String(err)}`, `Failed to start annotation: ${err instanceof Error ? err.message : String(err)}`), 3200);
     }
   }
 
@@ -738,16 +739,19 @@ export function createPreviewStage(context: PreviewStageContext) {
       closeStageAnnotator();
       if (autoSend) {
         if (!dom.composerInput.value.trim()) {
-          context.turns.setComposerPromptText("请根据我画圈标注的位置优化当前游戏画面与交互体验。", false);
+          context.turns.setComposerPromptText(
+            tr("请根据我画圈标注的位置优化当前游戏画面与交互体验。", "Please polish the game visuals and interactions at the annotated areas."),
+            false,
+          );
         }
         await context.turns.handleComposerSubmit();
       } else {
-        shell.showToast("已将画圈标注图附加到对话输入框", 2400);
+        shell.showToast(tr("已将画圈标注图附加到对话输入框", "Annotated screenshot attached to chat input"), 2400);
         dom.composerInput.focus();
       }
     } catch (err) {
       if (ownsAnnotation(session.projectSessionId, session.stageGeneration)) {
-        shell.showToast(`导出标注图失败：${err instanceof Error ? err.message : String(err)}`, 3400);
+        shell.showToast(tr(`导出标注图失败：${err instanceof Error ? err.message : String(err)}`, `Failed to export annotation: ${err instanceof Error ? err.message : String(err)}`), 3400);
       }
     }
   }
@@ -779,8 +783,8 @@ export function createPreviewStage(context: PreviewStageContext) {
 
   function renderSceneInspectorView(snapshot: SceneInspectSnapshot): void {
     const meta = [
-      `场景：${snapshot.sceneName || "--"}`,
-      `对象：${snapshot.entityCount}`,
+      tr(`场景：${snapshot.sceneName || "--"}`, `Scene: ${snapshot.sceneName || "--"}`),
+      tr(`对象：${snapshot.entityCount}`, `Objects: ${snapshot.entityCount}`),
       snapshot.fps !== undefined ? `${snapshot.fps.toFixed(1)} FPS` : null,
     ].filter(Boolean).join(" · ");
     if (dom.inspectorSceneMeta.textContent !== meta) dom.inspectorSceneMeta.textContent = meta;
@@ -825,8 +829,10 @@ export function createPreviewStage(context: PreviewStageContext) {
       if (focused?.isConnected && document.activeElement !== focused) focused.focus({ preventScroll: true });
     } else {
       const message = snapshot.error === "legacy_unavailable"
-        ? "当前运行的游戏未接入 VoxaGame 桥接协议，暂不支持实时场景对象树。"
-        : snapshot.nodes.length === 0 ? "当前场景暂无上报的可检视对象。" : "没有匹配筛选条件的对象。";
+        ? tr("当前运行的游戏未接入 VoxaGame 桥接协议，暂不支持实时场景对象树。", "This game does not implement the VoxaGame bridge protocol; live scene hierarchy is unavailable.")
+        : snapshot.nodes.length === 0
+          ? tr("当前场景暂无上报的可检视对象。", "No inspectable objects reported in the current scene.")
+          : tr("没有匹配筛选条件的对象。", "No objects match the current filter.");
       if (inspectorEmpty.textContent !== message) inspectorEmpty.textContent = message;
       if (!inspectorEmpty.isConnected) dom.inspectorNodeList.appendChild(inspectorEmpty);
     }
@@ -841,7 +847,10 @@ export function createPreviewStage(context: PreviewStageContext) {
     if (!selected) {
       const hint = document.createElement("div");
       hint.className = "console-empty";
-      hint.textContent = "点击左侧任意场景对象，查看实时坐标、可见性与属性并一键带入 AI 对话。";
+      hint.textContent = tr(
+        "点击左侧任意场景对象，查看实时坐标、可见性与属性并一键带入 AI 对话。",
+        "Click any scene object on the left to inspect live coordinates, visibility, and properties, or send it to AI chat.",
+      );
       dom.inspectorNodeDetail.appendChild(hint);
       return;
     }
@@ -857,17 +866,17 @@ export function createPreviewStage(context: PreviewStageContext) {
       dom.inspectorNodeDetail.appendChild(row);
     };
 
-    addKv("名称 / ID", `${selected.label} (${selected.objectId})`);
-    addKv("类型", selected.kind);
-    if (selected.parentId) addKv("父对象", selected.parentId);
-    addKv("可见性", selected.visible === null ? "未知" : selected.visible ? "可见" : "隐藏");
+    addKv(tr("名称 / ID", "Name / ID"), `${selected.label} (${selected.objectId})`);
+    addKv(tr("类型", "Type"), selected.kind);
+    if (selected.parentId) addKv(tr("父对象", "Parent"), selected.parentId);
+    addKv(tr("可见性", "Visibility"), selected.visible === null ? tr("未知", "Unknown") : selected.visible ? tr("可见", "Visible") : tr("隐藏", "Hidden"));
     if (selected.worldPos) {
       const { x, y, z } = selected.worldPos;
-      addKv("世界坐标", z !== undefined ? `(${x}, ${y}, ${z})` : `(${x}, ${y})`);
+      addKv(tr("世界坐标", "World Pos"), z !== undefined ? `(${x}, ${y}, ${z})` : `(${x}, ${y})`);
     }
     if (selected.screenBounds) {
       const b = selected.screenBounds;
-      addKv("屏幕区域", `${(b.x * 100).toFixed(1)}%, ${(b.y * 100).toFixed(1)}% · ${(b.w * 100).toFixed(1)}%×${(b.h * 100).toFixed(1)}%`);
+      addKv(tr("屏幕区域", "Screen Rect"), `${(b.x * 100).toFixed(1)}%, ${(b.y * 100).toFixed(1)}% · ${(b.w * 100).toFixed(1)}%×${(b.h * 100).toFixed(1)}%`);
     }
     for (const [key, value] of Object.entries(selected.props)) addKv(key, String(value));
   }
@@ -952,7 +961,10 @@ export function createPreviewStage(context: PreviewStageContext) {
     dom.clipTrimEnd.value = String(snap.range.endSec);
     dom.clipTrimStart.disabled = disabled;
     dom.clipTrimEnd.disabled = disabled;
-    dom.clipTrimRangeLabel.textContent = `${snap.range.startSec.toFixed(2)}s – ${snap.range.endSec.toFixed(2)}s（净长 ${snap.trimmedDurationSec.toFixed(2)}s）`;
+    dom.clipTrimRangeLabel.textContent = tr(
+      `${snap.range.startSec.toFixed(2)}s – ${snap.range.endSec.toFixed(2)}s（净长 ${snap.trimmedDurationSec.toFixed(2)}s）`,
+      `${snap.range.startSec.toFixed(2)}s – ${snap.range.endSec.toFixed(2)}s (${snap.trimmedDurationSec.toFixed(2)}s trimmed)`,
+    );
     dom.btnClipExportTrimmed.disabled = disabled;
     dom.btnClipExportTrailer.disabled = disabled;
   }
@@ -988,7 +1000,10 @@ export function createPreviewStage(context: PreviewStageContext) {
     dom.clipStudioVideo.src = clipVideoObjectUrl;
     dom.clipStudioVideo.classList.remove("hidden");
     dom.clipStudioEmptyHint.classList.add("hidden");
-    dom.clipStudioStatus.textContent = `已加载片段（${clip.durationSec.toFixed(2)}s，${Math.round(clip.blob.size / 1024)} KB）`;
+    dom.clipStudioStatus.textContent = tr(
+      `已加载片段（${clip.durationSec.toFixed(2)}s，${Math.round(clip.blob.size / 1024)} KB）`,
+      `Clip loaded (${clip.durationSec.toFixed(2)}s, ${Math.round(clip.blob.size / 1024)} KB)`,
+    );
   }
 
   function loadClipIntoStudio(clip: StageClip, projectSessionId: string): void {
@@ -1003,7 +1018,7 @@ export function createPreviewStage(context: PreviewStageContext) {
     dom.clipStudioModal.classList.add("open");
     dom.clipStudioModal.setAttribute("aria-hidden", "false");
     if (!dom.clipTitleInput.value.trim()) dom.clipTitleInput.value = snap.project.name;
-    if (!dom.clipEndInput.value.trim()) dom.clipEndInput.value = "使用 VoxaGame 创作 · 立即试玩";
+    if (!dom.clipEndInput.value.trim()) dom.clipEndInput.value = tr("使用 VoxaGame 创作 · 立即试玩", "Made with VoxaGame · Play Now");
 
     if (activeStudioClip?.projectSessionId === snap.projectSessionId) {
       showStudioClipPreview(activeStudioClip.clip);
@@ -1013,7 +1028,7 @@ export function createPreviewStage(context: PreviewStageContext) {
     } else {
       dom.clipStudioVideo.classList.add("hidden");
       dom.clipStudioEmptyHint.classList.remove("hidden");
-      dom.clipStudioStatus.textContent = "准备就绪（请先录制片段或导入本地 WebM）";
+      dom.clipStudioStatus.textContent = tr("准备就绪（请先录制片段或导入本地 WebM）", "Ready (record a clip or import a local WebM)");
       syncClipControls(ensureClipTrimmer().getSnapshot());
     }
   }
@@ -1055,12 +1070,12 @@ export function createPreviewStage(context: PreviewStageContext) {
     clipImportAbort = abort;
     cancelClipExport();
     const ownsImport = () => gen === clipImportGen && studioOwnsSession(sessionId);
-    dom.clipStudioStatus.textContent = "正在读取 WebM…";
+    dom.clipStudioStatus.textContent = tr("正在读取 WebM…", "Reading WebM…");
     try {
-      if (file.size > MAX_CLIP_IMPORT_BYTES) throw new Error("WebM 文件最大支持 40 MiB");
+      if (file.size > MAX_CLIP_IMPORT_BYTES) throw new Error(tr("WebM 文件最大支持 40 MiB", "WebM file size limit is 40 MiB"));
       const header = new Uint8Array(await file.slice(0, 64).arrayBuffer());
       if (!ownsImport()) return;
-      if (!verifyWebmEbmlHeader(header)) throw new Error("所选文件不是有效的 WebM 视频");
+      if (!verifyWebmEbmlHeader(header)) throw new Error(tr("所选文件不是有效的 WebM 视频", "Selected file is not a valid WebM video"));
 
       const { durationSec } = await probeClipMetadata(file, abort.signal);
       if (!ownsImport()) return;
@@ -1068,7 +1083,7 @@ export function createPreviewStage(context: PreviewStageContext) {
     } catch (err) {
       if (!ownsImport()) return;
       const message = err instanceof Error ? err.message : String(err);
-      dom.clipStudioStatus.textContent = `读取视频失败：${message}`;
+      dom.clipStudioStatus.textContent = tr(`读取视频失败：${message}`, `Failed to load video: ${message}`);
       shell.showToast(dom.clipStudioStatus.textContent, 3200);
     } finally {
       if (clipImportAbort === abort) {
@@ -1084,7 +1099,7 @@ export function createPreviewStage(context: PreviewStageContext) {
     const trimmer = ensureClipTrimmer();
     if (!trimmer.getSnapshot().loaded) return;
     if (typeof desktop.pickExportClipPath !== "function" || typeof desktop.saveStageClip !== "function") {
-      shell.showToast("当前桌面桥接暂不支持保存剪辑视频", 3000);
+      shell.showToast(tr("当前桌面桥接暂不支持保存剪辑视频", "Saving trimmed clips is not supported by this desktop bridge"), 3000);
       return;
     }
 
@@ -1096,7 +1111,7 @@ export function createPreviewStage(context: PreviewStageContext) {
     const ownsExport = () => exportSeq === clipExportSeq && studioOwnsSession(fixedSessionId);
     localState.clipExportBusy = true;
     syncClipControls(trimmer.getSnapshot());
-    dom.clipStudioStatus.textContent = withCards ? "正在离线合成预告片…" : "正在导出裁剪片段…";
+    dom.clipStudioStatus.textContent = withCards ? tr("正在离线合成预告片…", "Composing trailer offline…") : tr("正在导出裁剪片段…", "Exporting trimmed clip…");
 
     try {
       const titleText = dom.clipTitleInput.value.trim();
@@ -1107,7 +1122,10 @@ export function createPreviewStage(context: PreviewStageContext) {
         ...(withCards && endText ? { endCard: { title: endText, durationSec: 1.8 } } : {}),
         onProgress: (p) => {
           if (ownsExport()) {
-            dom.clipStudioStatus.textContent = `合成进度 ${Math.round(p.progress01 * 100)}%（${p.phase}）`;
+            dom.clipStudioStatus.textContent = tr(
+              `合成进度 ${Math.round(p.progress01 * 100)}%（${p.phase}）`,
+              `Composing ${Math.round(p.progress01 * 100)}% (${p.phase})`,
+            );
           }
         },
       });
@@ -1116,7 +1134,7 @@ export function createPreviewStage(context: PreviewStageContext) {
       const picked = await desktop.pickExportClipPath(`${slug}-${withCards ? "trailer" : "trimmed"}.webm`);
       if (!ownsExport()) return;
       if (picked.canceled) {
-        dom.clipStudioStatus.textContent = "已取消保存";
+        dom.clipStudioStatus.textContent = tr("已取消保存", "Save cancelled");
         return;
       }
       const saved = await desktop.saveStageClip({
@@ -1126,13 +1144,22 @@ export function createPreviewStage(context: PreviewStageContext) {
         bytesBase64: encodeUint8ArrayToBase64(composed.bytes),
       });
       if (!ownsExport()) return;
-      dom.clipStudioStatus.textContent = `导出成功（${composed.durationSec.toFixed(2)}s，${Math.round(saved.bytes / 1024)} KB）`;
-      shell.showToast(`已导出${withCards ? "宣传预告片" : "裁剪片段"}（${Math.round(saved.bytes / 1024)} KB）`, 3600);
+      dom.clipStudioStatus.textContent = tr(
+        `导出成功（${composed.durationSec.toFixed(2)}s，${Math.round(saved.bytes / 1024)} KB）`,
+        `Exported (${composed.durationSec.toFixed(2)}s, ${Math.round(saved.bytes / 1024)} KB)`,
+      );
+      shell.showToast(
+        tr(
+          `已导出${withCards ? "宣传预告片" : "裁剪片段"}（${Math.round(saved.bytes / 1024)} KB）`,
+          `Exported ${withCards ? "trailer" : "trimmed clip"} (${Math.round(saved.bytes / 1024)} KB)`,
+        ),
+        3600,
+      );
     } catch (err) {
       if (ownsExport() && (err as Error)?.name !== "AbortError") {
         const msg = err instanceof Error ? err.message : String(err);
-        dom.clipStudioStatus.textContent = `导出失败：${msg}`;
-        shell.showToast(`视频导出失败：${msg}`, 3600);
+        dom.clipStudioStatus.textContent = tr(`导出失败：${msg}`, `Export failed: ${msg}`);
+        shell.showToast(tr(`视频导出失败：${msg}`, `Video export failed: ${msg}`), 3600);
       }
     } finally {
       if (exportSeq === clipExportSeq) {
@@ -1279,8 +1306,12 @@ export function createPreviewStage(context: PreviewStageContext) {
     dom.btnRecordClip.classList.toggle("is-recording", recordingActive);
     dom.btnRecordClip.classList.toggle("fullscreen-record", Boolean(stageRecording && stageState.stageFullscreen));
     dom.btnRecordClip.textContent = recordingActive
-      ? `停止录制 · ${formatRecordingTimer(localState.stageRecordingSec)}`
-      : stageRecording?.finalizing ? "正在保存录屏…" : stageRecording ? "正在启动录屏…" : "录制";
+      ? tr(`停止录制 · ${formatRecordingTimer(localState.stageRecordingSec)}`, `Stop · ${formatRecordingTimer(localState.stageRecordingSec)}`)
+      : stageRecording?.finalizing
+        ? tr("正在保存录屏…", "Saving clip…")
+        : stageRecording
+          ? tr("正在启动录屏…", "Starting recording…")
+          : tr("录制", "Record");
     syncStageFloatingHud();
   }
 
@@ -1311,7 +1342,7 @@ export function createPreviewStage(context: PreviewStageContext) {
       const run = deferred.resumeDraft ? deferred.resumeDraft() : mountPreviewRequest(deferred);
       void run.catch((err) => {
         if (isCurrentMount(deferred) && !/superseded/i.test(String(err))) {
-          shell.showToast(`预览启动失败：${err instanceof Error ? err.message : String(err)}`, 3600);
+          shell.showToast(tr(`预览启动失败：${err instanceof Error ? err.message : String(err)}`, `Preview failed to start: ${err instanceof Error ? err.message : String(err)}`), 3600);
         }
       });
     });
@@ -1368,11 +1399,13 @@ export function createPreviewStage(context: PreviewStageContext) {
     dom.btnAspectToggle.classList.toggle("active", portrait);
     const aspectLabel = dom.btnAspectToggle.querySelector(".stage-hud-btn-label");
     if (aspectLabel) {
-      aspectLabel.textContent = portrait ? "桌面视角" : "手机视角";
+      aspectLabel.textContent = portrait ? tr("桌面视角", "Desktop") : tr("手机视角", "Mobile");
     }
     const hudHint = document.getElementById("stage-hud-hint");
     if (hudHint) {
-      hudHint.textContent = portrait ? "滑动 / 点击画面试玩" : "WASD / 方向键移动 · 点击画面试玩";
+      hudHint.textContent = portrait
+        ? tr("滑动 / 点击画面试玩", "Swipe or tap canvas to play")
+        : tr("WASD / 方向键移动 · 点击画面试玩", "WASD / Arrow keys to move · Click canvas to play");
     }
     dom.diagStagePresetSelect.value = preset;
   }
@@ -1396,8 +1429,11 @@ export function createPreviewStage(context: PreviewStageContext) {
     dom.stageMoreErrBadge.classList.toggle("hidden", errCount === 0);
     dom.stageMoreWarnBadge.textContent = String(warnCount);
     dom.stageMoreWarnBadge.classList.toggle("hidden", warnCount === 0);
-    const counts = [errCount ? `${errCount} 条运行错误` : "", warnCount ? `${warnCount} 条警告` : ""].filter(Boolean);
-    dom.btnStageMore.setAttribute("aria-label", ["更多舞台工具", ...counts].join("，"));
+    const counts = [
+      errCount ? tr(`${errCount} 条运行错误`, `${errCount} runtime error${errCount === 1 ? "" : "s"}`) : "",
+      warnCount ? tr(`${warnCount} 条警告`, `${warnCount} warning${warnCount === 1 ? "" : "s"}`) : "",
+    ].filter(Boolean);
+    dom.btnStageMore.setAttribute("aria-label", [tr("更多舞台工具", "More stage tools"), ...counts].join(tr("，", ", ")));
     dom.stageConsoleDrawer.classList.toggle("hidden", !localState.consoleOpen);
 
     for (const pill of dom.consoleFilterPills.querySelectorAll<HTMLButtonElement>("[data-console-filter]")) {
@@ -1425,7 +1461,9 @@ export function createPreviewStage(context: PreviewStageContext) {
       const empty = document.createElement("div");
       empty.className = "console-empty";
       empty.textContent =
-        entries.length === 0 ? "当前预览无运行期日志或报错。" : "当前筛选条件下暂无日志。";
+        entries.length === 0
+          ? tr("当前预览无运行期日志或报错。", "No runtime logs or errors in this preview.")
+          : tr("当前筛选条件下暂无日志。", "No logs match the current filter.");
       dom.stageConsoleList.appendChild(empty);
       return;
     }
@@ -1486,17 +1524,23 @@ export function createPreviewStage(context: PreviewStageContext) {
   async function handleSendConsoleErrorsToAi(): Promise<void> {
     const prompt = buildRuntimeConsoleRepairPrompt(stage.getConsoleEntries());
     if (!prompt) {
-      shell.showToast("当前没有可发送给 AI 的报错或警告");
+      shell.showToast(tr("当前没有可发送给 AI 的报错或警告", "No errors or warnings to send to AI"));
       return;
     }
     if (!context.settings.isAiReady()) {
-      shell.showToast("请先连接 AI 引擎再发送运行期报错修复");
+      shell.showToast(tr("请先连接 AI 引擎再发送运行期报错修复", "Connect an AI engine before sending runtime errors for repair"));
       void context.settings.openAiSettingsModal();
       return;
     }
     const errCount = stage.getConsoleEntries().filter((e) => e.level === "error").length;
     context.turns.setComposerMode("execute");
-    context.stream.addNote("user", `修复运行期控制台报错（${errCount > 0 ? `${errCount} 条错误` : "运行期警告"}）`);
+    context.stream.addNote(
+      "user",
+      tr(
+        `修复运行期控制台报错（${errCount > 0 ? `${errCount} 条错误` : "运行期警告"}）`,
+        `Fix runtime console issues (${errCount > 0 ? `${errCount} error${errCount === 1 ? "" : "s"}` : "runtime warnings"})`,
+      ),
+    );
     await context.turns.runAiAgentTurn(prompt);
   }
 
@@ -1614,11 +1658,22 @@ export function createPreviewStage(context: PreviewStageContext) {
         readonly view: LanModalActionView;
       };
 
-  const LAN_NO_ADDRESS_TROUBLESHOOT: readonly string[] = [
-    "确认电脑已连接 Wi-Fi 或有线局域网（仅本机离线/回环地址无法供手机扫码）",
-    "如正在使用 VPN、代理软件或虚拟机网卡，请确保物理 Wi-Fi 处于连接状态",
-    "确保手机与电脑连接在同一 Wi-Fi 路由器下，且路由器未开启访客/AP 隔离",
-  ];
+  function getLanNoAddressTroubleshoot(): readonly string[] {
+    return [
+      tr(
+        "确认电脑已连接 Wi-Fi 或有线局域网（仅本机离线/回环地址无法供手机扫码）",
+        "Make sure this computer is connected to Wi-Fi or wired LAN (localhost/offline cannot be scanned from a phone)",
+      ),
+      tr(
+        "如正在使用 VPN、代理软件或虚拟机网卡，请确保物理 Wi-Fi 处于连接状态",
+        "If you use a VPN, proxy, or VM adapter, make sure your physical Wi-Fi connection is active",
+      ),
+      tr(
+        "确保手机与电脑连接在同一 Wi-Fi 路由器下，且路由器未开启访客/AP 隔离",
+        "Make sure your phone and computer are on the same Wi-Fi network without guest/AP isolation",
+      ),
+    ];
+  }
 
   let lanCopyFeedbackTimer: number | null = null;
   let lanExpiryTimer: number | null = null;
@@ -1683,7 +1738,7 @@ export function createPreviewStage(context: PreviewStageContext) {
       window.clearTimeout(lanCopyFeedbackTimer);
       lanCopyFeedbackTimer = null;
     }
-    dom.btnLanCopyUrl.textContent = "复制链接";
+    dom.btnLanCopyUrl.textContent = tr("复制链接", "Copy Link");
     dom.btnLanCopyUrl.classList.remove("is-copied");
   }
 
@@ -1712,9 +1767,9 @@ export function createPreviewStage(context: PreviewStageContext) {
     } else if (hasActiveServer && info) {
       dom.lanFootStatus.textContent = formatLanExpiryLabel(info.expiresAt);
     } else {
-      dom.lanFootStatus.textContent = "同 Wi-Fi 有效期 30 分钟";
+      dom.lanFootStatus.textContent = tr("同 Wi-Fi 有效期 30 分钟", "Same Wi-Fi · valid for 30 min");
     }
-    dom.btnLanCloseKeep.textContent = hasActiveServer ? "后台保持" : "关闭";
+    dom.btnLanCloseKeep.textContent = hasActiveServer ? tr("后台保持", "Keep Running") : tr("关闭", "Close");
     const showStop = hasActiveServer || (lanModalMode === "loading" && Boolean(inFlightLanStart));
     dom.btnLanStop.classList.toggle("hidden", !showStop);
     dom.btnLanStop.disabled = lanSaveSeq !== null;
@@ -1724,7 +1779,7 @@ export function createPreviewStage(context: PreviewStageContext) {
     lanModalMode = view.primaryAction?.disabled ? "saving" : "action";
     lanCurrentActionId = view.primaryAction?.id ?? null;
     clearLanQrDisplay();
-    dom.lanMetaLabel.textContent = "手机连同一个 Wi-Fi，微信或相机扫码即可试玩";
+    dom.lanMetaLabel.textContent = tr("手机连同一个 Wi-Fi，微信或相机扫码即可试玩", "Connect your phone to the same Wi-Fi and scan with camera to play");
     const extra = getLanExtraNodes();
     if (extra.actionCard) {
       dom.lanStatusText.classList.add("hidden");
@@ -1772,10 +1827,10 @@ export function createPreviewStage(context: PreviewStageContext) {
     clearLanQrDisplay();
     const extra = getLanExtraNodes();
     extra.actionCard?.classList.add("hidden");
-    dom.lanMetaLabel.textContent = "手机连同一个 Wi-Fi，微信或相机扫码即可试玩";
+    dom.lanMetaLabel.textContent = tr("手机连同一个 Wi-Fi，微信或相机扫码即可试玩", "Connect your phone to the same Wi-Fi and scan with camera to play");
     dom.lanStatusText.textContent = statusText;
     dom.lanStatusText.classList.remove("hidden");
-    syncLanModalFooter("正在准备局域网试玩链接…");
+    syncLanModalFooter(tr("正在准备局域网试玩链接…", "Preparing LAN playtest link…"));
   }
 
   function lanTargetKey(target: VerifiedLanTarget): string {
@@ -1836,9 +1891,9 @@ export function createPreviewStage(context: PreviewStageContext) {
         kind: "no_project",
         view: {
           tone: "info",
-          title: "当前未打开项目",
-          description: "请先打开或创建一个游戏项目，再生成手机扫码试玩二维码。",
-          statusText: "请先打开项目后再生成手机扫码二维码",
+          title: tr("当前未打开项目", "No Project Open"),
+          description: tr("请先打开或创建一个游戏项目，再生成手机扫码试玩二维码。", "Open or create a game project first before generating a mobile QR playtest code."),
+          statusText: tr("请先打开项目后再生成手机扫码二维码", "Open a project first to generate a QR code"),
         },
       };
     }
@@ -1847,10 +1902,10 @@ export function createPreviewStage(context: PreviewStageContext) {
         kind: "project_switching",
         view: {
           tone: "info",
-          title: "正在切换项目",
-          description: "请等待项目切换完成后再生成手机扫码试玩二维码。",
-          statusText: "正在切换项目，请稍候重试",
-          primaryAction: { id: "retry-lan", label: "重新检查" },
+          title: tr("正在切换项目", "Switching Project"),
+          description: tr("请等待项目切换完成后再生成手机扫码试玩二维码。", "Wait for the project switch to finish before generating a mobile QR code."),
+          statusText: tr("正在切换项目，请稍候重试", "Switching project — please try again shortly"),
+          primaryAction: { id: "retry-lan", label: tr("重新检查", "Check Again") },
         },
       };
     }
@@ -1859,10 +1914,10 @@ export function createPreviewStage(context: PreviewStageContext) {
         kind: "needs_repair",
         view: {
           tone: "error",
-          title: "项目工作区需要修复",
-          description: "当前项目工作区处于待修复状态，请先重新打开恢复项目后再生成手机扫码二维码。",
-          statusText: "工作区需要修复，暂不能生成手机扫码二维码",
-          primaryAction: { id: "reopen-sync", label: "重新打开恢复项目" },
+          title: tr("项目工作区需要修复", "Workspace Needs Repair"),
+          description: tr("当前项目工作区处于待修复状态，请先重新打开恢复项目后再生成手机扫码二维码。", "This project workspace needs repair. Reopen to recover it before generating a QR code."),
+          statusText: tr("工作区需要修复，暂不能生成手机扫码二维码", "Workspace needs repair — QR code unavailable"),
+          primaryAction: { id: "reopen-sync", label: tr("重新打开恢复项目", "Reopen & Repair Project") },
         },
       };
     }
@@ -1871,10 +1926,10 @@ export function createPreviewStage(context: PreviewStageContext) {
         kind: "sync_pending",
         view: {
           tone: "warn",
-          title: "工作区同步待恢复",
-          description: "当前版本的本地工作区同步尚未完成，为避免手机加载不一致版本，请先重新打开项目完成恢复。",
-          statusText: "工作区同步待恢复，请先恢复后再扫码",
-          primaryAction: { id: "reopen-sync", label: "重新打开恢复工作区" },
+          title: tr("工作区同步待恢复", "Workspace Sync Pending"),
+          description: tr("当前版本的本地工作区同步尚未完成，为避免手机加载不一致版本，请先重新打开项目完成恢复。", "Local workspace sync is incomplete. Reopen the project to restore sync before scanning on mobile."),
+          statusText: tr("工作区同步待恢复，请先恢复后再扫码", "Workspace sync pending — restore first"),
+          primaryAction: { id: "reopen-sync", label: tr("重新打开恢复工作区", "Reopen & Restore Workspace") },
         },
       };
     }
@@ -1883,10 +1938,10 @@ export function createPreviewStage(context: PreviewStageContext) {
         kind: "busy",
         view: {
           tone: "info",
-          title: "正在更新版本",
-          description: "当前有版本保存或生成任务正在执行，完成后即可为最新正式版本生成手机扫码二维码。",
-          statusText: "当前有任务正在执行，完成后可重新生成二维码",
-          primaryAction: { id: "retry-lan", label: "重新检查" },
+          title: tr("正在更新版本", "Updating Version"),
+          description: tr("当前有版本保存或生成任务正在执行，完成后即可为最新正式版本生成手机扫码二维码。", "A save or build task is in progress. You can generate a QR code once the latest version finishes."),
+          statusText: tr("当前有任务正在执行，完成后可重新生成二维码", "Task in progress — retry when finished"),
+          primaryAction: { id: "retry-lan", label: tr("重新检查", "Check Again") },
         },
       };
     }
@@ -1897,10 +1952,16 @@ export function createPreviewStage(context: PreviewStageContext) {
         kind: "ab_compare",
         view: {
           tone: "warn",
-          title: "当前处于 A/B 版本对比模式",
-          description: `正在对比 v${abState.revA} 与 v${abState.revB}（当前 ${abState.showing} · v${showingRev}）。请先退出对比回到主舞台，再生成对应版本的手机扫码二维码。`,
-          statusText: `A/B 对比模式中（v${abState.revA} ↔ v${abState.revB}），退出对比后即可生成二维码`,
-          primaryAction: { id: "exit-ab", label: "退出对比并继续" },
+          title: tr("当前处于 A/B 版本对比模式", "A/B Version Compare Active"),
+          description: tr(
+            `正在对比 v${abState.revA} 与 v${abState.revB}（当前 ${abState.showing} · v${showingRev}）。请先退出对比回到主舞台，再生成对应版本的手机扫码二维码。`,
+            `Comparing v${abState.revA} vs v${abState.revB} (showing ${abState.showing} · v${showingRev}). Exit A/B compare to return to the main stage before generating a QR code.`,
+          ),
+          statusText: tr(
+            `A/B 对比模式中（v${abState.revA} ↔ v${abState.revB}），退出对比后即可生成二维码`,
+            `A/B compare active (v${abState.revA} ↔ v${abState.revB}) — exit compare first`,
+          ),
+          primaryAction: { id: "exit-ab", label: tr("退出对比并继续", "Exit Compare & Continue") },
         },
       };
     }
@@ -1909,10 +1970,10 @@ export function createPreviewStage(context: PreviewStageContext) {
         kind: "unsealed_draft_preview",
         view: {
           tone: "warn",
-          title: "当前正在预览未封存候选草稿",
-          description: "主舞台正在运行未正式封存的草稿候选，手机扫码仅加载已验收封存的正式版本。请先退出草稿预览或正式保存版本。",
-          statusText: "当前为未封存草稿预览，请退出草稿预览后再生成二维码",
-          primaryAction: { id: "exit-draft-preview", label: "退出草稿预览" },
+          title: tr("当前正在预览未封存候选草稿", "Unsealed Draft Preview Active"),
+          description: tr("主舞台正在运行未正式封存的草稿候选，手机扫码仅加载已验收封存的正式版本。请先退出草稿预览或正式保存版本。", "The stage is previewing an unsealed draft. Mobile QR playtest only serves verified saved versions. Exit draft preview or save a version first."),
+          statusText: tr("当前为未封存草稿预览，请退出草稿预览后再生成二维码", "Exit draft preview before generating a QR code"),
+          primaryAction: { id: "exit-draft-preview", label: tr("退出草稿预览", "Exit Draft Preview") },
         },
       };
     }
@@ -1921,10 +1982,10 @@ export function createPreviewStage(context: PreviewStageContext) {
         kind: "creator_session_degraded",
         view: {
           tone: "warn",
-          title: "实时草稿会话待恢复",
-          description: "未能确认实时编辑会话是否包含未保存修改，为避免手机加载旧版本，请先重新打开项目恢复会话。",
-          statusText: "实时编辑会话待恢复，请重新打开项目后再试",
-          primaryAction: { id: "reopen-sync", label: "重新打开恢复项目" },
+          title: tr("实时草稿会话待恢复", "Live Session Needs Recovery"),
+          description: tr("未能确认实时编辑会话是否包含未保存修改，为避免手机加载旧版本，请先重新打开项目恢复会话。", "Could not confirm whether unsaved live edits exist. Reopen the project to recover the session before scanning."),
+          statusText: tr("实时编辑会话待恢复，请重新打开项目后再试", "Live session needs recovery — reopen project"),
+          primaryAction: { id: "reopen-sync", label: tr("重新打开恢复项目", "Reopen & Recover Project") },
         },
       };
     }
@@ -1935,10 +1996,18 @@ export function createPreviewStage(context: PreviewStageContext) {
         kind: "dirty_draft",
         view: {
           tone: "warn",
-          title: baseRev !== null ? `当前有未保存的实时修改（基于 v${baseRev}）` : "当前有未保存的实时修改",
-          description: `手机扫码只会加载已保存并通过验收的正式版本，不会静默使用旧版${baseRev !== null ? ` v${baseRev}` : ""}。点击下方按钮将先保存当前修改并生成 v${nextRev} 二维码。`,
-          statusText: `检测到未保存修改，点击「保存并生成二维码」后将发布 v${nextRev}`,
-          primaryAction: { id: "save-and-generate", label: "保存并生成二维码" },
+          title: baseRev !== null
+            ? tr(`当前有未保存的实时修改（基于 v${baseRev}）`, `Unsaved Live Edits (based on v${baseRev})`)
+            : tr("当前有未保存的实时修改", "Unsaved Live Edits"),
+          description: tr(
+            `手机扫码只会加载已保存并通过验收的正式版本，不会静默使用旧版${baseRev !== null ? ` v${baseRev}` : ""}。点击下方按钮将先保存当前修改并生成 v${nextRev} 二维码。`,
+            `Mobile QR only loads saved, verified versions${baseRev !== null ? ` (never silently serving old v${baseRev})` : ""}. Click below to save your edits and generate a QR code for v${nextRev}.`,
+          ),
+          statusText: tr(
+            `检测到未保存修改，点击「保存并生成二维码」后将发布 v${nextRev}`,
+            `Unsaved changes detected — click "Save & Generate QR" to publish v${nextRev}`,
+          ),
+          primaryAction: { id: "save-and-generate", label: tr("保存并生成二维码", "Save & Generate QR") },
         },
       };
     }
@@ -1947,9 +2016,9 @@ export function createPreviewStage(context: PreviewStageContext) {
         kind: "blank_project",
         view: {
           tone: "info",
-          title: "尚未生成首个可玩版本",
-          description: "当前为空白项目，还没有已封存的可玩版本。先生成并验收首版 v1 后，即可一键手机扫码试玩。",
-          statusText: "请先生成并保存首版 v1 后再扫码试玩",
+          title: tr("尚未生成首个可玩版本", "No Playable Version Yet"),
+          description: tr("当前为空白项目，还没有已封存的可玩版本。先生成并验收首版 v1 后，即可一键手机扫码试玩。", "This is a blank project without a saved playable version yet. Build and verify v1 first to play on mobile."),
+          statusText: tr("请先生成并保存首版 v1 后再扫码试玩", "Build and save v1 first to scan & play"),
         },
       };
     }
@@ -1958,11 +2027,11 @@ export function createPreviewStage(context: PreviewStageContext) {
         kind: "preset_demo",
         view: {
           tone: "warn",
-          title: "当前为模板预置示例，尚未封存为 v1",
-          description: "手机扫码试玩仅提供已验收封存的正式版本。点击下方按钮将完成验收并保存为 v1，随后立即生成二维码。",
-          statusText: "当前为未封存的模板预置示例，验收生成 v1 后即可扫码",
+          title: tr("当前为模板预置示例，尚未封存为 v1", "Template Sample Not Yet Saved as v1"),
+          description: tr("手机扫码试玩仅提供已验收封存的正式版本。点击下方按钮将完成验收并保存为 v1，随后立即生成二维码。", "Mobile QR playtest serves verified saved versions only. Click below to verify and seal v1, then generate the QR code."),
+          statusText: tr("当前为未封存的模板预置示例，验收生成 v1 后即可扫码", "Verify and seal v1 from this template sample to scan"),
           ...(base.canBootstrapV1
-            ? { primaryAction: { id: "verify-v1", label: "验收并生成 v1 二维码" } }
+            ? { primaryAction: { id: "verify-v1", label: tr("验收并生成 v1 二维码", "Verify & Generate v1 QR") } }
             : {}),
         },
       };
@@ -1973,28 +2042,31 @@ export function createPreviewStage(context: PreviewStageContext) {
         kind: "ai_preview_pending",
         view: {
           tone: "info",
-          title: `新版本 v${rev} 尚未切换到主舞台`,
-          description: `主舞台尚未切换到最新已封存版本 v${rev}。切换到 v${rev} 并完成挂载后，即可生成对应版本的手机扫码二维码。`,
-          statusText: `请先切换到 v${rev} 后再生成二维码`,
-          primaryAction: { id: "mount-latest", label: `切换到 v${rev} 并生成二维码` },
+          title: tr(`新版本 v${rev} 尚未切换到主舞台`, `New Version v${rev} Not Mounted on Stage`),
+          description: tr(`主舞台尚未切换到最新已封存版本 v${rev}。切换到 v${rev} 并完成挂载后，即可生成对应版本的手机扫码二维码。`, `Switch the main stage to the latest saved version v${rev} before generating its mobile QR code.`),
+          statusText: tr(`请先切换到 v${rev} 后再生成二维码`, `Switch to v${rev} first to generate QR`),
+          primaryAction: { id: "mount-latest", label: tr(`切换到 v${rev} 并生成二维码`, `Switch to v${rev} & Generate QR`) },
         },
       };
     }
     if (base.kind === "mount_mismatch" || base.kind === "historical_revision") {
       const rev = base.revision ?? 1;
       const currentDesc = base.mountedIsPrebuiltSample
-        ? "模板预置示例"
+        ? tr("模板预置示例", "Template Sample")
         : base.mountedRevision
           ? `v${base.mountedRevision}`
-          : "未挂载";
+          : tr("未挂载", "Not Mounted");
       return {
         kind: "mount_mismatch",
         view: {
           tone: "info",
-          title: `主舞台当前未挂载正式版本 v${rev}`,
-          description: `当前舞台显示：${currentDesc}。为确保手机扫码与桌面所见一致，请先同步挂载 v${rev} 后再生成二维码。`,
-          statusText: `主舞台未挂载 v${rev}（当前：${currentDesc}）`,
-          primaryAction: { id: "mount-latest", label: `挂载 v${rev} 并生成二维码` },
+          title: tr(`主舞台当前未挂载正式版本 v${rev}`, `Stage Not Showing Saved Version v${rev}`),
+          description: tr(
+            `当前舞台显示：${currentDesc}。为确保手机扫码与桌面所见一致，请先同步挂载 v${rev} 后再生成二维码。`,
+            `Stage currently shows: ${currentDesc}. Mount v${rev} first so mobile matches what you see on desktop.`,
+          ),
+          statusText: tr(`主舞台未挂载 v${rev}（当前：${currentDesc}）`, `v${rev} not mounted on stage (current: ${currentDesc})`),
+          primaryAction: { id: "mount-latest", label: tr(`挂载 v${rev} 并生成二维码`, `Mount v${rev} & Generate QR`) },
         },
       };
     }
@@ -2004,10 +2076,13 @@ export function createPreviewStage(context: PreviewStageContext) {
         kind: "digest_mismatch",
         view: {
           tone: "error",
-          title: `v${rev} 产物摘要核验未通过`,
-          description: `主舞台当前挂载画面与账本中已封存的 v${rev} 产物摘要不一致。请重新挂载正式版本后再生成手机扫码二维码。`,
-          statusText: `v${rev} 摘要与当前舞台挂载不一致，请重新挂载后再试`,
-          primaryAction: { id: "mount-latest", label: `重新挂载 v${rev} 并重试` },
+          title: tr(`v${rev} 产物摘要核验未通过`, `v${rev} Artifact Digest Mismatch`),
+          description: tr(
+            `主舞台当前挂载画面与账本中已封存的 v${rev} 产物摘要不一致。请重新挂载正式版本后再生成手机扫码二维码。`,
+            `The mounted stage does not match the sealed v${rev} artifact digest. Remount the saved version before generating a QR code.`,
+          ),
+          statusText: tr(`v${rev} 摘要与当前舞台挂载不一致，请重新挂载后再试`, `v${rev} digest mismatch — remount and retry`),
+          primaryAction: { id: "mount-latest", label: tr(`重新挂载 v${rev} 并重试`, `Remount v${rev} & Retry`) },
         },
       };
     }
@@ -2018,10 +2093,13 @@ export function createPreviewStage(context: PreviewStageContext) {
         kind: "mount_mismatch",
         view: {
           tone: "info",
-          title: `正在等待 v${target.revision} 完整试玩上下文`,
-          description: `当前舞台尚未提供完整的关卡场景信息，请重新挂载 v${target.revision} 后再生成手机扫码二维码。`,
-          statusText: `缺少完整的 v${target.revision} 挂载信息，请重新挂载后重试`,
-          primaryAction: { id: "mount-latest", label: `重新挂载 v${target.revision} 并生成二维码` },
+          title: tr(`正在等待 v${target.revision} 完整试玩上下文`, `Waiting for v${target.revision} Playtest Context`),
+          description: tr(
+            `当前舞台尚未提供完整的关卡场景信息，请重新挂载 v${target.revision} 后再生成手机扫码二维码。`,
+            `Stage has not reported full scene context yet. Remount v${target.revision} to generate a mobile QR code.`,
+          ),
+          statusText: tr(`缺少完整的 v${target.revision} 挂载信息，请重新挂载后重试`, `Missing mount context for v${target.revision} — remount to retry`),
+          primaryAction: { id: "mount-latest", label: tr(`重新挂载 v${target.revision} 并生成二维码`, `Remount v${target.revision} & Generate QR`) },
         },
       };
     }
@@ -2082,11 +2160,11 @@ export function createPreviewStage(context: PreviewStageContext) {
     if (isLanModalOpen() && lanModalMode === "ready") {
       renderLanActionView({
         tone: "warn",
-        title: "扫码试玩链接已过期",
-        description: "局域网试玩链接有效期为 30 分钟，当前链接已自动失效。点击下方按钮可立即重新生成新链接。",
-        statusText: "链接已过期（超过 30 分钟），请重新生成二维码",
-        footStatus: "链接已过期",
-        primaryAction: { id: "retry-lan", label: "重新生成二维码" },
+        title: tr("扫码试玩链接已过期", "QR Playtest Link Expired"),
+        description: tr("局域网试玩链接有效期为 30 分钟，当前链接已自动失效。点击下方按钮可立即重新生成新链接。", "LAN playtest links expire after 30 minutes. Click below to generate a fresh link."),
+        statusText: tr("链接已过期（超过 30 分钟），请重新生成二维码", "Link expired (30 min limit) — generate a new QR code"),
+        footStatus: tr("链接已过期", "Link expired"),
+        primaryAction: { id: "retry-lan", label: tr("重新生成二维码", "Regenerate QR Code") },
       });
     } else if (!isLanModalOpen()) {
       clearLanQrDisplay();
@@ -2138,7 +2216,10 @@ export function createPreviewStage(context: PreviewStageContext) {
     dom.lanQrImg.dataset.qrUrl = pickedUrl;
     dom.lanUrlSelect.value = pickedUrl;
     if (showSwitchHint) {
-      dom.lanAltIpHint.textContent = `已切换到 ${extractLanHostLabel(pickedUrl)}，上方二维码已同步更新`;
+      dom.lanAltIpHint.textContent = tr(
+        `已切换到 ${extractLanHostLabel(pickedUrl)}，上方二维码已同步更新`,
+        `Switched to ${extractLanHostLabel(pickedUrl)} — QR code updated above`,
+      );
       dom.lanAltIpHint.classList.remove("hidden");
     } else {
       dom.lanAltIpHint.textContent = "";
@@ -2148,7 +2229,7 @@ export function createPreviewStage(context: PreviewStageContext) {
 
   function renderLanPreviewModal(): void {
     const info = stageState.lanPreview;
-    dom.lanMetaLabel.textContent = "手机连同一个 Wi-Fi，微信或相机扫码即可试玩";
+    dom.lanMetaLabel.textContent = tr("手机连同一个 Wi-Fi，微信或相机扫码即可试玩", "Connect your phone to the same Wi-Fi and scan with camera to play");
     const extra = getLanExtraNodes();
     if (!info || !info.active || isLanSessionExpired(info)) {
       lanModalMode = "idle";
@@ -2166,11 +2247,13 @@ export function createPreviewStage(context: PreviewStageContext) {
     dom.lanQrCard.classList.remove("hidden");
     dom.lanUrlControls.classList.remove("hidden");
     if (extra.versionBar && extra.versionBadge) {
-      extra.versionBadge.textContent = info.revision !== null ? `当前版本 v${info.revision}` : "当前可玩版本";
+      extra.versionBadge.textContent = info.revision !== null
+        ? tr(`当前版本 v${info.revision}`, `Version v${info.revision}`)
+        : tr("当前可玩版本", "Playable Version");
       extra.versionBar.classList.remove("hidden");
     }
     if (extra.wifiBadge) {
-      extra.wifiBadge.textContent = "同 Wi-Fi · 局域网直连";
+      extra.wifiBadge.textContent = tr("同 Wi-Fi · 局域网直连", "Same Wi-Fi · Direct LAN");
     }
 
     const urls = [...new Set([info.url, ...info.allUrls])].filter((url) => resolveLanQrSvgForUrl(info, url));
@@ -2180,7 +2263,7 @@ export function createPreviewStage(context: PreviewStageContext) {
       const opt = document.createElement("option");
       opt.value = u;
       const hostLabel = extractLanHostLabel(u);
-      opt.textContent = i === 0 ? `${hostLabel}（推荐）` : hostLabel;
+      opt.textContent = i === 0 ? `${hostLabel}${tr("（推荐）", " (Recommended)")}` : hostLabel;
       dom.lanUrlSelect.appendChild(opt);
     }
     const preferredUrl =
@@ -2209,28 +2292,34 @@ export function createPreviewStage(context: PreviewStageContext) {
   }
 
   function validateLanResponseForTarget(info: LanPreviewSessionInfo, target: VerifiedLanTarget): string | null {
-    if (!info || !info.active) return "局域网试玩服务未处于运行状态";
+    if (!info || !info.active) return tr("局域网试玩服务未处于运行状态", "LAN playtest server is not running");
     if (!info.url || !Array.isArray(info.allUrls) || !info.allUrls.includes(info.url)) {
       return "LAN preview requires a non-loopback IPv4 network interface";
     }
-    if (!resolveLanQrSvgForUrl(info, info.url)) return "未能为当前局域网地址生成匹配的二维码";
+    if (!resolveLanQrSvgForUrl(info, info.url)) return tr("未能为当前局域网地址生成匹配的二维码", "Could not generate a QR code for the active LAN address");
     if (!("projectId" in info) || info.projectId !== target.projectId ||
         !("projectSessionId" in info) || info.projectSessionId !== target.projectSessionId) {
-      return "局域网服务返回的项目会话与当前舞台不一致";
+      return tr("局域网服务返回的项目会话与当前舞台不一致", "LAN server returned a different project session");
     }
     if (info.revision !== target.revision) {
-      return `局域网服务返回的版本（v${info.revision ?? "?"}）与当前舞台（v${target.revision}）不一致`;
+      return tr(
+        `局域网服务返回的版本（v${info.revision ?? "?"}）与当前舞台（v${target.revision}）不一致`,
+        `LAN server version (v${info.revision ?? "?"}) does not match stage (v${target.revision})`,
+      );
     }
     if (!("artifactDigestHex" in info) || !isValidFullSha256Hex(info.artifactDigestHex) ||
         info.artifactDigestHex.toLowerCase() !== target.artifactDigestHex ||
         info.artifactDigestLabel !== target.artifactDigestLabel) {
-      return `局域网服务返回的 v${target.revision} 产物摘要与当前舞台不一致`;
+      return tr(
+        `局域网服务返回的 v${target.revision} 产物摘要与当前舞台不一致`,
+        `LAN server artifact digest for v${target.revision} does not match the stage`,
+      );
     }
     if (info.seed !== target.seed || info.sceneId !== target.sceneId) {
-      return "局域网服务返回的关卡上下文与当前舞台不一致";
+      return tr("局域网服务返回的关卡上下文与当前舞台不一致", "LAN server scene context does not match the stage");
     }
     if (isLanSessionExpired(info)) {
-      return "局域网试玩链接已过期，请重新生成";
+      return tr("局域网试玩链接已过期，请重新生成", "LAN playtest link expired — please regenerate");
     }
     return null;
   }
@@ -2243,10 +2332,10 @@ export function createPreviewStage(context: PreviewStageContext) {
     const revision = eligibility.target.revision;
     renderLanActionView({
       tone: "info",
-      title: "舞台状态已更新",
-      description: `请重新核验当前舞台并为 v${revision} 生成二维码。`,
-      statusText: `请重新核验 v${revision} 后生成二维码`,
-      primaryAction: { id: "retry-lan", label: `核验并生成 v${revision} 二维码` },
+      title: tr("舞台状态已更新", "Stage Updated"),
+      description: tr(`请重新核验当前舞台并为 v${revision} 生成二维码。`, `Re-verify the current stage and generate a QR code for v${revision}.`),
+      statusText: tr(`请重新核验 v${revision} 后生成二维码`, `Re-verify v${revision} to generate QR`),
+      primaryAction: { id: "retry-lan", label: tr(`核验并生成 v${revision} 二维码`, `Verify & Generate v${revision} QR`) },
     });
   }
 
@@ -2255,20 +2344,20 @@ export function createPreviewStage(context: PreviewStageContext) {
     if (isNoLanAddressError(err)) {
       renderLanActionView({
         tone: "warn",
-        title: "未检测到可用的局域网地址",
-        description: "当前电脑没有可用的 Wi-Fi 或局域网 IPv4 地址，请按以下步骤排查后重试：",
-        statusText: "未检测到可用的局域网地址，请确认电脑已连接 Wi-Fi 后重试",
-        troubleshootItems: LAN_NO_ADDRESS_TROUBLESHOOT,
-        primaryAction: { id: "retry-lan", label: "重新检测并生成二维码" },
+        title: tr("未检测到可用的局域网地址", "No LAN Address Detected"),
+        description: tr("当前电脑没有可用的 Wi-Fi 或局域网 IPv4 地址，请按以下步骤排查后重试：", "No active Wi-Fi or LAN IPv4 address was found on this computer. Check the steps below and retry:"),
+        statusText: tr("未检测到可用的局域网地址，请确认电脑已连接 Wi-Fi 后重试", "No LAN address found — check Wi-Fi and retry"),
+        troubleshootItems: getLanNoAddressTroubleshoot(),
+        primaryAction: { id: "retry-lan", label: tr("重新检测并生成二维码", "Detect Again & Generate QR") },
       });
       return;
     }
     renderLanActionView({
       tone: "error",
-      title: "启动扫码试玩失败",
+      title: tr("启动扫码试玩失败", "Failed to Start Mobile QR Playtest"),
       description: rawMsg,
-      statusText: `启动扫码试玩失败：${rawMsg}`,
-      primaryAction: { id: "retry-lan", label: "重试生成二维码" },
+      statusText: tr(`启动扫码试玩失败：${rawMsg}`, `Failed to start QR playtest: ${rawMsg}`),
+      primaryAction: { id: "retry-lan", label: tr("重试生成二维码", "Retry QR Generation") },
     });
   }
 
@@ -2290,7 +2379,7 @@ export function createPreviewStage(context: PreviewStageContext) {
       await context.creatorSession?.flushPendingEdits();
       if (!isCurrent()) return;
       if (!snapshot) {
-        if (isLanModalOpen()) renderLanStartFailure(new Error("暂时无法读取当前正式版本，请重试"));
+        if (isLanModalOpen()) renderLanStartFailure(new Error(tr("暂时无法读取当前正式版本，请重试", "Could not read current saved version. Please retry.")));
         return;
       }
       const recheckBefore = evaluateLanShareEligibility();
@@ -2388,7 +2477,7 @@ export function createPreviewStage(context: PreviewStageContext) {
 
     const entry = { targetKey, seq, promise: opPromise };
     inFlightLanStart = entry;
-    renderLanLoadingState(`正在准备 v${target.revision} 扫码试玩链接…`);
+    renderLanLoadingState(tr(`正在准备 v${target.revision} 扫码试玩链接…`, `Preparing v${target.revision} QR playtest link…`));
     try {
       await opPromise;
     } catch (err) {
@@ -2421,11 +2510,11 @@ export function createPreviewStage(context: PreviewStageContext) {
     const nextRev = Math.max(0, ...snap.revisions.map((r) => r.revision)) + 1;
     renderLanActionView({
       tone: "info",
-      title: `正在保存并验证 v${nextRev}…`,
-      description: "正在写入你的实时修改并运行正式验收，验证通过后将自动重新挂载并生成最新二维码。",
-      statusText: `正在保存并验证 v${nextRev}…`,
-      footStatus: "保存验证中，当前可玩版本不受影响",
-      primaryAction: { id: "save-and-generate", label: "正在保存并验证…", disabled: true },
+      title: tr(`正在保存并验证 v${nextRev}…`, `Saving & Verifying v${nextRev}…`),
+      description: tr("正在写入你的实时修改并运行正式验收，验证通过后将自动重新挂载并生成最新二维码。", "Saving your live edits and running verification. Once passed, the stage will remount and generate a fresh QR code."),
+      statusText: tr(`正在保存并验证 v${nextRev}…`, `Saving & verifying v${nextRev}…`),
+      footStatus: tr("保存验证中，当前可玩版本不受影响", "Verifying — current playable version stays intact"),
+      primaryAction: { id: "save-and-generate", label: tr("正在保存并验证…", "Saving & Verifying…"), disabled: true },
     });
 
     let receipt;
@@ -2472,10 +2561,10 @@ export function createPreviewStage(context: PreviewStageContext) {
         } else {
           renderLanActionView({
             tone: "warn",
-            title: "保存后版本状态已变化，请重新核验",
-            description: "保存完成后检测到版本或会话状态变更，请重新点击生成对应版本二维码。",
-            statusText: "保存后状态已变更，请重试",
-            primaryAction: { id: "retry-lan", label: "重新核验并生成二维码" },
+            title: tr("保存后版本状态已变化，请重新核验", "Version Changed After Save — Re-verify"),
+            description: tr("保存完成后检测到版本或会话状态变更，请重新点击生成对应版本二维码。", "Project state changed after save. Click below to re-verify and generate the QR code."),
+            statusText: tr("保存后状态已变更，请重试", "State changed after save — please retry"),
+            primaryAction: { id: "retry-lan", label: tr("重新核验并生成二维码", "Re-verify & Generate QR") },
           });
         }
         return;
@@ -2495,10 +2584,10 @@ export function createPreviewStage(context: PreviewStageContext) {
       ) {
         renderLanActionView({
           tone: "error",
-          title: `v${receipt.revision} 挂载摘要核验未通过`,
-          description: "已保存的新版本与当前主舞台挂载摘要不一致，已暂停生成二维码。请重新挂载后重试。",
-          statusText: `v${receipt.revision} 摘要核验未通过，请重试`,
-          primaryAction: { id: "mount-latest", label: `重新挂载 v${receipt.revision} 并重试` },
+          title: tr(`v${receipt.revision} 挂载摘要核验未通过`, `v${receipt.revision} Mount Digest Mismatch`),
+          description: tr("已保存的新版本与当前主舞台挂载摘要不一致，已暂停生成二维码。请重新挂载后重试。", "The newly saved version does not match the stage mount digest. Remount and retry."),
+          statusText: tr(`v${receipt.revision} 摘要核验未通过，请重试`, `v${receipt.revision} digest check failed — retry`),
+          primaryAction: { id: "mount-latest", label: tr(`重新挂载 v${receipt.revision} 并重试`, `Remount v${receipt.revision} & Retry`) },
         });
         return;
       }
@@ -2515,10 +2604,13 @@ export function createPreviewStage(context: PreviewStageContext) {
     if (receipt.status === "cancelled") {
       renderLanActionView({
         tone: "warn",
-        title: "本次保存验证已取消",
-        description: `${receipt.reason ?? "你的草稿和原可玩版本均已保留"}。未生成新二维码，可随时重新保存并生成。`,
-        statusText: "保存已取消，草稿和当前可玩版本已保留",
-        primaryAction: { id: "save-and-generate", label: "保存并生成二维码" },
+        title: tr("本次保存验证已取消", "Save Verification Cancelled"),
+        description: tr(
+          `${receipt.reason ?? "你的草稿和原可玩版本均已保留"}。未生成新二维码，可随时重新保存并生成。`,
+          `${receipt.reason ?? "Your draft and previous playable version are preserved"}. No QR code was generated; you can save again anytime.`,
+        ),
+        statusText: tr("保存已取消，草稿和当前可玩版本已保留", "Save cancelled — draft and playable version preserved"),
+        primaryAction: { id: "save-and-generate", label: tr("保存并生成二维码", "Save & Generate QR") },
       });
       return;
     }
@@ -2526,21 +2618,24 @@ export function createPreviewStage(context: PreviewStageContext) {
     if (receipt.status === "sync_pending") {
       renderLanActionView({
         tone: "warn",
-        title: "工作区同步待恢复",
-        description: `${receipt.reason ?? "版本已写入但工作区同步失败"}。请先重新打开项目恢复工作区一致性，再生成二维码。`,
-        statusText: "工作区同步待恢复，请先恢复后再扫码",
-        primaryAction: { id: "reopen-sync", label: "重新打开恢复工作区" },
+        title: tr("工作区同步待恢复", "Workspace Sync Pending"),
+        description: tr(
+          `${receipt.reason ?? "版本已写入但工作区同步失败"}。请先重新打开项目恢复工作区一致性，再生成二维码。`,
+          `${receipt.reason ?? "Version saved, but workspace sync failed"}. Reopen the project to restore workspace consistency first.`,
+        ),
+        statusText: tr("工作区同步待恢复，请先恢复后再扫码", "Workspace sync pending — restore first"),
+        primaryAction: { id: "reopen-sync", label: tr("重新打开恢复工作区", "Reopen & Restore Workspace") },
       });
       return;
     }
 
-    const reason = receipt.reason ?? "试玩门禁未通过";
+    const reason = receipt.reason ?? tr("试玩门禁未通过", "Playtest verification gate failed");
     renderLanActionView({
       tone: "error",
-      title: "保存或验证未通过，未生成二维码",
-      description: `你的草稿和原可玩版本均已保留。原因：${reason}`,
-      statusText: `保存未通过，草稿和原版本已保留：${reason}`,
-      primaryAction: { id: "save-and-generate", label: "重试保存并生成二维码" },
+      title: tr("保存或验证未通过，未生成二维码", "Save or Verification Failed"),
+      description: tr(`你的草稿和原可玩版本均已保留。原因：${reason}`, `Your draft and previous playable version are preserved. Reason: ${reason}`),
+      statusText: tr(`保存未通过，草稿和原版本已保留：${reason}`, `Save failed; draft and previous version kept: ${reason}`),
+      primaryAction: { id: "save-and-generate", label: tr("重试保存并生成二维码", "Retry Save & Generate QR") },
     });
   }
 
@@ -2553,7 +2648,7 @@ export function createPreviewStage(context: PreviewStageContext) {
     }
     if (actionId === "exit-ab") {
       const seq = ++localState.lanPreviewSeq;
-      renderLanLoadingState("正在退出 A/B 版本对比…");
+      renderLanLoadingState(tr("正在退出 A/B 版本对比…", "Exiting A/B version compare…"));
       await exitAbCompare();
       if (seq !== localState.lanPreviewSeq || !isLanModalOpen()) return;
       await openLanPreviewModal();
@@ -2561,7 +2656,7 @@ export function createPreviewStage(context: PreviewStageContext) {
     }
     if (actionId === "exit-draft-preview") {
       const seq = ++localState.lanPreviewSeq;
-      renderLanLoadingState("正在退出草稿预览…");
+      renderLanLoadingState(tr("正在退出草稿预览…", "Exiting draft preview…"));
       await stopDraftPreview();
       if (seq !== localState.lanPreviewSeq || !isLanModalOpen()) return;
       await openLanPreviewModal();
@@ -2580,7 +2675,7 @@ export function createPreviewStage(context: PreviewStageContext) {
       if (!snap) return;
       const origSessionId = snap.projectSessionId;
       const seq = ++localState.lanPreviewSeq;
-      renderLanLoadingState("正在验收并封存 v1…");
+      renderLanLoadingState(tr("正在验收并封存 v1…", "Verifying & sealing v1…"));
       try {
         if (typeof context.projects.runBackgroundV1Bootstrap === "function") {
           await context.projects.runBackgroundV1Bootstrap(snap);
@@ -2630,7 +2725,7 @@ export function createPreviewStage(context: PreviewStageContext) {
       const origSessionId = snap.projectSessionId;
       const targetRev = snap.pointers.previewRev;
       const seq = ++localState.lanPreviewSeq;
-      renderLanLoadingState(`正在同步挂载 v${targetRev}…`);
+      renderLanLoadingState(tr(`正在同步挂载 v${targetRev}…`, `Mounting v${targetRev}…`));
       try {
         if (stageState.aiPreviewPending) {
           await playLatestAiRevision(snap);
@@ -2676,7 +2771,7 @@ export function createPreviewStage(context: PreviewStageContext) {
   async function openLanPreviewModal(): Promise<void> {
     setStageMoreOpen(false);
     if (typeof desktop.startLanPreview !== "function") {
-      shell.showToast("当前宿主暂不支持手机扫码试玩");
+      shell.showToast(tr("当前宿主暂不支持手机扫码试玩", "Mobile QR playtest is not supported in this host"));
       return;
     }
 
@@ -2717,7 +2812,7 @@ export function createPreviewStage(context: PreviewStageContext) {
   async function stopLanPreviewSession(): Promise<void> {
     const seq = ++localState.lanPreviewSeq;
     inFlightLanStart = null;
-    renderLanLoadingState("正在停止扫码试玩…");
+    renderLanLoadingState(tr("正在停止扫码试玩…", "Stopping QR playtest…"));
     dom.btnLanStop.disabled = true;
     try {
       await enqueueLanOp(async () => {
@@ -2732,15 +2827,15 @@ export function createPreviewStage(context: PreviewStageContext) {
       renderLanPreviewModal();
       closeLanPreviewModal();
       shell.updateStatusChrome();
-      shell.showToast("已停止局域网扫码共享");
+      shell.showToast(tr("已停止局域网扫码共享", "LAN QR sharing stopped"));
     } catch (err) {
       if (seq !== localState.lanPreviewSeq) return;
       const reason = err instanceof Error ? err.message : String(err);
       renderLanActionView({
         tone: "error",
-        title: "停止扫码试玩失败",
+        title: tr("停止扫码试玩失败", "Failed to Stop QR Playtest"),
         description: reason,
-        statusText: `停止扫码试玩失败：${reason}`,
+        statusText: tr(`停止扫码试玩失败：${reason}`, `Failed to stop QR playtest: ${reason}`),
       });
     }
   }
@@ -2802,15 +2897,15 @@ export function createPreviewStage(context: PreviewStageContext) {
       : "--";
     dom.diagFps.title =
       sample?.source === "estimated"
-        ? "每秒模拟 Tick（估算）"
+        ? tr("每秒模拟 Tick（估算）", "Estimated simulation ticks/sec")
         : sample?.source === "perf"
-          ? "游戏报告的渲染帧率"
-          : "暂无渲染或模拟速率数据";
+          ? tr("游戏报告的渲染帧率", "Reported render frame rate")
+          : tr("暂无渲染或模拟速率数据", "No render or tick rate data yet");
     dom.diagFrametime.textContent =
       sample && sample.frameTimeMs !== null
         ? `${sample.frameTimeMs.toFixed(1)} ${estimated ? "ms/tick" : "ms"}`
         : "--";
-    dom.diagFrametime.title = estimated ? "每个模拟 Tick 的估算耗时" : "每帧渲染耗时";
+    dom.diagFrametime.title = estimated ? tr("每个模拟 Tick 的估算耗时", "Estimated time per simulation tick") : tr("每帧渲染耗时", "Render frame time");
     dom.diagMemory.textContent =
       sample !== null && sample.heapUsedMb !== null ? `${sample.heapUsedMb.toFixed(1)} MB` : "--";
     applyProfilerHealthClass(dom.diagFps, health);
@@ -2844,7 +2939,7 @@ export function createPreviewStage(context: PreviewStageContext) {
     if (!localState.diagnosticsOpen) return;
     const curPrev = stage.getCurrentPreview();
     const proj = curPrev ? stage.getLastProjection() : null;
-    dom.diagRevision.textContent = curPrev ? (curPrev.isDraft || curPrev.revision === null ? "草稿" : `v${curPrev.revision}`) : "--";
+    dom.diagRevision.textContent = curPrev ? (curPrev.isDraft || curPrev.revision === null ? tr("草稿", "Draft") : `v${curPrev.revision}`) : "--";
     dom.diagPhase.textContent = proj?.phase ?? "--";
     dom.diagScene.textContent = proj?.sceneId ?? curPrev?.sceneId ?? "--";
     dom.diagTick.textContent = String(proj?.tick ?? 0);
@@ -2980,8 +3075,8 @@ export function createPreviewStage(context: PreviewStageContext) {
       (showingDraft && context.liveGrowth?.isSuppressingDraftBar(mounted)),
     );
     dom.draftPreviewBar.classList.toggle("hidden", suppressForLiveGrowth || (!pending && !showingDraft));
-    dom.draftPreviewStatus.textContent = pending ? "正在构建草稿…" : "草稿预览 · 未保存";
-    dom.btnStopDraftPreview.textContent = pending ? "取消构建" : "退出预览";
+    dom.draftPreviewStatus.textContent = pending ? tr("正在构建草稿…", "Building draft…") : tr("草稿预览 · 未保存", "Draft Preview · Unsaved");
+    dom.btnStopDraftPreview.textContent = pending ? tr("取消构建", "Cancel Build") : tr("退出预览", "Exit Preview");
   }
 
   async function replayEditableDraftState(
@@ -2993,9 +3088,9 @@ export function createPreviewStage(context: PreviewStageContext) {
       if (!isCurrentMount(request)) return false;
       if (!replay.allAcked) {
         if (context.creatorSession.getRecoveryState().degraded) {
-          shell.showToast("草稿会话暂不可用，当前版本仍可试玩", 4000);
+          shell.showToast(tr("草稿会话暂不可用，当前版本仍可试玩", "Draft session temporarily unavailable; current version remains playable"), 4000);
         } else if (context.creatorSession.hasDirtyDraft()) {
-          shell.showToast("草稿已保存，舞台恢复尚未全部确认，请重试预览", 4000);
+          shell.showToast(tr("草稿已保存，舞台恢复尚未全部确认，请重试预览", "Draft saved, but stage restore wasn't fully acknowledged. Try reloading preview."), 4000);
         }
       }
       return true;
@@ -3351,7 +3446,7 @@ export function createPreviewStage(context: PreviewStageContext) {
       }
     } catch (err) {
       if (requestSequence === localState.mountRequestSeq && shell.isCurrentWorkspaceRevision(snap)) {
-        shell.showToast(`退出草稿预览失败：${err instanceof Error ? err.message : String(err)}`, 3600);
+        shell.showToast(tr(`退出草稿预览失败：${err instanceof Error ? err.message : String(err)}`, `Failed to exit draft preview: ${err instanceof Error ? err.message : String(err)}`), 3600);
       }
     }
   }
@@ -3367,7 +3462,7 @@ export function createPreviewStage(context: PreviewStageContext) {
       }
     } catch (err) {
       if (shell.isCurrentWorkspaceRevision(snap)) {
-        shell.showToast(`试玩启动失败：${err instanceof Error ? err.message : String(err)}`);
+        shell.showToast(tr(`试玩启动失败：${err instanceof Error ? err.message : String(err)}`, `Failed to start playtest: ${err instanceof Error ? err.message : String(err)}`));
       }
     }
   }
@@ -3559,7 +3654,7 @@ export function createPreviewStage(context: PreviewStageContext) {
       if (reqSeq !== localState.abRequestSeq || /superseded/i.test(String(err))) {
         return false;
       }
-      shell.showToast(`A/B 切换失败：${err instanceof Error ? err.message : String(err)}`, 3600);
+      shell.showToast(tr(`A/B 切换失败：${err instanceof Error ? err.message : String(err)}`, `A/B switch failed: ${err instanceof Error ? err.message : String(err)}`), 3600);
       return false;
     } finally {
       if (pendingAbSelectionSeq === reqSeq) {
@@ -3603,7 +3698,7 @@ export function createPreviewStage(context: PreviewStageContext) {
     await new Promise<void>((r) => window.requestAnimationFrame(() => r()));
     const ok = await mountAbSide(reqSeq, "A", revA, revB, seed, sceneId);
     if (ok) {
-      shell.showToast(`单舞台只读 A/B 对比中：v${revA} ↔ v${revB}（同 seed=${seed}）`);
+      shell.showToast(tr(`单舞台只读 A/B 对比中：v${revA} ↔ v${revB}（同 seed=${seed}）`, `Read-only A/B compare: v${revA} ↔ v${revB} (seed=${seed})`));
     }
   }
 
@@ -3642,7 +3737,7 @@ export function createPreviewStage(context: PreviewStageContext) {
     const snap = projectState.snapshot;
     if (!snap || !stage.getCurrentPreview() || stageState.coverCaptureBusy || projectState.projectSwitching) return;
     if (typeof desktop.saveProjectCover !== "function") {
-      shell.showToast("当前桌面桥接暂不支持保存项目封面", 3000);
+      shell.showToast(tr("当前桌面桥接暂不支持保存项目封面", "Saving project covers is not supported by this desktop bridge"), 3000);
       return;
     }
     const fixedProjectId = snap.project.projectId;
@@ -3657,7 +3752,7 @@ export function createPreviewStage(context: PreviewStageContext) {
       if (!isCurrent() || shell.getSurfaceNavGen?.() !== navGen || stage.getMountGeneration() !== mountGen ||
           !hasUsableStageBox()) return;
       if (!pngDataUrl) {
-        shell.showToast("未能截取到舞台画面，请确保游戏正在试玩页运行", 3200);
+        shell.showToast(tr("未能截取到舞台画面，请确保游戏正在试玩页运行", "Could not capture stage frame. Make sure the game is running in the Play tab."), 3200);
         return;
       }
       await desktop.saveProjectCover({
@@ -3669,10 +3764,10 @@ export function createPreviewStage(context: PreviewStageContext) {
       await context.projects.refreshManagedProjects();
       if (dom.projectsHubModal.classList.contains("open")) context.projects.renderProjectsHubGrid();
       if (isCurrent()) {
-        shell.showToast("已更新项目封面（将显示在项目中心）", 3200);
+        shell.showToast(tr("已更新项目封面（将显示在项目中心）", "Project cover updated (shown in Projects)"), 3200);
       }
     } catch (err) {
-      if (isCurrent()) shell.showToast(`封面抓拍失败：${err instanceof Error ? err.message : String(err)}`, 3600);
+      if (isCurrent()) shell.showToast(tr(`封面抓拍失败：${err instanceof Error ? err.message : String(err)}`, `Cover capture failed: ${err instanceof Error ? err.message : String(err)}`), 3600);
     } finally {
       stageState.coverCaptureBusy = false;
       shell.updateStatusChrome();
@@ -3709,14 +3804,14 @@ export function createPreviewStage(context: PreviewStageContext) {
         const clip = await recording.recorder.stop();
         if (!isCurrentRecording(recording)) return;
         if (!clip) {
-          shell.showToast("录屏时长过短或已取消", 2400);
+          shell.showToast(tr("录屏时长过短或已取消", "Recording was too short or cancelled"), 2400);
           return;
         }
         if (activeStudioClip?.clip === lastRecordedClip?.clip &&
             !dom.clipStudioModal.classList.contains("open")) activeStudioClip = null;
         lastRecordedClip = { projectSessionId: recording.projectSessionId, clip };
         if (typeof desktop.pickExportClipPath !== "function" || typeof desktop.saveStageClip !== "function") {
-          shell.showToast("当前桌面桥接暂不支持保存录屏", 3000);
+          shell.showToast(tr("当前桌面桥接暂不支持保存录屏", "Saving recordings is not supported by this desktop bridge"), 3000);
           return;
         }
         const slug = recording.projectName.toLowerCase().replace(/[^a-z0-9]+/g, "-") || "pressmake";
@@ -3732,11 +3827,17 @@ export function createPreviewStage(context: PreviewStageContext) {
           bytesBase64: encodeUint8ArrayToBase64(bytes),
         });
         if (isCurrentRecording(recording)) {
-          shell.showToast(`已保存实机录屏（${clip.durationSec.toFixed(1)}s，${Math.round(saved.bytes / 1024)} KB）`, 3600);
+          shell.showToast(
+            tr(
+              `已保存实机录屏（${clip.durationSec.toFixed(1)}s，${Math.round(saved.bytes / 1024)} KB）`,
+              `Saved gameplay clip (${clip.durationSec.toFixed(1)}s, ${Math.round(saved.bytes / 1024)} KB)`,
+            ),
+            3600,
+          );
         }
       } catch (err) {
         if (isCurrentRecording(recording)) {
-          shell.showToast(`保存录屏失败：${err instanceof Error ? err.message : String(err)}`, 4000);
+          shell.showToast(tr(`保存录屏失败：${err instanceof Error ? err.message : String(err)}`, `Failed to save recording: ${err instanceof Error ? err.message : String(err)}`), 4000);
         }
       } finally {
         if (isCurrentRecording(recording)) cancelStageRecording();
@@ -3826,11 +3927,11 @@ export function createPreviewStage(context: PreviewStageContext) {
       }
       recording.started = true;
       shell.updateStatusChrome();
-      shell.showToast("开始录制舞台实机画面（最长 30 秒，再次点击停止保存）", 2600);
+      shell.showToast(tr("开始录制舞台实机画面（最长 30 秒，再次点击停止保存）", "Recording gameplay stage (max 30s — click again to stop & save)"), 2600);
     } catch (err) {
       if (!isCurrentRecording(recording)) return;
       cancelStageRecording();
-      shell.showToast(`无法启动录屏：${err instanceof Error ? err.message : String(err)}`, 3600);
+      shell.showToast(tr(`无法启动录屏：${err instanceof Error ? err.message : String(err)}`, `Could not start recording: ${err instanceof Error ? err.message : String(err)}`), 3600);
     }
   }
 
@@ -3875,10 +3976,10 @@ export function createPreviewStage(context: PreviewStageContext) {
       dom.pickReticle.classList.remove("visible");
     }
 
-    dom.selectionChipText.textContent = `已选中：${obj.label} (${obj.objectId})`;
+    dom.selectionChipText.textContent = tr(`已选中：${obj.label} (${obj.objectId})`, `Selected: ${obj.label} (${obj.objectId})`);
     dom.selectionChip.classList.add("visible");
 
-    dom.composerSelectionLabel.textContent = `舞台选中：${obj.label}`;
+    dom.composerSelectionLabel.textContent = tr(`舞台选中：${obj.label}`, `Stage Selected: ${obj.label}`);
     dom.composerSelectionChip.classList.add("open");
     context.objectInspector?.render(obj);
     slotAdoption.syncSelectedObject(obj);
@@ -3902,7 +4003,7 @@ export function createPreviewStage(context: PreviewStageContext) {
     if (hit) {
       setPickMode(false);
     } else {
-      shell.showToast("该位置未命中可选对象，试试点击游戏里的角色或道具");
+      shell.showToast(tr("该位置未命中可选对象，试试点击游戏里的角色或道具", "No selectable object at that spot — try clicking a character or prop"));
     }
     return hit;
   }
@@ -4125,8 +4226,8 @@ export function createPreviewStage(context: PreviewStageContext) {
     dom.btnInspectorAskAi.addEventListener("click", () => {
       const ctx = sceneInspector.formatNodePromptContext();
       if (!ctx) return;
-      context.turns.setComposerPromptText(`请调整以下场景对象：${ctx}\n期望改动：`, true);
-      shell.showToast("已将选中对象属性带入对话输入框", 2400);
+      context.turns.setComposerPromptText(tr(`请调整以下场景对象：${ctx}\n期望改动：`, `Adjust this scene object: ${ctx}\nDesired change: `), true);
+      shell.showToast(tr("已将选中对象属性带入对话输入框", "Selected object properties added to chat input"), 2400);
     });
 
     // Clip Trimmer & Trailer Composer Modal
@@ -4203,17 +4304,17 @@ export function createPreviewStage(context: PreviewStageContext) {
       try {
         await shell.writeClipboardText(text);
         if (stageState.lanPreview !== info || !isLanModalOpen() || dom.lanQrImg.dataset.qrUrl !== text) return;
-        dom.btnLanCopyUrl.textContent = "已复制 ✓";
+        dom.btnLanCopyUrl.textContent = tr("已复制 ✓", "Copied ✓");
         dom.btnLanCopyUrl.classList.add("is-copied");
         if (lanCopyFeedbackTimer !== null) window.clearTimeout(lanCopyFeedbackTimer);
         lanCopyFeedbackTimer = window.setTimeout(() => {
           lanCopyFeedbackTimer = null;
-          dom.btnLanCopyUrl.textContent = "复制链接";
+          dom.btnLanCopyUrl.textContent = tr("复制链接", "Copy Link");
           dom.btnLanCopyUrl.classList.remove("is-copied");
         }, 1800);
-        shell.showToast("已复制试玩链接");
+        shell.showToast(tr("已复制试玩链接", "Playtest link copied"));
       } catch {
-        shell.showToast("复制失败，请检查剪贴板权限");
+        shell.showToast(tr("复制失败，请检查剪贴板权限", "Copy failed — check clipboard permissions"));
       }
     });
     // Live Runtime Console / JS Error Drawer
@@ -4236,7 +4337,7 @@ export function createPreviewStage(context: PreviewStageContext) {
     dom.btnConsoleCopy.addEventListener("click", async () => {
       const entries = stage.getConsoleEntries();
       if (entries.length === 0) {
-        shell.showToast("控制台当前没有可复制的日志");
+        shell.showToast(tr("控制台当前没有可复制的日志", "No console logs to copy"));
         return;
       }
       const text = entries
@@ -4244,9 +4345,9 @@ export function createPreviewStage(context: PreviewStageContext) {
         .join("\n\n");
       try {
         await shell.writeClipboardText(text);
-        shell.showToast(`已复制 ${entries.length} 条控制台日志`);
+        shell.showToast(tr(`已复制 ${entries.length} 条控制台日志`, `Copied ${entries.length} console log${entries.length === 1 ? "" : "s"}`));
       } catch {
-        shell.showToast("复制失败，请检查系统剪贴板权限");
+        shell.showToast(tr("复制失败，请检查系统剪贴板权限", "Copy failed — check clipboard permissions"));
       }
     });
     dom.btnConsoleSendAi.addEventListener("click", () => void handleSendConsoleErrorsToAi());
@@ -4256,7 +4357,7 @@ export function createPreviewStage(context: PreviewStageContext) {
         closeStageAnnotator();
         pointEdit.cancel({
           restoreFocus: false,
-          toastMessage: "预览画面已更新，本次「指哪改哪」已取消，请重新选取。",
+          toastMessage: tr("预览画面已更新，本次「指哪改哪」已取消，请重新选取。", "Preview updated — Point & Edit cancelled. Please select again."),
         });
         resetSceneInspector();
         cancelStageRecording();
@@ -4344,7 +4445,31 @@ export function createPreviewStage(context: PreviewStageContext) {
     }
   }
 
+  function refreshLocale(): void {
+    applyStageViewportPreset(localState.viewportPreset);
+    renderStageConsoleDrawer();
+    renderDiagnosticsDrawer();
+    renderDraftPreviewBar();
+    renderRecordingControl(stage.getCurrentPreview());
+    if (stageState.selectedObject) {
+      renderSelectedObjectUi(stageState.selectedObject);
+    }
+    if (isSceneInspectorVisible()) {
+      inspectorDetailKey = "";
+      renderSceneInspectorView(sceneInspector.getSnapshot());
+    }
+    if (isLanModalOpen()) {
+      if (lanModalMode === "ready") {
+        renderLanPreviewModal();
+      } else if (lanModalMode === "action") {
+        const elig = evaluateLanShareEligibility();
+        if (elig.kind !== "ready") renderLanActionView(elig.view);
+      }
+    }
+  }
+
   return {
+    refreshLocale,
     resetLanPreview,
     openLanPreviewModal,
     stopLanPreviewSession,

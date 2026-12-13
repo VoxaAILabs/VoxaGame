@@ -5,10 +5,10 @@
       <span data-i18n="stream.title">创作流</span>
     </span>
     <div class="pane-header-actions">
-      <button class="quiet-btn pane-header-btn" id="btn-chat-compact" data-dev-only="true" type="button" title="整理并压缩早期对话记忆，让 AI 更聚焦且省额度" data-i18n="stream.compact" disabled>
+      <button class="quiet-btn pane-header-btn" id="btn-chat-compact" data-dev-only="true" type="button" title="整理并压缩早期对话记忆，让 AI 更聚焦且省额度" data-i18n="stream.compact" data-i18n-title="stream.compactTitle" disabled>
         整理记忆
       </button>
-      <button class="quiet-btn pane-header-btn" id="btn-chat-new" type="button" title="开启全新对话（当前游戏版本和成果会完整保留）" data-i18n="stream.newChat" disabled>
+      <button class="quiet-btn pane-header-btn" id="btn-chat-new" type="button" title="开启全新对话（当前游戏版本和成果会完整保留）" data-i18n="stream.newChat" data-i18n-title="stream.newChatTitle" disabled>
         新对话
       </button>
     </div>
@@ -29,7 +29,7 @@
   <!-- Always Visible IME-Safe Bottom Composer -->
   <div class="composer-wrap">
     <!-- Quick Model Switcher Popover (anchored above composer) -->
-    <div class="model-switcher-popover hidden" id="model-switcher-popover" role="dialog" aria-label="快速切换模型与思考深度">
+    <div class="model-switcher-popover hidden" id="model-switcher-popover" role="dialog" aria-label="快速切换模型与思考深度" data-i18n-aria-label="ms.popoverAria">
       <div class="model-switcher-head">
         <span class="pm-ms-search-icon" aria-hidden="true">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
@@ -42,15 +42,16 @@
           class="text-field model-switcher-search"
           type="text"
           placeholder="搜索模型"
+          data-i18n-placeholder="ms.searchPlaceholder"
           autocomplete="off"
         />
-        <button class="pm-ms-head-icon-btn is-compact-hidden" id="btn-switcher-refresh" type="button" title="刷新在线与本机模型列表" aria-label="刷新在线与本机模型列表">
+        <button class="pm-ms-head-icon-btn is-compact-hidden" id="btn-switcher-refresh" type="button" title="刷新在线与本机模型列表" aria-label="刷新在线与本机模型列表" data-i18n-title="ms.refreshTitle" data-i18n-aria-label="ms.refreshTitle">
           <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M13 8a5 5 0 1 1-1.4-3.5" />
             <path d="M13 3.2v2.9h-2.9" />
           </svg>
         </button>
-        <button class="pm-ms-head-icon-btn model-switcher-settings-btn" id="btn-switcher-open-settings" type="button" title="管理 AI 模型与服务商设置" aria-label="管理 AI 模型与服务商设置">
+        <button class="pm-ms-head-icon-btn model-switcher-settings-btn" id="btn-switcher-open-settings" type="button" title="管理 AI 模型与服务商设置" aria-label="管理 AI 模型与服务商设置" data-i18n-title="ms.settingsTitle" data-i18n-aria-label="ms.settingsTitle">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <circle cx="12" cy="12" r="3" />
             <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
@@ -59,22 +60,22 @@
       </div>
       <div class="model-switcher-foot pm-ms-controls" id="model-switcher-foot">
         <div class="model-switcher-foot-row" id="model-switcher-thinking-row">
-          <span class="model-switcher-foot-label" id="model-switcher-thinking-label">思考</span>
-          <div class="model-switcher-thinking-pills" id="model-switcher-thinking-pills" role="radiogroup" aria-label="思考"></div>
+          <span class="model-switcher-foot-label" id="model-switcher-thinking-label" data-i18n="ms.thinkingLabel">思考</span>
+          <div class="model-switcher-thinking-pills" id="model-switcher-thinking-pills" role="radiogroup" aria-label="思考" data-i18n-aria-label="ms.thinkingLabel"></div>
         </div>
         <div class="model-switcher-foot-row hidden" id="model-switcher-speed-row">
-          <span class="model-switcher-foot-label" id="model-switcher-speed-label">速度</span>
-          <div class="model-switcher-thinking-pills" id="model-switcher-speed-pills" role="radiogroup" aria-label="Codex 响应速度"></div>
+          <span class="model-switcher-foot-label" id="model-switcher-speed-label" data-i18n="ms.speedLabel">速度</span>
+          <div class="model-switcher-thinking-pills" id="model-switcher-speed-pills" role="radiogroup" aria-label="Codex 响应速度" data-i18n-aria-label="ms.speedAria"></div>
         </div>
       </div>
       <div class="model-switcher-list" id="model-switcher-list"></div>
     </div>
 
     <!-- M10: $skill Autocomplete Popover (anchored above composer) -->
-    <div class="skill-mention-popover hidden" id="skill-mention-popover" role="listbox" aria-label="调用专业游戏技能 ($skill)">
+    <div class="skill-mention-popover hidden" id="skill-mention-popover" role="listbox" aria-label="调用专业游戏技能 ($skill)" data-i18n-aria-label="skills.mentionAria">
       <div class="skill-mention-head">
-        <span>调用游戏制作技能（↑↓ 选择 · Enter/Tab 插入）</span>
-        <button class="text-link" id="btn-mention-manage-skills" type="button">管理 / 新建</button>
+        <span data-i18n="skills.mentionHead">调用游戏制作技能（↑↓ 选择 · Enter/Tab 插入）</span>
+        <button class="text-link" id="btn-mention-manage-skills" type="button" data-i18n="skills.mentionManage">管理 / 新建</button>
       </div>
       <div class="skill-mention-list" id="skill-mention-list"></div>
     </div>
@@ -86,7 +87,7 @@
     </div>
     <div class="composer-queue-bar hidden" id="composer-queue-bar" aria-label="待发送提示队列" data-i18n-aria-label="composer.queueAria">
       <div class="composer-queue-head">
-        <span class="composer-queue-title" id="composer-queue-title">待发送队列 (0)</span>
+        <span class="composer-queue-title" id="composer-queue-title" data-i18n="composer.queueCount" data-i18n-params='{"count":0}'>待发送队列 (0)</span>
         <button class="text-link" id="btn-clear-prompt-queue" type="button" data-i18n="composer.queueClear">清空队列</button>
       </div>
       <div class="composer-queue-list" id="composer-queue-list"></div>
@@ -97,8 +98,8 @@
         <span data-i18n="composer.planBanner">规划模式：AI 会先整理修改方案并向你确认，批准前不会改动当前游戏</span>
       </div>
       <div class="composer-selection-chip" id="composer-selection-chip">
-        <span id="composer-selection-label">已选对象</span>
-        <button class="text-link" id="btn-clear-composer-selection" type="button">清除</button>
+        <span id="composer-selection-label" data-i18n="composer.selectedObjPlaceholder">已选对象</span>
+        <button class="text-link" id="btn-clear-composer-selection" type="button" data-i18n="composer.clearSelection">清除</button>
       </div>
       <div class="ws-attachments-slot" id="ws-attachments-slot">
         <div class="composer-attachments-row hidden" id="composer-attachments-row"></div>
@@ -127,19 +128,20 @@
               title="添加参考图片或截图（最多 4 张，支持粘贴或拖拽）"
               aria-label="添加参考图片或截图"
               data-i18n-title="home.attachRefTitle"
+              data-i18n-aria-label="composer.attachRefAria"
             >
               <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
                 <path d="M8 3.2v9.6M3.2 8h9.6" />
               </svg>
               <span class="pm-attach-label" data-i18n="home.attachRef">参考图</span>
             </button>
-            <button class="composer-ai-btn pm-model-pill is-disconnected" id="btn-composer-ai" type="button" title="切换 AI 模型或打开设置" aria-haspopup="dialog" aria-controls="model-switcher-popover" aria-expanded="false">
-              <span class="status-dot composer-ai-dot-subtle" id="composer-ai-dot"></span>
+            <button class="composer-ai-btn pm-model-pill is-disconnected" id="btn-composer-ai" type="button" title="点击连接 AI 模型或打开设置" data-i18n-title="ms.triggerTitleDisconnected" aria-haspopup="dialog" aria-controls="model-switcher-popover" aria-expanded="false">
+              <span class="status-dot composer-ai-dot-subtle hidden" id="composer-ai-dot" aria-hidden="true"></span>
               <span class="pm-model-pill-icon hidden" id="composer-model-vendor-icon" aria-hidden="true"></span>
-              <span class="pm-model-pill-name" id="composer-model-name">连接 AI</span>
+              <span class="pm-model-pill-name" id="composer-model-name" data-i18n="ms.disconnectedPill">未连接 AI</span>
               <span class="pm-model-pill-effort hidden" id="composer-model-effort"></span>
               <span class="pm-model-pill-speed hidden" id="composer-model-speed"></span>
-              <span id="composer-mode-label" class="pm-sr-only">连接 AI</span>
+              <span id="composer-mode-label" class="pm-sr-only" data-i18n="ms.disconnectedPill">未连接 AI</span>
               <span class="composer-ai-caret hidden" id="composer-ai-caret" aria-hidden="true">
                 <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
                   <path d="M4.2 6.2L8 10l3.8-3.8" />
@@ -157,11 +159,12 @@
               data-dev-only="true"
               type="button"
               title="插入专业游戏制作技能（输入框键入 $技能名 也可快速唤起）"
+              data-i18n-title="composer.skillsTitle"
             >
               <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M8 2l1.4 3.4L13 6.8l-3.6 1.4L8 11.6 6.6 8.2 3 6.8l3.6-1.4L8 2z" />
               </svg>
-              <span>技能</span>
+              <span data-i18n="composer.skills">技能</span>
             </button>
             <button
               class="quiet-btn composer-enhance-btn"
@@ -204,16 +207,17 @@
               type="button"
               data-effort-mode="auto"
               title="点击切换推理深度：智能（首版深度建游、后续微调提速） / 快速（极速迭代） / 深度（复杂重构与首版）"
+              data-i18n="composer.effortShortAuto"
               data-i18n-title="composer.effortTitle"
             >
               智能
             </button>
-            <div class="composer-mode-seg" id="composer-mode-seg" data-dev-only="true" role="group" aria-label="创作模式">
-              <button class="active" id="btn-mode-execute" type="button" title="直接修改代码、自动构建与试玩验收" data-i18n="composer.modeExecute">执行</button>
-              <button id="btn-mode-plan" type="button" title="只读规划与澄清短问卷，批准后再执行改动" data-i18n="composer.modePlan">规划</button>
+            <div class="composer-mode-seg" id="composer-mode-seg" data-dev-only="true" role="group" aria-label="创作模式" data-i18n-aria-label="composer.modeGroupAria">
+              <button class="active" id="btn-mode-execute" type="button" title="直接修改代码、自动构建与试玩验收" data-i18n="composer.modeExecute" data-i18n-title="composer.modeExecuteTitle">执行</button>
+              <button id="btn-mode-plan" type="button" title="只读规划与澄清短问卷，批准后再执行改动" data-i18n="composer.modePlan" data-i18n-title="composer.modePlanTitle">规划</button>
             </div>
           </div>
-          <button class="send-circle" id="btn-composer-send" type="button" title="发送" aria-label="发送">
+          <button class="send-circle" id="btn-composer-send" type="button" title="发送" aria-label="发送" data-i18n-title="composer.sendTitle" data-i18n-aria-label="composer.sendTitle">
             <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M8 12.5V3.5M4.2 7.2L8 3.4l3.8 3.8" />
             </svg>

@@ -19,6 +19,7 @@ import type {
   OnboardingCapabilitiesResponse,
 } from "../types.js";
 import type { UiModeController } from "../ui-mode.js";
+import { isEnLocale, tr } from "../i18n/runtime-locale.js";
 
 export const GODOT_PLUGIN_STORAGE_KEY = "pressmake.plugin.godot-4";
 
@@ -48,10 +49,16 @@ export function formatWelcomeOnboardingPill(
     return {
       ready: true,
       dotClass: "status-dot",
-      text: "AI 已就绪 · 本地 3D 管线开箱即用",
+      text: tr("AI 已就绪 · 本地 3D 管线开箱即用", "AI Ready · Local 3D Pipeline Ready"),
       title: summary
-        ? `已连接 ${summary} · 本地 3D 管线开箱即用（点击查看或切换引擎）`
-        : "AI 已就绪 · 本地 3D 管线开箱即用（点击查看或切换引擎）",
+        ? tr(
+            `已连接 ${summary} · 本地 3D 管线开箱即用（点击查看或切换引擎）`,
+            `Connected: ${summary} · Local 3D pipeline ready (click to switch engine)`,
+          )
+        : tr(
+            "AI 已就绪 · 本地 3D 管线开箱即用（点击查看或切换引擎）",
+            "AI Ready · Local 3D pipeline ready (click to switch engine)",
+          ),
     };
   }
   const hasLocalOrManaged =
@@ -64,15 +71,18 @@ export function formatWelcomeOnboardingPill(
     return {
       ready: false,
       dotClass: "status-dot amber",
-      text: "⚡ 检测到本机 AI / 云端引擎 · 一键连接",
-      title: "检测到可用本机 CLI 或云端引擎，点击一键连接即可开始创作",
+      text: tr("⚡ 检测到本机 AI / 云端引擎 · 一键连接", "⚡ Local / Cloud AI Detected · Connect"),
+      title: tr(
+        "检测到可用本机 CLI 或云端引擎，点击一键连接即可开始创作",
+        "Local CLI or cloud engine detected — click to connect and start creating",
+      ),
     };
   }
   return {
     ready: false,
     dotClass: "status-dot amber",
-    text: "🔗 1 步连接 AI 开始创作",
-    title: "点击 1 步连接 AI 引擎开始创作游戏",
+    text: tr("🔗 1 步连接 AI 开始创作", "🔗 Connect AI to Start Creating"),
+    title: tr("点击 1 步连接 AI 引擎开始创作游戏", "Click to connect an AI engine and start creating"),
   };
 }
 
@@ -186,6 +196,20 @@ export const THINKING_SHORT_LABELS: Record<string, string> = {
   max: "极限",
 };
 
+const THINKING_SHORT_LABELS_EN: Record<string, string> = {
+  off: "Off",
+  minimal: "Min",
+  low: "Low",
+  medium: "Medium",
+  high: "High",
+  xhigh: "XHigh",
+  max: "Max",
+};
+
+export function getThinkingShortLabel(level: string): string {
+  return (isEnLocale() ? THINKING_SHORT_LABELS_EN[level] : THINKING_SHORT_LABELS[level]) ?? level;
+}
+
 export const EFFORT_TOOLTIPS_ZH: Record<string, string> = {
   "": "自动（按任务复杂度智能匹配思考深度）",
   off: "off · 关闭扩展思考，响应最快",
@@ -197,12 +221,32 @@ export const EFFORT_TOOLTIPS_ZH: Record<string, string> = {
   max: "max · 极限推理深度",
 };
 
+const EFFORT_TOOLTIPS_EN: Record<string, string> = {
+  "": "Auto (matches reasoning effort to task complexity)",
+  off: "off · Extended thinking off, fastest response",
+  minimal: "minimal · Ultra-light reasoning for quick tweaks",
+  low: "low · Light reasoning, faster response",
+  medium: "medium · Balanced quality and speed (Recommended)",
+  high: "high · Deep planning and complex gameplay logic",
+  xhigh: "xhigh · Maximum reasoning depth",
+  max: "max · Maximum reasoning depth",
+};
+
+export function getEffortTooltip(level: string): string {
+  return (isEnLocale() ? EFFORT_TOOLTIPS_EN[level] : EFFORT_TOOLTIPS_ZH[level]) ?? level;
+}
+
 export const AGENT_ENGINE_TITLES: Record<AiEngineMode, string> = {
   "acp-cli": "Antigravity CLI",
   "codex-cli": "Codex CLI",
   "claude-code": "Claude Code CLI",
   "pi-byok": "自带 API Key",
 };
+
+export function getAgentEngineTitle(engine: AiEngineMode): string {
+  if (engine === "pi-byok") return tr("自带 API Key", "API Key (BYOK)");
+  return AGENT_ENGINE_TITLES[engine];
+}
 
 export const BYOK_KEY_GUIDES: Record<string, string> = {
   google: "获取或查看 Gemini API Key：aistudio.google.com/apikey（官方地址已内置，保存后自动拉取全部可用模型）",
@@ -212,6 +256,19 @@ export const BYOK_KEY_GUIDES: Record<string, string> = {
   openrouter: "获取 OpenRouter API Key：openrouter.ai/keys（一个 Key 调用多家模型）",
   "custom-openai": "兼容中转 / 本地 Ollama / 自建网关：填写下方 Base URL 后可点「刷新模型」自动拉取列表。",
 };
+
+const BYOK_KEY_GUIDES_EN: Record<string, string> = {
+  google: "Get your Gemini API key at aistudio.google.com/apikey (official endpoint built in; models fetch automatically after saving).",
+  openai: "Get your OpenAI API key at platform.openai.com/api-keys (official endpoint built in; models fetch automatically after saving).",
+  anthropic: "Get your Claude API key at console.anthropic.com/settings/keys (official endpoint built in).",
+  deepseek: "Get your DeepSeek API key at platform.deepseek.com/api_keys (official endpoint built in).",
+  openrouter: "Get your OpenRouter API key at openrouter.ai/keys (one key for multiple model providers).",
+  "custom-openai": "OpenAI-compatible proxy / local Ollama / custom gateway: enter Base URL below, then click Refresh Models.",
+};
+
+export function getByokKeyGuide(presetId: string): string {
+  return (isEnLocale() ? BYOK_KEY_GUIDES_EN[presetId] : BYOK_KEY_GUIDES[presetId]) ?? "";
+}
 
 export const FALLBACK_CLAUDE_CODE_MODELS = [
   { id: "claude-sonnet-4-6", displayName: "Claude Sonnet 4.6" },

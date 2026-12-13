@@ -1,6 +1,7 @@
 import { MAX_AUTOMATIC_MODEL3D_PREVIEW_BYTES } from "@pressmake/protocol";
 import type { WorkspaceFileEntry } from "../types.js";
 import type { PersistedMediaTask } from "../workshop-helpers.js";
+import { tr } from "../i18n/runtime-locale.js";
 
 /** Files above 20 MB require explicit user confirmation before loading into the 3D previewer. */
 export const LARGE_GLB_PREVIEW_THRESHOLD_BYTES = MAX_AUTOMATIC_MODEL3D_PREVIEW_BYTES;
@@ -112,37 +113,37 @@ export interface Plain3dModelOptionLike {
   readonly displayName: string;
 }
 
-const KNOWN_3D_STYLE_LABELS: Readonly<Record<string, string>> = {
-  textured: "带贴图（推荐）",
-  mesh: "纯白模",
-  lowpoly_textured: "轻量带贴图",
-  lowpoly: "轻量白模",
-  "v3.0-20250812": "标准带贴图",
-  "v3.1-20260211": "精细带贴图",
-  "P2-20260801": "高精带贴图",
-  "meshy-6": "标准带贴图",
-  "meshy-7": "精细带贴图",
-  "meshy-t2.5": "快速带贴图",
+const KNOWN_3D_STYLE_LABELS: Readonly<Record<string, readonly [string, string]>> = {
+  textured: ["带贴图（推荐）", "Textured (Recommended)"],
+  mesh: ["纯白模", "Untextured Mesh"],
+  lowpoly_textured: ["轻量带贴图", "Low-Poly Textured"],
+  lowpoly: ["轻量白模", "Low-Poly Mesh"],
+  "v3.0-20250812": ["标准带贴图", "Standard Textured"],
+  "v3.1-20260211": ["精细带贴图", "Detailed Textured"],
+  "P2-20260801": ["高精带贴图", "High-Detail Textured"],
+  "meshy-6": ["标准带贴图", "Standard Textured"],
+  "meshy-7": ["精细带贴图", "Detailed Textured"],
+  "meshy-t2.5": ["快速带贴图", "Fast Textured"],
 };
 
 function basePlain3dModelLabel(option: Plain3dModelOptionLike): string {
   const exact = KNOWN_3D_STYLE_LABELS[option.modelId];
-  if (exact) return exact;
+  if (exact) return tr(exact[0], exact[1]);
   const lowerId = option.modelId.toLowerCase();
   if (lowerId.includes("lowpoly") && (lowerId.includes("tex") || lowerId.includes("pbr"))) {
-    return "轻量带贴图";
+    return tr("轻量带贴图", "Low-Poly Textured");
   }
-  if (lowerId.includes("lowpoly") || lowerId.includes("low-poly")) return "轻量白模";
+  if (lowerId.includes("lowpoly") || lowerId.includes("low-poly")) return tr("轻量白模", "Low-Poly Mesh");
   if (lowerId.includes("mesh") || lowerId.includes("white") || lowerId.includes("untextured")) {
-    return "纯白模";
+    return tr("纯白模", "Untextured Mesh");
   }
-  if (lowerId.includes("tex") || lowerId.includes("pbr")) return "带贴图（推荐）";
+  if (lowerId.includes("tex") || lowerId.includes("pbr")) return tr("带贴图（推荐）", "Textured (Recommended)");
   const cleaned = option.displayName
     .replace(/\b(?:Voxa\s*3D|Voxa3D|Tripo(?:\s*3D)?|Meshy(?:\s*3D)?)\b/gi, "")
     .replace(/\s*\((?:MCP|textured|mesh|lowpoly_textured|lowpoly)\)\s*/gi, "")
     .replace(/^[\s·/\-–—]+|[\s·/\-–—]+$/g, "")
     .trim();
-  return cleaned || "带贴图模型";
+  return cleaned || tr("带贴图模型", "Textured Model");
 }
 
 /**
@@ -169,7 +170,7 @@ export function formatPlain3dModelOptionLabels(
     } else {
       const idx = (seen.get(base) ?? 0) + 1;
       seen.set(base, idx);
-      result.set(key, `${base} · 风格 ${idx}`);
+      result.set(key, tr(`${base} · 风格 ${idx}`, `${base} · Style ${idx}`));
     }
   }
   return result;

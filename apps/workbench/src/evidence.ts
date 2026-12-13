@@ -4,32 +4,46 @@ import {
   resolveCanonicalUiCraftReport,
   type UiCraftFindingCode,
 } from "@pressmake/protocol";
+import { tr } from "./i18n/runtime-locale.js";
 import type { RevisionEvidenceResponse } from "./types.js";
 
 export const MAX_EVIDENCE_CACHE_BYTES = 32 * 1024 * 1024;
 export const MAX_EVIDENCE_CACHE_ENTRIES = 16;
-const QUALITY_CHECK_LABELS: Record<NonNullable<RevisionEvidenceResponse["evidence"]["qualityAssessment"]>["checks"][number]["id"], string> = {
-  visual_non_graybox_variance: "实玩画面与动作",
-  visual_craft_pipeline: "3D 材质、灯光与后期",
-  visual_scene_craft_audit: "操作时的真实场景",
-  runtime_backend_verified: "硬件渲染",
-  actor_animation_and_contact: "角色动画与接触",
-  surface_feedback_and_trails: "地面痕迹与反馈",
-  audio_responsiveness: "交互音效",
-  tuning_slider_sensitivity: "手感参数的实际变化",
+const QUALITY_CHECK_LABELS: Record<NonNullable<RevisionEvidenceResponse["evidence"]["qualityAssessment"]>["checks"][number]["id"], [string, string]> = {
+  visual_non_graybox_variance: ["实玩画面与动作", "Live gameplay visuals & motion"],
+  visual_craft_pipeline: ["3D 材质、灯光与后期", "3D materials, lighting & post-FX"],
+  visual_scene_craft_audit: ["操作时的真实场景", "Live interactive scene craft"],
+  runtime_backend_verified: ["硬件渲染", "Hardware rendering"],
+  actor_animation_and_contact: ["角色动画与接触", "Character animation & contact"],
+  surface_feedback_and_trails: ["地面痕迹与反馈", "Surface feedback & trails"],
+  audio_responsiveness: ["交互音效", "Interactive audio"],
+  tuning_slider_sensitivity: ["手感参数的实际变化", "Tuning slider responsiveness"],
 };
 
-const UI_CRAFT_FINDING_LABELS: Record<UiCraftFindingCode, string> = {
-  GAME_CONTROL_EMOJI: "控件使用了 Emoji 图标",
-  GENERIC_PRIMARY_CHROME: "主操作按钮样式过于通用",
-  IN_GAME_SAAS_CARD_SLOP: "游戏内卡片呈廉价 SaaS 灰框风格",
-  TITLE_FIGHTER_OCCLUSION: "标题界面遮挡了角色",
-  FIGHTER_HUD_RESPONSE_MISSING: "血条受击反馈缺失",
-  HUMANOID_ACTION_UNRIGGED: "角色缺少骨骼动作驱动",
-  ROUND_TIMER_OFF_CENTER: "桌面端回合计时器未居中",
-  PORTRAIT_FIGHTER_TOO_SMALL: "竖屏角色可视高度过小",
-  FIRST_ACTION_HINT_OVERLAPS_FOCUS: "首操作提示遮挡角色焦点",
+function getQualityCheckLabel(
+  id: NonNullable<RevisionEvidenceResponse["evidence"]["qualityAssessment"]>["checks"][number]["id"],
+  fallback: string,
+): string {
+  const pair = QUALITY_CHECK_LABELS[id];
+  return pair ? tr(pair[0], pair[1]) : fallback;
+}
+
+const UI_CRAFT_FINDING_LABELS: Record<UiCraftFindingCode, [string, string]> = {
+  GAME_CONTROL_EMOJI: ["控件使用了 Emoji 图标", "Controls use emoji icons"],
+  GENERIC_PRIMARY_CHROME: ["主操作按钮样式过于通用", "Primary button styling is too generic"],
+  IN_GAME_SAAS_CARD_SLOP: ["游戏内卡片呈廉价 SaaS 灰框风格", "In-game card uses generic SaaS gray box styling"],
+  TITLE_FIGHTER_OCCLUSION: ["标题界面遮挡了角色", "Title screen occludes the character"],
+  FIGHTER_HUD_RESPONSE_MISSING: ["血条受击反馈缺失", "Health bar hit feedback missing"],
+  HUMANOID_ACTION_UNRIGGED: ["角色缺少骨骼动作驱动", "Character lacks skeletal animation rig"],
+  ROUND_TIMER_OFF_CENTER: ["桌面端回合计时器未居中", "Desktop round timer is off-center"],
+  PORTRAIT_FIGHTER_TOO_SMALL: ["竖屏角色可视高度过小", "Portrait character height is too small"],
+  FIRST_ACTION_HINT_OVERLAPS_FOCUS: ["首操作提示遮挡角色焦点", "First-action hint overlaps character focus"],
 };
+
+function getUiCraftFindingLabel(code: UiCraftFindingCode): string {
+  const pair = UI_CRAFT_FINDING_LABELS[code];
+  return pair ? tr(pair[0], pair[1]) : code;
+}
 
 export interface RevisionEvidenceSummary {
   label: string;
@@ -52,8 +66,8 @@ function summarizeUiCraftForEvidence(
     return {
       status: "missing",
       blocking: true,
-      noticeZh: "游戏界面未核验",
-      gapLabels: ["界面工艺检查报告不一致"],
+      noticeZh: tr("游戏界面未核验", "Game UI not verified"),
+      gapLabels: [tr("界面工艺检查报告不一致", "UI craft audit report mismatch")],
       findings: [],
     };
   }
@@ -83,12 +97,15 @@ function summarizeUiCraftForEvidence(
         : uiCraft.verdict === "pass"
           ? "pass"
           : "advisory";
-  const noticeZh = uiCraft.noticeZh ?? (status === "missing" ? "游戏界面未核验" : "游戏界面待调整");
+  const noticeZh = tr(
+    uiCraft.noticeZh ?? (status === "missing" ? "游戏界面未核验" : "游戏界面待调整"),
+    status === "missing" ? "Game UI not verified" : "Game UI needs adjustment",
+  );
   const relevantFindings = blockingFindings.length > 0 ? blockingFindings : allFindings;
   const gapLabels = blocking
     ? [
         ...new Set(
-          relevantFindings.map((f) => UI_CRAFT_FINDING_LABELS[f.code] ?? f.code),
+          relevantFindings.map((f) => getUiCraftFindingLabel(f.code)),
         ),
       ].slice(0, 3)
     : [];
@@ -97,13 +114,13 @@ function summarizeUiCraftForEvidence(
   }
   const findings = relevantFindings
     .slice(0, 4)
-    .map((f) => `[${f.viewportId}/${f.phase}] ${UI_CRAFT_FINDING_LABELS[f.code] ?? f.code} (${f.target})`);
+    .map((f) => `[${f.viewportId}/${f.phase}] ${getUiCraftFindingLabel(f.code)} (${f.target})`);
   return { status, blocking, noticeZh, gapLabels, findings };
 }
 
 /** Boot checks, gameplay, and measured quality are different claims. */
 export function summarizeRevisionEvidence(evidence: RevisionEvidenceResponse["evidence"] | undefined): RevisionEvidenceSummary {
-  if (!evidence) return { label: "查看试玩记录", qualityGaps: [] };
+  if (!evidence) return { label: tr("查看试玩记录", "View Playtest Log"), qualityGaps: [] };
   const uiCraft = summarizeUiCraftForEvidence(evidence);
   const uiCraftExtra = uiCraft
     ? {
@@ -112,11 +129,11 @@ export function summarizeRevisionEvidence(evidence: RevisionEvidenceResponse["ev
       }
     : {};
   if (evidence.verificationLevel === "boot_smoke_only") {
-    return { label: "只验证了能启动", qualityGaps: uiCraft?.gapLabels ?? [], ...uiCraftExtra };
+    return { label: tr("只验证了能启动", "Boot smoke test only"), qualityGaps: uiCraft?.gapLabels ?? [], ...uiCraftExtra };
   }
   if (evidence.verificationLevel !== "gameplay_verified") {
     return {
-      label: "自动试玩未通过",
+      label: tr("自动试玩未通过", "Automated playtest failed"),
       qualityGaps: uiCraft?.blocking ? uiCraft.gapLabels : [],
       ...uiCraftExtra,
     };
@@ -127,26 +144,26 @@ export function summarizeRevisionEvidence(evidence: RevisionEvidenceResponse["ev
   if (quality?.tier === "deliverable") {
     if (uiCraft?.blocking) {
       return {
-        label: `玩法通过 · ${uiCraft.noticeZh}`,
+        label: tr(`玩法通过 · ${uiCraft.noticeZh}`, `Gameplay passed · ${uiCraft.noticeZh}`),
         qualityGaps: uiCraft.gapLabels,
         ...uiCraftExtra,
       };
     }
-    return { label: "玩法与自动质量检查通过", qualityGaps: [], ...uiCraftExtra };
+    return { label: tr("玩法与自动质量检查通过", "Gameplay & quality checks passed"), qualityGaps: [], ...uiCraftExtra };
   }
   const baseQualityGaps = quality?.checks.filter(c => c.required && !c.passed).slice(0, 3)
-    .map(c => QUALITY_CHECK_LABELS[c.id] ?? c.name) ?? [];
+    .map(c => getQualityCheckLabel(c.id, c.name)) ?? [];
   const mergedGaps = uiCraft?.blocking
     ? [...new Set([...baseQualityGaps, ...uiCraft.gapLabels])]
     : baseQualityGaps;
   const label =
     quality?.tier === "graybox_rejected"
-      ? "玩法通过 · 画面检查未通过"
+      ? tr("玩法通过 · 画面检查未通过", "Gameplay passed · Visual audit failed")
       : quality?.tier === "playable_needs_polish"
-        ? "玩法通过 · 还需打磨"
+        ? tr("玩法通过 · 还需打磨", "Gameplay passed · Needs polish")
         : uiCraft?.blocking
-          ? `玩法通过 · ${uiCraft.noticeZh}`
-          : "玩法通过 · 成品质量未验收";
+          ? tr(`玩法通过 · ${uiCraft.noticeZh}`, `Gameplay passed · ${uiCraft.noticeZh}`)
+          : tr("玩法通过 · 成品质量未验收", "Gameplay passed · Quality not verified");
   return {
     label,
     qualityGaps: mergedGaps,
@@ -166,26 +183,46 @@ export function buildPlaytestPolishPrompt(
     if (!size) return [];
     const target =
       env.viewportId === "desktop"
-        ? "桌面"
+        ? tr("桌面", "Desktop")
         : env.viewportId === "mobile-landscape"
-          ? "横屏触屏"
-          : "模拟触屏";
-    return [`${target}：实渲染 ${size.widthPx}×${size.heightPx}，画布显示 ${Math.round(size.cssWidth)}×${Math.round(size.cssHeight)} CSS 像素`];
+          ? tr("横屏触屏", "Landscape Touch")
+          : tr("模拟触屏", "Simulated Touch");
+    return [tr(
+      `${target}：实渲染 ${size.widthPx}×${size.heightPx}，画布显示 ${Math.round(size.cssWidth)}×${Math.round(size.cssHeight)} CSS 像素`,
+      `${target}: rendered ${size.widthPx}×${size.heightPx}, canvas ${Math.round(size.cssWidth)}×${Math.round(size.cssHeight)} CSS px`,
+    )];
   });
   const uiCraftLine = uiCraftFindings?.length
-    ? "界面工艺检查发现：" + uiCraftFindings.join("；") + "。"
+    ? tr("界面工艺检查发现：" + uiCraftFindings.join("；") + "。", "UI craft audit findings: " + uiCraftFindings.join("; ") + ".")
     : uiCraftStatus === "missing"
-      ? "界面工艺检查未完成核验，请确认标题页与游玩态控件、角色构图及受击反馈完整可见。"
+      ? tr(
+          "界面工艺检查未完成核验，请确认标题页与游玩态控件、角色构图及受击反馈完整可见。",
+          "UI craft audit is incomplete. Ensure title and in-game controls, character framing, and hit feedback are clearly visible.",
+        )
       : "";
   return [
-    "请按这款游戏自己的题意，打磨当前可玩场景。附件依次是 " + frames.map(f => evidenceFrameLabel(f.name)).join("、") + "。",
-    probe ? "代表动作：" + probe.action + "。预期可见结果：" + probe.expected + "。复验时尽量重放同一动作。" : "",
+    tr(
+      "请按这款游戏自己的题意，打磨当前可玩场景。附件依次是 " + frames.map(f => evidenceFrameLabel(f.name)).join("、") + "。",
+      "Please polish the current playable scene according to this game's design. Attachments in order: " + frames.map(f => evidenceFrameLabel(f.name)).join(", ") + ".",
+    ),
+    probe
+      ? tr(
+          "代表动作：" + probe.action + "。预期可见结果：" + probe.expected + "。复验时尽量重放同一动作。",
+          "Representative action: " + probe.action + ". Expected visible outcome: " + probe.expected + ". Replay the same action when re-verifying.",
+        )
+      : "",
     qualityGaps.length
-      ? "自动试玩未确认：" + qualityGaps.join("、") + "。请先区分测试没采到证据，还是实际效果不达标；不要为过检查改报分数或伪造证据。"
+      ? tr(
+          "自动试玩未确认：" + qualityGaps.join("、") + "。请先区分测试没采到证据，还是实际效果不达标；不要为过检查改报分数或伪造证据。",
+          "Not confirmed by automated playtest: " + qualityGaps.join(", ") + ". First check whether evidence was missing or quality fell short; never fake scores or evidence to pass checks.",
+        )
       : "",
     uiCraftLine,
-    sizes.length ? "本次试玩实际尺寸：" + sizes.join("；") + "。" : "",
-    "从实玩中找出对构图、可读性或操作反馈影响最大的具体缺陷，改进后在桌面和触屏复验。保留原有规则、作者的美术方向、素材授权和可玩进度。",
+    sizes.length ? tr("本次试玩实际尺寸：" + sizes.join("；") + "。", "Playtest viewport sizes: " + sizes.join("; ") + ".") : "",
+    tr(
+      "从实玩中找出对构图、可读性或操作反馈影响最大的具体缺陷，改进后在桌面和触屏复验。保留原有规则、作者的美术方向、素材授权和可玩进度。",
+      "Identify the highest-impact issues in framing, readability, or input feedback from actual play, fix them, and re-verify on desktop and touch. Preserve core rules, art direction, asset licenses, and playable progress.",
+    ),
   ].filter(Boolean).join("\n");
 }
 
@@ -340,23 +377,26 @@ export function evidenceFrameViewport(name: string): "desktop" | "mobile" | unde
   return undefined;
 }
 
-const FRAME_PHASE_LABELS: ReadonlyMap<string, string> = new Map([
-  ["menu", "菜单"],
-  ["playing", "游戏中"],
-  ["input", "输入"],
-  ["action", "动作"],
-  ["restart", "重开"],
-  ["restarted", "重开"],
+const FRAME_PHASE_LABELS: ReadonlyMap<string, [string, string]> = new Map([
+  ["menu", ["菜单", "Menu"]],
+  ["playing", ["游戏中", "Playing"]],
+  ["input", ["输入", "Input"]],
+  ["action", ["动作", "Action"]],
+  ["restart", ["重开", "Restart"]],
+  ["restarted", ["重开", "Restarted"]],
 ]);
 
 export function evidenceFrameLabel(name: string): string {
   const stem = name.replace(/\.[^.]+$/, "");
   const viewport = evidenceFrameViewport(stem);
-  const viewportLabel = viewport === "desktop" ? "桌面" : viewport === "mobile" ? "模拟触屏" : undefined;
-  if (viewportLabel && stem.endsWith("-before-input")) return viewportLabel + " · 操作前";
+  const viewportLabel = viewport === "desktop" ? tr("桌面", "Desktop") : viewport === "mobile" ? tr("模拟触屏", "Touch") : undefined;
+  if (viewportLabel && stem.endsWith("-before-input")) return viewportLabel + tr(" · 操作前", " · Before Input");
   for (const token of stem.toLowerCase().split(/[^a-z0-9]+/)) {
-    const phase = FRAME_PHASE_LABELS.get(token);
-    if (phase) return viewportLabel ? `${viewportLabel} · ${phase}` : phase;
+    const pair = FRAME_PHASE_LABELS.get(token);
+    if (pair) {
+      const phase = tr(pair[0], pair[1]);
+      return viewportLabel ? `${viewportLabel} · ${phase}` : phase;
+    }
   }
   return viewportLabel ?? stem;
 }
@@ -374,6 +414,7 @@ export function auditedActionEvidenceFrames(evidence: RevisionEvidenceResponse) 
   return (evidence.auditFrames ?? []).flatMap(({ name, tick, dataUrl }) => {
     const viewport = evidenceFrameViewport(name);
     if (!viewport || name !== `quality-${viewport}-action.png` || !Number.isSafeInteger(tick) || tick < 0) return [];
-    return [{ dataUrl, label: (viewport === "desktop" ? "桌面" : "模拟触屏") + " · 3D 画面检查（第 " + tick + " 帧）" }];
+    const vpLabel = viewport === "desktop" ? tr("桌面", "Desktop") : tr("模拟触屏", "Touch");
+    return [{ dataUrl, label: vpLabel + tr(` · 3D 画面检查（第 ${tick} 帧）`, ` · 3D Visual Audit (Frame ${tick})`) }];
   });
 }

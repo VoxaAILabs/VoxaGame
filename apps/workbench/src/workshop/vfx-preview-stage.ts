@@ -16,6 +16,7 @@ import type {
   StudioProjectSnapshot,
   WorkspaceFileEntry,
 } from "../types.js";
+import { tr } from "../i18n/runtime-locale.js";
 
 export const VFX_WEBGL_BUNDLE_FILENAME = "vfx-webgl.js";
 export const VFX_WEBGL_GLOBAL_KEY = "__PRESSMAKE_VFX_WEBGL__";
@@ -256,8 +257,8 @@ export function parseAndValidateVfxRecipeFile(params: {
       bytes: params.bytes,
       sha256Hex: params.sha256Hex,
       valid: false,
-      displayName: fallbackName || "未命名特效",
-      errors: ["特效路径不合法，仅允许 src/vfx/*.vfx.json 内的声明式配方"],
+      displayName: fallbackName || tr("未命名特效", "Untitled VFX"),
+      errors: [tr("特效路径不合法，仅允许 src/vfx/*.vfx.json 内的声明式配方", "Invalid VFX path; only declarative recipes under src/vfx/*.vfx.json are allowed")],
     };
   }
   const utf8Bytes = params.content.length > VFX_RECIPE_LIMITS.maxJsonBytes
@@ -268,8 +269,8 @@ export function parseAndValidateVfxRecipeFile(params: {
       bytes: Math.max(params.bytes, utf8Bytes),
       sha256Hex: params.sha256Hex,
       valid: false,
-      displayName: fallbackName || "未命名特效",
-      errors: [`特效文件超出安全体积上限（${VFX_RECIPE_LIMITS.maxJsonBytes} 字节）`],
+      displayName: fallbackName || tr("未命名特效", "Untitled VFX"),
+      errors: [tr(`特效文件超出安全体积上限（${VFX_RECIPE_LIMITS.maxJsonBytes} 字节）`, `VFX file exceeds safe size limit (${VFX_RECIPE_LIMITS.maxJsonBytes} bytes)`)],
     };
   }
 
@@ -282,8 +283,8 @@ export function parseAndValidateVfxRecipeFile(params: {
       bytes: params.bytes,
       sha256Hex: params.sha256Hex,
       valid: false,
-      displayName: fallbackName || "未命名特效",
-      errors: [`JSON 解析失败：${err instanceof Error ? err.message : "格式无效"}`],
+      displayName: fallbackName || tr("未命名特效", "Untitled VFX"),
+      errors: [tr(`JSON 解析失败：${err instanceof Error ? err.message : "格式无效"}`, `JSON parse failed: ${err instanceof Error ? err.message : "Invalid format"}`)],
     };
   }
 
@@ -294,8 +295,8 @@ export function parseAndValidateVfxRecipeFile(params: {
       bytes: params.bytes,
       sha256Hex: params.sha256Hex,
       valid: false,
-      displayName: fallbackName || "未命名特效",
-      errors: result.errors.length > 0 ? result.errors : ["特效配方未通过声明式校验"],
+      displayName: fallbackName || tr("未命名特效", "Untitled VFX"),
+      errors: result.errors.length > 0 ? result.errors : [tr("特效配方未通过声明式校验", "VFX recipe failed declarative validation")],
     };
   }
 
@@ -319,7 +320,10 @@ export function parseAndValidateVfxRecipeFile(params: {
 }
 
 export function buildVfxComposerDraftPrompt(item: ValidatedVfxRecipeEntry): string {
-  return `请将已验证的特效配方 ${item.relPath}接入当前游戏的对应触发时机。`;
+  return tr(
+    `请将已验证的特效配方 ${item.relPath}接入当前游戏的对应触发时机。`,
+    `Wire the validated VFX recipe ${item.relPath} into the matching gameplay trigger.`,
+  );
 }
 
 function createStoneTileCanvasTexture(
@@ -553,16 +557,16 @@ export function createVfxPreviewStageController(
     const bgBtn = getBgToggleBtn();
     if (bgBtn) {
       const isNight = surfaceMode === "dark";
-      bgBtn.textContent = isNight ? "夜间背景" : "日间背景";
+      bgBtn.textContent = isNight ? tr("夜间背景", "Night Backdrop") : tr("日间背景", "Daylight Backdrop");
       bgBtn.setAttribute("aria-pressed", String(isNight));
-      bgBtn.setAttribute("aria-label", isNight ? "切换为日间背景" : "切换为夜间背景");
+      bgBtn.setAttribute("aria-label", isNight ? tr("切换为日间背景", "Switch to Daylight Backdrop") : tr("切换为夜间背景", "Switch to Night Backdrop"));
       bgBtn.disabled = !validSelected;
     }
 
     const playBtn = getPlayBtn();
     if (playBtn) {
       playBtn.disabled = !validSelected;
-      playBtn.textContent = playing ? "重播特效" : "播放特效";
+      playBtn.textContent = playing ? tr("重播特效", "Replay VFX") : tr("播放特效", "Play VFX");
       playBtn.setAttribute("aria-label", playBtn.textContent);
     }
 
@@ -574,20 +578,25 @@ export function createVfxPreviewStageController(
     const titleEl = getTitleEl();
     const metaEl = getMetaEl();
     if (!selected) {
-      if (titleEl) titleEl.textContent = "特效实时预览";
+      if (titleEl) titleEl.textContent = tr("特效实时预览", "Live VFX Preview");
       if (metaEl) {
         metaEl.textContent = snap
-          ? "选择一个特效"
-          : "打开项目后可查看特效";
+          ? tr("选择一个特效", "Select a VFX recipe")
+          : tr("打开项目后可查看特效", "Open a project to view VFX");
       }
     } else if (!selected.valid) {
       if (titleEl) titleEl.textContent = selected.displayName;
-      if (metaEl) metaEl.textContent = `配方未就绪 · ${selected.relPath}`;
+      if (metaEl) metaEl.textContent = tr(`配方未就绪 · ${selected.relPath}`, `Recipe not ready · ${selected.relPath}`);
     } else {
       if (titleEl) titleEl.textContent = selected.displayName;
-      const warnSuffix = selected.warnings.length > 0 ? ` · ${selected.warnings.length} 条提示` : "";
+      const warnSuffix = selected.warnings.length > 0
+        ? tr(` · ${selected.warnings.length} 条提示`, ` · ${selected.warnings.length} notice(s)`)
+        : "";
       if (metaEl) {
-        metaEl.textContent = `${selected.durationSec.toFixed(2)} 秒 · ${selected.layerCount} 层${warnSuffix}`;
+        metaEl.textContent = tr(
+          `${selected.durationSec.toFixed(2)} 秒 · ${selected.layerCount} 层${warnSuffix}`,
+          `${selected.durationSec.toFixed(2)}s · ${selected.layerCount} layers${warnSuffix}`,
+        );
         metaEl.title = selected.relPath;
       }
     }
@@ -608,8 +617,8 @@ export function createVfxPreviewStageController(
       const empty = document.createElement("div");
       empty.className = "vfx-shelf-empty";
       empty.textContent = snap
-        ? "这个项目还没有特效。可以在对话里描述你想要的效果。"
-        : "打开项目后可查看特效";
+        ? tr("这个项目还没有特效。可以在对话里描述你想要的效果。", "No VFX recipes in this project yet. Describe the effect you want in chat.")
+        : tr("打开项目后可查看特效", "Open a project to view VFX");
       list.appendChild(empty);
       return;
     }
@@ -646,8 +655,8 @@ export function createVfxPreviewStageController(
       const meta = document.createElement("span");
       meta.className = "vfx-shelf-item-meta";
       meta.textContent = item.valid
-        ? `${item.durationSec.toFixed(2)} 秒 · ${item.layerCount} 层`
-        : "无法预览";
+        ? tr(`${item.durationSec.toFixed(2)} 秒 · ${item.layerCount} 层`, `${item.durationSec.toFixed(2)}s · ${item.layerCount} layers`)
+        : tr("无法预览", "Cannot preview");
 
       btn.append(top, meta);
       btn.addEventListener("click", () => {
@@ -708,7 +717,7 @@ export function createVfxPreviewStageController(
       return null;
     }
     if (!bundle) {
-      showViewportOverlay("3D 特效渲染引擎未就绪", "未能加载轻量 Three.js 特效预览模块，请重试或刷新。");
+      showViewportOverlay(tr("3D 特效渲染引擎未就绪", "3D VFX Renderer Not Ready"), tr("未能加载轻量 Three.js 特效预览模块，请重试或刷新。", "Failed to load the lightweight Three.js VFX preview module. Retry or reload."));
       setStatusPill(null);
       return null;
     }
@@ -723,7 +732,7 @@ export function createVfxPreviewStageController(
         powerPreference: "low-power",
       });
     } catch {
-      showViewportOverlay("当前环境不支持 WebGL 特效预览", "请检查图形加速状态；你仍可将已验证配方直接带入对话使用。");
+      showViewportOverlay(tr("当前环境不支持 WebGL 特效预览", "WebGL VFX Preview Unsupported"), tr("请检查图形加速状态；你仍可将已验证配方直接带入对话使用。", "Check GPU acceleration; you can still send validated recipes to chat."));
       setStatusPill(null);
       return null;
     }
@@ -774,7 +783,7 @@ export function createVfxPreviewStageController(
       ringMat.dispose();
       renderer.dispose();
       releaseCanvas(renderer, canvas);
-      showViewportOverlay("特效运行时初始化失败", "无法初始化声明式特效管理器，请刷新重试。");
+      showViewportOverlay(tr("特效运行时初始化失败", "VFX Runtime Init Failed"), tr("无法初始化声明式特效管理器，请刷新重试。", "Could not initialize the declarative VFX manager. Reload and try again."));
       setStatusPill(null);
       return null;
     }
@@ -783,7 +792,7 @@ export function createVfxPreviewStageController(
       ev.preventDefault?.();
       contextLostNotice = true;
       teardownGpuRuntime();
-      showViewportOverlay("图形上下文已释放", "WebGL 上下文暂时中断，点击「播放特效」可重新初始化预览。");
+      showViewportOverlay(tr("图形上下文已释放", "Graphics Context Released"), tr("WebGL 上下文暂时中断，点击「播放特效」可重新初始化预览。", "WebGL context was interrupted. Click Play VFX to reinitialize."));
       setStatusPill(null);
       syncToolbarAndActions();
     };
@@ -828,17 +837,17 @@ export function createVfxPreviewStageController(
     if (!selected) {
       teardownGpuRuntime();
       showViewportOverlay(
-        "特效预览",
+        tr("特效预览", "VFX Preview"),
         options.getSnapshot()
-          ? "这个项目还没有可预览的特效"
-          : "打开项目后可查看特效",
+          ? tr("这个项目还没有可预览的特效", "No previewable VFX recipes in this project yet")
+          : tr("打开项目后可查看特效", "Open a project to view VFX"),
       );
       setStatusPill(null);
       return;
     }
     if (!selected.valid) {
       teardownGpuRuntime();
-      showViewportOverlay("配方未就绪 · 无法预览", selected.errors.join("；"));
+      showViewportOverlay(tr("配方未就绪 · 无法预览", "Recipe Not Ready · Cannot Preview"), selected.errors.join(tr("；", "; ")));
       setStatusPill(null);
       return;
     }
@@ -847,7 +856,7 @@ export function createVfxPreviewStageController(
       hideViewportOverlay();
       gpuRuntime.vfxManager.reset();
       gpuRuntime.renderer.render(gpuRuntime.scene, gpuRuntime.camera);
-      setStatusPill("点击「播放特效」查看一次完整演出");
+      setStatusPill(tr("点击「播放特效」查看一次完整演出", "Click Play VFX to preview once"));
     }
   }
 
@@ -868,7 +877,7 @@ export function createVfxPreviewStageController(
     if (!rt || rt !== gpuRuntime || seq !== playbackSeq || !canUseScannedRecipe()) return;
     hideViewportOverlay();
     rt.renderer.render(rt.scene, rt.camera);
-    setStatusPill("点击「播放特效」查看一次完整演出");
+    setStatusPill(tr("点击「播放特效」查看一次完整演出", "Click Play VFX to preview once"));
     syncToolbarAndActions();
   }
 
@@ -902,8 +911,8 @@ export function createVfxPreviewStageController(
     } catch (err) {
       teardownGpuRuntime();
       showViewportOverlay(
-        "特效播放受阻",
-        err instanceof Error ? err.message : "无法实例化该声明式特效",
+        tr("特效播放受阻", "VFX Playback Blocked"),
+        err instanceof Error ? err.message : tr("无法实例化该声明式特效", "Could not instantiate this declarative VFX recipe"),
       );
       setStatusPill(null);
       syncToolbarAndActions();
@@ -918,7 +927,7 @@ export function createVfxPreviewStageController(
     hideViewportOverlay();
     rt.vfxManager.update(0);
     rt.renderer.render(rt.scene, rt.camera);
-    setStatusPill("正在播放");
+    setStatusPill(tr("正在播放", "Playing"));
     syncToolbarAndActions();
 
     const step = () => {
@@ -941,7 +950,7 @@ export function createVfxPreviewStageController(
         stopPlaybackLoop();
         rt.vfxManager.reset();
         rt.renderer.render(rt.scene, rt.camera);
-        setStatusPill("播放结束");
+        setStatusPill(tr("播放结束", "Playback complete"));
         syncToolbarAndActions();
         return;
       }
@@ -965,8 +974,8 @@ export function createVfxPreviewStageController(
     if (getSelectedItem()?.valid && panelOpen && workshopTabActive) {
       setStatusPill(
         surfaceMode === "dark"
-          ? "已切换至夜间背景 · 点击「播放特效」查看"
-          : "已切换至日间背景 · 点击「播放特效」查看",
+          ? tr("已切换至夜间背景 · 点击「播放特效」查看", "Switched to Night Backdrop · Click Play VFX to preview")
+          : tr("已切换至日间背景 · 点击「播放特效」查看", "Switched to Daylight Backdrop · Click Play VFX to preview"),
       );
     }
   }
@@ -988,7 +997,13 @@ export function createVfxPreviewStageController(
     // Recipe files can be previewed without a gameplay integration contract.
     // The current verified slot API has no VFX kind or cue consumer.
     options.onInsertComposerDraft(buildVfxComposerDraftPrompt(item), item.relPath);
-    options.showToast(`已把「${item.displayName}」加入对话草稿。请补充触发时机后发送。`, 3200);
+    options.showToast(
+      tr(
+        `已把「${item.displayName}」加入对话草稿。请补充触发时机后发送。`,
+        `Added "${item.displayName}" to your chat draft. Specify the trigger timing and send.`,
+      ),
+      3200,
+    );
     return true;
   }
 
@@ -1035,12 +1050,12 @@ export function createVfxPreviewStageController(
           loadedRecipes.push({
             relPath: file.path, bytes: file.bytes, sha256Hex: "", valid: false,
             displayName: file.path.split("/").at(-1) ?? file.path,
-            errors: ["特效文件过大，无法预览"],
+            errors: [tr("特效文件过大，无法预览", "VFX file is too large to preview")],
           });
           continue;
         }
         if (!bundle) {
-          showViewportOverlay("特效预览暂时无法使用", "请点击刷新重试。");
+          showViewportOverlay(tr("特效预览暂时无法使用", "VFX Preview Unavailable"), tr("请点击刷新重试。", "Click Refresh to try again."));
           return;
         }
         try {
@@ -1065,7 +1080,7 @@ export function createVfxPreviewStageController(
             sha256Hex: "",
             valid: false,
             displayName: sanitizeDisplayText(file.path.split("/").pop()?.replace(/\.vfx\.json$/i, "") || file.path),
-            errors: [err instanceof Error ? err.message : "读取特效配方失败"],
+            errors: [err instanceof Error ? err.message : tr("读取特效配方失败", "Failed to read VFX recipe")],
           });
         }
       }

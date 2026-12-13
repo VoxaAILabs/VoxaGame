@@ -28,6 +28,7 @@ import {
   placeholder as cmPlaceholder,
 } from "@codemirror/view";
 import { tags } from "@lezer/highlight";
+import { tr } from "./i18n/runtime-locale.js";
 import type { WorkbenchTheme } from "./types.js";
 
 export type CodeLanguageId =
@@ -112,6 +113,7 @@ export function getCodeLanguageLabel(lang: CodeLanguageId, filePath?: string | n
     if (lower.endsWith(".tscn") || lower.endsWith(".tres")) return "Godot Scene";
     if (lower.endsWith(".godot") || lower.endsWith(".cfg")) return "Godot Config";
   }
+  if (lang === "plain") return tr("纯文本", "Plain Text");
   return LANGUAGE_LABELS[lang];
 }
 

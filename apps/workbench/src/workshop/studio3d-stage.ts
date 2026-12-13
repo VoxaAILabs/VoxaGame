@@ -8,9 +8,11 @@ import {
   buildUniqueMediaAssetPath,
   extractMediaTaskProgressPct,
   formatStudio3dDisplayName,
+  getProp3dPresetLabel,
   isProceduralStudio3dPath,
   type PersistedMediaTask,
 } from "../workshop-helpers.js";
+import { getActiveWorkbenchLocale, tr } from "../i18n/runtime-locale.js";
 import {
   formatPlain3dTaskLabel,
   isLargeGlbPreviewFile,
@@ -162,9 +164,12 @@ export function createStudio3dStageController(
         emptyEl?.classList.add("hidden");
         hideLargeFileGuard();
         setViewportSizePill(active?.bytes);
-        const texPart = scene.textureCount > 0 ? "带贴图" : `${scene.materialCount} 材质`;
-        const animPart = scene.animations.length > 0 ? ` · ${scene.animations.length} 动画` : "";
-        const statsLine = `${scene.totalTriangles.toLocaleString("zh-CN")} 面 · ${texPart}${animPart}`;
+        const texPart = scene.textureCount > 0 ? tr("带贴图", "Textured") : tr(`${scene.materialCount} 材质`, `${scene.materialCount} mats`);
+        const animPart = scene.animations.length > 0 ? tr(` · ${scene.animations.length} 动画`, ` · ${scene.animations.length} anims`) : "";
+        const statsLine = tr(
+          `${scene.totalTriangles.toLocaleString("zh-CN")} 面 · ${texPart}${animPart}`,
+          `${scene.totalTriangles.toLocaleString(getActiveWorkbenchLocale())} tris · ${texPart}${animPart}`,
+        );
         if (telemetryEl) {
           telemetryEl.textContent = statsLine;
         }
@@ -176,7 +181,9 @@ export function createStudio3dStageController(
         const emptyTitle = document.getElementById("studio3d-empty-title");
         const emptySub = document.getElementById("studio3d-empty-sub");
         hideLargeFileGuard();
-        const reason = err instanceof GlbViewerBudgetError ? "模型超出预览上限" : "暂时无法显示 3D 预览";
+        const reason = err instanceof GlbViewerBudgetError
+          ? tr("模型超出预览上限", "Model exceeds preview limit")
+          : tr("暂时无法显示 3D 预览", "Unable to render 3D preview");
         if (telemetryEl) telemetryEl.textContent = reason;
         if (emptyTitle) emptyTitle.textContent = reason;
         if (emptySub) emptySub.textContent = err.message;
@@ -225,13 +232,13 @@ export function createStudio3dStageController(
     emptyEl?.classList.add("hidden");
 
     if (badgeEl) {
-      badgeEl.textContent = `${formatBytes(bytes)} · ${isRaw ? "原始高模文件较大" : "模型文件较大"}`;
+      badgeEl.textContent = `${formatBytes(bytes)} · ${isRaw ? tr("原始高模文件较大", "Large high-poly source file") : tr("模型文件较大", "Large model file")}`;
     }
     if (titleEl) titleEl.textContent = displayTitle;
     if (descEl) {
       descEl.textContent = overLimit
-        ? "该模型超过 100 MB 的预览上限。可以先简化模型，再重新打开。"
-        : "该模型超过 20 MB，已跳过自动预览。需要时可手动加载。";
+        ? tr("该模型超过 100 MB 的预览上限。可以先简化模型，再重新打开。", "This model exceeds the 100 MB preview limit. Simplify it before reopening.")
+        : tr("该模型超过 20 MB，已跳过自动预览。需要时可手动加载。", "This model exceeds 20 MB, so auto-preview was skipped. Load manually when needed.");
     }
     loadButton?.classList.toggle("hidden", overLimit);
     guardEl?.classList.remove("hidden");
@@ -307,12 +314,12 @@ export function createStudio3dStageController(
     if (btnFullscreen) btnFullscreen.disabled = !hasModel;
     if (btnEquip) {
       btnEquip.disabled = !hasModel || !snap || isRawActive;
-      btnEquip.textContent = "用到游戏里";
+      btnEquip.textContent = tr("用到游戏里", "Use in Game");
       btnEquip.title = isRawActive
-        ? "未压缩源文件不直接进游戏，请选择优化后的游戏模型"
+        ? tr("未压缩源文件不直接进游戏，请选择优化后的游戏模型", "Uncompressed source files cannot go directly into the game. Select an optimized game model.")
         : active?.slotId
-          ? `将「${active.title}」用到游戏里`
-          : "将此 3D 模型带入对话并用到游戏里";
+          ? tr(`将「${active.title}」用到游戏里`, `Use "${active.title}" in the game`)
+          : tr("将此 3D 模型带入对话并用到游戏里", "Send this 3D model to chat to use in the game");
     }
     if (btnReplace) {
       const canShowReplace = Boolean(active?.slotId && !isRawActive && desktop.pickLocalAssetFile);
@@ -346,10 +353,10 @@ export function createStudio3dStageController(
     const emptyEl = document.getElementById("studio3d-viewport-empty");
     const emptyTitleEl = document.getElementById("studio3d-empty-title");
     const emptySubEl = document.getElementById("studio3d-empty-sub");
-    if (titleEl) titleEl.textContent = "3D 模型预览";
-    if (telemetryEl) telemetryEl.textContent = "点选左侧模型即可拖拽旋转查看";
-    if (emptyTitleEl) emptyTitleEl.textContent = emptyTitle ?? "3D 模型预览";
-    if (emptySubEl) emptySubEl.textContent = emptySub ?? "点选左侧模型即可拖拽旋转查看，或在下方输入描述生成新模型";
+    if (titleEl) titleEl.textContent = tr("3D 模型预览", "3D Model Preview");
+    if (telemetryEl) telemetryEl.textContent = tr("点选左侧模型即可拖拽旋转查看", "Select a model on the left to orbit and inspect");
+    if (emptyTitleEl) emptyTitleEl.textContent = emptyTitle ?? tr("3D 模型预览", "3D Model Preview");
+    if (emptySubEl) emptySubEl.textContent = emptySub ?? tr("点选左侧模型即可拖拽旋转查看，或在下方输入描述生成新模型", "Select a model on the left to orbit, or describe a new model below");
     emptyEl?.classList.remove("hidden");
     syncStudio3dViewportControls();
   }
@@ -392,7 +399,7 @@ export function createStudio3dStageController(
       return;
     }
     localState.studio3dActiveModel = model;
-    if (telemetryEl) telemetryEl.textContent = model.metaFallback ?? "正在加载 3D 预览…";
+    if (telemetryEl) telemetryEl.textContent = model.metaFallback ?? tr("正在加载 3D 预览…", "Loading 3D preview…");
     emptyEl?.classList.add("hidden");
     renderStudio3dShelf();
     syncStudio3dViewportControls();
@@ -438,8 +445,8 @@ export function createStudio3dStageController(
       localState.studio3dLargeGuardFile = file;
       if (telemetryEl) {
         telemetryEl.textContent = isRawSourceModelPath(file.path)
-          ? "未压缩源文件 · 已跳过自动预览"
-          : "模型体积超过 20 MB · 已跳过自动预览";
+          ? tr("未压缩源文件 · 已跳过自动预览", "Uncompressed source file · Auto-preview skipped")
+          : tr("模型体积超过 20 MB · 已跳过自动预览", "Model exceeds 20 MB · Auto-preview skipped");
       }
       loadGuardedPreview = () => {
         if (shell.isCurrentWorkspaceRevision(snap)) return selectWorkspaceGlbFile(file, { forceLargePreview: true });
@@ -454,7 +461,7 @@ export function createStudio3dStageController(
     hideLargeFileGuard();
     renderStudio3dShelf();
     syncStudio3dViewportControls();
-    if (telemetryEl) telemetryEl.textContent = "正在加载 3D 预览…";
+    if (telemetryEl) telemetryEl.textContent = tr("正在加载 3D 预览…", "Loading 3D preview…");
 
     const loadSeq = ++localState.studio3dLoadSeq;
     const cacheKey = mediaCacheKey(snap, file.path);
@@ -468,19 +475,19 @@ export function createStudio3dStageController(
         }
         setViewportSizePill(payload.bytes ?? file.bytes);
         const statsParts = [
-          payload.glb ? `${payload.glb.triangleCount.toLocaleString("zh-CN")} 面` : null,
-          payload.glb ? `${payload.glb.materialCount} 材质` : null,
+          payload.glb ? tr(`${payload.glb.triangleCount.toLocaleString("zh-CN")} 面`, `${payload.glb.triangleCount.toLocaleString(getActiveWorkbenchLocale())} tris`) : null,
+          payload.glb ? tr(`${payload.glb.materialCount} 材质`, `${payload.glb.materialCount} mats`) : null,
         ].filter(Boolean);
         if (telemetryEl) {
           telemetryEl.textContent = statsParts.length > 0
-            ? `${statsParts.join(" · ")} · 文件超过预览上限`
-            : "文件超过浏览器内实时预览上限";
+            ? tr(`${statsParts.join(" · ")} · 文件超过预览上限`, `${statsParts.join(" · ")} · Exceeds preview limit`)
+            : tr("文件超过浏览器内实时预览上限", "File exceeds in-browser live preview limit");
         }
-        if (emptyTitleEl) emptyTitleEl.textContent = `${displayTitle}（体积超出实时预览上限）`;
+        if (emptyTitleEl) emptyTitleEl.textContent = tr(`${displayTitle}（体积超出实时预览上限）`, `${displayTitle} (Exceeds live preview limit)`);
         if (emptySubEl) {
           emptySubEl.textContent = statsParts.length > 0
-            ? `${formatBytes(file.bytes)} · ${statsParts.join(" · ")}，请使用优化后的游戏模型进行交互预览`
-            : `${formatBytes(file.bytes)} · 请使用优化后的游戏模型进行交互预览`;
+            ? tr(`${formatBytes(file.bytes)} · ${statsParts.join(" · ")}，请使用优化后的游戏模型进行交互预览`, `${formatBytes(file.bytes)} · ${statsParts.join(" · ")}. Use an optimized game model for interactive preview.`)
+            : tr(`${formatBytes(file.bytes)} · 请使用优化后的游戏模型进行交互预览`, `${formatBytes(file.bytes)} · Use an optimized game model for interactive preview.`);
         }
         emptyEl?.classList.remove("hidden");
         document.getElementById("studio3d-inline-canvas")?.classList.add("hidden");
@@ -493,8 +500,8 @@ export function createStudio3dStageController(
         return;
       }
       const fallbackParts = [
-        payload.glb ? `${payload.glb.triangleCount.toLocaleString("zh-CN")} 面` : null,
-        payload.glb ? `${payload.glb.materialCount} 材质` : null,
+        payload.glb ? tr(`${payload.glb.triangleCount.toLocaleString("zh-CN")} 面`, `${payload.glb.triangleCount.toLocaleString(getActiveWorkbenchLocale())} tris`) : null,
+        payload.glb ? tr(`${payload.glb.materialCount} 材质`, `${payload.glb.materialCount} mats`) : null,
       ].filter(Boolean);
       loadModelIntoInlineViewport({
         key,
@@ -512,7 +519,7 @@ export function createStudio3dStageController(
       return;
     }
 
-    if (emptyTitleEl) emptyTitleEl.textContent = `正在加载 ${displayTitle}…`;
+    if (emptyTitleEl) emptyTitleEl.textContent = tr(`正在加载 ${displayTitle}…`, `Loading ${displayTitle}…`);
     if (emptySubEl) emptySubEl.textContent = formatBytes(file.bytes);
     emptyEl?.classList.remove("hidden");
 
@@ -533,7 +540,7 @@ export function createStudio3dStageController(
       applyPayload(payload);
     } catch (err) {
       if (loadSeq !== localState.studio3dLoadSeq || !shell.isCurrentWorkspaceRevision(snap)) return;
-      clearInlineStudio3dViewport("加载 3D 模型失败", err instanceof Error ? err.message : String(err));
+      clearInlineStudio3dViewport(tr("加载 3D 模型失败", "Failed to load 3D model"), err instanceof Error ? err.message : String(err));
     }
   }
 
@@ -698,11 +705,11 @@ export function createStudio3dStageController(
 
     if (localState.ai3dLastPreview) {
       const preview = localState.ai3dLastPreview;
-      const displayName = preview.prompt.slice(0, 18) || "新 3D 模型";
+      const displayName = preview.prompt.slice(0, 18) || tr("新 3D 模型", "New 3D Model");
       list.appendChild(
         createStudio3dShelfCard({
           title: displayName,
-          subtitle: `新生成 · ${formatBytes(preview.bytes)}`,
+          subtitle: tr(`新生成 · ${formatBytes(preview.bytes)}`, `Generated · ${formatBytes(preview.bytes)}`),
           tooltip: `${preview.title} (${formatBytes(preview.bytes)})`,
           active: localState.studio3dSelectedKey === "mem:ai3d",
           variant: "mesh",
@@ -723,11 +730,11 @@ export function createStudio3dStageController(
 
     if (localState.prop3dLastPreview) {
       const preview = localState.prop3dLastPreview;
-      const displayName = preview.title.replace(/^🧊\s*/, "").replace(/\s*\([^)]*\.glb\)$/i, "").trim() || "免费低模";
+      const displayName = preview.title.replace(/^🧊\s*/, "").replace(/\s*\([^)]*\.glb\)$/i, "").trim() || tr("免费低模", "Free Low-Poly");
       list.appendChild(
         createStudio3dShelfCard({
           title: displayName,
-          subtitle: "免费低模",
+          subtitle: tr("免费低模", "Free Low-Poly"),
           tooltip: preview.title,
           active: localState.studio3dSelectedKey === "mem:prop3d",
           variant: "procedural",
@@ -750,7 +757,7 @@ export function createStudio3dStageController(
       const friendlyLabel = slotLabelByPath.get(file.path.replace(/^\.?\//, ""));
       const displayName = formatStudio3dDisplayName(file.path, friendlyLabel);
       const isProcedural = isProceduralStudio3dPath(file.path);
-      const subtitle = isProcedural ? `免费低模 · ${formatBytes(file.bytes)}` : formatBytes(file.bytes);
+      const subtitle = isProcedural ? tr(`免费低模 · ${formatBytes(file.bytes)}`, `Free Low-Poly · ${formatBytes(file.bytes)}`) : formatBytes(file.bytes);
       list.appendChild(
         createStudio3dShelfCard({
           title: displayName,
@@ -769,12 +776,12 @@ export function createStudio3dStageController(
     for (const task of activeTasks.slice(0, 3)) {
       const pct = extractMediaTaskProgressPct(task.detail, task.progressPct);
       const isReady = task.status === "ready";
-      const cleanTitle = formatPlain3dTaskLabel(task.label) || "新 3D 模型";
+      const cleanTitle = formatPlain3dTaskLabel(task.label) || tr("新 3D 模型", "New 3D Model");
       const subtitle = isReady
-        ? "已生成好 · 点击放入项目"
+        ? tr("已生成好 · 点击放入项目", "Ready · Click to add to project")
         : pct !== null
-          ? `生成中 ${pct}%`
-          : "正在生成…";
+          ? tr(`生成中 ${pct}%`, `Generating ${pct}%`)
+          : tr("正在生成…", "Generating…");
       list.appendChild(
         createStudio3dShelfCard({
           title: cleanTitle,
@@ -798,9 +805,11 @@ export function createStudio3dStageController(
       empty.className = "agent-muted";
       empty.style.padding = "10px 8px";
       empty.style.fontSize = "11.5px";
-      empty.textContent = !snap ? "打开项目后自动扫描 3D 模型" : rawGlbFiles.length > 0
-        ? "此项目只有高模源文件。展开下方备份即可查看。"
-        : "当前暂无可用的游戏 3D 模型，可在下方生成";
+      empty.textContent = !snap
+        ? tr("打开项目后自动扫描 3D 模型", "Open a project to scan 3D models")
+        : rawGlbFiles.length > 0
+          ? tr("此项目只有高模源文件。展开下方备份即可查看。", "Only high-poly source files found. Expand the backup section below to inspect.")
+          : tr("当前暂无可用的游戏 3D 模型，可在下方生成", "No game 3D models yet. Generate one below.");
       list.appendChild(empty);
     }
 
@@ -815,12 +824,12 @@ export function createStudio3dStageController(
 
       const summary = document.createElement("summary");
       summary.className = "studio3d-raw-backup-summary";
-      summary.textContent = `高模源文件备份 (${rawGlbFiles.length})`;
+      summary.textContent = tr(`高模源文件备份 (${rawGlbFiles.length})`, `High-Poly Source Backups (${rawGlbFiles.length})`);
       backupDetails.appendChild(summary);
 
       const note = document.createElement("div");
       note.className = "studio3d-raw-backup-note";
-      note.textContent = "未压缩源文件，不直接进游戏";
+      note.textContent = tr("未压缩源文件，不直接进游戏", "Uncompressed source files — not used directly in game");
       backupDetails.appendChild(note);
 
       const backupList = document.createElement("div");
@@ -830,8 +839,8 @@ export function createStudio3dStageController(
         const displayName = formatStudio3dDisplayName(file.path);
         const card = createStudio3dShelfCard({
           title: displayName,
-          subtitle: `${formatBytes(file.bytes)} · 源文件`,
-          tooltip: `${file.path}（未压缩源文件）`,
+          subtitle: tr(`${formatBytes(file.bytes)} · 源文件`, `${formatBytes(file.bytes)} · Source`),
+          tooltip: tr(`${file.path}（未压缩源文件）`, `${file.path} (uncompressed source)`),
           active: localState.studio3dSelectedKey === key,
           variant: "mesh",
           relPath: file.path,
@@ -869,8 +878,11 @@ export function createStudio3dStageController(
   }): void {
     const instruction = buildEquip3dModelPrompt(params);
     callbacks.insertInstructionIntoComposer(instruction, params.relPath);
-    const targetName = params.relPath?.split("/").pop() ?? params.label ?? "3D 模型";
-    shell.showToast(`已将「${targetName}」添加到对话栏，点击发送即可接入游戏`, 3200);
+    const targetName = params.relPath?.split("/").pop() ?? params.label ?? tr("3D 模型", "3D Model");
+    shell.showToast(
+      tr(`已将「${targetName}」添加到对话栏，点击发送即可接入游戏`, `Added "${targetName}" to chat input — click Send to wire into the game`),
+      3200,
+    );
   }
 
   function renderProcedural3DStudio(): void {
@@ -880,7 +892,7 @@ export function createStudio3dStageController(
       chip.type = "button";
       chip.className = `sfx-preset-chip${localState.prop3dPreset === preset.id ? " active" : ""}`;
       chip.dataset.prop3dPreset = preset.id;
-      chip.textContent = preset.labelZh;
+      chip.textContent = getProp3dPresetLabel(preset);
       chip.addEventListener("click", () => {
         localState.prop3dPreset = preset.id;
         dom.prop3dPrimaryInput.value = preset.defaultPrimaryHex;
@@ -888,7 +900,7 @@ export function createStudio3dStageController(
         dom.prop3dAccentInput.value = preset.defaultAccentHex;
         dom.prop3dAccentPicker.value = preset.defaultAccentHex;
         if (!localState.prop3dPathManuallyEdited) {
-          dom.prop3dOutputPathInput.placeholder = `自动生成 assets/models/${preset.id}-<id>.glb`;
+          dom.prop3dOutputPathInput.placeholder = tr(`自动生成 assets/models/${preset.id}-<id>.glb`, `Auto: assets/models/${preset.id}-<id>.glb`);
         }
         renderProcedural3DStudio();
       });
@@ -911,24 +923,25 @@ export function createStudio3dStageController(
     dom.btnProp3dPreview.disabled = !canPreview;
     dom.btnProp3dAdopt.disabled = !canAdopt;
     const activeDesc = PROP_3D_STUDIO_PRESETS.find((p) => p.id === localState.prop3dPreset);
+    const activeLabel = activeDesc ? getProp3dPresetLabel(activeDesc) : localState.prop3dPreset;
     dom.prop3dStatusHint.textContent = busy
-      ? `正在生成 3D 道具「${activeDesc?.labelZh ?? localState.prop3dPreset}」…`
-      : "免 API Key 离线生成，点击预览即可在上方 360° 检视；保存时自动生成防覆盖文件名";
+      ? tr(`正在生成 3D 道具「${activeLabel}」…`, `Generating 3D prop "${activeLabel}"…`)
+      : tr("免 API Key 离线生成，点击预览即可在上方 360° 检视；保存时自动生成防覆盖文件名", "Offline & free (no API key). Click Preview to orbit 360° above; auto-names on save to avoid overwrites.");
   }
 
   async function handleGenerateProcedural3DProp(adoptIntoProject: boolean): Promise<string | null> {
     const snap = projectState.snapshot;
     if (!snap) {
-      shell.showToast("请先打开或创建一个项目");
+      shell.showToast(tr("请先打开或创建一个项目", "Open or create a project first"));
       return null;
     }
     if (projectState.projectSwitching || localState.prop3dRequest?.projectSessionId === snap.projectSessionId) return null;
     if (typeof desktop.generateProcedural3DProp !== "function") {
-      shell.showToast("当前宿主暂不支持程序化 3D 道具生成");
+      shell.showToast(tr("当前宿主暂不支持程序化 3D 道具生成", "Procedural 3D prop generation is unavailable in this host"));
       return null;
     }
     if (adoptIntoProject && shell.isAnyWriteRunning()) {
-      shell.showToast("当前有其他写入任务正在运行，请稍候");
+      shell.showToast(tr("当前有其他写入任务正在运行，请稍候", "Another write operation is running. Please wait."));
       return null;
     }
     const origSessionId = snap.projectSessionId;
@@ -961,7 +974,7 @@ export function createStudio3dStageController(
     if (adoptIntoProject && turnToken) {
       turnState.isMutatingTurn = true;
       turnState.activeTurnToken = turnToken;
-      turnState.activeTurnPhase = `保存程序化 3D 模型（${localState.prop3dPreset}）`;
+      turnState.activeTurnPhase = tr(`保存程序化 3D 模型（${localState.prop3dPreset}）`, `Saving procedural 3D model (${localState.prop3dPreset})`);
       shell.updateStatusChrome();
     }
     renderProcedural3DStudio();
@@ -997,13 +1010,17 @@ export function createStudio3dStageController(
 
       const savedPath = res.committed && !syncPending ? res.outputPath : undefined;
       const dims = res.report.bounds
-        ? ` · 尺寸 ${res.report.bounds.size.map((n) => n.toFixed(1)).join("×")}`
+        ? tr(` · 尺寸 ${res.report.bounds.size.map((n) => n.toFixed(1)).join("×")}`, ` · Size ${res.report.bounds.size.map((n) => n.toFixed(1)).join("×")}`)
         : "";
-      const metaText = `${presetDesc?.labelZh ?? res.preset} · ${res.report.triangleCount} 三角面 · ${res.report.materialCount} 材质${dims} · ${formatBytes(res.bytes)}${savedPath ? ` · ${savedPath}` : "（仅内存预览）"}`;
+      const presetDisplayLabel = presetDesc ? getProp3dPresetLabel(presetDesc) : res.preset;
+      const metaText = tr(
+        `${presetDisplayLabel} · ${res.report.triangleCount} 三角面 · ${res.report.materialCount} 材质${dims} · ${formatBytes(res.bytes)}${savedPath ? ` · ${savedPath}` : "（仅内存预览）"}`,
+        `${presetDisplayLabel} · ${res.report.triangleCount} tris · ${res.report.materialCount} mats${dims} · ${formatBytes(res.bytes)}${savedPath ? ` · ${savedPath}` : " (preview only)"}`,
+      );
       dom.prop3dPreviewMeta.textContent = metaText;
       dom.prop3dPreviewBox.classList.toggle("hidden", Boolean(inlineGlbViewer));
       localState.prop3dLastPreview = {
-        title: `${presetDesc?.labelZh ?? res.preset} (${res.preset}.glb)`,
+        title: `${presetDisplayLabel} (${res.preset}.glb)`,
         meta: metaText,
         glbDataUrl: res.glbDataUrl,
         bytes: res.bytes,
@@ -1021,18 +1038,18 @@ export function createStudio3dStageController(
         void callbacks.refreshWorkspaceMediaSection();
         if (res.committed && res.revision) {
           if (syncPending) {
-            context.stream.addNote("agent", `3D 道具已随 v${res.revision.revision} 写入账本，重新打开项目可恢复工作区同步。`);
-            shell.showToast("3D 模型版本已保存，工作区待恢复同步", 4200);
+            context.stream.addNote("agent", tr(`3D 道具已随 v${res.revision.revision} 写入账本，重新打开项目可恢复工作区同步。`, `3D prop saved with v${res.revision.revision}. Reopen the project to restore workspace sync.`));
+            shell.showToast(tr("3D 模型版本已保存，工作区待恢复同步", "3D model saved; workspace sync pending"), 4200);
           } else {
-            context.stream.addNote("agent", `已生成程序化 3D 模型并写入 ${finalSavedPath}（保存为 v${res.revision.revision}）。`, {
+            context.stream.addNote("agent", tr(`已生成程序化 3D 模型并写入 ${finalSavedPath}（保存为 v${res.revision.revision}）。`, `Generated procedural 3D model and wrote ${finalSavedPath} (saved as v${res.revision.revision}).`), {
               subtext: metaText,
             });
             await context.preview.mountPreviewRevision({ revision: res.revision.revision, captureFreeze: true });
-            if (isCurrent()) shell.showToast(`3D 模型已保存为 ${finalSavedPath.split("/").pop()}（v${res.revision.revision}）`);
+            if (isCurrent()) shell.showToast(tr(`3D 模型已保存为 ${finalSavedPath.split("/").pop()}（v${res.revision.revision}）`, `Saved 3D model as ${finalSavedPath.split("/").pop()} (v${res.revision.revision})`));
           }
           return finalSavedPath;
         } else {
-          shell.showToast(`3D 模型未通过版本校验：${res.errorMessage ?? "已保留旧版"}`, 4200);
+          shell.showToast(tr(`3D 模型未通过版本校验：${res.errorMessage ?? "已保留旧版"}`, `3D model failed version check: ${res.errorMessage ?? "kept previous version"}`), 4200);
           return null;
         }
       } else {
@@ -1048,7 +1065,7 @@ export function createStudio3dStageController(
       }
     } catch (err) {
       if (isCurrent()) {
-        shell.showToast(`程序化 3D 模型生成失败：${err instanceof Error ? err.message : String(err)}`, 4200);
+        shell.showToast(tr(`程序化 3D 模型生成失败：${err instanceof Error ? err.message : String(err)}`, `Procedural 3D generation failed: ${err instanceof Error ? err.message : String(err)}`), 4200);
       }
       return null;
     } finally {

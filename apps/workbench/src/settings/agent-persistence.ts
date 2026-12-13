@@ -27,8 +27,9 @@ import {
   sanitizeEffortForModel,
 } from "../model-switcher/effort-catalog.js";
 import { AI_SETTINGS_UPDATED_EVENT, enqueueAiSettingsWrite } from "./ai-settings-sync.js";
+import { tr } from "../i18n/runtime-locale.js";
 import {
-  THINKING_SHORT_LABELS,
+  getThinkingShortLabel,
   type CapturedAgentFormSnapshot,
   type SettingsLocalState,
   type SettingsModalContext,
@@ -138,9 +139,9 @@ export function getActiveConversationModelSummaryFrom(
 ): string {
   const ready = isAiReadyForSettings(aiSettings, localState.configuredProviders);
   const { current: effort } = resolveActiveModelEffortSpec({ aiSettings, ...localState });
-  const effortSuffix = effort ? ` · ${THINKING_SHORT_LABELS[effort] ?? effort}` : "";
+  const effortSuffix = effort ? ` · ${getThinkingShortLabel(effort)}` : "";
   if (aiSettings.activeEngine === "codex-cli") {
-    const modelId = aiSettings.codex.modelId || "Codex 默认模型";
+    const modelId = aiSettings.codex.modelId || tr("Codex 默认模型", "Codex Default");
     const codexFound = localState.codexStatus?.models.find((m) => m.id === modelId);
     const modelLabel = codexFound?.displayName ?? modelId;
     const speed = aiSettings.codex.serviceTier;
@@ -153,22 +154,22 @@ export function getActiveConversationModelSummaryFrom(
             ? ` · ${speed}`
             : "";
     return aiSettings.codex.enabled
-      ? `本机 Codex · ${modelLabel}${effortSuffix}${speedSuffix}`
-      : "本机 Codex（未开启）";
+      ? tr(`本机 Codex · ${modelLabel}${effortSuffix}${speedSuffix}`, `Local Codex · ${modelLabel}${effortSuffix}${speedSuffix}`)
+      : tr("本机 Codex（未开启）", "Local Codex (Off)");
   }
   if (aiSettings.activeEngine === "claude-code") {
     const cc = aiSettings.claudeCode;
-    const modelId = cc?.modelId || "Claude 默认模型";
+    const modelId = cc?.modelId || tr("Claude 默认模型", "Claude Default");
     const found = localState.claudeStatus?.models.find((m) => m.id === modelId);
     const modelLabel = found?.displayName ?? modelId;
-    return cc?.enabled ? `Claude Code · ${modelLabel}${effortSuffix}` : "Claude Code（未开启）";
+    return cc?.enabled ? `Claude Code · ${modelLabel}${effortSuffix}` : tr("Claude Code（未开启）", "Claude Code (Off)");
   }
   if (aiSettings.activeEngine === "acp-cli") {
     const ag = getAntigravitySettingsFrom(aiSettings);
-    const modelId = ag.modelId || "Antigravity 默认模型";
+    const modelId = ag.modelId || tr("Antigravity 默认模型", "Antigravity Default");
     const found = localState.antigravityStatus?.models.find((m) => m.id === modelId);
     const modelLabel = found?.displayName ?? modelId;
-    return ag.enabled ? `Antigravity · ${modelLabel}${effortSuffix}` : "Antigravity（未开启）";
+    return ag.enabled ? `Antigravity · ${modelLabel}${effortSuffix}` : tr("Antigravity（未开启）", "Antigravity (Off)");
   }
   const custom = (aiSettings.customProviders ?? []).find(
     (c) => c.id === aiSettings.byok.providerId,
@@ -179,7 +180,7 @@ export function getActiveConversationModelSummaryFrom(
     ? localState.customLlmModelsById.get(custom.id)?.models.find((m) => m.id === aiSettings.byok.modelId)?.name ??
       aiSettings.byok.modelId
     : resolveByokModelDisplayNameFrom(localState, aiSettings.byok.presetId, aiSettings.byok.modelId);
-  return ready ? `${label} · ${modelLabel}${effortSuffix}` : "未连接 AI · 点击设置";
+  return ready ? `${label} · ${modelLabel}${effortSuffix}` : tr("未连接 AI · 点击设置", "AI Not Connected · Setup");
 }
 
 export function mergeCapturedAgentSettings(
@@ -479,9 +480,9 @@ export function createAgentAutosaveController(
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         localState.agentAutosaveStatus = pendingSaves > 1 || agentAutosaveDirty ? "saving" : "error";
-        localState.agentAutosaveError = `保存失败：${msg}`;
+        localState.agentAutosaveError = tr(`保存失败：${msg}`, `Save failed: ${msg}`);
         updateAutosaveStatusFooter();
-        shell.showToast(`自动保存设置失败：${msg}`, 3600);
+        shell.showToast(tr(`自动保存设置失败：${msg}`, `Failed to auto-save settings: ${msg}`), 3600);
       } finally {
         pendingSaves--;
       }

@@ -1,4 +1,5 @@
 import { assertSafeRelativePosixPath, type AssetSlotEntry, type EditableAssetSlotBinding } from "@pressmake/protocol";
+import { getActiveWorkbenchLocale, tr } from "../i18n/runtime-locale.js";
 import type {
   ProjectedStageObject,
   StudioProjectSnapshot,
@@ -432,11 +433,11 @@ export function formatModel3dSourceBadge(provenance?: AssetSlotEntry["provenance
   if (provider.includes("voxa")) return "Voxa 3D";
   if (provider.includes("tripo")) return "Tripo 3D";
   if (provider.includes("meshy")) return "Meshy 3D";
-  if (provenance?.source === "generated") return "AI 3D 生成";
-  if (provenance?.source === "user-upload") return "本地导入";
-  if (provenance?.source === "library-cc0") return "资产库模型";
-  if (provenance?.source === "procedural") return "内置 3D 模型";
-  return "3D 角色模型";
+  if (provenance?.source === "generated") return tr("AI 3D 生成", "AI 3D Generated");
+  if (provenance?.source === "user-upload") return tr("本地导入", "Local Import");
+  if (provenance?.source === "library-cc0") return tr("资产库模型", "Library Model");
+  if (provenance?.source === "procedural") return tr("内置 3D 模型", "Built-in 3D Model");
+  return tr("3D 角色模型", "3D Character Model");
 }
 
 export function resolveModel3dPreviewCandidatePaths(
@@ -501,11 +502,14 @@ export function buildModel3dSlotSummary(
   const fileName = slot.adoptedPath.split("/").pop() || slot.adoptedPath;
   const title = slot.label.trim() || fileName.replace(/\.(?:glb|gltf)$/i, "") || slot.slotId;
   const sourceTag = formatModel3dSourceBadge(slot.provenance);
-  const statusLabel = meta?.statusLabel?.trim() || "已接入舞台";
+  const statusLabel = meta?.statusLabel?.trim() || tr("已接入舞台", "Live on Stage");
   const sizeLabel = formatSlotBytes(meta?.bytes);
   const triLabel =
     typeof meta?.triangleCount === "number" && Number.isFinite(meta.triangleCount) && meta.triangleCount > 0
-      ? `${Math.round(meta.triangleCount).toLocaleString("zh-CN")} 面`
+      ? tr(
+          `${Math.round(meta.triangleCount).toLocaleString("zh-CN")} 面`,
+          `${Math.round(meta.triangleCount).toLocaleString(getActiveWorkbenchLocale())} tris`,
+        )
       : "";
   const parts = [sizeLabel, triLabel, statusLabel].filter(Boolean);
   return {
@@ -525,6 +529,6 @@ export function buildModel3dAiGeneratorContext(slot: AssetSlotEntry): Model3dAiG
     slotId: slot.slotId,
     label,
     adoptedPath: slot.adoptedPath,
-    suggestedPrompt: savedPrompt || `${label}，造型辨识度高、细节清晰的游戏 3D 角色模型`,
+    suggestedPrompt: savedPrompt || tr(`${label}，造型辨识度高、细节清晰的游戏 3D 角色模型`, `${label}, distinctive silhouette and crisp game-ready 3D character model`),
   };
 }

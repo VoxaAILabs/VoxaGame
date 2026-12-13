@@ -484,7 +484,7 @@ it("completes a creator journey through the built Workbench using Chromium UI an
     await page.getByRole("button", { name: `Phaser 2D (${templateCount("phaser-2d")})`, exact: true }).click();
     await expect.poll(() => templates.count()).toBe(templateCount("phaser-2d"));
     await templates.filter({ hasText: "星门战团" }).waitFor();
-    await templates.filter({ hasText: "像素跃迁 · Pixel Dash" }).click();
+    await templates.filter({ hasText: "像素跃迁" }).click();
     await page.locator("#btn-confirm-new-proj").click();
     const stage = page.frameLocator("#stage-frame");
     const revisionLabel = page.locator("#verBtnLabel");
@@ -497,7 +497,7 @@ it("completes a creator journey through the built Workbench using Chromium UI an
     expect(activity.filter(call => call.kind === "bootstrap")).toHaveLength(1);
     await expect.poll(() => turnRate.isEnabled()).toBe(true);
     expect(activity.find((call) => call.kind === "create")).toMatchObject({
-      request: { name: "Pixel Dash", engineId: "phaser-2d", skeletonId: "pixel-dash", autoBootstrapV1: false },
+      request: { name: "像素跃迁", engineId: "phaser-2d", skeletonId: "pixel-dash", autoBootstrapV1: false },
     });
     expect(await welcome.isVisible()).toBe(false);
     expect(await revisionLabel.textContent()).toBe("v1");
@@ -818,7 +818,7 @@ it("creates a blank 3D project directly from the simplified New Project Modal wi
     await page.locator("#new-proj-engine-grid .engine-card", { hasText: "Three.js 3D" }).click();
     await page.locator("#btn-confirm-new-proj").click();
     await expect.poll(() => activity.find(call => call.kind === "create")?.request).toEqual({
-      name: "My 3D Game", engineId: "three-3d", skeletonId: "blank", autoBootstrapV1: false,
+      name: "我的 3D 游戏", engineId: "three-3d", skeletonId: "blank", autoBootstrapV1: false,
     });
   } finally { await browser.close(); }
 });
@@ -844,7 +844,7 @@ it.each(["blank", "template"] as const)("keeps the explicit %s starter and enter
     }
     await page.locator("#btn-confirm-new-proj").click();
     await expect.poll(() => activity.find(call => call.kind === "create")?.request).toEqual({
-      name: mode === "blank" ? "My 3D Game" : "Pixel Dash",
+      name: mode === "blank" ? "我的 3D 游戏" : "像素跃迁",
       engineId: mode === "blank" ? "three-3d" : "phaser-2d",
       skeletonId: mode === "blank" ? "blank" : "pixel-dash", autoBootstrapV1: false,
     });
@@ -1707,6 +1707,7 @@ it("Item 95: enters workspace < 1000ms with 0 prepare-original, survives 47s tur
     expect(await stallPage.locator("#hub-project-grid .proj-card.active .proj-card-title").textContent()).toBe(complexName);
     expect(await stallPage.locator("#hub-project-grid .proj-card.active .proj-card-title img").count()).toBe(0);
     const inactiveCard = stallPage.locator(`[data-hub-project-dir="${inactiveDir}"]`);
+    await inactiveCard.locator('[data-hub-card-menu="true"]').click();
     await inactiveCard.getByRole("button", { name: "重命名", exact: true }).click();
     const hubRenameInput = inactiveCard.locator(".proj-rename-row input");
     await hubRenameInput.fill("海港灯塔 2D ⚓");
