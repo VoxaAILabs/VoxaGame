@@ -85,6 +85,7 @@ export class RunespireOverlays {
   private lastSnapshot: HudSnapshot | null = null;
   private lastRenderSignature = "";
   private resultShownForWinner: string | null = null;
+  private shopGoldPillEl: HTMLSpanElement | null = null;
 
   constructor(
     hostEl: HTMLElement,
@@ -144,11 +145,12 @@ export class RunespireOverlays {
 
     // Auto-present Victory / Defeat result scroll when match ends
     if (snapshot.winner !== null) {
-      if (this.resultShownForWinner !== snapshot.winner) {
+      const resultSig = `result:${this.locale}:${snapshot.winner}:${snapshot.scores.join(":")}`;
+      if (this.resultShownForWinner !== snapshot.winner || this.lastRenderSignature !== resultSig) {
         this.resultShownForWinner = snapshot.winner;
-        this.lastRenderSignature = "";
+        this.lastRenderSignature = resultSig;
+        this.renderNow(snapshot);
       }
-      this.renderNow(snapshot);
       return;
     }
 
@@ -161,8 +163,14 @@ export class RunespireOverlays {
       if (!this.backdropEl.classList.contains("is-hidden")) {
         this.backdropEl.classList.add("is-hidden");
         this.backdropEl.innerHTML = "";
+        this.shopGoldPillEl = null;
       }
       return;
+    }
+
+    if (this.activePanel === "shop" && this.shopGoldPillEl) {
+      const ui = getUiStrings(this.locale);
+      this.shopGoldPillEl.textContent = `${ui.shop.goldBalance}: ${formatGold(snapshot.player.gold, this.locale)}`;
     }
 
     const sig = this.computeRenderSignature(snapshot);
@@ -185,14 +193,23 @@ export class RunespireOverlays {
   private computeRenderSignature(snapshot: HudSnapshot): string {
     const p = snapshot.player;
     if (this.activePanel === "shop") {
-      return `shop:${this.locale}:${this.shopTab}:${this.selectedItemId}:${Math.floor(p.gold)}:${p.itemIds.join(",")}:${p.wardCharges.join(",")}:${snapshot.canUndoPurchase}`;
+      // Only rebuild shop DOM when inventory, selection, tab, undo, or item affordability threshold changes
+      let affordableMask = 0;
+      for (let i = 0; i < ITEMS.length; i++) {
+        if (ITEMS[i]!.cost <= p.gold) affordableMask += 1;
+      }
+      const selected = ITEMS_BY_ID.get(this.selectedItemId);
+      const selectedCraftable = selected
+        ? computeEffectiveItemCost(selected, p.itemIds).craftCost <= p.gold
+        : false;
+      return `shop:${this.locale}:${this.shopTab}:${this.selectedItemId}:${affordableMask}:${selectedCraftable ? 1 : 0}:${p.itemIds.join(",")}:${p.wardCharges.join(",")}:${snapshot.canUndoPurchase}`;
     }
     if (this.activePanel === "growth") {
       return `growth:${this.locale}:${p.level}:${p.skillPoints}:${p.trainingPoints}:${p.skillRanks.join(",")}:${p.buildIndex}:${p.talents.join(",")}`;
     }
     if (this.activePanel === "scoreboard") {
       const kda = snapshot.heroes
-        .map((h) => `${h.id}:${h.level}:${h.kills}/${h.deaths}/${h.assists}:${h.cs}:${Math.floor(h.gold)}:${h.itemIds.join(".")}`)
+        .map((h) => `${h.id}:${h.level}:${h.kills}/${h.deaths}/${h.assists}:${h.cs}:${h.itemIds.join(".")}`)
         .join("|");
       return `score:${this.locale}:${Math.floor(snapshot.timeSec)}:${snapshot.scores.join(":")}:${kda}`;
     }
@@ -208,6 +225,7 @@ export class RunespireOverlays {
   private renderNow(snapshot: HudSnapshot): void {
     this.backdropEl.classList.remove("is-hidden");
     this.backdropEl.innerHTML = "";
+    this.shopGoldPillEl = null;
 
     if (snapshot.winner !== null) {
       this.backdropEl.appendChild(this.buildResultPanel(snapshot));
@@ -286,6 +304,7 @@ export class RunespireOverlays {
     const goldPill = document.createElement("span");
     goldPill.className = "rs-gold-pill";
     goldPill.textContent = `${ui.shop.goldBalance}: ${formatGold(player.gold, this.locale)}`;
+    this.shopGoldPillEl = goldPill;
 
     const undoBtn = document.createElement("button");
     undoBtn.type = "button";

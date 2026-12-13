@@ -147,6 +147,8 @@ export class RunespireRenderer implements IRendererHost {
   private readonly ndcPointer = new THREE.Vector2();
   private readonly tmpProjVec = new THREE.Vector3();
   private readonly tmpShadowBuf: Array<{ x: number; y: number; z: number; radius: number }> = [];
+  private ownsCanvas = true;
+  private worldOverlayVisible = true;
 
   private contextLostHandler: ((ev: Event) => void) | null = null;
 
@@ -189,11 +191,17 @@ export class RunespireRenderer implements IRendererHost {
     const width = Math.max(1, container.clientWidth || 1280);
     const height = Math.max(1, container.clientHeight || 720);
 
+    const existingCanvas = container.querySelector<HTMLCanvasElement>("#game-canvas");
+    this.ownsCanvas = !existingCanvas;
     const renderer = new THREE.WebGLRenderer({
+      ...(existingCanvas ? { canvas: existingCanvas } : {}),
       antialias: true,
       powerPreference: "high-performance",
       alpha: false,
     });
+    if (!renderer.domElement.id) {
+      renderer.domElement.id = "game-canvas";
+    }
     const gl = renderer.getContext();
     this.softwareRenderer = detectSoftwareWebGL(gl);
 
@@ -209,7 +217,9 @@ export class RunespireRenderer implements IRendererHost {
     renderer.domElement.style.display = "block";
     renderer.domElement.style.width = "100%";
     renderer.domElement.style.height = "100%";
-    container.appendChild(renderer.domElement);
+    if (this.ownsCanvas && !renderer.domElement.parentElement) {
+      container.appendChild(renderer.domElement);
+    }
 
     this.contextLostHandler = (ev: Event) => {
       ev.preventDefault();
@@ -229,7 +239,8 @@ export class RunespireRenderer implements IRendererHost {
     });
     this.modelLib = createHeroModelLibrary();
     this.indicatorsVfx = createIndicatorsVfx(scene, theme, topology, this.textures);
-    this.worldOverlay = createWorldOverlay(container, theme);
+    const existingOverlay = container.querySelector<HTMLCanvasElement>("#world-overlay");
+    this.worldOverlay = createWorldOverlay(container, theme, existingOverlay);
 
     this.updateCameraTransform(this.camFocusX, this.camFocusZ);
     renderer.render(scene, camera);
@@ -274,6 +285,60 @@ export class RunespireRenderer implements IRendererHost {
     this.camFollow = false;
     this.camTargetX = clamp(this.camTargetX + dxWorld, -limit, limit);
     this.camTargetZ = clamp(this.camTargetZ + dzWorld, -limit, limit);
+  }
+
+  public setCameraDistance(distance: number): void {
+    if (!Number.isFinite(distance)) return;
+    this.camDistance = clamp(distance, 18.5, 34);
+  }
+
+  public setCameraPitchDeg(pitchDeg: number): void {
+    if (!Number.isFinite(pitchDeg)) return;
+    this.camPitchDeg = clamp(pitchDeg, 45, 52);
+  }
+
+  public setShadowsEnabled(enabled: boolean): void {
+    if (!this.renderer || this.softwareRenderer) return;
+    this.renderer.shadowMap.enabled = Boolean(enabled);
+    this.renderer.shadowMap.needsUpdate = true;
+  }
+
+  public setWorldOverlayVisible(visible: boolean): void {
+    this.worldOverlayVisible = Boolean(visible);
+    if (this.worldOverlay) {
+      this.worldOverlay.canvas.style.visibility = this.worldOverlayVisible ? "visible" : "hidden";
+    }
+  }
+
+  public snapCameraTo(x: number, z: number): void {
+    const limit = this.topology?.playableHalfExtent ?? 46;
+    const cx = clamp(x, -limit, limit);
+    const cz = clamp(z, -limit, limit);
+    this.camTargetX = cx;
+    this.camTargetZ = cz;
+    this.camFocusX = cx;
+    this.camFocusZ = cz;
+    this.camLookAheadX = 0;
+    this.camLookAheadZ = 0;
+    this.camPresentation.reset({ x: cx, z: cz });
+    this.updateCameraTransform(cx, cz);
+  }
+
+  public resetInterpolation(): void {
+    this.lastSimTimeSec = -1;
+    this.interpAccumSec = 0;
+    for (const rec of this.unitActors.values()) {
+      const p = rec.rig.root.position;
+      rec.presentation.reset({ x: p.x, y: p.y, z: p.z, yaw: rec.rig.root.rotation.y });
+    }
+  }
+
+  public getCanvas(): HTMLCanvasElement | null {
+    return this.renderer?.domElement ?? null;
+  }
+
+  public getWorldOverlayCanvas(): HTMLCanvasElement | null {
+    return this.worldOverlay?.canvas ?? null;
   }
 
   public spawnClickRipple(x: number, z: number, colorHex?: string): void {
@@ -831,7 +896,9 @@ export class RunespireRenderer implements IRendererHost {
         this.contextLostHandler = null;
       }
       this.renderer.dispose();
-      this.renderer.domElement.remove();
+      if (this.ownsCanvas) {
+        this.renderer.domElement.remove();
+      }
       this.renderer = null;
     }
 

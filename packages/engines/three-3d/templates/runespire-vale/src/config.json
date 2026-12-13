@@ -1,0 +1,97 @@
+{
+  "schemaVersion": 1,
+  "touchControls": "none",
+  "specs": [
+    {
+      "key": "cameraPitchDeg",
+      "label": "镜头俯角",
+      "labelEn": "Camera Pitch",
+      "type": "number",
+      "unit": "°",
+      "min": 45,
+      "max": 52,
+      "step": 0.5,
+      "defaultValue": 48.5,
+      "category": "presentation"
+    },
+    {
+      "key": "cameraDistance",
+      "label": "镜头距离",
+      "labelEn": "Camera Distance",
+      "type": "number",
+      "unit": "m",
+      "min": 18.5,
+      "max": 34,
+      "step": 0.5,
+      "defaultValue": 24.5,
+      "category": "presentation"
+    },
+    {
+      "key": "paceIndex",
+      "label": "默认节奏（0极速/1疾战/2标准）",
+      "labelEn": "Match Pace (0 Blitz / 1 Rapid / 2 Standard)",
+      "type": "number",
+      "min": 0,
+      "max": 2,
+      "step": 1,
+      "defaultValue": 0,
+      "category": "difficulty"
+    },
+    {
+      "key": "difficultyIndex",
+      "label": "AI 难度（0初阶至3宗师）",
+      "labelEn": "AI Difficulty (0 Novice–3 Master)",
+      "type": "number",
+      "min": 0,
+      "max": 3,
+      "step": 1,
+      "defaultValue": 1,
+      "category": "difficulty"
+    },
+    {
+      "key": "floatingJoystick",
+      "label": "浮动摇杆跟随",
+      "labelEn": "Floating Thumbstick",
+      "type": "boolean",
+      "defaultValue": true,
+      "category": "feel"
+    },
+    {
+      "key": "targetPriorityIndex",
+      "label": "锁敌策略（0最近/1最低血/2最低血比）",
+      "labelEn": "Target Priority (0 Nearest / 1 Lowest HP / 2 Lowest %)",
+      "type": "number",
+      "min": 0,
+      "max": 2,
+      "step": 1,
+      "defaultValue": 1,
+      "category": "feel"
+    },
+    {
+      "key": "highShadows",
+      "label": "高清实时阴影",
+      "labelEn": "High-Res Realtime Shadows",
+      "type": "boolean",
+      "defaultValue": true,
+      "category": "presentation"
+    },
+    {
+      "key": "smartCast",
+      "label": "快捷施法",
+      "labelEn": "Smart Cast",
+      "type": "boolean",
+      "defaultValue": true,
+      "category": "feel"
+    }
+  ],
+  "values": {
+    "cameraPitchDeg": 48.5,
+    "cameraDistance": 24.5,
+    "paceIndex": 0,
+    "difficultyIndex": 1,
+    "floatingJoystick": true,
+    "targetPriorityIndex": 1,
+    "highShadows": true,
+    "smartCast": true
+  }
+}

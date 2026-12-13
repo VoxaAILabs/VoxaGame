@@ -821,16 +821,16 @@ export function createArenaWorld(
   );
   const foliageLowMat = track(
     new THREE.MeshStandardMaterial({
-      color: theme.terrain.pineNeedleColor,
-      roughness: 0.86,
-      metalness: 0.05,
+      color: "#ffffff",
+      roughness: 0.82,
+      metalness: 0.04,
     }),
   );
   const foliageTopMat = track(
     new THREE.MeshStandardMaterial({
-      color: theme.terrain.oakCanopyPrimary,
-      roughness: 0.82,
-      metalness: 0.05,
+      color: "#ffffff",
+      roughness: 0.78,
+      metalness: 0.04,
     }),
   );
 
@@ -1102,12 +1102,12 @@ export function createArenaWorld(
         const wisp =
           0.5 +
           0.5 * Math.sin(ix * 0.17 + tShift) * Math.cos(iz * 0.15 - tShift * 0.7);
-        const alphaFloat = (1 - vis) * (0.48 + 0.14 * wisp);
+        const alphaFloat = (1 - vis) * (0.34 + 0.1 * wisp);
         const p = idx * 4;
-        fogData[p] = 14 + Math.round(10 * wisp);
-        fogData[p + 1] = 24 + Math.round(14 * wisp);
-        fogData[p + 2] = 40 + Math.round(18 * wisp);
-        fogData[p + 3] = Math.round(clamp(alphaFloat, 0, 0.72) * 255);
+        fogData[p] = 18 + Math.round(12 * wisp);
+        fogData[p + 1] = 30 + Math.round(16 * wisp);
+        fogData[p + 2] = 48 + Math.round(20 * wisp);
+        fogData[p + 3] = Math.round(clamp(alphaFloat, 0, 0.52) * 255);
       }
     }
     fogTex.needsUpdate = true;
@@ -1210,10 +1210,10 @@ export function createArenaWorld(
 
       // 1. Dynamic Chiaroscuro day / dusk interpolation
       const dusk = clamp(snapshot?.duskFactor ?? 0, 0, 1);
-      sunLight.color.copy(sunColorDay).lerp(sunColorDusk, dusk * 0.65);
+      sunLight.color.copy(sunColorDay).lerp(sunColorDusk, dusk * 0.45);
       sunLight.intensity =
         theme.lighting.sunIntensity * (1 - dusk * (1 - theme.lighting.duskSunScale));
-      hemiLight.color.copy(skyDay).lerp(skyDusk, dusk * 0.65);
+      hemiLight.color.copy(skyDay).lerp(skyDusk, dusk * 0.42);
       liveFogColor.copy(baseFogColor).lerp(duskFogColor, dusk);
       fog.color.copy(liveFogColor);
       if (scene.background instanceof THREE.Color) {

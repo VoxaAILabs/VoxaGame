@@ -207,15 +207,22 @@ export function renderMinimapBackdrop(
 export function createWorldOverlay(
   container: HTMLElement,
   theme: RunespireTheme,
+  existingCanvas?: HTMLCanvasElement | null,
 ): WorldOverlayHandle {
-  const canvas = document.createElement("canvas");
+  const ownsCanvas = !existingCanvas;
+  const canvas = existingCanvas ?? document.createElement("canvas");
+  if (!canvas.id) {
+    canvas.id = "world-overlay";
+  }
   canvas.style.position = "absolute";
   canvas.style.inset = "0";
   canvas.style.width = "100%";
   canvas.style.height = "100%";
   canvas.style.pointerEvents = "none";
   canvas.style.zIndex = "3";
-  container.appendChild(canvas);
+  if (ownsCanvas && !canvas.parentElement) {
+    container.appendChild(canvas);
+  }
 
   const ctx = canvas.getContext("2d");
   let cssWidth = Math.max(1, container.clientWidth || 1280);
@@ -548,7 +555,9 @@ export function createWorldOverlay(
     dispose(): void {
       popups.length = 0;
       seenPopupIds.clear();
-      canvas.remove();
+      if (ownsCanvas) {
+        canvas.remove();
+      }
     },
   };
 }

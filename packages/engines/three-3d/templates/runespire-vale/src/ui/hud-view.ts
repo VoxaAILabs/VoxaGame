@@ -645,6 +645,12 @@ export class RunespireHudView implements IHudView {
     }, 2400);
   }
 
+  public clearToasts(): void {
+    if (this.toastStackEl) {
+      this.toastStackEl.innerHTML = "";
+    }
+  }
+
   public openPanel(panel: OverlayPanelId): void {
     this.overlays?.openPanel(panel);
   }

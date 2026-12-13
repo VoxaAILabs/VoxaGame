@@ -1,0 +1,159 @@
+{
+  "schemaVersion": 1,
+  "slots": [
+    {
+      "slotId": "ui-lobby-canyon",
+      "kind": "background",
+      "label": "圣符峡谷暗黑蚀月全景背景",
+      "adoptedHash": "9805f8a2ae097ab4672aa73d4f087d9c8bebbbe93c6ddd44ec86abb4586ac70b",
+      "adoptedPath": "assets/ui/lobby-canyon.webp",
+      "expectedWidth": 1600,
+      "expectedHeight": 900,
+      "provenance": {
+        "source": "generated",
+        "license": "pressmake-original",
+        "provider": "PressMake Studio"
+      }
+    },
+    {
+      "slotId": "ui-panel-frame",
+      "kind": "sprite",
+      "label": "铸铁青铜九宫格面板边框",
+      "adoptedHash": "09b900b40a4228cf18f6c447dc3c16ad4c3bf718a1bbd9bcf94ed425e7ff0d24",
+      "adoptedPath": "assets/ui/panel-frame.webp",
+      "expectedWidth": 512,
+      "expectedHeight": 512,
+      "provenance": {
+        "source": "generated",
+        "license": "pressmake-original",
+        "provider": "PressMake Studio"
+      }
+    },
+    {
+      "slotId": "ui-hud-controls",
+      "kind": "spritesheet",
+      "label": "虚拟摇杆与普攻技能环控件图集",
+      "adoptedHash": "fc674d348ff9cc7a1e4f6db7eb4a24734e8914e8d78b16d314689dea592a2d3b",
+      "adoptedPath": "assets/ui/hud-controls.webp",
+      "expectedWidth": 1024,
+      "expectedHeight": 1024,
+      "provenance": {
+        "source": "generated",
+        "license": "pressmake-original",
+        "provider": "PressMake Studio"
+      }
+    },
+    {
+      "slotId": "ui-portraits-0",
+      "kind": "spritesheet",
+      "label": "传奇英雄头像图集 1（0-4）",
+      "adoptedHash": "2cbd0cc3ddddab4fa6c0fa7001674e2ad31edfc7322200b738668c7e72f1f4c6",
+      "adoptedPath": "assets/ui/portraits-0.webp",
+      "expectedWidth": 1280,
+      "expectedHeight": 256,
+      "provenance": {
+        "source": "generated",
+        "license": "pressmake-original",
+        "provider": "PressMake Studio"
+      }
+    },
+    {
+      "slotId": "ui-portraits-1",
+      "kind": "spritesheet",
+      "label": "传奇英雄头像图集 2（5-9）",
+      "adoptedHash": "c43a65c7f89a3f78a4b6c452cc56c58a3db5d2aac45788ac1eee5a7db45c730b",
+      "adoptedPath": "assets/ui/portraits-1.webp",
+      "expectedWidth": 1280,
+      "expectedHeight": 256,
+      "provenance": {
+        "source": "generated",
+        "license": "pressmake-original",
+        "provider": "PressMake Studio"
+      }
+    },
+    {
+      "slotId": "ui-portraits-2",
+      "kind": "spritesheet",
+      "label": "传奇英雄头像图集 3（10-14）",
+      "adoptedHash": "d7be229a06bac1c459bde9f24081a3adb053dd6857e8b995f36485bf2356de14",
+      "adoptedPath": "assets/ui/portraits-2.webp",
+      "expectedWidth": 1280,
+      "expectedHeight": 256,
+      "provenance": {
+        "source": "generated",
+        "license": "pressmake-original",
+        "provider": "PressMake Studio"
+      }
+    },
+    {
+      "slotId": "ui-skills-0",
+      "kind": "spritesheet",
+      "label": "英雄技能与通用辅助图标图集 1",
+      "adoptedHash": "df95daeb986df2200e1e85e2736d70625465888d47291f8382eda53cd43aced6",
+      "adoptedPath": "assets/ui/skills-0.webp",
+      "expectedWidth": 1000,
+      "expectedHeight": 1000,
+      "provenance": {
+        "source": "generated",
+        "license": "pressmake-original",
+        "provider": "PressMake Studio"
+      }
+    },
+    {
+      "slotId": "ui-skills-1",
+      "kind": "spritesheet",
+      "label": "英雄技能与通用辅助图标图集 2",
+      "adoptedHash": "26a09b10ce5edef4c9eddb20e131f4f076ae16e7a3346843d0965323fb41a6d3",
+      "adoptedPath": "assets/ui/skills-1.webp",
+      "expectedWidth": 1000,
+      "expectedHeight": 1000,
+      "provenance": {
+        "source": "generated",
+        "license": "pressmake-original",
+        "provider": "PressMake Studio"
+      }
+    },
+    {
+      "slotId": "ui-skills-2",
+      "kind": "spritesheet",
+      "label": "英雄技能与通用辅助图标图集 3",
+      "adoptedHash": "c6aab78b642acb10415c171c250822488e17135913e5b7fd7d8a096f88ae07b0",
+      "adoptedPath": "assets/ui/skills-2.webp",
+      "expectedWidth": 1000,
+      "expectedHeight": 1000,
+      "provenance": {
+        "source": "generated",
+        "license": "pressmake-original",
+        "provider": "PressMake Studio"
+      }
+    },
+    {
+      "slotId": "ui-items-0",
+      "kind": "spritesheet",
+      "label": "圣符装备库图标图集 1（0-24）",
+      "adoptedHash": "cc86708a53ccc0bcd9602b65f3cd3f9b12acc0223cbe4c9ea987885b5225ddfa",
+      "adoptedPath": "assets/ui/items-0.webp",
+      "expectedWidth": 1000,
+      "expectedHeight": 1000,
+      "provenance": {
+        "source": "generated",
+        "license": "pressmake-original",
+        "provider": "PressMake Studio"
+      }
+    },
+    {
+      "slotId": "ui-items-1",
+      "kind": "spritesheet",
+      "label": "圣符装备库图标图集 2（25-49）",
+      "adoptedHash": "f549bba3aa8fb108bf049454172aa48fd78682df02ca8c77d1f8213d01578871",
+      "adoptedPath": "assets/ui/items-1.webp",
+      "expectedWidth": 1000,
+      "expectedHeight": 1000,
+      "provenance": {
+        "source": "generated",
+        "license": "pressmake-original",
+        "provider": "PressMake Studio"
+      }
+    }
+  ]
+}

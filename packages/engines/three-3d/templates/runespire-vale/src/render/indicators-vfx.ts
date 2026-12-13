@@ -461,8 +461,14 @@ export function createIndicatorsVfx(
           ? theme.vfx.aimAllyStroke
           : theme.vfx.aimArrowStroke;
 
-      const origY = topology.sampleGroundHeight(preview.originX, preview.originZ) + 0.16;
-      const targY = topology.sampleGroundHeight(preview.targetX, preview.targetZ) + 0.16;
+      const sampleSurfaceY = (x: number, z: number): number => {
+        const ground = topology.sampleGroundHeight(x, z);
+        // Elevate indicators above the midlane stone bridge deck when crossing the river
+        const onMidBridge = Math.abs(x + z) < 6.5 && Math.abs(x - z) < 8.5;
+        return onMidBridge ? Math.max(ground, 0.76) : ground;
+      };
+      const origY = sampleSurfaceY(preview.originX, preview.originZ) + 0.16;
+      const targY = sampleSurfaceY(preview.targetX, preview.targetZ) + 0.16;
 
       // Outer cast range ring around hero
       if (preview.range > 0.5) {
