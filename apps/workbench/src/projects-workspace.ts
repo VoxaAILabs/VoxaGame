@@ -2438,7 +2438,6 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
     context.preview.cancelStageRecording();
     context.preview.resetWave3Tools();
     context.preview.setStageMoreOpen(false);
-    dom.exportPopover.classList.remove("open");
     context.revisions.resetWorkspaceCode();
     context.preview.resetLanPreview();
     context.revisions.resetDiffFilmstrip();

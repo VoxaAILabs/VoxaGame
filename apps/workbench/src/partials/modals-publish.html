@@ -122,8 +122,52 @@
     <div class="modal-body cloud-publish-body">
       <section class="pm-cloud-publish-root" id="pressmake-cloud-publish-root" aria-label="VoxaGame Cloud 公网发布" data-i18n-aria-label="pmCloud.rootAria"></section>
       <details class="pm-pub-disclosure hidden" id="cloud-publish-selfhost-details">
-        <summary data-i18n="pmCloud.export.selfHostSummary">进阶：自托管部署（Cloudflare Pages / GitHub Pages / S3）</summary>
+        <summary data-i18n="pmCloud.export.advancedSummary">高级选项</summary>
         <div class="pm-pub-disclosure-body">
+          <div class="pm-pub-adv-tools" id="cloud-publish-advanced-tools">
+            <div class="pm-pub-adv-row">
+              <div class="pm-pub-adv-copy">
+                <div class="pm-pub-adv-title" data-i18n="pmCloud.export.feedbackTitle">发布资格与玩家反馈</div>
+                <div class="pm-pub-adv-sub" data-i18n="pmCloud.export.feedbackSub">四层资格状态、核心出口与真机反馈回流</div>
+              </div>
+              <button class="pm-pub-btn-secondary is-sm" id="btn-open-share-feedback" type="button" data-i18n="pmCloud.export.openBtn">打开</button>
+            </div>
+            <div class="pm-pub-adv-row" data-dev-only="true">
+              <div class="pm-pub-adv-copy">
+                <div class="pm-pub-adv-title" data-i18n="pmCloud.export.sourceTitle">纯净项目源码 (.zip)</div>
+                <div class="pm-pub-adv-sub" data-i18n="pmCloud.export.sourceSub">包含项目与素材，便于本地继续开发</div>
+              </div>
+              <button class="pm-pub-btn-secondary is-sm" id="btn-export-menu-source-zip" type="button" data-i18n="pmCloud.export.btn">导出</button>
+            </div>
+            <div class="pm-pub-adv-mraid" data-dev-only="true">
+              <div class="pm-pub-adv-row">
+                <div class="pm-pub-adv-copy">
+                  <div class="pm-pub-adv-title" data-i18n="pmCloud.export.mraidTitle">MRAID 试玩广告 (.html)</div>
+                  <div class="pm-pub-adv-sub" id="export-mraid-html-sub" data-i18n="exportPop.mraidSub">内置试玩按钮 · 估算 gzip 体积</div>
+                </div>
+                <button class="pm-pub-btn-secondary is-sm" id="btn-export-mraid-html" type="button" data-i18n="pmCloud.export.btn">导出</button>
+              </div>
+              <input
+                id="export-mraid-cta-input"
+                class="pm-pub-inline-desc pm-pub-adv-cta-input"
+                type="url"
+                placeholder="可选：商店下载跳转链接（https://...）"
+                data-i18n-placeholder="exportPop.mraidCtaPh"
+                maxlength="512"
+                aria-label="MRAID 试玩广告 CTA 跳转链接"
+                data-i18n-aria-label="exportPop.mraidCtaAria"
+              />
+            </div>
+            <div class="pm-pub-adv-row" data-dev-only="true">
+              <div class="pm-pub-adv-copy">
+                <div class="pm-pub-adv-title" data-i18n="pmCloud.export.factoryTitle">多渠道导出工坊（15 平台）</div>
+                <div class="pm-pub-adv-sub" data-i18n="pmCloud.export.factorySub">试玩广告网络、小游戏与 Godot 原生桌面</div>
+              </div>
+              <button class="pm-pub-btn-secondary is-sm" id="btn-open-export-factory" type="button" data-i18n="pmCloud.export.openBtn">打开</button>
+            </div>
+          </div>
+          <div class="pm-pub-adv-divider" aria-hidden="true"></div>
+          <div class="pm-pub-adv-section-label" data-i18n="pmCloud.export.selfHostHeading">自托管部署（Cloudflare / GitHub / S3）</div>
           <div class="pm-cloud-legacy-host" id="cloud-publish-legacy-host">
       <section class="settings-section-card">
         <label class="field-label">

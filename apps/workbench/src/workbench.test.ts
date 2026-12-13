@@ -2480,7 +2480,6 @@ describe("AI Enhance Prompt UI & Plan Mode DirectorSpec rendering", () => {
       btnCancelNewProj: makeEl("button", "btn-cancel-new-proj"),
       btnConfirmNewProj: makeEl("button", "btn-confirm-new-proj"),
       projectsHubModal: makeEl("div", "projects-hub-modal"),
-      exportPopover: makeEl("div", "export-popover"),
       stageFrame: makeEl("iframe", "stage-frame"),
       composerInput: makeEl("textarea", "composer-input"),
       godotStageBanner: makeEl("div", "godot-stage-banner", "hidden"),
@@ -3000,8 +2999,10 @@ describe("Wave B Frontend Experience (Cut 1 / Cut 3 / Cut 4 / Cut 5)", () => {
     for (const id of [
       "chk-studio-dev-mode",
       "btn-export-zip",
-      "export-ship-check-banner",
-      "btn-export-lan-share",
+      "cloud-publish-modal",
+      "cloud-publish-selfhost-details",
+      "cloud-publish-advanced-tools",
+      "btn-open-share-feedback",
       "welcome-overlay",
       "welcome-hero-form",
       "inp-welcome-hero-idea",
@@ -3020,6 +3021,8 @@ describe("Wave B Frontend Experience (Cut 1 / Cut 3 / Cut 4 / Cut 5)", () => {
       expect(html).toContain(`id="${id}"`);
     }
     for (const removedId of [
+      "exportPopover",
+      "btn-open-cloud-publish",
       "btn-ui-mode-toggle",
       "btn-welcome-ai-pill",
       "welcome-ai-dot",
@@ -3259,32 +3262,17 @@ describe("Wave B Frontend Experience (Cut 1 / Cut 3 / Cut 4 / Cut 5)", () => {
       createElement: (tag: string) => new MockDomNode(tag),
       getElementById: (id: string) => byId.get(id) ?? null,
     });
-    makeEl("details", "export-advanced-details");
-
-    const btnLanPreview = makeEl("button", "btn-lan-preview");
-    const lanClick = vi.fn();
-    btnLanPreview.addEventListener("click", lanClick);
-
     const dom = {
       btnExportZip: makeEl("button", "btn-export-zip"),
-      exportPopover: makeEl("div", "exportPopover"),
       verPopover: makeEl("div", "verPopover"),
       bridgePopover: makeEl("div", "bridgePopover"),
-      exportTargetLabel: makeEl("div", "export-target-label"),
-      exportShipCheckBanner: makeEl("div", "export-ship-check-banner", "hidden"),
-      btnExportVerifyTemplate: makeEl("button", "btn-export-verify-template"),
-      btnExportLanShare: makeEl("button", "btn-export-lan-share"),
-      btnLanPreview,
-      btnExportItchZip: makeEl("button", "btn-export-itch-zip"),
-      btnExportSingleHtml: makeEl("button", "btn-export-single-html"),
-      exportSingleHtmlSub: makeEl("span", "export-single-html-sub"),
+      btnLanPreview: makeEl("button", "btn-lan-preview"),
       btnExportMraidHtml: makeEl("button", "btn-export-mraid-html"),
       exportMraidHtmlSub: makeEl("span", "export-mraid-html-sub"),
       exportMraidCtaInput: makeEl("input", "export-mraid-cta-input"),
       btnExportMenuSourceZip: makeEl("button", "btn-export-menu-source-zip"),
       btnExportSourceZip: makeEl("button", "btn-export-source-zip"),
       btnOpenExportFactory: makeEl("button", "btn-open-export-factory"),
-      btnOpenCloudPublish: makeEl("button", "btn-open-cloud-publish"),
       exportFactoryModal: makeEl("div", "export-factory-modal"),
       btnCloseExportFactory: makeEl("button", "btn-close-export-factory"),
       btnExportFactoryDone: makeEl("button", "btn-export-factory-done"),
@@ -3447,37 +3435,38 @@ describe("Wave B Frontend Experience (Cut 1 / Cut 3 / Cut 4 / Cut 5)", () => {
       stream: { addNote: vi.fn() } as never,
     });
     exporter.bindEvents();
-    exporter.renderExportPopover();
 
-    // Fast-track banner renders immediately with 1-click full ship check button
-    expect(dom.exportShipCheckBanner.classList.contains("hidden")).toBe(false);
-    expect(dom.exportShipCheckBanner.classList.contains("is-warn")).toBe(true);
-    expect(dom.exportShipCheckBanner.textContent).toContain("当前版本经快轨微调生成");
-    const runBtn = dom.exportShipCheckBanner.querySelector("#btn-run-full-ship-check");
-    expect(runBtn).not.toBeNull();
-    expect(runBtn!.textContent).toBe("运行发布前全量体检");
+    // Clicking topbar Publish (#btn-export-zip) directly opens the redesigned Cloud Publish modal (no legacy popover)
+    dom.btnExportZip.click();
+    expect(dom.cloudPublishModal.classList.contains("open")).toBe(true);
 
-    // Click pre-ship check -> calls desktop.runFullShipVerification and upgrades to green confirmed banner
-    runBtn!.click();
-    await Promise.resolve();
-    await Promise.resolve();
+    // Fast-track ship check state reports needs_check initially and upgrades to passed after full verification
+    const target = exporter.getExportTarget()!;
+    const cloudTarget = {
+      projectId: "proj-share",
+      projectSessionId: "55555555-5555-4555-8555-555555555555",
+      projectName: "极光漂移",
+      revision: 2,
+      engineId: "three-3d",
+      artifactDigestHex: "b".repeat(64),
+    };
+    const initialShipState = exporter.getShipCheckStateForCloudTarget(cloudTarget);
+    expect(initialShipState?.status).toBe("needs_check");
+    expect(initialShipState?.message).toContain("当前版本经快轨微调生成");
+
+    const ok = await exporter.handleRunFullShipVerification(target);
+    expect(ok).toBe(true);
     expect(runFullShipVerification).toHaveBeenCalledWith({
       projectId: "proj-share",
       projectSessionId: "55555555-5555-4555-8555-555555555555",
       revision: 2,
     });
     expect(refreshSnapshot).toHaveBeenCalled();
-    expect(dom.exportShipCheckBanner.classList.contains("is-pass")).toBe(true);
-    expect(dom.exportShipCheckBanner.textContent).toContain("已通过双视口发布体检");
-
-    // Clicking #btn-export-lan-share closes exportPopover and opens LAN QR modal
-    dom.exportPopover.classList.add("open");
-    dom.btnExportLanShare.click();
-    expect(dom.exportPopover.classList.contains("open")).toBe(false);
-    expect(lanClick).toHaveBeenCalledTimes(1);
+    const verifiedShipState = exporter.getShipCheckStateForCloudTarget(cloudTarget);
+    expect(verifiedShipState?.status).toBe("passed");
+    expect(verifiedShipState?.message).toContain("已通过双视口发布体检");
 
     // Cloud Publish renders prominent Share Link Result Card with 1-click Copy Link & Copy Share Copy buttons
-    exporter.openCloudPublishModal();
     await Promise.resolve();
     dom.btnCloudPublishRun.click();
     await Promise.resolve();
@@ -3708,28 +3697,17 @@ describe("Wave B Frontend Experience (Cut 1 / Cut 3 / Cut 4 / Cut 5)", () => {
       createElement: (tag: string) => new MockDomNode(tag),
       getElementById: (id: string) => byId.get(id) ?? null,
     });
-    makeEl("details", "export-advanced-details");
-
     const dom = {
       btnExportZip: makeEl("button", "btn-export-zip"),
-      exportPopover: makeEl("div", "exportPopover"),
       verPopover: makeEl("div", "verPopover"),
       bridgePopover: makeEl("div", "bridgePopover"),
-      exportTargetLabel: makeEl("div", "export-target-label"),
-      exportShipCheckBanner: makeEl("div", "export-ship-check-banner", "hidden"),
-      btnExportVerifyTemplate: makeEl("button", "btn-export-verify-template"),
-      btnExportLanShare: makeEl("button", "btn-export-lan-share"),
       btnLanPreview: makeEl("button", "btn-lan-preview"),
-      btnExportItchZip: makeEl("button", "btn-export-itch-zip"),
-      btnExportSingleHtml: makeEl("button", "btn-export-single-html"),
-      exportSingleHtmlSub: makeEl("span", "export-single-html-sub"),
       btnExportMraidHtml: makeEl("button", "btn-export-mraid-html"),
       exportMraidHtmlSub: makeEl("span", "export-mraid-html-sub"),
       exportMraidCtaInput: makeEl("input", "export-mraid-cta-input"),
       btnExportMenuSourceZip: makeEl("button", "btn-export-menu-source-zip"),
       btnExportSourceZip: makeEl("button", "btn-export-source-zip"),
       btnOpenExportFactory: makeEl("button", "btn-open-export-factory"),
-      btnOpenCloudPublish: makeEl("button", "btn-open-cloud-publish"),
       exportFactoryModal: makeEl("div", "export-factory-modal"),
       btnCloseExportFactory: makeEl("button", "btn-close-export-factory"),
       btnExportFactoryDone: makeEl("button", "btn-export-factory-done"),
@@ -3878,19 +3856,26 @@ describe("Wave B Frontend Experience (Cut 1 / Cut 3 / Cut 4 / Cut 5)", () => {
     });
     exporter.bindEvents();
 
-    // 1. Open popover -> starts getShareSummary, click Run Full Ship Check -> starts runFullShipVerification
-    exporter.renderExportPopover();
-    const initialBtn = dom.exportShipCheckBanner.querySelector("#btn-run-full-ship-check") as unknown as MockDomNode;
-    expect(initialBtn.disabled).toBe(false);
-    initialBtn.click();
+    const cloudTargetFor = (snap: typeof snapA) => ({
+      projectId: snap.project.projectId,
+      projectSessionId: snap.projectSessionId,
+      projectName: snap.project.name,
+      revision: 2,
+      engineId: snap.project.engineId,
+      artifactDigestHex: "b".repeat(64),
+    });
+
+    // 1. Refresh ship readiness -> starts getShareSummary, start runFullShipVerification
+    exporter.refreshExportShipReadiness(exporter.getExportTarget());
+    expect(exporter.getShipCheckStateForCloudTarget(cloudTargetFor(snapA))?.status).toBe("needs_check");
+    const firstCheckPromise = exporter.handleRunFullShipVerification(exporter.getExportTarget()!);
     expect(runFullShipVerification).toHaveBeenCalledTimes(1);
 
     // 2. Interleave ANOTHER summary refresh WHILE ship check is in flight!
     // Previously this bumped shared requests.share and permanently stranded fullShipCheckBusy=true!
-    exporter.renderExportPopover();
+    exporter.refreshExportShipReadiness(exporter.getExportTarget());
     expect(getShareSummary).toHaveBeenCalledTimes(2);
-    const busyBtn = dom.exportShipCheckBanner.querySelector("#btn-run-full-ship-check") as unknown as MockDomNode;
-    expect(busyBtn.disabled).toBe(true);
+    expect(exporter.getShipCheckStateForCloudTarget(cloudTargetFor(snapA))?.status).toBe("running");
 
     // Resolve interleaved summary refreshes while ship check is still running
     for (const resolveSummary of summaryResolvers.splice(0)) {
@@ -3902,7 +3887,7 @@ describe("Wave B Frontend Experience (Cut 1 / Cut 3 / Cut 4 / Cut 5)", () => {
     }
     await Promise.resolve();
 
-    // 3. Ship check returns { ok: false, reasons } -> MUST clear busy, show concrete red fail banner, and allow retry!
+    // 3. Ship check returns { ok: false, reasons } -> MUST clear busy, show concrete fail state, and allow retry!
     shipResolvers.shift()!({
       ok: false,
       revision: 2,
@@ -3910,18 +3895,15 @@ describe("Wave B Frontend Experience (Cut 1 / Cut 3 / Cut 4 / Cut 5)", () => {
       needsFullShipCheck: true,
       reasons: ["移动端视口触控未响应", "控制台存在未捕获异常"],
     });
-    await Promise.resolve();
-    await Promise.resolve();
+    expect(await firstCheckPromise).toBe(false);
 
-    expect(dom.exportShipCheckBanner.classList.contains("is-fail")).toBe(true);
-    expect(dom.exportShipCheckBanner.textContent).toContain("发布前全量体检未通过 · 点击重试");
-    expect(dom.exportShipCheckBanner.textContent).toContain("移动端视口触控未响应；控制台存在未捕获异常");
-    const retryBtn = dom.exportShipCheckBanner.querySelector("#btn-run-full-ship-check") as unknown as MockDomNode;
-    expect(retryBtn).not.toBeNull();
-    expect(retryBtn.disabled).toBe(false);
+    const failedState = exporter.getShipCheckStateForCloudTarget(cloudTargetFor(snapA));
+    expect(failedState?.status).toBe("failed");
+    expect(failedState?.message).toContain("发布前全量体检未通过 · 点击重试");
+    expect(failedState?.message).toContain("移动端视口触控未响应；控制台存在未捕获异常");
 
     // 4. Start retry, then switch directly to Project B BEFORE it settles -> finally MUST release busy state!
-    retryBtn.click();
+    const retryPromise = exporter.handleRunFullShipVerification(exporter.getExportTarget()!);
     expect(runFullShipVerification).toHaveBeenCalledTimes(2);
     state.project.snapshot = snapB;
     shipResolvers.shift()!({
@@ -3930,15 +3912,12 @@ describe("Wave B Frontend Experience (Cut 1 / Cut 3 / Cut 4 / Cut 5)", () => {
       verificationLevel: "gameplay_verified",
       needsFullShipCheck: false,
     });
-    await Promise.resolve();
-    await Promise.resolve();
+    expect(await retryPromise).toBe(false);
 
-    // Rendering Project B's popover MUST have an enabled (non-stranded!) ship-check button!
-    exporter.renderExportPopover();
-    const projBBtn = dom.exportShipCheckBanner.querySelector("#btn-run-full-ship-check") as unknown as MockDomNode;
-    expect(projBBtn).not.toBeNull();
-    expect(projBBtn.disabled).toBe(false);
-    projBBtn.click();
+    // Refreshing Project B MUST have a non-stranded ship check that succeeds cleanly!
+    exporter.refreshExportShipReadiness(exporter.getExportTarget());
+    expect(exporter.getShipCheckStateForCloudTarget(cloudTargetFor(snapB))?.status).toBe("needs_check");
+    const projBPromise = exporter.handleRunFullShipVerification(exporter.getExportTarget()!);
     expect(runFullShipVerification).toHaveBeenCalledTimes(3);
     shipResolvers.shift()!({
       ok: true,
@@ -3946,9 +3925,8 @@ describe("Wave B Frontend Experience (Cut 1 / Cut 3 / Cut 4 / Cut 5)", () => {
       verificationLevel: "gameplay_verified",
       needsFullShipCheck: false,
     });
-    await Promise.resolve();
-    await Promise.resolve();
-    expect(dom.exportShipCheckBanner.classList.contains("is-pass")).toBe(true);
+    expect(await projBPromise).toBe(true);
+    expect(exporter.getShipCheckStateForCloudTarget(cloudTargetFor(snapB))?.status).toBe("passed");
   });
 
   it("accumulates enhance_prompt_delta in memory during Creator Mode silentAutoEnhance without rewriting #composer-input or bloating the user chat bubble", async () => {

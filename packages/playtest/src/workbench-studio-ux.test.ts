@@ -764,6 +764,9 @@ describe("Workbench Phase 2/3 Studio UX — Real Chromium Regression", () => {
     const { page: p } = await openStudioUxWorkbench({ hasProject: true, projectEngine: "godot-4" });
     await p.evaluate(() => (window as UxFixtureWindow).__PM_WORKBENCH_TEST__.setUiMode("developer"));
     await p.locator("#btn-export-zip").click();
+    await p.locator("#cloud-publish-modal").waitFor({ state: "visible" });
+    await p.locator('#cloud-publish-mode-bar [data-cloud-mode="self-host"]').click();
+    await p.locator("#cloud-publish-selfhost-details > summary").click();
     await p.locator("#btn-open-share-feedback").click();
     const modal = p.locator("#export-factory-modal");
     const advanced = modal.locator("#export-extensions-details");
@@ -1043,15 +1046,12 @@ describe("Workbench Phase 2/3 Studio UX — Real Chromium Regression", () => {
       p.evaluate(() => (window as UxFixtureWindow).uxQa.dispatchedEdits.filter((edit) => (edit.target as { kind: string }).kind === "param").length),
     ).toBe(1);
 
-    // 3. Publish popover -> 4-layer honest qualification -> grouped export modal & feedback reflow
+    // 3. Single-click Publish opens #cloud-publish-modal directly -> Export -> Advanced -> Qualification & Feedback modal
+    expect(await p.locator("#exportPopover").count()).toBe(0);
     await p.locator("#btn-export-zip").click();
-    const popQual = p.locator("#export-popover-qualification");
-    await popQual.waitFor({ state: "visible" });
-    const popQualText = await popQual.textContent();
-    expect(popQualText).toContain("工程可运行");
-    expect(popQualText).toContain("待真机验证");
-    expect(popQualText).toContain("待真人盲评");
-
+    await p.locator("#cloud-publish-modal").waitFor({ state: "visible" });
+    await p.locator('#cloud-publish-mode-bar [data-cloud-mode="self-host"]').click();
+    await p.locator("#cloud-publish-selfhost-details > summary").click();
     await p.locator("#btn-open-share-feedback").click();
     const modal = p.locator("#export-factory-modal");
     await modal.waitFor({ state: "visible" });

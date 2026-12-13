@@ -1004,20 +1004,18 @@ describe("Workbench LAN Mobile QR Modal & 3D Assets Workshop UX", () => {
     const { page: p, pageErrors, consoleErrors } = await openLan3dWorkbench({ lanMode: "single", uiMode: "creator" });
     const modal = p.locator("#lan-preview-modal");
 
-    // 1) Share menu entry invokes unified preview-stage controller
-    await p.locator("#btn-export-zip").click();
-    await p.locator("#btn-export-lan-share").click();
+    // 1) Topbar Scan to Play invokes unified preview-stage controller directly
+    await p.locator("#btn-lan-preview").click();
     await modal.waitFor({ state: "visible" });
     await p.locator("#lan-qr-card").waitFor({ state: "visible" });
     expect(await p.locator("#lan-version-badge").textContent()).toContain("v1");
     await p.locator("#btn-lan-stop").click();
     await modal.waitFor({ state: "hidden" });
 
-    // 2) Cloud Publish panel LAN quick shortcut invokes the EXACT same preview-stage controller
-    await p.evaluate(() => {
-      (window as unknown as Lan3dFixtureWindow & { __PM_WORKBENCH_TEST__: { openCloudPublish(): void } })
-        .__PM_WORKBENCH_TEST__.openCloudPublish();
-    });
+    // 2) Clicking topbar Publish opens #cloud-publish-modal directly (no legacy #exportPopover),
+    // and its LAN quick shortcut invokes the EXACT same preview-stage controller
+    expect(await p.locator("#exportPopover").count()).toBe(0);
+    await p.locator("#btn-export-zip").click();
     await p.locator("#cloud-publish-modal").waitFor({ state: "visible" });
     await p.locator('[data-cloud-action="open-lan-share"]').click();
     await p.locator("#cloud-publish-modal").waitFor({ state: "hidden" });

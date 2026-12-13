@@ -639,30 +639,39 @@ it("keeps the Plan A Home lobby top visible at 960×620 and centered with 4 colu
 it("exports the same revision in all four formats on each A/B side", async () => {
   await openWorkbench({ revision: 2, uiMode: "developer" });
   await page.evaluate(() => (window as FixtureWindow).__PM_WORKBENCH_TEST__.startAbCompare(1, 2));
-  const exportMenu = page.locator("#exportPopover");
-  const formatButtons = ["itch-zip", "single-html", "mraid-html", "menu-source-zip"];
+  expect(await page.locator("#exportPopover").count()).toBe(0);
+  const publishModal = page.locator("#cloud-publish-modal");
   let completed = 0;
   for (const [side, revision] of [["A", 1], ["B", 2]] as const) {
     if (side === "B") await page.evaluate(() => (window as FixtureWindow).__PM_WORKBENCH_TEST__.switchAbSide("B"));
     expect(await page.evaluate(() => (window as FixtureWindow).__PM_WORKBENCH_TEST__.getState().currentPreview?.revision))
       .toBe(revision);
-    for (const suffix of formatButtons) {
-      await exportMenu.waitFor({ state: "hidden" });
-      await page.locator("#btn-export-zip").evaluate((button: HTMLButtonElement) => button.click());
-      await exportMenu.waitFor({ state: "visible" });
-      expect(await page.locator("#export-target-label").textContent()).toBe(`导出目标：${side} 侧 · v${revision}`);
-      const formatButton = page.locator(`#btn-export-${suffix}`);
-      expect(await formatButton.isEnabled(), `export ${suffix} on side ${side}`).toBe(true);
-      if (suffix === "mraid-html") {
+    await publishModal.waitFor({ state: "hidden" });
+    await page.locator("#btn-export-zip").evaluate((button: HTMLButtonElement) => button.click());
+    await publishModal.waitFor({ state: "visible" });
+    expect(await page.locator("#cloud-publish-target-meta").textContent()).toContain(`${side} 侧 · v${revision}`);
+    await page.locator('#cloud-publish-mode-bar [data-cloud-mode="self-host"]').click();
+    const advDetails = page.locator("#cloud-publish-selfhost-details");
+    await advDetails.waitFor({ state: "visible" });
+    for (const [format, selector, needsAdvanced] of [
+      ["web", '[data-cloud-action="export-zip"]', false],
+      ["standard", '[data-cloud-action="export-html"]', false],
+      ["mraid", "#btn-export-mraid-html", true],
+      ["source", "#btn-export-menu-source-zip", true],
+    ] as const) {
+      const formatButton = page.locator(selector);
+      if (needsAdvanced && !(await advDetails.evaluate((el: HTMLDetailsElement) => el.open))) {
         expect(await formatButton.isVisible()).toBe(false);
-        await page.locator("#export-advanced-details summary").click();
+        await advDetails.locator("> summary").click();
       }
+      expect(await formatButton.isEnabled(), `export ${format} on side ${side}`).toBe(true);
       await formatButton.click();
       completed++;
       await expect.poll(() => page.evaluate(() => (window as FixtureWindow).qa.exports.length), {
-        message: `export ${suffix} on side ${side}`,
+        message: `export ${format} on side ${side}`,
       }).toBe(completed);
     }
+    await page.locator("#btn-close-cloud-publish").click();
   }
   const exported = await page.evaluate(() => (window as FixtureWindow).qa.exports);
   expect(exported).toEqual([1, 2].flatMap((revision) =>

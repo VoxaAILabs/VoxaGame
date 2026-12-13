@@ -468,7 +468,6 @@ function startWorkbench(): void {
       liveGrowth.closeMilestonePopover();
       preview.setStageMoreOpen(false);
       dom.bridgePopover.classList.remove("open");
-      dom.exportPopover.classList.remove("open");
     },
   });
   revisions.setVersionPopover(versionHistory);
@@ -585,7 +584,6 @@ function startWorkbench(): void {
     dismissModelSwitcherPopover();
     skills.closeSkillMentionPopover();
     dom.bridgePopover.classList.remove("open");
-    dom.exportPopover.classList.remove("open");
     preview.setStageMoreOpen(false);
   }
 
@@ -789,7 +787,6 @@ function startWorkbench(): void {
     dismissModelSwitcherPopover();
     skills.closeSkillMentionPopover();
     dom.bridgePopover.classList.remove("open");
-    dom.exportPopover.classList.remove("open");
     preview.setStageMoreOpen(false);
     modal.classList.add("open");
     modal.setAttribute("aria-hidden", "false");
@@ -1140,8 +1137,8 @@ function startWorkbench(): void {
     dom.btnPickMode.disabled = shellState.activeTab === "assets" || !currentPreview || bridgeMode !== "connected";
     dom.btnExportZip.disabled =
       !hasProject || isAnyWriteRunning() || projectState.projectSwitching || syncPending || Boolean(snap?.needsRepair);
-    if (dom.exportPopover.classList.contains("open")) {
-      exporter.renderExportPopover();
+    if (dom.cloudPublishModal.classList.contains("open")) {
+      exporter.syncCloudPublishModalWithWorkspace();
     }
     dom.btnAbToggle.disabled =
       !snap || snap.revisions.length < 2 || isAnyWriteRunning() || syncPending;
@@ -1618,7 +1615,6 @@ function startWorkbench(): void {
       e.stopPropagation();
       preview.setStageMoreOpen(false);
       versionHistory.closePopover();
-      dom.exportPopover.classList.remove("open");
       dom.bridgePopover.classList.toggle("open");
       if (dom.bridgePopover.classList.contains("open")) {
         const rect = dom.bridgeIcon.getBoundingClientRect();
@@ -1639,9 +1635,6 @@ function startWorkbench(): void {
       const target = e.target as Node | null;
       if (target && !dom.bridgePopover.contains(target) && !dom.bridgeIcon.contains(target)) {
         dom.bridgePopover.classList.remove("open");
-      }
-      if (target && !dom.exportPopover.contains(target) && !dom.btnExportZip.contains(target)) {
-        dom.exportPopover.classList.remove("open");
       }
       if (target && !dom.stageMorePopover.contains(target) && !dom.btnStageMore.contains(target)) {
         preview.setStageMoreOpen(false);
@@ -1694,7 +1687,7 @@ function startWorkbench(): void {
       revisions.renderCodeFileTree();
       revisions.renderVersionPopover();
       if (shellState.activeTab === "diff") void revisions.refreshDiffPanel();
-      if (dom.exportPopover.classList.contains("open")) exporter.renderExportPopover();
+      if (dom.cloudPublishModal.classList.contains("open")) exporter.syncCloudPublishModalWithWorkspace();
       if (stageState.selectedObject) objectInspector.render(stageState.selectedObject);
       updateStatusChrome();
       versionHistory.syncPill();
@@ -1823,10 +1816,6 @@ function startWorkbench(): void {
           return;
         }
         const popoverLayers: ReadonlyArray<readonly [HTMLElement | null, () => void]> = [
-          [dom.exportPopover, () => {
-            dom.exportPopover.classList.remove("open");
-            dom.btnExportZip.focus();
-          }],
           [dom.verPopover, () => {
             versionHistory.closePopover({ restoreFocus: true });
           }],
