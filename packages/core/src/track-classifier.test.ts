@@ -478,6 +478,7 @@ describe("TurnOrchestrator & LocalLedger dual-track execution", () => {
 
   async function setupHarness(opts?: {
     filesPerEdit?: number;
+    visualGateMode?: "legacy-proxy" | "visual-review-v2";
   }) {
     const root = await mkdtemp(path.join(os.tmpdir(), "pm-dual-track-"));
     tempDirs.push(root);
@@ -506,7 +507,10 @@ describe("TurnOrchestrator & LocalLedger dual-track execution", () => {
     const store = new LocalCasStore(path.join(root, "cas"));
     await store.init();
 
-    const profile = makeDualViewportProfile();
+    const baseProfile = makeDualViewportProfile();
+    const profile: PlaytestProfile = opts?.visualGateMode
+      ? { ...baseProfile, visualGateMode: opts.visualGateMode }
+      : baseProfile;
     const engine: EngineAdapter = {
       id: "phaser-2d",
       displayName: "Phaser 2D",
@@ -610,6 +614,7 @@ describe("TurnOrchestrator & LocalLedger dual-track execution", () => {
 
     const recordedPlaytestCalls: Array<{ fastSmoke: boolean | undefined; digest: string }> = [];
     let failNextFullPlaytest = false;
+    let transformFullEvidence: ((ev: PlaytestEvidence) => PlaytestEvidence) | undefined;
     let onPlaytestRun: ((params: Parameters<PlaytestExecutor["run"]>[0]) => Promise<void> | void) | undefined;
     let extraFileNamePrefix = "extra";
     const playtest: PlaytestExecutor = {
@@ -632,7 +637,10 @@ describe("TurnOrchestrator & LocalLedger dual-track execution", () => {
             ),
           };
         }
-        if (!params.fastSmoke) return makeFullEvidence(params.artifact.artifactDigestHex, "1.0.0", params.profile);
+        if (!params.fastSmoke) {
+          const baseFull = makeFullEvidence(params.artifact.artifactDigestHex, "1.0.0", params.profile);
+          return transformFullEvidence ? transformFullEvidence(baseFull) : baseFull;
+        }
         const smoke = makeFastSmokeEvidence(params.artifact.artifactDigestHex, "1.0.0");
         const frame = path.join(params.evidenceOutputDir, smoke.contactSheetPaths[0]!);
         await mkdir(path.dirname(frame), { recursive: true });
@@ -686,6 +694,9 @@ describe("TurnOrchestrator & LocalLedger dual-track execution", () => {
       },
       setOnPlaytestRun: (fn: typeof onPlaytestRun) => {
         onPlaytestRun = fn;
+      },
+      setTransformFullEvidence: (fn: typeof transformFullEvidence) => {
+        transformFullEvidence = fn;
       },
       setCustomSessionEdit: (fn: typeof customSessionEdit) => {
         customSessionEdit = fn;
@@ -1165,5 +1176,93 @@ describe("TurnOrchestrator & LocalLedger dual-track execution", () => {
         summary: "Bypass attempt over cumulative file drift cap",
       }),
     ).toThrow(/changed source file budget/);
+  });
+
+  it("enforces visual-review-v2 formal publish and full ship gate while allowing draft preview", async () => {
+    const h = await setupHarness({ visualGateMode: "visual-review-v2" });
+
+    const makeManifest = (digestHex: string) => ({
+      schemaVersion: 2 as const,
+      artifactDigestHex: digestHex,
+      seed: 42,
+      backend: "webgl2" as const,
+      viewport: { id: "desktop" as const, width: 1280, height: 720, dpr: 1 },
+      exposure: 1,
+      qualityTier: "default",
+      inputTraceDigest: sha256Hex("seed=42"),
+      frames: [
+        {
+          id: "desktop-hud-playing",
+          kind: "hud_frame" as const,
+          tick: 12,
+          timestampMs: 420,
+          relPath: "frames/visual-review-desktop-01.png",
+          sha256Hex: sha256Hex("frame-01"),
+        },
+      ],
+      createdAt: new Date().toISOString(),
+    });
+
+    // 1. Initial playable draft commits under visual-review-v2 with pending_visual_review
+    h.setTransformFullEvidence((ev) => ({
+      ...ev,
+      visualGateMode: "visual-review-v2",
+      playabilityStatus: "verified",
+      visualDeliveryStatus: "pending_visual_review",
+      visualReviewEvidence: makeManifest(ev.artifactDigestHex),
+    }));
+    const v1 = await h.orchestrator.execute({
+      ...h.baseCmd("cmd-v2-create"),
+      kind: "create",
+      expectedRevision: 0,
+      expectedCasVersion: 0,
+      prompt: "Create original visual-review-v2 game",
+    });
+    expect(v1.committed).toBe(true);
+    expect(v1.revision?.revision).toBe(1);
+    expect(h.ledger.getProject(h.project.projectId)!.pointers.previewRev).toBe(1);
+    expect(h.ledger.getProject(h.project.projectId)!.pointers.publishedRev).toBeNull();
+
+    // 2. Draft preview entry stays allowed, while formal publish is rejected without writing publishedRev
+    expect(
+      h.ledger.assertRevisionPublishable(h.project.projectId, 1, { allowPreviewPublish: true }).revision,
+    ).toBe(1);
+    expect(() => h.ledger.assertRevisionPublishable(h.project.projectId, 1)).toThrow(PromotionGateError);
+    expect(() => h.ledger.publishVerifiedRevision(h.project.projectId, 1)).toThrow(/visual_passed/);
+    expect(h.ledger.getProject(h.project.projectId)!.pointers.publishedRev).toBeNull();
+
+    // 3. Full ship verification (including skipIfAlreadyVerified) rejects pending_visual_review
+    const rejectedShip = await h.orchestrator.runFullShipVerification({ skipIfAlreadyVerified: true });
+    expect(rejectedShip.promotable).toBe(false);
+    expect(rejectedShip.alreadyFullVerified).toBeUndefined();
+    expect(rejectedShip.reasons.join(" ")).toContain("visual_passed");
+    expect(h.ledger.getProject(h.project.projectId)!.pointers.publishedRev).toBeNull();
+
+    // 4. Digest-mismatched visualReviewEvidence MUST still fail even if visualDeliveryStatus="visual_passed"
+    h.setTransformFullEvidence((ev) => ({
+      ...ev,
+      visualGateMode: "visual-review-v2",
+      playabilityStatus: "verified",
+      visualDeliveryStatus: "visual_passed",
+      visualReviewEvidence: makeManifest("0".repeat(64)),
+    }));
+    await expect(h.orchestrator.runFullShipVerification()).rejects.toThrow(/artifactDigestHex/);
+    expect(() => h.ledger.publishVerifiedRevision(h.project.projectId, 1)).toThrow(PromotionGateError);
+    expect(h.ledger.getProject(h.project.projectId)!.pointers.publishedRev).toBeNull();
+
+    // 5. Digest-matching visual_passed unlocks full ship check and formal publication
+    h.setTransformFullEvidence((ev) => ({
+      ...ev,
+      visualGateMode: "visual-review-v2",
+      playabilityStatus: "verified",
+      visualDeliveryStatus: "visual_passed",
+      visualReviewEvidence: makeManifest(ev.artifactDigestHex),
+    }));
+    const passedShip = await h.orchestrator.runFullShipVerification();
+    expect(passedShip.promotable).toBe(true);
+    expect(passedShip.revision.needsFullShipCheck).toBe(false);
+    const published = h.ledger.publishVerifiedRevision(h.project.projectId, 1);
+    expect(published.publishedRev).toBe(1);
+    expect(h.ledger.getProject(h.project.projectId)!.pointers.publishedRev).toBe(1);
   });
 });

@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -8,9 +8,18 @@ import {
   PLAYTEST_SUITE_VERSION,
   deriveVisualDeliveryState,
   isCreationJobDeliverable,
+  type CodingSession,
+  type PlaytestEvidence,
+  type SessionSnapshot,
 } from "@pressmake/protocol";
 import { sha256Hex } from "@pressmake/protocol/node";
-import { LocalLedger, formatDesignConstraintsPromptBlock } from "@pressmake/core";
+import {
+  LedgerConflictError,
+  LocalLedger,
+  formatDesignConstraintsPromptBlock,
+  type PlaytestExecutor,
+} from "@pressmake/core";
+import { StudioHost } from "../host.js";
 import { initStudioProject, resolveBlank3dProjectPolicyBinding } from "../project-lifecycle.js";
 import { planFastFirstPlayable } from "./fast-first-playable-director.js";
 import {
@@ -297,6 +306,212 @@ describe("Wave 1C Studio-Host — decoupled LookSpec, zero boilerplate tax & leg
       expect(policy?.profile.visualGateMode).toBeUndefined();
     } finally {
       legacyLedger.close();
+    }
+  });
+
+  it("guards CreationJob receipt writes with CAS/revision/attempt ownership so stale rejected creates never overwrite a committed project's receipt", async () => {
+    const projectDir = await mkdtemp(path.join(os.tmpdir(), "pm-p1-3-cas-guard-"));
+    tempDirs.push(projectDir);
+
+    const makeMockSession = (): CodingSession => {
+      const snap: SessionSnapshot = {
+        formatVersion: 1,
+        adapterKind: "mock",
+        provider: "mock",
+        modelId: "mock-model",
+        headerJson: "{}",
+        entriesJson: "[]",
+        activeLeafId: "leaf-1",
+        savedAt: new Date().toISOString(),
+      };
+      return {
+        adapterKind: "mock",
+        async run(runReq) {
+          await writeFile(
+            path.join(runReq.workspaceDir, "design-constraints.json"),
+            JSON.stringify({
+              schemaVersion: 1,
+              gameTitle: "Committed Original",
+              engineId: "three-3d",
+              creatorRequest: "prompt" in runReq.command ? runReq.command.prompt : "Committed Original",
+              coreFantasy: "Neon mountain rally racing",
+              coreLoop: "Accelerate, drift corners, and beat the timer",
+              keyChoices: ["Late apex drift", "Boost timing"],
+              lockedRules: [],
+              visualDirection: {
+                palette: ["#0B1026", "#22D3EE"],
+                camera: "Low rear-3/4 chase camera",
+                readabilityHierarchy: ["Player car", "Wet track"],
+                uiSafeZones: "Top bar HUD",
+                referenceAssetHashes: [],
+              },
+              audioDirection: {
+                mood: "Synthwave turbo",
+                eventCues: ["engine_rev"],
+              },
+              experienceProbe: {
+                action: "Hold W to accelerate forward",
+                expected: "Car accelerates along the track",
+                desktop: [{ type: "key", code: "KeyW", holdMs: 250 }],
+                mobile: [{ type: "tap", at: { x: 0.5, y: 0.5 } }],
+              },
+              updatedAt: new Date().toISOString(),
+            }, null, 2),
+            "utf8",
+          );
+          return {
+            attemptId: runReq.attemptId,
+            disposition: "settled",
+            settled: true,
+            cancelled: false,
+            finalText: "Built initial playable draft.",
+            provider: "mock",
+            modelId: "mock-model",
+            inputTokens: 10,
+            outputTokens: 10,
+            costUsd: 0,
+            snapshot: snap,
+          };
+        },
+        async cancel() {},
+        async awaitSettled() {},
+        async exportSnapshot() {
+          return snap;
+        },
+        async restore() {},
+      };
+    };
+
+    const makePassPlaytest = (): PlaytestExecutor => ({
+      suiteVersion: PLAYTEST_SUITE_VERSION,
+      async run(params): Promise<PlaytestEvidence> {
+        const framesDir = path.join(params.evidenceOutputDir, "frames");
+        await mkdir(framesDir, { recursive: true });
+        const contactSheetPaths: string[] = [];
+        const framePathByVp = new Map<string, string>();
+        for (const vp of params.profile.viewports) {
+          const abs = path.join(framesDir, `01-${vp.id}-playing.png`);
+          await writeFile(abs, Buffer.from("png-placeholder", "utf8"));
+          const rel = params.evidenceBaseDir
+            ? path.relative(params.evidenceBaseDir, abs).split(path.sep).join("/")
+            : abs;
+          contactSheetPaths.push(rel);
+          framePathByVp.set(vp.id, rel);
+        }
+        const requiredIds = Array.from(
+          new Set([
+            ...params.profile.mandatoryAssertions,
+            ...(params.profile.experienceProbe ? ["representative_action_replayed"] : []),
+          ]),
+        );
+        return {
+          evidenceId: `ev-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`,
+          artifactDigestHex: params.artifact.artifactDigestHex,
+          testSuiteVersion: PLAYTEST_SUITE_VERSION,
+          verificationLevel: "gameplay_verified",
+          verificationTrack: "full_gate",
+          needsFullShipCheck: false,
+          promotable: true,
+          hookDetected: true,
+          smokePromotionAuthorized: false,
+          gameplayMode: params.profile.gameplayMode ?? "action",
+          ...(params.profile.experienceProbe ? { experienceProbe: params.profile.experienceProbe } : {}),
+          visualGateMode: params.profile.visualGateMode ?? "visual-review-v2",
+          playabilityStatus: "verified",
+          visualDeliveryStatus: "pending_visual_review",
+          seed: params.seed,
+          startSceneId: params.startSceneId,
+          environments: params.profile.viewports.map((vp) => ({
+            browserName: "chromium",
+            browserVersion: "136",
+            gpuBackend: "angle-metal",
+            renderMode: "hardware",
+            webgl2Available: true,
+            viewportId: vp.id,
+            viewportWidth: vp.width,
+            viewportHeight: vp.height,
+          })),
+          assertions: params.profile.viewports.flatMap((vp) =>
+            requiredIds.map((id) => ({
+              id,
+              viewportId: vp.id,
+              name: id,
+              mandatory: true,
+              passed: true,
+              screenshotPath: framePathByVp.get(vp.id),
+            })),
+          ),
+          contactSheetPaths,
+          consoleErrors: [],
+          waivedConsoleErrors: [],
+          pageErrors: [],
+          durationMs: 25,
+          createdAt: new Date().toISOString(),
+        };
+      },
+    });
+
+    const host = new StudioHost({
+      playtest: makePassPlaytest(),
+      codingSessionFactory: () => makeMockSession(),
+    });
+    try {
+      const opened = await host.createProject({
+        targetDir: projectDir,
+        name: "CAS Guarded Original",
+        engineId: "three-3d",
+        skeletonId: "blank",
+        autoBootstrapV1: false,
+      });
+
+      // 1. Stale CAS on an uncommitted blank project MUST reject and MUST NOT create .pressmake/creation-job.json
+      await expect(
+        host.submitAgentTurn({
+          projectId: opened.project.projectId,
+          projectSessionId: opened.projectSessionId,
+          prompt: "Stale CAS before first commit",
+          expectedRevision: 0,
+          expectedCasVersion: 999,
+        }),
+      ).rejects.toThrow(LedgerConflictError);
+      expect(await loadCreationJobReceipt(projectDir)).toBeNull();
+
+      // 2. Valid initial create commits v1 and persists the authoritative CreationJob receipt
+      const firstPrompt = "Build a tactile neon mountain rally prototype with wet reflections.";
+      const v1 = await host.submitAgentTurn({
+        projectId: opened.project.projectId,
+        projectSessionId: opened.projectSessionId,
+        prompt: firstPrompt,
+        expectedRevision: 0,
+        expectedCasVersion: opened.pointers.casVersion,
+      });
+      expect(v1.committed, v1.errorMessage).toBe(true);
+      expect(v1.revision?.revision).toBe(1);
+
+      const receiptPath = path.join(projectDir, ".pressmake", "creation-job.json");
+      const committedReceiptRaw = await readFile(receiptPath, "utf8");
+      const committedReceipt = await loadCreationJobReceipt(projectDir);
+      expect(committedReceipt).not.toBeNull();
+      expect(committedReceipt!.stage).toBe("visual_review");
+      expect(committedReceipt!.activeDraftRevision).toBe(1);
+      expect(committedReceipt!.originalPrompt).toBe(firstPrompt);
+
+      // 3. Stale concurrent create (expectedRevision: 0, stale expectedCasVersion: 0) MUST be rejected by CAS
+      //    and MUST leave the committed project's .pressmake/creation-job.json byte-for-byte untouched!
+      await expect(
+        host.submitAgentTurn({
+          projectId: opened.project.projectId,
+          projectSessionId: opened.projectSessionId,
+          prompt: "STALE REJECTED CREATE MUST NEVER OVERWRITE RECEIPT",
+          expectedRevision: 0,
+          expectedCasVersion: opened.pointers.casVersion,
+        }),
+      ).rejects.toThrow(LedgerConflictError);
+
+      const afterStaleRaw = await readFile(receiptPath, "utf8");
+      expect(afterStaleRaw).toBe(committedReceiptRaw);
+    } finally {
+      await host.closeProject().catch(() => {});
     }
   });
 });

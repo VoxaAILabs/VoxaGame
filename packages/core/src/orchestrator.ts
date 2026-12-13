@@ -15,6 +15,7 @@ import {
   formatDirectorSpecPromptBlock,
   formatGameplayDepthPromptLines,
   formatPlaytestFailureDiagnosisZh,
+  resolveVisualGateMode,
   type AiRepairFeedback,
   type BuiltArtifact,
   type CodingSkill,
@@ -2041,6 +2042,8 @@ export class TurnOrchestrator {
           seed: options.seed ?? existingEvidence.seed,
           startSceneId: options.startSceneId ?? existingEvidence.startSceneId,
           allowFastTrackSmoke: false,
+          requireVisualDelivery:
+            resolveVisualGateMode(existingEvidence, candidateProfile) === "visual-review-v2",
         }).promotable
       ) {
         await ensureSealedArtifactForRevision({
@@ -2112,6 +2115,7 @@ export class TurnOrchestrator {
       seed,
       startSceneId,
       allowFastTrackSmoke: false,
+      requireVisualDelivery: resolveVisualGateMode(evidence, candidateProfile) === "visual-review-v2",
     });
     let passed = gate.promotable && evidence.verificationLevel === "gameplay_verified";
     const reasons = passed

@@ -16,3 +16,4 @@ export {
   type TerminalProbeHostHooks,
   type TerminalProbeSession,
 } from "./terminal-probe.js";
+export * from "./visual-review-evidence.js";

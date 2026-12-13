@@ -20,6 +20,7 @@ import {
   type TerminalPlaytest,
 } from "@pressmake/protocol";
 import { normalizeAndHashManifest, sha256Hex } from "@pressmake/protocol/node";
+import { verifyVisualReviewEvidenceManifestFiles } from "@pressmake/playtest/kernel";
 
 const mockPngBytes = vi.hoisted(() => ({ bytes: Buffer.alloc(0), clamped: undefined as Buffer | undefined }));
 const browserWindowInstances = vi.hoisted(() => ({
@@ -1327,6 +1328,39 @@ describe("ElectronPlaytestRunner fastSmoke mode", () => {
       });
       expect(fullEvidence.assertions.find((a) => a.id === "terminal_outcome_reachable")?.passed).toBe(true);
       expect(fullEvidence.assertions.find((a) => a.id === "vehicle_wheel_rotation")?.passed).toBe(true);
+      expect(browserWindowInstances.destroyedCount).toBe(browserWindowInstances.count);
+
+      // 2b. Under visual-review-v2, ElectronPlaytestRunner emits a digest-bound visualReviewEvidence manifest + verifiable PNG frames!
+      browserWindowInstances.count = 0;
+      browserWindowInstances.destroyedCount = 0;
+      mockBehavior.customHarness = makeFullGateHarness({});
+      const v2EvDir = path.join(root, "ev-full-visual-v2");
+      const v2Evidence = await runner.run({
+        artifact,
+        profile: {
+          ...strictProfile,
+          visualGateMode: "visual-review-v2",
+        },
+        seed: 42,
+        startSceneId: "circuit",
+        evidenceOutputDir: v2EvDir,
+        evidenceBaseDir: root,
+      });
+      expect(v2Evidence.visualGateMode).toBe("visual-review-v2");
+      expect(v2Evidence.visualDeliveryStatus).toBe("pending_visual_review");
+      expect(v2Evidence.visualReviewEvidence).toBeDefined();
+      expect(v2Evidence.visualReviewEvidence!.artifactDigestHex).toBe(artifact.artifactDigestHex);
+      expect(v2Evidence.visualReviewEvidence!.frames.length).toBeGreaterThanOrEqual(1);
+      const manifestOnDisk = JSON.parse(
+        await readFile(path.join(v2EvDir, "visual-review-manifest.json"), "utf8"),
+      );
+      expect(manifestOnDisk).toEqual(v2Evidence.visualReviewEvidence);
+      const verifiedFrames = await verifyVisualReviewEvidenceManifestFiles(
+        v2Evidence.visualReviewEvidence!,
+        root,
+      );
+      expect(verifiedFrames.ok, verifiedFrames.errors.join("; ")).toBe(true);
+      expect(verifiedFrames.verifiedFrames).toBe(v2Evidence.visualReviewEvidence!.frames.length);
       expect(browserWindowInstances.destroyedCount).toBe(browserWindowInstances.count);
 
       // 3. Missing outcome PNG capture MUST fail terminal run and MUST NOT append missing frame to contactSheetPaths!

@@ -868,6 +868,134 @@ describe("relocateVerifiedPlaytestEvidence uiCraft & layout full relocation + fa
     expect(existsSync(rejectedDir)).toBe(false);
   });
 
+  it("relocates visualReviewEvidence manifest frames & shortClipRef to persistent CAS dir, rebinds relPaths, survives candidate temp-dir deletion, and fails closed on SHA-256 tamper", async () => {
+    const fixture = await createFighting3ViewportCandidateFixture();
+    const evidence = fixture.cached.evidence;
+    const framesDir = path.join(fixture.tempEvDir, "frames");
+    await mkdir(framesDir, { recursive: true });
+
+    const frame1Bytes = makeDistinctPng(141);
+    const frame2Bytes = makeDistinctPng(142);
+    const clipBytes = Buffer.from("fake-webm-clip-payload-v2", "utf8");
+    const frame1Abs = path.join(framesDir, "visual-review-desktop-01-clean.png");
+    const frame2Abs = path.join(framesDir, "visual-review-desktop-02-hud.png");
+    const clipAbs = path.join(framesDir, "visual-review-desktop-clip.webm");
+    await Promise.all([
+      writeFile(frame1Abs, frame1Bytes),
+      writeFile(frame2Abs, frame2Bytes),
+      writeFile(clipAbs, clipBytes),
+    ]);
+    const relFromTempBase = (absPath: string) =>
+      path.relative(fixture.tempBaseDir, absPath).split(path.sep).join("/");
+
+    const manifest = {
+      schemaVersion: 2 as const,
+      artifactDigestHex: evidence.artifactDigestHex,
+      seed: evidence.seed,
+      backend: "webgl2" as const,
+      viewport: { id: "desktop" as const, width: 1280, height: 720, dpr: 1 },
+      exposure: 1,
+      qualityTier: "default",
+      inputTraceDigest: sha256Hex("trace-v2"),
+      frames: [
+        {
+          id: "desktop-clean-action",
+          kind: "clean_frame" as const,
+          tick: 18,
+          timestampMs: 520,
+          relPath: relFromTempBase(frame1Abs),
+          sha256Hex: sha256Hex(frame1Bytes),
+        },
+        {
+          id: "desktop-hud-playing",
+          kind: "hud_frame" as const,
+          tick: 24,
+          timestampMs: 780,
+          relPath: relFromTempBase(frame2Abs),
+          sha256Hex: sha256Hex(frame2Bytes),
+        },
+      ],
+      shortClipRef: relFromTempBase(clipAbs),
+      shortClipSha256Hex: sha256Hex(clipBytes),
+      createdAt: new Date().toISOString(),
+    };
+    evidence.visualGateMode = "visual-review-v2";
+    evidence.visualDeliveryStatus = "pending_visual_review";
+    evidence.visualReviewEvidence = manifest;
+    if (evidence.visualAssessment) {
+      evidence.visualAssessment.visualGateMode = "visual-review-v2";
+      evidence.visualAssessment.visualDeliveryStatus = "pending_visual_review";
+      evidence.visualAssessment.visualReviewEvidence = structuredClone(manifest);
+    }
+
+    const persistentBaseDir = await makeTempDir("pm-cas-visual-review-");
+    const persistentOutDir = path.join(persistentBaseDir, "evidence", "attempt-v2-relocated");
+    const relocated = await relocateVerifiedPlaytestEvidence(
+      fixture.cached,
+      persistentOutDir,
+      persistentBaseDir,
+    );
+    expect(relocated).not.toBeNull();
+    expect(relocated?.visualReviewEvidence?.frames).toHaveLength(2);
+
+    // Delete the entire ephemeral candidate temp dir to prove zero ENOENT after cleanup!
+    await rm(fixture.tempBaseDir, { recursive: true, force: true });
+    expect(existsSync(fixture.tempBaseDir)).toBe(false);
+
+    const relocatedManifest = relocated!.visualReviewEvidence!;
+    expect(relocatedManifest.frames[0]?.relPath).toBe(
+      "evidence/attempt-v2-relocated/frames/visual-review-desktop-01-clean.png",
+    );
+    expect(relocatedManifest.frames[1]?.relPath).toBe(
+      "evidence/attempt-v2-relocated/frames/visual-review-desktop-02-hud.png",
+    );
+    expect(relocatedManifest.shortClipRef).toBe(
+      "evidence/attempt-v2-relocated/frames/visual-review-desktop-clip.webm",
+    );
+
+    // Every relocated frame and clip MUST exist in persistent CAS dir with exact SHA-256 parity
+    for (const frame of relocatedManifest.frames) {
+      const bytes = await readFile(path.join(persistentBaseDir, frame.relPath));
+      expect(sha256Hex(bytes)).toBe(frame.sha256Hex);
+    }
+    const persistedClip = await readFile(path.join(persistentBaseDir, relocatedManifest.shortClipRef!));
+    expect(sha256Hex(persistedClip)).toBe(relocatedManifest.shortClipSha256Hex);
+    expect(relocated?.visualAssessment?.visualReviewEvidence).toEqual(relocatedManifest);
+
+    // Sidecar visual-review-manifest.json in persistent output dir also reflects rebound paths
+    const sidecarManifest = JSON.parse(
+      await readFile(path.join(persistentOutDir, "visual-review-manifest.json"), "utf8"),
+    );
+    expect(sidecarManifest).toEqual(relocatedManifest);
+
+    // Tampering a visualReviewEvidence frame fails closed without creating destination dir
+    const tamperFixture = await createFighting3ViewportCandidateFixture();
+    const tamperFramesDir = path.join(tamperFixture.tempEvDir, "frames");
+    await mkdir(tamperFramesDir, { recursive: true });
+    const tamperFrameAbs = path.join(tamperFramesDir, "visual-review-desktop-01-clean.png");
+    await writeFile(tamperFrameAbs, frame1Bytes);
+    tamperFixture.cached.evidence.visualReviewEvidence = {
+      ...manifest,
+      artifactDigestHex: tamperFixture.cached.evidence.artifactDigestHex,
+      frames: [
+        {
+          ...manifest.frames[0]!,
+          relPath: path.relative(tamperFixture.tempBaseDir, tamperFrameAbs).split(path.sep).join("/"),
+          sha256Hex: sha256Hex(frame1Bytes),
+        },
+      ],
+      shortClipRef: undefined,
+      shortClipSha256Hex: undefined,
+    };
+    // Overwrite bytes after recording hash
+    await writeFile(tamperFrameAbs, makeDistinctPng(250));
+    const tamperTargetDir = path.join(persistentBaseDir, "evidence", "attempt-v2-tampered");
+    expect(
+      await relocateVerifiedPlaytestEvidence(tamperFixture.cached, tamperTargetDir, persistentBaseDir),
+    ).toBeNull();
+    expect(existsSync(tamperTargetDir)).toBe(false);
+  });
+
   it("relocates all 3-viewport fighting-ui-v1 ui-craft-*.png frames, finding refs, and layout refs, survives temp-dir deletion with exact SHA-256 parity, and harmonizes top-level & visualAssessment.uiCraft", async () => {
     for (const placement of ["both", "visualAssessment-only", "top-level-only"] as const) {
       const fixture = await createFighting3ViewportCandidateFixture({ uiCraftPlacement: placement });
