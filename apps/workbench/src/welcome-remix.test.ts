@@ -104,16 +104,17 @@ describe("Welcome Remix-First Playable Gallery", () => {
     const featured4 = buildWelcomeRemixCards({ godotEnabled: false, filter: "all" });
     expect(featured4.map((c) => c.skeletonId)).toEqual([
       "reedlight-post",
+      "runespire-vale",
       "unbound-nightline",
       "toy-warehouse-night-race",
-      "alpine-drift",
     ]);
     expect(featured4[0]!.coverImage).toBe("./media/tpl-reedlight-post.webp");
 
     const defaultAll = buildWelcomeRemixCards({ godotEnabled: false, filter: "all", maxFeaturedAll: 20 });
-    expect(defaultAll.length).toBe(6);
+    expect(defaultAll.length).toBe(7);
     expect(defaultAll.map((c) => c.skeletonId)).toEqual([
       "reedlight-post",
+      "runespire-vale",
       "unbound-nightline",
       "toy-warehouse-night-race",
       "alpine-drift",
@@ -122,8 +123,8 @@ describe("Welcome Remix-First Playable Gallery", () => {
     ]);
     expect(defaultAll.some((c) => c.skeletonId === "harbor-post-pilot")).toBe(false);
     expect(defaultAll.every((c) => c.engineId !== "godot-4")).toBe(true);
-    expect(countSelectableTemplates(undefined, false)).toBe(6);
-    expect(countSelectableTemplates(undefined, true)).toBe(9);
+    expect(countSelectableTemplates(undefined, false)).toBe(7);
+    expect(countSelectableTemplates(undefined, true)).toBe(10);
     expect(
       buildWelcomeRemixCards({
         catalog: [
@@ -180,7 +181,7 @@ describe("Welcome Remix-First Playable Gallery", () => {
 
   it("pairs ALL built-in Web 2D/3D and Godot templates with real 16:9 cover thumbnails and curated remix prompts", () => {
     const allCards = buildWelcomeRemixCards({ godotEnabled: true, filter: "all", maxFeaturedAll: 20 });
-    expect(allCards.length).toBe(9);
+    expect(allCards.length).toBe(10);
     expect(allCards.some((c) => c.engineId === "three-3d")).toBe(true);
     expect(allCards.some((c) => c.engineId === "phaser-2d")).toBe(true);
     for (const card of allCards) {
@@ -248,13 +249,13 @@ describe("Welcome Remix-First Playable Gallery", () => {
     expect(remixed[0]!.remixPrompt).toBe(cards[1]!.remixPrompt);
   });
 
-  it("renders 100% pure English titles and subtitles for all 6 flagship templates in en-US and keeps Chinese in zh-CN", () => {
+  it("renders 100% pure English titles and subtitles for all 7 flagship templates in en-US and keeps Chinese in zh-CN", () => {
     vi.stubGlobal("document", {
       createElement: (tag: string) => new FakeNode(tag),
     });
 
     const cards = buildWelcomeRemixCards({ godotEnabled: false, filter: "all", maxFeaturedAll: 10 });
-    expect(cards).toHaveLength(6);
+    expect(cards).toHaveLength(7);
 
     const enContainer = new FakeNode("div");
     renderWelcomeRemixGallery(enContainer as unknown as HTMLElement, cards, {
@@ -263,7 +264,7 @@ describe("Welcome Remix-First Playable Gallery", () => {
       onRemix: () => {},
     });
     const enArticles = enContainer.findAll((n) => n.tagName === "ARTICLE");
-    expect(enArticles).toHaveLength(6);
+    expect(enArticles).toHaveLength(7);
     const enSubtitles = enArticles.map((article) => article.querySelector(".welcome-remix-tag")?.textContent ?? "");
     const enTitles = enArticles.map((article) => article.querySelector(".welcome-remix-title")?.textContent ?? "");
     for (const text of [...enTitles, ...enSubtitles]) {
@@ -272,6 +273,7 @@ describe("Welcome Remix-First Playable Gallery", () => {
     }
     expect(enSubtitles).toEqual([
       "3D · Cozy River Ferry",
+      "3D · 5v5 High-Fantasy MOBA",
       "3D · Street Racing · Closed Circuit",
       "3D · Kart Drift Racing",
       "3D · Alpine Ski Action",
@@ -290,6 +292,7 @@ describe("Welcome Remix-First Playable Gallery", () => {
       .map((article) => article.querySelector(".welcome-remix-tag")?.textContent ?? "");
     expect(zhSubtitles).toEqual([
       "3D · 休闲摆渡",
+      "3D · 5v5 峡谷竞技",
       "3D · 街头竞速 · 闭合赛道",
       "3D · 卡丁车漂移竞速",
       "3D · 雪山滑雪动作",
@@ -302,6 +305,7 @@ describe("Welcome Remix-First Playable Gallery", () => {
       .map((article) => article.querySelector(".welcome-remix-title")?.textContent ?? "");
     expect(zhTitles).toEqual([
       "苇灯邮航",
+      "圣符峡谷",
       "午夜赛线",
       "玩具仓库夜赛",
       "极雪御行",
@@ -322,6 +326,7 @@ describe("Welcome Remix-First Playable Gallery", () => {
       .map((btn) => btn.dataset.quickName);
     expect(enQuickNames).toEqual([
       "Reedlight Post",
+      "Runespire Vale",
       "Unbound Nightline",
       "Toy Warehouse Night Race",
       "Alpine Drift",
@@ -330,7 +335,9 @@ describe("Welcome Remix-First Playable Gallery", () => {
     ]);
   });
 
-  it("localizes default template project names in topbar/cards while strictly preserving custom names and translating all 6 templates' tuning labels", () => {
+  it("localizes default template project names in topbar/cards while strictly preserving custom names and translating all 7 templates' tuning labels", () => {
+    expect(resolveDisplayedProjectName({ name: "Runespire Vale", skeletonId: "runespire-vale" }, "zh-CN")).toBe("圣符峡谷");
+    expect(resolveDisplayedProjectName({ name: "圣符峡谷", skeletonId: "runespire-vale" }, "en-US")).toBe("Runespire Vale");
     expect(resolveDisplayedProjectName({ name: "Alpine Drift", skeletonId: "alpine-drift" }, "zh-CN")).toBe("极雪御行");
     expect(resolveDisplayedProjectName({ name: "极雪御行", skeletonId: "alpine-drift" }, "en-US")).toBe("Alpine Drift");
     expect(resolveDisplayedProjectName({ name: "霓虹雨夜", skeletonId: "unbound-nightline" }, "zh-CN")).toBe("午夜赛线");

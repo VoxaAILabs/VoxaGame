@@ -1545,7 +1545,7 @@ describe("@pressmake/workbench M5R — Capability-driven Providers Registry, Def
       "gate-rush",
     ]);
     const threeTemplates = resolveTemplatesForEngine([], "three-3d");
-    expect(threeTemplates.map((t) => t.skeletonId)).toEqual(["reedlight-post", "alpine-drift", "toy-warehouse-night-race", "unbound-nightline"]);
+    expect(threeTemplates.map((t) => t.skeletonId)).toEqual(["reedlight-post", "alpine-drift", "toy-warehouse-night-race", "unbound-nightline", "runespire-vale"]);
     const godotTemplates = resolveTemplatesForEngine([], "godot-4");
     expect(godotTemplates.map((t) => t.skeletonId)).toEqual(["lantern-hopper", "puzzle-room-3d", "forward-plus-3d"]);
 
@@ -1562,6 +1562,10 @@ describe("@pressmake/workbench M5R — Capability-driven Providers Registry, Def
     });
     expect(findCatalogTemplateBySkeleton([], "unbound-nightline")).toMatchObject({
       defaultSceneId: "nightline",
+    });
+    expect(findCatalogTemplateBySkeleton([], "runespire-vale")).toMatchObject({
+      defaultSceneId: "runespire-vale",
+      coverImage: "./media/tpl-runespire-vale.webp",
     });
     expect(resolveStarterPromptRecipes([], "pixel-dash").length).toBeGreaterThanOrEqual(3);
     expect(resolveStarterPromptRecipes([], "blank").length).toBeGreaterThanOrEqual(3);

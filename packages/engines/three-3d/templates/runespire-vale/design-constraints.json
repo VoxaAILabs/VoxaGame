@@ -1,0 +1,65 @@
+{
+  "schemaVersion": 1,
+  "gameTitle": "圣符峡谷 · Runespire Vale",
+  "engineId": "three-3d",
+  "coreFantasy": "在西方暗黑史诗高魔峡谷中，从 15 位传奇英雄与 30 种流派构筑中择将出征，携 50 件圣物装备展开三路 5v5 实机对抗、河道秘法古龙争夺与推塔决胜。",
+  "coreLoop": "大厅选将定流派与分路 → 进入三路 5v5 峡谷对线补刀与河道控符 → 拖拽技能轮盘瞄准/取消施法与快捷出装合成 → 10/15/20/25 级双天赋觉醒与团战推进 → 击杀秘法古龙夺取攻城强化并摧毁敌方圣符核心获胜。",
+  "keyChoices": [
+    "15 位传奇英雄 × 30 种双流派构筑 × 4 阶双天赋树形成差异化战斗路线",
+    "左下虚拟摇杆/WASD 360° 丝滑走位与右下技能轮盘按住瞄准/滑入血红取消区中断施法",
+    "锁敌模式（自动/优先英雄/优先补兵/优先推塔）与 50 件圣物装备合成/12 秒撤回策略",
+    "河道秘法古龙与视野晶灯（守望/真视）争夺决定中后期高地攻防胜负"
+  ],
+  "lockedRules": [
+    {
+      "id": "fixed-step-deterministic-sim",
+      "category": "feel",
+      "lockedAtRevision": 1,
+      "statement": "5v5 战斗模拟严格运行在 30Hz 定步长累加器上，3D 渲染层通过 prev/curr 快照插值 alpha 保证 60-120Hz 顺滑表现。"
+    },
+    {
+      "id": "bilingual-purity",
+      "category": "rule",
+      "lockedAtRevision": 1,
+      "statement": "严格遵守 zh-CN / en 实时双语切换契约，英文态零汉字残留，中文态自然流畅无英文散文混杂。"
+    },
+    {
+      "id": "three-viewport-zero-overflow",
+      "category": "visual",
+      "lockedAtRevision": 1,
+      "statement": "1280x720 桌面、844x390 移动横屏、390x844 移动竖屏三视口零横向溢出，大厅开战按钮与战斗摇杆轮盘始终可达。"
+    }
+  ],
+  "visualDirection": {
+    "palette": [
+      "#16191e",
+      "#243a2e",
+      "#3d8fd4",
+      "#c83b32",
+      "#e6a845",
+      "#f2e5c8"
+    ],
+    "camera": "45°-52° 斜俯视战术 MOBA 跟随镜头，带移动与技能瞄准前瞻、滚轮缩放及小地图拖拽侦察回弹。",
+    "readabilityHierarchy": [
+      "玩家英雄、敌方英雄与 3D 地面技能指向箭/AOE 圈/血红取消区",
+      "防御塔攻击光束、圣符核心、河道秘法古龙与三路兵线",
+      "铸铁青铜小地图、快捷出装、状态栏与双拇指技能轮盘 HUD"
+    ],
+    "uiSafeZones": "战场中央 70% 区域完全通透用于团战与技能瞄准；小地图与快捷出装在左上，比分在正上，摇杆在左下，技能轮盘在右下。",
+    "referenceAssetHashes": []
+  },
+  "audioDirection": {
+    "mood": "暗黑史诗西方管弦与奥术法术合成音效，零外部音频文件纯 WebAudio 实时合成",
+    "eventCues": [
+      "近战挥砍与远程箭矢",
+      "奥术技能与终极技施放",
+      "暴击与击杀播报",
+      "防御塔坍塌与古龙苏醒",
+      "购装锻造与圣殿回城"
+    ]
+  },
+  "accessibility": {
+    "reducedMotionDefault": false,
+    "reducedFlashDefault": true
+  }
+}

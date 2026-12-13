@@ -36,6 +36,7 @@ it("builds production Workbench without sourcemaps, removes prior dev maps, and 
     "tpl-pixel-dash.webp",
     "tpl-puzzle-room-3d.webp",
     "tpl-reedlight-post.webp",
+    "tpl-runespire-vale.webp",
     "tpl-toy-warehouse-night-race.webp",
     "tpl-unbound-nightline.webp",
   ]) {

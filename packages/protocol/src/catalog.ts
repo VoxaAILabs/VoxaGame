@@ -9,6 +9,7 @@ export type ArchetypeId =
   | "sky-flight-3d"
   | "cozy-ferry-3d"
   | "arena-defense-3d"
+  | "moba-arena-3d"
   | "sailing-race-2d"
   | "topdown-roguelike-2d"
   | "platformer-3c-2d"
@@ -241,6 +242,37 @@ export const CANONICAL_TEMPLATE_CATALOG: readonly CanonicalTemplateSpec[] = [
     cameraStyle: "third-person street racing chase",
   },
   {
+    skeletonId: "runespire-vale",
+    engineId: "three-3d",
+    archetypeId: "moba-arena-3d",
+    name: "Runespire Vale",
+    nameZh: "圣符峡谷",
+    genre: "3D 5v5 峡谷竞技",
+    genreEn: "5v5 High-Fantasy MOBA",
+    aspect: "16:9",
+    tagline: "西方暗黑史诗高魔 5v5 峡谷竞技，十五位传奇英雄、双流派构筑、五十件圣物装备与河道古龙推塔决胜",
+    taglineEn: "Dark-epic high-fantasy 5v5 MOBA with 15 champions, dual build paths, 50 relics, and river Elder Wyrm sieges.",
+    defaultSceneId: "runespire-vale",
+    coverImage: "./media/tpl-runespire-vale.webp",
+    palette: ["#1F272B", "#2B79C2", "#D9A74A"],
+    highlights: ["15 位传奇英雄 · 30 种流派构筑", "50 件圣物合成 · 四阶双天赋树", "双拇指技能轮盘 · 河道古龙争夺"],
+    highlightsEn: ["15 Champions & 30 Build Paths", "50 Craftable Relics & 4-Tier Talents", "Dual-Thumb Skill Wheel & Elder Wyrm"],
+    starterPromptRecipes: [
+      "新增一位操控寒冰结界与冰晶瞬移的西方暗黑刺客英雄，并为其设计双流派与四阶天赋树",
+      "把河道秘法古龙升级为三阶段暴怒形态，击杀后召唤强力攻城巨像协助中路推塔",
+      "把峡谷氛围改为熔岩暮光圣殿，加入火山灰烬粒子与绯红符文祭坛特效",
+    ],
+    starterPromptRecipesEn: [
+      "Add a frost-wraith assassin champion with blink strikes, dual build paths, and a 4-tier talent tree",
+      "Upgrade the river Elder Wyrm into a three-phase raid boss that summons a mid-lane siege colossus on defeat",
+      "Restyle the vale into a volcanic twilight sanctum with ember ash particles and crimson rune shrines",
+    ],
+    runtimePackages: ["three", "@pressmake/game-sdk", "@pressmake/three-runtime"],
+    recommendedSkills: ["game-studio", "three-3d-creator", "visual-juice-vfx", "game-playtest-qa"],
+    coreVerbs: ["move", "cast", "siege", "craft"],
+    cameraStyle: "tactical 3D top-down MOBA follow",
+  },
+  {
     skeletonId: "lantern-hopper",
     engineId: "godot-4",
     archetypeId: "godot-action-2d",
@@ -400,6 +432,13 @@ function makeRuntimeRoute(
 }
 
 const PROMPT_ROUTE_RULES: readonly RouteRule[] = [
+  {
+    skeletonId: "runespire-vale",
+    patterns: [/圣符峡谷|推塔.*兵线|兵线.*推塔|三路.*竞技|五对五.*峡谷|5v5.*(?:峡谷|推塔|moba)|王者荣耀|英雄联盟|刀塔|\brunespire\s*vale\b|\bmoba\b|\bleague\s+of\s+legends\b|\bdota\s*2?\b|\bhonor\s+of\s+kings\b|\barena\s+of\s+valor\b/i],
+    bonusPatterns: [/英雄|技能|防御塔|古龙|打野|\b3d\b|\bchampion\b|\bturret\b|\blane\b/i],
+    directorHint:
+      "Use the 3D 5v5 MOBA arena archetype with fixed-step simulation, three-lane towers/minions, skill-wheel aiming, and forged-bronze diegetic HUD.",
+  },
   {
     skeletonId: "alpine-drift",
     patterns: [/滑雪|雪场计时赛|雪山速降|粉雪|单板|速降|雪岭|\bsnowboard(?:ing|s)?\b|\bski(?:ing|s)?\b|\balpine\b|\bdownhill\b/i],
@@ -722,7 +761,7 @@ export function resolvePromptStart(prompt: string, preferredEngineId?: StudioEng
       return text === name || /^(?:请)?(?:使用|选用|改编|基于|从|在)\s*[《「【]?$/u.test(prefix) &&
         /^(?:[》」】]?\s*(?:模板|示例|二创|改编|的基础上))/u.test(suffix) ||
         /^(?:(?:please )?(?:remix|adapt)|(?:please )?(?:use|start from|build on)(?: the)?)\s*$/.test(prefix) &&
-          (!suffix || /^(?:template\b|starter\b|and\b|into\b|[,，.])/i.test(suffix)) ||
+          (!suffix || /^(?:template\b|starter\b|and\b|into\b|with\b|[,，.])/i.test(suffix)) ||
         !prefix && /^(?:模板| template)\s*(?:$|[，,。])/i.test(text.slice(index + name.length));
     });
   });
@@ -883,7 +922,7 @@ export const STUDIO_ENGINE_CATALOG: readonly StudioEngineCatalogItem[] = [
   {
     engineId: "three-3d",
     displayName: "Three.js 3D",
-    tagline: "内置 4 款 3D 旗舰可玩模板（苇灯邮航 / 午夜赛线 / 玩具仓库夜赛 / 极雪御行），支持 @pressmake/three-runtime 底座与实时调参",
+    tagline: "内置 5 款 3D 旗舰可玩模板（圣符峡谷 / 苇灯邮航 / 午夜赛线 / 玩具仓库夜赛 / 极雪御行），支持 @pressmake/three-runtime 底座与实时调参",
     defaultSkeletonId: "reedlight-post",
     defaultProjectName: "Reedlight Post",
     blankSkeletonId: "blank",

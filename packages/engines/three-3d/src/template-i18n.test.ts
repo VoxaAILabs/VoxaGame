@@ -18,6 +18,10 @@ import {
   getNightlineCopy,
   normalizeLocale as normalizeNightlineLocale,
 } from "../templates/unbound-nightline/src/locale.js";
+import {
+  getUiStrings as getRunespireCopy,
+  normalizeLocale as normalizeRunespireLocale,
+} from "../templates/runespire-vale/src/i18n.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const templatesRoot = path.resolve(__dirname, "../templates");
@@ -35,12 +39,13 @@ function collectStrings(value: unknown, out: string[] = []): string[] {
 }
 
 describe("3D flagship templates — unified bilingual runtime locale contract", () => {
-  it("normalizes locale values consistently across all 4 flagship templates", () => {
+  it("normalizes locale values consistently across all 5 flagship templates", () => {
     const normalizers = [
       normalizeReedlightLocale,
       normalizeAlpineLocale,
       normalizeWarehouseLocale,
       normalizeNightlineLocale,
+      normalizeRunespireLocale,
     ];
     for (const normalize of normalizers) {
       expect(normalize("zh")).toBe("zh-CN");
@@ -63,6 +68,7 @@ describe("3D flagship templates — unified bilingual runtime locale contract", 
       { id: "alpine-drift", copy: getAlpineCopy("en"), expectedTitle: "Alpine Drift" },
       { id: "toy-warehouse-night-race", copy: getWarehouseCopy("en"), expectedTitle: "Toy Warehouse Night Race" },
       { id: "unbound-nightline", copy: getNightlineCopy("en"), expectedTitle: "Unbound Nightline" },
+      { id: "runespire-vale", copy: { ...getRunespireCopy("en"), docTitle: getRunespireCopy("en").meta.docTitle }, expectedTitle: "Runespire Vale" },
     ];
     for (const { id, copy, expectedTitle } of enCopies) {
       expect(copy.docTitle, id).toBe(expectedTitle);
@@ -75,6 +81,20 @@ describe("3D flagship templates — unified bilingual runtime locale contract", 
     expect(getAlpineCopy("zh-CN").docTitle).toBe("极雪御行");
     expect(getWarehouseCopy("zh-CN").docTitle).toBe("玩具仓库夜赛");
     expect(getNightlineCopy("zh-CN").docTitle).toBe("午夜赛线");
+    expect(getRunespireCopy("zh-CN").meta.docTitle).toBe("圣符峡谷");
+
+    const rsEn = getRunespireCopy("en");
+    for (const str of [
+      rsEn.hud.respawnIn(12),
+      rsEn.hud.recallChanneling("4.5"),
+      rsEn.shop.purchasedToast("Sunblade"),
+      rsEn.shop.soldToast("Sunblade", 650),
+      rsEn.announcements.firstBlood("Elara", "Bastian"),
+      rsEn.announcements.towerDestroyed("Order Spire"),
+      rsEn.announcements.bossSlain("Order Spire"),
+    ]) {
+      expect(str).not.toMatch(CJK_RE);
+    }
 
     // Verify dynamic formatters have zero CJK in English
     const rlEn = getReedlightCopy("en");
@@ -120,13 +140,14 @@ describe("3D flagship templates — unified bilingual runtime locale contract", 
     expect(nlZh.gantrySubtitle(2)).toBe("起点  •  终点  •  2 圈");
   });
 
-  it("wires pressmake:set-locale live postMessage listener in all 4 templates (including alpine-drift play.js)", async () => {
+  it("wires pressmake:set-locale live postMessage listener in all 5 templates (including alpine-drift play.js)", async () => {
     const files = [
       "reedlight-post/src/game/locale.ts",
       "alpine-drift/src/game/locale.ts",
       "alpine-drift/assets/fb/play.js",
       "toy-warehouse-night-race/src/locale.ts",
       "unbound-nightline/src/locale.ts",
+      "runespire-vale/src/i18n.ts",
     ];
     for (const rel of files) {
       const content = await readFile(path.join(templatesRoot, rel), "utf8");
