@@ -21,6 +21,8 @@ import {
   SFX_STUDIO_PRESETS,
   getSfxPresetLabel,
 } from "./workshop-helpers.js";
+import { formatModel3dPendingTaskTitle } from "./workshop/media-tasks-and-ai-gen.js";
+import { mediaOperationStatus } from "./workshop/types.js";
 
 const CJK_RE = /[\u4e00-\u9fff]/;
 const PLACEHOLDER_RE = /\{([a-zA-Z0-9_]+)\}/g;
@@ -176,6 +178,13 @@ describe("App-wide i18n completeness regression gate", () => {
       invalidAtt.ok ? "" : invalidAtt.reason,
       i18n.t("settings.title" as I18nKey),
       i18n.t("stage.tabTuning" as I18nKey),
+      mediaOperationStatus({ outcome: "pending", phase: "generating_reference", stageMessage: "正在生成 3D 概念参考图…" }),
+      mediaOperationStatus({ outcome: "pending", phase: "generating", stageMessage: "正在基于参考图调用 Voxa3D 生成 3D 模型 (40%)", progressPct: 40 }),
+      mediaOperationStatus({ outcome: "pending", phase: "remeshing", stageMessage: "正在优化模型面数" }),
+      mediaOperationStatus({ outcome: "pending", phase: "rigging", stageMessage: "正在自动绑定骨骼" }),
+      mediaOperationStatus({ outcome: "pending", phase: "animating", stageMessage: "正在生成角色动作" }),
+      formatModel3dPendingTaskTitle("3D model", "Toy Kart", "正在生成 3D 概念参考图…", null),
+      formatModel3dPendingTaskTitle("3D model", "Toy Kart", "正在基于参考图调用 Voxa3D 生成 3D 模型", 55),
     ];
 
     for (const sample of samples) {
@@ -186,5 +195,7 @@ describe("App-wide i18n completeness regression gate", () => {
     setActiveWorkbenchLocale("zh-CN");
     expect(tr("中文测试", "English Test")).toBe("中文测试");
     expect(getSfxPresetLabel(SFX_STUDIO_PRESETS[0]!)).toBe("跳跃");
+    expect(mediaOperationStatus({ outcome: "pending", phase: "generating_reference" })).toContain("正在生成 3D 概念参考图");
+    expect(formatModel3dPendingTaskTitle("3D 模型", "卡丁车", "正在基于参考图调用 Voxa3D 生成 3D 模型", 60)).toContain("正在基于参考图生成 3D");
   });
 });

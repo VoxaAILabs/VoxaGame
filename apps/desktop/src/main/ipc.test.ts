@@ -2815,6 +2815,38 @@ it("P0-3: validates model3dRequestSchema referenceImage strictly (allows image-t
       }),
       expect.any(AbortSignal),
     );
+
+    // 8) Accepts optional skipReferenceImage and forwards project Art Style Bible (artDirection) from design-constraints.json
+    expect(model3dRequestSchema.safeParse({ ...baseReq, prompt: "Toy kart", skipReferenceImage: true }).success).toBe(true);
+    await writeFile(
+      path.join(workspaceDir, "design-constraints.json"),
+      JSON.stringify({
+        artDirection: {
+          presetId: "lowpoly-3d",
+          stylePrompt: "toy warehouse diorama",
+          paletteHex: ["#FF6B6B", "#FFD166"],
+          lighting: "warm studio rim",
+          cameraStyle: "3d chase",
+          avoidList: ["text"],
+        },
+      }),
+    );
+    await invoke(IPC_CHANNELS.generateModel3dAsset, {
+      ...baseReq,
+      idempotencyKey: "op-voxa-art-bible",
+      prompt: "Red toy kart, empty open cockpit",
+      assetProfile: "articulated-vehicle",
+    });
+    expect(generateModel3d).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        idempotencyKey: "op-voxa-art-bible",
+        artDirection: expect.objectContaining({
+          presetId: "lowpoly-3d",
+          stylePrompt: "toy warehouse diorama",
+        }),
+      }),
+      expect.any(AbortSignal),
+    );
   } finally {
     controller.dispose();
     await rm(root, { recursive: true, force: true });

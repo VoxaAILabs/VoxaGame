@@ -14,6 +14,7 @@ import type {
 import type { MediaJobJournal } from "@pressmake/core";
 import type {
   AiSettings,
+  ArtDirection,
   AudioAssetGenerationOutcome,
   ByokApiProtocol,
   ByokPresetId,
@@ -132,6 +133,8 @@ export interface MainModel3dGenRequest extends MainMediaOperation {
     dataBase64: string;
     mediaType: "image/png" | "image/jpeg" | "image/webp";
   };
+  skipReferenceImage?: boolean | undefined;
+  artDirection?: ArtDirection | null | undefined;
   targetPolycount?: number | undefined;
   assetProfile?: GlbRuntimeProfile | undefined;
   posePreset?: HumanoidPosePreset | undefined;

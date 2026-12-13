@@ -220,13 +220,46 @@ export function formatAudioStageProvenanceBadge(item: AudioStageItem): string | 
   return null;
 }
 
+function localizeModel3dStageBase(
+  phase: string | undefined,
+  rawStageMessage: string | undefined,
+): string {
+  const cleanedStage = rawStageMessage?.trim().replace(/\s*\(\d+%\)/g, "").replace(/[….]+\s*$/, "") ?? "";
+  if (phase === "generating_reference" || /正在生成 3D 概念参考图|generating 3d concept reference/i.test(cleanedStage)) {
+    return tr("正在生成 3D 概念参考图", "Generating 3D concept reference image");
+  }
+  if (/正在基于参考图调用 Voxa3D|generating 3d model.*reference/i.test(cleanedStage)) {
+    return tr("正在基于参考图调用 Voxa3D 生成 3D 模型", "Generating 3D model with Voxa3D from reference image");
+  }
+  if (phase === "queued" || /排队|no_more_concurrent_tasks|queued/i.test(cleanedStage)) {
+    return tr("排队等待空位，请稍候", "Queued for a slot, please wait");
+  }
+  if (phase === "remeshing" || /正在优化模型面数|remesh/i.test(cleanedStage)) {
+    return tr("正在优化模型面数", "Optimizing mesh topology");
+  }
+  if (phase === "rigging" || /正在自动绑定骨骼|auto-?rig|rig_model/i.test(cleanedStage)) {
+    return tr("正在自动绑定骨骼", "Auto-rigging skeleton");
+  }
+  if (phase === "animating" || /正在生成角色动作|animate_model/i.test(cleanedStage)) {
+    return tr("正在生成角色动作", "Generating character animations");
+  }
+  if (phase === "exporting" || /正在导出|export/i.test(cleanedStage)) {
+    return tr("正在导出模型", "Exporting model");
+  }
+  if (phase === "generating" || /正在建模与贴图|generating mesh/i.test(cleanedStage)) {
+    return tr("正在建模与贴图", "Generating mesh & textures");
+  }
+  if (cleanedStage) return cleanedStage;
+  return tr("正在生成中", "Generating");
+}
+
 export function mediaOperationStatus(result: {
   outcome: string;
   errorMessage?: string;
   userNotice?: string;
   progressPct?: number;
   elapsedMs?: number;
-  phase?: "queued" | "generating" | "exporting";
+  phase?: "generating_reference" | "queued" | "generating" | "remeshing" | "rigging" | "animating" | "exporting" | string;
   stageMessage?: string;
 }): string {
   if (typeof result.userNotice === "string" && result.userNotice.trim()) {
@@ -261,15 +294,7 @@ export function mediaOperationStatus(result: {
       stats.push(tr(`已耗时 ${Math.round(result.elapsedMs / 1000)}s`, `${Math.round(result.elapsedMs / 1000)}s elapsed`));
     }
     const suffix = stats.length ? tr(`（${stats.join(" · ")}）`, ` (${stats.join(" · ")})`) : "";
-    const stageBase = result.stageMessage?.trim()
-      ? result.stageMessage.trim().replace(/\s*\(\d+%\)/g, "")
-      : result.phase === "queued"
-        ? tr("排队等待空位，请稍候", "Queued for a slot, please wait")
-        : result.phase === "exporting"
-          ? tr("正在导出模型", "Exporting model")
-          : result.phase === "generating"
-            ? tr("正在建模与贴图", "Generating mesh & textures")
-            : tr("正在生成中", "Generating");
+    const stageBase = localizeModel3dStageBase(result.phase, result.stageMessage);
     const label = tr(
       `${stageBase}${suffix}，完成后会第一时间提醒你`,
       `${stageBase}${suffix} — we'll notify you as soon as it's ready`,

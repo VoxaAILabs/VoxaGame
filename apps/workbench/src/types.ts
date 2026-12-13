@@ -711,10 +711,19 @@ export interface StageProjectionSnapshot {
 export type WorkbenchAudioAssetOutcome = AudioAssetGenerationOutcome & {
   budget?: { bytes: number; kb: number; bitrateKbps: number; budgetStatus: string; recommendation?: string };
 };
+export type WorkbenchModel3dPhase =
+  | "generating_reference"
+  | "queued"
+  | "generating"
+  | "remeshing"
+  | "rigging"
+  | "animating"
+  | "exporting";
+
 export type WorkbenchModel3dOutcome =
   | (Omit<Extract<Model3dGenerationOutcome, { outcome: "completed" }>, "bytes"> & { bytes: number; glbBase64: string; readiness?: GlbRuntimeIntake; readinessUnavailable?: boolean })
-  | (Extract<Model3dGenerationOutcome, { outcome: "pending" }> & {
-      phase?: "queued" | "generating" | "exporting";
+  | (Omit<Extract<Model3dGenerationOutcome, { outcome: "pending" }>, "phase"> & {
+      phase?: WorkbenchModel3dPhase;
       stageMessage?: string;
     })
   | Exclude<Model3dGenerationOutcome, { outcome: "completed" | "pending" }>;
@@ -1194,6 +1203,7 @@ export interface PressMakeDesktopBridge extends Partial<PressMakeCloudDesktopBri
       | { dataUrl: string }
       | { dataBase64: string; mediaType: "image/png" | "image/jpeg" | "image/webp" }
       | { sourceFilePath: string };
+    skipReferenceImage?: boolean;
     targetPolycount?: number;
     assetTier?: Model3dAssetTier;
     assetProfile?: GlbRuntimeProfile;

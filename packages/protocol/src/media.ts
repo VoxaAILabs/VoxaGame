@@ -529,6 +529,20 @@ export const Model3dAnimationActionsSchema = z
   });
 export type Model3dAnimationActions = z.infer<typeof Model3dAnimationActionsSchema>;
 
+export const MODEL3D_GENERATION_MODES = [
+  "image_to_3d_via_reference",
+  "image_to_3d_user_reference",
+  "text_to_3d_no_image_provider",
+  "text_to_3d_reference_fallback",
+  "text_to_3d_direct",
+] as const;
+export const Model3dGenerationModeSchema = z.enum(MODEL3D_GENERATION_MODES);
+export type Model3dGenerationMode = z.infer<typeof Model3dGenerationModeSchema>;
+
+export const MODEL3D_REFERENCE_IMAGE_SOURCES = ["generated", "user"] as const;
+export const Model3dReferenceImageSourceSchema = z.enum(MODEL3D_REFERENCE_IMAGE_SOURCES);
+export type Model3dReferenceImageSource = z.infer<typeof Model3dReferenceImageSourceSchema>;
+
 export const Model3dGenerationRequestSchema = z
   .object({
     idempotencyKey: z.string().trim().min(1).max(128),
@@ -538,6 +552,7 @@ export const Model3dGenerationRequestSchema = z
     modelId: z.string().trim().min(1).max(160).optional(),
     mode: z.enum(["text-to-3d", "image-to-3d"]).default("text-to-3d"),
     referenceImage: MediaReferenceImageSchema.optional(),
+    skipReferenceImage: z.boolean().optional(),
     targetPolycount: z.number().int().min(100).max(300_000).optional(),
     assetTier: Model3dAssetTierSchema.optional(),
     assetProfile: z.enum(["static", "animated-humanoid", "articulated-vehicle"]).optional(),
@@ -622,6 +637,12 @@ export type Model3dGenerationOutcome =
       rigSettledResultHash?: string;
       exportFallbackReason?: string;
       warning?: string;
+      generationMode?: Model3dGenerationMode;
+      referenceImageSource?: Model3dReferenceImageSource;
+      referenceImagePath?: string;
+      referenceImageProvider?: string;
+      referenceImageModel?: string;
+      referenceImageWarning?: string;
     }
   | {
       outcome: "pending";
@@ -631,6 +652,9 @@ export type Model3dGenerationOutcome =
       providerJobId?: string;
       progressPct?: number;
       elapsedMs?: number;
+      phase?: string;
+      stageMessage?: string;
+      generationMode?: Model3dGenerationMode;
     }
   | {
       outcome: "failed";
@@ -812,6 +836,12 @@ export const MediaJobCheckpointSchema = z
       ])
       .optional(),
     rigType: z.string().trim().min(1).max(64).optional(),
+    generationMode: Model3dGenerationModeSchema.optional(),
+    referenceImageSource: Model3dReferenceImageSourceSchema.optional(),
+    referenceImagePath: z.string().trim().min(1).max(1024).optional(),
+    referenceImageProvider: z.string().trim().min(1).max(128).optional(),
+    referenceImageModel: z.string().trim().min(1).max(160).optional(),
+    referenceImageWarning: z.string().trim().min(1).max(500).optional(),
   })
   .strict();
 export type MediaJobCheckpoint = z.infer<typeof MediaJobCheckpointSchema>;
