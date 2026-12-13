@@ -5,7 +5,7 @@ import { UnrealBloomPass } from "three/addons/postprocessing/UnrealBloomPass.js"
 import { ShaderPass } from "three/addons/postprocessing/ShaderPass.js";
 import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
 import { FXAAShader } from "three/addons/shaders/FXAAShader.js";
-import { isSoftwareWebGlContext, probeHalfFloatTargets } from "./half-float-targets.js";
+import { isSoftwareWebGlContext, isVirtualizedWebGlContext, probeHalfFloatTargets } from "./half-float-targets.js";
 
 export type CinemaLookPreset = "stylized-cel" | "unbound-neon" | "standard-pbr" | "pixel-diorama-3d";
 
@@ -523,9 +523,9 @@ export function createCinemaPostPipeline(
   }
 
   let caps = probePostCapabilities(renderer);
-  const softwareRasterizer = isSoftwareWebGlContext(
-    typeof renderer.getContext === "function" ? renderer.getContext() : null,
-  );
+  const glContext = typeof renderer.getContext === "function" ? renderer.getContext() : null;
+  const softwareRasterizer = isSoftwareWebGlContext(glContext);
+  const virtualizedGpu = isVirtualizedWebGlContext(glContext);
   const softwareScale = softwareRasterizer ? 0.35 : 1;
   let tier: RenderCapabilityTier = opts?.tier ?? preferredTier({
     ...(opts?.width !== undefined ? { width: opts.width } : {}),
@@ -583,10 +583,11 @@ export function createCinemaPostPipeline(
   let fallbackReason: string | null = caps.reason;
   let currentBloomStrength = 0;
 
-  // Software WebGL (SwiftShader / llvmpipe) already runs at reduced softwareScale with
-  // MSAA, bloom, and FXAA disabled; skip default adaptive tier cycling so slow CPU frames
-  // do not trigger mid-run render-target disposal/reallocation churn or flip postProcessActive.
-  const autoDowngrade = opts?.autoDowngrade ?? !softwareRasterizer;
+  // Software WebGL (SwiftShader / llvmpipe) and paravirtualized VM GPUs (e.g. Apple
+  // Paravirtual device on macOS CI runners) have host/VM frame pacing jitter that does
+  // not reflect real GPU exhaustion; skip default adaptive tier cycling so slow VM/CPU
+  // frames do not trigger mid-run render-target disposal/reallocation churn.
+  const autoDowngrade = opts?.autoDowngrade ?? !(softwareRasterizer || virtualizedGpu);
   const frameBudgetMs = Math.max(8, opts?.frameBudgetMs ?? 24.0);
   const windowFrames = Math.max(10, Math.floor(opts?.downgradeWindowFrames ?? 45));
   const cooldownFrames = Math.max(10, Math.floor(opts?.downgradeCooldownFrames ?? 45));
