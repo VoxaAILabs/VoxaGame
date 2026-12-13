@@ -1,5 +1,6 @@
 import {
   buildFourWheelGlb,
+  buildFusedOpenWheelVehicleGlb,
   buildFusedWeldedVehicleGlb,
   buildRealisticF1ArticulatedGlb,
   buildSingleMeshDiscreteWheelVehicleGlb,
@@ -1645,6 +1646,56 @@ it("enforces honest readyForAnimation=false on fused/wheel-less vehicles and aut
       JSON.parse(await readFile(path.join(ws, separatedRes.contractPath), "utf8")),
     );
     expect(savedSidecar.wheelFit).toEqual(separatedRes.contract.wheelFit);
+
+    // 4. Single-connected-component fused open-wheel kart -> auto-falls back to cylindrical radial separation!
+    const fusedOpenWheel = await buildFusedOpenWheelVehicleGlb({
+      draco: true,
+      includeTextures: true,
+      includeTangent: true,
+      includeVertexColor: true,
+      scale: 1.35,
+      offset: [0.4, -0.2, 0.3],
+    });
+    const beforeOpenTexShas = inspectGlbTextureAudit(fusedOpenWheel).map((t) => t.sha256);
+    await writeFile(path.join(ws, "art-source/fused_open_kart.glb"), fusedOpenWheel);
+    const cylRes = await processActorGlbInWorkspace({
+      workspaceDir: ws,
+      inputRelPath: "art-source/fused_open_kart.glb",
+      outputRelPath: "assets/models/fused_open_kart.glb",
+      role: "vehicle_prop",
+      budgetTier: "hero",
+      targetHeightMeters: 1.15,
+    });
+    expect(discovery).not.toHaveBeenCalled();
+    expect(cylRes.readyForAnimation).toBe(true);
+    expect(cylRes.contract.readyForAnimation).toBe(true);
+    expect(cylRes.contract.rigStatus).toBe("articulated-wheels");
+    expect(cylRes.contract.wheelNodes).toEqual(["Wheel_FL", "Wheel_FR", "Wheel_RL", "Wheel_RR"]);
+    expect(cylRes.contract.wheelNodeIndices).toHaveLength(4);
+    expect(cylRes.contract.wheelFit?.articulated).toBe(true);
+    expect(cylRes.contract.wheelFit?.source).toBe("separated-wheel-nodes");
+    expect(cylRes.contract.wheelFit?.glbSha256).toBe(cylRes.outputSha256);
+    expect(cylRes.wheelSeparation?.separated).toBe(true);
+    expect(cylRes.wheelSeparation?.separationMethod).toBe("cylindrical-open-wheels");
+    expect(cylRes.wheelSeparation?.texturesPreserved).toBe(true);
+    expect(cylRes.metrics.dracoCoverage.fullCoverage).toBe(true);
+    expect(cylRes.metrics.textures.map((t) => t.sha256)).toEqual(beforeOpenTexShas);
+    for (const slot of ["FL", "FR", "RL", "RR"] as const) {
+      const m = cylRes.wheelSeparation!.wheelMetrics![slot];
+      expect(m.aspectDelta).toBeLessThan(0.05);
+      expect(m.centerOffsetY).toBeLessThan(0.005);
+      expect(m.centerOffsetZ).toBeLessThan(0.005);
+      expect(m.minYDrift).toBeLessThan(0.01);
+      expect(m.maxYDrift).toBeLessThan(0.01);
+    }
+    const publishedOpenBytes = await readFile(path.join(ws, cylRes.outputPath));
+    const openIntake = await assessGlbRuntimeIntakeAsync(publishedOpenBytes, {
+      profile: "articulated-vehicle",
+      budgetTier: "hero",
+    });
+    expect(openIntake.status).toBe("eligible-for-scene-review");
+    expect(openIntake.issues).toEqual([]);
+    expect(openIntake.actual.wheelNodes).toBe(4);
   } finally {
     discovery.mockRestore();
   }

@@ -391,8 +391,9 @@ export async function buildSingleMeshDiscreteWheelVehicleGlb(opts: {
 }
 
 /**
- * Truly welded single-connected-component vehicle GLB (chassis floorpan bridges directly into
- * all 4 tires sharing vertices) used to verify zero-Blender separation stops honestly without cutting.
+ * Truly welded closed-body single-connected-component vehicle GLB (full-width enclosed fenders
+ * fused flush over all four wheelhouses with shared vertices) used to verify zero-Blender
+ * separation stops honestly without cutting closed bodywork.
  */
 export async function buildFusedWeldedVehicleGlb(opts: {
   draco?: boolean;
@@ -413,7 +414,8 @@ export async function buildFusedWeldedVehicleGlb(opts: {
   pushWeldedPart(() => pushBoxPart(acc, 0, 0.24, 0.0, 1.06, 0.14, 4.10, [0.16, 0.17, 0.2, 1], 1, 1));
   pushWeldedPart(() => pushBoxPart(acc, 0, 0.34, -1.85, 0.30, 0.16, 1.05, [0.88, 0.12, 0.14, 1], 1, 1));
   pushWeldedPart(() => pushBoxPart(acc, 0, 0.20, -2.30, 1.54, 0.08, 0.34, [0.14, 0.15, 0.19, 1], 1, 1));
-  pushWeldedPart(() => pushBoxPart(acc, 0, 0.42, 0.18, 1.12, 0.28, 1.55, [0.84, 0.1, 0.12, 1], 1, 1));
+  // Full-width closed fenders flush-fused over the wheelhouses so the outer silhouette has no open wheels.
+  pushWeldedPart(() => pushBoxPart(acc, 0, 0.44, 0.0, 2.06, 0.48, 4.10, [0.16, 0.38, 0.82, 1], 4, 8));
   pushWeldedPart(() => pushBoxPart(acc, 0, 0.82, 0.25, 0.44, 0.34, 0.92, [0.15, 0.17, 0.22, 1], 1, 1));
   pushWeldedPart(() => pushBoxPart(acc, 0, 0.94, 2.08, 1.48, 0.12, 0.32, [0.14, 0.16, 0.2, 1], 1, 1));
   for (const w of F1_WHEEL_SPECS) {
@@ -426,6 +428,128 @@ export async function buildFusedWeldedVehicleGlb(opts: {
   const prim = addAccumulatorPrimitive(doc, acc, mat);
   const mesh = doc.createMesh("WeldedCar").addPrimitive(prim);
   doc.createScene("main").addChild(doc.createNode("WeldedCar").setMesh(mesh));
+  const raw = await new NodeIO().registerExtensions([EXTTextureWebP]).writeBinary(doc);
+  if (opts.draco) {
+    const opt = await optimizeGlbZeroBlender(raw, {
+      draco: true,
+      skipSimplify: true,
+      textureEncoding: "preserve",
+      maxTextureDimension: 4096,
+    });
+    return Buffer.from(opt.bytes.buffer, opt.bytes.byteOffset, opt.bytes.byteLength);
+  }
+  return Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength);
+}
+
+function pushCylinderXPart(
+  acc: MeshAccumulator,
+  x0: number,
+  x1: number,
+  cy: number,
+  cz: number,
+  radius: number,
+  segs = 32,
+  rings = 6,
+  color: readonly [number, number, number, number] = [0.14, 0.15, 0.18, 1],
+): void {
+  const base = acc.positions.length / 3;
+  for (let rx = 0; rx <= rings; rx++) {
+    const t = rx / rings;
+    const x = x0 + (x1 - x0) * t;
+    for (let s = 0; s < segs; s++) {
+      const th = (s / segs) * Math.PI * 2;
+      const ny = Math.sin(th);
+      const nz = Math.cos(th);
+      acc.positions.push(x, cy + ny * radius, cz + nz * radius);
+      acc.normals.push(0, ny, nz);
+      acc.uvs.push(s / segs, t);
+      acc.tangents.push(0, nz, -ny, 1);
+      acc.colors.push(color[0], color[1], color[2], color[3]);
+    }
+  }
+  for (let rx = 0; rx < rings; rx++) {
+    for (let s = 0; s < segs; s++) {
+      const sn = (s + 1) % segs;
+      const a = base + rx * segs + s;
+      const b = base + rx * segs + sn;
+      const c = base + (rx + 1) * segs + s;
+      const d = base + (rx + 1) * segs + sn;
+      acc.indices.push(a, c, b, b, c, d);
+    }
+  }
+}
+
+/**
+ * Single-connected-component fused open-wheel kart/racer GLB whose 4 protruding cylindrical wheels
+ * are physically bridged to the chassis via through-axles and welded into 1 topological component,
+ * with wide sidepods reaching inside the front/rear wheel X envelope.
+ * Used to verify automatic cylindrical radial wheel separation fallback end-to-end.
+ */
+export async function buildFusedOpenWheelVehicleGlb(opts: {
+  draco?: boolean;
+  includeTextures?: boolean;
+  textureSize?: number;
+  textureFormat?: "webp" | "png";
+  includeTangent?: boolean;
+  includeVertexColor?: boolean;
+  scale?: number;
+  offset?: [number, number, number];
+} = {}): Promise<Buffer> {
+  const doc = new Document();
+  const mat = await createPbrFixtureMaterial(doc, "open_wheel_kart_pbr", {
+    baseColor: [0.9, 0.18, 0.14, 1],
+    includeTextures: opts.includeTextures ?? true,
+    textureSize: opts.textureSize ?? 64,
+    textureFormat: opts.textureFormat ?? "webp",
+  });
+  const acc = createAccumulator();
+  const partStarts: number[] = [];
+  const pushPart = (fn: () => void) => {
+    partStarts.push(acc.positions.length / 3);
+    fn();
+  };
+
+  // Narrow central chassis + roll hoop (height 1.02m so 0.66m rear tires sit well below 0.75*H)
+  // plus wide sidepods reaching |x|=0.64 (overlapping front wheel inner sidewall at |x|=0.56).
+  pushPart(() => pushBoxPart(acc, 0, 0.48, 0.0, 0.84, 0.68, 2.90, [0.9, 0.18, 0.14, 1], 4, 6));
+  pushPart(() => pushBoxPart(acc, 0, 0.88, 0.24, 0.48, 0.28, 0.68, [0.16, 0.18, 0.22, 1], 2, 2));
+  pushPart(() => pushBoxPart(acc, -0.52, 0.36, 0.03, 0.24, 0.40, 0.94, [0.85, 0.14, 0.12, 1], 2, 4));
+  pushPart(() => pushBoxPart(acc, 0.52, 0.36, 0.03, 0.24, 0.40, 0.94, [0.85, 0.14, 0.12, 1], 2, 4));
+  // Physical through-axles connecting chassis core straight into all four wheel hubs.
+  const frontAxleStart = acc.positions.length / 3;
+  pushPart(() => pushCylinderXPart(acc, -0.72, 0.72, 0.31, -0.82, 0.05, 16, 4));
+  const rearAxleStart = acc.positions.length / 3;
+  pushPart(() => pushCylinderXPart(acc, -0.78, 0.78, 0.33, 0.88, 0.05, 16, 4));
+  // Four protruding open cylindrical wheels (FL, FR, RL, RR).
+  const flStart = acc.positions.length / 3;
+  pushPart(() => pushRoundedTireMesh(acc, -0.72, 0.31, -0.82, 0.31, 0.32, 32));
+  const frStart = acc.positions.length / 3;
+  pushPart(() => pushRoundedTireMesh(acc, 0.72, 0.31, -0.82, 0.31, 0.32, 32));
+  const rlStart = acc.positions.length / 3;
+  pushPart(() => pushRoundedTireMesh(acc, -0.79, 0.33, 0.88, 0.33, 0.34, 32));
+  const rrStart = acc.positions.length / 3;
+  pushPart(() => pushRoundedTireMesh(acc, 0.79, 0.33, 0.88, 0.33, 0.34, 32));
+
+  // Fuse chassis, sidepods, axles, and all four wheels into ONE connected topological component
+  // via tiny local inner-hub weld bridges (strictly inside the chassis/axle junction, never outside tires).
+  for (let i = 1; i < 6; i++) {
+    acc.indices.push(0, partStarts[i]!, 1);
+  }
+  acc.indices.push(frontAxleStart, flStart, frontAxleStart + 1);
+  acc.indices.push(frontAxleStart + 4 * 16, frStart, frontAxleStart + 4 * 16 + 1);
+  acc.indices.push(rearAxleStart, rlStart, rearAxleStart + 1);
+  acc.indices.push(rearAxleStart + 4 * 16, rrStart, rearAxleStart + 4 * 16 + 1);
+
+  const prim = addAccumulatorPrimitive(doc, acc, mat, {
+    includeTangent: opts.includeTangent ?? true,
+    includeVertexColor: opts.includeVertexColor ?? true,
+  });
+  const mesh = doc.createMesh("FusedOpenWheelKart").addPrimitive(prim);
+  const node = doc.createNode("FusedOpenWheelKart").setMesh(mesh);
+  if (opts.scale !== undefined) node.setScale([opts.scale, opts.scale, opts.scale]);
+  if (opts.offset) node.setTranslation(opts.offset);
+  doc.createScene("main").addChild(node);
+
   const raw = await new NodeIO().registerExtensions([EXTTextureWebP]).writeBinary(doc);
   if (opts.draco) {
     const opt = await optimizeGlbZeroBlender(raw, {

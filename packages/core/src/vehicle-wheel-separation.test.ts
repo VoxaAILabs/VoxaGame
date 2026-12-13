@@ -10,9 +10,11 @@ import {
   inspectGlbTextureAudit,
   scopeDracoEncoder,
 } from "./glb-wasm-optimizer.js";
+import { assessGlbRuntimeIntake } from "./glb-runtime-intake.js";
 import { buildSkinnedHumanoidGlb } from "./humanoid-glb.fixture.js";
 import {
   buildFourWheelGlb,
+  buildFusedOpenWheelVehicleGlb,
   buildFusedWeldedVehicleGlb,
   buildRealisticF1ArticulatedGlb,
   buildSingleMeshDiscreteWheelVehicleGlb,
@@ -530,6 +532,308 @@ describe("Zero-Blender discrete connected-component four-wheel vehicle separatio
       expect(m.centerOffsetZ).toBeLessThan(0.005);
       expect(m.minYDrift).toBeLessThan(0.01);
       expect(m.maxYDrift).toBeLessThan(0.01);
+    }
+  }, 30_000);
+
+  it("automatically falls back to cylindrical radial separation in separateVehicleWheelsZeroBlender for welded single-component open-wheel vehicles without manual coordinates", async () => {
+    const fusedKart = await buildFusedOpenWheelVehicleGlb({
+      draco: true,
+      includeTextures: true,
+      includeTangent: true,
+      includeVertexColor: true,
+    });
+    const beforeInspect = await inspectGlbBufferAsync(fusedKart, {
+      strictGeometry: { maxTriangles: 200_000, maxVertices: 600_000 },
+    });
+    const beforeTextures = inspectGlbTextureAudit(fusedKart);
+    expect(beforeInspect.meshCount).toBe(1);
+    expect(inspectGlbDracoCoverage(fusedKart).fullCoverage).toBe(true);
+    expect(beforeTextures.length).toBeGreaterThanOrEqual(1);
+    expect(
+      assessGlbRuntimeIntake(fusedKart, { profile: "articulated-vehicle", inspection: beforeInspect }).issues,
+    ).toContain("missing-independent-wheels");
+
+    // Direct call to default separateVehicleWheelsZeroBlender (zero manual wheel coordinates).
+    const res = await separateVehicleWheelsZeroBlender(fusedKart, { draco: true, requireDraco: true });
+    expect(res.status).toBe("separated");
+    expect(res.separated).toBe(true);
+    expect(res.separationMethod).toBe("cylindrical-open-wheels");
+    expect(res.reason).toBeUndefined();
+    expect(res.wheelNodes).toEqual(["Wheel_FL", "Wheel_FR", "Wheel_RL", "Wheel_RR"]);
+    expect(res.wheelNodeIndices).toHaveLength(4);
+    expect(new Set(res.wheelNodeIndices).size).toBe(4);
+    expect(res.wheelFit.articulated).toBe(true);
+    expect(res.wheelFit.source).toBe("separated-wheel-nodes");
+    expect(res.wheelFit.glbSha256).toBe(sha256Hex(res.bytes));
+    expect(res.wheelFit.wheelSlots).toEqual({
+      FL: "Wheel_FL",
+      FR: "Wheel_FR",
+      RL: "Wheel_RL",
+      RR: "Wheel_RR",
+    });
+    expect(res.outputTriangles).toBe(res.inputTriangles);
+    expect(res.texturesPreserved).toBe(true);
+    expect(res.maxSurfaceDeviation).toBeLessThan(0.005);
+    expect(res.dracoCoverage.fullCoverage).toBe(true);
+    expect(inspectGlbDracoCoverage(res.bytes).fullCoverage).toBe(true);
+    expect(inspectGlbTextureAudit(res.bytes).map((t) => t.sha256)).toEqual(beforeTextures.map((t) => t.sha256));
+
+    // Runtime intake MUST pass articulated-vehicle profile with 0 issues.
+    const outInspect = await inspectGlbBufferAsync(res.bytes, {
+      strictGeometry: { maxTriangles: 200_000, maxVertices: 600_000 },
+    });
+    const intake = assessGlbRuntimeIntake(res.bytes, {
+      profile: "articulated-vehicle",
+      inspection: outInspect,
+    });
+    expect(intake.status).toBe("eligible-for-scene-review");
+    expect(intake.issues).toEqual([]);
+    expect(intake.actual.wheelNodes).toBe(4);
+
+    // Independently verify decoded wheel geometry invariants directly from output GLB vertices.
+    const { io } = await createConfiguredNodeIO(false);
+    const outDoc = await io.readBinary(res.bytes);
+    const outNodes = outDoc.getRoot().listNodes();
+    const wheelIdxSet = new Set(res.wheelNodeIndices);
+    let chassisTriangles = 0;
+    for (let i = 0; i < outNodes.length; i++) {
+      const node = outNodes[i]!;
+      const mesh = node.getMesh();
+      if (!mesh || wheelIdxSet.has(i)) continue;
+      for (const prim of mesh.listPrimitives()) {
+        const idx = prim.getIndices();
+        const pos = prim.getAttribute("POSITION");
+        chassisTriangles += Math.floor((idx ? idx.getCount() : pos ? pos.getCount() : 0) / 3);
+      }
+    }
+    expect(chassisTriangles).toBeGreaterThan(100);
+
+    for (let k = 0; k < 4; k++) {
+      const slot = (["FL", "FR", "RL", "RR"] as const)[k]!;
+      const wheelNode = outNodes[res.wheelNodeIndices[k]!]!;
+      expect(wheelNode.getName()).toBe(`Wheel_${slot}`);
+      const pts: number[] = [];
+      const v = [0, 0, 0];
+      for (const prim of wheelNode.getMesh()!.listPrimitives()) {
+        expect(prim.getAttribute("NORMAL")).not.toBeNull();
+        expect(prim.getAttribute("TEXCOORD_0")).not.toBeNull();
+        expect(prim.getAttribute("TANGENT")).not.toBeNull();
+        expect(prim.getAttribute("COLOR_0")).not.toBeNull();
+        const pos = prim.getAttribute("POSITION")!;
+        for (let i = 0; i < pos.getCount(); i++) {
+          pos.getElement(i, v);
+          pts.push(v[0]!, v[1]!, v[2]!);
+        }
+      }
+      const circleFit = fitOuterTireCircleYZ(pts, { initialCenter: [0, 0] });
+      expect(circleFit.valid).toBe(true);
+      expect(circleFit.maxRadialError / circleFit.radius).toBeLessThan(0.05);
+
+      const spin = measureWheelSpinEccentricity(pts, [0, 0, 0]);
+      expect(spin.aspectDelta).toBeLessThan(0.05);
+      expect(spin.centerOffsetY).toBeLessThan(0.005);
+      expect(spin.centerOffsetZ).toBeLessThan(0.005);
+      expect(spin.minYDrift).toBeLessThan(0.01);
+      expect(spin.maxYDrift).toBeLessThan(0.01);
+    }
+
+    // Scale & offset invariance (no hardcoded coordinates for any vehicle).
+    const shiftedScaled = await buildFusedOpenWheelVehicleGlb({
+      draco: true,
+      includeTextures: true,
+      scale: 1.35,
+      offset: [0.6, -0.25, 0.4],
+    });
+    const shiftedRes = await separateVehicleWheelsZeroBlender(shiftedScaled, { draco: true, requireDraco: true });
+    expect(shiftedRes.status).toBe("separated");
+    expect(shiftedRes.separated).toBe(true);
+    expect(shiftedRes.separationMethod).toBe("cylindrical-open-wheels");
+    expect(shiftedRes.wheelNodes).toEqual(["Wheel_FL", "Wheel_FR", "Wheel_RL", "Wheel_RR"]);
+    const shiftedInspect = await inspectGlbBufferAsync(shiftedRes.bytes);
+    expect(
+      assessGlbRuntimeIntake(shiftedRes.bytes, { profile: "articulated-vehicle", inspection: shiftedInspect }).status,
+    ).toBe("eligible-for-scene-review");
+  }, 30_000);
+
+  it("fails closed without modifying bytes on solid blocks, closed bodies, asymmetric shapes, missing wheels, empty chassis, and humanoid props", async () => {
+    const { io } = await createConfiguredNodeIO(false);
+
+    const buildMeshGlb = async (
+      name: string,
+      build: (addBox: (x0: number, y0: number, z0: number, x1: number, y1: number, z1: number, sub?: number) => void,
+              addCylX: (x0: number, x1: number, cy: number, cz: number, r: number, segs?: number, rings?: number) => void,
+              addCylY: (cx: number, y0: number, y1: number, cz: number, r: number, segs?: number, rings?: number) => void,
+              weldAll: () => void) => void,
+    ): Promise<Buffer> => {
+      const doc = new Document();
+      const buf = doc.createBuffer();
+      const positions: number[] = [];
+      const normals: number[] = [];
+      const indices: number[] = [];
+      const partStarts: number[] = [];
+      const mark = () => partStarts.push(positions.length / 3);
+
+      const addBox = (minX: number, minY: number, minZ: number, maxX: number, maxY: number, maxZ: number, sub = 8) => {
+        mark();
+        const addQuad = (p0: number[], p1: number[], p2: number[], p3: number[], n: number[]) => {
+          for (let a = 0; a < sub; a++) {
+            for (let b = 0; b < sub; b++) {
+              const u0 = a / sub, u1 = (a + 1) / sub, v0 = b / sub, v1 = (b + 1) / sub;
+              const lerp = (u: number, v: number) => [
+                (1 - u) * (1 - v) * p0[0]! + u * (1 - v) * p1[0]! + u * v * p2[0]! + (1 - u) * v * p3[0]!,
+                (1 - u) * (1 - v) * p0[1]! + u * (1 - v) * p1[1]! + u * v * p2[1]! + (1 - u) * v * p3[1]!,
+                (1 - u) * (1 - v) * p0[2]! + u * (1 - v) * p1[2]! + u * v * p2[2]! + (1 - u) * v * p3[2]!,
+              ];
+              const base = positions.length / 3;
+              for (const q of [lerp(u0, v0), lerp(u1, v0), lerp(u1, v1), lerp(u0, v1)]) {
+                positions.push(q[0]!, q[1]!, q[2]!);
+                normals.push(n[0]!, n[1]!, n[2]!);
+              }
+              indices.push(base, base + 1, base + 2, base, base + 2, base + 3);
+            }
+          }
+        };
+        addQuad([maxX, minY, maxZ], [maxX, minY, minZ], [maxX, maxY, minZ], [maxX, maxY, maxZ], [1, 0, 0]);
+        addQuad([minX, minY, minZ], [minX, minY, maxZ], [minX, maxY, maxZ], [minX, maxY, minZ], [-1, 0, 0]);
+        addQuad([minX, maxY, maxZ], [maxX, maxY, maxZ], [maxX, maxY, minZ], [minX, maxY, minZ], [0, 1, 0]);
+        addQuad([minX, minY, minZ], [maxX, minY, minZ], [maxX, minY, maxZ], [minX, minY, maxZ], [0, -1, 0]);
+        addQuad([minX, minY, maxZ], [maxX, minY, maxZ], [maxX, maxY, maxZ], [minX, maxY, maxZ], [0, 0, 1]);
+        addQuad([maxX, minY, minZ], [minX, minY, minZ], [minX, maxY, minZ], [maxX, maxY, minZ], [0, 0, -1]);
+      };
+
+      const addCylX = (x0: number, x1: number, cy: number, cz: number, r: number, segs = 32, rings = 6) => {
+        mark();
+        const base = positions.length / 3;
+        for (let rx = 0; rx <= rings; rx++) {
+          const x = x0 + (x1 - x0) * (rx / rings);
+          for (let s = 0; s < segs; s++) {
+            const th = (s / segs) * Math.PI * 2;
+            const ny = Math.sin(th);
+            const nz = Math.cos(th);
+            positions.push(x, cy + ny * r, cz + nz * r);
+            normals.push(0, ny, nz);
+          }
+        }
+        for (let rx = 0; rx < rings; rx++) {
+          for (let s = 0; s < segs; s++) {
+            const sn = (s + 1) % segs;
+            const a = base + rx * segs + s;
+            const b = base + rx * segs + sn;
+            const c = base + (rx + 1) * segs + s;
+            const d = base + (rx + 1) * segs + sn;
+            indices.push(a, c, b, b, c, d);
+          }
+        }
+      };
+
+      const addCylY = (cx: number, y0: number, y1: number, cz: number, r: number, segs = 20, rings = 4) => {
+        mark();
+        const base = positions.length / 3;
+        for (let ry = 0; ry <= rings; ry++) {
+          const y = y0 + (y1 - y0) * (ry / rings);
+          for (let s = 0; s < segs; s++) {
+            const th = (s / segs) * Math.PI * 2;
+            const nx = Math.cos(th);
+            const nz = Math.sin(th);
+            positions.push(cx + nx * r, y, cz + nz * r);
+            normals.push(nx, 0, nz);
+          }
+        }
+        for (let ry = 0; ry < rings; ry++) {
+          for (let s = 0; s < segs; s++) {
+            const sn = (s + 1) % segs;
+            const a = base + ry * segs + s;
+            const b = base + ry * segs + sn;
+            const c = base + (ry + 1) * segs + s;
+            const d = base + (ry + 1) * segs + sn;
+            indices.push(a, b, c, b, d, c);
+          }
+        }
+      };
+
+      const weldAll = () => {
+        for (let i = 1; i < partStarts.length; i++) {
+          indices.push(0, partStarts[i]!, 1);
+        }
+      };
+
+      build(addBox, addCylX, addCylY, weldAll);
+      const prim = doc
+        .createPrimitive()
+        .setAttribute("POSITION", doc.createAccessor().setType("VEC3").setArray(new Float32Array(positions)).setBuffer(buf))
+        .setAttribute("NORMAL", doc.createAccessor().setType("VEC3").setArray(new Float32Array(normals)).setBuffer(buf))
+        .setIndices(doc.createAccessor().setType("SCALAR").setArray(new Uint32Array(indices)).setBuffer(buf));
+      doc.createScene().addChild(doc.createNode(name).setMesh(doc.createMesh(name).addPrimitive(prim)));
+      return Buffer.from(await io.writeBinary(doc));
+    };
+
+    // 1. Densely subdivided solid cube (adversarial cookie-cutter test where sy ~= sz in each quadrant)
+    const solidCube = await buildMeshGlb("SolidCube", (addBox) => {
+      addBox(-1.0, 0.0, -1.0, 1.0, 1.0, 1.0, 12);
+    });
+    // 2. Solid elongated vehicle-sized rectangular brick
+    const solidBrick = await buildMeshGlb("SolidBrick", (addBox) => {
+      addBox(-0.95, 0.0, -2.0, 0.95, 1.0, 2.0, 10);
+    });
+    // 3. Closed-body car with flush wheelhouses (no open wheels)
+    const closedBody = await buildFusedWeldedVehicleGlb();
+    // 4. Asymmetric open-wheel contraption (FR shifted far forward & oversized)
+    const asymmetric = await buildMeshGlb("Asymmetric", (addBox, addCylX, _addCylY, weldAll) => {
+      addBox(-0.42, 0.14, -1.45, 0.42, 0.98, 1.45, 6);
+      addCylX(-0.72, 0.72, 0.31, -0.82, 0.05, 16, 4);
+      addCylX(-0.78, 0.78, 0.33, 0.88, 0.05, 16, 4);
+      addCylX(-0.88, -0.56, 0.31, -0.82, 0.31, 32, 6); // FL
+      addCylX(0.56, 0.88, 0.31, -0.30, 0.31, 32, 6);   // FR wildly asymmetric in Z
+      addCylX(-0.96, -0.62, 0.33, 0.88, 0.33, 32, 6);  // RL
+      addCylX(0.62, 0.96, 0.33, 0.88, 0.33, 32, 6);    // RR
+      weldAll();
+    });
+    // 5. Missing wheel on one side (3-wheel broken vehicle, missing FR)
+    const missingOneWheel = await buildMeshGlb("MissingFR", (addBox, addCylX, _addCylY, weldAll) => {
+      addBox(-0.42, 0.14, -1.45, 0.42, 0.98, 1.45, 6);
+      addCylX(-0.72, 0.40, 0.31, -0.82, 0.05, 16, 4);
+      addCylX(-0.78, 0.78, 0.33, 0.88, 0.05, 16, 4);
+      addCylX(-0.88, -0.56, 0.31, -0.82, 0.31, 32, 6); // FL
+      addCylX(-0.96, -0.62, 0.33, 0.88, 0.33, 32, 6);  // RL
+      addCylX(0.62, 0.96, 0.33, 0.88, 0.33, 32, 6);    // RR
+      weldAll();
+    });
+    // 6. Four wheels only with no chassis body (empty chassis guard)
+    const wheelsOnlyNoChassis = await buildMeshGlb("WheelsOnly", (_addBox, addCylX, _addCylY, weldAll) => {
+      addCylX(-0.88, -0.56, 0.31, -0.82, 0.31, 32, 6);
+      addCylX(0.56, 0.88, 0.31, -0.82, 0.31, 32, 6);
+      addCylX(-0.96, -0.62, 0.33, 0.88, 0.33, 32, 6);
+      addCylX(0.62, 0.96, 0.33, 0.88, 0.33, 32, 6);
+      weldAll();
+    });
+    // 7. Static humanoid prop (torso + 2 vertical legs + 2 arms)
+    const staticHumanoid = await buildMeshGlb("StaticHumanoid", (addBox, addCylX, addCylY, weldAll) => {
+      addBox(-0.22, 0.85, -0.14, 0.22, 1.48, 0.14, 4); // Torso
+      addCylY(-0.12, 0.0, 0.85, 0.0, 0.09, 20, 4);     // Left leg
+      addCylY(0.12, 0.0, 0.85, 0.0, 0.09, 20, 4);      // Right leg
+      addCylX(-0.78, -0.22, 1.32, 0.0, 0.07, 16, 4);   // Left arm
+      addCylX(0.22, 0.78, 1.32, 0.0, 0.07, 16, 4);     // Right arm
+      weldAll();
+    });
+
+    const negativeCases: ReadonlyArray<[string, Buffer]> = [
+      ["solid-subdivided-cube", solidCube],
+      ["solid-brick", solidBrick],
+      ["closed-body-welded-car", closedBody],
+      ["asymmetric-wheels", asymmetric],
+      ["missing-one-wheel", missingOneWheel],
+      ["wheels-only-empty-chassis", wheelsOnlyNoChassis],
+      ["static-humanoid-prop", staticHumanoid],
+    ];
+
+    for (const [label, bytes] of negativeCases) {
+      const res = await separateVehicleWheelsZeroBlender(bytes, { draco: true });
+      expect(res.separated, `Expected ${label} to fail-closed`).toBe(false);
+      expect(["fused-unseparable", "rejected-geometry"], `Unexpected status for ${label}`).toContain(res.status);
+      expect(res.wheelNodes, `Expected empty wheelNodes for ${label}`).toEqual([]);
+      expect(res.wheelNodeIndices, `Expected empty wheelNodeIndices for ${label}`).toEqual([]);
+      expect(res.wheelFit.articulated, `Expected non-articulated wheelFit for ${label}`).toBe(false);
+      expect(res.bytes.equals(bytes), `Expected untouched original bytes for ${label}`).toBe(true);
     }
   }, 30_000);
 });

@@ -288,10 +288,12 @@ export interface SeparateVehicleWheelsOptions {
 export interface SeparateVehicleWheelsResult {
   readonly status: VehicleWheelSeparationStatus;
   readonly separated: boolean;
+  readonly separationMethod?: "connected-components" | "cylindrical-open-wheels";
   readonly bytes: Buffer;
   readonly wheelNodes: readonly string[];
   readonly wheelNodeIndices: readonly number[];
   readonly wheelFit: ActorWheelFit;
+  readonly wheelMetrics?: Readonly<Record<"FL" | "FR" | "RL" | "RR", WheelSpinEccentricityReport>>;
   readonly inputTriangles: number;
   readonly outputTriangles: number;
   readonly texturesPreserved: boolean;
@@ -1359,17 +1361,27 @@ function texturesIdentical(a: readonly GlbTextureAuditEntry[], b: readonly GlbTe
   return sa.every((v, i) => v === sb[i]);
 }
 
+const CYLINDRICAL_FALLBACK_TRIGGER_REASONS = new Set<string>([
+  "welded-single-component",
+  "no-discrete-wheel-components",
+  "insufficient-circular-wheel-components",
+  "missing-four-quadrant-wheels",
+]);
+
 /**
- * Zero-Blender discrete connected-component four-wheel auto-separator for vehicle GLBs.
+ * Zero-Blender four-wheel auto-separator for vehicle GLBs.
  *
  * - Decodes existing Draco/Meshopt GLBs via in-repo `@gltf-transform/core`.
- * - Welds world-space vertices within a small tolerance solely for topological adjacency analysis.
- * - Verifies four symmetric, circular, wheel-sized physical clusters with wheel-arch clearance.
+ * - First attempts non-destructive discrete connected-component clustering (`connected-components`).
+ * - When wheels are welded to axles/suspension (`welded-single-component`, `no-discrete-wheel-components`,
+ *   `insufficient-circular-wheel-components`, `missing-four-quadrant-wheels`), automatically falls back
+ *   to strict fail-closed cylindrical radial open-wheel separation (`cylindrical-open-wheels`).
  * - Splits matched wheel primitives into independent `Wheel_FL`, `Wheel_FR`, `Wheel_RL`, `Wheel_RR`
  *   nodes centered at their local rotation pivots while preserving UV, normal, tangent, vertex color,
  *   material references, world pose, triangle count, embedded texture hashes, and Draco compression.
- * - Stops cleanly without destructive cutting when wheels are welded to the chassis or fail checks,
- *   returning the untouched GLB plus an honest non-articulated `wheelFit` estimate.
+ * - Fails closed without destructive cutting whenever geometry, symmetry, circularity, eccentricity,
+ *   non-empty chassis, or runtime intake checks fail, returning untouched GLB bytes plus an honest
+ *   non-articulated `wheelFit` estimate.
  */
 export async function separateVehicleWheelsZeroBlender(
   inputBytes: Uint8Array,
@@ -1485,6 +1497,37 @@ export async function separateVehicleWheelsZeroBlender(
   const components = buildConnectedComponents(refs, weldEps);
   const { clusters, reason } = findFourDiscreteWheelClusters(components, vehicleBox);
   if (!clusters) {
+    if (reason && CYLINDRICAL_FALLBACK_TRIGGER_REASONS.has(reason)) {
+      const cylindrical = await separateFusedOpenWheelsCylindrical(inputBuf, {
+        wheelNodePrefix: "Wheel_",
+        draco: wantDraco,
+        ...(options.requireDraco !== undefined ? { requireDraco: options.requireDraco } : {}),
+        ...(options.bridgeDisconnectedAxles !== undefined
+          ? { bridgeDisconnectedAxles: options.bridgeDisconnectedAxles }
+          : {}),
+        ...(options.signal ? { signal: options.signal } : {}),
+        ...(options._dracoEncoderOverride !== undefined
+          ? { _dracoEncoderOverride: options._dracoEncoderOverride }
+          : {}),
+      });
+      if (cylindrical.separated) {
+        const cylReport = await inspectGlbBufferAsync(
+          cylindrical.bytes,
+          options.signal ? { signal: options.signal } : {},
+        );
+        const cylParsed = readGlbDocument(cylindrical.bytes);
+        const detected = findGlbWheelNodes(cylParsed.doc, cylParsed.binary, cylReport, true);
+        const expectedIndices = new Set(cylindrical.wheelNodeIndices);
+        const intakeDetectedAllFour =
+          detected.length === 4 &&
+          cylindrical.wheelNodeIndices.length === 4 &&
+          detected.every((entry) => expectedIndices.has(entry.index));
+        if (intakeDetectedAllFour) {
+          return cylindrical;
+        }
+      }
+    }
+
     const status: VehicleWheelSeparationStatus =
       reason === "welded-single-component" || reason === "no-discrete-wheel-components"
         ? "fused-unseparable"
@@ -1773,6 +1816,7 @@ export async function separateVehicleWheelsZeroBlender(
   return {
     status: "separated",
     separated: true,
+    separationMethod: "connected-components",
     bytes: outBuf,
     wheelNodes: wheelNodeNames,
     wheelNodeIndices,
@@ -2370,6 +2414,8 @@ export interface SeparateFusedOpenWheelsOptions {
   maxCenterOffsetMeters?: number;
   /** Maximum allowed minY/maxY vertical drift across 8 rotation angles 0..315 deg (default: 0.01 m). */
   maxSpinDriftMeters?: number;
+  /** Synthesize stationary axle/hub bridges if separated wheels have floating air gaps (default: false). */
+  bridgeDisconnectedAxles?: boolean;
   signal?: AbortSignal;
   /** Internal test hook for Draco encoder injection. */
   _dracoEncoderOverride?: unknown | null;
@@ -2415,7 +2461,7 @@ function detectFourOpenWheelCylinders(
   const out: Partial<Record<"FL" | "FR" | "RL" | "RR", DetectedOpenWheelCylinder>> = {};
   const maxTireY = vehicleBox.min[1] + H * 0.78;
   const minQuadZ = L * 0.08;
-  const windowX = Math.max(0.045, W * 0.03);
+  const windowX = Math.min(W * 0.08, Math.max(0.015, W * 0.03));
   const sliceStep = windowX * 0.5;
 
   for (const { slot, xSign, zSign, front } of slotSpecs) {
@@ -2482,7 +2528,7 @@ function detectFourOpenWheelCylinders(
     for (let s = 0; s < Math.min(slices.length, 6); s++) {
       const sl = slices[s]!;
       const aspect = Math.min(sl.sy, sl.sz) / Math.max(sl.sy, sl.sz, 1e-5);
-      if (sl.sy >= H * 0.22 && aspect >= 0.80 && sl.sy > refDiam) {
+      if (sl.sy >= H * 0.16 && sl.sy <= H * 0.78 && aspect >= 0.80 && sl.sy > refDiam) {
         refDiam = sl.sy;
         refCy = sl.cy;
         refCz = sl.cz;
@@ -2505,9 +2551,11 @@ function detectFourOpenWheelCylinders(
       if (sl.sy > refDiam) refDiam = sl.sy;
     }
 
-    // Gather all points in the clean outer tire band (radially gated around the outer tread center)
-    // and run exact outer-tire circle fit!
+    // Anti-cookie-cutter gate 1: verify unclipped local-square points in the clean outer slice are
+    // genuinely circular BEFORE applying any radial gate (rejects flat walls, cubes, and closed fenders).
+    const unclippedOuterPts: number[] = [];
     const outerBandPts: number[] = [];
+    const squareHalfSpan = refDiam * 0.72;
     const bandRadiusLimit = refDiam * 0.62;
     for (let i = 0; i < totalPts; i++) {
       const lx = (allPts[i * 3]! - vcx) * xSign;
@@ -2516,13 +2564,56 @@ function detectFourOpenWheelCylinders(
       const z = allPts[i * 3 + 2]!;
       const lz = (z - vcz) * zSign;
       if (y > maxTireY || lz < minQuadZ) continue;
-      if (Math.hypot(y - refCy, z - refCz) > bandRadiusLimit) continue;
-      outerBandPts.push(allPts[i * 3]!, y, z);
+      const dy = y - refCy;
+      const dz = z - refCz;
+      if (Math.abs(dy) <= squareHalfSpan && Math.abs(dz) <= squareHalfSpan) {
+        unclippedOuterPts.push(allPts[i * 3]!, y, z);
+      }
+      if (Math.hypot(dy, dz) <= bandRadiusLimit) {
+        outerBandPts.push(allPts[i * 3]!, y, z);
+      }
+    }
+
+    const unclippedCirc = evaluateCircularity(
+      unclippedOuterPts,
+      [vcx + xSign * 0.5 * (cleanInnerX + maxAbsX), refCy, refCz],
+      [Math.max(1e-4, maxAbsX - cleanInnerX), refDiam, refDiam],
+    );
+    if (!unclippedCirc.valid || unclippedCirc.minMaxRatio < 0.80 || unclippedCirc.cv > 0.10) {
+      return { cylinders: null, reason: `non-circular-unclipped-outer-tire-${slot}` };
     }
 
     const fit = fitOuterTireCircleYZ(outerBandPts, { initialCenter: [refCy, refCz] });
-    if (!fit.valid || fit.circularityRatio < 0.85) {
+    if (
+      !fit.valid ||
+      fit.populatedSectors < 18 ||
+      fit.circularityRatio < 0.88 ||
+      fit.maxRadialError / Math.max(fit.radius, 1e-5) > 0.06
+    ) {
       return { cylinders: null, reason: `outer-circle-fit-failed-${slot}` };
+    }
+
+    // Anti-cookie-cutter gate 2: outer tire tread band must be surrounded by open air in the
+    // immediate radial annulus (1.08R..1.38R), not embedded in a continuous wall or closed fender.
+    const annulusSectors = new Uint8Array(12);
+    const annInner = fit.radius * 1.08;
+    const annOuter = fit.radius * 1.38;
+    for (let i = 0; i < totalPts; i++) {
+      const lx = (allPts[i * 3]! - vcx) * xSign;
+      if (lx < cleanInnerX) continue;
+      const dy = allPts[i * 3 + 1]! - fit.cy;
+      const dz = allPts[i * 3 + 2]! - fit.cz;
+      const r = Math.hypot(dy, dz);
+      if (r <= annInner || r >= annOuter) continue;
+      let angle = Math.atan2(dy, dz);
+      if (angle < 0) angle += Math.PI * 2;
+      const sec = Math.min(11, Math.floor((angle / (Math.PI * 2)) * 12));
+      annulusSectors[sec] = 1;
+    }
+    let intrudingOuterSectors = 0;
+    for (let s = 0; s < 12; s++) intrudingOuterSectors += annulusSectors[s]!;
+    if (intrudingOuterSectors >= 3) {
+      return { cylinders: null, reason: `outer-wheel-annulus-obstructed-${slot}` };
     }
 
     // 3. Scan inward strictly INSIDE the fitted cylinder using overlapping windows to locate the
@@ -2532,7 +2623,7 @@ function detectFourOpenWheelCylinders(
     if (typeof explicitInner === "number" && Number.isFinite(explicitInner) && explicitInner > 0) {
       innerAbsX = explicitInner;
     } else {
-      const fineWindow = Math.max(0.042, fit.radius * 0.14);
+      const fineWindow = Math.max(0.015, fit.radius * 0.14);
       const fineStep = fineWindow * 0.45;
       const probeSlices: Array<{ xLo: number; xHi: number; nIn: number; maxR: number }> = [];
       for (let xHi = maxAbsX + 1e-4; xHi - fineWindow > W * 0.20; xHi -= fineStep) {
@@ -2568,6 +2659,18 @@ function detectFourOpenWheelCylinders(
       }
     }
 
+    const tireDiam = 2 * fit.radius;
+    const tireWidth = maxAbsX - innerAbsX;
+    if (
+      tireDiam < H * 0.14 ||
+      tireDiam > H * 0.78 ||
+      tireDiam > L * 0.42 ||
+      tireWidth < Math.max(W * 0.04, fit.radius * 0.18) ||
+      tireWidth > Math.min(W * 0.38, tireDiam * 1.15)
+    ) {
+      return { cylinders: null, reason: `wheel-dimensions-out-of-range-${slot}` };
+    }
+
     out[slot] = {
       slot,
       xSign,
@@ -2579,7 +2682,66 @@ function detectFourOpenWheelCylinders(
     };
   }
 
-  return { cylinders: out as Record<"FL" | "FR" | "RL" | "RR", DetectedOpenWheelCylinder> };
+  // 4. Strict 4-wheel layout symmetry, track width, wheelbase, radius & ground alignment checks.
+  const FL = out.FL!;
+  const FR = out.FR!;
+  const RL = out.RL!;
+  const RR = out.RR!;
+  if (FL.cz >= vcz || FR.cz >= vcz || RL.cz <= vcz || RR.cz <= vcz) {
+    return { cylinders: null, reason: "wheel-quadrant-mismatch" };
+  }
+  if (Math.abs(FL.cz - FR.cz) > L * 0.08) {
+    return { cylinders: null, reason: "front-axle-z-asymmetry" };
+  }
+  if (Math.abs(RL.cz - RR.cz) > L * 0.08) {
+    return { cylinders: null, reason: "rear-axle-z-asymmetry" };
+  }
+  const flCx = vcx - 0.5 * (FL.innerAbsX + FL.outerAbsX);
+  const frCx = vcx + 0.5 * (FR.innerAbsX + FR.outerAbsX);
+  const rlCx = vcx - 0.5 * (RL.innerAbsX + RL.outerAbsX);
+  const rrCx = vcx + 0.5 * (RR.innerAbsX + RR.outerAbsX);
+  if (
+    Math.abs(Math.abs(flCx - vcx) - Math.abs(frCx - vcx)) > W * 0.10 ||
+    Math.abs(Math.abs(rlCx - vcx) - Math.abs(rrCx - vcx)) > W * 0.10 ||
+    Math.abs(FL.outerAbsX - FR.outerAbsX) > W * 0.08 ||
+    Math.abs(RL.outerAbsX - RR.outerAbsX) > W * 0.08
+  ) {
+    return { cylinders: null, reason: "lateral-track-asymmetry" };
+  }
+  const frontTrack = frCx - flCx;
+  const rearTrack = rrCx - rlCx;
+  if (frontTrack < W * 0.42 || rearTrack < W * 0.42) {
+    return { cylinders: null, reason: "track-width-too-narrow" };
+  }
+  const wheelbase = 0.5 * (RL.cz + RR.cz) - 0.5 * (FL.cz + FR.cz);
+  if (wheelbase < L * 0.35 || wheelbase > L * 0.85) {
+    return { cylinders: null, reason: "wheelbase-out-of-range" };
+  }
+  if (
+    RL.cz - FL.cz <= (FL.radius + RL.radius) * 1.08 ||
+    RR.cz - FR.cz <= (FR.radius + RR.radius) * 1.08
+  ) {
+    return { cylinders: null, reason: "overlapping-wheel-cylinders" };
+  }
+  if (
+    Math.abs(FL.radius - FR.radius) / Math.max(FL.radius, FR.radius) > 0.12 ||
+    Math.abs(RL.radius - RR.radius) / Math.max(RL.radius, RR.radius) > 0.12
+  ) {
+    return { cylinders: null, reason: "axle-radius-mismatch" };
+  }
+  const frontR = 0.5 * (FL.radius + FR.radius);
+  const rearR = 0.5 * (RL.radius + RR.radius);
+  if (frontR / rearR < 0.65 || frontR / rearR > 1.45) {
+    return { cylinders: null, reason: "front-rear-radius-ratio-out-of-range" };
+  }
+  const minYs = [FL.cy - FL.radius, FR.cy - FR.radius, RL.cy - RL.radius, RR.cy - RR.radius];
+  const maxMinY = Math.max(...minYs);
+  const minMinY = Math.min(...minYs);
+  if (maxMinY > vehicleBox.min[1] + H * 0.15 || maxMinY - minMinY > Math.max(H * 0.08, 0.05)) {
+    return { cylinders: null, reason: "wheel-ground-alignment-mismatch" };
+  }
+
+  return { cylinders: { FL, FR, RL, RR } };
 }
 
 /**
@@ -2608,6 +2770,31 @@ export async function separateFusedOpenWheelsCylindrical(
   validateOptimizationGeometry(doc);
 
   const inputTriangles = countDocumentTriangles(doc);
+  const hasDeformation =
+    doc.getRoot().listSkins().length > 0 ||
+    doc.getRoot().listAnimations().length > 0 ||
+    doc.getRoot().listMeshes().some((m) =>
+      m.listPrimitives().some((p) =>
+        p.listTargets().length > 0 || p.listSemantics().some((s) => /^(?:JOINTS|WEIGHTS)_\d+$/.test(s)),
+      ),
+    );
+  if (hasDeformation) {
+    return {
+      status: "skipped-deforming",
+      separated: false,
+      bytes: inputBuf,
+      wheelNodes: [],
+      wheelNodeIndices: [],
+      wheelFit: estimateVehicleWheelFitFromDoc(doc, inputSha256, "deforming-or-animated-vehicle"),
+      inputTriangles,
+      outputTriangles: inputTriangles,
+      texturesPreserved: true,
+      maxSurfaceDeviation: 0,
+      dracoCoverage: inputDracoCoverage,
+      reason: "deforming-or-animated-vehicle",
+    };
+  }
+
   const scene = doc.getRoot().getDefaultScene() ?? doc.getRoot().listScenes()[0];
   if (!scene || doc.getRoot().listScenes().length > 1) {
     const reason = scene ? "multiple-scenes" : "empty-scene";
@@ -2629,6 +2816,22 @@ export async function separateFusedOpenWheelsCylindrical(
 
   const { refs, vehicleBox } = collectScenePrimitives(scene);
   const [W, H, L] = boxSize(vehicleBox);
+  if (!Number.isFinite(W) || Math.min(W, H, L) <= 1e-4) {
+    return {
+      status: "rejected-geometry",
+      separated: false,
+      bytes: inputBuf,
+      wheelNodes: [],
+      wheelNodeIndices: [],
+      wheelFit: estimateVehicleWheelFitFromDoc(doc, inputSha256, "degenerate-bounds"),
+      inputTriangles,
+      outputTriangles: inputTriangles,
+      texturesPreserved: true,
+      maxSurfaceDeviation: 0,
+      dracoCoverage: inputDracoCoverage,
+      reason: "degenerate-bounds",
+    };
+  }
   const [vcx] = boxCenter(vehicleBox);
   const { cylinders, reason: detectReason } = detectFourOpenWheelCylinders(
     refs,
@@ -2673,6 +2876,10 @@ export async function separateFusedOpenWheelsCylindrical(
     RL: emptyBox(),
     RR: emptyBox(),
   };
+  const perSlotTriCount: Record<"FL" | "FR" | "RL" | "RR", number> = { FL: 0, FR: 0, RL: 0, RR: 0 };
+  const radialStraddleCount: Record<"FL" | "FR" | "RL" | "RR", number> = { FL: 0, FR: 0, RL: 0, RR: 0 };
+  let bodyTriCount = 0;
+  const chassisBox = emptyBox();
 
   for (const ref of refs) {
     const wp = ref.worldPositions;
@@ -2694,15 +2901,21 @@ export async function separateFusedOpenWheelsCylindrical(
         const lm = (mx - vcx) * cyl.xSign;
         if (lm < cyl.innerAbsX) continue;
         const rMaxCentroid = cyl.radius * (1 + radialMarginRatio);
-        if (Math.hypot(my - cyl.cy, mz - cyl.cz) > rMaxCentroid) continue;
         const rMaxVert = cyl.radius * (1 + radialMarginRatio + 0.025);
+        const r0 = Math.hypot(y0 - cyl.cy, z0 - cyl.cz);
+        const r1 = Math.hypot(y1 - cyl.cy, z1 - cyl.cz);
+        const r2 = Math.hypot(y2 - cyl.cy, z2 - cyl.cz);
+        const minR = Math.min(r0, r1, r2);
+        const maxR = Math.max(r0, r1, r2);
         if (
-          Math.hypot(y0 - cyl.cy, z0 - cyl.cz) > rMaxVert ||
-          Math.hypot(y1 - cyl.cy, z1 - cyl.cz) > rMaxVert ||
-          Math.hypot(y2 - cyl.cy, z2 - cyl.cz) > rMaxVert
+          lm > cyl.innerAbsX + 0.15 * (cyl.outerAbsX - cyl.innerAbsX) &&
+          minR <= rMaxCentroid &&
+          maxR > rMaxVert
         ) {
-          continue;
+          radialStraddleCount[slot] += 1;
         }
+        if (Math.hypot(my - cyl.cy, mz - cyl.cz) > rMaxCentroid) continue;
+        if (maxR > rMaxVert) continue;
         matchedSlot = slot;
         break;
       }
@@ -2714,6 +2927,7 @@ export async function separateFusedOpenWheelsCylindrical(
           perSlotRefTris[matchedSlot].set(ref.refId, arr);
         }
         arr.push(t);
+        perSlotTriCount[matchedSlot] += 1;
         const box = perSlotBox[matchedSlot];
         expandBox(box, x0, y0, z0);
         expandBox(box, x1, y1, z1);
@@ -2726,8 +2940,37 @@ export async function separateFusedOpenWheelsCylindrical(
           perRefBodyTris.set(ref.refId, arr);
         }
         arr.push(t);
+        bodyTriCount += 1;
+        expandBox(chassisBox, x0, y0, z0);
+        expandBox(chassisBox, x1, y1, z1);
+        expandBox(chassisBox, x2, y2, z2);
       }
     }
+  }
+
+  // Remaining chassis must be non-empty, non-degenerate, and span across the vehicle centerline.
+  const [chW, chH, chL] = boxSize(chassisBox);
+  if (
+    bodyTriCount < 12 ||
+    !Number.isFinite(chassisBox.min[0]) ||
+    chassisBox.min[0] >= vcx ||
+    chassisBox.max[0] <= vcx ||
+    Math.min(chW, chH, chL) <= 1e-3
+  ) {
+    return {
+      status: "rejected-geometry",
+      separated: false,
+      bytes: inputBuf,
+      wheelNodes: [],
+      wheelNodeIndices: [],
+      wheelFit: estimateVehicleWheelFitFromDoc(doc, inputSha256, "empty-or-degenerate-chassis"),
+      inputTriangles,
+      outputTriangles: inputTriangles,
+      texturesPreserved: true,
+      maxSurfaceDeviation: 0,
+      dracoCoverage: inputDracoCoverage,
+      reason: "empty-or-degenerate-chassis",
+    };
   }
 
   // Compute exact wheel pivots (lateral X center + fitted outer-tire circle YZ center) and verify invariants!
@@ -2749,7 +2992,12 @@ export async function separateFusedOpenWheelsCylindrical(
   for (const slot of slots) {
     const pts = perSlotPts[slot];
     const box = perSlotBox[slot];
-    if (pts.length < 36 || !Number.isFinite(box.min[0])) {
+    const cyl = cylinders[slot];
+    if (
+      pts.length < 36 ||
+      !Number.isFinite(box.min[0]) ||
+      box.max[0] - box.min[0] < Math.max(W * 0.04, cyl.radius * 0.18)
+    ) {
       return {
         status: "rejected-geometry",
         separated: false,
@@ -2765,17 +3013,53 @@ export async function separateFusedOpenWheelsCylindrical(
         reason: `empty-wheel-bucket-${slot}`,
       };
     }
+    if (radialStraddleCount[slot] > Math.max(4, Math.floor(perSlotTriCount[slot] * 0.05))) {
+      return {
+        status: "rejected-geometry",
+        separated: false,
+        bytes: inputBuf,
+        wheelNodes: [],
+        wheelNodeIndices: [],
+        wheelFit: estimateVehicleWheelFitFromDoc(doc, inputSha256, `radial-boundary-cut-violation-${slot}`),
+        inputTriangles,
+        outputTriangles: inputTriangles,
+        texturesPreserved: true,
+        maxSurfaceDeviation: 0,
+        dracoCoverage: inputDracoCoverage,
+        reason: `radial-boundary-cut-violation-${slot}`,
+      };
+    }
     const finalFit = fitOuterTireCircleYZ(pts, {
-      initialCenter: [cylinders[slot].cy, cylinders[slot].cz],
+      initialCenter: [cyl.cy, cyl.cz],
     });
+    if (
+      !finalFit.valid ||
+      finalFit.populatedSectors < 18 ||
+      finalFit.maxRadialError / Math.max(finalFit.radius, 1e-5) >= maxAspectDelta
+    ) {
+      return {
+        status: "rejected-geometry",
+        separated: false,
+        bytes: inputBuf,
+        wheelNodes: [],
+        wheelNodeIndices: [],
+        wheelFit: estimateVehicleWheelFitFromDoc(doc, inputSha256, `wheel-circle-fit-failed-${slot}`),
+        inputTriangles,
+        outputTriangles: inputTriangles,
+        texturesPreserved: true,
+        maxSurfaceDeviation: 0,
+        dracoCoverage: inputDracoCoverage,
+        reason: `wheel-circle-fit-failed-${slot}`,
+      };
+    }
     const pivot: Vec3 = [
       (box.min[0] + box.max[0]) * 0.5,
-      finalFit.valid ? finalFit.cy : cylinders[slot].cy,
-      finalFit.valid ? finalFit.cz : cylinders[slot].cz,
+      finalFit.cy,
+      finalFit.cz,
     ];
     let evalPts = pts;
     const rawAspectDelta = finalFit.spanY > 1e-6 ? Math.abs(finalFit.spanY - finalFit.spanZ) / finalFit.spanY : 1;
-    if (options.circularizeTireAspect && finalFit.valid && rawAspectDelta > 0.004 && rawAspectDelta <= 0.06) {
+    if (options.circularizeTireAspect && rawAspectDelta > 0.004 && rawAspectDelta <= 0.06) {
       const sy = Math.sqrt(finalFit.spanZ / finalFit.spanY);
       const sz = Math.sqrt(finalFit.spanY / finalFit.spanZ);
       wheelAspectScales[slot] = [sy, sz];
@@ -2793,14 +3077,16 @@ export async function separateFusedOpenWheelsCylindrical(
         pivot[2] = postFit.cz;
       }
     }
+    const bucketCirc = evaluateCircularity(evalPts, pivot, boxSize(box));
     const metrics = measureWheelSpinEccentricity(evalPts, pivot);
     wheelMetrics[slot] = metrics;
     if (
-      metrics.aspectDelta > maxAspectDelta ||
-      metrics.centerOffsetY > maxCenterOffset ||
-      metrics.centerOffsetZ > maxCenterOffset ||
-      metrics.minYDrift > maxSpinDrift ||
-      metrics.maxYDrift > maxSpinDrift
+      !bucketCirc.valid ||
+      metrics.aspectDelta >= maxAspectDelta ||
+      metrics.centerOffsetY >= maxCenterOffset ||
+      metrics.centerOffsetZ >= maxCenterOffset ||
+      metrics.minYDrift >= maxSpinDrift ||
+      metrics.maxYDrift >= maxSpinDrift
     ) {
       return {
         status: "rejected-geometry",
@@ -2941,6 +3227,22 @@ export async function separateFusedOpenWheelsCylindrical(
     createdWheelNodes.push({ slot, name, node: wheelNode, box: shiftedBox });
   }
 
+  let bridgedWheelSlots: readonly ("FL" | "FR" | "RL" | "RR")[] = [];
+  let addedBridgeTriangles = 0;
+  if (options.bridgeDisconnectedAxles) {
+    const wheelSpecs: WheelAxleSpec[] = createdWheelNodes.map(({ slot, box }) => ({
+      slot,
+      center: wheelPivots[slot],
+      radius: cylinders[slot].radius,
+      width: box.max[0] - box.min[0],
+    }));
+    const bridgeResult = attachStationaryAxleBridgesToDocument(doc, { wheels: wheelSpecs });
+    if (bridgeResult.attached) {
+      bridgedWheelSlots = bridgeResult.bridgedSlots;
+      addedBridgeTriangles = bridgeResult.addedTriangles;
+    }
+  }
+
   for (const name of [...MESHOPT_EXTENSIONS, DRACO_EXTENSION]) doc.disposeExtension(name);
   await doc.transform(
     prune({
@@ -2995,11 +3297,12 @@ export async function separateFusedOpenWheelsCylindrical(
     ? Math.max(0.05, Math.max(W, H, L) * 0.03)
     : Math.max(0.004, Math.max(W, H, L) * 0.005);
 
+  const expectedTriangles = inputTriangles + addedBridgeTriangles;
   const fidelityOk =
     outReport.valid &&
     outReport.selfContained &&
     outReport.geometryVerified === true &&
-    outReport.triangleCount === inputTriangles &&
+    outReport.triangleCount === expectedTriangles &&
     texturesMatch &&
     maxSurfaceDeviation <= maxAllowedDeviation &&
     (!(options.requireDraco || (wantDraco && inputDracoCoverage.fullCoverage)) || outDraco.fullCoverage);
@@ -3007,7 +3310,7 @@ export async function separateFusedOpenWheelsCylindrical(
   if (!fidelityOk) {
     const failReason = !texturesMatch
       ? "texture-hash-mismatch"
-      : outReport.triangleCount !== inputTriangles
+      : outReport.triangleCount !== expectedTriangles
         ? "triangle-count-mismatch"
         : maxSurfaceDeviation > maxAllowedDeviation
           ? "surface-deviation-exceeded"
@@ -3029,6 +3332,11 @@ export async function separateFusedOpenWheelsCylindrical(
     };
   }
 
+  const jsonLen = outBuf.readUInt32LE(12);
+  const outJson = JSON.parse(outBuf.subarray(20, 20 + jsonLen).toString("utf8")) as {
+    nodes?: Array<{ name?: string }>;
+  };
+  const outNodes = outJson.nodes ?? [];
   const finalNodes = doc.getRoot().listNodes();
   const wheelNodeIndices: number[] = [];
   const fitNodes: Array<{
@@ -3040,6 +3348,23 @@ export async function separateFusedOpenWheelsCylindrical(
   }> = [];
   for (const { name, node, box } of createdWheelNodes) {
     const idx = finalNodes.indexOf(node);
+    if (idx < 0 || outNodes[idx]?.name !== name) {
+      return {
+        status: "rejected-geometry",
+        separated: false,
+        bytes: inputBuf,
+        wheelNodes: [],
+        wheelNodeIndices: [],
+        wheelFit: estimateVehicleWheelFitFromDoc(doc, inputSha256, "missing-separated-wheel-node"),
+        inputTriangles,
+        outputTriangles: inputTriangles,
+        texturesPreserved: true,
+        maxSurfaceDeviation: round4(maxSurfaceDeviation),
+        dracoCoverage: inputDracoCoverage,
+        wheelMetrics,
+        reason: "missing-separated-wheel-node",
+      };
+    }
     wheelNodeIndices.push(idx);
     fitNodes.push({ name, nodeIndex: idx, min: box.min, max: box.max, confidence: 0.99 });
   }
@@ -3055,6 +3380,7 @@ export async function separateFusedOpenWheelsCylindrical(
   return {
     status: "separated",
     separated: true,
+    separationMethod: "cylindrical-open-wheels",
     bytes: outBuf,
     wheelNodes: wheelNodeNames,
     wheelNodeIndices,
@@ -3065,5 +3391,6 @@ export async function separateFusedOpenWheelsCylindrical(
     texturesPreserved: texturesMatch,
     maxSurfaceDeviation: round4(maxSurfaceDeviation),
     dracoCoverage: outDraco,
+    ...(addedBridgeTriangles > 0 ? { bridgedWheelSlots, addedBridgeTriangles } : {}),
   };
 }
