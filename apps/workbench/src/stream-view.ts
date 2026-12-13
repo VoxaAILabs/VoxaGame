@@ -21,7 +21,15 @@ import {
   resolveTimelineToneClass,
   type CraftVerifyStatus,
 } from "./creator-craft/index.js";
-import { auditedActionEvidenceFrames, buildPlaytestPolishPrompt, evidenceFrameLabel, selectPlayableEvidenceFrames, summarizeRevisionEvidence } from "./evidence.js";
+import {
+  auditedActionEvidenceFrames,
+  buildPlaytestPolishPrompt,
+  evidenceFrameLabel,
+  selectPlayableEvidenceFrames,
+  summarizeRevisionEvidence,
+  type SummarizeRevisionEvidenceOptions,
+  type VisualCriticDefectItem,
+} from "./evidence.js";
 import { projectSafeStreamingText, renderSafeMarkdown, sanitizeLocalPathsForDisplay } from "./markdown.js";
 import type { SettingsModalTab } from "./settings-modal.js";
 import type { StreamNote, TurnTimelineStep } from "./state.js";
@@ -124,6 +132,8 @@ export interface VerifyPillState {
   label: string;
   status: VerifyPillStatus;
   defectSummary?: string[];
+  visualCriticScore?: number;
+  visualCriticDefects?: VisualCriticDefectItem[];
 }
 
 export function resolveVerifyPillState(
@@ -132,11 +142,12 @@ export function resolveVerifyPillState(
     "artifactSourceRev" | "evidenceId" | "verificationTrack" | "needsFullShipCheck"
   >,
   evidence: RevisionEvidenceResponse | undefined,
+  options?: SummarizeRevisionEvidenceOptions,
 ): VerifyPillState {
   const reusedSuffix = rev.artifactSourceRev ? tr("（沿用）", " (Reused)") : "";
   const ev = evidence?.evidence;
   if (ev) {
-    const proof = summarizeRevisionEvidence(ev);
+    const proof = summarizeRevisionEvidence(ev, options);
     const hasMandatoryFailure = Array.isArray(ev.assertions) && ev.assertions.some((a) => a.mandatory && !a.passed);
     const hasRuntimeError = (ev.pageErrors?.length ?? 0) > 0 || (ev.consoleErrors?.length ?? 0) > 0;
     const playabilityStatus = resolvePlayabilityStatus(ev);
@@ -155,18 +166,24 @@ export function resolveVerifyPillState(
     const visualGateMode = resolveVisualGateMode(ev);
     const visualDeliveryStatus = resolveVisualDeliveryStatus(ev);
     if (visualGateMode === "visual-review-v2") {
+      const hasMatchedCritic =
+        Boolean(ev.visualCriticVerdict) &&
+        ev.visualCriticVerdict!.artifactDigestHex === ev.artifactDigestHex;
       if (visualDeliveryStatus === "visual_passed") {
         return {
-          label: `${tr("可玩与画质均已通过", "Playable & Visual Verified")}${reusedSuffix}`,
+          label: `${hasMatchedCritic ? proof.label : tr("可玩与画质均已通过", "Playable & Visual Verified")}${reusedSuffix}`,
           status: "passed",
+          ...(proof.visualCriticScore !== undefined ? { visualCriticScore: proof.visualCriticScore } : {}),
         };
       }
       if (visualDeliveryStatus === "visual_needs_refinement") {
         const defects = proof.visualDefectSummary ?? proof.qualityGaps;
         return {
-          label: `${tr("可玩通过 · 画质待精修", "Playable · Visual refinement needed")}${reusedSuffix}`,
+          label: `${hasMatchedCritic ? proof.label : tr("可玩通过 · 画质待精修", "Playable · Visual refinement needed")}${reusedSuffix}`,
           status: "needs_refinement",
           ...(defects.length ? { defectSummary: defects } : {}),
+          ...(proof.visualCriticDefects?.length ? { visualCriticDefects: proof.visualCriticDefects } : {}),
+          ...(proof.visualCriticScore !== undefined ? { visualCriticScore: proof.visualCriticScore } : {}),
         };
       }
       return {
@@ -1524,7 +1541,36 @@ export function createStreamView(context: StreamViewContext) {
       );
       drawer.appendChild(manifestMeta);
     }
-    if (proof.visualDefectSummary?.length) {
+    if (proof.visualCriticDefects?.length) {
+      const disclosure = document.createElement("details");
+      disclosure.className = "proof-critic-disclosure";
+      const summary = document.createElement("summary");
+      summary.className = "proof-critic-disclosure-summary";
+      const count = proof.visualCriticDefects.length;
+      summary.textContent = tr(
+        `查看 ${count} 项局部缺陷`,
+        count === 1 ? "Inspect 1 localized defect" : `Inspect ${count} localized defects`,
+      );
+      disclosure.appendChild(summary);
+      const defectList = document.createElement("ul");
+      defectList.className = "proof-visual-defects";
+      for (const defect of proof.visualCriticDefects) {
+        const li = document.createElement("li");
+        const region = document.createElement("span");
+        region.className = "proof-critic-defect-region";
+        region.textContent = sanitizeLocalPathsForDisplay(defect.regionHint);
+        const sep = document.createElement("span");
+        sep.className = "proof-critic-defect-sep";
+        sep.textContent = tr("：", ": ");
+        const problem = document.createElement("span");
+        problem.className = "proof-critic-defect-problem";
+        problem.textContent = sanitizeLocalPathsForDisplay(defect.observedProblem);
+        li.append(region, sep, problem);
+        defectList.appendChild(li);
+      }
+      disclosure.appendChild(defectList);
+      drawer.appendChild(disclosure);
+    } else if (proof.visualDefectSummary?.length) {
       const defectList = document.createElement("ul");
       defectList.className = "proof-visual-defects";
       for (const defect of proof.visualDefectSummary) {

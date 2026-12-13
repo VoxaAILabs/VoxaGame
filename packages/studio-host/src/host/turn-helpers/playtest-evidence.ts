@@ -3,18 +3,22 @@ import os from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import {
+  GpuCapabilityProbeSchema,
   PlaytestEvidenceSchema,
   UI_CRAFT_REPORT_VERSION,
   ViewportIdSchema,
+  VisualCriticVerdictSchema,
   canonicalJson,
   collectUiCraftFindings,
   evaluatePromotionGate,
+  evaluateVisualCriticGate,
   hasCompleteFightingUiCraftFrames,
   isValidSha256Hex,
   isVisuallyDeliverable,
   resolveCanonicalUiCraftReport,
   resolveVisualGateMode,
   type BriefFidelityPolicy,
+  type GpuCapabilityProbe,
   type PlaytestEvidence,
   type PlaytestProfile,
   type ProjectMeta,
@@ -24,6 +28,7 @@ import {
   type UiCraftReport,
   type UiCraftViewportReport,
   type ViewportId,
+  type VisualCriticVerdict,
   type VisualReviewEvidenceManifest,
   type WorldThemeId,
 } from "@pressmake/protocol";
@@ -56,6 +61,7 @@ import {
   runHostSharedVerificationIfDeclared,
   type HostSharedVerificationResult,
 } from "../../verification/host-verification-bridge.js";
+import { computeVisualReviewEvidenceManifestHash } from "../../verification/visual-critic.js";
 import {
   buildCandidateInspectionOp,
   extractCandidatePlaytestUiLayoutHints,
@@ -601,6 +607,41 @@ export async function relocateVerifiedPlaytestEvidence(
       );
     }
 
+    let nextVisualCriticVerdict: VisualCriticVerdict | undefined;
+    if (ev.visualCriticVerdict !== undefined) {
+      const verdictParsed = VisualCriticVerdictSchema.safeParse(ev.visualCriticVerdict);
+      if (!verdictParsed.success) return null;
+      const verdict = verdictParsed.data;
+      if (
+        verdict.artifactDigestHex !== ev.artifactDigestHex ||
+        verdict.artifactDigestHex !== cached.artifactDigestHex
+      ) {
+        return null;
+      }
+      const sourceManifest = ev.visualReviewEvidence ?? ev.visualAssessment?.visualReviewEvidence;
+      if (sourceManifest) {
+        const expectedContentHash = computeVisualReviewEvidenceManifestHash(sourceManifest);
+        const expectedRawHash = sha256Hex(canonicalJson(sourceManifest));
+        if (
+          verdict.evidenceManifestHash !== expectedContentHash &&
+          verdict.evidenceManifestHash !== expectedRawHash
+        ) {
+          return null;
+        }
+      }
+      if (verdict.decision === "visual_passed" && !evaluateVisualCriticGate(verdict).passed) {
+        return null;
+      }
+      nextVisualCriticVerdict = verdict;
+    }
+
+    let nextGpuCapabilityProbe: GpuCapabilityProbe | undefined;
+    if (ev.gpuCapabilityProbe !== undefined) {
+      const probeParsed = GpuCapabilityProbeSchema.safeParse(ev.gpuCapabilityProbe);
+      if (!probeParsed.success) return null;
+      nextGpuCapabilityProbe = probeParsed.data;
+    }
+
     const candidate = {
       ...ev,
       evidenceId: `ev-${randomUUID().slice(0, 12)}`,
@@ -612,6 +653,8 @@ export async function relocateVerifiedPlaytestEvidence(
       ...(nextUiLayoutAudit ? { uiLayoutAudit: nextUiLayoutAudit } : {}),
       ...(nextVisualAssessment ? { visualAssessment: nextVisualAssessment } : {}),
       ...(nextVisualReviewEvidence ? { visualReviewEvidence: nextVisualReviewEvidence } : {}),
+      ...(nextVisualCriticVerdict ? { visualCriticVerdict: nextVisualCriticVerdict } : {}),
+      ...(nextGpuCapabilityProbe ? { gpuCapabilityProbe: nextGpuCapabilityProbe } : {}),
       ...(relocatedUiCraft ? { uiCraft: relocatedUiCraft } : {}),
     };
     const parsed = PlaytestEvidenceSchema.parse(candidate);

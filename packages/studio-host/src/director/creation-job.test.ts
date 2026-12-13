@@ -6,32 +6,44 @@ import {
   BoundThreeLookSpecSchema,
   DesignConstraintsSchema,
   PLAYTEST_SUITE_VERSION,
+  VisualCriticVerdictSchema,
   deriveVisualDeliveryState,
   isCreationJobDeliverable,
   type CodingSession,
   type PlaytestEvidence,
   type SessionSnapshot,
+  type VisualCriticDefect,
+  type VisualCriticVerdict,
 } from "@pressmake/protocol";
 import { sha256Hex } from "@pressmake/protocol/node";
 import {
   LedgerConflictError,
   LocalLedger,
+  encodePngRgba,
   formatDesignConstraintsPromptBlock,
   type PlaytestExecutor,
 } from "@pressmake/core";
 import { StudioHost } from "../host.js";
+import {
+  registerVisualCriticForProject,
+  unregisterVisualCriticForProject,
+} from "../host/turn-helpers/agent-turn.js";
 import { initStudioProject, resolveBlank3dProjectPolicyBinding } from "../project-lifecycle.js";
 import { planFastFirstPlayable } from "./fast-first-playable-director.js";
 import {
   CreationJobManager,
   advanceCreationJobRefinementRound,
+  buildTargetedRefinementPlan,
   createCreationJobReceipt,
   describeCreationJobStatus,
   detectHardRequirementGaps,
   enterCreationJobVisualReview,
   loadCreationJobReceipt,
   markCreationJobPlayableDraft,
+  recordCreationJobVisualCriticVerdict,
   recordCreationJobVisualReviewOutcome,
+  selectTopVisualDefects,
+  shouldAdoptRefinedCandidate,
   stopCreationJobWithGaps,
 } from "./creation-job.js";
 
@@ -511,6 +523,574 @@ describe("Wave 1C Studio-Host — decoupled LookSpec, zero boilerplate tax & leg
       const afterStaleRaw = await readFile(receiptPath, "utf8");
       expect(afterStaleRaw).toBe(committedReceiptRaw);
     } finally {
+      await host.closeProject().catch(() => {});
+    }
+  });
+});
+
+function makeCriticVerdictFixture(overrides: Partial<VisualCriticVerdict> = {}): VisualCriticVerdict {
+  return VisualCriticVerdictSchema.parse({
+    reviewVersion: 1,
+    artifactDigestHex: "a".repeat(64),
+    evidenceManifestHash: "b".repeat(64),
+    reviewerModelId: "blind-critic-v1",
+    blindIsolationVerified: true,
+    dimensionScores: [
+      { dimension: "composition_spatial_depth", score: 78, rationale: "Midground depth reads okay." },
+      { dimension: "geometry_proportion", score: 72, rationale: "Roadside props slightly blocky." },
+      { dimension: "lighting_pbr_reflections", score: 62, rationale: "Wet puddles lack perspective reflection." },
+      { dimension: "atmosphere_color_cohesion", score: 80, rationale: "Palette cohesive." },
+      { dimension: "motion_camera_craft", score: 79, rationale: "Camera follows turns cleanly." },
+      { dimension: "gameplay_readability", score: 82, rationale: "Player vehicle stands out." },
+    ],
+    overallScore: 74,
+    minCriticalScore: 62,
+    defects: [],
+    unmetUserRequirements: [],
+    confidence: 0.9,
+    decision: "needs_targeted_refinement",
+    reviewedAtIso: "2026-12-14T00:10:00.000Z",
+    ...overrides,
+  });
+}
+
+describe("Wave 2D — Targeted Refinement Loop (<= 3 rounds), Top-2 Defect Selection & Regression Rollback", () => {
+  it("selects at most 2 highest-impact defects prioritized blocker > major > minor and builds focused TargetedRefinementPlan", () => {
+    const defects: VisualCriticDefect[] = [
+      {
+        defectId: "def-minor-1",
+        severity: "minor",
+        dimension: "gameplay_readability",
+        frameIds: ["Frame 2"],
+        regionHint: "Top-right speedometer",
+        observedProblem: "Speed digits slightly low contrast.",
+        targetSlotOrModule: "src/ui/hud.ts",
+        reproducibleCheck: "Inspect HUD frame at tick 30.",
+      },
+      {
+        defectId: "def-major-1",
+        severity: "major",
+        dimension: "geometry_proportion",
+        frameIds: ["Frame 1"],
+        regionHint: "Right highway barrier",
+        observedProblem: "Coarse 8-sided cylinder pillars flank turn 1.",
+        targetSlotOrModule: "src/world/track-props.ts",
+        reproducibleCheck: "Inspect clean frame entering turn 1.",
+      },
+      {
+        defectId: "def-blocker-1",
+        severity: "blocker",
+        dimension: "lighting_pbr_reflections",
+        frameIds: ["Frame 1", "Frame 3"],
+        regionHint: "Wet asphalt foreground",
+        observedProblem: "Chalky white fake puddles with no perspective reflections.",
+        targetSlotOrModule: "src/render/wet-road-material.ts",
+        reproducibleCheck: "Accelerate 2s and verify neon reflections track road perspective.",
+        fixBudgetHint: "Use planar reflection pass or real SSR buffer",
+      },
+      {
+        defectId: "def-major-2",
+        severity: "major",
+        dimension: "lighting_pbr_reflections",
+        frameIds: ["Frame 1"],
+        regionHint: "Distant tunnel lights",
+        observedProblem: "Emissive signs lack wet bounce on guardrails.",
+        targetSlotOrModule: "src/render/lighting.ts",
+        reproducibleCheck: "Inspect tunnel exit reflection highlights.",
+      },
+      {
+        defectId: "def-minor-2",
+        severity: "minor",
+        dimension: "motion_camera_craft",
+        frameIds: ["Frame 3"],
+        regionHint: "Exhaust trail",
+        observedProblem: "Boost trail slightly subtle.",
+        targetSlotOrModule: "src/vfx/trails.ts",
+        reproducibleCheck: "Trigger boost on main straight.",
+      },
+    ];
+
+    const verdict = makeCriticVerdictFixture({ defects });
+    const top2 = selectTopVisualDefects(verdict);
+    expect(top2).toHaveLength(2);
+    // Blocker first, then major on the lowest-scoring dimension (lighting_pbr_reflections = 62 < geometry = 72)
+    expect(top2.map((d) => d.defectId)).toEqual(["def-blocker-1", "def-major-2"]);
+
+    // Never returns more than 2 even if caller requests 10
+    expect(selectTopVisualDefects(verdict, 10)).toHaveLength(2);
+
+    const plan = buildTargetedRefinementPlan({ verdict, roundIndex: 1, maxRounds: 3 });
+    expect(plan.selectedDefectIds).toEqual(["def-blocker-1", "def-major-2"]);
+    expect(plan.fixPromptDirectives).toHaveLength(2);
+    expect(plan.fixPromptDirectives[0]).toContain("src/render/wet-road-material.ts");
+    expect(plan.fixPromptDirectives[1]).toContain("src/render/lighting.ts");
+  });
+
+  it("enforces max 3 refinement rounds AND stops automatically after 2 consecutive <3pt plateau rounds", () => {
+    let baseReceipt = createCreationJobReceipt({
+      projectId: "proj-loop-bounds",
+      originalPrompt: "Rainy neon drift game with authentic reflections.",
+      maxRefinementRounds: 3,
+    });
+    baseReceipt = markCreationJobPlayableDraft(baseReceipt, { activeDraftRevision: 1 });
+    baseReceipt = enterCreationJobVisualReview(baseReceipt, { activeDraftRevision: 1 });
+
+    // Case 1: Two consecutive rounds gain < 3 points -> stops at round 2 with no_improvement_plateau
+    const v0 = makeCriticVerdictFixture({ overallScore: 70 });
+    const v1 = makeCriticVerdictFixture({ overallScore: 72 }); // +2 (<3)
+    const v2 = makeCriticVerdictFixture({ overallScore: 73 }); // +1 (<3)
+
+    const r1 = recordCreationJobVisualCriticVerdict(baseReceipt, {
+      verdict: v1,
+      verdictHistory: [v0, v1],
+      refinementRoundsCompleted: 1,
+    });
+    expect(r1.stopReason).toBeUndefined();
+    expect(r1.receipt.stage).toBe("refining");
+    expect(r1.receipt.latestCriticVerdictHash).toMatch(/^[0-9a-f]{64}$/);
+    expect(r1.receipt.refinementRoundsCompleted).toBe(1);
+
+    const r2 = recordCreationJobVisualCriticVerdict(r1.receipt, {
+      verdict: v2,
+      verdictHistory: [v0, v1, v2],
+      refinementRoundsCompleted: 2,
+    });
+    expect(r2.stopReason).toBe("no_improvement_plateau");
+    expect(r2.receipt.stage).toBe("stopped_with_gaps");
+    expect(r2.receipt.targetedRefinementPlan?.stopReason).toBe("no_improvement_plateau");
+    expect(r2.receipt.activeDraftRevision).toBe(1);
+
+    // Case 2: Steady +4pt gains still cap strictly at maxRounds = 3 (max_rounds_reached)
+    const g0 = makeCriticVerdictFixture({ overallScore: 65 });
+    const g1 = makeCriticVerdictFixture({ overallScore: 69 }); // +4
+    const g2 = makeCriticVerdictFixture({ overallScore: 73 }); // +4
+    const g3 = makeCriticVerdictFixture({ overallScore: 77 }); // +4, still < 80 at round 3 -> stop!
+    const r3 = recordCreationJobVisualCriticVerdict(baseReceipt, {
+      verdict: g3,
+      verdictHistory: [g0, g1, g2, g3],
+      refinementRoundsCompleted: 3,
+    });
+    expect(r3.stopReason).toBe("max_rounds_reached");
+    expect(r3.receipt.stage).toBe("stopped_with_gaps");
+    expect(r3.receipt.refinementRoundsCompleted).toBe(3);
+  });
+
+  it("rejects regressed candidates on hard-gate failure, constraint increase, or A/B loss and adopts only verified net improvements", () => {
+    const baseline = makeCriticVerdictFixture({ overallScore: 74, minCriticalScore: 68 });
+    const better = makeCriticVerdictFixture({
+      overallScore: 81,
+      minCriticalScore: 76,
+      dimensionScores: [
+        { dimension: "composition_spatial_depth", score: 82, rationale: "Clear horizon depth." },
+        { dimension: "geometry_proportion", score: 80, rationale: "Clean roadside props." },
+        { dimension: "lighting_pbr_reflections", score: 76, rationale: "Real wet reflection." },
+        { dimension: "atmosphere_color_cohesion", score: 82, rationale: "Cohesive palette." },
+        { dimension: "motion_camera_craft", score: 81, rationale: "Smooth chase cam." },
+        { dimension: "gameplay_readability", score: 84, rationale: "Crisp readability." },
+      ],
+      decision: "visual_passed",
+    });
+
+    // Reject if gameplay hard gate regressed even with higher visual score
+    expect(
+      shouldAdoptRefinedCandidate({
+        baseline,
+        candidate: better,
+        hardGates: { gameplayHardGatePassed: false },
+      }).adopt,
+    ).toBe(false);
+
+    // Reject if performance hard gate regressed
+    expect(
+      shouldAdoptRefinedCandidate({
+        baseline,
+        candidate: better,
+        hardGates: { performanceHardGatePassed: false },
+      }).adopt,
+    ).toBe(false);
+
+    // Reject if user hard constraints regressed
+    expect(
+      shouldAdoptRefinedCandidate({
+        baseline,
+        candidate: makeCriticVerdictFixture({
+          overallScore: 82,
+          minCriticalScore: 75,
+          unmetUserRequirements: ["Missing rain weather transition"],
+        }),
+      }).adopt,
+    ).toBe(false);
+
+    // Reject if blind A/B preferred baseline A
+    expect(
+      shouldAdoptRefinedCandidate({
+        baseline,
+        candidate: better,
+        pairwise: {
+          candidateAId: "v1",
+          candidateBId: "r1",
+          presentedOrder: ["B", "A"],
+          winner: "A",
+          scoreDelta: -4,
+          rationale: "Baseline A had cleaner silhouettes.",
+        },
+      }).adopt,
+    ).toBe(false);
+
+    // Adopt when hard gates hold and both score & A/B decisively prefer B
+    const adopted = shouldAdoptRefinedCandidate({
+      baseline,
+      candidate: better,
+      pairwise: {
+        candidateAId: "v1",
+        candidateBId: "r1",
+        presentedOrder: ["A", "B"],
+        winner: "B",
+        scoreDelta: 7,
+        rationale: "Candidate B fixes wet reflections cleanly.",
+      },
+      hardGates: {
+        gameplayHardGatePassed: true,
+        performanceHardGatePassed: true,
+        hardConstraintsRegressed: false,
+      },
+    });
+    expect(adopted.adopt).toBe(true);
+    expect(adopted.scoreDelta).toBe(7);
+  });
+
+  it("wires blind visual critic & CAS-guarded refinement loop into StudioHost.submitAgentTurn with regression rollback and pass promotion", async () => {
+    const projectDir = await mkdtemp(path.join(os.tmpdir(), "pm-wave2d-agent-loop-"));
+    tempDirs.push(projectDir);
+    const png1 = encodePngRgba({ width: 2, height: 2, rgba: new Uint8Array(16).fill(120) });
+    const png2 = encodePngRgba({ width: 2, height: 2, rgba: new Uint8Array(16).fill(180) });
+    const png3 = encodePngRgba({ width: 2, height: 2, rgba: new Uint8Array(16).fill(220) });
+
+    const makePassPlaytest = (): PlaytestExecutor => ({
+      suiteVersion: PLAYTEST_SUITE_VERSION,
+      async run(params): Promise<PlaytestEvidence> {
+        const framesDir = path.join(params.evidenceOutputDir, "frames");
+        await mkdir(framesDir, { recursive: true });
+        const contactSheetPaths: string[] = [];
+        const framePathByVp = new Map<string, string>();
+        for (const vp of params.profile.viewports) {
+          const abs = path.join(framesDir, `01-${vp.id}-playing.png`);
+          await writeFile(abs, png1);
+          const rel = params.evidenceBaseDir
+            ? path.relative(params.evidenceBaseDir, abs).split(path.sep).join("/")
+            : abs;
+          contactSheetPaths.push(rel);
+          framePathByVp.set(vp.id, rel);
+        }
+        const cleanRel = framePathByVp.get("desktop") ?? contactSheetPaths[0]!;
+        const requiredIds = Array.from(
+          new Set([
+            ...params.profile.mandatoryAssertions,
+            ...(params.profile.experienceProbe ? ["representative_action_replayed"] : []),
+          ]),
+        );
+        return {
+          evidenceId: `ev-w2d-${Date.now()}-${Math.random().toString(16).slice(2, 6)}`,
+          artifactDigestHex: params.artifact.artifactDigestHex,
+          testSuiteVersion: PLAYTEST_SUITE_VERSION,
+          verificationLevel: "gameplay_verified",
+          verificationTrack: "full_gate",
+          needsFullShipCheck: false,
+          promotable: true,
+          hookDetected: true,
+          smokePromotionAuthorized: false,
+          gameplayMode: params.profile.gameplayMode ?? "action",
+          ...(params.profile.experienceProbe ? { experienceProbe: params.profile.experienceProbe } : {}),
+          visualGateMode: params.profile.visualGateMode ?? "visual-review-v2",
+          playabilityStatus: "verified",
+          visualDeliveryStatus: "pending_visual_review",
+          visualReviewEvidence: {
+            schemaVersion: 2,
+            artifactDigestHex: params.artifact.artifactDigestHex,
+            seed: params.seed,
+            backend: "webgl2",
+            viewport: { id: "desktop", width: 1280, height: 720, dpr: 1 },
+            exposure: 1,
+            qualityTier: "high-desktop",
+            frames: [
+              {
+                id: "clean-1",
+                kind: "clean_frame",
+                tick: 15,
+                timestampMs: 250,
+                relPath: cleanRel,
+                sha256Hex: sha256Hex(png1),
+              },
+            ],
+            createdAt: "2026-12-14T00:00:00.000Z",
+          },
+          seed: params.seed,
+          startSceneId: params.startSceneId,
+          environments: params.profile.viewports.map((vp) => ({
+            browserName: "chromium",
+            browserVersion: "136",
+            gpuBackend: "angle-metal",
+            renderMode: "hardware",
+            webgl2Available: true,
+            viewportId: vp.id,
+            viewportWidth: vp.width,
+            viewportHeight: vp.height,
+          })),
+          assertions: params.profile.viewports.flatMap((vp) =>
+            requiredIds.map((id) => ({
+              id,
+              viewportId: vp.id,
+              name: id,
+              mandatory: true,
+              passed: true,
+              screenshotPath: framePathByVp.get(vp.id),
+            })),
+          ),
+          contactSheetPaths,
+          consoleErrors: [],
+          waivedConsoleErrors: [],
+          pageErrors: [],
+          durationMs: 25,
+          createdAt: "2026-12-14T00:00:00.000Z",
+        };
+      },
+    });
+
+    const mockSnap: SessionSnapshot = {
+      formatVersion: 1,
+      adapterKind: "mock",
+      provider: "mock",
+      modelId: "mock-model",
+      headerJson: "{}",
+      entriesJson: "[]",
+      activeLeafId: "leaf-1",
+      savedAt: "2026-12-14T00:00:00.000Z",
+    };
+
+    const host = new StudioHost({
+      playtest: makePassPlaytest(),
+      codingSessionFactory: () => ({
+        adapterKind: "mock",
+        async run(runReq) {
+          await writeFile(
+            path.join(runReq.workspaceDir, "design-constraints.json"),
+            JSON.stringify({
+              schemaVersion: 1,
+              gameTitle: "Wave 2D Drift",
+              engineId: "three-3d",
+              creatorRequest: "prompt" in runReq.command ? runReq.command.prompt : "Wave 2D Drift",
+              coreFantasy: "Rainy neon drift racing",
+              coreLoop: "Accelerate and drift corners",
+              keyChoices: ["Apex drift"],
+              lockedRules: [],
+              visualDirection: {
+                palette: ["#0B1026", "#22D3EE"],
+                camera: "Low chase camera",
+                readabilityHierarchy: ["Player car", "Wet track"],
+                uiSafeZones: "Top bar HUD",
+                referenceAssetHashes: [],
+              },
+              audioDirection: { mood: "Synthwave", eventCues: ["engine"] },
+              experienceProbe: {
+                action: "Hold W",
+                expected: "Car accelerates",
+                desktop: [{ type: "key", code: "KeyW", holdMs: 200 }],
+                mobile: [{ type: "tap", at: { x: 0.5, y: 0.5 } }],
+              },
+              updatedAt: "2026-12-14T00:00:00.000Z",
+            }, null, 2),
+            "utf8",
+          );
+          return {
+            attemptId: runReq.attemptId,
+            disposition: "settled",
+            settled: true,
+            cancelled: false,
+            finalText: "Built playable draft.",
+            provider: "mock",
+            modelId: "mock-model",
+            inputTokens: 10,
+            outputTokens: 10,
+            costUsd: 0,
+            snapshot: mockSnap,
+          };
+        },
+        async cancel() {},
+        async awaitSettled() {},
+        async exportSnapshot() {
+          return mockSnap;
+        },
+        async restore() {},
+      }),
+    });
+
+    try {
+      const opened = await host.createProject({
+        targetDir: projectDir,
+        name: "Wave 2D Critic Loop",
+        engineId: "three-3d",
+        skeletonId: "blank",
+        autoBootstrapV1: false,
+      });
+
+      const rejectedRounds: number[] = [];
+      let evalCall = 0;
+
+      const candDir = await mkdtemp(path.join(os.tmpdir(), "pm-wave2d-cands-"));
+      tempDirs.push(candDir);
+      await mkdir(path.join(candDir, "frames"), { recursive: true });
+      await writeFile(path.join(candDir, "frames/r1.png"), png2);
+      await writeFile(path.join(candDir, "frames/r2.png"), png3);
+
+      registerVisualCriticForProject(opened.project.projectId, {
+        maxRefinementRounds: 3,
+        visualCriticAdapter: {
+          modelId: "blind-critic-e2e",
+          async evaluateBlindFrames() {
+            evalCall += 1;
+            if (evalCall === 1) {
+              // Baseline: 72, 1 blocker -> needs targeted refinement
+              return {
+                dimensionScores: [
+                  { dimension: "composition_spatial_depth", score: 76, rationale: "Okay depth." },
+                  { dimension: "geometry_proportion", score: 74, rationale: "Decent car." },
+                  { dimension: "lighting_pbr_reflections", score: 62, rationale: "Fake white puddles." },
+                  { dimension: "atmosphere_color_cohesion", score: 75, rationale: "Good mood." },
+                  { dimension: "motion_camera_craft", score: 74, rationale: "Steady cam." },
+                  { dimension: "gameplay_readability", score: 78, rationale: "Readable." },
+                ],
+                overallScore: 72,
+                minCriticalScore: 62,
+                defects: [
+                  {
+                    defectId: "def-puddles",
+                    severity: "blocker",
+                    dimension: "lighting_pbr_reflections",
+                    frameIds: ["Frame 1"],
+                    regionHint: "Wet asphalt foreground",
+                    observedProblem: "Fake milky puddles without reflection.",
+                    targetSlotOrModule: "src/render/puddles.ts",
+                    reproducibleCheck: "Check wet reflection under neon arch.",
+                  },
+                ],
+                unmetUserRequirements: [],
+                confidence: 0.9,
+                decision: "needs_targeted_refinement",
+              };
+            }
+            if (evalCall === 2) {
+              // Round 1: regression (score drops to 65) -> MUST be rejected!
+              return {
+                dimensionScores: [
+                  { dimension: "composition_spatial_depth", score: 65, rationale: "Over-darkened." },
+                  { dimension: "geometry_proportion", score: 68, rationale: "Clipped barrier." },
+                  { dimension: "lighting_pbr_reflections", score: 64, rationale: "Still muddy." },
+                  { dimension: "atmosphere_color_cohesion", score: 65, rationale: "Washed out." },
+                  { dimension: "motion_camera_craft", score: 66, rationale: "Jittery." },
+                  { dimension: "gameplay_readability", score: 65, rationale: "Hard to see turn." },
+                ],
+                overallScore: 65,
+                minCriticalScore: 64,
+                defects: [],
+                unmetUserRequirements: [],
+                confidence: 0.88,
+                decision: "needs_targeted_refinement",
+              };
+            }
+            // Round 2: clean pass (86/100) -> adopted and promoted to deliverable!
+            return {
+              dimensionScores: [
+                { dimension: "composition_spatial_depth", score: 86, rationale: "Crisp layered skyline." },
+                { dimension: "geometry_proportion", score: 85, rationale: "Well-proportioned coupe." },
+                { dimension: "lighting_pbr_reflections", score: 88, rationale: "True planar wet reflection." },
+                { dimension: "atmosphere_color_cohesion", score: 85, rationale: "Cohesive dusk neon." },
+                { dimension: "motion_camera_craft", score: 84, rationale: "Smooth drift chase." },
+                { dimension: "gameplay_readability", score: 88, rationale: "High clarity." },
+              ],
+              overallScore: 86,
+              minCriticalScore: 84,
+              defects: [],
+              unmetUserRequirements: [],
+              confidence: 0.95,
+              decision: "visual_passed",
+            };
+          },
+          async compareBlindPairwise(packet) {
+            // Round 1 loses to baseline A; Round 2 beats baseline A decisively
+            const isRound2 = evalCall >= 3;
+            const bIsLeft = packet.presentedOrder[0] === "B";
+            if (isRound2) {
+              return {
+                winner: bIsLeft ? "left" : "right",
+                scoreDelta: bIsLeft ? -14 : 14,
+                rationale: "Refined candidate cleanly resolves wet reflections.",
+              };
+            }
+            return {
+              winner: bIsLeft ? "right" : "left",
+              scoreDelta: bIsLeft ? 7 : -7,
+              rationale: "Baseline retains better readability than regressed round 1.",
+            };
+          },
+        },
+        async onTargetedRefinementRound({ roundIndex, plan }) {
+          expect(plan.selectedDefectIds).toEqual(["def-puddles"]);
+          const isR1 = roundIndex === 1;
+          return {
+            manifest: {
+              schemaVersion: 2,
+              artifactDigestHex: isR1 ? "1".repeat(64) : "2".repeat(64),
+              seed: 42,
+              backend: "webgl2",
+              viewport: { id: "desktop", width: 1280, height: 720, dpr: 1 },
+              exposure: 1,
+              qualityTier: "high-desktop",
+              frames: [
+                {
+                  id: `r${roundIndex}-clean`,
+                  kind: "clean_frame",
+                  tick: 15,
+                  timestampMs: 250,
+                  relPath: isR1 ? "frames/r1.png" : "frames/r2.png",
+                  sha256Hex: sha256Hex(isR1 ? png2 : png3),
+                },
+              ],
+              createdAt: "2026-12-14T00:05:00.000Z",
+            },
+            evidenceBaseDir: candDir,
+            hardGates: {
+              gameplayHardGatePassed: true,
+              performanceHardGatePassed: true,
+              hardConstraintsRegressed: false,
+            },
+            onRejected() {
+              rejectedRounds.push(roundIndex);
+            },
+          };
+        },
+      });
+
+      const res = await host.submitAgentTurn({
+        projectId: opened.project.projectId,
+        projectSessionId: opened.projectSessionId,
+        prompt: "Build a rain-soaked neon street drift game with real wet reflections.",
+        expectedRevision: 0,
+        expectedCasVersion: opened.pointers.casVersion,
+      });
+
+      expect(res.committed, res.errorMessage).toBe(true);
+      expect(rejectedRounds).toEqual([1]);
+
+      const receipt = await loadCreationJobReceipt(projectDir);
+      expect(receipt).not.toBeNull();
+      expect(receipt!.stage).toBe("deliverable");
+      expect(receipt!.visualReviewStatus).toBe("visual_passed");
+      expect(receipt!.refinementRoundsCompleted).toBe(2);
+      expect(receipt!.latestCriticVerdictHash).toMatch(/^[0-9a-f]{64}$/);
+      expect(receipt!.targetedRefinementPlan?.stopReason).toBe("visual_passed");
+      expect(isCreationJobDeliverable(receipt!)).toBe(true);
+    } finally {
+      unregisterVisualCriticForProject("unused");
       await host.closeProject().catch(() => {});
     }
   });
