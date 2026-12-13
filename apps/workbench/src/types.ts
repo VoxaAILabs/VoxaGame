@@ -768,6 +768,7 @@ export interface RenameInactiveProjectResult {
 
 export interface PressMakeDesktopBridge extends Partial<PressMakeCloudDesktopBridge> {
   getDesktopInfo(): Promise<DesktopInfo>;
+  getSystemLanguage?(): Promise<string | null>;
   getHostStatus(): Promise<Record<string, unknown>>;
   getProjectState(): Promise<StudioProjectSnapshot>;
   createManagedProject(req?: {

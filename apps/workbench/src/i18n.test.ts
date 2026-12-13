@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import {
-  DEFAULT_WORKBENCH_LOCALE,
   I18N_DICTIONARIES,
   I18N_STORAGE_KEY,
   createWorkbenchI18n,
@@ -42,16 +41,89 @@ class FakeElement implements I18nElementLike {
   }
 }
 
-describe("Workbench i18n (zh-CN default / en-US)", () => {
-  it("defaults strictly to zh-CN and persists locale selection", () => {
+describe("Workbench interface language", () => {
+  it.each([
+    ["zh", "zh-CN"], ["zh-CN", "zh-CN"], ["zh-Hant-TW", "zh-CN"], ["zh-HK", "zh-CN"],
+    ["zh_Hans_SG", "zh-CN"], ["en-GB", "en-US"], ["ja-JP", "en-US"], [null, "en-US"],
+  ])("follows browser language %s without pinning it", (navigatorLanguage, expected) => {
     const storage = createMemoryStorage();
-    expect(detectPreferredLocale({ storage, navigatorLanguage: "en-US" })).toBe("zh-CN");
-    expect(
-      detectPreferredLocale({ storage, navigatorLanguage: "en-US", useNavigatorFallback: true }),
-    ).toBe("en-US");
+    expect(detectPreferredLocale({ storage, navigatorLanguage })).toBe(expected);
+    const i18n = createWorkbenchI18n({ storage, navigatorLanguage });
+    expect(i18n.getLocalePreference()).toBe("system");
+    expect(i18n.getLocale()).toBe(expected);
+    expect(storage.getItem("pressmake.locale")).toBeNull();
+  });
 
-    const i18n = createWorkbenchI18n({ storage });
-    expect(i18n.getLocale()).toBe(DEFAULT_WORKBENCH_LOCALE);
+  it("keeps explicit old choices, including one equal to the current system language", async () => {
+    const storage = createMemoryStorage();
+    const root = { documentElement: { lang: "" }, querySelectorAll: () => [] };
+    let language = "zh-Hant";
+    const options = { storage, navigatorLanguage: "en-US", getSystemLanguage: async () => language };
+    storage.setItem("pressmake.locale", "invalid");
+    const i18n = createWorkbenchI18n(options);
+    await i18n.refreshSystemLocale(root);
+    expect(root.documentElement.lang).toBe("zh-CN");
+    expect(storage.getItem("pressmake.locale")).toBe("invalid");
+    i18n.setLocale("zh-CN", root);
+    language = "fr-FR";
+    await i18n.refreshSystemLocale(root);
+    expect(root.documentElement.lang).toBe("zh-CN");
+    expect(createWorkbenchI18n(options).getLocalePreference()).toBe("zh-CN");
+    i18n.setLocale("en-US", root);
+    expect(createWorkbenchI18n(options).getLocalePreference()).toBe("en-US");
+    await i18n.setLocale("system", root);
+    expect(root.documentElement.lang).toBe("en-US");
+    expect(storage.getItem("pressmake.locale")).toBe("system");
+    language = "zh-MO";
+    const reopened = createWorkbenchI18n(options);
+    await reopened.refreshSystemLocale(root);
+    expect(root.documentElement.lang).toBe("zh-CN");
+    expect(storage.getItem("pressmake.locale")).toBe("system");
+  });
+
+  it("falls back to the browser when desktop or storage is unavailable", async () => {
+    const blocked = () => { throw new Error("blocked"); };
+    const i18n = createWorkbenchI18n({
+      storage: { getItem: blocked, setItem: blocked }, navigatorLanguage: "zh-TW", getSystemLanguage: blocked,
+    });
+    i18n.setLocale("en-US");
+    expect(i18n.getLocale()).toBe("en-US");
+    await i18n.setLocale("system");
+    expect(i18n.getLocale()).toBe("zh-CN");
+    const other = createWorkbenchI18n({
+      storage: null, navigatorLanguage: "zh-TW", getSystemLanguage: async () => "de-DE",
+    });
+    await other.refreshSystemLocale();
+    expect(other.getLocale()).toBe("en-US");
+  });
+
+  it("does not apply late desktop replies over a newer refresh or a manual choice", async () => {
+    const replies: ((language: string) => void)[] = [];
+    const i18n = createWorkbenchI18n({
+      storage: null, navigatorLanguage: "en-US",
+      getSystemLanguage: () => new Promise(resolve => replies.push(resolve)),
+    });
+    const changes: string[] = [];
+    i18n.subscribe(lang => changes.push(lang));
+    const a = i18n.refreshSystemLocale();
+    const b = i18n.refreshSystemLocale();
+    replies[1]!("zh-TW");
+    await b;
+    replies[0]!("en-US");
+    await a;
+    expect(changes).toEqual(["zh-CN"]);
+    const c = i18n.refreshSystemLocale();
+    i18n.setLocale("en-US");
+    replies[2]!("zh-CN");
+    await c;
+    expect(i18n.getLocale()).toBe("en-US");
+    expect(changes).toEqual(["zh-CN", "en-US"]);
+  });
+
+  it("persists a manual locale selection", () => {
+    const storage = createMemoryStorage();
+    const i18n = createWorkbenchI18n({ storage, navigatorLanguage: "zh-CN" });
+    expect(i18n.getLocale()).toBe("zh-CN");
     expect(i18n.t("stage.tabGame")).toBe("试玩");
 
     i18n.setLocale("en-US");

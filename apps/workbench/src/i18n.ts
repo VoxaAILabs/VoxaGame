@@ -1,8 +1,10 @@
 export type WorkbenchLocale = "zh-CN" | "en-US";
+export type WorkbenchLocalePreference = "system" | WorkbenchLocale;
 
+// The source dictionary stays Chinese. A user's selection defaults to "system".
 export const DEFAULT_WORKBENCH_LOCALE: WorkbenchLocale = "zh-CN";
 export const SUPPORTED_WORKBENCH_LOCALES: readonly WorkbenchLocale[] = ["zh-CN", "en-US"];
-export const I18N_STORAGE_KEY = "pressmake.workbench.locale";
+export const I18N_STORAGE_KEY = "pressmake.locale";
 
 const ZH_CN_DICTIONARY = {
   // Titlebar & Global Chrome
@@ -195,9 +197,34 @@ const ZH_CN_DICTIONARY = {
   "template.sunlitCoveFull": "阳光海湾 · Sunlit Cove",
 
   // Settings & Productization
+  "settings.title": "设置",
+  "settings.close": "关闭设置",
+  "settings.categories": "设置分类",
+  "settings.agents": "对话大脑",
+  "settings.providers": "素材能力",
+  "settings.prefs": "创作偏好",
+  "settings.engines": "本地引擎",
+  "settings.general": "通用与诊断",
+  "settings.mcp": "外部 Agent (MCP)",
+  "settings.intro": "自定义全局创作指令、界面模式与显示语言，所有修改实时自动保存。",
+  "settings.instructions": "全局创作指令",
+  "settings.instructionHint": "对所有项目与所有对话大脑生效，输入后自动保存",
+  "settings.example": "例如：始终用简体中文交流，偏好干净高对比的街机美学与清脆音效反馈，修改代码前优先考虑触屏与键盘双端手感…",
+  "settings.save": "立即保存",
+  "settings.mode": "界面模式",
+  "settings.developerMode": "开发者模式",
+  "settings.creatorMode": "创作模式",
+  "settings.modeHint": "创作模式隐藏代码、底层路径与高级调试选项，专注创作与试玩。开发者模式开放代码编辑、变更对比、MCP 与高级权限（快捷键 ⌘⇧D）。",
+  "settings.developerHint": "显示代码标签、外部 Agent (MCP)、CLI 路径与插件调试面板",
+  "settings.switchMode": "切换创作模式 / 开发者模式（⌘⇧D）",
+  "settings.enableDeveloper": "开启开发者模式",
+  "settings.saving": "正在保存…",
+  "settings.saved": "所有更改已自动保存",
+  "settings.saveError": "保存失败，请重试",
   "settings.language": "界面语言",
-  "settings.languageZh": "简体中文 (zh-CN)",
-  "settings.languageEn": "English (en-US)",
+  "settings.languageSystem": "跟随系统",
+  "settings.languageZh": "简体中文",
+  "settings.languageEn": "English",
   "settings.updates": "版本更新",
   "settings.checkUpdates": "检查更新",
   "settings.plugins": "插件扩展",
@@ -277,7 +304,8 @@ const ZH_CN_DICTIONARY = {
   "cloud.notConfigured": "未配置",
   "cloud.publishVerify": "发布并验证线上可玩",
   "cloud.verify": "发布后验证线上入口页、关键资源及版本标记",
-  "studio.localeHint": "选择工作台显示语言（默认简体中文，即时切换并记忆到本地偏好）",
+  "studio.localeHint": "默认跟随系统。选择其他语言后，工作台将一直使用该语言。",
+  "studio.followingSystem": "界面语言已设为跟随系统",
   "studio.gameTitle": "联机与云存档本地服务（默认关闭）",
   "studio.gameHelp": "开启后仅为当前项目开放本机回环（127.0.0.1）联机房间与云存档测试代理，不访问任何公网服务；切换或关闭项目后自动撤销授权。",
   "studio.gameToggle": "为当前项目启用本地联机与云存档服务",
@@ -1209,9 +1237,34 @@ const EN_US_DICTIONARY: Readonly<Record<I18nKey, string>> = {
   "template.sunlitCoveFull": "Sunlit Cove",
 
   // Settings & Productization
+  "settings.title": "Settings",
+  "settings.close": "Close settings",
+  "settings.categories": "Settings categories",
+  "settings.agents": "AI models",
+  "settings.providers": "Media tools",
+  "settings.prefs": "Preferences",
+  "settings.engines": "Local engines",
+  "settings.general": "General & diagnostics",
+  "settings.mcp": "External agents (MCP)",
+  "settings.intro": "Set your instructions, interface mode and language. Changes are saved automatically.",
+  "settings.instructions": "Global instructions",
+  "settings.instructionHint": "Applies to all projects and models. Saved as you type.",
+  "settings.example": "For example, use high contrast, crisp arcade sounds and controls that work with touch and keyboard.",
+  "settings.save": "Save now",
+  "settings.mode": "Interface mode",
+  "settings.developerMode": "Developer mode",
+  "settings.creatorMode": "Creator mode",
+  "settings.modeHint": "Creator mode hides code, paths and advanced debugging. Developer mode adds code editing, change comparisons, MCP and advanced permissions (⌘⇧D).",
+  "settings.developerHint": "Show the Code tab, external agents (MCP), CLI paths and plugin debugging.",
+  "settings.switchMode": "Switch between Creator and Developer modes (⌘⇧D)",
+  "settings.enableDeveloper": "Enable developer mode",
+  "settings.saving": "Saving…",
+  "settings.saved": "All changes saved",
+  "settings.saveError": "Could not save. Try again.",
   "settings.language": "Interface Language",
-  "settings.languageZh": "Simplified Chinese (zh-CN)",
-  "settings.languageEn": "English (en-US)",
+  "settings.languageSystem": "Follow system",
+  "settings.languageZh": "简体中文",
+  "settings.languageEn": "English",
   "settings.updates": "App Updates",
   "settings.checkUpdates": "Check for Updates",
   "settings.plugins": "Plugins",
@@ -1291,7 +1344,8 @@ const EN_US_DICTIONARY: Readonly<Record<I18nKey, string>> = {
   "cloud.notConfigured": "No saved credential",
   "cloud.publishVerify": "Publish and verify",
   "cloud.verify": "Verify the live entry page, critical assets, and release marker",
-  "studio.localeHint": "Choose the Workbench language. Your preference is saved on this device.",
+  "studio.localeHint": "The workbench follows your system by default. Choose a language to keep using it.",
+  "studio.followingSystem": "Interface language set to follow system",
   "studio.gameTitle": "Local multiplayer and cloud saves",
   "studio.gameHelp": "Enable local multiplayer rooms and save testing on 127.0.0.1 for this project's preview. Access is revoked when you switch or close the project.",
   "studio.gameToggle": "Enable local game services for this project",
@@ -2057,22 +2111,21 @@ export interface DetectPreferredLocaleOptions {
   storage?: Pick<I18nStorageLike, "getItem"> | null;
   storageKey?: string;
   navigatorLanguage?: string | null;
-  /** Keep false by default so zh-CN stays deterministic across English CI/OS hosts unless opted in. */
-  useNavigatorFallback?: boolean;
-  defaultLocale?: WorkbenchLocale;
 }
 
 export interface CreateWorkbenchI18nOptions {
-  initialLocale?: WorkbenchLocale;
+  initialLocale?: WorkbenchLocalePreference;
   storage?: I18nStorageLike | null;
   storageKey?: string;
   navigatorLanguage?: string | null;
-  useNavigatorFallback?: boolean;
+  getSystemLanguage?: () => Promise<string | null>;
 }
 
 export interface WorkbenchI18n {
   getLocale(): WorkbenchLocale;
-  setLocale(locale: WorkbenchLocale, root?: I18nDomRoot | null): WorkbenchLocale;
+  getLocalePreference(): WorkbenchLocalePreference;
+  setLocale(locale: WorkbenchLocalePreference, root?: I18nDomRoot | null): WorkbenchLocale | Promise<WorkbenchLocale>;
+  refreshSystemLocale(root?: I18nDomRoot | null): Promise<void>;
   t(key: I18nKey, params?: I18nParams): string;
   applyToDom(root: I18nDomRoot): number;
   subscribe(listener: (locale: WorkbenchLocale) => void): () => void;
@@ -2084,7 +2137,7 @@ export function isSupportedLocale(value: unknown): value is WorkbenchLocale {
 
 export function normalizeLocaleTag(tag: string | null | undefined): WorkbenchLocale | null {
   if (!tag) return null;
-  const lower = tag.trim().toLowerCase();
+  const lower = tag.trim().toLowerCase().replaceAll("_", "-");
   if (!lower) return null;
   if (lower === "zh-cn" || lower === "zh" || lower.startsWith("zh-")) return "zh-CN";
   if (lower === "en-us" || lower === "en" || lower.startsWith("en-")) return "en-US";
@@ -2132,22 +2185,20 @@ function safeStorageSet(
   }
 }
 
-export function detectPreferredLocale(options?: DetectPreferredLocaleOptions): WorkbenchLocale {
-  const storageKey = options?.storageKey ?? I18N_STORAGE_KEY;
+function readLocalePreference(options?: DetectPreferredLocaleOptions): WorkbenchLocalePreference {
   const storage = options?.storage !== undefined ? options.storage : getDefaultBrowserStorage();
-  const persisted = normalizeLocaleTag(safeStorageGet(storage, storageKey));
-  if (persisted) return persisted;
+  const saved = safeStorageGet(storage, options?.storageKey ?? I18N_STORAGE_KEY);
+  return isSupportedLocale(saved) ? saved : "system";
+}
 
-  if (options?.useNavigatorFallback === true) {
-    const navLang =
-      options.navigatorLanguage !== undefined
-        ? options.navigatorLanguage
-        : (globalThis as { navigator?: { language?: string } }).navigator?.language;
-    const fromNav = normalizeLocaleTag(navLang);
-    if (fromNav) return fromNav;
-  }
+function browserLocale(language?: string | null): WorkbenchLocale {
+  const tag = language === undefined ? globalThis.navigator?.language || globalThis.navigator?.languages?.[0] : language;
+  return normalizeLocaleTag(tag) ?? "en-US";
+}
 
-  return options?.defaultLocale ?? DEFAULT_WORKBENCH_LOCALE;
+export function detectPreferredLocale(options?: DetectPreferredLocaleOptions): WorkbenchLocale {
+  const preference = readLocalePreference(options);
+  return preference === "system" ? browserLocale(options?.navigatorLanguage) : preference;
 }
 
 function isKnownKey(key: string): key is I18nKey {
@@ -2182,19 +2233,9 @@ function parseParamsAttribute(raw: string | null): I18nParams | undefined {
 export function createWorkbenchI18n(options?: CreateWorkbenchI18nOptions): WorkbenchI18n {
   const storageKey = options?.storageKey ?? I18N_STORAGE_KEY;
   const storage = options?.storage !== undefined ? options.storage : getDefaultBrowserStorage();
-  let currentLocale: WorkbenchLocale =
-    options?.initialLocale && isSupportedLocale(options.initialLocale)
-      ? options.initialLocale
-      : detectPreferredLocale({
-          storage,
-          storageKey,
-          ...(options?.navigatorLanguage !== undefined
-            ? { navigatorLanguage: options.navigatorLanguage }
-            : {}),
-          ...(options?.useNavigatorFallback !== undefined
-            ? { useNavigatorFallback: options.useNavigatorFallback }
-            : {}),
-        });
+  let preference = options?.initialLocale ?? readLocalePreference({ storage, storageKey });
+  let currentLocale = preference === "system" ? browserLocale(options?.navigatorLanguage) : preference;
+  let languageRequest = 0;
 
   const listeners = new Set<(locale: WorkbenchLocale) => void>();
 
@@ -2257,21 +2298,44 @@ export function createWorkbenchI18n(options?: CreateWorkbenchI18nOptions): Workb
     return applied;
   }
 
-  function setLocale(locale: WorkbenchLocale, root?: I18nDomRoot | null): WorkbenchLocale {
-    const normalized = isSupportedLocale(locale) ? locale : DEFAULT_WORKBENCH_LOCALE;
-    currentLocale = normalized;
-    safeStorageSet(storage, storageKey, normalized);
-    if (root) {
-      applyToDom(root);
-    }
+  function display(locale: WorkbenchLocale, root?: I18nDomRoot | null): void {
+    currentLocale = locale;
+    if (root) applyToDom(root);
     for (const listener of [...listeners]) {
       listener(currentLocale);
     }
+  }
+
+  async function refreshSystemLocale(root?: I18nDomRoot | null): Promise<void> {
+    if (preference !== "system") return;
+    const request = ++languageRequest;
+    let language: string | null = null;
+    if (options?.getSystemLanguage) {
+      try {
+        language = await options.getSystemLanguage();
+      } catch { /* An older or unavailable host falls back to the browser. */ }
+    }
+    if (request !== languageRequest || preference !== "system") return;
+    const next = language?.trim()
+      ? normalizeLocaleTag(language) ?? "en-US"
+      : browserLocale(options?.navigatorLanguage);
+    if (next !== currentLocale) display(next, root);
+  }
+
+  function setLocale(locale: WorkbenchLocalePreference, root?: I18nDomRoot | null) {
+    // A manual choice can equal today's system language. Persist the mode even then.
+    ++languageRequest;
+    preference = isSupportedLocale(locale) ? locale : "system";
+    safeStorageSet(storage, storageKey, preference);
+    if (preference === "system") return refreshSystemLocale(root).then(() => currentLocale);
+    display(preference, root);
     return currentLocale;
   }
 
   return {
     getLocale: () => currentLocale,
+    getLocalePreference: () => preference,
+    refreshSystemLocale,
     setLocale,
     t,
     applyToDom,

@@ -3,19 +3,19 @@
   <div class="modal-card modal-card-settings" role="dialog" aria-modal="true" aria-labelledby="ai-modal-title">
     <div class="modal-head settings-modal-head">
       <div class="settings-modal-head-meta">
-        <h3 id="ai-modal-title" class="settings-modal-title-quiet">设置</h3>
+        <h3 id="ai-modal-title" data-i18n="settings.title" class="settings-modal-title-quiet">设置</h3>
         <p class="modal-sub settings-context-caption hidden" id="settings-context-hint"></p>
       </div>
-      <button class="icon-btn" id="btn-close-ai-modal" type="button" title="关闭" aria-label="关闭设置">×</button>
+      <button class="icon-btn" id="btn-close-ai-modal" data-i18n-title="settings.close" data-i18n-aria-label="settings.close" type="button" title="关闭" aria-label="关闭设置">×</button>
     </div>
 
     <div class="settings-layout">
-      <aside class="settings-sidebar settings-nav" id="ai-modal-tabs" aria-label="设置分类">
+      <aside class="settings-sidebar settings-nav" id="ai-modal-tabs" data-i18n-aria-label="settings.categories" aria-label="设置分类">
         <button class="modal-tab settings-nav-item active" data-settings-tab="agent" type="button">
           <svg class="settings-nav-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"></path>
           </svg>
-          <span class="settings-nav-title">对话大脑</span>
+          <span class="settings-nav-title" data-i18n="settings.agents">对话大脑</span>
           <span class="settings-nav-badge is-sr-hidden" id="nav-badge-agent">未配置</span>
         </button>
 
@@ -25,7 +25,7 @@
             <polyline points="3.27 6.96 12 12.01 20.73 6.96"></polyline>
             <line x1="12" y1="22.08" x2="12" y2="12"></line>
           </svg>
-          <span class="settings-nav-title">素材能力</span>
+          <span class="settings-nav-title" data-i18n="settings.providers">素材能力</span>
           <span class="settings-nav-badge is-sr-hidden" id="nav-badge-providers">0 已连接</span>
         </button>
 
@@ -41,7 +41,7 @@
             <line x1="8" y1="10" x2="8" y2="14"></line>
             <line x1="16" y1="18" x2="16" y2="22"></line>
           </svg>
-          <span class="settings-nav-title">创作偏好</span>
+          <span class="settings-nav-title" data-i18n="settings.prefs">创作偏好</span>
           <span class="settings-nav-badge is-sr-hidden" id="nav-badge-studio">zh-CN</span>
         </button>
 
@@ -53,7 +53,7 @@
               <rect x="9" y="9" width="6" height="6" rx="1"></rect>
               <path d="M9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 15h3M1 9h3M1 15h3"></path>
             </svg>
-            <span class="settings-nav-title">本地引擎</span>
+            <span class="settings-nav-title" data-i18n="settings.engines">本地引擎</span>
             <span class="settings-nav-badge is-sr-hidden" id="nav-badge-godot">按需检测</span>
           </button>
         </div>
@@ -64,7 +64,7 @@
             <line x1="12" y1="8" x2="12" y2="12"></line>
             <line x1="12" y1="16" x2="12.01" y2="16"></line>
           </svg>
-          <span class="settings-nav-title">通用与诊断</span>
+          <span class="settings-nav-title" data-i18n="settings.general">通用与诊断</span>
           <span class="settings-nav-badge is-sr-hidden" id="nav-badge-diagnostics">v0.1.0</span>
         </button>
 
@@ -75,7 +75,7 @@
             <path d="M15 8V2"></path>
             <path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"></path>
           </svg>
-          <span class="settings-nav-title">外部 Agent (MCP)</span>
+          <span class="settings-nav-title" data-i18n="settings.mcp">外部 Agent (MCP)</span>
           <span class="settings-nav-badge is-sr-hidden" id="nav-badge-mcp">15 工具</span>
         </button>
       </aside>
@@ -772,17 +772,17 @@
         <!-- Panel 6: Creator Preferences (Global Custom Instructions, UI Mode, Language, Optional Extensions) -->
         <div class="modal-panel" id="ai-panel-studio">
           <div class="settings-column">
-            <h1 class="settings-page-title">创作偏好</h1>
-            <p class="settings-section-caption">自定义全局创作指令、界面模式与显示语言，所有修改实时自动保存。</p>
+            <h1 class="settings-page-title" data-i18n="settings.prefs">创作偏好</h1>
+            <p class="settings-section-caption" data-i18n="settings.intro">自定义全局创作指令、界面模式与显示语言，所有修改实时自动保存。</p>
 
           <!-- Global Custom Instructions (lifted from Agent panel into Creator Preferences) -->
           <section class="settings-group-card settings-section-card" id="agent-global-instructions-card">
             <div class="settings-section-head">
-              <span class="settings-section-title">全局创作指令</span>
-              <span class="settings-section-hint">对所有项目与所有对话大脑生效，输入后自动保存</span>
+              <span class="settings-section-title" data-i18n="settings.instructions">全局创作指令</span>
+              <span class="settings-section-hint" data-i18n="settings.instructionHint">对所有项目与所有对话大脑生效，输入后自动保存</span>
             </div>
             <textarea
-              id="inp-global-custom-instructions"
+              id="inp-global-custom-instructions" data-i18n-placeholder="settings.example"
               class="text-field custom-instructions-textarea"
               rows="4"
               maxlength="4000"
@@ -790,29 +790,29 @@
             ></textarea>
             <div class="custom-instructions-foot">
               <span class="agent-muted" id="global-instructions-count">0 / 4000</span>
-              <button class="outline-btn" id="btn-save-global-instructions" type="button">立即保存</button>
+              <button class="outline-btn" id="btn-save-global-instructions" type="button" data-i18n="settings.save">立即保存</button>
             </div>
           </section>
 
           <!-- Creator / Developer Interface Mode Toggle -->
           <section class="settings-group-card settings-section-card" id="studio-ui-mode-card">
             <div class="settings-section-head">
-              <span class="settings-section-title">界面模式</span>
+              <span class="settings-section-title" data-i18n="settings.mode">界面模式</span>
               <span class="secret-badge" id="studio-ui-mode-badge">创作模式</span>
             </div>
-            <p class="agent-muted">
+            <p class="agent-muted" data-i18n="settings.modeHint">
               创作模式隐藏代码、底层路径与高级调试选项，专注创作与试玩；开发者模式开放代码编辑、变更对比、MCP 与高级权限（快捷键 ⌘⇧D）。
             </p>
             <div class="settings-group-row settings-inline-toggle-row">
               <div class="settings-row-left">
                 <div class="settings-row-text">
-                  <strong class="settings-row-title">开发者模式</strong>
-                  <span class="settings-row-sub">显示代码标签、外部 Agent (MCP)、CLI 路径与插件调试面板</span>
+                  <strong class="settings-row-title" data-i18n="settings.developerMode">开发者模式</strong>
+                  <span class="settings-row-sub" data-i18n="settings.developerHint">显示代码标签、外部 Agent (MCP)、CLI 路径与插件调试面板</span>
                 </div>
               </div>
               <div class="settings-row-right">
-                <label class="pm-switch" id="studio-dev-mode-switch" title="切换创作模式 / 开发者模式（⌘⇧D）">
-                  <input type="checkbox" id="chk-studio-dev-mode" aria-label="开启开发者模式" />
+                <label class="pm-switch" id="studio-dev-mode-switch" data-i18n-title="settings.switchMode" title="切换创作模式 / 开发者模式（⌘⇧D）">
+                  <input type="checkbox" id="chk-studio-dev-mode" data-i18n-aria-label="settings.enableDeveloper" aria-label="开启开发者模式" />
                   <span class="pm-switch-track"></span>
                 </label>
               </div>
@@ -825,10 +825,11 @@
               <span class="secret-badge" id="studio-locale-badge">zh-CN</span>
             </div>
             <label class="field-label">
-              <span data-i18n="studio.localeHint">选择工作台显示语言（默认简体中文，即时切换并记忆到本地偏好）</span>
-              <select id="sel-studio-locale" class="text-field">
-                <option value="zh-CN" data-i18n="settings.languageZh">简体中文 (zh-CN)</option>
-                <option value="en-US" data-i18n="settings.languageEn">English (en-US)</option>
+              <span data-i18n="studio.localeHint">默认跟随系统。选择其他语言后，工作台将一直使用该语言。</span>
+              <select id="sel-studio-locale" class="text-field" aria-label="界面语言" data-i18n-aria-label="settings.language">
+                <option value="system" data-i18n="settings.languageSystem">跟随系统</option>
+                <option value="zh-CN" data-i18n="settings.languageZh">简体中文</option>
+                <option value="en-US" data-i18n="settings.languageEn">English</option>
               </select>
             </label>
           </section>

@@ -135,6 +135,7 @@ export function isTrustedWorkbenchUrl(rawUrl: string): boolean {
 
 export const IPC_CHANNELS = {
   getDesktopInfo: "pressmake:getDesktopInfo",
+  getSystemLanguage: "pressmake:getSystemLanguage",
   getHostStatus: "pressmake:getHostStatus",
   getProjectState: "pressmake:getProjectState",
   createManagedProject: "pressmake:createManagedProject",
