@@ -33,6 +33,85 @@ function assertFiniteAttribute(attr: THREE.BufferAttribute | THREE.InterleavedBu
   }
 }
 
+function computeSignedVolume(geo: THREE.BufferGeometry): number {
+  const pos = geo.getAttribute("position")!;
+  const a = new THREE.Vector3();
+  const b = new THREE.Vector3();
+  const c = new THREE.Vector3();
+  const cross = new THREE.Vector3();
+  let volume6 = 0;
+  for (let i = 0; i + 2 < pos.count; i += 3) {
+    a.fromBufferAttribute(pos, i);
+    b.fromBufferAttribute(pos, i + 1);
+    c.fromBufferAttribute(pos, i + 2);
+    cross.crossVectors(b, c);
+    volume6 += a.dot(cross);
+  }
+  return volume6 / 6;
+}
+
+function assertOutwardConvexNormals(geo: THREE.BufferGeometry, center: THREE.Vector3, label: string): void {
+  const pos = geo.getAttribute("position")!;
+  const norm = geo.getAttribute("normal")!;
+  const a = new THREE.Vector3();
+  const b = new THREE.Vector3();
+  const c = new THREE.Vector3();
+  const e1 = new THREE.Vector3();
+  const e2 = new THREE.Vector3();
+  const faceN = new THREE.Vector3();
+  const triCenter = new THREE.Vector3();
+  const outward = new THREE.Vector3();
+  const vN = new THREE.Vector3();
+
+  for (let i = 0; i + 2 < pos.count; i += 3) {
+    a.fromBufferAttribute(pos, i);
+    b.fromBufferAttribute(pos, i + 1);
+    c.fromBufferAttribute(pos, i + 2);
+    e1.subVectors(b, a);
+    e2.subVectors(c, a);
+    faceN.crossVectors(e1, e2).normalize();
+    triCenter.copy(a).add(b).add(c).multiplyScalar(1 / 3);
+    outward.subVectors(triCenter, center);
+    expect(faceN.dot(outward), `${label} tri ${i / 3} geometric normal should face outward`).toBeGreaterThan(0);
+
+    for (let k = 0; k < 3; k++) {
+      vN.fromBufferAttribute(norm, i + k);
+      expect(vN.dot(outward), `${label} vert ${i + k} normal should face outward`).toBeGreaterThan(0);
+    }
+  }
+}
+
+function interpolateSurfaceZAtXY(
+  tris: readonly { a: THREE.Vector3; b: THREE.Vector3; c: THREE.Vector3 }[],
+  qx: number,
+  qy: number,
+): number {
+  for (const { a, b, c } of tris) {
+    const v0x = b.x - a.x;
+    const v0y = b.y - a.y;
+    const v1x = c.x - a.x;
+    const v1y = c.y - a.y;
+    const v2x = qx - a.x;
+    const v2y = qy - a.y;
+    const det = v0x * v1y - v1x * v0y;
+    if (Math.abs(det) < 1e-12) continue;
+    const u = (v2x * v1y - v1x * v2y) / det;
+    const v = (v0x * v2y - v2x * v0y) / det;
+    const w = 1 - u - v;
+    if (u >= -1e-6 && v >= -1e-6 && w >= -1e-6) {
+      return w * a.z + u * b.z + v * c.z;
+    }
+  }
+  throw new Error(`Point (${qx}, ${qy}) did not fall inside any triangle`);
+}
+
+function percentile(values: readonly number[], p: number): number {
+  const sorted = values.slice().sort((a, b) => a - b);
+  if (sorted.length === 0) return 0;
+  const idx = Math.min(sorted.length - 1, Math.max(0, Math.floor((sorted.length - 1) * p)));
+  return sorted[idx]!;
+}
+
 describe("@pressmake/three-runtime/procedural-sculpt", () => {
   it("builds all 6 sculptural primitives + membraneGrid into a normalized SkinnedMesh with zero NaNs", () => {
     const b = createProceduralSculptBuilder({ bakeAO: true });
@@ -210,6 +289,641 @@ describe("@pressmake/three-runtime/procedural-sculpt", () => {
 
     rimMat.dispose();
     pbrMat.dispose();
+  });
+
+  it("emits positive signed volume and strictly outward normals for plate() across x/y/z axes and mirrored matrices", () => {
+    const poly: readonly (readonly [number, number])[] = [
+      [-0.6, -0.4],
+      [0.8, -0.5],
+      [0.9, 0.7],
+      [0.0, 1.0],
+      [-0.7, 0.5],
+    ];
+    const centerOffset = 0.25;
+    const halfThick = 0.3;
+    const cx = poly.reduce((s, p) => s + p[0], 0) / poly.length;
+    const cy = poly.reduce((s, p) => s + p[1], 0) / poly.length;
+
+    const mirrorX = new THREE.Matrix4().makeScale(-1, 1, 1);
+    const mirrorRotateTranslate = new THREE.Matrix4()
+      .makeTranslation(1.2, -0.4, 0.8)
+      .multiply(new THREE.Matrix4().makeRotationZ(0.45))
+      .multiply(new THREE.Matrix4().makeScale(1, -1, 1));
+
+    const cases: readonly {
+      label: string;
+      axis: "z" | "x" | "y";
+      matrix?: THREE.Matrix4;
+    }[] = [
+      { label: "axis=z", axis: "z" },
+      { label: "axis=x", axis: "x" },
+      { label: "axis=y", axis: "y" },
+      { label: "axis=z mirrored", axis: "z", matrix: mirrorX },
+      { label: "axis=x mirrored", axis: "x", matrix: mirrorX },
+      { label: "axis=y mirrored+rotated", axis: "y", matrix: mirrorRotateTranslate },
+    ];
+
+    let refVolume: number | null = null;
+    for (const tc of cases) {
+      const b = createProceduralSculptBuilder({ bakeAO: false });
+      b.joint("root", -1, 0, 0, 0);
+      b.plate(poly, centerOffset, halfThick, 0x3b4a5e, 0xd9a74c, 0x2c3b50, 0, {
+        axis: tc.axis,
+        matrix: tc.matrix,
+      });
+      const compiled = b.compile();
+      const vol = computeSignedVolume(compiled.geometry);
+      expect(vol, `${tc.label} signed volume must be strictly positive`).toBeGreaterThan(0.5);
+      if (refVolume === null) {
+        refVolume = vol;
+      } else {
+        expect(vol, `${tc.label} volume magnitude should match axis=z`).toBeCloseTo(refVolume, 5);
+      }
+
+      const center =
+        tc.axis === "x"
+          ? new THREE.Vector3(centerOffset, cy, cx)
+          : tc.axis === "y"
+            ? new THREE.Vector3(cx, centerOffset, cy)
+            : new THREE.Vector3(cx, cy, centerOffset);
+      if (tc.matrix) center.applyMatrix4(tc.matrix);
+      assertOutwardConvexNormals(compiled.geometry, center, tc.label);
+      compiled.geometry.dispose();
+    }
+  });
+
+  it("keeps double-sided emitQuad diagonals identical on non-coplanar membraneGrid and drape surfaces", () => {
+    const b = createProceduralSculptBuilder({ bakeAO: false, verticalShading: false });
+    b.joint("root", -1, 0, 0, 0);
+    // Strongly non-coplanar twisted quad: a=(0,0,0), b=(1,0,0), c=(1,1,1), d=(0,1,0)
+    b.membraneGrid(
+      [
+        [
+          { position: [0, 0, 0], color: 0x336699 },
+          { position: [1, 0, 0], color: 0x336699 },
+        ],
+        [
+          { position: [0, 1, 0], color: 0x336699 },
+          { position: [1, 1, 1], color: 0x336699 },
+        ],
+      ],
+      { doubleSided: true },
+    );
+
+    const compiled = b.compile();
+    const pos = compiled.geometry.getAttribute("position")!;
+    const norm = compiled.geometry.getAttribute("normal")!;
+    expect(compiled.triangleCount).toBe(4);
+
+    const frontTris: { a: THREE.Vector3; b: THREE.Vector3; c: THREE.Vector3; n: THREE.Vector3 }[] = [];
+    const backTris: { a: THREE.Vector3; b: THREE.Vector3; c: THREE.Vector3; n: THREE.Vector3 }[] = [];
+    for (let i = 0; i < pos.count; i += 3) {
+      const a = new THREE.Vector3().fromBufferAttribute(pos, i);
+      const bV = new THREE.Vector3().fromBufferAttribute(pos, i + 1);
+      const c = new THREE.Vector3().fromBufferAttribute(pos, i + 2);
+      const n = new THREE.Vector3().fromBufferAttribute(norm, i);
+      if (n.z >= 0) frontTris.push({ a, b: bV, c, n });
+      else backTris.push({ a, b: bV, c, n });
+    }
+    expect(frontTris).toHaveLength(2);
+    expect(backTris).toHaveLength(2);
+
+    const zFront = interpolateSurfaceZAtXY(frontTris, 0.5, 0.5);
+    const zBack = interpolateSurfaceZAtXY(backTris, 0.5, 0.5);
+    expect(zFront).toBeCloseTo(0.5, 6);
+    expect(Math.abs(zFront - zBack)).toBeLessThan(1e-6);
+
+    // Every front triangle must pair with a back triangle having strictly opposite normal
+    for (let t = 0; t < frontTris.length; t++) {
+      expect(frontTris[t]!.n.dot(backTris[t]!.n)).toBeCloseTo(-1, 6);
+    }
+    compiled.geometry.dispose();
+
+    // Verify double-sided drape() also pairs front and back triangles with strictly opposite normals
+    const db = createProceduralSculptBuilder({ bakeAO: false, verticalShading: false });
+    const root = db.joint("root", -1, 0, 1.2, 0);
+    const tail = db.joint("tail", root, 0, 0.6, -0.3);
+    db.use(root);
+    db.drape(
+      [
+        [0, 1.4, -0.2, 0.4, 0.12, 0.0, 0x16385c, 0xd8a84a],
+        [0, 0.6, -0.5, 0.6, 0.28, 1.0, 0x102845, 0xd8a84a],
+      ],
+      tail,
+      3,
+      null,
+      { doubleSided: true },
+    );
+    const dComp = db.compile();
+    const dPos = dComp.geometry.getAttribute("position")!;
+    const dNorm = dComp.geometry.getAttribute("normal")!;
+    // Emitted in pairs per quad: 2 front tris followed by 2 back tris
+    expect(dComp.triangleCount % 4).toBe(0);
+    for (let q = 0; q < dComp.triangleCount; q += 4) {
+      for (let sub = 0; sub < 2; sub++) {
+        const fIdx = (q + sub) * 3;
+        const bIdx = (q + 2 + sub) * 3;
+        const nFront = new THREE.Vector3().fromBufferAttribute(dNorm, fIdx);
+        const nBack = new THREE.Vector3().fromBufferAttribute(dNorm, bIdx);
+        expect(nFront.dot(nBack)).toBeCloseTo(-1, 6);
+        // Same centroid proves coincident triangles along the same diagonal
+        const cF = new THREE.Vector3()
+          .fromBufferAttribute(dPos, fIdx)
+          .add(new THREE.Vector3().fromBufferAttribute(dPos, fIdx + 1))
+          .add(new THREE.Vector3().fromBufferAttribute(dPos, fIdx + 2))
+          .multiplyScalar(1 / 3);
+        const cB = new THREE.Vector3()
+          .fromBufferAttribute(dPos, bIdx)
+          .add(new THREE.Vector3().fromBufferAttribute(dPos, bIdx + 1))
+          .add(new THREE.Vector3().fromBufferAttribute(dPos, bIdx + 2))
+          .multiplyScalar(1 / 3);
+        expect(cF.distanceTo(cB)).toBeLessThan(1e-6);
+      }
+    }
+    dComp.geometry.dispose();
+  });
+
+  it("emits exact planar face normals on smooth loft() and sweep() end caps and supports openEnds", () => {
+    const sides = 8;
+
+    // 1. Smooth loft with default caps
+    const loftCapped = createProceduralSculptBuilder({ bakeAO: false });
+    loftCapped.joint("root", -1, 0, 1.0, 0);
+    loftCapped.loft(0, 0, [[0, 0.5], [1, 0.6], [2, 0.4]], 0x3b4a5e, sides, 0, 0, true);
+    const lcComp = loftCapped.compile();
+    const lcPos = lcComp.geometry.getAttribute("position")!;
+    const lcNorm = lcComp.geometry.getAttribute("normal")!;
+    const expectedSideTris = sides * 2 * 2;
+    const expectedCapTris = (sides - 2) * 2;
+    expect(lcComp.triangleCount).toBe(expectedSideTris + expectedCapTris);
+
+    let bottomCapVerts = 0;
+    let topCapVerts = 0;
+    for (let i = 0; i < lcPos.count; i += 3) {
+      const y0 = lcPos.getY(i);
+      const y1 = lcPos.getY(i + 1);
+      const y2 = lcPos.getY(i + 2);
+      if (Math.abs(y0) < 1e-6 && Math.abs(y1) < 1e-6 && Math.abs(y2) < 1e-6) {
+        for (let k = 0; k < 3; k++) {
+          expect(lcNorm.getX(i + k)).toBeCloseTo(0, 6);
+          expect(lcNorm.getY(i + k)).toBeCloseTo(-1, 6);
+          expect(lcNorm.getZ(i + k)).toBeCloseTo(0, 6);
+          bottomCapVerts++;
+        }
+      } else if (Math.abs(y0 - 2) < 1e-6 && Math.abs(y1 - 2) < 1e-6 && Math.abs(y2 - 2) < 1e-6) {
+        for (let k = 0; k < 3; k++) {
+          expect(lcNorm.getX(i + k)).toBeCloseTo(0, 6);
+          expect(lcNorm.getY(i + k)).toBeCloseTo(1, 6);
+          expect(lcNorm.getZ(i + k)).toBeCloseTo(0, 6);
+          topCapVerts++;
+        }
+      }
+    }
+    expect(bottomCapVerts).toBe((sides - 2) * 3);
+    expect(topCapVerts).toBe((sides - 2) * 3);
+    lcComp.geometry.dispose();
+
+    // 2. Smooth loft with openEnds: true omits all end caps
+    const loftOpen = createProceduralSculptBuilder({ bakeAO: false });
+    loftOpen.joint("root", -1, 0, 1.0, 0);
+    loftOpen.loft(0, 0, [[0, 0.5], [1, 0.6], [2, 0.4]], 0x3b4a5e, sides, 0, 0, true, {
+      openEnds: true,
+    });
+    const loComp = loftOpen.compile();
+    expect(loComp.triangleCount).toBe(expectedSideTris);
+    loComp.geometry.dispose();
+
+    // 3. Smooth sweep along +X with default caps emits exact (-1,0,0) / (+1,0,0) cap normals
+    const sweepCapped = createProceduralSculptBuilder({ bakeAO: false });
+    sweepCapped.joint("root", -1, 0, 1.0, 0);
+    sweepCapped.sweep(
+      [
+        [0, 1, 0, 0.3],
+        [1, 1, 0, 0.28],
+        [2, 1, 0, 0.22],
+      ],
+      0xc99642,
+      sides,
+      0,
+      { smoothNormals: true },
+    );
+    const scComp = sweepCapped.compile();
+    const scPos = scComp.geometry.getAttribute("position")!;
+    const scNorm = scComp.geometry.getAttribute("normal")!;
+    expect(scComp.triangleCount).toBe(expectedSideTris + expectedCapTris);
+
+    let startCapVerts = 0;
+    let endCapVerts = 0;
+    for (let i = 0; i < scPos.count; i += 3) {
+      const x0 = scPos.getX(i);
+      const x1 = scPos.getX(i + 1);
+      const x2 = scPos.getX(i + 2);
+      if (Math.abs(x0) < 1e-6 && Math.abs(x1) < 1e-6 && Math.abs(x2) < 1e-6) {
+        for (let k = 0; k < 3; k++) {
+          expect(scNorm.getX(i + k)).toBeCloseTo(-1, 6);
+          expect(scNorm.getY(i + k)).toBeCloseTo(0, 6);
+          expect(scNorm.getZ(i + k)).toBeCloseTo(0, 6);
+          startCapVerts++;
+        }
+      } else if (Math.abs(x0 - 2) < 1e-6 && Math.abs(x1 - 2) < 1e-6 && Math.abs(x2 - 2) < 1e-6) {
+        for (let k = 0; k < 3; k++) {
+          expect(scNorm.getX(i + k)).toBeCloseTo(1, 6);
+          expect(scNorm.getY(i + k)).toBeCloseTo(0, 6);
+          expect(scNorm.getZ(i + k)).toBeCloseTo(0, 6);
+          endCapVerts++;
+        }
+      }
+    }
+    expect(startCapVerts).toBe((sides - 2) * 3);
+    expect(endCapVerts).toBe((sides - 2) * 3);
+    scComp.geometry.dispose();
+
+    // 4. Smooth sweep with openEnds: true omits all end caps cleanly
+    const sweepOpen = createProceduralSculptBuilder({ bakeAO: false });
+    sweepOpen.joint("root", -1, 0, 1.0, 0);
+    sweepOpen.sweep(
+      [
+        [0, 1, 0, 0.3],
+        [1, 1, 0, 0.28],
+        [2, 1, 0, 0.22],
+      ],
+      0xc99642,
+      sides,
+      0,
+      { smoothNormals: true, openEnds: true },
+    );
+    const soComp = sweepOpen.compile();
+    expect(soComp.triangleCount).toBe(expectedSideTris);
+    soComp.geometry.dispose();
+  });
+
+  it("handles descending loft() ring order with positive signed volume, outward FrontSide winding, and capStart/capEnd semantics", () => {
+    const sides = 9;
+    const ascRings = [
+      [0.0, 0.45, 0.38, 0.06, -0.04],
+      [1.0, 0.68, 0.52, -0.05, 0.08],
+      [2.0, 0.34, 0.29, 0.04, 0.02],
+    ] as const;
+    const descRings = [...ascRings].reverse();
+
+    const buildLoft = (
+      rings: readonly (readonly [number, number, number, number, number])[],
+      options?: { capStart?: boolean; capEnd?: boolean; openEnds?: boolean },
+    ) => {
+      const b = createProceduralSculptBuilder({ bakeAO: false });
+      b.joint("root", -1, 0, 1.0, 0);
+      b.loft(0, 0, rings, 0x3b4a5e, sides, 0, 0, true, options);
+      return b.compile();
+    };
+
+    const ascComp = buildLoft(ascRings);
+    const descComp = buildLoft(descRings);
+    const ascVol = computeSignedVolume(ascComp.geometry);
+    const descVol = computeSignedVolume(descComp.geometry);
+
+    expect(ascVol).toBeGreaterThan(0.5);
+    expect(descVol).toBeGreaterThan(0.5);
+    expect(descVol).toBeCloseTo(ascVol, 5);
+
+    const inspectCaps = (geo: THREE.BufferGeometry) => {
+      const pos = geo.getAttribute("position")!;
+      const norm = geo.getAttribute("normal")!;
+      const a = new THREE.Vector3();
+      const bV = new THREE.Vector3();
+      const c = new THREE.Vector3();
+      const faceN = new THREE.Vector3();
+      let topCapTris = 0;
+      let bottomCapTris = 0;
+      let sideTris = 0;
+
+      for (let i = 0; i < pos.count; i += 3) {
+        a.fromBufferAttribute(pos, i);
+        bV.fromBufferAttribute(pos, i + 1);
+        c.fromBufferAttribute(pos, i + 2);
+        faceN.crossVectors(bV.clone().sub(a), c.clone().sub(a)).normalize();
+
+        if (Math.abs(a.y - 2.0) < 1e-6 && Math.abs(bV.y - 2.0) < 1e-6 && Math.abs(c.y - 2.0) < 1e-6) {
+          expect(faceN.y).toBeCloseTo(1, 6);
+          for (let k = 0; k < 3; k++) {
+            expect(norm.getY(i + k)).toBeCloseTo(1, 6);
+          }
+          topCapTris++;
+        } else if (Math.abs(a.y) < 1e-6 && Math.abs(bV.y) < 1e-6 && Math.abs(c.y) < 1e-6) {
+          expect(faceN.y).toBeCloseTo(-1, 6);
+          for (let k = 0; k < 3; k++) {
+            expect(norm.getY(i + k)).toBeCloseTo(-1, 6);
+          }
+          bottomCapTris++;
+        } else {
+          // Side triangle: geometric face normal must agree with outward radial normal from loft centerline
+          const centerY = (a.y + bV.y + c.y) / 3;
+          const triCenter = a.clone().add(bV).add(c).multiplyScalar(1 / 3);
+          const radial = new THREE.Vector3(triCenter.x, 0, triCenter.z);
+          if (radial.lengthSq() > 1e-6) {
+            expect(faceN.dot(radial), `side tri at y=${centerY.toFixed(2)} must face outward`).toBeGreaterThan(0);
+          }
+          sideTris++;
+        }
+      }
+      return { topCapTris, bottomCapTris, sideTris };
+    };
+
+    const ascCaps = inspectCaps(ascComp.geometry);
+    const descCaps = inspectCaps(descComp.geometry);
+    expect(ascCaps).toEqual({ topCapTris: sides - 2, bottomCapTris: sides - 2, sideTris: sides * 4 });
+    expect(descCaps).toEqual({ topCapTris: sides - 2, bottomCapTris: sides - 2, sideTris: sides * 4 });
+
+    // In descending order, rings[0] is top (y=2) and rings[last] is bottom (y=0):
+    // capStart: false omits ONLY top; capEnd: false omits ONLY bottom.
+    const descNoStart = buildLoft(descRings, { capStart: false });
+    expect(inspectCaps(descNoStart.geometry)).toEqual({
+      topCapTris: 0,
+      bottomCapTris: sides - 2,
+      sideTris: sides * 4,
+    });
+    const descNoEnd = buildLoft(descRings, { capEnd: false });
+    expect(inspectCaps(descNoEnd.geometry)).toEqual({
+      topCapTris: sides - 2,
+      bottomCapTris: 0,
+      sideTris: sides * 4,
+    });
+
+    ascComp.geometry.dispose();
+    descComp.geometry.dispose();
+    descNoStart.geometry.dispose();
+    descNoEnd.geometry.dispose();
+  });
+
+  it("supports stylized-classic rim preset, guards shininess finiteness/runtime mutation, and removes view epsilon bias", () => {
+    const compileMock = (mat: THREE.MeshPhongMaterial) => {
+      const shader = {
+        uniforms: {} as Record<string, { value: unknown }>,
+        vertexShader: "#include <color_vertex>",
+        fragmentShader:
+          "#include <lights_phong_fragment>\n#include <emissivemap_fragment>\n#include <opaque_fragment>",
+      } as unknown as THREE.WebGLProgramParametersWithUniforms;
+      mat.onBeforeCompile(shader, {} as THREE.WebGLRenderer);
+      return shader;
+    };
+
+    const classicMat = createSculptedRimMaterial({ preset: "stylized-classic" });
+    expect(classicMat.specular.getHex()).toBe(0xb4bbca);
+    expect(classicMat.shininess).toBe(31);
+    const classicShader = compileMock(classicMat);
+    const cu = classicShader.uniforms as Record<string, { value: unknown }>;
+    expect(cu.uSculptSpecularSlope?.value).toBeCloseTo(0.51, 6);
+    expect(cu.uSculptBaseShininess?.value).toBeCloseTo(31.0, 6);
+    expect(cu.uSculptShininessMin?.value).toBeCloseTo(13.0, 6);
+    expect(cu.uSculptShininessMax?.value).toBeCloseTo(54.0, 6);
+    expect(cu.uSculptSpecularColorMix?.value).toBeCloseTo(0.39, 6);
+    const rimColor = cu.uSculptRimColor?.value as THREE.Color;
+    expect(rimColor.r).toBeCloseTo(0.016, 6);
+    expect(rimColor.g).toBeCloseTo(0.027, 6);
+    expect(rimColor.b).toBeCloseTo(0.047, 6);
+    expect(cu.uSculptRimStrength?.value).toBeCloseTo(1.0, 6);
+    expect(cu.uSculptRimEcho?.value).toBeCloseTo(0.32, 6);
+    expect(cu.uSculptAmbientLift?.value).toBeCloseTo(0.055, 6);
+    expect(cu.uSculptGlimmerStrength?.value).toBeCloseTo(0.78, 6);
+    expect(cu.uSculptHighlightThresh?.value).toBeCloseTo(0.68, 6);
+    expect(cu.uSculptHighlightRolloff?.value).toBeCloseTo(3.1, 6);
+
+    // Classic preset uses exact zero-guarded normalize(vViewPosition) without additive + vec3(1e-5) bias
+    expect(classicShader.fragmentShader).not.toContain("vViewPosition + vec3(1e-5)");
+    expect(classicShader.fragmentShader).toContain("length(vViewPosition) > 0.0");
+    expect(classicShader.fragmentShader).toContain("normalize(vViewPosition)");
+
+    // Dynamic shininess scaling uses Three.js built-in `shininess` uniform + safe upper clamp
+    expect(classicShader.fragmentShader).toContain("min(max(shininess, 1.0), 1024.0)");
+    expect(classicShader.fragmentShader).toContain("scSafeShininess / uSculptBaseShininess");
+    expect(classicShader.fragmentShader).toContain(
+      "clamp(mix(uSculptShininessMin, uSculptShininessMax, vSculptFinish.y) * scShininessScale, 1.0, 2048.0)",
+    );
+
+    // Default preset retains backward-compatible view expression
+    const defaultMat = createSculptedRimMaterial();
+    const defaultShader = compileMock(defaultMat);
+    expect(defaultShader.fragmentShader).toContain("vViewPosition + vec3(1e-5)");
+
+    // Extreme, non-finite, negative, and valid shininess inputs across both presets stay finite and clamped
+    for (const preset of ["default", "stylized-classic"] as const) {
+      const base = preset === "stylized-classic" ? 31 : 32;
+      const cases: readonly [number, number][] = [
+        [0, 1],
+        [-4, 1],
+        [Number.NaN, base],
+        [Number.POSITIVE_INFINITY, base],
+        [Number.NEGATIVE_INFINITY, base],
+        [2e38, 1024],
+        [Number.MAX_VALUE, 1024],
+        [16, 16],
+        [64, 64],
+      ];
+      for (const [input, expected] of cases) {
+        const m = createSculptedRimMaterial({ preset, shininess: input });
+        expect(m.shininess, `${preset} shininess=${String(input)}`).toBe(expected);
+        expect(Number.isFinite(m.shininess)).toBe(true);
+        const s = compileMock(m);
+        for (const [uKey, uObj] of Object.entries(s.uniforms)) {
+          if (typeof uObj.value === "number") {
+            expect(Number.isFinite(uObj.value), `${preset} uniform ${uKey}`).toBe(true);
+          }
+        }
+        m.dispose();
+      }
+    }
+
+    // Runtime mutation of `mat.shininess` updates safely and matches constructor-configured material
+    const mutatedMat = createSculptedRimMaterial();
+    const constructed64 = createSculptedRimMaterial({ shininess: 64 });
+    mutatedMat.shininess = 64;
+    expect(mutatedMat.shininess).toBe(constructed64.shininess);
+    expect(compileMock(mutatedMat).fragmentShader).toBe(compileMock(constructed64).fragmentShader);
+
+    mutatedMat.shininess = 2e38;
+    expect(mutatedMat.shininess).toBe(1024);
+    mutatedMat.shininess = Number.NaN;
+    expect(mutatedMat.shininess).toBe(32);
+    mutatedMat.shininess = -10;
+    expect(mutatedMat.shininess).toBe(1);
+
+    classicMat.dispose();
+    defaultMat.dispose();
+    mutatedMat.dispose();
+    constructed64.dispose();
+  });
+
+  it("calibrates default sparse bakeVoxelAO scale cap (14 vox/u) on boss-scale mesh vs dense with zero NaNs", () => {
+    // Representative ~2.6 x 3.0 x 2.0 multi-part articulated boss fixture
+    const b = createProceduralSculptBuilder({ bakeAO: false });
+    b.joint("root", -1, 0, 1.35, 0);
+    b.loft(
+      0,
+      0,
+      [
+        [0.15, 0.52, 0.44],
+        [0.95, 0.77, 0.62],
+        [1.65, 0.74, 0.58],
+        [2.25, 0.42, 0.4],
+      ],
+      0x8899aa,
+      9,
+    );
+    b.loft(
+      0,
+      0.14,
+      [
+        [0.65, 0.68, 0.55],
+        [1.35, 0.82, 0.64],
+        [1.95, 0.66, 0.52],
+      ],
+      0x8899aa,
+      9,
+    );
+    b.loft(0, 0.16, [[2.05, 0.44, 0.42], [2.42, 0.48, 0.46], [2.68, 0.32, 0.34]], 0x8899aa, 8);
+    b.ball(0, 0.45, 0.05, 0.52, 0.34, 0.44, 0x8899aa, 10);
+    b.ball(0, 2.02, 0.25, 0.34, 0.26, 0.32, 0x8899aa, 10);
+    for (const side of [-1, 1] as const) {
+      b.ball(side * 0.72, 1.75, 0.06, 0.36, 0.32, 0.34, 0x8899aa, 10);
+      b.ball(side * 0.42, 0.65, 0.04, 0.32, 0.34, 0.32, 0x8899aa, 10);
+      b.sweep(
+        [
+          [side * 0.45, 0.68, 0.05, 0.26],
+          [side * 0.52, 0.32, 0.14, 0.24],
+          [side * 0.55, 0.02, 0.22, 0.28],
+        ],
+        0x8899aa,
+        7,
+      );
+      b.sweep(
+        [
+          [side * 0.68, 1.78, 0.05, 0.3],
+          [side * 0.96, 1.25, 0.2, 0.27],
+          [side * 1.05, 0.52, 0.34, 0.24],
+        ],
+        0x8899aa,
+        7,
+      );
+      b.sweep(
+        [
+          [side * 0.65, 1.88, -0.05, 0.24],
+          [side * 1.05, 1.55, -0.15, 0.2],
+          [side * 1.18, 1.1, -0.05, 0.15],
+        ],
+        0x8899aa,
+        7,
+      );
+      b.plate(
+        [
+          [side * 0.22, 0.85],
+          [side * 1.05, 0.98],
+          [side * 0.98, 1.92],
+          [side * 0.22, 1.85],
+        ],
+        0.52,
+        0.1,
+        0x8899aa,
+      );
+      b.plate(
+        [
+          [side * 0.22, 0.85],
+          [side * 1.05, 0.98],
+          [side * 0.98, 1.92],
+          [side * 0.22, 1.85],
+        ],
+        -0.52,
+        0.1,
+        0x8899aa,
+      );
+      for (let h = 0; h < 3; h++) {
+        b.sweep(
+          [
+            [side * (0.28 + h * 0.14), 2.15 + h * 0.08, -0.08 - h * 0.06, 0.16],
+            [side * (0.72 + h * 0.18), 2.55 + h * 0.06, -0.22 - h * 0.08, 0.11],
+            [side * (1.05 + h * 0.12), 2.88 - h * 0.05, -0.15 - h * 0.08, 0.04],
+          ],
+          0x8899aa,
+          7,
+        );
+      }
+    }
+    for (let s = 0; s < 3; s++) {
+      b.sweep(
+        [
+          [0, 0.95 + s * 0.42, -0.46, 0.18],
+          [0, 1.22 + s * 0.42, -0.88, 0.12],
+          [0, 1.48 + s * 0.42, -1.18, 0.04],
+        ],
+        0x8899aa,
+        5,
+      );
+    }
+
+    const compiled = b.compile();
+    const pos = Array.from(compiled.geometry.getAttribute("position")!.array as Float32Array);
+    const norm = Array.from(compiled.geometry.getAttribute("normal")!.array as Float32Array);
+    const colBase = Array.from(compiled.geometry.getAttribute("color")!.array as Float32Array);
+    const glim = Array.from(compiled.geometry.getAttribute("glimmer")!.array as Float32Array);
+
+    const colDefault = colBase.slice();
+    const colSparse = colBase.slice();
+    const colSparse14 = colBase.slice();
+    const colSparseUncapped = colBase.slice();
+    const colDense = colBase.slice();
+
+    bakeVoxelAO(pos, norm, colDefault, glim);
+    bakeVoxelAO(pos, norm, colSparse, glim, { sampling: "sparse" });
+    bakeVoxelAO(pos, norm, colSparse14, glim, { sampling: "sparse", voxelScale: 14 });
+    bakeVoxelAO(pos, norm, colSparseUncapped, glim, { sampling: "sparse", voxelScale: 19.4 });
+    bakeVoxelAO(pos, norm, colDense, glim, { sampling: "dense" });
+
+    // Default must match explicit "sparse"
+    expect(colDefault).toEqual(colSparse);
+
+    const sparseRedDrop: number[] = [];
+    const sparse14RedDrop: number[] = [];
+    const sparseUncappedRedDrop: number[] = [];
+    const denseRedDrop: number[] = [];
+    for (let i = 0; i < glim.length; i++) {
+      const r0 = colBase[i * 3]!;
+      const rS = colSparse[i * 3]!;
+      const rS14 = colSparse14[i * 3]!;
+      const rSU = colSparseUncapped[i * 3]!;
+      const rD = colDense[i * 3]!;
+      expect(Number.isFinite(rS)).toBe(true);
+      expect(Number.isFinite(rS14)).toBe(true);
+      expect(Number.isFinite(rD)).toBe(true);
+      expect(Number.isFinite(colSparse[i * 3 + 1]!)).toBe(true);
+      expect(Number.isFinite(colDense[i * 3 + 2]!)).toBe(true);
+      if (r0 > 1e-6) {
+        sparseRedDrop.push((r0 - rS) / r0);
+        sparse14RedDrop.push((r0 - rS14) / r0);
+        sparseUncappedRedDrop.push((r0 - rSU) / r0);
+        denseRedDrop.push((r0 - rD) / r0);
+      }
+    }
+
+    const p90Sparse = percentile(sparseRedDrop, 0.9);
+    const p90Sparse14 = percentile(sparse14RedDrop, 0.9);
+    const p90SparseUncapped = percentile(sparseUncappedRedDrop, 0.9);
+    const p90Dense = percentile(denseRedDrop, 0.9);
+
+    // Default sparse caps auto-fit at 14 vox/u so P90 aligns with classic ~17.8% target & explicit voxelScale=14
+    expect(p90Sparse).toBeGreaterThan(0.15);
+    expect(p90Sparse).toBeLessThan(0.21);
+    expect(Math.abs(p90Sparse - p90Sparse14)).toBeLessThan(0.015);
+    expect(p90Sparse - p90SparseUncapped).toBeGreaterThan(0.05);
+    expect(p90Dense - p90Sparse).toBeGreaterThan(0.05);
+
+    // Extreme fixed voxelScale out-of-bounds coordinates must remain finite (per-axis skip preserved)
+    for (const sampling of ["sparse", "dense"] as const) {
+      const colOob = colBase.slice();
+      bakeVoxelAO(pos, norm, colOob, glim, { voxelScale: 120, sampling });
+      for (const v of colOob) {
+        expect(Number.isFinite(v)).toBe(true);
+      }
+    }
+
+    compiled.geometry.dispose();
   });
 });
 

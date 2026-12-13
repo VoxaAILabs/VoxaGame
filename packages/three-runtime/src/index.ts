@@ -885,14 +885,19 @@ export {
   type SculptDrapeInlaySpec,
   type SculptDrapeOptions,
   type SculptDrapeRowSpec,
+  type SculptLoftOptions,
   type SculptLoftRingSpec,
   type SculptPlateOptions,
   type SculptRibbonPoint,
   type SculptSweepOptions,
   type SculptSweepPointSpec,
   type SculptedMaterialOptions,
+  type SculptedMaterialPreset,
+  type SculptedPbrMaterialOptions,
   type SculptedRigHandle,
+  type SculptedRimMaterialOptions,
   type VoxelAOOptions,
+  type VoxelAOSamplingMode,
 } from "./procedural-sculpt.js";
 
 export {
