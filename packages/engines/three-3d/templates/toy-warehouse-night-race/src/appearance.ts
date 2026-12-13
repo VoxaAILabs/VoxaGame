@@ -6,10 +6,10 @@ export const heroAppearance = {
     bodyUrl: "./assets/models/voxa_kart.glb",
     driverUrl: "./assets/models/voxa_driver.glb",
     animatedDriver: {
-      seatedHeightMeters: 1.46,
+      seatedHeightMeters: 1.28,
       clipName: "drive",
       yawRadians: Math.PI,
-      seatOffset: [0, 0.165, 0] as const,
+      seatOffset: [0, 0.08, 0.14] as const,
     },
   },
 };

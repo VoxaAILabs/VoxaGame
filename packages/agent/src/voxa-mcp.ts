@@ -1021,10 +1021,9 @@ export async function submitVoxaMcpModel3dJob(
         ...(cfg.apiKey !== undefined ? { apiKey: cfg.apiKey } : {}),
       });
     }
-    const vehicleImagePrompt =
-      req.assetProfile === "articulated-vehicle"
-        ? prepareVoxaVehicleRequest(req).prompt.trim()
-        : undefined;
+    // Voxa3D MCP `image_to_3d` schema strictly forbids extra `prompt` properties
+    // (`unexpected additional properties ["prompt"]`); articulated-vehicle geometry guidance
+    // is encoded in the 2D studio concept reference image instead.
     const created = await callVoxaMcpTool(
       cfg,
       "image_to_3d",
@@ -1032,7 +1031,6 @@ export async function submitVoxaMcpModel3dJob(
         image_id: imageId,
         mode,
         idempotency_key: req.idempotencyKey,
-        ...(vehicleImagePrompt ? { prompt: vehicleImagePrompt } : {}),
         ...(faceCount !== undefined ? { face_count: faceCount } : {}),
       },
       signal,
