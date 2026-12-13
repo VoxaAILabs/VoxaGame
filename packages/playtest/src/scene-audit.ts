@@ -1,6 +1,7 @@
 import {
   SceneAuditViewportReportSchema,
   normalizeSceneAuditViewportReport,
+  type EvaluateSceneAuditOptions,
   type LookPresetId,
   type SceneAuditPolicy,
   type SceneAuditCameraContext,
@@ -40,6 +41,7 @@ export function parseSceneAuditViewportReport(
   lookPreset?: LookPresetId,
   policy?: SceneAuditPolicy,
   cameraContext?: SceneAuditCameraContext,
+  options?: EvaluateSceneAuditOptions,
 ): SceneAuditViewportReport | undefined {
   if (!raw || typeof raw !== "object") return undefined;
   const record = raw as Record<string, unknown>;
@@ -115,7 +117,7 @@ export function parseSceneAuditViewportReport(
     defects: [],
   });
   if (!parsed.success) return undefined;
-  return normalizeSceneAuditViewportReport(parsed.data, lookPreset, policy, cameraContext);
+  return normalizeSceneAuditViewportReport(parsed.data, lookPreset, policy, cameraContext, options);
 }
 
 /**

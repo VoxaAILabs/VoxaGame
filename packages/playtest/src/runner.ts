@@ -84,6 +84,14 @@ import {
   type GameplayVerificationMode,
   type InputDeliveryBoundary,
 } from "./core-assertions.js";
+import {
+  collectVisualReviewFramesFromViewportRun,
+  computeInputTraceDigest,
+  persistVisualReviewEvidenceManifest,
+  resolveVisualReviewBackend,
+  type HostBurstFrameCapture,
+  type VisualReviewCapturedFrameInput,
+} from "./visual-review-evidence.js";
 import { startSealedArtifactServer, type SealedArtifactServer } from "./server.js";
 import {
   IN_PAGE_FIND_LARGEST_CANVAS_RECT_FN,
@@ -303,6 +311,12 @@ export class PlaywrightPlaytestRunner {
       const allWaivedConsoleErrors: string[] = [];
       const allPageErrors: string[] = [];
       const traceSteps: Array<{ viewportId: string; steps: InputTraceStep[] }> = [];
+      const viewportVisualCaptures: Array<{
+        viewport: ViewportPreset;
+        env: RuntimeEnvironmentInfo;
+        quality?: ViewportQuality;
+        frames: VisualReviewCapturedFrameInput[];
+      }> = [];
       let allViewportsDetectedHook = true;
 
       for (const vp of params.profile.viewports) {
@@ -336,6 +350,14 @@ export class PlaywrightPlaytestRunner {
         }
         environments.push(vpResult.env);
         if (vpResult.quality) qualityRuns.push(vpResult.quality);
+        if (vpResult.visualReviewFrames?.length) {
+          viewportVisualCaptures.push({
+            viewport: vp,
+            env: vpResult.env,
+            ...(vpResult.quality ? { quality: vpResult.quality } : {}),
+            frames: vpResult.visualReviewFrames,
+          });
+        }
         assertions.push(...vpResult.assertions);
         if (vpResult.terminalEvidence?.length) terminalEvidence.push(...vpResult.terminalEvidence);
         if (vpResult.wheelRotationEvidence) wheelRotationEvidence.push(vpResult.wheelRotationEvidence);
@@ -365,6 +387,48 @@ export class PlaywrightPlaytestRunner {
       const tracePath = path.join(params.evidenceOutputDir, "trace.json");
       await writeFile(tracePath, JSON.stringify({ seed: params.seed, traceSteps }, null, 2), "utf8");
 
+      let visualReviewEvidence: import("@pressmake/protocol").VisualReviewEvidenceManifest | undefined;
+      if (params.profile.visualGateMode === "visual-review-v2" && viewportVisualCaptures.length > 0) {
+        const inputTraceDigest = computeInputTraceDigest(params.seed, traceSteps);
+        const primaryCapture =
+          viewportVisualCaptures.find((entry) => entry.viewport.id === "desktop") ??
+          viewportVisualCaptures[0]!;
+        for (const capture of viewportVisualCaptures) {
+          const isPrimary = capture === primaryCapture;
+          try {
+            const manifest = await persistVisualReviewEvidenceManifest({
+              artifactDigestHex: params.artifact.artifactDigestHex,
+              seed: params.seed,
+              backend: resolveVisualReviewBackend(capture.env),
+              viewport: {
+                id: capture.viewport.id,
+                width: capture.viewport.width,
+                height: capture.viewport.height,
+                dpr: capture.viewport.isMobile ? 2 : 1,
+              },
+              exposure: 1,
+              qualityTier: capture.quality?.runtime.renderCapabilityTier ?? "default",
+              frames: capture.frames,
+              inputTraceDigest,
+              evidenceOutputDir: params.evidenceOutputDir,
+              ...(params.evidenceBaseDir ? { evidenceBaseDir: params.evidenceBaseDir } : {}),
+              manifestFileName: isPrimary
+                ? "visual-review-manifest.json"
+                : `visual-review-manifest-${capture.viewport.id}.json`,
+              ...(params.signal ? { signal: params.signal } : {}),
+            });
+            if (isPrimary) {
+              visualReviewEvidence = manifest;
+            }
+          } catch (err) {
+            if (params.signal?.aborted) throw err;
+            allPageErrors.push(
+              `[${capture.viewport.id}] Failed to persist visual review evidence manifest: ${err instanceof Error ? err.message : String(err)}`,
+            );
+          }
+        }
+      }
+
       const { regressionProbes: lockedRegressionProbes, ...baseProfile } = params.profile;
       const evaluationProfile = relaxedHardwareForSoftwareHost
         ? { ...baseProfile, requireHardware3D: false }
@@ -380,6 +444,7 @@ export class PlaywrightPlaytestRunner {
         assertions,
         contactSheetPaths,
         qualityRuns,
+        ...(visualReviewEvidence ? { visualReviewEvidence } : {}),
         tracePath,
         consoleErrors: allConsoleErrors,
         waivedConsoleErrors: allWaivedConsoleErrors,
@@ -1059,6 +1124,7 @@ export class PlaywrightPlaytestRunner {
     wheelRotationEvidence?: WheelRotationEvidence;
     frames: string[];
     quality?: ViewportQuality;
+    visualReviewFrames?: VisualReviewCapturedFrameInput[];
     consoleErrors: string[];
     waivedConsoleErrors: string[];
     pageErrors: string[];
@@ -1066,6 +1132,11 @@ export class PlaywrightPlaytestRunner {
     hookDetected: boolean;
   }> {
     const vp = params.viewport;
+    const vpStartMs = Date.now();
+    let playingHudCapture: { png: Buffer; tick: number; timestampMs: number } | undefined;
+    let actionHudCapture: { png: Buffer; tick: number; timestampMs: number } | undefined;
+    let cleanCanvasCapture: { png: Buffer; tick: number; timestampMs: number } | undefined;
+    const burstCaptures: HostBurstFrameCapture[] = [];
     const effectiveBootTimeoutMs = params.softwareWebgl
       ? Math.max(params.profile.bootTimeoutMs, 45_000)
       : params.profile.bootTimeoutMs;
@@ -1341,10 +1412,16 @@ export class PlaywrightPlaytestRunner {
       const framePlaying = path.join(params.framesDir, `02-${vp.id}-playing.png`);
       let capturedPlaying = false;
       try {
-        decodeStandardPngRgba(await page.screenshot({ path: framePlaying, ...screenshotOpts }));
+        const playingBuf = await page.screenshot({ path: framePlaying, ...screenshotOpts });
+        decodeStandardPngRgba(playingBuf);
         capturedPlaying = true;
         fallbackScreenshot = framePlaying;
         frames.push(framePlaying);
+        playingHudCapture = {
+          png: playingBuf,
+          tick: ctrlDrained.points.at(-1)?.snapshot.tick ?? 0,
+          timestampMs: Math.max(0, Date.now() - vpStartMs),
+        };
       } catch (err) {
         if (params.signal?.aborted) throw err;
         pageErrors.push(
@@ -1708,10 +1785,16 @@ export class PlaywrightPlaytestRunner {
       const frameAction = path.join(params.framesDir, `03-${vp.id}-action.png`);
       let capturedAction = false;
       try {
-        decodeStandardPngRgba(await page.screenshot({ path: frameAction, ...screenshotOpts }));
+        const actionBuf = await page.screenshot({ path: frameAction, ...screenshotOpts });
+        decodeStandardPngRgba(actionBuf);
         capturedAction = true;
         fallbackScreenshot = frameAction;
         frames.push(frameAction);
+        actionHudCapture = {
+          png: actionBuf,
+          tick: snapInputEnd?.tick ?? 0,
+          timestampMs: Math.max(0, Date.now() - vpStartMs),
+        };
       } catch (err) {
         if (params.signal?.aborted) throw err;
         pageErrors.push(
@@ -1943,6 +2026,65 @@ export class PlaywrightPlaytestRunner {
         },
       });
       await persistViewportQualityFrames(quality, params.framesDir, params.evidenceBaseDir, params.signal);
+      if (params.profile.visualGateMode === "visual-review-v2" && startOk) {
+        const hasPureCanvasClean = Boolean(
+          (quality.frames.actionPng && quality.frames.actionFrameIncludesDom === false) ||
+            (quality.frames.playingPng && quality.frames.playingFrameIncludesDom === false),
+        );
+        if (!hasPureCanvasClean) {
+          try {
+            const canvasLocator = page.locator("canvas").first();
+            if ((await canvasLocator.count()) > 0 && (await canvasLocator.isVisible())) {
+              const canvasPng = await canvasLocator.screenshot(screenshotOpts);
+              decodeStandardPngRgba(canvasPng);
+              const snapNow = hookDetected ? await readSnapshotSafe(page) : null;
+              cleanCanvasCapture = {
+                png: canvasPng,
+                tick: snapNow?.ok ? snapNow.snapshot.tick : (quality.frames.actionTick ?? 0),
+                timestampMs: Math.max(0, Date.now() - vpStartMs),
+              };
+            }
+          } catch {
+            // Best-effort canvas element capture when Three audit frame is absent.
+          }
+        }
+        const burstPlan: ReadonlyArray<{ label: string; key: string }> = [
+          { label: "launch", key: "ArrowUp" },
+          { label: "move", key: "KeyW" },
+          { label: "turn", key: "ArrowRight" },
+        ];
+        for (const step of burstPlan) {
+          if (params.signal?.aborted) break;
+          try {
+            if (vp.hasTouch || vp.isMobile) {
+              await nativeTouchTapAt(
+                inputContext,
+                page,
+                Math.round(vp.width * (step.label === "turn" ? 0.72 : 0.5)),
+                Math.round(vp.height * 0.55),
+              );
+              await page.waitForTimeout(80);
+            } else {
+              await page.keyboard.down(step.key);
+              await page.waitForTimeout(80);
+              await page.keyboard.up(step.key);
+            }
+            const burstPng = await page.screenshot(screenshotOpts);
+            decodeStandardPngRgba(burstPng);
+            const snapBurst = hookDetected ? await readSnapshotSafe(page) : null;
+            burstCaptures.push({
+              label: step.label,
+              tick: snapBurst?.ok ? snapBurst.snapshot.tick : (quality.frames.actionTick ?? 0),
+              timestampMs: Math.max(0, Date.now() - vpStartMs),
+              png: burstPng,
+              cameraLabel: `burst-${step.label}`,
+            });
+          } catch {
+            // Preserve partial burst captures without failing playability if page closed.
+            break;
+          }
+        }
+      }
       if (startOk && hookDetected) {
         const selfTestsAssertion = await executeGameSelfTests(
           script => page.evaluate(script),
@@ -2287,9 +2429,22 @@ export class PlaywrightPlaytestRunner {
       }
     }
 
+    const visualReviewFrames =
+      params.profile.visualGateMode === "visual-review-v2"
+        ? collectVisualReviewFramesFromViewportRun({
+            viewportId: vp.id,
+            ...(quality ? { quality } : {}),
+            ...(cleanCanvasCapture ? { cleanCanvasPng: cleanCanvasCapture } : {}),
+            ...(playingHudCapture ? { playingHudPng: playingHudCapture } : {}),
+            ...(actionHudCapture ? { actionHudPng: actionHudCapture } : {}),
+            ...(burstCaptures.length ? { burstCaptures } : {}),
+          })
+        : undefined;
+
     return {
       env,
       ...(quality ? { quality } : {}),
+      ...(visualReviewFrames?.length ? { visualReviewFrames } : {}),
       assertions,
       ...(vpTerminalEvidence.length ? { terminalEvidence: vpTerminalEvidence } : {}),
       ...(vpWheelRotationEvidence ? { wheelRotationEvidence: vpWheelRotationEvidence } : {}),

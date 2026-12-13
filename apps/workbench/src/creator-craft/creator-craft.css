@@ -433,9 +433,63 @@ html[data-ui-mode="creator"] .chat-pane > .pane-header {
 }
 
 .turn-verify-pill.is-verify-failed,
-.turn-verify-pill[data-verify-status="failed"] {
+.turn-verify-pill[data-verify-status="failed"],
+.turn-verify-pill.is-verify-pending_visual,
+.turn-verify-pill[data-verify-status="pending_visual"],
+.turn-verify-pill.is-verify-needs_refinement,
+.turn-verify-pill[data-verify-status="needs_refinement"],
+.turn-verify-pill.is-verify-legacy,
+.turn-verify-pill[data-verify-status="legacy"],
+.turn-verify-pill.is-verify-passed,
+.turn-verify-pill[data-verify-status="passed"] {
   background: var(--pm-craft-step-bg);
+  border: 0;
   box-shadow: inset 0 0 0 1px var(--pm-craft-hairline-subtle);
+}
+
+/* Apple Craft monochrome verify icon restraint — zero neon-green capsules */
+.turn-verify-pill .turn-verify-icon.is-passed,
+.turn-verify-pill[data-verify-status="passed"] .turn-verify-icon,
+.turn-verify-pill.is-verify-passed .turn-verify-icon {
+  color: var(--pm-text-2);
+}
+
+.turn-verify-pill .turn-verify-icon.is-pending_visual,
+.turn-verify-pill[data-verify-status="pending_visual"] .turn-verify-icon,
+.turn-verify-pill.is-verify-pending_visual .turn-verify-icon,
+.turn-verify-pill .turn-verify-icon.is-legacy,
+.turn-verify-pill[data-verify-status="legacy"] .turn-verify-icon,
+.turn-verify-pill.is-verify-legacy .turn-verify-icon {
+  color: var(--pm-text-3);
+}
+
+.turn-verify-pill .turn-verify-icon.is-needs_refinement,
+.turn-verify-pill[data-verify-status="needs_refinement"] .turn-verify-icon,
+.turn-verify-pill.is-verify-needs_refinement .turn-verify-icon {
+  color: var(--pm-text-2);
+}
+
+.proof-visual-status {
+  margin: 0;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--pm-text-2);
+  line-height: 1.45;
+}
+
+.proof-visual-meta {
+  margin: 0;
+  font-size: 11px;
+  color: var(--pm-text-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.proof-visual-defects {
+  margin: 2px 0 0;
+  padding-left: 16px;
+  font-size: 11.5px;
+  color: var(--pm-text-2);
+  line-height: 1.45;
 }
 
 [data-theme="light"] .proof-line.turn-verify-pill,

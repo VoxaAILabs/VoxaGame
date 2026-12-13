@@ -4,6 +4,8 @@ import {
   buildPlaytestPolishPrompt,
   summarizeRevisionEvidence,
 } from "./evidence.js";
+import { setActiveWorkbenchLocale } from "./i18n/runtime-locale.js";
+import { resolveVerifyPillState } from "./stream-view.js";
 import type { RevisionEvidenceResponse, WorkspaceMediaAssetPreview } from "./types.js";
 import {
   clearBoundedMediaPreviewCache,
@@ -488,6 +490,235 @@ describe("Workbench evidence uiCraft canonical harmonization & summaries", () =>
       label: "玩法与自动质量检查通过",
       qualityGaps: [],
       uiCraftStatus: "pass",
+    });
+  });
+});
+
+describe("Wave 1B — Workbench Honest Status Badges (visual-review-v2 vs legacy-proxy, zh-CN & en-US 0 CJK leak)", () => {
+  const digest = "e".repeat(64);
+  const dualEnvs: RevisionEvidenceResponse["evidence"]["environments"] = [
+    {
+      browserName: "chromium",
+      browserVersion: "156.0.0.0",
+      gpuBackend: "ANGLE Metal",
+      renderMode: "hardware",
+      webgl2Available: true,
+      viewportId: "desktop",
+      viewportWidth: 1280,
+      viewportHeight: 720,
+    },
+    {
+      browserName: "chromium",
+      browserVersion: "156.0.0.0",
+      gpuBackend: "ANGLE Metal",
+      renderMode: "hardware",
+      webgl2Available: true,
+      viewportId: "mobile",
+      viewportWidth: 390,
+      viewportHeight: 844,
+    },
+  ];
+
+  function makeV2Evidence(
+    overrides?: Partial<RevisionEvidenceResponse["evidence"]>,
+  ): RevisionEvidenceResponse["evidence"] {
+    return {
+      evidenceId: "ev-v2-wb",
+      artifactDigestHex: digest,
+      testSuiteVersion: "1.1.0",
+      seed: 42,
+      startSceneId: "main",
+      hookDetected: true,
+      smokePromotionAuthorized: false,
+      verificationLevel: "gameplay_verified",
+      promotable: true,
+      visualGateMode: "visual-review-v2",
+      playabilityStatus: "verified",
+      visualDeliveryStatus: "pending_visual_review",
+      environments: dualEnvs,
+      assertions: [
+        { id: "boot_no_errors", viewportId: "desktop", name: "Boot", mandatory: true, passed: true },
+        { id: "real_input_moves_player", viewportId: "desktop", name: "Input", mandatory: true, passed: true },
+      ],
+      contactSheetPaths: ["frames/02-desktop-playing.png"],
+      consoleErrors: [],
+      waivedConsoleErrors: [],
+      pageErrors: [],
+      durationMs: 220,
+      createdAt: "2026-12-14T00:00:00.000Z",
+      ...overrides,
+    };
+  }
+
+  const baseRev = {
+    evidenceId: "ev-v2-wb",
+    verificationTrack: "full_gate" as const,
+    needsFullShipCheck: false,
+  };
+
+  afterEach(() => {
+    setActiveWorkbenchLocale("zh-CN");
+  });
+
+  it("displays honest pending_visual_review copy for visual-review-v2 (never claims 3A visual passed)", () => {
+    const ev = makeV2Evidence({ visualDeliveryStatus: "pending_visual_review" });
+    const resp = { revision: { revision: 1 }, evidence: ev, frames: [] } as unknown as RevisionEvidenceResponse;
+
+    setActiveWorkbenchLocale("zh-CN");
+    const summaryZh = summarizeRevisionEvidence(ev);
+    expect(summaryZh.label).toBe("可玩检查通过 · 画质待评审");
+    expect(summaryZh.visualGateMode).toBe("visual-review-v2");
+    expect(summaryZh.visualDeliveryStatus).toBe("pending_visual_review");
+
+    const pillZh = resolveVerifyPillState(baseRev, resp);
+    expect(pillZh).toEqual({
+      label: "可玩检查通过 · 画质待评审",
+      status: "pending_visual",
+    });
+
+    setActiveWorkbenchLocale("en-US");
+    const summaryEn = summarizeRevisionEvidence(ev);
+    expect(summaryEn.label).toBe("Playable · Visual review pending");
+    expect(/[\u4e00-\u9fff]/.test(summaryEn.label)).toBe(false);
+
+    const pillEn = resolveVerifyPillState(baseRev, resp);
+    expect(pillEn).toEqual({
+      label: "Playable · Visual review pending",
+      status: "pending_visual",
+    });
+    expect(/[\u4e00-\u9fff]/.test(pillEn.label)).toBe(false);
+  });
+
+  it("displays Playable & Visual Verified only when visualDeliveryStatus === visual_passed", () => {
+    const ev = makeV2Evidence({ visualDeliveryStatus: "visual_passed" });
+    const resp = { revision: { revision: 2 }, evidence: ev, frames: [] } as unknown as RevisionEvidenceResponse;
+
+    setActiveWorkbenchLocale("zh-CN");
+    expect(summarizeRevisionEvidence(ev).label).toBe("可玩与画质均已通过");
+    expect(resolveVerifyPillState(baseRev, resp)).toEqual({
+      label: "可玩与画质均已通过",
+      status: "passed",
+    });
+
+    setActiveWorkbenchLocale("en-US");
+    expect(summarizeRevisionEvidence(ev).label).toBe("Playable & Visual Verified");
+    expect(resolveVerifyPillState(baseRev, resp)).toEqual({
+      label: "Playable & Visual Verified",
+      status: "passed",
+    });
+  });
+
+  it("displays unresolved visual defect summary when visualDeliveryStatus === visual_needs_refinement", () => {
+    const ev = makeV2Evidence({
+      visualDeliveryStatus: "visual_needs_refinement",
+      visualAssessment: {
+        schemaVersion: 1,
+        artifactDigestHex: digest,
+        rubricVersion: "visual-review-v2",
+        score0to100: 0,
+        threshold0to100: 75,
+        verdict: "needs_polish",
+        subscores: {
+          heroSilhouette: 0,
+          worldComposition: 0,
+          lightingMaterials: 0,
+          artCohesion: 0,
+          motionEffects: 0,
+          gameplayReadability: 0,
+        },
+        blockingIssues: [
+          "Wet road lacks perspective-matched neon reflection in drift shot",
+          "Repeating bright facade stripes break midground depth",
+        ],
+        visualGateMode: "visual-review-v2",
+        visualDeliveryStatus: "visual_needs_refinement",
+        createdAt: "2026-12-14T00:00:00.000Z",
+      },
+    });
+    const resp = { revision: { revision: 3 }, evidence: ev, frames: [] } as unknown as RevisionEvidenceResponse;
+
+    setActiveWorkbenchLocale("zh-CN");
+    const summaryZh = summarizeRevisionEvidence(ev);
+    expect(summaryZh.label).toBe("可玩通过 · 画质待精修");
+    expect(summaryZh.visualDefectSummary).toEqual([
+      "Wet road lacks perspective-matched neon reflection in drift shot",
+      "Repeating bright facade stripes break midground depth",
+    ]);
+    const pillZh = resolveVerifyPillState(baseRev, resp);
+    expect(pillZh.status).toBe("needs_refinement");
+    expect(pillZh.label).toBe("可玩通过 · 画质待精修");
+    expect(pillZh.defectSummary).toHaveLength(2);
+
+    setActiveWorkbenchLocale("en-US");
+    const summaryEn = summarizeRevisionEvidence(ev);
+    expect(summaryEn.label).toBe("Playable · Visual refinement needed");
+    expect(/[\u4e00-\u9fff]/.test(summaryEn.label)).toBe(false);
+    const pillEn = resolveVerifyPillState(baseRev, resp);
+    expect(pillEn.label).toBe("Playable · Visual refinement needed");
+    expect(/[\u4e00-\u9fff]/.test(pillEn.label)).toBe(false);
+  });
+
+  it("clearly marks legacy-proxy historical records as legacy technical checks in both zh-CN and en-US", () => {
+    const legacyEv = makeV2Evidence({
+      visualGateMode: "legacy-proxy",
+      visualDeliveryStatus: "legacy_proxy_only",
+      visualAssessment: {
+        schemaVersion: 1,
+        artifactDigestHex: digest,
+        rubricVersion: "visual-craft-v2",
+        score0to100: 100,
+        threshold0to100: 75,
+        verdict: "ship",
+        subscores: {
+          heroSilhouette: 100,
+          worldComposition: 100,
+          lightingMaterials: 100,
+          artCohesion: 100,
+          motionEffects: 100,
+          gameplayReadability: 100,
+        },
+        blockingIssues: [],
+        createdAt: "2026-12-13T00:00:00.000Z",
+      },
+    });
+    const resp = { revision: { revision: 1 }, evidence: legacyEv, frames: [] } as unknown as RevisionEvidenceResponse;
+
+    setActiveWorkbenchLocale("zh-CN");
+    expect(summarizeRevisionEvidence(legacyEv).label).toBe("兼容技术检查通过（历史代理）");
+    expect(resolveVerifyPillState(baseRev, resp)).toEqual({
+      label: "兼容技术检查通过（双视口）",
+      status: "legacy",
+    });
+
+    setActiveWorkbenchLocale("en-US");
+    const summaryEn = summarizeRevisionEvidence(legacyEv);
+    expect(summaryEn.label).toBe("Legacy technical check passed");
+    expect(/[\u4e00-\u9fff]/.test(summaryEn.label)).toBe(false);
+    const pillEn = resolveVerifyPillState(baseRev, resp);
+    expect(pillEn).toEqual({
+      label: "Legacy technical check passed (Desktop + Touch)",
+      status: "legacy",
+    });
+    expect(/[\u4e00-\u9fff]/.test(pillEn.label)).toBe(false);
+  });
+
+  it("reports failed playability honestly even if visualDeliveryStatus is pending", () => {
+    const failedEv = makeV2Evidence({
+      playabilityStatus: "failed",
+      promotable: false,
+      verificationLevel: "failed",
+    });
+    const resp = { revision: { revision: 1 }, evidence: failedEv, frames: [] } as unknown as RevisionEvidenceResponse;
+
+    setActiveWorkbenchLocale("zh-CN");
+    expect(resolveVerifyPillState(baseRev, resp)).toEqual({
+      label: "自动检查未通过",
+      status: "failed",
+    });
+    setActiveWorkbenchLocale("en-US");
+    expect(resolveVerifyPillState(baseRev, resp)).toEqual({
+      label: "Auto-check failed",
+      status: "failed",
     });
   });
 });

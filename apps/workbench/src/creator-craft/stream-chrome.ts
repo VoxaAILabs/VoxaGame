@@ -5,7 +5,13 @@
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 
-export type CraftVerifyStatus = "passed" | "unchecked" | "failed";
+export type CraftVerifyStatus =
+  | "passed"
+  | "pending_visual"
+  | "needs_refinement"
+  | "legacy"
+  | "unchecked"
+  | "failed";
 
 export interface CraftDomDocument {
   createElement(tagName: string): HTMLElement;
@@ -53,10 +59,14 @@ export function createCraftVerifyIcon(
   svg.setAttribute("stroke-linejoin", "round");
 
   appendSvgChild(doc, svg, "circle", { cx: "8", cy: "8", r: "6.2" });
-  if (status === "passed") {
+  if (status === "passed" || status === "legacy") {
     appendSvgChild(doc, svg, "path", { d: "M5.3 8.2l1.8 1.8 3.6-3.8" });
   } else if (status === "failed") {
     appendSvgChild(doc, svg, "path", { d: "M5.8 5.8l4.4 4.4M10.2 5.8l-4.4 4.4" });
+  } else if (status === "pending_visual") {
+    appendSvgChild(doc, svg, "path", { d: "M8 4.8v3.4l2.2 1.4" });
+  } else if (status === "needs_refinement") {
+    appendSvgChild(doc, svg, "path", { d: "M8 4.8v3.6M8 10.9h.01" });
   } else {
     appendSvgChild(doc, svg, "path", { d: "M5.6 8h4.8" });
   }
