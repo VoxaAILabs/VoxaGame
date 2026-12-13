@@ -406,109 +406,95 @@
           <button class="assets-cat-pill" data-assets-cat="all" data-dev-only="true" type="button" role="tab" aria-selected="false" data-i18n="assets.tabAll">全部素材</button>
         </div>
         <div class="assets-subnav-right">
-          <button class="secret-badge media-cap-badge" id="assets-img-cap-badge" type="button" title="查看或配置 AI 生图服务商" data-i18n="assets.detecting" data-i18n-title="assets.imgCapTitle">
+          <button class="vg-engine-trigger" id="assets-img-cap-badge" type="button" title="切换默认生图模型" data-i18n="assets.detecting" data-i18n-title="assets.imgCapTitle">
             检测中…
           </button>
         </div>
       </div>
 
-      <!-- Focused Studio 1: 2D Visual + Collapsible Art Style Bible -->
+      <!-- Focused Studio 1: 2D Visual Hero Stage (Empty State or Borderless Gallery) -->
       <div class="assets-tab-body" id="assets-visual-section">
-        <div class="panel-head">
-          <div class="panel-head-title-row">
-            <h3 data-i18n="assets.visualTitle">图片与贴图</h3>
-          </div>
-          <span data-i18n="assets.visualSub">点击缩略图放大或预览帧动画，支持替换本地图片、AI 重绘与工坊精修</span>
-        </div>
-        <div class="tts-unconfigured-banner hidden" id="assets-img-unconfigured-banner">
-          <span class="agent-muted" data-i18n="assets.imgUnconfiguredHint">连接支持图片生成的 AI 服务商后，可直接在这里一键重绘角色和背景</span>
-          <button class="primary-btn" id="btn-assets-open-image-providers" type="button" data-i18n="assets.imgConnectBtn">去连接 AI 生图</button>
-        </div>
-
         <div class="slot-grid" id="asset-slot-grid"></div>
       </div>
 
-      <section class="art-bible-card assets-tab-body" id="assets-art-bible-section">
-        <div class="art-bible-head" style="margin-bottom:8px;">
-          <div class="panel-head-title-row">
-            <h4 data-i18n="artBible.title">统一画风设定</h4>
-            <span class="secret-badge" id="art-bible-status-badge" data-i18n="artBible.notSet">未设定</span>
-          </div>
-          <button class="filter-pill creator-guidance-link" id="btn-jump-creator-rules" type="button" data-i18n="artBible.jumpRules">创作护栏与项目 AI 指令 →</button>
-        </div>
-        <details class="adv-details" id="art-bible-details">
-          <summary style="display:flex;align-items:center;justify-content:flex-start;gap:8px;cursor:pointer;">
-            <span class="agent-muted" style="font-size:11.5px;" data-i18n="artBible.expandSummary">展开配置色板、光照与镜头风格，自动注入 AI 对话与生图</span>
-          </summary>
-          <div style="padding-top:10px;display:flex;flex-direction:column;gap:10px;">
-            <div class="art-preset-chips" id="art-bible-preset-chips" role="group" aria-label="画风预设" data-i18n-aria-label="artBible.presetsAria"></div>
-            <label class="field-label">
-              <span data-i18n="artBible.styleLabel">画风描述</span>
-              <textarea
-                id="art-bible-style-input"
-                class="text-field"
-                rows="2"
-                maxlength="800"
-                placeholder="例如：16-bit 像素复古，清晰深色描边，温暖夕阳色板，角色轮廓高对比易识别…"
-                data-i18n-placeholder="artBible.stylePh"
-              ></textarea>
-            </label>
-            <div class="art-bible-grid">
-              <label class="field-label">
-                <span data-i18n="artBible.paletteLabel">主色板（十六进制颜色，逗号或空格分隔，最多 8 色）</span>
-                <div class="art-palette-input-row">
-                  <input
-                    id="art-bible-palette-input"
-                    class="text-field"
-                    type="text"
-                    placeholder="#1A1C2C, #38B764, #FFCD75, #EF7D57"
-                  />
-                  <div class="art-palette-swatches" id="art-bible-palette-swatches"></div>
-                </div>
-              </label>
-              <label class="field-label">
-                <span data-i18n="artBible.lightingLabel">光照与材质</span>
-                <input
-                  id="art-bible-lighting-input"
-                  class="text-field"
-                  type="text"
-                  maxlength="240"
-                  placeholder="例如：柔和暖光 + 清晰轮廓背光"
-                  data-i18n-placeholder="artBible.lightingPh"
-                />
-              </label>
-              <label class="field-label">
-                <span data-i18n="artBible.cameraLabel">镜头与构图</span>
-                <input
-                  id="art-bible-camera-input"
-                  class="text-field"
-                  type="text"
-                  maxlength="240"
-                  placeholder="例如：俯视角 2D 像素 / 等距 3D 低多边形"
-                  data-i18n-placeholder="artBible.cameraPh"
-                />
-              </label>
-              <label class="field-label">
-                <span data-i18n="artBible.avoidLabel">避免出现的元素（逗号分隔）</span>
-                <input
-                  id="art-bible-avoid-input"
-                  class="text-field"
-                  type="text"
-                  placeholder="例如：写实照片, 模糊渐变, 水印, 画面内嵌文字"
-                  data-i18n-placeholder="artBible.avoidPh"
-                />
-              </label>
+      <!-- Quiet Craft Utility Rows below: 1-Click Art Style + Collapsed Game UI Skin -->
+      <div class="vg-utility-stack assets-tab-body" id="assets-visual-utility-stack">
+        <section class="vg-utility-row" id="assets-art-bible-section">
+          <div class="vg-row-bar">
+            <div class="vg-row-left">
+              <span class="vg-row-title" data-i18n="artBible.title">游戏画风</span>
+              <div class="vg-preset-strip" id="art-bible-preset-chips" role="group" aria-label="画风预设" data-i18n-aria-label="artBible.presetsAria"></div>
             </div>
-            <div class="art-bible-actions">
-              <span class="agent-muted" id="art-bible-foot-hint" data-i18n="artBible.footHint">保存后将随版本快照持久化，并对所有生图与对话引擎自动生效</span>
-              <div class="tts-btn-group">
-                <button class="outline-btn" id="btn-art-bible-clear" type="button" data-i18n="artBible.clearBtn">清除画风</button>
-                <button class="primary-btn" id="btn-art-bible-save" type="button" data-i18n="artBible.saveBtn">保存画风设定</button>
+            <button class="vg-btn-text" id="btn-toggle-art-style" type="button" aria-expanded="false" aria-controls="art-bible-drawer">
+              <span data-i18n="artBible.customize">自定义细节</span>
+              <svg class="vg-chevron" id="art-bible-chev" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M4.5 6.5L8 10l3.5-3.5" /></svg>
+            </button>
+          </div>
+          <div class="vg-drawer hidden" id="art-bible-drawer">
+            <div class="vg-field-row">
+              <label class="vg-field-label" for="art-bible-style-input" data-i18n="artBible.styleLabel">补充画风描述（可选）</label>
+              <input
+                id="art-bible-style-input"
+                class="vg-input"
+                type="text"
+                maxlength="800"
+                placeholder="例如：温暖夕阳色调、厚涂手绘笔触、角色轮廓清晰…"
+                data-i18n-placeholder="artBible.stylePh"
+              />
+            </div>
+            <div class="vg-field-row">
+              <span class="vg-field-label" data-i18n="artBible.paletteLabel">参考主色</span>
+              <div class="vg-swatch-row" id="art-bible-palette-swatches" role="group" aria-label="参考主色" data-i18n-aria-label="artBible.paletteLabel"></div>
+            </div>
+            <details class="vg-more-details" id="art-bible-more-details">
+              <summary data-i18n="artBible.moreDetails">更多细节（光照、构图、避免元素）</summary>
+              <div class="vg-more-grid">
+                <label class="vg-field-row">
+                  <span class="vg-field-label" data-i18n="artBible.lightingLabel">光照与材质</span>
+                  <input
+                    id="art-bible-lighting-input"
+                    class="vg-input"
+                    type="text"
+                    maxlength="240"
+                    placeholder="例如：柔和暖光、清晰轮廓背光"
+                    data-i18n-placeholder="artBible.lightingPh"
+                  />
+                </label>
+                <label class="vg-field-row">
+                  <span class="vg-field-label" data-i18n="artBible.cameraLabel">镜头与构图</span>
+                  <input
+                    id="art-bible-camera-input"
+                    class="vg-input"
+                    type="text"
+                    maxlength="240"
+                    placeholder="例如：俯视角 2D / 等距 3D"
+                    data-i18n-placeholder="artBible.cameraPh"
+                  />
+                </label>
+                <label class="vg-field-row">
+                  <span class="vg-field-label" data-i18n="artBible.avoidLabel">避免元素</span>
+                  <input
+                    id="art-bible-avoid-input"
+                    class="vg-input"
+                    type="text"
+                    placeholder="例如：写实照片、模糊渐变、水印"
+                    data-i18n-placeholder="artBible.avoidPh"
+                  />
+                </label>
+              </div>
+            </details>
+            <div class="vg-drawer-foot">
+              <span class="vg-toast" id="art-bible-foot-hint" data-i18n="artBible.footHint">点选预设即自动生效，所有新生成的图片都会保持一致风格</span>
+              <div class="vg-drawer-foot-actions">
+                <button class="vg-btn-text" id="btn-art-bible-clear" type="button" data-i18n="artBible.clearBtn">恢复自动</button>
+                <button class="vg-btn-subtle" id="btn-art-bible-save" type="button" data-i18n="artBible.saveBtn">应用细节</button>
               </div>
             </div>
           </div>
-        </details>
-      </section>
+        </section>
+
+        <section class="vg-utility-row" id="assets-ui-skin-section"></section>
+      </div>
 
       <!-- Focused Studio 2: Full-Width 3D Model Workshop (.studio3d-shell) -->
       <div class="studio3d-shell hidden" id="studio3d-shell">

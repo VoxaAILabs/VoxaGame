@@ -64,11 +64,13 @@ it("builds production Workbench without sourcemaps, removes prior dev maps, and 
   expect((await readdir(path.join(outDir, "workshop"))).sort()).toContain("workshop-3d.css");
   expect((await readdir(path.join(outDir, "workshop"))).sort()).toContain("vfx-workshop.css");
   expect((await readdir(path.join(outDir, "workshop"))).sort()).toContain("ui-skin-workshop.css");
+  expect((await readdir(path.join(outDir, "workshop"))).sort()).toContain("visual-assets-craft.css");
   expect((await readdir(path.join(outDir, "live-growth"))).sort()).toContain("live-growth.css");
   expect((await readdir(path.join(outDir, "styles"))).sort()).toContain("home-lobby.css");
   const builtIndexHtml = await readFile(path.join(outDir, "index.html"), "utf8");
   expect(builtIndexHtml).toContain("./live-growth/live-growth.css");
   expect(builtIndexHtml).toContain("./workshop/vfx-workshop.css");
+  expect(builtIndexHtml).toContain("./workshop/visual-assets-craft.css");
   expect(builtIndexHtml).toContain("./styles/home-lobby.css");
   expect(builtIndexHtml).toContain('data-surface="home"');
   const stylesheetLinks = [...builtIndexHtml.matchAll(/<link\s+rel="stylesheet"\s+href="([^"]+)"\s*\/>/g)].map((m) => m[1]);

@@ -132,6 +132,8 @@ export interface AssetsWorkshopLocalState {
   prop3dPreset: Prop3DPresetId;
   prop3dRequestSeq: number;
   artBiblePresetId: ArtDirectionPresetId;
+  artBiblePaletteColors: string[];
+  artBibleDrawerOpen: boolean;
   workspaceImages: WorkspaceFileEntry[];
   mediaPreviewCache: Map<string, WorkspaceMediaAssetPreview>;
   mediaLoadSeq: number;

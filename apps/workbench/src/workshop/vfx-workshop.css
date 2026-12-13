@@ -6,7 +6,9 @@
 
 /* ---------- 1. VFX Brother Sub-Panel Isolation ---------- */
 #view-assets.vfx-panel-active #assets-visual-section,
+#view-assets.vfx-panel-active #assets-visual-utility-stack,
 #view-assets.vfx-panel-active #assets-art-bible-section,
+#view-assets.vfx-panel-active #assets-ui-skin-section,
 #view-assets.vfx-panel-active #studio3d-shell,
 #view-assets.vfx-panel-active #assets-audio-studio,
 #view-assets.vfx-panel-active #workspace-media-section,

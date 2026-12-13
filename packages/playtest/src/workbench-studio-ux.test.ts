@@ -3013,4 +3013,76 @@ describe("Workbench Phase 2/3 Studio UX — Real Chromium Regression", () => {
     expect(pageErrors).toEqual([]);
     expect(consoleErrors).toEqual([]);
   });
+
+  it("Item 229: Images tab enforces Apple Craft empty state, non-clipping engine trigger, 1-click Art Style, visual palette, collapsed UI Skin, and zero jargon", async () => {
+    const { page, pageErrors, consoleErrors } = await openStudioUxWorkbench({
+      hasProject: true,
+      projectEngine: "three-3d",
+      aiReady: true,
+    });
+    await page.evaluate(async () => {
+      const ui = (window as UxFixtureWindow).__PM_WORKBENCH_TEST__;
+      await ui.waitForInit();
+      ui.setActiveTab("assets");
+    });
+    await page.locator('[data-assets-cat="visual"]').click();
+
+    const forbiddenJargon = /2\s*资产|2-asset|9-slice|九宫格|ornament-only|装饰回退|离线底框|≥44px|热区|版本快照持久化|创作护栏|十六进制/i;
+
+    // 1. Check non-clipping top-right trigger at 1440px and 1024px
+    for (const width of [1440, 1024]) {
+      await page.setViewportSize({ width, height: 860 });
+      expect(await page.locator("#assets-img-cap-badge").isVisible(), `width=${width}`).toBe(true);
+      const layout = await page.evaluate(() => {
+        const subnav = document.querySelector<HTMLElement>("#view-assets .assets-subnav");
+        const badge = document.getElementById("assets-img-cap-badge");
+        if (!subnav || !badge) return null;
+        const sRect = subnav.getBoundingClientRect();
+        const bRect = badge.getBoundingClientRect();
+        return {
+          width: bRect.width,
+          fitsInsideRight: bRect.right <= sRect.right + 1,
+          notClippedText: badge.scrollWidth <= badge.clientWidth + 2,
+          text: badge.textContent?.trim() ?? "",
+        };
+      });
+      expect(layout?.width, `width=${width}`).toBeGreaterThan(30);
+      expect(layout?.fitsInsideRight, `width=${width}`).toBe(true);
+      expect(layout?.notClippedText, `width=${width}`).toBe(true);
+      expect(layout?.text).toContain("生图");
+    }
+
+    // 2. Empty state has single primary button, collapsed drawers, zero jargon
+    await page.setViewportSize({ width: 1440, height: 900 });
+    expect(await page.locator("#view-assets .vg-btn-primary:visible").count()).toBe(1);
+    expect(await page.locator("#btn-visual-gen-poster").isVisible()).toBe(true);
+    expect(await page.locator("#btn-visual-upload-local").isVisible()).toBe(true);
+    expect(await page.locator("#art-bible-drawer").isVisible()).toBe(false);
+    expect(await page.locator("[data-ui-skin-drawer]").count()).toBe(0);
+    expect(await page.locator("#btn-jump-creator-rules").count()).toBe(0);
+    expect(await page.locator("#art-bible-status-badge").count()).toBe(0);
+    const zhText = (await page.locator("#view-assets").innerText()).trim();
+    expect(zhText).not.toMatch(forbiddenJargon);
+
+    // 3. Expand Art Style custom details + Game UI Skin drawer -> visual color pickers & zero duplicate image model select
+    await page.locator("#btn-toggle-art-style").click();
+    expect(await page.locator("#art-bible-drawer").isVisible()).toBe(true);
+    expect(await page.locator('#art-bible-palette-swatches input[type="color"]').count()).toBeGreaterThanOrEqual(4);
+    await page.locator("#btn-toggle-ui-skin").click();
+    expect(await page.locator("[data-ui-skin-drawer]").isVisible()).toBe(true);
+    expect(await page.locator("[data-ui-skin-drawer] select").count()).toBe(0);
+
+    // 4. Switch to en-US -> 0 Chinese leak and 0 engineering jargon
+    await page.evaluate(() => (window as UxFixtureWindow).__PM_WORKBENCH_TEST__.setLocale("en-US"));
+    const enText = (await page.locator("#view-assets").innerText()).trim();
+    expect(/[\u4e00-\u9fff]/.test(enText), `Unexpected Chinese in en-US Assets view: ${enText}`).toBe(false);
+    expect(enText).not.toMatch(forbiddenJargon);
+    expect(enText).toContain("No images yet");
+    expect(enText).toContain("Generate Title Poster");
+    expect(enText).toContain("Art Style");
+    expect(enText).toContain("Game UI Skin");
+
+    expect(pageErrors).toEqual([]);
+    expect(consoleErrors).toEqual([]);
+  });
 });

@@ -5,7 +5,6 @@ import { makeTurnToken } from "../state.js";
 import type { PressMakeDesktopBridge, StudioProjectSnapshot } from "../types.js";
 import {
   parseAvoidListInput,
-  parseHexPaletteInput,
   refreshArtBibleDraft,
   type ArtBibleDraft,
 } from "../workshop-helpers.js";
@@ -13,13 +12,16 @@ import type { AssetsWorkshopContext, AssetsWorkshopLocalState } from "./types.js
 import { tr } from "../i18n/runtime-locale.js";
 
 const ART_PRESET_EN: Readonly<Record<string, { label: string; tagline: string }>> = {
-  "pixel-retro": { label: "Pixel Retro", tagline: "Crisp 16-bit outlines, high-contrast blocks & arcade charm" },
-  "cozy-watercolor": { label: "Cozy Watercolor", tagline: "Warm storybook brushwork, soft sunlight & gentle palette" },
+  "pixel-retro": { label: "Retro Pixel", tagline: "Crisp 16-bit outlines, high-contrast blocks & arcade charm" },
+  "cozy-watercolor": { label: "Hand-Painted", tagline: "Warm storybook brushwork, soft sunlight & gentle palette" },
   "neon-cyber": { label: "Neon Cyber", tagline: "Midnight navy backdrop with glowing cyan & magenta arcade energy" },
   "cel-anime": { label: "Cel Anime", tagline: "Clean anime cel shading, crisp ink lines & vibrant highlights" },
   "lowpoly-3d": { label: "Low-Poly 3D", tagline: "Faceted geometric planes, matte toy-like PBR & soft sky light" },
-  "ink-handdrawn": { label: "Ink & Brush", tagline: "Rice-paper negative space, ink wash brushwork & vermilion accents" },
+  "ink-handdrawn": { label: "Ink Wash", tagline: "Rice-paper negative space, ink wash brushwork & vermilion accents" },
 };
+
+const SUGGESTED_PALETTE_COLORS: readonly string[] = ["#1A1C2C", "#E07A5F", "#F2CC8F", "#3D9970"];
+const MAX_PALETTE_COLORS = 8;
 
 export interface LightboxAndArtBibleCallbacks {
   resetWorkspaceMedia(): void;
@@ -623,19 +625,108 @@ export function createLightboxAndArtBibleController(
     return box;
   }
 
-  function renderArtBiblePaletteSwatches(rawValue: string): void {
-    const { colors } = parseHexPaletteInput(rawValue);
-    dom.artBiblePaletteSwatches.innerHTML = "";
-    for (const hex of colors) {
-      const pill = document.createElement("span");
-      pill.className = "art-palette-swatch";
-      const dot = document.createElement("span");
-      dot.className = "art-palette-dot";
-      dot.style.background = hex;
-      const label = document.createElement("span");
-      label.textContent = hex;
-      pill.append(dot, label);
-      dom.artBiblePaletteSwatches.appendChild(pill);
+  function setArtStyleDrawerOpen(open: boolean): void {
+    localState.artBibleDrawerOpen = open;
+    dom.artBibleDrawer.classList.toggle("hidden", !open);
+    dom.btnToggleArtStyle.querySelector(".vg-chevron")?.classList.toggle("open", open);
+    dom.btnToggleArtStyle.setAttribute("aria-expanded", String(open));
+  }
+
+  function normalizePaletteHex(hex: string): string | null {
+    const clean = hex.trim().toUpperCase();
+    return /^#[0-9A-F]{6}$/.test(clean) ? clean : null;
+  }
+
+  function renderArtBiblePaletteSwatches(): void {
+    const canEdit = canEditArtBible(projectState.snapshot);
+    const activeColors = localState.artBiblePaletteColors;
+    const isSuggested = activeColors.length === 0;
+    const displayColors = isSuggested ? SUGGESTED_PALETTE_COLORS : activeColors;
+
+    dom.artBiblePaletteSwatches.replaceChildren();
+
+    displayColors.forEach((hex, index) => {
+      const wrap = document.createElement("span");
+      wrap.className = "vg-swatch-wrap";
+
+      const swatch = document.createElement("label");
+      swatch.className = `vg-swatch${isSuggested ? " is-suggested" : ""}`;
+      swatch.style.background = hex;
+      swatch.title = isSuggested
+        ? tr(`点击选择主色（当前示例 ${hex}）`, `Click to pick palette color (${hex})`)
+        : tr(`点击修改颜色（${hex}）`, `Click to edit color (${hex})`);
+
+      const picker = document.createElement("input");
+      picker.type = "color";
+      picker.className = "vg-swatch-picker";
+      picker.value = hex.toLowerCase();
+      picker.disabled = !canEdit;
+      picker.dataset.paletteIndex = String(index);
+      picker.setAttribute("aria-label", tr(`选择色板颜色 ${index + 1}`, `Pick palette color ${index + 1}`));
+      picker.addEventListener("input", () => {
+        const nextHex = normalizePaletteHex(picker.value);
+        if (!nextHex) return;
+        swatch.style.background = nextHex;
+        swatch.title = nextHex;
+        if (localState.artBiblePaletteColors.length === 0) {
+          localState.artBiblePaletteColors = [...SUGGESTED_PALETTE_COLORS];
+        }
+        localState.artBiblePaletteColors[index] = nextHex;
+        localState.artBiblePresetId = "custom";
+      });
+      picker.addEventListener("change", () => {
+        renderArtBiblePaletteSwatches();
+      });
+
+      swatch.appendChild(picker);
+      wrap.appendChild(swatch);
+
+      if (!isSuggested && canEdit) {
+        const removeBtn = document.createElement("button");
+        removeBtn.type = "button";
+        removeBtn.className = "vg-swatch-remove";
+        removeBtn.textContent = "×";
+        removeBtn.setAttribute("aria-label", tr(`移除颜色 ${hex}`, `Remove color ${hex}`));
+        removeBtn.title = tr("移除此颜色", "Remove color");
+        removeBtn.addEventListener("click", (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          localState.artBiblePaletteColors = localState.artBiblePaletteColors.filter((_, i) => i !== index);
+          localState.artBiblePresetId = "custom";
+          renderArtBiblePaletteSwatches();
+        });
+        wrap.appendChild(removeBtn);
+      }
+
+      dom.artBiblePaletteSwatches.appendChild(wrap);
+    });
+
+    if (activeColors.length < MAX_PALETTE_COLORS) {
+      const addLabel = document.createElement("label");
+      addLabel.className = `vg-swatch-add${canEdit ? "" : " is-disabled"}`;
+      addLabel.title = tr("添加颜色", "Add color");
+      addLabel.append("+");
+
+      const addPicker = document.createElement("input");
+      addPicker.type = "color";
+      addPicker.className = "vg-swatch-picker";
+      addPicker.value = "#38bdf8";
+      addPicker.disabled = !canEdit;
+      addPicker.dataset.paletteAdd = "true";
+      addPicker.setAttribute("aria-label", tr("添加参考主色", "Add palette color"));
+      addPicker.addEventListener("change", () => {
+        const nextHex = normalizePaletteHex(addPicker.value);
+        if (!nextHex) return;
+        if (localState.artBiblePaletteColors.length >= MAX_PALETTE_COLORS) return;
+        if (!localState.artBiblePaletteColors.includes(nextHex)) {
+          localState.artBiblePaletteColors = [...localState.artBiblePaletteColors, nextHex];
+          localState.artBiblePresetId = "custom";
+        }
+        renderArtBiblePaletteSwatches();
+      });
+
+      addLabel.appendChild(addPicker);
+      dom.artBiblePaletteSwatches.appendChild(addLabel);
     }
   }
 
@@ -643,12 +734,12 @@ export function createLightboxAndArtBibleController(
     localState.artBibleDraft = draft;
     const art = draft?.artDirection;
     localState.artBiblePresetId = art?.presetId ?? "custom";
+    localState.artBiblePaletteColors = art?.paletteHex ? [...art.paletteHex] : [];
     dom.artBibleStyleInput.value = art?.stylePrompt ?? "";
-    dom.artBiblePaletteInput.value = art?.paletteHex?.join(", ") ?? "";
     dom.artBibleLightingInput.value = art?.lighting ?? "";
     dom.artBibleCameraInput.value = art?.cameraStyle ?? "";
     dom.artBibleAvoidInput.value = art?.avoidList?.join(", ") ?? "";
-    renderArtBiblePaletteSwatches(dom.artBiblePaletteInput.value);
+    renderArtBiblePaletteSwatches();
   }
 
   function artBibleDraftForSnapshot(snap: StudioProjectSnapshot | null): ArtBibleDraft | null {
@@ -677,80 +768,111 @@ export function createLightboxAndArtBibleController(
       !stage.getAbState()?.active && !shell.isSyncPendingSnapshot(snap) && !snap.needsRepair);
   }
 
+  function formatDefaultArtStyleHint(): string {
+    const savedArt = localState.artBibleDraft?.artDirection;
+    if (savedArt) {
+      const presetMeta = ART_DIRECTION_PRESETS.find((p) => p.id === savedArt.presetId);
+      if (presetMeta) {
+        const label = tr(presetMeta.labelZh, ART_PRESET_EN[presetMeta.id]?.label ?? presetMeta.id);
+        return tr(`当前已应用「${label}」画风`, `Active style: "${label}"`);
+      }
+      return tr("当前已应用自定义画风，新生成的图片会保持一致风格", "Custom art style active — new images will match this style");
+    }
+    return tr("点选预设即自动生效，所有新生成的图片都会保持一致风格", "Presets apply immediately and guide every generated image");
+  }
+
   function renderArtBibleCard(): void {
     const snap = projectState.snapshot;
     const savedArt = localState.artBibleDraft?.artDirection;
     const canEdit = canEditArtBible(snap);
+    const activePresetId = savedArt ? savedArt.presetId : null;
 
-    if (savedArt) {
-      const presetMeta = ART_DIRECTION_PRESETS.find((p) => p.id === savedArt.presetId);
-      const presetLabel = presetMeta ? tr(presetMeta.labelZh, ART_PRESET_EN[presetMeta.id]?.label ?? presetMeta.id) : "";
-      dom.artBibleStatusBadge.textContent = presetMeta
-        ? tr(`已启用 · ${presetLabel}`, `Active · ${presetLabel}`)
-        : tr("已启用 · 自定义", "Active · Custom");
-      dom.artBibleStatusBadge.classList.add("saved");
-    } else {
-      dom.artBibleStatusBadge.textContent = localState.artBibleDraft?.waitingForCasVersion !== undefined
-        ? tr("等待版本更新", "Waiting for revision")
-        : snap
-          ? tr("未设定", "Not set")
-          : tr("需打开项目", "Open a project");
-      dom.artBibleStatusBadge.classList.remove("saved");
-    }
+    dom.artBiblePresetChips.replaceChildren();
 
-    dom.artBiblePresetChips.innerHTML = "";
+    // 1. Auto chip (default when no custom art style is set)
+    const autoBtn = document.createElement("button");
+    autoBtn.type = "button";
+    autoBtn.className = `vg-chip${!savedArt ? " active" : ""}`;
+    autoBtn.dataset.preset = "auto";
+    autoBtn.textContent = tr("自动", "Auto");
+    autoBtn.disabled = !canEdit || !desktop.updateArtDirection;
+    autoBtn.addEventListener("click", () => {
+      if (!canEditArtBible(projectState.snapshot)) return;
+      if (localState.artBibleDraft?.artDirection) {
+        void handleSaveArtBible(true);
+      } else {
+        localState.artBiblePresetId = "custom";
+        localState.artBiblePaletteColors = [];
+        dom.artBibleStyleInput.value = "";
+        dom.artBibleLightingInput.value = "";
+        dom.artBibleCameraInput.value = "";
+        dom.artBibleAvoidInput.value = "";
+        renderArtBibleCard();
+      }
+    });
+    dom.artBiblePresetChips.appendChild(autoBtn);
+
+    // 2. Six 1-click Art Style preset chips (clicking applies & persists immediately)
     for (const preset of ART_DIRECTION_PRESETS) {
+      const label = tr(preset.labelZh, ART_PRESET_EN[preset.id]?.label ?? preset.id);
       const btn = document.createElement("button");
       btn.type = "button";
-      btn.className = `art-preset-chip${localState.artBiblePresetId === preset.id ? " active" : ""}`;
-      btn.textContent = tr(preset.labelZh, ART_PRESET_EN[preset.id]?.label ?? preset.id);
+      btn.className = `vg-chip${activePresetId === preset.id ? " active" : ""}`;
+      btn.dataset.preset = preset.id;
+      btn.textContent = label;
       btn.title = tr(preset.taglineZh, ART_PRESET_EN[preset.id]?.tagline ?? preset.stylePrompt);
-      btn.disabled = !canEdit;
+      btn.disabled = !canEdit || !desktop.updateArtDirection;
       btn.addEventListener("click", () => {
         if (!canEditArtBible(projectState.snapshot)) return;
         localState.artBiblePresetId = preset.id;
+        localState.artBiblePaletteColors = [...preset.paletteHex];
         dom.artBibleStyleInput.value = preset.stylePrompt;
-        dom.artBiblePaletteInput.value = preset.paletteHex.join(", ");
         dom.artBibleLightingInput.value = preset.lighting;
         dom.artBibleCameraInput.value = preset.cameraStyle;
         dom.artBibleAvoidInput.value = preset.avoidList.join(", ");
-        renderArtBiblePaletteSwatches(dom.artBiblePaletteInput.value);
-        renderArtBibleCard();
+        renderArtBiblePaletteSwatches();
+        void handleSaveArtBible(false, label);
       });
       dom.artBiblePresetChips.appendChild(btn);
     }
 
+    setArtStyleDrawerOpen(localState.artBibleDrawerOpen);
     dom.artBibleStyleInput.disabled = !canEdit;
-    dom.artBiblePaletteInput.disabled = !canEdit;
     dom.artBibleLightingInput.disabled = !canEdit;
     dom.artBibleCameraInput.disabled = !canEdit;
     dom.artBibleAvoidInput.disabled = !canEdit;
     dom.btnArtBibleSave.disabled = !canEdit || !desktop.updateArtDirection;
-    dom.btnArtBibleClear.disabled = !canEdit || !savedArt || !desktop.updateArtDirection;
-    renderArtBiblePaletteSwatches(dom.artBiblePaletteInput.value);
+    dom.btnArtBibleClear.disabled = !canEdit || (!savedArt && !dom.artBibleStyleInput.value.trim() && localState.artBiblePaletteColors.length === 0) || !desktop.updateArtDirection;
+    dom.artBibleFootHint.textContent = formatDefaultArtStyleHint();
+    renderArtBiblePaletteSwatches();
   }
 
-  async function handleSaveArtBible(clear = false): Promise<void> {
+  async function handleSaveArtBible(clear = false, presetLabel?: string): Promise<void> {
     const snap = projectState.snapshot;
     if (!snap || !canEditArtBible(snap) || !desktop.updateArtDirection) return;
-    if (clear && !localState.artBibleDraft?.artDirection) return;
+    if (clear && !localState.artBibleDraft?.artDirection) {
+      localState.artBiblePresetId = "custom";
+      localState.artBiblePaletteColors = [];
+      dom.artBibleStyleInput.value = "";
+      dom.artBibleLightingInput.value = "";
+      dom.artBibleCameraInput.value = "";
+      dom.artBibleAvoidInput.value = "";
+      renderArtBibleCard();
+      return;
+    }
 
     let payload: ArtDirection | null = null;
     if (!clear) {
-      const { colors, invalid, excessCount } = parseHexPaletteInput(dom.artBiblePaletteInput.value);
-      if (invalid.length || excessCount) {
-        shell.showToast([
-          invalid.length ? tr(`色板格式有误（需 #RRGGBB）：${invalid.join(", ")}`, `Invalid hex colors (use #RRGGBB): ${invalid.join(", ")}`) : "",
-          excessCount ? tr(`色板最多 8 色，超出 ${excessCount} 色`, `Palette supports at most 8 colors (${excessCount} extra)`) : "",
-        ].filter(Boolean).join(tr("。", ". ")), 4000);
-        return;
-      }
+      const colors = localState.artBiblePaletteColors
+        .map((c) => normalizePaletteHex(c))
+        .filter((c): c is string => Boolean(c))
+        .slice(0, MAX_PALETTE_COLORS);
       const stylePrompt = dom.artBibleStyleInput.value.trim();
       const lighting = dom.artBibleLightingInput.value.trim();
       const cameraStyle = dom.artBibleCameraInput.value.trim();
       const avoidList = parseAvoidListInput(dom.artBibleAvoidInput.value);
       if (!stylePrompt && colors.length === 0 && !lighting && !cameraStyle && avoidList.length === 0) {
-        shell.showToast(tr("请先选择预设或填写至少一项画风圣经内容", "Pick a preset or fill in at least one Art Bible field first"));
+        shell.showToast(tr("请先选择预设或填写画风描述、参考主色", "Pick a style preset or add a style note or color first"));
         return;
       }
       payload = {
@@ -768,8 +890,8 @@ export function createLightboxAndArtBibleController(
     turnState.isMutatingTurn = true;
     turnState.activeTurnToken = turnToken;
     turnState.activeTurnPhase = clear
-      ? tr("清除画风圣经", "Clearing Art Bible")
-      : tr("保存画风圣经", "Saving Art Bible");
+      ? tr("恢复自动画风", "Resetting Art Style")
+      : tr("应用游戏画风", "Applying Art Style");
     shell.updateStatusChrome();
     renderArtBibleCard();
 
@@ -793,21 +915,29 @@ export function createLightboxAndArtBibleController(
           context.stream.addNote(
             "agent",
             clear
-              ? tr(`已清除项目画风圣经（保存为 v${latest.pointers.previewRev}）。`, `Cleared project Art Bible (saved as v${latest.pointers.previewRev}).`)
-              : tr(`已保存项目画风圣经（v${latest.pointers.previewRev}）。后续 AI 对话与生图会带上这套设定。`, `Saved project Art Bible (v${latest.pointers.previewRev}). Future AI chats and image generations will follow this style.`),
+              ? tr(`已恢复自动画风（v${latest.pointers.previewRev}）。`, `Reset art style to Auto (v${latest.pointers.previewRev}).`)
+              : presetLabel
+                ? tr(`已应用「${presetLabel}」画风（v${latest.pointers.previewRev}）。`, `Applied "${presetLabel}" art style (v${latest.pointers.previewRev}).`)
+                : tr(`已应用自定义画风细节（v${latest.pointers.previewRev}）。`, `Applied custom art style details (v${latest.pointers.previewRev}).`),
           );
         }
         if (res.workspaceSyncPending || shell.isSyncPendingSnapshot(latest)) {
-          shell.showToast(tr("画风设置已写入版本，重新打开项目可恢复工作区同步。", "Art Bible saved to revision. Reopen the project to restore workspace sync."));
+          shell.showToast(tr("画风已更新，重新打开项目可恢复同步。", "Art style updated. Reopen the project to restore sync."));
         } else {
-          shell.showToast(clear ? tr("画风圣经已清除", "Art Bible cleared") : tr("画风圣经已保存", "Art Bible saved"));
+          const toastMsg = clear
+            ? tr("已恢复自动画风", "Reset to Auto style")
+            : presetLabel
+              ? tr(`已应用「${presetLabel}」画风`, `Applied "${presetLabel}" style`)
+              : tr("已应用画风细节", "Art style details applied");
+          dom.artBibleFootHint.textContent = toastMsg;
+          shell.showToast(toastMsg);
         }
       } else {
-        shell.showToast(tr(`保存画风圣经未通过：${res.errorMessage ?? "请稍后重试"}`, `Failed to save Art Bible: ${res.errorMessage ?? "Please try again"}`), 4000);
+        shell.showToast(tr(`画风更新未完成：${res.errorMessage ?? "请稍后重试"}`, `Failed to update art style: ${res.errorMessage ?? "Please try again"}`), 4000);
       }
     } catch (err) {
       if (projectState.snapshot?.projectSessionId === sessionId) {
-        shell.showToast(tr(`保存画风圣经失败：${err instanceof Error ? err.message : String(err)}`, `Failed to save Art Bible: ${err instanceof Error ? err.message : String(err)}`), 4000);
+        shell.showToast(tr(`画风更新失败：${err instanceof Error ? err.message : String(err)}`, `Failed to update art style: ${err instanceof Error ? err.message : String(err)}`), 4000);
       }
     } finally {
       if (turnState.activeTurnToken === turnToken) {
@@ -836,11 +966,13 @@ export function createLightboxAndArtBibleController(
     handleSaveArtBible,
     holdArtBibleForSnapshot,
     initLightboxViewers,
+    openArtStyleDrawer: () => setArtStyleDrawerOpen(true),
     openAssetLightbox,
     openGlbLightbox,
     openInspectionLightbox,
     renderArtBibleCard,
     renderArtBiblePaletteSwatches,
+    setArtStyleDrawerOpen,
     syncArtBibleSnapshot,
   };
 }
