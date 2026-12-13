@@ -9,7 +9,6 @@ import {
   type CloudRemixAttributionRecord,
 } from "@pressmake/cloud-contract";
 import type { WorkbenchAppContext } from "./app-context.js";
-import { el } from "./dom.js";
 import { setLocalizedText, type I18nKey, type I18nParams } from "./i18n.js";
 import { tr } from "./i18n/runtime-locale.js";
 import {
@@ -228,57 +227,7 @@ export function createExportPopover(
     }
   }
 
-  function renderBannerInto(
-    banner: HTMLElement | null,
-    stateInfo: {
-      tone: "pass" | "warn" | "fail";
-      message: string;
-      showRunButton: boolean;
-      runButtonLabel?: string;
-    } | null,
-    target: ReturnType<typeof getExportTarget> | undefined,
-    buttonId: string,
-  ): void {
-    if (!banner) return;
-    if (!stateInfo) {
-      banner.classList.add("hidden");
-      banner.classList.remove("is-pass", "is-warn", "is-fail");
-      banner.replaceChildren();
-      return;
-    }
-    banner.classList.remove("hidden", "is-pass", "is-warn", "is-fail");
-    banner.classList.add(`is-${stateInfo.tone}`);
-    const textSpan = document.createElement("span");
-    textSpan.textContent = stateInfo.message;
-    const nodes: HTMLElement[] = [textSpan];
-    if (stateInfo.showRunButton && target?.revision) {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.id = buttonId;
-      btn.className = "export-ship-check-btn";
-      btn.disabled = fullShipCheckBusy;
-      btn.textContent = fullShipCheckBusy
-        ? tr("正在运行发布前全量体检…", "Running pre-publish verification…")
-        : (stateInfo.runButtonLabel ?? tr("运行发布前全量体检", "Run Pre-Publish Check"));
-      btn.addEventListener("click", (e) => {
-        e.stopPropagation();
-        void handleRunFullShipVerification(target);
-      });
-      nodes.push(btn);
-    }
-    banner.replaceChildren(...nodes);
-  }
-
-  function renderShipCheckBannerState(
-    stateInfo: {
-      tone: "pass" | "warn" | "fail";
-      message: string;
-      showRunButton: boolean;
-      runButtonLabel?: string;
-    } | null,
-    target?: ReturnType<typeof getExportTarget>,
-  ): void {
-    renderBannerInto(dom.exportShipCheckBanner, stateInfo, target, "btn-run-full-ship-check");
+  function notifyShipCheckChanged(): void {
     pressmakeCloudPanel?.notifyShipCheckChanged();
   }
 
@@ -301,7 +250,10 @@ export function createExportPopover(
       return;
     }
     metaEl.removeAttribute("data-i18n");
-    metaEl.textContent = `${projectName} · ${formatCloudModalEngineLabel(engineId)}`;
+    const abSuffix = target?.abSide
+      ? ` · ${tr(`${target.abSide} 侧 · v${target.revision}`, `Side ${target.abSide} · v${target.revision}`)}`
+      : "";
+    metaEl.textContent = `${projectName} · ${formatCloudModalEngineLabel(engineId)}${abSuffix}`;
   }
 
   function renderConfirmedTargetMeta(
@@ -351,10 +303,7 @@ export function createExportPopover(
     shipCheckOwnerSeq = ownerSeq;
     shipCheckOwnerKey = revKey;
     fullShipCheckBusy = true;
-    renderShipCheckBannerState(
-      { tone: "warn", message: tr("正在运行发布前全量体检…", "Running pre-publish verification…"), showRunButton: true },
-      target,
-    );
+    notifyShipCheckChanged();
     let failureMessage: string | undefined;
     let failureReasons: readonly string[] | undefined;
     let verifiedDigestHex = requestedDigestHex;
@@ -428,19 +377,13 @@ export function createExportPopover(
     // Earlier summary responses describe evidence from before this check.
     requests.shareSummary++;
     if (failureMessage) {
-      renderShipCheckBannerState(
-        { tone: "fail", message: failureMessage, showRunButton: true, runButtonLabel: tr("重试发布前全量体检", "Retry Pre-Publish Check") },
-        target,
-      );
+      notifyShipCheckChanged();
       shell.showToast(failureMessage, 4200);
       return false;
     }
 
     const passMsg = tr("已通过双视口发布体检，可直接在线分享", "Dual-viewport publish check passed — ready to share online");
-    renderShipCheckBannerState(
-      { tone: "pass", message: passMsg, showRunButton: false },
-      target,
-    );
+    notifyShipCheckChanged();
     await context.projects.refreshSnapshot(target.scope.projectSessionId).catch(() => {});
     if (!current() || getExportTarget()?.revision !== target.revision) return false;
     shell.updateStatusChrome();
@@ -548,67 +491,11 @@ export function createExportPopover(
   function refreshExportShipReadiness(target: ReturnType<typeof getExportTarget>): void {
     const snap = projectState.snapshot;
     if (!snap || !target?.revision) {
-      renderShipCheckBannerState(null);
+      notifyShipCheckChanged();
       return;
     }
     const revKey = `${target.scope.projectSessionId}:${target.revision}`;
-    const revRecord = snap.revisions.find((r) => r.revision === target.revision);
-    const revVerificationLevel = (revRecord as { verificationLevel?: string } | undefined)?.verificationLevel?.trim().toLowerCase();
-    const localFailed = !shipCheckVerifiedKeys.has(revKey) && revVerificationLevel === "failed";
-    const localFastTrack =
-      !shipCheckVerifiedKeys.has(revKey) &&
-      Boolean(
-        revRecord?.needsFullShipCheck ||
-        revRecord?.verificationTrack === "fast_tweak" ||
-        revVerificationLevel === "boot_smoke_only",
-      );
-    const hasConfirmedFullEvidence =
-      shipCheckVerifiedKeys.has(revKey) ||
-      ((revVerificationLevel === "gameplay_verified" || revVerificationLevel === "full") && !revRecord?.needsFullShipCheck) ||
-      (revRecord?.verificationTrack === "full_gate" &&
-        !revRecord?.needsFullShipCheck &&
-        revVerificationLevel !== "failed" &&
-        revVerificationLevel !== "boot_smoke_only");
-    const cachedFail = shipCheckFailureMessages.get(revKey);
-    if (fullShipCheckBusy && shipCheckOwnerKey === revKey) {
-      renderShipCheckBannerState(
-        { tone: "warn", message: tr("正在运行发布前全量体检…", "Running pre-publish verification…"), showRunButton: true },
-        target,
-      );
-    } else if (cachedFail || localFailed) {
-      renderShipCheckBannerState(
-        {
-          tone: "fail",
-          message: cachedFail ?? formatShipCheckFailMessage(),
-          showRunButton: true,
-          runButtonLabel: tr("重试发布前全量体检", "Retry Pre-Publish Check"),
-        },
-        target,
-      );
-    } else if (localFastTrack) {
-      renderShipCheckBannerState(
-        {
-          tone: "warn",
-          message: tr("当前版本经快轨微调生成（仅快速冒烟检查，建议发布前全量体检）", "Fast-tweak build (quick smoke check only — full pre-publish check recommended)"),
-          showRunButton: true,
-        },
-        target,
-      );
-    } else if (hasConfirmedFullEvidence) {
-      renderShipCheckBannerState(
-        { tone: "pass", message: tr("已通过双视口发布体检，可直接在线分享", "Dual-viewport publish check passed — ready to share online"), showRunButton: false },
-        target,
-      );
-    } else {
-      renderShipCheckBannerState(
-        {
-          tone: "warn",
-          message: tr("当前版本尚未完成发布前全量体检，建议先运行检查后再公开发布", "Pre-publish check not yet completed for this version. Run check before publishing publicly."),
-          showRunButton: true,
-        },
-        target,
-      );
-    }
+    notifyShipCheckChanged();
 
     if (typeof desktop.getShareSummary !== "function") return;
     const current = beginExportRequest("shareSummary");
@@ -632,11 +519,11 @@ export function createExportPopover(
           summary,
         );
         if (bannerState) {
-          renderShipCheckBannerState(bannerState, target);
+          notifyShipCheckChanged();
         }
       })
       .catch(() => {
-        // Keep immediate snapshot fallback banner when host share summary is unavailable.
+        // Keep immediate snapshot fallback when host share summary is unavailable.
       });
   }
 
@@ -653,11 +540,6 @@ export function createExportPopover(
     const report = target && publishTargetKey(target) === qualificationKey && latestQualificationReport
       ? latestQualificationReport
       : buildFallbackQualificationReport(projectState.snapshot, target?.revision);
-    renderQualificationBadges(
-      typeof document !== "undefined" ? document.getElementById("export-popover-qualification") : null,
-      report,
-      { variant: "compact" },
-    );
     renderQualificationBadges(
       typeof document !== "undefined" ? document.getElementById("export-modal-qualification") : null,
       report,
@@ -744,47 +626,24 @@ export function createExportPopover(
     shell.showToast(tr("请先打开可试玩的游戏版本，再生成手机扫码二维码", "Open a playable version first to generate a mobile QR code"), 3200);
   }
 
-  function renderExportPopover(): void {
+  function renderExportAdvancedControls(): void {
     const target = getExportTarget();
     const canExportBuilt = Boolean(target?.revision);
     const isGodot = projectState.snapshot?.project.engineId === "godot-4";
-    const snap = projectState.snapshot;
-    const canLanShare = Boolean(
-      snap &&
-        !projectState.projectSwitching &&
-        (stage.getCurrentPreview() ||
-          snap.pointers.previewRev !== null ||
-          shell.isSyncPendingSnapshot(snap) ||
-          snap.needsRepair),
-    );
-
-    dom.exportTargetLabel.textContent = target
-      ? tr(`导出目标：${target.label}`, `Target: ${target.label}`)
-      : tr("当前无法导出", "Unavailable for export");
-    refreshExportShipReadiness(target);
-    refreshStudioUxPublishSurfaces(target);
     const shareFeedbackBtn =
       typeof document !== "undefined"
         ? (document.getElementById("btn-open-share-feedback") as HTMLButtonElement | null)
         : null;
-    if (shareFeedbackBtn) shareFeedbackBtn.disabled = !target?.revision;
-    dom.btnExportVerifyTemplate.hidden = !target || canExportBuilt || !snap ||
-      snap.project.skeletonId === "blank" || snap.project.engineId === "godot-4" || snap.busyByOtherProcess ||
-      snap.pointers.previewRev !== null;
-    if (dom.btnExportLanShare) dom.btnExportLanShare.disabled = !canLanShare;
-    dom.btnExportItchZip.disabled = !canExportBuilt;
-    dom.btnExportSingleHtml.disabled = !canExportBuilt || isGodot;
-    dom.exportSingleHtmlSub.textContent = isGodot
-      ? tr("含 Godot WASM / PCK 请改用下方网页发布包 (.zip) · 单文件上限 24 MiB", "Use Web ZIP below for Godot WASM / PCK · Single-file limit 24 MiB")
-      : tr("上限 24 MiB · 若含 Godot WASM / PCK 请改用网页发布包 .zip", "Up to 24 MiB · Use Web ZIP for Godot WASM / PCK");
-    dom.btnExportMraidHtml.disabled = !canExportBuilt || isGodot;
-    dom.exportMraidCtaInput.disabled = !canExportBuilt || isGodot;
-    dom.exportMraidHtmlSub.textContent = isGodot
-      ? tr("Godot 4 项目暂不支持单文件 MRAID 导出", "Single-file MRAID export is not supported for Godot 4")
-      : tr("内置试玩 CTA · 显示原始 HTML 体积与 2/5 MiB gzip 估算档位", "Built-in playable CTA · Shows raw HTML size & 2/5 MiB gzip tier");
-    dom.btnExportMenuSourceZip.disabled = !target;
-    dom.btnOpenExportFactory.disabled = !canExportBuilt;
-    dom.btnOpenCloudPublish.disabled = !snap || projectState.projectSwitching;
+    if (shareFeedbackBtn) shareFeedbackBtn.disabled = !canExportBuilt;
+    if (dom.btnExportMraidHtml) dom.btnExportMraidHtml.disabled = isGodot || !target;
+    if (dom.exportMraidCtaInput) dom.exportMraidCtaInput.disabled = isGodot || !target;
+    if (dom.exportMraidHtmlSub) {
+      dom.exportMraidHtmlSub.textContent = isGodot
+        ? tr("Godot 4 项目暂不支持单文件 MRAID 导出", "Single-file MRAID export is not supported for Godot 4")
+        : tr("内置试玩按钮 · 显示原始体积与 2/5 MiB gzip 档位", "Built-in CTA · Raw HTML size & 2/5 MiB gzip tier");
+    }
+    if (dom.btnExportMenuSourceZip) dom.btnExportMenuSourceZip.disabled = !target;
+    if (dom.btnOpenExportFactory) dom.btnOpenExportFactory.disabled = !canExportBuilt;
   }
 
   const exportProfiles = new Map<string, ExportTargetProfileItem>(
@@ -1738,7 +1597,6 @@ export function createExportPopover(
   }
 
   function openExportFactoryModal(): void {
-    dom.exportPopover.classList.remove("open");
     groupedExtensionSelection = null;
     const target = getExportTarget();
     const snap = projectState.snapshot;
@@ -2080,10 +1938,13 @@ export function createExportPopover(
   }
 
   function openCloudPublishModal(options?: OpenCloudPublishModalOptions): void {
-    dom.exportPopover.classList.remove("open");
+    context.preview.setStageMoreOpen(false);
+    dom.bridgePopover?.classList.remove("open");
+    dom.verPopover?.classList.remove("open");
     const target = getExportTarget();
     renderCloudPublishTargetMeta(dom.cloudPublishTargetMeta, target);
     refreshExportShipReadiness(target);
+    renderExportAdvancedControls();
     if (target && !dom.inpCfProjectName.value.trim()) {
       dom.inpCfProjectName.value = target.slug.slice(0, 56);
     }
@@ -2145,10 +2006,14 @@ export function createExportPopover(
   }
 
   function syncCloudPublishModalWithWorkspace(): void {
-    if (!pressmakeCloudPanel || !dom.cloudPublishModal.classList.contains("open")) {
+    if (!dom.cloudPublishModal.classList.contains("open")) {
       return;
     }
-    pressmakeCloudPanel.notifyWorkspaceChanged();
+    const target = getExportTarget();
+    renderCloudPublishTargetMeta(dom.cloudPublishTargetMeta, target);
+    renderExportAdvancedControls();
+    renderCloudPublishForm();
+    pressmakeCloudPanel?.notifyWorkspaceChanged();
   }
 
   async function saveCloudProviderSecretIfEntered(
@@ -2471,7 +2336,6 @@ export function createExportPopover(
       }
       ctaUrl = check.url;
     }
-    dom.exportPopover.classList.remove("open");
     const target = getExportTarget();
     if (!target?.revision) return;
     if (target.engineId === "godot-4") {
@@ -2523,45 +2387,33 @@ export function createExportPopover(
   function bindEvents(): void {
     dom.btnExportZip.addEventListener("click", (e) => {
       e.stopPropagation();
-      context.preview.setStageMoreOpen(false);
-      dom.bridgePopover.classList.remove("open");
-      renderExportPopover();
-      el<HTMLDetailsElement>("export-advanced-details").open = false;
-      dom.exportPopover.classList.toggle("open");
+      openCloudPublishModal();
     });
-    dom.btnExportVerifyTemplate.addEventListener("click", () => {
-      const snap = projectState.snapshot;
-      if (!snap || dom.btnExportVerifyTemplate.hidden) return;
-      dom.exportPopover.classList.remove("open");
-      void context.projects.runBackgroundV1Bootstrap(snap);
+    dom.btnExportMraidHtml.addEventListener("click", () => {
+      void (async () => {
+        if (!(await ensureSealedRevisionForExport())) return;
+        await handleExportSingleHtml("mraid");
+      })();
     });
-    dom.btnExportLanShare?.addEventListener("click", () => {
-      dom.exportPopover.classList.remove("open");
-      openUnifiedLanPreview();
-    });
-    dom.btnExportItchZip.addEventListener("click", () => {
-      dom.exportPopover.classList.remove("open");
-      void handleExportZip();
-    });
-    dom.btnExportSingleHtml.addEventListener("click", () => void handleExportSingleHtml("standard"));
-    dom.btnExportMraidHtml.addEventListener("click", () => void handleExportSingleHtml("mraid"));
     dom.exportMraidCtaInput.addEventListener("click", (e) => e.stopPropagation());
     dom.btnExportMenuSourceZip.addEventListener("click", () => {
-      dom.exportPopover.classList.remove("open");
       void handleExportSourceZip();
     });
     dom.btnExportSourceZip.addEventListener("click", () => void handleExportSourceZip());
-    dom.btnOpenExportFactory.addEventListener("click", () => openExportFactoryModal());
+    dom.btnOpenExportFactory.addEventListener("click", () => {
+      closeCloudPublishModal();
+      openExportFactoryModal();
+    });
     const shareFeedbackBtn =
       typeof document !== "undefined" ? document.getElementById("btn-open-share-feedback") : null;
     shareFeedbackBtn?.addEventListener("click", () => {
+      closeCloudPublishModal();
       openExportFactoryModal();
       document.getElementById("studio-share-feedback-panel")?.scrollIntoView?.({
         behavior: "smooth",
         block: "nearest",
       });
     });
-    dom.btnOpenCloudPublish.addEventListener("click", () => openCloudPublishModal());
 
     // Export Factory Modal events
     dom.btnCloseExportFactory.addEventListener("click", () => closeExportFactoryModal());
@@ -2617,11 +2469,14 @@ export function createExportPopover(
     closeCloudPublishModal,
     closeExportFactoryModal,
     getExportTarget,
+    getShipCheckStateForCloudTarget,
+    handleRunFullShipVerification,
     invalidateProjectOperations,
     openCloudPublishModal,
     openExportFactoryModal,
+    refreshExportShipReadiness,
     refreshStudioUxPublishSurfaces,
-    renderExportPopover,
+    renderExportAdvancedControls,
     setProjectRemixAttribution,
     syncCloudPublishModalWithWorkspace,
   };

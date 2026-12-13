@@ -491,8 +491,8 @@ it("completes a creator journey through the built Workbench using Chromium UI an
     const turnRate = page.locator('#quick-sliders input[data-quick-key="turnRate"]');
     await expect.poll(() => stage.locator("#game-revision").textContent(), { timeout: 8000 }).toBe("Draft");
     expect(activity.filter(call => call.kind === "bootstrap")).toHaveLength(0);
-    await page.locator("#btn-export-zip").click();
-    await page.locator("#btn-export-verify-template").click();
+    await page.locator("#verBtn").click();
+    await page.locator('[data-ver-action="save-template-v1"]').click();
     await expect.poll(() => stage.locator("#game-revision").textContent(), { timeout: 8000 }).toBe("Revision 1");
     expect(activity.filter(call => call.kind === "bootstrap")).toHaveLength(1);
     await expect.poll(() => turnRate.isEnabled()).toBe(true);
@@ -617,18 +617,25 @@ it("completes a creator journey through the built Workbench using Chromium UI an
     )).toEqual([[3, SEED, SCENE], [4, SEED, SCENE], [3, SEED, SCENE]]);
 
     const ctaUrl = "https://example.com/blue-wake";
-    for (const [index, [format, selector]] of ([
-      ["web", "#btn-export-itch-zip"],
-      ["standard", "#btn-export-single-html"],
-      ["mraid", "#btn-export-mraid-html"],
-      ["source", "#btn-export-menu-source-zip"],
+    expect(await page.locator("#exportPopover").count()).toBe(0);
+    await page.locator("#btn-export-zip").click();
+    await page.locator("#cloud-publish-modal").waitFor({ state: "visible" });
+    await expect.poll(() => page.locator("#cloud-publish-target-meta").textContent()).toContain("A 侧 · v3");
+    await page.locator('#cloud-publish-mode-bar [data-cloud-mode="self-host"]').click();
+    const advDetails = page.locator("#cloud-publish-selfhost-details");
+    await advDetails.waitFor({ state: "visible" });
+    for (const [index, [format, selector, needsAdvanced]] of ([
+      ["web", '[data-cloud-action="export-zip"]', false],
+      ["standard", '[data-cloud-action="export-html"]', false],
+      ["mraid", "#btn-export-mraid-html", true],
+      ["source", "#btn-export-menu-source-zip", true],
     ] as const).entries()) {
-      await page.locator("#btn-export-zip").click();
-      await expect.poll(() => page.locator("#export-target-label").textContent()).toBe("导出目标：A 侧 · v3");
       const exportButton = page.locator(selector);
-      if (format === "mraid") {
+      if (needsAdvanced && !(await advDetails.evaluate((el: HTMLDetailsElement) => el.open))) {
         expect(await exportButton.isVisible()).toBe(false);
-        await page.locator("#export-advanced-details summary").click();
+        await advDetails.locator("> summary").click();
+      }
+      if (format === "mraid") {
         await page.locator("#export-mraid-cta-input").fill(ctaUrl);
       }
       await exportButton.click();
@@ -636,6 +643,8 @@ it("completes a creator journey through the built Workbench using Chromium UI an
       await expect.poll(() => exports().length).toBe(index + 1);
       expect(exports().at(-1)).toMatchObject({ format, revision: 3, ...(format === "mraid" ? { ctaUrl } : {}) });
     }
+    await page.locator("#btn-close-cloud-publish").click();
+    await page.locator("#cloud-publish-modal").waitFor({ state: "hidden" });
 
     await page.getByRole("button", { name: "退出对比" }).click();
     await expect.poll(() => revisionLabel.textContent()).toBe("v4");

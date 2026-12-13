@@ -250,7 +250,6 @@ function makeDom() {
     hubModalSub: new FakeNode("div"),
     hubFilterPills: new FakeNode("div"),
     newProjectModal: new FakeNode("div"),
-    exportPopover: new FakeNode("div"),
     stageFrame: new FakeNode("iframe"),
     composerInput: new FakeNode("textarea"),
     godotStageBanner: new FakeNode("div"),

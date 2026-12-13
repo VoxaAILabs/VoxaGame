@@ -350,29 +350,27 @@ describe("workbench HTML partials assembly & declarative Creator Mode attributes
     expect(html).toMatch(/<button[^>]*data-tab="code"[^>]*data-dev-only="true"[^>]*>/);
     expect(html).toMatch(/<button[^>]*data-tab="diff"[^>]*data-dev-only="true"[^>]*>/);
 
-    // Verify Share-First ordering in #exportPopover
-    const popoverStart = html.indexOf('id="exportPopover"');
-    expect(popoverStart).toBeGreaterThan(-1);
-    const popoverSlice = html.slice(popoverStart, html.indexOf('id="bridgePopover"'));
-    const shipBannerPos = popoverSlice.indexOf('id="export-ship-check-banner"');
-    const cloudPos = popoverSlice.indexOf('id="btn-open-cloud-publish"');
-    const lanPos = popoverSlice.indexOf('id="btn-export-lan-share"');
-    const singleHtmlPos = popoverSlice.indexOf('id="btn-export-single-html"');
-    const itchPos = popoverSlice.indexOf('id="btn-export-itch-zip"');
-    const sourcePos = popoverSlice.indexOf('id="btn-export-menu-source-zip"');
-    const advancedPos = popoverSlice.indexOf('id="export-advanced-details"');
-    const mraidPos = popoverSlice.indexOf('id="btn-export-mraid-html"');
-    const factoryPos = popoverSlice.indexOf('id="btn-open-export-factory"');
+    // Legacy #exportPopover is eliminated; topbar Publish opens #cloud-publish-modal directly
+    expect(html).not.toContain('id="exportPopover"');
+    expect(html).not.toContain('id="btn-open-cloud-publish"');
+    const modalStart = html.indexOf('id="cloud-publish-modal"');
+    expect(modalStart).toBeGreaterThan(-1);
+    const modalSlice = html.slice(modalStart, html.indexOf('id="lan-preview-modal"'));
+    const cloudRootPos = modalSlice.indexOf('id="pressmake-cloud-publish-root"');
+    const advDetailsPos = modalSlice.indexOf('id="cloud-publish-selfhost-details"');
+    const feedbackPos = modalSlice.indexOf('id="btn-open-share-feedback"');
+    const sourcePos = modalSlice.indexOf('id="btn-export-menu-source-zip"');
+    const mraidPos = modalSlice.indexOf('id="btn-export-mraid-html"');
+    const factoryPos = modalSlice.indexOf('id="btn-open-export-factory"');
+    const legacyHostPos = modalSlice.indexOf('id="cloud-publish-legacy-host"');
 
-    expect(shipBannerPos).toBeGreaterThan(-1);
-    expect(shipBannerPos).toBeLessThan(cloudPos);
-    expect(cloudPos).toBeLessThan(lanPos);
-    expect(lanPos).toBeLessThan(singleHtmlPos);
-    expect(singleHtmlPos).toBeLessThan(itchPos);
-    expect(itchPos).toBeLessThan(sourcePos);
-    expect(sourcePos).toBeLessThan(advancedPos);
-    expect(advancedPos).toBeLessThan(mraidPos);
-    expect(advancedPos).toBeLessThan(factoryPos);
+    expect(cloudRootPos).toBeGreaterThan(-1);
+    expect(cloudRootPos).toBeLessThan(advDetailsPos);
+    expect(advDetailsPos).toBeLessThan(feedbackPos);
+    expect(feedbackPos).toBeLessThan(sourcePos);
+    expect(sourcePos).toBeLessThan(mraidPos);
+    expect(mraidPos).toBeLessThan(factoryPos);
+    expect(factoryPos).toBeLessThan(legacyHostPos);
   });
 
   it("rejects circular @include cycles and directory traversal", async () => {
