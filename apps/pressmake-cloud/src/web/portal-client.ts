@@ -276,6 +276,42 @@ export const PORTAL_CLIENT_JS = `(function () {
   var savedScrollY = 0;
   var expandedBackground = playShell ? qsa(".pm-play-nav, .pm-cinema-meta") : [];
   var savedBackgroundInert = [];
+  var reportedGameOrientation = "";
+  var lockedOrientationByShell = false;
+
+  function isCoarseTouchDevice() {
+    try {
+      return Boolean(window.matchMedia && window.matchMedia("(any-pointer: coarse)").matches);
+    } catch (_err) {
+      return false;
+    }
+  }
+
+  function tryLockFullscreenLandscape() {
+    if (reportedGameOrientation === "portrait") return;
+    if (reportedGameOrientation !== "landscape" && !isCoarseTouchDevice()) return;
+    try {
+      var so = window.screen && window.screen.orientation;
+      if (so && typeof so.lock === "function") {
+        var locked = so.lock("landscape");
+        lockedOrientationByShell = true;
+        if (locked && typeof locked.catch === "function") {
+          locked.catch(function () { lockedOrientationByShell = false; });
+        }
+      }
+    } catch (_err) {
+      lockedOrientationByShell = false;
+    }
+  }
+
+  function tryUnlockFullscreenOrientation() {
+    if (!lockedOrientationByShell) return;
+    lockedOrientationByShell = false;
+    try {
+      var so = window.screen && window.screen.orientation;
+      if (so && typeof so.unlock === "function") so.unlock();
+    } catch (_err) {}
+  }
 
   function getNativeFullscreenEl() {
     return document.fullscreenElement || document.webkitFullscreenElement || null;
@@ -289,8 +325,10 @@ export const PORTAL_CLIENT_JS = `(function () {
   function setFullscreenState(mode) {
     playShell.setAttribute("data-fullscreen-state", mode);
     fsBtn.setAttribute("aria-pressed", mode === "idle" ? "false" : "true");
+    var labelText = mode === "idle" ? "全屏" : "退出全屏";
     var label = qs("[data-fullscreen-label]", fsBtn);
-    if (label) label.textContent = mode === "idle" ? "全屏" : "退出全屏";
+    if (label) label.textContent = labelText;
+    qsa("[data-fullscreen-label]").forEach(function (el) { el.textContent = labelText; });
   }
 
   function enterExpandedFullscreen() {
@@ -357,8 +395,10 @@ export const PORTAL_CLIENT_JS = `(function () {
       if (stageIsFullscreen && !isNativeFs) fsExitBtn.focus({ preventScroll: true });
       isNativeFs = true;
       setFullscreenState("native");
+      tryLockFullscreenLandscape();
     } else if (isNativeFs) {
       isNativeFs = false;
+      tryUnlockFullscreenOrientation();
       playShell.classList.remove("is-native-stage");
       fsExitBar.hidden = true;
       setFullscreenState("idle");
@@ -398,7 +438,7 @@ export const PORTAL_CLIENT_JS = `(function () {
       }
     });
 
-    fsBtn.addEventListener("click", function () {
+    function triggerFullscreenToggle() {
       if (fullscreenAttempt || (reportModal && !reportModal.hidden)) return;
       if (isExpandedFs) {
         exitExpandedFullscreen(true);
@@ -409,7 +449,7 @@ export const PORTAL_CLIENT_JS = `(function () {
         return;
       }
       // Fullscreen iframes cannot have padding, so on touch devices the stage owns the safe area and exit.
-      var target = window.matchMedia("(any-pointer: coarse)").matches ? playShell : fsTargetEl;
+      var target = isCoarseTouchDevice() ? playShell : fsTargetEl;
       var standard = document.fullscreenEnabled !== false && target.requestFullscreen;
       var prefixed = document.webkitFullscreenEnabled !== false && target.webkitRequestFullscreen;
       var request = standard || prefixed;
@@ -433,7 +473,44 @@ export const PORTAL_CLIENT_JS = `(function () {
       } catch (_err) {
         finishFullscreenAttempt(attempt);
       }
+    }
+
+    fsBtn.addEventListener("click", triggerFullscreenToggle);
+    document.addEventListener("click", function (ev) {
+      var menuAct = ev.target && ev.target.closest ? ev.target.closest("[data-menu-action]") : null;
+      if (!menuAct) return;
+      var action = menuAct.getAttribute("data-menu-action");
+      closeAllPopovers(null);
+      if (action === "fullscreen") {
+        triggerFullscreenToggle();
+      } else if (action === "report") {
+        openReportModal();
+      }
     });
+  }
+
+  if (playShell && typeof window.addEventListener === "function") {
+    window.addEventListener("message", function (ev) {
+      var data = ev && ev.data;
+      if (!data || data.type !== "pressmake:orientation") return;
+      if (data.orientation === "landscape" || data.orientation === "portrait") {
+        reportedGameOrientation = data.orientation;
+      }
+    });
+    if (fsTargetEl && typeof fsTargetEl.addEventListener === "function") {
+      fsTargetEl.addEventListener("load", function () {
+        try {
+          var search = window.location && typeof window.location.search === "string" ? window.location.search : "";
+          var m = /(?:^|[?&])lang=([^&]+)/i.exec(search);
+          if (m && m[1] && fsTargetEl.contentWindow && typeof fsTargetEl.contentWindow.postMessage === "function") {
+            var locale = decodeURIComponent(m[1]).trim().toLowerCase();
+            if (locale.indexOf("zh") === 0 || locale.indexOf("en") === 0) {
+              fsTargetEl.contentWindow.postMessage({ type: "pressmake:set-locale", locale: locale.slice(0, 2) }, "*");
+            }
+          }
+        } catch (_err) {}
+      });
+    }
   }
 
   // 8. Report modal & submission on /g/{releaseId} (supports auto-open via #report)

@@ -1167,7 +1167,24 @@ button,input,select,textarea{font:inherit;color:inherit}
 const PLAY_SHELL_STYLES = `
 html.pm-fs-open{overflow:hidden;overscroll-behavior:none}
 body.pm-fs-open{position:fixed;inset:0;overflow:hidden;overscroll-behavior:none}
-.pm-fs-open .pm-play-nav,.pm-fs-open .pm-cinema-meta{visibility:hidden}
+.pm-fs-open .pm-play-nav,.pm-fs-open .pm-cinema-meta,.pm-fs-open .pm-landscape-fab{visibility:hidden;pointer-events:none}
+.pm-play-more-btn,.pm-landscape-fab{display:none}
+.pm-play-menu-pop{
+  position:fixed;
+  top:calc(env(safe-area-inset-top) + 52px);
+  right:max(10px,env(safe-area-inset-right));
+  left:auto;
+  width:min(248px,calc(100vw - 24px));
+  max-height:calc(100dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom) - 44px);
+  overflow-y:auto;
+  z-index:55;
+  transform-origin:top right;
+}
+.pm-play-menu-pop .pm-pop-head{padding:6px 10px 7px;margin-bottom:2px}
+.pm-play-menu-pop .pm-pop-item{justify-content:flex-start;gap:9px}
+.pm-play-menu-pop .pm-like-btn{margin:0;padding:7px 10px;border-radius:7px;font-size:12.5px}
+.pm-play-menu-pop .pm-like-btn .pm-like-count{margin-left:auto;color:var(--c-text-2)}
+.pm-play-menu-pop .pm-like-btn.is-liked .pm-like-count{color:var(--c-rose)}
 .pm-play-nav{padding:env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left)}
 .pm-play-page-main{padding-inline:max(32px,env(safe-area-inset-left)) max(32px,env(safe-area-inset-right))}
 .pm-cinema-stage.is-expanded,.pm-cinema-stage.is-native-stage{
@@ -1228,7 +1245,7 @@ body.pm-fs-open{position:fixed;inset:0;overflow:hidden;overscroll-behavior:none}
 }
 .pm-stage-fs-exit:hover{background:rgba(255,255,255,0.22)}
 
-@media (max-width:820px), (max-height:540px) and (orientation:landscape) and (pointer:coarse){
+@media (max-width:820px), (max-height:520px) and (orientation:landscape){
   /* The first screen's second row uses the space left by the actual toolbar height. */
   .pm-page-play{
     min-height:0;
@@ -1314,12 +1331,74 @@ body.pm-fs-open{position:fixed;inset:0;overflow:hidden;overscroll-behavior:none}
     max-width:calc(100% - 24px - env(safe-area-inset-left) - env(safe-area-inset-right));
   }
 
-  @media (min-width:560px) and (max-height:540px) and (orientation:landscape){
-    .pm-play-nav-in{display:flex;gap:6px;padding:3px 12px}
-    .pm-play-left{margin-right:auto;min-width:0}
+  /* Compact single-row mobile portrait top bar (~50px) */
+  @media (max-width:640px) and (orientation:portrait){
+    .pm-play-nav-in{
+      display:flex;
+      flex-wrap:wrap;
+      align-items:center;
+      justify-content:space-between;
+      gap:4px;
+      padding:3px 8px;
+    }
+    .pm-play-left{flex:1 1 120px;min-width:120px;gap:4px}
     .pm-back-link{padding:0}
-    .pm-back-label{display:none}
-    .pm-play-actions{flex:0 1 auto;justify-content:flex-end}
+    .pm-back-label,.pm-play-heading .pm-rev-pill,.pm-play-stat,.pm-play-copy-btn,.pm-play-report,.pm-play-auth,.pm-play-fs-btn [data-fullscreen-label]{display:none}
+    .pm-play-actions{flex:0 1 auto;justify-content:flex-end;gap:4px}
+    .pm-play-fs-btn,.pm-play-more-btn{padding:0}
+    .pm-play-more-btn{display:inline-flex}
+  }
+
+  /* Immersive mobile landscape: collapse top nav to reclaim 100% viewport height */
+  @media (orientation:landscape) and (max-height:520px){
+    .pm-page-play{grid-template-rows:minmax(0,1fr)}
+    .pm-play-nav{display:none}
+    .pm-play-page-main{padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)}
+    .pm-landscape-fab{
+      position:fixed;
+      top:env(safe-area-inset-top);
+      left:max(calc(env(safe-area-inset-left) + 228px),31%);
+      z-index:48;
+      display:inline-flex;
+      align-items:flex-start;
+      justify-content:center;
+      min-width:44px;
+      min-height:44px;
+      padding:6px 0 0;
+      margin:0;
+      border:none;
+      background:transparent;
+      cursor:pointer;
+      touch-action:manipulation;
+    }
+    .pm-landscape-pill{
+      height:26px;
+      padding:0 10px;
+      border-radius:999px;
+      background:rgba(14,15,19,0.72);
+      backdrop-filter:blur(14px) saturate(160%);
+      -webkit-backdrop-filter:blur(14px) saturate(160%);
+      box-shadow:0 4px 14px rgba(0,0,0,0.38),inset 0 0 0 1px rgba(255,255,255,0.14);
+      color:rgba(255,255,255,0.88);
+      display:inline-flex;
+      align-items:center;
+      justify-content:center;
+      transition:background 150ms ease,color 150ms ease;
+    }
+    .pm-landscape-fab:hover .pm-landscape-pill,.pm-landscape-fab[aria-expanded="true"] .pm-landscape-pill{
+      background:rgba(28,30,38,0.88);
+      color:#fff;
+    }
+    .pm-play-menu-pop{
+      top:calc(env(safe-area-inset-top) + 34px);
+      left:max(calc(env(safe-area-inset-left) + 228px),31%);
+      right:auto;
+      padding:4px;
+      max-height:calc(100dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom) - 40px);
+      transform-origin:top left;
+    }
+    .pm-play-menu-pop .pm-pop-head{padding:4px 10px 5px;margin-bottom:1px}
+    .pm-play-menu-pop .pm-pop-sep{margin:2px 6px}
     .pm-cinema-meta-left{flex-basis:280px}
   }
 }
@@ -1346,6 +1425,10 @@ const FULLSCREEN_ICON_SVG = `<svg width="12" height="12" viewBox="0 0 16 16" fil
 const EXIT_FULLSCREEN_ICON_SVG = `<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 2.5V6H2.5M13.5 6H10V2.5M10 13.5V10H13.5M2.5 10H6V13.5"/></svg>`;
 
 const LINK_ICON_SVG = `<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M6.7 9.3L9.3 6.7M6 10.6L4.9 11.7a2.1 2.1 0 0 1-3-3L3 7.6M10 5.4l1.1-1.1a2.1 2.1 0 0 1 3 3L13 8.4"/></svg>`;
+
+const MORE_DOTS_SVG = `<svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><circle cx="3.2" cy="8" r="1.35"/><circle cx="8" cy="8" r="1.35"/><circle cx="12.8" cy="8" r="1.35"/></svg>`;
+
+const FLAG_ICON_SVG = `<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 2.5V13.5M3.5 3.2H12.2L10.3 6.2L12.2 9.2H3.5"/></svg>`;
 
 function computeInitials(displayName: string, handle: string): string {
   const source = (displayName || handle || "P").trim();
@@ -1396,11 +1479,13 @@ function renderLikeButtonHtml(params: {
   readonly likeCount: number;
   readonly liked: boolean;
   readonly extraClass?: string;
+  readonly label?: string;
 }): string {
   const cls = ["pm-like-btn", params.liked ? "is-liked" : "", params.extraClass ?? ""]
     .filter(Boolean)
     .join(" ");
-  return `<button class="${cls}" type="button" data-like-release-id="${escapeHtmlText(params.releaseId)}" data-liked="${params.liked ? "true" : "false"}" data-like-count="${params.likeCount}" aria-pressed="${params.liked ? "true" : "false"}" aria-label="点赞"><span class="pm-like-icon" aria-hidden="true">${HEART_ICON_SVG}</span><span class="pm-like-count">${params.likeCount}</span></button>`;
+  const labelHtml = params.label ? `<span>${escapeHtmlText(params.label)}</span>` : "";
+  return `<button class="${cls}" type="button" data-like-release-id="${escapeHtmlText(params.releaseId)}" data-liked="${params.liked ? "true" : "false"}" data-like-count="${params.likeCount}" aria-pressed="${params.liked ? "true" : "false"}" aria-label="点赞"><span class="pm-like-icon" aria-hidden="true">${HEART_ICON_SVG}</span>${labelHtml}<span class="pm-like-count">${params.likeCount}</span></button>`;
 }
 
 function renderLayout(params: {
@@ -1825,13 +1910,43 @@ export function renderPlayShellHtml(params: {
       <div class="pm-play-actions">
         <span class="pm-play-stat" title="浏览量">${EYE_ICON_SVG}<span data-play-view-count="true">${viewCount}</span></span>
         ${renderLikeButtonHtml({ releaseId: release.releaseId, likeCount, liked, extraClass: "pm-play-act" })}
-        <button class="pm-play-act" type="button" data-copy-text="${escapeHtmlText(primaryCopyUrl)}" data-copy-kind="${primaryCopyKind}"${stableShareUrl ? ' data-copy-project-url="true"' : ""}>${LINK_ICON_SVG}<span data-copy-label="true">${primaryCopyLabel}</span></button>
-        <button class="pm-play-act" type="button" data-fullscreen-target="pm-game-iframe" aria-controls="pm-play-stage" aria-pressed="false">${FULLSCREEN_ICON_SVG}<span data-fullscreen-label="true">全屏</span></button>
+        <button class="pm-play-act pm-play-copy-btn" type="button" data-copy-text="${escapeHtmlText(primaryCopyUrl)}" data-copy-kind="${primaryCopyKind}"${stableShareUrl ? ' data-copy-project-url="true"' : ""}>${LINK_ICON_SVG}<span data-copy-label="true">${primaryCopyLabel}</span></button>
+        <button class="pm-play-act pm-play-fs-btn" type="button" data-fullscreen-target="pm-game-iframe" aria-controls="pm-play-stage" aria-pressed="false" aria-label="全屏">${FULLSCREEN_ICON_SVG}<span data-fullscreen-label="true">全屏</span></button>
         <button class="pm-play-act pm-play-report" type="button" data-open-report="true">举报</button>
+        <button class="pm-play-act pm-play-more-btn" type="button" data-popover-toggle="pm-play-menu" aria-haspopup="menu" aria-expanded="false" aria-controls="pm-play-menu" aria-label="更多操作">${MORE_DOTS_SVG}</button>
       </div>
       ${authControlHtml ? `<div class="pm-play-auth">${authControlHtml}</div>` : ""}
     </div>
   </header>`;
+
+  const playReturnTo = stableSlug
+    ? CLOUD_API_ROUTES.portalProject(stableSlug)
+    : CLOUD_API_ROUTES.portalPlay(release.releaseId);
+  const menuAuthHtml = viewer
+    ? `<div class="pm-pop-sep" role="separator"></div>
+       <a class="pm-pop-item" role="menuitem" href="/?mine=1"><span>我的发布 · ${escapeHtmlText(viewer.displayName)}</span></a>
+       <button class="pm-pop-item pm-pop-muted" role="menuitem" type="button" data-logout-btn="true"><span>退出登录</span></button>`
+    : githubAvailable
+      ? `<div class="pm-pop-sep" role="separator"></div>
+         <a class="pm-pop-item" role="menuitem" href="${escapeHtmlText(`${CLOUD_API_ROUTES.authGithubStart}?intent=web&return_to=${encodeURIComponent(playReturnTo)}`)}">${GITHUB_ICON_SVG}<span>登录 VoxaGame</span></a>`
+      : "";
+
+  const mobileMenuHtml = `
+    <button class="pm-landscape-fab" type="button" data-popover-toggle="pm-play-menu" aria-haspopup="menu" aria-expanded="false" aria-controls="pm-play-menu" aria-label="游戏菜单">
+      <span class="pm-landscape-pill" aria-hidden="true">${MORE_DOTS_SVG}</span>
+    </button>
+    <div class="pm-popover pm-play-menu-pop" id="pm-play-menu" role="menu" hidden>
+      <div class="pm-pop-head">
+        <div class="pm-pop-name">${escapeHtmlText(release.title)}</div>
+        <div class="pm-pop-sub">by ${escapeHtmlText(release.author.displayName)} · ${engineLabel}${visibilityNote}</div>
+      </div>
+      <a class="pm-pop-item" role="menuitem" href="/">${BACK_ARROW_SVG}<span>返回社区</span></a>
+      ${renderLikeButtonHtml({ releaseId: release.releaseId, likeCount, liked, extraClass: "pm-pop-item", label: "点赞" })}
+      <button class="pm-pop-item" role="menuitem" type="button" data-copy-text="${escapeHtmlText(primaryCopyUrl)}" data-copy-kind="${primaryCopyKind}">${LINK_ICON_SVG}<span data-copy-label="true">${primaryCopyLabel}</span></button>
+      <button class="pm-pop-item" role="menuitem" type="button" data-menu-action="fullscreen">${FULLSCREEN_ICON_SVG}<span data-fullscreen-label="true">全屏</span></button>
+      <button class="pm-pop-item pm-pop-muted" role="menuitem" type="button" data-menu-action="report">${FLAG_ICON_SVG}<span>举报作品</span></button>
+      ${menuAuthHtml}
+    </div>`;
 
   const stableLinksMetaHtml =
     stableSlug && stableShareUrl
@@ -1889,6 +2004,7 @@ export function renderPlayShellHtml(params: {
         </div>
       </section>
     </div>
+    ${mobileMenuHtml}
 
     <div class="pm-modal-backdrop" id="pm-report-modal" hidden>
       <div class="pm-modal" role="dialog" aria-modal="true" aria-labelledby="pm-report-heading">

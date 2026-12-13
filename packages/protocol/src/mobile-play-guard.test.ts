@@ -1,11 +1,188 @@
-import { describe, expect, it } from "vitest";
+import { runInNewContext } from "node:vm";
+import { describe, expect, it, vi } from "vitest";
 import {
+  MOBILE_ANTI_ZOOM_GUARD_JS,
   MOBILE_ANTI_ZOOM_SCRIPT_ID,
   MOBILE_ANTI_ZOOM_STYLE_ID,
   MOBILE_ANTI_ZOOM_VIEWPORT_CONTENT,
+  MOBILE_ORIENTATION_META_NAME,
+  MOBILE_ORIENTATION_OVERLAY_ID,
+  MOBILE_ORIENTATION_STYLE_ID,
   hardenGameHtmlForMobilePlay,
   hardenMobileViewportMeta,
 } from "./mobile-play-guard.js";
+
+interface MockEl extends EventTarget {
+  id: string;
+  tagName: string;
+  hidden: boolean;
+  textContent: string;
+  innerHTML: string;
+  attrs: Map<string, string>;
+  children: MockEl[];
+  setAttribute(name: string, value: string): void;
+  getAttribute(name: string): string | null;
+  appendChild(child: MockEl): MockEl;
+  insertBefore(child: MockEl, ref: MockEl | null): MockEl;
+  querySelector(selector: string): MockEl | null;
+  readonly firstChild: MockEl | null;
+}
+
+function makeMockElement(tagName: string): MockEl {
+  const attrs = new Map<string, string>();
+  const children: MockEl[] = [];
+  const el = Object.assign(new EventTarget(), {
+    id: "",
+    tagName: tagName.toUpperCase(),
+    hidden: false,
+    textContent: "",
+    innerHTML: "",
+    attrs,
+    children,
+    setAttribute(name: string, value: string) {
+      attrs.set(name, value);
+    },
+    getAttribute(name: string) {
+      return attrs.get(name) ?? null;
+    },
+    appendChild(child: MockEl) {
+      children.push(child);
+      return child;
+    },
+    insertBefore(child: MockEl, _ref: MockEl | null) {
+      children.unshift(child);
+      return child;
+    },
+    querySelector(selector: string): MockEl | null {
+      for (const child of children) {
+        if (selector === ".pm-og-title" && child.attrs.get("class") === "pm-og-title") return child;
+        if (selector === ".pm-og-sub" && child.attrs.get("class") === "pm-og-sub") return child;
+        if (selector === "[data-pm-orientation-dismiss]" && child.attrs.has("data-pm-orientation-dismiss")) return child;
+        const nested = child.querySelector(selector);
+        if (nested) return nested;
+      }
+      return null;
+    },
+    get firstChild() {
+      return children[0] ?? null;
+    },
+  });
+  return el;
+}
+
+function runGuardInMockDom(opts: {
+  readonly metaOrientation?: string;
+  readonly htmlOrientation?: string;
+  readonly width: number;
+  readonly height: number;
+  readonly coarse?: boolean;
+  readonly maxTouchPoints?: number;
+  readonly docLang?: string;
+  readonly navLang?: string;
+  readonly search?: string;
+  readonly playtestProbe?: boolean;
+}) {
+  const elementsById = new Map<string, MockEl>();
+  const head = makeMockElement("head");
+  const body = makeMockElement("body");
+  const docEl = Object.assign(makeMockElement("html"), { lang: opts.docLang ?? "zh-CN" });
+  if (opts.htmlOrientation) {
+    docEl.setAttribute("data-pressmake-orientation", opts.htmlOrientation);
+  }
+  const metas: MockEl[] = [];
+  if (opts.metaOrientation !== undefined) {
+    const meta = makeMockElement("meta");
+    meta.setAttribute("name", MOBILE_ORIENTATION_META_NAME);
+    meta.setAttribute("content", opts.metaOrientation);
+    metas.push(meta);
+  }
+  const registerTree = (node: MockEl) => {
+    if (node.id) elementsById.set(node.id, node);
+    if (node.id === MOBILE_ORIENTATION_OVERLAY_ID && node.children.length === 0) {
+      const title = makeMockElement("h2");
+      title.setAttribute("class", "pm-og-title");
+      const sub = makeMockElement("p");
+      sub.setAttribute("class", "pm-og-sub");
+      const dismiss = makeMockElement("button");
+      dismiss.setAttribute("data-pm-orientation-dismiss", "1");
+      node.appendChild(title);
+      node.appendChild(sub);
+      node.appendChild(dismiss);
+    }
+  };
+  const origHeadAppend = head.appendChild.bind(head);
+  head.appendChild = (child: MockEl) => {
+    registerTree(child);
+    return origHeadAppend(child);
+  };
+  const origHeadInsert = head.insertBefore.bind(head);
+  head.insertBefore = (child: MockEl, ref: MockEl | null) => {
+    registerTree(child);
+    return origHeadInsert(child, ref);
+  };
+  const origBodyAppend = body.appendChild.bind(body);
+  body.appendChild = (child: MockEl) => {
+    registerTree(child);
+    return origBodyAppend(child);
+  };
+
+  const parentMessages: unknown[] = [];
+  const landscapeMq = Object.assign(new EventTarget(), {
+    matches: opts.width >= opts.height,
+  });
+  const win = Object.assign(new EventTarget(), {
+    innerWidth: opts.width,
+    innerHeight: opts.height,
+    location: { search: opts.search ?? "" },
+    parent: { postMessage: (msg: unknown) => parentMessages.push(msg) },
+    matchMedia: (query: string) => {
+      if (query.includes("pointer: coarse")) return { matches: opts.coarse ?? false };
+      if (query.includes("orientation: landscape")) return landscapeMq;
+      return { matches: false };
+    },
+    ...(opts.playtestProbe ? { __pmReadDeliveryHealth: vi.fn() } : {}),
+  });
+  const doc = Object.assign(new EventTarget(), {
+    readyState: "complete",
+    head,
+    body,
+    documentElement: docEl,
+    getElementById: (id: string) => elementsById.get(id) ?? null,
+    getElementsByTagName: (tag: string) => (tag.toLowerCase() === "meta" ? metas : []),
+    createElement: (tag: string) => {
+      const created = makeMockElement(tag);
+      Object.defineProperty(created, "innerHTML", {
+        set(val: string) {
+          if (val.includes("pm-og-dismiss")) {
+            const title = makeMockElement("h2");
+            title.setAttribute("class", "pm-og-title");
+            const sub = makeMockElement("p");
+            sub.setAttribute("class", "pm-og-sub");
+            const dismiss = makeMockElement("button");
+            dismiss.setAttribute("data-pm-orientation-dismiss", "1");
+            created.appendChild(title);
+            created.appendChild(sub);
+            created.appendChild(dismiss);
+          }
+        },
+        get() {
+          return "";
+        },
+      });
+      return created;
+    },
+  });
+  runInNewContext(MOBILE_ANTI_ZOOM_GUARD_JS, {
+    window: win,
+    document: doc,
+    navigator: {
+      maxTouchPoints: opts.maxTouchPoints ?? (opts.coarse ? 5 : 0),
+      language: opts.navLang ?? "zh-CN",
+    },
+    setTimeout: (fn: () => void) => { fn(); return 1; },
+  });
+  return { win, doc, elementsById, parentMessages };
+}
 
 describe("mobile-play-guard", () => {
   it("replaces permissive viewport meta with anti-zoom viewport", () => {
@@ -39,5 +216,112 @@ describe("mobile-play-guard", () => {
     expect(cspSafe).toContain(MOBILE_ANTI_ZOOM_VIEWPORT_CONTENT);
     expect(cspSafe).toContain(`id="${MOBILE_ANTI_ZOOM_STYLE_ID}"`);
     expect(cspSafe).not.toContain(`id="${MOBILE_ANTI_ZOOM_SCRIPT_ID}"`);
+  });
+
+  it("shows Chinese rotate-to-landscape guard on portrait touch mobile, auto-hides on landscape, and supports dismiss", () => {
+    const { win, elementsById, parentMessages } = runGuardInMockDom({
+      metaOrientation: "landscape",
+      width: 390,
+      height: 844,
+      coarse: true,
+      docLang: "zh-CN",
+    });
+
+    expect(parentMessages).toEqual([{ type: "pressmake:orientation", orientation: "landscape" }]);
+    const overlay = elementsById.get(MOBILE_ORIENTATION_OVERLAY_ID);
+    expect(overlay).toBeDefined();
+    expect(elementsById.get(MOBILE_ORIENTATION_STYLE_ID)).toBeDefined();
+    expect(overlay!.getAttribute("data-visible")).toBe("true");
+    expect(overlay!.getAttribute("data-lang")).toBe("zh");
+    expect(overlay!.querySelector(".pm-og-title")!.textContent).toBe("请将手机横屏游玩");
+    expect(overlay!.querySelector(".pm-og-sub")!.textContent).toBe("横屏可获得完整视野与双摇杆操控体验");
+    expect(overlay!.querySelector("[data-pm-orientation-dismiss]")!.textContent).toBe("仍要竖屏继续");
+
+    // Rotating to landscape auto-dismisses the overlay smoothly
+    win.innerWidth = 844;
+    win.innerHeight = 340;
+    win.dispatchEvent(new Event("resize"));
+    expect(overlay!.getAttribute("data-visible")).toBe("false");
+    expect(overlay!.getAttribute("aria-hidden")).toBe("true");
+
+    // Rotating back to portrait restores it until user explicitly dismisses
+    win.innerWidth = 390;
+    win.innerHeight = 844;
+    win.dispatchEvent(new Event("orientationchange"));
+    expect(overlay!.getAttribute("data-visible")).toBe("true");
+
+    // Clicking "Continue in portrait" dismisses for the rest of the session
+    overlay!.querySelector("[data-pm-orientation-dismiss]")!.dispatchEvent(new Event("click"));
+    expect(overlay!.getAttribute("data-visible")).toBe("false");
+    expect(overlay!.hidden).toBe(true);
+
+    win.dispatchEvent(new Event("resize"));
+    expect(overlay!.getAttribute("data-visible")).toBe("false");
+  });
+
+  it("supports English copy via ?lang=en or html lang and data-pressmake-orientation attribute", () => {
+    const { elementsById } = runGuardInMockDom({
+      htmlOrientation: "LANDSCAPE",
+      width: 390,
+      height: 844,
+      coarse: true,
+      docLang: "zh-CN",
+      search: "?lang=en",
+    });
+
+    const overlay = elementsById.get(MOBILE_ORIENTATION_OVERLAY_ID)!;
+    expect(overlay.getAttribute("data-visible")).toBe("true");
+    expect(overlay.getAttribute("data-lang")).toBe("en");
+    expect(overlay.querySelector(".pm-og-title")!.textContent).toBe("Rotate to Landscape");
+    expect(overlay.querySelector(".pm-og-sub")!.textContent).toBe("Turn your phone sideways for full view and controls");
+    expect(overlay.querySelector("[data-pm-orientation-dismiss]")!.textContent).toBe("Continue in portrait");
+  });
+
+  it("never triggers on undeclared games, desktops, tablets (>600px), ?pm_allow_portrait=1, or automated playtest probes", () => {
+    // Undeclared game (100% backward compatible)
+    expect(
+      runGuardInMockDom({ width: 390, height: 844, coarse: true }).elementsById.get(MOBILE_ORIENTATION_OVERLAY_ID),
+    ).toBeUndefined();
+
+    // Desktop 1280x720 or narrow non-touch desktop
+    expect(
+      runGuardInMockDom({ metaOrientation: "landscape", width: 1280, height: 720, coarse: false }).elementsById.get(
+        MOBILE_ORIENTATION_OVERLAY_ID,
+      ),
+    ).toBeUndefined();
+    expect(
+      runGuardInMockDom({ metaOrientation: "landscape", width: 420, height: 800, coarse: false, maxTouchPoints: 0 }).elementsById.get(
+        MOBILE_ORIENTATION_OVERLAY_ID,
+      ),
+    ).toBeUndefined();
+
+    // Large portrait tablet (min dimension > 600px)
+    expect(
+      runGuardInMockDom({ metaOrientation: "landscape", width: 768, height: 1024, coarse: true }).elementsById.get(
+        MOBILE_ORIENTATION_OVERLAY_ID,
+      ),
+    ).toBeUndefined();
+
+    // Explicit URL bypass
+    expect(
+      runGuardInMockDom({
+        metaOrientation: "landscape",
+        width: 390,
+        height: 844,
+        coarse: true,
+        search: "?seed=42&pm_allow_portrait=1",
+      }).elementsById.get(MOBILE_ORIENTATION_OVERLAY_ID),
+    ).toBeUndefined();
+
+    // Internal automated Playtest harness probe
+    expect(
+      runGuardInMockDom({
+        metaOrientation: "landscape",
+        width: 390,
+        height: 844,
+        coarse: true,
+        playtestProbe: true,
+      }).elementsById.get(MOBILE_ORIENTATION_OVERLAY_ID),
+    ).toBeUndefined();
   });
 });
