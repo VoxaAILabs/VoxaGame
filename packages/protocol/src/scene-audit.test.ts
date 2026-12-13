@@ -1,8 +1,14 @@
 import { describe, expect, it } from "vitest";
 import {
+  SCENE_AUDIT_METRIC_CLASSIFICATIONS,
   SCENE_AUDIT_THRESHOLDS,
+  classifySceneAuditFinding,
+  classifySceneAuditMetric,
   evaluateSceneAuditFindings,
+  isDiagnosticSceneAuditMetric,
+  isHardTechnicalSceneAuditDefect,
   normalizeSceneAuditViewportReport,
+  partitionSceneAuditFindings,
   resolveEffectiveSceneAuditCameraStyle,
   resolveProjectSceneAuditPolicy,
   type SceneAuditMetricsInput,
@@ -191,5 +197,63 @@ describe("scene-audit HERO_FRAMING_OFF thresholds for third-person vs top-down-a
     expect(resolveEffectiveSceneAuditCameraStyle({ cameraStyle: "top-down-arena", cameraPitchDeg: 31.999 }, legacyPolicy)).toBe("third-person");
     expect(resolveEffectiveSceneAuditCameraStyle(undefined, legacyPolicy, { lookSpecCameraStyle: "top-down-arena" })).toBe("top-down-arena");
     expect(resolveEffectiveSceneAuditCameraStyle(undefined, legacyPolicy, { sceneId: "coastal-drift" })).toBe("third-person");
+  });
+
+  it("classifies foregroundBoxScreenCoverage and repeatedPrimitiveDressingInstances as diagnostic telemetry while keeping hard technical defects blocking in visual-review-v2", () => {
+    expect(classifySceneAuditMetric("foregroundBoxScreenCoverage")).toMatchObject({
+      role: "diagnostic_telemetry",
+      aestheticVetoAllowed: false,
+    });
+    expect(classifySceneAuditMetric("repeatedPrimitiveDressingInstances")).toMatchObject({
+      role: "diagnostic_telemetry",
+      aestheticVetoAllowed: false,
+    });
+    expect(isDiagnosticSceneAuditMetric("foregroundBoxScreenCoverage")).toBe(true);
+    expect(isDiagnosticSceneAuditMetric("repeatedPrimitiveDressingInstances")).toBe(true);
+    expect(isDiagnosticSceneAuditMetric("heroClipped")).toBe(false);
+    expect(SCENE_AUDIT_METRIC_CLASSIFICATIONS.heroSafeAreaClipped.role).toBe("hard_technical_defect");
+
+    const v2Findings = evaluateSceneAuditFindings(
+      {
+        ...BASE_LIT_AUDIT,
+        repeatedPrimitiveDressingInstances: 90,
+        foregroundBoxScreenCoverage: 0.82,
+        focalGeometry: "plain-box",
+        heroClipped: true,
+        heroSafeAreaClipped: true,
+        heroOcclusionRatio: 0.9,
+      },
+      "standard-pbr",
+      { lighting: "daylight", setting: "land" },
+      undefined,
+      { mode: "visual-review-v2" },
+    );
+
+    const { hardTechnicalDefects, diagnosticTelemetry } = partitionSceneAuditFindings(v2Findings);
+    // Camera clipping, occlusion, and HUD safe-area clip remain blocking hard technical defects.
+    expect(hardTechnicalDefects.map((f) => f.code)).toEqual(
+      expect.arrayContaining(["HERO_FRAMING_OFF", "HERO_OCCLUDED", "HERO_SAFE_AREA_CLIPPED"]),
+    );
+    expect(hardTechnicalDefects.every((f) => f.severity === "blocking" && isHardTechnicalSceneAuditDefect(f))).toBe(true);
+
+    // Anti-box coverage, repeated primitive instances, and plain-box focal heuristics are non-blocking diagnostic telemetry.
+    expect(diagnosticTelemetry.map((f) => f.code)).toContain("PRIMITIVE_DRESSING_SPAM");
+    expect(diagnosticTelemetry.every((f) => f.severity === "warning" && classifySceneAuditFinding(f) === "diagnostic_telemetry")).toBe(true);
+
+    // Missing focal geometry (invisible subject) IS a hard technical defect.
+    const missingFocal = evaluateSceneAuditFindings(
+      { ...BASE_LIT_AUDIT, focalGeometry: "missing" },
+      "standard-pbr",
+      { lighting: "daylight", setting: "land" },
+      undefined,
+      { mode: "visual-review-v2" },
+    );
+    expect(missingFocal).toContainEqual(
+      expect.objectContaining({
+        code: "HERO_OR_FLEET_COHESION",
+        severity: "blocking",
+        classification: "hard_technical_defect",
+      }),
+    );
   });
 });

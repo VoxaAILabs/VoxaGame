@@ -57,6 +57,22 @@ export type OutlineMode = z.infer<typeof OutlineModeSchema>;
 export const WetReflectionModeSchema = z.enum(["planar-coplanar", "ssr-hybrid", "ibl-only"]);
 export type WetReflectionMode = z.infer<typeof WetReflectionModeSchema>;
 
+export const ReflectionModeSchema = z.enum(["ibl-only", "planar", "ssr", "auto"]);
+export type ReflectionMode = z.infer<typeof ReflectionModeSchema>;
+
+export const AtmosphereIntentSchema = z.enum([
+  "daylight",
+  "overcast-rain",
+  "dusk",
+  "night-rain",
+  "cyberpunk-rain",
+  "dynamic",
+]);
+export type AtmosphereIntent = z.infer<typeof AtmosphereIntentSchema>;
+
+export const BackendPreferenceSchema = z.enum(["auto", "webgpu", "webgl2"]);
+export type BackendPreference = z.infer<typeof BackendPreferenceSchema>;
+
 export const LookSpecSchema = z
   .object({
     schemaVersion: z.literal(1),
@@ -74,6 +90,10 @@ export const LookSpecSchema = z
       .strict(),
     outlines: OutlineModeSchema,
     wetReflections: WetReflectionModeSchema,
+    reflectionMode: ReflectionModeSchema.optional(),
+    atmosphereIntent: AtmosphereIntentSchema.optional(),
+    backendPreference: BackendPreferenceSchema.optional(),
+    strictLegacyLookLock: z.boolean().optional(),
     recommendedArtKit: z.array(z.string().min(1)),
     signatureVfx: z.string().min(1),
     cameraHint: z.string().min(1),
@@ -100,6 +120,10 @@ export const BoundThreeLookSpecSchema = z
       .strict(),
     outlines: OutlineModeSchema,
     wetReflections: WetReflectionModeSchema,
+    reflectionMode: ReflectionModeSchema.optional(),
+    atmosphereIntent: AtmosphereIntentSchema.optional(),
+    backendPreference: BackendPreferenceSchema.optional(),
+    strictLegacyLookLock: z.boolean().optional(),
     directorBrief: z.string().min(1).optional(),
   })
   .strict();
@@ -156,6 +180,19 @@ const NON_TOP_DOWN_CAMERA_CUE =
   /第一人称|第三人称|越肩(?:视角|镜头)|\b(?:first|third|1st|3rd)[ -]person\b|\bover[- ]the[- ]shoulder\b|\bchase camera\b/i;
 const REALISTIC_ART_CUE = /写实|实拍感|逼真材质|照片级|摄影级|\b(?:photo[- ]?real(?:istic|ism)?|realistic (?:art|visuals|rendering|materials|lighting)|cinematic realism|physically based materials)\b/i;
 const CINEMATIC_QUALITY_CUE = /电影级|电影感|大片质感|(?:^|[^a-z0-9])(?:3a|aaa)(?![a-z0-9])|\b(?:film[- ]grade|cinematic (?:art|visuals|rendering|lighting))\b/i;
+const SSR_REFLECTION_CUE = /屏幕空间反射|\b(?:ssr|screen[- ]?space\s+reflections?)\b/i;
+const PLANAR_REFLECTION_CUE = /平面反射|镜面水|\b(?:planar\s+reflections?|mirror[- ]?water)\b/i;
+const REAL_REFLECTION_CUE =
+  /真实反射|实时反射|路面反射|水面反射|镜面反射|积水倒影|水洼倒影|湿滑路面|湿路|水洼|积水|后视镜|\b(?:real[- ]?time\s+reflections?|wet\s+(?:road|asphalt|pavement|street|surface)s?|puddle\s+reflections?|reflective\s+(?:road|puddles?|asphalt|wet|surfaces?)|mirror\s+reflections?)\b/i;
+const DYNAMIC_WEATHER_CUE =
+  /动态天气|昼夜(?:交替|过渡|循环)|天气(?:变化|过渡|切换)|晴雨|\b(?:dynamic\s+(?:weather|time[- ]of[- ]day|sky)|day[- ]?(?:to[- ]?|\/)?night\s+(?:cycle|transition)|weather\s+transition)\b/i;
+const RAIN_WEATHER_CUE =
+  /下雨|暴雨|细雨|阵雨|雨中|雨天|雨城|雨后|阴雨|多云降雨|\b(?:rain(?:y|ing|storm|fall|[- ]slicked)?|overcast\s+rain|drizzle|wet\s+weather|stormy)\b/i;
+const DUSK_CUE = /黄昏|傍晚|日落|夕阳|暮色|\b(?:dusk|sunset|golden\s+hour|twilight)\b/i;
+const CYBERPUNK_CITY_CUE =
+  /赛博|霓虹(?:都市|城市|街)|\b(?:cyberpunk|neo[- ]?tokyo|neon\s+(?:city|metropolis|street))\b/i;
+const WEBGPU_PREF_CUE = /\bwebgpu\b|\btsl\b/i;
+const WEBGL2_PREF_CUE = /\bwebgl2?\b/i;
 const REALISTIC_SURFACES: readonly [RealisticSurfaceFamily, RegExp][] = [
   ["concrete", /混凝土|清水砼|\bconcrete\b/i],
   ["dark_metal", /深色金属|深色钢|磨损钢|裸露钢|锈蚀钢|工业钢|钢板|\b(?:dark|worn|industrial|weathered|exposed|brushed|painted|rusty|rusted)\s+(?:steel|metal)\b/i],
@@ -368,23 +405,74 @@ export function resolveThemeArtKitMaterializeIds(
   ];
 }
 
+export function inferReflectionModeForPrompt(prompt: string, artDirectionHint?: string): ReflectionMode | undefined {
+  const affirmative = affirmativeArtDirection(`${artDirectionHint ?? ""}\n${prompt}`.trim());
+  if (!affirmative.trim()) return undefined;
+  if (SSR_REFLECTION_CUE.test(affirmative)) return "ssr";
+  if (PLANAR_REFLECTION_CUE.test(affirmative)) return "planar";
+  if (REAL_REFLECTION_CUE.test(affirmative)) return "auto";
+  return undefined;
+}
+
+export function inferAtmosphereIntentForPrompt(
+  prompt: string,
+  opts?: { artDirectionHint?: string; isNight?: boolean },
+): AtmosphereIntent | undefined {
+  const affirmative = affirmativeArtDirection(`${opts?.artDirectionHint ?? ""}\n${prompt}`.trim());
+  if (!affirmative.trim()) return undefined;
+  if (DYNAMIC_WEATHER_CUE.test(affirmative)) return "dynamic";
+  const hasRain = RAIN_WEATHER_CUE.test(affirmative);
+  if (hasRain && CYBERPUNK_CITY_CUE.test(affirmative)) return "cyberpunk-rain";
+  if (hasRain && (opts?.isNight || NOCTURNAL_CUE.test(affirmative))) return "night-rain";
+  if (hasRain) return "overcast-rain";
+  if (DUSK_CUE.test(affirmative)) return "dusk";
+  return undefined;
+}
+
+export function inferBackendPreferenceForPrompt(prompt: string, artDirectionHint?: string): BackendPreference | undefined {
+  const affirmative = affirmativeArtDirection(`${artDirectionHint ?? ""}\n${prompt}`.trim());
+  if (!affirmative.trim()) return undefined;
+  if (WEBGPU_PREF_CUE.test(affirmative)) return "webgpu";
+  if (WEBGL2_PREF_CUE.test(affirmative)) return "webgl2";
+  return undefined;
+}
+
+export function mapReflectionModeToWetReflections(
+  reflectionMode: ReflectionMode | undefined,
+  opts?: { backendPreference?: BackendPreference; fallback?: WetReflectionMode },
+): WetReflectionMode {
+  if (reflectionMode === "ssr") return "ssr-hybrid";
+  if (reflectionMode === "planar") return "planar-coplanar";
+  if (reflectionMode === "auto") {
+    return opts?.backendPreference === "webgpu" ? "ssr-hybrid" : "planar-coplanar";
+  }
+  if (reflectionMode === "ibl-only") return "ibl-only";
+  return opts?.fallback ?? "ibl-only";
+}
+
 function inferIblForPrompt(text: string, fallback: IblPresetId): IblPresetId {
   if (hasWetNeonCue(text)) return "night-city";
   if (ALPINE_CUE.test(affirmativeArtDirection(text))) return "alpine-day";
   return fallback;
 }
 
+export interface GetLookSpecOptions {
+  prompt?: string;
+  iblPreset?: IblPresetId;
+  worldTheme?: WorldThemeId;
+  artDirectionHint?: string;
+  artMedium?: ArtMedium | null;
+  cameraStyle?: SceneAuditCameraStyle | null;
+  lighting?: SceneAuditPolicy["lighting"];
+  reflectionMode?: ReflectionMode;
+  atmosphereIntent?: AtmosphereIntent;
+  backendPreference?: BackendPreference;
+  strictLegacyLookLock?: boolean;
+}
+
 export function getLookSpecForPreset(
   presetId: LookPresetId,
-  opts?: {
-    prompt?: string;
-    iblPreset?: IblPresetId;
-    worldTheme?: WorldThemeId;
-    artDirectionHint?: string;
-    artMedium?: ArtMedium | null;
-    cameraStyle?: SceneAuditCameraStyle | null;
-    lighting?: SceneAuditPolicy["lighting"];
-  },
+  opts?: GetLookSpecOptions,
 ): LookSpec {
   const text = (opts?.prompt ?? "").trim();
   const worldTheme = opts?.worldTheme ?? resolveWorldThemeForPrompt(text, presetId, opts?.artDirectionHint);
@@ -501,14 +589,68 @@ export function getLookSpecForPreset(
   }
 
   if (presetId === "standard-pbr") {
-    const affirmative = affirmativeArtDirection(`${opts?.artDirectionHint ?? ""}\n${text}`);
+    const combinedText = `${opts?.artDirectionHint ?? ""}\n${text}`.trim();
+    const affirmative = affirmativeArtDirection(combinedText);
     const medium = opts?.artMedium === null
       ? undefined
       : opts?.artMedium
         ? DISTINCT_MEDIA.find(([id]) => id === opts.artMedium)
         : findDistinctMedium(affirmative);
-    const iblPreset = opts?.iblPreset ?? (isNight
-      ? "night-city" : worldTheme === "coastal" ? "golden-coast" : "alpine-day");
+    const strictLegacyLock = opts?.strictLegacyLookLock === true;
+    const explicitDaylightOnly = DAYLIGHT_CUE.test(affirmative) && !NOCTURNAL_CUE.test(affirmative);
+
+    const reflectionMode = strictLegacyLock
+      ? opts?.reflectionMode ?? "ibl-only"
+      : opts?.reflectionMode ?? (medium ? undefined : inferReflectionModeForPrompt(text, opts?.artDirectionHint));
+    const atmosphereIntent = strictLegacyLock
+      ? opts?.atmosphereIntent
+      : opts?.atmosphereIntent ?? inferAtmosphereIntentForPrompt(text, {
+          ...(opts?.artDirectionHint ? { artDirectionHint: opts.artDirectionHint } : {}),
+          isNight,
+        });
+    const backendPreference = strictLegacyLock
+      ? opts?.backendPreference
+      : opts?.backendPreference ?? inferBackendPreferenceForPrompt(text, opts?.artDirectionHint);
+
+    const hasWetOrDynamicIntent =
+      !strictLegacyLock &&
+      !medium &&
+      (atmosphereIntent === "cyberpunk-rain" ||
+        atmosphereIntent === "night-rain" ||
+        atmosphereIntent === "overcast-rain" ||
+        atmosphereIntent === "dynamic");
+
+    const wetReflections: WetReflectionMode = strictLegacyLock
+      ? "ibl-only"
+      : reflectionMode !== undefined
+        ? mapReflectionModeToWetReflections(reflectionMode, {
+            ...(backendPreference ? { backendPreference } : {}),
+            fallback: "ibl-only",
+          })
+        : hasWetOrDynamicIntent
+          ? backendPreference === "webgpu"
+            ? "ssr-hybrid"
+            : "planar-coplanar"
+          : "ibl-only";
+
+    const iblPreset: IblPresetId =
+      opts?.iblPreset ??
+      (strictLegacyLock
+        ? isNight
+          ? "night-city"
+          : worldTheme === "coastal"
+            ? "golden-coast"
+            : "alpine-day"
+        : isNight ||
+            (!explicitDaylightOnly &&
+              (atmosphereIntent === "cyberpunk-rain" ||
+                atmosphereIntent === "night-rain" ||
+                (!medium && worldTheme === "urban-neon")))
+          ? "night-city"
+          : worldTheme === "coastal" || atmosphereIntent === "dusk"
+            ? "golden-coast"
+            : "alpine-day");
+
     const realisticSurfaceFamilies = medium ? []
       : REALISTIC_SURFACES.filter(([, cue]) => cue.test(affirmative)).map(([family]) => family);
     return LookSpecSchema.parse({
@@ -521,7 +663,11 @@ export function getLookSpecForPreset(
       ...(cameraStyle ? { cameraStyle } : {}),
       postProcess: { bloom: true, grade: "aces-clean" },
       outlines: "none",
-      wetReflections: "ibl-only",
+      wetReflections,
+      ...(reflectionMode ? { reflectionMode } : {}),
+      ...(atmosphereIntent ? { atmosphereIntent } : {}),
+      ...(backendPreference ? { backendPreference } : {}),
+      ...(opts?.strictLegacyLookLock !== undefined ? { strictLegacyLookLock: opts.strictLegacyLookLock } : {}),
       recommendedArtKit: [
         `hdri/${iblPreset}.hdr`,
         ...realisticSurfaceFamilies.flatMap((family) => PBR_CHANNELS.map((channel) => `pbr/${family}_${channel}.jpg`)),
@@ -534,6 +680,12 @@ export function getLookSpecForPreset(
       directorBrief: [
         "Use createCinemaPostPipeline(renderer, scene, camera, { preset: 'standard-pbr' }) with neutral ACES/bloom and createStudioIblEnvironment. Retain the requested lighting, surfaces and silhouette instead of warm cel grading or preset vehicle/road/city assets.",
         medium ? medium[2] : "Build coherent scale, physically grounded material response and motivated key/fill lighting. Use original or suitable detailed meshes for what the player sees up close.",
+        ...(wetReflections !== "ibl-only"
+          ? [`Honor real surface reflections (${wetReflections}) with roughness-varied puddles/wetness rather than flat IBL-only fallback.`]
+          : []),
+        ...(atmosphereIntent
+          ? [`Decouple lighting/weather mood (${atmosphereIntent}) from static preset defaults and support requested transitions.`]
+          : []),
         ...(isTopDownArena ? ["Frame the battleground from a 45° top-down tactical arena camera with clear team silhouettes, grounded shadows, and crisp ground skill indicators."] : []),
         ...(realisticSurfaceFamilies.length ? ["Use the requested offline surface maps selectively at a consistent world scale. Albedo is sRGB; normal and roughness maps are linear. Keep the hero and actionable features distinguishable from repeated background material; don't confuse texture detail with physical traversal or collision."] : []),
         "Spend the budget on one polished playable loop: build a clear focal point, reveal the objective through the environment, and show the same craft during movement and action rather than only on the title screen.",
@@ -599,19 +751,35 @@ export function getLookSpecForPreset(
  * - Strong wet-night / neon / midnight street / cyberpunk / NFS cues -> "unbound-neon"
  * - General cinematic polish request -> clean PBR; remaining briefs -> "stylized-cel"
  */
+export interface ResolveLookSpecOptions {
+  reflectionMode?: ReflectionMode;
+  atmosphereIntent?: AtmosphereIntent;
+  backendPreference?: BackendPreference;
+  strictLegacyLookLock?: boolean;
+}
+
 export function resolveLookSpecForPrompt(
   prompt: string,
   engineId?: EngineId,
   artDirectionHint?: string,
+  options?: ResolveLookSpecOptions,
 ): LookSpec {
   const text = prompt.trim();
   const combined = `${artDirectionHint ?? ""}\n${text}`.trim();
+  const extraOpts: GetLookSpecOptions = {
+    prompt: text,
+    ...(artDirectionHint ? { artDirectionHint } : {}),
+    ...(options?.reflectionMode !== undefined ? { reflectionMode: options.reflectionMode } : {}),
+    ...(options?.atmosphereIntent !== undefined ? { atmosphereIntent: options.atmosphereIntent } : {}),
+    ...(options?.backendPreference !== undefined ? { backendPreference: options.backendPreference } : {}),
+    ...(options?.strictLegacyLookLock !== undefined ? { strictLegacyLookLock: options.strictLegacyLookLock } : {}),
+  };
 
   if (
     engineId === "godot-4" ||
     (!engineId && EXPLICIT_GODOT_3D_CUE.test(combined) && !EXPLICIT_2D_CUE.test(combined))
   ) {
-    return getLookSpecForPreset("godot-forward-plus", { prompt: text, ...(artDirectionHint ? { artDirectionHint } : {}) });
+    return getLookSpecForPreset("godot-forward-plus", extraOpts);
   }
 
   const affirmative = affirmativeArtDirection(combined);
@@ -625,7 +793,61 @@ export function resolveLookSpecForPrompt(
             !/卡通|卡丁|赛璐璐|Q版|\b(?:cartoon|cel[- ]shad(?:ed|ing)|chibi|anime)\b/i.test(affirmative)
           ? "standard-pbr"
           : "stylized-cel";
-  return getLookSpecForPreset(presetId, { prompt: text, ...(artDirectionHint ? { artDirectionHint } : {}) });
+  return getLookSpecForPreset(presetId, extraOpts);
+}
+
+/**
+ * Decoupled v2 resolver for new original 3D projects.
+ * Always disables `strictLegacyLookLock` and populates explicit decoupled
+ * `reflectionMode`, `atmosphereIntent`, and `backendPreference` fields.
+ */
+export function resolveDecoupledLookSpecForPrompt(
+  prompt: string,
+  opts?: {
+    engineId?: EngineId;
+    artDirectionHint?: string;
+    reflectionMode?: ReflectionMode;
+    atmosphereIntent?: AtmosphereIntent;
+    backendPreference?: BackendPreference;
+  },
+): LookSpec {
+  const base = resolveLookSpecForPrompt(prompt, opts?.engineId ?? "three-3d", opts?.artDirectionHint, {
+    ...(opts?.reflectionMode ? { reflectionMode: opts.reflectionMode } : {}),
+    ...(opts?.atmosphereIntent ? { atmosphereIntent: opts.atmosphereIntent } : {}),
+    ...(opts?.backendPreference ? { backendPreference: opts.backendPreference } : {}),
+    strictLegacyLookLock: false,
+  });
+  const inferredIsNight = inferNocturnalLighting(prompt, base.presetId, opts?.artDirectionHint);
+  const atmosphereIntent: AtmosphereIntent =
+    base.atmosphereIntent ??
+    opts?.atmosphereIntent ??
+    inferAtmosphereIntentForPrompt(prompt, {
+      ...(opts?.artDirectionHint ? { artDirectionHint: opts.artDirectionHint } : {}),
+      isNight: inferredIsNight,
+    }) ??
+    (inferredIsNight ? "night-rain" : "daylight");
+  const reflectionMode: ReflectionMode =
+    base.reflectionMode ??
+    opts?.reflectionMode ??
+    inferReflectionModeForPrompt(prompt, opts?.artDirectionHint) ??
+    (base.wetReflections === "ssr-hybrid"
+      ? "ssr"
+      : base.wetReflections === "planar-coplanar"
+        ? "planar"
+        : "ibl-only");
+  const backendPreference: BackendPreference =
+    base.backendPreference ??
+    opts?.backendPreference ??
+    inferBackendPreferenceForPrompt(prompt, opts?.artDirectionHint) ??
+    "auto";
+
+  return LookSpecSchema.parse({
+    ...base,
+    reflectionMode,
+    atmosphereIntent,
+    backendPreference,
+    strictLegacyLookLock: false,
+  });
 }
 
 export function buildBoundThreeLookSpec(params: {
@@ -634,11 +856,22 @@ export function buildBoundThreeLookSpec(params: {
   worldTheme?: WorldThemeId;
   sceneAuditPolicy?: SceneAuditPolicy;
   artDirectionHint?: string;
+  reflectionMode?: ReflectionMode;
+  atmosphereIntent?: AtmosphereIntent;
+  backendPreference?: BackendPreference;
+  strictLegacyLookLock?: boolean;
 } = {}): BoundThreeLookSpec {
   const prompt = params.prompt?.trim() ?? "";
   const artDirectionHint = params.artDirectionHint?.trim() || undefined;
   const worldThemeHint = params.worldTheme ?? params.sceneAuditPolicy?.worldTheme;
-  const presetId = params.lookPreset ?? resolveLookSpecForPrompt(prompt, "three-3d", artDirectionHint).presetId;
+  const presetId =
+    params.lookPreset ??
+    resolveLookSpecForPrompt(prompt, "three-3d", artDirectionHint, {
+      ...(params.reflectionMode !== undefined ? { reflectionMode: params.reflectionMode } : {}),
+      ...(params.atmosphereIntent !== undefined ? { atmosphereIntent: params.atmosphereIntent } : {}),
+      ...(params.backendPreference !== undefined ? { backendPreference: params.backendPreference } : {}),
+      ...(params.strictLegacyLookLock !== undefined ? { strictLegacyLookLock: params.strictLegacyLookLock } : {}),
+    }).presetId;
   const auditPolicy =
     params.sceneAuditPolicy ??
     resolveProjectSceneAuditPolicy(prompt, presetId, undefined, artDirectionHint);
@@ -650,6 +883,10 @@ export function buildBoundThreeLookSpec(params: {
     lighting: auditPolicy.lighting,
     artMedium: auditPolicy.artMedium ?? null,
     cameraStyle: auditPolicy.cameraStyle ?? null,
+    ...(params.reflectionMode !== undefined ? { reflectionMode: params.reflectionMode } : {}),
+    ...(params.atmosphereIntent !== undefined ? { atmosphereIntent: params.atmosphereIntent } : {}),
+    ...(params.backendPreference !== undefined ? { backendPreference: params.backendPreference } : {}),
+    ...(params.strictLegacyLookLock !== undefined ? { strictLegacyLookLock: params.strictLegacyLookLock } : {}),
   });
 
   return BoundThreeLookSpecSchema.parse({
@@ -664,6 +901,10 @@ export function buildBoundThreeLookSpec(params: {
     postProcess: baseSpec.postProcess,
     outlines: baseSpec.outlines,
     wetReflections: baseSpec.wetReflections,
+    ...(baseSpec.reflectionMode ? { reflectionMode: baseSpec.reflectionMode } : {}),
+    ...(baseSpec.atmosphereIntent ? { atmosphereIntent: baseSpec.atmosphereIntent } : {}),
+    ...(baseSpec.backendPreference ? { backendPreference: baseSpec.backendPreference } : {}),
+    ...(baseSpec.strictLegacyLookLock !== undefined ? { strictLegacyLookLock: baseSpec.strictLegacyLookLock } : {}),
     ...(baseSpec.directorBrief ? { directorBrief: baseSpec.directorBrief } : {}),
   });
 }
@@ -676,7 +917,12 @@ export function getRecommendedArtKitMaterializeIds(spec: LookSpec): string[] {
   return resolveThemeArtKitMaterializeIds(spec.presetId, spec.iblPreset, spec.worldTheme);
 }
 
-export function formatLookSpecPromptBlock(spec: LookSpec, toolSurface: "unified" | "legacy" = "unified"): string {
+export function formatLookSpecPromptBlock(
+  spec: LookSpec,
+  toolSurface: "unified" | "legacy" = "unified",
+  options?: { decoupledOriginal?: boolean },
+): string {
+  const decoupledOriginal = options?.decoupledOriginal ?? spec.strictLegacyLookLock === false;
   const materializeIds = getRecommendedArtKitMaterializeIds(spec);
   const materializeTool = toolSurface === "legacy"
     ? "pressmake_materialize_art_kit"
@@ -720,7 +966,7 @@ export function formatLookSpecPromptBlock(spec: LookSpec, toolSurface: "unified"
     ...topDownArenaModules,
   ];
   return [
-    `<pressmake-look-spec preset="${spec.presetId}" ibl="${spec.iblPreset}"${spec.worldTheme ? ` theme="${spec.worldTheme}"` : ""}${spec.artMedium ? ` artMedium="${spec.artMedium}"` : ""}${spec.cameraStyle ? ` cameraStyle="${spec.cameraStyle}"` : ""} grade="${spec.postProcess.grade}" outlines="${spec.outlines}" wetReflections="${spec.wetReflections}">`,
+    `<pressmake-look-spec preset="${spec.presetId}" ibl="${spec.iblPreset}"${spec.worldTheme ? ` theme="${spec.worldTheme}"` : ""}${spec.artMedium ? ` artMedium="${spec.artMedium}"` : ""}${spec.cameraStyle ? ` cameraStyle="${spec.cameraStyle}"` : ""} grade="${spec.postProcess.grade}" outlines="${spec.outlines}" wetReflections="${spec.wetReflections}"${spec.reflectionMode ? ` reflectionMode="${spec.reflectionMode}"` : ""}${spec.atmosphereIntent ? ` atmosphereIntent="${spec.atmosphereIntent}"` : ""}${spec.backendPreference ? ` backendPreference="${spec.backendPreference}"` : ""}>`,
     `Director Brief: ${spec.directorBrief}`,
     ...(runtimeModules.length > 0
       ? [`Recommended Phase 4 Runtime Modules: ${runtimeModules.join(", ")}`]
@@ -729,10 +975,16 @@ export function formatLookSpecPromptBlock(spec: LookSpec, toolSurface: "unified"
     `One-Call Materialize IDs (${materializeTool}): ${JSON.stringify(materializeIds)}`,
     `Signature VFX: ${spec.signatureVfx}`,
     `Camera Hint: ${spec.cameraHint}`,
-    `Quality Gate Telemetry Required: publish postProcessActive, iblLoaded, lookPreset="${spec.presetId}", heroAssetKind ("glb" | "kitbash" | "procedural-hero"), and keep foregroundBoxCityRatio <= 0.35 in window.__PRESSMAKE__.getSnapshot().metrics.`,
-    ...(spec.presetId !== "godot-forward-plus"
-      ? ["Publish renderCapabilityTier from the active cinema post pipeline. The high-desktop, balanced-laptop and mobile-portrait tiers qualify."]
-      : []),
+    ...(decoupledOriginal
+      ? [
+          `Visual Intent Note: treat preset/IBL as editable starting points; honor requested reflections (${spec.reflectionMode ?? spec.wetReflections}), atmosphere (${spec.atmosphereIntent ?? "project-defined"}), and backend (${spec.backendPreference ?? "auto"}).`,
+        ]
+      : [
+          `Quality Gate Telemetry Required: publish postProcessActive, iblLoaded, lookPreset="${spec.presetId}", heroAssetKind ("glb" | "kitbash" | "procedural-hero"), and keep foregroundBoxCityRatio <= 0.35 in window.__PRESSMAKE__.getSnapshot().metrics.`,
+          ...(spec.presetId !== "godot-forward-plus"
+            ? ["Publish renderCapabilityTier from the active cinema post pipeline. The high-desktop, balanced-laptop and mobile-portrait tiers qualify."]
+            : []),
+        ]),
     `</pressmake-look-spec>`,
   ].join("\n");
 }

@@ -1,0 +1,198 @@
+import { readFile } from "node:fs/promises";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { describe, expect, it } from "vitest";
+import {
+  CreationJobReceiptSchema,
+  CreationStageIdSchema,
+  VisualReviewDefectSchema,
+  VisualReviewEvidenceManifestSchema,
+  VisualReviewStatusSchema,
+  deriveVisualDeliveryState,
+  isCreationJobDeliverable,
+} from "./index.js";
+
+const DIGEST = "a".repeat(64);
+const PROMPT_HASH = "b".repeat(64);
+const FRAME_HASH_1 = "1".repeat(64);
+const FRAME_HASH_2 = "2".repeat(64);
+const TRACE_HASH = "c".repeat(64);
+
+describe("creative-job protocol contracts", () => {
+  it("keeps creative-job.ts browser-safe with zero node:* imports", async () => {
+    const dir = path.dirname(fileURLToPath(import.meta.url));
+    const src = await readFile(path.join(dir, "creative-job.ts"), "utf8");
+    expect(src).not.toMatch(/from\s+["']node:/);
+  });
+
+  it("enumerates all creation stages and visual review statuses", () => {
+    expect(CreationStageIdSchema.options).toEqual([
+      "workspace_ready",
+      "playable_draft",
+      "visual_review",
+      "refining",
+      "deliverable",
+      "stopped_with_gaps",
+    ]);
+    expect(VisualReviewStatusSchema.options).toEqual([
+      "not_captured",
+      "pending_visual_review",
+      "visual_passed",
+      "visual_needs_refinement",
+      "legacy_proxy_only",
+    ]);
+  });
+
+  it("validates VisualReviewDefectSchema and VisualReviewEvidenceManifestSchema strictly", () => {
+    const defect = VisualReviewDefectSchema.parse({
+      severity: "critical",
+      category: "lighting_pbr_reflection",
+      frameRef: "desktop-clean-t46",
+      regionHint: "lower-right wet asphalt puddle beneath cyan billboard",
+      reproducibleCheck: "Drive through neon boulevard at tick 46 and toggle wet road reflection pass",
+      requirementGap: "Creator brief explicitly requested real-time wet road reflections",
+      confidence: 0.94,
+    });
+    expect(defect.category).toBe("lighting_pbr_reflection");
+
+    const manifest = VisualReviewEvidenceManifestSchema.parse({
+      schemaVersion: 2,
+      artifactDigestHex: DIGEST,
+      seed: 42,
+      backend: "webgpu",
+      viewport: { id: "desktop", width: 1280, height: 720, dpr: 2 },
+      exposure: 1.15,
+      qualityTier: "high-desktop",
+      frames: [
+        {
+          id: "desktop-clean-t46",
+          kind: "clean_frame",
+          tick: 46,
+          timestampMs: 766,
+          relPath: "evidence/frames/desktop-clean-t46.png",
+          sha256Hex: FRAME_HASH_1,
+          cameraLabel: "chase-rear",
+          weatherLabel: "cyberpunk-rain",
+        },
+        {
+          id: "desktop-hud-t46",
+          kind: "hud_frame",
+          tick: 46,
+          timestampMs: 766,
+          relPath: "evidence/frames/desktop-hud-t46.png",
+          sha256Hex: FRAME_HASH_2,
+        },
+      ],
+      shortClipRef: "evidence/clips/drift-rain-01.webm",
+      inputTraceDigest: TRACE_HASH,
+    });
+    expect(manifest.frames).toHaveLength(2);
+    expect(manifest.backend).toBe("webgpu");
+
+    // Reject duplicate frame IDs and unsafe relative paths
+    expect(
+      VisualReviewEvidenceManifestSchema.safeParse({
+        ...manifest,
+        frames: [
+          manifest.frames[0]!,
+          { ...manifest.frames[1]!, id: "desktop-clean-t46" },
+        ],
+      }).success,
+    ).toBe(false);
+    expect(
+      VisualReviewEvidenceManifestSchema.safeParse({
+        ...manifest,
+        frames: [{ ...manifest.frames[0]!, relPath: "../outside.png" }],
+      }).success,
+    ).toBe(false);
+  });
+
+  it("separates playable_draft preview from formal visual deliverable in CreationJobReceiptSchema", () => {
+    const longOriginalPrompt =
+      "Photorealistic AAA open-world cyberpunk racing game with dynamic weather, wet reflections, and 120Hz physics. ".repeat(
+        60,
+      );
+    const playableDraft = CreationJobReceiptSchema.parse({
+      jobId: "job-wave1a-1",
+      projectId: "proj-racing-1",
+      promptSha256: PROMPT_HASH,
+      originalPrompt: longOriginalPrompt,
+      hardConstraints: ["Real-time wet road reflections", "Dynamic daylight-to-rain-night weather"],
+      stage: "playable_draft",
+      playabilityVerified: true,
+      visualReviewStatus: "pending_visual_review",
+      activeDraftRevision: 1,
+      refinementRound: 0,
+      maxRefinementRounds: 3,
+      unmetRequirements: ["WebGPU backend pending"],
+      openDefects: [],
+      updatedAt: "2026-12-13T12:00:00.000Z",
+    });
+
+    // Zero truncation on originalPrompt
+    expect(playableDraft.originalPrompt).toBe(longOriginalPrompt);
+    expect(isCreationJobDeliverable(playableDraft)).toBe(false);
+    expect(deriveVisualDeliveryState(playableDraft)).toBe("visual_review_pending");
+
+    // Legacy proxy score CANNOT be marked stage="deliverable"
+    expect(
+      CreationJobReceiptSchema.safeParse({
+        ...playableDraft,
+        stage: "deliverable",
+        visualReviewStatus: "legacy_proxy_only",
+        unmetRequirements: [],
+      }).success,
+    ).toBe(false);
+
+    // Unmet requirements or critical defects block stage="deliverable"
+    expect(
+      CreationJobReceiptSchema.safeParse({
+        ...playableDraft,
+        stage: "deliverable",
+        visualReviewStatus: "visual_passed",
+        unmetRequirements: ["Missing dynamic rain"],
+      }).success,
+    ).toBe(false);
+    expect(
+      CreationJobReceiptSchema.safeParse({
+        ...playableDraft,
+        stage: "deliverable",
+        visualReviewStatus: "visual_passed",
+        unmetRequirements: [],
+        openDefects: [
+          {
+            severity: "critical",
+            category: "lighting_pbr_reflection",
+            frameRef: "desktop-clean-t46",
+            regionHint: "road puddles",
+            reproducibleCheck: "check reflections",
+            confidence: 0.9,
+          },
+        ],
+      }).success,
+    ).toBe(false);
+
+    // Passing both playability and visual_passed with zero unmet requirements & critical defects succeeds
+    const deliverable = CreationJobReceiptSchema.parse({
+      ...playableDraft,
+      stage: "deliverable",
+      playabilityVerified: true,
+      visualReviewStatus: "visual_passed",
+      deliverableRevision: 3,
+      refinementRound: 2,
+      unmetRequirements: [],
+      openDefects: [],
+    });
+    expect(isCreationJobDeliverable(deliverable)).toBe(true);
+    expect(deriveVisualDeliveryState(deliverable)).toBe("visual_deliverable");
+
+    // refinementRound cannot exceed maxRefinementRounds
+    expect(
+      CreationJobReceiptSchema.safeParse({
+        ...playableDraft,
+        refinementRound: 4,
+        maxRefinementRounds: 3,
+      }).success,
+    ).toBe(false);
+  });
+});

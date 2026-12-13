@@ -10,7 +10,11 @@ import {
   formatPlaytestFailureDiagnosisZh,
   hasCompleteFightingUiCraftFrames,
   isConsoleErrorWaived,
+  isVisuallyDeliverable,
   resolveCanonicalUiCraftReport,
+  resolvePlayabilityStatus,
+  resolveVisualDeliveryStatus,
+  resolveVisualGateMode,
   type PlaytestEvidence,
   type PlaytestProfile,
   type UiCraftFinding,
@@ -789,5 +793,169 @@ describe("protocol playtest uiCraft canonical helpers & promotion gate", () => {
     });
     expect(smokeFiniteGate.promotable).toBe(false);
     expect(smokeFiniteGate.reasons.some((r) => /boot_smoke_only is forbidden/.test(r))).toBe(true);
+  });
+
+  it("isolates visual-review-v2 formal visual delivery from legacy-proxy ship verdicts while preserving legacy archive compatibility", () => {
+    const legacyProfile: PlaytestProfile = {
+      engineId: "three-3d",
+      skeletonId: "blank",
+      archetypeId: "street-racer-3d",
+      lookPreset: "standard-pbr",
+      viewports: [
+        { id: "desktop", width: 1280, height: 720, isMobile: false, hasTouch: false },
+        { id: "mobile", width: 390, height: 844, isMobile: true, hasTouch: true },
+      ],
+      bootTimeoutMs: 10_000,
+      requiresWebGL: true,
+      requiresPressMakeHook: true,
+      mandatoryAssertions: ["boot_no_errors"],
+      defaultSeed: 42,
+      defaultSceneId: "main",
+    };
+
+    const proxyPerfectVisualAssessment = {
+      schemaVersion: 1 as const,
+      artifactDigestHex: DIGEST,
+      rubricVersion: "visual-craft-v2",
+      score0to100: 100,
+      threshold0to100: 75,
+      verdict: "ship" as const,
+      subscores: {
+        heroSilhouette: 100,
+        worldComposition: 100,
+        lightingMaterials: 100,
+        artCohesion: 100,
+        motionEffects: 100,
+        gameplayReadability: 100,
+      },
+      blockingIssues: [],
+      createdAt: "2026-12-13T00:00:00.000Z",
+    };
+
+    // 1. Legacy archive omitting visualGateMode defaults to "legacy-proxy" and preserves historical pass behavior.
+    const legacyArchiveEv = makeBaseEvidence(legacyProfile, {
+      startSceneId: "main",
+      visualAssessment: proxyPerfectVisualAssessment,
+    });
+    expect(resolveVisualGateMode(legacyArchiveEv, legacyProfile)).toBe("legacy-proxy");
+    expect(resolvePlayabilityStatus(legacyArchiveEv)).toBe("verified");
+    expect(resolveVisualDeliveryStatus(legacyArchiveEv, legacyProfile)).toBe("legacy_proxy_only");
+    expect(isVisuallyDeliverable(legacyArchiveEv, legacyProfile)).toBe(true);
+
+    // 2. Under visual-review-v2, a 100/100 proxy "ship" verdict NEVER auto-grants formal visual delivery!
+    const v2Profile: PlaytestProfile = {
+      ...legacyProfile,
+      visualGateMode: "visual-review-v2",
+      sceneAuditPolicy: { lighting: "daylight", setting: "land" },
+    };
+    const v2Manifest = {
+      schemaVersion: 2 as const,
+      artifactDigestHex: DIGEST,
+      seed: 42,
+      backend: "webgl2" as const,
+      viewport: { id: "desktop" as const, width: 1280, height: 720 },
+      exposure: 1.0,
+      qualityTier: "high-desktop",
+      frames: [
+        {
+          id: "desktop-clean-t46",
+          kind: "clean_frame" as const,
+          tick: 46,
+          timestampMs: 766,
+          relPath: "evidence/frames/desktop-clean-t46.png",
+          sha256Hex: HASH("f"),
+        },
+      ],
+    };
+
+    const v2PendingEv = makeBaseEvidence(v2Profile, {
+      startSceneId: "main",
+      visualGateMode: "visual-review-v2",
+      playabilityStatus: "verified",
+      visualDeliveryStatus: "pending_visual_review",
+      visualReviewEvidence: v2Manifest,
+      visualAssessment: proxyPerfectVisualAssessment,
+      // High box coverage & primitive count are diagnostic only under visual-review-v2!
+      sceneAudit: {
+        schemaVersion: 2,
+        probeDetected: true,
+        viewports: [
+          {
+            schemaVersion: 2,
+            viewportId: "desktop",
+            probeDetected: true,
+            shadowMapEnabled: false,
+            activeShadowLightCount: 0,
+            visibleShadowCasterCount: 0,
+            visibleShadowReceiverCount: 0,
+            unlitOpaqueWorldMeshRatio: 0.5,
+            unlitOpaqueWorldTriangleRatio: 0.5,
+            repeatedPrimitiveDressingInstances: 64,
+            texturedWorldSurfaceCount: 0,
+            foregroundBoxScreenCoverage: 0.85,
+            focalGeometry: "plain-box",
+            heroClipped: false,
+            heroSafeAreaClipped: false,
+            heroOcclusionRatio: 0.1,
+            defects: [],
+          },
+        ],
+        blockingDefectCodes: [],
+        warningDefectCodes: [],
+        defects: [],
+        passed: true,
+      },
+    });
+    const expected = {
+      artifactDigestHex: DIGEST,
+      testSuiteVersion: "2.0.0",
+      seed: 42,
+      startSceneId: "main",
+    };
+
+    // Playable preview succeeds despite diagnostic box/primitive telemetry,
+    // while formal visual delivery is strictly blocked until visualDeliveryStatus === "visual_passed"!
+    expect(evaluatePromotionGate(v2PendingEv, v2Profile, expected)).toEqual({ promotable: true, reasons: [] });
+    expect(isVisuallyDeliverable(v2PendingEv, v2Profile)).toBe(false);
+    const formalDeliveryBlocked = evaluatePromotionGate(v2PendingEv, v2Profile, {
+      ...expected,
+      requireVisualDelivery: true,
+    });
+    expect(formalDeliveryBlocked.promotable).toBe(false);
+    expect(formalDeliveryBlocked.reasons.join(" ")).toContain('visualDeliveryStatus="visual_passed"');
+
+    // Even explicit legacy_proxy_only with 100/100 proxy ship is rejected under visual-review-v2.
+    const v2ProxyOnlyEv = makeBaseEvidence(v2Profile, {
+      ...v2PendingEv,
+      visualDeliveryStatus: "legacy_proxy_only",
+    });
+    expect(isVisuallyDeliverable(v2ProxyOnlyEv, v2Profile)).toBe(false);
+
+    // Real visual_passed unlocks formal visual delivery.
+    const v2PassedEv = makeBaseEvidence(v2Profile, {
+      ...v2PendingEv,
+      visualDeliveryStatus: "visual_passed",
+    });
+    expect(isVisuallyDeliverable(v2PassedEv, v2Profile)).toBe(true);
+    expect(
+      evaluatePromotionGate(v2PassedEv, v2Profile, { ...expected, requireVisualDelivery: true }),
+    ).toEqual({ promotable: true, reasons: [] });
+
+    // Hard technical defect (camera clipping / HUD safe-area clip) STILL blocks even in visual-review-v2!
+    const v2HardDefectEv = makeBaseEvidence(v2Profile, {
+      ...v2PassedEv,
+      sceneAudit: {
+        ...v2PassedEv.sceneAudit!,
+        viewports: [
+          {
+            ...v2PassedEv.sceneAudit!.viewports[0]!,
+            heroClipped: true,
+          },
+        ],
+      },
+    });
+    const hardBlocked = evaluatePromotionGate(v2HardDefectEv, v2Profile, expected);
+    expect(hardBlocked.promotable).toBe(false);
+    expect(hardBlocked.reasons.some((r) => r.includes("HERO_FRAMING_OFF"))).toBe(true);
   });
 });

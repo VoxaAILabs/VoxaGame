@@ -28,6 +28,12 @@ import {
   resolveSceneAuditPolicy,
   resolveWorldThemeForPrompt,
   SceneAuditCameraStyleSchema,
+  StagedCreativeContextSchema,
+  formatStagedCreativeContextPromptBlock,
+  inferAtmosphereIntentForPrompt,
+  inferBackendPreferenceForPrompt,
+  inferReflectionModeForPrompt,
+  resolveDecoupledLookSpecForPrompt,
   shouldAutoEnhancePrompt,
   type PlaytestEvidence,
   type PlaytestProfile,
@@ -931,5 +937,115 @@ describe("BoundThreeLookSpecSchema & buildBoundThreeLookSpec for original 3D pro
       expect(resolveSceneAuditPolicy(negated, "stylized-cel").cameraStyle, negated).toBeUndefined();
     }
     expect(resolveCameraStyleForPrompt("A lane pushing MOBA", "over-the-shoulder camera")).toBeUndefined();
+  });
+});
+
+describe("Wave 1A decoupled LookSpec & lightweight StagedCreativeContext", () => {
+  it("decouples standard-pbr wet reflections, atmosphereIntent, and backendPreference for new originals without breaking strict legacy lock", () => {
+    const cyberpunkRacingPrompt =
+      "Photorealistic AAA open-world cyberpunk racing game in a rain-slicked metropolis with dynamic weather transitions, real-time wet road reflections, and WebGPU rendering.";
+
+    expect(inferReflectionModeForPrompt(cyberpunkRacingPrompt)).toBe("auto");
+    expect(inferAtmosphereIntentForPrompt(cyberpunkRacingPrompt)).toBe("dynamic");
+    expect(inferBackendPreferenceForPrompt(cyberpunkRacingPrompt)).toBe("webgpu");
+
+    const spec = resolveLookSpecForPrompt(cyberpunkRacingPrompt, "three-3d");
+    expect(spec.presetId).toBe("standard-pbr");
+    expect(spec.reflectionMode).toBe("auto");
+    expect(spec.atmosphereIntent).toBe("dynamic");
+    expect(spec.backendPreference).toBe("webgpu");
+    // Must NOT be hard-locked to alpine-day + ibl-only!
+    expect(spec.wetReflections).toBe("ssr-hybrid");
+    expect(spec.iblPreset).toBe("night-city");
+
+    // Daylight rainy city with real reflections keeps daylight IBL while unlocking planar wet reflections.
+    const daylightRain = resolveLookSpecForPrompt(
+      "Photorealistic 3D daytime rainy city street racer in broad daylight with wet asphalt puddle reflections.",
+      "three-3d",
+    );
+    expect(daylightRain.presetId).toBe("standard-pbr");
+    expect(daylightRain.atmosphereIntent).toBe("overcast-rain");
+    expect(daylightRain.wetReflections).toBe("planar-coplanar");
+    expect(daylightRain.iblPreset).not.toBe("night-city");
+
+    // Explicit strictLegacyLookLock preserves historical alpine-day + ibl-only behavior.
+    const legacyLocked = resolveLookSpecForPrompt(cyberpunkRacingPrompt, "three-3d", undefined, {
+      strictLegacyLookLock: true,
+    });
+    expect(legacyLocked.presetId).toBe("standard-pbr");
+    expect(legacyLocked.iblPreset).toBe("alpine-day");
+    expect(legacyLocked.wetReflections).toBe("ibl-only");
+    expect(legacyLocked.strictLegacyLookLock).toBe(true);
+
+    // Explicit v2 decoupled resolver populates all decoupled fields and omits legacy anti-box tax in prompt block.
+    const decoupled = resolveDecoupledLookSpecForPrompt(cyberpunkRacingPrompt);
+    expect(decoupled.strictLegacyLookLock).toBe(false);
+    expect(decoupled.reflectionMode).toBe("auto");
+    expect(decoupled.atmosphereIntent).toBe("dynamic");
+    expect(decoupled.backendPreference).toBe("webgpu");
+    const decoupledBlock = formatLookSpecPromptBlock(decoupled);
+    expect(decoupledBlock).toContain('reflectionMode="auto"');
+    expect(decoupledBlock).toContain('atmosphereIntent="dynamic"');
+    expect(decoupledBlock).toContain('backendPreference="webgpu"');
+    expect(decoupledBlock).not.toContain("foregroundBoxCityRatio <= 0.35");
+
+    // BoundThreeLookSpec propagates decoupled intent cleanly.
+    const bound = buildBoundThreeLookSpec({
+      prompt: cyberpunkRacingPrompt,
+      reflectionMode: "planar",
+      atmosphereIntent: "cyberpunk-rain",
+      backendPreference: "webgpu",
+      strictLegacyLookLock: false,
+    });
+    expect(BoundThreeLookSpecSchema.parse(bound)).toEqual(bound);
+    expect(bound.wetReflections).toBe("planar-coplanar");
+    expect(bound.reflectionMode).toBe("planar");
+    expect(bound.atmosphereIntent).toBe("cyberpunk-rain");
+    expect(bound.backendPreference).toBe("webgpu");
+  });
+
+  it("supports lightweight StagedCreativeContext with zero-truncation originalPrompt, opt-in capabilities, and non-binding unapproved suggestions", () => {
+    const longPrompt = "Build a 3D rain-slicked open-world metropolis racer with 120Hz physics and real reflections. ".repeat(70);
+    const context = StagedCreativeContextSchema.parse({
+      stage: "playable_draft",
+      originalPrompt: longPrompt,
+      userHardConstraints: [
+        "Preserve 120Hz vehicle physics",
+        "No external purchased assets",
+      ],
+      adjustableSuggestions: ["Start with a 1.2km downtown loop before expanding highway ramps"],
+      directorSpec: {
+        openingShot: "Low rear-quarter chase shot over rain-slicked asphalt",
+      },
+      directorSpecApproved: false,
+    });
+
+    expect(context.uiSkinRequired).toBe(false);
+    expect(context.directEditRequired).toBe(false);
+    const block = formatStagedCreativeContextPromptBlock(context);
+    expect(block).toContain(longPrompt);
+    expect(block).toContain("[User Hard Constraints]");
+    expect(block).toContain("Preserve 120Hz vehicle physics");
+    expect(block).not.toContain("uiSkinRequired");
+    expect(block).not.toContain("directEditRequired");
+    // Unapproved defaults MUST NOT be wrapped as MUST HONOR!
+    expect(block).not.toContain("MUST HONOR");
+    expect(block).toContain("[Adjustable Suggestions (Non-Binding Defaults)]");
+    expect(block).toContain("[Director Suggestions — Adjustable Defaults (Unapproved)]");
+
+    // Opt-in capabilities and approved director specs appear only when declared.
+    const optInBlock = formatStagedCreativeContextPromptBlock({
+      ...context,
+      uiSkinRequired: true,
+      directEditRequired: true,
+      directorSpecApproved: true,
+    });
+    expect(optInBlock).toContain("uiSkinRequired: true");
+    expect(optInBlock).toContain("directEditRequired: true");
+    expect(optInBlock).toContain("[Director Production Specification — MUST HONOR]");
+
+    // Direct helper preserves backward-compatible MUST HONOR default while allowing approved:false.
+    expect(formatDirectorSpecPromptBlock(context.directorSpec, { approved: false })).not.toContain("MUST HONOR");
+    expect(formatDirectorSpecPromptBlock(context.directorSpec)).toContain("MUST HONOR");
   });
 });

@@ -31,3 +31,16 @@ export * from "./plugin-manifest.js";
 export * from "./ui-skin-processor.js";
 export * from "./ui-skin-bundle.js";
 export * from "./ambientcg-pbr.js";
+export {
+  measureUtf8Bytes,
+  estimatePromptTokensFromBytes,
+  computePromptBudgetBreakdown,
+  auditSystemPromptBudget,
+  comparePromptBudgetBreakdowns,
+  type PromptBudgetBreakdownInput,
+  type PromptBudgetTokenEstimates,
+  type PromptBudgetBreakdown,
+  type AuditSystemPromptBudgetParams,
+  type SystemPromptBudgetAudit,
+  type PromptBudgetComparison,
+} from "./prompt-budget.js";
