@@ -682,8 +682,15 @@ export async function startLanFeedbackServer(
         writeJsonResponse(res, 403, { ok: false, error: "Forbidden: valid LAN preview session token required" });
         return;
       }
-      const normalizedPath = pathname === sessionPrefix ? `${sessionPrefix}/` : pathname;
-      proxyUpstreamGet(req, res, normalizedPath, parsedUrl.search);
+      if (pathname === sessionPrefix) {
+        res.writeHead(302, {
+          Location: `${sessionPrefix}/${parsedUrl.search}`,
+          "Cache-Control": "no-store",
+        });
+        res.end();
+        return;
+      }
+      proxyUpstreamGet(req, res, pathname, parsedUrl.search);
     });
 
     const bindHost = options.bindHost ?? "0.0.0.0";

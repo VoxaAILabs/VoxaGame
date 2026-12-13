@@ -42,6 +42,7 @@ import type {
   TargetPriorityStrategy,
   VfxEvent,
 } from "./types.ts";
+import { preloadAllUiAtlases } from "./ui/atlas-style.ts";
 import { createRunespireHudView } from "./ui/hud-view.ts";
 import { createLobbyView } from "./ui/lobby-view.ts";
 
@@ -126,6 +127,7 @@ function buildInterpolatedRenderSnapshot(
 }
 
 async function bootstrap(): Promise<void> {
+  preloadAllUiAtlases();
   const urlOpts = parseUrlOptions();
   const shellEl = findRequiredElement<HTMLElement>("game-shell");
   const stageRootEl = findRequiredElement<HTMLElement>("stage-root");

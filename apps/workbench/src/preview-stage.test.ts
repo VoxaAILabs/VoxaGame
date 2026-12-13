@@ -1092,7 +1092,7 @@ function createLanPreviewHarness() {
   let hostTokenCounter = 0;
 
   const makeLanInfo = (opts: {
-    revision: number;
+    revision: number | null;
     digestLabel: string;
     projectId?: string;
     projectSessionId?: string;
@@ -1131,6 +1131,7 @@ function createLanPreviewHarness() {
 
   const aiSpy = vi.fn();
   const cloudAuthSpy = vi.fn();
+  const getProjectState = vi.fn(async () => state.project.snapshot);
   const startLanPreview = vi.fn(async (req: {
     projectId: string;
     projectSessionId: string;
@@ -1138,7 +1139,7 @@ function createLanPreviewHarness() {
     seed?: number;
     sceneId?: string;
   }): Promise<LanPreviewSessionInfo> => {
-    const rev = req.revision ?? 1;
+    const rev = req.revision ?? state.project.snapshot?.pointers.previewRev ?? null;
     const info = makeLanInfo({
       revision: rev,
       digestLabel: rev === 2 ? V2_LABEL : V1_LABEL,
@@ -1201,6 +1202,7 @@ function createLanPreviewHarness() {
     stage,
     state,
     desktop: {
+      getProjectState,
       startPreview,
       startLanPreview,
       stopLanPreview,
@@ -1291,6 +1293,7 @@ function createLanPreviewHarness() {
     v1Preview,
     v2Preview,
     toasts,
+    getProjectState,
     startPreview,
     startLanPreview,
     stopLanPreview,
@@ -1516,6 +1519,26 @@ describe("createPreviewStage draft-safe LAN QR mobile play controller", () => {
       expect(h.dom.lanQrImg.src).toBe("");
       expect(h.stage.getCurrentPreview()).toBe(h.v1Preview);
       expect(h.extraById.get("btn-lan-primary-action")!.textContent).toBe("挂载 v2 并生成二维码");
+    } finally {
+      h.previewStage.disposeWave3Tools();
+    }
+  });
+
+  it("offers one-click project reconnect instead of retry loop when backend projectSessionId drifted", async () => {
+    const h = createLanPreviewHarness();
+    try {
+      await h.previewStage.mountPreviewRevision({ preview: h.v1Preview, captureFreeze: false });
+      h.refreshSnapshot.mockResolvedValueOnce(null);
+      h.getProjectState.mockResolvedValueOnce(makeSnapshot("sess-other-project"));
+
+      await h.previewStage.openLanPreviewModal();
+      expect(h.startLanPreview).not.toHaveBeenCalled();
+      expect(h.dom.lanQrImg.src).toBe("");
+      expect(h.extraById.get("lan-action-title")!.textContent).toBe("项目后台会话已切换或断开");
+      expect(h.extraById.get("btn-lan-primary-action")!.textContent).toBe("重新连接项目并恢复");
+
+      await h.clickPrimaryAction();
+      expect(h.openProjectByPath).toHaveBeenCalledWith("/tmp/proj-test");
     } finally {
       h.previewStage.disposeWave3Tools();
     }
@@ -1752,15 +1775,31 @@ describe("createPreviewStage draft-safe LAN QR mobile play controller", () => {
       expect(h.startLanPreview).not.toHaveBeenCalled();
       expect(h.extraById.get("btn-lan-primary-action")!.textContent).toBe("退出草稿预览");
 
-      // 4) Preset demo (previewRev === null, isPrebuiltSample)
+      // 4) Unmounted preset demo (previewRev === null, no stage preview yet) still prompts verify-v1
       h.state.project.snapshot!.pointers.previewRev = null;
+      await h.stage.unmount(h.dom.stageFrame as unknown as HTMLIFrameElement);
+      await h.previewStage.openLanPreviewModal();
+      expect(h.startLanPreview).not.toHaveBeenCalled();
+      expect(h.extraById.get("btn-lan-primary-action")!.textContent).toBe("验收并生成 v1 二维码");
+
+      // 4b) Mounted clean official template sample (previewRev === null, isPrebuiltSample) generates QR in 1 click!
       await h.previewStage.mountPreviewRevision({
         preview: makePreview({ ...h.v1Preview, revision: null, isPrebuiltSample: true }),
         captureFreeze: false,
       });
       await h.previewStage.openLanPreviewModal();
-      expect(h.startLanPreview).not.toHaveBeenCalled();
-      expect(h.extraById.get("btn-lan-primary-action")!.textContent).toBe("验收并生成 v1 二维码");
+      expect(h.startLanPreview).toHaveBeenCalledTimes(1);
+      expect(h.startLanPreview).toHaveBeenLastCalledWith({
+        projectId: "proj-test",
+        projectSessionId: "sess-1",
+        seed: 42,
+        sceneId: "sky-archipelago",
+      });
+      expect(h.dom.lanQrCard.classList.contains("hidden")).toBe(false);
+      expect(h.dom.lanQrImg.src).toContain("data:image/svg+xml");
+      expect(h.extraById.get("lan-version-badge")!.textContent).toBe("当前可玩版本");
+      await h.previewStage.stopLanPreviewSession();
+      h.startLanPreview.mockClear();
 
       // 5) Workspace sync pending recovery
       h.state.project.snapshot!.pointers.previewRev = 1;

@@ -43,6 +43,38 @@ export const ITEM_ATLAS_URLS: readonly [string, string] = [
   "./assets/ui/items-1.webp",
 ] as const;
 
+export const ALL_UI_ATLAS_URLS: readonly string[] = [
+  LOBBY_BG_URL,
+  PANEL_FRAME_URL,
+  HUD_CONTROLS_URL,
+  ...PORTRAIT_ATLAS_URLS,
+  ...SKILL_ATLAS_URLS,
+  ...ITEM_ATLAS_URLS,
+] as const;
+
+const preloadedAtlasImages: HTMLImageElement[] = [];
+let atlasesPreloaded = false;
+
+/**
+ * Eagerly fetches and pins all 11 WebP UI atlases in memory during Lobby boot
+ * so HUD controls (`hud-controls.webp`), armory items (`items-0..1.webp`), and
+ * secondary utility sheets (`skills-1..2.webp`) render instantaneously with
+ * zero dark-box flash when entering battle on desktop or mobile LAN.
+ */
+export function preloadAllUiAtlases(): readonly HTMLImageElement[] {
+  if (atlasesPreloaded || typeof Image === "undefined") {
+    return preloadedAtlasImages;
+  }
+  atlasesPreloaded = true;
+  for (const url of ALL_UI_ATLAS_URLS) {
+    const img = new Image();
+    img.decoding = "async";
+    img.src = url;
+    preloadedAtlasImages.push(img);
+  }
+  return preloadedAtlasImages;
+}
+
 export type HudControlSpriteKey =
   | "joystick_base"
   | "joystick_knob"
