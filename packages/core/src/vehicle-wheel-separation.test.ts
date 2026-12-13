@@ -1,4 +1,4 @@
-import { NodeIO } from "@gltf-transform/core";
+import { Document, NodeIO } from "@gltf-transform/core";
 import { KHRDracoMeshCompression } from "@gltf-transform/extensions";
 import { sha256Hex } from "@pressmake/protocol/node";
 import { describe, expect, it } from "vitest";
@@ -21,7 +21,10 @@ import {
 import {
   attachStationaryAxleBridgesToDocument,
   findGlbWheelNodes,
+  fitOuterTireCircleYZ,
   inspectVehicleWheelAxleConnectivity,
+  measureWheelSpinEccentricity,
+  separateFusedOpenWheelsCylindrical,
   separateVehicleWheelsZeroBlender,
 } from "./vehicle-wheel-separation.js";
 
@@ -392,5 +395,141 @@ describe("Zero-Blender discrete connected-component four-wheel vehicle separatio
       })),
     );
     expect(finalConn.hasFloatingWheels).toBe(false);
+  }, 30_000);
+
+  it("fits outer-tire circles within <1mm and isolates fused open-wheel karts without slicing protruding sidepods", async () => {
+    // 1. Unit-test fitOuterTireCircleYZ & measureWheelSpinEccentricity with asymmetric inner lug points.
+    const tirePts: number[] = [];
+    const trueCy = 0.32;
+    const trueCz = -0.81;
+    const trueR = 0.31;
+    for (let i = 0; i < 64; i++) {
+      const th = (i / 64) * Math.PI * 2;
+      tirePts.push(-0.75, trueCy + Math.sin(th) * trueR, trueCz + Math.cos(th) * trueR);
+      tirePts.push(-0.58, trueCy + Math.sin(th) * (trueR * 0.99), trueCz + Math.cos(th) * (trueR * 0.99));
+    }
+    // Add dense off-center inner spoke / brake boss points that would bias a naive centroid.
+    for (let i = 0; i < 40; i++) {
+      tirePts.push(-0.65, trueCy + 0.08 + (i % 5) * 0.01, trueCz + 0.12);
+    }
+    const fit = fitOuterTireCircleYZ(tirePts);
+    expect(fit.valid).toBe(true);
+    expect(Math.abs(fit.cy - trueCy)).toBeLessThan(0.001);
+    expect(Math.abs(fit.cz - trueCz)).toBeLessThan(0.001);
+    expect(Math.abs(fit.radius - trueR)).toBeLessThan(0.001);
+
+    const onAxis = measureWheelSpinEccentricity(tirePts, [-0.665, fit.cy, fit.cz]);
+    expect(onAxis.aspectDelta).toBeLessThan(0.01);
+    expect(onAxis.centerOffsetY).toBeLessThan(0.001);
+    expect(onAxis.centerOffsetZ).toBeLessThan(0.001);
+    expect(onAxis.minYDrift).toBeLessThan(0.003);
+
+    const offAxis = measureWheelSpinEccentricity(tirePts, [-0.665, trueCy, trueCz + 0.08]);
+    expect(offAxis.centerOffsetZ).toBeGreaterThan(0.075);
+    expect(offAxis.minYDrift).toBeGreaterThan(0.14);
+
+    // 2. Build a fused single-mesh open-wheel kart whose sidepods extend laterally into the
+    //    rectangular bounding box of the wheels (|x| up to 0.64m between the wheels!), plus
+    //    axle shafts physically fusing all 4 wheels to the chassis.
+    const doc = new Document();
+    const buf = doc.createBuffer();
+    const positions: number[] = [];
+    const normals: number[] = [];
+    const indices: number[] = [];
+
+    const addBox = (minX: number, minY: number, minZ: number, maxX: number, maxY: number, maxZ: number, sub = 4) => {
+      const addQuad = (p0: number[], p1: number[], p2: number[], p3: number[], n: number[]) => {
+        for (let a = 0; a < sub; a++) {
+          for (let b = 0; b < sub; b++) {
+            const u0 = a / sub, u1 = (a + 1) / sub, v0 = b / sub, v1 = (b + 1) / sub;
+            const lerp = (u: number, v: number) => [
+              (1 - u) * (1 - v) * p0[0]! + u * (1 - v) * p1[0]! + u * v * p2[0]! + (1 - u) * v * p3[0]!,
+              (1 - u) * (1 - v) * p0[1]! + u * (1 - v) * p1[1]! + u * v * p2[1]! + (1 - u) * v * p3[1]!,
+              (1 - u) * (1 - v) * p0[2]! + u * (1 - v) * p1[2]! + u * v * p2[2]! + (1 - u) * v * p3[2]!,
+            ];
+            const base = positions.length / 3;
+            for (const q of [lerp(u0, v0), lerp(u1, v0), lerp(u1, v1), lerp(u0, v1)]) {
+              positions.push(q[0]!, q[1]!, q[2]!);
+              normals.push(n[0]!, n[1]!, n[2]!);
+            }
+            indices.push(base, base + 1, base + 2, base, base + 2, base + 3);
+          }
+        }
+      };
+      addQuad([maxX, minY, maxZ], [maxX, minY, minZ], [maxX, maxY, minZ], [maxX, maxY, maxZ], [1, 0, 0]);
+      addQuad([minX, minY, minZ], [minX, minY, maxZ], [minX, maxY, maxZ], [minX, maxY, minZ], [-1, 0, 0]);
+      addQuad([minX, maxY, maxZ], [maxX, maxY, maxZ], [maxX, maxY, minZ], [minX, maxY, minZ], [0, 1, 0]);
+      addQuad([minX, minY, minZ], [maxX, minY, minZ], [maxX, minY, maxZ], [minX, minY, maxZ], [0, -1, 0]);
+      addQuad([minX, minY, maxZ], [maxX, minY, maxZ], [maxX, maxY, maxZ], [minX, maxY, maxZ], [0, 0, 1]);
+      addQuad([maxX, minY, minZ], [minX, minY, minZ], [minX, maxY, minZ], [maxX, maxY, minZ], [0, 0, -1]);
+    };
+
+    const addCylinderX = (x0: number, x1: number, cy: number, cz: number, r: number, segs = 32, rings = 6) => {
+      const base = positions.length / 3;
+      for (let rx = 0; rx <= rings; rx++) {
+        const x = x0 + (x1 - x0) * (rx / rings);
+        for (let s = 0; s < segs; s++) {
+          const th = (s / segs) * Math.PI * 2;
+          const ny = Math.sin(th);
+          const nz = Math.cos(th);
+          positions.push(x, cy + ny * r, cz + nz * r);
+          normals.push(0, ny, nz);
+        }
+      }
+      for (let rx = 0; rx < rings; rx++) {
+        for (let s = 0; s < segs; s++) {
+          const sn = (s + 1) % segs;
+          const a = base + rx * segs + s;
+          const b = base + rx * segs + sn;
+          const c = base + (rx + 1) * segs + s;
+          const d = base + (rx + 1) * segs + sn;
+          indices.push(a, c, b, b, c, d);
+        }
+      }
+    };
+
+    // Core chassis + wide sidepods reaching |x|=0.64 (overlapping the front wheels' inner X=0.56!)
+    addBox(-0.42, 0.14, -1.45, 0.42, 0.88, 1.45, 6);
+    addBox(-0.64, 0.16, -0.44, -0.40, 0.56, 0.50, 6); // Left sidepod
+    addBox(0.40, 0.16, -0.44, 0.64, 0.56, 0.50, 6);   // Right sidepod
+    // Through-axles physically bridging chassis to all 4 wheels
+    addCylinderX(-0.72, 0.72, 0.31, -0.82, 0.05, 16, 4);
+    addCylinderX(-0.78, 0.78, 0.33, 0.88, 0.05, 16, 4);
+    // Four open wheels
+    addCylinderX(-0.88, -0.56, 0.31, -0.82, 0.31, 36, 8); // FL
+    addCylinderX(0.56, 0.88, 0.31, -0.82, 0.31, 36, 8);   // FR
+    addCylinderX(-0.96, -0.62, 0.33, 0.88, 0.33, 36, 8);  // RL
+    addCylinderX(0.62, 0.96, 0.33, 0.88, 0.33, 36, 8);    // RR
+
+    const prim = doc
+      .createPrimitive()
+      .setAttribute("POSITION", doc.createAccessor().setType("VEC3").setArray(new Float32Array(positions)).setBuffer(buf))
+      .setAttribute("NORMAL", doc.createAccessor().setType("VEC3").setArray(new Float32Array(normals)).setBuffer(buf))
+      .setIndices(doc.createAccessor().setType("SCALAR").setArray(new Uint32Array(indices)).setBuffer(buf));
+    doc.createScene().addChild(doc.createNode("Kart").setMesh(doc.createMesh("Kart").addPrimitive(prim)));
+    const { io } = await createConfiguredNodeIO(false);
+    const rawFusedGlb = Buffer.from(await io.writeBinary(doc));
+
+    const sep = await separateFusedOpenWheelsCylindrical(rawFusedGlb, {
+      wheelNodePrefix: "wheel_",
+      draco: true,
+      requireDraco: true,
+    });
+    expect(sep.reason).toBeUndefined();
+    expect(sep.status).toBe("separated");
+    expect(sep.separated).toBe(true);
+    expect(sep.wheelNodes).toEqual(["wheel_FL", "wheel_FR", "wheel_RL", "wheel_RR"]);
+    expect(sep.dracoCoverage.fullCoverage).toBe(true);
+    expect(sep.outputTriangles).toBe(sep.inputTriangles);
+    expect(sep.wheelMetrics).toBeDefined();
+
+    for (const slot of ["FL", "FR", "RL", "RR"] as const) {
+      const m = sep.wheelMetrics![slot];
+      expect(m.aspectDelta).toBeLessThanOrEqual(0.05);
+      expect(m.centerOffsetY).toBeLessThan(0.005);
+      expect(m.centerOffsetZ).toBeLessThan(0.005);
+      expect(m.minYDrift).toBeLessThan(0.01);
+      expect(m.maxYDrift).toBeLessThan(0.01);
+    }
   }, 30_000);
 });

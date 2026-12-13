@@ -763,4 +763,64 @@ describe("Zero-Blender 50k/100k model3d tiering & WASM optimizer", () => {
       }),
     ).rejects.toThrow(/required Draco/i);
   });
+
+  it("preserves smooth normals, high-precision Draco quantization, and watertight UV seams under heavy decimation", async () => {
+    const raw = await buildWatertightHighPolyUvSeamGlb({
+      subdiv: 60, // 43,200 tris across 6 distinct UV islands on a smooth curved sphere
+      textureSize: 128,
+      radius: 0.075,
+    });
+    expect(await countGlbGeoOpenEdges(raw)).toBe(0);
+
+    const opt = await optimizeGlbZeroBlender(raw, {
+      targetPolycount: 10_000,
+      draco: true,
+    });
+
+    expect(opt.simplified).toBe(true);
+    expect(opt.dracoEncoded).toBe(true);
+    expect(opt.outputTriangles).toBeLessThanOrEqual(11_500);
+    expect(await countGlbGeoOpenEdges(opt.bytes)).toBe(0);
+
+    // Decode the Draco output and confirm 12-bit normal quantization keeps unit-sphere normals
+    // accurate well within 0.15 degrees (vs >0.22 deg at legacy 10-bit normal quantization).
+    const { io } = await (await import("./glb-wasm-optimizer.js")).createConfiguredNodeIO(false);
+    const decoded = await io.readBinary(opt.bytes);
+    const prim = decoded.getRoot().listMeshes()[0]!.listPrimitives()[0]!;
+    const pos = prim.getAttribute("POSITION")!.getArray()!;
+    const norm = prim.getAttribute("NORMAL")!.getArray()!;
+    const uv = prim.getAttribute("TEXCOORD_0")!.getArray()!;
+    const idx = prim.getIndices()!.getArray()!;
+    const vCount = pos.length / 3;
+
+    let maxNormErrDeg = 0;
+    let sumNormErrDeg = 0;
+    for (let i = 0; i < vCount; i++) {
+      const px = pos[i * 3]!;
+      const py = pos[i * 3 + 1]!;
+      const pz = pos[i * 3 + 2]!;
+      const r = Math.hypot(px, py, pz) || 1;
+      const dot = Math.max(-1, Math.min(1, (px / r) * norm[i * 3]! + (py / r) * norm[i * 3 + 1]! + (pz / r) * norm[i * 3 + 2]!));
+      const deg = (Math.acos(dot) * 180) / Math.PI;
+      sumNormErrDeg += deg;
+      if (deg > maxNormErrDeg) maxNormErrDeg = deg;
+    }
+    expect(sumNormErrDeg / vCount).toBeLessThan(0.05);
+    expect(maxNormErrDeg).toBeLessThan(0.15);
+
+    // Confirm zero UV-chart cross-stretching triangles across the 6 UV islands.
+    let stretchedUvTris = 0;
+    for (let t = 0; t < idx.length; t += 3) {
+      const a = idx[t]!;
+      const b = idx[t + 1]!;
+      const c = idx[t + 2]!;
+      const maxUvEdge = Math.max(
+        Math.hypot(uv[a * 2]! - uv[b * 2]!, uv[a * 2 + 1]! - uv[b * 2 + 1]!),
+        Math.hypot(uv[b * 2]! - uv[c * 2]!, uv[b * 2 + 1]! - uv[c * 2 + 1]!),
+        Math.hypot(uv[c * 2]! - uv[a * 2]!, uv[c * 2 + 1]! - uv[a * 2 + 1]!),
+      );
+      if (maxUvEdge > 0.25) stretchedUvTris++;
+    }
+    expect(stretchedUvTris).toBe(0);
+  }, 30_000);
 });
