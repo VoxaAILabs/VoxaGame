@@ -2739,6 +2739,124 @@ describe("external portal client", () => {
     expect(reportModal.hidden).toBe(false);
     expect(metaBg.inert).toBe(false);
   });
+
+  it("renders mobile landscape collapsed shell + portrait single-row nav and safely locks landscape on native mobile fullscreen", async () => {
+    const h = createTestCloudHarness();
+    try {
+      const author = await signInDesktopViaEmailOtp(h, "landscape-shell@example.com");
+      const pubGame = await publishSimpleGame(h, {
+        accessToken: author.accessToken,
+        engineId: "three-3d",
+        title: "Apex Landscape Arena",
+      });
+      const playHtml = await (await h.fetch(`${PORTAL}/g/${pubGame.releaseId}`)).text();
+      expect(playHtml).toContain("pm-landscape-fab");
+      expect(playHtml).toContain("pm-landscape-pill");
+      expect(playHtml).toContain('id="pm-play-menu"');
+      expect(playHtml).toContain('data-menu-action="fullscreen"');
+      expect(playHtml).toContain('data-menu-action="report"');
+      expect(playHtml).toContain("@media (orientation:landscape) and (max-height:520px)");
+      expect(playHtml).toContain("@media (max-width:640px) and (orientation:portrait)");
+      expect(playHtml.match(/<script\b(?![^>]*\bsrc=)/gi)).toBeNull();
+      expect(playHtml.match(/\son[a-z]+\s*=/gi)).toBeNull();
+    } finally {
+      h.close();
+    }
+
+    // Verify safe screen.orientation.lock('landscape') on native fullscreen + silent rejection handling
+    const lock = vi.fn(() => Promise.reject(new Error("NotSupportedError")));
+    const unlock = vi.fn();
+    const makeClassList = () => {
+      const s = new Set<string>();
+      return {
+        add: (c: string) => s.add(c),
+        remove: (c: string) => s.delete(c),
+        toggle: (c: string, f: boolean) => (f ? s.add(c) : s.delete(c)),
+        contains: (c: string) => s.has(c),
+      };
+    };
+    const stageAttrs = new Map([["data-play-release-id", "rel123456789012"]]);
+    const stage = Object.assign(new EventTarget(), {
+      classList: makeClassList(),
+      getAttribute: (k: string) => stageAttrs.get(k) ?? null,
+      setAttribute: (k: string, v: string) => { stageAttrs.set(k, v); },
+      requestFullscreen: vi.fn(async () => {
+        mockDoc.fullscreenElement = stage;
+        mockDoc.dispatchEvent(new Event("fullscreenchange"));
+      }),
+    });
+    const fsBtn = Object.assign(new EventTarget(), {
+      getAttribute: (k: string) => (k === "data-fullscreen-target" ? "pm-game-iframe" : null),
+      setAttribute: vi.fn(),
+      focus: vi.fn(),
+      querySelector: () => null,
+    });
+    const exitBar = { hidden: true };
+    const exitBtn = Object.assign(new EventTarget(), { focus: vi.fn() });
+    const iframe = Object.assign(new EventTarget(), { contentWindow: { postMessage: vi.fn() } });
+    const reportModal = Object.assign(new EventTarget(), { hidden: true });
+    const openReportBtn = Object.assign(new EventTarget(), { focus: vi.fn() });
+    const closeReportBtn = Object.assign(new EventTarget(), { focus: vi.fn() });
+    const mockWin = Object.assign(new EventTarget(), {
+      location: { hash: "", search: "?lang=en" },
+      matchMedia: () => ({ matches: true }),
+      screen: { orientation: { lock, unlock } },
+      scrollX: 0,
+      scrollY: 0,
+      scrollTo: vi.fn(),
+      sessionStorage: { getItem: () => "nonce_12345678", setItem: () => {} },
+    });
+    const mockDoc = Object.assign(new EventTarget(), {
+      documentElement: { classList: makeClassList() },
+      body: { classList: makeClassList() },
+      fullscreenEnabled: true,
+      fullscreenElement: null as object | null,
+      webkitFullscreenElement: null as object | null,
+      exitFullscreen: vi.fn(async () => {
+        mockDoc.fullscreenElement = null;
+        mockDoc.dispatchEvent(new Event("fullscreenchange"));
+      }),
+      getElementById: (id: string) => ({ "pm-play-stage": stage, "pm-game-iframe": iframe, "pm-report-modal": reportModal })[id] ?? null,
+      querySelector: (sel: string) =>
+        ({
+          "[data-play-release-id]": stage,
+          "[data-fullscreen-target]": fsBtn,
+          "[data-expanded-bar]": exitBar,
+          "[data-exit-expanded]": exitBtn,
+          "[data-open-report]": openReportBtn,
+          "[data-close-report]": closeReportBtn,
+        })[sel] ?? null,
+      querySelectorAll: () => [],
+    });
+
+    runInNewContext(PORTAL_CLIENT_JS, {
+      document: mockDoc,
+      window: mockWin,
+      fetch: vi.fn().mockResolvedValue(Response.json({ ok: true, data: { viewCount: 1 } })),
+      setTimeout: () => 1,
+      clearTimeout: () => {},
+    });
+
+    // Forward ?lang=en to game iframe on load
+    iframe.dispatchEvent(new Event("load"));
+    expect(iframe.contentWindow.postMessage).toHaveBeenCalledWith({ type: "pressmake:set-locale", locale: "en" }, "*");
+
+    // Menu action triggers fullscreen & safe screen.orientation.lock("landscape")
+    const menuFsClick = new Event("click", { cancelable: true });
+    Object.defineProperty(menuFsClick, "target", {
+      value: { closest: (sel: string) => (sel === "[data-menu-action]" ? { getAttribute: () => "fullscreen" } : null) },
+    });
+    mockDoc.dispatchEvent(menuFsClick);
+    await vi.waitFor(() => expect(lock).toHaveBeenCalledWith("landscape"));
+
+    // Menu action triggers report modal cleanly
+    const menuReportClick = new Event("click", { cancelable: true });
+    Object.defineProperty(menuReportClick, "target", {
+      value: { closest: (sel: string) => (sel === "[data-menu-action]" ? { getAttribute: () => "report" } : null) },
+    });
+    mockDoc.dispatchEvent(menuReportClick);
+    expect(reportModal.hidden).toBe(false);
+  });
 });
 
 describe("PressMake Cloud Phase 2 (Worker 3A): stable projects, fail-closed, SSR OG 16:9 & opt-in Remix", () => {
