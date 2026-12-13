@@ -320,9 +320,6 @@ function makeWorkshopAudioHarness(opts?: {
       audio: 0,
       model3d: 0,
       blender: 0,
-      librarySearch: 0,
-      libraryUse: 0,
-      libraryImport: 0,
     },
   } as unknown as AssetsWorkshopLocalState;
 

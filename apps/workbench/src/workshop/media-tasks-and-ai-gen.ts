@@ -2338,107 +2338,6 @@ export function createMediaTasksAndAiGenController(
     }
   }
 
-  async function handleRefreshAssetLibrary(): Promise<void> {
-    const snap = projectState.snapshot;
-    if (!snap || !desktop.searchAssetLibrary) return;
-    const isCurrent = workshopRequest("librarySearch", snap.projectSessionId);
-    dom.libraryResultsList.replaceChildren();
-    dom.libraryStatusHint.textContent = tr("正在检索本地资产库…", "Searching local asset library…");
-    try {
-      const query = dom.librarySearchInput.value.trim();
-      const rawKind = dom.libraryKindSelect.value;
-      const kind = rawKind === "image" || rawKind === "audio" || rawKind === "model3d" ? rawKind : "all";
-      const { items } = await desktop.searchAssetLibrary({
-        projectId: snap.project.projectId,
-        projectSessionId: snap.projectSessionId,
-        ...(query ? { query } : {}),
-        kind,
-        limit: 40,
-      });
-      if (!isCurrent()) return;
-      dom.libraryResultsList.replaceChildren();
-      if (items.length === 0) {
-        const empty = document.createElement("div");
-        empty.className = "agent-muted";
-        empty.textContent = tr("未找到匹配资产。点击「导入到资产库」可跨项目沉淀常用素材。", "No matching assets found. Click Import to Library to save reusable assets across projects.");
-        dom.libraryResultsList.appendChild(empty);
-      } else {
-        for (const item of items) {
-          const card = document.createElement("div");
-          card.className = "media-asset-card";
-          const info = document.createElement("div");
-          const title = document.createElement("strong");
-          title.textContent = item.path;
-          const meta = document.createElement("div");
-          meta.className = "agent-muted";
-          const lic = item.attribution?.license ? ` · ${item.attribution.license}` : "";
-          meta.textContent = `${item.source === "library" ? tr("全局库", "Global Library") : tr("当前项目", "Current Project")} · ${item.kind} · ${formatBytes(item.bytes)}${lic}`;
-          info.append(title, meta);
-          const btnUse = document.createElement("button");
-          btnUse.type = "button";
-          btnUse.className = "outline-btn";
-          btnUse.textContent = tr("导入当前项目", "Import to Project");
-          btnUse.disabled = item.source === "workspace" || !desktop.useAssetFromLibrary;
-          btnUse.addEventListener("click", async () => {
-            if (!isCurrent() || btnUse.disabled) return;
-            const use = desktop.useAssetFromLibrary;
-            const latest = projectState.snapshot;
-            if (!use || !latest) return;
-            if (shell.isAnyWriteRunning()) {
-              shell.showToast(tr("当前有其他写入任务正在运行，请稍候", "Another write operation is running. Please wait."));
-              return;
-            }
-            const isUseCurrent = workshopRequest("libraryUse", snap.projectSessionId);
-            const fileName = item.path.split("/").pop() || "imported-asset";
-            btnUse.disabled = true;
-            try {
-              const saved = await runVerifiedAssetWrite(latest, tr("资产库导入", "Library Import"), isUseCurrent, (req) =>
-                use({ ...req, assetId: item.id, targetPath: `assets/library/${fileName}` }));
-              if (saved && isUseCurrent()) {
-                shell.showToast(tr(
-                  `已保存 ${saved.asset.targetPath} 至 v${saved.revision}${saved.syncPending ? "，工作区待同步" : ""}`,
-                  `Saved ${saved.asset.targetPath} as v${saved.revision}${saved.syncPending ? " (workspace sync pending)" : ""}`,
-                ));
-              }
-            } catch (err) {
-              if (isUseCurrent()) shell.showToast(err instanceof Error ? err.message : String(err));
-            } finally {
-              if (isCurrent() && isUseCurrent()) btnUse.disabled = false;
-            }
-          });
-          card.append(info, btnUse);
-          dom.libraryResultsList.appendChild(card);
-        }
-      }
-      dom.libraryStatusHint.textContent = tr(`共检索到 ${items.length} 项跨项目资产`, `Found ${items.length} cross-project asset(s)`);
-    } catch (err) {
-      if (isCurrent()) dom.libraryStatusHint.textContent = tr(`检索失败：${err instanceof Error ? err.message : String(err)}`, `Search failed: ${err instanceof Error ? err.message : String(err)}`);
-    }
-  }
-
-  async function handleImportLocalToLibrary(): Promise<void> {
-    if (!desktop.pickLocalAssetFile || !desktop.importAssetToUserLibrary) return;
-    const isCurrent = workshopRequest("libraryImport", projectState.snapshot?.projectSessionId);
-    const picked = await desktop.pickLocalAssetFile();
-    if (picked.canceled || !picked.path) return;
-    const baseName = picked.path.split(/[\\/]/).pop() || "asset.bin";
-    const ext = baseName.split(".").pop()?.toLowerCase() ?? "";
-    const folder = ext === "glb" ? "models" : ext === "wav" || ext === "mp3" || ext === "ogg" ? "audio" : "images";
-    try {
-      const entry = await desktop.importAssetToUserLibrary({
-        sourcePath: picked.path,
-        targetRelPath: `${folder}/${baseName}`,
-        tags: [folder],
-        attribution: { license: "Creator Imported (Local)" },
-      });
-      if (!isCurrent()) return;
-      shell.showToast(tr(`已收录到跨项目资产库：${entry.path}`, `Imported to asset library: ${entry.path}`));
-      void handleRefreshAssetLibrary();
-    } catch (err) {
-      if (isCurrent()) shell.showToast(tr(`入库失败：${err instanceof Error ? err.message : String(err)}`, `Import failed: ${err instanceof Error ? err.message : String(err)}`));
-    }
-  }
-
   return {
     clearSelectedReferenceImage,
     getActivePromptPresets: () => [...activePresetIds],
@@ -2447,10 +2346,8 @@ export function createMediaTasksAndAiGenController(
     handleAi3d,
     handleAiAudio,
     handleConvertBlend,
-    handleImportLocalToLibrary,
     handleMediaJobReadyNotice,
     handleProbeBlender,
-    handleRefreshAssetLibrary,
     readMediaOperationId,
     readVisibleProjectMediaTasks,
     trackedMediaOperations,

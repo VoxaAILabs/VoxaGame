@@ -80,7 +80,6 @@ export function createAssetsWorkshop(context: AssetsWorkshopContext) {
     prop3dPathManuallyEdited: false,
     sfxPathManuallyEdited: false,
     ttsPathManuallyEdited: false,
-    libraryLoadedForSessionId: null,
     artBibleDraft: null,
     ttsBusy: false,
     ttsModelOverride: "",
@@ -106,9 +105,6 @@ export function createAssetsWorkshop(context: AssetsWorkshopContext) {
       audio: 0,
       model3d: 0,
       blender: 0,
-      librarySearch: 0,
-      libraryUse: 0,
-      libraryImport: 0,
     },
   };
 
@@ -396,7 +392,6 @@ export function createAssetsWorkshop(context: AssetsWorkshopContext) {
     const showVisual = cat === "all" || cat === "visual";
     const showAudio = cat === "all" || cat === "audio";
     const showModel3d = supportsModels && (cat === "all" || cat === "model3d");
-    const showLibrary = cat === "all" || cat === "library";
 
     dom.assetsImgCapBadge.classList.toggle("hidden", !showVisual);
     dom.assetsVisualSection.classList.toggle("hidden", !showVisual);
@@ -436,12 +431,6 @@ export function createAssetsWorkshop(context: AssetsWorkshopContext) {
       dom.assetsSfxSection.classList.add("hidden");
       dom.assetsAiAudioSection.classList.add("hidden");
       dom.assetsTtsSection.classList.add("hidden");
-    }
-
-    dom.assetsLibrarySection.classList.toggle("hidden", !showLibrary);
-    if (cat === "library" && snap && localState.libraryLoadedForSessionId !== snap.projectSessionId) {
-      localState.libraryLoadedForSessionId = snap.projectSessionId;
-      void mediaTasks.handleRefreshAssetLibrary();
     }
 
     const showWorkspaceMedia = cat === "all";
@@ -1525,12 +1514,6 @@ export function createAssetsWorkshop(context: AssetsWorkshopContext) {
     dom.btnAi3dResume.addEventListener("click", () => void mediaTasks.handleAi3d(true));
     dom.btnBlenderProbe.addEventListener("click", () => void mediaTasks.handleProbeBlender());
     dom.btnBlenderConvert.addEventListener("click", () => void mediaTasks.handleConvertBlend());
-    dom.btnLibraryRefresh.addEventListener("click", () => void mediaTasks.handleRefreshAssetLibrary());
-    dom.btnLibraryImportLocal.addEventListener("click", () => void mediaTasks.handleImportLocalToLibrary());
-    dom.librarySearchInput.addEventListener("keydown", (ev) => {
-      if (ev.key === "Enter") void mediaTasks.handleRefreshAssetLibrary();
-    });
-    dom.libraryKindSelect.addEventListener("change", () => void mediaTasks.handleRefreshAssetLibrary());
     // Vendor-Agnostic Assets Media Capabilities & AI Voiceover Studio
     dom.assetsImgCapBadge.addEventListener("click", () => {
       void context.settings.openAiSettingsModal("providers", undefined, { providerFilter: "image" });
@@ -1627,7 +1610,6 @@ export function createAssetsWorkshop(context: AssetsWorkshopContext) {
     localState.prop3dPathManuallyEdited = false;
     localState.sfxPathManuallyEdited = false;
     localState.ttsPathManuallyEdited = false;
-    localState.libraryLoadedForSessionId = null;
     dom.prop3dOutputPathInput.value = "";
     dom.sfxOutputPathInput.value = "";
     dom.ttsOutputPathInput.value = "";
@@ -1644,8 +1626,6 @@ export function createAssetsWorkshop(context: AssetsWorkshopContext) {
     dom.ai3dOperationId.value = projectId ? mediaTasks.readMediaOperationId(projectId, "model3d") : "";
     dom.ai3dStatusHint.textContent = "";
     dom.blenderStatusHint.textContent = "";
-    dom.libraryStatusHint.textContent = "";
-    dom.libraryResultsList.replaceChildren();
     localState.assetsCategoryProjectSessionId = null;
     localState.assetsCategory = resolveDefaultAssetsCategory(projectState.snapshot?.project.engineId);
     localState.workspaceHasGlb = null;

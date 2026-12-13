@@ -119,7 +119,6 @@ export interface AssetsWorkshopLocalState {
   prop3dPathManuallyEdited: boolean;
   sfxPathManuallyEdited: boolean;
   ttsPathManuallyEdited: boolean;
-  libraryLoadedForSessionId: string | null;
   artBibleDraft: ArtBibleDraft | null;
   ttsBusy: boolean;
   ttsModelOverride: string;
@@ -145,9 +144,6 @@ export interface AssetsWorkshopLocalState {
     audio: number;
     model3d: number;
     blender: number;
-    librarySearch: number;
-    libraryUse: number;
-    libraryImport: number;
   };
 }
 

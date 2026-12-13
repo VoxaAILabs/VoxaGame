@@ -2941,4 +2941,76 @@ describe("Workbench Phase 2/3 Studio UX — Real Chromium Regression", () => {
     expect(pageErrors).toEqual([]);
     expect(consoleErrors).toEqual([]);
   });
+
+  it("Item 226: Assets subnav shows only 4 centered visual tabs (Images, 3D Models, Audio, VFX) with no Library tab in zh-CN and en-US", async () => {
+    const { page, pageErrors, consoleErrors } = await openStudioUxWorkbench({
+      hasProject: true,
+      projectEngine: "three-3d",
+      aiReady: true,
+    });
+    await page.goto(`${WORKBENCH_ORIGIN}/`);
+    await page.evaluate(async () => {
+      const ui = (window as UxFixtureWindow).__PM_WORKBENCH_TEST__;
+      await ui.waitForInit();
+      ui.setActiveTab("assets");
+    });
+
+    expect(await page.locator('[data-assets-cat="library"]').count()).toBe(0);
+    expect(await page.locator("#assets-library-section").count()).toBe(0);
+
+    const readVisibleTabLayout = () =>
+      page.evaluate(() => {
+        const subnav = document.querySelector<HTMLElement>("#view-assets .assets-subnav");
+        const pillsWrap = document.getElementById("assets-cat-pills");
+        if (!subnav || !pillsWrap) return null;
+        const subnavRect = subnav.getBoundingClientRect();
+        const wrapRect = pillsWrap.getBoundingClientRect();
+        const buttons = Array.from(pillsWrap.querySelectorAll<HTMLButtonElement>('[role="tab"]')).filter((btn) => {
+          const style = getComputedStyle(btn);
+          return style.display !== "none" && style.visibility !== "hidden" && !btn.classList.contains("hidden");
+        });
+        const rects = buttons.map((b) => b.getBoundingClientRect());
+        const singleRow = rects.every((r) => Math.abs(r.top - rects[0]!.top) <= 2);
+        return {
+          labels: buttons.map((b) => b.textContent?.trim() ?? ""),
+          centerOffsetPx: Math.abs((wrapRect.left + wrapRect.width / 2) - (subnavRect.left + subnavRect.width / 2)),
+          singleRow,
+        };
+      });
+
+    // Verify zh-CN layout & tab switching
+    const zhLayout = await readVisibleTabLayout();
+    expect(zhLayout?.labels).toEqual(["图片", "3D 模型", "音频", "特效"]);
+    expect(zhLayout?.singleRow).toBe(true);
+    expect(zhLayout?.centerOffsetPx).toBeLessThanOrEqual(2);
+
+    const tabSelectors = [
+      '[data-assets-cat="visual"]',
+      '[data-assets-cat="model3d"]',
+      '[data-assets-cat="audio"]',
+      "#btn-assets-cat-vfx",
+      '[data-assets-cat="visual"]',
+    ];
+    for (const sel of tabSelectors) {
+      const tab = page.locator(sel);
+      await tab.click();
+      expect(await tab.getAttribute("aria-selected")).toBe("true");
+    }
+
+    // Verify en-US layout & tab switching
+    await page.evaluate(() => (window as UxFixtureWindow).__PM_WORKBENCH_TEST__.setLocale("en-US"));
+    const enLayout = await readVisibleTabLayout();
+    expect(enLayout?.labels).toEqual(["Images", "3D Models", "Audio", "VFX"]);
+    expect(enLayout?.singleRow).toBe(true);
+    expect(enLayout?.centerOffsetPx).toBeLessThanOrEqual(2);
+
+    for (const sel of tabSelectors) {
+      const tab = page.locator(sel);
+      await tab.click();
+      expect(await tab.getAttribute("aria-selected")).toBe("true");
+    }
+
+    expect(pageErrors).toEqual([]);
+    expect(consoleErrors).toEqual([]);
+  });
 });

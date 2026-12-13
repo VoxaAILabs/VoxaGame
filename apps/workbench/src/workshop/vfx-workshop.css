@@ -10,7 +10,6 @@
 #view-assets.vfx-panel-active #studio3d-shell,
 #view-assets.vfx-panel-active #assets-audio-studio,
 #view-assets.vfx-panel-active #workspace-media-section,
-#view-assets.vfx-panel-active #assets-library-section,
 #view-assets.vfx-panel-active #assets-img-cap-badge {
   display: none !important;
 }

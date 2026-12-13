@@ -984,7 +984,7 @@ describe("Batch 1A VFX Live Preview & Audio Regenerate", () => {
         mediaPreviewCache: new Map(),
         mediaNotices: new Map(),
         collectedMediaOperations: new Set(),
-        requestSeq: { audio: 0, model3d: 0, blender: 0, librarySearch: 0, libraryUse: 0, libraryImport: 0 },
+        requestSeq: { audio: 0, model3d: 0, blender: 0 },
       } as unknown as AssetsWorkshopLocalState;
 
       const aiAudioPromptInput = new FakeElement("input");
