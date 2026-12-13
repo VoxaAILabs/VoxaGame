@@ -43,3 +43,28 @@ export {
   type UndoSlotAdoptionResult,
   type UndoableSlotAdoptionRecord,
 } from "./director-async-media-bridge.js";
+
+export {
+  CREATION_JOB_RECEIPT_REL_PATH,
+  DEFAULT_MAX_REFINEMENT_ROUNDS,
+  CreationJobManager,
+  advanceCreationJobRefinementRound,
+  createCreationJobReceipt,
+  describeCreationJobStatus,
+  detectHardRequirementGaps,
+  enterCreationJobVisualReview,
+  loadCreationJobReceipt,
+  markCreationJobPlayableDraft,
+  recordCreationJobVisualReviewOutcome,
+  resolveCreationJobReceiptPath,
+  saveCreationJobReceipt,
+  stopCreationJobWithGaps,
+  type AdvanceRefinementRoundParams,
+  type CreateCreationJobParams,
+  type CreationJobStatusSummary,
+  type EnterVisualReviewParams,
+  type HostCapabilitySnapshot,
+  type MarkPlayableDraftParams,
+  type RecordVisualReviewOutcomeParams,
+  type StopWithGapsParams,
+} from "./creation-job.js";

@@ -14,6 +14,7 @@ import {
   type TurnExecutionResult,
 } from "@pressmake/core";
 import { startDirectorArtwork } from "../director-artwork.js";
+import { CreationJobManager, detectHardRequirementGaps } from "../../director/creation-job.js";
 import { formatArtDirectionHint } from "../../project-lifecycle.js";
 import {
   SubmitAgentTurnRequestSchema,
@@ -208,6 +209,24 @@ export async function submitAgentTurnOp(
     const turnPrompt = initialApproved?.supplementalPrompt ?? initialApproved?.plan.prompt ?? preparedPrompt ?? req.prompt;
     const artDirectionHint = formatArtDirectionHint(sealedConstraints?.artDirection);
     const isInitialCreate = req.expectedRevision === 0;
+    const isBlankOriginalCreate =
+      isInitialCreate && ctx.project.skeletonId === "blank" && originalCreateRequest.trim().length > 0;
+    let creationJob: CreationJobManager | null = null;
+    if (isBlankOriginalCreate) {
+      try {
+        const gaps = detectHardRequirementGaps(originalCreateRequest, {
+          ...(ctx.project.engineId === "three-3d" ? { activeBackend: "webgl2" } : {}),
+        });
+        creationJob = await CreationJobManager.start(ctx.canonicalWorkspaceDir, {
+          projectId: ctx.project.projectId,
+          originalPrompt: originalCreateRequest,
+          hardConstraints: gaps.hardConstraints,
+          unmetRequirements: gaps.unmetRequirements,
+        });
+      } catch {
+        creationJob = null;
+      }
+    }
     const skillResolveOpts: ResolveInvokedSkillsOptions = {
       ...(artDirectionHint ? { artDirectionHint } : {}),
       ...(sealedConstraints?.creatorRequest ? { projectCreatorRequest: sealedConstraints.creatorRequest } : {}),
@@ -506,7 +525,7 @@ export async function submitAgentTurnOp(
             "Implement this creator-approved plan within the creator's original requirements.",
             approved.plan.title,
             approved.plan.summary,
-            formatDirectorSpecPromptBlock(approved.plan.directorSpec),
+            formatDirectorSpecPromptBlock(approved.plan.directorSpec, { approved: true }),
             ...approved.plan.steps.map((step, index) => `${index + 1}. ${step.title} — ${step.detail}`),
             formatQuestionnaireAnswers(approved.questionnaireAnswers, approved.questionnaireQuestions),
           ].filter(Boolean).join("\n")
@@ -531,8 +550,8 @@ export async function submitAgentTurnOp(
           invoked.block,
           preparedPrompt
             ? toolSurface === "unified"
-              ? 'Once a small complete gameplay loop runs, use pressmake_verify (action: "play_session", sessionAction: "open") before adding optional polish. After opening, use real controls to exercise the primary action and restart. This makes the same build available for the creator to try.'
-              : 'Once a small complete gameplay loop runs, use pressmake_play_session (action: "open") before adding optional polish. After opening, use real controls to exercise the primary action and restart. This makes the same build available for the creator to try.'
+              ? 'Land a playable draft slice quickly (core controls, visible scene, restart), then run pressmake_verify (action: "playtest_candidate") so the host can verify playability and advance into formal visual review & refinement. Do not treat the first playable check as final visual delivery, and skip round-1 UI skin / handwritten directEditBridge glue unless explicitly requested.'
+              : 'Land a playable draft slice quickly (core controls, visible scene, restart), then run pressmake_playtest_candidate so the host can verify playability and advance into formal visual review & refinement. Do not treat the first playable check as final visual delivery, and skip round-1 UI skin / handwritten directEditBridge glue unless explicitly requested.'
             : undefined,
           artwork?.guidance,
         ].filter(
@@ -581,6 +600,18 @@ export async function submitAgentTurnOp(
         throw err;
       });
       recordVerifiedInlineImages(host, res.generatedImages);
+      if (creationJob) {
+        try {
+          if (res.committed && res.revision !== undefined) {
+            await creationJob.markPlayableDraft({ activeDraftRevision: res.revision.revision });
+            await creationJob.enterVisualReview({ activeDraftRevision: res.revision.revision });
+          } else if (res.errorMessage) {
+            await creationJob.stopWithGaps({ reason: res.errorMessage });
+          }
+        } catch {
+          // Receipt persistence failures never overturn an already-committed turn.
+        }
+      }
       return res;
     } finally {
       abortController.signal.removeEventListener("abort", onAbortPlaySessions);

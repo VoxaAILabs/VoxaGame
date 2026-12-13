@@ -521,7 +521,12 @@ export class TurnOrchestrator {
   private ensureProjectPolicyRegistered(): void {
     const existing = this.deps.ledger.getProject(this.deps.project.projectId);
     if (!existing) return;
-    const profile = this.deps.engine.playtestProfile(this.deps.project);
+    const storedPolicy = this.deps.ledger.getProjectPolicy(this.deps.project.projectId);
+    const baseProfile = this.deps.engine.playtestProfile(this.deps.project);
+    const profile: PlaytestProfile =
+      storedPolicy?.profile.visualGateMode !== undefined && baseProfile.visualGateMode === undefined
+        ? { ...baseProfile, visualGateMode: storedPolicy.profile.visualGateMode }
+        : baseProfile;
     this.deps.ledger.registerProjectPolicy(
       this.deps.project.projectId,
       profile,
@@ -967,17 +972,22 @@ export class TurnOrchestrator {
         if (command.kind === "create" && options?.originalRequest && !resumeSourceRev &&
             engineId === "three-3d" && skeletonId === "blank" && lookPreset) {
           const lookPath = path.join(workDir, "src", "look-spec.json");
-          const starterLook = `${JSON.stringify(buildBoundThreeLookSpec(), null, 2)}\n`;
+          const legacyStarterLook = `${JSON.stringify(buildBoundThreeLookSpec(), null, 2)}\n`;
+          const decoupledStarterLook = `${JSON.stringify(buildBoundThreeLookSpec({ strictLegacyLookLock: false }), null, 2)}\n`;
           const file = await lstat(lookPath).catch((error: NodeJS.ErrnoException) => {
             if (error.code !== "ENOENT") throw error;
             return undefined;
           });
           // Refresh only the untouched scaffold, inside the candidate owned by this attempt's lease.
-          if (file?.isFile() && file.size === Buffer.byteLength(starterLook) &&
-              await readFile(lookPath, "utf8") === starterLook) {
+          const currentLookText = file?.isFile() &&
+            (file.size === Buffer.byteLength(legacyStarterLook) || file.size === Buffer.byteLength(decoupledStarterLook))
+            ? await readFile(lookPath, "utf8")
+            : undefined;
+          if (currentLookText === legacyStarterLook || currentLookText === decoupledStarterLook) {
             const look = buildBoundThreeLookSpec({
               prompt: baselineConstraints?.creatorRequest ?? options.originalRequest,
               lookPreset,
+              strictLegacyLookLock: false,
               ...(worldTheme ? { worldTheme } : {}),
               ...(sceneAuditPolicy ? { sceneAuditPolicy } : {}),
             });
@@ -2435,12 +2445,22 @@ export function formatDesignConstraintsPromptBlock(parsed: DesignConstraints): s
         .filter(Boolean)
         .join("\n")
     : "";
-  const directorSpecBlock = formatDirectorSpecPromptBlock(parsed.directorSpec);
+  const directorSpecBlock = formatDirectorSpecPromptBlock(parsed.directorSpec, {
+    approved: parsed.directorSpecApproved !== false,
+  });
   const topLevelDepthBlock = formatGameplayDepthPromptLines({
     genreAnchor: parsed.genreAnchor,
     progressionArc: parsed.progressionArc,
     assetPlan: parsed.assetPlan,
   }).join("\n");
+  const hardConstraintsBlock = parsed.userHardConstraints?.length
+    ? `User Hard Constraints (verbatim):\n${parsed.userHardConstraints.map((item) => `- ${item}`).join("\n")}`
+    : "";
+  const optInCapabilities = [
+    parsed.uiSkinRequired === true ? "- uiSkinRequired: true (author opted into custom UI skin generation)" : "",
+    parsed.directEditRequired === true ? "- directEditRequired: true (author opted into explicit direct-edit bindings)" : "",
+  ].filter(Boolean);
+  const optInBlock = optInCapabilities.length > 0 ? `Opt-In Capabilities:\n${optInCapabilities.join("\n")}` : "";
   const regressionBlock = parsed.regressionProbes?.length
     ? `Locked Regression Probes (append new probes as mechanics land; never delete existing probes):\n${parsed.regressionProbes
         .map((probe: ExperienceProbe, idx: number) => `- [${idx + 1}] ${probe.action} -> ${probe.expected}`)
@@ -2449,6 +2469,7 @@ export function formatDesignConstraintsPromptBlock(parsed: DesignConstraints): s
   return [
     `## Versioned Design Constraints (${parsed.gameTitle})`,
     parsed.creatorRequest ? `Original creator request (preserve this record; apply later requested changes): ${parsed.creatorRequest}` : "",
+    hardConstraintsBlock,
     `Core Fantasy: ${parsed.coreFantasy}`,
     `Core Loop: ${parsed.coreLoop}`,
     `Key Player Choices: ${parsed.keyChoices.join(" | ")}`,
@@ -2459,6 +2480,7 @@ export function formatDesignConstraintsPromptBlock(parsed: DesignConstraints): s
     `UI Safe Zones: ${parsed.visualDirection.uiSafeZones}`,
     artBible,
     topLevelDepthBlock,
+    optInBlock,
     directorSpecBlock,
     regressionBlock,
     locks ? `Locked Rules (MUST PRESERVE unless explicitly revoked by user):\n${locks}` : "",

@@ -2120,10 +2120,12 @@ const CANONICAL_CORE_OPERATIONS: readonly CanonicalOperationSpecInput[] = [
     impactScope: "asset_slot",
     idempotent: true,
     longRunning: true,
-    description: "Normalize/decimate/auto-rig/WebP-optimize .glb actor and emit .actor.json.",
-    unifiedActionDoc: "`process_3d_actor` (normalize/decimate/auto-rig/WebP-optimize .glb + emit .actor.json)",
+    description:
+      "Normalize/optimize/auto-rig .glb actor and emit .actor.json (preserves full 100k hero / 50k standard detail by default; omit maxTriangles unless explicitly down-capping).",
+    unifiedActionDoc:
+      "`process_3d_actor` (normalize/optimize/auto-rig .glb + emit .actor.json; preserves 100k hero / 50k standard tris by default—omit maxTriangles to avoid destructive decimation)",
     legacyDescription:
-      "Normalize and optimize a workspace 3D .glb asset and emit a verified .actor.json contract sidecar.",
+      "Normalize and optimize a workspace 3D .glb asset (preserving full 100k hero / 50k standard geometry by default) and emit a verified .actor.json contract sidecar.",
     inputSchema: {
       type: "object",
       properties: {
@@ -2131,7 +2133,18 @@ const CANONICAL_CORE_OPERATIONS: readonly CanonicalOperationSpecInput[] = [
         outputPath: { type: "string", description: "Workspace-relative runtime .glb output path." },
         actorId: { type: "string", description: "process_3d_actor: semantic actor identifier." },
         role: { type: "string", enum: ["humanoid_actor", "creature_actor", "vehicle_prop", "environment_prop"] },
-        budgetTier: { type: "string", enum: [...ACTOR_BUDGET_TIERS] },
+        budgetTier: {
+          type: "string",
+          enum: [...ACTOR_BUDGET_TIERS],
+          description:
+            "Budget tier: 'hero' = 100,000 tris / 2048px / 12 MiB (player vehicles, champions, focal actors); standard roles = 50,000 tris / 2048px / 8-10 MiB.",
+        },
+        assetTier: {
+          type: "string",
+          enum: ["standard", "hero"],
+          description:
+            "Usage fidelity tier alias: 'hero' = 100,000 tris / 2048px / 12 MiB; 'standard' = 50,000 tris / 2048px / 8-10 MiB.",
+        },
         stylePreset: { type: "string", enum: ["pbr", "cel-stylized"] },
         styleMode: { type: "string", enum: ["stylized-cel", "unbound-neon", "pbr"] },
         bakeSmoothNormals: { type: "boolean" },
@@ -2140,17 +2153,21 @@ const CANONICAL_CORE_OPERATIONS: readonly CanonicalOperationSpecInput[] = [
           type: "integer",
           minimum: 100,
           maximum: 300000,
-          description: "process_3d_actor: maximum runtime triangle budget (compatible alias of maxGameTriangles).",
+          description:
+            "process_3d_actor: optional explicit triangle cap override (compatible alias of maxGameTriangles). Omit to preserve full tier fidelity (100,000 hero / 50,000 standard) without decimation.",
         },
         maxGameTriangles: {
           type: "integer",
           minimum: 100,
           maximum: 300000,
-          description: "process_3d_actor: maximum runtime triangle budget (compatible alias of maxTriangles).",
+          description:
+            "process_3d_actor: optional explicit triangle cap override (compatible alias of maxTriangles). Omit to preserve full tier fidelity (100,000 hero / 50,000 standard) without decimation.",
         },
         maxTextureDimension: { type: "integer", minimum: 256, maximum: 4096 },
         textureEncoding: { type: "string", enum: ["webp", "preserve"] },
         preserveOriginalGeometry: { type: "boolean" },
+        draco: { type: "boolean", description: "process_3d_actor: enable/disable Draco mesh compression (default true for runtime derivations)." },
+        detachWheels: { type: "boolean", description: "process_3d_actor: enable/disable automatic zero-Blender wheel separation for vehicle_prop (default true)." },
         autoRig: { type: "boolean" },
         posePreset: { type: "string", enum: ["a-pose", "t-pose"], description: "Humanoid pose preset (defaults to T-pose for Voxa3D text-to-3D humanoid generation; supports T-pose/A-pose for zero-Blender local auto-rigging)." },
         facingYawDeg: { type: "number", description: "process_3d_actor: optional front-facing yaw override in degrees." },
@@ -2387,10 +2404,30 @@ const CANONICAL_CORE_OPERATIONS: readonly CanonicalOperationSpecInput[] = [
         mode: { type: "string", enum: ["text-to-3d", "image-to-3d"] },
         referencePath: { type: "string", description: "generate_3d_model: workspace-relative reference image path. When omitted on Voxa3D text requests and an image model is configured, the host automatically generates a 3D concept reference image first." },
         skipReferenceImage: { type: "boolean", description: "Optional override to skip automatic concept reference image generation on Voxa3D and call text-to-3d directly (defaults to false)." },
-        targetPolycount: { type: "integer", minimum: 100, maximum: 300000 },
+        targetPolycount: {
+          type: "integer",
+          minimum: 100,
+          maximum: 300000,
+          description: "Optional target triangle count (defaults to 100,000 for hero/articulated-vehicle and 50,000 for standard assets).",
+        },
         assetProfile: assetProfileProperty,
+        assetTier: {
+          type: "string",
+          enum: ["standard", "hero"],
+          description: "Usage fidelity tier ('hero' = 100,000 tris / 2048px / 12 MiB; 'standard' = 50,000 tris / 2048px / 8-10 MiB).",
+        },
+        budgetTier: {
+          type: "string",
+          enum: [...ACTOR_BUDGET_TIERS],
+          description: "Budget tier ('hero' = 100,000 tris; standard roles = 50,000 tris).",
+        },
         posePreset: { type: "string", enum: ["a-pose", "t-pose"], description: "Humanoid pose preset (defaults to symmetric frontal T-pose for Voxa3D reference-image-first and text-to-3D humanoid generation; supports T-pose/A-pose for cloud and local auto-rigging)." },
-        maxGameTriangles: { type: "integer", minimum: 100, maximum: 300000 },
+        maxGameTriangles: {
+          type: "integer",
+          minimum: 100,
+          maximum: 300000,
+          description: "Optional explicit runtime triangle cap override; omit to keep full tier fidelity (100,000 hero / 50,000 standard).",
+        },
         assetUsage: { type: "string", enum: ["realtime", "source"] },
         texture: { type: "boolean" },
         pbr: { type: "boolean" },
@@ -2467,6 +2504,16 @@ const CANONICAL_CORE_OPERATIONS: readonly CanonicalOperationSpecInput[] = [
         },
         waitSeconds: mediaWaitSecondsProperty,
         assetProfile: assetProfileProperty,
+        assetTier: {
+          type: "string",
+          enum: ["standard", "hero"],
+          description: "Optional usage fidelity tier override on model3d resume ('hero' = 100,000 tris; 'standard' = 50,000 tris).",
+        },
+        budgetTier: {
+          type: "string",
+          enum: [...ACTOR_BUDGET_TIERS],
+          description: "Optional budget tier override on model3d resume ('hero' = 100,000 tris; standard roles = 50,000 tris).",
+        },
         assetUsage: { type: "string", enum: ["realtime", "source"] },
         maxGameTriangles: { type: "integer", minimum: 100, maximum: 300000 },
         outputPath: { type: "string", description: "Workspace-relative path matching the media format." },

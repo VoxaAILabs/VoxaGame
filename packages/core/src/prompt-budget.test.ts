@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import type { ProjectMeta } from "@pressmake/protocol";
@@ -407,5 +408,60 @@ describe("prompt-budget — KV-cache layering, turnKind scoping & unified tool s
     );
     expect(audited.breakdown.userPromptBytes).toBe(expectedUserBytes);
     expect(audited.breakdown.toolSchemasBytes).toBe(expectedToolBytes);
+  });
+
+  it("quantifies >=50% Wave 1C UTF-8 byte reduction across slimmed creation skills via PromptBudgetBreakdown", async () => {
+    // Exact pre-Wave-1C baseline UTF-8 byte sizes from HEAD 706bc144:
+    // - three-3d-creator/SKILL.md: 7,504 B
+    // - game-studio/SKILL.md: 3,950 B
+    // - 3d-asset-pipeline/SKILL.md: 8,525 B
+    const PRE_WAVE1C_THREE_CREATOR_BYTES = 7_504;
+    const PRE_WAVE1C_GAME_STUDIO_BYTES = 3_950;
+    const PRE_WAVE1C_ASSET_PIPELINE_BYTES = 8_525;
+
+    const [threeCreatorMd, gameStudioMd, assetPipelineMd] = await Promise.all([
+      readFile(fileURLToPath(new URL("../../engines/three-3d/skills/three-3d-creator/SKILL.md", import.meta.url)), "utf8"),
+      readFile(fileURLToPath(new URL("../../agent/skills/game-studio/SKILL.md", import.meta.url)), "utf8"),
+      readFile(fileURLToPath(new URL("../../agent/skills/3d-asset-pipeline/SKILL.md", import.meta.url)), "utf8"),
+    ]);
+
+    const userPrompt = "Build a photorealistic rainy cyberpunk open-world racer with real wet reflections and 120Hz physics.";
+
+    // 1. Combined 3 creation skills (three-3d-creator + game-studio + 3d-asset-pipeline)
+    const baselineAllThree = computePromptBudgetBreakdown({
+      staticPlatformInstructions: [
+        "x".repeat(PRE_WAVE1C_THREE_CREATOR_BYTES),
+        "x".repeat(PRE_WAVE1C_GAME_STUDIO_BYTES),
+        "x".repeat(PRE_WAVE1C_ASSET_PIPELINE_BYTES),
+      ],
+      userPrompt,
+    });
+    const candidateAllThree = computePromptBudgetBreakdown({
+      staticPlatformInstructions: [threeCreatorMd, gameStudioMd, assetPipelineMd],
+      userPrompt,
+    });
+    const comparisonAllThree = comparePromptBudgetBreakdowns(baselineAllThree, candidateAllThree);
+    expect(comparisonAllThree.meetsFiftyPercentStaticReductionTarget).toBe(true);
+    expect(comparisonAllThree.staticBytesReductionRatio).toBeGreaterThanOrEqual(0.5);
+
+    // 2. Core creation pair (three-3d-creator + game-studio) also meets >=50% reduction independently
+    const baselineCorePair = computePromptBudgetBreakdown({
+      staticPlatformInstructions: [
+        "x".repeat(PRE_WAVE1C_THREE_CREATOR_BYTES),
+        "x".repeat(PRE_WAVE1C_GAME_STUDIO_BYTES),
+      ],
+      userPrompt,
+    });
+    const candidateCorePair = computePromptBudgetBreakdown({
+      staticPlatformInstructions: [threeCreatorMd, gameStudioMd],
+      userPrompt,
+    });
+    const comparisonCorePair = comparePromptBudgetBreakdowns(baselineCorePair, candidateCorePair);
+    expect(comparisonCorePair.meetsFiftyPercentStaticReductionTarget).toBe(true);
+    expect(comparisonCorePair.staticBytesReductionRatio).toBeGreaterThanOrEqual(0.5);
+
+    // 3. No anti-box lectures, no round-1 UI skin / directEditBridge boilerplate tax in slimmed creation skills
+    expect(threeCreatorMd).not.toMatch(/createStageDirectEditBridge|generate_ui_skin|BoxGeometry/i);
+    expect(gameStudioMd).not.toMatch(/generate_ui_skin|RuntimeReplayBookmark/i);
   });
 });

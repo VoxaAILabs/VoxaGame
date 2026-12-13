@@ -11,7 +11,9 @@ import {
   evaluatePromotionGate,
   hasCompleteFightingUiCraftFrames,
   isValidSha256Hex,
+  isVisuallyDeliverable,
   resolveCanonicalUiCraftReport,
+  resolveVisualGateMode,
   type BriefFidelityPolicy,
   type PlaytestEvidence,
   type PlaytestProfile,
@@ -787,12 +789,16 @@ export async function playtestCandidateWorkspaceOp(
       });
     }
 
+    const isVisualReviewV2 = resolveVisualGateMode(evidence, profile) === "visual-review-v2";
+    const visualDelivered = isVisuallyDeliverable(evidence, profile);
     const baseSummary = !coveredAllBaseViewports
       ? subsetPromotable
         ? `Partial diagnostic playtest (局部诊断，非可晋升) passed on [${evaluatedViewportIds.join(", ")}] (${passedCount}/${evidence.assertions.length}); missing required viewports: [${missingViewportIds.join(", ")}]`
         : `Partial diagnostic playtest (局部诊断，非可晋升) found issues on [${evaluatedViewportIds.join(", ")}] (${passedCount}/${evidence.assertions.length}): ${issueDetails.join("; ") || "Partial subset failed"}`
       : promotable
-        ? `Candidate playtest passed (${passedCount}/${evidence.assertions.length})`
+        ? isVisualReviewV2 && !visualDelivered
+          ? `Candidate playable draft verified (${passedCount}/${evidence.assertions.length}; visual review pending — not yet formal visual deliverable)`
+          : `Candidate playtest passed (${passedCount}/${evidence.assertions.length})`
         : `Candidate playtest found issues (${passedCount}/${evidence.assertions.length}): ${issueDetails.join("; ") || "Promotion gate rejected candidate"}`;
     const uiSummaryNotes = [
       candidateUiLayoutHints.summaryNote,

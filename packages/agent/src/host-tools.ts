@@ -934,6 +934,7 @@ async function finishMediaTool(
       explicitProfile?: boolean;
       explicitMaxTriangles?: boolean;
       explicitAssetTier?: boolean;
+      explicitBudgetTier?: boolean;
     };
     imageOptions?: {
       transparentBackground?: boolean;
@@ -957,7 +958,9 @@ async function finishMediaTool(
     const requestedPolycount = persistedOpts?.requestedPolycount ?? intakeInput?.requestedPolycount;
     const assetTier = opts?.isResume && intakeInput?.explicitAssetTier
       ? intakeInput.assetTier : persistedOpts?.assetTier ?? intakeInput?.assetTier;
-    const budgetTier = intakeInput?.budgetTier;
+    const budgetTier = opts?.isResume && intakeInput?.explicitBudgetTier
+      ? intakeInput.budgetTier
+      : intakeInput?.budgetTier ?? (assetTier === "hero" ? "hero" : undefined);
     const maxTextureDimension = intakeInput?.maxTextureDimension;
     const modelIntake =
       result.kind === "model3d"
@@ -2165,6 +2168,7 @@ async function executeHostOperation(
                 explicitProfile: rawArgs.assetProfile !== undefined,
                 explicitMaxTriangles: rawArgs.maxGameTriangles !== undefined,
                 explicitAssetTier: rawArgs.assetTier !== undefined,
+                explicitBudgetTier: rawArgs.budgetTier !== undefined,
               },
             }
           : {}),
@@ -2341,6 +2345,7 @@ async function executeHostOperation(
             explicitProfile: rawArgs.assetProfile !== undefined,
             explicitMaxTriangles: rawArgs.maxGameTriangles !== undefined,
             explicitAssetTier: rawArgs.assetTier !== undefined,
+            explicitBudgetTier: rawArgs.budgetTier !== undefined,
           },
         },
       );

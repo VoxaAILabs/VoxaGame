@@ -673,8 +673,12 @@ export async function bindInitialBlankProjectPolicyForTurnOp(
       ...(binding.sceneAuditPolicy ? { sceneAuditPolicy: binding.sceneAuditPolicy } : {}),
     };
     const expectedSuiteVersion = existingPolicy?.expectedSuiteVersion ?? host.playtest.suiteVersion;
+    const baseNextProfile = ctx.engine.playtestProfile(nextMeta);
     const nextPolicy = {
-      profile: ctx.engine.playtestProfile(nextMeta),
+      profile: {
+        ...baseNextProfile,
+        visualGateMode: existingPolicy?.profile.visualGateMode ?? ("visual-review-v2" as const),
+      },
       expectedSuiteVersion,
     };
     await writeFile(tmpPath, `${JSON.stringify(nextMeta, null, 2)}\n`, {
