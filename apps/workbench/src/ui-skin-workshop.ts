@@ -1,4 +1,4 @@
-import { encodeMediaModelRef, resolveEffectiveImageModel } from "./ai-config.js";
+import { resolveEffectiveImageModel } from "./ai-config.js";
 import { makeTurnToken } from "./state.js";
 import type {
   StudioProjectSnapshot,
@@ -21,8 +21,6 @@ interface UiSkinPreviewState {
   readonly revision: number;
   readonly emblemPreviewDataUrl: string;
   readonly framePreviewDataUrl: string;
-  readonly emblemAlphaMode?: "native-alpha" | "chroma-keyed";
-  readonly frameAlphaMode?: "native-alpha" | "chroma-keyed";
   readonly descriptor: WorkbenchUiSkinBundleDescriptor;
 }
 
@@ -38,38 +36,16 @@ interface UiSkinWorkshopState {
   projectSessionId: string | null;
   panelOpen: boolean;
   themePrompt: string;
-  motif: string;
-  model: string;
   busyAction: "preview" | "adopt" | "discard" | "rollback" | null;
   error: string | null;
   preview: UiSkinPreviewState | null;
   adopted: UiSkinAdoptedState | null;
 }
 
-const MOTIF_OPTIONS: ReadonlyArray<{ readonly id: string; readonly labelZh: string; readonly labelEn: string }> = [
-  { id: "", labelZh: "自动匹配游戏风格", labelEn: "Auto-match game style" },
-  { id: "chamfer", labelZh: "硬朗切角 (chamfer)", labelEn: "Chamfered Edge (chamfer)" },
-  { id: "ink-seal", labelZh: "东方印章水墨 (ink-seal)", labelEn: "Ink & Seal (ink-seal)" },
-  { id: "tactical-bracket", labelZh: "战术框线 (tactical-bracket)", labelEn: "Tactical Bracket (tactical-bracket)" },
-  { id: "rounded-craft", labelZh: "手作圆角 (rounded-craft)", labelEn: "Rounded Craft (rounded-craft)" },
-  { id: "editorial", labelZh: "轻杂志编排 (editorial)", labelEn: "Editorial Clean (editorial)" },
-];
-
-function shortSha(sha?: string): string {
-  return sha ? sha.slice(0, 10) : "—";
-}
-
-function alphaLabelZh(mode?: string): string {
-  return mode === "chroma-keyed"
-    ? tr("色键抠图透明", "Chroma-keyed Alpha")
-    : tr("原生透明 Alpha", "Native Alpha");
-}
-
 /**
- * Dedicated Image Workshop module for the shared 2-Asset 9-Slice UI Skin workflow
- * (Crest/Emblem PNG + 9-Slice validated Panel/Frame PNG + descriptor JSON).
- *
- * Kept strictly outside frozen `assets-workshop.ts` per `docs/ARCHITECTURE-MVP.md`.
+ * Quiet, optional Game UI Skin bottom utility row for the Images tab.
+ * Reuses the global default image generation engine (zero duplicate model selector)
+ * and keeps all copy in plain, human Apple Craft language.
  */
 export function createUiSkinWorkshopController(
   context: AssetsWorkshopContext,
@@ -80,8 +56,6 @@ export function createUiSkinWorkshopController(
     projectSessionId: null,
     panelOpen: false,
     themePrompt: "",
-    motif: "",
-    model: "",
     busyAction: null,
     error: null,
     preview: null,
@@ -108,8 +82,10 @@ export function createUiSkinWorkshopController(
   }
 
   function isCurrent(snap: StudioProjectSnapshot): boolean {
-    return stateLocal.projectSessionId === snap.projectSessionId &&
-      (!state || state.project.snapshot?.projectSessionId === snap.projectSessionId);
+    return (
+      stateLocal.projectSessionId === snap.projectSessionId &&
+      (!state || state.project.snapshot?.projectSessionId === snap.projectSessionId)
+    );
   }
 
   function previewMatches(snap: StudioProjectSnapshot, preview: UiSkinPreviewState): boolean {
@@ -123,13 +99,16 @@ export function createUiSkinWorkshopController(
       void context.settings.openAiSettingsModal("providers", undefined, { providerFilter: "image" });
       return;
     }
-    const themePrompt = stateLocal.themePrompt.trim() || tr(`${snap.project.name} 游戏界面主题皮肤（徽章 + 九宫格框）`, `${snap.project.name} game UI theme skin (emblem + 9-slice frame)`);
-    const chosenModel = resolveEffectiveImageModel(caps, stateLocal.model);
+    const themePrompt =
+      stateLocal.themePrompt.trim() ||
+      tr(`${snap.project.name} 游戏界面主题皮肤`, `${snap.project.name} game UI theme skin`);
+    // Reuse the global default image model directly (no duplicate model dropdown).
+    const chosenModel = resolveEffectiveImageModel(caps, "");
     const providerId = chosenModel?.providerId;
     const modelId = chosenModel?.modelId;
 
     if (typeof desktop.produceUiSkin !== "function") {
-      stateLocal.error = tr("当前客户端版本缺少 UI 皮肤预览功能", "UI skin preview is unavailable in this client version");
+      stateLocal.error = tr("当前版本暂不支持游戏界面皮肤预览", "Game UI skin preview is unavailable in this version");
       hooks.renderAssetsPanel();
       return;
     }
@@ -143,7 +122,6 @@ export function createUiSkinWorkshopController(
         projectId: snap.project.projectId,
         projectSessionId: snap.projectSessionId,
         themePrompt,
-        ...(stateLocal.motif ? { motif: stateLocal.motif } : {}),
         ...(providerId ? { providerId } : {}),
         ...(modelId ? { modelId } : {}),
         expectedRevision: snap.pointers.previewRev ?? 0,
@@ -153,7 +131,7 @@ export function createUiSkinWorkshopController(
       const res: WorkbenchUiSkinProduceResult = await desktop.produceUiSkin(req);
       if (!isCurrent(snap)) return;
       if (!res.candidateId || !res.descriptor || !res.emblemPreviewDataUrl || !res.framePreviewDataUrl) {
-        throw new Error(res.errorMessage ?? tr("UI 皮肤预览返回不完整", "Incomplete UI skin preview response"));
+        throw new Error(res.errorMessage ?? tr("皮肤预览返回不完整，请重试", "Incomplete skin preview response"));
       }
       const previous = stateLocal.preview;
       stateLocal.preview = {
@@ -162,21 +140,24 @@ export function createUiSkinWorkshopController(
         revision: snap.pointers.previewRev ?? 0,
         emblemPreviewDataUrl: res.emblemPreviewDataUrl,
         framePreviewDataUrl: res.framePreviewDataUrl,
-        ...(res.emblemAlphaMode ? { emblemAlphaMode: res.emblemAlphaMode } : {}),
-        ...(res.frameAlphaMode ? { frameAlphaMode: res.frameAlphaMode } : {}),
         descriptor: res.descriptor,
       };
       if (previous && previous.candidateId !== res.candidateId) {
-        await desktop.produceUiSkin({
-          action: "discard", projectId: snap.project.projectId, projectSessionId: snap.projectSessionId,
-          previewCandidateId: previous.candidateId,
-        }).catch(() => {});
+        await desktop
+          .produceUiSkin({
+            action: "discard",
+            projectId: snap.project.projectId,
+            projectSessionId: snap.projectSessionId,
+            previewCandidateId: previous.candidateId,
+          })
+          .catch(() => {});
         if (!isCurrent(snap)) return;
       }
       shell.showToast(
-        res.descriptor.frameRenderMode === "nine-slice"
-          ? tr("已生成 2 资产 UI 皮肤（九宫格已通过验证），可预览后采用", "Generated 2-asset UI skin (9-slice verified). Preview and adopt.")
-          : tr("已生成 2 资产 UI 皮肤（框体启用安全装饰回退，保留离线可拉伸底框）", "Generated 2-asset UI skin (safe ornament-only fallback with stretchable base frame)."),
+        tr(
+          "皮肤预览已生成，满意后可点击「应用到项目」",
+          "Skin preview ready — click Apply to Project when you're happy with it",
+        ),
       );
     } catch (err) {
       if (isCurrent(snap)) stateLocal.error = formatSlotImageErrorZh(err instanceof Error ? err.message : String(err));
@@ -187,8 +168,15 @@ export function createUiSkinWorkshopController(
 
   async function runAdopt(snap: StudioProjectSnapshot): Promise<void> {
     const preview = stateLocal.preview;
-    if (!isCurrent(snap) || stateLocal.busyAction || !preview ||
-        !previewMatches(snap, preview) || typeof desktop.produceUiSkin !== "function") return;
+    if (
+      !isCurrent(snap) ||
+      stateLocal.busyAction ||
+      !preview ||
+      !previewMatches(snap, preview) ||
+      typeof desktop.produceUiSkin !== "function"
+    ) {
+      return;
+    }
     stateLocal.busyAction = "adopt";
     stateLocal.error = null;
     hooks.renderAssetsPanel();
@@ -204,7 +192,7 @@ export function createUiSkinWorkshopController(
       });
       if (!isCurrent(snap)) return;
       if (!res.adopted && !res.committed) {
-        throw new Error(res.errorMessage ?? tr("采用 UI 皮肤失败", "Failed to adopt UI skin"));
+        throw new Error(res.errorMessage ?? tr("应用游戏界面皮肤失败", "Failed to apply game UI skin"));
       }
       stateLocal.adopted = {
         candidateId: res.candidateId ?? preview.candidateId,
@@ -218,7 +206,7 @@ export function createUiSkinWorkshopController(
       await context.projects.refreshSnapshot(snap.projectSessionId);
       if (!isCurrent(snap)) return;
       void hooks.refreshWorkspaceMediaSection();
-      shell.showToast(tr("已原子采用 2 资产 UI 皮肤（含徽章、框体与校验清单）", "Adopted 2-asset UI skin (emblem, frame & verification manifest)"));
+      shell.showToast(tr("已应用游戏界面皮肤", "Applied game UI skin"));
     } catch (err) {
       if (isCurrent(snap)) stateLocal.error = formatSlotImageErrorZh(err instanceof Error ? err.message : String(err));
     } finally {
@@ -233,13 +221,15 @@ export function createUiSkinWorkshopController(
     hooks.renderAssetsPanel();
     try {
       const result = await desktop.produceUiSkin({
-          action: "discard",
-          projectId: snap.project.projectId,
-          projectSessionId: snap.projectSessionId,
-          previewCandidateId: preview.candidateId,
+        action: "discard",
+        projectId: snap.project.projectId,
+        projectSessionId: snap.projectSessionId,
+        previewCandidateId: preview.candidateId,
       });
       if (!isCurrent(snap)) return;
-      if (!result.discarded) throw new Error(result.errorMessage ?? tr("放弃 UI 皮肤预览失败", "Failed to discard UI skin preview"));
+      if (!result.discarded) {
+        throw new Error(result.errorMessage ?? tr("取消皮肤预览失败", "Failed to discard skin preview"));
+      }
       stateLocal.preview = null;
       stateLocal.error = null;
     } catch (err) {
@@ -251,8 +241,15 @@ export function createUiSkinWorkshopController(
 
   async function runRollback(snap: StudioProjectSnapshot): Promise<void> {
     const adopted = stateLocal.adopted;
-    if (!isCurrent(snap) || stateLocal.busyAction || !adopted || adopted.revision !== (snap.pointers.previewRev ?? 0) ||
-        typeof desktop.produceUiSkin !== "function") return;
+    if (
+      !isCurrent(snap) ||
+      stateLocal.busyAction ||
+      !adopted ||
+      adopted.revision !== (snap.pointers.previewRev ?? 0) ||
+      typeof desktop.produceUiSkin !== "function"
+    ) {
+      return;
+    }
     stateLocal.busyAction = "rollback";
     stateLocal.error = null;
     hooks.renderAssetsPanel();
@@ -269,14 +266,14 @@ export function createUiSkinWorkshopController(
       });
       if (!isCurrent(snap)) return;
       if (!res.rolledBack) {
-        throw new Error(res.errorMessage ?? tr("回退 UI 皮肤失败", "Failed to roll back UI skin"));
+        throw new Error(res.errorMessage ?? tr("撤销界面皮肤失败", "Failed to undo UI skin"));
       }
       stateLocal.adopted = null;
       hooks.resetWorkspaceMedia();
       await context.projects.refreshSnapshot(snap.projectSessionId);
       if (!isCurrent(snap)) return;
       void hooks.refreshWorkspaceMediaSection();
-      shell.showToast(tr("已回退 2 资产 UI 皮肤至先前版本", "Rolled back 2-asset UI skin to the previous version"));
+      shell.showToast(tr("已恢复之前的游戏界面", "Restored previous game UI"));
     } catch (err) {
       if (isCurrent(snap)) stateLocal.error = formatSlotImageErrorZh(err instanceof Error ? err.message : String(err));
     } finally {
@@ -292,113 +289,54 @@ export function createUiSkinWorkshopController(
 
   function buildDrawer(snap: StudioProjectSnapshot, disabled: boolean): HTMLElement {
     const drawer = document.createElement("div");
-    drawer.className = "ui-skin-drawer";
+    drawer.className = "vg-drawer ui-skin-drawer";
     drawer.dataset.uiSkinDrawer = "true";
 
     const caps = context.settings.getEffectiveMediaCapabilities();
-    const imageModels = caps.availableModels.image;
 
-    const head = document.createElement("div");
-    head.className = "ui-skin-head";
-    const headText = document.createElement("div");
-    const hTitle = document.createElement("div");
-    hTitle.className = "slot-title";
-    hTitle.textContent = tr("2 资产 9-Slice UI 皮肤工坊（徽章 + 框体）", "2-Asset 9-Slice UI Skin Workshop (Emblem + Frame)");
-    const hSub = document.createElement("div");
-    hSub.className = "slot-sub";
-    hSub.textContent = tr(
-      "一次产出透明徽章 + 正视九宫格框体 + 校验清单；若框体不适拉伸，自动启用安全 ornament-only 装饰回退并保留离线底框、文字对比度与 ≥44px 热区。",
-      "Generates a transparent emblem + 9-slice panel frame + manifest in one pass; falls back to safe ornament-only mode while preserving readable contrast and ≥44px touch targets.",
-    );
-    headText.append(hTitle, hSub);
-    head.appendChild(headText);
-    drawer.appendChild(head);
+    const formRow = document.createElement("div");
+    formRow.className = "vg-inline-form";
 
     const promptInput = document.createElement("input");
     promptInput.type = "text";
-    promptInput.className = "text-field";
+    promptInput.className = "vg-input";
+    promptInput.id = "ui-skin-prompt-input";
     promptInput.dataset.uiSkinPrompt = "true";
     promptInput.value = stateLocal.themePrompt;
     promptInput.disabled = disabled;
-    promptInput.setAttribute("aria-label", tr("描述 UI 皮肤主题与材质", "Describe UI skin theme and material"));
+    promptInput.setAttribute("aria-label", tr("描述想要的界面质感", "Describe the game UI material feel"));
     promptInput.placeholder = tr(
-      `描述想要的 UI 皮肤材质与氛围（例如：青铜古印与宣纸暗纹，面向「${snap.project.name}」）…`,
-      `Describe desired UI skin material and vibe (e.g., brushed bronze & parchment for "${snap.project.name}")…`,
+      "描述想要的界面质感（例如：古铜浮雕与宣纸暗纹、磨砂金属赛车仪表…）",
+      "Describe the material feel (e.g. aged bronze & parchment, brushed carbon…)",
     );
     promptInput.addEventListener("input", () => {
       stateLocal.themePrompt = promptInput.value;
       if (stateLocal.error) stateLocal.error = null;
     });
-    drawer.appendChild(promptInput);
-
-    const controlsRow = document.createElement("div");
-    controlsRow.className = "ui-skin-controls";
-
-    const motifSelect = document.createElement("select");
-    motifSelect.className = "text-field";
-    motifSelect.dataset.uiSkinMotif = "true";
-    motifSelect.disabled = disabled;
-    for (const opt of MOTIF_OPTIONS) {
-      const optionEl = document.createElement("option");
-      optionEl.value = opt.id;
-      optionEl.textContent = tr(opt.labelZh, opt.labelEn);
-      motifSelect.appendChild(optionEl);
-    }
-    motifSelect.value = stateLocal.motif;
-    motifSelect.addEventListener("change", () => {
-      stateLocal.motif = motifSelect.value;
-    });
-    controlsRow.appendChild(motifSelect);
-
-    const modelSelect = document.createElement("select");
-    modelSelect.className = "text-field";
-    modelSelect.dataset.uiSkinModel = "true";
-    modelSelect.disabled = disabled || imageModels.length === 0;
-    const defaultOpt = document.createElement("option");
-    defaultOpt.value = "";
-    defaultOpt.textContent = caps.resolvedDefaults.image
-      ? tr(
-          `默认生图：${caps.resolvedDefaults.image.providerName} · ${caps.resolvedDefaults.image.displayName}`,
-          `Default Image: ${caps.resolvedDefaults.image.providerName} · ${caps.resolvedDefaults.image.displayName}`,
-        )
-      : tr("未连接生图模型", "No image model connected");
-    modelSelect.appendChild(defaultOpt);
-    for (const m of imageModels) {
-      const opt = document.createElement("option");
-      opt.value = encodeMediaModelRef({ providerId: m.providerId, modelId: m.modelId });
-      opt.textContent = `${m.providerName} · ${m.displayName}`;
-      modelSelect.appendChild(opt);
-    }
-    modelSelect.value = stateLocal.model;
-    modelSelect.addEventListener("change", () => {
-      stateLocal.model = modelSelect.value;
-    });
-    controlsRow.appendChild(modelSelect);
 
     const generateBtn = document.createElement("button");
     generateBtn.type = "button";
-    generateBtn.className = caps.imageAvailable ? "primary-btn" : "outline-btn";
+    generateBtn.className = "vg-btn-subtle vg-btn-tall";
     generateBtn.dataset.uiSkinGenerateBtn = "true";
     generateBtn.disabled = disabled;
     generateBtn.textContent =
       stateLocal.busyAction === "preview"
-        ? tr("正在生成 2 资产皮肤…", "Generating 2-asset skin…")
+        ? tr("正在生成预览…", "Generating preview…")
         : !caps.imageAvailable
-          ? tr("连接生图服务商", "Connect Image Provider")
+          ? tr("连接生图模型", "Connect Image Model")
           : stateLocal.preview
             ? tr("重新生成预览", "Regenerate Preview")
-            : tr("生成并预览皮肤", "Generate & Preview Skin");
+            : tr("生成皮肤预览", "Generate Preview");
     generateBtn.addEventListener("click", () => {
       void runPreview(snap);
     });
-    controlsRow.appendChild(generateBtn);
-    drawer.appendChild(controlsRow);
 
-    // Active atomic preview card (only valid while CAS version matches)
+    formRow.append(promptInput, generateBtn);
+    drawer.appendChild(formRow);
+
+    // Active preview card (only valid while CAS version matches)
     const activePreview =
-      stateLocal.preview && previewMatches(snap, stateLocal.preview)
-        ? stateLocal.preview
-        : null;
+      stateLocal.preview && previewMatches(snap, stateLocal.preview) ? stateLocal.preview : null;
 
     if (activePreview) {
       const desc = activePreview.descriptor;
@@ -410,7 +348,7 @@ export function createUiSkinWorkshopController(
       const pairGrid = document.createElement("div");
       pairGrid.className = "ui-skin-pair-grid";
 
-      const makeTile = (label: string, src: string, metaText: string, badgeText: string, badgeTone: "ok" | "warn") => {
+      const makeTile = (label: string, src: string, dimText: string, badgeText: string, badgeTone: "ok" | "warn") => {
         const tile = document.createElement("div");
         tile.className = "ui-skin-tile";
         const img = document.createElement("img");
@@ -424,45 +362,41 @@ export function createUiSkinWorkshopController(
         badge.className = `ui-skin-badge ui-skin-badge-${badgeTone}`;
         badge.textContent = badgeText;
         const meta = document.createElement("div");
-        meta.className = "slot-sub";
-        meta.textContent = metaText;
+        meta.className = "ui-skin-tile-dim";
+        meta.textContent = dimText;
         tile.append(img, caption, badge, meta);
         return tile;
       };
 
       const emblemTile = makeTile(
-        tr("徽章 (Emblem)", "Emblem"),
+        tr("界面徽章", "UI Emblem"),
         activePreview.emblemPreviewDataUrl,
-        `${desc.emblem.width}×${desc.emblem.height} · ${alphaLabelZh(activePreview.emblemAlphaMode)} · #${shortSha(desc.emblem.sha256)}`,
-        tr("透明徽章就绪", "Transparent Emblem Ready"),
+        `${desc.emblem.width} × ${desc.emblem.height}`,
+        tr("预览就绪", "Ready"),
         "ok",
       );
-      const isNineSlice = desc.frameRenderMode === "nine-slice";
-      const frameBadge = isNineSlice
-        ? tr(
-            `9-Slice 已验证 (${desc.frame.insets.top}/${desc.frame.insets.right}/${desc.frame.insets.bottom}/${desc.frame.insets.left} · ${desc.frame.edgeMode})`,
-            `9-Slice Verified (${desc.frame.insets.top}/${desc.frame.insets.right}/${desc.frame.insets.bottom}/${desc.frame.insets.left} · ${desc.frame.edgeMode})`,
-          )
-        : tr("安全装饰回退 (ornament-only)", "Safe Fallback (ornament-only)");
+
+      const isStretchable = desc.frameRenderMode === "nine-slice";
       const frameTile = makeTile(
-        tr("面板框体 (Frame)", "Panel Frame"),
+        tr("弹窗边框", "Panel Frame"),
         activePreview.framePreviewDataUrl,
-        `${desc.frame.width}×${desc.frame.height} · ${alphaLabelZh(activePreview.frameAlphaMode)} · #${shortSha(desc.frame.sha256)}`,
-        frameBadge,
-        isNineSlice ? "ok" : "warn",
+        `${desc.frame.width} × ${desc.frame.height}`,
+        isStretchable ? tr("适配多种尺寸", "Scales cleanly") : tr("装饰点缀模式", "Header accent"),
+        isStretchable ? "ok" : "warn",
       );
+
       pairGrid.append(emblemTile, frameTile);
       previewCard.appendChild(pairGrid);
 
-      if (!isNineSlice) {
-        const fallbackNote = document.createElement("div");
-        fallbackNote.className = "ui-skin-fallback-note";
-        fallbackNote.dataset.uiSkinOrnamentNotice = "true";
-        fallbackNote.textContent = tr(
-          "框体未通过 9-Slice 拉伸校验。采用后单独显示徽章，并保留离线可拉伸底框、文字对比度、键盘焦点环和 ≥44×44 触控热区。",
-          "Frame did not pass 9-slice stretch verification. Adopting will apply the emblem while preserving the offline stretchable frame, contrast, focus rings, and ≥44×44 touch targets.",
+      if (!isStretchable) {
+        const accentNote = document.createElement("div");
+        accentNote.className = "ui-skin-fallback-note";
+        accentNote.dataset.uiSkinOrnamentNotice = "true";
+        accentNote.textContent = tr(
+          "这套边框细节较丰富，应用后将作为标题装饰展示，同时保持按钮和文字清晰易点。",
+          "This frame has intricate detail, so it will appear as a header accent while keeping buttons and text crisp and easy to read.",
         );
-        previewCard.appendChild(fallbackNote);
+        previewCard.appendChild(accentNote);
       }
 
       const actionsBar = document.createElement("div");
@@ -470,22 +404,26 @@ export function createUiSkinWorkshopController(
 
       const adoptBtn = document.createElement("button");
       adoptBtn.type = "button";
-      adoptBtn.className = "primary-btn";
+      adoptBtn.className = "vg-btn-subtle";
       adoptBtn.dataset.uiSkinAdoptBtn = "true";
       adoptBtn.disabled = disabled || activePreview.revision === 0;
-      adoptBtn.textContent = activePreview.revision === 0
-        ? tr("先保存一个可玩的版本", "Save a playable version first")
-        : stateLocal.busyAction === "adopt" ? tr("正在采用…", "Adopting…") : tr("采用这套 UI 皮肤", "Adopt UI Skin");
+      adoptBtn.textContent =
+        activePreview.revision === 0
+          ? tr("请先保存一个可玩版本", "Save a playable version first")
+          : stateLocal.busyAction === "adopt"
+            ? tr("正在应用…", "Applying…")
+            : tr("应用到项目", "Apply to Project");
       adoptBtn.addEventListener("click", () => {
         void runAdopt(snap);
       });
 
       const discardBtn = document.createElement("button");
       discardBtn.type = "button";
-      discardBtn.className = "outline-btn";
+      discardBtn.className = "vg-btn-text";
       discardBtn.dataset.uiSkinDiscardBtn = "true";
       discardBtn.disabled = disabled;
-      discardBtn.textContent = stateLocal.busyAction === "discard" ? tr("正在放弃…", "Discarding…") : tr("放弃预览", "Discard Preview");
+      discardBtn.textContent =
+        stateLocal.busyAction === "discard" ? tr("正在取消…", "Discarding…") : tr("放弃预览", "Discard");
       discardBtn.addEventListener("click", () => {
         void runDiscard(snap);
       });
@@ -499,13 +437,9 @@ export function createUiSkinWorkshopController(
       const adoptedBanner = document.createElement("div");
       adoptedBanner.className = "ui-skin-adopted-banner";
       adoptedBanner.dataset.uiSkinAdoptedBanner = "true";
-      const d = stateLocal.adopted.descriptor;
       const info = document.createElement("div");
-      info.className = "slot-sub";
-      info.textContent = tr(
-        `已采用 UI 皮肤（${d.frameRenderMode === "nine-slice" ? "9-Slice 已验证" : "安全 ornament-only 回退"} · 徽章 #${shortSha(d.emblem.sha256)} · 框体 #${shortSha(d.frame.sha256)}）`,
-        `UI skin adopted (${d.frameRenderMode === "nine-slice" ? "9-Slice verified" : "safe ornament-only fallback"} · Emblem #${shortSha(d.emblem.sha256)} · Frame #${shortSha(d.frame.sha256)})`,
-      );
+      info.className = "ui-skin-adopted-text";
+      info.textContent = tr("已将这套界面皮肤应用到当前游戏", "Game UI skin applied to this project");
       adoptedBanner.appendChild(info);
 
       if (
@@ -514,10 +448,11 @@ export function createUiSkinWorkshopController(
       ) {
         const rbBtn = document.createElement("button");
         rbBtn.type = "button";
-        rbBtn.className = "outline-btn";
+        rbBtn.className = "vg-btn-text";
         rbBtn.dataset.uiSkinRollbackBtn = "true";
         rbBtn.disabled = disabled;
-        rbBtn.textContent = stateLocal.busyAction === "rollback" ? tr("正在回退…", "Rolling back…") : tr("撤销 / 回退皮肤", "Undo / Roll Back Skin");
+        rbBtn.textContent =
+          stateLocal.busyAction === "rollback" ? tr("正在撤销…", "Undoing…") : tr("撤销皮肤", "Undo Skin");
         rbBtn.addEventListener("click", () => {
           void runRollback(snap);
         });
@@ -538,93 +473,69 @@ export function createUiSkinWorkshopController(
   }
 
   /**
-   * Mounts the 2-Asset UI Skin trigger alongside the poster button on empty projects
-   * and renders the expandable 2-Asset UI Skin preview/adopt/rollback drawer below it.
+   * Renders Bottom Row 2 ("游戏界面皮肤 / Game UI Skin") inside the quiet utility stack.
+   * Collapsed by default; expands smoothly on click or while a preview/adopted notice is active.
    */
-  function renderEmptySkinEntry(
-    emptyCard: HTMLElement,
-    grid: HTMLElement,
+  function renderSkinRow(
+    container: HTMLElement,
     snap: StudioProjectSnapshot | null,
     actionsDisabled: boolean,
   ): void {
     syncSessionBoundary(snap);
+    container.innerHTML = "";
     if (!snap) return;
+
     const disabled = isSkinActionDisabled(snap, actionsDisabled);
-    const triggerBtn = document.createElement("button");
-    triggerBtn.type = "button";
-    triggerBtn.className = "outline-btn";
-    triggerBtn.dataset.uiSkinToggleBtn = "true";
-    triggerBtn.disabled = disabled;
-    triggerBtn.textContent = stateLocal.panelOpen
-      ? tr("收起 2 资产 UI 皮肤", "Hide 2-Asset UI Skin")
-      : tr("生成 2 资产 UI 皮肤", "Generate 2-Asset UI Skin");
-    triggerBtn.addEventListener("click", () => {
-      stateLocal.panelOpen = !stateLocal.panelOpen;
-      hooks.renderAssetsPanel();
-    });
-    emptyCard.appendChild(triggerBtn);
+    const isOpen = stateLocal.panelOpen || Boolean(stateLocal.preview) || Boolean(stateLocal.adopted);
 
-    if (stateLocal.panelOpen || stateLocal.preview || stateLocal.adopted) {
-      grid.appendChild(buildDrawer(snap, disabled));
-    }
-  }
-
-  /**
-   * Renders the compact 2-Asset UI Skin Workshop card on projects that already contain visual slots.
-   */
-  function renderSkinSection(
-    grid: HTMLElement,
-    snap: StudioProjectSnapshot | null,
-    actionsDisabled: boolean,
-  ): void {
-    syncSessionBoundary(snap);
-    if (!snap) return;
-    const disabled = isSkinActionDisabled(snap, actionsDisabled);
-
-    const wrap = document.createElement("div");
-    wrap.className = "slot-row slot-row-wrap ui-skin-section-row";
-    wrap.dataset.uiSkinSection = "true";
-
-    const topRow = document.createElement("div");
-    topRow.className = "ui-skin-section-header";
+    const bar = document.createElement("div");
+    bar.className = "vg-row-bar";
+    bar.dataset.uiSkinSection = "true";
 
     const left = document.createElement("div");
-    const title = document.createElement("div");
-    title.className = "slot-title";
-    title.textContent = tr("2 资产 9-Slice UI 皮肤（徽章 + 面板框体）", "2-Asset 9-Slice UI Skin (Emblem + Frame)");
-    const sub = document.createElement("div");
-    sub.className = "slot-sub";
-    sub.textContent = tr(
-      "支持透明化校验、九宫格检测、安全 ornament-only 回退与一键回退",
-      "Includes alpha checks, 9-slice validation, safe ornament-only fallback & 1-click rollback",
+    left.className = "vg-row-left";
+    const title = document.createElement("span");
+    title.className = "vg-row-title";
+    title.textContent = tr("游戏界面皮肤", "Game UI Skin");
+    const desc = document.createElement("span");
+    desc.className = "vg-row-desc";
+    desc.textContent = tr(
+      "为游戏内按钮、徽章和弹窗定制统一材质（选配）",
+      "Customize buttons, badges, and panels to match your game world (optional)",
     );
-    left.append(title, sub);
+    left.append(title, desc);
 
     const toggleBtn = document.createElement("button");
     toggleBtn.type = "button";
-    toggleBtn.className = "outline-btn";
+    toggleBtn.className = "vg-row-toggle";
+    toggleBtn.id = "btn-toggle-ui-skin";
     toggleBtn.dataset.uiSkinToggleBtn = "true";
+    toggleBtn.setAttribute("aria-expanded", String(isOpen));
     toggleBtn.disabled = disabled;
-    toggleBtn.textContent = stateLocal.panelOpen
-      ? tr("收起 UI 皮肤工坊", "Hide UI Skin Workshop")
-      : tr("生成 2 资产 UI 皮肤", "Generate 2-Asset UI Skin");
+
+    const labelSpan = document.createElement("span");
+    labelSpan.textContent = isOpen ? tr("收起", "Hide") : tr("展开", "Show");
+    toggleBtn.appendChild(labelSpan);
+
+    const chevHtml = `<svg class="vg-chevron${isOpen ? " open" : ""}" width="10" height="10" viewBox="3.5 5 9 6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 6.5L8 10l3.5-3.5"/></svg>`;
+    if (typeof toggleBtn.insertAdjacentHTML === "function") {
+      toggleBtn.insertAdjacentHTML("beforeend", chevHtml);
+    }
+
     toggleBtn.addEventListener("click", () => {
       stateLocal.panelOpen = !stateLocal.panelOpen;
       hooks.renderAssetsPanel();
     });
 
-    topRow.append(left, toggleBtn);
-    wrap.appendChild(topRow);
+    bar.append(left, toggleBtn);
+    container.appendChild(bar);
 
-    if (stateLocal.panelOpen || stateLocal.preview || stateLocal.adopted) {
-      wrap.appendChild(buildDrawer(snap, disabled));
+    if (isOpen) {
+      container.appendChild(buildDrawer(snap, disabled));
     }
-
-    grid.appendChild(wrap);
   }
 
   return {
-    renderEmptySkinEntry,
-    renderSkinSection,
+    renderSkinRow,
   };
 }

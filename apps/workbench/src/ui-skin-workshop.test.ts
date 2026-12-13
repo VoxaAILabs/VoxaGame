@@ -18,7 +18,9 @@ class FakeElement {
   readonly dataset: Record<string, string> = {};
   readonly listeners = new Map<string, Array<() => void>>();
   className = "";
+  id = "";
   textContent = "";
+  innerHTML = "";
   value = "";
   type = "";
   placeholder = "";
@@ -156,8 +158,8 @@ function makeBundleDescriptor(frameRenderMode: "nine-slice" | "ornament-only"): 
   };
 }
 
-describe("ui-skin-workshop — Empty & Populated Image Workshop 2-Asset UI Skin Lifecycle", () => {
-  it("exposes 2-asset UI skin workflow beside poster action and drives preview -> ornament-only notice -> adopt -> rollback", async () => {
+describe("ui-skin-workshop — Quiet Optional Game UI Skin Row Lifecycle", () => {
+  it("renders collapsed row without duplicate model dropdown, uses global default image model, and drives preview -> accent notice -> adopt -> undo", async () => {
     installFakeDocument();
 
     let currentSnap = makeSnapshot(1, 1);
@@ -212,8 +214,7 @@ describe("ui-skin-workshop — Empty & Populated Image Workshop 2-Asset UI Skin 
     const resetWorkspaceMedia = vi.fn();
     const showToast = vi.fn();
 
-    let emptyCard = new FakeElement("div");
-    let grid = new FakeElement("div");
+    let section = new FakeElement("section");
 
     const context = {
       desktop: { produceUiSkin },
@@ -261,18 +262,8 @@ describe("ui-skin-workshop — Empty & Populated Image Workshop 2-Asset UI Skin 
     } as unknown as AssetsWorkshopContext;
 
     const render = () => {
-      emptyCard = new FakeElement("div");
-      grid = new FakeElement("div");
-      const posterBtn = new FakeElement("button");
-      posterBtn.textContent = "让 AI 生成开始界面海报";
-      emptyCard.appendChild(posterBtn);
-      grid.appendChild(emptyCard);
-      ctrl.renderEmptySkinEntry(
-        emptyCard as unknown as HTMLElement,
-        grid as unknown as HTMLElement,
-        currentSnap,
-        false,
-      );
+      section = new FakeElement("section");
+      ctrl.renderSkinRow(section as unknown as HTMLElement, currentSnap, false);
     };
 
     const ctrl = createUiSkinWorkshopController(context, {
@@ -281,20 +272,26 @@ describe("ui-skin-workshop — Empty & Populated Image Workshop 2-Asset UI Skin 
       resetWorkspaceMedia,
     });
 
-    // 1. Empty workshop shows BOTH poster button and 2-asset UI skin toggle button
+    // 1. Collapsed by default, plain human copy, zero engineering jargon
     render();
-    const toggleBtn = emptyCard.findAll((el) => el.dataset.uiSkinToggleBtn === "true")[0];
+    expect(section.findAll((el) => el.dataset.uiSkinDrawer === "true")).toHaveLength(0);
+    const toggleBtn = section.findAll((el) => el.dataset.uiSkinToggleBtn === "true")[0];
     expect(toggleBtn).toBeDefined();
-    expect(toggleBtn!.textContent).toContain("生成 2 资产 UI 皮肤");
+    const rowText = section.findAll(() => true).map((el) => el.textContent).join(" ");
+    expect(rowText).toContain("游戏界面皮肤");
+    expect(rowText).toContain("展开");
+    expect(rowText).not.toMatch(/2 资产|9-Slice|ornament-only|九宫格|离线底框|热区/i);
 
-    // 2. Click toggle -> drawer opens -> type prompt -> click generate preview
+    // 2. Click toggle -> drawer opens with 1-line prompt + Generate Preview button, ZERO duplicate <select>
     toggleBtn!.click();
-    const promptInput = grid.findAll((el) => el.dataset.uiSkinPrompt === "true")[0];
+    expect(section.findAll((el) => el.tagName === "SELECT")).toHaveLength(0);
+    const promptInput = section.findAll((el) => el.dataset.uiSkinPrompt === "true")[0];
     expect(promptInput).toBeDefined();
     promptInput!.triggerInput("青铜水墨风");
 
-    const genBtn = grid.findAll((el) => el.dataset.uiSkinGenerateBtn === "true")[0];
+    const genBtn = section.findAll((el) => el.dataset.uiSkinGenerateBtn === "true")[0];
     expect(genBtn).toBeDefined();
+    expect(genBtn!.textContent).toBe("生成皮肤预览");
     genBtn!.click();
     await Promise.resolve();
     await Promise.resolve();
@@ -306,15 +303,16 @@ describe("ui-skin-workshop — Empty & Populated Image Workshop 2-Asset UI Skin 
       modelId: "gpt-image-2.6",
     });
 
-    // 3. Preview card renders with explicit ornament-only safe fallback notice!
-    const previewCard = grid.findAll((el) => el.dataset.uiSkinPreviewCard === "true")[0];
+    // 3. Preview card renders with plain human notice (zero engineering jargon)
+    const previewCard = section.findAll((el) => el.dataset.uiSkinPreviewCard === "true")[0];
     expect(previewCard).toBeDefined();
     expect(previewCard!.dataset.frameRenderMode).toBe("ornament-only");
-    const ornamentNotice = grid.findAll((el) => el.dataset.uiSkinOrnamentNotice === "true")[0];
-    expect(ornamentNotice?.textContent).toContain("保留离线可拉伸底框");
+    const ornamentNotice = section.findAll((el) => el.dataset.uiSkinOrnamentNotice === "true")[0];
+    expect(ornamentNotice?.textContent).toContain("标题装饰");
+    expect(ornamentNotice?.textContent).not.toMatch(/9-Slice|ornament-only|离线底框|热区/i);
 
-    // 4. Click adopt -> transitions to adopted banner with rollback button
-    const adoptBtn = grid.findAll((el) => el.dataset.uiSkinAdoptBtn === "true")[0];
+    // 4. Click adopt -> transitions to adopted banner with undo button
+    const adoptBtn = section.findAll((el) => el.dataset.uiSkinAdoptBtn === "true")[0];
     expect(adoptBtn).toBeDefined();
     adoptBtn!.click();
     await Promise.resolve();
@@ -327,12 +325,12 @@ describe("ui-skin-workshop — Empty & Populated Image Workshop 2-Asset UI Skin 
     });
     expect(refreshSnapshot).toHaveBeenCalledTimes(1);
 
-    const adoptedBanner = grid.findAll((el) => el.dataset.uiSkinAdoptedBanner === "true")[0];
+    const adoptedBanner = section.findAll((el) => el.dataset.uiSkinAdoptedBanner === "true")[0];
     expect(adoptedBanner).toBeDefined();
-    const rollbackBtn = grid.findAll((el) => el.dataset.uiSkinRollbackBtn === "true")[0];
+    const rollbackBtn = section.findAll((el) => el.dataset.uiSkinRollbackBtn === "true")[0];
     expect(rollbackBtn).toBeDefined();
 
-    // 5. Click rollback -> restores v1 cleanly
+    // 5. Click undo -> restores v1 cleanly
     rollbackBtn!.click();
     await Promise.resolve();
     await Promise.resolve();
@@ -343,17 +341,18 @@ describe("ui-skin-workshop — Empty & Populated Image Workshop 2-Asset UI Skin 
       candidateId: "uiskin-cand-1",
       targetRevision: 1,
     });
-    expect(grid.findAll((el) => el.dataset.uiSkinAdoptedBanner === "true")).toHaveLength(0);
+    expect(section.findAll((el) => el.dataset.uiSkinAdoptedBanner === "true")).toHaveLength(0);
 
+    // 6. Session boundary discards stale in-flight preview results
     let finishOld!: (value: WorkbenchUiSkinProduceResult) => void;
     pendingPreview = new Promise((resolve) => { finishOld = resolve; });
-    grid.findAll((el) => el.dataset.uiSkinGenerateBtn === "true")[0]!.click();
+    section.findAll((el) => el.dataset.uiSkinGenerateBtn === "true")[0]!.click();
     currentSnap = { ...makeSnapshot(1, 1), projectSessionId: "sess-skin-2" };
     render();
-    emptyCard.findAll((el) => el.dataset.uiSkinToggleBtn === "true")[0]!.click();
+    section.findAll((el) => el.dataset.uiSkinToggleBtn === "true")[0]!.click();
     let finishNew!: (value: WorkbenchUiSkinProduceResult) => void;
     pendingPreview = new Promise((resolve) => { finishNew = resolve; });
-    grid.findAll((el) => el.dataset.uiSkinGenerateBtn === "true")[0]!.click();
+    section.findAll((el) => el.dataset.uiSkinGenerateBtn === "true")[0]!.click();
     const previewResult = {
       attemptId: "late", committed: false, keptRevision: 1, candidateId: "late",
       emblemPreviewDataUrl: TINY_PNG_DATA_URL, framePreviewDataUrl: TINY_PNG_DATA_URL,
@@ -361,9 +360,9 @@ describe("ui-skin-workshop — Empty & Populated Image Workshop 2-Asset UI Skin 
     };
     finishOld(previewResult);
     await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(grid.findAll((el) => el.dataset.uiSkinPreviewCard === "true")).toHaveLength(0);
-    expect(grid.findAll((el) => el.dataset.uiSkinGenerateBtn === "true")[0]!.disabled).toBe(true);
+    expect(section.findAll((el) => el.dataset.uiSkinPreviewCard === "true")).toHaveLength(0);
+    expect(section.findAll((el) => el.dataset.uiSkinGenerateBtn === "true")[0]!.disabled).toBe(true);
     finishNew({ ...previewResult, candidateId: "current" });
-    await vi.waitFor(() => expect(grid.findAll((el) => el.dataset.uiSkinPreviewCard === "true")).toHaveLength(1));
+    await vi.waitFor(() => expect(section.findAll((el) => el.dataset.uiSkinPreviewCard === "true")).toHaveLength(1));
   });
 });

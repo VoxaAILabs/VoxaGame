@@ -22,6 +22,10 @@ import { createMediaTasksAndAiGenController } from "./workshop/media-tasks-and-a
 import { createStudio3dStageController } from "./workshop/studio3d-stage.js";
 import { createUiSkinWorkshopController } from "./ui-skin-workshop.js";
 import {
+  renderImageEngineTrigger,
+  renderVisualAssetsStage,
+} from "./workshop/visual-assets-gallery.js";
+import {
   formatPlain3dModelOptionLabels,
   partitionStudio3dFiles,
   pickDefaultStudio3dSelection,
@@ -93,6 +97,8 @@ export function createAssetsWorkshop(context: AssetsWorkshopContext) {
     prop3dPreset: "crate",
     prop3dRequestSeq: 0,
     artBiblePresetId: "custom",
+    artBiblePaletteColors: [],
+    artBibleDrawerOpen: false,
     workspaceImages: [],
     mediaPreviewCache: new Map(),
     mediaLoadSeq: 0,
@@ -197,85 +203,12 @@ export function createAssetsWorkshop(context: AssetsWorkshopContext) {
     audioStage.syncAudioStageControls();
   }
 
-  function populateImageSwatch(
-    swatch: HTMLButtonElement,
-    snap: StudioProjectSnapshot,
-    relPath: string,
-    title: string,
-    subEl?: HTMLElement,
-    fallbackDimText?: string,
-  ): void {
-    const renderImg = (preview: WorkspaceMediaAssetPreview) => {
-      if (preview.kind !== "image" || !preview.dataUrl) return;
-      swatch.replaceChildren();
-      const img = document.createElement("img");
-      img.src = preview.dataUrl;
-      img.alt = title;
-      swatch.appendChild(img);
-      swatch.title = tr("点击放大预览原图", "Click to inspect full image");
-      const dimLabel = preview.width && preview.height ? `${preview.width}×${preview.height}` : fallbackDimText ?? "";
-      if (subEl && !fallbackDimText && dimLabel) {
-        subEl.textContent = `${dimLabel} · ${relPath}`;
-      }
-      swatch.onclick = () => {
-        lightboxAndArtBible.openAssetLightbox(
-          title,
-          `${dimLabel ? `${dimLabel} · ` : ""}${formatBytes(preview.bytes)} · ${relPath}`,
-          preview.dataUrl!,
-        );
-      };
-    };
-
-    const key = mediaCacheKey(snap, relPath);
-    const cached = localState.mediaPreviewCache.get(key);
-    if (cached) {
-      renderImg(cached);
-      return;
-    }
-    const placeholder = document.createElement("span");
-    placeholder.className = "slot-swatch-placeholder";
-    placeholder.innerHTML = "<svg width=\"18\" height=\"18\" viewBox=\"0 0 16 16\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.3\" aria-hidden=\"true\"><rect x=\"2\" y=\"3\" width=\"12\" height=\"10\" rx=\"1.6\"/><circle cx=\"5.5\" cy=\"6.5\" r=\"1\"/><path d=\"M2.5 11.2l3.1-3.1 2.2 2.2 2.5-2.7 3.2 3.6\"/></svg>";
-    swatch.replaceChildren(placeholder);
-    swatch.title = tr("正在加载缩略图…", "Loading thumbnail…");
-
-    const ext = relPath.toLowerCase();
-    if (!/\.(png|jpg|jpeg|webp)$/.test(ext) || shellState.activeTab !== "assets") {
-      swatch.title = relPath;
-      return;
-    }
-    void desktop
-      .readWorkspaceMediaAsset({
-        projectId: snap.project.projectId,
-        projectSessionId: snap.projectSessionId,
-        relPath,
-      })
-      .then((payload) => {
-        if (!shell.isCurrentWorkspaceRevision(snap) || !swatch.isConnected) return;
-        localState.mediaPreviewCache.set(key, payload);
-        renderImg(payload);
-      })
-      .catch(() => {
-        if (!swatch.isConnected) return;
-        swatch.title = tr("暂无法预览该图片", "Image preview unavailable");
-      });
-  }
-
   function renderMediaCapabilitiesUi(): void {
     const caps = context.settings.getEffectiveMediaCapabilities();
     audioStage.populateTtsModelAndVoiceSelects();
 
-    // Image capability header badge & neutral unconfigured banner
-    const resolvedImg = caps.resolvedDefaults.image;
-    if (caps.imageAvailable && resolvedImg) {
-      dom.assetsImgCapBadge.textContent = tr(`默认生图 · ${resolvedImg.providerName} / ${resolvedImg.displayName}`, `Default Image · ${resolvedImg.providerName} / ${resolvedImg.displayName}`);
-      dom.assetsImgCapBadge.classList.add("saved");
-      dom.assetsImgCapBadge.classList.remove("warn");
-    } else {
-      dom.assetsImgCapBadge.textContent = tr("未连接生图服务商", "Image Provider Disconnected");
-      dom.assetsImgCapBadge.classList.remove("saved");
-      dom.assetsImgCapBadge.classList.add("warn");
-    }
-    dom.assetsImgUnconfiguredBanner.classList.toggle("hidden", caps.imageAvailable);
+    // Compact non-clipping image engine ghost trigger in subnav right
+    renderImageEngineTrigger(dom.assetsImgCapBadge, caps);
 
     // Speech capability status & neutral unconfigured banner
     const speechReady = caps.speechAvailable;
@@ -395,7 +328,9 @@ export function createAssetsWorkshop(context: AssetsWorkshopContext) {
 
     dom.assetsImgCapBadge.classList.toggle("hidden", !showVisual);
     dom.assetsVisualSection.classList.toggle("hidden", !showVisual);
+    dom.assetsVisualUtilityStack.classList.toggle("hidden", !showVisual);
     dom.assetsArtBibleSection.classList.toggle("hidden", !showVisual);
+    dom.assetsUiSkinSection.classList.toggle("hidden", !showVisual);
 
     const studio3dShell = document.getElementById("studio3d-shell");
     studio3dShell?.classList.toggle("hidden", !showModel3d);
@@ -455,16 +390,7 @@ export function createAssetsWorkshop(context: AssetsWorkshopContext) {
     renderMediaCapabilitiesUi();
     audioStage.renderProceduralSfxStudio();
     studio3dStage.renderProcedural3DStudio();
-    dom.assetSlotGrid.innerHTML = "";
     const snap = projectState.snapshot;
-    const allSlots = snap?.assetsManifest?.slots ?? [];
-    const visualSlots = allSlots.filter((s) => isVisualSlotKind(s.kind));
-    dom.assetSlotGrid.classList.toggle("creator-target-focus", stageState.creatorTarget?.tab === "assets" && stageState.creatorTarget.slotId === null);
-    const manifestPaths = new Set(visualSlots.map((s) => s.adoptedPath.replace(/^\.?\//, "")));
-    const extraImages = localState.workspaceImages.filter(
-      (f) => !manifestPaths.has(f.path.replace(/^\.?\//, "")),
-    );
-
     const syncPending = shell.isSyncPendingSnapshot(snap);
     const inAb = Boolean(stage.getAbState()?.active);
     const actionsDisabled =
@@ -474,338 +400,20 @@ export function createAssetsWorkshop(context: AssetsWorkshopContext) {
       !snap ||
       snap.pointers.previewRev === null;
 
-    if (visualSlots.length === 0 && extraImages.length === 0) {
-      const emptyCard = document.createElement("div");
-      emptyCard.className = "asset-empty-card";
-      const left = document.createElement("div");
-      const title = document.createElement("div");
-      title.className = "slot-title";
-      title.textContent = snap
-        ? tr("当前项目还没有生成图片素材（如开始界面海报或贴图）", "No generated image assets in this project yet (e.g. title poster or sprites)")
-        : tr("打开项目后显示图片与视觉素材", "Open a project to view image & visual assets");
-      const sub = document.createElement("div");
-      sub.className = "slot-sub";
-      sub.textContent = snap
-        ? tr("点击右侧按钮可让 AI 自动生成标题主视觉海报并接入开始界面。", "Click the button on the right to have AI generate a key-art poster and wire it into the title screen.")
-        : tr("支持缩略图直出、点击放大预览、一键 AI 生成或导入本地图片。", "Supports instant thumbnails, lightbox inspection, 1-click AI generation, and local image import.");
-      left.append(title, sub);
-      emptyCard.appendChild(left);
-
-      if (snap) {
-        const imgReady = context.settings.getEffectiveMediaCapabilities().imageAvailable && context.settings.isAiReady();
-        const genBackdropBtn = document.createElement("button");
-        genBackdropBtn.type = "button";
-        genBackdropBtn.className = imgReady ? "primary-btn" : "outline-btn";
-        genBackdropBtn.textContent = tr("让 AI 生成开始界面海报", "Generate Title Poster with AI");
-        genBackdropBtn.disabled = shell.isAnyWriteRunning() || inAb || syncPending || snap.needsRepair;
-        genBackdropBtn.addEventListener("click", () => {
-          const prompt = tr(
-            "请调用图像生成工具为当前游戏的开始界面生成一张高辨识度主视觉海报（保存为 assets/title-backdrop.png，画面留出标题和开始按钮安全区，不要在图里直接画文字），将其以 poster 槽位登记到 src/assets.manifest.json（含真实宽高与 sha256），并在游戏开始界面中实际渲染展示，保留现有玩法和试玩检查通过。",
-            "Use the image generation tool to create a distinctive key-art poster for this game's title screen (save as assets/title-backdrop.png, leave safe space for the title and start button, do not draw text inside the image), register it as a poster slot in src/assets.manifest.json (with real dimensions and sha256), render it on the title screen, and keep existing gameplay and playtest checks passing.",
-          );
-          if (!context.settings.getEffectiveMediaCapabilities().imageAvailable) {
-            void context.settings.openAiSettingsModal("providers", undefined, { providerFilter: "image" });
-            return;
-          }
-          if (!context.settings.isAiReady()) {
-            void context.settings.openAiSettingsModal("agent");
-            return;
-          }
-          context.turns.setComposerMode("execute");
-          context.stream.addNote("user", tr("为开始界面生成主视觉海报并接入标题画面", "Generate a title screen poster and wire it into the start screen"));
-          void context.turns.runAiAgentTurn(prompt);
-        });
-        emptyCard.appendChild(genBackdropBtn);
-      }
-
-      dom.assetSlotGrid.appendChild(emptyCard);
-      uiSkinWorkshop.renderEmptySkinEntry(emptyCard, dom.assetSlotGrid, snap, actionsDisabled);
-      return;
-    }
-
-    for (const slot of visualSlots) {
-      const wrap = document.createElement("div");
-      wrap.className = "slot-row slot-row-wrap";
-      wrap.dataset.assetSlotId = slot.slotId;
-      wrap.classList.toggle("creator-target-focus", stageState.creatorTarget?.tab === "assets" && stageState.creatorTarget.slotId === slot.slotId);
-
-      const topRow = document.createElement("div");
-      topRow.style.display = "flex";
-      topRow.style.justifyContent = "space-between";
-      topRow.style.alignItems = "center";
-      topRow.style.width = "100%";
-      topRow.style.gap = "10px";
-
-      const left = document.createElement("div");
-      left.className = "slot-left";
-      const swatch = document.createElement("button");
-      swatch.type = "button";
-      swatch.className = "slot-swatch";
-      const info = document.createElement("div");
-      const title = document.createElement("div");
-      title.className = "slot-title";
-      title.textContent = slot.label;
-      const dimText =
-        slot.expectedWidth && slot.expectedHeight ? `${slot.expectedWidth}×${slot.expectedHeight}` : "";
-      const sub = document.createElement("div");
-      sub.className = "slot-sub";
-      sub.textContent = `${dimText ? `${dimText} · ` : ""}${slot.adoptedPath}`;
-      info.append(title, sub);
-      left.append(swatch, info);
-      if (snap) {
-        populateImageSwatch(swatch, snap, slot.adoptedPath, slot.label, sub, dimText || undefined);
-      }
-
-      const actions = document.createElement("div");
-      actions.className = "slot-actions";
-
-      const aiGenBtn = document.createElement("button");
-      aiGenBtn.className = "primary-btn";
-      aiGenBtn.dataset.genSlotId = slot.slotId;
-      aiGenBtn.textContent = tr("AI 生成贴图", "AI Generate");
-      aiGenBtn.disabled = actionsDisabled;
-      aiGenBtn.addEventListener("click", () => {
-        localState.openAssetGenSlotId = localState.openAssetGenSlotId === slot.slotId ? null : slot.slotId;
-        renderAssetsPanel();
-      });
-
-      const importBtn = document.createElement("button");
-      importBtn.className = "outline-btn";
-      importBtn.dataset.slotId = slot.slotId;
-      importBtn.textContent = tr("导入本地图片", "Import Image");
-      importBtn.disabled = actionsDisabled;
-      importBtn.addEventListener("click", () => {
-        void handleImportAsset(slot.slotId);
-      });
-
-      actions.append(aiGenBtn, importBtn);
-      if (/\.(?:png|jpe?g|webp)$/i.test(slot.adoptedPath)) {
-        const workshopBtn = document.createElement("button");
-        workshopBtn.type = "button";
-        workshopBtn.className = "outline-btn";
-        workshopBtn.textContent = localState.openWorkshopPath === slot.adoptedPath ? tr("收起工坊", "Hide Tools") : tr("工坊处理", "Image Tools");
-        workshopBtn.disabled = !snap;
-        workshopBtn.addEventListener("click", () => {
-          localState.openWorkshopPath = localState.openWorkshopPath === slot.adoptedPath ? null : slot.adoptedPath;
-          if (localState.openWorkshopPath) localState.openAssetGenSlotId = null;
-          renderAssetsPanel();
-        });
-        actions.appendChild(workshopBtn);
-      }
-      topRow.append(left, actions);
-      wrap.appendChild(topRow);
-
-      if (localState.openWorkshopPath === slot.adoptedPath) {
-        wrap.appendChild(
-          lightboxAndArtBible.buildSpriteWorkshopDrawer(slot.adoptedPath, actionsDisabled, slot.expectedWidth, slot.expectedHeight),
-        );
-      }
-
-      if (localState.openAssetGenSlotId === slot.slotId) {
-        const caps = context.settings.getEffectiveMediaCapabilities();
-        const imageModels = caps.availableModels.image;
-        const draft: SlotImageDraft = localState.slotImageDrafts.get(slot.slotId) ?? { prompt: "", useReference: true, model: "" };
-        localState.slotImageDrafts.set(slot.slotId, draft);
-        const candidate = draft.candidate?.casVersion === snap?.pointers.casVersion ? draft.candidate : undefined;
-
-        const genBox = document.createElement("div");
-        genBox.className = "slot-gen-box";
-        const promptInput = document.createElement("input");
-        promptInput.className = "text-field";
-        promptInput.type = "text";
-        promptInput.value = draft.prompt;
-        promptInput.disabled = actionsDisabled;
-        promptInput.setAttribute("aria-label", tr("描述候选贴图", "Describe candidate image"));
-        promptInput.placeholder = slot.kind === "poster"
-          ? tr(`描述想要的「${slot.label}」（已自动带上游戏主题与配色，无需手写标题文字）…`, `Describe "${slot.label}" (game theme & palette are included automatically; no title text needed)…`)
-          : slot.kind === "background"
-            ? tr("描述玩家视角中的环境、光线和交互区域…", "Describe the environment, lighting, and playable area…")
-            : tr(`描述想要的新「${slot.label}」（如：发光的蒸汽朋克飞艇，俯视角透明底）…`, `Describe the new "${slot.label}" (e.g., glowing steampunk airship, top-down transparent background)…`);
-        promptInput.addEventListener("input", () => {
-          draft.prompt = promptInput.value;
-          if (draft.error) delete draft.error;
-        });
-
-        const contextHint = document.createElement("div");
-        contextHint.className = "slot-gen-context-hint";
-        const gameTitle = snap?.constraints?.gameTitle?.trim() || snap?.project.name || "";
-        contextHint.textContent = gameTitle
-          ? tr(
-              `将自动附带当前游戏「${gameTitle}」的主题玩法与配色设定${snap?.constraints?.artDirection ? "及统一画风" : ""}`,
-              `Automatically includes theme & palette for "${gameTitle}"${snap?.constraints?.artDirection ? " and Art Bible" : ""}`,
-            )
-          : tr("将自动附带当前项目主题与画风设定", "Automatically includes project theme and Art Bible");
-
-        const modelRow = document.createElement("div");
-        modelRow.className = "slot-gen-model-row";
-        const modelLabel = document.createElement("span");
-        modelLabel.className = "slot-gen-model-label";
-        modelLabel.textContent = tr("生图模型", "Image Model");
-        const modelSelect = document.createElement("select");
-        modelSelect.className = "text-field slot-gen-model-select";
-        const defaultOpt = document.createElement("option");
-        defaultOpt.value = "";
-        defaultOpt.textContent = caps.resolvedDefaults.image
-          ? tr(`默认（${caps.resolvedDefaults.image.providerName} · ${caps.resolvedDefaults.image.displayName}）`, `Default (${caps.resolvedDefaults.image.providerName} · ${caps.resolvedDefaults.image.displayName})`)
-          : tr("默认（先连接支持生图的服务商）", "Default (Connect an image provider first)");
-        modelSelect.appendChild(defaultOpt);
-        for (const m of imageModels) {
-          const opt = document.createElement("option");
-          opt.value = encodeMediaModelRef({ providerId: m.providerId, modelId: m.modelId });
-          opt.textContent = `${m.providerName} · ${m.displayName}`;
-          modelSelect.appendChild(opt);
-        }
-        modelSelect.value = [...modelSelect.options].some((opt) => opt.value === draft.model) ? draft.model : "";
-        modelSelect.disabled = actionsDisabled || imageModels.length === 0;
-        modelSelect.addEventListener("change", () => {
-          draft.model = modelSelect.value;
-        });
-        modelRow.append(modelLabel, modelSelect);
-
-        if (!caps.imageAvailable) {
-          const setupBtn = document.createElement("button");
-          setupBtn.type = "button";
-          setupBtn.className = "outline-btn";
-          setupBtn.textContent = tr("连接生图服务商", "Connect Image Provider");
-          setupBtn.addEventListener("click", () => {
-            void context.settings.openAiSettingsModal("providers", undefined, { providerFilter: "image" });
-          });
-          modelRow.appendChild(setupBtn);
-        }
-
-        const row2 = document.createElement("div");
-        row2.className = "slot-gen-row";
-        const refLabel = document.createElement("label");
-        refLabel.className = "toggle-row";
-        refLabel.style.flex = "1";
-        const refCheck = document.createElement("input");
-        refCheck.type = "checkbox";
-        refCheck.checked = draft.useReference;
-        refCheck.disabled = actionsDisabled;
-        refCheck.addEventListener("change", () => { draft.useReference = refCheck.checked; });
-        const refSpan = document.createElement("span");
-        refSpan.textContent = tr("参考当前贴图构图", "Reference current composition");
-        refLabel.append(refCheck, refSpan);
-
-        const submitBtn = document.createElement("button");
-        submitBtn.type = "button";
-        submitBtn.className = candidate ? "outline-btn" : "primary-btn";
-        submitBtn.textContent = draft.busyAction === "preview"
-          ? tr("正在生成…", "Generating…")
-          : candidate ? tr("重新生成", "Regenerate") : tr("生成候选贴图", "Generate Candidate");
-        submitBtn.disabled = actionsDisabled;
-        submitBtn.addEventListener("click", () => {
-          draft.model = modelSelect.value;
-          void handleGenerateAssetForSlot(slot.slotId, draft, "preview");
-        });
-
-        row2.append(refLabel);
-        if (!candidate) row2.appendChild(submitBtn);
-        genBox.append(promptInput, contextHint, modelRow, row2);
-        if (candidate) {
-          const candidateBox = document.createElement("div");
-          candidateBox.className = "slot-candidate";
-          const thumb = document.createElement("button");
-          thumb.type = "button";
-          thumb.className = "slot-swatch";
-          thumb.title = tr("放大候选贴图", "Inspect candidate image");
-          const img = document.createElement("img");
-          img.src = candidate.dataUrl;
-          img.alt = tr(`${slot.label}的候选贴图`, `Candidate image for ${slot.label}`);
-          thumb.appendChild(img);
-          thumb.addEventListener("click", () => lightboxAndArtBible.openAssetLightbox(tr("候选贴图", "Candidate Image"), slot.label, candidate.dataUrl));
-          const caption = document.createElement("div");
-          caption.className = "agent-muted";
-          caption.textContent = draft.busyAction === "adopt"
-            ? tr("正在验证并保存为新版本…", "Verifying & saving new version…")
-            : tr("待采用 · 采用后保存为新版本", "Pending · Adopting saves a new version");
-          const adopt = document.createElement("button");
-          adopt.type = "button";
-          adopt.className = "primary-btn";
-          adopt.textContent = draft.busyAction === "adopt" ? tr("采用中…", "Adopting…") : tr("采用此图", "Adopt Image");
-          adopt.disabled = actionsDisabled;
-          adopt.addEventListener("click", () => void handleGenerateAssetForSlot(slot.slotId, draft, "adopt"));
-          const candidateActions = document.createElement("div");
-          candidateActions.className = "slot-actions";
-          candidateActions.append(adopt, submitBtn);
-          candidateBox.append(thumb, caption, candidateActions);
-          if (draft.error) {
-            const errBox = document.createElement("div");
-            errBox.className = "slot-candidate-error";
-            errBox.setAttribute("role", "alert");
-            errBox.textContent = draft.error;
-            candidateBox.appendChild(errBox);
-          }
-          genBox.appendChild(candidateBox);
-        } else if (draft.error) {
-          const errBox = document.createElement("div");
-          errBox.className = "slot-candidate-error";
-          errBox.setAttribute("role", "alert");
-          errBox.textContent = draft.error;
-          genBox.appendChild(errBox);
-        }
-        wrap.appendChild(genBox);
-      }
-
-      dom.assetSlotGrid.appendChild(wrap);
-    }
-
-    for (const imgFile of extraImages) {
-      const wrap = document.createElement("div");
-      wrap.className = "slot-row slot-row-wrap";
-      const topRow = document.createElement("div");
-      topRow.style.display = "flex";
-      topRow.style.justifyContent = "space-between";
-      topRow.style.alignItems = "center";
-      topRow.style.width = "100%";
-      topRow.style.gap = "10px";
-
-      const left = document.createElement("div");
-      left.className = "slot-left";
-      const swatch = document.createElement("button");
-      swatch.type = "button";
-      swatch.className = "slot-swatch";
-      const info = document.createElement("div");
-      const title = document.createElement("div");
-      title.className = "slot-title";
-      title.textContent = imgFile.path.split("/").pop() ?? imgFile.path;
-      const sub = document.createElement("div");
-      sub.className = "slot-sub";
-      sub.textContent = `${formatBytes(imgFile.bytes)} · ${imgFile.path}`;
-      info.append(title, sub);
-      left.append(swatch, info);
-      if (snap) {
-        populateImageSwatch(swatch, snap, imgFile.path, title.textContent, sub);
-      }
-      const right = document.createElement("div");
-      right.className = "slot-actions";
-      const badge = document.createElement("span");
-      badge.className = "secret-badge";
-      badge.textContent = tr("项目图片", "Project Image");
-      right.appendChild(badge);
-      if (/\.(?:png|jpe?g|webp)$/i.test(imgFile.path)) {
-        const workshopBtn = document.createElement("button");
-        workshopBtn.type = "button";
-        workshopBtn.className = "outline-btn";
-        workshopBtn.textContent = localState.openWorkshopPath === imgFile.path ? tr("收起工坊", "Hide Tools") : tr("工坊处理", "Image Tools");
-        workshopBtn.disabled = !snap;
-        workshopBtn.addEventListener("click", () => {
-          localState.openWorkshopPath = localState.openWorkshopPath === imgFile.path ? null : imgFile.path;
-          renderAssetsPanel();
-        });
-        right.appendChild(workshopBtn);
-      }
-      topRow.append(left, right);
-      wrap.appendChild(topRow);
-      if (localState.openWorkshopPath === imgFile.path) {
-        const cachedImg = snap ? localState.mediaPreviewCache.get(mediaCacheKey(snap, imgFile.path)) : undefined;
-        wrap.appendChild(
-          lightboxAndArtBible.buildSpriteWorkshopDrawer(imgFile.path, actionsDisabled, cachedImg?.width, cachedImg?.height),
-        );
-      }
-      dom.assetSlotGrid.appendChild(wrap);
-    }
-    uiSkinWorkshop.renderSkinSection(dom.assetSlotGrid, snap, actionsDisabled);
+    renderVisualAssetsStage(
+      context,
+      localState,
+      {
+        renderAssetsPanel,
+        openAssetLightbox: lightboxAndArtBible.openAssetLightbox,
+        buildSpriteWorkshopDrawer: lightboxAndArtBible.buildSpriteWorkshopDrawer,
+        handleImportAsset,
+        handleGenerateAssetForSlot,
+        insertInstructionIntoComposer,
+      },
+      { snap, actionsDisabled, syncPending, inAb },
+    );
+    uiSkinWorkshop.renderSkinRow(dom.assetsUiSkinSection, snap, actionsDisabled);
   }
 
   function showWorkspaceMediaMessage(container: HTMLElement, text: string): void {
@@ -1518,9 +1126,6 @@ export function createAssetsWorkshop(context: AssetsWorkshopContext) {
     dom.assetsImgCapBadge.addEventListener("click", () => {
       void context.settings.openAiSettingsModal("providers", undefined, { providerFilter: "image" });
     });
-    dom.btnAssetsOpenImageProviders.addEventListener("click", () => {
-      void context.settings.openAiSettingsModal("providers", undefined, { providerFilter: "image" });
-    });
     dom.ttsCapBadge.addEventListener("click", () => {
       void context.settings.openAiSettingsModal("providers", undefined, { providerFilter: "audio" });
     });
@@ -1578,10 +1183,17 @@ export function createAssetsWorkshop(context: AssetsWorkshopContext) {
       resetWorkspaceMedia();
       void refreshWorkspaceMediaSection();
     });
-    // M10: Art Style Bible events
-    dom.artBiblePaletteInput.addEventListener("input", () => {
-      lightboxAndArtBible.renderArtBiblePaletteSwatches(dom.artBiblePaletteInput.value);
+    // Art Style drawer & details events
+    dom.btnToggleArtStyle.addEventListener("click", () => {
+      lightboxAndArtBible.setArtStyleDrawerOpen(!localState.artBibleDrawerOpen);
     });
+    const markCustomArtStyle = () => {
+      localState.artBiblePresetId = "custom";
+    };
+    dom.artBibleStyleInput.addEventListener("input", markCustomArtStyle);
+    dom.artBibleLightingInput.addEventListener("input", markCustomArtStyle);
+    dom.artBibleCameraInput.addEventListener("input", markCustomArtStyle);
+    dom.artBibleAvoidInput.addEventListener("input", markCustomArtStyle);
     dom.btnArtBibleSave.addEventListener("click", () => void lightboxAndArtBible.handleSaveArtBible(false));
     dom.btnArtBibleClear.addEventListener("click", () => void lightboxAndArtBible.handleSaveArtBible(true));
   }
@@ -1634,6 +1246,7 @@ export function createAssetsWorkshop(context: AssetsWorkshopContext) {
     dom.prop3dPreviewMeta.textContent = "";
     localState.openWorkshopPath = null;
     localState.openAssetGenSlotId = null;
+    localState.artBibleDrawerOpen = false;
     localState.slotImageDrafts.clear();
     lightboxAndArtBible.closeAssetLightbox();
     resetWorkspaceMedia();
@@ -1673,6 +1286,7 @@ export function createAssetsWorkshop(context: AssetsWorkshopContext) {
     holdArtBibleForSnapshot: lightboxAndArtBible.holdArtBibleForSnapshot,
     initializeViewers,
     isVisualSlotKind,
+    openArtStyleDrawer: lightboxAndArtBible.openArtStyleDrawer,
     openAssetLightbox: lightboxAndArtBible.openAssetLightbox,
     openInspectionLightbox: lightboxAndArtBible.openInspectionLightbox,
     refreshWorkspaceMediaSection,

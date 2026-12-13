@@ -860,10 +860,13 @@ describe("Phase B — Quiet Workbench and creator flow", () => {
     await expect.poll(() => slot.getAttribute("class")).toContain("creator-target-focus");
     expect(await slot.isVisible()).toBe(true);
     expect(await page.locator('[data-assets-cat="visual"]').getAttribute("aria-selected")).toBe("true");
-    await page.locator("#btn-jump-creator-rules").click();
+    expect(await page.locator("#btn-jump-creator-rules").count()).toBe(0);
+    await page.locator('[data-tab="tuning"]').click();
+    await page.locator("#tuning-adv-details summary").click();
     expect(await page.locator("#guardrails-section").isVisible()).toBe(true);
     await page.locator("#btn-jump-art-bible").click();
     expect(await page.locator("#assets-art-bible-section").isVisible()).toBe(true);
+    expect(await page.locator("#art-bible-drawer").isVisible()).toBe(true);
   });
 
   it("keeps a generated slot image in the gallery until the creator adopts that candidate", async () => {

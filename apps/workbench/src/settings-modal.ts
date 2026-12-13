@@ -174,6 +174,7 @@ export function createSettingsModal(context: SettingsModalContext) {
     context.uiMode?.refreshLabels();
     context.turns.renderPromptLocale();
     context.stage.setPreviewLocale(nextLocale);
+    context.assets?.renderAssetsPanel();
     rerenderSettingsDynamicLocale();
   });
 

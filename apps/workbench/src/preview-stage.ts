@@ -4195,18 +4195,8 @@ export function createPreviewStage(context: PreviewStageContext) {
       context.assets.selectVisualCategory();
       shell.setActiveTab("assets");
       context.assets.applyAssetsCategoryFilter();
-      const artDetails = document.getElementById("art-bible-details");
-      if (artDetails instanceof HTMLDetailsElement) artDetails.open = true;
+      context.assets.openArtStyleDrawer?.();
       focusCreatorTarget(dom.assetsArtBibleSection);
-    });
-    el("btn-jump-creator-rules").addEventListener("click", () => {
-      const tuningAdv = document.getElementById("tuning-adv-details");
-      if (tuningAdv instanceof HTMLDetailsElement) {
-        tuningAdv.dataset.userOpened = "true";
-        tuningAdv.open = true;
-      }
-      shell.setActiveTab("tuning");
-      focusCreatorTarget(el("guardrails-section"));
     });
     dom.btnAbToggle.addEventListener("click", () => {
       const ab = stage.getAbState();

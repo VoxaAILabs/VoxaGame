@@ -1,0 +1,984 @@
+/* ============================================================================
+ * VoxaGame — Visual Assets (Images Tab) Apple Craft Redesign (Item 229)
+ * Tonal Elevation, Single Focal CTA, Borderless Gallery, 1-Click Art Style,
+ * Visual Color Swatches, Quiet Collapsed Game UI Skin, Dark + Light Parity
+ * ============================================================================ */
+
+/* ---------- 1. Subnav: Strictly 4 Centered Tabs + Anti-Clipping Right Trigger ---------- */
+#view-assets > .clean-panel .assets-subnav {
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  gap: 12px;
+  height: 48px;
+  min-height: 48px;
+  padding: 0 20px;
+}
+
+#view-assets > .clean-panel #assets-cat-pills {
+  height: 48px;
+  gap: 18px;
+}
+
+#view-assets > .clean-panel .assets-cat-pill {
+  height: 48px;
+  white-space: nowrap;
+}
+
+#view-assets > .clean-panel .assets-subnav-left {
+  min-width: 0;
+}
+
+#view-assets > .clean-panel .assets-subnav-right {
+  grid-column: 3;
+  justify-self: end;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+}
+
+#view-assets .vg-engine-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  height: 28px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.56);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: background 160ms ease, color 160ms ease;
+}
+
+#view-assets .vg-engine-trigger:hover {
+  background: rgba(255, 255, 255, 0.06);
+  color: rgba(255, 255, 255, 0.92);
+}
+
+#view-assets .vg-engine-trigger:focus-visible {
+  outline: 2px solid rgba(255, 255, 255, 0.34);
+  outline-offset: 1px;
+}
+
+#view-assets .vg-engine-label {
+  flex: 0 0 auto;
+  color: rgba(255, 255, 255, 0.38);
+}
+
+#view-assets .vg-engine-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: rgba(255, 255, 255, 0.72);
+  font-weight: 500;
+}
+
+#view-assets .vg-engine-trigger:hover .vg-engine-name {
+  color: rgba(255, 255, 255, 0.94);
+}
+
+#view-assets .vg-engine-name.is-unconfigured {
+  color: rgba(255, 255, 255, 0.46);
+}
+
+#view-assets .vg-engine-chevron {
+  flex: 0 0 auto;
+  opacity: 0.72;
+}
+
+/* ---------- 2. Generous Stage Layout ---------- */
+#view-assets > .clean-panel:has(#assets-visual-section:not(.hidden)) {
+  --vg-surface: #13151a;
+  --vg-surface-2: #191c23;
+  --vg-hairline: rgba(255, 255, 255, 0.07);
+  --vg-hairline-strong: rgba(255, 255, 255, 0.13);
+  --vg-text-1: rgba(255, 255, 255, 0.92);
+  --vg-text-2: rgba(255, 255, 255, 0.56);
+  --vg-text-3: rgba(255, 255, 255, 0.36);
+  gap: 24px;
+  padding: 20px 28px 40px;
+}
+
+#view-assets > .clean-panel:has(#assets-visual-section:not(.hidden)) .assets-subnav {
+  margin: -20px -28px 4px;
+}
+
+#assets-visual-section,
+#assets-visual-utility-stack {
+  max-width: 1040px;
+  width: 100%;
+  margin-inline: auto;
+}
+
+#assets-visual-section {
+  gap: 0;
+}
+
+#assets-visual-section .slot-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+/* ---------- 3. Empty State — Serene Apple Craft Single Focal Point ---------- */
+.vg-empty-stage {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 48px 24px 46px;
+  border-radius: 14px;
+  background: radial-gradient(68% 95% at 50% 0%, rgba(255, 255, 255, 0.036) 0%, rgba(19, 21, 26, 0.72) 100%);
+  box-shadow: inset 0 0 0 1px var(--vg-hairline, rgba(255, 255, 255, 0.07));
+}
+
+.vg-empty-emblem {
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.05);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.07);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--vg-text-2, rgba(255, 255, 255, 0.56));
+  margin-bottom: 16px;
+}
+
+.vg-empty-title {
+  margin: 0 0 6px;
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--vg-text-1, rgba(255, 255, 255, 0.92));
+}
+
+.vg-empty-desc {
+  margin: 0 0 22px;
+  max-width: 440px;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--vg-text-2, rgba(255, 255, 255, 0.56));
+}
+
+.vg-empty-cta-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  justify-content: center;
+}
+
+/* ---------- 4. Buttons — Single White Primary CTA + Quiet Secondary Controls ---------- */
+.vg-btn-primary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  height: 36px;
+  padding: 0 18px;
+  border: 0;
+  border-radius: 9px;
+  background: #ffffff;
+  color: #0d0e11;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1), opacity 160ms ease;
+}
+
+.vg-btn-primary:hover:not(:disabled) {
+  opacity: 0.92;
+  transform: translateY(-0.5px);
+}
+
+.vg-btn-primary:active:not(:disabled) {
+  transform: scale(0.985);
+}
+
+.vg-btn-primary:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.vg-btn-primary.vg-btn-compact {
+  height: 30px;
+  padding: 0 13px;
+  font-size: 12px;
+  border-radius: 8px;
+}
+
+.vg-btn-ghost {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 36px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--vg-text-1, rgba(255, 255, 255, 0.92));
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 160ms ease;
+}
+
+.vg-btn-ghost:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.11);
+}
+
+.vg-btn-ghost:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.vg-btn-subtle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 13px;
+  border: 0;
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.09);
+  color: var(--vg-text-1, rgba(255, 255, 255, 0.92));
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 160ms ease;
+}
+
+.vg-btn-subtle:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.15);
+}
+
+.vg-btn-subtle:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+.vg-btn-subtle.vg-btn-tall {
+  height: 36px;
+  padding: 0 16px;
+  border-radius: 8px;
+  font-size: 12.5px;
+}
+
+.vg-btn-text {
+  border: 0;
+  background: transparent;
+  color: var(--vg-text-2, rgba(255, 255, 255, 0.56));
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  padding: 5px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+  transition: color 150ms ease, background 150ms ease;
+}
+
+.vg-btn-text:hover:not(:disabled) {
+  color: var(--vg-text-1, rgba(255, 255, 255, 0.92));
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.vg-btn-text:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.vg-row-toggle {
+  border: 0;
+  background: transparent;
+  color: var(--vg-text-2, rgba(255, 255, 255, 0.56));
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  padding: 4px 0 4px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+  transition: color 150ms ease;
+}
+
+.vg-row-toggle:hover:not(:disabled) {
+  color: var(--vg-text-1, rgba(255, 255, 255, 0.92));
+  background: transparent;
+}
+
+.vg-row-toggle:focus {
+  outline: none;
+}
+
+.vg-row-toggle:focus-visible {
+  outline: 2px solid rgba(255, 255, 255, 0.34);
+  outline-offset: 2px;
+}
+
+.vg-row-toggle:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+/* ---------- 5. Borderless Artwork Gallery Grid (Apple TV+ / Arcade Style) ---------- */
+.vg-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.vg-section-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--vg-text-1, rgba(255, 255, 255, 0.92));
+}
+
+.vg-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.vg-gallery {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 20px;
+}
+
+@media (max-width: 780px) {
+  .vg-gallery {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.vg-art-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.vg-art-card.creator-target-focus .vg-art-frame {
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.24), 0 0 0 2px rgba(255, 255, 255, 0.24), 0 8px 20px rgba(0, 0, 0, 0.28);
+}
+
+.vg-art-card.is-drawer-open {
+  grid-column: 1 / -1;
+  padding: 14px;
+  border-radius: 12px;
+  background: var(--vg-surface, #13151a);
+  box-shadow: inset 0 0 0 1px var(--vg-hairline, rgba(255, 255, 255, 0.07));
+  gap: 12px;
+}
+
+.vg-art-card.is-drawer-open .vg-art-card-top {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+
+.vg-art-card.is-drawer-open .vg-art-frame {
+  width: 220px;
+  flex-shrink: 0;
+}
+
+.vg-art-card-top {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.vg-art-frame {
+  position: relative;
+  aspect-ratio: 16 / 10;
+  border-radius: 10px;
+  overflow: hidden;
+  background: #13151a;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08), 0 8px 20px rgba(0, 0, 0, 0.28);
+  transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.vg-art-card:hover .vg-art-frame {
+  transform: scale(1.015);
+}
+
+.vg-art-card.is-drawer-open:hover .vg-art-frame {
+  transform: none;
+}
+
+.vg-art-thumb-btn {
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  color: var(--vg-text-3, rgba(255, 255, 255, 0.36));
+}
+
+.vg-art-thumb-btn img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.vg-art-overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: flex-end;
+  justify-content: flex-end;
+  gap: 6px;
+  padding: 10px;
+  background: linear-gradient(180deg, rgba(13, 14, 17, 0) 42%, rgba(13, 14, 17, 0.78) 100%);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 180ms ease;
+}
+
+.vg-art-card:hover .vg-art-overlay,
+.vg-art-card:focus-within .vg-art-overlay,
+.vg-art-card.is-drawer-open .vg-art-overlay {
+  opacity: 1;
+}
+
+.vg-glass-chip {
+  pointer-events: auto;
+  border: 0;
+  border-radius: 7px;
+  padding: 5px 10px;
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: #ffffff;
+  background: rgba(28, 30, 36, 0.84);
+  -webkit-backdrop-filter: blur(14px);
+  backdrop-filter: blur(14px);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.14);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  white-space: nowrap;
+  transition: background 150ms ease;
+}
+
+.vg-glass-chip:hover:not(:disabled) {
+  background: rgba(45, 48, 58, 0.94);
+}
+
+.vg-glass-chip:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.vg-glass-chip.is-icon-only {
+  width: 26px;
+  height: 26px;
+  padding: 0;
+}
+
+.vg-art-meta {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 2px;
+  min-width: 0;
+}
+
+.vg-art-name {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--vg-text-1, rgba(255, 255, 255, 0.92));
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.vg-art-dim {
+  font-size: 11.5px;
+  color: var(--vg-text-3, rgba(255, 255, 255, 0.36));
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+/* Inline redraw / tools drawers inside open gallery card */
+.vg-art-card .slot-gen-box,
+.vg-art-card .sprite-workshop-box {
+  margin-top: 2px;
+  border: 0;
+  background: rgba(255, 255, 255, 0.03);
+  box-shadow: inset 0 0 0 1px var(--vg-hairline, rgba(255, 255, 255, 0.07));
+  border-radius: 10px;
+  padding: 12px 14px;
+}
+
+/* ---------- 6. Bottom Utility Stack (Hairline Separated, Zero Heavy Cages) ---------- */
+.vg-utility-stack {
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid var(--vg-hairline, rgba(255, 255, 255, 0.07));
+}
+
+.vg-utility-stack.hidden {
+  display: none;
+}
+
+#assets-art-bible-section.vg-utility-row,
+#assets-ui-skin-section.vg-utility-row {
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  padding: 16px 0;
+  margin: 0;
+  border-bottom: 1px solid var(--vg-hairline, rgba(255, 255, 255, 0.07));
+}
+
+#assets-ui-skin-section.vg-utility-row {
+  border-bottom: 0;
+  padding-bottom: 8px;
+}
+
+.vg-row-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.vg-row-left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.vg-row-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--vg-text-1, rgba(255, 255, 255, 0.92));
+  white-space: nowrap;
+}
+
+.vg-row-desc {
+  font-size: 12.5px;
+  color: var(--vg-text-3, rgba(255, 255, 255, 0.36));
+}
+
+/* Inline 1-click Art Style preset pills */
+.vg-preset-strip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.vg-chip {
+  border: 0;
+  border-radius: 999px;
+  padding: 5px 11px;
+  background: rgba(255, 255, 255, 0.045);
+  color: var(--vg-text-2, rgba(255, 255, 255, 0.56));
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 150ms ease, color 150ms ease;
+}
+
+.vg-chip:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.095);
+  color: var(--vg-text-1, rgba(255, 255, 255, 0.92));
+}
+
+.vg-chip.active {
+  background: rgba(255, 255, 255, 0.16);
+  color: #ffffff;
+}
+
+.vg-chip:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* Subtle collapsible drawer body */
+.vg-drawer {
+  margin-top: 14px;
+  padding: 16px 18px;
+  border-radius: 11px;
+  background: var(--vg-surface, #13151a);
+  box-shadow: inset 0 0 0 1px var(--vg-hairline, rgba(255, 255, 255, 0.07));
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.vg-drawer.hidden {
+  display: none;
+}
+
+.vg-field-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.vg-field-label {
+  font-size: 12px;
+  color: var(--vg-text-2, rgba(255, 255, 255, 0.56));
+  font-weight: 500;
+}
+
+.vg-input {
+  width: 100%;
+  border: 0;
+  border-radius: 8px;
+  padding: 9px 12px;
+  background: rgba(255, 255, 255, 0.04);
+  box-shadow: inset 0 0 0 1px var(--vg-hairline, rgba(255, 255, 255, 0.07));
+  color: var(--vg-text-1, rgba(255, 255, 255, 0.92));
+  font: inherit;
+  font-size: 12.5px;
+  outline: none;
+  transition: box-shadow 150ms ease, background 150ms ease;
+}
+
+.vg-input::placeholder {
+  color: var(--vg-text-3, rgba(255, 255, 255, 0.36));
+}
+
+.vg-input:focus {
+  background: rgba(255, 255, 255, 0.06);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.26);
+}
+
+.vg-input:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.vg-inline-form {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+/* Visual Color Swatches with native <input type="color"> */
+.vg-swatch-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.vg-swatch-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.vg-swatch {
+  position: relative;
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+  overflow: hidden;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.22);
+  transition: transform 140ms ease, opacity 140ms ease;
+}
+
+.vg-swatch:hover {
+  transform: scale(1.1);
+}
+
+.vg-swatch.is-suggested {
+  opacity: 0.78;
+}
+
+.vg-swatch.is-suggested:hover {
+  opacity: 1;
+}
+
+.vg-swatch-picker {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+  border: 0;
+  padding: 0;
+}
+
+.vg-swatch-remove {
+  position: absolute;
+  top: -5px;
+  right: -5px;
+  width: 14px;
+  height: 14px;
+  border-radius: 999px;
+  border: 0;
+  padding: 0;
+  background: rgba(24, 26, 32, 0.94);
+  color: rgba(255, 255, 255, 0.86);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.18);
+  font-size: 10px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+
+.vg-swatch-wrap:hover .vg-swatch-remove,
+.vg-swatch-wrap:focus-within .vg-swatch-remove {
+  opacity: 1;
+}
+
+.vg-swatch-add {
+  position: relative;
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  border: 1px dashed rgba(255, 255, 255, 0.24);
+  background: transparent;
+  color: var(--vg-text-2, rgba(255, 255, 255, 0.56));
+  font-size: 14px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  overflow: hidden;
+  transition: border-color 140ms ease, color 140ms ease, background 140ms ease;
+}
+
+.vg-swatch-add:hover:not(.is-disabled) {
+  border-color: rgba(255, 255, 255, 0.44);
+  color: var(--vg-text-1, rgba(255, 255, 255, 0.92));
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.vg-swatch-add.is-disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+/* Deeper optional details (Lighting / Camera / Avoid) — collapsed by default */
+.vg-more-details {
+  border-top: 1px solid var(--vg-hairline, rgba(255, 255, 255, 0.07));
+  padding-top: 10px;
+}
+
+.vg-more-details > summary {
+  list-style: none;
+  cursor: pointer;
+  font-size: 12px;
+  color: var(--vg-text-3, rgba(255, 255, 255, 0.36));
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  user-select: none;
+  transition: color 140ms ease;
+}
+
+.vg-more-details > summary::-webkit-details-marker {
+  display: none;
+}
+
+.vg-more-details > summary:hover,
+.vg-more-details[open] > summary {
+  color: var(--vg-text-2, rgba(255, 255, 255, 0.56));
+}
+
+.vg-more-details[open] > summary .vg-more-chev {
+  transform: rotate(180deg);
+}
+
+.vg-more-grid {
+  margin-top: 10px;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+@media (max-width: 780px) {
+  .vg-more-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.vg-drawer-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.vg-drawer-foot-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.vg-toast {
+  font-size: 12px;
+  color: var(--vg-text-2, rgba(255, 255, 255, 0.56));
+}
+
+.vg-chevron {
+  transition: transform 180ms ease;
+}
+
+.vg-chevron.open {
+  transform: rotate(180deg);
+}
+
+/* ---------- 7. Light Mode Parity ---------- */
+[data-theme="light"] #view-assets .vg-engine-trigger {
+  color: rgba(22, 22, 24, 0.62);
+}
+
+[data-theme="light"] #view-assets .vg-engine-trigger:hover {
+  background: rgba(15, 20, 28, 0.06);
+  color: rgba(22, 22, 24, 0.94);
+}
+
+[data-theme="light"] #view-assets .vg-engine-label {
+  color: rgba(22, 22, 24, 0.44);
+}
+
+[data-theme="light"] #view-assets .vg-engine-name {
+  color: rgba(22, 22, 24, 0.78);
+}
+
+[data-theme="light"] #view-assets > .clean-panel:has(#assets-visual-section:not(.hidden)) {
+  --vg-surface: #ffffff;
+  --vg-surface-2: #f2f2f0;
+  --vg-hairline: rgba(15, 20, 28, 0.08);
+  --vg-hairline-strong: rgba(15, 20, 28, 0.14);
+  --vg-text-1: rgba(22, 22, 24, 0.92);
+  --vg-text-2: rgba(22, 22, 24, 0.58);
+  --vg-text-3: rgba(22, 22, 24, 0.42);
+}
+
+[data-theme="light"] .vg-empty-stage {
+  background: radial-gradient(68% 95% at 50% 0%, rgba(255, 255, 255, 0.96) 0%, rgba(244, 244, 242, 0.85) 100%);
+}
+
+[data-theme="light"] .vg-empty-emblem {
+  background: rgba(15, 20, 28, 0.05);
+  box-shadow: inset 0 0 0 1px rgba(15, 20, 28, 0.08);
+}
+
+[data-theme="light"] .vg-btn-primary {
+  background: #161618;
+  color: #ffffff;
+}
+
+[data-theme="light"] .vg-btn-ghost {
+  background: rgba(15, 20, 28, 0.06);
+}
+
+[data-theme="light"] .vg-btn-ghost:hover:not(:disabled) {
+  background: rgba(15, 20, 28, 0.11);
+}
+
+[data-theme="light"] .vg-btn-subtle {
+  background: rgba(15, 20, 28, 0.08);
+}
+
+[data-theme="light"] .vg-btn-subtle:hover:not(:disabled) {
+  background: rgba(15, 20, 28, 0.14);
+}
+
+[data-theme="light"] .vg-btn-text:hover:not(:disabled) {
+  background: rgba(15, 20, 28, 0.05);
+}
+
+[data-theme="light"] .vg-row-toggle:focus-visible {
+  outline-color: rgba(15, 20, 28, 0.34);
+}
+
+[data-theme="light"] .vg-art-frame {
+  background: #ecece9;
+  box-shadow: inset 0 0 0 1px rgba(15, 20, 28, 0.08), 0 8px 20px rgba(15, 20, 28, 0.08);
+}
+
+[data-theme="light"] .vg-chip {
+  background: rgba(15, 20, 28, 0.05);
+}
+
+[data-theme="light"] .vg-chip:hover:not(:disabled) {
+  background: rgba(15, 20, 28, 0.1);
+}
+
+[data-theme="light"] .vg-chip.active {
+  background: #161618;
+  color: #ffffff;
+}
+
+[data-theme="light"] .vg-input {
+  background: rgba(15, 20, 28, 0.03);
+}
+
+[data-theme="light"] .vg-input:focus {
+  background: #ffffff;
+  box-shadow: inset 0 0 0 1px rgba(15, 20, 28, 0.28);
+}
+
+[data-theme="light"] .vg-swatch-add {
+  border-color: rgba(15, 20, 28, 0.24);
+}

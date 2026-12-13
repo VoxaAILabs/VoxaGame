@@ -1,63 +1,30 @@
-.ui-skin-section-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  width: 100%;
-  gap: 10px;
-}
+/* Game UI Skin Preview & Adopted Cards — Apple Craft Tonal Styling */
 
 .ui-skin-drawer {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
   width: 100%;
-  margin-top: 10px;
-  padding: 12px;
-  border: 1px solid var(--border, rgba(255, 255, 255, 0.12));
-  border-radius: 10px;
-  background: var(--surface-subtle, rgba(255, 255, 255, 0.03));
-}
-
-.ui-skin-head {
-  display: flex;
-  justify-content: space-between;
-  align-items: flex-start;
-  gap: 8px;
-}
-
-.ui-skin-controls {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  align-items: center;
-}
-
-.ui-skin-controls select {
-  flex: 1 1 160px;
-  min-width: 140px;
 }
 
 .ui-skin-preview-card {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  padding: 10px;
-  border-radius: 8px;
-  border: 1px solid var(--border, rgba(255, 255, 255, 0.12));
-  background: var(--surface, rgba(0, 0, 0, 0.16));
+  gap: 12px;
+  padding: 12px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.025);
+  box-shadow: inset 0 0 0 1px var(--vg-hairline, rgba(255, 255, 255, 0.07));
 }
 
 .ui-skin-pair-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
-  gap: 10px;
+  gap: 12px;
 }
 
 .ui-skin-tile {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  padding: 8px;
+  padding: 10px;
   border-radius: 8px;
   background: rgba(255, 255, 255, 0.03);
 }
@@ -71,8 +38,15 @@
 }
 
 .ui-skin-tile-title {
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 600;
+  color: var(--vg-text-1, rgba(255, 255, 255, 0.92));
+}
+
+.ui-skin-tile-dim {
+  font-size: 11.5px;
+  color: var(--vg-text-3, rgba(255, 255, 255, 0.36));
+  font-variant-numeric: tabular-nums;
 }
 
 .ui-skin-badge {
@@ -81,26 +55,26 @@
   padding: 2px 8px;
   border-radius: 999px;
   font-size: 11px;
-  font-weight: 600;
+  font-weight: 500;
 }
 
 .ui-skin-badge-ok {
   background: rgba(255, 255, 255, 0.08);
-  color: rgba(255, 255, 255, 0.84);
+  color: var(--vg-text-1, rgba(255, 255, 255, 0.86));
 }
 
 .ui-skin-badge-warn {
   background: rgba(255, 255, 255, 0.06);
-  color: rgba(255, 255, 255, 0.64);
+  color: var(--vg-text-2, rgba(255, 255, 255, 0.64));
 }
 
 .ui-skin-fallback-note {
   font-size: 12px;
-  line-height: 1.45;
-  padding: 8px 10px;
-  border-radius: 6px;
-  background: rgba(255, 255, 255, 0.05);
-  color: var(--pm-text-2, rgba(255, 255, 255, 0.68));
+  line-height: 1.5;
+  padding: 9px 11px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--vg-text-2, rgba(255, 255, 255, 0.68));
 }
 
 .ui-skin-actions {
@@ -116,12 +90,29 @@
   justify-content: space-between;
   align-items: center;
   gap: 8px;
-  padding: 8px 10px;
+  padding: 9px 12px;
   border-radius: 8px;
-  background: rgba(255, 255, 255, 0.06);
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.ui-skin-adopted-text {
+  font-size: 12px;
+  color: var(--vg-text-2, rgba(255, 255, 255, 0.72));
 }
 
 .ui-skin-error {
   font-size: 12px;
   color: var(--danger, #f87171);
+}
+
+[data-theme="light"] .ui-skin-preview-card,
+[data-theme="light"] .ui-skin-tile,
+[data-theme="light"] .ui-skin-fallback-note,
+[data-theme="light"] .ui-skin-adopted-banner {
+  background: rgba(15, 20, 28, 0.035);
+}
+
+[data-theme="light"] .ui-skin-badge-ok,
+[data-theme="light"] .ui-skin-badge-warn {
+  background: rgba(15, 20, 28, 0.07);
 }
