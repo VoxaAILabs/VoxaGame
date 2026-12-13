@@ -336,6 +336,8 @@ export interface UnifiedHostGenerateModel3dArgs {
     dataBase64: string;
     mediaType: "image/png" | "image/jpeg" | "image/webp";
   };
+  skipReferenceImage?: boolean;
+  artDirection?: ArtDirection | null;
   targetPolycount?: number;
   assetTier?: "standard" | "hero";
   assetProfile?: GlbRuntimeProfile;
@@ -980,6 +982,11 @@ async function finishMediaTool(
       const elapsedMs = "elapsedMs" in result.result ? result.result.elapsedMs : undefined;
       const progressPct = "progressPct" in result.result ? result.result.progressPct : undefined;
       const remoteId = "providerJobId" in result.result ? result.result.providerJobId : undefined;
+      const phase = "phase" in result.result && typeof result.result.phase === "string" ? result.result.phase : undefined;
+      const stageMessage =
+        "stageMessage" in result.result && typeof result.result.stageMessage === "string"
+          ? result.result.stageMessage
+          : undefined;
       const resumeUsageHint = modelIntake?.usage === "source" ? `, assetUsage: "source"` : "";
       const resumeCall =
         ctx.toolSurface === "legacy"
@@ -995,6 +1002,8 @@ async function finishMediaTool(
         model: redactMediaProviderText(result.result.model),
         ...(remoteId ? { providerJobId: redactMediaProviderText(remoteId) } : {}),
         ...(progressPct !== undefined ? { progressPct } : {}),
+        ...(phase ? { phase } : {}),
+        ...(stageMessage ? { stageMessage: redactMediaProviderText(stageMessage) } : {}),
         ...(elapsedMs !== undefined ? { elapsedSec: Math.max(0, Math.round(elapsedMs / 1000)) } : {}),
         nextStep:
           `Accepted and running in the host background under this operationId (do NOT resubmit a duplicate job and do NOT immediately spin-loop resume_media). ` +
@@ -1431,6 +1440,12 @@ async function finishMediaTool(
       ...(generated.rigFallbackReason ? {
         cloudRigFallbackReason: redactMediaProviderText(generated.rigFallbackReason),
       } : {}),
+      ...(generated.generationMode ? { generationMode: generated.generationMode } : {}),
+      ...(generated.referenceImageSource ? { referenceImageSource: generated.referenceImageSource } : {}),
+      ...(generated.referenceImagePath ? { referenceImagePath: redactMediaProviderText(generated.referenceImagePath) } : {}),
+      ...(generated.referenceImageProvider ? { referenceImageProvider: redactMediaProviderText(generated.referenceImageProvider) } : {}),
+      ...(generated.referenceImageModel ? { referenceImageModel: redactMediaProviderText(generated.referenceImageModel) } : {}),
+      ...(generated.referenceImageWarning ? { referenceImageWarning: redactMediaProviderText(generated.referenceImageWarning) } : {}),
       readiness: finalReadiness,
       ...(generated.providerJobId ? { providerJobId: redactMediaProviderText(generated.providerJobId) } : {}),
       sha256: sha256Hex(finalBytes),
@@ -2231,6 +2246,18 @@ async function executeHostOperation(
         if (!mediaType) throw new Error(`Reference image "${safeRef}" is not a valid PNG, JPEG, or WebP file`);
         referenceImage = { dataBase64: refBytes.toString("base64"), mediaType };
       }
+      const skipReferenceImage = rawArgs.skipReferenceImage === true;
+      let artDirection: ArtDirection | null | undefined;
+      if (!referenceImage && rawArgs.mode !== "image-to-3d" && !skipReferenceImage) {
+        if (ctx.baselineArtDirection !== undefined) {
+          artDirection = ctx.baselineArtDirection;
+        } else {
+          const rawDesign = await ctx.ops.readText("design-constraints.json").catch(() => undefined);
+          if (rawDesign) {
+            artDirection = DesignConstraintsSchema.safeParse(JSON.parse(rawDesign)).data?.artDirection ?? null;
+          }
+        }
+      }
       const expectedOutputBaseHash = await captureDestinationBaseHash(ctx, outputPath);
       const posePreset = !referenceImage && rawArgs.mode !== "image-to-3d" && intake.profile === "animated-humanoid" &&
         (rawArgs.posePreset === "a-pose" || rawArgs.posePreset === "t-pose") ? rawArgs.posePreset : undefined;
@@ -2275,6 +2302,8 @@ async function executeHostOperation(
             ...(typeof rawArgs.modelId === "string" && rawArgs.modelId.trim() ? { modelId: rawArgs.modelId.trim() } : {}),
             mode: rawArgs.mode === "image-to-3d" || referenceImage ? "image-to-3d" : "text-to-3d",
             ...(referenceImage ? { referenceImage } : {}),
+            ...(skipReferenceImage ? { skipReferenceImage: true } : {}),
+            ...(artDirection !== undefined ? { artDirection } : {}),
             targetPolycount: requestedPolycount,
             assetTier: resolvedAssetTier,
             assetProfile: intake.profile,

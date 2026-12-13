@@ -9,6 +9,7 @@ import {
   DEFAULT_MAX_AUDIO_RETRY_AFTER_MS,
   DEFAULT_MINIMAX_VOICE_ID,
   DEFAULT_VOXA_MODEL,
+  VOXA_3D_PHASE_MESSAGES,
   ElevenLabsPreExecutionError,
   FalAudioJobFailedError,
   MAX_EXTERNAL_AUDIO_BYTES,
@@ -51,6 +52,7 @@ import {
   resumeModel3dWithJournal,
   sanitizeAudioReceipt,
   sanitizeRemoteJobId,
+  shouldUseVoxa3dReferenceImageFirst,
   type AudioCapability,
   type AudioFallbackKind,
   type AudioIntentReasonCode,
@@ -63,6 +65,7 @@ import {
   type HostToolSurface,
   type MediaJobSettledClassification,
   type Model3dProviderConfig,
+  type Voxa3dReferenceImageOptions,
   type Voxa3dTaskPhase,
 } from "@pressmake/agent";
 import {
@@ -473,6 +476,51 @@ export class DesktopMediaExecutor {
       phase: friendly.phase,
       stageMessage: friendly.hint,
     });
+  }
+
+  private async persistReferenceImageArtifact(params: {
+    jobId: string;
+    bytes: Uint8Array;
+    mediaType: "image/png" | "image/jpeg" | "image/webp";
+    contentHash: string;
+  }): Promise<string | undefined> {
+    if (params.bytes.byteLength === 0 || params.bytes.byteLength > MAX_MEDIA_FILE_BYTES) {
+      return undefined;
+    }
+    const ext =
+      params.mediaType === "image/jpeg" ? ".jpg" : params.mediaType === "image/webp" ? ".webp" : ".png";
+    try {
+      const root = this.host.artifactCacheRoot();
+      await assertNoSymlinkPath(root, { leaf: "directory", allowMissing: true });
+      const createdRoot = await mkdir(root, { recursive: true, mode: 0o700 });
+      if (createdRoot) await syncDir(path.dirname(root));
+      await assertNoSymlinkPath(root, { leaf: "directory" });
+      const filename = `${params.jobId}-ref-${params.contentHash.slice(0, 16)}${ext}`;
+      await createRestrictedWorkspaceOps(root).writeBytes(filename, params.bytes, {
+        maxFileBytes: MAX_MEDIA_FILE_BYTES,
+      });
+      await syncDir(root);
+      return path.join(root, filename);
+    } catch {
+      return undefined;
+    }
+  }
+
+  private async tryResolveTargetImageProvider(
+    settings: AiSettings,
+    caps: MediaCapabilitiesStatus,
+  ): Promise<{ provider: ProviderCatalogEntry; modelId: string; apiKey: string } | null> {
+    try {
+      const { provider, modelId } = this.resolveTargetImageProvider(settings, caps);
+      if (!provider.imageProtocol) return null;
+      const apiKey = (await this.host.getAiSecret(provider.id))?.trim() || "";
+      const keylessAllowed =
+        !provider.requiresSecret || Boolean(provider.baseUrl && isLoopbackBaseUrl(provider.baseUrl));
+      if (!apiKey && !keylessAllowed) return null;
+      return { provider, modelId, apiKey };
+    } catch {
+      return null;
+    }
   }
 
   private async persistMediaArtifact({
@@ -2842,6 +2890,7 @@ export class DesktopMediaExecutor {
               role: "concept-mockup" as const,
             },
           } : {}),
+          ...(params.skipReferenceImage !== undefined ? { skipReferenceImage: params.skipReferenceImage } : {}),
           targetPolycount: resolvedTargetPolycount,
           assetTier: resolvedAssetTier,
           ...(params.assetProfile !== undefined
@@ -2867,12 +2916,85 @@ export class DesktopMediaExecutor {
         signal.throwIfAborted();
         const artifactOpts = this.mediaArtifactOptions();
         const diagnosticConfig = { ...config, diagnosticSecrets: secrets };
+        let voxaReferenceImage: Voxa3dReferenceImageOptions | undefined;
+        if (config.protocol === "voxa-3d-mcp") {
+          const wantAutoRef = shouldUseVoxa3dReferenceImageFirst({
+            protocol: config.protocol,
+            mode: request.mode,
+            hasReferenceImage: Boolean(request.referenceImage),
+            skipReferenceImage: request.skipReferenceImage,
+            hasImageProvider: true,
+          }).useReferenceFirst;
+          if (wantAutoRef) {
+            const imageTarget = await this.tryResolveTargetImageProvider(settings, caps);
+            if (imageTarget) {
+              const refSecrets = imageTarget.apiKey ? [...secrets, imageTarget.apiKey] : secrets;
+              const safeRefText = (text: string) =>
+                redactMediaProviderText(redactSecrets(text, refSecrets), refSecrets);
+              voxaReferenceImage = {
+                available: true,
+                ...(params.artDirection !== undefined ? { artDirection: params.artDirection } : {}),
+                generate: async ({ prompt: refPrompt, aspectRatio, jobId, signal: refSignal }) => {
+                  const execRefSignal = refSignal ?? signal;
+                  execRefSignal.throwIfAborted();
+                  try {
+                    const res = await generateImageViaProtocol({
+                      protocol: imageTarget.provider.imageProtocol!,
+                      providerId: imageTarget.provider.id,
+                      ...(imageTarget.provider.baseUrl ? { baseUrl: imageTarget.provider.baseUrl } : {}),
+                      ...(imageTarget.apiKey ? { apiKey: imageTarget.apiKey } : {}),
+                      prompt: refPrompt,
+                      ...(imageTarget.modelId ? { model: imageTarget.modelId } : {}),
+                      aspectRatio,
+                      transparentBackground: false,
+                      ...(settings.codex.binaryPath ? { codexBinaryPath: settings.codex.binaryPath } : {}),
+                      codexImageImpl: generateImageWithCodex,
+                      signal: execRefSignal,
+                      ...(this.host.fetchImpl ? { fetchImpl: this.host.fetchImpl } : {}),
+                    });
+                    execRefSignal.throwIfAborted();
+                    const rawBytes = Buffer.from(res.bytesBase64, "base64");
+                    const contentHash = sha256Hex(rawBytes);
+                    const localPath = await this.persistReferenceImageArtifact({
+                      jobId,
+                      bytes: rawBytes,
+                      mediaType: res.mediaType,
+                      contentHash,
+                    });
+                    return {
+                      bytesBase64: res.bytesBase64,
+                      mediaType: res.mediaType,
+                      provider: res.provider,
+                      model: res.model,
+                      ...(localPath ? { localPath } : {}),
+                      ...(res.costUsd !== undefined ? { costUsd: res.costUsd } : {}),
+                    };
+                  } catch (err) {
+                    if (execRefSignal.aborted || (err instanceof Error && err.name === "AbortError")) {
+                      const abortErr = new Error("3D reference image generation cancelled");
+                      abortErr.name = "AbortError";
+                      throw abortErr;
+                    }
+                    const sanitized = new Error(safeRefText(err instanceof Error ? err.message : String(err)));
+                    if (err instanceof Error && err.name) sanitized.name = err.name;
+                    throw sanitized;
+                  }
+                },
+              };
+            } else {
+              voxaReferenceImage = { available: false };
+            }
+          } else {
+            voxaReferenceImage = { available: false };
+          }
+        }
         let claimed = claimModel3dSubmission({
           projectId: params.projectId,
           config: diagnosticConfig,
           request,
           journal: artifactOpts.journal,
           initialStatus: "queued",
+          ...(voxaReferenceImage ? { voxaReferenceImage } : {}),
           ...(params.collectionOptions ? { collectionOptions: params.collectionOptions } : {}),
         });
         if (claimed.claim.action === "in_progress") {
@@ -2893,6 +3015,7 @@ export class DesktopMediaExecutor {
             config: diagnosticConfig,
             request,
             projectId: params.projectId,
+            ...(voxaReferenceImage ? { voxaReferenceImage } : {}),
             signal: jobSignal,
             ...(onProgress ? { onProgress } : {}),
           }, claimed);
@@ -2900,6 +3023,12 @@ export class DesktopMediaExecutor {
         const job = claimed.claim.job;
         if (claimed.claim.action !== "submit" && claimed.claim.action !== "poll_remote") {
           return (await execute(signal)).outcome;
+        }
+        if (claimed.claim.action === "submit" && voxaReferenceImage?.available) {
+          this.model3dStageByJobId.set(job.jobId, {
+            phase: "generating_reference",
+            stageMessage: `${VOXA_3D_PHASE_MESSAGES.generating_reference}…`,
+          });
         }
         return this.host.backgroundMediaJobs.runOrAttach<Model3dGenerationOutcome>({
           key: job.jobId,
@@ -2915,8 +3044,10 @@ export class DesktopMediaExecutor {
           ...(opts?.waitBudgetMs !== undefined ? { waitBudgetMs: opts.waitBudgetMs } : {}),
           waitSignal: signal,
           start: async ({ signal: jobSignal, update }) => {
+            const execSignal =
+              opts?.waitBudgetMs === undefined ? AbortSignal.any([jobSignal, signal]) : jobSignal;
             try {
-              return (await execute(jobSignal, ({ job: progressJob, poll }) => {
+              return (await execute(execSignal, ({ job: progressJob, poll }) => {
                 this.recordModel3dStageFromPoll(progressJob, poll);
                 update({
                   ...(progressJob.providerJobId ? { providerJobId: progressJob.providerJobId } : {}),

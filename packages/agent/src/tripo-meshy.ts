@@ -7,17 +7,22 @@ import {
   MAX_MODEL3D_FILE_BYTES,
   MODEL3D_DRACO_DEFAULT,
   MODEL3D_TARGET_TEXTURE_SIZE,
+  Model3dGenerationModeSchema,
   Model3dGenerationRequestSchema,
   Model3dJobPollResultSchema,
+  Model3dReferenceImageSourceSchema,
   VOXA_HUMANOID_POSE_PROMPT_VERSION,
+  composeModel3dPromptForProfile,
   type MediaJobCheckpoint,
   type MediaJobCollectionOptions,
   type MediaJobKind,
   type MediaJobRecord,
   type Model3dAdapterProtocol,
+  type Model3dGenerationMode,
   type Model3dGenerationOutcome,
   type Model3dGenerationRequest,
   type Model3dJobPollResult,
+  type Model3dReferenceImageSource,
   type Model3dResumeSettings,
 } from "@pressmake/protocol";
 import { computeCanonicalFingerprint, sha256Hex } from "@pressmake/protocol/node";
@@ -54,12 +59,19 @@ import {
   DEFAULT_VOXA_MAX_WAIT_MS,
   DEFAULT_VOXA_MCP_URL,
   DEFAULT_VOXA_MODEL,
+  VOXA_3D_PHASE_MESSAGES,
   formatVoxa3dConcurrencyQueueHint,
   pollVoxaMcpModel3dJob,
   prepareVoxaHumanoidTextRequest,
   resolveVoxaMode,
   submitVoxaMcpModel3dJob,
 } from "./voxa-mcp.js";
+import {
+  VOXA_3D_REFERENCE_TO_3D_MESSAGE,
+  buildVoxa3dReferenceImagePrompt,
+  shouldUseVoxa3dReferenceImageFirst,
+  type Voxa3dReferenceImageOptions,
+} from "./voxa-reference-image.js";
 import { rigVoxaModel3dTask } from "./voxa-rig-animate.js";
 import { VoxaPartStore } from "./voxa-part-store.js";
 
@@ -133,7 +145,7 @@ export interface MediaJobJournalLike {
   resumeJob(jobId: string): MediaJobClaimResultLike;
   recordRemoteSubmitted(
     jobId: string,
-    params: { providerJobId: string; expectedVersion?: number },
+    params: { providerJobId: string; checkpoint?: MediaJobCheckpoint; expectedVersion?: number },
   ): MediaJobRecord;
   recordCompleted(
     jobId: string,
@@ -204,6 +216,8 @@ export interface GenerateModel3dWithJournalParams {
   ownerPid?: number;
   initialStatus?: "claimed" | "queued";
   collectionOptions?: MediaJobCollectionOptions;
+  /** Optional platform reference-image-first orchestration for Voxa3D text requests. */
+  voxaReferenceImage?: Voxa3dReferenceImageOptions | undefined;
   signal?: AbortSignal;
   onProgress?: (update: { job: MediaJobRecord; poll: Omit<Model3dJobPollResult, "downloadUrl"> }) => void;
 }
@@ -2820,9 +2834,47 @@ function currentJobResult(job: MediaJobRecord, config?: Model3dProviderConfig): 
   }
 }
 
+function extractReferenceProvenanceFromCheckpoint(
+  checkpoint: MediaJobCheckpoint | null | undefined,
+  config?: Model3dProviderConfig,
+): {
+  generationMode?: Model3dGenerationMode;
+  referenceImageSource?: Model3dReferenceImageSource;
+  referenceImagePath?: string;
+  referenceImageProvider?: string;
+  referenceImageModel?: string;
+  referenceImageWarning?: string;
+} {
+  if (!checkpoint) return {};
+  const out: {
+    generationMode?: Model3dGenerationMode;
+    referenceImageSource?: Model3dReferenceImageSource;
+    referenceImagePath?: string;
+    referenceImageProvider?: string;
+    referenceImageModel?: string;
+    referenceImageWarning?: string;
+  } = {};
+  if (checkpoint.generationMode) out.generationMode = checkpoint.generationMode;
+  if (checkpoint.referenceImageSource) out.referenceImageSource = checkpoint.referenceImageSource;
+  if (checkpoint.referenceImagePath?.trim()) {
+    out.referenceImagePath = safeErrorMessage(checkpoint.referenceImagePath.trim(), config?.apiKey, config?.diagnosticSecrets);
+  }
+  if (checkpoint.referenceImageProvider?.trim()) {
+    out.referenceImageProvider = safeErrorMessage(checkpoint.referenceImageProvider.trim(), config?.apiKey, config?.diagnosticSecrets);
+  }
+  if (checkpoint.referenceImageModel?.trim()) {
+    out.referenceImageModel = safeErrorMessage(checkpoint.referenceImageModel.trim(), config?.apiKey, config?.diagnosticSecrets);
+  }
+  if (checkpoint.referenceImageWarning?.trim()) {
+    out.referenceImageWarning = safeErrorMessage(checkpoint.referenceImageWarning.trim(), config?.apiKey, config?.diagnosticSecrets);
+  }
+  return out;
+}
+
 function extractPersistedRigMeta(
   resultJson: string | null,
   config?: Model3dProviderConfig,
+  checkpoint?: MediaJobCheckpoint | null,
 ): {
   rigged?: boolean;
   rigFallbackReason?: string;
@@ -2838,11 +2890,18 @@ function extractPersistedRigMeta(
   rigSettledResultHash?: string;
   exportFallbackReason?: string;
   warning?: string;
+  generationMode?: Model3dGenerationMode;
+  referenceImageSource?: Model3dReferenceImageSource;
+  referenceImagePath?: string;
+  referenceImageProvider?: string;
+  referenceImageModel?: string;
+  referenceImageWarning?: string;
 } {
-  if (!resultJson) return {};
+  const checkpointRefMeta = extractReferenceProvenanceFromCheckpoint(checkpoint, config);
+  if (!resultJson) return checkpointRefMeta;
   try {
     const parsed = asRecord(JSON.parse(resultJson));
-    if (!parsed) return {};
+    if (!parsed) return checkpointRefMeta;
     const out: {
       rigged?: boolean;
       rigFallbackReason?: string;
@@ -2858,7 +2917,13 @@ function extractPersistedRigMeta(
       rigSettledResultHash?: string;
       exportFallbackReason?: string;
       warning?: string;
-    } = {};
+      generationMode?: Model3dGenerationMode;
+      referenceImageSource?: Model3dReferenceImageSource;
+      referenceImagePath?: string;
+      referenceImageProvider?: string;
+      referenceImageModel?: string;
+      referenceImageWarning?: string;
+    } = { ...checkpointRefMeta };
     if (typeof parsed.rigged === "boolean") out.rigged = parsed.rigged;
     if (typeof parsed.rigFallbackReason === "string" && parsed.rigFallbackReason.trim()) {
       out.rigFallbackReason = safeErrorMessage(parsed.rigFallbackReason, config?.apiKey, config?.diagnosticSecrets);
@@ -2890,9 +2955,25 @@ function extractPersistedRigMeta(
     if (typeof parsed.warning === "string" && parsed.warning.trim()) {
       out.warning = safeErrorMessage(parsed.warning, config?.apiKey, config?.diagnosticSecrets);
     }
+    const parsedGenMode = Model3dGenerationModeSchema.safeParse(parsed.generationMode);
+    if (parsedGenMode.success) out.generationMode = parsedGenMode.data;
+    const parsedRefSource = Model3dReferenceImageSourceSchema.safeParse(parsed.referenceImageSource);
+    if (parsedRefSource.success) out.referenceImageSource = parsedRefSource.data;
+    if (typeof parsed.referenceImagePath === "string" && parsed.referenceImagePath.trim()) {
+      out.referenceImagePath = safeErrorMessage(parsed.referenceImagePath.trim(), config?.apiKey, config?.diagnosticSecrets);
+    }
+    if (typeof parsed.referenceImageProvider === "string" && parsed.referenceImageProvider.trim()) {
+      out.referenceImageProvider = safeErrorMessage(parsed.referenceImageProvider.trim(), config?.apiKey, config?.diagnosticSecrets);
+    }
+    if (typeof parsed.referenceImageModel === "string" && parsed.referenceImageModel.trim()) {
+      out.referenceImageModel = safeErrorMessage(parsed.referenceImageModel.trim(), config?.apiKey, config?.diagnosticSecrets);
+    }
+    if (typeof parsed.referenceImageWarning === "string" && parsed.referenceImageWarning.trim()) {
+      out.referenceImageWarning = safeErrorMessage(parsed.referenceImageWarning.trim(), config?.apiKey, config?.diagnosticSecrets);
+    }
     return out;
   } catch {
-    return {};
+    return checkpointRefMeta;
   }
 }
 
@@ -2908,7 +2989,7 @@ async function completedModel3d(
   } else if (!job.localPath && config && job.providerJobId && opts.persistArtifact) {
     // Before the artifact cache existed, completed rows stored only the hash and task ID.
     const checkpoint = job.checkpoint;
-    const rigMeta = extractPersistedRigMeta(job.resultJson, config);
+    const rigMeta = extractPersistedRigMeta(job.resultJson, config, job.checkpoint);
     const resumeState = rigResumeState(checkpoint, config);
     const parts = config.protocol === "voxa-3d-mcp" && checkpoint?.rigInputGlbHash && checkpoint.rigActionSetFingerprint &&
       checkpoint.rigActionSetFingerprint === computeAnimationActionSetFingerprint(animationRigOptions(job.model3dResume))
@@ -2975,7 +3056,7 @@ async function completedModel3d(
   if (!hasValidGlbHeader(bytes) || bytes.byteLength > maxBytes || sha256Hex(bytes) !== job.contentHash) {
     throw new Error("The cached GLB failed size, format or SHA-256 verification");
   }
-  const rigMeta = extractPersistedRigMeta(job.resultJson, config);
+  const rigMeta = extractPersistedRigMeta(job.resultJson, config, job.checkpoint);
   return {
     outcome: {
       ...jobIdentity(job, config),
@@ -3489,7 +3570,8 @@ async function continueModel3dJob(
         const persisted = await opts.persistArtifact({ ...finalArtifact, job, providerJobId });
         localPath = typeof persisted === "string" ? persisted : persisted.localPath;
       }
-      const combinedWarning = [poll.warning, rigWarning, optimized.warning]
+      const referenceMeta = extractReferenceProvenanceFromCheckpoint(job.checkpoint, config);
+      const combinedWarning = [poll.warning, rigWarning, optimized.warning, referenceMeta.referenceImageWarning]
         .filter((item): item is string => typeof item === "string" && item.trim().length > 0)
         .join(" ");
       const exportWarningMeta: { exportFallbackReason?: string; warning?: string } = {
@@ -3505,7 +3587,7 @@ async function continueModel3dJob(
         contentHash: finalArtifact.contentHash,
         mediaType: finalArtifact.mediaType,
         ...(poll.costUsd !== undefined ? { costUsd: poll.costUsd } : {}),
-        resultJson: JSON.stringify({ bytes: finalArtifact.bytes.byteLength, ...rigMeta, ...exportWarningMeta }),
+        resultJson: JSON.stringify({ bytes: finalArtifact.bytes.byteLength, ...rigMeta, ...referenceMeta, ...exportWarningMeta }),
         expectedVersion: job.version,
       });
       // Keep parts across interrupted final writes. Only a committed, persisted
@@ -3519,6 +3601,7 @@ async function continueModel3dJob(
           mediaType: finalArtifact.mediaType,
           costUsd: job.costUsd,
           ...rigMeta,
+          ...referenceMeta,
           ...exportWarningMeta,
         },
         job, reused: false, contentHash: finalArtifact.contentHash, ...(localPath ? { localPath } : {}),
@@ -3565,6 +3648,7 @@ export interface ClaimedModel3dSubmission {
   claim: MediaJobClaimResultLike;
   request: Model3dGenerationRequest;
   model3dResume: Model3dResumeSettings;
+  rawPrompt?: string;
 }
 
 /**
@@ -3574,7 +3658,7 @@ export interface ClaimedModel3dSubmission {
 export function claimModel3dSubmission(
   params: Pick<
     GenerateModel3dWithJournalParams,
-    "projectId" | "config" | "request" | "journal" | "meshyRefine" | "ownerPid" | "initialStatus" | "collectionOptions"
+    "projectId" | "config" | "request" | "journal" | "meshyRefine" | "ownerPid" | "initialStatus" | "collectionOptions" | "voxaReferenceImage"
   >,
 ): ClaimedModel3dSubmission {
   const rawParsed = Model3dGenerationRequestSchema.parse(params.request);
@@ -3583,10 +3667,18 @@ export function claimModel3dSubmission(
   const existingPoseVersion = existing?.model3dResume?.poseEncodingVersion;
   const effectiveAssetProfile =
     rawParsed.assetProfile ?? params.collectionOptions?.assetProfile ?? existing?.model3dResume?.assetProfile;
+  const willAttemptAutoReference = shouldUseVoxa3dReferenceImageFirst({
+    protocol: config.protocol,
+    mode: rawParsed.mode,
+    hasReferenceImage: Boolean(rawParsed.referenceImage),
+    skipReferenceImage: rawParsed.skipReferenceImage,
+    hasImageProvider: Boolean(params.voxaReferenceImage?.available && params.voxaReferenceImage.generate),
+  }).useReferenceFirst;
   const shouldApplyHumanoidPose =
     config.protocol === "voxa-3d-mcp" &&
     rawParsed.mode === "text-to-3d" &&
     effectiveAssetProfile === "animated-humanoid" &&
+    !willAttemptAutoReference &&
     !(existing && !existingPoseVersion);
   const posePreset =
     rawParsed.posePreset ??
@@ -3694,7 +3786,41 @@ export function claimModel3dSubmission(
     ...(params.collectionOptions ? { collectionOptions: params.collectionOptions } : {}),
     ...(params.ownerPid !== undefined ? { ownerPid: params.ownerPid } : {}),
   });
-  return { claim, request: req, model3dResume: claim.job.model3dResume ?? model3dResume };
+  return {
+    claim,
+    request: req,
+    model3dResume: claim.job.model3dResume ?? model3dResume,
+    rawPrompt: rawParsed.prompt,
+  };
+}
+
+function isAbortLikeError(err: unknown, signal?: AbortSignal): boolean {
+  if (signal?.aborted) return true;
+  if (err instanceof Error && err.name === "AbortError") return true;
+  if (typeof err === "object" && err !== null && "name" in err && (err as { name?: unknown }).name === "AbortError") {
+    return true;
+  }
+  return false;
+}
+
+function makeConfirmedCancelledModel3dError(reason?: unknown): Model3dProviderError {
+  const cause = reason instanceof Error ? reason : new DOMException("3D generation cancelled", "AbortError");
+  if (cause.name !== "AbortError") {
+    const abortErr = new Error(cause.message || "3D generation cancelled");
+    abortErr.name = "AbortError";
+    return new Model3dProviderError("3D generation cancelled before Voxa3D submission", {
+      category: "network",
+      confirmedNotExecuted: true,
+      retryable: false,
+      cause: abortErr,
+    });
+  }
+  return new Model3dProviderError("3D generation cancelled before Voxa3D submission", {
+    category: "network",
+    confirmedNotExecuted: true,
+    retryable: false,
+    cause,
+  });
 }
 
 /**
@@ -3725,11 +3851,138 @@ export async function executeClaimedModel3dSubmission(
     }
     try {
       // Provider idempotency is account-wide, whereas operation IDs are project-scoped.
-      const submission = config.protocol === "voxa-3d-mcp" ? {
+      let submission: Model3dGenerationRequest = config.protocol === "voxa-3d-mcp" ? {
         ...req,
         idempotencyKey: job.jobId,
         ...(model3dResume.targetPolycount !== undefined ? { targetPolycount: model3dResume.targetPolycount } : {}),
       } : req;
+      let refProvenanceCheckpoint: MediaJobCheckpoint | undefined;
+
+      if (config.protocol === "voxa-3d-mcp" && params.voxaReferenceImage !== undefined) {
+        const refDecision = shouldUseVoxa3dReferenceImageFirst({
+          protocol: config.protocol,
+          mode: req.mode,
+          hasReferenceImage: Boolean(req.referenceImage),
+          skipReferenceImage: req.skipReferenceImage,
+          hasImageProvider: Boolean(params.voxaReferenceImage?.available && params.voxaReferenceImage.generate),
+        });
+        if (refDecision.reason === "user_reference") {
+          refProvenanceCheckpoint = {
+            generationMode: "image_to_3d_user_reference",
+            referenceImageSource: "user",
+          };
+        } else if (refDecision.reason === "skip_requested") {
+          refProvenanceCheckpoint = {
+            generationMode: "text_to_3d_direct",
+          };
+        } else if (refDecision.reason === "no_image_provider") {
+          refProvenanceCheckpoint = {
+            generationMode: "text_to_3d_no_image_provider",
+          };
+        } else if (refDecision.useReferenceFirst && params.voxaReferenceImage?.generate) {
+          if (signal?.aborted) {
+            throw makeConfirmedCancelledModel3dError(signal.reason);
+          }
+          params.onProgress?.({
+            job,
+            poll: {
+              status: "running",
+              providerJobId: job.providerJobId ?? job.jobId,
+              warning: VOXA_3D_PHASE_MESSAGES.generating_reference,
+            },
+          });
+          const effectiveProfile =
+            req.assetProfile ?? model3dResume.assetProfile ?? job.collectionOptions?.assetProfile;
+          const effectivePosePreset =
+            req.posePreset ?? model3dResume.posePreset ?? job.collectionOptions?.posePreset;
+          const refPromptResult = buildVoxa3dReferenceImagePrompt({
+            prompt: claimed.rawPrompt ?? req.prompt,
+            assetProfile: effectiveProfile,
+            posePreset: effectivePosePreset,
+            rig: req.rig,
+            outputPath: job.collectionOptions?.outputPath,
+            artDirection: params.voxaReferenceImage.artDirection,
+          });
+          try {
+            const generatedRef = await params.voxaReferenceImage.generate({
+              prompt: refPromptResult.prompt,
+              aspectRatio: "1:1",
+              jobId: job.jobId,
+              operationId: req.idempotencyKey,
+              category: refPromptResult.category,
+              ...(signal ? { signal } : {}),
+            });
+            if (signal?.aborted) {
+              throw makeConfirmedCancelledModel3dError(signal.reason);
+            }
+            submission = {
+              ...submission,
+              mode: "image-to-3d",
+              referenceImage: {
+                mediaType: generatedRef.mediaType,
+                bytesBase64: generatedRef.bytesBase64,
+                role: "concept-mockup",
+              },
+            };
+            const safeProvider = generatedRef.provider?.trim()
+              ? safeErrorMessage(generatedRef.provider.trim(), config.apiKey, config.diagnosticSecrets).slice(0, 128)
+              : undefined;
+            const safeModel = generatedRef.model?.trim()
+              ? safeErrorMessage(generatedRef.model.trim(), config.apiKey, config.diagnosticSecrets).slice(0, 160)
+              : undefined;
+            const safePath = generatedRef.localPath?.trim()
+              ? safeErrorMessage(generatedRef.localPath.trim(), config.apiKey, config.diagnosticSecrets).slice(0, 1024)
+              : undefined;
+            refProvenanceCheckpoint = {
+              generationMode: "image_to_3d_via_reference",
+              referenceImageSource: "generated",
+              ...(safePath ? { referenceImagePath: safePath } : {}),
+              ...(safeProvider ? { referenceImageProvider: safeProvider } : {}),
+              ...(safeModel ? { referenceImageModel: safeModel } : {}),
+            };
+            params.onProgress?.({
+              job,
+              poll: {
+                status: "running",
+                providerJobId: job.providerJobId ?? job.jobId,
+                warning: VOXA_3D_REFERENCE_TO_3D_MESSAGE,
+              },
+            });
+          } catch (refErr) {
+            if (isAbortLikeError(refErr, signal)) {
+              throw makeConfirmedCancelledModel3dError(signal?.reason ?? refErr);
+            }
+            const refDetail = safeErrorMessage(
+              refErr instanceof Error ? refErr.message : String(refErr),
+              config.apiKey,
+              config.diagnosticSecrets,
+            );
+            const fallbackWarning =
+              `Reference image generation failed; fell back to Voxa3D text-to-3d: ${refDetail}`.slice(0, 500);
+            refProvenanceCheckpoint = {
+              generationMode: "text_to_3d_reference_fallback",
+              referenceImageWarning: fallbackWarning,
+            };
+            if (effectiveProfile === "animated-humanoid") {
+              const composedFallback = composeModel3dPromptForProfile({
+                prompt: claimed.rawPrompt ?? req.prompt,
+                mode: "text-to-3d",
+                assetProfile: "animated-humanoid",
+                ...(effectivePosePreset ? { posePreset: effectivePosePreset } : {}),
+              });
+              submission = {
+                ...submission,
+                mode: "text-to-3d",
+                prompt: composedFallback.prompt,
+              };
+            }
+          }
+        }
+        if (signal?.aborted) {
+          throw makeConfirmedCancelledModel3dError(signal.reason);
+        }
+      }
+
       const wait = params.sleepImpl ?? defaultSleep;
       let submitted: Model3dSubmitResult;
       for (let retries = 0; ; retries++) {
@@ -3760,7 +4013,11 @@ export async function executeClaimedModel3dSubmission(
           }
         }
       }
-      job = journal.recordRemoteSubmitted(job.jobId, { providerJobId: submitted.providerJobId, expectedVersion: job.version });
+      job = journal.recordRemoteSubmitted(job.jobId, {
+        providerJobId: submitted.providerJobId,
+        ...(refProvenanceCheckpoint ? { checkpoint: refProvenanceCheckpoint } : {}),
+        expectedVersion: job.version,
+      });
     } catch (err) {
       const failure = { errorMessage: safeErrorMessage(err, config.apiKey, config.diagnosticSecrets), expectedVersion: job.version };
       job = err instanceof Model3dProviderError && err.confirmedNotExecuted
