@@ -179,7 +179,13 @@ async function verifyStagedDeclarationFiles(nodeModulesDir: string): Promise<str
     schemaVersion?: number;
     files?: Record<string, string>;
   };
-  if (manifest.schemaVersion !== 1 || !manifest.files?.["typescript/lib/typescript.js"] || !manifest.files["@types/three/index.d.ts"]) {
+  if (
+    manifest.schemaVersion !== 1 ||
+    !manifest.files?.["typescript/lib/typescript.js"] ||
+    !manifest.files["@types/three/index.d.ts"] ||
+    !manifest.files["@types/three/build/three.webgpu.d.ts"] ||
+    !manifest.files["@types/three/build/three.tsl.d.ts"]
+  ) {
     throw new Error(`Missing or invalid staged Three.js typecheck manifest: ${manifestPath}`);
   }
   const entries = await readdir(nodeModulesDir, { withFileTypes: true, recursive: true });

@@ -18,6 +18,8 @@ import {
 } from "./creative-job.js";
 import { findStudioTemplate } from "./catalog.js";
 import type { PlaytestProfile, ViewportPreset } from "./engine.js";
+import { GpuCapabilityProbeSchema } from "./renderer-backend.js";
+import { VisualCriticVerdictSchema, evaluateVisualCriticGate } from "./visual-critic.js";
 
 export const VisualGateModeSchema = z.enum(["legacy-proxy", "visual-review-v2"]);
 export type VisualGateMode = z.infer<typeof VisualGateModeSchema>;
@@ -892,6 +894,10 @@ export const PlaytestEvidenceSchema = z
     visualDeliveryStatus: VisualReviewStatusSchema.optional(),
     /** Digest-bound real-play visual review evidence manifest (frames/clips/backend/viewport). */
     visualReviewEvidence: VisualReviewEvidenceManifestSchema.optional(),
+    /** Formal multimodal visual critic verdict (Wave 2). */
+    visualCriticVerdict: VisualCriticVerdictSchema.optional(),
+    /** Runtime GPU/WebGPU capability probe recorded during playtest (Wave 2). */
+    gpuCapabilityProbe: GpuCapabilityProbeSchema.optional(),
     createdAt: z.string().datetime(),
   })
   .superRefine((ev, ctx) => {
@@ -904,6 +910,9 @@ export const PlaytestEvidenceSchema = z
     }
     if (ev.visualReviewEvidence && ev.visualReviewEvidence.artifactDigestHex !== ev.artifactDigestHex) {
       ctx.addIssue({ code: z.ZodIssueCode.custom, message: "Visual review evidence artifactDigestHex does not match evidence" });
+    }
+    if (ev.visualCriticVerdict && ev.visualCriticVerdict.artifactDigestHex !== ev.artifactDigestHex) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: "Visual critic verdict artifactDigestHex does not match evidence" });
     }
     if (
       ev.visualAssessment?.visualReviewEvidence &&
@@ -1057,13 +1066,33 @@ export function resolvePlayabilityStatus(
 export function resolveVisualDeliveryStatus(
   evidence: Pick<
     PlaytestEvidence,
-    "visualGateMode" | "visualDeliveryStatus" | "visualReviewEvidence" | "visualAssessment"
-  >,
+    "visualGateMode" | "visualDeliveryStatus" | "visualReviewEvidence" | "visualAssessment" | "visualCriticVerdict"
+  > & { artifactDigestHex?: string | undefined },
   profile?: Pick<PlaytestProfile, "visualGateMode">,
 ): VisualReviewStatus {
   const explicit = evidence.visualDeliveryStatus ?? evidence.visualAssessment?.visualDeliveryStatus;
-  if (explicit) return explicit;
   const mode = resolveVisualGateMode(evidence, profile);
+  if (mode === "visual-review-v2" && evidence.visualCriticVerdict) {
+    const verdict = evidence.visualCriticVerdict;
+    const digestMatches =
+      typeof evidence.artifactDigestHex === "string" &&
+      evidence.artifactDigestHex.length > 0 &&
+      verdict.artifactDigestHex === evidence.artifactDigestHex;
+    if (digestMatches) {
+      if (verdict.decision === "visual_passed" && evaluateVisualCriticGate(verdict).passed) {
+        return "visual_passed";
+      }
+      if (verdict.decision === "pending_visual_review") {
+        return "pending_visual_review";
+      }
+      return "visual_needs_refinement";
+    }
+    if (explicit && explicit !== "visual_passed") return explicit;
+    return evidence.visualReviewEvidence || evidence.visualAssessment?.visualReviewEvidence
+      ? "pending_visual_review"
+      : "not_captured";
+  }
+  if (explicit) return explicit;
   if (mode === "legacy-proxy") {
     return evidence.visualAssessment ? "legacy_proxy_only" : "not_captured";
   }
@@ -1092,6 +1121,7 @@ export function isVisuallyDeliverable(
     | "visualDeliveryStatus"
     | "visualReviewEvidence"
     | "visualAssessment"
+    | "visualCriticVerdict"
   >,
   profile?: Pick<PlaytestProfile, "visualGateMode" | "lookPreset">,
 ): boolean {

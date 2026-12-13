@@ -194,5 +194,24 @@ describe("creative-job protocol contracts", () => {
         maxRefinementRounds: 3,
       }).success,
     ).toBe(false);
+
+    // Wave 2 optional fields parse cleanly while remaining backward-compatible when omitted
+    const withWave2 = CreationJobReceiptSchema.parse({
+      ...playableDraft,
+      refinementRoundsCompleted: 1,
+      latestCriticVerdictHash: DIGEST,
+      targetedRefinementPlan: {
+        roundIndex: 1,
+        maxRounds: 3,
+        selectedDefectIds: ["def-wet-puddle-01"],
+        fixPromptDirectives: ["Add planar reflection pass on rain road"],
+        baselineArtifactDigestHex: DIGEST,
+        baselineOverallScore: 71,
+      },
+      environmentOrderReceipts: ["ord-street-01", "ord-road-02"],
+    });
+    expect(withWave2.refinementRoundsCompleted).toBe(1);
+    expect(withWave2.targetedRefinementPlan?.selectedDefectIds).toEqual(["def-wet-puddle-01"]);
+    expect(withWave2.environmentOrderReceipts).toEqual(["ord-street-01", "ord-road-02"]);
   });
 });

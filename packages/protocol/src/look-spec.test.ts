@@ -1002,6 +1002,36 @@ describe("Wave 1A decoupled LookSpec & lightweight StagedCreativeContext", () =>
     expect(bound.reflectionMode).toBe("planar");
     expect(bound.atmosphereIntent).toBe("cyberpunk-rain");
     expect(bound.backendPreference).toBe("webgpu");
+
+    // Wave 2 optional reflectionStrategy and weatherAtmosphere are accepted on both schemas while keeping legacy data compatible
+    const weatherAtmosphere = {
+      preset: "rain-night" as const,
+      skyLuminance: 0.3,
+      cloudCoverage: 0.9,
+      fogDensity: 0.02,
+      wetness: 0.95,
+      puddleCoverage: 0.6,
+      rainIntensity: 0.8,
+      windowSignEmissive: 2.2,
+      sunElevationDeg: -10,
+      sunAzimuthDeg: 200,
+      transitionDurationSec: 3,
+    };
+    const withWave2Bound = BoundThreeLookSpecSchema.parse({
+      ...bound,
+      reflectionStrategy: "ssr-probe",
+      weatherAtmosphere,
+    });
+    expect(withWave2Bound.reflectionStrategy).toBe("ssr-probe");
+    expect(withWave2Bound.weatherAtmosphere?.preset).toBe("rain-night");
+
+    const withWave2Look = LookSpecSchema.parse({
+      ...decoupled,
+      reflectionStrategy: "planar",
+      weatherAtmosphere,
+    });
+    expect(withWave2Look.reflectionStrategy).toBe("planar");
+    expect(withWave2Look.weatherAtmosphere?.wetness).toBe(0.95);
   });
 
   it("supports lightweight StagedCreativeContext with zero-truncation originalPrompt, opt-in capabilities, and non-binding unapproved suggestions", () => {

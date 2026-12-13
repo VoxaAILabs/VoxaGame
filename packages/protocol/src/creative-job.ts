@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { SafeNonNegativeIntSchema } from "./artifact.js";
 import { assertSafeRelativePosixPath, isValidSha256Hex } from "./codec.js";
+import { TargetedRefinementPlanSchema } from "./visual-critic.js";
 
 const SafeRelativePosixPathSchema = z.string().refine((value) => {
   try {
@@ -174,6 +175,10 @@ export const CreationJobReceiptSchema = z
     maxRefinementRounds: z.number().int().min(0).max(20).default(3),
     unmetRequirements: z.array(z.string().trim().min(1)).default([]),
     openDefects: z.array(VisualReviewDefectSchema).default([]),
+    refinementRoundsCompleted: SafeNonNegativeIntSchema.optional(),
+    latestCriticVerdictHash: z.string().refine(isValidSha256Hex, "Invalid SHA-256 hex").optional(),
+    targetedRefinementPlan: TargetedRefinementPlanSchema.optional(),
+    environmentOrderReceipts: z.array(z.string().trim().min(1).max(200)).max(64).optional(),
     updatedAt: z.string().datetime(),
   })
   .strict()
