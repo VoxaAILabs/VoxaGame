@@ -708,9 +708,7 @@ export class ClaudeCodeCodingSession implements CodingSession {
       const effectiveEffort = resolveEffectiveTurnEffort(this.options.effort, {
         mode,
         ...(request.effortMode ? { effortMode: request.effortMode } : {}),
-        isInitialCreate:
-          request.command.kind === "create" ||
-          (request.baseRevision ?? request.command.expectedRevision) === 0,
+        stage: request.stageRouting?.stage,
         fallback: "",
       });
       if (effectiveEffort) {

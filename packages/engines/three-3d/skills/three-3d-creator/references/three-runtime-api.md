@@ -10,39 +10,80 @@ Each section gives the public import paths. Keep gameplay simulation determinist
 
 ## 1. Shell & Deterministic Game Loop (`@pressmake/three-runtime` / `/original-game`)
 
+### WebGPU, single sky and wet reflection
+
 ```ts
-import { mountOriginalThreeGame } from "@pressmake/three-runtime";
-const game = await mountOriginalThreeGame({
-  container, title, lookSpec, requestedBackend: "auto", simulationHz: 60,
-  onInit(ctx) { /* add hero, then ctx.setFocalObject(hero) */ },
-});
+import { mountOriginalThreeGame, createWetAsphaltSurfaceAsync,
+  type WetAsphaltSurfaceHandle } from "@pressmake/three-runtime";
+import lookSpec from "./look-spec.json";
+
+// mountOriginalThreeGame<TConfig extends Record<string, number | boolean> = Record<string, number | boolean>>
+//   (options: MountOriginalThreeGameOptions<TConfig>): Promise<MountedOriginalThreeGameHandle<TConfig>>
+// createWetAsphaltSurfaceAsync(options?: WetAsphaltSurfaceOptions): Promise<WetAsphaltSurfaceHandle>
+export async function mountRain(container: HTMLElement) {
+  let road: WetAsphaltSurfaceHandle | undefined;
+  const game = await mountOriginalThreeGame({
+    container, title: "Rain", lookSpec, requestedBackend: "webgpu", simulationHz: 120,
+    shellOptions: { environmentLighting: true, atmosphereIntent: "cyberpunk-rain", dynamicWeather: true },
+    onInit(ctx) { ctx.shell.world.environment?.transitionTo("rain-night", 0); },
+    onReset(ctx, seed) { /* reset the world */ },
+    onFixedStep(ctx, dt, elapsed) { /* step physics while ctx.phase === "playing" */ },
+    onFrame(ctx, dt, elapsed) { road?.update(dt, ctx.camera, ctx.scene, ctx.renderer); },
+  });
+  if (game.activeBackend === "webgpu" || game.activeBackend === "webgl2") {
+    road = await createWetAsphaltSurfaceAsync({ backend: game.activeBackend, width: 16, length: 48,
+      laneWidth: 4, geometryKind: "planar", strategy: "planar", wetness: 0.9 });
+    game.scene.add(road.group);
+    game.shell.world.environment?.bindWetSurface(road);
+    road.setViewportSize(container.clientWidth, container.clientHeight);
+  }
+  return { game, road };
+}
 ```
 
 Use an async boot function. Explicitly select `simulationHz: 120` for 120 Hz racing physics. Keep old synchronous `createOriginalThreeGame` templates intact. Read `game.activeBackend` after mounting. Never hardcode a backend or infer it from navigator.gpu.
 
 - Pass `title` and optional `container`, `lookSpec` (`src/look-spec.json` enables live `world-art-recipe`), `config`, `shellOptions` (`{ lightingPreset: "arena-crisp" | "hero-daylight" | "twilight-clash" }`), `touchActions`, `touchActionsMobileOnly` (defaults to `true`: shown only when real touch capability exists via `maxTouchPoints`/coarse pointer; never shown on mouse desktop), `outcomePresentation: "shell" | "custom"`, `customOutcome`, `audioTelemetry` (`() => combatJuice.getAudioTelemetry()`), `onCleanCoverToggle`, or `cleanCoverHudElements` (native `pressmake:capture-clean-cover` handshake).
-- Lifecycle: `onInit(ctx)` builds the scene, `onReset(ctx, seed)` resets deterministic state from `seed`/`ctx.rng()`, `onFixedStep(ctx, dt, elapsed)` runs 60 Hz sim/physics/timers, `onFrame(ctx, dt, elapsed)` updates camera/presentation. Unhandled `onFixedStep`/`onFrame` or render faults log `[PM_SHELL_FRAME_ERROR]` / `[PM_SHELL_RENDER_ERROR]` once, lock sim, and show a recoverable error overlay with clean restart.
+- Lifecycle: `onInit(ctx)` builds the scene, `onReset(ctx, seed)` resets deterministic state from `seed`/`ctx.rng()`, `onFixedStep(ctx, dt, elapsed)` runs fixed-rate sim/physics/timers, `onFrame(ctx, dt, elapsed)` updates camera/presentation. Unhandled `onFixedStep`/`onFrame` or render faults log `[PM_SHELL_FRAME_ERROR]` / `[PM_SHELL_RENDER_ERROR]` once, lock sim, and show a recoverable error overlay with clean restart.
 - Terminal outcome (single owner): call `ctx.setPhase("cleared" | "failed", { title, summary })` (detail MUST be an object; there is NO `ctx.setResult`). Default `outcomePresentation: "shell"` renders `.pm-orig-outcome` + `#btn-restart`; `outcomePresentation: "custom"` hides shell outcome while keeping shell HUD/audio/reset—register one visible root + real restart button via `customOutcome` or `ctx.registerCustomOutcome(...)`. Never render two outcome modals.
 - `getState(ctx)` returns metrics/events/objects; `onTuningChange(values, changedKeys)` receives live edits (`ctx.tuning`). `markStageSelectable(object, { objectId, kind, label })` is exported from the package root.
 
 ### Lighting, wet roads and route clearance
 
-Use the shell's single environment via `ctx.shell.world.environment`. Set `atmosphereIntent: "cyberpunk-rain"` and `dynamicWeather: true` together for a rainy start with weather changes. Use `environment.transitionTo("clear", 6)`, `environment.registerEmissiveTarget(signMaterial, baseIntensity)` and `environment.bindWetSurface(road)`. The shell advances weather. Only standalone scenes need `createEnvironmentLightingController(renderer, scene, options)`. Avoid a second sky, fog, PMREM generator or lighting rig. Use standard/physical materials on both backends.
-
-After mounting, create a near-field section with `await createWetAsphaltSurfaceAsync({ backend: game.activeBackend === "webgpu" ? "webgpu" : "webgl2", width: 16, length: 48, laneWidth: 4 })`. Add `road.group` to the scene and call `road.update(dt, ctx.camera, ctx.scene, ctx.renderer)` in `onFrame` after camera updates. Set viewport size on resize. Use separate flat sections for planar mirrors. Supply real geometry and `geometryKind: "curved"` for bends and grades using a local cube probe. Dispose owned surfaces on teardown. A requested SSR mode alone provides no SSR evidence.
-
-Use `createLayoutClearance` from the package root. Supply a closed road length in metres and an arc-length sampler returning `{ x, z, tx, tz }` (world XZ and forward tangent). Include shoulders and guardrails in `roadHalfWidth`. Reserve both feet of each spanning gateway, then shops and entrances, before adding small props. Width and length cover the entire projected silhouette including lamp arms and animation travel.
+The shell updates its one sky. Use `ctx.shell.world.environment` (nullable) with `transitionTo(target: WeatherPresetId | Partial<WeatherAtmosphereState>, durationSec?: number): void`, `bindWetSurface(surface: WetAsphaltSurfaceHandle | null): void` and `registerEmissiveTarget(material: EmissiveMaterialLike, baseIntensity?: number): () => void`. Standalone scenes only, from the root:
 
 ```ts
-const layout = createLayoutClearance({ length, sampleAtS, roadHalfWidth: 8.6 });
-for (const side of [-1, 1]) {
-  layout.reserve({ id: "gate", s: 930, offset: side * 10.7, width: 3.4, length: 9, keepOut: 1 });
-}
-const lamp = layout.placeWithClearance({ id: "lamp", s: 930, offset: 9.85, width: 1.4, length: 1.6 });
-if (lamp) positionLamp(lamp.x, lamp.z, lamp.s); // sample height and orientation at the adjusted s
+declare function createEnvironmentLightingController(renderer: THREE.WebGLRenderer | null | undefined,
+  scene: THREE.Scene, options?: EnvironmentLightingOptions): EnvironmentLightingHandle;
+// options.initialState?: WeatherPresetId | Partial<WeatherAtmosphereState>
+// WeatherPresetId = "clear" | "sunlit-shower" | "rain-night" | "overcast" | "custom"
 ```
 
-`reserve` throws on overlap. `placeWithClearance` tries nearby distances or a custom second argument of signed shifts, returning null when blocked. Check `overlapsRoadFootprints(a, b)` across the final placements. For animated assets use `loadActorWithContract` (inline Draco enabled) and `asset.sockets.wheel_fl` for either wheel-name case. An optional `onReviewCamera(angle, ctx)` may switch to a real `"rear-quarter"` gameplay camera and restore the normal view at `null`. Keep physics unchanged. The host captures its own frames.
+`requestedBackend` accepts `"auto" | "webgpu" | "webgl2"`. Check `game.getGpuCapabilityProbe()` and `road.getState().strategy.activeStrategy` before reporting results. Keep planar sections flat. For bends pass `geometry: THREE.BufferGeometry`, `geometryKind: "curved"` and `strategy: "probe-only"`. Update after camera motion, repeat `setViewportSize` on resize and unbind/dispose owned surfaces on teardown.
+
+### Spline clearance
+
+```ts
+import { createLayoutClearance, overlapsRoadFootprints, type SplineRoadTrack,
+  type RoadFootprint, type RoadPlacement } from "@pressmake/three-runtime";
+
+export function planStreet(track: SplineRoadTrack) {
+  const layout = createLayoutClearance({
+    length: track.totalLength, closed: track.closed, roadHalfWidth: track.roadHalfWidth + 1,
+    sampleAtS(s) {
+      const p = track.sampleAtS(s);
+      return { x: p.centerX, z: p.centerZ, tx: p.tangentX, tz: p.tangentZ };
+    },
+  });
+  // RoadFootprint requires id, s, offset, width, length. Optional yaw, margin, keepOut.
+  const shop: RoadFootprint = { id: "shop", s: 30, offset: 16, width: 6, length: 10, margin: 0.5 };
+  const placed: RoadPlacement | null = layout.placeWithClearance(shop, [0, 5, -5]);
+  if (placed && layout.roadStrips.some(strip => overlapsRoadFootprints(placed, strip))) throw Error("Blocked");
+  return layout;
+}
+```
+
+`layout.reserve(footprint: RoadFootprint): RoadPlacement` throws on overlap. `placeWithClearance` tries nearby distances or a custom second argument of signed shifts, returning null when blocked. Check `overlapsRoadFootprints(a, b)` across the final placements. For animated assets use `loadActorWithContract` (inline Draco enabled) and `asset.sockets.wheel_fl` for either wheel-name case. An optional `onReviewCamera(angle, ctx)` may switch to a real `"rear-quarter"` gameplay camera and restore the normal view at `null`. Keep physics unchanged. The host captures its own frames.
 
 ## 1b. Bounded Reactive Water & Analytical Caustics (`@pressmake/three-runtime/reactive-water`)
 

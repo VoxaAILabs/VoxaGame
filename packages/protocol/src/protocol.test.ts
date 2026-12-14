@@ -1135,11 +1135,16 @@ describe("@pressmake/protocol — strict command payloads, Pi snapshot, config &
     expect(resolveEffectiveTurnEffort("xhigh", { mode: "execute", isInitialCreate: false })).toBe("xhigh");
     expect(resolveEffectiveTurnEffort("high", { mode: "plan", isInitialCreate: false })).toBe("high");
 
-    // Auto mode: deep on initial v1 create, capped to medium on follow-up edits
-    expect(resolveEffectiveTurnEffort("xhigh", { mode: "execute", effortMode: "auto", isInitialCreate: true })).toBe("xhigh");
-    expect(resolveEffectiveTurnEffort("xhigh", { mode: "execute", effortMode: "auto", isInitialCreate: false })).toBe("medium");
-    expect(resolveEffectiveTurnEffort("high", { mode: "execute", effortMode: "auto", isInitialCreate: false })).toBe("medium");
-    expect(resolveEffectiveTurnEffort("low", { mode: "execute", effortMode: "auto", isInitialCreate: false })).toBe("low");
+    const bootstrap = { mode: "execute", effortMode: "auto", stage: "bootstrap-playable" } as const;
+    for (const tier of ["high", "xhigh", "max", "ultra"]) {
+      expect(resolveEffectiveTurnEffort(tier, bootstrap)).toBe("medium");
+      expect(resolveEffectiveTurnEffort(tier, { ...bootstrap, effortMode: "deep" })).toBe(tier);
+      for (const stage of ["asset-production", "targeted-refinement", undefined] as const) {
+        expect(resolveEffectiveTurnEffort(tier, { ...bootstrap, stage })).toBe(tier);
+      }
+    }
+    expect(resolveEffectiveTurnEffort("low", bootstrap)).toBe("low");
+    expect(resolveEffectiveTurnEffort("xhigh", { stage: bootstrap.stage })).toBe("xhigh");
 
     // Fast mode caps even initial create to medium (never upgrading low/minimal)
     expect(resolveEffectiveTurnEffort("xhigh", { mode: "execute", effortMode: "fast", isInitialCreate: true })).toBe("medium");

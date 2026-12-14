@@ -1555,8 +1555,7 @@ const HIGH_EFFORT_LEVELS = new Set(["high", "xhigh", "max", "ultra"]);
  * Resolves the effective reasoning effort for a coding/text turn:
  * - `mode === "text"`: always `"medium"` (balanced speed + quality for prompt expansion).
  * - `effortMode === "fast"`: caps heavy coding tiers (`high`/`xhigh`/`max`) down to `"medium"`.
- * - `effortMode === "auto"`: uses full configured effort for initial game creation (`create` / rev 0),
- *   and caps heavy tiers to `"medium"` for incremental edits (v1+) to avoid 50+ rounds of `xhigh`.
+ * - `auto` caps only the bootstrap slice. Asset work, refinement and ordinary edits keep the configured tier.
  * - `effortMode === "deep"` (or omitted for backwards compatibility): uses full configured effort.
  */
 export function resolveEffectiveTurnEffort(
@@ -1564,6 +1563,8 @@ export function resolveEffectiveTurnEffort(
   opts: {
     mode?: "execute" | "plan" | "text";
     effortMode?: TurnEffortMode;
+    stage?: CodingStageRoutingContext["stage"] | undefined;
+    /** @deprecated Revision zero alone cannot identify a bootstrap turn. */
     isInitialCreate?: boolean;
     fallback?: string;
   },
@@ -1572,10 +1573,8 @@ export function resolveEffectiveTurnEffort(
   const base = configuredEffort?.trim() || opts.fallback || "";
   if (!base) return "";
   const lower = base.toLowerCase();
-  if (opts.effortMode === "fast") {
-    return HIGH_EFFORT_LEVELS.has(lower) ? "medium" : base;
-  }
-  if (opts.effortMode === "auto" && !opts.isInitialCreate) {
+  if (opts.effortMode === "fast" ||
+      (opts.effortMode === "auto" && opts.stage === "bootstrap-playable")) {
     return HIGH_EFFORT_LEVELS.has(lower) ? "medium" : base;
   }
   return base;
@@ -1594,7 +1593,7 @@ export interface CodingRunRequest {
    * - `"text"`: strictly read-only pure-text generation (zero tools, zero MCP, zero Plan prompts, ephemeral)
    */
   mode?: "execute" | "plan" | "text";
-  /** Optional turn-level effort selector (`"auto"` = deep on initial create, medium on edits; `"fast"` = medium; `"deep"` = configured max). */
+  /** Auto limits heavy effort only during bootstrap. Fast caps all heavy turns, deep preserves the configured tier. */
   effortMode?: TurnEffortMode;
   /** Committed base revision & sealed sourceRev this turn starts from (binds Plan Mode & Codex thread/fork!). */
   baseRevision?: number;

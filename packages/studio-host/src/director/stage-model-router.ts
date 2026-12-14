@@ -255,8 +255,8 @@ export function buildStageBoundedContext(
   input: BuildStageBoundedContextInput,
 ): StageBoundedContext {
   const stage = DeepCreationStageIdSchema.parse(input.stage);
-  const originalPrompt = input.originalPrompt.trim();
-  if (!originalPrompt) {
+  const originalPrompt = input.originalPrompt;
+  if (!originalPrompt.trim()) {
     throw new Error("buildStageBoundedContext requires a non-empty originalPrompt");
   }
   const hardConstraints = dedupeStrings(input.hardConstraints ?? []);
@@ -417,6 +417,13 @@ export class StageModelRouter {
   remainingBudgetMs(elapsedMs: number, spentUsd: number): number {
     if (this.budget.maxCostUsd !== undefined && spentUsd >= this.budget.maxCostUsd) return 0;
     return Math.max(0, this.budget.maxWallClockMinutes * 60_000 - elapsedMs);
+  }
+
+  /** The first slice has a safety ceiling. Resuming a sealed candidate gets the whole remaining budget. */
+  turnDeadlineMs(stage: DeepCreationStageId, remaining: number, resumeFromCandidateSourceRev?: string): number {
+    if (stage !== "bootstrap-playable" || resumeFromCandidateSourceRev) return remaining;
+    const minutes = { "deep-aaa": 15, "auto-refine": 10, "fast-prototype": 6 }[this.depthMode];
+    return Math.min(remaining, minutes * 60_000);
   }
 
   getPrimaryAssignment(stage: DeepCreationStageId): StageModelAssignment | undefined {

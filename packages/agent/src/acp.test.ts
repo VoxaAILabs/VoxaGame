@@ -1169,7 +1169,7 @@ describe("AcpCodingSession end-to-end lifecycle (execute, stdio relay, fork/fall
     const session1 = new AcpCodingSession({
       agentId: "antigravity",
       modelId: "gemini-4-neon",
-      effort: "high",
+      effort: "xhigh",
       permissionMode: "accept-edits",
       sandbox: true,
       toolSurface: "unified",
@@ -1194,7 +1194,9 @@ describe("AcpCodingSession end-to-end lifecycle (execute, stdio relay, fork/fall
       },
     });
 
-    const res1 = await session1.run(makeRunRequest(ws1), (ev) => events1.push(ev));
+    const res1 = await session1.run(makeRunRequest(ws1, {
+      effortMode: "auto", stageRouting: { stage: "bootstrap-playable" },
+    }), (ev) => events1.push(ev));
     expect(res1.settled).toBe(true);
     expect(res1.finalText).toContain("Done via execute-http");
     expect(res1.inputTokens).toBe(120);
@@ -1213,6 +1215,8 @@ describe("AcpCodingSession end-to-end lifecycle (execute, stdio relay, fork/fall
     // Verify workspace file written and isolated flags passed
     expect(await readFile(path.join(ws1, "acp-touched.txt"), "utf8")).toContain("touched:");
     const log1 = JSON.parse(await readFile(logPath, "utf8")) as Array<Record<string, unknown>>;
+    expect(log1).toContainEqual(expect.objectContaining({ method: "session/set_config_option",
+      params: expect.objectContaining({ configId: "thought_level", value: "medium" }) }));
     const spawnEntry = log1.find((e) => e.event === "spawn") as { args: string[] };
     expect(spawnEntry.args).toContain("--process-per-session");
     expect(spawnEntry.args).toContain("--include-default-customizations=false");
@@ -1233,6 +1237,7 @@ describe("AcpCodingSession end-to-end lifecycle (execute, stdio relay, fork/fall
     const logPath2 = path.join(dir, "log2.json");
     const session2 = new AcpCodingSession({
       agentId: "antigravity",
+      effort: "xhigh",
       modelId: "gemini-4-neon",
       toolSurface: "unified",
       runtimeStateDir: runtimeDir,
@@ -1254,10 +1259,13 @@ describe("AcpCodingSession end-to-end lifecycle (execute, stdio relay, fork/fall
       },
     });
     const res2 = await session2.run(
-      makeRunRequest(ws2, { attemptId: "att-acp-2", userPrompt: "Add double jump" }),
+      makeRunRequest(ws2, { attemptId: "att-acp-2", userPrompt: "Add double jump", effortMode: "auto",
+        stageRouting: { stage: "targeted-refinement" } }),
     );
     expect(res2.settled).toBe(true);
     const log2 = JSON.parse(await readFile(logPath2, "utf8")) as Array<Record<string, unknown>>;
+    expect(log2).toContainEqual(expect.objectContaining({ method: "session/set_config_option",
+      params: expect.objectContaining({ configId: "thought_level", value: "xhigh" }) }));
     expect(log2.some((e) => e.event === "rpc" && e.method === "session/fork")).toBe(true);
     if (res2.snapshot.adapterKind !== "acp-cli") throw new Error("expected acp-cli");
     expect(res2.snapshot.cliSessionId).not.toBe(res1.snapshot.cliSessionId);

@@ -9,6 +9,7 @@ import {
   PLAYTEST_SUITE_VERSION,
   AssetsManifestSchema,
   type SessionSnapshot,
+  type BlenderCapabilityReport,
   PlaytestEvidenceSchema,
   StageExecutionReceiptSchema,
   type CodingRunRequest,
@@ -16,6 +17,8 @@ import {
   type LiveStageProgressSnapshot,
   type StageExecutionReceipt,
 } from "@pressmake/protocol";
+import { StageModelRouter } from "./director/stage-model-router.js";
+import { blenderStageContext } from "./host/creation-job-ops.js";
 import {
   StudioHost,
   type AssetProductionJobSpec,
@@ -653,6 +656,105 @@ async function blankProject(beforeRun?: (req: CodingRunRequest) => Promise<void>
 }
 
 describe("Production receipt and asset regressions", () => {
+  const verified: BlenderCapabilityReport = {
+    available: true, gltfExporterAvailable: true, sandboxMode: "os-sandbox-verified", verificationStatus: "verified",
+    supportedRecipes: ["hero-sports-car-lod0"], maxConcurrency: 1, defaultWallClockSec: 180,
+  };
+
+  it("shares a startup probe across project open and first turn, retaining the exact brief and ready capability", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "w35-warm-"));
+    const warm = vi.fn(async () => verified);
+    const executor = { warmSandboxVerification: warm, probeCapabilities: vi.fn(), runAssetJob: vi.fn() };
+    const original = "  AAA WebGPU driving with Blender.\n" + "夜景".repeat(1000) + " Take several hours.\n";
+    let observed: CodingRunRequest | undefined;
+    let design: string | undefined;
+    const host = new StudioHost({ playtest: makePassingPlaytest(), blenderExecutor: executor,
+      codingSessionFactory: () => ({ ...makeMockSession(), async run(request) {
+        observed = request;
+        design = JSON.parse(await readFile(path.join(request.workspaceDir, "design-constraints.json"), "utf8")).creatorRequest;
+        throw new Error("Stop after checking first message");
+      } }),
+    });
+    try {
+      await Promise.resolve();
+      expect(warm).toHaveBeenCalledOnce();
+      await host.createProject({ targetDir: dir, name: "Warm", engineId: "three-3d", skeletonId: "blank", autoBootstrapV1: false });
+      await host.closeProject();
+      const project = await host.openProject({ projectDir: dir, autoBootstrapV1: false });
+      await host.submitAgentTurn({ projectId: project.project.projectId, projectSessionId: project.projectSessionId,
+        expectedRevision: 0, expectedCasVersion: project.pointers.casVersion, prompt: original, effortMode: "auto" });
+      expect(warm).toHaveBeenCalledOnce();
+      expect(observed?.stageRouting?.blenderCapability).toEqual(verified);
+      expect(observed?.stageRouting?.blenderProbePending).toBeUndefined();
+      expect(observed?.userPrompt.startsWith("Phase 1")).toBe(true);
+      expect(observed?.userPrompt).toContain(original);
+      expect(design).toBe(original);
+      expect((await loadCreationJobReceipt(dir))?.originalPrompt).toBe(original);
+    } finally {
+      await host.close();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("resumes the actual sealed v0 candidate with the full remaining deep budget", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "w35-resume-"));
+    const playtest = makePassingPlaytest();
+    const pass = playtest.run.bind(playtest);
+    vi.spyOn(playtest, "run").mockImplementationOnce(async params => ({
+      ...await pass(params), verificationLevel: "failed", promotable: false,
+    }));
+    const host = new StudioHost({ playtest, blenderExecutor: null, codingSessionFactory: makeMockSession });
+    const deadline = vi.spyOn(StageModelRouter.prototype, "turnDeadlineMs");
+    try {
+      const project = await host.createProject({ targetDir: dir, name: "Resume", engineId: "three-3d",
+        skeletonId: "blank", autoBootstrapV1: false });
+      const request = { projectId: project.project.projectId, projectSessionId: project.projectSessionId,
+        expectedRevision: 0, expectedCasVersion: project.pointers.casVersion, prompt: "Build an AAA rally",
+        effortMode: "auto" as const, maxAiRepairRounds: 0 };
+      const first = await host.submitAgentTurn(request);
+      expect(first.errorCode, first.errorMessage).toBe("PLAYTEST_REJECTED");
+      expect(deadline.mock.results[0]?.value).toBe(15 * 60_000);
+      const { candidateSourceRev, baseline } = first.failedDiagnosis!;
+      expect(candidateSourceRev).toMatch(/^[0-9a-f]{64}$/);
+      const resumed = await host.submitAgentTurn({ ...request, resumeFromCandidateSourceRev: candidateSourceRev!,
+        resumeCandidateBaseline: baseline! });
+      expect(resumed.committed, resumed.errorMessage).toBe(true);
+      expect(resumed.revision?.revision).toBe(1);
+      expect(deadline.mock.calls[1]).toEqual(["bootstrap-playable", expect.any(Number), candidateSourceRev]);
+      expect(deadline.mock.results[1]?.value).toBe(deadline.mock.calls[1]![1]);
+      expect(deadline.mock.results[1]?.value).toBeGreaterThan(60 * 60_000);
+    } finally {
+      deadline.mockRestore();
+      await host.close();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("bounds the shared warmup wait at 2.5s, preserves late success and releases cancelled waiters", async () => {
+    vi.useFakeTimers();
+    try {
+      let ready!: (value: BlenderCapabilityReport) => void;
+      const flight = new Promise<BlenderCapabilityReport>(resolve => { ready = resolve; });
+      const executor = { warmSandboxVerification: vi.fn(() => flight), probeCapabilities: vi.fn(), runAssetJob: vi.fn() };
+      const first = blenderStageContext(executor);
+      await vi.advanceTimersByTimeAsync(2_499);
+      const second = blenderStageContext(executor);
+      const controller = new AbortController();
+      const cancelled = blenderStageContext(executor, controller.signal);
+      controller.abort();
+      await expect(cancelled).rejects.toMatchObject({ name: "AbortError" });
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(first).resolves.toEqual({ blenderProbePending: true });
+      ready(verified);
+      await expect(second).resolves.toEqual({ blenderCapability: verified });
+      await expect(blenderStageContext(executor)).resolves.toEqual({ blenderCapability: verified });
+      expect(executor.warmSandboxVerification).toHaveBeenCalledOnce();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("warms Seatbelt and records only a CAS-published produceStageAsset Blender receipt", async () => {
     const dir = await mkdtemp(path.join(os.tmpdir(), "w35-blender-receipt-"));
     let key = "";

@@ -2352,6 +2352,7 @@ rl.on("line", (line) => {
           attemptId: `att-${kind}-${effortMode}-${expectedRevision}`,
           mode: "execute",
           effortMode,
+          ...(kind === "create" ? { stageRouting: { stage: "bootstrap-playable" as const } } : {}),
           command:
             kind === "create"
               ? {
@@ -2387,7 +2388,7 @@ rl.on("line", (line) => {
       expect(createAuto.settled, createAuto.errorMessage).toBe(true);
       expect(createAuto.contextInputTokens).toBe(218_400);
       expect(JSON.parse(createAuto.finalText)).toEqual({
-        effort: "xhigh",
+        effort: "medium",
         hasEfficiencyRule: true,
         bansPolling: true,
       });
@@ -2395,7 +2396,7 @@ rl.on("line", (line) => {
       const editAuto = await runOne("edit", 1, "auto");
       expect(editAuto.settled, editAuto.errorMessage).toBe(true);
       expect(JSON.parse(editAuto.finalText)).toEqual({
-        effort: "medium",
+        effort: "xhigh",
         hasEfficiencyRule: true,
         bansPolling: true,
       });

@@ -646,6 +646,7 @@ export class StudioHost {
       this.ownedBlenderExecutor = localBlender;
       this.blenderExecutor = localBlender;
     }
+    this.prewarmBlenderCapabilities();
     if (options.environmentAssetCompiler) {
       this.environmentAssetCompiler = options.environmentAssetCompiler;
     }
@@ -1342,6 +1343,7 @@ export class StudioHost {
 
   async openProject(rawReq: OpenProjectRequest): Promise<StudioProjectSnapshot> {
     const req = OpenProjectRequestSchema.parse(rawReq);
+    this.prewarmBlenderCapabilities();
     return this.withLifecycleLock(async () => {
       await this.prevalidateOpenProjectDir(req.projectDir);
       return this.openProjectUnlocked(req);

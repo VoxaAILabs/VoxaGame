@@ -1506,9 +1506,7 @@ export class CodexCodingSession implements CodingSession {
       const effectiveEffort = this.options.reasoningEffort && resolveEffectiveTurnEffort(this.options.reasoningEffort, {
         mode,
         ...(request.effortMode ? { effortMode: request.effortMode } : {}),
-        isInitialCreate:
-          request.command.kind === "create" ||
-          (request.baseRevision ?? request.command.expectedRevision) === 0,
+        stage: request.stageRouting?.stage,
       });
       turnStarting = true;
       const turnStart = await server.request<{ turn?: { id?: string } }>(

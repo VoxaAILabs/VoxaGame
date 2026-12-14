@@ -1016,8 +1016,8 @@ export class TurnOrchestrator {
         if ((options?.originalRequest || (command.kind === "create" && resumeSourceRev)) &&
             baselineConstraints && !baselineConstraints.creatorRequest) {
           const resumed = resumeSourceRev ? await readDesignConstraintsFromSourceRev(this.deps.store, resumeSourceRev) : null;
-          const creatorRequest = resumed?.creatorRequest ?? options?.originalRequest?.trim();
-          if (creatorRequest) {
+          const creatorRequest = resumed?.creatorRequest ?? options?.originalRequest;
+          if (creatorRequest?.trim()) {
             baselineConstraints.creatorRequest = creatorRequest;
             if (!resumed?.creatorRequest) {
               const design = { ...(resumed ?? baselineConstraints), creatorRequest };

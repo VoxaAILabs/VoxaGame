@@ -13,6 +13,18 @@ import {
   inferCreationDepthMode,
 } from "./stage-model-router.js";
 
+it.each([
+  ["deep-aaa", 15], ["auto-refine", 10], ["fast-prototype", 6],
+] as const)("bounds only a fresh %s bootstrap, never a candidate resume", (depthMode, minutes) => {
+  const router = new StageModelRouter({ depthMode, assignments: [] });
+  const remaining = 60 * 60_000;
+  expect(router.turnDeadlineMs("bootstrap-playable", remaining)).toBe(minutes * 60_000);
+  expect(router.turnDeadlineMs("bootstrap-playable", 1234)).toBe(1234);
+  expect(router.turnDeadlineMs("bootstrap-playable", remaining, "b".repeat(64))).toBe(remaining);
+  expect(router.turnDeadlineMs("targeted-refinement", remaining)).toBe(remaining);
+  expect(router.turnDeadlineMs("asset-production", remaining)).toBe(remaining);
+});
+
 function makeFullAssignments(
   overrides: Partial<Record<DeepCreationStageId, Partial<StageModelAssignment>>> = {},
 ): StageModelAssignment[] {

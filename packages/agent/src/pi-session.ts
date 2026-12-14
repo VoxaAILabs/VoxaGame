@@ -405,9 +405,7 @@ export class PiCodingSession implements CodingSession {
         ? resolveEffectiveTurnEffort(this.options.thinkingLevel, {
             mode,
             ...(request.effortMode ? { effortMode: request.effortMode } : {}),
-            isInitialCreate:
-              request.command.kind === "create" ||
-              (request.baseRevision ?? request.command.expectedRevision) === 0,
+            stage: request.stageRouting?.stage,
             fallback: this.options.thinkingLevel,
           })
         : undefined;

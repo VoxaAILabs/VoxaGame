@@ -7,6 +7,10 @@ import {
   CapabilityModeSchema,
   DeclaredParameterSpecSchema,
   DirectorSpecSchema,
+  StagedCreativeContextSchema,
+  formatStagedCreativeContextPromptBlock,
+  type CreationDepthMode,
+  type VisualCriticDefect,
   LOCAL_HARBOR_POST_SKELETON_ID,
   LOCAL_PLAYABLE_PILOTS,
   classifyPromptEngineAndDimension,
@@ -1320,5 +1324,54 @@ export function bootstrapPlayableScope(prompt: string): string {
     ...(capabilityModules.length ? ["Compose the existing modules: " + capabilityModules.join(", ")] : []),
     firstPlayableScope.coreAction, firstPlayableScope.primaryOutcome, firstPlayableScope.restartPath,
     "Verify the slice immediately. Stop when promotable. Defer expanded maps, asset batches and visual polishing.",
-  ].join("\\n");
+  ].join("\n");
+}
+
+/** Scope only the model-facing message. Keep the command, chat and design record free of host instructions. */
+export function buildBootstrapTurnPrompt(input: {
+  originalPrompt: string;
+  userPrompt: string;
+  depthMode: CreationDepthMode;
+  engineId: string;
+  toolSurface: "unified" | "legacy";
+}): string {
+  const { originalPrompt, userPrompt, depthMode, engineId, toolSurface } = input;
+  const three = engineId === "three-3d";
+  const context = StagedCreativeContextSchema.parse({ stage: "playable_draft", originalPrompt });
+  const driving = three && (DRIVING_CORE_CUE.test(originalPrompt) || /\b(?:driving|rally|racer|forza|supercar)\b|驾驶|超跑/iu.test(originalPrompt));
+  // A prepared plan or repair may already include the full request and additional instructions.
+  const brief = formatStagedCreativeContextPromptBlock(context);
+  const message = userPrompt.trim() === originalPrompt.trim() ? brief
+    : userPrompt.includes(originalPrompt) ? userPrompt : brief + "\n\n" + userPrompt;
+  const verify = toolSurface === "unified" ? 'pressmake_verify (action: "playtest_candidate")' : "pressmake_playtest_candidate";
+  return [
+    "Phase 1 — first playable v1 only (target 1–3 minutes). The brief below covers the whole game. Keep its core gameplay, style and constraints. Defer long polish requests.",
+    three ? "Write the runnable entry first with mountOriginalThreeGame and @pressmake/three-runtime. Use three-runtime-api.md for exact signatures."
+      : "Write the runnable entry first with the built-in engine modules.",
+    ...(driving ? ["Use driving-presets.md. Avoid hand-writing thousands of lines of city or vehicle geometry."] : []),
+    "Pass " + verify + " on desktop and mobile, then stop for immediate v1 promotion so the creator can play.",
+    depthMode === "fast-prototype" ? "Leave further work for a later turn."
+      : "After v1 the host starts background Phase 2 with automatic zero-configuration blind review and up to 3 targeted rounds at configured effort (including xhigh)." +
+        (driving ? " Where requested, use verified Blender (~73k-triangle hero car) and compiled 1024 PBR storefronts in Phase 2." : ""),
+    "",
+    message,
+  ].join("\n");
+}
+
+export function assetUpgradeGuidance(
+  engineId: string, hardConstraints: readonly string[], defects: readonly VisualCriticDefect[], assetProduction = false,
+): string {
+  if (engineId !== "three-3d") return "";
+  const needsUpgrade = assetProduction || hardConstraints.some(c => /blender|webgpu/i.test(c)) ||
+    defects.some(d => d.dimension === "lighting_pbr_reflections" ||
+      /hero|car\b|vehicle|street|facade|storefront|reflect|lighting|主角|主车|车辆|街景|街道|店面|倒影|反射|灯光|光照/i
+        .test([d.observedProblem, d.targetSlotOrModule, d.regionHint, d.reproducibleCheck].join(" ")));
+  if (!needsUpgrade) return "";
+  return [
+    "Phase 2 — address the selected defects and hard constraints. Preserve gameplay, performance and any creator asset restrictions.",
+    "For Blender or WebGPU requirements, or weak hero vehicles, streets, reflections or lighting, upgrade the relevant assets now. Avoid another low-poly placeholder patch.",
+    'Check pressmake_context (action: "blender_capabilities"). With os-sandbox-verified use pressmake_asset (action: "run_blender_asset_job", mode: "parametric-library", slotId, seed, recipeId). For a sports car use recipeId "hero-sports-car-lod0" (~73k triangles, 25 textures).',
+    'For near streets use pressmake_asset (action: "compile_environment_asset", archetype: "street-block", slotId, seed, dimensionsMeters, styleIntent) for 0–30 m storefronts with 1024 PBR. Validate XZ footprints and route clearance.',
+    "Load the returned GLBs into the scene. Check lighting, real wet-road reflections and the requested WebGPU backend. Report unavailable requirements honestly.",
+  ].join("\n");
 }

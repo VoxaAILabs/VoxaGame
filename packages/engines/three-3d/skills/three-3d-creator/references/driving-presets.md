@@ -8,7 +8,66 @@ triggers: [drive, driving, drift, racing, racer, race, kart, car, road, street, 
 
 Use only when the brief is actually about vehicles. These are NOT defaults for non-driving games.
 
-> **New architecture preference**: Prefer composing driving works with `createRuntimeSession` + `@pressmake/three-runtime/capabilities/action-driving` (`createDrivingPhysicsCapability`, `createFollowCamera3CCapability`, `createDriftFeedbackCapability`, `createActionDrivingCraftSuite`, `mountSeatedDriver`, `cloneHeroAssetForOpponent`, `createStylizedChibiDriver`, `createSignatureEffects`) and `@pressmake/three-runtime/capabilities/world-dressing` (`createKitbashDressing`) so vehicles, rivals, and coastal/circuit props stay cleanly decoupled from generic presentation kernels and gain automatic local procedural materials, 3-shot `opening`/`core_action`/`climax_result` framing, and Web Audio juice. Legacy `/hero-presentation` and `/scene-dressing` re-exports in the reference recipes below remain 100% supported.
+## First playable driving
+
+Use these signatures directly. The host resolves public packages. See `three-runtime-api.md` for the WebGPU shell, the single rain sky, wet surfaces and the spline-to-clearance adapter.
+
+```ts
+import type { PerspectiveCamera } from "three";
+import { ArcadeCarController, ContactBus, SplineRoadTrack, createFollowCamera3C,
+  createRuntimeSession, type ArcadeCarInput, type ArcadeCarState } from "@pressmake/three-runtime";
+import { DEFAULT_CIRCUIT_CONTROL_POINTS, createDrivingPhysicsCapability,
+  createFollowCamera3CCapability, createDriftFeedbackCapability,
+  type DrivingPhysicsState } from "@pressmake/three-runtime/capabilities/action-driving";
+
+export function driving(camera: PerspectiveCamera) {
+  // RoadControlPoint = { readonly x: number; readonly y: number; readonly z: number; readonly bank?: number }
+  const track = new SplineRoadTrack({ points: DEFAULT_CIRCUIT_CONTROL_POINTS,
+    closed: true, roadHalfWidth: 7, samplesPerSegment: 32 });
+  const bus = new ContactBus();
+  const physics = createDrivingPhysicsCapability({ track, contactBus: bus, checkpointCount: 4, spawnS: 0 });
+  const drivingModuleId = physics.module.contract.id;
+  const chase = createFollowCamera3CCapability({ drivingModuleId, camera, terrain: track, contactBus: bus });
+  const feedback = createDriftFeedbackCapability({ drivingModuleId });
+  const session = createRuntimeSession();
+  session.load({ schemaVersion: 1, projectId: "drive", fixedDt: 1 / 120 },
+    [physics.module, chase.module, feedback]);
+  return { track, session, step(input: ArcadeCarInput, dt: number) {
+    const tick = session.getTick() + 1;
+    session.step(Object.entries(input).map(([actionId, value]) => ({ tick, actionId, value: Number(value) })), dt);
+    return physics.getControllerState(session.getModuleState<DrivingPhysicsState>(drivingModuleId)!);
+  } };
+}
+
+// Alternative direct controller for a shell without RuntimeSession.
+export function arcade(camera: PerspectiveCamera, track: SplineRoadTrack) {
+  const bus = new ContactBus();
+  const car = new ArcadeCarController({ track, bus, spawnS: 0, spawnLateral: 0 });
+  const chase = createFollowCamera3C(camera, track, bus, { framing: "low-three-quarter-drift" });
+  return { car, chase, step(input: ArcadeCarInput, dt: number): ArcadeCarState { return car.step(input, dt); } };
+}
+```
+
+- `ArcadeCarInput` requires numeric `steer` (−1…1), `throttle`, `brake` (0…1) and boolean `drift`, `nitro`. Call one controller per fixed step. For the capability path call `session.present(ctx.interpolationAlpha)` once per frame and `session.restart()` on reset. For direct steering call `chase.update(car.state, dt)` each frame and `car.reset()`, `chase.reset(car.state)` on reset.
+- `track.sampleAtS(rawS: number, lateral?: number): RoadSample` gives `centerX/Y/Z`, `tangentX/Z`, `roadHeight`, `heading`, `bank`. Use `track.projectPoint(x: number, z: number, hintS?: number, y?: number): RoadSample` for world coordinates.
+
+```ts
+declare function createDrivingPhysicsCapability(options?: DrivingPhysicsCapabilityOptions): {
+  readonly module: RuntimeBehaviorModule<DrivingPhysicsState>;
+  readonly track: SplineRoadTrack;
+  readonly contactBus: ContactBus;
+  readonly getControllerState: (state: Readonly<DrivingPhysicsState>) => Readonly<KartDriftState>;
+};
+declare function createFollowCamera3CCapability(options: FollowCamera3CCapabilityOptions): {
+  readonly module: RuntimeBehaviorModule<FollowCamera3CCapabilityState>;
+  readonly getRigHandle: () => FollowCamera3C | null;
+};
+declare function createDriftFeedbackCapability(options: DriftFeedbackCapabilityOptions): RuntimeBehaviorModule<DriftFeedbackState>;
+declare function createFollowCamera3C(camera: THREE.PerspectiveCamera, terrain: TerrainSampler,
+  bus: ContactBus, opts?: FollowCameraOptions): FollowCamera3C;
+```
+
+The scene recipes below use standalone presentation. Inside `mountOriginalThreeGame` reuse the shell world and only load assets present in the project.
 
 ## A. Coastal Drive (`stylized-cel`, `theme="coastal"`)
 

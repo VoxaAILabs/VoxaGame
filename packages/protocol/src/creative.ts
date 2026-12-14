@@ -892,7 +892,7 @@ export const DesignConstraintsSchema = z
     schemaVersion: z.literal(1),
     gameTitle: z.string().min(1),
     engineId: z.string().min(1),
-    creatorRequest: z.string().trim().min(1).optional(),
+    creatorRequest: z.string().refine(value => value.trim().length > 0).optional(),
     firstPlayablePrompt: z.string().trim().min(1).optional(),
     coreFantasy: z.string().min(1),
     coreLoop: z.string().min(1),
