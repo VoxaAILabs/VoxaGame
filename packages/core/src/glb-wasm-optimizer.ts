@@ -26,11 +26,14 @@ import {
 import { cloneDocument, draco, prune, simplify, unpartition, weld } from "@gltf-transform/functions";
 import { MeshoptDecoder, MeshoptSimplifier } from "meshoptimizer";
 import {
+  BlenderLodTargetsSchema,
   MODEL3D_DRACO_DEFAULT,
   MODEL3D_HERO_POLYCOUNT,
   MODEL3D_STANDARD_POLYCOUNT,
   MODEL3D_TARGET_TEXTURE_SIZE,
   type ActorBudgetTier,
+  type BlenderLodTargets,
+  type EnvironmentLodTier,
   type Model3dAssetTier,
 } from "@pressmake/protocol";
 import { MAX_DRACO_OUTPUT_BYTES, MAX_DRACO_TRIANGLES, MAX_DRACO_VERTICES } from "@pressmake/protocol/draco";
@@ -1306,10 +1309,17 @@ export async function optimizeGlbZeroBlender(
         // If tight error threshold stopped far above targetPolycount on a coarse/aggressive mesh,
         // relax error progressively while preserving border locks until the final fallback pass.
         const acceptanceLimit = options.forceSimplify ? targetPolycount : Math.ceil(targetPolycount * 1.15);
-        for (const step of [
-          { error: 0.01, lockBorder: true },
-          { error: 0.05, lockBorder: false },
-        ]) {
+        const relaxationSteps = options.forceSimplify
+          ? [
+              { error: 0.01, lockBorder: true },
+              { error: 0.05, lockBorder: false },
+              { error: 0.25, lockBorder: false },
+            ]
+          : [
+              { error: 0.01, lockBorder: true },
+              { error: 0.05, lockBorder: false },
+            ];
+        for (const step of relaxationSteps) {
           if (step.error <= simplifyError) continue;
           const currentTris = countDocumentTriangles(doc);
           if (currentTris <= acceptanceLimit) break;
@@ -1622,4 +1632,210 @@ export async function countGlbGeoOpenEdges(bytes: Uint8Array, eps = 1e-5): Promi
     }
   }
   return openEdges;
+}
+
+export const BLENDER_GLB_OPTIMIZER_VERSION = "glb-wasm-optimizer-v2-draco-p16n12uv16";
+
+export interface MultiLodGlbTierResult {
+  readonly lodLevel: "lod0" | "lod1" | "lod2";
+  readonly lodTier: EnvironmentLodTier;
+  readonly maxTriangles: number;
+  readonly bytes: Uint8Array;
+  readonly sha256Hex: string;
+  readonly originalTriangles: number;
+  readonly outputTriangles: number;
+  readonly outputBytes: number;
+  readonly materialCount: number;
+  readonly dracoEncoded: boolean;
+  readonly dracoCoverage: GlbDracoCoverageReport;
+  readonly boundsMeters: { min: [number, number, number]; max: [number, number, number] };
+  readonly boundsFinite: boolean;
+  readonly preservedNodeNames: readonly string[];
+  readonly missingPreservedNodes: readonly string[];
+  readonly animationCount: number;
+  readonly textureHashes: Readonly<Record<string, string>>;
+  readonly warnings: readonly string[];
+}
+
+export interface BuildMultiLodGlbSetOptions {
+  lodTargets?: Partial<BlenderLodTargets> | undefined;
+  preserveNodes?: readonly string[] | undefined;
+  draco?: boolean | undefined;
+  requireDraco?: boolean | undefined;
+  maxTextureDimension?: number | undefined;
+  groundAndCenter?: boolean | undefined;
+  targetHeightMeters?: number | undefined;
+  signal?: AbortSignal | undefined;
+}
+
+export interface BuildMultiLodGlbSetResult {
+  readonly optimizerVersion: string;
+  readonly tiers: readonly MultiLodGlbTierResult[];
+  readonly allPreservedNodesIntact: boolean;
+  readonly allBoundsFinite: boolean;
+  readonly allDracoVerified: boolean;
+  readonly warnings: readonly string[];
+}
+
+function areBoundsFinite(bounds: { min: readonly number[]; max: readonly number[] } | null | undefined): bounds is {
+  min: [number, number, number];
+  max: [number, number, number];
+} {
+  if (!bounds || bounds.min.length !== 3 || bounds.max.length !== 3) return false;
+  for (let i = 0; i < 3; i++) {
+    const lo = bounds.min[i]!;
+    const hi = bounds.max[i]!;
+    if (!Number.isFinite(lo) || !Number.isFinite(hi) || lo > hi) return false;
+  }
+  return true;
+}
+
+/**
+ * Generates a verified multi-tier LOD GLB set (`LOD0` / `LOD1` / `LOD2`) from a raw GLB using
+ * attribute-aware mesh simplification, Draco P16/N12/UV16 quantization, and purpose-aware texture
+ * compression (lossless normal/ORM maps), then decodes every output with `@gltf-transform` `NodeIO`
+ * to verify `preserveNodes`, finite world bounds, and Draco coverage.
+ */
+export async function buildMultiLodGlbSet(
+  rawGlbBytes: Uint8Array,
+  options: BuildMultiLodGlbSetOptions = {},
+): Promise<BuildMultiLodGlbSetResult> {
+  options.signal?.throwIfAborted();
+  const parsedTargets = BlenderLodTargetsSchema.parse(options.lodTargets ?? {});
+  const requestedNodes = [
+    ...new Set((options.preserveNodes ?? []).map((n) => n.trim()).filter(Boolean)),
+  ];
+  const baseMaxTexture = Math.max(
+    64,
+    Math.min(4096, Math.round(options.maxTextureDimension ?? MODEL3D_TARGET_TEXTURE_SIZE)),
+  );
+  const wantDraco = options.draco ?? true;
+  const requireDraco = options.requireDraco ?? false;
+
+  const tierSpecs: ReadonlyArray<{
+    lodLevel: "lod0" | "lod1" | "lod2";
+    lodTier: EnvironmentLodTier;
+    maxTriangles: number;
+    maxTextureDimension: number;
+  }> = [
+    {
+      lodLevel: "lod0",
+      lodTier: "near-0-30m",
+      maxTriangles: parsedTargets.lod0MaxTris,
+      maxTextureDimension: Math.min(2048, baseMaxTexture),
+    },
+    {
+      lodLevel: "lod1",
+      lodTier: "mid-30-120m",
+      maxTriangles: parsedTargets.lod1MaxTris,
+      maxTextureDimension: Math.min(1024, baseMaxTexture),
+    },
+    {
+      lodLevel: "lod2",
+      lodTier: "far-120m-plus",
+      maxTriangles: parsedTargets.lod2MaxTris,
+      maxTextureDimension: Math.min(512, baseMaxTexture),
+    },
+  ];
+
+  const { io } = await createConfiguredNodeIO(false);
+  const rawDoc = await readOptimizationDocument(io, rawGlbBytes);
+  validateOptimizationGeometry(rawDoc);
+  const rawTriangles = countDocumentTriangles(rawDoc);
+
+  const tiers: MultiLodGlbTierResult[] = [];
+  const allWarnings: string[] = [];
+
+  for (const spec of tierSpecs) {
+    options.signal?.throwIfAborted();
+    const needsForceSimplify = rawTriangles > spec.maxTriangles;
+    const optimized = await optimizeGlbZeroBlender(rawGlbBytes, {
+      targetPolycount: spec.maxTriangles,
+      maxTextureDimension: spec.maxTextureDimension,
+      draco: wantDraco,
+      requireDraco,
+      forceSimplify: needsForceSimplify,
+      ...(options.groundAndCenter !== undefined ? { groundAndCenter: options.groundAndCenter } : {}),
+      ...(options.targetHeightMeters !== undefined ? { targetHeightMeters: options.targetHeightMeters } : {}),
+      ...(options.signal ? { signal: options.signal } : {}),
+    });
+
+    const decodedDoc = await readOptimizationDocument(io, optimized.bytes);
+    validateOptimizationGeometry(decodedDoc);
+    const inspection = inspectGlbBuffer(optimized.bytes);
+
+    const presentNodeNames = new Set(
+      decodedDoc
+        .getRoot()
+        .listNodes()
+        .map((n) => n.getName().trim())
+        .filter(Boolean),
+    );
+    const preservedNodeNames = requestedNodes.filter((name) => presentNodeNames.has(name));
+    const missingPreservedNodes = requestedNodes.filter((name) => !presentNodeNames.has(name));
+    if (missingPreservedNodes.length > 0) {
+      throw new Error(
+        `Multi-LOD ${spec.lodLevel.toUpperCase()} lost required preserved nodes: ${missingPreservedNodes.join(", ")}`,
+      );
+    }
+
+    const scene = decodedDoc.getRoot().getDefaultScene() ?? decodedDoc.getRoot().listScenes()[0];
+    const computedBounds = scene ? computeSceneWorldBounds(scene) : null;
+    const resolvedBounds = areBoundsFinite(computedBounds)
+      ? computedBounds
+      : areBoundsFinite(inspection.bounds)
+        ? inspection.bounds
+        : null;
+    const boundsFinite = resolvedBounds !== null;
+    if (!boundsFinite) {
+      throw new Error(`Multi-LOD ${spec.lodLevel.toUpperCase()} produced non-finite or missing bounds`);
+    }
+
+    const textureHashes: Record<string, string> = {};
+    for (const tex of optimized.textures) {
+      if (tex.sha256) {
+        textureHashes[`tex_${tex.imageIndex}`] = tex.sha256;
+      }
+    }
+
+    const tierWarnings = [...optimized.warnings];
+    for (const w of tierWarnings) {
+      allWarnings.push(`[${spec.lodLevel.toUpperCase()}] ${w}`);
+    }
+
+    tiers.push({
+      lodLevel: spec.lodLevel,
+      lodTier: spec.lodTier,
+      maxTriangles: spec.maxTriangles,
+      bytes: optimized.bytes,
+      sha256Hex: sha256Hex(Buffer.from(optimized.bytes.buffer, optimized.bytes.byteOffset, optimized.bytes.byteLength)),
+      originalTriangles: optimized.originalTriangles,
+      outputTriangles: optimized.outputTriangles,
+      outputBytes: optimized.outputBytes,
+      materialCount: decodedDoc.getRoot().listMaterials().length,
+      dracoEncoded: optimized.dracoEncoded,
+      dracoCoverage: optimized.dracoCoverage,
+      boundsMeters: {
+        min: [...resolvedBounds.min] as [number, number, number],
+        max: [...resolvedBounds.max] as [number, number, number],
+      },
+      boundsFinite,
+      preservedNodeNames,
+      missingPreservedNodes,
+      animationCount: decodedDoc.getRoot().listAnimations().length,
+      textureHashes,
+      warnings: tierWarnings,
+    });
+  }
+
+  return {
+    optimizerVersion: BLENDER_GLB_OPTIMIZER_VERSION,
+    tiers,
+    allPreservedNodesIntact: tiers.every((t) => t.missingPreservedNodes.length === 0),
+    allBoundsFinite: tiers.every((t) => t.boundsFinite),
+    allDracoVerified: wantDraco
+      ? tiers.every((t) => t.outputTriangles === 0 || (t.dracoEncoded && t.dracoCoverage.fullCoverage))
+      : false,
+    warnings: allWarnings,
+  };
 }

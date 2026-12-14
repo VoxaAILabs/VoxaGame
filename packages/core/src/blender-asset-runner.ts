@@ -1,0 +1,2312 @@
+import { randomUUID } from "node:crypto";
+import { constants as fsConstants, existsSync } from "node:fs";
+import { lstat, mkdir, mkdtemp, open, realpath, rm, unlink, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import {
+  BlenderAssetJobOrderSchema,
+  BlenderAssetJobReceiptSchema,
+  BlenderCapabilityReportSchema,
+  BlenderLibraryRecipeIdSchema,
+  BlenderLodTargetsSchema,
+  EnvironmentSlotManifestEntrySchema,
+  assertSafeRelativePosixPath,
+  canRunBlenderJobMode,
+  canonicalJson,
+  computeBlenderJobKeyPayload,
+  type BlenderAssetExecutor,
+  type BlenderAssetJobOrder,
+  type BlenderAssetJobReceipt,
+  type BlenderAssetJobStatus,
+  type BlenderCapabilityReport,
+  type BlenderJobKeyInput,
+  type BlenderLibraryRecipeId,
+  type BlenderSandboxMode,
+  type EnvironmentArchetype,
+  type EnvironmentSlotColliderKind,
+  type EnvironmentSlotManifestEntry,
+} from "@pressmake/protocol";
+import { sha256Hex } from "@pressmake/protocol/node";
+import {
+  BLENDER_PYTHON_AST_GUARD_SNIPPET,
+  BlenderSandboxEnforcementError,
+  checkBlenderPythonScriptSafety,
+  runBlenderInSandbox,
+  scanBlenderJobOutputs,
+  verifyBlenderOsSandbox,
+} from "./blender-sandbox.js";
+import {
+  discoverBlenderCli,
+  probeBlenderGltfExporter,
+  type BlenderSpawnSpec,
+} from "./blender-tools.js";
+import {
+  BLENDER_GLB_OPTIMIZER_VERSION,
+  buildMultiLodGlbSet,
+} from "./glb-wasm-optimizer.js";
+import { MediaJobJournal } from "./media-job-journal.js";
+import {
+  assertNoSymlinkPath,
+  ensureParentDirsNoSymlink,
+  readRegularFileBounded,
+  renameWithWindowsRetry,
+  resolveWorkspacePath,
+} from "./sandbox.js";
+
+export const BLENDER_RUNNER_VERSION = "blender-asset-runner-v1";
+export const BLENDER_RUNNER_OPTIMIZER_VERSION = BLENDER_GLB_OPTIMIZER_VERSION;
+
+export const BLENDER_SUPPORTED_RECIPES: readonly BlenderLibraryRecipeId[] = [
+  "hero-sports-car-lod0",
+  "hero-character-rigged",
+  "architectural-facade-block",
+  "street-prop-hero",
+  "terrain-cliff-setpiece",
+];
+
+export const DEFAULT_RECIPE_PRESERVE_NODES: Readonly<Record<BlenderLibraryRecipeId, readonly string[]>> = {
+  "hero-sports-car-lod0": [
+    "Chassis_Body",
+    "Cockpit_Interior",
+    "Mirror_Rearview",
+    "Steering_Wheel",
+    "Wheel_FL",
+    "Wheel_FR",
+    "Wheel_RL",
+    "Wheel_RR",
+  ],
+  "hero-character-rigged": ["Hero_Armature", "Hero_Body"],
+  "architectural-facade-block": [
+    "Storefront_Base",
+    "Entry_Awning",
+    "Facade_Body",
+    "Balcony_Tier",
+    "Parapet_Crown",
+    "Rooftop_Equipment",
+  ],
+  "street-prop-hero": ["Prop_Base", "Prop_Primary", "Prop_Detail"],
+  "terrain-cliff-setpiece": ["Cliff_Strata", "Cliff_Boulders"],
+};
+
+const RECIPE_ARCHETYPE: Readonly<Record<BlenderLibraryRecipeId, EnvironmentArchetype>> = {
+  "hero-sports-car-lod0": "landmark-prop",
+  "hero-character-rigged": "landmark-prop",
+  "architectural-facade-block": "street-block",
+  "street-prop-hero": "landmark-prop",
+  "terrain-cliff-setpiece": "terrain-chunk",
+};
+
+const RECIPE_COLLIDER: Readonly<Record<BlenderLibraryRecipeId, EnvironmentSlotColliderKind>> = {
+  "hero-sports-car-lod0": "box",
+  "hero-character-rigged": "box",
+  "architectural-facade-block": "box",
+  "street-prop-hero": "box",
+  "terrain-cliff-setpiece": "trimesh",
+};
+
+/**
+ * Computes a deterministic 64-char SHA-256 hex `jobKey` from normalized Wave 3A job inputs.
+ */
+export function computeBlenderJobKey(input: BlenderJobKeyInput): string {
+  const payload = computeBlenderJobKeyPayload(input);
+  return sha256Hex(Buffer.from(canonicalJson(payload), "utf8"));
+}
+
+function sanitizeSlotSlug(slotId: string): string {
+  const cleaned = slotId
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  return cleaned || "blender-asset";
+}
+
+function joinRelPosix(dirRel: string, fileName: string): string {
+  const cleanDir = dirRel.replace(/^\/+|\/+$/g, "");
+  const combined = cleanDir ? `${cleanDir}/${fileName}` : fileName;
+  return assertSafeRelativePosixPath(combined);
+}
+
+class AsyncSemaphore {
+  private active = 0;
+  private readonly waiters: Array<() => void> = [];
+
+  constructor(private readonly maxConcurrent: number) {}
+
+  async acquire(signal?: AbortSignal): Promise<() => void> {
+    signal?.throwIfAborted();
+    if (this.active < this.maxConcurrent) {
+      this.active += 1;
+      return () => this.release();
+    }
+    await new Promise<void>((resolve, reject) => {
+      const onWake = () => {
+        signal?.removeEventListener("abort", onAbort);
+        resolve();
+      };
+      const onAbort = () => {
+        const idx = this.waiters.indexOf(onWake);
+        if (idx >= 0) this.waiters.splice(idx, 1);
+        const err = new Error("Blender job cancelled while waiting for concurrency slot");
+        err.name = "AbortError";
+        reject(err);
+      };
+      signal?.addEventListener("abort", onAbort, { once: true });
+      this.waiters.push(onWake);
+    });
+    this.active += 1;
+    return () => this.release();
+  }
+
+  private release(): void {
+    this.active = Math.max(0, this.active - 1);
+    const next = this.waiters.shift();
+    if (next) next();
+  }
+}
+
+async function atomicWriteWorkspaceFile(
+  workspaceDir: string,
+  relPath: string,
+  bytes: Uint8Array,
+  signal?: AbortSignal,
+): Promise<void> {
+  signal?.throwIfAborted();
+  const normalized = assertSafeRelativePosixPath(relPath);
+  const abs = await resolveWorkspacePath(workspaceDir, normalized, { allowMissingLeaf: true });
+  const canonicalRoot = await realpath(workspaceDir);
+  const segments = normalized.split("/");
+  const parentDir = await ensureParentDirsNoSymlink(canonicalRoot, segments);
+  await assertNoSymlinkPath(abs, { leaf: "file", allowMissing: true });
+
+  const tmpPath = path.join(parentDir, `.pm-blender-${randomUUID()}`);
+  const O_NOFOLLOW = fsConstants.O_NOFOLLOW ?? 0;
+  const fh = await open(tmpPath, fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | O_NOFOLLOW, 0o644);
+  try {
+    await fh.writeFile(bytes, { signal });
+    await fh.sync();
+  } catch (err) {
+    await fh.close().catch(() => {});
+    await unlink(tmpPath).catch(() => {});
+    throw err;
+  }
+  await fh.close();
+  try {
+    await renameWithWindowsRetry(tmpPath, abs, signal);
+  } catch (err) {
+    await unlink(tmpPath).catch(() => {});
+    throw err;
+  }
+}
+
+async function readVerifiedArtifactsFromDisk(
+  workspaceDir: string,
+  artifactHashes: Readonly<Record<string, string>>,
+  maxFileBytes: number,
+  signal?: AbortSignal,
+): Promise<Map<string, Buffer> | null> {
+  const entries = Object.entries(artifactHashes);
+  if (entries.length === 0) return null;
+  const loaded = new Map<string, Buffer>();
+  for (const [relPath, expectedHash] of entries) {
+    signal?.throwIfAborted();
+    try {
+      const abs = await resolveWorkspacePath(workspaceDir, relPath);
+      const st = await lstat(abs);
+      if (st.isSymbolicLink() || !st.isFile()) return null;
+      const buf = await readRegularFileBounded(abs, maxFileBytes, signal);
+      if (sha256Hex(buf) !== expectedHash.toLowerCase()) return null;
+      loaded.set(assertSafeRelativePosixPath(relPath), buf);
+    } catch {
+      return null;
+    }
+  }
+  return loaded;
+}
+
+function isRelPathInsideDir(relPath: string, outputRelDir: string): boolean {
+  const cleanRel = assertSafeRelativePosixPath(relPath);
+  const cleanDir = assertSafeRelativePosixPath(outputRelDir);
+  return cleanRel.startsWith(`${cleanDir}/`);
+}
+
+function rewriteRelPathToTargetDir(
+  sourceRelPath: string,
+  sourceOutputRelDir: string,
+  targetOutputRelDir: string,
+): string {
+  const cleanSource = assertSafeRelativePosixPath(sourceRelPath);
+  const cleanSourceDir = assertSafeRelativePosixPath(sourceOutputRelDir);
+  const prefix = `${cleanSourceDir}/`;
+  const suffix = cleanSource.startsWith(prefix)
+    ? cleanSource.slice(prefix.length)
+    : path.posix.basename(cleanSource);
+  return joinRelPosix(targetOutputRelDir, suffix);
+}
+
+function listReceiptArtifactRelPaths(receipt: BlenderAssetJobReceipt): string[] {
+  const paths: string[] = [];
+  if (receipt.rawBlendRelPath) paths.push(receipt.rawBlendRelPath);
+  if (receipt.rawGlbRelPath) paths.push(receipt.rawGlbRelPath);
+  for (const entry of receipt.lodEntries) {
+    paths.push(entry.glbRelPath);
+  }
+  return [...new Set(paths)];
+}
+
+async function assertReceiptOutputsInsideDir(
+  workspaceDir: string,
+  receipt: BlenderAssetJobReceipt,
+  outputRelDir: string,
+  maxFileBytes: number,
+  signal?: AbortSignal,
+): Promise<void> {
+  const cleanDir = assertSafeRelativePosixPath(outputRelDir);
+  const lodHashByPath = new Map<string, string>();
+  for (const entry of receipt.lodEntries) {
+    lodHashByPath.set(assertSafeRelativePosixPath(entry.glbRelPath), entry.glbSha256Hex.toLowerCase());
+  }
+  const allPaths = listReceiptArtifactRelPaths(receipt);
+  if (allPaths.length === 0) {
+    throw new Error(`Completed Blender receipt has no output artifacts under "${cleanDir}"`);
+  }
+  for (const relPath of allPaths) {
+    signal?.throwIfAborted();
+    if (!isRelPathInsideDir(relPath, cleanDir)) {
+      throw new Error(
+        `Blender receipt artifact "${relPath}" is outside requested outputRelDir "${cleanDir}"`,
+      );
+    }
+    const abs = await resolveWorkspacePath(workspaceDir, relPath);
+    const st = await lstat(abs);
+    if (st.isSymbolicLink() || !st.isFile()) {
+      throw new Error(`Blender receipt artifact "${relPath}" is missing or not a regular file`);
+    }
+    const expectedLodHash = lodHashByPath.get(assertSafeRelativePosixPath(relPath));
+    if (expectedLodHash) {
+      const buf = await readRegularFileBounded(abs, maxFileBytes, signal);
+      if (sha256Hex(buf) !== expectedLodHash) {
+        throw new Error(`Blender receipt artifact "${relPath}" SHA-256 mismatch on disk`);
+      }
+    }
+  }
+}
+
+async function awaitWithAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  signal?.throwIfAborted();
+  if (!signal) return promise;
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      const err = new Error("Blender job cancelled while waiting for in-flight execution");
+      err.name = "AbortError";
+      reject(err);
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (err) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(err);
+      },
+    );
+  });
+}
+
+async function sleepWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
+  signal?.throwIfAborted();
+  await new Promise<void>((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(t);
+      const err = new Error("Blender job cancelled while waiting for another owner");
+      err.name = "AbortError";
+      reject(err);
+    };
+    const t = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+/**
+ * Host-audited parametric bpy modeling library and controlled script loader.
+ * Runs exclusively inside Blender `--background --factory-startup --disable-autoexec`.
+ */
+const BLENDER_HOST_LOADER_PYTHON = String.raw`
+import json
+import math
+import os
+import random
+import sys
+import bpy
+import bmesh
+from mathutils import Euler, Matrix, Vector
+
+${BLENDER_PYTHON_AST_GUARD_SNIPPET}
+
+def set_bsdf_input(bsdf, names, value):
+    for name in names:
+        if name in bsdf.inputs:
+            bsdf.inputs[name].default_value = value
+            return
+
+def make_pbr_material(name, base_color, metallic=0.0, roughness=0.45, emission=None, emission_strength=0.0, coat=0.0, alpha=1.0):
+    mat = bpy.data.materials.new(name=name)
+    mat.use_nodes = True
+    nt = mat.node_tree
+    bsdf = nt.nodes.get("Principled BSDF")
+    if bsdf is None:
+        bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
+    set_bsdf_input(bsdf, ("Base Color",), (base_color[0], base_color[1], base_color[2], 1.0))
+    set_bsdf_input(bsdf, ("Metallic",), float(metallic))
+    set_bsdf_input(bsdf, ("Roughness",), float(roughness))
+    if coat > 0.0:
+        set_bsdf_input(bsdf, ("Coat Weight", "Clearcoat"), float(coat))
+    if alpha < 1.0:
+        set_bsdf_input(bsdf, ("Alpha",), float(alpha))
+        if hasattr(mat, "blend_method"):
+            try:
+                mat.blend_method = "BLEND"
+            except Exception:
+                pass
+    if emission is not None and emission_strength > 0.0:
+        set_bsdf_input(bsdf, ("Emission Color", "Emission"), (emission[0], emission[1], emission[2], 1.0))
+        set_bsdf_input(bsdf, ("Emission Strength",), float(emission_strength))
+    return mat
+
+def create_mesh_object(name, bm, material=None, location=(0.0, 0.0, 0.0), smooth=True):
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    mesh = bpy.data.meshes.new(name + "_Mesh")
+    bm.to_mesh(mesh)
+    bm.free()
+    if smooth:
+        for poly in mesh.polygons:
+            poly.use_smooth = True
+    obj = bpy.data.objects.new(name, mesh)
+    bpy.context.scene.collection.objects.link(obj)
+    obj.location = Vector(location)
+    if material is not None:
+        if isinstance(material, (list, tuple)):
+            for m in material:
+                obj.data.materials.append(m)
+        else:
+            obj.data.materials.append(material)
+    return obj
+
+def bm_add_box(bm, center, size, mat_index=0, rot_euler=(0.0, 0.0, 0.0)):
+    sx, sy, sz = size
+    mat = Matrix.Translation(Vector(center)) @ Euler(rot_euler, "XYZ").to_matrix().to_4x4() @ Matrix.Diagonal((sx, sy, sz, 1.0))
+    ret = bmesh.ops.create_cube(bm, size=1.0, matrix=mat)
+    verts = set(ret["verts"])
+    for f in bm.faces:
+        if all(v in verts for v in f.verts):
+            f.material_index = mat_index
+    return ret["verts"]
+
+def bm_add_cylinder(bm, center, radius_bottom, radius_top, depth, segments=24, mat_index=0, rot_euler=(0.0, 0.0, 0.0)):
+    mat = Matrix.Translation(Vector(center)) @ Euler(rot_euler, "XYZ").to_matrix().to_4x4()
+    ret = bmesh.ops.create_cone(
+        bm,
+        cap_ends=True,
+        cap_tris=False,
+        segments=segments,
+        radius1=radius_bottom,
+        radius2=radius_top,
+        depth=depth,
+        matrix=mat,
+    )
+    verts = set(ret["verts"])
+    for f in bm.faces:
+        if all(v in verts for v in f.verts):
+            f.material_index = mat_index
+    return ret["verts"]
+
+def bm_add_revolved_profile(bm, profile_rz, segments=48, axis="X", center=(0.0, 0.0, 0.0), mat_index=0):
+    cx, cy, cz = center
+    rings = []
+    for i in range(segments):
+        ang = (2.0 * math.pi * i) / segments
+        ca, sa = math.cos(ang), math.sin(ang)
+        ring = []
+        for r, axial in profile_rz:
+            if axis == "X":
+                v = bm.verts.new((cx + axial, cy + r * ca, cz + r * sa))
+            elif axis == "Y":
+                v = bm.verts.new((cx + r * ca, cy + axial, cz + r * sa))
+            else:
+                v = bm.verts.new((cx + r * ca, cy + r * sa, cz + axial))
+            ring.append(v)
+        rings.append(ring)
+    n_pts = len(profile_rz)
+    for i in range(segments):
+        r0 = rings[i]
+        r1 = rings[(i + 1) % segments]
+        for j in range(n_pts):
+            jn = (j + 1) % n_pts
+            try:
+                f = bm.faces.new((r0[j], r1[j], r1[jn], r0[jn]))
+                f.material_index = mat_index
+            except ValueError:
+                pass
+
+def add_uv_projection(obj):
+    mesh = obj.data
+    if not mesh.uv_layers:
+        mesh.uv_layers.new(name="UVMap")
+    uv_layer = mesh.uv_layers.active.data
+    verts = mesh.vertices
+    for poly in mesh.polygons:
+        n = poly.normal
+        ax, ay, az = abs(n.x), abs(n.y), abs(n.z)
+        for li in poly.loop_indices:
+            co = verts[mesh.loops[li].vertex_index].co
+            if az >= ax and az >= ay:
+                uv_layer[li].uv = (co.x * 0.5 + 0.5, co.y * 0.5 + 0.5)
+            elif ax >= ay:
+                uv_layer[li].uv = (co.y * 0.5 + 0.5, co.z * 0.5 + 0.5)
+            else:
+                uv_layer[li].uv = (co.x * 0.5 + 0.5, co.z * 0.5 + 0.5)
+
+def build_hero_sports_car_lod0(params, seed):
+    rng = random.Random(seed)
+    subsurf_levels = int(params.get("subsurfLevels", 2))
+    subsurf_levels = max(0, min(3, subsurf_levels))
+    wheel_segments = int(params.get("wheelSegments", 40))
+    wheel_segments = max(16, min(64, wheel_segments))
+    paint_rgb = params.get("paintColor", [0.06, 0.34, 0.78])
+    if not (isinstance(paint_rgb, list) and len(paint_rgb) == 3):
+        paint_rgb = [0.06, 0.34, 0.78]
+
+    mat_paint = make_pbr_material("CarPaint_CyberMetallic", paint_rgb, metallic=0.86, roughness=0.16, coat=1.0)
+    mat_glass = make_pbr_material("Cockpit_Glass", (0.04, 0.08, 0.14), metallic=0.08, roughness=0.05, coat=0.9, alpha=0.88)
+    mat_carbon = make_pbr_material("Trim_CarbonMatte", (0.05, 0.055, 0.065), metallic=0.22, roughness=0.40)
+    mat_rubber = make_pbr_material("Tire_Rubber", (0.04, 0.04, 0.045), metallic=0.0, roughness=0.84)
+    mat_alloy = make_pbr_material("Rim_Alloy", (0.76, 0.79, 0.84), metallic=0.94, roughness=0.20)
+    mat_head = make_pbr_material("Headlight_Emissive", (0.85, 0.96, 1.0), metallic=0.0, roughness=0.1, emission=(0.8, 0.95, 1.0), emission_strength=6.5)
+    mat_tail = make_pbr_material("Taillight_Emissive", (0.95, 0.08, 0.12), metallic=0.0, roughness=0.12, emission=(1.0, 0.06, 0.10), emission_strength=7.5)
+    mat_caliper = make_pbr_material("BrakeCaliper_Accent", (0.88, 0.14, 0.08), metallic=0.5, roughness=0.28)
+    mat_leather = make_pbr_material("Cockpit_Leather", (0.09, 0.095, 0.11), metallic=0.02, roughness=0.62)
+
+    # --- 1. Chassis_Body: Lofted sculpted supercar fuselage + aero kit ---
+    bm_body = bmesh.new()
+    # Station profile along Y (front = +2.28, rear = -2.28)
+    # Each station: (y, half_width_low, half_width_belt, half_width_roof, z_floor, z_belt, z_roof)
+    stations = [
+        (2.26, 0.72, 0.66, 0.42, 0.16, 0.42, 0.44),
+        (2.02, 0.86, 0.88, 0.56, 0.14, 0.58, 0.62),
+        (1.55, 0.95, 0.98, 0.68, 0.13, 0.72, 0.76),
+        (1.05, 0.96, 0.98, 0.74, 0.13, 0.78, 0.84),
+        (0.55, 0.95, 0.96, 0.68, 0.13, 0.82, 1.12),
+        (-0.05, 0.96, 0.97, 0.64, 0.13, 0.84, 1.21),
+        (-0.72, 0.98, 1.00, 0.60, 0.13, 0.88, 1.15),
+        (-1.38, 0.99, 1.01, 0.66, 0.14, 0.90, 0.98),
+        (-1.92, 0.94, 0.96, 0.72, 0.16, 0.88, 0.92),
+        (-2.24, 0.84, 0.86, 0.66, 0.22, 0.84, 0.86),
+    ]
+    rings = []
+    for (y, wl, wb, wr, zf, zb, zr) in stations:
+        pts = [
+            (-wl, y, zf),
+            (-wb, y, (zf + zb) * 0.52),
+            (-wb * 0.96, y, zb),
+            (-wr, y, zr),
+            (0.0, y, zr + 0.03),
+            (wr, y, zr),
+            (wb * 0.96, y, zb),
+            (wb, y, (zf + zb) * 0.52),
+            (wl, y, zf),
+            (0.0, y, zf - 0.01),
+        ]
+        rings.append([bm_body.verts.new(p) for p in pts])
+
+    ring_len = len(rings[0])
+    for s_idx in range(len(rings) - 1):
+        r0 = rings[s_idx]
+        r1 = rings[s_idx + 1]
+        is_canopy_span = 3 <= s_idx <= 6
+        for k in range(ring_len):
+            kn = (k + 1) % ring_len
+            f = bm_body.faces.new((r0[k], r0[kn], r1[kn], r1[k]))
+            # Canopy glazing spans indices 2..6
+            if is_canopy_span and k in (2, 3, 4, 5):
+                f.material_index = 1  # Cockpit_Glass
+            elif k in (8, 9):
+                f.material_index = 2  # Trim_CarbonMatte underbody
+            else:
+                f.material_index = 0  # CarPaint_CyberMetallic
+
+    # Cap nose and tail
+    bm_body.faces.new(list(reversed(rings[0]))).material_index = 2
+    bm_body.faces.new(rings[-1]).material_index = 2
+
+    # Sculpted aero splitter, side skirts, rear diffuser fins, rear GT wing, headlights & cyber tailbar
+    bm_add_box(bm_body, (0.0, 2.24, 0.13), (1.76, 0.28, 0.045), mat_index=2)
+    bm_add_box(bm_body, (-0.98, 0.0, 0.15), (0.08, 2.42, 0.09), mat_index=2)
+    bm_add_box(bm_body, (0.98, 0.0, 0.15), (0.08, 2.42, 0.09), mat_index=2)
+    bm_add_box(bm_body, (0.0, -2.20, 0.20), (1.68, 0.22, 0.14), mat_index=2)
+    for fin_x in (-0.54, -0.27, 0.0, 0.27, 0.54):
+        bm_add_box(bm_body, (fin_x, -2.24, 0.19), (0.03, 0.26, 0.15), mat_index=2)
+
+    # Rear wing + dual swan-neck pylons + endplates
+    bm_add_box(bm_body, (0.0, -2.14, 1.09), (1.82, 0.28, 0.035), mat_index=2, rot_euler=(0.08, 0.0, 0.0))
+    bm_add_box(bm_body, (-0.42, -2.06, 0.96), (0.04, 0.20, 0.24), mat_index=2)
+    bm_add_box(bm_body, (0.42, -2.06, 0.96), (0.04, 0.20, 0.24), mat_index=2)
+    bm_add_box(bm_body, (-0.92, -2.14, 1.07), (0.025, 0.34, 0.17), mat_index=0)
+    bm_add_box(bm_body, (0.92, -2.14, 1.07), (0.025, 0.34, 0.17), mat_index=0)
+
+    # Headlights & full-width taillight bar
+    bm_add_box(bm_body, (-0.64, 2.12, 0.54), (0.34, 0.14, 0.06), mat_index=3, rot_euler=(0.0, 0.0, 0.18))
+    bm_add_box(bm_body, (0.64, 2.12, 0.54), (0.34, 0.14, 0.06), mat_index=3, rot_euler=(0.0, 0.0, -0.18))
+    bm_add_box(bm_body, (0.0, -2.25, 0.78), (1.58, 0.06, 0.055), mat_index=4)
+
+    # Sculpted fender vents & roof scoop
+    bm_add_box(bm_body, (0.0, -0.42, 1.21), (0.34, 0.54, 0.075), mat_index=2)
+    for side in (-1.0, 1.0):
+        bm_add_box(bm_body, (side * 0.93, 0.74, 0.52), (0.08, 0.34, 0.22), mat_index=2)
+        bm_add_box(bm_body, (side * 0.96, -0.82, 0.58), (0.09, 0.42, 0.26), mat_index=2)
+
+    chassis_obj = create_mesh_object(
+        "Chassis_Body",
+        bm_body,
+        material=[mat_paint, mat_glass, mat_carbon, mat_head, mat_tail],
+    )
+    if subsurf_levels > 0:
+        mod_sub = chassis_obj.modifiers.new("ChassisSubsurf", "SUBSURF")
+        chassis_lvl = min(3, subsurf_levels + 1)
+        mod_sub.levels = chassis_lvl
+        mod_sub.render_levels = chassis_lvl
+    add_uv_projection(chassis_obj)
+
+    # --- 2. Cockpit_Interior: dashboard, console, twin bucket seats ---
+    bm_cockpit = bmesh.new()
+    bm_add_box(bm_cockpit, (0.0, 0.0, 0.24), (1.28, 1.38, 0.08), mat_index=0)
+    bm_add_box(bm_cockpit, (0.0, 0.58, 0.66), (1.24, 0.36, 0.24), mat_index=0)
+    bm_add_box(bm_cockpit, (0.0, 0.48, 0.74), (0.56, 0.08, 0.14), mat_index=2)
+    bm_add_box(bm_cockpit, (0.0, -0.04, 0.42), (0.24, 1.18, 0.28), mat_index=1)
+    for sx in (-0.36, 0.36):
+        bm_add_box(bm_cockpit, (sx, -0.14, 0.36), (0.44, 0.48, 0.11), mat_index=0)
+        bm_add_box(bm_cockpit, (sx, -0.36, 0.68), (0.42, 0.12, 0.58), mat_index=0, rot_euler=(-0.18, 0.0, 0.0))
+        bm_add_box(bm_cockpit, (sx, -0.40, 0.98), (0.24, 0.10, 0.18), mat_index=0)
+        bm_add_box(bm_cockpit, (sx - 0.19, -0.24, 0.56), (0.08, 0.34, 0.34), mat_index=1)
+        bm_add_box(bm_cockpit, (sx + 0.19, -0.24, 0.56), (0.08, 0.34, 0.34), mat_index=1)
+    cockpit_obj = create_mesh_object("Cockpit_Interior", bm_cockpit, material=[mat_leather, mat_carbon, mat_head])
+    if subsurf_levels > 0:
+        m_c = cockpit_obj.modifiers.new("CockpitSubsurf", "SUBSURF")
+        m_c.levels = min(2, subsurf_levels)
+        m_c.render_levels = min(2, subsurf_levels)
+    add_uv_projection(cockpit_obj)
+
+    # --- 3. Mirror_Rearview: interior mirror + aero side mirrors ---
+    bm_mirror = bmesh.new()
+    bm_add_box(bm_mirror, (0.0, 0.36, 1.05), (0.24, 0.05, 0.075), mat_index=0)
+    bm_add_box(bm_mirror, (0.0, 0.39, 1.09), (0.03, 0.04, 0.08), mat_index=0)
+    bm_add_box(bm_mirror, (0.0, 0.33, 1.05), (0.21, 0.015, 0.06), mat_index=1)
+    for side in (-1.0, 1.0):
+        bm_add_box(bm_mirror, (side * 1.02, 0.48, 0.84), (0.18, 0.06, 0.045), mat_index=0, rot_euler=(0.0, side * 0.18, 0.0))
+        bm_add_box(bm_mirror, (side * 1.12, 0.46, 0.87), (0.19, 0.11, 0.095), mat_index=2)
+        bm_add_box(bm_mirror, (side * 1.12, 0.40, 0.87), (0.16, 0.015, 0.075), mat_index=1)
+    mirror_obj = create_mesh_object("Mirror_Rearview", bm_mirror, material=[mat_carbon, mat_alloy, mat_paint])
+    if subsurf_levels > 0:
+        m_m = mirror_obj.modifiers.new("MirrorSubsurf", "SUBSURF")
+        m_m.levels = 1
+        m_m.render_levels = 1
+    add_uv_projection(mirror_obj)
+
+    # --- 4. Steering_Wheel: sport wheel rim, hub, 3 spokes ---
+    bm_steer = bmesh.new()
+    steer_center = (-0.36, 0.34, 0.74)
+    rim_r = 0.165
+    tube_r = 0.020
+    rim_segs = 32
+    tube_segs = 12
+    torus_rings = []
+    for i in range(rim_segs):
+        theta = (2.0 * math.pi * i) / rim_segs
+        ct, st = math.cos(theta), math.sin(theta)
+        ring = []
+        for j in range(tube_segs):
+            phi = (2.0 * math.pi * j) / tube_segs
+            cp, sp = math.cos(phi), math.sin(phi)
+            rx = (rim_r + tube_r * cp) * ct
+            rz = (rim_r + tube_r * cp) * st
+            ry = tube_r * sp
+            ring.append(bm_steer.verts.new((rx, ry, rz)))
+        torus_rings.append(ring)
+    for i in range(rim_segs):
+        r0 = torus_rings[i]
+        r1 = torus_rings[(i + 1) % rim_segs]
+        for j in range(tube_segs):
+            jn = (j + 1) % tube_segs
+            f = bm_steer.faces.new((r0[j], r1[j], r1[jn], r0[jn]))
+            f.material_index = 0
+    bm_add_cylinder(bm_steer, (0.0, 0.0, 0.0), 0.052, 0.048, 0.055, segments=20, mat_index=1, rot_euler=(math.pi * 0.5, 0.0, 0.0))
+    for ang in (0.0, math.pi, -math.pi * 0.5):
+        sx = math.cos(ang) * 0.085
+        sz = math.sin(ang) * 0.085
+        bm_add_box(bm_steer, (sx, 0.0, sz), (0.14 if abs(math.cos(ang)) > 0.5 else 0.032, 0.024, 0.032 if abs(math.cos(ang)) > 0.5 else 0.14), mat_index=1)
+    steer_obj = create_mesh_object("Steering_Wheel", bm_steer, material=[mat_leather, mat_carbon], location=steer_center)
+    steer_obj.rotation_euler = Euler((0.28, 0.0, 0.0), "XYZ")
+    add_uv_projection(steer_obj)
+
+    # --- 5. Independent Wheels: Wheel_FL, Wheel_FR, Wheel_RL, Wheel_RR ---
+    wheel_specs = [
+        ("Wheel_FL", (-0.96, 1.38, 0.35), 0.35, 0.27),
+        ("Wheel_FR", (0.96, 1.38, 0.35), 0.35, 0.27),
+        ("Wheel_RL", (-0.98, -1.36, 0.365), 0.365, 0.31),
+        ("Wheel_RR", (0.98, -1.36, 0.365), 0.365, 0.31),
+    ]
+    for w_name, loc, radius, width in wheel_specs:
+        bm_w = bmesh.new()
+        hw = width * 0.5
+        rim_r_outer = radius * 0.67
+        tire_profile = [
+            (rim_r_outer, -hw * 0.88),
+            (radius * 0.88, -hw),
+            (radius, -hw * 0.84),
+            (radius * 1.005, -hw * 0.30),
+            (radius * 1.005, hw * 0.30),
+            (radius, hw * 0.84),
+            (radius * 0.88, hw),
+            (rim_r_outer, hw * 0.88),
+            (rim_r_outer * 0.92, hw * 0.78),
+            (rim_r_outer * 0.92, -hw * 0.78),
+        ]
+        bm_add_revolved_profile(bm_w, tire_profile, segments=wheel_segments, axis="X", mat_index=0)
+        # Concave alloy barrel & center hub
+        rim_profile = [
+            (rim_r_outer * 0.94, -hw * 0.78),
+            (rim_r_outer * 0.94, hw * 0.78),
+            (rim_r_outer * 0.82, hw * 0.78),
+            (rim_r_outer * 0.82, -hw * 0.78),
+        ]
+        bm_add_revolved_profile(bm_w, rim_profile, segments=wheel_segments, axis="X", mat_index=1)
+        bm_add_cylinder(bm_w, (0.0, 0.0, 0.0), rim_r_outer * 0.26, rim_r_outer * 0.24, width * 0.55, segments=24, mat_index=1, rot_euler=(0.0, math.pi * 0.5, 0.0))
+        # 5-twin-spoke concave alloy star
+        outer_sign = -1.0 if loc[0] < 0 else 1.0
+        for s in range(5):
+            ang = (2.0 * math.pi * s) / 5.0
+            for delta in (-0.11, 0.11):
+                a = ang + delta
+                cy = math.cos(a) * (rim_r_outer * 0.50)
+                cz = math.sin(a) * (rim_r_outer * 0.50)
+                bm_add_box(bm_w, (outer_sign * hw * 0.36, cy, cz), (0.036, rim_r_outer * 0.66, 0.028), mat_index=1, rot_euler=(a, 0.0, 0.0))
+        # Brake rotor + caliper
+        bm_add_cylinder(bm_w, (-outer_sign * hw * 0.14, 0.0, 0.0), rim_r_outer * 0.70, rim_r_outer * 0.70, 0.034, segments=28, mat_index=1, rot_euler=(0.0, math.pi * 0.5, 0.0))
+        bm_add_box(bm_w, (-outer_sign * hw * 0.12, -rim_r_outer * 0.56, 0.04), (0.075, 0.11, 0.15), mat_index=2)
+        w_obj = create_mesh_object(w_name, bm_w, material=[mat_rubber, mat_alloy, mat_caliper], location=loc)
+        if subsurf_levels >= 2:
+            m_w = w_obj.modifiers.new("WheelSubsurf", "SUBSURF")
+            m_w.levels = 1
+            m_w.render_levels = 1
+        add_uv_projection(w_obj)
+
+    _ = rng.random()
+    return {"export_apply": True}
+
+def build_architectural_facade_block(params, seed):
+    rng = random.Random(seed)
+    stories = max(2, min(12, int(params.get("stories", 4))))
+    bays = max(2, min(8, int(params.get("bays", 4))))
+    width = float(params.get("width", 12.0))
+    depth = float(params.get("depth", 6.0))
+    story_h = float(params.get("storyHeight", 3.2))
+    ground_h = float(params.get("groundHeight", 4.0))
+
+    mat_stone = make_pbr_material("Facade_Stone", (0.68, 0.65, 0.60), metallic=0.0, roughness=0.78)
+    mat_mullion = make_pbr_material("Facade_Mullion", (0.12, 0.13, 0.15), metallic=0.72, roughness=0.35)
+    mat_glass = make_pbr_material("Facade_Glass", (0.14, 0.24, 0.34), metallic=0.1, roughness=0.08, coat=0.8)
+    mat_warm = make_pbr_material("Storefront_Glow", (0.95, 0.76, 0.48), metallic=0.0, roughness=0.3, emission=(1.0, 0.78, 0.45), emission_strength=2.2)
+    mat_steel = make_pbr_material("Rooftop_Steel", (0.52, 0.55, 0.58), metallic=0.82, roughness=0.36)
+
+    bay_w = width / bays
+    # 1. Recessed storefront base
+    bm_store = bmesh.new()
+    bm_add_box(bm_store, (0.0, 0.45, ground_h * 0.5), (width, depth - 0.9, ground_h), mat_index=0)
+    for b in range(bays + 1):
+        px = -width * 0.5 + b * bay_w
+        bm_add_box(bm_store, (px, -depth * 0.5 + 0.35, ground_h * 0.5), (0.42, 0.72, ground_h), mat_index=0)
+    for b in range(bays):
+        cx = -width * 0.5 + (b + 0.5) * bay_w
+        bm_add_box(bm_store, (cx, -depth * 0.5 + 0.68, ground_h * 0.46), (bay_w - 0.52, 0.08, ground_h * 0.76), mat_index=2)
+        bm_add_box(bm_store, (cx, -depth * 0.5 + 0.76, ground_h * 0.46), (bay_w - 0.62, 0.04, ground_h * 0.68), mat_index=3)
+        bm_add_box(bm_store, (cx, -depth * 0.5 + 0.62, 0.24), (bay_w - 0.44, 0.20, 0.48), mat_index=1)
+    add_uv_projection(create_mesh_object("Storefront_Base", bm_store, material=[mat_stone, mat_mullion, mat_glass, mat_warm]))
+
+    # 2. Entry awning
+    bm_awn = bmesh.new()
+    bm_add_box(bm_awn, (0.0, -depth * 0.5 - 0.58, ground_h - 0.22), (width * 0.96, 1.35, 0.14), mat_index=0, rot_euler=(0.08, 0.0, 0.0))
+    for b in range(bays + 1):
+        px = -width * 0.5 + b * bay_w
+        bm_add_box(bm_awn, (px * 0.92, -depth * 0.5 - 0.45, ground_h + 0.18), (0.06, 0.95, 0.06), mat_index=1, rot_euler=(0.48, 0.0, 0.0))
+    add_uv_projection(create_mesh_object("Entry_Awning", bm_awn, material=[mat_mullion, mat_steel]))
+
+    # 3. Upper facade body with recessed windows
+    upper_h = (stories - 1) * story_h
+    bm_fac = bmesh.new()
+    bm_add_box(bm_fac, (0.0, 0.18, ground_h + upper_h * 0.5), (width, depth - 0.36, upper_h), mat_index=0)
+    for st in range(stories - 1):
+        z_floor = ground_h + st * story_h
+        bm_add_box(bm_fac, (0.0, -depth * 0.5 + 0.10, z_floor + 0.22), (width + 0.16, 0.26, 0.44), mat_index=0)
+        for b in range(bays + 1):
+            px = -width * 0.5 + b * bay_w
+            bm_add_box(bm_fac, (px, -depth * 0.5 + 0.16, z_floor + story_h * 0.5), (0.44, 0.36, story_h), mat_index=0)
+        for b in range(bays):
+            cx = -width * 0.5 + (b + 0.5) * bay_w
+            bm_add_box(bm_fac, (cx, -depth * 0.5 + 0.30, z_floor + story_h * 0.54), (bay_w - 0.56, 0.06, story_h * 0.62), mat_index=2)
+            bm_add_box(bm_fac, (cx, -depth * 0.5 + 0.24, z_floor + story_h * 0.54), (0.08, 0.12, story_h * 0.64), mat_index=1)
+    add_uv_projection(create_mesh_object("Facade_Body", bm_fac, material=[mat_stone, mat_mullion, mat_glass]))
+
+    # 4. Projecting balconies
+    bm_bal = bmesh.new()
+    for st in range(stories - 1):
+        z_floor = ground_h + st * story_h
+        for b in range(bays):
+            if (b + st) % 2 == 0:
+                cx = -width * 0.5 + (b + 0.5) * bay_w
+                bm_add_box(bm_bal, (cx, -depth * 0.5 - 0.48, z_floor + 0.10), (bay_w * 0.78, 0.96, 0.16), mat_index=0)
+                bm_add_box(bm_bal, (cx, -depth * 0.5 - 0.92, z_floor + 0.62), (bay_w * 0.78, 0.06, 0.94), mat_index=1)
+                bm_add_box(bm_bal, (cx - bay_w * 0.37, -depth * 0.5 - 0.48, z_floor + 0.62), (0.06, 0.92, 0.94), mat_index=1)
+                bm_add_box(bm_bal, (cx + bay_w * 0.37, -depth * 0.5 - 0.48, z_floor + 0.62), (0.06, 0.92, 0.94), mat_index=1)
+    add_uv_projection(create_mesh_object("Balcony_Tier", bm_bal, material=[mat_stone, mat_mullion]))
+
+    # 5. Parapet crown
+    roof_z = ground_h + upper_h
+    bm_par = bmesh.new()
+    bm_add_box(bm_par, (0.0, -depth * 0.5 + 0.12, roof_z + 0.48), (width + 0.30, 0.44, 0.96), mat_index=0)
+    bm_add_box(bm_par, (0.0, -depth * 0.5 - 0.06, roof_z + 0.96), (width + 0.46, 0.58, 0.18), mat_index=1)
+    bm_add_box(bm_par, (0.0, depth * 0.5 - 0.16, roof_z + 0.42), (width, 0.32, 0.84), mat_index=0)
+    bm_add_box(bm_par, (-width * 0.5 + 0.16, 0.0, roof_z + 0.42), (0.32, depth, 0.84), mat_index=0)
+    bm_add_box(bm_par, (width * 0.5 - 0.16, 0.0, roof_z + 0.42), (0.32, depth, 0.84), mat_index=0)
+    add_uv_projection(create_mesh_object("Parapet_Crown", bm_par, material=[mat_stone, mat_mullion]))
+
+    # 6. Rooftop HVAC & mechanical equipment
+    bm_roof = bmesh.new()
+    bm_add_box(bm_roof, (-width * 0.22, 0.3, roof_z + 0.95), (2.4, 2.0, 1.9), mat_index=0)
+    bm_add_box(bm_roof, (width * 0.18, 0.4, roof_z + 0.55), (1.8, 1.4, 1.1), mat_index=1)
+    bm_add_cylinder(bm_roof, (width * 0.18 - 0.4, 0.4, roof_z + 1.16), 0.34, 0.34, 0.16, segments=20, mat_index=0)
+    bm_add_cylinder(bm_roof, (width * 0.18 + 0.4, 0.4, roof_z + 1.16), 0.34, 0.34, 0.16, segments=20, mat_index=0)
+    bm_add_box(bm_roof, (0.0, 1.1, roof_z + 0.28), (width * 0.46, 0.36, 0.36), mat_index=1)
+    _ = rng.random()
+    add_uv_projection(create_mesh_object("Rooftop_Equipment", bm_roof, material=[mat_mullion, mat_steel]))
+    return {"export_apply": True}
+
+def build_street_prop_hero(params, seed):
+    rng = random.Random(seed)
+    variant = str(params.get("variant", "street-lamp")).strip().lower()
+    mat_dark = make_pbr_material("Prop_DarkMetal", (0.14, 0.16, 0.19), metallic=0.82, roughness=0.34)
+    mat_accent = make_pbr_material("Prop_Accent", (0.86, 0.24, 0.14), metallic=0.35, roughness=0.38)
+    mat_glow = make_pbr_material("Prop_Emissive", (1.0, 0.92, 0.72), metallic=0.0, roughness=0.1, emission=(1.0, 0.88, 0.62), emission_strength=6.0)
+    mat_glass = make_pbr_material("Prop_Glass", (0.18, 0.28, 0.36), metallic=0.08, roughness=0.06, alpha=0.85)
+
+    bm_base = bmesh.new()
+    bm_prim = bmesh.new()
+    bm_det = bmesh.new()
+
+    if variant == "vending-machine":
+        bm_add_box(bm_base, (0.0, 0.0, 0.08), (1.16, 0.86, 0.16), mat_index=0)
+        bm_add_box(bm_prim, (0.0, 0.0, 1.06), (1.10, 0.80, 1.84), mat_index=1)
+        bm_add_box(bm_det, (-0.12, -0.41, 1.24), (0.68, 0.04, 1.06), mat_index=2)
+        bm_add_box(bm_det, (0.36, -0.41, 1.18), (0.20, 0.05, 0.42), mat_index=0)
+        bm_add_box(bm_det, (-0.12, -0.39, 0.44), (0.68, 0.08, 0.26), mat_index=0)
+        for row in range(4):
+            bm_add_box(bm_det, (-0.12, -0.34, 0.86 + row * 0.24), (0.62, 0.10, 0.03), mat_index=3)
+    elif variant == "traffic-gantry":
+        span = float(params.get("spanMeters", 8.0))
+        height = float(params.get("heightMeters", 6.2))
+        for side in (-1.0, 1.0):
+            bm_add_box(bm_base, (side * span * 0.5, 0.0, 0.35), (0.72, 0.72, 0.70), mat_index=0)
+            bm_add_cylinder(bm_prim, (side * span * 0.5, 0.0, height * 0.5), 0.20, 0.17, height, segments=18, mat_index=0)
+        bm_add_box(bm_prim, (0.0, 0.0, height - 0.35), (span + 0.6, 0.42, 0.48), mat_index=0)
+        bm_add_box(bm_det, (0.0, -0.26, height - 0.32), (3.4, 0.08, 1.15), mat_index=1)
+        for lx in (-2.2, 0.0, 2.2):
+            bm_add_box(bm_det, (lx, -0.30, height - 1.05), (0.34, 0.22, 0.82), mat_index=0)
+            bm_add_cylinder(bm_det, (lx, -0.42, height - 0.84), 0.09, 0.09, 0.04, segments=16, mat_index=3, rot_euler=(math.pi * 0.5, 0.0, 0.0))
+    else:
+        # street-lamp hero
+        bm_add_cylinder(bm_base, (0.0, 0.0, 0.16), 0.32, 0.24, 0.32, segments=20, mat_index=0)
+        bm_add_cylinder(bm_base, (0.0, 0.0, 0.68), 0.22, 0.14, 0.76, segments=20, mat_index=0)
+        bm_add_cylinder(bm_prim, (0.0, 0.0, 3.25), 0.12, 0.075, 4.5, segments=20, mat_index=0)
+        bm_add_box(bm_prim, (0.0, 0.0, 5.45), (2.25, 0.11, 0.11), mat_index=0)
+        for side in (-1.0, 1.0):
+            bm_add_box(bm_det, (side * 1.02, 0.0, 5.36), (0.48, 0.28, 0.11), mat_index=1)
+            bm_add_box(bm_det, (side * 1.02, 0.0, 5.29), (0.40, 0.22, 0.04), mat_index=3)
+        bm_add_box(bm_det, (0.0, -0.14, 2.15), (0.28, 0.16, 0.44), mat_index=1)
+
+    _ = rng.random()
+    add_uv_projection(create_mesh_object("Prop_Base", bm_base, material=[mat_dark, mat_accent, mat_glass, mat_glow]))
+    add_uv_projection(create_mesh_object("Prop_Primary", bm_prim, material=[mat_dark, mat_accent, mat_glass, mat_glow]))
+    add_uv_projection(create_mesh_object("Prop_Detail", bm_det, material=[mat_dark, mat_accent, mat_glass, mat_glow]))
+    return {"export_apply": True}
+
+def build_terrain_cliff_setpiece(params, seed):
+    rng = random.Random(seed)
+    width = float(params.get("width", 16.0))
+    depth = float(params.get("depth", 10.0))
+    cliff_h = float(params.get("cliffHeight", 8.5))
+    strata = max(3, min(10, int(params.get("strataCount", 5))))
+    has_waterfall = bool(params.get("hasWaterfall", True))
+    has_riverbank = bool(params.get("hasRiverbank", True))
+
+    mat_rock = make_pbr_material("Cliff_Rock", (0.34, 0.31, 0.28), metallic=0.0, roughness=0.88)
+    mat_moss = make_pbr_material("Cliff_Moss", (0.22, 0.36, 0.18), metallic=0.0, roughness=0.82)
+    mat_water = make_pbr_material("Waterfall_Surface", (0.24, 0.62, 0.82), metallic=0.04, roughness=0.08, coat=0.8, alpha=0.86)
+    mat_bank = make_pbr_material("Riverbank_Sand", (0.56, 0.48, 0.36), metallic=0.0, roughness=0.90)
+
+    # Stratified rock cliff shelves
+    bm_cliff = bmesh.new()
+    gx, gy = 28, 18
+    grid_verts = []
+    for iy in range(gy + 1):
+        row = []
+        v_norm = iy / gy  # 0 = front riverbank, 1 = back cliff crest
+        for ix in range(gx + 1):
+            u_norm = ix / gx
+            x = (u_norm - 0.5) * width
+            y = (v_norm - 0.5) * depth
+            raw_h = cliff_h * (v_norm ** 1.35)
+            # Quantize into sedimentary rock terraces + deterministic organic noise
+            terrace = math.floor(raw_h / (cliff_h / strata)) * (cliff_h / strata)
+            blend = 0.62 * terrace + 0.38 * raw_h
+            ripple = math.sin(u_norm * math.pi * 4.0 + seed * 0.17) * 0.42 + math.cos(v_norm * math.pi * 6.0) * 0.24
+            jitter = (rng.random() - 0.5) * 0.18
+            z = max(0.0, blend + ripple * v_norm + jitter * v_norm)
+            row.append(bm_cliff.verts.new((x, y, z)))
+        grid_verts.append(row)
+
+    for iy in range(gy):
+        for ix in range(gx):
+            v00 = grid_verts[iy][ix]
+            v10 = grid_verts[iy][ix + 1]
+            v11 = grid_verts[iy + 1][ix + 1]
+            v01 = grid_verts[iy + 1][ix]
+            f = bm_cliff.faces.new((v00, v10, v11, v01))
+            avg_z = (v00.co.z + v10.co.z + v11.co.z + v01.co.z) * 0.25
+            f.material_index = 1 if avg_z > cliff_h * 0.68 else 0
+    # Skirt underside for solid volume
+    bottom_ring = []
+    for ix in range(gx + 1):
+        bottom_ring.append(bm_cliff.verts.new((grid_verts[0][ix].co.x, grid_verts[0][ix].co.y, 0.0)))
+    for ix in range(gx):
+        bm_cliff.faces.new((bottom_ring[ix], bottom_ring[ix + 1], grid_verts[0][ix + 1], grid_verts[0][ix])).material_index = 0
+    add_uv_projection(create_mesh_object("Cliff_Strata", bm_cliff, material=[mat_rock, mat_moss]))
+
+    # Talus boulders
+    bm_boulders = bmesh.new()
+    for _ in range(10):
+        bx = (rng.random() - 0.5) * width * 0.82
+        by = -depth * 0.25 + (rng.random() - 0.5) * depth * 0.35
+        br = 0.45 + rng.random() * 0.85
+        mat_m = Matrix.Translation((bx, by, br * 0.55)) @ Matrix.Diagonal((br * 1.25, br * 0.95, br * 0.72, 1.0))
+        bmesh.ops.create_icosphere(bm_boulders, subdivisions=2, radius=1.0, matrix=mat_m)
+    add_uv_projection(create_mesh_object("Cliff_Boulders", bm_boulders, material=[mat_rock]))
+
+    if has_waterfall:
+        bm_wf = bmesh.new()
+        bm_add_box(bm_wf, (0.0, 0.0, cliff_h * 0.42), (width * 0.16, depth * 0.62, cliff_h * 0.82), mat_index=0, rot_euler=(0.48, 0.0, 0.0))
+        add_uv_projection(create_mesh_object("Waterfall_Ribbon", bm_wf, material=[mat_water]))
+
+    if has_riverbank:
+        bm_rb = bmesh.new()
+        bm_add_box(bm_rb, (0.0, -depth * 0.46, 0.14), (width, depth * 0.28, 0.28), mat_index=0)
+        bm_add_box(bm_rb, (0.0, -depth * 0.62, 0.06), (width, depth * 0.24, 0.08), mat_index=1)
+        add_uv_projection(create_mesh_object("Riverbank_Shelf", bm_rb, material=[mat_bank, mat_water]))
+
+    return {"export_apply": True}
+
+def build_hero_character_rigged(params, seed):
+    rng = random.Random(seed)
+    height = max(1.2, min(2.4, float(params.get("heightMeters", 1.78))))
+    scale = height / 1.78
+
+    mat_suit = make_pbr_material("Hero_Suit", (0.14, 0.24, 0.44), metallic=0.35, roughness=0.42)
+    mat_armor = make_pbr_material("Hero_Armor", (0.78, 0.80, 0.85), metallic=0.88, roughness=0.22)
+    mat_visor = make_pbr_material("Hero_Visor", (0.08, 0.85, 0.96), metallic=0.1, roughness=0.1, emission=(0.08, 0.85, 0.96), emission_strength=4.0)
+
+    # Create Armature
+    arm_data = bpy.data.armatures.new("Hero_Armature_Data")
+    arm_obj = bpy.data.objects.new("Hero_Armature", arm_data)
+    bpy.context.scene.collection.objects.link(arm_obj)
+    bpy.context.view_layer.objects.active = arm_obj
+    bpy.ops.object.mode_set(mode="EDIT")
+    eb = arm_data.edit_bones
+
+    def add_bone(b_name, head, tail, parent=None):
+        b = eb.new(b_name)
+        b.head = Vector(head) * scale
+        b.tail = Vector(tail) * scale
+        if parent is not None:
+            b.parent = parent
+        return b
+
+    hips = add_bone("Hips", (0.0, 0.0, 0.92), (0.0, 0.0, 1.06))
+    spine = add_bone("Spine", (0.0, 0.0, 1.06), (0.0, 0.0, 1.28), hips)
+    chest = add_bone("Chest", (0.0, 0.0, 1.28), (0.0, 0.0, 1.48), spine)
+    neck = add_bone("Neck", (0.0, 0.0, 1.48), (0.0, 0.0, 1.56), chest)
+    _head = add_bone("Head", (0.0, 0.0, 1.56), (0.0, 0.0, 1.78), neck)
+
+    for suffix, sx in (("L", 1.0), ("R", -1.0)):
+        sh = add_bone(f"Shoulder_{suffix}", (sx * 0.06, 0.0, 1.44), (sx * 0.19, 0.0, 1.43), chest)
+        ua = add_bone(f"UpperArm_{suffix}", (sx * 0.19, 0.0, 1.43), (sx * 0.44, 0.0, 1.38), sh)
+        la = add_bone(f"LowerArm_{suffix}", (sx * 0.44, 0.0, 1.38), (sx * 0.68, 0.0, 1.34), ua)
+        _ha = add_bone(f"Hand_{suffix}", (sx * 0.68, 0.0, 1.34), (sx * 0.78, 0.0, 1.33), la)
+
+        ul = add_bone(f"UpperLeg_{suffix}", (sx * 0.11, 0.0, 0.92), (sx * 0.11, 0.0, 0.50), hips)
+        ll = add_bone(f"LowerLeg_{suffix}", (sx * 0.11, 0.0, 0.50), (sx * 0.11, 0.0, 0.09), ul)
+        _ft = add_bone(f"Foot_{suffix}", (sx * 0.11, 0.0, 0.09), (sx * 0.11, -0.14, 0.02), ll)
+
+    bpy.ops.object.mode_set(mode="OBJECT")
+
+    # Build skinned Hero_Body mesh with explicit vertex groups mapped to bones
+    bm = bmesh.new()
+    part_defs = [
+        ("Hips", (0.0, 0.0, 0.96), (0.30, 0.20, 0.18), 0),
+        ("Spine", (0.0, 0.0, 1.18), (0.28, 0.18, 0.24), 0),
+        ("Chest", (0.0, 0.0, 1.38), (0.36, 0.22, 0.22), 1),
+        ("Head", (0.0, 0.0, 1.66), (0.20, 0.22, 0.24), 1),
+        ("Head", (0.0, -0.10, 1.68), (0.16, 0.04, 0.07), 2),
+        ("UpperArm_L", (0.31, 0.0, 1.41), (0.24, 0.10, 0.10), 1),
+        ("LowerArm_L", (0.56, 0.0, 1.36), (0.22, 0.085, 0.085), 0),
+        ("Hand_L", (0.73, 0.0, 1.33), (0.11, 0.075, 0.055), 1),
+        ("UpperArm_R", (-0.31, 0.0, 1.41), (0.24, 0.10, 0.10), 1),
+        ("LowerArm_R", (-0.56, 0.0, 1.36), (0.22, 0.085, 0.085), 0),
+        ("Hand_R", (-0.73, 0.0, 1.33), (0.11, 0.075, 0.055), 1),
+        ("UpperLeg_L", (0.11, 0.0, 0.71), (0.14, 0.14, 0.42), 0),
+        ("LowerLeg_L", (0.11, 0.0, 0.29), (0.11, 0.11, 0.40), 1),
+        ("Foot_L", (0.11, -0.05, 0.05), (0.10, 0.22, 0.09), 1),
+        ("UpperLeg_R", (-0.11, 0.0, 0.71), (0.14, 0.14, 0.42), 0),
+        ("LowerLeg_R", (-0.11, 0.0, 0.29), (0.11, 0.11, 0.40), 1),
+        ("Foot_R", (-0.11, -0.05, 0.05), (0.10, 0.22, 0.09), 1),
+    ]
+    vert_bone_assignments = []
+    for bone_name, center, size, mat_idx in part_defs:
+        sc = (center[0] * scale, center[1] * scale, center[2] * scale)
+        ss = (size[0] * scale, size[1] * scale, size[2] * scale)
+        created = bm_add_box(bm, sc, ss, mat_index=mat_idx)
+        for v in created:
+            vert_bone_assignments.append((v, bone_name))
+
+    bm.verts.ensure_lookup_table()
+    idx_map = {v: i for i, v in enumerate(bm.verts)}
+    bone_to_indices = {}
+    for v, bone_name in vert_bone_assignments:
+        bone_to_indices.setdefault(bone_name, []).append(idx_map[v])
+
+    body_obj = create_mesh_object("Hero_Body", bm, material=[mat_suit, mat_armor, mat_visor])
+    add_uv_projection(body_obj)
+    body_obj.parent = arm_obj
+    arm_mod = body_obj.modifiers.new("HeroArmature", "ARMATURE")
+    arm_mod.object = arm_obj
+    for bone_name, v_indices in bone_to_indices.items():
+        vg = body_obj.vertex_groups.new(name=bone_name)
+        vg.add(v_indices, 1.0, "REPLACE")
+
+    # Author a named Idle animation clip
+    bpy.context.view_layer.objects.active = arm_obj
+    bpy.ops.object.mode_set(mode="POSE")
+    action = bpy.data.actions.new(name="Idle")
+    arm_obj.animation_data_create()
+    arm_obj.animation_data.action = action
+    bpy.context.scene.frame_start = 1
+    bpy.context.scene.frame_end = 24
+    chest_pb = arm_obj.pose.bones.get("Chest")
+    head_pb = arm_obj.pose.bones.get("Head")
+    if chest_pb:
+        chest_pb.rotation_mode = "XYZ"
+        for frame, angle in ((1, 0.0), (12, 0.04), (24, 0.0)):
+            chest_pb.rotation_euler = (angle, 0.0, 0.0)
+            chest_pb.keyframe_insert(data_path="rotation_euler", frame=frame)
+    if head_pb:
+        head_pb.rotation_mode = "XYZ"
+        for frame, angle in ((1, 0.0), (12, -0.05), (24, 0.0)):
+            head_pb.rotation_euler = (0.0, 0.0, angle)
+            head_pb.keyframe_insert(data_path="rotation_euler", frame=frame)
+    bpy.ops.object.mode_set(mode="OBJECT")
+    _ = rng.random()
+    return {"export_apply": False}
+
+RECIPES = {
+    "hero-sports-car-lod0": build_hero_sports_car_lod0,
+    "architectural-facade-block": build_architectural_facade_block,
+    "street-prop-hero": build_street_prop_hero,
+    "terrain-cliff-setpiece": build_terrain_cliff_setpiece,
+    "hero-character-rigged": build_hero_character_rigged,
+}
+
+def main():
+    job_spec_path = os.environ["PM_BLENDER_JOB_SPEC"]
+    with open(job_spec_path, "r", encoding="utf-8") as fp:
+        spec = json.load(fp)
+
+    out_dir = os.environ["PM_BLENDER_OUTPUT_DIR"]
+    blend_out = os.path.join(out_dir, spec["blendFileName"])
+    glb_out = os.path.join(out_dir, spec["rawGlbFileName"])
+    mode = spec["mode"]
+
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+
+    export_apply = True
+    if mode == "parametric-library":
+        recipe_id = spec["recipeId"]
+        builder = RECIPES.get(recipe_id)
+        if builder is None:
+            raise ValueError(f"Unsupported Blender library recipe: {recipe_id}")
+        meta = builder(spec.get("recipeParams") or {}, int(spec.get("seed", 0)))
+        if isinstance(meta, dict) and "export_apply" in meta:
+            export_apply = bool(meta["export_apply"])
+    elif mode == "sandboxed-script":
+        script_path = spec["scriptFilePath"]
+        expected_sha = spec.get("scriptSourceSha256")
+        with open(script_path, "r", encoding="utf-8") as fp:
+            source_text = fp.read()
+        tree = pm_verify_sandboxed_script_ast(source_text, expected_sha)
+        code_obj = compile(tree, "<sandboxed-script>", "exec")
+        safe_globals = {
+            "__name__": "__main__",
+            "bpy": bpy,
+            "bmesh": bmesh,
+            "math": math,
+            "random": random,
+            "json": json,
+            "Vector": Vector,
+            "Matrix": Matrix,
+            "Euler": Euler,
+            "PM_OUTPUT_DIR": out_dir,
+            "PM_SEED": int(spec.get("seed", 0)),
+            "PM_PARAMS": spec.get("recipeParams") or {},
+        }
+        exec(code_obj, safe_globals, safe_globals)
+        if not os.path.isfile(glb_out):
+            export_apply = True
+    else:
+        raise ValueError(f"Unsupported Blender job mode: {mode}")
+
+    if not os.path.isfile(blend_out):
+        bpy.ops.wm.save_as_mainfile(filepath=blend_out)
+    if not os.path.isfile(glb_out):
+        res = bpy.ops.export_scene.gltf(
+            filepath=glb_out,
+            export_format="GLB",
+            export_apply=export_apply,
+            export_materials="EXPORT",
+            export_animations=True,
+            export_skins=True,
+        )
+        if "FINISHED" not in res:
+            raise RuntimeError(f"Blender glTF export did not finish: {res}")
+
+    print("PM_BLENDER_JOB_OK:" + json.dumps({
+        "blendFile": os.path.basename(blend_out),
+        "rawGlbFile": os.path.basename(glb_out),
+        "objectCount": len(bpy.data.objects),
+        "animationCount": len(bpy.data.actions),
+    }))
+
+main()
+`;
+
+export interface LocalBlenderExecutorOptions {
+  configuredBlenderPath?: string;
+  maxConcurrency?: number;
+  defaultWallClockSec?: number;
+  /** Optional shared SQLite WAL journal for cache & crash recovery. */
+  journal?: MediaJobJournal;
+  /** Optional explicit SQLite journal path (if `journal` is not provided). */
+  journalPath?: string;
+  /** Override sandbox verification (primarily for deterministic unit tests). */
+  sandboxModeOverride?: BlenderSandboxMode;
+  /** Optional wall-clock override in ms (primarily for fast timeout verification tests). */
+  wallClockLimitMsOverride?: number;
+  /** Optional test hook to invoke a controlled helper instead of system Blender. */
+  spawnSpec?: BlenderSpawnSpec;
+  /** Optional custom macOS sandbox-exec binary path. */
+  seatbeltBinary?: string;
+  /** Optional dynamic resolver for macOS sandbox-exec binary path (useful for fail-closed tests). */
+  resolveSeatbeltBinary?: () => string | undefined;
+}
+
+export interface LocalBlenderAssetExecutor extends BlenderAssetExecutor {
+  /** Clears cached capability probe so next call re-probes host Blender/sandbox. */
+  resetCapabilityCache(): void;
+  close(): void;
+}
+
+function buildErrorReceipt(params: {
+  jobKey: string;
+  order: BlenderAssetJobOrder;
+  status: Exclude<BlenderAssetJobStatus, "completed">;
+  sandboxMode: BlenderSandboxMode;
+  blenderVersion?: string;
+  platform: string;
+  wallTimeMs: number;
+  errorCode: string;
+  errorMessage: string;
+  zeroExternalUris?: boolean;
+  zeroSymlinkEscapes?: boolean;
+  warnings?: string[];
+}): BlenderAssetJobReceipt {
+  return BlenderAssetJobReceiptSchema.parse({
+    receiptVersion: 1,
+    jobKey: params.jobKey,
+    jobId: params.order.jobId,
+    slotId: params.order.slotId,
+    status: params.status,
+    mode: params.order.mode,
+    sandboxMode: params.sandboxMode,
+    originMode: params.order.originMode,
+    ...(params.blenderVersion ? { blenderVersion: params.blenderVersion } : {}),
+    platform: params.platform,
+    seed: params.order.seed,
+    optimizerVersion: BLENDER_RUNNER_OPTIMIZER_VERSION,
+    lodEntries: [],
+    totalBytes: 0,
+    validation: {
+      zeroExternalUris: params.zeroExternalUris ?? true,
+      zeroSymlinkEscapes: params.zeroSymlinkEscapes ?? true,
+      boundsFinite: false,
+      dracoVerified: false,
+      preservedNodeNames: [],
+      animationClipsVerified: false,
+      licenseProvenance: `pressmake-blender:${params.order.originMode}`,
+    },
+    wallTimeMs: Math.max(0, Math.round(params.wallTimeMs)),
+    reusedFromCache: false,
+    warnings: params.warnings ?? [],
+    errorCode: params.errorCode,
+    errorMessage: params.errorMessage.slice(0, 1000),
+    completedAtIso: new Date().toISOString(),
+  });
+}
+
+/**
+ * Creates a local `BlenderAssetExecutor` with:
+ * - Real Blender discovery + `io_scene_gltf2` probe + macOS Seatbelt OS sandbox verification
+ * - Controlled concurrency (1..2 slots), process-tree kill on timeout/cancel
+ * - Host-audited parametric `bpy` recipe library + AST-gated `sandboxed-script` execution
+ * - Multi-LOD Draco P16/N12/UV16 optimization + `preserveNodes` & finite bounds verification
+ * - Deterministic `jobKey` content-hash caching & crash recovery via `MediaJobJournal`
+ */
+export function createLocalBlenderExecutor(
+  options: LocalBlenderExecutorOptions = {},
+): LocalBlenderAssetExecutor {
+  const maxConcurrency = Math.max(1, Math.min(2, Math.round(options.maxConcurrency ?? 2)));
+  const defaultWallClockSec = Math.max(30, Math.min(600, Math.round(options.defaultWallClockSec ?? 180)));
+  const semaphore = new AsyncSemaphore(maxConcurrency);
+  const ownedJournals = new Map<string, MediaJobJournal>();
+  const targetDirLocks = new Map<string, Promise<void>>();
+  const inFlightJobs = new Map<string, Promise<BlenderAssetJobReceipt>>();
+  let cachedCapability: BlenderCapabilityReport | null = null;
+  let cachedVerified = false;
+  let inFlightProbe: Promise<BlenderCapabilityReport> | null = null;
+
+  function resolveSeatbeltBin(): string | undefined {
+    return options.resolveSeatbeltBinary?.() ?? options.seatbeltBinary;
+  }
+
+  function invalidateCapabilityCache(): void {
+    cachedCapability = null;
+    cachedVerified = false;
+  }
+
+  async function withTargetDirLock<T>(
+    canonicalWs: string,
+    outputRelDir: string,
+    fn: () => Promise<T>,
+  ): Promise<T> {
+    const key = `${canonicalWs}::${assertSafeRelativePosixPath(outputRelDir).toLowerCase()}`;
+    const prev = targetDirLocks.get(key) ?? Promise.resolve();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const chained = prev.then(() => gate);
+    targetDirLocks.set(key, chained);
+    await prev;
+    try {
+      return await fn();
+    } finally {
+      release();
+      if (targetDirLocks.get(key) === chained) {
+        targetDirLocks.delete(key);
+      }
+    }
+  }
+
+  async function tryReuseOrMaterializeFromJournal(params: {
+    journal: MediaJobJournal;
+    canonicalWs: string;
+    jobKey: string;
+    order: BlenderAssetJobOrder;
+    outputRelDir: string;
+    startedAt: number;
+    signal?: AbortSignal;
+    onProgress?: (stage: string, detail: string) => void;
+  }): Promise<BlenderAssetJobReceipt | null> {
+    const { journal, canonicalWs, jobKey, order, outputRelDir, startedAt, signal, onProgress } = params;
+
+    // 1. Exact target-directory materialization hit (fast path, zero copy)
+    const directMat = journal.getBlenderMaterialization(jobKey, outputRelDir);
+    if (directMat) {
+      const allInside = listReceiptArtifactRelPaths(directMat.receipt).every((p) =>
+        isRelPathInsideDir(p, outputRelDir),
+      );
+      const verified = allInside
+        ? await readVerifiedArtifactsFromDisk(canonicalWs, directMat.artifactHashes, order.maxOutputBytes, signal)
+        : null;
+      if (verified) {
+        const reused = BlenderAssetJobReceiptSchema.parse({
+          ...directMat.receipt,
+          jobId: order.jobId,
+          reusedFromCache: true,
+          wallTimeMs: Math.max(0, Date.now() - startedAt),
+          completedAtIso: new Date().toISOString(),
+        });
+        await assertReceiptOutputsInsideDir(canonicalWs, reused, outputRelDir, order.maxOutputBytes, signal);
+        onProgress?.("cache_hit", `Reused verified Blender outputs in ${outputRelDir}`);
+        return reused;
+      }
+      journal.invalidateBlenderMaterialization(jobKey, outputRelDir);
+      const primaryRow = journal.getBlenderJob(jobKey);
+      if (primaryRow?.status === "completed" && primaryRow.outputRelDir === outputRelDir) {
+        journal.invalidateBlenderJobCache(jobKey, "Cached Blender artifacts missing or hash mismatch on disk");
+        return null;
+      }
+    }
+
+    // 2. Content-addressed reuse from primary completed job or another intact materialization
+    const candidates: Array<{
+      sourceOutputRelDir: string;
+      receipt: BlenderAssetJobReceipt;
+      artifactHashes: Record<string, string>;
+      isPrimary: boolean;
+    }> = [];
+    const primary = journal.getBlenderJob(jobKey);
+    if (primary?.status === "completed" && primary.receipt) {
+      candidates.push({
+        sourceOutputRelDir: primary.outputRelDir,
+        receipt: primary.receipt,
+        artifactHashes: primary.artifactHashes,
+        isPrimary: true,
+      });
+    }
+    for (const mat of journal.listBlenderMaterializations(jobKey)) {
+      if (mat.outputRelDir === outputRelDir) continue;
+      if (candidates.some((c) => c.sourceOutputRelDir === mat.outputRelDir)) continue;
+      candidates.push({
+        sourceOutputRelDir: mat.outputRelDir,
+        receipt: mat.receipt,
+        artifactHashes: mat.artifactHashes,
+        isPrimary: false,
+      });
+    }
+
+    for (const candidate of candidates) {
+      const verifiedBytes = await readVerifiedArtifactsFromDisk(
+        canonicalWs,
+        candidate.artifactHashes,
+        order.maxOutputBytes,
+        signal,
+      );
+      if (!verifiedBytes) {
+        if (candidate.isPrimary) {
+          journal.invalidateBlenderJobCache(jobKey, "Cached Blender artifacts missing or hash mismatch on disk");
+        } else {
+          journal.invalidateBlenderMaterialization(jobKey, candidate.sourceOutputRelDir);
+        }
+        continue;
+      }
+
+      const sourcePaths = listReceiptArtifactRelPaths(candidate.receipt);
+      const alreadyInTarget =
+        candidate.sourceOutputRelDir === outputRelDir &&
+        sourcePaths.every((p) => isRelPathInsideDir(p, outputRelDir));
+
+      if (alreadyInTarget) {
+        const reused = BlenderAssetJobReceiptSchema.parse({
+          ...candidate.receipt,
+          jobId: order.jobId,
+          reusedFromCache: true,
+          wallTimeMs: Math.max(0, Date.now() - startedAt),
+          completedAtIso: new Date().toISOString(),
+        });
+        await assertReceiptOutputsInsideDir(canonicalWs, reused, outputRelDir, order.maxOutputBytes, signal);
+        journal.recordBlenderMaterialization(jobKey, outputRelDir, {
+          receipt: reused,
+          artifactHashes: candidate.artifactHashes,
+        });
+        onProgress?.("cache_hit", `Reused verified Blender outputs for ${order.slotId}`);
+        return reused;
+      }
+
+      // Cross-directory materialization: copy verified bytes atomically into requested outputRelDir
+      // and rewrite all relative paths in the returned receipt so callers never read stale dirs.
+      const pathRemap = new Map<string, string>();
+      const newArtifactHashes: Record<string, string> = {};
+      const writes: Array<{ relPath: string; bytes: Buffer }> = [];
+      for (const [srcRel, buf] of verifiedBytes.entries()) {
+        const dstRel = rewriteRelPathToTargetDir(srcRel, candidate.sourceOutputRelDir, outputRelDir);
+        pathRemap.set(srcRel, dstRel);
+        newArtifactHashes[dstRel] = sha256Hex(buf);
+        writes.push({ relPath: dstRel, bytes: buf });
+      }
+      const remapPath = (src: string): string => {
+        const clean = assertSafeRelativePosixPath(src);
+        return (
+          pathRemap.get(clean) ??
+          rewriteRelPathToTargetDir(clean, candidate.sourceOutputRelDir, outputRelDir)
+        );
+      };
+
+      const rewrittenReceipt = BlenderAssetJobReceiptSchema.parse({
+        ...candidate.receipt,
+        jobId: order.jobId,
+        ...(candidate.receipt.rawBlendRelPath
+          ? { rawBlendRelPath: remapPath(candidate.receipt.rawBlendRelPath) }
+          : {}),
+        ...(candidate.receipt.rawGlbRelPath
+          ? { rawGlbRelPath: remapPath(candidate.receipt.rawGlbRelPath) }
+          : {}),
+        lodEntries: candidate.receipt.lodEntries.map((entry) => ({
+          ...entry,
+          glbRelPath: remapPath(entry.glbRelPath),
+        })),
+        reusedFromCache: true,
+        wallTimeMs: Math.max(0, Date.now() - startedAt),
+        completedAtIso: new Date().toISOString(),
+      });
+
+      await withTargetDirLock(canonicalWs, outputRelDir, async () => {
+        for (const item of writes) {
+          await atomicWriteWorkspaceFile(canonicalWs, item.relPath, item.bytes, signal);
+        }
+        await assertReceiptOutputsInsideDir(
+          canonicalWs,
+          rewrittenReceipt,
+          outputRelDir,
+          order.maxOutputBytes,
+          signal,
+        );
+        journal.recordBlenderMaterialization(jobKey, outputRelDir, {
+          receipt: rewrittenReceipt,
+          artifactHashes: newArtifactHashes,
+        });
+      });
+
+      onProgress?.("cache_materialized", `Materialized cached Blender outputs into ${outputRelDir}`);
+      return rewrittenReceipt;
+    }
+
+    return null;
+  }
+
+  function getOrOpenJournal(workspaceDir: string, createIfMissing = true): MediaJobJournal | null {
+    if (options.journal) return options.journal;
+    const dbPath = options.journalPath
+      ? path.resolve(options.journalPath)
+      : path.join(path.resolve(workspaceDir), ".pressmake", "blender-jobs.sqlite");
+    const existing = ownedJournals.get(dbPath);
+    if (existing && existing.isOpen()) return existing;
+    if (!createIfMissing && !options.journalPath && !existsSync(dbPath)) {
+      return null;
+    }
+    const created = new MediaJobJournal(dbPath);
+    ownedJournals.set(dbPath, created);
+    return created;
+  }
+
+  async function probeCapabilities(opts?: {
+    verifySandbox?: boolean;
+    signal?: AbortSignal;
+  }): Promise<BlenderCapabilityReport> {
+    opts?.signal?.throwIfAborted();
+    const wantVerify = opts?.verifySandbox ?? true;
+    if (cachedCapability && (!wantVerify || cachedVerified)) {
+      return cachedCapability;
+    }
+    if (inFlightProbe) {
+      const shared = await awaitWithAbort(inFlightProbe, opts?.signal);
+      if (!wantVerify || cachedVerified) return shared;
+    }
+
+    const runProbe = async (): Promise<BlenderCapabilityReport> => {
+      const discovery = await discoverBlenderCli({
+        ...(options.configuredBlenderPath ? { configuredPath: options.configuredBlenderPath } : {}),
+        ...(options.spawnSpec ? { spawnSpec: options.spawnSpec } : {}),
+        ...(opts?.signal ? { signal: opts.signal } : {}),
+      });
+
+      if (!discovery.found || !discovery.compatible || !discovery.realPath || !discovery.version) {
+        const report = BlenderCapabilityReportSchema.parse({
+          available: false,
+          ...(discovery.realPath ? { executablePath: discovery.realPath } : {}),
+          ...(discovery.version ? { version: discovery.version } : {}),
+          gltfExporterAvailable: false,
+          sandboxMode: "unavailable",
+          supportedRecipes: [],
+          maxConcurrency,
+          defaultWallClockSec,
+          reason: discovery.diagnostic ?? "Compatible Blender 4.0+ CLI not found",
+        });
+        cachedCapability = report;
+        cachedVerified = wantVerify;
+        return report;
+      }
+
+      const gltfProbe = await probeBlenderGltfExporter({
+        executablePath: discovery.realPath,
+        ...(options.spawnSpec ? { spawnSpec: options.spawnSpec } : {}),
+        ...(opts?.signal ? { signal: opts.signal } : {}),
+      });
+
+      if (!gltfProbe.available) {
+        const report = BlenderCapabilityReportSchema.parse({
+          available: true,
+          executablePath: discovery.realPath,
+          version: discovery.version,
+          gltfExporterAvailable: false,
+          sandboxMode: "unavailable",
+          supportedRecipes: [],
+          maxConcurrency,
+          defaultWallClockSec,
+          reason: gltfProbe.diagnostic ?? "Blender io_scene_gltf2 exporter is unavailable",
+        });
+        cachedCapability = report;
+        cachedVerified = wantVerify;
+        return report;
+      }
+
+      let sandboxMode: BlenderSandboxMode = options.sandboxModeOverride ?? "library-only";
+      let sandboxVerification: BlenderCapabilityReport["sandboxVerification"];
+
+      if (!options.sandboxModeOverride && wantVerify && !options.spawnSpec) {
+        const seatbeltBin = resolveSeatbeltBin();
+        const verified = await verifyBlenderOsSandbox({
+          executablePath: discovery.realPath,
+          ...(seatbeltBin ? { seatbeltBinary: seatbeltBin } : {}),
+          ...(opts?.signal ? { signal: opts.signal } : {}),
+        });
+        sandboxMode = verified.sandboxMode;
+        sandboxVerification = verified.verification;
+      }
+
+      const report = BlenderCapabilityReportSchema.parse({
+        available: true,
+        executablePath: discovery.realPath,
+        version: discovery.version,
+        gltfExporterAvailable: true,
+        sandboxMode,
+        ...(sandboxVerification ? { sandboxVerification } : {}),
+        supportedRecipes: [...BLENDER_SUPPORTED_RECIPES],
+        maxConcurrency,
+        defaultWallClockSec,
+        ...(sandboxMode === "library-only" && sandboxVerification?.details
+          ? { reason: sandboxVerification.details.slice(0, 500) }
+          : {}),
+      });
+      cachedCapability = report;
+      cachedVerified = wantVerify;
+      return report;
+    };
+
+    const probePromise = runProbe();
+    inFlightProbe = probePromise;
+    try {
+      return await probePromise;
+    } finally {
+      if (inFlightProbe === probePromise) {
+        inFlightProbe = null;
+      }
+    }
+  }
+
+  async function runAssetJob(
+    rawOrder: BlenderAssetJobOrder,
+    ctx: {
+      workspaceDir: string;
+      outputRelDir: string;
+      scriptSource?: string;
+      signal?: AbortSignal;
+      onProgress?: (stage: string, detail: string) => void;
+    },
+  ): Promise<BlenderAssetJobReceipt> {
+    const startedAt = Date.now();
+    const order = BlenderAssetJobOrderSchema.parse(rawOrder);
+    const platform = process.platform;
+    const outputRelDir = assertSafeRelativePosixPath(ctx.outputRelDir);
+
+    if (ctx.signal?.aborted) {
+      return buildErrorReceipt({
+        jobKey: `aborted:${order.jobId}`,
+        order,
+        status: "cancelled",
+        sandboxMode: cachedCapability?.sandboxMode ?? "unavailable",
+        ...(cachedCapability?.version ? { blenderVersion: cachedCapability.version } : {}),
+        platform,
+        wallTimeMs: Date.now() - startedAt,
+        errorCode: "JOB_CANCELLED",
+        errorMessage: "Blender asset job was cancelled before start",
+      });
+    }
+
+    ctx.onProgress?.("probing_capabilities", "Probing local Blender CLI and OS sandbox");
+    let capability: BlenderCapabilityReport;
+    try {
+      capability = await probeCapabilities({
+        verifySandbox: true,
+        ...(ctx.signal ? { signal: ctx.signal } : {}),
+      });
+    } catch (err) {
+      if (err instanceof Error && err.name === "AbortError") {
+        return buildErrorReceipt({
+          jobKey: `aborted:${order.jobId}`,
+          order,
+          status: "cancelled",
+          sandboxMode: cachedCapability?.sandboxMode ?? "unavailable",
+          ...(cachedCapability?.version ? { blenderVersion: cachedCapability.version } : {}),
+          platform,
+          wallTimeMs: Date.now() - startedAt,
+          errorCode: "JOB_CANCELLED",
+          errorMessage: err.message,
+        });
+      }
+      throw err;
+    }
+
+    const blenderVersion = capability.version ?? "unknown";
+    const jobKey = computeBlenderJobKey({
+      order,
+      platform,
+      blenderVersion,
+      optimizerVersion: BLENDER_RUNNER_OPTIMIZER_VERSION,
+    });
+
+    // Strict fail-closed capability & sandbox gate BEFORE any workspace or journal writes
+    if (!canRunBlenderJobMode(capability, order.mode) || !capability.executablePath) {
+      const reason =
+        order.mode === "sandboxed-script"
+          ? `sandboxed-script mode rejected: host sandboxMode is "${capability.sandboxMode}" (requires "os-sandbox-verified")`
+          : capability.reason ?? `Blender unavailable (sandboxMode="${capability.sandboxMode}")`;
+      return buildErrorReceipt({
+        jobKey,
+        order,
+        status: "sandbox_rejected",
+        sandboxMode: capability.sandboxMode,
+        ...(capability.version ? { blenderVersion: capability.version } : {}),
+        platform,
+        wallTimeMs: Date.now() - startedAt,
+        errorCode: "SANDBOX_MODE_REJECTED",
+        errorMessage: reason,
+      });
+    }
+
+    // Static AST / lexical & SHA-256 pre-flight gate for sandboxed-script BEFORE any workspace writes
+    if (order.mode === "sandboxed-script") {
+      if (typeof ctx.scriptSource !== "string" || ctx.scriptSource.trim().length === 0) {
+        return buildErrorReceipt({
+          jobKey,
+          order,
+          status: "sandbox_rejected",
+          sandboxMode: capability.sandboxMode,
+          ...(capability.version ? { blenderVersion: capability.version } : {}),
+          platform,
+          wallTimeMs: Date.now() - startedAt,
+          errorCode: "MISSING_SCRIPT_SOURCE",
+          errorMessage: 'mode="sandboxed-script" requires non-empty ctx.scriptSource',
+        });
+      }
+      const staticCheck = checkBlenderPythonScriptSafety(ctx.scriptSource, order.scriptSourceSha256);
+      if (!staticCheck.ok) {
+        return buildErrorReceipt({
+          jobKey,
+          order,
+          status: "sandbox_rejected",
+          sandboxMode: capability.sandboxMode,
+          ...(capability.version ? { blenderVersion: capability.version } : {}),
+          platform,
+          wallTimeMs: Date.now() - startedAt,
+          errorCode: "SCRIPT_SECURITY_REJECTED",
+          errorMessage: `Sandboxed script failed pre-flight security check: ${staticCheck.violations.join("; ")}`,
+        });
+      }
+    }
+
+    // Validate workspace root and output directory path (zero writes yet)
+    const canonicalWs = await realpath(ctx.workspaceDir);
+    await resolveWorkspacePath(canonicalWs, outputRelDir, { allowMissingLeaf: true });
+
+    const flightKey = `${canonicalWs}::${jobKey}`;
+    const executeLeader = async (): Promise<BlenderAssetJobReceipt> => {
+      // Check durable SQLite journal for completed cache hit / cross-dir materialization BEFORE acquiring slot.
+      let journal = getOrOpenJournal(canonicalWs, false);
+      if (journal) {
+        const cached = await tryReuseOrMaterializeFromJournal({
+          journal,
+          canonicalWs,
+          jobKey,
+          order,
+          outputRelDir,
+          startedAt,
+          ...(ctx.signal ? { signal: ctx.signal } : {}),
+          ...(ctx.onProgress ? { onProgress: ctx.onProgress } : {}),
+        });
+        if (cached) return cached;
+      }
+
+      // Acquire bounded concurrency slot (1..2)
+      ctx.onProgress?.("acquiring_slot", "Waiting for Blender concurrency slot");
+      let releaseSlot: (() => void) | null = null;
+      try {
+        releaseSlot = await semaphore.acquire(ctx.signal);
+      } catch (err) {
+        if (err instanceof Error && err.name === "AbortError") {
+          return buildErrorReceipt({
+            jobKey,
+            order,
+            status: "cancelled",
+            sandboxMode: capability.sandboxMode,
+            ...(capability.version ? { blenderVersion: capability.version } : {}),
+            platform,
+            wallTimeMs: Date.now() - startedAt,
+            errorCode: "JOB_CANCELLED",
+            errorMessage: err.message,
+          });
+        }
+        throw err;
+      }
+
+      let claimedVersion: number | undefined;
+      let stagingRoot: string | null = null;
+      const effectiveWallClockMs =
+        options.wallClockLimitMsOverride !== undefined
+          ? Math.max(500, Math.min(order.wallClockLimitSec * 1000, options.wallClockLimitMsOverride))
+          : order.wallClockLimitSec * 1000;
+
+      try {
+        // Exclusive pre-execution WAL claim (and cross-process in_progress coordination)
+        journal = getOrOpenJournal(canonicalWs, false);
+        if (journal) {
+          const waitDeadline = Date.now() + effectiveWallClockMs;
+          while (true) {
+            const claim = journal.claimBlenderJob({
+              jobKey,
+              jobId: order.jobId,
+              slotId: order.slotId,
+              outputRelDir,
+            });
+            if (claim.action === "execute") {
+              claimedVersion = claim.record.version;
+              break;
+            }
+            if (claim.action === "reuse_completed") {
+              const cached = await tryReuseOrMaterializeFromJournal({
+                journal,
+                canonicalWs,
+                jobKey,
+                order,
+                outputRelDir,
+                startedAt,
+                ...(ctx.signal ? { signal: ctx.signal } : {}),
+                ...(ctx.onProgress ? { onProgress: ctx.onProgress } : {}),
+              });
+              if (cached) return cached;
+              // Cached files were corrupted and invalidated; loop to reclaim exclusively
+              continue;
+            }
+            // claim.action === "in_progress": another live OS process owns this jobKey.
+            // Never launch a duplicate Blender or overwrite files; wait for owner to finish.
+            if (Date.now() >= waitDeadline) {
+              return buildErrorReceipt({
+                jobKey,
+                order,
+                status: "timed_out",
+                sandboxMode: capability.sandboxMode,
+                ...(capability.version ? { blenderVersion: capability.version } : {}),
+                platform,
+                wallTimeMs: Date.now() - startedAt,
+                errorCode: "BLENDER_IN_PROGRESS_TIMEOUT",
+                errorMessage: `Timed out waiting for active Blender owner process (pid=${String(claim.record.ownerPid)}) to finish jobKey ${jobKey}`,
+              });
+            }
+            ctx.onProgress?.("waiting_in_progress", "Waiting for another process owning the same Blender jobKey");
+            await sleepWithAbort(150, ctx.signal);
+          }
+        }
+
+        // Prepare completely isolated staging dirs in os.tmpdir() — NEVER expose workspaceDir to Blender!
+        const rawStaging = await mkdtemp(path.join(os.tmpdir(), "pm-blender-job-"));
+        stagingRoot = await realpath(rawStaging);
+        const inputDir = path.join(stagingRoot, "input");
+        const scratchDir = path.join(stagingRoot, "scratch");
+        const outputDir = path.join(stagingRoot, "output");
+        await Promise.all([
+          mkdir(inputDir, { recursive: true }),
+          mkdir(scratchDir, { recursive: true }),
+          mkdir(outputDir, { recursive: true }),
+        ]);
+
+        const slotSlug = sanitizeSlotSlug(order.slotId);
+        const blendFileName = `${slotSlug}.blend`;
+        const rawGlbFileName = `${slotSlug}_raw.glb`;
+        const hostLoaderPath = path.join(inputDir, "host_loader.py");
+        const jobSpecPath = path.join(inputDir, "job_spec.json");
+        let scriptFilePath: string | undefined;
+
+        if (order.mode === "sandboxed-script" && ctx.scriptSource) {
+          scriptFilePath = path.join(inputDir, "user_script.py");
+          await writeFile(scriptFilePath, ctx.scriptSource, "utf8");
+        }
+
+        await writeFile(hostLoaderPath, BLENDER_HOST_LOADER_PYTHON, "utf8");
+        await writeFile(
+          jobSpecPath,
+          JSON.stringify({
+            mode: order.mode,
+            slotId: order.slotId,
+            seed: order.seed,
+            recipeId: order.recipeId,
+            recipeParams: order.recipeParams ?? {},
+            blendFileName,
+            rawGlbFileName,
+            ...(scriptFilePath ? { scriptFilePath } : {}),
+            ...(order.scriptSourceSha256 ? { scriptSourceSha256: order.scriptSourceSha256 } : {}),
+          }),
+          "utf8",
+        );
+
+        const recordNonCompleted = (
+          status: Exclude<BlenderAssetJobStatus, "completed">,
+          receipt: BlenderAssetJobReceipt,
+        ) => {
+          if (journal && claimedVersion !== undefined) {
+            try {
+              journal.recordBlenderJobOutcome(jobKey, {
+                status,
+                receipt,
+                expectedVersion: claimedVersion,
+              });
+            } catch {
+              // ignore secondary journal conflict on abort/error
+            }
+          }
+        };
+
+        ctx.onProgress?.("running_blender", `Running Blender (${order.mode}) in ${capability.sandboxMode}`);
+        const seatbeltBin = resolveSeatbeltBin();
+        let runResult: Awaited<ReturnType<typeof runBlenderInSandbox>>;
+        try {
+          runResult = await runBlenderInSandbox({
+            executablePath: capability.executablePath!,
+            hostLoaderPath,
+            paths: { inputDir, scratchDir, outputDir },
+            sandboxMode: capability.sandboxMode,
+            wallClockLimitMs: effectiveWallClockMs,
+            extraEnv: {
+              PM_BLENDER_JOB_SPEC: jobSpecPath,
+            },
+            ...(seatbeltBin ? { seatbeltBinary: seatbeltBin } : {}),
+            ...(options.spawnSpec ? { spawnSpec: options.spawnSpec } : {}),
+            ...(ctx.signal ? { signal: ctx.signal } : {}),
+          });
+        } catch (err) {
+          if (err instanceof BlenderSandboxEnforcementError) {
+            invalidateCapabilityCache();
+            const receipt = buildErrorReceipt({
+              jobKey,
+              order,
+              status: "sandbox_rejected",
+              sandboxMode: "unavailable",
+              ...(capability.version ? { blenderVersion: capability.version } : {}),
+              platform,
+              wallTimeMs: Date.now() - startedAt,
+              errorCode: "SANDBOX_ENFORCEMENT_FAILED",
+              errorMessage: err.message,
+            });
+            recordNonCompleted("sandbox_rejected", receipt);
+            return receipt;
+          }
+          throw err;
+        }
+
+        // Record actual runtime sandbox launch fact — never trust stale cached capability on mismatch
+        const actualSandboxMode = runResult.actualSandboxMode;
+        if (
+          (capability.sandboxMode === "os-sandbox-verified" && actualSandboxMode !== "os-sandbox-verified") ||
+          (order.mode === "sandboxed-script" && actualSandboxMode !== "os-sandbox-verified")
+        ) {
+          invalidateCapabilityCache();
+          const receipt = buildErrorReceipt({
+            jobKey,
+            order,
+            status: "sandbox_rejected",
+            sandboxMode: actualSandboxMode,
+            ...(capability.version ? { blenderVersion: capability.version } : {}),
+            platform,
+            wallTimeMs: Date.now() - startedAt,
+            errorCode: "SANDBOX_ENFORCEMENT_FAILED",
+            errorMessage: `Runtime launch sandboxMode "${actualSandboxMode}" (engine=${runResult.engine}) did not satisfy required os-sandbox-verified isolation`,
+          });
+          recordNonCompleted("sandbox_rejected", receipt);
+          return receipt;
+        }
+
+        if (runResult.aborted) {
+          const receipt = buildErrorReceipt({
+            jobKey,
+            order,
+            status: "cancelled",
+            sandboxMode: actualSandboxMode,
+            ...(capability.version ? { blenderVersion: capability.version } : {}),
+            platform,
+            wallTimeMs: Date.now() - startedAt,
+            errorCode: "JOB_CANCELLED",
+            errorMessage: "Blender execution was cancelled and process tree terminated",
+          });
+          recordNonCompleted("cancelled", receipt);
+          return receipt;
+        }
+
+        if (runResult.timedOut) {
+          const receipt = buildErrorReceipt({
+            jobKey,
+            order,
+            status: "timed_out",
+            sandboxMode: actualSandboxMode,
+            ...(capability.version ? { blenderVersion: capability.version } : {}),
+            platform,
+            wallTimeMs: Date.now() - startedAt,
+            errorCode: "BLENDER_TIMEOUT",
+            errorMessage: `Blender execution exceeded wall-clock limit (${Math.round(effectiveWallClockMs / 1000)}s) and was killed`,
+          });
+          recordNonCompleted("timed_out", receipt);
+          return receipt;
+        }
+
+        if (runResult.code !== 0) {
+          const combinedOut = `${runResult.stdout}\n${runResult.stderr}`.trim();
+          const isPermissionBlock =
+            /PermissionError|Operation not permitted|AST_FORBIDDEN_|SCRIPT_SHA256_MISMATCH/i.test(combinedOut);
+          const status: Exclude<BlenderAssetJobStatus, "completed"> = isPermissionBlock
+            ? "sandbox_rejected"
+            : "failed";
+          const receipt = buildErrorReceipt({
+            jobKey,
+            order,
+            status,
+            sandboxMode: actualSandboxMode,
+            ...(capability.version ? { blenderVersion: capability.version } : {}),
+            platform,
+            wallTimeMs: Date.now() - startedAt,
+            errorCode: isPermissionBlock ? "SANDBOX_VIOLATION" : "BLENDER_EXIT_NONZERO",
+            errorMessage: `Blender exited with code ${String(runResult.code)}: ${combinedOut.slice(-600)}`,
+          });
+          recordNonCompleted(status, receipt);
+          return receipt;
+        }
+
+        // Post-execution security scan of outputDir (symlink escapes, byte budget, external glTF URIs)
+        ctx.onProgress?.("scanning_outputs", "Scanning staged Blender outputs for symlinks and external URIs");
+        const scan = await scanBlenderJobOutputs({
+          outputDir,
+          maxOutputBytes: order.maxOutputBytes,
+          ...(ctx.signal ? { signal: ctx.signal } : {}),
+        });
+
+        if (!scan.ok) {
+          const receipt = buildErrorReceipt({
+            jobKey,
+            order,
+            status: "sandbox_rejected",
+            sandboxMode: actualSandboxMode,
+            ...(capability.version ? { blenderVersion: capability.version } : {}),
+            platform,
+            wallTimeMs: Date.now() - startedAt,
+            errorCode: "OUTPUT_SCAN_REJECTED",
+            errorMessage: `Blender output failed security scan: ${scan.violations.join("; ")}`,
+            zeroExternalUris: scan.zeroExternalUris,
+            zeroSymlinkEscapes: scan.zeroSymlinkEscapes,
+          });
+          recordNonCompleted("sandbox_rejected", receipt);
+          return receipt;
+        }
+
+        const rawGlbEntry = scan.files.find((f) => f.relPath === rawGlbFileName);
+        const rawBlendEntry = scan.files.find((f) => f.relPath === blendFileName);
+        if (!rawGlbEntry) {
+          const receipt = buildErrorReceipt({
+            jobKey,
+            order,
+            status: "failed",
+            sandboxMode: actualSandboxMode,
+            ...(capability.version ? { blenderVersion: capability.version } : {}),
+            platform,
+            wallTimeMs: Date.now() - startedAt,
+            errorCode: "MISSING_RAW_GLB",
+            errorMessage: `Blender job did not produce expected raw GLB: ${rawGlbFileName}`,
+          });
+          recordNonCompleted("failed", receipt);
+          return receipt;
+        }
+
+        const rawGlbBytes = await readRegularFileBounded(rawGlbEntry.absPath, order.maxOutputBytes, ctx.signal);
+        const rawBlendBytes = rawBlendEntry
+          ? await readRegularFileBounded(rawBlendEntry.absPath, order.maxOutputBytes, ctx.signal)
+          : null;
+
+        // Determine nodes to preserve
+        const recipeDefaults =
+          order.mode === "parametric-library" && order.recipeId
+            ? DEFAULT_RECIPE_PRESERVE_NODES[order.recipeId]
+            : [];
+        const preserveNodes = [
+          ...new Set([...recipeDefaults, ...(order.preserveNodes ?? [])].map((n) => n.trim()).filter(Boolean)),
+        ];
+
+        ctx.onProgress?.("optimizing_lods", "Building LOD0/LOD1/LOD2 Draco GLBs and verifying preserved nodes");
+        const lodTargets = BlenderLodTargetsSchema.parse(order.lodTargets ?? {});
+        const multiLod = await buildMultiLodGlbSet(rawGlbBytes, {
+          lodTargets,
+          preserveNodes,
+          draco: true,
+          ...(ctx.signal ? { signal: ctx.signal } : {}),
+        });
+
+        // Compute final promoted workspace paths and verify total output byte budget
+        const rawBlendRelPath = rawBlendBytes ? joinRelPosix(outputRelDir, blendFileName) : undefined;
+        const rawGlbRelPath = joinRelPosix(outputRelDir, rawGlbFileName);
+
+        const stagedPromotions: Array<{ relPath: string; bytes: Uint8Array; sha256: string }> = [];
+        if (rawBlendBytes && rawBlendRelPath) {
+          stagedPromotions.push({
+            relPath: rawBlendRelPath,
+            bytes: rawBlendBytes,
+            sha256: sha256Hex(rawBlendBytes),
+          });
+        }
+        stagedPromotions.push({
+          relPath: rawGlbRelPath,
+          bytes: rawGlbBytes,
+          sha256: sha256Hex(rawGlbBytes),
+        });
+
+        const archetype: EnvironmentArchetype =
+          order.mode === "parametric-library" && order.recipeId
+            ? RECIPE_ARCHETYPE[order.recipeId]
+            : "landmark-prop";
+        const colliderKind: EnvironmentSlotColliderKind =
+          order.mode === "parametric-library" && order.recipeId
+            ? RECIPE_COLLIDER[order.recipeId]
+            : "box";
+
+        const lodEntries: EnvironmentSlotManifestEntry[] = [];
+        for (const tier of multiLod.tiers) {
+          const lodFileName = `${slotSlug}_${tier.lodLevel}.glb`;
+          const lodRelPath = joinRelPosix(outputRelDir, lodFileName);
+          stagedPromotions.push({
+            relPath: lodRelPath,
+            bytes: tier.bytes,
+            sha256: tier.sha256Hex,
+          });
+
+          lodEntries.push(
+            EnvironmentSlotManifestEntrySchema.parse({
+              slotId: order.slotId,
+              archetype,
+              lodTier: tier.lodTier,
+              glbRelPath: lodRelPath,
+              glbSha256Hex: tier.sha256Hex,
+              textureHashes: { ...tier.textureHashes },
+              boundsMeters: tier.boundsMeters,
+              pivot: [0, 0, 0],
+              triangleCount: tier.outputTriangles,
+              materialCount: tier.materialCount,
+              colliderKind,
+              provenance: {
+                track: "blender-managed",
+                originMode: order.originMode,
+                compilerVersion: `${BLENDER_RUNNER_VERSION}+blender-${blenderVersion}`,
+                seed: order.seed,
+              },
+            }),
+          );
+        }
+
+        const totalBytes = stagedPromotions.reduce((acc, item) => acc + item.bytes.byteLength, 0);
+        if (totalBytes > order.maxOutputBytes) {
+          const receipt = buildErrorReceipt({
+            jobKey,
+            order,
+            status: "sandbox_rejected",
+            sandboxMode: actualSandboxMode,
+            ...(capability.version ? { blenderVersion: capability.version } : {}),
+            platform,
+            wallTimeMs: Date.now() - startedAt,
+            errorCode: "MAX_OUTPUT_BYTES_EXCEEDED",
+            errorMessage: `Total promoted output size (${totalBytes} bytes) exceeds limit (${order.maxOutputBytes} bytes)`,
+          });
+          recordNonCompleted("sandbox_rejected", receipt);
+          return receipt;
+        }
+
+        const preservedNodeNames = multiLod.tiers[0]?.preservedNodeNames ?? [];
+        const anyAnimClips = multiLod.tiers.some((t) => t.animationCount > 0);
+        const animationClipsVerified =
+          order.recipeId === "hero-character-rigged"
+            ? multiLod.tiers.every((t) => t.animationCount > 0)
+            : anyAnimClips || true;
+
+        const receipt = BlenderAssetJobReceiptSchema.parse({
+          receiptVersion: 1,
+          jobKey,
+          jobId: order.jobId,
+          slotId: order.slotId,
+          status: "completed",
+          mode: order.mode,
+          sandboxMode: actualSandboxMode,
+          originMode: order.originMode,
+          ...(capability.version ? { blenderVersion: capability.version } : {}),
+          platform,
+          seed: order.seed,
+          optimizerVersion: multiLod.optimizerVersion,
+          ...(rawBlendRelPath ? { rawBlendRelPath } : {}),
+          rawGlbRelPath,
+          lodEntries,
+          totalBytes,
+          validation: {
+            zeroExternalUris: scan.zeroExternalUris,
+            zeroSymlinkEscapes: scan.zeroSymlinkEscapes,
+            boundsFinite: multiLod.allBoundsFinite,
+            dracoVerified: multiLod.allDracoVerified,
+            preservedNodeNames: [...preservedNodeNames],
+            animationClipsVerified,
+            licenseProvenance:
+              order.mode === "parametric-library"
+                ? `pressmake-host-library:${order.recipeId}:${order.originMode}`
+                : `pressmake-sandboxed-script:${order.scriptSourceSha256?.slice(0, 16) ?? "unknown"}:${order.originMode}`,
+          },
+          wallTimeMs: Math.max(0, Date.now() - startedAt),
+          reusedFromCache: false,
+          warnings: [...multiLod.warnings],
+          completedAtIso: new Date().toISOString(),
+        });
+
+        // Stage finalized outputs in exclusive temp publish dir, verify WAL ownership, then atomically
+        // promote the entire group into outputRelDir under per-directory serialization.
+        const publishStageDir = path.join(stagingRoot, "publish");
+        await mkdir(publishStageDir, { recursive: true });
+        for (const item of stagedPromotions) {
+          await writeFile(path.join(publishStageDir, path.posix.basename(item.relPath)), item.bytes);
+        }
+
+        ctx.onProgress?.("promoting_outputs", `Publishing ${stagedPromotions.length} verified artifacts`);
+        const publishedReceipt = await withTargetDirLock(canonicalWs, outputRelDir, async () => {
+          ctx.signal?.throwIfAborted();
+          const writableJournal = journal ?? getOrOpenJournal(canonicalWs, true)!;
+          if (claimedVersion !== undefined) {
+            const current = writableJournal.getBlenderJob(jobKey);
+            if (!current || current.status !== "running" || current.version !== claimedVersion) {
+              if (current?.status === "completed") {
+                const reused = await tryReuseOrMaterializeFromJournal({
+                  journal: writableJournal,
+                  canonicalWs,
+                  jobKey,
+                  order,
+                  outputRelDir,
+                  startedAt,
+                  ...(ctx.signal ? { signal: ctx.signal } : {}),
+                  ...(ctx.onProgress ? { onProgress: ctx.onProgress } : {}),
+                });
+                if (reused) return reused;
+              }
+              throw new Error(`Blender WAL claim ownership lost for jobKey "${jobKey}" before publish`);
+            }
+          } else {
+            const finalClaim = writableJournal.claimBlenderJob({
+              jobKey,
+              jobId: order.jobId,
+              slotId: order.slotId,
+              outputRelDir,
+            });
+            if (finalClaim.action === "reuse_completed") {
+              const reused = await tryReuseOrMaterializeFromJournal({
+                journal: writableJournal,
+                canonicalWs,
+                jobKey,
+                order,
+                outputRelDir,
+                startedAt,
+                ...(ctx.signal ? { signal: ctx.signal } : {}),
+                ...(ctx.onProgress ? { onProgress: ctx.onProgress } : {}),
+              });
+              if (reused) return reused;
+              const retryClaim = writableJournal.claimBlenderJob({
+                jobKey,
+                jobId: order.jobId,
+                slotId: order.slotId,
+                outputRelDir,
+              });
+              if (retryClaim.action !== "execute") {
+                throw new Error(`Blender jobKey "${jobKey}" is currently owned by another process`);
+              }
+              claimedVersion = retryClaim.record.version;
+            } else if (finalClaim.action === "execute") {
+              claimedVersion = finalClaim.record.version;
+            } else {
+              throw new Error(`Blender jobKey "${jobKey}" is currently owned by another process`);
+            }
+          }
+
+          const artifactHashes: Record<string, string> = {};
+          for (const item of stagedPromotions) {
+            await atomicWriteWorkspaceFile(canonicalWs, item.relPath, item.bytes, ctx.signal);
+            artifactHashes[item.relPath] = item.sha256;
+          }
+          await assertReceiptOutputsInsideDir(
+            canonicalWs,
+            receipt,
+            outputRelDir,
+            order.maxOutputBytes,
+            ctx.signal,
+          );
+          writableJournal.recordBlenderJobCompleted(jobKey, {
+            receipt,
+            artifactHashes,
+            expectedVersion: claimedVersion,
+          });
+          return receipt;
+        });
+
+        return publishedReceipt;
+      } catch (err) {
+        const isAbort = err instanceof Error && err.name === "AbortError";
+        const status: Exclude<BlenderAssetJobStatus, "completed"> = isAbort ? "cancelled" : "failed";
+        const receipt = buildErrorReceipt({
+          jobKey,
+          order,
+          status,
+          sandboxMode: capability.sandboxMode,
+          ...(capability.version ? { blenderVersion: capability.version } : {}),
+          platform,
+          wallTimeMs: Date.now() - startedAt,
+          errorCode: isAbort ? "JOB_CANCELLED" : "BLENDER_RUNNER_ERROR",
+          errorMessage: err instanceof Error ? err.message : String(err),
+        });
+        if (journal && claimedVersion !== undefined) {
+          try {
+            journal.recordBlenderJobOutcome(jobKey, {
+              status,
+              receipt,
+              expectedVersion: claimedVersion,
+            });
+          } catch {
+            // ignore secondary journal conflict on abort/error
+          }
+        }
+        return receipt;
+      } finally {
+        if (stagingRoot) {
+          await rm(stagingRoot, { recursive: true, force: true }).catch(() => {});
+        }
+        releaseSlot?.();
+      }
+    };
+
+    // In-process single-flight deduplication per (canonicalWs, jobKey):
+    // Prevents concurrent duplicate submissions from double-launching Blender or racing on WAL.
+    while (true) {
+      const existingFlight = inFlightJobs.get(flightKey);
+      if (existingFlight) {
+        ctx.onProgress?.("waiting_in_flight", `Waiting for active Blender job (${order.slotId})`);
+        let leaderReceipt: BlenderAssetJobReceipt;
+        try {
+          leaderReceipt = await awaitWithAbort(existingFlight, ctx.signal);
+        } catch (err) {
+          if (err instanceof Error && err.name === "AbortError") {
+            return buildErrorReceipt({
+              jobKey,
+              order,
+              status: "cancelled",
+              sandboxMode: capability.sandboxMode,
+              ...(capability.version ? { blenderVersion: capability.version } : {}),
+              platform,
+              wallTimeMs: Date.now() - startedAt,
+              errorCode: "JOB_CANCELLED",
+              errorMessage: err.message,
+            });
+          }
+          throw err;
+        }
+        if (leaderReceipt.status === "completed") {
+          const j = getOrOpenJournal(canonicalWs, false);
+          if (j) {
+            const reused = await tryReuseOrMaterializeFromJournal({
+              journal: j,
+              canonicalWs,
+              jobKey,
+              order,
+              outputRelDir,
+              startedAt,
+              ...(ctx.signal ? { signal: ctx.signal } : {}),
+              ...(ctx.onProgress ? { onProgress: ctx.onProgress } : {}),
+            });
+            if (reused) return reused;
+          }
+        }
+        // Leader did not produce reusable artifacts (e.g. cancelled/failed); loop and take leadership
+        continue;
+      }
+
+      const leaderPromise = executeLeader();
+      inFlightJobs.set(flightKey, leaderPromise);
+      try {
+        return await leaderPromise;
+      } finally {
+        if (inFlightJobs.get(flightKey) === leaderPromise) {
+          inFlightJobs.delete(flightKey);
+        }
+      }
+    }
+  }
+
+  return {
+    probeCapabilities,
+    runAssetJob,
+    resetCapabilityCache() {
+      invalidateCapabilityCache();
+    },
+    close() {
+      for (const journal of ownedJournals.values()) {
+        journal.close();
+      }
+      ownedJournals.clear();
+    },
+  };
+}
+
+export interface RunBlenderAssetJobContext {
+  workspaceDir: string;
+  outputRelDir: string;
+  scriptSource?: string;
+  signal?: AbortSignal;
+  onProgress?: (stage: string, detail: string) => void;
+  executorOptions?: LocalBlenderExecutorOptions;
+}
+
+/**
+ * Convenience entry point to execute a single Blender asset job end-to-end with automatic cleanup.
+ */
+export async function runBlenderAssetJob(
+  order: BlenderAssetJobOrder,
+  ctx: RunBlenderAssetJobContext,
+): Promise<BlenderAssetJobReceipt> {
+  const executor = createLocalBlenderExecutor(ctx.executorOptions);
+  try {
+    return await executor.runAssetJob(order, ctx);
+  } finally {
+    executor.close();
+  }
+}
+
+export { BlenderLibraryRecipeIdSchema };

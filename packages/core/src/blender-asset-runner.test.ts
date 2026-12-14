@@ -1,0 +1,730 @@
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  BlenderAssetJobReceiptSchema,
+  type BlenderAssetJobOrder,
+} from "@pressmake/protocol";
+import { sha256Hex } from "@pressmake/protocol/node";
+import {
+  createLocalBlenderExecutor,
+  runBlenderAssetJob,
+} from "./blender-asset-runner.js";
+import { discoverBlenderCli } from "./blender-tools.js";
+import {
+  createConfiguredNodeIO,
+  readOptimizationDocument,
+} from "./glb-wasm-optimizer.js";
+import { MediaJobJournal } from "./media-job-journal.js";
+
+const tempDirs: string[] = [];
+
+async function makeTempDir(prefix: string): Promise<string> {
+  const dir = await mkdtemp(path.join(os.tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(async () => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop()!;
+    await rm(dir, { recursive: true, force: true }).catch(() => {});
+  }
+});
+
+describe("blender-asset-runner REAL Blender parametric recipes, multi-LOD Draco & security", () => {
+  it(
+    "runs hero-sports-car-lod0 end-to-end with real Blender, preserves all articulated nodes across LOD0/1/2, and hits cache in <50ms",
+    async () => {
+      const discovery = await discoverBlenderCli();
+      if (!discovery.compatible) return;
+
+      const workspaceDir = await makeTempDir("pm-blender-car-ws-");
+      const executor = createLocalBlenderExecutor({ maxConcurrency: 2 });
+      try {
+        const cap = await executor.probeCapabilities({ verifySandbox: true });
+        expect(cap.available).toBe(true);
+        expect(cap.gltfExporterAvailable).toBe(true);
+        if (process.platform === "darwin") {
+          expect(cap.sandboxMode).toBe("os-sandbox-verified");
+          expect(cap.sandboxVerification?.denyHomeRead).toBe(true);
+          expect(cap.sandboxVerification?.denyNetwork).toBe(true);
+          expect(cap.sandboxVerification?.denySubprocess).toBe(true);
+          expect(cap.sandboxVerification?.writeScopedToOutput).toBe(true);
+        }
+
+        const requiredNodes = [
+          "Chassis_Body",
+          "Cockpit_Interior",
+          "Mirror_Rearview",
+          "Steering_Wheel",
+          "Wheel_FL",
+          "Wheel_FR",
+          "Wheel_RL",
+          "Wheel_RR",
+        ];
+
+        const order: BlenderAssetJobOrder = {
+          jobId: "job-car-1",
+          slotId: "hero_cyber_gt",
+          mode: "parametric-library",
+          originMode: "strict-original",
+          seed: 4242,
+          recipeId: "hero-sports-car-lod0",
+          recipeParams: { subsurfLevels: 2, wheelSegments: 40 },
+          lodTargets: {
+            lod0MaxTris: 120_000,
+            lod1MaxTris: 35_000,
+            lod2MaxTris: 10_000,
+            preserveArticulatedNodes: true,
+          },
+          preserveNodes: requiredNodes,
+          wallClockLimitSec: 180,
+          maxOutputBytes: 64 * 1024 * 1024,
+          offlineOnly: true,
+        };
+
+        const receipt1 = await executor.runAssetJob(order, {
+          workspaceDir,
+          outputRelDir: "assets/vehicles/cyber_gt",
+        });
+
+        expect(() => BlenderAssetJobReceiptSchema.parse(receipt1)).not.toThrow();
+        expect(receipt1.status).toBe("completed");
+        expect(receipt1.reusedFromCache).toBe(false);
+        expect(receipt1.rawBlendRelPath).toBe("assets/vehicles/cyber_gt/hero_cyber_gt.blend");
+        expect(receipt1.rawGlbRelPath).toBe("assets/vehicles/cyber_gt/hero_cyber_gt_raw.glb");
+        expect(receipt1.lodEntries).toHaveLength(3);
+        expect(receipt1.validation.zeroExternalUris).toBe(true);
+        expect(receipt1.validation.zeroSymlinkEscapes).toBe(true);
+        expect(receipt1.validation.boundsFinite).toBe(true);
+        expect(receipt1.validation.dracoVerified).toBe(true);
+        expect(receipt1.validation.preservedNodeNames).toEqual(expect.arrayContaining(requiredNodes));
+
+        const [lod0, lod1, lod2] = receipt1.lodEntries;
+        expect(lod0!.lodTier).toBe("near-0-30m");
+        expect(lod1!.lodTier).toBe("mid-30-120m");
+        expect(lod2!.lodTier).toBe("far-120m-plus");
+        expect(lod0!.triangleCount).toBeGreaterThan(40_000);
+        expect(lod0!.triangleCount).toBeLessThanOrEqual(120_000);
+        expect(lod1!.triangleCount).toBeLessThanOrEqual(35_000);
+        expect(lod1!.triangleCount).toBeLessThan(lod0!.triangleCount);
+        expect(lod2!.triangleCount).toBeLessThanOrEqual(10_000);
+        expect(lod2!.triangleCount).toBeLessThan(lod1!.triangleCount);
+
+        // Read back EVERY LOD GLB with @gltf-transform NodeIO and verify all required articulated nodes
+        const { io } = await createConfiguredNodeIO(false);
+        for (const entry of receipt1.lodEntries) {
+          const absGlb = path.join(workspaceDir, entry.glbRelPath);
+          const bytes = await readFile(absGlb);
+          expect(sha256Hex(bytes)).toBe(entry.glbSha256Hex);
+          const doc = await readOptimizationDocument(io, bytes);
+          const nodeNames = new Set(doc.getRoot().listNodes().map((n) => n.getName()));
+          for (const required of requiredNodes) {
+            expect(nodeNames.has(required)).toBe(true);
+          }
+        }
+
+        // Repeat run with same jobKey must reuse verified cache in <50ms
+        const t0 = performance.now();
+        const receipt2 = await executor.runAssetJob(
+          { ...order, jobId: "job-car-2" },
+          { workspaceDir, outputRelDir: "assets/vehicles/cyber_gt" },
+        );
+        const cacheElapsedMs = performance.now() - t0;
+        expect(receipt2.status).toBe("completed");
+        expect(receipt2.reusedFromCache).toBe(true);
+        expect(receipt2.jobKey).toBe(receipt1.jobKey);
+        expect(cacheElapsedMs).toBeLessThan(50);
+
+        // Simulate crash/restart recovery with a fresh executor instance
+        const freshExecutor = createLocalBlenderExecutor({
+          maxConcurrency: 2,
+          sandboxModeOverride: cap.sandboxMode,
+        });
+        try {
+          const receipt3 = await freshExecutor.runAssetJob(
+            { ...order, jobId: "job-car-3-after-restart" },
+            { workspaceDir, outputRelDir: "assets/vehicles/cyber_gt" },
+          );
+          expect(receipt3.status).toBe("completed");
+          expect(receipt3.reusedFromCache).toBe(true);
+          expect(receipt3.jobKey).toBe(receipt1.jobKey);
+
+          // Tamper with an on-disk LOD file -> hash check detects corruption and regenerates cleanly
+          const lod2Abs = path.join(workspaceDir, lod2!.glbRelPath);
+          await writeFile(lod2Abs, Buffer.from("corrupted-glb-bytes", "utf8"));
+          const receipt4 = await freshExecutor.runAssetJob(
+            { ...order, jobId: "job-car-4-after-tamper" },
+            { workspaceDir, outputRelDir: "assets/vehicles/cyber_gt" },
+          );
+          expect(receipt4.status).toBe("completed");
+          expect(receipt4.reusedFromCache).toBe(false);
+          const restoredBytes = await readFile(lod2Abs);
+          expect(sha256Hex(restoredBytes)).toBe(receipt4.lodEntries[2]!.glbSha256Hex);
+        } finally {
+          freshExecutor.close();
+        }
+      } finally {
+        executor.close();
+      }
+    },
+    120_000,
+  );
+
+  it(
+    "builds architectural-facade-block, street-prop-hero, terrain-cliff-setpiece, and hero-character-rigged via real Blender",
+    async () => {
+      const discovery = await discoverBlenderCli();
+      if (!discovery.compatible) return;
+
+      const workspaceDir = await makeTempDir("pm-blender-recipes-ws-");
+      const executor = createLocalBlenderExecutor({ maxConcurrency: 2 });
+      try {
+        const cases: Array<{
+          slotId: string;
+          recipeId: NonNullable<BlenderAssetJobOrder["recipeId"]>;
+          recipeParams: Record<string, unknown>;
+          expectedNodes: string[];
+          expectAnimation?: boolean;
+        }> = [
+          {
+            slotId: "facade_corner",
+            recipeId: "architectural-facade-block",
+            recipeParams: { stories: 4, bays: 4 },
+            expectedNodes: ["Storefront_Base", "Entry_Awning", "Facade_Body", "Balcony_Tier", "Parapet_Crown", "Rooftop_Equipment"],
+          },
+          {
+            slotId: "lamp_hero",
+            recipeId: "street-prop-hero",
+            recipeParams: { variant: "street-lamp" },
+            expectedNodes: ["Prop_Base", "Prop_Primary", "Prop_Detail"],
+          },
+          {
+            slotId: "waterfall_cliff",
+            recipeId: "terrain-cliff-setpiece",
+            recipeParams: { hasWaterfall: true, hasRiverbank: true },
+            expectedNodes: ["Cliff_Strata", "Cliff_Boulders", "Waterfall_Ribbon", "Riverbank_Shelf"],
+          },
+          {
+            slotId: "pilot_hero",
+            recipeId: "hero-character-rigged",
+            recipeParams: { heightMeters: 1.8 },
+            expectedNodes: ["Hero_Armature", "Hero_Body"],
+            expectAnimation: true,
+          },
+        ];
+
+        const { io } = await createConfiguredNodeIO(false);
+        for (const item of cases) {
+          const receipt = await executor.runAssetJob(
+            {
+              jobId: `job-${item.slotId}`,
+              slotId: item.slotId,
+              mode: "parametric-library",
+              originMode: "strict-original",
+              seed: 101,
+              recipeId: item.recipeId,
+              recipeParams: item.recipeParams,
+              preserveNodes: item.expectedNodes,
+              wallClockLimitSec: 180,
+              maxOutputBytes: 64 * 1024 * 1024,
+              offlineOnly: true,
+            },
+            {
+              workspaceDir,
+              outputRelDir: `assets/${item.slotId}`,
+            },
+          );
+
+          expect(receipt.status).toBe("completed");
+          expect(receipt.lodEntries).toHaveLength(3);
+          expect(receipt.validation.preservedNodeNames).toEqual(expect.arrayContaining(item.expectedNodes));
+          expect(receipt.validation.boundsFinite).toBe(true);
+          expect(receipt.validation.zeroExternalUris).toBe(true);
+          expect(receipt.validation.zeroSymlinkEscapes).toBe(true);
+
+          const lod0Bytes = await readFile(path.join(workspaceDir, receipt.lodEntries[0]!.glbRelPath));
+          const doc = await readOptimizationDocument(io, lod0Bytes);
+          const names = new Set(doc.getRoot().listNodes().map((n) => n.getName()));
+          for (const req of item.expectedNodes) {
+            expect(names.has(req)).toBe(true);
+          }
+          if (item.expectAnimation) {
+            expect(doc.getRoot().listSkins().length).toBeGreaterThanOrEqual(1);
+            expect(doc.getRoot().listAnimations().length).toBeGreaterThanOrEqual(1);
+            expect(receipt.validation.animationClipsVerified).toBe(true);
+          }
+        }
+      } finally {
+        executor.close();
+      }
+    },
+    120_000,
+  );
+
+  it(
+    "enforces strict security rejections with zero workspace writes (library-only fail-closed, malicious AST, symlink escape, external glTF URI, timeout/cancel)",
+    async () => {
+      const discovery = await discoverBlenderCli();
+      if (!discovery.compatible) return;
+
+      const workspaceDir = await makeTempDir("pm-blender-sec-ws-");
+
+      // 1. sandboxed-script rejected in library-only mode (fail-closed)
+      const safeScript = `import bpy\nbpy.ops.mesh.primitive_cube_add(size=1.0)\n`;
+      const safeSha = sha256Hex(Buffer.from(safeScript, "utf8"));
+      const libOnlyReceipt = await runBlenderAssetJob(
+        {
+          jobId: "sec-lib-only",
+          slotId: "script_slot",
+          mode: "sandboxed-script",
+          originMode: "strict-original",
+          seed: 1,
+          scriptSourceSha256: safeSha,
+          wallClockLimitSec: 60,
+          maxOutputBytes: 10 * 1024 * 1024,
+          offlineOnly: true,
+        },
+        {
+          workspaceDir,
+          outputRelDir: "assets/sec",
+          scriptSource: safeScript,
+          executorOptions: { sandboxModeOverride: "library-only" },
+        },
+      );
+      expect(libOnlyReceipt.status).toBe("sandbox_rejected");
+      expect(await readdir(workspaceDir)).toEqual([]);
+
+      // 2. Malicious AST script rejected before running Blender
+      const evilAstScript = `import subprocess\nsubprocess.run(["/bin/echo", "pwn"])\n`;
+      const evilAstReceipt = await runBlenderAssetJob(
+        {
+          jobId: "sec-evil-ast",
+          slotId: "script_slot",
+          mode: "sandboxed-script",
+          originMode: "strict-original",
+          seed: 2,
+          scriptSourceSha256: sha256Hex(Buffer.from(evilAstScript, "utf8")),
+          wallClockLimitSec: 60,
+          maxOutputBytes: 10 * 1024 * 1024,
+          offlineOnly: true,
+        },
+        {
+          workspaceDir,
+          outputRelDir: "assets/sec",
+          scriptSource: evilAstScript,
+        },
+      );
+      expect(evilAstReceipt.status).toBe("sandbox_rejected");
+      expect(evilAstReceipt.errorCode).toBe("SCRIPT_SECURITY_REJECTED");
+      expect(await readdir(workspaceDir)).toEqual([]);
+
+      if (process.platform !== "darwin") return;
+
+      // 3. Script writing an external glTF URI inside outputDir is caught by scanBlenderJobOutputs -> zero workspace writes
+      const externalUriScript = `
+import json, os
+gltf = {
+    "asset": {"version": "2.0"},
+    "buffers": [{"byteLength": 4, "uri": "https://evil.example/leak.bin"}],
+    "images": [{"uri": "../escape.png"}],
+}
+with open(os.path.join(PM_OUTPUT_DIR, "injected.gltf"), "w", encoding="utf-8") as fp:
+    json.dump(gltf, fp)
+bpy.ops.mesh.primitive_cube_add(size=1.0)
+`;
+      const extUriReceipt = await runBlenderAssetJob(
+        {
+          jobId: "sec-ext-uri",
+          slotId: "ext_uri_slot",
+          mode: "sandboxed-script",
+          originMode: "strict-original",
+          seed: 3,
+          scriptSourceSha256: sha256Hex(Buffer.from(externalUriScript, "utf8")),
+          wallClockLimitSec: 60,
+          maxOutputBytes: 10 * 1024 * 1024,
+          offlineOnly: true,
+        },
+        {
+          workspaceDir,
+          outputRelDir: "assets/sec",
+          scriptSource: externalUriScript,
+        },
+      );
+      expect(extUriReceipt.status).toBe("sandbox_rejected");
+      expect(extUriReceipt.validation.zeroExternalUris).toBe(false);
+      expect(await readdir(workspaceDir)).toEqual([]);
+
+      // 4. Timeout inside real Blender kills process tree and leaves zero workspace writes
+      const slowScript = `
+import time
+time.sleep(20)
+`;
+      const sharedSecExecutor = createLocalBlenderExecutor({
+        maxConcurrency: 1,
+        wallClockLimitMsOverride: 1_500,
+      });
+      try {
+        await sharedSecExecutor.probeCapabilities({ verifySandbox: true });
+
+        const timeoutReceipt = await sharedSecExecutor.runAssetJob(
+          {
+            jobId: "sec-timeout",
+            slotId: "timeout_slot",
+            mode: "sandboxed-script",
+            originMode: "strict-original",
+            seed: 4,
+            scriptSourceSha256: sha256Hex(Buffer.from(slowScript, "utf8")),
+            wallClockLimitSec: 30,
+            maxOutputBytes: 10 * 1024 * 1024,
+            offlineOnly: true,
+          },
+          {
+            workspaceDir,
+            outputRelDir: "assets/sec",
+            scriptSource: slowScript,
+          },
+        );
+        expect(timeoutReceipt.status).toBe("timed_out");
+        expect(await readdir(workspaceDir)).toEqual([]);
+      } finally {
+        sharedSecExecutor.close();
+      }
+
+      // 5. AbortSignal cancellation kills actively running real Blender and leaves zero workspace writes
+      const cancelExecutor = createLocalBlenderExecutor({ maxConcurrency: 1 });
+      try {
+        await cancelExecutor.probeCapabilities({ verifySandbox: true });
+        const ac = new AbortController();
+        let cancelTimer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          const cancelReceipt = await cancelExecutor.runAssetJob(
+            {
+              jobId: "sec-cancel",
+              slotId: "cancel_slot",
+              mode: "sandboxed-script",
+              originMode: "strict-original",
+              seed: 5,
+              scriptSourceSha256: sha256Hex(Buffer.from(slowScript, "utf8")),
+              wallClockLimitSec: 30,
+              maxOutputBytes: 10 * 1024 * 1024,
+              offlineOnly: true,
+            },
+            {
+              workspaceDir,
+              outputRelDir: "assets/sec",
+              scriptSource: slowScript,
+              signal: ac.signal,
+              onProgress: (stage) => {
+                if (stage === "running_blender" && !cancelTimer) {
+                  cancelTimer = setTimeout(() => ac.abort(), 900);
+                }
+              },
+            },
+          );
+          expect(cancelReceipt.status).toBe("cancelled");
+          expect(await readdir(workspaceDir)).toEqual([]);
+        } finally {
+          if (cancelTimer) clearTimeout(cancelTimer);
+        }
+      } finally {
+        cancelExecutor.close();
+      }
+
+      // 6. Clean sandboxed-script runs inside real Seatbelt OS sandbox and produces verified LODs
+      const okScript = `
+bpy.ops.mesh.primitive_ico_sphere_add(subdivisions=3, radius=1.0)
+bpy.context.active_object.name = "Sandboxed_Core"
+`;
+      const okWorkspace = await makeTempDir("pm-blender-sec-ok-");
+      const okReceipt = await runBlenderAssetJob(
+        {
+          jobId: "sec-ok-script",
+          slotId: "sandboxed_orb",
+          mode: "sandboxed-script",
+          originMode: "strict-original",
+          seed: 6,
+          scriptSourceSha256: sha256Hex(Buffer.from(okScript, "utf8")),
+          preserveNodes: ["Sandboxed_Core"],
+          wallClockLimitSec: 60,
+          maxOutputBytes: 10 * 1024 * 1024,
+          offlineOnly: true,
+        },
+        {
+          workspaceDir: okWorkspace,
+          outputRelDir: "assets/sandboxed",
+          scriptSource: okScript,
+        },
+      );
+      expect(okReceipt.status).toBe("completed");
+      expect(okReceipt.sandboxMode).toBe("os-sandbox-verified");
+      expect(okReceipt.validation.preservedNodeNames).toContain("Sandboxed_Core");
+      expect(okReceipt.validation.dracoVerified).toBe(true);
+    },
+    120_000,
+  );
+
+  it(
+    "serializes concurrent jobs under maxConcurrency=1",
+    async () => {
+      const discovery = await discoverBlenderCli();
+      if (!discovery.compatible) return;
+
+      const workspaceDir = await makeTempDir("pm-blender-conc-ws-");
+      const executor = createLocalBlenderExecutor({ maxConcurrency: 1 });
+      try {
+        await executor.probeCapabilities({ verifySandbox: true });
+        let inFlight = 0;
+        let peakInFlight = 0;
+        const makeOrder = (slotId: string, seed: number): BlenderAssetJobOrder => ({
+          jobId: `conc-${slotId}`,
+          slotId,
+          mode: "parametric-library",
+          originMode: "strict-original",
+          seed,
+          recipeId: "street-prop-hero",
+          recipeParams: { variant: "vending-machine" },
+          wallClockLimitSec: 120,
+          maxOutputBytes: 32 * 1024 * 1024,
+          offlineOnly: true,
+        });
+        const runTracked = (order: BlenderAssetJobOrder) =>
+          executor.runAssetJob(order, {
+            workspaceDir,
+            outputRelDir: `assets/${order.slotId}`,
+            onProgress: (stage) => {
+              if (stage === "running_blender") {
+                inFlight += 1;
+                peakInFlight = Math.max(peakInFlight, inFlight);
+              } else if (stage === "scanning_outputs") {
+                inFlight = Math.max(0, inFlight - 1);
+              }
+            },
+          });
+
+        const [r1, r2] = await Promise.all([
+          runTracked(makeOrder("vending_a", 11)),
+          runTracked(makeOrder("vending_b", 22)),
+        ]);
+        expect(r1.status).toBe("completed");
+        expect(r2.status).toBe("completed");
+        expect(peakInFlight).toBe(1);
+      } finally {
+        executor.close();
+      }
+    },
+    120_000,
+  );
+
+  it(
+    "P1-1: materializes cached artifacts into a new outputRelDir and rewrites all receipt paths strictly inside it",
+    async () => {
+      const discovery = await discoverBlenderCli();
+      if (!discovery.compatible) return;
+
+      const workspaceDir = await makeTempDir("pm-blender-p1-1-ws-");
+      const executor = createLocalBlenderExecutor({ maxConcurrency: 2 });
+      try {
+        await executor.probeCapabilities({ verifySandbox: true });
+        let blenderRuns = 0;
+        const baseOrder: BlenderAssetJobOrder = {
+          jobId: "p1-1-one",
+          slotId: "city_prop",
+          mode: "parametric-library",
+          originMode: "strict-original",
+          seed: 707,
+          recipeId: "street-prop-hero",
+          recipeParams: { variant: "street-lamp" },
+          wallClockLimitSec: 120,
+          maxOutputBytes: 32 * 1024 * 1024,
+          offlineOnly: true,
+        };
+
+        const r1 = await executor.runAssetJob(baseOrder, {
+          workspaceDir,
+          outputRelDir: "assets/one",
+          onProgress: (stage) => {
+            if (stage === "running_blender") blenderRuns += 1;
+          },
+        });
+        expect(r1.status).toBe("completed");
+        expect(r1.reusedFromCache).toBe(false);
+        expect(r1.rawBlendRelPath?.startsWith("assets/one/")).toBe(true);
+        expect(r1.rawGlbRelPath?.startsWith("assets/one/")).toBe(true);
+        expect(r1.lodEntries.every((e) => e.glbRelPath.startsWith("assets/one/"))).toBe(true);
+        expect(blenderRuns).toBe(1);
+
+        // Request SAME content key into DIFFERENT outputRelDir ("assets/two")
+        const r2 = await executor.runAssetJob(
+          { ...baseOrder, jobId: "p1-1-two" },
+          {
+            workspaceDir,
+            outputRelDir: "assets/two",
+            onProgress: (stage) => {
+              if (stage === "running_blender") blenderRuns += 1;
+            },
+          },
+        );
+        expect(r2.status).toBe("completed");
+        expect(r2.reusedFromCache).toBe(true);
+        expect(r2.jobKey).toBe(r1.jobKey);
+        expect(blenderRuns).toBe(1);
+        expect(r2.rawBlendRelPath).toBe("assets/two/city_prop.blend");
+        expect(r2.rawGlbRelPath).toBe("assets/two/city_prop_raw.glb");
+        expect(r2.lodEntries).toHaveLength(3);
+        expect(r2.lodEntries.every((e) => e.glbRelPath.startsWith("assets/two/"))).toBe(true);
+
+        // Every single file referenced by r2 MUST exist under assets/two/ with matching hashes
+        for (const rel of [r2.rawBlendRelPath!, r2.rawGlbRelPath!, ...r2.lodEntries.map((e) => e.glbRelPath)]) {
+          const bytes = await readFile(path.join(workspaceDir, rel));
+          expect(bytes.byteLength).toBeGreaterThan(0);
+        }
+        for (const entry of r2.lodEntries) {
+          const bytes = await readFile(path.join(workspaceDir, entry.glbRelPath));
+          expect(sha256Hex(bytes)).toBe(entry.glbSha256Hex);
+        }
+
+        // Subsequent hits to BOTH assets/one and assets/two remain isolated and cached
+        const r3 = await executor.runAssetJob(
+          { ...baseOrder, jobId: "p1-1-one-again" },
+          { workspaceDir, outputRelDir: "assets/one" },
+        );
+        expect(r3.reusedFromCache).toBe(true);
+        expect(r3.rawGlbRelPath).toBe("assets/one/city_prop_raw.glb");
+        expect(r3.lodEntries.every((e) => e.glbRelPath.startsWith("assets/one/"))).toBe(true);
+      } finally {
+        executor.close();
+      }
+    },
+    120_000,
+  );
+
+  it(
+    "P1-2: deduplicates concurrent identical (jobKey, outputRelDir) submissions on an existing WAL with zero version conflicts",
+    async () => {
+      const discovery = await discoverBlenderCli();
+      if (!discovery.compatible) return;
+
+      const workspaceDir = await makeTempDir("pm-blender-p1-2-ws-");
+      // Pre-create WAL journal just like an established project
+      const walPath = path.join(workspaceDir, ".pressmake", "blender-jobs.sqlite");
+      const preJournal = new MediaJobJournal(walPath);
+      preJournal.close();
+
+      const executor = createLocalBlenderExecutor({ maxConcurrency: 2 });
+      try {
+        await executor.probeCapabilities({ verifySandbox: true });
+        let blenderStarts = 0;
+        const baseOrder: BlenderAssetJobOrder = {
+          jobId: "p1-2-a",
+          slotId: "dup_gt_car",
+          mode: "parametric-library",
+          originMode: "strict-original",
+          seed: 909,
+          recipeId: "hero-sports-car-lod0",
+          recipeParams: { subsurfLevels: 1, wheelSegments: 24 },
+          wallClockLimitSec: 180,
+          maxOutputBytes: 64 * 1024 * 1024,
+          offlineOnly: true,
+        };
+
+        const [r1, r2] = await Promise.all([
+          executor.runAssetJob(
+            { ...baseOrder, jobId: "p1-2-concurrent-1" },
+            {
+              workspaceDir,
+              outputRelDir: "assets/dup_car",
+              onProgress: (stage) => {
+                if (stage === "running_blender") blenderStarts += 1;
+              },
+            },
+          ),
+          executor.runAssetJob(
+            { ...baseOrder, jobId: "p1-2-concurrent-2" },
+            {
+              workspaceDir,
+              outputRelDir: "assets/dup_car",
+              onProgress: (stage) => {
+                if (stage === "running_blender") blenderStarts += 1;
+              },
+            },
+          ),
+        ]);
+
+        expect(r1.status).toBe("completed");
+        expect(r2.status).toBe("completed");
+        expect(r1.errorCode).toBeUndefined();
+        expect(r2.errorCode).toBeUndefined();
+        expect(blenderStarts).toBe(1);
+        expect([r1.reusedFromCache, r2.reusedFromCache].sort()).toEqual([false, true]);
+        expect(r1.jobKey).toBe(r2.jobKey);
+        expect(r1.lodEntries.map((e) => e.glbSha256Hex)).toEqual(r2.lodEntries.map((e) => e.glbSha256Hex));
+        for (const entry of r1.lodEntries) {
+          const bytes = await readFile(path.join(workspaceDir, entry.glbRelPath));
+          expect(sha256Hex(bytes)).toBe(entry.glbSha256Hex);
+        }
+      } finally {
+        executor.close();
+      }
+    },
+    120_000,
+  );
+
+  it(
+    "P1-3: fails closed with sandbox_rejected and invalidates capability cache if OS sandbox wrapper disappears after probe",
+    async () => {
+      if (process.platform !== "darwin") return;
+      const discovery = await discoverBlenderCli();
+      if (!discovery.compatible) return;
+
+      const workspaceDir = await makeTempDir("pm-blender-p1-3-ws-");
+      let currentSeatbeltBin = "/usr/bin/sandbox-exec";
+      const executor = createLocalBlenderExecutor({
+        maxConcurrency: 1,
+        resolveSeatbeltBinary: () => currentSeatbeltBin,
+      });
+      try {
+        // Step 1: Real probe caches os-sandbox-verified
+        const initialCap = await executor.probeCapabilities({ verifySandbox: true });
+        expect(initialCap.sandboxMode).toBe("os-sandbox-verified");
+
+        // Step 2: Sandbox wrapper becomes unavailable AFTER positive capability cache
+        currentSeatbeltBin = path.join(workspaceDir, "missing-sandbox-exec");
+
+        const script = `bpy.ops.mesh.primitive_cube_add(size=1.0)\n`;
+        const scriptReceipt = await executor.runAssetJob(
+          {
+            jobId: "p1-3-script-failclosed",
+            slotId: "failclosed_script",
+            mode: "sandboxed-script",
+            originMode: "strict-original",
+            seed: 1,
+            scriptSourceSha256: sha256Hex(Buffer.from(script, "utf8")),
+            wallClockLimitSec: 60,
+            maxOutputBytes: 10 * 1024 * 1024,
+            offlineOnly: true,
+          },
+          {
+            workspaceDir,
+            outputRelDir: "assets/failclosed",
+            scriptSource: script,
+          },
+        );
+        expect(scriptReceipt.status).toBe("sandbox_rejected");
+        expect(scriptReceipt.errorCode).toBe("SANDBOX_ENFORCEMENT_FAILED");
+        expect(scriptReceipt.sandboxMode).toBe("unavailable");
+        expect(await readdir(workspaceDir)).toEqual([]);
+
+        // Step 3: Capability cache MUST have been invalidated — next probe re-evaluates to library-only!
+        const reProbed = await executor.probeCapabilities({ verifySandbox: true });
+        expect(reProbed.sandboxMode).toBe("library-only");
+        expect(reProbed.sandboxVerification?.engine).toBe("none");
+      } finally {
+        executor.close();
+      }
+    },
+    60_000,
+  );
+});
