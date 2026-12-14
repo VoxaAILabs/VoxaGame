@@ -154,6 +154,669 @@
         "license": "pressmake-original",
         "provider": "PressMake Studio"
       }
+    },
+    {
+      "slotId": "audio-sfx-arcane-cast",
+      "kind": "audio",
+      "label": "圣符峡谷 Foley 音效：arcane-cast",
+      "adoptedHash": "359d9704535a6438bb958dd8b12ba7693880fd7ed79508b5c3f668a019fe62bb",
+      "adoptedPath": "assets/audio/sfx/arcane-cast.mp3",
+      "provenance": {
+        "source": "generated",
+        "license": "pressmake-original",
+        "provider": "ElevenLabs",
+        "model": "sound-generation"
+      }
+    },
+    {
+      "slotId": "audio-sfx-arrow-hit",
+      "kind": "audio",
+      "label": "圣符峡谷 Foley 音效：arrow-hit",
+      "adoptedHash": "e8a42cbe513bc724dfd5570fc05291c8b7df67ef8595175680ada03536a66d5e",
+      "adoptedPath": "assets/audio/sfx/arrow-hit.mp3",
+      "provenance": {
+        "source": "generated",
+        "license": "pressmake-original",
+        "provider": "ElevenLabs",
+        "model": "sound-generation"
+      }
+    },
+    {
+      "slotId": "audio-sfx-bow-release",
+      "kind": "audio",
+      "label": "圣符峡谷 Foley 音效：bow-release",
+      "adoptedHash": "903b1b1b27309e8cfc91178b6e11243b898da579245db1b29cfbb3fd782257f1",
+      "adoptedPath": "assets/audio/sfx/bow-release.mp3",
+      "provenance": {
+        "source": "generated",
+        "license": "pressmake-original",
+        "provider": "ElevenLabs",
+        "model": "sound-generation"
+      }
+    },
+    {
+      "slotId": "audio-sfx-defeat-dirge",
+      "kind": "audio",
+      "label": "圣符峡谷 Foley 音效：defeat-dirge",
+      "adoptedHash": "987aa436873a4bed07074b8bd9d13261f6c8c9ea649ad39e24b3414fc660be25",
+      "adoptedPath": "assets/audio/sfx/defeat-dirge.mp3",
+      "provenance": {
+        "source": "generated",
+        "license": "pressmake-original",
+        "provider": "ElevenLabs",
+        "model": "sound-generation"
+      }
+    },
+    {
+      "slotId": "audio-sfx-dragon-roar",
+      "kind": "audio",
+      "label": "圣符峡谷 Foley 音效：dragon-roar",
+      "adoptedHash": "583fe5cd3c28887e787a31abdbf04559bdbeae4238d5a57a115edffea38f12b7",
+      "adoptedPath": "assets/audio/sfx/dragon-roar.mp3",
+      "provenance": {
+        "source": "generated",
+        "license": "pressmake-original",
+        "provider": "ElevenLabs",
+        "model": "sound-generation"
+      }
+    },
+    {
+      "slotId": "audio-sfx-fire-cast",
+      "kind": "audio",
+      "label": "圣符峡谷 Foley 音效：fire-cast",
+      "adoptedHash": "e2dfcb10444e1e3c00d4dbc4d0dae6ff9152c0c0fa7a707a7764360e446e741e",
+      "adoptedPath": "assets/audio/sfx/fire-cast.mp3",
+      "provenance": {
+        "source": "generated",
+        "license": "pressmake-original",
+        "provider": "ElevenLabs",
+        "model": "sound-generation"
+      }
+    },
+    {
+      "slotId": "audio-sfx-fire-impact",
+      "kind": "audio",
+      "label": "圣符峡谷 Foley 音效：fire-impact",
+      "adoptedHash": "a70e780a2fd5f39bee6023e73a9eaff67b31c7970a781fbced41f4fae91a83a7",
+      "adoptedPath": "assets/audio/sfx/fire-impact.mp3",
+      "provenance": {
+        "source": "generated",
+        "license": "pressmake-original",
+        "provider": "ElevenLabs",
+        "model": "sound-generation"
+      }
+    },
+    {
+      "slotId": "audio-sfx-flash-blink",
+      "kind": "audio",
+      "label": "圣符峡谷 Foley 音效：flash-blink",
+      "adoptedHash": "5a70c82fc08bf9d030cd5e17d7d3879f30e37771550449bfe44f812b033b5a82",
+      "adoptedPath": "assets/audio/sfx/flash-blink.mp3",
+      "provenance": {
+        "source": "generated",
+        "license": "pressmake-original",
+        "provider": "ElevenLabs",
+        "model": "sound-generation"
+      }
+    },
+    {
+      "slotId": "audio-sfx-frost-cast",
+      "kind": "audio",
+      "label": "圣符峡谷 Foley 音效：frost-cast",
+      "adoptedHash": "5c9ae82e4405f795fdd9ee6981ad200ad3c735ed738380d0a0c1a01a364400a4",
+      "adoptedPath": "assets/audio/sfx/frost-cast.mp3",
+      "provenance": {
+        "source": "generated",
+        "license": "pressmake-original",
+        "provider": "ElevenLabs",
+        "model": "sound-generation"
+      }
+    },
+    {
+      "slotId": "audio-sfx-gold-coin",
+      "kind": "audio",
+      "label": "圣符峡谷 Foley 音效：gold-coin",
+      "adoptedHash": "dcc7505c0f8a57d836e592434b52eec81c87c0510525ad1e6c2596e7c522fb92",
+      "adoptedPath": "assets/audio/sfx/gold-coin.mp3",
+      "provenance": {
+        "source": "generated",
+        "license": "pressmake-original",
+        "provider": "ElevenLabs",
+        "model": "sound-generation"
+      }
+    },
+    {
+      "slotId": "audio-sfx-heal-cast",
+      "kind": "audio",
+      "label": "圣符峡谷 Foley 音效：heal-cast",
+      "adoptedHash": "82531f1645ab9f3229fdb210f5290a3b34edc1b83c2f1218a11c24e9ce7b621f",
+      "adoptedPath": "assets/audio/sfx/heal-cast.mp3",
+      "provenance": {
+        "source": "generated",
+        "license": "pressmake-original",
+        "provider": "ElevenLabs",
+        "model": "sound-generation"
+      }
+    },
+    {
+      "slotId": "audio-sfx-heavy-cleave",
+      "kind": "audio",
+      "label": "圣符峡谷 Foley 音效：heavy-cleave",
+      "adoptedHash": "836227f3e67bd83de11d91eb7b668a87107addf4037d8d50489a42a994e0ca2c",
+      "adoptedPath": "assets/audio/sfx/heavy-cleave.mp3",
+      "provenance": {
+        "source": "generated",
+        "license": "pressmake-original",
+        "provider": "ElevenLabs",
+        "model": "sound-generation"
+      }
+    },
+    {
+      "slotId": "audio-sfx-kill-stinger",
+      "kind": "audio",
+      "label": "圣符峡谷 Foley 音效：kill-stinger",
+      "adoptedHash": "5953c206a8efadd582d962430b52ce2a233a1317ad3e6fe726a37c6a848ff5df",
+      "adoptedPath": "assets/audio/sfx/kill-stinger.mp3",
+      "provenance": {
+        "source": "generated",
+        "license": "pressmake-original",
+        "provider": "ElevenLabs",
+        "model": "sound-generation"
+      }
+    },
+    {
+      "slotId": "audio-sfx-level-up",
+      "kind": "audio",
+      "label": "圣符峡谷 Foley 音效：level-up",
+      "adoptedHash": "86c523b1130eb9a7145f3019b7bfb1e153ed6fd22ff282945f8ebd2e8a9c5851",
+      "adoptedPath": "assets/audio/sfx/level-up.mp3",
+      "provenance": {
+        "source": "generated",
+        "license": "pressmake-original",
+        "provider": "ElevenLabs",
+        "model": "sound-generation"
+      }
+    },
+    {
+      "slotId": "audio-sfx-lightning-strike",
+      "kind": "audio",
+      "label": "圣符峡谷 Foley 音效：lightning-strike",
+      "adoptedHash": "5042b2610a9dc293ae1e6228360de48888c99ed4a683385f587a22b92ed1b030",
+      "adoptedPath": "assets/audio/sfx/lightning-strike.mp3",
+      "provenance": {
+        "source": "generated",
+        "license": "pressmake-original",
+        "provider": "ElevenLabs",
+        "model": "sound-generation"
+      }
+    },
+    {
+      "slotId": "audio-sfx-melee-slash",
+      "kind": "audio",
+      "label": "圣符峡谷 Foley 音效：melee-slash",
+      "adoptedHash": "41815c915fbe03294e06992e4ba0bbbcf0e1fe2d6cf8178ba47d52c44650718f",
+      "adoptedPath": "assets/audio/sfx/melee-slash.mp3",
+      "provenance": {
+        "source": "generated",
+        "license": "pressmake-original",
+        "provider": "ElevenLabs",
+        "model": "sound-generation"
+      }
+    },
+    {
+      "slotId": "audio-sfx-recall-channel",
+      "kind": "audio",
+      "label": "圣符峡谷 Foley 音效：recall-channel",
+      "adoptedHash": "0a4600ee4ef1572b5cb3236246cfbf44700a932dba7b0879dbf99be7b880729e",
+      "adoptedPath": "assets/audio/sfx/recall-channel.mp3",
+      "provenance": {
+        "source": "generated",
+        "license": "pressmake-original",
+        "provider": "ElevenLabs",
+        "model": "sound-generation"
+      }
+    },
+    {
+      "slotId": "audio-sfx-rune-pickup",
+      "kind": "audio",
+      "label": "圣符峡谷 Foley 音效：rune-pickup",
+      "adoptedHash": "b8807aa4cd3e8f5fe7b7c8c60a2bf7e25ff710ab1e209e45be1851c71ab68454",
+      "adoptedPath": "assets/audio/sfx/rune-pickup.mp3",
+      "provenance": {
+        "source": "generated",
+        "license": "pressmake-original",
+        "provider": "ElevenLabs",
+        "model": "sound-generation"
+      }
+    },
+    {
+      "slotId": "audio-sfx-shield-guard",
+      "kind": "audio",
+      "label": "圣符峡谷 Foley 音效：shield-guard",
+      "adoptedHash": "906a0dcea94376db42690771914114fa3c6accca08032efa333dfb8bb1dcd6b5",
+      "adoptedPath": "assets/audio/sfx/shield-guard.mp3",
+      "provenance": {
+        "source": "generated",
+        "license": "pressmake-original",
+        "provider": "ElevenLabs",
+        "model": "sound-generation"
+      }
+    },
+    {
+      "slotId": "audio-sfx-shop-buy",
+      "kind": "audio",
+      "label": "圣符峡谷 Foley 音效：shop-buy",
+      "adoptedHash": "d0005c36a415f98dbd8c3a0f71773356673cb2e6500e22c047f0b1c4d720ea53",
+      "adoptedPath": "assets/audio/sfx/shop-buy.mp3",
+      "provenance": {
+        "source": "generated",
+        "license": "pressmake-original",
+        "provider": "ElevenLabs",
+        "model": "sound-generation"
+      }
+    },
+    {
+      "slotId": "audio-sfx-tower-destroy",
+      "kind": "audio",
+      "label": "圣符峡谷 Foley 音效：tower-destroy",
+      "adoptedHash": "6cf42c793cd8d62d9d1a416fedc63541c9e092227280d6f7f2f7612f77615711",
+      "adoptedPath": "assets/audio/sfx/tower-destroy.mp3",
+      "provenance": {
+        "source": "generated",
+        "license": "pressmake-original",
+        "provider": "ElevenLabs",
+        "model": "sound-generation"
+      }
+    },
+    {
+      "slotId": "audio-sfx-tower-fire",
+      "kind": "audio",
+      "label": "圣符峡谷 Foley 音效：tower-fire",
+      "adoptedHash": "a068d98edb6d5c9a57ba7b8963d05a73dba9ea162e66ed1d3123b3c2062afc88",
+      "adoptedPath": "assets/audio/sfx/tower-fire.mp3",
+      "provenance": {
+        "source": "generated",
+        "license": "pressmake-original",
+        "provider": "ElevenLabs",
+        "model": "sound-generation"
+      }
+    },
+    {
+      "slotId": "audio-sfx-ui-click",
+      "kind": "audio",
+      "label": "圣符峡谷 Foley 音效：ui-click",
+      "adoptedHash": "8495040ee4994cffe7c1a4351654ce0c6ed6d340f38f620a2138f4da40b7410e",
+      "adoptedPath": "assets/audio/sfx/ui-click.mp3",
+      "provenance": {
+        "source": "generated",
+        "license": "pressmake-original",
+        "provider": "ElevenLabs",
+        "model": "sound-generation"
+      }
+    },
+    {
+      "slotId": "audio-sfx-victory-fanfare",
+      "kind": "audio",
+      "label": "圣符峡谷 Foley 音效：victory-fanfare",
+      "adoptedHash": "081481c882db309c3d5ec237e7b5caa97e8c7e687c9cd5c043f9c8f7149584fd",
+      "adoptedPath": "assets/audio/sfx/victory-fanfare.mp3",
+      "provenance": {
+        "source": "generated",
+        "license": "pressmake-original",
+        "provider": "ElevenLabs",
+        "model": "sound-generation"
+      }
+    },
+    {
+      "slotId": "audio-bgm-arena-loop",
+      "kind": "audio",
+      "label": "圣符峡谷暗黑史诗无缝循环配乐",
+      "adoptedHash": "6e6ab86b9d75ed15df4a8d653137abb9188555747c4ca5a85de6495b16172504",
+      "adoptedPath": "assets/audio/bgm/arena-loop.mp3",
+      "provenance": {
+        "source": "generated",
+        "license": "pressmake-original",
+        "provider": "ElevenLabs",
+        "model": "elevenlabs_sound_generation_crossfade_loop"
+      }
+    },
+    {
+      "slotId": "audio-voice-zh-ally-tower-down",
+      "kind": "audio",
+      "label": "圣符峡谷战场播报（中文）：ally-tower-down",
+      "adoptedHash": "25d5a09c2a6eec8040bc4ac42926dc60e4c0063edcce60fa36e83af6d162453b",
+      "adoptedPath": "assets/audio/voice/zh/ally-tower-down.mp3",
+      "provenance": {
+        "source": "generated",
+        "license": "pressmake-original",
+        "provider": "Gemini TTS",
+        "model": "gemini-3.1-flash-tts-preview"
+      }
+    },
+    {
+      "slotId": "audio-voice-zh-defeat",
+      "kind": "audio",
+      "label": "圣符峡谷战场播报（中文）：defeat",
+      "adoptedHash": "72dc088b3daa950321fc6d1ab331630bff75b5750f8f59b9e354b5ba62e0fcf9",
+      "adoptedPath": "assets/audio/voice/zh/defeat.mp3",
+      "provenance": {
+        "source": "generated",
+        "license": "pressmake-original",
+        "provider": "Gemini TTS",
+        "model": "gemini-3.1-flash-tts-preview"
+      }
+    },
+    {
+      "slotId": "audio-voice-zh-double-kill",
+      "kind": "audio",
+      "label": "圣符峡谷战场播报（中文）：double-kill",
+      "adoptedHash": "cac215b261723758e1759bcbf7c90b38c20012b2a14e4078c217c60ba1c0a278",
+      "adoptedPath": "assets/audio/voice/zh/double-kill.mp3",
+      "provenance": {
+        "source": "generated",
+        "license": "pressmake-original",
+        "provider": "Gemini TTS",
+        "model": "gemini-3.1-flash-tts-preview"
+      }
+    },
+    {
+      "slotId": "audio-voice-zh-dragon-awake",
+      "kind": "audio",
+      "label": "圣符峡谷战场播报（中文）：dragon-awake",
+      "adoptedHash": "b6646fb80521eface3583d6a5acd70bb1015d04f36728e145a9f376afc069095",
+      "adoptedPath": "assets/audio/voice/zh/dragon-awake.mp3",
+      "provenance": {
+        "source": "generated",
+        "license": "pressmake-original",
+        "provider": "Gemini TTS",
+        "model": "gemini-3.1-flash-tts-preview"
+      }
+    },
+    {
+      "slotId": "audio-voice-zh-dragon-slain",
+      "kind": "audio",
+      "label": "圣符峡谷战场播报（中文）：dragon-slain",
+      "adoptedHash": "56c774fde758e744b2c4be7fa317fb32e9aa9137e0e89c3ff031f2582ac59cef",
+      "adoptedPath": "assets/audio/voice/zh/dragon-slain.mp3",
+      "provenance": {
+        "source": "generated",
+        "license": "pressmake-original",
+        "provider": "Gemini TTS",
+        "model": "gemini-3.1-flash-tts-preview"
+      }
+    },
+    {
+      "slotId": "audio-voice-zh-enemy-tower-down",
+      "kind": "audio",
+      "label": "圣符峡谷战场播报（中文）：enemy-tower-down",
+      "adoptedHash": "62dee6f9ba4520d1556cd59926962ac2a7404be0cca7c92a0d502d5d6e56cbe1",
+      "adoptedPath": "assets/audio/voice/zh/enemy-tower-down.mp3",
+      "provenance": {
+        "source": "generated",
+        "license": "pressmake-original",
+        "provider": "Gemini TTS",
+        "model": "gemini-3.1-flash-tts-preview"
+      }
+    },
+    {
+      "slotId": "audio-voice-zh-first-blood",
+      "kind": "audio",
+      "label": "圣符峡谷战场播报（中文）：first-blood",
+      "adoptedHash": "fb966f5727daa6e6a272e8d74e937c0e8595b4abde334d248ffe202b03ae42e8",
+      "adoptedPath": "assets/audio/voice/zh/first-blood.mp3",
+      "provenance": {
+        "source": "generated",
+        "license": "pressmake-original",
+        "provider": "Gemini TTS",
+        "model": "gemini-3.1-flash-tts-preview"
+      }
+    },
+    {
+      "slotId": "audio-voice-zh-penta-kill",
+      "kind": "audio",
+      "label": "圣符峡谷战场播报（中文）：penta-kill",
+      "adoptedHash": "0813ce8301f266417300f49fa655acca295024066b18bda49cfd22f7e115585c",
+      "adoptedPath": "assets/audio/voice/zh/penta-kill.mp3",
+      "provenance": {
+        "source": "generated",
+        "license": "pressmake-original",
+        "provider": "Gemini TTS",
+        "model": "gemini-3.1-flash-tts-preview"
+      }
+    },
+    {
+      "slotId": "audio-voice-zh-quadra-kill",
+      "kind": "audio",
+      "label": "圣符峡谷战场播报（中文）：quadra-kill",
+      "adoptedHash": "ad745aa0753db2d0a4c0beca6538ca3721e88a298e65b86b46d85df747bd0e34",
+      "adoptedPath": "assets/audio/voice/zh/quadra-kill.mp3",
+      "provenance": {
+        "source": "generated",
+        "license": "pressmake-original",
+        "provider": "Gemini TTS",
+        "model": "gemini-3.1-flash-tts-preview"
+      }
+    },
+    {
+      "slotId": "audio-voice-zh-shutdown",
+      "kind": "audio",
+      "label": "圣符峡谷战场播报（中文）：shutdown",
+      "adoptedHash": "6aa7f6ea86e9d456c8d5d2cb55b80fded9b9282591467164e59d31c54c3f5447",
+      "adoptedPath": "assets/audio/voice/zh/shutdown.mp3",
+      "provenance": {
+        "source": "generated",
+        "license": "pressmake-original",
+        "provider": "Gemini TTS",
+        "model": "gemini-3.1-flash-tts-preview"
+      }
+    },
+    {
+      "slotId": "audio-voice-zh-triple-kill",
+      "kind": "audio",
+      "label": "圣符峡谷战场播报（中文）：triple-kill",
+      "adoptedHash": "8dde77eef972adbb2dc3b32b35735852bcc961e70c18564790bba95f1c90afa6",
+      "adoptedPath": "assets/audio/voice/zh/triple-kill.mp3",
+      "provenance": {
+        "source": "generated",
+        "license": "pressmake-original",
+        "provider": "Gemini TTS",
+        "model": "gemini-3.1-flash-tts-preview"
+      }
+    },
+    {
+      "slotId": "audio-voice-zh-victory",
+      "kind": "audio",
+      "label": "圣符峡谷战场播报（中文）：victory",
+      "adoptedHash": "080e2ef4715f50d1296f111f7f10137137c23b2792ef9c33b1edb82963f3e260",
+      "adoptedPath": "assets/audio/voice/zh/victory.mp3",
+      "provenance": {
+        "source": "generated",
+        "license": "pressmake-original",
+        "provider": "Gemini TTS",
+        "model": "gemini-3.1-flash-tts-preview"
+      }
+    },
+    {
+      "slotId": "audio-voice-zh-welcome",
+      "kind": "audio",
+      "label": "圣符峡谷战场播报（中文）：welcome",
+      "adoptedHash": "612f9f571233d4bb60fd6ad00f6f95873d905e28f9c49f7fab48ff91144d7120",
+      "adoptedPath": "assets/audio/voice/zh/welcome.mp3",
+      "provenance": {
+        "source": "generated",
+        "license": "pressmake-original",
+        "provider": "Gemini TTS",
+        "model": "gemini-3.1-flash-tts-preview"
+      }
+    },
+    {
+      "slotId": "audio-voice-en-ally-tower-down",
+      "kind": "audio",
+      "label": "圣符峡谷战场播报（EN）：ally-tower-down",
+      "adoptedHash": "ee73667add92764bb90899f33cdffb942036e6778e62dce457cdeb069d5d5ded",
+      "adoptedPath": "assets/audio/voice/en/ally-tower-down.mp3",
+      "provenance": {
+        "source": "generated",
+        "license": "pressmake-original",
+        "provider": "Gemini TTS",
+        "model": "gemini-3.1-flash-tts-preview"
+      }
+    },
+    {
+      "slotId": "audio-voice-en-defeat",
+      "kind": "audio",
+      "label": "圣符峡谷战场播报（EN）：defeat",
+      "adoptedHash": "aa55ed5e0bb7f33c989b098fec65b818f16c2f7cd447a27abe03c2c569f4dd95",
+      "adoptedPath": "assets/audio/voice/en/defeat.mp3",
+      "provenance": {
+        "source": "generated",
+        "license": "pressmake-original",
+        "provider": "Gemini TTS",
+        "model": "gemini-3.1-flash-tts-preview"
+      }
+    },
+    {
+      "slotId": "audio-voice-en-double-kill",
+      "kind": "audio",
+      "label": "圣符峡谷战场播报（EN）：double-kill",
+      "adoptedHash": "349274275a77bb4d46b0b40f01cf0600374074672fe7815e6e199e9d5cf2212d",
+      "adoptedPath": "assets/audio/voice/en/double-kill.mp3",
+      "provenance": {
+        "source": "generated",
+        "license": "pressmake-original",
+        "provider": "Gemini TTS",
+        "model": "gemini-3.1-flash-tts-preview"
+      }
+    },
+    {
+      "slotId": "audio-voice-en-dragon-awake",
+      "kind": "audio",
+      "label": "圣符峡谷战场播报（EN）：dragon-awake",
+      "adoptedHash": "d70a6e86e45114ca1e7ac59a7ab399ea74e4dc71b6822cbb9a19574921c9972a",
+      "adoptedPath": "assets/audio/voice/en/dragon-awake.mp3",
+      "provenance": {
+        "source": "generated",
+        "license": "pressmake-original",
+        "provider": "Gemini TTS",
+        "model": "gemini-3.1-flash-tts-preview"
+      }
+    },
+    {
+      "slotId": "audio-voice-en-dragon-slain",
+      "kind": "audio",
+      "label": "圣符峡谷战场播报（EN）：dragon-slain",
+      "adoptedHash": "be448c2e6ce436e75acf583626ea877ba05d1d74430bb5f07e52f4384436e8db",
+      "adoptedPath": "assets/audio/voice/en/dragon-slain.mp3",
+      "provenance": {
+        "source": "generated",
+        "license": "pressmake-original",
+        "provider": "Gemini TTS",
+        "model": "gemini-3.1-flash-tts-preview"
+      }
+    },
+    {
+      "slotId": "audio-voice-en-enemy-tower-down",
+      "kind": "audio",
+      "label": "圣符峡谷战场播报（EN）：enemy-tower-down",
+      "adoptedHash": "294bc7fd8e62494f7dd9f6528833bf86d1697308f79cf36eca3d020b5d1db7a9",
+      "adoptedPath": "assets/audio/voice/en/enemy-tower-down.mp3",
+      "provenance": {
+        "source": "generated",
+        "license": "pressmake-original",
+        "provider": "Gemini TTS",
+        "model": "gemini-3.1-flash-tts-preview"
+      }
+    },
+    {
+      "slotId": "audio-voice-en-first-blood",
+      "kind": "audio",
+      "label": "圣符峡谷战场播报（EN）：first-blood",
+      "adoptedHash": "55204aa4ff858c5373c3c08f1ec6133b1008b2e5930107720c713c042a239667",
+      "adoptedPath": "assets/audio/voice/en/first-blood.mp3",
+      "provenance": {
+        "source": "generated",
+        "license": "pressmake-original",
+        "provider": "Gemini TTS",
+        "model": "gemini-3.1-flash-tts-preview"
+      }
+    },
+    {
+      "slotId": "audio-voice-en-penta-kill",
+      "kind": "audio",
+      "label": "圣符峡谷战场播报（EN）：penta-kill",
+      "adoptedHash": "dd32c0d7c58d71aa5d1f7abf3be02d961ef25c6f488b3d50212ac737238507a6",
+      "adoptedPath": "assets/audio/voice/en/penta-kill.mp3",
+      "provenance": {
+        "source": "generated",
+        "license": "pressmake-original",
+        "provider": "Gemini TTS",
+        "model": "gemini-3.1-flash-tts-preview"
+      }
+    },
+    {
+      "slotId": "audio-voice-en-quadra-kill",
+      "kind": "audio",
+      "label": "圣符峡谷战场播报（EN）：quadra-kill",
+      "adoptedHash": "1b7490ca678e3ac528c963490c4121284b4235174467f6fc5b4ef06d1b096f53",
+      "adoptedPath": "assets/audio/voice/en/quadra-kill.mp3",
+      "provenance": {
+        "source": "generated",
+        "license": "pressmake-original",
+        "provider": "Gemini TTS",
+        "model": "gemini-3.1-flash-tts-preview"
+      }
+    },
+    {
+      "slotId": "audio-voice-en-shutdown",
+      "kind": "audio",
+      "label": "圣符峡谷战场播报（EN）：shutdown",
+      "adoptedHash": "7119804c3591b81ebd685d349ed087ae43f0ba97f50c395f57db61482195f966",
+      "adoptedPath": "assets/audio/voice/en/shutdown.mp3",
+      "provenance": {
+        "source": "generated",
+        "license": "pressmake-original",
+        "provider": "Gemini TTS",
+        "model": "gemini-3.1-flash-tts-preview"
+      }
+    },
+    {
+      "slotId": "audio-voice-en-triple-kill",
+      "kind": "audio",
+      "label": "圣符峡谷战场播报（EN）：triple-kill",
+      "adoptedHash": "b6d53db575167b5e964d562e92d1edae059e3a2c72eeb8169adc3d7544bd39eb",
+      "adoptedPath": "assets/audio/voice/en/triple-kill.mp3",
+      "provenance": {
+        "source": "generated",
+        "license": "pressmake-original",
+        "provider": "Gemini TTS",
+        "model": "gemini-3.1-flash-tts-preview"
+      }
+    },
+    {
+      "slotId": "audio-voice-en-victory",
+      "kind": "audio",
+      "label": "圣符峡谷战场播报（EN）：victory",
+      "adoptedHash": "b1927529b2a2566f77b52f7013193ea2d1649b182714e95a42a6b3515402ab92",
+      "adoptedPath": "assets/audio/voice/en/victory.mp3",
+      "provenance": {
+        "source": "generated",
+        "license": "pressmake-original",
+        "provider": "Gemini TTS",
+        "model": "gemini-3.1-flash-tts-preview"
+      }
+    },
+    {
+      "slotId": "audio-voice-en-welcome",
+      "kind": "audio",
+      "label": "圣符峡谷战场播报（EN）：welcome",
+      "adoptedHash": "45545316c4c72f525cc30fd6fd78ff6595ee4944355c61cfdf8fe519f1e59f9b",
+      "adoptedPath": "assets/audio/voice/en/welcome.mp3",
+      "provenance": {
+        "source": "generated",
+        "license": "pressmake-original",
+        "provider": "Gemini TTS",
+        "model": "gemini-3.1-flash-tts-preview"
+      }
     }
   ]
 }

@@ -178,6 +178,14 @@ export interface UiStrings {
     readonly respawnIn: (seconds: number) => string;
     readonly recallChanneling: (seconds: string) => string;
     readonly towerProtected: string;
+    readonly audioButton: string;
+    readonly audioMutedButton: string;
+    readonly audioPopoverTitle: string;
+    readonly audioSfxLabel: string;
+    readonly audioBgmLabel: string;
+    readonly audioVoiceLabel: string;
+    readonly audioOnLabel: string;
+    readonly audioOffLabel: string;
   };
   readonly shop: {
     readonly title: string;
@@ -409,6 +417,14 @@ export const UI_STRINGS: Readonly<Record<Locale, UiStrings>> = {
       respawnIn: (seconds) => `${Math.ceil(seconds)} 秒后复活`,
       recallChanneling: (seconds) => `圣殿回城引导中 ${seconds} 秒`,
       towerProtected: "外塔健在，防御塔获得高额减伤",
+      audioButton: "音效",
+      audioMutedButton: "已静音",
+      audioPopoverTitle: "声场混音",
+      audioSfxLabel: "战斗音效",
+      audioBgmLabel: "战场配乐",
+      audioVoiceLabel: "战场播报",
+      audioOnLabel: "开",
+      audioOffLabel: "关",
     },
     shop: {
       title: "圣符装备库",
@@ -639,6 +655,14 @@ export const UI_STRINGS: Readonly<Record<Locale, UiStrings>> = {
       respawnIn: (seconds) => `Respawning in ${Math.ceil(seconds)}s`,
       recallChanneling: (seconds) => `Channeling Recall (${seconds}s)`,
       towerProtected: "Backdoor protection active while outer spire stands",
+      audioButton: "Audio",
+      audioMutedButton: "Muted",
+      audioPopoverTitle: "Audio Mixer",
+      audioSfxLabel: "Combat SFX",
+      audioBgmLabel: "Arena Music",
+      audioVoiceLabel: "Announcer",
+      audioOnLabel: "ON",
+      audioOffLabel: "OFF",
     },
     shop: {
       title: "Runespire Armory",
