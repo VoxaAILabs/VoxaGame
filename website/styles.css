@@ -136,6 +136,17 @@ button, input {
   opacity: 1;
 }
 
+.nav-links a.nav-ext {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  opacity: 0.78;
+}
+
+.nav-links a.nav-ext:hover {
+  opacity: 1;
+}
+
 .nav-end {
   display: flex;
   align-items: center;
@@ -948,6 +959,121 @@ button, input {
 }
 
 /* ==========================================================================
+   VOXA AI LABS ECOSYSTEM — Voxa3D Dark Frosted Card
+   ========================================================================== */
+.section-ecosystem {
+  padding: clamp(48px, 6vw, 84px) 0 clamp(68px, 8vw, 108px);
+}
+
+.ecosystem-card {
+  display: grid;
+  grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr);
+  gap: clamp(28px, 4.2vw, 56px);
+  align-items: center;
+  padding: clamp(28px, 4vw, 48px);
+  border-radius: 12px;
+  background: rgba(16, 18, 24, 0.96);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  box-shadow: 0 24px 56px rgba(20, 20, 18, 0.14);
+  color: var(--white);
+}
+
+.ecosystem-copy {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  min-width: 0;
+}
+
+.ecosystem-eyebrow {
+  margin: 0 0 12px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: rgba(255, 255, 255, 0.5);
+}
+
+.ecosystem-title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: clamp(1.5rem, 2.4vw, 2.1rem);
+  font-weight: 700;
+  line-height: 1.14;
+  letter-spacing: -0.03em;
+  color: var(--white);
+  max-width: 520px;
+}
+
+.ecosystem-desc {
+  margin: 14px 0 0;
+  font-size: 15px;
+  line-height: 1.62;
+  color: rgba(255, 255, 255, 0.68);
+  max-width: 480px;
+}
+
+.ecosystem-actions {
+  margin-top: 24px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.btn-ecosystem {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 12px 22px;
+  border-radius: 999px;
+  background: #f5f5f7;
+  color: #111216;
+  font-weight: 600;
+  font-size: 14px;
+  letter-spacing: -0.01em;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  transition: background 0.16s ease, transform 0.14s ease;
+}
+
+.btn-ecosystem:hover {
+  background: #ffffff;
+  transform: translateY(-1px);
+}
+
+.ecosystem-media {
+  position: relative;
+  border-radius: 8px;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  background: #0b0d13;
+  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.36);
+}
+
+.ecosystem-media img {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+
+.spec-inline-link {
+  font-weight: 600;
+  color: var(--ink);
+  border-bottom: 1px solid var(--rule-strong);
+  padding-bottom: 1px;
+  transition: border-color 0.15s ease, opacity 0.15s ease;
+}
+
+.spec-inline-link:hover {
+  border-bottom-color: var(--ink);
+  opacity: 0.78;
+}
+
+/* ==========================================================================
    MINIMAL FOOTER
    ========================================================================== */
 .footer {
@@ -1150,6 +1276,10 @@ button, input {
   }
   .download-grid {
     grid-template-columns: 1fr;
+  }
+  .ecosystem-card {
+    grid-template-columns: 1fr;
+    gap: 24px;
   }
   .spec-columns {
     grid-template-columns: repeat(2, minmax(0, 1fr));

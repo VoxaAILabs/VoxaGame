@@ -4207,6 +4207,17 @@ describe("PressMake Cloud Phase 2 (Worker 3A): stable projects, fail-closed, SSR
     const galleryHtml = await (await h.fetch(`${PORTAL}/`)).text();
     expect(galleryHtml).not.toContain('class="pm-page-play"');
     expect(galleryHtml).not.toContain("viewport-fit=cover");
+    // Gallery `/` includes restrained Voxa3D ecosystem footer; play shells must never inject it
+    expect(galleryHtml).toContain('data-voxa-ecosystem-footer="true"');
+    expect(galleryHtml).toContain("Made with VoxaGame · 3D powered by ");
+    expect(galleryHtml).toContain(
+      'href="https://voxa3d.ai/?utm_source=voxagame&amp;utm_medium=cloud_portal" target="_blank" rel="noopener noreferrer"',
+    );
+    for (const playPath of [`/g/${pub.releaseId}`, `/p/r6c-mobile-ssr`]) {
+      const playHtml = await (await h.fetch(`${PORTAL}${playPath}`)).text();
+      expect(playHtml).not.toContain("voxa3d.ai");
+      expect(playHtml).not.toContain("data-voxa-ecosystem-footer");
+    }
 
     // Embed shell `/g/:id?embed=1` and `/p/:slug?embed=1` remain chromeless desktop embeds
     for (const embedPath of [`/g/${pub.releaseId}?embed=1`, `/p/r6c-mobile-ssr?embed=1`]) {
@@ -4220,6 +4231,8 @@ describe("PressMake Cloud Phase 2 (Worker 3A): stable projects, fail-closed, SSR
       expect(embedHtml).not.toContain("pm-page-play");
       expect(embedHtml).not.toContain("pm-stage-fs-bar");
       expect(embedHtml).not.toContain("portal-client.js");
+      expect(embedHtml).not.toContain("voxa3d.ai");
+      expect(embedHtml).not.toContain("data-voxa-ecosystem-footer");
     }
 
     // Admin takedown fails closed on both /g/:id and /p/:slug without leaking title or iframe

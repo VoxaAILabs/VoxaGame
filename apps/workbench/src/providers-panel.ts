@@ -48,6 +48,11 @@ import {
 import type { WorkbenchAppContext } from "./app-context.js";
 import { tr } from "./i18n/runtime-locale.js";
 import type { ByokModelDiscoveryResult, ByokPresetDefinition } from "./types.js";
+import {
+  VOXA3D_DESKTOP_PROMO_URL,
+  getVoxa3dPromoText,
+  openVoxa3dExternal,
+} from "./voxa3d-promo.js";
 
 interface ProviderConnections {
   readonly byokPresets: readonly ByokPresetDefinition[];
@@ -942,6 +947,24 @@ export function createProvidersPanel(
         keyRow.appendChild(clearKeyBtn);
       }
       keySection.append(keyHead, keyRow);
+      if (provider.id === "voxa3d") {
+        const keyHelpRow = document.createElement("div");
+        keyHelpRow.className = "provider-key-help-row";
+        const getKeyLink = document.createElement("a");
+        getKeyLink.className = "provider-key-ext-link";
+        getKeyLink.href = VOXA3D_DESKTOP_PROMO_URL;
+        getKeyLink.target = "_blank";
+        getKeyLink.rel = "noopener noreferrer";
+        getKeyLink.dataset.voxa3dGetKey = "true";
+        getKeyLink.textContent = getVoxa3dPromoText("voxa3dPromo.getKeyLink");
+        getKeyLink.title = getVoxa3dPromoText("voxa3dPromo.getKeyTitle");
+        getKeyLink.addEventListener("click", (ev) => {
+          ev.preventDefault();
+          openVoxa3dExternal(desktop, VOXA3D_DESKTOP_PROMO_URL);
+        });
+        keyHelpRow.appendChild(getKeyLink);
+        keySection.appendChild(keyHelpRow);
+      }
       if (secretUnreadable) {
         const reenterHint = document.createElement("p");
         reenterHint.className = "provider-secret-reenter-hint";

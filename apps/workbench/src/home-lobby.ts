@@ -12,6 +12,11 @@ import type {
   ManagedProjectSummary,
   WorkbenchSurface,
 } from "./types.js";
+import {
+  VOXA3D_DESKTOP_PROMO_URL,
+  openVoxa3dExternal,
+  type ExternalUrlOpenerLike,
+} from "./voxa3d-promo.js";
 
 const NEON_INSPO_PROMPT_ZH = "做一个快节奏 2D 霓虹战机躲避弹幕生存游戏";
 const NEON_INSPO_PROMPT_EN = "Make a fast-paced 2D neon starfighter bullet-hell survival game";
@@ -137,6 +142,21 @@ export function bindHomeInspirationChips(options: {
 
   container.addEventListener("click", onClick);
   return () => container.removeEventListener("click", onClick);
+}
+
+export function bindHomeFooterExternalLink(options: {
+  linkEl: HTMLElement | null | undefined;
+  desktop: ExternalUrlOpenerLike | null | undefined;
+  url?: string;
+}): () => void {
+  const { linkEl, desktop, url = VOXA3D_DESKTOP_PROMO_URL } = options;
+  if (!linkEl) return () => {};
+  const onClick = (ev: Event) => {
+    ev.preventDefault();
+    openVoxa3dExternal(desktop, url);
+  };
+  linkEl.addEventListener("click", onClick);
+  return () => linkEl.removeEventListener("click", onClick);
 }
 
 interface HomeCoverCacheEntry {

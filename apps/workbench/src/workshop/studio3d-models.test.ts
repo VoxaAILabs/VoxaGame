@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { WorkspaceFileEntry } from "../types.js";
 import type { PersistedMediaTask } from "../workshop-helpers.js";
 import { extractLanHostLabel, formatQrSvgDataUrl, resolveLanQrSvgForUrl } from "../preview-stage.js";
@@ -11,7 +11,13 @@ import {
   isRawSourceModelPath,
   partitionStudio3dFiles,
   pickDefaultStudio3dSelection,
+  resolveStudio3dVoxaPromoState,
 } from "./studio3d-models.js";
+import {
+  VOXA3D_DESKTOP_PROMO_URL,
+  isSafeVoxa3dExternalUrl,
+  openVoxa3dExternal,
+} from "../voxa3d-promo.js";
 
 function glb(path: string, bytes: number): WorkspaceFileEntry {
   return { path, bytes, kind: "model3d", editable: false };
@@ -142,5 +148,29 @@ describe("3D Assets Workshop model partitioning, RAW hiding, zombie task cleanup
     expect(dataUrlB).not.toBe(dataUrlA);
     expect(resolveLanQrSvgForUrl({ url: urlA, qrSvg: info.qrSvg }, urlA)).toBe(info.qrSvg);
     expect(resolveLanQrSvgForUrl({ url: urlA, qrSvg: info.qrSvg }, urlB)).toBeNull();
+  });
+
+  it("resolves 3D workshop Voxa3D promo state and guards external voxa3d.ai URLs", () => {
+    expect(resolveStudio3dVoxaPromoState(null)).toBe("unconfigured");
+    expect(
+      resolveStudio3dVoxaPromoState({
+        providers: [{ id: "voxa3d", hasSecret: false, connected: false } as never],
+      }),
+    ).toBe("unconfigured");
+    expect(
+      resolveStudio3dVoxaPromoState({
+        providers: [{ id: "voxa3d", hasSecret: true, connected: true } as never],
+      }),
+    ).toBe("configured");
+
+    expect(isSafeVoxa3dExternalUrl(VOXA3D_DESKTOP_PROMO_URL)).toBe(true);
+    expect(isSafeVoxa3dExternalUrl("http://voxa3d.ai/")).toBe(false);
+    expect(isSafeVoxa3dExternalUrl("https://evil-voxa3d.ai/")).toBe(false);
+    expect(isSafeVoxa3dExternalUrl("javascript:alert(1)")).toBe(false);
+
+    const openExternalUrl = vi.fn(async () => ({ ok: true as const }));
+    expect(openVoxa3dExternal({ openExternalUrl })).toBe(true);
+    expect(openExternalUrl).toHaveBeenCalledWith({ url: VOXA3D_DESKTOP_PROMO_URL });
+    expect(openVoxa3dExternal({ openExternalUrl }, "https://evil.example.com")).toBe(false);
   });
 });

@@ -11,6 +11,7 @@
 <p>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-2ea44f?style=flat-square" alt="Apache-2.0 License" /></a>
   <img src="https://img.shields.io/badge/Three.js-3D-111827?style=flat-square" alt="Three.js 3D" />
+  <a href="https://voxa3d.ai/?utm_source=voxagame&utm_medium=readme"><img src="https://img.shields.io/badge/3D_Assets-Voxa3D-111827?style=flat-square" alt="3D Assets - Voxa3D" /></a>
   <img src="https://img.shields.io/badge/Phaser-2D-0284c7?style=flat-square" alt="Phaser 2D" />
   <img src="https://img.shields.io/badge/Godot-4-478cbf?style=flat-square" alt="Godot 4" />
   <img src="https://img.shields.io/badge/OS-macOS%20%7C%20Windows-334155?style=flat-square" alt="macOS & Windows" />
@@ -21,7 +22,8 @@
   <a href="#flagship-templates">Templates</a> &nbsp;·&nbsp;
   <a href="#core-experience">Highlights</a> &nbsp;·&nbsp;
   <a href="#architecture">Architecture</a> &nbsp;·&nbsp;
-  <a href="#quick-start">Quick Start</a>
+  <a href="#quick-start">Quick Start</a> &nbsp;·&nbsp;
+  <a href="https://voxa3d.ai/?utm_source=voxagame&utm_medium=readme"><strong>Voxa3D ↗</strong></a>
 </p>
 
 <img src="./docs/images/showcase-en.jpg" alt="Your game plays now — a moonlit floating island and a caped game hero leaping toward a glowing star." width="100%" />
@@ -94,8 +96,8 @@ Six built-in starter worlds ready to play, tune, and remix out of the box (plus 
     </td>
     <td width="50%" valign="top">
       <img src="./docs/assets/readme/feature-3d-en.jpg" alt="Built-in 3D Pipeline & Voxa3D Auto-Rigging" width="100%" /><br />
-      <strong>Built-in 3D Pipeline &amp; Voxa3D Auto-Rigging</strong><br />
-      <sub>50K/100K meshes, 2K PBR &amp; Draco, T-Pose auto-rigging/motion, plus CC0 ambientCG PBR &amp; HDRI.</sub>
+      <strong>Built-in 3D Pipeline &amp; <a href="https://voxa3d.ai/?utm_source=voxagame&utm_medium=readme">Voxa3D</a> Auto-Rigging</strong><br />
+      <sub>Image-to-3D 100K PBR meshes, 2K textures &amp; Draco, T-Pose auto-rigging &amp; animation via <a href="https://voxa3d.ai/?utm_source=voxagame&utm_medium=readme"><strong>Voxa3D</strong></a>, plus CC0 ambientCG PBR &amp; HDRI.</sub>
     </td>
   </tr>
   <tr>
@@ -121,7 +123,7 @@ Six built-in starter worlds ready to play, tune, and remix out of the box (plus 
 | Layer | Capability |
 | :--- | :--- |
 | **Creation & Routing** | One-sentence prompt routing across **Three.js 3D**, **Phaser 2D**, and optional **Godot 4** plugins with live progressive preview. |
-| **3D & Material Pipeline** | Built-in 50K/100K GLB optimization, 2K textures, Draco compression, **Voxa3D** auto-rigging/motion, and CC0 **ambientCG** PBR/HDRI. |
+| **3D & Material Pipeline** | Built-in 50K/100K GLB optimization, 2K textures, Draco compression, **[Voxa3D](https://voxa3d.ai/?utm_source=voxagame&utm_medium=readme)** auto-rigging/motion, and CC0 **ambientCG** PBR/HDRI. |
 | **Audio, VFX & Diegetic UI** | **ElevenLabs** SFX/BGM, **Gemini TTS**, offline synth, WebGL VFX preview, and dual-track painted **9-Slice** in-game UI. |
 | **Safe Verification** | Every AI edit builds in an isolated copy and runs automated desktop + simulated phone playtests before promoting a revision. |
 | **Bring Your Own AI** | Local-first projects with Codex CLI, Claude Code, Antigravity (ACP), BYOK API keys, Ollama/LM Studio, and a 16-tool local MCP server. |
@@ -145,7 +147,15 @@ pnpm --dir apps/desktop start
 
 - **Live UI dev mode**: run `pnpm dev:ui` to launch the desktop app with workbench hot-rebuild.
 - **Language switch**: switch seamlessly between **English** and **Simplified Chinese** inside **Settings** anytime.
-- **Optional extensions**: connect **Voxa3D** (3D generation & auto-rigging), **ElevenLabs** (SFX/BGM), **Gemini TTS**, **Godot 4** plugin, or external agents via **Settings → External Agent (MCP)** and `node cli/dist/index.js --help`.
+- **Optional extensions**: connect **[Voxa3D](https://voxa3d.ai/?utm_source=voxagame&utm_medium=readme)** (Image-to-3D generation, T-Pose auto-rigging & animation — get an API key at [voxa3d.ai](https://voxa3d.ai/?utm_source=voxagame&utm_medium=readme)), **ElevenLabs** (SFX/BGM), **Gemini TTS**, **Godot 4** plugin, or external agents via **Settings → External Agent (MCP)** and `node cli/dist/index.js --help`.
+
+---
+
+## Voxa AI Labs Ecosystem
+
+| **VoxaGame** | **[Voxa3D ↗](https://voxa3d.ai/?utm_source=voxagame&utm_medium=readme)** |
+| :--- | :--- |
+| Open-source local-first AI studio for playable 2D & 3D games. | Production AI 3D model generator, T-Pose auto-rigging & motion with native VoxaGame MCP & API integration. |
 
 ---
 

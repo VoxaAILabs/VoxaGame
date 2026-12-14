@@ -6821,6 +6821,28 @@ select:focus-visible {
   color: var(--pm-text-2);
 }
 
+.provider-key-help-row {
+  display: flex;
+  align-items: center;
+  margin-top: 4px;
+}
+
+.provider-key-ext-link {
+  display: inline-flex;
+  align-items: center;
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--pm-text-2);
+  text-decoration: none;
+  transition: color 140ms ease;
+}
+
+.provider-key-ext-link:hover {
+  color: var(--pm-text);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
 .provider-auto-summary {
   margin: 0;
   font-size: 12px;

@@ -1194,6 +1194,18 @@ const ZH_CN_DICTIONARY = {
   "deepStage.switchedFast": "已切换为「快速原型」模式：快速出可玩草稿，随时可继续精雕",
   "deepStage.switchedAuto": "已切换为「自动精雕」模式：自动完成画面复核与定点精修",
   "deepStage.switchedDeep": "已切换为「3A 深度」模式：支持多阶段精雕、暂停与无损续跑",
+
+  // Voxa3D Ecosystem Promotion (Apple Craft Restrained Bilingual Copy)
+  "voxa3dPromo.getKeyLink": "前往 voxa3d.ai 获取 Key ↗",
+  "voxa3dPromo.getKeyTitle": "在系统浏览器打开 voxa3d.ai 获取 API Key",
+  "voxa3dPromo.studio3dGuideAria": "Voxa3D 连接引导",
+  "voxa3dPromo.studio3dGuideText": "连接 Voxa3D 后，可直接文生 / 图生高精 PBR 3D 模型",
+  "voxa3dPromo.studio3dConfigureKey": "配置 Key",
+  "voxa3dPromo.studio3dVisitLink": "前往 voxa3d.ai ↗",
+  "voxa3dPromo.studio3dPoweredBy": "Powered by Voxa3D ↗",
+  "voxa3dPromo.homeFooterPrefix": "由 Voxa AI Labs 打造 · 3D 模型由 ",
+  "voxa3dPromo.homeFooterLink": "Voxa3D 强力驱动 ↗",
+  "voxa3dPromo.homeFooterTitle": "在系统浏览器打开 voxa3d.ai",
   ...PROJECTS_AND_MODEL_ZH_CN,
   ...EXTRA_ZH_CN_MESSAGES,
 } as const;
@@ -2382,6 +2394,18 @@ const EN_US_DICTIONARY: Readonly<Record<I18nKey, string>> = {
   "deepStage.switchedFast": "Switched to Fast Prototype: quick playable draft with optional refinement",
   "deepStage.switchedAuto": "Switched to Auto Refine: automatic visual review and targeted polish",
   "deepStage.switchedDeep": "Switched to Deep 3A: multi-stage refinement with pause and lossless resume",
+
+  // Voxa3D Ecosystem Promotion (Apple Craft Restrained Bilingual Copy)
+  "voxa3dPromo.getKeyLink": "Get API key at voxa3d.ai ↗",
+  "voxa3dPromo.getKeyTitle": "Open voxa3d.ai in your browser to get an API key",
+  "voxa3dPromo.studio3dGuideAria": "Voxa3D setup guide",
+  "voxa3dPromo.studio3dGuideText": "Connect Voxa3D for text & image-to-3D high-detail PBR models",
+  "voxa3dPromo.studio3dConfigureKey": "Configure Key",
+  "voxa3dPromo.studio3dVisitLink": "Visit voxa3d.ai ↗",
+  "voxa3dPromo.studio3dPoweredBy": "Powered by Voxa3D ↗",
+  "voxa3dPromo.homeFooterPrefix": "Built by Voxa AI Labs · 3D powered by ",
+  "voxa3dPromo.homeFooterLink": "Voxa3D ↗",
+  "voxa3dPromo.homeFooterTitle": "Open voxa3d.ai in your browser",
   ...PROJECTS_AND_MODEL_EN_US,
   ...EXTRA_EN_US_MESSAGES,
 };
