@@ -241,6 +241,82 @@ export function createHeroFramingDolly(camera: THREE.PerspectiveCamera) {
   };
 }
 
+/** Fit the current visible bounds after a follow camera has presented its desired pose.
+ * No spring on inward safety corrections. A wall shortens the arm first and the
+ * lens then widens only as much as required. False means the shot is infeasible. */
+export function createSubjectFramer(camera: THREE.PerspectiveCamera) {
+  const fit = createHeroFramingDolly(camera);
+  const origin = new THREE.Vector3();
+  const lens = new THREE.Vector3();
+  const center = new THREE.Vector3();
+  const backward = new THREE.Vector3();
+  const dimensions = new THREE.Vector3();
+  let authoredFov = camera.fov;
+  let appliedFov: number | undefined;
+  return (bounds: THREE.Box3, options: {
+    viewport?: ObjectiveGuideViewport;
+    resolveLens?: (center: THREE.Vector3, lens: THREE.Vector3) => void;
+    maxFov?: number;
+    followOnly?: boolean;
+  } = {}): boolean => {
+    if (bounds.isEmpty() || !(camera.aspect > 0)) return false;
+    camera.getWorldPosition(origin);
+    bounds.getCenter(center);
+    camera.getWorldDirection(backward).negate();
+    if (options.followOnly && (bounds.containsPoint(origin) ||
+      lens.subVectors(origin, center).normalize().dot(backward) < 0.65)) return false;
+    const portrait = camera.aspect < 1;
+    const viewport = options.viewport ?? { width: 1000, height: 1000,
+      insets: { top: 80, bottom: portrait ? 200 : 115, left: 75, right: 75 } };
+    // If a previous collision widened the lens, start again from the authored
+    // FOV. The follow solver is free to supply a different FOV each frame.
+    if (camera.fov === appliedFov) {
+      camera.fov = authoredFov;
+      camera.updateProjectionMatrix();
+    } else authoredFov = camera.fov;
+    appliedFov = undefined;
+    const correction = fit(bounds, viewport, camera.far);
+    if (!correction) return false;
+    // On a narrow viewport widening the lens is often safer than backing
+    // through scenery. Bound the extra boom by the subject's longest axis.
+    bounds.getSize(dimensions);
+    const maxArm = Math.max(dimensions.x, dimensions.y, dimensions.z) * 1.85;
+    const budget = Math.max(0, maxArm - origin.distanceTo(center));
+    const travel = portrait && options.resolveLens ? Math.min(correction.distance, budget) : correction.distance;
+    lens.copy(origin).addScaledVector(backward, travel);
+    options.resolveLens?.(center, lens);
+    if (!lens.equals(origin)) {
+      camera.position.copy(lens);
+      if (camera.parent) camera.parent.worldToLocal(camera.position);
+      camera.updateWorldMatrix(true, false);
+    }
+    if (!options.resolveLens) return correction.fullyFits;
+    // Roundoff from a world/local transform should not trigger a second re-aim.
+    const fits = () => fit(bounds, viewport, 1e-5)?.fullyFits === true;
+    if (fits()) return true;
+    const aim = () => {
+      camera.lookAt(center);
+      camera.updateWorldMatrix(true, false);
+    };
+    if (lens.distanceTo(center) < origin.distanceTo(center) - 0.01) aim();
+    if (fits()) return true;
+    let low = camera.fov;
+    let high = Math.max(low, Math.min(125, options.maxFov ?? (portrait ? 116 : 98)));
+    camera.fov = high;
+    camera.updateProjectionMatrix();
+    if (!fits()) aim();
+    for (let i = 0; i < 9; i++) {
+      camera.fov = (low + high) / 2;
+      camera.updateProjectionMatrix();
+      if (fits()) high = camera.fov;
+      else low = camera.fov;
+    }
+    appliedFov = camera.fov = high;
+    camera.updateProjectionMatrix();
+    return fits();
+  };
+}
+
 function clamp(v: number, lo: number, hi: number): number {
   return v < lo ? lo : v > hi ? hi : v;
 }
@@ -259,6 +335,68 @@ function isEffectivelyVisible(object: THREE.Object3D): boolean {
   return true;
 }
 
+/** Automatic follow-camera collision for scenes without a supplied collision set.
+ * Walk current children (including late GLB mounts). Reject non-solid helpers
+ * and bound the segment before doing triangle tests. No hero or camera names. */
+export function createSceneLensResolver(camera: THREE.PerspectiveCamera) {
+  const ray = new THREE.Raycaster();
+  const segment = new THREE.Box3();
+  const bounds = new THREE.Box3();
+  const direction = new THREE.Vector3();
+  const hits: THREE.Intersection[] = [];
+  const solid = (m: THREE.Material) => m.visible && (!m.transparent || m.opacity >= 0.9) && m.depthWrite;
+  const visit = (node: THREE.Object3D, excluded: THREE.Object3D) => {
+    if (node === excluded || node === camera || !node.visible || node.userData.cameraIgnore ||
+        node.userData.pressmakeCameraIgnore || node.userData.ignoreBounds ||
+        node.userData.pmCameraOccluder === false || node.userData.pressmakeRole === "sky" ||
+        node.userData.pressmakeRole === "vfx") return;
+    const mesh = node as THREE.Mesh;
+    if (mesh.isMesh && mesh.layers.test(camera.layers)) {
+      const opaque = Array.isArray(mesh.material) ? mesh.material.some(solid) : solid(mesh.material);
+      if (opaque && !(mesh as THREE.SkinnedMesh).isSkinnedMesh) {
+        const instances = mesh as THREE.InstancedMesh;
+        const shape = instances.isInstancedMesh ? instances : mesh.geometry;
+        if (!shape.boundingBox) shape.computeBoundingBox();
+        if (shape.boundingBox) {
+          bounds.copy(shape.boundingBox).applyMatrix4(mesh.matrixWorld);
+          if (bounds.intersectsBox(segment) && ray.ray.intersectsBox(bounds)) {
+            hits.length = 0;
+            ray.intersectObject(mesh, false, hits);
+            const hit = hits[0];
+            if (hit) ray.far = Math.min(ray.far, hit.distance);
+          }
+        }
+      }
+    }
+    for (const child of node.children) visit(child, excluded);
+  };
+  return (subject: THREE.Object3D, center: THREE.Vector3, lens: THREE.Vector3) => {
+    let root = subject;
+    while (root.parent) root = root.parent;
+    if (root === subject) return;
+    root.updateMatrixWorld();
+    ray.layers.mask = camera.layers.mask;
+    const clearance = Math.max(0.35, camera.near * 2);
+    for (let pass = 0; pass < 3; pass++) {
+      direction.subVectors(lens, center);
+      const length = direction.length();
+      if (length < clearance) return;
+      ray.set(center, direction.normalize());
+      ray.far = length + clearance;
+      segment.makeEmpty().expandByPoint(center).expandByPoint(lens).expandByScalar(clearance);
+      visit(root, subject);
+      if (ray.far >= length + clearance) return;
+      // Prefer rising above a low obstacle. A wall calls for a short arm
+      // and an explicit projection fit, never placing the lens behind it.
+      if (pass < 2 && ray.far < length - clearance) lens.y += Math.min(1.5, length * 0.14);
+      else {
+        lens.copy(center).addScaledVector(direction, Math.max(0.01, ray.far - clearance));
+        return;
+      }
+    }
+  };
+}
+
 interface OcclusionResult {
   readonly occluded: boolean;
   readonly distance: number;
@@ -268,7 +406,7 @@ interface OcclusionResult {
  * Spring-arm style occlusion: casts a 5-ray fan (center + lens-radius cross) from the pivot to the desired lens
  * position, snaps in immediately on a hit (never renders inside a wall) and eases back out when clear.
  */
-function createOcclusionSolver(config: {
+export function createOcclusionSolver(config: {
   occluders: readonly THREE.Object3D[];
   margin: number;
   probeRadius: number;

@@ -66,6 +66,7 @@ export {
 export {
   createFollowCamera3C,
   createHeroFramingDolly,
+  createSubjectFramer,
   createObjectiveScreenGuide,
   createThirdPersonOrbitCamera,
   createTopDownCamera,
@@ -752,6 +753,10 @@ export {
   computeVisibleObjectBounds,
   fitGlbToSlot,
   preloadManifestModels,
+  loadModelForRole,
+  selectModelLod,
+  type ModelLod,
+  type ModelRole,
   type AssetsManifestLike,
   type FitGlbPbrCalibrationOptions,
   type FitGlbToSlotBounds,

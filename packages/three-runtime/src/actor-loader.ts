@@ -33,6 +33,8 @@ export { attachToSocket, getSocket, resolveActorSockets, type ActorSocketResolve
 export type ActorLoadStatus = "loading" | "loaded" | "fallback";
 
 export interface LoadedGlbAsset {
+  /** Decoder, contract, cancellation or timeout failure; fallback is never a successful asset. */
+  readonly error?: string;
   readonly root: THREE.Group;
   readonly status: ActorLoadStatus;
   readonly sockets: Readonly<Record<string, THREE.Object3D>>;
@@ -148,17 +150,20 @@ export function createConfiguredGltfLoader(options: ConfiguredGltfLoaderOptions 
   return loader;
 }
 
-const defaultGltfLoadAsync = GLTFLoader.prototype.loadAsync;
-const defaultGltfLoad = GLTFLoader.prototype.load;
+// Keep baseline method identities without pulling a GLTF parser into asset-free scenes.
+const defaultGltf = /* @__PURE__ */ (() => ({
+  loadAsync: GLTFLoader.prototype.loadAsync, load: GLTFLoader.prototype.load,
+}))();
 
 export function loadConfiguredGlb(
-  loader: GLTFLoader, url: string, signal: AbortSignal,
+  loader: GLTFLoader, url: string, signal: AbortSignal, expectedSha256?: string,
 ): ReturnType<GLTFLoader["loadAsync"]> {
   if (signal.aborted) {
     try { signal.throwIfAborted(); }
     catch (err) { return Promise.reject(err); }
   }
-  if (loader.loadAsync !== defaultGltfLoadAsync || loader.load !== defaultGltfLoad) {
+  if (loader.loadAsync !== defaultGltf.loadAsync || loader.load !== defaultGltf.load) {
+    if (expectedSha256) return Promise.reject(new Error("Cannot verify digest through an opaque loader"));
     try { return loader.loadAsync(url); }
     catch (err) { return Promise.reject(err); }
   }
@@ -167,6 +172,12 @@ export function loadConfiguredGlb(
     if (!response.ok) throw new Error(`Model request failed (${response.status})`);
     const bytes = await response.arrayBuffer();
     signal.throwIfAborted();
+    if (expectedSha256) {
+      const digest = await crypto.subtle.digest("SHA-256", bytes);
+      const hex = Array.from(new Uint8Array(digest), n => n.toString(16).padStart(2, "0")).join("");
+      if (hex !== expectedSha256.toLowerCase()) throw new Error("Asset digest mismatch");
+      signal.throwIfAborted();
+    }
     return loader.parseAsync(bytes, THREE.LoaderUtils.extractUrlBase(url));
   })();
 }
@@ -431,12 +442,13 @@ export function loadActorWithContract(opts: LoadActorWithContractOptions): {
   const ready = new Promise<LoadedGlbAsset>((resolve) => { resolveReady = resolve; });
   let settled = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let failure = "Actor loader unavailable";
   const settle = () => {
     if (settled) return;
     settled = true;
     clearTimeout(timer);
     opts.signal?.removeEventListener("abort", abortLoad);
-    if (activeState.status === "loading") activeState = { ...activeState, status: "fallback" };
+    if (activeState.status === "loading") activeState = { ...activeState, status: "fallback", error: failure };
     resolveReady(activeState);
     if (!disposed) {
       try { void Promise.resolve(opts.onReady?.(activeState)).catch(() => {}); }
@@ -444,10 +456,12 @@ export function loadActorWithContract(opts: LoadActorWithContractOptions): {
     }
   };
   const abortLoad = () => {
+    failure = opts.signal?.aborted || disposed ? "Actor load cancelled" : "Actor load timed out";
     controller.abort();
     settle();
   };
   void (async () => {
+    if (invalidContract) failure = "Invalid actor contract";
     if (invalidContract || typeof fetch !== "function" || typeof window === "undefined") {
       settle();
       return;
@@ -498,6 +512,7 @@ export function loadActorWithContract(opts: LoadActorWithContractOptions): {
         }
       });
 
+      modelRoot.userData.pmLoadedAsset = true;
       modelRoot.add(inner);
 
       const reconciledContract = reconcileVehicleContractWithLoadedScene(contract as RuntimeActorContract | null, inner);
@@ -526,8 +541,8 @@ export function loadActorWithContract(opts: LoadActorWithContractOptions): {
       activeState = nextState;
       preparedScenes = [];
       previous.dispose();
-    } catch {
-      // Keep the fallback mounted when a remote asset or its contract cannot be loaded.
+    } catch (error) {
+      failure = error instanceof Error ? error.message : String(error);
     } finally {
       try { disposeObjectTrees(preparedScenes); } finally { settle(); }
     }

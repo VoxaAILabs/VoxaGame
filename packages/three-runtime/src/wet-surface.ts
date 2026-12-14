@@ -1,5 +1,6 @@
 import * as THREE from "three";
-import { findReflectorPlane, isCoplanarWetRoadGeometry } from "./planar-wet-road.js";
+import type { WebGPURenderer } from "three/webgpu";
+import { createProceduralAsphaltTextures, findReflectorPlane, isCoplanarWetRoadGeometry } from "./planar-wet-road.js";
 import {
   createWebGpuReflectorNode,
   getCachedThreeTslModule,
@@ -43,6 +44,11 @@ export interface WetReflectionStrategyResolution {
 }
 
 export interface WetAsphaltSurfaceOptions {
+  /** Borrow the existing mesh. Disposal restores its original material. */
+  readonly mesh?: THREE.Mesh;
+  /** Keep a standalone lane plane even if it intersects an existing path. */
+  readonly standalone?: boolean;
+  readonly rainIntensity?: number;
   readonly width?: number;
   readonly length?: number;
   readonly segmentsX?: number;
@@ -127,6 +133,7 @@ export interface WetAsphaltSurfaceHandle {
   readonly uniforms: Readonly<Record<string, THREE.IUniform>>;
   readonly reflectionTarget: THREE.WebGLRenderTarget | null;
   readonly reflectionCamera: THREE.PerspectiveCamera;
+  setRainIntensity(strength: number): void;
   setWetness(wetness: number): void;
   setPuddleCoverage(coverage: number): void;
   setReflectionsEnabled(enabled: boolean): void;
@@ -268,6 +275,7 @@ const UNIFIED_WET_ASPHALT_FRAGMENT_SHADER = /* glsl */ `
   uniform sampler2D tReflection;
   uniform samplerCube tLocalProbe;
   uniform sampler2D tWear;
+  uniform float uRainIntensity;
   uniform float uHasLocalProbe;
   uniform float uHasPlanarReflection;
   uniform float uReflectionsEnabled;
@@ -345,13 +353,13 @@ const UNIFIED_WET_ASPHALT_FRAGMENT_SHADER = /* glsl */ `
     float det = vnoise(wp * 0.34 + vec2(5.2, -4.4));
     float puddleNoise = macro * 0.56 + med * 0.30 + det * 0.14;
     float puddleThreshold = 0.84 - clamp(uPuddleCoverage, 0.0, 1.0) * 0.62;
-    float puddleMask = smoothstep(-0.14, 0.16, puddleNoise - puddleThreshold) * clamp(uWetness, 0.0, 1.0);
+    float puddleMask = uPuddleCoverage > 0.0 ? smoothstep(-0.14, 0.16, puddleNoise - puddleThreshold) * clamp(uWetness, 0.0, 1.0) : 0.0;
 
     // 3. Dry/wet dual roughness stratification & micro-normal damping inside puddles
     vec3 wear = texture2D(tWear, vUv).rgb * 12.75;
     float dampMask = clamp(uWetness * 0.78 + puddleMask * 0.22, 0.0, 1.0);
     float roughness = mix(uDryRoughness, uPuddleRoughness, puddleMask);
-    vec2 ripple = computeRainRipples(wp, uTime, puddleMask);
+    vec2 ripple = computeRainRipples(wp, uTime, puddleMask) * uRainIntensity;
     float dryNormalScale = mix(0.075, 0.006, puddleMask) * detail;
     vec3 N = normalize(baseN + vec3(gx * dryNormalScale + ripple.x, 0.0, gz * dryNormalScale + ripple.y));
 
@@ -377,14 +385,14 @@ const UNIFIED_WET_ASPHALT_FRAGMENT_SHADER = /* glsl */ `
     float upFactor = clamp(R.y * 0.5 + 0.5, 0.0, 1.0);
     vec3 probeRefl = mix(uAmbientHorizonColor, uAmbientSkyColor, pow(clamp(upFactor, 0.0, 1.0), 0.65));
 
-    if (uHasLocalProbe > 0.5) probeRefl = textureCube(tLocalProbe, R).rgb;
+    if (uHasLocalProbe > 0.5) probeRefl = textureCube(tLocalProbe, R, roughness * 5.0).rgb;
     vec3 planarRefl = probeRefl;
     if (uHasPlanarReflection > 0.5 && uReflectionsEnabled > 0.5 && vReflUv.w > 0.0001) {
       vec2 projUv = vReflUv.xy / vReflUv.w;
       vec2 perturb = (N.xz * mix(0.018, 0.006, puddleMask)) + ripple * 0.55;
       vec2 sampleUv = clamp(projUv + perturb, vec2(0.002), vec2(0.998));
       // Subtle roughness-weighted vertical blur taps for crisp puddles vs streaked damp asphalt
-      float blurSpan = mix(0.0085, 0.0012, puddleMask);
+      float blurSpan = 0.0006 + roughness * 0.012;
       vec3 c0 = texture2D(tReflection, sampleUv).rgb;
       vec3 c1 = texture2D(tReflection, clamp(sampleUv + vec2(0.0, blurSpan), vec2(0.002), vec2(0.998))).rgb;
       vec3 c2 = texture2D(tReflection, clamp(sampleUv - vec2(0.0, blurSpan), vec2(0.002), vec2(0.998))).rgb;
@@ -392,7 +400,7 @@ const UNIFIED_WET_ASPHALT_FRAGMENT_SHADER = /* glsl */ `
     }
 
     vec3 diffuse = asphaltAlbedo * (uAmbientHorizonColor * 0.42 + uKeyLightColor * (0.28 + NdotL * 0.68));
-    float reflStrength = clamp(uReflectionsEnabled, 0.0, 1.0) * clamp(fresnel + puddleMask * 0.21, 0.0, 1.0) * mix(0.14, 0.96, puddleMask);
+    float reflStrength = uWetness * (1.0 - roughness) * clamp(uReflectionsEnabled, 0.0, 1.0) * clamp(fresnel + puddleMask * 0.21, 0.0, 1.0) * mix(0.14, 0.96, puddleMask);
     vec3 reflectionColor = mix(probeRefl * 0.35, planarRefl, uHasPlanarReflection) * reflStrength;
     vec3 col = diffuse + reflectionColor + uKeyLightColor * keySpec;
 
@@ -501,13 +509,15 @@ function buildPlanarMirrorTransform(
 export function createWetAsphaltSurface(
   options: WetAsphaltSurfaceOptions = {},
 ): WetAsphaltSurfaceHandle {
-  const customGeometry = options.geometry ?? null;
-  const width = Math.max(2, options.width ?? 120);
-  const length = Math.max(2, options.length ?? 280);
+  const customGeometry = options.mesh?.geometry ?? options.geometry ?? null;
+  let width = Math.max(2, customGeometry?.userData.surfaceWidth ?? options.width ?? 120);
+  let length = Math.max(2, customGeometry?.userData.surfaceLength ?? options.length ?? 280);
+  let original = options.mesh?.material;
+  let rainIntensity = clamp(options.rainIntensity ?? 0, 0, 1);
   const segX = Math.max(1, Math.floor(options.segmentsX ?? 1));
   const segZ = Math.max(1, Math.floor(options.segmentsZ ?? 1));
-  const geometry = customGeometry ?? new THREE.PlaneGeometry(width, length, segX, segZ);
-  const ownsGeometry = customGeometry === null;
+  let geometry = customGeometry ?? new THREE.PlaneGeometry(width, length, segX, segZ);
+  const ownedPlane = customGeometry ? null : geometry;
 
   const dryRoughness = clamp(options.dryRoughness ?? 0.84, 0.78, 0.9);
   const puddleRoughness = clamp(options.puddleRoughness ?? 0.07, 0.04, 0.12);
@@ -518,7 +528,7 @@ export function createWetAsphaltSurface(
   let requestedStrategy: ReflectionStrategy | "auto" = options.strategy ?? "auto";
   let qualityTier: WetSurfaceQualityTier = options.qualityTier ?? "high";
   const backend: WetSurfaceBackendKind = options.backend ?? "webgl2";
-  const geometryKind: WetSurfaceGeometryKind = options.geometryKind ?? (customGeometry ? "auto" : "planar");
+  let geometryKind: WetSurfaceGeometryKind = options.geometryKind ?? (customGeometry ? "auto" : "planar");
   const clipBias = options.clipBias ?? 0.004;
   const reflectionLayers = options.reflectionLayers ?? [0];
 
@@ -554,6 +564,37 @@ export function createWetAsphaltSurface(
   let cubeTarget: THREE.WebGLCubeRenderTarget | undefined;
   let probe: THREE.CubeCamera | undefined;
   let probeCaptures = 0;
+  let lastCaptureTime = -Infinity;
+  const probeLens = new THREE.Vector3();
+  // The 64 px local radiance cache only needs diffuse colour and emission.
+  // Running full PBR in every cube camera compiles a second set of lighting
+  // graphs as objects enter the capture volume. Substitute at draw time only.
+  const probeMaterials = new Map<THREE.MeshStandardMaterial, THREE.MeshBasicMaterial>();
+  const radiance = new THREE.Color();
+  const releaseProxy = (event: { target: THREE.MeshStandardMaterial }) => {
+    const source = event.target;
+    source.removeEventListener("dispose", releaseProxy);
+    probeMaterials.get(source)?.dispose();
+    probeMaterials.delete(source);
+  };
+  const probeMaterial = (source: THREE.Material): THREE.Material => {
+    if (!(source instanceof THREE.MeshStandardMaterial)) return source;
+    let proxy = probeMaterials.get(source);
+    if (!proxy) {
+      proxy = new THREE.MeshBasicMaterial({
+        map: source.emissiveMap ?? source.map, alphaMap: source.alphaMap, alphaTest: source.alphaTest,
+        vertexColors: source.vertexColors, side: source.side, transparent: source.transparent,
+        depthWrite: source.depthWrite,
+      });
+      source.addEventListener("dispose", releaseProxy);
+      probeMaterials.set(source, proxy);
+    }
+    proxy.opacity = source.opacity;
+    proxy.color.copy(source.color).multiplyScalar(0.36)
+      .add(radiance.copy(source.emissive).multiplyScalar(source.emissiveIntensity));
+    return proxy;
+  };
+  let nextFace = 0;
   const reflectionCamera = new THREE.PerspectiveCamera();
   reflectionCamera.layers.disableAll();
   for (const layer of reflectionLayers) {
@@ -588,6 +629,7 @@ export function createWetAsphaltSurface(
 
   const uniforms: Record<string, THREE.IUniform> = {
     tWear: { value: wear },
+    uRainIntensity: { value: rainIntensity },
     tReflection: { value: null },
     tLocalProbe: { value: null },
     uHasLocalProbe: { value: 0 },
@@ -609,58 +651,59 @@ export function createWetAsphaltSurface(
     uFogDensity: { value: options.fogDensity ?? 0.0042 },
   };
 
-  const buildWebGpuAsphaltMaps = (
-    w: number,
-    cov: number,
-  ): { roughnessMap: THREE.DataTexture; puddleMaskMap: THREE.DataTexture } => {
-    const texSize = 64;
-    const roughData = new Uint8Array(texSize * texSize * 4);
-    const maskData = new Uint8Array(texSize * texSize * 4);
-    for (let y = 0; y < texSize; y++) {
-      for (let x = 0; x < texSize; x++) {
-        const mask = sampleOrganicPuddleMask((x / texSize - 0.5) * width, (0.5 - y / texSize) * length, cov, w);
-        const effRough = dryRoughness * (1 - mask) + puddleRoughness * mask;
-        const rByte = Math.round(clamp(effRough, 0, 1) * 255);
-        const mByte = Math.round(clamp(mask, 0, 1) * 255);
-        const idx = (y * texSize + x) * 4;
-        roughData[idx] = rByte;
-        roughData[idx + 1] = rByte;
-        roughData[idx + 2] = rByte;
-        roughData[idx + 3] = 255;
-        maskData[idx] = mByte;
-        maskData[idx + 1] = mByte;
-        maskData[idx + 2] = mByte;
-        maskData[idx + 3] = 255;
-      }
+  // Path UV is (normalized lateral, metres along spline). Complete an
+  // integer number of repeats at a loop seam. Reuse texture storage across ticks.
+  const aggregate = backend === "webgpu" ? createProceduralAsphaltTextures(4) : null;
+  const tile = (tex: THREE.Texture, meters: number) => {
+    const metric = geometry.hasAttribute("surfaceMeters");
+    const cycles = geometry.userData.surfaceClosed ? Math.max(1, Math.round(length / meters)) : length / meters;
+    tex.repeat.set(width / meters, metric ? cycles / length : cycles);
+    tex.updateMatrix();
+  };
+  const size = 128;
+  const noise = new Float32Array(size * size);
+  const makeMask = () => {
+    const tex = new THREE.DataTexture(new Uint8Array(size * size * 4), size, size);
+    tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+    tex.magFilter = THREE.LinearFilter;
+    tex.minFilter = THREE.LinearMipmapLinearFilter;
+    tex.generateMipmaps = true;
+    return tex;
+  };
+  const webgpuRoughnessMap = aggregate ? makeMask() : null;
+  const webgpuPuddleMaskMap = aggregate ? makeMask() : null;
+  if (aggregate) {
+    // Periodic field baked once per surface, independent of weather.
+    const field = (x: number, y: number) =>
+      valueNoise2Cpu(x * 0.22, y * 0.19) * 0.52 + valueNoise2Cpu(x * 0.66, y * 0.57) * 0.32 +
+      valueNoise2Cpu(x * 2.8, y * 2.5) * 0.16;
+    for (let i = 0; i < noise.length; i++) {
+      const x = (i % size) / size, y = Math.floor(i / size) / size;
+      const a = x * 16, b = y * 16;
+      noise[i] = (1 - y) * ((1 - x) * field(a, b) + x * field(a - 16, b)) +
+        y * ((1 - x) * field(a, b - 16) + x * field(a - 16, b - 16));
     }
-    const roughnessMap = new THREE.DataTexture(
-      roughData,
-      texSize,
-      texSize,
-      THREE.RGBAFormat,
-      THREE.UnsignedByteType,
-    );
-    roughnessMap.wrapS = THREE.RepeatWrapping;
-    roughnessMap.wrapT = THREE.RepeatWrapping;
-    roughnessMap.magFilter = THREE.LinearFilter;
-    roughnessMap.generateMipmaps = true;
-    roughnessMap.minFilter = THREE.LinearMipmapLinearFilter;
-    roughnessMap.needsUpdate = true;
-
-    const puddleMaskMap = new THREE.DataTexture(
-      maskData,
-      texSize,
-      texSize,
-      THREE.RGBAFormat,
-      THREE.UnsignedByteType,
-    );
-    puddleMaskMap.wrapS = THREE.RepeatWrapping;
-    puddleMaskMap.wrapT = THREE.RepeatWrapping;
-    puddleMaskMap.magFilter = THREE.LinearFilter;
-    puddleMaskMap.generateMipmaps = true;
-    puddleMaskMap.minFilter = THREE.LinearMipmapLinearFilter;
-    puddleMaskMap.needsUpdate = true;
-    return { roughnessMap, puddleMaskMap };
+  }
+  const updateMaps = () => {
+    if (!webgpuRoughnessMap || !webgpuPuddleMaskMap || !aggregate) return;
+    tile(aggregate.albedo, 5);
+    tile(aggregate.normal, 5);
+    tile(webgpuRoughnessMap, 16);
+    tile(webgpuPuddleMaskMap, 16);
+    const rough = webgpuRoughnessMap.image.data as Uint8Array;
+    const mask = webgpuPuddleMaskMap.image.data as Uint8Array;
+    const threshold = 0.84 - puddleCoverage * 0.62;
+    for (let i = 0; i < noise.length; i++) {
+      const water = puddleCoverage === 0 ? 0 : smoothstepCpu(threshold - 0.1, threshold + 0.12, noise[i]!);
+      const wet = water * wetness;
+      const grain = ((aggregate.roughness.image.data as Uint8Array)[i * 4]! / 255 - 0.75) * 0.42;
+      const r = (dryRoughness + grain) * (1 - 0.52 * wetness) * (1 - wet) + puddleRoughness * wet;
+      const k = i * 4;
+      rough[k] = rough[k+1] = rough[k+2] = Math.round(clamp(r, 0.04, 1) * 255);
+      mask[k] = mask[k+1] = mask[k+2] = Math.round(water * 255);
+      rough[k+3] = mask[k+3] = 255;
+    }
+    webgpuRoughnessMap.needsUpdate = webgpuPuddleMaskMap.needsUpdate = true;
   };
 
   // Indexed strips often begin with three collinear vertices. Use the first
@@ -674,14 +717,13 @@ export function createWetAsphaltSurface(
     if (n.y < -1e-6) plane.rotateX(Math.PI);
   }
 
-  let webgpuRoughnessMap: THREE.DataTexture | null = null;
-  let webgpuPuddleMaskMap: THREE.DataTexture | null = null;
   let webgpuMaterial: (THREE.Material & Record<string, unknown>) | null = null;
   let webgpuMaterialIsNode = false;
   let webgpuReflectionsUniform: { value: unknown } | null = null;
   let webgpuWetnessUniform: { value: unknown } | null = null;
   let glslMaterial: THREE.ShaderMaterial | null = null;
 
+  let baseMirrorUv: unknown;
   const wireWebGpuNodeGraph = (
     mat: THREE.Material & Record<string, unknown>,
     reflectorHandle: WebGpuReflectorHandle | null,
@@ -723,16 +765,19 @@ export function createWetAsphaltSurface(
       const oneMinus = tslMod.sub!(1.0, ndotv);
       const f0 = tslMod.mix!(0.04, 0.02, puddleMaskNode);
       const fresnel = tslMod.add!(f0, tslMod.mul!(tslMod.sub!(1.0, f0), tslMod.pow!(oneMinus, 5.0)));
-      // Boost puddle mirror response so overhead & moderate angles reflect bright geometry while
-      // still obeying Schlick Fresnel grazing amplification and dry/wet roughness stratification.
-      const puddleBoost = tslMod.clamp!(tslMod.add!(fresnel, tslMod.mul!(puddleMaskNode, 0.32)), 0.0, 1.0);
-      const reflWeight = tslMod.mul!(
-        webgpuReflectionsUniform!,
-        tslMod.mul!(puddleBoost, tslMod.mix!(0.16, 0.96, puddleMaskNode)),
-      );
-      const rawRefl = reflectorHandle.node as { rgb?: unknown };
-      const reflColor = rawRefl.rgb ?? reflectorHandle.node;
-      mat.emissiveNode = tslMod.mul!(reflColor, reflWeight);
+      // r174 ReflectorNode inherits TextureNode. Sample mip levels explicitly
+      // so rough surfaces never receive a sharp unfiltered mirror term.
+      const mirror = reflectorHandle.node as { rgb?: unknown; uvNode?: unknown; levelNode?: unknown };
+      const rough = tslMod.texture!(webgpuRoughnessMap!) as { g: unknown };
+      const slope = tslMod.texture!(aggregate!.normal) as { rg: unknown };
+      mirror.levelNode = tslMod.add!(0.65, tslMod.mul!(rough.g, 7.5));
+      const offset = tslMod.mul!(tslMod.sub!(slope.rg, 0.5), tslMod.add!(0.004, tslMod.mul!(rough.g, 0.04)));
+      if (baseMirrorUv === undefined) baseMirrorUv = mirror.uvNode;
+      mirror.uvNode = tslMod.add!(baseMirrorUv, offset);
+      const attenuation = tslMod.sub!(1, tslMod.clamp!(tslMod.mul!(rough.g, 1.12), 0, 1));
+      const strength = tslMod.mul!(webgpuReflectionsUniform!, tslMod.mul!(webgpuWetnessUniform!,
+        tslMod.mul!(attenuation, tslMod.mix!(0.08, 0.69, puddleMaskNode))));
+      mat.emissiveNode = tslMod.mul!(mirror.rgb, tslMod.mul!(fresnel, strength));
       mat.needsUpdate = true;
     } else {
       mat.emissiveNode = null;
@@ -743,12 +788,7 @@ export function createWetAsphaltSurface(
   const buildWebGpuMaterial = (
     reflectorHandle: WebGpuReflectorHandle | null,
   ): THREE.Material & Record<string, unknown> => {
-    const maps = buildWebGpuAsphaltMaps(wetness, puddleCoverage);
-    webgpuRoughnessMap?.dispose();
-    webgpuPuddleMaskMap?.dispose();
-    webgpuRoughnessMap = maps.roughnessMap;
-    webgpuPuddleMaskMap = maps.puddleMaskMap;
-
+    updateMaps();
     const webgpuMod =
       options.webgpuModule ?? reflectorHandle?.webgpuModule ?? getCachedThreeWebGpuNodeModule();
     const tslMod =
@@ -758,7 +798,10 @@ export function createWetAsphaltSurface(
       color: new THREE.Color(options.baseColor ?? 0x1e222a).multiplyScalar(12.75 * (1 - wetness * 0.52)),
       roughness: 1.0,
       roughnessMap: webgpuRoughnessMap,
-      map: wear,
+      map: painted && !original ? wear : aggregate!.albedo,
+      normalMap: aggregate!.normal,
+      normalScale: new THREE.Vector2(0.24, 0.24),
+      side: THREE.DoubleSide,
       metalness: reflectionsEnabled ? 0.18 * wetness : 0.02,
       clearcoat: reflectionsEnabled ? clamp(wetness * puddleCoverage * 0.45, 0, 1) : 0,
       clearcoatRoughness: puddleRoughness,
@@ -795,36 +838,22 @@ export function createWetAsphaltSurface(
 
   const syncWebGpuMaterial = (): void => {
     if (!webgpuMaterial) return;
-    const maps = buildWebGpuAsphaltMaps(wetness, puddleCoverage);
-    // Update DataTexture contents in-place so existing TSL TextureNode references stay live!
-    if (webgpuRoughnessMap && webgpuRoughnessMap.image?.data && maps.roughnessMap.image?.data) {
-      (webgpuRoughnessMap.image.data as Uint8Array).set(maps.roughnessMap.image.data as Uint8Array);
-      webgpuRoughnessMap.needsUpdate = true;
-      maps.roughnessMap.dispose();
-    } else {
-      webgpuRoughnessMap?.dispose();
-      webgpuRoughnessMap = maps.roughnessMap;
-      webgpuMaterial.roughnessMap = webgpuRoughnessMap;
-    }
-    if (webgpuPuddleMaskMap && webgpuPuddleMaskMap.image?.data && maps.puddleMaskMap.image?.data) {
-      (webgpuPuddleMaskMap.image.data as Uint8Array).set(maps.puddleMaskMap.image.data as Uint8Array);
-      webgpuPuddleMaskMap.needsUpdate = true;
-      maps.puddleMaskMap.dispose();
-    } else {
-      webgpuPuddleMaskMap?.dispose();
-      webgpuPuddleMaskMap = maps.puddleMaskMap;
-    }
-
-    (webgpuMaterial.color as THREE.Color | undefined)
-      ?.set(options.baseColor ?? 0x1e222a)
-      .multiplyScalar(12.75 * (1 - wetness * 0.52));
+    updateMaps();
+    const source = original as THREE.MeshStandardMaterial | undefined;
+    const useWear = painted && !original;
+    webgpuMaterial.map = useWear ? wear : (source?.map ?? aggregate!.albedo);
+    webgpuMaterial.normalMap = source?.normalMap ?? aggregate!.normal;
+    (webgpuMaterial.normalScale as THREE.Vector2 | undefined)?.setScalar(0.31 - wetness * 0.17 + rainIntensity * 0.05);
+    (webgpuMaterial.color as THREE.Color | undefined)?.set(
+      options.baseColor ?? (useWear ? 0x1e222a : source?.color ?? 0xffffff)
+    ).multiplyScalar((useWear ? 12.75 : 1) * (1 - wetness * 0.38));
     webgpuMaterial.metalness = reflectionsEnabled ? 0.18 * wetness : 0.02;
     webgpuMaterial.clearcoat = reflectionsEnabled ? clamp(wetness * puddleCoverage * 0.45, 0, 1) : 0;
     webgpuMaterial.clearcoatRoughness = puddleRoughness;
     if (!webgpuMaterialIsNode) {
       webgpuMaterial.reflectivity = reflectionsEnabled ? 0.92 : 0.08;
     }
-    webgpuMaterial.envMapIntensity = reflectionsEnabled ? 0.52 : 0;
+    webgpuMaterial.envMapIntensity = reflectionsEnabled ? 0.4 + 0.72 * wetness : 0;
     if (webgpuReflectionsUniform) {
       webgpuReflectionsUniform.value = reflectionsEnabled ? 1.0 : 0.0;
     }
@@ -836,17 +865,18 @@ export function createWetAsphaltSurface(
   let activeMaterial: THREE.ShaderMaterial | THREE.MeshPhysicalMaterial | (THREE.Material & Record<string, unknown>) =
     (glslMaterial ?? webgpuMaterial)!;
 
-  const mesh = new THREE.Mesh(geometry, activeMaterial);
-  mesh.name = "VoxaUnifiedWetAsphaltMesh";
-  if (!customGeometry) {
-    mesh.rotation.x = -Math.PI / 2;
-  }
-  mesh.receiveShadow = true;
-  mesh.add(plane);
-
+  let mesh: THREE.Mesh = options.mesh ?? new THREE.Mesh(geometry, activeMaterial);
   const group = new THREE.Group();
   group.name = "VoxaWetAsphaltSurface";
-  group.add(mesh);
+  if (!options.mesh) {
+    mesh.name = "VoxaUnifiedWetAsphaltMesh";
+    if (!customGeometry) mesh.rotation.x = -Math.PI / 2;
+    mesh.receiveShadow = true;
+    group.add(mesh);
+  }
+  mesh.material = activeMaterial;
+  mesh.add(plane);
+  syncWebGpuMaterial();
 
   const attachReflectorTargetToMesh = (reflectorHandle: WebGpuReflectorHandle | null): void => {
     if (!reflectorHandle?.target) return;
@@ -919,9 +949,44 @@ export function createWetAsphaltSurface(
 
   syncRenderTarget();
 
+  // Compatibility for old standalone lane overlays. Only adopt a uniquely
+  // intersecting path with metric UVs and matching width. Never guess between decks.
+  if (ownedPlane && painted && !options.standalone) group.addEventListener("added", () => {
+    if (disposed || original || !group.parent) return;
+    const center = group.getWorldPosition(new THREE.Vector3());
+    const ray = new THREE.Raycaster(center.add(new THREE.Vector3(0, 0.2, 0)), new THREE.Vector3(0, -1, 0), 0, 0.4);
+    const candidates: THREE.Mesh[] = [];
+    group.parent.traverseVisible(node => {
+      const m = node as THREE.Mesh;
+      if (!m.isMesh || !m.geometry.hasAttribute("surfaceMeters") ||
+          !(m.material instanceof THREE.MeshPhysicalMaterial) ||
+          Math.abs(m.geometry.userData.surfaceWidth - width) > width * 0.2) return;
+      m.updateWorldMatrix(true, false);
+      if (ray.intersectObject(m, false).length) candidates.push(m);
+    });
+    if (candidates.length !== 1) return;
+    mesh.removeFromParent();
+    mesh = candidates[0]!;
+    original = mesh.material;
+    mesh.material = activeMaterial;
+    geometry = mesh.geometry;
+    geometryKind = "auto";
+    width = geometry.userData.surfaceWidth;
+    length = geometry.userData.surfaceLength;
+    mesh.add(plane);
+    const frame = findReflectorPlane(geometry);
+    if (frame) {
+      plane.position.copy(frame.origin);
+      plane.quaternion.copy(frame.rotation);
+      if (new THREE.Vector3(0,0,1).applyQuaternion(frame.rotation).y < 0) plane.rotateX(Math.PI);
+    }
+    attachReflectorTargetToMesh(webgpuReflector);
+    recomputeStrategy();
+  });
+
   return {
     group,
-    mesh,
+    get mesh() { return mesh; },
     get material() {
       return activeMaterial;
     },
@@ -930,6 +995,12 @@ export function createWetAsphaltSurface(
       return reflectionTarget;
     },
     reflectionCamera,
+    setRainIntensity(next: number): void {
+      if (disposed || rainIntensity === next) return;
+      rainIntensity = clamp(next, 0, 1);
+      uniforms.uRainIntensity!.value = rainIntensity;
+      (webgpuMaterial?.normalScale as THREE.Vector2 | undefined)?.setScalar(0.31 - wetness * 0.17 + rainIntensity * 0.05);
+    },
     setWetness(next: number): void {
       if (disposed) return;
       if (wetness === next) return;
@@ -985,6 +1056,7 @@ export function createWetAsphaltSurface(
       if (webgpuReflector?.target) {
         webgpuReflector.target.removeFromParent();
       }
+      baseMirrorUv = undefined;
       webgpuReflector = nextReflector;
       attachReflectorTargetToMesh(webgpuReflector);
       if (backend === "webgpu") {
@@ -1019,7 +1091,7 @@ export function createWetAsphaltSurface(
             ? 1.0
             : 0.38
           : 0.0;
-      const reflectionWeight = activeMirrorFactor * fresnel * (0.14 + 0.82 * puddleMask);
+      const reflectionWeight = wetness * (1 - effectiveRoughness) * activeMirrorFactor * fresnel * (0.14 + 0.82 * puddleMask);
       const incoming = Math.max(0, sample.incomingReflectionLuminance ?? 1.0);
       const directionalSpecularContribution = Number((reflectionWeight * incoming).toFixed(5));
       return {
@@ -1048,15 +1120,51 @@ export function createWetAsphaltSurface(
 
       if (reflectionsEnabled && resolution.usesLocalProbe && scene && renderer && camera) {
         const raw = (renderer as THREE.WebGLRenderer & { activeRenderer?: THREE.WebGLRenderer }).activeRenderer ?? renderer;
-        if (!raw.setRenderTarget || frameCounter++ % (qualityTier === "low" ? 30 : 12)) return;
+        // Prime the whole cube before it is sampled. Refresh one face at a time
+        // afterwards, retaining a common origin through each six-face cycle.
+        if (!raw.setRenderTarget || !raw.getRenderTarget || wetness === 0) return;
+        if (probeCaptures && frameCounter++ % (qualityTier === "low" ? 5 : 3)) return;
         cubeTarget ??= new THREE.WebGLCubeRenderTarget(64, { generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter });
-        probe ??= new THREE.CubeCamera(0.2, 200, cubeTarget);
-        camera.getWorldPosition(probe.position);
+        probe ??= new THREE.CubeCamera(0.2, 72, cubeTarget);
+        if (nextFace === 0) {
+          camera.getWorldPosition(probeLens);
+          if (elapsedTime - lastCaptureTime < 0.75 && probe.position.distanceToSquared(probeLens) < 36) return;
+          probe.position.copy(probeLens);
+          probe.layers.mask = reflectionCamera.layers.mask;
+          if (probe.coordinateSystem !== raw.coordinateSystem) {
+            probe.coordinateSystem = raw.coordinateSystem;
+            probe.updateCoordinateSystem();
+          }
+          probe.updateMatrixWorld(true);
+        }
         const visible = mesh.visible;
         const previous = raw.getRenderTarget();
+        const face = raw.getActiveCubeFace?.() ?? 0;
+        const mip = raw.getActiveMipmapLevel?.() ?? 0;
+        const xr = raw.xr?.enabled;
+        const shadow = raw.shadowMap?.autoUpdate;
+        const gpu = raw as unknown as WebGPURenderer;
+        const captureOnly = backend === "webgpu" && typeof gpu.setRenderObjectFunction === "function" &&
+          gpu.getRenderObjectFunction() === null && !scene.overrideMaterial;
         try {
           mesh.visible = false;
-          probe.update(raw, scene);
+          if (raw.xr) raw.xr.enabled = false;
+          if (raw.shadowMap) raw.shadowMap.autoUpdate = false;
+          if (captureOnly) {
+            gpu.setRenderObjectFunction((...args: Parameters<WebGPURenderer["renderObject"]>) => {
+              args[4] = probeMaterial(args[4]);
+              gpu.renderObject(...args);
+            });
+          }
+          do {
+            cubeTarget.texture.generateMipmaps = nextFace === 5;
+            raw.setRenderTarget(cubeTarget, nextFace, 0);
+            raw.render(scene, probe.children[nextFace] as THREE.Camera);
+            nextFace = (nextFace + 1) % 6;
+          } while (!probeCaptures && nextFace);
+          if (nextFace !== 0) return;
+          lastCaptureTime = elapsedTime;
+          cubeTarget.texture.needsPMREMUpdate = true;
           probeCaptures++;
           uniforms.tLocalProbe!.value = cubeTarget.texture;
           uniforms.uHasLocalProbe!.value = 1;
@@ -1066,7 +1174,10 @@ export function createWetAsphaltSurface(
           }
         } finally {
           mesh.visible = visible;
-          raw.setRenderTarget(previous);
+          if (captureOnly) gpu.setRenderObjectFunction(null);
+          if (raw.xr && xr !== undefined) raw.xr.enabled = xr;
+          if (raw.shadowMap && shadow !== undefined) raw.shadowMap.autoUpdate = shadow;
+          raw.setRenderTarget(previous, face, mip);
         }
         return;
       }
@@ -1143,20 +1254,21 @@ export function createWetAsphaltSurface(
       disposed = true;
       wear.dispose();
       cubeTarget?.dispose();
+      for (const source of probeMaterials.keys()) releaseProxy({ target: source });
       reflectionTarget?.dispose();
       reflectionTarget = null;
       if (webgpuReflector?.target) {
         webgpuReflector.target.removeFromParent();
       }
-      mesh.removeFromParent();
+      plane.removeFromParent();
+      if (original) {
+        if (mesh.material === activeMaterial) mesh.material = original;
+      } else mesh.removeFromParent();
       webgpuRoughnessMap?.dispose();
-      webgpuRoughnessMap = null;
       webgpuPuddleMaskMap?.dispose();
-      webgpuPuddleMaskMap = null;
+      if (aggregate) for (const tex of Object.values(aggregate)) tex.dispose();
       activeMaterial.dispose();
-      if (ownsGeometry) {
-        geometry.dispose();
-      }
+      ownedPlane?.dispose();
       group.removeFromParent();
     },
   };
@@ -1189,7 +1301,7 @@ export async function createWetAsphaltSurfaceAsync(
     const reflectorHandle =
       options.webgpuReflector !== undefined
         ? options.webgpuReflector
-        : resolveWetReflectionStrategy({ ...options, requestedStrategy: options.strategy ?? "auto" }).usesWebGpuReflector
+        : resolveWetReflectionStrategy({ ...options, ...(options.mesh ? { geometry: options.mesh.geometry } : {}), requestedStrategy: options.strategy ?? "auto" }).usesWebGpuReflector
           ? await createWebGpuReflectorNode({
               qualityTier: options.qualityTier ?? "high",
               ...(tslMod ? { tslModule: tslMod } : {}),

@@ -10,6 +10,37 @@ import {
   type WheelRotationEvidence,
 } from "@pressmake/protocol";
 
+/** Supplemental trace evidence. Only bounded data from the selected capture crosses the host boundary. */
+export function parseRenderObservation(raw: unknown) {
+  const input = (raw as { renderObservation?: Record<string, unknown> } | null)?.renderObservation;
+  if (!input || typeof input !== "object") return undefined;
+  const count = (n: unknown) => typeof n === "number" && Number.isSafeInteger(n) && n >= 0 ? n : undefined;
+  const choice = (v: unknown, allowed: readonly string[]) =>
+    typeof v === "string" && allowed.includes(v) ? v : "unknown";
+  const c = input.contacts as Record<string, unknown> | undefined;
+  const accepted = count(c?.accepted), unmatched = count(c?.unmatched), observed = count(c?.observed);
+  const ids = Array.isArray(input.materialIds) ? input.materialIds.slice(0, 128)
+    .filter((v): v is string => typeof v === "string" && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(v)) : [];
+  const bounds = input.projectedBounds;
+  return {
+    backend: choice(input.backend, ["webgpu", "webgl"]),
+    configuredShadowSize: count(input.configuredShadowSize),
+    allocatedShadowSize: count(input.allocatedShadowSize),
+    iblSource: choice(input.iblSource, ["none", "procedural", "hdr", "external"]),
+    bloomEnabled: typeof input.bloomEnabled === "boolean" ? input.bloomEnabled : undefined,
+    projectedBounds: Array.isArray(bounds) && bounds.length === 4 && bounds.every(Number.isFinite)
+      ? bounds as number[] : undefined,
+    subjectMeshCount: count(input.subjectMeshCount),
+    materialCount: count(input.materialCount),
+    materialIds: Array.from(new Set(ids)),
+    emissiveMaterials: count(input.emissiveMaterials),
+    comparedMeshes: count(input.comparedMeshes),
+    changedMaterialBindings: count(input.changedMaterialBindings),
+    contacts: accepted !== undefined && unmatched !== undefined && observed !== undefined && accepted + unmatched <= observed
+      ? { accepted, unmatched, observed } : undefined,
+  };
+}
+
 /**
  * Returns a clean fallback V2 report when `window.__PRESSMAKE_SCENE_PROBE__` is absent
  * so legacy games and existing tests without a live probe remain 100% compatible.
@@ -1104,6 +1135,9 @@ export const IN_PAGE_RUN_SCENE_AUDIT_FN = String.raw`(() => {
   // Measure hero projected width & clipping in camera frustum.
   let heroViewportWidthRatio = undefined;
   let heroClipped = undefined;
+  let projectedBounds;
+  const materialIdentities = new Set();
+  let subjectMeshCount = 0, emissiveMaterials = 0, comparedMeshes = 0, changedMaterialBindings = 0;
   let heroRegion;
   let heroWorldBox;
   if (heroObject && isAncestryVisible(heroObject) && camera) {
@@ -1149,6 +1183,18 @@ export const IN_PAGE_RUN_SCENE_AUDIT_FN = String.raw`(() => {
           if (!node || !isVisible(node) || node.userData?.ignoreBounds === true || isVfx(node) || isOutline(node)) return;
           const isM = node.isMesh === true || node.isInstancedMesh === true || node.isSkinnedMesh === true || /^(Mesh|InstancedMesh|SkinnedMesh)$/i.test(node.type || "");
           if (isM && node.geometry) {
+            const mats = Array.isArray(node.material) ? node.material : [node.material];
+            if (mats.length && mats.every(m => m?.visible === false)) return;
+            subjectMeshCount++;
+            const stable = window.__pmCompareMaterialSlots?.(node, mats);
+            if (typeof stable === "boolean") {
+              comparedMeshes++;
+              if (!stable) changedMaterialBindings++;
+            }
+            for (const mat of mats) if (mat && !materialIdentities.has(mat)) {
+              materialIdentities.add(mat);
+              if (mat.emissive && mat.emissiveIntensity > 0 && (mat.emissive.r || mat.emissive.g || mat.emissive.b)) emissiveMaterials++;
+            }
             const lb = getLocalBox(node.geometry);
             const mw = node.matrixWorld && node.matrixWorld.elements;
             if (lb && mw && mw.length === 16) {
@@ -1174,6 +1220,7 @@ export const IN_PAGE_RUN_SCENE_AUDIT_FN = String.raw`(() => {
         if (Number.isFinite(minX)) {
           heroWorldBox = { minX, minY, minZ, maxX, maxY, maxZ };
           heroClipped = clipped;
+          if (inFrontCount > 0) projectedBounds = [minNdcX, minNdcY, maxNdcX, maxNdcY].map(round4);
           if (inFrontCount > 0 && Number.isFinite(minNdcX) && Number.isFinite(maxNdcX)) {
             const visMin = Math.max(-1, minNdcX);
             const visMax = Math.min(1, maxNdcX);
@@ -1604,9 +1651,22 @@ export const IN_PAGE_RUN_SCENE_AUDIT_FN = String.raw`(() => {
     if (target?.isWebGLRenderTarget && target !== renderer.getRenderTarget()) target.dispose();
   }
 
+  const ids = Array.from(materialIdentities, m => m.uuid).filter(id => typeof id === "string").slice(0, 128);
+  let lighting;
+  try { lighting = entry.getLighting?.(); } catch { /* optional telemetry */ }
+  const map = entry.sunLight?.shadow;
   return {
     schemaVersion: 2,
     probeDetected: true,
+    renderObservation: {
+      backend: webgpuSubmittedFrames >= 2 ? "webgpu" : gl?.getParameter ? "webgl" : "unknown",
+      configuredShadowSize: map?.mapSize?.x,
+      allocatedShadowSize: map?.map?.width,
+      iblSource: scene.environment ? lighting?.iblSource ?? "unknown" : "none",
+      bloomEnabled: lighting?.bloomEnabled,
+      projectedBounds, subjectMeshCount, materialCount: materialIdentities.size,
+      materialIds: ids, emissiveMaterials, comparedMeshes, changedMaterialBindings, contacts: window.__pmContactEvidence?.()
+    },
     ...(webgpuSubmittedFrames >= 2 ? { webgpuSubmittedFrames } : {}),
     shadowMapEnabled,
     activeShadowLightCount,

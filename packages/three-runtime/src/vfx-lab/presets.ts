@@ -857,7 +857,9 @@ function buildHeartFlutter(): VfxPresetDefinition {
   ]);
 }
 
-export const VFX_PRESET_REGISTRY: Readonly<Record<VfxPresetId, VfxPresetDefinition>> = {
+// The offline resolver cannot rely on package-level sideEffects metadata.
+// Keep the deterministic registry removable for scenes that use no VFX.
+export const VFX_PRESET_REGISTRY: Readonly<Record<VfxPresetId, VfxPresetDefinition>> = /* @__PURE__ */ (() => ({
   "arcane-comet": buildArcaneComet(),
   "crescent-slash": buildCrescentSlash(),
   "flame-pillar": buildFlamePillar(),
@@ -884,9 +886,9 @@ export const VFX_PRESET_REGISTRY: Readonly<Record<VfxPresetId, VfxPresetDefiniti
   "ink-slash": buildInkSlash(),
   "fury-mark": buildFuryMark(),
   "heart-flutter": buildHeartFlutter(),
-};
+}))();
 
-export const VFX_PRESET_METADATA: readonly VfxPresetMetadata[] = Object.values(VFX_PRESET_REGISTRY).map(
+export const VFX_PRESET_METADATA: readonly VfxPresetMetadata[] = /* @__PURE__ */ (() => Object.values(VFX_PRESET_REGISTRY).map(
   ({ id, name, duration, swatch, hasScreenCue, hasMangaCue }) => ({
     id,
     name,
@@ -895,7 +897,7 @@ export const VFX_PRESET_METADATA: readonly VfxPresetMetadata[] = Object.values(V
     hasScreenCue,
     hasMangaCue,
   }),
-);
+))();
 
 export function getVfxPreset(id: VfxPresetId): VfxPresetDefinition {
   if (!Object.hasOwn(VFX_PRESET_REGISTRY, id)) {

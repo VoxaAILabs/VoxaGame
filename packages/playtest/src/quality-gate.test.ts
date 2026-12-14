@@ -1,5 +1,6 @@
 import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import os from "node:os";
+import { parseRenderObservation } from "./scene-audit.js";
 import path from "node:path";
 import {
   VISUAL_CRAFT_POLICY,
@@ -260,6 +261,15 @@ describe("Layer 4 — Deliverable Quality Gate & 5 Degradation Controls", () => 
     });
     expect(frozenRig.tier).not.toBe("deliverable");
     expect(frozenRig.rejectionReasons.some((r) => r.startsWith("actor_animation_and_contact:"))).toBe(true);
+
+    const unpaired = evaluateDeliverableQuality({
+      artifactDigestHex: DIGEST, suiteVersion: "2.0.0", archetypeId: "slope-glide-3d",
+      requiresSurfaceTrails: true, frames: richFrames,
+      runtime: { ...BASE_RUNTIME, renderObservation: parseRenderObservation({
+        renderObservation: { contacts: { accepted: 0, unmatched: 18, observed: 18 } },
+      }) },
+    });
+    expect(unpaired.checks.find(c => c.id === "surface_feedback_and_trails")?.passed).toBe(false);
 
     // Control 2: Surface trails disabled
     const noTrails = evaluateDeliverableQuality({

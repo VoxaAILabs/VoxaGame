@@ -35,6 +35,7 @@ import {
   createEmptySceneAuditReport,
   evaluateWheelRotationSamples,
   parseSceneAuditViewportReport,
+  parseRenderObservation,
   type SampledWheelRigSnapshot,
 } from "./scene-audit.js";
 import {
@@ -142,6 +143,7 @@ export interface RuntimeQualitySignal {
   readonly heroAssetKind?: string;
   readonly renderCapabilityTier?: string;
   readonly sceneAudit?: RuntimeSceneAuditReport;
+  readonly renderObservation?: ReturnType<typeof parseRenderObservation>;
   readonly hostAudio?: HostAudioObservation;
   readonly hostAudioVerified?: boolean;
   readonly hostAudioDiscrepancy?: string;
@@ -784,9 +786,13 @@ function evaluateQuality(input: QualityGateInput, requirements: ReturnType<typeo
       contactMetrics.every(({ value, max }) => finite(value) && value >= 0 && value <= max),
     ["bones=" + rt.activeBoneCount, "pose delta=" + rt.animatedBoneDelta,
       ...contactMetrics.map(({ key, value }) => key + "=" + value)].join(", "));
+  const contacts = rt.renderObservation?.contacts;
+  const verifiedContacts = contacts?.observed
+    ? Math.min(contacts.accepted, rt.contactEventsCount ?? 0) : rt.contactEventsCount ?? 0;
   check("surface_feedback_and_trails", "Contact-driven surface trails", requirements.requiresSurfaceTrails,
-    finite(rt.surfaceTrailPoints) && finite(rt.contactEventsCount), (rt.surfaceTrailPoints ?? 0) >= 4 && (rt.contactEventsCount ?? 0) >= 2,
-    "trail points=" + rt.surfaceTrailPoints + ", contacts=" + rt.contactEventsCount);
+    finite(rt.surfaceTrailPoints) && finite(rt.contactEventsCount), (rt.surfaceTrailPoints ?? 0) >= 4 && verifiedContacts >= 2,
+    "trail points=" + rt.surfaceTrailPoints + ", contacts=" + verifiedContacts +
+      (contacts?.observed ? ", unmatched landings=" + contacts.unmatched : ""));
   check("audio_responsiveness", "Running audio responds to gameplay input", requirements.audio,
     typeof rt.audioMuted === "boolean" && typeof rt.audioUnlocked === "boolean" && !!rt.audioContextState && finite(rt.audioCueCount) && finite(rt.audioPeakDelta),
     rt.hostAudioVerified !== false && rt.audioMuted === false && rt.audioUnlocked === true &&
@@ -1671,6 +1677,7 @@ export async function collectViewportQuality(options: {
         const motion = first ? computeViewportFrameMotion(first, second) : 0;
         if (motion >= bestMotion) {
           delete runtime.sceneAudit;
+          delete runtime.renderObservation;
           if (canvasCapture && atomic) {
             const audit = parseSceneAuditViewportReport(
               atomic.audit,
@@ -1681,6 +1688,7 @@ export async function collectViewportQuality(options: {
               profile.visualGateMode ? { mode: profile.visualGateMode } : undefined,
             );
             if (audit?.probeDetected && audit.worldLuminanceSpreadP95P10 !== undefined) {
+              runtime.renderObservation = parseRenderObservation(atomic.audit);
               runtime.sceneAudit = { ...audit, actionFrame: { tick: atomic.tick, sha256Hex: sha256Hex(second) } };
             }
           }
@@ -1873,6 +1881,7 @@ export async function collectViewportQuality(options: {
               frames.actionFrameIncludesDom = false;
               frames.inputExercised = true;
               if (localizedMotion) frames.localizedInputExercised = true;
+              runtime.renderObservation = parseRenderObservation(action.audit);
               runtime.sceneAudit = { ...audit, actionFrame: { tick: action.tick, sha256Hex: sha256Hex(action.png) } };
               await options.observeGameplayCanvas?.();
               refreshUiLayoutAudit();

@@ -140,11 +140,13 @@ export interface WorldPresentationOptions {
 }
 
 export interface WorldPresentationTelemetry extends CinemaPostTelemetry {
+  readonly backend?: string;
+  readonly bloomEnabled?: boolean;
   readonly lookPreset: CinemaLookPreset;
   readonly lightingPreset: WorldLightingPresetId;
   readonly pixelDiorama: PixelDioramaTelemetry | null;
   readonly iblLoaded: boolean;
-  readonly iblSource: StudioIblSource;
+  readonly iblSource: StudioIblSource | "external";
   readonly shadowsEnabled: boolean;
   readonly shadowMapSize: number;
   readonly shadowExtent: number;
@@ -829,7 +831,7 @@ export function createWorldPresentation(
     (opts.atmosphereIntent === "dusk" ? { sunElevationDeg: 10, skyLuminance: 0.76 } :
       opts.atmosphereIntent === "overcast-rain" ? "overcast" :
       opts.atmosphereIntent === "cyberpunk-rain" || opts.atmosphereIntent === "night-rain" ? "rain-night" :
-      iblPreset === "night-city" ? { sunElevationDeg: -12, skyLuminance: 0.2, windowSignEmissive: 3 } : "clear");
+      iblPreset === "night-city" ? { sunElevationDeg: -12, skyLuminance: 0.2, windowSignEmissive: 1.48 } : "clear");
   const environment = useEnvironment ? createEnvironmentLightingController(renderer, scene, {
     initialState, iblPreset, shadowMapSize, shadowExtent, enableShadows: shadowsEnabled,
     skyRadius: Math.min(720, ((camera as THREE.PerspectiveCamera).far || 500) * 0.88),
@@ -990,6 +992,16 @@ export function createWorldPresentation(
     if (hero) roleTags.set(hero, "hero");
   };
 
+  const activeRenderer = renderer as THREE.WebGLRenderer & {
+    activeBackend?: string; gpuPost?: { bloomEnabled: boolean; bloomStrength: number } | null;
+  };
+  const getLighting = () => ({
+    backend: activeRenderer.activeBackend ?? "webgl2",
+    bloomEnabled: activeRenderer.activeBackend === "webgpu"
+      ? Boolean(activeRenderer.gpuPost?.bloomEnabled) : post.getTelemetry().bloomStrength > 0,
+    iblSource: scene.environment && !ibl.iblLoaded() ? "external" as const : ibl.source(),
+    shadowMapSize: sunLight.shadow.map?.width ?? sunLight.shadow.mapSize.x,
+  });
   let probeRegistered = opts.registerProbe !== false;
   const detachProbe = probeRegistered
     ? attachPressMakeSceneProbe({
@@ -999,6 +1011,7 @@ export function createWorldPresentation(
         sunLight,
         look,
         getHeroObject: resolveHero,
+        getLighting,
         roleTags,
         ...(opts.auditOriginalGeometry ? { auditOriginalGeometry: true } : {}),
       })
@@ -1104,11 +1117,11 @@ export function createWorldPresentation(
         lightingPreset: resolvedLightingPreset,
         pixelDiorama: pixelTel,
         iblLoaded: ibl.iblLoaded(),
-        iblSource: ibl.source(),
+        ...getLighting(),
+        ...(activeRenderer.activeBackend === "webgpu" ? { bloomStrength: activeRenderer.gpuPost?.bloomStrength ?? 0 } : {}),
         shadowsEnabled: Boolean(renderer.shadowMap?.enabled && sunLight.castShadow),
-        shadowMapSize,
         shadowExtent,
-        texelWorldSize,
+        texelWorldSize: (shadowExtent * 2) / (sunLight.shadow.map?.width ?? sunLight.shadow.mapSize.x),
         skyActive: sky !== null || environment !== null,
         probeRegistered,
         lastSnappedTarget: [snappedTarget.x, snappedTarget.y, snappedTarget.z],

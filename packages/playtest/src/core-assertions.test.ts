@@ -2,11 +2,34 @@ import { describe, expect, it } from "vitest";
 import type { GameSnapshot } from "@pressmake/protocol";
 import {
   describeMetricsDiff,
+  IN_PAGE_INSTALL_CONTACT_OBSERVER,
   evaluateSameTickDifferential,
   isNonDeterministicAudioAmplitudeKey,
   parseDrainedTrajectory,
 } from "./core-assertions.js";
 import { formatHorizontalOverflowFailureMessage } from "./runner.js";
+
+it("matches one landing per prior takeoff across actors, buses and restarts", () => {
+  const host = {} as {
+    __pmContactEvent: (bus: object, event: object | null) => void;
+    __pmContactEvidence: () => { accepted: number; observed: number; unmatched: number };
+  };
+  new Function("window", IN_PAGE_INSTALL_CONTACT_OBSERVER)(host);
+  const a = {}, b = {};
+  const emit = (bus: object, kind: string, tick: number, objectId = "a") =>
+    host.__pmContactEvent(bus, { kind, tick, objectId, speed: 3, intensity: 1 });
+  emit(a, "air_takeoff", 4);
+  emit(b, "land", 5);
+  emit(a, "land", 5, "b");
+  emit(a, "land", 6);
+  for (let i = 7; i < 17; i++) emit(a, "land", i);
+  expect(host.__pmContactEvidence()).toEqual({ observed: 13, accepted: 1, unmatched: 12 });
+  emit(a, "air_takeoff", 17);
+  host.__pmContactEvent(a, null);
+  emit(a, "land", 18);
+  emit(a, "ground_carve", 19);
+  expect(host.__pmContactEvidence()).toEqual({ observed: 3, accepted: 1, unmatched: 2 });
+});
 
 function makeSnapshot(metrics: GameSnapshot["metrics"], tick = 8): GameSnapshot {
   return {

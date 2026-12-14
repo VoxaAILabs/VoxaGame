@@ -37,6 +37,7 @@ import {
   type RequestedRendererBackend,
 } from "./renderer-backend.js";
 import type { WebGpuQualityTier, WebGpuToneMappingMode } from "./render-webgpu.js";
+import { createSceneLensResolver, createOcclusionSolver, createSubjectFramer } from "./camera-3c.js";
 import { computeVisibleObjectBounds } from "./manifest-model-loader.js";
 export { computeVisibleObjectBounds };
 import {
@@ -391,6 +392,8 @@ export interface OriginalThreeGameOptions<
   ) => void | Record<string, RuntimeEditablePropValue>;
   readonly cameraEntityId?: string;
   readonly cameraLabel?: string;
+  /** Auto guards moving subjects in implicit third-person shots. Manual leaves framing to the author. */
+  readonly focalFraming?: "auto" | "contain" | "manual";
   readonly cameraTuningKeys?: readonly string[];
   readonly cameraEditableProps?: readonly RuntimeEditablePropSpec[];
   readonly exposeCameraEntity?: boolean;
@@ -1448,6 +1451,31 @@ export function createOriginalThreeGame<
 
   const focalBoundsBox = new THREE.Box3();
   const focalBoundsSphere = new THREE.Sphere();
+  const frameSubject = createSubjectFramer(shell.camera);
+  const priorFocus = new THREE.Vector3();
+  const focusPosition = new THREE.Vector3();
+  let cameraEdited = false;
+  let following = false;
+  const resolveSceneLens = createSceneLensResolver(shell.camera);
+  const explicitLens = createOcclusionSolver({ occluders: [], margin: 0.35, probeRadius: 0.12, recoverRate: 9 });
+  let autoOcclusion = true;
+  const protectFollowShot = () => {
+    const subject = currentFocalObject;
+    if (!subject || cameraEdited || options.focalFraming === "manual" || phase !== "playing") return;
+    subject.getWorldPosition(focusPosition);
+    following ||= priorFocus.distanceToSquared(focusPosition) > 1e-10;
+    priorFocus.copy(focusPosition);
+    const auto = options.focalFraming !== "contain";
+    if (auto && (hasExplicitCamera || !following)) return;
+    computeVisibleObjectBounds(subject, focalBoundsBox);
+    frameSubject(focalBoundsBox, {
+      followOnly: auto,
+      resolveLens(center, lens) {
+        if (autoOcclusion) resolveSceneLens(subject, center, lens);
+        else explicitLens.resolve(center, lens, 0, lens);
+      },
+    });
+  };
   const setFocalObject = (
     hero: THREE.Object3D | null,
     focalOpts?: { readonly occluders?: readonly THREE.Object3D[] },
@@ -1455,7 +1483,11 @@ export function createOriginalThreeGame<
     focalCraftFinish?.dispose();
     focalCraftFinish = null;
     currentFocalObject = hero;
+    following = false;
+    hero?.getWorldPosition(priorFocus);
     shell.setFocalObject(hero, focalOpts);
+    autoOcclusion = !focalOpts?.occluders;
+    explicitLens.setOccluders(focalOpts?.occluders ?? []);
     if (hero && scaffoldRecipe && activeArtRecipe) {
       focalCraftFinish = applyStarterFocusMaterialTuning(hero, activeArtRecipe, {
         scene: shell.scene,
@@ -2260,6 +2292,7 @@ export function createOriginalThreeGame<
         if (switchesRecipe) recipeBinding.apply(clean.artRecipeId);
       } else if (isSyntheticCamera || targetProjected.kind === "camera") {
         cameraOwnedByStarter = false;
+        cameraEdited = true;
         applyCameraEditablePatch(shell.camera, clean);
       } else if (matchedEntry?.desc.object3d) {
         applyObject3dEditablePatch(matchedEntry.desc.object3d, clean);
@@ -2633,6 +2666,7 @@ export function createOriginalThreeGame<
         if (liveArtRecipe.getCurrentId() !== sanitized.artRecipeId) liveArtRecipe.apply(sanitized.artRecipeId);
       } else if (isCam) {
         cameraOwnedByStarter = false;
+        cameraEdited = true;
         applyCameraEditablePatch(shell.camera, sanitized);
       } else if (entry?.desc.object3d) applyObject3dEditablePatch(entry.desc.object3d, sanitized);
       const keys = targetProjected.tuningKeys;
@@ -2864,6 +2898,7 @@ export function createOriginalThreeGame<
     options.onInterpolate?.(ctx, 1, frameDelta, frameElapsed);
     syncStarterCamera(frameDelta);
     options.onFrame?.(ctx, frameDelta, frameElapsed);
+    protectFollowShot();
     shell.render(frameDelta);
     return getSnapshot();
   };
@@ -3145,6 +3180,7 @@ export function createOriginalThreeGame<
         }
       });
     }
+    if (scaffoldRecipe) shell.world.environment?.setSkyPalette(activeArtRecipe?.palette ?? null);
     options.onInit?.(ctx);
     rng = createSeededRng(seed);
     options.onReset?.(ctx, seed);
@@ -3159,6 +3195,7 @@ export function createOriginalThreeGame<
           const next = nextRecipe?.family === scaffoldRecipe?.family ? baseArtRecipe : nextRecipe ?? baseArtRecipe;
           if (next?.family === activeArtRecipe?.family) return;
           activeArtRecipe = next;
+          shell.world.environment?.setSkyPalette(next?.palette ?? null);
           syncStarterHudTheme();
           if (activeArtRecipe) {
             starterCameraStager?.setRecipe(activeArtRecipe);
@@ -3270,6 +3307,7 @@ export function createOriginalThreeGame<
         starterAudio.getAudioTelemetry();
       }
       options.onFrame?.(ctx, clampedDt, frameElapsed);
+      protectFollowShot();
       return { subSteps, alpha: interpolationAlpha, tick };
     };
     advanceRenderFrameRef = advanceRenderFrame;

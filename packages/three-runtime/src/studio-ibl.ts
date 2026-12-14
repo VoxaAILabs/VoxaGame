@@ -58,13 +58,13 @@ const STUDIO_IBL_PALETTES: Readonly<Record<StudioIblPreset, StudioIblPalette>> =
   },
   "night-city": {
     zenith: [0.03, 0.06, 0.14],
-    horizon: [0.12, 0.20, 0.36],
-    ground: [0.03, 0.04, 0.08],
+    horizon: [0.32, 0.42, 0.60],
+    ground: [0.10, 0.105, 0.14],
     keyDir: [0.42, 0.22, -0.88],
-    keyColor: [0.32, 2.45, 3.15],
+    keyColor: [1.3, 2.25, 2.95],
     keyPower: 18,
     rimDir: [-0.68, 0.26, 0.68],
-    rimColor: [2.85, 0.36, 1.48],
+    rimColor: [2.55, 1.28, 0.95],
     rimPower: 16,
     defaultIntensity: 0.92,
   },
@@ -414,7 +414,7 @@ export function createStudioIblEnvironment(
     preset,
     cacheHit,
     texture: () => isOwner() ? record.envTexture : null,
-    source: () => isOwner() ? record.source : "none",
+    source: () => iblLoaded() ? record.source : "none",
     iblLoaded,
     setIntensity(nextIntensity: number): void {
       if (!isOwner()) return;

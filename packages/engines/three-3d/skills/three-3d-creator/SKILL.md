@@ -6,17 +6,17 @@ description: Three.js 3D composition, lighting/PBR/reflections, 120 Hz feel, and
 # Three.js 3D Creator
 
 ## 1. Two-Stage Cadence (`playable_draft` -> `visual_review` -> `refining`)
-- **Playable draft (<=60s)**: Land `src/main.ts` with clear framing, real lighting, desktop + touch input, core mechanic, outcome, and deterministic reset.
-- **Refinement**: After v1, queue heavy 3D/audio jobs (`waitSeconds: 0`), adopt under `assets/`, iterate on real `pressmake_verify` (`playtest_candidate`) frames.
+- **Playable draft (<=60s)**: Frame a lit subject, desktop + touch controls, goal and reset. Use ready local Blender/Env assets in v1 for subjects and near detail.
+- Queue slower jobs (`waitSeconds: 0`). Adopt under `assets/`, verify real `pressmake_verify` (`playtest_candidate`) frames.
 
-## 2. Composition, Lighting, PBR & Reflections
-- **Near detail**: Use `pressmake_asset` (`action: "compile_environment_asset"`) for 0–30m street, road and terrain GLBs. Instance distant silhouettes.
-- **WebGPU/WebGL2** Use the bound lookSpec and shell weather. For wet roads use `createWetAsphaltSurfaceAsync`, planar on flats, local probes on bends. Set `simulationHz: 120` for 120 Hz racing physics.
-- **Offline imports only**: Relative modules, `three`, `three/addons/*`, `@pressmake/game-sdk`, `@pressmake/three-runtime` (`/craft`, `/procedural-sculpt`, `/procedural-foliage`, `/rig`, `/audio-bridge`, `/reactive-water`, `/capabilities/*`).
+## 2. Lighting, PBR & Reflections
+- Load GLBs via `createConfiguredGltfLoader`. Use `compile_environment_asset` near, instance far.
+- WebGPU/WebGL2: use lookSpec and shell weather. One `createPathSurface` ribbon + `bindWetLayer` (`createWetAsphaltSurfaceAsync` on that mesh). Never overlay a mirror plane.
+- Offline only: relative, `three`, `three/addons/*`, `@pressmake/game-sdk`, `@pressmake/three-runtime` and public subpaths.
 
 ## 3. Core Feel & 120 Hz Smoothness
-- **120 Hz interpolation**: Use `@pressmake/game-sdk` `createFixedStepPresentation` (`capture()`/step, `reset()` on restart, one `sample()`/frame); drive shake/ambient FX with `renderTime += frameDt`.
-- **Minimal HUD**: Keep `1280x720` and `390x844` unobstructed (`touch-action: none`); add custom UI skins or explicit direct-edit bindings only when requested.
+- For 120 Hz physics set `simulationHz: 120`. Use SDK `createFixedStepPresentation` (`capture()`/step, `reset()` on restart, one `sample()`/frame), FX `renderTime += frameDt`.
+- Keep `1280x720` and `390x844` clear (`touch-action: none`). Custom skins and direct edits by request.
 
 ```ts
 import { Group, Mesh, MeshStandardMaterial, SphereGeometry, type AnimationClip } from "three";

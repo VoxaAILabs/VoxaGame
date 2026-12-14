@@ -796,6 +796,8 @@ export const bundleSmoke = {
     // Focus tuning applies to untextured placeholder mesh, skips textured & opt-out meshes
     const plainMesh = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial({ color: 0xaaaaaa }));
     const plainOrigMat = plainMesh.material;
+    expect(applyStarterFocusMaterialTuning(plainMesh, "sunlit-craft-ceramic")).toBeNull();
+    plainMesh.userData.pmStarterPlaceholder = true;
     const finish = applyStarterFocusMaterialTuning(plainMesh, "sunlit-craft-ceramic", { seed: 44 });
     expect(finish).not.toBeNull();
     expect(plainMesh.material).not.toBe(plainOrigMat);
@@ -816,9 +818,21 @@ export const bundleSmoke = {
     optOutGroup.userData.pmIgnoreArtRecipe = true;
     const optedOutChild = new THREE.Mesh(optOutMesh.geometry, optOutMaterial);
     optOutGroup.add(optedOutChild);
-    const mixedFocus = new THREE.Group().add(plainMesh, texturedMesh, optOutMesh, optOutGroup);
+    const protectedNodes = [
+      new THREE.Mesh(plainMesh.geometry, new THREE.MeshPhysicalMaterial()),
+      new THREE.Mesh(plainMesh.geometry, new THREE.MeshStandardMaterial({ emissive: 0x440000 })),
+      new THREE.Mesh(plainMesh.geometry, new THREE.MeshStandardMaterial({ transparent: true })),
+      new THREE.SkinnedMesh(plainMesh.geometry, plainOrigMat),
+      new THREE.Mesh(plainMesh.geometry, [plainOrigMat, optOutMaterial]),
+      new THREE.Mesh(plainMesh.geometry, new THREE.MeshStandardMaterial()),
+    ];
+    protectedNodes.at(-1)!.userData.pmDynamic = true;
+    for (const mesh of [...protectedNodes, texturedMesh, optOutMesh, optedOutChild]) mesh.userData.pmStarterPlaceholder = true;
+    const authored = protectedNodes.map(n => n.material);
+    const mixedFocus = new THREE.Group().add(plainMesh, texturedMesh, optOutMesh, optOutGroup, ...protectedNodes);
     const mixedFinish = applyStarterFocusMaterialTuning(mixedFocus, "kinetic-arcade-coastal");
     expect(mixedFinish?.outline?.outlines).toHaveLength(1);
+    protectedNodes.forEach((n, i) => expect(n.material).toBe(authored[i]));
     expect(plainMesh.material).not.toBe(plainOrigMat);
     expect(texturedMesh.material).toBe(texturedMaterial);
     expect(optOutMesh.material).toBe(optOutMaterial);

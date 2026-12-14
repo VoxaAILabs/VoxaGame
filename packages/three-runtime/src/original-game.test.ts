@@ -1757,6 +1757,7 @@ describe("createOriginalThreeGame", () => {
       onInit: (ctx) => {
         origMaterial = new THREE.MeshStandardMaterial({ color: 0xdddddd });
         heroMesh = new THREE.Mesh(new THREE.SphereGeometry(0.65, 16, 16), origMaterial);
+        heroMesh.userData.pmStarterPlaceholder = true;
         heroMesh.position.set(0, 1.1, 0);
         markStageSelectable(heroMesh, { objectId: "hero-focus", label: "Hero Focus", kind: "player" });
         ctx.scene.add(heroMesh);
@@ -1855,6 +1856,42 @@ describe("createOriginalThreeGame", () => {
       expect(overridden.shell.world.sunLight.color.getHexString()).toBe("f9aa67");
     } finally {
       overridden.dispose();
+    }
+  });
+
+  it("keeps authored material bindings through focus, live edits, async replacement and reset", async () => {
+    const env = createMockBrowserEnv({ width: 800, height: 600 });
+    const { renderer } = createMockWebGL2Renderer({ width: 800, height: 600 });
+    const geo = new THREE.BoxGeometry();
+    const light = new THREE.MeshStandardMaterial({ emissive: 0xcc0000 });
+    const paint = new THREE.MeshPhysicalMaterial({ clearcoat: 1 });
+    const rubber = new THREE.MeshStandardMaterial({ roughness: 0.89 });
+    const nodes = [light, paint, rubber].map(m => new THREE.Mesh(geo, m));
+    const ids = nodes.map(n => n.material.uuid);
+    const root = new THREE.Group().add(...nodes);
+    const game = createOriginalThreeGame({
+      container: env.container,
+      artRecipe: RUNTIME_ART_RECIPE_BINDINGS["sunlit-craft-ceramic"],
+      shellOptions: { renderer, width: 800, height: 600, autoResize: false, registerProbe: false },
+      onInit(ctx) { ctx.scene.add(root); ctx.setFocalObject(root); },
+    });
+    try {
+      const replacement = await Promise.resolve(new THREE.Mesh(geo, new THREE.MeshStandardMaterial()));
+      const original = replacement.material;
+      root.add(replacement);
+      game.setFocalObject(root);
+      expect(game.applyObjectPatch("world-art-recipe", { artRecipeId: "atmospheric-twilight-noir" }).ok).toBe(true);
+      light.emissiveIntensity = 4;
+      expect(nodes[0]!.material.emissiveIntensity).toBe(4);
+      game.restart(42);
+      expect(nodes.map(n => n.material.uuid)).toEqual(ids);
+      game.setFocalObject(null);
+      expect(replacement.material).toBe(original);
+      expect(nodes.map(n => n.material.uuid)).toEqual(ids);
+    } finally {
+      game.dispose();
+      root.children.forEach(n => (n as THREE.Mesh<THREE.BufferGeometry, THREE.Material>).material.dispose());
+      geo.dispose();
     }
   });
 

@@ -506,6 +506,18 @@ export function applyStarterHudTheme(
   target.setAttribute("data-pm-hud-frame", style.frameStyle);
   target.setAttribute("data-pm-hud-tone", style.tone);
 
+  // Native HUD clicks must survive the mobile double-tap guard when a player
+  // releases a hold and immediately taps a dialog. Leave gameplay controls,
+  // document-wide theme roots and explicit per-button input policies alone.
+  const view = target.ownerDocument?.defaultView;
+  if (view && target !== target.ownerDocument.documentElement) {
+    target.querySelectorAll<HTMLButtonElement>('button[type="button"]:not([data-pm-action])').forEach(button => {
+      if (!button.style.touchAction && view.getComputedStyle(button).touchAction === "none") {
+        button.style.touchAction = "manipulation";
+      }
+    });
+  }
+
   const setVar = (name: string, value: string): void => {
     if (typeof target.style?.setProperty === "function") {
       target.style.setProperty(name, value);
@@ -603,8 +615,8 @@ export function createStarterCraftStageMaterials(
 }
 
 /**
- * Applies recipe-matched procedural finish to untextured placeholder focal objects while leaving
- * already-textured GLBs, explicit craft materials, and opt-out meshes completely untouched.
+ * Only a mesh explicitly marked userData.pmStarterPlaceholder may be restyled.
+ * The flag is deliberately not inherited by later additions or loaded descendants.
  */
 export function applyStarterFocusMaterialTuning(
   object: THREE.Object3D,
@@ -621,17 +633,22 @@ export function applyStarterFocusMaterialTuning(
     receiveShadow: boolean;
   }>();
   const visit = (node: THREE.Object3D): void => {
-    if (node.userData.pmIgnoreArtRecipe === true || node.userData.__pressmakeOutline === true) return;
+    if (node.userData.pmIgnoreArtRecipe === true || node.userData.__pressmakeOutline === true ||
+        node.userData.assetSlotId || node.userData.pmLoadedAsset || node.userData.gltfExtensions) return;
     const mesh = node as THREE.Mesh;
-    if (mesh.isMesh && mesh.material) {
-      const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-      if (materials.length > 0 && materials.every((material) =>
-        material instanceof THREE.MeshStandardMaterial &&
-        !material.transparent &&
+    if (mesh.isMesh && mesh.userData.pmStarterPlaceholder === true &&
+        !(mesh as THREE.SkinnedMesh).isSkinnedMesh && !mesh.morphTargetInfluences &&
+        !Array.isArray(mesh.material)) {
+      const material = mesh.material;
+      if (material instanceof THREE.MeshStandardMaterial &&
+        material.type === "MeshStandardMaterial" &&
+        !(material as THREE.MeshPhysicalMaterial).isMeshPhysicalMaterial &&
+        !material.transparent && material.opacity === 1 && material.alphaTest === 0 &&
+        material.emissive.getHex() === 0 && material.emissiveIntensity === 1 &&
+        !material.userData.pmDynamic && !mesh.userData.pmDynamic &&
         material.userData.pmIgnoreArtRecipe !== true &&
         !material.userData.pressmakeCraftFamily &&
-        !Object.values(material).some((value) => value instanceof THREE.Texture),
-      )) {
+        !Object.values(material).some((value) => value instanceof THREE.Texture)) {
         originals.set(mesh, { material: mesh.material, castShadow: mesh.castShadow, receiveShadow: mesh.receiveShadow });
       }
     }

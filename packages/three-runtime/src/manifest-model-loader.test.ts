@@ -3,10 +3,61 @@ import { describe, expect, it, vi } from "vitest";
 import {
   computeVisibleObjectBounds,
   fitGlbToSlot,
+  loadModelForRole,
+  selectModelLod,
   preloadManifestModels,
   type AssetsManifestLike,
   type ManifestGltfLoaderLike,
 } from "./index.js";
+
+describe("role-based model binding", () => {
+  const levels = [2, 0, 1].map(level => ({ level, url: "./assets/model-" + level + ".glb" }));
+  it("rejects raw or missing levels without silently loading full detail", () => {
+    expect(selectModelLod(levels, "primary").level).toBe(0);
+    expect(selectModelLod(levels, "supporting").level).toBe(1);
+    expect(selectModelLod(levels, "distant").level).toBe(2);
+    expect(() => selectModelLod([levels[1]!], "distant")).toThrow("LOD");
+    expect(() => selectModelLod([{ level: 0, url: "model_raw.glb" }], "primary")).toThrow("LOD");
+  });
+
+  it("checks integrity, propagates decoder errors, tracks attachment and excludes probe-camera draws", async () => {
+    const camera = new THREE.PerspectiveCamera(60, 1, 0.1, 100);
+    camera.position.z = 6;
+    const parent = new THREE.Scene();
+    const options = { slotId: "body", levels, role: "supporting" as const, camera, parent };
+    const bytes = new Response("broken");
+    const fetcher = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(bytes)
+      .mockResolvedValueOnce(new Response("not a glb"));
+    try {
+      await expect(loadModelForRole({ ...options, levels: [{ ...levels[0]!, sha256: "a".repeat(64) }] }))
+        .rejects.toThrow("digest mismatch");
+      await expect(loadModelForRole(options)).rejects.toThrow();
+      expect(parent.children).toHaveLength(0);
+    } finally { fetcher.mockRestore(); }
+    const { GLTFLoader } = await import("three/addons/loaders/GLTFLoader.js");
+    const scene = makeRawVoxaModel();
+    const loader = vi.spyOn(GLTFLoader.prototype, "loadAsync").mockResolvedValue({
+      scene, scenes: [scene], animations: [],
+    } as unknown as Awaited<ReturnType<InstanceType<typeof GLTFLoader>["loadAsync"]>>);
+    try {
+      const handle = await loadModelForRole(options);
+      const child = scene.children[0] as THREE.Mesh;
+      const draw = (c: THREE.Camera) => child.onAfterRender({} as THREE.WebGLRenderer, parent, c,
+        child.geometry, child.material as THREE.Material, new THREE.Group());
+      draw(camera.clone());
+      expect(handle.getTelemetry()).toMatchObject({ mounted: true, mainDraws: 0, visibleMeshes: 0, triangles: 12 });
+      draw(camera);
+      expect(handle.getTelemetry()).toMatchObject({ mainDraws: 1, visibleMeshes: 1 });
+      scene.position.x = 20;
+      expect(handle.getTelemetry().visibleInMainPass).toBe(false);
+      scene.position.x = 0;
+      child.visible = false;
+      expect(handle.getTelemetry().visibleInMainPass).toBe(false);
+      handle.dispose();
+      expect(handle.getTelemetry()).toMatchObject({ loaded: false, mounted: false });
+    } finally { loader.mockRestore(); }
+  });
+});
 
 function makeRawVoxaModel(): THREE.Group {
   const group = new THREE.Group();

@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { resolveWebGpuTier } from "./render-pipeline.js";
 import {
   resolveShellOptionsFromLookSpec,
   type BoundThreeLookSpecInput,
@@ -906,6 +907,9 @@ function createNonWebGlRendererAdapter(
   let webgpuRenderInFlight = false;
   const adapter = {
     get activeRenderer() { return backendHandle.renderer; },
+    get webgpuQuality() { return getWebGpuRunner()?.getMetrics().qualityTier; },
+    get activeBackend() { return backendHandle.activeBackend; },
+    get gpuPost() { return getWebGpuRunner()?.postProcessing; },
     get domElement() {
       return backendHandle.canvas as unknown as HTMLCanvasElement;
     },
@@ -1049,10 +1053,14 @@ export async function createAsyncThreeGameShell(
     webgpuRunner = null;
     if (handle.isWebGpu && handle.webgpuRenderer) {
       webgpuRunner = await createWebGpuFrameRunner(handle.webgpuRenderer, scene, camera, {
-        ...(options.webgpuQualityTier ? { qualityTier: options.webgpuQualityTier } : {}),
+        qualityTier: options.webgpuQualityTier ?? resolveWebGpuTier(
+          handle.getProbe(),
+          (handle.webgpuRenderer as { backend?: { device?: { limits?: { maxTextureDimension2D?: number } } } })
+            .backend?.device?.limits?.maxTextureDimension2D,
+        ),
         ...(options.webgpuToneMapping ? { toneMapping: options.webgpuToneMapping } : {}),
         ...(options.exposure !== undefined ? { exposure: options.exposure } : {}),
-        ...(options.bloom !== undefined ? { bloom: options.bloom } : {}),
+        bloom: options.bloom ?? options.world?.bloom ?? options.lookSpec?.postProcess?.bloom ?? true,
         ...(options.reducedMotion !== undefined ? { reducedMotion: options.reducedMotion } : {}),
         ...(options.webgpuUsePostProcessing !== undefined
           ? { usePostProcessing: options.webgpuUsePostProcessing }
@@ -1252,6 +1260,9 @@ export async function createAsyncThreeGameShell(
       // fallback describes neither the active GPU tier nor the TSL post pass.
       return {
         ...base,
+        backend: backendHandle.activeBackend,
+        bloomEnabled: webgpuRunner?.postProcessing?.bloomEnabled ?? false,
+        bloomStrength: webgpuRunner?.postProcessing?.bloomStrength ?? 0,
         tier: gpu.qualityTier === "high" ? "high-desktop" :
           gpu.qualityTier === "medium" ? "balanced-laptop" : "low-capability",
         postProcessActive: gpu.postProcessingActive,

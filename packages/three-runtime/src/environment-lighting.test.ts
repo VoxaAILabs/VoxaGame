@@ -74,6 +74,35 @@ describe("environment-lighting & look-spec decoupling", () => {
     controller.dispose();
   });
 
+  it("budgets architectural emission separately and hands rain ownership back without mutating signals", () => {
+    const scene = new THREE.Scene();
+    const weather = createEnvironmentLightingController(null, scene, { initialState: "rain-night" });
+    const sign = { emissiveIntensity: 4 }, window = { emissiveIntensity: 3 }, signal = { emissiveIntensity: 1 };
+    weather.registerEmissiveTarget(sign, 6, "sign");
+    const release = weather.registerEmissiveTarget(window, 6, "window");
+    weather.registerEmissiveTarget(signal, 4, "signal");
+    let strength = 0;
+    const drops = scene.getObjectByName("VoxaRainAndSpray")!;
+    weather.setRainRenderer(value => { strength = value; });
+    signal.emissiveIntensity = 8;
+    weather.update(1 / 60);
+    expect(drops.visible).toBe(false);
+    expect(strength).toBeGreaterThan(0);
+    expect(sign.emissiveIntensity).toBeLessThanOrEqual(1.85);
+    expect(window.emissiveIntensity).toBeLessThan(1);
+    expect(signal.emissiveIntensity).toBe(8);
+    expect(weather.sunLight.intensity).toBeGreaterThan(1);
+    expect(weather.hemiLight.intensity).toBeGreaterThan(1);
+    weather.setRainRenderer(null);
+    weather.update(1 / 60);
+    expect(drops.visible).toBe(true);
+    release();
+    expect(window.emissiveIntensity).toBe(3);
+    weather.dispose();
+    expect(sign.emissiveIntensity).toBe(4);
+    expect(signal.emissiveIntensity).toBe(8);
+  });
+
   it("interpolates azimuth along the shortest angular arc", () => {
     const a = { ...WEATHER_ATMOSPHERE_PRESETS.clear, sunAzimuthDeg: 350 };
     const b = { ...WEATHER_ATMOSPHERE_PRESETS.clear, sunAzimuthDeg: 10 };
@@ -141,7 +170,23 @@ describe("environment-lighting & look-spec decoupling", () => {
     expect(world.ibl.preset).toBe("night-city");
     expect(world.sky).toBeNull();
     expect(world.environment?.getState().preset).toBe("rain-night");
-    expect(world.environment?.hemiLight.intensity).toBeLessThan(0.1);
+    expect(world.environment?.hemiLight.intensity).toBeGreaterThan(1);
+    expect(world.environment?.sunLight.intensity).toBeGreaterThan(1);
+    expect(scene.environmentIntensity).toBeGreaterThan(0.7);
+    const window = { emissiveIntensity: 1 };
+    const signal = { emissiveIntensity: 3 };
+    world.environment!.registerEmissiveTarget(window, 2, "window");
+    world.environment!.registerEmissiveTarget(signal, 3, "signal");
+    signal.emissiveIntensity = 5;
+    let strength = 0;
+    world.environment!.setRainRenderer(v => { strength = v; });
+    world.environment!.update(0.01);
+    expect(scene.getObjectByName("VoxaRainAndSpray")?.visible).toBe(false);
+    expect(strength).toBeGreaterThan(0);
+    expect(signal.emissiveIntensity).toBe(5);
+    expect(window.emissiveIntensity).toBeLessThan(1);
+    world.environment!.setRainRenderer(null);
+    world.environment!.update(0);
     expect(world.ibl).toBe(world.environment?.ibl);
     expect(scene.children.filter(o => o instanceof THREE.Light)).toHaveLength(2);
     expect(scene.getObjectByName("VoxaRainAndSpray")?.visible).toBe(true);

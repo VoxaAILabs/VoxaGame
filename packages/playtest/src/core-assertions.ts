@@ -1327,7 +1327,53 @@ export function finalizeGatedEvidence(params: {
 }
 
 /** Shared in-page scripts usable identically in Playwright `page.evaluate` & Electron `executeJavaScript`. */
+/** Observe actual ContactBus transitions, not game-reported counter deltas.
+ * A takeoff can satisfy exactly one later landing on the same bus and subject. */
+export const IN_PAGE_INSTALL_CONTACT_OBSERVER = `(() => {
+  if (typeof window.__pmContactEvidence === "function") return;
+  const buses = new WeakMap();
+  let accepted = 0, unmatched = 0, observed = 0;
+  Object.defineProperty(window, "__pmContactEvent", {value: (bus, event) => {
+    if (!bus || typeof bus !== "object") return;
+    const state = buses.get(bus) ?? { airborne: new Map(), accepted: 0, unmatched: 0, observed: 0 };
+    if (!event) {
+      accepted -= state.accepted;
+      unmatched -= state.unmatched;
+      observed -= state.observed;
+      buses.delete(bus);
+      return;
+    }
+    if (!Number.isSafeInteger(event.tick) || event.tick < 0) return;
+    const id = typeof event.objectId === "string" ? event.objectId.slice(0,120) : "";
+    const { airborne } = state;
+    buses.set(bus, state);
+    if (event.kind === "air_takeoff") {
+      if (airborne.size < 256) airborne.set(id, event.tick);
+    } else if (event.kind === "land") {
+      observed++;
+      state.observed++;
+      if (airborne.has(id) && airborne.get(id) < event.tick) {
+        accepted++;
+        state.accepted++;
+      } else {
+        unmatched++;
+        state.unmatched++;
+      }
+      airborne.delete(id);
+    } else if (event.kind === "ground_carve") {
+      observed++;
+      state.observed++;
+      if (!airborne.has(id) && event.speed > 0 && event.intensity > 0) {
+        accepted++;
+        state.accepted++;
+      }
+    }
+  }});
+  Object.defineProperty(window, "__pmContactEvidence", {value: () => ({accepted, unmatched, observed})});
+})()`;
+
 export const IN_PAGE_INSTALL_GAMEPLAY_CANVAS_PROBE_FN = `(() => {
+  ${IN_PAGE_INSTALL_CONTACT_OBSERVER};
   const contexts = new WeakMap();
   const drawn = new WeakSet();
   const visibleDraws = new WeakSet();
@@ -1599,6 +1645,23 @@ export const IN_PAGE_INSTALL_GAMEPLAY_CANVAS_PROBE_FN = `(() => {
       return typeof raw === "function" ? raw() : raw?.scene ? raw : raw?.active;
     } catch { return null; }
   };
+  // Compare material slots only on the same live mesh. Replacing a model
+  // creates fresh baselines, changing emissive intensity keeps identity.
+  const identities = new WeakMap();
+  Object.defineProperty(window, "__pmCompareMaterialSlots", { value: (node, materials) => {
+    const first = identities.get(node);
+    if (!first) return undefined;
+    return first.length === materials.length && first.every((m, i) => m === materials[i]);
+  }});
+  const rememberMaterialSlots = entry => {
+    try {
+      entry.getHeroObject?.()?.traverseVisible?.(node => {
+        if (node.isMesh && !identities.has(node)) {
+          identities.set(node, Array.isArray(node.material) ? node.material.slice() : [node.material]);
+        }
+      });
+    } catch { /* Optional instrumentation must not interrupt a capture. */ }
+  };
   const markGameplayCanvas = () => {
     capturedCanvas = selectGameplayCanvas();
     const entry = resolveSceneProbe();
@@ -1662,6 +1725,7 @@ export const IN_PAGE_INSTALL_GAMEPLAY_CANVAS_PROBE_FN = `(() => {
               drawSequence.get(context) !== sequence || getGameplayAuditContext(resolveSceneProbe() ?? {}) !== context) {
             return finish(null);
           }
+          rememberMaterialSlots(entry);
           finish({ ...identity, png, audit, timestampMs: performance.now() });
         } catch { finish(null); }
       };
