@@ -15,6 +15,7 @@ import {
 import {
   DEFAULT_MAX_GLB_FILE_BYTES,
   inspectGlbBuffer,
+  tryReadDracoPrimitiveAttribute,
   type GlbBounds,
   type GlbInspectionReport,
 } from "./glb.js";
@@ -216,15 +217,19 @@ export function inspectGlbSmoothNormals(bytes: Buffer, signal?: AbortSignal): bo
         const attr = doc.accessors[index];
         if (!Number.isSafeInteger(index) || !position || !attr || attr.count !== position.count ||
             attr.componentType !== 5126 || attr.normalized) return false;
-        if (validated.has(index)) continue;
-        const normals = readAccessor(index, "VEC3");
+        const compressed = prim.extensions?.KHR_draco_mesh_compression?.attributes?._SMOOTH_NORMAL !== undefined;
+        if (!compressed && validated.has(index)) continue;
+        if (attr.type !== "VEC3") return false;
+        const normals = compressed
+          ? tryReadDracoPrimitiveAttribute(doc, prim, bytes.subarray(binStart, binEnd), "_SMOOTH_NORMAL")
+          : readAccessor(index, "VEC3");
         if (!normals) return false;
         for (let vertex = 0; vertex < normals.count; vertex++) {
           if (vertex % 4096 === 0) signal?.throwIfAborted();
           const length = Math.hypot(normals.read(vertex, 0), normals.read(vertex, 1), normals.read(vertex, 2));
           if (!Number.isFinite(length) || Math.abs(length - 1) > 0.001) return false;
         }
-        validated.add(index);
+        if (!compressed) validated.add(index);
       }
     }
     return trianglePrimitives > 0;

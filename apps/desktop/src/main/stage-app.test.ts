@@ -135,6 +135,8 @@ describe("Desktop staging whitelist, symlink protection, and smoke extraction", 
     await writeFile(path.join(fakeThree, "build", "three.tsl.js"), "tsl");
     await writeFile(path.join(fakeThree, "examples", "jsm", "Addons.js"), "export {};\n");
     await writeFile(path.join(fakeThree, "examples", "jsm", "loaders", "GLTFLoader.js"), "export class GLTFLoader {}\n");
+    await mkdir(path.join(fakeThree, "examples", "jsm", "tsl", "display"), { recursive: true });
+    await writeFile(path.join(fakeThree, "examples", "jsm", "tsl", "display", "SSRNode.js"), "export class SSRNode {}");
     await writeFile(path.join(fakeThree, "examples", "fonts", "helvetiker.json"), "{}");
     await writeFile(path.join(fakeThree, "src", "Three.js"), "src");
 
@@ -151,6 +153,7 @@ describe("Desktop staging whitelist, symlink protection, and smoke extraction", 
       "examples/fonts/helvetiker.json",
       "examples/jsm/Addons.js",
       "examples/jsm/loaders/GLTFLoader.js",
+      "examples/jsm/tsl/display/SSRNode.js",
       "package.json",
       "src/Three.js",
     ]);

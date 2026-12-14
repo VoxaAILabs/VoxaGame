@@ -410,6 +410,16 @@ export function tryReadDracoPrimitivePositions(
   binary: Buffer | undefined,
   dataUriCache = new Map<number, Buffer>(),
 ): DecodedAccessorView | undefined {
+  return tryReadDracoPrimitiveAttribute(doc, prim, binary, "POSITION", dataUriCache);
+}
+
+export function tryReadDracoPrimitiveAttribute(
+  doc: Record<string, unknown>,
+  prim: Record<string, unknown>,
+  binary: Buffer | undefined,
+  semantic: string,
+  dataUriCache = new Map<number, Buffer>(),
+): DecodedAccessorView | undefined {
   if (!cachedDracoDecoder) return undefined;
   const ext = asRecord(asRecord(prim.extensions)?.[DRACO_EXTENSION]);
   if (!ext || !asArray(doc.extensionsUsed).includes(DRACO_EXTENSION)) return undefined;
@@ -421,7 +431,7 @@ export function tryReadDracoPrimitivePositions(
     const slice = getBufferViewSlice(view, views, buffers, binary, dataUriCache);
     if (!slice) return undefined;
     const decoded = decodeDracoPrimitive(cachedDracoDecoder, slice, ext, prim, accessors);
-    return decoded.attributes.get("POSITION");
+    return decoded.attributes.get(semantic);
   } catch {
     return undefined;
   }

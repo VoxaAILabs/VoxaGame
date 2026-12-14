@@ -108,6 +108,7 @@ describe("Offline PressMake Art Kit & Parametric Blender Kitbash Pipeline", () =
       const inputRelPath = `${layout}.glb`;
       await writeFile(path.join(root, inputRelPath), makeWheelLayoutGlb(layout));
       const result = await processActorGlbInWorkspace({
+        useBlender: true,
         workspaceDir: root, inputRelPath, outputRelPath: `${layout}-normalized.glb`,
         role: "vehicle_prop", targetHeightMeters: 1.42,
       });
@@ -454,6 +455,7 @@ describe("Offline PressMake Art Kit & Parametric Blender Kitbash Pipeline", () =
       await writeFile(path.join(ws, "raw-crate.glb"), rawProp);
 
       const celRes = await processActorGlbInWorkspace({
+        useBlender: true,
         workspaceDir: ws,
         inputRelPath: "raw-crate.glb",
         outputRelPath: "assets/models/cel-crate.glb",
@@ -483,6 +485,7 @@ describe("Offline PressMake Art Kit & Parametric Blender Kitbash Pipeline", () =
       const coupeSrc = path.join(resolveOfflineArtKitDir(), "models", "hero_coupe.glb");
       await writeFile(path.join(ws, "raw-coupe.glb"), await readFile(coupeSrc));
       const vehRes = await processActorGlbInWorkspace({
+        useBlender: true,
         workspaceDir: ws,
         inputRelPath: "raw-coupe.glb",
         outputRelPath: "assets/models/neon-coupe.glb",
