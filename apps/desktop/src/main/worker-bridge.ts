@@ -435,6 +435,7 @@ export class StudioWorkerBridge {
             ac,
             ...(msg.turnToken ? { turnToken: msg.turnToken } : {}),
           });
+          const incomingStageRouting = msg.params.stageRouting ?? msg.params.request.stageRouting;
           void this.opts.aiRuntime
             .runAgentTurn(
               { ...msg.params, ...(msg.turnToken ? { turnToken: msg.turnToken } : {}) },
@@ -462,6 +463,35 @@ export class StudioWorkerBridge {
                     180_000,
                     opts?.signal ? AbortSignal.any([opts.signal, ac.signal]) : ac.signal,
                   )
+                : undefined,
+              incomingStageRouting
+                ? {
+                    stage: incomingStageRouting.stage,
+                    ...(incomingStageRouting.stageAssignment
+                      ? { stageAssignment: incomingStageRouting.stageAssignment }
+                      : {}),
+                    ...(incomingStageRouting.stageAssignments
+                      ? { stageAssignments: incomingStageRouting.stageAssignments }
+                      : {}),
+                    ...(incomingStageRouting.preferredProviderId
+                      ? { preferredProviderId: incomingStageRouting.preferredProviderId }
+                      : {}),
+                    ...(incomingStageRouting.preferredModelId
+                      ? { preferredModelId: incomingStageRouting.preferredModelId }
+                      : {}),
+                    ...(incomingStageRouting.deepCreationBudget
+                      ? { deepCreationBudget: incomingStageRouting.deepCreationBudget }
+                      : {}),
+                    ...(incomingStageRouting.blenderCapability
+                      ? { blenderCapability: incomingStageRouting.blenderCapability }
+                      : {}),
+                    ...(incomingStageRouting.boundedContextPrompt
+                      ? { boundedContextPrompt: incomingStageRouting.boundedContextPrompt }
+                      : {}),
+                    onStageReceipt: (receipt) => {
+                      this.safePost({ type: "agent_stage_receipt", runId: msg.runId, receipt });
+                    },
+                  }
                 : undefined,
             )
             .then((result) => {

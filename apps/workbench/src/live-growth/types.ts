@@ -4,12 +4,14 @@ import {
   LiveGrowthEventSchema,
   LiveGrowthStageKindSchema,
   LivePreviewProbeStateSchema,
+  LiveStageProgressSnapshotSchema,
   type GrowthMilestoneEntry,
   type LiveGrowthBubbleKind,
   type LiveGrowthBubblePayload,
   type LiveGrowthEvent,
   type LiveGrowthStageKind,
   type LivePreviewProbeState,
+  type LiveStageProgressSnapshot,
 } from "@pressmake/protocol";
 import type { PreviewSessionInfo, SequencedStudioEvent, StudioProjectSnapshot } from "../types.js";
 
@@ -19,12 +21,14 @@ export {
   LiveGrowthEventSchema,
   LiveGrowthStageKindSchema,
   LivePreviewProbeStateSchema,
+  LiveStageProgressSnapshotSchema,
   type GrowthMilestoneEntry,
   type LiveGrowthBubbleKind,
   type LiveGrowthBubblePayload,
   type LiveGrowthEvent,
   type LiveGrowthStageKind,
   type LivePreviewProbeState,
+  type LiveStageProgressSnapshot,
 };
 
 /** Ordered progression phases displayed on the stage badge & milestone strip. */
@@ -71,6 +75,8 @@ export interface LiveGrowthController {
   hasLivePreview(): boolean;
   hasMilestoneCandidate(candidateId: string): boolean;
   hasSeenCandidate(candidateId: string, artifactDigestHex?: string): boolean;
+  setDeepStageProgress(snapshot: LiveStageProgressSnapshot | null): boolean;
+  getDeepStageProgress(): LiveStageProgressSnapshot | null;
   closeMilestonePopover(): boolean;
   dispose(): void;
 }

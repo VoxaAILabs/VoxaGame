@@ -1707,6 +1707,70 @@ export class LocalLedger {
     return nextVersion;
   }
 
+  /**
+   * Atomically advances monotonic `cas_version` and `synced_cas_version` when an idle project
+   * adopts or reverts a verified Wave 3 asset slot, preserving strict ABA/epoch protection.
+   */
+  advanceAssetSlotAdoptionCas(params: {
+    projectId: string;
+    expectedCasVersion: number;
+    expectedWorkerEpoch: number;
+  }): { nextCasVersion: number } {
+    return this.runTransaction(() => {
+      const sync = this.getProjectSyncState(params.projectId);
+      if (!sync) {
+        throw new Error(`Project not found: ${params.projectId}`);
+      }
+      if (sync.workerEpoch !== params.expectedWorkerEpoch) {
+        throw new LedgerConflictError(
+          `Stale workerEpoch on slot adoption for "${params.projectId}": current=${sync.workerEpoch}, expected=${params.expectedWorkerEpoch}`,
+        );
+      }
+      if (sync.casVersion !== params.expectedCasVersion) {
+        throw new LedgerConflictError(
+          `Monotonic CAS conflict on slot adoption for "${params.projectId}": current=${sync.casVersion}, expected=${params.expectedCasVersion}`,
+        );
+      }
+      if (sync.activeAttemptId !== null) {
+        throw new LedgerConflictError(
+          `Cannot advance slot adoption CAS while attempt "${sync.activeAttemptId}" holds write authority`,
+        );
+      }
+      if (sync.pendingSyncSourceRev !== null || sync.syncedCasVersion !== sync.casVersion) {
+        throw new LedgerConflictError(
+          `Cannot advance slot adoption CAS while workspace sync is pending for "${params.projectId}"`,
+        );
+      }
+      const nextCasVersion = params.expectedCasVersion + 1;
+      const now = new Date().toISOString();
+      const updated = this.db
+        .prepare(
+          `UPDATE projects
+           SET cas_version = ?, synced_cas_version = ?, updated_at = ?
+           WHERE project_id = ?
+             AND active_attempt_id IS NULL
+             AND pending_sync_source_rev IS NULL
+             AND worker_epoch = ?
+             AND cas_version = ?
+             AND synced_cas_version = cas_version`,
+        )
+        .run(
+          nextCasVersion,
+          nextCasVersion,
+          now,
+          params.projectId,
+          params.expectedWorkerEpoch,
+          params.expectedCasVersion,
+        );
+      if (updated.changes !== 1) {
+        throw new LedgerConflictError(
+          `Failed to advance slot adoption CAS for "${params.projectId}" (concurrent update)`,
+        );
+      }
+      return { nextCasVersion };
+    });
+  }
+
   getProjectSyncState(projectId: string): ProjectSyncState | null {
     const row = this.db
       .prepare(`SELECT * FROM projects WHERE project_id = ?`)

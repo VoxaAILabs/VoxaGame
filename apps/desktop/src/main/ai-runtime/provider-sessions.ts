@@ -110,6 +110,8 @@ export interface DesktopStageRuntimeTelemetry {
 export interface DesktopStageRoutingRequest {
   /** Active deep-creation stage being executed. */
   readonly stage: DeepCreationStageId;
+  /** Optional explicit single-stage assignment override. */
+  readonly stageAssignment?: StageModelAssignment;
   /** Optional explicit stage-to-provider/model overrides. */
   readonly stageAssignments?: Partial<Record<DeepCreationStageId, StageModelAssignment>>;
   /** Optional preferred provider/model hint (only honored if configured & stage-capable). */
@@ -119,6 +121,8 @@ export interface DesktopStageRoutingRequest {
   readonly deepCreationBudget?: DeepCreationBudget;
   /** Optional probed Blender capability report forwarded read-only to ACP sessions. */
   readonly blenderCapability?: BlenderCapabilityReport;
+  /** Optional bounded stage prompt context built by StudioHost `buildStageBoundedContext`. */
+  readonly boundedContextPrompt?: string;
   /** Optional pre-verified stage completion evidence supplied by host/orchestrator. */
   readonly completionEvidence?: DesktopStageCompletionEvidence;
   /** Optional verifier invoked after a settled turn to confirm real stage artifacts/verification before marking completed. */
@@ -872,13 +876,22 @@ export async function runDesktopAgentTurn(
 
     // Optional per-stage provider routing (100% opt-in; default single-provider flow untouched when omitted)
     if (stageRouting) {
+      const mergedStageAssignments =
+        stageRouting.stageAssignment || stageRouting.stageAssignments
+          ? {
+              ...(stageRouting.stageAssignments ?? {}),
+              ...(stageRouting.stageAssignment
+                ? { [stageRouting.stage]: stageRouting.stageAssignment }
+                : {}),
+            }
+          : undefined;
       const stageResolution = await resolveDesktopStageSessionTarget({
         host,
         settings,
         stage: stageRouting.stage,
         configuredProviders,
         credentialsUnreadable,
-        ...(stageRouting.stageAssignments ? { stageAssignments: stageRouting.stageAssignments } : {}),
+        ...(mergedStageAssignments ? { stageAssignments: mergedStageAssignments } : {}),
         ...(stageRouting.preferredProviderId ? { preferredProviderId: stageRouting.preferredProviderId } : {}),
         ...(stageRouting.preferredModelId ? { preferredModelId: stageRouting.preferredModelId } : {}),
       });
@@ -996,9 +1009,7 @@ export async function runDesktopAgentTurn(
       ...(params.project.engineId === "godot-4" && host.godotToolsProvider
         ? { godot: host.godotToolsProvider(params.request.workspaceDir, signal) }
         : {}),
-      ...((host as ProviderSessionHost & { blenderExecutor?: BlenderAssetExecutor }).blenderExecutor
-        ? { blenderExecutor: (host as ProviderSessionHost & { blenderExecutor?: BlenderAssetExecutor }).blenderExecutor }
-        : {}),
+      ...(host.blenderExecutor ? { blenderExecutor: host.blenderExecutor } : {}),
       ...(playtestCandidate ? { playtestCandidate } : {}),
       ...(playSession ? { playSession } : {}),
       ...(mediaCaps.imageAvailable
@@ -1175,8 +1186,10 @@ export async function runDesktopAgentTurn(
       ? redactAudioDiagnostics(mediaExecutor.formatCrossTurnMediaReceipts(params.project.projectId, toolSurface), allSecrets)
       : "";
     const globalInstructions = settings.customInstructions?.trim();
+    const boundedStageContext = stageRouting?.boundedContextPrompt?.trim();
     const effectiveSystemPrompt = [
       params.request.systemPrompt,
+      boundedStageContext || "",
       unifiedToolGuidance,
       isExecuteMode && toolSurface === "legacy"
         ? "外部音频不可用或任务未完成时，保留原任务并报告状态。内置试听须由用户在音频工坊明确操作。"

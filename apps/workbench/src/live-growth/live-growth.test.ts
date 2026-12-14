@@ -1672,4 +1672,244 @@ describe("Wave 3D deep creation stage timeline — observable events, pause/resu
       "deepStage.toastStopFailed",
     ]);
   });
+
+  it("Wave 3E: wires createLiveGrowthController timeline pause/resume/stop buttons directly to turns.ts host IPC ACK and keeps en-US CJK-free", async () => {
+    setActiveWorkbenchLocale("en-US");
+    const hudContainer = new SafeElement("div") as unknown as HTMLElement;
+    const bubblesContainer = new SafeElement("div") as unknown as HTMLElement;
+    const timelineContainer = new SafeElement("div") as unknown as HTMLElement;
+    const snap = makeSnapshot([1], 1);
+    const toasts: string[] = [];
+
+    const runningSnapshot: LiveStageProgressSnapshot = {
+      jobId: "job-wave3e-ui",
+      depthMode: "deep-aaa",
+      activeStage: "asset-production",
+      stageReceipts: [
+        {
+          stage: "bootstrap-playable",
+          status: "completed",
+          assignedProviderId: "openai",
+          assignedModelId: "gpt-5.4",
+          actualProviderId: "openai",
+          actualModelId: "gpt-5.4",
+          wallTimeMs: 4200,
+          updatedAtIso: "2026-04-17T00:00:00.000Z",
+        },
+        {
+          stage: "asset-production",
+          status: "running",
+          assignedProviderId: "openai",
+          assignedModelId: "gpt-5.4",
+          wallTimeMs: 1200,
+          updatedAtIso: "2026-04-17T00:00:02.000Z",
+        },
+      ],
+      activeAssetJobs: [
+        {
+          jobId: "asset-hero",
+          slotId: "hero-car",
+          track: "blender-managed",
+          status: "running",
+          label: "主车模型 LOD0",
+        },
+      ],
+      elapsedMs: 5400,
+      estimatedCostUsd: 0.05,
+      paused: false,
+      resumable: true,
+      unmetRequirements: [],
+    };
+    const pausedSnapshot: LiveStageProgressSnapshot = {
+      ...runningSnapshot,
+      paused: true,
+      resumable: true,
+    };
+    const resumedSnapshot: LiveStageProgressSnapshot = {
+      ...runningSnapshot,
+      paused: false,
+      resumable: true,
+    };
+    const cancelledSnapshot: LiveStageProgressSnapshot = {
+      ...runningSnapshot,
+      activeStage: undefined,
+      paused: false,
+      resumable: false,
+      stageReceipts: [
+        runningSnapshot.stageReceipts[0]!,
+        {
+          ...runningSnapshot.stageReceipts[1]!,
+          status: "cancelled",
+        },
+      ],
+    };
+
+    let pauseAttempt = 0;
+    const pauseCreationJob = vi.fn(async () => {
+      pauseAttempt += 1;
+      if (pauseAttempt === 1) return { ok: false, paused: false };
+      return { ok: true, paused: true, snapshot: pausedSnapshot };
+    });
+    const resumeCreationJob = vi.fn(async () => ({
+      ok: true,
+      paused: false,
+      snapshot: resumedSnapshot,
+    }));
+    const cancelCreationJob = vi.fn(async () => ({
+      ok: true,
+      cancelled: true,
+      snapshot: cancelledSnapshot,
+    }));
+
+    let liveGrowth!: ReturnType<typeof createLiveGrowthController>;
+    const turns = createTurnController({
+      dom: {
+        composerInput: { value: "", style: {} },
+        btnComposerEffort: { dataset: {}, textContent: "", title: "" },
+        turnProgressLabel: { textContent: "" },
+        composerQueueBar: { classList: new FakeClassList() },
+        composerQueueTitle: { textContent: "" },
+        composerQueueList: { replaceChildren: vi.fn() },
+        composerRetryBanner: { classList: new FakeClassList() },
+        composerRetryText: { textContent: "" },
+      } as never,
+      desktop: {
+        submitAgentTurn: vi.fn(),
+        pauseCreationJob,
+        resumeCreationJob,
+        cancelCreationJob,
+      } as never,
+      stage: {
+        getCurrentPreview: () => makePreview(),
+        getAbState: () => null,
+      } as never,
+      state: {
+        project: { snapshot: snap, projectSwitching: false },
+        turn: {
+          isMutatingTurn: true,
+          activeTurnToken: "tok-wave3e",
+          activeTurnCancelledLocally: false,
+          activeTurnPhase: "running",
+          liveTimeline: [],
+          liveStreamText: "",
+          liveStreamSteps: [],
+          liveProgressTimerId: null,
+        },
+        stage: { selectedObject: null },
+        shell: { activeTab: "game" },
+        tuning: {},
+        settings: {},
+      } as never,
+      shell: {
+        isAnyWriteRunning: () => false,
+        isSyncPendingSnapshot: () => false,
+        isCurrentWorkspaceRevision: () => true,
+        showToast: (msg: string) => toasts.push(msg),
+        updateStatusChrome: vi.fn(),
+      } as never,
+      settings: { t: (k: string) => k, isAiReady: () => true, openAiSettingsModal: vi.fn() } as never,
+      skills: { closeSkillMentionPopover: vi.fn() } as never,
+      assets: { renderAssetsPanel: vi.fn() } as never,
+      tuning: { renderTuningPanel: vi.fn() } as never,
+      preview: { hasUsableStageBox: () => false, captureStageFreezeUrl: vi.fn(), clearSelectionUi: vi.fn() } as never,
+      projects: { refreshSnapshot: vi.fn(async () => snap) } as never,
+      revisions: { renderVersionPopover: vi.fn(), resetDiffComparison: vi.fn() } as never,
+      stream: {
+        expandLiveTimeline: vi.fn(),
+        renderStream: vi.fn(),
+        addNote: vi.fn(),
+        getCurrentAiErrorContext: () => ({}),
+      } as never,
+      get liveGrowth() {
+        return liveGrowth;
+      },
+    });
+
+    liveGrowth = createLiveGrowthController({
+      hudContainer,
+      bubblesContainer,
+      timelineContainer,
+      getSnapshot: () => snap,
+      getMountedPreview: () => makePreview(),
+      getActiveTurnToken: () => "tok-wave3e",
+      isProjectSwitching: () => false,
+      setPreviewMuted: vi.fn(),
+      onMountLiveCandidate: vi.fn(async () => null),
+      onPauseDeepCreation: (jobId) => turns.pauseDeepCreation(undefined, jobId),
+      onResumeDeepCreation: (jobId) => turns.resumeDeepCreation(jobId),
+      onCancelDeepCreation: (jobId) => turns.cancelDeepCreation(undefined, jobId),
+    });
+
+    // Simulate main.ts desktop.onLiveStageProgress push into turns.applyExternalStageProgress
+    turns.applyExternalStageProgress(runningSnapshot);
+    expect(liveGrowth.getDeepStageProgress()?.jobId).toBe("job-wave3e-ui");
+
+    // Verify en-US rendered timeline has ZERO CJK leakage
+    const rootTimelineEl = timelineContainer as unknown as SafeElement;
+    expect(rootTimelineEl.textContent).not.toMatch(/[\u4e00-\u9fff]/);
+
+    // 1. Click Pause when IPC rejects ({ ok: false }) -> MUST NOT flip paused state locally!
+    const findActionBtn = (action: string): SafeElement | undefined =>
+      rootTimelineEl.find((el) => el.dataset.action === action);
+
+    const pauseBtn1 = findActionBtn("deep-stage-pause");
+    expect(pauseBtn1).toBeDefined();
+    pauseBtn1!.click();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(pauseCreationJob).toHaveBeenCalledTimes(1);
+    expect(pauseCreationJob).toHaveBeenCalledWith(
+      expect.objectContaining({
+        projectId: "proj-1",
+        projectSessionId: "sess-1",
+        jobId: "job-wave3e-ui",
+        turnToken: "tok-wave3e",
+      }),
+    );
+    expect(liveGrowth.getDeepStageProgress()?.paused).toBe(false);
+
+    // 2. Click Pause when IPC returns real ACK -> UI flips to paused & renders Resume button
+    const pauseBtn2 = findActionBtn("deep-stage-pause");
+    pauseBtn2!.click();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(liveGrowth.getDeepStageProgress()?.paused).toBe(true);
+    const resumeBtn = findActionBtn("deep-stage-resume");
+    expect(resumeBtn).toBeDefined();
+
+    // 3. Click Resume -> IPC ACK updates UI back to active
+    resumeBtn!.click();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(resumeCreationJob).toHaveBeenCalledWith(
+      expect.objectContaining({
+        projectId: "proj-1",
+        projectSessionId: "sess-1",
+        jobId: "job-wave3e-ui",
+      }),
+    );
+    expect(liveGrowth.getDeepStageProgress()?.paused).toBe(false);
+
+    // 4. Click Stop Refining -> IPC ACK cancels job and refreshes UI
+    const stopBtn = findActionBtn("deep-stage-stop");
+    expect(stopBtn).toBeDefined();
+    stopBtn!.click();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(cancelCreationJob).toHaveBeenCalledWith(
+      expect.objectContaining({
+        projectId: "proj-1",
+        projectSessionId: "sess-1",
+        jobId: "job-wave3e-ui",
+      }),
+    );
+    expect(liveGrowth.getDeepStageProgress()?.resumable).toBe(false);
+    expect(toasts).toContain("deepStage.toastPauseFailed");
+    expect(toasts).toContain("deepStage.toastPaused");
+    expect(toasts).toContain("deepStage.toastResumed");
+    expect(toasts).toContain("deepStage.toastStopped");
+
+    liveGrowth.dispose();
+    setActiveWorkbenchLocale("zh-CN");
+  });
 });

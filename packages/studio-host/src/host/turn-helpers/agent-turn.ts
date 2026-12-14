@@ -10,8 +10,11 @@ import {
   formatDirectorSpecPromptBlock,
   formatQuestionnaireAnswers,
   type CodingSession,
+  type DeepCreationStageId,
   type PlaytestEvidence,
   type SessionSnapshot,
+  type StageExecutionReceipt,
+  type StageModelAssignment,
   type TargetedRefinementPlan,
   type VisualCriticVerdict,
   type VisualReviewEvidenceManifest,
@@ -54,6 +57,10 @@ import {
   type StudioHostOpsContext,
   type StudioPlaySessionActionResult,
 } from "../types.js";
+import {
+  prepareDeepStageTurnRoutingOp,
+  type DeepStageTurnContext,
+} from "../creation-job-ops.js";
 import {
   bindInitialBlankProjectPolicyForTurnOp,
   requireApprovedPlanOp,
@@ -293,6 +300,12 @@ export async function submitAgentTurnOp(
     maxRefinementRounds?: number;
     outputLocale?: "en-US" | "zh-CN";
     onTargetedRefinementRound?: AgentTurnVisualCriticConfig["onTargetedRefinementRound"];
+    stageRouting?: {
+      readonly stage?: DeepCreationStageId;
+      readonly stageAssignments?: Partial<Record<DeepCreationStageId, StageModelAssignment>>;
+      readonly preferredProviderId?: string;
+      readonly preferredModelId?: string;
+    };
   },
 ): Promise<TurnExecutionResult> {
   const agentAcceptedAtMs = performance.now();
@@ -372,6 +385,49 @@ export async function submitAgentTurnOp(
       manager: null,
       attemptId: undefined,
     };
+    const requestedDeepMode =
+      req.depthMode === "auto-refine" || req.depthMode === "deep-aaa"
+        ? req.depthMode
+        : turnOpts?.stageRouting
+          ? "auto-refine"
+          : undefined;
+    let deepStageContext: DeepStageTurnContext | null = null;
+    if (requestedDeepMode) {
+      const sealedRevRecord =
+        currentBase.revision > 0
+          ? ctx.ledger.getRevision(ctx.project.projectId, currentBase.revision)
+          : undefined;
+      deepStageContext = await prepareDeepStageTurnRoutingOp({
+        host,
+        ctx,
+        depthMode: requestedDeepMode,
+        originalPrompt: originalCreateRequest,
+        isInitialCreate,
+        ...(turnToken ? { turnToken } : {}),
+        ...(sealedRevRecord
+          ? {
+              sealedArtifact: {
+                revision: sealedRevRecord.revision,
+                artifactDigestHex: sealedRevRecord.artifactDigestHex,
+                summary: `Committed revision v${sealedRevRecord.revision}`,
+              },
+            }
+          : {}),
+        ...(turnOpts?.stageRouting?.stage ? { stageOverride: turnOpts.stageRouting.stage } : {}),
+        ...(turnOpts?.stageRouting?.stageAssignments
+          ? { stageAssignments: turnOpts.stageRouting.stageAssignments }
+          : {}),
+        ...(turnOpts?.stageRouting?.preferredProviderId
+          ? { preferredProviderId: turnOpts.stageRouting.preferredProviderId }
+          : {}),
+        ...(turnOpts?.stageRouting?.preferredModelId
+          ? { preferredModelId: turnOpts.stageRouting.preferredModelId }
+          : {}),
+        signal: abortController.signal,
+      });
+      creationJobState.manager = deepStageContext.manager;
+      deepStageContext.emitProgress();
+    }
     const skillResolveOpts: ResolveInvokedSkillsOptions = {
       ...(artDirectionHint ? { artDirectionHint } : {}),
       ...(sealedConstraints?.creatorRequest ? { projectCreatorRequest: sealedConstraints.creatorRequest } : {}),
@@ -535,6 +591,13 @@ export async function submitAgentTurnOp(
         toolSurface,
         ...(turnToken ? { turnToken } : {}),
         ...(existingSnap ? { initialSnapshot: existingSnap } : {}),
+        ...(deepStageContext
+          ? {
+              onStageReceipt: (receipt: StageExecutionReceipt) => {
+                deepStageContext?.recordStageReceipt(receipt);
+              },
+            }
+          : {}),
         ...(host.simulateGame ? {
           simulateGame: (opts: SimulateGameRequest) => simulateCandidateWorkspaceOp(host, {
             ...opts,
@@ -675,7 +738,13 @@ export async function submitAgentTurnOp(
           let settled = false;
           try {
             await watcher?.start();
-            const result = await session.run(input, (event) => {
+            const stageInput: Parameters<CodingSession["run"]>[0] = deepStageContext
+              ? {
+                  ...input,
+                  stageRouting: deepStageContext.stageRouting,
+                }
+              : input;
+            const result = await session.run(stageInput, (event) => {
               onEvent?.(event);
               try {
                 watcher?.handleRuntimeEvent(event);
@@ -683,6 +752,9 @@ export async function submitAgentTurnOp(
                 // Isolate live-growth observer failures from provider stream forwarding
               }
             });
+            if (deepStageContext && result.stageReceipt) {
+              deepStageContext.recordStageReceipt(result.stageReceipt);
+            }
             settled = !result.cancelled && !input.signal?.aborted && !abortController.signal.aborted;
             return result;
           } finally {
@@ -860,6 +932,7 @@ export async function submitAgentTurnOp(
                 activeGateMode === "visual-review-v2" &&
                 criticAdapter &&
                 !abortController.signal.aborted &&
+                !deepStageContext?.isPausedAtStageBoundary() &&
                 canWriteCreationJobForAttempt(res.attemptId, commitGuard)
               ) {
                 const attachVerdictToRevisionInSqlite = async (params: {
@@ -992,6 +1065,10 @@ export async function submitAgentTurnOp(
                     configuredMaxRounds > 0
                   ) {
                     for (let roundIndex = 1; roundIndex <= configuredMaxRounds; roundIndex += 1) {
+                      if (deepStageContext?.isPausedAtStageBoundary()) {
+                        deepStageContext.emitProgress(res.attemptId);
+                        break;
+                      }
                       if (abortController.signal.aborted) {
                         await ownedJob.recordVisualCriticVerdict(bestVerdict, undefined, {
                           verdictHistory: history,
@@ -1452,9 +1529,15 @@ export async function submitAgentTurnOp(
           // Receipt persistence failures never overturn an already-committed turn.
         }
       }
+      if (deepStageContext) {
+        await deepStageContext.flushStageReceipts();
+        deepStageContext.emitProgress(res.attemptId);
+      }
       return res;
     } finally {
       abortController.signal.removeEventListener("abort", onAbortPlaySessions);
+      await deepStageContext?.flushStageReceipts().catch(() => {});
+      deepStageContext?.dispose();
       artwork?.close();
       await cleanupTurnPlaySessions();
       await evidenceCache.cleanup();

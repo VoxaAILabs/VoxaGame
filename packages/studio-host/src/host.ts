@@ -10,6 +10,7 @@ import {
   SessionSnapshotSchema,
   isDeployCredentialId,
   type BuiltArtifact,
+  type BlenderAssetExecutor,
   type ChatHistoryItem,
   type CreatorCheckpointResult,
   type CreatorCheckpointSummary,
@@ -19,6 +20,7 @@ import {
   type EnhancePromptRequest,
   type EnhancePromptResult,
   type LiveGrowthMediaRef,
+  type LiveStageProgressSnapshot,
   type MultiSeedSimulationReport,
   type NaturalLanguageEditResolution,
   type PixelArtCheckReport,
@@ -34,6 +36,7 @@ import {
   TurnOrchestrator,
   assertLocalNonNetworkRootAsync,
   assertNoSymlinkPath,
+  createLocalBlenderExecutor,
   deleteProjectCustomSkill,
   ensureSealedArtifactForRevision,
   isProcessAlive,
@@ -50,6 +53,7 @@ import {
   type DiscoverPluginManifestsResult,
   type FetchAmbientCgAssetResult,
   type LoadedSkillEntry,
+  type LocalBlenderAssetExecutor,
   type PlaytestExecutor,
   type ProjectPrepareOriginalTelemetryLink,
   type TurnExecutionResult,
@@ -177,12 +181,14 @@ import {
   type ApplyArtRecipeRequest,
   type ApplyArtRecipeResult,
   type CancelActiveTurnRequest,
+  type CancelCreationJobRequest,
   type CheckGodotDesktopTemplatesRequest,
   type CheckWorkspacePixelArtRequest,
   type CompactChatSessionRequest,
   type CompactChatSessionResult,
   type ConvertBlendToGlbRequest,
   type CreateCreatorCheckpointRequest,
+  type CreationJobControlResult,
   type ListCreatorCheckpointsRequest,
   type RestoreCreatorCheckpointRequest,
   type CreateProjectRequest,
@@ -195,6 +201,7 @@ import {
   type EnginePluginsResponse,
   type ExportTargetsGroupedResult,
   type FeelABReplayResult,
+  type GetCreationJobProgressRequest,
   type GetQualificationReportRequest,
   type ImportShareFeedbackRequest,
   type ImportShareFeedbackResult,
@@ -228,6 +235,7 @@ import {
   type ListWorkspaceFilesRequest,
   type MarkRevisionPublishedRequest,
   type OpenProjectRequest,
+  type PauseCreationJobRequest,
   type PrepareSealedArtifactForCloudPublishRequest,
   type PrepareSealedArtifactForCloudPublishResult,
   type ProcessWorkspaceImageRequest,
@@ -239,6 +247,7 @@ import {
   type RedoEditCommandRequest,
   type RenameProjectRequest,
   type ResetChatSessionRequest,
+  type ResumeCreationJobRequest,
   type ResolveDeclaredNaturalLanguageEditRequest,
   type ResolveExternalWorkspaceChangesRequest,
   type ResolveExternalWorkspaceChangesResult,
@@ -324,6 +333,14 @@ import {
   registerPrepareOriginalClockSample,
   type AgentTurnVisualCriticConfig,
 } from "./host/turn-helpers/agent-turn.js";
+import type { AssetProductionJobManager } from "./director/asset-production-jobs.js";
+import {
+  cancelCreationJobOp,
+  getCreationJobProgressOp,
+  openOrGetAssetProductionJobManagerOp,
+  pauseCreationJobOp,
+  resumeCreationJobOp,
+} from "./host/creation-job-ops.js";
 import type { LiveGrowthMedia } from "./host/turn-helpers/live-growth-media.js";
 import type { PrepareOriginalClockSample } from "./host/turn-helpers/live-growth-watcher.js";
 import {
@@ -513,6 +530,10 @@ export class StudioHost {
   private readonly onTargetedRefinementRound?: AgentTurnVisualCriticConfig["onTargetedRefinementRound"];
   private readonly maxVisualRefinementRounds?: number;
   private readonly visualCriticOutputLocale?: "en-US" | "zh-CN";
+  private readonly blenderExecutor?: BlenderAssetExecutor;
+  private readonly ownedBlenderExecutor?: LocalBlenderAssetExecutor;
+  private readonly environmentAssetCompiler?: StudioHostOptions["environmentAssetCompiler"];
+  private readonly slotAdoptionHandlerFactory?: StudioHostOptions["slotAdoptionHandlerFactory"];
   private readonly pendingPlans = new Map<string, PendingPlan>();
   private readonly imagePreviewCandidates = new Map<string, ImagePreviewCandidateRecord>();
   private readonly uiSkinPreviewCandidates = new Map<string, UiSkinPreviewCandidateRecord>();
@@ -609,6 +630,21 @@ export class StudioHost {
     if (options.visualCriticOutputLocale) {
       this.visualCriticOutputLocale = options.visualCriticOutputLocale;
     }
+    if (options.blenderExecutor === null) {
+      // Explicitly disabled by caller/test
+    } else if (options.blenderExecutor) {
+      this.blenderExecutor = options.blenderExecutor;
+    } else {
+      const localBlender = createLocalBlenderExecutor();
+      this.ownedBlenderExecutor = localBlender;
+      this.blenderExecutor = localBlender;
+    }
+    if (options.environmentAssetCompiler) {
+      this.environmentAssetCompiler = options.environmentAssetCompiler;
+    }
+    if (options.slotAdoptionHandlerFactory) {
+      this.slotAdoptionHandlerFactory = options.slotAdoptionHandlerFactory;
+    }
     if (options.prepareTelemetryCleanupFn) {
       this.prepareTelemetryCleanupFn = options.prepareTelemetryCleanupFn;
     }
@@ -655,6 +691,13 @@ export class StudioHost {
         : {}),
       ...(this.visualCriticOutputLocale
         ? { visualCriticOutputLocale: this.visualCriticOutputLocale }
+        : {}),
+      ...(this.blenderExecutor ? { blenderExecutor: this.blenderExecutor } : {}),
+      ...(this.environmentAssetCompiler
+        ? { environmentAssetCompiler: this.environmentAssetCompiler }
+        : {}),
+      ...(this.slotAdoptionHandlerFactory
+        ? { slotAdoptionHandlerFactory: this.slotAdoptionHandlerFactory }
         : {}),
       pendingPlans: this.pendingPlans,
       pendingWrites: this.pendingWrites,
@@ -721,6 +764,8 @@ export class StudioHost {
       verifyActiveWorkspace: (ctx, baselineSourceRev, signal, edits) =>
         verifyActiveWorkspaceOp(ctx, baselineSourceRev, signal, edits),
       runOrchestratedTurn: (params) => this.runOrchestratedTurn(params),
+      cancelActiveTurn: (rawReq) => this.cancelActiveTurn(rawReq),
+      getAssetProductionJobManager: () => this.getAssetProductionJobManager(),
     };
 
     this.creatorSessionBridge = {
@@ -1394,6 +1439,49 @@ export class StudioHost {
     return this.withLifecycleLock(() => this.closeProjectUnlocked());
   }
 
+  /**
+   * Cleanly shuts down the StudioHost lifecycle: closes any active project, cancels active
+   * asset production batches, and disposes the host-owned controlled Blender executor.
+   */
+  async close(): Promise<void> {
+    try {
+      await this.closeProject();
+    } finally {
+      try {
+        this.ownedBlenderExecutor?.close();
+      } catch {
+        // ignore disposal errors
+      }
+      this.listeners.clear();
+    }
+  }
+
+  getBlenderExecutor(): BlenderAssetExecutor | undefined {
+    return this.blenderExecutor;
+  }
+
+  async getAssetProductionJobManager(): Promise<AssetProductionJobManager> {
+    const ctx = this.requireProject();
+    this.assertNotClosing(ctx);
+    return openOrGetAssetProductionJobManagerOp(this.opsCtx, ctx);
+  }
+
+  pauseCreationJob(rawReq: PauseCreationJobRequest): Promise<CreationJobControlResult> {
+    return pauseCreationJobOp(this.opsCtx, rawReq);
+  }
+
+  resumeCreationJob(rawReq: ResumeCreationJobRequest): Promise<CreationJobControlResult> {
+    return resumeCreationJobOp(this.opsCtx, rawReq);
+  }
+
+  cancelCreationJob(rawReq: CancelCreationJobRequest): Promise<CreationJobControlResult> {
+    return cancelCreationJobOp(this.opsCtx, rawReq);
+  }
+
+  getCreationJobProgress(rawReq?: GetCreationJobProgressRequest): Promise<LiveStageProgressSnapshot | null> {
+    return getCreationJobProgressOp(this.opsCtx, rawReq);
+  }
+
   private async closeProjectUnlocked(): Promise<void> {
     const ctx = this.activeProject;
     if (ctx) this.closingProjects.add(ctx);
@@ -1408,6 +1496,9 @@ export class StudioHost {
     this.activeCreatorSession = null;
     this.degradedCreatorSessionSnapshot = null;
     if (ctx) {
+      ctx.assetProductionJobs?.cancelAll();
+      delete ctx.assetProductionJobs;
+      delete ctx.activeCreationJob;
       const active = this.activeTurnCtx;
       const pending = [...this.pendingWrites].filter((write) => write.ctx === ctx);
       for (const write of pending) {
@@ -3270,7 +3361,7 @@ export class StudioHost {
 
   submitAgentTurn(
     rawReq: SubmitAgentTurnRequest,
-    turnOpts?: { turnToken?: string; toolSurface?: "unified" | "legacy" },
+    turnOpts?: Parameters<typeof submitAgentTurnOp>[2],
   ): Promise<TurnExecutionResult> {
     return submitAgentTurnOp(this.opsCtx, rawReq, turnOpts).catch(throwVisibleTurnError);
   }

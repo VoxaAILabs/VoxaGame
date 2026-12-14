@@ -1,6 +1,11 @@
 import { z } from "zod";
 import { SafeNonNegativeIntSchema } from "./artifact.js";
 import { DirectorSpecSchema, OriginalIdeaDirectionSchema, type ArtDirection, type CodingSkill } from "./creative.js";
+import type {
+  CodingStageRoutingContext,
+  StageExecutionReceipt,
+  StageModelAssignment,
+} from "./deep-creation.js";
 import { WorkspaceEditConflictSchema, type TurnCommand } from "./turn.js";
 
 /**
@@ -1607,6 +1612,8 @@ export interface CodingRunRequest {
   /** Optional failed candidate CAS sourceRev when resuming a targeted repair turn. */
   resumeFromCandidateSourceRev?: string;
   repairFeedback?: AiRepairFeedback;
+  /** Optional stage-routing context for deep-creation turns (`auto-refine` / `deep-aaa`). */
+  stageRouting?: CodingStageRoutingContext;
   signal?: AbortSignal;
 }
 
@@ -1645,6 +1652,8 @@ export interface CodingRunResult {
   generatedImages?: GeneratedTurnImage[];
   plan?: ExecutionPlanProposal;
   questionnaire?: TurnQuestionnaire;
+  stageReceipt?: StageExecutionReceipt;
+  stageAssignment?: StageModelAssignment;
   errorMessage?: string;
 }
 

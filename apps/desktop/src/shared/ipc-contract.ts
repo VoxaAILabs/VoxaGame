@@ -44,14 +44,17 @@ import type {
   BuiltArtifact,
   CodingRunRequest,
   CodingRunResult,
+  CodingStageRoutingContext,
   EnhancePromptRequest,
   EnhancePromptResult,
   ImageAssetGenerationOutcome,
+  LiveStageProgressSnapshot,
   PlaytestEvidence,
   PlaytestProfile,
   ProjectMeta,
   RuntimeEvent,
   SessionSnapshot,
+  StageExecutionReceipt,
   TtsSpeakerSpec,
 } from "@pressmake/protocol";
 import type {
@@ -200,6 +203,10 @@ export const IPC_CHANNELS = {
   saveProjectSkill: "pressmake:saveProjectSkill",
   deleteProjectSkill: "pressmake:deleteProjectSkill",
   cancelActiveTurn: "pressmake:cancelActiveTurn",
+  pauseCreationJob: "pressmake:pauseCreationJob",
+  resumeCreationJob: "pressmake:resumeCreationJob",
+  cancelCreationJob: "pressmake:cancelCreationJob",
+  getCreationJobProgress: "pressmake:getCreationJobProgress",
   runFullShipVerification: "pressmake:runFullShipVerification",
   getShareSummary: "pressmake:getShareSummary",
   getRevisionEvidence: "pressmake:getRevisionEvidence",
@@ -276,7 +283,15 @@ export const IPC_CHANNELS = {
   studioEventPush: "pressmake:event",
   stageFramePush: "pressmake:stageFrame",
   mediaJobReadyPush: "pressmake:mediaJobReady",
+  liveStageProgressPush: "pressmake:liveStageProgress",
 } as const;
+
+export interface LiveStageProgressPushPayload {
+  readonly projectId: string;
+  readonly projectSessionId: string;
+  readonly turnToken?: string;
+  readonly snapshot: LiveStageProgressSnapshot;
+}
 
 export const SetWindowThemeRequestSchema = z
   .object({
@@ -880,6 +895,10 @@ export interface MainToWorkerRpcRequest {
     | "saveProjectSkill"
     | "deleteProjectSkill"
     | "cancelActiveTurn"
+    | "pauseCreationJob"
+    | "resumeCreationJob"
+    | "cancelCreationJob"
+    | "getCreationJobProgress"
     | "runFullShipVerification"
     | "getShareSummary"
     | "getEnginePlugins"
@@ -952,6 +971,12 @@ export interface MainToWorkerAgentEvent {
   type: "agent_event";
   runId: string;
   event: RuntimeEvent;
+}
+
+export interface MainToWorkerAgentStageReceipt {
+  type: "agent_stage_receipt";
+  runId: string;
+  receipt: StageExecutionReceipt;
 }
 
 export interface MainToWorkerAgentResult {
@@ -1034,6 +1059,7 @@ export type MainToWorkerMessage =
   | MainToWorkerSharedVerificationResult
   | MainToWorkerSharedVerificationError
   | MainToWorkerAgentEvent
+  | MainToWorkerAgentStageReceipt
   | MainToWorkerAgentResult
   | MainToWorkerAgentError
   | MainToWorkerImageGenResult
@@ -1113,6 +1139,7 @@ export interface WorkerToMainAgentRun {
     workspaceDir?: string;
     initialSnapshot?: SessionSnapshot;
     request: Omit<CodingRunRequest, "signal">;
+    stageRouting?: CodingStageRoutingContext;
   };
 }
 

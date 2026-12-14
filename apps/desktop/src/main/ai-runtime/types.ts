@@ -16,9 +16,11 @@ import type {
   AiSettings,
   ArtDirection,
   AudioAssetGenerationOutcome,
+  BlenderAssetExecutor,
   ByokApiProtocol,
   ByokPresetId,
   CodingRunRequest,
+  CodingStageRoutingContext,
   CustomProviderConfig,
   GlbRuntimeProfile,
   HumanoidPosePreset,
@@ -53,6 +55,7 @@ export interface MainAgentTurnRequest {
   workspaceDir?: string;
   initialSnapshot?: SessionSnapshot;
   request: Omit<CodingRunRequest, "signal">;
+  stageRouting?: CodingStageRoutingContext;
   turnToken?: string;
 }
 
@@ -211,6 +214,7 @@ export interface ProviderSessionHost {
   settingsPath: string;
   libraryRoots: readonly string[];
   godotToolsProvider?: DesktopGodotToolsProvider | undefined;
+  blenderExecutor?: BlenderAssetExecutor | undefined;
   pinnedTurnSettings: Map<string, PinnedTurnState>;
   codexAttempts: Map<string, CodexAttemptEntry>;
   codexPool: CodexServerPool;

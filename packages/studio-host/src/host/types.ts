@@ -2,6 +2,7 @@ import { AUDIO_ASSET_EXTENSIONS, MAX_AUTOMATIC_MODEL3D_PREVIEW_BYTES } from "@pr
 import type {
   AssetsManifest,
   AudioPresetId,
+  BlenderAssetExecutor,
   BriefFidelityPolicy,
   BuiltArtifact,
   CodingSession,
@@ -18,6 +19,7 @@ import type {
   Inflate3DProfile,
   LiveGrowthEvent,
   LiveGrowthMediaRef,
+  LiveStageProgressSnapshot,
   MediaProvider,
   MultiSeedSimulationReport,
   PlaytestEvidence,
@@ -31,6 +33,7 @@ import type {
   RuntimeEvent,
   SessionSnapshot,
   SimulationScenario,
+  StageExecutionReceipt,
   TtsAssetPreview,
   TtsGenerationRequest,
   TtsGenerationResult,
@@ -71,11 +74,19 @@ import type {
   readWorkspaceMetadataFiles,
 } from "../project-lifecycle.js";
 import type {
+  CancelActiveTurnRequest,
   LanPreviewSessionInfo,
   ResumeFailureContext,
   SubmitManualFileEditRequest,
   SubmitPlanTurnRequest,
 } from "../rpc.js";
+import type {
+  AssetProductionJobManager,
+  EnvironmentAssetCompiler,
+  SlotAdoptionHandler,
+} from "../director/asset-production-jobs.js";
+import type { CreationJobManager } from "../director/creation-job.js";
+import type { StageModelRouter } from "../director/stage-model-router.js";
 
 export const DEFAULT_PLAY_SESSION_MAX_CONCURRENT = 2;
 export const MAX_IN_TURN_CANDIDATES = 6;
@@ -184,6 +195,7 @@ export interface SequencedStudioEvent {
         verified?: boolean;
       }
     | { type: "candidate_preview_evicted"; candidateId: string }
+    | { type: "live_stage_progress"; snapshot: LiveStageProgressSnapshot }
     | LiveGrowthEvent;
 }
 
@@ -334,6 +346,8 @@ export interface StudioCodingSessionFactoryParams {
   turnToken?: string;
   toolSurface?: "unified" | "legacy";
   initialSnapshot?: SessionSnapshot;
+  /** Real-time stage receipt callback invoked when a stage-routed turn emits a finalized receipt. */
+  onStageReceipt?: (receipt: StageExecutionReceipt) => void;
   simulateGame?: (opts: SimulateGameRequest) => Promise<MultiSeedSimulationReport>;
   playtestCandidate?: (opts?: {
     candidateWorkspaceDir?: string;
@@ -497,10 +511,30 @@ export interface StudioHostOptions {
   maxVisualRefinementRounds?: number;
   /** Optional output locale hint forwarded to blind visual critic prompts (`"en-US"` | `"zh-CN"`). */
   visualCriticOutputLocale?: "en-US" | "zh-CN";
+  /**
+   * Optional controlled local Blender executor for Wave 3 Track B asset production.
+   * Defaults to `createLocalBlenderExecutor()` (disposed in `host.close()`). Pass `null` to disable.
+   */
+  blenderExecutor?: BlenderAssetExecutor | null;
+  /** Optional Track A environment asset compiler adapter override (defaults to `@pressmake/core` `compileEnvironmentAssetOrder`). */
+  environmentAssetCompiler?: EnvironmentAssetCompiler;
+  /** Optional per-project slot adoption handler factory override (defaults to ledger CAS + workerEpoch handler). */
+  slotAdoptionHandlerFactory?: (ctx: OpenProjectSession) => SlotAdoptionHandler;
+}
+
+export interface ActiveCreationJobEntry {
+  readonly manager: CreationJobManager;
+  readonly router?: StageModelRouter;
+  readonly turnToken?: string;
+  pauseRequested: boolean;
+  pauseReason?: string;
+  readonly startedAtMs: number;
 }
 
 export type OpenProjectSession = OpenedStudioProject & {
   directorMediaBridge?: import("../director/director-async-media-bridge.js").DirectorAsyncMediaBridge;
+  assetProductionJobs?: AssetProductionJobManager;
+  activeCreationJob?: ActiveCreationJobEntry;
   projectSessionId: string;
   draftPreview?: { artifact: BuiltArtifact; outDir: string };
   recentFailedCandidateSourceRevs?: string[];
@@ -749,6 +783,9 @@ export interface StudioHostOpsContext {
   readonly onTargetedRefinementRound?: AgentTurnVisualCriticConfig["onTargetedRefinementRound"];
   readonly maxVisualRefinementRounds?: number;
   readonly visualCriticOutputLocale?: "en-US" | "zh-CN";
+  readonly blenderExecutor?: BlenderAssetExecutor;
+  readonly environmentAssetCompiler?: EnvironmentAssetCompiler;
+  readonly slotAdoptionHandlerFactory?: StudioHostOptions["slotAdoptionHandlerFactory"];
   readonly pendingPlans: Map<string, PendingPlan>;
   readonly pendingWrites: Set<PendingProjectWrite>;
   readonly closingProjects: WeakSet<OpenProjectSession>;
@@ -857,4 +894,9 @@ export interface StudioHostOpsContext {
     edits?: SubmitManualFileEditRequest["edits"],
   ): Promise<void>;
   runOrchestratedTurn(params: RunOrchestratedTurnParams): Promise<TurnExecutionResult>;
+  cancelActiveTurn(rawReq?: CancelActiveTurnRequest): Promise<{
+    outcome: "no_active_turn" | "cancelled" | "already_committed_syncing";
+    attemptId?: string;
+  }>;
+  getAssetProductionJobManager(): Promise<AssetProductionJobManager>;
 }

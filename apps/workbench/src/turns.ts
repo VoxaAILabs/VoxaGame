@@ -85,20 +85,23 @@ interface DeepCreationDesktopExtensions {
   pauseCreationJob?(req: {
     projectId: string;
     projectSessionId: string;
+    jobId?: string;
     turnToken?: string;
     reason?: string;
-  }): Promise<{ ok: boolean; paused?: boolean }>;
+  }): Promise<{ ok: boolean; paused?: boolean; snapshot?: LiveStageProgressSnapshot | null }>;
   resumeCreationJob?(req: {
     projectId: string;
     projectSessionId: string;
+    jobId?: string;
     turnToken?: string;
-  }): Promise<{ ok: boolean; paused?: boolean }>;
+  }): Promise<{ ok: boolean; paused?: boolean; snapshot?: LiveStageProgressSnapshot | null }>;
   cancelCreationJob?(req: {
     projectId: string;
     projectSessionId: string;
+    jobId?: string;
     turnToken?: string;
     reason?: string;
-  }): Promise<{ ok: boolean; cancelled?: boolean }>;
+  }): Promise<{ ok: boolean; cancelled?: boolean; snapshot?: LiveStageProgressSnapshot | null }>;
 }
 
 export function resolveCreationDepthMode(
@@ -763,10 +766,11 @@ export function createTurnController(context: TurnControllerContext) {
     if (next && turnState.isMutatingTurn && dom.turnProgressLabel) {
       dom.turnProgressLabel.textContent = projectDeepStageTimelinePresentation(next).headline;
     }
+    context.liveGrowth?.setDeepStageProgress?.(next);
     context.onLiveStageProgress?.(next);
   }
 
-  async function pauseDeepCreation(reason?: string): Promise<boolean> {
+  async function pauseDeepCreation(reason?: string, jobId?: string): Promise<boolean> {
     const snap = projectState.snapshot;
     if (!snap) return false;
     if (typeof desktopDeepExt.pauseCreationJob !== "function") {
@@ -774,10 +778,12 @@ export function createTurnController(context: TurnControllerContext) {
       return false;
     }
     const token = turnState.activeTurnToken;
+    const effectiveJobId = jobId ?? localState.latestStageProgress?.jobId;
     try {
       const res = await desktopDeepExt.pauseCreationJob({
         projectId: snap.project.projectId,
         projectSessionId: snap.projectSessionId,
+        ...(effectiveJobId ? { jobId: effectiveJobId } : {}),
         ...(token ? { turnToken: token } : {}),
         ...(reason ? { reason } : {}),
       });
@@ -786,7 +792,12 @@ export function createTurnController(context: TurnControllerContext) {
         return false;
       }
       localState.deepCreationPaused = true;
-      if (localState.latestStageProgress) {
+      const parsedAck = res.snapshot
+        ? LiveStageProgressSnapshotSchema.safeParse(res.snapshot)
+        : null;
+      if (parsedAck?.success) {
+        applyLiveStageProgressSnapshot(parsedAck.data);
+      } else if (localState.latestStageProgress) {
         applyLiveStageProgressSnapshot({
           ...localState.latestStageProgress,
           paused: true,
@@ -806,7 +817,7 @@ export function createTurnController(context: TurnControllerContext) {
     }
   }
 
-  async function resumeDeepCreation(): Promise<boolean> {
+  async function resumeDeepCreation(jobId?: string): Promise<boolean> {
     const snap = projectState.snapshot;
     if (!snap) return false;
     if (typeof desktopDeepExt.resumeCreationJob !== "function") {
@@ -814,10 +825,12 @@ export function createTurnController(context: TurnControllerContext) {
       return false;
     }
     const token = turnState.activeTurnToken;
+    const effectiveJobId = jobId ?? localState.latestStageProgress?.jobId;
     try {
       const res = await desktopDeepExt.resumeCreationJob({
         projectId: snap.project.projectId,
         projectSessionId: snap.projectSessionId,
+        ...(effectiveJobId ? { jobId: effectiveJobId } : {}),
         ...(token ? { turnToken: token } : {}),
       });
       if (!res?.ok || res.paused === true) {
@@ -825,7 +838,12 @@ export function createTurnController(context: TurnControllerContext) {
         return false;
       }
       localState.deepCreationPaused = false;
-      if (localState.latestStageProgress) {
+      const parsedAck = res.snapshot
+        ? LiveStageProgressSnapshotSchema.safeParse(res.snapshot)
+        : null;
+      if (parsedAck?.success) {
+        applyLiveStageProgressSnapshot(parsedAck.data);
+      } else if (localState.latestStageProgress) {
         applyLiveStageProgressSnapshot({
           ...localState.latestStageProgress,
           paused: false,
@@ -844,15 +862,17 @@ export function createTurnController(context: TurnControllerContext) {
     }
   }
 
-  async function cancelDeepCreation(reason?: string): Promise<boolean> {
+  async function cancelDeepCreation(reason?: string, jobId?: string): Promise<boolean> {
     const snap = projectState.snapshot;
     if (!snap) return false;
     const token = turnState.activeTurnToken;
+    const effectiveJobId = jobId ?? localState.latestStageProgress?.jobId;
     try {
       if (typeof desktopDeepExt.cancelCreationJob === "function") {
         const res = await desktopDeepExt.cancelCreationJob({
           projectId: snap.project.projectId,
           projectSessionId: snap.projectSessionId,
+          ...(effectiveJobId ? { jobId: effectiveJobId } : {}),
           ...(token ? { turnToken: token } : {}),
           ...(reason ? { reason } : {}),
         });
@@ -866,7 +886,10 @@ export function createTurnController(context: TurnControllerContext) {
           context.liveGrowth?.fenceTurn?.(token);
           pendingCancelTokens.add(token);
         }
-        applyLiveStageProgressSnapshot(null);
+        const parsedAck = res.snapshot
+          ? LiveStageProgressSnapshotSchema.safeParse(res.snapshot)
+          : null;
+        applyLiveStageProgressSnapshot(parsedAck?.success ? parsedAck.data : null);
         shell.showToast(context.settings.t("deepStage.toastStopped"));
         return true;
       }
@@ -4800,6 +4823,7 @@ export function createTurnController(context: TurnControllerContext) {
     getCreationDepthMode,
     setCreationDepthMode,
     getLiveStageProgress: () => localState.latestStageProgress,
+    applyExternalStageProgress: applyLiveStageProgressSnapshot,
     pauseDeepCreation,
     resumeDeepCreation,
     cancelDeepCreation,

@@ -14,15 +14,20 @@ import {
   type MediaJobReadyNotice,
   type UnifiedHostToolCallbacks,
 } from "@pressmake/agent";
-import { MediaJobJournal } from "@pressmake/core";
+import {
+  MediaJobJournal,
+  createLocalBlenderExecutor,
+  type LocalBlenderAssetExecutor,
+} from "@pressmake/core";
 import {
   isDeployCredentialId,
   type AcpDiscoveryStatus,
   type AiSettings,
+  type BlenderAssetExecutor,
   type ByokApiProtocol,
   type ByokPresetId,
   type ClaudeCodeDiscoveryStatus,
-  type CodingRunResult,
+  type CodingStageRoutingContext,
   type CodexDiscoveryStatus,
   type ImageAssetGenerationOutcome,
   type MediaAssetOperationResult,
@@ -44,7 +49,11 @@ import {
   resolveDesktopToolSurface,
   testByokWithSettings,
 } from "./ai-runtime/probe-and-diagnostics.js";
-import { runDesktopAgentTurn } from "./ai-runtime/provider-sessions.js";
+import {
+  runDesktopAgentTurn,
+  type DesktopAgentTurnResult,
+  type DesktopStageRoutingRequest,
+} from "./ai-runtime/provider-sessions.js";
 import {
   mergeAiSettingsForSave,
   prepareAiSettingsSave,
@@ -113,6 +122,8 @@ export class DesktopAiRuntime {
 
   private readonly libraryRoots: readonly string[];
   private readonly godotToolsProvider?: DesktopGodotToolsProvider | undefined;
+  private readonly blenderExecutor?: BlenderAssetExecutor | undefined;
+  private readonly ownedBlenderExecutor?: LocalBlenderAssetExecutor | undefined;
   private readonly fetchImpl?: typeof fetch | undefined;
   private mediaJobJournal: MediaJobJournal | null = null;
   private disposal?: Promise<void>;
@@ -123,6 +134,7 @@ export class DesktopAiRuntime {
       settingsFilePath?: string;
       libraryRoots?: readonly string[];
       godotToolsProvider?: DesktopGodotToolsProvider;
+      blenderExecutor?: BlenderAssetExecutor | null;
       fetchImpl?: typeof fetch;
     },
   ) {
@@ -130,6 +142,15 @@ export class DesktopAiRuntime {
       opts?.settingsFilePath ?? path.join(app.getPath("userData"), "ai-settings.json");
     this.libraryRoots = opts?.libraryRoots ?? [];
     this.godotToolsProvider = opts?.godotToolsProvider;
+    if (opts?.blenderExecutor === null) {
+      // Explicitly disabled by caller/test
+    } else if (opts?.blenderExecutor) {
+      this.blenderExecutor = opts.blenderExecutor;
+    } else {
+      const localBlender = createLocalBlenderExecutor();
+      this.ownedBlenderExecutor = localBlender;
+      this.blenderExecutor = localBlender;
+    }
     this.fetchImpl = opts?.fetchImpl;
     this.mediaExecutor = new DesktopMediaExecutor({
       getSettings: () => this.getSettings(),
@@ -151,6 +172,10 @@ export class DesktopAiRuntime {
 
   getLibraryRoots(): readonly string[] {
     return this.libraryRoots;
+  }
+
+  getBlenderExecutor(): BlenderAssetExecutor | undefined {
+    return this.blenderExecutor;
   }
 
   getToolSurface(env: Record<string, string | undefined> = process.env): HostToolSurface {
@@ -206,6 +231,11 @@ export class DesktopAiRuntime {
     ]).then(() => {
       this.pinnedTurnSettings.clear();
       this.codexAttempts.clear();
+      try {
+        this.ownedBlenderExecutor?.close();
+      } catch {
+        // ignore blender executor disposal errors
+      }
       this.mediaJobJournal?.close();
       this.mediaJobJournal = null;
     });
@@ -345,12 +375,38 @@ export class DesktopAiRuntime {
     signal: AbortSignal,
     playSession?: UnifiedHostToolCallbacks["playSession"],
     playtestCandidate?: UnifiedHostToolCallbacks["playtestCandidate"],
-  ): Promise<CodingRunResult> {
+    stageRouting?: DesktopStageRoutingRequest,
+  ): Promise<DesktopAgentTurnResult> {
+    const rawStage: CodingStageRoutingContext | undefined =
+      params.stageRouting ?? params.request.stageRouting;
+    const effectiveStageRouting: DesktopStageRoutingRequest | undefined =
+      stageRouting ??
+      (rawStage
+        ? {
+            stage: rawStage.stage,
+            ...(rawStage.stageAssignment ? { stageAssignment: rawStage.stageAssignment } : {}),
+            ...(rawStage.stageAssignments ? { stageAssignments: rawStage.stageAssignments } : {}),
+            ...(rawStage.preferredProviderId
+              ? { preferredProviderId: rawStage.preferredProviderId }
+              : {}),
+            ...(rawStage.preferredModelId ? { preferredModelId: rawStage.preferredModelId } : {}),
+            ...(rawStage.deepCreationBudget
+              ? { deepCreationBudget: rawStage.deepCreationBudget }
+              : {}),
+            ...(rawStage.blenderCapability
+              ? { blenderCapability: rawStage.blenderCapability }
+              : {}),
+            ...(rawStage.boundedContextPrompt
+              ? { boundedContextPrompt: rawStage.boundedContextPrompt }
+              : {}),
+          }
+        : undefined);
     return runDesktopAgentTurn(
       {
         settingsPath: this.settingsPath,
         libraryRoots: this.libraryRoots,
         godotToolsProvider: this.godotToolsProvider,
+        ...(this.blenderExecutor ? { blenderExecutor: this.blenderExecutor } : {}),
         pinnedTurnSettings: this.pinnedTurnSettings,
         codexAttempts: this.codexAttempts,
         codexPool: this.codexPool,
@@ -369,6 +425,7 @@ export class DesktopAiRuntime {
       signal,
       playSession,
       playtestCandidate,
+      effectiveStageRouting,
     );
   }
 
