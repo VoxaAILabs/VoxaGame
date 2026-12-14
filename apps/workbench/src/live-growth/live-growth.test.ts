@@ -590,7 +590,7 @@ describe("LiveGrowthController stage HUD, bubbles, audio audition & milestone ti
 
     ctrl.beginTurn("turn-1", "sess-1");
 
-    // 1. Calm building event keeps stage calm with zero mount error
+    // 1. Calm building event stays suppressed while blank stage awaits its first real AI preview
     const handledBuild = ctrl.handleStudioEvent({
       seq: 1,
       projectId: "proj-1",
@@ -606,9 +606,7 @@ describe("LiveGrowthController stage HUD, bubbles, audio audition & milestone ti
       },
     });
     expect(handledBuild).toBe(true);
-    expect(hudEl.classList.contains("hidden")).toBe(false);
-    expect(hudEl.textContent).toContain("正在编写多文件改动...");
-    expect(hudEl.textContent).toContain("当前画面保持运行");
+    expect(hudEl.classList.contains("hidden")).toBe(true);
     expect(onMountLiveCandidate).not.toHaveBeenCalled();
 
     // 2. Live update auto-mounts with captureFreeze + default muted=true + isLiveGrowth=true
@@ -640,9 +638,31 @@ describe("LiveGrowthController stage HUD, bubbles, audio audition & milestone ti
     }));
     await flushMicrotasks();
 
-    expect(hudEl.textContent).toContain("✨ 新 3D 模型已生成 · 可查看");
+    expect(hudEl.classList.contains("hidden")).toBe(false);
+    expect(hudEl.textContent).toContain("新 3D 模型已就绪 · 查看");
+    expect(hudEl.textContent).not.toContain("✨");
     expect(onCaptureThumbnail).toHaveBeenCalledTimes(1);
     expect(onChromeUpdated).toHaveBeenCalled();
+
+    // Calm building event DOES appear once a real preview is already mounted on stage
+    const handledBuildOnLive = ctrl.handleStudioEvent({
+      seq: 21,
+      projectId: "proj-1",
+      projectSessionId: "sess-1",
+      turnToken: "turn-1",
+      timestamp: "2026-12-08T02:01:08.000Z",
+      event: {
+        type: "live_preview_building",
+        probeState: "editing_in_progress",
+        message: "正在编写多文件改动...",
+        keepingLastGood: true,
+        timestamp: "2026-12-08T02:01:08.000Z",
+      },
+    });
+    expect(handledBuildOnLive).toBe(true);
+    expect(hudEl.classList.contains("hidden")).toBe(false);
+    expect(hudEl.textContent).toContain("正在编写多文件改动...");
+    expect(hudEl.textContent).toContain("当前画面保持运行");
 
     // Verify captured thumbnail populated into the expanded milestone timeline
     timelineEl.find((node) => node.dataset.action === "toggle-timeline")!.click();
@@ -705,7 +725,7 @@ describe("LiveGrowthController stage HUD, bubbles, audio audition & milestone ti
     ctrl.dispose();
   });
 
-  it("never interrupts an actively playing user in stageFrame, queues '✨ 有新画面 · 点击切换', deduplicates candidate_preview_ready, and only inherits thumbnails on exact digest match", async () => {
+  it("never interrupts an actively playing user in stageFrame, queues calm Apple Craft switch pill, deduplicates candidate_preview_ready, and only inherits thumbnails on exact digest match", async () => {
     const fakeStageFrame = new SafeElement("iframe");
     let activeElement: unknown = null;
     let pointerLockElement: unknown = null;
@@ -786,7 +806,8 @@ describe("LiveGrowthController stage HUD, bubbles, audio audition & milestone ti
     // Duplicate candidate_preview_ready with SAME artifactDigestHex must NOT double-mount, and upgrades badge honestly!
     ctrl.handleCandidatePreviewReady(CAND_UUID_4, digest1, "turn-play", true);
     expect(onMountLiveCandidate).toHaveBeenCalledTimes(1);
-    expect(hudEl.textContent).toContain("✨ 实机试玩通过 · 可试玩");
+    expect(hudEl.textContent).toContain("实机试玩通过 · 可试玩");
+    expect(hudEl.textContent).not.toContain("✨");
 
     // 2. User focuses inside stageFrame (actively playing!) -> subsequent update MUST NOT auto-swap!
     activeElement = fakeStageFrame;
@@ -817,7 +838,8 @@ describe("LiveGrowthController stage HUD, bubbles, audio audition & milestone ti
 
     const swapBtn = hudEl.find((n) => n.dataset.action === "apply-pending-candidate");
     expect(swapBtn).toBeDefined();
-    expect(swapBtn?.textContent).toBe("✨ 有新画面 · 点击切换");
+    expect(swapBtn?.textContent).toBe("新版本已就绪 · 切换");
+    expect(swapBtn?.textContent).not.toContain("✨");
     expect(swapBtn?.dataset.candidateId).toBe(CAND_UUID_2);
 
     // A third update while user is still playing coalesces cleanly to the latest pending candidate
@@ -907,6 +929,83 @@ describe("LiveGrowthController stage HUD, bubbles, audio audition & milestone ti
 
     pointerLockElement = null;
     activeElement = null;
+    ctrl.dispose();
+  });
+
+  it("suppresses the top preview pill on blank uninitialized stage before a real AI preview mounts, and renders emoji-free Apple Craft bilingual pills once ready", async () => {
+    const snap: StudioProjectSnapshot = makeSnapshot([], null);
+    let mountedPreview: PreviewSessionInfo | null = null;
+    let resolveMount: ((preview: PreviewSessionInfo | null) => void) | null = null;
+    const onMountLiveCandidate = vi.fn(
+      () =>
+        new Promise<PreviewSessionInfo | null>((resolve) => {
+          resolveMount = resolve;
+        }),
+    );
+
+    const ctrl = createLiveGrowthController({
+      hudContainer: hudEl as unknown as HTMLElement,
+      bubblesContainer: bubblesEl as unknown as HTMLElement,
+      timelineContainer: timelineEl as unknown as HTMLElement,
+      getSnapshot: () => snap,
+      getMountedPreview: () => mountedPreview,
+      getActiveTurnToken: () => "turn-blank-guard",
+      isProjectSwitching: () => false,
+      setPreviewMuted: vi.fn(),
+      onMountLiveCandidate,
+      captureThumbnailDelayMs: 0,
+    });
+
+    ctrl.beginTurn("turn-blank-guard", "sess-1");
+
+    // While mount is still in-flight (blank stage still visible, mountedPreview === null), pill MUST remain hidden!
+    ctrl.handleCandidatePreviewReady(CAND_UUID_1, "a".repeat(64), "turn-blank-guard", false);
+    expect(hudEl.classList.contains("hidden")).toBe(true);
+    expect(hudEl.textContent).toBe("");
+
+    // Even if the first mount attempt fails/returns null, blank stage MUST NOT pop up a false pill!
+    resolveMount!(null);
+    await flushMicrotasks();
+    expect(hudEl.classList.contains("hidden")).toBe(true);
+    expect(hudEl.textContent).toBe("");
+
+    // Once a real AI candidate mounts on stage, the calm Apple Craft pill appears without ✨ or neon green text!
+    ctrl.handleCandidatePreviewReady(CAND_UUID_2, "b".repeat(64), "turn-blank-guard", false);
+    expect(hudEl.classList.contains("hidden")).toBe(true);
+
+    mountedPreview = makePreview({
+      isDraft: true,
+      candidateId: CAND_UUID_2,
+      artifactDigestHex: "b".repeat(64),
+      revision: null,
+      turnToken: "turn-blank-guard",
+    });
+    resolveMount!(mountedPreview);
+    await flushMicrotasks();
+
+    expect(hudEl.classList.contains("hidden")).toBe(false);
+    expect(hudEl.textContent).toContain("新预览已就绪 · 查看");
+    expect(hudEl.textContent).not.toContain("✨");
+    expect(hudEl.textContent).not.toContain("游戏已启动");
+
+    // Switching to en-US updates the pill cleanly with 0 CJK characters
+    setActiveWorkbenchLocale("en-US");
+    ctrl.refreshLocale?.();
+    expect(hudEl.textContent).toContain("New preview ready · View");
+    expect(/[\u4e00-\u9fff]/.test(hudEl.textContent)).toBe(false);
+
+    // Subsequent candidate while playing shows calm bilingual switch pill (no ✨, 0 CJK in en-US)
+    ctrl.handleCandidatePreviewReady(CAND_UUID_3, "c".repeat(64), "turn-blank-guard", false);
+    expect(hudEl.classList.contains("hidden")).toBe(false);
+    expect(hudEl.textContent).toBe("Updated version ready · Switch");
+    expect(hudEl.textContent).not.toContain("✨");
+    expect(/[\u4e00-\u9fff]/.test(hudEl.textContent)).toBe(false);
+
+    setActiveWorkbenchLocale("zh-CN");
+    ctrl.refreshLocale?.();
+    expect(hudEl.textContent).toBe("新版本已就绪 · 切换");
+    expect(hudEl.textContent).not.toContain("✨");
+
     ctrl.dispose();
   });
 

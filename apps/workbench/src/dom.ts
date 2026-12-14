@@ -214,6 +214,7 @@ export function bindWorkbenchDom() {
     blankStageTitle: el<HTMLElement>("blank-stage-title"),
     blankStageBadge: el<HTMLSpanElement>("blank-stage-badge"),
     blankStageDesc: el<HTMLParagraphElement>("blank-stage-desc"),
+    blankStageActions: document.getElementById("blank-stage-actions") as HTMLDivElement | null,
     btnBlankStartAi: el<HTMLButtonElement>("btn-blank-start-ai"),
     btnBlankStartPlan: el<HTMLButtonElement>("btn-blank-start-plan"),
     btnBlankOpenCode: el<HTMLButtonElement>("btn-blank-open-code"),

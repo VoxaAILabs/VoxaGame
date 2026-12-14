@@ -29,6 +29,7 @@ const staticFiles = [
   "workshop/ui-skin-workshop.css",
   "workshop/visual-assets-craft.css",
   "live-growth/live-growth.css",
+  "styles/blank-stage-craft.css",
   "styles/home-lobby.css",
 ];
 const bundleOutputs = ["app.js", "glb-webgl.js", "vfx-webgl.js"];

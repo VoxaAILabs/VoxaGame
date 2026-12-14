@@ -8,10 +8,12 @@ import {
   minimumGodotVersionForTemplate,
   parseLocalPlayablePlanMetadata,
   type ArtRecipeFamilyId,
+  type LiveStageProgressSnapshot,
   type UserPromptImageAttachment,
 } from "@pressmake/protocol";
 import type { WorkbenchAppContext } from "./app-context.js";
 import { I18N_DICTIONARIES, type I18nKey, type I18nParams } from "./i18n.js";
+import { tr } from "./i18n/runtime-locale.js";
 import {
   createWelcomeAttachmentDraftKey,
   deleteWelcomeDraftAttachments,
@@ -103,6 +105,54 @@ const FAST_PLAN_MAX_PROMPT_CHARS = 4000;
 
 export function isLocalPlayablePilotProject(snap: StudioProjectSnapshot | null): boolean {
   return Boolean(snap && isLocalPlayablePilotSkeleton(snap.project.skeletonId));
+}
+
+export function formatBlankStageCreatingPhase(
+  activeTurnPhase: string | null | undefined,
+  deepStageProgress?: LiveStageProgressSnapshot | null,
+): string {
+  if (
+    deepStageProgress &&
+    deepStageProgress.hasOwner &&
+    !deepStageProgress.terminal &&
+    !deepStageProgress.paused
+  ) {
+    if (deepStageProgress.waitingFor === "assets" || deepStageProgress.activeStage === "asset-production") {
+      return tr("正在制作场景与角色素材…", "Crafting scene and character assets…");
+    }
+    if (
+      deepStageProgress.waitingFor === "verification" ||
+      deepStageProgress.waitingFor === "frames" ||
+      deepStageProgress.waitingFor === "review" ||
+      deepStageProgress.activeStage === "visual-critic"
+    ) {
+      return tr("正在自动试玩与优化…", "Playtesting and polishing…");
+    }
+    if (deepStageProgress.waitingFor === "refinement" || deepStageProgress.activeStage === "targeted-refinement") {
+      return tr("正在精修场景细节与手感…", "Refining scene details and game feel…");
+    }
+    if (deepStageProgress.waitingFor === "commit" || deepStageProgress.activeStage === "final-ship-gate") {
+      return tr("正在准备首个可玩画面…", "Preparing your first playable preview…");
+    }
+    if (deepStageProgress.waitingFor === "entry" || deepStageProgress.activeStage === "bootstrap-playable") {
+      return tr("正在构建场景与操控…", "Building scenes and controls…");
+    }
+  }
+
+  const raw = (activeTurnPhase ?? "").trim();
+  if (/贴图|图片|素材|3d|模型|音频|asset|image|model|audio/i.test(raw)) {
+    return tr("正在制作场景与角色素材…", "Crafting scene and character assets…");
+  }
+  if (/试玩|验证|检查|playtest|verif|check|review/i.test(raw)) {
+    return tr("正在自动试玩与优化…", "Playtesting and polishing…");
+  }
+  if (/打包|构建|编译|build|compil/i.test(raw)) {
+    return tr("正在构建场景与操控…", "Building scenes and controls…");
+  }
+  if (/保存|同步|save|sync|commit/i.test(raw)) {
+    return tr("正在准备首个可玩画面…", "Preparing your first playable preview…");
+  }
+  return tr("正在构思并搭建你的游戏…", "Designing and building your game…");
 }
 
 export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
@@ -2417,14 +2467,52 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
     );
     dom.blankStageBanner.classList.toggle("hidden", !show);
     if (show && snap) {
-      dom.blankStageTitle.textContent = `${snap.project.name} · 空白项目已就绪`;
-      dom.blankStageBadge.textContent = `${engineDisplayName(snap.project.engineId)} · 空白`;
-      dom.blankStageDesc.textContent = shell.isAnyWriteRunning()
-        ? `正在${turnState.activeTurnPhase ?? "生成首版游戏"}… 完成后将自动通过双视口试玩并保存为 v1。`
-        : "这是一个纯净的空白项目，没有预设游戏玩法或锁定规则。在左侧直接告诉 AI 你想做什么游戏（推荐先用 Plan 模式规划方案），或切到「代码」页开始编写；首版构建并通过双视口自动试玩后将自动保存为 v1 并呈现在此舞台。";
-      dom.btnBlankStartAi.disabled = shell.isAnyWriteRunning();
-      dom.btnBlankStartPlan.disabled = shell.isAnyWriteRunning();
-      dom.btnBlankOpenCode.disabled = shell.isAnyWriteRunning();
+      const deepProgress = context.liveGrowth?.getDeepStageProgress?.() ?? null;
+      const isDeepLive = Boolean(
+        deepProgress &&
+        deepProgress.hasOwner &&
+        !deepProgress.terminal &&
+        !deepProgress.paused,
+      );
+      const isCreating = Boolean(shell.isAnyWriteRunning() || snap.activeTurn || isDeepLive);
+      dom.blankStageBanner.dataset.blankState = isCreating ? "creating" : "idle";
+      dom.blankStageBadge?.classList.add("hidden");
+      if (dom.blankStageBadge) {
+        dom.blankStageBadge.hidden = true;
+        dom.blankStageBadge.textContent = "";
+      }
+
+      if (isCreating) {
+        dom.blankStageTitle.textContent =
+          snap.project.name.trim() || tr("正在创作你的游戏", "Creating your game");
+        dom.blankStageDesc.textContent = formatBlankStageCreatingPhase(
+          turnState.activeTurnPhase,
+          deepProgress,
+        );
+      } else {
+        dom.blankStageTitle.textContent =
+          snap.project.name.trim() ||
+          context.settings.t?.("stage.blankTitle") ||
+          tr("从零开始创作你的游戏", "Start creating your game");
+        dom.blankStageDesc.textContent =
+          context.settings.t?.("stage.blankDesc") ??
+          tr(
+            "在左侧直接描述你的游戏想法，或点选下方灵感快速填入。",
+            "Describe your game idea on the left, or pick a starting prompt below.",
+          );
+      }
+
+      dom.blankIdeaChips?.classList.toggle("hidden", isCreating);
+      if (dom.blankIdeaChips) dom.blankIdeaChips.hidden = isCreating;
+      dom.blankStageActions?.classList.toggle("hidden", isCreating);
+      if (dom.blankStageActions) dom.blankStageActions.hidden = isCreating;
+
+      dom.btnBlankStartAi.classList.toggle("hidden", isCreating);
+      dom.btnBlankStartPlan.classList.toggle("hidden", isCreating);
+      dom.btnBlankOpenCode.classList.toggle("hidden", isCreating);
+      dom.btnBlankStartAi.disabled = isCreating;
+      dom.btnBlankStartPlan.disabled = isCreating;
+      dom.btnBlankOpenCode.disabled = isCreating;
     }
   }
 
@@ -4591,9 +4679,21 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
         dom.composerInput.focus();
         dom.composerInput.setSelectionRange(idea.length, idea.length);
         if (!context.settings.isAiReady()) {
-          shell.showToast("已填入想法！请先点左下角连接 AI 引擎即可发送生成", 3400);
+          shell.showToast(
+            tr(
+              "已填入想法！请先点左下角连接 AI 引擎即可发送生成",
+              "Idea inserted. Connect an AI engine first to start creating.",
+            ),
+            3400,
+          );
         } else {
-          shell.showToast("已填入想法，按回车即可让 AI 开始制作！", 2600);
+          shell.showToast(
+            tr(
+              "已填入想法，按回车即可让 AI 开始制作！",
+              "Idea inserted. Press Enter to start creating.",
+            ),
+            2600,
+          );
         }
       });
     }

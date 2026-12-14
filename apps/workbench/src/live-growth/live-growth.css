@@ -5,20 +5,22 @@
  * ============================================================================ */
 
 :root {
-  --pm-lg-glass: rgba(28, 30, 36, 0.84);
+  --pm-lg-glass: rgba(28, 28, 30, 0.84);
   --pm-lg-glass-strong: rgba(24, 26, 32, 0.90);
-  --pm-lg-top-highlight: rgba(255, 255, 255, 0.10);
-  --pm-lg-ring: rgba(255, 255, 255, 0.08);
+  --pm-lg-top-highlight: rgba(255, 255, 255, 0.08);
+  --pm-lg-ring: rgba(255, 255, 255, 0.12);
   --pm-lg-tonal: rgba(255, 255, 255, 0.075);
   --pm-lg-tonal-hover: rgba(255, 255, 255, 0.13);
   --pm-lg-tonal-active: rgba(255, 255, 255, 0.18);
-  --pm-lg-shadow: 0 12px 32px rgba(0, 0, 0, 0.44), 0 2px 8px rgba(0, 0, 0, 0.24);
+  --pm-lg-shadow: 0 8px 24px rgba(0, 0, 0, 0.34), 0 1px 3px rgba(0, 0, 0, 0.18);
   --pm-lg-popover-shadow: 0 20px 52px rgba(0, 0, 0, 0.56), 0 2px 10px rgba(0, 0, 0, 0.28);
   --pm-lg-thumb-bg: rgba(255, 255, 255, 0.045);
   --pm-lg-timeline-bg: rgba(16, 18, 23, 0.92);
   --pm-lg-primary-bg: rgba(255, 255, 255, 0.92);
   --pm-lg-primary-fg: #111216;
   --pm-lg-primary-hover: #ffffff;
+  --pm-lg-dot-ready: rgba(255, 255, 255, 0.78);
+  --pm-lg-dot-building: rgba(255, 255, 255, 0.48);
 }
 
 :root[data-theme="light"],
@@ -26,17 +28,19 @@
   --pm-lg-glass: rgba(252, 252, 251, 0.88);
   --pm-lg-glass-strong: rgba(252, 252, 251, 0.94);
   --pm-lg-top-highlight: rgba(255, 255, 255, 0.85);
-  --pm-lg-ring: rgba(15, 20, 28, 0.09);
+  --pm-lg-ring: rgba(15, 20, 28, 0.10);
   --pm-lg-tonal: rgba(15, 20, 28, 0.055);
   --pm-lg-tonal-hover: rgba(15, 20, 28, 0.10);
   --pm-lg-tonal-active: rgba(15, 20, 28, 0.14);
-  --pm-lg-shadow: 0 10px 28px rgba(15, 20, 28, 0.14), 0 1px 4px rgba(15, 20, 28, 0.08);
+  --pm-lg-shadow: 0 8px 22px rgba(15, 20, 28, 0.12), 0 1px 3px rgba(15, 20, 28, 0.06);
   --pm-lg-popover-shadow: 0 18px 44px rgba(15, 20, 28, 0.18), 0 2px 8px rgba(15, 20, 28, 0.08);
   --pm-lg-thumb-bg: rgba(15, 20, 28, 0.055);
   --pm-lg-timeline-bg: rgba(246, 246, 244, 0.95);
   --pm-lg-primary-bg: #18181b;
   --pm-lg-primary-fg: #ffffff;
   --pm-lg-primary-hover: #27272a;
+  --pm-lg-dot-ready: rgba(24, 24, 27, 0.66);
+  --pm-lg-dot-building: rgba(24, 24, 27, 0.40);
 }
 
 .pm-lg-hud.hidden,
@@ -67,19 +71,16 @@
   pointer-events: none;
   display: inline-flex;
   align-items: center;
-  gap: 9px;
+  gap: 8px;
   max-width: 100%;
-  min-height: 34px;
-  padding: 4px 8px 4px 12px;
+  min-height: 30px;
+  padding: 3px 6px 3px 11px;
   border-radius: 999px;
-  border: 0;
+  border: 1px solid var(--pm-lg-ring);
   background: var(--pm-lg-glass);
-  backdrop-filter: blur(24px) saturate(180%);
-  -webkit-backdrop-filter: blur(24px) saturate(180%);
-  box-shadow:
-    var(--pm-lg-shadow),
-    inset 0 1px 0 var(--pm-lg-top-highlight),
-    inset 0 0 0 1px var(--pm-lg-ring);
+  backdrop-filter: blur(18px) saturate(160%);
+  -webkit-backdrop-filter: blur(18px) saturate(160%);
+  box-shadow: var(--pm-lg-shadow);
   color: var(--pm-text);
   font-family: var(--pm-font-sans);
   font-variant-numeric: tabular-nums;
@@ -87,14 +88,14 @@
 }
 
 .pm-lg-dot {
-  width: 7px;
-  height: 7px;
+  width: 5.5px;
+  height: 5.5px;
   border-radius: 999px;
   flex-shrink: 0;
 }
 
 .pm-lg-pill-pending {
-  padding: 4px;
+  padding: 3px;
   min-height: 0;
 }
 
@@ -107,24 +108,25 @@
 }
 
 .pm-lg-dot.is-ready {
-  background: var(--pm-mint);
+  background: var(--pm-lg-dot-ready);
 }
 
 .pm-lg-dot.is-building {
-  background: var(--pm-amber);
-  animation: pmLgPulse 1.6s ease-in-out infinite;
+  background: var(--pm-lg-dot-building);
+  animation: pmLgPulse 1.8s ease-in-out infinite;
 }
 
 .pm-lg-pill-copy {
   display: inline-flex;
   align-items: baseline;
-  gap: 8px;
+  gap: 7px;
   min-width: 0;
+  padding-right: 4px;
 }
 
 .pm-lg-pill-title {
-  font-size: 12.5px;
-  font-weight: 540;
+  font-size: 12px;
+  font-weight: 520;
   letter-spacing: -0.01em;
   color: var(--pm-text);
   white-space: nowrap;
@@ -134,7 +136,7 @@
 
 .pm-lg-pill-sub {
   font-size: 11px;
-  font-weight: 500;
+  font-weight: 480;
   color: var(--pm-text-2);
   white-space: nowrap;
   flex-shrink: 0;
@@ -145,28 +147,40 @@
   pointer-events: auto;
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  height: 26px;
-  padding: 0 11px;
+  gap: 7px;
+  height: 24px;
+  padding: 0 9px 0 10px;
   border: 0;
   border-radius: 999px;
-  background: var(--pm-lg-primary-bg);
-  color: var(--pm-lg-primary-fg);
+  background: transparent;
+  color: var(--pm-text);
   font-family: var(--pm-font-sans);
-  font-size: 11.5px;
-  font-weight: 580;
+  font-size: 12px;
+  font-weight: 520;
   letter-spacing: -0.01em;
   white-space: nowrap;
   cursor: pointer;
   flex-shrink: 0;
   transition:
     background 150ms cubic-bezier(0.22, 1, 0.36, 1),
-    transform 150ms cubic-bezier(0.22, 1, 0.36, 1);
+    color 150ms ease;
 }
 
 .pm-lg-swap-btn:hover {
-  background: var(--pm-lg-primary-hover);
-  transform: translateY(-0.5px);
+  background: var(--pm-lg-tonal);
+  color: var(--pm-text);
+}
+
+.pm-lg-swap-chevron {
+  display: inline-flex;
+  align-items: center;
+  color: var(--pm-text-2);
+  transition: transform 150ms cubic-bezier(0.22, 1, 0.36, 1), color 150ms ease;
+}
+
+.pm-lg-swap-btn:hover .pm-lg-swap-chevron {
+  color: var(--pm-text);
+  transform: translateX(1px);
 }
 
 .pm-lg-mute-btn {
@@ -174,14 +188,14 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  height: 26px;
-  padding: 0 10px;
+  height: 22px;
+  padding: 0 9px;
   border: 0;
   border-radius: 999px;
   background: var(--pm-lg-tonal);
   color: var(--pm-text-2);
   font-family: var(--pm-font-sans);
-  font-size: 11.5px;
+  font-size: 11px;
   font-weight: 500;
   white-space: nowrap;
   cursor: pointer;
@@ -518,11 +532,11 @@
 }
 
 .pm-lg-timeline-live-dot {
-  width: 6px;
-  height: 6px;
+  width: 5.5px;
+  height: 5.5px;
   border-radius: 999px;
-  background: var(--pm-mint);
-  animation: pmLgPulse 1.6s ease-in-out infinite;
+  background: var(--pm-lg-dot-ready);
+  animation: pmLgPulse 1.8s ease-in-out infinite;
 }
 
 .pm-lg-timeline-title {

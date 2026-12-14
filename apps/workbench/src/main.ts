@@ -1685,6 +1685,7 @@ function startWorkbench(): void {
       assets.renderAssetsPanel();
       stream.renderStream();
       preview.refreshLocale();
+      liveGrowth.refreshLocale?.();
       turns.renderPromptLocale();
       revisions.updateCodeEditorChrome();
       revisions.renderCodeFileTree();

@@ -3,6 +3,7 @@ import type {
   SequencedStudioEvent,
   StudioProjectSnapshot,
 } from "../types.js";
+import { isBlankUninitializedProject } from "../state.js";
 import {
   LiveStageProgressSnapshotSchema,
   type LiveGrowthMediaRef,
@@ -174,6 +175,11 @@ export function createLiveGrowthController(deps: LiveGrowthControllerDeps): Live
     },
     onApplyPendingCandidate: () => {
       applyPendingCandidate();
+    },
+    isStageAwaitingFirstPreview: () => {
+      const projectSnap = deps.getSnapshot();
+      const mounted = deps.getMountedPreview();
+      return Boolean(isBlankUninitializedProject(projectSnap) && !mounted);
     },
     resolveBubbleAudioUrl,
     onAuditionChange: (playing) => {
@@ -531,6 +537,10 @@ export function createLiveGrowthController(deps: LiveGrowthControllerDeps): Live
 
     closeMilestonePopover() {
       return timeline.closePopover();
+    },
+
+    refreshLocale() {
+      renderAll();
     },
 
     dispose() {

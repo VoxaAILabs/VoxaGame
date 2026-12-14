@@ -27,9 +27,11 @@ import {
   formatDeepStageElapsed,
   formatDeepStageStepLabel,
   formatDeepStageUnmetHint,
+  formatLivePreviewBadgeLabel,
   formatModel3dMetrics,
 } from "./live-growth/live-growth-state.js";
 import { formatLanExpiryLabel } from "./preview-stage.js";
+import { formatBlankStageCreatingPhase } from "./projects-workspace.js";
 import { formatRollbackTiming } from "./rollback-feedback.js";
 import { formatQualificationStatusZh } from "./studio-ux/qualification-badge.js";
 import {
@@ -303,6 +305,13 @@ describe("App-wide i18n completeness regression gate", () => {
       formatActiveAssetJobLabel({ slotId: "hero-sports-car-lod0", track: "blender-managed", label: "主车模型 LOD0" }),
       formatDeepStageUnmetHint(["hero-sports-car-lod0: Blender unavailable on host"]) ?? "",
       formatDeepStageUnmetHint(["主车产物尚未生成"]) ?? "",
+      formatLivePreviewBadgeLabel("✨ 游戏已启动 · 可查看"),
+      formatLivePreviewBadgeLabel("✨ 实机试玩通过 · 可试玩", { verified: true }),
+      formatLivePreviewBadgeLabel("✨ 新 3D 模型已生成 · 可查看", { stageKind: "model3d" }),
+      formatLivePreviewBadgeLabel("✨ 新特效已生成 · 可查看"),
+      formatBlankStageCreatingPhase("准备更新"),
+      formatBlankStageCreatingPhase("打包游戏"),
+      formatBlankStageCreatingPhase("自动试玩检查"),
       formatLanExpiryLabel(undefined),
       formatRollbackTiming({ sqlCommitMs: 5, totalMs: 25 }, 42),
       formatQualificationStatusZh("engineering_runnable", "passed").label,

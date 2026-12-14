@@ -78,6 +78,7 @@ export interface LiveGrowthController {
   setDeepStageProgress(snapshot: LiveStageProgressSnapshot | null): boolean;
   getDeepStageProgress(): LiveStageProgressSnapshot | null;
   closeMilestonePopover(): boolean;
+  refreshLocale?(): void;
   dispose(): void;
 }
 
