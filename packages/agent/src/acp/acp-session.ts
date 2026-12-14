@@ -8,16 +8,26 @@ import {
   sanitizeLocalPathsForStorage,
 } from "@pressmake/core";
 import {
+  BlenderCapabilityReportSchema,
+  DeepCreationBudgetSchema,
+  DeepCreationStageIdSchema,
   DirectorSpecSchema,
   ExecutionPlanProposalSchema,
   ExternalCliSnapshotSchema,
   TurnQuestionnaireSchema,
+  canRunBlenderJobMode,
   formatQuestionnaireAnswers,
   resolveEffectiveTurnEffort,
   type AcpPermissionMode,
+  type BlenderCapabilityReport,
+  type BlenderJobMode,
+  type BlenderLibraryRecipeId,
+  type BlenderSandboxMode,
   type CodingRunRequest,
   type CodingRunResult,
   type CodingSession,
+  type DeepCreationBudget,
+  type DeepCreationStageId,
   type ExecutionPlanProposal,
   type RuntimeEvent,
   type SessionSnapshot,
@@ -80,6 +90,123 @@ interface AcpStoredPayload {
   summary?: string;
 }
 
+export interface AcpHostBlenderSummary {
+  readonly track: "zero-blender" | "blender-managed";
+  readonly available: boolean;
+  readonly version?: string;
+  readonly gltfExporterAvailable: boolean;
+  readonly sandboxMode: BlenderSandboxMode;
+  readonly allowedModes: readonly BlenderJobMode[];
+  readonly supportedRecipes: readonly BlenderLibraryRecipeId[];
+  readonly maxConcurrency: number;
+  readonly defaultWallClockSec: number;
+  readonly reason?: string;
+}
+
+export interface AcpHostDeepCreationContext {
+  readonly stage?: DeepCreationStageId;
+  readonly budget?: DeepCreationBudget;
+}
+
+export interface AcpHostCapabilityNegotiation {
+  readonly blender?: AcpHostBlenderSummary;
+  readonly deepCreation?: AcpHostDeepCreationContext;
+}
+
+/**
+ * Produces a read-only, host-path-free Blender capability summary safe to pass in ACP session
+ * startup metadata so the ACP agent knows whether this host runs Track A or Track B.
+ */
+export function summarizeBlenderCapabilityForAcp(
+  report: BlenderCapabilityReport,
+): AcpHostBlenderSummary {
+  const parsed = BlenderCapabilityReportSchema.parse(report);
+  const allowedModes: BlenderJobMode[] = (["parametric-library", "sandboxed-script"] as const).filter(
+    (mode) => canRunBlenderJobMode(parsed, mode),
+  );
+  return {
+    track: allowedModes.length > 0 ? "blender-managed" : "zero-blender",
+    available: parsed.available,
+    ...(parsed.version ? { version: parsed.version } : {}),
+    gltfExporterAvailable: parsed.gltfExporterAvailable,
+    sandboxMode: parsed.sandboxMode,
+    allowedModes,
+    supportedRecipes: [...parsed.supportedRecipes],
+    maxConcurrency: parsed.maxConcurrency,
+    defaultWallClockSec: parsed.defaultWallClockSec,
+    ...(parsed.reason ? { reason: parsed.reason } : {}),
+  };
+}
+
+/**
+ * Builds validated read-only host capability negotiation metadata for ACP `session/new` / `session/fork`.
+ */
+export function buildAcpHostNegotiationContext(opts: {
+  blenderCapability?: BlenderCapabilityReport;
+  deepCreationStage?: DeepCreationStageId;
+  deepCreationBudget?: DeepCreationBudget;
+}): AcpHostCapabilityNegotiation | undefined {
+  const blender = opts.blenderCapability
+    ? summarizeBlenderCapabilityForAcp(opts.blenderCapability)
+    : undefined;
+  const stage = opts.deepCreationStage
+    ? DeepCreationStageIdSchema.parse(opts.deepCreationStage)
+    : undefined;
+  const budget = opts.deepCreationBudget
+    ? DeepCreationBudgetSchema.parse(opts.deepCreationBudget)
+    : undefined;
+  const deepCreation =
+    stage !== undefined || budget !== undefined
+      ? {
+          ...(stage !== undefined ? { stage } : {}),
+          ...(budget !== undefined ? { budget } : {}),
+        }
+      : undefined;
+  if (!blender && !deepCreation) return undefined;
+  return {
+    ...(blender ? { blender } : {}),
+    ...(deepCreation ? { deepCreation } : {}),
+  };
+}
+
+/**
+ * Formats concise read-only host 3D track & deep-creation stage boundaries for ACP system instructions.
+ */
+export function formatAcpHostCapabilityContext(
+  negotiation: AcpHostCapabilityNegotiation,
+): string {
+  const lines: string[] = ["[Host Production Capabilities & Stage Boundaries (Read-Only)]"];
+  if (negotiation.blender) {
+    const b = negotiation.blender;
+    if (b.track === "blender-managed") {
+      const recipes = b.supportedRecipes.length > 0 ? b.supportedRecipes.join(", ") : "none";
+      const modes = b.allowedModes.join(", ");
+      lines.push(
+        `- 3D Asset Track: Track B (controlled Blender sandbox; sandboxMode=${b.sandboxMode}${b.version ? `, Blender ${b.version}` : ""}, allowedModes=[${modes}], recipes=[${recipes}], maxConcurrency=${b.maxConcurrency}, wallClockSec=${b.defaultWallClockSec}).`,
+        "- Use controlled host tools (`blender_capabilities` / `run_blender_asset_job`); never treat Blender as an external manual user step and never invoke unisolated host Blender/Python directly. Fall back cleanly to Track A (`compile_environment_asset`) if a mode is rejected.",
+      );
+    } else {
+      lines.push(
+        `- 3D Asset Track: Track A (zero-Blender; sandboxMode=${b.sandboxMode}).`,
+        "- Use Track A offline `compile_environment_asset` and Voxa 3D / `pressmake_process_3d_actor` directly; never treat Blender as an external manual step.",
+      );
+    }
+  }
+  if (negotiation.deepCreation) {
+    const { stage, budget } = negotiation.deepCreation;
+    if (stage) {
+      lines.push(`- Deep Creation Stage: ${stage}.`);
+    }
+    if (budget) {
+      const costPart = budget.maxCostUsd !== undefined ? `, maxCostUsd=${budget.maxCostUsd}` : "";
+      lines.push(
+        `- Stage Budget Boundary: mode=${budget.mode}, maxWallClockMinutes=${budget.maxWallClockMinutes}, maxRefinementRounds=${budget.maxRefinementRounds}, maxConcurrentAssetJobs=${budget.maxConcurrentAssetJobs}, allowPauseResume=${budget.allowPauseResume}${costPart}.`,
+      );
+    }
+  }
+  return lines.join("\n");
+}
+
 export interface AcpCodingSessionOptions {
   /** Built-in ACP agent ID (default `"antigravity"`) or explicit profile instance. */
   agentId?: string;
@@ -92,6 +219,12 @@ export interface AcpCodingSessionOptions {
   engineId?: string;
   toolSurface?: HostToolSurface;
   hostToolCallbacks?: UnifiedHostToolCallbacks;
+  /** Optional read-only host Blender capability report negotiated at ACP session startup. */
+  blenderCapability?: BlenderCapabilityReport;
+  /** Optional read-only active deep-creation stage negotiated at ACP session startup. */
+  deepCreationStage?: DeepCreationStageId;
+  /** Optional read-only deep-creation budget boundary negotiated at ACP session startup. */
+  deepCreationBudget?: DeepCreationBudget;
   initialSnapshot?: SessionSnapshot;
   /**
    * Optional persistent Press Make-owned runtime base directory (e.g. `userData/acp-runtime`)
@@ -1068,6 +1201,41 @@ export class AcpCodingSession implements CodingSession {
         }
       }
 
+      // 2b. Resolve read-only host capability negotiation (Blender track + DeepCreation stage/budget)
+      let resolvedBlenderCap: BlenderCapabilityReport | undefined;
+      if (mode !== "text") {
+        if (this.options.blenderCapability) {
+          resolvedBlenderCap = this.options.blenderCapability;
+        } else if (effectiveHostToolCallbacks?.blenderExecutor) {
+          try {
+            resolvedBlenderCap = await effectiveHostToolCallbacks.blenderExecutor.probeCapabilities({
+              signal: attemptAbort.signal,
+            });
+          } catch {
+            resolvedBlenderCap = BlenderCapabilityReportSchema.parse({
+              available: false,
+              gltfExporterAvailable: false,
+              sandboxMode: "unavailable",
+              supportedRecipes: [],
+              maxConcurrency: 1,
+              defaultWallClockSec: 180,
+              reason: "Host Blender capability probe failed; defaulting to Track A zero-Blender.",
+            });
+          }
+        }
+      }
+      const hostNegotiation =
+        mode !== "text"
+          ? buildAcpHostNegotiationContext({
+              ...(resolvedBlenderCap ? { blenderCapability: resolvedBlenderCap } : {}),
+              ...(this.options.deepCreationStage ? { deepCreationStage: this.options.deepCreationStage } : {}),
+              ...(this.options.deepCreationBudget ? { deepCreationBudget: this.options.deepCreationBudget } : {}),
+            })
+          : undefined;
+      const hostNegotiationPrompt = hostNegotiation
+        ? formatAcpHostCapabilityContext(hostNegotiation)
+        : "";
+
       const modeInstructions =
         mode === "text"
           ? ACP_TEXT_MODE_INSTRUCTIONS
@@ -1086,6 +1254,7 @@ export class AcpCodingSession implements CodingSession {
           : "";
       const effectiveSystemPrompt = [
         request.systemPrompt.trim(),
+        hostNegotiationPrompt,
         modeInstructions,
         stagedSkills ? formatStagedSkillsReadHint(stagedSkills.root, "your filesystem read tool") : "",
         skillIndexLines,
@@ -1104,12 +1273,26 @@ export class AcpCodingSession implements CodingSession {
         Boolean(this.cliSessionId) &&
         revisionAligned;
 
-      const sessionMeta =
+      const baseSessionMeta =
         caps.supportsAntigravitySystemPromptAppend && effectiveSystemPrompt
           ? this.profile.buildSessionMeta?.({
               systemPrompt: effectiveSystemPrompt,
               isForkOrResume: shouldAttemptFork,
             })
+          : undefined;
+      const sessionMeta: Record<string, unknown> | undefined =
+        baseSessionMeta || hostNegotiation
+          ? {
+              ...(baseSessionMeta ?? {}),
+              ...(hostNegotiation
+                ? {
+                    pressmake: {
+                      readOnly: true,
+                      ...hostNegotiation,
+                    },
+                  }
+                : {}),
+            }
           : undefined;
 
       let sessionResult: Record<string, unknown> | null = null;
@@ -1236,8 +1419,13 @@ export class AcpCodingSession implements CodingSession {
 
       // 4. Assemble prompt blocks (bounded instructions + handoff + user request + inline/staged images)
       const promptBlocks: Array<Record<string, unknown>> = [];
+      const hasNativeSystemPromptMeta = Boolean(
+        caps.supportsAntigravitySystemPromptAppend &&
+          effectiveSystemPrompt &&
+          asRecord(asRecord(sessionMeta)?.antigravity)?.systemPrompt,
+      );
       const includeInlineInstructions =
-        Boolean(effectiveSystemPrompt) && (!sessionMeta || usedNativeFork);
+        Boolean(effectiveSystemPrompt) && (!hasNativeSystemPromptMeta || usedNativeFork);
       if (includeInlineInstructions) {
         promptBlocks.push({
           type: "text",

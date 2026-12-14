@@ -1577,4 +1577,34 @@ describe("Cut 4 — Unified High-Cohesion Agent Tool Surface", () => {
     });
     expect(zeroFetch).not.toHaveBeenCalled();
   });
+
+  it("exposes blender_capabilities in plan & execute modes and run_blender_asset_job strictly in execute mode without breaking mode enum parity", () => {
+    const { callbacks } = makeAllMockCallbacks();
+    const execSpecs = buildUnifiedHostTools({ mode: "execute", engineId: "three-3d", callbacks });
+    const planSpecs = buildUnifiedHostTools({ mode: "plan", engineId: "three-3d", callbacks });
+
+    const execCtxSpec = execSpecs.find((s) => s.name === "pressmake_context")!;
+    const planCtxSpec = planSpecs.find((s) => s.name === "pressmake_context")!;
+    expect(getActionEnum(execCtxSpec)).toContain("blender_capabilities");
+    expect(getActionEnum(planCtxSpec)).toContain("blender_capabilities");
+
+    const execAssetSpec = execSpecs.find((s) => s.name === "pressmake_asset")!;
+    const planAssetSpec = planSpecs.find((s) => s.name === "pressmake_asset")!;
+    expect(getActionEnum(execAssetSpec)).toContain("run_blender_asset_job");
+    expect(getActionEnum(planAssetSpec)).not.toContain("run_blender_asset_job");
+
+    // Overlapping `mode` property keeps BOTH generate_3d_model AND run_blender_asset_job enums
+    const assetProps = execAssetSpec.inputSchema.properties as Record<string, { enum?: string[] }>;
+    expect(assetProps.mode?.enum).toEqual(
+      expect.arrayContaining(["text-to-3d", "image-to-3d", "parametric-library", "sandboxed-script"]),
+    );
+
+    // READ_ONLY_TOOLS includes blender_capabilities and never includes run_blender_asset_job
+    expect(READ_ONLY_TOOLS.has("blender_capabilities")).toBe(true);
+    expect(READ_ONLY_TOOLS.has("run_blender_asset_job")).toBe(false);
+
+    const guidance = formatUnifiedToolGuidance({ mode: "execute", engineId: "three-3d", callbacks });
+    expect(guidance).toContain('"blender_capabilities"');
+    expect(guidance).toContain('"run_blender_asset_job"');
+  });
 });

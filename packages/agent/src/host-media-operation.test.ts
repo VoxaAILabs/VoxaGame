@@ -2,7 +2,14 @@ import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promis
 import os from "node:os";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
-import { CompiledEnvironmentAssetReceiptSchema } from "@pressmake/protocol";
+import {
+  BlenderAssetJobReceiptSchema,
+  BlenderCapabilityReportSchema,
+  CompiledEnvironmentAssetReceiptSchema,
+  type BlenderAssetExecutor,
+  type BlenderAssetJobOrder,
+  type BlenderCapabilityReport,
+} from "@pressmake/protocol";
 import {
   assessGlbRuntimeIntake,
   createRestrictedWorkspaceOps,
@@ -20,6 +27,7 @@ import { sha256Hex } from "@pressmake/protocol/node";
 import {
   buildCodexDynamicToolSpecs,
   executeUnifiedHostTool,
+  type BlenderAssetJobStreamEvent,
   type EnvironmentAssetCompileStreamEvent,
   type UnifiedHostToolCallbacks,
 } from "./host-tools.js";
@@ -1505,6 +1513,325 @@ it("registers and executes compile_environment_asset end-to-end with strict-orig
     }
     await expect(readFile(path.join(outsideDir, "sub", "receipt.json"))).rejects.toMatchObject({ code: "ENOENT" });
     await expect(readFile(path.join(outsideDir, "receipt.json"))).rejects.toMatchObject({ code: "ENOENT" });
+  } finally {
+    await rm(tempRoot, { recursive: true, force: true });
+  }
+}, 30_000);
+
+it("registers and executes blender_capabilities and run_blender_asset_job with strict sandbox fail-closed gates, Track A fallback, progress events, and path-escape guards", async () => {
+  const tempRoot = await mkdtemp(path.join(os.tmpdir(), "pressmake-blender-job-tool-"));
+  const workspaceDir = path.join(tempRoot, "ws");
+  const outsideDir = path.join(tempRoot, "outside");
+  try {
+    await mkdir(path.join(workspaceDir, "assets"), { recursive: true });
+    await mkdir(outsideDir, { recursive: true });
+    const ops = createRestrictedWorkspaceOps(workspaceDir);
+
+    // 1. Unified schema registration: blender_capabilities in plan & execute; run_blender_asset_job strictly execute-only
+    const execSpecs = buildUnifiedHostTools({ mode: "execute", engineId: "three-3d", callbacks: {} });
+    const planSpecs = buildUnifiedHostTools({ mode: "plan", engineId: "three-3d", callbacks: {} });
+    const execContextActions =
+      ((execSpecs.find((s) => s.name === "pressmake_context")!.inputSchema.properties as Record<string, { enum?: string[] }>).action?.enum) ?? [];
+    const planContextActions =
+      ((planSpecs.find((s) => s.name === "pressmake_context")!.inputSchema.properties as Record<string, { enum?: string[] }>).action?.enum) ?? [];
+    const execAssetActions =
+      ((execSpecs.find((s) => s.name === "pressmake_asset")!.inputSchema.properties as Record<string, { enum?: string[] }>).action?.enum) ?? [];
+    const planAssetActions =
+      ((planSpecs.find((s) => s.name === "pressmake_asset")!.inputSchema.properties as Record<string, { enum?: string[] }>).action?.enum) ?? [];
+
+    expect(execContextActions).toContain("blender_capabilities");
+    expect(planContextActions).toContain("blender_capabilities");
+    expect(execAssetActions).toContain("run_blender_asset_job");
+    expect(planAssetActions).not.toContain("run_blender_asset_job");
+
+    expect(resolveUnifiedToolDispatch("pressmake_context", { action: "blender_capabilities" })).toMatchObject({
+      unifiedToolName: "pressmake_context",
+      action: "blender_capabilities",
+      readOnly: true,
+    });
+    expect(resolveUnifiedToolDispatch("pressmake_asset", { action: "run_blender_asset_job", slotId: "hero-car" })).toMatchObject({
+      unifiedToolName: "pressmake_asset",
+      action: "run_blender_asset_job",
+      readOnly: false,
+    });
+
+    // 2. Plan Mode allows blender_capabilities (read-only) and strictly blocks run_blender_asset_job
+    const planCapRes = await executeUnifiedHostTool(
+      { workspaceDir, ops, mode: "plan", engineId: "three-3d" },
+      "pressmake_context",
+      { action: "blender_capabilities" },
+    );
+    expect(planCapRes.ok).toBe(true);
+    expect(planCapRes.details).toMatchObject({
+      available: false,
+      sandboxMode: "unavailable",
+      track: "zero-blender",
+      fallbackTrackA: {
+        recommendedTool: "pressmake_asset",
+        recommendedAction: "compile_environment_asset",
+      },
+    });
+
+    const planJobBlocked = await executeUnifiedHostTool(
+      { workspaceDir, ops, mode: "plan", engineId: "three-3d" },
+      "pressmake_asset",
+      {
+        action: "run_blender_asset_job",
+        slotId: "hero-car",
+        mode: "parametric-library",
+        originMode: "strict-original",
+        seed: 7,
+        recipeId: "hero-sports-car-lod0",
+      },
+    );
+    expect(planJobBlocked.ok).toBe(false);
+    expect(planJobBlocked.text).toContain("Plan Mode");
+
+    // 3. No injected blenderExecutor -> run_blender_asset_job fails closed with unavailable + Track A fallback
+    const noExecRes = await executeUnifiedHostTool(
+      { workspaceDir, ops, mode: "execute", engineId: "three-3d" },
+      "pressmake_asset",
+      {
+        action: "run_blender_asset_job",
+        slotId: "hero-car",
+        mode: "parametric-library",
+        originMode: "strict-original",
+        seed: 42,
+        recipeId: "hero-sports-car-lod0",
+      },
+    );
+    expect(noExecRes.ok).toBe(false);
+    expect(noExecRes.details).toMatchObject({
+      status: "unavailable",
+      errorCode: "BLENDER_UNAVAILABLE",
+      fallbackTrackA: {
+        recommendedAction: "compile_environment_asset",
+        suggestedArgs: { slotId: "hero-car", track: "zero-blender" },
+      },
+    });
+
+    // 4. library-only executor: parametric-library succeeds with observable progress & strict-original auto-lock,
+    //    while sandboxed-script is STRICTLY rejected fail-closed with Track A fallback (never calling runAssetJob!)
+    const libraryOnlyCap: BlenderCapabilityReport = BlenderCapabilityReportSchema.parse({
+      available: true,
+      executablePath: "/Applications/Blender.app/Contents/MacOS/Blender",
+      version: "4.3.2",
+      gltfExporterAvailable: true,
+      sandboxMode: "library-only",
+      supportedRecipes: ["hero-sports-car-lod0", "architectural-facade-block"],
+      maxConcurrency: 2,
+      defaultWallClockSec: 180,
+    });
+    const receivedOrders: BlenderAssetJobOrder[] = [];
+    const runAssetJobMock = vi.fn<BlenderAssetExecutor["runAssetJob"]>(async (order, ctx) => {
+      receivedOrders.push(order);
+      ctx.onProgress?.("modeling", "生成车身曲面与四轮骨架");
+      ctx.onProgress?.("export", "导出 Draco GLB LOD0");
+      return BlenderAssetJobReceiptSchema.parse({
+        receiptVersion: 1,
+        jobKey: `key-${order.slotId}-${order.seed}`,
+        jobId: order.jobId,
+        slotId: order.slotId,
+        status: "completed",
+        mode: order.mode,
+        sandboxMode: libraryOnlyCap.sandboxMode,
+        originMode: order.originMode,
+        blenderVersion: libraryOnlyCap.version,
+        platform: process.platform,
+        seed: order.seed,
+        optimizerVersion: "1.0.0",
+        rawGlbRelPath: `${ctx.outputRelDir}/raw.glb`,
+        lodEntries: [
+          {
+            slotId: order.slotId,
+            archetype: "landmark-prop",
+            lodTier: "near-0-30m",
+            glbRelPath: `${ctx.outputRelDir}/lod0.glb`,
+            glbSha256Hex: "a".repeat(64),
+            textureHashes: { albedo: "b".repeat(64) },
+            boundsMeters: { min: [-1.0, 0.0, -2.25], max: [1.0, 1.3, 2.25] },
+            pivot: [0, 0, 0],
+            triangleCount: 18_500,
+            materialCount: 4,
+            colliderKind: "box",
+            provenance: {
+              track: "blender-managed",
+              originMode: order.originMode,
+              compilerVersion: "blender-4.3.2",
+              seed: order.seed,
+            },
+          },
+        ],
+        totalBytes: 4096,
+        validation: {
+          zeroExternalUris: true,
+          zeroSymlinkEscapes: true,
+          boundsFinite: true,
+          dracoVerified: true,
+          preservedNodeNames: ["Wheel_FL", "Wheel_FR", "Wheel_RL", "Wheel_RR"],
+          animationClipsVerified: true,
+          licenseProvenance: "strict-original-blender-parametric",
+        },
+        wallTimeMs: 1250,
+        reusedFromCache: false,
+        warnings: [],
+        completedAtIso: new Date().toISOString(),
+      });
+    });
+    const libraryExecutor: BlenderAssetExecutor = {
+      probeCapabilities: vi.fn(async () => libraryOnlyCap),
+      runAssetJob: runAssetJobMock,
+    };
+
+    const capRes = await executeUnifiedHostTool(
+      { workspaceDir, ops, mode: "execute", engineId: "three-3d", blenderExecutor: libraryExecutor },
+      "blender_capabilities",
+      {},
+    );
+    expect(capRes.ok).toBe(true);
+    expect(capRes.details).toMatchObject({
+      available: true,
+      version: "4.3.2",
+      sandboxMode: "library-only",
+      allowedModes: ["parametric-library"],
+      supportedRecipes: ["hero-sports-car-lod0", "architectural-facade-block"],
+      maxConcurrency: 2,
+      defaultWallClockSec: 180,
+      track: "blender-managed",
+    });
+
+    const jobEvents: BlenderAssetJobStreamEvent[] = [];
+    const paramRes = await executeUnifiedHostTool(
+      {
+        workspaceDir,
+        ops,
+        mode: "execute",
+        engineId: "three-3d",
+        blockedMediaKinds: ["model3d"],
+        callbacks: {
+          blenderExecutor: libraryExecutor,
+          onBlenderAssetJobEvent: (ev) => jobEvents.push(ev),
+        },
+      },
+      "pressmake_asset",
+      {
+        action: "run_blender_asset_job",
+        slotId: "hero-car",
+        mode: "parametric-library",
+        originMode: "platform-licensed", // MUST be auto-locked to strict-original!
+        seed: 77,
+        recipeId: "hero-sports-car-lod0",
+        preserveNodes: ["Wheel_FL", "Wheel_FR", "Wheel_RL", "Wheel_RR"],
+      },
+    );
+    expect(paramRes.ok, paramRes.text).toBe(true);
+    expect(runAssetJobMock).toHaveBeenCalledTimes(1);
+    expect(receivedOrders[0]?.originMode).toBe("strict-original");
+    expect(paramRes.details).toMatchObject({
+      ok: true,
+      status: "completed",
+      lockedStrictOriginal: true,
+      outputDir: "assets/blender/hero-car",
+    });
+    expect(jobEvents.some((e) => e.label.includes("正在通过 Blender 沙盒构建主车模型 LOD0"))).toBe(true);
+    expect(jobEvents.some((e) => e.stage === "done")).toBe(true);
+
+    // sandboxed-script MUST be rejected under library-only WITHOUT calling runAssetJob!
+    const scriptText = "import bpy\n# procedural mesh";
+    const scriptRejected = await executeUnifiedHostTool(
+      { workspaceDir, ops, mode: "execute", engineId: "three-3d", blenderExecutor: libraryExecutor },
+      "pressmake_asset",
+      {
+        action: "run_blender_asset_job",
+        slotId: "custom-prop",
+        mode: "sandboxed-script",
+        originMode: "strict-original",
+        seed: 9,
+        scriptSource: scriptText,
+      },
+    );
+    expect(scriptRejected.ok).toBe(false);
+    expect(runAssetJobMock).toHaveBeenCalledTimes(1); // NOT incremented!
+    expect(scriptRejected.details).toMatchObject({
+      status: "sandbox_rejected",
+      errorCode: "SANDBOX_REJECTED",
+      sandboxMode: "library-only",
+      fallbackTrackA: {
+        recommendedTool: "pressmake_asset",
+        recommendedAction: "compile_environment_asset",
+      },
+    });
+
+    // 5. os-sandbox-verified executor permits sandboxed-script with SHA-256 verification
+    const verifiedCap: BlenderCapabilityReport = BlenderCapabilityReportSchema.parse({
+      ...libraryOnlyCap,
+      sandboxMode: "os-sandbox-verified",
+      sandboxVerification: {
+        verifiedAtIso: new Date().toISOString(),
+        platform: "darwin",
+        engine: "macos-seatbelt",
+        denyHomeRead: true,
+        denyNetwork: true,
+        denySubprocess: true,
+        writeScopedToOutput: true,
+      },
+    });
+    const verifiedExecutor: BlenderAssetExecutor = {
+      probeCapabilities: vi.fn(async () => verifiedCap),
+      runAssetJob: vi.fn(async (order, ctx) =>
+        BlenderAssetJobReceiptSchema.parse({
+          ...(await runAssetJobMock(order, ctx)),
+          sandboxMode: "os-sandbox-verified",
+        }),
+      ),
+    };
+    const verifiedScriptRes = await executeUnifiedHostTool(
+      { workspaceDir, ops, mode: "execute", engineId: "three-3d", blenderExecutor: verifiedExecutor },
+      "run_blender_asset_job",
+      {
+        slotId: "verified-prop",
+        mode: "sandboxed-script",
+        originMode: "strict-original",
+        seed: 12,
+        scriptSource: scriptText,
+        scriptSourceSha256: sha256Hex(Buffer.from(scriptText, "utf8")),
+      },
+    );
+    expect(verifiedScriptRes.ok, verifiedScriptRes.text).toBe(true);
+    expect(verifiedExecutor.runAssetJob).toHaveBeenCalledTimes(1);
+
+    // 6. Path traversal & symlink escapes MUST be blocked before calling executor
+    await symlink(
+      outsideDir,
+      path.join(workspaceDir, "assets", "linked-blender-escape"),
+      process.platform === "win32" ? "junction" : "dir",
+    );
+    const unsafeOutputDirs = [
+      "../outside",
+      "assets/../../outside",
+      outsideDir,
+      "C:/escape/blender",
+      "src/blender-escape",
+      "art-source/blender-escape",
+      "assets/linked-blender-escape/sub",
+    ];
+    for (const badDir of unsafeOutputDirs) {
+      const rejected = await executeUnifiedHostTool(
+        { workspaceDir, ops, mode: "execute", engineId: "three-3d", blenderExecutor: libraryExecutor },
+        "pressmake_asset",
+        {
+          action: "run_blender_asset_job",
+          slotId: "escape-car",
+          mode: "parametric-library",
+          originMode: "strict-original",
+          seed: 1,
+          recipeId: "hero-sports-car-lod0",
+          outputDir: badDir,
+        },
+      );
+      expect(rejected.ok, `expected path escape "${badDir}" to be rejected`).toBe(false);
+    }
+    expect(runAssetJobMock).toHaveBeenCalledTimes(2); // only the 2 valid calls ran
   } finally {
     await rm(tempRoot, { recursive: true, force: true });
   }

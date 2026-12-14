@@ -12,13 +12,18 @@ import {
   codexProjectPoolKey,
   formatUnifiedToolGuidance,
   getAcpAgentProfile,
+  getAcpAgentProfileByProviderId,
   isLoopbackBaseUrl,
+  listAcpAgentProfiles,
   redactAudioDiagnostics,
   redactSecrets,
   redactSessionSnapshot,
   resolveAudioIntentPolicy,
   resolveMediaCapabilitiesStatus,
+  resolveProviderStageCapabilities,
+  selectBestProviderForStage,
   type AudioIntentDecision,
+  type ConfiguredStageProviderCandidate,
   type UnifiedAudioProviderInfo,
   type UnifiedHostToolCallbacks,
 } from "@pressmake/agent";
@@ -27,10 +32,24 @@ import {
   DEFAULT_ACP_AGENT_SETTINGS,
   DEFAULT_ACP_SETTINGS,
   DEFAULT_CLAUDE_CODE_SETTINGS,
+  DeepCreationStageIdSchema,
+  MockSessionSnapshotSchema,
+  ProviderStageCapabilitiesSchema,
+  StageExecutionReceiptSchema,
+  StageModelAssignmentSchema,
+  assertHonestStageReceipts,
   type AcpAgentSettings,
+  type AiEngineMode,
   type AiSettings,
+  type BlenderAssetExecutor,
+  type BlenderCapabilityReport,
   type CodingRunResult,
+  type DeepCreationBudget,
+  type DeepCreationStageId,
+  type ProviderStageCapabilities,
   type RuntimeEvent,
+  type StageExecutionReceipt,
+  type StageModelAssignment,
 } from "@pressmake/protocol";
 import type { DesktopMediaExecutor } from "./media-execution.js";
 import {
@@ -48,6 +67,7 @@ import {
 import { findCustomProvider, resolveLlmEndpoint } from "./settings-store.js";
 import type {
   AgentAudioIntents,
+  ByokModelCacheEntry,
   MainAgentTurnRequest,
   ProviderSessionHost,
   ResolvedDesktopLlmEndpoint,
@@ -55,6 +75,488 @@ import type {
 
 const isAudioTool = (name: string): boolean => name === "pressmake_audio" ||
   name === "pressmake_generate_sfx" || name === "pressmake_generate_music" || name === "pressmake_generate_audio";
+
+const BUILTIN_STAGE_BYOK_PROVIDERS = [
+  "openai",
+  "google",
+  "anthropic",
+  "deepseek",
+  "openrouter",
+] as const;
+
+export interface DesktopStageRoutingRequest {
+  /** Active deep-creation stage being executed. */
+  readonly stage: DeepCreationStageId;
+  /** Optional explicit stage-to-provider/model overrides. */
+  readonly stageAssignments?: Partial<Record<DeepCreationStageId, StageModelAssignment>>;
+  /** Optional preferred provider/model hint (only honored if configured & stage-capable). */
+  readonly preferredProviderId?: string;
+  readonly preferredModelId?: string;
+  /** Optional deep-creation budget boundary forwarded read-only to ACP sessions. */
+  readonly deepCreationBudget?: DeepCreationBudget;
+  /** Optional probed Blender capability report forwarded read-only to ACP sessions. */
+  readonly blenderCapability?: BlenderCapabilityReport;
+  /** Optional callback invoked when the stage execution receipt is finalized. */
+  readonly onStageReceipt?: (receipt: StageExecutionReceipt) => void;
+}
+
+export interface ResolvedDesktopStageSessionTarget {
+  readonly stage: DeepCreationStageId;
+  readonly engine: AiEngineMode;
+  readonly providerId: string;
+  readonly modelId: string;
+  readonly assignment: StageModelAssignment;
+  readonly byokEndpoint?: ResolvedDesktopLlmEndpoint;
+  readonly byokApiKey?: string;
+  readonly acpAgentId?: string;
+}
+
+export type DesktopStageResolutionResult =
+  | {
+      readonly ok: true;
+      readonly target: ResolvedDesktopStageSessionTarget;
+    }
+  | {
+      readonly ok: false;
+      readonly stage: DeepCreationStageId;
+      readonly status: "skipped_unmet";
+      readonly unmetNote: string;
+      readonly receipt: StageExecutionReceipt;
+    };
+
+export type DesktopAgentTurnResult = CodingRunResult & {
+  readonly stageReceipt?: StageExecutionReceipt;
+  readonly stageAssignment?: StageModelAssignment;
+};
+
+function matchesManagedGatewayUrl(
+  settings: AiSettings,
+  baseUrl?: string,
+): boolean {
+  if (!baseUrl) return false;
+  const managedGateway = detectManagedCloudGateway(settings);
+  return Boolean(
+    managedGateway.configured &&
+      managedGateway.gatewayUrl &&
+      normalizeManagedGatewayUrl(baseUrl) === managedGateway.gatewayUrl,
+  );
+}
+
+function isKeylessByokAllowed(settings: AiSettings, baseUrl?: string): boolean {
+  return Boolean(
+    (baseUrl && isLoopbackBaseUrl(baseUrl)) || matchesManagedGatewayUrl(settings, baseUrl),
+  );
+}
+
+function meetsDesktopStageRequirement(
+  stage: DeepCreationStageId,
+  capabilities: ProviderStageCapabilities,
+): boolean {
+  switch (stage) {
+    case "bootstrap-playable":
+    case "targeted-refinement":
+    case "final-ship-gate":
+      return capabilities.coding && capabilities.toolCalling;
+    case "asset-production":
+      return capabilities.blenderScripting && capabilities.coding && capabilities.toolCalling;
+    case "visual-critic":
+      return capabilities.multimodalVision;
+  }
+}
+
+/**
+ * Collects ONLY real, enabled, and credential/CLI-configured LLM provider candidates from Desktop
+ * `AiSettings` and stored credentials. Never fabricates unconfigured providers.
+ */
+export function collectConfiguredDesktopStageCandidates(params: {
+  settings: AiSettings;
+  configuredProviders: readonly string[];
+  byokModelsCache?: Map<string, ByokModelCacheEntry>;
+  credentialsUnreadable?: boolean;
+}): ConfiguredStageProviderCandidate[] {
+  const { settings, byokModelsCache, credentialsUnreadable = false } = params;
+  const configuredSet = new Set(params.configuredProviders);
+  const candidates: ConfiguredStageProviderCandidate[] = [];
+  const activeByokProviderId =
+    settings.activeEngine === "pi-byok" ? resolveLlmEndpoint(settings).providerId : null;
+
+  // 1. Local CLI engines (only when explicitly enabled in settings)
+  if (settings.codex.enabled && settings.providers?.["codex-cli"]?.enabled !== false) {
+    candidates.push({
+      providerId: "codex-cli",
+      modelId: settings.codex.modelId?.trim() || "default",
+      available: true,
+      connected: true,
+      enabled: true,
+      engine: "codex-cli",
+      isActiveDefault: settings.activeEngine === "codex-cli",
+    });
+  }
+
+  const claudeCfg = {
+    ...DEFAULT_CLAUDE_CODE_SETTINGS,
+    ...(settings.claudeCode ?? {}),
+  };
+  if (claudeCfg.enabled && settings.providers?.["claude-code"]?.enabled !== false) {
+    candidates.push({
+      providerId: "claude-code",
+      modelId: claudeCfg.modelId?.trim() || "default",
+      available: true,
+      connected: true,
+      enabled: true,
+      engine: "claude-code",
+      isActiveDefault: settings.activeEngine === "claude-code",
+    });
+  }
+
+  const acpSettings = settings.acp ?? DEFAULT_ACP_SETTINGS;
+  for (const profile of listAcpAgentProfiles()) {
+    const agentCfg: AcpAgentSettings = {
+      ...DEFAULT_ACP_AGENT_SETTINGS,
+      ...(acpSettings.agents?.[profile.id] ?? {}),
+    };
+    if (agentCfg.enabled && settings.providers?.[profile.providerId]?.enabled !== false) {
+      candidates.push({
+        providerId: profile.providerId,
+        modelId: agentCfg.modelId?.trim() || "default",
+        available: true,
+        connected: true,
+        enabled: true,
+        engine: "acp-cli",
+        isActiveDefault:
+          settings.activeEngine === "acp-cli" &&
+          (acpSettings.activeAgentId || "antigravity") === profile.id,
+      });
+    }
+  }
+
+  // 2. Built-in BYOK providers with real credentials or keyless local/managed endpoints
+  for (const providerId of BUILTIN_STAGE_BYOK_PROVIDERS) {
+    if (settings.providers?.[providerId]?.enabled === false) continue;
+    const endpoint = resolveLlmEndpoint(settings, { providerId });
+    const keyless = isKeylessByokAllowed(settings, endpoint.baseUrl);
+    const hasSecret = !credentialsUnreadable && configuredSet.has(providerId);
+    if (!hasSecret && !keyless) continue;
+    const cachedMeta = byokModelsCache
+      ? findCachedByokModelMetadata(byokModelsCache, endpoint.presetId, endpoint.providerId, endpoint.modelId)
+      : undefined;
+    candidates.push({
+      providerId: endpoint.providerId,
+      modelId: endpoint.modelId,
+      available: true,
+      connected: true,
+      enabled: true,
+      engine: "pi-byok",
+      ...(cachedMeta?.supportsImages !== undefined ? { supportsImages: cachedMeta.supportsImages } : {}),
+      isActiveDefault: activeByokProviderId === endpoint.providerId,
+    });
+  }
+
+  // 3. Legacy custom-openai BYOK preset if configured
+  if (settings.byok.presetId === "custom-openai" && settings.byok.providerId === "custom-openai") {
+    const endpoint = resolveLlmEndpoint(settings, { presetId: "custom-openai", providerId: "custom-openai" });
+    const keyless = isKeylessByokAllowed(settings, endpoint.baseUrl);
+    const hasSecret = !credentialsUnreadable && configuredSet.has("custom-openai");
+    if (hasSecret || keyless) {
+      const cachedMeta = byokModelsCache
+        ? findCachedByokModelMetadata(byokModelsCache, endpoint.presetId, endpoint.providerId, endpoint.modelId)
+        : undefined;
+      candidates.push({
+        providerId: "custom-openai",
+        modelId: endpoint.modelId,
+        available: true,
+        connected: true,
+        enabled: true,
+        engine: "pi-byok",
+        ...(cachedMeta?.supportsImages !== undefined ? { supportsImages: cachedMeta.supportsImages } : {}),
+        isActiveDefault: activeByokProviderId === "custom-openai",
+      });
+    }
+  }
+
+  // 4. User-added custom LLM providers
+  for (const custom of settings.customProviders ?? []) {
+    if (custom.enabled === false) continue;
+    if (!custom.capabilities.includes("llm")) continue;
+    const endpoint = resolveLlmEndpoint(settings, { providerId: custom.id });
+    const keyless = isKeylessByokAllowed(settings, endpoint.baseUrl);
+    const hasSecret = !credentialsUnreadable && configuredSet.has(custom.id);
+    if (!hasSecret && !keyless) continue;
+    const cachedMeta = byokModelsCache
+      ? findCachedByokModelMetadata(byokModelsCache, endpoint.presetId, endpoint.providerId, endpoint.modelId)
+      : undefined;
+    candidates.push({
+      providerId: custom.id,
+      modelId: endpoint.modelId,
+      available: true,
+      connected: true,
+      enabled: true,
+      engine: "pi-byok",
+      customProvider: custom,
+      ...(cachedMeta?.supportsImages !== undefined ? { supportsImages: cachedMeta.supportsImages } : {}),
+      isActiveDefault: activeByokProviderId === custom.id,
+    });
+  }
+
+  return candidates;
+}
+
+function buildSkippedUnmetStageReceipt(
+  stage: DeepCreationStageId,
+  unmetNote: string,
+  assignedProviderId = "unassigned",
+  assignedModelId = "unassigned",
+): StageExecutionReceipt {
+  return StageExecutionReceiptSchema.parse({
+    stage,
+    status: "skipped_unmet",
+    assignedProviderId,
+    assignedModelId,
+    wallTimeMs: 0,
+    unmetNote,
+    updatedAtIso: new Date().toISOString(),
+  });
+}
+
+/**
+ * Resolves the concrete Desktop provider/engine/model session target for a given `DeepCreationStageId`
+ * strictly from configured credentials and `resolveProviderStageCapabilities`. Never silently falls
+ * back to a non-multimodal provider for `visual-critic` or fabricates unconfigured credentials.
+ */
+export async function resolveDesktopStageSessionTarget(params: {
+  host: Pick<ProviderSessionHost, "getAiSecret" | "byokModelsCache">;
+  settings: AiSettings;
+  stage: DeepCreationStageId;
+  configuredProviders: readonly string[];
+  credentialsUnreadable?: boolean;
+  stageAssignments?: Partial<Record<DeepCreationStageId, StageModelAssignment>>;
+  preferredProviderId?: string;
+  preferredModelId?: string;
+}): Promise<DesktopStageResolutionResult> {
+  const stage = DeepCreationStageIdSchema.parse(params.stage);
+  const candidates = collectConfiguredDesktopStageCandidates({
+    settings: params.settings,
+    configuredProviders: params.configuredProviders,
+    byokModelsCache: params.host.byokModelsCache,
+    ...(params.credentialsUnreadable !== undefined
+      ? { credentialsUnreadable: params.credentialsUnreadable }
+      : {}),
+  });
+  const candidatesByProvider = new Map(candidates.map((c) => [c.providerId, c]));
+
+  const tryExplicitChoice = (
+    providerId: string,
+    modelId: string | undefined,
+    fallback?: { providerId: string; modelId: string },
+  ): StageModelAssignment | null => {
+    const candidate = candidatesByProvider.get(providerId.trim());
+    if (!candidate) return null;
+    const effectiveModelId = modelId?.trim() || candidate.modelId || "default";
+    const resolvedCaps = ProviderStageCapabilitiesSchema.parse(
+      resolveProviderStageCapabilities(candidate.providerId, effectiveModelId, {
+        ...(candidate.customProvider ? { customProvider: candidate.customProvider } : {}),
+        ...(candidate.supportsImages !== undefined ? { supportsImages: candidate.supportsImages } : {}),
+      }),
+    );
+    if (!meetsDesktopStageRequirement(stage, resolvedCaps)) {
+      return null;
+    }
+    return StageModelAssignmentSchema.parse({
+      stage,
+      providerId: candidate.providerId,
+      modelId: effectiveModelId,
+      capabilities: resolvedCaps,
+      ...(fallback
+        ? { fallbackProviderId: fallback.providerId, fallbackModelId: fallback.modelId }
+        : {}),
+    });
+  };
+
+  let assignment: StageModelAssignment | null = null;
+  const explicitOverride = params.stageAssignments?.[stage];
+  if (explicitOverride) {
+    assignment = tryExplicitChoice(
+      explicitOverride.providerId,
+      explicitOverride.modelId,
+      explicitOverride.fallbackProviderId && explicitOverride.fallbackModelId
+        ? {
+            providerId: explicitOverride.fallbackProviderId,
+            modelId: explicitOverride.fallbackModelId,
+          }
+        : undefined,
+    );
+    if (!assignment && explicitOverride.fallbackProviderId && explicitOverride.fallbackModelId) {
+      assignment = tryExplicitChoice(
+        explicitOverride.fallbackProviderId,
+        explicitOverride.fallbackModelId,
+      );
+    }
+  }
+
+  if (!assignment && params.preferredProviderId) {
+    assignment = tryExplicitChoice(params.preferredProviderId, params.preferredModelId);
+  }
+
+  if (!assignment) {
+    assignment = selectBestProviderForStage(stage, candidates);
+  }
+
+  if (!assignment) {
+    const unmetNote =
+      stage === "visual-critic"
+        ? "未配置具备多模态视觉能力的可用服务商，已按策略跳过 visual-critic（禁止回退到纯文本模型或伪造通过）。"
+        : `未找到满足阶段 "${stage}" 能力要求的已配置服务商，请先在「设置 → 服务商」配置并启用对应模型。`;
+    const receipt = buildSkippedUnmetStageReceipt(
+      stage,
+      unmetNote,
+      explicitOverride?.providerId ?? params.preferredProviderId ?? "unassigned",
+      explicitOverride?.modelId ?? params.preferredModelId ?? "unassigned",
+    );
+    return {
+      ok: false,
+      stage,
+      status: "skipped_unmet",
+      unmetNote,
+      receipt,
+    };
+  }
+
+  // Bind assignment to its concrete Desktop execution engine and verify live secret for BYOK
+  if (assignment.providerId === "codex-cli") {
+    return {
+      ok: true,
+      target: {
+        stage,
+        engine: "codex-cli",
+        providerId: assignment.providerId,
+        modelId: assignment.modelId,
+        assignment,
+      },
+    };
+  }
+  if (assignment.providerId === "claude-code") {
+    return {
+      ok: true,
+      target: {
+        stage,
+        engine: "claude-code",
+        providerId: assignment.providerId,
+        modelId: assignment.modelId,
+        assignment,
+      },
+    };
+  }
+  const acpProfile = getAcpAgentProfileByProviderId(assignment.providerId);
+  if (acpProfile) {
+    return {
+      ok: true,
+      target: {
+        stage,
+        engine: "acp-cli",
+        providerId: assignment.providerId,
+        modelId: assignment.modelId,
+        assignment,
+        acpAgentId: acpProfile.id,
+      },
+    };
+  }
+
+  const byokEndpoint = resolveLlmEndpoint(params.settings, {
+    providerId: assignment.providerId,
+    modelId: assignment.modelId,
+  });
+  const byokApiKey = (await params.host.getAiSecret(byokEndpoint.providerId))?.trim() || "";
+  const keylessAllowed = isKeylessByokAllowed(params.settings, byokEndpoint.baseUrl);
+  if (!byokApiKey && !keylessAllowed) {
+    const unmetNote = `阶段 "${stage}" 分配的服务商 "${byokEndpoint.providerId}" 缺少可用 API Key，已中止且未静默回退。`;
+    const receipt = buildSkippedUnmetStageReceipt(
+      stage,
+      unmetNote,
+      assignment.providerId,
+      assignment.modelId,
+    );
+    return {
+      ok: false,
+      stage,
+      status: "skipped_unmet",
+      unmetNote,
+      receipt,
+    };
+  }
+
+  return {
+    ok: true,
+    target: {
+      stage,
+      engine: "pi-byok",
+      providerId: byokEndpoint.providerId,
+      modelId: byokEndpoint.modelId,
+      assignment,
+      byokEndpoint,
+      byokApiKey,
+    },
+  };
+}
+
+/**
+ * Builds an honest, schema-validated `StageExecutionReceipt` recording both assigned and actual
+ * provider/model execution telemetry (tokens & wall-clock duration).
+ */
+export function buildStageExecutionReceipt(params: {
+  stage: DeepCreationStageId;
+  assignment: StageModelAssignment;
+  result?: CodingRunResult;
+  wallTimeMs: number;
+  status?: StageExecutionReceipt["status"];
+  unmetNote?: string;
+  artifactDigestHex?: string;
+}): StageExecutionReceipt {
+  const safeWallTimeMs = Number.isFinite(params.wallTimeMs)
+    ? Math.max(0, Math.round(params.wallTimeMs))
+    : 0;
+  const result = params.result;
+  const actualProviderId = result?.provider?.trim() || undefined;
+  const actualModelId = result?.modelId?.trim() || undefined;
+
+  let status: StageExecutionReceipt["status"] = params.status
+    ? params.status
+    : !result
+      ? "failed"
+      : result.cancelled || result.disposition === "cancelled"
+        ? "cancelled"
+        : result.settled && result.disposition === "settled"
+          ? "completed"
+          : "failed";
+
+  // Never emit a dishonest "completed" receipt lacking both actualModelId and wallTimeMs > 0
+  if (status === "completed" && !actualModelId && safeWallTimeMs === 0) {
+    status = "failed";
+  }
+
+  const receipt = StageExecutionReceiptSchema.parse({
+    stage: params.stage,
+    status,
+    assignedProviderId: params.assignment.providerId,
+    assignedModelId: params.assignment.modelId,
+    ...(actualProviderId ? { actualProviderId } : {}),
+    ...(actualModelId ? { actualModelId } : {}),
+    ...(result && typeof result.inputTokens === "number" && Number.isFinite(result.inputTokens)
+      ? { inputTokens: Math.max(0, Math.round(result.inputTokens)) }
+      : {}),
+    ...(result && typeof result.outputTokens === "number" && Number.isFinite(result.outputTokens)
+      ? { outputTokens: Math.max(0, Math.round(result.outputTokens)) }
+      : {}),
+    ...(result && typeof result.costUsd === "number" && Number.isFinite(result.costUsd) && result.costUsd >= 0
+      ? { estimatedCostUsd: result.costUsd }
+      : {}),
+    wallTimeMs: safeWallTimeMs,
+    ...(params.artifactDigestHex ? { artifactDigestHex: params.artifactDigestHex } : {}),
+    ...(params.unmetNote ? { unmetNote: params.unmetNote } : {}),
+    updatedAtIso: new Date().toISOString(),
+  });
+  assertHonestStageReceipts([receipt]);
+  return receipt;
+}
 
 export async function runDesktopAgentTurn(
   host: ProviderSessionHost,
@@ -64,7 +566,9 @@ export async function runDesktopAgentTurn(
   signal: AbortSignal,
   playSession?: UnifiedHostToolCallbacks["playSession"],
   playtestCandidate?: UnifiedHostToolCallbacks["playtestCandidate"],
-): Promise<CodingRunResult> {
+  stageRouting?: DesktopStageRoutingRequest,
+): Promise<DesktopAgentTurnResult> {
+  const stageStartedAt = Date.now();
   const projectKey = codexProjectPoolKey(params.project.projectId, params.workspaceDir ?? params.request.workspaceDir);
   const token = params.turnToken;
   const pinned = token ? host.pinnedTurnSettings.get(token) : undefined;
@@ -78,7 +582,7 @@ export async function runDesktopAgentTurn(
   const allSecrets = await host.collectAllStoredSecrets();
   let byokEffective: ResolvedDesktopLlmEndpoint | null = null;
   let byokApiKey = "";
-  if (settings.activeEngine === "pi-byok") {
+  if (!stageRouting && settings.activeEngine === "pi-byok") {
     byokEffective = resolveLlmEndpoint(settings);
     const customProvider = findCustomProvider(settings, byokEffective.providerId);
     const isDisabledCustom = Boolean(customProvider && customProvider.enabled === false);
@@ -186,6 +690,60 @@ export async function runDesktopAgentTurn(
       unreadableSecretProviders,
       credentialsUnreadable,
     });
+
+    // Optional per-stage provider routing (100% opt-in; default single-provider flow untouched when omitted)
+    let resolvedStageTarget: ResolvedDesktopStageSessionTarget | null = null;
+    if (stageRouting) {
+      const stageResolution = await resolveDesktopStageSessionTarget({
+        host,
+        settings,
+        stage: stageRouting.stage,
+        configuredProviders,
+        credentialsUnreadable,
+        ...(stageRouting.stageAssignments ? { stageAssignments: stageRouting.stageAssignments } : {}),
+        ...(stageRouting.preferredProviderId ? { preferredProviderId: stageRouting.preferredProviderId } : {}),
+        ...(stageRouting.preferredModelId ? { preferredModelId: stageRouting.preferredModelId } : {}),
+      });
+      if (!stageResolution.ok) {
+        stageRouting.onStageReceipt?.(stageResolution.receipt);
+        flushStreamRedactor();
+        const fallbackSnapshot =
+          params.initialSnapshot ??
+          MockSessionSnapshotSchema.parse({
+            formatVersion: 1,
+            adapterKind: "mock",
+            provider: stageResolution.receipt.assignedProviderId,
+            modelId: stageResolution.receipt.assignedModelId,
+            headerJson: "{}",
+            entriesJson: "[]",
+            activeLeafId: null,
+            savedAt: new Date().toISOString(),
+          });
+        return {
+          attemptId: params.request.attemptId,
+          disposition: "failed",
+          settled: false,
+          cancelled: false,
+          finalText: "",
+          inputTokens: 0,
+          outputTokens: 0,
+          costUsd: 0,
+          provider: stageResolution.receipt.assignedProviderId,
+          modelId: stageResolution.receipt.assignedModelId,
+          snapshot: redactSessionSnapshot(fallbackSnapshot, allSecrets),
+          errorMessage: redactSecrets(stageResolution.unmetNote, allSecrets),
+          stageReceipt: stageResolution.receipt,
+        };
+      }
+      resolvedStageTarget = stageResolution.target;
+      if (resolvedStageTarget.engine === "pi-byok") {
+        byokEffective = resolvedStageTarget.byokEndpoint ?? null;
+        byokApiKey = resolvedStageTarget.byokApiKey ?? "";
+        if (byokApiKey && !allSecrets.includes(byokApiKey)) {
+          allSecrets.push(byokApiKey);
+        }
+      }
+    }
     const sfxIntent = resolveAudioIntentPolicy({
       capability: "sfx",
       settings,
@@ -259,6 +817,9 @@ export async function runDesktopAgentTurn(
       },
       ...(params.project.engineId === "godot-4" && host.godotToolsProvider
         ? { godot: host.godotToolsProvider(params.request.workspaceDir, signal) }
+        : {}),
+      ...((host as ProviderSessionHost & { blenderExecutor?: BlenderAssetExecutor }).blenderExecutor
+        ? { blenderExecutor: (host as ProviderSessionHost & { blenderExecutor?: BlenderAssetExecutor }).blenderExecutor }
         : {}),
       ...(playtestCandidate ? { playtestCandidate } : {}),
       ...(playSession ? { playSession } : {}),
@@ -454,7 +1015,12 @@ export async function runDesktopAgentTurn(
     };
 
     let result: CodingRunResult;
-    if (settings.activeEngine === "codex-cli") {
+    const effectiveEngine: AiEngineMode = resolvedStageTarget?.engine ?? settings.activeEngine;
+    const stageModelOverride =
+      resolvedStageTarget && resolvedStageTarget.modelId !== "default"
+        ? resolvedStageTarget.modelId
+        : undefined;
+    if (effectiveEngine === "codex-cli") {
       if (!settings.codex.enabled) {
         throw new Error("本机 Codex CLI 尚未启用，请在「设置 → 对话大脑」中先开启连接。");
       }
@@ -470,9 +1036,10 @@ export async function runDesktopAgentTurn(
       const session = params.request.repairFeedback && previousAttempt?.turnToken === token
         ? previousAttempt?.session
         : undefined;
+      const effectiveCodexModel = stageModelOverride ?? settings.codex.modelId;
       const activeSession = session ?? new CodexCodingSession({
         ...(settings.codex.binaryPath ? { binaryPath: settings.codex.binaryPath } : {}),
-        ...(settings.codex.modelId ? { modelId: settings.codex.modelId } : {}),
+        ...(effectiveCodexModel ? { modelId: effectiveCodexModel } : {}),
         ...(settings.codex.reasoningEffort ? { reasoningEffort: settings.codex.reasoningEffort } : {}),
         ...(settings.codex.serviceTier ? { serviceTier: settings.codex.serviceTier } : {}),
         imageGenerationEnabled: settings.codex.imageGenerationEnabled,
@@ -498,7 +1065,7 @@ export async function runDesktopAgentTurn(
       result = await activeSession.run(effectiveRequest, safeOnEvent, effectiveHostToolCallbacks, {
         toolSurface,
       });
-    } else if (settings.activeEngine === "claude-code") {
+    } else if (effectiveEngine === "claude-code") {
       const claudeCfg: NonNullable<AiSettings["claudeCode"]> = {
         ...DEFAULT_CLAUDE_CODE_SETTINGS,
         ...(settings.claudeCode ?? {}),
@@ -506,9 +1073,10 @@ export async function runDesktopAgentTurn(
       if (!claudeCfg.enabled) {
         throw new Error("本机 Claude Code CLI 尚未启用，请在「设置 → 对话大脑」中先开启连接。");
       }
+      const effectiveClaudeModel = stageModelOverride ?? claudeCfg.modelId;
       const session = new ClaudeCodeCodingSession({
         ...(claudeCfg.binaryPath ? { binaryPath: claudeCfg.binaryPath } : {}),
-        ...(claudeCfg.modelId ? { modelId: claudeCfg.modelId } : {}),
+        ...(effectiveClaudeModel ? { modelId: effectiveClaudeModel } : {}),
         ...(claudeCfg.effort ? { effort: claudeCfg.effort } : {}),
         permissionMode: claudeCfg.permissionMode,
         engineId: params.project.engineId,
@@ -516,9 +1084,9 @@ export async function runDesktopAgentTurn(
         ...(params.initialSnapshot ? { initialSnapshot: params.initialSnapshot } : {}),
       });
       result = await session.run(effectiveRequest, safeOnEvent, effectiveHostToolCallbacks);
-    } else if (settings.activeEngine === "acp-cli") {
+    } else if (effectiveEngine === "acp-cli") {
       const acpSettings = settings.acp ?? DEFAULT_ACP_SETTINGS;
-      const agentId = acpSettings.activeAgentId || "antigravity";
+      const agentId = resolvedStageTarget?.acpAgentId ?? (acpSettings.activeAgentId || "antigravity");
       const profile = getAcpAgentProfile(agentId);
       if (!profile) {
         throw new Error(`未找到 ACP 编程代理配置 "${agentId}"。`);
@@ -533,10 +1101,11 @@ export async function runDesktopAgentTurn(
         );
       }
       const runtimeStateDir = path.join(path.dirname(host.settingsPath), "acp-runtime");
+      const effectiveAcpModel = stageModelOverride ?? agentCfg.modelId;
       const session = new AcpCodingSession({
         agentId: profile.id,
         ...(agentCfg.binaryPath ? { binaryPath: agentCfg.binaryPath } : {}),
-        ...(agentCfg.modelId ? { modelId: agentCfg.modelId } : {}),
+        ...(effectiveAcpModel ? { modelId: effectiveAcpModel } : {}),
         ...(agentCfg.effort ? { effort: agentCfg.effort } : {}),
         permissionMode: agentCfg.permissionMode,
         sandbox: agentCfg.sandbox,
@@ -544,6 +1113,9 @@ export async function runDesktopAgentTurn(
         toolSurface,
         runtimeStateDir,
         projectId: params.project.projectId,
+        ...(stageRouting?.stage ? { deepCreationStage: stageRouting.stage } : {}),
+        ...(stageRouting?.deepCreationBudget ? { deepCreationBudget: stageRouting.deepCreationBudget } : {}),
+        ...(stageRouting?.blenderCapability ? { blenderCapability: stageRouting.blenderCapability } : {}),
         ...(effectiveHostToolCallbacks ? { hostToolCallbacks: effectiveHostToolCallbacks } : {}),
         ...(params.initialSnapshot ? { initialSnapshot: params.initialSnapshot } : {}),
       });
@@ -577,7 +1149,7 @@ export async function runDesktopAgentTurn(
     }
 
     flushStreamRedactor();
-    return {
+    const redactedResult: CodingRunResult = {
       ...result,
       finalText: redactSecrets(result.finalText, allSecrets),
       snapshot: redactSessionSnapshot(result.snapshot, allSecrets),
@@ -587,6 +1159,21 @@ export async function runDesktopAgentTurn(
         ? { errorMessage: redactSecrets(result.errorMessage, allSecrets) }
         : {}),
     };
+    if (stageRouting && resolvedStageTarget) {
+      const stageReceipt = buildStageExecutionReceipt({
+        stage: stageRouting.stage,
+        assignment: resolvedStageTarget.assignment,
+        result: redactedResult,
+        wallTimeMs: Date.now() - stageStartedAt,
+      });
+      stageRouting.onStageReceipt?.(stageReceipt);
+      return {
+        ...redactedResult,
+        stageReceipt,
+        stageAssignment: resolvedStageTarget.assignment,
+      };
+    }
+    return redactedResult;
   } catch (err) {
     flushStreamRedactor();
     const msg = redactSecrets(err instanceof Error ? err.message : String(err), allSecrets);
@@ -594,4 +1181,30 @@ export async function runDesktopAgentTurn(
     if (err instanceof Error && err.name) sanitized.name = err.name;
     throw sanitized;
   }
+}
+
+/**
+ * Convenience entry point for executing a stage-routed Desktop agent turn with guaranteed
+ * structured `StageExecutionReceipt` recording.
+ */
+export async function runDesktopStagedAgentTurn(
+  host: ProviderSessionHost,
+  mediaExecutor: DesktopMediaExecutor,
+  params: MainAgentTurnRequest,
+  stageRouting: DesktopStageRoutingRequest,
+  onEvent: (event: RuntimeEvent) => void,
+  signal: AbortSignal,
+  playSession?: UnifiedHostToolCallbacks["playSession"],
+  playtestCandidate?: UnifiedHostToolCallbacks["playtestCandidate"],
+): Promise<DesktopAgentTurnResult> {
+  return runDesktopAgentTurn(
+    host,
+    mediaExecutor,
+    params,
+    onEvent,
+    signal,
+    playSession,
+    playtestCandidate,
+    stageRouting,
+  );
 }
