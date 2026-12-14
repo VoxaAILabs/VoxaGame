@@ -3753,6 +3753,9 @@ export class StudioHost {
         suiteVersion: this.playtest.suiteVersion,
         run: async (p) => {
           assertCurrent?.();
+          if (params.requireReviewedEvidence) {
+            throw new Error("Reviewed playtest evidence could not be verified and relocated for publication.");
+          }
           const result = await this.playtest.run({
             ...p,
             ...(params.turnToken ? { turnToken: params.turnToken } : {}),

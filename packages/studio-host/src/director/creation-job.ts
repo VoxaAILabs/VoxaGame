@@ -789,7 +789,8 @@ export function buildLiveStageProgressSnapshot(
     estimatedCostUsd: parsed.totalEstimatedCostUsd ?? 0,
     paused,
     resumable,
-    unmetRequirements: [...parsed.unmetRequirements],
+    // Keep the full diagnostics on disk. Long build errors must not break the heartbeat.
+    unmetRequirements: parsed.unmetRequirements.slice(0, 128).map(gap => gap.slice(0, 500)),
   });
 }
 

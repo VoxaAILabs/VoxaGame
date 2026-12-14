@@ -770,6 +770,8 @@ export interface RunOrchestratedTurnParams {
   verificationTrack?: TurnVerificationTrack;
   toolSurface?: "unified" | "legacy";
   tryReuseVerifiedEvidence?: ExecuteTurnOptions["tryReuseVerifiedEvidence"];
+  /** Blind A/B winners must commit the exact reviewed evidence, never replacement frames. */
+  requireReviewedEvidence?: boolean;
   approvedPlanContext?: string;
   consumePlanId?: string;
   command: Parameters<TurnOrchestrator["execute"]>[0];

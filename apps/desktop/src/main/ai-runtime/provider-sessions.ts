@@ -760,6 +760,10 @@ export async function runDesktopAgentTurn(
 
   const observedStageEvidenceTools: string[] = [];
   const attemptFailures: string[] = [];
+  const withAttemptDiagnostics = (receipt: StageExecutionReceipt) => StageExecutionReceiptSchema.parse({
+    ...receipt, attemptId: params.request.attemptId, runId: randomUUID(),
+    ...(attemptFailures.length ? { attemptFailures: attemptFailures.slice(-128) } : {}),
+  });
   let resolvedStageTarget: ResolvedDesktopStageSessionTarget | null = null;
   let stageReceiptEmitted = false;
   const emitStageReceiptOnce = (receipt: StageExecutionReceipt) => {
@@ -1336,10 +1340,7 @@ export async function runDesktopAgentTurn(
         evidence: effectiveEvidence,
       });
       // Only the Host can seal the output. A failed playtest may be repaired in this attempt.
-      const stageReceipt = StageExecutionReceiptSchema.parse({
-        ...provisional, attemptId: params.request.attemptId, runId: randomUUID(),
-        ...(attemptFailures.length ? { attemptFailures: attemptFailures.slice(-128) } : {}),
-      });
+      const stageReceipt = withAttemptDiagnostics(provisional);
       emitStageReceiptOnce(stageReceipt);
       return {
         ...redactedResult,
@@ -1375,7 +1376,7 @@ export async function runDesktopAgentTurn(
         status: isCancelled ? "cancelled" : "failed",
         unmetNote: msg || (isCancelled ? "Stage execution cancelled." : "Stage execution failed."),
       });
-      emitStageReceiptOnce(errorReceipt);
+      emitStageReceiptOnce(withAttemptDiagnostics(errorReceipt));
     }
     const sanitized = new Error(msg);
     if (err instanceof Error && err.name) sanitized.name = err.name;

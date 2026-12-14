@@ -168,7 +168,7 @@ describe("Wave 3C — Desktop Staged Provider Session Routing & Honest Execution
     } finally { host.getOrOpenMediaJobJournal().close(); }
   });
 
-  it("keeps #120 as attempt diagnostics after #135 succeeds and awaits Host publication", async () => {
+  it.each(["bootstrap-playable", "targeted-refinement"] as const)("audits recovered %s tool failures pending Host publication", async stage => {
     const rootDir = await mkdtemp(path.join(os.tmpdir(), "pm-stage-recovery-"));
     tempDirs.push(rootDir);
     const host = makeMockHost({ rootDir, settings: AiSettingsSchema.parse({ activeEngine: "pi-byok",
@@ -181,7 +181,7 @@ describe("Wave 3C — Desktop Staged Provider Session Routing & Honest Execution
       return makeSettledRunResult("google", "gemini-4-neon");
     });
     const result = await runDesktopStagedAgentTurn(host, makeMockMediaExecutor(), makeTurnRequest(rootDir),
-      { stage: "bootstrap-playable" }, () => {}, new AbortController().signal);
+      { stage }, () => {}, new AbortController().signal);
     expect(result.stageReceipt).toMatchObject({ status: "pending", attemptId: "att-stage-1",
       attemptFailures: ["pressmake_playtest_candidate"], inputTokens: 1200, estimatedCostUsd: 0.012 });
     host.getOrOpenMediaJobJournal().close();
@@ -436,7 +436,9 @@ describe("Wave 3C — Desktop Staged Provider Session Routing & Honest Execution
       secrets: { google: "AIza-google-live-secret" },
     });
 
-    vi.spyOn(PiCodingSession.prototype, "run").mockImplementation(async () => {
+    vi.spyOn(PiCodingSession.prototype, "run").mockImplementation(async function (this: PiCodingSession) {
+      const { options } = this as unknown as { options: { hostToolCallbacks: { onStageAction: (a: string, ok: boolean) => void } } };
+      options.hostToolCallbacks.onStageAction("read_file", false);
       await new Promise((r) => setTimeout(r, 5));
       throw new Error("Provider disconnected");
     });
@@ -461,6 +463,8 @@ describe("Wave 3C — Desktop Staged Provider Session Routing & Honest Execution
     expect(failedReceipt).toMatchObject({
       stage: "asset-production",
       status: "failed",
+      attemptId: "att-stage-1",
+      attemptFailures: ["read_file"],
       assignedProviderId: "google",
       assignedModelId: "gemini-4-hydrogen",
     });

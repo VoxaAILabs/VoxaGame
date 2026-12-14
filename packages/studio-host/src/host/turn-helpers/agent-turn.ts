@@ -13,6 +13,7 @@ import {
   formatQuestionnaireAnswers,
   formatCreatorMediaLimits,
   readCreatorMediaLimits,
+  type CodingRunResult,
   type CodingSession,
   type DeepCreationStageId,
   type PlaytestEvidence,
@@ -21,9 +22,9 @@ import {
   type StageModelAssignment,
   type TargetedRefinementPlan,
   type VisualCriticVerdict,
-  type VisualReviewEvidenceManifest,
 } from "@pressmake/protocol";
 import {
+  copyTrackedWorkspace,
   LedgerConflictError,
   readDesignConstraintsFromSourceRev,
   removeUnapprovedInitialLocks,
@@ -61,6 +62,7 @@ import {
 import {
   PlanStaleError,
   type BuiltInteractiveCandidate,
+  type CachedVerifiedCandidatePlaytest,
   type SimulateGameRequest,
   type StudioHostOpsContext,
   type OpenProjectSession,
@@ -173,25 +175,21 @@ const SKIP_REFINEMENT_SYNC_NAMES = new Set([".pressmake", ".git", "node_modules"
 async function syncIsolatedCandidateToWorkspace(
   sourceCandidateDir: string,
   targetWorkspaceDir: string,
+  signal?: AbortSignal,
 ): Promise<void> {
-  const existingEntries = await readdir(targetWorkspaceDir, { withFileTypes: true }).catch(() => []);
+  const existingEntries = await readdir(targetWorkspaceDir, { withFileTypes: true });
   for (const entry of existingEntries) {
     if (SKIP_REFINEMENT_SYNC_NAMES.has(entry.name)) continue;
     await rm(path.join(targetWorkspaceDir, entry.name), { recursive: true, force: true });
   }
-  const sourceEntries = await readdir(sourceCandidateDir, { withFileTypes: true });
-  for (const entry of sourceEntries) {
-    if (SKIP_REFINEMENT_SYNC_NAMES.has(entry.name)) continue;
-    await cp(
-      path.join(sourceCandidateDir, entry.name),
-      path.join(targetWorkspaceDir, entry.name),
-      { recursive: true },
-    );
-  }
+  // Use the same tracked source boundary as the playtest snapshot, including binary assets.
+  // The project owns the Blender journal and rollback log. Never import author .pressmake files.
+  await copyTrackedWorkspace(sourceCandidateDir, targetWorkspaceDir, signal);
 }
 
 function createIsolatedRefinementCommitSession(
   sourceCandidateDir: string,
+  verifyCopy: (workspaceDir: string) => Promise<void>,
   summary: string,
   baseSnapshot?: SessionSnapshot,
 ): CodingSession {
@@ -208,7 +206,8 @@ function createIsolatedRefinementCommitSession(
   return {
     adapterKind: snapshot.adapterKind,
     async run(runReq) {
-      await syncIsolatedCandidateToWorkspace(sourceCandidateDir, runReq.workspaceDir);
+      await syncIsolatedCandidateToWorkspace(sourceCandidateDir, runReq.workspaceDir, runReq.signal);
+      await verifyCopy(runReq.workspaceDir);
       return {
         attemptId: runReq.attemptId,
         disposition: "settled",
@@ -1018,9 +1017,14 @@ function performancePreserved(best: PlaytestEvidence | undefined, candidate: Pla
   });
 }
 
+function settledAuthor(run: CodingRunResult): boolean {
+  return !run.cancelled && run.settled && !run.errorMessage && run.disposition === "settled";
+}
+
 async function authorRefinement(host: StudioHostOpsContext, ctx: OpenProjectSession, manager: CreationJobManager,
   input: AgentTurnTargetedRefinementContext, assignments: ReviewOptions,
-  assets: ReturnType<typeof createStagedAssetProducer>) {
+  assets: ReturnType<typeof createStagedAssetProducer>, remaining: () => number,
+  onStageReceipt: (receipt: StageExecutionReceipt) => void) {
   const { baselineRevision, baselineVerdict, baselineEvidence, plan, signal } = input;
   const { projectId } = ctx.project;
   const receipt = manager.getReceipt();
@@ -1044,7 +1048,7 @@ async function authorRefinement(host: StudioHostOpsContext, ctx: OpenProjectSess
   try {
     const blenderContext = await blenderStageContext(host.blenderExecutor, signal);
     const session = await host.codingSessionFactory({ project: ctx.project, workspaceDir: staging.stagingWorkspace,
-      toolSurface: "unified",
+      toolSurface: "unified", onStageReceipt,
       produceStageAsset: async spec => {
         if (!authoring) throw new LedgerConflictError("Refinement authoring ended");
         const job = assets.produceAsset(spec, staging.stagingWorkspace);
@@ -1059,11 +1063,12 @@ async function authorRefinement(host: StudioHostOpsContext, ctx: OpenProjectSess
     const now = Date.now();
     const run = await session.run({
       attemptId: randomUUID(), workspaceDir: staging.stagingWorkspace, privateTmpDir: staging.privateTmpDir,
-      baseRevision: baselineRevision, baseSourceRev: rev.sourceRev, mode: "execute", effortMode: "deep", signal,
+      baseRevision: baselineRevision, nextRevision: baselineRevision + 1, baseSourceRev: rev.sourceRev,
+      mode: "execute", effortMode: "deep", signal,
       command: {
         commandId: randomUUID(), projectId, kind: "edit", expectedRevision: baselineRevision,
         expectedCasVersion: receipt.checkpoint.casVersion, workerEpoch: ctx.ledger.getProjectSyncState(projectId)!.workerEpoch,
-        prompt, createdAt: new Date(now).toISOString(), expiresAt: new Date(now + 900_000).toISOString(),
+        prompt, createdAt: new Date(now).toISOString(), expiresAt: new Date(now + remaining()).toISOString(),
       },
       ...(blocked.length ? { blockedMediaKinds: blocked } : {}),
       userPrompt: prompt,
@@ -1078,18 +1083,15 @@ async function authorRefinement(host: StudioHostOpsContext, ctx: OpenProjectSess
         dataUrl: "data:" + frame.mimeType + ";base64," + frame.base64 })),
     });
     authoring = false;
-    await Promise.all(pending);
+    // Drain in-flight tool calls before the Host snapshots the workspace. Only the
+    // settled author result and independent verification decide the candidate's fate.
+    await Promise.allSettled(pending);
     ctx.ledger.recordCost({
       entryId: randomUUID(), attemptId: receipt.checkpoint.attemptId, projectId, category: "llm",
       provider: run.provider, model: run.modelId, costUsd: run.costUsd, inputTokens: run.inputTokens,
-      outputTokens: run.outputTokens, succeeded: !run.cancelled && run.settled && !run.errorMessage,
+      outputTokens: run.outputTokens, succeeded: settledAuthor(run),
       createdAt: new Date().toISOString(),
     });
-    signal.throwIfAborted();
-    if (run.cancelled || !run.settled || run.errorMessage || run.disposition !== "settled" ||
-        run.stageReceipt?.status === "failed" || run.stageReceipt?.attemptFailures?.length) {
-      throw new Error("Isolated refinement failed");
-    }
     return { candidateWorkspaceDir: staging.stagingWorkspace, cleanup: staging.cleanup, telemetry: run };
   } catch (error) {
     authoring = false;
@@ -1161,14 +1163,30 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
     let stage: StageExecutionReceipt["stage"] = "visual-critic";
     let stageStarted = Date.now();
     let outcome: StageExecutionReceipt["outcome"];
+    let failureOutcome: NonNullable<StageExecutionReceipt["outcome"]> = "critic_unavailable";
+    let unmetNote: string | undefined;
+    let authorReceipt: StageExecutionReceipt | undefined;
+    let savedRun = false;
     let modelId = "unavailable";
     let providerId = "visual-critic";
     let completed = false;
     const record = async (status: StageExecutionReceipt["status"]) => {
+      if (authorReceipt && !savedRun) {
+        await ownedJob.checkpoint({ runs: [...(ownedJob.getReceipt().runs ?? []), authorReceipt].slice(-64) });
+        savedRun = true;
+      }
       await ownedJob.recordStageReceipt({
         stage, status, assignedModelId: modelId, assignedProviderId: providerId,
-        ...(status === "completed" ? { actualModelId: modelId, actualProviderId: providerId } : {}),
+        ...(stage === "visual-critic" && status === "completed" ? { actualModelId: modelId, actualProviderId: providerId } : {}),
+        ...(authorReceipt ? {
+          attemptId: authorReceipt.attemptId, runId: authorReceipt.runId,
+          assignedModelId: authorReceipt.assignedModelId, assignedProviderId: authorReceipt.assignedProviderId,
+          actualModelId: authorReceipt.actualModelId, actualProviderId: authorReceipt.actualProviderId,
+          inputTokens: authorReceipt.inputTokens, outputTokens: authorReceipt.outputTokens,
+          attemptFailures: authorReceipt.attemptFailures,
+        } : {}),
         ...(stage === "targeted-refinement" ? { estimatedCostUsd: spent } : {}),
+        ...(unmetNote ? { unmetNote: unmetNote.slice(0, 500) } : {}),
         ...(outcome ? { outcome } : {}), updatedAtIso: new Date().toISOString(),
         wallTimeMs: Date.now() - stageStarted, artifactDigestHex: ownedJob.getReceipt().checkpoint!.artifactDigestHex,
       });
@@ -1363,10 +1381,15 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
               if (!makeGuard() || !remaining()) break;
               stage = "targeted-refinement";
               outcome = undefined;
+              failureOutcome = "refinement_author_failed";
+              unmetNote = undefined;
+              authorReceipt = undefined;
+              savedRun = false;
               completed = false;
               stageStarted = Date.now();
-              modelId = "unassigned";
-              providerId = "author";
+              const assignment = router.getPrimaryAssignment(stage);
+              modelId = assignment?.modelId ?? "unassigned";
+              providerId = assignment?.providerId ?? "author";
               entry.waitingFor = "refinement";
               await withProjectLock(async () => {
                 if (!makeGuard()) throw new LedgerConflictError("Refinement baseline changed");
@@ -1385,7 +1408,9 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                 signal: abortController.signal,
               });
               const author = onTargetedRefinementRound ?? ((input: AgentTurnTargetedRefinementContext) =>
-                authorRefinement(host, ctx, ownedJob, input, turnOpts, assets));
+                authorRefinement(host, ctx, ownedJob, input, turnOpts, assets, remaining, reported => {
+                  if (reported.stage === stage) authorReceipt = reported;
+                }));
               const candidate: AgentTurnTargetedRefinementCandidate | null = await author({
                 roundIndex,
                 maxRounds: configuredMaxRounds,
@@ -1397,37 +1422,22 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
               });
 
               if (!candidate) {
-                await ownedJob.recordVisualCriticVerdict(bestVerdict, plan, {
-                  verdictHistory: history,
-                  activeDraftRevision: bestRevision,
-                  refinementRoundsCompleted: roundIndex - 1,
-                  ...(abortController.signal.aborted
-                    ? { userCancelled: true }
-                    : { criticUnavailable: true }),
-                  casGuard: makeGuard,
-                  withLock: withProjectLock,
-                });
+                unmetNote = "The refinement author returned no candidate.";
                 break;
               }
 
-              if (candidate.telemetry) {
-                modelId = candidate.telemetry.modelId;
-                providerId = candidate.telemetry.provider;
-                spent += candidate.telemetry.costUsd;
-              }
-              if (!remaining()) {
-                await candidate.cleanup?.();
-                break;
-              }
               const rejectCandidateAndRecord = async (
                 reason: string,
-                roundVerdict: VisualCriticVerdict,
-                criticUnavailable = false,
+                roundVerdict = bestVerdict,
+                failure: "refinement_verification_failed" | "refinement_regressed" | "critic_unavailable" = "refinement_verification_failed",
               ): Promise<boolean> => {
+                outcome = failure;
+                unmetNote = reason;
+                const criticUnavailable = failure === "critic_unavailable";
                 await Promise.resolve(candidate.onRejected?.(reason)).catch(() => {});
-                outcome = criticUnavailable ? "critic_unavailable" : "rejected_regression";
-                completed = !criticUnavailable;
-                history.push(roundVerdict);
+                history.push(VisualCriticVerdictSchema.parse({
+                  ...roundVerdict, decision: criticUnavailable ? "pending_visual_review" : "rejected_regression",
+                }));
                 const recorded = await ownedJob.recordVisualCriticVerdict(
                   bestVerdict,
                   plan,
@@ -1443,57 +1453,70 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                 return !recorded.persisted || Boolean(recorded.stopReason);
               };
 
-              // Strict P1-2 isolation & required hard-gate check
-              if (
-                !candidate.candidateWorkspaceDir ||
-                path.resolve(candidate.candidateWorkspaceDir) ===
-                  path.resolve(ctx.canonicalWorkspaceDir) ||
-                (!candidate.hardGates && !candidate.telemetry)
-              ) {
-                const rejectedEntry = VisualCriticVerdictSchema.parse({
-                  ...bestVerdict,
-                  decision: "rejected_regression",
-                });
-                const shouldStop = await rejectCandidateAndRecord(
-                  "Refinement candidate must provide an isolated candidateWorkspaceDir and explicit hardGates.",
-                  rejectedEntry,
-                );
-                if (shouldStop) break;
-                continue;
-              }
-
               let roundCacheRoot: string | null = null;
               try {
+                const run = candidate.telemetry;
+                if (run) {
+                  // Desktop reports provisional status and tool retries. Preserve them
+                  // for audit, but never use them to veto a settled author's output.
+                  const provisional = run.stageReceipt ?? authorReceipt;
+                  spent += run.costUsd;
+                  authorReceipt = {
+                    status: settledAuthor(run) ? "pending" : "failed", wallTimeMs: Date.now() - stageStarted,
+                    updatedAtIso: new Date().toISOString(), ...provisional, stage, attemptId: run.attemptId,
+                    assignedProviderId: provisional?.assignedProviderId ?? run.stageAssignment?.providerId ?? run.provider,
+                    assignedModelId: provisional?.assignedModelId ?? run.stageAssignment?.modelId ?? run.modelId,
+                    actualProviderId: run.provider, actualModelId: run.modelId, inputTokens: run.inputTokens,
+                    outputTokens: run.outputTokens, estimatedCostUsd: run.costUsd,
+                  };
+                  if (!settledAuthor(run)) {
+                    unmetNote = run.errorMessage || (run.cancelled ? "Refinement author cancelled." :
+                      `Refinement author did not settle (${run.disposition}).`);
+                    break;
+                  }
+                }
+                if (!makeGuard() || !remaining()) break;
+                failureOutcome = "refinement_verification_failed";
+                if (authorReceipt) await withProjectLock(async () => {
+                  if (!makeGuard()) throw new LedgerConflictError("Refinement baseline changed");
+                  await record("running");
+                });
+
+                // Strict P1-2 isolation & required hard-gate check
+                if (
+                  !candidate.candidateWorkspaceDir ||
+                  path.resolve(candidate.candidateWorkspaceDir) ===
+                    path.resolve(ctx.canonicalWorkspaceDir) ||
+                  (!candidate.hardGates && !candidate.telemetry)
+                ) {
+                  const shouldStop = await rejectCandidateAndRecord(
+                    "Refinement candidate must provide an isolated candidateWorkspaceDir and explicit hardGates.",
+                  );
+                  if (shouldStop) break;
+                  continue;
+                }
+
                 if (!makeGuard()) break;
                 entry.waitingFor = "verification";
                 pulse();
-                let capturedCandidate:
-                  | {
-                      artifactDigestHex: string;
-                      seed: number;
-                      startSceneId: string;
-                      testSuiteVersion: string;
-                      profileFingerprint: string;
-                      evidenceDir: string;
-                      evidenceBaseDir: string;
-                      origEvidenceDir: string;
-                      evidence: PlaytestEvidence;
-                    }
-                  | undefined;
-
+                let capturedCandidate: CachedVerifiedCandidatePlaytest | undefined;
+                let reviewedSourceRev: string | undefined;
                 const candPlaytestRes = await playtestCandidateWorkspaceOp(host, {
                   candidateWorkspaceDir: candidate.candidateWorkspaceDir,
-                  ...(turnToken ? { turnToken } : {}),
-                  trustedCreatorRequest:
-                    originalCreateRequest,
+                  prepareSnapshot: async workspace => {
+                    await assets.checkStagedAssets(workspace);
+                    reviewedSourceRev = await ctx.store.computeSourceDigest(workspace, abortController.signal);
+                  },
+                  turnToken,
+                  trustedCreatorRequest: originalCreateRequest,
                   signal: abortController.signal,
                   onVerifiedEvidence: async (verified) => {
                     const cacheDir = await mkdtemp(
                       path.join(os.tmpdir(), "pm-refine-pt-cache-"),
                     );
                     const copiedEvDir = path.join(cacheDir, "evidence");
-                    await cp(verified.evidenceDir, copiedEvDir, { recursive: true });
                     roundCacheRoot = cacheDir;
+                    await cp(verified.evidenceDir, copiedEvDir, { recursive: true });
                     capturedCandidate = {
                       artifactDigestHex: verified.artifactDigestHex,
                       seed: verified.seed,
@@ -1510,6 +1533,7 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
 
                 const candManifest = capturedCandidate &&
                   reviewManifestForEvidence(capturedCandidate.evidence, criticAdapter.requiresDualViewport);
+                const expectedSourceRev = reviewedSourceRev;
 
                 if (
                   !candPlaytestRes.ok ||
@@ -1518,20 +1542,17 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                   capturedCandidate.evidence.verificationTrack !== "full_gate" ||
                   capturedCandidate.evidence.needsFullShipCheck ||
                   capturedCandidate.artifactDigestHex === bestArtifactDigestHex ||
-                  !capturedCandidate ||
+                  !expectedSourceRev ||
                   !candManifest ||
                   !roundCacheRoot ||
                   capturedCandidate.evidence.artifactDigestHex !==
                     capturedCandidate.artifactDigestHex ||
                   candManifest.artifactDigestHex !== capturedCandidate.artifactDigestHex
                 ) {
-                  const rejectedEntry = VisualCriticVerdictSchema.parse({
-                    ...bestVerdict,
-                    decision: "rejected_regression",
-                  });
                   const shouldStop = await rejectCandidateAndRecord(
-                    `Refinement candidate failed real host playtest or digest-bound visual manifest capture (${candPlaytestRes.summary}).`,
-                    rejectedEntry,
+                    capturedCandidate?.artifactDigestHex === bestArtifactDigestHex
+                      ? "Refinement artifact unchanged from the current playable version."
+                      : `Refinement failed host playtest or visual manifest capture (${candPlaytestRes.summary}).`,
                   );
                   if (shouldStop) break;
                   continue;
@@ -1539,6 +1560,7 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
 
                 if (!makeGuard()) break;
                 entry.waitingFor = "review";
+                failureOutcome = "critic_unavailable";
                 pulse();
                 const candEval = await evaluateBlindVisualCritic({
                   manifest: candManifest,
@@ -1552,32 +1574,39 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                 });
 
                 if (!makeGuard() || !remaining()) break;
-                let evaluatedVerdict = candEval.verdict;
-                const pairwiseRes =
-                  !candEval.unavailableReason && criticAdapter.compareBlindPairwise
-                    ? await compareCandidatesBlindAB({
-                        candidateAId: `rev-${bestRevision}`,
-                        manifestA: bestManifest,
-                        evidenceBaseDirA: bestBaseDir,
-                        fallbackEvidenceDirA: bestFallbackDir,
-                        candidateBId: `round-${roundIndex}`,
-                        manifestB: candManifest,
-                        evidenceBaseDirB: capturedCandidate.evidenceBaseDir,
-                        fallbackEvidenceDirB: capturedCandidate.evidenceDir,
-                        originalPrompt: originalCreateRequest,
-                        hardConstraints: ownedJob.getReceipt().hardConstraints,
-                        ...(outputLocale ? { outputLocale } : {}),
-                        adapter: criticAdapter,
-                        signal: abortController.signal,
-                      })
-                    : null;
-
-                if (pairwiseRes?.ok) {
-                  evaluatedVerdict = VisualCriticVerdictSchema.parse({
-                    ...evaluatedVerdict,
-                    pairwise: pairwiseRes.pairwise,
-                  });
+                if (candEval.unavailableReason) {
+                  const shouldStop = await rejectCandidateAndRecord(candEval.unavailableReason, candEval.verdict,
+                    candEval.verdict.blindIsolationVerified ? "critic_unavailable" : "refinement_verification_failed");
+                  if (shouldStop) break;
+                  continue;
                 }
+                const pairwiseRes = await compareCandidatesBlindAB({
+                  candidateAId: `rev-${bestRevision}`,
+                  maxFramesPerCandidate: 8,
+                  manifestA: bestManifest,
+                  evidenceBaseDirA: bestBaseDir,
+                  fallbackEvidenceDirA: bestFallbackDir,
+                  candidateBId: `round-${roundIndex}`,
+                  manifestB: candManifest,
+                  evidenceBaseDirB: capturedCandidate.evidenceBaseDir,
+                  fallbackEvidenceDirB: capturedCandidate.evidenceDir,
+                  originalPrompt: originalCreateRequest,
+                  hardConstraints: ownedJob.getReceipt().hardConstraints,
+                  ...(outputLocale ? { outputLocale } : {}),
+                  adapter: criticAdapter,
+                  signal: abortController.signal,
+                });
+
+                if (!makeGuard() || !remaining()) break;
+                if (!pairwiseRes.ok) {
+                  await rejectCandidateAndRecord(pairwiseRes.reason,
+                    candEval.verdict, "critic_unavailable");
+                  break;
+                }
+                failureOutcome = "refinement_verification_failed";
+                const evaluatedVerdict = VisualCriticVerdictSchema.parse({
+                  ...candEval.verdict, pairwise: pairwiseRes.pairwise,
+                });
 
                 const nextChecks = ctx.ledger.creationMachineChecks(projectId, bestRevision + 1, capturedCandidate.evidence);
                 const currentChecks = ownedJob.getReceipt().machineChecks?.at(-1);
@@ -1593,29 +1622,21 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                     candidate.hardGates?.hardConstraintsRegressed === true ||
                     (currentChecks?.webgpu === "satisfied" && nextChecks.check.webgpu !== "satisfied") ||
                     (currentChecks?.blender === "satisfied" && !await preservesBlenderAdoption(
-                      ctx, ctx.ledger.getRevision(projectId, bestRevision)!.sourceRev, candidate.candidateWorkspaceDir)),
-
+                      ctx, ctx.ledger.getRevision(projectId, bestRevision)!.sourceRev, candidate.candidateWorkspaceDir, assets.staged)),
                 };
 
                 const adoption = shouldAdoptRefinedCandidate({
                   baseline: bestVerdict,
                   candidate: evaluatedVerdict,
-                  ...(pairwiseRes?.ok ? { pairwise: pairwiseRes.pairwise } : {}),
+                  pairwise: pairwiseRes.pairwise,
                   hardGates: effectiveHardGates,
                 });
 
-                if (!adoption.adopt || !pairwiseRes?.ok || pairwiseRes.pairwise.winner !== "B" ||
+                if (!adoption.adopt || pairwiseRes.pairwise.winner !== "B" ||
                     pairwiseRes.pairwise.scoreDelta <= 0 || evaluatedVerdict.overallScore < bestVerdict.overallScore) {
-                  const rejectedEntry = VisualCriticVerdictSchema.parse({
-                    ...evaluatedVerdict,
-                    decision: candEval.unavailableReason
-                      ? "pending_visual_review"
-                      : "rejected_regression",
-                  });
                   const shouldStop = await rejectCandidateAndRecord(
-                    adoption.reason,
-                    rejectedEntry,
-                    Boolean(candEval.unavailableReason || !pairwiseRes?.ok),
+                    adoption.adopt ? "Refinement did not win blind A/B with a non-decreasing score." : adoption.reason,
+                    evaluatedVerdict, "refinement_regressed",
                   );
                   if (shouldStop) break;
                   continue;
@@ -1682,12 +1703,14 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                     abortController,
                     sessionOverride: createIsolatedRefinementCommitSession(
                       candidate.candidateWorkspaceDir,
+                      workspace => ctx.store.verifyWorkspaceMatchesSourceRev(workspace, expectedSourceRev),
                       refineSummary,
                       baseRevSnap,
                     ),
                     recordVisibleChat: false,
                     maxAiRepairRounds: 0,
                     verificationTrack: "full_gate",
+                    requireReviewedEvidence: true,
                     verifyCandidateArtifact: (builtArt) => {
                       if (builtArt.artifactDigestHex !== expectedCandidateDigest) {
                         throw new Error(
@@ -1723,19 +1746,15 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                       prompt: refineSummary,
                       verificationTrack: "full_gate",
                       createdAt: new Date().toISOString(),
-                      expiresAt: new Date(Date.now() + 30 * 60_000).toISOString(),
+                      expiresAt: new Date(Date.now() + remaining()).toISOString(),
                     },
                   });
                 } catch (commitErr) {
                   const reason =
                     commitErr instanceof Error ? commitErr.message : String(commitErr);
-                  const rejectedEntry = VisualCriticVerdictSchema.parse({
-                    ...evaluatedVerdict,
-                    decision: "rejected_regression",
-                  });
                   const shouldStop = await rejectCandidateAndRecord(
                     `Refined candidate failed SQLite CAS commit: ${reason}`,
-                    rejectedEntry,
+                    evaluatedVerdict,
                   );
                   if (shouldStop) break;
                   continue;
@@ -1747,14 +1766,10 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                   commitRes.revision.artifactDigestHex !== expectedCandidateDigest ||
                   commitRes.publication?.casVersion === undefined
                 ) {
-                  const rejectedEntry = VisualCriticVerdictSchema.parse({
-                    ...evaluatedVerdict,
-                    decision: "rejected_regression",
-                  });
                   const shouldStop = await rejectCandidateAndRecord(
                     commitRes?.errorMessage ??
                       "Refined candidate did not commit as a digest-verified revision.",
-                    rejectedEntry,
+                    evaluatedVerdict,
                   );
                   if (shouldStop) break;
                   continue;
@@ -1830,6 +1845,7 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                   });
                 });
 
+                pulse();
                 if (!recordedRound.persisted || recordedRound.stopReason) {
                   break;
                 }
@@ -1846,6 +1862,10 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
         }
       }
 
+    } catch (error) {
+      outcome = failureOutcome;
+      completed = false;
+      unmetNote = error instanceof Error ? error.message : String(error);
     } finally {
       clearTimeout(timeout);
       clearInterval(timer);
@@ -1858,8 +1878,9 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
           const cancelled = abortController.signal.aborted;
           if (!remaining()) outcome = "budget_exhausted";
           else if (cancelled) outcome = "user_cancelled";
-          else if (!outcome) outcome = "critic_unavailable";
-          await record(cancelled ? "cancelled" : completed ? "completed" : "skipped_unmet");
+          else if (!outcome) outcome = failureOutcome;
+          const failed = outcome === "refinement_author_failed" || outcome === "refinement_verification_failed";
+          await record(cancelled ? "cancelled" : completed ? "completed" : failed ? "failed" : "skipped_unmet");
           if (!isTerminalCreationJob(current)) await ownedJob.stopWithGaps({ reason: outcome });
         });
       } finally {

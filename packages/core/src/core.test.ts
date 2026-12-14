@@ -410,6 +410,29 @@ describe("@pressmake/core — fenced old-worker workspace isolation, DB-trusted 
     await rm(tempRoot, { recursive: true, force: true });
   });
 
+  it("migrates existing Blender proofs without losing receipts on repeated opens", () => {
+    const file = path.join(tempRoot, "legacy-proofs.sqlite");
+    const old = new DatabaseSync(file);
+    try {
+      old.exec(`CREATE TABLE creation_blender_proofs (
+        project_id TEXT NOT NULL, revision INTEGER NOT NULL, digest TEXT NOT NULL, receipt_key TEXT NOT NULL,
+        PRIMARY KEY (project_id, revision, digest)
+      );
+      INSERT INTO creation_blender_proofs VALUES ('project', 2, 'digest', 'lamp');`);
+    } finally { old.close(); }
+    new LocalLedger(file).close();
+    const migrated = new DatabaseSync(file);
+    try {
+      migrated.exec("INSERT INTO creation_blender_proofs VALUES ('project', 2, 'digest', 'car')");
+    } finally { migrated.close(); }
+    new LocalLedger(file).close();
+    const reopened = new DatabaseSync(file, { readOnly: true });
+    try {
+      expect(reopened.prepare("SELECT receipt_key FROM creation_blender_proofs ORDER BY receipt_key").all()
+        .map(row => row.receipt_key)).toEqual(["car", "lamp"]);
+    } finally { reopened.close(); }
+  });
+
   it.each(["three-3d", "godot-4", "phaser-2d"] as const)("scopes model production to 3D-capable execution prompts (%s)", async (engineId) => {
     const meta: ProjectMeta = { ...project, engineId, projectId: "prompt-test", skeletonId: "blank" };
     ledger.createProject(meta);

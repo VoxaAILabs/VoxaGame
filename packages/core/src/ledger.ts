@@ -567,6 +567,10 @@ export class LocalLedger {
   }
 
   private migrate(): void {
+    const blenderProofs = `CREATE TABLE IF NOT EXISTS creation_blender_proofs (
+      project_id TEXT NOT NULL, revision INTEGER NOT NULL, digest TEXT NOT NULL, receipt_key TEXT NOT NULL,
+      PRIMARY KEY (project_id, revision, digest, receipt_key)
+    );`;
     const schema = `
       CREATE TABLE IF NOT EXISTS projects (
         project_id TEXT PRIMARY KEY,
@@ -598,10 +602,7 @@ export class LocalLedger {
       CREATE TABLE IF NOT EXISTS creation_requirements (
         attempt_id TEXT PRIMARY KEY, project_id TEXT NOT NULL, webgpu INTEGER NOT NULL, blender INTEGER NOT NULL
       );
-      CREATE TABLE IF NOT EXISTS creation_blender_proofs (
-        project_id TEXT NOT NULL, revision INTEGER NOT NULL, digest TEXT NOT NULL, receipt_key TEXT NOT NULL,
-        PRIMARY KEY (project_id, revision, digest)
-      );
+      ${blenderProofs}
 
       CREATE TABLE IF NOT EXISTS attempts (
         attempt_id TEXT PRIMARY KEY,
@@ -779,6 +780,16 @@ export class LocalLedger {
     this.runTransaction(() => {
       // Batch durable schema writes instead of syncing the WAL for every table and index.
       this.db.exec(schema);
+      const proofColumns = this.db.prepare("PRAGMA table_info(creation_blender_proofs)").all();
+      if (proofColumns.some(column => column.name === "receipt_key" && column.pk === 0)) {
+        // Older projects retained just one receipt per revision. Keep it and allow all adopted jobs.
+        this.db.exec(`
+          ALTER TABLE creation_blender_proofs RENAME TO creation_blender_proofs_old;
+          ${blenderProofs}
+          INSERT INTO creation_blender_proofs SELECT * FROM creation_blender_proofs_old;
+          DROP TABLE creation_blender_proofs_old;
+        `);
+      }
       const assetCols = this.db.prepare(`PRAGMA table_info(asset_candidates)`).all();
       if (!assetCols.some((column) => column.name === "fetch_owner_pid")) {
         this.db.exec(`ALTER TABLE asset_candidates ADD COLUMN fetch_owner_pid INTEGER`);
@@ -1726,13 +1737,16 @@ export class LocalLedger {
       Number(constraints.some(c => c.startsWith("Blender "))));
   }
 
-  recordBlenderAdoption(projectId: string, revision: number, digest: string, key: string): void {
-    if (!key || this.getRevision(projectId, revision)?.artifactDigestHex !== digest ||
-        this.getProjectSyncState(projectId)?.previewRev !== revision) {
-      throw new LedgerConflictError("Blender proof lost revision ownership");
-    }
-    this.db.prepare("INSERT OR REPLACE INTO creation_blender_proofs VALUES (?, ?, ?, ?)").run(
-      projectId, revision, digest, key);
+  recordBlenderAdoption(projectId: string, revision: number, digest: string, keys: string | readonly string[]): void {
+    const receipts = typeof keys === "string" ? [keys] : keys;
+    this.runTransaction(() => {
+      if (!receipts.length || receipts.some(key => !key) || this.getRevision(projectId, revision)?.artifactDigestHex !== digest ||
+          this.getProjectSyncState(projectId)?.previewRev !== revision) {
+        throw new LedgerConflictError("Blender proof lost revision ownership");
+      }
+      const insert = this.db.prepare("INSERT OR IGNORE INTO creation_blender_proofs VALUES (?, ?, ?, ?)");
+      for (const key of receipts) insert.run(projectId, revision, digest, key);
+    });
   }
 
   creationMachineChecks(projectId: string, revision: number, ev: PlaytestEvidence) {
