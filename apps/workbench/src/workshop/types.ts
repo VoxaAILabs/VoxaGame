@@ -47,6 +47,9 @@ export interface AudioStageProvenance {
   readonly actualSource?: "external" | "built-in";
   readonly state?: "verified" | "pending" | "unknown_outcome" | "failed" | "fallback_preview";
   readonly reasonCode?: string;
+  readonly httpStatus?: number;
+  readonly providerErrorCode?: string;
+  readonly providerErrorCategory?: string;
   readonly badgeLabel?: string;
   readonly userNotice?: string;
   readonly originExternalProvider?: string;

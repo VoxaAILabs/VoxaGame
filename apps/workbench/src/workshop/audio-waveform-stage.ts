@@ -45,6 +45,7 @@ import {
   type AssetsWorkshopContext,
   type AssetsWorkshopLocalState,
   type AudioStageItem,
+  type AudioStageProvenance,
   mediaOperationStatus,
 } from "./types.js";
 
@@ -679,14 +680,23 @@ export function createAudioWaveformStageController(
         const caps = context.settings?.getEffectiveMediaCapabilities();
         const resolvedName = resolveWorkshopAudioProviderName(res.provider, caps);
         if (res.outcome !== "completed") {
+          const ext = res as WorkbenchAudioAssetOutcome & {
+            userNotice?: string;
+            reasonCode?: string;
+            provenance?: AudioStageProvenance;
+          };
+          const extReasonCode = ext.reasonCode ?? ext.provenance?.reasonCode;
           const copy = formatWorkshopAudioNoticeCopy({
             kind,
             outcome: res.outcome === "pending" ? "pending" : res.outcome === "unknown_outcome" ? "unknown_outcome" : "failed",
             providerId: res.provider,
             providerName: resolvedName,
-            ...("userNotice" in res && typeof (res as { userNotice?: unknown }).userNotice === "string"
-              ? { userNotice: (res as { userNotice: string }).userNotice }
-              : {}),
+            ...(typeof ext.userNotice === "string" ? { userNotice: ext.userNotice } : {}),
+            ...("errorMessage" in res && typeof res.errorMessage === "string" ? { errorMessage: res.errorMessage } : {}),
+            ...(ext.provenance?.httpStatus !== undefined ? { httpStatus: ext.provenance.httpStatus } : {}),
+            ...(ext.provenance?.providerErrorCode ? { providerErrorCode: ext.provenance.providerErrorCode } : {}),
+            ...(ext.provenance?.providerErrorCategory ? { providerErrorCategory: ext.provenance.providerErrorCategory } : {}),
+            ...(extReasonCode ? { reasonCode: extReasonCode } : {}),
           });
           recordJob(res.outcome === "pending" ? "pending" : "failed");
           if (res.outcome !== "pending" && res.outcome !== "unknown_outcome") clearPendingAudioJob();

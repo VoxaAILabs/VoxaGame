@@ -895,9 +895,27 @@ function alignMediaOutputPathExtension(outputPath: string, mediaType: string | u
   return outputPath + expectedExt;
 }
 
-function isDeterministicPlanOrAuthMediaFailure(errorMessage: string | undefined): boolean {
+function isDeterministicPlanOrAuthMediaFailure(
+  errorMessage: string | undefined,
+  meta?: {
+    readonly httpStatus?: number;
+    readonly providerErrorCode?: string;
+    readonly providerErrorCategory?: string;
+  },
+): boolean {
+  if (
+    meta?.httpStatus === 402 ||
+    meta?.providerErrorCode === "subscription_required" ||
+    meta?.providerErrorCode === "feature_not_available" ||
+    meta?.providerErrorCode === "insufficient_credits" ||
+    meta?.providerErrorCode === "quota_exceeded" ||
+    meta?.providerErrorCategory === "credits_or_quota" ||
+    meta?.providerErrorCategory === "payment_unknown"
+  ) {
+    return true;
+  }
   if (!errorMessage) return false;
-  return /\b(?:subscription_required|paid_plan_required|payment_required|feature_not_available|insufficient_credits|quota_exceeded)\b|\bHTTP\s*402\b|\(402\)|only_for_creator\+|subscription upgrade required|需要更高订阅套餐|未开放此.*功能/i.test(
+  return /\b(?:subscription_required|paid_plan_required|payment_required|feature_not_available|insufficient_credits|quota_exceeded)\b|\bHTTP\s*402\b|\(402\)|only_for_creator\+|subscription upgrade required|需要更高订阅套餐|套餐不支持|套餐或付费状态不支持|升级订阅套餐|未开放(?:此)?.*功能|plan does not include|plan or billing status/i.test(
     errorMessage,
   );
 }
@@ -954,7 +972,7 @@ function formatMediaReadyNoticeText(
       lines.push(
         `- READY ${item.kind} ${target} (${item.provider}/${item.model})${extNote}. Collect immediately with ${collectCall}.`,
       );
-    } else if (item.outcome === "failed" && isDeterministicPlanOrAuthMediaFailure(item.errorMessage)) {
+    } else if (item.outcome === "failed" && isDeterministicPlanOrAuthMediaFailure(item.errorMessage, item)) {
       const target = item.outputPath
         ? JSON.stringify(item.outputPath)
         : `operationId=${JSON.stringify(item.operationId)}`;
@@ -1126,10 +1144,18 @@ async function finishMediaTool(
         result.result.retryable && message?.includes("no_more_concurrent_tasks");
       const downloadFailed = result.kind === "model3d" && result.result.outcome === "unknown_outcome" &&
         message?.startsWith("Failed to download 3D GLB artifact");
+      const provenanceMeta =
+        "provenance" in result.result && result.result.provenance && typeof result.result.provenance === "object"
+          ? (result.result.provenance as {
+              httpStatus?: number;
+              providerErrorCode?: string;
+              providerErrorCategory?: string;
+            })
+          : undefined;
       const planRestrictedAudio =
         (result.kind === "music" || result.kind === "sfx" || result.kind === "speech") &&
         result.result.outcome === "failed" &&
-        isDeterministicPlanOrAuthMediaFailure(message);
+        isDeterministicPlanOrAuthMediaFailure(message, provenanceMeta);
       const planGuidance = planRestrictedAudio ? buildPlanRestrictedAudioGuidance(result.kind) : undefined;
       const summary = {
         operationId, outputPath, kind: result.kind, outcome: result.result.outcome,

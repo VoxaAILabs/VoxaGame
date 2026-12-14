@@ -27,6 +27,10 @@ export interface MediaJobSettledClassification {
   outcome: "completed" | "failed" | "unknown_outcome";
   mediaType?: string;
   errorMessage?: string;
+  httpStatus?: number;
+  providerErrorCode?: string;
+  providerErrorCategory?: string;
+  reasonCode?: string;
 }
 
 export interface MediaJobReadyNotice {
@@ -41,6 +45,10 @@ export interface MediaJobReadyNotice {
   readonly model: string;
   readonly providerJobId?: string;
   readonly errorMessage?: string;
+  readonly httpStatus?: number;
+  readonly providerErrorCode?: string;
+  readonly providerErrorCategory?: string;
+  readonly reasonCode?: string;
   readonly settledAt: string;
   readonly noticeScope?: string;
   readonly version: number;
@@ -129,17 +137,47 @@ function extractOutcomeMediaType(outcome: unknown): string | undefined {
   return typeof raw === "string" && raw.trim() ? raw.trim() : undefined;
 }
 
+function safeHttpStatus(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isInteger(value) && value >= 100 && value <= 599
+    ? value
+    : undefined;
+}
+
+function safeErrorToken(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  return /^[a-z0-9_]{1,64}$/.test(trimmed) ? trimmed : undefined;
+}
+
 function classifyDefaultMediaOutcome(outcome: unknown): MediaJobSettledClassification | null {
   if (!outcome || typeof outcome !== "object") return null;
-  const obj = outcome as { outcome?: unknown; errorMessage?: unknown };
+  const obj = outcome as {
+    outcome?: unknown;
+    errorMessage?: unknown;
+    reasonCode?: unknown;
+    provenance?: {
+      httpStatus?: unknown;
+      providerErrorCode?: unknown;
+      providerErrorCategory?: unknown;
+      reasonCode?: unknown;
+    };
+  };
   if (obj.outcome === "completed" || obj.outcome === "failed" || obj.outcome === "unknown_outcome") {
     const mediaType = obj.outcome === "completed" ? extractOutcomeMediaType(outcome) : undefined;
+    const httpStatus = safeHttpStatus(obj.provenance?.httpStatus);
+    const providerErrorCode = safeErrorToken(obj.provenance?.providerErrorCode);
+    const providerErrorCategory = safeErrorToken(obj.provenance?.providerErrorCategory);
+    const reasonCode = safeErrorToken(obj.provenance?.reasonCode ?? obj.reasonCode);
     return {
       outcome: obj.outcome,
       ...(mediaType ? { mediaType } : {}),
       ...(typeof obj.errorMessage === "string" && obj.errorMessage.trim()
         ? { errorMessage: obj.errorMessage.trim() }
         : {}),
+      ...(httpStatus !== undefined ? { httpStatus } : {}),
+      ...(providerErrorCode ? { providerErrorCode } : {}),
+      ...(providerErrorCategory ? { providerErrorCategory } : {}),
+      ...(reasonCode ? { reasonCode } : {}),
     };
   }
   return null;
@@ -388,6 +426,10 @@ export class BackgroundMediaJobManager {
   }
 
   private publishNotice(entry: ActiveEntry<unknown>, classified: MediaJobSettledClassification): void {
+    const httpStatus = safeHttpStatus(classified.httpStatus);
+    const providerErrorCode = safeErrorToken(classified.providerErrorCode);
+    const providerErrorCategory = safeErrorToken(classified.providerErrorCategory);
+    const reasonCode = safeErrorToken(classified.reasonCode);
     const notice: MediaJobReadyNotice = {
       jobId: entry.jobId,
       projectId: entry.projectId,
@@ -402,6 +444,10 @@ export class BackgroundMediaJobManager {
       ...(classified.errorMessage
         ? { errorMessage: redactMediaProviderText(classified.errorMessage).slice(0, 240) }
         : {}),
+      ...(httpStatus !== undefined ? { httpStatus } : {}),
+      ...(providerErrorCode ? { providerErrorCode } : {}),
+      ...(providerErrorCategory ? { providerErrorCategory } : {}),
+      ...(reasonCode ? { reasonCode } : {}),
       settledAt: new Date().toISOString(),
       ...(entry.noticeScope ? { noticeScope: entry.noticeScope } : {}),
       version: ++this.noticeVersion,

@@ -1076,4 +1076,51 @@ describe("Item 68 · Main Desktop Audio Execution, Fault Isolation & Secret Reda
     });
     expect(calls).toHaveLength(2);
   });
+
+  it("propagates structured HTTP 402 subscription_required metadata on background MediaJobReadyNotice with clear plan copy", async () => {
+    const { openRuntime } = await makeFixture();
+    const fetchImpl = vi.fn<typeof fetch>(async () =>
+      new Response(
+        JSON.stringify({
+          detail: {
+            type: "payment_required",
+            code: "subscription_required",
+            message: "Upgrade plan sk_canary_secret_999",
+          },
+        }),
+        { status: 402, headers: { "content-type": "application/json", "request-id": "req_bg_sub_402" } },
+      ),
+    );
+    const rt = openRuntime(fetchImpl);
+    const notices: Array<{
+      outcome: string;
+      httpStatus?: number;
+      providerErrorCode?: string;
+      providerErrorCategory?: string;
+      errorMessage?: string;
+    }> = [];
+    const unsub = rt.subscribeMediaJobReady((notice) => notices.push(notice));
+    try {
+      const pending = await rt.generateMusic(
+        { projectId: "proj-bg-402", idempotencyKey: "op-bg-402", prompt: "car soccer anthem", durationSec: 12 },
+        signal,
+        { waitBudgetMs: 0 },
+      );
+      expect(pending.outcome).toBe("pending");
+      await vi.waitFor(() => expect(notices).toHaveLength(1));
+      expect(notices[0]).toMatchObject({
+        outcome: "failed",
+        httpStatus: 402,
+        providerErrorCode: "subscription_required",
+        providerErrorCategory: "auth_or_plan",
+      });
+      expect(notices[0]!.errorMessage).toContain("套餐不支持音乐生成");
+      expect(notices[0]!.errorMessage).not.toContain("请检查服务商连接");
+      for (const canary of CANARIES) {
+        expect(JSON.stringify(notices[0])).not.toContain(canary);
+      }
+    } finally {
+      unsub();
+    }
+  });
 });

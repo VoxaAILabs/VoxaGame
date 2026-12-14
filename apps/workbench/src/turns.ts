@@ -68,9 +68,12 @@ import {
 
 import { readMediaTaskQueue, upsertMediaTask, writeMediaTaskQueue } from "./workshop-helpers.js";
 import {
+  classifyWorkshopAudioFailure,
   formatWorkshopAudioNoticeCopy,
   resolveWorkshopAudioProviderName,
   sanitizeWorkshopAudioText,
+  shouldShowAudioProviderAction,
+  type WorkshopAudioFailureKind,
 } from "./workshop/media-tasks-and-ai-gen.js";
 import { acceptAudioJobReadyNotice } from "./workshop/types.js";
 
@@ -141,6 +144,7 @@ export interface WorkbenchTurnAudioNotice {
   readonly dedupeKey: string;
   readonly message: string;
   readonly subtext?: string;
+  readonly failureKind?: WorkshopAudioFailureKind;
   readonly showProviderAction: boolean;
   readonly showWorkshopAction: boolean;
 }
@@ -288,6 +292,30 @@ export function projectPostCommitDraftHandoff(input: {
 const audioTurnNoticeKey = (sessionId: string, kind: "sfx" | "music", operationId: string, outcome: string) =>
   JSON.stringify([sessionId, kind, operationId, outcome]);
 
+function inferAudioRuntimeEventProvider(summary: string): {
+  readonly providerId?: string;
+  readonly providerName?: string;
+  readonly isBuiltin: boolean;
+} {
+  if (/^(?:内置|正在生成内置|Built-in|Generating built-in)/i.test(summary)) {
+    return { providerId: "pressmake-procedural", isBuiltin: true };
+  }
+  if (/\bElevenLabs\b/i.test(summary)) {
+    return { providerId: "elevenlabs", isBuiltin: false };
+  }
+  if (/\bMiniMax\b/i.test(summary)) {
+    return { providerId: "minimax", isBuiltin: false };
+  }
+  if (/\bfal\.ai\b/i.test(summary)) {
+    return { providerId: "fal", isBuiltin: false };
+  }
+  const match = /^(?:当前\s+)?([^\s，。,.：:]+?)\s+(?:套餐|音乐|音效|任务|已收到|账户|请求|并发|所选|暂时)/.exec(summary);
+  if (match?.[1] && match[1] !== "外部音频服务商") {
+    return { providerName: match[1], isBuiltin: false };
+  }
+  return { isBuiltin: false };
+}
+
 export function projectWorkbenchTurnAudioNotice(input: {
   readonly projectSessionId: string;
   readonly kind: "sfx" | "music";
@@ -296,14 +324,33 @@ export function projectWorkbenchTurnAudioNotice(input: {
   readonly provider?: string;
   readonly model?: string;
   readonly errorMessage?: string;
+  readonly httpStatus?: number;
+  readonly providerErrorCode?: string;
+  readonly providerErrorCategory?: string;
+  readonly reasonCode?: string;
 }): WorkbenchTurnAudioNotice {
   const providerName = resolveWorkshopAudioProviderName(input.provider);
   const isBuiltin = input.provider === "pressmake-procedural";
+  const failureKind =
+    input.outcome === "failed"
+      ? classifyWorkshopAudioFailure({
+          ...(input.errorMessage ? { errorMessage: input.errorMessage } : {}),
+          ...(input.httpStatus !== undefined ? { httpStatus: input.httpStatus } : {}),
+          ...(input.providerErrorCode ? { providerErrorCode: input.providerErrorCode } : {}),
+          ...(input.providerErrorCategory ? { providerErrorCategory: input.providerErrorCategory } : {}),
+          ...(input.reasonCode ? { reasonCode: input.reasonCode } : {}),
+        })
+      : "connection_or_unavailable";
   const message = formatWorkshopAudioNoticeCopy({
     kind: input.kind,
     outcome: input.outcome,
     providerName,
     ...(input.provider ? { providerId: input.provider } : {}),
+    ...(input.errorMessage ? { errorMessage: input.errorMessage } : {}),
+    ...(input.httpStatus !== undefined ? { httpStatus: input.httpStatus } : {}),
+    ...(input.providerErrorCode ? { providerErrorCode: input.providerErrorCode } : {}),
+    ...(input.providerErrorCategory ? { providerErrorCategory: input.providerErrorCategory } : {}),
+    ...(input.reasonCode ? { reasonCode: input.reasonCode } : {}),
   });
   const safeSubtext = input.model?.trim()
     ? `${providerName} · ${sanitizeWorkshopAudioText(input.model.trim())}`
@@ -312,7 +359,61 @@ export function projectWorkbenchTurnAudioNotice(input: {
     dedupeKey: audioTurnNoticeKey(input.projectSessionId, input.kind, input.operationId, input.outcome),
     message,
     ...(safeSubtext ? { subtext: safeSubtext } : {}),
-    showProviderAction: !isBuiltin && input.outcome !== "completed",
+    ...(input.outcome === "failed" ? { failureKind } : {}),
+    showProviderAction: shouldShowAudioProviderAction(input.outcome, isBuiltin, failureKind),
+    showWorkshopAction: true,
+  };
+}
+
+export function projectAudioRuntimeEventNotice(input: {
+  readonly projectSessionId: string;
+  readonly kind: "sfx" | "music";
+  readonly state: "verified" | "fallback_preview" | "pending" | "unknown_outcome" | "failed";
+  readonly operationId: string;
+  readonly summary: string;
+  readonly errorMessage?: string;
+}): WorkbenchTurnAudioNotice & {
+  readonly outcome: "completed" | "pending" | "unknown_outcome" | "failed";
+  readonly providerLabel: string;
+} {
+  const rawSummary = sanitizeWorkshopAudioText(input.summary).slice(0, 240);
+  const rawError = input.errorMessage ? sanitizeWorkshopAudioText(input.errorMessage).slice(0, 240) : undefined;
+  const outcome = input.state === "verified" || input.state === "fallback_preview" ? "completed" : input.state;
+  const inferred = inferAudioRuntimeEventProvider(rawSummary);
+  const providerName = inferred.providerId
+    ? resolveWorkshopAudioProviderName(inferred.providerId)
+    : inferred.providerName ?? resolveWorkshopAudioProviderName(undefined);
+  const failureKind =
+    outcome === "failed"
+      ? classifyWorkshopAudioFailure({ userNotice: rawSummary, ...(rawError ? { errorMessage: rawError } : {}) })
+      : "connection_or_unavailable";
+  const message =
+    outcome === "completed"
+      ? formatWorkshopAudioNoticeCopy({
+          kind: input.kind,
+          outcome: "completed",
+          ...(inferred.providerId ? { providerId: inferred.providerId } : {}),
+          providerName,
+          userNotice: rawSummary,
+        })
+      : formatWorkshopAudioNoticeCopy({
+          kind: input.kind,
+          outcome,
+          ...(inferred.providerId ? { providerId: inferred.providerId } : {}),
+          providerName,
+          userNotice: rawSummary,
+          ...(rawError ? { errorMessage: rawError } : {}),
+        });
+  return {
+    dedupeKey: audioTurnNoticeKey(input.projectSessionId, input.kind, input.operationId, outcome),
+    outcome,
+    message,
+    providerLabel: providerName,
+    ...(outcome === "failed" ? { failureKind } : {}),
+    showProviderAction:
+      outcome === "pending"
+        ? false
+        : shouldShowAudioProviderAction(outcome, inferred.isBuiltin, failureKind),
     showWorkshopAction: true,
   };
 }
@@ -4011,20 +4112,24 @@ export function createTurnController(context: TurnControllerContext) {
         document.querySelector<HTMLButtonElement>('[data-audio-mode="ai-audio"]')?.click();
         context.assets.renderAssetsPanel();
       };
+      const workshopActionLabel =
+        projected.failureKind && projected.failureKind !== "connection_or_unavailable"
+          ? tr("前往音频工坊", "Open Audio Workshop")
+          : tr("查看音频任务", "View Audio Tasks");
       context.stream.addNote("agent", projected.message, {
         ...(projected.subtext ? { subtext: projected.subtext } : {}),
         ...(projected.showProviderAction
           ? {
-              actionLabel: "检查服务商连接",
+              actionLabel: tr("检查服务商连接", "Check Provider"),
               onAction: () => {
                 if (isCurrent()) void context.settings.openAiSettingsModal("providers", undefined, { providerFilter: "audio" });
               },
-              secondaryActionLabel: "前往音频工坊",
+              secondaryActionLabel: tr("前往音频工坊", "Open Audio Workshop"),
               onSecondaryAction: openTasks,
             }
           : projected.showWorkshopAction
             ? {
-                actionLabel: "查看音频任务",
+                actionLabel: workshopActionLabel,
                 onAction: openTasks,
               }
             : {}),
@@ -4046,6 +4151,10 @@ export function createTurnController(context: TurnControllerContext) {
           provider: notice.provider,
           model: notice.model,
           ...(notice.errorMessage ? { errorMessage: notice.errorMessage } : {}),
+          ...(notice.httpStatus !== undefined ? { httpStatus: notice.httpStatus } : {}),
+          ...(notice.providerErrorCode ? { providerErrorCode: notice.providerErrorCode } : {}),
+          ...(notice.providerErrorCategory ? { providerErrorCategory: notice.providerErrorCategory } : {}),
+          ...(notice.reasonCode ? { reasonCode: notice.reasonCode } : {}),
         });
         if (notice.outcome !== "completed") {
           emitDeduplicatedAudioTurnNotice(snap.projectSessionId, projected);
@@ -4443,25 +4552,26 @@ export function createTurnController(context: TurnControllerContext) {
         const parts = /^audio-notice:(sfx|music):(verified|fallback_preview|pending|unknown_outcome|failed):([A-Za-z0-9_-]{1,128})$/.exec(ev.callId);
         if (!parts || typeof ev.summary !== "string") return;
         const kind = parts[1] === "music" ? "music" : "sfx";
-        const state = parts[2];
+        const state = parts[2] as "verified" | "fallback_preview" | "pending" | "unknown_outcome" | "failed";
         const operationId = parts[3]!;
-        const message = sanitizeWorkshopAudioText(ev.summary).slice(0, 240);
-        const outcome = state === "verified" || state === "fallback_preview" ? "completed" : state;
-        const notice = {
-          dedupeKey: audioTurnNoticeKey(snap.projectSessionId, kind, operationId, outcome ?? "failed"),
-          message,
-          showProviderAction: /暂不可用|任务状态暂无法确认/.test(message),
-          showWorkshopAction: true,
-        };
+        const projected = projectAudioRuntimeEventNotice({
+          projectSessionId: snap.projectSessionId,
+          kind,
+          state,
+          operationId,
+          summary: ev.summary,
+          ...(typeof ev.errorMessage === "string" ? { errorMessage: ev.errorMessage } : {}),
+        });
+        const { outcome, message, providerLabel } = projected;
         const tasks = readMediaTaskQueue(window.localStorage, snap.project.projectId);
         const existingTask = tasks.find((task) => task.operationId === operationId && task.kind === kind);
         if (existingTask?.status !== "ready" && existingTask?.status !== "completed") {
           writeMediaTaskQueue(window.localStorage, snap.project.projectId, upsertMediaTask(tasks, {
             operationId,
             kind,
-            label: existingTask?.label ?? (kind === "music" ? "AI 背景音乐" : "AI 音效"),
+            label: existingTask?.label ?? (kind === "music" ? tr("AI 背景音乐", "AI Music") : tr("AI 音效", "AI SFX")),
             status: outcome === "completed" ? "ready" : outcome === "pending" ? "pending" : "failed",
-            providerLabel: /^内置|正在生成内置/.test(message) ? "内置音频" : "外部音频服务商",
+            providerLabel,
             detail: message,
           }));
         }
@@ -4476,13 +4586,13 @@ export function createTurnController(context: TurnControllerContext) {
             delete step.summary;
             context.stream.renderLiveStream("timeline");
           }
-          emitDeduplicatedAudioTurnNotice(snap.projectSessionId, notice);
+          emitDeduplicatedAudioTurnNotice(snap.projectSessionId, projected);
         } else if (turnState.isMutatingTurn) {
           if (!step) {
             turnState.liveTimeline.push({
               id,
               kind: "tool",
-              label: kind === "music" ? "生成背景音乐" : "生成音效",
+              label: kind === "music" ? tr("生成背景音乐", "Generate BGM") : tr("生成音效", "Generate SFX"),
               status: "done",
               summary: message,
               startedAtMs: now,

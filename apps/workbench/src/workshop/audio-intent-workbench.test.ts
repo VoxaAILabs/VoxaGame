@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { MediaCapabilitiesStatusSchema, type MediaCapabilitiesStatus } from "@pressmake/protocol";
 import { createAudioWaveformStageController } from "./audio-waveform-stage.js";
 import {
+  classifyWorkshopAudioFailure,
   createMediaTasksAndAiGenController,
   formatWorkshopAudioNoticeCopy,
   resolveWorkshopAudioIntent,
@@ -13,7 +14,8 @@ import {
   type AssetsWorkshopLocalState,
   type AudioStageItem,
 } from "./types.js";
-import { projectWorkbenchTurnAudioNotice } from "../turns.js";
+import { projectAudioRuntimeEventNotice, projectWorkbenchTurnAudioNotice } from "../turns.js";
+import { setActiveWorkbenchLocale } from "../i18n/runtime-locale.js";
 import { readMediaTaskQueue } from "../workshop-helpers.js";
 
 const CANARIES = [
@@ -834,6 +836,184 @@ describe("Item 68 · Workbench Audio Intent, Separate Preview & Turn Notice Reda
       expect(warningBanner?.classList.contains("hidden")).toBe(true);
     } finally {
       h.cleanup();
+    }
+  });
+
+  it("distinguishes ElevenLabs HTTP 402 subscription_required from connection failures in zh-CN and en-US with 0 CJK leaks", async () => {
+    const CJK_RE = /[\u4e00-\u9fff]/;
+    try {
+      // 1. zh-CN: subscription_required + HTTP 402 -> clear plan message, NO Check Provider action
+      setActiveWorkbenchLocale("zh-CN");
+      expect(
+        classifyWorkshopAudioFailure({
+          httpStatus: 402,
+          providerErrorCode: "subscription_required",
+          providerErrorCategory: "auth_or_plan",
+        }),
+      ).toBe("plan_required");
+      expect(
+        classifyWorkshopAudioFailure({
+          httpStatus: 401,
+          providerErrorCategory: "auth_or_plan",
+        }),
+      ).toBe("connection_or_unavailable");
+
+      const zhPlanTurn = projectWorkbenchTurnAudioNotice({
+        projectSessionId: "sess-402",
+        kind: "music",
+        operationId: "op-bgm-402",
+        outcome: "failed",
+        provider: "elevenlabs",
+        model: "music_v2_5",
+        httpStatus: 402,
+        providerErrorCode: "subscription_required",
+        providerErrorCategory: "auth_or_plan",
+        errorMessage: "ElevenLabs music failed sk_canary_secret_999",
+      });
+      expect(zhPlanTurn.message).toBe("当前 ElevenLabs 套餐不支持音乐生成，可升级订阅套餐，或选择「试用内置音乐」。");
+      expect(zhPlanTurn.message).not.toContain("请检查服务商连接");
+      expect(zhPlanTurn.showProviderAction).toBe(false);
+      expect(zhPlanTurn.showWorkshopAction).toBe(true);
+      expect(zhPlanTurn.failureKind).toBe("plan_required");
+      expect(JSON.stringify(zhPlanTurn)).not.toContain("sk_canary_secret_999");
+
+      const zhUnknown402Turn = projectWorkbenchTurnAudioNotice({
+        projectSessionId: "sess-402",
+        kind: "music",
+        operationId: "op-bgm-402-unk",
+        outcome: "failed",
+        provider: "elevenlabs",
+        httpStatus: 402,
+        providerErrorCategory: "payment_unknown",
+      });
+      expect(zhUnknown402Turn.message).toContain("HTTP 402");
+      expect(zhUnknown402Turn.message).not.toContain("请检查服务商连接");
+      expect(zhUnknown402Turn.showProviderAction).toBe(false);
+      expect(zhUnknown402Turn.showWorkshopAction).toBe(true);
+
+      // True 401 auth/connection failure keeps Check Provider guidance & button
+      const zhAuth401Turn = projectWorkbenchTurnAudioNotice({
+        projectSessionId: "sess-402",
+        kind: "music",
+        operationId: "op-bgm-401",
+        outcome: "failed",
+        provider: "elevenlabs",
+        httpStatus: 401,
+        providerErrorCategory: "auth_or_plan",
+      });
+      expect(zhAuth401Turn.message).toBe("ElevenLabs 音乐暂不可用。请检查服务商连接，或选择「试用内置音乐」。");
+      expect(zhAuth401Turn.showProviderAction).toBe(true);
+      expect(zhAuth401Turn.showWorkshopAction).toBe(true);
+
+      // Live tool_finished audio-notice event in zh-CN
+      const zhRuntimePlan = projectAudioRuntimeEventNotice({
+        projectSessionId: "sess-402",
+        kind: "music",
+        state: "failed",
+        operationId: "op-bgm-rt-402",
+        summary: "当前 ElevenLabs 套餐不支持音乐生成，可升级订阅套餐，或选择「试用内置音乐」。",
+      });
+      expect(zhRuntimePlan.message).toBe("当前 ElevenLabs 套餐不支持音乐生成，可升级订阅套餐，或选择「试用内置音乐」。");
+      expect(zhRuntimePlan.showProviderAction).toBe(false);
+      expect(zhRuntimePlan.showWorkshopAction).toBe(true);
+
+      // 2. en-US: natural English copy with 0 CJK leaks across all notice projections
+      setActiveWorkbenchLocale("en-US");
+      const enPlanTurn = projectWorkbenchTurnAudioNotice({
+        projectSessionId: "sess-402",
+        kind: "music",
+        operationId: "op-bgm-402-en",
+        outcome: "failed",
+        provider: "elevenlabs",
+        model: "music_v2_5",
+        httpStatus: 402,
+        providerErrorCode: "subscription_required",
+        providerErrorCategory: "auth_or_plan",
+        errorMessage: "当前 ElevenLabs 套餐不支持音乐生成，可升级订阅套餐，或选择「试用内置音乐」。",
+      });
+      expect(enPlanTurn.message).toBe(
+        "Your current ElevenLabs plan does not include music generation. Upgrade your plan or try built-in music.",
+      );
+      expect(CJK_RE.test(enPlanTurn.message)).toBe(false);
+      expect(enPlanTurn.message).not.toMatch(/check provider connection/i);
+      expect(enPlanTurn.showProviderAction).toBe(false);
+      expect(enPlanTurn.showWorkshopAction).toBe(true);
+
+      const enUnknown402Turn = projectWorkbenchTurnAudioNotice({
+        projectSessionId: "sess-402",
+        kind: "music",
+        operationId: "op-bgm-402-unk-en",
+        outcome: "failed",
+        provider: "elevenlabs",
+        httpStatus: 402,
+        providerErrorCategory: "payment_unknown",
+      });
+      expect(enUnknown402Turn.message).toContain("HTTP 402");
+      expect(CJK_RE.test(enUnknown402Turn.message)).toBe(false);
+      expect(enUnknown402Turn.showProviderAction).toBe(false);
+
+      const enAuth401Turn = projectWorkbenchTurnAudioNotice({
+        projectSessionId: "sess-402",
+        kind: "music",
+        operationId: "op-bgm-401-en",
+        outcome: "failed",
+        provider: "elevenlabs",
+        httpStatus: 401,
+        providerErrorCategory: "auth_or_plan",
+      });
+      expect(enAuth401Turn.message).toContain("Check provider connection");
+      expect(CJK_RE.test(enAuth401Turn.message)).toBe(false);
+      expect(enAuth401Turn.showProviderAction).toBe(true);
+
+      const enRuntimePlan = projectAudioRuntimeEventNotice({
+        projectSessionId: "sess-402",
+        kind: "music",
+        state: "failed",
+        operationId: "op-bgm-rt-402-en",
+        summary: "当前 ElevenLabs 套餐不支持音乐生成，可升级订阅套餐，或选择「试用内置音乐」。",
+      });
+      expect(enRuntimePlan.message).toBe(
+        "Your current ElevenLabs plan does not include music generation. Upgrade your plan or try built-in music.",
+      );
+      expect(CJK_RE.test(enRuntimePlan.message)).toBe(false);
+      expect(enRuntimePlan.showProviderAction).toBe(false);
+
+      // 3. Workshop inline banner suppresses "Check Provider" and highlights "Try Built-in Music" on 402 subscription_required
+      const generateMusic = vi.fn().mockResolvedValueOnce({
+        outcome: "failed",
+        provider: "elevenlabs",
+        model: "music_v2_5",
+        retryable: true,
+        errorMessage: "ElevenLabs subscription_required",
+        userNotice: "当前 ElevenLabs 套餐不支持音乐生成，可升级订阅套餐，或选择「试用内置音乐」。",
+        canOfferBuiltinPreview: true,
+        provenance: {
+          httpStatus: 402,
+          providerErrorCode: "subscription_required",
+          providerErrorCategory: "auth_or_plan",
+        },
+      });
+      const h = makeWorkshopAudioHarness({ generateMusic });
+      try {
+        h.dom.aiAudioKindSelect.value = "music";
+        h.dom.aiAudioPromptInput.value = "stadium synth rock";
+        h.dom.aiAudioDurationInput.value = "12";
+        await h.controller.handleAiAudio(false);
+
+        const banner = h.container.findById("ai-audio-intent-notice");
+        expect(banner).not.toBeNull();
+        expect(banner?.allText()).toContain(
+          "Your current ElevenLabs plan does not include music generation. Upgrade your plan or try built-in music.",
+        );
+        expect(CJK_RE.test(banner?.allText() ?? "")).toBe(false);
+        const buttons = banner?.findButtons() ?? [];
+        expect(buttons.some((b) => b.dataset.audioNoticeAction === "check-provider")).toBe(false);
+        expect(buttons.some((b) => b.dataset.audioNoticeAction === "try-builtin-preview" && b.textContent === "Try Built-in Music")).toBe(true);
+      } finally {
+        h.cleanup();
+      }
+    } finally {
+      setActiveWorkbenchLocale("zh-CN");
     }
   });
 });

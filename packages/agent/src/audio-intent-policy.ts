@@ -354,9 +354,9 @@ export function formatAudioProviderDetailedUnavailableNotice(params: {
 
   switch (classification.providerErrorCode) {
     case "subscription_required":
-      return `${safeName} ${capLabel}需要更高订阅套餐（subscription_required），${altHint}。`;
+      return `当前 ${safeName} 套餐不支持${capLabel}生成，可升级订阅套餐，${altHint}。`;
     case "feature_not_available":
-      return `${safeName} 当前账号未开放此${capLabel}功能（feature_not_available），${altHint}。`;
+      return `当前 ${safeName} 套餐未开放${capLabel}生成功能，可升级订阅套餐，${altHint}。`;
     case "model_access_denied":
       return `${safeName} 所选${capLabel}模型暂不可用（model_access_denied），请切换模型，${altHint}。`;
     case "insufficient_credits":
@@ -368,8 +368,11 @@ export function formatAudioProviderDetailedUnavailableNotice(params: {
     case "concurrent_limit_exceeded":
       return `${safeName} 并发请求数达上限（concurrent_limit_exceeded），请稍后重试，${altHint}。`;
     default:
+      if (classification.httpStatus === 402 && classification.providerErrorCategory === "auth_or_plan") {
+        return `当前 ${safeName} 套餐不支持${capLabel}生成，可升级订阅套餐，${altHint}。`;
+      }
       if (classification.httpStatus === 402 || classification.providerErrorCategory === "payment_unknown") {
-        return `${safeName} ${capLabel}暂不可用（HTTP 402，服务商未提供具体原因）。请检查账户或订阅状态，${altHint}。`;
+        return `当前 ${safeName} 套餐或付费状态不支持${capLabel}生成（HTTP 402，服务商未提供具体原因），可升级订阅套餐或检查账户额度，${altHint}。`;
       }
       if (classification.httpStatus === 429) {
         return `${safeName} 暂时限制${capLabel}请求（HTTP 429），请稍后重试，${altHint}。`;

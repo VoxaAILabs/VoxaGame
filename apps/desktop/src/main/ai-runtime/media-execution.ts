@@ -258,13 +258,39 @@ function artifactFilename(job: MediaJobRecord, contentHash: string, mediaType: s
   return job.jobId + "-" + contentHash + ext;
 }
 
-function classifyMediaOutcome(outcome: { outcome: string; errorMessage?: string }): MediaJobSettledClassification | null {
+function classifyMediaOutcome(outcome: {
+  outcome: string;
+  errorMessage?: string;
+  reasonCode?: string;
+  provenance?: {
+    httpStatus?: number;
+    providerErrorCode?: string;
+    providerErrorCategory?: string;
+    reasonCode?: string;
+  };
+}): MediaJobSettledClassification | null {
   if (outcome.outcome === "completed") return { outcome: "completed" };
+  const extra = {
+    ...(outcome.provenance?.httpStatus !== undefined ? { httpStatus: outcome.provenance.httpStatus } : {}),
+    ...(outcome.provenance?.providerErrorCode ? { providerErrorCode: outcome.provenance.providerErrorCode } : {}),
+    ...(outcome.provenance?.providerErrorCategory ? { providerErrorCategory: outcome.provenance.providerErrorCategory } : {}),
+    ...((outcome.provenance?.reasonCode ?? outcome.reasonCode)
+      ? { reasonCode: outcome.provenance?.reasonCode ?? outcome.reasonCode }
+      : {}),
+  };
   if (outcome.outcome === "failed") {
-    return { outcome: "failed", ...(outcome.errorMessage ? { errorMessage: outcome.errorMessage } : {}) };
+    return {
+      outcome: "failed",
+      ...(outcome.errorMessage ? { errorMessage: outcome.errorMessage } : {}),
+      ...extra,
+    };
   }
   if (outcome.outcome === "unknown_outcome") {
-    return { outcome: "unknown_outcome", ...(outcome.errorMessage ? { errorMessage: outcome.errorMessage } : {}) };
+    return {
+      outcome: "unknown_outcome",
+      ...(outcome.errorMessage ? { errorMessage: outcome.errorMessage } : {}),
+      ...extra,
+    };
   }
   return null;
 }
@@ -946,7 +972,26 @@ export class DesktopMediaExecutor {
             ? formatAudioUnknownOutcomeNotice(providerName)
             : isBuiltin
               ? `内置${audioCapabilityLabelZh(capability)}生成失败，请重试。`
-              : formatAudioProviderUnavailableNotice(providerName, capability));
+              : storedReceipt &&
+                  (storedReceipt.providerErrorCode ||
+                    storedReceipt.httpStatus === 402 ||
+                    storedReceipt.httpStatus === 429 ||
+                    storedReceipt.providerErrorCategory === "payment_unknown")
+                ? formatAudioProviderDetailedUnavailableNotice({
+                    providerName,
+                    capability,
+                    classification: {
+                      reasonCode,
+                      confirmedNotExecuted: Boolean(job.confirmedNotExecuted),
+                      safeDiagnostic: storedReceipt.safeDiagnostic ?? "",
+                      ...(storedReceipt.httpStatus !== undefined ? { httpStatus: storedReceipt.httpStatus } : {}),
+                      ...(storedReceipt.providerErrorCode ? { providerErrorCode: storedReceipt.providerErrorCode } : {}),
+                      ...(storedReceipt.providerErrorCategory
+                        ? { providerErrorCategory: storedReceipt.providerErrorCategory }
+                        : {}),
+                    },
+                  })
+                : formatAudioProviderUnavailableNotice(providerName, capability));
       const userNotice = redactAudioDiagnostics(rawNotice, secrets);
       const provenance = sanitizeAudioReceipt(
         {
@@ -1772,7 +1817,11 @@ export class DesktopMediaExecutor {
           const classified = classifyAudioProviderError(err, secrets);
           const isTerminalFail = err instanceof FalAudioJobFailedError || classified.reasonCode === "invalid_payload";
           const userNotice = isTerminalFail
-            ? formatAudioProviderUnavailableNotice(providerName, job.kind as AudioCapability)
+            ? formatAudioProviderDetailedUnavailableNotice({
+                providerName,
+                capability: job.kind as AudioCapability,
+                classification: classified,
+              })
             : formatAudioUnknownOutcomeNotice(providerName);
           const failure = {
             errorMessage: redactAudioDiagnostics(`${userNotice} (${classified.safeDiagnostic})`, secrets),
@@ -1794,6 +1843,11 @@ export class DesktopMediaExecutor {
               state: isTerminalFail ? "failed" : "unknown_outcome",
               reasonCode: classified.reasonCode,
               sanitizedRemoteJobId: requestId,
+              ...(classified.httpStatus !== undefined ? { httpStatus: classified.httpStatus } : {}),
+              ...(classified.providerErrorCode ? { providerErrorCode: classified.providerErrorCode } : {}),
+              ...(classified.providerErrorCategory ? { providerErrorCategory: classified.providerErrorCategory } : {}),
+              ...(classified.providerRequestId ? { providerRequestId: classified.providerRequestId } : {}),
+              safeDiagnostic: classified.safeDiagnostic,
               userNotice,
             },
             secrets,
