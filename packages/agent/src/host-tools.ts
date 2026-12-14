@@ -64,6 +64,7 @@ import {
   DesignConstraintsSchema,
   EnvironmentAssetOrderSchema,
   EnvironmentLodTierSchema,
+  type AssetStageReceipt,
   type EnvironmentArchetype,
   type EnvironmentAssetOrder,
   type CompiledEnvironmentAssetReceipt,
@@ -142,16 +143,10 @@ import {
   type ResolvedOperationInvocation,
 } from "./operation-registry.js";
 import {
-  BLENDER_CAPABILITIES_ACTION,
-  BLENDER_CAPABILITIES_TOOL_NAME,
   resolveUnifiedToolDispatch,
   COMPILE_ENVIRONMENT_ASSET_ACTION,
-  COMPILE_ENVIRONMENT_ASSET_TOOL_NAME,
-  RUN_BLENDER_ASSET_JOB_ACTION,
-  RUN_BLENDER_ASSET_JOB_TOOL_NAME,
   UNIFIED_READ_ONLY_TOOLS,
   UNIFIED_TOOL_NAMES,
-  buildUnifiedHostTools,
   resolveToolSurface,
   type HostToolSurface,
 } from "./unified-tools.js";
@@ -422,6 +417,8 @@ export interface UnifiedHostToolCallbacks {
     outputRelDir: string;
     environmentReceipt?: CompiledEnvironmentAssetReceipt | undefined;
     blenderReceipt?: BlenderAssetJobReceipt | undefined;
+    blenderJobReceipts?: readonly string[] | undefined;
+    assetReceipt?: AssetStageReceipt | undefined;
   }>;
   toolSurface?: HostToolSurface;
   godot?: GodotControlledToolsCallbacks & {
@@ -1587,12 +1584,6 @@ type ToolAvailability = {
 };
 
 export function buildCodexDynamicToolSpecs<T extends ToolAvailability>(ctx: T): CodexDynamicToolSpec[] {
-  if (ctx.mode === "text") return [];
-  const requestedSurface = ctx.toolSurface ?? ctx.callbacks?.toolSurface;
-  const surface = resolveToolSurface(requestedSurface, { defaultSurface: "legacy" });
-  if (surface === "unified") {
-    return buildUnifiedHostTools(ctx);
-  }
   return DEFAULT_OPERATION_REGISTRY.buildToolSpecsForSurface(ctx, { defaultSurface: "legacy" });
 }
 
@@ -1641,6 +1632,13 @@ export async function executeUnifiedHostTool(
     }
   }
   return result;
+}
+
+// The leased Host callback resolves only after copying into the attempt.
+// Adoption remains owned by the post-publication CAS confirmation.
+function stagedReceipt(receipt: AssetStageReceipt): AssetStageReceipt {
+  const { adoptedCasVersion: _priorRevision, ...production } = receipt;
+  return { ...production, stages: ["produced", "staged"] };
 }
 
 function sanitizeEnvironmentSlotDirSegment(slotId: string): string {
@@ -1791,9 +1789,12 @@ async function executeCompileEnvironmentAssetOperation(
       const payload = {
         ok: true, outputDir: job.outputRelDir, receipt, lockedStrictOriginal, events,
         statusLabel: formatArchetypeCompileLabel(parsedOrder.archetype),
+        ...(job.assetReceipt ? { assetReceipt: stagedReceipt(job.assetReceipt) } : {}),
         manifestRelPath, receiptRelPath: `${job.outputRelDir}/receipt.json`,
         glbPaths: Object.fromEntries(receipt.entries.map(e => [e.lodTier, e.glbRelPath])),
         collision: manifest.collision, architecturalVariants: manifest.architecturalVariants,
+        footprints: manifest.footprints, footprintMeters: manifest.footprintMeters,
+        clearanceRadiusMeters: manifest.clearanceRadiusMeters,
       };
       return { ok: true, text: JSON.stringify(payload, null, 2), details: payload };
     }
@@ -1833,6 +1834,9 @@ async function executeCompileEnvironmentAssetOperation(
         glbPaths,
         receipt: compiled.receipt,
         collision: compiled.manifest.collision,
+        footprints: compiled.manifest.footprints,
+        footprintMeters: compiled.manifest.footprintMeters,
+        clearanceRadiusMeters: compiled.manifest.clearanceRadiusMeters,
         ...(compiled.manifest.architecturalVariants
           ? { architecturalVariants: compiled.manifest.architecturalVariants }
           : {}),
@@ -2014,6 +2018,7 @@ async function executeBlenderCapabilitiesOperation(
       ok: true,
       available: capability.available,
       ...(capability.version ? { version: capability.version } : {}),
+      verificationStatus: capability.verificationStatus,
       gltfExporterAvailable: capability.gltfExporterAvailable,
       sandboxMode: capability.sandboxMode,
       ...(capability.sandboxVerification ? { sandboxVerification: capability.sandboxVerification } : {}),
@@ -2262,6 +2267,15 @@ async function executeRunBlenderAssetJobOperation(
     const receipt: BlenderAssetJobReceipt = BlenderAssetJobReceiptSchema.parse(rawReceipt);
 
     const completed = receipt.status === "completed";
+    if (completed && (receipt.slotId !== parsedOrder.slotId || receipt.seed !== parsedOrder.seed ||
+        receipt.originMode !== parsedOrder.originMode || receipt.mode !== parsedOrder.mode ||
+        (parsedOrder.mode === "sandboxed-script" && receipt.sandboxMode !== "os-sandbox-verified") ||
+        receipt.lodEntries.some((entry) => entry.slotId !== parsedOrder.slotId))) {
+      throw new Error("Blender receipt mismatch for requested asset");
+    }
+    if (completed && staged?.blenderJobReceipts && !staged.blenderJobReceipts.includes(receipt.jobKey)) {
+      throw new Error("Missing Blender job key in stage receipt");
+    }
 
     // Strict post-execution receipt audit:
     // 1. Every reported artifact path MUST stay strictly under THIS invocation's `safeOutputDir`
@@ -2396,6 +2410,8 @@ async function executeRunBlenderAssetJobOperation(
     const payload: Record<string, unknown> = {
       ok: completed,
       status: receipt.status,
+      blenderJobReceipts: completed ? staged?.blenderJobReceipts ?? [receipt.jobKey] : [],
+      ...(completed && staged?.assetReceipt ? { assetReceipt: stagedReceipt(staged.assetReceipt) } : {}),
       lockedStrictOriginal,
       outputDir: safeOutputDir,
       receipt,
@@ -2444,69 +2460,6 @@ async function executeUnifiedHostToolInner(
   requestedToolName: string,
   requestedArgs: Record<string, unknown>,
 ): Promise<UnifiedHostToolResult> {
-  const isBlenderCapsCall =
-    requestedToolName === BLENDER_CAPABILITIES_TOOL_NAME ||
-    (requestedToolName === "pressmake_context" && requestedArgs.action === BLENDER_CAPABILITIES_ACTION);
-  if (isBlenderCapsCall) {
-    if (ctx.mode === "text") {
-      return Object.assign(
-        {
-          ok: false,
-          text: `Error: Tool "${requestedToolName}" is disabled in pure-text mode.`,
-          details: { errorCode: "TEXT_MODE_DISABLED" },
-        },
-        { errorCode: "TEXT_MODE_DISABLED" },
-      );
-    }
-    return executeBlenderCapabilitiesOperation(ctx, requestedArgs);
-  }
-  const isRunBlenderJobCall =
-    requestedToolName === RUN_BLENDER_ASSET_JOB_TOOL_NAME ||
-    (requestedToolName === "pressmake_asset" && requestedArgs.action === RUN_BLENDER_ASSET_JOB_ACTION);
-  if (isRunBlenderJobCall) {
-    if (ctx.mode === "text") {
-      return Object.assign(
-        {
-          ok: false,
-          text: `Error: Tool "${requestedToolName}" is disabled in pure-text mode.`,
-          details: { errorCode: "TEXT_MODE_DISABLED" },
-        },
-        { errorCode: "TEXT_MODE_DISABLED" },
-      );
-    }
-    if (ctx.mode === "plan") {
-      return Object.assign(
-        {
-          ok: false,
-          text: `Error: Tool "${requestedToolName}" (action "${RUN_BLENDER_ASSET_JOB_ACTION}") is blocked in Plan Mode (read-only). Submit a plan via pressmake_plan (submit_plan) or pressmake_submit_plan for creator approval first.`,
-        },
-        { errorCode: "PLAN_MODE_READ_ONLY" },
-      );
-    }
-    return executeRunBlenderAssetJobOperation(ctx, requestedArgs);
-  }
-  const isCompileEnvCall =
-    requestedToolName === COMPILE_ENVIRONMENT_ASSET_TOOL_NAME ||
-    (requestedToolName === "pressmake_asset" && requestedArgs.action === COMPILE_ENVIRONMENT_ASSET_ACTION);
-  if (isCompileEnvCall) {
-    if (ctx.mode === "text") {
-      return {
-        ok: false,
-        text: `Error: Tool "${requestedToolName}" is disabled in pure-text mode.`,
-        details: { errorCode: "TEXT_MODE_DISABLED" },
-      } as UnifiedHostToolResult;
-    }
-    if (ctx.mode === "plan") {
-      return Object.assign(
-        {
-          ok: false,
-          text: `Error: Tool "${requestedToolName}" (action "${COMPILE_ENVIRONMENT_ASSET_ACTION}") is blocked in Plan Mode (read-only). Submit a plan via pressmake_plan (submit_plan) or pressmake_submit_plan for creator approval first.`,
-        },
-        { errorCode: "PLAN_MODE_READ_ONLY" },
-      );
-    }
-    return executeCompileEnvironmentAssetOperation(ctx, requestedArgs);
-  }
   const { operationId: _, impactScope: _scope, permission: _permission, idempotent: _idempotent, viaQuarantinedLegacySurface: _legacy, ...result } =
     await DEFAULT_OPERATION_REGISTRY.executeOperation(ctx, requestedToolName, requestedArgs, executeHostOperation);
   return result;
@@ -2520,6 +2473,9 @@ async function executeHostOperation(
   const abortSignal = ctx.signal;
   try {
     abortSignal?.throwIfAborted();
+    if (canonicalOperationId === "context.blender_capabilities") return executeBlenderCapabilitiesOperation(ctx, rawArgs);
+    if (canonicalOperationId === "asset.compile_environment_asset") return executeCompileEnvironmentAssetOperation(ctx, rawArgs);
+    if (canonicalOperationId === "asset.run_blender_asset_job") return executeRunBlenderAssetJobOperation(ctx, rawArgs);
     if (canonicalOperationId === "context.stage_context") {
       const readOpt = async (rel: string) => {
         try {

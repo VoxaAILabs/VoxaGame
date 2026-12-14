@@ -15,6 +15,7 @@ import {
 import {
   DEFAULT_MAX_GLB_FILE_BYTES,
   inspectGlbBuffer,
+  readGlbDocument,
   tryReadDracoPrimitiveAttribute,
   type GlbBounds,
   type GlbInspectionReport,
@@ -34,6 +35,11 @@ const CORE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..
 
 export const MAX_OFFLINE_ART_KIT_BYTES = 8 * 1024 * 1024;
 export const KITBASH_RECIPES = ["city-pack", "coastal-pack", "hero-coupe", "landmark-arch"] as const;
+const urbanThemes = new Set(["urban", "modern", "realistic", "photorealistic", "night-city",
+  "urban-neon", "cyberpunk-noir", "cyberpunk", "neon", "tokyo", "rain-night", "cyberpunk-rain",
+  "midnight", "unbound-neon", "cyber-amber", "sunset-metro"]);
+const coastalThemes = new Set(["nature", "natural", "coastal", "golden-coast", "amalfi-azure", "sunset-ochre"]);
+
 export type KitbashRecipe = (typeof KITBASH_RECIPES)[number];
 
 export type OfflineArtKitEntryKind = "hdri" | "pbr-texture" | "model3d";
@@ -565,6 +571,12 @@ export async function generateParametricKitbash(
   if (!/^[a-z0-9][a-z0-9_-]{0,47}$/i.test(palette)) {
     throw new Error(`Invalid kitbash palette slug: "${palette}"`);
   }
+  const theme = palette.toLowerCase();
+  if (theme !== "default" && !(urbanThemes.has(theme) && options.recipe !== "coastal-pack") &&
+      !(coastalThemes.has(theme) && options.recipe !== "city-pack") &&
+      !(options.recipe === "hero-coupe" && ["vermilion", "cobalt", "emerald", "gold"].includes(theme))) {
+    throw new Error(`Unsupported kitbash palette "${palette}" for ${options.recipe}`);
+  }
   if (!options.outputPath || !options.outputPath.trim().toLowerCase().endsWith(".glb")) {
     throw new Error(`Kitbash outputPath must end with .glb (got "${String(options.outputPath)}")`);
   }
@@ -648,6 +660,13 @@ export async function generateParametricKitbash(
     }
     if (!inspectGlbSmoothNormals(bytes, options.signal)) {
       throw new Error("Generated kitbash GLB is missing valid unit-length _SMOOTH_NORMAL attributes");
+    }
+    if (urbanThemes.has(theme) && options.recipe === "landmark-arch") {
+      const { doc } = readGlbDocument(bytes);
+      const names = (doc.materials as { name?: string }[] | undefined)?.map((m) => m.name) ?? [];
+      if (!names.includes("mat_steel_brushed") || names.includes("mat_limestone_warm") || names.includes("mat_bougainvillea")) {
+        throw new Error("Urban landmark failed steel truss material validation");
+      }
     }
     const sha256 = sha256Hex(bytes);
 

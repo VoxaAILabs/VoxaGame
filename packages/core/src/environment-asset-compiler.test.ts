@@ -242,6 +242,46 @@ describe("Track A offline zero-blender environment asset compiler", () => {
     }
   });
 
+  it("binds the shared shop atlas, physical display depth, structural footprints and arch clearance to the exported geometry", async () => {
+    const dir = await makeTempOutDir("pm-env-near-");
+    const block = await compileEnvironmentAssetOrder(makeBaseOrder("street-block", { seed: 2099 }), dir);
+    const disk = JSON.parse(await readFile(block.manifestPath,"utf8")) as typeof block.manifest;
+    expect(disk.architecturalVariants).toHaveLength(4);
+    expect(disk.footprints).toHaveLength(4);
+    expect(disk.stats.totalBytes).toBeLessThan(8 * 1024 * 1024);
+    const io = new NodeIO();
+    for (const [index, entry] of disk.entries.entries()) {
+      const doc = await io.readBinary(await readFile(path.join(dir,entry.glbRelPath)));
+      const root = doc.getRoot();
+      const maps = root.listTextures().filter(tex => tex.getName().startsWith("storefront-atlas_"));
+      expect(maps).toHaveLength(4);
+      const size = [1024,512,256][index]!;
+      for (const map of maps) expect(map.getSize()).toEqual([size,size]);
+      if (index !== 0) continue;
+      const nodes = root.listNodes();
+      expect(root.listMeshes().length).toBeLessThanOrEqual(36);
+      expect(nodes.some(n => n.getName().endsWith("_Roller_Shutter"))).toBe(true);
+      for (const [lot, shape] of disk.footprints!.entries()) {
+        const [cx,cz] = shape.centerMeters;
+        expect(shape.id).toBe(disk.slotId + "/" + shape.label);
+        expect(shape.width).toBeCloseTo(2 * Math.max(...shape.footprintMeters.map(([x]) => x - cx)), 6);
+        expect(shape.length).toBeCloseTo(2 * Math.max(...shape.footprintMeters.map(([,z]) => z - cz)), 6);
+        expect(shape.footprintMeters.length).toBeGreaterThanOrEqual(4);
+        expect(shape.clearanceRadiusMeters).toBeCloseTo(Math.max(...shape.footprintMeters.map(([x,z]) => Math.hypot(x-cx,z-cz))), 5);
+        const part = (name: string) => nodes.find(n => n.getName() === `Shop_${lot}_${name}`)!.getMesh()!.listPrimitives()[0]!;
+        const depth = (name: string) => part(name).getAttribute("POSITION")!.getMax([])[2]!;
+        expect(depth("Display_Left") - depth("Recessed_Door")).toBeGreaterThan(0.3);
+        expect(depth("Recessed_Door") - depth("Interior")).toBeGreaterThan(0.2);
+        expect(part("Display_Left").getMaterial()!.getAlphaMode()).toBe("BLEND");
+        expect(part("Backlit_Sign").getMaterial()!.getEmissiveTexture()).toBeTruthy();
+        expect(depth("Condenser")).toBeLessThanOrEqual(Math.max(...shape.footprintMeters.map(p => p[1])));
+      }
+    }
+    const arch = await compileEnvironmentAssetOrder(makeBaseOrder("landmark-prop", { styleIntent: "Tokyo gantry arch" }),dir);
+    expect(arch.manifest.footprints![0]!.clearanceRadiusMeters).toBeGreaterThan(2.7);
+    expect(arch.manifest.collision).toMatchObject({ kind: "box", boxes: [{ label: "left-pier" }, { label: "right-pier" }] });
+  });
+
   it("is bit-for-bit deterministic for identical strict-original order + seed and varies cleanly across seeds", async () => {
     const dirA = await makeTempOutDir("pm-env-det-a-");
     const dirB = await makeTempOutDir("pm-env-det-b-");
