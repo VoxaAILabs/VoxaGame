@@ -70,6 +70,8 @@ export const BlenderCapabilityReportSchema = z
     gltfExporterAvailable: z.boolean(),
     sandboxMode: BlenderSandboxModeSchema,
     sandboxVerification: BlenderSandboxVerificationSchema.optional(),
+    verificationStatus: z.enum(["pending", "verifying", "verified", "failed", "unsupported"]).optional(),
+    sandboxPolicyHash: z.string().refine(isValidSha256Hex).optional(),
     supportedRecipes: z.array(BlenderLibraryRecipeIdSchema).max(32),
     maxConcurrency: z.number().int().min(1).max(4),
     defaultWallClockSec: z.number().int().min(30).max(600),
@@ -243,7 +245,29 @@ export const BlenderAssetJobReceiptSchema = z
   });
 export type BlenderAssetJobReceipt = z.infer<typeof BlenderAssetJobReceiptSchema>;
 
+/** The full LOD records bind geometry, PBR hashes, bounds and provenance to one output digest. */
+export const AssetStageReceiptSchema = z.object({
+  slotId: z.string().min(1),
+  jobKey: z.string().refine(isValidSha256Hex),
+  inputSha256Hex: z.string().refine(isValidSha256Hex),
+  outputSha256Hex: z.string().refine(isValidSha256Hex),
+  inputAssetHashes: z.record(z.string(), z.string()),
+  scriptSourceSha256: z.string().refine(isValidSha256Hex).optional(),
+  lodEntries: z.array(EnvironmentSlotManifestEntrySchema).min(1).max(64),
+  placeholderDimensionsMeters: z.object({
+    width: z.number().nonnegative(), height: z.number().nonnegative(), depth: z.number().nonnegative(),
+  }),
+  stages: z.union([
+    z.tuple([z.literal("produced")]),
+    z.tuple([z.literal("produced"), z.literal("staged")]),
+    z.tuple([z.literal("produced"), z.literal("staged"), z.literal("adopted")]),
+  ]),
+  adoptedCasVersion: z.number().int().nonnegative().optional(),
+}).strict();
+export type AssetStageReceipt = z.infer<typeof AssetStageReceiptSchema>;
+
 export interface BlenderAssetExecutor {
+  warmSandboxVerification?(opts?: { signal?: AbortSignal }): Promise<BlenderCapabilityReport>;
   probeCapabilities(opts?: {
     verifySandbox?: boolean;
     signal?: AbortSignal;
@@ -377,14 +401,13 @@ export function computeBlenderJobKeyPayload(input: BlenderJobKeyInput): BlenderJ
     inputAssetHashes: sortedInputAssetHashes,
   };
 
+  // Sandbox scripts can also consume PM_PARAMS. They must not alias a previous job.
+  if (input.order.recipeParams !== undefined) payload.recipeParams = normalizeJsonValue(input.order.recipeParams) as Record<string, unknown>;
   if (mode === "parametric-library") {
     if (input.order.recipeId === undefined) {
       throw new Error('computeBlenderJobKeyPayload requires order.recipeId for mode="parametric-library"');
     }
     payload.recipeId = BlenderLibraryRecipeIdSchema.parse(input.order.recipeId);
-    if (input.order.recipeParams !== undefined) {
-      payload.recipeParams = normalizeJsonValue(input.order.recipeParams) as Record<string, unknown>;
-    }
   } else {
     if (input.order.scriptSourceSha256 === undefined || !isValidSha256Hex(input.order.scriptSourceSha256)) {
       throw new Error(
@@ -403,8 +426,7 @@ export function computeBlenderJobKeyPayload(input: BlenderJobKeyInput): BlenderJ
  * Strict fail-closed gate for executing a Blender job mode against probed host capabilities:
  * - Unavailable Blender, missing glTF exporter, or `sandboxMode === "unavailable"` -> always `false`
  * - `"parametric-library"` -> allowed only in `"library-only"` or `"os-sandbox-verified"`
- * - `"sandboxed-script"` -> allowed strictly in `"os-sandbox-verified"` (and if a `sandboxVerification`
- *   record is attached, all isolation checks must pass with a non-"none" engine)
+ * - `"sandboxed-script"` -> allowed strictly in `"os-sandbox-verified"` with a passing verification record
  */
 export function canRunBlenderJobMode(
   capability: BlenderCapabilityReport,
@@ -427,7 +449,7 @@ export function canRunBlenderJobMode(
       return false;
     }
     const verification = capability.sandboxVerification;
-    if (verification !== undefined) {
+    if (verification && (!capability.verificationStatus || capability.verificationStatus === "verified")) {
       return (
         verification.engine !== "none" &&
         verification.denyHomeRead &&
@@ -436,7 +458,6 @@ export function canRunBlenderJobMode(
         verification.writeScopedToOutput
       );
     }
-    return true;
   }
   return false;
 }

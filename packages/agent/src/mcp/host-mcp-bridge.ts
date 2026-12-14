@@ -103,6 +103,9 @@ export interface HostMcpBridgeOptions {
   baseRevision?: number;
   baselineArtDirection?: ArtDirection | null;
   blockedMediaKinds?: readonly MediaOperationKind[];
+  strictZeroExternalAssets?: boolean;
+  originMode?: UnifiedHostToolContext["originMode"];
+  blenderExecutor?: UnifiedHostToolContext["blenderExecutor"];
   userPrompt?: string;
   signal?: AbortSignal;
   callbacks?: UnifiedHostToolCallbacks;
@@ -327,6 +330,9 @@ export class HostMcpBridge {
         ? { baselineArtDirection: options.baselineArtDirection }
         : {}),
       ...(options.userPrompt !== undefined ? { userPrompt: options.userPrompt } : {}),
+      ...(options.blenderExecutor ? { blenderExecutor: options.blenderExecutor } : {}),
+      ...(options.originMode ? { originMode: options.originMode } : {}),
+      ...(options.strictZeroExternalAssets ? { strictZeroExternalAssets: true } : {}),
       ...(options.blockedMediaKinds ? { blockedMediaKinds: options.blockedMediaKinds } : {}),
       signal: this.signal,
       mediaAsyncDefaults: true,
@@ -777,6 +783,7 @@ export class HostMcpBridge {
       const startedAt = Date.now();
       const timeoutMs =
         this.options.toolCallTimeoutMs ??
+        DEFAULT_OPERATION_REGISTRY.resolveAnyInvocation(toolName, args)?.operation.timeoutMs ??
         (DEFAULT_OPERATION_REGISTRY.isLongRunningTool(toolName)
           ? LONG_TOOL_CALL_TIMEOUT_MS
           : DEFAULT_TOOL_CALL_TIMEOUT_MS);

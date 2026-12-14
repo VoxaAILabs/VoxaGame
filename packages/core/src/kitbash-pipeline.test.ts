@@ -417,6 +417,25 @@ describe("Offline PressMake Art Kit & Parametric Blender Kitbash Pipeline", () =
     expect(resolveKitbashScriptPath(asarScript)).not.toBe(asarScript);
   });
 
+  it("rejects unknown themes and replays the cyberpunk-noir 2099 orders without a coastal arch", async (ctx) => {
+    const ws = await mkdtemp(path.join(os.tmpdir(), "pm-kitbash-noir-"));
+    tempDirs.push(ws);
+    const options = { workspaceDir: ws, seed: 2099, outputPath: "assets/models/arch.glb" };
+    await expect(generateParametricKitbash({ ...options, recipe: "landmark-arch", palette: "typo-city" }))
+      .rejects.toThrow("Unsupported kitbash palette");
+    if (!(await discoverBlenderCli()).compatible) return ctx.skip();
+    for (const recipe of ["hero-coupe", "city-pack", "landmark-arch"] as const) {
+      await generateParametricKitbash({ ...options, recipe, palette: "cyberpunk-noir" });
+      const glb = await readFile(path.join(ws, options.outputPath));
+      const json = glb.subarray(20, 20 + glb.readUInt32LE(12)).toString();
+      expect(json).not.toMatch(/mat_limestone_warm|mat_bougainvillea/);
+      if (recipe === "landmark-arch") {
+        expect(json).toContain("mat_steel_brushed");
+        expect(json).toContain("mat_neon_primary");
+      }
+    }
+  }, 60_000);
+
   it(
     "runs Blender 5.2+ smoke test for parametric landmark-arch generation and stylized-cel _SMOOTH_NORMAL actor processing",
     async (ctx) => {

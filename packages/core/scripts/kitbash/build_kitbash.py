@@ -386,7 +386,7 @@ HERO_COUPE_PALETTES = {
 
 def build_hero_coupe(seed: int, palette: str):
     rng = random.Random(seed)
-    pal = HERO_COUPE_PALETTES.get(palette.lower(), HERO_COUPE_PALETTES["default"])
+    pal = HERO_COUPE_PALETTES[resolve_palette("hero-coupe", palette)]
     paint_shift = (rng.uniform(-0.02, 0.02), rng.uniform(-0.015, 0.015), rng.uniform(-0.015, 0.015))
     paint_rgb = tuple(max(0.02, min(0.98, pal["paint"][i] + paint_shift[i])) for i in range(3))
 
@@ -789,6 +789,37 @@ CITY_PALETTES = {
 }
 
 
+# Only exact, documented themes may select an architecture. In particular,
+# missing/unknown city themes must never resolve to a coastal landmark.
+CITY_THEMES = {
+    "urban": "default", "modern": "default", "realistic": "default", "photorealistic": "default",
+    "night-city": "unbound-neon", "urban-neon": "unbound-neon", "cyberpunk-noir": "unbound-neon",
+    "cyberpunk": "unbound-neon", "neon": "unbound-neon", "tokyo": "unbound-neon",
+    "rain-night": "unbound-neon", "cyberpunk-rain": "unbound-neon", "midnight": "unbound-neon",
+    "unbound-neon": "unbound-neon", "cyber-amber": "cyber-amber", "sunset-metro": "sunset-metro",
+}
+COASTAL_THEMES = {"nature": "amalfi-azure", "natural": "amalfi-azure", "coastal": "golden-coast",
+                  "golden-coast": "golden-coast", "amalfi-azure": "amalfi-azure", "sunset-ochre": "sunset-ochre"}
+
+
+def resolve_palette(recipe, palette):
+    key = palette.strip().lower()
+    if key == "default":
+        return key
+    if recipe == "hero-coupe":
+        if key in HERO_COUPE_PALETTES:
+            return key
+        if key in CITY_THEMES:
+            return "unbound-neon" if CITY_THEMES[key] == "unbound-neon" else "midnight"
+        if key in COASTAL_THEMES:
+            return "golden-coast"
+    if recipe in ("landmark-arch", "city-pack") and key in CITY_THEMES:
+        return CITY_THEMES[key]
+    if recipe in ("landmark-arch", "coastal-pack") and key in COASTAL_THEMES:
+        return COASTAL_THEMES[key]
+    raise ValueError(f"Unsupported palette {key!r} for {recipe}")
+
+
 def make_gantry_sign_image(header_text: str, accent_rgb):
     w, h = 512, 128
     img = np.zeros((h, w, 4), dtype=np.float32)
@@ -818,7 +849,7 @@ def make_gantry_sign_image(header_text: str, accent_rgb):
 
 
 def build_city_pack(seed: int, palette: str):
-    pal = CITY_PALETTES.get(palette.lower(), CITY_PALETTES["default"])
+    pal = CITY_PALETTES[resolve_palette("city-pack", palette)]
     sign_img = make_gantry_sign_image(pal["header"], pal["cyan"])
 
     mats = [
@@ -1309,7 +1340,7 @@ def make_coastal_materials(pal, banner_img=None):
 
 
 def build_coastal_pack(seed: int, palette: str):
-    pal = COASTAL_PALETTES.get(palette.lower(), COASTAL_PALETTES["default"])
+    pal = COASTAL_PALETTES[resolve_palette("coastal-pack", palette)]
     banner_img = make_coastal_banner_image(pal["banner"])
     mats = make_coastal_materials(pal, banner_img=banner_img)
 
@@ -1463,9 +1494,9 @@ def build_coastal_pack(seed: int, palette: str):
 # RECIPE 4: landmark-arch — Standalone Grounded Sculpted Landmark Arch (Y=0)
 # ---------------------------------------------------------------------------
 def build_landmark_arch(seed: int, palette: str):
-    pal_key = palette.lower()
-    if pal_key in ("night-city", "unbound-neon", "cyber-amber"):
-        pal = CITY_PALETTES.get(pal_key, CITY_PALETTES["default"])
+    pal_key = resolve_palette("landmark-arch", palette)
+    if palette.strip().lower() in CITY_THEMES:
+        pal = CITY_PALETTES[pal_key]
         mats = [
             make_mat("mat_concrete_dark", (0.12, 0.13, 0.16), metallic=0.08, roughness=0.78),
             make_mat("mat_steel_dark", (0.15, 0.17, 0.22), metallic=0.85, roughness=0.28),
@@ -1482,18 +1513,23 @@ def build_landmark_arch(seed: int, palette: str):
             add_beveled_box(bm, px, 0.0, 5.20, 1.9, 2.4, 7.10, 1, bevel=0.08, smooth=True)
             add_box(bm, px - side * 0.98, 0.0, 5.20, 0.14, 0.24, 6.4, 3)
             add_box(bm, px, -1.24, 5.20, 0.22, 0.14, 6.2, 4)
-        n_seg = 11
-        for i in range(n_seg):
-            t = (i + 0.5) / n_seg
-            th = t * math.pi
-            cx = math.cos(th) * span
-            cz = 7.4 + math.sin(th) * 4.4
-            add_beveled_box(bm, cx, 0.0, cz, 2.55, 2.55, 1.55, 1 if i % 2 == 0 else 2, bevel=0.07, rot_euler=(0.0, -(th - math.pi * 0.5), 0.0), smooth=True)
-            add_box(bm, cx, -1.32, cz, 2.15, 0.16, 0.24, 3 if i != n_seg // 2 else 5, rot_euler=(0.0, -(th - math.pi * 0.5), 0.0))
-            add_box(bm, cx, 1.32, cz, 2.15, 0.16, 0.24, 4 if i != n_seg // 2 else 5, rot_euler=(0.0, -(th - math.pi * 0.5), 0.0))
+        # Open Warren truss with two braced steel planes and continuous edge lighting.
+        for sy in (-0.78, 0.78):
+            for z in (7.65, 9.55):
+                add_beveled_box(bm, 0, sy, z, 18.3, 0.36, 0.32, 2, bevel=0.05, smooth=True)
+                add_box(bm, 0, sy * 1.26, z, 18.2, 0.08, 0.09, 3 if z < 8 else 4)
+            for i in range(14):
+                x = -span + 2 * span * i / 14
+                za, zb = (7.65, 9.55) if i % 2 else (9.55, 7.65)
+                add_strut(bm, (x, sy, za), (x + span / 7, sy, zb), 0.11, 2, segs=8)
+                add_strut(bm, (x, -0.78, za), (x, 0.78, za), 0.09, 1, segs=8)
+            for sx in (-1, 1):
+                for k in range(3):
+                    add_box(bm, sx * (6.2 + k * 0.38), sy * 1.4, 8.6, 0.18, 0.13, 1.18,
+                            5, rot_euler=(0, sx * 0.36, 0))
         finalize_prefab("Landmark_Arch", bm, mats, smooth=None, uv_scale=0.25)
     else:
-        pal = COASTAL_PALETTES.get(pal_key, COASTAL_PALETTES["default"])
+        pal = COASTAL_PALETTES[pal_key]
         mats = make_coastal_materials(pal, banner_img=None)
         bm = bmesh.new()
         build_voussoir_arch_bmesh(bm, seed=seed, grounded_zero=True)
