@@ -21,6 +21,7 @@ import {
 } from "./composer-attachments.js";
 import { el } from "./dom.js";
 import {
+  bindHomeFooterExternalLink,
   bindHomeInspirationChips,
   createHomeRecentsController,
 } from "./home-lobby.js";
@@ -3793,6 +3794,13 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
       inputEl: dom.inpWelcomeHeroIdea,
       getLocale: currentLocale,
       onBeforeFill: () => cancelWelcomePreparation("input"),
+    });
+    bindHomeFooterExternalLink({
+      linkEl:
+        typeof document !== "undefined" && typeof document.getElementById === "function"
+          ? document.getElementById("home-lobby-voxa3d-link")
+          : null,
+      desktop,
     });
     context.turns.setOnHomeAttachmentsChanged?.(() => cancelWelcomePreparation("attachments"));
     const handleWelcomeHeroSubmit = async (opts?: {

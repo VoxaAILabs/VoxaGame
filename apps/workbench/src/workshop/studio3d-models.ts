@@ -1,4 +1,7 @@
-import { MAX_AUTOMATIC_MODEL3D_PREVIEW_BYTES } from "@pressmake/protocol";
+import {
+  MAX_AUTOMATIC_MODEL3D_PREVIEW_BYTES,
+  type MediaCapabilitiesStatus,
+} from "@pressmake/protocol";
 import type { WorkspaceFileEntry } from "../types.js";
 import type { PersistedMediaTask } from "../workshop-helpers.js";
 import { tr } from "../i18n/runtime-locale.js";
@@ -209,4 +212,18 @@ export function filterVisibleMediaTasks(
   }
 
   return { visibleTasks, obsoleteTasks };
+}
+
+export type Studio3dVoxaPromoState = "unconfigured" | "configured";
+
+/**
+ * Resolves the 3D Models tab Voxa3D touchpoint state:
+ * - "unconfigured": show the restrained neutral guide strip with Configure Key + Visit voxa3d.ai ↗
+ * - "configured": collapse to a quiet corner attribution (`Powered by Voxa3D ↗`)
+ */
+export function resolveStudio3dVoxaPromoState(
+  caps: Pick<MediaCapabilitiesStatus, "providers"> | null | undefined,
+): Studio3dVoxaPromoState {
+  const voxa = caps?.providers?.find((p) => p.id === "voxa3d");
+  return voxa && (voxa.hasSecret || voxa.connected) ? "configured" : "unconfigured";
 }

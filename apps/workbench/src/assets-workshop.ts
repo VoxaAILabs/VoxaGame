@@ -29,7 +29,9 @@ import {
   formatPlain3dModelOptionLabels,
   partitionStudio3dFiles,
   pickDefaultStudio3dSelection,
+  resolveStudio3dVoxaPromoState,
 } from "./workshop/studio3d-models.js";
+import { VOXA3D_DESKTOP_PROMO_URL, openVoxa3dExternal } from "./voxa3d-promo.js";
 import {
   formatAudioDuration,
   formatSlotImageErrorZh,
@@ -290,6 +292,20 @@ export function createAssetsWorkshop(context: AssetsWorkshopContext) {
       dom.ai3dCapBadge.title = tr("点击前往服务商设置连接 3D 模型生成服务", "Open Provider Settings to connect a 3D model generator");
       dom.ai3dCapBadge.classList.remove("saved");
       dom.ai3dCapBadge.classList.add("warn");
+    }
+
+    const voxaPromoState = resolveStudio3dVoxaPromoState(caps);
+    const voxaConfigured = voxaPromoState === "configured";
+    const getById =
+      typeof document !== "undefined" && typeof document.getElementById === "function"
+        ? (id: string) => document.getElementById(id)
+        : () => null;
+    const voxaGuideEl = getById("studio3d-voxa-guide");
+    const voxaPoweredEl = getById("studio3d-voxa-powered");
+    voxaGuideEl?.classList.toggle("hidden", voxaConfigured);
+    if (voxaPoweredEl) {
+      voxaPoweredEl.dataset.voxa3dConfigured = String(voxaConfigured);
+      voxaPoweredEl.classList.toggle("hidden", !voxaConfigured || localState.studio3dMode !== "ai");
     }
   }
 
@@ -1104,6 +1120,20 @@ export function createAssetsWorkshop(context: AssetsWorkshopContext) {
     dom.ai3dCapBadge.addEventListener("click", () => {
       void context.settings.openAiSettingsModal("providers", undefined, { providerFilter: "model3d" });
     });
+    if (typeof document !== "undefined" && typeof document.getElementById === "function") {
+      document.getElementById("btn-studio3d-voxa-config")?.addEventListener("click", () => {
+        void context.settings.openAiSettingsModal("providers", undefined, {
+          providerFilter: "model3d",
+          expandProviderId: "voxa3d",
+        });
+      });
+      for (const extId of ["link-studio3d-voxa-visit", "studio3d-voxa-powered"]) {
+        document.getElementById(extId)?.addEventListener("click", (ev) => {
+          ev.preventDefault();
+          openVoxa3dExternal(desktop, VOXA3D_DESKTOP_PROMO_URL);
+        });
+      }
+    }
     dom.ai3dModelSelect.addEventListener("change", () => {
       localState.ai3dModelOverride = dom.ai3dModelSelect.value;
       mediaTasks.syncAi3dPromptLimit();

@@ -662,6 +662,23 @@ button,input,select,textarea{font:inherit;color:inherit}
 
 /* Pagination / Quiet Action Button */
 .pm-load-more{display:flex;justify-content:center;padding-top:6px}
+.pm-gallery-footer{
+  margin-top:20px;
+  padding:20px 0 6px;
+  border-top:1px solid var(--c-line);
+  text-align:center;
+  font-size:12px;
+  color:var(--c-text-3);
+}
+.pm-gallery-footer-link{
+  color:var(--c-text-2);
+  transition:color 150ms ease;
+}
+.pm-gallery-footer-link:hover{
+  color:var(--c-text);
+  text-decoration:underline;
+  text-underline-offset:3px;
+}
 .pm-btn{
   appearance:none;
   border:none;
@@ -1788,6 +1805,9 @@ export function renderCommunitySquareHtml(params: {
 
       ${cardsHtml}
       ${nextPageHtml}
+      <footer class="pm-gallery-footer" data-voxa-ecosystem-footer="true">
+        <span>Made with VoxaGame · 3D powered by </span><a class="pm-gallery-footer-link" href="https://voxa3d.ai/?utm_source=voxagame&amp;utm_medium=cloud_portal" target="_blank" rel="noopener noreferrer">Voxa3D ↗</a>
+      </footer>
     </section>
   `;
 

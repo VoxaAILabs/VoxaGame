@@ -271,6 +271,7 @@ describe("providers-panel unreadable secret UX and bilingual completeness", () =
         };
       }),
       saveAiSettings: vi.fn(async (next) => next),
+      openExternalUrl: vi.fn(async () => ({ ok: true as const })),
       testByokConnection: vi.fn(async ({ providerId }: { providerId?: string }) => ({
         ok: true,
         latencyMs: 84,
@@ -513,5 +514,35 @@ describe("providers-panel unreadable secret UX and bilingual completeness", () =
     expect(savedCard.querySelector(".secret-badge")!.textContent).toBe("Saved");
     expect(savedCard.querySelector('[data-provider-test-btn="true"]')).toBeNull();
     expect(savedCard.textContent).not.toContain("Untested");
+  });
+
+  it("renders a quiet bilingual voxa3d.ai API key link inside Voxa3D drawer and opens it via desktop.openExternalUrl", async () => {
+    setActiveWorkbenchLocale("en-US");
+    const { dom, desktop, panel } = createHarness({ configured: [], unreadable: [] });
+    panel.setSelection("all", "voxa3d");
+    panel.render();
+
+    const voxaCard = dom.providersAvailableList.children.find((el) => el.dataset.providerId === "voxa3d")!;
+    const enLink = voxaCard.querySelector('[data-voxa3d-get-key="true"]')!;
+    expect(enLink).not.toBeNull();
+    expect(enLink.textContent).toBe("Get API key at voxa3d.ai ↗");
+    expect(CJK_RE.test(voxaCard.textContent)).toBe(false);
+
+    await enLink.click();
+    expect(desktop.openExternalUrl).toHaveBeenCalledWith({
+      url: "https://voxa3d.ai/?utm_source=voxagame&utm_medium=desktop_app",
+    });
+
+    setActiveWorkbenchLocale("zh-CN");
+    panel.render();
+    const zhCard = dom.providersAvailableList.children.find((el) => el.dataset.providerId === "voxa3d")!;
+    const zhLink = zhCard.querySelector('[data-voxa3d-get-key="true"]')!;
+    expect(zhLink.textContent).toBe("前往 voxa3d.ai 获取 Key ↗");
+
+    // Non-Voxa3D providers must not display the Voxa3D key link
+    panel.setSelection("all", "elevenlabs");
+    panel.render();
+    const elevenCard = dom.providersAvailableList.children.find((el) => el.dataset.providerId === "elevenlabs")!;
+    expect(elevenCard.querySelector('[data-voxa3d-get-key="true"]')).toBeNull();
   });
 });

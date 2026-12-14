@@ -868,6 +868,11 @@ export function createStudio3dStageController(
     }
     dom.assetsAi3dSection.classList.toggle("hidden", mode !== "ai");
     dom.assets3dSection.classList.toggle("hidden", mode !== "procedural");
+    const voxaPoweredEl = document.getElementById("studio3d-voxa-powered");
+    if (voxaPoweredEl) {
+      const configured = voxaPoweredEl.dataset.voxa3dConfigured === "true";
+      voxaPoweredEl.classList.toggle("hidden", !configured || mode !== "ai");
+    }
   }
 
   function populateComposerWith3dModel(params: {

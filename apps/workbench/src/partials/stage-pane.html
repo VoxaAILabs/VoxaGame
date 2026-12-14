@@ -589,11 +589,47 @@
                 <button class="filter-pill active" data-studio3d-mode="ai" type="button" role="tab" aria-selected="true" data-i18n="studio3d.modeAi">AI 生成</button>
                 <button class="filter-pill" data-studio3d-mode="procedural" type="button" role="tab" aria-selected="false" data-i18n="studio3d.modeProcedural">免费低模</button>
               </div>
-              <span class="agent-muted studio3d-prompt-limit" id="ai-3d-prompt-limit" hidden></span>
+              <div class="studio3d-dock-header-meta">
+                <span class="agent-muted studio3d-prompt-limit" id="ai-3d-prompt-limit" hidden></span>
+                <a
+                  class="studio3d-voxa-powered hidden"
+                  id="studio3d-voxa-powered"
+                  href="https://voxa3d.ai/?utm_source=voxagame&amp;utm_medium=desktop_app"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  data-voxa3d-external="true"
+                  data-voxa3d-configured="false"
+                  data-i18n="voxa3dPromo.studio3dPoweredBy"
+                  data-i18n-title="voxa3dPromo.homeFooterTitle"
+                  title="在系统浏览器打开 voxa3d.ai"
+                >Powered by Voxa3D ↗</a>
+              </div>
             </div>
 
             <!-- AI High-Detail 3D -->
             <div id="assets-ai-3d-section">
+              <div class="studio3d-voxa-guide" id="studio3d-voxa-guide" role="region" aria-label="Voxa3D 连接引导" data-i18n-aria-label="voxa3dPromo.studio3dGuideAria">
+                <span class="studio3d-voxa-guide-text" data-i18n="voxa3dPromo.studio3dGuideText">连接 Voxa3D 后，可直接文生 / 图生高精 PBR 3D 模型</span>
+                <div class="studio3d-voxa-guide-actions">
+                  <button
+                    class="studio3d-voxa-config-btn"
+                    id="btn-studio3d-voxa-config"
+                    type="button"
+                    data-i18n="voxa3dPromo.studio3dConfigureKey"
+                  >配置 Key</button>
+                  <a
+                    class="studio3d-voxa-ext-link"
+                    id="link-studio3d-voxa-visit"
+                    href="https://voxa3d.ai/?utm_source=voxagame&amp;utm_medium=desktop_app"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    data-voxa3d-external="true"
+                    data-i18n="voxa3dPromo.studio3dVisitLink"
+                    data-i18n-title="voxa3dPromo.getKeyTitle"
+                    title="在系统浏览器打开 voxa3d.ai 获取 API Key"
+                  >前往 voxa3d.ai ↗</a>
+                </div>
+              </div>
               <div class="studio3d-slot-context hidden" id="ai-3d-slot-context" role="status">
                 <span class="studio3d-slot-context-text" id="ai-3d-slot-context-text"></span>
                 <button class="quiet-btn studio3d-slot-context-clear" id="btn-ai-3d-slot-context-clear" type="button" data-i18n="studio3d.unlinkSlot">取消关联</button>
