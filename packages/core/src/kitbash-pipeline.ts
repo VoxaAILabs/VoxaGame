@@ -1,6 +1,6 @@
+import { createTempWorkspace } from "./healthy-temp.js";
 import { constants, copyFileSync, existsSync, lstatSync, realpathSync, unlinkSync } from "node:fs";
 import { mkdir, mkdtemp, realpath, rm, rmdir, writeFile } from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { assertSafeRelativePosixPath } from "@pressmake/protocol";
@@ -607,7 +607,7 @@ export async function generateParametricKitbash(
   }
 
   const scriptPath = resolveKitbashScriptPath(options.scriptPath);
-  const tempDir = await mkdtemp(path.join(await realpath(os.tmpdir()), "pm-kitbash-"));
+  const tempDir = await createTempWorkspace("pm-kitbash-");
   const tempOut = path.join(tempDir, "kitbash.glb");
 
   try {

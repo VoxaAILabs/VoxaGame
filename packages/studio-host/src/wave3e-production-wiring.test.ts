@@ -853,6 +853,15 @@ describe("Background refinement promotion", () => {
         await host.awaitCreationReview();
         const receipt = (await loadCreationJobReceipt(dir))!;
         const stage = receipt.stageReceipts!.find(r => r.stage === "targeted-refinement");
+        if (scenario === "unavailable baseline" || scenario === "no comparison") {
+          expect(authorBases).toEqual([]);
+          expect(pairs).toHaveLength(0);
+          expect(stage).toBeUndefined();
+          expect(receipt.activeDraftRevision).toBe(1);
+          expect(receipt.visualReviewStatus).not.toBe("visual_passed");
+          expect(commits).toHaveLength(0);
+          return;
+        }
         expect(authorBases, stage?.unmetNote).toEqual(lastRound === 2 ? [1, 2] : shouldRetry ? [1, 1] : [1]);
         await expect(grants.at(-1)!()).rejects.toThrow(/ended/);
         if (scenario === "CAS changed") {
@@ -893,8 +902,8 @@ describe("Background refinement promotion", () => {
             return;
           }
           const authorFailed = ["fatal", "crash", "unsettled", "cancelled"].includes(scenario);
-          const expectedOutcome = ["critic offline", "invalid candidate review", "unavailable baseline"].includes(scenario) ? "critic_unavailable"
-            : scenario === "no comparison" ? "comparison_unavailable" : scenario === "tie" ? "comparison_tied"
+          const expectedOutcome = ["critic offline", "invalid candidate review"].includes(scenario) ? "critic_unavailable"
+            : scenario === "tie" ? "comparison_tied"
             : scenario === "regression" ? "refinement_regressed" : scenario === "slow mobile" ? "performance_regressed"
             : scenario === "timeout" ? "refinement_timeout" : scenario === "bad build" ? "refinement_build_failed"
             : scenario === "invalid frames" ? "evidence_invalid"
@@ -906,7 +915,6 @@ describe("Background refinement promotion", () => {
             candidateSourceRev: expect.stringMatching(/^[0-9a-f]{64}$/) });
           if (scenario === "tampered GLB") expect(failure?.assetJobKeys.length).toBe(1);
           if (scenario === "regression") expect(failure?.comparison?.winner).toBe("A");
-          if (scenario === "no comparison" || scenario === "unavailable baseline") expect(pairs).toHaveLength(0);
           if (scenario === "bad build") {
             expect(failure!.candidateSourceRev).not.toBe(failure!.baselineSourceRev);
             const cas = new LocalCasStore(path.join(dir, ".pressmake", "cas"));
@@ -1058,6 +1066,14 @@ describe("Production receipt and asset regressions", () => {
       await host.close();
       await rm(dir, { recursive: true, force: true });
     }
+  });
+
+  it("drops resolved unavailable probes so the same Worker can recover", async () => {
+    const warm = vi.fn(async () => verified).mockResolvedValueOnce({ ...verified, available: false, sandboxMode: "unavailable" });
+    const executor = { warmSandboxVerification: warm, probeCapabilities: vi.fn(), runAssetJob: vi.fn() };
+    expect((await blenderStageContext(executor)).blenderCapability?.available).toBe(false);
+    expect((await blenderStageContext(executor)).blenderCapability?.available).toBe(true);
+    expect(warm).toHaveBeenCalledTimes(2);
   });
 
   it("bounds the shared warmup wait at 2.5s, preserves late success and releases cancelled waiters", async () => {

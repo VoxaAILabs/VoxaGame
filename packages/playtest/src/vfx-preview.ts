@@ -1,3 +1,4 @@
+import { ensureLauncherTempDir } from "@pressmake/core";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
@@ -607,6 +608,7 @@ async function withPreviewPage<T>(
     options.signal?.throwIfAborted();
     const resolvedBin = await resolveChromiumBinary(options.executablePath);
     options.signal?.throwIfAborted();
+    ensureLauncherTempDir();
     browser = await chromium.launch({
       headless: options.headless ?? true,
       chromiumSandbox: true,

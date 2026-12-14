@@ -1,7 +1,7 @@
+import { createTempWorkspace } from "@pressmake/core";
 import { mediaBlocked } from "@pressmake/protocol";
 import { randomUUID } from "node:crypto";
-import { lstat, mkdtemp, readFile, rm } from "node:fs/promises";
-import os from "node:os";
+import { lstat, readFile, rm } from "node:fs/promises";
 import path from "node:path";
 import { Type } from "typebox";
 import { defineTool, type ToolDefinition } from "@earendil-works/pi-coding-agent";
@@ -1859,7 +1859,7 @@ async function executeCompileEnvironmentAssetOperation(
       return { ok: true, text: JSON.stringify(payload, null, 2), details: payload };
     }
 
-    const stagingDir = await mkdtemp(path.join(os.tmpdir(), "pressmake-env-compile-"));
+    const stagingDir = await createTempWorkspace("pressmake-env-compile-");
     try {
       const compiled = await compileEnvironmentAssetOrder(parsedOrder, stagingDir, {
         relPathPrefix: safeOutputDir,

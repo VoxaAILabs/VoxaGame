@@ -1,3 +1,4 @@
+import { ensureLauncherTempDir } from "@pressmake/core";
 import { randomUUID } from "node:crypto";
 import { constants as fsConstants } from "node:fs";
 import { mkdir, open, rm } from "node:fs/promises";
@@ -871,6 +872,7 @@ export function createPlaywrightVerificationDriver(
       });
       signal?.throwIfAborted();
 
+      ensureLauncherTempDir();
       browser = await playtestMod.chromium.launch({
         headless: options.headless ?? true,
         chromiumSandbox: true,

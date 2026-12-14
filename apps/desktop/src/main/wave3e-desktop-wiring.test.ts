@@ -465,6 +465,11 @@ describe("Wave 3E — Desktop Main runtime, WorkerBridge stageRouting, and IPC p
             styleIntent: "wet asphalt neon tokyo corridor", colliderKind: "spline-ribbon",
             strictZeroExternalAssets: true,
           });
+          const probe = await hostToolCallbacks!.blenderExecutor!.probeCapabilities({ verifySandbox: true });
+          expect(probe.available).toBe(true);
+          if (req.stageRouting.blenderCapability?.sandboxPolicyHash) {
+            expect(probe.sandboxPolicyHash).toBe(req.stageRouting.blenderCapability.sandboxPolicyHash);
+          }
           const lamp = await invoke({
             action: "run_blender_asset_job", jobId: "lamp-123", slotId: "lamp-a",
             mode: "parametric-library", originMode: "strict-original", recipeId: "street-prop-hero",

@@ -1,3 +1,4 @@
+import { resolveHealthyTempDir } from "@pressmake/core";
 import { cp, mkdir, mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -93,7 +94,7 @@ export function createInTurnEvidenceCache(): InTurnEvidenceCacheController {
 
   return {
     async recordVerifiedEvidence(verified) {
-      const nextCacheRoot = await mkdtemp(path.join(os.tmpdir(), "pm-inturn-pt-cache-"));
+      const nextCacheRoot = await mkdtemp(path.join(resolveHealthyTempDir(), "pm-inturn-pt-cache-"));
       const nextEvDir = path.join(nextCacheRoot, "evidence");
       try {
         await cp(verified.evidenceDir, nextEvDir, { recursive: true });
@@ -268,7 +269,7 @@ export async function enhancePromptOp(
 
   let tmpRoot: string;
   try {
-    tmpRoot = await mkdtemp(path.join(os.tmpdir(), "pressmake-enhance-"));
+    tmpRoot = await mkdtemp(path.join(resolveHealthyTempDir(), "pressmake-enhance-"));
   } catch (err) {
     opts?.telemetryObserver?.onStageError("system");
     throw err;

@@ -1,3 +1,4 @@
+import { resolveHealthyTempDir } from "@pressmake/core";
 import { renameSync } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
@@ -332,7 +333,7 @@ export async function simulateCandidateWorkspaceOp(
   if (!policy) throw new Error("Project has no trusted playtest policy");
   const signal = params.signal;
   signal?.throwIfAborted();
-  const tmpBase = await mkdtemp(path.join(os.tmpdir(), "pm-inturn-sim-"));
+  const tmpBase = await mkdtemp(path.join(resolveHealthyTempDir(), "pm-inturn-sim-"));
   try {
     const built = await buildCandidateInspectionOp(ctx, params.candidateWorkspaceDir, tmpBase, signal, undefined, host.compilationCache);
     if ("errors" in built) throw new Error(`Candidate validation failed: ${built.errors.join("; ")}`);
@@ -373,7 +374,7 @@ export async function handlePlaySessionActionOp(
       host.setPlaySessionBuildsInFlight(host.getPlaySessionBuildsInFlight() + 1);
       let tmpBase: string | undefined;
       try {
-        tmpBase = await mkdtemp(path.join(os.tmpdir(), "pm-host-playsess-"));
+        tmpBase = await mkdtemp(path.join(resolveHealthyTempDir(), "pm-host-playsess-"));
         const candidate = await buildCandidateInspectionOp(ctx, candidateWorkspaceDir, tmpBase, signal, turnContext?.beforeBuild, host.compilationCache);
         if ("errors" in candidate) {
           await rm(tmpBase, { recursive: true, force: true }).catch(() => {});

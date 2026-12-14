@@ -622,19 +622,25 @@ export function registerActiveCreationJob(
 }
 
 type BlenderRunner = NonNullable<StudioHostOpsContext["blenderExecutor"]>;
-const warmProbes = new WeakMap<BlenderRunner, Promise<BlenderCapabilityReport>>();
+const warmProbes = new WeakMap<BlenderRunner, { flight: Promise<BlenderCapabilityReport>; until: number }>();
 
 export function prewarmBlender(executor: BlenderRunner | undefined) {
   if (!executor) return;
   const current = warmProbes.get(executor);
-  if (current) return current;
+  if (current && current.until > Date.now()) return current.flight;
   const flight = Promise.resolve().then(() => executor.warmSandboxVerification?.() ??
     executor.probeCapabilities({ verifySandbox: true })).catch((): BlenderCapabilityReport => {
       warmProbes.delete(executor); // A transient failure must not poison the next project.
       return { available: false, gltfExporterAvailable: false, sandboxMode: "unavailable",
         supportedRecipes: [], maxConcurrency: 1, defaultWallClockSec: 180, reason: "Blender verification failed" };
     });
-  warmProbes.set(executor, flight);
+  const entry = { flight, until: Infinity };
+  warmProbes.set(executor, entry);
+  void flight.then(report => {
+    if (!report.available || !report.gltfExporterAvailable || report.sandboxMode === "unavailable" || report.verificationStatus === "failed") {
+      if (warmProbes.get(executor) === entry) warmProbes.delete(executor);
+    } else entry.until = Date.now() + 5_000;
+  });
   return flight;
 }
 

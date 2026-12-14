@@ -1,3 +1,4 @@
+import { ensureLauncherTempDir } from "@pressmake/core";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
@@ -508,6 +509,7 @@ export class IncrementalModuleCompiler {
       const files = new Map(Object.entries(input.dependencyFiles ?? {}).map(([key, value]) => [normalizedSourcePath(key), value]));
       if (files.has(entryPath)) throw new Error("Dependency cannot replace the entry source");
       files.set(entryPath, input.sourceCode);
+      ensureLauncherTempDir();
       const transformed = await esbuild.build({
         entryPoints: [entryPath], bundle: true, write: false, logLevel: "silent",
         format: "iife", globalName: "__pmExports", platform: "neutral",

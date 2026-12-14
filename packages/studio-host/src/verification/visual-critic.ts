@@ -1,3 +1,4 @@
+import { reviewFailure, type ReviewFailure } from "@pressmake/protocol";
 import { createHash, randomBytes } from "node:crypto";
 import { realpath } from "node:fs/promises";
 import path from "node:path";
@@ -127,6 +128,7 @@ export interface EvaluateBlindVisualCriticResult {
   readonly gateReasons: readonly string[];
   readonly overriddenByHost: boolean;
   readonly unavailableReason?: string;
+  readonly diagnostic?: ReviewFailure;
 }
 
 type ComparisonPlayback = Pick<PlaytestEvidence, "startSceneId" | "experienceProbe" | "regressionProbes">;
@@ -829,6 +831,7 @@ export function adjudicateVisualCriticResponse(params: {
 export async function evaluateBlindVisualCritic(
   input: EvaluateBlindVisualCriticInput,
 ): Promise<EvaluateBlindVisualCriticResult> {
+  const started = Date.now();
   const built = await buildBlindVisualCriticPacket(input);
   if (!built.ok) {
     const verdict = buildPendingVisualReviewVerdict({
@@ -929,8 +932,8 @@ export async function evaluateBlindVisualCritic(
       return adjudicate(await input.adapter.evaluateBlindFrames({ ...packet, userPrompt: packet.userPrompt + "\n" + repair }, options));
     }
   } catch (err) {
-    const detail = err instanceof Error ? err.message : String(err);
-    const reason = `Multimodal visual critic unavailable: ${detail}`;
+    const failure = reviewFailure(err, "response", started);
+    const reason = failure.message;
     const verdict = buildPendingVisualReviewVerdict({
       artifactDigestHex: packet.artifactDigestHex,
       evidenceManifestHash: packet.evidenceManifestHash,
@@ -944,6 +947,7 @@ export async function evaluateBlindVisualCritic(
       gatePassed: false,
       gateReasons: [reason],
       overriddenByHost: false,
+      diagnostic: failure.diagnostic,
       unavailableReason: reason,
     };
   }
@@ -977,6 +981,7 @@ function relabelPairwiseFrames(
 export async function compareCandidatesBlindAB(
   input: CompareCandidatesBlindABInput,
 ): Promise<CompareCandidatesBlindABResult> {
+  const started = Date.now();
   if (!input.adapter || typeof input.adapter.compareBlindPairwise !== "function") {
     return {
       ok: false,
@@ -1132,7 +1137,7 @@ export async function compareCandidatesBlindAB(
   } catch (err) {
     return {
       ok: false,
-      reason: `Blind pairwise A/B comparison failed: ${err instanceof Error ? err.message : String(err)}`,
+      reason: reviewFailure(err, "response", started).message,
     };
   }
 }

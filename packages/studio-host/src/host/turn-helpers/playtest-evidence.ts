@@ -1,3 +1,4 @@
+import { resolveHealthyTempDir } from "@pressmake/core";
 import { mkdir, mkdtemp, realpath, rename, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -773,7 +774,7 @@ export async function playtestCandidateWorkspaceOp(
   const evaluatedViewportIds = selectedVps.map((v) => v.id);
   const missingViewportIds = requiredViewportIds.filter((id) => !evaluatedViewportIds.includes(id));
   const coveredAllBaseViewports = missingViewportIds.length === 0;
-  const tmpBase = await mkdtemp(path.join(os.tmpdir(), "pm-inturn-pt-"));
+  const tmpBase = await mkdtemp(path.join(resolveHealthyTempDir(), "pm-inturn-pt-"));
   const evDir = path.join(tmpBase, "evidence");
   let retained = false;
   try {

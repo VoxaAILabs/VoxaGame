@@ -1,3 +1,4 @@
+import { ensureLauncherTempDir } from "@pressmake/core";
 import { chromium, type Browser, type BrowserContext, type Locator, type Page } from "playwright-core";
 import { chromiumPlatformArgs, chromiumRenderingArgs, resolveChromiumBinary } from "./browser.js";
 import { IN_PAGE_INSTALL_GAMEPLAY_CANVAS_PROBE_FN } from "./core-assertions.js";
@@ -156,6 +157,7 @@ async function openPlaywrightSessionPage(
     const softwareRendering =
       renderingArgs.includes("--enable-unsafe-swiftshader") ||
       renderingArgs.includes("--disable-gpu");
+    ensureLauncherTempDir();
     browser = await chromium.launch({
       headless: options.headless ?? true,
       chromiumSandbox: true,

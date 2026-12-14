@@ -1,10 +1,10 @@
+import { createTempWorkspace } from "@pressmake/core";
 import { scopeMediaGuidance, type CreatorMediaPolicy, type MediaOperationKind } from "@pressmake/protocol";
-import { lstat, mkdir, mkdtemp, readdir, realpath, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { readRegularFileBounded } from "@pressmake/core";
 import { SKILL_SLUG_PATTERN, type CodingSkill } from "@pressmake/protocol";
-import { resolveHealthyTempDir } from "./codex/discovery.js";
 
 const MAX_REFERENCE_DEPTH = 6;
 const MAX_REFERENCE_FILES = 64;
@@ -181,8 +181,7 @@ async function stageSkillReferences(
 export async function stageCodingSkills(skills: readonly StageableCodingSkill[],
   blocked: readonly MediaOperationKind[] = [], policy?: CreatorMediaPolicy) {
   if (!skills.length) return null;
-  const tempRoot = resolveHealthyTempDir();
-  const root = await mkdtemp(path.join(await realpath(tempRoot).catch(() => tempRoot), "pressmake-skills-"));
+  const root = await createTempWorkspace("pressmake-skills-");
   const files = new Map<string, string>();
   const referenceFiles = new Map<string, string>();
   const cleanup = () => rm(root, { recursive: true, force: true }).catch(() => {});

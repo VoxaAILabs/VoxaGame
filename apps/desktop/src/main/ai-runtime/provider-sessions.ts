@@ -111,6 +111,7 @@ export interface DesktopStageRuntimeTelemetry {
 }
 
 export interface DesktopStageRoutingRequest {
+  readonly probeStageBlender?: (signal?: AbortSignal) => Promise<BlenderCapabilityReport>;
   readonly produceStageAsset?: UnifiedHostToolCallbacks["produceStageAsset"];
   /** Active deep-creation stage being executed. */
   readonly stage: DeepCreationStageId;
@@ -994,7 +995,15 @@ export async function runDesktopAgentTurn(
       ...(params.project.engineId === "godot-4" && host.godotToolsProvider
         ? { godot: host.godotToolsProvider(params.request.workspaceDir, signal) }
         : {}),
-      ...(host.blenderExecutor ? { blenderExecutor: host.blenderExecutor } : {}),
+      ...(stageRouting ? {
+        blenderExecutor: {
+          probeCapabilities: async opts => {
+            if (!stageRouting.probeStageBlender) throw new Error("No active stage Blender lease");
+            return stageRouting.probeStageBlender(opts?.signal);
+          },
+          runAssetJob: async () => { throw new Error("Stage Blender production requires the active Worker lease"); },
+        },
+      } : host.blenderExecutor ? { blenderExecutor: host.blenderExecutor } : {}),
       ...(playtestCandidate ? { playtestCandidate: async opts => {
         assertWorkspace(opts?.candidateWorkspaceDir);
         return playtestCandidate(refinement ? { ...opts, candidateWorkspaceDir: params.request.workspaceDir } : opts);

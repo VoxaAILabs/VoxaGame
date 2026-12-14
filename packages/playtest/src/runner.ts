@@ -1,3 +1,4 @@
+import { ensureLauncherTempDir } from "@pressmake/core";
 import { executeGameSelfTests } from "./game-self-tests.js";
 import {
   armRepresentativeCadence, measurePlayingAnimationFrames,
@@ -256,6 +257,7 @@ export class PlaywrightPlaytestRunner {
         resolveRunnerWebglPolicy(params.profile);
 
       try {
+        ensureLauncherTempDir();
         browser = await chromium.launch({
           headless: this.options.headless ?? true,
           chromiumSandbox: true,
@@ -3358,6 +3360,7 @@ export async function verifyAdoptedAssetRendered(
   const expectedRoute = canonicalArtifactRoute(params.assetRelPath);
   let browser: Browser | null = null;
   try {
+    ensureLauncherTempDir();
     browser = await chromium.launch({
       headless: true,
       chromiumSandbox: true,

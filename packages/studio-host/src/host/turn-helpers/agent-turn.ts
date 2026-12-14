@@ -1,3 +1,4 @@
+import { resolveHealthyTempDir } from "@pressmake/core";
 import { creatorMediaPolicy } from "@pressmake/protocol";
 import { randomUUID } from "node:crypto";
 import { cp, mkdtemp, readdir, realpath, rm } from "node:fs/promises";
@@ -1106,7 +1107,7 @@ async function authorRefinement(host: StudioHostOpsContext, ctx: OpenProjectSess
   // Retain the critic's exact frame numbering, including the other viewport and action burst.
   const frames = packet.packet.frames;
   const staging = await ctx.store.createIsolatedStagingFromSourceRev(rev.sourceRev, {
-    signal, externalBaseDir: host.externalStagingBaseDir ?? await realpath(os.tmpdir()),
+    signal, externalBaseDir: host.externalStagingBaseDir ?? await realpath(resolveHealthyTempDir()),
   });
   const workspaceDir = staging.stagingWorkspace;
   const checkpoint = receipt.checkpoint;
@@ -1418,7 +1419,7 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
         } else {
           entry.waitingFor = "review";
           const saved = committedEvidence?.visualCriticVerdict;
-          const baselineEval = await evaluateBlindVisualCritic({
+          const assess = () => evaluateBlindVisualCritic({
             ...(saved && receipt.latestCriticVerdictHash === sha256Hex(canonicalJson(saved)) ? { savedVerdict: saved } : {}),
             manifest: baselineManifest,
             evidenceBaseDir: ctx.store.storeRoot,
@@ -1429,6 +1430,12 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
             adapter: criticAdapter,
             signal: abortController.signal,
           });
+
+          let baselineEval = await assess();
+          if (baselineEval.diagnostic?.retryable && !abortController.signal.aborted && !entry.pauseRequested &&
+              remaining() && canWriteCreationJobForAttempt(res.attemptId, commitGuard)) {
+            baselineEval = await assess();
+          }
 
           const history: VisualCriticVerdict[] = [baselineEval.verdict];
           let bestVerdict = baselineEval.verdict;
@@ -1455,8 +1462,6 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
           };
 
           const initialGaps = creationMachineGaps(ownedJob.getReceipt());
-          const independentRepair = initialGaps.length > 0 && bestVerdict.blindIsolationVerified &&
-            bestVerdict.decision === "pending_visual_review" && canInvokeAuthor && configuredMaxRounds > 0;
           const baselineRecorded = await withProjectLock(async () => {
             if (!makeGuard()) {
               return { persisted: false as const, stopReason: undefined };
@@ -1486,16 +1491,24 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                 activeDraftRevision: bestRevision,
                 deliverableRevision: bestRevision,
                 refinementRoundsCompleted: receipt.refinementRoundsCompleted ?? 0,
-                criticUnavailable: Boolean(baselineEval.unavailableReason) && !independentRepair,
+                criticUnavailable: Boolean(baselineEval.unavailableReason),
                 casGuard: makeGuard,
               },
             );
           });
 
+          if (!canCompareAB && baselineRecorded.persisted && !baselineRecorded.stopReason && canInvokeAuthor &&
+              configuredMaxRounds && (initialGaps.length || bestVerdict.decision === "needs_targeted_refinement")) {
+            outcome = "comparison_unavailable";
+            completed = false;
+            unmetNote = "No verified A/B comparison is available. Preserved the playable draft.";
+          }
           pulse();
           if (
             baselineRecorded.persisted &&
             !baselineRecorded.stopReason &&
+            canCompareAB && !baselineEval.unavailableReason && bestVerdict.blindIsolationVerified &&
+            bestVerdict.decision !== "pending_visual_review" &&
             (bestVerdict.decision === "needs_targeted_refinement" || initialGaps.length > 0) &&
             canInvokeAuthor &&
             configuredMaxRounds > 0
@@ -1673,7 +1686,7 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                     signal: abortController.signal,
                     onVerifiedEvidence: async (verified) => {
                       const cacheDir = await mkdtemp(
-                        path.join(os.tmpdir(), "pm-refine-pt-cache-"),
+                        path.join(resolveHealthyTempDir(), "pm-refine-pt-cache-"),
                       );
                       const copiedEvDir = path.join(cacheDir, "evidence");
                       roundCacheRoot = cacheDir;
@@ -1812,11 +1825,6 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                     candEval.verdict.blindIsolationVerified ? "critic_unavailable" : "evidence_invalid");
                   if (shouldStop) break;
                   continue;
-                }
-                if (!canCompareAB || independentRepair) {
-                  await rejectCandidateAndRecord("No verified A/B comparison is available.", candEval.verdict,
-                    independentRepair ? "critic_unavailable" : "comparison_unavailable");
-                  break;
                 }
                 const pairwiseRes = await compareCandidatesBlindAB({
                   ...(bestEvidence ? { playback: [bestEvidence, capturedCandidate.evidence] as const } : {}),

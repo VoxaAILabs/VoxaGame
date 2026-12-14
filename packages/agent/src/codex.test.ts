@@ -1150,6 +1150,11 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
       const idle = await pool.acquire(params);
       await idle.release(true);
       expect(pool.getStats()).toMatchObject({ warmCount: 1 });
+      await rm(idle.privateTmpDir, { recursive: true });
+      const replacement = await pool.acquire(params);
+      expect(replacement.reused).toBe(false);
+      expect(replacement.privateTmpDir).not.toBe(idle.privateTmpDir);
+      await replacement.release(true);
       await pool.invalidateProject(projectKey);
       await expect(lstat(idle.privateTmpDir)).rejects.toMatchObject({ code: "ENOENT" });
     } finally {
@@ -1432,6 +1437,13 @@ rl.on("line", (line) => {
 
   if (msg.method === "initialize") {
     send({ id: msg.id, result: { userAgent: "fake-codex/0.172.0", capabilities: { apps: true, hooks: true, multiAgent: true } } });
+    return;
+  }
+  if (msg.method === "command/exec") {
+    const policy = msg.params.sandboxPolicy;
+    const ok = policy.type === "workspaceWrite" && policy.writableRoots.includes(msg.params.cwd) &&
+      policy.writableRoots.includes(process.env.TMPDIR) && policy.excludeTmpdirEnvVar && policy.excludeSlashTmp && !policy.networkAccess;
+    send({ id: msg.id, result: { exitCode: ok ? 0 : 134 } });
     return;
   }
   if (msg.method === "config/read") {
@@ -2419,6 +2431,10 @@ rl.on("line", (line) => {
   }
   if (msg.method === "account/read") {
     send({ id: msg.id, result: { account: { type: "chatgpt" } } });
+    return;
+  }
+  if (msg.method === "command/exec") {
+    send({ id: msg.id, result: { exitCode: 0 } });
     return;
   }
   if (msg.method === "config/read") {
