@@ -2460,6 +2460,12 @@ describe("Wave 1B — visual-review-v2 Honest Gate (No Fake-100 Visual Ship, No 
         ],
       });
 
+    // A bright HUD or action PNG cannot replace the submitted WebGPU scene.
+    const noGpuScene = runWith({}, { gameplayCanvasBackend: "webgpu" });
+    expect(noGpuScene.playabilityStatus).toBe("failed");
+    expect(noGpuScene.promotable).toBe(false);
+    expect(noGpuScene.qualityAssessment?.checks.find(c => c.id === "visual_scene_craft_audit")?.passed).toBe(false);
+
     // 1. All-black dead canvas
     const black = runWith({ frames: { ...pair, playingPng: mkAllBlackPng(), actionPng: mkAllBlackPng() } });
     expect(black.playabilityStatus).toBe("failed");

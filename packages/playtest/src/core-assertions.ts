@@ -1075,6 +1075,7 @@ export function finalizeGatedEvidence(params: {
   qualityRuns?: ViewportQuality[];
   visualAssessment?: VisualAssessment;
   visualReviewEvidence?: VisualReviewEvidenceManifest;
+  visualReviewManifests?: VisualReviewEvidenceManifest[];
   gpuCapabilityProbe?: GpuCapabilityProbe;
   uiCraft?: import("@pressmake/protocol").UiCraftReport;
   gestureProbeEvidence?: readonly import("@pressmake/protocol").MobileGestureProbeEvidence[];
@@ -1263,6 +1264,7 @@ export function finalizeGatedEvidence(params: {
           visualGateMode: "visual-review-v2" as const,
           playabilityStatus: (preGatePlayableV2 ? "verified" : "failed") as PlayabilityStatus,
           visualDeliveryStatus: effectiveVisualDeliveryStatusV2,
+          ...(params.visualReviewManifests?.length ? { visualReviewManifests: params.visualReviewManifests } : {}),
           ...(params.visualReviewEvidence ? { visualReviewEvidence: params.visualReviewEvidence } : {}),
         }
       : explicitVisualGateMode === "legacy-proxy"
@@ -1349,6 +1351,37 @@ export const IN_PAGE_INSTALL_GAMEPLAY_CANVAS_PROBE_FN = `(() => {
   const contextCreatedAt = new WeakMap();
   const firstDrawMs = new WeakMap();
   const deviceLostCounts = new WeakMap();
+  const frameStats = new WeakMap();
+  // Measure scene draws, not page rAF callbacks. Group GL draw calls by browser
+  // frame and exclude the warm-up intervals from the bounded steady-state window.
+  const recordFrame = (context, source) => {
+    const now = performance.now();
+    const stamp = document.timeline?.currentTime ?? now;
+    let stats = frameStats.get(context);
+    if (!stats) {
+      stats = { source, firstSceneFrameMs: Number(now.toFixed(2)), frameCount: 0, intervals: [] };
+      frameStats.set(context, stats);
+    }
+    if (stats.stamp === stamp) return false;
+    if (stats.frameCount >= 5) {
+      stats.intervals.push(now - stats.last);
+      if (stats.intervals.length > 600) stats.intervals.shift();
+    }
+    stats.last = now;
+    stats.stamp = stamp;
+    stats.frameCount++;
+    return true;
+  };
+  const readTiming = context => {
+    const stats = frameStats.get(context);
+    if (!stats) return undefined;
+    const { source, firstSceneFrameMs, frameCount } = stats;
+    const ms = stats.intervals.slice().sort((a,b) => a-b);
+    const percentile = p => Number(ms[Math.ceil(p*ms.length)-1].toFixed(2));
+    return { source, firstSceneFrameMs, frameCount, steadyIntervals: ms.length,
+      over50ms: ms.filter(m => m > 50).length,
+      ...(ms.length >= 10 ? { steadyP50Ms: percentile(.5), steadyP95Ms: percentile(.95), steadyP99Ms: percentile(.99) } : {}) };
+  };
   const readRuntimeGpuProbe = () => {
     try {
       const fromHook = window.__PRESSMAKE__?.getGpuCapabilityProbe?.();
@@ -1400,6 +1433,7 @@ export const IN_PAGE_INSTALL_GAMEPLAY_CANVAS_PROBE_FN = `(() => {
         }
         if (!framebuffers.get(gl)) {
           visibleDraws.add(gl);
+          recordFrame(gl, "webgl-default-draw");
           drawSequence.set(gl, (drawSequence.get(gl) ?? 0) + 1);
           const pending = pendingCaptures.get(gl);
           if (pending && !pending.observed) {
@@ -1420,19 +1454,86 @@ export const IN_PAGE_INSTALL_GAMEPLAY_CANVAS_PROBE_FN = `(() => {
       }, () => {});
     }, () => {});
   });
-  wrap(window.GPUCanvasContext?.prototype, "configure", (context, [config]) => {
-    configured.set(context, config.device);
-    drawn.delete(context);
-  });
-  wrap(window.GPUCanvasContext?.prototype, "unconfigure", context => {
+  // Texture acquisition alone is not evidence. Follow the exact canvas
+  // attachment (including MSAA resolve) to a non-empty submitted render pass.
+  const textures = new WeakMap(), views = new WeakMap(), passes = new WeakMap();
+  const encoders = new WeakMap(), commands = new WeakMap(), rendering = new WeakMap();
+  const resetGpu = context => {
     configured.delete(context);
     drawn.delete(context);
+    visibleDraws.delete(context);
+    frameStats.delete(context);
+    rendering.delete(context);
+    drawSequence.delete(context);
+    firstDrawMs.delete(context);
+  };
+  wrap(window.GPUCanvasContext?.prototype, "configure", (context, [config]) => {
+    resetGpu(context);
+    configured.set(context, config.device);
   });
-  wrap(window.GPUCanvasContext?.prototype, "getCurrentTexture", context => {
-    drawn.add(context);
-    if (!firstDrawMs.has(context)) {
-      const started = contextCreatedAt.get(context) ?? performance.now();
-      firstDrawMs.set(context, Math.max(0, Number((performance.now() - started).toFixed(2))));
+  wrap(window.GPUCanvasContext?.prototype, "unconfigure", resetGpu);
+  wrap(window.GPUCanvasContext?.prototype, "getCurrentTexture", (context, _, texture) => {
+    textures.set(texture, context);
+  });
+  wrap(window.GPUTexture?.prototype, "createView", (texture, _, view) => {
+    const context = textures.get(texture);
+    if (context) views.set(view, context);
+  });
+  wrap(window.GPUCommandEncoder?.prototype, "beginRenderPass", (encoder, [descriptor], pass) => {
+    for (const attachment of descriptor.colorAttachments ?? []) {
+      const context = views.get(attachment?.resolveTarget ?? attachment?.view);
+      if (context) passes.set(pass, { context, encoder });
+    }
+  });
+  for (const method of ["draw", "drawIndexed", "drawIndirect", "drawIndexedIndirect"]) {
+    wrap(window.GPURenderPassEncoder?.prototype, method, (pass, args) => {
+      const info = passes.get(pass);
+      if (!info || args[0] === 0 || (!method.endsWith("Indirect") && args[1] === 0)) return;
+      encoders.set(info.encoder, info.context);
+    });
+  }
+  wrap(window.GPUCommandEncoder?.prototype, "finish", (encoder, _, buffer) => {
+    const context = encoders.get(encoder);
+    if (context) commands.set(buffer, context);
+  });
+  Object.defineProperty(window, "__pmWebGpuSubmissionCount", {
+    value: context => configured.has(context) ? drawSequence.get(context) ?? 0 : 0,
+  });
+  Object.defineProperty(window, "__pmBeginSceneRender", {
+    value: (renderer, scene, camera) => {
+      const entry = resolveSceneProbe();
+      const context = contexts.get(renderer.domElement)?.context;
+      if (!context || !configured.has(context) || !camera || entry?.renderer !== renderer ||
+          entry.scene !== scene || entry.camera !== camera) return;
+      const pending = pendingCaptures.get(context);
+      const frame = { renderer, scene, camera, pending };
+      if (pending) {
+        try { frame.identity = captureIdentity(); } catch {}
+      }
+      rendering.set(context, frame);
+      return () => { if (rendering.get(context) === frame) rendering.delete(context); };
+    },
+  });
+  wrap(window.GPUQueue?.prototype, "submit", (queue, [buffers]) => {
+    for (const buffer of buffers) {
+      const context = commands.get(buffer);
+      commands.delete(buffer);
+      if (!context || configured.get(context)?.queue !== queue) continue;
+      const frame = rendering.get(context);
+      if (!frame || !recordFrame(context, "webgpu-submit")) continue;
+      if (!firstDrawMs.has(context)) firstDrawMs.set(context, performance.now() - (contextCreatedAt.get(context) ?? 0));
+      const count = (drawSequence.get(context) ?? 0) + 1;
+      drawSequence.set(context, count);
+      if (count < 2) continue;
+      drawn.add(context);
+      visibleDraws.add(context);
+      const pending = pendingCaptures.get(context);
+      if (pending && pending === frame.pending && !pending.observed) {
+        pending.observed = true;
+        pending.identity = frame.identity;
+        pending.frame = frame;
+        pending.capture();
+      }
     }
   });
 
@@ -1469,6 +1570,15 @@ export const IN_PAGE_INSTALL_GAMEPLAY_CANVAS_PROBE_FN = `(() => {
     if (!capturedProbe || renderer !== capturedProbe.renderer ||
         scene !== capturedProbe.scene || camera !== capturedProbe.camera) return null;
     const active = contexts.get(canvas);
+    if (active?.backend === "webgpu") {
+      const context = active.context;
+      const pending = pendingCaptures.get(context);
+      const frame = pending?.frame;
+      if (!frame || rendering.get(context) !== frame || frame.scene !== scene || frame.camera !== camera ||
+          frame.renderer !== renderer || !visibleDraws.has(context) || context.canvas !== canvas ||
+          !configured.has(context) || deviceLostCounts.get(configured.get(context))) return null;
+      return context;
+    }
     if (!active || !["webgl2", "webgl"].includes(active.backend)) return null;
     const { context } = active;
     if (context.canvas !== canvas || !visibleDraws.has(context) || context.isContextLost() ||
@@ -1480,7 +1590,7 @@ export const IN_PAGE_INSTALL_GAMEPLAY_CANVAS_PROBE_FN = `(() => {
   Object.defineProperty(window, "__pmCaptureGameplayAuditFrame", {
     value: (runAudit) => new Promise(resolve => {
       const active = contexts.get(selectGameplayCanvas());
-      if (!active || !["webgl", "webgl2"].includes(active.backend) || !resolveSceneProbe()) return resolve(null);
+      if (!active || !["webgl", "webgl2", "webgpu"].includes(active.backend) || !resolveSceneProbe()) return resolve(null);
       if (pendingCaptures.has(active.context)) return resolve(null);
       const initialSequence = drawSequence.get(active.context) ?? 0;
       const pending = { observed: false, identity: null };
@@ -1511,10 +1621,13 @@ export const IN_PAGE_INSTALL_GAMEPLAY_CANVAS_PROBE_FN = `(() => {
               drawSequence.get(context) !== sequence || getGameplayAuditContext(resolveSceneProbe() ?? {}) !== context) {
             return finish(null);
           }
-          finish({ ...identity, png, audit });
+          finish({ ...identity, png, audit, timestampMs: performance.now() });
         } catch { finish(null); }
       };
-      frameId = nativeRequestFrame(observe);
+      // A WebGPU swap texture may be discarded before the following rAF.
+      // Read it immediately following submit, while the camera and scene are still bound.
+      if (active.backend === "webgpu") pending.capture = observe;
+      else frameId = nativeRequestFrame(observe);
     }),
   });
   Object.defineProperty(window, "__pmReadGameplayCanvas", {
@@ -1536,6 +1649,8 @@ export const IN_PAGE_INSTALL_GAMEPLAY_CANVAS_PROBE_FN = `(() => {
         ...(firstDrawMs.has(context) ? { firstFrameMs: firstDrawMs.get(context) } : {}),
         deviceLostCount: deviceLostCounts.get(canvas) ?? 0,
         runtimeGpuProbe: readRuntimeGpuProbe(),
+        frameTiming: readTiming(context),
+        exposure: capturedProbe?.renderer?.domElement === canvas ? capturedProbe.renderer.toneMappingExposure : undefined,
       };
       if (backend === "canvas2d") return { backend, size, software: true, ...meta };
       if (!drawn.has(context)) return null;

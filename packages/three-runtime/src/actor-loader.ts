@@ -194,14 +194,21 @@ export interface LoadActorWithContractOptions {
   readonly loadTimeoutMs?: number;
 }
 
-function collectNamedSockets(root: THREE.Object3D): Record<string, THREE.Object3D> {
-  const sockets: Record<string, THREE.Object3D> = {};
+/** Preserve authored names for clips and exact lookups. Also accept folded control keys. */
+export function collectNamedSockets(root: THREE.Object3D): Record<string, THREE.Object3D> {
+  const sockets: Record<string, THREE.Object3D> = Object.create(null);
   root.traverse((obj) => {
-    if (obj.name && /^(?:Socket_|Mount_|Anchor_)/i.test(obj.name)) {
-      sockets[obj.name] = obj;
+    for (const key of [obj.name, obj.userData.pressmakeGlbNodeName]) {
+      if (typeof key === "string" && /^(?:Socket|Mount|Anchor|Wheel|Steer|Control|Ctrl|Hub)[_.-]/i.test(key)) {
+        sockets[key] = obj;
+      }
     }
   });
-  return sockets;
+  const folded = new Map(Object.entries(sockets).map(([key, obj]) => [key.toLowerCase(), obj]));
+  return new Proxy(sockets, {
+    get: (target, key) => typeof key === "string" ? target[key] ?? folded.get(key.toLowerCase()) : undefined,
+    has: (target, key) => Reflect.has(target, key) || (typeof key === "string" && folded.has(key.toLowerCase())),
+  });
 }
 
 function countSceneBones(root: THREE.Object3D): number {

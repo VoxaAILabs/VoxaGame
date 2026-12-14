@@ -11,15 +11,38 @@ Each section gives the public import paths. Keep gameplay simulation determinist
 ## 1. Shell & Deterministic Game Loop (`@pressmake/three-runtime` / `/original-game`)
 
 ```ts
-createOriginalThreeGame<
-  TConfig extends Record<string, number | boolean> = Record<string, number | boolean>,
->(options: OriginalThreeGameOptions<TConfig>): OriginalThreeGameHandle<TConfig>
+import { mountOriginalThreeGame } from "@pressmake/three-runtime";
+const game = await mountOriginalThreeGame({
+  container, title, lookSpec, requestedBackend: "auto", simulationHz: 60,
+  onInit(ctx) { /* add hero, then ctx.setFocalObject(hero) */ },
+});
 ```
+
+Use an async boot function. Explicitly select `simulationHz: 120` for 120 Hz racing physics. Keep old synchronous `createOriginalThreeGame` templates intact. Read `game.activeBackend` after mounting. Never hardcode a backend or infer it from navigator.gpu.
 
 - Pass `title` and optional `container`, `lookSpec` (`src/look-spec.json` enables live `world-art-recipe`), `config`, `shellOptions` (`{ lightingPreset: "arena-crisp" | "hero-daylight" | "twilight-clash" }`), `touchActions`, `touchActionsMobileOnly` (defaults to `true`: shown only when real touch capability exists via `maxTouchPoints`/coarse pointer; never shown on mouse desktop), `outcomePresentation: "shell" | "custom"`, `customOutcome`, `audioTelemetry` (`() => combatJuice.getAudioTelemetry()`), `onCleanCoverToggle`, or `cleanCoverHudElements` (native `pressmake:capture-clean-cover` handshake).
 - Lifecycle: `onInit(ctx)` builds the scene, `onReset(ctx, seed)` resets deterministic state from `seed`/`ctx.rng()`, `onFixedStep(ctx, dt, elapsed)` runs 60 Hz sim/physics/timers, `onFrame(ctx, dt, elapsed)` updates camera/presentation. Unhandled `onFixedStep`/`onFrame` or render faults log `[PM_SHELL_FRAME_ERROR]` / `[PM_SHELL_RENDER_ERROR]` once, lock sim, and show a recoverable error overlay with clean restart.
 - Terminal outcome (single owner): call `ctx.setPhase("cleared" | "failed", { title, summary })` (detail MUST be an object; there is NO `ctx.setResult`). Default `outcomePresentation: "shell"` renders `.pm-orig-outcome` + `#btn-restart`; `outcomePresentation: "custom"` hides shell outcome while keeping shell HUD/audio/reset—register one visible root + real restart button via `customOutcome` or `ctx.registerCustomOutcome(...)`. Never render two outcome modals.
 - `getState(ctx)` returns metrics/events/objects; `onTuningChange(values, changedKeys)` receives live edits (`ctx.tuning`). `markStageSelectable(object, { objectId, kind, label })` is exported from the package root.
+
+### Lighting, wet roads and route clearance
+
+Use the shell's single environment via `ctx.shell.world.environment`. Set `atmosphereIntent: "cyberpunk-rain"` and `dynamicWeather: true` together for a rainy start with weather changes. Use `environment.transitionTo("clear", 6)`, `environment.registerEmissiveTarget(signMaterial, baseIntensity)` and `environment.bindWetSurface(road)`. The shell advances weather. Only standalone scenes need `createEnvironmentLightingController(renderer, scene, options)`. Avoid a second sky, fog, PMREM generator or lighting rig. Use standard/physical materials on both backends.
+
+After mounting, create a near-field section with `await createWetAsphaltSurfaceAsync({ backend: game.activeBackend === "webgpu" ? "webgpu" : "webgl2", width: 16, length: 48, laneWidth: 4 })`. Add `road.group` to the scene and call `road.update(dt, ctx.camera, ctx.scene, ctx.renderer)` in `onFrame` after camera updates. Set viewport size on resize. Use separate flat sections for planar mirrors. Supply real geometry and `geometryKind: "curved"` for bends and grades using a local cube probe. Dispose owned surfaces on teardown. A requested SSR mode alone provides no SSR evidence.
+
+Use `createLayoutClearance` from the package root. Supply a closed road length in metres and an arc-length sampler returning `{ x, z, tx, tz }` (world XZ and forward tangent). Include shoulders and guardrails in `roadHalfWidth`. Reserve both feet of each spanning gateway, then shops and entrances, before adding small props. Width and length cover the entire projected silhouette including lamp arms and animation travel.
+
+```ts
+const layout = createLayoutClearance({ length, sampleAtS, roadHalfWidth: 8.6 });
+for (const side of [-1, 1]) {
+  layout.reserve({ id: "gate", s: 930, offset: side * 10.7, width: 3.4, length: 9, keepOut: 1 });
+}
+const lamp = layout.placeWithClearance({ id: "lamp", s: 930, offset: 9.85, width: 1.4, length: 1.6 });
+if (lamp) positionLamp(lamp.x, lamp.z, lamp.s); // sample height and orientation at the adjusted s
+```
+
+`reserve` throws on overlap. `placeWithClearance` tries nearby distances or a custom second argument of signed shifts, returning null when blocked. Check `overlapsRoadFootprints(a, b)` across the final placements. For animated assets use `loadActorWithContract` (inline Draco enabled) and `asset.sockets.wheel_fl` for either wheel-name case. An optional `onReviewCamera(angle, ctx)` may switch to a real `"rear-quarter"` gameplay camera and restore the normal view at `null`. Keep physics unchanged. The host captures its own frames.
 
 ## 1b. Bounded Reactive Water & Analytical Caustics (`@pressmake/three-runtime/reactive-water`)
 
@@ -197,7 +220,7 @@ createTopDownCamera(camera: THREE.PerspectiveCamera, opts?: TopDownCameraOptions
 // setDistance(next, { immediate: true }) and reset(target, { distance }) snap lens distance cleanly without cold-start drift
 
 createArenaLightingRig(scene: THREE.Scene, opts?: ArenaLightingRigOptions): ArenaLightingRigHandle
-// presets: "arena-crisp" | "hero-daylight" | "twilight-clash" (prefer shellOptions.lightingPreset when using createOriginalThreeGame)
+// presets: "arena-crisp" | "hero-daylight" | "twilight-clash" (prefer shellOptions.lightingPreset when using mountOriginalThreeGame)
 createContactShadowPool(scene: THREE.Scene, opts?: ContactShadowPoolOptions): ContactShadowPoolHandle
 createGroundingContactShadow(opts?: GroundingContactShadowOptions): GroundingContactShadowHandle
 applyCharacterRimReadability(material: THREE.MeshStandardMaterial, opts?: CharacterRimReadabilityOptions)
@@ -208,7 +231,7 @@ applyCharacterRimReadability(material: THREE.MeshStandardMaterial, opts?: Charac
 Use the active external `pressmake_audio` capabilities from tool guidance. Generate one looping track for `music` and three to five core cues for `sfx`. Use the returned format under `assets/audio/` and pass those paths to the bridge.
 
 ```ts
-import { createCombatJuicePack, createOriginalThreeGame } from "@pressmake/three-runtime";
+import { createCombatJuicePack, mountOriginalThreeGame } from "@pressmake/three-runtime";
 import { createThreeAudioBridge } from "@pressmake/three-runtime/audio-bridge";
 
 const combatJuice = createCombatJuicePack();
@@ -225,7 +248,7 @@ const audio = createThreeAudioBridge({
   autoUnlockOnGesture: false, // the game shell handles the gesture
 });
 
-// Wire into createOriginalThreeGame:
+// Wire into mountOriginalThreeGame:
 // onAudioUnlock: (audioCtx) => { void audio.unlock(audioCtx); },
 // audioTelemetry: () => audio.getAudioTelemetry(), // 6-field AnalyserNode metrics (audioMuted, audioUnlocked, audioContextState, audioCueCount, audioPeakDelta, audioOutputPeak)
 // onReset: () => { combatJuice.reset(); audio.reset(); }, // preserves decoded AudioBuffer cache for instant restart

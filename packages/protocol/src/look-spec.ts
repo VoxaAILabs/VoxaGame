@@ -97,6 +97,7 @@ export const LookSpecSchema = z
     reflectionMode: ReflectionModeSchema.optional(),
     reflectionStrategy: ReflectionStrategySchema.optional(),
     atmosphereIntent: AtmosphereIntentSchema.optional(),
+    dynamicWeather: z.boolean().optional(),
     weatherAtmosphere: WeatherAtmosphereStateSchema.optional(),
     backendPreference: BackendPreferenceSchema.optional(),
     strictLegacyLookLock: z.boolean().optional(),
@@ -129,6 +130,7 @@ export const BoundThreeLookSpecSchema = z
     reflectionMode: ReflectionModeSchema.optional(),
     reflectionStrategy: ReflectionStrategySchema.optional(),
     atmosphereIntent: AtmosphereIntentSchema.optional(),
+    dynamicWeather: z.boolean().optional(),
     weatherAtmosphere: WeatherAtmosphereStateSchema.optional(),
     backendPreference: BackendPreferenceSchema.optional(),
     strictLegacyLookLock: z.boolean().optional(),
@@ -195,7 +197,7 @@ const REAL_REFLECTION_CUE =
 const DYNAMIC_WEATHER_CUE =
   /动态天气|昼夜(?:交替|过渡|循环)|天气(?:变化|过渡|切换)|晴雨|\b(?:dynamic\s+(?:weather|time[- ]of[- ]day|sky)|day[- ]?(?:to[- ]?|\/)?night\s+(?:cycle|transition)|weather\s+transition)\b/i;
 const RAIN_WEATHER_CUE =
-  /下雨|暴雨|细雨|阵雨|雨中|雨天|雨城|雨后|阴雨|多云降雨|\b(?:rain(?:y|ing|storm|fall|[- ]slicked)?|overcast\s+rain|drizzle|wet\s+weather|stormy)\b/i;
+  /雨夜|夜雨|下雨|暴雨|细雨|阵雨|雨中|雨天|雨城|雨后|阴雨|多云降雨|\b(?:rain(?:y|ing|storm|fall|[- ]slicked)?|overcast\s+rain|drizzle|wet\s+weather|stormy)\b/i;
 const DUSK_CUE = /黄昏|傍晚|日落|夕阳|暮色|\b(?:dusk|sunset|golden\s+hour|twilight)\b/i;
 const CYBERPUNK_CITY_CUE =
   /赛博|霓虹(?:都市|城市|街)|\b(?:cyberpunk|neo[- ]?tokyo|neon\s+(?:city|metropolis|street))\b/i;
@@ -428,12 +430,12 @@ export function inferAtmosphereIntentForPrompt(
 ): AtmosphereIntent | undefined {
   const affirmative = affirmativeArtDirection(`${opts?.artDirectionHint ?? ""}\n${prompt}`.trim());
   if (!affirmative.trim()) return undefined;
-  if (DYNAMIC_WEATHER_CUE.test(affirmative)) return "dynamic";
   const hasRain = RAIN_WEATHER_CUE.test(affirmative);
-  if (hasRain && CYBERPUNK_CITY_CUE.test(affirmative)) return "cyberpunk-rain";
+  if (hasRain && CYBERPUNK_CITY_CUE.test(affirmative) && (!DAYLIGHT_CUE.test(affirmative) || NOCTURNAL_CUE.test(affirmative))) return "cyberpunk-rain";
   if (hasRain && (opts?.isNight || NOCTURNAL_CUE.test(affirmative))) return "night-rain";
   if (hasRain) return "overcast-rain";
   if (DUSK_CUE.test(affirmative)) return "dusk";
+  if (DAYLIGHT_CUE.test(affirmative)) return "daylight";
   return undefined;
 }
 
@@ -474,6 +476,7 @@ export interface GetLookSpecOptions {
   lighting?: SceneAuditPolicy["lighting"];
   reflectionMode?: ReflectionMode;
   atmosphereIntent?: AtmosphereIntent;
+  dynamicWeather?: boolean;
   backendPreference?: BackendPreference;
   strictLegacyLookLock?: boolean;
 }
@@ -610,9 +613,12 @@ export function getLookSpecForPreset(
     const reflectionMode = strictLegacyLock
       ? opts?.reflectionMode ?? "ibl-only"
       : opts?.reflectionMode ?? (medium ? undefined : inferReflectionModeForPrompt(text, opts?.artDirectionHint));
+    // "dynamic" is accepted on old descriptors, never emitted as a time of day.
+    const dynamicWeather = !strictLegacyLock && (opts?.dynamicWeather ??
+      (opts?.atmosphereIntent === "dynamic" || DYNAMIC_WEATHER_CUE.test(affirmative)));
     const atmosphereIntent = strictLegacyLock
       ? opts?.atmosphereIntent
-      : opts?.atmosphereIntent ?? inferAtmosphereIntentForPrompt(text, {
+      : (opts?.atmosphereIntent === "dynamic" ? undefined : opts?.atmosphereIntent) ?? inferAtmosphereIntentForPrompt(text, {
           ...(opts?.artDirectionHint ? { artDirectionHint: opts.artDirectionHint } : {}),
           isNight,
         });
@@ -626,7 +632,7 @@ export function getLookSpecForPreset(
       (atmosphereIntent === "cyberpunk-rain" ||
         atmosphereIntent === "night-rain" ||
         atmosphereIntent === "overcast-rain" ||
-        atmosphereIntent === "dynamic");
+        dynamicWeather);
 
     const wetReflections: WetReflectionMode = strictLegacyLock
       ? "ibl-only"
@@ -674,6 +680,7 @@ export function getLookSpecForPreset(
       wetReflections,
       ...(reflectionMode ? { reflectionMode } : {}),
       ...(atmosphereIntent ? { atmosphereIntent } : {}),
+      ...(dynamicWeather ? { dynamicWeather } : {}),
       ...(backendPreference ? { backendPreference } : {}),
       ...(opts?.strictLegacyLookLock !== undefined ? { strictLegacyLookLock: opts.strictLegacyLookLock } : {}),
       recommendedArtKit: [
@@ -686,7 +693,7 @@ export function getLookSpecForPreset(
         ? topDownArenaCameraHint
         : "Choose framing and camera response for the mechanic; keep the player, next objective and hazard readable during input, on desktop and in portrait.",
       directorBrief: [
-        "Use createCinemaPostPipeline(renderer, scene, camera, { preset: 'standard-pbr' }) with neutral ACES/bloom and createStudioIblEnvironment. Retain the requested lighting, surfaces and silhouette instead of warm cel grading or preset vehicle/road/city assets.",
+        "Use await mountOriginalThreeGame with the bound lookSpec and one shell-owned lighting, sky, fog and IBL controller. Retain the requested lighting, surfaces and silhouette instead of warm cel grading or preset vehicle/road/city assets.",
         medium ? medium[2] : "Build coherent scale, physically grounded material response and motivated key/fill lighting. Use original or suitable detailed meshes for what the player sees up close.",
         ...(wetReflections !== "ibl-only"
           ? [`Honor real surface reflections (${wetReflections}) with roughness-varied puddles/wetness rather than flat IBL-only fallback.`]
@@ -762,6 +769,7 @@ export function getLookSpecForPreset(
 export interface ResolveLookSpecOptions {
   reflectionMode?: ReflectionMode;
   atmosphereIntent?: AtmosphereIntent;
+  dynamicWeather?: boolean;
   backendPreference?: BackendPreference;
   strictLegacyLookLock?: boolean;
 }
@@ -779,6 +787,7 @@ export function resolveLookSpecForPrompt(
     ...(artDirectionHint ? { artDirectionHint } : {}),
     ...(options?.reflectionMode !== undefined ? { reflectionMode: options.reflectionMode } : {}),
     ...(options?.atmosphereIntent !== undefined ? { atmosphereIntent: options.atmosphereIntent } : {}),
+    ...(options?.dynamicWeather !== undefined ? { dynamicWeather: options.dynamicWeather } : {}),
     ...(options?.backendPreference !== undefined ? { backendPreference: options.backendPreference } : {}),
     ...(options?.strictLegacyLookLock !== undefined ? { strictLegacyLookLock: options.strictLegacyLookLock } : {}),
   };
@@ -816,19 +825,21 @@ export function resolveDecoupledLookSpecForPrompt(
     artDirectionHint?: string;
     reflectionMode?: ReflectionMode;
     atmosphereIntent?: AtmosphereIntent;
+    dynamicWeather?: boolean;
     backendPreference?: BackendPreference;
   },
 ): LookSpec {
   const base = resolveLookSpecForPrompt(prompt, opts?.engineId ?? "three-3d", opts?.artDirectionHint, {
     ...(opts?.reflectionMode ? { reflectionMode: opts.reflectionMode } : {}),
     ...(opts?.atmosphereIntent ? { atmosphereIntent: opts.atmosphereIntent } : {}),
+    ...(opts?.dynamicWeather !== undefined ? { dynamicWeather: opts.dynamicWeather } : {}),
     ...(opts?.backendPreference ? { backendPreference: opts.backendPreference } : {}),
     strictLegacyLookLock: false,
   });
   const inferredIsNight = inferNocturnalLighting(prompt, base.presetId, opts?.artDirectionHint);
   const atmosphereIntent: AtmosphereIntent =
     base.atmosphereIntent ??
-    opts?.atmosphereIntent ??
+    (opts?.atmosphereIntent === "dynamic" ? undefined : opts?.atmosphereIntent) ??
     inferAtmosphereIntentForPrompt(prompt, {
       ...(opts?.artDirectionHint ? { artDirectionHint: opts.artDirectionHint } : {}),
       isNight: inferredIsNight,
@@ -853,6 +864,8 @@ export function resolveDecoupledLookSpecForPrompt(
     ...base,
     reflectionMode,
     atmosphereIntent,
+    ...((opts?.dynamicWeather ?? (base.dynamicWeather || opts?.atmosphereIntent === "dynamic" ||
+      DYNAMIC_WEATHER_CUE.test(affirmativeArtDirection(prompt)))) ? { dynamicWeather: true } : {}),
     backendPreference,
     strictLegacyLookLock: false,
   });
@@ -866,6 +879,7 @@ export function buildBoundThreeLookSpec(params: {
   artDirectionHint?: string;
   reflectionMode?: ReflectionMode;
   atmosphereIntent?: AtmosphereIntent;
+  dynamicWeather?: boolean;
   backendPreference?: BackendPreference;
   strictLegacyLookLock?: boolean;
 } = {}): BoundThreeLookSpec {
@@ -877,6 +891,7 @@ export function buildBoundThreeLookSpec(params: {
     resolveLookSpecForPrompt(prompt, "three-3d", artDirectionHint, {
       ...(params.reflectionMode !== undefined ? { reflectionMode: params.reflectionMode } : {}),
       ...(params.atmosphereIntent !== undefined ? { atmosphereIntent: params.atmosphereIntent } : {}),
+      ...(params.dynamicWeather !== undefined ? { dynamicWeather: params.dynamicWeather } : {}),
       ...(params.backendPreference !== undefined ? { backendPreference: params.backendPreference } : {}),
       ...(params.strictLegacyLookLock !== undefined ? { strictLegacyLookLock: params.strictLegacyLookLock } : {}),
     }).presetId;
@@ -893,6 +908,7 @@ export function buildBoundThreeLookSpec(params: {
     cameraStyle: auditPolicy.cameraStyle ?? null,
     ...(params.reflectionMode !== undefined ? { reflectionMode: params.reflectionMode } : {}),
     ...(params.atmosphereIntent !== undefined ? { atmosphereIntent: params.atmosphereIntent } : {}),
+    ...(params.dynamicWeather !== undefined ? { dynamicWeather: params.dynamicWeather } : {}),
     ...(params.backendPreference !== undefined ? { backendPreference: params.backendPreference } : {}),
     ...(params.strictLegacyLookLock !== undefined ? { strictLegacyLookLock: params.strictLegacyLookLock } : {}),
   });
@@ -902,7 +918,9 @@ export function buildBoundThreeLookSpec(params: {
     presetId,
     iblPreset: baseSpec.iblPreset,
     ...(baseSpec.worldTheme ? { worldTheme: baseSpec.worldTheme } : {}),
-    lighting: auditPolicy.lighting,
+    lighting: baseSpec.atmosphereIntent === "cyberpunk-rain" || baseSpec.atmosphereIntent === "night-rain"
+      ? "nocturnal" : auditPolicy.lighting,
+    ...(baseSpec.dynamicWeather ? { dynamicWeather: true } : {}),
     setting: auditPolicy.setting,
     ...(baseSpec.artMedium ? { artMedium: baseSpec.artMedium } : {}),
     ...(baseSpec.cameraStyle ? { cameraStyle: baseSpec.cameraStyle } : {}),
@@ -974,7 +992,7 @@ export function formatLookSpecPromptBlock(
     ...topDownArenaModules,
   ];
   return [
-    `<pressmake-look-spec preset="${spec.presetId}" ibl="${spec.iblPreset}"${spec.worldTheme ? ` theme="${spec.worldTheme}"` : ""}${spec.artMedium ? ` artMedium="${spec.artMedium}"` : ""}${spec.cameraStyle ? ` cameraStyle="${spec.cameraStyle}"` : ""} grade="${spec.postProcess.grade}" outlines="${spec.outlines}" wetReflections="${spec.wetReflections}"${spec.reflectionMode ? ` reflectionMode="${spec.reflectionMode}"` : ""}${spec.atmosphereIntent ? ` atmosphereIntent="${spec.atmosphereIntent}"` : ""}${spec.backendPreference ? ` backendPreference="${spec.backendPreference}"` : ""}>`,
+    `<pressmake-look-spec preset="${spec.presetId}" ibl="${spec.iblPreset}"${spec.worldTheme ? ` theme="${spec.worldTheme}"` : ""}${spec.artMedium ? ` artMedium="${spec.artMedium}"` : ""}${spec.cameraStyle ? ` cameraStyle="${spec.cameraStyle}"` : ""} grade="${spec.postProcess.grade}" outlines="${spec.outlines}" wetReflections="${spec.wetReflections}"${spec.reflectionMode ? ` reflectionMode="${spec.reflectionMode}"` : ""}${spec.atmosphereIntent ? ` atmosphereIntent="${spec.atmosphereIntent}"` : ""}${spec.dynamicWeather ? ' dynamicWeather="true"' : ""}${spec.backendPreference ? ` backendPreference="${spec.backendPreference}"` : ""}>`,
     `Director Brief: ${spec.directorBrief}`,
     ...(runtimeModules.length > 0
       ? [`Recommended Phase 4 Runtime Modules: ${runtimeModules.join(", ")}`]

@@ -415,6 +415,8 @@ export interface OriginalThreeGameOptions<
   readonly audioTelemetry?: (() => OriginalGameAudioTelemetry | null | undefined) | null;
   /** Optional callback invoked when `pressmake:capture-clean-cover` hides (`true`) or restores (`false`) HUD chrome. */
   readonly onCleanCoverToggle?: (hidden: boolean) => void;
+  /** Optional authored inspection angle. The host captures pixels and restores the gameplay view. */
+  readonly onReviewCamera?: (angle: "rear-quarter" | null, ctx: OriginalThreeGameContext<TConfig>) => void;
   /** Optional supplier of custom game HUD elements to hide/restore during `pressmake:capture-clean-cover`. */
   readonly cleanCoverHudElements?: () => readonly (HTMLElement | null | undefined)[];
   /**
@@ -441,6 +443,7 @@ export interface PressMakeOriginalGameHook<
   start(): void;
   reset(seed?: number): void;
   restart(seed?: number, autoPlay?: boolean): OriginalGameSnapshot;
+  setReviewCamera?(angle: "rear-quarter" | null): void;
   /** Pause automatic simulation ticks for an isolated verification page. */
   beginDeterministicVerification(): void;
   setAutomaticStep?(enabled: boolean): void;
@@ -2418,12 +2421,8 @@ export function createOriginalThreeGame<
       postProcessActive: worldTel.postProcessActive,
       iblLoaded: worldTel.iblLoaded && shell.scene.environmentIntensity > 0,
       renderCapabilityTier: worldTel.tier,
-      ...(gpuProbe
-        ? {
-            deviceLostCount: gpuProbe.deviceLostCount,
-            ...(gpuProbe.firstFrameMs !== undefined ? { firstFrameMs: gpuProbe.firstFrameMs } : {}),
-          }
-        : {}),
+      // Wall-clock timing belongs to getGpuCapabilityProbe(), never a seeded gameplay snapshot.
+      ...(gpuProbe ? { deviceLostCount: gpuProbe.deviceLostCount } : {}),
     };
     if (options.runtimeSession) {
       const rtDiag = options.runtimeSession.getDiagnostics();
@@ -3038,6 +3037,9 @@ export function createOriginalThreeGame<
     },
     restart,
     beginDeterministicVerification,
+    ...(options.onReviewCamera ? {
+      setReviewCamera: (angle: "rear-quarter" | null) => options.onReviewCamera?.(angle, ctx),
+    } : {}),
     ...((options.uiSurface || options.mobileControls) && supportsDeterministicStep ? {
       setAutomaticStep: (enabled: boolean) => {
         manualVerificationClock = !enabled;

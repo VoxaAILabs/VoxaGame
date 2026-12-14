@@ -424,7 +424,7 @@ export function collectVisualReviewFramesFromViewportRun(params: {
       id: `${vp}-clean-action`,
       kind: "clean_frame",
       tick: qFrames.actionTick ?? 0,
-      timestampMs: (qFrames.actionTick ?? 0) * 16,
+      timestampMs: qFrames.actionTimestampMs ?? 0,
       png: qFrames.actionPng,
       source: "host-canvas-readback",
       cameraLabel: "gameplay-action",
@@ -435,7 +435,7 @@ export function collectVisualReviewFramesFromViewportRun(params: {
       id: `${vp}-clean-playing`,
       kind: "clean_frame",
       tick: qFrames.playingTick ?? 0,
-      timestampMs: (qFrames.playingTick ?? 0) * 16,
+      timestampMs: qFrames.playingTimestampMs ?? 0,
       png: qFrames.playingPng,
       source: "host-canvas-readback",
       cameraLabel: "gameplay-start",
@@ -478,6 +478,20 @@ export function collectVisualReviewFramesFromViewportRun(params: {
       cameraLabel: "hud-action",
       ...(params.weatherLabel ? { weatherLabel: params.weatherLabel } : {}),
     });
+  }
+
+  // Pair the submitted action frame with its earlier same-run, uncomposited frame.
+  if (qFrames?.playingPng && qFrames.playingFrameIncludesDom === false && qFrames.actionFrameIncludesDom === false &&
+      qFrames.playingTick !== undefined && qFrames.actionTick !== undefined && qFrames.playingTick < qFrames.actionTick &&
+      qFrames.inputExercised && qFrames.playingTimestampMs !== undefined) {
+    out.push({ id: `${vp}-burst-before-input`, kind: "burst_frame", tick: qFrames.playingTick,
+      timestampMs: qFrames.playingTimestampMs, png: qFrames.playingPng, source: "host-canvas-readback",
+      cameraLabel: "gameplay-before-input" });
+  }
+
+  if (qFrames?.rearQuarter) {
+    out.push({ id: `${vp}-rear-quarter`, kind: "burst_frame", ...qFrames.rearQuarter,
+      source: "host-canvas-readback", cameraLabel: "rear-quarter" });
   }
 
   // 3. Action burst frames (e.g. launch / move / turn) captured directly by host browser

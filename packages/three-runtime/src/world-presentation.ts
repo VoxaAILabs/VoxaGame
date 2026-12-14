@@ -36,7 +36,7 @@ import {
   type StudioIblPreset,
   type StudioIblSource,
 } from "./studio-ibl.js";
-import type { WeatherAtmosphereState } from "./environment-lighting.js";
+import { createEnvironmentLightingController, type EnvironmentLightingHandle, type WeatherAtmosphereState } from "./environment-lighting.js";
 import type { ReflectionStrategy } from "./wet-surface.js";
 
 export type CelSkyMood = "golden-hour" | "alpine-day" | "desert-dusk" | "night-city";
@@ -129,6 +129,8 @@ export interface WorldPresentationOptions {
   readonly atmosphereIntent?: "daylight" | "overcast-rain" | "dusk" | "night-rain" | "cyberpunk-rain" | "dynamic";
   /** Optional Wave 2 continuous weather/atmosphere state. */
   readonly weatherAtmosphere?: WeatherAtmosphereState;
+  readonly dynamicWeather?: boolean;
+  readonly environmentLighting?: boolean;
   /** Optional Wave 2 wet-surface reflection strategy hint. */
   readonly reflectionStrategy?: ReflectionStrategy;
   readonly pixelDiorama?: PixelDioramaPipelineOptions;
@@ -153,6 +155,7 @@ export interface WorldPresentationTelemetry extends CinemaPostTelemetry {
 }
 
 export interface WorldPresentationHandle {
+  readonly environment: EnvironmentLightingHandle | null;
   readonly ready: Promise<void>;
   readonly look: CinemaLookPreset;
   readonly lightingPreset: WorldLightingPresetId;
@@ -820,7 +823,21 @@ export function createWorldPresentation(
       : pal.iblPreset;
   const resolvedHdrUrl = opts.hdrUrl ?? opts.assets?.hdriUrl ?? opts.assets?.hdrUrl;
 
-  const ibl = createStudioIblEnvironment(renderer, scene, {
+  const useEnvironment = opts.environmentLighting ??
+    (look === "standard-pbr" && !!(opts.atmosphereIntent || opts.weatherAtmosphere || opts.dynamicWeather));
+  const initialState = opts.weatherAtmosphere ??
+    (opts.atmosphereIntent === "dusk" ? { sunElevationDeg: 10, skyLuminance: 0.76 } :
+      opts.atmosphereIntent === "overcast-rain" ? "overcast" :
+      opts.atmosphereIntent === "cyberpunk-rain" || opts.atmosphereIntent === "night-rain" ? "rain-night" :
+      iblPreset === "night-city" ? { sunElevationDeg: -12, skyLuminance: 0.2, windowSignEmissive: 3 } : "clear");
+  const environment = useEnvironment ? createEnvironmentLightingController(renderer, scene, {
+    initialState, iblPreset, shadowMapSize, shadowExtent, enableShadows: shadowsEnabled,
+    skyRadius: Math.min(720, ((camera as THREE.PerspectiveCamera).far || 500) * 0.88),
+    cloudQuality: softwareRasterizer ? "off" : "volumetric",
+    ...(resolvedHdrUrl !== undefined ? { hdrUrl: resolvedHdrUrl } : {}),
+    ...(resolvedExposure !== undefined ? { baseExposure: resolvedExposure } : {}),
+  }) : null;
+  const ibl = environment?.ibl ?? createStudioIblEnvironment(renderer, scene, {
     preset: iblPreset,
     ...(resolvedHdrUrl !== undefined ? { hdrUrl: resolvedHdrUrl } : {}),
     ...(opts.iblIntensity !== undefined ? { intensity: opts.iblIntensity } : {}),
@@ -839,33 +856,35 @@ export function createWorldPresentation(
   const fogStart = opts.fogStart ?? arenaPreset?.fogNear ?? 185;
   const fogEnd = opts.fogEnd ?? arenaPreset?.fogFar ?? 1180;
 
-  const sunLight = new THREE.DirectionalLight(sunColor, sunIntensity);
-  sunLight.name = "PressMakeWorldSunLight";
-  sunLight.castShadow = shadowsEnabled;
-  sunLight.shadow.mapSize.set(shadowMapSize, shadowMapSize);
-  sunLight.shadow.camera.near = arenaPreset ? 2 : 10;
-  sunLight.shadow.camera.far = Math.max(260, sunDistance * 2.6 + shadowExtent * 2);
-  sunLight.shadow.camera.left = -shadowExtent;
-  sunLight.shadow.camera.right = shadowExtent;
-  sunLight.shadow.camera.top = shadowExtent;
-  sunLight.shadow.camera.bottom = -shadowExtent;
-  sunLight.shadow.bias = opts.shadowBias ?? (arenaPreset ? -0.0006 : -0.00085);
-  sunLight.shadow.normalBias = opts.shadowNormalBias ?? (arenaPreset ? 0.04 : 0.085);
-  sunLight.shadow.camera.updateProjectionMatrix();
-  scene.add(sunLight);
-  scene.add(sunLight.target);
-
-  const hemiLight = new THREE.HemisphereLight(
+  const sunLight = environment?.sunLight ?? new THREE.DirectionalLight(sunColor, sunIntensity);
+  const hemiLight = environment?.hemiLight ?? new THREE.HemisphereLight(
     opts.hemiSkyColor ?? arenaPreset?.hemiSkyColor ?? pal.hemiSky,
     opts.hemiGroundColor ?? arenaPreset?.hemiGroundColor ?? pal.hemiGround,
     opts.hemiIntensity ?? arenaPreset?.hemiIntensity ?? pal.hemiIntensity,
   );
-  hemiLight.name = "PressMakeWorldHemiLight";
-  scene.add(hemiLight);
+  if (!environment) {
+    sunLight.name = "PressMakeWorldSunLight";
+    sunLight.castShadow = shadowsEnabled;
+    sunLight.shadow.mapSize.set(shadowMapSize, shadowMapSize);
+    sunLight.shadow.camera.near = arenaPreset ? 2 : 10;
+    sunLight.shadow.camera.far = Math.max(260, sunDistance * 2.6 + shadowExtent * 2);
+    sunLight.shadow.camera.left = -shadowExtent;
+    sunLight.shadow.camera.right = shadowExtent;
+    sunLight.shadow.camera.top = shadowExtent;
+    sunLight.shadow.camera.bottom = -shadowExtent;
+    sunLight.shadow.bias = opts.shadowBias ?? (arenaPreset ? -0.0006 : -0.00085);
+    sunLight.shadow.normalBias = opts.shadowNormalBias ?? (arenaPreset ? 0.04 : 0.085);
+    sunLight.shadow.camera.updateProjectionMatrix();
+    scene.add(sunLight);
+    scene.add(sunLight.target);
+
+    hemiLight.name = "PressMakeWorldHemiLight";
+    scene.add(hemiLight);
+  }
 
   let rimLight: THREE.DirectionalLight | null = null;
   const rimDir = arenaPreset ? toNormalizedDir(arenaPreset.rimDirection, [-0.58, 0.46, -0.68]) : null;
-  if (arenaPreset) {
+  if (!environment && arenaPreset) {
     rimLight = new THREE.DirectionalLight(arenaPreset.rimColor, arenaPreset.rimIntensity);
     rimLight.name = "PressMakeWorldRimLight";
     rimLight.castShadow = false;
@@ -903,7 +922,7 @@ export function createWorldPresentation(
   const worldBackground = scene.background;
 
   let sky: CelSkyHandle | null = null;
-  if (shouldCreateSky) {
+  if (!environment && shouldCreateSky) {
     const skyOpts: CelSkyOptions = typeof opts.sky === "object" ? opts.sky : {};
     const defaultCloudQuality = softwareRasterizer || tier === "mobile-portrait" || tier === "low-capability" ? "mobile" : "high";
     sky = createCelSky(scene, {
@@ -953,7 +972,7 @@ export function createWorldPresentation(
     }
   }
 
-  snapSunToFocus([0, 0, 0]);
+  if (!environment) snapSunToFocus([0, 0, 0]);
 
   const roleTags = new WeakMap<THREE.Object3D, string>();
   if (sky) {
@@ -990,6 +1009,7 @@ export function createWorldPresentation(
 
   return {
     ready: ibl.ready,
+    environment,
     look,
     lightingPreset: resolvedLightingPreset,
     sunLight,
@@ -1021,7 +1041,9 @@ export function createWorldPresentation(
       }
 
       const focus = params.focus ?? (hero ? hero.position : undefined);
-      if (focus) {
+      if (environment) {
+        environment.update(params.dt ?? 0, focus ? toVector3(focus, focusVec) : camera.position);
+      } else if (focus) {
         snapSunToFocus(focus);
         sky?.update(elapsedTime, focus);
       } else {
@@ -1087,7 +1109,7 @@ export function createWorldPresentation(
         shadowMapSize,
         shadowExtent,
         texelWorldSize,
-        skyActive: sky !== null,
+        skyActive: sky !== null || environment !== null,
         probeRegistered,
         lastSnappedTarget: [snappedTarget.x, snappedTarget.y, snappedTarget.z],
       };
@@ -1102,16 +1124,17 @@ export function createWorldPresentation(
       sky?.dispose();
       pixelDiorama?.dispose();
       post.dispose();
-      ibl.dispose();
-      scene.remove(sunLight);
-      scene.remove(sunLight.target);
-      scene.remove(hemiLight);
+      if (environment) environment.dispose();
+      else {
+        ibl.dispose();
+        scene.remove(sunLight, sunLight.target, hemiLight);
+        sunLight.shadow.dispose();
+      }
       if (rimLight) {
         scene.remove(rimLight);
         scene.remove(rimLight.target);
         rimLight.shadow.dispose();
       }
-      sunLight.shadow.dispose();
       if (previousShadows) Object.assign(renderer.shadowMap, previousShadows);
       if (scene.fog === worldFog) scene.fog = previousFog;
       if (scene.background === worldBackground) scene.background = previousBackground;

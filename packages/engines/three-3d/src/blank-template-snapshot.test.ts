@@ -202,7 +202,8 @@ vi.mock("@pressmake/three-runtime", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@pressmake/three-runtime")>();
   return {
     ...actual,
-    createOriginalThreeGame: (opts: Parameters<typeof actual.createOriginalThreeGame>[0]) => {
+    mountOriginalThreeGame: async (opts: Parameters<typeof actual.mountOriginalThreeGame>[0]) => {
+      expect(opts).toMatchObject({ requestedBackend: "auto", simulationHz: 60 });
       const game = actual.createOriginalThreeGame({
         ...opts,
         shellOptions: {

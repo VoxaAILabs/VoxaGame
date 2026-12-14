@@ -394,6 +394,7 @@ export class PlaywrightPlaytestRunner {
       const tracePath = path.join(params.evidenceOutputDir, "trace.json");
       await writeFile(tracePath, JSON.stringify({ seed: params.seed, traceSteps }, null, 2), "utf8");
 
+      const visualReviewManifests: import("@pressmake/protocol").VisualReviewEvidenceManifest[] = [];
       let visualReviewEvidence: import("@pressmake/protocol").VisualReviewEvidenceManifest | undefined;
       if (params.profile.visualGateMode === "visual-review-v2" && viewportVisualCaptures.length > 0) {
         const inputTraceDigest = computeInputTraceDigest(params.seed, traceSteps);
@@ -411,9 +412,9 @@ export class PlaywrightPlaytestRunner {
                 id: capture.viewport.id,
                 width: capture.viewport.width,
                 height: capture.viewport.height,
-                dpr: capture.viewport.isMobile ? 2 : 1,
+                dpr: 1,
               },
-              exposure: 1,
+              exposure: capture.env.exposure ?? 1,
               qualityTier: capture.quality?.runtime.renderCapabilityTier ?? "default",
               frames: capture.frames,
               inputTraceDigest,
@@ -424,6 +425,7 @@ export class PlaywrightPlaytestRunner {
                 : `visual-review-manifest-${capture.viewport.id}.json`,
               ...(params.signal ? { signal: params.signal } : {}),
             });
+            visualReviewManifests.push(manifest);
             if (isPrimary) {
               visualReviewEvidence = manifest;
             }
@@ -451,7 +453,7 @@ export class PlaywrightPlaytestRunner {
         assertions,
         contactSheetPaths,
         qualityRuns,
-        ...(visualReviewEvidence ? { visualReviewEvidence } : {}),
+        ...(visualReviewEvidence ? { visualReviewEvidence, visualReviewManifests } : {}),
         ...(primaryGpuCapabilityProbe ? { gpuCapabilityProbe: primaryGpuCapabilityProbe } : {}),
         tracePath,
         consoleErrors: allConsoleErrors,

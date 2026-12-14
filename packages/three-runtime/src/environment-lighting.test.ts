@@ -139,6 +139,22 @@ describe("environment-lighting & look-spec decoupling", () => {
       registerProbe: false,
     });
     expect(world.ibl.preset).toBe("night-city");
+    expect(world.sky).toBeNull();
+    expect(world.environment?.getState().preset).toBe("rain-night");
+    expect(world.environment?.hemiLight.intensity).toBeLessThan(0.1);
+    expect(world.ibl).toBe(world.environment?.ibl);
+    expect(scene.children.filter(o => o instanceof THREE.Light)).toHaveLength(2);
+    expect(scene.getObjectByName("VoxaRainAndSpray")?.visible).toBe(true);
+    world.environment?.transitionTo("clear", 1);
+    world.update({ dt: 1 });
+    expect(scene.getObjectByName("VoxaRainAndSpray")?.visible).toBe(false);
+    for (const atmosphereIntent of ["dynamic", "cyberpunk-rain"] as const) {
+      const opts = resolveShellOptionsFromLookSpec({ presetId: "standard-pbr", iblPreset: "night-city",
+        lighting: "daylight", atmosphereIntent, dynamicWeather: true });
+      expect(opts.dynamicWeather).toBe(true);
+      expect(opts.sky).toMatchObject({ preset: "night-city" });
+      expect(opts.atmosphereIntent).toMatch(/night-rain|cyberpunk-rain/);
+    }
     world.dispose();
   });
 });

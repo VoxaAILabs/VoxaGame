@@ -100,6 +100,7 @@ export interface BoundThreeLookSpec {
   readonly wetReflections?: BoundWetReflectionMode;
   readonly reflectionMode?: BoundReflectionMode;
   readonly reflectionStrategy?: BoundReflectionStrategy;
+  readonly dynamicWeather?: boolean;
   readonly atmosphereIntent?: BoundAtmosphereIntent;
   readonly weatherAtmosphere?: WeatherAtmosphereState;
   readonly backendPreference?: BoundBackendPreference;
@@ -123,6 +124,7 @@ export type BoundThreeLookSpecInput =
       readonly wetReflections?: string;
       readonly reflectionMode?: string;
       readonly reflectionStrategy?: string;
+      readonly dynamicWeather?: boolean;
       readonly atmosphereIntent?: string;
       readonly weatherAtmosphere?: Partial<WeatherAtmosphereState> & { readonly preset?: string };
       readonly backendPreference?: string;
@@ -240,7 +242,9 @@ export function coerceBoundThreeLookSpec(raw: unknown): BoundThreeLookSpec {
     ...(typeof r.reflectionStrategy === "string" && REFLECTION_STRATEGY_SET.has(r.reflectionStrategy)
       ? { reflectionStrategy: r.reflectionStrategy as BoundReflectionStrategy }
       : {}),
-    ...(typeof r.atmosphereIntent === "string" && ATMOSPHERE_INTENT_SET.has(r.atmosphereIntent)
+    ...(r.dynamicWeather === true || r.atmosphereIntent === "dynamic" ? { dynamicWeather: true } : {}),
+    ...(r.atmosphereIntent === "rain-night" ? { atmosphereIntent: "night-rain" as const }
+      : typeof r.atmosphereIntent === "string" && ATMOSPHERE_INTENT_SET.has(r.atmosphereIntent)
       ? { atmosphereIntent: r.atmosphereIntent as BoundAtmosphereIntent }
       : {}),
     ...(coerceWeatherAtmosphereState(r.weatherAtmosphere)
@@ -313,6 +317,7 @@ export function resolveShellOptionsFromLookSpec(
     !strictLegacyLock &&
     (s.atmosphereIntent === "night-rain" ||
       s.atmosphereIntent === "cyberpunk-rain" ||
+      (s.iblPreset === "night-city" && (s.atmosphereIntent === "dynamic" || !s.atmosphereIntent)) ||
       (s.weatherAtmosphere !== undefined && s.weatherAtmosphere.sunElevationDeg < 4));
   const intentIsDusk =
     !strictLegacyLock &&
@@ -333,7 +338,10 @@ export function resolveShellOptionsFromLookSpec(
 
   const decoupledWeatherFields = !strictLegacyLock
     ? {
-        ...(s.atmosphereIntent ? { atmosphereIntent: s.atmosphereIntent } : {}),
+        ...(s.dynamicWeather ? { dynamicWeather: true } : {}),
+        ...(s.atmosphereIntent && s.atmosphereIntent !== "dynamic"
+          ? { atmosphereIntent: s.atmosphereIntent }
+          : isNocturnal && s.atmosphereIntent === "dynamic" ? { atmosphereIntent: "night-rain" as const } : {}),
         ...(s.weatherAtmosphere ? { weatherAtmosphere: s.weatherAtmosphere } : {}),
         ...(s.reflectionStrategy ? { reflectionStrategy: s.reflectionStrategy } : {}),
       }

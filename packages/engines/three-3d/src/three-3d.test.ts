@@ -243,7 +243,8 @@ describe("@pressmake/engine-three-3d — Flagship 3D scaffold, constrained Three
     expect(mainSrc).toContain("onFixedStep(ctx, fixedDt)");
     expect(mainSrc).toContain("onReset(ctx, seed)");
     expect(mainSrc).toContain("onFrame(ctx, dt)");
-    expect(mainSrc).toContain("createOriginalThreeGame");
+    expect(mainSrc).toContain("await mountOriginalThreeGame");
+    expect(mainSrc).toContain("simulationHz: 60");
 
     const validated = await engine.validate(ws, { timeoutMs: 30_000 });
     expect(validated.ok, JSON.stringify(validated.issues)).toBe(true);

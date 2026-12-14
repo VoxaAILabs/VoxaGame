@@ -413,6 +413,7 @@ export async function createWebGpuPostProcessing(
     if (typeof webgpuMod.PostProcessing === "function" && typeof tslMod.pass === "function") {
       const pp = new webgpuMod.PostProcessing(renderer);
       const scenePass = tslMod.pass(scene, camera);
+      let reflectedColor: unknown;
 
       if (
         options.enableSsr &&
@@ -444,8 +445,12 @@ export async function createWebGpuPostProcessing(
             const normalTex = scenePass.getTextureNode?.("normal");
             const metalTex = scenePass.getTextureNode?.("metalness");
             if (colorTex && depthTex && normalTex) {
-              ssrMod.ssr(colorTex, depthTex, normalTex, metalTex ?? null, camera);
-              ssrEnabled = true;
+              const reflection = ssrMod.ssr(colorTex, depthTex, normalTex, metalTex ?? null, camera) as
+                { rgb?: unknown; a?: unknown } | undefined;
+              // Constructing SSRNode alone does not schedule its render pass.
+              if (reflection?.rgb && reflection.a && tslMod.mix) {
+                reflectedColor = tslMod.mix(colorTex, reflection, reflection.a);
+              }
             }
           }
         } catch {
@@ -453,7 +458,7 @@ export async function createWebGpuPostProcessing(
         }
       }
 
-      const sceneColor = scenePass.getTextureNode?.("output") ?? scenePass;
+      const sceneColor = reflectedColor ?? scenePass.getTextureNode?.("output") ?? scenePass;
       let outputNode: unknown = sceneColor;
 
       const strength = computeEffectiveBloomStrength();
@@ -481,6 +486,7 @@ export async function createWebGpuPostProcessing(
       }
 
       pp.outputNode = outputNode;
+      ssrEnabled = Boolean(reflectedColor);
       postInstance = pp;
       active = true;
     }

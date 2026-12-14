@@ -731,6 +731,18 @@ export const RuntimeEnvironmentInfoSchema = z.object({
   gpuVendor: z.string().optional(),
   gpuRenderer: z.string().optional(),
   renderMode: RenderModeSchema,
+  /** Navigation-relative time and visible draw/submit intervals. These are not GPU presentation times. */
+  frameTiming: z.object({
+    source: z.enum(["webgpu-submit", "webgl-default-draw"]),
+    firstSceneFrameMs: z.number().finite().nonnegative(),
+    frameCount: z.number().int().positive(),
+    steadyIntervals: z.number().int().nonnegative(),
+    steadyP50Ms: z.number().finite().nonnegative().optional(),
+    steadyP95Ms: z.number().finite().nonnegative().optional(),
+    steadyP99Ms: z.number().finite().nonnegative().optional(),
+    over50ms: z.number().int().nonnegative(),
+  }).optional(),
+  exposure: z.number().finite().positive().max(16).optional(),
   gameplayCanvasBackend: z.enum(["webgl2", "webgpu", "webgl", "canvas2d"]).optional(),
   gameplayCanvasSize: z.object({
     widthPx: z.number().int().positive(),
@@ -894,6 +906,8 @@ export const PlaytestEvidenceSchema = z
     visualDeliveryStatus: VisualReviewStatusSchema.optional(),
     /** Digest-bound real-play visual review evidence manifest (frames/clips/backend/viewport). */
     visualReviewEvidence: VisualReviewEvidenceManifestSchema.optional(),
+    /** All host viewport captures. The singular field remains the primary manifest. */
+    visualReviewManifests: z.array(VisualReviewEvidenceManifestSchema).min(1).max(3).optional(),
     /** Formal multimodal visual critic verdict (Wave 2). */
     visualCriticVerdict: VisualCriticVerdictSchema.optional(),
     /** Runtime GPU/WebGPU capability probe recorded during playtest (Wave 2). */
@@ -910,6 +924,17 @@ export const PlaytestEvidenceSchema = z
     }
     if (ev.visualReviewEvidence && ev.visualReviewEvidence.artifactDigestHex !== ev.artifactDigestHex) {
       ctx.addIssue({ code: z.ZodIssueCode.custom, message: "Visual review evidence artifactDigestHex does not match evidence" });
+    }
+    const seen = new Set<string>();
+    for (const manifest of ev.visualReviewManifests ?? []) {
+      const { id, width, height } = manifest.viewport;
+      const env = ev.environments.find(e => e.viewportId === id);
+      if (seen.has(id) || !env || env.viewportWidth !== width || env.viewportHeight !== height ||
+          manifest.artifactDigestHex !== ev.artifactDigestHex || manifest.seed !== ev.seed ||
+          manifest.inputTraceDigest !== ev.visualReviewManifests?.[0]?.inputTraceDigest) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, message: "Inconsistent viewport visual review manifest: " + id });
+      }
+      seen.add(id);
     }
     if (ev.visualCriticVerdict && ev.visualCriticVerdict.artifactDigestHex !== ev.artifactDigestHex) {
       ctx.addIssue({ code: z.ZodIssueCode.custom, message: "Visual critic verdict artifactDigestHex does not match evidence" });
@@ -1670,6 +1695,31 @@ export function evaluatePromotionGate(
   }
 
   if (isVisualReviewV2) {
+    for (const vp of profile.viewports) {
+      const env = ev.environments.find(e => e.viewportId === vp.id);
+      if (env?.gameplayCanvasBackend === "webgpu") {
+        const audit = ev.sceneAudit?.viewports.find(v => v.viewportId === vp.id);
+        const clean = ev.visualReviewManifests?.find(m => m.viewport.id === vp.id)?.frames
+          .find(frame => frame.kind === "clean_frame" && frame.cameraLabel === "gameplay-action");
+        if (!audit?.probeDetected || !audit.actionFrame || !audit.webgpuSubmittedFrames ||
+            !clean || audit.actionFrame.tick !== clean.tick || audit.actionFrame.sha256Hex !== clean.sha256Hex ||
+            audit.worldLuminanceSpreadP95P10 === undefined || env.frameTiming?.source !== "webgpu-submit" ||
+            env.frameTiming.frameCount < audit.webgpuSubmittedFrames) {
+          reasons.push("Missing same-frame WebGPU scene evidence for " + vp.id);
+        }
+      }
+      if (expected.requireVisualDelivery && profile.engineId === "three-3d" &&
+          (profile.viewports.length > 1 || ev.visualReviewManifests)) {
+        const manifest = ev.visualReviewManifests?.find(m => m.viewport.id === vp.id);
+        if (!manifest || manifest.viewport.width !== vp.width || manifest.viewport.height !== vp.height ||
+            manifest.artifactDigestHex !== expected.artifactDigestHex || manifest.seed !== expected.seed ||
+            !manifest.frames.some(f => f.kind === "clean_frame") ||
+            !manifest.frames.some(f => f.kind === "hud_frame") ||
+            !manifest.frames.some(f => f.cameraLabel === "gameplay-action" || f.cameraLabel === "hud-action")) {
+          reasons.push("Incomplete visual review frames for " + vp.id);
+        }
+      }
+    }
     const reviewManifest = ev.visualReviewEvidence ?? va?.visualReviewEvidence;
     if (reviewManifest) {
       if (reviewManifest.artifactDigestHex !== expected.artifactDigestHex) {

@@ -56,9 +56,15 @@ describe("wet-surface", () => {
       qualityTier: "high",
       backend: "webgpu",
     });
-    expect(ssrCurvedWebGpu.activeStrategy).toBe("ssr-probe");
+    expect(ssrCurvedWebGpu.activeStrategy).toBe("probe-only");
     expect(ssrCurvedWebGpu.isCoplanar).toBe(false);
-    expect(ssrCurvedWebGpu.usesSsr).toBe(true);
+    expect(ssrCurvedWebGpu.usesSsr).toBe(false);
+    for (const requestedStrategy of ["ssr-probe", "planar", "auto"] as const) {
+      expect(resolveWetReflectionStrategy({ backend: "webgpu", geometry: curvedGeo,
+        geometryKind: "planar", requestedStrategy })).toMatchObject({
+        activeStrategy: "probe-only", usesSsr: false, usesWebGpuReflector: false, usesLocalProbe: true,
+      });
+    }
 
     const ssrFlatWebGlFallback = resolveWetReflectionStrategy({
       requestedStrategy: "ssr-probe",
@@ -280,6 +286,10 @@ describe("wet-surface", () => {
     expect((asyncSurface.material as unknown as Record<string, unknown>).isNodeMaterial).toBe(true);
     expect((asyncSurface.material as unknown as Record<string, unknown>).emissiveNode).toBeTruthy();
 
+    asyncSurface.setStrategy("off");
+    expect(asyncSurface.getState()).toMatchObject({ reflectionsEnabled: false, hasWebGpuReflector: false });
+    asyncSurface.setStrategy("auto");
+    expect(asyncSurface.getState()).toMatchObject({ reflectionsEnabled: true, hasWebGpuReflector: true });
     asyncSurface.dispose();
     surface.dispose();
     reflector.dispose();

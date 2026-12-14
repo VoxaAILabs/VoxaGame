@@ -946,13 +946,22 @@ describe("Wave 1A decoupled LookSpec & lightweight StagedCreativeContext", () =>
       "Photorealistic AAA open-world cyberpunk racing game in a rain-slicked metropolis with dynamic weather transitions, real-time wet road reflections, and WebGPU rendering.";
 
     expect(inferReflectionModeForPrompt(cyberpunkRacingPrompt)).toBe("auto");
-    expect(inferAtmosphereIntentForPrompt(cyberpunkRacingPrompt)).toBe("dynamic");
+    expect(inferAtmosphereIntentForPrompt(cyberpunkRacingPrompt)).toBe("cyberpunk-rain");
     expect(inferBackendPreferenceForPrompt(cyberpunkRacingPrompt)).toBe("webgpu");
 
     const spec = resolveLookSpecForPrompt(cyberpunkRacingPrompt, "three-3d");
     expect(spec.presetId).toBe("standard-pbr");
     expect(spec.reflectionMode).toBe("auto");
-    expect(spec.atmosphereIntent).toBe("dynamic");
+    expect(spec.atmosphereIntent).toBe("cyberpunk-rain");
+    expect(spec.dynamicWeather).toBe(true);
+    expect(buildBoundThreeLookSpec({ prompt: cyberpunkRacingPrompt })).toMatchObject({
+      atmosphereIntent: "cyberpunk-rain", dynamicWeather: true, iblPreset: "night-city", lighting: "nocturnal",
+    });
+    for (const [text, intent] of [["赛博雨夜", "cyberpunk-rain"], ["黄昏", "dusk"], ["白天", "daylight"]]) {
+      expect(getLookSpecForPreset("standard-pbr", { prompt: text + "，动态天气" })).toMatchObject({
+        atmosphereIntent: intent, dynamicWeather: true,
+      });
+    }
     expect(spec.backendPreference).toBe("webgpu");
     // Must NOT be hard-locked to alpine-day + ibl-only!
     expect(spec.wetReflections).toBe("ssr-hybrid");
@@ -981,11 +990,11 @@ describe("Wave 1A decoupled LookSpec & lightweight StagedCreativeContext", () =>
     const decoupled = resolveDecoupledLookSpecForPrompt(cyberpunkRacingPrompt);
     expect(decoupled.strictLegacyLookLock).toBe(false);
     expect(decoupled.reflectionMode).toBe("auto");
-    expect(decoupled.atmosphereIntent).toBe("dynamic");
+    expect(decoupled.atmosphereIntent).toBe("cyberpunk-rain");
     expect(decoupled.backendPreference).toBe("webgpu");
     const decoupledBlock = formatLookSpecPromptBlock(decoupled);
     expect(decoupledBlock).toContain('reflectionMode="auto"');
-    expect(decoupledBlock).toContain('atmosphereIntent="dynamic"');
+    expect(decoupledBlock).toContain('atmosphereIntent="cyberpunk-rain"');
     expect(decoupledBlock).toContain('backendPreference="webgpu"');
     expect(decoupledBlock).not.toContain("foregroundBoxCityRatio <= 0.35");
 

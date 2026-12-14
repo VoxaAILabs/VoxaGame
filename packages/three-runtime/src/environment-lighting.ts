@@ -108,7 +108,7 @@ export const WEATHER_ATMOSPHERE_PRESETS: Readonly<
   },
   "rain-night": {
     preset: "rain-night",
-    skyLuminance: 0.22,
+    skyLuminance: 0.16,
     cloudCoverage: 0.82,
     fogDensity: 0.42,
     wetness: 0.94,
@@ -265,7 +265,7 @@ function computeOpticalAtmosphereColors(
     .clone()
     .lerp(dayHorizon, dayFactor)
     .lerp(goldenHorizon, goldenFactor * 0.85)
-    .lerp(overcastHorizon, overcastMute * (0.35 + 0.55 * dayFactor));
+    .lerp(overcastHorizon, overcastMute * (0.035 + 0.865 * dayFactor));
 
   // Sun / moonlight color temperature
   const moonColor = new THREE.Color(0x7ca7e8);
@@ -285,7 +285,7 @@ function computeOpticalAtmosphereColors(
   const sunIntensity =
     (0.45 + 2.45 * dayFactor * (1 - overcastMute * 0.52)) * Math.sqrt(lumScale);
   const hemiIntensity =
-    (0.36 + 0.64 * dayFactor) * Math.sqrt(lumScale);
+    (0.21 + 0.79 * dayFactor) * Math.sqrt(lumScale);
   const exposure = clamp(baseExposure * (0.86 + 0.16 * clamp(state.skyLuminance, 0.2, 2.0)), 0.7, 1.45);
   const fogExpDensity = 0.00025 + state.fogDensity * 0.0115;
 
@@ -351,14 +351,13 @@ const OPTICAL_SKY_FRAGMENT_SHADER = /* glsl */ `
     vec3 sunDir = normalize(uSunDir);
 
     // Rayleigh vertical optical gradient
-    float h = clamp(dir.y, 0.0, 1.0);
-    float rayleighCurve = pow(h, 0.48);
+    float rayleighCurve = pow(clamp(dir.y, 0.0, 1.0), 0.48);
     vec3 sky = mix(uHorizon, uZenith, rayleighCurve);
 
     // Mie forward-scattering halo around sun / moon
     float sunCos = max(dot(dir, sunDir), 0.0);
-    float mieWide = pow(sunCos, 6.0) * 0.28 * (1.0 - uCloudCoverage * 0.45);
-    float mieTight = pow(sunCos, 64.0) * 0.55 * (1.0 - uCloudCoverage * 0.65);
+    float mieWide = pow(clamp(sunCos, 0.0, 1.0), 6.0) * 0.28 * (1.0 - uCloudCoverage * 0.45);
+    float mieTight = pow(clamp(sunCos, 0.0, 1.0), 64.0) * 0.55 * (1.0 - uCloudCoverage * 0.65);
     float sunDisc = smoothstep(0.9982, 0.9994, sunCos) * (1.0 - uCloudCoverage * 0.85) * 1.8;
     float sunAboveHorizon = smoothstep(-0.18, 0.08, sunDir.y);
     sky += uSunColor * (mieWide + mieTight + sunDisc) * sunAboveHorizon;
@@ -367,8 +366,8 @@ const OPTICAL_SKY_FRAGMENT_SHADER = /* glsl */ `
     if (dir.y > 0.01 && uCloudCoverage > 0.02) {
       vec2 cloudUv = dir.xz / (dir.y + 0.22) * 1.15 + vec2(uTime * 0.008, uTime * 0.004);
       float c = fbm(cloudUv);
-      float cover = smoothstep(0.76 - uCloudCoverage * 0.55, 0.92 - uCloudCoverage * 0.35, c);
-      vec3 cloudBase = mix(uHorizon * 0.72, uSunColor * 0.95, pow(sunCos, 3.0) * 0.45 * sunAboveHorizon);
+      float cover = smoothstep(0.0, 1.0, (c - 0.76 + uCloudCoverage * 0.55) / (0.16 + uCloudCoverage * 0.20));
+      vec3 cloudBase = mix(uHorizon * 0.72, uSunColor * 0.95, pow(clamp(sunCos, 0.0, 1.0), 3.0) * 0.45 * sunAboveHorizon);
       cloudBase *= mix(1.0, 0.62, uRainIntensity);
       sky = mix(sky, cloudBase, cover * clamp(uCloudCoverage, 0.0, 1.0) * smoothstep(0.01, 0.22, dir.y) * 0.82);
     }
@@ -378,12 +377,34 @@ const OPTICAL_SKY_FRAGMENT_SHADER = /* glsl */ `
       sky = mix(uHorizon * 0.62, uZenith * 0.22, clamp(-dir.y * 2.5, 0.0, 1.0));
     }
 
-    sky *= clamp(uSkyLuminance, 0.15, 2.5);
+    sky *= clamp(uSkyLuminance, 0.46, 2.5);
     gl_FragColor = vec4(sky, 1.0);
     #include <tonemapping_fragment>
     #include <colorspace_fragment>
   }
 `;
+
+// A low-frequency cloud veil shared by the optical dome on both backends.
+// Feather the edges so even a portrait camera never sees the outline of a plane.
+function cloudVeil(layer: number) {
+  const size = 128;
+  const bytes = new Uint8Array(size * size * 4);
+  for (let i = 0; i < size * size; i++) {
+    const x = (i % size) / size - 0.5;
+    const y = Math.floor(i / size) / size - 0.5;
+    let density = 0.5;
+    for (let octave = 0; octave < 5; octave++) {
+      const f = (12 + layer * 3) * 2 ** octave;
+      density += Math.sin(f*x + Math.cos(f*y*0.8 + layer)) * Math.cos(f*y + 2*x + layer) * 0.3 / (1 + octave);
+    }
+    const fade = smoothstep01((0.5 - Math.hypot(x, y)) * 6);
+    bytes.set([255, 255, 255, Math.round(255 * fade * smoothstep01(density))], i*4);
+  }
+  const texture = new THREE.DataTexture(bytes, size, size);
+  texture.magFilter = texture.minFilter = THREE.LinearFilter;
+  texture.needsUpdate = true;
+  return texture;
+}
 
 function createCloudDeckMeshes(
   cloudQuality: CloudQualityMode,
@@ -394,16 +415,17 @@ function createCloudDeckMeshes(
   const meshes: THREE.Mesh[] = [];
   for (let i = 0; i < layers; i++) {
     const height = radius * (0.24 + i * 0.085);
-    const span = radius * (1.2 + i * 0.22);
+    const span = radius * 1.84;
     const geo = new THREE.PlaneGeometry(span, span, 1, 1);
     geo.rotateX(Math.PI / 2);
     const mat = new THREE.MeshBasicMaterial({
+      map: cloudVeil(i),
       color: 0xdce6f2,
       transparent: true,
       opacity: 0.18,
       depthWrite: false,
       side: THREE.DoubleSide,
-      fog: true,
+      fog: false,
     });
     const mesh = new THREE.Mesh(geo, mat);
     mesh.name = `VoxaCloudDeckLayer_${i}`;
@@ -430,7 +452,7 @@ export function createEnvironmentLightingController(
       ? options.baseExposure
       : 1.0;
   const cloudQuality: CloudQualityMode = options.cloudQuality ?? "volumetric";
-  const skyRadius = Math.max(80, options.skyRadius ?? 720);
+  const skyRadius = Math.max(1, options.skyRadius ?? 720);
   const shadowsEnabled = options.enableShadows ?? true;
   const shadowMapSize = Math.max(256, Math.floor(options.shadowMapSize ?? 2048));
   const shadowExtent = Math.max(10, options.shadowExtent ?? 42);
@@ -537,6 +559,38 @@ export function createEnvironmentLightingController(
   }
   scene.add(skyGroup);
 
+  // One bounded, deterministic draw for near rain and short impact sprays at the road anchor.
+  const count = cloudQuality === "volumetric" ? 640 : 240;
+  const drops = new THREE.BufferAttribute(new Float32Array(count * 6), 3);
+  drops.setUsage(THREE.DynamicDrawUsage);
+  const rain = new THREE.LineSegments(
+    new THREE.BufferGeometry().setAttribute("position", drops),
+    new THREE.LineBasicMaterial({ color: 0x93b4dc, transparent: true, depthWrite: false }),
+  );
+  rain.name = "VoxaRainAndSpray";
+  rain.frustumCulled = false;
+  rain.userData.pressmakeRole = "vfx";
+  skyGroup.add(rain);
+  function updateRain(x: number, z: number) {
+    const strength = currentState.rainIntensity;
+    const active = Math.round(count * strength);
+    rain.visible = active > 0;
+    if (!active) return;
+    rain.material.opacity = 0.055 + strength * 0.095;
+    rain.geometry.setDrawRange(0, active * 2);
+    for (let i = 0; i < active; i++) {
+      const phase = (i * 0.618034 + elapsedTime * 1.35) % 1;
+      const dx = THREE.MathUtils.euclideanModulo(i * 17.523 - x + elapsedTime * 1.2, 28) - 14;
+      const dz = THREE.MathUtils.euclideanModulo(i * 7.835 - z, 28) - 14;
+      const h = Math.max(0, 10 - phase * 11);
+      const splash = h === 0;
+      drops.setXYZ(2*i, dx, h + 0.015, dz);
+      drops.setXYZ(2*i+1, dx + (splash ? (i%2 ? 0.09 : -0.09) : -0.03),
+        h + (splash ? 0.1 * Math.sin((phase * 11 - 10) * Math.PI) : 0.34), dz);
+    }
+    drops.needsUpdate = true;
+  }
+
   const sunLight = new THREE.DirectionalLight(initialOptics.sunColor, initialOptics.sunIntensity);
   sunLight.name = "VoxaEnvironmentSunLight";
   sunLight.castShadow = shadowsEnabled;
@@ -547,6 +601,7 @@ export function createEnvironmentLightingController(
   sunLight.shadow.camera.right = shadowExtent;
   sunLight.shadow.camera.top = shadowExtent;
   sunLight.shadow.camera.bottom = -shadowExtent;
+  sunLight.shadow.camera.updateProjectionMatrix();
   sunLight.shadow.bias = -0.0007;
   sunLight.shadow.normalBias = 0.04;
   sunLight.position.copy(sunDir).multiplyScalar(Math.max(40, shadowExtent * 2));
@@ -561,9 +616,11 @@ export function createEnvironmentLightingController(
   hemiLight.name = "VoxaEnvironmentHemiLight";
   scene.add(hemiLight);
 
+  const priorFog = scene.fog, priorBackground = scene.background;
   const fog = new THREE.FogExp2(initialOptics.fogColor, initialOptics.fogExpDensity);
   scene.fog = fog;
-  scene.background = initialOptics.horizon.clone();
+  const background = initialOptics.horizon.clone();
+  scene.background = background;
 
   let boundWetSurface: WetAsphaltSurfaceHandle | null = options.wetSurface ?? null;
   const emissiveTargets = new Map<EmissiveMaterialLike, number>();
@@ -592,7 +649,7 @@ export function createEnvironmentLightingController(
       const posAttr = skyGeo.getAttribute("position") as THREE.BufferAttribute;
       const tmpDir = new THREE.Vector3();
       const tmpColor = new THREE.Color();
-      const lum = clamp(currentState.skyLuminance, 0.15, 2.5);
+      const lum = clamp(currentState.skyLuminance, 0.46, 2.5);
       const sunAbove = smoothstep01((sunDir.y + 0.18) / 0.26);
       for (let i = 0; i < posAttr.count; i++) {
         tmpDir.fromBufferAttribute(posAttr, i).normalize();
@@ -620,7 +677,8 @@ export function createEnvironmentLightingController(
       const layerOpacity =
         currentState.cloudCoverage * (cloudQuality === "volumetric" ? 0.28 - i * 0.06 : 0.34);
       mat.opacity = clamp(layerOpacity, 0, 0.72);
-      mat.color.copy(optics.horizon).lerp(optics.sunColor, 0.18).multiplyScalar(1 - currentState.rainIntensity * 0.25);
+      mat.color.copy(optics.horizon).lerp(optics.sunColor, 0.06).multiplyScalar(1 - currentState.rainIntensity * 0.25);
+      cm.rotation.y = elapsedTime * (i + 1) * 0.002;
       cm.visible = mat.opacity > 0.01;
     }
 
@@ -635,6 +693,8 @@ export function createEnvironmentLightingController(
     const ay = anchor ? (anchor instanceof THREE.Vector3 ? anchor.y : anchor[1]) : 0;
     const az = anchor ? (anchor instanceof THREE.Vector3 ? anchor.z : anchor[2]) : 0;
     skyGroup.position.set(ax, ay, az);
+    rain.position.y = (boundWetSurface?.mesh.matrixWorld.elements[13] ?? 0) - ay;
+    updateRain(ax, az);
     const sunDist = Math.max(40, shadowExtent * 2);
     // Keep directional light slightly above horizon when sun is below so moonlight/rim shadows stay clean.
     const lightY = sunDir.y >= 0.08 ? sunDir.y : Math.max(0.24, Math.abs(sunDir.y));
@@ -650,7 +710,7 @@ export function createEnvironmentLightingController(
     }
 
     // Local IBL intensity & renderer exposure
-    ibl.setIntensity(clamp(0.45 + 0.55 * currentState.skyLuminance, 0.25, 1.6));
+    ibl.setIntensity(clamp(0.085 + 0.88 * currentState.skyLuminance, 0.13, 1.6));
     if (renderer) {
       try {
         renderer.toneMappingExposure = optics.exposure;
@@ -676,7 +736,7 @@ export function createEnvironmentLightingController(
         (boundWetSurface.uniforms.uAmbientHorizonColor.value as THREE.Color).copy(optics.horizon);
       }
       if (boundWetSurface.uniforms.uKeyLightColor) {
-        (boundWetSurface.uniforms.uKeyLightColor.value as THREE.Color).copy(optics.sunColor);
+        (boundWetSurface.uniforms.uKeyLightColor.value as THREE.Color).copy(optics.sunColor).multiplyScalar(optics.sunIntensity);
       }
       if (boundWetSurface.uniforms.uKeyLightDir) {
         (boundWetSurface.uniforms.uKeyLightDir.value as THREE.Vector3).copy(lightVec);
@@ -789,13 +849,18 @@ export function createEnvironmentLightingController(
       disposed = true;
       emissiveTargets.clear();
       boundWetSurface = null;
+      rain.geometry.dispose();
+      rain.material.dispose();
       skyGeo.dispose();
       skyMat?.dispose();
       webgpuSkyMat?.dispose();
       for (const cm of cloudMeshes) {
+        (cm.material as THREE.MeshBasicMaterial).map?.dispose();
         cm.geometry.dispose();
         (cm.material as THREE.Material).dispose();
       }
+      if (scene.fog === fog) scene.fog = priorFog;
+      if (scene.background === background) scene.background = priorBackground;
       scene.remove(skyGroup, sunLight, sunLight.target, hemiLight);
       sunLight.shadow.dispose();
       ibl.dispose();

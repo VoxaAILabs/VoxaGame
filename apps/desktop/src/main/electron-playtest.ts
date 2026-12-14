@@ -443,6 +443,7 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
       await writeFile(tracePath, JSON.stringify(allTrace, null, 2), writeOptions);
       effectiveSignal.throwIfAborted();
 
+      const visualReviewManifests: import("@pressmake/protocol").VisualReviewEvidenceManifest[] = [];
       let visualReviewEvidence: VisualReviewEvidenceManifest | undefined;
       if (params.profile.visualGateMode === "visual-review-v2" && viewportVisualCaptures.length > 0) {
         const inputTraceDigest = computeInputTraceDigest(params.seed, viewportTraceSteps);
@@ -460,9 +461,9 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
                 id: capture.viewport.id,
                 width: capture.viewport.width,
                 height: capture.viewport.height,
-                dpr: capture.viewport.isMobile ? 2 : 1,
+                dpr: 1,
               },
-              exposure: 1,
+              exposure: capture.env.exposure ?? 1,
               qualityTier: capture.quality?.runtime.renderCapabilityTier ?? "default",
               frames: capture.frames,
               inputTraceDigest,
@@ -473,6 +474,7 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
                 : `visual-review-manifest-${capture.viewport.id}.json`,
               signal: effectiveSignal,
             });
+            visualReviewManifests.push(manifest);
             if (isPrimary) {
               visualReviewEvidence = manifest;
             }
@@ -505,7 +507,7 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
         assertions,
         contactSheetPaths,
         qualityRuns,
-        ...(visualReviewEvidence ? { visualReviewEvidence } : {}),
+        ...(visualReviewEvidence ? { visualReviewEvidence, visualReviewManifests } : {}),
         ...(primaryGpuCapabilityProbe ? { gpuCapabilityProbe: primaryGpuCapabilityProbe } : {}),
         tracePath,
         consoleErrors: allConsoleErrors,
