@@ -12,12 +12,15 @@ export interface AnonymousReviewInput {
   frames: readonly { mimeType: UserPromptImageAttachment["mediaType"]; base64: string }[];
 }
 
+export const DEFAULT_CLI_VISUAL_CRITIC_TIMEOUT_MS = 150_000;
+
 /** No author session, project files, tool callbacks, global instructions or history. */
 export async function runCliVisualCritic(options: {
-  providerId: "antigravity-cli" | "codex-cli"; modelId: string; binaryPath?: string;
+  providerId: "antigravity-cli" | "codex-cli"; modelId: string; binaryPath?: string; timeoutMs?: number;
 }, input: AnonymousReviewInput, signal: AbortSignal): Promise<string> {
   signal.throwIfAborted();
   if (!input.frames.length || input.frames.length > 24) throw new Error("Invalid review frame count");
+  const timeoutMs = Math.max(15_000, Math.floor(options.timeoutMs ?? DEFAULT_CLI_VISUAL_CRITIC_TIMEOUT_MS));
   const dir = await mkdtemp(path.join(await realpath(os.tmpdir()), "blind-review-"));
   try {
     const config = { blindReview: true,
@@ -34,7 +37,7 @@ export async function runCliVisualCritic(options: {
       })),
       command: { kind: "create", projectId: "anonymous", commandId: randomUUID(), expectedRevision: 0,
         expectedCasVersion: 0, workerEpoch: 1, prompt: input.userPrompt, createdAt: new Date().toISOString(),
-        expiresAt: new Date(Date.now() + 90_000).toISOString() },
+        expiresAt: new Date(Date.now() + timeoutMs).toISOString() },
     });
     signal.throwIfAborted();
     if (result.cancelled || result.disposition !== "settled" || !result.settled || result.errorMessage ||

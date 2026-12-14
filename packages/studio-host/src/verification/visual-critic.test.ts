@@ -610,4 +610,148 @@ describe("Host Multimodal Blind Visual Critic (Wave 2D)", () => {
     });
     expect(openAiFromEnv?.modelId).toBe("gpt-4.1");
   });
+
+  it("caps dual-viewport blind A/B to <=4 paired frames per candidate (<=8 total) with desktop+mobile coverage while preserving full-manifest integrity", async () => {
+    const createDual16FrameFixture = async (artifactDigestHex: string, colorSeed: number) => {
+      const baseDir = await mkdtemp(path.join(os.tmpdir(), "pm-ab-dual16-"));
+      tempDirs.push(baseDir);
+      const framesDir = path.join(baseDir, "evidence", "frames");
+      await mkdir(framesDir, { recursive: true });
+      const specs: Array<{ id: string; kind: "clean_frame" | "hud_frame" | "burst_frame"; cameraLabel: string; tick: number }> = [
+        { id: "desktop-1280-720-webgpu-0-desktop-clean-action", kind: "clean_frame", cameraLabel: "gameplay-action", tick: 78 },
+        { id: "mobile-390-844-webgpu-0-mobile-clean-action", kind: "clean_frame", cameraLabel: "gameplay-action", tick: 78 },
+        { id: "desktop-1280-720-webgpu-1-desktop-hud-playing", kind: "hud_frame", cameraLabel: "hud-playing", tick: 90 },
+        { id: "mobile-390-844-webgpu-1-mobile-hud-playing", kind: "hud_frame", cameraLabel: "hud-playing", tick: 90 },
+        { id: "desktop-1280-720-webgpu-2-desktop-hud-action", kind: "hud_frame", cameraLabel: "hud-action", tick: 120 },
+        { id: "mobile-390-844-webgpu-2-mobile-hud-action", kind: "hud_frame", cameraLabel: "hud-action", tick: 120 },
+        { id: "desktop-1280-720-webgpu-3-desktop-burst-before-input", kind: "burst_frame", cameraLabel: "gameplay-before-input", tick: 2 },
+        { id: "mobile-390-844-webgpu-3-mobile-burst-before-input", kind: "burst_frame", cameraLabel: "gameplay-before-input", tick: 2 },
+        { id: "desktop-1280-720-webgpu-4-desktop-burst-launch", kind: "burst_frame", cameraLabel: "burst-launch", tick: 130 },
+        { id: "mobile-390-844-webgpu-4-mobile-burst-launch", kind: "burst_frame", cameraLabel: "burst-launch", tick: 130 },
+        { id: "desktop-1280-720-webgpu-5-desktop-burst-move", kind: "burst_frame", cameraLabel: "burst-move", tick: 140 },
+        { id: "mobile-390-844-webgpu-5-mobile-burst-move", kind: "burst_frame", cameraLabel: "burst-move", tick: 140 },
+        { id: "desktop-1280-720-webgpu-6-desktop-burst-turn", kind: "burst_frame", cameraLabel: "burst-turn", tick: 150 },
+        { id: "mobile-390-844-webgpu-6-mobile-burst-turn", kind: "burst_frame", cameraLabel: "burst-turn", tick: 150 },
+        { id: "desktop-1280-720-webgpu-7-desktop-closeup", kind: "clean_frame", cameraLabel: "hero-closeup", tick: 160 },
+        { id: "mobile-390-844-webgpu-7-mobile-closeup", kind: "clean_frame", cameraLabel: "hero-closeup", tick: 160 },
+      ];
+      const frames: VisualReviewEvidenceManifest["frames"] = [];
+      const base64ByIndex: string[] = [];
+      for (let i = 0; i < specs.length; i += 1) {
+        const spec = specs[i]!;
+        const png = makePng((colorSeed + i * 11) % 250, (40 + i * 9) % 250, (90 + i * 7) % 250);
+        const relPath = `evidence/frames/f-${i}.png`;
+        await writeFile(path.join(baseDir, relPath), png);
+        base64ByIndex.push(png.toString("base64"));
+        frames.push({
+          id: spec.id,
+          kind: spec.kind,
+          cameraLabel: spec.cameraLabel,
+          tick: spec.tick,
+          timestampMs: spec.tick * 16,
+          relPath,
+          sha256Hex: sha256Hex(png),
+        });
+      }
+      const manifest: VisualReviewEvidenceManifest = {
+        schemaVersion: 2,
+        artifactDigestHex,
+        seed: 42,
+        backend: "webgpu",
+        viewport: { id: "desktop", width: 1280, height: 720, dpr: 1 },
+        exposure: 1,
+        qualityTier: "high-desktop",
+        inputTraceDigest: "9".repeat(64),
+        frames,
+        createdAt: "2026-12-14T00:00:00.000Z",
+      };
+      return { baseDir, manifest, base64ByIndex, specs };
+    };
+
+    const fixA = await createDual16FrameFixture("a".repeat(64), 10);
+    const fixB = await createDual16FrameFixture("b".repeat(64), 120);
+
+    let capturedPacket: BlindPairwiseComparisonPacket | undefined;
+    const res = await compareCandidatesBlindAB({
+      candidateAId: "rev-1",
+      manifestA: fixA.manifest,
+      evidenceBaseDirA: fixA.baseDir,
+      candidateBId: "rev-2",
+      manifestB: fixB.manifest,
+      evidenceBaseDirB: fixB.baseDir,
+      maxFramesPerCandidate: 8,
+      originalPrompt: "Rainy Japanese street night driving game",
+      orderSeed: "dual16-seed",
+      adapter: {
+        modelId: "codex-ab-test",
+        async evaluateBlindFrames() { return {}; },
+        async compareBlindPairwise(packet) {
+          capturedPacket = packet;
+          const bIsLeft = packet.presentedOrder[0] === "B";
+          return {
+            winner: bIsLeft ? "left" : "right",
+            scoreDelta: bIsLeft ? -20 : 20,
+            rationale: "Refined candidate improves wet reflections and storefront depth.",
+          };
+        },
+      },
+    });
+
+    expect(res.ok).toBe(true);
+    expect(capturedPacket).toBeDefined();
+    // Strictly capped to <= 4 per candidate (<= 8 total images) even when caller passes maxFramesPerCandidate: 8
+    expect(capturedPacket!.leftFrames).toHaveLength(4);
+    expect(capturedPacket!.rightFrames).toHaveLength(4);
+
+    // Map each selected frame back to its exact manifest index on A and B to prove strict 1-to-1 slot pairing + dual viewport coverage!
+    const aIsLeft = capturedPacket!.presentedOrder[0] === "A";
+    const framesFromA = aIsLeft ? capturedPacket!.leftFrames : capturedPacket!.rightFrames;
+    const framesFromB = aIsLeft ? capturedPacket!.rightFrames : capturedPacket!.leftFrames;
+    const indicesA = framesFromA.map((f) => fixA.base64ByIndex.indexOf(f.base64));
+    const indicesB = framesFromB.map((f) => fixB.base64ByIndex.indexOf(f.base64));
+    expect(indicesA).toEqual(indicesB);
+    expect(indicesA.every((idx) => idx >= 0)).toBe(true);
+
+    const selectedSpecs = indicesA.map((idx) => fixA.specs[idx]!);
+    expect(selectedSpecs.some((s) => s.id.startsWith("desktop-"))).toBe(true);
+    expect(selectedSpecs.some((s) => s.id.startsWith("mobile-"))).toBe(true);
+    expect(selectedSpecs.some((s) => s.cameraLabel === "gameplay-action")).toBe(true);
+    expect(selectedSpecs.some((s) => s.cameraLabel === "hero-closeup")).toBe(true);
+
+    // Single-candidate evaluateBlindVisualCritic remains unaffected (keeps full single-candidate budget & full manifest hash)
+    const singlePacket = await buildBlindVisualCriticPacket({
+      manifest: fixA.manifest,
+      evidenceBaseDir: fixA.baseDir,
+      originalPrompt: "Rainy Japanese street night driving game",
+    });
+    expect(singlePacket.ok).toBe(true);
+    if (singlePacket.ok) {
+      expect(singlePacket.packet.frames.length).toBeGreaterThan(4);
+      expect(singlePacket.packet.evidenceManifestHash).toBe(computeVisualReviewEvidenceManifestHash(fixA.manifest));
+    }
+
+    // Tampering with an UNSELECTED frame on disk MUST still fail closed (full-manifest SHA-256 verification preserved!)
+    const unselectedIdx = fixB.specs.findIndex((_, i) => !indicesB.includes(i));
+    expect(unselectedIdx).toBeGreaterThanOrEqual(0);
+    await writeFile(path.join(fixB.baseDir, fixB.manifest.frames[unselectedIdx]!.relPath), makePng(255, 0, 255));
+    const tamperedRes = await compareCandidatesBlindAB({
+      candidateAId: "rev-1",
+      manifestA: fixA.manifest,
+      evidenceBaseDirA: fixA.baseDir,
+      candidateBId: "rev-2",
+      manifestB: fixB.manifest,
+      evidenceBaseDirB: fixB.baseDir,
+      originalPrompt: "Rainy Japanese street night driving game",
+      adapter: {
+        modelId: "codex-ab-test",
+        async evaluateBlindFrames() { return {}; },
+        async compareBlindPairwise() { throw new Error("must not call adapter on tampered unselected frame"); },
+      },
+    });
+    expect(tamperedRes.ok).toBe(false);
+    if (!tamperedRes.ok) {
+      expect(tamperedRes.failure).toBe("evidence_invalid");
+      expect(tamperedRes.reason).toContain("SHA-256 mismatch");
+    }
+  });
 });

@@ -72,6 +72,8 @@ export interface BuildBlindVisualCriticPacketInput {
   readonly originalPrompt: string;
   readonly hardConstraints?: readonly string[];
   readonly maxFrames?: number;
+  /** Optional explicit indices into `manifest.frames` (used by paired A/B to guarantee strict 1-to-1 slot alignment). */
+  readonly selectedFrameIndices?: readonly number[];
   /** Optional explicit output language for critic rationales and defect descriptions. */
   readonly outputLocale?: "en-US" | "zh-CN";
 }
@@ -291,6 +293,88 @@ export function computeVisualReviewEvidenceManifestHash(
   );
 }
 
+const MAX_BLIND_PAIRWISE_FRAMES_PER_CANDIDATE = 4;
+
+function frameViewportBucket(frameId: string): "desktop" | "mobile" | "mobile-landscape" | "other" {
+  if (frameId.startsWith("desktop-")) return "desktop";
+  if (frameId.startsWith("mobile-landscape-")) return "mobile-landscape";
+  if (frameId.startsWith("mobile-")) return "mobile";
+  return "other";
+}
+
+function selectPairedManifestFrameIndices(
+  frames: VisualReviewEvidenceManifest["frames"],
+  maxFrames: number,
+): number[] {
+  const limit = Math.max(1, Math.min(MAX_BLIND_PAIRWISE_FRAMES_PER_CANDIDATE, Math.floor(maxFrames)));
+  if (frames.length <= limit) {
+    return frames.map((_, index) => index);
+  }
+
+  const selected: number[] = [];
+  const seen = new Set<number>();
+  const pickOneOf = (
+    ...predicates: ReadonlyArray<(frame: VisualReviewEvidenceManifest["frames"][number]) => boolean>
+  ) => {
+    if (selected.length >= limit) return;
+    for (const predicate of predicates) {
+      const idx = frames.findIndex((frame, i) => !seen.has(i) && predicate(frame));
+      if (idx !== -1) {
+        seen.add(idx);
+        selected.push(idx);
+        return;
+      }
+    }
+  };
+
+  const isDesktop = (f: VisualReviewEvidenceManifest["frames"][number]) => frameViewportBucket(f.id) === "desktop";
+  const isMobile = (f: VisualReviewEvidenceManifest["frames"][number]) => frameViewportBucket(f.id) === "mobile";
+  const hasDesktop = frames.some(isDesktop);
+  const hasMobile = frames.some(isMobile);
+
+  if (hasDesktop && hasMobile) {
+    // 1. Desktop core gameplay action (unobstructed clean frame first)
+    pickOneOf(
+      (f) => isDesktop(f) && f.kind === "clean_frame" && /action/i.test(f.cameraLabel ?? f.id),
+      (f) => isDesktop(f) && f.kind === "clean_frame",
+      isDesktop,
+    );
+    // 2. Mobile portrait coverage (guaranteed even for limit=2)
+    pickOneOf(
+      (f) => isMobile(f) && f.kind === "hud_frame" && /action|playing/i.test(f.cameraLabel ?? f.id),
+      (f) => isMobile(f) && f.kind === "clean_frame",
+      (f) => isMobile(f) && f.kind === "hud_frame",
+      isMobile,
+    );
+    // 3. Desktop closeup / startup / motion burst diversity
+    pickOneOf(
+      (f) => isDesktop(f) && /closeup|hero|detail/i.test(f.cameraLabel ?? f.id),
+      (f) => isDesktop(f) && f.kind === "burst_frame" && /before-input|start|launch/i.test(f.cameraLabel ?? f.id),
+      (f) => isDesktop(f) && f.kind === "burst_frame",
+      (f) => isDesktop(f) && f.kind === "hud_frame",
+    );
+    // 4. Desktop HUD action / driving view
+    pickOneOf(
+      (f) => isDesktop(f) && f.kind === "hud_frame" && /action/i.test(f.cameraLabel ?? f.id),
+      (f) => isDesktop(f) && f.kind === "hud_frame",
+      (f) => isDesktop(f) && f.kind === "burst_frame",
+      (f) => isMobile(f) && f.kind === "clean_frame",
+    );
+  }
+
+  // Fallback role coverage for single-viewport or non-standard manifests
+  pickOneOf((f) => f.kind === "clean_frame");
+  pickOneOf((f) => f.kind === "hud_frame");
+  pickOneOf((f) => f.kind === "burst_frame");
+  for (let i = 0; i < frames.length && selected.length < limit; i += 1) {
+    if (!seen.has(i)) {
+      seen.add(i);
+      selected.push(i);
+    }
+  }
+  return selected.sort((x, y) => x - y);
+}
+
 function selectManifestFramesForReview(
   frames: VisualReviewEvidenceManifest["frames"],
   maxFrames: number,
@@ -458,10 +542,14 @@ export async function buildBlindVisualCriticPacket(
     };
   }
 
-  const selectedFrames = selectManifestFramesForReview(
-    manifest.frames,
-    input.maxFrames ?? DEFAULT_MAX_BLIND_CRITIC_FRAMES,
-  );
+  const selectedFrames = input.selectedFrameIndices?.length
+    ? input.selectedFrameIndices
+        .map((idx) => manifest.frames[idx])
+        .filter((f): f is VisualReviewEvidenceManifest["frames"][number] => Boolean(f))
+    : selectManifestFramesForReview(
+        manifest.frames,
+        input.maxFrames ?? DEFAULT_MAX_BLIND_CRITIC_FRAMES,
+      );
 
   // Verify ALL manifest frames on disk so tampered/missing frames never slip past selection.
   const verifiedBytesByFrameId = new Map<string, Buffer>();
@@ -919,7 +1007,14 @@ export async function compareCandidatesBlindAB(
       })) {
     return { ok: false, failure: "evidence_invalid", reason: "A/B requires distinct artifacts with matched seed, input, viewports and frame roles." };
   }
-  const maxFrames = input.maxFramesPerCandidate ?? 6;
+  const maxFrames = Math.max(
+    1,
+    Math.min(
+      MAX_BLIND_PAIRWISE_FRAMES_PER_CANDIDATE,
+      Math.floor(input.maxFramesPerCandidate ?? MAX_BLIND_PAIRWISE_FRAMES_PER_CANDIDATE),
+    ),
+  );
+  const selectedFrameIndices = selectPairedManifestFrameIndices(input.manifestA.frames, maxFrames);
   const [packetA, packetB] = await Promise.all([
     buildBlindVisualCriticPacket({
       manifest: input.manifestA,
@@ -928,6 +1023,7 @@ export async function compareCandidatesBlindAB(
       originalPrompt: input.originalPrompt,
       ...(input.hardConstraints ? { hardConstraints: input.hardConstraints } : {}),
       maxFrames,
+      selectedFrameIndices,
     }),
     buildBlindVisualCriticPacket({
       manifest: input.manifestB,
@@ -936,6 +1032,7 @@ export async function compareCandidatesBlindAB(
       originalPrompt: input.originalPrompt,
       ...(input.hardConstraints ? { hardConstraints: input.hardConstraints } : {}),
       maxFrames,
+      selectedFrameIndices,
     }),
   ]);
 
