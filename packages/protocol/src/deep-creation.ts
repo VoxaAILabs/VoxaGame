@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { SafeNonNegativeIntSchema } from "./artifact.js";
 import { AssetProductionTrackSchema } from "./asset-production.js";
+import type { BlenderCapabilityReport } from "./blender-production.js";
 import { isValidSha256Hex } from "./codec.js";
 
 export const CreationDepthModeSchema = z.enum([
@@ -150,6 +151,22 @@ export const LiveStageProgressSnapshotSchema = z
   })
   .strict();
 export type LiveStageProgressSnapshot = z.infer<typeof LiveStageProgressSnapshotSchema>;
+
+/**
+ * Serializable per-stage routing context forwarded across Worker <-> Desktop Main boundaries
+ * when executing deep-creation turns (`auto-refine` / `deep-aaa`).
+ */
+export interface CodingStageRoutingContext {
+  readonly stage: DeepCreationStageId;
+  readonly depthMode?: CreationDepthMode;
+  readonly stageAssignment?: StageModelAssignment;
+  readonly stageAssignments?: Partial<Record<DeepCreationStageId, StageModelAssignment>>;
+  readonly preferredProviderId?: string;
+  readonly preferredModelId?: string;
+  readonly deepCreationBudget?: DeepCreationBudget;
+  readonly blenderCapability?: BlenderCapabilityReport;
+  readonly boundedContextPrompt?: string;
+}
 
 /**
  * Returns the canonical default execution budget for each creation depth mode.

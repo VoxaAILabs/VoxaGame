@@ -1,4 +1,4 @@
-import type { ByokPresetId } from "@pressmake/protocol";
+import { LiveStageProgressSnapshotSchema, type ByokPresetId } from "@pressmake/protocol";
 import type { ProviderCapabilityFilter } from "./ai-config.js";
 import type { WorkbenchAppContext, WorkbenchShell } from "./app-context.js";
 import { createAssetsWorkshop } from "./assets-workshop.js";
@@ -499,6 +499,9 @@ function startWorkbench(): void {
       projects.renderBlankStageBanner();
       if (versionHistory.isOpen()) versionHistory.renderPopover();
     },
+    onPauseDeepCreation: (jobId) => turns.pauseDeepCreation(undefined, jobId),
+    onResumeDeepCreation: (jobId) => turns.resumeDeepCreation(jobId),
+    onCancelDeepCreation: (jobId) => turns.cancelDeepCreation(undefined, jobId),
   });
   stage.onMuteAck((ack) => {
     liveGrowth.handleMuteAck(ack);
@@ -2073,6 +2076,14 @@ function startWorkbench(): void {
     exporter.bindEvents();
     skills.bindEvents();
     turns.bindEvents();
+    desktop.onLiveStageProgress?.((payload) => {
+      const snap = projectState.snapshot;
+      if (!snap || projectState.projectSwitching) return;
+      if (payload?.projectId !== snap.project.projectId || payload.projectSessionId !== snap.projectSessionId) return;
+      const parsed = LiveStageProgressSnapshotSchema.safeParse(payload.snapshot);
+      if (!parsed.success) return;
+      turns.applyExternalStageProgress(parsed.data, payload.turnToken);
+    });
   }
 
   void init().catch((error) => { console.error("Workbench initialization failed", error); });

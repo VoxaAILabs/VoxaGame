@@ -27,6 +27,7 @@ import {
   AdoptVerifiedAssetToSessionRequestSchema,
   ApplyArtRecipeRequestSchema,
   CancelActiveTurnRequestSchema,
+  CancelCreationJobRequestSchema,
   CheckWorkspacePixelArtRequestSchema,
   CompactChatSessionRequestSchema,
   ConvertBlendToGlbRequestSchema,
@@ -50,6 +51,7 @@ import {
   GenerateProcedural3DPropRequestSchema,
   GenerateTtsAssetRequestSchema,
   GetChatHistoryRequestSchema,
+  GetCreationJobProgressRequestSchema,
   GetCreatorSessionStateRequestSchema,
   GetProjectStorageStatsRequestSchema,
   GetQualificationReportRequestSchema,
@@ -63,6 +65,7 @@ import {
   ListProjectSkillsRequestSchema,
   ListWorkspaceFilesRequestSchema,
   OpenProjectRequestSchema,
+  PauseCreationJobRequestSchema,
   PlanFastFirstPlayableRequestSchema,
   ProcessWorkspaceImageRequestSchema,
   PruneProjectCacheRequestSchema,
@@ -71,6 +74,7 @@ import {
   RedoEditCommandRequestSchema,
   RenameProjectRequestSchema,
   ResetChatSessionRequestSchema,
+  ResumeCreationJobRequestSchema,
   ResolveDeclaredNaturalLanguageEditRequestSchema,
   ResolveExternalWorkspaceChangesRequestSchema,
   RunFeelABReplayRequestSchema,
@@ -2044,6 +2048,46 @@ export function registerDesktopIpc(params: {
     });
   });
 
+  handle(IPC_CHANNELS.pauseCreationJob, (_ev, rawReq) => {
+    const req = PauseCreationJobRequestSchema.parse(rawReq);
+    const projectSessionId = currentSessionFor(req);
+    return withActiveSession({ ...req, projectSessionId }, () => params.worker.call(
+      "pauseCreationJob",
+      { ...req, projectSessionId },
+      30_000,
+    ));
+  });
+
+  handle(IPC_CHANNELS.resumeCreationJob, (_ev, rawReq) => {
+    const req = ResumeCreationJobRequestSchema.parse(rawReq);
+    const projectSessionId = currentSessionFor(req);
+    return withActiveSession({ ...req, projectSessionId }, () => params.worker.call(
+      "resumeCreationJob",
+      { ...req, projectSessionId },
+      30_000,
+    ));
+  });
+
+  handle(IPC_CHANNELS.cancelCreationJob, (_ev, rawReq) => {
+    const req = CancelCreationJobRequestSchema.parse(rawReq);
+    const projectSessionId = currentSessionFor(req);
+    return withActiveSession({ ...req, projectSessionId }, () => params.worker.call(
+      "cancelCreationJob",
+      { ...req, projectSessionId },
+      60_000,
+    ));
+  });
+
+  handle(IPC_CHANNELS.getCreationJobProgress, (_ev, rawReq) => {
+    const req = GetCreationJobProgressRequestSchema.parse(rawReq);
+    const projectSessionId = currentSessionFor(req);
+    return withActiveSession({ ...req, projectSessionId }, () => params.worker.call(
+      "getCreationJobProgress",
+      { ...req, projectSessionId },
+      15_000,
+    ));
+  });
+
   handle(IPC_CHANNELS.runFullShipVerification, async (_ev, rawReq) => {
     const req = RunFullShipVerificationRequestSchema.parse(rawReq);
     const projectSessionId = currentSessionFor(req);
@@ -3839,7 +3883,20 @@ export function registerDesktopIpc(params: {
 
   const unsubscribeEvents = params.worker.onEvent((ev) => {
     if (!params.mainWindow.isDestroyed()) {
+      if (ev.event.type === "live_stage_progress" && (
+        !activeProject || ev.projectId !== activeProject.project.projectId ||
+        ev.projectSessionId !== activeProject.projectSessionId ||
+        ev.projectSessionId === closingProjectSessionId
+      )) return;
       params.mainWindow.webContents.send(IPC_CHANNELS.studioEventPush, ev);
+      if (ev.event.type === "live_stage_progress") {
+        params.mainWindow.webContents.send(IPC_CHANNELS.liveStageProgressPush, {
+          projectId: ev.projectId,
+          projectSessionId: ev.projectSessionId,
+          ...(ev.turnToken ? { turnToken: ev.turnToken } : {}),
+          snapshot: ev.event.snapshot,
+        });
+      }
     }
   });
 

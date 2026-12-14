@@ -21,6 +21,7 @@ import {
   isDeployCredentialId,
   AudioPresetIdSchema,
   CancelEnhancePromptRequestSchema,
+  CreationDepthModeSchema,
   EnhancePromptRequestSchema,
   EnhancePromptResultSchema,
   FailedCandidateBaselineSchema,
@@ -54,8 +55,10 @@ import {
   type FixedVersionSharePayload,
   type ProjectedRuntimeArtRecipeBinding,
   type CancelEnhancePromptRequest,
+  type DeepCreationStageId,
   type EnhancePromptRequest,
   type EnhancePromptResult,
+  type LiveStageProgressSnapshot,
   type PlaytestEvidence,
   type ResolvedVerificationTrack,
   type RevisionRecord,
@@ -340,6 +343,53 @@ export const CancelActiveTurnRequestSchema = z
   .strict();
 export type CancelActiveTurnRequest = z.infer<typeof CancelActiveTurnRequestSchema>;
 
+export const PauseCreationJobRequestSchema = z
+  .object({
+    ...ProjectSessionFields,
+    jobId: z.string().trim().min(1).max(120).optional(),
+    turnToken: z.string().min(1).max(128).optional(),
+    reason: z.string().trim().min(1).max(500).optional(),
+  })
+  .strict();
+export type PauseCreationJobRequest = z.infer<typeof PauseCreationJobRequestSchema>;
+
+export const ResumeCreationJobRequestSchema = z
+  .object({
+    ...ProjectSessionFields,
+    jobId: z.string().trim().min(1).max(120).optional(),
+    turnToken: z.string().min(1).max(128).optional(),
+  })
+  .strict();
+export type ResumeCreationJobRequest = z.infer<typeof ResumeCreationJobRequestSchema>;
+
+export const CancelCreationJobRequestSchema = z
+  .object({
+    ...ProjectSessionFields,
+    jobId: z.string().trim().min(1).max(120).optional(),
+    turnToken: z.string().min(1).max(128).optional(),
+    reason: z.string().trim().min(1).max(500).optional(),
+  })
+  .strict();
+export type CancelCreationJobRequest = z.infer<typeof CancelCreationJobRequestSchema>;
+
+export const GetCreationJobProgressRequestSchema = z
+  .object({
+    ...ProjectSessionFields,
+  })
+  .strict();
+export type GetCreationJobProgressRequest = z.infer<typeof GetCreationJobProgressRequestSchema>;
+
+export interface CreationJobControlResult {
+  readonly ok: boolean;
+  readonly jobId?: string;
+  readonly paused?: boolean;
+  readonly cancelled?: boolean;
+  readonly resumable?: boolean;
+  readonly nextResumeStage?: DeepCreationStageId;
+  readonly snapshot?: LiveStageProgressSnapshot | null;
+  readonly reason?: string;
+}
+
 export const GetRevisionEvidenceRequestSchema = z
   .object({
     ...ProjectSessionFields,
@@ -456,6 +506,7 @@ export const SubmitAgentTurnRequestSchema = z
     approvedPlanId: z.string().min(1).max(128).optional(),
     expectedBaseSourceRev: z.string().min(1).max(128).optional(),
     effortMode: TurnEffortModeSchema.optional(),
+    depthMode: CreationDepthModeSchema.optional(),
     verificationTrack: TurnVerificationTrackSchema.optional(),
     turnToken: z.string().min(1).max(128).optional(),
   })

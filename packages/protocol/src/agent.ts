@@ -1,6 +1,12 @@
 import { z } from "zod";
 import { SafeNonNegativeIntSchema } from "./artifact.js";
 import { DirectorSpecSchema, OriginalIdeaDirectionSchema, type ArtDirection, type CodingSkill } from "./creative.js";
+import { DeepCreationStageIdSchema } from "./deep-creation.js";
+import type {
+  CodingStageRoutingContext,
+  StageExecutionReceipt,
+  StageModelAssignment,
+} from "./deep-creation.js";
 import { WorkspaceEditConflictSchema, type TurnCommand } from "./turn.js";
 
 /**
@@ -1058,6 +1064,7 @@ export function classifyAiRequestError(
  * and non-null `activeLeafId` actually exists in `entriesJson` (preventing broken branch restores).
  */
 export const PiSessionSnapshotBaseSchema = z.object({
+  creationStage: DeepCreationStageIdSchema.optional(),
   formatVersion: z.literal(1),
   adapterKind: z.literal("pi-sdk"),
   provider: z.string().min(1),
@@ -1502,6 +1509,7 @@ export const PiSessionSnapshotSchema = PiSessionSnapshotBaseSchema.superRefine(
 );
 
 export const ExternalCliSnapshotSchema = z.object({
+  creationStage: DeepCreationStageIdSchema.optional(),
   formatVersion: z.literal(1),
   adapterKind: z.enum(["claude-code", "codex-cli", "opencode", "acp-cli"]),
   provider: z.string().min(1),
@@ -1514,6 +1522,7 @@ export const ExternalCliSnapshotSchema = z.object({
 });
 
 export const MockSessionSnapshotSchema = z.object({
+  creationStage: DeepCreationStageIdSchema.optional(),
   formatVersion: z.literal(1),
   adapterKind: z.literal("mock"),
   provider: z.string().min(1),
@@ -1607,6 +1616,8 @@ export interface CodingRunRequest {
   /** Optional failed candidate CAS sourceRev when resuming a targeted repair turn. */
   resumeFromCandidateSourceRev?: string;
   repairFeedback?: AiRepairFeedback;
+  /** Optional stage-routing context for deep-creation turns (`auto-refine` / `deep-aaa`). */
+  stageRouting?: CodingStageRoutingContext;
   signal?: AbortSignal;
 }
 
@@ -1645,6 +1656,8 @@ export interface CodingRunResult {
   generatedImages?: GeneratedTurnImage[];
   plan?: ExecutionPlanProposal;
   questionnaire?: TurnQuestionnaire;
+  stageReceipt?: StageExecutionReceipt;
+  stageAssignment?: StageModelAssignment;
   errorMessage?: string;
 }
 

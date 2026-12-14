@@ -587,9 +587,17 @@ export function createRestrictedWorkspaceOps(
             }
           }
           if (code !== "EEXIST") throw error;
-          const before = await lstat(abs, { bigint: true });
-          const same = await readBytesUnlocked(relPath, maxBytes, signal);
-          const after = await lstat(abs, { bigint: true });
+          let before = await lstat(abs, { bigint: true });
+          let same = await readBytesUnlocked(relPath, maxBytes, signal);
+          let after = await lstat(abs, { bigint: true });
+          // The winning writer unlinks its temporary hard link immediately after
+          // publication. Verify a second stable read across that ctime transition.
+          if (before.nlink === 2n && after.nlink === 1n && before.dev === after.dev &&
+              before.ino === after.ino && before.ctimeNs !== after.ctimeNs && same.equals(bytes)) {
+            before = after;
+            same = await readBytesUnlocked(relPath, maxBytes, signal);
+            after = await lstat(abs, { bigint: true });
+          }
           if (!same.equals(bytes) || before.dev !== after.dev || before.ino !== after.ino || before.ctimeNs !== after.ctimeNs) {
             throw new WorkspaceFileHashConflictError(relPath);
           }

@@ -17,6 +17,7 @@ import {
   type PlaytestEvidence,
   type RuntimeEvent,
   type SessionSnapshot,
+  type StageExecutionReceipt,
   type TtsGenerationResult,
 } from "@pressmake/protocol";
 import {
@@ -186,6 +187,8 @@ export function attachStudioHost(
       resolve: (res: CodingRunResult) => void;
       reject: (err: Error) => void;
       onEvent?: (ev: RuntimeEvent) => void;
+      onStageReceipt?: (receipt: StageExecutionReceipt) => void;
+      produceStageAsset?: StudioCodingSessionFactoryParams["produceStageAsset"];
       playSession?: (args: StudioPlaySessionActionRequest) => Promise<StudioPlaySessionActionResult>;
       playtestCandidate?: StudioCodingSessionFactoryParams["playtestCandidate"];
     }
@@ -400,7 +403,7 @@ export function attachStudioHost(
       : {}),
     ...(hasNativePlaySessions ? { playSessionManager: proxyPlaySessions } : {}),
     ...(libraryRoots ? { libraryRoots } : {}),
-    codingSessionFactory: ({ project, workspaceDir, initialSnapshot, turnToken, playSession, playtestCandidate, toolSurface }) => {
+    codingSessionFactory: ({ project, workspaceDir, initialSnapshot, turnToken, playSession, playtestCandidate, toolSurface, onStageReceipt, produceStageAsset }) => {
       let currentSnapshot: SessionSnapshot = initialSnapshot ?? makeInitialEmptySessionSnapshot();
       const activeRunIds = new Map<string, string>();
       const proxySession: CodingSession = {
@@ -431,6 +434,8 @@ export function attachStudioHost(
             reqSignal?.addEventListener("abort", onAbort, { once: true });
             pendingAgents.set(runId, {
               ...(onEvent ? { onEvent } : {}),
+              ...(onStageReceipt ? { onStageReceipt } : {}),
+              ...(req.stageRouting && req.mode === "execute" && produceStageAsset ? { produceStageAsset } : {}),
               ...(playSession && req.mode !== "plan" ? {
                 playSession: (args: StudioPlaySessionActionRequest) => playSession({
                   ...args,
@@ -465,8 +470,9 @@ export function attachStudioHost(
                 project,
                 workspaceDir,
                 ...(toolSurface ? { toolSurface } : {}),
-                initialSnapshot: currentSnapshot,
+                ...(!req.stageRouting ? { initialSnapshot: currentSnapshot } : {}),
                 request: serializableReq,
+                ...(req.stageRouting ? { stageRouting: req.stageRouting } : {}),
               },
             });
           });
@@ -637,6 +643,9 @@ export function attachStudioHost(
         return host.createProject(req.params as Parameters<StudioHost["createProject"]>[0]);
       case "openProject":
         return host.openProject(req.params as Parameters<StudioHost["openProject"]>[0]);
+      case "shutdownHost":
+        await host.close();
+        return { ok: true };
       case "closeProject":
         await host.closeProject();
         return { ok: true };
@@ -733,6 +742,15 @@ export function attachStudioHost(
           candidatePlaytests.delete(req.id);
         }
       }
+      case "produceStageAsset": {
+        const { agentRunId, spec } = req.params as {
+          agentRunId: string;
+          spec: Parameters<NonNullable<StudioCodingSessionFactoryParams["produceStageAsset"]>>[0];
+        };
+        const produce = pendingAgents.get(agentRunId)?.produceStageAsset;
+        if (!produce) throw new Error("Stale or unauthorized stage asset request");
+        return produce(spec);
+      }
       case "playtestCandidateWorkspace": {
         const { agentRunId, ...args } = req.params as Omit<
           Parameters<StudioHost["playtestCandidateWorkspace"]>[0], "signal" | "onVerifiedEvidence"
@@ -822,6 +840,22 @@ export function attachStudioHost(
       case "cancelActiveTurn":
         return host.cancelActiveTurn(
           req.params as Parameters<StudioHost["cancelActiveTurn"]>[0],
+        );
+      case "pauseCreationJob":
+        return host.pauseCreationJob(
+          req.params as Parameters<StudioHost["pauseCreationJob"]>[0],
+        );
+      case "resumeCreationJob":
+        return host.resumeCreationJob(
+          req.params as Parameters<StudioHost["resumeCreationJob"]>[0],
+        );
+      case "cancelCreationJob":
+        return host.cancelCreationJob(
+          req.params as Parameters<StudioHost["cancelCreationJob"]>[0],
+        );
+      case "getCreationJobProgress":
+        return host.getCreationJobProgress(
+          req.params as Parameters<StudioHost["getCreationJobProgress"]>[0],
         );
       case "runFullShipVerification":
         return host.runFullShipVerification(
@@ -1120,6 +1154,11 @@ export function attachStudioHost(
       return;
     }
 
+    if (msg.type === "agent_stage_receipt") {
+      pendingAgents.get(msg.runId)?.onStageReceipt?.(msg.receipt);
+      return;
+    }
+
     if (msg.type === "agent_result") {
       const p = pendingAgents.get(msg.runId);
       if (p) {
@@ -1224,6 +1263,9 @@ export function attachStudioHost(
   });
 
   port.start();
+  process.once("beforeExit", () => {
+    void host.close().catch(() => {});
+  });
   post({ type: "worker_ready", pid: process.pid });
 }
 

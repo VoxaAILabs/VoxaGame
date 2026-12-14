@@ -10,8 +10,11 @@ import {
   formatDirectorSpecPromptBlock,
   formatQuestionnaireAnswers,
   type CodingSession,
+  type DeepCreationStageId,
   type PlaytestEvidence,
   type SessionSnapshot,
+  type StageExecutionReceipt,
+  type StageModelAssignment,
   type TargetedRefinementPlan,
   type VisualCriticVerdict,
   type VisualReviewEvidenceManifest,
@@ -54,6 +57,10 @@ import {
   type StudioHostOpsContext,
   type StudioPlaySessionActionResult,
 } from "../types.js";
+import {
+  prepareDeepStageTurnRoutingOp,
+  type DeepStageTurnContext,
+} from "../creation-job-ops.js";
 import {
   bindInitialBlankProjectPolicyForTurnOp,
   requireApprovedPlanOp,
@@ -293,6 +300,14 @@ export async function submitAgentTurnOp(
     maxRefinementRounds?: number;
     outputLocale?: "en-US" | "zh-CN";
     onTargetedRefinementRound?: AgentTurnVisualCriticConfig["onTargetedRefinementRound"];
+    resumeJobId?: string;
+    onStageStarted?: (stage: DeepStageTurnContext) => void;
+    stageRouting?: {
+      readonly stage?: DeepCreationStageId;
+      readonly stageAssignments?: Partial<Record<DeepCreationStageId, StageModelAssignment>>;
+      readonly preferredProviderId?: string;
+      readonly preferredModelId?: string;
+    };
   },
 ): Promise<TurnExecutionResult> {
   const agentAcceptedAtMs = performance.now();
@@ -372,6 +387,56 @@ export async function submitAgentTurnOp(
       manager: null,
       attemptId: undefined,
     };
+    const requestedDeepMode =
+      req.depthMode === "auto-refine" || req.depthMode === "deep-aaa"
+        ? req.depthMode
+        : turnOpts?.stageRouting
+          ? "auto-refine"
+          : undefined;
+    const stageState: { current?: DeepStageTurnContext } = {};
+    const bindDeepStage = async (attemptId: string, workerEpoch: number) => {
+      const sealedRevRecord =
+        currentBase.revision > 0
+          ? ctx.ledger.getRevision(ctx.project.projectId, currentBase.revision)
+          : undefined;
+      const deep = await prepareDeepStageTurnRoutingOp({
+        host,
+        ctx,
+        attemptId,
+        expectedRevision: req.expectedRevision,
+        expectedCasVersion: req.expectedCasVersion,
+        workerEpoch,
+        ...(turnOpts?.resumeJobId ? { resumeJobId: turnOpts.resumeJobId } : {}),
+        depthMode: requestedDeepMode!,
+        originalPrompt: originalCreateRequest,
+        isInitialCreate,
+        ...(turnToken ? { turnToken } : {}),
+        ...(sealedRevRecord
+          ? {
+              sealedArtifact: {
+                revision: sealedRevRecord.revision,
+                artifactDigestHex: sealedRevRecord.artifactDigestHex,
+                summary: `Committed revision v${sealedRevRecord.revision}`,
+              },
+            }
+          : {}),
+        ...(turnOpts?.stageRouting?.stage ? { stageOverride: turnOpts.stageRouting.stage } : {}),
+        ...(turnOpts?.stageRouting?.stageAssignments
+          ? { stageAssignments: turnOpts.stageRouting.stageAssignments }
+          : {}),
+        ...(turnOpts?.stageRouting?.preferredProviderId
+          ? { preferredProviderId: turnOpts.stageRouting.preferredProviderId }
+          : {}),
+        ...(turnOpts?.stageRouting?.preferredModelId
+          ? { preferredModelId: turnOpts.stageRouting.preferredModelId }
+          : {}),
+        signal: abortController.signal,
+      });
+      stageState.current = deep;
+      creationJobState.manager = deep.manager;
+      creationJobState.attemptId = attemptId;
+      deep.emitProgress(attemptId);
+    };
     const skillResolveOpts: ResolveInvokedSkillsOptions = {
       ...(artDirectionHint ? { artDirectionHint } : {}),
       ...(sealedConstraints?.creatorRequest ? { projectCreatorRequest: sealedConstraints.creatorRequest } : {}),
@@ -428,6 +493,8 @@ export async function submitAgentTurnOp(
     let activeWatcher: LiveGrowthWatcher | null = null;
     let activeLiveCandidateKey: string | undefined = turnToken;
     let activeAttemptId: string | undefined;
+    let stageWorkspace: string | undefined;
+    const stageAssets = new Set<Promise<unknown>>();
     const canWriteCreationJobForAttempt = (
       attemptId: string | undefined,
       opts?: { committedRevision?: number; expectedPublishedCasVersion?: number; requireActiveSlot?: boolean },
@@ -436,7 +503,9 @@ export async function submitAgentTurnOp(
       if (abortController.signal.aborted) return false;
       if (activeAttemptId && activeAttemptId !== attemptId) return false;
       const currentSync = ctx.ledger.getProjectSyncState(ctx.project.projectId);
-      if (!currentSync) return false;
+      if (!currentSync || currentSync.workerEpoch !== sync?.workerEpoch ||
+          host.getActiveProject() !== ctx || host.closingProjects.has(ctx) ||
+          (currentSync.activeAttemptId !== null && currentSync.activeAttemptId !== attemptId)) return false;
       if (opts?.committedRevision !== undefined) {
         if (currentSync.previewRev !== opts.committedRevision) return false;
         if (
@@ -534,7 +603,24 @@ export async function submitAgentTurnOp(
         workspaceDir: ctx.canonicalWorkspaceDir,
         toolSurface,
         ...(turnToken ? { turnToken } : {}),
-        ...(existingSnap ? { initialSnapshot: existingSnap } : {}),
+        ...(!requestedDeepMode && existingSnap && !existingSnap.creationStage ? { initialSnapshot: existingSnap } : {}),
+        ...(requestedDeepMode
+          ? {
+              produceStageAsset: async (spec) => {
+                if (!stageState.current || !stageWorkspace) throw new Error("Stage is no longer active");
+                const pending = stageState.current.produceAsset(spec, stageWorkspace);
+                stageAssets.add(pending);
+                try {
+                  return await pending;
+                } finally {
+                  stageAssets.delete(pending);
+                }
+              },
+              onStageReceipt: (receipt: StageExecutionReceipt) => {
+                stageState.current?.recordStageReceipt(receipt);
+              },
+            }
+          : {}),
         ...(host.simulateGame ? {
           simulateGame: (opts: SimulateGameRequest) => simulateCandidateWorkspaceOp(host, {
             ...opts,
@@ -618,13 +704,13 @@ export async function submitAgentTurnOp(
           const liveCandidateKey = turnToken ?? input.attemptId;
           activeLiveCandidateKey = liveCandidateKey;
           activeAttemptId = input.attemptId;
-          if (
-            isBlankOriginalCreate &&
-            !creationJobState.manager &&
-            !input.signal?.aborted &&
-            !abortController.signal.aborted
-          ) {
-            await ensureCreationJobStartedForAttempt(input.attemptId, { requireActiveSlot: true });
+          if (requestedDeepMode && !stageState.current) {
+            input.signal?.throwIfAborted();
+            await bindDeepStage(input.attemptId, workerEpoch);
+          } else if (isBlankOriginalCreate && !creationJobState.manager) {
+            await withExclusiveWorkspaceLock(ctx.store.locksDir, ctx.canonicalWorkspaceDir, () =>
+              ensureCreationJobStartedForAttempt(input.attemptId, { requireActiveSlot: true }),
+              { signal: abortController.signal });
           }
           const canTrackAttemptWork =
             Boolean(attemptWorkDir) && attemptWorkDir !== ctx.canonicalWorkspaceDir;
@@ -675,7 +761,14 @@ export async function submitAgentTurnOp(
           let settled = false;
           try {
             await watcher?.start();
-            const result = await session.run(input, (event) => {
+            const stageInput: Parameters<CodingSession["run"]>[0] = stageState.current
+              ? {
+                  ...input,
+                  stageRouting: stageState.current.stageRouting,
+                }
+              : input;
+            stageWorkspace = attemptWorkDir;
+            const running = session.run(stageInput, (event) => {
               onEvent?.(event);
               try {
                 watcher?.handleRuntimeEvent(event);
@@ -683,9 +776,18 @@ export async function submitAgentTurnOp(
                 // Isolate live-growth observer failures from provider stream forwarding
               }
             });
+            if (stageState.current && !input.repairFeedback) turnOpts?.onStageStarted?.(stageState.current);
+            const result = await running;
+            if (stageState.current && result.stageReceipt) {
+              stageState.current.recordStageReceipt(result.stageReceipt);
+            }
             settled = !result.cancelled && !input.signal?.aborted && !abortController.signal.aborted;
-            return result;
+            return stageState.current
+              ? { ...result, snapshot: { ...result.snapshot, creationStage: stageState.current.stage } }
+              : result;
           } finally {
+            stageWorkspace = undefined;
+            await Promise.allSettled([...stageAssets]);
             watcher?.fence(settled ? "settled" : "cancel");
             unregisterFence?.();
             unregisterMedia?.();
@@ -706,7 +808,7 @@ export async function submitAgentTurnOp(
           return session.awaitSettled(attemptId);
         },
         exportSnapshot: () => session.exportSnapshot(),
-        restore: (snapshot) => session.restore(snapshot),
+        restore: (snapshot) => requestedDeepMode ? Promise.resolve() : session.restore(snapshot),
       };
       if (initialApproved) {
         skills = await host.listSkillsForProject(ctx);
@@ -733,7 +835,7 @@ export async function submitAgentTurnOp(
             formatQuestionnaireAnswers(approved.questionnaireAnswers, approved.questionnaireQuestions),
           ].filter(Boolean).join("\n")
         : undefined;
-      const workerEpoch = ctx.ledger.getProjectSyncState(ctx.project.projectId)!.workerEpoch;
+      const workerEpoch = sync!.workerEpoch;
       const res = await host.runOrchestratedTurn({
         ctx,
         kind: isInitialCreate ? "create" : "edit",
@@ -802,6 +904,7 @@ export async function submitAgentTurnOp(
         if (approved && err instanceof LedgerConflictError) throw new PlanStaleError();
         throw err;
       });
+      await stageState.current?.flushStageReceipts(res);
       recordVerifiedInlineImages(host, res.generatedImages);
       if (isBlankOriginalCreate && !res.replayed && !abortController.signal.aborted) {
         try {
@@ -815,7 +918,7 @@ export async function submitAgentTurnOp(
             const ownedJob =
               creationJobState.manager && creationJobState.attemptId === res.attemptId
                 ? (canWriteCreationJobForAttempt(res.attemptId, commitGuard) ? creationJobState.manager : null)
-                : await ensureCreationJobStartedForAttempt(res.attemptId, commitGuard);
+                : null;
             if (ownedJob) {
               const withProjectLock = <T>(fn: () => Promise<T>): Promise<T> =>
                 withExclusiveWorkspaceLock(ctx.store.locksDir, ctx.canonicalWorkspaceDir, fn, {
@@ -860,6 +963,7 @@ export async function submitAgentTurnOp(
                 activeGateMode === "visual-review-v2" &&
                 criticAdapter &&
                 !abortController.signal.aborted &&
+                !stageState.current?.isPausedAtStageBoundary() &&
                 canWriteCreationJobForAttempt(res.attemptId, commitGuard)
               ) {
                 const attachVerdictToRevisionInSqlite = async (params: {
@@ -992,6 +1096,10 @@ export async function submitAgentTurnOp(
                     configuredMaxRounds > 0
                   ) {
                     for (let roundIndex = 1; roundIndex <= configuredMaxRounds; roundIndex += 1) {
+                      if (stageState.current?.isPausedAtStageBoundary()) {
+                        stageState.current.emitProgress(res.attemptId);
+                        break;
+                      }
                       if (abortController.signal.aborted) {
                         await ownedJob.recordVisualCriticVerdict(bestVerdict, undefined, {
                           verdictHistory: history,
@@ -1446,15 +1554,23 @@ export async function submitAgentTurnOp(
             res.keptRevision === null &&
             canWriteCreationJobForAttempt(res.attemptId)
           ) {
-            await creationJobState.manager.stopWithGaps({ reason: res.errorMessage });
+            await withExclusiveWorkspaceLock(ctx.store.locksDir, ctx.canonicalWorkspaceDir, async () => {
+              if (canWriteCreationJobForAttempt(res.attemptId) && !creationJobState.manager?.getReceipt().paused) {
+                await creationJobState.manager?.stopWithGaps({ reason: res.errorMessage! });
+              }
+            });
           }
         } catch {
           // Receipt persistence failures never overturn an already-committed turn.
         }
       }
+      if (stageState.current) {
+        stageState.current.emitProgress(res.attemptId);
+      }
       return res;
     } finally {
       abortController.signal.removeEventListener("abort", onAbortPlaySessions);
+      stageState.current?.dispose();
       artwork?.close();
       await cleanupTurnPlaySessions();
       await evidenceCache.cleanup();

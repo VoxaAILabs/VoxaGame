@@ -10,8 +10,10 @@ import type {
   AssetsManifest,
   AudioPresetId,
   AudioAssetGenerationOutcome,
+  CreationDepthMode,
   CreatorCheckpointResult,
   CreatorSessionSnapshot,
+  DeepCreationStageId,
   DevicePerformanceBudgetEvaluation,
   DispatchEditCommandResponse,
   EditCommand,
@@ -22,6 +24,7 @@ import type {
   FixedVersionSharePayload,
   ImageAssetGenerationOutcome,
   LiveGrowthMediaRef,
+  LiveStageProgressSnapshot,
   LocalPlayablePlanMetadata,
   MediaOperationKind,
   Model3dAssetTier,
@@ -592,6 +595,24 @@ export interface CancelActiveTurnResult {
   attemptId?: string;
 }
 
+export interface CreationJobControlResult {
+  readonly ok: boolean;
+  readonly jobId?: string;
+  readonly paused?: boolean;
+  readonly cancelled?: boolean;
+  readonly resumable?: boolean;
+  readonly nextResumeStage?: DeepCreationStageId;
+  readonly snapshot?: LiveStageProgressSnapshot | null;
+  readonly reason?: string;
+}
+
+export interface LiveStageProgressPushPayload {
+  readonly projectId: string;
+  readonly projectSessionId: string;
+  readonly turnToken?: string;
+  readonly snapshot: LiveStageProgressSnapshot;
+}
+
 export interface RevisionEvidenceResponse {
   revision: RevisionRecord;
   evidence: PlaytestEvidence;
@@ -1024,6 +1045,7 @@ export interface PressMakeDesktopBridge extends Partial<PressMakeCloudDesktopBri
     approvedPlanId?: string;
     expectedBaseSourceRev?: string;
     effortMode?: TurnEffortMode;
+    depthMode?: CreationDepthMode;
     verificationTrack?: TurnVerificationTrack;
     turnToken?: string;
   }): Promise<TurnExecutionResult>;
@@ -1355,6 +1377,30 @@ export interface PressMakeDesktopBridge extends Partial<PressMakeCloudDesktopBri
     projectSessionId?: string;
     turnToken?: string;
   }): Promise<CancelActiveTurnResult>;
+  pauseCreationJob?(req: {
+    projectId: string;
+    projectSessionId?: string;
+    jobId?: string;
+    turnToken?: string;
+    reason?: string;
+  }): Promise<CreationJobControlResult>;
+  resumeCreationJob?(req: {
+    projectId: string;
+    projectSessionId?: string;
+    jobId?: string;
+    turnToken?: string;
+  }): Promise<CreationJobControlResult>;
+  cancelCreationJob?(req: {
+    projectId: string;
+    projectSessionId?: string;
+    jobId?: string;
+    turnToken?: string;
+    reason?: string;
+  }): Promise<CreationJobControlResult>;
+  getCreationJobProgress?(req: {
+    projectId: string;
+    projectSessionId?: string;
+  }): Promise<LiveStageProgressSnapshot | null>;
   getRevisionEvidence(req: {
     projectId: string;
     projectSessionId: string;
@@ -1772,6 +1818,7 @@ export interface PressMakeDesktopBridge extends Partial<PressMakeCloudDesktopBri
   getOnboardingCapabilities?: () => Promise<OnboardingCapabilitiesResponse>;
   onStudioEvent(callback: (ev: SequencedStudioEvent) => void): () => void;
   onMediaJobReady?(callback: (notice: WorkbenchMediaJobReadyNotice) => void): () => void;
+  onLiveStageProgress?(callback: (payload: LiveStageProgressPushPayload) => void): () => void;
 }
 
 export interface FastFirstPlayablePlanResponse {

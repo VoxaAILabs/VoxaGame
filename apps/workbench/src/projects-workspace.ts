@@ -2485,6 +2485,7 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
     context.revisions.updateCodeEditorChrome();
     context.turns.drainPromptQueueIfIdle();
     context.liveGrowth?.syncProjectSnapshot(snap, stage.getCurrentPreview());
+    if (sessionChanged && snap) void context.turns.restoreCreationJobProgress?.(snap);
     welcomeOriginal.reconcileWithSnapshot(snap);
     if (sessionChanged || revisionChanged || !snap) {
       void context.creatorSession?.syncFromProject(snap).then((editor) => {

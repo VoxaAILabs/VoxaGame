@@ -119,6 +119,11 @@ const api = {
   saveProjectSkill: (req: unknown) => ipcRenderer.invoke(IPC_CHANNELS.saveProjectSkill, req),
   deleteProjectSkill: (req: unknown) => ipcRenderer.invoke(IPC_CHANNELS.deleteProjectSkill, req),
   cancelActiveTurn: (req?: unknown) => ipcRenderer.invoke(IPC_CHANNELS.cancelActiveTurn, req),
+  pauseCreationJob: (req: unknown) => ipcRenderer.invoke(IPC_CHANNELS.pauseCreationJob, req),
+  resumeCreationJob: (req: unknown) => ipcRenderer.invoke(IPC_CHANNELS.resumeCreationJob, req),
+  cancelCreationJob: (req: unknown) => ipcRenderer.invoke(IPC_CHANNELS.cancelCreationJob, req),
+  getCreationJobProgress: (req: unknown) =>
+    ipcRenderer.invoke(IPC_CHANNELS.getCreationJobProgress, req),
   runFullShipVerification: (req: unknown) =>
     ipcRenderer.invoke(IPC_CHANNELS.runFullShipVerification, req),
   getShareSummary: (req: unknown) => ipcRenderer.invoke(IPC_CHANNELS.getShareSummary, req),
@@ -289,6 +294,13 @@ const api = {
     ipcRenderer.on(IPC_CHANNELS.mediaJobReadyPush, handler);
     return () => {
       ipcRenderer.removeListener(IPC_CHANNELS.mediaJobReadyPush, handler);
+    };
+  },
+  onLiveStageProgress: (callback: (payload: unknown) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, payload: unknown) => callback(payload);
+    ipcRenderer.on(IPC_CHANNELS.liveStageProgressPush, handler);
+    return () => {
+      ipcRenderer.removeListener(IPC_CHANNELS.liveStageProgressPush, handler);
     };
   },
 };

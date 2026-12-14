@@ -3,7 +3,11 @@ import type {
   SequencedStudioEvent,
   StudioProjectSnapshot,
 } from "../types.js";
-import type { LiveGrowthMediaRef } from "@pressmake/protocol";
+import {
+  LiveStageProgressSnapshotSchema,
+  type LiveGrowthMediaRef,
+  type LiveStageProgressSnapshot,
+} from "@pressmake/protocol";
 import {
   LiveGrowthOverlay,
   type AuditionAudioHandle,
@@ -64,6 +68,9 @@ export interface LiveGrowthControllerDeps {
     mediaRef?: LiveGrowthMediaRef;
   }) => Promise<{ dataUrl?: string }>;
   onChromeUpdated?: () => void;
+  onPauseDeepCreation?: (jobId: string) => void | boolean | Promise<void | boolean>;
+  onResumeDeepCreation?: (jobId: string) => void | boolean | Promise<void | boolean>;
+  onCancelDeepCreation?: (jobId: string) => void | boolean | Promise<void | boolean>;
   createAudio?: (src: string) => AuditionAudioHandle;
   captureThumbnailDelayMs?: number;
 }
@@ -291,6 +298,9 @@ export function createLiveGrowthController(deps: LiveGrowthControllerDeps): Live
         ...(entry?.artifactDigestHex ? { artifactDigestHex: entry.artifactDigestHex } : {}),
       });
     },
+    ...(deps.onPauseDeepCreation ? { onPauseDeepCreation: deps.onPauseDeepCreation } : {}),
+    ...(deps.onResumeDeepCreation ? { onResumeDeepCreation: deps.onResumeDeepCreation } : {}),
+    ...(deps.onCancelDeepCreation ? { onCancelDeepCreation: deps.onCancelDeepCreation } : {}),
   });
 
   function renderAll(): void {
@@ -312,6 +322,25 @@ export function createLiveGrowthController(deps: LiveGrowthControllerDeps): Live
 
     handleStudioEvent(seqEv: SequencedStudioEvent): boolean {
       if (disposed) return false;
+      const rawType = typeof seqEv.event?.type === "string" ? seqEv.event.type : "";
+      if (rawType === "live_stage_progress" || rawType === "creation_job_progress") {
+        const project = deps.getSnapshot();
+        const token = deps.getActiveTurnToken();
+        if (!project || deps.isProjectSwitching() || seqEv.projectId !== project.project.projectId ||
+            seqEv.projectSessionId !== project.projectSessionId ||
+            (token && seqEv.turnToken && seqEv.turnToken !== token)) return false;
+        const candidatePayload =
+          "snapshot" in seqEv.event && seqEv.event.snapshot ? seqEv.event.snapshot : seqEv.event;
+        const parsedStage = LiveStageProgressSnapshotSchema.safeParse(candidatePayload);
+        if (parsedStage.success) {
+          if (store.setDeepStageProgress(parsedStage.data)) {
+            timeline.render();
+            deps.onChromeUpdated?.();
+          }
+          return true;
+        }
+        return false;
+      }
       const parsed = parseLiveGrowthEvent(seqEv.event);
       if (!parsed) return false;
 
@@ -484,6 +513,20 @@ export function createLiveGrowthController(deps: LiveGrowthControllerDeps): Live
 
     hasSeenCandidate(candidateId, artifactDigestHex) {
       return store.hasSeenCandidate(candidateId, artifactDigestHex);
+    },
+
+    setDeepStageProgress(snapshot: LiveStageProgressSnapshot | null): boolean {
+      if (disposed) return false;
+      const changed = store.setDeepStageProgress(snapshot);
+      if (changed) {
+        timeline.render();
+        deps.onChromeUpdated?.();
+      }
+      return changed;
+    },
+
+    getDeepStageProgress(): LiveStageProgressSnapshot | null {
+      return store.getDeepStageProgress();
     },
 
     closeMilestonePopover() {

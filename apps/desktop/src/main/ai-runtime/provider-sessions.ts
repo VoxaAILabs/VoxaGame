@@ -87,9 +87,9 @@ const BUILTIN_STAGE_BYOK_PROVIDERS = [
 export interface DesktopStageCompletionEvidence {
   /** Verified SHA-256 hex digest of a real stage artifact (e.g. compiled GLB/manifest/candidate snapshot). */
   readonly artifactDigestHex?: string;
-  /** Number of successful stage-relevant mutating/verification/asset tool completions observed during this turn. */
+  /** Diagnostic only. Tool counts never establish completion. */
   readonly verifiedToolCount?: number;
-  /** Names of successful stage-relevant tools observed during this turn. */
+  /** Diagnostic only. Tool names never establish completion. */
   readonly verifiedToolNames?: readonly string[];
   /** Explicit stage gate / critic / artifact verification pass proof. */
   readonly verificationPassed?: boolean;
@@ -108,8 +108,11 @@ export interface DesktopStageRuntimeTelemetry {
 }
 
 export interface DesktopStageRoutingRequest {
+  readonly produceStageAsset?: UnifiedHostToolCallbacks["produceStageAsset"];
   /** Active deep-creation stage being executed. */
   readonly stage: DeepCreationStageId;
+  /** Optional explicit single-stage assignment override. */
+  readonly stageAssignment?: StageModelAssignment;
   /** Optional explicit stage-to-provider/model overrides. */
   readonly stageAssignments?: Partial<Record<DeepCreationStageId, StageModelAssignment>>;
   /** Optional preferred provider/model hint (only honored if configured & stage-capable). */
@@ -119,6 +122,8 @@ export interface DesktopStageRoutingRequest {
   readonly deepCreationBudget?: DeepCreationBudget;
   /** Optional probed Blender capability report forwarded read-only to ACP sessions. */
   readonly blenderCapability?: BlenderCapabilityReport;
+  /** Optional bounded stage prompt context built by StudioHost `buildStageBoundedContext`. */
+  readonly boundedContextPrompt?: string;
   /** Optional pre-verified stage completion evidence supplied by host/orchestrator. */
   readonly completionEvidence?: DesktopStageCompletionEvidence;
   /** Optional verifier invoked after a settled turn to confirm real stage artifacts/verification before marking completed. */
@@ -529,59 +534,6 @@ export async function resolveDesktopStageSessionTarget(params: {
   };
 }
 
-const NON_EVIDENCE_STAGE_TOOLS = new Set<string>([
-  "read_file",
-  "list_files",
-  "search_files",
-  "grep",
-  "glob",
-  "get_stage_context",
-  "pressmake_get_stage_context",
-  "pressmake_context",
-  "pressmake_blender_status",
-  "blender_capabilities",
-  "pressmake_list_art_kit",
-  "pressmake_plan",
-  "pressmake_ask_questionnaire",
-  "pressmake_submit_plan",
-]);
-
-const ASSET_STAGE_EVIDENCE_TOOLS = new Set<string>([
-  "pressmake_asset",
-  "run_blender_asset_job",
-  "compile_environment_asset",
-  "pressmake_audio",
-  "pressmake_generate_image",
-  "pressmake_generate_3d_model",
-  "pressmake_generate_3d_prop",
-  "pressmake_process_3d_actor",
-  "pressmake_blend_to_glb",
-  "pressmake_generate_kitbash",
-  "pressmake_materialize_art_kit",
-  "pressmake_fetch_pbr_material",
-  "write_file",
-  "edit_file",
-]);
-
-const VERIFY_STAGE_EVIDENCE_TOOLS = new Set<string>([
-  "pressmake_verify",
-  "pressmake_playtest_candidate",
-  "pressmake_play_session",
-  "pressmake_simulate",
-]);
-
-function isStageCompletionEvidenceTool(stage: DeepCreationStageId, toolName: string): boolean {
-  const clean = toolName.trim();
-  if (!clean || NON_EVIDENCE_STAGE_TOOLS.has(clean)) return false;
-  if (stage === "asset-production") {
-    return ASSET_STAGE_EVIDENCE_TOOLS.has(clean);
-  }
-  if (stage === "visual-critic" || stage === "final-ship-gate") {
-    return VERIFY_STAGE_EVIDENCE_TOOLS.has(clean);
-  }
-  return true;
-}
-
 function isValidSha256Digest(value: string | undefined): value is string {
   return typeof value === "string" && /^[0-9a-f]{64}$/i.test(value.trim());
 }
@@ -604,13 +556,8 @@ function hasVerifiedStageCompletionEvidence(
   if (!evidence) return false;
   if (evidence.turnMode === "plan" || evidence.turnMode === "text") return false;
   if (result?.plan || result?.questionnaire) return false;
-  if (isValidSha256Digest(evidence.artifactDigestHex)) return true;
-  if (evidence.verificationPassed === true) return true;
-  const verifiedNames = (evidence.verifiedToolNames ?? []).filter((name) =>
-    isStageCompletionEvidenceTool(stage, name),
-  );
-  const toolCount = Math.max(evidence.verifiedToolCount ?? 0, verifiedNames.length);
-  return toolCount > 0;
+  if (stage === "visual-critic" || stage === "final-ship-gate") return evidence.verificationPassed === true;
+  return isValidSha256Digest(evidence.artifactDigestHex) || evidence.verificationPassed === true;
 }
 
 /**
@@ -658,7 +605,7 @@ export function buildStageExecutionReceipt(params: {
 
   let unmetNote = params.unmetNote?.trim() || undefined;
   let status: StageExecutionReceipt["status"];
-  if (params.status) {
+  if (params.status && params.status !== "completed") {
     status = params.status;
   } else if (mergedEvidence?.paused) {
     status = "paused";
@@ -666,7 +613,7 @@ export function buildStageExecutionReceipt(params: {
     status = "failed";
   } else if (result.cancelled || result.disposition === "cancelled") {
     status = "cancelled";
-  } else if (result.settled && result.disposition === "settled") {
+  } else if (!result.errorMessage && result.settled && result.disposition === "settled") {
     if (hasVerifiedStageCompletionEvidence(params.stage, mergedEvidence, result)) {
       status = "completed";
     } else {
@@ -811,6 +758,7 @@ export async function runDesktopAgentTurn(
   };
 
   const observedStageEvidenceTools: string[] = [];
+  let stageActionFailed = false;
   let resolvedStageTarget: ResolvedDesktopStageSessionTarget | null = null;
   let stageReceiptEmitted = false;
   const emitStageReceiptOnce = (receipt: StageExecutionReceipt) => {
@@ -821,14 +769,6 @@ export async function runDesktopAgentTurn(
 
   const safeOnEvent = (ev: RuntimeEvent) => {
     if (ev.type === "tool_finished" && ev.callId.startsWith("audio-notice:")) return;
-    if (
-      stageRouting &&
-      ev.type === "tool_finished" &&
-      ev.ok === true &&
-      isStageCompletionEvidenceTool(stageRouting.stage, ev.toolName)
-    ) {
-      observedStageEvidenceTools.push(ev.toolName);
-    }
     if (ev.type === "assistant_delta") {
       lastDeltaAttemptId = ev.attemptId;
       const safeText = streamRedactor.push(ev.text);
@@ -872,13 +812,22 @@ export async function runDesktopAgentTurn(
 
     // Optional per-stage provider routing (100% opt-in; default single-provider flow untouched when omitted)
     if (stageRouting) {
+      const mergedStageAssignments =
+        stageRouting.stageAssignment || stageRouting.stageAssignments
+          ? {
+              ...(stageRouting.stageAssignments ?? {}),
+              ...(stageRouting.stageAssignment
+                ? { [stageRouting.stage]: stageRouting.stageAssignment }
+                : {}),
+            }
+          : undefined;
       const stageResolution = await resolveDesktopStageSessionTarget({
         host,
         settings,
         stage: stageRouting.stage,
         configuredProviders,
         credentialsUnreadable,
-        ...(stageRouting.stageAssignments ? { stageAssignments: stageRouting.stageAssignments } : {}),
+        ...(mergedStageAssignments ? { stageAssignments: mergedStageAssignments } : {}),
         ...(stageRouting.preferredProviderId ? { preferredProviderId: stageRouting.preferredProviderId } : {}),
         ...(stageRouting.preferredModelId ? { preferredModelId: stageRouting.preferredModelId } : {}),
       });
@@ -886,7 +835,6 @@ export async function runDesktopAgentTurn(
         emitStageReceiptOnce(stageResolution.receipt);
         flushStreamRedactor();
         const fallbackSnapshot =
-          params.initialSnapshot ??
           MockSessionSnapshotSchema.parse({
             formatVersion: 1,
             adapterKind: "mock",
@@ -960,6 +908,15 @@ export async function runDesktopAgentTurn(
 
     const noticeScope = params.request.attemptId;
     const hostToolCallbacks: UnifiedHostToolCallbacks & { authorizeProceduralAudio: (kind: AudioCapability) => void } = {
+      ...(stageRouting ? {
+        produceStageAsset: stageRouting.produceStageAsset ?? (async () => {
+          throw new Error("No active stage asset workspace lease");
+        }),
+        onStageAction: (action, ok) => {
+          if (ok) observedStageEvidenceTools.push(action);
+          else stageActionFailed = true;
+        },
+      } : {}),
       authorizeProceduralAudio: (kind) => {
         const intent = audioIntents[kind] ?? summarizeIntendedExternalAudioProvider({
           capability: kind, settings, capabilities: mediaCaps, credentialsUnreadable,
@@ -996,9 +953,7 @@ export async function runDesktopAgentTurn(
       ...(params.project.engineId === "godot-4" && host.godotToolsProvider
         ? { godot: host.godotToolsProvider(params.request.workspaceDir, signal) }
         : {}),
-      ...((host as ProviderSessionHost & { blenderExecutor?: BlenderAssetExecutor }).blenderExecutor
-        ? { blenderExecutor: (host as ProviderSessionHost & { blenderExecutor?: BlenderAssetExecutor }).blenderExecutor }
-        : {}),
+      ...(host.blenderExecutor ? { blenderExecutor: host.blenderExecutor } : {}),
       ...(playtestCandidate ? { playtestCandidate } : {}),
       ...(playSession ? { playSession } : {}),
       ...(mediaCaps.imageAvailable
@@ -1171,12 +1126,14 @@ export async function runDesktopAgentTurn(
             callbacks: effectiveHostToolCallbacks,
           })
         : "";
-    const pendingMediaContext = isExecuteMode
+    const pendingMediaContext = isExecuteMode && !stageRouting
       ? redactAudioDiagnostics(mediaExecutor.formatCrossTurnMediaReceipts(params.project.projectId, toolSurface), allSecrets)
       : "";
     const globalInstructions = settings.customInstructions?.trim();
+    const boundedStageContext = stageRouting?.boundedContextPrompt?.trim();
     const effectiveSystemPrompt = [
       params.request.systemPrompt,
+      boundedStageContext || "",
       unifiedToolGuidance,
       isExecuteMode && toolSurface === "legacy"
         ? "外部音频不可用或任务未完成时，保留原任务并报告状态。内置试听须由用户在音频工坊明确操作。"
@@ -1192,6 +1149,13 @@ export async function runDesktopAgentTurn(
       signal,
     };
 
+    // Staged invocations are isolated even on a retry. A normal continuation can
+    // only restore a snapshot originally created by the same runtime and model.
+    const continuation = (provider: string, model?: string) => {
+      const snapshot = params.initialSnapshot;
+      return !stageRouting && !snapshot?.creationStage && snapshot?.provider === provider && (!model || snapshot.modelId === model)
+        ? { initialSnapshot: snapshot } : {};
+    };
     let result: CodingRunResult;
     const effectiveEngine: AiEngineMode = resolvedStageTarget?.engine ?? settings.activeEngine;
     const stageModelOverride =
@@ -1209,7 +1173,8 @@ export async function runDesktopAgentTurn(
           ? allPermissions[params.project.projectId]
           : {},
       );
-      const attemptKey = JSON.stringify([projectKey, params.request.attemptId]);
+      const attemptKey = JSON.stringify([projectKey, params.request.attemptId,
+        stageRouting?.stage, resolvedStageTarget?.providerId, stageModelOverride ?? settings.codex.modelId]);
       const previousAttempt = host.codexAttempts.get(attemptKey);
       const session = params.request.repairFeedback && previousAttempt?.turnToken === token
         ? previousAttempt?.session
@@ -1230,7 +1195,7 @@ export async function runDesktopAgentTurn(
         toolSurface,
         sandboxBaseDir,
         ...(params.workspaceDir ? { projectDir: params.workspaceDir } : {}),
-        ...(params.initialSnapshot ? { initialSnapshot: params.initialSnapshot } : {}),
+        ...continuation("codex-cli", effectiveCodexModel),
       });
       if (isExecuteMode) {
         host.codexAttempts.delete(attemptKey);
@@ -1259,7 +1224,7 @@ export async function runDesktopAgentTurn(
         permissionMode: claudeCfg.permissionMode,
         engineId: params.project.engineId,
         ...(effectiveHostToolCallbacks ? { hostToolCallbacks: effectiveHostToolCallbacks } : {}),
-        ...(params.initialSnapshot ? { initialSnapshot: params.initialSnapshot } : {}),
+        ...continuation("claude-code", effectiveClaudeModel),
       });
       result = await session.run(effectiveRequest, safeOnEvent, effectiveHostToolCallbacks);
     } else if (effectiveEngine === "acp-cli") {
@@ -1295,7 +1260,7 @@ export async function runDesktopAgentTurn(
         ...(stageRouting?.deepCreationBudget ? { deepCreationBudget: stageRouting.deepCreationBudget } : {}),
         ...(stageRouting?.blenderCapability ? { blenderCapability: stageRouting.blenderCapability } : {}),
         ...(effectiveHostToolCallbacks ? { hostToolCallbacks: effectiveHostToolCallbacks } : {}),
-        ...(params.initialSnapshot ? { initialSnapshot: params.initialSnapshot } : {}),
+        ...continuation(profile.providerId, effectiveAcpModel),
       });
       result = await session.run(effectiveRequest, safeOnEvent, effectiveHostToolCallbacks);
     } else {
@@ -1321,7 +1286,7 @@ export async function runDesktopAgentTurn(
         ...(byokApiKey ? { apiKey: byokApiKey } : {}),
         engineId: params.project.engineId,
         ...(effectiveHostToolCallbacks ? { hostToolCallbacks: effectiveHostToolCallbacks } : {}),
-        ...(params.initialSnapshot ? { initialSnapshot: params.initialSnapshot } : {}),
+        ...continuation(byokEffective!.providerId, byokEffective!.modelId),
       });
       result = await session.run(effectiveRequest, safeOnEvent);
     }
@@ -1345,23 +1310,8 @@ export async function runDesktopAgentTurn(
             observedTools: [...observedStageEvidenceTools],
           })
         : undefined;
-      const mergedTools = Array.from(
-        new Set([
-          ...observedStageEvidenceTools,
-          ...(stageRouting.completionEvidence?.verifiedToolNames ?? []),
-          ...(verifiedByCallback?.verifiedToolNames ?? []),
-        ]),
-      );
       const effectiveEvidence: DesktopStageCompletionEvidence = {
-        turnMode,
-        ...(stageRouting.completionEvidence ?? {}),
-        ...(verifiedByCallback ?? {}),
-        verifiedToolNames: mergedTools,
-        verifiedToolCount: Math.max(
-          stageRouting.completionEvidence?.verifiedToolCount ?? 0,
-          verifiedByCallback?.verifiedToolCount ?? 0,
-          mergedTools.length,
-        ),
+        ...stageRouting.completionEvidence, ...verifiedByCallback, turnMode,
       };
       const stageReceipt = buildStageExecutionReceipt({
         stage: stageRouting.stage,
@@ -1369,6 +1319,9 @@ export async function runDesktopAgentTurn(
         result: redactedResult,
         wallTimeMs: Date.now() - stageStartedAt,
         evidence: effectiveEvidence,
+        ...(stageActionFailed && !redactedResult.cancelled &&
+          !hasVerifiedStageCompletionEvidence(stageRouting.stage, effectiveEvidence, redactedResult)
+          ? { status: "failed" as const, unmetNote: "Stage action failed or was rejected" } : {}),
       });
       emitStageReceiptOnce(stageReceipt);
       return {

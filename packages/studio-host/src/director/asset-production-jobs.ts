@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { lstat, mkdir, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
+import { assertNoSymlinkPath } from "@pressmake/core";
 import {
   ActiveAssetJobSnapshotSchema,
   ActiveAssetJobStatusSchema,
@@ -25,6 +26,7 @@ import {
   type BlenderCapabilityReport,
   type CompiledEnvironmentAssetReceipt,
   type EnvironmentAssetOrder,
+  type EnvironmentLodTier,
   type EnvironmentSlotManifestEntry,
 } from "@pressmake/protocol";
 import { sha256Hex } from "@pressmake/protocol/node";
@@ -47,6 +49,7 @@ export interface EnvironmentAssetCompiler {
     ctx: {
       readonly workspaceDir: string;
       readonly outputRelDir: string;
+      readonly lodTiers?: EnvironmentLodTier[];
       readonly signal?: AbortSignal;
       readonly onProgress?: (stage: string, detail: string) => void;
     },
@@ -77,6 +80,8 @@ export interface SlotAdoptionResult {
 export interface SlotRevertParams {
   readonly slotId: string;
   readonly rollbackToken: string;
+  readonly jobKey?: string;
+  readonly primaryEntry?: EnvironmentSlotManifestEntry;
   readonly expectedCasVersion: number;
   readonly workerEpoch: number;
 }
@@ -97,6 +102,7 @@ export interface EnvironmentAssetJobSpec {
   readonly jobId: string;
   readonly label?: string;
   readonly order: EnvironmentAssetOrder;
+  readonly lodTiers?: EnvironmentLodTier[];
   readonly wallClockLimitMs?: number;
 }
 
@@ -153,6 +159,7 @@ export type PersistedAssetProductionJobsFile = z.infer<typeof PersistedAssetProd
 
 export interface AssetProductionJobManagerOptions {
   readonly projectDir: string;
+  readonly candidateDir?: string;
   readonly maxConcurrency?: number;
   readonly environmentCompiler?: EnvironmentAssetCompiler;
   readonly blenderExecutor?: BlenderAssetExecutor;
@@ -294,6 +301,7 @@ export function resolveAssetProductionJobsPath(projectDir: string): string {
  */
 export class AssetProductionJobManager {
   readonly projectDir: string;
+  readonly candidateDir: string;
   readonly maxConcurrency: number;
   private readonly environmentCompiler?: EnvironmentAssetCompiler;
   private readonly blenderExecutor?: BlenderAssetExecutor;
@@ -309,11 +317,15 @@ export class AssetProductionJobManager {
   private readonly unmetRequirements = new Set<string>();
   private readonly slotExecutionTails = new Map<string, Promise<unknown>>();
   private readonly activeControllers = new Set<AbortController>();
+  private readonly batches = new Set<Promise<AssetProductionBatchResult>>();
+  private readonly executions = new Set<Promise<unknown>>();
+  private closed = false;
   private adoptionTail: Promise<unknown> = Promise.resolve();
   private persistTail: Promise<unknown> = Promise.resolve();
 
   constructor(options: AssetProductionJobManagerOptions) {
     this.projectDir = path.resolve(options.projectDir);
+    this.candidateDir = path.resolve(options.candidateDir ?? options.projectDir);
     this.maxConcurrency = clampConcurrency(options.maxConcurrency);
     if (options.environmentCompiler) this.environmentCompiler = options.environmentCompiler;
     if (options.blenderExecutor) this.blenderExecutor = options.blenderExecutor;
@@ -458,6 +470,7 @@ export class AssetProductionJobManager {
         track: "zero-blender",
         compilerVersion: this.environmentCompiler?.compilerVersion ?? "zero-blender-v1",
         order: stableOrder,
+        ...(spec.lodTiers ? { lodTiers: spec.lodTiers } : {}),
       }),
     );
   }
@@ -480,7 +493,54 @@ export class AssetProductionJobManager {
     return assertNoReservedPressmakeSegment(rel);
   }
 
-  async runBatch(
+  /** Commit only after the owning Host turn publishes the staged slot. */
+  async confirmStagedAdoption(jobKey: string, rollbackToken: string, casVersion: number): Promise<void> {
+    const record = this.persistedByJobKey.get(jobKey);
+    if (!record || !record.artifactDigestHex) throw new Error("Missing staged asset");
+    this.currentCasVersion = casVersion;
+    this.persistedByJobKey.set(jobKey, PersistedAssetJobRecordSchema.parse({
+      ...record, adopted: true, adoptedCasVersion: casVersion, rollbackToken, updatedAtIso: new Date().toISOString(),
+    }));
+    await this.savePersistedState();
+  }
+
+  hasPendingBatches(): boolean {
+    return this.batches.size > 0 || this.executions.size > 0;
+  }
+
+  async cancelAndWait(): Promise<void> {
+    this.cancelAll();
+    // A timeout may have won Promise.race before the sandbox actually exited.
+    const settled = await Promise.allSettled([...this.batches]);
+    await Promise.allSettled([...this.executions]);
+    await this.adoptionTail;
+    await this.persistTail;
+    for (const result of settled) if (result.status === "rejected") throw result.reason;
+  }
+
+  async drainAndClose(): Promise<void> {
+    this.closed = true;
+    await this.cancelAndWait();
+  }
+
+  private trackExecution<T>(execution: Promise<T>): Promise<T> {
+    this.executions.add(execution);
+    return execution.finally(() => this.executions.delete(execution));
+  }
+
+  runBatch(
+    specs: readonly AssetProductionJobSpec[],
+    opts: RunAssetProductionBatchOptions = {},
+  ): Promise<AssetProductionBatchResult> {
+    if (this.closed) return Promise.reject(new Error("Asset production manager closed"));
+    const batch = this.executeBatch(specs, opts);
+    this.batches.add(batch);
+    const done = () => this.batches.delete(batch);
+    void batch.then(done, done);
+    return batch;
+  }
+
+  private async executeBatch(
     specs: readonly AssetProductionJobSpec[],
     opts: RunAssetProductionBatchOptions = {},
   ): Promise<AssetProductionBatchResult> {
@@ -569,8 +629,9 @@ export class AssetProductionJobManager {
       };
 
       const workerCount = Math.min(effectiveConcurrency, Math.max(1, specs.length));
-      await Promise.all(Array.from({ length: workerCount }, () => worker()));
+      const workers = await Promise.allSettled(Array.from({ length: workerCount }, () => worker()));
       await this.savePersistedState();
+      for (const result of workers) if (result.status === "rejected") throw result.reason;
 
       const adoptedSlots = results
         .filter((rec) => rec.adopted)
@@ -733,6 +794,8 @@ export class AssetProductionJobManager {
       const res = await this.slotAdoptionHandler.revertSlot({
         slotId,
         rollbackToken: record.rollbackToken,
+        jobKey: record.jobKey,
+        primaryEntry: record.entries.find(e => e.lodTier === "near-0-30m") ?? record.entries[0]!,
         expectedCasVersion: expectedCas,
         workerEpoch: opts?.workerEpoch ?? this.workerEpoch,
       });
@@ -744,6 +807,7 @@ export class AssetProductionJobManager {
         this.currentCasVersion = nextCas;
         const updated = PersistedAssetJobRecordSchema.parse({
           ...record,
+          rollbackToken: undefined,
           adopted: false,
           updatedAtIso: new Date().toISOString(),
         });
@@ -877,7 +941,8 @@ export class AssetProductionJobManager {
     }
 
     // 4. Prepare isolated per-slot output directory
-    const absOutputDir = path.join(this.projectDir, outputRelDir);
+    const absOutputDir = path.join(this.candidateDir, outputRelDir);
+    await assertNoSymlinkPath(absOutputDir, { leaf: "directory", allowMissing: true });
     await mkdir(absOutputDir, { recursive: true });
 
     this.emitSnapshot({
@@ -905,6 +970,7 @@ export class AssetProductionJobManager {
       }
     };
     ctx.signal.addEventListener("abort", onParentAbort, { once: true });
+    if (ctx.signal.aborted) onParentAbort();
 
     let timer: ReturnType<typeof setTimeout> | null = null;
     const timeoutPromise = new Promise<never>((_resolve, reject) => {
@@ -922,8 +988,8 @@ export class AssetProductionJobManager {
       if (spec.track === "blender-managed") {
         const parsedOrder = BlenderAssetJobOrderSchema.parse(spec.order);
         const receipt = await Promise.race([
-          this.blenderExecutor!.runAssetJob(parsedOrder, {
-            workspaceDir: this.projectDir,
+          this.trackExecution(this.blenderExecutor!.runAssetJob(parsedOrder, {
+            workspaceDir: this.candidateDir,
             outputRelDir,
             ...(spec.scriptSource !== undefined ? { scriptSource: spec.scriptSource } : {}),
             signal: jobController.signal,
@@ -937,7 +1003,7 @@ export class AssetProductionJobManager {
                 progressPct: 50,
               });
             },
-          }),
+          })),
           timeoutPromise,
         ]);
 
@@ -1016,8 +1082,9 @@ export class AssetProductionJobManager {
       // Track A: zero-blender offline environment asset compilation
       const parsedOrder = EnvironmentAssetOrderSchema.parse(spec.order);
       const receipt = await Promise.race([
-        this.environmentCompiler!.compileEnvironmentAsset(parsedOrder, {
-          workspaceDir: this.projectDir,
+        this.trackExecution(this.environmentCompiler!.compileEnvironmentAsset(parsedOrder, {
+          ...(spec.lodTiers ? { lodTiers: spec.lodTiers } : {}),
+          workspaceDir: this.candidateDir,
           outputRelDir,
           signal: jobController.signal,
           onProgress: (_stage, detail) => {
@@ -1030,7 +1097,7 @@ export class AssetProductionJobManager {
               progressPct: 50,
             });
           },
-        }),
+        })),
         timeoutPromise,
       ]);
 
@@ -1155,8 +1222,8 @@ export class AssetProductionJobManager {
     let rootReal: string;
     let outputRootReal: string;
     try {
-      rootReal = await realpath(this.projectDir);
-      const outputAbs = path.resolve(this.projectDir, safeOutputRoot);
+      rootReal = await realpath(this.candidateDir);
+      const outputAbs = path.resolve(this.candidateDir, safeOutputRoot);
       const outStat = await lstat(outputAbs);
       if (outStat.isSymbolicLink() || !outStat.isDirectory()) {
         return { ok: false, reason: `output root "${safeOutputRoot}" is not a real directory` };
@@ -1179,7 +1246,7 @@ export class AssetProductionJobManager {
       } catch (err) {
         return { ok: false, reason: err instanceof Error ? err.message : String(err) };
       }
-      const absPath = path.resolve(this.projectDir, safeRel);
+      const absPath = path.resolve(this.candidateDir, safeRel);
       try {
         const stat = await lstat(absPath);
         if (stat.isSymbolicLink()) {
@@ -1286,6 +1353,7 @@ export class AssetProductionJobManager {
   }
 
   private serializeAdoption<T>(fn: () => Promise<T>): Promise<T> {
+    if (this.closed) return Promise.reject(new Error("Asset production manager closed"));
     const next = this.adoptionTail.then(fn);
     this.adoptionTail = next.catch(() => {});
     return next;

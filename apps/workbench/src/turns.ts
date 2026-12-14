@@ -85,20 +85,23 @@ interface DeepCreationDesktopExtensions {
   pauseCreationJob?(req: {
     projectId: string;
     projectSessionId: string;
+    jobId?: string;
     turnToken?: string;
     reason?: string;
-  }): Promise<{ ok: boolean; paused?: boolean }>;
+  }): Promise<{ ok: boolean; paused?: boolean; snapshot?: LiveStageProgressSnapshot | null }>;
   resumeCreationJob?(req: {
     projectId: string;
     projectSessionId: string;
+    jobId?: string;
     turnToken?: string;
-  }): Promise<{ ok: boolean; paused?: boolean }>;
+  }): Promise<{ ok: boolean; paused?: boolean; snapshot?: LiveStageProgressSnapshot | null }>;
   cancelCreationJob?(req: {
     projectId: string;
     projectSessionId: string;
+    jobId?: string;
     turnToken?: string;
     reason?: string;
-  }): Promise<{ ok: boolean; cancelled?: boolean }>;
+  }): Promise<{ ok: boolean; cancelled?: boolean; snapshot?: LiveStageProgressSnapshot | null }>;
 }
 
 export function resolveCreationDepthMode(
@@ -757,16 +760,43 @@ export function createTurnController(context: TurnControllerContext) {
     }
   }
 
+  let progressGeneration = 0;
   function applyLiveStageProgressSnapshot(next: LiveStageProgressSnapshot | null): void {
+    ++progressGeneration;
     localState.latestStageProgress = next;
     localState.deepCreationPaused = Boolean(next?.paused);
     if (next && turnState.isMutatingTurn && dom.turnProgressLabel) {
       dom.turnProgressLabel.textContent = projectDeepStageTimelinePresentation(next).headline;
     }
+    context.liveGrowth?.setDeepStageProgress?.(next);
     context.onLiveStageProgress?.(next);
   }
 
-  async function pauseDeepCreation(reason?: string): Promise<boolean> {
+  async function restoreCreationJobProgress(snap: StudioProjectSnapshot): Promise<void> {
+    if (!desktop.getCreationJobProgress) return;
+    const generation = ++progressGeneration;
+    const projectId = snap.project.projectId;
+    const projectSessionId = snap.projectSessionId;
+    const result = await desktop.getCreationJobProgress({ projectId, projectSessionId }).catch(() => null);
+    if (generation !== progressGeneration || projectState.snapshot?.project.projectId !== projectId ||
+        projectState.snapshot.projectSessionId !== projectSessionId || !result) return;
+    const parsed = LiveStageProgressSnapshotSchema.safeParse(result);
+    if (parsed.success) applyLiveStageProgressSnapshot(parsed.data);
+  }
+
+  function controlFence(snap: StudioProjectSnapshot, jobId?: string) {
+    const token = turnState.activeTurnToken;
+    const sessionId = snap.projectSessionId;
+    const projectId = snap.project.projectId;
+    return (ack?: { jobId?: string; snapshot?: LiveStageProgressSnapshot | null }) =>
+      !projectState.projectSwitching && projectState.snapshot?.projectSessionId === sessionId &&
+      projectState.snapshot.project.projectId === projectId && turnState.activeTurnToken === token &&
+      (!token || !fencedTurnTokens.has(token)) &&
+      (!jobId || (localState.latestStageProgress?.jobId === jobId &&
+        (!ack?.jobId || ack.jobId === jobId) && (!ack?.snapshot || ack.snapshot.jobId === jobId)));
+  }
+
+  async function pauseDeepCreation(reason?: string, jobId?: string): Promise<boolean> {
     const snap = projectState.snapshot;
     if (!snap) return false;
     if (typeof desktopDeepExt.pauseCreationJob !== "function") {
@@ -774,19 +804,28 @@ export function createTurnController(context: TurnControllerContext) {
       return false;
     }
     const token = turnState.activeTurnToken;
+    const effectiveJobId = jobId ?? localState.latestStageProgress?.jobId;
+    const current = controlFence(snap, effectiveJobId);
     try {
       const res = await desktopDeepExt.pauseCreationJob({
         projectId: snap.project.projectId,
         projectSessionId: snap.projectSessionId,
+        ...(effectiveJobId ? { jobId: effectiveJobId } : {}),
         ...(token ? { turnToken: token } : {}),
         ...(reason ? { reason } : {}),
       });
+      if (!current(res)) return false;
       if (!res?.ok || res.paused === false) {
         shell.showToast(context.settings.t("deepStage.toastPauseFailed"));
         return false;
       }
       localState.deepCreationPaused = true;
-      if (localState.latestStageProgress) {
+      const parsedAck = res.snapshot
+        ? LiveStageProgressSnapshotSchema.safeParse(res.snapshot)
+        : null;
+      if (parsedAck?.success) {
+        applyLiveStageProgressSnapshot(parsedAck.data);
+      } else if (localState.latestStageProgress) {
         applyLiveStageProgressSnapshot({
           ...localState.latestStageProgress,
           paused: true,
@@ -796,6 +835,7 @@ export function createTurnController(context: TurnControllerContext) {
       shell.showToast(context.settings.t("deepStage.toastPaused"));
       return true;
     } catch (err) {
+      if (!current()) return false;
       shell.showToast(
         tr(
           `暂停失败：${err instanceof Error ? err.message : String(err)}`,
@@ -806,7 +846,7 @@ export function createTurnController(context: TurnControllerContext) {
     }
   }
 
-  async function resumeDeepCreation(): Promise<boolean> {
+  async function resumeDeepCreation(jobId?: string): Promise<boolean> {
     const snap = projectState.snapshot;
     if (!snap) return false;
     if (typeof desktopDeepExt.resumeCreationJob !== "function") {
@@ -814,18 +854,27 @@ export function createTurnController(context: TurnControllerContext) {
       return false;
     }
     const token = turnState.activeTurnToken;
+    const effectiveJobId = jobId ?? localState.latestStageProgress?.jobId;
+    const current = controlFence(snap, effectiveJobId);
     try {
       const res = await desktopDeepExt.resumeCreationJob({
         projectId: snap.project.projectId,
         projectSessionId: snap.projectSessionId,
+        ...(effectiveJobId ? { jobId: effectiveJobId } : {}),
         ...(token ? { turnToken: token } : {}),
       });
+      if (!current(res)) return false;
       if (!res?.ok || res.paused === true) {
         shell.showToast(context.settings.t("deepStage.toastResumeFailed"));
         return false;
       }
       localState.deepCreationPaused = false;
-      if (localState.latestStageProgress) {
+      const parsedAck = res.snapshot
+        ? LiveStageProgressSnapshotSchema.safeParse(res.snapshot)
+        : null;
+      if (parsedAck?.success) {
+        applyLiveStageProgressSnapshot(parsedAck.data);
+      } else if (localState.latestStageProgress) {
         applyLiveStageProgressSnapshot({
           ...localState.latestStageProgress,
           paused: false,
@@ -834,6 +883,7 @@ export function createTurnController(context: TurnControllerContext) {
       shell.showToast(context.settings.t("deepStage.toastResumed"));
       return true;
     } catch (err) {
+      if (!current()) return false;
       shell.showToast(
         tr(
           `继续失败：${err instanceof Error ? err.message : String(err)}`,
@@ -844,18 +894,22 @@ export function createTurnController(context: TurnControllerContext) {
     }
   }
 
-  async function cancelDeepCreation(reason?: string): Promise<boolean> {
+  async function cancelDeepCreation(reason?: string, jobId?: string): Promise<boolean> {
     const snap = projectState.snapshot;
     if (!snap) return false;
     const token = turnState.activeTurnToken;
+    const effectiveJobId = jobId ?? localState.latestStageProgress?.jobId;
+    const current = controlFence(snap, effectiveJobId);
     try {
       if (typeof desktopDeepExt.cancelCreationJob === "function") {
         const res = await desktopDeepExt.cancelCreationJob({
           projectId: snap.project.projectId,
           projectSessionId: snap.projectSessionId,
+          ...(effectiveJobId ? { jobId: effectiveJobId } : {}),
           ...(token ? { turnToken: token } : {}),
           ...(reason ? { reason } : {}),
         });
+        if (!current(res)) return false;
         if (!res?.ok || res.cancelled === false) {
           shell.showToast(context.settings.t("deepStage.toastStopFailed"));
           return false;
@@ -866,7 +920,10 @@ export function createTurnController(context: TurnControllerContext) {
           context.liveGrowth?.fenceTurn?.(token);
           pendingCancelTokens.add(token);
         }
-        applyLiveStageProgressSnapshot(null);
+        const parsedAck = res.snapshot
+          ? LiveStageProgressSnapshotSchema.safeParse(res.snapshot)
+          : null;
+        applyLiveStageProgressSnapshot(parsedAck?.success ? parsedAck.data : null);
         shell.showToast(context.settings.t("deepStage.toastStopped"));
         return true;
       }
@@ -876,6 +933,7 @@ export function createTurnController(context: TurnControllerContext) {
           projectSessionId: snap.projectSessionId,
           ...(token ? { turnToken: token } : {}),
         });
+        if (!current()) return false;
         if (res?.outcome !== "cancelled") {
           shell.showToast(context.settings.t("deepStage.toastStopFailed"));
           return false;
@@ -893,6 +951,7 @@ export function createTurnController(context: TurnControllerContext) {
       shell.showToast(context.settings.t("deepStage.toastStopUnsupported"));
       return false;
     } catch (err) {
+      if (!current()) return false;
       shell.showToast(
         tr(
           `停止精修失败：${err instanceof Error ? err.message : String(err)}`,
@@ -3099,6 +3158,9 @@ export function createTurnController(context: TurnControllerContext) {
         turnState.liveStreamSteps = [];
         turnState.liveTimeline = [];
         context.liveGrowth?.finishTurn(turnOutcome, projectState.snapshot, stage.getCurrentPreview());
+        if (localState.latestStageProgress && projectState.snapshot?.projectSessionId === origSessionId) {
+          void restoreCreationJobProgress(projectState.snapshot);
+        }
       }
       if (
         turnOutcome !== "committed" &&
@@ -4042,6 +4104,7 @@ export function createTurnController(context: TurnControllerContext) {
         return;
       }
       if (type === "live_stage_progress" || type === "creation_job_progress") {
+        if (seqEv.projectId !== snap.project.projectId) return;
         const candidatePayload = "snapshot" in ev && ev.snapshot ? ev.snapshot : ev;
         const parsedProgress = LiveStageProgressSnapshotSchema.safeParse(candidatePayload);
         if (parsedProgress.success) {
@@ -4257,6 +4320,9 @@ export function createTurnController(context: TurnControllerContext) {
       }
 
       if (type === "turn_committed" || type === "turn_sync_pending") {
+        if (!turnState.isMutatingTurn && seqEv.turnToken?.startsWith("resume-")) {
+          void context.projects.refreshSnapshot(snap.projectSessionId).catch(() => {});
+        }
         const label = type === "turn_committed" ? "保存版本" : "同步工作区";
         turnState.activeTurnPhase = label;
         if (turnState.isMutatingTurn) {
@@ -4800,6 +4866,19 @@ export function createTurnController(context: TurnControllerContext) {
     getCreationDepthMode,
     setCreationDepthMode,
     getLiveStageProgress: () => localState.latestStageProgress,
+    restoreCreationJobProgress,
+    applyExternalStageProgress: (snapshot: LiveStageProgressSnapshot | null, token?: string) => {
+      if (token && (turnState.activeTurnToken && token !== turnState.activeTurnToken)) return;
+      if (token && (fencedTurnTokens.has(token) || pendingCancelTokens.has(token))) {
+        // Publication fences the turn stream before the final stage receipt is durable.
+        // Only re-read from the currently bound project. Never apply the late payload.
+        if (projectState.snapshot && snapshot?.jobId === localState.latestStageProgress?.jobId) {
+          void restoreCreationJobProgress(projectState.snapshot);
+        }
+        return;
+      }
+      applyLiveStageProgressSnapshot(snapshot);
+    },
     pauseDeepCreation,
     resumeDeepCreation,
     cancelDeepCreation,

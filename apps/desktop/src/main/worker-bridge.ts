@@ -117,6 +117,7 @@ export class StudioWorkerBridge {
     string,
     { ac: AbortController; turnToken?: string }
   >();
+  private readonly agentSettlements = new Set<Promise<void>>();
   private readonly activeAgentRuns = new Map<
     string,
     { ac: AbortController; turnToken?: string }
@@ -284,6 +285,11 @@ export class StudioWorkerBridge {
         }
 
         if (msg.type === "studio_event") {
+          // Resumed turns have no long-lived submitAgentTurn RPC to release the pin.
+          if (msg.payload.turnToken?.startsWith("resume-") &&
+              ["turn_committed", "turn_cancelled", "turn_failed", "turn_settled"].includes(msg.payload.event.type)) {
+            this.opts.aiRuntime?.releaseTurnPin(msg.payload.turnToken);
+          }
           for (const fn of this.eventListeners) {
             try {
               fn(msg.payload);
@@ -435,7 +441,8 @@ export class StudioWorkerBridge {
             ac,
             ...(msg.turnToken ? { turnToken: msg.turnToken } : {}),
           });
-          void this.opts.aiRuntime
+          const incomingStageRouting = msg.params.stageRouting ?? msg.params.request.stageRouting;
+          const settlement = this.opts.aiRuntime
             .runAgentTurn(
               { ...msg.params, ...(msg.turnToken ? { turnToken: msg.turnToken } : {}) },
               (ev) => {
@@ -463,6 +470,38 @@ export class StudioWorkerBridge {
                     opts?.signal ? AbortSignal.any([opts.signal, ac.signal]) : ac.signal,
                   )
                 : undefined,
+              incomingStageRouting
+                ? {
+                    stage: incomingStageRouting.stage,
+                    produceStageAsset: spec => this.call(
+                      "produceStageAsset", { agentRunId: msg.runId, spec }, 0, ac.signal,
+                    ),
+                    ...(incomingStageRouting.stageAssignment
+                      ? { stageAssignment: incomingStageRouting.stageAssignment }
+                      : {}),
+                    ...(incomingStageRouting.stageAssignments
+                      ? { stageAssignments: incomingStageRouting.stageAssignments }
+                      : {}),
+                    ...(incomingStageRouting.preferredProviderId
+                      ? { preferredProviderId: incomingStageRouting.preferredProviderId }
+                      : {}),
+                    ...(incomingStageRouting.preferredModelId
+                      ? { preferredModelId: incomingStageRouting.preferredModelId }
+                      : {}),
+                    ...(incomingStageRouting.deepCreationBudget
+                      ? { deepCreationBudget: incomingStageRouting.deepCreationBudget }
+                      : {}),
+                    ...(incomingStageRouting.blenderCapability
+                      ? { blenderCapability: incomingStageRouting.blenderCapability }
+                      : {}),
+                    ...(incomingStageRouting.boundedContextPrompt
+                      ? { boundedContextPrompt: incomingStageRouting.boundedContextPrompt }
+                      : {}),
+                    onStageReceipt: (receipt) => {
+                      this.safePost({ type: "agent_stage_receipt", runId: msg.runId, receipt });
+                    },
+                  }
+                : undefined,
             )
             .then((result) => {
               this.activeAgentRuns.delete(msg.runId);
@@ -479,6 +518,8 @@ export class StudioWorkerBridge {
                 message: e.message,
               });
             });
+          this.agentSettlements.add(settlement);
+          void settlement.then(() => this.agentSettlements.delete(settlement));
           return;
         }
 
@@ -824,9 +865,12 @@ export class StudioWorkerBridge {
     for (const [, entry] of this.activeTtsRuns) entry.ac.abort();
     this.activeTtsRuns.clear();
     this.cancelEnhancePrompt();
+    // Keep the port and executor alive until Host has drained its batches and
+    // Main has returned all cancelled agent results to the worker.
+    const shutdown = this.port && this.child ? this.call("shutdownHost", undefined, 0) : undefined;
+    const [ack] = await Promise.allSettled([shutdown, ...this.agentSettlements]);
     await Promise.allSettled([
       this.opts.aiRuntime?.disposeAll(),
-      this.port && this.child ? this.call("closeProject", undefined, 5000) : undefined,
       this.playSessions?.closeAll(),
     ]);
     this.activeSharedVerifications.clear();
@@ -848,5 +892,6 @@ export class StudioWorkerBridge {
       }
       this.child = null;
     }
+    if (ack?.status === "rejected") throw ack.reason;
   }
 }
