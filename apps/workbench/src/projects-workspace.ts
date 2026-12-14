@@ -95,6 +95,11 @@ import {
   type WelcomeOriginalRecoveryAction,
 } from "./welcome-original.js";
 import { isComposerImeActive } from "./workshop-helpers.js";
+import {
+  createCreatingTerrainCanvasController,
+  resolveCreatingStageState,
+  type CreatingTerrainCanvasController,
+} from "./stage/creating-terrain-canvas.js";
 
 type ProjectsWorkspaceContext = Pick<WorkbenchAppContext,
   "assets" | "desktop" | "dom" | "exporter" | "preview" | "revisions" | "settings" | "shell" | "skills"
@@ -2456,6 +2461,24 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
     renderNewProjectEngineCards();
   }
 
+  let creatingTerrainController: CreatingTerrainCanvasController | null = null;
+
+  function ensureCreatingTerrainController(): CreatingTerrainCanvasController | null {
+    if (creatingTerrainController) return creatingTerrainController;
+    const canvas = dom.blankCreatingCanvas;
+    if (!canvas || typeof canvas.getContext !== "function") return null;
+    creatingTerrainController = createCreatingTerrainCanvasController(canvas, {
+      shouldAutoStop: () =>
+        dom.blankStageBanner.classList.contains("hidden") ||
+        dom.blankStageBanner.dataset.blankState !== "creating",
+    });
+    return creatingTerrainController;
+  }
+
+  function stopBlankStageCreatingVisual(): void {
+    creatingTerrainController?.stop();
+  }
+
   function renderBlankStageBanner(): void {
     const snap = projectState.snapshot;
     const godotBannerVisible = !dom.godotStageBanner.classList.contains("hidden");
@@ -2483,13 +2506,52 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
       }
 
       if (isCreating) {
+        const presentation = resolveCreatingStageState({
+          engineId: snap.project.engineId,
+          activeTurnPhase: turnState.activeTurnPhase,
+          deepStageProgress: deepProgress,
+          liveTimeline: turnState.liveTimeline,
+          liveStatusMessage: context.liveGrowth?.getStatusMessage?.() ?? null,
+        });
+        dom.blankStageBanner.dataset.creatingStep = String(presentation.stepIndex);
         dom.blankStageTitle.textContent =
           snap.project.name.trim() || tr("正在创作你的游戏", "Creating your game");
         dom.blankStageDesc.textContent = formatBlankStageCreatingPhase(
           turnState.activeTurnPhase,
           deepProgress,
         );
+        if (dom.blankCreatingHudDomain) {
+          dom.blankCreatingHudDomain.textContent = presentation.hudDomain;
+        }
+        if (dom.blankCreatingHudStep) {
+          dom.blankCreatingHudStep.textContent = presentation.hudStepText;
+        }
+        if (dom.blankCreatingStateShort) {
+          dom.blankCreatingStateShort.textContent = presentation.stateShort;
+        }
+        if (dom.blankCreatingTickerTag) {
+          dom.blankCreatingTickerTag.textContent = presentation.tickerTag;
+        }
+        if (dom.blankCreatingTickerText) {
+          dom.blankCreatingTickerText.textContent = presentation.tickerText;
+        }
+        if (dom.blankCreatingRail && typeof dom.blankCreatingRail.querySelectorAll === "function") {
+          const nodes = dom.blankCreatingRail.querySelectorAll<HTMLElement>(".blank-creating-node");
+          nodes.forEach((node, idx) => {
+            const stepMeta = presentation.steps[idx];
+            if (!stepMeta) return;
+            node.classList.toggle("done", stepMeta.state === "done");
+            node.classList.toggle("active", stepMeta.state === "active");
+            const labelEl = node.querySelector<HTMLElement>(".blank-creating-node-label");
+            if (labelEl) labelEl.textContent = stepMeta.label;
+          });
+        }
+        const terrain = ensureCreatingTerrainController();
+        terrain?.setStep(presentation.stepIndex);
+        terrain?.start();
       } else {
+        stopBlankStageCreatingVisual();
+        delete dom.blankStageBanner.dataset.creatingStep;
         dom.blankStageTitle.textContent =
           snap.project.name.trim() ||
           context.settings.t?.("stage.blankTitle") ||
@@ -2513,6 +2575,9 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
       dom.btnBlankStartAi.disabled = isCreating;
       dom.btnBlankStartPlan.disabled = isCreating;
       dom.btnBlankOpenCode.disabled = isCreating;
+    } else {
+      stopBlankStageCreatingVisual();
+      delete dom.blankStageBanner.dataset.creatingStep;
     }
   }
 
@@ -2661,6 +2726,7 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
     context.preview.clearSelectionUi();
     dom.godotStageBanner.classList.add("hidden");
     dom.blankStageBanner.classList.add("hidden");
+    stopBlankStageCreatingVisual();
     if (shell.showHome) {
       if (getSurface() === "workspace") shell.showHome();
     } else {
@@ -4966,6 +5032,7 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
       }
     },
     renderBlankStageBanner,
+    stopBlankStageCreatingVisual,
     renderProjectsHubGrid,
     renderRail,
     hideRailHoverCard: () => {},

@@ -3584,7 +3584,10 @@ export function createPreviewStage(context: PreviewStageContext) {
     const deferStageCommit = Boolean(request.deferStageCommit || request.settleCandidate || request.isLiveGrowth);
     if (!deferStageCommit) {
       dom.godotStageBanner.classList.add("hidden");
-      if (preview.isDraft) dom.blankStageBanner.classList.add("hidden");
+      if (preview.isDraft) {
+        dom.blankStageBanner.classList.add("hidden");
+        context.projects.stopBlankStageCreatingVisual?.();
+      }
       clearSelectionUi();
       resetStageProfiler();
     }
@@ -3654,7 +3657,10 @@ export function createPreviewStage(context: PreviewStageContext) {
     if (!mounted.mounted || !isCurrentMount(request)) return null;
     if (deferStageCommit) {
       dom.godotStageBanner.classList.add("hidden");
-      if (request.isLiveGrowth || preview.isDraft) dom.blankStageBanner.classList.add("hidden");
+      if (request.isLiveGrowth || preview.isDraft) {
+        dom.blankStageBanner.classList.add("hidden");
+        context.projects.stopBlankStageCreatingVisual?.();
+      }
       clearSelectionUi();
       resetStageProfiler();
     }
