@@ -822,6 +822,18 @@ describe("Web 3D rendering primitives (@pressmake/three-runtime)", () => {
   });
 
   describe("createStudioIblEnvironment", () => {
+    it("never fetches an implicit remote HDRI from presentation settings", async () => {
+      let calls = 0;
+      const scene = new THREE.Scene();
+      const env = createStudioIblEnvironment(null, scene, {
+        hdrUrl: "https://example.invalid/sky.hdr", loader: { loadAsync: async () => { calls++; throw new Error("remote"); } },
+      });
+      await env.ready;
+      expect(calls).toBe(0);
+      expect(scene.environment).toBeTruthy();
+      env.dispose();
+    });
+
     it("builds synchronous procedural studio IBL when hdrUrl is omitted and updates intensity", async () => {
       const scene = new THREE.Scene();
       const ibl = createStudioIblEnvironment(null, scene, { preset: "golden-coast", intensity: 1.15 });

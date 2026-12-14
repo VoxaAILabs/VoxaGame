@@ -1,3 +1,5 @@
+import { lightingGaps, isValidSha256Hex } from "@pressmake/protocol";
+import { CreatorMediaPolicySchema, type CreatorMediaPolicy } from "@pressmake/protocol";
 import { DatabaseSync } from "node:sqlite";
 import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync } from "node:fs";
 import path from "node:path";
@@ -599,6 +601,11 @@ export class LocalLedger {
         updated_at TEXT NOT NULL
       );
 
+      CREATE TABLE IF NOT EXISTS creation_model_proofs (
+        project_id TEXT NOT NULL, revision INTEGER NOT NULL, digest TEXT NOT NULL,
+        intake_hash TEXT NOT NULL, PRIMARY KEY(project_id, revision, digest)
+      );
+
       CREATE TABLE IF NOT EXISTS creation_requirements (
         attempt_id TEXT PRIMARY KEY, project_id TEXT NOT NULL, webgpu INTEGER NOT NULL, blender INTEGER NOT NULL
       );
@@ -804,8 +811,17 @@ export class LocalLedger {
       if (!projectCols.some((column) => column.name === "world_theme")) {
         this.db.exec(`ALTER TABLE projects ADD COLUMN world_theme TEXT`);
       }
+      if (!projectCols.some(column => column.name === "media_policy_json")) {
+        this.db.exec("ALTER TABLE projects ADD COLUMN media_policy_json TEXT");
+      }
       if (!projectCols.some((column) => column.name === "scene_audit_policy_json")) {
         this.db.exec(`ALTER TABLE projects ADD COLUMN scene_audit_policy_json TEXT`);
+      }
+      if (!this.db.prepare("PRAGMA table_info(creation_requirements)").all().some(c => c.name === "external_model")) {
+        this.db.exec("ALTER TABLE creation_requirements ADD COLUMN external_model INTEGER NOT NULL DEFAULT 0");
+      }
+      if (!this.db.prepare("PRAGMA table_info(creation_requirements)").all().some(c => c.name === "lighting")) {
+        this.db.exec("ALTER TABLE creation_requirements ADD COLUMN lighting INTEGER NOT NULL DEFAULT 0");
       }
       const attemptCols = this.db.prepare(`PRAGMA table_info(attempts)`).all();
       if (!attemptCols.some((column) => column.name === "failure_base_source_rev")) {
@@ -976,6 +992,12 @@ export class LocalLedger {
     }
   }
 
+  setCreatorMediaPolicy(projectId: string, policy: CreatorMediaPolicy, casVersion: number) {
+    const result = this.db.prepare("UPDATE projects SET media_policy_json = ? WHERE project_id = ? AND cas_version = ?")
+      .run(JSON.stringify(CreatorMediaPolicySchema.parse(policy)), projectId, casVersion);
+    if (result.changes !== 1) throw new LedgerConflictError("Stale media policy update");
+  }
+
   createProject(meta: ProjectMeta, initialPolicy?: ProjectPlaytestPolicy): ProjectPointers {
     const now = meta.createdAt;
     this.db
@@ -1003,6 +1025,7 @@ export class LocalLedger {
         now,
         now,
       );
+    if (meta.mediaPolicy) this.setCreatorMediaPolicy(meta.projectId, meta.mediaPolicy, 0);
     return {
       projectId: meta.projectId,
       previewRev: null,
@@ -1657,6 +1680,7 @@ export class LocalLedger {
       parsedWorldTheme = parsedPolicy.worldTheme;
     }
     return {
+      ...(typeof row.media_policy_json === "string" ? { mediaPolicy: CreatorMediaPolicySchema.parse(JSON.parse(row.media_policy_json)) } : {}),
       projectId: String(row.project_id),
       name: String(row.name),
       engineId: String(row.engine_id) as EngineId,
@@ -1732,9 +1756,16 @@ export class LocalLedger {
     if (this.getProjectSyncState(projectId)?.activeAttemptId !== attemptId) {
       throw new LedgerConflictError("Creation requirements lost attempt ownership");
     }
-    this.db.prepare("INSERT OR IGNORE INTO creation_requirements VALUES (?, ?, ?, ?)").run(
+    this.db.prepare("INSERT OR IGNORE INTO creation_requirements (attempt_id,project_id,webgpu,blender,lighting,external_model) VALUES (?, ?, ?, ?, ?, ?)").run(
       attemptId, projectId, Number(constraints.some(c => c.startsWith("WebGPU "))),
-      Number(constraints.some(c => c.startsWith("Blender "))));
+      Number(constraints.some(c => c.startsWith("Blender "))), Number(constraints.includes("Realistic 3D lighting")),
+      Number(constraints.includes("External 3D model")));
+  }
+
+  recordStageModelProof(projectId: string, revision: number, digest: string, intakeHash: string) {
+    if (!isValidSha256Hex(intakeHash) || this.getRevision(projectId, revision)?.artifactDigestHex !== digest ||
+        this.getProjectSyncState(projectId)?.previewRev !== revision) throw new LedgerConflictError("Stale model adoption");
+    this.db.prepare("INSERT OR IGNORE INTO creation_model_proofs VALUES (?,?,?,?)").run(projectId, revision, digest, intakeHash);
   }
 
   recordBlenderAdoption(projectId: string, revision: number, digest: string, keys: string | readonly string[]): void {
@@ -1751,7 +1782,7 @@ export class LocalLedger {
 
   creationMachineChecks(projectId: string, revision: number, ev: PlaytestEvidence) {
     const required = this.db.prepare(`
-      SELECT c.webgpu, c.blender FROM creation_requirements c
+      SELECT c.webgpu, c.blender, c.lighting, c.external_model FROM creation_requirements c
       JOIN attempts a ON a.attempt_id = c.attempt_id AND a.project_id = c.project_id
       JOIN revisions r ON r.project_id = a.project_id AND r.command_id = a.command_id
       WHERE c.project_id = ? AND r.revision = 1`).get(projectId);
@@ -1765,6 +1796,12 @@ export class LocalLedger {
     ).get(projectId, revision, ev.artifactDigestHex);
     const blender = adopted ? "satisfied" as const : "unmet" as const;
     const gaps: string[] = [];
+    if (required?.external_model && !this.db.prepare(
+      "SELECT 1 FROM creation_model_proofs WHERE project_id=? AND revision=? AND digest=?",
+    ).get(projectId, revision, ev.artifactDigestHex)) {
+      gaps.push("External model gap: required subject not verified in action views. Reuse the original operation only.");
+    }
+    if (required?.lighting) gaps.push(...lightingGaps(ev));
     if (required?.webgpu && webgpu !== "satisfied") gaps.push(webgpu === "pending"
       ? "WebGPU backend pending verification" : "WebGPU backend gap: verified WebGPU required");
     if (required?.blender && blender !== "satisfied") gaps.push("Blender pipeline gap: verified adoption required");
@@ -3635,8 +3672,10 @@ export class LocalLedger {
           `Cannot persist visual_passed verdict for v${params.revision}: ${gate.reasons.join("; ")}`,
         );
       }
+      const unmetLighting = this.creationMachineChecks(params.projectId, params.revision, existingEvidence)
+        .gaps.some(gap => gap.startsWith("Lighting "));
       const nextDeliveryStatus =
-        verdict.decision === "visual_passed" && gate.passed
+        verdict.decision === "visual_passed" && gate.passed && !unmetLighting
           ? "visual_passed"
           : verdict.decision === "pending_visual_review" || !verdict.blindIsolationVerified
             ? "pending_visual_review"

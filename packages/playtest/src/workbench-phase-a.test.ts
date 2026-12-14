@@ -792,7 +792,7 @@ describe("Phase B — Quiet Workbench and creator flow", () => {
     await modal.locator('[data-template-engine="all"]').click();
     expect(await cards.count()).toBe(totalTemplates);
     await modal.locator('[data-skeleton-id="lantern-hopper"]').click();
-    expect(await modal.locator("#inp-new-proj-name").inputValue()).toBe("Lantern Hopper");
+    expect(await modal.locator("#inp-new-proj-name").inputValue()).toBe(CANONICAL_TEMPLATE_CATALOG.find(t => t.skeletonId === "lantern-hopper")!.nameZh);
   });
 
   it.each([

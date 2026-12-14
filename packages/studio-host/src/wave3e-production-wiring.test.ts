@@ -7,6 +7,7 @@ import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it, vi } from "vitest";
 import { LocalCasStore, encodePngRgba, type PlaytestExecutor } from "@pressmake/core";
 import {
+  reviewFailure,
   PLAYTEST_SUITE_VERSION,
   AssetsManifestSchema,
   type SessionSnapshot,
@@ -664,7 +665,7 @@ describe("Background refinement promotion", () => {
   it.each(["win", "second round", "repair", "CAS changed", "crash", "fatal", "cancelled", "unsettled", "no change", "bad build",
     "tampered GLB", "source drift", "missing trace", "regression", "slow mobile", "critic offline",
     "single regression", "hard gap only", "timeout", "invalid frames", "invalid candidate review",
-    "unavailable baseline", "no comparison", "tie"])(
+    "unavailable baseline", "transient baseline", "no comparison", "tie"])(
     "seals only verified improvements after a recovered tool failure (%s)", async scenario => {
       const dir = await mkdtemp(path.join(os.tmpdir(), "w35-promotion-"));
       const withAssets = scenario === "win" || scenario === "second round";
@@ -742,6 +743,9 @@ describe("Background refinement promotion", () => {
           modelId: "blind-model", requiresDualViewport: scenario !== "single regression",
           async evaluateBlindFrames(packet) {
             reviewSizes.push(packet.frames.length);
+            if (scenario === "transient baseline" || (scenario === "hard gap only" && reviewSizes.length === 1)) {
+              throw reviewFailure(Object.assign(new Error("/private/path-do-not-leak"), { code: "ENOENT" }), "scratch", Date.now());
+            }
             const passed = scenario === "hard gap only" || reviewSizes.length > lastRound;
             if (scenario === "invalid candidate review" && passed) return {};
             if (scenario === "unavailable baseline" && reviewSizes.length <= 2) return {};
@@ -853,10 +857,23 @@ describe("Background refinement promotion", () => {
         await host.awaitCreationReview();
         const receipt = (await loadCreationJobReceipt(dir))!;
         const stage = receipt.stageReceipts!.find(r => r.stage === "targeted-refinement");
+        if (scenario === "unavailable baseline" || scenario === "no comparison" || scenario === "transient baseline") {
+          if (scenario === "transient baseline") {
+            expect(reviewSizes).toHaveLength(2);
+            expect(JSON.stringify(receipt)).not.toContain("path-do-not-leak");
+          }
+          expect(authorBases).toEqual([]);
+          expect(pairs).toHaveLength(0);
+          expect(stage).toBeUndefined();
+          expect(receipt.activeDraftRevision).toBe(1);
+          expect(receipt.visualReviewStatus).not.toBe("visual_passed");
+          expect(commits).toHaveLength(0);
+          return;
+        }
         expect(authorBases, stage?.unmetNote).toEqual(lastRound === 2 ? [1, 2] : shouldRetry ? [1, 1] : [1]);
         await expect(grants.at(-1)!()).rejects.toThrow(/ended/);
         if (scenario === "CAS changed") {
-          expect(pairs).toEqual([[8, 8]]);
+          expect(pairs).toEqual([[4, 4]]);
           expect(commits).toHaveLength(0);
           expect(await readFile(path.join(dir, "src/main.ts"), "utf8")).toBe("// preserved user edit");
           expect((await host.getProjectState()).pointers).toMatchObject({ previewRev: 1, casVersion: 2 });
@@ -871,7 +888,7 @@ describe("Background refinement promotion", () => {
           expect(receipt.activeDraftRevision, stage?.unmetNote).toBe(2);
           expect(commits).toHaveLength(1);
           expect(builds).toHaveLength(3);
-          expect(pairs).toEqual([[8, 8]]);
+          expect(pairs).toEqual([[4, 4]]);
           expect(receipt.runs?.filter(r => r.stage === "targeted-refinement").map(r => r.repairIndex)).toEqual([0, 1]);
           expect(receipt.refinementFailures).toMatchObject([{ outcome: "refinement_verification_failed",
             candidateSourceRev: expect.stringMatching(/^[0-9a-f]{64}$/) }]);
@@ -886,6 +903,7 @@ describe("Background refinement promotion", () => {
         if (!withAssets) {
           expect(receipt.stage).toBe("stopped_with_gaps");
           if (scenario === "single regression" || scenario === "hard gap only") {
+            if (scenario === "hard gap only") expect(reviewSizes).toHaveLength(3);
             expect(receipt.activeDraftRevision).toBe(2);
             expect(receipt.refinementRoundsCompleted).toBe(1);
             expect(receipt.deliverableRevision).toBeUndefined();
@@ -893,8 +911,8 @@ describe("Background refinement promotion", () => {
             return;
           }
           const authorFailed = ["fatal", "crash", "unsettled", "cancelled"].includes(scenario);
-          const expectedOutcome = ["critic offline", "invalid candidate review", "unavailable baseline"].includes(scenario) ? "critic_unavailable"
-            : scenario === "no comparison" ? "comparison_unavailable" : scenario === "tie" ? "comparison_tied"
+          const expectedOutcome = ["critic offline", "invalid candidate review"].includes(scenario) ? "critic_unavailable"
+            : scenario === "tie" ? "comparison_tied"
             : scenario === "regression" ? "refinement_regressed" : scenario === "slow mobile" ? "performance_regressed"
             : scenario === "timeout" ? "refinement_timeout" : scenario === "bad build" ? "refinement_build_failed"
             : scenario === "invalid frames" ? "evidence_invalid"
@@ -906,7 +924,6 @@ describe("Background refinement promotion", () => {
             candidateSourceRev: expect.stringMatching(/^[0-9a-f]{64}$/) });
           if (scenario === "tampered GLB") expect(failure?.assetJobKeys.length).toBe(1);
           if (scenario === "regression") expect(failure?.comparison?.winner).toBe("A");
-          if (scenario === "no comparison" || scenario === "unavailable baseline") expect(pairs).toHaveLength(0);
           if (scenario === "bad build") {
             expect(failure!.candidateSourceRev).not.toBe(failure!.baselineSourceRev);
             const cas = new LocalCasStore(path.join(dir, ".pressmake", "cas"));
@@ -937,7 +954,7 @@ describe("Background refinement promotion", () => {
         expect(commits).toHaveLength(lastRound);
         expect(settled).toEqual(authorBases.map(revision => revision + 1));
         expect(reviewSizes).toEqual(Array(lastRound + 1).fill(8));
-        expect(pairs).toEqual(Array(lastRound).fill([8, 8]));
+        expect(pairs).toEqual(Array(lastRound).fill([4, 4]));
         expect(builds).toHaveLength(lastRound + 1);
         expect(receipt.runs?.filter(r => r.stage === "targeted-refinement").map(r => r.runId))
           .toEqual(authorBases.map(i => "round-" + i));
@@ -1058,6 +1075,101 @@ describe("Production receipt and asset regressions", () => {
       await host.close();
       await rm(dir, { recursive: true, force: true });
     }
+  });
+
+  it.each(["success", "tampered", "foreign", "stale", "moved"])("reauthorizes only sealed first-attempt slot grants on retry (%s)", async scenario => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "w35-retry-"));
+    const playtest = makePassingPlaytest();
+    const pass = playtest.run.bind(playtest);
+    vi.spyOn(playtest, "run").mockImplementationOnce(async params => ({
+      ...await pass(params), verificationLevel: "failed", promotable: false,
+    }));
+    let produced = 0;
+    let lod = "";
+    const host = new StudioHost({ playtest, blenderExecutor: null, codingSessionFactory: ({ produceStageAsset }) => {
+      const session = makeMockSession();
+      return { ...session, async run(req) {
+        if (!req.resumeFromCandidateSourceRev) {
+          const job = await produceStageAsset!(road("retry-road"));
+          lod = job.entries.at(-1)!.glbRelPath;
+          produced++;
+        } else if (scenario === "tampered") {
+          await writeFile(path.join(req.workspaceDir, lod), "tampered");
+        } else if (scenario === "moved") {
+          const file = path.join(req.workspaceDir, "assets/slot-adoptions.json");
+          const doc = JSON.parse(await readFile(file, "utf8"));
+          doc.slots.other = doc.slots["retry-road"];
+          delete doc.slots["retry-road"];
+          await writeFile(file, JSON.stringify(doc));
+        }
+        return session.run(req);
+      } };
+    } });
+    try {
+      const opened = await host.createProject({ targetDir: dir, name: "Retry", engineId: "three-3d", skeletonId: "blank", autoBootstrapV1: false });
+      const request = { projectId: opened.project.projectId, projectSessionId: opened.projectSessionId,
+        expectedRevision: 0, expectedCasVersion: 0, prompt: "Build a detailed 3D city", maxAiRepairRounds: 0 };
+      const first = await host.submitAgentTurn(request);
+      expect(first.errorCode, first.errorMessage).toBe("PLAYTEST_REJECTED");
+      const { candidateSourceRev, baseline } = first.failedDiagnosis!;
+      const jobs = await host.getAssetProductionJobManager();
+      expect(jobs.getPersistedRecords()[0]?.adopted).toBe(false);
+      if (scenario === "foreign" || scenario === "stale") {
+        const file = path.join(dir, ".pressmake/asset-jobs/slot-rollbacks.json");
+        const doc = JSON.parse(await readFile(file, "utf8"));
+        const grant = doc.rollbacks[Object.keys(doc.rollbacks)[0]!];
+        if (scenario === "foreign") grant.projectId = "another";
+        else grant.baseCasVersion = 99;
+        await writeFile(file, JSON.stringify(doc));
+      }
+      const resumed = await host.submitAgentTurn({ ...request, resumeFromCandidateSourceRev: candidateSourceRev!,
+        resumeCandidateBaseline: baseline! });
+      expect(produced).toBe(1);
+      if (scenario === "success") expect(resumed.committed, resumed.errorMessage).toBe(true);
+      expect(jobs.getPersistedRecords()[0]?.adopted).toBe(scenario === "success");
+    } finally {
+      await host.close();
+      await rm(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  it("does not offer promotion until the trusted first-turn probe is present", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "w35-probe-required-"));
+    const checks: boolean[] = [];
+    const host = new StudioHost({ playtest: makePassingPlaytest(), blenderExecutor: null,
+      codingSessionFactory: ({ playtestCandidate }) => {
+        const session = makeMockSession();
+        return { ...session, async run(req) {
+          const result = await session.run(req);
+          const file = path.join(req.workspaceDir, "design-constraints.json");
+          const design = JSON.parse(await readFile(file, "utf8"));
+          for (const probe of [undefined, { action: "missing inputs" }, design.experienceProbe]) {
+            await writeFile(file, JSON.stringify({ ...design, experienceProbe: probe }));
+            const checked = await playtestCandidate!({ candidateWorkspaceDir: req.workspaceDir });
+            checks.push(checked.promotable);
+            if (!checked.promotable) expect(checked.summary).toContain("Minimal experienceProbe");
+          }
+          return result;
+        } };
+      } });
+    try {
+      const opened = await host.createProject({ targetDir: dir, name: "Probe", engineId: "three-3d", skeletonId: "blank", autoBootstrapV1: false });
+      const turn = await host.submitAgentTurn({ projectId: opened.project.projectId, projectSessionId: opened.projectSessionId,
+        expectedRevision: 0, expectedCasVersion: 0, prompt: "Create a 3D maze", maxAiRepairRounds: 0 });
+      expect(turn.committed, turn.errorMessage).toBe(true);
+      expect(checks).toEqual([false, false, true]);
+    } finally {
+      await host.close();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("drops resolved unavailable probes so the same Worker can recover", async () => {
+    const warm = vi.fn(async () => verified).mockResolvedValueOnce({ ...verified, available: false, sandboxMode: "unavailable" });
+    const executor = { warmSandboxVerification: warm, probeCapabilities: vi.fn(), runAssetJob: vi.fn() };
+    expect((await blenderStageContext(executor)).blenderCapability?.available).toBe(false);
+    expect((await blenderStageContext(executor)).blenderCapability?.available).toBe(true);
+    expect(warm).toHaveBeenCalledTimes(2);
   });
 
   it("bounds the shared warmup wait at 2.5s, preserves late success and releases cancelled waiters", async () => {

@@ -43,7 +43,7 @@ export function refinementTools(
       const verification = AbortSignal.any([active, opts?.signal, opts?.sourceRevocationSignal, opts?.evidenceCancelSignal]
         .filter((s): s is AbortSignal => !!s));
       const result = await playtestCandidateWorkspaceOp(host, {
-        candidateWorkspaceDir: workspace, privateCandidate: true, trustedCreatorRequest: brief,
+        candidateWorkspaceDir: workspace, privateCandidate: true, trustedCreatorRequest: brief, probeRequired: true,
         signal: verification,
         ...(opts?.seed !== undefined ? { seed: opts.seed } : {}),
         ...(opts?.sceneId ? { sceneId: opts.sceneId } : {}),

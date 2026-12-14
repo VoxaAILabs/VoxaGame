@@ -1,3 +1,4 @@
+import { mediaBlocked, blockedMediaKinds } from "@pressmake/protocol";
 import { KITBASH_RECIPES } from "@pressmake/core";
 import { Errors } from "typebox/schema";
 import {
@@ -89,6 +90,7 @@ export type OperationAvailabilityContext = {
   readonly mode: UnifiedHostToolContext["mode"];
   readonly engineId?: string | undefined;
   readonly toolSurface?: HostToolSurface | undefined;
+  mediaPolicy?: import("@pressmake/protocol").CreatorMediaPolicy | undefined;
   readonly blockedMediaKinds?: readonly MediaOperationKind[] | undefined;
   readonly callbacks?:
     | (Partial<Record<keyof UnifiedHostToolCallbacks, unknown>> & {
@@ -441,12 +443,22 @@ function blockedMediaKind(
   operation: CanonicalOperationSpec,
   args?: Record<string, unknown>,
 ): MediaOperationKind | undefined {
-  if (!ctx.blockedMediaKinds?.length || operation.permission !== "external_media") return;
+  const policy = ctx.mediaPolicy;
+  if (mediaBlocked(policy, "downloads") && ["asset.search_pbr_materials", "asset.fetch_pbr_material"].includes(operation.operationId)) return "image";
+  if (mediaBlocked(policy, "local") && operation.operationId === "asset.run_blender_asset_job") return "model3d";
+  if (operation.permission !== "external_media") return;
+  const blocked = blockedMediaKinds(policy, ctx.blockedMediaKinds);
   const callback = operation.requiredCallback;
   const kind = callback === "resumeMediaOperation"
     ? MediaOperationKindSchema.safeParse(args?.kind).data
     : callback && GENERATED_MEDIA_BY_CALLBACK[callback];
-  return kind && ctx.blockedMediaKinds.includes(kind) ? kind : undefined;
+  if (!kind) return MediaOperationKindSchema.options.every(k => blocked.includes(k)) ? "image" : undefined;
+  if (blocked.includes(kind)) return kind;
+  if (args && mediaBlocked(policy, kind, {
+    provider: typeof args.providerId === "string" ? args.providerId : undefined,
+    slot: typeof args.outputPath === "string" ? args.outputPath : undefined,
+  })) return kind;
+  return;
 }
 
 function hasRequiredCallback(
@@ -1075,13 +1087,30 @@ export class OperationRegistry {
 
   listAvailable(ctx: OperationAvailabilityContext): readonly CanonicalOperationSpec[] {
     if (ctx.mode === "text") return [];
-    return this.listAll().filter(
+    const available = this.listAll().filter(
       (op) =>
         op.allowedInModes.includes(ctx.mode as "execute" | "plan") &&
         isEngineAllowed(ctx, op.engineConstraint) &&
         hasRequiredCallback(ctx, op.requiredCallback) &&
         !blockedMediaKind(ctx, op),
     );
+    const blocked = blockedMediaKinds(ctx.mediaPolicy, ctx.blockedMediaKinds);
+    if (!blocked.length) return available;
+    return available.map(op => {
+      if (op.requiredCallback === "resumeMediaOperation") {
+        const kinds = MediaOperationKindSchema.options.filter(k => !blocked.includes(k));
+        const kind = { type: "string", enum: kinds, description: "Permitted media operation kind." };
+        return { ...op, inputSchema: { ...op.inputSchema, properties: { ...op.inputSchema.properties, kind } } };
+      }
+      if (op.requiredCallback === "generateModel3d" && blocked.includes("image")) {
+        const doc = "generate_3d_model uses text or an authorized local reference only. No automatic images.";
+        return { ...op, unifiedActionDoc: doc, legacyDescription: doc, description: doc,
+          inputSchema: { ...op.inputSchema, properties: { ...op.inputSchema.properties,
+            referencePath: { type: "string", description: "Authorized local reference." },
+            skipReferenceImage: { type: "boolean", description: "Always true under current media policy." } } } };
+      }
+      return op;
+    });
   }
 
   /**
@@ -2005,7 +2034,7 @@ const CANONICAL_CORE_OPERATIONS: readonly CanonicalOperationSpecInput[] = [
           minimum: 100,
           maximum: 300000,
           description:
-            "Maximum realtime triangle budget (inspect_glb / generate_3d_model / resume_media / process_3d_actor; alias of maxTriangles on process_3d_actor).",
+            "Maximum realtime triangle budget (inspect_glb / resume_media / process_3d_actor; alias of maxTriangles on process_3d_actor).",
         },
       },
       required: ["path"],
@@ -2635,7 +2664,7 @@ const CANONICAL_CORE_OPERATIONS: readonly CanonicalOperationSpecInput[] = [
     inputSchema: {
       type: "object",
       properties: {
-        prompt: { type: "string", description: "Visual description for generate_image / generate_3d_model." },
+        prompt: { type: "string", description: "Visual description for the asset." },
         slotId: { type: "string", description: "generate_image: existing manifest slot ID." },
         assetKind: { type: "string", enum: ["sprite", "spritesheet", "background", "poster"] },
         outputPath: { type: "string", description: "Workspace-relative image path (.png/.jpg/.jpeg/.webp)." },
@@ -2750,7 +2779,7 @@ const CANONICAL_CORE_OPERATIONS: readonly CanonicalOperationSpecInput[] = [
     inputSchema: {
       type: "object",
       properties: {
-        prompt: { type: "string", description: "Visual description for generate_image / generate_3d_model. For separate vehicle + driver assets, describe the open-cockpit vehicle (with empty cockpit) and the humanoid driver (with assetProfile: 'animated-humanoid', posePreset: 't-pose', rig: true) in two separate calls." },
+        prompt: { type: "string", description: "Visual description for the asset. For separate vehicle + driver assets, describe the open-cockpit vehicle (with empty cockpit) and the humanoid driver (with assetProfile: 'animated-humanoid', posePreset: 't-pose', rig: true) in two separate calls." },
         outputPath: { type: "string", description: "Workspace-relative .glb output path." },
         operationId: mediaOperationProperty,
         waitSeconds: mediaWaitSecondsProperty,

@@ -861,8 +861,8 @@ it("keeps Workshop results scoped to the current project and revision and cleans
       await hook.waitForInit();
       hook.setActiveTab("assets");
     });
-    const hero = page.locator(".slot-row").filter({ hasText: "Hero sprite" });
-    const second = page.locator(".slot-row").filter({ hasText: "Second sprite" });
+    const hero = page.locator('[data-asset-slot-id="hero"]').filter({ hasText: "Hero sprite" });
+    const second = page.locator('[data-asset-slot-id="second"]').filter({ hasText: "Second sprite" });
     const switchProject = (session: string) => page.evaluate(async (session) => {
       const app = window as unknown as WorkshopWindow;
       Object.assign(app.workshopQa, { session, revision: 1, casVersion: 1 });
@@ -922,7 +922,7 @@ it("keeps Workshop results scoped to the current project and revision and cleans
     expect(await hero.locator(".pixel-check-report").innerText()).toContain("20×6");
     expect(await hero.locator(".pixel-check-report").innerText()).not.toContain("98×6");
 
-    await hero.locator(".slot-swatch").click();
+    await hero.locator(".vg-art-thumb-btn").click();
     await page.waitForFunction(() => (document.getElementById("lightbox-img") as HTMLImageElement).naturalWidth === 10);
     const anim = page.locator("#btn-lightbox-mode-anim");
     const still = page.locator("#btn-lightbox-mode-static");
@@ -953,7 +953,7 @@ it("keeps Workshop results scoped to the current project and revision and cleans
     await still.click();
     expect(await listeners()).toEqual([]);
     await anim.click();
-    await second.locator(".slot-swatch").evaluate((button) => (button as HTMLButtonElement).click());
+    await second.locator(".vg-art-thumb-btn").evaluate((button) => (button as HTMLButtonElement).click());
     expect(await listeners()).toEqual([]);
     await page.waitForFunction(() => (document.getElementById("lightbox-img") as HTMLImageElement).naturalWidth === 12);
     await anim.click();

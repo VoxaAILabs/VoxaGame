@@ -797,7 +797,7 @@ export class AcpCodingSession implements CodingSession {
 
       // Stage skills outside the game workspace (read-only private directory)
       if (mode !== "text" && request.skills?.length) {
-        stagedSkills = await stageCodingSkills(request.skills);
+        stagedSkills = await stageCodingSkills(request.skills, request.blockedMediaKinds, request.mediaPolicy);
         attemptAbort.signal.throwIfAborted();
       }
 
@@ -820,6 +820,7 @@ export class AcpCodingSession implements CodingSession {
           ...(request.baselineArtDirection !== undefined
             ? { baselineArtDirection: request.baselineArtDirection }
             : {}),
+          ...(request.mediaPolicy ? { mediaPolicy: request.mediaPolicy } : {}),
           ...(request.blockedMediaKinds ? { blockedMediaKinds: request.blockedMediaKinds } : {}),
           userPrompt: request.userPrompt,
           signal: attemptAbort.signal,

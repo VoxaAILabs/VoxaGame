@@ -77,6 +77,10 @@ export type StageModelAssignment = z.infer<typeof StageModelAssignmentSchema>;
 
 export const StageExecutionReceiptSchema = z
   .object({
+    modelHandoff: z.object({
+      operationId: z.string().min(1).max(128), status: z.string().min(1).max(32),
+      outputPath: z.string().min(1).max(320), required: z.boolean(),
+    }).strict().optional(),
     stage: DeepCreationStageIdSchema,
     attemptId: z.string().min(1).optional(),
     runId: z.string().min(1).optional(),
@@ -184,6 +188,8 @@ export type LiveStageProgressSnapshot = z.infer<typeof LiveStageProgressSnapshot
  * when executing deep-creation turns (`auto-refine` / `deep-aaa`).
  */
 export interface CodingStageRoutingContext {
+  readonly mediaScope?: import("./media.js").StageModelScope;
+  readonly mediaBudgetAvailable?: boolean;
   readonly stage: DeepCreationStageId;
   readonly jobId?: string;
   readonly projectSessionId?: string;

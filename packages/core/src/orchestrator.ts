@@ -1,10 +1,11 @@
+import { requiresExperienceProbe, formatExperienceProbeSchemaHint } from "@pressmake/protocol";
 import { randomUUID } from "node:crypto";
 import { constants as fsConstants } from "node:fs";
 import { lstat, open, readFile, realpath, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
 import {
-  readCreatorMediaLimits,
+  creatorMediaPolicy, blockedMediaKinds as blockedKinds,
   DesignConstraintsSchema,
   GameConfigSchema,
   GameplayModeSchema,
@@ -1146,7 +1147,10 @@ export class TurnOrchestrator {
                 : "create";
             const creatorRequests = [baselineConstraints?.creatorRequest, options?.visibleUserPrompt ?? options?.originalRequest ?? command.prompt]
               .filter((request): request is string => Boolean(request));
-            const blockedMediaKinds = readCreatorMediaLimits(creatorRequests.join("\n")).blocked;
+            const mediaPolicy = creatorMediaPolicy(creatorRequests.join("\n"), {
+              prior: this.deps.ledger.getProject(command.projectId)?.mediaPolicy ?? this.deps.project.mediaPolicy,
+            });
+            const blockedMediaKinds = blockedKinds(mediaPolicy);
             const systemPrompt = buildSystemPrompt(
               this.deps.project,
               constraintsContext,
@@ -1154,6 +1158,7 @@ export class TurnOrchestrator {
               {
                 ...(options?.toolSurface ? { toolSurface: options.toolSurface } : {}),
                 turnKind,
+                mediaPolicy,
                 creatorRequests,
               },
             );
@@ -1189,6 +1194,7 @@ export class TurnOrchestrator {
                 nextRevision,
                 baseSourceRev: baselineSourceRev,
                 baselineArtDirection: baselineConstraints?.artDirection ?? null,
+                mediaPolicy,
                 ...(blockedMediaKinds.length ? { blockedMediaKinds } : {}),
                 ...(options?.skills ? { skills: options.skills } : {}),
                 ...(options?.resumeFromCandidateSourceRev
@@ -1405,11 +1411,13 @@ export class TurnOrchestrator {
             }
           }
 
-          const missingProbe = (options?.originalRequest || (options?.recordVisibleChat && baselineConstraints?.experienceProbe)) && !candidateDesign?.experienceProbe;
+          const missingProbe = requiresExperienceProbe({ originalCreate: Boolean(options?.originalRequest),
+            visibleTurn: Boolean(options?.recordVisibleChat), baselineHasProbe: Boolean(baselineConstraints?.experienceProbe) }) &&
+            !candidateDesign?.experienceProbe;
           if (designError || missingProbe ||
               (candidatePlaytestMode !== undefined && candidatePlaytestMode !== profile.gameplayMode)) {
             const validationError = designError ?? (missingProbe
-              ? "Define design-constraints.json.experienceProbe with the player's representative action and real desktop/touch controls, then verify its result."
+              ? "Define design-constraints.json.experienceProbe with the player's representative action and real desktop/touch controls, then verify its result. " + formatExperienceProbeSchemaHint()
               : `Unauthorized playtestMode change in src/config.json: candidate requested "${candidatePlaytestMode}", but project policy requires "${profile.gameplayMode}"`);
             if (round < maxAiRepairRounds && !options?.signal?.aborted) {
               repairAttempts = round + 1;
@@ -2474,6 +2482,9 @@ export async function verifyDesignConstraintsPreserved(params: {
       assertDesignLocksPreserved(protectedFields.data, params, false);
     }
     const details = parsed.error.issues.map(issue => `${issue.path.join(".")}: ${issue.message}`);
+    if (parsed.error.issues.some(issue => ["experienceProbe", "regressionProbes"].includes(String(issue.path[0])))) {
+      details.push(formatExperienceProbeSchemaHint());
+    }
     throw new DesignConstraintsValidationError("Invalid design-constraints.json: " + details.join("\n"));
   }
   assertDesignLocksPreserved(parsed.data, params, true);

@@ -1,5 +1,6 @@
+import { createTempWorkspace } from "./healthy-temp.js";
 import { constants as fsConstants } from "node:fs";
-import { access, lstat, mkdir, mkdtemp, readdir, realpath, rm, writeFile } from "node:fs/promises";
+import { access, lstat, mkdir, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import {
@@ -180,6 +181,7 @@ export function buildIsolatedBlenderEnv(opts: {
 
   if (opts.extra) {
     for (const [k, v] of Object.entries(opts.extra)) {
+      if (Object.hasOwn(env, k)) throw new Error("Cannot override isolated Blender environment");
       if (SENSITIVE_ENV_KEY_RE.test(k)) {
         throw new Error(`Refusing to pass sensitive environment variable into Blender sandbox: ${k}`);
       }
@@ -468,7 +470,15 @@ def pm_verify_sandboxed_script_ast(source_text, expected_sha256):
             if isinstance(node.func, _pm_ast.Name) and node.func.id in _PM_FORBIDDEN_BUILTINS:
                 raise PermissionError(f"AST_FORBIDDEN_CALL:{node.func.id}")
             if isinstance(node.func, _pm_ast.Attribute):
-                if node.func.attr in _PM_FORBIDDEN_OS_ATTRS:
+                # Only the two literal bpy collection expressions. Never allow generic .link or aliases.
+                collection_link = (node.func.attr == "link" and len(node.args) == 1 and not node.keywords
+                    and _pm_ast.unparse(node.func.value) in {
+                        "bpy.context.collection.objects", "bpy.context.scene.collection.objects"})
+                if collection_link:
+                    # Resolve through a trusted bpy handle even if the script locally shadows bpy.
+                    helper = "_pm_link_scene" if ".scene." in _pm_ast.unparse(node.func.value) else "_pm_link_active"
+                    node.func = _pm_ast.copy_location(_pm_ast.Name(id=helper, ctx=_pm_ast.Load()), node.func)
+                elif node.func.attr in _PM_FORBIDDEN_OS_ATTRS:
                     raise PermissionError(f"AST_FORBIDDEN_ATTR_CALL:{node.func.attr}")
         elif isinstance(node, _pm_ast.Attribute):
             if node.attr in {"__subclasses__", "__globals__", "__builtins__", "__import__", "__loader__"}:
@@ -655,7 +665,7 @@ export async function verifyBlenderOsSandbox(
     return { sandboxMode: "library-only", verification };
   }
 
-  const probeRootRaw = await mkdtemp(path.join(os.tmpdir(), "pm-blender-sb-verify-"));
+  const probeRootRaw = await createTempWorkspace("pm-blender-sb-verify-");
   const probeRoot = await realpath(probeRootRaw);
   const inputDir = path.join(probeRoot, "input");
   const scratchDir = path.join(probeRoot, "scratch");
@@ -846,7 +856,7 @@ export async function runBlenderInSandbox(
             `Required macOS Seatbelt wrapper is missing or not executable: ${seatbeltBin}`,
           );
         }
-        profileDir = await mkdtemp(path.join(os.tmpdir(), "pm-blender-sb-profile-"));
+        profileDir = await createTempWorkspace("pm-blender-sb-profile-");
         const profilePath = path.join(profileDir, "job.sb");
         const realHome = await realpath(os.homedir()).catch(() => os.homedir());
         const loaderDir = path.dirname(realLoaderPath);

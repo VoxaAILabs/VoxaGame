@@ -505,13 +505,15 @@ describe("Host Multimodal Blind Visual Critic (Wave 2D)", () => {
       adapter: {
         modelId: "remote-vlm-timeout",
         async evaluateBlindFrames() {
-          throw new Error("ETIMEDOUT upstream multimodal endpoint");
+          throw new Error("ETIMEDOUT /Users/private/a.jpg api-key-secret order=B,A");
         },
       },
     });
     expect(outage.gatePassed).toBe(false);
     expect(outage.verdict.decision).toBe("pending_visual_review");
     expect(outage.unavailableReason).toMatch(/ETIMEDOUT/i);
+    expect(outage.diagnostic).toMatchObject({ phase: "response", errno: "ETIMEDOUT", retryable: false });
+    expect(JSON.stringify(outage)).not.toMatch(/private|api-key-secret|order=B,A/);
   });
 
   it("sends zero-leak multimodal payloads via OpenAI-compatible and Gemini adapters", async () => {

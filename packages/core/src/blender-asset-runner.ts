@@ -1,6 +1,7 @@
+import { createTempWorkspace } from "./healthy-temp.js";
 import { randomUUID } from "node:crypto";
 import { constants as fsConstants, existsSync } from "node:fs";
-import { lstat, mkdir, mkdtemp, open, realpath, rm, unlink, writeFile } from "node:fs/promises";
+import { lstat, mkdir, open, realpath, rm, unlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import {
@@ -1016,6 +1017,8 @@ def main():
         safe_globals = {
             "__name__": "__main__",
             "bpy": bpy,
+            "_pm_link_active": lambda obj: bpy.context.collection.objects.link(obj),
+            "_pm_link_scene": lambda obj: bpy.context.scene.collection.objects.link(obj),
             "bmesh": bmesh,
             "math": math,
             "random": random,
@@ -1430,6 +1433,11 @@ export function createLocalBlenderExecutor(
   }): Promise<BlenderCapabilityReport> {
     opts?.signal?.throwIfAborted();
     const epochAtStart = epoch;
+    if (cachedCapability?.verificationStatus === "failed" ||
+        (cachedCapability?.sandboxVerification && Date.now() - Date.parse(cachedCapability.sandboxVerification.verifiedAtIso) > 60_000)) {
+      invalidateCapabilityCache();
+      return probeCapabilities(opts);
+    }
     if (cachedCapability && binaryPath) {
       const key = await fingerprint(cachedCapability, binaryPath, resolveSeatbeltBin() ?? MACOS_SANDBOX_EXEC_BIN);
       if (epochAtStart !== epoch) return probeCapabilities(opts);
@@ -1689,7 +1697,7 @@ export function createLocalBlenderExecutor(
         }
 
         // Prepare completely isolated staging dirs in os.tmpdir() — NEVER expose workspaceDir to Blender!
-        const rawStaging = await mkdtemp(path.join(os.tmpdir(), "pm-blender-job-"));
+        const rawStaging = await createTempWorkspace("pm-blender-job-");
         stagingRoot = await realpath(rawStaging);
         const inputDir = path.join(stagingRoot, "input");
         const scratchDir = path.join(stagingRoot, "scratch");

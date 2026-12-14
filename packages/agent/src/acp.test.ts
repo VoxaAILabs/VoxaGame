@@ -1216,7 +1216,7 @@ describe("AcpCodingSession end-to-end lifecycle (execute, stdio relay, fork/fall
     expect(await readFile(path.join(ws1, "acp-touched.txt"), "utf8")).toContain("touched:");
     const log1 = JSON.parse(await readFile(logPath, "utf8")) as Array<Record<string, unknown>>;
     expect(log1).toContainEqual(expect.objectContaining({ method: "session/set_config_option",
-      params: expect.objectContaining({ configId: "thought_level", value: "medium" }) }));
+      params: expect.objectContaining({ configId: "thought_level", value: "xhigh" }) }));
     const spawnEntry = log1.find((e) => e.event === "spawn") as { args: string[] };
     expect(spawnEntry.args).toContain("--process-per-session");
     expect(spawnEntry.args).toContain("--include-default-customizations=false");

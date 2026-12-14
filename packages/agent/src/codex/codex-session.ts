@@ -1,3 +1,4 @@
+import { probeCandidateShell } from "./codex-server-pool.js";
 import { createHash, randomUUID } from "node:crypto";
 import { lstat, mkdir, mkdtemp, realpath, rm, rmdir } from "node:fs/promises";
 import os from "node:os";
@@ -12,6 +13,7 @@ import {
   resolveWorkspacePath,
 } from "@pressmake/core";
 import {
+  mediaBlocked,
   ExternalCliSnapshotSchema,
   formatQuestionnaireAnswers,
   resolveEffectiveTurnEffort,
@@ -669,7 +671,7 @@ export class CodexCodingSession implements CodingSession {
     const modelId = this.options.modelId?.trim() || "gpt-6.2-sol";
     const mode = request.mode ?? "execute";
     const allowInlineImages = mode === "execute" && this.options.imageGenerationEnabled !== false &&
-      !request.blockedMediaKinds?.includes("image");
+      !request.blockedMediaKinds?.includes("image") && !mediaBlocked(request.mediaPolicy, "image");
     const blind = this.options.blindReview === true;
     const refinement = request.stageRouting?.isolatedRefinement === true;
     const isReadOnlyMode = mode === "plan" || mode === "text";
@@ -793,6 +795,7 @@ export class CodexCodingSession implements CodingSession {
         ...(request.baseSourceRev ? { baseSourceRev: request.baseSourceRev } : {}),
         ...(request.baseRevision !== undefined ? { baseRevision: request.baseRevision } : {}),
         ...(request.baselineArtDirection !== undefined ? { baselineArtDirection: request.baselineArtDirection } : {}),
+        ...(request.mediaPolicy ? { mediaPolicy: request.mediaPolicy } : {}),
         ...(request.blockedMediaKinds ? { blockedMediaKinds: request.blockedMediaKinds } : {}),
         userPrompt: request.userPrompt,
         signal: attemptAbort.signal,
@@ -833,7 +836,7 @@ export class CodexCodingSession implements CodingSession {
         },
       };
 
-      stagedSkills = await stageCodingSkills(request.skills ?? []);
+      stagedSkills = await stageCodingSkills(request.skills ?? [], request.blockedMediaKinds, request.mediaPolicy);
       attemptAbort.signal.throwIfAborted();
 
       let streamedText = "";
@@ -1273,7 +1276,7 @@ export class CodexCodingSession implements CodingSession {
           allowedMcpServers: this.options.allowedMcpServers ?? [],
           memoryIsolationVersion: CODEX_MEMORY_ISOLATION_VERSION,
         });
-        poolLease = await this.options.serverPool.acquire({
+        const acquire = () => this.options.serverPool!.acquire({
           key: `${projectKey}:${poolFingerprint}`,
           projectKey,
           executable,
@@ -1282,6 +1285,17 @@ export class CodexCodingSession implements CodingSession {
           handlers,
           ...(this.options.spawnSpec ? { spawnSpec: this.options.spawnSpec } : {}),
         });
+        poolLease = await acquire();
+        if (mode === "execute" && (poolLease.reused || refinement)) {
+          try {
+            await probeCandidateShell(poolLease.server, realIsolatedWs, poolLease.privateTmpDir);
+          } catch {
+            await poolLease.release(false);
+            attemptAbort.signal.throwIfAborted();
+            poolLease = await acquire();
+            await probeCandidateShell(poolLease.server, realIsolatedWs, poolLease.privateTmpDir);
+          }
+        }
         server = poolLease.server;
         realPrivateTmpDir = poolLease.privateTmpDir;
         this.lastWarmServerReused = poolLease.reused;
@@ -1297,6 +1311,7 @@ export class CodexCodingSession implements CodingSession {
         server = new CodexAppServer(executable, realIsolatedWs, env, handlers, this.options.spawnSpec);
         attempt.server = server;
         await server.initialize(20_000);
+        if (refinement) await probeCandidateShell(server, realIsolatedWs, realPrivateTmpDir);
       }
       Object.assign(env, {
         TMPDIR: realPrivateTmpDir,
@@ -1322,15 +1337,17 @@ export class CodexCodingSession implements CodingSession {
       );
 
       const webSearchMode =
-        mode === "text"
+        mode === "text" || request.mediaPolicy?.rules.some(rule => rule.effect === "deny" && rule.source === "downloads")
           ? "disabled"
           : mode === "plan"
             ? this.options.webSearchMode === "disabled"
               ? "disabled"
               : "cached"
             : (this.options.webSearchMode ?? "cached");
-      const networkEnabled = !isReadOnlyMode && !refinement && this.options.shellNetworkMode === "project-allowed";
-      const allowedMcpSet = new Set(isReadOnlyMode || refinement ? [] : this.options.allowedMcpServers ?? []);
+      const restrictedSources = request.mediaPolicy?.rules.some(rule => rule.effect === "deny" &&
+        ["downloads", "model3d", "image", "reference"].includes(rule.source));
+      const networkEnabled = !restrictedSources && !isReadOnlyMode && !refinement && this.options.shellNetworkMode === "project-allowed";
+      const allowedMcpSet = new Set(isReadOnlyMode || refinement || restrictedSources ? [] : this.options.allowedMcpServers ?? []);
       const profile = isReadOnlyMode ? "pressmake-plan-read-only" : "pressmake-workspace";
       const fsPerm: Record<string, unknown> = { ":root": blind || refinement ? "none" : "read" };
       if (refinement && stagedSkills) fsPerm[stagedSkills.root] = "read";
@@ -1386,7 +1403,7 @@ export class CodexCodingSession implements CodingSession {
         config[`mcp_servers.${name}.enabled`] = allowedMcpSet.has(name) && !isSelfRecursiveMcpName(name);
       }
 
-      if (request.skills) {
+      if (request.skills || poolLease?.reused) {
         await server.request("skills/extraRoots/set", { extraRoots: stagedSkills ? [stagedSkills.root] : [] }, 10_000);
         await server.request("skills/list", { cwds: [realIsolatedWs], forceReload: true }, 10_000);
       }

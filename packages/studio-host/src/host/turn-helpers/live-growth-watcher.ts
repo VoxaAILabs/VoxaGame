@@ -1,3 +1,4 @@
+import { resolveHealthyTempDir } from "@pressmake/core";
 import { randomUUID } from "node:crypto";
 import { lstat, mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
@@ -1011,7 +1012,7 @@ export class LiveGrowthWatcher {
     const isFirstCompile = this.firstCompileStartAtMs === null;
     try {
       probeSignal.throwIfAborted();
-      tmpBase = await mkdtemp(path.join(os.tmpdir(), "pm-live-growth-"));
+      tmpBase = await mkdtemp(path.join(resolveHealthyTempDir(), "pm-live-growth-"));
       const workCopy = path.join(tmpBase, "work");
       const outDir = path.join(tmpBase, "out");
       await copyTrackedWorkspace(this.workspaceDir, workCopy, probeSignal);

@@ -1,3 +1,4 @@
+import { ReviewUnavailable, ReviewFailureSchema, type ReviewFailure } from "@pressmake/protocol";
 import { randomUUID } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
@@ -191,6 +192,7 @@ export function attachStudioHost(
       reject: (err: Error) => void;
       onEvent?: (ev: RuntimeEvent) => void;
       onStageReceipt?: (receipt: StageExecutionReceipt) => void;
+      probeStageBlender?: (jobId?: string) => Promise<unknown>;
       produceStageAsset?: StudioCodingSessionFactoryParams["produceStageAsset"];
       playSession?: (args: StudioPlaySessionActionRequest) => Promise<StudioPlaySessionActionResult>;
       playtestCandidate?: StudioCodingSessionFactoryParams["playtestCandidate"];
@@ -399,7 +401,7 @@ export function attachStudioHost(
         }
       : undefined;
 
-  const pendingReviews = new Map<string, (response?: { modelId: string; text: string }) => void>();
+  const pendingReviews = new Map<string, (response?: { modelId: string; text: string }, diagnostic?: ReviewFailure) => void>();
   const proxyCritic: VisualCriticModelAdapter = {
     modelId: "pending", requiresDualViewport: true,
     async evaluateBlindFrames() { throw new Error("Unbound visual review"); },
@@ -419,11 +421,14 @@ export function attachStudioHost(
         };
         const timer = setTimeout(cancel, 155_000);
         signal?.addEventListener("abort", cancel, { once: true });
-        pendingReviews.set(requestId, response => {
+        const started = Date.now();
+        pendingReviews.set(requestId, (response, diagnostic) => {
           clearTimeout(timer);
           pendingReviews.delete(requestId);
           signal?.removeEventListener("abort", cancel);
-          if (!response || signal?.aborted) return reject(new Error("critic_unavailable"));
+          if (!response || signal?.aborted) return reject(new ReviewUnavailable(ReviewFailureSchema.safeParse(diagnostic).data ??
+            { phase: signal?.aborted ? "cancelled" : "bridge", errno: signal?.aborted ? "UNKNOWN" : "ETIMEDOUT",
+              elapsedMs: Math.max(0, Date.now() - started), retryable: false }));
           actualModel = response.modelId;
           resolve(response.text);
         });
@@ -493,6 +498,16 @@ export function attachStudioHost(
             pendingAgents.set(runId, {
               ...(onEvent ? { onEvent } : {}),
               ...(onStageReceipt ? { onStageReceipt } : {}),
+              ...(req.stageRouting && req.mode === "execute" && produceStageAsset ? {
+                probeStageBlender: async (jobId?: string) => {
+                  const executor = host.getBlenderExecutor();
+                  if (!executor || !pendingAgents.has(runId) || jobId !== req.stageRouting?.jobId) throw new Error("Stale Blender lease");
+                  reqSignal?.throwIfAborted();
+                  const capability = await executor.probeCapabilities({ verifySandbox: true, ...(reqSignal ? { signal: reqSignal } : {}) });
+                  if (!pendingAgents.has(runId)) throw new Error("Stale Blender lease");
+                  return capability;
+                },
+              } : {}),
               ...(req.stageRouting && req.mode === "execute" && produceStageAsset ? { produceStageAsset } : {}),
               ...(playSession && req.mode !== "plan" ? {
                 playSession: async (args: StudioPlaySessionActionRequest) => {
@@ -808,6 +823,12 @@ export function attachStudioHost(
         } finally {
           candidatePlaytests.delete(req.id);
         }
+      }
+      case "probeStageBlender": {
+        const { agentRunId, jobId } = req.params as { agentRunId: string; jobId?: string };
+        const probe = pendingAgents.get(agentRunId)?.probeStageBlender;
+        if (!probe) throw new Error("Unauthorized Blender lease");
+        return probe(jobId);
       }
       case "produceStageAsset": {
         const { agentRunId, spec } = req.params as {
@@ -1134,7 +1155,7 @@ export function attachStudioHost(
     if (!msg || typeof msg !== "object") return;
 
     if (msg.type === "visual_review_result") {
-      pendingReviews.get(msg.requestId)?.(msg.response);
+      pendingReviews.get(msg.requestId)?.(msg.response, msg.diagnostic);
       return;
     }
     if (msg.type === "play_session_result") {

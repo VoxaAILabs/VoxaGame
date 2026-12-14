@@ -1,6 +1,8 @@
+import { stageModelPlan } from "@pressmake/core";
+import { createTempWorkspace } from "@pressmake/core";
+import { mediaBlocked } from "@pressmake/protocol";
 import { randomUUID } from "node:crypto";
-import { lstat, mkdtemp, readFile, rm } from "node:fs/promises";
-import os from "node:os";
+import { lstat, readFile, rm } from "node:fs/promises";
 import path from "node:path";
 import { Type } from "typebox";
 import { defineTool, type ToolDefinition } from "@earendil-works/pi-coding-agent";
@@ -456,6 +458,9 @@ export interface UnifiedHostToolCallbacks {
   authorizeProceduralAudio?: (capability: "sfx" | "music") => void;
   generateModel3d?: (args: UnifiedHostGenerateModel3dArgs) => Promise<Model3dGenerationOutcome>;
   mediaOperationScope?: string;
+  stageModelScope?: import("@pressmake/protocol").StageModelScope;
+  onModelIntake?: (operationId: string, sha256Hex: string) => void;
+  authorizeModelResume?: (operationId: string, outputPath: string) => void;
   /** Read the original destination and intake options after the durable operation has resolved. */
   getMediaCollectionOptions?: (kind: MediaOperationKind, operationId: string) => MediaJobCollectionOptions | null;
   resumeMediaOperation?: (
@@ -510,6 +515,7 @@ export interface UnifiedHostToolContext {
   baseSourceRev?: string;
   baseRevision?: number;
   baselineArtDirection?: ArtDirection | null;
+  mediaPolicy?: import("@pressmake/protocol").CreatorMediaPolicy | undefined;
   blockedMediaKinds?: readonly MediaOperationKind[];
   /** Explicit strict zero-external-asset project flag (auto-locks environment compilation to strict-original). */
   strictZeroExternalAssets?: boolean;
@@ -1554,6 +1560,7 @@ async function finishMediaTool(
     if (localRigContract) {
       await publishCollectedActor(ctx.workspaceDir, outputPath, finalBytes, localRigContract, expectedBaseHash, ctx.signal);
     } else await writeMediaBytes(finalBytes, MAX_MODEL3D_FILE_BYTES);
+    if (persistedOpts?.stageModel) ctx.callbacks?.onModelIntake?.(operationId, sha256Hex(finalBytes));
     const cloudRigged = !localRigged && generated.rigged === true;
     const summary = {
       operationId,
@@ -1665,7 +1672,11 @@ export async function executeUnifiedHostTool(
       operationId && permission !== "denied") {
     const operation = DEFAULT_OPERATION_REGISTRY.get(operationId);
     if (operation && !operation.readOnly) {
-      ctx.callbacks.onStageAction(operation.legacyAlias ?? operation.directInvocationName ?? operationId, result.ok);
+      const optionalFailure = !result.ok && ctx.callbacks.stageModelScope && !ctx.callbacks.stageModelScope.required &&
+        result.details?.kind === "model3d" && typeof result.details.operationId === "string" &&
+        ["failed", "unknown_outcome"].includes(String(result.details.outcome));
+      ctx.callbacks.onStageAction(optionalFailure ? "model_optional:" + result.details!.operationId :
+        operation.legacyAlias ?? operation.directInvocationName ?? operationId, result.ok);
     }
   }
   if (ctx.mode === "execute" && !ctx.signal?.aborted && ctx.callbacks?.drainMediaReadyNotices) {
@@ -1676,7 +1687,8 @@ export async function executeUnifiedHostTool(
         result.details?.outcome === "unknown_outcome")
         ? result.details.operationId
         : undefined;
-    const filtered = rawNotices.filter((n) => n.operationId !== justHandledOpId || n.kind !== result.details?.kind);
+    const filtered = rawNotices.filter(n => !ctx.blockedMediaKinds?.includes(n.kind) && !mediaBlocked(ctx.mediaPolicy, n.kind) &&
+      (n.operationId !== justHandledOpId || n.kind !== result.details?.kind));
     if (filtered.length > 0) {
       const noticeText = formatMediaReadyNoticeText(
         filtered,
@@ -1740,7 +1752,7 @@ async function resolveSafeEnvironmentOutputDir(
 }
 
 function shouldAutoLockStrictOriginalEnvironment(ctx: UnifiedHostToolContext): boolean {
-  if (ctx.strictZeroExternalAssets === true || ctx.originMode === "strict-original") {
+  if (mediaBlocked(ctx.mediaPolicy, "downloads") || ctx.strictZeroExternalAssets === true || ctx.originMode === "strict-original") {
     return true;
   }
   if (ctx.blockedMediaKinds?.includes("model3d")) {
@@ -1856,7 +1868,7 @@ async function executeCompileEnvironmentAssetOperation(
       return { ok: true, text: JSON.stringify(payload, null, 2), details: payload };
     }
 
-    const stagingDir = await mkdtemp(path.join(os.tmpdir(), "pressmake-env-compile-"));
+    const stagingDir = await createTempWorkspace("pressmake-env-compile-");
     try {
       const compiled = await compileEnvironmentAssetOrder(parsedOrder, stagingDir, {
         relPathPrefix: safeOutputDir,
@@ -1956,7 +1968,7 @@ function buildTrackAFallbackSuggestion(
     recommendedTool: "pressmake_asset",
     recommendedAction: COMPILE_ENVIRONMENT_ASSET_ACTION,
     guidance:
-      "Automatically use Track A (offline compile_environment_asset or Voxa 3D + pressmake_process_3d_actor). Never invoke raw host Python/shell or ask the user to run Blender manually.",
+      "Use offline compile_environment_asset or original procedural geometry within creator permissions. Never invoke raw host Python/shell or ask the user to run Blender manually.",
     ...(order
       ? {
           suggestedArgs: {
@@ -2044,7 +2056,7 @@ async function executeBlenderCapabilitiesOperation(
     const executor = resolveBlenderExecutor(ctx);
     if (!executor) {
       const capability = buildUnavailableBlenderCapabilityReport(
-        "No controlled Blender executor is wired on this host; automatically use Track A (compile_environment_asset / Voxa 3D).",
+        "No controlled Blender executor is wired on this host; use permitted offline assets.",
       );
       const payload: Record<string, unknown> = {
         ok: true,
@@ -3099,6 +3111,11 @@ async function executeHostOperation(
         rawArgs.waitSeconds,
         DEFAULT_MEDIA_RESUME_WAIT_SECONDS,
       );
+      if (kind === "model3d") {
+        ctx.callbacks?.authorizeModelResume?.(operationId, outputPath);
+        if (ctx.callbacks?.stageModelScope && ["assetProfile", "assetUsage", "maxGameTriangles", "assetTier", "budgetTier", "maxTextureDimension"]
+          .some(field => rawArgs[field] !== undefined)) throw new Error("Use the original staged runtime contract without overrides");
+      }
       const invokeResume = () =>
         waitBudgetMs !== undefined
           ? resume(kind, operationId, ctx.signal, { waitBudgetMs })
@@ -3169,14 +3186,17 @@ async function executeHostOperation(
       if (!generate) throw new Error("3D AI model generation is not configured for this session");
       const prompt = String(rawArgs.prompt ?? "").trim();
       if (!prompt) throw new Error("prompt is required");
-      const outputPath = mediaToolOutputPath(rawArgs.outputPath, "model3d");
-      const operationId = mediaOperationId(ctx, "model3d", outputPath, rawArgs.operationId);
+      const slot = mediaToolOutputPath(rawArgs.outputPath, "model3d");
+      const stage = ctx.callbacks?.stageModelScope;
+      const plan = stage && stageModelPlan(stage, slot);
+      const outputPath = plan?.outputPath ?? slot;
+      const operationId = plan?.operationId ?? mediaOperationId(ctx, "model3d", outputPath, rawArgs.operationId);
       const waitBudgetMs = resolveMediaWaitBudgetMs(
         ctx,
         rawArgs.waitSeconds,
         DEFAULT_MEDIA_SUBMIT_WAIT_SECONDS.model3d,
       );
-      const intake = modelIntakeOptions(rawArgs, outputPath);
+      const intake = modelIntakeOptions(rawArgs, slot);
       const requested = rawArgs.targetPolycount;
       if (requested !== undefined && (typeof requested !== "number" || !Number.isSafeInteger(requested) ||
           requested < 100 || requested > 300_000)) throw new Error("targetPolycount must be between 100 and 300000");
@@ -3205,7 +3225,8 @@ async function executeHostOperation(
         if (!mediaType) throw new Error(`Reference image "${safeRef}" is not a valid PNG, JPEG, or WebP file`);
         referenceImage = { dataBase64: refBytes.toString("base64"), mediaType };
       }
-      const skipReferenceImage = rawArgs.skipReferenceImage === true;
+      const skipReferenceImage = rawArgs.skipReferenceImage === true || ctx.blockedMediaKinds?.includes("image") === true ||
+        mediaBlocked(ctx.mediaPolicy, "reference");
       let artDirection: ArtDirection | null | undefined;
       if (!referenceImage && rawArgs.mode !== "image-to-3d" && !skipReferenceImage) {
         if (ctx.baselineArtDirection !== undefined) {
@@ -3218,6 +3239,9 @@ async function executeHostOperation(
         }
       }
       const expectedOutputBaseHash = await captureDestinationBaseHash(ctx, outputPath);
+      if (stage && (expectedOutputBaseHash !== null || intake.usage === "source")) {
+        throw new Error("Staged model requires an unused, independent realtime output. Do not overwrite the fallback.");
+      }
       const posePreset = !referenceImage && rawArgs.mode !== "image-to-3d" && intake.profile === "animated-humanoid" &&
         (rawArgs.posePreset === "a-pose" || rawArgs.posePreset === "t-pose") ? rawArgs.posePreset : undefined;
       const animationPreset =
@@ -3238,6 +3262,7 @@ async function executeHostOperation(
         : undefined;
       const animationInPlace = typeof rawArgs.animationInPlace === "boolean" ? rawArgs.animationInPlace : undefined;
       const collectionOptions: MediaJobCollectionOptions = {
+        ...(stage ? { stageModel: { ...stage, slot, source: "external-model3d" as const } } : {}),
         outputPath,
         assetProfile: intake.profile,
         ...(posePreset ? { posePreset } : {}),

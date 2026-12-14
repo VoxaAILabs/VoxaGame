@@ -1,7 +1,8 @@
+import { createTempWorkspace, resolveHealthyTempDir } from "./healthy-temp.js";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { constants as fsConstants } from "node:fs";
-import { access, lstat, mkdtemp, readdir, realpath, rm, stat } from "node:fs/promises";
+import { access, lstat, readdir, realpath, rm, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { inspectGlbFile, type GlbInspectionReport } from "./glb.js";
@@ -92,7 +93,7 @@ export async function killProcessTree(
     const taskkillExe = path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "taskkill.exe");
     await new Promise<void>((resolve) => {
       const tk = spawn(taskkillExe, ["/T", "/F", "/PID", String(pid)], {
-        cwd: opts?.cwd ?? os.tmpdir(),
+        cwd: opts?.cwd ?? resolveHealthyTempDir(),
         env: opts?.env ?? buildBlenderChildEnv(),
         stdio: "ignore",
         windowsHide: true,
@@ -166,7 +167,8 @@ export function buildBlenderChildEnv(extra?: Record<string, string>): Record<str
   if (extra) {
     Object.assign(env, extra);
   }
-  return env;
+  const root = resolveHealthyTempDir(env);
+  return { ...env, TMPDIR: root, TMP: root, TEMP: root };
 }
 
 export function parseBlenderVersionOutput(output: string): { version: string; major: number; minor: number } | null {
@@ -433,7 +435,7 @@ export async function discoverBlenderCli(opts?: {
     const args = [...(opts?.spawnSpec?.args ?? []), "--version"];
     try {
       const res = await runProcessCollect(real, args, {
-        cwd: os.tmpdir(),
+        cwd: resolveHealthyTempDir(),
         env,
         timeoutMs: 25_000,
         ...(signal ? { signal } : {}),
@@ -499,7 +501,7 @@ export async function probeBlenderGltfExporter(opts: {
   spawnSpec?: BlenderSpawnSpec;
 }): Promise<BlenderGltfExporterProbeResult> {
   opts.signal?.throwIfAborted();
-  const scratchDir = await mkdtemp(path.join(os.tmpdir(), "pm-blender-gltf-probe-"));
+  const scratchDir = await createTempWorkspace("pm-blender-gltf-probe-");
   try {
     const cmd = opts.spawnSpec?.command ?? opts.executablePath;
     const baseArgs = opts.spawnSpec?.args ?? [];

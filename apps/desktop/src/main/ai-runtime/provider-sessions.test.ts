@@ -1,3 +1,6 @@
+import { creatorMediaPolicy } from "@pressmake/protocol";
+import { executeUnifiedHostTool } from "@pressmake/agent";
+import { modelScope, stageModelPlan, generateProceduralGlbBuffer } from "@pressmake/core";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -26,7 +29,7 @@ import {
   runDesktopAgentTurn,
   runDesktopStagedAgentTurn,
 } from "./provider-sessions.js";
-import type { DesktopMediaExecutor } from "./media-execution.js";
+import { DesktopMediaExecutor } from "./media-execution.js";
 import type { MainAgentTurnRequest, ProviderSessionHost } from "./types.js";
 
 vi.mock("electron", () => ({ app: { getPath: () => os.tmpdir() } }));
@@ -115,6 +118,7 @@ function makeMockHost(opts: {
 function makeMockMediaExecutor(): DesktopMediaExecutor {
   return {
     getAudioIntentNotices: () => [],
+    bindPolicy: (_: string, policy: unknown) => policy,
     formatCrossTurnMediaReceipts: () => "",
   } as unknown as DesktopMediaExecutor;
 }
@@ -327,7 +331,7 @@ describe("Wave 3C — Desktop Staged Provider Session Routing & Honest Execution
           { stage }, () => {}, new AbortController().signal);
         expect(result.settled, result.errorMessage).toBe(true);
       }
-      expect(observed).toEqual(["medium", "xhigh", "xhigh"]);
+      expect(observed).toEqual(["xhigh", "xhigh", "xhigh"]);
       expect(settings.acp?.agents.antigravity?.effort).toBe("xhigh");
     } finally { host.getOrOpenMediaJobJournal().close(); }
   });
@@ -751,3 +755,114 @@ describe("Wave 3C — Desktop Staged Provider Session Routing & Honest Execution
     }).status).toBe("failed");
   });
 });
+
+it("reconciles one delayed Voxa model across staging, notification drain, restart, conflict and cancellation", async () => {
+  const rootDir = await mkdtemp(path.join(os.tmpdir(), "pm-model-handoff-"));
+  tempDirs.push(rootDir);
+  const firstDir = path.join(rootDir, "v1");
+  const nextDir = path.join(rootDir, "private");
+  await Promise.all([firstDir, nextDir].map(dir => mkdir(dir)));
+  const projectId = makeProject().projectId;
+  const policy = creatorMediaPolicy("Use Voxa3D. No external images.");
+  const scope = modelScope("creation-a", policy, 0, 0, false)!;
+  const next = { ...scope, revision: 1, casVersion: 1 };
+  const settings = AiSettingsSchema.parse({ activeEngine: "codex-cli", codex: { enabled: true, modelId: "gpt-6.3-astra" } });
+  const open = () => makeMockHost({ rootDir, settings, secrets: { voxa3d: "local-test-secret", openai: "local-image-secret" } });
+  let host = open();
+  let submissions = 0;
+  let ready!: () => void;
+  const gate = new Promise<void>(resolve => { ready = resolve; });
+  const glb = generateProceduralGlbBuffer({ preset: "crate" }).glbBuffer;
+  const fetchImpl = vi.fn<typeof fetch>(async (url, init) => {
+    if (String(url) === "https://cdn.voxa3d.ai/model.glb") return new Response(new Uint8Array(glb));
+    expect(String(url)).toBe("https://voxa3d.ai/mcp");
+    const rpc = JSON.parse(String(init?.body));
+    const wrap = (data: unknown) => Response.json({ jsonrpc: "2.0", id: rpc.id,
+      result: { content: [{ type: "text", text: JSON.stringify(data) }], structuredContent: data } });
+    if (rpc.params.name === "text_to_3d") {
+      submissions++;
+      return wrap({ id: "voxa_late", status: "PENDING" });
+    }
+    expect(rpc.params.name).toBe("get_task");
+    await gate;
+    return wrap({ id: "voxa_late", status: "SUCCEEDED", mode: "textured", progress: 100,
+      model_urls: { glb: "https://cdn.voxa3d.ai/model.glb" } });
+  });
+  const executor = () => new DesktopMediaExecutor({ ...host, artifactCacheRoot: () => path.join(rootDir, "media-artifacts"), fetchImpl });
+  let media = executor();
+  const plan = stageModelPlan(scope, "assets/main.glb");
+  const filename = path.join(nextDir, plan.outputPath);
+  const absent = async () => expect(readFile(path.join(firstDir, plan.outputPath))).rejects.toMatchObject({ code: "ENOENT" });
+  let summary = "";
+  vi.spyOn(CodexCodingSession.prototype, "run").mockImplementation(async (req, _emit, callbacks) => {
+    const ctx = { mode: "execute" as const, toolSurface: "unified" as const, workspaceDir: req.workspaceDir,
+      ops: createRestrictedWorkspaceOps(req.workspaceDir), callbacks: callbacks!, mediaPolicy: policy };
+    if (req.baseRevision === 0) {
+      for (let i = 0; i < 2; i++) {
+        const receipt = await executeUnifiedHostTool(ctx, "pressmake_asset", {
+          action: "generate_3d_model", providerId: "voxa3d", operationId: "ignore-" + i, prompt: "Wooden crate",
+          outputPath: "assets/main.glb", waitSeconds: 0,
+        });
+        expect(receipt.details, receipt.text).toMatchObject({ ...plan, outcome: "pending", workspaceFileWritten: false });
+      }
+    } else {
+      summary = req.systemPrompt;
+      const bad = await executeUnifiedHostTool(ctx, "pressmake_asset", { action: "resume_media", kind: "model3d",
+        operationId: plan.operationId, outputPath: "assets/main.glb" });
+      expect(bad.ok).toBe(false);
+    }
+    return makeSettledRunResult("codex-cli", "gpt-6.3-astra");
+  });
+  const run = async (refining: boolean) => {
+    const params = makeTurnRequest(refining ? nextDir : firstDir);
+    const stage = refining ? "targeted-refinement" : "bootstrap-playable";
+    params.project.mediaPolicy = policy;
+    params.request.mediaPolicy = policy;
+    params.request.baseRevision = refining ? 1 : 0;
+    params.request.baseSourceRev = "f".repeat(64);
+    params.request.command.expectedCasVersion = params.request.baseRevision;
+    params.request.stageRouting = { stage, mediaScope: refining ? next : scope, jobId: scope.creationJobId,
+      ...(refining ? { isolatedRefinement: true } : {}) };
+    return runDesktopStagedAgentTurn(host, media, params, { stage }, () => {}, new AbortController().signal,
+      async () => { throw new Error("unexpected session"); }, async () => { throw new Error("unexpected playtest"); });
+  };
+  try {
+    const first = await run(false);
+    expect(first.stageReceipt?.modelHandoff?.operationId).toBe(plan.operationId);
+    const original = host.getOrOpenMediaJobJournal();
+    expect(original.stageModel("foreign", scope)).toBeNull();
+    original.advanceStageModel(projectId, scope, next);
+    expect(() => original.stageModel(projectId, scope)).toThrow(/Expired/);
+    ready();
+    await vi.waitFor(() => expect(original.stageModel(projectId, next)?.job.status).toBe("completed"), { timeout: 10_000 });
+    expect(submissions).toBe(1);
+    host.backgroundMediaJobs.drainNotices({ projectId });
+    await absent(); // no Phase 2 yet
+    await host.backgroundMediaJobs.disposeAll();
+    original.close();
+    host = open();
+    media = executor();
+    const calls = fetchImpl.mock.calls.length;
+    await mkdir(path.dirname(filename), { recursive: true });
+    await writeFile(filename, "preserve");
+    await run(true);
+    expect(summary).toContain("destination_modified_conflict");
+    expect(await readFile(filename, "utf8")).toBe("preserve");
+    await rm(filename);
+    await run(true);
+    const journal = host.getOrOpenMediaJobJournal();
+    const grant = journal.stageModel(projectId, next)!;
+    expect(grant.intakeHash).toBe(sha256Hex(await readFile(filename)));
+    expect(summary).toContain(grant.intakeHash!);
+    expect(summary).not.toContain("local-test-secret");
+    expect(fetchImpl.mock.calls.length).toBe(calls);
+    await absent();
+    journal.cancelStageModel(projectId, scope.creationJobId);
+    expect(() => journal.stageModel(projectId, next)).toThrow(/cancelled/);
+    expect(submissions).toBe(1);
+  } finally {
+    ready();
+    await host.backgroundMediaJobs.disposeAll();
+    host.getOrOpenMediaJobJournal().close();
+  }
+}, 30_000);

@@ -1,3 +1,4 @@
+import { creatorMediaPolicy, type CreatorMediaPolicy } from "@pressmake/protocol";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
@@ -62,6 +63,7 @@ export interface HostCapabilitySnapshot {
 }
 
 export interface CreateCreationJobParams {
+  readonly mediaPolicy?: CreatorMediaPolicy;
   readonly projectId: string;
   /** Verbatim original creator prompt (never truncated). */
   readonly originalPrompt: string;
@@ -485,6 +487,7 @@ export function createCreationJobReceipt(params: CreateCreationJobParams): Creat
     jobId: params.jobId?.trim() || `job-${randomUUID().slice(0, 12)}`,
     projectId: params.projectId,
     promptSha256: sha256Hex(params.originalPrompt),
+    mediaPolicy: creatorMediaPolicy(params.originalPrompt, { prior: params.mediaPolicy }),
     originalPrompt: params.originalPrompt,
     hardConstraints: dedupeStrings(params.hardConstraints ?? []),
     startedAtIso: timestamp(params.now),
@@ -967,7 +970,7 @@ export function markCreationJobVisualPassed(
 
 export function creationMachineGaps(receipt: CreationJobReceipt): string[] {
   return receipt.machineChecks?.length
-    ? receipt.unmetRequirements.filter(gap => /^(WebGPU backend|Blender pipeline) (gap|pending)/.test(gap))
+    ? receipt.unmetRequirements.filter(gap => /^(WebGPU backend|Blender pipeline|Lighting|External model) (gap|pending)/.test(gap))
     : receipt.unmetRequirements;
 }
 

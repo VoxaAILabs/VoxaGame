@@ -412,6 +412,14 @@ export class BackgroundMediaJobManager {
     return { found: true, result: await this.awaitEntry(existing, opts) };
   }
 
+  revoke(projectId: string, denied: (kind: MediaOperationKind, provider: string, outputPath?: string, operationId?: string) => boolean) {
+    for (const entry of this.active.values()) {
+      if (entry.projectId === projectId && denied(entry.kind, entry.provider, entry.outputPath, entry.operationId)) {
+        entry.controller.abort(makeAbortError("Creator permission revoked. Remote completion is unknown."));
+      }
+    }
+  }
+
   disposeAll(): Promise<void> {
     if (this.disposal) return this.disposal;
     this.disposed = true;

@@ -1135,27 +1135,16 @@ describe("@pressmake/protocol — strict command payloads, Pi snapshot, config &
     expect(resolveEffectiveTurnEffort("xhigh", { mode: "execute", isInitialCreate: false })).toBe("xhigh");
     expect(resolveEffectiveTurnEffort("high", { mode: "plan", isInitialCreate: false })).toBe("high");
 
-    const bootstrap = { mode: "execute", effortMode: "auto", stage: "bootstrap-playable" } as const;
-    for (const tier of ["high", "xhigh", "max", "ultra"]) {
-      expect(resolveEffectiveTurnEffort(tier, bootstrap)).toBe("medium");
-      expect(resolveEffectiveTurnEffort(tier, { ...bootstrap, effortMode: "deep" })).toBe(tier);
-      for (const stage of ["asset-production", "targeted-refinement", undefined] as const) {
-        expect(resolveEffectiveTurnEffort(tier, { ...bootstrap, stage })).toBe(tier);
+    for (const tier of ["minimal", "low", "medium", "high", "xhigh", "max", "ultra"]) {
+      for (const effortMode of ["auto", "fast", "deep"] as const) {
+        for (const stage of ["bootstrap-playable", "asset-production", "targeted-refinement", undefined] as const) {
+          expect(resolveEffectiveTurnEffort(tier, { mode: "execute", stage, effortMode })).toBe(tier);
+        }
+        expect(resolveEffectiveTurnEffort(tier, { mode: "text", effortMode })).toBe(tier);
       }
     }
-    expect(resolveEffectiveTurnEffort("low", bootstrap)).toBe("low");
-    expect(resolveEffectiveTurnEffort("xhigh", { stage: bootstrap.stage })).toBe("xhigh");
-
-    // Fast mode caps even initial create to medium (never upgrading low/minimal)
-    expect(resolveEffectiveTurnEffort("xhigh", { mode: "execute", effortMode: "fast", isInitialCreate: true })).toBe("medium");
-    expect(resolveEffectiveTurnEffort("minimal", { mode: "execute", effortMode: "fast", isInitialCreate: true })).toBe("minimal");
-
-    // Deep mode preserves configured effort on follow-up edits
-    expect(resolveEffectiveTurnEffort("xhigh", { mode: "execute", effortMode: "deep", isInitialCreate: false })).toBe("xhigh");
-
-    // Pure-text mode (Prompt Enhancer) always uses balanced medium effort
-    expect(resolveEffectiveTurnEffort("xhigh", { mode: "text", effortMode: "deep", isInitialCreate: true })).toBe("medium");
-    expect(resolveEffectiveTurnEffort("low", { mode: "text", effortMode: "deep", isInitialCreate: true })).toBe("medium");
+    expect(resolveEffectiveTurnEffort(undefined, { fallback: "low" })).toBe("low");
+    expect(resolveEffectiveTurnEffort(undefined, {})).toBe("");
   });
 
   it("extends DirectorSpec & DesignConstraints with optional genreAnchor, progressionArc, assetPlan and regressionProbes while preserving legacy docs", () => {

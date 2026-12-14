@@ -1104,6 +1104,8 @@ export function resolveVisualDeliveryStatus(
       evidence.artifactDigestHex.length > 0 &&
       verdict.artifactDigestHex === evidence.artifactDigestHex;
     if (digestMatches) {
+      // A Host-observed unmet visual requirement survives a favorable blind score.
+      if (explicit === "visual_needs_refinement" && verdict.decision === "visual_passed") return explicit;
       if (verdict.decision === "visual_passed" && evaluateVisualCriticGate(verdict).passed) {
         return "visual_passed";
       }

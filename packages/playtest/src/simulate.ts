@@ -1,3 +1,4 @@
+import { ensureLauncherTempDir } from "@pressmake/core";
 import { chromium, type Browser, type BrowserContext, type Page } from "playwright-core";
 import {
   GameSnapshotSchema,
@@ -963,6 +964,7 @@ export async function runMultiSeedSimulation(
     const allowedOrigin = new URL(server.baseUrl).origin;
 
     try {
+      ensureLauncherTempDir();
       browser = await chromium.launch({
         headless: true,
         chromiumSandbox: true,

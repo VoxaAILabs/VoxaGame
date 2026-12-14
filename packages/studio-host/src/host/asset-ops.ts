@@ -1,3 +1,4 @@
+import { mediaBlocked } from "@pressmake/protocol";
 import path from "node:path";
 import os from "node:os";
 import { mkdtemp, realpath, rm } from "node:fs/promises";
@@ -3019,6 +3020,9 @@ async function adoptSessionAsset(
 
   if (req.mediaJobId) {
     const job = mediaContext.mediaJobJournal.getJob(req.mediaJobId);
+    if (job && (job.collectionOptions?.stageModel || mediaBlocked(ctx.project.mediaPolicy, job.kind, {
+      provider: job.providerId, slot: job.collectionOptions?.outputPath,
+    }))) throw new Error("Media receipt is restricted or requires verified stage adoption");
     const effectivePath = job?.collectionOptions?.outputPath
       ? assertSafeRelativePosixPath(job.collectionOptions.outputPath.replace(/^\.\//, ""))
       : defaultTargetPath;

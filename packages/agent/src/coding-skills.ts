@@ -1,9 +1,10 @@
-import { lstat, mkdir, mkdtemp, readdir, realpath, rm, writeFile } from "node:fs/promises";
+import { createTempWorkspace } from "@pressmake/core";
+import { scopeMediaGuidance, type CreatorMediaPolicy, type MediaOperationKind } from "@pressmake/protocol";
+import { lstat, mkdir, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { readRegularFileBounded } from "@pressmake/core";
 import { SKILL_SLUG_PATTERN, type CodingSkill } from "@pressmake/protocol";
-import { resolveHealthyTempDir } from "./codex/discovery.js";
 
 const MAX_REFERENCE_DEPTH = 6;
 const MAX_REFERENCE_FILES = 64;
@@ -177,10 +178,10 @@ async function stageSkillReferences(
   }
 }
 
-export async function stageCodingSkills(skills: readonly StageableCodingSkill[]) {
+export async function stageCodingSkills(skills: readonly StageableCodingSkill[],
+  blocked: readonly MediaOperationKind[] = [], policy?: CreatorMediaPolicy) {
   if (!skills.length) return null;
-  const tempRoot = resolveHealthyTempDir();
-  const root = await mkdtemp(path.join(await realpath(tempRoot).catch(() => tempRoot), "pressmake-skills-"));
+  const root = await createTempWorkspace("pressmake-skills-");
   const files = new Map<string, string>();
   const referenceFiles = new Map<string, string>();
   const cleanup = () => rm(root, { recursive: true, force: true }).catch(() => {});
@@ -190,20 +191,29 @@ export async function stageCodingSkills(skills: readonly StageableCodingSkill[])
       const dir = path.join(root, skill.slug);
       const file = path.join(dir, "SKILL.md");
       // The slug is shared by both adapters; a creator's display name can be free-form or duplicated.
+      const scope = (text: string) => scopeMediaGuidance(text, blocked, policy);
       const markdown = [
         "---",
         `name: ${JSON.stringify(skill.slug)}`,
-        `description: ${JSON.stringify(skill.description || skill.slug)}`,
+        `description: ${JSON.stringify(scope(skill.description) || skill.slug)}`,
         ...(skill.disableModelInvocation ? ["disable-model-invocation: true"] : []),
         "---",
         "",
-        skill.body,
+        scope(skill.body),
         "",
       ].join("\n");
       await mkdir(dir, { mode: 0o700 });
       await writeFile(file, markdown, { encoding: "utf8", flag: "wx", mode: 0o600 });
       files.set(file, markdown);
       await stageSkillReferences(skill, dir, referenceFiles);
+      for (const [ref, original] of referenceFiles) {
+        if (!isPathStrictlyInside(dir, ref)) continue;
+        const scoped = scope(original);
+        if (scoped !== original) {
+          await writeFile(ref, scoped);
+          referenceFiles.set(ref, scoped);
+        }
+      }
     }
     return { root, files, referenceFiles, cleanup };
   } catch (err) {

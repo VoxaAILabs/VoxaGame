@@ -1,6 +1,7 @@
-import { execFile, execFileSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
-import { closeSync, constants as fsConstants, mkdirSync, openSync, readdirSync, statSync, unlinkSync } from "node:fs";
+import { resolveHealthyTempDir } from "@pressmake/core";
+export { resolveHealthyTempDir };
+import { execFile } from "node:child_process";
+import { constants as fsConstants, readdirSync } from "node:fs";
 import { access, readFile, realpath, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -107,60 +108,6 @@ export function augmentPosixCodexPath(
     add(dir);
   }
   return parts.join(path.delimiter);
-}
-
-function probeWritableTempDir(raw: string | undefined): string | undefined {
-  const dir = raw?.trim();
-  if (!dir || !path.isAbsolute(dir)) return undefined;
-  const probe = path.join(dir, `.pressmake-tmp-test-${randomUUID()}`);
-  try {
-    if (!statSync(dir).isDirectory()) return undefined;
-    const fd = openSync(probe, "wx", 0o600);
-    try {
-      closeSync(fd);
-    } finally {
-      unlinkSync(probe);
-    }
-    return dir;
-  } catch {
-    return undefined;
-  }
-}
-
-/** Try inherited temp directories in priority order, then verified OS and private fallbacks. */
-export function resolveHealthyTempDir(
-  env: NodeJS.ProcessEnv = process.env,
-  opts?: { privateFallbackDir?: string },
-): string {
-  for (const raw of new Set([env.TMPDIR, env.TEMP, env.TMP, os.tmpdir()])) {
-    const healthy = probeWritableTempDir(raw);
-    if (healthy) return healthy;
-  }
-  if (process.platform === "darwin") {
-    try {
-      const darwinTmp = execFileSync("/usr/bin/getconf", ["DARWIN_USER_TEMP_DIR"], {
-        encoding: "utf8",
-        timeout: 2_000,
-      });
-      const healthy = probeWritableTempDir(darwinTmp);
-      if (healthy) return healthy;
-    } catch {
-      // Try the platform fallback below.
-    }
-  }
-  const platformFallback = process.platform === "win32"
-    ? path.join(os.homedir(), "AppData", "Local", "Temp")
-    : "/tmp";
-  const healthyFallback = probeWritableTempDir(platformFallback);
-  if (healthyFallback) return healthyFallback;
-
-  const privateDir = opts?.privateFallbackDir?.trim() || path.join(os.homedir(), ".pressmake-tmp");
-  if (path.isAbsolute(privateDir)) {
-    mkdirSync(privateDir, { recursive: true, mode: 0o700 });
-    const healthyPrivate = probeWritableTempDir(privateDir);
-    if (healthyPrivate) return healthyPrivate;
-  }
-  throw new Error("No writable Press Make temporary directory is available");
 }
 
 export function buildCodexChildEnv(

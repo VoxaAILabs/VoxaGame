@@ -123,6 +123,19 @@ function stripAnchoredCommandPrefixes(input: string): string {
   return text;
 }
 
+/** Keep ordinary short names verbatim. Discard English quality-only lead-ins and reference clauses. */
+function englishSubject(input: string): string | undefined {
+  const opening = stripAnchoredCommandPrefixes(input.split(/[。！？!?；;\n]|\.(?:\s|$)/u, 1)[0] ?? "");
+  if (!/^[a-z0-9]/i.test(opening)) return;
+  const prefix = /^(?:(?:absolutely|highly|truly|ultra|extremely)\s+)*(?:breathtaking|stunning|gorgeous|beautiful|(?:ultra[- ]?)?(?:photo[- ]?)?realistic|cinematic|AAA(?:[- ]quality)?|high[- ](?:quality|fidelity|detail)|visually[- ]stunning)\b[\s,，-]*/i;
+  let subject = opening.split(/\b(?:inspired\s+by|using|based\s+on|built\s+with)\b/i, 1)[0] ?? "";
+  while (prefix.test(subject)) subject = subject.replace(prefix, "");
+  if (subject === opening) return;
+  subject = subject.replace(/^(?:an?\s+)?[23]D\b\s*/i, "").split(/[,，]/u, 1)[0]!
+    .replace(/\b(?:video\s+)?game\b.*$/i, "").trim();
+  return subject.replace(/\b[a-z]/g, letter => letter.toUpperCase());
+}
+
 function extractFirstMeaningfulClause(input: string): string {
   const sentences = input
     .split(/[。！？!?；;\n]+/u)
@@ -168,6 +181,12 @@ export function deriveInstantOriginalTitle(
     if (normalizedExplicit) {
       return truncateUtf16Safe(normalizedExplicit, maxUtf16) || defaultOriginalTitle(opts?.locale);
     }
+  }
+
+  const subject = englishSubject(cleanedRaw);
+  if (subject !== undefined) {
+    const title = normalizeDisplayTitleText(subject) || defaultOriginalTitle(opts?.locale);
+    return truncateUtf16Safe(title, maxUtf16);
   }
 
   const firstClause = extractFirstMeaningfulClause(cleanedRaw);

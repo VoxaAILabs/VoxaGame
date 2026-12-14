@@ -310,7 +310,7 @@ export class PiCodingSession implements CodingSession {
         ...(this.options.retrySettings ? { retry: this.options.retrySettings } : {}),
       });
 
-      stagedSkills = await stageCodingSkills(request.skills ?? this.options.skills ?? []);
+      stagedSkills = await stageCodingSkills(request.skills ?? this.options.skills ?? [], request.blockedMediaKinds, request.mediaPolicy);
       const systemPrompt = stagedSkills
         ? `${request.systemPrompt}\n\n${formatStagedSkillsReadHint(stagedSkills.root, "`read_file`")}`
         : request.systemPrompt;
@@ -356,6 +356,7 @@ export class PiCodingSession implements CodingSession {
               ...(request.baseSourceRev ? { baseSourceRev: request.baseSourceRev } : {}),
               ...(request.baseRevision !== undefined ? { baseRevision: request.baseRevision } : {}),
               ...(request.baselineArtDirection !== undefined ? { baselineArtDirection: request.baselineArtDirection } : {}),
+              ...(request.mediaPolicy ? { mediaPolicy: request.mediaPolicy } : {}),
               ...(request.blockedMediaKinds ? { blockedMediaKinds: request.blockedMediaKinds } : {}),
               userPrompt: request.userPrompt,
               ...(request.signal ? { signal: request.signal } : {}),

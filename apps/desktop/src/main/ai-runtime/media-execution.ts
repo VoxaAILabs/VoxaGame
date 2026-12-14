@@ -1,3 +1,6 @@
+import { mediaPermissionDigest, permittedStageModel, stageModelPlan } from "@pressmake/core";
+import type { StageModelScope } from "@pressmake/protocol";
+import { creatorMediaPolicy, mediaBlocked, mediaDecision, type CreatorMediaPolicy } from "@pressmake/protocol";
 import { existsSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
@@ -321,6 +324,26 @@ function maxArtifactBytesForKind(kind: MediaOperationKind): number {
 }
 
 export class DesktopMediaExecutor {
+  private readonly policies = new Map<string, CreatorMediaPolicy>();
+
+  bindPolicy(projectId: string, policy: CreatorMediaPolicy, replaceSettings = false) {
+    const prior = this.policies.get(projectId);
+    const next = creatorMediaPolicy("", {
+      prior: replaceSettings && prior ? { version: 1, rules: prior.rules.filter(r => r.origin !== "settings") } : prior,
+      approvedRules: policy.rules,
+    });
+    this.policies.set(projectId, next);
+    if (next.rules.length) this.host.backgroundMediaJobs.revoke(projectId, (kind, provider, slot) =>
+      mediaBlocked(next, kind, { provider, slot }) || (kind === "model3d" && mediaBlocked(next, "reference") && !mediaBlocked(prior, "reference")));
+    return next;
+  }
+
+  private authorize(projectId: string | undefined, kind: MediaOperationKind, provider?: string, slot?: string) {
+    const policy = projectId ? this.policies.get(projectId) : undefined;
+    if (mediaBlocked(policy, kind, { provider, slot })) throw new Error("CREATOR_MEDIA_RESTRICTED: " + kind);
+    return policy;
+  }
+
   private readonly model3dStageByJobId = new Map<string, { phase: Voxa3dTaskPhase; stageMessage: string }>();
   private readonly audioNoticeLedger: AudioIntentNoticeLedger;
 
@@ -596,6 +619,8 @@ export class DesktopMediaExecutor {
       const now = Date.now();
       const recentWindowMs = 30 * 60_000;
       const relevant = jobs.filter((job) => {
+        if (job.collectionOptions?.stageModel) return false;
+        if (mediaBlocked(this.policies.get(projectId), job.kind, { provider: job.providerId, slot: job.collectionOptions?.outputPath })) return false;
         if (job.status === "queued" || job.status === "claimed" || job.status === "submitted") return true;
         if (job.status === "unknown_outcome" && job.providerJobId) return true;
         if (job.collectionOptions?.outputPath) {
@@ -1120,6 +1145,7 @@ export class DesktopMediaExecutor {
     opts?: { waitBudgetMs?: number; noticeScope?: string },
   ): Promise<ImageAssetGenerationOutcome> {
     assertMediaWaitBudget(opts?.waitBudgetMs);
+    this.authorize(params.projectId, "image", params.providerId, params.collectionOptions?.outputPath);
     if (signal.aborted) {
       const err = new Error("Image generation cancelled");
       err.name = "AbortError";
@@ -1356,6 +1382,7 @@ export class DesktopMediaExecutor {
   }
 
   async recoverWorkerImage(projectId: string, operationId: string, signal: AbortSignal): Promise<ImageAssetGenerationOutcome> {
+    this.authorize(projectId, "image");
     signal.throwIfAborted();
     const journal = this.host.getOrOpenMediaJobJournal();
     const job = journal.getJobByOperationId(projectId, "image", MediaOperationIdSchema.parse(operationId));
@@ -1373,6 +1400,7 @@ export class DesktopMediaExecutor {
     opts?: { waitBudgetMs?: number; noticeScope?: string },
   ): Promise<SpeechAssetGenerationOutcome> {
     assertMediaWaitBudget(opts?.waitBudgetMs);
+    this.authorize(params.projectId, "speech", params.providerId);
     if (signal.aborted) {
       const err = new Error("TTS generation cancelled");
       err.name = "AbortError";
@@ -1875,6 +1903,7 @@ export class DesktopMediaExecutor {
     signal: AbortSignal,
     opts?: DesktopAudioExecutionOptions,
   ): Promise<MainAudioGenerationOutcome> {
+    this.authorize(params.projectId, kind, params.providerId);
     try {
       return await this.executeAudioWithSettings(kind, settings, params, signal, opts);
     } catch (error) {
@@ -2921,6 +2950,17 @@ export class DesktopMediaExecutor {
     opts?: { waitBudgetMs?: number; noticeScope?: string },
   ): Promise<Model3dGenerationOutcome> {
     assertMediaWaitBudget(opts?.waitBudgetMs);
+    const stage = params.collectionOptions?.stageModel;
+    const slot = stage?.slot ?? params.collectionOptions?.outputPath;
+    if (stage) {
+      const plan = stageModelPlan(stage, stage.slot);
+      if (params.collectionOptions?.outputPath !== plan.outputPath || params.idempotencyKey !== plan.operationId ||
+          params.collectionOptions.expectedOutputBaseHash !== null ||
+          stage.policyDigest !== mediaPermissionDigest(this.policies.get(params.projectId))) {
+        throw new Error("Invalid stage model contract");
+      }
+    }
+    this.authorize(params.projectId, "model3d", params.providerId, slot);
     if (signal.aborted) {
       const err = new Error("3D generation cancelled");
       err.name = "AbortError";
@@ -2932,6 +2972,12 @@ export class DesktopMediaExecutor {
         const configuredProviders = await this.host.listAiCredentialIds();
         const caps = resolveMediaCapabilitiesStatus({ settings, configuredProviders });
         const { provider, modelId } = this.resolveTargetModel3dProvider(caps, params.providerId, params.modelId);
+        const vendor = provider.model3dProtocol + "/" + provider.id;
+        const policy = this.authorize(params.projectId, "model3d", vendor, slot);
+        if (stage && mediaDecision(policy, "model3d", { provider: provider.id, slot }) !== "allow") {
+          throw new Error("Creation model permission does not cover this provider and slot");
+        }
+        if (mediaBlocked(policy, "reference", { slot })) params = { ...params, skipReferenceImage: true };
         const config = await this.model3dProviderConfig(provider, modelId);
         if (!config) throw new Error(`服务商「${provider.displayName}」尚未保存 API Key。`);
         const idempotencyKey = MediaOperationIdSchema.parse(params.idempotencyKey);
@@ -3009,6 +3055,8 @@ export class DesktopMediaExecutor {
                 generate: async ({ prompt: refPrompt, aspectRatio, jobId, signal: refSignal }) => {
                   const execRefSignal = refSignal ?? signal;
                   execRefSignal.throwIfAborted();
+                  this.authorize(params.projectId, "model3d", vendor, slot);
+                  this.authorize(params.projectId, "image", imageTarget.provider.id, slot);
                   try {
                     const res = await generateImageViaProtocol({
                       protocol: imageTarget.provider.imageProtocol!,
@@ -3119,6 +3167,7 @@ export class DesktopMediaExecutor {
             const execSignal =
               opts?.waitBudgetMs === undefined ? AbortSignal.any([jobSignal, signal]) : jobSignal;
             try {
+              this.authorize(params.projectId, "model3d", vendor, slot);
               return (await execute(execSignal, ({ job: progressJob, poll }) => {
                 this.recordModel3dStageFromPoll(progressJob, poll);
                 update({
@@ -3142,7 +3191,7 @@ export class DesktopMediaExecutor {
     kind: MediaOperationKind,
     operationId: string,
     signal: AbortSignal,
-    opts?: { waitBudgetMs?: number; noticeScope?: string },
+    opts?: { waitBudgetMs?: number; noticeScope?: string; stageScope?: StageModelScope },
   ): Promise<MediaAssetOperationResult> {
     assertMediaWaitBudget(opts?.waitBudgetMs);
     if (signal.aborted) {
@@ -3158,6 +3207,11 @@ export class DesktopMediaExecutor {
         const options = this.mediaArtifactOptions();
         const job = options.journal.getJobByOperationId(projectId, kind, normalizedOperationId);
         if (!job) throw new Error("No media operation with this ID was found in the current project");
+        const policy = this.authorize(projectId, kind, job.providerId, job.collectionOptions?.stageModel?.slot ?? job.collectionOptions?.outputPath);
+        if (job.collectionOptions?.stageModel && (!policy || !opts?.stageScope ||
+            permittedStageModel(options.journal, projectId, policy, opts.stageScope)?.job.jobId !== job.jobId)) {
+          throw new Error("Stage model requires a current private candidate lease");
+        }
         const collectionOptions = () => options.journal.getJob(job.jobId)?.collectionOptions ?? null;
 
         if (kind === "image") {

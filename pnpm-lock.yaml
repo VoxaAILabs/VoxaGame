@@ -304,6 +304,9 @@ importers:
 
   packages/playtest:
     dependencies:
+      '@pressmake/core':
+        specifier: workspace:*
+        version: link:../core
       '@pressmake/protocol':
         specifier: workspace:*
         version: link:../protocol

@@ -4,7 +4,8 @@ import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { BrowserWindow, app, dialog, protocol, session, type Session } from "electron";
-import { redactMediaProviderText, resolveHealthyTempDir } from "@pressmake/agent";
+import { resolveHealthyTempDir } from "@pressmake/core";
+import { redactMediaProviderText } from "@pressmake/agent";
 import {
   buildDesktopWorkbenchCloudCspSources,
   isAllowedDesktopCloudRequest,
@@ -38,6 +39,7 @@ const APP_USER_MODEL_ID = "com.pressmake.desktop";
 (function ensureHealthyProcessTempDir() {
   const healthy = resolveHealthyTempDir(process.env, {
     privateFallbackDir: path.join(os.homedir(), ".pressmake-tmp"),
+    preferPrivate: true,
   });
   process.env.TMPDIR = healthy;
   process.env.TEMP = healthy;

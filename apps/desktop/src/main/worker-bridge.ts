@@ -1,3 +1,4 @@
+import { reviewFailure } from "@pressmake/protocol";
 import { mkdir, realpath } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -437,14 +438,17 @@ export class StudioWorkerBridge {
           if (this.activeReviews.has(requestId)) return;
           const ac = new AbortController();
           this.activeReviews.set(requestId, ac);
-          const finish = (response?: { modelId: string; text: string }) => {
+          const started = Date.now();
+          const finish = (response?: { modelId: string; text: string }, error?: unknown) => {
             if (this.port !== mainPort || this.activeReviews.get(requestId) !== ac) return;
             this.activeReviews.delete(requestId);
             this.safePost({ type: "visual_review_result", requestId,
-              ...(response && !ac.signal.aborted ? { response } : {}) });
+              ...(response && !ac.signal.aborted ? { response } : {
+                diagnostic: reviewFailure(error, ac.signal.aborted ? "cancelled" : "bridge", started).diagnostic,
+              }) });
           };
           if (!this.opts.aiRuntime) finish();
-          else void this.opts.aiRuntime.runVisualReview(msg, ac.signal).then(finish, () => finish());
+          else void this.opts.aiRuntime.runVisualReview(msg, ac.signal).then(finish, error => finish(undefined, error));
           return;
         }
         if (msg.type === "run_agent_turn") {
@@ -497,6 +501,9 @@ export class StudioWorkerBridge {
               incomingStageRouting
                 ? {
                     stage: incomingStageRouting.stage,
+                    probeStageBlender: signal => this.call("probeStageBlender",
+                      { agentRunId: msg.runId, jobId: incomingStageRouting.jobId }, 0,
+                      signal ? AbortSignal.any([signal, ac.signal]) : ac.signal),
                     produceStageAsset: spec => this.call(
                       "produceStageAsset", { agentRunId: msg.runId, spec }, 0, ac.signal,
                     ),

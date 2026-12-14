@@ -878,6 +878,7 @@ export interface MainToWorkerRpcRequest {
     | "resetChatSession"
     | "compactChatSession"
     | "getChatHistory"
+    | "probeStageBlender"
     | "produceStageAsset"
     | "playtestCandidateWorkspace"
     | "playSessionAction"
@@ -1061,7 +1062,7 @@ export interface VisualReviewRequest {
 }
 
 export type MainToWorkerMessage =
-  | { type: "visual_review_result"; requestId: string; response?: { modelId: string; text: string } }
+  | { type: "visual_review_result"; requestId: string; diagnostic?: import("@pressmake/protocol").ReviewFailure; response?: { modelId: string; text: string } }
   | MainToWorkerRpcRequest
   | { type: "play_session_result"; runId: string; result: unknown }
   | { type: "play_session_error"; runId: string; name: string; message: string }

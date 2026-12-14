@@ -1,6 +1,6 @@
+import { createTempWorkspace, healthyTempRoot } from "@pressmake/core";
 import { cp, mkdir, mkdtemp, rm } from "node:fs/promises";
 import { copyTrackedWorkspace, type OrchestratorCompilationProvider } from "@pressmake/core";
-import os from "node:os";
 import path from "node:path";
 import {
   CompilationInputIdentitySchema,
@@ -331,9 +331,17 @@ export class CompilationReceiptCache {
   }
 
   private async ensureCacheRoot(): Promise<string> {
-    this.cacheRootPromise ??= mkdtemp(path.join(os.tmpdir(), "pm-compile-receipts-")).then(dir => {
+    if (this.cacheRootDir && !healthyTempRoot(this.cacheRootDir, true)) {
+      this.cacheRootPromise = null;
+      this.cacheRootDir = null;
+      this.entries.clear();
+    }
+    this.cacheRootPromise ??= createTempWorkspace("pm-compile-receipts-").then(dir => {
       this.cacheRootDir = dir;
       return dir;
+    }).catch(error => {
+      this.cacheRootPromise = null;
+      throw error;
     });
     return this.cacheRootPromise;
   }

@@ -1,3 +1,5 @@
+import { formatExperienceProbeSchemaHint, lightingGaps, requiresRealisticLighting } from "@pressmake/protocol";
+import { resolveHealthyTempDir } from "@pressmake/core";
 import { mkdir, mkdtemp, realpath, rename, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -724,6 +726,7 @@ export async function playtestCandidateWorkspaceOp(
     turnToken?: string;
     privateCandidate?: boolean;
     trustedCreatorRequest?: string;
+    probeRequired?: boolean;
     approvedDirectorChecklist?: readonly string[];
     signal?: AbortSignal;
     playtestOverride?: PlaytestExecutor;
@@ -773,7 +776,7 @@ export async function playtestCandidateWorkspaceOp(
   const evaluatedViewportIds = selectedVps.map((v) => v.id);
   const missingViewportIds = requiredViewportIds.filter((id) => !evaluatedViewportIds.includes(id));
   const coveredAllBaseViewports = missingViewportIds.length === 0;
-  const tmpBase = await mkdtemp(path.join(os.tmpdir(), "pm-inturn-pt-"));
+  const tmpBase = await mkdtemp(path.join(resolveHealthyTempDir(), "pm-inturn-pt-"));
   const evDir = path.join(tmpBase, "evidence");
   let retained = false;
   try {
@@ -833,7 +836,8 @@ export async function playtestCandidateWorkspaceOp(
     const fastTrackNotFullGate =
       evidence.verificationTrack === "fast_tweak" ||
       (evidence.needsFullShipCheck === true && !profile.allowSmokePromotion);
-    const subsetPromotable = evidence.promotable && gate.promotable && !fastTrackNotFullGate;
+    const missingProbe = params.probeRequired && !candidate.design.experienceProbe;
+    const subsetPromotable = evidence.promotable && gate.promotable && !fastTrackNotFullGate && !missingProbe;
     const promotable = coveredAllBaseViewports && subsetPromotable;
     const partialReason = !coveredAllBaseViewports
       ? `Partial diagnostic playtest (局部诊断，非可晋升): evaluated [${evaluatedViewportIds.join(", ")}], missing required viewports [${missingViewportIds.join(", ")}]. Omit viewports for full promotable verification.`
@@ -842,6 +846,7 @@ export async function playtestCandidateWorkspaceOp(
       ? "Candidate playtest produced fast_tweak / incomplete ship-check evidence instead of full_gate verification."
       : undefined;
     const effectiveGateReasons = [
+      ...(missingProbe ? [formatExperienceProbeSchemaHint()] : []),
       ...gate.reasons,
       ...(partialReason ? [partialReason] : []),
       ...(fastTrackReason ? [fastTrackReason] : []),
@@ -950,6 +955,7 @@ export async function playtestCandidateWorkspaceOp(
           : `Candidate playtest passed (${passedCount}/${evidence.assertions.length})`
         : `Candidate playtest found issues (${passedCount}/${evidence.assertions.length}): ${issueDetails.join("; ") || "Promotion gate rejected candidate"}`;
     const uiSummaryNotes = [
+      ...(ctx.project.engineId === "three-3d" && requiresRealisticLighting(params.trustedCreatorRequest ?? "") ? lightingGaps(evidence) : []),
       candidateUiLayoutHints.summaryNote,
       candidateUiCraftHints.summaryNote,
     ].filter((note): note is string => Boolean(note));

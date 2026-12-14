@@ -1549,15 +1549,7 @@ export type SessionSnapshot = z.infer<typeof SessionSnapshotSchema>;
 export const TurnEffortModeSchema = z.enum(["auto", "fast", "deep"]);
 export type TurnEffortMode = z.infer<typeof TurnEffortModeSchema>;
 
-const HIGH_EFFORT_LEVELS = new Set(["high", "xhigh", "max", "ultra"]);
-
-/**
- * Resolves the effective reasoning effort for a coding/text turn:
- * - `mode === "text"`: always `"medium"` (balanced speed + quality for prompt expansion).
- * - `effortMode === "fast"`: caps heavy coding tiers (`high`/`xhigh`/`max`) down to `"medium"`.
- * - `auto` caps only the bootstrap slice. Asset work, refinement and ordinary edits keep the configured tier.
- * - `effortMode === "deep"` (or omitted for backwards compatibility): uses full configured effort.
- */
+/** Stage budgets govern scheduling. They must never change the creator-selected reasoning tier. */
 export function resolveEffectiveTurnEffort(
   configuredEffort: string | undefined,
   opts: {
@@ -1569,15 +1561,7 @@ export function resolveEffectiveTurnEffort(
     fallback?: string;
   },
 ): string {
-  if (opts.mode === "text") return "medium";
-  const base = configuredEffort?.trim() || opts.fallback || "";
-  if (!base) return "";
-  const lower = base.toLowerCase();
-  if (opts.effortMode === "fast" ||
-      (opts.effortMode === "auto" && opts.stage === "bootstrap-playable")) {
-    return HIGH_EFFORT_LEVELS.has(lower) ? "medium" : base;
-  }
-  return base;
+  return configuredEffort?.trim() || opts.fallback?.trim() || (opts.mode === "text" ? "medium" : "");
 }
 
 export interface CodingRunRequest {
@@ -1593,7 +1577,7 @@ export interface CodingRunRequest {
    * - `"text"`: strictly read-only pure-text generation (zero tools, zero MCP, zero Plan prompts, ephemeral)
    */
   mode?: "execute" | "plan" | "text";
-  /** Auto limits heavy effort only during bootstrap. Fast caps all heavy turns, deep preserves the configured tier. */
+  /** Scheduling preference for creation and refinement. Model reasoning settings apply in every mode. */
   effortMode?: TurnEffortMode;
   /** Committed base revision & sealed sourceRev this turn starts from (binds Plan Mode & Codex thread/fork!). */
   baseRevision?: number;
@@ -1602,6 +1586,7 @@ export interface CodingRunRequest {
   /** Null records a sealed baseline with no Art Style Bible. Omission allows workspace fallback. */
   baselineArtDirection?: ArtDirection | null;
   /** Media generation exclusions derived by the host from the creator's original request. */
+  mediaPolicy?: import("./creator-media.js").CreatorMediaPolicy;
   blockedMediaKinds?: readonly import("./media.js").MediaOperationKind[];
   skills?: readonly CodingSkill[];
   /** Creator answers supplied when resuming after a short Plan Mode questionnaire. */

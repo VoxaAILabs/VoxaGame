@@ -750,8 +750,22 @@ export type AudioAssetGenerationOutcome =
       retryable?: boolean;
     };
 
+/** Host-issued creation lease. Never accepted from tool arguments. */
+export const StageModelScopeSchema = z.object({
+  creationJobId: z.string().min(1).max(120),
+  policyVersion: z.literal(1),
+  policyDigest: z.string().refine(isValidSha256Hex),
+  casVersion: z.number().int().nonnegative(),
+  revision: z.number().int().nonnegative(),
+  required: z.boolean(),
+}).strict();
+export type StageModelScope = z.infer<typeof StageModelScopeSchema>;
+
 export const MediaJobCollectionOptionsSchema = z
   .object({
+    stageModel: StageModelScopeSchema.extend({
+      slot: z.string().min(1).max(320), source: z.literal("external-model3d"),
+    }).strict().optional(),
     outputPath: z.string().trim().min(1).max(320).optional(),
     transparentBackground: z.boolean().optional(),
     appliedArtDirection: z.boolean().optional(),

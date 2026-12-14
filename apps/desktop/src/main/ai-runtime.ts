@@ -1,3 +1,4 @@
+import { reviewFailure, type ReviewPhase } from "@pressmake/protocol";
 import { createHash } from "node:crypto";
 import type { VisualReviewRequest } from "../shared/ipc-contract.js";
 import { realpath } from "node:fs/promises";
@@ -5,6 +6,7 @@ import path from "node:path";
 import { app } from "electron";
 import {
   BYOK_PRESETS,
+  inferFallbackModelCapabilities,
   runCliVisualCritic,
   BackgroundMediaJobManager,
   CodexServerPool,
@@ -134,7 +136,8 @@ export class DesktopAiRuntime {
   private readonly libraryRoots: readonly string[];
   private readonly godotToolsProvider?: DesktopGodotToolsProvider | undefined;
   private readonly blenderExecutor?: BlenderAssetExecutor | undefined;
-  private readonly ownedBlenderExecutor?: LocalBlenderAssetExecutor | undefined;
+  private readonly disabledBlender: boolean;
+  private ownedBlenderExecutor?: LocalBlenderAssetExecutor | undefined;
   private readonly fetchImpl?: typeof fetch | undefined;
   private mediaJobJournal: MediaJobJournal | null = null;
   private disposal?: Promise<void>;
@@ -153,15 +156,8 @@ export class DesktopAiRuntime {
       opts?.settingsFilePath ?? path.join(app.getPath("userData"), "ai-settings.json");
     this.libraryRoots = opts?.libraryRoots ?? [];
     this.godotToolsProvider = opts?.godotToolsProvider;
-    if (opts?.blenderExecutor === null) {
-      // Explicitly disabled by caller/test
-    } else if (opts?.blenderExecutor) {
-      this.blenderExecutor = opts.blenderExecutor;
-    } else {
-      const localBlender = createLocalBlenderExecutor();
-      this.ownedBlenderExecutor = localBlender;
-      this.blenderExecutor = localBlender;
-    }
+    this.disabledBlender = opts?.blenderExecutor === null;
+    this.blenderExecutor = opts?.blenderExecutor ?? undefined;
     this.fetchImpl = opts?.fetchImpl;
     this.mediaExecutor = new DesktopMediaExecutor({
       getSettings: () => this.getSettings(),
@@ -176,6 +172,18 @@ export class DesktopAiRuntime {
     });
   }
 
+  cancelStageModels(projectId: string, creationJobId: string) {
+    this.backgroundMediaJobs.revoke(projectId, (kind, _provider, _slot, operationId) => {
+      if (kind !== "model3d" || !operationId) return false;
+      const job = this.getOrOpenMediaJobJournal().getJobByOperationId(projectId, kind, operationId);
+      return job?.collectionOptions?.stageModel?.creationJobId === creationJobId;
+    });
+  }
+
+  bindCreatorMediaPolicy(projectId: string, policy: import("@pressmake/protocol").CreatorMediaPolicy) {
+    this.mediaExecutor.bindPolicy(projectId, policy, true);
+  }
+
   async invalidateCodexProject(projectId: string, workspaceDir: string): Promise<void> {
     const canonical = await realpath(workspaceDir).catch(() => path.resolve(workspaceDir));
     await this.codexPool.invalidateProject(codexProjectPoolKey(projectId, canonical));
@@ -186,7 +194,8 @@ export class DesktopAiRuntime {
   }
 
   getBlenderExecutor(): BlenderAssetExecutor | undefined {
-    return this.blenderExecutor;
+    if (this.disabledBlender || this.disposal) return;
+    return this.blenderExecutor ?? (this.ownedBlenderExecutor ??= createLocalBlenderExecutor());
   }
 
   getToolSurface(env: Record<string, string | undefined> = process.env): HostToolSurface {
@@ -420,87 +429,114 @@ export class DesktopAiRuntime {
   }
 
   async runVisualReview(request: VisualReviewRequest, signal: AbortSignal) {
-    const { scope, frames, systemPrompt, userPrompt } = request;
-    const unavailable = () => new Error("critic_unavailable");
-    if (!scope.projectId || !scope.projectSessionId || !scope.jobId || !Number.isSafeInteger(scope.revision) ||
-        scope.revision <= 0 || !/^[a-f0-9]{64}$/i.test(scope.artifactDigestHex) ||
-        !frames.length || frames.length > 24 || systemPrompt.length + userPrompt.length > 128_000 ||
-        frames.reduce((n, f) => n + f.base64.length, 0) > 45_000_000 ||
-        frames.some(f => !/^image\/(png|jpeg|webp)$/.test(f.mimeType) || !f.base64 ||
-          !/^[a-zA-Z0-9+/]+={0,2}$/.test(f.base64))) throw unavailable();
-    signal.throwIfAborted();
-    const pin = await this.pinReview(scope);
-    const { settings, assignments } = pin;
-    const configuredProviders = await this.listAiCredentialIds();
-    const active = collectConfiguredDesktopStageCandidates({ settings, configuredProviders,
-      byokModelsCache: this.byokModelsCache }).find(c => c.isActiveDefault);
-    const explicit = assignments?.["visual-critic"];
-    // A configured but inactive credential is not consent to send screenshots or start billing.
-    const permitted = new Set([explicit?.providerId, explicit?.fallbackProviderId, active?.providerId].filter(Boolean));
-    if (!permitted.size || explicit?.shadowOnly) throw unavailable();
-    const resolved = await resolveDesktopStageSessionTarget({
-      host: { getAiSecret: id => permitted.has(id) ? this.getAiSecret(id) : Promise.resolve(null),
-        byokModelsCache: this.byokModelsCache },
-      settings, stage: "visual-critic", configuredProviders: configuredProviders.filter(id => permitted.has(id)),
-      ...(assignments ? { stageAssignments: assignments } : {}),
-      ...(active ? { preferredProviderId: active.providerId } : {}),
-    });
-    if (!resolved.ok || !permitted.has(resolved.target.providerId)) throw unavailable();
-    const { providerId, modelId, byokEndpoint, byokApiKey } = resolved.target;
-    const timed = AbortSignal.any([signal, AbortSignal.timeout(150_000)]);
-    const input = { systemPrompt, userPrompt, frames };
-    let text: string;
-    if (providerId === "antigravity-cli" || providerId === "codex-cli") {
-      const binaryPath = providerId === "antigravity-cli"
-        ? settings.acp?.agents?.antigravity?.binaryPath : settings.codex.binaryPath;
-      const probeOpts = { ...(binaryPath ? { binaryPath } : {}), forceRefresh: true };
-      if (providerId === "antigravity-cli") {
-        const probe = await this.probeAcpAgent({ agentId: "antigravity", ...probeOpts });
-        if (!probe.signedIn || !probe.compatible || !probe.supportsImages) throw unavailable();
+    const started = Date.now();
+    let phase: ReviewPhase = "input";
+    try {
+      const { scope, frames, systemPrompt, userPrompt } = request;
+      const unavailable = () => new Error("critic_unavailable");
+      if (!scope.projectId || !scope.projectSessionId || !scope.jobId || !Number.isSafeInteger(scope.revision) ||
+          scope.revision <= 0 || !/^[a-f0-9]{64}$/i.test(scope.artifactDigestHex) ||
+          !frames.length || frames.length > 24 || systemPrompt.length + userPrompt.length > 128_000 ||
+          frames.reduce((n, f) => n + f.base64.length, 0) > 45_000_000 ||
+          frames.some(f => !/^image\/(png|jpeg|webp)$/.test(f.mimeType) || !f.base64 ||
+            !/^[a-zA-Z0-9+/]+={0,2}$/.test(f.base64))) throw unavailable();
+      signal.throwIfAborted();
+      phase = "routing";
+      const pin = await this.pinReview(scope);
+      const { settings, assignments } = pin;
+      const configuredProviders = await this.listAiCredentialIds();
+      const active = collectConfiguredDesktopStageCandidates({ settings, configuredProviders,
+        byokModelsCache: this.byokModelsCache }).find(c => c.isActiveDefault);
+      const explicit = assignments?.["visual-critic"];
+      // A configured but inactive credential is not consent to send screenshots or start billing.
+      const permitted = new Set([explicit?.providerId, explicit?.fallbackProviderId, active?.providerId].filter(Boolean));
+      if (!permitted.size || explicit?.shadowOnly) throw unavailable();
+      const resolved = await resolveDesktopStageSessionTarget({
+        host: { getAiSecret: id => permitted.has(id) ? this.getAiSecret(id) : Promise.resolve(null),
+          byokModelsCache: this.byokModelsCache },
+        settings, stage: "visual-critic", configuredProviders: configuredProviders.filter(id => permitted.has(id)),
+        ...(assignments ? { stageAssignments: assignments } : {}),
+        ...(active ? { preferredProviderId: active.providerId } : {}),
+      });
+      if (!resolved.ok || !permitted.has(resolved.target.providerId)) throw unavailable();
+      const { providerId, modelId, byokEndpoint, byokApiKey } = resolved.target;
+      const timed = AbortSignal.any([signal, AbortSignal.timeout(150_000)]);
+      const input = { systemPrompt, userPrompt, frames };
+      let text: string;
+      if (providerId === "antigravity-cli" || providerId === "codex-cli") {
+        const binaryPath = providerId === "antigravity-cli"
+          ? settings.acp?.agents?.antigravity?.binaryPath : settings.codex.binaryPath;
+        phase = "probe";
+        const probeOpts = { ...(binaryPath ? { binaryPath } : {}), forceRefresh: true };
+        if (providerId === "antigravity-cli") {
+          const probe = await this.probeAcpAgent({ agentId: "antigravity", ...probeOpts });
+          if (!probe.signedIn || !probe.compatible || !probe.supportsImages) throw unavailable();
+        } else {
+          const probe = await this.probeCodex(probeOpts);
+          if (!probe.signedIn || !probe.compatible || (pin.account && pin.account !== probe.accountEmail)) throw unavailable();
+          pin.account = probe.accountEmail;
+        }
+        timed.throwIfAborted();
+        const effort = providerId === "codex-cli" ? settings.codex.reasoningEffort : settings.acp?.agents?.antigravity?.effort;
+        text = await runCliVisualCritic({ providerId, modelId, timeoutMs: 150_000,
+          ...(binaryPath ? { binaryPath } : {}), ...(effort ? { effort } : {}) }, input, timed);
       } else {
-        const probe = await this.probeCodex(probeOpts);
-        if (!probe.signedIn || !probe.compatible || (pin.account && pin.account !== probe.accountEmail)) throw unavailable();
-        pin.account = probe.accountEmail;
+        phase = "identity";
+        if (!byokEndpoint || !byokApiKey || byokEndpoint.providerId !== providerId) throw unavailable();
+        const fingerprint = createHash("sha256").update(byokApiKey).digest("hex");
+        if (pin.keyFingerprint && pin.keyFingerprint !== fingerprint) throw unavailable();
+        pin.keyFingerprint = fingerprint;
+        const base = byokEndpoint.baseUrl || BYOK_PRESETS.find(p => p.providerId === providerId)?.defaultBaseUrl;
+        if (!base) throw unavailable();
+        const protocol = byokEndpoint.apiProtocol;
+        const google = protocol === "google-generative-ai";
+        const anthropic = protocol === "anthropic-messages";
+        const responses = protocol === "openai-responses";
+        const endpoint = base.replace(/\/+$/, "") + (google ? "/models/" + encodeURIComponent(modelId) + ":generateContent"
+          : anthropic ? (/\/v1\/?$/.test(base) ? "/messages" : "/v1/messages")
+          : responses ? "/responses" : "/chat/completions");
+        const url = new URL(endpoint);
+        if (url.protocol !== "https:" && !["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)) throw unavailable();
+        timed.throwIfAborted();
+        phase = "provider";
+        const body = visualCriticRequestBody(protocol, modelId, systemPrompt, userPrompt, frames);
+        const level = settings.byok.thinkingLevel;
+        if (level) {
+          const caps = inferFallbackModelCapabilities(modelId, protocol);
+          const supported = caps.thinkingLevelMap ? caps.thinkingLevelMap[level] : caps.reasoning ? level : undefined;
+          if (supported && google && caps.thinkingLevelMap && body.generationConfig) {
+            Object.assign(body.generationConfig, { thinkingConfig: { thinkingLevel: supported.toUpperCase() } });
+          } else if (supported && anthropic && caps.thinkingLevelMap) {
+            Object.assign(body, { thinking: { type: "adaptive" }, output_config: { effort: supported } });
+          } else if (supported && !google && !anthropic && level !== "max") {
+            const effort = level === "off" ? "none" : supported;
+            Object.assign(body, responses ? { reasoning: { effort } } : { reasoning_effort: effort, temperature: undefined });
+          }
+        }
+        const result = await (this.fetchImpl ?? fetch)(url, {
+          method: "POST", signal: timed, redirect: "error",
+          headers: { "content-type": "application/json", ...(google ? { "x-goog-api-key": byokApiKey }
+            : anthropic ? { "x-api-key": byokApiKey, "anthropic-version": "2023-06-01" }
+            : { authorization: "Bearer " + byokApiKey }) },
+          body: JSON.stringify(body),
+        });
+        if (!result.ok) throw Object.assign(unavailable(), { code: "HTTP_" + result.status });
+        phase = "response";
+        const data = await result.json() as { choices?: { message?: { content?: string } }[];
+          output?: { content?: { text?: string }[] }[]; content?: { text?: string }[];
+          candidates?: { content?: { parts?: { text?: string }[] } }[] };
+        text = (google ? data.candidates?.[0]?.content?.parts?.map(p => p.text).join("") :
+          anthropic ? data.content?.map(p => p.text).join("") :
+          responses ? data.output?.flatMap(item => item.content?.map(p => p.text) ?? []).join("") :
+          data.choices?.[0]?.message?.content) ?? "";
+        if (text.includes(byokApiKey)) throw unavailable();
       }
       timed.throwIfAborted();
-      text = await runCliVisualCritic({ providerId, modelId, timeoutMs: 150_000, ...(binaryPath ? { binaryPath } : {}) }, input, timed);
-    } else {
-      if (!byokEndpoint || !byokApiKey || byokEndpoint.providerId !== providerId) throw unavailable();
-      const fingerprint = createHash("sha256").update(byokApiKey).digest("hex");
-      if (pin.keyFingerprint && pin.keyFingerprint !== fingerprint) throw unavailable();
-      pin.keyFingerprint = fingerprint;
-      const base = byokEndpoint.baseUrl || BYOK_PRESETS.find(p => p.providerId === providerId)?.defaultBaseUrl;
-      if (!base) throw unavailable();
-      const protocol = byokEndpoint.apiProtocol;
-      const google = protocol === "google-generative-ai";
-      const anthropic = protocol === "anthropic-messages";
-      const responses = protocol === "openai-responses";
-      const endpoint = base.replace(/\/+$/, "") + (google ? "/models/" + encodeURIComponent(modelId) + ":generateContent"
-        : anthropic ? (/\/v1\/?$/.test(base) ? "/messages" : "/v1/messages")
-        : responses ? "/responses" : "/chat/completions");
-      const url = new URL(endpoint);
-      if (url.protocol !== "https:" && !["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)) throw unavailable();
-      timed.throwIfAborted();
-      const result = await (this.fetchImpl ?? fetch)(url, {
-        method: "POST", signal: timed, redirect: "error",
-        headers: { "content-type": "application/json", ...(google ? { "x-goog-api-key": byokApiKey }
-          : anthropic ? { "x-api-key": byokApiKey, "anthropic-version": "2023-06-01" }
-          : { authorization: "Bearer " + byokApiKey }) },
-        body: JSON.stringify(visualCriticRequestBody(protocol, modelId, systemPrompt, userPrompt, frames)),
-      });
-      if (!result.ok) throw unavailable();
-      const data = await result.json() as { choices?: { message?: { content?: string } }[];
-        output?: { content?: { text?: string }[] }[]; content?: { text?: string }[];
-        candidates?: { content?: { parts?: { text?: string }[] } }[] };
-      text = (google ? data.candidates?.[0]?.content?.parts?.map(p => p.text).join("") :
-        anthropic ? data.content?.map(p => p.text).join("") :
-        responses ? data.output?.flatMap(item => item.content?.map(p => p.text) ?? []).join("") :
-        data.choices?.[0]?.message?.content) ?? "";
-      if (text.includes(byokApiKey)) throw unavailable();
+      if (!text || text.length > 128_000) throw unavailable();
+      return { modelId, text };
+    } catch (error) {
+      throw reviewFailure(error, signal.aborted ? "cancelled" : phase, started);
     }
-    timed.throwIfAborted();
-    if (!text || text.length > 128_000) throw unavailable();
-    return { modelId, text };
   }
 
   async runAgentTurn(
@@ -539,12 +575,13 @@ export class DesktopAiRuntime {
               : {}),
           }
         : undefined);
+    const blenderExecutor = effectiveStageRouting ? undefined : this.getBlenderExecutor();
     return runDesktopAgentTurn(
       {
         settingsPath: this.settingsPath,
         libraryRoots: this.libraryRoots,
         godotToolsProvider: this.godotToolsProvider,
-        ...(this.blenderExecutor ? { blenderExecutor: this.blenderExecutor } : {}),
+        ...(blenderExecutor ? { blenderExecutor } : {}),
         pinnedTurnSettings: this.pinnedTurnSettings,
         codexAttempts: this.codexAttempts,
         codexPool: this.codexPool,

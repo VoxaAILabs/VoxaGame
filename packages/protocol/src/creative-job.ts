@@ -1,3 +1,4 @@
+import { CreatorMediaPolicySchema } from "./creator-media.js";
 import type { PlaytestEvidence } from "./playtest.js";
 import { z } from "zod";
 import { SafeNonNegativeIntSchema } from "./artifact.js";
@@ -166,6 +167,7 @@ export type VisualReviewEvidenceManifest = z.infer<typeof VisualReviewEvidenceMa
 
 export const CreationJobReceiptSchema = z
   .object({
+    mediaPolicy: CreatorMediaPolicySchema.optional(),
     schemaVersion: z.literal(1).default(1),
     jobId: z.string().trim().min(1).max(120),
     projectId: z.string().trim().min(1).max(120),

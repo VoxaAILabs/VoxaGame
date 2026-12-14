@@ -1150,6 +1150,11 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
       const idle = await pool.acquire(params);
       await idle.release(true);
       expect(pool.getStats()).toMatchObject({ warmCount: 1 });
+      await rm(idle.privateTmpDir, { recursive: true });
+      const replacement = await pool.acquire(params);
+      expect(replacement.reused).toBe(false);
+      expect(replacement.privateTmpDir).not.toBe(idle.privateTmpDir);
+      await replacement.release(true);
       await pool.invalidateProject(projectKey);
       await expect(lstat(idle.privateTmpDir)).rejects.toMatchObject({ code: "ENOENT" });
     } finally {
@@ -1432,6 +1437,13 @@ rl.on("line", (line) => {
 
   if (msg.method === "initialize") {
     send({ id: msg.id, result: { userAgent: "fake-codex/0.172.0", capabilities: { apps: true, hooks: true, multiAgent: true } } });
+    return;
+  }
+  if (msg.method === "command/exec") {
+    const policy = msg.params.sandboxPolicy;
+    const ok = policy.type === "workspaceWrite" && policy.writableRoots.includes(msg.params.cwd) &&
+      policy.writableRoots.includes(process.env.TMPDIR) && policy.excludeTmpdirEnvVar && policy.excludeSlashTmp && !policy.networkAccess;
+    send({ id: msg.id, result: { exitCode: ok ? 0 : 134 } });
     return;
   }
   if (msg.method === "config/read") {
@@ -2372,7 +2384,7 @@ rl.on("line", (line) => {
       expect(captured.dynamicTools).toEqual([]);
       expect(captured.webSearch).toBe("disabled");
       expect(captured.blenderEnabled).toBe(false);
-      expect(captured.turnEffort).toBe("medium");
+      expect(captured.turnEffort).toBe("xhigh");
       expect(captured.developerInstructions).toBe("DIRECTOR_ENHANCER_ONLY");
       expect(captured.developerInstructions).not.toContain("pressmake_submit_plan");
       expect(captured.developerInstructions).not.toContain("pressmake_ask_questionnaire");
@@ -2400,7 +2412,7 @@ rl.on("line", (line) => {
     }
   }, 20_000);
 
-  it("adapts Codex turn effort for auto/deep modes, injects Execution Efficiency guidance, and reports contextInputTokens", async () => {
+  it("keeps configured Codex effort and replaces a failed warm shell before turn/start", async () => {
     const serverScript = path.join(tempDir, "fake-codex-effort-mode.mjs");
     await writeFile(
       serverScript,
@@ -2419,6 +2431,14 @@ rl.on("line", (line) => {
   }
   if (msg.method === "account/read") {
     send({ id: msg.id, result: { account: { type: "chatgpt" } } });
+    return;
+  }
+  if (msg.method === "command/exec") {
+    const { sandboxPolicy, cwd, env } = msg.params;
+    const scoped = !sandboxPolicy.networkAccess && sandboxPolicy.excludeSlashTmp && sandboxPolicy.excludeTmpdirEnvVar &&
+      sandboxPolicy.writableRoots.includes(cwd) && sandboxPolicy.writableRoots.includes(env.TMPDIR);
+    // Simulate the failed warm shell. The replacement process must also pass the probe.
+    send({ id: msg.id, result: { exitCode: !scoped ? 1 : turnCount ? 134 : 0 } });
     return;
   }
   if (msg.method === "config/read") {
@@ -2562,13 +2582,14 @@ rl.on("line", (line) => {
       expect(createAuto.settled, createAuto.errorMessage).toBe(true);
       expect(createAuto.contextInputTokens).toBe(218_400);
       expect(JSON.parse(createAuto.finalText)).toEqual({
-        effort: "medium",
+        effort: "xhigh",
         hasEfficiencyRule: true,
         bansPolling: true,
       });
 
       const editAuto = await runOne("edit", 1, "auto");
       expect(editAuto.settled, editAuto.errorMessage).toBe(true);
+      expect(pool.getStats()).toMatchObject({ misses: 2, hits: 1, warmCount: 1, activeCount: 0 });
       expect(JSON.parse(editAuto.finalText)).toEqual({
         effort: "xhigh",
         hasEfficiencyRule: true,
@@ -2583,6 +2604,16 @@ rl.on("line", (line) => {
         bansPolling: true,
       });
 
+      for (const pace of ["fast", "deep"] as const) {
+        const create = await runOne("create", 0, pace);
+        expect(create.settled, create.errorMessage).toBe(true);
+        expect(JSON.parse(create.finalText).effort).toBe("xhigh");
+      }
+      for (const reasoningEffort of ["low", "medium", "high"]) {
+        const explicit = await runOne("create", 0, "auto", { modelId: "gpt-6.2-sol", reasoningEffort });
+        expect(explicit.settled, explicit.errorMessage).toBe(true);
+        expect(JSON.parse(explicit.finalText).effort).toBe(reasoningEffort);
+      }
       const withoutEffort = await runOne("edit", 1, "auto", { modelId: "gpt-4.1" });
       expect(withoutEffort.settled, withoutEffort.errorMessage).toBe(true);
       expect(JSON.parse(withoutEffort.finalText)).not.toHaveProperty("effort");

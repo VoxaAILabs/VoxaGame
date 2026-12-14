@@ -1,3 +1,7 @@
+import { createRestrictedWorkspaceOps, modelScope, stageModelVisible } from "@pressmake/core";
+import { firstPlayablePolicy, requiresExperienceProbe } from "@pressmake/protocol";
+import { resolveHealthyTempDir } from "@pressmake/core";
+import { creatorMediaPolicy } from "@pressmake/protocol";
 import { randomUUID } from "node:crypto";
 import { cp, mkdtemp, readdir, realpath, rm } from "node:fs/promises";
 import os from "node:os";
@@ -435,6 +439,9 @@ export async function submitAgentTurnOp(
         expectedCasVersion: req.expectedCasVersion,
         workerEpoch,
         ...(turnOpts?.resumeJobId ? { resumeJobId: turnOpts.resumeJobId } : {}),
+        ...(req.resumeFromCandidateSourceRev && req.resumeCandidateBaseline ? { resumedCandidate: {
+          sourceRev: req.resumeFromCandidateSourceRev, attemptId: req.resumeCandidateBaseline.attemptId,
+        } } : {}),
         depthMode: requestedDeepMode!,
         startedAtIso: new Date(agentAcceptedWallMs).toISOString(),
         originalPrompt: originalCreateRequest,
@@ -514,6 +521,14 @@ export async function submitAgentTurnOp(
         ctx.project,
         skillResolveOpts,
       );
+    }
+
+    if (revisionMatches && casMatches) {
+      const prior = ctx.ledger.getProject(ctx.project.projectId)?.mediaPolicy ?? ctx.project.mediaPolicy;
+      const mediaPolicy = creatorMediaPolicy([prior ? "" : sealedConstraints?.creatorRequest, originalCreateRequest,
+        initialApproved?.supplementalPrompt].filter(Boolean).join("\n"), { prior, origin: initialApproved ? "approved" : "creator" });
+      ctx.ledger.setCreatorMediaPolicy(ctx.project.projectId, mediaPolicy, req.expectedCasVersion);
+      ctx.project.mediaPolicy = mediaPolicy;
     }
 
     const prepareOriginalClock = revisionMatches && casMatches && req.expectedRevision === 0
@@ -649,6 +664,8 @@ export async function submitAgentTurnOp(
             ...(opts?.viewports ? { viewports: opts.viewports } : {}),
             ...(turnToken ? { turnToken } : {}),
             trustedCreatorRequest: sealedConstraints?.creatorRequest ?? originalCreateRequest,
+            probeRequired: requiresExperienceProbe({ originalCreate: isBlankOriginalCreate, visibleTurn: true,
+              baselineHasProbe: Boolean(sealedConstraints?.experienceProbe) }),
             ...(initialApproved?.plan.directorSpec?.verificationChecklist?.length
               ? { approvedDirectorChecklist: initialApproved.plan.directorSpec.verificationChecklist }
               : {}),
@@ -874,9 +891,7 @@ export async function submitAgentTurnOp(
         ...(invoked.block || artwork || preparedPrompt || isBlankOriginalCreate ? { extraSystemPromptBlocks: [
           invoked.block,
           preparedPrompt || isBlankOriginalCreate
-            ? toolSurface === "unified"
-              ? 'Land a playable draft slice quickly (core controls, visible scene, restart), then run pressmake_verify (action: "playtest_candidate") so the host can verify playability and advance into formal visual review & refinement. Do not treat the first playable check as final visual delivery, and skip round-1 UI skin / handwritten directEditBridge glue unless explicitly requested.'
-              : 'Land a playable draft slice quickly (core controls, visible scene, restart), then run pressmake_playtest_candidate so the host can verify playability and advance into formal visual review & refinement. Do not treat the first playable check as final visual delivery, and skip round-1 UI skin / handwritten directEditBridge glue unless explicitly requested.'
+            ? firstPlayablePolicy(requestedDeepMode ?? "auto-refine", ctx.project.engineId === "three-3d", originalCreateRequest).verification
             : undefined,
           artwork?.guidance,
         ].filter(
@@ -950,7 +965,7 @@ export async function submitAgentTurnOp(
                 await ownedJob.markPlayableDraft({ activeDraftRevision: res.revision!.revision });
                 const proof = res.evidence ?? ctx.ledger.getEvidence(res.revision!.evidenceId);
                 if (!proof?.promotable || !res.publication || proof.artifactDigestHex !== res.revision!.artifactDigestHex) return;
-                await refreshCreationChecks(ctx, ownedJob, res.revision!, proof, res.publication.casVersion, res.attemptId);
+                await refreshCreationChecks(ctx, ownedJob, res.revision!, proof, res.publication.casVersion, res.attemptId, false, host.getMediaContext?.()?.mediaJobJournal);
                 const stage = ownedJob.getReceipt().stageReceipts?.find(item => item.stage === "bootstrap-playable");
                 const completed = stage?.status === "completed" && stage.attemptId === res.attemptId &&
                   stage.artifactDigestHex === res.revision!.artifactDigestHex;
@@ -1097,14 +1112,15 @@ async function authorRefinement(host: StudioHostOpsContext, ctx: OpenProjectSess
   // Retain the critic's exact frame numbering, including the other viewport and action burst.
   const frames = packet.packet.frames;
   const staging = await ctx.store.createIsolatedStagingFromSourceRev(rev.sourceRev, {
-    signal, externalBaseDir: host.externalStagingBaseDir ?? await realpath(os.tmpdir()),
+    signal, externalBaseDir: host.externalStagingBaseDir ?? await realpath(resolveHealthyTempDir()),
   });
   const workspaceDir = staging.stagingWorkspace;
   const checkpoint = receipt.checkpoint;
   const factory = host.codingSessionFactory;
   try {
     const blenderContext = await blenderStageContext(host.blenderExecutor, signal);
-    const { blocked, proceduralArtOnly } = readCreatorMediaLimits(receipt.originalPrompt);
+    const mediaPolicy = creatorMediaPolicy(receipt.originalPrompt, { prior: ctx.project.mediaPolicy ?? receipt.mediaPolicy });
+    const { blocked, proceduralArtOnly } = readCreatorMediaLimits(receipt.originalPrompt, mediaPolicy);
     const design = await readDesignConstraintsFromSourceRev(ctx.store, rev.sourceRev);
     const skills = toCodingSkills(await host.listSkillsForProject(ctx));
     const files = (await ctx.store.openSourceSnapshot(rev.sourceRev)).files.map(f => f.path)
@@ -1131,6 +1147,8 @@ async function authorRefinement(host: StudioHostOpsContext, ctx: OpenProjectSess
         blenderCapability: blenderContext.blenderCapability, offlineCompiler: true, proceduralArtOnly }),
     });
     const depthMode = receipt.depthMode;
+    const mediaScope = modelScope(receipt.jobId, mediaPolicy, baselineRevision, checkpoint.casVersion,
+      receipt.hardConstraints.includes("External 3D model"));
     const runAuthor = async (prior?: CodingRunResult, repairFeedback?: AiRepairFeedback) => {
       if (!current() || !remaining()) throw new LedgerConflictError("Refinement grant expired");
       const tools = refinementTools(host, ctx, workspaceDir, assets, receipt.originalPrompt, signal, current);
@@ -1157,14 +1175,18 @@ async function authorRefinement(host: StudioHostOpsContext, ctx: OpenProjectSess
             expectedCasVersion: checkpoint.casVersion, workerEpoch: ctx.ledger.getProjectSyncState(projectId)!.workerEpoch,
             prompt: userPrompt, createdAt: new Date(now).toISOString(), expiresAt: new Date(now + remaining()).toISOString(),
           },
+          mediaPolicy,
           ...(blocked.length ? { blockedMediaKinds: blocked } : {}),
           ...(repairFeedback ? { repairFeedback } : {}),
           userPrompt,
           systemPrompt: [
             "Refine the whole candidate as needed. Keep gameplay, controls, constraints and performance intact. Do not publish.",
-            formatCreatorMediaLimits([receipt.originalPrompt]),
+            formatCreatorMediaLimits([receipt.originalPrompt], mediaPolicy),
           ].filter(Boolean).join("\n"),
           stageRouting: { ...blenderContext, stage: "targeted-refinement", isolatedRefinement: true, depthMode, jobId: receipt.jobId,
+            ...(mediaScope ? { mediaScope } : {}),
+            mediaBudgetAvailable: receipt.budget?.maxCostUsd === undefined ||
+              (receipt.totalEstimatedCostUsd ?? 0) < receipt.budget.maxCostUsd,
             projectSessionId: ctx.projectSessionId, ...(receipt.budget ? { deepCreationBudget: receipt.budget } : {}),
             ...(prior?.stageAssignment ? { stageAssignment: prior.stageAssignment } : {}),
             ...(assignments?.stageRouting?.stageAssignments ? { stageAssignments: assignments.stageRouting.stageAssignments } : {}) },
@@ -1286,6 +1308,7 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
           inputTokens: authorReceipt.inputTokens, outputTokens: authorReceipt.outputTokens,
           attemptActions: authorReceipt.attemptActions,
           attemptFailures: authorReceipt.attemptFailures,
+          ...(authorReceipt.modelHandoff ? { modelHandoff: authorReceipt.modelHandoff } : {}),
         } : {}),
         ...(stage === "targeted-refinement" ? { estimatedCostUsd: spent } : {}),
         ...(unmetNote ? { unmetNote: truncateCreationDiagnostic(unmetNote) } : {}),
@@ -1407,7 +1430,7 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
         } else {
           entry.waitingFor = "review";
           const saved = committedEvidence?.visualCriticVerdict;
-          const baselineEval = await evaluateBlindVisualCritic({
+          const assess = () => evaluateBlindVisualCritic({
             ...(saved && receipt.latestCriticVerdictHash === sha256Hex(canonicalJson(saved)) ? { savedVerdict: saved } : {}),
             manifest: baselineManifest,
             evidenceBaseDir: ctx.store.storeRoot,
@@ -1418,6 +1441,12 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
             adapter: criticAdapter,
             signal: abortController.signal,
           });
+
+          let baselineEval = await assess();
+          if (baselineEval.diagnostic?.retryable && !abortController.signal.aborted && !entry.pauseRequested &&
+              remaining() && canWriteCreationJobForAttempt(res.attemptId, commitGuard)) {
+            baselineEval = await assess();
+          }
 
           const history: VisualCriticVerdict[] = [baselineEval.verdict];
           let bestVerdict = baselineEval.verdict;
@@ -1444,8 +1473,6 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
           };
 
           const initialGaps = creationMachineGaps(ownedJob.getReceipt());
-          const independentRepair = initialGaps.length > 0 && bestVerdict.blindIsolationVerified &&
-            bestVerdict.decision === "pending_visual_review" && canInvokeAuthor && configuredMaxRounds > 0;
           const baselineRecorded = await withProjectLock(async () => {
             if (!makeGuard()) {
               return { persisted: false as const, stopReason: undefined };
@@ -1475,16 +1502,24 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                 activeDraftRevision: bestRevision,
                 deliverableRevision: bestRevision,
                 refinementRoundsCompleted: receipt.refinementRoundsCompleted ?? 0,
-                criticUnavailable: Boolean(baselineEval.unavailableReason) && !independentRepair,
+                criticUnavailable: Boolean(baselineEval.unavailableReason),
                 casGuard: makeGuard,
               },
             );
           });
 
+          if (!canCompareAB && baselineRecorded.persisted && !baselineRecorded.stopReason && canInvokeAuthor &&
+              configuredMaxRounds && (initialGaps.length || bestVerdict.decision === "needs_targeted_refinement")) {
+            outcome = "comparison_unavailable";
+            completed = false;
+            unmetNote = "No verified A/B comparison is available. Preserved the playable draft.";
+          }
           pulse();
           if (
             baselineRecorded.persisted &&
             !baselineRecorded.stopReason &&
+            canCompareAB && !baselineEval.unavailableReason && bestVerdict.blindIsolationVerified &&
+            bestVerdict.decision !== "pending_visual_review" &&
             (bestVerdict.decision === "needs_targeted_refinement" || initialGaps.length > 0) &&
             canInvokeAuthor &&
             configuredMaxRounds > 0
@@ -1659,10 +1694,11 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                     },
                     turnToken,
                     trustedCreatorRequest: originalCreateRequest,
+                    probeRequired: true,
                     signal: abortController.signal,
                     onVerifiedEvidence: async (verified) => {
                       const cacheDir = await mkdtemp(
-                        path.join(os.tmpdir(), "pm-refine-pt-cache-"),
+                        path.join(resolveHealthyTempDir(), "pm-refine-pt-cache-"),
                       );
                       const copiedEvDir = path.join(cacheDir, "evidence");
                       roundCacheRoot = cacheDir;
@@ -1713,6 +1749,22 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                     // Do not retry invalid evidence, tampering, cancellations, or infrastructure errors.
                     const repairable = !trackViolation && (buildFailed || (candPlaytestRes.ok && !candPlaytestRes.promotable));
                     return { ok: false as const, reason, failure, repairable, candPlaytestRes, expectedSourceRev };
+                  }
+                  const scope = modelScope(receipt.jobId, ctx.project.mediaPolicy, bestRevision, bestCasVersion,
+                    receipt.hardConstraints.includes("External 3D model"));
+                  const grant = scope && host.getMediaContext?.()?.mediaJobJournal.stageModel(projectId, scope);
+                  if (grant) {
+                    const file = await createRestrictedWorkspaceOps(candidate.candidateWorkspaceDir, {
+                      maxFileBytes: 64 * 1024 * 1024,
+                    }).readBytes(grant.target).catch((error: NodeJS.ErrnoException) => {
+                      if (error.code !== "ENOENT") throw error;
+                      return null;
+                    });
+                    if ((file || grant.adoptedDigest) && (!file || !grant.intakeHash || sha256Hex(file) !== grant.intakeHash ||
+                        !stageModelVisible(capturedCandidate.evidence, grant.intakeHash))) {
+                      return { ok: false as const, reason: "Verify staged model digest and visible action frames in both viewports.",
+                        failure: "hard_gate_failed" as const, repairable: true, candPlaytestRes, expectedSourceRev };
+                    }
                   }
                   const nextChecks = ctx.ledger.creationMachineChecks(projectId, bestRevision + 1, capturedCandidate.evidence);
                   const currentChecks = ownedJob.getReceipt().machineChecks?.at(-1);
@@ -1801,11 +1853,6 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                     candEval.verdict.blindIsolationVerified ? "critic_unavailable" : "evidence_invalid");
                   if (shouldStop) break;
                   continue;
-                }
-                if (!canCompareAB || independentRepair) {
-                  await rejectCandidateAndRecord("No verified A/B comparison is available.", candEval.verdict,
-                    independentRepair ? "critic_unavailable" : "comparison_unavailable");
-                  break;
                 }
                 const pairwiseRes = await compareCandidatesBlindAB({
                   ...(bestEvidence ? { playback: [bestEvidence, capturedCandidate.evidence] as const } : {}),
@@ -2047,7 +2094,7 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                       !abortController.signal.aborted && !entry.pauseRequested && ctx.activeCreationJob === entry &&
                       owns(bestRevision, bestCasVersion, bestArtifactDigestHex));
                   }
-                  await refreshCreationChecks(ctx, ownedJob, finalRev, finalEv!, committedNewCas, commitRes!.attemptId);
+                  await refreshCreationChecks(ctx, ownedJob, finalRev, finalEv!, committedNewCas, commitRes!.attemptId, false, host.getMediaContext?.()?.mediaJobJournal);
                   outcome = bestVerdict.decision;
                   completed = true;
                   await record("completed");
@@ -2097,6 +2144,9 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
           const current = ownedJob.getReceipt();
           const best = current.checkpoint!;
           if (!owns(best.revision, best.casVersion, best.artifactDigestHex) || current.paused) return;
+          if (abortController.signal.aborted && !entry.pauseRequested && !host.closingProjects.has(ctx)) {
+            host.getMediaContext?.()?.mediaJobJournal.cancelStageModel(projectId, receipt.jobId);
+          }
           const cancelled = abortController.signal.aborted;
           if (String(abortController.signal.reason).includes("Superseded by creator edit")) {
             outcome = "rebase_required";

@@ -178,7 +178,13 @@ export function loadConfiguredGlb(
       if (hex !== expectedSha256.toLowerCase()) throw new Error("Asset digest mismatch");
       signal.throwIfAborted();
     }
-    return loader.parseAsync(bytes, THREE.LoaderUtils.extractUrlBase(url));
+    const gltf = await loader.parseAsync(bytes, THREE.LoaderUtils.extractUrlBase(url));
+    if (expectedSha256) {
+      gltf.scene.traverse(node => {
+        if (node instanceof THREE.Mesh) node.geometry.userData.pressmakeVerifiedModelHash = expectedSha256.toLowerCase();
+      });
+    }
+    return gltf;
   })();
 }
 

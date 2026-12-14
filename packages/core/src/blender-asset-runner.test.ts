@@ -502,8 +502,13 @@ time.sleep(20)
 
       // 6. Clean sandboxed-script runs inside real Seatbelt OS sandbox and produces verified LODs
       const okScript = `
-bpy.ops.mesh.primitive_ico_sphere_add(subdivisions=3, radius=1.0)
-bpy.context.active_object.name = "Sandboxed_Core"
+mesh = bpy.data.meshes.new("CoreMesh")
+bm = bmesh.new()
+bmesh.ops.create_icosphere(bm, subdivisions=3, radius=1.0)
+bm.to_mesh(mesh)
+bm.free()
+obj = bpy.data.objects.new("Sandboxed_Core", mesh)
+bpy.context.collection.objects.link(obj)
 `;
       const okWorkspace = await makeTempDir("pm-blender-sec-ok-");
       const okReceipt = await runBlenderAssetJob(

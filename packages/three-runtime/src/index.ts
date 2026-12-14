@@ -142,6 +142,7 @@ export {
 export {
   collectNamedSockets,
   createConfiguredGltfLoader,
+  loadConfiguredGlb,
   loadActorWithContract,
   loadMeshoptDecoder,
   updateSeatedPilotOnVehicle,
