@@ -737,4 +737,133 @@ describe("MediaJobJournal", () => {
       reopened.close();
     }
   });
+
+  it("persists Blender job receipts with SHA-256 artifact hashes, reclaims dead owners, and supports cache invalidation", async () => {
+    const dir = await makeTempDir();
+    const dbPath = path.join(dir, "media-jobs.sqlite");
+    const alivePids = new Set<number>([process.pid, 99101]);
+
+    const journal = new MediaJobJournal(dbPath, { isPidAlive: (pid) => alivePids.has(pid) });
+    try {
+      const claim1 = journal.claimBlenderJob({
+        jobKey: FP_A,
+        jobId: "blender-job-1",
+        slotId: "hero_car",
+        outputRelDir: "assets/hero_car",
+        ownerPid: 99101,
+      });
+      expect(claim1.action).toBe("execute");
+      expect(claim1.record.status).toBe("running");
+
+      // While owner PID 99101 is alive, another caller sees in_progress
+      const concurrent = journal.claimBlenderJob({
+        jobKey: FP_A,
+        jobId: "blender-job-2",
+        slotId: "hero_car",
+        outputRelDir: "assets/hero_car",
+        ownerPid: process.pid,
+      });
+      expect(concurrent.action).toBe("in_progress");
+
+      // Crash owner PID 99101 -> dead owner gets reclaimed cleanly
+      alivePids.delete(99101);
+      const reclaimed = journal.claimBlenderJob({
+        jobKey: FP_A,
+        jobId: "blender-job-3",
+        slotId: "hero_car",
+        outputRelDir: "assets/hero_car",
+        ownerPid: process.pid,
+      });
+      expect(reclaimed.action).toBe("execute");
+      expect(reclaimed.record.version).toBe(claim1.record.version + 1);
+
+      const receipt = {
+        receiptVersion: 1 as const,
+        jobKey: FP_A,
+        jobId: "blender-job-3",
+        slotId: "hero_car",
+        status: "completed" as const,
+        mode: "parametric-library" as const,
+        sandboxMode: "os-sandbox-verified" as const,
+        originMode: "strict-original" as const,
+        blenderVersion: "5.3.0",
+        platform: "darwin",
+        seed: 42,
+        optimizerVersion: "glb-wasm-optimizer-v2-draco-p16n12uv16",
+        rawBlendRelPath: "assets/hero_car/hero_car.blend",
+        rawGlbRelPath: "assets/hero_car/hero_car_raw.glb",
+        lodEntries: [
+          {
+            slotId: "hero_car",
+            archetype: "landmark-prop" as const,
+            lodTier: "near-0-30m" as const,
+            glbRelPath: "assets/hero_car/hero_car_lod0.glb",
+            glbSha256Hex: HASH_GLB,
+            textureHashes: {},
+            boundsMeters: { min: [-1, 0, -2], max: [1, 1.3, 2] } as {
+              min: [number, number, number];
+              max: [number, number, number];
+            },
+            pivot: [0, 0, 0] as [number, number, number],
+            triangleCount: 48_000,
+            materialCount: 4,
+            colliderKind: "box" as const,
+            provenance: {
+              track: "blender-managed" as const,
+              originMode: "strict-original" as const,
+              compilerVersion: "blender-asset-runner-v1+blender-5.3.0",
+              seed: 42,
+            },
+          },
+        ],
+        totalBytes: 123_456,
+        validation: {
+          zeroExternalUris: true,
+          zeroSymlinkEscapes: true,
+          boundsFinite: true,
+          dracoVerified: true,
+          preservedNodeNames: ["Wheel_FL", "Wheel_FR"],
+          animationClipsVerified: true,
+          licenseProvenance: "pressmake-host-library:hero-sports-car-lod0:strict-original",
+        },
+        wallTimeMs: 1200,
+        reusedFromCache: false,
+        warnings: [],
+        completedAtIso: new Date().toISOString(),
+      };
+
+      journal.recordBlenderJobCompleted(FP_A, {
+        receipt,
+        artifactHashes: { "assets/hero_car/hero_car_lod0.glb": HASH_GLB },
+        expectedVersion: reclaimed.record.version,
+      });
+    } finally {
+      journal.close();
+    }
+
+    // Reopen journal across restart -> reuse_completed
+    const reopened = new MediaJobJournal(dbPath);
+    try {
+      const hit = reopened.claimBlenderJob({
+        jobKey: FP_A,
+        jobId: "blender-job-4",
+        slotId: "hero_car",
+        outputRelDir: "assets/hero_car",
+      });
+      expect(hit.action).toBe("reuse_completed");
+      expect(hit.record.artifactHashes["assets/hero_car/hero_car_lod0.glb"]).toBe(HASH_GLB);
+      expect(hit.record.receipt?.slotId).toBe("hero_car");
+
+      expect(reopened.invalidateBlenderJobCache(FP_A, "Corrupted on disk")).toBe(true);
+      const afterInvalidate = reopened.claimBlenderJob({
+        jobKey: FP_A,
+        jobId: "blender-job-5",
+        slotId: "hero_car",
+        outputRelDir: "assets/hero_car",
+      });
+      expect(afterInvalidate.action).toBe("execute");
+    } finally {
+      reopened.close();
+    }
+  });
 });

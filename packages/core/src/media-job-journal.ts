@@ -3,6 +3,8 @@ import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import {
+  BlenderAssetJobReceiptSchema,
+  BlenderAssetJobStatusSchema,
   MediaJobCheckpointSchema,
   MediaJobCollectionOptionsSchema,
   MediaJobKindSchema,
@@ -12,6 +14,8 @@ import {
   Model3dResumeSettingsSchema,
   assertTrackedSourcePath,
   scrubMediaProviderText,
+  type BlenderAssetJobReceipt,
+  type BlenderAssetJobStatus,
   type MediaJobCheckpoint,
   type MediaJobCollectionOptions,
   type MediaJobKind,
@@ -124,6 +128,55 @@ export interface RecordFailedInput {
   confirmedNotExecuted: boolean;
   providerJobId?: string;
   expectedVersion?: number;
+}
+
+export type BlenderJournalJobStatus = "running" | BlenderAssetJobStatus;
+
+export interface BlenderJournalJobRecord {
+  jobKey: string;
+  jobId: string;
+  slotId: string;
+  status: BlenderJournalJobStatus;
+  ownerPid: number | null;
+  outputRelDir: string;
+  artifactHashes: Record<string, string>;
+  receipt: BlenderAssetJobReceipt | null;
+  errorMessage: string | null;
+  version: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ClaimBlenderJobInput {
+  jobKey: string;
+  jobId: string;
+  slotId: string;
+  outputRelDir: string;
+  ownerPid?: number;
+}
+
+export interface ClaimBlenderJobResult {
+  action: "execute" | "reuse_completed" | "in_progress";
+  record: BlenderJournalJobRecord;
+}
+
+export interface RecordBlenderJobCompletedInput {
+  receipt: BlenderAssetJobReceipt;
+  artifactHashes: Record<string, string>;
+  expectedVersion?: number;
+}
+
+export interface RecordBlenderJobOutcomeInput {
+  status: Exclude<BlenderAssetJobStatus, "completed">;
+  receipt?: BlenderAssetJobReceipt;
+  errorMessage?: string;
+  expectedVersion?: number;
+}
+
+export interface BlenderJobListFilter {
+  slotId?: string;
+  status?: BlenderJournalJobStatus;
+  limit?: number;
 }
 
 function sanitizeJsonValue(value: unknown): unknown {
@@ -345,6 +398,25 @@ export class MediaJobJournal {
         this.db.exec(`ALTER TABLE media_jobs ADD COLUMN checkpoint_json TEXT;`);
       }
     });
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS blender_jobs (
+        job_key TEXT PRIMARY KEY,
+        job_id TEXT NOT NULL,
+        slot_id TEXT NOT NULL,
+        status TEXT NOT NULL,
+        owner_pid INTEGER,
+        output_rel_dir TEXT NOT NULL,
+        artifact_hashes_json TEXT NOT NULL,
+        receipt_json TEXT,
+        error_message TEXT,
+        version INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_blender_jobs_slot_status
+        ON blender_jobs(slot_id, status, updated_at DESC);
+    `);
   }
 
   private runTransaction<T>(fn: () => T): T {
@@ -1135,6 +1207,260 @@ export class MediaJobJournal {
     }
     return existing;
   }
+
+  getBlenderJob(jobKey: string): BlenderJournalJobRecord | null {
+    const key = requireSafeIdentity(jobKey, "jobKey");
+    const row = this.db
+      .prepare(`SELECT * FROM blender_jobs WHERE job_key = ?`)
+      .get(key) as Record<string, unknown> | undefined;
+    return row ? mapBlenderJobRow(row) : null;
+  }
+
+  listBlenderJobs(filter?: BlenderJobListFilter): BlenderJournalJobRecord[] {
+    const clauses: string[] = [];
+    const args: Array<string | number> = [];
+    if (filter?.slotId !== undefined) {
+      clauses.push("slot_id = ?");
+      args.push(requireSafeIdentity(filter.slotId, "slotId"));
+    }
+    if (filter?.status !== undefined) {
+      if (filter.status !== "running") BlenderAssetJobStatusSchema.parse(filter.status);
+      clauses.push("status = ?");
+      args.push(filter.status);
+    }
+    const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
+    let limitClause = "";
+    if (filter?.limit !== undefined) {
+      limitClause = " LIMIT ?";
+      args.push(Math.max(0, Math.floor(filter.limit)));
+    }
+    const rows = this.db
+      .prepare(`SELECT * FROM blender_jobs ${where} ORDER BY updated_at DESC, rowid DESC${limitClause}`)
+      .all(...args) as Array<Record<string, unknown>>;
+    return rows.map(mapBlenderJobRow);
+  }
+
+  /**
+   * Durably claims a deterministic Blender asset job by `jobKey`:
+   * - If already `completed` with a valid receipt, returns `reuse_completed` so callers verify
+   *   on-disk SHA-256 hashes and skip re-running Blender.
+   * - If previously `running` under a dead PID (crash recovery), atomically reclaims ownership.
+   */
+  claimBlenderJob(input: ClaimBlenderJobInput): ClaimBlenderJobResult {
+    const jobKey = requireSafeIdentity(input.jobKey, "jobKey");
+    const jobId = requireSafeIdentity(input.jobId, "jobId");
+    const slotId = requireSafeIdentity(input.slotId, "slotId");
+    const outputRelDir = assertSafeLocalPath(input.outputRelDir);
+    const ownerPid = normalizeOwnerPid(input.ownerPid);
+
+    return this.runTransaction(() => {
+      const existing = this.getBlenderJob(jobKey);
+      const now = new Date().toISOString();
+      if (!existing) {
+        this.db
+          .prepare(
+            `INSERT INTO blender_jobs (
+              job_key, job_id, slot_id, status, owner_pid, output_rel_dir,
+              artifact_hashes_json, receipt_json, error_message, version, created_at, updated_at
+            ) VALUES (?, ?, ?, 'running', ?, ?, '{}', NULL, NULL, 1, ?, ?)`,
+          )
+          .run(jobKey, jobId, slotId, ownerPid, outputRelDir, now, now);
+        return { action: "execute", record: this.requireExistingBlenderJob(jobKey) };
+      }
+
+      if (existing.status === "completed" && existing.receipt !== null) {
+        return { action: "reuse_completed", record: existing };
+      }
+
+      if (existing.status === "running" && existing.ownerPid !== null && this.isPidAlive(existing.ownerPid)) {
+        return { action: "in_progress", record: existing };
+      }
+
+      const nextVersion = existing.version + 1;
+      const res = this.db
+        .prepare(
+          `UPDATE blender_jobs
+           SET job_id = ?,
+               slot_id = ?,
+               status = 'running',
+               owner_pid = ?,
+               output_rel_dir = ?,
+               error_message = NULL,
+               version = ?,
+               updated_at = ?
+           WHERE job_key = ? AND version = ?`,
+        )
+        .run(jobId, slotId, ownerPid, outputRelDir, nextVersion, now, jobKey, existing.version);
+      if (res.changes !== 1) {
+        return { action: "in_progress", record: this.requireExistingBlenderJob(jobKey) };
+      }
+      return { action: "execute", record: this.requireExistingBlenderJob(jobKey) };
+    });
+  }
+
+  recordBlenderJobCompleted(
+    jobKey: string,
+    params: RecordBlenderJobCompletedInput,
+  ): BlenderJournalJobRecord {
+    const key = requireSafeIdentity(jobKey, "jobKey");
+    const receipt = BlenderAssetJobReceiptSchema.parse(params.receipt);
+    const normalizedHashes: Record<string, string> = {};
+    for (const [relPath, hash] of Object.entries(params.artifactHashes)) {
+      const cleanRel = assertSafeLocalPath(relPath);
+      const cleanHash = hash.trim().toLowerCase();
+      if (!isValidSha256Hex(cleanHash)) {
+        throw new Error(`MediaJobJournal: invalid SHA-256 hash for Blender artifact "${cleanRel}"`);
+      }
+      normalizedHashes[cleanRel] = cleanHash;
+    }
+
+    return this.runTransaction(() => {
+      const existing = this.requireExistingBlenderJob(key, params.expectedVersion);
+      const now = new Date().toISOString();
+      const nextVersion = existing.version + 1;
+      const res = this.db
+        .prepare(
+          `UPDATE blender_jobs
+           SET job_id = ?,
+               slot_id = ?,
+               status = 'completed',
+               owner_pid = NULL,
+               artifact_hashes_json = ?,
+               receipt_json = ?,
+               error_message = NULL,
+               version = ?,
+               updated_at = ?
+           WHERE job_key = ? AND version = ?`,
+        )
+        .run(
+          receipt.jobId,
+          receipt.slotId,
+          JSON.stringify(normalizedHashes),
+          JSON.stringify(receipt),
+          nextVersion,
+          now,
+          key,
+          existing.version,
+        );
+      if (res.changes !== 1) {
+        throw new MediaJobConflictError(`Concurrent modification on Blender job "${key}"`);
+      }
+      return this.requireExistingBlenderJob(key);
+    });
+  }
+
+  recordBlenderJobOutcome(
+    jobKey: string,
+    params: RecordBlenderJobOutcomeInput,
+  ): BlenderJournalJobRecord {
+    const key = requireSafeIdentity(jobKey, "jobKey");
+    const status = BlenderAssetJobStatusSchema.parse(params.status);
+    if (status === "completed") {
+      throw new Error("Use recordBlenderJobCompleted for completed Blender jobs");
+    }
+    const receipt = params.receipt ? BlenderAssetJobReceiptSchema.parse(params.receipt) : null;
+    const safeError = params.errorMessage
+      ? scrubMediaProviderText(params.errorMessage.trim())
+      : receipt?.errorMessage ?? null;
+
+    return this.runTransaction(() => {
+      const existing = this.requireExistingBlenderJob(key, params.expectedVersion);
+      const now = new Date().toISOString();
+      const nextVersion = existing.version + 1;
+      const res = this.db
+        .prepare(
+          `UPDATE blender_jobs
+           SET status = ?,
+               owner_pid = NULL,
+               receipt_json = ?,
+               error_message = ?,
+               version = ?,
+               updated_at = ?
+           WHERE job_key = ? AND version = ?`,
+        )
+        .run(
+          status,
+          receipt ? JSON.stringify(receipt) : null,
+          safeError,
+          nextVersion,
+          now,
+          key,
+          existing.version,
+        );
+      if (res.changes !== 1) {
+        throw new MediaJobConflictError(`Concurrent modification on Blender job "${key}"`);
+      }
+      return this.requireExistingBlenderJob(key);
+    });
+  }
+
+  invalidateBlenderJobCache(jobKey: string, reason = "On-disk artifact hash check failed"): boolean {
+    const key = requireSafeIdentity(jobKey, "jobKey");
+    const safeReason = scrubMediaProviderText(reason);
+    return this.runTransaction(() => {
+      const existing = this.getBlenderJob(key);
+      if (!existing) return false;
+      const now = new Date().toISOString();
+      const res = this.db
+        .prepare(
+          `UPDATE blender_jobs
+           SET status = 'failed',
+               owner_pid = NULL,
+               receipt_json = NULL,
+               artifact_hashes_json = '{}',
+               error_message = ?,
+               version = version + 1,
+               updated_at = ?
+           WHERE job_key = ? AND version = ?`,
+        )
+        .run(safeReason, now, key, existing.version);
+      return res.changes === 1;
+    });
+  }
+
+  private requireExistingBlenderJob(jobKey: string, expectedVersion?: number): BlenderJournalJobRecord {
+    const existing = this.getBlenderJob(jobKey);
+    if (!existing) {
+      throw new MediaJobConflictError(`Blender job not found: ${jobKey}`);
+    }
+    if (expectedVersion !== undefined && existing.version !== expectedVersion) {
+      throw new MediaJobConflictError(
+        `Blender job "${jobKey}" version conflict: expected ${expectedVersion}, actual ${existing.version}`,
+      );
+    }
+    return existing;
+  }
+}
+
+function mapBlenderJobRow(row: Record<string, unknown>): BlenderJournalJobRecord {
+  const statusRaw = String(row.status);
+  const status: BlenderJournalJobStatus =
+    statusRaw === "running" ? "running" : BlenderAssetJobStatusSchema.parse(statusRaw);
+  const parsedHashes =
+    typeof row.artifact_hashes_json === "string"
+      ? (JSON.parse(row.artifact_hashes_json) as Record<string, string>)
+      : {};
+  const receipt =
+    typeof row.receipt_json === "string"
+      ? BlenderAssetJobReceiptSchema.parse(JSON.parse(row.receipt_json))
+      : null;
+  return {
+    jobKey: String(row.job_key),
+    jobId: String(row.job_id),
+    slotId: String(row.slot_id),
+    status,
+    ownerPid: row.owner_pid === null || row.owner_pid === undefined ? null : Number(row.owner_pid),
+    outputRelDir: String(row.output_rel_dir),
+    artifactHashes: parsedHashes,
+    receipt,
+    errorMessage:
+      row.error_message === null || row.error_message === undefined
+        ? null
+        : scrubMediaProviderText(String(row.error_message)),
+    version: Number(row.version),
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at),
+  };
 }
 
 function canRecordProviderProgress(status: MediaJobStatus): boolean {

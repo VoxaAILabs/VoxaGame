@@ -1,0 +1,313 @@
+import { execFile } from "node:child_process";
+import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { promisify } from "node:util";
+import { afterEach, describe, expect, it } from "vitest";
+import { sha256Hex } from "@pressmake/protocol/node";
+import {
+  buildBlenderSandboxArgs,
+  buildIsolatedBlenderEnv,
+  buildMacosSeatbeltProfile,
+  checkBlenderPythonScriptSafety,
+  runBlenderInSandbox,
+  scanBlenderJobOutputs,
+  verifyBlenderOsSandbox,
+} from "./blender-sandbox.js";
+import { discoverBlenderCli, probeBlenderGltfExporter } from "./blender-tools.js";
+
+const execFileAsync = promisify(execFile);
+const tempDirs: string[] = [];
+
+async function makeTempDir(prefix: string): Promise<string> {
+  const dir = await mkdtemp(path.join(os.tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+function buildGlbFromJson(gltfJson: Record<string, unknown>, binPayload?: Buffer): Buffer {
+  const rawJson = Buffer.from(JSON.stringify(gltfJson), "utf8");
+  const jsonPad = (4 - (rawJson.length % 4)) % 4;
+  const jsonChunk = jsonPad ? Buffer.concat([rawJson, Buffer.alloc(jsonPad, 0x20)]) : rawJson;
+  const binBuf = binPayload ?? Buffer.alloc(0);
+  const binPad = (4 - (binBuf.length % 4)) % 4;
+  const binChunk = binPad ? Buffer.concat([binBuf, Buffer.alloc(binPad)]) : binBuf;
+  const hasBin = binChunk.length > 0;
+  const totalLen = 12 + 8 + jsonChunk.length + (hasBin ? 8 + binChunk.length : 0);
+  const header = Buffer.alloc(20);
+  header.write("glTF", 0, "ascii");
+  header.writeUInt32LE(2, 4);
+  header.writeUInt32LE(totalLen, 8);
+  header.writeUInt32LE(jsonChunk.length, 12);
+  header.writeUInt32LE(0x4e4f534a, 16);
+  if (!hasBin) {
+    return Buffer.concat([header, jsonChunk]);
+  }
+  const binHeader = Buffer.alloc(8);
+  binHeader.writeUInt32LE(binChunk.length, 0);
+  binHeader.writeUInt32LE(0x004e4942, 4);
+  return Buffer.concat([header, jsonChunk, binHeader, binChunk]);
+}
+
+afterEach(async () => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop()!;
+    await rm(dir, { recursive: true, force: true }).catch(() => {});
+  }
+});
+
+describe("blender-sandbox unit & static security gates", () => {
+  it("constructs fixed controlled Blender CLI args and stripped isolated env", () => {
+    const args = buildBlenderSandboxArgs("/tmp/loader.py", ["--", "--flag"]);
+    expect(args.slice(0, 7)).toEqual([
+      "--background",
+      "--factory-startup",
+      "--disable-autoexec",
+      "--python-exit-code",
+      "1",
+      "--python",
+      "/tmp/loader.py",
+    ]);
+
+    const prevToken = process.env.OPENAI_API_KEY;
+    const prevProxy = process.env.HTTPS_PROXY;
+    process.env.OPENAI_API_KEY = "sk-test-secret-should-not-leak";
+    process.env.HTTPS_PROXY = "http://127.0.0.1:9999";
+    try {
+      const env = buildIsolatedBlenderEnv({
+        scratchDir: "/tmp/pm-scratch-test",
+        inputDir: "/tmp/pm-in-test",
+        outputDir: "/tmp/pm-out-test",
+      });
+      expect(env.OPENAI_API_KEY).toBeUndefined();
+      expect(env.HTTPS_PROXY).toBeUndefined();
+      expect(env.HOME).toBe(path.join(path.resolve("/tmp/pm-scratch-test"), "home"));
+      expect(env.TMPDIR).toBe(path.join(path.resolve("/tmp/pm-scratch-test"), "tmp"));
+      expect(env.PYTHONNOUSERSITE).toBe("1");
+      expect(() =>
+        buildIsolatedBlenderEnv({
+          scratchDir: "/tmp/pm-scratch-test",
+          outputDir: "/tmp/pm-out-test",
+          extra: { GH_TOKEN: "ghp_secret" },
+        }),
+      ).toThrow(/sensitive environment variable/i);
+    } finally {
+      if (prevToken === undefined) delete process.env.OPENAI_API_KEY;
+      else process.env.OPENAI_API_KEY = prevToken;
+      if (prevProxy === undefined) delete process.env.HTTPS_PROXY;
+      else process.env.HTTPS_PROXY = prevProxy;
+    }
+  });
+
+  it("blocks dangerous Python scripts and enforces exact scriptSourceSha256", () => {
+    const cleanScript = `
+import math, bpy, bmesh
+bm = bmesh.new()
+bmesh.ops.create_cube(bm, size=1.0)
+`;
+    const cleanSha = sha256Hex(Buffer.from(cleanScript, "utf8"));
+    expect(checkBlenderPythonScriptSafety(cleanScript, cleanSha)).toEqual({
+      ok: true,
+      sha256: cleanSha,
+      violations: [],
+    });
+
+    const mismatch = checkBlenderPythonScriptSafety(cleanScript, "0".repeat(64));
+    expect(mismatch.ok).toBe(false);
+    expect(mismatch.violations.some((v) => v.startsWith("SCRIPT_SHA256_MISMATCH"))).toBe(true);
+
+    const malicious = `
+import subprocess, socket, urllib.request, ctypes, os
+os.system("id")
+eval("1+1")
+p = "/Users/victim/.ssh/id_rsa"
+`;
+    const bad = checkBlenderPythonScriptSafety(malicious);
+    expect(bad.ok).toBe(false);
+    expect(bad.violations).toEqual(
+      expect.arrayContaining([
+        "FORBIDDEN_IMPORT:subprocess",
+        "FORBIDDEN_IMPORT:socket",
+        "FORBIDDEN_IMPORT:urllib",
+        "FORBIDDEN_IMPORT:ctypes",
+        "FORBIDDEN_OS_CALL",
+        "FORBIDDEN_EXEC_OR_EVAL",
+        "FORBIDDEN_HARDCODED_ABS_PATH",
+      ]),
+    );
+  });
+
+  it("fails closed to library-only on platforms without a verified OS sandbox", async () => {
+    const res = await verifyBlenderOsSandbox({
+      executablePath: "/nonexistent/blender",
+      platform: "linux",
+    });
+    expect(res.sandboxMode).toBe("library-only");
+    expect(res.verification.engine).toBe("none");
+    expect(res.verification.denyHomeRead).toBe(false);
+  });
+
+  it("generates a strict macOS Seatbelt SBPL profile", () => {
+    const sb = buildMacosSeatbeltProfile({
+      executablePath: "/Applications/Blender.app/Contents/MacOS/Blender",
+      inputDir: "/private/tmp/job/in",
+      scratchDir: "/private/tmp/job/scratch",
+      outputDir: "/private/tmp/job/out",
+      realHomeDir: "/Users/example",
+    });
+    expect(sb).toContain("(deny default)");
+    expect(sb).toContain("(deny network*)");
+    expect(sb).toContain("(deny process-exec)");
+    expect(sb).toContain('(allow process-exec (literal "/Applications/Blender.app/Contents/MacOS/Blender"))');
+    expect(sb).toContain('(subpath "/Users/example")');
+  });
+
+  it("rejects symlink escapes, external glTF URIs, and oversized output in scanBlenderJobOutputs", async () => {
+    const root = await makeTempDir("pm-scan-");
+    const outDir = path.join(root, "out");
+    await mkdir(outDir, { recursive: true });
+    const outsideSecret = path.join(root, "secret.txt");
+    await writeFile(outsideSecret, "secret-data", "utf8");
+
+    // 1. Symlink escape
+    const symDir = path.join(root, "out-sym");
+    await mkdir(symDir, { recursive: true });
+    await symlink(outsideSecret, path.join(symDir, "escape.glb"));
+    const symScan = await scanBlenderJobOutputs({ outputDir: symDir, maxOutputBytes: 1024 * 1024 });
+    expect(symScan.ok).toBe(false);
+    expect(symScan.zeroSymlinkEscapes).toBe(false);
+    expect(symScan.violations.some((v) => v.startsWith("SYMLINK_ESCAPE:"))).toBe(true);
+
+    // 2. External URI in GLB (https:// and ../)
+    const uriDir = path.join(root, "out-uri");
+    await mkdir(uriDir, { recursive: true });
+    const evilGlb = buildGlbFromJson({
+      asset: { version: "2.0" },
+      buffers: [{ byteLength: 12, uri: "../secret.bin" }],
+      images: [{ uri: "https://evil.example/exfil.png" }],
+    });
+    await writeFile(path.join(uriDir, "evil.glb"), evilGlb);
+    const uriScan = await scanBlenderJobOutputs({ outputDir: uriDir, maxOutputBytes: 1024 * 1024 });
+    expect(uriScan.ok).toBe(false);
+    expect(uriScan.zeroExternalUris).toBe(false);
+    expect(uriScan.violations.some((v) => v.includes("https://evil.example/exfil.png"))).toBe(true);
+    expect(uriScan.violations.some((v) => v.includes("../secret.bin"))).toBe(true);
+
+    // 3. Clean embedded GLB passes
+    const cleanDir = path.join(root, "out-clean");
+    await mkdir(cleanDir, { recursive: true });
+    const cleanGlb = buildGlbFromJson(
+      {
+        asset: { version: "2.0" },
+        buffers: [{ byteLength: 4 }],
+      },
+      Buffer.alloc(4),
+    );
+    await writeFile(path.join(cleanDir, "clean.glb"), cleanGlb);
+    const cleanScan = await scanBlenderJobOutputs({ outputDir: cleanDir, maxOutputBytes: 1024 * 1024 });
+    expect(cleanScan.ok).toBe(true);
+    expect(cleanScan.zeroSymlinkEscapes).toBe(true);
+    expect(cleanScan.zeroExternalUris).toBe(true);
+    expect(cleanScan.totalFiles).toBe(1);
+    expect(cleanScan.totalBytes).toBe(cleanGlb.byteLength);
+
+    // 4. Byte budget rejection
+    const overBudget = await scanBlenderJobOutputs({ outputDir: cleanDir, maxOutputBytes: 16 });
+    expect(overBudget.ok).toBe(false);
+    expect(overBudget.violations.some((v) => v.startsWith("MAX_OUTPUT_BYTES_EXCEEDED:"))).toBe(true);
+  });
+});
+
+describe("blender-sandbox REAL Blender + macOS Seatbelt verification", () => {
+  it(
+    "probes real Blender CLI, io_scene_gltf2, and verifies all 4 OS Seatbelt denial probes",
+    async () => {
+      const discovery = await discoverBlenderCli();
+      if (!discovery.compatible || !discovery.realPath) {
+        return;
+      }
+      const gltfProbe = await probeBlenderGltfExporter({ executablePath: discovery.realPath });
+      expect(gltfProbe.available).toBe(true);
+
+      if (process.platform !== "darwin") return;
+      const verified = await verifyBlenderOsSandbox({ executablePath: discovery.realPath });
+      expect(verified.sandboxMode).toBe("os-sandbox-verified");
+      expect(verified.verification.engine).toBe("macos-seatbelt");
+      expect(verified.verification.denyHomeRead).toBe(true);
+      expect(verified.verification.denyNetwork).toBe(true);
+      expect(verified.verification.denySubprocess).toBe(true);
+      expect(verified.verification.writeScopedToOutput).toBe(true);
+    },
+    60_000,
+  );
+
+  it(
+    "terminates real Blender process tree cleanly on timeout and abort with zero zombie processes",
+    async () => {
+      const discovery = await discoverBlenderCli();
+      if (!discovery.compatible || !discovery.realPath) {
+        return;
+      }
+      const root = await makeTempDir("pm-blender-kill-");
+      const inputDir = path.join(root, "in");
+      const scratchDir = path.join(root, "scratch");
+      const outputDir = path.join(root, "out");
+      await Promise.all([
+        mkdir(inputDir, { recursive: true }),
+        mkdir(scratchDir, { recursive: true }),
+        mkdir(outputDir, { recursive: true }),
+      ]);
+
+      const marker = `pm_kill_probe_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+      const sleeperPath = path.join(inputDir, `${marker}.py`);
+      await writeFile(
+        sleeperPath,
+        `import time\nprint("STARTED:${marker}", flush=True)\ntime.sleep(30)\n`,
+        "utf8",
+      );
+
+      const sandboxMode = process.platform === "darwin" ? "os-sandbox-verified" : "library-only";
+
+      // 1. Timeout kill
+      const timeoutRes = await runBlenderInSandbox({
+        executablePath: discovery.realPath,
+        hostLoaderPath: sleeperPath,
+        paths: { inputDir, scratchDir, outputDir },
+        sandboxMode,
+        wallClockLimitMs: 1_500,
+      });
+      expect(timeoutRes.timedOut).toBe(true);
+
+      // 2. AbortController cancel
+      const ac = new AbortController();
+      const abortTimer = setTimeout(() => ac.abort(), 1_200);
+      try {
+        const abortRes = await runBlenderInSandbox({
+          executablePath: discovery.realPath,
+          hostLoaderPath: sleeperPath,
+          paths: { inputDir, scratchDir, outputDir },
+          sandboxMode,
+          wallClockLimitMs: 25_000,
+          signal: ac.signal,
+        });
+        expect(abortRes.aborted).toBe(true);
+      } finally {
+        clearTimeout(abortTimer);
+      }
+
+      // Confirm zero lingering Blender processes referencing our unique sleeper script
+      if (process.platform !== "win32") {
+        await new Promise((r) => setTimeout(r, 250));
+        let leftover = "";
+        try {
+          const { stdout } = await execFileAsync("/usr/bin/pgrep", ["-f", marker]);
+          leftover = stdout.trim();
+        } catch {
+          leftover = "";
+        }
+        expect(leftover).toBe("");
+      }
+    },
+    45_000,
+  );
+});
