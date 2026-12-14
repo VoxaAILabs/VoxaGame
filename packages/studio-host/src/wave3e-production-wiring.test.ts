@@ -873,7 +873,7 @@ describe("Background refinement promotion", () => {
         expect(authorBases, stage?.unmetNote).toEqual(lastRound === 2 ? [1, 2] : shouldRetry ? [1, 1] : [1]);
         await expect(grants.at(-1)!()).rejects.toThrow(/ended/);
         if (scenario === "CAS changed") {
-          expect(pairs).toEqual([[8, 8]]);
+          expect(pairs).toEqual([[4, 4]]);
           expect(commits).toHaveLength(0);
           expect(await readFile(path.join(dir, "src/main.ts"), "utf8")).toBe("// preserved user edit");
           expect((await host.getProjectState()).pointers).toMatchObject({ previewRev: 1, casVersion: 2 });
@@ -888,7 +888,7 @@ describe("Background refinement promotion", () => {
           expect(receipt.activeDraftRevision, stage?.unmetNote).toBe(2);
           expect(commits).toHaveLength(1);
           expect(builds).toHaveLength(3);
-          expect(pairs).toEqual([[8, 8]]);
+          expect(pairs).toEqual([[4, 4]]);
           expect(receipt.runs?.filter(r => r.stage === "targeted-refinement").map(r => r.repairIndex)).toEqual([0, 1]);
           expect(receipt.refinementFailures).toMatchObject([{ outcome: "refinement_verification_failed",
             candidateSourceRev: expect.stringMatching(/^[0-9a-f]{64}$/) }]);
@@ -954,7 +954,7 @@ describe("Background refinement promotion", () => {
         expect(commits).toHaveLength(lastRound);
         expect(settled).toEqual(authorBases.map(revision => revision + 1));
         expect(reviewSizes).toEqual(Array(lastRound + 1).fill(8));
-        expect(pairs).toEqual(Array(lastRound).fill([8, 8]));
+        expect(pairs).toEqual(Array(lastRound).fill([4, 4]));
         expect(builds).toHaveLength(lastRound + 1);
         expect(receipt.runs?.filter(r => r.stage === "targeted-refinement").map(r => r.runId))
           .toEqual(authorBases.map(i => "round-" + i));

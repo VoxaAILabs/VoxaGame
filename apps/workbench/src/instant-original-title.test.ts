@@ -24,6 +24,15 @@ describe("deriveInstantOriginalTitle", () => {
     expect(deriveInstantOriginalTitle("Create a cozy island ferry game")).toBe("cozy island ferry game");
   });
 
+  it("skips leading quality clauses without copying a reference title", () => {
+    expect(deriveInstantOriginalTitle("Build a breathtaking, photorealistic AAA-quality 3D vehicular soccer game inspired by Rocket League, using Blender. More details.")).toBe("Vehicular Soccer");
+    expect(deriveInstantOriginalTitle("Design an ultra-realistic, cinematic, high-fidelity archery game using WebGPU")).toBe("Archery");
+    expect(deriveInstantOriginalTitle("Build a forest puzzle game inspired by another title")).toBe("Forest Puzzle");
+    expect(deriveInstantOriginalTitle("Make a breathtaking, photorealistic 3D game using a kit", { locale: "en" })).toBe("Original Game");
+    expect(deriveInstantOriginalTitle('Create a game called "Breathtaking, AAA-quality!"')).toBe("Breathtaking, AAA-quality!");
+    expect(deriveInstantOriginalTitle("Build a cinematic, 3D 星海探险 game using local tools")).toBe("星海探险");
+  });
+
   it("extracts explicit user-provided titles in Chinese and English quotes", () => {
     expect(deriveInstantOriginalTitle("帮我做个赛车游戏，叫《极速光轮 F1》")).toBe("极速光轮 F1");
     expect(deriveInstantOriginalTitle('Make a 3D mech racer named "Apex Horizon" with drift')).toBe("Apex Horizon");

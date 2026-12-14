@@ -2,6 +2,7 @@ import { chromium, type Browser, type Page } from "playwright-core";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import {
   ART_RECIPE_FAMILY_IDS,
+  CANONICAL_TEMPLATE_CATALOG,
   ART_RECIPE_PRESETS,
   type ArtRecipeFamilyId,
   type EnhancePromptResult,
@@ -2094,7 +2095,9 @@ describe("Workbench Phase 2/3 Studio UX — Real Chromium Regression", () => {
     const tplCards = modal.locator("#new-proj-template-grid .template-card");
     expect(await modal.locator(".modal-card-new-proj").evaluate(noHorizontalOverflow)).toBe(true);
     const tplCount = await tplCards.count();
-    expect(tplCount).toBe(6);
+    const expected = CANONICAL_TEMPLATE_CATALOG.filter(t => t.engineId !== "godot-4").map(t => t.skeletonId);
+    expect(await tplCards.evaluateAll(nodes => nodes.map(node => node.getAttribute("data-skeleton-id")).sort())).toEqual(expected.sort());
+    expect(tplCount).toBe(expected.length);
     const loadedImgCount = await modal.locator("#new-proj-template-grid .template-card img.pm-arcade-cover-img").count();
     expect(loadedImgCount).toBe(tplCount);
     const decodedCoverCount = await modal.evaluate(async () => {

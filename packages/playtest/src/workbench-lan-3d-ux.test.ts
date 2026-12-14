@@ -1156,7 +1156,11 @@ describe("Workbench LAN Mobile QR Modal & 3D Assets Workshop UX", () => {
     const visibleAssetsText = await p.locator("#view-assets").innerText();
     expect(visibleAssetsText).not.toContain("恢复 / 拉取结果");
     expect(visibleAssetsText).not.toContain("后台 3D 模型");
-    expect(visibleAssetsText).not.toContain("Voxa3D");
+    // Only the dedicated provider credit can show a brand. Controls and status copy remain vendor-neutral.
+    const credit = p.locator("#studio3d-voxa-powered");
+    expect(await credit.isVisible()).toBe(true);
+    expect(await credit.innerText()).toContain("Powered by Voxa3D");
+    expect(visibleAssetsText.replace(await credit.innerText(), "")).not.toContain("Voxa3D");
     expect(visibleAssetsText).not.toContain("PBR 材质 (textured)");
     expect(visibleAssetsText).not.toContain("Blender 转换");
 
