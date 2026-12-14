@@ -296,12 +296,13 @@ describe("Phase 5 — P0 Blank-Project First-Turn Policy Binding & Brief Fidelit
       requiresCohesiveFleet: true,
     });
 
-    // 4. Verify <pressmake-look-spec> injected into system prompt reflects cartoon-circuit and NEVER forces coastal_kit.
+    // 4. Blank keeps the bound theme and IBL in look-spec.json, but offers the preset
+    // as optional context without prescribing an offline asset pack to the author.
     const lookSpecMatch = /<pressmake-look-spec[\s\S]*?<\/pressmake-look-spec>/.exec(capturedSystemPrompt);
     expect(lookSpecMatch).not.toBeNull();
-    expect(lookSpecMatch![0]).toContain('<pressmake-look-spec preset="stylized-cel" ibl="alpine-day" theme="cartoon-circuit"');
-    expect(lookSpecMatch![0]).toContain('["hdri/alpine-day"]');
-    expect(lookSpecMatch![0]).not.toContain('"models/coastal_kit"');
+    expect(lookSpecMatch![0]).toContain('<pressmake-look-spec preset="stylized-cel" optional="true">');
+    expect(lookSpecMatch![0]).toContain("Lighting: daylight");
+    expect(lookSpecMatch![0]).not.toMatch(/ibl=|theme=|hdri\/|models\/coastal_kit|materialize_art_kit/);
 
     // 5. Verify reviewContext carries structured brief-fidelity checklist + theme + policy.
     expect(candidateReviewContext?.worldTheme).toBe("cartoon-circuit");
