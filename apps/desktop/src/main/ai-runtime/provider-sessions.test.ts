@@ -140,6 +140,25 @@ function makeSettledRunResult(provider: string, modelId: string): CodingRunResul
 }
 
 describe("Wave 3C — Desktop Staged Provider Session Routing & Honest Execution Receipts", () => {
+  it("keeps #120 as attempt diagnostics after #135 succeeds and awaits Host publication", async () => {
+    const rootDir = await mkdtemp(path.join(os.tmpdir(), "pm-stage-recovery-"));
+    tempDirs.push(rootDir);
+    const host = makeMockHost({ rootDir, settings: AiSettingsSchema.parse({ activeEngine: "pi-byok",
+      byok: { presetId: "google", modelId: "gemini-4-neon" } }), secrets: { google: "test-key" } });
+    vi.spyOn(PiCodingSession.prototype, "run").mockImplementation(async function (this: PiCodingSession) {
+      const cb = (this as unknown as { options: { hostToolCallbacks: { onStageAction: (a: string, ok: boolean) => void } } })
+        .options.hostToolCallbacks;
+      cb.onStageAction("pressmake_playtest_candidate", false);
+      cb.onStageAction("pressmake_playtest_candidate", true);
+      return makeSettledRunResult("google", "gemini-4-neon");
+    });
+    const result = await runDesktopStagedAgentTurn(host, makeMockMediaExecutor(), makeTurnRequest(rootDir),
+      { stage: "bootstrap-playable" }, () => {}, new AbortController().signal);
+    expect(result.stageReceipt).toMatchObject({ status: "pending", attemptId: "att-stage-1",
+      attemptFailures: ["pressmake_playtest_candidate"], inputTokens: 1200, estimatedCostUsd: 0.012 });
+    host.getOrOpenMediaJobJournal().close();
+  });
+
   it("collects only real configured & enabled LLM providers and routes stages to matching capabilities", async () => {
     const rootDir = await mkdtemp(path.join(os.tmpdir(), "pm-desktop-stage-"));
     tempDirs.push(rootDir);

@@ -83,6 +83,7 @@ interface CodexStoredPayload {
 }
 
 export interface CodexCodingSessionOptions {
+  readonly blindReview?: boolean;
   binaryPath?: string;
   modelId?: string;
   reasoningEffort?: string;
@@ -598,6 +599,7 @@ export class CodexCodingSession implements CodingSession {
     const mode = request.mode ?? "execute";
     const allowInlineImages = mode === "execute" && this.options.imageGenerationEnabled !== false &&
       !request.blockedMediaKinds?.includes("image");
+    const blind = this.options.blindReview === true;
     const isReadOnlyMode = mode === "plan" || mode === "text";
     const useServerPool = Boolean(this.options.serverPool) && mode !== "text";
     const onAbort = () => {
@@ -647,6 +649,8 @@ export class CodexCodingSession implements CodingSession {
         throw new Error("本机未找到可用的 Codex CLI，请在设置中检查 Codex 路径或改用 API Key 模式。");
       }
 
+      if (blind && (mode !== "text" || request.skills || this.options.initialSnapshot ||
+          !request.userAttachments?.length)) throw new Error("Invalid review isolation");
       // M3.3-1: Single-materialize direct edit when candidate is ALREADY outside `.pressmake/` and `/tmp`!
       const directInPlace = await canEditCandidateDirectlyInPlace(
         request.workspaceDir,
@@ -822,6 +826,10 @@ export class CodexCodingSession implements CodingSession {
       const handlers = {
         onExit: (msg: string) => settleTurn({ ok: false, errorMessage: msg }),
         onServerRequest: async (_id: string | number, method: string, params: Record<string, unknown>) => {
+          if (blind) {
+            void attempt.abort();
+            throw new Error("Tool requests are forbidden in visual review");
+          }
           if (method === "item/tool/call") {
             const p = (async () => {
               if (attemptAbort.signal.aborted || turnFinished || !turnStarting || !activeThreadId ||
@@ -990,6 +998,10 @@ export class CodexCodingSession implements CodingSession {
             const itemId = typeof item?.id === "string" ? item.id : undefined;
             const itemType = typeof item?.type === "string" ? item.type : undefined;
             const normType = itemType?.toLowerCase();
+            if (blind && !["usermessage", "agentmessage", "reasoning"].includes(normType ?? "")) {
+              void attempt.abort();
+              return;
+            }
             if (normType === "agentmessage") {
               if (
                 itemId &&
@@ -1203,6 +1215,14 @@ export class CodexCodingSession implements CodingSession {
       attempt.server = server;
       attemptAbort.signal.throwIfAborted();
 
+      if (blind) {
+        const list = await server.request<{ data?: Array<{ id: string; model?: string; inputModalities?: string[]; isDefault?: boolean }> }>(
+          "model/list", { limit: 100 }, 15_000);
+        if (!list.data?.some(m => (this.options.modelId ? m.id === modelId || m.model === modelId : m.isDefault) &&
+          m.inputModalities?.includes("image"))) {
+          throw new Error("Model has no verified image input");
+        }
+      }
       const readCfg = await server.request<{ config?: Record<string, unknown> }>(
         "config/read",
         { cwd: realIsolatedWs },
@@ -1220,7 +1240,7 @@ export class CodexCodingSession implements CodingSession {
       const networkEnabled = isReadOnlyMode ? false : this.options.shellNetworkMode === "project-allowed";
       const allowedMcpSet = new Set(isReadOnlyMode ? [] : this.options.allowedMcpServers ?? []);
       const profile = isReadOnlyMode ? "pressmake-plan-read-only" : "pressmake-workspace";
-      const fsPerm: Record<string, unknown> = { ":root": "read" };
+      const fsPerm: Record<string, unknown> = { ":root": blind ? "none" : "read" };
       if (mode === "execute") {
         fsPerm[realIsolatedWs] = "write";
         fsPerm[realPrivateTmpDir] = "write";
@@ -1252,6 +1272,9 @@ export class CodexCodingSession implements CodingSession {
         permissions: { [profile]: { filesystem: fsPerm, network: { enabled: networkEnabled } } },
         project_root_markers: [],
         ...CODEX_ISOLATION_CONFIG,
+        ...(blind ? { "features.shell_tool": false, "features.unified_exec": false,
+          "features.skills": false, "features.apply_patch_freeform": false, project_doc_max_bytes: 0,
+          "tools.view_image": false, "features.js_repl": false } : {}),
         "features.image_generation": allowInlineImages,
         "features.apps": false,
         "features.plugins": false,
@@ -1330,7 +1353,7 @@ export class CodexCodingSession implements CodingSession {
             ] : []),
           ].join("\n")
         : "";
-      const developerInstructions = [
+      const developerInstructions = blind ? request.systemPrompt : [
         request.systemPrompt,
         untrustedSearchNote,
         planModeNote,
@@ -1438,18 +1461,19 @@ export class CodexCodingSession implements CodingSession {
       }
       attempt.threadId = activeThreadId;
 
-      const userAttachments = (request.userAttachments ?? []).slice(0, 4);
+      const userAttachments = (request.userAttachments ?? []).slice(0, blind ? 24 : 4);
       const attachedNames: string[] = [];
       const attachedImageUrls: string[] = [];
       for (const att of userAttachments) {
-        const compact = downscalePngDataUrlForAi(att.dataUrl, 1280);
+        const compact = blind ? att.dataUrl : downscalePngDataUrlForAi(att.dataUrl, 1280);
         const parsedAtt = parseStageImageDataUrl(compact);
         if (parsedAtt) {
           attachedImageUrls.push(parsedAtt);
           attachedNames.push(att.name?.trim() || att.id);
         }
       }
-      const attachmentCaption = attachedNames.length
+      if (blind && attachedImageUrls.length !== userAttachments.length) throw new Error("Invalid review frame");
+      const attachmentCaption = !blind && attachedNames.length
         ? `[Attached creator reference images (${attachedNames.length}): ${attachedNames.join(", ")}]`
         : "";
       const answersBlock = formatQuestionnaireAnswers(request.questionnaireAnswers, request.questionnaireQuestions);

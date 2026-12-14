@@ -1994,6 +1994,24 @@ describe("relocateVerifiedPlaytestEvidence uiCraft & layout full relocation + fa
     expect(relocated!.gpuCapabilityProbe).toEqual(gpuProbe);
     expect(relocated!.visualReviewEvidence?.frames[0]?.relPath).toBe("evidence/att-ok/frames/clean-desktop.png");
 
+    const mobileBytes = makeDistinctPng(88);
+    const mobilePath = "evidence/frames/mobile.png";
+    await writeFile(path.join(framesDir, "mobile.png"), mobileBytes);
+    const mobile = { ...manifest, viewport: { id: "mobile" as const, width: 390, height: 844 },
+      frames: [{ ...manifest.frames[0]!, relPath: mobilePath, sha256Hex: sha256Hex(mobileBytes) }] };
+    const dual = { ...baseEvidence, visualCriticVerdict: undefined, visualReviewManifests: [manifest, mobile],
+      environments: [...baseEvidence.environments, { ...baseEvidence.environments[0]!, viewportId: "mobile" as const,
+        viewportWidth: 390, viewportHeight: 844 }] };
+    const move = (id: string) => relocateVerifiedPlaytestEvidence(makeCached(dual),
+      path.join(targetOk, "evidence", id), targetOk);
+    const both = await move("att-both");
+    expect(both?.visualReviewManifests?.[1]?.frames[0]?.relPath).toBe("evidence/att-both/frames/mobile.png");
+    mobile.artifactDigestHex = "0".repeat(64);
+    expect(await move("bad-digest")).toBeNull();
+    mobile.artifactDigestHex = artifactDigestHex;
+    await writeFile(path.join(framesDir, "mobile.png"), pngBytes);
+    expect(await move("bad-mobile")).toBeNull();
+
     // 2. Tampered evidenceManifestHash fails closed (returns null)
     const targetTamperedHash = await makeTempDir("pm-w2d-relocate-badhash-");
     const badManifestHashEv = {

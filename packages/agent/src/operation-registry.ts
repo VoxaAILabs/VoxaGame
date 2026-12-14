@@ -1,6 +1,14 @@
 import { KITBASH_RECIPES } from "@pressmake/core";
 import { Errors } from "typebox/schema";
 import {
+  AssetOriginModeSchema,
+  BlenderJobModeSchema,
+  BlenderLibraryRecipeIdSchema,
+  DEFAULT_BLENDER_MAX_OUTPUT_BYTES,
+  EnvironmentArchetypeSchema,
+  EnvironmentLodTierSchema,
+  EnvironmentSlotColliderKindSchema,
+  MAX_BLENDER_OUTPUT_BYTES,
   ACTOR_BUDGET_TIERS,
   AMBIENTCG_ASSET_TYPES,
   AMBIENTCG_FORMATS,
@@ -108,6 +116,9 @@ export interface CanonicalOperationSpecInput {
   readonly unifiedTool: QuarantinedUnifiedToolTarget;
   readonly action?: string;
   readonly legacyAlias?: string;
+  /** Pre-registry, unadvertised programmatic calls. Never projected as legacy tools. */
+  readonly directInvocationName?: string;
+  readonly timeoutMs?: number;
   readonly permission: OperationPermissionBoundary;
   readonly readOnly: boolean;
   readonly allowedInModes: readonly ("execute" | "plan")[];
@@ -467,6 +478,253 @@ function isEngineAllowed(
 // Shared Authoritative JSON Schema Building Blocks (Single Source of Truth)
 // ============================================================================
 
+export const BLENDER_CAPABILITIES_UNIFIED_DOC =
+  "`blender_capabilities` (probe controlled Blender and glTF, verificationStatus and allowed modes. Wait for os-sandbox-verified before sandboxed-script)";
+
+export const RUN_BLENDER_ASSET_JOB_UNIFIED_DOC =
+  "`run_blender_asset_job` (preferred hero-sports-car-lod0 + embedded PBR, via `parametric-library` or `sandboxed-script` when OS sandbox is verified; fail-closed with Track A `compile_environment_asset` fallback guidance when unavailable)";
+
+export const BLENDER_CAPABILITIES_INPUT_PROPERTIES: Readonly<Record<string, Record<string, unknown>>> =
+  Object.freeze({
+    verifySandbox: {
+      type: "boolean",
+      description:
+        "blender_capabilities: optional flag requesting active OS sandbox verification probe.",
+    },
+  });
+
+export const RUN_BLENDER_ASSET_JOB_INPUT_PROPERTIES: Readonly<Record<string, Record<string, unknown>>> =
+  Object.freeze({
+    jobId: {
+      type: "string",
+      minLength: 1,
+      maxLength: 120,
+      description: "run_blender_asset_job: optional deterministic job ID (auto-generated if omitted).",
+    },
+    slotId: {
+      type: "string",
+      minLength: 1,
+      maxLength: 120,
+      description: "run_blender_asset_job: target asset slot ID (defaults output to assets/blender/<slotId>/).",
+    },
+    mode: {
+      type: "string",
+      enum: [...BlenderJobModeSchema.options],
+      description:
+        'run_blender_asset_job: controlled Blender job mode ("parametric-library" in library-only/os-sandbox-verified, or "sandboxed-script" strictly in os-sandbox-verified).',
+    },
+    originMode: {
+      type: "string",
+      enum: [...AssetOriginModeSchema.options],
+      description:
+        'run_blender_asset_job: provenance mode ("strict-original" | "platform-licensed"; auto-locked to "strict-original" in strict zero-external-asset projects).',
+    },
+    seed: {
+      type: "integer",
+      description: "run_blender_asset_job: deterministic integer seed for reproducible geometry.",
+    },
+    recipeId: {
+      type: "string",
+      enum: [...BlenderLibraryRecipeIdSchema.options],
+      description:
+        "run_blender_asset_job: required for mode=\"parametric-library\" (hero-sports-car-lod0 | hero-character-rigged | architectural-facade-block | street-prop-hero | terrain-cliff-setpiece).",
+    },
+    recipeParams: {
+      type: "object",
+      description: "run_blender_asset_job: optional parameter bag for the selected parametric library recipe.",
+    },
+    scriptSource: {
+      type: "string",
+      description:
+        'run_blender_asset_job: sandboxed Blender script source (only permitted when sandboxMode === "os-sandbox-verified"; hashed to scriptSourceSha256 if omitted).',
+    },
+    scriptSourceSha256: {
+      type: "string",
+      minLength: 64,
+      maxLength: 64,
+      description:
+        'run_blender_asset_job: SHA-256 hex digest of scriptSource (auto-derived for mode="sandboxed-script").',
+    },
+    inputAssetHashes: {
+      type: "object",
+      additionalProperties: { type: "string" },
+      description: "run_blender_asset_job: optional map of input asset relative path to content hash.",
+    },
+    lodTargets: {
+      type: "object",
+      description:
+        "run_blender_asset_job: optional LOD triangle budgets ({ lod0MaxTris, lod1MaxTris, lod2MaxTris, preserveArticulatedNodes }).",
+      properties: {
+        lod0MaxTris: { type: "integer", minimum: 1, maximum: 200_000 },
+        lod1MaxTris: { type: "integer", minimum: 1, maximum: 200_000 },
+        lod2MaxTris: { type: "integer", minimum: 1, maximum: 200_000 },
+        preserveArticulatedNodes: { type: "boolean" },
+      },
+    },
+    preserveNodes: {
+      type: "array",
+      maxItems: 256,
+      items: { type: "string", minLength: 1, maxLength: 200 },
+      description: "run_blender_asset_job: optional articulated node names to preserve (e.g. Wheel_FL/FR/RL/RR).",
+    },
+    wallClockLimitSec: {
+      type: "integer",
+      minimum: 30,
+      maximum: 600,
+      description: "run_blender_asset_job: wall-clock execution budget in seconds (30-600, default 180).",
+    },
+    maxOutputBytes: {
+      type: "integer",
+      minimum: 1,
+      maximum: MAX_BLENDER_OUTPUT_BYTES,
+      description: `run_blender_asset_job: maximum output artifact bytes (default ${DEFAULT_BLENDER_MAX_OUTPUT_BYTES}).`,
+    },
+    offlineOnly: {
+      type: "boolean",
+      description: "run_blender_asset_job: enforce offline-only execution (default true).",
+    },
+    outputDir: {
+      type: "string",
+      minLength: 1,
+      maxLength: 256,
+      description:
+        "run_blender_asset_job: optional safe workspace-relative output directory under assets/ (defaults to assets/blender/<slotId>).",
+    },
+  });
+
+export const COMPILE_ENVIRONMENT_ASSET_UNIFIED_DOC =
+  "`compile_environment_asset` (offline street-block/road-corridor/terrain-chunk/signage-kit/landmark-prop/foliage-cluster with embedded PBR, LODs, XZ footprints and clearance)";
+
+export const COMPILE_ENVIRONMENT_ASSET_INPUT_PROPERTIES: Readonly<Record<string, Record<string, unknown>>> =
+  Object.freeze({
+    orderId: {
+      type: "string",
+      minLength: 1,
+      maxLength: 120,
+      description: "compile_environment_asset: optional deterministic order ID (defaults to derived slot order ID).",
+    },
+    slotId: {
+      type: "string",
+      minLength: 1,
+      maxLength: 120,
+      description: "compile_environment_asset: target environment slot ID (writes to assets/env/<slotId>/ by default).",
+    },
+    archetype: {
+      type: "string",
+      enum: [...EnvironmentArchetypeSchema.options],
+      description:
+        "compile_environment_asset: environment archetype (street-block | road-corridor | terrain-chunk | landmark-prop | signage-kit | foliage-cluster).",
+    },
+    originMode: {
+      type: "string",
+      enum: [...AssetOriginModeSchema.options],
+      description:
+        'compile_environment_asset: provenance mode ("strict-original" | "platform-licensed"; automatically locked to "strict-original" in strict zero-external-asset projects).',
+    },
+    track: {
+      type: "string",
+      enum: ["zero-blender"],
+      description: 'compile_environment_asset: production track (defaults to "zero-blender").',
+    },
+    seed: {
+      type: "integer",
+      description: "compile_environment_asset: deterministic integer seed for reproducible geometry & PBR maps.",
+    },
+    dimensionsMeters: {
+      type: "object",
+      description: "compile_environment_asset: target real-world dimensions in meters { width, height, depth }.",
+      properties: {
+        width: { type: "number", exclusiveMinimum: 0, maximum: 10_000 },
+        height: { type: "number", exclusiveMinimum: 0, maximum: 10_000 },
+        depth: { type: "number", exclusiveMinimum: 0, maximum: 10_000 },
+      },
+      required: ["width", "height", "depth"],
+    },
+    styleIntent: {
+      type: "string",
+      minLength: 1,
+      maxLength: 500,
+      description:
+        "compile_environment_asset: architectural/biome style intent driving realistic PBR palette, wetness, and nocturnal lighting.",
+    },
+    materialHints: {
+      type: "array",
+      maxItems: 24,
+      items: { type: "string", minLength: 1, maxLength: 120 },
+      description: "compile_environment_asset: optional material cue keywords (e.g. wet-asphalt, concrete, basalt).",
+    },
+    lodBudget: {
+      type: "object",
+      description:
+        "compile_environment_asset: optional LOD triangle & texture resolution caps ({ near0to30mMaxTris, mid30to120mMaxTris, far120mPlusMaxTris, nearTextureSize, midTextureSize, farTextureSize }).",
+      properties: {
+        near0to30mMaxTris: { type: "integer", minimum: 1, maximum: 2_000_000 },
+        mid30to120mMaxTris: { type: "integer", minimum: 1, maximum: 1_000_000 },
+        far120mPlusMaxTris: { type: "integer", minimum: 1, maximum: 500_000 },
+        nearTextureSize: { type: "integer", minimum: 64, maximum: 4096 },
+        midTextureSize: { type: "integer", minimum: 64, maximum: 4096 },
+        farTextureSize: { type: "integer", minimum: 64, maximum: 4096 },
+      },
+    },
+    colliderKind: {
+      type: "string",
+      enum: [...EnvironmentSlotColliderKindSchema.options],
+      description:
+        'compile_environment_asset: optional collider kind override ("none"|"box"|"heightfield"|"spline-ribbon"|"trimesh").',
+    },
+    variantCount: {
+      type: "integer",
+      minimum: 1,
+      maximum: 16,
+      description:
+        "compile_environment_asset: number of structural building/tree variants (street-block defaults to >=3 distinct prototypes).",
+    },
+    strictZeroExternalAssets: {
+      type: "boolean",
+      description:
+        "compile_environment_asset: enforce 100% offline procedural geometry + embedded PBR textures with zero external assets.",
+    },
+    streetLayout: {
+      type: "object",
+      description:
+        "compile_environment_asset: optional street/road dimensions ({ roadWidthMeters, sidewalkWidthMeters, buildingStoriesMin, buildingStoriesMax, storefrontDepthMeters }).",
+      properties: {
+        roadWidthMeters: { type: "number", exclusiveMinimum: 0, maximum: 200 },
+        sidewalkWidthMeters: { type: "number", minimum: 0, maximum: 50 },
+        buildingStoriesMin: { type: "integer", minimum: 1, maximum: 120 },
+        buildingStoriesMax: { type: "integer", minimum: 1, maximum: 120 },
+        storefrontDepthMeters: { type: "number", exclusiveMinimum: 0, maximum: 100 },
+      },
+    },
+    terrainLayout: {
+      type: "object",
+      description:
+        "compile_environment_asset: optional terrain parameters ({ nearGridSpacingMeters, farGridSpacingMeters, cliffHeightMeters, hasWaterfall, hasRiverbank }).",
+      properties: {
+        nearGridSpacingMeters: { type: "number", exclusiveMinimum: 0, maximum: 100 },
+        farGridSpacingMeters: { type: "number", exclusiveMinimum: 0, maximum: 500 },
+        cliffHeightMeters: { type: "number", minimum: 0, maximum: 2000 },
+        hasWaterfall: { type: "boolean" },
+        hasRiverbank: { type: "boolean" },
+      },
+    },
+    outputDir: {
+      type: "string",
+      minLength: 1,
+      maxLength: 256,
+      description:
+        "compile_environment_asset: optional safe workspace-relative output directory under assets/ (defaults to assets/env/<slotId>).",
+    },
+    lodTiers: {
+      type: "array",
+      minItems: 1,
+      maxItems: 3,
+      items: { type: "string", enum: [...EnvironmentLodTierSchema.options] },
+      description:
+        'compile_environment_asset: optional subset of LOD tiers to compile (defaults to ["near-0-30m", "mid-30-120m", "far-120m-plus"]).',
+    },
+  });
+
 const mediaOperationProperty: Record<string, unknown> = {
   type: "string",
   description: "Stable operation ID from a previous response. Reuse it for the same request after a verified rejection.",
@@ -719,6 +977,7 @@ const UNIFIED_TOOL_ORDER: readonly QuarantinedUnifiedToolTarget[] = [
 export class OperationRegistry {
   private readonly byId = new Map<string, CanonicalOperationSpec>();
   private readonly byUnifiedKey = new Map<string, CanonicalOperationSpec>();
+  private readonly byDirectName = new Map<string, CanonicalOperationSpec>();
   private readonly byLegacyAlias = new Map<string, CanonicalOperationSpec>();
   private readonly byUnifiedTool = new Map<QuarantinedUnifiedToolTarget, CanonicalOperationSpec[]>();
   private sealed = false;
@@ -774,6 +1033,11 @@ export class OperationRegistry {
       resultSchema,
     });
 
+    if (frozen.directInvocationName) {
+      if (this.byDirectName.has(frozen.directInvocationName) || isQuarantinedLegacyToolName(frozen.directInvocationName) ||
+          UNIFIED_TOOL_SET.has(frozen.directInvocationName)) throw new Error("Duplicate direct operation name");
+      this.byDirectName.set(frozen.directInvocationName, frozen);
+    }
     this.byId.set(operationId, frozen);
     this.byUnifiedKey.set(lookupKey, frozen);
     if (frozen.legacyAlias) {
@@ -1016,6 +1280,10 @@ export class OperationRegistry {
           "Conflicting triangle limits for process_3d_actor (path: /maxTriangles, /maxGameTriangles): maxTriangles and maxGameTriangles must be equal when both are provided";
         return hint ? `${base}. ${hint}` : base;
       }
+      if (operation.operationId === "asset.run_blender_asset_job") {
+        if (normalizedArgs.mode === "parametric-library" && !normalizedArgs.recipeId) return "Missing recipeId for parametric-library";
+        if (normalizedArgs.mode === "sandboxed-script" && !normalizedArgs.scriptSource) return "Missing scriptSource for sandboxed-script";
+      }
       if (operation.operationId === "asset.inflate_image_to_3d") {
         if (normalizedArgs.widthMeters !== undefined && normalizedArgs.heightMeters !== undefined) {
           const hint = formatOperationValidationHint(invocation, { path: "/widthMeters" });
@@ -1134,6 +1402,8 @@ export class OperationRegistry {
     const unified = this.resolveUnifiedInvocation(toolName, rawArgs);
     if (unified) return unified;
 
+    const direct = this.byDirectName.get(toolName);
+    if (direct) return this.resolveUnifiedInvocation(direct.unifiedTool, { ...rawArgs, action: direct.action });
     const op = this.byLegacyAlias.get(toolName);
     if (!op) return null;
     const normalizedArgs = { ...rawArgs };
@@ -1405,12 +1675,13 @@ export class OperationRegistry {
         text: `Error: Invalid arguments for ${invocation.operationId}: ${inputError}`,
       };
     }
-    const signal = ctx.signal;
+    const deadline = invocation.operation.timeoutMs ? AbortSignal.timeout(invocation.operation.timeoutMs) : undefined;
+    const signal = deadline && ctx.signal ? AbortSignal.any([ctx.signal, deadline]) : deadline ?? ctx.signal;
     let onAbort: (() => void) | undefined;
     try {
       const execPromise = Promise.resolve().then(() => {
         signal?.throwIfAborted();
-        return executor(ctx, invocation.normalizedArgs, invocation);
+        return executor(signal ? { ...ctx, signal } : ctx, invocation.normalizedArgs, invocation);
       });
       let rawResult: UnifiedHostToolResult;
       if (signal) {
@@ -1463,7 +1734,7 @@ export class OperationRegistry {
         permission: invocation.permission,
         idempotent: invocation.operation.idempotent,
         viaQuarantinedLegacySurface: invocation.viaQuarantinedLegacySurface,
-        ...(!rawResult.ok ? { errorCode: "EXECUTION_ERROR" as const } : {}),
+        ...(!rawResult.ok && !("errorCode" in rawResult) ? { errorCode: "EXECUTION_ERROR" as const } : {}),
       };
     } catch (err) {
       const aborted = isAbortLikeError(err, signal);
@@ -1525,6 +1796,29 @@ const CANONICAL_CORE_OPERATIONS: readonly CanonicalOperationSpecInput[] = [
     legacyDescription: "Check if local Blender 4.0+ CLI is installed and available for headless .blend -> .glb conversion.",
     inputSchema: { type: "object", properties: {} },
     resultSchema: makeResultSchema("JSON payload reporting Blender availability, binary path, and version."),
+  },
+  {
+    operationId: "context.blender_capabilities",
+    unifiedTool: "pressmake_context",
+    action: "blender_capabilities",
+    directInvocationName: "blender_capabilities",
+    permission: "read_only",
+    readOnly: true,
+    allowedInModes: ["execute", "plan"],
+    engineConstraint: "all",
+    impactScope: "read_only",
+    idempotent: true,
+    longRunning: false,
+    timeoutMs: 180_000,
+    description: "Probe controlled Blender and OS verification.",
+    unifiedActionDoc: BLENDER_CAPABILITIES_UNIFIED_DOC,
+    inputSchema: {
+      type: "object",
+      properties: BLENDER_CAPABILITIES_INPUT_PROPERTIES,
+      required: [],
+      additionalProperties: false,
+    },
+    resultSchema: makeResultSchema("Probe controlled Blender and OS verification.", { capability: { type: "object" }, allowedModes: { type: "array", items: { type: "string" } } }),
   },
   {
     operationId: "context.art_kit_list",
@@ -2051,6 +2345,52 @@ const CANONICAL_CORE_OPERATIONS: readonly CanonicalOperationSpecInput[] = [
     ),
   },
   {
+    operationId: "asset.compile_environment_asset",
+    unifiedTool: "pressmake_asset",
+    action: "compile_environment_asset",
+    directInvocationName: "compile_environment_asset",
+    permission: "workspace_write",
+    readOnly: false,
+    allowedInModes: ["execute"],
+    engineConstraint: "all",
+    impactScope: "asset_slot",
+    idempotent: true,
+    longRunning: true,
+    timeoutMs: 180_000,
+    description: "Compile offline environment LODs and placement data.",
+    unifiedActionDoc: COMPILE_ENVIRONMENT_ASSET_UNIFIED_DOC,
+    inputSchema: {
+      type: "object",
+      properties: COMPILE_ENVIRONMENT_ASSET_INPUT_PROPERTIES,
+      required: ["slotId", "archetype", "seed", "dimensionsMeters", "styleIntent"],
+      additionalProperties: false,
+    },
+    resultSchema: makeResultSchema("Compile offline environment LODs and placement data.", { receipt: { type: "object" }, manifestRelPath: { type: "string" } }),
+  },
+  {
+    operationId: "asset.run_blender_asset_job",
+    unifiedTool: "pressmake_asset",
+    action: "run_blender_asset_job",
+    directInvocationName: "run_blender_asset_job",
+    permission: "workspace_write",
+    readOnly: false,
+    allowedInModes: ["execute"],
+    engineConstraint: "all",
+    impactScope: "asset_slot",
+    idempotent: true,
+    longRunning: true,
+    timeoutMs: 600_000,
+    description: "Produce a controlled Blender asset with embedded PBR.",
+    unifiedActionDoc: RUN_BLENDER_ASSET_JOB_UNIFIED_DOC,
+    inputSchema: {
+      type: "object",
+      properties: RUN_BLENDER_ASSET_JOB_INPUT_PROPERTIES,
+      required: ["slotId", "mode", "seed"],
+      additionalProperties: false,
+    },
+    resultSchema: makeResultSchema("Produce a controlled Blender asset with embedded PBR.", { receipt: { type: "object" }, capability: { type: "object" } }),
+  },
+  {
     operationId: "asset.generate_kitbash",
     unifiedTool: "pressmake_asset",
     action: "generate_kitbash",
@@ -2062,16 +2402,16 @@ const CANONICAL_CORE_OPERATIONS: readonly CanonicalOperationSpecInput[] = [
     idempotent: true,
     longRunning: true,
     description: "Generate parametric Blender 4.0+ multi-material kitbash .glb.",
-    unifiedActionDoc: "`generate_kitbash` (parametric Blender 4.0+ multi-material kitbash .glb)",
+    unifiedActionDoc: "`generate_kitbash` (legacy draft only, never a realistic hero or street. Use run_blender_asset_job / compile_environment_asset)",
     legacyDescription:
-      "Generate a custom-seeded multi-material Blender 4.0+ kitbash .glb (city-pack, coastal-pack, hero-coupe, landmark-arch) with baked _SMOOTH_NORMAL and grounded Y=0 / -Z forward pivot directly into the workspace.",
+      "Legacy drafts only. For realistic heroes and streets use unified run_blender_asset_job / compile_environment_asset. Generate a custom-seeded multi-material Blender 4.0+ kitbash .glb (city-pack, coastal-pack, hero-coupe, landmark-arch) with baked _SMOOTH_NORMAL and grounded Y=0 / -Z forward pivot directly into the workspace.",
     inputSchema: {
       type: "object",
       properties: {
         recipe: { type: "string", enum: [...KITBASH_RECIPES], description: "generate_kitbash: Blender kitbash recipe.", validationMessage: "Unsupported kitbash recipe" },
         outputPath: { type: "string", description: "Workspace-relative tracked .glb output path." },
         seed: { type: "integer", minimum: 0, maximum: 1_000_000 },
-        palette: { type: "string", description: "generate_kitbash: optional palette preset." },
+        palette: { type: "string", description: "generate_kitbash: use cyberpunk-noir, neon, tokyo, urban or realistic for steel trusses, golden-coast for coastal stone. Unknown themes fail." },
         timeoutMs: { type: "number", description: "generate_kitbash / blend_to_glb: timeout in ms." },
       },
       required: ["recipe", "outputPath"],

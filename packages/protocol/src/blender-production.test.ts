@@ -346,6 +346,8 @@ describe("blender-production protocol contracts", () => {
     const verified = makeCapability({ sandboxMode: "os-sandbox-verified" });
     expect(canRunBlenderJobMode(verified, "parametric-library")).toBe(true);
     expect(canRunBlenderJobMode(verified, "sandboxed-script")).toBe(true);
+    expect(canRunBlenderJobMode({ ...verified, sandboxVerification: undefined }, "sandboxed-script")).toBe(false);
+    expect(canRunBlenderJobMode({ ...verified, verificationStatus: "verifying" }, "sandboxed-script")).toBe(false);
 
     const libraryOnly = makeCapability({
       sandboxMode: "library-only",

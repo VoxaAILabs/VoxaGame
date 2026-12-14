@@ -34,6 +34,32 @@ afterEach(async () => {
 });
 
 describe("blender-asset-runner REAL Blender parametric recipes, multi-LOD Draco & security", () => {
+  it("invalidates a changed binary generation and never upgrades a test helper to a trusted sandbox", async (ctx) => {
+    if (process.platform === "win32") return ctx.skip();
+    const dir = await makeTempDir("pm-blender-version-");
+    const command = path.join(dir, "blender");
+    const install = async (version: string) => writeFile(command,
+      `#!/bin/sh
+if [ "$1" = "--version" ]; then
+  echo "Blender ${version}"
+else
+  echo 'PM_GLTF_PROBE_JSON:{"available":true}'
+fi
+`, { mode: 0o700 });
+    await install("5.2.0");
+    const executor = createLocalBlenderExecutor({ spawnSpec: { command, args: [] }, sandboxModeOverride: "os-sandbox-verified" });
+    try {
+      const before = await executor.warmSandboxVerification();
+      expect(before).toMatchObject({ version: "5.2.0", sandboxMode: "library-only", verificationStatus: "unsupported" });
+      before.sandboxMode = "os-sandbox-verified";
+      expect((await executor.probeCapabilities()).sandboxMode).toBe("library-only");
+      await install("5.3.10");
+      expect(await executor.probeCapabilities({ verifySandbox: false })).toMatchObject({
+        version: "5.3.10", sandboxMode: "library-only",
+      });
+    } finally { executor.close(); }
+  });
+
   it(
     "runs hero-sports-car-lod0 end-to-end with real Blender, preserves all articulated nodes across LOD0/1/2, and hits cache in <50ms",
     async () => {
@@ -43,7 +69,13 @@ describe("blender-asset-runner REAL Blender parametric recipes, multi-LOD Draco 
       const workspaceDir = await makeTempDir("pm-blender-car-ws-");
       const executor = createLocalBlenderExecutor({ maxConcurrency: 2 });
       try {
-        const cap = await executor.probeCapabilities({ verifySandbox: true });
+        const pending = await executor.probeCapabilities({ verifySandbox: false });
+        expect(pending.verificationStatus).toBe("verifying");
+        expect(pending.sandboxMode).toBe("library-only");
+        const [cap, shared] = await Promise.all([executor.warmSandboxVerification(), executor.warmSandboxVerification()]);
+        expect(shared).toEqual(cap);
+        expect(cap.sandboxPolicyHash).toMatch(/^[a-f0-9]{64}$/);
+        expect(await executor.probeCapabilities({ verifySandbox: false })).toEqual(cap);
         expect(cap.available).toBe(true);
         expect(cap.gltfExporterAvailable).toBe(true);
         if (process.platform === "darwin") {
@@ -120,6 +152,30 @@ describe("blender-asset-runner REAL Blender parametric recipes, multi-LOD Draco 
           const bytes = await readFile(absGlb);
           expect(sha256Hex(bytes)).toBe(entry.glbSha256Hex);
           const doc = await readOptimizationDocument(io, bytes);
+          const root = doc.getRoot();
+          expect(root.listTextures().length).toBeGreaterThanOrEqual(4);
+          expect(root.listTextures().every((tex) => tex.getURI() === "" && tex.getImage()?.byteLength)).toBe(true);
+          expect(root.listMaterials().some((mat) => mat.getEmissiveTexture())).toBe(true);
+          for (const mat of root.listMaterials()) {
+            expect(mat.getNormalTexture()).toBeTruthy();
+            expect(mat.getBaseColorTexture()).toBeTruthy();
+            expect(mat.getMetallicRoughnessTexture()).toBeTruthy();
+            expect(mat.getOcclusionTexture()).toBeTruthy();
+          }
+          expect(root.listMeshes().every((mesh) => mesh.listPrimitives().every((prim) => prim.getAttribute("TEXCOORD_0")))).toBe(true);
+          const wheels = root.listNodes().filter((n) => n.getName().startsWith("Wheel_"));
+          expect(wheels).toHaveLength(4);
+          let wheelTris = 0;
+          for (const wheel of wheels) {
+            expect(wheel.getExtras().aliases).toEqual([wheel.getName(), wheel.getName().toLowerCase()]);
+            let bottom = Infinity;
+            for (const prim of wheel.getMesh()!.listPrimitives()) {
+              wheelTris += prim.getIndices()!.getCount() / 3;
+              bottom = Math.min(bottom, prim.getAttribute("POSITION")!.getMin([])[1]! + wheel.getWorldTranslation()[1]);
+            }
+            expect(bottom).toBeCloseTo(0, 3);
+          }
+          if (entry === lod0) expect(wheelTris / entry.triangleCount).toBeLessThan(0.2);
           const nodeNames = new Set(doc.getRoot().listNodes().map((n) => n.getName()));
           for (const required of requiredNodes) {
             expect(nodeNames.has(required)).toBe(true);
@@ -238,7 +294,7 @@ describe("blender-asset-runner REAL Blender parametric recipes, multi-LOD Draco 
             },
           );
 
-          expect(receipt.status).toBe("completed");
+          expect(receipt.status, receipt.errorMessage).toBe("completed");
           expect(receipt.lodEntries).toHaveLength(3);
           expect(receipt.validation.preservedNodeNames).toEqual(expect.arrayContaining(item.expectedNodes));
           expect(receipt.validation.boundsFinite).toBe(true);
@@ -459,6 +515,7 @@ bpy.context.active_object.name = "Sandboxed_Core"
         },
       );
       expect(okReceipt.status).toBe("completed");
+      expect(okReceipt.lodEntries.every((l) => Object.keys(l.textureHashes).length >= 3)).toBe(true);
       expect(okReceipt.sandboxMode).toBe("os-sandbox-verified");
       expect(okReceipt.validation.preservedNodeNames).toContain("Sandboxed_Core");
       expect(okReceipt.validation.dracoVerified).toBe(true);
@@ -508,8 +565,8 @@ bpy.context.active_object.name = "Sandboxed_Core"
           runTracked(makeOrder("vending_a", 11)),
           runTracked(makeOrder("vending_b", 22)),
         ]);
-        expect(r1.status).toBe("completed");
-        expect(r2.status).toBe("completed");
+        expect(r1.status, r1.errorMessage).toBe("completed");
+        expect(r2.status, r2.errorMessage).toBe("completed");
         expect(peakInFlight).toBe(1);
       } finally {
         executor.close();
@@ -549,7 +606,7 @@ bpy.context.active_object.name = "Sandboxed_Core"
             if (stage === "running_blender") blenderRuns += 1;
           },
         });
-        expect(r1.status).toBe("completed");
+        expect(r1.status, r1.errorMessage).toBe("completed");
         expect(r1.reusedFromCache).toBe(false);
         expect(r1.rawBlendRelPath?.startsWith("assets/one/")).toBe(true);
         expect(r1.rawGlbRelPath?.startsWith("assets/one/")).toBe(true);
@@ -567,7 +624,7 @@ bpy.context.active_object.name = "Sandboxed_Core"
             },
           },
         );
-        expect(r2.status).toBe("completed");
+        expect(r2.status, r2.errorMessage).toBe("completed");
         expect(r2.reusedFromCache).toBe(true);
         expect(r2.jobKey).toBe(r1.jobKey);
         expect(blenderRuns).toBe(1);
@@ -653,8 +710,8 @@ bpy.context.active_object.name = "Sandboxed_Core"
           ),
         ]);
 
-        expect(r1.status).toBe("completed");
-        expect(r2.status).toBe("completed");
+        expect(r1.status, r1.errorMessage).toBe("completed");
+        expect(r2.status, r2.errorMessage).toBe("completed");
         expect(r1.errorCode).toBeUndefined();
         expect(r2.errorCode).toBeUndefined();
         expect(blenderStarts).toBe(1);

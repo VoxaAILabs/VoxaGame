@@ -1,9 +1,10 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createRestrictedWorkspaceOps } from "@pressmake/core";
+import { createRestrictedWorkspaceOps, createLocalBlenderExecutor, compileEnvironmentAssetOrder } from "@pressmake/core";
 import {
+  AssetStageReceiptSchema,
   ExternalCliSnapshotSchema,
   PiSessionSnapshotSchema,
   type SessionSnapshot,
@@ -125,7 +126,7 @@ function makeAllCallbacks(): UnifiedHostToolCallbacks {
 describe("Canonical OperationRegistry Authoritative Schemas & Multi-Transport Conformance", () => {
   it("declares authoritative frozen inputSchema and resultSchema for ALL canonical operations", () => {
     const allOps = DEFAULT_OPERATION_REGISTRY.listAll();
-    expect(allOps).toHaveLength(35);
+    expect(allOps).toHaveLength(38);
 
     for (const op of allOps) {
       expect(op.inputSchema.type).toBe("object");
@@ -281,6 +282,115 @@ describe("Canonical OperationRegistry Authoritative Schemas & Multi-Transport Co
       await bridge.close();
     }
   });
+
+  it("serves the same asset contracts over real ACP HTTP, Codex and Pi, with plan isolation and real Seatbelt", async () => {
+    const workspaceDir = await mkdtemp(path.join(os.tmpdir(), "pm-mcp-assets-"));
+    tempDirs.push(workspaceDir);
+    const ops = createRestrictedWorkspaceOps(workspaceDir);
+    const blenderExecutor = createLocalBlenderExecutor();
+    const env = {
+      action: "compile_environment_asset", slotId: "tokyo", seed: 2099, archetype: "street-block",
+      dimensionsMeters: { width: 38, height: 22, depth: 16 }, styleIntent: "Tokyo at night",
+    };
+    const blender = {
+      action: "run_blender_asset_job", slotId: "sign", seed: 2099, mode: "sandboxed-script",
+      scriptSource: 'bpy.ops.mesh.primitive_cube_add(size=1.0)\nbpy.context.active_object.name="Kiosk"\n',
+      preserveNodes: ["Kiosk"],
+    };
+    const capabilities = { action: "blender_capabilities", verifySandbox: true };
+    for (const mode of ["plan", "execute"] as const) {
+      const callbacks: UnifiedHostToolCallbacks = {
+        blenderExecutor,
+        async produceStageAsset(spec) {
+          if (spec.track === "zero-blender") {
+            const outputRelDir = "assets/env/" + spec.order.slotId;
+            const result = await compileEnvironmentAssetOrder(spec.order, path.join(workspaceDir, outputRelDir), { relPathPrefix: outputRelDir });
+            return { outputRelDir, environmentReceipt: result.receipt };
+          }
+          const outputRelDir = "assets/blender/" + spec.order.slotId;
+          const receipt = await blenderExecutor.runAssetJob(spec.order, {
+            workspaceDir, outputRelDir, ...(spec.scriptSource ? { scriptSource: spec.scriptSource } : {}),
+          });
+          const assetReceipt = AssetStageReceiptSchema.parse({
+            jobKey: receipt.jobKey, slotId: receipt.slotId, stages: ["produced"],
+            inputSha256Hex: spec.order.scriptSourceSha256, outputSha256Hex: receipt.lodEntries[0]?.glbSha256Hex,
+            inputAssetHashes: {}, lodEntries: receipt.lodEntries,
+            placeholderDimensionsMeters: {width:1,height:1,depth:1},
+          });
+          return { outputRelDir, blenderReceipt: receipt, blenderJobReceipts: [receipt.jobKey], assetReceipt };
+        },
+      };
+      const ctx = { mode, engineId: "three-3d", workspaceDir, ops, toolSurface: "unified" as const, callbacks };
+      const bridge = await HostMcpBridge.start({ ...ctx, writeConfigFile: false });
+      const rpc = async (method: string, params: object) => {
+        const res = await fetch(bridge.url, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${bridge.authToken}` },
+          body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+        });
+        expect(res.status).toBe(200);
+        return (await res.json() as { result: {
+          tools: { name: string; inputSchema: Record<string, unknown> }[];
+          content: { text: string }[]; isError?: boolean;
+        } }).result;
+      };
+      const call = async (name: string, args: object, error = false) => {
+        const res = await rpc("tools/call", { name, arguments: args });
+        const text = res.content[0]!.text;
+        expect(!!res.isError, text).toBe(error);
+        return error ? text : JSON.parse(text);
+      };
+      try {
+        const tools = (await rpc("tools/list", {})).tools;
+        const codex = buildCodexDynamicToolSpecs(ctx);
+        const pi = createUnifiedPiHostTools(ctx);
+        for (const name of ["pressmake_context", "pressmake_asset"]) {
+          const spec = tools.find(t => t.name === name)!;
+          expect(spec.inputSchema).toEqual(codex.find(t => t.name === name)!.inputSchema);
+          expect(spec.inputSchema).toEqual(JSON.parse(JSON.stringify(pi.find(t => t.name === name)!.parameters)));
+          const actions = (spec.inputSchema.properties as {action: {enum: string[]}}).action.enum;
+          if (name === "pressmake_context") expect(actions).toContain(capabilities.action);
+          else for (const command of [env, blender]) expect(actions.includes(command.action)).toBe(mode === "execute");
+        }
+        const caps = await call("pressmake_context", capabilities);
+        expect(caps).toMatchObject({ ok: true, capability: { sandboxMode: caps.sandboxMode } });
+        const direct = await executeUnifiedHostTool(ctx, "pressmake_context", capabilities);
+        expect(JSON.parse(direct.text)).toEqual(caps);
+        const byok = await pi.find(t => t.name === "pressmake_context")!.execute("cap", capabilities, undefined, undefined, {} as never);
+        expect(byok.content[0]).toEqual({ type: "text", text: direct.text });
+        for (const args of [env, blender]) {
+          if (mode === "plan") {
+            expect(await call("pressmake_asset", args, true)).toMatch(/plan/i);
+            expect((await executeUnifiedHostTool(ctx,"pressmake_asset",args)).ok).toBe(false);
+          } else {
+            expect(await call("pressmake_asset", { ...args, seed: "bad" }, true)).toContain("seed");
+          }
+        }
+        if (mode === "plan") {
+          expect(await readdir(workspaceDir)).toEqual([]);
+          continue;
+        }
+        const compiled = await call("pressmake_asset", env);
+        expect(compiled.receipt.entries).toHaveLength(3);
+        expect(compiled.footprints.length).toBeGreaterThanOrEqual(3);
+        expect(await call("pressmake_asset", { ...blender, scriptSourceSha256: "f".repeat(64) }, true)).toContain("SHA-256");
+        if (process.platform === "darwin" && caps.available) {
+          expect(caps.allowedModes).toContain("sandboxed-script");
+          const job = await call("pressmake_asset", blender);
+          expect(job.blenderJobReceipts).toEqual([job.receipt.jobKey]);
+          expect(job.assetReceipt).toMatchObject({
+            jobKey: job.receipt.jobKey, stages: ["produced", "staged"], lodEntries: job.receipt.lodEntries,
+          });
+          expect(job.receipt.validation.preservedNodeNames).toContain("Kiosk");
+          expect(job.receipt.lodEntries).toHaveLength(3);
+          expect(job.receipt.sandboxMode).toBe("os-sandbox-verified");
+        }
+      } finally {
+        await bridge.close();
+        if (mode === "execute") blenderExecutor.close();
+      }
+    }
+  }, 60_000);
 
   it("enforces the operation schema at dispatch and rejects malformed executor output", async () => {
     const ctx = {

@@ -1,8 +1,11 @@
+import { createHash } from "node:crypto";
+import type { VisualReviewRequest } from "../shared/ipc-contract.js";
 import { realpath } from "node:fs/promises";
 import path from "node:path";
 import { app } from "electron";
 import {
   BYOK_PRESETS,
+  runCliVisualCritic,
   BackgroundMediaJobManager,
   CodexServerPool,
   codexProjectPoolKey,
@@ -21,6 +24,7 @@ import {
 } from "@pressmake/core";
 import {
   isDeployCredentialId,
+  visualCriticRequestBody,
   type AcpDiscoveryStatus,
   type AiSettings,
   type BlenderAssetExecutor,
@@ -51,6 +55,8 @@ import {
 } from "./ai-runtime/probe-and-diagnostics.js";
 import {
   runDesktopAgentTurn,
+  collectConfiguredDesktopStageCandidates,
+  resolveDesktopStageSessionTarget,
   type DesktopAgentTurnResult,
   type DesktopStageRoutingRequest,
 } from "./ai-runtime/provider-sessions.js";
@@ -114,6 +120,11 @@ export class DesktopAiRuntime {
   private readonly acpProbes = new Map<string, CliProbeState<AcpDiscoveryStatus>>();
   private readonly byokModelsCache = new Map<string, ByokModelCacheEntry>();
   private settingsWrites: Promise<void> = Promise.resolve();
+  private readonly reviewPins = new Map<string, {
+    settings: AiSettings; assignments?: CodingStageRoutingContext["stageAssignments"];
+    account?: string | null;
+    keyFingerprint?: string;
+  }>();
   private readonly pinnedTurnSettings = new Map<string, PinnedTurnState>();
   private readonly codexAttempts = new Map<string, CodexAttemptEntry>();
   private readonly codexPool = new CodexServerPool();
@@ -230,6 +241,7 @@ export class DesktopAiRuntime {
       this.codexPool.disposeAll(),
     ]).then(() => {
       this.pinnedTurnSettings.clear();
+      this.reviewPins.clear();
       this.codexAttempts.clear();
       try {
         this.ownedBlenderExecutor?.close();
@@ -369,6 +381,109 @@ export class DesktopAiRuntime {
     }
   }
 
+  private async pinReview(scope: Pick<VisualReviewRequest["scope"], "projectId" | "projectSessionId" | "jobId">,
+    assignments?: CodingStageRoutingContext["stageAssignments"]) {
+    const key = JSON.stringify([scope.projectId, scope.projectSessionId, scope.jobId]);
+    const settings = await this.getSettings();
+    const pinned = this.reviewPins.get(key);
+    if (pinned) {
+      // Revocation or endpoint/account changes invalidate this job instead of rerouting its frames.
+      if (JSON.stringify(settings) !== JSON.stringify(pinned.settings)) throw new Error("Review settings changed");
+      return pinned;
+    }
+    const pin: { settings: AiSettings; assignments?: CodingStageRoutingContext["stageAssignments"];
+      account?: string | null; keyFingerprint?: string } = {
+      settings: structuredClone(settings), assignments: structuredClone(assignments),
+    };
+    if (this.reviewPins.size >= 32) this.reviewPins.delete(this.reviewPins.keys().next().value!);
+    this.reviewPins.set(key, pin);
+    return pin;
+  }
+
+  async runVisualReview(request: VisualReviewRequest, signal: AbortSignal) {
+    const { scope, frames, systemPrompt, userPrompt } = request;
+    const unavailable = () => new Error("critic_unavailable");
+    if (!scope.projectId || !scope.projectSessionId || !scope.jobId || !Number.isSafeInteger(scope.revision) ||
+        scope.revision <= 0 || !/^[a-f0-9]{64}$/i.test(scope.artifactDigestHex) ||
+        !frames.length || frames.length > 24 || systemPrompt.length + userPrompt.length > 128_000 ||
+        frames.reduce((n, f) => n + f.base64.length, 0) > 45_000_000 ||
+        frames.some(f => !/^image\/(png|jpeg|webp)$/.test(f.mimeType) || !f.base64 ||
+          !/^[a-zA-Z0-9+/]+={0,2}$/.test(f.base64))) throw unavailable();
+    signal.throwIfAborted();
+    const pin = await this.pinReview(scope);
+    const { settings, assignments } = pin;
+    const configuredProviders = await this.listAiCredentialIds();
+    const active = collectConfiguredDesktopStageCandidates({ settings, configuredProviders,
+      byokModelsCache: this.byokModelsCache }).find(c => c.isActiveDefault);
+    const explicit = assignments?.["visual-critic"];
+    // A configured but inactive credential is not consent to send screenshots or start billing.
+    const permitted = new Set([explicit?.providerId, explicit?.fallbackProviderId, active?.providerId].filter(Boolean));
+    if (!permitted.size || explicit?.shadowOnly) throw unavailable();
+    const resolved = await resolveDesktopStageSessionTarget({
+      host: { getAiSecret: id => permitted.has(id) ? this.getAiSecret(id) : Promise.resolve(null),
+        byokModelsCache: this.byokModelsCache },
+      settings, stage: "visual-critic", configuredProviders: configuredProviders.filter(id => permitted.has(id)),
+      ...(assignments ? { stageAssignments: assignments } : {}),
+      ...(active ? { preferredProviderId: active.providerId } : {}),
+    });
+    if (!resolved.ok || !permitted.has(resolved.target.providerId)) throw unavailable();
+    const { providerId, modelId, byokEndpoint, byokApiKey } = resolved.target;
+    const timed = AbortSignal.any([signal, AbortSignal.timeout(85_000)]);
+    const input = { systemPrompt, userPrompt, frames };
+    let text: string;
+    if (providerId === "antigravity-cli" || providerId === "codex-cli") {
+      const binaryPath = providerId === "antigravity-cli"
+        ? settings.acp?.agents?.antigravity?.binaryPath : settings.codex.binaryPath;
+      const probeOpts = { ...(binaryPath ? { binaryPath } : {}), forceRefresh: true };
+      if (providerId === "antigravity-cli") {
+        const probe = await this.probeAcpAgent({ agentId: "antigravity", ...probeOpts });
+        if (!probe.signedIn || !probe.compatible || !probe.supportsImages) throw unavailable();
+      } else {
+        const probe = await this.probeCodex(probeOpts);
+        if (!probe.signedIn || !probe.compatible || (pin.account && pin.account !== probe.accountEmail)) throw unavailable();
+        pin.account = probe.accountEmail;
+      }
+      timed.throwIfAborted();
+      text = await runCliVisualCritic({ providerId, modelId, ...(binaryPath ? { binaryPath } : {}) }, input, timed);
+    } else {
+      if (!byokEndpoint || !byokApiKey || byokEndpoint.providerId !== providerId) throw unavailable();
+      const fingerprint = createHash("sha256").update(byokApiKey).digest("hex");
+      if (pin.keyFingerprint && pin.keyFingerprint !== fingerprint) throw unavailable();
+      pin.keyFingerprint = fingerprint;
+      const base = byokEndpoint.baseUrl || BYOK_PRESETS.find(p => p.providerId === providerId)?.defaultBaseUrl;
+      if (!base) throw unavailable();
+      const protocol = byokEndpoint.apiProtocol;
+      const google = protocol === "google-generative-ai";
+      const anthropic = protocol === "anthropic-messages";
+      const responses = protocol === "openai-responses";
+      const endpoint = base.replace(/\/+$/, "") + (google ? "/models/" + encodeURIComponent(modelId) + ":generateContent"
+        : anthropic ? (/\/v1\/?$/.test(base) ? "/messages" : "/v1/messages")
+        : responses ? "/responses" : "/chat/completions");
+      const url = new URL(endpoint);
+      if (url.protocol !== "https:" && !["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)) throw unavailable();
+      timed.throwIfAborted();
+      const result = await (this.fetchImpl ?? fetch)(url, {
+        method: "POST", signal: timed, redirect: "error",
+        headers: { "content-type": "application/json", ...(google ? { "x-goog-api-key": byokApiKey }
+          : anthropic ? { "x-api-key": byokApiKey, "anthropic-version": "2023-06-01" }
+          : { authorization: "Bearer " + byokApiKey }) },
+        body: JSON.stringify(visualCriticRequestBody(protocol, modelId, systemPrompt, userPrompt, frames)),
+      });
+      if (!result.ok) throw unavailable();
+      const data = await result.json() as { choices?: { message?: { content?: string } }[];
+        output?: { content?: { text?: string }[] }[]; content?: { text?: string }[];
+        candidates?: { content?: { parts?: { text?: string }[] } }[] };
+      text = (google ? data.candidates?.[0]?.content?.parts?.map(p => p.text).join("") :
+        anthropic ? data.content?.map(p => p.text).join("") :
+        responses ? data.output?.flatMap(item => item.content?.map(p => p.text) ?? []).join("") :
+        data.choices?.[0]?.message?.content) ?? "";
+      if (text.includes(byokApiKey)) throw unavailable();
+    }
+    timed.throwIfAborted();
+    if (!text || text.length > 128_000) throw unavailable();
+    return { modelId, text };
+  }
+
   async runAgentTurn(
     params: MainAgentTurnRequest,
     onEvent: (event: RuntimeEvent) => void,
@@ -379,6 +494,9 @@ export class DesktopAiRuntime {
   ): Promise<DesktopAgentTurnResult> {
     const rawStage: CodingStageRoutingContext | undefined =
       params.stageRouting ?? params.request.stageRouting;
+    const pin = rawStage?.jobId && rawStage.projectSessionId
+      ? await this.pinReview({ projectId: params.project.projectId, jobId: rawStage.jobId,
+        projectSessionId: rawStage.projectSessionId }, rawStage.stageAssignments) : undefined;
     const effectiveStageRouting: DesktopStageRoutingRequest | undefined =
       stageRouting ??
       (rawStage
@@ -412,7 +530,7 @@ export class DesktopAiRuntime {
         codexPool: this.codexPool,
         backgroundMediaJobs: this.backgroundMediaJobs,
         byokModelsCache: this.byokModelsCache,
-        getSettings: () => this.getSettings(),
+        getSettings: () => pin ? Promise.resolve(pin.settings) : this.getSettings(),
         getAiSecret: (providerId) => this.getAiSecret(providerId),
         listAiCredentialIds: () => this.listAiCredentialIds(),
         listUnreadableAiCredentialIds: () => this.listUnreadableAiCredentialIds(),

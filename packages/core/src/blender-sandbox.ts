@@ -223,6 +223,14 @@ function resolveMacosBlenderBundleRoot(realExecutablePath: string): string {
   return path.dirname(realExecutablePath);
 }
 
+/** Stable profile template. Per-job directories are substituted only at launch. */
+export function blenderSandboxPolicyHash(executablePath: string): string {
+  const profile = buildMacosSeatbeltProfile({
+    executablePath, inputDir: "/input", scratchDir: "/scratch", outputDir: "/output",
+  });
+  return sha256Hex(Buffer.from([process.platform, profile, OS_SANDBOX_PROBE_PYTHON].join("\n")));
+}
+
 /**
  * Generates a strict macOS Seatbelt (`sandbox-exec`) SBPL profile for headless Blender execution:
  * - Default deny everything

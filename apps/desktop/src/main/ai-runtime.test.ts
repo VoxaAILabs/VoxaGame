@@ -74,6 +74,72 @@ describe("DesktopAiRuntime — multi-provider BYOK profiles, Gemini image/TTS ro
     vi.restoreAllMocks();
   });
 
+  function blindRequest(kind: "review" | "compare") {
+    return {
+      type: "run_visual_review" as const, requestId: "private-request", kind,
+      scope: { projectId: "internal-project", projectSessionId: "session-secret",
+        jobId: "job-private", revision: 1, artifactDigestHex: "c".repeat(64) },
+      systemPrompt: "Score frames as JSON", userPrompt: "An original racing game",
+      frames: [1, 2, 3, 4, 5, 6].map(i => ({
+        base64: makeTinyPng().toString("base64"), mimeType: "image/png" as const,
+        slotLabel: "Frame " + i, role: "clean_gameplay" as const,
+      })),
+    };
+  }
+
+  it.each(["codex-cli", "acp-cli"] as const)("routes %s blind images through a fresh tool-free session", async activeEngine => {
+    const runtime = new DesktopAiRuntime(secretStore, { settingsFilePath });
+    const codex = activeEngine === "codex-cli";
+    await runtime.saveSettings({ activeEngine, codex: { enabled: true, modelId: "gpt-6.2-sol" },
+      acp: { activeAgentId: "antigravity", agents: { antigravity: { enabled: true, modelId: "gemini-4-neon" } } },
+      customInstructions: "NEVER FORWARD AUTHOR HISTORY" });
+    const signed = { signedIn: true, compatible: true, supportsImages: true, accountEmail: "test@invalid" };
+    vi.spyOn(runtime, "probeAcpAgent").mockResolvedValue(signed as Awaited<ReturnType<typeof runtime.probeAcpAgent>>);
+    vi.spyOn(runtime, "probeCodex").mockResolvedValue(signed as Awaited<ReturnType<typeof runtime.probeCodex>>);
+    const run = vi.spyOn(codex ? CodexCodingSession.prototype : AcpCodingSession.prototype, "run")
+      .mockResolvedValue({ disposition: "settled", settled: true, cancelled: false, finalText: '{"winner":"right"}' } as
+        Awaited<ReturnType<AcpCodingSession["run"]>>);
+    try {
+      for (const kind of ["review", "compare"] as const) {
+        const response = await runtime.runVisualReview(blindRequest(kind), new AbortController().signal);
+        expect(response.text).toContain("winner");
+      }
+      expect(run.mock.instances[0]).not.toBe(run.mock.instances[1]);
+      const input = run.mock.calls[0]![0];
+      expect(input.userAttachments).toHaveLength(6);
+      expect(input.mode).toBe("text");
+      expect(input.skills).toBeUndefined();
+      expect(JSON.stringify(input)).not.toMatch(/NEVER FORWARD|internal-project|session-secret|job-private|private-request/);
+      expect(run.mock.calls[0]).toHaveLength(1);
+      signed.supportsImages = false;
+      signed.signedIn = false;
+      await expect(runtime.runVisualReview(blindRequest("review"), new AbortController().signal)).rejects.toThrow();
+      expect(run).toHaveBeenCalledTimes(2);
+    } finally { await runtime.disposeAll(); }
+  });
+
+  it("uses a readable active BYOK key only at the main-process endpoint and refuses credential drift", async () => {
+    const key = "opaque-test-credential";
+    await secretStore.setSecret("google", key);
+    const fetchImpl = vi.fn(async (_url: string | URL | Request, _init?: RequestInit) =>
+      Response.json({ candidates: [{ content: { parts: [{ text: '{"overallScore":80}' }] } }] }));
+    const runtime = new DesktopAiRuntime(secretStore, { settingsFilePath, fetchImpl });
+    try {
+      await runtime.saveSettings({ activeEngine: "pi-byok", byok: { presetId: "google", modelId: "gemini-4-neon" } });
+      const response = await runtime.runVisualReview(blindRequest("review"), new AbortController().signal);
+      expect(response.text).toContain("overallScore");
+      const init = fetchImpl.mock.calls[0]![1]!;
+      expect(init.headers).toHaveProperty("x-goog-api-key", key);
+      expect(String(init.body)).toContain("inlineData");
+      expect(String(init.body)).not.toMatch(/internal-project|opaque-test|private-request/);
+      await secretStore.setSecret("google", "different-account");
+      await expect(runtime.runVisualReview(blindRequest("review"), new AbortController().signal)).rejects.toThrow();
+      await runtime.saveSettings({ activeEngine: "claude-code" });
+      await expect(runtime.runVisualReview(blindRequest("review"), new AbortController().signal)).rejects.toThrow();
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+    } finally { await runtime.disposeAll(); }
+  });
+
   it.each(["codex-cli", "claude-code", "acp-cli"] as const)("preserves %s when updating or clearing instructions with a partial save", async (activeEngine) => {
     const runtime = new DesktopAiRuntime(secretStore, { settingsFilePath });
     try {

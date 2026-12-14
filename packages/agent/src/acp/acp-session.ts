@@ -208,6 +208,9 @@ export function formatAcpHostCapabilityContext(
 }
 
 export interface AcpCodingSessionOptions {
+  /** Dedicated tool-free ephemeral review. Never stage files for text-only agents. */
+  readonly blindReview?: boolean;
+  readonly blenderProbePending?: boolean;
   /** Built-in ACP agent ID (default `"antigravity"`) or explicit profile instance. */
   agentId?: string;
   profile?: AcpAgentProfile;
@@ -570,6 +573,9 @@ export class AcpCodingSession implements CodingSession {
     });
 
     const mode = request.mode ?? "execute";
+    const blind = this.options.blindReview === true;
+    if (blind && (mode !== "text" || this.profile.id !== "antigravity" || request.skills ||
+        this.options.initialSnapshot || !request.userAttachments?.length)) throw new Error("Invalid review isolation");
     const configuredModel = this.options.modelId?.trim() || "";
     const effectiveModelLabel = configuredModel || "default";
     const attemptAbort = new AbortController();
@@ -893,10 +899,11 @@ export class AcpCodingSession implements CodingSession {
         permissionMode,
         sandbox: this.options.sandbox !== false,
         isolatedConfigDir,
-        logFilePath,
+        ...(blind ? {} : { logFilePath }),
         addDirs,
       });
 
+      if (blind) launchArgs.push("--sandbox", "--disable-telemetry");
       const execSpec = this.options.spawnSpec
         ? {
             command: this.options.spawnSpec.command,
@@ -1093,6 +1100,7 @@ export class AcpCodingSession implements CodingSession {
               }
               case "tool_call":
               case "tool_call_update": {
+                if (blind) { void triggerCancel(); return; }
                 const merged = correlator.mergeUpdate(update);
                 if (!merged) return;
                 if (merged.emitStart) {
@@ -1189,6 +1197,7 @@ export class AcpCodingSession implements CodingSession {
           `${this.profile.displayName} 使用 ACP v${caps.protocolVersion}，Press Make 需要 ACP v1。`,
         );
       }
+      if (blind && !caps.supportsImages) throw new Error("Image capability unavailable");
       canCloseSession = caps.canClose;
 
       // 2. Build dual-mode MCP server registration (HTTP direct if supported, stdio relay fallback otherwise)
@@ -1206,7 +1215,7 @@ export class AcpCodingSession implements CodingSession {
       if (mode !== "text") {
         if (this.options.blenderCapability) {
           resolvedBlenderCap = this.options.blenderCapability;
-        } else if (effectiveHostToolCallbacks?.blenderExecutor) {
+        } else if (!this.options.blenderProbePending && effectiveHostToolCallbacks?.blenderExecutor) {
           try {
             resolvedBlenderCap = await effectiveHostToolCallbacks.blenderExecutor.probeCapabilities({
               signal: attemptAbort.signal,
@@ -1238,7 +1247,7 @@ export class AcpCodingSession implements CodingSession {
 
       const modeInstructions =
         mode === "text"
-          ? ACP_TEXT_MODE_INSTRUCTIONS
+          ? blind ? "Only evaluate the inline frames. No tools, files or commands. Return JSON." : ACP_TEXT_MODE_INSTRUCTIONS
           : mode === "plan"
             ? formatAcpPlanModeInstructions(advertisedTools)
             : "";
@@ -1255,6 +1264,7 @@ export class AcpCodingSession implements CodingSession {
       const effectiveSystemPrompt = [
         request.systemPrompt.trim(),
         hostNegotiationPrompt,
+        this.options.blenderProbePending ? "Blender sandbox verification pending. Recheck capabilities before starting an asset job." : "",
         modeInstructions,
         stagedSkills ? formatStagedSkillsReadHint(stagedSkills.root, "your filesystem read tool") : "",
         skillIndexLines,
@@ -1393,7 +1403,8 @@ export class AcpCodingSession implements CodingSession {
       };
 
       if (configuredModel) {
-        await applyChoice("model", configuredModel, "session/set_model", "modelId");
+        const selected = await applyChoice("model", configuredModel, "session/set_model", "modelId");
+        if (blind && !selected) throw new Error("Requested review model is unavailable");
       }
 
       if (effectiveEffort && currentChoices.thought) {
@@ -1444,7 +1455,13 @@ export class AcpCodingSession implements CodingSession {
 
       // Process visual attachments (stage screenshot, creator attachments, repair screenshots)
       const visualBlocks: Array<{ label: string; parsed: NonNullable<ReturnType<typeof parseImageDataUrl>> }> = [];
-      if (mode !== "text") {
+      if (blind) {
+        for (const att of request.userAttachments!) {
+          const parsed = parseImageDataUrl(att.dataUrl);
+          if (!parsed) throw new Error("Invalid review frame");
+          visualBlocks.push({ label: "Frame", parsed });
+        }
+      } else if (mode !== "text") {
         if (request.stageScreenshotDataUrl) {
           const compact = downscalePngDataUrlForAi(request.stageScreenshotDataUrl, 1280);
           const parsed = parseImageDataUrl(compact);

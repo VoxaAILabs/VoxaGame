@@ -5,6 +5,8 @@ import path from "node:path";
 import { performance } from "node:perf_hooks";
 import {
   PlaytestEvidenceSchema,
+  CREATION_HEARTBEAT_MS,
+  reviewManifestForEvidence,
   VisualCriticVerdictSchema,
   evaluateVisualCriticGate,
   formatDirectorSpecPromptBlock,
@@ -28,16 +30,19 @@ import {
   type ResolveInvokedSkillsOptions,
   type TurnExecutionResult,
 } from "@pressmake/core";
+import { inferCreationDepthMode, StageModelRouter } from "../../director/stage-model-router.js";
 import { startDirectorArtwork } from "../director-artwork.js";
 import {
   CreationJobManager,
   DEFAULT_MAX_REFINEMENT_ROUNDS,
   buildTargetedRefinementPlan,
-  detectHardRequirementGaps,
+  creationElapsedMs,
+  isTerminalCreationJob,
   shouldAdoptRefinedCandidate,
   type CandidateAdoptionHardGates,
 } from "../../director/creation-job.js";
 import {
+  buildBlindVisualCriticPacket,
   buildPendingVisualReviewVerdict,
   clearProjectVisualCriticAdaptersForTest,
   compareCandidatesBlindAB,
@@ -55,10 +60,16 @@ import {
   type BuiltInteractiveCandidate,
   type SimulateGameRequest,
   type StudioHostOpsContext,
+  type OpenProjectSession,
+  type ActiveCreationJobEntry,
   type StudioPlaySessionActionResult,
 } from "../types.js";
 import {
   prepareDeepStageTurnRoutingOp,
+  refreshCreationChecks,
+  preservesBlenderAdoption,
+  registerActiveCreationJob,
+  emitLiveStageProgressForProjectOp,
   type DeepStageTurnContext,
 } from "../creation-job-ops.js";
 import {
@@ -115,7 +126,9 @@ export interface AgentTurnTargetedRefinementCandidate {
    */
   readonly candidateWorkspaceDir: string;
   /** Required hard-gate attestation verified alongside real Host playtest for this candidate. */
-  readonly hardGates: CandidateAdoptionHardGates;
+  readonly hardGates?: CandidateAdoptionHardGates;
+  readonly cleanup?: () => Promise<void>;
+  readonly telemetry?: Awaited<ReturnType<CodingSession["run"]>>;
   /** Optional summary recorded on the newly committed refinement revision. */
   readonly summary?: string;
   readonly onRejected?: (reason: string) => Promise<void> | void;
@@ -326,7 +339,8 @@ export async function submitAgentTurnOp(
   ) {
     throw new PlanStaleError();
   }
-  return host.trackProjectWrite(ctx, turnToken, async (abortController) => {
+  let handoff: CreationJobManager | undefined;
+  const foreground = await host.trackProjectWrite(ctx, turnToken, async (abortController) => {
     const initialApproved = req.approvedPlanId ? requireApprovedPlanOp(host, ctx, req) : undefined;
     if (
       !req.approvedPlanId &&
@@ -387,13 +401,12 @@ export async function submitAgentTurnOp(
       manager: null,
       attemptId: undefined,
     };
-    const requestedDeepMode =
-      req.depthMode === "auto-refine" || req.depthMode === "deep-aaa"
-        ? req.depthMode
-        : turnOpts?.stageRouting
-          ? "auto-refine"
-          : undefined;
+    const requestedDeepMode = isBlankOriginalCreate
+      ? inferCreationDepthMode(originalCreateRequest, req.depthMode)
+      : turnOpts?.stageRouting || turnOpts?.resumeJobId || req.depthMode === "deep-aaa" || req.depthMode === "auto-refine"
+        ? req.depthMode ?? "auto-refine" : undefined;
     const stageState: { current?: DeepStageTurnContext } = {};
+    let deadline: NodeJS.Timeout | undefined;
     const bindDeepStage = async (attemptId: string, workerEpoch: number) => {
       const sealedRevRecord =
         currentBase.revision > 0
@@ -408,6 +421,7 @@ export async function submitAgentTurnOp(
         workerEpoch,
         ...(turnOpts?.resumeJobId ? { resumeJobId: turnOpts.resumeJobId } : {}),
         depthMode: requestedDeepMode!,
+        startedAtIso: new Date(agentAcceptedWallMs).toISOString(),
         originalPrompt: originalCreateRequest,
         isInitialCreate,
         ...(turnToken ? { turnToken } : {}),
@@ -433,6 +447,11 @@ export async function submitAgentTurnOp(
         signal: abortController.signal,
       });
       stageState.current = deep;
+      const receipt = deep.manager.getReceipt();
+      const remaining = deep.router.remainingBudgetMs(creationElapsedMs(receipt), receipt.totalEstimatedCostUsd ?? 0);
+      deadline = setTimeout(() => abortController.abort(new Error("Creation deadline exceeded")),
+        isInitialCreate ? Math.min(remaining, 300_000) : remaining);
+      deadline.unref();
       creationJobState.manager = deep.manager;
       creationJobState.attemptId = attemptId;
       deep.emitProgress(attemptId);
@@ -523,29 +542,6 @@ export async function submitAgentTurnOp(
         return currentSync.activeAttemptId === attemptId;
       }
       return currentSync.activeAttemptId === null || currentSync.activeAttemptId === attemptId;
-    };
-    const ensureCreationJobStartedForAttempt = async (
-      attemptId: string,
-      opts?: { committedRevision?: number; expectedPublishedCasVersion?: number; requireActiveSlot?: boolean },
-    ): Promise<CreationJobManager | null> => {
-      if (!canWriteCreationJobForAttempt(attemptId, opts)) return null;
-      if (creationJobState.manager && creationJobState.attemptId === attemptId) return creationJobState.manager;
-      try {
-        const gaps = detectHardRequirementGaps(originalCreateRequest, {
-          ...(ctx.project.engineId === "three-3d" ? { activeBackend: "webgl2" } : {}),
-        });
-        const started = await CreationJobManager.start(ctx.canonicalWorkspaceDir, {
-          projectId: ctx.project.projectId,
-          originalPrompt: originalCreateRequest,
-          hardConstraints: gaps.hardConstraints,
-          unmetRequirements: gaps.unmetRequirements,
-        });
-        creationJobState.manager = started;
-        creationJobState.attemptId = attemptId;
-        return started;
-      } catch {
-        return null;
-      }
     };
     const retainCandidate = (workspaceDir: string | undefined) => {
       const watcher = activeWatcher;
@@ -707,10 +703,6 @@ export async function submitAgentTurnOp(
           if (requestedDeepMode && !stageState.current) {
             input.signal?.throwIfAborted();
             await bindDeepStage(input.attemptId, workerEpoch);
-          } else if (isBlankOriginalCreate && !creationJobState.manager) {
-            await withExclusiveWorkspaceLock(ctx.store.locksDir, ctx.canonicalWorkspaceDir, () =>
-              ensureCreationJobStartedForAttempt(input.attemptId, { requireActiveSlot: true }),
-              { signal: abortController.signal });
           }
           const canTrackAttemptWork =
             Boolean(attemptWorkDir) && attemptWorkDir !== ctx.canonicalWorkspaceDir;
@@ -768,6 +760,7 @@ export async function submitAgentTurnOp(
                 }
               : input;
             stageWorkspace = attemptWorkDir;
+            stageState.current?.beginRun();
             const running = session.run(stageInput, (event) => {
               onEvent?.(event);
               try {
@@ -851,9 +844,9 @@ export async function submitAgentTurnOp(
         ...(isInitialCreate && ctx.project.skeletonId === "blank" && ctx.project.archetypeId
           ? { originalRequest: originalCreateRequest } : {}),
         skills: toCodingSkills(skills),
-        ...(invoked.block || artwork || preparedPrompt ? { extraSystemPromptBlocks: [
+        ...(invoked.block || artwork || preparedPrompt || isBlankOriginalCreate ? { extraSystemPromptBlocks: [
           invoked.block,
-          preparedPrompt
+          preparedPrompt || isBlankOriginalCreate
             ? toolSurface === "unified"
               ? 'Land a playable draft slice quickly (core controls, visible scene, restart), then run pressmake_verify (action: "playtest_candidate") so the host can verify playability and advance into formal visual review & refinement. Do not treat the first playable check as final visual delivery, and skip round-1 UI skin / handwritten directEditBridge glue unless explicitly requested.'
               : 'Land a playable draft slice quickly (core controls, visible scene, restart), then run pressmake_playtest_candidate so the host can verify playability and advance into formal visual review & refinement. Do not treat the first playable check as final visual delivery, and skip round-1 UI skin / handwritten directEditBridge glue unless explicitly requested.'
@@ -928,622 +921,16 @@ export async function submitAgentTurnOp(
               await withProjectLock(async () => {
                 if (!canWriteCreationJobForAttempt(res.attemptId, commitGuard)) return;
                 await ownedJob.markPlayableDraft({ activeDraftRevision: res.revision!.revision });
-                await ownedJob.enterVisualReview({ activeDraftRevision: res.revision!.revision });
-              });
-
-              const projectCritic = visualCriticConfigByProject.get(ctx.project.projectId);
-              const criticAdapter =
-                turnOpts?.visualCriticAdapter ??
-                projectCritic?.visualCriticAdapter ??
-                host.visualCriticAdapter;
-              const onTargetedRefinementRound =
-                turnOpts?.onTargetedRefinementRound ??
-                projectCritic?.onTargetedRefinementRound ??
-                host.onTargetedRefinementRound;
-              const configuredMaxRounds = Math.min(
-                3,
-                Math.max(
-                  0,
-                  turnOpts?.maxRefinementRounds ??
-                    projectCritic?.maxRefinementRounds ??
-                    host.maxVisualRefinementRounds ??
-                    ownedJob.getReceipt().maxRefinementRounds ??
-                    DEFAULT_MAX_REFINEMENT_ROUNDS,
-                ),
-              );
-              const outputLocale =
-                turnOpts?.outputLocale ??
-                projectCritic?.outputLocale ??
-                host.visualCriticOutputLocale;
-              const projectPolicy = ctx.ledger.getProjectPolicy(ctx.project.projectId);
-              const activeGateMode =
-                projectPolicy?.profile.visualGateMode ?? res.evidence?.visualGateMode;
-
-              if (
-                activeGateMode === "visual-review-v2" &&
-                criticAdapter &&
-                !abortController.signal.aborted &&
-                !stageState.current?.isPausedAtStageBoundary() &&
-                canWriteCreationJobForAttempt(res.attemptId, commitGuard)
-              ) {
-                const attachVerdictToRevisionInSqlite = async (params: {
-                  revision: number;
-                  expectedCasVersion: number;
-                  expectedArtifactDigestHex: string;
-                  verdict: VisualCriticVerdict;
-                  attachToTurnResult: boolean;
-                }): Promise<{ revision: NonNullable<TurnExecutionResult["revision"]>; evidence: PlaytestEvidence } | null> => {
-                  const attached = ctx.ledger.attachVisualCriticVerdict({
-                    projectId: ctx.project.projectId,
-                    revision: params.revision,
-                    expectedCasVersion: params.expectedCasVersion,
-                    expectedPreviewRevision: params.revision,
-                    expectedArtifactDigestHex: params.expectedArtifactDigestHex,
-                    verdict: params.verdict,
-                  });
-                  await ctx.store.saveEvidenceBundleImmutable(attached.evidence);
-                  if (params.attachToTurnResult) {
-                    res.revision = attached.revision;
-                    res.evidence = attached.evidence;
-                  }
-                  return attached;
-                };
-
-                const committedEvidence =
-                  res.evidence ?? ctx.ledger.getEvidence(res.revision.evidenceId) ?? undefined;
-                const baselineManifest =
-                  committedEvidence?.visualReviewEvidence ??
-                  committedEvidence?.visualAssessment?.visualReviewEvidence;
-                const initialCasVersion =
-                  res.publication?.casVersion ??
-                  ctx.ledger.getProjectSyncState(ctx.project.projectId)?.casVersion ??
-                  0;
-
-                if (!baselineManifest) {
-                  const missingVerdict = buildPendingVisualReviewVerdict({
-                    artifactDigestHex:
-                      committedEvidence?.artifactDigestHex ??
-                      res.revision.artifactDigestHex,
-                    evidenceManifestHash: "0".repeat(64),
-                    reviewerModelId: criticAdapter.modelId,
-                    blindIsolationVerified: false,
-                    reason:
-                      "No VisualReviewEvidenceManifest frames were captured for blind review; preserving playable draft as pending_visual_review.",
-                  });
-                  await withProjectLock(async () => {
-                    if (!canWriteCreationJobForAttempt(res.attemptId, commitGuard)) return;
-                    await attachVerdictToRevisionInSqlite({
-                      revision: res.revision!.revision,
-                      expectedCasVersion: initialCasVersion,
-                      expectedArtifactDigestHex: res.revision!.artifactDigestHex,
-                      verdict: missingVerdict,
-                      attachToTurnResult: true,
-                    });
-                    await ownedJob.recordVisualCriticVerdict(missingVerdict, undefined, {
-                      verdictHistory: [missingVerdict],
-                      activeDraftRevision: res.revision!.revision,
-                      casGuard: () => canWriteCreationJobForAttempt(res.attemptId, commitGuard),
-                    });
-                  });
-                } else {
-                  const baselineEval = await evaluateBlindVisualCritic({
-                    manifest: baselineManifest,
-                    evidenceBaseDir: ctx.store.storeRoot,
-                    fallbackEvidenceDir: ctx.store.evidenceDir,
-                    originalPrompt: originalCreateRequest,
-                    hardConstraints: ownedJob.getReceipt().hardConstraints,
-                    ...(outputLocale ? { outputLocale } : {}),
-                    adapter: criticAdapter,
-                    signal: abortController.signal,
-                  });
-
-                  const history: VisualCriticVerdict[] = [baselineEval.verdict];
-                  let bestVerdict = baselineEval.verdict;
-                  let bestManifest = baselineManifest;
-                  let bestBaseDir = ctx.store.storeRoot;
-                  let bestFallbackDir = ctx.store.evidenceDir;
-                  let bestRevision = res.revision.revision;
-                  let bestArtifactDigestHex = res.revision.artifactDigestHex;
-                  let bestCasVersion = initialCasVersion;
-                  let bestEvidence: PlaytestEvidence | undefined = committedEvidence;
-
-                  const makeGuard = () => {
-                    if (
-                      !canWriteCreationJobForAttempt(res.attemptId, {
-                        committedRevision: bestRevision,
-                        expectedPublishedCasVersion: bestCasVersion,
-                      })
-                    ) {
-                      return false;
-                    }
-                    const liveRev = ctx.ledger.getRevision(ctx.project.projectId, bestRevision);
-                    return Boolean(liveRev && liveRev.artifactDigestHex === bestArtifactDigestHex);
-                  };
-
-                  const baselineRecorded = await withProjectLock(async () => {
-                    if (!makeGuard()) {
-                      return { persisted: false as const, stopReason: undefined };
-                    }
-                    const attached = await attachVerdictToRevisionInSqlite({
-                      revision: bestRevision,
-                      expectedCasVersion: bestCasVersion,
-                      expectedArtifactDigestHex: bestArtifactDigestHex,
-                      verdict: baselineEval.verdict,
-                      attachToTurnResult: true,
-                    });
-                    if (attached) {
-                      bestEvidence = attached.evidence;
-                    }
-                    return ownedJob.recordVisualCriticVerdict(
-                      baselineEval.verdict,
-                      undefined,
-                      {
-                        verdictHistory: history,
-                        activeDraftRevision: bestRevision,
-                        deliverableRevision: bestRevision,
-                        refinementRoundsCompleted: 0,
-                        criticUnavailable: Boolean(baselineEval.unavailableReason),
-                        casGuard: makeGuard,
-                      },
-                    );
-                  });
-
-                  if (
-                    baselineRecorded.persisted &&
-                    !baselineRecorded.stopReason &&
-                    bestVerdict.decision === "needs_targeted_refinement" &&
-                    onTargetedRefinementRound &&
-                    configuredMaxRounds > 0
-                  ) {
-                    for (let roundIndex = 1; roundIndex <= configuredMaxRounds; roundIndex += 1) {
-                      if (stageState.current?.isPausedAtStageBoundary()) {
-                        stageState.current.emitProgress(res.attemptId);
-                        break;
-                      }
-                      if (abortController.signal.aborted) {
-                        await ownedJob.recordVisualCriticVerdict(bestVerdict, undefined, {
-                          verdictHistory: history,
-                          activeDraftRevision: bestRevision,
-                          refinementRoundsCompleted: roundIndex - 1,
-                          userCancelled: true,
-                          casGuard: makeGuard,
-                          withLock: withProjectLock,
-                        });
-                        break;
-                      }
-                      if (!makeGuard()) break;
-
-                      const plan = buildTargetedRefinementPlan({
-                        verdict: bestVerdict,
-                        roundIndex,
-                        maxRounds: configuredMaxRounds,
-                      });
-                      const candidate = await onTargetedRefinementRound({
-                        roundIndex,
-                        maxRounds: configuredMaxRounds,
-                        plan,
-                        baselineVerdict: bestVerdict,
-                        baselineRevision: bestRevision,
-                        ...(bestEvidence ? { baselineEvidence: bestEvidence } : {}),
-                        signal: abortController.signal,
-                      });
-
-                      if (!candidate) {
-                        await ownedJob.recordVisualCriticVerdict(bestVerdict, plan, {
-                          verdictHistory: history,
-                          activeDraftRevision: bestRevision,
-                          refinementRoundsCompleted: roundIndex - 1,
-                          ...(abortController.signal.aborted
-                            ? { userCancelled: true }
-                            : { criticUnavailable: true }),
-                          casGuard: makeGuard,
-                          withLock: withProjectLock,
-                        });
-                        break;
-                      }
-
-                      const rejectCandidateAndRecord = async (
-                        reason: string,
-                        roundVerdict: VisualCriticVerdict,
-                        criticUnavailable = false,
-                      ): Promise<boolean> => {
-                        await Promise.resolve(candidate.onRejected?.(reason)).catch(() => {});
-                        history.push(roundVerdict);
-                        const recorded = await ownedJob.recordVisualCriticVerdict(
-                          bestVerdict,
-                          plan,
-                          {
-                            verdictHistory: history,
-                            activeDraftRevision: bestRevision,
-                            refinementRoundsCompleted: roundIndex,
-                            criticUnavailable,
-                            casGuard: makeGuard,
-                            withLock: withProjectLock,
-                          },
-                        );
-                        return !recorded.persisted || Boolean(recorded.stopReason);
-                      };
-
-                      // Strict P1-2 isolation & required hard-gate check
-                      if (
-                        !candidate.candidateWorkspaceDir ||
-                        path.resolve(candidate.candidateWorkspaceDir) ===
-                          path.resolve(ctx.canonicalWorkspaceDir) ||
-                        !candidate.hardGates
-                      ) {
-                        const rejectedEntry = VisualCriticVerdictSchema.parse({
-                          ...bestVerdict,
-                          decision: "rejected_regression",
-                        });
-                        const shouldStop = await rejectCandidateAndRecord(
-                          "Refinement candidate must provide an isolated candidateWorkspaceDir and explicit hardGates.",
-                          rejectedEntry,
-                        );
-                        if (shouldStop) break;
-                        continue;
-                      }
-
-                      let roundCacheRoot: string | null = null;
-                      try {
-                        let capturedCandidate:
-                          | {
-                              artifactDigestHex: string;
-                              seed: number;
-                              startSceneId: string;
-                              testSuiteVersion: string;
-                              profileFingerprint: string;
-                              evidenceDir: string;
-                              evidenceBaseDir: string;
-                              origEvidenceDir: string;
-                              evidence: PlaytestEvidence;
-                            }
-                          | undefined;
-
-                        const candPlaytestRes = await playtestCandidateWorkspaceOp(host, {
-                          candidateWorkspaceDir: candidate.candidateWorkspaceDir,
-                          ...(turnToken ? { turnToken } : {}),
-                          trustedCreatorRequest:
-                            sealedConstraints?.creatorRequest ?? originalCreateRequest,
-                          signal: abortController.signal,
-                          onVerifiedEvidence: async (verified) => {
-                            const cacheDir = await mkdtemp(
-                              path.join(os.tmpdir(), "pm-refine-pt-cache-"),
-                            );
-                            const copiedEvDir = path.join(cacheDir, "evidence");
-                            await cp(verified.evidenceDir, copiedEvDir, { recursive: true });
-                            roundCacheRoot = cacheDir;
-                            capturedCandidate = {
-                              artifactDigestHex: verified.artifactDigestHex,
-                              seed: verified.seed,
-                              startSceneId: verified.startSceneId,
-                              testSuiteVersion: verified.testSuiteVersion,
-                              profileFingerprint: canonicalProfileFingerprint(verified.profile),
-                              evidenceDir: copiedEvDir,
-                              evidenceBaseDir: cacheDir,
-                              origEvidenceDir: verified.evidenceDir,
-                              evidence: structuredClone(verified.evidence),
-                            };
-                          },
-                        });
-
-                        const candManifest =
-                          capturedCandidate?.evidence.visualReviewEvidence ??
-                          capturedCandidate?.evidence.visualAssessment?.visualReviewEvidence;
-
-                        if (
-                          !candPlaytestRes.ok ||
-                          !candPlaytestRes.promotable ||
-                          !capturedCandidate ||
-                          !candManifest ||
-                          !roundCacheRoot ||
-                          capturedCandidate.evidence.artifactDigestHex !==
-                            capturedCandidate.artifactDigestHex ||
-                          candManifest.artifactDigestHex !== capturedCandidate.artifactDigestHex
-                        ) {
-                          const rejectedEntry = VisualCriticVerdictSchema.parse({
-                            ...bestVerdict,
-                            decision: "rejected_regression",
-                          });
-                          const shouldStop = await rejectCandidateAndRecord(
-                            `Refinement candidate failed real host playtest or digest-bound visual manifest capture (${candPlaytestRes.summary}).`,
-                            rejectedEntry,
-                          );
-                          if (shouldStop) break;
-                          continue;
-                        }
-
-                        const candEval = await evaluateBlindVisualCritic({
-                          manifest: candManifest,
-                          evidenceBaseDir: capturedCandidate.evidenceBaseDir,
-                          fallbackEvidenceDir: capturedCandidate.evidenceDir,
-                          originalPrompt: originalCreateRequest,
-                          hardConstraints: ownedJob.getReceipt().hardConstraints,
-                          ...(outputLocale ? { outputLocale } : {}),
-                          adapter: criticAdapter,
-                          signal: abortController.signal,
-                        });
-
-                        let evaluatedVerdict = candEval.verdict;
-                        const pairwiseRes =
-                          !candEval.unavailableReason && criticAdapter.compareBlindPairwise
-                            ? await compareCandidatesBlindAB({
-                                candidateAId: `rev-${bestRevision}`,
-                                manifestA: bestManifest,
-                                evidenceBaseDirA: bestBaseDir,
-                                fallbackEvidenceDirA: bestFallbackDir,
-                                candidateBId: `round-${roundIndex}`,
-                                manifestB: candManifest,
-                                evidenceBaseDirB: capturedCandidate.evidenceBaseDir,
-                                fallbackEvidenceDirB: capturedCandidate.evidenceDir,
-                                originalPrompt: originalCreateRequest,
-                                hardConstraints: ownedJob.getReceipt().hardConstraints,
-                                ...(outputLocale ? { outputLocale } : {}),
-                                adapter: criticAdapter,
-                                signal: abortController.signal,
-                              })
-                            : null;
-
-                        if (pairwiseRes?.ok) {
-                          evaluatedVerdict = VisualCriticVerdictSchema.parse({
-                            ...evaluatedVerdict,
-                            pairwise: pairwiseRes.pairwise,
-                          });
-                        }
-
-                        const effectiveHardGates: CandidateAdoptionHardGates = {
-                          gameplayHardGatePassed:
-                            candidate.hardGates.gameplayHardGatePassed === true &&
-                            candPlaytestRes.promotable === true &&
-                            capturedCandidate.evidence.playabilityStatus !== "failed",
-                          performanceHardGatePassed:
-                            candidate.hardGates.performanceHardGatePassed === true,
-                          hardConstraintsRegressed:
-                            candidate.hardGates.hardConstraintsRegressed === true,
-                        };
-
-                        const adoption = shouldAdoptRefinedCandidate({
-                          baseline: bestVerdict,
-                          candidate: evaluatedVerdict,
-                          ...(pairwiseRes?.ok ? { pairwise: pairwiseRes.pairwise } : {}),
-                          hardGates: effectiveHardGates,
-                        });
-
-                        if (!adoption.adopt) {
-                          const rejectedEntry = VisualCriticVerdictSchema.parse({
-                            ...evaluatedVerdict,
-                            decision: candEval.unavailableReason
-                              ? "pending_visual_review"
-                              : "rejected_regression",
-                          });
-                          const shouldStop = await rejectCandidateAndRecord(
-                            adoption.reason,
-                            rejectedEntry,
-                            Boolean(candEval.unavailableReason),
-                          );
-                          if (shouldStop) break;
-                          continue;
-                        }
-
-                        // P1-2: Candidate passed gates & beat baseline — MUST be committed to SQLite
-                        // as a real new revision with exact CAS & artifactDigestHex BEFORE projecting receipt!
-                        const liveSyncBeforeCommit = ctx.ledger.getProjectSyncState(
-                          ctx.project.projectId,
-                        );
-                        if (
-                          !liveSyncBeforeCommit ||
-                          liveSyncBeforeCommit.previewRev !== bestRevision ||
-                          liveSyncBeforeCommit.casVersion !== bestCasVersion
-                        ) {
-                          await Promise.resolve(
-                            candidate.onRejected?.("CAS conflict before committing refined candidate."),
-                          ).catch(() => {});
-                          break;
-                        }
-
-                        const gatePassed =
-                          evaluatedVerdict.decision === "visual_passed" &&
-                          evaluateVisualCriticGate(evaluatedVerdict).passed;
-                        const nextDeliveryStatus = gatePassed
-                          ? "visual_passed"
-                          : evaluatedVerdict.decision === "pending_visual_review"
-                            ? "pending_visual_review"
-                            : "visual_needs_refinement";
-                        const evidenceWithVerdict = PlaytestEvidenceSchema.parse({
-                          ...capturedCandidate.evidence,
-                          visualCriticVerdict: evaluatedVerdict,
-                          visualDeliveryStatus: nextDeliveryStatus,
-                          ...(capturedCandidate.evidence.visualAssessment
-                            ? {
-                                visualAssessment: {
-                                  ...capturedCandidate.evidence.visualAssessment,
-                                  visualDeliveryStatus: nextDeliveryStatus,
-                                },
-                              }
-                            : {}),
-                        });
-                        const cachedForCommit = {
-                          ...capturedCandidate,
-                          evidence: evidenceWithVerdict,
-                        };
-                        const baseRevSnap =
-                          ctx.ledger.getSessionSnapshot(ctx.project.projectId, bestRevision) ??
-                          undefined;
-                        const refineSummary =
-                          candidate.summary?.trim() ||
-                          `Targeted visual refinement round ${roundIndex}`;
-                        const expectedCandidateDigest = capturedCandidate.artifactDigestHex;
-
-                        let commitRes: TurnExecutionResult | null = null;
-                        try {
-                          commitRes = await host.runOrchestratedTurn({
-                            ctx,
-                            kind: "edit",
-                            turnToken,
-                            abortController,
-                            sessionOverride: createIsolatedRefinementCommitSession(
-                              candidate.candidateWorkspaceDir,
-                              refineSummary,
-                              baseRevSnap,
-                            ),
-                            recordVisibleChat: false,
-                            maxAiRepairRounds: 0,
-                            verificationTrack: "full_gate",
-                            verifyCandidateArtifact: (builtArt) => {
-                              if (builtArt.artifactDigestHex !== expectedCandidateDigest) {
-                                throw new Error(
-                                  `Refinement candidate artifactDigestHex drifted before commit (expected ${expectedCandidateDigest}, got ${builtArt.artifactDigestHex})`,
-                                );
-                              }
-                            },
-                            tryReuseVerifiedEvidence: async (reuseReq) => {
-                              if (
-                                reuseReq.artifactDigestHex !== cachedForCommit.artifactDigestHex ||
-                                reuseReq.seed !== cachedForCommit.seed ||
-                                reuseReq.startSceneId !== cachedForCommit.startSceneId ||
-                                reuseReq.testSuiteVersion !== cachedForCommit.testSuiteVersion ||
-                                canonicalProfileFingerprint(reuseReq.profile) !==
-                                  cachedForCommit.profileFingerprint
-                              ) {
-                                return null;
-                              }
-                              return relocateVerifiedPlaytestEvidence(
-                                cachedForCommit,
-                                reuseReq.evidenceOutDir,
-                                reuseReq.evidenceBaseDir,
-                                { profile: reuseReq.profile },
-                              );
-                            },
-                            command: {
-                              commandId: `studio-refine-r${roundIndex}-${randomUUID().slice(0, 8)}`,
-                              projectId: ctx.project.projectId,
-                              expectedRevision: bestRevision,
-                              expectedCasVersion: bestCasVersion,
-                              workerEpoch: liveSyncBeforeCommit.workerEpoch,
-                              kind: "edit",
-                              prompt: refineSummary,
-                              verificationTrack: "full_gate",
-                              createdAt: new Date().toISOString(),
-                              expiresAt: new Date(Date.now() + 30 * 60_000).toISOString(),
-                            },
-                          });
-                        } catch (commitErr) {
-                          const reason =
-                            commitErr instanceof Error ? commitErr.message : String(commitErr);
-                          const rejectedEntry = VisualCriticVerdictSchema.parse({
-                            ...evaluatedVerdict,
-                            decision: "rejected_regression",
-                          });
-                          const shouldStop = await rejectCandidateAndRecord(
-                            `Refined candidate failed SQLite CAS commit: ${reason}`,
-                            rejectedEntry,
-                          );
-                          if (shouldStop) break;
-                          continue;
-                        }
-
-                        if (
-                          !commitRes?.committed ||
-                          !commitRes.revision ||
-                          commitRes.revision.artifactDigestHex !== expectedCandidateDigest ||
-                          commitRes.publication?.casVersion === undefined
-                        ) {
-                          const rejectedEntry = VisualCriticVerdictSchema.parse({
-                            ...evaluatedVerdict,
-                            decision: "rejected_regression",
-                          });
-                          const shouldStop = await rejectCandidateAndRecord(
-                            commitRes?.errorMessage ??
-                              "Refined candidate did not commit as a digest-verified revision.",
-                            rejectedEntry,
-                          );
-                          if (shouldStop) break;
-                          continue;
-                        }
-
-                        // Commit succeeded in SQLite! Update authoritative pointers and project
-                        // CreationJob receipt onto the NEW committed revision inside the shared lock.
-                        const committedNewRev = commitRes.revision;
-                        const committedNewCas = commitRes.publication.casVersion;
-                        history.push(evaluatedVerdict);
-
-                        const recordedRound = await withProjectLock(async () => {
-                          const liveSync = ctx.ledger.getProjectSyncState(ctx.project.projectId);
-                          const liveRev = ctx.ledger.getRevision(
-                            ctx.project.projectId,
-                            committedNewRev.revision,
-                          );
-                          if (
-                            !liveSync ||
-                            liveSync.previewRev !== committedNewRev.revision ||
-                            liveSync.casVersion !== committedNewCas ||
-                            !liveRev ||
-                            liveRev.artifactDigestHex !== expectedCandidateDigest
-                          ) {
-                            return { persisted: false as const, stopReason: undefined };
-                          }
-
-                          let finalRev = liveRev;
-                          let finalEv =
-                            ctx.ledger.getEvidence(liveRev.evidenceId) ?? commitRes!.evidence;
-                          if (
-                            !finalEv?.visualCriticVerdict ||
-                            finalEv.visualCriticVerdict.artifactDigestHex !==
-                              expectedCandidateDigest
-                          ) {
-                            const attached = await attachVerdictToRevisionInSqlite({
-                              revision: liveRev.revision,
-                              expectedCasVersion: committedNewCas,
-                              expectedArtifactDigestHex: expectedCandidateDigest,
-                              verdict: evaluatedVerdict,
-                              attachToTurnResult: false,
-                            });
-                            if (attached) {
-                              finalRev = attached.revision;
-                              finalEv = attached.evidence;
-                            }
-                          }
-
-                          bestVerdict = evaluatedVerdict;
-                          bestRevision = finalRev.revision;
-                          bestArtifactDigestHex = finalRev.artifactDigestHex;
-                          bestCasVersion = committedNewCas;
-                          bestEvidence = finalEv ?? undefined;
-                          bestManifest =
-                            finalEv?.visualReviewEvidence ??
-                            finalEv?.visualAssessment?.visualReviewEvidence ??
-                            bestManifest;
-                          bestBaseDir = ctx.store.storeRoot;
-                          bestFallbackDir = ctx.store.evidenceDir;
-
-                          res.revision = finalRev;
-                          if (commitRes!.publication) res.publication = commitRes!.publication;
-                          if (finalEv) res.evidence = finalEv;
-                          if (commitRes!.artifact) res.artifact = commitRes!.artifact;
-                          res.keptRevision = finalRev.revision;
-
-                          return ownedJob.recordVisualCriticVerdict(bestVerdict, plan, {
-                            verdictHistory: history,
-                            activeDraftRevision: bestRevision,
-                            deliverableRevision: bestRevision,
-                            refinementRoundsCompleted: roundIndex,
-                            casGuard: makeGuard,
-                          });
-                        });
-
-                        if (!recordedRound.persisted || recordedRound.stopReason) {
-                          break;
-                        }
-                      } finally {
-                        if (roundCacheRoot) {
-                          await rm(roundCacheRoot, { recursive: true, force: true }).catch(
-                            () => {},
-                          );
-                        }
-                      }
-                    }
-                  }
+                if (!res.evidence || !res.publication || !res.evidence.promotable ||
+                    res.evidence.artifactDigestHex !== res.revision!.artifactDigestHex) return;
+                await refreshCreationChecks(ctx, ownedJob, res.revision!, res.evidence, res.publication.casVersion, res.attemptId);
+                const stage = ownedJob.getReceipt().stageReceipts?.find(item => item.stage === "bootstrap-playable");
+                if (stage?.status !== "completed" || requestedDeepMode === "fast-prototype") {
+                  await ownedJob.stopWithGaps({ reason: stage?.status === "completed" ? "pending_visual_review" : "bootstrap verification failed" });
+                } else if (!ownedJob.getReceipt().paused) {
+                  handoff = ownedJob;
                 }
-              }
+              });
             }
           } else if (
             creationJobState.manager &&
@@ -1565,15 +952,880 @@ export async function submitAgentTurnOp(
         }
       }
       if (stageState.current) {
+        if (abortController.signal.aborted && !res.committed && host.getActiveProject() === ctx &&
+            !host.closingProjects.has(ctx) && ctx.activeCreationJob?.manager === stageState.current.manager) {
+          const manager = stageState.current.manager;
+          await withExclusiveWorkspaceLock(ctx.store.locksDir, ctx.canonicalWorkspaceDir, async () => {
+            const disk = await CreationJobManager.load(ctx.canonicalWorkspaceDir);
+            const latest = ctx.ledger.getProjectSyncState(ctx.project.projectId);
+            if (disk?.getReceipt().jobId !== manager.getReceipt().jobId || latest?.workerEpoch !== workerEpoch ||
+                latest.casVersion !== req.expectedCasVersion || latest.activeAttemptId || manager.getReceipt().paused) return;
+            if (abortController.signal.reason?.message === "Creation deadline exceeded") {
+              await manager.stopWithGaps({ reason: "Time budget reached", stopReason: "budget_exhausted" });
+            } else await manager.cancelJob("Cancelled by creator");
+          });
+        }
         stageState.current.emitProgress(res.attemptId);
       }
       return res;
     } finally {
       abortController.signal.removeEventListener("abort", onAbortPlaySessions);
+      clearTimeout(deadline);
       stageState.current?.dispose();
       artwork?.close();
       await cleanupTurnPlaySessions();
       await evidenceCache.cleanup();
     }
   });
+  if (handoff && host.getActiveProject() === ctx && !host.closingProjects.has(ctx)) {
+    scheduleCreationReview(host, ctx, handoff, turnOpts);
+  }
+  return foreground;
+}
+
+type ReviewOptions = Parameters<typeof submitAgentTurnOp>[2];
+
+function performancePreserved(best: PlaytestEvidence | undefined, candidate: PlaytestEvidence) {
+  return ["desktop", "mobile"].every(view => {
+    const sample = candidate.environments.find(e => e.viewportId === view);
+    const baseline = best?.environments.find(e => e.viewportId === view);
+    const stats = sample?.actionFrameCadence;
+    const timing = sample?.frameTiming;
+    const prior = baseline?.frameTiming;
+    // Program draw/submit measurements cannot be replaced by browser rAF cadence.
+    if (!sample || !baseline || (baseline.renderMode === "hardware" && sample.renderMode !== "hardware")) return false;
+    if (prior || timing || candidate.visualReviewManifests?.length) {
+      if (!timing || timing.steadyIntervals < 10 || timing.steadyP95Ms === undefined ||
+          timing.steadyP99Ms === undefined || timing.steadyP95Ms > 18 || timing.steadyP99Ms > 25 ||
+          timing.over50ms / timing.steadyIntervals >= 0.005 ||
+          (sample.gameplayCanvasBackend === "webgpu" && timing.source !== "webgpu-submit") ||
+          (prior && timing.firstSceneFrameMs > prior.firstSceneFrameMs * 1.15 + 100) ||
+          (prior?.steadyP95Ms !== undefined && timing.steadyP95Ms > prior.steadyP95Ms * 1.15)) return false;
+      if (!baseline.actionFrameCadence && !stats) return true;
+    }
+    return !!stats && stats.p95FrameIntervalMs <= Math.min(25, (baseline.actionFrameCadence?.p95FrameIntervalMs ?? 25) * 1.15) &&
+      (stats.over50ms ?? stats.over33ms) / stats.intervals < 0.005;
+  });
+}
+
+async function authorRefinement(host: StudioHostOpsContext, ctx: OpenProjectSession, manager: CreationJobManager,
+  input: AgentTurnTargetedRefinementContext, assignments: ReviewOptions) {
+  const { baselineRevision, baselineVerdict, baselineEvidence, plan, signal } = input;
+  const { projectId } = ctx.project;
+  const receipt = manager.getReceipt();
+  const rev = ctx.ledger.getRevision(projectId, baselineRevision);
+  const manifest = baselineEvidence && reviewManifestForEvidence(baselineEvidence, true);
+  if (!host.codingSessionFactory || !rev || rev.artifactDigestHex !== baselineVerdict.artifactDigestHex ||
+      !manifest || !receipt.checkpoint || !receipt.depthMode) return null;
+  const selected = baselineVerdict.defects.filter(d => plan.selectedDefectIds.includes(d.defectId)).slice(0, 2);
+  if (!selected.length) return null;
+  const packet = await buildBlindVisualCriticPacket({ manifest, evidenceBaseDir: ctx.store.storeRoot,
+    fallbackEvidenceDir: ctx.store.evidenceDir, originalPrompt: receipt.originalPrompt });
+  if (!packet.ok) return null;
+  const frameIds = new Set(selected.flatMap(d => d.frameIds));
+  const frames = packet.packet.frames.filter(f => frameIds.has(f.slotLabel)).slice(0, 2);
+  if (!frames.length) return null;
+  const staging = await ctx.store.createIsolatedStagingFromSourceRev(rev.sourceRev, {
+    signal, ...(host.externalStagingBaseDir ? { externalBaseDir: host.externalStagingBaseDir } : {}),
+  });
+  try {
+    const session = await host.codingSessionFactory({ project: ctx.project, workspaceDir: staging.stagingWorkspace,
+      toolSurface: "unified" });
+    const prompt = JSON.stringify({ brief: receipt.originalPrompt, constraints: receipt.hardConstraints, defects: selected });
+    const now = Date.now();
+    const run = await session.run({
+      attemptId: randomUUID(), workspaceDir: staging.stagingWorkspace, privateTmpDir: staging.privateTmpDir,
+      baseRevision: baselineRevision, baseSourceRev: rev.sourceRev, mode: "execute", signal,
+      command: {
+        commandId: randomUUID(), projectId, kind: "edit", expectedRevision: baselineRevision,
+        expectedCasVersion: receipt.checkpoint.casVersion, workerEpoch: ctx.ledger.getProjectSyncState(projectId)!.workerEpoch,
+        prompt, createdAt: new Date(now).toISOString(), expiresAt: new Date(now + 900_000).toISOString(),
+      },
+      userPrompt: prompt, systemPrompt: "Edit only the listed visual defects. Keep gameplay, controls, constraints and performance intact. Do not publish. The host will rebuild and verify.",
+      stageRouting: { stage: "targeted-refinement", depthMode: receipt.depthMode, jobId: receipt.jobId,
+        projectSessionId: ctx.projectSessionId, ...(receipt.budget ? { deepCreationBudget: receipt.budget } : {}),
+        ...(assignments?.stageRouting?.stageAssignments ? { stageAssignments: assignments.stageRouting.stageAssignments } : {}) },
+      userAttachments: frames.map(frame => ({ id: randomUUID(), mediaType: frame.mimeType,
+        dataUrl: "data:" + frame.mimeType + ";base64," + frame.base64 })),
+    });
+    ctx.ledger.recordCost({
+      entryId: randomUUID(), attemptId: receipt.checkpoint.attemptId, projectId, category: "llm",
+      provider: run.provider, model: run.modelId, costUsd: run.costUsd, inputTokens: run.inputTokens,
+      outputTokens: run.outputTokens, succeeded: !run.cancelled && run.settled && !run.errorMessage,
+      createdAt: new Date().toISOString(),
+    });
+    signal.throwIfAborted();
+    if (run.cancelled || !run.settled || run.errorMessage || run.disposition !== "settled" ||
+        run.stageReceipt?.status === "failed" || run.stageReceipt?.attemptFailures?.length) {
+      throw new Error("Isolated refinement failed");
+    }
+    return { candidateWorkspaceDir: staging.stagingWorkspace, cleanup: staging.cleanup, telemetry: run };
+  } catch (error) {
+    await staging.cleanup();
+    throw error;
+  }
+}
+
+/** A single tracked writer, detached from the foreground turn after SQLite promotion. */
+export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProjectSession,
+  ownedJob: CreationJobManager, turnOpts?: ReviewOptions) {
+  const receipt = ownedJob.getReceipt();
+  const checkpoint = receipt.checkpoint;
+  if (!checkpoint || receipt.paused || isTerminalCreationJob(receipt) || ctx.backgroundReview ||
+      receipt.projectId !== ctx.project.projectId || host.getActiveProject() !== ctx) return;
+  const projectId = receipt.projectId;
+  const sessionId = ctx.projectSessionId;
+  const workerEpoch = ctx.ledger.getProjectSyncState(projectId)?.workerEpoch;
+  const controller = new AbortController();
+  const settled = host.trackProjectWrite(ctx, undefined, async abortController => {
+    const cancel = () => abortController.abort(controller.signal.reason);
+    controller.signal.addEventListener("abort", cancel, { once: true });
+    if (controller.signal.aborted) cancel();
+    const owner = [...host.pendingWrites].find(write => write.abortController === abortController);
+    const router = new StageModelRouter({ depthMode: receipt.depthMode ?? "auto-refine",
+      ...(receipt.budget ? { budget: receipt.budget } : {}),
+      assignments: Object.values(turnOpts?.stageRouting?.stageAssignments ?? {}) });
+    router.resumeFromReceipt(receipt);
+    const previousCost = receipt.stageReceipts?.find(r => r.stage === "targeted-refinement")?.estimatedCostUsd ?? 0;
+    let spent = previousCost;
+    const remaining = () => router.remainingBudgetMs(creationElapsedMs(ownedJob.getReceipt()),
+      (receipt.totalEstimatedCostUsd ?? 0) - previousCost + spent);
+    const entry: ActiveCreationJobEntry = { manager: ownedJob, router, attemptId: checkpoint.attemptId,
+      pauseRequested: false, startedAtMs: Date.now(), waitingFor: "frames", ...(owner ? { owner } : {}) };
+    const owns = (revision: number, casVersion: number, digest: string) => {
+      if (host.getActiveProject() !== ctx || ctx.projectSessionId !== sessionId || host.closingProjects.has(ctx) ||
+          ctx.backgroundReview?.controller !== controller || ctx.project.projectId !== projectId) return false;
+      const sync = ctx.ledger.getProjectSyncState(projectId);
+      return !!sync && sync.workerEpoch === workerEpoch && sync.previewRev === revision && !sync.activeAttemptId &&
+        sync.casVersion === casVersion && ctx.ledger.getRevision(projectId, revision)?.artifactDigestHex === digest;
+    };
+    if (!owns(checkpoint.revision, checkpoint.casVersion, checkpoint.artifactDigestHex) || ctx.activeCreationJob) return;
+    const dispose = registerActiveCreationJob(ctx, entry);
+    const pulse = () => emitLiveStageProgressForProjectOp(host, ctx, ownedJob);
+    const timer = setInterval(pulse, CREATION_HEARTBEAT_MS);
+    const timeout = setTimeout(() => abortController.abort(new Error("Creation budget exhausted")), remaining());
+    timer.unref();
+    timeout.unref();
+    const withProjectLock = <T>(fn: () => Promise<T>): Promise<T> =>
+      withExclusiveWorkspaceLock(ctx.store.locksDir, ctx.canonicalWorkspaceDir, async () => {
+        const current = await CreationJobManager.load(ctx.canonicalWorkspaceDir);
+        if (current?.getReceipt().jobId !== receipt.jobId || ctx.activeCreationJob !== entry) {
+          throw new LedgerConflictError("Creation job superseded");
+        }
+        return fn();
+      });
+    const canWriteCreationJobForAttempt = (_id: string, guard: { committedRevision: number; expectedPublishedCasVersion: number }) => {
+      const best = ownedJob.getReceipt().checkpoint!;
+      return !abortController.signal.aborted && !entry.pauseRequested &&
+        owns(guard.committedRevision, guard.expectedPublishedCasVersion, best.artifactDigestHex);
+    };
+    const commitGuard = { committedRevision: checkpoint.revision, expectedPublishedCasVersion: checkpoint.casVersion };
+    const originalCreateRequest = receipt.originalPrompt;
+    const turnToken = "review-" + receipt.jobId + "-" + randomUUID();
+    const rev = ctx.ledger.getRevision(projectId, checkpoint.revision)!;
+    const res = { revision: rev, attemptId: checkpoint.attemptId, evidence: ctx.ledger.getEvidence(rev.evidenceId) ?? undefined };
+    let stage: StageExecutionReceipt["stage"] = "visual-critic";
+    let stageStarted = Date.now();
+    let outcome: StageExecutionReceipt["outcome"];
+    let modelId = "unavailable";
+    let providerId = "visual-critic";
+    let completed = false;
+    const record = async (status: StageExecutionReceipt["status"]) => {
+      await ownedJob.recordStageReceipt({
+        stage, status, assignedModelId: modelId, assignedProviderId: providerId,
+        ...(status === "completed" ? { actualModelId: modelId, actualProviderId: providerId } : {}),
+        ...(stage === "targeted-refinement" ? { estimatedCostUsd: spent } : {}),
+        ...(outcome ? { outcome } : {}), updatedAtIso: new Date().toISOString(),
+        wallTimeMs: Date.now() - stageStarted, artifactDigestHex: ownedJob.getReceipt().checkpoint!.artifactDigestHex,
+      });
+    };
+    try {
+      if (!remaining()) return;
+      if (receipt.hardConstraints.some(c => c.startsWith("Blender ")) && !ctx.assetProductionJobs) {
+        await host.getAssetProductionJobManager();
+      }
+      await withProjectLock(async () => {
+        if (!canWriteCreationJobForAttempt(checkpoint.attemptId, commitGuard)) throw new LedgerConflictError("Stale review");
+        if (!receipt.refinementRoundsCompleted && receipt.stage !== "refining") {
+          await ownedJob.enterVisualReview({ activeDraftRevision: checkpoint.revision });
+          await record("running");
+        }
+      });
+      pulse();
+      const projectCritic = visualCriticConfigByProject.get(ctx.project.projectId);
+      const adapter =
+        turnOpts?.visualCriticAdapter ??
+        projectCritic?.visualCriticAdapter ??
+        host.visualCriticAdapter;
+      const criticAdapter = adapter?.bindReview?.({ projectId, projectSessionId: sessionId, jobId: receipt.jobId,
+        revision: checkpoint.revision, artifactDigestHex: checkpoint.artifactDigestHex }) ?? adapter;
+      modelId = criticAdapter?.modelId ?? "unavailable";
+      const onTargetedRefinementRound: AgentTurnVisualCriticConfig["onTargetedRefinementRound"] =
+        turnOpts?.onTargetedRefinementRound ??
+        projectCritic?.onTargetedRefinementRound ??
+        host.onTargetedRefinementRound ?? (criticAdapter?.requiresDualViewport
+          ? input => authorRefinement(host, ctx, ownedJob, input, turnOpts) : undefined);
+      const configuredMaxRounds = Math.min(
+        router.budget.maxRefinementRounds,
+        Math.max(
+          0,
+          turnOpts?.maxRefinementRounds ??
+            projectCritic?.maxRefinementRounds ??
+            host.maxVisualRefinementRounds ??
+            ownedJob.getReceipt().maxRefinementRounds ??
+            DEFAULT_MAX_REFINEMENT_ROUNDS,
+        ),
+      );
+      const outputLocale =
+        turnOpts?.outputLocale ??
+        projectCritic?.outputLocale ??
+        host.visualCriticOutputLocale;
+      const projectPolicy = ctx.ledger.getProjectPolicy(ctx.project.projectId);
+      const activeGateMode =
+        projectPolicy?.profile.visualGateMode ?? res.evidence?.visualGateMode;
+
+      if (
+        activeGateMode === "visual-review-v2" &&
+        criticAdapter &&
+        !abortController.signal.aborted &&
+        !entry.pauseRequested &&
+        canWriteCreationJobForAttempt(res.attemptId, commitGuard)
+      ) {
+        const attachVerdictToRevisionInSqlite = async (params: {
+          revision: number;
+          expectedCasVersion: number;
+          expectedArtifactDigestHex: string;
+          verdict: VisualCriticVerdict;
+          attachToTurnResult: boolean;
+        }): Promise<{ revision: NonNullable<TurnExecutionResult["revision"]>; evidence: PlaytestEvidence } | null> => {
+          const attached = ctx.ledger.attachVisualCriticVerdict({
+            projectId: ctx.project.projectId,
+            revision: params.revision,
+            expectedCasVersion: params.expectedCasVersion,
+            expectedPreviewRevision: params.revision,
+            expectedArtifactDigestHex: params.expectedArtifactDigestHex,
+            verdict: params.verdict,
+          });
+          await ctx.store.saveEvidenceBundleImmutable(attached.evidence);
+          if (params.attachToTurnResult) {
+            res.revision = attached.revision;
+            res.evidence = attached.evidence;
+          }
+          return attached;
+        };
+
+        const committedEvidence =
+          res.evidence ?? ctx.ledger.getEvidence(res.revision.evidenceId) ?? undefined;
+        const baselineManifest = committedEvidence &&
+            reviewManifestForEvidence(committedEvidence, criticAdapter.requiresDualViewport);
+        const initialCasVersion = checkpoint.casVersion;
+
+        if (!baselineManifest) {
+          const missingVerdict = buildPendingVisualReviewVerdict({
+            artifactDigestHex:
+              committedEvidence?.artifactDigestHex ??
+              res.revision.artifactDigestHex,
+            evidenceManifestHash: "0".repeat(64),
+            reviewerModelId: criticAdapter.modelId,
+            blindIsolationVerified: false,
+            reason:
+              "No VisualReviewEvidenceManifest frames were captured for blind review; preserving playable draft as pending_visual_review.",
+          });
+          await withProjectLock(async () => {
+            if (!canWriteCreationJobForAttempt(res.attemptId, commitGuard)) return;
+            await attachVerdictToRevisionInSqlite({
+              revision: res.revision!.revision,
+              expectedCasVersion: initialCasVersion,
+              expectedArtifactDigestHex: res.revision!.artifactDigestHex,
+              verdict: missingVerdict,
+              attachToTurnResult: true,
+            });
+            await ownedJob.recordVisualCriticVerdict(missingVerdict, undefined, {
+              verdictHistory: [missingVerdict], criticUnavailable: true,
+              activeDraftRevision: res.revision!.revision,
+              casGuard: () => canWriteCreationJobForAttempt(res.attemptId, commitGuard),
+            });
+          });
+        } else {
+          entry.waitingFor = "review";
+          const saved = committedEvidence?.visualCriticVerdict;
+          const resumed = saved && saved.artifactDigestHex === checkpoint.artifactDigestHex &&
+            saved.decision === "needs_targeted_refinement" && receipt.latestCriticVerdictHash;
+          const baselineEval = resumed ? { verdict: saved, unavailableReason: undefined } : await evaluateBlindVisualCritic({
+            manifest: baselineManifest,
+            evidenceBaseDir: ctx.store.storeRoot,
+            fallbackEvidenceDir: ctx.store.evidenceDir,
+            originalPrompt: originalCreateRequest,
+            hardConstraints: ownedJob.getReceipt().hardConstraints,
+            ...(outputLocale ? { outputLocale } : {}),
+            adapter: criticAdapter,
+            signal: abortController.signal,
+          });
+
+          const history: VisualCriticVerdict[] = [baselineEval.verdict];
+          let bestVerdict = baselineEval.verdict;
+          let bestManifest = baselineManifest;
+          let bestBaseDir = ctx.store.storeRoot;
+          let bestFallbackDir = ctx.store.evidenceDir;
+          let bestRevision = res.revision.revision;
+          let bestArtifactDigestHex = res.revision.artifactDigestHex;
+          let bestCasVersion = initialCasVersion;
+          let bestEvidence: PlaytestEvidence | undefined = committedEvidence;
+
+          const makeGuard = () => {
+            if (
+              !canWriteCreationJobForAttempt(res.attemptId, {
+                committedRevision: bestRevision,
+                expectedPublishedCasVersion: bestCasVersion,
+              })
+            ) {
+              return false;
+            }
+            const liveRev = ctx.ledger.getRevision(ctx.project.projectId, bestRevision);
+            return Boolean(liveRev && liveRev.artifactDigestHex === bestArtifactDigestHex);
+          };
+
+          const baselineRecorded = await withProjectLock(async () => {
+            if (!makeGuard()) {
+              return { persisted: false as const, stopReason: undefined };
+            }
+            modelId = criticAdapter.modelId;
+            outcome = baselineEval.unavailableReason ? "critic_unavailable" : bestVerdict.decision;
+            completed = !baselineEval.unavailableReason;
+            await record(completed ? "completed" : "skipped_unmet");
+            if (resumed) return { persisted: true, stopReason: undefined };
+            const attached = await attachVerdictToRevisionInSqlite({
+              revision: bestRevision,
+              expectedCasVersion: bestCasVersion,
+              expectedArtifactDigestHex: bestArtifactDigestHex,
+              verdict: baselineEval.verdict,
+              attachToTurnResult: true,
+            });
+            if (attached) {
+              bestEvidence = attached.evidence;
+            }
+            return ownedJob.recordVisualCriticVerdict(
+              baselineEval.verdict,
+              undefined,
+              {
+                verdictHistory: history,
+                activeDraftRevision: bestRevision,
+                deliverableRevision: bestRevision,
+                refinementRoundsCompleted: 0,
+                criticUnavailable: Boolean(baselineEval.unavailableReason),
+                casGuard: makeGuard,
+              },
+            );
+          });
+
+          pulse();
+          if (
+            baselineRecorded.persisted &&
+            !baselineRecorded.stopReason &&
+            bestVerdict.decision === "needs_targeted_refinement" &&
+            onTargetedRefinementRound &&
+            configuredMaxRounds > 0
+          ) {
+            for (let roundIndex = (receipt.refinementRoundsCompleted ?? 0) + 1; roundIndex <= configuredMaxRounds; roundIndex += 1) {
+              if (!makeGuard() || !remaining()) break;
+              stage = "targeted-refinement";
+              outcome = undefined;
+              completed = false;
+              stageStarted = Date.now();
+              modelId = "unassigned";
+              providerId = "author";
+              entry.waitingFor = "refinement";
+              await withProjectLock(async () => {
+                if (!makeGuard()) throw new LedgerConflictError("Refinement baseline changed");
+                await record("running");
+              });
+              pulse();
+
+              const plan = buildTargetedRefinementPlan({
+                verdict: bestVerdict,
+                roundIndex,
+                maxRounds: configuredMaxRounds,
+              });
+              const candidate = await onTargetedRefinementRound({
+                roundIndex,
+                maxRounds: configuredMaxRounds,
+                plan,
+                baselineVerdict: bestVerdict,
+                baselineRevision: bestRevision,
+                ...(bestEvidence ? { baselineEvidence: bestEvidence } : {}),
+                signal: abortController.signal,
+              });
+
+              if (!candidate) {
+                await ownedJob.recordVisualCriticVerdict(bestVerdict, plan, {
+                  verdictHistory: history,
+                  activeDraftRevision: bestRevision,
+                  refinementRoundsCompleted: roundIndex - 1,
+                  ...(abortController.signal.aborted
+                    ? { userCancelled: true }
+                    : { criticUnavailable: true }),
+                  casGuard: makeGuard,
+                  withLock: withProjectLock,
+                });
+                break;
+              }
+
+              if (candidate.telemetry) {
+                modelId = candidate.telemetry.modelId;
+                providerId = candidate.telemetry.provider;
+                spent += candidate.telemetry.costUsd;
+              }
+              if (!remaining()) {
+                await candidate.cleanup?.();
+                break;
+              }
+              const rejectCandidateAndRecord = async (
+                reason: string,
+                roundVerdict: VisualCriticVerdict,
+                criticUnavailable = false,
+              ): Promise<boolean> => {
+                await Promise.resolve(candidate.onRejected?.(reason)).catch(() => {});
+                outcome = criticUnavailable ? "critic_unavailable" : "rejected_regression";
+                completed = !criticUnavailable;
+                history.push(roundVerdict);
+                const recorded = await ownedJob.recordVisualCriticVerdict(
+                  bestVerdict,
+                  plan,
+                  {
+                    verdictHistory: history,
+                    activeDraftRevision: bestRevision,
+                    refinementRoundsCompleted: roundIndex,
+                    criticUnavailable,
+                    casGuard: makeGuard,
+                    withLock: withProjectLock,
+                  },
+                );
+                return !recorded.persisted || Boolean(recorded.stopReason);
+              };
+
+              // Strict P1-2 isolation & required hard-gate check
+              if (
+                !candidate.candidateWorkspaceDir ||
+                path.resolve(candidate.candidateWorkspaceDir) ===
+                  path.resolve(ctx.canonicalWorkspaceDir) ||
+                (!candidate.hardGates && !candidate.telemetry)
+              ) {
+                const rejectedEntry = VisualCriticVerdictSchema.parse({
+                  ...bestVerdict,
+                  decision: "rejected_regression",
+                });
+                const shouldStop = await rejectCandidateAndRecord(
+                  "Refinement candidate must provide an isolated candidateWorkspaceDir and explicit hardGates.",
+                  rejectedEntry,
+                );
+                if (shouldStop) break;
+                continue;
+              }
+
+              let roundCacheRoot: string | null = null;
+              try {
+                if (!makeGuard()) break;
+                entry.waitingFor = "verification";
+                pulse();
+                let capturedCandidate:
+                  | {
+                      artifactDigestHex: string;
+                      seed: number;
+                      startSceneId: string;
+                      testSuiteVersion: string;
+                      profileFingerprint: string;
+                      evidenceDir: string;
+                      evidenceBaseDir: string;
+                      origEvidenceDir: string;
+                      evidence: PlaytestEvidence;
+                    }
+                  | undefined;
+
+                const candPlaytestRes = await playtestCandidateWorkspaceOp(host, {
+                  candidateWorkspaceDir: candidate.candidateWorkspaceDir,
+                  ...(turnToken ? { turnToken } : {}),
+                  trustedCreatorRequest:
+                    originalCreateRequest,
+                  signal: abortController.signal,
+                  onVerifiedEvidence: async (verified) => {
+                    const cacheDir = await mkdtemp(
+                      path.join(os.tmpdir(), "pm-refine-pt-cache-"),
+                    );
+                    const copiedEvDir = path.join(cacheDir, "evidence");
+                    await cp(verified.evidenceDir, copiedEvDir, { recursive: true });
+                    roundCacheRoot = cacheDir;
+                    capturedCandidate = {
+                      artifactDigestHex: verified.artifactDigestHex,
+                      seed: verified.seed,
+                      startSceneId: verified.startSceneId,
+                      testSuiteVersion: verified.testSuiteVersion,
+                      profileFingerprint: canonicalProfileFingerprint(verified.profile),
+                      evidenceDir: copiedEvDir,
+                      evidenceBaseDir: cacheDir,
+                      origEvidenceDir: verified.evidenceDir,
+                      evidence: structuredClone(verified.evidence),
+                    };
+                  },
+                });
+
+                const candManifest = capturedCandidate &&
+                  reviewManifestForEvidence(capturedCandidate.evidence, criticAdapter.requiresDualViewport);
+
+                if (
+                  !candPlaytestRes.ok ||
+                  !candPlaytestRes.promotable ||
+                  capturedCandidate?.evidence.verificationLevel !== "gameplay_verified" ||
+                  capturedCandidate.evidence.verificationTrack !== "full_gate" ||
+                  capturedCandidate.evidence.needsFullShipCheck ||
+                  capturedCandidate.artifactDigestHex === bestArtifactDigestHex ||
+                  !capturedCandidate ||
+                  !candManifest ||
+                  !roundCacheRoot ||
+                  capturedCandidate.evidence.artifactDigestHex !==
+                    capturedCandidate.artifactDigestHex ||
+                  candManifest.artifactDigestHex !== capturedCandidate.artifactDigestHex
+                ) {
+                  const rejectedEntry = VisualCriticVerdictSchema.parse({
+                    ...bestVerdict,
+                    decision: "rejected_regression",
+                  });
+                  const shouldStop = await rejectCandidateAndRecord(
+                    `Refinement candidate failed real host playtest or digest-bound visual manifest capture (${candPlaytestRes.summary}).`,
+                    rejectedEntry,
+                  );
+                  if (shouldStop) break;
+                  continue;
+                }
+
+                if (!makeGuard()) break;
+                entry.waitingFor = "review";
+                pulse();
+                const candEval = await evaluateBlindVisualCritic({
+                  manifest: candManifest,
+                  evidenceBaseDir: capturedCandidate.evidenceBaseDir,
+                  fallbackEvidenceDir: capturedCandidate.evidenceDir,
+                  originalPrompt: originalCreateRequest,
+                  hardConstraints: ownedJob.getReceipt().hardConstraints,
+                  ...(outputLocale ? { outputLocale } : {}),
+                  adapter: criticAdapter,
+                  signal: abortController.signal,
+                });
+
+                if (!makeGuard() || !remaining()) break;
+                let evaluatedVerdict = candEval.verdict;
+                const pairwiseRes =
+                  !candEval.unavailableReason && criticAdapter.compareBlindPairwise
+                    ? await compareCandidatesBlindAB({
+                        candidateAId: `rev-${bestRevision}`,
+                        manifestA: bestManifest,
+                        evidenceBaseDirA: bestBaseDir,
+                        fallbackEvidenceDirA: bestFallbackDir,
+                        candidateBId: `round-${roundIndex}`,
+                        manifestB: candManifest,
+                        evidenceBaseDirB: capturedCandidate.evidenceBaseDir,
+                        fallbackEvidenceDirB: capturedCandidate.evidenceDir,
+                        originalPrompt: originalCreateRequest,
+                        hardConstraints: ownedJob.getReceipt().hardConstraints,
+                        ...(outputLocale ? { outputLocale } : {}),
+                        adapter: criticAdapter,
+                        signal: abortController.signal,
+                      })
+                    : null;
+
+                if (pairwiseRes?.ok) {
+                  evaluatedVerdict = VisualCriticVerdictSchema.parse({
+                    ...evaluatedVerdict,
+                    pairwise: pairwiseRes.pairwise,
+                  });
+                }
+
+                const nextChecks = ctx.ledger.creationMachineChecks(projectId, bestRevision + 1, capturedCandidate.evidence);
+                const currentChecks = ownedJob.getReceipt().machineChecks?.at(-1);
+                const effectiveHardGates: CandidateAdoptionHardGates = {
+                  gameplayHardGatePassed:
+                    candidate.hardGates?.gameplayHardGatePassed !== false &&
+                    candPlaytestRes.promotable === true &&
+                    capturedCandidate.evidence.playabilityStatus !== "failed",
+                  performanceHardGatePassed:
+                    candidate.hardGates?.performanceHardGatePassed !== false &&
+                    performancePreserved(bestEvidence, capturedCandidate.evidence),
+                  hardConstraintsRegressed:
+                    candidate.hardGates?.hardConstraintsRegressed === true ||
+                    (currentChecks?.webgpu === "satisfied" && nextChecks.check.webgpu !== "satisfied") ||
+                    (currentChecks?.blender === "satisfied" && !await preservesBlenderAdoption(
+                      ctx, ctx.ledger.getRevision(projectId, bestRevision)!.sourceRev, candidate.candidateWorkspaceDir)),
+
+                };
+
+                const adoption = shouldAdoptRefinedCandidate({
+                  baseline: bestVerdict,
+                  candidate: evaluatedVerdict,
+                  ...(pairwiseRes?.ok ? { pairwise: pairwiseRes.pairwise } : {}),
+                  hardGates: effectiveHardGates,
+                });
+
+                if (!adoption.adopt || !pairwiseRes?.ok || pairwiseRes.pairwise.winner !== "B" ||
+                    pairwiseRes.pairwise.scoreDelta <= 0 || evaluatedVerdict.overallScore < bestVerdict.overallScore) {
+                  const rejectedEntry = VisualCriticVerdictSchema.parse({
+                    ...evaluatedVerdict,
+                    decision: candEval.unavailableReason
+                      ? "pending_visual_review"
+                      : "rejected_regression",
+                  });
+                  const shouldStop = await rejectCandidateAndRecord(
+                    adoption.reason,
+                    rejectedEntry,
+                    Boolean(candEval.unavailableReason || !pairwiseRes?.ok),
+                  );
+                  if (shouldStop) break;
+                  continue;
+                }
+
+                // P1-2: Candidate passed gates & beat baseline — MUST be committed to SQLite
+                // as a real new revision with exact CAS & artifactDigestHex BEFORE projecting receipt!
+                if (!makeGuard() || !remaining()) break;
+                entry.waitingFor = "commit";
+                pulse();
+                const liveSyncBeforeCommit = ctx.ledger.getProjectSyncState(
+                  ctx.project.projectId,
+                );
+                if (
+                  !liveSyncBeforeCommit || liveSyncBeforeCommit.workerEpoch !== workerEpoch ||
+                  liveSyncBeforeCommit.previewRev !== bestRevision ||
+                  liveSyncBeforeCommit.casVersion !== bestCasVersion
+                ) {
+                  await Promise.resolve(
+                    candidate.onRejected?.("CAS conflict before committing refined candidate."),
+                  ).catch(() => {});
+                  break;
+                }
+
+                const gatePassed =
+                  evaluatedVerdict.decision === "visual_passed" &&
+                  evaluateVisualCriticGate(evaluatedVerdict).passed;
+                const nextDeliveryStatus = gatePassed
+                  ? "visual_passed"
+                  : evaluatedVerdict.decision === "pending_visual_review"
+                    ? "pending_visual_review"
+                    : "visual_needs_refinement";
+                const evidenceWithVerdict = PlaytestEvidenceSchema.parse({
+                  ...capturedCandidate.evidence,
+                  visualCriticVerdict: evaluatedVerdict,
+                  visualDeliveryStatus: nextDeliveryStatus,
+                  ...(capturedCandidate.evidence.visualAssessment
+                    ? {
+                        visualAssessment: {
+                          ...capturedCandidate.evidence.visualAssessment,
+                          visualDeliveryStatus: nextDeliveryStatus,
+                        },
+                      }
+                    : {}),
+                });
+                const cachedForCommit = {
+                  ...capturedCandidate,
+                  evidence: evidenceWithVerdict,
+                };
+                const baseRevSnap =
+                  ctx.ledger.getSessionSnapshot(ctx.project.projectId, bestRevision) ??
+                  undefined;
+                const refineSummary =
+                  candidate.summary?.trim() ||
+                  `Targeted visual refinement round ${roundIndex}`;
+                const expectedCandidateDigest = capturedCandidate.artifactDigestHex;
+
+                let commitRes: TurnExecutionResult | null = null;
+                try {
+                  commitRes = await host.runOrchestratedTurn({
+                    ctx,
+                    kind: "edit",
+                    turnToken,
+                    abortController,
+                    sessionOverride: createIsolatedRefinementCommitSession(
+                      candidate.candidateWorkspaceDir,
+                      refineSummary,
+                      baseRevSnap,
+                    ),
+                    recordVisibleChat: false,
+                    maxAiRepairRounds: 0,
+                    verificationTrack: "full_gate",
+                    verifyCandidateArtifact: (builtArt) => {
+                      if (builtArt.artifactDigestHex !== expectedCandidateDigest) {
+                        throw new Error(
+                          `Refinement candidate artifactDigestHex drifted before commit (expected ${expectedCandidateDigest}, got ${builtArt.artifactDigestHex})`,
+                        );
+                      }
+                    },
+                    tryReuseVerifiedEvidence: async (reuseReq) => {
+                      if (
+                        reuseReq.artifactDigestHex !== cachedForCommit.artifactDigestHex ||
+                        reuseReq.seed !== cachedForCommit.seed ||
+                        reuseReq.startSceneId !== cachedForCommit.startSceneId ||
+                        reuseReq.testSuiteVersion !== cachedForCommit.testSuiteVersion ||
+                        canonicalProfileFingerprint(reuseReq.profile) !==
+                          cachedForCommit.profileFingerprint
+                      ) {
+                        return null;
+                      }
+                      return relocateVerifiedPlaytestEvidence(
+                        cachedForCommit,
+                        reuseReq.evidenceOutDir,
+                        reuseReq.evidenceBaseDir,
+                        { profile: reuseReq.profile },
+                      );
+                    },
+                    command: {
+                      commandId: `studio-refine-r${roundIndex}-${randomUUID().slice(0, 8)}`,
+                      projectId: ctx.project.projectId,
+                      expectedRevision: bestRevision,
+                      expectedCasVersion: bestCasVersion,
+                      workerEpoch: liveSyncBeforeCommit.workerEpoch,
+                      kind: "edit",
+                      prompt: refineSummary,
+                      verificationTrack: "full_gate",
+                      createdAt: new Date().toISOString(),
+                      expiresAt: new Date(Date.now() + 30 * 60_000).toISOString(),
+                    },
+                  });
+                } catch (commitErr) {
+                  const reason =
+                    commitErr instanceof Error ? commitErr.message : String(commitErr);
+                  const rejectedEntry = VisualCriticVerdictSchema.parse({
+                    ...evaluatedVerdict,
+                    decision: "rejected_regression",
+                  });
+                  const shouldStop = await rejectCandidateAndRecord(
+                    `Refined candidate failed SQLite CAS commit: ${reason}`,
+                    rejectedEntry,
+                  );
+                  if (shouldStop) break;
+                  continue;
+                }
+
+                if (
+                  !commitRes?.committed ||
+                  !commitRes.revision ||
+                  commitRes.revision.artifactDigestHex !== expectedCandidateDigest ||
+                  commitRes.publication?.casVersion === undefined
+                ) {
+                  const rejectedEntry = VisualCriticVerdictSchema.parse({
+                    ...evaluatedVerdict,
+                    decision: "rejected_regression",
+                  });
+                  const shouldStop = await rejectCandidateAndRecord(
+                    commitRes?.errorMessage ??
+                      "Refined candidate did not commit as a digest-verified revision.",
+                    rejectedEntry,
+                  );
+                  if (shouldStop) break;
+                  continue;
+                }
+
+                // Commit succeeded in SQLite! Update authoritative pointers and project
+                // CreationJob receipt onto the NEW committed revision inside the shared lock.
+                const committedNewRev = commitRes.revision;
+                const committedNewCas = commitRes.publication.casVersion;
+                history.push(evaluatedVerdict);
+
+                const recordedRound = await withProjectLock(async () => {
+                  const liveSync = ctx.ledger.getProjectSyncState(ctx.project.projectId);
+                  const liveRev = ctx.ledger.getRevision(
+                    ctx.project.projectId,
+                    committedNewRev.revision,
+                  );
+                  if (
+                    !liveSync || liveSync.workerEpoch !== workerEpoch || abortController.signal.aborted || entry.pauseRequested ||
+                    liveSync.previewRev !== committedNewRev.revision ||
+                    liveSync.casVersion !== committedNewCas ||
+                    !liveRev ||
+                    liveRev.artifactDigestHex !== expectedCandidateDigest
+                  ) {
+                    return { persisted: false as const, stopReason: undefined };
+                  }
+
+                  let finalRev = liveRev;
+                  let finalEv =
+                    ctx.ledger.getEvidence(liveRev.evidenceId) ?? commitRes!.evidence;
+                  if (
+                    !finalEv?.visualCriticVerdict ||
+                    finalEv.visualCriticVerdict.artifactDigestHex !==
+                      expectedCandidateDigest
+                  ) {
+                    const attached = await attachVerdictToRevisionInSqlite({
+                      revision: liveRev.revision,
+                      expectedCasVersion: committedNewCas,
+                      expectedArtifactDigestHex: expectedCandidateDigest,
+                      verdict: evaluatedVerdict,
+                      attachToTurnResult: false,
+                    });
+                    if (attached) {
+                      finalRev = attached.revision;
+                      finalEv = attached.evidence;
+                    }
+                  }
+
+                  bestVerdict = evaluatedVerdict;
+                  bestRevision = finalRev.revision;
+                  bestArtifactDigestHex = finalRev.artifactDigestHex;
+                  bestCasVersion = committedNewCas;
+                  bestEvidence = finalEv ?? undefined;
+                  bestManifest = (finalEv && reviewManifestForEvidence(finalEv, criticAdapter.requiresDualViewport)) ?? bestManifest;
+                  bestBaseDir = ctx.store.storeRoot;
+                  bestFallbackDir = ctx.store.evidenceDir;
+
+                  await refreshCreationChecks(ctx, ownedJob, finalRev, finalEv!, committedNewCas, commitRes!.attemptId);
+                  outcome = bestVerdict.decision;
+                  completed = true;
+                  await record("completed");
+                  return ownedJob.recordVisualCriticVerdict(bestVerdict, plan, {
+                    verdictHistory: history,
+                    activeDraftRevision: bestRevision,
+                    deliverableRevision: bestRevision,
+                    refinementRoundsCompleted: roundIndex,
+                    casGuard: makeGuard,
+                  });
+                });
+
+                if (!recordedRound.persisted || recordedRound.stopReason) {
+                  break;
+                }
+              } finally {
+                await candidate.cleanup?.();
+                if (roundCacheRoot) {
+                  await rm(roundCacheRoot, { recursive: true, force: true }).catch(
+                    () => {},
+                  );
+                }
+              }
+            }
+          }
+        }
+      }
+
+    } finally {
+      clearTimeout(timeout);
+      clearInterval(timer);
+      controller.signal.removeEventListener("abort", cancel);
+      try {
+        await withProjectLock(async () => {
+          const current = ownedJob.getReceipt();
+          const best = current.checkpoint!;
+          if (!owns(best.revision, best.casVersion, best.artifactDigestHex) || current.paused) return;
+          const cancelled = abortController.signal.aborted;
+          if (!remaining()) outcome = "budget_exhausted";
+          else if (cancelled) outcome = "user_cancelled";
+          else if (!outcome) outcome = "critic_unavailable";
+          await record(cancelled ? "cancelled" : completed ? "completed" : "skipped_unmet");
+          if (!isTerminalCreationJob(current)) await ownedJob.stopWithGaps({ reason: outcome });
+        });
+      } finally {
+        dispose();
+        pulse();
+      }
+    }
+  }).catch(() => {
+    // The committed revision is durable. Reopening can resume only its exact checkpoint.
+  }).finally(() => {
+    if (ctx.backgroundReview?.controller === controller) delete ctx.backgroundReview;
+  });
+  ctx.backgroundReview = { controller, settled };
 }

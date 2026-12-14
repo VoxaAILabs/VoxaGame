@@ -1,5 +1,6 @@
 import {
   LiveStageProgressSnapshotSchema,
+  CREATION_LEASE_MS,
   classifyAiRequestError,
   shouldAutoEnhancePrompt,
   WorkspaceEditConflictSchema,
@@ -761,8 +762,18 @@ export function createTurnController(context: TurnControllerContext) {
   }
 
   let progressGeneration = 0;
+  let progressExpiry: ReturnType<typeof setTimeout> | undefined;
   function applyLiveStageProgressSnapshot(next: LiveStageProgressSnapshot | null): void {
     ++progressGeneration;
+    clearTimeout(progressExpiry);
+    if (next?.hasOwner && next.heartbeatAtIso) {
+      const lease = next;
+      progressExpiry = setTimeout(() => {
+        if (localState.latestStageProgress === lease) {
+          applyLiveStageProgressSnapshot({ ...lease, hasOwner: false, resumable: false });
+        }
+      }, Math.max(0, Date.parse(next.heartbeatAtIso) + CREATION_LEASE_MS - Date.now()));
+    }
     localState.latestStageProgress = next;
     localState.deepCreationPaused = Boolean(next?.paused);
     if (next && turnState.isMutatingTurn && dom.turnProgressLabel) {
@@ -2788,10 +2799,9 @@ export function createTurnController(context: TurnControllerContext) {
         };
       }
       const effectiveEffortMode: TurnEffortMode = creatorPolicies?.autoEffortMode ? "auto" : localState.composerEffortMode;
-      const effectiveDepthMode: CreationDepthMode = resolveCreationDepthMode(
-        effectiveEffortMode,
-        opts?.depthMode ?? localState.explicitDepthMode,
-      );
+      // The display default is not a creator override. The Host owns initial classification.
+      const effectiveDepthMode = opts?.depthMode ?? localState.explicitDepthMode ??
+        (effectiveEffortMode === "auto" ? undefined : resolveCreationDepthMode(effectiveEffortMode));
       opts?.onTurnTokenAssigned?.(turnToken);
       agentTurnBeforeSubmitToken = null;
       const submitReq: Parameters<typeof desktop.submitAgentTurn>[0] & {
@@ -2814,7 +2824,7 @@ export function createTurnController(context: TurnControllerContext) {
         ...(opts?.authorizedRuleChangeIds ? { authorizedRuleChangeIds: opts.authorizedRuleChangeIds } : {}),
         ...(opts?.approvedPlanId ? { approvedPlanId: opts.approvedPlanId } : {}),
         effortMode: effectiveEffortMode,
-        depthMode: effectiveDepthMode,
+        ...(effectiveDepthMode ? { depthMode: effectiveDepthMode } : {}),
         verificationTrack: "auto",
         maxAiRepairRounds: 2,
         turnToken,
@@ -4072,6 +4082,27 @@ export function createTurnController(context: TurnControllerContext) {
       }
       const snap = projectState.snapshot;
       if (!snap || projectState.projectSwitching || seqEv.projectSessionId !== snap.projectSessionId) return;
+      if (seqEv.turnToken?.startsWith("review-")) {
+        // A background publication updates the baseline without taking over the playing iframe.
+        if (type === "turn_committed" && !turnState.isMutatingTurn) {
+          void context.projects.refreshSnapshot(snap.projectSessionId).then(latest => {
+            const revision = latest?.pointers.previewRev;
+            if (!latest || !revision || revision <= (snap.pointers.previewRev ?? 0) ||
+                projectState.snapshot?.projectSessionId !== snap.projectSessionId || turnState.isMutatingTurn) return;
+            stageState.aiPreviewPending = true;
+            context.stream.addNote("agent", tr(`v${revision} 已可试玩，当前对局继续。`,
+              `v${revision} is ready. Your current game continues.`), {
+              aiRevision: revision, actionLabel: tr("切换新版", "Play update"),
+              onAction: () => {
+                if (shell.isCurrentWorkspaceRevision(latest)) void context.preview.mountPreviewRevision({
+                  projectSessionId: snap.projectSessionId, revision, captureFreeze: true,
+                });
+              },
+            });
+          }).catch(() => {});
+        }
+        return;
+      }
       if (seqEv.turnToken && fencedTurnTokens.has(seqEv.turnToken)) return;
       if (
         seqEv.turnToken && pendingCancelTokens.has(seqEv.turnToken) &&

@@ -4,6 +4,9 @@ import { AssetProductionTrackSchema } from "./asset-production.js";
 import type { BlenderCapabilityReport } from "./blender-production.js";
 import { isValidSha256Hex } from "./codec.js";
 
+export const CREATION_HEARTBEAT_MS = 1_000;
+export const CREATION_LEASE_MS = 2 * CREATION_HEARTBEAT_MS;
+
 export const CreationDepthModeSchema = z.enum([
   "fast-prototype",
   "auto-refine",
@@ -68,6 +71,12 @@ export type StageModelAssignment = z.infer<typeof StageModelAssignmentSchema>;
 export const StageExecutionReceiptSchema = z
   .object({
     stage: DeepCreationStageIdSchema,
+    attemptId: z.string().min(1).optional(),
+    runId: z.string().min(1).optional(),
+    repairIndex: SafeNonNegativeIntSchema.optional(),
+    attemptFailures: z.array(z.string().min(1).max(160)).max(128).optional(),
+    outcome: z.enum(["visual_passed", "needs_targeted_refinement", "critic_unavailable",
+      "pending_visual_review", "rejected_regression", "budget_exhausted", "user_cancelled"]).optional(),
     status: DeepCreationStageStatusSchema,
     assignedProviderId: z.string().trim().min(1).max(120),
     assignedModelId: z.string().trim().min(1).max(160),
@@ -141,6 +150,11 @@ export const LiveStageProgressSnapshotSchema = z
     jobId: z.string().trim().min(1).max(120),
     depthMode: CreationDepthModeSchema,
     activeStage: DeepCreationStageIdSchema.optional(),
+    heartbeatAtIso: z.string().datetime().optional(),
+    hasOwner: z.boolean().optional(),
+    terminal: z.boolean().optional(),
+    waitingFor: z.enum(["entry", "verification", "assets", "frames", "review", "refinement", "commit"]).optional(),
+    bestRevision: SafeNonNegativeIntSchema.optional(),
     stageReceipts: z.array(StageExecutionReceiptSchema).max(32),
     activeAssetJobs: z.array(ActiveAssetJobSnapshotSchema).max(64),
     elapsedMs: SafeNonNegativeIntSchema,
@@ -158,6 +172,9 @@ export type LiveStageProgressSnapshot = z.infer<typeof LiveStageProgressSnapshot
  */
 export interface CodingStageRoutingContext {
   readonly stage: DeepCreationStageId;
+  readonly jobId?: string;
+  readonly projectSessionId?: string;
+  readonly blenderProbePending?: boolean;
   readonly depthMode?: CreationDepthMode;
   readonly stageAssignment?: StageModelAssignment;
   readonly stageAssignments?: Partial<Record<DeepCreationStageId, StageModelAssignment>>;

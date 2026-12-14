@@ -9,6 +9,7 @@ import type {
   EnvironmentAssetOrder,
   EnvironmentSlotManifestEntry,
 } from "@pressmake/protocol";
+import { createLocalBlenderExecutor } from "@pressmake/core";
 import { sha256Hex } from "@pressmake/protocol/node";
 import {
   ASSET_PRODUCTION_JOBS_REL_PATH,
@@ -282,6 +283,15 @@ describe("AssetProductionJobManager — Wave 3D dual-track parallel slot schedul
     // Single-writer adoption serialization guarantee: never > 1 concurrent adoption write!
     expect(peakAdoptionConcurrency).toBe(1);
     expect(res.adoptedSlots).toHaveLength(4);
+    expect(res.blenderJobReceipts).toEqual(manager.getBlenderJobReceiptKeys());
+    const car = res.records.find((r) => r.track === "blender-managed")!;
+    expect(car.blenderJobReceipts).toEqual([car.blenderReceipt!.jobKey]);
+    expect(car.assetReceipt).toMatchObject({
+      stages: ["produced", "staged", "adopted"], slotId: car.slotId, jobKey: car.jobKey,
+      inputSha256Hex: expect.stringMatching(/^[a-f0-9]{64}$/), outputSha256Hex: car.artifactDigestHex,
+      placeholderDimensionsMeters: { width: 4, height: 1.4, depth: 8 },
+      adoptedCasVersion: car.adoptedCasVersion, lodEntries: car.entries,
+    });
     expect(res.currentCasVersion).toBe(9);
     expect(adoptedOrder.map((a) => a.cas)).toEqual([6, 7, 8, 9]);
 
@@ -310,6 +320,42 @@ describe("AssetProductionJobManager — Wave 3D dual-track parallel slot schedul
     const clamped = new AssetProductionJobManager({ projectDir, maxConcurrency: 99 });
     expect(clamped.maxConcurrency).toBe(4);
   });
+
+  it("carries a real Blender receipt across deferred publication, restart and CAS validation", async (ctx) => {
+    const projectDir = await mkdtemp(path.join(os.tmpdir(), "pm-real-blender-deferred-"));
+    tempDirs.push(projectDir);
+    const blenderExecutor = createLocalBlenderExecutor();
+    try {
+      const capability = await blenderExecutor.warmSandboxVerification();
+      if (!capability.available || process.platform !== "darwin") return ctx.skip();
+      const manager = new AssetProductionJobManager({ projectDir, blenderExecutor, initialCasVersion: 4 });
+      const scriptSource = 'bpy.ops.mesh.primitive_cube_add(size=1.0)\nbpy.context.active_object.name="Kiosk"\n';
+      const { recipeId: _unused, ...order } = makeBlenderOrder("shop", {
+        mode: "sandboxed-script", scriptSourceSha256: sha256Hex(scriptSource), preserveNodes: ["Kiosk"],
+      });
+      const spec = { track: "blender-managed" as const, order, jobId: order.jobId, scriptSource };
+      const batch = await manager.runBatch([spec], { adoptOnComplete: false });
+      const job = batch.records[0]!;
+      expect(job.status, job.errorMessage).toBe("completed");
+      expect(job.assetReceipt?.stages).toEqual(["produced"]);
+      expect(job.blenderJobReceipts).toEqual([job.blenderReceipt!.jobKey]);
+      expect(job.assetReceipt!.lodEntries).toHaveLength(3);
+      expect(Object.keys(job.assetReceipt!.lodEntries[0]!.textureHashes).length).toBeGreaterThanOrEqual(3);
+      await expect(manager.confirmStagedAdoption(job.jobKey, "undo", 2)).rejects.toThrow("Stale");
+      await manager.confirmStagedAdoption(job.jobKey, "undo", 5);
+      const reopened = await AssetProductionJobManager.open({ projectDir, blenderExecutor });
+      expect(reopened.getPersistedRecords()[0]!.assetReceipt).toMatchObject({
+        stages: ["produced", "staged", "adopted"], adoptedCasVersion: 5,
+        scriptSourceSha256: order.scriptSourceSha256, outputSha256Hex: job.artifactDigestHex,
+      });
+      const bad = await reopened.runBatch([{ ...spec, scriptSource: scriptSource + "# different" }]);
+      expect(bad.failedCount).toBe(1);
+      expect(bad.blenderJobReceipts).toEqual([]);
+      expect(reopened.getPersistedRecords()[0]!.adopted).toBe(true);
+    } finally {
+      blenderExecutor.close();
+    }
+  }, 60_000);
 
   it("persists content-hash cache in .pressmake/asset-production-jobs.json, reuses verified assets across restart (reused_cache), and invalidates on disk hash tamper", async () => {
     const projectDir = await mkdtemp(path.join(os.tmpdir(), "pm-asset-jobs-cache-"));
@@ -440,6 +486,7 @@ describe("AssetProductionJobManager — Wave 3D dual-track parallel slot schedul
     const jobKey = batch.records[0]!.jobKey;
     const digest = batch.records[0]!.artifactDigestHex!;
 
+    expect(batch.records[0]!.assetReceipt?.stages).toEqual(["produced"]);
     // Stale CAS version rejected before touching handler
     const staleCas = await manager.adoptCompletedJob(jobKey, {
       expectedCasVersion: 2,

@@ -283,3 +283,36 @@ export function shouldStopRefinementLoop(
 
   return { stop: false };
 }
+
+/** Shared wire format for the desktop SecretStore and test-only HTTP adapters. */
+export function visualCriticRequestBody(protocol: "openai-completions" | "google-generative-ai" | "openai-responses" | "anthropic-messages",
+  model: string, system: string, user: string,
+  frames: readonly { slotLabel: string; role: string; mimeType: string; base64: string }[]) {
+  if (protocol === "openai-responses") {
+    const content = [{ type: "input_text", text: user }, ...frames.map(f => ({
+      type: "input_image", image_url: "data:" + f.mimeType + ";base64," + f.base64,
+    }))];
+    return { model, instructions: system, store: false, tools: [], input: [{ role: "user", content }],
+      text: { format: { type: "json_object" } } };
+  }
+  if (protocol === "anthropic-messages") {
+    const content = [{ type: "text", text: user }, ...frames.map(f => ({
+      type: "image", source: { type: "base64", media_type: f.mimeType, data: f.base64 },
+    }))];
+    return { model, system, max_tokens: 4096, messages: [{ role: "user", content }] };
+  }
+  if (protocol === "google-generative-ai") {
+    const parts = [{ text: user }, ...frames.flatMap(f => [
+      { text: f.slotLabel + " (" + f.role + ")" },
+      { inlineData: { mimeType: f.mimeType, data: f.base64 } },
+    ])];
+    return { systemInstruction: { parts: [{ text: system }] }, contents: [{ role: "user", parts }],
+      generationConfig: { temperature: 0, responseMimeType: "application/json" } };
+  }
+  const content = [{ type: "text", text: user }, ...frames.flatMap(f => [
+    { type: "text", text: f.slotLabel + " (" + f.role + ")" },
+    { type: "image_url", image_url: { url: "data:" + f.mimeType + ";base64," + f.base64 } },
+  ])];
+  return { model, temperature: 0, response_format: { type: "json_object" },
+    messages: [{ role: "system", content: system }, { role: "user", content }] };
+}

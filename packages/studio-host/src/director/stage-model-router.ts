@@ -414,6 +414,11 @@ export class StageModelRouter {
     }
   }
 
+  remainingBudgetMs(elapsedMs: number, spentUsd: number): number {
+    if (this.budget.maxCostUsd !== undefined && spentUsd >= this.budget.maxCostUsd) return 0;
+    return Math.max(0, this.budget.maxWallClockMinutes * 60_000 - elapsedMs);
+  }
+
   getPrimaryAssignment(stage: DeepCreationStageId): StageModelAssignment | undefined {
     return this.primaryByStage.get(stage);
   }

@@ -21,9 +21,10 @@ import {
 } from "@pressmake/protocol";
 import { sha256Hex } from "@pressmake/protocol/node";
 import { inspectGlbBuffer, readGlbDocument } from "./glb.js";
+import { paintStorefrontAtlas } from "./storefront-atlas.js";
 import { validateOptimizationGeometry } from "./glb-wasm-optimizer.js";
 
-export const ENVIRONMENT_ASSET_COMPILER_VERSION = "pressmake-env-compiler/1.0.0";
+export const ENVIRONMENT_ASSET_COMPILER_VERSION = "pressmake-env-compiler/1.1.0";
 
 export const ENVIRONMENT_LOD_TIERS: readonly EnvironmentLodTier[] = [
   "near-0-30m",
@@ -122,6 +123,10 @@ export interface EnvironmentSlotManifestFile {
   };
   readonly entries: readonly EnvironmentSlotManifestEntry[];
   readonly collision: EnvironmentCollisionPayload;
+  /** Whole-slot projected envelope, measured from the GLB origin. */
+  readonly footprintMeters?: [number, number][];
+  readonly clearanceRadiusMeters?: number;
+  readonly footprints?: readonly EnvironmentFootprint[];
   readonly architecturalVariants?: readonly string[];
   readonly stats: {
     readonly compileDurationMs: number;
@@ -357,6 +362,7 @@ export function resolveEnvironmentStylePalette(
 }
 
 export type ProceduralMaterialKind =
+  | "storefront-atlas"
   | "facade-concrete-glass"
   | "facade-arcade-tile"
   | "facade-industrial-metal"
@@ -412,6 +418,34 @@ function buildNormalMapFromHeight(
   return out;
 }
 
+// Texture samples are confined to [0,1). Cache the periodic lattice, including
+// its wrapping edge, once per octave instead of rehashing four corners per pixel.
+function textureNoise(seed: number, xFrequency: number, yFrequency = xFrequency) {
+  const stride = xFrequency + 1;
+  const grid = new Float64Array(stride * (yFrequency + 1));
+  for (let y = 0; y <= yFrequency; y++) {
+    for (let x = 0; x <= xFrequency; x++) {
+      grid[y * stride + x] = hash2DPeriodic(x, y, xFrequency, yFrequency, seed);
+    }
+  }
+  return (u: number, v: number) => {
+    const x = u * xFrequency, y = v * yFrequency;
+    const ix = Math.floor(x), iy = Math.floor(y);
+    const offset = iy * stride + ix;
+    const tx = smoothstep(x - ix), ty = smoothstep(y - iy);
+    return lerp(lerp(grid[offset]!, grid[offset + 1]!, tx),
+      lerp(grid[offset + stride]!, grid[offset + stride + 1]!, tx), ty);
+  };
+}
+
+function textureFbm(seed: number, frequency: number, octaves: 2 | 3) {
+  const a = textureNoise(mixSeed(seed, 1), frequency);
+  const b = textureNoise(mixSeed(seed, 2), frequency * 2);
+  if (octaves === 2) return (u: number, v: number) => (a(u, v) * 0.5 + b(u, v) * 0.25) / 0.75;
+  const c = textureNoise(mixSeed(seed, 3), frequency * 4);
+  return (u: number, v: number) => (a(u, v) * 0.5 + b(u, v) * 0.25 + c(u, v) * 0.125) / 0.875;
+}
+
 export function synthesizeProceduralPbrTextures(
   kind: ProceduralMaterialKind,
   resolution: number,
@@ -425,6 +459,7 @@ export function synthesizeProceduralPbrTextures(
   const orm = new Uint8Array(pixelCount * 3); // R=Occlusion, G=Roughness, B=Metallic
   const height = new Float32Array(pixelCount);
   const needsEmissive =
+    kind === "storefront-atlas" ||
     kind === "facade-concrete-glass" ||
     kind === "facade-arcade-tile" ||
     kind === "facade-industrial-metal" ||
@@ -457,13 +492,26 @@ export function synthesizeProceduralPbrTextures(
 
   let normalStrength = 2.6;
 
-  for (let y = 0; y < size; y += 1) {
+  if (kind === "storefront-atlas") {
+    paintStorefrontAtlas(size, matSeed, palette, albedo, orm, emissive!, height);
+  }
+  const proceduralRows = kind === "storefront-atlas" ? 0 : size;
+  const fine = textureFbm(matSeed, 8, 3);
+  const coarse = textureFbm(mixSeed(matSeed, 17), 3, 2);
+  const road = kind === "asphalt-road" ? {
+    grit: textureNoise(mixSeed(matSeed, 5), 32),
+    macro: textureFbm(mixSeed(matSeed, 11), 4, 3),
+    puddle: textureFbm(mixSeed(matSeed, 23), 2, 3),
+  } : undefined;
+  const crackField = kind === "terrain-rock-soil" ? textureFbm(mixSeed(matSeed, 41), 6, 3) : undefined;
+  const brushField = kind === "prop-metal-glass" ? textureNoise(mixSeed(matSeed, 13), 4, 32) : undefined;
+  for (let y = 0; y < proceduralRows; y += 1) {
     const v = y / size;
     for (let x = 0; x < size; x += 1) {
       const u = x / size;
       const idx = y * size + x;
-      const nFine = fbmPeriodic(u, v, 8, 3, matSeed);
-      const nCoarse = fbmPeriodic(u, v, 3, 2, mixSeed(matSeed, 17));
+      const nFine = road ? 0 : fine(u, v);
+      const nCoarse = road || brushField || kind === "signage-panel" ? 0 : coarse(u, v);
 
       if (kind === "facade-concrete-glass" || kind === "facade-arcade-tile" || kind === "facade-industrial-metal") {
         const cols = kind === "facade-industrial-metal" ? 6 : 4;
@@ -551,9 +599,9 @@ export function synthesizeProceduralPbrTextures(
         }
       } else if (kind === "asphalt-road") {
         normalStrength = 3.2;
-        const grit = valueNoise2DPeriodic(u, v, 32, 32, mixSeed(matSeed, 5));
-        const macro = fbmPeriodic(u, v, 4, 3, mixSeed(matSeed, 11));
-        const puddleField = fbmPeriodic(u, v, 2, 3, mixSeed(matSeed, 23));
+        const grit = road!.grit(u, v);
+        const macro = road!.macro(u, v);
+        const puddleField = road!.puddle(u, v);
         const isLaneEdge = Math.abs(u - 0.08) < 0.016 || Math.abs(u - 0.92) < 0.016;
         const isCenterDash = Math.abs(u - 0.5) < 0.015 && ((v * 2) % 1) < 0.54;
         const wheelTrack = Math.exp(-Math.pow((u - 0.28) / 0.1, 2)) + Math.exp(-Math.pow((u - 0.72) / 0.1, 2));
@@ -595,7 +643,7 @@ export function synthesizeProceduralPbrTextures(
       } else if (kind === "terrain-rock-soil") {
         normalStrength = 3.8;
         const strata = Math.sin((v * 14 + nCoarse * 2.2) * Math.PI) * 0.5 + 0.5;
-        const crack = Math.abs(fbmPeriodic(u, v, 6, 3, mixSeed(matSeed, 41)) - 0.5) * 2;
+        const crack = Math.abs(crackField!(u, v) - 0.5) * 2;
         const isCrevice = crack < 0.14;
         const mossBlend = clamp((nCoarse - 0.45) * 2.2, 0, 1);
         const r = lerp(palette.rockBase[0], palette.soilBase[0], mossBlend) * (0.76 + strata * 0.24 + (nFine - 0.5) * 0.2);
@@ -656,7 +704,7 @@ export function synthesizeProceduralPbrTextures(
           setEmissive(idx, g[0] * em, g[1] * em, g[2] * em);
         } else {
           const m = palette.metalBase;
-          const brush = valueNoise2DPeriodic(u * 0.25, v, 4, 32, mixSeed(matSeed, 13));
+          const brush = brushField!(u * 0.25, v);
           const shade = (0.85 + brush * 0.18) * (panelSeam ? 0.55 : 1);
           setAlbedo(idx, m[0] * shade, m[1] * shade, m[2] * shade);
           setOrm(idx, panelSeam ? 0.5 : 0.9, 0.36 + (nFine - 0.5) * 0.12, 0.78);
@@ -666,7 +714,7 @@ export function synthesizeProceduralPbrTextures(
       } else if (kind === "foliage-bark") {
         normalStrength = 4.0;
         const furrow = Math.sin((u * 18 + nCoarse * 1.8) * Math.PI) * 0.5 + 0.5;
-        const barkGrain = fbmPeriodic(u, v * 0.5, 8, 3, matSeed);
+        const barkGrain = fine(u, v * 0.5);
         const shade = 0.62 + furrow * 0.32 + (barkGrain - 0.5) * 0.24;
         setAlbedo(idx, palette.barkBase[0] * shade, palette.barkBase[1] * shade, palette.barkBase[2] * shade);
         setOrm(idx, 0.52 + furrow * 0.42, clamp(0.84 + (nFine - 0.5) * 0.12, 0.62, 0.98), 0.0);
@@ -897,7 +945,9 @@ class IndexedMeshBuilder {
 
 interface ArchetypeBuildResult {
   readonly meshesByMaterial: Map<ProceduralMaterialKind, IndexedMeshBuilder>;
+  readonly shopParts?: readonly ShopPart[];
   readonly collision: EnvironmentCollisionPayload;
+  readonly footprints?: readonly EnvironmentFootprint[];
   readonly architecturalVariants?: readonly string[];
   readonly warnings: string[];
 }
@@ -927,6 +977,121 @@ const STREET_BUILDING_PROTOTYPES = [
 
 type StreetBuildingPrototype = (typeof STREET_BUILDING_PROTOTYPES)[number];
 
+interface ShopPart {
+  name: string;
+  builder: IndexedMeshBuilder;
+  glass?: boolean;
+}
+
+function buildShop(parts: ShopPart[], lot: number, variant: number, left: number, right: number, top: number,
+  front: number, recess: number, apron: number, near: boolean, mid: boolean) {
+  if (right - left < 0.7 || top < 1.1 || recess < 0.2) return;
+  const x = (fraction: number) => lerp(left, right, fraction);
+  const back = front - recess + 0.018;
+  const caseZ = front - 0.17 * recess;
+  const doorZ = front - 0.68 * recess;
+  const head = top * 0.79;
+  const floor = 0.22;
+  // Batch opaque wall trim and shelf inserts into the shop frame. Keep the
+  // glass planes, signs, shutters and interior independently addressable.
+  const metal = new IndexedMeshBuilder();
+  const face = (name: string | null, cell: number, a: number, y0: number, b: number, y1: number, z: number, glass = false) => {
+    const builder = name ? new IndexedMeshBuilder() : metal;
+    const u = cell % 4 / 4, v = Math.floor(cell / 4) / 4;
+    builder.addQuad([a,y0,z], [b,y0,z], [b,y1,z], [a,y1,z], 1,
+      [[u+0.006,v+0.244],[u+0.244,v+0.244],[u+0.244,v+0.006],[u+0.006,v+0.006]]);
+    if (name) parts.push({ name: `Shop_${lot}_${name}`, builder, glass });
+  };
+  const box = (a: number, y0: number, z0: number, b: number, y1: number, z1: number) => {
+    const start = metal.uvs.length;
+    metal.addBox(a,y0,z0,b,y1,z1,0.18);
+    for (let j = start; j < metal.uvs.length; j++) metal.uvs[j] = 0.76 + Math.min(0.225, metal.uvs[j]! * 0.23);
+  };
+  face("Interior", 4 + variant, left, floor, right, head, back);
+  if (!near && !mid) return;
+  parts.push({ name: `Shop_${lot}_Frame`, builder: metal });
+  face("Backlit_Sign", variant, x(0.06), head + 0.05, x(0.94), top - 0.04, front + 0.176);
+  box(left,head,front-0.12,right,top,front+0.156);
+  if (!near) return;
+  box(left,0,back-0.03,right,floor,front);
+  box(left,floor,back-0.03,x(0.07),head,front);
+  box(x(0.93),floor,back-0.03,right,head,front);
+  face(null, variant % 2 + 10, left, floor, x(0.07), head, front + 0.003);
+  face(null, 11, x(0.93), floor, right, head, front + 0.003);
+  // Two display bays in front of the shop interior. Return walls and a set-back
+  // door leave an actual opening between them even when viewed obliquely.
+  for (const [a, b] of [[0.07, 0.39], [0.61, 0.93]] as const) {
+    const side = a < 0.5 ? b : a;
+    box(x(side)-0.04,floor,doorZ,x(side)+0.04,head,caseZ+0.04);
+    box(x(a),floor,caseZ-0.25,x(b),floor+0.31,caseZ+0.08);
+    box(x(a),head-0.09,caseZ-0.08,x(b),head,caseZ+0.06);
+    if (variant === 2 && a > 0.5) {
+      face("Roller_Shutter",8,x(a),floor+0.31,x(b),head-0.09,caseZ);
+      continue;
+    }
+    face(a < 0.5 ? "Display_Left" : "Display_Right",13,x(a),floor+0.31,x(b),head-0.09,caseZ,true);
+    const shelfZ = lerp(back, caseZ, 0.54);
+    for (let j=0; j<3; j++) {
+      const y = lerp(floor+0.35,head,0.1+j*0.25);
+      const offset = 0.04 + ((j+variant)%3) * 0.035;
+      box(x(a),y,shelfZ-0.11,x(b),y+0.05,shelfZ+0.13);
+      face(null,14,x(a+offset),y+0.05,x(b-0.05),y+0.26,shelfZ);
+    }
+  }
+  face("Recessed_Door",13,x(0.39),floor,x(0.61),head,doorZ,true);
+  box(x(0.54),0.9,doorZ+0.01,x(0.54)+0.035,1.36,doorZ+0.09);
+  // Condenser bracket, casing, fan grille and gutter with downpipe.
+  const gutter = front + Math.min(apron * 0.49, 1.05);
+  box(left,top,front-0.18,right,top+0.07,gutter);
+  box(left,top-0.04,gutter-0.03,right,top+0.1,gutter+0.05);
+  box(left,top-0.1,front,left+0.08,top+0.02,gutter);
+  box(left,0,front,left+0.08,top,front+0.1);
+  box(x(0.68),top+0.25,front-0.28,x(0.94),top+0.31,front+0.46);
+  box(x(0.69),top+0.31,front,x(0.93),top+0.94,front+0.39);
+  face("Condenser",12,x(0.7),top+0.34,x(0.92),top+0.91,front+0.396);
+}
+
+export interface EnvironmentFootprint {
+  readonly label: string;
+  /** RoadFootprint uses the full X and Z spans before the caller adds s, offset and yaw. */
+  readonly id: string;
+  readonly width: number;
+  readonly length: number;
+  /** Convex outer boundary in slot-local X/Z metres, counterclockwise. Includes overhangs. */
+  readonly footprintMeters: [number, number][];
+  readonly centerMeters: [number, number];
+  readonly clearanceRadiusMeters: number;
+}
+
+function footprint(slotId: string, label: string, groups: { positions: number[]; start: number }[]): EnvironmentFootprint {
+  type Point = [number, number];
+  const points: Point[] = [];
+  for (const { positions, start } of groups) {
+    for (let j = start; j < positions.length; j += 3) points.push([Math.fround(positions[j]!), Math.fround(positions[j+2]!)]);
+  }
+  points.sort(([x,z],[u,v]) => x-u || z-v);
+  const chain = (ordered: Point[]) => {
+    const edge: Point[] = [];
+    for (const [x,z] of ordered) {
+      while (edge.length >= 2) {
+        const [a,b] = edge[edge.length-2]!, [c,d] = edge[edge.length-1]!;
+        if ((c-a)*(z-b) > (d-b)*(x-a)) break;
+        edge.pop();
+      }
+      edge.push([x,z]);
+    }
+    return edge.slice(0,-1);
+  };
+  const hull = [...chain(points), ...chain(points.reverse())];
+  const xs = hull.map(([x]) => x), zs = hull.map(([,z]) => z);
+  const cx = (Math.max(...xs)+Math.min(...xs))/2, cz = (Math.max(...zs)+Math.min(...zs))/2;
+  return {
+    label, id: `${slotId}/${label}`, footprintMeters: hull, centerMeters: [cx, cz],
+    width: Math.max(...xs) - Math.min(...xs), length: Math.max(...zs) - Math.min(...zs),
+    clearanceRadiusMeters: Math.max(...hull.map(([x, z]) => Math.hypot(x - cx, z - cz))),
+  };
+}
+
 function buildStreetBlockArchetype(
   order: EnvironmentAssetOrder,
   lodTier: EnvironmentLodTier,
@@ -938,6 +1103,8 @@ function buildStreetBlockArchetype(
   const boxes: BoxColliderVolume[] = [];
   const warnings: string[] = [];
 
+  const shopParts: ShopPart[] = [];
+  const footprints: EnvironmentFootprint[] = [];
   const sidewalkW = clamp(order.streetLayout?.sidewalkWidthMeters ?? 2.4, 0.5, depth * 0.35);
   const storefrontDepth = clamp(order.streetLayout?.storefrontDepthMeters ?? 1.8, 0.6, depth * 0.32);
   const storiesMin = order.streetLayout?.buildingStoriesMin ?? Math.max(2, Math.round(height / 5.5));
@@ -985,6 +1152,8 @@ function buildStreetBlockArchetype(
   const storyHeight = 3.35;
 
   for (let i = 0; i < lotCount; i += 1) {
+    const marks = Array.from(meshes.values(), ({ positions }) => ({ positions, start: positions.length }));
+    const partIndex = shopParts.length;
     const proto = assignedPrototypes[i]!;
     const x0 = -halfW + i * (lotWidth + alleyGap);
     const x1 = x0 + lotWidth;
@@ -1016,14 +1185,6 @@ function buildStreetBlockArchetype(
           const px = lerp(x0 + pierW * 0.5, x1 - pierW * 0.5, cols === 1 ? 0.5 : c / (cols - 1));
           curbMesh.addBox(px - pierW * 0.5, 0, z1 - pierW, px + pierW * 0.5, groundH, z1, 0.35, true);
         }
-        // Recessed glazed shopfront showcase + counter plinth
-        curbMesh.addBox(x0 + 0.3, 0, z1 - recess, x1 - 0.3, 0.72, z1 - recess + 0.35, 0.4, true);
-        metalMesh.addBox(x0 + 0.35, 0.72, z1 - recess + 0.08, x1 - 0.35, groundH - 0.35, z1 - recess + 0.24, 0.45, true);
-        // Cantilevered rain awning + support struts
-        const awningOut = Math.min(1.45, sidewalkW * 0.62);
-        metalMesh.addBox(x0 + 0.12, groundH - 0.22, z1 - 0.1, x1 - 0.12, groundH + 0.08, z1 + awningOut, 0.4, false);
-        metalMesh.addBox(x0 + 0.3, groundH + 0.08, z1 + 0.05, x0 + 0.44, groundH + 0.65, z1 + 0.2, 0.5, false);
-        metalMesh.addBox(x1 - 0.44, groundH + 0.08, z1 + 0.05, x1 - 0.3, groundH + 0.65, z1 + 0.2, 0.5, false);
       } else if (isMid) {
         metalMesh.addBox(x0 + 0.15, groundH - 0.18, z1 - 0.1, x1 - 0.15, groundH + 0.06, z1 + 0.9, 0.4, false);
       }
@@ -1101,8 +1262,7 @@ function buildStreetBlockArchetype(
         const finH = Math.min(2.6, rawH * 0.12);
         metalMesh.addBox(x0 + sb2X, rawH, z1 - sb2Z - 0.35, x0 + sb2X + 0.42, rawH + finH, z1 - sb2Z, 0.35, true);
         metalMesh.addBox(x1 - sb2X - 0.42, rawH, z1 - sb2Z - 0.35, x1 - sb2X, rawH + finH, z1 - sb2Z, 0.35, true);
-        // Fascia illuminated storefront sign above lobby
-        signMesh.addBox(x0 + lotWidth * 0.2, podiumH - 0.55, z1 + 0.02, x1 - lotWidth * 0.2, podiumH + 0.35, z1 + 0.34, 0.32, false);
+
       } else if (isMid) {
         metalMesh.addBox(x0 + sb2X + 0.5, rawH, z0 + sb2Z + 0.5, x1 - sb2X - 0.5, rawH + 1.2, z1 - sb2Z - 0.5, 0.35, true);
       }
@@ -1124,8 +1284,6 @@ function buildStreetBlockArchetype(
       metalMesh.addBox(x0 + mainW - 0.1, bridgeY, z0 + bDepth * 0.28, coreX0 + 0.1, bridgeY + 2.35, z1 - bDepth * 0.24, 0.3, false);
 
       if (isNear) {
-        // Steel overhang canopy over ground bay
-        metalMesh.addBox(x0 + 0.15, groundH - 0.15, z1 - recess, x0 + mainW - 0.15, groundH + 0.1, z1 + 0.95, 0.4, false);
         // Twin vertical industrial conduit pipes along facade
         metalMesh.addCylinder(x0 + mainW - 0.35, 0, z1 + 0.14, 0.11, 0.11, rawH - 0.5, 7);
         metalMesh.addCylinder(x0 + mainW - 0.68, 0, z1 + 0.14, 0.09, 0.09, rawH - 0.8, 7);
@@ -1142,7 +1300,7 @@ function buildStreetBlockArchetype(
       // Prototype 4: Corner cantilever plaza with ground alcove, horizontal sunshade fins & rooftop clerestory
       const baseH = Math.min(rawH * 0.3, 4.2);
       const alcoveW = lotWidth * 0.38;
-      concreteMesh.addBox(x0, 0, z0, x1 - alcoveW, baseH, z1, 0.14, true);
+      concreteMesh.addBox(x0, 0, z0, x1 - alcoveW, baseH, z1 - storefrontDepth, 0.14, true);
       concreteMesh.addBox(x1 - alcoveW, 0, z0, x1, baseH, z1 - storefrontDepth, 0.14, true);
       // Cantilevered upper gallery spanning full lot width
       arcadeMesh.addBox(x0, baseH, z0, x1, rawH * 0.86, z1, 0.14, true);
@@ -1159,6 +1317,16 @@ function buildStreetBlockArchetype(
         }
       }
     }
+    const variant = STREET_BUILDING_PROTOTYPES.indexOf(proto);
+    const podium = variant === 1, industrial = variant === 2;
+    const left = x0 + lotWidth * (podium ? 0.16 : 0.015);
+    const right = x0 + lotWidth * (podium ? 0.84 : industrial ? 0.66 : variant === 3 ? 0.86 : 0.985);
+    const top = podium ? Math.min(rawH * 0.34, 6.2) - 0.65 : variant === 3 ? Math.min(rawH * 0.3, 4.2) : groundH;
+    const recess = industrial ? Math.min(storefrontDepth * 0.8, bDepth * 0.22)
+      : podium ? Math.min(storefrontDepth, bDepth * 0.28) : Math.min(storefrontDepth, bDepth * 0.35);
+    buildShop(shopParts, i, variant, left, right, top, z1, recess, sidewalkW, isNear, isMid);
+    for (const { builder } of shopParts.slice(partIndex)) marks.push({ positions: builder.positions, start: 0 });
+    footprints.push(footprint(order.slotId, `building-${i}-${proto}`, marks));
   }
 
   // Enforce LOD triangle cap check warning (geometry already constructed to stay well under budget)
@@ -1172,6 +1340,7 @@ function buildStreetBlockArchetype(
     meshesByMaterial: meshes,
     collision: { kind: "box", boxes },
     architecturalVariants: Array.from(new Set(assignedPrototypes)),
+    shopParts, footprints,
     warnings,
   };
 }
@@ -1570,6 +1739,18 @@ function buildLandmarkPropArchetype(
   const halfD = depth * 0.5;
   const baseH = 0.14;
 
+  if (/\b(arch|gantry|gateway)\b|拱门|门架/i.test(order.styleIntent)) {
+    const post = width * 0.095;
+    const boxes: BoxColliderVolume[] = [];
+    for (const x of [-halfW, halfW - post]) {
+      metal.addBox(x,0,-halfD,x+post,height*0.9,halfD);
+      boxes.push({ label: x < 0 ? "left-pier" : "right-pier", min: [x,0,-halfD], max: [x+post,height*0.9,halfD] });
+    }
+    metal.addBox(-halfW,height*0.85,-halfD,halfW,height,halfD);
+    sign.addBox(-halfW+post,height*0.87,halfD,halfW-post,height*0.98,halfD+0.045);
+    return { meshesByMaterial: meshes, collision: { kind: "box", boxes }, warnings: [] };
+  }
+
   // Transit shelter + integrated vending kiosk + roadside signal column
   curb.addBox(-halfW, 0, -halfD, halfW, baseH, halfD, 0.4, true);
 
@@ -1643,10 +1824,12 @@ function buildFoliageClusterArchetype(
   const isNear = lodTier === "near-0-30m";
   const isMid = lodTier === "mid-30-120m";
   const treeCount = clamp(order.variantCount ?? 3, 1, 8);
+  const footprints: EnvironmentFootprint[] = [];
   const spreadX = Math.max(0.5, width * 0.34);
   const spreadZ = Math.max(0.5, depth * 0.34);
 
   for (let t = 0; t < treeCount; t += 1) {
+    const marks = [bark, leaves].map(({ positions }) => ({ positions, start: positions.length }));
     const angle = (t / treeCount) * Math.PI * 2 + rng() * 0.6;
     const dist = treeCount === 1 ? 0 : lerp(0.25, 0.85, rng());
     const tx = Math.cos(angle) * spreadX * dist;
@@ -1713,6 +1896,7 @@ function buildFoliageClusterArchetype(
       rng,
     );
 
+    footprints.push(footprint(order.slotId, `foliage-tree-${t}`, marks));
     boxes.push({
       label: `foliage-tree-${t}`,
       min: [crownCenterX - crownR, 0, crownCenterZ - crownR],
@@ -1723,6 +1907,7 @@ function buildFoliageClusterArchetype(
   return {
     meshesByMaterial: meshes,
     collision: { kind: "box", boxes },
+    footprints,
     warnings: [],
   };
 }
@@ -1763,9 +1948,9 @@ function nearestPow2Floor(value: number): number {
 }
 
 function resolveTierTextureResolution(tier: EnvironmentLodTier, budget: EnvironmentLodBudget): number {
-  const nearCap = Math.min(256, nearestPow2Floor(budget.nearTextureSize));
-  const midCap = Math.min(128, nearCap, nearestPow2Floor(budget.midTextureSize));
-  const farCap = Math.min(64, midCap, nearestPow2Floor(budget.farTextureSize));
+  const nearCap = Math.min(1024, nearestPow2Floor(budget.nearTextureSize));
+  const midCap = Math.min(512, nearCap, nearestPow2Floor(budget.midTextureSize));
+  const farCap = Math.min(256, midCap, nearestPow2Floor(budget.farTextureSize));
   switch (tier) {
     case "near-0-30m":
       return Math.max(64, nearCap);
@@ -1833,10 +2018,38 @@ async function assembleAndVerifyGlb(params: {
   const textureHashes: Record<string, string> = {};
   let materialCount = 0;
 
-  for (const [matKind, builder] of build.meshesByMaterial.entries()) {
+  const addPart = (name: string, builder: IndexedMeshBuilder, material: ReturnType<Document["createMaterial"]>) => {
+    const posArray = new Float32Array(builder.positions);
+    const normArray = new Float32Array(builder.normals);
+    const uvArray = new Float32Array(builder.uvs);
+    const vertexCount = posArray.length / 3;
+    const idxArray = vertexCount <= 65_534 ? new Uint16Array(builder.indices) : new Uint32Array(builder.indices);
+
+    const prim = doc
+      .createPrimitive()
+      .setMode(4)
+      .setMaterial(material)
+      .setAttribute("POSITION", doc.createAccessor().setType("VEC3").setArray(posArray).setBuffer(buffer))
+      .setAttribute("NORMAL", doc.createAccessor().setType("VEC3").setArray(normArray).setBuffer(buffer))
+      .setAttribute("TEXCOORD_0", doc.createAccessor().setType("VEC2").setArray(uvArray).setBuffer(buffer))
+      .setIndices(doc.createAccessor().setType("SCALAR").setArray(idxArray).setBuffer(buffer));
+
+    const mesh = doc.createMesh(`${order.slotId}_${name}`).addPrimitive(prim);
+    const childNode = doc.createNode(name).setMesh(mesh);
+    rootNode.addChild(childNode);
+  };
+  const materials = new Map(build.meshesByMaterial);
+  const focalSurface = build.shopParts?.length ? "storefront-atlas" :
+    ({ "road-corridor": "asphalt-road", "terrain-chunk": "terrain-rock-soil", "foliage-cluster": "foliage-leaves",
+      "landmark-prop": "prop-metal-glass", "signage-kit": "signage-panel", "street-block": "facade-concrete-glass" } as const)[order.archetype];
+  if (build.shopParts?.length) materials.set("storefront-atlas", build.shopParts[0]!.builder);
+  for (const [matKind, builder] of materials) {
     if (builder.indices.length < 3 || builder.positions.length < 9) continue;
 
-    const texSet = synthesizeProceduralPbrTextures(matKind, textureResolution, order.seed, palette);
+    // One dense four-map atlas per street, with smaller repeating secondary surfaces.
+    const size = matKind === focalSurface ? textureResolution
+      : Math.min(textureResolution, lodTier === "near-0-30m" ? 256 : lodTier === "mid-30-120m" ? 128 : 64);
+    const texSet = synthesizeProceduralPbrTextures(matKind, size, order.seed, palette);
     Object.assign(textureHashes, texSet.hashes);
 
     const baseColorTex = doc
@@ -1877,24 +2090,16 @@ async function assembleAndVerifyGlb(params: {
       material.setAlphaMode("MASK").setAlphaCutoff(0.45);
     }
 
-    const posArray = new Float32Array(builder.positions);
-    const normArray = new Float32Array(builder.normals);
-    const uvArray = new Float32Array(builder.uvs);
-    const vertexCount = posArray.length / 3;
-    const idxArray = vertexCount <= 65_534 ? new Uint16Array(builder.indices) : new Uint32Array(builder.indices);
-
-    const prim = doc
-      .createPrimitive()
-      .setMode(4)
-      .setMaterial(material)
-      .setAttribute("POSITION", doc.createAccessor().setType("VEC3").setArray(posArray).setBuffer(buffer))
-      .setAttribute("NORMAL", doc.createAccessor().setType("VEC3").setArray(normArray).setBuffer(buffer))
-      .setAttribute("TEXCOORD_0", doc.createAccessor().setType("VEC2").setArray(uvArray).setBuffer(buffer))
-      .setIndices(doc.createAccessor().setType("SCALAR").setArray(idxArray).setBuffer(buffer));
-
-    const mesh = doc.createMesh(`${order.slotId}_${matKind}`).addPrimitive(prim);
-    const childNode = doc.createNode(`${matKind}_node`).setMesh(mesh);
-    rootNode.addChild(childNode);
+    if (matKind === "storefront-atlas") {
+      const parts = build.shopParts!;
+      const glass = parts.some(part => part.glass)
+        ? material.clone().setName("Shop_Glass").setAlphaMode("BLEND").setBaseColorFactor([1, 1, 1, 0.22]).setDoubleSided(true)
+        : material;
+      for (const part of parts) addPart(part.name, part.builder, part.glass ? glass : material);
+      if (glass !== material) materialCount++;
+    } else {
+      addPart(`${matKind}_node`, builder, material);
+    }
     materialCount += 1;
   }
 
@@ -2079,6 +2284,8 @@ export async function compileEnvironmentAssetOrder(
   const entries: EnvironmentSlotManifestEntry[] = [];
   const writtenFiles: CompiledEnvironmentAssetFileRecord[] = [];
   const warnings: string[] = [];
+  let slotFootprint: EnvironmentFootprint | undefined;
+  let footprints: readonly EnvironmentFootprint[] = [];
   let primaryCollision: EnvironmentCollisionPayload = { kind: "none" };
   let architecturalVariants: readonly string[] | undefined;
   let totalBytes = 0;
@@ -2095,7 +2302,12 @@ export async function compileEnvironmentAssetOrder(
 
     const built = buildArchetypeForTier(order, lodTier, lodBudget);
     warnings.push(...built.warnings);
-    if (lodTier === "near-0-30m" || primaryCollision.kind === "none") {
+    if (lodTier === "near-0-30m" || !footprints.length) {
+      const label = built.collision.kind === "box" && built.collision.boxes.length === 1
+        ? built.collision.boxes[0]!.label : order.archetype;
+      const groups = [...built.meshesByMaterial.values(), ...(built.shopParts?.map(part => part.builder) ?? [])];
+      slotFootprint = footprint(order.slotId, label, groups.map(({positions}) => ({positions, start: 0})));
+      footprints = built.footprints ?? [slotFootprint];
       primaryCollision =
         resolvedCollider === "none"
           ? { kind: "none" }
@@ -2211,6 +2423,11 @@ export async function compileEnvironmentAssetOrder(
     dimensionsMeters: order.dimensionsMeters,
     entries,
     collision: primaryCollision,
+    ...(slotFootprint ? {
+      footprintMeters: slotFootprint.footprintMeters,
+      clearanceRadiusMeters: Math.max(...slotFootprint.footprintMeters.map(([x,z]) => Math.hypot(x,z))),
+    } : {}),
+    footprints,
     ...(architecturalVariants ? { architecturalVariants } : {}),
     stats: {
       compileDurationMs,

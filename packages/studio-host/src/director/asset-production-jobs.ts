@@ -2,11 +2,12 @@ import { randomUUID } from "node:crypto";
 import { lstat, mkdir, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
-import { assertNoSymlinkPath } from "@pressmake/core";
+import { assertNoSymlinkPath, BLENDER_RUNNER_OPTIMIZER_VERSION, checkBlenderPythonScriptSafety } from "@pressmake/core";
 import {
   ActiveAssetJobSnapshotSchema,
   ActiveAssetJobStatusSchema,
   AssetProductionTrackSchema,
+  AssetStageReceiptSchema,
   BlenderAssetJobOrderSchema,
   BlenderAssetJobReceiptSchema,
   CompiledEnvironmentAssetReceiptSchema,
@@ -37,7 +38,7 @@ export const DEFAULT_ENV_JOBS_OUTPUT_ROOT = "assets/env/jobs";
 export const DEFAULT_ASSET_JOB_CONCURRENCY = 2;
 export const MAX_ASSET_JOB_CONCURRENCY = 4;
 export const DEFAULT_ASSET_JOB_WALL_CLOCK_MS = 180_000;
-export const DEFAULT_ASSET_OPTIMIZER_VERSION = "pressmake-opt-v1";
+export const DEFAULT_ASSET_OPTIMIZER_VERSION = BLENDER_RUNNER_OPTIMIZER_VERSION;
 
 const SAFE_SLOT_ID_SEGMENT_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,119}$/;
 const SAFE_JOB_KEY_SEGMENT_RE = /^[a-fA-F0-9]{16,64}$/;
@@ -131,6 +132,8 @@ const PersistedAssetJobRecordSchema = z
     artifactDigestHex: z.string().refine(isValidSha256Hex, "Invalid SHA-256 hex").optional(),
     entries: z.array(EnvironmentSlotManifestEntrySchema).max(64).default([]),
     blenderReceipt: BlenderAssetJobReceiptSchema.optional(),
+    blenderJobReceipts: z.array(z.string().min(1).max(200)).default([]),
+    assetReceipt: AssetStageReceiptSchema.optional(),
     environmentReceipt: CompiledEnvironmentAssetReceiptSchema.optional(),
     adopted: z.boolean().default(false),
     adoptedCasVersion: z.number().int().nonnegative().optional(),
@@ -184,6 +187,7 @@ export interface AssetProductionBatchResult {
   readonly activeAssetJobs: readonly ActiveAssetJobSnapshot[];
   readonly unmetRequirements: readonly string[];
   readonly adoptedSlots: readonly string[];
+  readonly blenderJobReceipts: readonly string[];
   readonly currentCasVersion: number;
   readonly reusedCacheCount: number;
   readonly completedCount: number;
@@ -276,6 +280,33 @@ function computeEntriesArtifactDigest(entries: readonly EnvironmentSlotManifestE
       ),
     );
   return sha256Hex(canonicalJson(normalized));
+}
+
+function productionFields(spec: AssetProductionJobSpec, jobKey: string, entries: EnvironmentSlotManifestEntry[],
+  outputSha256Hex: string, blenderReceipt?: BlenderAssetJobReceipt) {
+  const { min, max } = (entries.find((entry) => entry.lodTier === "near-0-30m") ?? entries[0]!).boundsMeters;
+  const order = spec.order;
+  const script = spec.track === "blender-managed" ? spec.order : undefined;
+  return {
+    blenderJobReceipts: blenderReceipt ? [blenderReceipt.jobKey] : [],
+    assetReceipt: AssetStageReceiptSchema.parse({
+      slotId: order.slotId, jobKey, inputSha256Hex: sha256Hex(canonicalJson(order)), outputSha256Hex,
+      inputAssetHashes: script?.inputAssetHashes ?? {}, scriptSourceSha256: script?.scriptSourceSha256,
+      lodEntries: entries, stages: ["produced"],
+      placeholderDimensionsMeters: spec.track === "zero-blender" ? spec.order.dimensionsMeters : {
+        width: max[0] - min[0], height: max[1] - min[1], depth: max[2] - min[2],
+      },
+    }),
+  };
+}
+
+function adoptedFields(record: PersistedAssetJobRecord, casVersion: number) {
+  return {
+    adopted: true, adoptedCasVersion: casVersion,
+    ...(record.assetReceipt ? { assetReceipt: AssetStageReceiptSchema.parse({
+      ...record.assetReceipt, stages: ["produced", "staged", "adopted"], adoptedCasVersion: casVersion,
+    }) } : {}),
+  };
 }
 
 function defaultJobLabel(spec: AssetProductionJobSpec): string {
@@ -427,7 +458,7 @@ export class AssetProductionJobManager {
   getBlenderJobReceiptKeys(): string[] {
     return dedupeStrings(
       [...this.persistedByJobKey.values()]
-        .filter((rec) => rec.track === "blender-managed" && rec.blenderReceipt)
+        .filter((rec) => rec.track === "blender-managed" && rec.blenderReceipt?.status === "completed" && rec.artifactDigestHex)
         .map((rec) => rec.blenderReceipt?.jobKey),
     );
   }
@@ -495,13 +526,19 @@ export class AssetProductionJobManager {
 
   /** Commit only after the owning Host turn publishes the staged slot. */
   async confirmStagedAdoption(jobKey: string, rollbackToken: string, casVersion: number): Promise<void> {
-    const record = this.persistedByJobKey.get(jobKey);
-    if (!record || !record.artifactDigestHex) throw new Error("Missing staged asset");
-    this.currentCasVersion = casVersion;
-    this.persistedByJobKey.set(jobKey, PersistedAssetJobRecordSchema.parse({
-      ...record, adopted: true, adoptedCasVersion: casVersion, rollbackToken, updatedAtIso: new Date().toISOString(),
-    }));
-    await this.savePersistedState();
+    await this.serializeAdoption(async () => {
+      const record = this.persistedByJobKey.get(jobKey);
+      if (!record?.artifactDigestHex || !["completed", "reused_cache"].includes(record.status)) throw new Error("Missing staged asset");
+      if (casVersion < this.currentCasVersion) throw new Error("Stale staged asset CAS");
+      const check = await this.verifyRecordArtifactsOnDisk(record);
+      if (!check.ok) throw new Error(check.reason);
+      const adopted = PersistedAssetJobRecordSchema.parse({
+        ...record, ...adoptedFields(record, casVersion), rollbackToken, updatedAtIso: new Date().toISOString(),
+      });
+      this.currentCasVersion = casVersion;
+      this.persistedByJobKey.set(jobKey, adopted);
+      await this.savePersistedState();
+    });
   }
 
   hasPendingBatches(): boolean {
@@ -645,6 +682,7 @@ export class AssetProductionJobManager {
 
       return {
         records: results,
+        blenderJobReceipts: dedupeStrings(results.flatMap((r) => r.blenderJobReceipts)),
         activeAssetJobs: this.getActiveAssetJobSnapshots(),
         unmetRequirements: this.getUnmetRequirements(),
         adoptedSlots: dedupeStrings(adoptedSlots),
@@ -739,8 +777,7 @@ export class AssetProductionJobManager {
         this.currentCasVersion = nextCas;
         const updated: PersistedAssetJobRecord = PersistedAssetJobRecordSchema.parse({
           ...record,
-          adopted: true,
-          adoptedCasVersion: nextCas,
+          ...adoptedFields(record, nextCas),
           ...(result.rollbackToken ? { rollbackToken: result.rollbackToken } : {}),
           updatedAtIso: new Date().toISOString(),
         });
@@ -808,7 +845,8 @@ export class AssetProductionJobManager {
         const updated = PersistedAssetJobRecordSchema.parse({
           ...record,
           rollbackToken: undefined,
-          adopted: false,
+          adopted: false, adoptedCasVersion: undefined,
+          ...(record.assetReceipt ? { assetReceipt: { ...record.assetReceipt, stages: ["produced"], adoptedCasVersion: undefined } } : {}),
           updatedAtIso: new Date().toISOString(),
         });
         this.persistedByJobKey.set(record.jobKey, updated);
@@ -852,6 +890,17 @@ export class AssetProductionJobManager {
       });
     }
 
+    // Even a cache hit requires a trusted script hash and a currently verified host.
+    if (spec.track === "blender-managed" && spec.order.mode === "sandboxed-script" &&
+        (!ctx.blenderCapability || !canRunBlenderJobMode(ctx.blenderCapability, spec.order.mode) ||
+          !spec.scriptSource || !checkBlenderPythonScriptSafety(spec.scriptSource, spec.order.scriptSourceSha256).ok)) {
+      return this.recordTerminalFailure({
+        jobKey, jobId: spec.jobId, slotId, track: spec.track, label, outputRelDir, status: "failed",
+        errorMessage: "Verified OS sandbox and valid script hash required",
+        unmetRequirement: slotId + ": sandboxed script rejected",
+      });
+    }
+
     // 2. Content-hash cache check for restart/rerun recovery (never regenerate verified cached outputs
     //    that still live intact inside this job's assigned outputRelDir)
     const cached = this.persistedByJobKey.get(jobKey);
@@ -860,6 +909,8 @@ export class AssetProductionJobManager {
       cached.outputRelDir === outputRelDir &&
       (cached.status === "completed" || cached.status === "reused_cache") &&
       cached.entries.length > 0 &&
+      cached.assetReceipt &&
+      (spec.track !== "blender-managed" || (cached.blenderReceipt && cached.blenderReceipt.totalBytes <= spec.order.maxOutputBytes)) &&
       cached.artifactDigestHex &&
       (await this.verifyCachedEntriesOnDisk(cached))
     ) {
@@ -1027,6 +1078,11 @@ export class AssetProductionJobManager {
           });
         }
 
+        if (validatedReceipt.slotId !== slotId || validatedReceipt.mode !== parsedOrder.mode ||
+            validatedReceipt.originMode !== parsedOrder.originMode || validatedReceipt.seed !== parsedOrder.seed ||
+            (parsedOrder.mode === "sandboxed-script" && validatedReceipt.sandboxMode !== "os-sandbox-verified")) {
+          throw new Error("Blender receipt does not match the requested slot, mode, seed or provenance");
+        }
         const artifactDigestHex = computeEntriesArtifactDigest(validatedReceipt.lodEntries);
         let completedRecord = PersistedAssetJobRecordSchema.parse({
           jobKey,
@@ -1038,6 +1094,7 @@ export class AssetProductionJobManager {
           outputRelDir,
           artifactDigestHex,
           entries: validatedReceipt.lodEntries,
+          ...productionFields(spec, jobKey, validatedReceipt.lodEntries, artifactDigestHex, validatedReceipt),
           blenderReceipt: validatedReceipt,
           adopted: false,
           reusedFromCache: validatedReceipt.reusedFromCache,
@@ -1136,6 +1193,7 @@ export class AssetProductionJobManager {
         outputRelDir,
         artifactDigestHex,
         entries: validatedReceipt.entries,
+        ...productionFields(spec, jobKey, validatedReceipt.entries, artifactDigestHex),
         environmentReceipt: validatedReceipt,
         adopted: false,
         reusedFromCache: false,
@@ -1212,6 +1270,12 @@ export class AssetProductionJobManager {
       return { ok: false, reason: "artifact manifest digest mismatch" };
     }
 
+    const trace = record.assetReceipt;
+    if (trace && (trace.jobKey !== record.jobKey || trace.slotId !== record.slotId ||
+        trace.outputSha256Hex !== record.artifactDigestHex ||
+        computeEntriesArtifactDigest(trace.lodEntries) !== record.artifactDigestHex)) {
+      return { ok: false, reason: "Asset receipt identity or digest mismatch" };
+    }
     let safeOutputRoot: string;
     try {
       safeOutputRoot = assertNoReservedPressmakeSegment(record.outputRelDir);
@@ -1276,6 +1340,9 @@ export class AssetProductionJobManager {
     };
 
     for (const entry of record.entries) {
+      if (entry.slotId !== record.slotId || entry.provenance.track !== record.track) {
+        return { ok: false, reason: "Mismatched asset slot or track" };
+      }
       const check = await verifyFileOnDisk(entry.glbRelPath, entry.glbSha256Hex);
       if (!check.ok) return check;
     }
@@ -1328,7 +1395,8 @@ export class AssetProductionJobManager {
       unmetRequirement: params.unmetRequirement.slice(0, 500),
       updatedAtIso: new Date().toISOString(),
     });
-    this.persistedByJobKey.set(params.jobKey, record);
+    // A rejected replay must never erase the published receipt or its undo token.
+    if (!this.persistedByJobKey.get(params.jobKey)?.adopted) this.persistedByJobKey.set(params.jobKey, record);
     this.emitSnapshot({
       jobId: params.jobId,
       slotId: params.slotId,

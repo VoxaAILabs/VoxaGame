@@ -27,8 +27,12 @@ import {
   type EnvironmentSlotManifestEntry,
 } from "@pressmake/protocol";
 import { sha256Hex } from "@pressmake/protocol/node";
+import { bakeBlenderPbr, verifyHeroLods } from "./blender-pbr-bake.js";
+import { HERO_BODY_PYTHON } from "./blender-hero-body.js";
 import {
   BLENDER_PYTHON_AST_GUARD_SNIPPET,
+  MACOS_SANDBOX_EXEC_BIN,
+  blenderSandboxPolicyHash,
   BlenderSandboxEnforcementError,
   checkBlenderPythonScriptSafety,
   runBlenderInSandbox,
@@ -53,8 +57,8 @@ import {
   resolveWorkspacePath,
 } from "./sandbox.js";
 
-export const BLENDER_RUNNER_VERSION = "blender-asset-runner-v1";
-export const BLENDER_RUNNER_OPTIMIZER_VERSION = BLENDER_GLB_OPTIMIZER_VERSION;
+export const BLENDER_RUNNER_VERSION = "blender-asset-runner-v2";
+export const BLENDER_RUNNER_OPTIMIZER_VERSION = `${BLENDER_GLB_OPTIMIZER_VERSION}/${BLENDER_RUNNER_VERSION}`;
 
 export const BLENDER_SUPPORTED_RECIPES: readonly BlenderLibraryRecipeId[] = [
   "hero-sports-car-lod0",
@@ -70,6 +74,14 @@ export const DEFAULT_RECIPE_PRESERVE_NODES: Readonly<Record<BlenderLibraryRecipe
     "Cockpit_Interior",
     "Mirror_Rearview",
     "Steering_Wheel",
+    "Rear_Diffuser_Grille",
+    "Tail_Lenses",
+    "Canopy_Laminated",
+    "Aero_Panel_Seams",
+    "Caliper_FL",
+    "Caliper_FR",
+    "Caliper_RL",
+    "Caliper_RR",
     "Wheel_FL",
     "Wheel_FR",
     "Wheel_RL",
@@ -199,29 +211,37 @@ async function atomicWriteWorkspaceFile(
   }
 }
 
+/** Validate the journal and the receipt against the same bounded read of each
+ * file. Require exact path coverage before doing any I/O, including cache copies. */
 async function readVerifiedArtifactsFromDisk(
   workspaceDir: string,
   artifactHashes: Readonly<Record<string, string>>,
-  maxFileBytes: number,
+  receipt: BlenderAssetJobReceipt,
+  outputRelDir: string,
+  maxBytes: number,
   signal?: AbortSignal,
 ): Promise<Map<string, Buffer> | null> {
-  const entries = Object.entries(artifactHashes);
-  if (entries.length === 0) return null;
-  const loaded = new Map<string, Buffer>();
-  for (const [relPath, expectedHash] of entries) {
-    signal?.throwIfAborted();
-    try {
-      const abs = await resolveWorkspacePath(workspaceDir, relPath);
-      const st = await lstat(abs);
-      if (st.isSymbolicLink() || !st.isFile()) return null;
-      const buf = await readRegularFileBounded(abs, maxFileBytes, signal);
-      if (sha256Hex(buf) !== expectedHash.toLowerCase()) return null;
-      loaded.set(assertSafeRelativePosixPath(relPath), buf);
-    } catch {
-      return null;
-    }
+  const paths = listReceiptArtifactRelPaths(receipt);
+  if (!paths.length || paths.length !== Object.keys(artifactHashes).length ||
+      paths.some((rel) => !Object.hasOwn(artifactHashes, rel) || !isRelPathInsideDir(rel, outputRelDir)) ||
+      receipt.lodEntries.some((entry) => artifactHashes[entry.glbRelPath]?.toLowerCase() !== entry.glbSha256Hex.toLowerCase())) {
+    return null;
   }
-  return loaded;
+  let remaining = maxBytes;
+  const checked = await Promise.all(paths.map(async (rel) => {
+    try {
+      const abs = await resolveWorkspacePath(workspaceDir, rel);
+      const st = await lstat(abs);
+      if (st.isSymbolicLink() || !st.isFile() || st.size <= 0 || st.size > remaining) return null;
+      remaining -= st.size;
+      const buf = await readRegularFileBounded(abs, st.size, signal);
+      if (buf.length !== st.size || sha256Hex(buf) !== artifactHashes[rel]!.toLowerCase()) return null;
+      return [rel, buf] as const;
+    } catch { return null; }
+  }));
+  signal?.throwIfAborted();
+  const verified = new Map(checked.filter((file) => file !== null));
+  return verified.size === paths.length ? verified : null;
 }
 
 function isRelPathInsideDir(relPath: string, outputRelDir: string): boolean {
@@ -476,110 +496,22 @@ def build_hero_sports_car_lod0(params, seed):
     subsurf_levels = int(params.get("subsurfLevels", 2))
     subsurf_levels = max(0, min(3, subsurf_levels))
     wheel_segments = int(params.get("wheelSegments", 40))
-    wheel_segments = max(16, min(64, wheel_segments))
+    wheel_segments = max(24, min(64, (wheel_segments+3)//4*4))
     paint_rgb = params.get("paintColor", [0.06, 0.34, 0.78])
     if not (isinstance(paint_rgb, list) and len(paint_rgb) == 3):
         paint_rgb = [0.06, 0.34, 0.78]
 
     mat_paint = make_pbr_material("CarPaint_CyberMetallic", paint_rgb, metallic=0.86, roughness=0.16, coat=1.0)
-    mat_glass = make_pbr_material("Cockpit_Glass", (0.04, 0.08, 0.14), metallic=0.08, roughness=0.05, coat=0.9, alpha=0.88)
+    mat_glass = make_pbr_material("Cockpit_Glass", (0.04, 0.08, 0.14), metallic=0.08, roughness=0.05, coat=0.9, alpha=0.46)
     mat_carbon = make_pbr_material("Trim_CarbonMatte", (0.05, 0.055, 0.065), metallic=0.22, roughness=0.40)
     mat_rubber = make_pbr_material("Tire_Rubber", (0.04, 0.04, 0.045), metallic=0.0, roughness=0.84)
     mat_alloy = make_pbr_material("Rim_Alloy", (0.76, 0.79, 0.84), metallic=0.94, roughness=0.20)
     mat_head = make_pbr_material("Headlight_Emissive", (0.85, 0.96, 1.0), metallic=0.0, roughness=0.1, emission=(0.8, 0.95, 1.0), emission_strength=6.5)
-    mat_tail = make_pbr_material("Taillight_Emissive", (0.95, 0.08, 0.12), metallic=0.0, roughness=0.12, emission=(1.0, 0.06, 0.10), emission_strength=7.5)
+    mat_tail = make_pbr_material("Taillight_Emissive", (0.95, 0.08, 0.12), metallic=0.0, roughness=0.12, emission=(1.0, 0.011, 0.006), emission_strength=4.2)
     mat_caliper = make_pbr_material("BrakeCaliper_Accent", (0.88, 0.14, 0.08), metallic=0.5, roughness=0.28)
     mat_leather = make_pbr_material("Cockpit_Leather", (0.09, 0.095, 0.11), metallic=0.02, roughness=0.62)
 
-    # --- 1. Chassis_Body: Lofted sculpted supercar fuselage + aero kit ---
-    bm_body = bmesh.new()
-    # Station profile along Y (front = +2.28, rear = -2.28)
-    # Each station: (y, half_width_low, half_width_belt, half_width_roof, z_floor, z_belt, z_roof)
-    stations = [
-        (2.26, 0.72, 0.66, 0.42, 0.16, 0.42, 0.44),
-        (2.02, 0.86, 0.88, 0.56, 0.14, 0.58, 0.62),
-        (1.55, 0.95, 0.98, 0.68, 0.13, 0.72, 0.76),
-        (1.05, 0.96, 0.98, 0.74, 0.13, 0.78, 0.84),
-        (0.55, 0.95, 0.96, 0.68, 0.13, 0.82, 1.12),
-        (-0.05, 0.96, 0.97, 0.64, 0.13, 0.84, 1.21),
-        (-0.72, 0.98, 1.00, 0.60, 0.13, 0.88, 1.15),
-        (-1.38, 0.99, 1.01, 0.66, 0.14, 0.90, 0.98),
-        (-1.92, 0.94, 0.96, 0.72, 0.16, 0.88, 0.92),
-        (-2.24, 0.84, 0.86, 0.66, 0.22, 0.84, 0.86),
-    ]
-    rings = []
-    for (y, wl, wb, wr, zf, zb, zr) in stations:
-        pts = [
-            (-wl, y, zf),
-            (-wb, y, (zf + zb) * 0.52),
-            (-wb * 0.96, y, zb),
-            (-wr, y, zr),
-            (0.0, y, zr + 0.03),
-            (wr, y, zr),
-            (wb * 0.96, y, zb),
-            (wb, y, (zf + zb) * 0.52),
-            (wl, y, zf),
-            (0.0, y, zf - 0.01),
-        ]
-        rings.append([bm_body.verts.new(p) for p in pts])
-
-    ring_len = len(rings[0])
-    for s_idx in range(len(rings) - 1):
-        r0 = rings[s_idx]
-        r1 = rings[s_idx + 1]
-        is_canopy_span = 3 <= s_idx <= 6
-        for k in range(ring_len):
-            kn = (k + 1) % ring_len
-            f = bm_body.faces.new((r0[k], r0[kn], r1[kn], r1[k]))
-            # Canopy glazing spans indices 2..6
-            if is_canopy_span and k in (2, 3, 4, 5):
-                f.material_index = 1  # Cockpit_Glass
-            elif k in (8, 9):
-                f.material_index = 2  # Trim_CarbonMatte underbody
-            else:
-                f.material_index = 0  # CarPaint_CyberMetallic
-
-    # Cap nose and tail
-    bm_body.faces.new(list(reversed(rings[0]))).material_index = 2
-    bm_body.faces.new(rings[-1]).material_index = 2
-
-    # Sculpted aero splitter, side skirts, rear diffuser fins, rear GT wing, headlights & cyber tailbar
-    bm_add_box(bm_body, (0.0, 2.24, 0.13), (1.76, 0.28, 0.045), mat_index=2)
-    bm_add_box(bm_body, (-0.98, 0.0, 0.15), (0.08, 2.42, 0.09), mat_index=2)
-    bm_add_box(bm_body, (0.98, 0.0, 0.15), (0.08, 2.42, 0.09), mat_index=2)
-    bm_add_box(bm_body, (0.0, -2.20, 0.20), (1.68, 0.22, 0.14), mat_index=2)
-    for fin_x in (-0.54, -0.27, 0.0, 0.27, 0.54):
-        bm_add_box(bm_body, (fin_x, -2.24, 0.19), (0.03, 0.26, 0.15), mat_index=2)
-
-    # Rear wing + dual swan-neck pylons + endplates
-    bm_add_box(bm_body, (0.0, -2.14, 1.09), (1.82, 0.28, 0.035), mat_index=2, rot_euler=(0.08, 0.0, 0.0))
-    bm_add_box(bm_body, (-0.42, -2.06, 0.96), (0.04, 0.20, 0.24), mat_index=2)
-    bm_add_box(bm_body, (0.42, -2.06, 0.96), (0.04, 0.20, 0.24), mat_index=2)
-    bm_add_box(bm_body, (-0.92, -2.14, 1.07), (0.025, 0.34, 0.17), mat_index=0)
-    bm_add_box(bm_body, (0.92, -2.14, 1.07), (0.025, 0.34, 0.17), mat_index=0)
-
-    # Headlights & full-width taillight bar
-    bm_add_box(bm_body, (-0.64, 2.12, 0.54), (0.34, 0.14, 0.06), mat_index=3, rot_euler=(0.0, 0.0, 0.18))
-    bm_add_box(bm_body, (0.64, 2.12, 0.54), (0.34, 0.14, 0.06), mat_index=3, rot_euler=(0.0, 0.0, -0.18))
-    bm_add_box(bm_body, (0.0, -2.25, 0.78), (1.58, 0.06, 0.055), mat_index=4)
-
-    # Sculpted fender vents & roof scoop
-    bm_add_box(bm_body, (0.0, -0.42, 1.21), (0.34, 0.54, 0.075), mat_index=2)
-    for side in (-1.0, 1.0):
-        bm_add_box(bm_body, (side * 0.93, 0.74, 0.52), (0.08, 0.34, 0.22), mat_index=2)
-        bm_add_box(bm_body, (side * 0.96, -0.82, 0.58), (0.09, 0.42, 0.26), mat_index=2)
-
-    chassis_obj = create_mesh_object(
-        "Chassis_Body",
-        bm_body,
-        material=[mat_paint, mat_glass, mat_carbon, mat_head, mat_tail],
-    )
-    if subsurf_levels > 0:
-        mod_sub = chassis_obj.modifiers.new("ChassisSubsurf", "SUBSURF")
-        chassis_lvl = min(3, subsurf_levels + 1)
-        mod_sub.levels = chassis_lvl
-        mod_sub.render_levels = chassis_lvl
-    add_uv_projection(chassis_obj)
+${HERO_BODY_PYTHON}
 
     # --- 2. Cockpit_Interior: dashboard, console, twin bucket seats ---
     bm_cockpit = bmesh.new()
@@ -654,10 +586,10 @@ def build_hero_sports_car_lod0(params, seed):
 
     # --- 5. Independent Wheels: Wheel_FL, Wheel_FR, Wheel_RL, Wheel_RR ---
     wheel_specs = [
-        ("Wheel_FL", (-0.96, 1.38, 0.35), 0.35, 0.27),
-        ("Wheel_FR", (0.96, 1.38, 0.35), 0.35, 0.27),
-        ("Wheel_RL", (-0.98, -1.36, 0.365), 0.365, 0.31),
-        ("Wheel_RR", (0.98, -1.36, 0.365), 0.365, 0.31),
+        ("Wheel_FL", (-0.872, 1.38, 0.35), 0.35, 0.27),
+        ("Wheel_FR", (0.872, 1.38, 0.35), 0.35, 0.27),
+        ("Wheel_RL", (-0.887, -1.36, 0.365), 0.365, 0.31),
+        ("Wheel_RR", (0.887, -1.36, 0.365), 0.365, 0.31),
     ]
     for w_name, loc, radius, width in wheel_specs:
         bm_w = bmesh.new()
@@ -667,8 +599,8 @@ def build_hero_sports_car_lod0(params, seed):
             (rim_r_outer, -hw * 0.88),
             (radius * 0.88, -hw),
             (radius, -hw * 0.84),
-            (radius * 1.005, -hw * 0.30),
-            (radius * 1.005, hw * 0.30),
+            (radius, -hw * 0.30),
+            (radius, hw * 0.30),
             (radius, hw * 0.84),
             (radius * 0.88, hw),
             (rim_r_outer, hw * 0.88),
@@ -693,16 +625,32 @@ def build_hero_sports_car_lod0(params, seed):
                 a = ang + delta
                 cy = math.cos(a) * (rim_r_outer * 0.50)
                 cz = math.sin(a) * (rim_r_outer * 0.50)
-                bm_add_box(bm_w, (outer_sign * hw * 0.36, cy, cz), (0.036, rim_r_outer * 0.66, 0.028), mat_index=1, rot_euler=(a, 0.0, 0.0))
-        # Brake rotor + caliper
-        bm_add_cylinder(bm_w, (-outer_sign * hw * 0.14, 0.0, 0.0), rim_r_outer * 0.70, rim_r_outer * 0.70, 0.034, segments=28, mat_index=1, rot_euler=(0.0, math.pi * 0.5, 0.0))
-        bm_add_box(bm_w, (-outer_sign * hw * 0.12, -rim_r_outer * 0.56, 0.04), (0.075, 0.11, 0.15), mat_index=2)
-        w_obj = create_mesh_object(w_name, bm_w, material=[mat_rubber, mat_alloy, mat_caliper], location=loc)
-        if subsurf_levels >= 2:
-            m_w = w_obj.modifiers.new("WheelSubsurf", "SUBSURF")
-            m_w.levels = 1
-            m_w.render_levels = 1
+                bm_add_box(bm_w, (outer_sign * hw * 0.69, cy, cz), (0.036, rim_r_outer * 0.86, 0.022), mat_index=1, rot_euler=(a, 0.0, 0.0))
+        # Vented annulus turns with the hub. The caliper remains on the upright.
+        rotor = rim_r_outer * 0.755
+        bm_add_revolved_profile(bm_w, [(rotor,-0.012),(rotor,0.012),(0.049,0.012),(0.049,-0.012)],
+                                wheel_segments,"X",(outer_sign * hw * 0.26,0,0),3)
+        brake = bmesh.new()
+        bm_add_box(brake, (outer_sign * hw * 0.26, -rotor*0.84, 0.031), (0.061, 0.069, 0.139), 0, (0.21,0,0))
+        caliper = create_mesh_object("Caliper_"+w_name[-2:],brake,mat_caliper,location=loc,smooth=False)
+        caliper.modifiers.new("Fillet","BEVEL").width=0.009
+        w_obj = create_mesh_object(w_name, bm_w, material=[mat_rubber, mat_alloy, mat_caliper, mat_carbon], location=loc)
         add_uv_projection(w_obj)
+        # Unwrap the tyre around the axle. Put the texture seam on the contact
+        # patch, so simplification retains the extremum across the tread.
+        mesh = w_obj.data
+        uv = mesh.uv_layers.active.data
+        for poly in mesh.polygons:
+            if poly.material_index != 0:
+                continue
+            for li in poly.loop_indices:
+                v = mesh.vertices[mesh.loops[li].vertex_index].co
+                angle = math.atan2(v.y,-v.z)
+                if abs(angle) < 1e-6:
+                    angle = 0.0 if poly.center.y > 0 else 2*math.pi
+                elif angle < 0:
+                    angle += 2*math.pi
+                uv[li].uv = (v.x / width + 0.5, angle * 3 / math.pi)
 
     _ = rng.random()
     return {"export_apply": True}
@@ -1084,6 +1032,13 @@ def main():
     else:
         raise ValueError(f"Unsupported Blender job mode: {mode}")
 
+    # Both routes receive host UVs before the audited GLB export. A custom
+    # mesh with a valid unwrap keeps it. Empty generated UV layers are repaired.
+    for obj in bpy.context.scene.objects:
+        if obj.type == "MESH":
+            uv = obj.data.uv_layers.active
+            if not uv or not any(loop.uv.length_squared > 0.0 for loop in uv.data):
+                add_uv_projection(obj)
     if not os.path.isfile(blend_out):
         bpy.ops.wm.save_as_mainfile(filepath=blend_out)
     if not os.path.isfile(glb_out):
@@ -1129,6 +1084,7 @@ export interface LocalBlenderExecutorOptions {
 }
 
 export interface LocalBlenderAssetExecutor extends BlenderAssetExecutor {
+  warmSandboxVerification(opts?: { signal?: AbortSignal }): Promise<BlenderCapabilityReport>;
   /** Clears cached capability probe so next call re-probes host Blender/sandbox. */
   resetCapabilityCache(): void;
   close(): void;
@@ -1199,7 +1155,10 @@ export function createLocalBlenderExecutor(
   const targetDirLocks = new Map<string, Promise<void>>();
   const inFlightJobs = new Map<string, Promise<BlenderAssetJobReceipt>>();
   let cachedCapability: BlenderCapabilityReport | null = null;
-  let cachedVerified = false;
+  let cacheKey: string | undefined;
+  let binaryPath: string | undefined;
+  let epoch = 0;
+  let verification: Promise<BlenderCapabilityReport> | undefined;
   let inFlightProbe: Promise<BlenderCapabilityReport> | null = null;
 
   function resolveSeatbeltBin(): string | undefined {
@@ -1208,7 +1167,10 @@ export function createLocalBlenderExecutor(
 
   function invalidateCapabilityCache(): void {
     cachedCapability = null;
-    cachedVerified = false;
+    epoch++;
+    cacheKey = undefined;
+    inFlightProbe = null;
+    verification = undefined;
   }
 
   async function withTargetDirLock<T>(
@@ -1250,12 +1212,9 @@ export function createLocalBlenderExecutor(
     // 1. Exact target-directory materialization hit (fast path, zero copy)
     const directMat = journal.getBlenderMaterialization(jobKey, outputRelDir);
     if (directMat) {
-      const allInside = listReceiptArtifactRelPaths(directMat.receipt).every((p) =>
-        isRelPathInsideDir(p, outputRelDir),
+      const verified = await readVerifiedArtifactsFromDisk(
+        canonicalWs, directMat.artifactHashes, directMat.receipt, outputRelDir, order.maxOutputBytes, signal,
       );
-      const verified = allInside
-        ? await readVerifiedArtifactsFromDisk(canonicalWs, directMat.artifactHashes, order.maxOutputBytes, signal)
-        : null;
       if (verified) {
         const reused = BlenderAssetJobReceiptSchema.parse({
           ...directMat.receipt,
@@ -1264,7 +1223,6 @@ export function createLocalBlenderExecutor(
           wallTimeMs: Math.max(0, Date.now() - startedAt),
           completedAtIso: new Date().toISOString(),
         });
-        await assertReceiptOutputsInsideDir(canonicalWs, reused, outputRelDir, order.maxOutputBytes, signal);
         onProgress?.("cache_hit", `Reused verified Blender outputs in ${outputRelDir}`);
         return reused;
       }
@@ -1307,6 +1265,8 @@ export function createLocalBlenderExecutor(
       const verifiedBytes = await readVerifiedArtifactsFromDisk(
         canonicalWs,
         candidate.artifactHashes,
+        candidate.receipt,
+        candidate.sourceOutputRelDir,
         order.maxOutputBytes,
         signal,
       );
@@ -1332,7 +1292,6 @@ export function createLocalBlenderExecutor(
           wallTimeMs: Math.max(0, Date.now() - startedAt),
           completedAtIso: new Date().toISOString(),
         });
-        await assertReceiptOutputsInsideDir(canonicalWs, reused, outputRelDir, order.maxOutputBytes, signal);
         journal.recordBlenderMaterialization(jobKey, outputRelDir, {
           receipt: reused,
           artifactHashes: candidate.artifactHashes,
@@ -1417,109 +1376,99 @@ export function createLocalBlenderExecutor(
     return created;
   }
 
+  // Recheck the selected path, symlink target and file generation on every use.
+  // A changed generation re-runs --version, exporter discovery and all OS probes.
+  async function fingerprint(report: BlenderCapabilityReport, selected: string, wrapper: string) {
+    const identify = async (file: string) => {
+      try {
+        const resolved = await realpath(file);
+        const st = await lstat(resolved, { bigint: true });
+        return [file, resolved, st.dev, st.ino, st.size, st.mtimeNs, st.ctimeNs].join(":");
+      } catch { return "missing:" + file; }
+    };
+    const files = await Promise.all([identify(selected), identify(wrapper),
+      ...(options.configuredBlenderPath ? [identify(options.configuredBlenderPath)] : [])]);
+    return JSON.stringify([files, process.env.PATH, report.version, report.executablePath,
+      blenderSandboxPolicyHash(report.executablePath!), options.sandboxModeOverride, options.spawnSpec]);
+  }
+
+  async function discover(epochAtStart: number): Promise<BlenderCapabilityReport> {
+    const cli = await discoverBlenderCli({
+      ...(options.configuredBlenderPath ? { configuredPath: options.configuredBlenderPath } : {}),
+      ...(options.spawnSpec ? { spawnSpec: options.spawnSpec } : {}),
+    });
+    const usable = cli.found && cli.compatible && cli.realPath && cli.version;
+    const exporter = usable ? await probeBlenderGltfExporter({
+      executablePath: cli.realPath!,
+      ...(options.spawnSpec ? { spawnSpec: options.spawnSpec } : {}),
+    }) : undefined;
+    const canVerify = !options.spawnSpec && (!options.sandboxModeOverride || options.sandboxModeOverride === "os-sandbox-verified");
+    const available = Boolean(exporter?.available && options.sandboxModeOverride !== "unavailable");
+    const report = BlenderCapabilityReportSchema.parse({
+      available: Boolean(usable), executablePath: cli.realPath ?? undefined, version: cli.version ?? undefined,
+      gltfExporterAvailable: exporter?.available ?? false,
+      sandboxMode: available ? "library-only" : "unavailable",
+      verificationStatus: available && canVerify ? "pending" : "unsupported",
+      sandboxPolicyHash: cli.realPath ? blenderSandboxPolicyHash(cli.realPath) : undefined,
+      supportedRecipes: available ? [...BLENDER_SUPPORTED_RECIPES] : [], maxConcurrency, defaultWallClockSec,
+      ...(!available ? { reason: (exporter?.diagnostic ?? cli.diagnostic ?? "Compatible Blender or glTF exporter unavailable").slice(0, 500) } : {}),
+    });
+    if (!available || !cli.realPath) return report;
+    const selected = cli.binaryPath ?? cli.realPath;
+    const key = await fingerprint(report, selected, resolveSeatbeltBin() ?? MACOS_SANDBOX_EXEC_BIN);
+    if (epochAtStart !== epoch) throw new Error("Blender discovery invalidated");
+    binaryPath = selected;
+    cacheKey = key;
+    cachedCapability = report;
+    return report;
+  }
+
   async function probeCapabilities(opts?: {
     verifySandbox?: boolean;
     signal?: AbortSignal;
   }): Promise<BlenderCapabilityReport> {
     opts?.signal?.throwIfAborted();
-    const wantVerify = opts?.verifySandbox ?? true;
-    if (cachedCapability && (!wantVerify || cachedVerified)) {
-      return cachedCapability;
+    const epochAtStart = epoch;
+    if (cachedCapability && binaryPath) {
+      const key = await fingerprint(cachedCapability, binaryPath, resolveSeatbeltBin() ?? MACOS_SANDBOX_EXEC_BIN);
+      if (epochAtStart !== epoch) return probeCapabilities(opts);
+      if (key !== cacheKey) invalidateCapabilityCache();
     }
-    if (inFlightProbe) {
-      const shared = await awaitWithAbort(inFlightProbe, opts?.signal);
-      if (!wantVerify || cachedVerified) return shared;
+    if (!cachedCapability) {
+      if (!inFlightProbe) {
+        const flight = discover(epoch).finally(() => {
+          if (inFlightProbe === flight) inFlightProbe = null;
+        });
+        inFlightProbe = flight;
+      }
+      const initial = await awaitWithAbort(inFlightProbe, opts?.signal);
+      if (!cachedCapability) return structuredClone(initial);
     }
-
-    const runProbe = async (): Promise<BlenderCapabilityReport> => {
-      const discovery = await discoverBlenderCli({
-        ...(options.configuredBlenderPath ? { configuredPath: options.configuredBlenderPath } : {}),
-        ...(options.spawnSpec ? { spawnSpec: options.spawnSpec } : {}),
-        ...(opts?.signal ? { signal: opts.signal } : {}),
-      });
-
-      if (!discovery.found || !discovery.compatible || !discovery.realPath || !discovery.version) {
+    const base = cachedCapability;
+    if (base.verificationStatus === "pending" && !verification) {
+      const generation = epoch;
+      const wrapper = resolveSeatbeltBin() ?? MACOS_SANDBOX_EXEC_BIN;
+      const selected = binaryPath!;
+      cachedCapability = { ...base, verificationStatus: "verifying", reason: "OS sandbox verification in progress" };
+      verification = (async () => {
+        const result = await verifyBlenderOsSandbox({ executablePath: base.executablePath!, seatbeltBinary: wrapper });
+        const key = await fingerprint(base, selected, resolveSeatbeltBin() ?? MACOS_SANDBOX_EXEC_BIN);
+        if (generation !== epoch || key !== cacheKey) throw new Error("Blender or sandbox policy changed during verification");
+        const verified = result.sandboxMode === "os-sandbox-verified";
         const report = BlenderCapabilityReportSchema.parse({
-          available: false,
-          ...(discovery.realPath ? { executablePath: discovery.realPath } : {}),
-          ...(discovery.version ? { version: discovery.version } : {}),
-          gltfExporterAvailable: false,
-          sandboxMode: "unavailable",
-          supportedRecipes: [],
-          maxConcurrency,
-          defaultWallClockSec,
-          reason: discovery.diagnostic ?? "Compatible Blender 4.0+ CLI not found",
+          ...base, sandboxMode: result.sandboxMode, sandboxVerification: result.verification,
+          verificationStatus: verified ? "verified" : result.verification?.engine === "none" ? "unsupported" : "failed",
+          ...(!verified ? { reason: result.verification?.details?.slice(0, 500) } : {}),
         });
         cachedCapability = report;
-        cachedVerified = wantVerify;
         return report;
-      }
-
-      const gltfProbe = await probeBlenderGltfExporter({
-        executablePath: discovery.realPath,
-        ...(options.spawnSpec ? { spawnSpec: options.spawnSpec } : {}),
-        ...(opts?.signal ? { signal: opts.signal } : {}),
-      });
-
-      if (!gltfProbe.available) {
-        const report = BlenderCapabilityReportSchema.parse({
-          available: true,
-          executablePath: discovery.realPath,
-          version: discovery.version,
-          gltfExporterAvailable: false,
-          sandboxMode: "unavailable",
-          supportedRecipes: [],
-          maxConcurrency,
-          defaultWallClockSec,
-          reason: gltfProbe.diagnostic ?? "Blender io_scene_gltf2 exporter is unavailable",
-        });
-        cachedCapability = report;
-        cachedVerified = wantVerify;
-        return report;
-      }
-
-      let sandboxMode: BlenderSandboxMode = options.sandboxModeOverride ?? "library-only";
-      let sandboxVerification: BlenderCapabilityReport["sandboxVerification"];
-
-      if (!options.sandboxModeOverride && wantVerify && !options.spawnSpec) {
-        const seatbeltBin = resolveSeatbeltBin();
-        const verified = await verifyBlenderOsSandbox({
-          executablePath: discovery.realPath,
-          ...(seatbeltBin ? { seatbeltBinary: seatbeltBin } : {}),
-          ...(opts?.signal ? { signal: opts.signal } : {}),
-        });
-        sandboxMode = verified.sandboxMode;
-        sandboxVerification = verified.verification;
-      }
-
-      const report = BlenderCapabilityReportSchema.parse({
-        available: true,
-        executablePath: discovery.realPath,
-        version: discovery.version,
-        gltfExporterAvailable: true,
-        sandboxMode,
-        ...(sandboxVerification ? { sandboxVerification } : {}),
-        supportedRecipes: [...BLENDER_SUPPORTED_RECIPES],
-        maxConcurrency,
-        defaultWallClockSec,
-        ...(sandboxMode === "library-only" && sandboxVerification?.details
-          ? { reason: sandboxVerification.details.slice(0, 500) }
-          : {}),
-      });
-      cachedCapability = report;
-      cachedVerified = wantVerify;
-      return report;
-    };
-
-    const probePromise = runProbe();
-    inFlightProbe = probePromise;
-    try {
-      return await probePromise;
-    } finally {
-      if (inFlightProbe === probePromise) {
-        inFlightProbe = null;
-      }
+      })();
+      // A non-blocking capability read also starts warm-up. Shared work outlives individual waiters.
+      void verification.catch(() => { if (generation === epoch) invalidateCapabilityCache(); });
     }
+    const report = opts?.verifySandbox !== false && verification
+      ? await awaitWithAbort(verification, opts?.signal) : cachedCapability;
+    return structuredClone(report);
   }
 
   async function runAssetJob(
@@ -1552,6 +1501,7 @@ export function createLocalBlenderExecutor(
     }
 
     ctx.onProgress?.("probing_capabilities", "Probing local Blender CLI and OS sandbox");
+    const previouslyVerified = cachedCapability?.sandboxMode === "os-sandbox-verified";
     let capability: BlenderCapabilityReport;
     try {
       capability = await probeCapabilities({
@@ -1593,14 +1543,16 @@ export function createLocalBlenderExecutor(
         jobKey,
         order,
         status: "sandbox_rejected",
-        sandboxMode: capability.sandboxMode,
+        sandboxMode: previouslyVerified ? "unavailable" : capability.sandboxMode,
         ...(capability.version ? { blenderVersion: capability.version } : {}),
         platform,
         wallTimeMs: Date.now() - startedAt,
-        errorCode: "SANDBOX_MODE_REJECTED",
+        errorCode: previouslyVerified ? "SANDBOX_ENFORCEMENT_FAILED" : "SANDBOX_MODE_REJECTED",
         errorMessage: reason,
       });
     }
+
+    const verifiedKey = cacheKey;
 
     // Static AST / lexical & SHA-256 pre-flight gate for sandboxed-script BEFORE any workspace writes
     if (order.mode === "sandboxed-script") {
@@ -1797,6 +1749,10 @@ export function createLocalBlenderExecutor(
         const seatbeltBin = resolveSeatbeltBin();
         let runResult: Awaited<ReturnType<typeof runBlenderInSandbox>>;
         try {
+          if (order.mode === "sandboxed-script" && (!verifiedKey || !binaryPath || verifiedKey !== cacheKey ||
+              verifiedKey !== await fingerprint(capability, binaryPath, seatbeltBin ?? MACOS_SANDBOX_EXEC_BIN))) {
+            throw new BlenderSandboxEnforcementError("Sandbox identity changed while waiting for Blender");
+          }
           runResult = await runBlenderInSandbox({
             executablePath: capability.executablePath!,
             hostLoaderPath,
@@ -1950,7 +1906,10 @@ export function createLocalBlenderExecutor(
           return receipt;
         }
 
-        const rawGlbBytes = await readRegularFileBounded(rawGlbEntry.absPath, order.maxOutputBytes, ctx.signal);
+        ctx.onProgress?.("baking_pbr", "Compositing embedded base color, normal, ORM and emission layers");
+        const rawGlbBytes = await bakeBlenderPbr(
+          await readRegularFileBounded(rawGlbEntry.absPath, order.maxOutputBytes, ctx.signal), order.seed,
+        );
         const rawBlendBytes = rawBlendEntry
           ? await readRegularFileBounded(rawBlendEntry.absPath, order.maxOutputBytes, ctx.signal)
           : null;
@@ -1966,12 +1925,26 @@ export function createLocalBlenderExecutor(
 
         ctx.onProgress?.("optimizing_lods", "Building LOD0/LOD1/LOD2 Draco GLBs and verifying preserved nodes");
         const lodTargets = BlenderLodTargetsSchema.parse(order.lodTargets ?? {});
+        const isHero = order.mode === "parametric-library" && order.recipeId === "hero-sports-car-lod0";
         const multiLod = await buildMultiLodGlbSet(rawGlbBytes, {
-          lodTargets,
+          // Small hard-edged trim cannot collapse uniformly. Reserve space for
+          // the grille, brake and transparent lens primitives at both reduced tiers.
+          lodTargets: isHero
+            ? {
+                ...lodTargets,
+                lod1MaxTris: Math.max(1, Math.floor(lodTargets.lod1MaxTris * 0.98)),
+                lod2MaxTris: Math.max(1, Math.floor(lodTargets.lod2MaxTris * 0.85)),
+              }
+            : lodTargets,
           preserveNodes,
           draco: true,
+          requireDraco: isHero,
           ...(ctx.signal ? { signal: ctx.signal } : {}),
         });
+
+        if (isHero) {
+          await verifyHeroLods(multiLod.tiers, [lodTargets.lod0MaxTris, lodTargets.lod1MaxTris, lodTargets.lod2MaxTris]);
+        }
 
         // Compute final promoted workspace paths and verify total output byte budget
         const rawBlendRelPath = rawBlendBytes ? joinRelPosix(outputRelDir, blendFileName) : undefined;
@@ -2069,7 +2042,7 @@ export function createLocalBlenderExecutor(
           ...(capability.version ? { blenderVersion: capability.version } : {}),
           platform,
           seed: order.seed,
-          optimizerVersion: multiLod.optimizerVersion,
+          optimizerVersion: BLENDER_RUNNER_OPTIMIZER_VERSION,
           ...(rawBlendRelPath ? { rawBlendRelPath } : {}),
           rawGlbRelPath,
           lodEntries,
@@ -2272,11 +2245,13 @@ export function createLocalBlenderExecutor(
 
   return {
     probeCapabilities,
+    warmSandboxVerification: (opts) => probeCapabilities({ ...opts, verifySandbox: true }),
     runAssetJob,
     resetCapabilityCache() {
       invalidateCapabilityCache();
     },
     close() {
+      invalidateCapabilityCache();
       for (const journal of ownedJournals.values()) {
         journal.close();
       }

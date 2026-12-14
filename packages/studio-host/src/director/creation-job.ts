@@ -84,6 +84,8 @@ export interface ConfigureCreationJobDepthModeParams {
 
 export interface BuildLiveStageProgressOptions {
   readonly elapsedMs?: number;
+  readonly hasOwner?: boolean;
+  readonly waitingFor?: LiveStageProgressSnapshot["waitingFor"];
 }
 
 export interface MarkPlayableDraftParams {
@@ -502,7 +504,7 @@ export function createCreationJobReceipt(params: CreateCreationJobParams): Creat
   if (!params.originalPrompt || params.originalPrompt.length === 0) {
     throw new Error("CreationJob requires a non-empty verbatim originalPrompt");
   }
-  const resolvedDepthMode = inferCreationDepthMode(params.originalPrompt, params.depthMode);
+  const resolvedDepthMode = params.depthMode ?? inferCreationDepthMode(params.originalPrompt);
   const baseBudget = defaultDeepCreationBudget(resolvedDepthMode);
   const resolvedBudget = DeepCreationBudgetSchema.parse({
     ...baseBudget,
@@ -522,6 +524,7 @@ export function createCreationJobReceipt(params: CreateCreationJobParams): Creat
     promptSha256: sha256Hex(params.originalPrompt),
     originalPrompt: params.originalPrompt,
     hardConstraints: dedupeStrings(params.hardConstraints ?? []),
+    startedAtIso: timestamp(params.now),
     stage: "workspace_ready",
     playabilityVerified: false,
     visualReviewStatus: "not_captured",
@@ -671,6 +674,7 @@ export function pauseCreationJob(
   return CreationJobReceiptSchema.parse({
     ...parsed,
     paused: true,
+    pausedAtIso: parsed.pausedAtIso ?? updatedAt,
     stageReceipts: nextStageReceipts,
     updatedAt,
   });
@@ -700,6 +704,8 @@ export function resumeCreationJob(
   return CreationJobReceiptSchema.parse({
     ...parsed,
     paused: false,
+    pausedMs: (parsed.pausedMs ?? 0) + Math.max(0, Date.parse(updatedAt) - Date.parse(parsed.pausedAtIso ?? updatedAt)),
+    pausedAtIso: undefined,
     stageReceipts: nextStageReceipts,
     updatedAt,
   });
@@ -740,29 +746,10 @@ export function cancelCreationJob(
   });
 }
 
-function inferActiveDeepStage(receipt: CreationJobReceipt): DeepCreationStageId | undefined {
-  const receipts = receipt.stageReceipts ?? [];
-  const running = receipts.find((entry) => entry.status === "running");
-  if (running) return running.stage;
-  const paused = receipts.find((entry) => entry.status === "paused");
-  if (paused) return paused.stage;
-  const pending = receipts.find((entry) => entry.status === "pending");
-  if (pending) return pending.stage;
-
-  switch (receipt.stage) {
-    case "workspace_ready":
-      return "bootstrap-playable";
-    case "playable_draft":
-      return receipt.depthMode === "fast-prototype" ? undefined : "asset-production";
-    case "visual_review":
-      return "visual-critic";
-    case "refining":
-      return "targeted-refinement";
-    case "deliverable":
-      return undefined;
-    case "stopped_with_gaps":
-      return undefined;
-  }
+export function creationElapsedMs(receipt: CreationJobReceipt, now = Date.now()): number {
+  const start = Date.parse(receipt.startedAtIso ?? receipt.updatedAt);
+  const end = receipt.pausedAtIso ?? receipt.endedAtIso ?? (isTerminalCreationJob(receipt) ? receipt.updatedAt : undefined);
+  return Math.max(0, (end ? Date.parse(end) : now) - start - (receipt.pausedMs ?? 0));
 }
 
 /**
@@ -781,22 +768,20 @@ export function buildLiveStageProgressSnapshot(
 
   const depthMode = parsed.depthMode ?? inferCreationDepthMode(parsed.originalPrompt);
   const budget = parsed.budget ?? defaultDeepCreationBudget(depthMode);
-  const activeStage = inferActiveDeepStage(parsed);
-  const elapsedMs =
-    opts.elapsedMs !== undefined
-      ? Math.max(0, Math.round(opts.elapsedMs))
-      : stageReceipts.reduce((sum, entry) => sum + entry.wallTimeMs, 0);
   const terminal = isTerminalCreationJob(parsed);
   const paused = !terminal && Boolean(parsed.paused);
-  const resumable =
-    !terminal &&
-    (paused ||
-      budget.allowPauseResume ||
-      stageReceipts.some((entry) => entry.status === "paused" || entry.status === "failed"));
+  const hasOwner = !terminal && !paused && opts.hasOwner === true;
+  const activeStage = stageReceipts.find(e => (hasOwner && e.status === "running") ||
+    (paused && e.status === "paused"))?.stage;
+  const resumable = !terminal && (paused || (hasOwner && budget.allowPauseResume));
+  const elapsedMs = opts.elapsedMs ?? creationElapsedMs(parsed,
+    hasOwner ? Date.now() : Date.parse(parsed.updatedAt));
 
   return LiveStageProgressSnapshotSchema.parse({
     jobId: parsed.jobId,
-    depthMode,
+    depthMode, hasOwner, terminal,
+    ...(hasOwner ? { heartbeatAtIso: new Date().toISOString(), waitingFor: opts.waitingFor } : {}),
+    ...(parsed.activeDraftRevision ? { bestRevision: parsed.activeDraftRevision } : {}),
     ...(activeStage ? { activeStage } : {}),
     stageReceipts,
     activeAssetJobs: validatedAssetJobs,
@@ -1032,7 +1017,9 @@ export function recordCreationJobVisualCriticVerdict(
   const selectedDefects = selectTopVisualDefects(verdict, 2);
   const reviewDefects = convertCriticDefectsToReviewDefects(verdict.defects, verdict.confidence);
   const nextUnmet = dedupeStrings([
-    ...parsedReceipt.unmetRequirements,
+    ...(parsedReceipt.machineChecks?.length
+      ? parsedReceipt.unmetRequirements.filter(gap => /^(WebGPU backend|Blender pipeline) (gap|pending)/.test(gap))
+      : parsedReceipt.unmetRequirements),
     ...verdict.unmetUserRequirements,
   ]);
   const nextDraftRevision = options.activeDraftRevision ?? parsedReceipt.activeDraftRevision;
@@ -1300,7 +1287,9 @@ export async function saveCreationJobReceipt(
   projectDir: string,
   receipt: CreationJobReceipt,
 ): Promise<CreationJobReceipt> {
-  const parsed = CreationJobReceiptSchema.parse(receipt);
+  const parsed = CreationJobReceiptSchema.parse(isTerminalCreationJob(receipt)
+    ? { ...receipt, endedAtIso: receipt.endedAtIso ?? receipt.updatedAt }
+    : receipt);
   const receiptPath = resolveCreationJobReceiptPath(projectDir);
   await mkdir(path.dirname(receiptPath), { recursive: true });
   const tmpPath = `${receiptPath}.tmp-${randomUUID()}`;
@@ -1427,6 +1416,22 @@ export class CreationJobManager {
       return this.receipt;
     };
     return params.withLock ? params.withLock(run) : run();
+  }
+
+  async recordVerifiedEdit(revision: number, passed: boolean) {
+    const { checkpoint: _old, deliverableRevision: _prior, targetedRefinementPlan: _plan,
+      latestCriticVerdictHash: _verdict, ...job } = this.receipt;
+    this.receipt = await saveCreationJobReceipt(this.projectDir, {
+      ...job, stage: "stopped_with_gaps", activeDraftRevision: revision, paused: false,
+      endedAtIso: job.endedAtIso ?? timestamp(), visualReviewStatus: passed ? "visual_passed" : "pending_visual_review",
+      playabilityVerified: true, unmetRequirements: [], openDefects: [],
+    });
+  }
+
+  async checkpoint(patch: Pick<Partial<CreationJobReceipt>, "checkpoint" | "machineChecks" | "unmetRequirements" | "runs" | "blenderJobReceipts">) {
+    this.receipt = await saveCreationJobReceipt(this.projectDir, {
+      ...this.receipt, ...patch, updatedAt: timestamp(),
+    });
   }
 
   private async runGuardedMutation(
