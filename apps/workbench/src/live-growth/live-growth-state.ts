@@ -545,6 +545,47 @@ export function formatAudioDurationLabel(durationSec: number | undefined): strin
   return `${mins}:${String(secs).padStart(2, "0")}`;
 }
 
+const LIVE_BADGE_EMOJI_RE = /[\u{2728}\u{1F31F}\u{26A1}\u{1F389}\u{1F680}\u{1F525}\u{1F4AB}\u{2B50}\u{FE0F}]+/gu;
+
+export function formatLivePreviewBadgeLabel(
+  rawLabel: string | null | undefined,
+  opts?: { verified?: boolean; stageKind?: LiveGrowthStageKind | null },
+): string {
+  const cleaned = (rawLabel ?? "")
+    .replace(LIVE_BADGE_EMOJI_RE, "")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  if (opts?.verified || /实机试玩通过|playtest\s+passed/i.test(cleaned)) {
+    return tr("实机试玩通过 · 可试玩", "Playtest passed · Playable");
+  }
+  if (/3d\s*模型|3d\s*model/i.test(cleaned) || opts?.stageKind === "model3d") {
+    return tr("新 3D 模型已就绪 · 查看", "New 3D model ready · View");
+  }
+  if (/贴图|texture/i.test(cleaned)) {
+    return tr("新贴图已就绪 · 查看", "New textures ready · View");
+  }
+  if (/特效|vfx|effect/i.test(cleaned)) {
+    return tr("新特效已就绪 · 查看", "New effects ready · View");
+  }
+  if (/音频|audio/i.test(cleaned)) {
+    return tr("新音频已就绪 · 试听", "New audio ready · Listen");
+  }
+  if (/核心玩法|core\s*gameplay/i.test(cleaned)) {
+    return tr("核心玩法已就绪 · 查看", "Core gameplay ready · View");
+  }
+  if (/亮屏骨架|initial\s*scene/i.test(cleaned)) {
+    return tr("新预览已就绪 · 查看", "New preview ready · View");
+  }
+  if (/游戏已启动|增量更新|新画面可查看|新预览已就绪|new\s*preview/i.test(cleaned) || !cleaned) {
+    return tr("新预览已就绪 · 查看", "New preview ready · View");
+  }
+  if (getActiveWorkbenchLocale() === "en-US" && DEEP_STAGE_CJK_RE.test(cleaned)) {
+    return "New preview ready · View";
+  }
+  return cleaned;
+}
+
 export function sanitizeMilestoneLabel(raw: string | undefined, fallback: string): string {
   const cleaned = (raw ?? "").replace(/\s+/g, " ").trim();
   if (!cleaned) return fallback;
@@ -712,7 +753,10 @@ export class LiveGrowthStateStore {
       const existingIdx = this.inTurnMilestones.findIndex((m) => m.id === id);
       const existing = existingIdx >= 0 ? this.inTurnMilestones[existingIdx] : undefined;
       const verified = this.verifiedCandidateIds.has(event.candidateId);
-      const badgeLabel = verified ? "✨ 实机试玩通过 · 可试玩" : event.badgeLabel;
+      const badgeLabel = formatLivePreviewBadgeLabel(event.badgeLabel, {
+        verified,
+        stageKind: verified ? "polish" : event.stageKind,
+      });
       const stageKind = verified ? "polish" : event.stageKind;
       const safeThumb = isSafeImageDataUrl(event.thumbnailDataUrl)
         ? event.thumbnailDataUrl.trim()
@@ -762,7 +806,7 @@ export class LiveGrowthStateStore {
         this.pendingCandidate = {
           candidateId: event.candidateId,
           artifactDigestHex: event.artifactDigestHex,
-          badgeLabel: event.badgeLabel,
+          badgeLabel,
           milestoneLabel: entry.label,
           milestoneIndex: event.milestoneIndex,
           needsThumbnailCapture: !safeThumb,
@@ -871,7 +915,7 @@ export class LiveGrowthStateStore {
     if (artifactDigestHex) this.seenArtifactDigests.add(artifactDigestHex);
 
     const verified = params.verified === true;
-    const verifiedLabel = verified ? "✨ 实机试玩通过 · 可试玩" : "✨ 游戏已启动 · 可查看";
+    const verifiedLabel = formatLivePreviewBadgeLabel(undefined, { verified });
     const stageKind = verified ? "polish" : "update";
     if (verified) this.verifiedCandidateIds.add(candidateId);
     this.turnActive = true;
@@ -920,7 +964,7 @@ export class LiveGrowthStateStore {
       source: "live_candidate",
       order: nextOrder,
       stageKind,
-      label: verified ? "实机试玩" : "游戏已启动",
+      label: verified ? tr("实机试玩", "Playtest") : tr("预览就绪", "Preview ready"),
       detail: verifiedLabel,
       candidateId,
       ...(effectiveTurnToken ? { turnToken: effectiveTurnToken } : {}),

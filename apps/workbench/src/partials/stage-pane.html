@@ -149,14 +149,17 @@
         </div>
       </div>
 
-      <div class="godot-stage-banner hidden" id="blank-stage-banner">
-        <div class="godot-stage-card">
-          <div class="godot-stage-head">
-            <strong id="blank-stage-title" data-i18n="stage.blankTitle">空白画布已准备好，今天想做什么游戏？</strong>
-            <span class="secret-badge" id="blank-stage-badge" data-i18n="stage.blankBadge">Phaser 2D · 空白</span>
+      <div class="godot-stage-banner blank-stage-banner hidden" id="blank-stage-banner" data-blank-state="idle">
+        <div class="blank-stage-surface">
+          <div class="blank-creating-indicator" id="blank-creating-indicator" aria-hidden="true">
+            <span class="blank-creating-ring"></span>
           </div>
-          <p id="blank-stage-desc" class="agent-muted" data-i18n="stage.blankDesc">
-            在左下角直接用大白话描述你的游戏想法（点下方灵感可直接填入），AI 会自动帮你写好并完成电脑与手机双端试玩验收，验收通过后立刻呈现在这里！
+          <div class="blank-stage-head">
+            <strong id="blank-stage-title" data-i18n="stage.blankTitle">从零开始创作你的游戏</strong>
+            <span class="secret-badge hidden" id="blank-stage-badge" data-i18n="stage.blankBadge" hidden>空白</span>
+          </div>
+          <p id="blank-stage-desc" class="blank-stage-desc" data-i18n="stage.blankDesc">
+            在左侧直接描述你的游戏想法，或点选下方灵感快速填入。
           </p>
           <div class="blank-idea-chips" id="blank-idea-chips">
             <button class="blank-idea-chip" type="button" data-blank-idea-key="stage.blankIdea1Prompt" data-blank-idea="帮我做一个躲避陨石、收集能量水晶的太空街机小游戏，支持键盘和触屏，有连击得分和清脆音效">
@@ -172,7 +175,7 @@
               <span class="blank-idea-go" data-i18n="stage.blankIdeaFill">填入想法 →</span>
             </button>
           </div>
-          <div class="welcome-actions">
+          <div class="welcome-actions blank-stage-actions" id="blank-stage-actions">
             <button class="primary-btn" id="btn-blank-start-ai" type="button" data-i18n="stage.blankStartAi">用 AI 从零生成游戏</button>
             <button class="outline-btn" id="btn-blank-start-plan" data-dev-only="true" type="button" data-i18n="stage.blankStartPlan">先让 AI 出规划方案</button>
             <button class="outline-btn" id="btn-blank-open-code" data-dev-only="true" type="button" data-i18n="stage.blankOpenCode">查看初始代码</button>

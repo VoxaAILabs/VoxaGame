@@ -4254,9 +4254,9 @@ export function createTurnController(context: TurnControllerContext) {
             .catch(() => {});
           return;
         }
-        turnState.activeTurnPhase = "准备更新";
+        turnState.activeTurnPhase = tr("准备更新", "Preparing update");
         if (turnState.isMutatingTurn) {
-          turnState.liveStreamSteps.push("准备更新");
+          turnState.liveStreamSteps.push(tr("准备更新", "Preparing update"));
         }
         shell.updateStatusChrome();
         if (turnState.isMutatingTurn) context.stream.renderLiveStream("timeline");
@@ -4264,10 +4264,10 @@ export function createTurnController(context: TurnControllerContext) {
       }
 
       if (type === "build_started") {
-        turnState.activeTurnPhase = "打包游戏";
+        turnState.activeTurnPhase = tr("打包游戏", "Building game");
         if (turnState.isMutatingTurn) {
           finalizeRunningTimelineSteps("done");
-          turnState.liveStreamSteps.push("打包游戏");
+          turnState.liveStreamSteps.push(tr("打包游戏", "Building game"));
           turnState.liveTimeline.push({
             id: `build-${now}-${turnState.liveTimeline.length}`,
             kind: "build",
@@ -4308,10 +4308,10 @@ export function createTurnController(context: TurnControllerContext) {
       }
 
       if (type === "playtest_started") {
-        turnState.activeTurnPhase = "自动试玩检查";
+        turnState.activeTurnPhase = tr("自动试玩检查", "Running playtest");
         if (turnState.isMutatingTurn) {
           finalizeRunningTimelineSteps("done");
-          turnState.liveStreamSteps.push("自动试玩检查");
+          turnState.liveStreamSteps.push(tr("自动试玩检查", "Running playtest"));
           turnState.liveTimeline.push({
             id: `playtest-${now}-${turnState.liveTimeline.length}`,
             kind: "playtest",
@@ -4357,7 +4357,9 @@ export function createTurnController(context: TurnControllerContext) {
         if (!turnState.isMutatingTurn && seqEv.turnToken?.startsWith("resume-")) {
           void context.projects.refreshSnapshot(snap.projectSessionId).catch(() => {});
         }
-        const label = type === "turn_committed" ? "保存版本" : "同步工作区";
+        const label = type === "turn_committed"
+          ? tr("保存版本", "Saving version")
+          : tr("同步工作区", "Syncing workspace");
         turnState.activeTurnPhase = label;
         if (turnState.isMutatingTurn) {
           finalizeRunningTimelineSteps("done");

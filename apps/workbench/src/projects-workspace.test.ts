@@ -7,7 +7,11 @@ import {
   LOCAL_PLAYABLE_PILOTS,
   type ArtRecipeFamilyId,
 } from "@pressmake/protocol";
-import { createProjectsWorkspace } from "./projects-workspace.js";
+import {
+  createProjectsWorkspace,
+  formatBlankStageCreatingPhase,
+} from "./projects-workspace.js";
+import { setActiveWorkbenchLocale } from "./i18n/runtime-locale.js";
 import { AI_SETTINGS_UPDATED_EVENT, enqueueAiSettingsWrite } from "./settings/ai-settings-sync.js";
 import {
   INSTANT_ORIGINAL_DRAFTS_STORAGE_KEY,
@@ -3154,5 +3158,74 @@ describe("Lane R6-A: Shared Offline Playable Pilots & Harbor Post Welcome Channe
     expect(hDigest.createdRequests).toHaveLength(1);
     expect(hDigest.ensureV1Calls).toHaveLength(1);
     expect(hDigest.mountCalls).toHaveLength(2);
+  });
+
+  it("separates blank stage creating vs idle states: hides idea chips, buttons, badge, and technical jargon while AI creates, and stays 0-CJK in en-US", () => {
+    const h = createWelcomeHarness({ aiReady: true });
+    const blankSnap = makePilotSnapshot({
+      projectId: "proj-rainy-drive",
+      projectSessionId: "sess-rainy-drive",
+      name: "雨夜日本街区驾驶游戏",
+      workspaceDir: "/tmp/rainy-drive",
+      skeletonId: "blank",
+      engineId: "three-3d",
+      previewRev: null,
+    });
+    h.state.project.snapshot = blankSnap;
+    h.dom.godotStageBanner.classList.add("hidden");
+
+    // 1. Truly idle blank project: shows idea chips & actions, hides legacy technical engine badge, zero jargon
+    h.state.turn.isMutatingTurn = false;
+    h.state.turn.isBootstrapping = false;
+    h.workspace.renderBlankStageBanner();
+    expect(h.dom.blankStageBanner.classList.contains("hidden")).toBe(false);
+    expect(h.dom.blankStageBanner.dataset.blankState).toBe("idle");
+    expect(h.dom.blankStageTitle.textContent).toBe("雨夜日本街区驾驶游戏");
+    expect(h.dom.blankStageTitle.textContent).not.toContain("空白项目已就绪");
+    expect(h.dom.blankStageBadge.classList.contains("hidden")).toBe(true);
+    expect(h.dom.blankStageBadge.textContent).toBe("");
+    expect(h.dom.blankStageDesc.textContent).not.toContain("双视口");
+    expect(h.dom.blankStageDesc.textContent).not.toContain("v1");
+    expect(h.dom.blankIdeaChips.classList.contains("hidden")).toBe(false);
+    expect(h.dom.btnBlankStartAi.classList.contains("hidden")).toBe(false);
+    expect(h.dom.btnBlankStartAi.disabled).toBe(false);
+
+    // 2. AI actively creating: strictly hides idea chips, all 3 buttons, badge, and technical jargon!
+    h.state.turn.isMutatingTurn = true;
+    h.state.turn.activeTurnPhase = "准备更新";
+    h.workspace.renderBlankStageBanner();
+    expect(h.dom.blankStageBanner.classList.contains("hidden")).toBe(false);
+    expect(h.dom.blankStageBanner.dataset.blankState).toBe("creating");
+    expect(h.dom.blankStageTitle.textContent).toBe("雨夜日本街区驾驶游戏");
+    expect(h.dom.blankStageTitle.textContent).not.toContain("空白项目已就绪");
+    expect(h.dom.blankStageBadge.classList.contains("hidden")).toBe(true);
+    expect(h.dom.blankStageDesc.textContent).toBe("正在构思并搭建你的游戏…");
+    expect(h.dom.blankStageDesc.textContent).not.toContain("双视口");
+    expect(h.dom.blankStageDesc.textContent).not.toContain("v1");
+    expect(h.dom.blankIdeaChips.classList.contains("hidden")).toBe(true);
+    expect(h.dom.btnBlankStartAi.classList.contains("hidden")).toBe(true);
+    expect(h.dom.btnBlankStartPlan.classList.contains("hidden")).toBe(true);
+    expect(h.dom.btnBlankOpenCode.classList.contains("hidden")).toBe(true);
+    expect(h.dom.btnBlankStartAi.disabled).toBe(true);
+
+    // Real phase updates reflect creator-friendly Chinese copy
+    h.state.turn.activeTurnPhase = "打包游戏";
+    h.workspace.renderBlankStageBanner();
+    expect(h.dom.blankStageDesc.textContent).toBe("正在构建场景与操控…");
+    h.state.turn.activeTurnPhase = "自动试玩检查";
+    h.workspace.renderBlankStageBanner();
+    expect(h.dom.blankStageDesc.textContent).toBe("正在自动试玩与优化…");
+
+    // 3. English mode produces 0 CJK leaks across all phases
+    setActiveWorkbenchLocale("en-US");
+    try {
+      for (const phase of ["准备更新", "打包游戏", "自动试玩检查", "保存版本", "生成贴图", null]) {
+        const text = formatBlankStageCreatingPhase(phase);
+        expect(text.length).toBeGreaterThan(0);
+        expect(/[\u4e00-\u9fff]/.test(text)).toBe(false);
+      }
+    } finally {
+      setActiveWorkbenchLocale("zh-CN");
+    }
   });
 });

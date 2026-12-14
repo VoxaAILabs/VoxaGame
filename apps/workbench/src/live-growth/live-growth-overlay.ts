@@ -1,6 +1,7 @@
 import { tr } from "../i18n/runtime-locale.js";
 import {
   formatAudioDurationLabel,
+  formatLivePreviewBadgeLabel,
   formatModel3dMetrics,
   type LiveGrowthBubbleItem,
   type LiveGrowthStateStore,
@@ -26,6 +27,7 @@ export interface LiveGrowthOverlayDeps {
   store: LiveGrowthStateStore;
   onToggleMute: () => void;
   onApplyPendingCandidate: () => void;
+  isStageAwaitingFirstPreview?: () => boolean;
   resolveBubbleAudioUrl: (item: LiveGrowthBubbleItem) => Promise<string | null>;
   onAuditionChange?: (playing: boolean) => void;
   createAudio?: (src: string) => AuditionAudioHandle;
@@ -103,6 +105,13 @@ function createPlayPauseIcon(playing: boolean): SVGSVGElement {
       svg.setAttribute("stroke", "none");
       svg.appendChild(svgPath("M4.6 3.2l8.2 4.8-8.2 4.8V3.2z"));
     }
+  });
+}
+
+function createChevronRightIcon(): SVGSVGElement {
+  return createSvgIcon("0 0 16 16", 11, 11, (svg) => {
+    svg.setAttribute("stroke-width", "1.7");
+    svg.appendChild(svgPath("M6.2 3.8L10.4 8l-4.2 4.2"));
   });
 }
 
@@ -237,12 +246,14 @@ export class LiveGrowthOverlay {
   renderHud(): void {
     const snap = this.deps.store.getSnapshot();
     const hud = this.deps.hudContainer;
+    const awaitingFirstPreview = Boolean(this.deps.isStageAwaitingFirstPreview?.());
     const isBuilding = snap.probeState === "probing" || snap.probeState === "editing_in_progress";
     const hasPending = Boolean(snap.pendingCandidate);
     const hasLiveCandidate = snap.turnActive && Boolean(snap.activeLiveCandidateId);
     const shouldShow =
-      (snap.turnActive && (isBuilding || Boolean(snap.latestBadgeLabel))) ||
-      hasPending;
+      !awaitingFirstPreview &&
+      (hasPending ||
+        (snap.turnActive && (isBuilding || (hasLiveCandidate && Boolean(snap.latestBadgeLabel)))));
 
     hud.classList.toggle("hidden", !shouldShow);
     if (!shouldShow) {
@@ -260,7 +271,22 @@ export class LiveGrowthOverlay {
       swapBtn.className = "pm-lg-swap-btn";
       swapBtn.dataset.action = "apply-pending-candidate";
       swapBtn.dataset.candidateId = snap.pendingCandidate.candidateId;
-      swapBtn.textContent = tr("✨ 有新画面 · 点击切换", "✨ New Preview · Click to Switch");
+
+      const swapDot = document.createElement("span");
+      swapDot.className = "pm-lg-dot is-ready";
+      swapDot.setAttribute("aria-hidden", "true");
+      swapBtn.appendChild(swapDot);
+
+      const swapLabel = document.createElement("span");
+      swapLabel.className = "pm-lg-swap-label";
+      swapLabel.textContent = tr("新版本已就绪 · 切换", "Updated version ready · Switch");
+      swapBtn.appendChild(swapLabel);
+
+      const swapChevron = document.createElement("span");
+      swapChevron.className = "pm-lg-swap-chevron";
+      swapChevron.appendChild(createChevronRightIcon());
+      swapBtn.appendChild(swapChevron);
+
       swapBtn.addEventListener("click", (ev) => {
         ev.stopPropagation();
         this.deps.onApplyPendingCandidate();
@@ -290,7 +316,9 @@ export class LiveGrowthOverlay {
     title.textContent =
       isBuilding && snap.statusMessage
         ? snap.statusMessage
-        : snap.latestBadgeLabel ?? tr("新画面可查看", "New Preview Ready");
+        : formatLivePreviewBadgeLabel(snap.latestBadgeLabel, {
+            stageKind: snap.latestStageKind,
+          });
     copy.appendChild(title);
 
     if (isBuilding && snap.keepingLastGood) {

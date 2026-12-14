@@ -63,9 +63,9 @@ export const STAGE_ZH_CN = {
   "stage.godotConfigPath": "配置 Godot 路径",
 
   // Blank Stage Banner
-  "stage.blankTitle": "空白画布已准备好，今天想做什么游戏？",
-  "stage.blankBadge": "Phaser 2D · 空白",
-  "stage.blankDesc": "在左下角直接用大白话描述你的游戏想法（点下方灵感可直接填入），AI 会自动帮你写好并完成电脑与手机双端试玩验收，验收通过后立刻呈现在这里！",
+  "stage.blankTitle": "从零开始创作你的游戏",
+  "stage.blankBadge": "空白",
+  "stage.blankDesc": "在左侧直接描述你的游戏想法，或点选下方灵感快速填入。",
   "stage.blankIdeaFill": "填入想法 →",
   "stage.blankIdea1Title": "太空街机 · 躲陨石接水晶",
   "stage.blankIdea1Prompt": "帮我做一个躲避陨石、收集能量水晶的太空街机小游戏，支持键盘和触屏，有连击得分和清脆音效",
@@ -218,9 +218,9 @@ export const STAGE_EN_US: Readonly<Record<keyof typeof STAGE_ZH_CN, string>> = {
   "stage.godotRebuildV1": "Build & Play v1",
   "stage.godotConfigPath": "Configure Godot Path",
 
-  "stage.blankTitle": "Blank canvas ready — what game would you like to make?",
-  "stage.blankBadge": "Phaser 2D · Blank",
-  "stage.blankDesc": "Describe your game idea in plain language below (or click an inspiration chip). AI will build it and run desktop & mobile playtest verification before showing it here.",
+  "stage.blankTitle": "Start creating your game",
+  "stage.blankBadge": "Blank",
+  "stage.blankDesc": "Describe your game idea on the left, or pick a starting prompt below.",
   "stage.blankIdeaFill": "Use idea →",
   "stage.blankIdea1Title": "Space Arcade · Dodge & Collect",
   "stage.blankIdea1Prompt": "Make a space arcade game where you dodge asteroids and collect energy crystals, with keyboard and touch controls, combo scoring, and crisp sound effects",
