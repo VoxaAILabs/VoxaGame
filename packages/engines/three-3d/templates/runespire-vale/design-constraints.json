@@ -49,7 +49,7 @@
     "referenceAssetHashes": []
   },
   "audioDirection": {
-    "mood": "暗黑史诗西方管弦与奥术法术合成音效，零外部音频文件纯 WebAudio 实时合成",
+    "mood": "暗黑西幻拨弦、竖琴与克制的手鼓节拍，短促清晰的拟音和双语播报，资源不可用时由 WebAudio 合成短音。避免铜管、汽笛和持续鸣音。",
     "eventCues": [
       "近战挥砍与远程箭矢",
       "奥术技能与终极技施放",

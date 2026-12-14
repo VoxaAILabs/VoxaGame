@@ -4,7 +4,7 @@
  * Connects:
  *  - Deterministic 30Hz Simulation Engine (`src/sim/index.ts`)
  *  - Dark-Epic Chiaroscuro 3D Renderer + World Overlay (`src/render/renderer-host.ts`)
- *  - Zero-File WebAudio Epic Synth (`src/audio/synth.ts`)
+ *  - WebAudio mixer, bilingual announcer and procedural fallback (`src/audio/sound-director.ts`)
  *  - Dual-Thumb Touch Joystick / Skill Wheel + Desktop KB+M (`src/input/controller.ts`)
  *  - Dark-Eclipse Lobby + Forged-Bronze Diegetic HUD + 50-Item Armory / Talents / Scoreboard (`src/ui/*`)
  *  - PressMake Bilingual, Dormant Preview, Clean-Cover & Capture Bridge (`src/bridge/pressmake.ts`)
