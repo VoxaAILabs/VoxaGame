@@ -8,7 +8,6 @@ import {
   PlaytestEvidenceSchema,
   canonicalJson,
   evaluatePromotionGate,
-  playtestProfileRequiresFullGate,
   sceneAuditCameraContextForProfile,
   summarizeSceneAudits,
   type AssertionResult,
@@ -1296,7 +1295,8 @@ export function finalizeGatedEvidence(params: {
     hookDetected,
     smokePromotionAuthorized: smokeAuthorized,
     verificationLevel,
-    ...(playtestProfileRequiresFullGate(params.profile) ? { verificationTrack: "full_gate", needsFullShipCheck: false } : {}),
+    verificationTrack: "full_gate",
+    needsFullShipCheck: verificationLevel !== "gameplay_verified",
     promotable: provisionalPromotable,
     environments: params.environments,
     assertions: storedAssertions,
@@ -1331,12 +1331,17 @@ export function finalizeGatedEvidence(params: {
         : "failed"
       : undefined;
 
+  const finalVerificationLevel: PlaytestEvidence["verificationLevel"] =
+    gate.promotable ? candidateEvidence.verificationLevel : "failed";
+
   return PlaytestEvidenceSchema.parse({
     ...baseCandidate,
     ...(boundVisualAssessment ? { visualAssessment: boundVisualAssessment } : {}),
     ...(finalPlayabilityStatus ? { playabilityStatus: finalPlayabilityStatus } : {}),
     promotable: gate.promotable,
-    verificationLevel: gate.promotable ? candidateEvidence.verificationLevel : "failed",
+    verificationLevel: finalVerificationLevel,
+    verificationTrack: "full_gate",
+    needsFullShipCheck: !(gate.promotable && finalVerificationLevel === "gameplay_verified"),
   });
 }
 

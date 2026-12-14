@@ -9,6 +9,7 @@ import {
   VisualCriticVerdictSchema,
   deriveVisualDeliveryState,
   isCreationJobDeliverable,
+  playtestProfileRequiresFullGate,
   type CodingSession,
   type PlaytestEvidence,
   type SessionSnapshot,
@@ -1798,4 +1799,368 @@ describe("Wave 3D — CreationJobManager deep mode, pause/resume/cancel, receipt
     expect(cancelled?.stageReceipts?.find((s) => s.stage === "asset-production")?.status).toBe("cancelled");
     expect(cancelled?.stageReceipts?.find((s) => s.stage === "bootstrap-playable")?.status).toBe("completed");
   });
+
+  it("Regression: promotes ordinary blank 3D v1 -> v2 when playtest runner omits verificationTrack, and strictly rejects fast_tweak candidates", async () => {
+    const png1 = encodePngRgba({ width: 2, height: 2, rgba: new Uint8Array(16).fill(110) });
+    const png2 = encodePngRgba({ width: 2, height: 2, rgba: new Uint8Array(16).fill(220) });
+    const mockSnap: SessionSnapshot = {
+      formatVersion: 1,
+      adapterKind: "mock",
+      provider: "mock",
+      modelId: "mock-model",
+      headerJson: "{}",
+      entriesJson: "[]",
+      activeLeafId: "leaf-reg",
+      savedAt: "2026-12-14T00:00:00.000Z",
+    };
+
+    const makeCodingSession = () => ({
+      adapterKind: "mock" as const,
+      async run(runReq: Parameters<CodingSession["run"]>[0]) {
+        await writeFile(
+          path.join(runReq.workspaceDir, "design-constraints.json"),
+          JSON.stringify({
+            schemaVersion: 1,
+            gameTitle: "Coastal Drive 3D",
+            engineId: "three-3d",
+            creatorRequest: "prompt" in runReq.command ? runReq.command.prompt : "Coastal Drive 3D",
+            coreFantasy: "Sunset coastal sports coupe drive",
+            coreLoop: "Accelerate and carve coastal curves",
+            keyChoices: ["Line selection"],
+            lockedRules: [],
+            visualDirection: {
+              palette: ["#102038", "#FF9E64"],
+              camera: "Low chase camera",
+              readabilityHierarchy: ["Sports coupe", "Asphalt lane"],
+              uiSafeZones: "Minimal top HUD",
+              referenceAssetHashes: [],
+            },
+            audioDirection: { mood: "Coastal synth", eventCues: ["engine"] },
+            experienceProbe: {
+              action: "Hold W",
+              expected: "Car accelerates",
+              desktop: [{ type: "key", code: "KeyW", holdMs: 200 }],
+              mobile: [{ type: "tap", at: { x: 0.5, y: 0.5 } }],
+            },
+            updatedAt: "2026-12-14T00:00:00.000Z",
+          }, null, 2),
+          "utf8",
+        );
+        return {
+          attemptId: runReq.attemptId,
+          disposition: "settled" as const,
+          settled: true,
+          cancelled: false,
+          finalText: "Built playable v1.",
+          provider: "mock",
+          modelId: "mock-model",
+          inputTokens: 10,
+          outputTokens: 10,
+          costUsd: 0,
+          snapshot: mockSnap,
+        };
+      },
+      async cancel() {},
+      async awaitSettled() {},
+      async exportSnapshot() { return mockSnap; },
+      async restore() {},
+    });
+
+    const makeEvidenceWithoutTrack = (opts?: {
+      forceFastTweakOnCall?: number;
+    }): PlaytestExecutor => {
+      let seq = 0;
+      return {
+        suiteVersion: PLAYTEST_SUITE_VERSION,
+        async run(params): Promise<PlaytestEvidence> {
+          seq += 1;
+          expect(playtestProfileRequiresFullGate(params.profile)).toBe(false);
+          const pngBytes = seq === 1 ? png1 : png2;
+          const framesDir = path.join(params.evidenceOutputDir, "frames");
+          await mkdir(framesDir, { recursive: true });
+          const contactSheetPaths: string[] = [];
+          const framePathByVp = new Map<string, string>();
+          for (const vp of params.profile.viewports) {
+            const abs = path.join(framesDir, `01-${vp.id}-playing.png`);
+            await writeFile(abs, pngBytes);
+            const rel = params.evidenceBaseDir
+              ? path.relative(params.evidenceBaseDir, abs).split(path.sep).join("/")
+              : abs;
+            contactSheetPaths.push(rel);
+            framePathByVp.set(vp.id, rel);
+          }
+          const cleanRel = framePathByVp.get("desktop") ?? contactSheetPaths[0]!;
+          const requiredIds = Array.from(
+            new Set([
+              ...params.profile.mandatoryAssertions,
+              ...(params.profile.experienceProbe ? ["representative_action_replayed"] : []),
+            ]),
+          );
+          const isForcedFastTweak = opts?.forceFastTweakOnCall === seq;
+          // Intentionally OMIT verificationTrack & needsFullShipCheck on ordinary full runs
+          // (regression against mocks hiding missing track metadata on ordinary 3D projects).
+          return {
+            evidenceId: `ev-reg-${seq}-${Math.random().toString(16).slice(2, 6)}`,
+            artifactDigestHex: params.artifact.artifactDigestHex,
+            testSuiteVersion: PLAYTEST_SUITE_VERSION,
+            verificationLevel: "gameplay_verified",
+            ...(isForcedFastTweak ? { verificationTrack: "fast_tweak" as const, needsFullShipCheck: true } : {}),
+            promotable: true,
+            hookDetected: true,
+            smokePromotionAuthorized: false,
+            gameplayMode: params.profile.gameplayMode ?? "action",
+            ...(params.profile.experienceProbe ? { experienceProbe: params.profile.experienceProbe } : {}),
+            visualGateMode: params.profile.visualGateMode ?? "visual-review-v2",
+            playabilityStatus: "verified",
+            visualDeliveryStatus: "pending_visual_review",
+            visualReviewEvidence: {
+              schemaVersion: 2,
+              artifactDigestHex: params.artifact.artifactDigestHex,
+              seed: params.seed,
+              backend: "webgl2",
+              viewport: { id: "desktop", width: 1280, height: 720, dpr: 1 },
+              exposure: 1,
+              qualityTier: "high-desktop",
+              frames: [
+                {
+                  id: `clean-${seq}`,
+                  kind: "clean_frame",
+                  tick: 15,
+                  timestampMs: 250,
+                  relPath: cleanRel,
+                  sha256Hex: sha256Hex(pngBytes),
+                },
+              ],
+              createdAt: "2026-12-14T00:00:00.000Z",
+            },
+            seed: params.seed,
+            startSceneId: params.startSceneId,
+            environments: params.profile.viewports.map((vp) => ({
+              browserName: "chromium",
+              browserVersion: "136",
+              gpuBackend: "angle-metal",
+              renderMode: "hardware",
+              actionFrameCadence: {
+                mode: "representative-action-raf",
+                intervals: 600,
+                measuredMs: 10000,
+                medianFrameIntervalMs: 16.7,
+                p95FrameIntervalMs: 17,
+                over33ms: 0,
+                over50ms: 0,
+              },
+              webgl2Available: true,
+              viewportId: vp.id,
+              viewportWidth: vp.width,
+              viewportHeight: vp.height,
+            })),
+            assertions: params.profile.viewports.flatMap((vp) =>
+              requiredIds.map((id) => ({
+                id,
+                viewportId: vp.id,
+                name: id,
+                mandatory: true,
+                passed: true,
+                screenshotPath: framePathByVp.get(vp.id),
+              })),
+            ),
+            contactSheetPaths,
+            consoleErrors: [],
+            waivedConsoleErrors: [],
+            pageErrors: [],
+            durationMs: 25,
+            createdAt: "2026-12-14T00:00:00.000Z",
+          };
+        },
+      };
+    };
+
+    const makeCriticAdapter = (): VisualCriticModelAdapter => {
+      let calls = 0;
+      return {
+        modelId: "blind-critic-reg",
+        async evaluateBlindFrames() {
+          calls += 1;
+          if (calls === 1) {
+            return {
+              dimensionScores: [
+                { dimension: "composition_spatial_depth", score: 68, rationale: "Flat horizon." },
+                { dimension: "geometry_proportion", score: 66, rationale: "Simple coupe." },
+                { dimension: "lighting_pbr_reflections", score: 65, rationale: "Low contrast." },
+                { dimension: "atmosphere_color_cohesion", score: 70, rationale: "Okay sunset." },
+                { dimension: "motion_camera_craft", score: 70, rationale: "Steady cam." },
+                { dimension: "gameplay_readability", score: 72, rationale: "Readable." },
+              ],
+              overallScore: 67,
+              minCriticalScore: 65,
+              defects: [{
+                defectId: "def-skyline",
+                severity: "major",
+                dimension: "lighting_pbr_reflections",
+                frameIds: ["Frame 1"],
+                regionHint: "Road & coupe rear",
+                observedProblem: "Car paint lacks sunset specular depth.",
+                targetSlotOrModule: "src/render/lighting.ts",
+                reproducibleCheck: "Inspect car rear under sunset light.",
+              }],
+              unmetUserRequirements: [],
+              confidence: 0.9,
+              decision: "needs_targeted_refinement",
+            };
+          }
+          return {
+            dimensionScores: [
+              { dimension: "composition_spatial_depth", score: 85, rationale: "Layered coast." },
+              { dimension: "geometry_proportion", score: 86, rationale: "Crisp coupe." },
+              { dimension: "lighting_pbr_reflections", score: 88, rationale: "Rich sunset PBR." },
+              { dimension: "atmosphere_color_cohesion", score: 85, rationale: "Warm horizon." },
+              { dimension: "motion_camera_craft", score: 84, rationale: "Dynamic chase." },
+              { dimension: "gameplay_readability", score: 87, rationale: "Clear HUD." },
+            ],
+            overallScore: 86,
+            minCriticalScore: 84,
+            defects: [],
+            unmetUserRequirements: [],
+            confidence: 0.94,
+            decision: "visual_passed",
+          };
+        },
+        async compareBlindPairwise(packet) {
+          const bIsLeft = packet.presentedOrder[0] === "B";
+          return {
+            winner: bIsLeft ? "left" : "right",
+            scoreDelta: bIsLeft ? -19 : 19,
+            rationale: "Refined candidate clearly improves sunset lighting and car detail.",
+          };
+        },
+      };
+    };
+
+    // Part A: Ordinary blank 3D project with runner omitting verificationTrack MUST promote v1 -> v2!
+    const projectDirPass = await mkdtemp(path.join(os.tmpdir(), "pm-reg-vtrack-pass-"));
+    tempDirs.push(projectDirPass);
+    const hostPass = new StudioHost({
+      playtest: makeEvidenceWithoutTrack(),
+      maxVisualRefinementRounds: 1,
+      visualCriticAdapter: makeCriticAdapter(),
+      async onTargetedRefinementRound({ roundIndex }) {
+        const isolatedDir = await mkdtemp(path.join(os.tmpdir(), `pm-reg-iso-pass-${roundIndex}-`));
+        tempDirs.push(isolatedDir);
+        for (const name of ["src", "index.html", "package.json", "design-constraints.json"]) {
+          await cp(path.join(projectDirPass, name), path.join(isolatedDir, name), { recursive: true }).catch(() => {});
+        }
+        const mainPath = path.join(isolatedDir, "src", "main.ts");
+        const mainSrc = await readFile(mainPath, "utf8");
+        await writeFile(mainPath, `${mainSrc}\n;(globalThis as Record<string, unknown>).__PM_V2_PASS = true;\n`, "utf8");
+        return {
+          candidateWorkspaceDir: isolatedDir,
+          summary: "Refined coastal lighting and car materials",
+          hardGates: { gameplayHardGatePassed: true, performanceHardGatePassed: true, hardConstraintsRegressed: false },
+        };
+      },
+      codingSessionFactory: () => makeCodingSession(),
+    });
+    try {
+      const opened = await hostPass.createProject({
+        targetDir: projectDirPass,
+        name: "Ordinary 3D Refinement Pass",
+        engineId: "three-3d",
+        skeletonId: "blank",
+        autoBootstrapV1: false,
+      });
+      const res = await hostPass.submitAgentTurn({
+        projectId: opened.project.projectId,
+        projectSessionId: opened.projectSessionId,
+        prompt: "Build a coastal sunset 3D sports coupe driving game.",
+        expectedRevision: 0,
+        expectedCasVersion: opened.pointers.casVersion,
+      });
+      expect(res.committed, res.errorMessage).toBe(true);
+      await hostPass.awaitCreationReview();
+      expect((await hostPass.getProjectState()).pointers.previewRev).toBe(2);
+      const v2Ev = await hostPass.getRevisionEvidence({
+        projectId: opened.project.projectId,
+        projectSessionId: opened.projectSessionId,
+        revision: 2,
+      });
+      expect(v2Ev.evidence.verificationTrack).toBe("full_gate");
+      expect(v2Ev.evidence.needsFullShipCheck).toBe(false);
+      expect(v2Ev.evidence.visualDeliveryStatus).toBe("visual_passed");
+      expect(v2Ev.evidence.visualCriticVerdict?.overallScore).toBe(86);
+      const receipt = await loadCreationJobReceipt(projectDirPass);
+      expect(receipt?.stage).toBe("deliverable");
+      expect(receipt?.deliverableRevision).toBe(2);
+    } finally {
+      await hostPass.closeProject().catch(() => {});
+    }
+
+    // Part B: fast_tweak candidate MUST remain strictly rejected (no promotion, no onVerifiedEvidence, no repair loop)!
+    const projectDirFast = await mkdtemp(path.join(os.tmpdir(), "pm-reg-vtrack-fast-"));
+    tempDirs.push(projectDirFast);
+    let repairInvoked = 0;
+    const rejectedReasons: string[] = [];
+    const hostFast = new StudioHost({
+      playtest: makeEvidenceWithoutTrack({ forceFastTweakOnCall: 2 }),
+      maxVisualRefinementRounds: 1,
+      visualCriticAdapter: makeCriticAdapter(),
+      async onTargetedRefinementRound({ roundIndex }) {
+        const isolatedDir = await mkdtemp(path.join(os.tmpdir(), `pm-reg-iso-fast-${roundIndex}-`));
+        tempDirs.push(isolatedDir);
+        for (const name of ["src", "index.html", "package.json", "design-constraints.json"]) {
+          await cp(path.join(projectDirFast, name), path.join(isolatedDir, name), { recursive: true }).catch(() => {});
+        }
+        const mainPath = path.join(isolatedDir, "src", "main.ts");
+        const mainSrc = await readFile(mainPath, "utf8");
+        await writeFile(mainPath, `${mainSrc}\n;(globalThis as Record<string, unknown>).__PM_V2_FAST = true;\n`, "utf8");
+        return {
+          candidateWorkspaceDir: isolatedDir,
+          summary: "Attempted fast_tweak candidate",
+          hardGates: { gameplayHardGatePassed: true, performanceHardGatePassed: true, hardConstraintsRegressed: false },
+          async repair() {
+            repairInvoked += 1;
+            throw new Error("fast_tweak violation must not trigger author repair");
+          },
+          onRejected(reason) {
+            rejectedReasons.push(reason);
+          },
+        };
+      },
+      codingSessionFactory: () => makeCodingSession(),
+    });
+    try {
+      const opened = await hostFast.createProject({
+        targetDir: projectDirFast,
+        name: "Ordinary 3D FastTweak Reject",
+        engineId: "three-3d",
+        skeletonId: "blank",
+        autoBootstrapV1: false,
+      });
+      const res = await hostFast.submitAgentTurn({
+        projectId: opened.project.projectId,
+        projectSessionId: opened.projectSessionId,
+        prompt: "Build a coastal sunset 3D sports coupe driving game.",
+        expectedRevision: 0,
+        expectedCasVersion: opened.pointers.casVersion,
+      });
+      expect(res.committed, res.errorMessage).toBe(true);
+      await hostFast.awaitCreationReview();
+      expect((await hostFast.getProjectState()).pointers.previewRev).toBe(1);
+      expect(repairInvoked).toBe(0);
+      expect(rejectedReasons.length).toBe(1);
+      expect(rejectedReasons[0]).toMatch(/fast_tweak/i);
+
+      // Direct playtestCandidateWorkspace check: fast_tweak evidence is never promotable and never fires onVerifiedEvidence
+      let verifiedCalled = 0;
+      const directFastRes = await hostFast.playtestCandidateWorkspace({
+        candidateWorkspaceDir: projectDirFast,
+        playtestOverride: makeEvidenceWithoutTrack({ forceFastTweakOnCall: 1 }),
+        onVerifiedEvidence: () => { verifiedCalled += 1; },
+      });
+      expect(directFastRes.promotable).toBe(false);
+      expect(verifiedCalled).toBe(0);
+      expect(directFastRes.gateReasons?.join(" ")).toMatch(/fast_tweak/i);
+    } finally {
+      await hostFast.closeProject().catch(() => {});
+    }
+  }, 60_000);
 });

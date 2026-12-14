@@ -1689,6 +1689,9 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                   ) {
                     const buildFailed = candPlaytestRes.summary.startsWith("Candidate validation failed") ||
                       (!candPlaytestRes.ok && /\b(?:BUNDLE_ERROR|TYPECHECK_ERROR|TS\d{4})\b/.test(candPlaytestRes.summary));
+                    const trackViolation =
+                      candPlaytestRes.gateReasons?.some((r) => /\bfast_tweak\b/.test(r)) === true ||
+                      capturedCandidate?.evidence.verificationTrack === "fast_tweak";
                     const reason = capturedCandidate?.artifactDigestHex === bestArtifactDigestHex
                       ? "Refinement artifact unchanged from the current playable version."
                       : `Refinement failed host playtest or visual manifest capture (${candPlaytestRes.summary}).`;
@@ -1696,7 +1699,7 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                       : capturedCandidate && (!candManifest || candManifest.artifactDigestHex !== capturedCandidate.artifactDigestHex)
                         ? "evidence_invalid" : "refinement_verification_failed";
                     // Do not retry invalid evidence, tampering, cancellations, or infrastructure errors.
-                    const repairable = buildFailed || (candPlaytestRes.ok && !candPlaytestRes.promotable);
+                    const repairable = !trackViolation && (buildFailed || (candPlaytestRes.ok && !candPlaytestRes.promotable));
                     return { ok: false as const, reason, failure, repairable, candPlaytestRes, expectedSourceRev };
                   }
                   const nextChecks = ctx.ledger.creationMachineChecks(projectId, bestRevision + 1, capturedCandidate.evidence);
