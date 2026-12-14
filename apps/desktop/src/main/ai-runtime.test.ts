@@ -133,11 +133,213 @@ describe("DesktopAiRuntime — multi-provider BYOK profiles, Gemini image/TTS ro
       expect(String(init.body)).toContain("inlineData");
       expect(String(init.body)).not.toMatch(/internal-project|opaque-test|private-request/);
       await secretStore.setSecret("google", "different-account");
-      await expect(runtime.runVisualReview(blindRequest("review"), new AbortController().signal)).rejects.toThrow();
-      await runtime.saveSettings({ activeEngine: "claude-code" });
-      await expect(runtime.runVisualReview(blindRequest("review"), new AbortController().signal)).rejects.toThrow();
+      await expect(runtime.runVisualReview(blindRequest("review"), new AbortController().signal)).rejects.toThrow("critic_unavailable");
+      await secretStore.deleteSecret("google");
+      await expect(runtime.runVisualReview(blindRequest("review"), new AbortController().signal)).rejects.toThrow("critic_unavailable");
       expect(fetchImpl).toHaveBeenCalledTimes(1);
     } finally { await runtime.disposeAll(); }
+  });
+
+  it("keeps an in-flight job pinned across mid-job settings saves, isolates next-turn model switches to new jobs, and caps reviewPins at 32", async () => {
+    await secretStore.setSecret("google", "opaque-google-review-key");
+    const fetchImpl = vi.fn(async (_url: string | URL | Request, _init?: RequestInit) =>
+      Response.json({ candidates: [{ content: { parts: [{ text: '{"overallScore":88}' }] } }] }));
+    const runtime = new DesktopAiRuntime(secretStore, { settingsFilePath, fetchImpl });
+    const ts = new Date().toISOString();
+    const signedCodex = {
+      signedIn: true, compatible: true, supportsImages: true, accountEmail: "creator@invalid",
+    };
+    const signedAcp = {
+      signedIn: true, compatible: true, supportsImages: true,
+    };
+    vi.spyOn(runtime, "probeCodex").mockResolvedValue(signedCodex as Awaited<ReturnType<typeof runtime.probeCodex>>);
+    vi.spyOn(runtime, "probeAcpAgent").mockResolvedValue(signedAcp as Awaited<ReturnType<typeof runtime.probeAcpAgent>>);
+
+    const seenCodexModels: string[] = [];
+    const seenAcpModels: string[] = [];
+    vi.spyOn(CodexCodingSession.prototype, "run").mockImplementation(async function (this: CodexCodingSession, req) {
+      const opts = (this as unknown as { options: CodexCodingSessionOptions }).options;
+      seenCodexModels.push(opts.modelId ?? "default");
+      return {
+        attemptId: req.attemptId,
+        disposition: "settled",
+        settled: true,
+        cancelled: false,
+        finalText: '{"overallScore":90}',
+        inputTokens: 10,
+        outputTokens: 5,
+        costUsd: 0,
+        provider: "codex-cli",
+        modelId: opts.modelId ?? "gpt-6.3-astra",
+        snapshot: ExternalCliSnapshotSchema.parse({
+          formatVersion: 1,
+          adapterKind: "codex-cli",
+          provider: "codex-cli",
+          modelId: opts.modelId ?? "gpt-6.3-astra",
+          restoreCapability: "full",
+          cliSessionId: "codex-sess-pin",
+          payloadJson: JSON.stringify({ transcript: [] }),
+          activeLeafId: "codex-sess-pin",
+          savedAt: ts,
+        }),
+      };
+    });
+    vi.spyOn(AcpCodingSession.prototype, "run").mockImplementation(async function (this: AcpCodingSession, req) {
+      const opts = (this as unknown as { options: AcpCodingSessionOptions }).options;
+      seenAcpModels.push(opts.modelId ?? "default");
+      return {
+        attemptId: req.attemptId,
+        disposition: "settled",
+        settled: true,
+        cancelled: false,
+        finalText: '{"overallScore":92}',
+        inputTokens: 10,
+        outputTokens: 5,
+        costUsd: 0,
+        provider: "antigravity-cli",
+        modelId: opts.modelId ?? "gemini-4-neon",
+        snapshot: ExternalCliSnapshotSchema.parse({
+          formatVersion: 1,
+          adapterKind: "acp-cli",
+          provider: "antigravity-cli",
+          modelId: opts.modelId ?? "gemini-4-neon",
+          restoreCapability: "full",
+          cliSessionId: "acp-sess-pin",
+          payloadJson: JSON.stringify({ agentId: "antigravity", transcript: [] }),
+          activeLeafId: "acp-sess-pin",
+          savedAt: ts,
+        }),
+      };
+    });
+
+    const makeStagedTurn = (jobId: string, stage: "bootstrap-playable" | "targeted-refinement", attemptId: string) => ({
+      project: {
+        projectId: "proj-pin-test",
+        name: "Pin Test Game",
+        engineId: "three-3d" as const,
+        skeletonId: "blank",
+        servingProfile: "standard-static" as const,
+        createdAt: ts,
+      },
+      workspaceDir: tempDir,
+      request: {
+        attemptId,
+        workspaceDir: tempDir,
+        userPrompt: "Build 3D car soccer",
+        systemPrompt: "Studio system",
+        mode: "execute" as const,
+        stageRouting: {
+          stage,
+          jobId,
+          projectSessionId: "sess-pin-1",
+        },
+        command: {
+          commandId: attemptId,
+          kind: "edit" as const,
+          projectId: "proj-pin-test",
+          expectedCasVersion: 1,
+          expectedRevision: 1,
+          workerEpoch: 1,
+          createdAt: ts,
+          expiresAt: "2099-01-01T00:00:00.000Z",
+          prompt: "Build 3D car soccer",
+        },
+      },
+    });
+    const makeReview = (jobId: string) => ({
+      ...blindRequest("review"),
+      scope: {
+        projectId: "proj-pin-test",
+        projectSessionId: "sess-pin-1",
+        jobId,
+        revision: 1,
+        artifactDigestHex: "c".repeat(64),
+      },
+    });
+
+    try {
+      // Scenario A: job-A starts on codex-cli / gpt-6.3-astra; mid-job user edits ElevenLabs & mediaDefaults
+      await runtime.saveSettings({
+        activeEngine: "codex-cli",
+        codex: { enabled: true, modelId: "gpt-6.3-astra" },
+        acp: {
+          activeAgentId: "antigravity",
+          agents: { antigravity: { enabled: true, modelId: "gemini-4-neon" } },
+        },
+      });
+      const stage1 = await runtime.runAgentTurn(
+        makeStagedTurn("job-A", "bootstrap-playable", "att-a-1"),
+        () => {},
+        new AbortController().signal,
+      );
+      expect(stage1.settled).toBe(true);
+      expect(seenCodexModels).toEqual(["gpt-6.3-astra"]);
+
+      await runtime.saveSettings({
+        providers: { elevenlabs: { enabled: false } },
+        mediaDefaults: {
+          music: { providerId: "pressmake-procedural", modelId: "procedural-bgm" },
+        },
+      });
+
+      // Visual review + follow-up refinement for job-A MUST NOT throw "Review settings changed"
+      const reviewA1 = await runtime.runVisualReview(makeReview("job-A"), new AbortController().signal);
+      expect(reviewA1.modelId).toBe("gpt-6.3-astra");
+      const stage2 = await runtime.runAgentTurn(
+        makeStagedTurn("job-A", "targeted-refinement", "att-a-2"),
+        () => {},
+        new AbortController().signal,
+      );
+      expect(stage2.settled).toBe(true);
+      expect(seenCodexModels).toEqual(["gpt-6.3-astra", "gpt-6.3-astra", "gpt-6.3-astra"]);
+      expect(seenAcpModels).toEqual([]);
+
+      // Scenario B: mid-job user switches default engine/model for next turn -> job-A stays pinned on codex-cli / gpt-6.3-astra,
+      // while brand-new job-B immediately picks up acp-cli / gemini-4-neon!
+      await runtime.saveSettings({
+        activeEngine: "acp-cli",
+        codex: { enabled: true, modelId: "gpt-6.2-sol" },
+        acp: {
+          activeAgentId: "antigravity",
+          agents: { antigravity: { enabled: true, modelId: "gemini-4-neon" } },
+        },
+      });
+
+      const reviewA2 = await runtime.runVisualReview(makeReview("job-A"), new AbortController().signal);
+      expect(reviewA2.modelId).toBe("gpt-6.3-astra");
+      const stage3 = await runtime.runAgentTurn(
+        makeStagedTurn("job-A", "targeted-refinement", "att-a-3"),
+        () => {},
+        new AbortController().signal,
+      );
+      expect(stage3.settled).toBe(true);
+      expect(seenCodexModels).toEqual(["gpt-6.3-astra", "gpt-6.3-astra", "gpt-6.3-astra", "gpt-6.3-astra", "gpt-6.3-astra"]);
+      expect(seenAcpModels).toEqual([]);
+
+      const jobBStage1 = await runtime.runAgentTurn(
+        makeStagedTurn("job-B", "bootstrap-playable", "att-b-1"),
+        () => {},
+        new AbortController().signal,
+      );
+      expect(jobBStage1.settled).toBe(true);
+      const jobBReview = await runtime.runVisualReview(makeReview("job-B"), new AbortController().signal);
+      expect(jobBReview.modelId).toBe("gemini-4-neon");
+      expect(seenAcpModels).toEqual(["gemini-4-neon", "gemini-4-neon"]);
+
+      // Scenario C: reviewPins stays strictly capped at 32 entries and clears on disposeAll
+      for (let i = 0; i < 40; i++) {
+        await runtime.runVisualReview(makeReview(`job-cap-${i}`), new AbortController().signal);
+      }
+      const pins = (runtime as unknown as { reviewPins: Map<string, unknown> }).reviewPins;
+      expect(pins.size).toBe(32);
+      expect(pins.has(JSON.stringify(["proj-pin-test", "sess-pin-1", "job-cap-0"]))).toBe(false);
+      expect(pins.has(JSON.stringify(["proj-pin-test", "sess-pin-1", "job-cap-39"]))).toBe(true);
+
+      await runtime.disposeAll();
+      expect(pins.size).toBe(0);
+    } finally {
+      await runtime.disposeAll();
+    }
   });
 
   it.each(["codex-cli", "claude-code", "acp-cli"] as const)("preserves %s when updating or clearing instructions with a partial save", async (activeEngine) => {

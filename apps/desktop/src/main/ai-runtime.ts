@@ -381,21 +381,40 @@ export class DesktopAiRuntime {
     }
   }
 
-  private async pinReview(scope: Pick<VisualReviewRequest["scope"], "projectId" | "projectSessionId" | "jobId">,
-    assignments?: CodingStageRoutingContext["stageAssignments"]) {
+  private async pinReview(
+    scope: Pick<VisualReviewRequest["scope"], "projectId" | "projectSessionId" | "jobId">,
+    assignments?: CodingStageRoutingContext["stageAssignments"],
+  ) {
     const key = JSON.stringify([scope.projectId, scope.projectSessionId, scope.jobId]);
-    const settings = await this.getSettings();
-    const pinned = this.reviewPins.get(key);
-    if (pinned) {
-      // Revocation or endpoint/account changes invalidate this job instead of rerouting its frames.
-      if (JSON.stringify(settings) !== JSON.stringify(pinned.settings)) throw new Error("Review settings changed");
-      return pinned;
+    const existing = this.reviewPins.get(key);
+    if (existing) {
+      // Keep the in-flight job's startup snapshot pinned and refresh LRU order so
+      // mid-job settings saves (media tweaks, next-turn model switches, etc.) never
+      // abort or cross-route an active CreationJob.
+      this.reviewPins.delete(key);
+      this.reviewPins.set(key, existing);
+      return existing;
     }
-    const pin: { settings: AiSettings; assignments?: CodingStageRoutingContext["stageAssignments"];
-      account?: string | null; keyFingerprint?: string } = {
-      settings: structuredClone(settings), assignments: structuredClone(assignments),
+    const settings = await this.getSettings();
+    const afterAwait = this.reviewPins.get(key);
+    if (afterAwait) {
+      this.reviewPins.delete(key);
+      this.reviewPins.set(key, afterAwait);
+      return afterAwait;
+    }
+    const pin: {
+      settings: AiSettings;
+      assignments?: CodingStageRoutingContext["stageAssignments"];
+      account?: string | null;
+      keyFingerprint?: string;
+    } = {
+      settings: structuredClone(settings),
+      assignments: structuredClone(assignments),
     };
-    if (this.reviewPins.size >= 32) this.reviewPins.delete(this.reviewPins.keys().next().value!);
+    if (this.reviewPins.size >= 32) {
+      const oldestKey = this.reviewPins.keys().next().value;
+      if (oldestKey !== undefined) this.reviewPins.delete(oldestKey);
+    }
     this.reviewPins.set(key, pin);
     return pin;
   }
@@ -497,13 +516,14 @@ export class DesktopAiRuntime {
     const pin = rawStage?.jobId && rawStage.projectSessionId
       ? await this.pinReview({ projectId: params.project.projectId, jobId: rawStage.jobId,
         projectSessionId: rawStage.projectSessionId }, rawStage.stageAssignments) : undefined;
+    const effectiveAssignments = pin?.assignments ?? rawStage?.stageAssignments;
     const effectiveStageRouting: DesktopStageRoutingRequest | undefined =
       stageRouting ??
       (rawStage
         ? {
             stage: rawStage.stage,
             ...(rawStage.stageAssignment ? { stageAssignment: rawStage.stageAssignment } : {}),
-            ...(rawStage.stageAssignments ? { stageAssignments: rawStage.stageAssignments } : {}),
+            ...(effectiveAssignments ? { stageAssignments: effectiveAssignments } : {}),
             ...(rawStage.preferredProviderId
               ? { preferredProviderId: rawStage.preferredProviderId }
               : {}),

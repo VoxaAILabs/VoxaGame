@@ -39,7 +39,8 @@ import {
   SFX_STUDIO_PRESETS,
   getSfxPresetLabel,
 } from "./workshop-helpers.js";
-import { formatModel3dPendingTaskTitle } from "./workshop/media-tasks-and-ai-gen.js";
+import { formatModel3dPendingTaskTitle, formatWorkshopAudioNoticeCopy } from "./workshop/media-tasks-and-ai-gen.js";
+import { projectAudioRuntimeEventNotice, projectWorkbenchTurnAudioNotice } from "./turns.js";
 import { mediaOperationStatus } from "./workshop/types.js";
 
 const CJK_RE = /[\u4e00-\u9fff]/;
@@ -349,6 +350,47 @@ describe("App-wide i18n completeness regression gate", () => {
       ...getCuratedSpeechVoicePresets("gemini-tts").map((v) => v.label),
       ...getCuratedSpeechVoicePresets("openai-speech").map((v) => v.label),
       ...getCuratedSpeechVoicePresets("minimax-tts").map((v) => v.label),
+      formatWorkshopAudioNoticeCopy({
+        kind: "music",
+        outcome: "failed",
+        providerId: "elevenlabs",
+        httpStatus: 402,
+        providerErrorCode: "subscription_required",
+        providerErrorCategory: "auth_or_plan",
+        userNotice: "当前 ElevenLabs 套餐不支持音乐生成，可升级订阅套餐，或选择「试用内置音乐」。",
+      }),
+      formatWorkshopAudioNoticeCopy({
+        kind: "music",
+        outcome: "failed",
+        providerId: "elevenlabs",
+        httpStatus: 402,
+        providerErrorCategory: "payment_unknown",
+      }),
+      formatWorkshopAudioNoticeCopy({
+        kind: "music",
+        outcome: "failed",
+        providerId: "elevenlabs",
+        httpStatus: 401,
+        providerErrorCategory: "auth_or_plan",
+      }),
+      projectWorkbenchTurnAudioNotice({
+        projectSessionId: "sess-i18n",
+        kind: "music",
+        operationId: "op-i18n-402",
+        outcome: "failed",
+        provider: "elevenlabs",
+        model: "music_v2_5",
+        httpStatus: 402,
+        providerErrorCode: "subscription_required",
+        providerErrorCategory: "auth_or_plan",
+      }).message,
+      projectAudioRuntimeEventNotice({
+        projectSessionId: "sess-i18n",
+        kind: "music",
+        state: "failed",
+        operationId: "op-i18n-rt-402",
+        summary: "当前 ElevenLabs 套餐不支持音乐生成，可升级订阅套餐，或选择「连续氛围声」/「试用内置音乐」。",
+      }).message,
     ];
 
     for (const sample of samples) {

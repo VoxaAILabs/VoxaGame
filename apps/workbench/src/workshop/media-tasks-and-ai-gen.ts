@@ -69,8 +69,98 @@ type ExtendedAudioOutcome = WorkbenchAudioAssetOutcome & {
   provenance?: AudioStageProvenance;
   userNotice?: string;
   reasonCode?: string;
+  httpStatus?: number;
+  providerErrorCode?: string;
+  providerErrorCategory?: string;
   canOfferBuiltinPreview?: boolean;
 };
+
+export type WorkshopAudioFailureKind =
+  | "plan_required"
+  | "payment_402"
+  | "credits_or_quota"
+  | "model_unavailable"
+  | "rate_limited"
+  | "connection_or_unavailable";
+
+export interface WorkshopAudioFailureMeta {
+  readonly httpStatus?: number;
+  readonly providerErrorCode?: string;
+  readonly providerErrorCategory?: string;
+  readonly reasonCode?: string;
+  readonly errorMessage?: string;
+  readonly userNotice?: string;
+}
+
+const CJK_CHAR_RE = /[\u4e00-\u9fff]/;
+
+export function classifyWorkshopAudioFailure(input: WorkshopAudioFailureMeta): WorkshopAudioFailureKind {
+  const code = input.providerErrorCode?.trim().toLowerCase();
+  const category = input.providerErrorCategory?.trim().toLowerCase();
+  const status = input.httpStatus;
+  const text = `${input.userNotice ?? ""} ${input.errorMessage ?? ""}`.trim();
+
+  if (
+    code === "subscription_required" ||
+    code === "feature_not_available" ||
+    (status === 402 && category === "auth_or_plan")
+  ) {
+    return "plan_required";
+  }
+  if (code === "insufficient_credits" || code === "quota_exceeded" || category === "credits_or_quota") {
+    return "credits_or_quota";
+  }
+  if (code === "model_access_denied" || category === "model_unavailable") {
+    return "model_unavailable";
+  }
+  if (status === 402 || category === "payment_unknown") {
+    return "payment_402";
+  }
+  if (
+    code === "rate_limit_exceeded" ||
+    code === "concurrent_limit_exceeded" ||
+    status === 429 ||
+    category === "rate_or_concurrency"
+  ) {
+    return "rate_limited";
+  }
+
+  if (text) {
+    if (
+      /\b(?:subscription_required|paid_plan_required|only_for_creator\+|feature_not_available)\b|需要更高订阅套餐|套餐不支持|升级订阅套餐|未开放(?:此)?.*功能|plan does not include|not included in .*plan|upgrade your plan/i.test(
+        text,
+      )
+    ) {
+      return "plan_required";
+    }
+    if (/\b(?:insufficient_credits|quota_exceeded)\b|账户额度不足|配额上限|额度或配额已用尽|insufficient credits|quota exhausted/i.test(text)) {
+      return "credits_or_quota";
+    }
+    if (/\bmodel_access_denied\b|所选.*模型(?:暂不可用|在当前账号不可用)|model is unavailable on your account/i.test(text)) {
+      return "model_unavailable";
+    }
+    if (/\bHTTP\s*402\b|\(402\)|套餐或付费状态不支持|payment or entitlement rejected|plan or billing status/i.test(text)) {
+      return "payment_402";
+    }
+    if (/\b(?:rate_limit_exceeded|concurrent_limit_exceeded)\b|\bHTTP\s*429\b|请求频率受限|并发请求数达上限|暂时限制.*请求|rate-?limited/i.test(text)) {
+      return "rate_limited";
+    }
+  }
+
+  return "connection_or_unavailable";
+}
+
+export function shouldShowAudioProviderAction(
+  outcome: "completed" | "pending" | "unknown_outcome" | "failed",
+  isBuiltin: boolean,
+  failureKind: WorkshopAudioFailureKind,
+): boolean {
+  if (isBuiltin || outcome === "completed") return false;
+  if (outcome === "failed") {
+    return failureKind === "connection_or_unavailable" || failureKind === "model_unavailable";
+  }
+  return true;
+}
 
 export interface WorkshopResolvedAudioIntent {
   readonly providerId?: string;
@@ -88,9 +178,10 @@ export function resolveWorkshopAudioProviderName(
   const clean = providerId?.trim() || "";
   if (!clean) return tr("外部音频服务商", "External Audio Provider");
   if (clean === PROCEDURAL_PROVIDER_ID) return tr("内置音频", "Built-in Audio");
-  const fromCaps = caps?.providers.find((p) => p.id === clean)?.displayName?.trim();
   const mapped = WORKSHOP_AUDIO_PROVIDER_LABELS[clean];
-  return sanitizeWorkshopAudioText(fromCaps || (mapped ? tr(mapped[0], mapped[1]) : clean));
+  if (mapped) return sanitizeWorkshopAudioText(tr(mapped[0], mapped[1]));
+  const fromCaps = caps?.providers.find((p) => p.id === clean)?.displayName?.trim();
+  return sanitizeWorkshopAudioText(fromCaps || clean);
 }
 
 export function sanitizeWorkshopAudioText(text: string): string {
@@ -109,19 +200,83 @@ export function formatWorkshopAudioNoticeCopy(params: {
   model?: string;
   durationSec?: number;
   userNotice?: string;
+  errorMessage?: string;
+  httpStatus?: number;
+  providerErrorCode?: string;
+  providerErrorCategory?: string;
+  reasonCode?: string;
+  canOfferAmbientLoop?: boolean;
   originExternalProviderName?: string;
 }): string {
-  if (params.userNotice?.trim()) {
-    return sanitizeWorkshopAudioText(params.userNotice.trim());
-  }
-  const capLabel = params.kind === "music" ? tr("音乐", "music") : tr("音效", "SFX");
-  const capLabelTitle = params.kind === "music" ? tr("音乐", "Music") : tr("音效", "SFX");
+  const locale = getActiveWorkbenchLocale();
+  const capLabelZh = params.kind === "music" ? "音乐" : "音效";
+  const capLabelEn = params.kind === "music" ? "music" : "SFX";
+  const capLabelEnTitle = params.kind === "music" ? "Music" : "SFX";
+  const capLabel = tr(capLabelZh, capLabelEn);
   const providerName = sanitizeWorkshopAudioText(
     params.providerName?.trim() || resolveWorkshopAudioProviderName(params.providerId),
   );
   const isBuiltin = params.providerId === PROCEDURAL_PROVIDER_ID;
+
   if (params.outcome === "failed" && isBuiltin) {
-    return tr(`内置${capLabel}生成失败，请重试。`, `Built-in ${capLabel} generation failed. Please try again.`);
+    return tr(`内置${capLabelZh}生成失败，请重试。`, `Built-in ${capLabelEn} generation failed. Please try again.`);
+  }
+
+  if (params.outcome === "failed") {
+    const failureKind = classifyWorkshopAudioFailure(params);
+    const canOfferAmbientLoop = Boolean(
+      params.canOfferAmbientLoop ||
+        (params.kind === "music" && /连续氛围声|ambient loop/i.test(`${params.userNotice ?? ""} ${params.errorMessage ?? ""}`)),
+    );
+    switch (failureKind) {
+      case "plan_required":
+        return canOfferAmbientLoop
+          ? tr(
+              `当前 ${providerName} 套餐不支持音乐生成，可升级订阅套餐，或选择「连续氛围声」/「试用内置音乐」。`,
+              `Your current ${providerName} plan does not include music generation. Upgrade your plan, or try ambient loop / built-in music.`,
+            )
+          : tr(
+              `当前 ${providerName} 套餐不支持${capLabelZh}生成，可升级订阅套餐，或选择「试用内置${capLabelZh}」。`,
+              `Your current ${providerName} plan does not include ${capLabelEn} generation. Upgrade your plan or try built-in ${capLabelEn}.`,
+            );
+      case "payment_402":
+        return canOfferAmbientLoop
+          ? tr(
+              `当前 ${providerName} 套餐或付费状态不支持音乐生成（HTTP 402），可升级订阅套餐或检查账户额度，或选择「连续氛围声」/「试用内置音乐」。`,
+              `Your current ${providerName} plan or billing status does not allow music generation (HTTP 402). Upgrade your plan or check credits, or try ambient loop / built-in music.`,
+            )
+          : tr(
+              `当前 ${providerName} 套餐或付费状态不支持${capLabelZh}生成（HTTP 402），可升级订阅套餐或检查账户额度，或选择「试用内置${capLabelZh}」。`,
+              `Your current ${providerName} plan or billing status does not allow ${capLabelEn} generation (HTTP 402). Upgrade your plan or check credits, or try built-in ${capLabelEn}.`,
+            );
+      case "credits_or_quota":
+        return tr(
+          `${providerName} 账户额度或配额已用尽，无法生成${capLabelZh}，请充值或检查额度，或选择「试用内置${capLabelZh}」。`,
+          `${providerName} credits or quota exhausted for ${capLabelEn} generation. Top up your balance or try built-in ${capLabelEn}.`,
+        );
+      case "model_unavailable":
+        return tr(
+          `${providerName} 所选${capLabelZh}模型在当前账号不可用，请切换模型，或选择「试用内置${capLabelZh}」。`,
+          `The selected ${providerName} ${capLabelEn} model is unavailable on your account. Switch models or try built-in ${capLabelEn}.`,
+        );
+      case "rate_limited":
+        return tr(
+          `${providerName} 当前${capLabelZh}请求频率受限，请稍后重试，或选择「试用内置${capLabelZh}」。`,
+          `${providerName} ${capLabelEn} requests are temporarily rate-limited. Please retry shortly or try built-in ${capLabelEn}.`,
+        );
+      case "connection_or_unavailable":
+        if (params.userNotice?.trim() && (locale === "zh-CN" || !CJK_CHAR_RE.test(params.userNotice))) {
+          return sanitizeWorkshopAudioText(params.userNotice.trim());
+        }
+        return tr(
+          `${providerName} ${capLabelZh}暂不可用。请检查服务商连接，或选择「试用内置${capLabelZh}」。`,
+          `${providerName} ${capLabelEn} is unavailable. Check provider connection or choose "Try Built-in ${capLabelEnTitle}".`,
+        );
+    }
+  }
+
+  if (params.userNotice?.trim() && (locale === "zh-CN" || !CJK_CHAR_RE.test(params.userNotice))) {
+    return sanitizeWorkshopAudioText(params.userNotice.trim());
   }
   if (params.outcome === "completed") {
     if (isBuiltin) {
@@ -140,7 +295,7 @@ export function formatWorkshopAudioNoticeCopy(params: {
     return parts.join(" · ");
   }
   if (params.outcome === "pending") {
-    if (isBuiltin) return tr(`正在生成内置试听${capLabel}。`, `Generating built-in preview ${capLabel}.`);
+    if (isBuiltin) return tr(`正在生成内置试听${capLabelZh}。`, `Generating built-in preview ${capLabelEn}.`);
     return tr(`${providerName} 已收到请求。可在音频任务中查看进度。`, `${providerName} received the request. Track progress in Audio Tasks.`);
   }
   if (params.outcome === "unknown_outcome") {
@@ -148,7 +303,7 @@ export function formatWorkshopAudioNoticeCopy(params: {
   }
   return tr(
     `${providerName} ${capLabel}暂不可用。请检查服务商连接，或选择「试用内置${capLabel}」。`,
-    `${providerName} ${capLabel} is unavailable. Check provider connection or choose "Try Built-in ${capLabelTitle}".`,
+    `${providerName} ${capLabelEn} is unavailable. Check provider connection or choose "Try Built-in ${capLabelEnTitle}".`,
   );
 }
 
@@ -1349,7 +1504,18 @@ export function createMediaTasksAndAiGenController(
         row.append(info, actions);
       }
 
-      if (task.kind !== "model3d" && task.status === "failed" && task.detail && /暂不可用|unavailable/i.test(task.detail)) {
+      const taskAudioFailureKind =
+        task.kind !== "model3d" && task.status === "failed" && task.detail
+          ? classifyWorkshopAudioFailure({ errorMessage: task.detail })
+          : null;
+      if (
+        task.kind !== "model3d" &&
+        task.status === "failed" &&
+        task.detail &&
+        taskAudioFailureKind !== null &&
+        shouldShowAudioProviderAction("failed", Boolean(task.providerLabel && /^(?:内置|Built-in)/i.test(task.providerLabel)), taskAudioFailureKind) &&
+        /暂不可用|unavailable/i.test(task.detail)
+      ) {
         const settingsBtn = document.createElement("button");
         settingsBtn.type = "button";
         settingsBtn.className = "outline-btn studio3d-task-btn";
@@ -1480,6 +1646,7 @@ export function createMediaTasksAndAiGenController(
     message: string;
     taskLabel: string;
     canOfferBuiltinPreview: boolean;
+    failureKind?: WorkshopAudioFailureKind;
   }): void {
     const banner = ensureAiAudioIntentBanner();
     if (!banner) return;
@@ -1500,16 +1667,24 @@ export function createMediaTasksAndAiGenController(
     const actions = document.createElement("div");
     actions.className = "studio3d-task-actions";
 
-    const settingsBtn = document.createElement("button");
-    settingsBtn.type = "button";
-    settingsBtn.className = "outline-btn studio3d-task-btn";
-    settingsBtn.dataset.audioNoticeAction = "check-provider";
-    settingsBtn.textContent = tr("检查服务商连接", "Check Provider");
-    settingsBtn.addEventListener("click", () => {
-      if (!isCurrent()) return;
-      void context.settings.openAiSettingsModal("providers", undefined, { providerFilter: "audio" });
-    });
-    actions.appendChild(settingsBtn);
+    const resolvedFailureKind = params.failureKind ?? classifyWorkshopAudioFailure({ userNotice: params.message });
+    const showProviderBtn = shouldShowAudioProviderAction(
+      params.outcome,
+      params.providerId === PROCEDURAL_PROVIDER_ID,
+      resolvedFailureKind,
+    );
+    if (showProviderBtn) {
+      const settingsBtn = document.createElement("button");
+      settingsBtn.type = "button";
+      settingsBtn.className = "outline-btn studio3d-task-btn";
+      settingsBtn.dataset.audioNoticeAction = "check-provider";
+      settingsBtn.textContent = tr("检查服务商连接", "Check Provider");
+      settingsBtn.addEventListener("click", () => {
+        if (!isCurrent()) return;
+        void context.settings.openAiSettingsModal("providers", undefined, { providerFilter: "audio" });
+      });
+      actions.appendChild(settingsBtn);
+    }
 
     if (params.outcome === "unknown_outcome" || params.outcome === "pending") {
       const checkTaskBtn = document.createElement("button");
@@ -1529,7 +1704,7 @@ export function createMediaTasksAndAiGenController(
     if (params.canOfferBuiltinPreview && params.providerId !== PROCEDURAL_PROVIDER_ID) {
       const previewBtn = document.createElement("button");
       previewBtn.type = "button";
-      previewBtn.className = "quiet-btn studio3d-task-btn";
+      previewBtn.className = `${showProviderBtn ? "quiet-btn" : "outline-btn"} studio3d-task-btn`;
       previewBtn.dataset.audioNoticeAction = "try-builtin-preview";
       previewBtn.textContent = params.kind === "music" ? tr("试用内置音乐", "Try Built-in Music") : tr("试用内置音效", "Try Built-in SFX");
       previewBtn.addEventListener("click", () => {
@@ -1551,7 +1726,17 @@ export function createMediaTasksAndAiGenController(
   function showPendingMediaStatus(
     kind: "model3d" | "sfx" | "music",
     operationId: string,
-    result: Parameters<typeof mediaOperationStatus>[0] & { provider?: string; canOfferBuiltinPreview?: boolean },
+    result: Parameters<typeof mediaOperationStatus>[0] & {
+      provider?: string;
+      canOfferBuiltinPreview?: boolean;
+      userNotice?: string;
+      errorMessage?: string;
+      httpStatus?: number;
+      providerErrorCode?: string;
+      providerErrorCategory?: string;
+      reasonCode?: string;
+      provenance?: AudioStageProvenance;
+    },
   ): void {
     const notice = localState.mediaNotices.get(kind);
     const status = notice?.operationId === operationId && result.outcome === "pending" ? notice : result;
@@ -1560,12 +1745,29 @@ export function createMediaTasksAndAiGenController(
       const caps = context.settings?.getEffectiveMediaCapabilities();
       const providerId = "provider" in status && typeof status.provider === "string" ? status.provider : undefined;
       const providerName = resolveWorkshopAudioProviderName(providerId, caps);
+      const provenance = "provenance" in status ? status.provenance : undefined;
+      const statusUserNotice = "userNotice" in status && typeof status.userNotice === "string" ? status.userNotice : undefined;
+      const statusErrorMessage = "errorMessage" in status && typeof status.errorMessage === "string" ? status.errorMessage : undefined;
+      const resolvedHttpStatus = status.httpStatus ?? provenance?.httpStatus;
+      const resolvedErrorCode = status.providerErrorCode ?? provenance?.providerErrorCode;
+      const resolvedErrorCategory = status.providerErrorCategory ?? provenance?.providerErrorCategory;
+      const resolvedReasonCode = status.reasonCode ?? provenance?.reasonCode;
+      const failureMeta: WorkshopAudioFailureMeta = {
+        ...(statusUserNotice ? { userNotice: statusUserNotice } : {}),
+        ...(statusErrorMessage ? { errorMessage: statusErrorMessage } : {}),
+        ...(resolvedHttpStatus !== undefined ? { httpStatus: resolvedHttpStatus } : {}),
+        ...(resolvedErrorCode ? { providerErrorCode: resolvedErrorCode } : {}),
+        ...(resolvedErrorCategory ? { providerErrorCategory: resolvedErrorCategory } : {}),
+        ...(resolvedReasonCode ? { reasonCode: resolvedReasonCode } : {}),
+      };
+      const outcome = status.outcome === "pending" ? "pending" : status.outcome === "unknown_outcome" ? "unknown_outcome" : "failed";
+      const failureKind = classifyWorkshopAudioFailure(failureMeta);
       const copy = formatWorkshopAudioNoticeCopy({
         kind,
-        outcome: status.outcome === "pending" ? "pending" : status.outcome === "unknown_outcome" ? "unknown_outcome" : "failed",
+        outcome,
         ...(providerId ? { providerId } : {}),
         providerName,
-        ...("userNotice" in status && typeof status.userNotice === "string" ? { userNotice: status.userNotice } : {}),
+        ...failureMeta,
       });
       element.textContent = copy;
       const canOffer =
@@ -1574,12 +1776,13 @@ export function createMediaTasksAndAiGenController(
       renderAiAudioIntentBanner({
         kind,
         operationId,
-        outcome: status.outcome === "pending" ? "pending" : status.outcome === "unknown_outcome" ? "unknown_outcome" : "failed",
+        outcome,
         providerId: providerId ?? "external-audio",
         providerName,
         message: copy,
         taskLabel: dom.aiAudioPromptInput.value.trim() || (kind === "music" ? tr("AI 背景音乐", "AI Music") : tr("AI 音效", "AI SFX")),
         canOfferBuiltinPreview: Boolean(canOffer),
+        failureKind,
       });
       return;
     }
@@ -1637,6 +1840,11 @@ export function createMediaTasksAndAiGenController(
               outcome: notice.outcome,
               providerId: notice.provider,
               providerName: resolveWorkshopAudioProviderName(notice.provider, context.settings?.getEffectiveMediaCapabilities()),
+              ...(notice.errorMessage ? { errorMessage: notice.errorMessage } : {}),
+              ...(notice.httpStatus !== undefined ? { httpStatus: notice.httpStatus } : {}),
+              ...(notice.providerErrorCode ? { providerErrorCode: notice.providerErrorCode } : {}),
+              ...(notice.providerErrorCategory ? { providerErrorCategory: notice.providerErrorCategory } : {}),
+              ...(notice.reasonCode ? { reasonCode: notice.reasonCode } : {}),
             })
           : undefined;
       recordMediaTask(snap.project.projectId, {
@@ -1839,12 +2047,24 @@ export function createMediaTasksAndAiGenController(
           }
         : undefined;
       if (res.outcome !== "completed") {
+        const resHttpStatus = res.httpStatus ?? res.provenance?.httpStatus;
+        const resErrorCode = res.providerErrorCode ?? res.provenance?.providerErrorCode;
+        const resErrorCategory = res.providerErrorCategory ?? res.provenance?.providerErrorCategory;
+        const resReasonCode = res.reasonCode ?? res.provenance?.reasonCode;
+        const resErrorMeta: WorkshopAudioFailureMeta = {
+          ...(res.userNotice ? { userNotice: res.userNotice } : {}),
+          ...("errorMessage" in res && typeof res.errorMessage === "string" ? { errorMessage: res.errorMessage } : {}),
+          ...(resHttpStatus !== undefined ? { httpStatus: resHttpStatus } : {}),
+          ...(resErrorCode ? { providerErrorCode: resErrorCode } : {}),
+          ...(resErrorCategory ? { providerErrorCategory: resErrorCategory } : {}),
+          ...(resReasonCode ? { reasonCode: resReasonCode } : {}),
+        };
         const noticeCopy = formatWorkshopAudioNoticeCopy({
           kind,
           outcome: res.outcome === "pending" ? "pending" : res.outcome === "unknown_outcome" ? "unknown_outcome" : "failed",
           ...(resolvedProviderId ? { providerId: resolvedProviderId } : {}),
           providerName: resolvedProviderName,
-          ...(res.userNotice ? { userNotice: res.userNotice } : {}),
+          ...resErrorMeta,
         });
         recordMediaTask(projectId, {
           operationId,
@@ -1861,6 +2081,7 @@ export function createMediaTasksAndAiGenController(
         }
         showPendingMediaStatus(kind, operationId, {
           ...res,
+          ...resErrorMeta,
           ...(resolvedProviderId ? { provider: resolvedProviderId } : {}),
           userNotice: noticeCopy,
           canOfferBuiltinPreview: res.canOfferBuiltinPreview ?? (resolvedProviderId !== PROCEDURAL_PROVIDER_ID),

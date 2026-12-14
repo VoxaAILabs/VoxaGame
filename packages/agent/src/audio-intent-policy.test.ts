@@ -1014,6 +1014,37 @@ describe("Item 68 · Explicit Audio Intent Policy & Zero Silent Procedural Fallb
       expect(parseRetryAfterHeaderMs("Thu, 09 Dec 2026 12:00:05 GMT", Date.parse("Thu, 09 Dec 2026 12:00:00 GMT"))).toBe(5000);
       expect(parseRetryAfterHeaderMs("not-a-date")).toBeUndefined();
 
+      const sub402Notice = formatAudioProviderDetailedUnavailableNotice({
+        providerName: "ElevenLabs",
+        capability: "music",
+        classification: {
+          reasonCode: "auth_failed",
+          httpStatus: 402,
+          confirmedNotExecuted: true,
+          providerErrorCode: "subscription_required",
+          providerErrorCategory: "auth_or_plan",
+          safeDiagnostic: "subscription upgrade required [subscription_required] (HTTP 402)",
+        },
+        canOfferAmbientLoop: false,
+      });
+      expect(sub402Notice).toContain("套餐不支持音乐生成");
+      expect(sub402Notice).toContain("升级订阅套餐");
+      expect(sub402Notice).not.toContain("请检查服务商连接");
+
+      const auth401Notice = formatAudioProviderDetailedUnavailableNotice({
+        providerName: "ElevenLabs",
+        capability: "music",
+        classification: {
+          reasonCode: "auth_failed",
+          httpStatus: 401,
+          confirmedNotExecuted: true,
+          providerErrorCategory: "auth_or_plan",
+          safeDiagnostic: "authentication or permission failed (HTTP 401)",
+        },
+        canOfferAmbientLoop: false,
+      });
+      expect(auth401Notice).toContain("请检查服务商连接");
+
       const unknown402Notice = formatAudioProviderDetailedUnavailableNotice({
         providerName: "ElevenLabs",
         capability: "music",
@@ -1029,6 +1060,7 @@ describe("Item 68 · Explicit Audio Intent Policy & Zero Silent Procedural Fallb
       expect(unknown402Notice).toContain("HTTP 402");
       expect(unknown402Notice).toContain("未提供具体原因");
       expect(unknown402Notice).toContain("连续氛围声");
+      expect(unknown402Notice).not.toContain("请检查服务商连接");
     });
   });
 });

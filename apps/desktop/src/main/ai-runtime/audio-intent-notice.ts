@@ -3,6 +3,7 @@ import path from "node:path";
 import {
   BUILTIN_AUDIO_LABEL_ZH,
   formatAudioExternalPendingNotice,
+  formatAudioProviderDetailedUnavailableNotice,
   formatAudioProviderUnavailableNotice,
   formatAudioUnknownOutcomeNotice,
   formatBuiltinPreviewCompletedBadge,
@@ -108,6 +109,25 @@ export function resolveAudioNoticeMessage(
   }
   if (receipt.state === "unknown_outcome") {
     return formatAudioUnknownOutcomeNotice(providerName);
+  }
+  if (
+    receipt.providerErrorCode ||
+    receipt.httpStatus === 402 ||
+    receipt.httpStatus === 429 ||
+    receipt.providerErrorCategory === "payment_unknown"
+  ) {
+    return formatAudioProviderDetailedUnavailableNotice({
+      providerName,
+      capability: receipt.capability,
+      classification: {
+        reasonCode: receipt.reasonCode,
+        confirmedNotExecuted: true,
+        safeDiagnostic: receipt.safeDiagnostic ?? "",
+        ...(receipt.httpStatus !== undefined ? { httpStatus: receipt.httpStatus } : {}),
+        ...(receipt.providerErrorCode ? { providerErrorCode: receipt.providerErrorCode } : {}),
+        ...(receipt.providerErrorCategory ? { providerErrorCategory: receipt.providerErrorCategory } : {}),
+      },
+    });
   }
   return formatAudioProviderUnavailableNotice(providerName, receipt.capability);
 }

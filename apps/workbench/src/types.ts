@@ -761,6 +761,10 @@ export interface WorkbenchMediaJobReadyNotice {
   readonly model: string;
   readonly providerJobId?: string;
   readonly errorMessage?: string;
+  readonly httpStatus?: number;
+  readonly providerErrorCode?: string;
+  readonly providerErrorCategory?: string;
+  readonly reasonCode?: string;
   readonly settledAt: string;
   readonly version: number;
 }
