@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { app } from "electron";
 import {
@@ -758,7 +759,7 @@ export async function runDesktopAgentTurn(
   };
 
   const observedStageEvidenceTools: string[] = [];
-  let stageActionFailed = false;
+  const attemptFailures: string[] = [];
   let resolvedStageTarget: ResolvedDesktopStageSessionTarget | null = null;
   let stageReceiptEmitted = false;
   const emitStageReceiptOnce = (receipt: StageExecutionReceipt) => {
@@ -821,6 +822,11 @@ export async function runDesktopAgentTurn(
                 : {}),
             }
           : undefined;
+      // An inferred stage must not change the creator's selected account or billing route.
+      const pinnedJob = params.request.stageRouting?.jobId;
+      const activeId = pinnedJob ? collectConfiguredDesktopStageCandidates({
+        settings, configuredProviders, byokModelsCache: host.byokModelsCache, credentialsUnreadable,
+      }).find(candidate => candidate.isActiveDefault)?.providerId : undefined;
       const stageResolution = await resolveDesktopStageSessionTarget({
         host,
         settings,
@@ -828,9 +834,15 @@ export async function runDesktopAgentTurn(
         configuredProviders,
         credentialsUnreadable,
         ...(mergedStageAssignments ? { stageAssignments: mergedStageAssignments } : {}),
-        ...(stageRouting.preferredProviderId ? { preferredProviderId: stageRouting.preferredProviderId } : {}),
+        ...(stageRouting.preferredProviderId || activeId ? { preferredProviderId: (stageRouting.preferredProviderId ?? activeId)! } : {}),
         ...(stageRouting.preferredModelId ? { preferredModelId: stageRouting.preferredModelId } : {}),
       });
+      const explicit = mergedStageAssignments?.[stageRouting.stage];
+      if (pinnedJob && stageResolution.ok &&
+          ![explicit?.providerId, explicit?.fallbackProviderId, activeId, stageRouting.preferredProviderId]
+            .includes(stageResolution.target.providerId)) {
+        throw new Error("No authorized provider for the current creation stage");
+      }
       if (!stageResolution.ok) {
         emitStageReceiptOnce(stageResolution.receipt);
         flushStreamRedactor();
@@ -914,7 +926,7 @@ export async function runDesktopAgentTurn(
         }),
         onStageAction: (action, ok) => {
           if (ok) observedStageEvidenceTools.push(action);
-          else stageActionFailed = true;
+          else attemptFailures.push(action.slice(0, 160));
         },
       } : {}),
       authorizeProceduralAudio: (kind) => {
@@ -1259,6 +1271,7 @@ export async function runDesktopAgentTurn(
         ...(stageRouting?.stage ? { deepCreationStage: stageRouting.stage } : {}),
         ...(stageRouting?.deepCreationBudget ? { deepCreationBudget: stageRouting.deepCreationBudget } : {}),
         ...(stageRouting?.blenderCapability ? { blenderCapability: stageRouting.blenderCapability } : {}),
+        ...(params.request.stageRouting?.blenderProbePending ? { blenderProbePending: true } : {}),
         ...(effectiveHostToolCallbacks ? { hostToolCallbacks: effectiveHostToolCallbacks } : {}),
         ...continuation(profile.providerId, effectiveAcpModel),
       });
@@ -1313,15 +1326,17 @@ export async function runDesktopAgentTurn(
       const effectiveEvidence: DesktopStageCompletionEvidence = {
         ...stageRouting.completionEvidence, ...verifiedByCallback, turnMode,
       };
-      const stageReceipt = buildStageExecutionReceipt({
+      const provisional = buildStageExecutionReceipt({
         stage: stageRouting.stage,
         assignment: resolvedStageTarget.assignment,
         result: redactedResult,
         wallTimeMs: Date.now() - stageStartedAt,
         evidence: effectiveEvidence,
-        ...(stageActionFailed && !redactedResult.cancelled &&
-          !hasVerifiedStageCompletionEvidence(stageRouting.stage, effectiveEvidence, redactedResult)
-          ? { status: "failed" as const, unmetNote: "Stage action failed or was rejected" } : {}),
+      });
+      // Only the Host can seal the output. A failed playtest may be repaired in this attempt.
+      const stageReceipt = StageExecutionReceiptSchema.parse({
+        ...provisional, attemptId: params.request.attemptId, runId: randomUUID(),
+        ...(attemptFailures.length ? { attemptFailures: attemptFailures.slice(-128) } : {}),
       });
       emitStageReceiptOnce(stageReceipt);
       return {

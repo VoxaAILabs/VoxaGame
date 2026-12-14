@@ -1048,7 +1048,20 @@ export interface MainToWorkerEnhancePromptCancel {
   enhanceRunId: string;
 }
 
+// Internal utility-process messages only. There is deliberately no renderer RPC method.
+export interface VisualReviewRequest {
+  type: "run_visual_review";
+  requestId: string;
+  scope: { projectId: string; projectSessionId: string; jobId: string; revision: number; artifactDigestHex: string };
+  kind: "review" | "compare";
+  systemPrompt: string;
+  userPrompt: string;
+  frames: { mimeType: "image/png" | "image/jpeg" | "image/webp"; base64: string;
+    slotLabel: string; role: "clean_gameplay" | "hud_overlay" | "action_burst" }[];
+}
+
 export type MainToWorkerMessage =
+  | { type: "visual_review_result"; requestId: string; response?: { modelId: string; text: string } }
   | MainToWorkerRpcRequest
   | { type: "play_session_result"; runId: string; result: unknown }
   | { type: "play_session_error"; runId: string; name: string; message: string }
@@ -1198,6 +1211,8 @@ export interface WorkerToMainReady {
 }
 
 export type WorkerToMainMessage =
+  | VisualReviewRequest
+  | { type: "cancel_visual_review"; requestId: string }
   | WorkerToMainReady
   | WorkerToMainRpcResponse
   | WorkerToMainEventPush

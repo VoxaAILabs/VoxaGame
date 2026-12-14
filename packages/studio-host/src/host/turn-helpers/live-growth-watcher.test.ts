@@ -1554,10 +1554,11 @@ describe("LiveGrowthWatcher & StudioHost integration", () => {
     releaseTurn();
     const res = await turnPromise;
     expect(res.committed).toBe(true);
+    await host.awaitCreationReview();
     const jobReceipt = JSON.parse(
       await readFile(path.join(projectDir, ".pressmake", "creation-job.json"), "utf8"),
     ) as { stage: string; playabilityVerified: boolean; visualReviewStatus: string; deliverableRevision?: number };
-    expect(jobReceipt.stage).toBe("visual_review");
+    expect(jobReceipt.stage).toBe("stopped_with_gaps");
     expect(jobReceipt.playabilityVerified).toBe(true);
     expect(jobReceipt.visualReviewStatus).toBe("pending_visual_review");
     expect(jobReceipt.deliverableRevision).toBeUndefined();

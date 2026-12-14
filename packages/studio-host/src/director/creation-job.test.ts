@@ -376,6 +376,12 @@ describe("Wave 1C Studio-Host — decoupled LookSpec, zero boilerplate tax & leg
             settled: true,
             cancelled: false,
             finalText: "Built initial playable draft.",
+            stageReceipt: {
+              stage: "bootstrap-playable", status: "pending", attemptId: runReq.attemptId, runId: "repair-1",
+              assignedProviderId: "mock", assignedModelId: "mock-model", actualModelId: "mock-model",
+              attemptFailures: ["pressmake_playtest_candidate"], inputTokens: 371976, outputTokens: 148508,
+              estimatedCostUsd: 0.42, wallTimeMs: 1352467, updatedAtIso: new Date().toISOString(),
+            },
             provider: "mock",
             modelId: "mock-model",
             inputTokens: 10,
@@ -488,7 +494,7 @@ describe("Wave 1C Studio-Host — decoupled LookSpec, zero boilerplate tax & leg
       expect(await loadCreationJobReceipt(projectDir)).toBeNull();
 
       // 2. Valid initial create commits v1 and persists the authoritative CreationJob receipt
-      const firstPrompt = "Build a tactile neon mountain rally prototype with wet reflections.";
+      const firstPrompt = "Build an AAA open-world neon mountain rally prototype with WebGPU and wet reflections.";
       const v1 = await host.submitAgentTurn({
         projectId: opened.project.projectId,
         projectSessionId: opened.projectSessionId,
@@ -500,11 +506,26 @@ describe("Wave 1C Studio-Host — decoupled LookSpec, zero boilerplate tax & leg
       expect(v1.revision?.revision).toBe(1);
 
       const receiptPath = path.join(projectDir, ".pressmake", "creation-job.json");
+      await host.awaitCreationReview();
       const committedReceiptRaw = await readFile(receiptPath, "utf8");
       const committedReceipt = await loadCreationJobReceipt(projectDir);
       expect(committedReceipt).not.toBeNull();
-      expect(committedReceipt!.stage).toBe("visual_review");
+      expect(committedReceipt!.stage).toBe("stopped_with_gaps");
+      expect(committedReceipt!.stageReceipts).toContainEqual(expect.objectContaining({
+        stage: "visual-critic", status: "skipped_unmet", outcome: "critic_unavailable",
+      }));
       expect(committedReceipt!.activeDraftRevision).toBe(1);
+      expect(committedReceipt!.depthMode).toBe("deep-aaa");
+      expect(committedReceipt!.stageReceipts?.[0]).toMatchObject({
+        stage: "bootstrap-playable", status: "completed", inputTokens: 371976, outputTokens: 148508,
+        attemptFailures: ["pressmake_playtest_candidate"], artifactDigestHex: v1.revision!.artifactDigestHex,
+      });
+      expect(committedReceipt!.totalEstimatedCostUsd).toBeCloseTo(0.42);
+      expect(committedReceipt!.machineChecks?.[0]?.webgpu).toBe("pending");
+      const progress = await host.getCreationJobProgress();
+      expect(progress).toMatchObject({ terminal: true, hasOwner: false, resumable: false });
+      expect(progress?.activeStage).toBeUndefined();
+      expect(progress!.elapsedMs).toBeLessThan(1352467);
       expect(committedReceipt!.originalPrompt).toBe(firstPrompt);
 
       // 3. Stale concurrent create (expectedRevision: 0, stale expectedCasVersion: 0) MUST be rejected by CAS
@@ -784,7 +805,21 @@ describe("Wave 2D — Targeted Refinement Loop (<= 3 rounds), Top-2 Defect Selec
           contactSheetPaths.push(rel);
           framePathByVp.set(vp.id, rel);
         }
-        const cleanRel = framePathByVp.get("desktop") ?? contactSheetPaths[0]!;
+        const captures = await Promise.all(params.profile.viewports.map(async vp => {
+          const file = path.join(framesDir, "hud-" + vp.id + ".png");
+          await writeFile(file, png1);
+          const hudRel = path.relative(params.evidenceBaseDir!, file).split(path.sep).join("/");
+          return {
+            schemaVersion: 2 as const, artifactDigestHex: params.artifact.artifactDigestHex, seed: params.seed,
+            backend: "webgl2" as const, viewport: { id: vp.id, width: vp.width, height: vp.height, dpr: 1 },
+            exposure: 1, qualityTier: "high-desktop", frames: [
+              { id: "clean-1", kind: "clean_frame" as const, cameraLabel: "gameplay-action",
+                tick: 15, timestampMs: 250, relPath: framePathByVp.get(vp.id)!, sha256Hex: sha256Hex(png1) },
+              { id: "hud-1", kind: "hud_frame" as const, cameraLabel: "hud-action",
+                tick: 15, timestampMs: 250, relPath: hudRel, sha256Hex: sha256Hex(png1) },
+            ],
+          };
+        }));
         const requiredIds = Array.from(
           new Set([
             ...params.profile.mandatoryAssertions,
@@ -806,30 +841,8 @@ describe("Wave 2D — Targeted Refinement Loop (<= 3 rounds), Top-2 Defect Selec
           visualGateMode: params.profile.visualGateMode ?? "visual-review-v2",
           playabilityStatus: "verified",
           visualDeliveryStatus: "pending_visual_review",
-          ...(!omitManifest
-            ? {
-                visualReviewEvidence: {
-                  schemaVersion: 2,
-                  artifactDigestHex: params.artifact.artifactDigestHex,
-                  seed: params.seed,
-                  backend: "webgl2",
-                  viewport: { id: "desktop", width: 1280, height: 720, dpr: 1 },
-                  exposure: 1,
-                  qualityTier: "high-desktop",
-                  frames: [
-                    {
-                      id: "clean-1",
-                      kind: "clean_frame",
-                      tick: 15,
-                      timestampMs: 250,
-                      relPath: cleanRel,
-                      sha256Hex: sha256Hex(png1),
-                    },
-                  ],
-                  createdAt: "2026-12-14T00:00:00.000Z",
-                },
-              }
-            : {}),
+          ...(!omitManifest ? { visualReviewEvidence: captures.find(m => m.viewport.id === "desktop")!,
+            visualReviewManifests: captures } : {}),
           seed: params.seed,
           startSceneId: params.startSceneId,
           environments: params.profile.viewports.map((vp) => ({
@@ -973,8 +986,11 @@ describe("Wave 2D — Targeted Refinement Loop (<= 3 rounds), Top-2 Defect Selec
       });
       expect(v1.committed, v1.errorMessage).toBe(true);
       expect(v1.revision?.revision).toBe(1);
-      expect(v1.evidence?.visualCriticVerdict?.overallScore).toBe(86);
-      expect(v1.evidence?.visualDeliveryStatus).toBe("visual_passed");
+      expect(v1.evidence?.visualCriticVerdict).toBeUndefined();
+      await host1.awaitCreationReview();
+      const final = await host1.getRevisionEvidence({ projectId, projectSessionId: opened1.projectSessionId, revision: 1 });
+      expect(final.evidence.visualCriticVerdict?.overallScore).toBe(86);
+      expect(final.evidence.visualDeliveryStatus).toBe("visual_passed");
     } finally {
       // Close Host 1 & SQLite completely!
       await host1.closeProject().catch(() => {});
@@ -1037,6 +1053,11 @@ describe("Wave 2D — Targeted Refinement Loop (<= 3 rounds), Top-2 Defect Selec
         return {
           dimensionScores: [
             { dimension: "lighting_pbr_reflections", score: 62, rationale: "Chalky fake puddles." },
+            { dimension: "composition_spatial_depth", score: 75, rationale: "Clear skyline." },
+            { dimension: "geometry_proportion", score: 72, rationale: "Readable scale." },
+            { dimension: "atmosphere_color_cohesion", score: 75, rationale: "Clear palette." },
+            { dimension: "motion_camera_craft", score: 70, rationale: "Stable shot." },
+            { dimension: "gameplay_readability", score: 72, rationale: "Readable track." },
           ],
           overallScore: 71,
           minCriticalScore: 62,
@@ -1131,7 +1152,10 @@ describe("Wave 2D — Targeted Refinement Loop (<= 3 rounds), Top-2 Defect Selec
         expectedCasVersion: openedBad.pointers.casVersion,
       });
       expect(v1Bad.committed, v1Bad.errorMessage).toBe(true);
-      expect(v1Bad.evidence?.visualCriticVerdict?.decision).toBe("needs_targeted_refinement");
+      await badHost.awaitCreationReview();
+      const badEvidence = await badHost.getRevisionEvidence({ projectId: openedBad.project.projectId,
+        projectSessionId: openedBad.projectSessionId, revision: 1 });
+      expect(badEvidence.evidence.visualCriticVerdict?.decision).toBe("needs_targeted_refinement");
 
       // Ship check rejects low score / blocker / unmet
       const badShip = await badHost.runFullShipVerification({
@@ -1242,6 +1266,8 @@ describe("Wave 2D — Targeted Refinement Loop (<= 3 rounds), Top-2 Defect Selec
             browserVersion: "136",
             gpuBackend: "angle-metal",
             renderMode: "hardware",
+            actionFrameCadence: { mode: "representative-action-raf", intervals: 600, measuredMs: 10000,
+              medianFrameIntervalMs: 16.7, p95FrameIntervalMs: 17, over33ms: 0, over50ms: 0 },
             webgl2Available: true,
             viewportId: vp.id,
             viewportWidth: vp.width,
@@ -1479,11 +1505,12 @@ describe("Wave 2D — Targeted Refinement Loop (<= 3 rounds), Top-2 Defect Selec
       });
 
       expect(res.committed, res.errorMessage).toBe(true);
+      expect(res.revision?.revision).toBe(1);
+      expect(res.evidence?.visualCriticVerdict).toBeUndefined();
+      await host.awaitCreationReview();
       expect(rejectedRounds).toEqual([1]);
-      // Round 2 was TRULY committed as v2 in SQLite (NOT stamped onto old v1!)
-      expect(res.revision?.revision).toBe(2);
-      expect(res.evidence?.visualCriticVerdict?.overallScore).toBe(86);
-      expect(res.evidence?.visualDeliveryStatus).toBe("visual_passed");
+      expect(res.revision?.revision).toBe(1);
+      expect((await host.getProjectState()).pointers.previewRev).toBe(2);
 
       const v1Ev = await host.getRevisionEvidence({
         projectId,
@@ -1689,7 +1716,7 @@ describe("Wave 3D — CreationJobManager deep mode, pause/resume/cancel, receipt
     expect(progressSnap.activeStage).toBe("asset-production");
     expect(progressSnap.paused).toBe(true);
     expect(progressSnap.resumable).toBe(true);
-    expect(progressSnap.elapsedMs).toBe(45_000);
+    expect(progressSnap.elapsedMs).toBe(65_000);
     expect(progressSnap.estimatedCostUsd).toBeCloseTo(0.2, 5);
     expect(progressSnap.activeAssetJobs).toHaveLength(1);
 

@@ -1,5 +1,6 @@
 import {
   LiveStageProgressSnapshotSchema,
+  CREATION_LEASE_MS,
   type ActiveAssetJobSnapshot,
   type CreationDepthMode,
   type DeepCreationStageId,
@@ -318,6 +319,10 @@ export function formatDeepStageUnmetHint(unmetRequirements: readonly string[]): 
 export function projectDeepStageTimelinePresentation(
   snapshot: LiveStageProgressSnapshot,
 ): DeepStageTimelinePresentation {
+  const live = snapshot.hasOwner === true && !!snapshot.heartbeatAtIso &&
+    Math.abs(Date.now() - Date.parse(snapshot.heartbeatAtIso)) <= CREATION_LEASE_MS &&
+    !snapshot.terminal && !snapshot.paused && !!snapshot.activeStage &&
+    snapshot.stageReceipts.some(r => r.stage === snapshot.activeStage && r.status === "running");
   const receiptByStage = new Map(snapshot.stageReceipts.map((entry) => [entry.stage, entry]));
   const totalStages = snapshot.depthMode === "fast-prototype" ? 1 : DEEP_STAGE_ORDER.length;
   const stageList =
@@ -338,10 +343,10 @@ export function projectDeepStageTimelinePresentation(
           receipt.wallTimeMs > 0),
     );
     const status = receipt
-      ? receipt.status === "completed" && !honestCompleted
+      ? (receipt.status === "running" && !live) || (receipt.status === "completed" && !honestCompleted)
         ? "pending"
         : receipt.status
-      : snapshot.activeStage === stage
+      : (snapshot.paused || live) && snapshot.activeStage === stage
         ? snapshot.paused
           ? "paused"
           : "running"
@@ -364,6 +369,20 @@ export function projectDeepStageTimelinePresentation(
   let headline: string;
   if (snapshot.paused) {
     headline = tr("已暂停 · 可继续", "Paused · Resumable");
+  } else if (!live && !allDone) {
+    const review = receiptByStage.get("visual-critic");
+    const last = receiptByStage.get("targeted-refinement") ?? review;
+    headline = snapshot.stageReceipts.some(r => r.status === "cancelled")
+      ? tr("已停止", "Stopped")
+      : last?.outcome === "critic_unavailable"
+        ? tr("画面评审不可用 · 保留可玩版", "Visual review unavailable · Playable version kept")
+        : last?.outcome === "visual_passed"
+          ? tr("画面评审已通过", "Visual review passed")
+          : last?.outcome === "needs_targeted_refinement" || last?.outcome === "rejected_regression"
+            ? tr("保留可玩版 · 画面仍需精修", "Playable version kept · Visual polish needed")
+            : snapshot.bestRevision || stages[0]?.completed
+              ? tr("草稿可玩 · 等待评审", "Playable draft · Awaiting review")
+              : tr("创作已停止", "Creation stopped");
   } else if (allDone) {
     headline =
       snapshot.depthMode === "fast-prototype"
@@ -379,13 +398,28 @@ export function projectDeepStageTimelinePresentation(
       : tr("草稿可玩", "Playable draft");
   }
 
+  if (live && snapshot.waitingFor === "assets" && runningAssetLabels.length) {
+    headline = runningAssetLabels.slice(0, 2).join(" · ");
+  } else if (live && snapshot.waitingFor && !runningAssetLabels.length) {
+    const labels = {
+      entry: tr("正在制作可玩草稿", "Building the playable draft"),
+      verification: tr("正在验证操作与性能", "Checking controls and performance"),
+      assets: tr("正在制作素材", "Preparing assets"),
+      frames: tr("正在核验实机画面", "Checking captured frames"),
+      review: tr("正在复核实机画面", "Reviewing gameplay frames"),
+      refinement: tr("正在精修画面", "Refining the visuals"),
+      commit: tr("正在保存验证通过的版本", "Saving the verified version"),
+    };
+    headline = labels[snapshot.waitingFor];
+  }
   const elapsedText = formatDeepStageElapsed(snapshot.elapsedMs);
   const progressParts = [`${completedCount}/${totalStages}`, elapsedText];
   if (snapshot.estimatedCostUsd > 0) {
     progressParts.push(`$${snapshot.estimatedCostUsd.toFixed(2)}`);
   }
 
-  const showControlBar = isRefinableMode && !allDone && snapshot.resumable;
+  const showControlBar = isRefinableMode && !allDone && !snapshot.terminal &&
+    (live || (snapshot.paused && snapshot.resumable));
   return {
     depthMode: snapshot.depthMode,
     depthModeLabel: formatDeepCreationModeLabel(snapshot.depthMode),
@@ -395,9 +429,9 @@ export function projectDeepStageTimelinePresentation(
     completedCount,
     totalStages,
     showControlBar,
-    showPauseResume: showControlBar,
+    showPauseResume: showControlBar && snapshot.resumable,
     isPaused: snapshot.paused,
-    showStopRefining: showControlBar,
+    showStopRefining: showControlBar && live,
     pauseResumeLabel: snapshot.paused ? tr("继续", "Resume") : tr("暂停", "Pause"),
     stopRefiningLabel: tr("停止精修（保留当前可玩版）", "Stop refining (keep playable)"),
     unmetHint: formatDeepStageUnmetHint(snapshot.unmetRequirements),

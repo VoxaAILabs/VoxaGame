@@ -2103,6 +2103,10 @@ rl.on("line", (line) => {
     send({ id: msg.id, result: { serverInfo: { name: "codex-text", version: "0.173.0" } } });
     return;
   }
+  if (msg.method === "model/list") {
+    send({ id: msg.id, result: { data: [{ id: "gpt-6.2-sol", inputModalities: ["text", "image"] }] } });
+    return;
+  }
   if (msg.method === "config/read") {
     send({ id: msg.id, result: { config: { mcp_servers: { blender_mcp: {} } } } });
     return;
@@ -2114,6 +2118,7 @@ rl.on("line", (line) => {
   if (msg.method === "thread/start") {
     startCapture = {
       ephemeral: msg.params?.ephemeral,
+      shell: msg.params?.config?.["features.shell_tool"],
       permissions: msg.params?.permissions,
       dynamicTools: msg.params?.dynamicTools,
       developerInstructions: msg.params?.developerInstructions,
@@ -2132,7 +2137,8 @@ rl.on("line", (line) => {
   }
   if (msg.method === "turn/start") {
     send({ id: msg.id, result: { turn: { id: "turn_text_1" } } });
-    send({ method: "item/agentMessage/delta", params: { threadId: "thr_text_1", turnId: "turn_text_1", delta: JSON.stringify({ ...startCapture, turnEffort: msg.params?.effort }) } });
+    send({ method: "item/started", params: { threadId: "thr_text_1", turnId: "turn_text_1", item: { type: "userMessage", id: "input" } } });
+    send({ method: "item/agentMessage/delta", params: { threadId: "thr_text_1", turnId: "turn_text_1", delta: JSON.stringify({ ...startCapture, images: msg.params.input.filter(i => i.type === "image").length, turnEffort: msg.params?.effort }) } });
     send({ method: "turn/completed", params: { threadId: "thr_text_1", turn: { id: "turn_text_1", status: "completed" } } });
   }
 });
@@ -2200,6 +2206,21 @@ rl.on("line", (line) => {
       // Pure-text ephemeral calls must NOT acquire/leak throwaway entries in CodexServerPool
       expect(pool.getStats().misses).toBe(0);
       expect(pool.getStats().warmCount).toBe(0);
+      const critic = new CodexCodingSession({
+        blindReview: true, modelId: "gpt-6.2-sol", sandboxBaseDir: path.join(tempDir, "blind-sandbox"),
+        spawnSpec: { command: process.execPath, args: [serverScript] },
+      });
+      const result = await critic.run({
+        mode: "text", attemptId: "anonymous", workspaceDir: ws, userPrompt: "JSON", systemPrompt: "BLIND",
+        command: { commandId: "anonymous", kind: "create", projectId: "anonymous", prompt: "JSON",
+          expectedRevision: 0, expectedCasVersion: 0, workerEpoch: 1, createdAt: new Date().toISOString(),
+          expiresAt: "2099-01-01T00:00:00.000Z" },
+        userAttachments: Array.from({ length: 6 }, (_, i) => ({ id: String(i), mediaType: "image/png",
+          dataUrl: "data:image/png;base64," + makeRealPng().toString("base64") })),
+      });
+      expect(result.settled, result.errorMessage).toBe(true);
+      expect(JSON.parse(result.finalText)).toMatchObject({ ephemeral: true, shell: false, images: 6,
+        dynamicTools: [], webSearch: "disabled", blenderEnabled: false, developerInstructions: "BLIND" });
     } finally {
       await pool.disposeAll();
     }

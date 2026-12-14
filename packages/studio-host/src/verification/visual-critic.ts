@@ -3,6 +3,7 @@ import { realpath } from "node:fs/promises";
 import path from "node:path";
 import {
   VisualCriticDefectSchema,
+  visualCriticRequestBody,
   VisualCriticDimensionIdSchema,
   VisualCriticPairwiseResultSchema,
   VisualCriticVerdictSchema,
@@ -81,7 +82,17 @@ export interface BlindPairwiseComparisonPacket {
   readonly rightFrames: readonly BlindVisualCriticFrame[];
 }
 
+export interface VisualReviewScope {
+  projectId: string;
+  projectSessionId: string;
+  jobId: string;
+  revision: number;
+  artifactDigestHex: string;
+}
+
 export interface VisualCriticModelAdapter {
+  bindReview?: (scope: VisualReviewScope) => VisualCriticModelAdapter;
+  readonly requiresDualViewport?: boolean;
   readonly modelId: string;
   evaluateBlindFrames(
     packet: BlindVisualCriticPacket,
@@ -280,6 +291,11 @@ function selectManifestFramesForReview(
     selected.push(frame);
   };
 
+  // Prioritize both viewports even when bursts exceed the packet limit.
+  if (frames.some(f => f.id.startsWith("desktop-")) && frames.some(f => f.id.startsWith("mobile-"))) {
+    addFrame(frames.find(f => f.id.startsWith("desktop-")));
+    addFrame(frames.find(f => f.id.startsWith("mobile-")));
+  }
   // Guarantee coverage across clean, HUD, and action burst frames first.
   addFrame(frames.find((f) => f.kind === "clean_frame"));
   addFrame(frames.find((f) => f.kind === "hud_frame"));
@@ -351,7 +367,7 @@ function buildBlindEvaluationUserPrompt(params: {
     params.originalPrompt.trim(),
   ];
   if (params.hardConstraints.length > 0) {
-    lines.push("", "Explicit Creator Hard Constraints (every constraint MUST be verified visually):");
+    lines.push("", "Explicit Creator Hard Constraints (evaluate visible outcomes only. The host independently checks renderer and asset provenance. Never infer these from pixels):");
     params.hardConstraints.forEach((constraint, idx) => {
       lines.push(`${idx + 1}. ${constraint}`);
     });
@@ -454,7 +470,9 @@ export async function buildBlindVisualCriticPacket(
   for (let i = 0; i < selectedFrames.length; i += 1) {
     const frame = selectedFrames[i]!;
     const bytes = verifiedBytesByFrameId.get(frame.id)!;
-    const mimeType = detectImageMimeType(bytes) ?? "image/png";
+    const mimeType = detectImageMimeType(bytes);
+    if (!mimeType) return { ok: false, blindIsolationVerified: false, artifactDigestHex: manifest.artifactDigestHex,
+      evidenceManifestHash, reason: "Unrecognized frame encoding" };
     blindFrames.push({
       slotLabel: `Frame ${i + 1}`,
       role: mapFrameKindToBlindRole(frame.kind),
@@ -568,6 +586,11 @@ export function adjudicateVisualCriticResponse(params: {
   now?: string;
 }): EvaluateBlindVisualCriticResult {
   const payload = extractJsonObject(params.rawResponse);
+  if (!Array.isArray(payload.dimensionScores) || payload.dimensionScores.length !== VISUAL_CRITIC_DIMENSIONS.length ||
+      !Array.isArray(payload.defects) || !Array.isArray(payload.unmetUserRequirements) ||
+      !payload.unmetUserRequirements.every(item => typeof item === "string") ||
+      typeof payload.overallScore !== "number" || typeof payload.minCriticalScore !== "number" ||
+      typeof payload.confidence !== "number") throw new Error("Incomplete visual critic verdict");
 
   const rawDimensions = Array.isArray(payload.dimensionScores) ? payload.dimensionScores : [];
   const dimensionScores: VisualCriticDimensionScore[] = rawDimensions.map((entry) => {
@@ -870,11 +893,16 @@ export async function compareCandidatesBlindAB(
     if (rawWinner !== "left" && rawWinner !== "right" && rawWinner !== "tie") {
       return { ok: false, reason: `Invalid pairwise winner "${rawWinner}"` };
     }
-    const rawDelta = Number(parsed.scoreDelta ?? 0);
+    if (typeof parsed.scoreDelta !== "number" || !String(parsed.rationale ?? "").trim()) {
+      return { ok: false, reason: "Incomplete comparison verdict" };
+    }
+    const rawDelta = parsed.scoreDelta;
     if (!Number.isFinite(rawDelta)) {
       return { ok: false, reason: "Pairwise scoreDelta must be a finite number" };
     }
-    const clampedMag = Math.min(100, Math.abs(rawDelta));
+    if (Math.abs(rawDelta) > 100 || (rawWinner === "right" && rawDelta <= 0) ||
+        (rawWinner === "left" && rawDelta >= 0)) return { ok: false, reason: "Inconsistent comparison verdict" };
+    const clampedMag = Math.abs(rawDelta);
     const leftCandidate: "A" | "B" = presentedOrder[0];
     const rightCandidate: "A" | "B" = presentedOrder[1];
 
@@ -937,31 +965,14 @@ export function createOpenAiCompatibleVisualCriticAdapter(
     const timer = setTimeout(() => timeoutController.abort(new Error("Visual critic request timed out")), timeoutMs);
     const mergedSignal = signal ? AbortSignal.any([signal, timeoutController.signal]) : timeoutController.signal;
     try {
-      const content: Array<Record<string, unknown>> = [
-        { type: "text", text: userPrompt },
-        ...frames.flatMap((frame) => [
-          { type: "text", text: `${frame.slotLabel} (${frame.role})` },
-          {
-            type: "image_url",
-            image_url: { url: `data:${frame.mimeType};base64,${frame.base64}` },
-          },
-        ]),
-      ];
       const res = await fetchFn(endpoint, {
         method: "POST",
         headers: {
           "content-type": "application/json",
           authorization: `Bearer ${config.apiKey}`,
         },
-        body: JSON.stringify({
-          model: config.modelId,
-          temperature: 0,
-          response_format: { type: "json_object" },
-          messages: [
-            { role: "system", content: systemPrompt },
-            { role: "user", content },
-          ],
-        }),
+        body: JSON.stringify(visualCriticRequestBody("openai-completions", config.modelId, systemPrompt, userPrompt, frames)),
+        redirect: "error",
         signal: mergedSignal,
       });
       if (!res.ok) {
@@ -1026,27 +1037,14 @@ export function createGeminiVisualCriticAdapter(
     const timer = setTimeout(() => timeoutController.abort(new Error("Gemini visual critic timed out")), timeoutMs);
     const mergedSignal = signal ? AbortSignal.any([signal, timeoutController.signal]) : timeoutController.signal;
     try {
-      const parts: Array<Record<string, unknown>> = [
-        { text: userPrompt },
-        ...frames.flatMap((frame) => [
-          { text: `${frame.slotLabel} (${frame.role})` },
-          { inlineData: { mimeType: frame.mimeType, data: frame.base64 } },
-        ]),
-      ];
       const res = await fetchFn(endpoint, {
         method: "POST",
         headers: {
           "content-type": "application/json",
           "x-goog-api-key": config.apiKey,
         },
-        body: JSON.stringify({
-          systemInstruction: { parts: [{ text: systemPrompt }] },
-          contents: [{ role: "user", parts }],
-          generationConfig: {
-            temperature: 0,
-            responseMimeType: "application/json",
-          },
-        }),
+        body: JSON.stringify(visualCriticRequestBody("google-generative-ai", config.modelId, systemPrompt, userPrompt, frames)),
+        redirect: "error",
         signal: mergedSignal,
       });
       if (!res.ok) {

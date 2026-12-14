@@ -16,6 +16,7 @@ import {
   TurnCommandSchema,
   VisualCriticVerdictSchema,
   VisualReviewEvidenceManifestSchema,
+  reviewManifestForEvidence,
   WorldThemeIdSchema,
   canonicalJson,
   evaluatePromotionGate,
@@ -592,6 +593,14 @@ export class LocalLedger {
         worker_epoch INTEGER NOT NULL DEFAULT 1,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS creation_requirements (
+        attempt_id TEXT PRIMARY KEY, project_id TEXT NOT NULL, webgpu INTEGER NOT NULL, blender INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS creation_blender_proofs (
+        project_id TEXT NOT NULL, revision INTEGER NOT NULL, digest TEXT NOT NULL, receipt_key TEXT NOT NULL,
+        PRIMARY KEY (project_id, revision, digest)
       );
 
       CREATE TABLE IF NOT EXISTS attempts (
@@ -1707,6 +1716,48 @@ export class LocalLedger {
     return nextVersion;
   }
 
+  // Bind requirements to the creating attempt, never to a mutable project file.
+  bindCreationRequirements(projectId: string, attemptId: string, constraints: readonly string[]): void {
+    if (this.getProjectSyncState(projectId)?.activeAttemptId !== attemptId) {
+      throw new LedgerConflictError("Creation requirements lost attempt ownership");
+    }
+    this.db.prepare("INSERT OR IGNORE INTO creation_requirements VALUES (?, ?, ?, ?)").run(
+      attemptId, projectId, Number(constraints.some(c => c.startsWith("WebGPU "))),
+      Number(constraints.some(c => c.startsWith("Blender "))));
+  }
+
+  recordBlenderAdoption(projectId: string, revision: number, digest: string, key: string): void {
+    if (!key || this.getRevision(projectId, revision)?.artifactDigestHex !== digest ||
+        this.getProjectSyncState(projectId)?.previewRev !== revision) {
+      throw new LedgerConflictError("Blender proof lost revision ownership");
+    }
+    this.db.prepare("INSERT OR REPLACE INTO creation_blender_proofs VALUES (?, ?, ?, ?)").run(
+      projectId, revision, digest, key);
+  }
+
+  creationMachineChecks(projectId: string, revision: number, ev: PlaytestEvidence) {
+    const required = this.db.prepare(`
+      SELECT c.webgpu, c.blender FROM creation_requirements c
+      JOIN attempts a ON a.attempt_id = c.attempt_id AND a.project_id = c.project_id
+      JOIN revisions r ON r.project_id = a.project_id AND r.command_id = a.command_id
+      WHERE c.project_id = ? AND r.revision = 1`).get(projectId);
+    const gpu = ev.gpuCapabilityProbe;
+    const webgpu = !gpu || gpu.confidence !== "verified" ? "pending" as const :
+      gpu.activeBackend === "webgpu" && !gpu.isSoftwareFallback && !gpu.deviceLostCount &&
+      ev.environments.every(env => !env.gameplayCanvasBackend || env.gameplayCanvasBackend === "webgpu")
+        ? "satisfied" as const : "unmet" as const;
+    const adopted = this.db.prepare(
+      "SELECT receipt_key FROM creation_blender_proofs WHERE project_id = ? AND revision = ? AND digest = ?",
+    ).get(projectId, revision, ev.artifactDigestHex);
+    const blender = adopted ? "satisfied" as const : "unmet" as const;
+    const gaps: string[] = [];
+    if (required?.webgpu && webgpu !== "satisfied") gaps.push(webgpu === "pending"
+      ? "WebGPU backend pending verification" : "WebGPU backend gap: verified WebGPU required");
+    if (required?.blender && blender !== "satisfied") gaps.push("Blender pipeline gap: verified adoption required");
+    return { gaps, check: { revision, artifactDigestHex: ev.artifactDigestHex,
+      ...(required?.webgpu ? { webgpu } : {}), ...(required?.blender ? { blender } : {}) } };
+  }
+
   getProjectSyncState(projectId: string): ProjectSyncState | null {
     const row = this.db
       .prepare(`SELECT * FROM projects WHERE project_id = ?`)
@@ -2283,7 +2334,10 @@ export class LocalLedger {
 
   private verifyVisualReviewManifestFiles(evidence: PlaytestEvidence): void {
     const verdict = evidence.visualCriticVerdict;
-    const manifest = evidence.visualReviewEvidence ?? evidence.visualAssessment?.visualReviewEvidence;
+    const manifest = reviewManifestForEvidence(evidence);
+    if (verdict?.decision === "visual_passed" && !manifest) {
+      throw new PromotionGateError("Inconsistent desktop and mobile visual capture");
+    }
     if (!verdict) return;
 
     if (verdict.artifactDigestHex !== evidence.artifactDigestHex) {
@@ -3295,14 +3349,18 @@ export class LocalLedger {
     }
     if (!options?.allowPreviewPublish) {
       const policy = this.getProjectPolicy(projectId);
+      const { gaps } = this.creationMachineChecks(projectId, revision, ev);
+      if (gaps.length) throw new PromotionGateError(gaps.join(", "));
       const visualGateMode = resolveVisualGateMode(ev, policy?.profile);
       if (visualGateMode === "visual-review-v2") {
-        const manifest = ev.visualReviewEvidence ?? ev.visualAssessment?.visualReviewEvidence;
+        const manifest = reviewManifestForEvidence(ev);
+        this.verifyVisualReviewManifestFiles(ev);
         const digestBound =
           ev.artifactDigestHex === rev.artifactDigestHex &&
           (!manifest || manifest.artifactDigestHex === rev.artifactDigestHex);
         const deliveryStatus = resolveVisualDeliveryStatus(ev, policy?.profile);
-        if (!digestBound || !isVisuallyDeliverable(ev, policy?.profile)) {
+        const verifiedPair = !ev.visualReviewManifests || (manifest && ev.visualCriticVerdict?.decision === "visual_passed");
+        if (!verifiedPair || !digestBound || !isVisuallyDeliverable(ev, policy?.profile)) {
           throw new PromotionGateError(
             `Cannot publish v${revision}: visual-review-v2 requires digest-matching visualDeliveryStatus="visual_passed" (got "${deliveryStatus}") before formal publication`,
           );
@@ -3628,7 +3686,10 @@ export class LocalLedger {
         if (verdict.decision !== "visual_passed") continue;
         if (!evaluateVisualCriticGate(verdict).passed) continue;
         this.verifyVisualReviewManifestFiles(ev);
-        const manifest = ev.visualReviewEvidence ?? ev.visualAssessment?.visualReviewEvidence;
+        // The ship orchestrator copies a singular manifest when supplied. Never overwrite
+        // fresh viewport paths with a flattened historical set. Its verdict is rechecked
+        // against the fresh combined hash and files during promotion.
+        const manifest = ev.visualReviewManifests ? undefined : reviewManifestForEvidence(ev);
         return {
           evidence: ev,
           verdict,

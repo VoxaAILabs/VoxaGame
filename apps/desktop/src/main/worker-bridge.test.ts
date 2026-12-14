@@ -17,7 +17,7 @@ import { LocalCasStore } from "@pressmake/core";
 import { sha256Hex } from "@pressmake/protocol/node";
 import { expect, it, vi } from "vitest";
 import { attachStudioHost } from "../worker/studio-worker.js";
-import type { MainToWorkerRpcRequest } from "../shared/ipc-contract.js";
+import type { MainToWorkerRpcRequest, VisualReviewRequest } from "../shared/ipc-contract.js";
 import type { DesktopAiRuntime, MainAgentTurnRequest } from "./ai-runtime.js";
 import { StudioWorkerBridge, resolveExternalStagingBaseDir } from "./worker-bridge.js";
 
@@ -1101,3 +1101,217 @@ it("waits for cancellation settlement and the Worker shutdown ACK before disposi
     await rm(fixture.root, { recursive: true, force: true });
   }
 });
+
+it.each(["win", "preempt", "cancel", "restart", "slow", "pause", "mismatch", "unsafe"] as const)(
+  "drives the background review across the actual utility port, %s", async scenario => {
+  fixture.root = await mkdtemp(path.join(os.tmpdir(), "review-port-"));
+  fixture.attach = attachStudioHost;
+  const dir = path.join(fixture.root, "game");
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const requests: VisualReviewRequest[] = [];
+  const authors: MainAgentTurnRequest[] = [];
+  const images = [90, 150, 180, 230].map(shade => encodePngRgba({
+    width: 2, height: 2, rgba: new Uint8Array(16).fill(shade),
+  }));
+  const runtime = {
+    releaseTurnPin: vi.fn(), disposeAll: vi.fn(async () => {}),
+    async runAgentTurn(params: MainAgentTurnRequest) {
+      authors.push(params);
+      const req = params.request;
+      if (req.stageRouting?.stage === "bootstrap-playable") {
+        await writeFile(path.join(req.workspaceDir, "design-constraints.json"), JSON.stringify({
+          schemaVersion: 1, gameTitle: "Original", engineId: "three-3d", creatorRequest: req.command.prompt,
+          coreFantasy: "Mountain rally", coreLoop: "Drive", keyChoices: ["Drift"], lockedRules: [],
+          visualDirection: { palette: ["#111111", "#eeeeee"], camera: "Chase", readabilityHierarchy: ["Car"],
+            uiSafeZones: "Top", referenceAssetHashes: [] },
+          audioDirection: { mood: "Calm", eventCues: ["engine"] },
+          experienceProbe: { action: "Go", expected: "Drive forward",
+            desktop: [{ type: "key", code: "KeyW", holdMs: 200 }],
+            mobile: [{ type: "tap", at: { x: 0.5, y: 0.5 } }] },
+          updatedAt: new Date().toISOString(),
+        }));
+      } else {
+        const main = path.join(req.workspaceDir, "src/main.ts");
+        await writeFile(main, (await readFile(main, "utf8")) + "\n;(globalThis as Record<string, unknown>).__paint = 2;\n");
+      }
+      return { attemptId: req.attemptId, disposition: "settled", settled: true, cancelled: false,
+        finalText: "Built draft", inputTokens: 50, outputTokens: 12, costUsd: 0.01,
+        provider: "test", modelId: "author", snapshot: makeInitialEmptySessionSnapshot(),
+        ...(req.stageRouting?.stage === "bootstrap-playable" ? { stageReceipt: {
+          stage: req.stageRouting.stage, assignedProviderId: "test", actualProviderId: "test", assignedModelId: "author",
+          actualModelId: "author", status: "pending", attemptId: req.attemptId, wallTimeMs: 1, inputTokens: 50,
+          outputTokens: 12, estimatedCostUsd: 0.01, updatedAtIso: new Date().toISOString(),
+          attemptFailures: [scenario === "unsafe" ? "unauthorized_write" : "pressmake_playtest_candidate"],
+          ...(scenario === "mismatch" ? { artifactDigestHex: "0".repeat(64) } : {}),
+        } } : {}) };
+    },
+    async runVisualReview(msg: VisualReviewRequest, signal: AbortSignal) {
+      requests.push(msg);
+      const first = requests.length === 1;
+      if (first) await Promise.race([gate, untilAborted(signal)]);
+      const score = first ? 70 : 90;
+      const leftIsCandidate = msg.frames[0]!.base64 === images[2]!.toString("base64");
+      const text = msg.kind === "compare"
+        ? { winner: leftIsCandidate ? "left" : "right", scoreDelta: leftIsCandidate ? -20 : 20, rationale: "Cleaner" }
+        : { overallScore: score, minCriticalScore: score, confidence: 0.95,
+            dimensionScores: ["composition_spatial_depth", "geometry_proportion", "lighting_pbr_reflections",
+              "atmosphere_color_cohesion", "motion_camera_craft", "gameplay_readability"]
+              .map(dimension => ({ dimension, score, rationale: "Visible contrast" })),
+            defects: first ? [{ defectId: "paint", dimension: "lighting_pbr_reflections", severity: "major",
+              frameIds: ["Frame 1"], regionHint: "bottom", observedProblem: "Weak paint contrast",
+              targetSlotOrModule: "src/main.ts", reproducibleCheck: "Check paint at spawn" }] : [],
+            unmetUserRequirements: [], decision: first ? "needs_targeted_refinement" : "visual_passed" };
+      return { modelId: "independent", text: JSON.stringify(text) };
+    },
+  };
+  let attempts = 0;
+  const playtest: PlaytestExecutor = {
+    suiteVersion: PLAYTEST_SUITE_VERSION,
+    async run(p) {
+      const first = ++attempts === 1;
+      const paths = new Map<string, string>();
+      const shots = new Map<string, Buffer>();
+      await mkdir(p.evidenceOutputDir, { recursive: true });
+      for (const vp of p.profile.viewports) {
+        const bytes = images[(first ? 0 : 2) + Number(vp.id === "mobile")]!;
+        const file = path.join(p.evidenceOutputDir, vp.id + ".png");
+        await writeFile(file, bytes);
+        paths.set(vp.id, path.relative(p.evidenceBaseDir!, file).split(path.sep).join("/"));
+        shots.set(vp.id, bytes);
+      }
+      const artifactDigestHex = p.artifact.artifactDigestHex;
+      const backend = scenario === "preempt" && !first ? "webgpu" : "webgl2";
+      const captures = p.profile.viewports.map(v => ({
+        schemaVersion: 2, artifactDigestHex, seed: p.seed, backend,
+        viewport: { id: v.id, width: v.width, height: v.height }, exposure: 1, qualityTier: "high",
+        frames: [{ id: "action", kind: "clean_frame", cameraLabel: "gameplay-action", tick: 15, timestampMs: 250,
+          relPath: paths.get(v.id), sha256Hex: sha256Hex(shots.get(v.id)!) }],
+      }));
+      const createdAt = new Date().toISOString();
+      const assertions = [...new Set([...p.profile.mandatoryAssertions, "representative_action_replayed"])];
+      return PlaytestEvidenceSchema.parse({
+        evidenceId: "ev-review-" + attempts, artifactDigestHex, testSuiteVersion: PLAYTEST_SUITE_VERSION,
+        seed: p.seed, startSceneId: p.startSceneId, hookDetected: true, verificationLevel: "gameplay_verified",
+        verificationTrack: "full_gate", needsFullShipCheck: false, promotable: true,
+        gameplayMode: p.profile.gameplayMode ?? "action", experienceProbe: p.profile.experienceProbe,
+        visualGateMode: "visual-review-v2", playabilityStatus: "verified", visualDeliveryStatus: "pending_visual_review",
+        gpuCapabilityProbe: { isSecureContext: true, hasNavigatorGpu: true, adapterInfoRedacted: true,
+          isSoftwareFallback: false, confidence: "verified", requestedBackend: "webgpu", activeBackend: backend,
+          firstFrameMs: 13, deviceLostCount: 0 },
+        visualReviewEvidence: captures.find(v => v.viewport.id === "desktop"),
+        visualReviewManifests: captures,
+        ...(backend === "webgpu" ? { sceneAudit: {
+          schemaVersion: 2, probeDetected: true, passed: true, blockingDefectCodes: [], warningDefectCodes: [],
+          defects: [], viewports: p.profile.viewports.map(v => ({
+            schemaVersion: 2, viewportId: v.id, probeDetected: true, webgpuSubmittedFrames: 100,
+            actionFrame: { tick: 15, sha256Hex: sha256Hex(shots.get(v.id)!) },
+            shadowMapEnabled: true, activeShadowLightCount: 1, visibleShadowCasterCount: 5,
+            visibleShadowReceiverCount: 10, shadowReceiverDeltaRatio: 0.5,
+            unlitOpaqueWorldMeshRatio: 0, unlitOpaqueWorldTriangleRatio: 0, repeatedPrimitiveDressingInstances: 0,
+            texturedWorldSurfaceCount: 8, heroViewportWidthRatio: 0.18, focalGeometry: "detailed",
+            heroInSafeArea: true, heroClipped: false, heroOcclusionRatio: 0,
+            worldLuminanceSpreadP95P10: 0.4, heroLuminanceSpreadP95P10: 0.35, defects: [],
+          })),
+        } } : {}),
+        environments: p.profile.viewports.map(v => ({ viewportId: v.id, viewportWidth: v.width,
+          viewportHeight: v.height, browserName: "chromium", browserVersion: "130", gpuBackend: "metal",
+          webgl2Available: true, renderMode: "hardware", gameplayCanvasBackend: backend,
+          frameTiming: { source: backend === "webgpu" ? "webgpu-submit" : "webgl-default-draw",
+            firstSceneFrameMs: 250, frameCount: 610, steadyIntervals: 600, steadyP50Ms: 16.7,
+            steadyP95Ms: scenario === "slow" && !first ? 50 : 17, steadyP99Ms: 19, over50ms: 0 },
+          actionFrameCadence: { mode: "representative-action-raf", intervals: 600, measuredMs: 10000,
+            medianFrameIntervalMs: 16.7, p95FrameIntervalMs: 17,
+            over33ms: 0, over50ms: 0 } })),
+        assertions: p.profile.viewports.flatMap(v => assertions.map(id => ({
+          id, name: id, viewportId: v.id, passed: true, mandatory: true, screenshotPath: paths.get(v.id) }))),
+        contactSheetPaths: [...paths.values()], consoleErrors: [], pageErrors: [], durationMs: 50, createdAt,
+      });
+    },
+  };
+  const bridge = new StudioWorkerBridge({ workerEntryPath: "fixture", engineOptions: {}, playtest,
+    aiRuntime: runtime as unknown as DesktopAiRuntime });
+  try {
+    await bridge.start();
+    const project = await bridge.call<StudioProjectSnapshot>("createProject", {
+      targetDir: dir, name: "Review", engineId: "three-3d", skeletonId: "blank", autoBootstrapV1: false,
+    });
+    const ids = { projectId: project.project.projectId, projectSessionId: project.projectSessionId };
+    const v1 = await bridge.call<{ committed: boolean; errorMessage?: string }>("submitAgentTurn", {
+      ...ids, expectedRevision: 0, expectedCasVersion: 0,
+      prompt: scenario === "preempt" ? "Build an AAA WebGPU mountain rally game" : "Build an AAA mountain rally game",
+    });
+    expect(v1.committed, v1.errorMessage).toBe(true);
+    if (scenario === "unsafe" || scenario === "mismatch") {
+      expect(requests).toHaveLength(0);
+      const receipt = JSON.parse(await readFile(path.join(dir, ".pressmake/creation-job.json"), "utf8"));
+      expect(receipt.stageReceipts[0].status).toBe("failed");
+      return;
+    }
+    await vi.waitFor(() => expect(requests).toHaveLength(1), { timeout: 3000 });
+    expect(authors[0]?.request.stageRouting?.depthMode).toBe("deep-aaa");
+    expect(requests[0]?.scope).toMatchObject({ ...ids, revision: 1 });
+    expect(requests[0]?.frames).toHaveLength(2);
+    expect(JSON.stringify(requests[0]?.frames)).not.toMatch(/presentedOrder|relPath|digest|jobId/i);
+    if (scenario === "preempt") {
+      const edited = await bridge.call<{ committed: boolean; errorMessage?: string }>("submitAgentTurn", {
+        ...ids, expectedRevision: 1, expectedCasVersion: 1, prompt: "Make a small edit",
+      });
+      expect(edited.committed, edited.errorMessage).toBe(true);
+      expect(authors[1]?.request.stageRouting).toBeUndefined();
+      const receipt = JSON.parse(await readFile(path.join(dir, ".pressmake/creation-job.json"), "utf8"));
+      expect(receipt.jobId).toBe(requests[0]!.scope.jobId);
+      expect(receipt.machineChecks).toMatchObject([{ revision: 1, webgpu: "unmet" }, { revision: 2, webgpu: "satisfied" }]);
+      expect(receipt.unmetRequirements).toEqual([]);
+      expect(requests).toHaveLength(1);
+      return;
+    }
+    if (scenario === "cancel") {
+      const result = await bridge.call<{ cancelled: boolean }>("cancelCreationJob", {
+        ...ids, jobId: requests[0]!.scope.jobId,
+      });
+      expect(result.cancelled).toBe(true);
+    } else if (scenario === "pause") {
+      const control = { ...ids, jobId: requests[0]!.scope.jobId };
+      expect(await bridge.call("pauseCreationJob", control)).toMatchObject({ ok: true, paused: true });
+      await bridge.call("closeProject");
+      const reopened = await bridge.call<StudioProjectSnapshot>("openProject", { projectDir: dir, autoBootstrapV1: false });
+      ids.projectSessionId = reopened.projectSessionId;
+      expect(await bridge.call("getCreationJobProgress", ids)).toMatchObject({ paused: true, hasOwner: false });
+      expect(await bridge.call("resumeCreationJob", { ...ids, jobId: control.jobId }))
+        .toMatchObject({ ok: true, nextResumeStage: "visual-critic" });
+    } else if (scenario === "restart") {
+      await bridge.call("closeProject");
+      const reopened = await bridge.call<StudioProjectSnapshot>("openProject", { projectDir: dir, autoBootstrapV1: false });
+      ids.projectSessionId = reopened.projectSessionId;
+    }
+    release();
+    await vi.waitFor(async () => {
+      const job = await bridge.call<{ terminal: boolean; hasOwner: boolean }>("getCreationJobProgress", ids);
+      expect(job).toMatchObject({ terminal: true, hasOwner: false });
+    }, { timeout: 12_000 });
+    const snapshot = await bridge.call<StudioProjectSnapshot>("getProjectState");
+    const report = JSON.parse(await readFile(path.join(dir, ".pressmake/creation-job.json"), "utf8"));
+    expect(snapshot.pointers.previewRev, JSON.stringify({ report, attempts, calls: requests.map(r => r.kind), authors: authors.length }))
+      .toBe(scenario === "win" ? 2 : 1);
+    if (scenario === "win") {
+      expect(requests.map(r => r.kind)).toEqual(["review", "review", "compare"]);
+      expect(requests[2]!.frames).toHaveLength(4);
+      expect(authors[1]?.request.stageRouting?.stage).toBe("targeted-refinement");
+      expect(authors[1]?.request.workspaceDir).not.toBe(dir);
+      expect(authors[1]?.request.userAttachments).toHaveLength(1);
+      expect(authors[1]?.request.userPrompt).toContain("Weak paint contrast");
+      expect(authors[1]?.initialSnapshot).toBeUndefined();
+    } else if (scenario === "slow") {
+      expect(report.refinementRoundsCompleted).toBe(2);
+      expect(requests.filter(r => r.kind === "compare")).toHaveLength(2);
+    } else if (scenario === "restart" || scenario === "pause") {
+      expect(requests).toHaveLength(2);
+      expect(requests[1]!.scope.jobId).toBe(requests[0]!.scope.jobId);
+    }
+  } finally {
+    release();
+    await bridge.stop();
+    await rm(fixture.root, { recursive: true, force: true });
+  }
+}, 30_000);

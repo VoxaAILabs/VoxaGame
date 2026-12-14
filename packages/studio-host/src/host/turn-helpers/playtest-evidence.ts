@@ -5,6 +5,7 @@ import { randomUUID } from "node:crypto";
 import {
   GpuCapabilityProbeSchema,
   PlaytestEvidenceSchema,
+  reviewManifestForEvidence,
   UI_CRAFT_REPORT_VERSION,
   ViewportIdSchema,
   VisualCriticVerdictSchema,
@@ -588,6 +589,22 @@ export async function relocateVerifiedPlaytestEvidence(
       };
     };
 
+    const captures = ev.visualReviewManifests;
+    const nextCaptures: VisualReviewEvidenceManifest[] = [];
+    if (captures) {
+      if (!reviewManifestForEvidence(ev, true)) return null;
+      for (const capture of captures) {
+        const env = ev.environments.find(e => e.viewportId === capture.viewport.id);
+        if (env?.viewportWidth !== capture.viewport.width || env.viewportHeight !== capture.viewport.height) return null;
+        const moved = await relocateVisualReviewManifest(capture);
+        if (!moved) return null;
+        nextCaptures.push(moved);
+        if (moved.viewport.id !== "desktop") {
+          pendingWrites.set(`visual-review-manifest-${moved.viewport.id}.json`,
+            Buffer.from(JSON.stringify(moved, null, 2), "utf8"));
+        }
+      }
+    }
     let nextVisualReviewEvidence: VisualReviewEvidenceManifest | undefined;
     if (ev.visualReviewEvidence) {
       const relocated = await relocateVisualReviewManifest(ev.visualReviewEvidence);
@@ -624,7 +641,7 @@ export async function relocateVerifiedPlaytestEvidence(
       ) {
         return null;
       }
-      const sourceManifest = ev.visualReviewEvidence ?? ev.visualAssessment?.visualReviewEvidence;
+      const sourceManifest = reviewManifestForEvidence(ev);
       if (sourceManifest) {
         const expectedContentHash = computeVisualReviewEvidenceManifestHash(sourceManifest);
         const expectedRawHash = sha256Hex(canonicalJson(sourceManifest));
@@ -659,6 +676,7 @@ export async function relocateVerifiedPlaytestEvidence(
       ...(nextUiLayoutAudit ? { uiLayoutAudit: nextUiLayoutAudit } : {}),
       ...(nextVisualAssessment ? { visualAssessment: nextVisualAssessment } : {}),
       ...(nextVisualReviewEvidence ? { visualReviewEvidence: nextVisualReviewEvidence } : {}),
+      ...(captures ? { visualReviewManifests: nextCaptures } : {}),
       ...(nextVisualCriticVerdict ? { visualCriticVerdict: nextVisualCriticVerdict } : {}),
       ...(nextGpuCapabilityProbe ? { gpuCapabilityProbe: nextGpuCapabilityProbe } : {}),
       ...(relocatedUiCraft ? { uiCraft: relocatedUiCraft } : {}),
@@ -1069,9 +1087,7 @@ export async function runFullShipVerificationOp(
               originalPrompt,
               signal,
             }) => {
-              const manifest =
-                shipEvidence.visualReviewEvidence ??
-                shipEvidence.visualAssessment?.visualReviewEvidence;
+              const manifest = reviewManifestForEvidence(shipEvidence, effectiveVisualCriticAdapter.requiresDualViewport);
               if (!manifest) {
                 return buildPendingVisualReviewVerdict({
                   artifactDigestHex: targetRev.artifactDigestHex,
@@ -1100,7 +1116,11 @@ export async function runFullShipVerificationOp(
                 ...(host.visualCriticOutputLocale
                   ? { outputLocale: host.visualCriticOutputLocale }
                   : {}),
-                adapter: effectiveVisualCriticAdapter,
+                adapter: effectiveVisualCriticAdapter.bindReview?.({
+                  projectId: ctx.project.projectId, projectSessionId: ctx.projectSessionId,
+                  jobId: jobReceipt?.jobId ?? "ship-" + targetRev.revision, revision: targetRev.revision,
+                  artifactDigestHex: targetRev.artifactDigestHex,
+                }) ?? effectiveVisualCriticAdapter,
                 ...(signal ? { signal } : {}),
               });
               return evaluated.verdict;

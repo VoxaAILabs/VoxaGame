@@ -32,10 +32,13 @@ import {
   type StudioPlaySessionActionRequest,
   type StudioPlaySessionActionResult,
   type VerificationEnvironmentProfile,
+  type VisualCriticModelAdapter,
+  type BlindVisualCriticFrame,
   type VerificationMilestoneObservation,
 } from "@pressmake/studio-host";
 import type {
   MainToWorkerMessage,
+  VisualReviewRequest,
   MainToWorkerRpcRequest,
   PlaySessionOperation,
   WorkerEnvAudit,
@@ -396,7 +399,50 @@ export function attachStudioHost(
         }
       : undefined;
 
+  const pendingReviews = new Map<string, (response?: { modelId: string; text: string }) => void>();
+  const proxyCritic: VisualCriticModelAdapter = {
+    modelId: "pending", requiresDualViewport: true,
+    async evaluateBlindFrames() { throw new Error("Unbound visual review"); },
+    bindReview(scope) {
+      let actualModel = "pending";
+      const send = (kind: VisualReviewRequest["kind"], systemPrompt: string, userPrompt: string,
+        frames: readonly BlindVisualCriticFrame[], signal?: AbortSignal, digest = scope.artifactDigestHex) => new Promise<string>((resolve, reject) => {
+        signal?.throwIfAborted();
+        if (!frames.length || frames.length > 24 ||
+            frames.reduce((n, frame) => n + frame.byteLength, 0) > 32 * 1024 * 1024) {
+          throw new Error("Invalid review frame budget");
+        }
+        const requestId = randomUUID();
+        const cancel = () => {
+          post({ type: "cancel_visual_review", requestId });
+          pendingReviews.get(requestId)?.();
+        };
+        const timer = setTimeout(cancel, 90_000);
+        signal?.addEventListener("abort", cancel, { once: true });
+        pendingReviews.set(requestId, response => {
+          clearTimeout(timer);
+          pendingReviews.delete(requestId);
+          signal?.removeEventListener("abort", cancel);
+          if (!response || signal?.aborted) return reject(new Error("critic_unavailable"));
+          actualModel = response.modelId;
+          resolve(response.text);
+        });
+        // No hashes, paths, author history or randomized side mapping in the provider payload.
+        post({ type: "run_visual_review", requestId, scope: { ...scope, artifactDigestHex: digest },
+          kind, systemPrompt, userPrompt,
+          frames: frames.map(({ mimeType, base64, slotLabel, role }) => ({ mimeType, base64, slotLabel, role })) });
+      });
+      return {
+        get modelId() { return actualModel; }, requiresDualViewport: true,
+        evaluateBlindFrames: (p, opts) => send("review", p.systemPrompt, p.userPrompt, p.frames, opts?.signal, p.artifactDigestHex),
+        compareBlindPairwise: (p, opts) => send("compare", p.systemPrompt, p.userPrompt,
+          [...p.leftFrames, ...p.rightFrames], opts?.signal),
+      };
+    },
+  };
+
   const host = new StudioHost({
+    visualCriticAdapter: proxyCritic,
     playtest: proxyPlaytest,
     ...(proxySharedVerificationTransport
       ? { browserVerificationTransport: proxySharedVerificationTransport }
@@ -635,6 +681,9 @@ export function attachStudioHost(
     post({ type: "studio_event", payload: ev });
   });
 
+  host.prewarmBlenderCapabilities();
+  const closeBeforeExit = () => { void host.close().catch(() => {}); };
+
   const dispatchRpc = async (req: MainToWorkerRpcRequest): Promise<unknown> => {
     switch (req.method) {
       case "getHostStatus":
@@ -645,6 +694,7 @@ export function attachStudioHost(
         return host.openProject(req.params as Parameters<StudioHost["openProject"]>[0]);
       case "shutdownHost":
         await host.close();
+        process.off("beforeExit", closeBeforeExit);
         return { ok: true };
       case "closeProject":
         await host.closeProject();
@@ -1066,6 +1116,10 @@ export function attachStudioHost(
     const msg = event.data as MainToWorkerMessage;
     if (!msg || typeof msg !== "object") return;
 
+    if (msg.type === "visual_review_result") {
+      pendingReviews.get(msg.requestId)?.(msg.response);
+      return;
+    }
     if (msg.type === "play_session_result") {
       pendingPlaySessions.get(msg.runId)?.resolve(msg.result);
       return;
@@ -1263,9 +1317,7 @@ export function attachStudioHost(
   });
 
   port.start();
-  process.once("beforeExit", () => {
-    void host.close().catch(() => {});
-  });
+  process.once("beforeExit", closeBeforeExit);
   post({ type: "worker_ready", pid: process.pid });
 }
 

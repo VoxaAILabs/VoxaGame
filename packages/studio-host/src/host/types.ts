@@ -531,6 +531,7 @@ export interface ActiveCreationJobEntry {
   readonly manager: CreationJobManager;
   readonly router?: StageModelRouter;
   readonly turnToken?: string;
+  waitingFor?: NonNullable<LiveStageProgressSnapshot["waitingFor"]>;
   pauseRequested: boolean;
   pauseReason?: string;
   readonly startedAtMs: number;
@@ -541,6 +542,7 @@ export type OpenProjectSession = OpenedStudioProject & {
   assetProductionJobs?: AssetProductionJobManager;
   openingAssetJobs?: Promise<AssetProductionJobManager>;
   activeCreationJob?: ActiveCreationJobEntry;
+  backgroundReview?: { controller: AbortController; settled: Promise<void> };
   projectSessionId: string;
   draftPreview?: { artifact: BuiltArtifact; outDir: string };
   recentFailedCandidateSourceRevs?: string[];

@@ -298,7 +298,7 @@ describe("Wave 3E — Real StudioHost production wiring E2E", () => {
             const receipt: StageExecutionReceipt | undefined = req.stageRouting
               ? StageExecutionReceiptSchema.parse({
                   stage: req.stageRouting.stage,
-                  status: "completed",
+                  status: "pending",
                   assignedProviderId: "openai",
                   assignedModelId: "gpt-5.4",
                   actualProviderId: "openai",
@@ -307,7 +307,6 @@ describe("Wave 3E — Real StudioHost production wiring E2E", () => {
                   outputTokens: 450,
                   estimatedCostUsd: 0.042,
                   wallTimeMs: 1850,
-                  artifactDigestHex: "a".repeat(64),
                   updatedAtIso: new Date().toISOString(),
                 })
               : undefined;
@@ -394,7 +393,8 @@ describe("Wave 3E — Real StudioHost production wiring E2E", () => {
       expect(deepReq.stageRouting!.depthMode).toBe("deep-aaa");
       expect(deepReq.stageRouting!.deepCreationBudget?.allowPauseResume).toBe(true);
       expect(deepReq.stageRouting!.boundedContextPrompt).toContain("Tokyo night street racer");
-      expect(deepReq.stageRouting!.blenderCapability).toBeDefined();
+      expect(deepReq.stageRouting!.blenderCapability !== undefined ||
+        deepReq.stageRouting!.blenderProbePending === true).toBe(true);
 
       // Verify receipt persisted on disk AND live_stage_progress event pushed
       const persisted = await loadCreationJobReceipt(projectDir);
@@ -438,9 +438,13 @@ describe("Wave 3E — Real StudioHost production wiring E2E", () => {
         codingSessionFactory: makeSessionFactory(),
       });
       const host2Progress: LiveStageProgressSnapshot[] = [];
+      const resumedPublication = deferred();
       host2.subscribe((ev) => {
         if (ev.event.type === "live_stage_progress") {
           host2Progress.push(ev.event.snapshot);
+          if (ev.event.snapshot.stageReceipts.some(r => r.stage === "bootstrap-playable" && r.status === "completed")) {
+            resumedPublication.release();
+          }
         }
       });
       try {
@@ -468,6 +472,7 @@ describe("Wave 3E — Real StudioHost production wiring E2E", () => {
         expect(host2Progress.at(-1)?.paused).toBe(false);
 
         expect(observedRequests.at(-1)?.stageRouting?.stage).toBe(resumeAck.nextResumeStage);
+        await resumedPublication.wait;
         await vi.waitFor(async () => {
           const after = await host2.getProjectState();
           expect(after.activeTurn).toBeNull();
@@ -648,6 +653,44 @@ async function blankProject(beforeRun?: (req: CodingRunRequest) => Promise<void>
 }
 
 describe("Production receipt and asset regressions", () => {
+  it("warms Seatbelt and records only a CAS-published produceStageAsset Blender receipt", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "w35-blender-receipt-"));
+    let key = "";
+    const host = new StudioHost({
+      playtest: makePassingPlaytest(),
+      codingSessionFactory: ({ produceStageAsset }) => {
+        const session = makeMockSession();
+        return { ...session, async run(req) {
+          const record = await produceStageAsset!(blenderSpec);
+          key = record.blenderJobReceipts[0]!;
+          expect(key).toBe(record.blenderReceipt?.jobKey);
+          expect((await loadCreationJobReceipt(dir))?.blenderJobReceipts).toEqual([]);
+          return session.run(req);
+        } };
+      },
+    });
+    try {
+      const warm = vi.spyOn(host.getBlenderExecutor()!, "warmSandboxVerification");
+      host.prewarmBlenderCapabilities();
+      const created = await host.createProject({
+        targetDir: dir, name: "Sandbox", engineId: "three-3d", skeletonId: "blank", autoBootstrapV1: false,
+      });
+      const result = await host.submitAgentTurn({ projectId: created.project.projectId,
+        projectSessionId: created.projectSessionId, expectedRevision: 0, expectedCasVersion: 0,
+        prompt: "Build a neon rally game with a Blender street lamp." });
+      expect(result.committed, result.errorMessage).toBe(true);
+      await host.awaitCreationReview();
+      expect(warm).toHaveBeenCalledOnce();
+      const receipt = await loadCreationJobReceipt(dir);
+      expect(receipt?.blenderJobReceipts).toEqual([key]);
+      expect(receipt?.machineChecks).toMatchObject([{ revision: 1, blender: "satisfied" }]);
+      expect(receipt?.checkpoint?.casVersion).toBe(result.publication?.casVersion);
+    } finally {
+      await host.close();
+      await rm(dir, { recursive: true, force: true });
+    }
+  }, 90_000);
+
   it("keeps one paused blank job through publication, rejects concurrent adoption and leaves stale CAS bytes intact", async () => {
     const started = deferred();
     const gate = deferred();

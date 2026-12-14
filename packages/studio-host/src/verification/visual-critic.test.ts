@@ -280,6 +280,13 @@ describe("Host Multimodal Blind Visual Critic (Wave 2D)", () => {
     expect(withUnmet.overriddenByHost).toBe(true);
     expect(withUnmet.verdict.decision).toBe("needs_targeted_refinement");
 
+    const incomplete = await runWithModelPayload({
+      dimensionScores: makeAllDimensionScores(98).slice(0, 1),
+      overallScore: 98, minCriticalScore: 98, confidence: 0.95, decision: "visual_passed",
+    });
+    expect(incomplete.verdict.decision).toBe("pending_visual_review");
+    expect(incomplete.unavailableReason).toBeDefined();
+
     // 5. Genuine pass (>= 80 overall, all dims >= 70, 0 blockers, 0 unmet requirements)
     const genuinePass = await runWithModelPayload({
       dimensionScores: makeAllDimensionScores(84, { lighting_pbr_reflections: 86 }),
