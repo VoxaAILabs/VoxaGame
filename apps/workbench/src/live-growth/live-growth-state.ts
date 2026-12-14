@@ -1,3 +1,9 @@
+import {
+  LiveStageProgressSnapshotSchema,
+  type CreationDepthMode,
+  type DeepCreationStageId,
+  type LiveStageProgressSnapshot,
+} from "@pressmake/protocol";
 import { tr } from "../i18n/runtime-locale.js";
 import { formatBytes } from "../state.js";
 import type { PreviewSessionInfo, StudioProjectSnapshot } from "../types.js";
@@ -84,6 +90,220 @@ export interface LiveGrowthStateSnapshot {
   inTurnMilestones: readonly GrowthMilestoneEntry[];
   selectedMilestoneId: string | null;
   timelineExpandedOverride: boolean | null;
+  deepStageProgress: LiveStageProgressSnapshot | null;
+}
+
+export interface DeepStageStepPresentation {
+  readonly stage: DeepCreationStageId;
+  readonly status: string;
+  readonly label: string;
+  readonly completed: boolean;
+}
+
+export interface DeepStageTimelinePresentation {
+  readonly depthMode: CreationDepthMode;
+  readonly depthModeLabel: string;
+  readonly headline: string;
+  readonly progressText: string;
+  readonly elapsedText: string;
+  readonly completedCount: number;
+  readonly totalStages: number;
+  readonly showControlBar: boolean;
+  readonly showPauseResume: boolean;
+  readonly isPaused: boolean;
+  readonly showStopRefining: boolean;
+  readonly pauseResumeLabel: string;
+  readonly stopRefiningLabel: string;
+  readonly unmetHint: string | null;
+  readonly stages: readonly DeepStageStepPresentation[];
+}
+
+const DEEP_STAGE_ORDER: readonly DeepCreationStageId[] = [
+  "bootstrap-playable",
+  "asset-production",
+  "visual-critic",
+  "targeted-refinement",
+  "final-ship-gate",
+];
+
+export function formatDeepStageElapsed(elapsedMs: number): string {
+  const safeMs = Number.isFinite(elapsedMs) && elapsedMs > 0 ? Math.floor(elapsedMs) : 0;
+  const totalSec = Math.floor(safeMs / 1000);
+  const hours = Math.floor(totalSec / 3600);
+  const mins = Math.floor((totalSec % 3600) / 60);
+  const secs = totalSec % 60;
+  if (hours > 0) {
+    return `${hours}:${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+  }
+  return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+}
+
+export function formatDeepCreationModeLabel(mode: CreationDepthMode): string {
+  switch (mode) {
+    case "fast-prototype":
+      return tr("快速原型", "Fast Prototype");
+    case "auto-refine":
+      return tr("自动精雕", "Auto Refine");
+    case "deep-aaa":
+      return tr("3A 深度", "Deep 3A");
+  }
+}
+
+export function formatDeepStageStepLabel(
+  stage: DeepCreationStageId,
+  status = "pending",
+  detail?: {
+    readonly activeAssetLabels?: readonly string[];
+    readonly round?: number;
+    readonly maxRounds?: number;
+  },
+): string {
+  const round = Math.max(1, detail?.round ?? 1);
+  const maxRounds = Math.max(round, detail?.maxRounds ?? 3);
+  switch (stage) {
+    case "bootstrap-playable":
+      if (status === "completed") return tr("草稿可玩", "Playable draft");
+      if (status === "running") return tr("正在构建可玩草稿", "Building playable draft");
+      if (status === "paused") return tr("草稿构建已暂停", "Draft build paused");
+      return tr("可玩草稿", "Playable draft");
+    case "asset-production": {
+      const labels = (detail?.activeAssetLabels ?? []).map((item) => item.trim()).filter(Boolean).slice(0, 2);
+      if (status === "running") {
+        if (labels.length > 0) {
+          return tr(`${labels.join("与")}资产构建中`, `Building ${labels.join(" & ")} assets`);
+        }
+        return tr("街区与主车资产构建中", "Building environment & hero assets");
+      }
+      if (status === "completed") return tr("资产构建完成", "Assets ready");
+      if (status === "paused") return tr("资产构建已暂停", "Asset build paused");
+      return tr("资产构建", "Asset build");
+    }
+    case "visual-critic":
+      if (status === "running") return tr("正在复核实机画面", "Reviewing live visuals");
+      if (status === "completed") return tr("画面复核完成", "Visual review done");
+      if (status === "paused") return tr("画面复核已暂停", "Visual review paused");
+      return tr("实机画面复核", "Live visual review");
+    case "targeted-refinement":
+      if (status === "running") {
+        return tr(`定点精修第 ${round}/${maxRounds} 轮`, `Targeted refinement ${round}/${maxRounds}`);
+      }
+      if (status === "completed") return tr("定点精修完成", "Refinement complete");
+      if (status === "paused") {
+        return tr(`定点精修已暂停（第 ${round}/${maxRounds} 轮）`, `Refinement paused (${round}/${maxRounds})`);
+      }
+      return tr("定点精修", "Targeted refinement");
+    case "final-ship-gate":
+      if (status === "running") return tr("正在执行最终交付验收", "Running final ship gate");
+      if (status === "completed") return tr("已通过交付验收", "Ship gate passed");
+      if (status === "paused") return tr("交付验收已暂停", "Ship gate paused");
+      return tr("最终交付验收", "Final ship gate");
+  }
+}
+
+export function formatDeepStageUnmetHint(unmetRequirements: readonly string[]): string | null {
+  const cleaned = unmetRequirements.map((item) => item.trim()).filter(Boolean);
+  if (cleaned.length === 0) return null;
+  const formatted = cleaned.slice(0, 2).map((item) => {
+    if (/blender.*unavailable|blender.*不可用/i.test(item)) {
+      return tr("Blender 实机建模", "Blender host modeling");
+    }
+    if (/webgpu/i.test(item)) {
+      return tr("WebGPU 渲染后端", "WebGPU backend");
+    }
+    return item;
+  });
+  const suffix = cleaned.length > 2 ? tr(` 等 ${cleaned.length} 项`, ` (+${cleaned.length - 2} more)`) : "";
+  return tr(`还差：${formatted.join("、")}${suffix}`, `Remaining: ${formatted.join(", ")}${suffix}`);
+}
+
+export function projectDeepStageTimelinePresentation(
+  snapshot: LiveStageProgressSnapshot,
+): DeepStageTimelinePresentation {
+  const receiptByStage = new Map(snapshot.stageReceipts.map((entry) => [entry.stage, entry]));
+  const totalStages = snapshot.depthMode === "fast-prototype" ? 1 : DEEP_STAGE_ORDER.length;
+  const stageList =
+    snapshot.depthMode === "fast-prototype"
+      ? (["bootstrap-playable"] as const)
+      : DEEP_STAGE_ORDER;
+
+  const runningAssetLabels = snapshot.activeAssetJobs
+    .filter((job) => job.status === "running" || job.status === "queued")
+    .map((job) => job.label);
+
+  const stages: DeepStageStepPresentation[] = stageList.map((stage) => {
+    const receipt = receiptByStage.get(stage);
+    const honestCompleted = Boolean(
+      receipt &&
+        receipt.status === "completed" &&
+        ((typeof receipt.actualModelId === "string" && receipt.actualModelId.trim().length > 0) ||
+          receipt.wallTimeMs > 0),
+    );
+    const status = receipt
+      ? receipt.status === "completed" && !honestCompleted
+        ? "pending"
+        : receipt.status
+      : snapshot.activeStage === stage
+        ? snapshot.paused
+          ? "paused"
+          : "running"
+        : "pending";
+    return {
+      stage,
+      status,
+      label: formatDeepStageStepLabel(stage, status, {
+        activeAssetLabels: runningAssetLabels,
+      }),
+      completed: honestCompleted,
+    };
+  });
+
+  const completedCount = stages.filter((step) => step.completed).length;
+  const allDone = completedCount >= totalStages && !snapshot.paused;
+  const isRefinableMode =
+    snapshot.depthMode === "auto-refine" || snapshot.depthMode === "deep-aaa";
+
+  let headline: string;
+  if (snapshot.paused) {
+    headline = tr("已暂停 · 可继续", "Paused · Resumable");
+  } else if (allDone) {
+    headline =
+      snapshot.depthMode === "fast-prototype"
+        ? tr("草稿可玩 · 可继续精雕", "Playable draft · Ready to refine")
+        : tr("精雕完成", "Refinement complete");
+  } else {
+    const activeStep =
+      stages.find((s) => s.stage === snapshot.activeStage) ??
+      stages.find((s) => s.status === "running") ??
+      stages.find((s) => !s.completed);
+    headline = activeStep
+      ? activeStep.label
+      : tr("草稿可玩", "Playable draft");
+  }
+
+  const elapsedText = formatDeepStageElapsed(snapshot.elapsedMs);
+  const progressParts = [`${completedCount}/${totalStages}`, elapsedText];
+  if (snapshot.estimatedCostUsd > 0) {
+    progressParts.push(`$${snapshot.estimatedCostUsd.toFixed(2)}`);
+  }
+
+  const showControlBar = isRefinableMode && !allDone;
+  return {
+    depthMode: snapshot.depthMode,
+    depthModeLabel: formatDeepCreationModeLabel(snapshot.depthMode),
+    headline,
+    progressText: progressParts.join(" · "),
+    elapsedText,
+    completedCount,
+    totalStages,
+    showControlBar,
+    showPauseResume: showControlBar,
+    isPaused: snapshot.paused,
+    showStopRefining: showControlBar,
+    pauseResumeLabel: snapshot.paused ? tr("继续", "Resume") : tr("暂停", "Pause"),
+    stopRefiningLabel: tr("停止精修（保留当前可玩版）", "Stop refining (keep playable)"),
+    unmetHint: formatDeepStageUnmetHint(snapshot.unmetRequirements),
+    stages,
+  };
 }
 
 export interface HandleLiveGrowthEventResult {
@@ -160,6 +380,7 @@ export class LiveGrowthStateStore {
   private inTurnMilestones: GrowthMilestoneEntry[] = [];
   private selectedMilestoneId: string | null = null;
   private timelineExpandedOverride: boolean | null = null;
+  private deepStageProgress: LiveStageProgressSnapshot | null = null;
   private readonly revisionThumbnails = new Map<number, { artifactDigestHex: string; dataUrl: string }>();
   private readonly capturedCandidateThumbnails = new Map<string, { artifactDigestHex: string; dataUrl: string }>();
   private readonly seenCandidateIds = new Set<string>();
@@ -191,7 +412,36 @@ export class LiveGrowthStateStore {
       inTurnMilestones: this.inTurnMilestones,
       selectedMilestoneId: this.selectedMilestoneId,
       timelineExpandedOverride: this.timelineExpandedOverride,
+      deepStageProgress: this.deepStageProgress,
     };
+  }
+
+  setDeepStageProgress(raw: LiveStageProgressSnapshot | null): boolean {
+    if (raw === null) {
+      if (this.deepStageProgress === null) return false;
+      this.deepStageProgress = null;
+      return true;
+    }
+    const parsed = LiveStageProgressSnapshotSchema.safeParse(raw);
+    if (!parsed.success) return false;
+    this.deepStageProgress = parsed.data;
+    return true;
+  }
+
+  getDeepStageProgress(): LiveStageProgressSnapshot | null {
+    return this.deepStageProgress;
+  }
+
+  setDeepStagePaused(paused: boolean): boolean {
+    if (!this.deepStageProgress) return false;
+    const next = Boolean(paused);
+    if (this.deepStageProgress.paused === next) return false;
+    this.deepStageProgress = {
+      ...this.deepStageProgress,
+      paused: next,
+      resumable: next ? true : this.deepStageProgress.resumable,
+    };
+    return true;
   }
 
   beginTurn(turnToken: string, projectSessionId: string): void {
@@ -218,6 +468,7 @@ export class LiveGrowthStateStore {
     this.playingBubbleId = null;
     this.loadingAudioBubbleId = null;
     this.inTurnMilestones = [];
+    this.deepStageProgress = null;
     this.seenCandidateIds.clear();
     this.capturedCandidateThumbnails.clear();
     this.seenArtifactDigests.clear();
@@ -621,7 +872,7 @@ export class LiveGrowthStateStore {
   }
 
   shouldShowTimeline(): boolean {
-    return this.turnActive && this.inTurnMilestones.length > 0;
+    return (this.turnActive && this.inTurnMilestones.length > 0) || this.deepStageProgress !== null;
   }
 
   isTimelineExpanded(): boolean {
@@ -718,6 +969,9 @@ export class LiveGrowthStateStore {
     this.playingBubbleId = null;
     this.loadingAudioBubbleId = null;
     this.inTurnMilestones = [];
+    if (!this.deepStageProgress?.paused) {
+      this.deepStageProgress = null;
+    }
     this.seenCandidateIds.clear();
     this.capturedCandidateThumbnails.clear();
     this.seenArtifactDigests.clear();
@@ -759,6 +1013,7 @@ export class LiveGrowthStateStore {
     this.loadingAudioBubbleId = null;
     this.inTurnMilestones = [];
     this.selectedMilestoneId = null;
+    this.deepStageProgress = null;
     this.seenCandidateIds.clear();
     this.capturedCandidateThumbnails.clear();
     this.seenArtifactDigests.clear();

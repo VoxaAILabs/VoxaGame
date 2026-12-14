@@ -2,16 +2,31 @@ import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import {
+  ActiveAssetJobSnapshotSchema,
+  CreationDepthModeSchema,
   CreationJobReceiptSchema,
+  DeepCreationBudgetSchema,
+  LiveStageProgressSnapshotSchema,
+  StageExecutionReceiptSchema,
+  StageShadowScoreRecordSchema,
   TargetedRefinementPlanSchema,
   VisualCriticVerdictSchema,
+  assertHonestStageReceipts,
   canonicalJson,
+  defaultDeepCreationBudget,
   deriveVisualDeliveryState,
   evaluateVisualCriticGate,
   isCreationJobDeliverable,
   shouldStopRefinementLoop,
+  type ActiveAssetJobSnapshot,
+  type CreationDepthMode,
   type CreationJobReceipt,
   type CreationStageId,
+  type DeepCreationBudget,
+  type DeepCreationStageId,
+  type LiveStageProgressSnapshot,
+  type StageExecutionReceipt,
+  type StageShadowScoreRecord,
   type TargetedRefinementPlan,
   type TargetedRefinementStopReason,
   type VisualCriticDefect,
@@ -25,6 +40,7 @@ import {
   type VisualReviewStatus,
 } from "@pressmake/protocol";
 import { sha256Hex } from "@pressmake/protocol/node";
+import { inferCreationDepthMode } from "./stage-model-router.js";
 
 export const CREATION_JOB_RECEIPT_REL_PATH = ".pressmake/creation-job.json";
 export const DEFAULT_MAX_REFINEMENT_ROUNDS = 3;
@@ -49,7 +65,25 @@ export interface CreateCreationJobParams {
   readonly hardConstraints?: readonly string[];
   readonly unmetRequirements?: readonly string[];
   readonly maxRefinementRounds?: number;
+  readonly depthMode?: CreationDepthMode;
+  readonly budget?: Partial<Omit<DeepCreationBudget, "mode">>;
   readonly now?: string;
+}
+
+export interface CreationJobMutationGuard {
+  readonly casGuard?: () => boolean;
+  readonly withLock?: <T>(fn: () => Promise<T>) => Promise<T>;
+  readonly now?: string;
+}
+
+export interface ConfigureCreationJobDepthModeParams {
+  readonly depthMode: CreationDepthMode;
+  readonly budget?: Partial<Omit<DeepCreationBudget, "mode">>;
+  readonly now?: string;
+}
+
+export interface BuildLiveStageProgressOptions {
+  readonly elapsedMs?: number;
 }
 
 export interface MarkPlayableDraftParams {
@@ -468,6 +502,19 @@ export function createCreationJobReceipt(params: CreateCreationJobParams): Creat
   if (!params.originalPrompt || params.originalPrompt.length === 0) {
     throw new Error("CreationJob requires a non-empty verbatim originalPrompt");
   }
+  const resolvedDepthMode = inferCreationDepthMode(params.originalPrompt, params.depthMode);
+  const baseBudget = defaultDeepCreationBudget(resolvedDepthMode);
+  const resolvedBudget = DeepCreationBudgetSchema.parse({
+    ...baseBudget,
+    ...(params.budget ?? {}),
+    mode: resolvedDepthMode,
+    ...(params.maxRefinementRounds !== undefined && params.budget?.maxRefinementRounds === undefined
+      ? { maxRefinementRounds: Math.min(3, Math.max(0, Math.floor(params.maxRefinementRounds))) }
+      : {}),
+  });
+  const maxRefinementRounds =
+    params.maxRefinementRounds ?? resolvedBudget.maxRefinementRounds ?? DEFAULT_MAX_REFINEMENT_ROUNDS;
+
   return CreationJobReceiptSchema.parse({
     schemaVersion: 1,
     jobId: params.jobId?.trim() || `job-${randomUUID().slice(0, 12)}`,
@@ -479,10 +526,277 @@ export function createCreationJobReceipt(params: CreateCreationJobParams): Creat
     playabilityVerified: false,
     visualReviewStatus: "not_captured",
     refinementRound: 0,
-    maxRefinementRounds: params.maxRefinementRounds ?? DEFAULT_MAX_REFINEMENT_ROUNDS,
+    maxRefinementRounds,
     unmetRequirements: dedupeStrings(params.unmetRequirements ?? []),
     openDefects: [],
+    depthMode: resolvedDepthMode,
+    budget: resolvedBudget,
+    stageReceipts: [],
+    shadowScores: [],
+    blenderJobReceipts: [],
+    paused: false,
+    totalEstimatedCostUsd: 0,
     updatedAt: timestamp(params.now),
+  });
+}
+
+/**
+ * Initializes or upgrades a CreationJobReceipt's `depthMode` and `budget`, keeping
+ * `maxRefinementRounds` safely >= any already completed `refinementRound`.
+ */
+export function configureCreationJobDepthMode(
+  receipt: CreationJobReceipt,
+  params: ConfigureCreationJobDepthModeParams,
+): CreationJobReceipt {
+  const parsed = CreationJobReceiptSchema.parse(receipt);
+  const nextMode = CreationDepthModeSchema.parse(params.depthMode);
+  const defaults = defaultDeepCreationBudget(nextMode);
+  const nextBudget = DeepCreationBudgetSchema.parse({
+    ...defaults,
+    ...(params.budget ?? {}),
+    mode: nextMode,
+  });
+  const nextMaxRounds = Math.max(parsed.refinementRound, nextBudget.maxRefinementRounds);
+  return CreationJobReceiptSchema.parse({
+    ...parsed,
+    depthMode: nextMode,
+    budget: nextBudget,
+    maxRefinementRounds: nextMaxRounds,
+    updatedAt: timestamp(params.now),
+  });
+}
+
+/**
+ * Upserts a validated, honest `StageExecutionReceipt` onto a CreationJobReceipt and
+ * recomputes `totalEstimatedCostUsd` without double-counting replaced stage entries.
+ */
+export function recordCreationJobStageReceipt(
+  receipt: CreationJobReceipt,
+  stageReceipt: StageExecutionReceipt,
+  now?: string,
+): CreationJobReceipt {
+  const parsed = CreationJobReceiptSchema.parse(receipt);
+  const validatedStage = StageExecutionReceiptSchema.parse(stageReceipt);
+  assertHonestStageReceipts([validatedStage]);
+
+  const existing = [...(parsed.stageReceipts ?? [])];
+  const idx = existing.findIndex((item) => item.stage === validatedStage.stage);
+  const prevCostForStage = idx >= 0 ? (existing[idx]!.estimatedCostUsd ?? 0) : 0;
+  if (idx >= 0) {
+    existing[idx] = validatedStage;
+  } else {
+    existing.push(validatedStage);
+  }
+  assertHonestStageReceipts(existing);
+
+  const prevTotal = parsed.totalEstimatedCostUsd ?? 0;
+  const nextCostForStage = validatedStage.estimatedCostUsd ?? prevCostForStage;
+  const nextTotal = Math.max(0, Number((prevTotal - prevCostForStage + nextCostForStage).toFixed(6)));
+
+  return CreationJobReceiptSchema.parse({
+    ...parsed,
+    stageReceipts: existing.slice(-32),
+    totalEstimatedCostUsd: nextTotal,
+    updatedAt: timestamp(now),
+  });
+}
+
+/**
+ * Appends a validated `StageShadowScoreRecord` onto a CreationJobReceipt.
+ */
+export function recordCreationJobShadowScore(
+  receipt: CreationJobReceipt,
+  shadowScore: StageShadowScoreRecord,
+  now?: string,
+): CreationJobReceipt {
+  const parsed = CreationJobReceiptSchema.parse(receipt);
+  const validated = StageShadowScoreRecordSchema.parse(shadowScore);
+  const nextScores = [...(parsed.shadowScores ?? []), validated].slice(-64);
+  return CreationJobReceiptSchema.parse({
+    ...parsed,
+    shadowScores: nextScores,
+    updatedAt: timestamp(now),
+  });
+}
+
+/**
+ * Appends a deduplicated Blender asset job receipt key onto a CreationJobReceipt.
+ */
+export function recordCreationJobBlenderReceipt(
+  receipt: CreationJobReceipt,
+  blenderReceiptKey: string,
+  now?: string,
+): CreationJobReceipt {
+  const parsed = CreationJobReceiptSchema.parse(receipt);
+  const trimmed = blenderReceiptKey.trim();
+  if (!trimmed) {
+    throw new Error("blenderReceiptKey must be a non-empty string");
+  }
+  const nextKeys = dedupeStrings([...(parsed.blenderJobReceipts ?? []), trimmed]).slice(-64);
+  return CreationJobReceiptSchema.parse({
+    ...parsed,
+    blenderJobReceipts: nextKeys,
+    updatedAt: timestamp(now),
+  });
+}
+
+/**
+ * Pauses a deep-mode creation job cleanly at the current stage boundary while preserving
+ * `activeDraftRevision` and all completed stage receipts for lossless resume.
+ */
+export function pauseCreationJob(
+  receipt: CreationJobReceipt,
+  params: { readonly reason?: string; readonly now?: string } = {},
+): CreationJobReceipt {
+  const parsed = CreationJobReceiptSchema.parse(receipt);
+  const updatedAt = timestamp(params.now);
+  const note = params.reason?.trim();
+  const nextStageReceipts = (parsed.stageReceipts ?? []).map((entry) =>
+    entry.status === "running"
+      ? StageExecutionReceiptSchema.parse({
+          ...entry,
+          status: "paused",
+          ...(note ? { unmetNote: note.slice(0, 500) } : {}),
+          updatedAtIso: updatedAt,
+        })
+      : entry,
+  );
+  assertHonestStageReceipts(nextStageReceipts);
+  return CreationJobReceiptSchema.parse({
+    ...parsed,
+    paused: true,
+    stageReceipts: nextStageReceipts,
+    updatedAt,
+  });
+}
+
+/**
+ * Resumes a previously paused creation job without discarding completed stage receipts or
+ * the active playable draft.
+ */
+export function resumeCreationJob(
+  receipt: CreationJobReceipt,
+  params: { readonly now?: string } = {},
+): CreationJobReceipt {
+  const parsed = CreationJobReceiptSchema.parse(receipt);
+  const updatedAt = timestamp(params.now);
+  const nextStageReceipts = (parsed.stageReceipts ?? []).map((entry) =>
+    entry.status === "paused"
+      ? StageExecutionReceiptSchema.parse({
+          ...entry,
+          status: "pending",
+          updatedAtIso: updatedAt,
+        })
+      : entry,
+  );
+  assertHonestStageReceipts(nextStageReceipts);
+  return CreationJobReceiptSchema.parse({
+    ...parsed,
+    paused: false,
+    stageReceipts: nextStageReceipts,
+    updatedAt,
+  });
+}
+
+/**
+ * Cancels an in-flight or paused creation job cleanly while preserving the current playable draft,
+ * marking active/paused stage receipts as `"cancelled"` (never falsely `"completed"`).
+ */
+export function cancelCreationJob(
+  receipt: CreationJobReceipt,
+  params: { readonly reason?: string; readonly now?: string } = {},
+): CreationJobReceipt {
+  const parsed = CreationJobReceiptSchema.parse(receipt);
+  const updatedAt = timestamp(params.now);
+  const reason = params.reason?.trim();
+  const nextStageReceipts = (parsed.stageReceipts ?? []).map((entry) =>
+    entry.status === "running" || entry.status === "paused"
+      ? StageExecutionReceiptSchema.parse({
+          ...entry,
+          status: "cancelled",
+          ...(reason ? { unmetNote: reason.slice(0, 500) } : {}),
+          updatedAtIso: updatedAt,
+        })
+      : entry,
+  );
+  assertHonestStageReceipts(nextStageReceipts);
+  const stopped = stopCreationJobWithGaps(parsed, {
+    ...(reason ? { reason } : {}),
+    stopReason: "user_cancelled",
+    now: updatedAt,
+  });
+  return CreationJobReceiptSchema.parse({
+    ...stopped,
+    paused: false,
+    stageReceipts: nextStageReceipts,
+    updatedAt,
+  });
+}
+
+function inferActiveDeepStage(receipt: CreationJobReceipt): DeepCreationStageId | undefined {
+  const receipts = receipt.stageReceipts ?? [];
+  const running = receipts.find((entry) => entry.status === "running");
+  if (running) return running.stage;
+  const paused = receipts.find((entry) => entry.status === "paused");
+  if (paused) return paused.stage;
+  const pending = receipts.find((entry) => entry.status === "pending");
+  if (pending) return pending.stage;
+
+  switch (receipt.stage) {
+    case "workspace_ready":
+      return "bootstrap-playable";
+    case "playable_draft":
+      return receipt.depthMode === "fast-prototype" ? undefined : "asset-production";
+    case "visual_review":
+      return "visual-critic";
+    case "refining":
+      return "targeted-refinement";
+    case "deliverable":
+      return undefined;
+    case "stopped_with_gaps":
+      return undefined;
+  }
+}
+
+/**
+ * Projects a persisted `CreationJobReceipt` + live `ActiveAssetJobSnapshot[]` into the canonical
+ * `@pressmake/protocol` `LiveStageProgressSnapshot` consumed by Workbench timelines.
+ */
+export function buildLiveStageProgressSnapshot(
+  receipt: CreationJobReceipt,
+  activeAssetJobs: readonly ActiveAssetJobSnapshot[] = [],
+  opts: BuildLiveStageProgressOptions = {},
+): LiveStageProgressSnapshot {
+  const parsed = CreationJobReceiptSchema.parse(receipt);
+  const validatedAssetJobs = activeAssetJobs.map((job) => ActiveAssetJobSnapshotSchema.parse(job));
+  const stageReceipts = [...(parsed.stageReceipts ?? [])];
+  assertHonestStageReceipts(stageReceipts);
+
+  const depthMode = parsed.depthMode ?? inferCreationDepthMode(parsed.originalPrompt);
+  const budget = parsed.budget ?? defaultDeepCreationBudget(depthMode);
+  const activeStage = inferActiveDeepStage(parsed);
+  const elapsedMs =
+    opts.elapsedMs !== undefined
+      ? Math.max(0, Math.round(opts.elapsedMs))
+      : stageReceipts.reduce((sum, entry) => sum + entry.wallTimeMs, 0);
+  const paused = Boolean(parsed.paused);
+  const resumable =
+    parsed.stage !== "deliverable" &&
+    (paused ||
+      budget.allowPauseResume ||
+      stageReceipts.some((entry) => entry.status === "paused" || entry.status === "failed"));
+
+  return LiveStageProgressSnapshotSchema.parse({
+    jobId: parsed.jobId,
+    depthMode,
+    ...(activeStage ? { activeStage } : {}),
+    stageReceipts,
+    activeAssetJobs: validatedAssetJobs,
+    elapsedMs,
+    estimatedCostUsd: parsed.totalEstimatedCostUsd ?? 0,
+    paused,
+    resumable,
+    unmetRequirements: [...parsed.unmetRequirements],
   });
 }
 
@@ -1105,6 +1419,100 @@ export class CreationJobManager {
       return this.receipt;
     };
     return params.withLock ? params.withLock(run) : run();
+  }
+
+  private async runGuardedMutation(
+    mutate: (current: CreationJobReceipt) => CreationJobReceipt,
+    guard: CreationJobMutationGuard = {},
+  ): Promise<CreationJobReceipt | null> {
+    const run = async (): Promise<CreationJobReceipt | null> => {
+      if (guard.casGuard && !guard.casGuard()) return null;
+      const next = mutate(this.receipt);
+      this.receipt = await saveCreationJobReceipt(this.projectDir, next);
+      return this.receipt;
+    };
+    return guard.withLock ? guard.withLock(run) : run();
+  }
+
+  async configureDepthMode(
+    params: ConfigureCreationJobDepthModeParams & CreationJobMutationGuard,
+  ): Promise<CreationJobReceipt | null> {
+    return this.runGuardedMutation(
+      (current) => configureCreationJobDepthMode(current, params),
+      params,
+    );
+  }
+
+  async recordStageReceipt(
+    stageReceipt: StageExecutionReceipt,
+    opts: CreationJobMutationGuard = {},
+  ): Promise<CreationJobReceipt | null> {
+    return this.runGuardedMutation(
+      (current) => recordCreationJobStageReceipt(current, stageReceipt, opts.now),
+      opts,
+    );
+  }
+
+  async recordShadowScore(
+    shadowScore: StageShadowScoreRecord,
+    opts: CreationJobMutationGuard = {},
+  ): Promise<CreationJobReceipt | null> {
+    return this.runGuardedMutation(
+      (current) => recordCreationJobShadowScore(current, shadowScore, opts.now),
+      opts,
+    );
+  }
+
+  async recordBlenderJobReceipt(
+    blenderReceiptKey: string,
+    opts: CreationJobMutationGuard = {},
+  ): Promise<CreationJobReceipt | null> {
+    return this.runGuardedMutation(
+      (current) => recordCreationJobBlenderReceipt(current, blenderReceiptKey, opts.now),
+      opts,
+    );
+  }
+
+  async pauseJob(
+    reason?: string,
+    opts: CreationJobMutationGuard = {},
+  ): Promise<CreationJobReceipt | null> {
+    return this.runGuardedMutation(
+      (current) =>
+        pauseCreationJob(current, {
+          ...(reason ? { reason } : {}),
+          ...(opts.now ? { now: opts.now } : {}),
+        }),
+      opts,
+    );
+  }
+
+  async resumeJob(opts: CreationJobMutationGuard = {}): Promise<CreationJobReceipt | null> {
+    return this.runGuardedMutation(
+      (current) => resumeCreationJob(current, opts.now ? { now: opts.now } : {}),
+      opts,
+    );
+  }
+
+  async cancelJob(
+    reason?: string,
+    opts: CreationJobMutationGuard = {},
+  ): Promise<CreationJobReceipt | null> {
+    return this.runGuardedMutation(
+      (current) =>
+        cancelCreationJob(current, {
+          ...(reason ? { reason } : {}),
+          ...(opts.now ? { now: opts.now } : {}),
+        }),
+      opts,
+    );
+  }
+
+  buildLiveStageProgressSnapshot(
+    activeAssetJobs: readonly ActiveAssetJobSnapshot[] = [],
+    opts: BuildLiveStageProgressOptions = {},
+  ): LiveStageProgressSnapshot {
+    return buildLiveStageProgressSnapshot(this.receipt, activeAssetJobs, opts);
   }
 
   async recordVisualCriticVerdict(

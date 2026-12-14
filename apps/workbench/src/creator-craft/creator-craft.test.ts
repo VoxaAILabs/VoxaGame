@@ -150,6 +150,13 @@ describe("Wave 1B creator-craft pure-DOM helpers & stylesheet contract", () => {
     expect(css).not.toMatch(/\.turn-verify-pill[^}]*var\(--pm-mint\)/);
     expect(css).not.toMatch(/\.proof-critic-disclosure[^}]*var\(--pm-mint\)/);
 
+    // Wave 3D Deep Creation control bar: strictly neutral Apple Craft, zero colored/swamp-green capsules or 1px red-border buttons
+    expect(css).toContain(".pm-deep-stage-bar");
+    expect(css).toContain(".pm-deep-stage-btn");
+    expect(css).toContain(".pm-deep-stage-stop-btn");
+    expect(css).not.toMatch(/\.pm-deep-stage-[^{]*\{[^}]*var\(--pm-mint\)/);
+    expect(css).not.toMatch(/\.pm-deep-stage-stop-btn[^{]*\{[^}]*border:\s*1px\s+solid/i);
+
     const streamTs = await readFile(new URL("../stream-view.ts", import.meta.url), "utf8");
     expect(streamTs).not.toMatch(/\.innerHTML\s*=/);
   });

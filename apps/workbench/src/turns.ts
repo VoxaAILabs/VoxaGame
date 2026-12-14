@@ -1,11 +1,14 @@
 import {
+  LiveStageProgressSnapshotSchema,
   classifyAiRequestError,
   shouldAutoEnhancePrompt,
   WorkspaceEditConflictSchema,
+  type CreationDepthMode,
   type CreatorSessionSnapshot,
   type EditableEntityBinding,
   type FailedCandidateBaseline,
   type FailedPlaytestDiagnosis,
+  type LiveStageProgressSnapshot,
   type NaturalLanguageEditResolution,
   type PostCommitDraftConflictDetail,
   type StableObjectRef,
@@ -13,6 +16,7 @@ import {
   type TurnEffortMode,
   type UserPromptImageAttachment,
 } from "@pressmake/protocol";
+import { projectDeepStageTimelinePresentation } from "./live-growth/live-growth-state.js";
 import type { WorkbenchAppContext } from "./app-context.js";
 import { hasCompleteStageObjectList } from "./bridge-client.js";
 import {
@@ -74,7 +78,60 @@ type TurnControllerContext = Pick<WorkbenchAppContext,
   | "skills" | "stage" | "state" | "stream" | "tuning"
 > & Partial<Pick<WorkbenchAppContext, "creatorSession" | "liveGrowth">> & {
   readonly uiMode?: UiModeController;
+  readonly onLiveStageProgress?: (snapshot: LiveStageProgressSnapshot | null) => void;
 };
+
+interface DeepCreationDesktopExtensions {
+  pauseCreationJob?(req: {
+    projectId: string;
+    projectSessionId: string;
+    turnToken?: string;
+    reason?: string;
+  }): Promise<{ ok: boolean; paused?: boolean }>;
+  resumeCreationJob?(req: {
+    projectId: string;
+    projectSessionId: string;
+    turnToken?: string;
+  }): Promise<{ ok: boolean; paused?: boolean }>;
+  cancelCreationJob?(req: {
+    projectId: string;
+    projectSessionId: string;
+    turnToken?: string;
+    reason?: string;
+  }): Promise<{ ok: boolean; cancelled?: boolean }>;
+}
+
+export function resolveCreationDepthMode(
+  effortMode: TurnEffortMode,
+  explicitDepthMode?: CreationDepthMode | null,
+): CreationDepthMode {
+  if (
+    explicitDepthMode === "fast-prototype" ||
+    explicitDepthMode === "auto-refine" ||
+    explicitDepthMode === "deep-aaa"
+  ) {
+    return explicitDepthMode;
+  }
+  switch (effortMode) {
+    case "fast":
+      return "fast-prototype";
+    case "deep":
+      return "deep-aaa";
+    default:
+      return "auto-refine";
+  }
+}
+
+export function mapCreationDepthModeToEffortMode(depthMode: CreationDepthMode): TurnEffortMode {
+  switch (depthMode) {
+    case "fast-prototype":
+      return "fast";
+    case "deep-aaa":
+      return "deep";
+    case "auto-refine":
+      return "auto";
+  }
+}
 
 export interface WorkbenchTurnAudioNotice {
   readonly dedupeKey: string;
@@ -334,7 +391,12 @@ export function createTurnController(context: TurnControllerContext) {
     enhanceUndoSessionId: null as string | null,
     composerDraftVersion: 0,
     autoEnhanceFirstTurn: readAutoEnhancePref(),
+    explicitDepthMode: null as CreationDepthMode | null,
+    latestStageProgress: null as LiveStageProgressSnapshot | null,
+    deepCreationPaused: false,
   };
+
+  const desktopDeepExt = desktop as typeof desktop & DeepCreationDesktopExtensions;
 
   const MAX_AUTO_RETRY_ATTEMPTS = 3;
   const DEFAULT_RATE_LIMIT_RETRY_MS = 15_000;
@@ -659,6 +721,7 @@ export function createTurnController(context: TurnControllerContext) {
 
   function setComposerEffortMode(mode: TurnEffortMode, showFeedback = false): void {
     localState.composerEffortMode = mode;
+    localState.explicitDepthMode = null;
     writeEffortModePref(mode);
     syncComposerEffortUi();
     if (showFeedback) {
@@ -670,6 +733,149 @@ export function createTurnController(context: TurnControllerContext) {
             ? t("composer.effortSwitchedDeep")
             : t("composer.effortSwitchedAuto"),
       );
+    }
+  }
+
+  function getCreationDepthMode(): CreationDepthMode {
+    return resolveCreationDepthMode(localState.composerEffortMode, localState.explicitDepthMode);
+  }
+
+  function setCreationDepthMode(mode: CreationDepthMode, showFeedback = false): void {
+    localState.explicitDepthMode = mode;
+    localState.composerEffortMode = mapCreationDepthModeToEffortMode(mode);
+    writeEffortModePref(localState.composerEffortMode);
+    syncComposerEffortUi();
+    if (showFeedback) {
+      const t = context.settings.t;
+      shell.showToast(
+        mode === "fast-prototype"
+          ? t("deepStage.switchedFast")
+          : mode === "deep-aaa"
+            ? t("deepStage.switchedDeep")
+            : t("deepStage.switchedAuto"),
+      );
+    }
+  }
+
+  function applyLiveStageProgressSnapshot(next: LiveStageProgressSnapshot | null): void {
+    localState.latestStageProgress = next;
+    localState.deepCreationPaused = Boolean(next?.paused);
+    if (next && turnState.isMutatingTurn && dom.turnProgressLabel) {
+      dom.turnProgressLabel.textContent = projectDeepStageTimelinePresentation(next).headline;
+    }
+    context.onLiveStageProgress?.(next);
+  }
+
+  async function pauseDeepCreation(reason?: string): Promise<boolean> {
+    const snap = projectState.snapshot;
+    if (!snap) return false;
+    const token = turnState.activeTurnToken;
+    try {
+      if (typeof desktopDeepExt.pauseCreationJob === "function") {
+        const res = await desktopDeepExt.pauseCreationJob({
+          projectId: snap.project.projectId,
+          projectSessionId: snap.projectSessionId,
+          ...(token ? { turnToken: token } : {}),
+          ...(reason ? { reason } : {}),
+        });
+        if (!res?.ok) return false;
+      }
+      localState.deepCreationPaused = true;
+      if (localState.latestStageProgress) {
+        applyLiveStageProgressSnapshot({
+          ...localState.latestStageProgress,
+          paused: true,
+          resumable: true,
+        });
+      }
+      shell.showToast(context.settings.t("deepStage.toastPaused"));
+      return true;
+    } catch (err) {
+      shell.showToast(
+        tr(
+          `暂停失败：${err instanceof Error ? err.message : String(err)}`,
+          `Pause failed: ${err instanceof Error ? err.message : String(err)}`,
+        ),
+      );
+      return false;
+    }
+  }
+
+  async function resumeDeepCreation(): Promise<boolean> {
+    const snap = projectState.snapshot;
+    if (!snap) return false;
+    const token = turnState.activeTurnToken;
+    try {
+      if (typeof desktopDeepExt.resumeCreationJob === "function") {
+        const res = await desktopDeepExt.resumeCreationJob({
+          projectId: snap.project.projectId,
+          projectSessionId: snap.projectSessionId,
+          ...(token ? { turnToken: token } : {}),
+        });
+        if (!res?.ok) return false;
+      }
+      localState.deepCreationPaused = false;
+      if (localState.latestStageProgress) {
+        applyLiveStageProgressSnapshot({
+          ...localState.latestStageProgress,
+          paused: false,
+        });
+      }
+      shell.showToast(context.settings.t("deepStage.toastResumed"));
+      return true;
+    } catch (err) {
+      shell.showToast(
+        tr(
+          `继续失败：${err instanceof Error ? err.message : String(err)}`,
+          `Resume failed: ${err instanceof Error ? err.message : String(err)}`,
+        ),
+      );
+      return false;
+    }
+  }
+
+  async function cancelDeepCreation(reason?: string): Promise<boolean> {
+    const snap = projectState.snapshot;
+    if (!snap) return false;
+    const token = turnState.activeTurnToken;
+    turnState.activeTurnCancelledLocally = true;
+    localState.deepCreationPaused = false;
+    if (token) {
+      context.liveGrowth?.fenceTurn?.(token);
+      pendingCancelTokens.add(token);
+    }
+    try {
+      if (typeof desktopDeepExt.cancelCreationJob === "function") {
+        const res = await desktopDeepExt.cancelCreationJob({
+          projectId: snap.project.projectId,
+          projectSessionId: snap.projectSessionId,
+          ...(token ? { turnToken: token } : {}),
+          ...(reason ? { reason } : {}),
+        });
+        if (res?.ok) {
+          applyLiveStageProgressSnapshot(null);
+          shell.showToast(context.settings.t("deepStage.toastStopped"));
+          return true;
+        }
+      }
+      if (typeof desktop.cancelActiveTurn === "function") {
+        await desktop.cancelActiveTurn({
+          projectId: snap.project.projectId,
+          projectSessionId: snap.projectSessionId,
+          ...(token ? { turnToken: token } : {}),
+        });
+      }
+      applyLiveStageProgressSnapshot(null);
+      shell.showToast(context.settings.t("deepStage.toastStopped"));
+      return true;
+    } catch (err) {
+      shell.showToast(
+        tr(
+          `停止精修失败：${err instanceof Error ? err.message : String(err)}`,
+          `Failed to stop refining: ${err instanceof Error ? err.message : String(err)}`,
+        ),
+      );
+      return false;
     }
   }
 
@@ -2353,6 +2559,7 @@ export function createTurnController(context: TurnControllerContext) {
       onAttemptStarted?: (attemptId: string) => void;
       beforeSubmit?: () => boolean;
       retryAttempt?: number;
+      depthMode?: CreationDepthMode;
     },
   ): Promise<void> {
     if (opts?.retryAttempt === undefined) retryAfter.cancel("manual_dispatch");
@@ -2498,9 +2705,15 @@ export function createTurnController(context: TurnControllerContext) {
         };
       }
       const effectiveEffortMode: TurnEffortMode = creatorPolicies?.autoEffortMode ? "auto" : localState.composerEffortMode;
+      const effectiveDepthMode: CreationDepthMode = resolveCreationDepthMode(
+        effectiveEffortMode,
+        opts?.depthMode ?? localState.explicitDepthMode,
+      );
       opts?.onTurnTokenAssigned?.(turnToken);
       agentTurnBeforeSubmitToken = null;
-      const res = await desktop.submitAgentTurn({
+      const submitReq: Parameters<typeof desktop.submitAgentTurn>[0] & {
+        depthMode?: CreationDepthMode;
+      } = {
         projectId: snap.project.projectId,
         projectSessionId: snap.projectSessionId,
         prompt: pointEditPrompt(prompt, opts?.userAttachments),
@@ -2518,10 +2731,12 @@ export function createTurnController(context: TurnControllerContext) {
         ...(opts?.authorizedRuleChangeIds ? { authorizedRuleChangeIds: opts.authorizedRuleChangeIds } : {}),
         ...(opts?.approvedPlanId ? { approvedPlanId: opts.approvedPlanId } : {}),
         effortMode: effectiveEffortMode,
+        depthMode: effectiveDepthMode,
         verificationTrack: "auto",
         maxAiRepairRounds: 2,
         turnToken,
-      });
+      };
+      const res = await desktop.submitAgentTurn(submitReq);
 
       if (projectState.snapshot?.projectSessionId !== origSessionId) {
         return;
@@ -3802,6 +4017,14 @@ export function createTurnController(context: TurnControllerContext) {
         context.liveGrowth?.handleStudioEvent(seqEv);
         return;
       }
+      if (type === "live_stage_progress" || type === "creation_job_progress") {
+        const candidatePayload = "snapshot" in ev && ev.snapshot ? ev.snapshot : ev;
+        const parsedProgress = LiveStageProgressSnapshotSchema.safeParse(candidatePayload);
+        if (parsedProgress.success) {
+          applyLiveStageProgressSnapshot(parsedProgress.data);
+        }
+        return;
+      }
       if (type === "candidate_preview_evicted" && seqEv.turnToken && typeof ev.candidateId === "string") {
         context.liveGrowth?.handleCandidateEvicted(ev.candidateId, seqEv.turnToken);
         return;
@@ -4482,6 +4705,7 @@ export function createTurnController(context: TurnControllerContext) {
     cancelComposerEnhance(false);
     clearComposerEnhanceUndo();
     resetContextPressure();
+    applyLiveStageProgressSnapshot(null);
     retryAfter.cancel(reason);
     promptQueue.clear();
     renderRetryAfterBanner(retryAfter.getState());
@@ -4549,6 +4773,12 @@ export function createTurnController(context: TurnControllerContext) {
     setAutoEnhanceFirstTurn,
     getComposerEffortMode: () => localState.composerEffortMode,
     setComposerEffortMode,
+    getCreationDepthMode,
+    setCreationDepthMode,
+    getLiveStageProgress: () => localState.latestStageProgress,
+    pauseDeepCreation,
+    resumeDeepCreation,
+    cancelDeepCreation,
     runAiAgentTurn,
     runAiPlanTurn,
     setComposerMode,

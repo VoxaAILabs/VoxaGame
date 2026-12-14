@@ -21,7 +21,13 @@ import {
   setActiveWorkbenchLocale,
   tr,
 } from "./i18n/runtime-locale.js";
-import { formatModel3dMetrics } from "./live-growth/live-growth-state.js";
+import {
+  formatDeepCreationModeLabel,
+  formatDeepStageElapsed,
+  formatDeepStageStepLabel,
+  formatDeepStageUnmetHint,
+  formatModel3dMetrics,
+} from "./live-growth/live-growth-state.js";
 import { formatLanExpiryLabel } from "./preview-stage.js";
 import { formatRollbackTiming } from "./rollback-feedback.js";
 import { formatQualificationStatusZh } from "./studio-ux/qualification-badge.js";
@@ -284,6 +290,16 @@ describe("App-wide i18n completeness regression gate", () => {
       resolveVerifyPillState(revStub, { revision: { revision: 1 }, evidence: { ...v2Base, visualDeliveryStatus: "visual_needs_refinement" }, frames: [] } as never).label,
       resolveVerifyPillState(revStub, { revision: { revision: 1 }, evidence: { ...v2Base, visualGateMode: "legacy-proxy", visualDeliveryStatus: "legacy_proxy_only" }, frames: [] } as never).label,
       formatModel3dMetrics({ triangles: 1200, meshes: 3, animations: 1, bytes: 1024 }),
+      formatDeepStageElapsed(125_000),
+      formatDeepCreationModeLabel("fast-prototype"),
+      formatDeepCreationModeLabel("auto-refine"),
+      formatDeepCreationModeLabel("deep-aaa"),
+      formatDeepStageStepLabel("bootstrap-playable", "completed"),
+      formatDeepStageStepLabel("asset-production", "running"),
+      formatDeepStageStepLabel("visual-critic", "running"),
+      formatDeepStageStepLabel("targeted-refinement", "running", { round: 1, maxRounds: 3 }),
+      formatDeepStageStepLabel("final-ship-gate", "running"),
+      formatDeepStageUnmetHint(["hero-sports-car-lod0: Blender unavailable on host"]) ?? "",
       formatLanExpiryLabel(undefined),
       formatRollbackTiming({ sqlCommitMs: 5, totalMs: 25 }, 42),
       formatQualificationStatusZh("engineering_runnable", "passed").label,
