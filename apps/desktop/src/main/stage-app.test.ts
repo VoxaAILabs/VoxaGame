@@ -4,6 +4,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { Phaser2DEngineAdapter } from "@pressmake/engine-phaser-2d";
 import { Three3DEngineAdapter } from "@pressmake/engine-three-3d";
+import { build } from "esbuild";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   stagePayloadTree,
@@ -45,6 +46,28 @@ afterEach(async () => {
 });
 
 describe("Desktop staging whitelist, symlink protection, and smoke extraction", () => {
+  it.each(["apps/desktop/src/worker/studio-worker.ts", "cli/src/mcp-entry.ts"])(
+    "bundles %s for Node without traversing browser model loaders or WASM",
+    async (entry) => {
+      const { metafile } = await build({
+        entryPoints: [path.join(repoRoot, entry)],
+        bundle: true,
+        platform: "node",
+        format: "esm",
+        target: "node22",
+        // Desktop stages native Sharp and esbuild separately.
+        external: ["sharp", "esbuild"],
+        write: false,
+        metafile: true,
+      });
+      // Check all resolved inputs, including dependencies removed by tree shaking.
+      const inputs = Object.keys(metafile.inputs).map((file) => file.replace(/\\/g, "/"));
+      expect(inputs.filter((file) =>
+        /\.wasm$|\/three-runtime\/dist\/(manifest-model-loader|actor-loader|draco-decoder)\.js$/.test(file),
+      )).toEqual([]);
+    },
+  );
+
   it("retains Phaser browser, module and subpath imports while excluding type, map and changelog files", async () => {
     const root = await makeTempDir("pm-stage-phaser-unit-");
     const fakePhaser = path.join(root, "src-phaser");

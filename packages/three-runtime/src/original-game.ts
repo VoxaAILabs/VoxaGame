@@ -38,7 +38,7 @@ import {
 } from "./renderer-backend.js";
 import type { WebGpuQualityTier, WebGpuToneMappingMode } from "./render-webgpu.js";
 import { createSceneLensResolver, createOcclusionSolver, createSubjectFramer } from "./camera-3c.js";
-import { computeVisibleObjectBounds } from "./manifest-model-loader.js";
+import { computeVisibleObjectBounds } from "./visible-object-bounds.js";
 export { computeVisibleObjectBounds };
 import {
   coerceBoundArtRecipe,

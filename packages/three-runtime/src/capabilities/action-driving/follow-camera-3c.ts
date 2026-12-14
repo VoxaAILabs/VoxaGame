@@ -1,6 +1,6 @@
 import * as THREE from "three";
 import { markOpaqueRuntimeModule } from "../../runtime-session.js";
-import { computeVisibleObjectBounds } from "../../manifest-model-loader.js";
+import { computeVisibleObjectBounds } from "../../visible-object-bounds.js";
 import { createSceneLensResolver, createOcclusionSolver, createSubjectFramer, createFollowCamera3C, type CameraTargetState, type FollowCamera3C } from "../../camera-3c.js";
 import type { ContactBus } from "../../contact-bus.js";
 import {

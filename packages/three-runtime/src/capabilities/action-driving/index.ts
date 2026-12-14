@@ -27,40 +27,41 @@ export {
   type ActionDrivingCraftSuiteOptions,
 } from "./driving-craft.js";
 
+// Studio Host bundles this entry for Node. The vehicle-presentation barrel
+// also exports the browser GLTF loader, so expose the shared modules directly.
 export {
-  buildFallbackRimAccents,
-  buildFallbackVehicleModel,
-  buildHeadlightHazeCones,
-  buildTaillightGlowGroup,
-  classifyVerifiedMaterialRole,
   cloneHeroAssetForOpponent,
-  createSignatureEffects,
   createStylizedChibiDriver,
-  createVerifiedRoleMaterial,
   disposeClonedOpponent,
-  findWheelHubs,
-  isWheelName,
   mountSeatedDriver,
   type ChibiDriverOptions,
   type OpponentLiveryOptions,
   type SeatedDriverHandle,
   type SeatedDriverMountOptions,
   type SeatedDriverOptions,
+} from "./vehicle-driver-livery.js";
+
+export {
+  createSignatureEffects,
   type SignatureEffectsHandle,
   type SignatureEffectsHeroState,
   type SignatureEffectsOptions,
   type SignatureEffectsStats,
-  type VehicleHeadlightBundle,
-  type VehicleTaillightBundle,
-  type VehicleWheelHub,
-  type VerifiedVehicleMaterialRole,
-} from "./vehicle-presentation.js";
+} from "./vehicle-signature-effects.js";
 
 export {
+  buildFallbackRimAccents,
+  buildFallbackVehicleModel,
+  buildHeadlightHazeCones,
   buildPbrWheelAssembly,
   buildStationaryBrakeCaliper,
+  buildTaillightGlowGroup,
+  classifyVerifiedMaterialRole,
   createVehicleWheelRigController,
+  createVerifiedRoleMaterial,
+  findWheelHubs,
   getRegisteredVehicleWheelRigs,
+  isWheelName,
   mountReplacementPbrWheels,
   mountVehicleWheelRig,
   unregisterVehicleWheelRig,
@@ -70,8 +71,11 @@ export {
   type RegisteredVehicleWheelRig,
   type StationaryBrakeCaliperOptions,
   type StationaryBrakeCaliperResult,
+  type VehicleHeadlightBundle,
+  type VehicleTaillightBundle,
   type VehicleWheelFitContract,
   type VehicleWheelFitEntry,
+  type VehicleWheelHub,
   type VehicleWheelRigController,
   type VehicleWheelRigControllerOptions,
   type VehicleWheelRigMode,
@@ -79,4 +83,5 @@ export {
   type VehicleWheelRigSnapshot,
   type VehicleWheelSlot,
   type VehicleWheelStepInput,
+  type VerifiedVehicleMaterialRole,
 } from "./vehicle-materials.js";
