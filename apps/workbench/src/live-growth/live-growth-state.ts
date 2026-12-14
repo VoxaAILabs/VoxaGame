@@ -246,7 +246,7 @@ export function formatDeepStageStepLabel(
         if (labels.length > 0) {
           return tr(`${labels.join("与")}资产构建中`, `Building ${labels.join(" & ")} assets`);
         }
-        return tr("街区与主车资产构建中", "Building environment & hero assets");
+        return tr("场景与主体资产构建中", "Building environment & hero assets");
       }
       if (status === "completed") return tr("资产构建完成", "Assets ready");
       if (status === "paused") return tr("资产构建已暂停", "Asset build paused");
@@ -274,11 +274,26 @@ export function formatDeepStageStepLabel(
   }
 }
 
-export function formatDeepStageUnmetHint(unmetRequirements: readonly string[]): string | null {
+function refinementFailureLabel(outcome: string) {
+  switch (outcome) {
+    case "refinement_build_failed": return tt("deepStage.gap.build");
+    case "refinement_timeout": return tt("deepStage.gap.timeout");
+    case "evidence_invalid": return tt("deepStage.gap.evidence");
+    case "performance_regressed": return tt("deepStage.gap.performance");
+    case "hard_gate_failed": return tt("deepStage.gap.hardGate");
+    case "comparison_unavailable": return tt("deepStage.gap.comparison");
+    case "comparison_tied": return tt("deepStage.gap.tie");
+    case "rebase_required": return tt("deepStage.gap.rebase");
+  }
+}
+
+export function formatDeepStageUnmetHint(unmetRequirements: readonly string[], bestRevision = 0): string | null {
   const cleaned = unmetRequirements.map((item) => item.trim()).filter(Boolean);
   if (cleaned.length === 0) return null;
   const isEn = getActiveWorkbenchLocale() === "en-US";
   const formatted = cleaned.slice(0, 2).map((item) => {
+    const failure = refinementFailureLabel(item);
+    if (failure) return failure;
     switch (item.toLowerCase().replace(/[.。]$/, "").replace(/[_-]+/g, " ")) {
       case "time budget reached":
       case "creation deadline exceeded":
@@ -298,7 +313,7 @@ export function formatDeepStageUnmetHint(unmetRequirements: readonly string[]): 
       case "refinement author failed": return tt("deepStage.gap.author");
       case "refinement verification failed": return tt("deepStage.gap.verification");
       case "refinement regressed":
-      case "rejected regression": return tt("deepStage.gap.regression");
+      case "rejected regression": return bestRevision > 1 ? tt("deepStage.gap.regression") : tt("deepStage.gap.refine");
       case "blender pipeline gap: verified adoption required": return tt("deepStage.gap.blender");
     }
     if (/blender.*unavailable|blender.*不可用|BLENDER_UNAVAILABLE/i.test(item)) {
@@ -391,13 +406,17 @@ export function projectDeepStageTimelinePresentation(
   let headline: string;
   if (snapshot.paused) {
     headline = tr("已暂停 · 可继续", "Paused · Resumable");
+  } else if (snapshot.terminal && snapshot.deliverableRevision && snapshot.deliverableRevision === snapshot.bestRevision) {
+    headline = tr(`v${snapshot.deliverableRevision} 可交付`, `v${snapshot.deliverableRevision} ready for delivery`);
   } else if (!live && !allDone) {
     const review = receiptByStage.get("visual-critic");
     const last = receiptByStage.get("targeted-refinement") ?? review;
     if (snapshot.stageReceipts.some(r => r.status === "cancelled")) {
       headline = tr("已停止", "Stopped");
     } else {
-      switch (last?.outcome) {
+      const failure = refinementFailureLabel(last?.outcome ?? "");
+      if (failure) headline = failure;
+      else switch (last?.outcome) {
         case "refinement_author_failed":
           headline = tr("精修生成失败 · 保留可玩版", "Refinement generation failed · Playable version kept");
           break;
@@ -406,7 +425,9 @@ export function projectDeepStageTimelinePresentation(
           break;
         case "refinement_regressed":
         case "rejected_regression":
-          headline = tr("精修效果未达标 · 保留上一版", "Refinement fell short · Previous version kept");
+          headline = (snapshot.bestRevision ?? 0) > 1
+            ? tr("精修效果未达标 · 保留上一版", "Refinement fell short · Previous version kept")
+            : tt("deepStage.firstPlayable");
           break;
         case "critic_unavailable":
           headline = tr("画面评审不可用 · 保留可玩版", "Visual review unavailable · Playable version kept");
@@ -415,7 +436,8 @@ export function projectDeepStageTimelinePresentation(
           headline = tr("画面评审已通过", "Visual review passed");
           break;
         case "needs_targeted_refinement":
-          headline = tr("保留可玩版 · 画面仍需精修", "Playable version kept · Visual polish needed");
+          headline = snapshot.bestRevision === 1 ? tt("deepStage.firstPlayable")
+            : tr("保留可玩版 · 画面仍需精修", "Playable version kept · Visual polish needed");
           break;
         default:
           headline = snapshot.bestRevision || stages[0]?.completed
@@ -474,7 +496,7 @@ export function projectDeepStageTimelinePresentation(
     showStopRefining: showControlBar && live,
     pauseResumeLabel: snapshot.paused ? tr("继续", "Resume") : tr("暂停", "Pause"),
     stopRefiningLabel: tr("停止精修（保留当前可玩版）", "Stop refining (keep playable)"),
-    unmetHint: formatDeepStageUnmetHint(snapshot.unmetRequirements),
+    unmetHint: formatDeepStageUnmetHint(snapshot.unmetRequirements, snapshot.bestRevision),
     stages,
   };
 }

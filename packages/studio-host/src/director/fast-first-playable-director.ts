@@ -1,3 +1,4 @@
+import type { LocalAssetTool } from "./stage-model-router.js";
 import { performance } from "node:perf_hooks";
 import { z } from "zod";
 import {
@@ -1315,15 +1316,15 @@ export function projectFastPlanToOriginalIdeaDirection(plan: FastFirstPlayablePl
 }
 
 /** A small execution brief. The complete, authoritative brief stays on the job and command. */
-export function bootstrapPlayableScope(prompt: string): string {
+export function bootstrapPlayableScope(prompt: string, tools: readonly LocalAssetTool[] = []): string {
   const { intentRecord: { firstPlayableScope }, capabilityModules } = planFastFirstPlayable({ prompt });
   return [
     "First playable only. Within 60s write the runnable entry FIRST using built-in runtime modules.",
     "Keep the start flow, a clear objective, real controls, reachable feedback, restart and touch controls in both viewports.",
-    "For driving include steering, throttle, brake, drift, a short route and chase camera.",
+    ...bootstrapAssetInstructions(tools),
     ...(capabilityModules.length ? ["Compose the existing modules: " + capabilityModules.join(", ")] : []),
     firstPlayableScope.coreAction, firstPlayableScope.primaryOutcome, firstPlayableScope.restartPath,
-    "Verify the slice immediately. Stop when promotable. Defer expanded maps, asset batches and visual polishing.",
+    "Verify the representative slice immediately. Stop when promotable. Defer expansion, asset batches and secondary polish.",
   ].join("\n");
 }
 
@@ -1334,11 +1335,11 @@ export function buildBootstrapTurnPrompt(input: {
   depthMode: CreationDepthMode;
   engineId: string;
   toolSurface: "unified" | "legacy";
+  readyTools?: readonly LocalAssetTool[];
 }): string {
   const { originalPrompt, userPrompt, depthMode, engineId, toolSurface } = input;
   const three = engineId === "three-3d";
   const context = StagedCreativeContextSchema.parse({ stage: "playable_draft", originalPrompt });
-  const driving = three && (DRIVING_CORE_CUE.test(originalPrompt) || /\b(?:driving|rally|racer|forza|supercar)\b|驾驶|超跑/iu.test(originalPrompt));
   // A prepared plan or repair may already include the full request and additional instructions.
   const brief = formatStagedCreativeContextPromptBlock(context);
   const message = userPrompt.trim() === originalPrompt.trim() ? brief
@@ -1348,30 +1349,62 @@ export function buildBootstrapTurnPrompt(input: {
     "Phase 1 — first playable v1 only (target 1–3 minutes). The brief below covers the whole game. Keep its core gameplay, style and constraints. Defer long polish requests.",
     three ? "Write the runnable entry first with mountOriginalThreeGame and @pressmake/three-runtime. Use three-runtime-api.md for exact signatures."
       : "Write the runnable entry first with the built-in engine modules.",
-    ...(driving ? ["Use driving-presets.md. Avoid hand-writing thousands of lines of city or vehicle geometry."] : []),
+    ...(three && depthMode !== "fast-prototype" && toolSurface === "unified"
+      ? bootstrapAssetInstructions(input.readyTools ?? []) : []),
     "Pass " + verify + " on desktop and mobile, then stop for immediate v1 promotion so the creator can play.",
     depthMode === "fast-prototype" ? "Leave further work for a later turn."
-      : "After v1 the host starts background Phase 2 with automatic zero-configuration blind review and up to 3 targeted rounds at configured effort (including xhigh)." +
-        (driving ? " Where requested, use verified Blender (~73k-triangle hero car) and compiled 1024 PBR storefronts in Phase 2." : ""),
+      : "Phase 2 uses live evidence to refine visual defects and missing requirements while preserving the verified gameplay.",
     "",
     message,
   ].join("\n");
 }
 
+function localAssetInstructions(tools: readonly LocalAssetTool[]): string[] {
+  if (!tools.length) return [];
+  return [
+    "Ready local pressmake_asset actions: " + tools.join(", ") + ". Respect the original asset restrictions.",
+    ...(tools.includes("run_blender_asset_job")
+      ? ['Use only supported recipes from pressmake_context (action: "blender_capabilities") in verified isolation.'] : []),
+    ...(tools.includes("compile_environment_asset")
+      ? ["Compile only relevant near geometry. For signage set materialHints entries signLabel=<original text>, locale=<language tag>, theme=<style>, palette=<#RRGGBB>. Repeat labels and colors per subject."] : []),
+    "Bind returned slot paths with createConfiguredGltfLoader from @pressmake/three-runtime. Use LOD0/near for the focal view and appropriate lower LODs at distance. Verify decoding, on-screen placement, clearance and material roles. Report load failures.",
+  ];
+}
+
+function bootstrapAssetInstructions(tools: readonly LocalAssetTool[]): string[] {
+  if (!tools.length) return [];
+  return [
+    "In v1 use a fitting ready local asset for the defining subject or close environment now. Limit this to one subject and one nearby module. Keep the entry responsive during loading. Avoid disposable stand-ins and bulk generation.",
+    ...localAssetInstructions(tools),
+  ];
+}
+
 export function assetUpgradeGuidance(
   engineId: string, hardConstraints: readonly string[], defects: readonly VisualCriticDefect[], assetProduction = false,
+  tools: readonly LocalAssetTool[] = [],
 ): string {
-  if (engineId !== "three-3d") return "";
-  const needsUpgrade = assetProduction || hardConstraints.some(c => /blender|webgpu/i.test(c)) ||
-    defects.some(d => d.dimension === "lighting_pbr_reflections" ||
-      /hero|car\b|vehicle|street|facade|storefront|reflect|lighting|主角|主车|车辆|街景|街道|店面|倒影|反射|灯光|光照/i
-        .test([d.observedProblem, d.targetSlotOrModule, d.regionHint, d.reproducibleCheck].join(" ")));
-  if (!needsUpgrade) return "";
+  if (!assetProduction && !hardConstraints.length && !defects.length) return "";
   return [
-    "Phase 2 — address the selected defects and hard constraints. Preserve gameplay, performance and any creator asset restrictions.",
-    "For Blender or WebGPU requirements, or weak hero vehicles, streets, reflections or lighting, upgrade the relevant assets now. Avoid another low-poly placeholder patch.",
-    'Check pressmake_context (action: "blender_capabilities"). With os-sandbox-verified use pressmake_asset (action: "run_blender_asset_job", mode: "parametric-library", slotId, seed, recipeId). For a sports car use recipeId "hero-sports-car-lod0" (~73k triangles, 25 textures).',
-    'For near streets use pressmake_asset (action: "compile_environment_asset", archetype: "street-block", slotId, seed, dimensionsMeters, styleIntent) for 0–30 m storefronts with 1024 PBR. Validate XZ footprints and route clearance.',
-    "Load the returned GLBs into the scene. Check lighting, real wet-road reflections and the requested WebGPU backend. Report unavailable requirements honestly.",
+    "Phase 2 — fix the highest-impact observed defects and unmet requirements. Keep controls, performance, visual style and creator restrictions intact.",
+    "Check the triggering views again after changing composition, lighting, camera, materials or missing content. Preserve working assets.",
+    ...(engineId === "three-3d" ? localAssetInstructions(tools) : []),
   ].join("\n");
+}
+
+export function buildRefinementTurnPrompt(input: {
+  engineId: string;
+  brief: string;
+  constraints: readonly string[];
+  defects: readonly VisualCriticDefect[];
+  frameLabels: readonly string[];
+  unmetRequirementIds: readonly string[];
+  directives: readonly string[];
+  readyTools: readonly LocalAssetTool[];
+}): string {
+  return [
+    assetUpgradeGuidance(input.engineId, input.constraints, input.defects, true, input.readyTools),
+    'Attached frames follow frameLabels order. Reproduce and check fixes with pressmake_verify (action: "playtest_candidate") in both viewports. The host independently verifies the candidate.',
+    JSON.stringify({ brief: input.brief, constraints: input.constraints, frameLabels: input.frameLabels,
+      defects: input.defects, unmetRequirementIds: input.unmetRequirementIds, directives: input.directives }),
+  ].join("\n\n");
 }

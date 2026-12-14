@@ -194,6 +194,49 @@ describe("Host Multimodal Blind Visual Critic (Wave 2D)", () => {
     expect(tamperedResult.unavailableReason).toMatch(/SHA-256 mismatch/i);
   });
 
+  const actionable = { defectId: "overlap", severity: "major", dimension: "gameplay_readability",
+    frameIds: ["Frame 1"], observedProblem: "Target is obscured", targetSlotOrModule: "HUD",
+    regionHint: "center", reproducibleCheck: "Start and check target visibility" };
+
+  it("normalizes a single-version regression with audited evidence and revalidates legacy receipts", async () => {
+    const { baseDir, manifest } = await createVerifiedManifestFixture();
+    let calls = 0;
+    const input = { manifest, evidenceBaseDir: baseDir, originalPrompt: "Make an orbital puzzle.",
+      adapter: { modelId: "critic", async evaluateBlindFrames(packet: BlindVisualCriticPacket) {
+        calls++;
+        expect(packet.systemPrompt).not.toContain("rejected_regression");
+        return { decision: "rejected_regression", confidence: 0.84, overallScore: 21, minCriticalScore: 10,
+          dimensionScores: makeAllDimensionScores(21), defects: [actionable], unmetUserRequirements: [] };
+      } } };
+    const result = await evaluateBlindVisualCritic(input);
+    expect(result.verdict).toMatchObject({ reportedDecision: "rejected_regression", decision: "needs_targeted_refinement",
+      normalizationReason: "single_artifact" });
+    const replay = await evaluateBlindVisualCritic({ ...input, savedVerdict: { ...result.verdict, decision: "rejected_regression" } });
+    expect(replay.verdict.decision).toBe("needs_targeted_refinement");
+    expect(calls).toBe(1);
+  });
+
+  it.each(["absent frame", "empty defects", "confidence", "placeholder", "unlisted ID"])("repairs %s just once before failing closed", async scenario => {
+    const { baseDir, manifest } = await createVerifiedManifestFixture();
+    const prompts: string[] = [];
+    const score = scenario === "confidence" ? 96 : 20;
+    const result = await evaluateBlindVisualCritic({ manifest, evidenceBaseDir: baseDir, maxFrames: 1,
+      originalPrompt: "Make a crystal cave.", adapter: { modelId: "critic", async evaluateBlindFrames(packet) {
+        prompts.push(packet.userPrompt);
+        return { decision: "visual_passed", confidence: scenario === "confidence" ? 0 : 0.91,
+          overallScore: score, minCriticalScore: score, dimensionScores: makeAllDimensionScores(score),
+          defects: scenario === "absent frame" ? [{ ...actionable, frameIds: ["Frame 1", "Frame 2"] }]
+            : scenario === "placeholder" ? [{ ...actionable, reproducibleCheck: "..." }]
+            : scenario === "unlisted ID" ? [actionable] : [], unmetUserRequirements: [],
+          ...(scenario === "unlisted ID" ? { unmetRequirementIds: ["fake"], unmetUserRequirements: ["Something"] } : {}) };
+      } } });
+    expect(prompts).toHaveLength(2);
+    expect(prompts[1]).toContain("repair_verdict");
+    expect(result.verdict.decision).toBe("pending_visual_review");
+    expect(result.unavailableReason).toBeTruthy();
+    expect(result.gatePassed).toBe(false);
+  });
+
   it("overrides model-reported visual_passed whenever overallScore < 80, minCriticalScore < 70, blocker exists, or unmetUserRequirements is non-empty", async () => {
     const { baseDir, manifest } = await createVerifiedManifestFixture();
 
@@ -216,7 +259,7 @@ describe("Host Multimodal Blind Visual Critic (Wave 2D)", () => {
       dimensionScores: makeAllDimensionScores(78),
       overallScore: 78,
       minCriticalScore: 78,
-      defects: [],
+      defects: [actionable],
       unmetUserRequirements: [],
       confidence: 0.9,
       decision: "visual_passed",
@@ -231,7 +274,7 @@ describe("Host Multimodal Blind Visual Critic (Wave 2D)", () => {
       dimensionScores: makeAllDimensionScores(88, { lighting_pbr_reflections: 64 }),
       overallScore: 86,
       minCriticalScore: 80,
-      defects: [],
+      defects: [actionable],
       unmetUserRequirements: [],
       confidence: 0.88,
       decision: "visual_passed",
@@ -301,6 +344,33 @@ describe("Host Multimodal Blind Visual Critic (Wave 2D)", () => {
     expect(genuinePass.overriddenByHost).toBe(false);
     expect(genuinePass.verdict.decision).toBe("visual_passed");
     expect(genuinePass.verdict.overallScore).toBe(84);
+  });
+
+  it("pairs named gameplay phases with identical input plans despite runtime jitter, and rejects mismatches", async () => {
+    const a = await createVerifiedManifestFixture({ artifactDigestHex: "1".repeat(64) });
+    const b = await createVerifiedManifestFixture({ artifactDigestHex: "2".repeat(64), colorOffset: 3 });
+    a.manifest.inputTraceDigest = "3".repeat(64);
+    b.manifest.inputTraceDigest = "4".repeat(64);
+    b.manifest.frames[1]!.tick++;
+    const probe = { action: "Move", expected: "Player moves", desktop: [{ type: "key" as const, code: "ArrowUp", holdMs: 45 }],
+      mobile: [{ type: "tap" as const, at: { x: 0.3, y: 0.5 } }] };
+    const baseline = { startSceneId: "main", experienceProbe: probe };
+    const candidate = structuredClone(baseline);
+    let calls = 0;
+    const compare = () => compareCandidatesBlindAB({ candidateAId: "a", candidateBId: "b", playback: [baseline, candidate],
+      manifestA: a.manifest, manifestB: b.manifest, evidenceBaseDirA: a.baseDir, evidenceBaseDirB: b.baseDir,
+      originalPrompt: "An original maze", adapter: { modelId: "judge", async evaluateBlindFrames() { return {}; },
+        async compareBlindPairwise() { calls++; return { winner: "tie", scoreDelta: 0, rationale: "Similar" }; } } });
+    expect((await compare()).ok).toBe(true);
+    candidate.startSceneId = "other";
+    expect((await compare()).ok).toBe(false);
+    candidate.startSceneId = "main";
+    candidate.experienceProbe.desktop[0]!.code = "ArrowDown";
+    expect((await compare()).ok).toBe(false);
+    candidate.experienceProbe.desktop[0]!.code = "ArrowUp";
+    b.manifest.frames[1]!.cameraLabel = "different";
+    expect((await compare()).ok).toBe(false);
+    expect(calls).toBe(1);
   });
 
   it("randomizes Left/Right order in compareCandidatesBlindAB and restores true winner & scoreDelta accurately", async () => {
@@ -403,7 +473,7 @@ describe("Host Multimodal Blind Visual Critic (Wave 2D)", () => {
           return {};
         },
         async compareBlindPairwise() {
-          return { winner: "tie", scoreDelta: 0.2, rationale: "Visually indistinguishable." };
+          return { winner: "tie", scoreDelta: 0, rationale: "Visually indistinguishable." };
         },
       },
     });

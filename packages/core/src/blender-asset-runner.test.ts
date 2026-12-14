@@ -156,6 +156,17 @@ fi
           expect(root.listTextures().length).toBeGreaterThanOrEqual(4);
           expect(root.listTextures().every((tex) => tex.getURI() === "" && tex.getImage()?.byteLength)).toBe(true);
           expect(root.listMaterials().some((mat) => mat.getEmissiveTexture())).toBe(true);
+          const materialsOn = (node: string) => root.listNodes().find(n => n.getName() === node)!
+            .getMesh()!.listPrimitives().map(p => p.getMaterial()!);
+          const inside = materialsOn("Cockpit_Interior");
+          const dashboard = inside.find(m => m.getName() === "Dashboard_Emissive")!;
+          const headlight = materialsOn("Aero_Panel_Seams").find(m => m.getName() === "Headlight_Emissive")!;
+          expect(inside).not.toContain(headlight);
+          const intensity = (material: typeof dashboard) => Math.max(...material.getEmissiveFactor()) *
+            (material.getExtension<import("@gltf-transform/extensions").EmissiveStrength>("KHR_materials_emissive_strength")
+              ?.getEmissiveStrength() ?? 1);
+          expect(intensity(headlight)).toBeCloseTo(6.5);
+          expect(intensity(dashboard)).toBeCloseTo(0.1);
           for (const mat of root.listMaterials()) {
             expect(mat.getNormalTexture()).toBeTruthy();
             expect(mat.getBaseColorTexture()).toBeTruthy();

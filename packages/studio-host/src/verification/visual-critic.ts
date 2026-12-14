@@ -2,6 +2,10 @@ import { createHash, randomBytes } from "node:crypto";
 import { realpath } from "node:fs/promises";
 import path from "node:path";
 import {
+  DEFAULT_VISUAL_CRITIC_MIN_CRITICAL_SCORE,
+  DEFAULT_VISUAL_CRITIC_MIN_OVERALL_SCORE,
+  MIN_VISUAL_CRITIC_CONFIDENCE,
+  SingleVisualCriticDecisionSchema,
   VisualCriticDefectSchema,
   visualCriticRequestBody,
   VisualCriticDimensionIdSchema,
@@ -11,6 +15,7 @@ import {
   canonicalJson,
   evaluateVisualCriticGate,
   isValidSha256Hex,
+  type PlaytestEvidence,
   type VisualCriticDecision,
   type VisualCriticDefect,
   type VisualCriticDimensionId,
@@ -106,6 +111,8 @@ export interface VisualCriticModelAdapter {
 
 export interface EvaluateBlindVisualCriticInput extends BuildBlindVisualCriticPacketInput {
   readonly adapter?: VisualCriticModelAdapter | null | undefined;
+  /** Only a host-loaded verdict from the current revision may be resumed. */
+  readonly savedVerdict?: VisualCriticVerdict;
   readonly minOverallScore?: number;
   readonly minCriticalScore?: number;
   readonly signal?: AbortSignal;
@@ -120,7 +127,11 @@ export interface EvaluateBlindVisualCriticResult {
   readonly unavailableReason?: string;
 }
 
+type ComparisonPlayback = Pick<PlaytestEvidence, "startSceneId" | "experienceProbe" | "regressionProbes">;
+
 export interface CompareCandidatesBlindABInput {
+  /** Host observations only. Execution ticks can vary even with identical input sequences. */
+  readonly playback?: readonly [ComparisonPlayback, ComparisonPlayback];
   readonly candidateAId: string;
   readonly manifestA: VisualReviewEvidenceManifest;
   readonly evidenceBaseDirA: string;
@@ -146,6 +157,7 @@ export type CompareCandidatesBlindABResult =
     }
   | {
       readonly ok: false;
+      readonly failure?: "evidence_invalid";
       readonly reason: string;
     };
 
@@ -193,6 +205,9 @@ export const VISUAL_CRITIC_RUBRIC_SYSTEM_PROMPT = [
   "- Minimalist voxel, crisp low-poly, or stylized cel-shaded craft when cohesive and well-proportioned.",
   "- Monochrome, limited-palette, or highly stylized 2D artistry with strong silhouette readability.",
   "",
+  "Report only visible evidence. Describe off-camera requirements as unobserved, never as absent everywhere.",
+  "Score all six dimensions. Below 80 overall or 70 in any dimension, provide an actionable defect with exact Frame N labels, a target and a reproducible check.",
+  "For every unmetUserRequirements entry, copy its original requirement ID at the same index in unmetRequirementIds. Repeat IDs when splitting one issue.",
   "OUTPUT CONTRACT:",
   "Respond with a single valid JSON object (no surrounding prose) matching:",
   "{",
@@ -200,9 +215,9 @@ export const VISUAL_CRITIC_RUBRIC_SYSTEM_PROMPT = [
   '  "overallScore": 0..100,',
   '  "minCriticalScore": 0..100,',
   '  "defects": [{ "defectId": "def-1", "severity": "blocker|major|minor", "dimension": "<id>", "frameIds": ["Frame 1"], "regionHint": "...", "observedProblem": "...", "targetSlotOrModule": "...", "reproducibleCheck": "...", "fixBudgetHint": "..." }],',
-  '  "unmetUserRequirements": ["..."],',
+  '  "unmetUserRequirements": ["..."], "unmetRequirementIds": ["<brief ID>"],',
   '  "confidence": 0..1,',
-  '  "decision": "visual_passed|needs_targeted_refinement|pending_visual_review|rejected_regression"',
+  '  "decision": "visual_passed|needs_targeted_refinement|pending_visual_review"',
   "}",
 ].join("\n");
 
@@ -356,6 +371,15 @@ function sanitizeConstraints(hardConstraints?: readonly string[]): string[] {
   return out;
 }
 
+/** Stable across review language, observation order and split/merged observations. */
+export function briefRequirements(prompt: string) {
+  const clauses = prompt.split(/[\n;；。！？!?、]+|[.,](?=\s)/u)
+    .map(text => text.trim()).filter(Boolean);
+  return [...new Set(clauses.length ? clauses : [prompt])].map(text => ({
+    id: "req-" + sha256Hex(text).slice(0, 16), text,
+  }));
+}
+
 function buildBlindEvaluationUserPrompt(params: {
   originalPrompt: string;
   hardConstraints: readonly string[];
@@ -365,6 +389,8 @@ function buildBlindEvaluationUserPrompt(params: {
   const lines: string[] = [
     "Creator Original Prompt:",
     params.originalPrompt.trim(),
+    "Requirement IDs (visible outcomes only):",
+    ...briefRequirements(params.originalPrompt).map(({ id, text }) => "[" + id + "] " + text),
   ];
   if (params.hardConstraints.length > 0) {
     lines.push("", "Explicit Creator Hard Constraints (evaluate visible outcomes only. The host independently checks renderer and asset provenance. Never infer these from pixels):");
@@ -577,6 +603,8 @@ export function buildPendingVisualReviewVerdict(params: {
  */
 export function adjudicateVisualCriticResponse(params: {
   rawResponse: string | Record<string, unknown>;
+  frameLabels: readonly string[];
+  requirementIds: readonly string[];
   artifactDigestHex: string;
   evidenceManifestHash: string;
   reviewerModelId: string;
@@ -595,10 +623,11 @@ export function adjudicateVisualCriticResponse(params: {
   const rawDimensions = Array.isArray(payload.dimensionScores) ? payload.dimensionScores : [];
   const dimensionScores: VisualCriticDimensionScore[] = rawDimensions.map((entry) => {
     const obj = (entry && typeof entry === "object" ? entry : {}) as Record<string, unknown>;
+    if (typeof obj.score !== "number" || typeof obj.rationale !== "string") throw new Error("Invalid dimension score");
     return {
       dimension: VisualCriticDimensionIdSchema.parse(obj.dimension),
-      score: Number(obj.score),
-      rationale: String(obj.rationale ?? "").trim(),
+      score: obj.score,
+      rationale: obj.rationale.trim(),
     };
   });
 
@@ -617,14 +646,42 @@ export function adjudicateVisualCriticResponse(params: {
     VisualCriticDefectSchema.parse(entry),
   );
 
-  const rawUnmet = Array.isArray(payload.unmetUserRequirements)
-    ? payload.unmetUserRequirements
-    : [];
-  const unmetUserRequirements = rawUnmet
-    .filter((item): item is string => typeof item === "string" && item.trim().length > 0)
-    .map((item) => item.trim());
+  const unmetUserRequirements = payload.unmetUserRequirements;
 
-  const reportedDecision = payload.decision as VisualCriticDecision;
+  const reportedDecision = payload.decision;
+  const singleRegression = reportedDecision === "rejected_regression";
+  const decision = SingleVisualCriticDecisionSchema.parse(singleRegression ? "needs_targeted_refinement" : reportedDecision);
+  if (!params.frameLabels.length || defects.some(d => d.frameIds.some(id => !params.frameLabels.includes(id)))) {
+    throw new Error("Every defect must cite only supplied Frame N labels.");
+  }
+  const placeholder = (value: string) =>
+    !/[\p{L}\p{N}]/u.test(value) || /^(?:n\/?a|none|unknown|tbd|todo|未提供|未知|无)$/iu.test(value);
+  if (defects.some(d => [d.regionHint, d.observedProblem, d.targetSlotOrModule, d.reproducibleCheck].some(placeholder))) {
+    throw new Error("A visual defect must name the region, observed problem, target and reproducible check.");
+  }
+  if (singleRegression && !defects.length) throw new Error("Single-version review needs actionable observations.");
+  if (!defects.length && (payload.overallScore < (params.minOverallScore ?? DEFAULT_VISUAL_CRITIC_MIN_OVERALL_SCORE) ||
+      effectiveMinCriticalScore < (params.minCriticalScore ?? DEFAULT_VISUAL_CRITIC_MIN_CRITICAL_SCORE))) {
+    throw new Error("Low scores require an actionable defect, target and reproducible check.");
+  }
+  if (payload.confidence < MIN_VISUAL_CRITIC_CONFIDENCE) {
+    throw new Error("Insufficient confidence. Reassess the visible evidence independently.");
+  }
+  if (decision === "needs_targeted_refinement" && !defects.length && !unmetUserRequirements.length) {
+    throw new Error("A refinement request needs actionable evidence or a missing requirement.");
+  }
+  if (payload.pairwise !== undefined) throw new Error("A single review cannot assert a comparison.");
+  if (payload.unmetRequirementIds !== undefined && (!Array.isArray(payload.unmetRequirementIds) ||
+      payload.unmetRequirementIds.some(id => !params.requirementIds.includes(id)))) {
+    throw new Error("Use only the supplied original requirement IDs.");
+  }
+  // A single-clause brief is unambiguous even for older adapters. For multi-clause
+  // reviews the model must cite the actual IDs. Legacy single-artifact errors stay repairable.
+  const ids = payload.unmetRequirementIds ?? (params.requirementIds.length === 1
+    ? unmetUserRequirements.map(() => params.requirementIds[0]!) : undefined);
+  if (unmetUserRequirements.length && !ids && !singleRegression) {
+    throw new Error("Missing original requirement references.");
+  }
   const initialVerdict = VisualCriticVerdictSchema.parse({
     reviewVersion: 1,
     artifactDigestHex: params.artifactDigestHex,
@@ -637,7 +694,9 @@ export function adjudicateVisualCriticResponse(params: {
     defects,
     unmetUserRequirements,
     confidence: Number(payload.confidence),
-    decision: reportedDecision,
+    decision,
+    ...(ids !== undefined ? { unmetRequirementIds: ids } : {}),
+    ...(singleRegression ? { reportedDecision, normalizationReason: "single_artifact" } : {}),
     reviewedAtIso: params.now ?? new Date().toISOString(),
   });
 
@@ -647,7 +706,7 @@ export function adjudicateVisualCriticResponse(params: {
   });
 
   let finalDecision: VisualCriticDecision = initialVerdict.decision;
-  let overriddenByHost = false;
+  let overriddenByHost = singleRegression;
 
   if (!initialVerdict.blindIsolationVerified) {
     if (finalDecision !== "pending_visual_review") {
@@ -660,12 +719,13 @@ export function adjudicateVisualCriticResponse(params: {
   }
 
   const finalVerdict = overriddenByHost
-    ? VisualCriticVerdictSchema.parse({ ...initialVerdict, decision: finalDecision })
+    ? VisualCriticVerdictSchema.parse({ ...initialVerdict, decision: finalDecision, reportedDecision,
+        normalizationReason: !params.blindIsolationVerified ? "invalid_evidence" : singleRegression ? "single_artifact" : "gate_failed" })
     : initialVerdict;
 
   return {
     verdict: finalVerdict,
-    gatePassed: gate.passed,
+    gatePassed: gate.passed && finalDecision === "visual_passed",
     gateReasons: gate.reasons,
     overriddenByHost,
   };
@@ -744,19 +804,42 @@ export async function evaluateBlindVisualCritic(
   }
 
   try {
-    const rawResponse = await input.adapter.evaluateBlindFrames(packet, {
-      ...(input.signal ? { signal: input.signal } : {}),
-    });
-    return adjudicateVisualCriticResponse({
-      rawResponse,
-      artifactDigestHex: packet.artifactDigestHex,
-      evidenceManifestHash: packet.evidenceManifestHash,
-      reviewerModelId: input.adapter.modelId,
-      blindIsolationVerified: true,
+    const adjudicate = (rawResponse: string | Record<string, unknown>) => adjudicateVisualCriticResponse({
+      rawResponse, frameLabels: packet.frames.map(f => f.slotLabel),
+      requirementIds: briefRequirements(packet.originalPrompt).map(r => r.id),
+      artifactDigestHex: packet.artifactDigestHex, evidenceManifestHash: packet.evidenceManifestHash,
+      reviewerModelId: input.adapter!.modelId, blindIsolationVerified: true,
       ...(input.minOverallScore !== undefined ? { minOverallScore: input.minOverallScore } : {}),
       ...(input.minCriticalScore !== undefined ? { minCriticalScore: input.minCriticalScore } : {}),
       ...(input.now ? { now: input.now } : {}),
     });
+    const saved = input.savedVerdict;
+    if (saved?.blindIsolationVerified && saved.artifactDigestHex === packet.artifactDigestHex &&
+        saved.evidenceManifestHash === packet.evidenceManifestHash &&
+        (saved.decision === "needs_targeted_refinement" || (saved.decision === "rejected_regression" && !saved.pairwise))) {
+      try {
+        // Reverify bytes and slot references even for an already sealed checkpoint.
+        const { pairwise: _previousComparison, ...single } = saved;
+        const checked = adjudicate(single);
+        return { ...checked, verdict: { ...saved, ...(checked.overriddenByHost ? {
+          decision: checked.verdict.decision, reportedDecision: saved.decision, normalizationReason: "single_artifact" as const,
+        } : {}) } };
+      } catch {
+        // An unusable legacy verdict must be reviewed afresh.
+      }
+    }
+    const options = input.signal ? { signal: input.signal } : {};
+    const response = await input.adapter.evaluateBlindFrames(packet, options);
+    try {
+      return adjudicate(response);
+    } catch {
+      input.signal?.throwIfAborted();
+      // One bounded structural repair, never echo untrusted model output or private paths.
+      const repair = JSON.stringify({ action: "repair_verdict", requiredDimensions: VISUAL_CRITIC_DIMENSIONS,
+        validFrameIds: packet.frames.map(f => f.slotLabel), requireActionableDefectsBelow: { overall: 80, dimension: 70 },
+        decisions: SingleVisualCriticDecisionSchema.options, instruction: "Reassess these images. Return a complete valid JSON verdict." });
+      return adjudicate(await input.adapter.evaluateBlindFrames({ ...packet, userPrompt: packet.userPrompt + "\n" + repair }, options));
+    }
   } catch (err) {
     const detail = err instanceof Error ? err.message : String(err);
     const reason = `Multimodal visual critic unavailable: ${detail}`;
@@ -816,6 +899,26 @@ export async function compareCandidatesBlindAB(
     return { ok: false, reason: "Blind pairwise A/B comparison cancelled." };
   }
 
+  const { manifestA: a, manifestB: b, playback } = input;
+  // The trace hash includes observed ticks. Compare the verified input plan at named
+  // action phases; unlabeled samples still need exact timing and trace agreement.
+  const samePlan = playback && playback[0].experienceProbe && playback[1].experienceProbe &&
+    canonicalJson([playback[0].experienceProbe, playback[0].regressionProbes ?? []]) ===
+    canonicalJson([playback[1].experienceProbe, playback[1].regressionProbes ?? []]);
+  const sameTrace = a.inputTraceDigest === b.inputTraceDigest;
+  const viewport = (id: string) => id.match(/^(desktop|mobile(?:-landscape)?)-\d+-\d+-/)?.[0];
+  if (input.candidateAId === input.candidateBId || a.artifactDigestHex === b.artifactDigestHex ||
+      a.seed !== b.seed || (playback && playback[0].startSceneId !== playback[1].startSceneId) ||
+      (playback && (playback[0].experienceProbe || playback[1].experienceProbe) && !samePlan) ||
+      (!sameTrace && !(samePlan && a.inputTraceDigest && b.inputTraceDigest)) ||
+      canonicalJson(a.viewport) !== canonicalJson(b.viewport) || a.frames.length !== b.frames.length ||
+      a.frames.some((frame, i) => {
+        const other = b.frames[i]!;
+        return frame.kind !== other.kind || frame.cameraLabel !== other.cameraLabel ||
+          (!frame.cameraLabel && (!sameTrace || frame.tick !== other.tick)) || viewport(frame.id) !== viewport(other.id);
+      })) {
+    return { ok: false, failure: "evidence_invalid", reason: "A/B requires distinct artifacts with matched seed, input, viewports and frame roles." };
+  }
   const maxFrames = input.maxFramesPerCandidate ?? 6;
   const [packetA, packetB] = await Promise.all([
     buildBlindVisualCriticPacket({
@@ -837,10 +940,10 @@ export async function compareCandidatesBlindAB(
   ]);
 
   if (!packetA.ok) {
-    return { ok: false, reason: `Candidate A blind packet failed: ${packetA.reason}` };
+    return { ok: false, failure: "evidence_invalid", reason: `Candidate A blind packet failed: ${packetA.reason}` };
   }
   if (!packetB.ok) {
-    return { ok: false, reason: `Candidate B blind packet failed: ${packetB.reason}` };
+    return { ok: false, failure: "evidence_invalid", reason: `Candidate B blind packet failed: ${packetB.reason}` };
   }
 
   const presentedOrder = choosePairwisePresentedOrder(input.orderSeed);
@@ -900,7 +1003,7 @@ export async function compareCandidatesBlindAB(
     if (!Number.isFinite(rawDelta)) {
       return { ok: false, reason: "Pairwise scoreDelta must be a finite number" };
     }
-    if (Math.abs(rawDelta) > 100 || (rawWinner === "right" && rawDelta <= 0) ||
+    if (Math.abs(rawDelta) > 100 || (rawWinner === "tie" && rawDelta !== 0) || (rawWinner === "right" && rawDelta <= 0) ||
         (rawWinner === "left" && rawDelta >= 0)) return { ok: false, reason: "Inconsistent comparison verdict" };
     const clampedMag = Math.abs(rawDelta);
     const leftCandidate: "A" | "B" = presentedOrder[0];

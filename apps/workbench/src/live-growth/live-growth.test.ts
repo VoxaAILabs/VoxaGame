@@ -1201,7 +1201,12 @@ describe("Wave 3D deep creation stage timeline — observable events, pause/resu
   it.each([
     ["refinement_author_failed", "精修生成失败", "Refinement generation failed"],
     ["refinement_verification_failed", "精修版验证失败", "Refinement verification failed"],
-    ["refinement_regressed", "精修效果未达标", "Refinement fell short"],
+    ["refinement_regressed", "首版可玩，画面待改进", "v1 playable, refining visuals"],
+    ["rejected_regression", "首版可玩，画面待改进", "v1 playable, refining visuals"],
+    ["refinement_build_failed", "构建失败", "build failed"],
+    ["refinement_timeout", "精修超时", "timed out"],
+    ["evidence_invalid", "证据无效", "Invalid gameplay evidence"],
+    ["performance_regressed", "性能下降", "ran slower"],
     ["critic_unavailable", "画面评审不可用", "Visual review unavailable"],
   ] as const)("distinguishes %s in the terminal headline without leaking diagnostics", (outcome, zh, en) => {
     const snapshot = makeDeepProgressFixture({ terminal: true, hasOwner: false, bestRevision: 1,
@@ -1209,12 +1214,23 @@ describe("Wave 3D deep creation stage timeline — observable events, pause/resu
         ...makeDeepProgressFixture().stageReceipts[0]!, stage: "targeted-refinement",
         status: "failed", outcome, unmetNote: "内部错误详情",
       }] });
-    expect(projectDeepStageTimelinePresentation(snapshot).headline).toContain(zh);
+    const chinese = projectDeepStageTimelinePresentation(snapshot);
+    expect(chinese.headline).toContain(zh);
+    expect(chinese.headline + chinese.unmetHint).not.toContain("保留上一版");
     setActiveWorkbenchLocale("en-US");
     const view = projectDeepStageTimelinePresentation(snapshot);
     expect(view.headline).toContain(en);
+    expect(view.headline + view.unmetHint).not.toMatch(/previous version/i);
     expect(view.unmetHint).not.toContain(outcome);
     expect(view.headline + view.unmetHint).not.toMatch(/\p{Script=Han}/u);
+  });
+
+  it("distinguishes a refined playable revision from the matching delivery receipt", () => {
+    setActiveWorkbenchLocale("en-US");
+    const draft = makeDeepProgressFixture({ terminal: true, hasOwner: false, bestRevision: 2 });
+    expect(projectDeepStageTimelinePresentation(draft).headline).not.toContain("ready for delivery");
+    expect(projectDeepStageTimelinePresentation({ ...draft, deliverableRevision: 1 }).headline).not.toContain("ready for delivery");
+    expect(projectDeepStageTimelinePresentation({ ...draft, deliverableRevision: 2 }).headline).toBe("v2 ready for delivery");
   });
 
   function makeDeepProgressFixture(

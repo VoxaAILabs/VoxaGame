@@ -11,7 +11,19 @@ import {
   StageModelRouter,
   buildStageBoundedContext,
   inferCreationDepthMode,
+  readyLocalAssetTools,
 } from "./stage-model-router.js";
+
+it("offers local tools only for fitting deep-mode briefs and verified capabilities", () => {
+  const input = { engineId: "three-3d", depthMode: "auto-refine" as const, bootstrapBrief: "写实森林解谜",
+    offlineCompiler: true, proceduralArtOnly: false };
+  expect(readyLocalAssetTools(input)).toEqual(["compile_environment_asset"]);
+  expect(readyLocalAssetTools({ ...input, offlineCompiler: false })).toEqual([]);
+  expect(readyLocalAssetTools({ ...input, depthMode: "fast-prototype" })).toEqual([]);
+  expect(readyLocalAssetTools({ ...input, engineId: "phaser-2d" })).toEqual([]);
+  expect(readyLocalAssetTools({ ...input, proceduralArtOnly: true })).toEqual([]);
+  expect(readyLocalAssetTools({ ...input, bootstrapBrief: "A simple puzzle" })).toEqual([]);
+});
 
 it.each([
   ["deep-aaa", 15], ["auto-refine", 10], ["fast-prototype", 6],

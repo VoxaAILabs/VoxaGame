@@ -14,6 +14,7 @@ import {
   type CompiledEnvironmentAssetReceipt,
   type EnvironmentArchetype,
   type EnvironmentAssetOrder,
+  type StorefrontStyle,
   type EnvironmentLodBudget,
   type EnvironmentLodTier,
   type EnvironmentSlotColliderKind,
@@ -21,10 +22,10 @@ import {
 } from "@pressmake/protocol";
 import { sha256Hex } from "@pressmake/protocol/node";
 import { inspectGlbBuffer, readGlbDocument } from "./glb.js";
-import { paintStorefrontAtlas } from "./storefront-atlas.js";
+import { paintStorefrontAtlas, storefrontSignRect, storefrontStyleFromOrder } from "./storefront-atlas.js";
 import { validateOptimizationGeometry } from "./glb-wasm-optimizer.js";
 
-export const ENVIRONMENT_ASSET_COMPILER_VERSION = "pressmake-env-compiler/1.1.0";
+export const ENVIRONMENT_ASSET_COMPILER_VERSION = "pressmake-env-compiler/1.2.0";
 
 export const ENVIRONMENT_LOD_TIERS: readonly EnvironmentLodTier[] = [
   "near-0-30m",
@@ -172,7 +173,7 @@ export interface EnvironmentMaterialPalette {
 }
 
 // ============================================================================
-// Deterministic PRNG, Periodic Noise & Pure-Node PNG Encoder (Zero DOM/Sharp)
+// Deterministic PRNG, Periodic Noise & Pure-Node PNG Encoder (local Pango for lettering)
 // ============================================================================
 
 function mulberry32(seed: number): () => number {
@@ -447,11 +448,20 @@ function textureFbm(seed: number, frequency: number, octaves: 2 | 3) {
 }
 
 export function synthesizeProceduralPbrTextures(
+  kind: Exclude<ProceduralMaterialKind, "storefront-atlas">, resolution: number, seed: number,
+  palette: EnvironmentMaterialPalette,
+): SynthesizedPbrTextureSet;
+export function synthesizeProceduralPbrTextures(
+  kind: ProceduralMaterialKind, resolution: number, seed: number, palette: EnvironmentMaterialPalette,
+  style?: StorefrontStyle, lotCount?: number,
+): SynthesizedPbrTextureSet | Promise<SynthesizedPbrTextureSet>;
+export function synthesizeProceduralPbrTextures(
   kind: ProceduralMaterialKind,
   resolution: number,
   seed: number,
   palette: EnvironmentMaterialPalette,
-): SynthesizedPbrTextureSet {
+  style?: StorefrontStyle, lotCount?: number,
+): SynthesizedPbrTextureSet | Promise<SynthesizedPbrTextureSet> {
   const size = clamp(Math.round(resolution), 32, 1024);
   const pixelCount = size * size;
   const isRgba = kind === "foliage-leaves";
@@ -493,9 +503,9 @@ export function synthesizeProceduralPbrTextures(
   let normalStrength = 2.6;
 
   if (kind === "storefront-atlas") {
-    paintStorefrontAtlas(size, matSeed, palette, albedo, orm, emissive!, height);
+    return paintStorefrontAtlas(size, matSeed, palette, albedo, orm, emissive!, height, style, lotCount).then(encode);
   }
-  const proceduralRows = kind === "storefront-atlas" ? 0 : size;
+  const proceduralRows = size;
   const fine = textureFbm(matSeed, 8, 3);
   const coarse = textureFbm(mixSeed(matSeed, 17), 3, 2);
   const road = kind === "asphalt-road" ? {
@@ -741,31 +751,35 @@ export function synthesizeProceduralPbrTextures(
     }
   }
 
-  const normalRgb = buildNormalMapFromHeight(height, size, normalStrength);
-  const baseColorPng = encodeProceduralPng(size, size, albedo, isRgba ? 4 : 3);
-  const normalPng = encodeProceduralPng(size, size, normalRgb, 3);
-  const ormPng = encodeProceduralPng(size, size, orm, 3);
-  const emissivePng = emissive ? encodeProceduralPng(size, size, emissive, 3) : undefined;
+  return encode();
 
-  const hashes: Record<string, string> = {
-    [`${kind}:baseColor`]: sha256Hex(baseColorPng),
-    [`${kind}:normal`]: sha256Hex(normalPng),
-    [`${kind}:orm`]: sha256Hex(ormPng),
-  };
-  if (emissivePng) {
-    hashes[`${kind}:emissive`] = sha256Hex(emissivePng);
+  function encode(): SynthesizedPbrTextureSet {
+    const normalRgb = buildNormalMapFromHeight(height, size, normalStrength);
+    const baseColorPng = encodeProceduralPng(size, size, albedo, isRgba ? 4 : 3);
+    const normalPng = encodeProceduralPng(size, size, normalRgb, 3);
+    const ormPng = encodeProceduralPng(size, size, orm, 3);
+    const emissivePng = emissive ? encodeProceduralPng(size, size, emissive, 3) : undefined;
+
+    const hashes: Record<string, string> = {
+      [`${kind}:baseColor`]: sha256Hex(baseColorPng),
+      [`${kind}:normal`]: sha256Hex(normalPng),
+      [`${kind}:orm`]: sha256Hex(ormPng),
+    };
+    if (emissivePng) {
+      hashes[`${kind}:emissive`] = sha256Hex(emissivePng);
+    }
+
+    return {
+      kind,
+      resolution: size,
+      baseColorPng,
+      normalPng,
+      ormPng,
+      ...(emissivePng ? { emissivePng, emissiveFactor: [1, 1, 1] as [number, number, number] } : {}),
+      ...(kind === "foliage-leaves" ? { doubleSided: true, alphaCutout: true } : {}),
+      hashes,
+    };
   }
-
-  return {
-    kind,
-    resolution: size,
-    baseColorPng,
-    normalPng,
-    ormPng,
-    ...(emissivePng ? { emissivePng, emissiveFactor: [1, 1, 1] as [number, number, number] } : {}),
-    ...(kind === "foliage-leaves" ? { doubleSided: true, alphaCutout: true } : {}),
-    hashes,
-  };
 }
 
 // ============================================================================
@@ -983,7 +997,11 @@ interface ShopPart {
   glass?: boolean;
 }
 
-function buildShop(parts: ShopPart[], lot: number, variant: number, left: number, right: number, top: number,
+function shopCount(order: EnvironmentAssetOrder) {
+  return order.variantCount ?? clamp(Math.floor(order.dimensionsMeters.width / 10), 3, 6);
+}
+
+function buildShop(parts: ShopPart[], lot: number, lotCount: number, variant: number, left: number, right: number, top: number,
   front: number, recess: number, apron: number, near: boolean, mid: boolean) {
   if (right - left < 0.7 || top < 1.1 || recess < 0.2) return;
   const x = (fraction: number) => lerp(left, right, fraction);
@@ -997,9 +1015,10 @@ function buildShop(parts: ShopPart[], lot: number, variant: number, left: number
   const metal = new IndexedMeshBuilder();
   const face = (name: string | null, cell: number, a: number, y0: number, b: number, y1: number, z: number, glass = false) => {
     const builder = name ? new IndexedMeshBuilder() : metal;
-    const u = cell % 4 / 4, v = Math.floor(cell / 4) / 4;
-    builder.addQuad([a,y0,z], [b,y0,z], [b,y1,z], [a,y1,z], 1,
-      [[u+0.006,v+0.244],[u+0.244,v+0.244],[u+0.244,v+0.006],[u+0.006,v+0.006]]);
+    const { u, v, width, height } = name === "Backlit_Sign" ? storefrontSignRect(lot, lotCount)
+      : { u: cell % 4 / 4, v: Math.floor(cell / 4) / 4, width: 0.25, height: 0.25 };
+    const l = u + width * 0.024, r = u + width * 0.976, t = v + height * 0.024, btm = v + height * 0.976;
+    builder.addQuad([a,y0,z], [b,y0,z], [b,y1,z], [a,y1,z], 1, [[l,btm],[r,btm],[r,t],[l,t]]);
     if (name) parts.push({ name: `Shop_${lot}_${name}`, builder, glass });
   };
   const box = (a: number, y0: number, z0: number, b: number, y1: number, z1: number) => {
@@ -1109,9 +1128,7 @@ function buildStreetBlockArchetype(
   const storefrontDepth = clamp(order.streetLayout?.storefrontDepthMeters ?? 1.8, 0.6, depth * 0.32);
   const storiesMin = order.streetLayout?.buildingStoriesMin ?? Math.max(2, Math.round(height / 5.5));
   const storiesMax = Math.max(storiesMin, order.streetLayout?.buildingStoriesMax ?? Math.max(storiesMin + 2, Math.round(height / 3.2)));
-  const lotCount = order.variantCount !== undefined
-    ? clamp(order.variantCount, 1, 16)
-    : clamp(Math.max(3, Math.floor(width / 10)), 3, 6);
+  const lotCount = shopCount(order);
 
   const curbMesh = getOrCreateMesh(meshes, "curb-concrete");
   const concreteMesh = getOrCreateMesh(meshes, "facade-concrete-glass");
@@ -1324,7 +1341,7 @@ function buildStreetBlockArchetype(
     const top = podium ? Math.min(rawH * 0.34, 6.2) - 0.65 : variant === 3 ? Math.min(rawH * 0.3, 4.2) : groundH;
     const recess = industrial ? Math.min(storefrontDepth * 0.8, bDepth * 0.22)
       : podium ? Math.min(storefrontDepth, bDepth * 0.28) : Math.min(storefrontDepth, bDepth * 0.35);
-    buildShop(shopParts, i, variant, left, right, top, z1, recess, sidewalkW, isNear, isMid);
+    buildShop(shopParts, i, lotCount, variant, left, right, top, z1, recess, sidewalkW, isNear, isMid);
     for (const { builder } of shopParts.slice(partIndex)) marks.push({ positions: builder.positions, start: 0 });
     footprints.push(footprint(order.slotId, `building-${i}-${proto}`, marks));
   }
@@ -2049,7 +2066,8 @@ async function assembleAndVerifyGlb(params: {
     // One dense four-map atlas per street, with smaller repeating secondary surfaces.
     const size = matKind === focalSurface ? textureResolution
       : Math.min(textureResolution, lodTier === "near-0-30m" ? 256 : lodTier === "mid-30-120m" ? 128 : 64);
-    const texSet = synthesizeProceduralPbrTextures(matKind, size, order.seed, palette);
+    const texSet = await synthesizeProceduralPbrTextures(matKind, size, order.seed, palette,
+      matKind === "storefront-atlas" ? storefrontStyleFromOrder(order) : undefined, shopCount(order));
     Object.assign(textureHashes, texSet.hashes);
 
     const baseColorTex = doc

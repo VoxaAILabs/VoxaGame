@@ -1002,6 +1002,10 @@ describe("protocol playtest uiCraft canonical helpers & promotion gate", () => {
       dimensionScores: [
         { dimension: "composition_spatial_depth" as const, score: 86, rationale: "Deep urban street perspective" },
         { dimension: "lighting_pbr_reflections" as const, score: 84, rationale: "Crisp wet surface reflections" },
+        { dimension: "geometry_proportion" as const, score: 85, rationale: "Proportional geometry." },
+        { dimension: "atmosphere_color_cohesion" as const, score: 85, rationale: "Balanced contrast." },
+        { dimension: "motion_camera_craft" as const, score: 85, rationale: "Steady camera." },
+        { dimension: "gameplay_readability" as const, score: 85, rationale: "Clear objective." },
       ],
       overallScore: 85,
       minCriticalScore: 84,

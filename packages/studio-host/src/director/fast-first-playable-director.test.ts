@@ -49,9 +49,13 @@ it("separates the playable slice from refinement without truncating the brief", 
   expect(prepared).toContain("Supplemental plan");
   expect(prepared).not.toContain("three-runtime");
   expect(assetUpgradeGuidance("three-3d", [], [])).toBe("");
-  const upgrade = assetUpgradeGuidance("three-3d", ["Blender asset pipeline requested"], []);
-  for (const term of ["blender_capabilities", "run_blender_asset_job", "hero-sports-car-lod0",
-    "compile_environment_asset", "1024 PBR", "clearance", "WebGPU"]) expect(upgrade).toContain(term);
+  const tools = ["run_blender_asset_job", "compile_environment_asset"] as const;
+  const upgrade = assetUpgradeGuidance("three-3d", ["Custom original subject requested"], [], false, tools);
+  for (const term of [...tools, "createConfiguredGltfLoader", "clearance", "LOD0"]) expect(upgrade).toContain(term);
+  const first = buildBootstrapTurnPrompt({ depthMode: "deep-aaa", originalPrompt: "A realistic 3D bird sanctuary",
+    userPrompt: "A realistic 3D bird sanctuary", engineId: "three-3d", toolSurface: "unified", readyTools: tools });
+  expect(first.split("Phase 2")[0]).toContain("run_blender_asset_job");
+  expect(first + upgrade).not.toMatch(/73k|1024 PBR|sports-car|driving-presets/);
 });
 
 describe("FastFirstPlayableDirector — Phase 2B fast routing, intent preservation & ArtRecipe assembly", () => {

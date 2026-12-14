@@ -1,19 +1,81 @@
 import type { EnvironmentMaterialPalette } from "./environment-asset-compiler.js";
+import { StorefrontStyleSchema, type StorefrontStyle } from "@pressmake/protocol";
 
-// Four shop signs and twelve surface swatches. Geometry in the compiler picks
-// individual cells with a gutter. All shops on the block share these four maps.
-const legends = ["CAFE", "RAMEN", "MOTO", "BAR"];
-const glyphs: Record<string, number[]> = {
-  A:[14,17,17,31,17,17,17], B:[30,17,17,30,17,17,30], C:[15,16,16,16,16,16,15],
-  E:[31,16,16,30,16,16,31], F:[31,16,16,30,16,16,16], M:[17,27,21,21,17,17,17],
-  N:[17,25,25,21,19,19,17], O:[14,17,17,17,17,17,14], R:[30,17,17,30,20,18,17],
-  T:[31,4,4,4,4,4,4],
-};
+/** The unified asset tool also exposes materialHints on older clients. */
+export function storefrontStyleFromOrder(order: StorefrontStyle & { materialHints?: readonly string[] | undefined; styleIntent: string }): StorefrontStyle {
+  const values = (prefix: string) => order.materialHints?.filter(x => x.startsWith(prefix))
+    .map(x => x.slice(prefix.length).trim()).filter(Boolean);
+  const colors = values("palette=")?.filter(color => /^#[0-9a-f]{6}$/i.test(color));
+  return StorefrontStyleSchema.parse({
+    signLabels: order.signLabels ?? values("signLabel=")?.slice(0, 16),
+    locale: order.locale ?? values("locale=")?.[0],
+    theme: order.theme ?? values("theme=")?.[0] ?? order.styleIntent.slice(0, 120),
+    palette: order.palette ?? (colors?.length ? colors.slice(0, 16) : undefined),
+  });
+}
 
-export function paintStorefrontAtlas(size: number, seed: number, palette: EnvironmentMaterialPalette,
-  base: Uint8Array, orm: Uint8Array, emission: Uint8Array, height: Float32Array) {
+export function storefrontSignRect(index: number, count: number) {
+  // The first quarter is reserved for wide signs. Keep surface and display UVs unchanged.
+  const columns = count > 8 ? 4 : Math.min(2, count);
+  const rows = Math.ceil(count / columns);
+  return { u: (index % columns) / columns, v: Math.floor(index / columns) / (4 * rows),
+    width: 1 / columns, height: 1 / (4 * rows) };
+}
+
+const localWords = {
+  en: [["Lark", "Amber", "Moss", "North", "Willow", "Dawn"], ["Works", "House", "Studio", "Market", "Hall"]],
+  zh: [["晨光", "青叶", "云间", "北辰", "星河", "松风"], ["工坊", "商行", "小铺", "书屋", "花房"]],
+  ja: [["月の", "風の", "花の", "森の", "空の", "星の"], ["工房", "市場", "茶屋", "書店", "小屋"]],
+} as const;
+
+/** All typography is local. A theme and seed select a reproducible family of original names. */
+export function storefrontLabels(style: StorefrontStyle = {}, count = 4, seed = 0) {
+  const options = StorefrontStyleSchema.parse(style);
+  const lang = options.locale?.split("-")[0]?.toLowerCase();
+  const [names, places] = localWords[lang === "zh" || lang === "ja" ? lang : "en"];
+  const labels = new Set(options.signLabels ?? []);
+  let offset = seed >>> 0;
+  for (const ch of options.theme ?? "") offset = Math.imul(offset ^ ch.codePointAt(0)!, 16777619) >>> 0;
+  for (let i = 0; labels.size < Math.min(count, 16); i++) {
+    const n = offset + i * 7;
+    const sep = lang === "zh" || lang === "ja" ? "" : " ";
+    labels.add(names[n % names.length] + sep + places[Math.floor(n / names.length) % places.length]);
+  }
+  return [...labels].slice(0, count);
+}
+
+async function signMask(labels: string[], size: number, style: StorefrontStyle) {
+  const { default: sharp } = await import("sharp");
+  const mask = new Uint8Array(size * Math.ceil(size / 4));
+  const face = /fantasy|historic|古典|奇幻/iu.test(style.theme ?? "") ? "serif" :
+    /sci[- ]?fi|future|科幻|未来/iu.test(style.theme ?? "") ? "monospace" : "sans";
+  for (const [index, label] of labels.entries()) {
+    const rect = storefrontSignRect(index, labels.length);
+    // Pango takes markup. Do not allow user text to become markup, font names or file references.
+    const escaped = label.replace(/[\x00-\x1f]/g, " ").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+    const text = style.locale ? '<span lang="' + style.locale + '">' + escaped + "</span>" : escaped;
+    const { data, info } = await sharp({ text: { text, font: face + " bold 128", rgba: true } })
+      .resize(Math.max(1, Math.floor(size * rect.width * 0.86)), Math.max(1, Math.floor(size * rect.height * 0.68)),
+        { fit: "inside" }).extractChannel("alpha").raw().toBuffer({ resolveWithObject: true });
+    const left = Math.floor(size * (rect.u + rect.width / 2) - info.width / 2);
+    const top = Math.floor(size * (rect.v + rect.height / 2) - info.height / 2);
+    for (let y = 0; y < info.height; y++) {
+      mask.set(data.subarray(y * info.width, (y + 1) * info.width), (top + y) * size + left);
+    }
+  }
+  return mask;
+}
+
+export async function paintStorefrontAtlas(size: number, seed: number, palette: EnvironmentMaterialPalette,
+  base: Uint8Array, orm: Uint8Array, emission: Uint8Array, height: Float32Array,
+  options: StorefrontStyle = {}, count = 4) {
+  const style = StorefrontStyleSchema.parse(options);
+  const labels = storefrontLabels(style, count, seed);
+  const mask = await signMask(labels, size, style);
+  const { width, height: band } = storefrontSignRect(0, labels.length);
   const pitch = size / 4;
-  const colors = [palette.accentPrimary, palette.accentSecondary, palette.windowCool, [238, 88, 68]];
+  const colors = style.palette?.map(hex => [1, 3, 5].map(i => Number.parseInt(hex.slice(i, i + 2), 16))) ??
+    [palette.accentPrimary, palette.accentSecondary, palette.windowCool, palette.windowWarm];
   for (let y = 0; y < size; y++) {
     const v = (y % pitch) / pitch;
     for (let x = 0; x < size; x++) {
@@ -25,24 +87,26 @@ export function paintStorefrontAtlas(size: number, seed: number, palette: Enviro
       const stain = 1 - grime * v - 0.19 * v ** 4;
       let r = 42, g = 47, b = 53, rough = 100, metal = 172, h = 0.48, ao = 242;
       if (cell < 4) {
-        const word = legends[cell]!;
-        const col = Math.floor((u - 0.23) / 0.54 * word.length * 6);
-        const row = Math.floor((v - 0.21) * 12);
-        const bits = glyphs[word[Math.floor(col / 6)] ?? ""]?.[row] ?? 0;
-        const stroke = (bits & (16 >> (col % 6))) !== 0;
-        const frame = Math.abs(Math.max(Math.abs(u - 0.5), Math.abs(v - 0.5)) - 0.434) < 0.009;
-        const color = colors[cell]!;
-        const gain = (stroke ? 1 : frame ? 0.64 : 0.035) * (0.6 + palette.nocturnal * 0.45);
+        const sx = x / (width * size), sy = y / (band * size);
+        const sign = Math.floor(sy) * Math.round(1 / width) + Math.floor(sx);
+        const stroke = mask[idx]! / 255;
+        const edge = Math.min((0.5 - Math.abs(sx % 1 - 0.5)) * width, (0.5 - Math.abs(sy % 1 - 0.5)) * band);
+        const frame = Math.abs(edge - band * 0.076) < band * 0.013;
+        const color = colors[sign % colors.length]!;
+        const gain = (frame ? 0.52 : 0.035 + stroke * 0.965) * (0.78 + palette.nocturnal * 0.24);
         r = 12 + color[0]! * gain; g = 14 + color[1]! * gain; b = 19 + color[2]! * gain;
         emission[p] = Math.min(255, r); emission[p+1] = Math.min(255, g); emission[p+2] = Math.min(255, b);
-        h = stroke ? 0.7 : 0.52; rough = 64; metal = 32;
+        h = 0.52 + stroke * 0.18; rough = 64; metal = 32;
       } else if (cell < 8) {
         // Back wall and shelving behind the physical display case. Alternate
         // closed, tungsten and cool rooms so the whole strip never glows.
         const lamp = cell === 6 ? 0.1 : cell === 5 ? 0.6 : 1;
         const light = lamp * Math.max(0.1, 1 - v * 0.9 - (u - 0.5) ** 2);
-        const shelf = (v * 5) % 1 < 0.07 || (u * 6) % 1 < 0.045;
-        const shade = shelf ? 0.08 : light * (0.8 + 0.2 * Math.cos(45 * u));
+        const row = v * (3 + cell % 3), column = u * (4 + ((seed + cell) & 3));
+        const shelf = row % 1 < 0.07 || column % 1 < 0.045;
+        const stock = Math.imul(seed ^ (cell * 173 + Math.floor(row) * 31 + Math.floor(column)), 0x9e3779b1) >>> 28;
+        const silhouette = row % 1 > 0.25 + stock / 24 && Math.abs(column % 1 - 0.5) < 0.18 + (stock % 4) * 0.07;
+        const shade = shelf ? 0.08 : light * (silhouette ? 0.18 : 0.8 + 0.2 * Math.cos(45 * u));
         const c = cell === 5 ? palette.windowCool : palette.windowWarm;
         r = 16 + c[0] * shade; g = 20 + c[1] * shade; b = 24 + c[2] * shade;
         emission[p] = c[0] * shade * 0.82; emission[p+1] = c[1] * shade * 0.82; emission[p+2] = c[2] * shade * 0.82;

@@ -7,6 +7,7 @@ import {
   StageShadowScoreRecordSchema,
   assertHonestStageReceipts,
   defaultDeepCreationBudget,
+  type BlenderCapabilityReport,
   type CreationDepthMode,
   type CreationJobReceipt,
   type DeepCreationBudget,
@@ -17,6 +18,29 @@ import {
   type StageShadowScoreRecord,
   type VisualCriticDefect,
 } from "@pressmake/protocol";
+
+export type LocalAssetTool = "run_blender_asset_job" | "compile_environment_asset";
+
+/** Availability and authoring scope are independent of review capabilities and effort. */
+export function readyLocalAssetTools(input: {
+  engineId: string;
+  depthMode: CreationDepthMode;
+  bootstrapBrief?: string;
+  blenderCapability?: BlenderCapabilityReport | undefined;
+  offlineCompiler: boolean;
+  proceduralArtOnly: boolean;
+}): LocalAssetTool[] {
+  if (input.engineId !== "three-3d" || input.proceduralArtOnly || input.depthMode === "fast-prototype") return [];
+  if (input.bootstrapBrief !== undefined &&
+      !/\b(?:aaa|3d|blender|photorealis\w*|realistic|detailed|immersive|open[- ]world|complex|cinematic|high[- ]fidelity)\b|3D|三维|立体|写实|拟真|高精|精细|沉浸|复杂|开放世界|电影级/iu.test(input.bootstrapBrief)) return [];
+  const tools: LocalAssetTool[] = [];
+  const cap = input.blenderCapability;
+  if (cap?.available && cap.gltfExporterAvailable && cap.sandboxMode === "os-sandbox-verified") {
+    tools.push("run_blender_asset_job");
+  }
+  if (input.offlineCompiler) tools.push("compile_environment_asset");
+  return tools;
+}
 
 export const DEEP_CREATION_STAGE_ORDER: readonly DeepCreationStageId[] = [
   "bootstrap-playable",

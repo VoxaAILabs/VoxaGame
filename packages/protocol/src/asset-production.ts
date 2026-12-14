@@ -135,8 +135,15 @@ const TerrainLayoutSchema = z
     }
   });
 
-export const EnvironmentAssetOrderSchema = z
-  .object({
+export const StorefrontStyleSchema = z.object({
+  signLabels: z.array(z.string().trim().min(1).max(48)).max(16).optional(),
+  theme: z.string().trim().min(1).max(120).optional(),
+  locale: z.string().trim().regex(/^[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{2,8})*$/).max(35).optional(),
+  palette: z.array(z.string().regex(/^#[0-9a-fA-F]{6}$/)).min(1).max(16).optional(),
+});
+export type StorefrontStyle = z.infer<typeof StorefrontStyleSchema>;
+
+export const EnvironmentAssetOrderSchema = StorefrontStyleSchema.extend({
     orderId: z.string().trim().min(1).max(120),
     slotId: z.string().trim().min(1).max(120),
     archetype: EnvironmentArchetypeSchema,
