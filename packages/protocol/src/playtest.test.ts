@@ -931,9 +931,24 @@ describe("protocol playtest uiCraft canonical helpers & promotion gate", () => {
     });
     expect(isVisuallyDeliverable(v2ProxyOnlyEv, v2Profile)).toBe(false);
 
-    // Real visual_passed unlocks formal visual delivery.
+    // A legacy single-viewport pass remains readable but cannot sign a dual-view release.
+    const desktopOnly = { ...v2PendingEv, visualDeliveryStatus: "visual_passed" as const };
+    const missing = evaluatePromotionGate(desktopOnly, v2Profile, { ...expected, requireVisualDelivery: true });
+    expect(missing.promotable).toBe(false);
+    expect(missing.reasons).toContain("Incomplete visual review frames for mobile");
+    const visualReviewManifests = v2Profile.viewports.map(({ id, width, height }) => ({
+      ...v2Manifest, viewport: { id, width, height },
+      frames: (["clean_frame", "hud_frame", "burst_frame"] as const).map((kind, index) => ({
+        ...v2Manifest.frames[0]!, kind, id: id + "-" + kind,
+        cameraLabel: ["gameplay-action", "hud-action", "turn"][index]!,
+        relPath: "evidence/frames/" + id + "-" + kind + ".png",
+      })),
+    }));
+    // Real visual_passed with complete evidence unlocks formal visual delivery.
     const v2PassedEv = makeBaseEvidence(v2Profile, {
       ...v2PendingEv,
+      visualReviewEvidence: visualReviewManifests[0]!,
+      visualReviewManifests,
       visualDeliveryStatus: "visual_passed",
     });
     expect(isVisuallyDeliverable(v2PassedEv, v2Profile)).toBe(true);

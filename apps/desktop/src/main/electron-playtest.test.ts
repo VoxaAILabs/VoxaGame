@@ -977,6 +977,7 @@ describe("ElectronPlaytestRunner fastSmoke mode", () => {
         abortOnWindowCount?: { count: number; ac: AbortController };
       }) => {
         const frameA = makeRichPng(1280, 720);
+        const portrait = makeRichPng(390, 844);
         const frameB = (() => {
           const rgba = new Uint8Array(1280 * 720 * 4);
           for (let y = 0; y < 720; y++) {
@@ -1085,7 +1086,8 @@ describe("ElectronPlaytestRunner fastSmoke mode", () => {
               opts.abortOnWindowCount.ac.abort();
             }
           },
-          paintOverride: (win: { state: Record<string, unknown> }) => {
+          paintOverride: (win: { state: Record<string, unknown>; width?: number }) => {
+            if (win.width === 390) return portrait;
             const st = getWinState(win);
             if (opts.failOutcomeCapture && st.outcomeDialogOpen) {
               return null;
@@ -1098,7 +1100,12 @@ describe("ElectronPlaytestRunner fastSmoke mode", () => {
           },
           cdp: (method: string, params: Record<string, unknown> | undefined, win: { state: Record<string, unknown> }) => {
             const st = getWinState(win);
-            if (method === "Input.dispatchMouseEvent" && params?.type === "mouseReleased") {
+            if (method === "Input.dispatchTouchEvent" && params?.type === "touchStart" && st.phase === "playing") {
+              st.deliveryTick ??= st.tick;
+              st.gasHeld = true;
+            }
+            if ((method === "Input.dispatchMouseEvent" && params?.type === "mouseReleased") ||
+                (method === "Input.dispatchTouchEvent" && params?.type === "touchEnd")) {
               const x = Number(params.x ?? 0);
               const y = Number(params.y ?? 0);
               if (st.phase === "menu") {
@@ -1342,6 +1349,7 @@ describe("ElectronPlaytestRunner fastSmoke mode", () => {
         artifact,
         profile: {
           ...strictProfile,
+          viewports: [...strictProfile.viewports, { id: "mobile", width: 390, height: 844, isMobile: true, hasTouch: true }],
           visualGateMode: "visual-review-v2",
         },
         seed: 42,
@@ -1358,6 +1366,12 @@ describe("ElectronPlaytestRunner fastSmoke mode", () => {
         await readFile(path.join(v2EvDir, "visual-review-manifest.json"), "utf8"),
       );
       expect(manifestOnDisk).toEqual(v2Evidence.visualReviewEvidence);
+      const mobile = JSON.parse(await readFile(path.join(v2EvDir, "visual-review-manifest-mobile.json"), "utf8"));
+      expect(v2Evidence.visualReviewManifests).toEqual([manifestOnDisk, mobile]);
+      expect(mobile.viewport).toEqual({ id: "mobile", width: 390, height: 844, dpr: 1 });
+      expect(mobile.artifactDigestHex).toBe(artifact.artifactDigestHex);
+      expect(mobile.inputTraceDigest).toBe(manifestOnDisk.inputTraceDigest);
+      expect((await verifyVisualReviewEvidenceManifestFiles(mobile, root)).ok).toBe(true);
       const verifiedFrames = await verifyVisualReviewEvidenceManifestFiles(
         v2Evidence.visualReviewEvidence!,
         root,

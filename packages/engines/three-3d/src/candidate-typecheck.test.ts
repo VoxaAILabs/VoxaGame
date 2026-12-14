@@ -105,7 +105,7 @@ describe("Three.js candidate semantic typecheck gate", () => {
 
     const mainPath = path.join(projectDir, "src", "main.ts");
     const mainSrc = await readFile(mainPath, "utf8");
-    const badSrc = `${mainSrc}\ncreateOriginalThreeGame({ title: "Bad outcome", onFixedStep(ctx) {\n  ctx.setResult("cleared", "finished");\n} });\n`;
+    const badSrc = `${mainSrc}\nvoid mountOriginalThreeGame({ title: "Bad outcome", onFixedStep(ctx) {\n  ctx.setResult("cleared", "finished");\n} });\n`;
     await writeFile(mainPath, badSrc, "utf8");
 
     const report = await engine.validate(projectDir, LIMITS);
@@ -131,6 +131,24 @@ describe("Three.js candidate semantic typecheck gate", () => {
 
     await writeFile(mainPath, badSrc.replace('ctx.setResult("cleared", "finished")', 'ctx.setPhase("cleared", { title: "Finished", summary: "Complete" })'));
     expect((await engine.validate(projectDir, LIMITS)).ok).toBe(true);
+  });
+
+  it("checks the async renderer, environment, wet surface and clearance API in a real blank candidate", async () => {
+    const engine = new Three3DEngineAdapter();
+    const root = await makeTempDir("pm-tc-async-");
+    await engine.scaffold(root, "blank", "Async");
+    const main = path.join(root, "src/main.ts");
+    await writeFile(main, (await readFile(main, "utf8")) + `
+import { createEnvironmentLightingController, createWetAsphaltSurfaceAsync, createLayoutClearance } from "@pressmake/three-runtime";
+async function preview() {
+  const game = await mountOriginalThreeGame({ requestedBackend: "auto", simulationHz: 120, title: "Racing" });
+  const env = game.shell.world.environment ?? createEnvironmentLightingController(game.renderer, game.scene);
+  env.bindWetSurface(await createWetAsphaltSurfaceAsync({ backend: game.activeBackend === "webgpu" ? "webgpu" : "webgl2" }));
+  createLayoutClearance({ length: 42, sampleAtS: s => ({ x: 0, z: -s, tx: 0, tz: -1 }) })
+    .placeWithClearance({ id: "lamp", s: 12, offset: 5, length: 1, width: 1 });
+}
+`);
+    expect((await engine.validate(root, LIMITS)).issues).toEqual([]);
   });
 
   it("validates all 8 physical Three.js templates with 0 diagnostics in dev and staged (spaces + Chinese path) layouts", async () => {

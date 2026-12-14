@@ -156,6 +156,9 @@ interface GameplayFrames {
   playingViewport?: ViewportId;
   actionViewport?: ViewportId;
   playingTick?: number;
+  playingTimestampMs?: number;
+  actionTimestampMs?: number;
+  rearQuarter?: { tick: number; timestampMs: number; png: Buffer };
   actionTick?: number;
   playingFrameIncludesDom?: boolean;
   actionFrameIncludesDom?: boolean;
@@ -721,14 +724,17 @@ function evaluateQuality(input: QualityGateInput, requirements: ReturnType<typeo
     5,
   );
   const hardFrameFailedV2 = isVisualReviewV2 && Boolean(hardFrameFailureDetail);
-  const sceneAuditRequired = isVisualReviewV2
+  const missingGpuAudit = isVisualReviewV2 && rt.rendererBackend === "webgpu" &&
+    (!boundSceneAudit || !rawSceneAudit?.webgpuSubmittedFrames || !frameEvidence);
+  const sceneAuditRequired = missingGpuAudit || (isVisualReviewV2
     ? Boolean(input.sceneAuditPolicy) || sceneAuditDetected || uiLayoutDetected || frameEvidence || hardFrameFailedV2
-    : Boolean(input.sceneAuditPolicy) || sceneAuditDetected || uiLayoutFailed;
+    : Boolean(input.sceneAuditPolicy) || sceneAuditDetected || uiLayoutFailed);
   const sceneAuditAvailable = isVisualReviewV2
     ? sceneAuditDetected || uiLayoutDetected || frameEvidence || hardFrameFailedV2
     : input.sceneAuditPolicy ? boundSceneAudit : sceneAuditDetected || uiLayoutDetected;
-  const sceneAuditPassed = sceneAuditBlocking.length === 0 && !uiLayoutFailed && !hardFrameFailedV2;
+  const sceneAuditPassed = !missingGpuAudit && sceneAuditBlocking.length === 0 && !uiLayoutFailed && !hardFrameFailedV2;
   const hardFailureParts = [
+    ...(missingGpuAudit ? ["Missing fresh, submitted WebGPU action frame with matching scene and camera"] : []),
     ...sceneAuditBlocking.map(f => `${f.code}: ${f.message}`),
     ...(uiLayoutFailed ? uiLayoutIssueDetails : []),
     ...(hardFrameFailureDetail ? [hardFrameFailureDetail] : []),
@@ -1544,7 +1550,7 @@ export async function collectViewportQuality(options: {
       ? "(() => { const p = " + captureCall + "; " + triggerStep + "; return (p && typeof p.then === 'function') ? p : (" + captureCall + "); })()"
       : captureCall;
     const atom = await evaluate(script) as {
-      phase?: unknown; tick?: number; seed?: unknown; sceneId?: unknown; png?: string; audit?: unknown;
+      phase?: unknown; tick?: number; seed?: unknown; sceneId?: unknown; png?: string; audit?: unknown; timestampMs?: number;
     } | null | undefined;
     if (atom?.phase !== "playing" || atom.seed !== canvasRun?.seed || atom.sceneId !== canvasRun?.sceneId ||
         !Number.isSafeInteger(atom.tick) || typeof atom.png !== "string" ||
@@ -1620,6 +1626,7 @@ export async function collectViewportQuality(options: {
     if (first) {
       frames.playingPng = first;
       frames.playingTick = playingFrameTick;
+      if (canvasCapture?.timestampMs !== undefined) frames.playingTimestampMs = Math.round(canvasCapture.timestampMs);
       if (canvasCapture) frames.playingFrameIncludesDom = false;
       else if (afterFirst?.tick === playing.tick && afterFirst.phase === "playing" &&
           afterFirst.seed === playing.seed && afterFirst.sceneId === playing.sceneId) frames.playingFrameIncludesDom = true;
@@ -1680,6 +1687,7 @@ export async function collectViewportQuality(options: {
           await options.observeGameplayCanvas?.();
           frames.actionPng = second;
           frames.actionTick = (canvasCapture ? atomic?.tick : undefined) ?? action.tick;
+          if (canvasCapture && atomic?.timestampMs !== undefined) frames.actionTimestampMs = Math.round(atomic.timestampMs);
           if (canvasCapture) frames.actionFrameIncludesDom = false;
           else if (afterCapture.tick === action.tick) frames.actionFrameIncludesDom = true;
           else delete frames.actionFrameIncludesDom;
@@ -1860,6 +1868,8 @@ export async function collectViewportQuality(options: {
               frames.playingFrameIncludesDom = false;
               frames.actionPng = action.png;
               frames.actionTick = action.tick;
+              if (action.timestampMs !== undefined) frames.actionTimestampMs = Math.round(action.timestampMs);
+              if (before.timestampMs !== undefined) frames.playingTimestampMs = Math.round(before.timestampMs);
               frames.actionFrameIncludesDom = false;
               frames.inputExercised = true;
               if (localizedMotion) frames.localizedInputExercised = true;
@@ -1869,6 +1879,20 @@ export async function collectViewportQuality(options: {
             }
           }
         }
+      }
+    }
+    // The optional close-up is additional evidence. Keep the gameplay audit, its
+    // input window and its hash tied to the original camera.
+    if (hasAuditCapturer && profile.visualGateMode === "visual-review-v2" && runtime.sceneAudit?.actionFrame &&
+        await evaluate("typeof " + hook + ".setReviewCamera === 'function'") === true) {
+      try {
+        await evaluate(hook + ".setReviewCamera('rear-quarter')");
+        const shot = await captureAuditFrame(false);
+        if (shot && shot.timestampMs !== undefined && !shot.png.equals(frames.actionPng!)) {
+          frames.rearQuarter = { tick: shot.tick, timestampMs: Math.round(shot.timestampMs), png: shot.png };
+        }
+      } finally {
+        await evaluate(hook + ".setReviewCamera(null)");
       }
     }
     if (replay) {

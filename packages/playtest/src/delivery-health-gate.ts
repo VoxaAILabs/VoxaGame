@@ -102,6 +102,7 @@ export interface InPageDeliveryHealthSnapshot {
   readonly webglContextRestored: boolean;
   readonly hasCanvasContext: boolean;
   readonly webglDrawCalls: number;
+  readonly webgpuSubmissions?: number;
   readonly canvas2dDrawCalls: number;
   readonly rafFrames: number;
   readonly resourceErrors: readonly InPageResourceErrorRecord[];
@@ -480,7 +481,8 @@ export const IN_PAGE_INSTALL_DELIVERY_HEALTH_PROBE_FN = `(() => {
         webglContextLost: contextLost,
         webglContextLostCount: health?.lostCount ?? 0,
         webglContextRestored: health?.restored === true,
-        hasCanvasContext: ["2d", "webgl", "webgl2", "experimental-webgl"].includes(health?.kind),
+        webgpuSubmissions: health?.kind === "webgpu" ? globalThis.__pmWebGpuSubmissionCount?.(health.ctx) ?? 0 : 0,
+        hasCanvasContext: ["webgpu", "2d", "webgl", "webgl2", "experimental-webgl"].includes(health?.kind),
         webglDrawCalls: health && health.kind !== "2d" ? health.drawCalls : 0,
         canvas2dDrawCalls: health?.kind === "2d" ? health.drawCalls : 0,
         rafFrames: state.rafFrames,
@@ -582,6 +584,7 @@ export function parseInPageDeliveryHealthSnapshot(
         : 0,
     webglContextRestored: rec.webglContextRestored === true,
     hasCanvasContext: rec.hasCanvasContext === true,
+    ...(typeof rec.webgpuSubmissions === "number" ? { webgpuSubmissions: rec.webgpuSubmissions } : {}),
     webglDrawCalls:
       typeof rec.webglDrawCalls === "number" && Number.isFinite(rec.webglDrawCalls)
         ? Math.max(0, Math.floor(rec.webglDrawCalls))
@@ -1478,7 +1481,7 @@ export function assessCanvasFrameHealth(
   } else if (
     runtimeHealth &&
     runtimeHealth.hasCanvasContext &&
-    runtimeHealth.webglDrawCalls === 0 &&
+    runtimeHealth.webglDrawCalls === 0 && (runtimeHealth.webgpuSubmissions ?? 0) === 0 &&
     runtimeHealth.canvas2dDrawCalls === 0
   ) {
     classification = "never_drawn";

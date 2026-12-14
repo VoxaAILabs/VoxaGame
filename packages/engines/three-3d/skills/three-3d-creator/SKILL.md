@@ -11,7 +11,7 @@ description: Three.js 3D composition, lighting/PBR/reflections, 120 Hz feel, and
 
 ## 2. Composition, Lighting, PBR & Reflections
 - **Camera-distance detail & compiled environment GLBs**: Focus hero/0–30m detail via `pressmake_asset` (`action: "compile_environment_asset"`) for street blocks, roads, and terrain GLBs instead of hand-coded cylinders/striped canvases; instance mid/far silhouettes.
-- **Decoupled atmosphere & real reflections**: Honor the brief's lighting, weather transitions, and wet surfaces instead of static preset locks. Vary roughness/normal detail, use planar/SSR reflections on wet roads/water/mirrors, and degrade cleanly across `WebGPU`/`WebGL2`.
+- **WebGPU/WebGL2** Use the bound lookSpec and shell weather. For wet roads use `createWetAsphaltSurfaceAsync`, planar on flats, local probes on bends. Set `simulationHz: 120` for 120 Hz racing physics.
 - **Offline imports only**: Relative modules, `three`, `three/addons/*`, `@pressmake/game-sdk`, `@pressmake/three-runtime` (`/craft`, `/procedural-sculpt`, `/procedural-foliage`, `/rig`, `/audio-bridge`, `/reactive-water`, `/capabilities/*`).
 
 ## 3. Core Feel & 120 Hz Smoothness
@@ -20,9 +20,10 @@ description: Three.js 3D composition, lighting/PBR/reflections, 120 Hz feel, and
 
 ```ts
 import { Group, Mesh, MeshStandardMaterial, SphereGeometry, type AnimationClip } from "three";
-import { createActorAnimationGraph, createOriginalThreeGame } from "@pressmake/three-runtime";
+import lookSpec from "./look-spec.json";
+import { createActorAnimationGraph, mountOriginalThreeGame } from "@pressmake/three-runtime";
 
-export function mountOriginalSample(container: HTMLElement, clips: readonly AnimationClip[] = []) {
+export async function mountOriginalSample(container: HTMLElement, clips: readonly AnimationClip[] = []) {
   let held = false, touch = false, t = 0, z = 0;
   const hero = new Group();
   let anim: ReturnType<typeof createActorAnimationGraph> | null = null;
@@ -30,8 +31,9 @@ export function mountOriginalSample(container: HTMLElement, clips: readonly Anim
   container.onkeydown = e => { if (e.code === "KeyW") held = true; };
   container.onkeyup = e => { if (e.code === "KeyW") held = false; };
   container.onblur = () => { held = false; };
-  return createOriginalThreeGame({
-    container, title: "3D",
+  return await mountOriginalThreeGame({
+    requestedBackend: "auto", simulationHz: 60,
+    container, lookSpec, title: "3D",
     touchActions: [{ id: "boost", label: "Boost", kind: "button", side: "right", accent: true }],
     onInit(ctx) {
       hero.add(new Mesh(new SphereGeometry(0.6, 24, 16), new MeshStandardMaterial({ color: 0x38bdf8, roughness: 0.35 })));

@@ -895,8 +895,17 @@ function createNonWebGlRendererAdapter(
     }
   };
 
+  // Expose only the lifetime of a real scene render. The host independently
+  // observes the canvas texture, draw pass, queue submission and pixel readback.
+  function beginAudit(scene: THREE.Scene, camera: THREE.Camera) {
+    const host = globalThis as typeof globalThis & {
+      __pmBeginSceneRender?: (renderer: object, scene: THREE.Scene, camera: THREE.Camera) => (() => void) | undefined;
+    };
+    return host.__pmBeginSceneRender?.(adapter, scene, camera);
+  }
   let webgpuRenderInFlight = false;
   const adapter = {
+    get activeRenderer() { return backendHandle.renderer; },
     get domElement() {
       return backendHandle.canvas as unknown as HTMLCanvasElement;
     },
@@ -925,7 +934,7 @@ function createNonWebGlRendererAdapter(
       outputColorSpace = value;
       syncToActive();
     },
-    getContext: () => null,
+    getContext: () => backendHandle.webglRenderer?.getContext() ?? null,
     getPixelRatio: () => pixelRatio,
     setPixelRatio: (dpr: number) => {
       if (Number.isFinite(dpr) && dpr > 0) pixelRatio = dpr;
@@ -947,6 +956,7 @@ function createNonWebGlRendererAdapter(
       if (runner) {
         if (webgpuRenderInFlight) return;
         webgpuRenderInFlight = true;
+        const endAudit = beginAudit(scene, camera);
         void runner
           .renderFrame()
           .then((metrics) => {
@@ -954,10 +964,9 @@ function createNonWebGlRendererAdapter(
               backendHandle.recordFirstFrame(metrics.firstFrameMs);
             }
           })
-          .catch(() => {
-            // Render errors are surfaced by backend loss / frame observers.
-          })
+          .catch(error => console.error("[PM_SHELL_RENDER_ERROR]", error))
           .finally(() => {
+            endAudit?.();
             webgpuRenderInFlight = false;
           });
         return;
@@ -967,14 +976,16 @@ function createNonWebGlRendererAdapter(
       if (backendHandle.isWebGpu) {
         if (webgpuRenderInFlight) return;
         webgpuRenderInFlight = true;
+        const endAudit = beginAudit(scene, camera);
         const gpu = active as WebGpuRendererLike;
         const promise =
           typeof gpu.renderAsync === "function"
             ? gpu.renderAsync(scene, camera)
             : Promise.resolve(gpu.render(scene, camera));
         void promise
-          .catch(() => {})
+          .catch(error => console.error("[PM_SHELL_RENDER_ERROR]", error))
           .finally(() => {
+            endAudit?.();
             webgpuRenderInFlight = false;
           });
       } else {
@@ -1069,6 +1080,12 @@ export async function createAsyncThreeGameShell(
     },
   });
 
+  if (backendHandle.activeBackend === "unavailable") {
+    const reason = backendHandle.probe.fallbackReason;
+    backendHandle.dispose();
+    throw new Error("No supported 3D backend: " + (reason ?? "WebGPU and WebGL2 unavailable"));
+  }
+
   const scene = options.scene ?? new THREE.Scene();
   const camera =
     options.camera ??
@@ -1106,6 +1123,10 @@ export async function createAsyncThreeGameShell(
 
   const baseShell = createThreeGameShell({
     ...syncShellOpts,
+    environmentLighting: syncShellOpts.environmentLighting ?? syncShellOpts.world?.environmentLighting ??
+      (syncShellOpts.lookSpec?.strictLegacyLookLock !== true &&
+        !syncShellOpts.lightingPreset && !syncShellOpts.world?.lightingPreset &&
+        syncShellOpts.lookSpec?.presetId !== "pixel-diorama-3d"),
     // CelSky uses GLSL ShaderMaterial which is incompatible with WebGPURenderer; disable default CelSky on WebGPU.
     ...(backendHandle.isWebGpu && syncShellOpts.sky === undefined ? { sky: false } : {}),
     renderer: rendererForShell,
@@ -1198,10 +1219,11 @@ export async function createAsyncThreeGameShell(
     webgpuRunner?.dispose();
     webgpuRunner = null;
     recoveredWebGlRenderer = null;
+    // NodeMaterial disposal releases cached pipeline references on the live renderer.
     try {
-      backendHandle.dispose();
-    } finally {
       shellRef?.dispose();
+    } finally {
+      backendHandle.dispose();
     }
   };
 
@@ -1222,6 +1244,22 @@ export async function createAsyncThreeGameShell(
     },
     getGpuCapabilityProbe: () => backendHandle.getProbe(),
     getWebGpuFrameMetrics: () => webgpuRunner?.getMetrics() ?? null,
+    getTelemetry(): WorldPresentationTelemetry {
+      const base = baseShell.getTelemetry();
+      const gpu = webgpuRunner?.getMetrics();
+      if (!gpu) return base;
+      // The WebGL composer is bypassed by the adapter. Its low-capability
+      // fallback describes neither the active GPU tier nor the TSL post pass.
+      return {
+        ...base,
+        tier: gpu.qualityTier === "high" ? "high-desktop" :
+          gpu.qualityTier === "medium" ? "balanced-laptop" : "low-capability",
+        postProcessActive: gpu.postProcessingActive,
+        fallbackReason: gpu.postProcessingActive ? null : "webgpu-direct",
+        renderScale: 1,
+        avgFrameTimeMs: gpu.avgFrameMs,
+      };
+    },
     recoverBackend,
     render,
     resize,

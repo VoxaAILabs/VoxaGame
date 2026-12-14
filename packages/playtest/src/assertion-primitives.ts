@@ -57,6 +57,8 @@ export interface RuntimeProbeResult {
 export interface GameplayCanvasProbe {
   backend: NonNullable<RuntimeEnvironmentInfo["gameplayCanvasBackend"]>;
   size?: RuntimeEnvironmentInfo["gameplayCanvasSize"];
+  frameTiming?: RuntimeEnvironmentInfo["frameTiming"];
+  exposure?: number;
   vendor?: string;
   renderer?: string;
   software?: boolean;
@@ -152,7 +154,7 @@ export function withGameplayCanvasEnvironment(
   env: RuntimeEnvironmentInfo, probe: GameplayCanvasProbe | null,
 ): RuntimeEnvironmentInfo {
   const { gpuVendor: _vendor, gpuRenderer: _renderer, gameplayCanvasBackend: _backend,
-    gameplayCanvasSize: _size, ...base } = env;
+    gameplayCanvasSize: _size, frameTiming: _timing, exposure: _exposure, ...base } = env;
   const classified = classifyGpuAdapterCapabilities({
     adapterName: probe?.renderer ?? null,
     vendor: probe?.vendor ?? null,
@@ -164,6 +166,8 @@ export function withGameplayCanvasEnvironment(
     renderMode: classified.renderMode,
     webgl2Available: base.webgl2Available || probe?.backend === "webgl2",
     ...(probe ? { gameplayCanvasBackend: probe.backend } : {}),
+    ...(probe?.exposure && probe.exposure > 0 && probe.exposure <= 16 ? { exposure: probe.exposure } : {}),
+    ...(probe?.frameTiming ? { frameTiming: probe.frameTiming } : {}),
     ...(probe?.size ? { gameplayCanvasSize: probe.size } : {}),
     ...(probe?.vendor ? { gpuVendor: probe.vendor } : {}),
     ...(probe?.renderer ? { gpuRenderer: probe.renderer } : {}),
@@ -286,7 +290,9 @@ export function buildGpuCapabilityProbe(params: {
     runtimeClaimedBackend !== canvasObservedBackend &&
     !(runtimeClaimedBackend === "webgpu-force-webgl" && canvasObservedBackend === "webgl2");
 
-  const observedBackend: ActiveRendererBackend =
+  // A self-report without any submitted canvas frames is not a backend observation.
+  const unobservedWebGpu = runtimeClaimedBackend === "webgpu" && !canvasObservedBackend;
+  const observedBackend: ActiveRendererBackend = unobservedWebGpu ? "unavailable" :
     runtimeConflictsWithCanvas && canvasObservedBackend !== undefined
       ? canvasObservedBackend
       : runtimeClaimedBackend ??
@@ -320,6 +326,7 @@ export function buildGpuCapabilityProbe(params: {
   );
 
   const fallbackReason =
+    (unobservedWebGpu ? "webgpu-no-submitted-gameplay-frame" : undefined) ??
     cleanProbeString(runtimeGpu?.fallbackReason, 400) ??
     (runtimeConflictsWithCanvas
       ? `runtime-probe-canvas-backend-mismatch: claimed=${runtimeClaimedBackend}, observed=${canvasObservedBackend}`

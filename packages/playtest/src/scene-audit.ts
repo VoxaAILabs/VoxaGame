@@ -49,6 +49,7 @@ export function parseSceneAuditViewportReport(
     schemaVersion: 2,
     ...(viewportId ? { viewportId } : record.viewportId ? { viewportId: record.viewportId } : {}),
     probeDetected: Boolean(record.probeDetected),
+    ...(typeof record.webgpuSubmittedFrames === "number" ? { webgpuSubmittedFrames: record.webgpuSubmittedFrames } : {}),
     shadowMapEnabled: Boolean(record.shadowMapEnabled),
     activeShadowLightCount: typeof record.activeShadowLightCount === "number" ? Math.max(0, Math.round(record.activeShadowLightCount)) : 0,
     visibleShadowCasterCount: typeof record.visibleShadowCasterCount === "number" ? Math.max(0, Math.round(record.visibleShadowCasterCount)) : 0,
@@ -158,9 +159,12 @@ export const IN_PAGE_RUN_SCENE_AUDIT_FN = String.raw`(() => {
   if (!entry || !entry.scene) return empty();
 
   const scene = entry.scene;
-  const renderer = entry.renderer || null;
   const gl = window.__pmGetGameplayAuditContext?.(entry);
   if (!gl) return empty();
+  // After a device-loss fallback the stable adapter can own a fresh GL renderer.
+  const recovered = entry.renderer?.activeRenderer;
+  const renderer = recovered?.isWebGLRenderer && recovered.getContext?.() === gl &&
+    recovered.domElement === entry.renderer.domElement ? recovered : entry.renderer;
   // Three records the draw list for each scene. A scene that never rendered on this
   // renderer cannot supply evidence for the marked gameplay frame.
   const renderList = renderer?.renderLists?.get(scene, 0);
@@ -1439,6 +1443,51 @@ export const IN_PAGE_RUN_SCENE_AUDIT_FN = String.raw`(() => {
   let shadowReceiverDeltaRatio;
   const width = 160;
   const height = 90;
+  const webgpuSubmittedFrames = window.__pmWebGpuSubmissionCount?.(gl) ?? 0;
+  const measureLuminance = (lumaOn) => {
+    const spread = (values) => {
+      const sorted = Float32Array.from(values).sort();
+      const p10 = sorted[Math.floor(sorted.length * 0.1)];
+      const p95 = sorted[Math.floor(sorted.length * 0.95)];
+      return round4(p95 - p10);
+    };
+
+    worldLuminanceSpreadP95P10 = spread(lumaOn);
+    if (heroRegion && heroRegion[0] < heroRegion[2] && heroRegion[1] < heroRegion[3]) {
+      const [left, bottom, right, top] = heroRegion;
+      const padX = Math.max(2 / width, (right - left) * 0.2);
+      const padY = Math.max(2 / height, (top - bottom) * 0.2);
+      const x0 = Math.max(0, Math.floor((left - padX + 1) * width / 2));
+      const x1 = Math.min(width, Math.ceil((right + padX + 1) * width / 2));
+      const y0 = Math.max(0, Math.floor((bottom - padY + 1) * height / 2));
+      const y1 = Math.min(height, Math.ceil((top + padY + 1) * height / 2));
+      const subject = [];
+      for (let y = y0; y < y1; y++) {
+        for (let x = x0; x < x1; x++) subject.push(lumaOn[y * width + x]);
+      }
+      if (subject.length > 3) heroLuminanceSpreadP95P10 = spread(subject);
+    }
+  };
+  if (webgpuSubmittedFrames >= 2 && camera) {
+    // Sample the submitted canvas without a second scene render. Flip to
+    // bottom-left origin to use the same projected hero bounds as readPixels.
+    const sample = document.createElement("canvas");
+    sample.width = width;
+    sample.height = height;
+    const ctx = sample.getContext("2d", { willReadFrequently: true });
+    if (!ctx) return empty();
+    ctx.translate(0, height);
+    ctx.scale(1, -1);
+    ctx.drawImage(gl.canvas, 0, 0, width, height);
+    const pixels = ctx.getImageData(0, 0, width, height).data;
+    const luma = new Float32Array(width * height);
+    for (let i = 0; i < luma.length; i++) {
+      const k = i * 4;
+      luma[i] = (0.2126 * pixels[k] + 0.7152 * pixels[k+1] + 0.0722 * pixels[k+2]) * pixels[k+3] / 65025;
+    }
+    if (!luma.some(v => v > 0)) return empty();
+    measureLuminance(luma);
+  }
   let target;
   try {
     if (camera && renderer.isWebGLRenderer && typeof entry.createAuditRenderTarget === "function") {
@@ -1489,13 +1538,6 @@ export const IN_PAGE_RUN_SCENE_AUDIT_FN = String.raw`(() => {
         }
         return luma;
       };
-      const spread = (values) => {
-        const sorted = Float32Array.from(values).sort();
-        const p10 = sorted[Math.floor(sorted.length * 0.1)];
-        const p95 = sorted[Math.floor(sorted.length * 0.95)];
-        return round4(p95 - p10);
-      };
-
       try {
         // Nested render passes may use their own targets but must keep the gameplay buffer untouched.
         renderer.setRenderTarget = function (next, ...args) {
@@ -1519,21 +1561,7 @@ export const IN_PAGE_RUN_SCENE_AUDIT_FN = String.raw`(() => {
           shadowReceiverDeltaRatio = round4(changed / lumaOn.length);
         }
 
-        worldLuminanceSpreadP95P10 = spread(lumaOn);
-        if (heroRegion && heroRegion[0] < heroRegion[2] && heroRegion[1] < heroRegion[3]) {
-          const [left, bottom, right, top] = heroRegion;
-          const padX = Math.max(2 / width, (right - left) * 0.2);
-          const padY = Math.max(2 / height, (top - bottom) * 0.2);
-          const x0 = Math.max(0, Math.floor((left - padX + 1) * width / 2));
-          const x1 = Math.min(width, Math.ceil((right + padX + 1) * width / 2));
-          const y0 = Math.max(0, Math.floor((bottom - padY + 1) * height / 2));
-          const y1 = Math.min(height, Math.ceil((top + padY + 1) * height / 2));
-          const subject = [];
-          for (let y = y0; y < y1; y++) {
-            for (let x = x0; x < x1; x++) subject.push(lumaOn[y * width + x]);
-          }
-          if (subject.length > 3) heroLuminanceSpreadP95P10 = spread(subject);
-        }
+        measureLuminance(lumaOn);
       } finally {
         renderer.setRenderTarget = setRenderTarget;
         Object.assign(shadowMap, shadowState);
@@ -1579,6 +1607,7 @@ export const IN_PAGE_RUN_SCENE_AUDIT_FN = String.raw`(() => {
   return {
     schemaVersion: 2,
     probeDetected: true,
+    ...(webgpuSubmittedFrames >= 2 ? { webgpuSubmittedFrames } : {}),
     shadowMapEnabled,
     activeShadowLightCount,
     visibleShadowCasterCount,

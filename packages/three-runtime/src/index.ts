@@ -139,6 +139,7 @@ export {
 } from "./draco-decoder.js";
 
 export {
+  collectNamedSockets,
   createConfiguredGltfLoader,
   loadActorWithContract,
   loadMeshoptDecoder,
@@ -1025,3 +1026,4 @@ export {
   type WeatherAtmosphereState,
   type WeatherPresetId,
 } from "./environment-lighting.js";
+export * from "./layout-clearance.js";

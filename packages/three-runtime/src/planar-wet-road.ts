@@ -503,7 +503,7 @@ function copyVec3Like(target: THREE.Vector3, source: WetRoadVec3Like): void {
   }
 }
 
-function findReflectorPlane(geometry: THREE.BufferGeometry) {
+export function findReflectorPlane(geometry: THREE.BufferGeometry) {
   const positions = geometry.getAttribute("position");
   if (!positions || positions.itemSize < 3 || positions.count < 3) return null;
   const bounds = new THREE.Box3();

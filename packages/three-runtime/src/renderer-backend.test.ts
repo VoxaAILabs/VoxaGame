@@ -192,6 +192,8 @@ function makeMockWebGpuModule(opts?: {
     WebGPURenderer: class MockWebGpuRenderer implements WebGpuRendererLike {
       readonly domElement: HTMLCanvasElement;
       readonly isWebGPURenderer = true;
+      readonly xr = { enabled: false };
+      readonly renderAsync = vi.fn(async () => {});
       readonly backend: {
         readonly isWebGPUBackend: boolean;
         readonly isWebGLBackend: boolean;

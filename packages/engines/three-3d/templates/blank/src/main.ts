@@ -1,6 +1,6 @@
 import * as THREE from "three";
 import {
-  createOriginalThreeGame,
+  mountOriginalThreeGame,
   markStageSelectable,
   type OriginalThreeGameHandle,
 } from "@pressmake/three-runtime";
@@ -20,7 +20,9 @@ import lookSpec from "./look-spec.json";
 export const initialConfig = configData;
 
 const root = document.getElementById("three-root");
-if (root) {
+if (root) void boot(root);
+
+async function boot(root: HTMLElement) {
   let game: OriginalThreeGameHandle | null = null;
   let stageMaterials: StarterCraftStageMaterialsHandle | null = null;
   let stageRecipe: OriginalThreeGameHandle["artRecipe"] = null;
@@ -48,7 +50,11 @@ if (root) {
   };
 
   try {
-    game = createOriginalThreeGame({
+    // Preserve the 60 Hz physics of createOriginalThreeGame when migrating a scene.
+    // Backend selection and renderer initialization finish before setup continues.
+    game = await mountOriginalThreeGame({
+      requestedBackend: "auto",
+      simulationHz: 60,
       container: root,
       lookSpec,
       artRecipe,
@@ -121,6 +127,11 @@ if (root) {
         simTime += fixedDt;
         heroYaw = simTime * 0.55 + pulseEnergy * 0.4;
         heroLift = Math.sin(simTime * 1.8) * 0.08 + pulseEnergy * 0.14;
+        // Several fixed ticks may run between paints. Publish the matching pose at each tick.
+        if (heroVisual) {
+          heroVisual.rotation.y = heroYaw;
+          heroVisual.position.y = heroLift;
+        }
       },
       onFrame(ctx, dt) {
         void dt;
@@ -155,10 +166,10 @@ if (root) {
     });
   } catch (error) {
     disposeStage();
-    const unavailable = error instanceof Error && error.message.startsWith("WebGL2 context unavailable");
+    const unavailable = error instanceof Error && error.message.startsWith("No supported 3D backend");
     root.setAttribute("role", "status");
     root.textContent = unavailable
-      ? "当前浏览器无法开启 WebGL 2，无法运行此 3D 游戏。"
+      ? "当前浏览器无法开启 WebGPU 或 WebGL 2，无法运行此 3D 游戏。"
       : "3D 游戏启动失败。";
     if (!unavailable) throw error;
   }

@@ -1175,6 +1175,7 @@ export function createElectronSharedVerificationTransport(
                       return null;
                     });
                   const runtimeProbe = asRuntimeProbeResult(rawRuntimeProbe);
+                  if (canvasProbe?.frameTiming) final.metrics.frameTiming = canvasProbe.frameTiming;
                   if (canvasProbe || runtimeProbe) {
                     final.metrics.gpuCapabilityProbe = buildElectronGpuCapabilityProbe({
                       runtimeProbe,

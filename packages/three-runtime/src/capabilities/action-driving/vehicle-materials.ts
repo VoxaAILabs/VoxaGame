@@ -54,7 +54,7 @@ export function findWheelHubs(
   const { modelBox, bounds } = local;
   const fullSize = modelBox.getSize(new THREE.Vector3());
   const fullCenter = modelBox.getCenter(new THREE.Vector3());
-  const names = new Set(Array.isArray(contract?.wheelNodes) ? contract.wheelNodes : []);
+  const names = new Set(Array.isArray(contract?.wheelNodes) ? contract.wheelNodes.map(name => name.toLowerCase()) : []);
   const indices = new Set(Array.isArray(contract?.wheelNodeIndices) ? contract.wheelNodeIndices : []);
   const hasStableIndices = indices.size > 0;
   const corners = new Map<number, VehicleWheelHub>();
@@ -65,7 +65,7 @@ export function findWheelHubs(
       typeof node.userData.pressmakeGlbNodeName === "string" ? node.userData.pressmakeGlbNodeName : node.name;
     const explicit =
       indices.has(node.userData.pressmakeGlbNodeIndex) ||
-      (!hasStableIndices && (names.has(authoredName) || names.has(node.name)));
+      (!hasStableIndices && (names.has(authoredName.toLowerCase()) || names.has(node.name.toLowerCase())));
     const named = isWheelName(node.name) || isWheelName(authoredName);
     const hinted = explicit || named || parentHint;
     if (node !== model && (hinted || (geometric && (node as THREE.Mesh).isMesh))) {
