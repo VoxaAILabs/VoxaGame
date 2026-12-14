@@ -1,10 +1,15 @@
 import { mkdir, mkdtemp, lstat, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import type { UnifiedHostToolCallbacks } from "@pressmake/agent";
+import {
+  AcpCodingSession, CodexCodingSession, PiCodingSession, executeUnifiedHostTool, type UnifiedHostToolCallbacks,
+} from "@pressmake/agent";
+import { PlaytestSessionManager } from "@pressmake/playtest";
+import { InMemorySecretStore } from "@pressmake/studio-host/main";
+import { createRestrictedWorkspaceOps, decodePngRgba } from "@pressmake/core";
 import { encodePngRgba, type PlaytestExecutor } from "@pressmake/core";
 import { Phaser2DEngineAdapter } from "@pressmake/engine-phaser-2d";
-import { PLAYTEST_SUITE_VERSION, PlaytestEvidenceSchema } from "@pressmake/protocol";
+import { ExternalCliSnapshotSchema, PLAYTEST_SUITE_VERSION, PlaytestEvidenceSchema } from "@pressmake/protocol";
 import {
   CasVerificationEvidenceStore,
   makeInitialEmptySessionSnapshot,
@@ -18,7 +23,7 @@ import { sha256Hex } from "@pressmake/protocol/node";
 import { expect, it, vi } from "vitest";
 import { attachStudioHost } from "../worker/studio-worker.js";
 import type { MainToWorkerRpcRequest, VisualReviewRequest } from "../shared/ipc-contract.js";
-import type { DesktopAiRuntime, MainAgentTurnRequest } from "./ai-runtime.js";
+import { DesktopAiRuntime, type MainAgentTurnRequest } from "./ai-runtime.js";
 import { StudioWorkerBridge, resolveExternalStagingBaseDir } from "./worker-bridge.js";
 
 const fixture = vi.hoisted(() => ({
@@ -49,6 +54,7 @@ vi.mock("electron", async () => {
     postMessage(
       input: {
         externalStagingBaseDir?: string;
+        hasNativePlaySessions?: boolean;
         mediaJobsDbPath?: string;
         sharedVerification?: {
           driverKind: "browser_electron" | "browser_playwright";
@@ -65,7 +71,7 @@ vi.mock("electron", async () => {
         input.externalStagingBaseDir,
         undefined,
         undefined,
-        undefined,
+        input.hasNativePlaySessions,
         input.sharedVerification,
         input.mediaJobsDbPath,
       );
@@ -1102,7 +1108,8 @@ it("waits for cancellation settlement and the Worker shutdown ACK before disposi
   }
 });
 
-it.each(["win", "preempt", "cancel", "restart", "slow", "pause", "mismatch", "unsafe"] as const)(
+it.each(["win", "preempt", "cancel", "restart", "slow", "pause", "mismatch", "unsafe",
+  "codex-cli", "acp-cli", "pi-byok"] as const)(
   "drives the background review across the actual utility port, %s", async scenario => {
   fixture.root = await mkdtemp(path.join(os.tmpdir(), "review-port-"));
   fixture.attach = attachStudioHost;
@@ -1112,13 +1119,99 @@ it.each(["win", "preempt", "cancel", "restart", "slow", "pause", "mismatch", "un
   const requests: VisualReviewRequest[] = [];
   const authors: MainAgentTurnRequest[] = [];
   const assetRoots: string[] = [];
+  const privateAuthor = scenario === "codex-cli" || scenario === "acp-cli" || scenario === "pi-byok";
+  const secrets = new InMemorySecretStore();
+  const ai = new DesktopAiRuntime(secrets, { settingsFilePath: path.join(fixture.root, "settings.json"), blenderExecutor: null });
+  let stale: UnifiedHostToolCallbacks["playtestCandidate"];
+  const captures: string[] = [];
+  if (privateAuthor) {
+    const modelId = scenario === "codex-cli" ? "gpt-6.2-sol" : "gemini-4-neon";
+    const provider = scenario === "pi-byok" ? "google" : scenario === "acp-cli" ? "antigravity-cli" : "codex-cli";
+    if (scenario === "pi-byok") await secrets.setSecret("google", "fake-byok-key");
+    await ai.saveSettings({ activeEngine: scenario, codex: { enabled: true, modelId },
+      acp: { activeAgentId: "antigravity", agents: { antigravity: { enabled: true, modelId } } },
+      byok: { presetId: "google", modelId } });
+    // Replace only provider inference. Real registry, worker RPC, isolated builds and
+    // Chromium input/capture below. The independent seal uses the fixture observations.
+    const play = async (req: MainAgentTurnRequest["request"], callbacks: UnifiedHostToolCallbacks, session: unknown) => {
+      const options = (session as { options: { initialSnapshot?: MainAgentTurnRequest["initialSnapshot"] } }).options;
+      if (scenario === "pi-byok") expect(options.initialSnapshot).toBeUndefined();
+      else expect(options.initialSnapshot).toMatchObject({
+        creationStage: "bootstrap-playable", provider, modelId, cliSessionId: "committed-author",
+      });
+      expect(req.stageRouting?.isolatedRefinement).toBe(true);
+      expect(req.skills?.length).toBeGreaterThan(0);
+      expect(req.userAttachments).toHaveLength(2);
+      const { workspaceDir } = req;
+      const store = new LocalCasStore(path.join(dir, ".pressmake/cas"));
+      const before = await store.computeSourceDigest(dir);
+      expect(workspaceDir).not.toBe(dir);
+      expect(before).toBe(req.baseSourceRev);
+      stale = callbacks.playtestCandidate;
+      await expect(callbacks.playtestCandidate!({ candidateWorkspaceDir: dir })).rejects.toThrow(/Unauthorized/);
+      await expect(callbacks.playSession!({ action: "open", candidateWorkspaceDir: dir })).rejects.toThrow(/Unauthorized/);
+      await expect(callbacks.playSession!({ action: "capture", sessionId: "from-a-different-turn" })).resolves.toMatchObject({ ok: false });
+      const ctx = { workspaceDir, ops: createRestrictedWorkspaceOps(workspaceDir), mode: "execute" as const,
+        toolSurface: "unified" as const, callbacks };
+      const verify = async (action: string, options: Record<string, unknown>) => {
+        const output = await executeUnifiedHostTool(ctx, "pressmake_verify", { action, ...options });
+        expect(output.ok, output.text).toBe(true);
+        return output;
+      };
+      const main = path.join(workspaceDir, "src/main.ts");
+      const source = await readFile(main, "utf8");
+      let previous: string | undefined;
+      for (const red of [30, 210]) {
+        await writeFile(main, source + '\nconst marker = document.createElement("div");' +
+          `marker.style.cssText = "position:fixed;inset:0;z-index:2147483647;pointer-events:none;background:rgb(${red},40,50)";document.body.append(marker);\n`);
+        if (previous) {
+          await expect(callbacks.playSession!({ action: "capture", sessionId: previous })).rejects.toThrow(/reopen/);
+          await callbacks.playSession!({ action: "close", sessionId: previous });
+        }
+        const digest = await store.computeSourceDigest(workspaceDir);
+        const opened = await verify("play_session", { sessionAction: "open", viewport: "desktop" });
+        const sessionId = String(opened.details?.sessionId);
+        expect(opened.details?.candidateSourceDigest).toBe(digest);
+        const acted = await verify("play_session", { sessionAction: "act", sessionId,
+          actions: [{ type: "key", code: "ArrowRight", holdMs: 100 }] });
+        expect(acted.details?.actionResults).toMatchObject([{ ok: true }]);
+        const shot = await verify("play_session", { sessionAction: "capture", sessionId, crop: { x: 4, y: 4, width: 16, height: 16 } });
+        expect(shot.details?.candidateSourceDigest).toBe(digest);
+        const pixels = decodePngRgba(Buffer.from(shot.images![0]!.dataUrl.split(",")[1]!, "base64"));
+        expect([...pixels.rgba.slice(0, 3)]).toEqual([red, 40, 50]);
+        const quick = await verify("playtest_candidate", { viewports: ["desktop"], screenshotMode: "original" });
+        expect(quick.details).toMatchObject({ partial: true, promotable: false, candidateSourceDigest: digest });
+        expect(quick.images?.length).toBeGreaterThan(0);
+        expect(await store.computeSourceDigest(dir)).toBe(before);
+        captures.push(digest);
+        previous = sessionId; // The Host must also retire a session the author leaves open.
+      }
+      return { attemptId: req.attemptId, disposition: "settled" as const, settled: true, cancelled: false,
+        finalText: "Checked live captures", inputTokens: 50, outputTokens: 12, costUsd: 0.01,
+        provider, modelId, snapshot: makeInitialEmptySessionSnapshot() };
+    };
+    if (scenario === "codex-cli") vi.spyOn(CodexCodingSession.prototype, "run")
+      .mockImplementation(function(req, _event, callbacks) { return play(req, callbacks!, this); });
+    if (scenario === "acp-cli") vi.spyOn(AcpCodingSession.prototype, "run")
+      .mockImplementation(function(req, _event, callbacks) { return play(req, callbacks!, this); });
+    if (scenario === "pi-byok") vi.spyOn(PiCodingSession.prototype, "run")
+      .mockImplementation(function(this: PiCodingSession, req) {
+        return play(req, (this as unknown as { options: { hostToolCallbacks: UnifiedHostToolCallbacks } }).options.hostToolCallbacks, this);
+      });
+  }
   const images = [90, 150, 180, 230].map(shade => encodePngRgba({
     width: 2, height: 2, rgba: new Uint8Array(16).fill(shade),
   }));
   const runtime = {
     releaseTurnPin: vi.fn(), disposeAll: vi.fn(async () => {}),
-    async runAgentTurn(...[params, , , , , stage]: Parameters<DesktopAiRuntime["runAgentTurn"]>) {
+    async runAgentTurn(...args: Parameters<DesktopAiRuntime["runAgentTurn"]>) {
+      const [params, , , playSession, playtestCandidate, stage] = args;
       authors.push(params);
+      if (privateAuthor && params.request.stageRouting?.stage === "targeted-refinement") {
+        await expect(playSession!({ action: "open", candidateWorkspaceDir: dir })).rejects.toThrow(/Unauthorized/);
+        await expect(playtestCandidate!({ candidateWorkspaceDir: dir })).rejects.toThrow(/Unauthorized/);
+        return ai.runAgentTurn(...args);
+      }
       const req = params.request;
       if (req.stageRouting?.stage === "bootstrap-playable") {
         await writeFile(path.join(req.workspaceDir, "design-constraints.json"), JSON.stringify({
@@ -1147,7 +1240,14 @@ it.each(["win", "preempt", "cancel", "restart", "slow", "pause", "mismatch", "un
       }
       return { attemptId: req.attemptId, disposition: "settled", settled: true, cancelled: false,
         finalText: "Built draft", inputTokens: 50, outputTokens: 12, costUsd: 0.01,
-        provider: "test", modelId: "author", snapshot: makeInitialEmptySessionSnapshot(),
+        provider: "test", modelId: "author",
+        snapshot: privateAuthor ? ExternalCliSnapshotSchema.parse({
+          formatVersion: 1, adapterKind: scenario === "acp-cli" ? "acp-cli" : "codex-cli",
+          provider: scenario === "acp-cli" ? "antigravity-cli" : "codex-cli",
+          modelId: scenario === "acp-cli" ? "gemini-4-neon" : "gpt-6.2-sol",
+          restoreCapability: "full", cliSessionId: "committed-author", activeLeafId: "leaf",
+          payloadJson: JSON.stringify({ revision: 1 }), savedAt: new Date().toISOString(),
+        }) : makeInitialEmptySessionSnapshot(),
         ...(req.stageRouting ? { stageReceipt: {
           stage: req.stageRouting.stage, assignedProviderId: "test", actualProviderId: "test", assignedModelId: "author",
           actualModelId: "author", status: "pending", attemptId: req.attemptId, wallTimeMs: 1, inputTokens: 50,
@@ -1239,7 +1339,10 @@ it.each(["win", "preempt", "cancel", "restart", "slow", "pause", "mismatch", "un
       });
     },
   };
+  const closedSessions: string[] = [];
   const bridge = new StudioWorkerBridge({ workerEntryPath: "fixture", engineOptions: {}, playtest,
+    ...(privateAuthor ? { createPlaySessionManager: (onClosed: (id: string) => void) =>
+      new PlaytestSessionManager({ onSessionClosed: id => { closedSessions.push(id); onClosed(id); } }) } : {}),
     aiRuntime: runtime as unknown as DesktopAiRuntime });
   try {
     await bridge.start();
@@ -1300,11 +1403,24 @@ it.each(["win", "preempt", "cancel", "restart", "slow", "pause", "mismatch", "un
     await vi.waitFor(async () => {
       const job = await bridge.call<{ terminal: boolean; hasOwner: boolean }>("getCreationJobProgress", ids);
       expect(job).toMatchObject({ terminal: true, hasOwner: false });
+      // Terminal publication can precede the review's finally block by one filesystem turn.
+      if (privateAuthor && authors[1]) {
+        await expect(lstat(authors[1].request.workspaceDir)).rejects.toMatchObject({ code: "ENOENT" });
+      }
     }, { timeout: 12_000 });
     const snapshot = await bridge.call<StudioProjectSnapshot>("getProjectState");
     const report = JSON.parse(await readFile(path.join(dir, ".pressmake/creation-job.json"), "utf8"));
     expect(snapshot.pointers.previewRev, JSON.stringify({ report, attempts, calls: requests.map(r => r.kind), authors: authors.length }))
-      .toBe(scenario === "win" ? 2 : 1);
+      .toBe(scenario === "win" || privateAuthor ? 2 : 1);
+    if (privateAuthor) {
+      expect(closedSessions).toHaveLength(2);
+      expect(captures).toHaveLength(2);
+      expect(captures[0]).not.toBe(captures[1]);
+      expect(attempts).toBe(4); // bootstrap + two diagnostics + independent full gate
+      expect(requests.map(r => r.kind)).toEqual(["review", "review", "compare"]);
+      expect(await new LocalCasStore(path.join(dir, ".pressmake/cas")).computeSourceDigest(dir)).toBe(captures[1]);
+      await expect(stale!()).rejects.toThrow(/active editing turn|expired|Unauthorized/);
+    }
     if (scenario === "win" || scenario === "slow") {
       expect(assetRoots.length).toBeGreaterThan(0);
       const jobs = JSON.parse(await readFile(path.join(dir, ".pressmake/asset-production-jobs.json"), "utf8")).jobs;
@@ -1331,7 +1447,7 @@ it.each(["win", "preempt", "cancel", "restart", "slow", "pause", "mismatch", "un
       }));
       expect(authors[1]?.request.stageRouting?.stage).toBe("targeted-refinement");
       expect(authors[1]?.request.workspaceDir).not.toBe(dir);
-      expect(authors[1]?.request.userAttachments).toHaveLength(1);
+      expect(authors[1]?.request.userAttachments).toHaveLength(2);
       expect(authors[1]?.request.userPrompt).toContain("Weak paint contrast");
       expect(authors[1]?.initialSnapshot).toBeUndefined();
     } else if (scenario === "slow") {
@@ -1345,6 +1461,8 @@ it.each(["win", "preempt", "cancel", "restart", "slow", "pause", "mismatch", "un
   } finally {
     release();
     await bridge.stop();
+    await ai.disposeAll();
+    vi.restoreAllMocks();
     await rm(fixture.root, { recursive: true, force: true });
   }
 }, 30_000);

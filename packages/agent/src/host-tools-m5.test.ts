@@ -359,6 +359,49 @@ describe("M5 unified media host tools, userAttachments forwarding & enriched tim
     expect(generateImage).toHaveBeenCalledTimes(1);
   });
 
+  it("delivers a refinement frame set and both verification tool images through Pi's vision session", async () => {
+    const faux = fauxProvider({ provider: "faux-p02",
+      models: [{ id: "vision", name: "Vision", input: ["text", "image"] }] });
+    const runtime = await ModelRuntime.create({ allowModelNetwork: false, refreshOnCreate: false });
+    runtime.registerNativeProvider(faux.provider);
+    const dataUrl = "data:image/png;base64," + makeSpriteWithSolidBackground(16, 16).toString("base64");
+    const digest = sha256Hex("current source");
+    const candidate = vi.fn(async () => ({
+      ok: true, promotable: false, partial: true, summary: "diagnostic",
+      failedAssertions: [], consoleErrors: [], passedCount: 1, totalCount: 1,
+      candidateSourceDigest: digest, screenshotDataUrls: [dataUrl],
+    }));
+    const capture = vi.fn(async () => ({ ok: true, action: "capture" as const,
+      candidateSourceDigest: digest, screenshotDataUrls: [dataUrl] }));
+    const session = new PiCodingSession({
+      cwd: workspaceDir, provider: "faux-p02", modelId: "vision", model: faux.getModel(),
+      modelRuntime: runtime, apiKey: "unused-fixture-key", retrySettings: { enabled: false },
+      hostToolCallbacks: { toolSurface: "unified", playtestCandidate: candidate, playSession: capture },
+    });
+    faux.setResponses([
+      fauxAssistantMessage([fauxToolCall("pressmake_verify", { action: "playtest_candidate", viewports: ["mobile"] })]),
+      fauxAssistantMessage([fauxToolCall("pressmake_verify", { action: "play_session", sessionAction: "capture", sessionId: "session" })]),
+      fauxAssistantMessage([fauxText("Checked both views.")]),
+    ]);
+    const result = await session.run({
+      attemptId: "p02", command: makeCmd("cmd-p02", "Refine"), workspaceDir,
+      stageRouting: { stage: "targeted-refinement", isolatedRefinement: true },
+      systemPrompt: "Studio", userPrompt: "Refine",
+      userAttachments: Array.from({ length: 8 }, (_, i) => ({ id: String(i), mediaType: "image/png", dataUrl })),
+    });
+    expect(result.settled, result.errorMessage).toBe(true);
+    expect(candidate).toHaveBeenCalledWith(expect.objectContaining({ candidateWorkspaceDir: workspaceDir, viewports: ["mobile"] }));
+    expect(capture).toHaveBeenCalledWith(expect.objectContaining({ sessionId: "session" }));
+    const images = session.getInternalSessionManager().getEntries().flatMap(entry => {
+      if (entry.type !== "message") return [];
+      const message = entry.message;
+      if ((message.role !== "user" && message.role !== "toolResult") || !Array.isArray(message.content)) return [];
+      if (message.role === "toolResult") expect(JSON.stringify(message.content)).toContain(digest);
+      return message.content.filter(b => b.type === "image").map(() => message.role);
+    });
+    expect(images).toEqual([...Array(8).fill("user"), "toolResult", "toolResult"]);
+  });
+
   it("forwards userAttachments into PiCodingSession and emits thinkingSnippet & tool_finished summary", async () => {
     const faux = fauxProvider({
       provider: "faux-m5",

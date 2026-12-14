@@ -606,7 +606,7 @@ export class PiCodingSession implements CodingSession {
       let runError: string | undefined;
 
       const promptImages: ImageContent[] = [];
-      const userAttachments = (request.userAttachments ?? []).slice(0, 4);
+      const userAttachments = (request.userAttachments ?? []).slice(0, request.stageRouting?.isolatedRefinement ? 16 : 4);
       const attachedNames: string[] = [];
       if (model.input?.includes("image")) {
         const stageImage = parseStageScreenshotImage(request.stageScreenshotDataUrl);

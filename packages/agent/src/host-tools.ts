@@ -130,6 +130,9 @@ import { executeGenerateUiSkinOperation } from "./ui-skin-tool.js";
 import {
   AUDIO_PRESETS,
   checkPixelArtInWorkspace,
+  cropRgba,
+  decodePngRgba,
+  encodePngRgba,
   downscalePngDataUrlForAi,
   generateProceduralWavAudio,
   processImageInWorkspace,
@@ -168,6 +171,8 @@ export const DEFAULT_MEDIA_SUBMIT_WAIT_SECONDS: Record<MediaOperationKind, numbe
 export const DEFAULT_MEDIA_RESUME_WAIT_SECONDS = 0;
 
 export interface CandidatePlaytestToolOutput {
+  candidateSourceDigest?: string;
+  artifactDigestHex?: string;
   reviewContext?: {
     creatorRequest?: string;
     signatureMoment?: string;
@@ -254,6 +259,8 @@ export interface UnifiedHostPlaySessionArgs {
 }
 
 export interface UnifiedHostPlaySessionOutput {
+  candidateSourceDigest?: string;
+  artifactDigestHex?: string;
   ok: boolean;
   action: PlaySessionActionName;
   sessionId?: string;
@@ -726,6 +733,25 @@ function parsePlaySessionInputSteps(rawActions: unknown): PlaySessionInputStep[]
     }
   }
   return steps;
+}
+
+function verificationImages(urls: readonly string[] | undefined, args: Record<string, unknown>) {
+  return (urls ?? []).slice(0, 4).flatMap(url => {
+    const image = parseImageDataUrl(url);
+    if (!image) return [];
+    if (args.crop !== undefined) {
+      if (image.mediaType !== "image/png") throw new Error("Native crop requires a PNG frame");
+      const { x, y, width, height } = args.crop as Record<"x" | "y" | "width" | "height", number>;
+      const frame = decodePngRgba(Buffer.from(image.base64, "base64"));
+      if (![x, y, width, height].every(Number.isSafeInteger) || x < 0 || y < 0 || width < 1 || height < 1 ||
+          x + width > frame.width || y + height > frame.height) {
+        throw new Error(`Crop outside ${frame.width}x${frame.height} frame`);
+      }
+      const bytes = encodePngRgba(cropRgba(frame, x, y, width, height));
+      return [{ mediaType: image.mediaType, dataUrl: "data:image/png;base64," + bytes.toString("base64") }];
+    }
+    return [{ mediaType: image.mediaType, dataUrl: args.screenshotMode === "original" ? url : downscalePngDataUrlForAi(url, 640) }];
+  });
 }
 
 function parseImageDataUrl(raw: string): { dataUrl: string; mediaType: "image/png" | "image/jpeg" | "image/webp"; base64: string } | null {
@@ -2544,15 +2570,12 @@ async function executeHostOperation(
         ...(typeof rawArgs.sceneId === "string" && rawArgs.sceneId.trim() ? { sceneId: rawArgs.sceneId.trim() } : {}),
         ...(viewports ? { viewports } : {}),
       });
-      const images: Array<{ dataUrl: string; mediaType: "image/png" | "image/jpeg" | "image/webp" }> = [];
-      for (const rawUrl of (out.screenshotDataUrls ?? []).slice(0, 4)) {
-        const compactUrl = downscalePngDataUrlForAi(rawUrl, 640);
-        const parsed = parseImageDataUrl(compactUrl);
-        if (parsed) images.push({ dataUrl: parsed.dataUrl, mediaType: parsed.mediaType });
-      }
+      const images = verificationImages(out.screenshotDataUrls, rawArgs);
       const summaryObj = {
         ok: out.ok,
         promotable: out.promotable,
+        ...(out.candidateSourceDigest ? { candidateSourceDigest: out.candidateSourceDigest } : {}),
+        ...(out.artifactDigestHex ? { artifactDigestHex: out.artifactDigestHex } : {}),
         ...(out.partial ? { partial: true } : {}),
         ...(out.evaluatedViewports ? { evaluatedViewports: out.evaluatedViewports } : {}),
         ...(out.requiredViewports ? { requiredViewports: out.requiredViewports } : {}),
@@ -2627,12 +2650,7 @@ async function executeHostOperation(
         }
       }
       const out = await ctx.callbacks.playSession(playArgs);
-      const images: Array<{ dataUrl: string; mediaType: "image/png" | "image/jpeg" | "image/webp" }> = [];
-      for (const rawUrl of (out.screenshotDataUrls ?? []).slice(0, 4)) {
-        const compactUrl = downscalePngDataUrlForAi(rawUrl, 640);
-        const parsed = parseImageDataUrl(compactUrl);
-        if (parsed) images.push({ dataUrl: parsed.dataUrl, mediaType: parsed.mediaType });
-      }
+      const images = verificationImages(out.screenshotDataUrls, rawArgs);
       const { screenshotDataUrls: _omitUrls, ...restOut } = out;
       const summaryObj = {
         ...restOut,

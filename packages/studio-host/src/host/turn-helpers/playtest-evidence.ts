@@ -722,6 +722,7 @@ export async function playtestCandidateWorkspaceOp(
     sceneId?: string;
     viewports?: readonly ViewportId[];
     turnToken?: string;
+    privateCandidate?: boolean;
     trustedCreatorRequest?: string;
     approvedDirectorChecklist?: readonly string[];
     signal?: AbortSignal;
@@ -814,6 +815,9 @@ export async function playtestCandidateWorkspaceOp(
       ...(params.turnToken ? { turnToken: params.turnToken } : {}),
       ...(params.signal ? { signal: params.signal } : {}),
     });
+    if (params.privateCandidate && evidence.artifactDigestHex !== built.artifactDigestHex) {
+      throw new Error("Playtest evidence does not match the refinement artifact");
+    }
     const gate = evaluatePromotionGate(evidence, profile, {
       artifactDigestHex: built.artifactDigestHex,
       testSuiteVersion: policy.expectedSuiteVersion,
@@ -863,8 +867,8 @@ export async function playtestCandidateWorkspaceOp(
     params.signal?.throwIfAborted();
     const worldTheme = profile.sceneAuditPolicy?.worldTheme ?? profile.worldTheme ?? ctx.project.worldTheme;
     const briefFidelityPolicy = profile.sceneAuditPolicy?.briefFidelity;
-    const sealedBase = host.resolveCurrentSourceRev(ctx);
-    const sealedDesign = await readDesignConstraintsFromSourceRev(ctx.store, sealedBase.sourceRev);
+    const sealedDesign = params.privateCandidate
+      ? undefined : await readDesignConstraintsFromSourceRev(ctx.store, host.resolveCurrentSourceRev(ctx).sourceRev);
     const trustedCreatorRequest =
       params.trustedCreatorRequest?.trim() ||
       sealedDesign?.creatorRequest?.trim() ||
@@ -931,6 +935,8 @@ export async function playtestCandidateWorkspaceOp(
 
     return {
       ok: true,
+      candidateSourceDigest: candidate.candidateSourceDigest,
+      artifactDigestHex: built.artifactDigestHex,
       promotable,
       ...(coveredAllBaseViewports ? {} : { partial: true }),
       evaluatedViewports: evaluatedViewportIds,

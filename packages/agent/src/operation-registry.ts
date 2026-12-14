@@ -780,6 +780,18 @@ const playSessionActionItemsSchema: Record<string, unknown> = {
   required: ["type"],
 };
 
+const screenshotProperties = {
+  screenshotMode: { type: "string", enum: ["compact", "original"], description: "Default compact. Original keeps native pixels." },
+  crop: {
+    type: "object", additionalProperties: false, required: ["x", "y", "width", "height"],
+    description: "Native-pixel PNG region. Origin is the upper left of the full frame.",
+    properties: {
+      x: { type: "integer", minimum: 0 }, y: { type: "integer", minimum: 0 },
+      width: { type: "integer", minimum: 1 }, height: { type: "integer", minimum: 1 },
+    },
+  },
+};
+
 const playSessionSharedProps: Record<string, Record<string, unknown>> = {
   sessionId: { type: "string", description: "play_session: session ID returned by open." },
   viewport: { type: "string", enum: ["desktop", "mobile"], description: "play_session (open): viewport preset." },
@@ -792,6 +804,7 @@ const playSessionSharedProps: Record<string, Record<string, unknown>> = {
     description: "play_session (act): sequential input steps.",
     items: playSessionActionItemsSchema,
   },
+  ...screenshotProperties,
   burstCount: { type: "integer", minimum: 1, maximum: 4 },
   intervalMs: { type: "integer", minimum: 100, maximum: 1500 },
 };
@@ -1373,7 +1386,7 @@ export class OperationRegistry {
           'sessionAction is required for pressmake_verify action "play_session" (one of: open, act, inspect, capture, close)',
         );
       }
-      const { sessionAction: _sa, playAction: _pa, candidateWorkspaceDir: _workspace, ...sessionRest } = rest;
+      const { sessionAction: _sa, playAction: _pa, ...sessionRest } = rest;
       normalizedArgs = { ...sessionRest, action: sessionAction };
     }
 
@@ -1407,7 +1420,6 @@ export class OperationRegistry {
     const op = this.byLegacyAlias.get(toolName);
     if (!op) return null;
     const normalizedArgs = { ...rawArgs };
-    if (op.operationId === "verify.play_session") delete normalizedArgs.candidateWorkspaceDir;
 
     return {
       operation: op,
@@ -1606,6 +1618,9 @@ export class OperationRegistry {
     let invocation: ResolvedOperationInvocation | null;
     try {
       invocation = this.resolveAnyInvocation(toolName, rawArgs);
+      if (invocation?.permission === "verification" && "candidateWorkspaceDir" in rawArgs) {
+        throw new Error("candidateWorkspaceDir is host-owned and cannot be supplied by a tool");
+      }
     } catch (err) {
       return {
         ok: false,
@@ -3077,6 +3092,7 @@ const CANONICAL_CORE_OPERATIONS: readonly CanonicalOperationSpecInput[] = [
     inputSchema: {
       type: "object",
       properties: {
+        ...screenshotProperties,
         seed: { type: "number", description: "Optional deterministic seed (omit for canonical defaultSeed)." },
         sceneId: { type: "string", description: "Optional target scene ID." },
         viewports: {

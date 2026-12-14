@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { cp, mkdtemp, readdir, rm } from "node:fs/promises";
+import { cp, mkdtemp, readdir, realpath, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
@@ -14,6 +14,7 @@ import {
   formatQuestionnaireAnswers,
   formatCreatorMediaLimits,
   readCreatorMediaLimits,
+  type AiRepairFeedback,
   type CreationJobReceipt,
   type CodingRunResult,
   type CodingSession,
@@ -32,6 +33,7 @@ import {
   readDesignConstraintsFromSourceRev,
   removeUnapprovedInitialLocks,
   resolveInvokedSkills,
+  sanitizeLocalPathsForStorage,
   withExclusiveWorkspaceLock,
   type ResolveInvokedSkillsOptions,
   type TurnExecutionResult,
@@ -60,6 +62,7 @@ import {
   setProjectVisualCriticAdapter,
   type VisualCriticModelAdapter,
 } from "../../verification/visual-critic.js";
+import { refinementTools } from "./refinement-tools.js";
 import { formatArtDirectionHint } from "../../project-lifecycle.js";
 import {
   SubmitAgentTurnRequestSchema,
@@ -141,7 +144,8 @@ export interface AgentTurnTargetedRefinementCandidate {
   /** Required hard-gate attestation verified alongside real Host playtest for this candidate. */
   readonly hardGates?: CandidateAdoptionHardGates;
   readonly cleanup?: () => Promise<void>;
-  readonly telemetry?: Awaited<ReturnType<CodingSession["run"]>>;
+  readonly telemetry?: CodingRunResult;
+  readonly repair?: (feedback: AiRepairFeedback) => Promise<CodingRunResult>;
   /** Optional summary recorded on the newly committed refinement revision. */
   readonly summary?: string;
   readonly onRejected?: (reason: string) => Promise<void> | void;
@@ -999,12 +1003,21 @@ export async function submitAgentTurnOp(
     }
   });
   if (handoff && host.getActiveProject() === ctx && !host.closingProjects.has(ctx)) {
-    scheduleCreationReview(host, ctx, handoff, turnOpts);
+    scheduleCreationReview(host, ctx, handoff, {
+      ...turnOpts,
+      ...(foreground.assistantMessage ? { authorSummary: foreground.assistantMessage } : {}),
+      ...(req.userAttachments ? { referenceImages: req.userAttachments } : {}),
+      ...(req.stageScreenshotDataUrl ? { stageScreenshotDataUrl: req.stageScreenshotDataUrl } : {}),
+    });
   }
   return foreground;
 }
 
-type ReviewOptions = Parameters<typeof submitAgentTurnOp>[2];
+type ReviewOptions = Parameters<typeof submitAgentTurnOp>[2] & {
+  authorSummary?: string;
+  referenceImages?: SubmitAgentTurnRequest["userAttachments"];
+  stageScreenshotDataUrl?: string;
+};
 
 // Offscreen compositing adds a few milliseconds of scheduling jitter to 60 Hz
 // draws. Bound sustained cost, tails and hitches separately, on each viewport.
@@ -1048,9 +1061,9 @@ function settledAuthor(run: CodingRunResult): boolean {
 }
 
 async function authorRefinement(host: StudioHostOpsContext, ctx: OpenProjectSession, manager: CreationJobManager,
-  input: AgentTurnTargetedRefinementContext, assignments: ReviewOptions,
+  input: AgentTurnTargetedRefinementContext, assignments: ReviewOptions | undefined,
   assets: ReturnType<typeof createStagedAssetProducer>, remaining: () => number,
-  requiresDualViewport: boolean, onStageReceipt: (receipt: StageExecutionReceipt) => void,
+  requiresDualViewport: boolean, current: () => boolean, onStageReceipt: (receipt: StageExecutionReceipt) => void,
   onFailure: (workspace: string, error: unknown) => Promise<void>) {
   const { baselineRevision, baselineVerdict, baselineEvidence, plan, signal } = input;
   const { projectId } = ctx.project;
@@ -1059,88 +1072,108 @@ async function authorRefinement(host: StudioHostOpsContext, ctx: OpenProjectSess
   const manifest = baselineEvidence && reviewManifestForEvidence(baselineEvidence, requiresDualViewport);
   if (!host.codingSessionFactory || !rev || rev.artifactDigestHex !== baselineVerdict.artifactDigestHex ||
       !manifest || !receipt.checkpoint || !receipt.depthMode) return null;
-  const selected = baselineVerdict.defects.filter(d => plan.selectedDefectIds.includes(d.defectId)).slice(0, 2);
+  const byId = new Map(baselineVerdict.defects.map(d => [d.defectId, d]));
+  const selected = plan.selectedDefectIds.flatMap(id => byId.get(id) ?? []);
   if (!selected.length && !plan.fixPromptDirectives.length) return null;
   const packet = await buildBlindVisualCriticPacket({ manifest, evidenceBaseDir: ctx.store.storeRoot,
     fallbackEvidenceDir: ctx.store.evidenceDir, originalPrompt: receipt.originalPrompt });
   if (!packet.ok) throw new Error("Invalid baseline evidence: " + packet.reason);
-  const frameIds = new Set(selected.flatMap(d => d.frameIds));
-  const frames = packet.packet.frames.filter(f => !frameIds.size || frameIds.has(f.slotLabel)).slice(0, 2);
-  if (!frames.length) return null;
+  // Retain the critic's exact frame numbering, including the other viewport and action burst.
+  const frames = packet.packet.frames;
   const staging = await ctx.store.createIsolatedStagingFromSourceRev(rev.sourceRev, {
-    signal, ...(host.externalStagingBaseDir ? { externalBaseDir: host.externalStagingBaseDir } : {}),
+    signal, externalBaseDir: host.externalStagingBaseDir ?? await realpath(os.tmpdir()),
   });
-  const pending = new Set<Promise<unknown>>();
-  let authoring = true;
+  const workspaceDir = staging.stagingWorkspace;
+  const checkpoint = receipt.checkpoint;
+  const factory = host.codingSessionFactory;
   try {
     const blenderContext = await blenderStageContext(host.blenderExecutor, signal);
-    const session = await host.codingSessionFactory({ project: ctx.project, workspaceDir: staging.stagingWorkspace,
-      toolSurface: "unified", onStageReceipt,
-      playtestCandidate: async opts => {
-        if (!authoring) throw new LedgerConflictError("Refinement authoring ended");
-        const check = playtestCandidateWorkspaceOp(host, {
-          candidateWorkspaceDir: staging.stagingWorkspace, trustedCreatorRequest: receipt.originalPrompt,
-          signal: opts?.signal ? AbortSignal.any([signal, opts.signal]) : signal,
-          ...(opts?.seed !== undefined ? { seed: opts.seed } : {}),
-          ...(opts?.sceneId ? { sceneId: opts.sceneId } : {}),
-          ...(opts?.viewports ? { viewports: opts.viewports } : {}),
-          prepareSnapshot: workspace => assets.checkStagedAssets(workspace),
-        });
-        pending.add(check);
-        try { return await check; } finally { pending.delete(check); }
-      },
-      produceStageAsset: async spec => {
-        if (!authoring) throw new LedgerConflictError("Refinement authoring ended");
-        const job = assets.produceAsset(spec, staging.stagingWorkspace);
-        pending.add(job);
-        try { return await job; } finally { pending.delete(job); }
-      },
-    });
     const { blocked, proceduralArtOnly } = readCreatorMediaLimits(receipt.originalPrompt);
+    const design = await readDesignConstraintsFromSourceRev(ctx.store, rev.sourceRev);
+    const skills = toCodingSkills(await host.listSkillsForProject(ctx));
+    const files = (await ctx.store.openSourceSnapshot(rev.sourceRev)).files.map(f => f.path)
+      .filter(name => /\.(?:[cm]?[jt]sx?|json|css|html|gd|godot|tscn|gdshader|glsl|wgsl)$/i.test(name));
+    const snapshot = ctx.ledger.getSessionSnapshot(projectId, baselineRevision);
     const prompt = buildRefinementTurnPrompt({
       engineId: ctx.project.engineId, brief: receipt.originalPrompt, constraints: receipt.hardConstraints,
       defects: selected, frameLabels: frames.map(f => f.slotLabel),
       directives: plan.fixPromptDirectives, unmetRequirementIds: plan.unmetRequirementIds ?? [],
+      handoff: {
+        baselineRevision, sourceRev: rev.sourceRev, artifactDigestHex: rev.artifactDigestHex,
+        authorSummary: sanitizeLocalPathsForStorage(assignments?.authorSummary ?? "").slice(0, 3000),
+        design: design && {
+          coreFantasy: design.coreFantasy, coreLoop: design.coreLoop, keyChoices: design.keyChoices,
+          signatureMoment: design.signatureMoment, visualDirection: design.visualDirection,
+          lockedRules: design.lockedRules, userHardConstraints: design.userHardConstraints,
+          instructions: design.customInstructions, approvedPlan: design.directorSpecApproved ? design.directorSpec : undefined,
+        },
+        keyFiles: files.slice(0, 96), availableSkills: skills.map(skill => skill.slug),
+        unmetRequirements: baselineVerdict.unmetUserRequirements,
+        referenceCount: assignments?.referenceImages?.length ?? 0,
+      },
       readyTools: readyLocalAssetTools({ engineId: ctx.project.engineId, depthMode: receipt.depthMode,
         blenderCapability: blenderContext.blenderCapability, offlineCompiler: true, proceduralArtOnly }),
     });
-    const now = Date.now();
-    const run = await session.run({
-      attemptId: randomUUID(), workspaceDir: staging.stagingWorkspace, privateTmpDir: staging.privateTmpDir,
-      baseRevision: baselineRevision, nextRevision: baselineRevision + 1, baseSourceRev: rev.sourceRev,
-      mode: "execute", effortMode: "deep", signal,
-      command: {
-        commandId: randomUUID(), projectId, kind: "edit", expectedRevision: baselineRevision,
-        expectedCasVersion: receipt.checkpoint.casVersion, workerEpoch: ctx.ledger.getProjectSyncState(projectId)!.workerEpoch,
-        prompt, createdAt: new Date(now).toISOString(), expiresAt: new Date(now + remaining()).toISOString(),
-      },
-      ...(blocked.length ? { blockedMediaKinds: blocked } : {}),
-      userPrompt: prompt,
-      systemPrompt: [
-        "Fix the selected visual defects and required asset or backend gaps. Keep gameplay, controls, constraints and performance intact. Do not publish. The host will rebuild and verify.",
-        formatCreatorMediaLimits([receipt.originalPrompt]),
-      ].filter(Boolean).join("\n"),
-      stageRouting: { ...blenderContext, stage: "targeted-refinement", depthMode: receipt.depthMode, jobId: receipt.jobId,
-        projectSessionId: ctx.projectSessionId, ...(receipt.budget ? { deepCreationBudget: receipt.budget } : {}),
-        ...(assignments?.stageRouting?.stageAssignments ? { stageAssignments: assignments.stageRouting.stageAssignments } : {}) },
-      userAttachments: frames.map(frame => ({ id: randomUUID(), mediaType: frame.mimeType,
-        dataUrl: "data:" + frame.mimeType + ";base64," + frame.base64 })),
-    });
-    authoring = false;
-    // Drain in-flight tool calls before the Host snapshots the workspace. Only the
-    // settled author result and independent verification decide the candidate's fate.
-    await Promise.allSettled(pending);
-    ctx.ledger.recordCost({
-      entryId: randomUUID(), attemptId: receipt.checkpoint.attemptId, projectId, category: "llm",
-      provider: run.provider, model: run.modelId, costUsd: run.costUsd, inputTokens: run.inputTokens,
-      outputTokens: run.outputTokens, succeeded: settledAuthor(run),
-      createdAt: new Date().toISOString(),
-    });
-    return { candidateWorkspaceDir: staging.stagingWorkspace, cleanup: staging.cleanup, telemetry: run };
+    const depthMode = receipt.depthMode;
+    const runAuthor = async (prior?: CodingRunResult, repairFeedback?: AiRepairFeedback) => {
+      if (!current() || !remaining()) throw new LedgerConflictError("Refinement grant expired");
+      const tools = refinementTools(host, ctx, workspaceDir, assets, receipt.originalPrompt, signal, current);
+      const previous = prior ? { ...prior.snapshot, creationStage: "targeted-refinement" as const } : snapshot;
+      try {
+        const session = await factory({
+          project: ctx.project, workspaceDir, toolSurface: "unified", onStageReceipt,
+          ...(previous?.creationStage ? { initialSnapshot: previous } : {}),
+          ...tools.callbacks,
+        });
+        const now = Date.now();
+        const userPrompt = repairFeedback ? [
+          prompt, "One in-place repair on your current candidate. Keep the changes already made. Additional images show the failed verification.",
+          JSON.stringify({ priorWork: sanitizeLocalPathsForStorage(prior?.finalText ?? "").slice(0, 2000),
+            failure: repairFeedback.summary, details: repairFeedback.details }),
+        ].join("\n") : prompt;
+        if (!current() || !remaining()) throw new LedgerConflictError("Refinement grant expired");
+        const run = await session.run({
+          attemptId: randomUUID(), workspaceDir, privateTmpDir: staging.privateTmpDir,
+          baseRevision: baselineRevision, nextRevision: baselineRevision + 1, baseSourceRev: rev.sourceRev,
+          mode: "execute", effortMode: "deep", signal, skills,
+          command: {
+            commandId: randomUUID(), projectId, kind: "edit", expectedRevision: baselineRevision,
+            expectedCasVersion: checkpoint.casVersion, workerEpoch: ctx.ledger.getProjectSyncState(projectId)!.workerEpoch,
+            prompt: userPrompt, createdAt: new Date(now).toISOString(), expiresAt: new Date(now + remaining()).toISOString(),
+          },
+          ...(blocked.length ? { blockedMediaKinds: blocked } : {}),
+          ...(repairFeedback ? { repairFeedback } : {}),
+          userPrompt,
+          systemPrompt: [
+            "Refine the whole candidate as needed. Keep gameplay, controls, constraints and performance intact. Do not publish.",
+            formatCreatorMediaLimits([receipt.originalPrompt]),
+          ].filter(Boolean).join("\n"),
+          stageRouting: { ...blenderContext, stage: "targeted-refinement", isolatedRefinement: true, depthMode, jobId: receipt.jobId,
+            projectSessionId: ctx.projectSessionId, ...(receipt.budget ? { deepCreationBudget: receipt.budget } : {}),
+            ...(prior?.stageAssignment ? { stageAssignment: prior.stageAssignment } : {}),
+            ...(assignments?.stageRouting?.stageAssignments ? { stageAssignments: assignments.stageRouting.stageAssignments } : {}) },
+          ...(assignments?.stageScreenshotDataUrl ? { stageScreenshotDataUrl: assignments.stageScreenshotDataUrl } : {}),
+          userAttachments: [...frames.map(frame => ({ id: randomUUID(), name: frame.slotLabel, mediaType: frame.mimeType,
+            dataUrl: "data:" + frame.mimeType + ";base64," + frame.base64 })), ...(assignments?.referenceImages ?? [])],
+        });
+        ctx.ledger.recordCost({
+          entryId: randomUUID(), attemptId: checkpoint.attemptId, projectId, category: "llm",
+          provider: run.provider, model: run.modelId, costUsd: run.costUsd, inputTokens: run.inputTokens,
+          outputTokens: run.outputTokens, succeeded: settledAuthor(run),
+          createdAt: new Date().toISOString(),
+        });
+        return run;
+      } finally {
+        await tools.drain();
+      }
+    };
+    const telemetry = await runAuthor();
+    return {
+      candidateWorkspaceDir: workspaceDir, cleanup: staging.cleanup, telemetry,
+      repair: (feedback: AiRepairFeedback) => runAuthor(telemetry, feedback),
+    };
   } catch (error) {
-    authoring = false;
-    await Promise.allSettled(pending);
-    try { await onFailure(staging.stagingWorkspace, error); } finally { await staging.cleanup(); }
+    try { await onFailure(workspaceDir, error); } finally { await staging.cleanup(); }
     throw error;
   }
 }
@@ -1472,7 +1505,7 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
               });
               const baseSourceRev = bestSourceRev;
               let comparison: VisualCriticPairwiseResult | undefined;
-              const archiveFailure = async (workspace: string, error?: unknown) => {
+              const archiveFailure = async (workspace: string, error?: unknown, repairing = false) => {
                 if (error) unmetNote = error instanceof Error ? error.message : String(error);
                 const signalReason = String(abortController.signal.reason ?? "");
                 if (/Superseded by creator edit/.test(signalReason)) outcome = "rebase_required";
@@ -1500,11 +1533,11 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                   if (!owns(bestRevision, bestCasVersion, bestArtifactDigestHex)) return;
                   const current = ownedJob.getReceipt();
                   await ownedJob.checkpoint({ refinementFailures: [...(current.refinementFailures ?? []), failure].slice(-16) });
-                  if (!current.paused && !entry.pauseRequested) await record("failed");
+                  if (!repairing && !current.paused && !entry.pauseRequested) await record("failed");
                 });
               };
               const author = onTargetedRefinementRound ?? ((input: AgentTurnTargetedRefinementContext) =>
-                authorRefinement(host, ctx, ownedJob, input, turnOpts, assets, remaining, requiresDualViewport, reported => {
+                authorRefinement(host, ctx, ownedJob, input, turnOpts, assets, remaining, requiresDualViewport, makeGuard, reported => {
                   if (reported.stage === stage) authorReceipt = reported;
                 }, archiveFailure));
               const candidate: AgentTurnTargetedRefinementCandidate | null = await author({
@@ -1551,33 +1584,37 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
 
               let roundCacheRoot: string | null = null;
               try {
-                const run = candidate.telemetry;
-                if (run) {
-                  // Desktop reports provisional status and tool retries. Preserve them
-                  // for audit, but never use them to veto a settled author's output.
-                  const provisional = run.stageReceipt ?? authorReceipt;
-                  spent += run.costUsd;
-                  authorReceipt = {
-                    status: settledAuthor(run) ? "pending" : "failed", wallTimeMs: Date.now() - stageStarted,
-                    updatedAtIso: new Date().toISOString(), ...provisional, stage, attemptId: run.attemptId,
-                    assignedProviderId: provisional?.assignedProviderId ?? run.stageAssignment?.providerId ?? run.provider,
-                    assignedModelId: provisional?.assignedModelId ?? run.stageAssignment?.modelId ?? run.modelId,
-                    actualProviderId: run.provider, actualModelId: run.modelId, inputTokens: run.inputTokens,
-                    outputTokens: run.outputTokens, estimatedCostUsd: run.costUsd,
-                  };
-                  if (!settledAuthor(run)) {
-                    unmetNote = run.errorMessage || (run.cancelled ? "Refinement author cancelled." :
-                      `Refinement author did not settle (${run.disposition}).`);
-                    break;
+                const recordRun = async (run: CodingRunResult | undefined, repairIndex: number) => {
+                  if (run) {
+                    // Desktop reports provisional status and tool retries. Preserve them
+                    // for audit, but never use them to veto a settled author's output.
+                    const provisional = run.stageReceipt ?? authorReceipt;
+                    spent += run.costUsd;
+                    authorReceipt = {
+                      status: settledAuthor(run) ? "pending" : "failed", wallTimeMs: Date.now() - stageStarted,
+                      updatedAtIso: new Date().toISOString(), ...provisional, stage, attemptId: run.attemptId, repairIndex,
+                      assignedProviderId: provisional?.assignedProviderId ?? run.stageAssignment?.providerId ?? run.provider,
+                      assignedModelId: provisional?.assignedModelId ?? run.stageAssignment?.modelId ?? run.modelId,
+                      actualProviderId: run.provider, actualModelId: run.modelId, inputTokens: run.inputTokens,
+                      outputTokens: run.outputTokens, estimatedCostUsd: run.costUsd,
+                    };
+                    if (!settledAuthor(run)) {
+                      unmetNote = run.errorMessage || (run.cancelled ? "Refinement author cancelled." :
+                        `Refinement author did not settle (${run.disposition}).`);
+                      return false;
+                    }
                   }
-                }
-                if (!makeGuard() || !remaining()) break;
-                failureOutcome = "refinement_verification_failed";
-                if (authorReceipt) await withProjectLock(async () => {
-                  if (!makeGuard()) throw new LedgerConflictError("Refinement baseline changed");
-                  await record("running");
-                });
+                  if (!makeGuard() || !remaining()) return false;
+                  failureOutcome = "refinement_verification_failed";
+                  if (authorReceipt) await withProjectLock(async () => {
+                    if (!makeGuard()) throw new LedgerConflictError("Refinement baseline changed");
+                    await record("running");
+                  });
 
+                  return true;
+                };
+                let run = candidate.telemetry;
+                if (!await recordRun(run, 0)) break;
                 // Strict P1-2 isolation & required hard-gate check
                 if (
                   !candidate.candidateWorkspaceDir ||
@@ -1592,73 +1629,138 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                   continue;
                 }
 
-                if (!makeGuard()) break;
-                entry.waitingFor = "verification";
-                pulse();
-                let capturedCandidate: CachedVerifiedCandidatePlaytest | undefined;
-                let reviewedSourceRev: string | undefined;
-                const candPlaytestRes = await playtestCandidateWorkspaceOp(host, {
-                  candidateWorkspaceDir: candidate.candidateWorkspaceDir,
-                  prepareSnapshot: async workspace => {
-                    await assets.checkStagedAssets(workspace);
-                    reviewedSourceRev = await ctx.store.computeSourceDigest(workspace, abortController.signal);
-                  },
-                  turnToken,
-                  trustedCreatorRequest: originalCreateRequest,
-                  signal: abortController.signal,
-                  onVerifiedEvidence: async (verified) => {
-                    const cacheDir = await mkdtemp(
-                      path.join(os.tmpdir(), "pm-refine-pt-cache-"),
-                    );
-                    const copiedEvDir = path.join(cacheDir, "evidence");
-                    roundCacheRoot = cacheDir;
-                    await cp(verified.evidenceDir, copiedEvDir, { recursive: true });
-                    capturedCandidate = {
-                      artifactDigestHex: verified.artifactDigestHex,
-                      seed: verified.seed,
-                      startSceneId: verified.startSceneId,
-                      testSuiteVersion: verified.testSuiteVersion,
-                      profileFingerprint: canonicalProfileFingerprint(verified.profile),
-                      evidenceDir: copiedEvDir,
-                      evidenceBaseDir: cacheDir,
-                      origEvidenceDir: verified.evidenceDir,
-                      evidence: structuredClone(verified.evidence),
-                    };
-                  },
-                });
+                const verify = async () => {
+                  entry.waitingFor = "verification";
+                  pulse();
+                  let capturedCandidate: CachedVerifiedCandidatePlaytest | undefined;
+                  let reviewedSourceRev: string | undefined;
+                  const candPlaytestRes = await playtestCandidateWorkspaceOp(host, {
+                    candidateWorkspaceDir: candidate.candidateWorkspaceDir, privateCandidate: true,
+                    prepareSnapshot: async workspace => {
+                      await assets.checkStagedAssets(workspace);
+                      reviewedSourceRev = await ctx.store.computeSourceDigest(workspace, abortController.signal);
+                    },
+                    turnToken,
+                    trustedCreatorRequest: originalCreateRequest,
+                    signal: abortController.signal,
+                    onVerifiedEvidence: async (verified) => {
+                      const cacheDir = await mkdtemp(
+                        path.join(os.tmpdir(), "pm-refine-pt-cache-"),
+                      );
+                      const copiedEvDir = path.join(cacheDir, "evidence");
+                      roundCacheRoot = cacheDir;
+                      await cp(verified.evidenceDir, copiedEvDir, { recursive: true });
+                      capturedCandidate = {
+                        artifactDigestHex: verified.artifactDigestHex,
+                        seed: verified.seed,
+                        startSceneId: verified.startSceneId,
+                        testSuiteVersion: verified.testSuiteVersion,
+                        profileFingerprint: canonicalProfileFingerprint(verified.profile),
+                        evidenceDir: copiedEvDir,
+                        evidenceBaseDir: cacheDir,
+                        origEvidenceDir: verified.evidenceDir,
+                        evidence: structuredClone(verified.evidence),
+                      };
+                    },
+                  });
 
-                const candManifest = capturedCandidate &&
-                  reviewManifestForEvidence(capturedCandidate.evidence, requiresDualViewport);
-                const expectedSourceRev = reviewedSourceRev;
+                  const candManifest = capturedCandidate &&
+                    reviewManifestForEvidence(capturedCandidate.evidence, requiresDualViewport);
+                  const expectedSourceRev = reviewedSourceRev;
 
-                if (
-                  !candPlaytestRes.ok ||
-                  !candPlaytestRes.promotable ||
-                  capturedCandidate?.evidence.verificationLevel !== "gameplay_verified" ||
-                  capturedCandidate.evidence.verificationTrack !== "full_gate" ||
-                  capturedCandidate.evidence.needsFullShipCheck ||
-                  capturedCandidate.artifactDigestHex === bestArtifactDigestHex ||
-                  !expectedSourceRev ||
-                  !candManifest ||
-                  !roundCacheRoot ||
-                  capturedCandidate.evidence.artifactDigestHex !==
-                    capturedCandidate.artifactDigestHex ||
-                  candManifest.artifactDigestHex !== capturedCandidate.artifactDigestHex
-                ) {
-                  const shouldStop = await rejectCandidateAndRecord(
-                    capturedCandidate?.artifactDigestHex === bestArtifactDigestHex
+                  if (
+                    !candPlaytestRes.ok ||
+                    !candPlaytestRes.promotable ||
+                    capturedCandidate?.evidence.verificationLevel !== "gameplay_verified" ||
+                    capturedCandidate.evidence.verificationTrack !== "full_gate" ||
+                    capturedCandidate.evidence.needsFullShipCheck ||
+                    capturedCandidate.artifactDigestHex === bestArtifactDigestHex ||
+                    !expectedSourceRev ||
+                    !candManifest ||
+                    !roundCacheRoot ||
+                    capturedCandidate.evidence.artifactDigestHex !==
+                      capturedCandidate.artifactDigestHex ||
+                    candManifest.artifactDigestHex !== capturedCandidate.artifactDigestHex
+                  ) {
+                    const buildFailed = candPlaytestRes.summary.startsWith("Candidate validation failed") ||
+                      (!candPlaytestRes.ok && /\b(?:BUNDLE_ERROR|TYPECHECK_ERROR|TS\d{4})\b/.test(candPlaytestRes.summary));
+                    const reason = capturedCandidate?.artifactDigestHex === bestArtifactDigestHex
                       ? "Refinement artifact unchanged from the current playable version."
-                      : `Refinement failed host playtest or visual manifest capture (${candPlaytestRes.summary}).`,
-                    bestVerdict,
-                    candPlaytestRes.summary.startsWith("Candidate validation failed") ? "refinement_build_failed"
+                      : `Refinement failed host playtest or visual manifest capture (${candPlaytestRes.summary}).`;
+                    const failure: Outcome = buildFailed ? "refinement_build_failed"
                       : capturedCandidate && (!candManifest || candManifest.artifactDigestHex !== capturedCandidate.artifactDigestHex)
-                        ? "evidence_invalid" : "refinement_verification_failed",
-                  );
-                  if (shouldStop) break;
-                  continue;
-                }
+                        ? "evidence_invalid" : "refinement_verification_failed";
+                    // Do not retry invalid evidence, tampering, cancellations, or infrastructure errors.
+                    const repairable = buildFailed || (candPlaytestRes.ok && !candPlaytestRes.promotable);
+                    return { ok: false as const, reason, failure, repairable, candPlaytestRes, expectedSourceRev };
+                  }
+                  const nextChecks = ctx.ledger.creationMachineChecks(projectId, bestRevision + 1, capturedCandidate.evidence);
+                  const currentChecks = ownedJob.getReceipt().machineChecks?.at(-1);
+                  const effectiveHardGates: CandidateAdoptionHardGates = {
+                    gameplayHardGatePassed:
+                      candidate.hardGates?.gameplayHardGatePassed !== false &&
+                      candPlaytestRes.promotable === true &&
+                      capturedCandidate.evidence.playabilityStatus !== "failed",
+                    performanceHardGatePassed:
+                      candidate.hardGates?.performanceHardGatePassed !== false &&
+                      performancePreserved(bestEvidence, capturedCandidate.evidence),
+                    hardConstraintsRegressed:
+                      candidate.hardGates?.hardConstraintsRegressed === true ||
+                      (currentChecks?.webgpu === "satisfied" && nextChecks.check.webgpu !== "satisfied") ||
+                      (currentChecks?.blender === "satisfied" && !await preservesBlenderAdoption(
+                        ctx, ctx.ledger.getRevision(projectId, bestRevision)!.sourceRev, candidate.candidateWorkspaceDir, assets.staged)),
+                  };
 
-                if (!makeGuard()) break;
+                  if (!effectiveHardGates.performanceHardGatePassed || !effectiveHardGates.gameplayHardGatePassed ||
+                      effectiveHardGates.hardConstraintsRegressed) {
+                    const perf = !effectiveHardGates.performanceHardGatePassed;
+                    const failure: Outcome = perf ? "performance_regressed" : "hard_gate_failed";
+                    const reason = perf ? "Candidate performance regressed. " + JSON.stringify(
+                      capturedCandidate.evidence.environments.map(({ viewportId, frameTiming, actionFrameCadence }) =>
+                        ({ viewportId, frameTiming, actionFrameCadence }))) : "Required hard gate regressed.";
+                    return { ok: false as const, reason, failure, repairable: perf, candPlaytestRes, expectedSourceRev };
+                  }
+                  return { ok: true as const, capturedCandidate, candManifest, expectedSourceRev, effectiveHardGates };
+                };
+
+                let verified = await verify();
+                if (!verified.ok && verified.repairable && candidate.repair && makeGuard() && remaining()) {
+                  // Archive the exact failed candidate before giving the author its one repair.
+                  outcome = verified.failure;
+                  unmetNote = verified.reason;
+                  await archiveFailure(candidate.candidateWorkspaceDir, undefined, true);
+                  if (!makeGuard() || !remaining()) break;
+                  const failedSource = ownedJob.getReceipt().refinementFailures?.at(-1)?.candidateSourceRev;
+                  if (!failedSource || failedSource !== verified.expectedSourceRev) {
+                    throw new LedgerConflictError("Refinement source changed before repair");
+                  }
+                  if (roundCacheRoot) await rm(roundCacheRoot, { recursive: true, force: true });
+                  roundCacheRoot = null;
+                  const diagnostic = verified.candPlaytestRes;
+                  outcome = undefined;
+                  unmetNote = undefined;
+                  authorReceipt = undefined;
+                  savedRun = false;
+                  failureOutcome = "refinement_author_failed";
+                  entry.waitingFor = "refinement";
+                  pulse();
+                  run = await candidate.repair({
+                    round: 1, stage: verified.failure === "refinement_build_failed" ? "validation" : "playtest",
+                    summary: sanitizeLocalPathsForStorage(verified.reason).slice(0, 4000),
+                    details: ["candidateSourceDigest=" + failedSource, ...diagnostic.failedAssertions,
+                      ...(diagnostic.gateReasons ?? []), ...diagnostic.consoleErrors, ...(diagnostic.pageErrors ?? [])]
+                      .slice(0, 32).map(message => sanitizeLocalPathsForStorage(message).slice(0, 800)),
+                    screenshotDataUrls: diagnostic.screenshotDataUrls.slice(0, 4),
+                  });
+                  if (!await recordRun(run, 1)) break;
+                  verified = await verify();
+                }
+                if (!verified.ok) {
+                  await rejectCandidateAndRecord(verified.reason, bestVerdict, verified.failure);
+                  break;
+                }
+                const { capturedCandidate, candManifest, expectedSourceRev, effectiveHardGates } = verified;
+                if (!makeGuard() || !remaining()) break;
                 entry.waitingFor = "review";
                 failureOutcome = "critic_unavailable";
                 pulse();
@@ -1679,30 +1781,6 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                     candEval.verdict.blindIsolationVerified ? "critic_unavailable" : "evidence_invalid");
                   if (shouldStop) break;
                   continue;
-                }
-                const nextChecks = ctx.ledger.creationMachineChecks(projectId, bestRevision + 1, capturedCandidate.evidence);
-                const currentChecks = ownedJob.getReceipt().machineChecks?.at(-1);
-                const effectiveHardGates: CandidateAdoptionHardGates = {
-                  gameplayHardGatePassed:
-                    candidate.hardGates?.gameplayHardGatePassed !== false &&
-                    candPlaytestRes.promotable === true &&
-                    capturedCandidate.evidence.playabilityStatus !== "failed",
-                  performanceHardGatePassed:
-                    candidate.hardGates?.performanceHardGatePassed !== false &&
-                    performancePreserved(bestEvidence, capturedCandidate.evidence),
-                  hardConstraintsRegressed:
-                    candidate.hardGates?.hardConstraintsRegressed === true ||
-                    (currentChecks?.webgpu === "satisfied" && nextChecks.check.webgpu !== "satisfied") ||
-                    (currentChecks?.blender === "satisfied" && !await preservesBlenderAdoption(
-                      ctx, ctx.ledger.getRevision(projectId, bestRevision)!.sourceRev, candidate.candidateWorkspaceDir, assets.staged)),
-                };
-
-                if (!effectiveHardGates.performanceHardGatePassed || !effectiveHardGates.gameplayHardGatePassed ||
-                    effectiveHardGates.hardConstraintsRegressed) {
-                  const perf = !effectiveHardGates.performanceHardGatePassed;
-                  await rejectCandidateAndRecord(perf ? "Candidate performance regressed." : "Required hard gate regressed.",
-                    candEval.verdict, perf ? "performance_regressed" : "hard_gate_failed");
-                  break;
                 }
                 if (!canCompareAB || independentRepair) {
                   await rejectCandidateAndRecord("No verified A/B comparison is available.", candEval.verdict,
@@ -1801,8 +1879,9 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                   evidence: evidenceWithVerdict,
                 };
                 const baseRevSnap =
-                  ctx.ledger.getSessionSnapshot(ctx.project.projectId, bestRevision) ??
-                  undefined;
+                  run && !onTargetedRefinementRound
+                    ? { ...run.snapshot, creationStage: "targeted-refinement" as const }
+                    : ctx.ledger.getSessionSnapshot(ctx.project.projectId, bestRevision) ?? undefined;
                 const refineSummary =
                   candidate.summary?.trim() ||
                   `Targeted visual refinement round ${roundIndex}`;

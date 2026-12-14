@@ -574,6 +574,7 @@ export class AcpCodingSession implements CodingSession {
 
     const mode = request.mode ?? "execute";
     const blind = this.options.blindReview === true;
+    const refinement = request.stageRouting?.isolatedRefinement === true;
     if (blind && (mode !== "text" || this.profile.id !== "antigravity" || request.skills ||
         this.options.initialSnapshot || !request.userAttachments?.length)) throw new Error("Invalid review isolation");
     const configuredModel = this.options.modelId?.trim() || "";
@@ -991,7 +992,7 @@ export class AcpCodingSession implements CodingSession {
           ? [effectiveWorkspaceDir, stagedSkills.root]
           : [effectiveWorkspaceDir];
         const isWithinRoots = (roots: readonly string[]) =>
-          locations.length === 0 ||
+          locations.length === 0 ? !refinement :
           locations.every((loc) => {
             const resolvedLoc = path.resolve(effectiveWorkspaceDir, loc);
             return roots.some(
@@ -1270,10 +1271,9 @@ export class AcpCodingSession implements CodingSession {
         .filter(Boolean)
         .join("\n\n");
 
-      const revisionAligned =
-        this.committedRevision === null ||
-        request.baseRevision === undefined ||
-        this.committedRevision === request.baseRevision;
+      const revisionAligned = refinement
+        ? this.committedRevision !== null && this.committedRevision === (request.repairFeedback ? request.nextRevision : request.baseRevision)
+        : this.committedRevision === null || request.baseRevision === undefined || this.committedRevision === request.baseRevision;
       const shouldAttemptFork =
         canUsePersistentFork &&
         caps.canFork &&
@@ -1319,7 +1319,7 @@ export class AcpCodingSession implements CodingSession {
             30_000,
           );
           const forkId = typeof forked.sessionId === "string" ? forked.sessionId.trim() : "";
-          if (forkId && forkId !== this.cliSessionId) {
+          if (forkId && forkId !== this.cliSessionId && (!refinement || forked.cwd === effectiveWorkspaceDir)) {
             sessionResult = forked;
             activeSessionId = forkId;
             usedNativeFork = true;
@@ -1355,6 +1355,9 @@ export class AcpCodingSession implements CodingSession {
           throw err;
         }
         const sid = typeof sessionResult.sessionId === "string" ? sessionResult.sessionId.trim() : "";
+        if (refinement && (sid === this.cliSessionId || (sessionResult.cwd !== undefined && sessionResult.cwd !== effectiveWorkspaceDir))) {
+          throw new Error("ACP returned a stale refinement session");
+        }
         if (!sid) {
           throw new Error(`${this.profile.displayName} ACP did not return a valid sessionId`);
         }
@@ -1443,7 +1446,7 @@ export class AcpCodingSession implements CodingSession {
       }
 
       const handoffPrefix =
-        !usedNativeFork && mode !== "text"
+        !refinement && !usedNativeFork && mode !== "text"
           ? formatTranscriptHandoffPrefix(this.transcript)
           : "";
       const answersBlock = formatQuestionnaireAnswers(
@@ -1465,7 +1468,7 @@ export class AcpCodingSession implements CodingSession {
           const parsed = parseImageDataUrl(compact);
           if (parsed) visualBlocks.push({ label: "Current rendered stage screenshot", parsed });
         }
-        const attachments = (request.userAttachments ?? []).slice(0, 4);
+        const attachments = (request.userAttachments ?? []).slice(0, refinement ? 16 : 4);
         for (let i = 0; i < attachments.length; i++) {
           const att = attachments[i]!;
           const compact = downscalePngDataUrlForAi(att.dataUrl, 1280);

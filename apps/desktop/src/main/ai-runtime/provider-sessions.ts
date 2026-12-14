@@ -678,6 +678,17 @@ export async function runDesktopAgentTurn(
   playtestCandidate?: UnifiedHostToolCallbacks["playtestCandidate"],
   stageRouting?: DesktopStageRoutingRequest,
 ): Promise<DesktopAgentTurnResult> {
+  const refinement = params.request.stageRouting?.isolatedRefinement === true;
+  if (refinement && (stageRouting?.stage !== "targeted-refinement" || params.request.stageRouting?.stage !== stageRouting.stage ||
+      params.request.mode !== "execute" || params.workspaceDir !== params.request.workspaceDir ||
+      !params.request.baseSourceRev || !playSession || !playtestCandidate)) {
+    throw new Error("Invalid private refinement workspace or missing verification callbacks");
+  }
+  const assertWorkspace = (requested?: string) => {
+    if (refinement && (signal.aborted || (requested !== undefined && requested !== params.workspaceDir))) {
+      throw new Error("Unauthorized refinement workspace");
+    }
+  };
   const stageStartedAt = Date.now();
   const projectKey = codexProjectPoolKey(params.project.projectId, params.workspaceDir ?? params.request.workspaceDir);
   const token = params.turnToken;
@@ -878,6 +889,10 @@ export async function runDesktopAgentTurn(
         };
       }
       resolvedStageTarget = stageResolution.target;
+      if (refinement && params.request.repairFeedback && explicit &&
+          (explicit.providerId !== resolvedStageTarget.providerId || explicit.modelId !== resolvedStageTarget.modelId)) {
+        throw new Error("Original refinement provider or model unavailable for repair");
+      }
       if (resolvedStageTarget.engine === "pi-byok") {
         byokEffective = resolvedStageTarget.byokEndpoint ?? null;
         byokApiKey = resolvedStageTarget.byokApiKey ?? "";
@@ -970,8 +985,14 @@ export async function runDesktopAgentTurn(
         ? { godot: host.godotToolsProvider(params.request.workspaceDir, signal) }
         : {}),
       ...(host.blenderExecutor ? { blenderExecutor: host.blenderExecutor } : {}),
-      ...(playtestCandidate ? { playtestCandidate } : {}),
-      ...(playSession ? { playSession } : {}),
+      ...(playtestCandidate ? { playtestCandidate: async opts => {
+        assertWorkspace(opts?.candidateWorkspaceDir);
+        return playtestCandidate(refinement ? { ...opts, candidateWorkspaceDir: params.request.workspaceDir } : opts);
+      } } : {}),
+      ...(playSession ? { playSession: async args => {
+        assertWorkspace(args.candidateWorkspaceDir);
+        return playSession(refinement ? { ...args, candidateWorkspaceDir: params.request.workspaceDir } : args);
+      } } : {}),
       ...(mediaCaps.imageAvailable
         ? {
             generateImage: (args) =>
@@ -1167,12 +1188,18 @@ export async function runDesktopAgentTurn(
       signal,
     };
 
-    // Staged invocations are isolated even on a retry. A normal continuation can
-    // only restore a snapshot originally created by the same runtime and model.
+    // Only the Host's checkpoint or the failed private attempt can seed a fork.
+    // Pi's full session tree contains old tool results and cwd, so it uses the structured handoff.
     const continuation = (provider: string, model?: string) => {
       const snapshot = params.initialSnapshot;
-      return !stageRouting && !snapshot?.creationStage && snapshot?.provider === provider && (!model || snapshot.modelId === model)
-        ? { initialSnapshot: snapshot } : {};
+      if (!snapshot || snapshot.provider !== provider || (model && snapshot.modelId !== model)) return {};
+      if (!stageRouting) return snapshot.creationStage ? {} : { initialSnapshot: snapshot };
+      if (!refinement || !model || model === "default" ||
+          (snapshot.creationStage !== "bootstrap-playable" && snapshot.creationStage !== "targeted-refinement") ||
+          (snapshot.adapterKind !== "codex-cli" && snapshot.adapterKind !== "acp-cli") ||
+          snapshot.adapterKind !== resolvedStageTarget?.engine ||
+          snapshot.restoreCapability !== "full" || !snapshot.cliSessionId) return {};
+      return { initialSnapshot: snapshot };
     };
     let result: CodingRunResult;
     const effectiveEngine: AiEngineMode = resolvedStageTarget?.engine ?? settings.activeEngine;
@@ -1194,7 +1221,7 @@ export async function runDesktopAgentTurn(
       const attemptKey = JSON.stringify([projectKey, params.request.attemptId,
         stageRouting?.stage, resolvedStageTarget?.providerId, stageModelOverride ?? settings.codex.modelId]);
       const previousAttempt = host.codexAttempts.get(attemptKey);
-      const session = params.request.repairFeedback && previousAttempt?.turnToken === token
+      const session = !refinement && params.request.repairFeedback && previousAttempt?.turnToken === token
         ? previousAttempt?.session
         : undefined;
       const effectiveCodexModel = stageModelOverride ?? settings.codex.modelId;
@@ -1205,8 +1232,8 @@ export async function runDesktopAgentTurn(
         ...(settings.codex.serviceTier ? { serviceTier: settings.codex.serviceTier } : {}),
         imageGenerationEnabled: settings.codex.imageGenerationEnabled,
         webSearchMode: settings.codex.webSearchMode,
-        shellNetworkMode: permissions.shellNetworkMode,
-        allowedMcpServers: permissions.allowedMcpServers,
+        shellNetworkMode: refinement ? "disabled" : permissions.shellNetworkMode,
+        allowedMcpServers: refinement ? [] : permissions.allowedMcpServers,
         serverPool: host.codexPool,
         projectKey: params.project.projectId,
         engineId: params.project.engineId,
@@ -1215,7 +1242,7 @@ export async function runDesktopAgentTurn(
         ...(params.workspaceDir ? { projectDir: params.workspaceDir } : {}),
         ...continuation("codex-cli", effectiveCodexModel),
       });
-      if (isExecuteMode) {
+      if (isExecuteMode && !refinement) {
         host.codexAttempts.delete(attemptKey);
         host.codexAttempts.set(attemptKey, { session: activeSession, ...(token ? { turnToken: token } : {}) });
         if (host.codexAttempts.size > 32) {
@@ -1269,7 +1296,7 @@ export async function runDesktopAgentTurn(
         ...(effectiveAcpModel ? { modelId: effectiveAcpModel } : {}),
         ...(agentCfg.effort ? { effort: agentCfg.effort } : {}),
         permissionMode: agentCfg.permissionMode,
-        sandbox: agentCfg.sandbox,
+        sandbox: refinement ? true : agentCfg.sandbox,
         engineId: params.project.engineId,
         toolSurface,
         runtimeStateDir,

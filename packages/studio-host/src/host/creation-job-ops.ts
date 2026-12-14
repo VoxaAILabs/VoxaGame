@@ -923,7 +923,7 @@ export async function prepareDeepStageTurnRoutingOp(
     resumedNextStage ??
     (isInitialCreate ? "bootstrap-playable" : "targeted-refinement");
 
-  const boundedTargetDefects: VisualCriticDefect[] = receipt.openDefects.slice(0, 2).map(
+  const boundedTargetDefects: VisualCriticDefect[] = receipt.openDefects.map(
     (defect: VisualReviewDefect, idx: number) => {
       const dimensionMap: Record<VisualReviewDefect["category"], VisualCriticDimensionId> = {
         composition_depth: "composition_spatial_depth",

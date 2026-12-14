@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, realpath, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -349,7 +349,7 @@ async function handleMessage(msg) {
       mcpServers: params.mcpServers || [],
       parentSessionId: params.sessionId,
     });
-    send({ jsonrpc: "2.0", id, result: { sessionId: sid, ...buildSessionMeta() } });
+    send({ jsonrpc: "2.0", id, result: { sessionId: sid, cwd: params.cwd, ...buildSessionMeta() } });
     return;
   }
 
@@ -1195,7 +1195,7 @@ describe("AcpCodingSession end-to-end lifecycle (execute, stdio relay, fork/fall
     });
 
     const res1 = await session1.run(makeRunRequest(ws1, {
-      effortMode: "auto", stageRouting: { stage: "bootstrap-playable" },
+      effortMode: "auto", nextRevision: 1, stageRouting: { stage: "bootstrap-playable" },
     }), (ev) => events1.push(ev));
     expect(res1.settled).toBe(true);
     expect(res1.finalText).toContain("Done via execute-http");
@@ -1260,13 +1260,20 @@ describe("AcpCodingSession end-to-end lifecycle (execute, stdio relay, fork/fall
     });
     const res2 = await session2.run(
       makeRunRequest(ws2, { attemptId: "att-acp-2", userPrompt: "Add double jump", effortMode: "auto",
-        stageRouting: { stage: "targeted-refinement" } }),
+        userAttachments: Array.from({ length: 8 }, (_, i) => ({ id: String(i), mediaType: "image/png", dataUrl: makeTinyPngDataUrl() })),
+        baseRevision: 1, stageRouting: { stage: "targeted-refinement", isolatedRefinement: true } }),
     );
     expect(res2.settled).toBe(true);
     const log2 = JSON.parse(await readFile(logPath2, "utf8")) as Array<Record<string, unknown>>;
     expect(log2).toContainEqual(expect.objectContaining({ method: "session/set_config_option",
       params: expect.objectContaining({ configId: "thought_level", value: "xhigh" }) }));
-    expect(log2.some((e) => e.event === "rpc" && e.method === "session/fork")).toBe(true);
+    const fork = log2.find(e => e.method === "session/fork") as { params: { cwd: string; mcpServers: unknown[] } };
+    expect(fork.params.cwd).toBe(await realpath(ws2));
+    expect(fork.params.mcpServers).toHaveLength(1);
+    expect(fork.params.mcpServers).not.toEqual((newRpc.params as { mcpServers?: unknown[] }).mcpServers);
+    expect(log2.some(e => e.method === "session/new")).toBe(false);
+    const prompt = log2.find(e => e.method === "session/prompt") as { params: { prompt: { type: string }[] } };
+    expect(prompt.params.prompt.filter(block => block.type === "image")).toHaveLength(8);
     if (res2.snapshot.adapterKind !== "acp-cli") throw new Error("expected acp-cli");
     expect(res2.snapshot.cliSessionId).not.toBe(res1.snapshot.cliSessionId);
 

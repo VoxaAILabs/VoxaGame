@@ -178,6 +178,8 @@ export interface CodingStageRoutingContext {
   readonly stage: DeepCreationStageId;
   readonly jobId?: string;
   readonly projectSessionId?: string;
+  /** Host-owned private workspace materialized from the checkpoint, eligible for a verified fork. */
+  readonly isolatedRefinement?: true;
   readonly blenderProbePending?: boolean;
   readonly depthMode?: CreationDepthMode;
   readonly stageAssignment?: StageModelAssignment;

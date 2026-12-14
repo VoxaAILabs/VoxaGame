@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { mkdtemp, readdir, rm } from "node:fs/promises";
+import { lstat, mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
@@ -131,7 +131,7 @@ describe("StudioHost interactive playSession routing & turn-scoped cleanup", () 
     let actOut: StudioPlaySessionActionResult | undefined;
     let inspectOut: StudioPlaySessionActionResult | undefined;
     let captureOut: StudioPlaySessionActionResult | undefined;
-    let tmpDirsBefore: string[] = [];
+    const openSpy = vi.spyOn(manager, "open");
 
     const host = new StudioHost({
       playtest: makePassingPlaytestExecutor(),
@@ -141,7 +141,6 @@ describe("StudioHost interactive playSession routing & turn-scoped cleanup", () 
           adapterKind: "mock",
           async run(req: CodingRunRequest) {
             expect(playSession).toBeDefined();
-            tmpDirsBefore = (await readdir(os.tmpdir())).filter((n) => n.startsWith("pm-host-playsess-"));
             openOut = await playSession!({
               action: "open",
               candidateWorkspaceDir: req.workspaceDir,
@@ -236,6 +235,7 @@ describe("StudioHost interactive playSession routing & turn-scoped cleanup", () 
     const manual = await host.handlePlaySessionAction({ action: "open" });
     expect(manual.ok).toBe(true);
     closeAllSpy.mockClear();
+    openSpy.mockClear();
     const turn = await host.submitAgentTurn({
       projectId: created.project.projectId,
       projectSessionId: created.projectSessionId,
@@ -253,10 +253,11 @@ describe("StudioHost interactive playSession routing & turn-scoped cleanup", () 
     expect(closeAllSpy).not.toHaveBeenCalled();
     expect(manager.listSessionIds()).toEqual([manual.sessionId]);
     expect(closedSessionIds).toContain(capturedSessionId);
-    const leakedDirs = (await readdir(os.tmpdir())).filter(
-      (n) => n.startsWith("pm-host-playsess-") && !tmpDirsBefore.includes(n),
-    );
-    expect(leakedDirs).toEqual([]);
+    // Other turns may have live play sessions. Check the exact build this turn owned.
+    expect(openSpy).toHaveBeenCalledTimes(1);
+    const buildRoot = path.dirname(openSpy.mock.calls[0]![0].artifact.outDir);
+    expect(path.basename(buildRoot)).toMatch(/^pm-host-playsess-/);
+    await expect(lstat(buildRoot)).rejects.toMatchObject({ code: "ENOENT" });
   }, 90_000);
 
   it.each([false, true])("retains a booted candidate and clears it on cancel (verify before opening: %s)", async (verifyFirst) => {

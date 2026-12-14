@@ -484,6 +484,8 @@ export class StudioWorkerBridge {
                     "playtestCandidateWorkspace",
                     {
                       agentRunId: msg.runId,
+                      ...(incomingStageRouting?.isolatedRefinement && opts?.candidateWorkspaceDir !== undefined
+                        ? { candidateWorkspaceDir: opts.candidateWorkspaceDir } : {}),
                       seed: opts?.seed,
                       sceneId: opts?.sceneId,
                       viewports: opts?.viewports,

@@ -123,11 +123,17 @@ describe("visual-critic protocol contracts", () => {
     });
     expect(plan.selectedDefectIds).toHaveLength(2);
 
-    // Reject >2 selectedDefectIds or roundIndex > maxRounds
+    // A scene-wide repair may cover the entire bounded verdict.
     expect(
       TargetedRefinementPlanSchema.safeParse({
         ...plan,
         selectedDefectIds: ["d1", "d2", "d3"],
+      }).success,
+    ).toBe(true);
+    expect(
+      TargetedRefinementPlanSchema.safeParse({
+        ...plan,
+        selectedDefectIds: Array.from({ length: 65 }, (_, i) => String(i)),
       }).success,
     ).toBe(false);
     expect(
