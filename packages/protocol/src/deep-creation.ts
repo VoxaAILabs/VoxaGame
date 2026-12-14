@@ -1,0 +1,201 @@
+import { z } from "zod";
+import { SafeNonNegativeIntSchema } from "./artifact.js";
+import { AssetProductionTrackSchema } from "./asset-production.js";
+import { isValidSha256Hex } from "./codec.js";
+
+export const CreationDepthModeSchema = z.enum([
+  "fast-prototype",
+  "auto-refine",
+  "deep-aaa",
+]);
+export type CreationDepthMode = z.infer<typeof CreationDepthModeSchema>;
+
+export const DeepCreationStageIdSchema = z.enum([
+  "bootstrap-playable",
+  "asset-production",
+  "visual-critic",
+  "targeted-refinement",
+  "final-ship-gate",
+]);
+export type DeepCreationStageId = z.infer<typeof DeepCreationStageIdSchema>;
+
+export const DeepCreationStageStatusSchema = z.enum([
+  "pending",
+  "running",
+  "completed",
+  "paused",
+  "cancelled",
+  "failed",
+  "skipped_unmet",
+]);
+export type DeepCreationStageStatus = z.infer<typeof DeepCreationStageStatusSchema>;
+
+export const ProviderStageCapabilitiesSchema = z
+  .object({
+    coding: z.boolean(),
+    toolCalling: z.boolean(),
+    multimodalVision: z.boolean(),
+    blenderScripting: z.boolean(),
+    supportsShadowScoring: z.boolean().optional(),
+  })
+  .strict();
+export type ProviderStageCapabilities = z.infer<typeof ProviderStageCapabilitiesSchema>;
+
+export const StageModelAssignmentSchema = z
+  .object({
+    stage: DeepCreationStageIdSchema,
+    providerId: z.string().trim().min(1).max(120),
+    modelId: z.string().trim().min(1).max(160),
+    capabilities: ProviderStageCapabilitiesSchema,
+    shadowOnly: z.boolean().optional(),
+    fallbackProviderId: z.string().trim().min(1).max(120).optional(),
+    fallbackModelId: z.string().trim().min(1).max(160).optional(),
+  })
+  .strict()
+  .superRefine((assignment, ctx) => {
+    const hasFallbackProvider = assignment.fallbackProviderId !== undefined;
+    const hasFallbackModel = assignment.fallbackModelId !== undefined;
+    if (hasFallbackProvider !== hasFallbackModel) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "fallbackProviderId and fallbackModelId must be provided together",
+      });
+    }
+  });
+export type StageModelAssignment = z.infer<typeof StageModelAssignmentSchema>;
+
+export const StageExecutionReceiptSchema = z
+  .object({
+    stage: DeepCreationStageIdSchema,
+    status: DeepCreationStageStatusSchema,
+    assignedProviderId: z.string().trim().min(1).max(120),
+    assignedModelId: z.string().trim().min(1).max(160),
+    actualProviderId: z.string().trim().min(1).max(120).optional(),
+    actualModelId: z.string().trim().min(1).max(160).optional(),
+    inputTokens: SafeNonNegativeIntSchema.optional(),
+    outputTokens: SafeNonNegativeIntSchema.optional(),
+    estimatedCostUsd: z.number().finite().nonnegative().optional(),
+    wallTimeMs: SafeNonNegativeIntSchema,
+    artifactDigestHex: z.string().refine(isValidSha256Hex, "Invalid SHA-256 hex").optional(),
+    unmetNote: z.string().trim().min(1).max(500).optional(),
+    updatedAtIso: z.string().datetime(),
+  })
+  .strict();
+export type StageExecutionReceipt = z.infer<typeof StageExecutionReceiptSchema>;
+
+export const DeepCreationBudgetSchema = z
+  .object({
+    mode: CreationDepthModeSchema,
+    maxWallClockMinutes: z.number().int().min(1).max(180),
+    maxCostUsd: z.number().finite().nonnegative().optional(),
+    maxRefinementRounds: z.number().int().min(0).max(3),
+    maxConcurrentAssetJobs: z.number().int().min(1).max(4),
+    allowPauseResume: z.boolean(),
+  })
+  .strict();
+export type DeepCreationBudget = z.infer<typeof DeepCreationBudgetSchema>;
+
+export const StageShadowScoreRecordSchema = z
+  .object({
+    stage: DeepCreationStageIdSchema,
+    primaryProviderId: z.string().trim().min(1).max(120),
+    primaryModelId: z.string().trim().min(1).max(160),
+    shadowProviderId: z.string().trim().min(1).max(120),
+    shadowModelId: z.string().trim().min(1).max(160),
+    scoreDelta: z.number().finite(),
+    wallTimeDeltaMs: z
+      .number()
+      .int()
+      .refine(Number.isSafeInteger, "wallTimeDeltaMs must be a safe integer"),
+    costDeltaUsd: z.number().finite().optional(),
+    recordedAtIso: z.string().datetime(),
+  })
+  .strict();
+export type StageShadowScoreRecord = z.infer<typeof StageShadowScoreRecordSchema>;
+
+export const ActiveAssetJobStatusSchema = z.enum([
+  "queued",
+  "running",
+  "completed",
+  "failed",
+  "cancelled",
+  "reused_cache",
+]);
+export type ActiveAssetJobStatus = z.infer<typeof ActiveAssetJobStatusSchema>;
+
+export const ActiveAssetJobSnapshotSchema = z
+  .object({
+    jobId: z.string().trim().min(1).max(120),
+    slotId: z.string().trim().min(1).max(120),
+    track: AssetProductionTrackSchema,
+    status: ActiveAssetJobStatusSchema,
+    label: z.string().trim().min(1).max(200),
+    progressPct: z.number().finite().min(0).max(100).optional(),
+  })
+  .strict();
+export type ActiveAssetJobSnapshot = z.infer<typeof ActiveAssetJobSnapshotSchema>;
+
+export const LiveStageProgressSnapshotSchema = z
+  .object({
+    jobId: z.string().trim().min(1).max(120),
+    depthMode: CreationDepthModeSchema,
+    activeStage: DeepCreationStageIdSchema.optional(),
+    stageReceipts: z.array(StageExecutionReceiptSchema).max(32),
+    activeAssetJobs: z.array(ActiveAssetJobSnapshotSchema).max(64),
+    elapsedMs: SafeNonNegativeIntSchema,
+    estimatedCostUsd: z.number().finite().nonnegative(),
+    paused: z.boolean(),
+    resumable: z.boolean(),
+    unmetRequirements: z.array(z.string().trim().min(1).max(500)).max(128),
+  })
+  .strict();
+export type LiveStageProgressSnapshot = z.infer<typeof LiveStageProgressSnapshotSchema>;
+
+/**
+ * Returns the canonical default execution budget for each creation depth mode.
+ */
+export function defaultDeepCreationBudget(mode: CreationDepthMode): DeepCreationBudget {
+  switch (mode) {
+    case "fast-prototype":
+      return {
+        mode: "fast-prototype",
+        maxWallClockMinutes: 3,
+        maxRefinementRounds: 0,
+        maxConcurrentAssetJobs: 1,
+        allowPauseResume: false,
+      };
+    case "auto-refine":
+      return {
+        mode: "auto-refine",
+        maxWallClockMinutes: 15,
+        maxRefinementRounds: 3,
+        maxConcurrentAssetJobs: 2,
+        allowPauseResume: false,
+      };
+    case "deep-aaa":
+      return {
+        mode: "deep-aaa",
+        maxWallClockMinutes: 65,
+        maxRefinementRounds: 3,
+        maxConcurrentAssetJobs: 2,
+        allowPauseResume: true,
+      };
+  }
+}
+
+/**
+ * Enforces honest stage receipts: rejects any receipt marked `"completed"` that never actually
+ * executed (missing real `actualModelId` AND `wallTimeMs === 0`), preventing deep-mode timelines
+ * from auto-checking unexecuted steps.
+ */
+export function assertHonestStageReceipts(receipts: readonly StageExecutionReceipt[]): void {
+  for (const receipt of receipts) {
+    const hasActualModel =
+      typeof receipt.actualModelId === "string" && receipt.actualModelId.trim().length > 0;
+    if (receipt.status === "completed" && !hasActualModel && receipt.wallTimeMs === 0) {
+      throw new Error(
+        `Dishonest stage receipt: stage "${receipt.stage}" is marked "completed" without actualModelId and with wallTimeMs=0`,
+      );
+    }
+  }
+}
