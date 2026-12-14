@@ -23,6 +23,7 @@ import {
   sampleFogBufferAtWorld,
 } from "../sim/vision.ts";
 import type { MapTopology, RenderSnapshot, RunespireTheme, TeamId, Vec2 } from "../types.ts";
+import { CubicFogRaster, FogField } from "./fog-field.ts";
 import {
   attachWorldFogOfWar,
   createEmissiveAccentMaterial,
@@ -1433,25 +1434,19 @@ function distToLanes(segs: readonly LaneSeg[], x: number, z: number): number {
 
 interface FogOfWarHandle {
   readonly uniforms: WorldFogUniforms;
-  update(snapshot: RenderSnapshot, force?: boolean): void;
+  update(snapshot: RenderSnapshot, dt: number): void;
   invalidate(): void;
   sampleVisibility(wx: number, wz: number): number;
   dispose(): void;
 }
 
-function createFogOfWar(): FogOfWarHandle {
-  const RES = FOG_GRID_SIZE;
-  const CELL_COUNT = RES * RES;
-  const pixels = new Uint8Array(CELL_COUNT * 4);
-  for (let i = 0; i < CELL_COUNT; i++) {
-    const o = i * 4;
-    pixels[o] = 255;
-    pixels[o + 1] = 255;
-    pixels[o + 2] = 0;
-    pixels[o + 3] = 255;
-  }
-
-  const tex = new THREE.DataTexture(pixels, RES, RES, THREE.RGBAFormat);
+function createFogOfWar(isSoftware: boolean): FogOfWarHandle {
+  const CELL_COUNT = FOG_GRID_SIZE * FOG_GRID_SIZE;
+  const field = new FogField();
+  const raster = isSoftware ? new CubicFogRaster() : null;
+  const size = raster?.size ?? FOG_GRID_SIZE;
+  const pixels = raster?.pixels ?? new Uint8Array(CELL_COUNT * 2);
+  const tex = new THREE.DataTexture(pixels.fill(255), size, size, THREE.RGFormat);
   tex.flipY = false;
   tex.generateMipmaps = false;
   tex.magFilter = THREE.LinearFilter;
@@ -1462,36 +1457,38 @@ function createFogOfWar(): FogOfWarHandle {
   tex.needsUpdate = true;
 
   const uniforms: WorldFogUniforms = {
+    prefiltered: isSoftware,
     uFogTex: { value: tex },
     uFogColor: { value: new THREE.Color(0x081220) },
     uFogSpan: { value: FOG_WORLD_SPAN },
     uFogHalfSpan: { value: FOG_WORLD_HALF },
   };
 
-  let lastUpdateSec = -999;
   let lastFogGrid: Uint8Array | null = null;
-
+  let lastTime = -1;
   return {
     uniforms,
-    update(snapshot: RenderSnapshot, force = false): void {
-      const fogGrid = snapshot.fogGrid ?? null;
-      const exploredGrid = snapshot.exploredGrid ?? fogGrid;
-      if (!fogGrid || fogGrid.length !== CELL_COUNT) return;
-      if (!force && lastUpdateSec >= 0 && abs(lastUpdateSec - snapshot.timeSec) < 0.095) return;
-      lastUpdateSec = snapshot.timeSec;
-      lastFogGrid = fogGrid;
-
-      const hasExplored = Boolean(exploredGrid && exploredGrid.length === CELL_COUNT);
-      for (let i = 0; i < CELL_COUNT; i++) {
-        const o = i * 4;
-        const vis = fogGrid[i]!;
-        pixels[o] = vis;
-        pixels[o + 1] = hasExplored ? exploredGrid![i]! : vis;
+    update(snapshot: RenderSnapshot, dt: number): void {
+      const fog = snapshot.fogGrid;
+      if (!fog || fog.length !== CELL_COUNT) return;
+      if (snapshot.timeSec < lastTime || fog !== lastFogGrid) field.invalidate();
+      lastTime = snapshot.timeSec;
+      lastFogGrid = fog;
+      if (!field.update(fog, snapshot.exploredGrid, dt)) return;
+      if (raster) {
+        raster.write(0, field.visible.current);
+        raster.write(1, field.explored.current);
+      } else {
+        for (let i = 0; i < CELL_COUNT; i++) {
+          pixels[2 * i] = Math.round(field.visible.current[i]!);
+          pixels[2 * i + 1] = Math.round(field.explored.current[i]!);
+        }
       }
       tex.needsUpdate = true;
     },
     invalidate(): void {
-      lastUpdateSec = -999;
+      field.invalidate();
+      lastFogGrid = null;
     },
     sampleVisibility(wx: number, wz: number): number {
       return sampleFogBufferAtWorld(lastFogGrid, wx, wz);
@@ -1571,7 +1568,7 @@ export function createArenaWorld(
   scene.add(rimLight);
 
   // Shared uniforms + World-Space Fog of War GPU texture
-  const fogOfWar = createFogOfWar();
+  const fogOfWar = createFogOfWar(isSoftware);
   const fogUniforms = fogOfWar.uniforms;
   const focusUniform = { value: new THREE.Vector2(0, 0) };
   const heroCenterUniform = { value: new THREE.Vector3(0, 1.24, 0) };
@@ -2491,7 +2488,7 @@ export function createArenaWorld(
     sunLight,
     rimLight,
 
-    update(snapshot, _dt, elapsedSec, focusPos, heroPos, entityPosLookup): void {
+    update(snapshot, dt, elapsedSec, focusPos, heroPos, entityPosLookup): void {
       const t = snapshot.timeSec || elapsedSec;
       timeUniform.value = t;
       focusUniform.value.set(focusPos.x, focusPos.z);
@@ -2511,7 +2508,7 @@ export function createArenaWorld(
       );
 
       // Upload unified sim Fog of War texture BEFORE dimming world sprites & tower glows
-      fogOfWar.update(snapshot, false);
+      fogOfWar.update(snapshot, dt);
 
       // Pulse shrine/brazier/obelisk ambient glow sprites (strictly dimmed/hidden in Fog of War)
       for (let i = 0; i < pulsingSprites.length; i++) {
@@ -2587,7 +2584,8 @@ export function createArenaWorld(
     },
 
     resetFog(snapshot): void {
-      fogOfWar.update(snapshot, true);
+      fogOfWar.invalidate();
+      fogOfWar.update(snapshot, 0);
     },
 
     invalidateFog(): void {

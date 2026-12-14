@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { createRunespireAudioSynth } from "../templates/runespire-vale/src/audio/synth.ts";
 import {
   createGameAudioMixer,
   type AudioStorageLike,
@@ -480,6 +481,71 @@ describe("GameAudioMixer", () => {
 });
 
 describe("RunespireSoundDirector catalog & event routing", () => {
+  it("uses a projectile impact for non-hero ranged hits unless blocked or heavy", () => {
+    for (const sourceKind of ["ranged", "tower", "core", "turret"] as const) {
+      const hit = { id: 1, kind: "hit", sourceKind, x: 0, z: 0, own: false, incoming: true, intensity: 1 } as const;
+      expect(resolveHitSfx(hit)).toBe("arrow-hit");
+      expect(resolveHitSfx({ ...hit, amount: 180 })).toBe("heavy-cleave");
+      expect(resolveHitSfx({ ...hit, isCrit: true, absorbed: 1 })).toBe("shield-guard");
+    }
+  });
+
+  it("announces a result once in either event order and accepts reused IDs after restart", () => {
+    const director = createRunespireSoundDirector({ autoAttachUnlock: false, storage: null });
+    const play = vi.spyOn(director.mixer, "playSfx").mockReturnValue(true);
+    const voice = vi.spyOn(director.mixer, "enqueueVoice").mockReturnValue(true);
+    vi.spyOn(director.mixer, "startBgm").mockImplementation(() => {});
+    const event = { id: 7, x: 0, z: 0, own: false, incoming: false, intensity: 1 };
+    director.onMatchEnd(true);
+    director.playEvent({ ...event, kind: "victory" });
+    director.onMatchStart();
+    director.playEvent({ ...event, kind: "defeat" });
+    director.onMatchEnd(false);
+    expect(play.mock.calls.map(([id]) => id)).toEqual(["victory-fanfare", "defeat-dirge"]);
+    expect(voice.mock.calls.map(([id]) => id)).toEqual(["victory", "welcome", "defeat"]);
+    director.dispose();
+  });
+
+  it("starts silently and bounds the fallback oscillators for objectives and long hero casts", () => {
+    const { ctx } = createFakeAudioContext();
+    const oscillators: Array<{ type: string; start: number; stop: number }> = [];
+    Object.assign(ctx, {
+      createOscillator() {
+        const record = { type: "", start: 0, stop: Infinity };
+        oscillators.push(record);
+        return {
+          type: "sine", frequency: makeParam(), connect() {},
+          start(t: number) { record.start = t; record.type = this.type; },
+          stop(t: number) { record.stop = t; },
+        };
+      },
+    });
+    vi.stubGlobal("window", Object.assign(new EventTarget(), { AudioContext: function () { return ctx; } }));
+    const synth = createRunespireAudioSynth({ autoAttachUnlock: false });
+    try {
+      synth.unlock();
+      expect(oscillators).toHaveLength(0);
+      for (const kind of ["level_up", "ult_cast", "boss_awaken", "boss_slain", "recall", "victory", "defeat"] as const) {
+        expect(synth.playKind(kind)).toBe(true);
+      }
+      for (const heroIndex of [0, 5, 9, 11, 14]) {
+        ctx.advanceTime(1);
+        expect(synth.playEvent({
+          id: heroIndex, heroIndex, kind: "ult_cast", slotIndex: 3, rawType: "cast",
+          durationSec: 0.9, x: 0, z: 0, own: true, incoming: false, intensity: 1,
+        })).toBe(true);
+      }
+      expect(oscillators.length).toBeGreaterThan(12);
+      for (const osc of oscillators) {
+        expect(["sine", "triangle"]).toContain(osc.type);
+        expect(osc.stop - osc.start).toBeLessThanOrEqual(0.201);
+      }
+    } finally {
+      vi.unstubAllGlobals();
+      synth.dispose();
+    }
+  });
+
   it("registers all 24 Foley SFX, 1 looping BGM, and 13 bilingual announcer pairs (51 files)", () => {
     expect(RUNESPIRE_SFX_CATALOG).toHaveLength(24);
     expect(RUNESPIRE_BGM_CATALOG).toHaveLength(1);

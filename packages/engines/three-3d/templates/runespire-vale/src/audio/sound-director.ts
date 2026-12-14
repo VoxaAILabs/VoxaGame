@@ -3,7 +3,7 @@
  *
  * Bridges simulation `AudioEvent`s, match lifecycle, hero/skill archetypes,
  * multi-kill & First Blood streaks, bilingual announcer callouts, seamless
- * orchestral BGM loop, and graceful fallback to the smoothed procedural `synth.ts`.
+ * plucked-string BGM loop, and graceful fallback to the smoothed procedural `synth.ts`.
  */
 
 import { HEROES } from "../data/heroes.ts";
@@ -212,6 +212,11 @@ export function resolveBasicAttackSfx(ev: AudioEvent): string {
 export function resolveHitSfx(ev: AudioEvent): string {
   if ((ev.absorbed ?? 0) > 0) return "shield-guard";
   if (ev.isCrit || (ev.amount ?? 0) >= 180) return "heavy-cleave";
+  // These projectiles have no hero rig. Their release already played at
+  // attack time, so use a dry impact instead of the melee swing fallback.
+  if (ev.sourceKind === "ranged" || ev.sourceKind === "tower" || ev.sourceKind === "core" || ev.sourceKind === "turret") {
+    return "arrow-hit";
+  }
   const hero =
     typeof ev.heroIndex === "number"
       ? HEROES[((ev.heroIndex % HEROES.length) + HEROES.length) % HEROES.length]
@@ -267,11 +272,10 @@ export function createRunespireSoundDirector(options?: {
   const killerMultiKill = new Map<string, { count: number; lastMs: number }>();
   let matchEndedAnnounced = false;
 
-  // Smoothed procedural synth fallback (disabled ambient drone so real BGM shines cleanly)
+  // Short, dry cues while a sample is unavailable.
   const fallbackSynth = createRunespireAudioSynth({
     masterVolume: 0.72,
     autoAttachUnlock: false,
-    enableAmbientDrone: false,
   });
 
   const mixer = createGameAudioMixer({
@@ -308,6 +312,8 @@ export function createRunespireSoundDirector(options?: {
   mixer.subscribeSettings(syncFallbackSettings);
 
   function resetMatchTracking(): void {
+    seenEventIds.clear();
+    fallbackSynth.resetEventHistory();
     matchFirstBloodDone = false;
     killerMultiKill.clear();
     matchEndedAnnounced = false;
@@ -351,6 +357,16 @@ export function createRunespireSoundDirector(options?: {
     }
   }
 
+  // stepOneTick can announce the result before the renderer drains the same
+  // core-death event. Guard both orders, including the voice queue interrupt.
+  function announceResult(won: boolean): boolean {
+    if (matchEndedAnnounced) return false;
+    matchEndedAnnounced = true;
+    const played = mixer.playSfx(won ? "victory-fanfare" : "defeat-dirge", { isGlobal: true, volume: 1 });
+    mixer.enqueueVoice(won ? "victory" : "defeat");
+    return played;
+  }
+
   function playEvent(ev: AudioEvent): boolean {
     if (seenEventIds.has(ev.id)) return false;
     seenEventIds.add(ev.id);
@@ -368,17 +384,8 @@ export function createRunespireSoundDirector(options?: {
     };
 
     // High-impact global events & announcer triggers
-    if (ev.kind === "victory") {
-      matchEndedAnnounced = true;
-      const ok = mixer.playSfx("victory-fanfare", { isGlobal: true, volume: 1.0, fallbackPayload: ev });
-      mixer.enqueueVoice("victory");
-      return ok;
-    }
-    if (ev.kind === "defeat") {
-      matchEndedAnnounced = true;
-      const ok = mixer.playSfx("defeat-dirge", { isGlobal: true, volume: 1.0, fallbackPayload: ev });
-      mixer.enqueueVoice("defeat");
-      return ok;
+    if (ev.kind === "victory" || ev.kind === "defeat") {
+      return announceResult(ev.kind === "victory");
     }
     if (ev.kind === "boss_awaken") {
       const ok = mixer.playSfx("dragon-roar", { isGlobal: true, volume: 1.0, fallbackPayload: ev });
@@ -561,10 +568,7 @@ export function createRunespireSoundDirector(options?: {
       mixer.enqueueVoice("welcome", { countInTelemetry: false });
     },
     onMatchEnd(playerWon: boolean): void {
-      if (matchEndedAnnounced) return;
-      matchEndedAnnounced = true;
-      mixer.playSfx(playerWon ? "victory-fanfare" : "defeat-dirge", { isGlobal: true, volume: 1.0 });
-      mixer.enqueueVoice(playerWon ? "victory" : "defeat");
+      announceResult(playerWon);
     },
     onReturnToLobby(): void {
       resetMatchTracking();

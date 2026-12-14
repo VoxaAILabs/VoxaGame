@@ -2,7 +2,7 @@
  * Runespire Vale (圣符峡谷) — Zero-File Dark Western Epic WebAudio Synthesizer
  *
  * Pure procedural WebAudio synthesis:
- * - Low brass warhorns & dark orchestral fifths (boss awaken, level up, kills, victory/defeat)
+ * - Short plucked notes & drum accents (boss awaken, level up, kills, victory/defeat)
  * - Heavy forged-steel clashes & armor impacts
  * - Elemental spells: volcanic bursts, shattering frost chimes, crackling thunder, seraphic harp
  * - Antique bronze UI clicks, coin clinks, stone spire collapses
@@ -55,15 +55,12 @@ export function createRunespireAudioSynth(options?: {
   readonly masterVolume?: number;
   readonly muted?: boolean;
   readonly autoAttachUnlock?: boolean;
-  readonly enableAmbientDrone?: boolean;
-}): RunespireAudioSynth {
+}): RunespireAudioSynth & { resetEventHistory(): void } {
   let ctx: AudioContext | null = null;
   let masterGain: GainNode | null = null;
   let compressor: DynamicsCompressorNode | null = null;
   let analyser: AnalyserNode | null = null;
   let noiseBuf: AudioBuffer | null = null;
-  let ambientOsc: OscillatorNode | null = null;
-  let ambientGain: GainNode | null = null;
 
   const analyserData = new Float32Array(256);
   let masterVolume = clamp(options?.masterVolume ?? 0.78, 0, 1.5);
@@ -118,21 +115,6 @@ export function createRunespireAudioSynth(options?: {
       analyser.connect(ctx.destination);
 
       noiseBuf = createNoiseBuffer(ctx, 1.2);
-
-      if (options?.enableAmbientDrone ?? true) {
-        const droneFilter = ctx.createBiquadFilter();
-        droneFilter.type = "lowpass";
-        droneFilter.frequency.value = 145;
-        ambientGain = ctx.createGain();
-        ambientGain.gain.value = 0.012;
-        ambientOsc = ctx.createOscillator();
-        ambientOsc.type = "triangle";
-        ambientOsc.frequency.value = 55;
-        ambientOsc.connect(droneFilter);
-        droneFilter.connect(ambientGain);
-        ambientGain.connect(compressor);
-        ambientOsc.start();
-      }
     } catch {
       ctx = null;
       return null;
@@ -207,15 +189,17 @@ export function createRunespireAudioSynth(options?: {
   function tone(
     audio: AudioContext,
     dest: AudioNode,
-    type: OscillatorType,
+    type: "triangle" | "sine",
     freqStart: number,
     freqEnd: number,
     startOffset: number,
-    dur: number,
+    duration: number,
     gainPeak: number,
     filterHz?: number,
   ): void {
     const t0 = audio.currentTime + startOffset;
+    // Keep pitch out of the tail, even on unusually long spell windups.
+    const dur = Math.min(duration, 0.18);
     const osc = audio.createOscillator();
     const g = audio.createGain();
     osc.type = type;
@@ -225,14 +209,13 @@ export function createRunespireAudioSynth(options?: {
     }
 
     g.gain.setValueAtTime(0.0001, t0);
-    g.gain.linearRampToValueAtTime(Math.max(0.0002, gainPeak * 0.88), t0 + Math.min(0.03, dur * 0.28));
+    g.gain.linearRampToValueAtTime(Math.max(0.0002, gainPeak * 0.88), t0 + Math.min(0.007, dur * 0.12));
     g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
 
-    const effectiveFilterHz = filterHz && filterHz > 0 ? filterHz : type === "sawtooth" ? 1650 : 0;
-    if (effectiveFilterHz > 0) {
+    if (filterHz && filterHz > 0) {
       const f = audio.createBiquadFilter();
       f.type = "lowpass";
-      f.frequency.setValueAtTime(effectiveFilterHz, t0);
+      f.frequency.setValueAtTime(filterHz, t0);
       osc.connect(f);
       f.connect(g);
     } else {
@@ -278,18 +261,17 @@ export function createRunespireAudioSynth(options?: {
     src.stop(t0 + dur + 0.02);
   }
 
-  function brassChord(
+  function pluckRun(
     audio: AudioContext,
     dest: AudioNode,
-    freqs: readonly number[],
-    startOffset: number,
-    dur: number,
-    gainPeak: number,
+    notes: readonly number[],
+    amp: number,
   ): void {
-    for (let i = 0; i < freqs.length; i++) {
-      const f = freqs[i]!;
-      tone(audio, dest, "sawtooth", f, f * 1.003, startOffset, dur, gainPeak / freqs.length, 920);
-      tone(audio, dest, "triangle", f * 0.5, f * 0.5, startOffset, dur, (gainPeak * 0.6) / freqs.length, 480);
+    for (let i = 0; i < notes.length; i++) {
+      const frequency = notes[i]!;
+      const offset = i * 0.096;
+      tone(audio, dest, "sine", frequency, frequency, offset, 0.16, 0.14 * amp);
+      noiseBurst(audio, dest, offset, 0.047, 0.09 * amp, "bandpass", 2600, 1100);
     }
   }
 
@@ -309,7 +291,7 @@ export function createRunespireAudioSynth(options?: {
         : kind === "ui_click"
           ? 35
           : 90;
-    const prev = lastPlayedAt.get(kind) ?? 0;
+    const prev = lastPlayedAt.get(kind) ?? -Infinity;
     if (nowMs - prev < minCooldownMs) return false;
     lastPlayedAt.set(kind, nowMs);
 
@@ -330,7 +312,7 @@ export function createRunespireAudioSynth(options?: {
       case "attack_melee":
         noiseBurst(audio, dest, 0, 0.14, 0.28 * amp, "bandpass", 1800, 520, 1.6);
         tone(audio, dest, "triangle", 280, 96, 0, 0.13, 0.22 * amp, 900);
-        tone(audio, dest, "sawtooth", 960, 420, 0.01, 0.08, 0.08 * amp, 1800);
+        tone(audio, dest, "sine", 960, 420, 0.01, 0.08, 0.08 * amp, 1800);
         break;
 
       case "attack_ranged":
@@ -344,76 +326,71 @@ export function createRunespireAudioSynth(options?: {
         break;
 
       case "crit":
-        tone(audio, dest, "sine", 190, 48, 0, 0.2, 0.36 * amp);
-        tone(audio, dest, "sawtooth", 587, 880, 0, 0.18, 0.18 * amp, 2400);
-        tone(audio, dest, "triangle", 1175, 1760, 0.02, 0.22, 0.14 * amp);
+        tone(audio, dest, "sine", 190, 48, 0, 0.18, 0.36 * amp);
+        tone(audio, dest, "sine", 587, 880, 0, 0.18, 0.18 * amp, 2400);
+        tone(audio, dest, "triangle", 1175, 1760, 0.02, 0.18, 0.14 * amp);
         noiseBurst(audio, dest, 0, 0.15, 0.3 * amp, "bandpass", 2200, 640, 1.4);
         break;
 
       case "skill_cast":
-        tone(audio, dest, "sawtooth", 220, 440, 0, 0.24, 0.18 * amp, 1500);
-        tone(audio, dest, "sine", 660, 990, 0.02, 0.28, 0.15 * amp);
-        noiseBurst(audio, dest, 0, 0.22, 0.22 * amp, "bandpass", 1600, 420, 1.5);
+        noiseBurst(audio, dest, 0, 0.19, 0.26 * amp, "bandpass", 1600, 420, 1.5);
+        tone(audio, dest, "sine", 1175, 1175, 0.018, 0.11, 0.1 * amp);
         break;
 
       case "ult_cast":
-        tone(audio, dest, "sine", 110, 38, 0, 0.55, 0.42 * amp);
-        brassChord(audio, dest, [146.83, 220, 293.66], 0, 0.62, 0.32 * amp);
-        noiseBurst(audio, dest, 0.02, 0.46, 0.34 * amp, "lowpass", 2600, 280, 1.1);
-        tone(audio, dest, "triangle", 880, 1318.5, 0.06, 0.42, 0.16 * amp);
+        tone(audio, dest, "sine", 142, 45, 0, 0.16, 0.4 * amp);
+        noiseBurst(audio, dest, 0.02, 0.37, 0.4 * amp, "lowpass", 2600, 280, 1.1);
+        noiseBurst(audio, dest, 0.075, 0.16, 0.24 * amp, "bandpass", 3000, 1100);
         break;
 
       case "item_use":
         tone(audio, dest, "triangle", 440, 660, 0, 0.16, 0.2 * amp);
-        tone(audio, dest, "sine", 880, 1320, 0.04, 0.2, 0.14 * amp);
+        tone(audio, dest, "sine", 880, 1320, 0.04, 0.18, 0.14 * amp);
         break;
 
       case "heal":
-        tone(audio, dest, "sine", 523.25, 523.25, 0, 0.32, 0.16 * amp);
-        tone(audio, dest, "sine", 659.25, 659.25, 0.06, 0.32, 0.16 * amp);
-        tone(audio, dest, "triangle", 783.99, 1046.5, 0.12, 0.36, 0.15 * amp);
+        pluckRun(audio, dest, [659, 784, 988], amp * 0.75);
         break;
 
       case "level_up":
-        brassChord(audio, dest, [293.66, 440, 587.33], 0, 0.52, 0.28 * amp);
-        tone(audio, dest, "triangle", 880, 1174.66, 0.14, 0.48, 0.2 * amp);
+        pluckRun(audio, dest, [587, 698, 880], amp);
         break;
 
       case "kill":
-        // Tight sub-bass lethal thud + crisp metallic dark-steel blade ring + crystal shimmer (zero brass)
-        tone(audio, dest, "sine", 118, 38, 0, 0.28, 0.4 * amp);
+        // Tight sub-bass lethal thud + crisp metallic dark-steel blade ring + crystal shimmer
+        tone(audio, dest, "sine", 118, 38, 0, 0.18, 0.4 * amp);
         noiseBurst(audio, dest, 0, 0.11, 0.32 * amp, "highpass", 3400, 1400, 1.4);
         tone(audio, dest, "triangle", 1760, 1318.5, 0.006, 0.18, 0.16 * amp, 4200);
-        tone(audio, dest, "sine", 2637, 2637, 0.03, 0.34, 0.11 * amp);
+        tone(audio, dest, "sine", 2637, 2637, 0.03, 0.18, 0.11 * amp);
         break;
 
       case "shutdown":
-        // Heavier sub impact + double metallic blade cleave + crystalline decay (zero brass)
-        tone(audio, dest, "sine", 96, 32, 0, 0.42, 0.44 * amp);
+        // Heavier sub impact + double metallic blade cleave + crystalline decay
+        tone(audio, dest, "sine", 96, 32, 0, 0.18, 0.44 * amp);
         noiseBurst(audio, dest, 0, 0.16, 0.34 * amp, "bandpass", 3200, 950, 1.5);
-        tone(audio, dest, "triangle", 1480, 987.77, 0.008, 0.24, 0.18 * amp, 3800);
-        tone(audio, dest, "sine", 2217.46, 1975.53, 0.04, 0.44, 0.13 * amp);
+        tone(audio, dest, "triangle", 1480, 987.77, 0.008, 0.18, 0.18 * amp, 3800);
+        tone(audio, dest, "sine", 2217.46, 1975.53, 0.04, 0.18, 0.13 * amp);
         break;
 
       case "tower_fall":
-        tone(audio, dest, "sine", 92, 28, 0, 0.72, 0.46 * amp);
+        tone(audio, dest, "sine", 92, 28, 0, 0.18, 0.46 * amp);
         noiseBurst(audio, dest, 0, 0.68, 0.38 * amp, "lowpass", 1200, 180, 0.9);
-        tone(audio, dest, "triangle", 1320, 420, 0.08, 0.34, 0.16 * amp);
+        tone(audio, dest, "triangle", 1320, 420, 0.08, 0.18, 0.16 * amp);
         break;
 
       case "boss_awaken":
-        brassChord(audio, dest, [73.42, 110, 146.83], 0, 0.95, 0.38 * amp);
-        noiseBurst(audio, dest, 0.04, 0.75, 0.32 * amp, "bandpass", 420, 140, 2.0);
+        noiseBurst(audio, dest, 0, 0.42, 0.42 * amp, "bandpass", 1450, 320, 0.7);
+        tone(audio, dest, "sine", 154, 52, 0.09, 0.15, 0.36 * amp);
         break;
 
       case "boss_slain":
-        brassChord(audio, dest, [146.83, 220, 293.66, 440], 0, 0.85, 0.36 * amp);
-        tone(audio, dest, "triangle", 587.33, 880, 0.2, 0.62, 0.22 * amp);
+        tone(audio, dest, "sine", 165, 46, 0, 0.16, 0.38 * amp);
+        noiseBurst(audio, dest, 0.04, 0.35, 0.36 * amp, "bandpass", 2700, 640, 0.8);
         break;
 
       case "rune_pickup":
-        tone(audio, dest, "sine", 587.33, 880, 0, 0.22, 0.18 * amp);
-        tone(audio, dest, "triangle", 880, 1174.66, 0.06, 0.26, 0.16 * amp);
+        tone(audio, dest, "sine", 587.33, 880, 0, 0.18, 0.18 * amp);
+        tone(audio, dest, "triangle", 880, 1174.66, 0.06, 0.16, 0.16 * amp);
         break;
 
       case "gold_coin":
@@ -427,8 +404,8 @@ export function createRunespireAudioSynth(options?: {
         break;
 
       case "recall":
-        tone(audio, dest, "sine", 330, 660, 0, 0.42, 0.16 * amp);
-        tone(audio, dest, "triangle", 495, 990, 0.08, 0.38, 0.12 * amp);
+        noiseBurst(audio, dest, 0, 0.34, 0.17 * amp, "bandpass", 760, 2300, 0.65);
+        pluckRun(audio, dest, [784, 659, 880], amp * 0.72);
         break;
 
       case "ward_place":
@@ -441,13 +418,11 @@ export function createRunespireAudioSynth(options?: {
         break;
 
       case "victory":
-        brassChord(audio, dest, [146.83, 220, 293.66], 0, 0.55, 0.34 * amp);
-        brassChord(audio, dest, [185, 293.66, 369.99, 587.33], 0.32, 0.85, 0.38 * amp);
+        pluckRun(audio, dest, [587, 740, 880, 1175], amp);
         break;
 
       case "defeat":
-        brassChord(audio, dest, [146.83, 174.61, 220], 0, 0.55, 0.32 * amp);
-        brassChord(audio, dest, [110, 130.81, 164.81], 0.36, 0.85, 0.34 * amp);
+        pluckRun(audio, dest, [1175, 880, 698, 587], amp * 0.84);
         break;
     }
 
@@ -502,22 +477,22 @@ export function createRunespireAudioSynth(options?: {
       const g = t * (heavy ? 1.2 : 1);
       const absorbed = (ev.absorbed ?? 0) > 0;
       noiseBurst(audio, dest, 0, 0.086, 0.44 * g, "bandpass", 2550 * jitter, 510, 0.79);
-      tone(audio, dest, "sine", 228 * jitter, heavy ? 44 : 69, 0, heavy ? 0.35 : 0.22, 0.31 * g);
+      tone(audio, dest, "sine", 228 * jitter, heavy ? 44 : 69, 0, heavy ? 0.18 : 0.12, 0.31 * g);
       noiseBurst(audio, dest, 0.01, heavy ? 0.44 : 0.24, 0.48 * g, "bandpass", 584 * jitter, 115, 0.79);
       if (absorbed || ev.isCrit) {
-        tone(audio, dest, "triangle", (absorbed ? 855 : 670) * jitter, absorbed ? 789 : 512, 0.009, 0.38, 0.098 * t);
+        tone(audio, dest, "triangle", (absorbed ? 855 : 670) * jitter, absorbed ? 789 : 512, 0.009, 0.18, 0.098 * t);
       }
       if (ev.incoming && heavy) {
-        tone(audio, dest, "sine", 124, 38, 0.016, 0.44, 0.27 * t);
+        tone(audio, dest, "sine", 124, 38, 0.016, 0.18, 0.27 * t);
       }
       return true;
     }
 
     if (raw === "echo" || raw === "frostTrail") {
       const isEcho = raw === "echo";
-      tone(audio, dest, "triangle", isEcho ? 1350 : 950, isEcho ? 855 : 475, 0.005, 0.29, 0.067 * t);
+      tone(audio, dest, "triangle", isEcho ? 1350 : 950, isEcho ? 855 : 475, 0.005, 0.18, 0.067 * t);
       noiseBurst(audio, dest, 0, 0.19, 0.29 * t, "bandpass", 3020, 480, 0.79);
-      tone(audio, dest, "sine", 185, isEcho ? 66 : 112, 0, 0.28, 0.18 * t);
+      tone(audio, dest, "sine", 185, isEcho ? 66 : 112, 0, 0.18, 0.18 * t);
       return true;
     }
 
@@ -527,37 +502,36 @@ export function createRunespireAudioSynth(options?: {
       const baseFreq = (HERO_CAST_FREQS[role % 15] ?? 330) * jitter;
       const scale = t * (isUlt ? 1.17 : 0.88);
       noiseBurst(audio, dest, 0, windup + 0.06, 0.28 * scale, "bandpass", 430, 2200, 0.79);
-      tone(audio, dest, "triangle", baseFreq * 0.6, baseFreq, 0, windup + 0.22, 0.105 * scale);
+      tone(audio, dest, "triangle", baseFreq * 0.6, baseFreq, 0, Math.min(windup, 0.16), 0.105 * scale);
       const heavyHero = role === 1 || role === 3;
-      tone(audio, dest, "sine", heavyHero ? 145 : 225, isUlt ? 39 : 68, windup, isUlt ? 0.67 : 0.33, (isUlt ? 0.44 : 0.22) * scale);
+      tone(audio, dest, "sine", heavyHero ? 145 : 225, isUlt ? 39 : 68, windup, 0.17, (isUlt ? 0.44 : 0.22) * scale);
       noiseBurst(audio, dest, windup, isUlt ? 0.79 : 0.46, 0.52 * scale, "bandpass", heavyHero ? 910 : 1890, 116, 0.79);
       if (role === 5) {
-        tone(audio, dest, "sine", 482, 985, windup, 0.46, 0.073 * scale);
-        tone(audio, dest, "triangle", 356, 764, windup + 0.087, 0.48, 0.06 * scale);
+        tone(audio, dest, "sine", 482, 985, windup, 0.18, 0.073 * scale);
+        tone(audio, dest, "triangle", 356, 764, windup + 0.087, 0.18, 0.06 * scale);
       } else if (role === 6) {
         noiseBurst(audio, dest, windup, 0.214, 0.4 * scale, "bandpass", 5200, 810, 0.79);
-        tone(audio, dest, "triangle", 835, 654, windup + 0.045, 0.23, 0.11 * scale);
+        tone(audio, dest, "triangle", 835, 654, windup + 0.045, 0.18, 0.11 * scale);
       } else if (role === 7) {
-        tone(audio, dest, "sine", 142, 52, windup, 0.25, 0.25 * scale);
-        tone(audio, dest, "triangle", 1320, 1072, 0.06, 0.22, 0.18 * scale);
+        tone(audio, dest, "sine", 142, 52, windup, 0.18, 0.25 * scale);
+        tone(audio, dest, "triangle", 1320, 1072, 0.06, 0.18, 0.18 * scale);
       } else if (role === 8) {
         noiseBurst(audio, dest, windup, 0.65, 0.46 * scale, "bandpass", 302, 61, 0.79);
       } else if (role === 9) {
         noiseBurst(audio, dest, windup, 0.17, 0.28 * scale, "bandpass", 5656, 1874, 0.79);
-        tone(audio, dest, "sawtooth", 953, 271, windup + 0.045, 0.25, 0.076 * scale);
+        tone(audio, dest, "sine", 953, 271, windup + 0.045, 0.18, 0.076 * scale);
       } else if (role === 10) {
         for (let k = 0; k < 3; k++) {
           tone(audio, dest, "sine", 1317 - k * 105, 1172, k * 0.118, 0.12, 0.096 * scale);
         }
-        tone(audio, dest, "triangle", 349, 698, windup, 0.42, 0.054 * scale);
+        tone(audio, dest, "triangle", 349, 698, windup, 0.18, 0.054 * scale);
       } else if (role === 11) {
-        for (const mult of [1, 2.017, 2.87]) {
-          tone(audio, dest, "sine", 190 * mult, 186 * mult, windup, 0.91, (0.146 * scale) / mult);
-        }
+        tone(audio, dest, "sine", 180, 67, windup, 0.13, 0.23 * scale);
+        noiseBurst(audio, dest, windup, 0.13, 0.19 * scale, "bandpass", 2110, 840);
         noiseBurst(audio, dest, windup, 0.39, 0.23 * scale, "bandpass", 178, 49, 0.79);
       } else if (role === 12) {
         tone(audio, dest, "triangle", 283, 1612, 0.01, 0.17, 0.084 * scale);
-        if (ev.slotIndex === 0) tone(audio, dest, "triangle", 1338, 351, 0.54, 0.19, 0.104 * scale);
+        if (ev.slotIndex === 0) tone(audio, dest, "triangle", 1338, 351, 0.54, 0.18, 0.104 * scale);
       } else if (role === 13) {
         noiseBurst(audio, dest, windup * 0.4, 0.31, 0.34 * scale, "bandpass", 1500, 154, 0.79);
         tone(audio, dest, "triangle", 215, 86, windup, 0.109, 0.26 * scale);
@@ -565,23 +539,23 @@ export function createRunespireAudioSynth(options?: {
         const notes = isUlt ? 4 : 2;
         for (let k = 0; k < notes; k++) {
           const f = baseFreq * [1, 1.5, 2, 2.5][k]!;
-          tone(audio, dest, "sine", f, f, windup + 0.087 * k, 0.67, (0.094 * scale) / (1 + k * 0.33));
+          tone(audio, dest, "sine", f, f, windup + 0.087 * k, 0.18, (0.094 * scale) / (1 + k * 0.33));
         }
       } else if (role === 0 || role === 4) {
-        tone(audio, dest, "sine", baseFreq * 1.5, baseFreq * 1.48, windup, 0.62, 0.092 * scale);
-        tone(audio, dest, "sine", baseFreq * 2, baseFreq * 2.01, windup + 0.048, 0.49, 0.048 * scale);
+        tone(audio, dest, "sine", baseFreq * 1.5, baseFreq * 1.48, windup, 0.18, 0.092 * scale);
+        tone(audio, dest, "sine", baseFreq * 2, baseFreq * 2.01, windup + 0.048, 0.18, 0.048 * scale);
       } else if (role === 2) {
         noiseBurst(audio, dest, windup + 0.05, 0.15, 0.3 * scale, "bandpass", 2800, 540, 0.79);
       } else if (role === 1) {
         noiseBurst(audio, dest, windup + 0.061, 0.51, 0.4 * scale, "bandpass", 327, 63, 0.79);
       } else {
-        tone(audio, dest, "triangle", 782, 166, windup + 0.016, 0.24, 0.124 * scale);
+        tone(audio, dest, "triangle", 782, 166, windup + 0.016, 0.18, 0.124 * scale);
       }
       return true;
     }
 
     if (raw === "slam") {
-      tone(audio, dest, "triangle", 132, 42, 0, 0.88, 0.32 * t);
+      tone(audio, dest, "sine", 132, 42, 0, 0.17, 0.32 * t);
       noiseBurst(audio, dest, 0.78, 0.49, 0.48 * t, "bandpass", 420, 66, 0.79);
       return true;
     }
@@ -590,8 +564,8 @@ export function createRunespireAudioSynth(options?: {
       return true;
     }
     if (raw === "item" || raw === "parry") {
-      tone(audio, dest, "triangle", 880, 1280, 0, 0.21, 0.118 * t);
-      tone(audio, dest, "sine", 1678, 930, 0.072, 0.25, 0.09 * t);
+      tone(audio, dest, "triangle", 880, 1280, 0, 0.15, 0.118 * t);
+      tone(audio, dest, "sine", 1678, 930, 0.072, 0.18, 0.09 * t);
       return true;
     }
 
@@ -638,6 +612,10 @@ export function createRunespireAudioSynth(options?: {
 
   return {
     unlock,
+    resetEventHistory(): void {
+      lastEventIdSeen.clear();
+      lastPlayedAt.clear();
+    },
     setMuted(nextMuted: boolean): void {
       muted = Boolean(nextMuted);
       if (masterGain && ctx && ctx.state !== "closed") {
@@ -698,13 +676,6 @@ export function createRunespireAudioSynth(options?: {
       if (disposed) return;
       disposed = true;
       detachGestureListeners();
-      try {
-        ambientOsc?.stop();
-      } catch {
-        // Ignore already-stopped oscillator
-      }
-      ambientOsc = null;
-      ambientGain = null;
       if (ctx && ctx.state !== "closed") {
         void ctx.close().catch(() => {});
       }

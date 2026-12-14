@@ -11,9 +11,87 @@ import {
   type SimWorldState,
 } from "../templates/runespire-vale/src/sim/index.ts";
 import { RunespireMinimapRenderer } from "../templates/runespire-vale/src/ui/minimap.ts";
+import { CubicFogRaster, FogField } from "../templates/runespire-vale/src/render/fog-field.ts";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const TEMPLATE_ROOT = path.resolve(__dirname, "../templates/runespire-vale");
+
+describe("Runespire fog presentation", () => {
+  const n = FOG_GRID_SIZE;
+  const at = (x: number, z: number) => z * n + x;
+
+  it("reconstructs the software fog on quarter-texel centres without wrap or RG cross-talk", () => {
+    const raster = new CubicFogRaster();
+    const values = new Float32Array(n * n);
+    const sample = (x: number, y: number, c: number) => raster.pixels[(raster.size * y + x) * 2 + c];
+    values[at(17, 50)] = 255;
+    raster.write(0, values);
+    raster.write(1, values.fill(255));
+    expect(sample(34, 100, 0)).toBe(Math.round(255 * (235 / 384) ** 2));
+    expect(sample(35, 101, 0)).toBe(sample(34, 100, 0));
+    expect(sample(33, 100, 0)).toBe(Math.round(255 * 121 * 235 / 384 ** 2));
+    expect(sample(34, 102, 0)).toBe(sample(33, 100, 0));
+    expect(sample(0, 0, 1)).toBe(255);
+    expect(sample(raster.size - 1, raster.size - 1, 1)).toBe(255);
+    values.fill(0);
+    values[at(0, 0)] = 255;
+    raster.write(0, values);
+    expect(sample(0, 0, 0)).toBe(Math.round(255 * (357 / 384) ** 2));
+    expect(sample(raster.size - 1, 0, 0)).toBe(0);
+    expect(sample(0, raster.size - 1, 0)).toBe(0);
+  });
+
+  it("softens diagonal LOS and explored edges independently without modifying either sim grid", () => {
+    const live = Uint8Array.from({ length: n * n }, (_, i) => i % n > Math.floor(i / n) ? 255 : 0);
+    const memory = Uint8Array.from({ length: n * n }, (_, i) => i % n > Math.floor(i / n) - 20 ? 255 : 0);
+    const field = new FogField();
+    field.update(live, memory, 0);
+    for (const [channel, x] of [[field.visible, 80], [field.explored, 60]] as const) {
+      const row = channel.current.slice(at(x - 6, 80), at(x + 8, 80));
+      expect(row[0]).toBe(0);
+      expect(row.at(-1)).toBe(255);
+      for (let i = 1; i < row.length; i++) {
+        expect(row[i]!).toBeGreaterThan(row[i - 1]!);
+        expect(row[i]! - row[i - 1]!).toBeLessThan(55);
+      }
+    }
+    expect(live[at(80, 80)]).toBe(0);
+    expect(memory[at(60, 80)]).toBe(0);
+    expect(field.visible.current[at(0, 80)]).toBe(0);
+    expect(field.visible.current[at(n - 1, 80)]).toBe(255);
+    expect(field.update(live, memory, 1 / 60)).toBe(false);
+  });
+
+  it("follows in-place reveal and conceal at the same rate across frame rates, then snaps on invalidation", () => {
+    const live = new Uint8Array(n * n);
+    const memory = live.slice();
+    const fast = new FogField();
+    const slow = new FogField();
+    for (const field of [fast, slow]) field.update(live, memory, 0);
+    live.fill(255);
+    memory.fill(255);
+    for (let frame = 0; frame < 6; frame++) fast.update(live, memory, 1 / 60);
+    for (let frame = 0; frame < 3; frame++) slow.update(live, memory, 1 / 30);
+    const value = fast.visible.current[0]!;
+    expect(value).toBeGreaterThan(0);
+    expect(value).toBeLessThan(255);
+    expect(value).toBeCloseTo(slow.visible.current[0]!, 3);
+    expect(value).toBe(fast.explored.current[0]!);
+    live.fill(0);
+    fast.update(live, memory, 1 / 60);
+    expect(fast.visible.current[0]!).toBeLessThan(value);
+    expect(fast.visible.current[0]!).toBeGreaterThan(0);
+    expect(fast.explored.current[0]!).toBeGreaterThan(value);
+    expect(sampleFogBufferAtWorld(live, 0, 0)).toBe(0);
+    fast.invalidate();
+    fast.update(live, memory, 0);
+    expect(fast.visible.current[0]).toBe(0);
+    expect(fast.explored.current[0]).toBe(255);
+    fast.invalidate();
+    fast.update(live, null, 0);
+    expect(fast.explored.current[0]).toBe(0);
+  });
+});
 
 function getInternalWorld(sim: ReturnType<typeof createRunespireSim>): SimWorldState {
   return (sim as unknown as { world: SimWorldState }).world;

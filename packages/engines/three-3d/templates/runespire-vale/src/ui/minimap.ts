@@ -13,7 +13,7 @@
  *     - All 298 real map trees (`MAP_TOPOLOGY.trees`) rendered as layered organic
  *       dark-fantasy woodland canopy clusters with ground shadows & sunlit crowns
  *  2. Lightweight live tactical overlay per frame:
- *     - Smooth 168×168 Fog of War projection (throttled & bilinear-filtered)
+ *     - Smooth 168×168 Fog of War projection (Gaussian filtered, temporally blended)
  *     - Active jungle camp pips, wards, lane minions, river runes, Elder Wyrm emblem
  *     - Sculpted turret shield icons with HP damage arcs & glowing crystal base cores
  *     - Circular champion portrait medallions cropped directly from `portraits-0..2.webp`
@@ -31,7 +31,8 @@ import {
   sampleGroundHeight,
   sampleRiverSignedDist,
 } from "../data/map-topology.ts";
-import { FOG_GRID_SIZE } from "../sim/vision.ts";
+import { FogField } from "../render/fog-field.ts";
+import { FOG_GRID_SIZE as FOG_RES, FOG_WORLD_HALF, FOG_WORLD_SPAN } from "../sim/vision.ts";
 import type {
   HeroEntity,
   HudSnapshot,
@@ -61,9 +62,8 @@ export interface MinimapFrameContext {
 
 const WORLD_HALF = MAP_TOPOLOGY.worldHalfExtent; // 50
 const WORLD_SPAN = WORLD_HALF * 2; // 100
-const FOG_WORLD_HALF = 72;
-const FOG_WORLD_SPAN = 144;
-const FOG_RES = 120; // Cropped [-50, 50] slice of the 168x168 fog grid
+const FOG_CROP = (FOG_WORLD_HALF - WORLD_HALF) * FOG_RES / FOG_WORLD_SPAN;
+const FOG_EXTENT = WORLD_SPAN * FOG_RES / FOG_WORLD_SPAN;
 
 function clamp(v: number, lo: number, hi: number): number {
   return v < lo ? lo : v > hi ? hi : v;
@@ -632,13 +632,12 @@ export class RunespireMinimapRenderer {
   private fogCanvas: HTMLCanvasElement | null = null;
   private fogCtx: CanvasRenderingContext2D | null = null;
   private fogImageData: ImageData | null = null;
-  private fogRawAlpha: Uint8Array = new Uint8Array(FOG_RES * FOG_RES);
-  private fogBlurAlpha: Uint8Array = new Uint8Array(FOG_RES * FOG_RES);
-  private exploredRawAlpha: Uint8Array = new Uint8Array(FOG_RES * FOG_RES);
-  private exploredBlurAlpha: Uint8Array = new Uint8Array(FOG_RES * FOG_RES);
+  private readonly fogField = new FogField();
+  private readonly fallbackFog = new Uint8Array(FOG_RES * FOG_RES);
   private readonly campLastKnownActive = new Map<number, boolean>();
   private readonly campExpectedRespawnAt = new Map<number, number>();
   private lastFogUpdateTimeSec = -999;
+  private lastFallbackTime = -999;
 
   constructor(size = MINIMAP_RESOLUTION) {
     this.size = size;
@@ -658,7 +657,9 @@ export class RunespireMinimapRenderer {
   }
 
   public resetFogCache(): void {
+    this.fogField.invalidate();
     this.lastFogUpdateTimeSec = -999;
+    this.lastFallbackTime = -999;
     this.campLastKnownActive.clear();
     this.campExpectedRespawnAt.clear();
   }
@@ -725,43 +726,15 @@ export class RunespireMinimapRenderer {
   ): void {
     if (!this.fogCanvas || !this.fogCtx || !this.fogImageData) return;
 
-    const dt = Math.abs(snapshot.timeSec - this.lastFogUpdateTimeSec);
-    if (dt >= 0.1 || this.lastFogUpdateTimeSec < 0) {
-      this.lastFogUpdateTimeSec = snapshot.timeSec;
-      const raw = this.fogRawAlpha;
-      const blur = this.fogBlurAlpha;
-      const expRaw = this.exploredRawAlpha;
-      const expBlur = this.exploredBlurAlpha;
-      const hasExplored = Boolean(exploredGrid && exploredGrid.length === FOG_GRID_SIZE * FOG_GRID_SIZE);
-
-      if (fogGrid && fogGrid.length === FOG_GRID_SIZE * FOG_GRID_SIZE) {
-        // Sample the [-50, 50] playable square from the unified 168x168 [-72, 72] fog & explored buffers
-        for (let py = 0; py < FOG_RES; py++) {
-          const wz = ((py + 0.5) / FOG_RES) * WORLD_SPAN - WORLD_HALF;
-          const gz = clamp(
-            Math.floor(((wz + FOG_WORLD_HALF) / FOG_WORLD_SPAN) * FOG_GRID_SIZE),
-            0,
-            FOG_GRID_SIZE - 1,
-          );
-          const rowOff = gz * FOG_GRID_SIZE;
-          for (let px = 0; px < FOG_RES; px++) {
-            const wx = ((px + 0.5) / FOG_RES) * WORLD_SPAN - WORLD_HALF;
-            const gx = clamp(
-              Math.floor(((wx + FOG_WORLD_HALF) / FOG_WORLD_SPAN) * FOG_GRID_SIZE),
-              0,
-              FOG_GRID_SIZE - 1,
-            );
-            const cellIdx = rowOff + gx;
-            const outIdx = py * FOG_RES + px;
-            const visVal = fogGrid[cellIdx] ?? 0;
-            raw[outIdx] = visVal;
-            expRaw[outIdx] = hasExplored ? (exploredGrid![cellIdx] ?? visVal) : visVal;
-          }
-        }
-      } else {
-        // Graceful fallback when fog buffer isn't provided (soft vision circles around allied units)
-        raw.fill(0);
-        expRaw.fill(0);
+    const dt = snapshot.timeSec - this.lastFogUpdateTimeSec;
+    if (dt < 0) this.fogField.invalidate();
+    let raw = fogGrid;
+    if (!raw || raw.length !== FOG_RES * FOG_RES) {
+      raw = this.fallbackFog;
+      if (dt < 0 || snapshot.timeSec - this.lastFallbackTime >= 0.1) {
+        this.lastFallbackTime = snapshot.timeSec;
+        // Older hosts may only supply a HUD snapshot. Retain the same
+        // approximate sight circles, now in full-world fog coordinates.
         const viewers: Array<{ x: number; z: number; r: number }> = [];
         for (const t of snapshot.towers) {
           if (!t.dead && t.team === snapshot.player.team) {
@@ -779,9 +752,9 @@ export class RunespireMinimapRenderer {
           }
         }
         for (let py = 0; py < FOG_RES; py++) {
-          const wz = ((py + 0.5) / FOG_RES) * WORLD_SPAN - WORLD_HALF;
+          const wz = ((py + 0.5) / FOG_RES) * FOG_WORLD_SPAN - FOG_WORLD_HALF;
           for (let px = 0; px < FOG_RES; px++) {
-            const wx = ((px + 0.5) / FOG_RES) * WORLD_SPAN - WORLD_HALF;
+            const wx = ((px + 0.5) / FOG_RES) * FOG_WORLD_SPAN - FOG_WORLD_HALF;
             let vis = 0;
             for (let k = 0; k < viewers.length; k++) {
               const v = viewers[k]!;
@@ -792,44 +765,14 @@ export class RunespireMinimapRenderer {
             }
             const outIdx = py * FOG_RES + px;
             raw[outIdx] = vis;
-            expRaw[outIdx] = vis;
           }
         }
       }
-
-      // 3x3 box blur for silky organic fog boundaries (zero blocky grid artifacts)
-      for (let y = 0; y < FOG_RES; y++) {
-        const y0 = y > 0 ? y - 1 : 0;
-        const y2 = y < FOG_RES - 1 ? y + 1 : FOG_RES - 1;
-        for (let x = 0; x < FOG_RES; x++) {
-          const x0 = x > 0 ? x - 1 : 0;
-          const x2 = x < FOG_RES - 1 ? x + 1 : FOG_RES - 1;
-          const sumVis =
-            raw[y0 * FOG_RES + x0]! +
-            raw[y0 * FOG_RES + x]! +
-            raw[y0 * FOG_RES + x2]! +
-            raw[y * FOG_RES + x0]! +
-            raw[y * FOG_RES + x]! +
-            raw[y * FOG_RES + x2]! +
-            raw[y2 * FOG_RES + x0]! +
-            raw[y2 * FOG_RES + x]! +
-            raw[y2 * FOG_RES + x2]!;
-          const sumExp =
-            expRaw[y0 * FOG_RES + x0]! +
-            expRaw[y0 * FOG_RES + x]! +
-            expRaw[y0 * FOG_RES + x2]! +
-            expRaw[y * FOG_RES + x0]! +
-            expRaw[y * FOG_RES + x]! +
-            expRaw[y * FOG_RES + x2]! +
-            expRaw[y2 * FOG_RES + x0]! +
-            expRaw[y2 * FOG_RES + x]! +
-            expRaw[y2 * FOG_RES + x2]!;
-          const outIdx = y * FOG_RES + x;
-          blur[outIdx] = Math.round(sumVis / 9);
-          expBlur[outIdx] = Math.round(sumExp / 9);
-        }
-      }
-
+    }
+    this.lastFogUpdateTimeSec = snapshot.timeSec;
+    if (this.fogField.update(raw, exploredGrid, dt) || dt !== 0) {
+      const blur = this.fogField.visible.current;
+      const expBlur = this.fogField.explored.current;
       // 2-tier Fog of War shading:
       // - Unexplored: deep obsidian-indigo (~190..202/255 alpha)
       // - Explored shroud: moody slate-indigo (~138..152/255 alpha)
@@ -853,7 +796,7 @@ export class RunespireMinimapRenderer {
 
     ctx.save();
     ctx.imageSmoothingEnabled = true;
-    ctx.drawImage(this.fogCanvas, 0, 0, size, size);
+    ctx.drawImage(this.fogCanvas, FOG_CROP, FOG_CROP, FOG_EXTENT, FOG_EXTENT, 0, 0, size, size);
     ctx.restore();
   }
 

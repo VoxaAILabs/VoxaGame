@@ -159,13 +159,13 @@
       "slotId": "audio-sfx-arcane-cast",
       "kind": "audio",
       "label": "圣符峡谷 Foley 音效：arcane-cast",
-      "adoptedHash": "359d9704535a6438bb958dd8b12ba7693880fd7ed79508b5c3f668a019fe62bb",
+      "adoptedHash": "d3fd0d05c407d219f5960a4f4bc6afeae122ee372afe2b642572c911cd7b0fb8",
       "adoptedPath": "assets/audio/sfx/arcane-cast.mp3",
       "provenance": {
         "source": "generated",
         "license": "pressmake-original",
         "provider": "ElevenLabs",
-        "model": "sound-generation"
+        "model": "eleven_text_to_sound_v2"
       }
     },
     {
@@ -185,65 +185,65 @@
       "slotId": "audio-sfx-bow-release",
       "kind": "audio",
       "label": "圣符峡谷 Foley 音效：bow-release",
-      "adoptedHash": "903b1b1b27309e8cfc91178b6e11243b898da579245db1b29cfbb3fd782257f1",
+      "adoptedHash": "7773975e105f647929008f01ed63396fe22d1569e9474362419fec9a543435af",
       "adoptedPath": "assets/audio/sfx/bow-release.mp3",
       "provenance": {
         "source": "generated",
         "license": "pressmake-original",
         "provider": "ElevenLabs",
-        "model": "sound-generation"
+        "model": "eleven_text_to_sound_v2"
       }
     },
     {
       "slotId": "audio-sfx-defeat-dirge",
       "kind": "audio",
       "label": "圣符峡谷 Foley 音效：defeat-dirge",
-      "adoptedHash": "987aa436873a4bed07074b8bd9d13261f6c8c9ea649ad39e24b3414fc660be25",
+      "adoptedHash": "d95ee58b2848925c4bce31924399ed076616a1a28551396f4be4dd2aaa551133",
       "adoptedPath": "assets/audio/sfx/defeat-dirge.mp3",
       "provenance": {
         "source": "generated",
         "license": "pressmake-original",
         "provider": "ElevenLabs",
-        "model": "sound-generation"
+        "model": "eleven_text_to_sound_v2"
       }
     },
     {
       "slotId": "audio-sfx-dragon-roar",
       "kind": "audio",
       "label": "圣符峡谷 Foley 音效：dragon-roar",
-      "adoptedHash": "583fe5cd3c28887e787a31abdbf04559bdbeae4238d5a57a115edffea38f12b7",
+      "adoptedHash": "029b57f1d1e6acf3c65f8286c0d9641959a18570b2bc704c574a5c2df09ccb11",
       "adoptedPath": "assets/audio/sfx/dragon-roar.mp3",
       "provenance": {
         "source": "generated",
         "license": "pressmake-original",
         "provider": "ElevenLabs",
-        "model": "sound-generation"
+        "model": "eleven_text_to_sound_v2"
       }
     },
     {
       "slotId": "audio-sfx-fire-cast",
       "kind": "audio",
       "label": "圣符峡谷 Foley 音效：fire-cast",
-      "adoptedHash": "e2dfcb10444e1e3c00d4dbc4d0dae6ff9152c0c0fa7a707a7764360e446e741e",
+      "adoptedHash": "4309957ada088f6821f4f72a535ef245b316221c01507170c9e58a9c20b5b626",
       "adoptedPath": "assets/audio/sfx/fire-cast.mp3",
       "provenance": {
         "source": "generated",
         "license": "pressmake-original",
         "provider": "ElevenLabs",
-        "model": "sound-generation"
+        "model": "eleven_text_to_sound_v2"
       }
     },
     {
       "slotId": "audio-sfx-fire-impact",
       "kind": "audio",
       "label": "圣符峡谷 Foley 音效：fire-impact",
-      "adoptedHash": "a70e780a2fd5f39bee6023e73a9eaff67b31c7970a781fbced41f4fae91a83a7",
+      "adoptedHash": "beca29e2279ad626122737c46e3a61c8f6aa67af62d895cdbcb1ddc7ed8cb8b5",
       "adoptedPath": "assets/audio/sfx/fire-impact.mp3",
       "provenance": {
         "source": "generated",
         "license": "pressmake-original",
         "provider": "ElevenLabs",
-        "model": "sound-generation"
+        "model": "eleven_text_to_sound_v2"
       }
     },
     {
@@ -263,13 +263,13 @@
       "slotId": "audio-sfx-frost-cast",
       "kind": "audio",
       "label": "圣符峡谷 Foley 音效：frost-cast",
-      "adoptedHash": "5c9ae82e4405f795fdd9ee6981ad200ad3c735ed738380d0a0c1a01a364400a4",
+      "adoptedHash": "dc12e586beb30571bbfc728fc8e6c62484238871b839aba6f06f471d6950c89b",
       "adoptedPath": "assets/audio/sfx/frost-cast.mp3",
       "provenance": {
         "source": "generated",
         "license": "pressmake-original",
         "provider": "ElevenLabs",
-        "model": "sound-generation"
+        "model": "eleven_text_to_sound_v2"
       }
     },
     {
@@ -289,26 +289,26 @@
       "slotId": "audio-sfx-heal-cast",
       "kind": "audio",
       "label": "圣符峡谷 Foley 音效：heal-cast",
-      "adoptedHash": "82531f1645ab9f3229fdb210f5290a3b34edc1b83c2f1218a11c24e9ce7b621f",
+      "adoptedHash": "62dda0619c1d5e6261e5a5d006adc66c511fb0fe94ed8f779bb7a0538f602d74",
       "adoptedPath": "assets/audio/sfx/heal-cast.mp3",
       "provenance": {
         "source": "generated",
         "license": "pressmake-original",
         "provider": "ElevenLabs",
-        "model": "sound-generation"
+        "model": "eleven_text_to_sound_v2"
       }
     },
     {
       "slotId": "audio-sfx-heavy-cleave",
       "kind": "audio",
       "label": "圣符峡谷 Foley 音效：heavy-cleave",
-      "adoptedHash": "836227f3e67bd83de11d91eb7b668a87107addf4037d8d50489a42a994e0ca2c",
+      "adoptedHash": "d9d32f43d32891a980a44c3240b1ea66b76085759b2dbfde467dd0b4e9f64818",
       "adoptedPath": "assets/audio/sfx/heavy-cleave.mp3",
       "provenance": {
         "source": "generated",
         "license": "pressmake-original",
         "provider": "ElevenLabs",
-        "model": "sound-generation"
+        "model": "eleven_text_to_sound_v2"
       }
     },
     {
@@ -328,13 +328,13 @@
       "slotId": "audio-sfx-level-up",
       "kind": "audio",
       "label": "圣符峡谷 Foley 音效：level-up",
-      "adoptedHash": "86c523b1130eb9a7145f3019b7bfb1e153ed6fd22ff282945f8ebd2e8a9c5851",
+      "adoptedHash": "a0dfd6facfe99b26ce55ea1b36153582b37120999360b3e08034e9274f3d252b",
       "adoptedPath": "assets/audio/sfx/level-up.mp3",
       "provenance": {
         "source": "generated",
         "license": "pressmake-original",
         "provider": "ElevenLabs",
-        "model": "sound-generation"
+        "model": "eleven_text_to_sound_v2"
       }
     },
     {
@@ -354,91 +354,91 @@
       "slotId": "audio-sfx-melee-slash",
       "kind": "audio",
       "label": "圣符峡谷 Foley 音效：melee-slash",
-      "adoptedHash": "41815c915fbe03294e06992e4ba0bbbcf0e1fe2d6cf8178ba47d52c44650718f",
+      "adoptedHash": "1aac5a2101fd6cb1c4039ed6efb8820666dd0030261fed7ebab76579ac820454",
       "adoptedPath": "assets/audio/sfx/melee-slash.mp3",
       "provenance": {
         "source": "generated",
         "license": "pressmake-original",
         "provider": "ElevenLabs",
-        "model": "sound-generation"
+        "model": "eleven_text_to_sound_v2"
       }
     },
     {
       "slotId": "audio-sfx-recall-channel",
       "kind": "audio",
       "label": "圣符峡谷 Foley 音效：recall-channel",
-      "adoptedHash": "0a4600ee4ef1572b5cb3236246cfbf44700a932dba7b0879dbf99be7b880729e",
+      "adoptedHash": "c0080ac551b5fb78f9c4b2a3a70c78dd4d241082c5138c23dc29085ef0460186",
       "adoptedPath": "assets/audio/sfx/recall-channel.mp3",
       "provenance": {
         "source": "generated",
         "license": "pressmake-original",
         "provider": "ElevenLabs",
-        "model": "sound-generation"
+        "model": "eleven_text_to_sound_v2"
       }
     },
     {
       "slotId": "audio-sfx-rune-pickup",
       "kind": "audio",
       "label": "圣符峡谷 Foley 音效：rune-pickup",
-      "adoptedHash": "b8807aa4cd3e8f5fe7b7c8c60a2bf7e25ff710ab1e209e45be1851c71ab68454",
+      "adoptedHash": "b2f97ebf43d54f999a16f5e4f1ca845e6970c2f6aca1fa3171bae4c13f6e8e53",
       "adoptedPath": "assets/audio/sfx/rune-pickup.mp3",
       "provenance": {
         "source": "generated",
         "license": "pressmake-original",
         "provider": "ElevenLabs",
-        "model": "sound-generation"
+        "model": "eleven_text_to_sound_v2"
       }
     },
     {
       "slotId": "audio-sfx-shield-guard",
       "kind": "audio",
       "label": "圣符峡谷 Foley 音效：shield-guard",
-      "adoptedHash": "906a0dcea94376db42690771914114fa3c6accca08032efa333dfb8bb1dcd6b5",
+      "adoptedHash": "22f730e95233b7a4b72ed346a282923cb7eda35e38560f849a1217a814adb468",
       "adoptedPath": "assets/audio/sfx/shield-guard.mp3",
       "provenance": {
         "source": "generated",
         "license": "pressmake-original",
         "provider": "ElevenLabs",
-        "model": "sound-generation"
+        "model": "eleven_text_to_sound_v2"
       }
     },
     {
       "slotId": "audio-sfx-shop-buy",
       "kind": "audio",
       "label": "圣符峡谷 Foley 音效：shop-buy",
-      "adoptedHash": "d0005c36a415f98dbd8c3a0f71773356673cb2e6500e22c047f0b1c4d720ea53",
+      "adoptedHash": "c4b991513a8b93b2c19c3f59af220a984f3c14b59f9b40f28b7f45839dd33522",
       "adoptedPath": "assets/audio/sfx/shop-buy.mp3",
       "provenance": {
         "source": "generated",
         "license": "pressmake-original",
         "provider": "ElevenLabs",
-        "model": "sound-generation"
+        "model": "eleven_text_to_sound_v2"
       }
     },
     {
       "slotId": "audio-sfx-tower-destroy",
       "kind": "audio",
       "label": "圣符峡谷 Foley 音效：tower-destroy",
-      "adoptedHash": "6cf42c793cd8d62d9d1a416fedc63541c9e092227280d6f7f2f7612f77615711",
+      "adoptedHash": "a963cd580d8a7d59d9cfdc2627700dd6882d5a48cab938e154d00913521cc8f9",
       "adoptedPath": "assets/audio/sfx/tower-destroy.mp3",
       "provenance": {
         "source": "generated",
         "license": "pressmake-original",
         "provider": "ElevenLabs",
-        "model": "sound-generation"
+        "model": "eleven_text_to_sound_v2"
       }
     },
     {
       "slotId": "audio-sfx-tower-fire",
       "kind": "audio",
       "label": "圣符峡谷 Foley 音效：tower-fire",
-      "adoptedHash": "a068d98edb6d5c9a57ba7b8963d05a73dba9ea162e66ed1d3123b3c2062afc88",
+      "adoptedHash": "42ec4a6e7ab7941228b97a6a78d8713944bb7a74845e40231e32c40e33318576",
       "adoptedPath": "assets/audio/sfx/tower-fire.mp3",
       "provenance": {
         "source": "generated",
         "license": "pressmake-original",
         "provider": "ElevenLabs",
-        "model": "sound-generation"
+        "model": "eleven_text_to_sound_v2"
       }
     },
     {
@@ -458,26 +458,26 @@
       "slotId": "audio-sfx-victory-fanfare",
       "kind": "audio",
       "label": "圣符峡谷 Foley 音效：victory-fanfare",
-      "adoptedHash": "081481c882db309c3d5ec237e7b5caa97e8c7e687c9cd5c043f9c8f7149584fd",
+      "adoptedHash": "4eec4c7bff6806d975da3bc87eb442efccbc03ab7648bf9ce2382014d5a1cd51",
       "adoptedPath": "assets/audio/sfx/victory-fanfare.mp3",
       "provenance": {
         "source": "generated",
         "license": "pressmake-original",
         "provider": "ElevenLabs",
-        "model": "sound-generation"
+        "model": "eleven_text_to_sound_v2"
       }
     },
     {
       "slotId": "audio-bgm-arena-loop",
       "kind": "audio",
-      "label": "圣符峡谷暗黑史诗无缝循环配乐",
-      "adoptedHash": "6e6ab86b9d75ed15df4a8d653137abb9188555747c4ca5a85de6495b16172504",
+      "label": "圣符峡谷拨弦与手鼓循环配乐",
+      "adoptedHash": "2cb63ff6ed06db67ac4709940888257ea6540712e07796136e12ef9e700a08a8",
       "adoptedPath": "assets/audio/bgm/arena-loop.mp3",
       "provenance": {
         "source": "generated",
         "license": "pressmake-original",
         "provider": "ElevenLabs",
-        "model": "elevenlabs_sound_generation_crossfade_loop"
+        "model": "eleven_text_to_sound_v2"
       }
     },
     {

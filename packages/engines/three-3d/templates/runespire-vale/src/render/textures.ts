@@ -682,6 +682,7 @@ export function getVfxDecalTexture(rawKey: string): THREE.CanvasTexture {
 // ---------------------------------------------------------------------------
 
 export interface WorldFogUniforms {
+  readonly prefiltered: boolean;
   readonly uFogTex: { value: THREE.DataTexture };
   readonly uFogColor: { value: THREE.Color };
   readonly uFogSpan: { value: number };
@@ -715,10 +716,27 @@ export function injectWorldFogOfWar(
     shader.fragmentShader.replace(
       "#include <opaque_fragment>",
       `#include <opaque_fragment>
-      vec2 fowUv = clamp((vFogWorldXZ + uFogHalfSpan) / uFogSpan, 0.002, 0.998);
-      vec2 fowSample = texture2D(uFogTex, fowUv).rg;
-      float fowVis = fowSample.r;
-      float fowExp = fowSample.g;
+      vec2 fowDrift = 0.105 * sin(vFogWorldXZ.yx * vec2(1.17, 0.91) + vFogWorldXZ * 0.42);
+      vec2 fowUv = (vFogWorldXZ + fowDrift + uFogHalfSpan) / uFogSpan;
+      ${fogUniforms.prefiltered ? "vec2 fowSample = texture2D(uFogTex, fowUv).rg;" : `
+      // Cubic B-spline reconstruction. Each pair of adjacent coefficients
+      // becomes one hardware-linear lookup per axis (four fetches total).
+      vec2 fowSize = vec2(textureSize(uFogTex, 0));
+      vec2 fowP = fowUv * fowSize - 0.5;
+      vec2 fowT = fract(fowP);
+      vec2 fowS = 1.0 - fowT;
+      vec2 fowW0 = fowS * fowS * fowS / 6.0;
+      vec2 fowW3 = fowT * fowT * fowT / 6.0;
+      vec2 fowLeft = fowW0 + (4.0 + fowT * fowT * (3.0 * fowT - 6.0)) / 6.0;
+      vec2 fowCenter = floor(fowP) + 0.5;
+      vec2 fowLo = (fowCenter - fowW0 / fowLeft) / fowSize;
+      vec2 fowHi = (fowCenter + 1.0 + fowW3 / (1.0 - fowLeft)) / fowSize;
+      vec2 fowSample = mix(
+        mix(texture2D(uFogTex, fowHi).rg, texture2D(uFogTex, vec2(fowLo.x, fowHi.y)).rg, fowLeft.x),
+        mix(texture2D(uFogTex, vec2(fowHi.x, fowLo.y)).rg, texture2D(uFogTex, fowLo).rg, fowLeft.x),
+        fowLeft.y);`}
+      float fowVis = smoothstep(0.0, 1.0, fowSample.r);
+      float fowExp = smoothstep(0.0, 1.0, fowSample.g);
       float fowFog = 1.0 - fowVis;
       if (fowFog > 0.001) {
         float fowLuma = dot(gl_FragColor.rgb, vec3(0.2126, 0.7152, 0.0722));
@@ -739,7 +757,7 @@ export function attachWorldFogOfWar<T extends THREE.Material>(
 ): T {
   const prevCompile = mat.onBeforeCompile;
   const prevKey = mat.customProgramCacheKey?.bind(mat);
-  mat.customProgramCacheKey = () => `${prevKey ? prevKey() : ""}|fow:${cacheTag}`;
+  mat.customProgramCacheKey = () => `${prevKey ? prevKey() : ""}|fow:${cacheTag}:${fogUniforms.prefiltered}`;
   mat.onBeforeCompile = (shader, renderer) => {
     if (prevCompile) {
       prevCompile.call(mat, shader, renderer);
