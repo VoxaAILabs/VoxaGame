@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { lstat, mkdtemp, readFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { Type } from "typebox";
@@ -49,8 +49,18 @@ import {
   ACTOR_BUDGET_TIERS,
   AUDIO_ASSET_EXTENSIONS,
   AssetsManifestSchema,
+  BlenderAssetJobOrderSchema,
+  BlenderAssetJobReceiptSchema,
+  BlenderCapabilityReportSchema,
+  canRunBlenderJobMode,
   type ActorBudgetTier,
   type AssetOriginMode,
+  type BlenderAssetExecutor,
+  type BlenderAssetJobOrder,
+  type BlenderAssetJobReceipt,
+  type BlenderCapabilityReport,
+  type BlenderJobMode,
+  type BlenderLibraryRecipeId,
   DesignConstraintsSchema,
   EnvironmentAssetOrderSchema,
   EnvironmentLodTierSchema,
@@ -130,8 +140,12 @@ import {
   type ResolvedOperationInvocation,
 } from "./operation-registry.js";
 import {
+  BLENDER_CAPABILITIES_ACTION,
+  BLENDER_CAPABILITIES_TOOL_NAME,
   COMPILE_ENVIRONMENT_ASSET_ACTION,
   COMPILE_ENVIRONMENT_ASSET_TOOL_NAME,
+  RUN_BLENDER_ASSET_JOB_ACTION,
+  RUN_BLENDER_ASSET_JOB_TOOL_NAME,
   UNIFIED_READ_ONLY_TOOLS,
   UNIFIED_TOOL_NAMES,
   buildUnifiedHostTools,
@@ -444,6 +458,20 @@ export interface UnifiedHostToolCallbacks {
   onPlanProposed?: (p: ExecutionPlanProposal) => void;
   /** Optional structured progress event hook for environment asset compilation in creator streams. */
   onEnvironmentAssetEvent?: (event: EnvironmentAssetCompileStreamEvent) => void;
+  /** Optional controlled Blender Track B executor injected by host (never exposes raw host shell/Python). */
+  blenderExecutor?: BlenderAssetExecutor;
+  /** Optional structured progress event hook for controlled Blender Track B asset jobs. */
+  onBlenderAssetJobEvent?: (event: BlenderAssetJobStreamEvent) => void;
+}
+
+export interface BlenderAssetJobStreamEvent {
+  readonly type: "blender_asset_job";
+  readonly jobId: string;
+  readonly slotId: string;
+  readonly mode: BlenderJobMode;
+  readonly stage: string;
+  readonly detail: string;
+  readonly label: string;
 }
 
 export interface EnvironmentAssetCompileStreamEvent {
@@ -476,8 +504,14 @@ export interface UnifiedHostToolContext {
   mediaAsyncDefaults?: boolean;
   /** Optional explicit ceiling/override wait budget in ms. */
   mediaWaitBudgetMs?: number;
+  /** Optional controlled Blender Track B executor (takes precedence over callbacks.blenderExecutor if both set). */
+  blenderExecutor?: BlenderAssetExecutor;
   callbacks?: UnifiedHostToolCallbacks;
 }
+
+/** Alias preserving blueprint naming for host tool execution options & injected dependencies. */
+export type HostToolsOptions = UnifiedHostToolContext;
+export type HostToolDeps = UnifiedHostToolCallbacks;
 
 export interface UnifiedHostToolResult {
   ok: boolean;
@@ -504,6 +538,7 @@ export const READ_ONLY_TOOLS: ReadonlySet<string> = new Set([
   "pressmake_check_pixel_art",
   "pressmake_inspect_glb",
   "pressmake_blender_status",
+  "blender_capabilities",
   "pressmake_list_art_kit",
   "godot_status",
   "pressmake_ask_questionnaire",
@@ -1793,11 +1828,621 @@ async function executeCompileEnvironmentAssetOperation(
   }
 }
 
+function resolveBlenderExecutor(ctx: UnifiedHostToolContext): BlenderAssetExecutor | undefined {
+  return ctx.blenderExecutor ?? ctx.callbacks?.blenderExecutor;
+}
+
+function buildUnavailableBlenderCapabilityReport(reason: string): BlenderCapabilityReport {
+  return BlenderCapabilityReportSchema.parse({
+    available: false,
+    gltfExporterAvailable: false,
+    sandboxMode: "unavailable",
+    supportedRecipes: [],
+    maxConcurrency: 1,
+    defaultWallClockSec: 180,
+    reason,
+  });
+}
+
+function buildTrackAFallbackSuggestion(
+  order?: Pick<BlenderAssetJobOrder, "slotId" | "originMode" | "seed" | "recipeId">,
+): Record<string, unknown> {
+  const suggestedArchetype: EnvironmentArchetype =
+    order?.recipeId === "architectural-facade-block"
+      ? "street-block"
+      : order?.recipeId === "terrain-cliff-setpiece"
+        ? "terrain-chunk"
+        : "landmark-prop";
+  return {
+    track: "zero-blender",
+    recommendedTool: "pressmake_asset",
+    recommendedAction: COMPILE_ENVIRONMENT_ASSET_ACTION,
+    guidance:
+      "Automatically use Track A (offline compile_environment_asset or Voxa 3D + pressmake_process_3d_actor). Never invoke raw host Python/shell or ask the user to run Blender manually.",
+    ...(order
+      ? {
+          suggestedArgs: {
+            action: COMPILE_ENVIRONMENT_ASSET_ACTION,
+            slotId: order.slotId,
+            archetype: suggestedArchetype,
+            originMode: order.originMode,
+            seed: order.seed,
+            track: "zero-blender",
+          },
+        }
+      : {}),
+  };
+}
+
+function formatBlenderRecipeProgressLabel(
+  recipeId: BlenderLibraryRecipeId | undefined,
+  slotId: string,
+  stage: string,
+  detail: string,
+): string {
+  const recipeLabel =
+    recipeId === "hero-sports-car-lod0"
+      ? "主车模型 LOD0"
+      : recipeId === "hero-character-rigged"
+        ? "主角骨骼模型"
+        : recipeId === "architectural-facade-block"
+          ? "建筑立面模块"
+          : recipeId === "street-prop-hero"
+            ? "街头精细道具"
+            : recipeId === "terrain-cliff-setpiece"
+              ? "地形悬崖场景件"
+              : slotId;
+  const suffix = detail.trim() ? `（${detail.trim()}）` : stage.trim() ? `（${stage.trim()}）` : "";
+  return `正在通过 Blender 沙盒构建${recipeLabel}${suffix}`;
+}
+
+async function resolveSafeBlenderOutputDir(
+  workspaceDir: string,
+  slotId: string,
+  rawOutputDir: unknown,
+): Promise<string> {
+  if (rawOutputDir === undefined || rawOutputDir === null || rawOutputDir === "") {
+    const defaultRel = assertSafeRelativePosixPath(`assets/blender/${sanitizeEnvironmentSlotDirSegment(slotId)}`);
+    await resolveWorkspacePath(workspaceDir, `${defaultRel}/receipt.json`, { allowMissingLeaf: true });
+    return defaultRel;
+  }
+  if (typeof rawOutputDir !== "string") {
+    throw new Error("outputDir must be a safe workspace-relative POSIX path string under assets/");
+  }
+  const trimmed = rawOutputDir.trim().replace(/\/+$/g, "");
+  if (!trimmed) {
+    throw new Error("outputDir must be a non-empty workspace-relative POSIX path under assets/");
+  }
+  if (trimmed.includes("\\") || /^[a-zA-Z]:/.test(trimmed) || trimmed.startsWith("/")) {
+    throw new Error(`Invalid outputDir "${rawOutputDir}": must be a relative POSIX path inside workspace assets/`);
+  }
+  const safeRel = assertSafeRelativePosixPath(trimmed);
+  if (safeRel !== "assets" && !safeRel.startsWith("assets/")) {
+    throw new Error(`Invalid outputDir "${safeRel}": Blender assets must be written inside assets/`);
+  }
+  if (isOfflineArtSourcePath(safeRel)) {
+    throw new Error(`Invalid outputDir "${safeRel}": Blender outputDir cannot live inside art-source/`);
+  }
+  assertTrackedSourcePath(`${safeRel}/receipt.json`);
+  await resolveWorkspacePath(workspaceDir, `${safeRel}/receipt.json`, { allowMissingLeaf: true });
+  return safeRel;
+}
+
+async function executeBlenderCapabilitiesOperation(
+  ctx: UnifiedHostToolContext,
+  rawArgs: Record<string, unknown>,
+): Promise<UnifiedHostToolResult & { errorCode?: string; cancelled?: boolean }> {
+  const abortSignal = ctx.signal;
+  if (abortSignal?.aborted) {
+    return {
+      ok: false,
+      cancelled: true,
+      errorCode: "ABORTED",
+      text: "Error: Blender capability probe was aborted.",
+    };
+  }
+  try {
+    const verifySandbox = typeof rawArgs.verifySandbox === "boolean" ? rawArgs.verifySandbox : undefined;
+    const executor = resolveBlenderExecutor(ctx);
+    if (!executor) {
+      const capability = buildUnavailableBlenderCapabilityReport(
+        "No controlled Blender executor is wired on this host; automatically use Track A (compile_environment_asset / Voxa 3D).",
+      );
+      const payload: Record<string, unknown> = {
+        ok: true,
+        available: capability.available,
+        gltfExporterAvailable: capability.gltfExporterAvailable,
+        sandboxMode: capability.sandboxMode,
+        supportedRecipes: capability.supportedRecipes,
+        maxConcurrency: capability.maxConcurrency,
+        defaultWallClockSec: capability.defaultWallClockSec,
+        allowedModes: [],
+        track: "zero-blender",
+        capability,
+        fallbackTrackA: buildTrackAFallbackSuggestion(),
+      };
+      return { ok: true, text: JSON.stringify(payload, null, 2), details: payload };
+    }
+
+    const rawReport = await executor.probeCapabilities({
+      ...(verifySandbox !== undefined ? { verifySandbox } : {}),
+      ...(abortSignal ? { signal: abortSignal } : {}),
+    });
+    const capability = BlenderCapabilityReportSchema.parse(rawReport);
+    const allowedModes: BlenderJobMode[] = (["parametric-library", "sandboxed-script"] as const).filter((mode) =>
+      canRunBlenderJobMode(capability, mode),
+    );
+    const track = allowedModes.length > 0 ? "blender-managed" : "zero-blender";
+    const payload: Record<string, unknown> = {
+      ok: true,
+      available: capability.available,
+      ...(capability.version ? { version: capability.version } : {}),
+      gltfExporterAvailable: capability.gltfExporterAvailable,
+      sandboxMode: capability.sandboxMode,
+      ...(capability.sandboxVerification ? { sandboxVerification: capability.sandboxVerification } : {}),
+      supportedRecipes: capability.supportedRecipes,
+      maxConcurrency: capability.maxConcurrency,
+      defaultWallClockSec: capability.defaultWallClockSec,
+      allowedModes,
+      track,
+      ...(capability.reason ? { reason: capability.reason } : {}),
+      capability,
+      ...(track === "zero-blender" || !allowedModes.includes("sandboxed-script")
+        ? { fallbackTrackA: buildTrackAFallbackSuggestion() }
+        : {}),
+    };
+    return { ok: true, text: JSON.stringify(payload, null, 2), details: payload };
+  } catch (err) {
+    if (abortSignal?.aborted) {
+      return {
+        ok: false,
+        cancelled: true,
+        errorCode: "ABORTED",
+        text: "Error: Blender capability probe was aborted.",
+      };
+    }
+    return {
+      ok: false,
+      errorCode: "EXECUTION_ERROR",
+      text: `Error: ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+}
+
+async function executeRunBlenderAssetJobOperation(
+  ctx: UnifiedHostToolContext,
+  rawArgs: Record<string, unknown>,
+): Promise<UnifiedHostToolResult & { errorCode?: string; cancelled?: boolean }> {
+  const abortSignal = ctx.signal;
+  if (abortSignal?.aborted) {
+    return {
+      ok: false,
+      cancelled: true,
+      errorCode: "ABORTED",
+      text: "Error: Blender asset job was aborted.",
+    };
+  }
+  try {
+    const {
+      action: _omitAction,
+      outputDir: rawOutputDir,
+      scriptSource: rawScriptSource,
+      ...orderFields
+    } = rawArgs;
+
+    const slotId = typeof orderFields.slotId === "string" ? orderFields.slotId.trim() : "";
+    if (!slotId) {
+      return {
+        ok: false,
+        errorCode: "INVALID_ARGUMENTS",
+        text: "Error: run_blender_asset_job requires a non-empty string slotId.",
+      };
+    }
+
+    const safeOutputDir = await resolveSafeBlenderOutputDir(ctx.workspaceDir, slotId, rawOutputDir);
+
+    if (rawScriptSource !== undefined && typeof rawScriptSource !== "string") {
+      return {
+        ok: false,
+        errorCode: "INVALID_ARGUMENTS",
+        text: "Error: scriptSource must be a string when provided.",
+      };
+    }
+    const scriptSource = typeof rawScriptSource === "string" ? rawScriptSource : undefined;
+    let scriptSourceSha256 =
+      typeof orderFields.scriptSourceSha256 === "string" ? orderFields.scriptSourceSha256.trim() : undefined;
+    if (scriptSource !== undefined) {
+      const computedSha = sha256Hex(Buffer.from(scriptSource, "utf8"));
+      if (scriptSourceSha256 && scriptSourceSha256.toLowerCase() !== computedSha.toLowerCase()) {
+        return {
+          ok: false,
+          errorCode: "INVALID_ARGUMENTS",
+          text: "Error: scriptSourceSha256 does not match the SHA-256 digest of scriptSource.",
+        };
+      }
+      scriptSourceSha256 = computedSha;
+    }
+
+    const lockedStrictOriginal = shouldAutoLockStrictOriginalEnvironment(ctx);
+    const resolvedOriginMode: AssetOriginMode = lockedStrictOriginal
+      ? "strict-original"
+      : orderFields.originMode === "platform-licensed"
+        ? "platform-licensed"
+        : "strict-original";
+
+    const jobId =
+      typeof orderFields.jobId === "string" && orderFields.jobId.trim().length > 0
+        ? orderFields.jobId.trim()
+        : `blender-${sanitizeEnvironmentSlotDirSegment(slotId)}-${randomUUID().slice(0, 8)}`;
+
+    const parsedOrderResult = BlenderAssetJobOrderSchema.safeParse({
+      ...orderFields,
+      jobId,
+      slotId,
+      originMode: resolvedOriginMode,
+      ...(scriptSourceSha256 !== undefined ? { scriptSourceSha256 } : {}),
+    });
+    if (!parsedOrderResult.success) {
+      return {
+        ok: false,
+        errorCode: "INVALID_ARGUMENTS",
+        text: `Error: Invalid BlenderAssetJobOrder: ${parsedOrderResult.error.issues.map((i) => `${i.path.join(".") || "order"}: ${i.message}`).join("; ")}`,
+      };
+    }
+    const parsedOrder = parsedOrderResult.data;
+    const fallbackTrackA = buildTrackAFallbackSuggestion(parsedOrder);
+
+    const executor = resolveBlenderExecutor(ctx);
+    if (!executor) {
+      const capability = buildUnavailableBlenderCapabilityReport(
+        "No controlled Blender executor is configured on this host.",
+      );
+      const payload: Record<string, unknown> = {
+        ok: false,
+        status: "unavailable",
+        errorCode: "BLENDER_UNAVAILABLE",
+        mode: parsedOrder.mode,
+        sandboxMode: capability.sandboxMode,
+        reason: capability.reason,
+        capability,
+        fallbackTrackA,
+      };
+      return {
+        ok: false,
+        errorCode: "BLENDER_UNAVAILABLE",
+        text: JSON.stringify(payload, null, 2),
+        details: payload,
+      };
+    }
+
+    const capability = BlenderCapabilityReportSchema.parse(
+      await executor.probeCapabilities({
+        verifySandbox: parsedOrder.mode === "sandboxed-script",
+        ...(abortSignal ? { signal: abortSignal } : {}),
+      }),
+    );
+
+    if (!capability.available || !capability.gltfExporterAvailable || capability.sandboxMode === "unavailable") {
+      const reason =
+        capability.reason ??
+        "Local Blender CLI or glTF exporter is unavailable; falling back to Track A zero-Blender pipeline.";
+      const payload: Record<string, unknown> = {
+        ok: false,
+        status: "unavailable",
+        errorCode: "BLENDER_UNAVAILABLE",
+        mode: parsedOrder.mode,
+        sandboxMode: capability.sandboxMode,
+        reason,
+        capability,
+        fallbackTrackA,
+      };
+      return {
+        ok: false,
+        errorCode: "BLENDER_UNAVAILABLE",
+        text: JSON.stringify(payload, null, 2),
+        details: payload,
+      };
+    }
+
+    if (!canRunBlenderJobMode(capability, parsedOrder.mode)) {
+      const reason =
+        parsedOrder.mode === "sandboxed-script"
+          ? `Blender mode "sandboxed-script" is rejected because host sandboxMode is "${capability.sandboxMode}" (requires verified "os-sandbox-verified"). Use parametric-library recipes or Track A compile_environment_asset instead.`
+          : `Blender mode "${parsedOrder.mode}" is not permitted under host sandboxMode "${capability.sandboxMode}".`;
+      const payload: Record<string, unknown> = {
+        ok: false,
+        status: "sandbox_rejected",
+        errorCode: "SANDBOX_REJECTED",
+        mode: parsedOrder.mode,
+        sandboxMode: capability.sandboxMode,
+        supportedRecipes: capability.supportedRecipes,
+        reason,
+        capability,
+        fallbackTrackA,
+      };
+      return {
+        ok: false,
+        errorCode: "SANDBOX_REJECTED",
+        text: JSON.stringify(payload, null, 2),
+        details: payload,
+      };
+    }
+
+    if (
+      parsedOrder.mode === "parametric-library" &&
+      parsedOrder.recipeId !== undefined &&
+      capability.supportedRecipes.length > 0 &&
+      !capability.supportedRecipes.includes(parsedOrder.recipeId)
+    ) {
+      const reason = `Blender parametric recipe "${parsedOrder.recipeId}" is not supported by this host (supported: ${capability.supportedRecipes.join(", ")}).`;
+      const payload: Record<string, unknown> = {
+        ok: false,
+        status: "sandbox_rejected",
+        errorCode: "UNSUPPORTED_RECIPE",
+        mode: parsedOrder.mode,
+        sandboxMode: capability.sandboxMode,
+        supportedRecipes: capability.supportedRecipes,
+        reason,
+        capability,
+        fallbackTrackA,
+      };
+      return {
+        ok: false,
+        errorCode: "UNSUPPORTED_RECIPE",
+        text: JSON.stringify(payload, null, 2),
+        details: payload,
+      };
+    }
+
+    const events: BlenderAssetJobStreamEvent[] = [];
+    const emitProgress = (stage: string, detail: string) => {
+      const event: BlenderAssetJobStreamEvent = {
+        type: "blender_asset_job",
+        jobId: parsedOrder.jobId,
+        slotId: parsedOrder.slotId,
+        mode: parsedOrder.mode,
+        stage,
+        detail,
+        label: formatBlenderRecipeProgressLabel(parsedOrder.recipeId, parsedOrder.slotId, stage, detail),
+      };
+      events.push(event);
+      ctx.callbacks?.onBlenderAssetJobEvent?.(event);
+    };
+
+    emitProgress("queued", "初始化受控 Blender 作业");
+    const rawReceipt = await executor.runAssetJob(parsedOrder, {
+      workspaceDir: ctx.workspaceDir,
+      outputRelDir: safeOutputDir,
+      ...(scriptSource !== undefined ? { scriptSource } : {}),
+      ...(abortSignal ? { signal: abortSignal } : {}),
+      onProgress: emitProgress,
+    });
+    const receipt: BlenderAssetJobReceipt = BlenderAssetJobReceiptSchema.parse(rawReceipt);
+
+    const completed = receipt.status === "completed";
+
+    // Strict post-execution receipt audit:
+    // 1. Every reported artifact path MUST stay strictly under THIS invocation's `safeOutputDir`
+    //    (rejecting stale cross-directory cache reuse such as assets/one when assets/two was requested).
+    // 2. When status === "completed", every reported artifact file MUST physically exist on disk
+    //    as a non-symlink regular file with non-zero bytes inside the workspace.
+    const reportedArtifactPaths = [
+      receipt.rawBlendRelPath,
+      receipt.rawGlbRelPath,
+      ...receipt.lodEntries.map((entry) => entry.glbRelPath),
+    ].filter((rel): rel is string => typeof rel === "string" && rel.length > 0);
+
+    for (const rel of reportedArtifactPaths) {
+      let safeRel: string;
+      try {
+        safeRel = assertSafeRelativePosixPath(rel);
+      } catch {
+        const reason = `Blender executor returned an unsafe artifact path "${rel}" outside requested outputDir "${safeOutputDir}".`;
+        emitProgress("failed", reason);
+        const payload: Record<string, unknown> = {
+          ok: false,
+          status: "failed",
+          errorCode: "BLENDER_OUTPUT_SCOPE_MISMATCH",
+          outputDir: safeOutputDir,
+          offendingPath: rel,
+          reason,
+          receipt,
+          capability,
+          events,
+          fallbackTrackA,
+        };
+        return {
+          ok: false,
+          errorCode: "BLENDER_OUTPUT_SCOPE_MISMATCH",
+          text: JSON.stringify(payload, null, 2),
+          details: payload,
+        };
+      }
+
+      if (!safeRel.startsWith(`${safeOutputDir}/`)) {
+        const reason = `Blender executor returned artifact path "${safeRel}" outside requested outputDir "${safeOutputDir}".`;
+        emitProgress("failed", reason);
+        const payload: Record<string, unknown> = {
+          ok: false,
+          status: "failed",
+          errorCode: "BLENDER_OUTPUT_SCOPE_MISMATCH",
+          outputDir: safeOutputDir,
+          offendingPath: safeRel,
+          reason,
+          receipt,
+          capability,
+          events,
+          fallbackTrackA,
+        };
+        return {
+          ok: false,
+          errorCode: "BLENDER_OUTPUT_SCOPE_MISMATCH",
+          text: JSON.stringify(payload, null, 2),
+          details: payload,
+        };
+      }
+
+      if (completed) {
+        let resolvedAbsPath: string;
+        try {
+          resolvedAbsPath = await resolveWorkspacePath(ctx.workspaceDir, safeRel, {
+            allowMissingLeaf: false,
+          });
+        } catch (err) {
+          const code = (err as NodeJS.ErrnoException | undefined)?.code;
+          const isMissing = code === "ENOENT";
+          const errorCode = isMissing ? "BLENDER_OUTPUT_MISSING" : "BLENDER_OUTPUT_SCOPE_MISMATCH";
+          const reason = isMissing
+            ? `Blender executor reported completed artifact "${safeRel}" inside "${safeOutputDir}", but the file does not exist on disk.`
+            : `Blender executor artifact "${safeRel}" failed workspace boundary verification: ${err instanceof Error ? err.message : String(err)}`;
+          emitProgress("failed", reason);
+          const payload: Record<string, unknown> = {
+            ok: false,
+            status: "failed",
+            errorCode,
+            outputDir: safeOutputDir,
+            offendingPath: safeRel,
+            reason,
+            receipt,
+            capability,
+            events,
+            fallbackTrackA,
+          };
+          return {
+            ok: false,
+            errorCode,
+            text: JSON.stringify(payload, null, 2),
+            details: payload,
+          };
+        }
+
+        const leafStat = await lstat(resolvedAbsPath).catch(() => null);
+        if (!leafStat || leafStat.isSymbolicLink() || !leafStat.isFile() || leafStat.size <= 0) {
+          const isSymlink = Boolean(leafStat?.isSymbolicLink());
+          const errorCode = isSymlink ? "BLENDER_OUTPUT_SCOPE_MISMATCH" : "BLENDER_OUTPUT_MISSING";
+          const reason = isSymlink
+            ? `Blender executor artifact "${safeRel}" is a forbidden symlink.`
+            : `Blender executor reported completed artifact "${safeRel}", but no non-empty regular file exists on disk.`;
+          emitProgress("failed", reason);
+          const payload: Record<string, unknown> = {
+            ok: false,
+            status: "failed",
+            errorCode,
+            outputDir: safeOutputDir,
+            offendingPath: safeRel,
+            reason,
+            receipt,
+            capability,
+            events,
+            fallbackTrackA,
+          };
+          return {
+            ok: false,
+            errorCode,
+            text: JSON.stringify(payload, null, 2),
+            details: payload,
+          };
+        }
+      }
+    }
+
+    emitProgress(
+      completed ? "done" : receipt.status,
+      completed ? `已输出 ${receipt.lodEntries.length} 个 LOD 产物` : (receipt.errorMessage ?? receipt.status),
+    );
+
+    const payload: Record<string, unknown> = {
+      ok: completed,
+      status: receipt.status,
+      lockedStrictOriginal,
+      outputDir: safeOutputDir,
+      receipt,
+      capability,
+      events,
+      ...(!completed ? { fallbackTrackA } : {}),
+    };
+
+    if (!completed) {
+      const errorCode =
+        receipt.status === "sandbox_rejected"
+          ? "SANDBOX_REJECTED"
+          : (receipt.errorCode ?? receipt.status.toUpperCase());
+      return {
+        ok: false,
+        errorCode,
+        text: JSON.stringify(payload, null, 2),
+        details: payload,
+      };
+    }
+
+    return {
+      ok: true,
+      text: JSON.stringify(payload, null, 2),
+      details: payload,
+    };
+  } catch (err) {
+    if (abortSignal?.aborted) {
+      return {
+        ok: false,
+        cancelled: true,
+        errorCode: "ABORTED",
+        text: "Error: Blender asset job was aborted.",
+      };
+    }
+    return {
+      ok: false,
+      errorCode: "EXECUTION_ERROR",
+      text: `Error: ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+}
+
 async function executeUnifiedHostToolInner(
   ctx: UnifiedHostToolContext,
   requestedToolName: string,
   requestedArgs: Record<string, unknown>,
 ): Promise<UnifiedHostToolResult> {
+  const isBlenderCapsCall =
+    requestedToolName === BLENDER_CAPABILITIES_TOOL_NAME ||
+    (requestedToolName === "pressmake_context" && requestedArgs.action === BLENDER_CAPABILITIES_ACTION);
+  if (isBlenderCapsCall) {
+    if (ctx.mode === "text") {
+      return Object.assign(
+        {
+          ok: false,
+          text: `Error: Tool "${requestedToolName}" is disabled in pure-text mode.`,
+          details: { errorCode: "TEXT_MODE_DISABLED" },
+        },
+        { errorCode: "TEXT_MODE_DISABLED" },
+      );
+    }
+    return executeBlenderCapabilitiesOperation(ctx, requestedArgs);
+  }
+  const isRunBlenderJobCall =
+    requestedToolName === RUN_BLENDER_ASSET_JOB_TOOL_NAME ||
+    (requestedToolName === "pressmake_asset" && requestedArgs.action === RUN_BLENDER_ASSET_JOB_ACTION);
+  if (isRunBlenderJobCall) {
+    if (ctx.mode === "text") {
+      return Object.assign(
+        {
+          ok: false,
+          text: `Error: Tool "${requestedToolName}" is disabled in pure-text mode.`,
+          details: { errorCode: "TEXT_MODE_DISABLED" },
+        },
+        { errorCode: "TEXT_MODE_DISABLED" },
+      );
+    }
+    if (ctx.mode === "plan") {
+      return Object.assign(
+        {
+          ok: false,
+          text: `Error: Tool "${requestedToolName}" (action "${RUN_BLENDER_ASSET_JOB_ACTION}") is blocked in Plan Mode (read-only). Submit a plan via pressmake_plan (submit_plan) or pressmake_submit_plan for creator approval first.`,
+        },
+        { errorCode: "PLAN_MODE_READ_ONLY" },
+      );
+    }
+    return executeRunBlenderAssetJobOperation(ctx, requestedArgs);
+  }
   const isCompileEnvCall =
     requestedToolName === COMPILE_ENVIRONMENT_ASSET_TOOL_NAME ||
     (requestedToolName === "pressmake_asset" && requestedArgs.action === COMPILE_ENVIRONMENT_ASSET_ACTION);

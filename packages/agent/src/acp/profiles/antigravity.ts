@@ -58,6 +58,31 @@ function parseAntigravityUsageJson(raw: string): AcpQuotaGroup[] | undefined {
   return groups.length > 0 ? groups : undefined;
 }
 
+export function buildAntigravitySessionMeta(params: {
+  systemPrompt?: string;
+  isForkOrResume?: boolean;
+  hostCapabilities?: Record<string, unknown>;
+}): Record<string, unknown> | undefined {
+  const systemPrompt = params.systemPrompt?.trim();
+  const hostCapabilities =
+    params.hostCapabilities && Object.keys(params.hostCapabilities).length > 0
+      ? { readOnly: true, ...params.hostCapabilities }
+      : undefined;
+  if (!systemPrompt && !hostCapabilities) return undefined;
+  return {
+    ...(systemPrompt
+      ? {
+          antigravity: {
+            systemPrompt: {
+              append: systemPrompt,
+            },
+          },
+        }
+      : {}),
+    ...(hostCapabilities ? { pressmake: hostCapabilities } : {}),
+  };
+}
+
 export const ANTIGRAVITY_ACP_PROFILE: AcpAgentProfile = {
   id: "antigravity",
   displayName: "Antigravity CLI",
@@ -118,14 +143,12 @@ export const ANTIGRAVITY_ACP_PROFILE: AcpAgentProfile = {
   },
 
   buildSessionMeta(params) {
-    if (!params.systemPrompt?.trim()) return undefined;
-    return {
-      antigravity: {
-        systemPrompt: {
-          append: params.systemPrompt.trim(),
-        },
-      },
+    const ext = params as {
+      systemPrompt?: string;
+      isForkOrResume?: boolean;
+      hostCapabilities?: Record<string, unknown>;
     };
+    return buildAntigravitySessionMeta(ext);
   },
 
   extractTierName(sessionResult) {

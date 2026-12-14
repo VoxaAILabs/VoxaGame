@@ -5,8 +5,12 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createRestrictedWorkspaceOps } from "@pressmake/core";
 import { extractAcpPlanAndQuestionnaire } from "./acp/acp-session.js";
+import { buildAntigravitySessionMeta } from "./acp/profiles/antigravity.js";
 import {
+  BlenderCapabilityReportSchema,
   ExternalCliSnapshotSchema,
+  defaultDeepCreationBudget,
+  type BlenderAssetExecutor,
   type CodingRunRequest,
   type ExecutionPlanProposal,
   type RuntimeEvent,
@@ -26,12 +30,14 @@ import {
   extractAcpExecuteCommand,
   extractAcpModels,
   extractPortableTranscript,
+  formatAcpHostCapabilityContext,
   isAcpExecuteCommandAllowed,
   matchBridgedMcpTool,
   normalizeAcpToolInput,
   probeAcpAgentStatus,
   resolveAcpIdleTimeoutMs,
   resolveMediaCapabilitiesStatus,
+  summarizeBlenderCapabilityForAcp,
 } from "./index.js";
 
 const tempDirs: string[] = [];
@@ -1854,5 +1860,130 @@ describe("AcpCodingSession end-to-end lifecycle (execute, stdio relay, fork/fall
     } finally {
       warnSpy.mockRestore();
     }
+  });
+
+  it("negotiates read-only host Blender capabilities and DeepCreation stage/budget in ACP session startup without weakening --sandbox or leaking host paths", async () => {
+    const tmp = await makeTempDir("pm-acp-negotiation-");
+    const ws = path.join(tmp, "ws");
+    await mkdir(ws, { recursive: true });
+    const fakeScript = path.join(tmp, "fake-acp.mjs");
+    const logPath = path.join(tmp, "acp-log.json");
+    await writeFile(fakeScript, FAKE_ACP_SERVER_SCRIPT, "utf8");
+    await chmod(fakeScript, 0o755);
+
+    // 1. Verify Antigravity launch args keep --sandbox and isolation flags intact
+    const launchArgs = await ANTIGRAVITY_ACP_PROFILE.buildLaunchArgs({
+      purpose: "execute",
+      permissionMode: "accept-edits",
+      sandbox: true,
+      isolatedConfigDir: path.join(tmp, "cfg"),
+    });
+    expect(launchArgs).toContain("--sandbox");
+    expect(launchArgs).toContain("--include-default-customizations=false");
+    expect(launchArgs).toContain("--process-per-session");
+
+    // 2. Verify host Blender summary strips executablePath and formats Track B / Track A accurately
+    const hostCap = BlenderCapabilityReportSchema.parse({
+      available: true,
+      executablePath: "/secret/local/Applications/Blender.app/Contents/MacOS/Blender",
+      version: "4.3.2",
+      gltfExporterAvailable: true,
+      sandboxMode: "library-only",
+      supportedRecipes: ["hero-sports-car-lod0", "street-prop-hero"],
+      maxConcurrency: 2,
+      defaultWallClockSec: 180,
+    });
+    const summary = summarizeBlenderCapabilityForAcp(hostCap);
+    expect(summary).toEqual({
+      track: "blender-managed",
+      available: true,
+      version: "4.3.2",
+      gltfExporterAvailable: true,
+      sandboxMode: "library-only",
+      allowedModes: ["parametric-library"],
+      supportedRecipes: ["hero-sports-car-lod0", "street-prop-hero"],
+      maxConcurrency: 2,
+      defaultWallClockSec: 180,
+    });
+    expect(JSON.stringify(summary)).not.toContain("/secret/local");
+
+    const promptText = formatAcpHostCapabilityContext({
+      blender: summary,
+      deepCreation: { stage: "asset-production", budget: defaultDeepCreationBudget("deep-aaa") },
+    });
+    expect(promptText).toContain("Track B");
+    expect(promptText).toContain("library-only");
+    expect(promptText).toContain("asset-production");
+    expect(promptText).toContain("maxWallClockMinutes=65");
+
+    expect(
+      buildAntigravitySessionMeta({
+        systemPrompt: "sys",
+        hostCapabilities: { blender: summary },
+      }),
+    ).toEqual({
+      antigravity: { systemPrompt: { append: "sys" } },
+      pressmake: { readOnly: true, blender: summary },
+    });
+
+    // 3. End-to-end ACP run forwards read-only _meta.pressmake & systemPrompt context while keeping --sandbox
+    const probeExecutor: BlenderAssetExecutor = {
+      probeCapabilities: vi.fn(async () => hostCap),
+      runAssetJob: vi.fn(),
+    };
+    const session = new AcpCodingSession({
+      agentId: "antigravity",
+      sandbox: true,
+      deepCreationStage: "asset-production",
+      deepCreationBudget: defaultDeepCreationBudget("auto-refine"),
+      spawnSpec: { command: process.execPath, argsPrefix: [fakeScript] },
+      env: {
+        ...process.env,
+        FAKE_ACP_SCENARIO: "execute-http",
+        FAKE_ACP_LOG: logPath,
+      } as Record<string, string>,
+      hostToolCallbacks: {
+        blenderExecutor: probeExecutor,
+      },
+    });
+
+    const result = await session.run(makeRunRequest(ws));
+    expect(result.settled).toBe(true);
+    expect(probeExecutor.probeCapabilities).toHaveBeenCalledTimes(1);
+
+    const logEntries = JSON.parse(await readFile(logPath, "utf8")) as Array<{
+      event: string;
+      args?: string[];
+      method?: string;
+      params?: Record<string, unknown>;
+    }>;
+    const spawnEntry = logEntries.find((e) => e.event === "spawn");
+    expect(spawnEntry?.args).toContain("--sandbox");
+
+    const sessionNewEntry = logEntries.find((e) => e.event === "rpc" && e.method === "session/new");
+    expect(sessionNewEntry).toBeDefined();
+    const meta = sessionNewEntry?.params?._meta as Record<string, unknown>;
+    expect(meta?.pressmake).toMatchObject({
+      readOnly: true,
+      blender: {
+        track: "blender-managed",
+        sandboxMode: "library-only",
+        allowedModes: ["parametric-library"],
+      },
+      deepCreation: {
+        stage: "asset-production",
+        budget: {
+          mode: "auto-refine",
+          maxWallClockMinutes: 15,
+        },
+      },
+    });
+    expect(JSON.stringify(meta)).not.toContain("/secret/local");
+    const agySysPrompt = (
+      (meta?.antigravity as Record<string, unknown>)?.systemPrompt as Record<string, unknown>
+    )?.append as string;
+    expect(agySysPrompt).toContain("[Host Production Capabilities & Stage Boundaries (Read-Only)]");
+    expect(agySysPrompt).toContain("Track B");
+    expect(agySysPrompt).toContain("asset-production");
   });
 });

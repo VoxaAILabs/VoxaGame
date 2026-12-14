@@ -1,9 +1,13 @@
 import {
   AssetOriginModeSchema,
   AssetProductionTrackSchema,
+  BlenderJobModeSchema,
+  BlenderLibraryRecipeIdSchema,
+  DEFAULT_BLENDER_MAX_OUTPUT_BYTES,
   EnvironmentArchetypeSchema,
   EnvironmentLodTierSchema,
   EnvironmentSlotColliderKindSchema,
+  MAX_BLENDER_OUTPUT_BYTES,
 } from "@pressmake/protocol";
 import type {
   CodexDynamicToolSpec,
@@ -27,7 +31,7 @@ export const UNIFIED_TOOL_NAMES = QUARANTINED_UNIFIED_TOOL_NAMES;
 
 export type UnifiedToolName = (typeof UNIFIED_TOOL_NAMES)[number];
 
-export type ContextToolAction = "stage_context" | "blender_status" | "art_kit_list";
+export type ContextToolAction = "stage_context" | "blender_status" | "blender_capabilities" | "art_kit_list";
 
 export type AssetReadOnlyAction =
   | "library_search"
@@ -45,6 +49,7 @@ export type AssetWriteAction =
   | "generate_3d_prop"
   | "inflate_image_to_3d"
   | "compile_environment_asset"
+  | "run_blender_asset_job"
   | "generate_kitbash"
   | "materialize_art_kit"
   | "process_3d_actor"
@@ -61,6 +66,7 @@ export type GodotToolAction = "status" | "run_headless" | "export_web";
 export const CONTEXT_TOOL_ACTIONS: readonly ContextToolAction[] = [
   "stage_context",
   "blender_status",
+  "blender_capabilities",
   "art_kit_list",
 ];
 
@@ -79,6 +85,7 @@ export const ASSET_CORE_WRITE_ACTIONS: readonly AssetWriteAction[] = [
   "generate_3d_prop",
   "inflate_image_to_3d",
   "compile_environment_asset",
+  "run_blender_asset_job",
   "generate_kitbash",
   "materialize_art_kit",
   "process_3d_actor",
@@ -88,6 +95,124 @@ export const ASSET_CORE_WRITE_ACTIONS: readonly AssetWriteAction[] = [
 
 export const COMPILE_ENVIRONMENT_ASSET_ACTION = "compile_environment_asset" as const;
 export const COMPILE_ENVIRONMENT_ASSET_TOOL_NAME = "compile_environment_asset" as const;
+export const BLENDER_CAPABILITIES_ACTION = "blender_capabilities" as const;
+export const BLENDER_CAPABILITIES_TOOL_NAME = "blender_capabilities" as const;
+export const RUN_BLENDER_ASSET_JOB_ACTION = "run_blender_asset_job" as const;
+export const RUN_BLENDER_ASSET_JOB_TOOL_NAME = "run_blender_asset_job" as const;
+
+export const BLENDER_CAPABILITIES_UNIFIED_DOC =
+  "`blender_capabilities` (probe controlled host Blender availability, glTF exporter, sandbox isolation mode `library-only|os-sandbox-verified|unavailable`, supported parametric recipes, concurrency & wall-clock budget)";
+
+export const RUN_BLENDER_ASSET_JOB_UNIFIED_DOC =
+  "`run_blender_asset_job` (controlled Track B Blender 3D asset production job via `parametric-library` or `sandboxed-script` when OS sandbox is verified; fail-closed with Track A `compile_environment_asset` fallback guidance when unavailable)";
+
+export const BLENDER_CAPABILITIES_INPUT_PROPERTIES: Readonly<Record<string, Record<string, unknown>>> =
+  Object.freeze({
+    verifySandbox: {
+      type: "boolean",
+      description:
+        "blender_capabilities: optional flag requesting active OS sandbox verification probe.",
+    },
+  });
+
+export const RUN_BLENDER_ASSET_JOB_INPUT_PROPERTIES: Readonly<Record<string, Record<string, unknown>>> =
+  Object.freeze({
+    jobId: {
+      type: "string",
+      minLength: 1,
+      maxLength: 120,
+      description: "run_blender_asset_job: optional deterministic job ID (auto-generated if omitted).",
+    },
+    slotId: {
+      type: "string",
+      minLength: 1,
+      maxLength: 120,
+      description: "run_blender_asset_job: target asset slot ID (defaults output to assets/blender/<slotId>/).",
+    },
+    mode: {
+      type: "string",
+      enum: [...BlenderJobModeSchema.options],
+      description:
+        'run_blender_asset_job: controlled Blender job mode ("parametric-library" in library-only/os-sandbox-verified, or "sandboxed-script" strictly in os-sandbox-verified).',
+    },
+    originMode: {
+      type: "string",
+      enum: [...AssetOriginModeSchema.options],
+      description:
+        'run_blender_asset_job: provenance mode ("strict-original" | "platform-licensed"; auto-locked to "strict-original" in strict zero-external-asset projects).',
+    },
+    seed: {
+      type: "integer",
+      description: "run_blender_asset_job: deterministic integer seed for reproducible geometry.",
+    },
+    recipeId: {
+      type: "string",
+      enum: [...BlenderLibraryRecipeIdSchema.options],
+      description:
+        "run_blender_asset_job: required for mode=\"parametric-library\" (hero-sports-car-lod0 | hero-character-rigged | architectural-facade-block | street-prop-hero | terrain-cliff-setpiece).",
+    },
+    recipeParams: {
+      type: "object",
+      description: "run_blender_asset_job: optional parameter bag for the selected parametric library recipe.",
+    },
+    scriptSource: {
+      type: "string",
+      description:
+        'run_blender_asset_job: sandboxed Blender script source (only permitted when sandboxMode === "os-sandbox-verified"; hashed to scriptSourceSha256 if omitted).',
+    },
+    scriptSourceSha256: {
+      type: "string",
+      minLength: 64,
+      maxLength: 64,
+      description:
+        'run_blender_asset_job: SHA-256 hex digest of scriptSource (required for mode="sandboxed-script").',
+    },
+    inputAssetHashes: {
+      type: "object",
+      additionalProperties: { type: "string" },
+      description: "run_blender_asset_job: optional map of input asset relative path to content hash.",
+    },
+    lodTargets: {
+      type: "object",
+      description:
+        "run_blender_asset_job: optional LOD triangle budgets ({ lod0MaxTris, lod1MaxTris, lod2MaxTris, preserveArticulatedNodes }).",
+      properties: {
+        lod0MaxTris: { type: "integer", minimum: 1, maximum: 200_000 },
+        lod1MaxTris: { type: "integer", minimum: 1, maximum: 200_000 },
+        lod2MaxTris: { type: "integer", minimum: 1, maximum: 200_000 },
+        preserveArticulatedNodes: { type: "boolean" },
+      },
+    },
+    preserveNodes: {
+      type: "array",
+      maxItems: 256,
+      items: { type: "string", minLength: 1, maxLength: 200 },
+      description: "run_blender_asset_job: optional articulated node names to preserve (e.g. Wheel_FL/FR/RL/RR).",
+    },
+    wallClockLimitSec: {
+      type: "integer",
+      minimum: 30,
+      maximum: 600,
+      description: "run_blender_asset_job: wall-clock execution budget in seconds (30-600, default 180).",
+    },
+    maxOutputBytes: {
+      type: "integer",
+      minimum: 1,
+      maximum: MAX_BLENDER_OUTPUT_BYTES,
+      description: `run_blender_asset_job: maximum output artifact bytes (default ${DEFAULT_BLENDER_MAX_OUTPUT_BYTES}).`,
+    },
+    offlineOnly: {
+      type: "boolean",
+      description: "run_blender_asset_job: enforce offline-only execution (default true).",
+    },
+    outputDir: {
+      type: "string",
+      minLength: 1,
+      maxLength: 256,
+      description:
+        "run_blender_asset_job: optional safe workspace-relative output directory under assets/ (defaults to assets/blender/<slotId>).",
+    },
+  });
 
 export const COMPILE_ENVIRONMENT_ASSET_UNIFIED_DOC =
   "`compile_environment_asset` (zero-Blender offline deterministic 3D environment GLB compiler: street-block/road-corridor/terrain-chunk/signage-kit/landmark-prop/foliage-cluster with embedded PBR PNGs, LODs & collision manifest)";
@@ -222,13 +347,70 @@ export const COMPILE_ENVIRONMENT_ASSET_INPUT_PROPERTIES: Readonly<Record<string,
     },
   });
 
+function mergeInputProperties(
+  props: Record<string, Record<string, unknown>>,
+  additions: Readonly<Record<string, Record<string, unknown>>>,
+  docTag: string,
+): void {
+  for (const [key, propSchema] of Object.entries(additions)) {
+    if (!Object.hasOwn(props, key)) {
+      props[key] = structuredClone(propSchema);
+      continue;
+    }
+    const existing = { ...props[key] };
+    if (Array.isArray(existing.enum) && Array.isArray(propSchema.enum)) {
+      existing.enum = Array.from(new Set([...existing.enum, ...propSchema.enum]));
+    }
+    if (typeof propSchema.description === "string") {
+      const existingDesc = typeof existing.description === "string" ? existing.description : "";
+      if (!existingDesc.includes(docTag)) {
+        existing.description = existingDesc ? `${existingDesc} | ${propSchema.description}` : propSchema.description;
+      }
+    }
+    props[key] = existing;
+  }
+}
+
+function appendUnifiedDoc(description: string, actionName: string, docSnippet: string): string {
+  if (description.includes(actionName)) return description;
+  return description.endsWith(".")
+    ? `${description.slice(0, -1)}; ${docSnippet}.`
+    : `${description}; ${docSnippet}.`;
+}
+
 function augmentUnifiedSpecsWithEnvironmentCompiler(
   specs: CodexDynamicToolSpec[],
   ctx: UnifiedToolAvailability,
 ): CodexDynamicToolSpec[] {
-  if (ctx.mode !== "execute") return specs;
+  if (ctx.mode === "text") return specs;
   return specs.map((spec) => {
-    if (spec.name !== "pressmake_asset") return spec;
+    if (spec.name === "pressmake_context") {
+      const cloned = structuredClone(spec);
+      const props = (cloned.inputSchema.properties ?? {}) as Record<string, Record<string, unknown>>;
+      const actionProp = props.action;
+      const existingEnum = Array.isArray(actionProp?.enum) ? [...actionProp.enum] : [];
+      if (!existingEnum.includes(BLENDER_CAPABILITIES_ACTION)) {
+        const statusIdx = existingEnum.indexOf("blender_status");
+        if (statusIdx >= 0) {
+          existingEnum.splice(statusIdx + 1, 0, BLENDER_CAPABILITIES_ACTION);
+        } else {
+          existingEnum.push(BLENDER_CAPABILITIES_ACTION);
+        }
+        if (actionProp) {
+          actionProp.enum = existingEnum;
+        }
+      }
+      mergeInputProperties(props, BLENDER_CAPABILITIES_INPUT_PROPERTIES, BLENDER_CAPABILITIES_ACTION);
+      cloned.inputSchema.properties = props;
+      cloned.description = appendUnifiedDoc(
+        cloned.description,
+        BLENDER_CAPABILITIES_ACTION,
+        BLENDER_CAPABILITIES_UNIFIED_DOC,
+      );
+      return cloned;
+    }
+
+    if (spec.name !== "pressmake_asset" || ctx.mode !== "execute") return spec;
     const cloned = structuredClone(spec);
     const props = (cloned.inputSchema.properties ?? {}) as Record<string, Record<string, unknown>>;
     const actionProp = props.action;
@@ -240,29 +422,31 @@ function augmentUnifiedSpecsWithEnvironmentCompiler(
       } else {
         existingEnum.push(COMPILE_ENVIRONMENT_ASSET_ACTION);
       }
-      if (actionProp) {
-        actionProp.enum = existingEnum;
+    }
+    if (!existingEnum.includes(RUN_BLENDER_ASSET_JOB_ACTION)) {
+      const envIdx = existingEnum.indexOf(COMPILE_ENVIRONMENT_ASSET_ACTION);
+      if (envIdx >= 0) {
+        existingEnum.splice(envIdx + 1, 0, RUN_BLENDER_ASSET_JOB_ACTION);
+      } else {
+        existingEnum.push(RUN_BLENDER_ASSET_JOB_ACTION);
       }
     }
-    for (const [key, propSchema] of Object.entries(COMPILE_ENVIRONMENT_ASSET_INPUT_PROPERTIES)) {
-      if (!Object.hasOwn(props, key)) {
-        props[key] = structuredClone(propSchema);
-      } else if (typeof propSchema.description === "string") {
-        const existingDesc = typeof props[key]?.description === "string" ? props[key]!.description : "";
-        if (!existingDesc.includes("compile_environment_asset")) {
-          props[key] = {
-            ...props[key],
-            description: existingDesc ? `${existingDesc} | ${propSchema.description}` : propSchema.description,
-          };
-        }
-      }
+    if (actionProp) {
+      actionProp.enum = existingEnum;
     }
+    mergeInputProperties(props, COMPILE_ENVIRONMENT_ASSET_INPUT_PROPERTIES, COMPILE_ENVIRONMENT_ASSET_ACTION);
+    mergeInputProperties(props, RUN_BLENDER_ASSET_JOB_INPUT_PROPERTIES, RUN_BLENDER_ASSET_JOB_ACTION);
     cloned.inputSchema.properties = props;
-    if (!cloned.description.includes(COMPILE_ENVIRONMENT_ASSET_ACTION)) {
-      cloned.description = cloned.description.endsWith(".")
-        ? `${cloned.description.slice(0, -1)}; ${COMPILE_ENVIRONMENT_ASSET_UNIFIED_DOC}.`
-        : `${cloned.description}; ${COMPILE_ENVIRONMENT_ASSET_UNIFIED_DOC}.`;
-    }
+    cloned.description = appendUnifiedDoc(
+      cloned.description,
+      COMPILE_ENVIRONMENT_ASSET_ACTION,
+      COMPILE_ENVIRONMENT_ASSET_UNIFIED_DOC,
+    );
+    cloned.description = appendUnifiedDoc(
+      cloned.description,
+      RUN_BLENDER_ASSET_JOB_ACTION,
+      RUN_BLENDER_ASSET_JOB_UNIFIED_DOC,
+    );
     return cloned;
   });
 }
@@ -504,6 +688,19 @@ export function resolveUnifiedToolDispatch(
   rawArgs: Record<string, unknown>,
 ): ResolvedHostToolDispatch | null {
   if (
+    toolName === BLENDER_CAPABILITIES_TOOL_NAME ||
+    (toolName === "pressmake_context" && rawArgs.action === BLENDER_CAPABILITIES_ACTION)
+  ) {
+    const { action: _action, ...restArgs } = rawArgs;
+    return {
+      unifiedToolName: "pressmake_context",
+      action: BLENDER_CAPABILITIES_ACTION,
+      legacyToolName: BLENDER_CAPABILITIES_TOOL_NAME,
+      legacyArgs: restArgs,
+      readOnly: true,
+    };
+  }
+  if (
     toolName === COMPILE_ENVIRONMENT_ASSET_TOOL_NAME ||
     (toolName === "pressmake_asset" && rawArgs.action === COMPILE_ENVIRONMENT_ASSET_ACTION)
   ) {
@@ -512,6 +709,19 @@ export function resolveUnifiedToolDispatch(
       unifiedToolName: "pressmake_asset",
       action: COMPILE_ENVIRONMENT_ASSET_ACTION,
       legacyToolName: COMPILE_ENVIRONMENT_ASSET_TOOL_NAME,
+      legacyArgs: restArgs,
+      readOnly: false,
+    };
+  }
+  if (
+    toolName === RUN_BLENDER_ASSET_JOB_TOOL_NAME ||
+    (toolName === "pressmake_asset" && rawArgs.action === RUN_BLENDER_ASSET_JOB_ACTION)
+  ) {
+    const { action: _action, ...restArgs } = rawArgs;
+    return {
+      unifiedToolName: "pressmake_asset",
+      action: RUN_BLENDER_ASSET_JOB_ACTION,
+      legacyToolName: RUN_BLENDER_ASSET_JOB_TOOL_NAME,
       legacyArgs: restArgs,
       readOnly: false,
     };

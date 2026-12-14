@@ -6,18 +6,22 @@ import {
   MINIMAX_SPEECH_VOICES,
   MediaCapabilitiesStatusSchema,
   OPENAI_SPEECH_VOICES,
+  ProviderStageCapabilitiesSchema,
   REFRESHED_PROVIDER_IMAGE_MODEL_LISTS,
+  StageModelAssignmentSchema,
   getDefaultCustomImageModelsForProtocol,
   isDeployCredentialId,
   migrateDeprecatedBuiltinImageSettings,
   resolveBuiltinImageModelList,
   resolveConfiguredImageModel,
   resolveLegacyAutoGeminiModel,
+  type AiEngineMode,
   type AiSettings,
   type ByokApiProtocol,
   type CapabilityModelOption,
   type CapabilityVoiceOption,
   type CustomProviderConfig,
+  type DeepCreationStageId,
   type ImageAdapterProtocol,
   type MediaCapabilitiesStatus,
   type MediaDefaults,
@@ -26,8 +30,10 @@ import {
   type MusicAdapterProtocol,
   type ProviderCapability,
   type ProviderCatalogEntry,
+  type ProviderStageCapabilities,
   type SfxAdapterProtocol,
   type SpeechAdapterProtocol,
+  type StageModelAssignment,
 } from "@pressmake/protocol";
 import { getAcpAgentProfileByProviderId } from "./acp/profiles/index.js";
 import {
@@ -59,7 +65,16 @@ export interface BuiltinProviderDefinition {
   readonly musicModels?: readonly string[];
   readonly model3dModels?: readonly string[];
   readonly defaultSpeechVoice?: string;
+  readonly stageCapabilities: ProviderStageCapabilities;
 }
+
+const NON_LLM_STAGE_CAPABILITIES: ProviderStageCapabilities = ProviderStageCapabilitiesSchema.parse({
+  coding: false,
+  toolCalling: false,
+  multimodalVision: false,
+  blenderScripting: false,
+  supportsShadowScoring: false,
+});
 
 export const BUILTIN_PROVIDER_DEFINITIONS: readonly BuiltinProviderDefinition[] = [
   {
@@ -78,6 +93,13 @@ export const BUILTIN_PROVIDER_DEFINITIONS: readonly BuiltinProviderDefinition[] 
     imageModels: [...REFRESHED_PROVIDER_IMAGE_MODEL_LISTS.openai],
     speechModels: ["gpt-4o-mini-tts", "tts-1", "tts-1-hd"],
     defaultSpeechVoice: "coral",
+    stageCapabilities: {
+      coding: true,
+      toolCalling: true,
+      multimodalVision: true,
+      blenderScripting: true,
+      supportsShadowScoring: true,
+    },
   },
   {
     id: "google",
@@ -95,6 +117,13 @@ export const BUILTIN_PROVIDER_DEFINITIONS: readonly BuiltinProviderDefinition[] 
     imageModels: [...REFRESHED_PROVIDER_IMAGE_MODEL_LISTS.google],
     speechModels: ["gemini-3.1-flash-tts-preview", "gemini-2.5-flash-preview-tts"],
     defaultSpeechVoice: "Sadaltager",
+    stageCapabilities: {
+      coding: true,
+      toolCalling: true,
+      multimodalVision: true,
+      blenderScripting: true,
+      supportsShadowScoring: true,
+    },
   },
   {
     id: "anthropic",
@@ -109,6 +138,13 @@ export const BUILTIN_PROVIDER_DEFINITIONS: readonly BuiltinProviderDefinition[] 
     llmModels: ["claude-sonnet-5-5", "claude-opus-5-5", "claude-haiku-5-5", "claude-fable-5-2"],
     imageModels: [],
     speechModels: [],
+    stageCapabilities: {
+      coding: true,
+      toolCalling: true,
+      multimodalVision: true,
+      blenderScripting: true,
+      supportsShadowScoring: true,
+    },
   },
   {
     id: "deepseek",
@@ -123,6 +159,13 @@ export const BUILTIN_PROVIDER_DEFINITIONS: readonly BuiltinProviderDefinition[] 
     llmModels: ["deepseek-flash", "deepseek-v4-pro"],
     imageModels: [],
     speechModels: [],
+    stageCapabilities: {
+      coding: true,
+      toolCalling: true,
+      multimodalVision: false,
+      blenderScripting: true,
+      supportsShadowScoring: true,
+    },
   },
   {
     id: "openrouter",
@@ -138,6 +181,13 @@ export const BUILTIN_PROVIDER_DEFINITIONS: readonly BuiltinProviderDefinition[] 
     llmModels: ["anthropic/claude-sonnet-5.5", "google/gemini-4-hydrogen", "openai/gpt-6.2-sol"],
     imageModels: [...REFRESHED_PROVIDER_IMAGE_MODEL_LISTS.openrouter],
     speechModels: [],
+    stageCapabilities: {
+      coding: true,
+      toolCalling: true,
+      multimodalVision: true,
+      blenderScripting: true,
+      supportsShadowScoring: true,
+    },
   },
   {
     id: "elevenlabs",
@@ -157,6 +207,7 @@ export const BUILTIN_PROVIDER_DEFINITIONS: readonly BuiltinProviderDefinition[] 
     sfxModels: ["eleven_text_to_sound_v3", "eleven_text_to_sound_v2"],
     musicModels: ["music_v2_5", "music_v1"],
     defaultSpeechVoice: "JBFqnCBsd6RMkjVDRZzb",
+    stageCapabilities: NON_LLM_STAGE_CAPABILITIES,
   },
   {
     id: "minimax",
@@ -174,6 +225,7 @@ export const BUILTIN_PROVIDER_DEFINITIONS: readonly BuiltinProviderDefinition[] 
     speechModels: [AUDIO_PROVIDER_DEFAULTS.minimax.speechModel, "speech-02-turbo"],
     musicModels: [AUDIO_PROVIDER_DEFAULTS.minimax.musicModel, "music-2.6"],
     defaultSpeechVoice: AUDIO_PROVIDER_DEFAULTS.minimax.voice,
+    stageCapabilities: NON_LLM_STAGE_CAPABILITIES,
   },
   {
     id: "fal",
@@ -197,6 +249,7 @@ export const BUILTIN_PROVIDER_DEFINITIONS: readonly BuiltinProviderDefinition[] 
       AUDIO_PROVIDER_DEFAULTS.fal.model,
       AUDIO_PROVIDER_DEFAULTS.fal.musicModel,
     ],
+    stageCapabilities: NON_LLM_STAGE_CAPABILITIES,
   },
   {
     id: "voxa3d",
@@ -212,6 +265,7 @@ export const BUILTIN_PROVIDER_DEFINITIONS: readonly BuiltinProviderDefinition[] 
     imageModels: [],
     speechModels: [],
     model3dModels: ["textured", "mesh", "lowpoly"],
+    stageCapabilities: NON_LLM_STAGE_CAPABILITIES,
   },
   {
     id: "tripo",
@@ -227,6 +281,7 @@ export const BUILTIN_PROVIDER_DEFINITIONS: readonly BuiltinProviderDefinition[] 
     imageModels: [],
     speechModels: [],
     model3dModels: ["v3.0-20250812", "v3.1-20260211", "P2-20260801"],
+    stageCapabilities: NON_LLM_STAGE_CAPABILITIES,
   },
   {
     id: "meshy",
@@ -242,6 +297,7 @@ export const BUILTIN_PROVIDER_DEFINITIONS: readonly BuiltinProviderDefinition[] 
     imageModels: [],
     speechModels: [],
     model3dModels: ["meshy-6", "meshy-7", "meshy-t2.5"],
+    stageCapabilities: NON_LLM_STAGE_CAPABILITIES,
   },
   {
     id: "codex-cli",
@@ -255,6 +311,13 @@ export const BUILTIN_PROVIDER_DEFINITIONS: readonly BuiltinProviderDefinition[] 
     llmModels: [],
     imageModels: ["codex-image"],
     speechModels: [],
+    stageCapabilities: {
+      coding: true,
+      toolCalling: true,
+      multimodalVision: true,
+      blenderScripting: true,
+      supportsShadowScoring: false,
+    },
   },
   {
     id: "claude-code",
@@ -267,6 +330,13 @@ export const BUILTIN_PROVIDER_DEFINITIONS: readonly BuiltinProviderDefinition[] 
     llmModels: [],
     imageModels: [],
     speechModels: [],
+    stageCapabilities: {
+      coding: true,
+      toolCalling: true,
+      multimodalVision: true,
+      blenderScripting: true,
+      supportsShadowScoring: false,
+    },
   },
   {
     id: "antigravity-cli",
@@ -279,6 +349,13 @@ export const BUILTIN_PROVIDER_DEFINITIONS: readonly BuiltinProviderDefinition[] 
     llmModels: [],
     imageModels: [],
     speechModels: [],
+    stageCapabilities: {
+      coding: true,
+      toolCalling: true,
+      multimodalVision: true,
+      blenderScripting: true,
+      supportsShadowScoring: false,
+    },
   },
   {
     id: "pressmake-procedural",
@@ -295,6 +372,7 @@ export const BUILTIN_PROVIDER_DEFINITIONS: readonly BuiltinProviderDefinition[] 
     speechModels: [],
     sfxModels: ["procedural-sfx"],
     musicModels: ["procedural-bgm"],
+    stageCapabilities: NON_LLM_STAGE_CAPABILITIES,
   },
 ] as const;
 
@@ -988,5 +1066,288 @@ export function resolveMediaCapabilitiesStatus(params: {
     geminiImageModel: legacyMedia.geminiImageModel,
     geminiTtsModel: legacyMedia.geminiTtsModel,
     geminiTtsVoice: rawDefaults?.defaultSpeechVoice ?? legacyMedia.geminiTtsVoice,
+  });
+}
+
+const KNOWN_TEXT_ONLY_MODEL_RE =
+  /(?:^|\/)(?:deepseek-(?:chat|reasoner|coder|flash|r1|v[2-9])|o1-mini|o3-mini|codestral|qwen-?coder|llama-?3(?:\.[013])?(?!.*vision))/i;
+const KNOWN_MULTIMODAL_VISION_MODEL_RE =
+  /(?:^|\/)(?:gemini|claude-(?:3|4|5|sonnet|opus|haiku|fable)|gpt-(?:4o|4\.1|5|6)|o[134](?!-mini)|deepseek-vl|qwen[0-9.]*-?vl|pixtral|llava)|(?:[-_/])(?:vl|vision)(?:$|[-\d_/.])/i;
+
+export interface ResolveProviderStageCapabilitiesOptions {
+  readonly customProvider?: Pick<CustomProviderConfig, "id" | "capabilities" | "llmModels">;
+  readonly supportsImages?: boolean;
+}
+
+export interface ConfiguredStageProviderCandidate {
+  readonly providerId: string;
+  readonly modelId?: string;
+  /** True when credentials / CLI probe confirm this provider is ready (defaults to true). */
+  readonly available?: boolean;
+  readonly connected?: boolean;
+  readonly enabled?: boolean;
+  readonly supportsImages?: boolean;
+  readonly capabilities?: Partial<ProviderStageCapabilities>;
+  readonly engine?: AiEngineMode;
+  readonly isActiveDefault?: boolean;
+  readonly customProvider?: Pick<CustomProviderConfig, "id" | "capabilities" | "llmModels">;
+}
+
+function inferModelMultimodalVision(modelId: string | undefined, fallback: boolean): boolean {
+  const trimmed = modelId?.trim();
+  if (!trimmed) return fallback;
+  if (KNOWN_MULTIMODAL_VISION_MODEL_RE.test(trimmed)) return true;
+  if (KNOWN_TEXT_ONLY_MODEL_RE.test(trimmed)) return false;
+  return fallback;
+}
+
+/**
+ * Resolves structured `ProviderStageCapabilities` for a registered built-in or custom provider
+ * (with optional model-level refinement and explicit vision metadata), strictly validated against
+ * `@pressmake/protocol`'s `ProviderStageCapabilitiesSchema`.
+ */
+export function resolveProviderStageCapabilities(
+  providerId: string,
+  modelId?: string,
+  opts?: ResolveProviderStageCapabilitiesOptions,
+): ProviderStageCapabilities {
+  const cleanProviderId = providerId.trim();
+  if (!cleanProviderId) {
+    return ProviderStageCapabilitiesSchema.parse(NON_LLM_STAGE_CAPABILITIES);
+  }
+
+  const builtin = getBuiltinProviderDefinition(cleanProviderId);
+  if (builtin) {
+    if (!builtin.capabilities.includes("llm")) {
+      return ProviderStageCapabilitiesSchema.parse(NON_LLM_STAGE_CAPABILITIES);
+    }
+    const base = builtin.stageCapabilities;
+    const multimodalVision =
+      opts?.supportsImages !== undefined
+        ? Boolean(opts.supportsImages)
+        : inferModelMultimodalVision(modelId, base.multimodalVision);
+    return ProviderStageCapabilitiesSchema.parse({
+      coding: base.coding,
+      toolCalling: base.toolCalling,
+      multimodalVision,
+      blenderScripting: base.blenderScripting,
+      ...(base.supportsShadowScoring !== undefined
+        ? { supportsShadowScoring: base.supportsShadowScoring }
+        : {}),
+    });
+  }
+
+  if (opts?.customProvider && !opts.customProvider.capabilities.includes("llm")) {
+    return ProviderStageCapabilitiesSchema.parse(NON_LLM_STAGE_CAPABILITIES);
+  }
+
+  // Custom OpenAI-compatible or custom user-defined LLM provider:
+  // conservatively default multimodalVision to false unless explicit metadata or model ID confirms vision.
+  const multimodalVision =
+    opts?.supportsImages !== undefined
+      ? Boolean(opts.supportsImages)
+      : inferModelMultimodalVision(modelId, false);
+  return ProviderStageCapabilitiesSchema.parse({
+    coding: true,
+    toolCalling: true,
+    multimodalVision,
+    blenderScripting: true,
+    supportsShadowScoring: cleanProviderId === "custom-openai" || Boolean(opts?.customProvider),
+  });
+}
+
+function defaultModelIdForStageCandidate(candidate: ConfiguredStageProviderCandidate): string {
+  const explicit = candidate.modelId?.trim();
+  if (explicit) return explicit;
+  const customModel = candidate.customProvider?.llmModels?.find((m) => m.trim().length > 0)?.trim();
+  if (customModel) return customModel;
+  const builtin = getBuiltinProviderDefinition(candidate.providerId.trim());
+  if (builtin?.llmModels[0]) return builtin.llmModels[0];
+  return "default";
+}
+
+function providerStagePriorityScore(
+  stage: DeepCreationStageId,
+  providerId: string,
+  capabilities: ProviderStageCapabilities,
+  isActiveDefault: boolean,
+): number {
+  const rankMap: Record<DeepCreationStageId, readonly string[]> = {
+    "bootstrap-playable": [
+      "anthropic",
+      "openai",
+      "claude-code",
+      "codex-cli",
+      "antigravity-cli",
+      "google",
+      "openrouter",
+      "deepseek",
+    ],
+    "asset-production": [
+      "openai",
+      "anthropic",
+      "google",
+      "codex-cli",
+      "claude-code",
+      "antigravity-cli",
+      "openrouter",
+      "deepseek",
+    ],
+    "visual-critic": [
+      "google",
+      "openai",
+      "anthropic",
+      "openrouter",
+      "antigravity-cli",
+      "codex-cli",
+      "claude-code",
+    ],
+    "targeted-refinement": [
+      "anthropic",
+      "openai",
+      "claude-code",
+      "codex-cli",
+      "antigravity-cli",
+      "google",
+      "openrouter",
+      "deepseek",
+    ],
+    "final-ship-gate": [
+      "openai",
+      "anthropic",
+      "google",
+      "codex-cli",
+      "claude-code",
+      "antigravity-cli",
+      "openrouter",
+      "deepseek",
+    ],
+  };
+
+  const order = rankMap[stage];
+  const idx = order.indexOf(providerId);
+  let score = idx >= 0 ? (order.length - idx) * 10 : 5;
+
+  if (stage === "bootstrap-playable" || stage === "targeted-refinement") {
+    if (capabilities.coding && capabilities.toolCalling) score += 20;
+    if (stage === "targeted-refinement" && capabilities.multimodalVision) score += 6;
+    if (isActiveDefault) score += 15;
+  } else if (stage === "asset-production") {
+    if (capabilities.blenderScripting) score += 25;
+    if (capabilities.coding && capabilities.toolCalling) score += 15;
+    if (isActiveDefault) score += 5;
+  } else if (stage === "visual-critic") {
+    if (capabilities.multimodalVision) score += 30;
+    if (capabilities.toolCalling) score += 5;
+    if (isActiveDefault) score += 3;
+  } else if (stage === "final-ship-gate") {
+    if (capabilities.coding && capabilities.toolCalling) score += 15;
+    if (capabilities.multimodalVision) score += 10;
+    if (isActiveDefault) score += 10;
+  }
+
+  return score;
+}
+
+function meetsStageCapabilityRequirements(
+  stage: DeepCreationStageId,
+  capabilities: ProviderStageCapabilities,
+): boolean {
+  switch (stage) {
+    case "bootstrap-playable":
+      return capabilities.coding && capabilities.toolCalling;
+    case "asset-production":
+      return capabilities.blenderScripting && capabilities.coding && capabilities.toolCalling;
+    case "visual-critic":
+      return capabilities.multimodalVision;
+    case "targeted-refinement":
+      return capabilities.coding && capabilities.toolCalling;
+    case "final-ship-gate":
+      return capabilities.coding && capabilities.toolCalling;
+  }
+}
+
+/**
+ * Selects the best real, configured, and available provider/model for a `DeepCreationStageId`
+ * strictly from `configuredProviders` (never fabricating unconfigured providers or silently
+ * assigning a text-only model to `visual-critic`). Returns `null` when no configured provider
+ * satisfies the stage's hard capability requirements.
+ */
+export function selectBestProviderForStage(
+  stage: DeepCreationStageId,
+  configuredProviders: readonly (ConfiguredStageProviderCandidate | string)[],
+): StageModelAssignment | null {
+  interface RankedStageCandidate {
+    providerId: string;
+    modelId: string;
+    capabilities: ProviderStageCapabilities;
+    score: number;
+    index: number;
+  }
+
+  const ranked: RankedStageCandidate[] = [];
+  const seen = new Set<string>();
+
+  for (let index = 0; index < configuredProviders.length; index += 1) {
+    const raw = configuredProviders[index]!;
+    const candidate: ConfiguredStageProviderCandidate =
+      typeof raw === "string"
+        ? { providerId: raw, available: true, connected: true, enabled: true }
+        : raw;
+
+    const providerId = candidate.providerId.trim();
+    if (!providerId) continue;
+    if (candidate.available === false || candidate.connected === false || candidate.enabled === false) {
+      continue;
+    }
+
+    const modelId = defaultModelIdForStageCandidate(candidate);
+    const dedupeKey = `${providerId}::${modelId}`;
+    if (seen.has(dedupeKey)) continue;
+    seen.add(dedupeKey);
+
+    const baseCaps = resolveProviderStageCapabilities(providerId, modelId, {
+      ...(candidate.customProvider ? { customProvider: candidate.customProvider } : {}),
+      ...(candidate.supportsImages !== undefined ? { supportsImages: candidate.supportsImages } : {}),
+    });
+    const capabilities = ProviderStageCapabilitiesSchema.parse({
+      ...baseCaps,
+      ...(candidate.capabilities ?? {}),
+    });
+
+    if (!meetsStageCapabilityRequirements(stage, capabilities)) {
+      continue;
+    }
+
+    ranked.push({
+      providerId,
+      modelId,
+      capabilities,
+      score: providerStagePriorityScore(stage, providerId, capabilities, Boolean(candidate.isActiveDefault)),
+      index,
+    });
+  }
+
+  if (ranked.length === 0) {
+    return null;
+  }
+
+  ranked.sort((a, b) => b.score - a.score || a.index - b.index);
+  const best = ranked[0]!;
+  const fallback = ranked.find(
+    (item) => item.providerId !== best.providerId || item.modelId !== best.modelId,
+  );
+
+  return StageModelAssignmentSchema.parse({
+    stage,
+    providerId: best.providerId,
+    modelId: best.modelId,
+    capabilities: best.capabilities,
+    ...(fallback
+      ? {
+          fallbackProviderId: fallback.providerId,
+          fallbackModelId: fallback.modelId,
+        }
+      : {}),
   });
 }
