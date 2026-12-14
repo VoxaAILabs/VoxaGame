@@ -1607,4 +1607,78 @@ describe("Cut 4 — Unified High-Cohesion Agent Tool Surface", () => {
     expect(guidance).toContain('"blender_capabilities"');
     expect(guidance).toContain('"run_blender_asset_job"');
   });
+
+  it("enforces dual-branch external 3D model gating: encourages async Voxa3D when permitted and fail-closed blocks generate_3d_model when strictZeroExternalAssets is active", async () => {
+    const { callbacks } = makeAllMockCallbacks();
+    const ops = createRestrictedWorkspaceOps(workspaceDir);
+
+    // Branch B: Voxa3D/Meshy wired AND not prohibited -> guidance encourages async waitSeconds: 0 in Phase 1
+    const allowedGuidance = formatUnifiedToolGuidance({
+      mode: "execute",
+      engineId: "three-3d",
+      callbacks,
+    });
+    expect(allowedGuidance).toContain("generate_3d_model");
+    expect(allowedGuidance).toContain("waitSeconds: 0");
+    expect(allowedGuidance).toContain("resume_media");
+
+    const allowedResult = await executeUnifiedHostTool(
+      { workspaceDir, ops, mode: "execute", engineId: "three-3d", callbacks },
+      "pressmake_asset",
+      {
+        action: "generate_3d_model",
+        prompt: "futuristic rocket-powered battle car",
+        outputPath: "assets/hero-car.glb",
+        waitSeconds: 0,
+      },
+    );
+    expect(allowedResult.ok).toBe(true);
+    expect(callbacks.generateModel3d).toHaveBeenCalledTimes(1);
+
+    // Branch A: strictZeroExternalAssets === true -> tool hidden from specs, guidance omits Voxa3D/generate_3d_model, and calls are fail-closed rejected
+    vi.mocked(callbacks.generateModel3d!).mockClear();
+    const blockedSpecs = buildUnifiedHostTools({
+      mode: "execute",
+      engineId: "three-3d",
+      strictZeroExternalAssets: true,
+      callbacks,
+    });
+    const blockedAssetSpec = blockedSpecs.find((s) => s.name === "pressmake_asset")!;
+    expect(getActionEnum(blockedAssetSpec)).not.toContain("generate_3d_model");
+    expect(getActionEnum(blockedAssetSpec)).toContain("run_blender_asset_job");
+    expect(getActionEnum(blockedAssetSpec)).toContain("compile_environment_asset");
+
+    const blockedGuidance = formatUnifiedToolGuidance({
+      mode: "execute",
+      engineId: "three-3d",
+      strictZeroExternalAssets: true,
+      callbacks,
+    });
+    expect(blockedGuidance).not.toMatch(/generate_3d_model|Voxa3D|Meshy/i);
+    expect(blockedGuidance).toContain("run_blender_asset_job");
+    expect(blockedGuidance).toContain("sandboxed-script");
+    expect(blockedGuidance).toContain("compile_environment_asset");
+
+    const blockedRes = await executeUnifiedHostTool(
+      {
+        workspaceDir,
+        ops,
+        mode: "execute",
+        engineId: "three-3d",
+        strictZeroExternalAssets: true,
+        callbacks,
+      },
+      "pressmake_asset",
+      {
+        action: "generate_3d_model",
+        prompt: "futuristic rocket-powered battle car",
+        outputPath: "assets/blocked-car.glb",
+        waitSeconds: 0,
+      },
+    );
+    expect(blockedRes.ok).toBe(false);
+    expect(blockedRes.text).toContain("run_blender_asset_job");
+    expect(blockedRes.text).toContain("compile_environment_asset");
+    expect(callbacks.generateModel3d).not.toHaveBeenCalled();
+  });
 });

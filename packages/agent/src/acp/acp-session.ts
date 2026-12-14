@@ -821,6 +821,7 @@ export class AcpCodingSession implements CodingSession {
             ? { baselineArtDirection: request.baselineArtDirection }
             : {}),
           ...(request.blockedMediaKinds ? { blockedMediaKinds: request.blockedMediaKinds } : {}),
+          ...(request.strictZeroExternalAssets ? { strictZeroExternalAssets: true } : {}),
           userPrompt: request.userPrompt,
           signal: attemptAbort.signal,
           writeConfigFile: false,

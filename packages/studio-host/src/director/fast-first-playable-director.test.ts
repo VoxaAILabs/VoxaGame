@@ -16,6 +16,7 @@ import {
   applyLightRemoteEnrichment,
   bootstrapPlayableScope,
   buildBootstrapTurnPrompt,
+  buildRefinementTurnPrompt,
   assetUpgradeGuidance,
   buildLightFirstPlayableEnrichmentMessages,
   planFastFirstPlayable,
@@ -56,6 +57,107 @@ it("separates the playable slice from refinement without truncating the brief", 
     userPrompt: "A realistic 3D bird sanctuary", engineId: "three-3d", toolSurface: "unified", readyTools: tools });
   expect(first.split("Phase 2")[0]).toContain("run_blender_asset_job");
   expect(first + upgrade).not.toMatch(/73k|1024 PBR|sports-car|driving-presets/);
+});
+
+it("unlocks deep-aaa Phase 1 quality, Blender sandboxed-script freedom, and dual-branch Voxa3D gating", () => {
+  const tools = ["run_blender_asset_job", "compile_environment_asset"] as const;
+  const rocketPrompt =
+    "Build a breathtaking, photorealistic AAA-quality 3D vehicular soccer game inspired by Rocket League, using Blender, Three.js, WebGPU, stadium floodlights, boost pads, and aerial flips.";
+
+  // 1. Branch B (permitted + Voxa3D configured) in deep-aaa: NO 1-3min compression, encourages async generate_3d_model + Blender sandboxed-script
+  const deepV1 = buildBootstrapTurnPrompt({
+    depthMode: "deep-aaa",
+    originalPrompt: rocketPrompt,
+    userPrompt: rocketPrompt,
+    engineId: "three-3d",
+    toolSurface: "unified",
+    readyTools: tools,
+    external3dModelAvailable: true,
+  });
+  expect(deepV1).toContain("target 4–8 minutes");
+  expect(deepV1).not.toContain("target 1–3 minutes");
+  expect(deepV1).not.toContain("Defer long polish requests");
+  expect(deepV1).not.toContain("Limit this to one subject and one nearby module");
+  expect(deepV1).toContain("generate_3d_model");
+  expect(deepV1).toContain("waitSeconds: 0");
+  expect(deepV1).toContain("resume_media");
+  expect(deepV1).toContain("sandboxed-script");
+  expect(deepV1).toContain("parametric-library");
+
+  // Fast/auto-refine keeps the fast 1–3 minute first-playable cadence
+  const autoV1 = buildBootstrapTurnPrompt({
+    depthMode: "auto-refine",
+    originalPrompt: rocketPrompt,
+    userPrompt: rocketPrompt,
+    engineId: "three-3d",
+    toolSurface: "unified",
+    readyTools: tools,
+    external3dModelAvailable: true,
+  });
+  expect(autoV1).toContain("target 1–3 minutes");
+  expect(autoV1).toContain("Limit this to one subject and one nearby module");
+  expect(autoV1).toContain("generate_3d_model");
+
+  const phase2Allowed = buildRefinementTurnPrompt({
+    engineId: "three-3d",
+    brief: rocketPrompt,
+    constraints: [],
+    defects: [],
+    frameLabels: ["desktop-0"],
+    unmetRequirementIds: [],
+    directives: ["Polish stadium visuals"],
+    readyTools: tools,
+    external3dModelAvailable: true,
+  });
+  expect(phase2Allowed).toContain("generate_3d_model");
+  expect(phase2Allowed).toContain("resume_media");
+  expect(phase2Allowed).toContain("sandboxed-script");
+
+  // 2. Branch A (creator explicitly prohibits external generated models via ZH, EN, or strictZeroExternalAssets flag)
+  const prohibitedCases = [
+    { prompt: "做一个 3D 汽车足球竞技场，不要外部生成模型，纯本地制作", flag: false },
+    { prompt: "Build a 3D vehicular soccer arena with no external generated models", flag: false },
+    { prompt: rocketPrompt, flag: true },
+  ] as const;
+  for (const c of prohibitedCases) {
+    const p1 = buildBootstrapTurnPrompt({
+      depthMode: "deep-aaa",
+      originalPrompt: c.prompt,
+      userPrompt: c.prompt,
+      engineId: "three-3d",
+      toolSurface: "unified",
+      readyTools: tools,
+      external3dModelAvailable: true,
+      strictZeroExternalAssets: c.flag,
+    });
+    const p1BeforeBrief = p1.split("Original creator request")[0]!;
+    expect(p1BeforeBrief).not.toMatch(/generate_3d_model|Voxa3D|Meshy/i);
+    expect(p1BeforeBrief).toContain("run_blender_asset_job");
+    expect(p1BeforeBrief).toContain("sandboxed-script");
+    expect(p1BeforeBrief).toContain("compile_environment_asset");
+
+    const p2 = buildRefinementTurnPrompt({
+      engineId: "three-3d",
+      brief: c.prompt,
+      constraints: [],
+      defects: [],
+      frameLabels: ["desktop-0"],
+      unmetRequirementIds: [],
+      directives: ["Upgrade arena geometry"],
+      readyTools: tools,
+      external3dModelAvailable: true,
+      strictZeroExternalAssets: c.flag,
+    });
+    const p2Header = p2.split("\n\n")[0]!;
+    expect(p2Header).not.toMatch(/generate_3d_model|Voxa3D|Meshy/i);
+    expect(p2Header).toContain("run_blender_asset_job");
+    expect(p2Header).toContain("sandboxed-script");
+  }
+
+  // 3. Concise title derivation does not collapse English AAA prompt to "breathtaking"
+  const plan = planFastFirstPlayable({ prompt: rocketPrompt });
+  expect(plan.intentRecord.normalizedTitle.toLowerCase()).not.toBe("breathtaking");
+  expect(plan.intentRecord.normalizedTitle.toLowerCase()).toContain("vehicular soccer");
 });
 
 describe("FastFirstPlayableDirector — Phase 2B fast routing, intent preservation & ArtRecipe assembly", () => {

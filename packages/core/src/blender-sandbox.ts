@@ -13,6 +13,7 @@ import { sha256Hex } from "@pressmake/protocol/node";
 import { runProcessCollect, type BlenderSpawnSpec } from "./blender-tools.js";
 import { readGlbDocument } from "./glb.js";
 import { isOutsideRoot, readRegularFileBounded } from "./sandbox.js";
+import { resolveVerifiedTempDir } from "./temp-dir.js";
 
 export const DEFAULT_BLENDER_MAX_OUTPUT_FILES = 64;
 export const MACOS_SANDBOX_EXEC_BIN = "/usr/bin/sandbox-exec";
@@ -655,7 +656,7 @@ export async function verifyBlenderOsSandbox(
     return { sandboxMode: "library-only", verification };
   }
 
-  const probeRootRaw = await mkdtemp(path.join(os.tmpdir(), "pm-blender-sb-verify-"));
+  const probeRootRaw = await mkdtemp(path.join(resolveVerifiedTempDir(), "pm-blender-sb-verify-"));
   const probeRoot = await realpath(probeRootRaw);
   const inputDir = path.join(probeRoot, "input");
   const scratchDir = path.join(probeRoot, "scratch");
@@ -846,7 +847,7 @@ export async function runBlenderInSandbox(
             `Required macOS Seatbelt wrapper is missing or not executable: ${seatbeltBin}`,
           );
         }
-        profileDir = await mkdtemp(path.join(os.tmpdir(), "pm-blender-sb-profile-"));
+        profileDir = await mkdtemp(path.join(resolveVerifiedTempDir(), "pm-blender-sb-profile-"));
         const profilePath = path.join(profileDir, "job.sb");
         const realHome = await realpath(os.homedir()).catch(() => os.homedir());
         const loaderDir = path.dirname(realLoaderPath);

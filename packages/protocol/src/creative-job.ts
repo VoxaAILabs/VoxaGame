@@ -173,6 +173,8 @@ export const CreationJobReceiptSchema = z
     /** Verbatim original creator prompt (never truncated). */
     originalPrompt: z.string().min(1),
     hardConstraints: z.array(z.string().trim().min(1)).default([]),
+    /** True when the creator/project strictly prohibits external/cloud generated 3D models or external assets. */
+    strictZeroExternalAssets: z.boolean().optional(),
     stage: CreationStageIdSchema,
     playabilityVerified: z.boolean(),
     visualReviewStatus: VisualReviewStatusSchema,

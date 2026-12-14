@@ -10,6 +10,7 @@ import {
   DirectorSpecSchema,
   StagedCreativeContextSchema,
   formatStagedCreativeContextPromptBlock,
+  resolveCreatorMediaLimits,
   type CreationDepthMode,
   type VisualCriticDefect,
   LOCAL_HARBOR_POST_SKELETON_ID,
@@ -504,10 +505,36 @@ function detectExplicitEngine(prompt: string): FastDirectorEngineId | undefined 
   return undefined;
 }
 
+const EN_CONCISE_TITLE_FILLER_RE =
+  /^(?:(?:breathtaking|photorealistic|photoreal|hyper-?realistic|ultra-?realistic|realistic|stunning|amazing|ultimate|awesome|incredible|gorgeous|cinematic|epic|immersive|spectacular|jaw-?dropping|mind-?blowing|masterpiece|next-?gen(?:eration)?|aaa(?:-?(?:quality|grade|level|tier))?|high-?(?:quality|fidelity|end|definition)|top-?notch|studio-?quality|console-?quality|ultra-?detailed|detailed|modern|beautiful|rich|brand-?new|new|original|playable|interactive|full|complete|3d|2d|2\.5d)(?:[\s,]+(?:and\b|&\s*)?|\s+))+/i;
+const EN_CONCISE_TITLE_META_TAIL_RE =
+  /\s+(?:inspired\s+by|using|built\s+(?:with|in)|made\s+(?:with|in)|powered\s+by|featuring|rendered\s+(?:with|in))\b.*$/i;
+
 function deriveConciseTitle(prompt: string, projectName?: string): string {
   if (projectName?.trim()) return projectName.trim().slice(0, 80);
   const quoted = prompt.match(QUOTED_ZH_TITLE_RE) ?? prompt.match(QUOTED_EN_TITLE_RE);
   if (quoted?.[1]?.trim()) return quoted[1].trim().slice(0, 80);
+  const firstSentence = prompt.split(/[。！？!?；;\n]+/u).map((s) => s.trim()).find(Boolean) ?? prompt.trim();
+  const hasCjk = /[\u3400-\u9fff\uf900-\ufaff]/.test(firstSentence);
+  if (!hasCjk) {
+    let text = firstSentence.replace(TITLE_STRIP_EN_RE, "").trim();
+    const afterFiller = text.replace(EN_CONCISE_TITLE_FILLER_RE, "").replace(/^[\s,;&\-—]+/, "").trim();
+    const strippedFiller = afterFiller !== text && Boolean(afterFiller) && !/^(?:video\s+)?games?$/i.test(afterFiller);
+    if (strippedFiller) text = afterFiller;
+    const firstComma = text.split(/,/)[0]?.trim() ?? text;
+    if (firstComma.length >= 2) text = firstComma;
+    const beforeMeta = text.replace(EN_CONCISE_TITLE_META_TAIL_RE, "").trim();
+    const strippedMeta = beforeMeta !== text && beforeMeta.length >= 2 && !/^(?:video\s+)?games?$/i.test(beforeMeta);
+    if (strippedMeta) text = beforeMeta;
+    else if (/^(?:video\s+)?games?\s+inspired\s+by\s+/i.test(text)) {
+      text = text.replace(/^(?:video\s+)?games?\s+inspired\s+by\s+/i, "").trim();
+    }
+    if (strippedFiller || strippedMeta) {
+      const withoutGame = text.replace(/\s+(?:video\s+)?games?$/i, "").trim();
+      if (withoutGame.split(/\s+/).filter(Boolean).length >= 2) text = withoutGame;
+    }
+    return (text || "Original Game").slice(0, 48);
+  }
   const firstClause = splitClauses(prompt)[0] ?? prompt.trim();
   const stripped = firstClause
     .replace(TITLE_STRIP_ZH_RE, "")
@@ -1316,15 +1343,40 @@ export function projectFastPlanToOriginalIdeaDirection(plan: FastFirstPlayablePl
 }
 
 /** A small execution brief. The complete, authoritative brief stays on the job and command. */
-export function bootstrapPlayableScope(prompt: string, tools: readonly LocalAssetTool[] = []): string {
+export function bootstrapPlayableScope(
+  prompt: string,
+  tools: readonly LocalAssetTool[] = [],
+  opts?: {
+    depthMode?: CreationDepthMode;
+    external3dModelAvailable?: boolean;
+    strictZeroExternalAssets?: boolean;
+    hardConstraints?: readonly string[];
+  },
+): string {
   const { intentRecord: { firstPlayableScope }, capabilityModules } = planFastFirstPlayable({ prompt });
+  const isDeepAaa = opts?.depthMode === "deep-aaa";
+  const mediaLimits = resolveCreatorMediaLimits({
+    prompts: [prompt],
+    hardConstraints: opts?.hardConstraints,
+    strictZeroExternalAssets: opts?.strictZeroExternalAssets,
+  });
+  const external3dProhibited = mediaLimits.strictZeroExternalAssets || mediaLimits.blocked.includes("model3d");
+  const allowExternal3d = Boolean(opts?.external3dModelAvailable) && !external3dProhibited;
   return [
-    "First playable only. Within 60s write the runnable entry FIRST using built-in runtime modules.",
+    isDeepAaa
+      ? "Deep AAA v1 (target 4–8 minutes). Build a complete, visually convincing playable v1 with atmospheric lighting, real PBR materials/shadows, sculpted hero/environment geometry, and a clean unobstructed opening UI."
+      : "First playable only. Within 60s write the runnable entry FIRST using built-in runtime modules.",
     "Keep the start flow, a clear objective, real controls, reachable feedback, restart and touch controls in both viewports.",
-    ...bootstrapAssetInstructions(tools),
+    ...bootstrapAssetInstructions(tools, {
+      depthMode: opts?.depthMode ?? "auto-refine",
+      external3dModelAvailable: allowExternal3d,
+      external3dProhibited,
+    }),
     ...(capabilityModules.length ? ["Compose the existing modules: " + capabilityModules.join(", ")] : []),
     firstPlayableScope.coreAction, firstPlayableScope.primaryOutcome, firstPlayableScope.restartPath,
-    "Verify the representative slice immediately. Stop when promotable. Defer expansion, asset batches and secondary polish.",
+    isDeepAaa
+      ? "Verify both desktop and mobile viewports once playable and visually cohesive; Phase 2 blind review and refinement will push quality further."
+      : "Verify the representative slice immediately. Stop when promotable. Defer expansion, asset batches and secondary polish.",
   ].join("\n");
 }
 
@@ -1336,21 +1388,44 @@ export function buildBootstrapTurnPrompt(input: {
   engineId: string;
   toolSurface: "unified" | "legacy";
   readyTools?: readonly LocalAssetTool[];
+  external3dModelAvailable?: boolean;
+  strictZeroExternalAssets?: boolean;
+  hardConstraints?: readonly string[];
 }): string {
   const { originalPrompt, userPrompt, depthMode, engineId, toolSurface } = input;
   const three = engineId === "three-3d";
+  const isDeepAaa = depthMode === "deep-aaa";
+  const mediaLimits = resolveCreatorMediaLimits({
+    prompts: [originalPrompt],
+    hardConstraints: input.hardConstraints,
+    strictZeroExternalAssets: input.strictZeroExternalAssets,
+  });
+  const external3dProhibited = mediaLimits.strictZeroExternalAssets || mediaLimits.blocked.includes("model3d");
+  const allowExternal3d = Boolean(input.external3dModelAvailable) && !external3dProhibited;
   const context = StagedCreativeContextSchema.parse({ stage: "playable_draft", originalPrompt });
   // A prepared plan or repair may already include the full request and additional instructions.
   const brief = formatStagedCreativeContextPromptBlock(context);
   const message = userPrompt.trim() === originalPrompt.trim() ? brief
     : userPrompt.includes(originalPrompt) ? userPrompt : brief + "\n\n" + userPrompt;
   const verify = toolSurface === "unified" ? 'pressmake_verify (action: "playtest_candidate")' : "pressmake_playtest_candidate";
+  const deepAaaAssetMeans = external3dProhibited
+    ? "local Blender (parametric-library or sandboxed-script), compile_environment_asset, and rich Three.js PBR lighting/materials"
+    : allowExternal3d
+      ? "async generate_3d_model jobs, local Blender (parametric-library or sandboxed-script), compile_environment_asset, and rich Three.js PBR lighting/materials"
+      : "local Blender (parametric-library or sandboxed-script), compile_environment_asset, and rich Three.js PBR lighting/materials";
   return [
-    "Phase 1 — first playable v1 only (target 1–3 minutes). The brief below covers the whole game. Keep its core gameplay, style and constraints. Defer long polish requests.",
+    isDeepAaa
+      ? `Phase 1 — Deep AAA playable v1 (target 4–8 minutes). The brief below covers the whole game. Keep its core gameplay, style and constraints. Deliver a visually convincing, fully playable v1 with complete atmospheric lighting, real PBR materials and shadows, sculpted hero and environment geometry (${deepAaaAssetMeans}), and a clean unobstructed opening UI.`
+      : "Phase 1 — first playable v1 only (target 1–3 minutes). The brief below covers the whole game. Keep its core gameplay, style and constraints. Defer long polish requests.",
     three ? "Write the runnable entry first with mountOriginalThreeGame and @pressmake/three-runtime. Use three-runtime-api.md for exact signatures."
       : "Write the runnable entry first with the built-in engine modules.",
     ...(three && depthMode !== "fast-prototype" && toolSurface === "unified"
-      ? bootstrapAssetInstructions(input.readyTools ?? []) : []),
+      ? bootstrapAssetInstructions(input.readyTools ?? [], {
+          depthMode,
+          external3dModelAvailable: allowExternal3d,
+          external3dProhibited,
+        })
+      : []),
     "Pass " + verify + " on desktop and mobile, then stop for immediate v1 promotion so the creator can play.",
     depthMode === "fast-prototype" ? "Leave further work for a later turn."
       : "Phase 2 uses live evidence to refine visual defects and missing requirements while preserving the verified gameplay.",
@@ -1359,22 +1434,62 @@ export function buildBootstrapTurnPrompt(input: {
   ].join("\n");
 }
 
+function external3dPolicyInstructions(opts: {
+  phase: "phase1" | "phase2";
+  external3dModelAvailable: boolean;
+  external3dProhibited: boolean;
+}): string[] {
+  if (opts.external3dProhibited) {
+    return [
+      "Creator policy prohibits external/cloud generated 3D models (strictZeroExternalAssets): rely ONLY on local Blender (`run_blender_asset_job` in `parametric-library` or `sandboxed-script` mode), local `compile_environment_asset`, and native Three.js geometry.",
+    ];
+  }
+  if (!opts.external3dModelAvailable) return [];
+  if (opts.phase === "phase1") {
+    return [
+      'External 3D model generation (Voxa3D / Meshy) is configured: when hero/focal 3D subjects (custom vehicles, balls/props, characters, landmarks, mechanical creatures) are not covered by fixed presets, you are encouraged to queue 1–3 async `pressmake_asset({ action: "generate_3d_model", ..., waitSeconds: 0 })` jobs early in Phase 1 without blocking code authoring. Collect completed models via `resume_media` and hot-swap them into the scene (if still rendering at v1, Phase 2 refinement collects and binds them automatically). When an image generator is configured, `generate_3d_model` automatically runs reference-image -> image-to-3D.',
+    ];
+  }
+  return [
+    'External 3D model generation (Voxa3D / Meshy) is configured: collect any pending async `generate_3d_model` jobs via `resume_media` and bind them into the scene, or queue 1–3 async `pressmake_asset({ action: "generate_3d_model", ..., waitSeconds: 0 })` jobs for focal hero subjects lacking bespoke geometry (preserving automatic reference-image -> image-to-3D when image generation is configured).',
+  ];
+}
+
 function localAssetInstructions(tools: readonly LocalAssetTool[]): string[] {
   if (!tools.length) return [];
   return [
     "Ready local pressmake_asset actions: " + tools.join(", ") + ". Respect the original asset restrictions.",
     ...(tools.includes("run_blender_asset_job")
-      ? ['Use only supported recipes from pressmake_context (action: "blender_capabilities") in verified isolation.'] : []),
+      ? ['With Blender os-sandbox-verified (`pressmake_context` action "blender_capabilities"), `run_blender_asset_job` supports BOTH `parametric-library` recipes AND `sandboxed-script` mode to write custom `bpy`/`bmesh` scripts for any high-detail PBR mesh (stadium domes, custom vehicles, props, landmarks, sculpted balls) — not limited to the built-in presets.'] : []),
     ...(tools.includes("compile_environment_asset")
       ? ["Compile only relevant near geometry. For signage set materialHints entries signLabel=<original text>, locale=<language tag>, theme=<style>, palette=<#RRGGBB>. Repeat labels and colors per subject."] : []),
     "Bind returned slot paths with createConfiguredGltfLoader from @pressmake/three-runtime. Use LOD0/near for the focal view and appropriate lower LODs at distance. Verify decoding, on-screen placement, clearance and material roles. Report load failures.",
   ];
 }
 
-function bootstrapAssetInstructions(tools: readonly LocalAssetTool[]): string[] {
-  if (!tools.length) return [];
+function bootstrapAssetInstructions(
+  tools: readonly LocalAssetTool[],
+  opts: {
+    depthMode?: CreationDepthMode;
+    external3dModelAvailable?: boolean;
+    external3dProhibited?: boolean;
+  } = {},
+): string[] {
+  const externalLines = external3dPolicyInstructions({
+    phase: "phase1",
+    external3dModelAvailable: Boolean(opts.external3dModelAvailable),
+    external3dProhibited: Boolean(opts.external3dProhibited),
+  });
+  if (!tools.length && !externalLines.length) return [];
+  const lead =
+    opts.depthMode === "deep-aaa"
+      ? "In Deep AAA v1, invest in sculpted focal hero subject(s) and key arena/environment structures now instead of disposable primitive stand-ins, while keeping the entry responsive during loading."
+      : tools.length > 0
+        ? "In v1 use a fitting ready local asset for the defining subject or close environment now. Limit this to one subject and one nearby module. Keep the entry responsive during loading. Avoid disposable stand-ins and bulk generation."
+        : "";
   return [
-    "In v1 use a fitting ready local asset for the defining subject or close environment now. Limit this to one subject and one nearby module. Keep the entry responsive during loading. Avoid disposable stand-ins and bulk generation.",
+    ...(lead ? [lead] : []),
+    ...externalLines,
     ...localAssetInstructions(tools),
   ];
 }
@@ -1382,12 +1497,33 @@ function bootstrapAssetInstructions(tools: readonly LocalAssetTool[]): string[] 
 export function assetUpgradeGuidance(
   engineId: string, hardConstraints: readonly string[], defects: readonly VisualCriticDefect[], assetProduction = false,
   tools: readonly LocalAssetTool[] = [],
+  opts?: {
+    originalPrompt?: string;
+    external3dModelAvailable?: boolean;
+    strictZeroExternalAssets?: boolean;
+  },
 ): string {
-  if (!assetProduction && !hardConstraints.length && !defects.length) return "";
+  const mediaLimits = resolveCreatorMediaLimits({
+    prompts: opts?.originalPrompt ? [opts.originalPrompt] : [],
+    hardConstraints,
+    strictZeroExternalAssets: opts?.strictZeroExternalAssets,
+  });
+  const external3dProhibited = mediaLimits.strictZeroExternalAssets || mediaLimits.blocked.includes("model3d");
+  const allowExternal3d = Boolean(opts?.external3dModelAvailable) && !external3dProhibited;
+  if (!assetProduction && !hardConstraints.length && !defects.length && !allowExternal3d && !external3dProhibited) return "";
   return [
     "Phase 2 — fix the highest-impact observed defects and unmet requirements. Keep controls, performance, visual style and creator restrictions intact.",
     "Check the triggering views again after changing composition, lighting, camera, materials or missing content. Preserve working assets.",
-    ...(engineId === "three-3d" ? localAssetInstructions(tools) : []),
+    ...(engineId === "three-3d"
+      ? [
+          ...external3dPolicyInstructions({
+            phase: "phase2",
+            external3dModelAvailable: allowExternal3d,
+            external3dProhibited,
+          }),
+          ...localAssetInstructions(tools),
+        ]
+      : []),
   ].join("\n");
 }
 
@@ -1401,6 +1537,8 @@ export function buildRefinementTurnPrompt(input: {
   unmetRequirementIds: readonly string[];
   directives: readonly string[];
   readyTools: readonly LocalAssetTool[];
+  external3dModelAvailable?: boolean;
+  strictZeroExternalAssets?: boolean;
 }): string {
   // Keep all ranked IDs and frame references. Compress verbose lower-ranked
   // findings once the detailed portion of the handoff reaches its text budget.
@@ -1416,7 +1554,11 @@ export function buildRefinementTurnPrompt(input: {
     };
   });
   return [
-    assetUpgradeGuidance(input.engineId, input.constraints, input.defects, true, input.readyTools),
+    assetUpgradeGuidance(input.engineId, input.constraints, input.defects, true, input.readyTools, {
+      originalPrompt: input.brief,
+      ...(input.external3dModelAvailable !== undefined ? { external3dModelAvailable: input.external3dModelAvailable } : {}),
+      ...(input.strictZeroExternalAssets !== undefined ? { strictZeroExternalAssets: input.strictZeroExternalAssets } : {}),
+    }),
     "Continue in the current private workspace. Re-read its files and use only this turn's tools. Earlier paths and permissions are obsolete.",
     "You may rework composition, lighting, materials, layout and motion together. Preserve locked rules and working controls.",
     'Baseline images follow frameLabels order, then creator references. Use pressmake_verify action "play_session" with sessionAction open, act, capture, close. Reopen after editing. Use screenshotMode "original" or crop {x,y,width,height} in pixels for detail.',

@@ -35,6 +35,14 @@ const EN_VERB_PATTERNS: readonly RegExp[] = [
 
 const LEADING_PUNCT_RE = /^[\s:：,，;；\-—·•]+/u;
 const TRAILING_EDGE_PUNCT_RE = /[\s,，;；:：。\.]+$/u;
+const HAS_CJK_RE = /[\u3400-\u9fff\uf900-\ufaff]/;
+const EN_LEADING_QUALITY_MODIFIER_RE =
+  /^(?:(?:breathtaking|photorealistic|photoreal|hyper-?realistic|ultra-?realistic|realistic|stunning|amazing|ultimate|awesome|incredible|gorgeous|cinematic|epic|immersive|spectacular|jaw-?dropping|mind-?blowing|masterpiece|next-?gen(?:eration)?|aaa(?:-?(?:quality|grade|level|tier))?|high-?(?:quality|fidelity|end|definition)|top-?notch|studio-?quality|console-?quality|ultra-?detailed|detailed|modern|beautiful|rich|brand-?new|new|original|playable|interactive|full|complete|3d|2d|2\.5d)(?:[\s,]+(?:and\b|&\s*)?|\s+))+/i;
+const EN_META_TAIL_RE =
+  /\s+(?:inspired\s+by|using|built\s+(?:with|in)|made\s+(?:with|in)|powered\s+by|featuring|rendered\s+(?:with|in))\b.*$/i;
+const EN_TITLE_MINOR_WORDS = new Set([
+  "a", "an", "and", "as", "at", "by", "for", "from", "in", "of", "on", "or", "the", "to", "vs", "with",
+]);
 
 const NEGATED_ENGINE_OR_DIM_RE =
   /(?:不要|不用|不是|别用|别做|无需|不需|不想要|非)\s*(?:做?成?|用)?\s*(?:2d|3d|二维|三维|立体|phaser(?:\s*2d)?|three(?:\.?js)?(?:\s*3d)?|godot(?:\s*4(?:\.\d+)?)?(?:\s*[23]d)?)|\b(?:not|no|without|avoid|instead\s+of|rather\s+than|don't\s+use|do\s+not\s+use|never\s+use)\s+(?:a\s+|an\s+|in\s+)?(?:2d|3d|phaser(?:\s*2d)?|three(?:\.?js)?(?:\s*3d)?|godot(?:\s*4(?:\.\d+)?)?(?:\s*[23]d)?)\b/giu;
@@ -123,6 +131,77 @@ function stripAnchoredCommandPrefixes(input: string): string {
   return text;
 }
 
+function titleCaseEnglishWord(word: string, index: number): string {
+  if (!word) return word;
+  if (/^[A-Z0-9][A-Z0-9-]*$/.test(word) || /^(?:f1|rpg|fps|rts|vr|ar|ai|3d|2d)$/i.test(word)) {
+    return word.toUpperCase();
+  }
+  const lower = word.toLowerCase();
+  if (index > 0 && EN_TITLE_MINOR_WORDS.has(lower)) return lower;
+  return word
+    .split("-")
+    .map((seg, segIdx) => {
+      if (!seg) return seg;
+      if (/^[A-Z0-9]+$/.test(seg)) return seg;
+      const segLower = seg.toLowerCase();
+      if (index > 0 && segIdx > 0 && EN_TITLE_MINOR_WORDS.has(segLower)) return segLower;
+      return segLower[0]!.toUpperCase() + segLower.slice(1);
+    })
+    .join("-");
+}
+
+function distillEnglishTitleCandidate(firstSentence: string): string {
+  let text = stripAnchoredCommandPrefixes(firstSentence).replace(TRAILING_EDGE_PUNCT_RE, "").trim();
+  if (!text) return "";
+
+  const afterModifiers = text
+    .replace(EN_LEADING_QUALITY_MODIFIER_RE, "")
+    .replace(/^[\s,;&\-—]+/, "")
+    .trim();
+  const strippedModifiers =
+    afterModifiers !== text &&
+    Boolean(afterModifiers) &&
+    !/^(?:video\s+)?games?$/i.test(afterModifiers);
+  if (strippedModifiers) {
+    text = afterModifiers;
+  }
+
+  const commaParts = text
+    .split(/,+/u)
+    .map((part) => part.trim())
+    .filter(Boolean);
+  if (commaParts.length > 1 && [...commaParts[0]!].length >= 2) {
+    text = commaParts[0]!;
+  }
+
+  let strippedMeta = false;
+  const beforeMeta = text.replace(EN_META_TAIL_RE, "").trim();
+  if (beforeMeta !== text) {
+    if (beforeMeta.length >= 2 && !/^(?:video\s+)?games?$/i.test(beforeMeta)) {
+      text = beforeMeta;
+      strippedMeta = true;
+    } else if (/^(?:video\s+)?games?\s+inspired\s+by\s+/i.test(text)) {
+      text = text.replace(/^(?:video\s+)?games?\s+inspired\s+by\s+/i, "").trim();
+      strippedMeta = true;
+    }
+  }
+
+  text = text.replace(TRAILING_EDGE_PUNCT_RE, "").trim();
+  if (!text) return "";
+
+  if (strippedModifiers || strippedMeta) {
+    const withoutGame = text.replace(/\s+(?:video\s+)?games?$/i, "").trim();
+    if (withoutGame.split(/\s+/).filter(Boolean).length >= 2) {
+      text = withoutGame;
+    }
+    text = text
+      .split(/\s+/)
+      .map((word, idx) => titleCaseEnglishWord(word, idx))
+      .join(" ");
+  }
+  return text;
+}
+
 function extractFirstMeaningfulClause(input: string): string {
   const sentences = input
     .split(/[。！？!?；;\n]+/u)
@@ -170,14 +249,18 @@ export function deriveInstantOriginalTitle(
     }
   }
 
-  const firstClause = extractFirstMeaningfulClause(cleanedRaw);
-  let stripped = stripAnchoredCommandPrefixes(firstClause).replace(TRAILING_EDGE_PUNCT_RE, "").trim();
-  if (!stripped) {
-    const firstSentence = cleanedRaw
-      .split(/[\n。！？!?]+/)
-      .map((part) => part.trim())
-      .find(Boolean) ?? cleanedRaw;
-    if (firstSentence !== firstClause) {
+  const firstSentence = cleanedRaw
+    .split(/[。！？!?；;\n]+/u)
+    .map((part) => part.trim())
+    .find(Boolean) ?? cleanedRaw;
+
+  let stripped: string;
+  if (!HAS_CJK_RE.test(firstSentence)) {
+    stripped = distillEnglishTitleCandidate(firstSentence);
+  } else {
+    const firstClause = extractFirstMeaningfulClause(cleanedRaw);
+    stripped = stripAnchoredCommandPrefixes(firstClause).replace(TRAILING_EDGE_PUNCT_RE, "").trim();
+    if (!stripped && firstSentence !== firstClause) {
       stripped = stripAnchoredCommandPrefixes(firstSentence).replace(TRAILING_EDGE_PUNCT_RE, "").trim();
     }
   }

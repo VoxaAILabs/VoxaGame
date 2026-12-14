@@ -447,6 +447,21 @@ export class StudioWorkerBridge {
           else void this.opts.aiRuntime.runVisualReview(msg, ac.signal).then(finish, () => finish());
           return;
         }
+        if (msg.type === "query_media_capabilities") {
+          const requestId = msg.requestId;
+          const reply = (model3dAvailable: boolean) => {
+            if (this.port !== mainPort) return;
+            this.safePost({ type: "media_capabilities_result", requestId, model3dAvailable });
+          };
+          if (typeof this.opts.aiRuntime?.getMediaCapabilities !== "function") {
+            reply(false);
+          } else {
+            void Promise.resolve()
+              .then(() => this.opts.aiRuntime!.getMediaCapabilities())
+              .then((caps) => reply(Boolean(caps?.model3dAvailable)), () => reply(false));
+          }
+          return;
+        }
         if (msg.type === "run_agent_turn") {
           if (!this.opts.aiRuntime) {
             this.safePost({

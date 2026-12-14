@@ -54,6 +54,34 @@ describe("deriveInstantOriginalTitle", () => {
     expect(boundaryOdd.length).toBe(47);
     expect(hasLoneSurrogate(boundaryOdd)).toBe(false);
   });
+
+  it("filters leading English quality/dimension modifiers and extracts the real game subject instead of 'breathtaking'", () => {
+    expect(
+      deriveInstantOriginalTitle(
+        "Build a breathtaking, photorealistic AAA-quality 3D vehicular soccer game inspired by Rocket League, using Blender, Three.js, WebGPU",
+      ),
+    ).toBe("Vehicular Soccer");
+    expect(
+      deriveInstantOriginalTitle(
+        "Build a breathtaking, photorealistic AAA-quality 3D game inspired by Rocket League, using Blender, Three.js, WebGPU",
+      ),
+    ).toBe("Rocket League");
+    expect(
+      deriveInstantOriginalTitle(
+        "Create a stunning, cinematic next-generation 3D open-world mountain bike racing game using WebGPU",
+      ),
+    ).toBe("Open-World Mountain Bike Racing");
+    expect(
+      deriveInstantOriginalTitle(
+        "Make an awesome, incredible, gorgeous, original playable 2D pixel dungeon crawler with procedural loot, using Phaser",
+      ),
+    ).toBe("Pixel Dungeon Crawler with Procedural Loot");
+    expect(
+      deriveInstantOriginalTitle(
+        "Build an ultimate, amazing, high-quality, next-gen 3D hoverboard racing game",
+      ),
+    ).toBe("Hoverboard Racing");
+  });
 });
 
 describe("validateManualProjectName", () => {

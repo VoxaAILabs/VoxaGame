@@ -521,6 +521,8 @@ export interface StudioHostOptions {
    * Defaults to `createLocalBlenderExecutor()` (disposed in `host.close()`). Pass `null` to disable.
    */
   blenderExecutor?: BlenderAssetExecutor | null;
+  /** Optional external 3D model provider availability hook (e.g. Voxa3D / Meshy configured in Desktop Main). */
+  external3dModelAvailable?: boolean | (() => Promise<boolean> | boolean);
   /** Optional Track A environment asset compiler adapter override (defaults to `@pressmake/core` `compileEnvironmentAssetOrder`). */
   environmentAssetCompiler?: EnvironmentAssetCompiler;
   /** Optional per-project slot adoption handler factory override (defaults to ledger CAS + workerEpoch handler). */
@@ -796,6 +798,7 @@ export interface StudioHostOpsContext {
   readonly maxVisualRefinementRounds?: number;
   readonly visualCriticOutputLocale?: "en-US" | "zh-CN";
   readonly blenderExecutor?: BlenderAssetExecutor;
+  readonly resolveExternal3dModelAvailable?: () => Promise<boolean>;
   readonly environmentAssetCompiler?: EnvironmentAssetCompiler;
   readonly slotAdoptionHandlerFactory?: StudioHostOptions["slotAdoptionHandlerFactory"];
   readonly pendingPlans: Map<string, PendingPlan>;

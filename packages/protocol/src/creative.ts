@@ -938,6 +938,8 @@ export const DesignConstraintsSchema = z
     regressionProbes: z.array(ExperienceProbeSchema).max(MAX_REGRESSION_PROBES).optional(),
     /** Optional user-declared hard constraints & exclusions persisted verbatim across stages. */
     userHardConstraints: z.array(z.string().trim().min(1)).optional(),
+    /** Opt-in flag: true when the creator/project strictly prohibits external/cloud generated 3D models or external assets. */
+    strictZeroExternalAssets: z.boolean().optional(),
     /** Opt-in flag: true only when the author explicitly requests custom UI skin generation. */
     uiSkinRequired: z.boolean().optional(),
     /** Opt-in flag: true only when the author declares explicit direct-edit slots/bindings. */

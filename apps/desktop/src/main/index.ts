@@ -4,7 +4,8 @@ import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { BrowserWindow, app, dialog, protocol, session, type Session } from "electron";
-import { redactMediaProviderText, resolveHealthyTempDir } from "@pressmake/agent";
+import { redactMediaProviderText } from "@pressmake/agent";
+import { resolveVerifiedTempDir, sanitizeProcessTempEnv } from "@pressmake/core";
 import {
   buildDesktopWorkbenchCloudCspSources,
   isAllowedDesktopCloudRequest,
@@ -35,14 +36,9 @@ import { StudioWorkerBridge } from "./worker-bridge.js";
 const APP_USER_MODEL_ID = "com.pressmake.desktop";
 
 // Self-heal stale/unwritable inherited TMPDIR/TMP/TEMP before any worker, probe, or mkdtemp runs.
-(function ensureHealthyProcessTempDir() {
-  const healthy = resolveHealthyTempDir(process.env, {
-    privateFallbackDir: path.join(os.homedir(), ".pressmake-tmp"),
-  });
-  process.env.TMPDIR = healthy;
-  process.env.TEMP = healthy;
-  process.env.TMP = healthy;
-})();
+sanitizeProcessTempEnv(process.env, {
+  privateFallbackDir: path.join(os.homedir(), ".pressmake-tmp"),
+});
 const IS_SMOKE_TEST = process.env.PRESSMAKE_SMOKE_TEST === "1";
 const IS_GPU_PROBE_SMOKE = process.env.PRESSMAKE_SMOKE_GPU_PROBE === "1";
 const HAS_NOVICE_RUNNER = !IS_SMOKE_TEST && !IS_GPU_PROBE_SMOKE && app.commandLine.hasSwitch("pressmake-novice-smoke");
@@ -524,7 +520,7 @@ async function bootstrapDesktopApp(): Promise<void> {
             errors: [status.details || "Godot 4 Web export environment not ready"],
           };
         }
-        const tmpOut = path.join(os.tmpdir(), `pm-godot-tool-exp-${randomUUID()}`);
+        const tmpOut = path.join(resolveVerifiedTempDir(), `pm-godot-tool-exp-${randomUUID()}`);
         try {
           const res = await exportGodotWeb(status.executablePath, workspaceDir, tmpOut, {
             ...(status.templatesFolder ? { templatesFolder: status.templatesFolder } : {}),

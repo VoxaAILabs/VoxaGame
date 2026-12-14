@@ -1,6 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
 import { lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
 import { Notification, app, clipboard, dialog, ipcMain, shell, type BrowserWindow, type IpcMainInvokeEvent } from "electron";
 import { z } from "zod";
@@ -18,6 +17,7 @@ import {
   isOutsideRoot,
   probeImageBytes,
   readRegularFileBounded,
+  resolveVerifiedTempDir,
   searchAssetLibrary,
   withExclusiveWorkspaceLock,
 } from "@pressmake/core";
@@ -2283,7 +2283,7 @@ export function registerDesktopIpc(params: {
     });
     currentSessionFor({ ...req, projectSessionId });
 
-    const stagingDir = await mkdtemp(path.join(os.tmpdir(), "pressmake-deploy-"));
+    const stagingDir = await mkdtemp(path.join(resolveVerifiedTempDir(), "pressmake-deploy-"));
     const secretsToRedact: string[] = [];
     try {
       for (const entry of sealed.files) {

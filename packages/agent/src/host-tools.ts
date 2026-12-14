@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
 import { lstat, mkdtemp, readFile, rm } from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
 import { Type } from "typebox";
 import { defineTool, type ToolDefinition } from "@earendil-works/pi-coding-agent";
@@ -31,6 +30,7 @@ import {
   publishCollectedActor,
   reconcileWrittenImages,
   resolveActorPipelineBudget,
+  resolveVerifiedTempDir,
   resolveWorkspacePath,
   runLocalHumanoidAutoRigInWorker,
   sanitizeLocalPathsForStorage,
@@ -1856,7 +1856,7 @@ async function executeCompileEnvironmentAssetOperation(
       return { ok: true, text: JSON.stringify(payload, null, 2), details: payload };
     }
 
-    const stagingDir = await mkdtemp(path.join(os.tmpdir(), "pressmake-env-compile-"));
+    const stagingDir = await mkdtemp(path.join(resolveVerifiedTempDir(), "pressmake-env-compile-"));
     try {
       const compiled = await compileEnvironmentAssetOrder(parsedOrder, stagingDir, {
         relPathPrefix: safeOutputDir,
@@ -3165,6 +3165,15 @@ async function executeHostOperation(
     }
 
     if (canonicalOperationId === "asset.generate_3d_model") {
+      if (
+        ctx.strictZeroExternalAssets === true ||
+        ctx.originMode === "strict-original" ||
+        ctx.blockedMediaKinds?.includes("model3d")
+      ) {
+        throw new Error(
+          'External 3D model generation is prohibited by the creator\'s zero-external-asset restriction (strictZeroExternalAssets). Use local Blender (`run_blender_asset_job` with "parametric-library" or "sandboxed-script"), `compile_environment_asset`, or native Three.js geometry instead.',
+        );
+      }
       const generate = ctx.callbacks?.generateModel3d;
       if (!generate) throw new Error("3D AI model generation is not configured for this session");
       const prompt = String(rawArgs.prompt ?? "").trim();

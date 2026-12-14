@@ -15,9 +15,9 @@ Check `pressmake_context` (`action: "blender_capabilities"`) before Blender work
 
 Spend detail where the camera reveals distinctive contours, joints, materials or close interactions. Combine methods as appropriate.
 
-- **Authored Blender geometry** — `mode: "sandboxed-script"` accepts `scriptSource` with `bpy`, `bmesh`, math and seeded parameters after `os-sandbox-verified`. Define shapes, topology, UVs and material regions. The host handles hashing, export and output checks. Inspect diagnostics and correct the script within the sandbox.
+- **Authored Blender geometry** — `mode: "sandboxed-script"` accepts custom `bpy`/`bmesh` scripts for any bespoke PBR mesh (vehicles, stadium domes, props, landmarks) after `os-sandbox-verified`, not limited to built-in presets. Define shapes, topology, UVs and material regions. The host handles hashing, export and output checks.
 - **Parametric geometry** — `mode: "parametric-library"` works with `library-only` or `os-sandbox-verified`. Select a fitting supported recipe. `compile_environment_asset` is another option for repeated elements, LODs and colliders.
-- **Voxa3D** — where permitted, use `generate_3d_model` with an original prompt or authorized references. Choose the animation and rig requirements for the actual role.
+- **Voxa3D** — when configured and not prohibited by the creator, queue 1–3 async `generate_3d_model` jobs (`waitSeconds: 0`) early in Phase 1 for bespoke hero subjects/landmarks, then collect via `resume_media` and hot-swap (or bind in Phase 2). Choose rig/animation for the role.
 
 If a capability fails, continue with another permitted method. Report any unmet required method. Queue slow work with `waitSeconds: 0` where supported, continue building, collect via `resume_media` using the same operation ID. Avoid repeated submissions and tight polling.
 

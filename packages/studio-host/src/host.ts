@@ -701,6 +701,16 @@ export class StudioHost {
         ? { visualCriticOutputLocale: this.visualCriticOutputLocale }
         : {}),
       ...(this.blenderExecutor ? { blenderExecutor: this.blenderExecutor } : {}),
+      resolveExternal3dModelAvailable: async () => {
+        if (typeof options.external3dModelAvailable === "function") {
+          return Boolean(await options.external3dModelAvailable());
+        }
+        if (typeof options.external3dModelAvailable === "boolean") {
+          return options.external3dModelAvailable;
+        }
+        const configured = await this.secretStore.listConfiguredProviders().catch(() => []);
+        return configured.some((id) => /^(?:voxa3d|meshy|tripo)$/i.test(id.trim()));
+      },
       ...(this.environmentAssetCompiler
         ? { environmentAssetCompiler: this.environmentAssetCompiler }
         : {}),

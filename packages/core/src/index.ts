@@ -1,4 +1,5 @@
 export * from "./lock.js";
+export * from "./temp-dir.js";
 export * from "./image-probe.js";
 export * from "./sandbox.js";
 export * from "./store.js";

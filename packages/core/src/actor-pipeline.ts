@@ -1,7 +1,7 @@
 import { existsSync, lstatSync, unlinkSync } from "node:fs";
 import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
+import { resolveVerifiedTempDir } from "./temp-dir.js";
 import { fileURLToPath } from "node:url";
 import {
   ACTOR_BUDGET_TIERS,
@@ -1478,7 +1478,7 @@ export async function processActorGlbInWorkspace(options: ProcessActorGlbOptions
             });
       if (blender?.compatible && blender.binaryPath) {
         const script = resolveActorScriptPath(options.scriptPath);
-        const temp = await mkdtemp(path.join(await realpath(os.tmpdir()), "pm-actor-"));
+        const temp = await mkdtemp(path.join(await realpath(resolveVerifiedTempDir()), "pm-actor-"));
         try {
           const source = path.join(temp, "source.glb"), output = path.join(temp, "actor.glb");
           await writeFile(source, input, { flag: "wx", mode: 0o600, signal });

@@ -32,6 +32,7 @@ import {
   formatGenerate3dModelSchemaHint,
   formatInflateImageTo3dSchemaHint,
   formatPbrMaterialSchemaHint,
+  type AssetOriginMode,
   type CreatorToolSurface,
   type EditImpactScope,
   type MediaOperationKind,
@@ -90,6 +91,8 @@ export type OperationAvailabilityContext = {
   readonly engineId?: string | undefined;
   readonly toolSurface?: HostToolSurface | undefined;
   readonly blockedMediaKinds?: readonly MediaOperationKind[] | undefined;
+  readonly strictZeroExternalAssets?: boolean | undefined;
+  readonly originMode?: AssetOriginMode | undefined;
   readonly callbacks?:
     | (Partial<Record<keyof UnifiedHostToolCallbacks, unknown>> & {
         readonly godot?: { probeStatus?: unknown; runHeadless?: unknown; exportWeb?: unknown } | undefined;
@@ -441,12 +444,19 @@ function blockedMediaKind(
   operation: CanonicalOperationSpec,
   args?: Record<string, unknown>,
 ): MediaOperationKind | undefined {
-  if (!ctx.blockedMediaKinds?.length || operation.permission !== "external_media") return;
+  if (operation.permission !== "external_media") return;
   const callback = operation.requiredCallback;
   const kind = callback === "resumeMediaOperation"
     ? MediaOperationKindSchema.safeParse(args?.kind).data
     : callback && GENERATED_MEDIA_BY_CALLBACK[callback];
-  return kind && ctx.blockedMediaKinds.includes(kind) ? kind : undefined;
+  if (!kind) return;
+  if (
+    kind === "model3d" &&
+    (ctx.strictZeroExternalAssets === true || ctx.originMode === "strict-original")
+  ) {
+    return "model3d";
+  }
+  return ctx.blockedMediaKinds?.includes(kind) ? kind : undefined;
 }
 
 function hasRequiredCallback(
@@ -1492,7 +1502,14 @@ export class OperationRegistry {
 
     const blockedKind = blockedMediaKind(ctx, invocation.operation, invocation.normalizedArgs);
     if (blockedKind) {
-      return { allowed: false, code: "CREATOR_MEDIA_RESTRICTED", reason: `The creator's original request prohibits generated ${blockedKind} assets.` };
+      return {
+        allowed: false,
+        code: "CREATOR_MEDIA_RESTRICTED",
+        reason:
+          blockedKind === "model3d"
+            ? 'The creator\'s request or project policy prohibits external generated 3D models (strictZeroExternalAssets). Use local Blender (`pressmake_asset` action "run_blender_asset_job" with "parametric-library" or "sandboxed-script"), `compile_environment_asset`, or native Three.js geometry instead.'
+            : `The creator's original request prohibits generated ${blockedKind} assets.`,
+      };
     }
     if (!hasRequiredCallback(ctx, invocation.operation.requiredCallback)) {
       return { allowed: false, code: "CALLBACK_UNAVAILABLE", reason: `Operation "${invocation.operationId}" is unavailable in this session.` };

@@ -30,7 +30,7 @@ import {
   type LiveStageProgressSnapshot,
   type StageExecutionReceipt,
   type StageModelAssignment,
-  readCreatorMediaLimits,
+  resolveCreatorMediaLimits,
   type VisualCriticDefect,
   type VisualCriticDimensionId,
   type VisualReviewDefect,
@@ -958,9 +958,17 @@ export async function prepareDeepStageTurnRoutingOp(
   });
 
   const stageAssignment = params.stageAssignments?.[stage] ?? router.getPrimaryAssignment(stage);
+  const stageMediaLimits = resolveCreatorMediaLimits({
+    prompts: [receipt.originalPrompt],
+    hardConstraints: receipt.hardConstraints,
+    strictZeroExternalAssets: receipt.strictZeroExternalAssets,
+  });
+  const external3dAvailable =
+    !stageMediaLimits.strictZeroExternalAssets &&
+    (await host.resolveExternal3dModelAvailable?.().catch(() => false) ?? false);
   const tools = readyLocalAssetTools({
     engineId: ctx.project.engineId, depthMode, blenderCapability: blenderContext.blenderCapability,
-    offlineCompiler: true, proceduralArtOnly: readCreatorMediaLimits(receipt.originalPrompt).proceduralArtOnly,
+    offlineCompiler: true, proceduralArtOnly: stageMediaLimits.proceduralArtOnly,
     ...(stage === "bootstrap-playable" ? { bootstrapBrief: receipt.originalPrompt } : {}),
   });
   const stageRouting: CodingStageRoutingContext = {
@@ -973,10 +981,19 @@ export async function prepareDeepStageTurnRoutingOp(
     ...(params.preferredProviderId ? { preferredProviderId: params.preferredProviderId } : {}),
     ...(params.preferredModelId ? { preferredModelId: params.preferredModelId } : {}),
     boundedContextPrompt: isInitialCreate && stage === "bootstrap-playable"
-      ? bootstrapPlayableScope(receipt.originalPrompt, tools)
+      ? bootstrapPlayableScope(receipt.originalPrompt, tools, {
+          depthMode,
+          external3dModelAvailable: external3dAvailable,
+          strictZeroExternalAssets: stageMediaLimits.strictZeroExternalAssets,
+          hardConstraints: receipt.hardConstraints,
+        })
       : [
           stage === "asset-production" || stage === "targeted-refinement"
-            ? assetUpgradeGuidance(ctx.project.engineId, receipt.hardConstraints, boundedTargetDefects, stage === "asset-production", tools)
+            ? assetUpgradeGuidance(ctx.project.engineId, receipt.hardConstraints, boundedTargetDefects, stage === "asset-production", tools, {
+                originalPrompt: receipt.originalPrompt,
+                external3dModelAvailable: external3dAvailable,
+                strictZeroExternalAssets: stageMediaLimits.strictZeroExternalAssets,
+              })
             : "",
           boundedContext.promptText,
         ].filter(Boolean).join("\n\n"),

@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { constants as fsConstants, existsSync } from "node:fs";
 import { lstat, mkdir, mkdtemp, open, realpath, rm, unlink, writeFile } from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
+import { resolveVerifiedTempDir } from "./temp-dir.js";
 import {
   BlenderAssetJobOrderSchema,
   BlenderAssetJobReceiptSchema,
@@ -1688,8 +1688,8 @@ export function createLocalBlenderExecutor(
           }
         }
 
-        // Prepare completely isolated staging dirs in os.tmpdir() — NEVER expose workspaceDir to Blender!
-        const rawStaging = await mkdtemp(path.join(os.tmpdir(), "pm-blender-job-"));
+        // Prepare completely isolated staging dirs in a verified temp dir — NEVER expose workspaceDir to Blender!
+        const rawStaging = await mkdtemp(path.join(resolveVerifiedTempDir(), "pm-blender-job-"));
         stagingRoot = await realpath(rawStaging);
         const inputDir = path.join(stagingRoot, "input");
         const scratchDir = path.join(stagingRoot, "scratch");

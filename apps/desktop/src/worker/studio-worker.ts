@@ -1,9 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import type { PlaytestExecutor } from "@pressmake/core";
+import { resolveVerifiedTempDir, sanitizeProcessTempEnv, type PlaytestExecutor } from "@pressmake/core";
 import type { Phaser2DEngineOptions } from "@pressmake/engine-phaser-2d";
 import type {
   OpenPlaytestSessionResult,
@@ -69,6 +68,7 @@ const SENSITIVE_KEY_PATTERNS = [
 ];
 
 function runEnvAndSqliteAudit(): WorkerEnvAudit {
+  sanitizeProcessTempEnv();
   const leakedKeys = Object.keys(process.env).filter((k) =>
     SENSITIVE_KEY_PATTERNS.some((re) => re.test(k)),
   );
@@ -84,7 +84,7 @@ function runEnvAndSqliteAudit(): WorkerEnvAudit {
     }
 
     // StudioWorkerBridge sets TMPDIR (POSIX) or TEMP/TMP (Windows) to its own temp directory.
-    const auditDir = mkdtempSync(path.join(os.tmpdir(), "sqlite-audit-"));
+    const auditDir = mkdtempSync(path.join(resolveVerifiedTempDir(), "sqlite-audit-"));
     try {
       const disk = new DatabaseSync(path.join(auditDir, "audit.sqlite"));
       try {
@@ -400,6 +400,24 @@ export function attachStudioHost(
       : undefined;
 
   const pendingReviews = new Map<string, (response?: { modelId: string; text: string }) => void>();
+  const pendingMediaCaps = new Map<string, (model3dAvailable: boolean) => void>();
+  const queryExternal3dModelAvailable = (): Promise<boolean> =>
+    new Promise<boolean>((resolve) => {
+      const requestId = randomUUID();
+      const finish = (available: boolean) => {
+        clearTimeout(timer);
+        pendingMediaCaps.delete(requestId);
+        resolve(available);
+      };
+      const timer = setTimeout(() => finish(false), 3_000);
+      timer.unref();
+      pendingMediaCaps.set(requestId, finish);
+      try {
+        post({ type: "query_media_capabilities", requestId });
+      } catch {
+        finish(false);
+      }
+    });
   const proxyCritic: VisualCriticModelAdapter = {
     modelId: "pending", requiresDualViewport: true,
     async evaluateBlindFrames() { throw new Error("Unbound visual review"); },
@@ -443,6 +461,7 @@ export function attachStudioHost(
 
   const host = new StudioHost({
     visualCriticAdapter: proxyCritic,
+    external3dModelAvailable: queryExternal3dModelAvailable,
     playtest: proxyPlaytest,
     ...(proxySharedVerificationTransport
       ? { browserVerificationTransport: proxySharedVerificationTransport }
@@ -1135,6 +1154,10 @@ export function attachStudioHost(
 
     if (msg.type === "visual_review_result") {
       pendingReviews.get(msg.requestId)?.(msg.response);
+      return;
+    }
+    if (msg.type === "media_capabilities_result") {
+      pendingMediaCaps.get(msg.requestId)?.(msg.model3dAvailable);
       return;
     }
     if (msg.type === "play_session_result") {

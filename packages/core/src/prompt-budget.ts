@@ -1,4 +1,4 @@
-import { formatCreatorMediaLimits, readCreatorMediaLimits, type AiRepairFeedback, type ProjectMeta, type TurnCommand } from "@pressmake/protocol";
+import { formatCreatorMediaLimits, resolveCreatorMediaLimits, type AiRepairFeedback, type CreatorMediaLimits, type ProjectMeta, type TurnCommand } from "@pressmake/protocol";
 
 export type PromptToolSurface = "unified" | "legacy";
 export type PromptTurnKind = "create" | "edit" | "repair";
@@ -9,6 +9,7 @@ export interface BuildSystemPromptOptions {
   /** Injects the fixed Creator natural-language reporting constraint into Layer 1 (stable prefix). */
   creatorReporting?: boolean;
   creatorRequests?: readonly string[];
+  strictZeroExternalAssets?: boolean;
 }
 
 export const CREATOR_REPORTING_PROMPT_BLOCK =
@@ -60,7 +61,7 @@ function buildStableContractLayer(project: ProjectMeta, includeCreatorReporting 
 function buildAssetGuidance(
   surface: PromptToolSurface,
   is2d: boolean,
-  media: ReturnType<typeof readCreatorMediaLimits>,
+  media: CreatorMediaLimits,
 ): string {
   const asset = (legacy: string, action: string) => promptToolRef(surface, legacy, "pressmake_asset", action);
   const audio = (legacy: string, action: string) => promptToolRef(surface, legacy, "pressmake_audio", action);
@@ -141,7 +142,10 @@ function assembleSystemPromptLayers(
       project.skeletonId !== "forward-plus-3d" &&
       project.lookPreset !== "godot-forward-plus");
   const creatorRequests = options?.creatorRequests ?? [];
-  const media = readCreatorMediaLimits(creatorRequests.join("\n"));
+  const media = resolveCreatorMediaLimits({
+    prompts: creatorRequests,
+    strictZeroExternalAssets: options?.strictZeroExternalAssets,
+  });
 
   const skillBlocks: string[] = [];
   const dynamicExtraBlocks: string[] = [];
@@ -173,7 +177,13 @@ function assembleSystemPromptLayers(
   const layer2 = [...layer2StaticParts, ...skillBlocks].filter(Boolean).join("\n\n");
 
   // Layer 3: Per-turn dynamic context (design constraints, pending media, dynamic hints)
-  const layer3Dynamic = [formatCreatorMediaLimits(creatorRequests), constraintsBlock.trim(), ...dynamicExtraBlocks]
+  const layer3Dynamic = [
+    formatCreatorMediaLimits(creatorRequests, {
+      strictZeroExternalAssets: options?.strictZeroExternalAssets,
+    }),
+    constraintsBlock.trim(),
+    ...dynamicExtraBlocks,
+  ]
     .filter(Boolean)
     .join("\n\n");
 

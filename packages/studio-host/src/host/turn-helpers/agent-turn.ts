@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
 import { cp, mkdtemp, readdir, realpath, rm } from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
 import {
@@ -13,7 +12,7 @@ import {
   formatDirectorSpecPromptBlock,
   formatQuestionnaireAnswers,
   formatCreatorMediaLimits,
-  readCreatorMediaLimits,
+  resolveCreatorMediaLimits,
   truncateCreationDiagnostic,
   type AiRepairFeedback,
   type CreationJobReceipt,
@@ -34,6 +33,7 @@ import {
   readDesignConstraintsFromSourceRev,
   removeUnapprovedInitialLocks,
   resolveInvokedSkills,
+  resolveVerifiedTempDir,
   sanitizeLocalPathsForStorage,
   withExclusiveWorkspaceLock,
   type ResolveInvokedSkillsOptions,
@@ -768,6 +768,13 @@ export async function submitAgentTurnOp(
           let settled = false;
           try {
             await watcher?.start();
+            const bootstrapMediaLimits = resolveCreatorMediaLimits({
+              prompts: [originalCreateRequest],
+              designConstraints: sealedConstraints,
+            });
+            const external3dAvailableForBootstrap =
+              !bootstrapMediaLimits.strictZeroExternalAssets &&
+              (await host.resolveExternal3dModelAvailable?.().catch(() => false) ?? false);
             const stageInput: Parameters<CodingSession["run"]>[0] = stageState.current
               ? {
                   ...input,
@@ -779,8 +786,11 @@ export async function submitAgentTurnOp(
                         engineId: ctx.project.engineId, depthMode: stageState.current.depthMode,
                         bootstrapBrief: originalCreateRequest, offlineCompiler: true,
                         blenderCapability: stageState.current.stageRouting.blenderCapability,
-                        proceduralArtOnly: readCreatorMediaLimits(originalCreateRequest).proceduralArtOnly,
+                        proceduralArtOnly: bootstrapMediaLimits.proceduralArtOnly,
                       }),
+                      external3dModelAvailable: external3dAvailableForBootstrap,
+                      strictZeroExternalAssets: bootstrapMediaLimits.strictZeroExternalAssets,
+                      ...(sealedConstraints?.userHardConstraints ? { hardConstraints: sealedConstraints.userHardConstraints } : {}),
                       engineId: ctx.project.engineId, depthMode: stageState.current.depthMode, toolSurface,
                     }),
                   } : {}),
@@ -1097,15 +1107,23 @@ async function authorRefinement(host: StudioHostOpsContext, ctx: OpenProjectSess
   // Retain the critic's exact frame numbering, including the other viewport and action burst.
   const frames = packet.packet.frames;
   const staging = await ctx.store.createIsolatedStagingFromSourceRev(rev.sourceRev, {
-    signal, externalBaseDir: host.externalStagingBaseDir ?? await realpath(os.tmpdir()),
+    signal, externalBaseDir: host.externalStagingBaseDir ?? await realpath(resolveVerifiedTempDir()),
   });
   const workspaceDir = staging.stagingWorkspace;
   const checkpoint = receipt.checkpoint;
   const factory = host.codingSessionFactory;
   try {
     const blenderContext = await blenderStageContext(host.blenderExecutor, signal);
-    const { blocked, proceduralArtOnly } = readCreatorMediaLimits(receipt.originalPrompt);
     const design = await readDesignConstraintsFromSourceRev(ctx.store, rev.sourceRev);
+    const { blocked, proceduralArtOnly, strictZeroExternalAssets } = resolveCreatorMediaLimits({
+      prompts: [receipt.originalPrompt],
+      designConstraints: design,
+      hardConstraints: receipt.hardConstraints,
+      strictZeroExternalAssets: receipt.strictZeroExternalAssets,
+    });
+    const external3dAvailableForRefinement =
+      !strictZeroExternalAssets &&
+      (await host.resolveExternal3dModelAvailable?.().catch(() => false) ?? false);
     const skills = toCodingSkills(await host.listSkillsForProject(ctx));
     const files = (await ctx.store.openSourceSnapshot(rev.sourceRev)).files.map(f => f.path)
       .filter(name => /\.(?:[cm]?[jt]sx?|json|css|html|gd|godot|tscn|gdshader|glsl|wgsl)$/i.test(name));
@@ -1129,6 +1147,8 @@ async function authorRefinement(host: StudioHostOpsContext, ctx: OpenProjectSess
       },
       readyTools: readyLocalAssetTools({ engineId: ctx.project.engineId, depthMode: receipt.depthMode,
         blenderCapability: blenderContext.blenderCapability, offlineCompiler: true, proceduralArtOnly }),
+      external3dModelAvailable: external3dAvailableForRefinement,
+      strictZeroExternalAssets,
     });
     const depthMode = receipt.depthMode;
     const runAuthor = async (prior?: CodingRunResult, repairFeedback?: AiRepairFeedback) => {
@@ -1158,11 +1178,16 @@ async function authorRefinement(host: StudioHostOpsContext, ctx: OpenProjectSess
             prompt: userPrompt, createdAt: new Date(now).toISOString(), expiresAt: new Date(now + remaining()).toISOString(),
           },
           ...(blocked.length ? { blockedMediaKinds: blocked } : {}),
+          ...(strictZeroExternalAssets ? { strictZeroExternalAssets: true } : {}),
           ...(repairFeedback ? { repairFeedback } : {}),
           userPrompt,
           systemPrompt: [
             "Refine the whole candidate as needed. Keep gameplay, controls, constraints and performance intact. Do not publish.",
-            formatCreatorMediaLimits([receipt.originalPrompt]),
+            formatCreatorMediaLimits([receipt.originalPrompt], {
+              designConstraints: design,
+              hardConstraints: receipt.hardConstraints,
+              strictZeroExternalAssets,
+            }),
           ].filter(Boolean).join("\n"),
           stageRouting: { ...blenderContext, stage: "targeted-refinement", isolatedRefinement: true, depthMode, jobId: receipt.jobId,
             projectSessionId: ctx.projectSessionId, ...(receipt.budget ? { deepCreationBudget: receipt.budget } : {}),
@@ -1662,7 +1687,7 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                     signal: abortController.signal,
                     onVerifiedEvidence: async (verified) => {
                       const cacheDir = await mkdtemp(
-                        path.join(os.tmpdir(), "pm-refine-pt-cache-"),
+                        path.join(resolveVerifiedTempDir(), "pm-refine-pt-cache-"),
                       );
                       const copiedEvDir = path.join(cacheDir, "evidence");
                       roundCacheRoot = cacheDir;

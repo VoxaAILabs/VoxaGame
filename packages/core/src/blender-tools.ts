@@ -12,6 +12,7 @@ import {
   resolveWorkspacePath,
 } from "./sandbox.js";
 import { assertBlendHasNoLinkedLibraries } from "./blend-preflight.js";
+import { resolveVerifiedTempDir } from "./temp-dir.js";
 
 export interface BlenderDiscoveryStatus {
   found: boolean;
@@ -92,7 +93,7 @@ export async function killProcessTree(
     const taskkillExe = path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "taskkill.exe");
     await new Promise<void>((resolve) => {
       const tk = spawn(taskkillExe, ["/T", "/F", "/PID", String(pid)], {
-        cwd: opts?.cwd ?? os.tmpdir(),
+        cwd: opts?.cwd ?? resolveVerifiedTempDir(),
         env: opts?.env ?? buildBlenderChildEnv(),
         stdio: "ignore",
         windowsHide: true,
@@ -165,6 +166,15 @@ export function buildBlenderChildEnv(extra?: Record<string, string>): Record<str
   }
   if (extra) {
     Object.assign(env, extra);
+  }
+  const verifiedTmp = resolveVerifiedTempDir(env);
+  if (process.platform === "win32") {
+    env.TEMP = verifiedTmp;
+    env.TMP = verifiedTmp;
+  } else {
+    env.TMPDIR = verifiedTmp;
+    if (env.TEMP !== undefined) env.TEMP = verifiedTmp;
+    if (env.TMP !== undefined) env.TMP = verifiedTmp;
   }
   return env;
 }
@@ -433,7 +443,7 @@ export async function discoverBlenderCli(opts?: {
     const args = [...(opts?.spawnSpec?.args ?? []), "--version"];
     try {
       const res = await runProcessCollect(real, args, {
-        cwd: os.tmpdir(),
+        cwd: resolveVerifiedTempDir(env),
         env,
         timeoutMs: 25_000,
         ...(signal ? { signal } : {}),
@@ -499,7 +509,7 @@ export async function probeBlenderGltfExporter(opts: {
   spawnSpec?: BlenderSpawnSpec;
 }): Promise<BlenderGltfExporterProbeResult> {
   opts.signal?.throwIfAborted();
-  const scratchDir = await mkdtemp(path.join(os.tmpdir(), "pm-blender-gltf-probe-"));
+  const scratchDir = await mkdtemp(path.join(resolveVerifiedTempDir(opts.env), "pm-blender-gltf-probe-"));
   try {
     const cmd = opts.spawnSpec?.command ?? opts.executablePath;
     const baseArgs = opts.spawnSpec?.args ?? [];

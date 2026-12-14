@@ -9,6 +9,7 @@ import {
   createRestrictedWorkspaceOps,
   ensureParentDirsNoSymlink,
   renameWithWindowsRetry,
+  resolveVerifiedTempDir,
   resolveWorkspacePath,
 } from "@pressmake/core";
 import {
@@ -251,7 +252,8 @@ function findParentPressMakeDir(dir: string): string | null {
 async function isInsideSharedTempDir(dir: string): Promise<boolean> {
   const realDir = await realpath(dir).catch(() => path.resolve(dir));
   const sharedRoots = new Set<string>(["/tmp", "/private/tmp", "/var/tmp", "/private/var/tmp", "/var/folders", "/private/var/folders"]);
-  const osTmp = await realpath(os.tmpdir()).catch(() => path.resolve(os.tmpdir()));
+  const verifiedTmp = resolveVerifiedTempDir();
+  const osTmp = await realpath(verifiedTmp).catch(() => path.resolve(verifiedTmp));
   if (osTmp) sharedRoots.add(osTmp);
   const norm = (p: string) => (process.platform === "win32" ? p.toLowerCase() : p);
   const nDir = norm(realDir);
@@ -794,6 +796,7 @@ export class CodexCodingSession implements CodingSession {
         ...(request.baseRevision !== undefined ? { baseRevision: request.baseRevision } : {}),
         ...(request.baselineArtDirection !== undefined ? { baselineArtDirection: request.baselineArtDirection } : {}),
         ...(request.blockedMediaKinds ? { blockedMediaKinds: request.blockedMediaKinds } : {}),
+        ...(request.strictZeroExternalAssets ? { strictZeroExternalAssets: true } : {}),
         userPrompt: request.userPrompt,
         signal: attemptAbort.signal,
         mediaAsyncDefaults: true,

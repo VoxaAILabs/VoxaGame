@@ -604,6 +604,7 @@ export class ClaudeCodeCodingSession implements CodingSession {
             ? { baselineArtDirection: request.baselineArtDirection }
             : {}),
           ...(request.blockedMediaKinds ? { blockedMediaKinds: request.blockedMediaKinds } : {}),
+          ...(request.strictZeroExternalAssets ? { strictZeroExternalAssets: true } : {}),
           userPrompt: request.userPrompt,
           signal: attemptAbort.signal,
           tempDir: await ensureTurnPrivateDir(),

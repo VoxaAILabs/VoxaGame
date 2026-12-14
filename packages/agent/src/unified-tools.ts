@@ -125,6 +125,8 @@ export type UnifiedAudioProviderInfo = {
 export type UnifiedToolAvailability = {
   mode: UnifiedHostToolContext["mode"];
   blockedMediaKinds?: UnifiedHostToolContext["blockedMediaKinds"];
+  strictZeroExternalAssets?: UnifiedHostToolContext["strictZeroExternalAssets"];
+  originMode?: UnifiedHostToolContext["originMode"];
   engineId?: string | undefined;
   toolSurface?: HostToolSurface | undefined;
   audioProviders?:
@@ -297,6 +299,26 @@ export function formatUnifiedToolGuidance<T extends UnifiedToolAvailability>(ctx
       }
       continue;
     }
+    if (spec.name === "pressmake_asset") {
+      lines.push(`- \`pressmake_asset\`: actions = ${actionList}.`);
+      if (ctx.mode === "execute" && ctx.engineId === "three-3d") {
+        const external3dProhibited = Boolean(
+          ctx.strictZeroExternalAssets ||
+          ctx.originMode === "strict-original" ||
+          ctx.blockedMediaKinds?.includes("model3d"),
+        );
+        if (external3dProhibited) {
+          lines.push(
+            "  - Creator policy prohibits external/cloud generated 3D models (strictZeroExternalAssets): use ONLY local Blender (`run_blender_asset_job` with `parametric-library` or `sandboxed-script` custom `bpy` scripts), `compile_environment_asset`, or native Three.js geometry.",
+          );
+        } else if (actions.includes("generate_3d_model")) {
+          lines.push(
+            '  - External 3D model generation (Voxa3D / Meshy) is configured: for bespoke hero/focal 3D subjects not covered by fixed presets (vehicles, balls/props, characters, landmarks, mechanical creatures), queue 1–3 async `pressmake_asset({ action: "generate_3d_model", ..., waitSeconds: 0 })` jobs early in Phase 1 without blocking code authoring, then collect via `resume_media` and hot-swap (or bind during Phase 2 refinement if still rendering at v1). When image generation is configured, `generate_3d_model` automatically runs reference-image -> image-to-3D.',
+          );
+        }
+      }
+      continue;
+    }
     if (spec.name === "pressmake_plan") {
       lines.push(`- \`pressmake_plan\`: actions = ${actionList} (read-only planning workflow).`);
       continue;
@@ -311,7 +333,7 @@ export function formatUnifiedToolGuidance<T extends UnifiedToolAvailability>(ctx
       "",
       "[Progressive Live-Growth Workflow (60-Second First Playable)]",
       `- Aim for ${grayboxTarget} in the first few edits (~60s). Start with the genre's main action, a readable outcome, and restart. When a playable template exists, evolve it in place.`,
-      ctx.blockedMediaKinds?.length
+      ctx.blockedMediaKinds?.length || ctx.strictZeroExternalAssets || ctx.originMode === "strict-original"
         ? `- ${keepCompilingTarget} between coherent edit batches. Follow the creator’s media restrictions throughout.`
         : `- ${keepCompilingTarget} between coherent edit batches, and hot-swap async generated assets one-by-one with a fallback.`,
     );

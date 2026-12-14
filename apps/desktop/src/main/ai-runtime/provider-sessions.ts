@@ -1156,6 +1156,7 @@ export async function runDesktopAgentTurn(
         ? formatUnifiedToolGuidance({
             mode: turnMode,
             blockedMediaKinds: params.request.blockedMediaKinds,
+            strictZeroExternalAssets: params.request.strictZeroExternalAssets,
             engineId: params.project.engineId,
             toolSurface,
             audioProviders: {

@@ -5,6 +5,7 @@ import path from "node:path";
 import { performance } from "node:perf_hooks";
 import {
   readCreatorMediaLimits,
+  resolveCreatorMediaLimits,
   DesignConstraintsSchema,
   GameConfigSchema,
   GameplayModeSchema,
@@ -1146,7 +1147,12 @@ export class TurnOrchestrator {
                 : "create";
             const creatorRequests = [baselineConstraints?.creatorRequest, options?.visibleUserPrompt ?? options?.originalRequest ?? command.prompt]
               .filter((request): request is string => Boolean(request));
-            const blockedMediaKinds = readCreatorMediaLimits(creatorRequests.join("\n")).blocked;
+            const mediaLimits = resolveCreatorMediaLimits({
+              prompts: creatorRequests,
+              designConstraints: baselineConstraints,
+            });
+            const blockedMediaKinds = mediaLimits.blocked;
+            const strictZeroExternalAssets = mediaLimits.strictZeroExternalAssets;
             const systemPrompt = buildSystemPrompt(
               this.deps.project,
               constraintsContext,
@@ -1155,6 +1161,7 @@ export class TurnOrchestrator {
                 ...(options?.toolSurface ? { toolSurface: options.toolSurface } : {}),
                 turnKind,
                 creatorRequests,
+                ...(strictZeroExternalAssets ? { strictZeroExternalAssets: true } : {}),
               },
             );
             const baseUserPrompt = repairFeedback
@@ -1190,6 +1197,7 @@ export class TurnOrchestrator {
                 baseSourceRev: baselineSourceRev,
                 baselineArtDirection: baselineConstraints?.artDirection ?? null,
                 ...(blockedMediaKinds.length ? { blockedMediaKinds } : {}),
+                ...(strictZeroExternalAssets ? { strictZeroExternalAssets: true } : {}),
                 ...(options?.skills ? { skills: options.skills } : {}),
                 ...(options?.resumeFromCandidateSourceRev
                   ? { resumeFromCandidateSourceRev: options.resumeFromCandidateSourceRev }

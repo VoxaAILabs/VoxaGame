@@ -1062,6 +1062,7 @@ export interface VisualReviewRequest {
 
 export type MainToWorkerMessage =
   | { type: "visual_review_result"; requestId: string; response?: { modelId: string; text: string } }
+  | { type: "media_capabilities_result"; requestId: string; model3dAvailable: boolean }
   | MainToWorkerRpcRequest
   | { type: "play_session_result"; runId: string; result: unknown }
   | { type: "play_session_error"; runId: string; name: string; message: string }
@@ -1213,6 +1214,7 @@ export interface WorkerToMainReady {
 export type WorkerToMainMessage =
   | VisualReviewRequest
   | { type: "cancel_visual_review"; requestId: string }
+  | { type: "query_media_capabilities"; requestId: string }
   | WorkerToMainReady
   | WorkerToMainRpcResponse
   | WorkerToMainEventPush

@@ -1603,6 +1603,8 @@ export interface CodingRunRequest {
   baselineArtDirection?: ArtDirection | null;
   /** Media generation exclusions derived by the host from the creator's original request. */
   blockedMediaKinds?: readonly import("./media.js").MediaOperationKind[];
+  /** True when the creator/project explicitly prohibits external generated 3D models / external assets. */
+  strictZeroExternalAssets?: boolean;
   skills?: readonly CodingSkill[];
   /** Creator answers supplied when resuming after a short Plan Mode questionnaire. */
   questionnaireAnswers?: Record<string, string | string[]>;
