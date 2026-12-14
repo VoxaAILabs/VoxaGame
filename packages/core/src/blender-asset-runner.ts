@@ -29,6 +29,7 @@ import {
 import { sha256Hex } from "@pressmake/protocol/node";
 import {
   BLENDER_PYTHON_AST_GUARD_SNIPPET,
+  BlenderSandboxEnforcementError,
   checkBlenderPythonScriptSafety,
   runBlenderInSandbox,
   scanBlenderJobOutputs,
@@ -198,27 +199,137 @@ async function atomicWriteWorkspaceFile(
   }
 }
 
-async function verifyCachedArtifactsOnDisk(
+async function readVerifiedArtifactsFromDisk(
   workspaceDir: string,
   artifactHashes: Readonly<Record<string, string>>,
   maxFileBytes: number,
   signal?: AbortSignal,
-): Promise<boolean> {
+): Promise<Map<string, Buffer> | null> {
   const entries = Object.entries(artifactHashes);
-  if (entries.length === 0) return false;
+  if (entries.length === 0) return null;
+  const loaded = new Map<string, Buffer>();
   for (const [relPath, expectedHash] of entries) {
     signal?.throwIfAborted();
     try {
       const abs = await resolveWorkspacePath(workspaceDir, relPath);
       const st = await lstat(abs);
-      if (st.isSymbolicLink() || !st.isFile()) return false;
+      if (st.isSymbolicLink() || !st.isFile()) return null;
       const buf = await readRegularFileBounded(abs, maxFileBytes, signal);
-      if (sha256Hex(buf) !== expectedHash.toLowerCase()) return false;
+      if (sha256Hex(buf) !== expectedHash.toLowerCase()) return null;
+      loaded.set(assertSafeRelativePosixPath(relPath), buf);
     } catch {
-      return false;
+      return null;
     }
   }
-  return true;
+  return loaded;
+}
+
+function isRelPathInsideDir(relPath: string, outputRelDir: string): boolean {
+  const cleanRel = assertSafeRelativePosixPath(relPath);
+  const cleanDir = assertSafeRelativePosixPath(outputRelDir);
+  return cleanRel.startsWith(`${cleanDir}/`);
+}
+
+function rewriteRelPathToTargetDir(
+  sourceRelPath: string,
+  sourceOutputRelDir: string,
+  targetOutputRelDir: string,
+): string {
+  const cleanSource = assertSafeRelativePosixPath(sourceRelPath);
+  const cleanSourceDir = assertSafeRelativePosixPath(sourceOutputRelDir);
+  const prefix = `${cleanSourceDir}/`;
+  const suffix = cleanSource.startsWith(prefix)
+    ? cleanSource.slice(prefix.length)
+    : path.posix.basename(cleanSource);
+  return joinRelPosix(targetOutputRelDir, suffix);
+}
+
+function listReceiptArtifactRelPaths(receipt: BlenderAssetJobReceipt): string[] {
+  const paths: string[] = [];
+  if (receipt.rawBlendRelPath) paths.push(receipt.rawBlendRelPath);
+  if (receipt.rawGlbRelPath) paths.push(receipt.rawGlbRelPath);
+  for (const entry of receipt.lodEntries) {
+    paths.push(entry.glbRelPath);
+  }
+  return [...new Set(paths)];
+}
+
+async function assertReceiptOutputsInsideDir(
+  workspaceDir: string,
+  receipt: BlenderAssetJobReceipt,
+  outputRelDir: string,
+  maxFileBytes: number,
+  signal?: AbortSignal,
+): Promise<void> {
+  const cleanDir = assertSafeRelativePosixPath(outputRelDir);
+  const lodHashByPath = new Map<string, string>();
+  for (const entry of receipt.lodEntries) {
+    lodHashByPath.set(assertSafeRelativePosixPath(entry.glbRelPath), entry.glbSha256Hex.toLowerCase());
+  }
+  const allPaths = listReceiptArtifactRelPaths(receipt);
+  if (allPaths.length === 0) {
+    throw new Error(`Completed Blender receipt has no output artifacts under "${cleanDir}"`);
+  }
+  for (const relPath of allPaths) {
+    signal?.throwIfAborted();
+    if (!isRelPathInsideDir(relPath, cleanDir)) {
+      throw new Error(
+        `Blender receipt artifact "${relPath}" is outside requested outputRelDir "${cleanDir}"`,
+      );
+    }
+    const abs = await resolveWorkspacePath(workspaceDir, relPath);
+    const st = await lstat(abs);
+    if (st.isSymbolicLink() || !st.isFile()) {
+      throw new Error(`Blender receipt artifact "${relPath}" is missing or not a regular file`);
+    }
+    const expectedLodHash = lodHashByPath.get(assertSafeRelativePosixPath(relPath));
+    if (expectedLodHash) {
+      const buf = await readRegularFileBounded(abs, maxFileBytes, signal);
+      if (sha256Hex(buf) !== expectedLodHash) {
+        throw new Error(`Blender receipt artifact "${relPath}" SHA-256 mismatch on disk`);
+      }
+    }
+  }
+}
+
+async function awaitWithAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  signal?.throwIfAborted();
+  if (!signal) return promise;
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      const err = new Error("Blender job cancelled while waiting for in-flight execution");
+      err.name = "AbortError";
+      reject(err);
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (err) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(err);
+      },
+    );
+  });
+}
+
+async function sleepWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
+  signal?.throwIfAborted();
+  await new Promise<void>((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(t);
+      const err = new Error("Blender job cancelled while waiting for another owner");
+      err.name = "AbortError";
+      reject(err);
+    };
+    const t = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
 }
 
 /**
@@ -1013,6 +1124,8 @@ export interface LocalBlenderExecutorOptions {
   spawnSpec?: BlenderSpawnSpec;
   /** Optional custom macOS sandbox-exec binary path. */
   seatbeltBinary?: string;
+  /** Optional dynamic resolver for macOS sandbox-exec binary path (useful for fail-closed tests). */
+  resolveSeatbeltBinary?: () => string | undefined;
 }
 
 export interface LocalBlenderAssetExecutor extends BlenderAssetExecutor {
@@ -1083,8 +1196,211 @@ export function createLocalBlenderExecutor(
   const defaultWallClockSec = Math.max(30, Math.min(600, Math.round(options.defaultWallClockSec ?? 180)));
   const semaphore = new AsyncSemaphore(maxConcurrency);
   const ownedJournals = new Map<string, MediaJobJournal>();
+  const targetDirLocks = new Map<string, Promise<void>>();
+  const inFlightJobs = new Map<string, Promise<BlenderAssetJobReceipt>>();
   let cachedCapability: BlenderCapabilityReport | null = null;
   let cachedVerified = false;
+  let inFlightProbe: Promise<BlenderCapabilityReport> | null = null;
+
+  function resolveSeatbeltBin(): string | undefined {
+    return options.resolveSeatbeltBinary?.() ?? options.seatbeltBinary;
+  }
+
+  function invalidateCapabilityCache(): void {
+    cachedCapability = null;
+    cachedVerified = false;
+  }
+
+  async function withTargetDirLock<T>(
+    canonicalWs: string,
+    outputRelDir: string,
+    fn: () => Promise<T>,
+  ): Promise<T> {
+    const key = `${canonicalWs}::${assertSafeRelativePosixPath(outputRelDir).toLowerCase()}`;
+    const prev = targetDirLocks.get(key) ?? Promise.resolve();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const chained = prev.then(() => gate);
+    targetDirLocks.set(key, chained);
+    await prev;
+    try {
+      return await fn();
+    } finally {
+      release();
+      if (targetDirLocks.get(key) === chained) {
+        targetDirLocks.delete(key);
+      }
+    }
+  }
+
+  async function tryReuseOrMaterializeFromJournal(params: {
+    journal: MediaJobJournal;
+    canonicalWs: string;
+    jobKey: string;
+    order: BlenderAssetJobOrder;
+    outputRelDir: string;
+    startedAt: number;
+    signal?: AbortSignal;
+    onProgress?: (stage: string, detail: string) => void;
+  }): Promise<BlenderAssetJobReceipt | null> {
+    const { journal, canonicalWs, jobKey, order, outputRelDir, startedAt, signal, onProgress } = params;
+
+    // 1. Exact target-directory materialization hit (fast path, zero copy)
+    const directMat = journal.getBlenderMaterialization(jobKey, outputRelDir);
+    if (directMat) {
+      const allInside = listReceiptArtifactRelPaths(directMat.receipt).every((p) =>
+        isRelPathInsideDir(p, outputRelDir),
+      );
+      const verified = allInside
+        ? await readVerifiedArtifactsFromDisk(canonicalWs, directMat.artifactHashes, order.maxOutputBytes, signal)
+        : null;
+      if (verified) {
+        const reused = BlenderAssetJobReceiptSchema.parse({
+          ...directMat.receipt,
+          jobId: order.jobId,
+          reusedFromCache: true,
+          wallTimeMs: Math.max(0, Date.now() - startedAt),
+          completedAtIso: new Date().toISOString(),
+        });
+        await assertReceiptOutputsInsideDir(canonicalWs, reused, outputRelDir, order.maxOutputBytes, signal);
+        onProgress?.("cache_hit", `Reused verified Blender outputs in ${outputRelDir}`);
+        return reused;
+      }
+      journal.invalidateBlenderMaterialization(jobKey, outputRelDir);
+      const primaryRow = journal.getBlenderJob(jobKey);
+      if (primaryRow?.status === "completed" && primaryRow.outputRelDir === outputRelDir) {
+        journal.invalidateBlenderJobCache(jobKey, "Cached Blender artifacts missing or hash mismatch on disk");
+        return null;
+      }
+    }
+
+    // 2. Content-addressed reuse from primary completed job or another intact materialization
+    const candidates: Array<{
+      sourceOutputRelDir: string;
+      receipt: BlenderAssetJobReceipt;
+      artifactHashes: Record<string, string>;
+      isPrimary: boolean;
+    }> = [];
+    const primary = journal.getBlenderJob(jobKey);
+    if (primary?.status === "completed" && primary.receipt) {
+      candidates.push({
+        sourceOutputRelDir: primary.outputRelDir,
+        receipt: primary.receipt,
+        artifactHashes: primary.artifactHashes,
+        isPrimary: true,
+      });
+    }
+    for (const mat of journal.listBlenderMaterializations(jobKey)) {
+      if (mat.outputRelDir === outputRelDir) continue;
+      if (candidates.some((c) => c.sourceOutputRelDir === mat.outputRelDir)) continue;
+      candidates.push({
+        sourceOutputRelDir: mat.outputRelDir,
+        receipt: mat.receipt,
+        artifactHashes: mat.artifactHashes,
+        isPrimary: false,
+      });
+    }
+
+    for (const candidate of candidates) {
+      const verifiedBytes = await readVerifiedArtifactsFromDisk(
+        canonicalWs,
+        candidate.artifactHashes,
+        order.maxOutputBytes,
+        signal,
+      );
+      if (!verifiedBytes) {
+        if (candidate.isPrimary) {
+          journal.invalidateBlenderJobCache(jobKey, "Cached Blender artifacts missing or hash mismatch on disk");
+        } else {
+          journal.invalidateBlenderMaterialization(jobKey, candidate.sourceOutputRelDir);
+        }
+        continue;
+      }
+
+      const sourcePaths = listReceiptArtifactRelPaths(candidate.receipt);
+      const alreadyInTarget =
+        candidate.sourceOutputRelDir === outputRelDir &&
+        sourcePaths.every((p) => isRelPathInsideDir(p, outputRelDir));
+
+      if (alreadyInTarget) {
+        const reused = BlenderAssetJobReceiptSchema.parse({
+          ...candidate.receipt,
+          jobId: order.jobId,
+          reusedFromCache: true,
+          wallTimeMs: Math.max(0, Date.now() - startedAt),
+          completedAtIso: new Date().toISOString(),
+        });
+        await assertReceiptOutputsInsideDir(canonicalWs, reused, outputRelDir, order.maxOutputBytes, signal);
+        journal.recordBlenderMaterialization(jobKey, outputRelDir, {
+          receipt: reused,
+          artifactHashes: candidate.artifactHashes,
+        });
+        onProgress?.("cache_hit", `Reused verified Blender outputs for ${order.slotId}`);
+        return reused;
+      }
+
+      // Cross-directory materialization: copy verified bytes atomically into requested outputRelDir
+      // and rewrite all relative paths in the returned receipt so callers never read stale dirs.
+      const pathRemap = new Map<string, string>();
+      const newArtifactHashes: Record<string, string> = {};
+      const writes: Array<{ relPath: string; bytes: Buffer }> = [];
+      for (const [srcRel, buf] of verifiedBytes.entries()) {
+        const dstRel = rewriteRelPathToTargetDir(srcRel, candidate.sourceOutputRelDir, outputRelDir);
+        pathRemap.set(srcRel, dstRel);
+        newArtifactHashes[dstRel] = sha256Hex(buf);
+        writes.push({ relPath: dstRel, bytes: buf });
+      }
+      const remapPath = (src: string): string => {
+        const clean = assertSafeRelativePosixPath(src);
+        return (
+          pathRemap.get(clean) ??
+          rewriteRelPathToTargetDir(clean, candidate.sourceOutputRelDir, outputRelDir)
+        );
+      };
+
+      const rewrittenReceipt = BlenderAssetJobReceiptSchema.parse({
+        ...candidate.receipt,
+        jobId: order.jobId,
+        ...(candidate.receipt.rawBlendRelPath
+          ? { rawBlendRelPath: remapPath(candidate.receipt.rawBlendRelPath) }
+          : {}),
+        ...(candidate.receipt.rawGlbRelPath
+          ? { rawGlbRelPath: remapPath(candidate.receipt.rawGlbRelPath) }
+          : {}),
+        lodEntries: candidate.receipt.lodEntries.map((entry) => ({
+          ...entry,
+          glbRelPath: remapPath(entry.glbRelPath),
+        })),
+        reusedFromCache: true,
+        wallTimeMs: Math.max(0, Date.now() - startedAt),
+        completedAtIso: new Date().toISOString(),
+      });
+
+      await withTargetDirLock(canonicalWs, outputRelDir, async () => {
+        for (const item of writes) {
+          await atomicWriteWorkspaceFile(canonicalWs, item.relPath, item.bytes, signal);
+        }
+        await assertReceiptOutputsInsideDir(
+          canonicalWs,
+          rewrittenReceipt,
+          outputRelDir,
+          order.maxOutputBytes,
+          signal,
+        );
+        journal.recordBlenderMaterialization(jobKey, outputRelDir, {
+          receipt: rewrittenReceipt,
+          artifactHashes: newArtifactHashes,
+        });
+      });
+
+      onProgress?.("cache_materialized", `Materialized cached Blender outputs into ${outputRelDir}`);
+      return rewrittenReceipt;
+    }
+
+    return null;
+  }
 
   function getOrOpenJournal(workspaceDir: string, createIfMissing = true): MediaJobJournal | null {
     if (options.journal) return options.journal;
@@ -1110,83 +1426,100 @@ export function createLocalBlenderExecutor(
     if (cachedCapability && (!wantVerify || cachedVerified)) {
       return cachedCapability;
     }
-
-    const discovery = await discoverBlenderCli({
-      ...(options.configuredBlenderPath ? { configuredPath: options.configuredBlenderPath } : {}),
-      ...(options.spawnSpec ? { spawnSpec: options.spawnSpec } : {}),
-      ...(opts?.signal ? { signal: opts.signal } : {}),
-    });
-
-    if (!discovery.found || !discovery.compatible || !discovery.realPath || !discovery.version) {
-      const report = BlenderCapabilityReportSchema.parse({
-        available: false,
-        ...(discovery.realPath ? { executablePath: discovery.realPath } : {}),
-        ...(discovery.version ? { version: discovery.version } : {}),
-        gltfExporterAvailable: false,
-        sandboxMode: "unavailable",
-        supportedRecipes: [],
-        maxConcurrency,
-        defaultWallClockSec,
-        reason: discovery.diagnostic ?? "Compatible Blender 4.0+ CLI not found",
-      });
-      cachedCapability = report;
-      cachedVerified = wantVerify;
-      return report;
+    if (inFlightProbe) {
+      const shared = await awaitWithAbort(inFlightProbe, opts?.signal);
+      if (!wantVerify || cachedVerified) return shared;
     }
 
-    const gltfProbe = await probeBlenderGltfExporter({
-      executablePath: discovery.realPath,
-      ...(options.spawnSpec ? { spawnSpec: options.spawnSpec } : {}),
-      ...(opts?.signal ? { signal: opts.signal } : {}),
-    });
+    const runProbe = async (): Promise<BlenderCapabilityReport> => {
+      const discovery = await discoverBlenderCli({
+        ...(options.configuredBlenderPath ? { configuredPath: options.configuredBlenderPath } : {}),
+        ...(options.spawnSpec ? { spawnSpec: options.spawnSpec } : {}),
+        ...(opts?.signal ? { signal: opts.signal } : {}),
+      });
 
-    if (!gltfProbe.available) {
+      if (!discovery.found || !discovery.compatible || !discovery.realPath || !discovery.version) {
+        const report = BlenderCapabilityReportSchema.parse({
+          available: false,
+          ...(discovery.realPath ? { executablePath: discovery.realPath } : {}),
+          ...(discovery.version ? { version: discovery.version } : {}),
+          gltfExporterAvailable: false,
+          sandboxMode: "unavailable",
+          supportedRecipes: [],
+          maxConcurrency,
+          defaultWallClockSec,
+          reason: discovery.diagnostic ?? "Compatible Blender 4.0+ CLI not found",
+        });
+        cachedCapability = report;
+        cachedVerified = wantVerify;
+        return report;
+      }
+
+      const gltfProbe = await probeBlenderGltfExporter({
+        executablePath: discovery.realPath,
+        ...(options.spawnSpec ? { spawnSpec: options.spawnSpec } : {}),
+        ...(opts?.signal ? { signal: opts.signal } : {}),
+      });
+
+      if (!gltfProbe.available) {
+        const report = BlenderCapabilityReportSchema.parse({
+          available: true,
+          executablePath: discovery.realPath,
+          version: discovery.version,
+          gltfExporterAvailable: false,
+          sandboxMode: "unavailable",
+          supportedRecipes: [],
+          maxConcurrency,
+          defaultWallClockSec,
+          reason: gltfProbe.diagnostic ?? "Blender io_scene_gltf2 exporter is unavailable",
+        });
+        cachedCapability = report;
+        cachedVerified = wantVerify;
+        return report;
+      }
+
+      let sandboxMode: BlenderSandboxMode = options.sandboxModeOverride ?? "library-only";
+      let sandboxVerification: BlenderCapabilityReport["sandboxVerification"];
+
+      if (!options.sandboxModeOverride && wantVerify && !options.spawnSpec) {
+        const seatbeltBin = resolveSeatbeltBin();
+        const verified = await verifyBlenderOsSandbox({
+          executablePath: discovery.realPath,
+          ...(seatbeltBin ? { seatbeltBinary: seatbeltBin } : {}),
+          ...(opts?.signal ? { signal: opts.signal } : {}),
+        });
+        sandboxMode = verified.sandboxMode;
+        sandboxVerification = verified.verification;
+      }
+
       const report = BlenderCapabilityReportSchema.parse({
         available: true,
         executablePath: discovery.realPath,
         version: discovery.version,
-        gltfExporterAvailable: false,
-        sandboxMode: "unavailable",
-        supportedRecipes: [],
+        gltfExporterAvailable: true,
+        sandboxMode,
+        ...(sandboxVerification ? { sandboxVerification } : {}),
+        supportedRecipes: [...BLENDER_SUPPORTED_RECIPES],
         maxConcurrency,
         defaultWallClockSec,
-        reason: gltfProbe.diagnostic ?? "Blender io_scene_gltf2 exporter is unavailable",
+        ...(sandboxMode === "library-only" && sandboxVerification?.details
+          ? { reason: sandboxVerification.details.slice(0, 500) }
+          : {}),
       });
       cachedCapability = report;
       cachedVerified = wantVerify;
       return report;
+    };
+
+    const probePromise = runProbe();
+    inFlightProbe = probePromise;
+    try {
+      return await probePromise;
+    } finally {
+      if (inFlightProbe === probePromise) {
+        inFlightProbe = null;
+      }
     }
-
-    let sandboxMode: BlenderSandboxMode = options.sandboxModeOverride ?? "library-only";
-    let sandboxVerification: BlenderCapabilityReport["sandboxVerification"];
-
-    if (!options.sandboxModeOverride && wantVerify && !options.spawnSpec) {
-      const verified = await verifyBlenderOsSandbox({
-        executablePath: discovery.realPath,
-        ...(options.seatbeltBinary ? { seatbeltBinary: options.seatbeltBinary } : {}),
-        ...(opts?.signal ? { signal: opts.signal } : {}),
-      });
-      sandboxMode = verified.sandboxMode;
-      sandboxVerification = verified.verification;
-    }
-
-    const report = BlenderCapabilityReportSchema.parse({
-      available: true,
-      executablePath: discovery.realPath,
-      version: discovery.version,
-      gltfExporterAvailable: true,
-      sandboxMode,
-      ...(sandboxVerification ? { sandboxVerification } : {}),
-      supportedRecipes: [...BLENDER_SUPPORTED_RECIPES],
-      maxConcurrency,
-      defaultWallClockSec,
-      ...(sandboxMode === "library-only" && sandboxVerification?.details
-        ? { reason: sandboxVerification.details.slice(0, 500) }
-        : {}),
-    });
-    cachedCapability = report;
-    cachedVerified = wantVerify;
-    return report;
   }
 
   async function runAssetJob(
@@ -1304,208 +1637,551 @@ export function createLocalBlenderExecutor(
     const canonicalWs = await realpath(ctx.workspaceDir);
     await resolveWorkspacePath(canonicalWs, outputRelDir, { allowMissingLeaf: true });
 
-    // Check durable SQLite journal for completed cache hit BEFORE acquiring Blender slot.
-    // Avoid creating `.pressmake/blender-jobs.sqlite` inside a clean workspace until outputs are verified
-    // unless a journal or journalPath was explicitly supplied.
-    let journal = getOrOpenJournal(canonicalWs, false);
-    if (journal) {
-      const existing = journal.getBlenderJob(jobKey);
-      if (existing?.status === "completed" && existing.receipt) {
-        const intact = await verifyCachedArtifactsOnDisk(
+    const flightKey = `${canonicalWs}::${jobKey}`;
+    const executeLeader = async (): Promise<BlenderAssetJobReceipt> => {
+      // Check durable SQLite journal for completed cache hit / cross-dir materialization BEFORE acquiring slot.
+      let journal = getOrOpenJournal(canonicalWs, false);
+      if (journal) {
+        const cached = await tryReuseOrMaterializeFromJournal({
+          journal,
           canonicalWs,
-          existing.artifactHashes,
-          order.maxOutputBytes,
-          ctx.signal,
-        );
-        if (intact) {
-          ctx.onProgress?.("cache_hit", `Reused verified Blender outputs for ${order.slotId}`);
-          return BlenderAssetJobReceiptSchema.parse({
-            ...existing.receipt,
-            jobId: order.jobId,
-            reusedFromCache: true,
-            wallTimeMs: Math.max(0, Date.now() - startedAt),
-            completedAtIso: new Date().toISOString(),
-          });
-        }
-        journal.invalidateBlenderJobCache(jobKey, "Cached Blender artifacts missing or hash mismatch on disk");
-      }
-    }
-
-    // Acquire bounded concurrency slot (1..2)
-    ctx.onProgress?.("acquiring_slot", "Waiting for Blender concurrency slot");
-    let releaseSlot: (() => void) | null = null;
-    try {
-      releaseSlot = await semaphore.acquire(ctx.signal);
-    } catch (err) {
-      if (err instanceof Error && err.name === "AbortError") {
-        return buildErrorReceipt({
           jobKey,
           order,
-          status: "cancelled",
-          sandboxMode: capability.sandboxMode,
-          ...(capability.version ? { blenderVersion: capability.version } : {}),
-          platform,
-          wallTimeMs: Date.now() - startedAt,
-          errorCode: "JOB_CANCELLED",
-          errorMessage: err.message,
-        });
-      }
-      throw err;
-    }
-
-    let claimedVersion: number | undefined;
-    let stagingRoot: string | null = null;
-    try {
-      // Re-check cache after acquiring slot (another concurrent call with the same jobKey may have finished)
-      journal = getOrOpenJournal(canonicalWs, false);
-      if (journal) {
-        const claim = journal.claimBlenderJob({
-          jobKey,
-          jobId: order.jobId,
-          slotId: order.slotId,
           outputRelDir,
+          startedAt,
+          ...(ctx.signal ? { signal: ctx.signal } : {}),
+          ...(ctx.onProgress ? { onProgress: ctx.onProgress } : {}),
         });
-        if (claim.action === "reuse_completed" && claim.record.receipt) {
-          const intact = await verifyCachedArtifactsOnDisk(
-            canonicalWs,
-            claim.record.artifactHashes,
-            order.maxOutputBytes,
-            ctx.signal,
-          );
-          if (intact) {
-            return BlenderAssetJobReceiptSchema.parse({
-              ...claim.record.receipt,
-              jobId: order.jobId,
-              reusedFromCache: true,
-              wallTimeMs: Math.max(0, Date.now() - startedAt),
-              completedAtIso: new Date().toISOString(),
-            });
-          }
-          journal.invalidateBlenderJobCache(jobKey, "Cached Blender artifacts missing or hash mismatch on disk");
-          const retryClaim = journal.claimBlenderJob({
+        if (cached) return cached;
+      }
+
+      // Acquire bounded concurrency slot (1..2)
+      ctx.onProgress?.("acquiring_slot", "Waiting for Blender concurrency slot");
+      let releaseSlot: (() => void) | null = null;
+      try {
+        releaseSlot = await semaphore.acquire(ctx.signal);
+      } catch (err) {
+        if (err instanceof Error && err.name === "AbortError") {
+          return buildErrorReceipt({
             jobKey,
-            jobId: order.jobId,
-            slotId: order.slotId,
-            outputRelDir,
+            order,
+            status: "cancelled",
+            sandboxMode: capability.sandboxMode,
+            ...(capability.version ? { blenderVersion: capability.version } : {}),
+            platform,
+            wallTimeMs: Date.now() - startedAt,
+            errorCode: "JOB_CANCELLED",
+            errorMessage: err.message,
           });
-          claimedVersion = retryClaim.record.version;
-        } else {
-          claimedVersion = claim.record.version;
         }
+        throw err;
       }
 
-      // Prepare completely isolated staging dirs in os.tmpdir() — NEVER expose workspaceDir to Blender!
-      const rawStaging = await mkdtemp(path.join(os.tmpdir(), "pm-blender-job-"));
-      stagingRoot = await realpath(rawStaging);
-      const inputDir = path.join(stagingRoot, "input");
-      const scratchDir = path.join(stagingRoot, "scratch");
-      const outputDir = path.join(stagingRoot, "output");
-      await Promise.all([
-        mkdir(inputDir, { recursive: true }),
-        mkdir(scratchDir, { recursive: true }),
-        mkdir(outputDir, { recursive: true }),
-      ]);
-
-      const slotSlug = sanitizeSlotSlug(order.slotId);
-      const blendFileName = `${slotSlug}.blend`;
-      const rawGlbFileName = `${slotSlug}_raw.glb`;
-      const hostLoaderPath = path.join(inputDir, "host_loader.py");
-      const jobSpecPath = path.join(inputDir, "job_spec.json");
-      let scriptFilePath: string | undefined;
-
-      if (order.mode === "sandboxed-script" && ctx.scriptSource) {
-        scriptFilePath = path.join(inputDir, "user_script.py");
-        await writeFile(scriptFilePath, ctx.scriptSource, "utf8");
-      }
-
-      await writeFile(hostLoaderPath, BLENDER_HOST_LOADER_PYTHON, "utf8");
-      await writeFile(
-        jobSpecPath,
-        JSON.stringify({
-          mode: order.mode,
-          slotId: order.slotId,
-          seed: order.seed,
-          recipeId: order.recipeId,
-          recipeParams: order.recipeParams ?? {},
-          blendFileName,
-          rawGlbFileName,
-          ...(scriptFilePath ? { scriptFilePath } : {}),
-          ...(order.scriptSourceSha256 ? { scriptSourceSha256: order.scriptSourceSha256 } : {}),
-        }),
-        "utf8",
-      );
-
-      ctx.onProgress?.("running_blender", `Running Blender (${order.mode}) in ${capability.sandboxMode}`);
+      let claimedVersion: number | undefined;
+      let stagingRoot: string | null = null;
       const effectiveWallClockMs =
         options.wallClockLimitMsOverride !== undefined
           ? Math.max(500, Math.min(order.wallClockLimitSec * 1000, options.wallClockLimitMsOverride))
           : order.wallClockLimitSec * 1000;
-      const runResult = await runBlenderInSandbox({
-        executablePath: capability.executablePath,
-        hostLoaderPath,
-        paths: { inputDir, scratchDir, outputDir },
-        sandboxMode: capability.sandboxMode,
-        wallClockLimitMs: effectiveWallClockMs,
-        extraEnv: {
-          PM_BLENDER_JOB_SPEC: jobSpecPath,
-        },
-        ...(options.seatbeltBinary ? { seatbeltBinary: options.seatbeltBinary } : {}),
-        ...(options.spawnSpec ? { spawnSpec: options.spawnSpec } : {}),
-        ...(ctx.signal ? { signal: ctx.signal } : {}),
-      });
 
-      const recordNonCompleted = (
-        status: Exclude<BlenderAssetJobStatus, "completed">,
-        receipt: BlenderAssetJobReceipt,
-      ) => {
-        if (journal && claimedVersion !== undefined) {
-          journal.recordBlenderJobOutcome(jobKey, {
+      try {
+        // Exclusive pre-execution WAL claim (and cross-process in_progress coordination)
+        journal = getOrOpenJournal(canonicalWs, false);
+        if (journal) {
+          const waitDeadline = Date.now() + effectiveWallClockMs;
+          while (true) {
+            const claim = journal.claimBlenderJob({
+              jobKey,
+              jobId: order.jobId,
+              slotId: order.slotId,
+              outputRelDir,
+            });
+            if (claim.action === "execute") {
+              claimedVersion = claim.record.version;
+              break;
+            }
+            if (claim.action === "reuse_completed") {
+              const cached = await tryReuseOrMaterializeFromJournal({
+                journal,
+                canonicalWs,
+                jobKey,
+                order,
+                outputRelDir,
+                startedAt,
+                ...(ctx.signal ? { signal: ctx.signal } : {}),
+                ...(ctx.onProgress ? { onProgress: ctx.onProgress } : {}),
+              });
+              if (cached) return cached;
+              // Cached files were corrupted and invalidated; loop to reclaim exclusively
+              continue;
+            }
+            // claim.action === "in_progress": another live OS process owns this jobKey.
+            // Never launch a duplicate Blender or overwrite files; wait for owner to finish.
+            if (Date.now() >= waitDeadline) {
+              return buildErrorReceipt({
+                jobKey,
+                order,
+                status: "timed_out",
+                sandboxMode: capability.sandboxMode,
+                ...(capability.version ? { blenderVersion: capability.version } : {}),
+                platform,
+                wallTimeMs: Date.now() - startedAt,
+                errorCode: "BLENDER_IN_PROGRESS_TIMEOUT",
+                errorMessage: `Timed out waiting for active Blender owner process (pid=${String(claim.record.ownerPid)}) to finish jobKey ${jobKey}`,
+              });
+            }
+            ctx.onProgress?.("waiting_in_progress", "Waiting for another process owning the same Blender jobKey");
+            await sleepWithAbort(150, ctx.signal);
+          }
+        }
+
+        // Prepare completely isolated staging dirs in os.tmpdir() — NEVER expose workspaceDir to Blender!
+        const rawStaging = await mkdtemp(path.join(os.tmpdir(), "pm-blender-job-"));
+        stagingRoot = await realpath(rawStaging);
+        const inputDir = path.join(stagingRoot, "input");
+        const scratchDir = path.join(stagingRoot, "scratch");
+        const outputDir = path.join(stagingRoot, "output");
+        await Promise.all([
+          mkdir(inputDir, { recursive: true }),
+          mkdir(scratchDir, { recursive: true }),
+          mkdir(outputDir, { recursive: true }),
+        ]);
+
+        const slotSlug = sanitizeSlotSlug(order.slotId);
+        const blendFileName = `${slotSlug}.blend`;
+        const rawGlbFileName = `${slotSlug}_raw.glb`;
+        const hostLoaderPath = path.join(inputDir, "host_loader.py");
+        const jobSpecPath = path.join(inputDir, "job_spec.json");
+        let scriptFilePath: string | undefined;
+
+        if (order.mode === "sandboxed-script" && ctx.scriptSource) {
+          scriptFilePath = path.join(inputDir, "user_script.py");
+          await writeFile(scriptFilePath, ctx.scriptSource, "utf8");
+        }
+
+        await writeFile(hostLoaderPath, BLENDER_HOST_LOADER_PYTHON, "utf8");
+        await writeFile(
+          jobSpecPath,
+          JSON.stringify({
+            mode: order.mode,
+            slotId: order.slotId,
+            seed: order.seed,
+            recipeId: order.recipeId,
+            recipeParams: order.recipeParams ?? {},
+            blendFileName,
+            rawGlbFileName,
+            ...(scriptFilePath ? { scriptFilePath } : {}),
+            ...(order.scriptSourceSha256 ? { scriptSourceSha256: order.scriptSourceSha256 } : {}),
+          }),
+          "utf8",
+        );
+
+        const recordNonCompleted = (
+          status: Exclude<BlenderAssetJobStatus, "completed">,
+          receipt: BlenderAssetJobReceipt,
+        ) => {
+          if (journal && claimedVersion !== undefined) {
+            try {
+              journal.recordBlenderJobOutcome(jobKey, {
+                status,
+                receipt,
+                expectedVersion: claimedVersion,
+              });
+            } catch {
+              // ignore secondary journal conflict on abort/error
+            }
+          }
+        };
+
+        ctx.onProgress?.("running_blender", `Running Blender (${order.mode}) in ${capability.sandboxMode}`);
+        const seatbeltBin = resolveSeatbeltBin();
+        let runResult: Awaited<ReturnType<typeof runBlenderInSandbox>>;
+        try {
+          runResult = await runBlenderInSandbox({
+            executablePath: capability.executablePath!,
+            hostLoaderPath,
+            paths: { inputDir, scratchDir, outputDir },
+            sandboxMode: capability.sandboxMode,
+            wallClockLimitMs: effectiveWallClockMs,
+            extraEnv: {
+              PM_BLENDER_JOB_SPEC: jobSpecPath,
+            },
+            ...(seatbeltBin ? { seatbeltBinary: seatbeltBin } : {}),
+            ...(options.spawnSpec ? { spawnSpec: options.spawnSpec } : {}),
+            ...(ctx.signal ? { signal: ctx.signal } : {}),
+          });
+        } catch (err) {
+          if (err instanceof BlenderSandboxEnforcementError) {
+            invalidateCapabilityCache();
+            const receipt = buildErrorReceipt({
+              jobKey,
+              order,
+              status: "sandbox_rejected",
+              sandboxMode: "unavailable",
+              ...(capability.version ? { blenderVersion: capability.version } : {}),
+              platform,
+              wallTimeMs: Date.now() - startedAt,
+              errorCode: "SANDBOX_ENFORCEMENT_FAILED",
+              errorMessage: err.message,
+            });
+            recordNonCompleted("sandbox_rejected", receipt);
+            return receipt;
+          }
+          throw err;
+        }
+
+        // Record actual runtime sandbox launch fact — never trust stale cached capability on mismatch
+        const actualSandboxMode = runResult.actualSandboxMode;
+        if (
+          (capability.sandboxMode === "os-sandbox-verified" && actualSandboxMode !== "os-sandbox-verified") ||
+          (order.mode === "sandboxed-script" && actualSandboxMode !== "os-sandbox-verified")
+        ) {
+          invalidateCapabilityCache();
+          const receipt = buildErrorReceipt({
+            jobKey,
+            order,
+            status: "sandbox_rejected",
+            sandboxMode: actualSandboxMode,
+            ...(capability.version ? { blenderVersion: capability.version } : {}),
+            platform,
+            wallTimeMs: Date.now() - startedAt,
+            errorCode: "SANDBOX_ENFORCEMENT_FAILED",
+            errorMessage: `Runtime launch sandboxMode "${actualSandboxMode}" (engine=${runResult.engine}) did not satisfy required os-sandbox-verified isolation`,
+          });
+          recordNonCompleted("sandbox_rejected", receipt);
+          return receipt;
+        }
+
+        if (runResult.aborted) {
+          const receipt = buildErrorReceipt({
+            jobKey,
+            order,
+            status: "cancelled",
+            sandboxMode: actualSandboxMode,
+            ...(capability.version ? { blenderVersion: capability.version } : {}),
+            platform,
+            wallTimeMs: Date.now() - startedAt,
+            errorCode: "JOB_CANCELLED",
+            errorMessage: "Blender execution was cancelled and process tree terminated",
+          });
+          recordNonCompleted("cancelled", receipt);
+          return receipt;
+        }
+
+        if (runResult.timedOut) {
+          const receipt = buildErrorReceipt({
+            jobKey,
+            order,
+            status: "timed_out",
+            sandboxMode: actualSandboxMode,
+            ...(capability.version ? { blenderVersion: capability.version } : {}),
+            platform,
+            wallTimeMs: Date.now() - startedAt,
+            errorCode: "BLENDER_TIMEOUT",
+            errorMessage: `Blender execution exceeded wall-clock limit (${Math.round(effectiveWallClockMs / 1000)}s) and was killed`,
+          });
+          recordNonCompleted("timed_out", receipt);
+          return receipt;
+        }
+
+        if (runResult.code !== 0) {
+          const combinedOut = `${runResult.stdout}\n${runResult.stderr}`.trim();
+          const isPermissionBlock =
+            /PermissionError|Operation not permitted|AST_FORBIDDEN_|SCRIPT_SHA256_MISMATCH/i.test(combinedOut);
+          const status: Exclude<BlenderAssetJobStatus, "completed"> = isPermissionBlock
+            ? "sandbox_rejected"
+            : "failed";
+          const receipt = buildErrorReceipt({
+            jobKey,
+            order,
             status,
-            receipt,
-            expectedVersion: claimedVersion,
+            sandboxMode: actualSandboxMode,
+            ...(capability.version ? { blenderVersion: capability.version } : {}),
+            platform,
+            wallTimeMs: Date.now() - startedAt,
+            errorCode: isPermissionBlock ? "SANDBOX_VIOLATION" : "BLENDER_EXIT_NONZERO",
+            errorMessage: `Blender exited with code ${String(runResult.code)}: ${combinedOut.slice(-600)}`,
+          });
+          recordNonCompleted(status, receipt);
+          return receipt;
+        }
+
+        // Post-execution security scan of outputDir (symlink escapes, byte budget, external glTF URIs)
+        ctx.onProgress?.("scanning_outputs", "Scanning staged Blender outputs for symlinks and external URIs");
+        const scan = await scanBlenderJobOutputs({
+          outputDir,
+          maxOutputBytes: order.maxOutputBytes,
+          ...(ctx.signal ? { signal: ctx.signal } : {}),
+        });
+
+        if (!scan.ok) {
+          const receipt = buildErrorReceipt({
+            jobKey,
+            order,
+            status: "sandbox_rejected",
+            sandboxMode: actualSandboxMode,
+            ...(capability.version ? { blenderVersion: capability.version } : {}),
+            platform,
+            wallTimeMs: Date.now() - startedAt,
+            errorCode: "OUTPUT_SCAN_REJECTED",
+            errorMessage: `Blender output failed security scan: ${scan.violations.join("; ")}`,
+            zeroExternalUris: scan.zeroExternalUris,
+            zeroSymlinkEscapes: scan.zeroSymlinkEscapes,
+          });
+          recordNonCompleted("sandbox_rejected", receipt);
+          return receipt;
+        }
+
+        const rawGlbEntry = scan.files.find((f) => f.relPath === rawGlbFileName);
+        const rawBlendEntry = scan.files.find((f) => f.relPath === blendFileName);
+        if (!rawGlbEntry) {
+          const receipt = buildErrorReceipt({
+            jobKey,
+            order,
+            status: "failed",
+            sandboxMode: actualSandboxMode,
+            ...(capability.version ? { blenderVersion: capability.version } : {}),
+            platform,
+            wallTimeMs: Date.now() - startedAt,
+            errorCode: "MISSING_RAW_GLB",
+            errorMessage: `Blender job did not produce expected raw GLB: ${rawGlbFileName}`,
+          });
+          recordNonCompleted("failed", receipt);
+          return receipt;
+        }
+
+        const rawGlbBytes = await readRegularFileBounded(rawGlbEntry.absPath, order.maxOutputBytes, ctx.signal);
+        const rawBlendBytes = rawBlendEntry
+          ? await readRegularFileBounded(rawBlendEntry.absPath, order.maxOutputBytes, ctx.signal)
+          : null;
+
+        // Determine nodes to preserve
+        const recipeDefaults =
+          order.mode === "parametric-library" && order.recipeId
+            ? DEFAULT_RECIPE_PRESERVE_NODES[order.recipeId]
+            : [];
+        const preserveNodes = [
+          ...new Set([...recipeDefaults, ...(order.preserveNodes ?? [])].map((n) => n.trim()).filter(Boolean)),
+        ];
+
+        ctx.onProgress?.("optimizing_lods", "Building LOD0/LOD1/LOD2 Draco GLBs and verifying preserved nodes");
+        const lodTargets = BlenderLodTargetsSchema.parse(order.lodTargets ?? {});
+        const multiLod = await buildMultiLodGlbSet(rawGlbBytes, {
+          lodTargets,
+          preserveNodes,
+          draco: true,
+          ...(ctx.signal ? { signal: ctx.signal } : {}),
+        });
+
+        // Compute final promoted workspace paths and verify total output byte budget
+        const rawBlendRelPath = rawBlendBytes ? joinRelPosix(outputRelDir, blendFileName) : undefined;
+        const rawGlbRelPath = joinRelPosix(outputRelDir, rawGlbFileName);
+
+        const stagedPromotions: Array<{ relPath: string; bytes: Uint8Array; sha256: string }> = [];
+        if (rawBlendBytes && rawBlendRelPath) {
+          stagedPromotions.push({
+            relPath: rawBlendRelPath,
+            bytes: rawBlendBytes,
+            sha256: sha256Hex(rawBlendBytes),
           });
         }
-      };
+        stagedPromotions.push({
+          relPath: rawGlbRelPath,
+          bytes: rawGlbBytes,
+          sha256: sha256Hex(rawGlbBytes),
+        });
 
-      if (runResult.aborted) {
-        const receipt = buildErrorReceipt({
+        const archetype: EnvironmentArchetype =
+          order.mode === "parametric-library" && order.recipeId
+            ? RECIPE_ARCHETYPE[order.recipeId]
+            : "landmark-prop";
+        const colliderKind: EnvironmentSlotColliderKind =
+          order.mode === "parametric-library" && order.recipeId
+            ? RECIPE_COLLIDER[order.recipeId]
+            : "box";
+
+        const lodEntries: EnvironmentSlotManifestEntry[] = [];
+        for (const tier of multiLod.tiers) {
+          const lodFileName = `${slotSlug}_${tier.lodLevel}.glb`;
+          const lodRelPath = joinRelPosix(outputRelDir, lodFileName);
+          stagedPromotions.push({
+            relPath: lodRelPath,
+            bytes: tier.bytes,
+            sha256: tier.sha256Hex,
+          });
+
+          lodEntries.push(
+            EnvironmentSlotManifestEntrySchema.parse({
+              slotId: order.slotId,
+              archetype,
+              lodTier: tier.lodTier,
+              glbRelPath: lodRelPath,
+              glbSha256Hex: tier.sha256Hex,
+              textureHashes: { ...tier.textureHashes },
+              boundsMeters: tier.boundsMeters,
+              pivot: [0, 0, 0],
+              triangleCount: tier.outputTriangles,
+              materialCount: tier.materialCount,
+              colliderKind,
+              provenance: {
+                track: "blender-managed",
+                originMode: order.originMode,
+                compilerVersion: `${BLENDER_RUNNER_VERSION}+blender-${blenderVersion}`,
+                seed: order.seed,
+              },
+            }),
+          );
+        }
+
+        const totalBytes = stagedPromotions.reduce((acc, item) => acc + item.bytes.byteLength, 0);
+        if (totalBytes > order.maxOutputBytes) {
+          const receipt = buildErrorReceipt({
+            jobKey,
+            order,
+            status: "sandbox_rejected",
+            sandboxMode: actualSandboxMode,
+            ...(capability.version ? { blenderVersion: capability.version } : {}),
+            platform,
+            wallTimeMs: Date.now() - startedAt,
+            errorCode: "MAX_OUTPUT_BYTES_EXCEEDED",
+            errorMessage: `Total promoted output size (${totalBytes} bytes) exceeds limit (${order.maxOutputBytes} bytes)`,
+          });
+          recordNonCompleted("sandbox_rejected", receipt);
+          return receipt;
+        }
+
+        const preservedNodeNames = multiLod.tiers[0]?.preservedNodeNames ?? [];
+        const anyAnimClips = multiLod.tiers.some((t) => t.animationCount > 0);
+        const animationClipsVerified =
+          order.recipeId === "hero-character-rigged"
+            ? multiLod.tiers.every((t) => t.animationCount > 0)
+            : anyAnimClips || true;
+
+        const receipt = BlenderAssetJobReceiptSchema.parse({
+          receiptVersion: 1,
           jobKey,
-          order,
-          status: "cancelled",
-          sandboxMode: capability.sandboxMode,
+          jobId: order.jobId,
+          slotId: order.slotId,
+          status: "completed",
+          mode: order.mode,
+          sandboxMode: actualSandboxMode,
+          originMode: order.originMode,
           ...(capability.version ? { blenderVersion: capability.version } : {}),
           platform,
-          wallTimeMs: Date.now() - startedAt,
-          errorCode: "JOB_CANCELLED",
-          errorMessage: "Blender execution was cancelled and process tree terminated",
+          seed: order.seed,
+          optimizerVersion: multiLod.optimizerVersion,
+          ...(rawBlendRelPath ? { rawBlendRelPath } : {}),
+          rawGlbRelPath,
+          lodEntries,
+          totalBytes,
+          validation: {
+            zeroExternalUris: scan.zeroExternalUris,
+            zeroSymlinkEscapes: scan.zeroSymlinkEscapes,
+            boundsFinite: multiLod.allBoundsFinite,
+            dracoVerified: multiLod.allDracoVerified,
+            preservedNodeNames: [...preservedNodeNames],
+            animationClipsVerified,
+            licenseProvenance:
+              order.mode === "parametric-library"
+                ? `pressmake-host-library:${order.recipeId}:${order.originMode}`
+                : `pressmake-sandboxed-script:${order.scriptSourceSha256?.slice(0, 16) ?? "unknown"}:${order.originMode}`,
+          },
+          wallTimeMs: Math.max(0, Date.now() - startedAt),
+          reusedFromCache: false,
+          warnings: [...multiLod.warnings],
+          completedAtIso: new Date().toISOString(),
         });
-        recordNonCompleted("cancelled", receipt);
-        return receipt;
-      }
 
-      if (runResult.timedOut) {
-        const receipt = buildErrorReceipt({
-          jobKey,
-          order,
-          status: "timed_out",
-          sandboxMode: capability.sandboxMode,
-          ...(capability.version ? { blenderVersion: capability.version } : {}),
-          platform,
-          wallTimeMs: Date.now() - startedAt,
-          errorCode: "BLENDER_TIMEOUT",
-          errorMessage: `Blender execution exceeded wall-clock limit (${Math.round(effectiveWallClockMs / 1000)}s) and was killed`,
+        // Stage finalized outputs in exclusive temp publish dir, verify WAL ownership, then atomically
+        // promote the entire group into outputRelDir under per-directory serialization.
+        const publishStageDir = path.join(stagingRoot, "publish");
+        await mkdir(publishStageDir, { recursive: true });
+        for (const item of stagedPromotions) {
+          await writeFile(path.join(publishStageDir, path.posix.basename(item.relPath)), item.bytes);
+        }
+
+        ctx.onProgress?.("promoting_outputs", `Publishing ${stagedPromotions.length} verified artifacts`);
+        const publishedReceipt = await withTargetDirLock(canonicalWs, outputRelDir, async () => {
+          ctx.signal?.throwIfAborted();
+          const writableJournal = journal ?? getOrOpenJournal(canonicalWs, true)!;
+          if (claimedVersion !== undefined) {
+            const current = writableJournal.getBlenderJob(jobKey);
+            if (!current || current.status !== "running" || current.version !== claimedVersion) {
+              if (current?.status === "completed") {
+                const reused = await tryReuseOrMaterializeFromJournal({
+                  journal: writableJournal,
+                  canonicalWs,
+                  jobKey,
+                  order,
+                  outputRelDir,
+                  startedAt,
+                  ...(ctx.signal ? { signal: ctx.signal } : {}),
+                  ...(ctx.onProgress ? { onProgress: ctx.onProgress } : {}),
+                });
+                if (reused) return reused;
+              }
+              throw new Error(`Blender WAL claim ownership lost for jobKey "${jobKey}" before publish`);
+            }
+          } else {
+            const finalClaim = writableJournal.claimBlenderJob({
+              jobKey,
+              jobId: order.jobId,
+              slotId: order.slotId,
+              outputRelDir,
+            });
+            if (finalClaim.action === "reuse_completed") {
+              const reused = await tryReuseOrMaterializeFromJournal({
+                journal: writableJournal,
+                canonicalWs,
+                jobKey,
+                order,
+                outputRelDir,
+                startedAt,
+                ...(ctx.signal ? { signal: ctx.signal } : {}),
+                ...(ctx.onProgress ? { onProgress: ctx.onProgress } : {}),
+              });
+              if (reused) return reused;
+              const retryClaim = writableJournal.claimBlenderJob({
+                jobKey,
+                jobId: order.jobId,
+                slotId: order.slotId,
+                outputRelDir,
+              });
+              if (retryClaim.action !== "execute") {
+                throw new Error(`Blender jobKey "${jobKey}" is currently owned by another process`);
+              }
+              claimedVersion = retryClaim.record.version;
+            } else if (finalClaim.action === "execute") {
+              claimedVersion = finalClaim.record.version;
+            } else {
+              throw new Error(`Blender jobKey "${jobKey}" is currently owned by another process`);
+            }
+          }
+
+          const artifactHashes: Record<string, string> = {};
+          for (const item of stagedPromotions) {
+            await atomicWriteWorkspaceFile(canonicalWs, item.relPath, item.bytes, ctx.signal);
+            artifactHashes[item.relPath] = item.sha256;
+          }
+          await assertReceiptOutputsInsideDir(
+            canonicalWs,
+            receipt,
+            outputRelDir,
+            order.maxOutputBytes,
+            ctx.signal,
+          );
+          writableJournal.recordBlenderJobCompleted(jobKey, {
+            receipt,
+            artifactHashes,
+            expectedVersion: claimedVersion,
+          });
+          return receipt;
         });
-        recordNonCompleted("timed_out", receipt);
-        return receipt;
-      }
 
-      if (runResult.code !== 0) {
-        const combinedOut = `${runResult.stdout}\n${runResult.stderr}`.trim();
-        const isPermissionBlock =
-          /PermissionError|Operation not permitted|AST_FORBIDDEN_|SCRIPT_SHA256_MISMATCH/i.test(combinedOut);
-        const status: Exclude<BlenderAssetJobStatus, "completed"> = isPermissionBlock
-          ? "sandbox_rejected"
-          : "failed";
+        return publishedReceipt;
+      } catch (err) {
+        const isAbort = err instanceof Error && err.name === "AbortError";
+        const status: Exclude<BlenderAssetJobStatus, "completed"> = isAbort ? "cancelled" : "failed";
         const receipt = buildErrorReceipt({
           jobKey,
           order,
@@ -1514,255 +2190,83 @@ export function createLocalBlenderExecutor(
           ...(capability.version ? { blenderVersion: capability.version } : {}),
           platform,
           wallTimeMs: Date.now() - startedAt,
-          errorCode: isPermissionBlock ? "SANDBOX_VIOLATION" : "BLENDER_EXIT_NONZERO",
-          errorMessage: `Blender exited with code ${String(runResult.code)}: ${combinedOut.slice(-600)}`,
+          errorCode: isAbort ? "JOB_CANCELLED" : "BLENDER_RUNNER_ERROR",
+          errorMessage: err instanceof Error ? err.message : String(err),
         });
-        recordNonCompleted(status, receipt);
+        if (journal && claimedVersion !== undefined) {
+          try {
+            journal.recordBlenderJobOutcome(jobKey, {
+              status,
+              receipt,
+              expectedVersion: claimedVersion,
+            });
+          } catch {
+            // ignore secondary journal conflict on abort/error
+          }
+        }
         return receipt;
+      } finally {
+        if (stagingRoot) {
+          await rm(stagingRoot, { recursive: true, force: true }).catch(() => {});
+        }
+        releaseSlot?.();
       }
+    };
 
-      // Post-execution security scan of outputDir (symlink escapes, byte budget, external glTF URIs)
-      ctx.onProgress?.("scanning_outputs", "Scanning staged Blender outputs for symlinks and external URIs");
-      const scan = await scanBlenderJobOutputs({
-        outputDir,
-        maxOutputBytes: order.maxOutputBytes,
-        ...(ctx.signal ? { signal: ctx.signal } : {}),
-      });
-
-      if (!scan.ok) {
-        const receipt = buildErrorReceipt({
-          jobKey,
-          order,
-          status: "sandbox_rejected",
-          sandboxMode: capability.sandboxMode,
-          ...(capability.version ? { blenderVersion: capability.version } : {}),
-          platform,
-          wallTimeMs: Date.now() - startedAt,
-          errorCode: "OUTPUT_SCAN_REJECTED",
-          errorMessage: `Blender output failed security scan: ${scan.violations.join("; ")}`,
-          zeroExternalUris: scan.zeroExternalUris,
-          zeroSymlinkEscapes: scan.zeroSymlinkEscapes,
-        });
-        recordNonCompleted("sandbox_rejected", receipt);
-        return receipt;
-      }
-
-      const rawGlbEntry = scan.files.find((f) => f.relPath === rawGlbFileName);
-      const rawBlendEntry = scan.files.find((f) => f.relPath === blendFileName);
-      if (!rawGlbEntry) {
-        const receipt = buildErrorReceipt({
-          jobKey,
-          order,
-          status: "failed",
-          sandboxMode: capability.sandboxMode,
-          ...(capability.version ? { blenderVersion: capability.version } : {}),
-          platform,
-          wallTimeMs: Date.now() - startedAt,
-          errorCode: "MISSING_RAW_GLB",
-          errorMessage: `Blender job did not produce expected raw GLB: ${rawGlbFileName}`,
-        });
-        recordNonCompleted("failed", receipt);
-        return receipt;
-      }
-
-      const rawGlbBytes = await readRegularFileBounded(rawGlbEntry.absPath, order.maxOutputBytes, ctx.signal);
-      const rawBlendBytes = rawBlendEntry
-        ? await readRegularFileBounded(rawBlendEntry.absPath, order.maxOutputBytes, ctx.signal)
-        : null;
-
-      // Determine nodes to preserve
-      const recipeDefaults =
-        order.mode === "parametric-library" && order.recipeId
-          ? DEFAULT_RECIPE_PRESERVE_NODES[order.recipeId]
-          : [];
-      const preserveNodes = [
-        ...new Set([...recipeDefaults, ...(order.preserveNodes ?? [])].map((n) => n.trim()).filter(Boolean)),
-      ];
-
-      ctx.onProgress?.("optimizing_lods", "Building LOD0/LOD1/LOD2 Draco GLBs and verifying preserved nodes");
-      const lodTargets = BlenderLodTargetsSchema.parse(order.lodTargets ?? {});
-      const multiLod = await buildMultiLodGlbSet(rawGlbBytes, {
-        lodTargets,
-        preserveNodes,
-        draco: true,
-        ...(ctx.signal ? { signal: ctx.signal } : {}),
-      });
-
-      // Compute final promoted workspace paths and verify total output byte budget
-      const rawBlendRelPath = rawBlendBytes ? joinRelPosix(outputRelDir, blendFileName) : undefined;
-      const rawGlbRelPath = joinRelPosix(outputRelDir, rawGlbFileName);
-
-      const stagedPromotions: Array<{ relPath: string; bytes: Uint8Array; sha256: string }> = [];
-      if (rawBlendBytes && rawBlendRelPath) {
-        stagedPromotions.push({
-          relPath: rawBlendRelPath,
-          bytes: rawBlendBytes,
-          sha256: sha256Hex(rawBlendBytes),
-        });
-      }
-      stagedPromotions.push({
-        relPath: rawGlbRelPath,
-        bytes: rawGlbBytes,
-        sha256: sha256Hex(rawGlbBytes),
-      });
-
-      const archetype: EnvironmentArchetype =
-        order.mode === "parametric-library" && order.recipeId
-          ? RECIPE_ARCHETYPE[order.recipeId]
-          : "landmark-prop";
-      const colliderKind: EnvironmentSlotColliderKind =
-        order.mode === "parametric-library" && order.recipeId
-          ? RECIPE_COLLIDER[order.recipeId]
-          : "box";
-
-      const lodEntries: EnvironmentSlotManifestEntry[] = [];
-      for (const tier of multiLod.tiers) {
-        const lodFileName = `${slotSlug}_${tier.lodLevel}.glb`;
-        const lodRelPath = joinRelPosix(outputRelDir, lodFileName);
-        stagedPromotions.push({
-          relPath: lodRelPath,
-          bytes: tier.bytes,
-          sha256: tier.sha256Hex,
-        });
-
-        lodEntries.push(
-          EnvironmentSlotManifestEntrySchema.parse({
-            slotId: order.slotId,
-            archetype,
-            lodTier: tier.lodTier,
-            glbRelPath: lodRelPath,
-            glbSha256Hex: tier.sha256Hex,
-            textureHashes: { ...tier.textureHashes },
-            boundsMeters: tier.boundsMeters,
-            pivot: [0, 0, 0],
-            triangleCount: tier.outputTriangles,
-            materialCount: tier.materialCount,
-            colliderKind,
-            provenance: {
-              track: "blender-managed",
-              originMode: order.originMode,
-              compilerVersion: `${BLENDER_RUNNER_VERSION}+blender-${blenderVersion}`,
-              seed: order.seed,
-            },
-          }),
-        );
-      }
-
-      const totalBytes = stagedPromotions.reduce((acc, item) => acc + item.bytes.byteLength, 0);
-      if (totalBytes > order.maxOutputBytes) {
-        const receipt = buildErrorReceipt({
-          jobKey,
-          order,
-          status: "sandbox_rejected",
-          sandboxMode: capability.sandboxMode,
-          ...(capability.version ? { blenderVersion: capability.version } : {}),
-          platform,
-          wallTimeMs: Date.now() - startedAt,
-          errorCode: "MAX_OUTPUT_BYTES_EXCEEDED",
-          errorMessage: `Total promoted output size (${totalBytes} bytes) exceeds limit (${order.maxOutputBytes} bytes)`,
-        });
-        recordNonCompleted("sandbox_rejected", receipt);
-        return receipt;
-      }
-
-      // Atomically promote verified artifacts into workspaceDir
-      ctx.onProgress?.("promoting_outputs", `Publishing ${stagedPromotions.length} verified artifacts`);
-      const artifactHashes: Record<string, string> = {};
-      for (const item of stagedPromotions) {
-        await atomicWriteWorkspaceFile(canonicalWs, item.relPath, item.bytes, ctx.signal);
-        artifactHashes[item.relPath] = item.sha256;
-      }
-
-      const preservedNodeNames = multiLod.tiers[0]?.preservedNodeNames ?? [];
-      const anyAnimClips = multiLod.tiers.some((t) => t.animationCount > 0);
-      const animationClipsVerified =
-        order.recipeId === "hero-character-rigged"
-          ? multiLod.tiers.every((t) => t.animationCount > 0)
-          : anyAnimClips || true;
-
-      const receipt = BlenderAssetJobReceiptSchema.parse({
-        receiptVersion: 1,
-        jobKey,
-        jobId: order.jobId,
-        slotId: order.slotId,
-        status: "completed",
-        mode: order.mode,
-        sandboxMode: capability.sandboxMode,
-        originMode: order.originMode,
-        ...(capability.version ? { blenderVersion: capability.version } : {}),
-        platform,
-        seed: order.seed,
-        optimizerVersion: multiLod.optimizerVersion,
-        ...(rawBlendRelPath ? { rawBlendRelPath } : {}),
-        rawGlbRelPath,
-        lodEntries,
-        totalBytes,
-        validation: {
-          zeroExternalUris: scan.zeroExternalUris,
-          zeroSymlinkEscapes: scan.zeroSymlinkEscapes,
-          boundsFinite: multiLod.allBoundsFinite,
-          dracoVerified: multiLod.allDracoVerified,
-          preservedNodeNames: [...preservedNodeNames],
-          animationClipsVerified,
-          licenseProvenance:
-            order.mode === "parametric-library"
-              ? `pressmake-host-library:${order.recipeId}:${order.originMode}`
-              : `pressmake-sandboxed-script:${order.scriptSourceSha256?.slice(0, 16) ?? "unknown"}:${order.originMode}`,
-        },
-        wallTimeMs: Math.max(0, Date.now() - startedAt),
-        reusedFromCache: false,
-        warnings: [...multiLod.warnings],
-        completedAtIso: new Date().toISOString(),
-      });
-
-      const writableJournal = journal ?? getOrOpenJournal(canonicalWs, true)!;
-      if (claimedVersion === undefined) {
-        const finalClaim = writableJournal.claimBlenderJob({
-          jobKey,
-          jobId: order.jobId,
-          slotId: order.slotId,
-          outputRelDir,
-        });
-        claimedVersion = finalClaim.record.version;
-      }
-      writableJournal.recordBlenderJobCompleted(jobKey, {
-        receipt,
-        artifactHashes,
-        expectedVersion: claimedVersion,
-      });
-
-      return receipt;
-    } catch (err) {
-      const isAbort = err instanceof Error && err.name === "AbortError";
-      const status: Exclude<BlenderAssetJobStatus, "completed"> = isAbort ? "cancelled" : "failed";
-      const receipt = buildErrorReceipt({
-        jobKey,
-        order,
-        status,
-        sandboxMode: capability.sandboxMode,
-        ...(capability.version ? { blenderVersion: capability.version } : {}),
-        platform,
-        wallTimeMs: Date.now() - startedAt,
-        errorCode: isAbort ? "JOB_CANCELLED" : "BLENDER_RUNNER_ERROR",
-        errorMessage: err instanceof Error ? err.message : String(err),
-      });
-      if (journal && claimedVersion !== undefined) {
+    // In-process single-flight deduplication per (canonicalWs, jobKey):
+    // Prevents concurrent duplicate submissions from double-launching Blender or racing on WAL.
+    while (true) {
+      const existingFlight = inFlightJobs.get(flightKey);
+      if (existingFlight) {
+        ctx.onProgress?.("waiting_in_flight", `Waiting for active Blender job (${order.slotId})`);
+        let leaderReceipt: BlenderAssetJobReceipt;
         try {
-          journal.recordBlenderJobOutcome(jobKey, {
-            status,
-            receipt,
-            expectedVersion: claimedVersion,
-          });
-        } catch {
-          // ignore secondary journal conflict on abort/error
+          leaderReceipt = await awaitWithAbort(existingFlight, ctx.signal);
+        } catch (err) {
+          if (err instanceof Error && err.name === "AbortError") {
+            return buildErrorReceipt({
+              jobKey,
+              order,
+              status: "cancelled",
+              sandboxMode: capability.sandboxMode,
+              ...(capability.version ? { blenderVersion: capability.version } : {}),
+              platform,
+              wallTimeMs: Date.now() - startedAt,
+              errorCode: "JOB_CANCELLED",
+              errorMessage: err.message,
+            });
+          }
+          throw err;
+        }
+        if (leaderReceipt.status === "completed") {
+          const j = getOrOpenJournal(canonicalWs, false);
+          if (j) {
+            const reused = await tryReuseOrMaterializeFromJournal({
+              journal: j,
+              canonicalWs,
+              jobKey,
+              order,
+              outputRelDir,
+              startedAt,
+              ...(ctx.signal ? { signal: ctx.signal } : {}),
+              ...(ctx.onProgress ? { onProgress: ctx.onProgress } : {}),
+            });
+            if (reused) return reused;
+          }
+        }
+        // Leader did not produce reusable artifacts (e.g. cancelled/failed); loop and take leadership
+        continue;
+      }
+
+      const leaderPromise = executeLeader();
+      inFlightJobs.set(flightKey, leaderPromise);
+      try {
+        return await leaderPromise;
+      } finally {
+        if (inFlightJobs.get(flightKey) === leaderPromise) {
+          inFlightJobs.delete(flightKey);
         }
       }
-      return receipt;
-    } finally {
-      if (stagingRoot) {
-        await rm(stagingRoot, { recursive: true, force: true }).catch(() => {});
-      }
-      releaseSlot?.();
     }
   }
 
@@ -1770,8 +2274,7 @@ export function createLocalBlenderExecutor(
     probeCapabilities,
     runAssetJob,
     resetCapabilityCache() {
-      cachedCapability = null;
-      cachedVerified = false;
+      invalidateCapabilityCache();
     },
     close() {
       for (const journal of ownedJournals.values()) {

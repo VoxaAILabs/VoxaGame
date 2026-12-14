@@ -179,6 +179,14 @@ export interface BlenderJobListFilter {
   limit?: number;
 }
 
+export interface BlenderMaterializationRecord {
+  jobKey: string;
+  outputRelDir: string;
+  artifactHashes: Record<string, string>;
+  receipt: BlenderAssetJobReceipt;
+  updatedAt: string;
+}
+
 function sanitizeJsonValue(value: unknown): unknown {
   if (typeof value === "string") {
     return scrubMediaProviderText(value);
@@ -416,6 +424,15 @@ export class MediaJobJournal {
 
       CREATE INDEX IF NOT EXISTS idx_blender_jobs_slot_status
         ON blender_jobs(slot_id, status, updated_at DESC);
+
+      CREATE TABLE IF NOT EXISTS blender_job_materializations (
+        job_key TEXT NOT NULL,
+        output_rel_dir TEXT NOT NULL,
+        artifact_hashes_json TEXT NOT NULL,
+        receipt_json TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (job_key, output_rel_dir)
+      );
     `);
   }
 
@@ -1345,7 +1362,105 @@ export class MediaJobJournal {
       if (res.changes !== 1) {
         throw new MediaJobConflictError(`Concurrent modification on Blender job "${key}"`);
       }
+      this.db
+        .prepare(
+          `INSERT INTO blender_job_materializations (
+             job_key, output_rel_dir, artifact_hashes_json, receipt_json, updated_at
+           ) VALUES (?, ?, ?, ?, ?)
+           ON CONFLICT(job_key, output_rel_dir) DO UPDATE SET
+             artifact_hashes_json = excluded.artifact_hashes_json,
+             receipt_json = excluded.receipt_json,
+             updated_at = excluded.updated_at`,
+        )
+        .run(
+          key,
+          existing.outputRelDir,
+          JSON.stringify(normalizedHashes),
+          JSON.stringify(receipt),
+          now,
+        );
       return this.requireExistingBlenderJob(key);
+    });
+  }
+
+  getBlenderMaterialization(
+    jobKey: string,
+    outputRelDir: string,
+  ): BlenderMaterializationRecord | null {
+    const key = requireSafeIdentity(jobKey, "jobKey");
+    const cleanDir = assertSafeLocalPath(outputRelDir);
+    const row = this.db
+      .prepare(
+        `SELECT * FROM blender_job_materializations WHERE job_key = ? AND output_rel_dir = ?`,
+      )
+      .get(key, cleanDir) as Record<string, unknown> | undefined;
+    return row ? mapBlenderMaterializationRow(row) : null;
+  }
+
+  listBlenderMaterializations(jobKey: string): BlenderMaterializationRecord[] {
+    const key = requireSafeIdentity(jobKey, "jobKey");
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM blender_job_materializations WHERE job_key = ? ORDER BY updated_at DESC`,
+      )
+      .all(key) as Array<Record<string, unknown>>;
+    return rows.map(mapBlenderMaterializationRow);
+  }
+
+  recordBlenderMaterialization(
+    jobKey: string,
+    outputRelDir: string,
+    params: { receipt: BlenderAssetJobReceipt; artifactHashes: Record<string, string> },
+  ): BlenderMaterializationRecord {
+    const key = requireSafeIdentity(jobKey, "jobKey");
+    const cleanDir = assertSafeLocalPath(outputRelDir);
+    const receipt = BlenderAssetJobReceiptSchema.parse(params.receipt);
+    const normalizedHashes: Record<string, string> = {};
+    for (const [relPath, hash] of Object.entries(params.artifactHashes)) {
+      const cleanRel = assertSafeLocalPath(relPath);
+      const cleanHash = hash.trim().toLowerCase();
+      if (!isValidSha256Hex(cleanHash)) {
+        throw new Error(`MediaJobJournal: invalid SHA-256 hash for Blender artifact "${cleanRel}"`);
+      }
+      normalizedHashes[cleanRel] = cleanHash;
+    }
+    const now = new Date().toISOString();
+    return this.runTransaction(() => {
+      this.db
+        .prepare(
+          `INSERT INTO blender_job_materializations (
+             job_key, output_rel_dir, artifact_hashes_json, receipt_json, updated_at
+           ) VALUES (?, ?, ?, ?, ?)
+           ON CONFLICT(job_key, output_rel_dir) DO UPDATE SET
+             artifact_hashes_json = excluded.artifact_hashes_json,
+             receipt_json = excluded.receipt_json,
+             updated_at = excluded.updated_at`,
+        )
+        .run(
+          key,
+          cleanDir,
+          JSON.stringify(normalizedHashes),
+          JSON.stringify(receipt),
+          now,
+        );
+      return {
+        jobKey: key,
+        outputRelDir: cleanDir,
+        artifactHashes: normalizedHashes,
+        receipt,
+        updatedAt: now,
+      };
+    });
+  }
+
+  invalidateBlenderMaterialization(jobKey: string, outputRelDir: string): boolean {
+    const key = requireSafeIdentity(jobKey, "jobKey");
+    const cleanDir = assertSafeLocalPath(outputRelDir);
+    return this.runTransaction(() => {
+      const res = this.db
+        .prepare(`DELETE FROM blender_job_materializations WHERE job_key = ? AND output_rel_dir = ?`)
+        .run(key, cleanDir);
+      return res.changes > 0;
     });
   }
 
@@ -1414,6 +1529,9 @@ export class MediaJobJournal {
            WHERE job_key = ? AND version = ?`,
         )
         .run(safeReason, now, key, existing.version);
+      this.db
+        .prepare(`DELETE FROM blender_job_materializations WHERE job_key = ?`)
+        .run(key);
       return res.changes === 1;
     });
   }
@@ -1459,6 +1577,19 @@ function mapBlenderJobRow(row: Record<string, unknown>): BlenderJournalJobRecord
         : scrubMediaProviderText(String(row.error_message)),
     version: Number(row.version),
     createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at),
+  };
+}
+
+function mapBlenderMaterializationRow(row: Record<string, unknown>): BlenderMaterializationRecord {
+  return {
+    jobKey: String(row.job_key),
+    outputRelDir: String(row.output_rel_dir),
+    artifactHashes:
+      typeof row.artifact_hashes_json === "string"
+        ? (JSON.parse(row.artifact_hashes_json) as Record<string, string>)
+        : {},
+    receipt: BlenderAssetJobReceiptSchema.parse(JSON.parse(String(row.receipt_json))),
     updatedAt: String(row.updated_at),
   };
 }

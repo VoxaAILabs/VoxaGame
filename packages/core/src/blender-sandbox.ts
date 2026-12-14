@@ -38,6 +38,14 @@ export interface BlenderSandboxRunOptions {
   spawnSpec?: BlenderSpawnSpec;
 }
 
+export class BlenderSandboxEnforcementError extends Error {
+  readonly code = "SANDBOX_ENFORCEMENT_FAILED" as const;
+  constructor(message: string) {
+    super(message);
+    this.name = "BlenderSandboxEnforcementError";
+  }
+}
+
 export interface BlenderSandboxRunResult {
   code: number | null;
   stdout: string;
@@ -45,6 +53,7 @@ export interface BlenderSandboxRunResult {
   timedOut: boolean;
   aborted: boolean;
   engine: BlenderSandboxEngine;
+  actualSandboxMode: BlenderSandboxMode;
   durationMs: number;
 }
 
@@ -566,6 +575,15 @@ async function fileExists(filePath: string): Promise<boolean> {
   }
 }
 
+async function isExecutableBin(filePath: string): Promise<boolean> {
+  try {
+    await access(filePath, process.platform === "win32" ? fsConstants.F_OK : fsConstants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Verifies real OS-level Blender sandboxing by actually executing Blender inside the OS sandbox
  * and running 4 privilege-escalation probes:
@@ -748,14 +766,24 @@ export async function verifyBlenderOsSandbox(
 }
 
 /**
- * Runs Blender using controlled argv and an isolated environment, wrapping execution inside macOS
- * Seatbelt (`sandbox-exec`) whenever `sandboxMode === "os-sandbox-verified"` on Darwin.
+ * Runs Blender using controlled argv and an isolated environment.
+ * Strict fail-closed enforcement:
+ * - `sandboxMode === "unavailable"` -> immediately throws `BlenderSandboxEnforcementError`.
+ * - `sandboxMode === "os-sandbox-verified"` -> MUST launch through a real OS sandbox wrapper
+ *   (macOS `sandbox-exec`); if the wrapper is missing, non-executable, or fails to spawn, throws
+ *   `BlenderSandboxEnforcementError` and NEVER falls back to unsandboxed execution.
+ * - `sandboxMode === "library-only"` -> explicitly runs on the trusted host-library path with
+ *   `actualSandboxMode: "library-only"` and `engine: "none"`.
  */
 export async function runBlenderInSandbox(
   opts: BlenderSandboxRunOptions,
 ): Promise<BlenderSandboxRunResult> {
   opts.signal?.throwIfAborted();
   const startedAt = Date.now();
+
+  if (opts.sandboxMode === "unavailable") {
+    throw new BlenderSandboxEnforcementError('Refusing to launch Blender with sandboxMode="unavailable"');
+  }
 
   await Promise.all([
     mkdir(opts.paths.inputDir, { recursive: true }),
@@ -777,25 +805,39 @@ export async function runBlenderInSandbox(
   await ensureIsolatedEnvDirs(env);
 
   const blenderArgs = buildBlenderSandboxArgs(realLoaderPath, opts.extraArgs);
-  const timeoutMs = Math.max(5_000, Math.min(600_000, opts.wallClockLimitMs));
+  const timeoutMs = Math.max(500, Math.min(600_000, opts.wallClockLimitMs));
 
   let profileDir: string | null = null;
   try {
     let command: string;
     let args: string[];
     let engine: BlenderSandboxEngine = "none";
+    let actualSandboxMode: BlenderSandboxMode = "library-only";
 
     if (opts.spawnSpec) {
+      if (opts.sandboxMode === "os-sandbox-verified") {
+        throw new BlenderSandboxEnforcementError(
+          'Cannot run unverified spawnSpec under sandboxMode="os-sandbox-verified"',
+        );
+      }
       command = opts.spawnSpec.command;
       args = [...opts.spawnSpec.args, ...blenderArgs];
+      engine = "none";
+      actualSandboxMode = "library-only";
     } else {
       const realExec = await realpath(opts.executablePath);
-      const seatbeltBin = opts.seatbeltBinary ?? MACOS_SANDBOX_EXEC_BIN;
-      if (
-        process.platform === "darwin" &&
-        opts.sandboxMode === "os-sandbox-verified" &&
-        (await fileExists(seatbeltBin))
-      ) {
+      if (opts.sandboxMode === "os-sandbox-verified") {
+        if (process.platform !== "darwin") {
+          throw new BlenderSandboxEnforcementError(
+            `OS sandbox wrapper is unavailable on platform "${process.platform}" for sandboxMode="os-sandbox-verified"`,
+          );
+        }
+        const seatbeltBin = opts.seatbeltBinary ?? MACOS_SANDBOX_EXEC_BIN;
+        if (!(await isExecutableBin(seatbeltBin))) {
+          throw new BlenderSandboxEnforcementError(
+            `Required macOS Seatbelt wrapper is missing or not executable: ${seatbeltBin}`,
+          );
+        }
         profileDir = await mkdtemp(path.join(os.tmpdir(), "pm-blender-sb-profile-"));
         const profilePath = path.join(profileDir, "job.sb");
         const realHome = await realpath(os.homedir()).catch(() => os.homedir());
@@ -814,22 +856,37 @@ export async function runBlenderInSandbox(
         command = seatbeltBin;
         args = ["-f", profilePath, realExec, ...blenderArgs];
         engine = "macos-seatbelt";
+        actualSandboxMode = "os-sandbox-verified";
       } else {
+        // Explicit trusted parametric-library path ("library-only")
         command = realExec;
         args = blenderArgs;
+        engine = "none";
+        actualSandboxMode = "library-only";
       }
     }
 
-    const res = await runProcessCollect(command, args, {
-      cwd: realScratchDir,
-      env,
-      timeoutMs,
-      ...(opts.signal ? { signal: opts.signal } : {}),
-    });
+    let res: Awaited<ReturnType<typeof runProcessCollect>>;
+    try {
+      res = await runProcessCollect(command, args, {
+        cwd: realScratchDir,
+        env,
+        timeoutMs,
+        ...(opts.signal ? { signal: opts.signal } : {}),
+      });
+    } catch (err) {
+      if (actualSandboxMode === "os-sandbox-verified") {
+        throw new BlenderSandboxEnforcementError(
+          `Failed to spawn OS sandbox wrapper (${command}): ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+      throw err;
+    }
 
     return {
       ...res,
       engine,
+      actualSandboxMode,
       durationMs: Math.max(0, Date.now() - startedAt),
     };
   } finally {

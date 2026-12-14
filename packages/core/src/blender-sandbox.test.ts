@@ -6,6 +6,7 @@ import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
 import { sha256Hex } from "@pressmake/protocol/node";
 import {
+  BlenderSandboxEnforcementError,
   buildBlenderSandboxArgs,
   buildIsolatedBlenderEnv,
   buildMacosSeatbeltProfile,
@@ -14,7 +15,7 @@ import {
   scanBlenderJobOutputs,
   verifyBlenderOsSandbox,
 } from "./blender-sandbox.js";
-import { discoverBlenderCli, probeBlenderGltfExporter } from "./blender-tools.js";
+import { discoverBlenderCli, probeBlenderGltfExporter, runProcessCollect } from "./blender-tools.js";
 
 const execFileAsync = promisify(execFile);
 const tempDirs: string[] = [];
@@ -216,6 +217,86 @@ p = "/Users/victim/.ssh/id_rsa"
     expect(overBudget.ok).toBe(false);
     expect(overBudget.violations.some((v) => v.startsWith("MAX_OUTPUT_BYTES_EXCEEDED:"))).toBe(true);
   });
+
+  it("fails closed with BlenderSandboxEnforcementError if os-sandbox-verified wrapper is missing", async () => {
+    const root = await makeTempDir("pm-sb-failclosed-");
+    const inputDir = path.join(root, "in");
+    const scratchDir = path.join(root, "scratch");
+    const outputDir = path.join(root, "out");
+    await Promise.all([
+      mkdir(inputDir, { recursive: true }),
+      mkdir(scratchDir, { recursive: true }),
+      mkdir(outputDir, { recursive: true }),
+    ]);
+    const loader = path.join(inputDir, "loader.py");
+    await writeFile(loader, "print('should never run')\n", "utf8");
+
+    await expect(
+      runBlenderInSandbox({
+        executablePath: process.execPath,
+        hostLoaderPath: loader,
+        paths: { inputDir, scratchDir, outputDir },
+        sandboxMode: "os-sandbox-verified",
+        wallClockLimitMs: 5_000,
+        seatbeltBinary: path.join(root, "nonexistent-sandbox-exec"),
+      }),
+    ).rejects.toBeInstanceOf(BlenderSandboxEnforcementError);
+  });
+
+  it(
+    "reaps SIGTERM-ignoring process-group descendants via SIGKILL before runProcessCollect settles",
+    async () => {
+      if (process.platform === "win32") return;
+      const root = await makeTempDir("pm-pgroup-reap-");
+      const childScript = path.join(root, "stubborn-child.mjs");
+      const parentScript = path.join(root, "parent.mjs");
+      await writeFile(
+        childScript,
+        `process.on("SIGTERM", () => {}); setInterval(() => {}, 1000);\n`,
+        "utf8",
+      );
+      await writeFile(
+        parentScript,
+        `import { spawn } from "node:child_process";
+const child = spawn(process.execPath, [${JSON.stringify(childScript)}], { stdio: "ignore" });
+console.log("DESCENDANT_PID:" + child.pid);
+process.on("SIGTERM", () => process.exit(0));
+setInterval(() => {}, 1000);
+`,
+        "utf8",
+      );
+
+      const ac = new AbortController();
+      const resPromise = runProcessCollect(process.execPath, [parentScript], {
+        cwd: root,
+        env: { PATH: process.env.PATH ?? "/usr/bin:/bin" },
+        timeoutMs: 15_000,
+        signal: ac.signal,
+      });
+
+      // Give parent time to spawn the SIGTERM-ignoring descendant, then abort
+      await new Promise((r) => setTimeout(r, 350));
+      ac.abort();
+      const res = await resPromise;
+      expect(res.aborted).toBe(true);
+
+      const match = /DESCENDANT_PID:(\d+)/.exec(res.stdout);
+      expect(match).not.toBeNull();
+      const descendantPid = Number(match![1]);
+      expect(Number.isInteger(descendantPid) && descendantPid > 0).toBe(true);
+
+      // Descendant MUST already be dead immediately upon settlement (SIGTERM -> SIGKILL reaped whole group)
+      let stillAlive = false;
+      try {
+        process.kill(descendantPid, 0);
+        stillAlive = true;
+      } catch (err) {
+        stillAlive = (err as NodeJS.ErrnoException).code !== "ESRCH";
+      }
+      expect(stillAlive).toBe(false);
+    },
+    15_000,
+  );
 });
 
 describe("blender-sandbox REAL Blender + macOS Seatbelt verification", () => {

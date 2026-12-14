@@ -66,9 +66,22 @@ function isPidAlivePosix(pid: number): boolean {
   }
 }
 
+function isProcessGroupAlivePosix(pgid: number): boolean {
+  try {
+    process.kill(-pgid, 0);
+    return true;
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === "EPERM") return true;
+    if (code === "ESRCH") return false;
+    return isPidAlivePosix(pgid);
+  }
+}
+
 /**
  * Terminates a spawned Blender process and its entire process tree (`SIGTERM -> SIGKILL` on POSIX
- * process groups, `taskkill /T /F` on Windows) so timeouts/cancellations leave zero zombie workers.
+ * process groups, `taskkill /T /F` on Windows) so timeouts/cancellations leave zero zombie workers
+ * or orphaned descendant processes.
  */
 export async function killProcessTree(
   pid: number,
@@ -102,9 +115,14 @@ export async function killProcessTree(
   }
 
   const signalGroupOrPid = (sig: NodeJS.Signals) => {
+    let sentGroup = false;
     try {
       process.kill(-pid, sig);
+      sentGroup = true;
     } catch {
+      // fall back to direct pid
+    }
+    if (!sentGroup) {
       try {
         process.kill(pid, sig);
       } catch {
@@ -115,13 +133,18 @@ export async function killProcessTree(
 
   signalGroupOrPid("SIGTERM");
   const graceMs = Math.max(0, Math.min(2_000, opts?.graceMs ?? 350));
-  const deadline = Date.now() + graceMs;
-  while (Date.now() < deadline) {
-    if (!isPidAlivePosix(pid)) return;
-    await new Promise((r) => setTimeout(r, 35));
+  const graceDeadline = Date.now() + graceMs;
+  while (Date.now() < graceDeadline) {
+    if (!isProcessGroupAlivePosix(pid) && !isPidAlivePosix(pid)) return;
+    await new Promise((r) => setTimeout(r, 30));
   }
-  if (isPidAlivePosix(pid)) {
+  if (isProcessGroupAlivePosix(pid) || isPidAlivePosix(pid)) {
     signalGroupOrPid("SIGKILL");
+    const killDeadline = Date.now() + 1_500;
+    while (Date.now() < killDeadline) {
+      if (!isProcessGroupAlivePosix(pid) && !isPidAlivePosix(pid)) return;
+      await new Promise((r) => setTimeout(r, 25));
+    }
   }
 }
 
@@ -194,6 +217,8 @@ export async function runProcessCollect(
     let processExited = false;
     let killTimer: ReturnType<typeof setTimeout> | undefined;
     let sigkillTimer: ReturnType<typeof setTimeout> | undefined;
+    let groupPollInterval: ReturnType<typeof setInterval> | undefined;
+    let killingGroup = false;
     let taskkill: ReturnType<typeof spawn> | undefined;
 
     const cleanup = () => {
@@ -201,6 +226,7 @@ export async function runProcessCollect(
       clearTimeout(timer);
       clearTimeout(killTimer);
       clearTimeout(sigkillTimer);
+      clearInterval(groupPollInterval);
       opts.signal?.removeEventListener("abort", onAbort);
     };
     const finish = (code: number | null) => {
@@ -217,7 +243,8 @@ export async function runProcessCollect(
     };
     const killTree = () => {
       if (killTimer) return;
-      // Inherited stdout/stderr can outlive Blender. Bound the termination wait.
+      // Inherited stdout/stderr or orphaned descendants can outlive the lead process.
+      // Never settle until the entire process group is confirmed dead or hard-SIGKILLed.
       killTimer = setTimeout(() => {
         if (child.pid && process.platform !== "win32") {
           try { process.kill(-child.pid, "SIGKILL"); } catch {
@@ -226,6 +253,7 @@ export async function runProcessCollect(
         } else if (!processExited) {
           try { child.kill("SIGKILL"); } catch { /* ignore */ }
         }
+        killingGroup = false;
         finish(exitCode);
       }, 2_000);
       if (process.platform === "win32" && child.pid) {
@@ -247,21 +275,39 @@ export async function runProcessCollect(
         });
       } else if (child.pid) {
         const pid = child.pid;
-        try {
-          process.kill(-pid, "SIGTERM");
-        } catch {
-          try { child.kill("SIGTERM"); } catch { /* ignore */ }
-        }
+        killingGroup = true;
+        const sendGroupSignal = (sig: NodeJS.Signals) => {
+          try {
+            process.kill(-pid, sig);
+          } catch {
+            try { child.kill(sig); } catch { /* ignore */ }
+          }
+        };
+        const checkGroupReaped = (): boolean => {
+          if (settled) return true;
+          if (!processExited) return false;
+          if (!isProcessGroupAlivePosix(pid) && !isPidAlivePosix(pid)) {
+            killingGroup = false;
+            finish(exitCode);
+            return true;
+          }
+          return false;
+        };
+
+        sendGroupSignal("SIGTERM");
+        groupPollInterval = setInterval(() => {
+          checkGroupReaped();
+        }, 30);
+
         sigkillTimer = setTimeout(() => {
           if (settled) return;
-          try {
-            process.kill(-pid, "SIGKILL");
-          } catch {
-            try { child.kill("SIGKILL"); } catch { /* ignore */ }
-          }
-          if (processExited) finish(exitCode);
+          if (checkGroupReaped()) return;
+          sendGroupSignal("SIGKILL");
+          // Continue polling until ESRCH confirms all descendants are reaped (bounded by killTimer)
+          checkGroupReaped();
         }, 350);
-        if (processExited) finish(exitCode);
+
+        checkGroupReaped();
       }
     };
     const timer = setTimeout(() => {
@@ -288,10 +334,10 @@ export async function runProcessCollect(
     child.on("exit", (code) => {
       processExited = true;
       exitCode = code;
-      if ((timedOut || aborted) && !taskkill) finish(code);
+      if ((timedOut || aborted) && !taskkill && !killingGroup) finish(code);
     });
     child.on("close", (code) => {
-      if (!taskkill) finish(code);
+      if (!taskkill && !killingGroup) finish(code);
     });
   });
 }
