@@ -139,12 +139,19 @@ button, input {
 .nav-links a.nav-ext {
   display: inline-flex;
   align-items: center;
-  gap: 3px;
-  opacity: 0.78;
+  gap: 6px;
+  opacity: 0.9;
 }
 
 .nav-links a.nav-ext:hover {
   opacity: 1;
+}
+
+.nav-ext-logo {
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  flex-shrink: 0;
 }
 
 .nav-end {
@@ -987,14 +994,44 @@ button, input {
   min-width: 0;
 }
 
+.ecosystem-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.ecosystem-logo {
+  width: 22px;
+  height: 22px;
+  border-radius: 5px;
+  flex-shrink: 0;
+}
+
+.ecosystem-brand-name {
+  font-family: var(--font-display);
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--white);
+  line-height: 1;
+}
+
+.ecosystem-brand-sep {
+  color: rgba(255, 255, 255, 0.28);
+  font-size: 13px;
+  line-height: 1;
+}
+
 .ecosystem-eyebrow {
-  margin: 0 0 12px;
+  margin: 0;
   font-family: var(--font-mono);
   font-size: 11px;
   font-weight: 600;
   letter-spacing: 0.14em;
   text-transform: uppercase;
-  color: rgba(255, 255, 255, 0.5);
+  color: rgba(255, 255, 255, 0.52);
+  line-height: 1;
 }
 
 .ecosystem-title {
