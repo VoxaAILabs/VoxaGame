@@ -9,6 +9,8 @@ import type { ElevationTier, FactionId, ObstacleTreeDef, TeamId, UnitKind } from
 import { pointToSegmentDistSq } from "./nav.ts";
 
 export const FOG_GRID_SIZE = 168;
+export const FOG_WORLD_SPAN = 144;
+export const FOG_WORLD_HALF = 72;
 export const CLOSE_REVEAL_RADIUS = 2.8;
 export const UPHILL_VISION_RADIUS = 5.35;
 export const SENTRY_TRUE_SIGHT_RADIUS = 10.0;
@@ -16,6 +18,20 @@ export const BUILDING_TRUE_SIGHT_RADIUS = 8.5;
 
 const TREE_CELL_SIZE = 4;
 const TREE_GRID_DIM = 26;
+const FOG_CELL_COUNT = FOG_GRID_SIZE * FOG_GRID_SIZE;
+const FOG_CELL_STEP = FOG_WORLD_SPAN / FOG_GRID_SIZE;
+
+// Precomputed 168×168 world coordinates & static elevation tiers (single source of truth)
+const FOG_CELL_X = new Float32Array(FOG_CELL_COUNT);
+const FOG_CELL_Z = new Float32Array(FOG_CELL_COUNT);
+const FOG_CELL_TIER = new Uint8Array(FOG_CELL_COUNT);
+for (let idx = 0; idx < FOG_CELL_COUNT; idx++) {
+  const wx = ((idx % FOG_GRID_SIZE) + 0.5) * FOG_CELL_STEP - FOG_WORLD_HALF;
+  const wz = (Math.floor(idx / FOG_GRID_SIZE) + 0.5) * FOG_CELL_STEP - FOG_WORLD_HALF;
+  FOG_CELL_X[idx] = wx;
+  FOG_CELL_Z[idx] = wz;
+  FOG_CELL_TIER[idx] = sampleElevationTier(wx, wz);
+}
 
 export interface VisionUnitLike {
   readonly id: number;
@@ -24,6 +40,7 @@ export interface VisionUnitLike {
   readonly x: number;
   readonly z: number;
   readonly visionRadius: number;
+  readonly effectiveVisionRadius?: number;
   readonly elevationTier: ElevationTier;
   readonly dead: boolean;
   readonly invisible: boolean;
@@ -103,7 +120,13 @@ export function isNearAnyTree(treeGrid: TreeSpatialGrid, x: number, z: number): 
   return false;
 }
 
-export function getEffectiveVisionRadius(unit: Pick<VisionUnitLike, "kind" | "visionRadius">, duskFactor: number): number {
+export function getEffectiveVisionRadius(
+  unit: Pick<VisionUnitLike, "kind" | "visionRadius" | "effectiveVisionRadius">,
+  duskFactor: number,
+): number {
+  if (unit.effectiveVisionRadius !== undefined) {
+    return unit.effectiveVisionRadius;
+  }
   if (unit.kind === "tower" || unit.kind === "core" || unit.kind === "ward") {
     return unit.visionRadius;
   }
@@ -179,7 +202,9 @@ export function isUnitVisibleToTeam(
 }
 
 /**
- * Computes the 168×168 Fog of War alpha grid (0 = hidden, 255 = fully visible) matching original `rM`.
+ * Computes the single-source-of-truth 168×168 Fog of War visibility grid
+ * (0 = hidden, 1..254 = smooth radial falloff in 0.85r..1.0r, 255 = fully visible)
+ * and optionally accumulates persistent explored state into `exploredBuffer`.
  */
 export function computeFogGrid(
   treeGrid: TreeSpatialGrid,
@@ -187,36 +212,65 @@ export function computeFogGrid(
   viewerTeam: TeamId,
   duskFactor: number,
   outBuffer?: Uint8Array,
+  exploredBuffer?: Uint8Array,
 ): Uint8Array {
-  const buf = outBuffer && outBuffer.length === FOG_GRID_SIZE * FOG_GRID_SIZE
+  const buf = outBuffer && outBuffer.length === FOG_CELL_COUNT
     ? outBuffer
-    : new Uint8Array(FOG_GRID_SIZE * FOG_GRID_SIZE);
+    : new Uint8Array(FOG_CELL_COUNT);
   buf.fill(0);
 
-  const span = 144;
-  const halfSpan = 72;
-  const cellStep = span / FOG_GRID_SIZE;
+  const hasExplored = Boolean(exploredBuffer && exploredBuffer.length === FOG_CELL_COUNT);
+  const closeSq = CLOSE_REVEAL_RADIUS * CLOSE_REVEAL_RADIUS;
+  const uphillSq = UPHILL_VISION_RADIUS * UPHILL_VISION_RADIUS;
 
   for (let i = 0; i < units.length; i++) {
     const u = units[i]!;
     if (u.dead || u.team !== viewerTeam) continue;
     const r = getEffectiveVisionRadius(u, duskFactor);
-    const gx0 = clampInt(Math.floor((u.x + halfSpan - r) / cellStep), 0, FOG_GRID_SIZE - 1);
-    const gz0 = clampInt(Math.floor((u.z + halfSpan - r) / cellStep), 0, FOG_GRID_SIZE - 1);
-    const gx1 = clampInt(Math.ceil((u.x + halfSpan + r) / cellStep), 0, FOG_GRID_SIZE - 1);
-    const gz1 = clampInt(Math.ceil((u.z + halfSpan + r) / cellStep), 0, FOG_GRID_SIZE - 1);
+    if (r <= 0) continue;
+    const r2 = r * r;
+    const ignoresHeight = u.kind === "ward" || u.kind === "tower" || u.kind === "core";
+    const gx0 = clampInt(Math.floor((u.x + FOG_WORLD_HALF - r) / FOG_CELL_STEP), 0, FOG_GRID_SIZE - 1);
+    const gz0 = clampInt(Math.floor((u.z + FOG_WORLD_HALF - r) / FOG_CELL_STEP), 0, FOG_GRID_SIZE - 1);
+    const gx1 = clampInt(Math.ceil((u.x + FOG_WORLD_HALF + r) / FOG_CELL_STEP), 0, FOG_GRID_SIZE - 1);
+    const gz1 = clampInt(Math.ceil((u.z + FOG_WORLD_HALF + r) / FOG_CELL_STEP), 0, FOG_GRID_SIZE - 1);
     for (let gz = gz0; gz <= gz1; gz++) {
-      const wz = (gz + 0.5) * cellStep - halfSpan;
+      const rowOff = gz * FOG_GRID_SIZE;
       for (let gx = gx0; gx <= gx1; gx++) {
-        const idx = gz * FOG_GRID_SIZE + gx;
+        const idx = rowOff + gx;
         if (buf[idx] === 255) continue;
-        const wx = (gx + 0.5) * cellStep - halfSpan;
-        const tier = sampleElevationTier(wx, wz);
-        if (canViewerSeePoint(treeGrid, u, wx, wz, tier, duskFactor)) {
-          buf[idx] = 255;
+        const wx = FOG_CELL_X[idx]!;
+        const wz = FOG_CELL_Z[idx]!;
+        const d2 = (u.x - wx) ** 2 + (u.z - wz) ** 2;
+        if (d2 > r2) continue;
+        if (d2 >= closeSq) {
+          if (!ignoresHeight && d2 > uphillSq && u.elevationTier < FOG_CELL_TIER[idx]!) {
+            continue;
+          }
+          if (!hasTreeLineOfSight(treeGrid, u.x, u.z, wx, wz, 0)) {
+            continue;
+          }
+        }
+        const frac = d2 / r2;
+        const vis = frac <= 0.72 ? 255 : Math.max(0, Math.min(255, Math.round(((1 - frac) / 0.28) * 255)));
+        if (vis > buf[idx]!) {
+          buf[idx] = vis;
+        }
+        if (hasExplored && vis > exploredBuffer![idx]!) {
+          exploredBuffer![idx] = vis;
         }
       }
     }
   }
   return buf;
+}
+
+/**
+ * Samples a 168×168 fog or explored buffer at world position `(wx, wz)` returning normalized `0..1`.
+ */
+export function sampleFogBufferAtWorld(buf: Uint8Array | null | undefined, wx: number, wz: number): number {
+  if (!buf || buf.length !== FOG_CELL_COUNT) return 1;
+  const gx = clampInt(Math.floor(((wx + FOG_WORLD_HALF) / FOG_WORLD_SPAN) * FOG_GRID_SIZE), 0, FOG_GRID_SIZE - 1);
+  const gz = clampInt(Math.floor(((wz + FOG_WORLD_HALF) / FOG_WORLD_SPAN) * FOG_GRID_SIZE), 0, FOG_GRID_SIZE - 1);
+  return buf[gz * FOG_GRID_SIZE + gx]! / 255;
 }

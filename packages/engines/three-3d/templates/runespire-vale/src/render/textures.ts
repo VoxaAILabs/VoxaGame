@@ -681,6 +681,74 @@ export function getVfxDecalTexture(rawKey: string): THREE.CanvasTexture {
 // Custom Shader Materials (Painterly Terrain, Sculpted Stone/Gold, Crystal, Rim)
 // ---------------------------------------------------------------------------
 
+export interface WorldFogUniforms {
+  readonly uFogTex: { value: THREE.DataTexture };
+  readonly uFogColor: { value: THREE.Color };
+  readonly uFogSpan: { value: number };
+  readonly uFogHalfSpan: { value: number };
+}
+
+export function injectWorldFogOfWar(
+  shader: THREE.WebGLProgramParametersWithUniforms,
+  fogUniforms: WorldFogUniforms,
+): void {
+  shader.uniforms.uFogTex = fogUniforms.uFogTex;
+  shader.uniforms.uFogColor = fogUniforms.uFogColor;
+  shader.uniforms.uFogSpan = fogUniforms.uFogSpan;
+  shader.uniforms.uFogHalfSpan = fogUniforms.uFogHalfSpan;
+
+  shader.vertexShader =
+    "varying vec2 vFogWorldXZ;\n" +
+    shader.vertexShader.replace(
+      "#include <project_vertex>",
+      `vec4 fowWorldPos = vec4( transformed, 1.0 );
+      #ifdef USE_INSTANCING
+        fowWorldPos = instanceMatrix * fowWorldPos;
+      #endif
+      fowWorldPos = modelMatrix * fowWorldPos;
+      vFogWorldXZ = fowWorldPos.xz;
+      #include <project_vertex>`,
+    );
+
+  shader.fragmentShader =
+    "uniform sampler2D uFogTex; uniform vec3 uFogColor; uniform float uFogSpan; uniform float uFogHalfSpan; varying vec2 vFogWorldXZ;\n" +
+    shader.fragmentShader.replace(
+      "#include <opaque_fragment>",
+      `#include <opaque_fragment>
+      vec2 fowUv = clamp((vFogWorldXZ + uFogHalfSpan) / uFogSpan, 0.002, 0.998);
+      vec2 fowSample = texture2D(uFogTex, fowUv).rg;
+      float fowVis = fowSample.r;
+      float fowExp = fowSample.g;
+      float fowFog = 1.0 - fowVis;
+      if (fowFog > 0.001) {
+        float fowLuma = dot(gl_FragColor.rgb, vec3(0.2126, 0.7152, 0.0722));
+        float keepLight = mix(0.11, 0.30, fowExp);
+        float satKeep = mix(0.45, 0.68, fowExp);
+        float veilMix = mix(0.84, 0.64, fowExp);
+        vec3 fowDesat = mix(vec3(fowLuma), gl_FragColor.rgb, satKeep);
+        vec3 fowVeiled = mix(fowDesat * keepLight, uFogColor, veilMix);
+        gl_FragColor.rgb = mix(gl_FragColor.rgb, fowVeiled, fowFog);
+      }`,
+    );
+}
+
+export function attachWorldFogOfWar<T extends THREE.Material>(
+  mat: T,
+  fogUniforms: WorldFogUniforms,
+  cacheTag: string,
+): T {
+  const prevCompile = mat.onBeforeCompile;
+  const prevKey = mat.customProgramCacheKey?.bind(mat);
+  mat.customProgramCacheKey = () => `${prevKey ? prevKey() : ""}|fow:${cacheTag}`;
+  mat.onBeforeCompile = (shader, renderer) => {
+    if (prevCompile) {
+      prevCompile.call(mat, shader, renderer);
+    }
+    injectWorldFogOfWar(shader, fogUniforms);
+  };
+  return mat;
+}
+
 export function injectHeroOccluderFade(
   shader: THREE.WebGLProgramParametersWithUniforms,
   heroCenterUniform: { value: THREE.Vector3 },

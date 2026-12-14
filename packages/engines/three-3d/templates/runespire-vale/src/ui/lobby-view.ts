@@ -64,7 +64,7 @@ export class LobbyView {
   private selectedLane: LaneId = 1; // Mid lane default
   private selectedBuildIndex: 0 | 1 = 0;
   private selectedPaceId: PacePresetId = "blitz";
-  private selectedDifficultyId: AiDifficultyId = "normal";
+  private selectedDifficultyId: AiDifficultyId = "novice";
   private autoLearn = false;
   private mirrorMatch = false;
   private visible = true;
@@ -123,6 +123,14 @@ export class LobbyView {
 
   public isVisible(): boolean {
     return this.visible;
+  }
+
+  public setDifficultyId(difficultyId: AiDifficultyId): void {
+    if (this.selectedDifficultyId === difficultyId) return;
+    this.selectedDifficultyId = difficultyId;
+    if (this.shellEl) {
+      this.render();
+    }
   }
 
   public getMatchOptions(): MatchInitOptions {

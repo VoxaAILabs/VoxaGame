@@ -45,7 +45,7 @@
       "min": 0,
       "max": 3,
       "step": 1,
-      "defaultValue": 1,
+      "defaultValue": 0,
       "category": "difficulty"
     },
     {
@@ -88,7 +88,7 @@
     "cameraPitchDeg": 52,
     "cameraDistance": 24.5,
     "paceIndex": 0,
-    "difficultyIndex": 1,
+    "difficultyIndex": 0,
     "floatingJoystick": true,
     "targetPriorityIndex": 1,
     "highShadows": true,

@@ -446,6 +446,7 @@ export function createWorldOverlay(
 
     for (let i = 0; i < snapshot.runes.length; i++) {
       const r = snapshot.runes[i]!;
+      if (r.visibleToPlayer === false) continue;
       const sp = projectGround(r.x, r.z);
       if (!sp.visible || sp.x < -80 || sp.x > cssWidth + 80 || sp.y < -30 || sp.y > cssHeight + 120) continue;
       const readySec = Math.ceil(r.readyInSec);
