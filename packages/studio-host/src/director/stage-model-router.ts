@@ -91,6 +91,12 @@ export interface StageExecutionOutcome {
   readonly estimatedCostUsd?: number;
   readonly wallTimeMs?: number;
   readonly artifactDigestHex?: string;
+  /**
+   * Explicit attestation that a stage passed real verification/review checks when no new artifact
+   * digest is produced (e.g. visual-critic or final-ship-gate). Bare text replies without
+   * `artifactDigestHex` or `verifiedEvidence: true` are never marked `"completed"`.
+   */
+  readonly verifiedEvidence?: boolean;
   /** Optional quality score (0..100) used when computing shadow scoring deltas. */
   readonly qualityScore?: number;
   readonly unmetNote?: string;
@@ -810,6 +816,66 @@ export class StageModelRouter {
       }
     };
 
+    const buildValidatedReceipt = (
+      out: StageExecutionOutcome,
+      totalWallTimeMs: number,
+    ): StageExecutionReceipt => {
+      const telemetryProvider = out.actualProviderId?.trim() || undefined;
+      const telemetryModel = out.actualModelId?.trim() || undefined;
+
+      if (out.status === "completed") {
+        const hasRealTelemetry = Boolean(telemetryModel);
+        const hasExecutionProof = Boolean(out.artifactDigestHex) || out.verifiedEvidence === true;
+        if (!hasRealTelemetry || !hasExecutionProof) {
+          const reasons: string[] = [];
+          if (!hasRealTelemetry) {
+            reasons.push("missing runtime actualModelId telemetry");
+          }
+          if (!hasExecutionProof) {
+            reasons.push("missing artifactDigestHex or verifiedEvidence proof");
+          }
+          const reasonText = `Refusing dishonest completion for stage "${params.stage}": ${reasons.join("; ")}`;
+          const downgraded = StageExecutionReceiptSchema.parse({
+            stage: params.stage,
+            status: "failed",
+            assignedProviderId: params.assignment.providerId,
+            assignedModelId: params.assignment.modelId,
+            ...(telemetryProvider ? { actualProviderId: telemetryProvider } : {}),
+            ...(telemetryModel ? { actualModelId: telemetryModel } : {}),
+            ...(out.inputTokens !== undefined ? { inputTokens: out.inputTokens } : {}),
+            ...(out.outputTokens !== undefined ? { outputTokens: out.outputTokens } : {}),
+            ...(out.estimatedCostUsd !== undefined ? { estimatedCostUsd: out.estimatedCostUsd } : {}),
+            wallTimeMs: totalWallTimeMs,
+            ...(out.artifactDigestHex ? { artifactDigestHex: out.artifactDigestHex } : {}),
+            unmetNote: reasonText.slice(0, 500),
+            updatedAtIso: this.nowIso(),
+          });
+          assertHonestStageReceipts([downgraded]);
+          return downgraded;
+        }
+      }
+
+      const effectiveStatus =
+        params.signal?.aborted && out.status !== "completed" ? "cancelled" : out.status;
+      const receipt = StageExecutionReceiptSchema.parse({
+        stage: params.stage,
+        status: effectiveStatus,
+        assignedProviderId: params.assignment.providerId,
+        assignedModelId: params.assignment.modelId,
+        ...(telemetryProvider ? { actualProviderId: telemetryProvider } : {}),
+        ...(telemetryModel ? { actualModelId: telemetryModel } : {}),
+        ...(out.inputTokens !== undefined ? { inputTokens: out.inputTokens } : {}),
+        ...(out.outputTokens !== undefined ? { outputTokens: out.outputTokens } : {}),
+        ...(out.estimatedCostUsd !== undefined ? { estimatedCostUsd: out.estimatedCostUsd } : {}),
+        wallTimeMs: totalWallTimeMs,
+        ...(out.artifactDigestHex ? { artifactDigestHex: out.artifactDigestHex } : {}),
+        ...(out.unmetNote ? { unmetNote: out.unmetNote.slice(0, 500) } : {}),
+        updatedAtIso: this.nowIso(),
+      });
+      assertHonestStageReceipts([receipt]);
+      return receipt;
+    };
+
     const primaryAttempt = await attempt(
       params.assignment.providerId,
       params.assignment.modelId,
@@ -817,26 +883,8 @@ export class StageModelRouter {
     );
 
     if (primaryAttempt.ok && primaryAttempt.outcome.status !== "failed") {
-      const out = primaryAttempt.outcome;
-      const actualProviderId = out.actualProviderId ?? params.assignment.providerId;
-      const actualModelId = out.actualModelId ?? params.assignment.modelId;
-      const receipt = StageExecutionReceiptSchema.parse({
-        stage: params.stage,
-        status: out.status,
-        assignedProviderId: params.assignment.providerId,
-        assignedModelId: params.assignment.modelId,
-        ...(out.status === "completed" || out.actualProviderId ? { actualProviderId } : {}),
-        ...(out.status === "completed" || out.actualModelId ? { actualModelId } : {}),
-        ...(out.inputTokens !== undefined ? { inputTokens: out.inputTokens } : {}),
-        ...(out.outputTokens !== undefined ? { outputTokens: out.outputTokens } : {}),
-        ...(out.estimatedCostUsd !== undefined ? { estimatedCostUsd: out.estimatedCostUsd } : {}),
-        wallTimeMs: primaryAttempt.wallTimeMs,
-        ...(out.artifactDigestHex ? { artifactDigestHex: out.artifactDigestHex } : {}),
-        ...(out.unmetNote ? { unmetNote: out.unmetNote.slice(0, 500) } : {}),
-        updatedAtIso: this.nowIso(),
-      });
-      assertHonestStageReceipts([receipt]);
-      return { receipt, outcome: out };
+      const receipt = buildValidatedReceipt(primaryAttempt.outcome, primaryAttempt.wallTimeMs);
+      return { receipt, outcome: primaryAttempt.outcome };
     }
 
     const primaryError = primaryAttempt.ok
@@ -856,36 +904,29 @@ export class StageModelRouter {
         true,
       );
       if (fallbackAttempt.ok && fallbackAttempt.outcome.status !== "failed") {
-        const out = fallbackAttempt.outcome;
-        const actualProviderId = out.actualProviderId ?? params.assignment.fallbackProviderId;
-        const actualModelId = out.actualModelId ?? params.assignment.fallbackModelId;
-        const receipt = StageExecutionReceiptSchema.parse({
-          stage: params.stage,
-          status: out.status,
-          assignedProviderId: params.assignment.providerId,
-          assignedModelId: params.assignment.modelId,
-          actualProviderId,
-          actualModelId,
-          ...(out.inputTokens !== undefined ? { inputTokens: out.inputTokens } : {}),
-          ...(out.outputTokens !== undefined ? { outputTokens: out.outputTokens } : {}),
-          ...(out.estimatedCostUsd !== undefined ? { estimatedCostUsd: out.estimatedCostUsd } : {}),
-          wallTimeMs: primaryAttempt.wallTimeMs + fallbackAttempt.wallTimeMs,
-          ...(out.artifactDigestHex ? { artifactDigestHex: out.artifactDigestHex } : {}),
-          ...(out.unmetNote ? { unmetNote: out.unmetNote.slice(0, 500) } : {}),
-          updatedAtIso: this.nowIso(),
-        });
-        assertHonestStageReceipts([receipt]);
-        return { receipt, outcome: out };
+        const receipt = buildValidatedReceipt(
+          fallbackAttempt.outcome,
+          primaryAttempt.wallTimeMs + fallbackAttempt.wallTimeMs,
+        );
+        return { receipt, outcome: fallbackAttempt.outcome };
       }
 
       const fallbackError = fallbackAttempt.ok
         ? fallbackAttempt.outcome.unmetNote ?? "Fallback provider failed"
         : fallbackAttempt.error;
+      const fallbackTelemetryProvider = fallbackAttempt.ok
+        ? fallbackAttempt.outcome.actualProviderId?.trim() || undefined
+        : undefined;
+      const fallbackTelemetryModel = fallbackAttempt.ok
+        ? fallbackAttempt.outcome.actualModelId?.trim() || undefined
+        : undefined;
       const receipt = StageExecutionReceiptSchema.parse({
         stage: params.stage,
         status: params.signal?.aborted ? "cancelled" : "failed",
         assignedProviderId: params.assignment.providerId,
         assignedModelId: params.assignment.modelId,
+        ...(fallbackTelemetryProvider ? { actualProviderId: fallbackTelemetryProvider } : {}),
+        ...(fallbackTelemetryModel ? { actualModelId: fallbackTelemetryModel } : {}),
         wallTimeMs: primaryAttempt.wallTimeMs + fallbackAttempt.wallTimeMs,
         unmetNote: `Primary (${params.assignment.providerId}) failed: ${primaryError}; fallback (${params.assignment.fallbackProviderId}) failed: ${fallbackError}`.slice(
           0,
@@ -896,11 +937,19 @@ export class StageModelRouter {
       return { receipt };
     }
 
+    const primaryTelemetryProvider = primaryAttempt.ok
+      ? primaryAttempt.outcome.actualProviderId?.trim() || undefined
+      : undefined;
+    const primaryTelemetryModel = primaryAttempt.ok
+      ? primaryAttempt.outcome.actualModelId?.trim() || undefined
+      : undefined;
     const receipt = StageExecutionReceiptSchema.parse({
       stage: params.stage,
       status: params.signal?.aborted ? "cancelled" : "failed",
       assignedProviderId: params.assignment.providerId,
       assignedModelId: params.assignment.modelId,
+      ...(primaryTelemetryProvider ? { actualProviderId: primaryTelemetryProvider } : {}),
+      ...(primaryTelemetryModel ? { actualModelId: primaryTelemetryModel } : {}),
       wallTimeMs: primaryAttempt.wallTimeMs,
       unmetNote: `Provider "${params.assignment.providerId}" failed at stage "${params.stage}": ${primaryError}`.slice(
         0,
@@ -933,6 +982,10 @@ export class StageModelRouter {
         budget: this.budget,
         ...(params.signal ? { signal: params.signal } : {}),
       });
+      const shadowActualModel = shadowOut.actualModelId?.trim();
+      if (shadowOut.status !== "completed" || !shadowActualModel) {
+        return;
+      }
       const shadowWallMs =
         shadowOut.wallTimeMs !== undefined
           ? Math.max(0, Math.round(shadowOut.wallTimeMs))
@@ -946,8 +999,8 @@ export class StageModelRouter {
           params.primaryReceipt.actualProviderId ?? params.primaryReceipt.assignedProviderId,
         primaryModelId:
           params.primaryReceipt.actualModelId ?? params.primaryReceipt.assignedModelId,
-        shadowProviderId: shadowOut.actualProviderId ?? params.shadowAssignment.providerId,
-        shadowModelId: shadowOut.actualModelId ?? params.shadowAssignment.modelId,
+        shadowProviderId: shadowOut.actualProviderId?.trim() || params.shadowAssignment.providerId,
+        shadowModelId: shadowActualModel,
         scoreDelta: Number((shadowScore - params.primaryQualityScore).toFixed(2)),
         wallTimeDeltaMs: Math.round(shadowWallMs - params.primaryReceipt.wallTimeMs),
         ...(shadowCost !== undefined

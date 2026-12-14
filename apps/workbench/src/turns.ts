@@ -769,16 +769,21 @@ export function createTurnController(context: TurnControllerContext) {
   async function pauseDeepCreation(reason?: string): Promise<boolean> {
     const snap = projectState.snapshot;
     if (!snap) return false;
+    if (typeof desktopDeepExt.pauseCreationJob !== "function") {
+      shell.showToast(context.settings.t("deepStage.toastPauseUnsupported"));
+      return false;
+    }
     const token = turnState.activeTurnToken;
     try {
-      if (typeof desktopDeepExt.pauseCreationJob === "function") {
-        const res = await desktopDeepExt.pauseCreationJob({
-          projectId: snap.project.projectId,
-          projectSessionId: snap.projectSessionId,
-          ...(token ? { turnToken: token } : {}),
-          ...(reason ? { reason } : {}),
-        });
-        if (!res?.ok) return false;
+      const res = await desktopDeepExt.pauseCreationJob({
+        projectId: snap.project.projectId,
+        projectSessionId: snap.projectSessionId,
+        ...(token ? { turnToken: token } : {}),
+        ...(reason ? { reason } : {}),
+      });
+      if (!res?.ok || res.paused === false) {
+        shell.showToast(context.settings.t("deepStage.toastPauseFailed"));
+        return false;
       }
       localState.deepCreationPaused = true;
       if (localState.latestStageProgress) {
@@ -804,15 +809,20 @@ export function createTurnController(context: TurnControllerContext) {
   async function resumeDeepCreation(): Promise<boolean> {
     const snap = projectState.snapshot;
     if (!snap) return false;
+    if (typeof desktopDeepExt.resumeCreationJob !== "function") {
+      shell.showToast(context.settings.t("deepStage.toastResumeUnsupported"));
+      return false;
+    }
     const token = turnState.activeTurnToken;
     try {
-      if (typeof desktopDeepExt.resumeCreationJob === "function") {
-        const res = await desktopDeepExt.resumeCreationJob({
-          projectId: snap.project.projectId,
-          projectSessionId: snap.projectSessionId,
-          ...(token ? { turnToken: token } : {}),
-        });
-        if (!res?.ok) return false;
+      const res = await desktopDeepExt.resumeCreationJob({
+        projectId: snap.project.projectId,
+        projectSessionId: snap.projectSessionId,
+        ...(token ? { turnToken: token } : {}),
+      });
+      if (!res?.ok || res.paused === true) {
+        shell.showToast(context.settings.t("deepStage.toastResumeFailed"));
+        return false;
       }
       localState.deepCreationPaused = false;
       if (localState.latestStageProgress) {
@@ -838,12 +848,6 @@ export function createTurnController(context: TurnControllerContext) {
     const snap = projectState.snapshot;
     if (!snap) return false;
     const token = turnState.activeTurnToken;
-    turnState.activeTurnCancelledLocally = true;
-    localState.deepCreationPaused = false;
-    if (token) {
-      context.liveGrowth?.fenceTurn?.(token);
-      pendingCancelTokens.add(token);
-    }
     try {
       if (typeof desktopDeepExt.cancelCreationJob === "function") {
         const res = await desktopDeepExt.cancelCreationJob({
@@ -852,22 +856,42 @@ export function createTurnController(context: TurnControllerContext) {
           ...(token ? { turnToken: token } : {}),
           ...(reason ? { reason } : {}),
         });
-        if (res?.ok) {
-          applyLiveStageProgressSnapshot(null);
-          shell.showToast(context.settings.t("deepStage.toastStopped"));
-          return true;
+        if (!res?.ok || res.cancelled === false) {
+          shell.showToast(context.settings.t("deepStage.toastStopFailed"));
+          return false;
         }
+        turnState.activeTurnCancelledLocally = true;
+        localState.deepCreationPaused = false;
+        if (token) {
+          context.liveGrowth?.fenceTurn?.(token);
+          pendingCancelTokens.add(token);
+        }
+        applyLiveStageProgressSnapshot(null);
+        shell.showToast(context.settings.t("deepStage.toastStopped"));
+        return true;
       }
       if (typeof desktop.cancelActiveTurn === "function") {
-        await desktop.cancelActiveTurn({
+        const res = await desktop.cancelActiveTurn({
           projectId: snap.project.projectId,
           projectSessionId: snap.projectSessionId,
           ...(token ? { turnToken: token } : {}),
         });
+        if (res?.outcome !== "cancelled") {
+          shell.showToast(context.settings.t("deepStage.toastStopFailed"));
+          return false;
+        }
+        turnState.activeTurnCancelledLocally = true;
+        localState.deepCreationPaused = false;
+        if (token) {
+          context.liveGrowth?.fenceTurn?.(token);
+          pendingCancelTokens.add(token);
+        }
+        applyLiveStageProgressSnapshot(null);
+        shell.showToast(context.settings.t("deepStage.toastStopped"));
+        return true;
       }
-      applyLiveStageProgressSnapshot(null);
-      shell.showToast(context.settings.t("deepStage.toastStopped"));
-      return true;
+      shell.showToast(context.settings.t("deepStage.toastStopUnsupported"));
+      return false;
     } catch (err) {
       shell.showToast(
         tr(

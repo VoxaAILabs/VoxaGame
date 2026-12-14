@@ -146,6 +146,8 @@ describe("StageModelRouter — Wave 3D multi-stage model routing & bounded conte
         executedStages.push(req.stage);
         return {
           status: "completed",
+          actualProviderId: req.providerId,
+          actualModelId: req.modelId,
           wallTimeMs: 420,
           estimatedCostUsd: 0.04,
           artifactDigestHex: "a".repeat(64),
@@ -225,6 +227,8 @@ describe("StageModelRouter — Wave 3D multi-stage model routing & bounded conte
       stages: ["bootstrap-playable", "visual-critic"],
       executeStage: async (req) => ({
         status: "completed",
+        actualProviderId: req.providerId,
+        actualModelId: req.modelId,
         wallTimeMs: req.stage === "visual-critic" ? 1200 : 800,
         inputTokens: 1500,
         outputTokens: 400,
@@ -238,9 +242,12 @@ describe("StageModelRouter — Wave 3D multi-stage model routing & bounded conte
         expect(req.modelId).toBe("gpt-5.2-vision-shadow");
         return {
           status: "completed",
+          actualProviderId: req.providerId,
+          actualModelId: req.modelId,
           wallTimeMs: 1450,
           estimatedCostUsd: 0.11,
           qualityScore: 87.5,
+          verifiedEvidence: true,
         };
       },
     });
@@ -284,6 +291,8 @@ describe("StageModelRouter — Wave 3D multi-stage model routing & bounded conte
         }
         return {
           status: "completed",
+          actualProviderId: req.providerId,
+          actualModelId: req.modelId,
           wallTimeMs: 300,
           estimatedCostUsd: 0.1,
           artifactDigestHex: "e".repeat(64),
@@ -328,6 +337,8 @@ describe("StageModelRouter — Wave 3D multi-stage model routing & bounded conte
         run2Stages.push(req.stage);
         return {
           status: "completed",
+          actualProviderId: req.providerId,
+          actualModelId: req.modelId,
           wallTimeMs: 250,
           estimatedCostUsd: 0.05,
           artifactDigestHex: "f".repeat(64),
@@ -352,10 +363,13 @@ describe("StageModelRouter — Wave 3D multi-stage model routing & bounded conte
 
     const costRes = await costRouter.runPlan({
       originalPrompt: "Build a 3D rally racer.",
-      executeStage: async () => ({
+      executeStage: async (req) => ({
         status: "completed",
+        actualProviderId: req.providerId,
+        actualModelId: req.modelId,
         wallTimeMs: 500,
         estimatedCostUsd: 0.25,
+        artifactDigestHex: "1".repeat(64),
       }),
     });
     expect(costRes.stopReason).toBe("cost_budget_exceeded");
@@ -374,9 +388,15 @@ describe("StageModelRouter — Wave 3D multi-stage model routing & bounded conte
     });
     const wallRes = await wallRouter.runPlan({
       originalPrompt: "Build a 3D rally racer.",
-      executeStage: async () => {
+      executeStage: async (req) => {
         clock += 65_000; // Exceeds 1-minute wall clock
-        return { status: "completed", wallTimeMs: 65_000 };
+        return {
+          status: "completed",
+          actualProviderId: req.providerId,
+          actualModelId: req.modelId,
+          wallTimeMs: 65_000,
+          artifactDigestHex: "2".repeat(64),
+        };
       },
     });
     expect(wallRes.stopReason).toBe("wall_clock_budget_exceeded");
@@ -411,11 +431,17 @@ describe("StageModelRouter — Wave 3D multi-stage model routing & bounded conte
         },
       }),
     });
-    const stageSpy = vi.fn(async (req: { stage: DeepCreationStageId }) => {
+    const stageSpy = vi.fn(async (req: { stage: DeepCreationStageId; providerId: string; modelId: string }) => {
       if (req.stage === "asset-production") {
         throw new Error("OpenAI connection reset");
       }
-      return { status: "completed" as const, wallTimeMs: 200 };
+      return {
+        status: "completed" as const,
+        actualProviderId: req.providerId,
+        actualModelId: req.modelId,
+        wallTimeMs: 200,
+        artifactDigestHex: "3".repeat(64),
+      };
     });
     const failRes = await noFallbackRouter.runPlan({
       originalPrompt: "AAA racing",
@@ -424,6 +450,100 @@ describe("StageModelRouter — Wave 3D multi-stage model routing & bounded conte
     expect(failRes.stopReason).toBe("stage_failed");
     expect(failRes.completedStages).toEqual(["bootstrap-playable"]);
     expect(failRes.stageReceipts.find((r) => r.stage === "asset-production")?.status).toBe("failed");
+    expect(failRes.stageReceipts.find((r) => r.stage === "asset-production")?.actualModelId).toBeUndefined();
     expect(failRes.stageReceipts.find((r) => r.stage === "visual-critic")).toBeUndefined();
+  });
+
+  it("P1-3 regression: refuses to backfill actualModelId from planned assignment and rejects bare-text/missing-telemetry completions while persisting failed/cancelled receipts", async () => {
+    // Case A: Executor omits actualModelId telemetry -> MUST NOT copy planned modelId or mark completed
+    const telemetryReceipts: StageExecutionReceipt[] = [];
+    const missingTelemetryRouter = new StageModelRouter({
+      depthMode: "auto-refine",
+      assignments: makeFullAssignments(),
+    });
+    const missingRes = await missingTelemetryRouter.runPlan({
+      originalPrompt: "Build a drift game.",
+      stages: ["bootstrap-playable"],
+      onStageUpdated: (r) => telemetryReceipts.push(r),
+      executeStage: async () => ({
+        status: "completed",
+        wallTimeMs: 150,
+        artifactDigestHex: "a".repeat(64),
+        // Intentionally missing actualModelId!
+      }),
+    });
+    expect(missingRes.stopReason).toBe("stage_failed");
+    expect(missingRes.completedStages).toEqual([]);
+    const missingRec = missingRes.stageReceipts[0]!;
+    expect(missingRec.status).toBe("failed");
+    expect(missingRec.assignedModelId).toBe("claude-sonnet-4.5");
+    expect(missingRec.actualModelId).toBeUndefined();
+    expect(missingRec.unmetNote).toContain("missing runtime actualModelId telemetry");
+    expect(telemetryReceipts.at(-1)?.status).toBe("failed");
+
+    // Case B: Bare text plan reply (has actualModelId, NO artifactDigestHex and NO verifiedEvidence) -> MUST NOT mark completed
+    const bareTextRouter = new StageModelRouter({
+      depthMode: "auto-refine",
+      assignments: makeFullAssignments(),
+    });
+    const bareTextRes = await bareTextRouter.runPlan({
+      originalPrompt: "Build a drift game.",
+      stages: ["asset-production"],
+      executeStage: async (req) => ({
+        status: "completed",
+        actualProviderId: req.providerId,
+        actualModelId: req.modelId,
+        wallTimeMs: 180,
+        // No artifactDigestHex and no verifiedEvidence!
+      }),
+    });
+    expect(bareTextRes.stopReason).toBe("stage_failed");
+    expect(bareTextRes.completedStages).toEqual([]);
+    expect(bareTextRes.stageReceipts[0]?.status).toBe("failed");
+    expect(bareTextRes.stageReceipts[0]?.unmetNote).toContain(
+      "missing artifactDigestHex or verifiedEvidence proof",
+    );
+
+    // Case C: Explicit verifiedEvidence=true + real actualModelId passes for review/gate stages
+    const gateRouter = new StageModelRouter({
+      depthMode: "auto-refine",
+      assignments: makeFullAssignments(),
+    });
+    const gateRes = await gateRouter.runPlan({
+      originalPrompt: "Build a drift game.",
+      stages: ["final-ship-gate"],
+      executeStage: async (req) => ({
+        status: "completed",
+        actualProviderId: req.providerId,
+        actualModelId: req.modelId,
+        wallTimeMs: 120,
+        verifiedEvidence: true,
+      }),
+    });
+    expect(gateRes.stopReason).toBe("completed");
+    expect(gateRes.completedStages).toEqual(["final-ship-gate"]);
+
+    // Case D: Provider throws on aborted signal -> persists cancelled receipt via onStageUpdated without fake modelId
+    const abortCtrl = new AbortController();
+    const cancelReceipts: StageExecutionReceipt[] = [];
+    const cancelRouter = new StageModelRouter({
+      depthMode: "deep-aaa",
+      assignments: makeFullAssignments(),
+    });
+    const cancelRes = await cancelRouter.runPlan({
+      originalPrompt: "Build a drift game.",
+      stages: ["bootstrap-playable"],
+      signal: abortCtrl.signal,
+      onStageUpdated: (r) => cancelReceipts.push(r),
+      executeStage: async () => {
+        abortCtrl.abort(new Error("user cancelled"));
+        throw new Error("Provider disconnected");
+      },
+    });
+    expect(cancelRes.stopReason).toBe("cancelled");
+    expect(cancelRes.completedStages).toEqual([]);
+    expect(cancelRes.stageReceipts[0]?.status).toBe("cancelled");
+    expect(cancelRes.stageReceipts[0]?.actualModelId).toBeUndefined();
+    expect(cancelReceipts.at(-1)?.status).toBe("cancelled");
   });
 });

@@ -22,6 +22,7 @@ import {
   tr,
 } from "./i18n/runtime-locale.js";
 import {
+  formatActiveAssetJobLabel,
   formatDeepCreationModeLabel,
   formatDeepStageElapsed,
   formatDeepStageStepLabel,
@@ -295,11 +296,13 @@ describe("App-wide i18n completeness regression gate", () => {
       formatDeepCreationModeLabel("auto-refine"),
       formatDeepCreationModeLabel("deep-aaa"),
       formatDeepStageStepLabel("bootstrap-playable", "completed"),
-      formatDeepStageStepLabel("asset-production", "running"),
+      formatDeepStageStepLabel("asset-production", "running", { activeAssetLabels: ["主车模型 LOD0"] }),
       formatDeepStageStepLabel("visual-critic", "running"),
       formatDeepStageStepLabel("targeted-refinement", "running", { round: 1, maxRounds: 3 }),
       formatDeepStageStepLabel("final-ship-gate", "running"),
+      formatActiveAssetJobLabel({ slotId: "hero-sports-car-lod0", track: "blender-managed", label: "主车模型 LOD0" }),
       formatDeepStageUnmetHint(["hero-sports-car-lod0: Blender unavailable on host"]) ?? "",
+      formatDeepStageUnmetHint(["主车产物尚未生成"]) ?? "",
       formatLanExpiryLabel(undefined),
       formatRollbackTiming({ sqlCommitMs: 5, totalMs: 25 }, 42),
       formatQualificationStatusZh("engineering_runnable", "passed").label,

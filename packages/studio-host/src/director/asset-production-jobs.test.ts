@@ -13,6 +13,8 @@ import { sha256Hex } from "@pressmake/protocol/node";
 import {
   ASSET_PRODUCTION_JOBS_REL_PATH,
   AssetProductionJobManager,
+  DEFAULT_BLENDER_JOBS_OUTPUT_ROOT,
+  DEFAULT_ENV_JOBS_OUTPUT_ROOT,
   type AssetProductionJobSpec,
   type EnvironmentAssetCompiler,
   type SlotAdoptionHandler,
@@ -283,12 +285,21 @@ describe("AssetProductionJobManager — Wave 3D dual-track parallel slot schedul
     expect(res.currentCasVersion).toBe(9);
     expect(adoptedOrder.map((a) => a.cas)).toEqual([6, 7, 8, 9]);
 
-    // Every slot got its own isolated directory containing its slotId
+    // Every slot got its own safe isolated directory under assets/{env,blender}/jobs/<slotId>/<jobKey> (NEVER .pressmake!)
     const uniqueDirs = new Set(outputDirsBySlot.values());
     expect(uniqueDirs.size).toBe(4);
     for (const [slotId, relDir] of outputDirsBySlot.entries()) {
-      expect(relDir).toContain(`.pressmake/asset-jobs/slots/${slotId}/`);
+      expect(relDir.split("/")).not.toContain(".pressmake");
+      expect(relDir).toMatch(
+        new RegExp(`^assets/(?:blender|env)/jobs/${slotId}/[a-f0-9]{64}$`),
+      );
     }
+    expect(outputDirsBySlot.get("block-shibuya-north")).toMatch(
+      new RegExp(`^${DEFAULT_ENV_JOBS_OUTPUT_ROOT}/block-shibuya-north/[a-f0-9]{64}$`),
+    );
+    expect(outputDirsBySlot.get("hero-sports-car-lod0")).toMatch(
+      new RegExp(`^${DEFAULT_BLENDER_JOBS_OUTPUT_ROOT}/hero-sports-car-lod0/[a-f0-9]{64}$`),
+    );
 
     // Undoable slot rollback succeeds through single-writer lock
     const reverted = await manager.revertAdoptedSlot("hero-sports-car-lod0");
@@ -455,6 +466,124 @@ describe("AssetProductionJobManager — Wave 3D dual-track parallel slot schedul
     expect(ok.adopted).toBe(true);
     expect(ok.nextCasVersion).toBe(4);
     expect(adoptSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("P1-1 & P1-2 regressions: uses non-.pressmake exclusive output roots, rejects out-of-root receipts, and blocks adoptCompletedJob without advancing CAS when a LOD GLB is deleted or tampered on disk", async () => {
+    const projectDir = await mkdtemp(path.join(os.tmpdir(), "pm-asset-jobs-p1-reg-"));
+    tempDirs.push(projectDir);
+
+    const observedOutputDirs: string[] = [];
+    const adoptSpy = vi.fn<SlotAdoptionHandler["adoptSlot"]>(async (ctx) => ({
+      adopted: true,
+      nextCasVersion: ctx.expectedCasVersion + 1,
+      rollbackToken: "rb-should-not-happen",
+    }));
+
+    // 1. Multi-LOD Track A job completes with adoptOnComplete: false
+    const manager = new AssetProductionJobManager({
+      projectDir,
+      initialCasVersion: 7,
+      environmentCompiler: {
+        compilerVersion: "env-compiler-1.0",
+        async compileEnvironmentAsset(order, ctx) {
+          observedOutputDirs.push(ctx.outputRelDir);
+          const nearGlb = await writeDummyGlb(ctx.workspaceDir, ctx.outputRelDir, "road-near.glb", "near-v1");
+          const midGlb = await writeDummyGlb(ctx.workspaceDir, ctx.outputRelDir, "road-mid.glb", "mid-v1");
+          const nearEntry = makeSlotEntry(order.slotId, "zero-blender", nearGlb.relPath, nearGlb.sha256, order.seed);
+          const midEntry: EnvironmentSlotManifestEntry = {
+            ...makeSlotEntry(order.slotId, "zero-blender", midGlb.relPath, midGlb.sha256, order.seed),
+            lodTier: "mid-30-120m",
+            triangleCount: 4_000,
+          };
+          return {
+            receiptVersion: 1,
+            orderId: order.orderId,
+            status: "compiled",
+            track: "zero-blender",
+            originMode: order.originMode,
+            seed: order.seed,
+            entries: [nearEntry, midEntry],
+            totalTriangles: nearEntry.triangleCount + midEntry.triangleCount,
+            totalBytes: nearGlb.bytes + midGlb.bytes,
+            warnings: [],
+            unmetCapabilities: [],
+            compiledAtIso: new Date().toISOString(),
+          };
+        },
+      },
+      slotAdoptionHandler: { adoptSlot: adoptSpy },
+    });
+
+    const batch = await manager.runBatch(
+      [{ track: "zero-blender", jobId: "job-road-lods", order: makeEnvOrder("road-corridor-1", 11) }],
+      { adoptOnComplete: false },
+    );
+    expect(batch.completedCount).toBe(1);
+    expect(observedOutputDirs[0]?.split("/")).not.toContain(".pressmake");
+    expect(observedOutputDirs[0]).toMatch(/^assets\/env\/jobs\/road-corridor-1\/[a-f0-9]{64}$/);
+
+    const record = batch.records[0]!;
+    expect(record.entries).toHaveLength(2);
+
+    // 2. Delete one generated LOD GLB from disk BEFORE calling adoptCompletedJob
+    const midGlbAbs = path.join(projectDir, record.entries[1]!.glbRelPath);
+    await rm(midGlbAbs);
+
+    const adoptAfterDelete = await manager.adoptCompletedJob(record.jobKey, {
+      expectedCasVersion: 7,
+      expectedArtifactDigestHex: record.artifactDigestHex!,
+    });
+    expect(adoptAfterDelete.adopted).toBe(false);
+    expect(adoptAfterDelete.reason).toContain("missing on disk");
+    expect(adoptSpy).not.toHaveBeenCalled();
+    expect(manager.getCurrentCasVersion()).toBe(7); // CAS strictly unadvanced!
+    expect(manager.getPersistedRecords()[0]?.adopted).toBe(false);
+
+    // 3. Re-create the deleted LOD with tampered bytes -> SHA-256 mismatch MUST also reject adoption
+    await writeFile(midGlbAbs, Buffer.from("tampered-glb-bytes", "utf8"));
+    const adoptAfterTamper = await manager.adoptCompletedJob(record.jobKey, {
+      expectedCasVersion: 7,
+      expectedArtifactDigestHex: record.artifactDigestHex!,
+    });
+    expect(adoptAfterTamper.adopted).toBe(false);
+    expect(adoptAfterTamper.reason).toContain("SHA-256 mismatch");
+    expect(adoptSpy).not.toHaveBeenCalled();
+    expect(manager.getCurrentCasVersion()).toBe(7);
+
+    // 4. Executor returning an artifact path outside its assigned outputRelDir MUST be rejected as failed
+    const rogueManager = new AssetProductionJobManager({
+      projectDir,
+      initialCasVersion: 7,
+      environmentCompiler: {
+        compilerVersion: "env-compiler-1.0",
+        async compileEnvironmentAsset(order, ctx) {
+          const rogueGlb = await writeDummyGlb(ctx.workspaceDir, "assets/other-dir", "rogue.glb", "rogue");
+          const entry = makeSlotEntry(order.slotId, "zero-blender", rogueGlb.relPath, rogueGlb.sha256, order.seed);
+          return {
+            receiptVersion: 1,
+            orderId: order.orderId,
+            status: "compiled",
+            track: "zero-blender",
+            originMode: order.originMode,
+            seed: order.seed,
+            entries: [entry],
+            totalTriangles: entry.triangleCount,
+            totalBytes: rogueGlb.bytes,
+            warnings: [],
+            unmetCapabilities: [],
+            compiledAtIso: new Date().toISOString(),
+          };
+        },
+      },
+      slotAdoptionHandler: { adoptSlot: adoptSpy },
+    });
+    const rogueBatch = await rogueManager.runBatch([
+      { track: "zero-blender", jobId: "job-rogue", order: makeEnvOrder("rogue-slot", 99) },
+    ]);
+    expect(rogueBatch.failedCount).toBe(1);
+    expect(rogueBatch.completedCount).toBe(0);
+    expect(rogueBatch.records[0]?.errorMessage).toContain("escapes assigned job output root");
+    expect(adoptSpy).not.toHaveBeenCalled();
   });
 
   it("preserves existing playable world and records honest unmetRequirements on Blender unavailable, timeout, and cancellation", async () => {

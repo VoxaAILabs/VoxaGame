@@ -30,12 +30,15 @@ import {
 import { sha256Hex } from "@pressmake/protocol/node";
 
 export const ASSET_PRODUCTION_JOBS_REL_PATH = ".pressmake/asset-production-jobs.json";
+export const DEFAULT_BLENDER_JOBS_OUTPUT_ROOT = "assets/blender/jobs";
+export const DEFAULT_ENV_JOBS_OUTPUT_ROOT = "assets/env/jobs";
 export const DEFAULT_ASSET_JOB_CONCURRENCY = 2;
 export const MAX_ASSET_JOB_CONCURRENCY = 4;
 export const DEFAULT_ASSET_JOB_WALL_CLOCK_MS = 180_000;
 export const DEFAULT_ASSET_OPTIMIZER_VERSION = "pressmake-opt-v1";
 
 const SAFE_SLOT_ID_SEGMENT_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,119}$/;
+const SAFE_JOB_KEY_SEGMENT_RE = /^[a-fA-F0-9]{16,64}$/;
 
 export interface EnvironmentAssetCompiler {
   readonly compilerVersion: string;
@@ -215,7 +218,32 @@ function sanitizeSlotIdForDir(slotId: string): string {
   if (!SAFE_SLOT_ID_SEGMENT_RE.test(trimmed)) {
     throw new Error(`Invalid asset slotId "${slotId}": contains unsupported path characters`);
   }
+  if (trimmed === ".pressmake") {
+    throw new Error(`Invalid asset slotId "${slotId}": reserved segment ".pressmake" is forbidden`);
+  }
   return trimmed;
+}
+
+function assertNoReservedPressmakeSegment(relPosixPath: string): string {
+  const normalized = assertSafeRelativePosixPath(relPosixPath);
+  const segments = normalized.split("/");
+  if (segments.some((seg) => seg === ".pressmake")) {
+    throw new Error(
+      `Invalid asset artifact path "${relPosixPath}": reserved directory/segment ".pressmake" is forbidden`,
+    );
+  }
+  return normalized;
+}
+
+function assertPathWithinOutputRoot(relPosixPath: string, expectedOutputRelDir: string): string {
+  const normalizedRoot = assertNoReservedPressmakeSegment(expectedOutputRelDir);
+  const normalizedFile = assertNoReservedPressmakeSegment(relPosixPath);
+  if (!normalizedFile.startsWith(`${normalizedRoot}/`)) {
+    throw new Error(
+      `Asset artifact path "${normalizedFile}" escapes assigned job output root "${normalizedRoot}"`,
+    );
+  }
+  return normalizedFile;
 }
 
 function computeEntriesArtifactDigest(entries: readonly EnvironmentSlotManifestEntry[]): string {
@@ -434,11 +462,22 @@ export class AssetProductionJobManager {
     );
   }
 
-  getSlotOutputRelDir(slotId: string, jobKey: string): string {
+  getSlotOutputRelDir(
+    slotId: string,
+    jobKey: string,
+    track: AssetProductionTrack = "zero-blender",
+  ): string {
     const safeSlot = sanitizeSlotIdForDir(slotId);
-    const shortKey = jobKey.slice(0, 16);
-    const rel = `.pressmake/asset-jobs/slots/${safeSlot}/${shortKey}`;
-    return assertSafeRelativePosixPath(rel);
+    const trimmedKey = jobKey.trim().toLowerCase();
+    if (!SAFE_JOB_KEY_SEGMENT_RE.test(trimmedKey)) {
+      throw new Error(`Invalid asset jobKey "${jobKey}": expected safe hex digest`);
+    }
+    const baseRoot =
+      track === "blender-managed"
+        ? DEFAULT_BLENDER_JOBS_OUTPUT_ROOT
+        : DEFAULT_ENV_JOBS_OUTPUT_ROOT;
+    const rel = `${baseRoot}/${safeSlot}/${trimmedKey}`;
+    return assertNoReservedPressmakeSegment(rel);
   }
 
   async runBatch(
@@ -605,6 +644,17 @@ export class AssetProductionJobManager {
         return { adopted: false, reason: "No slotAdoptionHandler configured" };
       }
 
+      // P1-2: Strictly re-verify every artifact file on disk inside the serialized adoption lock
+      // before invoking host adoptSlot or advancing CAS (rejects deleted, tampered, escaped, or
+      // out-of-root files while keeping the current playable build intact).
+      const verification = await this.verifyRecordArtifactsOnDisk(record);
+      if (!verification.ok) {
+        return {
+          adopted: false,
+          reason: `Refusing to adopt slot "${record.slotId}": ${verification.reason}`,
+        };
+      }
+
       const epoch = opts.workerEpoch ?? this.workerEpoch;
       const result = await this.slotAdoptionHandler.adoptSlot({
         jobId: record.jobId,
@@ -721,7 +771,7 @@ export class AssetProductionJobManager {
     const slotId = sanitizeSlotIdForDir(spec.order.slotId);
     const label = defaultJobLabel(spec);
     const jobKey = this.computeJobKey(spec, ctx.blenderCapability);
-    const outputRelDir = this.getSlotOutputRelDir(slotId, jobKey);
+    const outputRelDir = this.getSlotOutputRelDir(slotId, jobKey, spec.track);
 
     // 1. Check cancellation before starting work
     if (ctx.signal.aborted) {
@@ -738,10 +788,12 @@ export class AssetProductionJobManager {
       });
     }
 
-    // 2. Content-hash cache check for restart/rerun recovery (never regenerate verified cached outputs)
+    // 2. Content-hash cache check for restart/rerun recovery (never regenerate verified cached outputs
+    //    that still live intact inside this job's assigned outputRelDir)
     const cached = this.persistedByJobKey.get(jobKey);
     if (
       cached &&
+      cached.outputRelDir === outputRelDir &&
       (cached.status === "completed" || cached.status === "reused_cache") &&
       cached.entries.length > 0 &&
       cached.artifactDigestHex &&
@@ -925,6 +977,21 @@ export class AssetProductionJobManager {
           reusedFromCache: validatedReceipt.reusedFromCache,
           updatedAtIso: new Date().toISOString(),
         });
+        const outputCheck = await this.verifyRecordArtifactsOnDisk(completedRecord);
+        if (!outputCheck.ok) {
+          return this.recordTerminalFailure({
+            jobKey,
+            jobId: spec.jobId,
+            slotId,
+            track: spec.track,
+            label,
+            outputRelDir,
+            status: "failed",
+            errorMessage: outputCheck.reason,
+            unmetRequirement: `${slotId}: ${outputCheck.reason}`,
+            blenderReceipt: validatedReceipt,
+          });
+        }
         this.persistedByJobKey.set(jobKey, completedRecord);
         this.emitSnapshot({
           jobId: spec.jobId,
@@ -1007,6 +1074,21 @@ export class AssetProductionJobManager {
         reusedFromCache: false,
         updatedAtIso: new Date().toISOString(),
       });
+      const outputCheck = await this.verifyRecordArtifactsOnDisk(completedRecord);
+      if (!outputCheck.ok) {
+        return this.recordTerminalFailure({
+          jobKey,
+          jobId: spec.jobId,
+          slotId,
+          track: spec.track,
+          label,
+          outputRelDir,
+          status: "failed",
+          errorMessage: outputCheck.reason,
+          unmetRequirement: `${slotId}: ${outputCheck.reason}`,
+          environmentReceipt: validatedReceipt,
+        });
+      }
       this.persistedByJobKey.set(jobKey, completedRecord);
       this.emitSnapshot({
         jobId: spec.jobId,
@@ -1052,42 +1134,100 @@ export class AssetProductionJobManager {
     }
   }
 
-  private async verifyCachedEntriesOnDisk(record: PersistedAssetJobRecord): Promise<boolean> {
-    if (!record.artifactDigestHex || record.entries.length === 0) return false;
+  private async verifyRecordArtifactsOnDisk(
+    record: PersistedAssetJobRecord,
+  ): Promise<{ readonly ok: true } | { readonly ok: false; readonly reason: string }> {
+    if (!record.artifactDigestHex || record.entries.length === 0) {
+      return { ok: false, reason: "missing verified artifact entries or digest" };
+    }
     const expectedDigest = computeEntriesArtifactDigest(record.entries);
-    if (expectedDigest !== record.artifactDigestHex) return false;
-
-    let rootReal: string;
-    try {
-      rootReal = await realpath(this.projectDir);
-    } catch {
-      return false;
+    if (expectedDigest !== record.artifactDigestHex) {
+      return { ok: false, reason: "artifact manifest digest mismatch" };
     }
 
-    for (const entry of record.entries) {
+    let safeOutputRoot: string;
+    try {
+      safeOutputRoot = assertNoReservedPressmakeSegment(record.outputRelDir);
+    } catch (err) {
+      return { ok: false, reason: err instanceof Error ? err.message : String(err) };
+    }
+
+    let rootReal: string;
+    let outputRootReal: string;
+    try {
+      rootReal = await realpath(this.projectDir);
+      const outputAbs = path.resolve(this.projectDir, safeOutputRoot);
+      const outStat = await lstat(outputAbs);
+      if (outStat.isSymbolicLink() || !outStat.isDirectory()) {
+        return { ok: false, reason: `output root "${safeOutputRoot}" is not a real directory` };
+      }
+      outputRootReal = await realpath(outputAbs);
+      if (!outputRootReal.startsWith(`${rootReal}${path.sep}`) && outputRootReal !== rootReal) {
+        return { ok: false, reason: `output root "${safeOutputRoot}" escapes workspace directory` };
+      }
+    } catch {
+      return { ok: false, reason: `output root "${safeOutputRoot}" is missing on disk` };
+    }
+
+    const verifyFileOnDisk = async (
+      relPath: string,
+      expectedSha256Hex?: string,
+    ): Promise<{ readonly ok: true } | { readonly ok: false; readonly reason: string }> => {
       let safeRel: string;
       try {
-        safeRel = assertSafeRelativePosixPath(entry.glbRelPath);
-      } catch {
-        return false;
+        safeRel = assertPathWithinOutputRoot(relPath, safeOutputRoot);
+      } catch (err) {
+        return { ok: false, reason: err instanceof Error ? err.message : String(err) };
       }
       const absPath = path.resolve(this.projectDir, safeRel);
       try {
         const stat = await lstat(absPath);
-        if (stat.isSymbolicLink() || !stat.isFile()) return false;
+        if (stat.isSymbolicLink()) {
+          return { ok: false, reason: `artifact "${safeRel}" is a symlink (escapes forbidden)` };
+        }
+        if (!stat.isFile()) {
+          return { ok: false, reason: `artifact "${safeRel}" is not a regular file` };
+        }
         const resolved = await realpath(absPath);
-        if (!resolved.startsWith(`${rootReal}${path.sep}`) && resolved !== rootReal) {
-          return false;
+        if (!resolved.startsWith(`${outputRootReal}${path.sep}`)) {
+          return { ok: false, reason: `artifact "${safeRel}" resolves outside "${safeOutputRoot}"` };
         }
-        const bytes = await readFile(absPath);
-        if (sha256Hex(bytes) !== entry.glbSha256Hex) {
-          return false;
+        if (expectedSha256Hex) {
+          const bytes = await readFile(absPath);
+          const actualSha = sha256Hex(bytes);
+          if (actualSha !== expectedSha256Hex) {
+            return {
+              ok: false,
+              reason: `SHA-256 mismatch for "${safeRel}" (expected ${expectedSha256Hex}, got ${actualSha})`,
+            };
+          }
         }
+        return { ok: true };
       } catch {
-        return false;
+        return { ok: false, reason: `artifact file "${safeRel}" is missing on disk` };
       }
+    };
+
+    for (const entry of record.entries) {
+      const check = await verifyFileOnDisk(entry.glbRelPath, entry.glbSha256Hex);
+      if (!check.ok) return check;
     }
-    return true;
+
+    if (record.blenderReceipt?.rawGlbRelPath) {
+      const rawGlbCheck = await verifyFileOnDisk(record.blenderReceipt.rawGlbRelPath);
+      if (!rawGlbCheck.ok) return rawGlbCheck;
+    }
+    if (record.blenderReceipt?.rawBlendRelPath) {
+      const rawBlendCheck = await verifyFileOnDisk(record.blenderReceipt.rawBlendRelPath);
+      if (!rawBlendCheck.ok) return rawBlendCheck;
+    }
+
+    return { ok: true };
+  }
+
+  private async verifyCachedEntriesOnDisk(record: PersistedAssetJobRecord): Promise<boolean> {
+    const check = await this.verifyRecordArtifactsOnDisk(record);
+    return check.ok;
   }
 
   private recordTerminalFailure(params: {

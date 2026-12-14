@@ -56,9 +56,9 @@ export interface MilestoneTimelineDeps {
   container: HTMLElement;
   store: LiveGrowthStateStore;
   onSelectLiveCandidate: (candidateId: string) => void;
-  onPauseDeepCreation?: (jobId: string) => void;
-  onResumeDeepCreation?: (jobId: string) => void;
-  onCancelDeepCreation?: (jobId: string) => void;
+  onPauseDeepCreation?: (jobId: string) => void | boolean | Promise<void | boolean>;
+  onResumeDeepCreation?: (jobId: string) => void | boolean | Promise<void | boolean>;
+  onCancelDeepCreation?: (jobId: string) => void | boolean | Promise<void | boolean>;
 }
 
 function stageGlyphPath(stageKind: LiveGrowthStageKind): string {
@@ -253,14 +253,26 @@ export class MilestoneTimelineView {
           pauseResumeBtn.textContent = deepPresentation.pauseResumeLabel;
           pauseResumeBtn.addEventListener("click", (ev) => {
             ev.stopPropagation();
-            if (deepPresentation.isPaused) {
-              store.setDeepStagePaused(false);
-              this.deps.onResumeDeepCreation?.(deepSnap.jobId);
-            } else {
-              store.setDeepStagePaused(true);
-              this.deps.onPauseDeepCreation?.(deepSnap.jobId);
+            const targetPaused = !deepPresentation.isPaused;
+            const handler = targetPaused
+              ? this.deps.onPauseDeepCreation
+              : this.deps.onResumeDeepCreation;
+            if (!handler) {
+              // Never optimistically flip local paused state without a real host handler/ACK.
+              return;
             }
-            this.render();
+            const jobId = deepSnap.jobId;
+            void Promise.resolve()
+              .then(() => handler(jobId))
+              .then((ack) => {
+                if (ack === true && store.getDeepStageProgress()?.jobId === jobId) {
+                  store.setDeepStagePaused(targetPaused);
+                  this.render();
+                }
+              })
+              .catch(() => {
+                // Keep existing state intact on host rejection.
+              });
           });
           actions.appendChild(pauseResumeBtn);
         }

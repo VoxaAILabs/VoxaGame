@@ -1,10 +1,11 @@
 import {
   LiveStageProgressSnapshotSchema,
+  type ActiveAssetJobSnapshot,
   type CreationDepthMode,
   type DeepCreationStageId,
   type LiveStageProgressSnapshot,
 } from "@pressmake/protocol";
-import { tr } from "../i18n/runtime-locale.js";
+import { getActiveWorkbenchLocale, tr } from "../i18n/runtime-locale.js";
 import { formatBytes } from "../state.js";
 import type { PreviewSessionInfo, StudioProjectSnapshot } from "../types.js";
 import {
@@ -126,6 +127,74 @@ const DEEP_STAGE_ORDER: readonly DeepCreationStageId[] = [
   "final-ship-gate",
 ];
 
+const DEEP_STAGE_CJK_RE = /[\u4e00-\u9fff\u3400-\u4dbf\uf900-\ufaff]/;
+
+function humanizeAsciiSlotId(slotId: string): string {
+  const cleaned = slotId
+    .replace(DEEP_STAGE_CJK_RE, " ")
+    .replace(/[-_]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  return cleaned;
+}
+
+/**
+ * Localizes an active asset job label using stable slot/recipe semantics first, and enforces
+ * zero-CJK sanitization in `en-US` mode so free-text Chinese labels never leak into English UI.
+ */
+export function formatActiveAssetJobLabel(
+  job: Pick<ActiveAssetJobSnapshot, "slotId" | "track" | "label">,
+): string {
+  const probe = `${job.slotId} ${job.label}`.toLowerCase();
+  if (/hero[-_ ]?sports[-_ ]?car|sports[-_ ]?car|主车|跑车/.test(probe)) {
+    return tr("主车", "hero vehicle");
+  }
+  if (/hero[-_ ]?character|character[-_ ]?rig|主角|角色/.test(probe)) {
+    return tr("主角", "hero character");
+  }
+  if (/street[-_ ]?block|architectural[-_ ]?facade|街区|建筑/.test(probe)) {
+    return tr("街区", "street block");
+  }
+  if (/road[-_ ]?corridor|highway|道路|赛道/.test(probe)) {
+    return tr("道路", "roadway");
+  }
+  if (/terrain|cliff|地形|悬崖/.test(probe)) {
+    return tr("地形", "terrain");
+  }
+  if (/street[-_ ]?prop|landmark|道具|地标/.test(probe)) {
+    return tr("场景道具", "scene prop");
+  }
+  if (/signage|neon[-_ ]?sign|招牌/.test(probe)) {
+    return tr("霓虹招牌", "signage");
+  }
+  if (/foliage|tree|植被|树木/.test(probe)) {
+    return tr("植被", "foliage");
+  }
+
+  const trimmed = job.label.trim();
+  if (getActiveWorkbenchLocale() === "en-US") {
+    if (trimmed && !DEEP_STAGE_CJK_RE.test(trimmed)) {
+      return trimmed;
+    }
+    const asciiSlot = humanizeAsciiSlotId(job.slotId);
+    if (asciiSlot) return asciiSlot;
+    return job.track === "blender-managed" ? "3D hero" : "environment";
+  }
+  return trimmed || job.slotId;
+}
+
+function sanitizeEnAssetLabel(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  if (getActiveWorkbenchLocale() !== "en-US") return trimmed;
+  if (!DEEP_STAGE_CJK_RE.test(trimmed)) return trimmed;
+  return formatActiveAssetJobLabel({
+    slotId: trimmed,
+    track: "zero-blender",
+    label: trimmed,
+  });
+}
+
 export function formatDeepStageElapsed(elapsedMs: number): string {
   const safeMs = Number.isFinite(elapsedMs) && elapsedMs > 0 ? Math.floor(elapsedMs) : 0;
   const totalSec = Math.floor(safeMs / 1000);
@@ -167,7 +236,11 @@ export function formatDeepStageStepLabel(
       if (status === "paused") return tr("草稿构建已暂停", "Draft build paused");
       return tr("可玩草稿", "Playable draft");
     case "asset-production": {
-      const labels = (detail?.activeAssetLabels ?? []).map((item) => item.trim()).filter(Boolean).slice(0, 2);
+      const labels = (detail?.activeAssetLabels ?? [])
+        .map((item) => sanitizeEnAssetLabel(item))
+        .filter(Boolean)
+        .filter((item, idx, arr) => arr.indexOf(item) === idx)
+        .slice(0, 2);
       if (status === "running") {
         if (labels.length > 0) {
           return tr(`${labels.join("与")}资产构建中`, `Building ${labels.join(" & ")} assets`);
@@ -203,12 +276,38 @@ export function formatDeepStageStepLabel(
 export function formatDeepStageUnmetHint(unmetRequirements: readonly string[]): string | null {
   const cleaned = unmetRequirements.map((item) => item.trim()).filter(Boolean);
   if (cleaned.length === 0) return null;
+  const isEn = getActiveWorkbenchLocale() === "en-US";
   const formatted = cleaned.slice(0, 2).map((item) => {
-    if (/blender.*unavailable|blender.*不可用/i.test(item)) {
+    if (/blender.*unavailable|blender.*不可用|BLENDER_UNAVAILABLE/i.test(item)) {
       return tr("Blender 实机建模", "Blender host modeling");
+    }
+    if (/sandbox[_ -]?rejected|sandbox.*reject|沙盒/i.test(item)) {
+      return tr("Blender 沙盒权限校验", "Blender sandbox verification");
     }
     if (/webgpu/i.test(item)) {
       return tr("WebGPU 渲染后端", "WebGPU backend");
+    }
+    if (/timed?[\s_-]*out|超时/i.test(item)) {
+      return tr("部分资产构建超时", "asset build timed out");
+    }
+    if (/cost.*budget|费用上限/i.test(item)) {
+      return tr("已达费用上限", "cost budget reached");
+    }
+    if (/wall[- ]?clock|时长上限/i.test(item)) {
+      return tr("已达时长上限", "time budget reached");
+    }
+    if (/cancel|取消|停止精修/i.test(item)) {
+      return tr("已手动停止精修", "refinement cancelled");
+    }
+    if (isEn && DEEP_STAGE_CJK_RE.test(item)) {
+      const colonIdx = item.indexOf(":");
+      if (colonIdx > 0) {
+        const prefix = humanizeAsciiSlotId(item.slice(0, colonIdx));
+        if (prefix && !DEEP_STAGE_CJK_RE.test(prefix)) {
+          return `${prefix} (pending asset)`;
+        }
+      }
+      return "pending production requirements";
     }
     return item;
   });
@@ -228,7 +327,7 @@ export function projectDeepStageTimelinePresentation(
 
   const runningAssetLabels = snapshot.activeAssetJobs
     .filter((job) => job.status === "running" || job.status === "queued")
-    .map((job) => job.label);
+    .map((job) => formatActiveAssetJobLabel(job));
 
   const stages: DeepStageStepPresentation[] = stageList.map((stage) => {
     const receipt = receiptByStage.get(stage);
