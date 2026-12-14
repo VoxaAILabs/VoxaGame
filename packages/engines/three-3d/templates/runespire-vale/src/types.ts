@@ -1036,6 +1036,7 @@ export type AudioEventKind =
   | "boss_awaken"
   | "boss_slain"
   | "rune_pickup"
+  | "gold_coin"
   | "buy_item"
   | "recall"
   | "ward_place"
@@ -1058,6 +1059,15 @@ export interface AudioEvent {
   readonly isCrit?: boolean;
   readonly absorbed?: number;
   readonly rawType?: string;
+  readonly sourceKind?: UnitKind;
+  readonly targetKind?: UnitKind;
+  readonly killerTeam?: FactionId;
+  readonly victimTeam?: FactionId;
+  readonly itemEffectKey?: string;
+  readonly streak?: number;
+  readonly multiKill?: number;
+  readonly firstBlood?: boolean;
+  readonly isShutdown?: boolean;
 }
 
 export interface KillFeedEvent {

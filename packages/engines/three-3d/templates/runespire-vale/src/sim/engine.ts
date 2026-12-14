@@ -1736,7 +1736,7 @@ export class RunespireSimEngine implements ISimEngine {
       pushPopup(denied ? "deny" : "gold", target, text, "#ffd356");
     }
 
-    // 3. Spatial Audio Events (carrying original `Ge()` metadata!)
+    // 3. Spatial Audio Events (carrying full hero, team, item & objective metadata!)
     const pushAudio = (kind: AudioEventKind, intensity: number): void => {
       w.audioEvents.push({
         id: w.nextEventId++,
@@ -1747,11 +1747,17 @@ export class RunespireSimEngine implements ISimEngine {
         incoming: isIncoming,
         intensity,
         heroIndex: isHero(source) ? source.role : null,
+        sourceKind: source.type,
+        ...(target ? { targetKind: target.type, victimTeam: teamIdxToId(target.team) } : {}),
+        killerTeam: teamIdxToId(source.team),
+        ...(typeof extra.kind === "string" ? { itemEffectKey: extra.kind } : {}),
         ...(typeof extra.slot === "number" ? { slotIndex: extra.slot } : {}),
         ...(typeof extra.duration === "number" ? { durationSec: extra.duration } : {}),
         ...(typeof extra.amount === "number" ? { amount: extra.amount } : {}),
         ...(typeof extra.crit === "boolean" ? { isCrit: extra.crit } : {}),
         ...(typeof extra.absorbed === "number" ? { absorbed: extra.absorbed } : {}),
+        ...(typeof extra.streak === "number" ? { streak: extra.streak } : {}),
+        ...(typeof extra.shutdown === "boolean" ? { isShutdown: extra.shutdown } : {}),
         rawType: type,
       });
       if (w.audioEvents.length > 160) w.audioEvents.splice(0, 60);
@@ -1784,8 +1790,14 @@ export class RunespireSimEngine implements ISimEngine {
         pushAudio("rune_pickup", 0.95);
       } else if (type === "kill") {
         pushAudio(extra.shutdown ? "shutdown" : "kill", 1.0);
+      } else if (type === "death" && isOwn && target && !isHero(target) && !isBuilding(target) && !extra.denied) {
+        pushAudio("gold_coin", 0.82);
       } else if (type === "death" && target && isBuilding(target)) {
-        pushAudio("tower_fall", 1.1);
+        if (target.type === "core") {
+          pushAudio(target.team === w.player.team ? "defeat" : "victory", 1.15);
+        } else {
+          pushAudio("tower_fall", 1.1);
+        }
       } else if (type === "awakening") {
         pushAudio("boss_awaken", 1.0);
       } else if (type === "bossDown") {

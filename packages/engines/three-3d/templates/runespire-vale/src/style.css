@@ -1081,6 +1081,7 @@ button:disabled {
 }
 
 .rs-topright-bar {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -1132,6 +1133,130 @@ button:disabled {
 .rs-hud-pill-btn.is-muted {
   border-color: rgba(200, 59, 50, 0.7);
   color: var(--rs-crimson-glow);
+}
+
+.rs-hud-pill-btn.is-popover-open {
+  border-color: var(--rs-gold-bright);
+  background: linear-gradient(180deg, rgba(112, 77, 25, 0.92), rgba(54, 35, 11, 0.96));
+  color: var(--rs-gold-radiant);
+  box-shadow: 0 0 10px rgba(230, 168, 69, 0.25);
+}
+
+/* ---- Compact Forged-Bronze Audio Mixer Popover ---- */
+.rs-audio-popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 60;
+  width: 224px;
+  padding: 9px 11px 10px;
+  border: 1px solid rgba(186, 141, 70, 0.72);
+  border-radius: 4px;
+  background:
+    radial-gradient(ellipse at 50% 0%, rgba(230, 168, 69, 0.14) 0%, transparent 65%),
+    linear-gradient(180deg, rgba(24, 28, 36, 0.97) 0%, rgba(13, 16, 22, 0.98) 100%);
+  box-shadow:
+    0 12px 28px rgba(0, 0, 0, 0.78),
+    inset 0 1px 0 rgba(247, 213, 139, 0.26),
+    inset 0 0 0 1px rgba(111, 83, 44, 0.35);
+  pointer-events: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.rs-audio-popover-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-bottom: 5px;
+  border-bottom: 1px solid rgba(157, 119, 62, 0.35);
+}
+
+.rs-audio-popover-title {
+  font-family: var(--rs-font-display);
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--rs-gold-radiant);
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.8);
+}
+
+.rs-audio-bus-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.rs-audio-bus-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.rs-audio-bus-label {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--rs-ivory);
+  letter-spacing: 0.02em;
+}
+
+.rs-audio-bus-toggle {
+  min-width: 38px;
+  padding: 2px 8px;
+  border: 1px solid rgba(157, 119, 62, 0.45);
+  border-radius: 2px;
+  background: linear-gradient(180deg, #252a34 0%, #151820 100%);
+  color: var(--rs-ivory-muted);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  transition: border-color 0.14s ease, background 0.14s ease, color 0.14s ease;
+}
+
+.rs-audio-bus-toggle:hover {
+  border-color: var(--rs-gold-bright);
+  color: var(--rs-ivory);
+}
+
+.rs-audio-bus-toggle.is-active {
+  border-color: var(--rs-gold-bright);
+  background: linear-gradient(180deg, #9f6f26 0%, #684413 100%);
+  color: #fff6df;
+  box-shadow: 0 0 8px rgba(230, 168, 69, 0.24), inset 0 1px 0 rgba(255, 232, 176, 0.35);
+}
+
+.rs-audio-bus-slider-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.rs-audio-bus-slider {
+  flex: 1 1 auto;
+  height: 4px;
+  margin: 0;
+  accent-color: #d99b38;
+  cursor: pointer;
+}
+
+.rs-audio-bus-slider:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.rs-audio-bus-pct {
+  width: 30px;
+  text-align: right;
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  color: var(--rs-gold-radiant);
+}
+
+.rs-audio-bus-pct.is-dim {
+  color: var(--rs-ivory-muted);
+  opacity: 0.55;
 }
 
 .rs-kill-feed {
@@ -3116,6 +3241,16 @@ button:disabled {
   .rs-hud-pill-btn {
     padding: 3px 6px;
     font-size: 10px;
+  }
+
+  .rs-audio-popover {
+    width: 204px;
+    padding: 7px 9px 8px;
+    gap: 6px;
+  }
+
+  .rs-audio-bus-label {
+    font-size: 10.5px;
   }
 
   .rs-hud-bottom-left {

@@ -12,7 +12,7 @@
 
 import { samplePlaytestSimulationTick } from "@pressmake/game-sdk";
 import configJson from "./config.json";
-import { createRunespireAudioSynth } from "./audio/synth.ts";
+import { createRunespireSoundDirector } from "./audio/sound-director.ts";
 import {
   mountPressMakeBridge,
   parseUrlOptions,
@@ -194,7 +194,11 @@ async function bootstrap(): Promise<void> {
   };
 
   // Instantiate core subsystems
-  const audioSynth = createRunespireAudioSynth();
+  const audioSynth = createRunespireSoundDirector({ locale });
+  void audioSynth.preloadCore();
+  if (typeof window !== "undefined") {
+    (window as unknown as Record<string, unknown>).__RUNESPIRE_AUDIO__ = audioSynth;
+  }
   const sim = createRunespireSim(activeMatchOptions, MAP_TOPOLOGY);
   let prevSnapshot: RenderSnapshot = sim.getRenderSnapshot();
   let currSnapshot: RenderSnapshot = prevSnapshot;
@@ -302,7 +306,6 @@ async function bootstrap(): Promise<void> {
   };
 
   const startMatchFromOptions = (opts: MatchInitOptions, learnInitialSkill = true) => {
-    audioSynth.unlock();
     overrideAimPreview = null;
     lastAimPreview = null;
     input.cancelAiming();
@@ -337,6 +340,7 @@ async function bootstrap(): Promise<void> {
     renderer.resetInterpolation();
 
     updateShellMode("playing");
+    audioSynth.onMatchStart();
     hud.update(sim.getHudSnapshot(), null);
     renderer.renderWithInterpolation(currSnapshot, 0, null, 1);
   };
@@ -362,12 +366,14 @@ async function bootstrap(): Promise<void> {
     hud.openPanel(null);
     hud.clearToasts();
     accumulator = 0;
+    audioSynth.onReturnToLobby();
     updateShellMode("lobby");
   };
 
   // Mount Lobby View
   const lobby = createLobbyView({
     onStartMatch: (opts) => {
+      audioSynth.unlock();
       startMatchFromOptions({ ...opts, seed, locale }, true);
     },
     onSelectionChange: (opts) => {
@@ -390,9 +396,11 @@ async function bootstrap(): Promise<void> {
       }
     },
     onPlayAgain: () => {
+      audioSynth.unlock();
       startMatchFromOptions({ ...activeMatchOptions, seed: seed + 1 }, true);
     },
     onRestartMatch: () => {
+      audioSynth.unlock();
       startMatchFromOptions({ ...activeMatchOptions, seed }, true);
     },
     onBackToLobby: () => {
@@ -400,6 +408,21 @@ async function bootstrap(): Promise<void> {
     },
     onToggleMute: (muted) => {
       audioSynth.setMuted(muted);
+      hud.syncAudioSettings(audioSynth.getSettings());
+    },
+    getAudioSettings: () => audioSynth.getSettings(),
+    onSetAudioBusEnabled: (bus, enabled) => {
+      audioSynth.unlock();
+      audioSynth.setBusEnabled(bus, enabled);
+      hud.syncAudioSettings(audioSynth.getSettings());
+    },
+    onSetAudioBusVolume: (bus, volume) => {
+      audioSynth.unlock();
+      audioSynth.setBusVolume(bus, volume);
+      hud.syncAudioSettings(audioSynth.getSettings());
+    },
+    onUiClick: () => {
+      audioSynth.playUiClick();
     },
     onToggleSmartCast: (enabled) => {
       tuning.smartCast = enabled;
@@ -481,6 +504,7 @@ async function bootstrap(): Promise<void> {
     hud.setLocale(locale);
     renderer.setLocale(locale);
     sim.setLocale(locale);
+    audioSynth.setLocale(locale);
   };
   applyLocale(locale);
 
@@ -521,6 +545,7 @@ async function bootstrap(): Promise<void> {
     if (currSnapshot.winner !== null && mode === "playing") {
       mode = "ended";
       shellEl.dataset.mode = "ended";
+      audioSynth.onMatchEnd(currSnapshot.winner === "azure");
     }
   };
 

@@ -59,6 +59,7 @@ import {
   RunespireMinimapRenderer,
   type CameraWorldBounds,
 } from "./minimap.ts";
+import type { AudioBusKind, AudioMixerSettings } from "../audio/game-audio-mixer.ts";
 import { type OverlayPanelId, RunespireOverlays } from "./overlays.ts";
 
 export interface HudViewCallbacks {
@@ -68,6 +69,10 @@ export interface HudViewCallbacks {
   readonly onBackToLobby?: () => void;
   readonly onRestartMatch?: () => void;
   readonly onToggleMute?: (muted: boolean) => void;
+  readonly getAudioSettings?: () => AudioMixerSettings;
+  readonly onSetAudioBusEnabled?: (bus: AudioBusKind, enabled: boolean) => void;
+  readonly onSetAudioBusVolume?: (bus: AudioBusKind, volume: number) => void;
+  readonly onUiClick?: () => void;
   readonly onToggleSmartCast?: (enabled: boolean) => void;
   readonly onRecenterCamera?: () => void;
   readonly getGroundBasis?: () => ScreenGroundBasis;
@@ -89,6 +94,22 @@ export class RunespireHudView implements IHudView {
   private lastMiniItemsSig = "";
   private lastKillFeedSig = "";
   private muted = false;
+  private audioPopoverOpen = false;
+  private audioPopoverEl: HTMLDivElement | null = null;
+  private audioPopoverTitleEl: HTMLSpanElement | null = null;
+  private audioBusRows: Partial<
+    Record<
+      AudioBusKind,
+      {
+        readonly labelEl: HTMLSpanElement;
+        readonly toggleBtn: HTMLButtonElement;
+        readonly sliderEl: HTMLInputElement;
+        readonly pctEl: HTMLSpanElement;
+      }
+    >
+  > = {};
+  private outsideAudioClickHandler: ((ev: PointerEvent) => void) | null = null;
+  private audioKeydownHandler: ((ev: KeyboardEvent) => void) | null = null;
 
   private joystick: VirtualJoystick | null = null;
   private skillWheel: SkillWheel | null = null;
@@ -287,14 +308,24 @@ export class RunespireHudView implements IHudView {
     this.scoreboardBtn = scoreboardBtn;
 
     const muteBtn = document.createElement("button");
+    muteBtn.id = "btn-hud-audio";
     muteBtn.type = "button";
     muteBtn.className = "rs-hud-pill-btn";
-    muteBtn.addEventListener("click", () => {
-      this.muted = !this.muted;
-      this.updateMuteLabel();
-      this.callbacks.onToggleMute?.(this.muted);
+    muteBtn.setAttribute("aria-haspopup", "dialog");
+    muteBtn.setAttribute("aria-expanded", "false");
+    muteBtn.setAttribute("aria-controls", "rs-audio-popover");
+    muteBtn.addEventListener("pointerdown", (ev) => {
+      ev.stopPropagation();
+    });
+    muteBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      this.callbacks.onUiClick?.();
+      this.setAudioPopoverOpen(!this.audioPopoverOpen);
     });
     this.muteBtn = muteBtn;
+
+    const audioPopover = this.buildAudioPopover();
+    this.audioPopoverEl = audioPopover;
 
     const guideBtn = document.createElement("button");
     guideBtn.type = "button";
@@ -325,7 +356,7 @@ export class RunespireHudView implements IHudView {
     this.pauseBtn = pauseBtn;
 
     actionStrip.append(scoreboardBtn, muteBtn, guideBtn, restartBtn, pauseBtn);
-    topRightBar.append(kdaPlaque, actionStrip);
+    topRightBar.append(kdaPlaque, actionStrip, audioPopover);
 
     const killFeedEl = document.createElement("div");
     killFeedEl.className = "rs-kill-feed";
@@ -500,6 +531,26 @@ export class RunespireHudView implements IHudView {
     rootEl.appendChild(hud);
 
     this.applyLocaleStrings();
+    this.syncAudioPopoverState();
+
+    this.outsideAudioClickHandler = (ev: PointerEvent) => {
+      if (!this.audioPopoverOpen) return;
+      const target = ev.target as Node | null;
+      if (
+        target &&
+        (this.audioPopoverEl?.contains(target) || this.muteBtn?.contains(target))
+      ) {
+        return;
+      }
+      this.setAudioPopoverOpen(false);
+    };
+    this.audioKeydownHandler = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape" && this.audioPopoverOpen) {
+        this.setAudioPopoverOpen(false);
+      }
+    };
+    window.addEventListener("pointerdown", this.outsideAudioClickHandler, true);
+    window.addEventListener("keydown", this.audioKeydownHandler, true);
 
     this.unsubscribeLocale = subscribeLocaleChange((nextLocale) => {
       this.setLocale(nextLocale);
@@ -687,7 +738,35 @@ export class RunespireHudView implements IHudView {
   }
 
   public openPanel(panel: OverlayPanelId): void {
+    if (panel !== null) {
+      this.setAudioPopoverOpen(false);
+    }
     this.overlays?.openPanel(panel);
+  }
+
+  public setAudioPopoverOpen(open: boolean): void {
+    this.audioPopoverOpen = Boolean(open);
+    if (this.audioPopoverEl) {
+      this.audioPopoverEl.classList.toggle("is-hidden", !this.audioPopoverOpen);
+      this.audioPopoverEl.dataset.audioPopover = this.audioPopoverOpen ? "open" : "closed";
+    }
+    if (this.muteBtn) {
+      this.muteBtn.classList.toggle("is-popover-open", this.audioPopoverOpen);
+      this.muteBtn.setAttribute("aria-expanded", this.audioPopoverOpen ? "true" : "false");
+    }
+    if (this.audioPopoverOpen) {
+      this.syncAudioPopoverState();
+    }
+  }
+
+  public syncAudioSettings(settings?: AudioMixerSettings): void {
+    const cur = settings ?? this.callbacks.getAudioSettings?.();
+    if (cur) {
+      this.muted =
+        cur.masterMuted || (!cur.sfxEnabled && !cur.bgmEnabled && !cur.voiceEnabled);
+    }
+    this.updateMuteLabel();
+    this.syncAudioPopoverState(cur);
   }
 
   public getActivePanel(): OverlayPanelId {
@@ -695,6 +774,18 @@ export class RunespireHudView implements IHudView {
   }
 
   public dispose(): void {
+    if (this.outsideAudioClickHandler) {
+      window.removeEventListener("pointerdown", this.outsideAudioClickHandler, true);
+      this.outsideAudioClickHandler = null;
+    }
+    if (this.audioKeydownHandler) {
+      window.removeEventListener("keydown", this.audioKeydownHandler, true);
+      this.audioKeydownHandler = null;
+    }
+    this.audioPopoverOpen = false;
+    this.audioPopoverEl = null;
+    this.audioPopoverTitleEl = null;
+    this.audioBusRows = {};
     if (this.unsubscribeLocale) {
       this.unsubscribeLocale();
       this.unsubscribeLocale = null;
@@ -746,14 +837,155 @@ export class RunespireHudView implements IHudView {
       );
     }
     this.updateMuteLabel();
+    this.syncAudioPopoverState();
+  }
+
+  private buildAudioPopover(): HTMLDivElement {
+    const pop = document.createElement("div");
+    pop.id = "rs-audio-popover";
+    pop.className = "rs-audio-popover is-hidden";
+    pop.setAttribute("role", "dialog");
+    pop.dataset.audioPopover = "closed";
+    pop.addEventListener("pointerdown", (ev) => {
+      ev.stopPropagation();
+    });
+    pop.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+    });
+
+    const header = document.createElement("div");
+    header.className = "rs-audio-popover-head";
+    const titleEl = document.createElement("span");
+    titleEl.className = "rs-audio-popover-title";
+    this.audioPopoverTitleEl = titleEl;
+    header.appendChild(titleEl);
+    pop.appendChild(header);
+
+    const buses: readonly AudioBusKind[] = ["sfx", "bgm", "voice"];
+    for (const bus of buses) {
+      const row = document.createElement("div");
+      row.className = "rs-audio-bus-row";
+      row.dataset.audioBus = bus;
+
+      const topLine = document.createElement("div");
+      topLine.className = "rs-audio-bus-top";
+
+      const labelEl = document.createElement("span");
+      labelEl.className = "rs-audio-bus-label";
+
+      const toggleBtn = document.createElement("button");
+      toggleBtn.type = "button";
+      toggleBtn.className = "rs-audio-bus-toggle";
+      toggleBtn.dataset.audioToggle = bus;
+      toggleBtn.addEventListener("click", () => {
+        const cur = this.getResolvedAudioSettings();
+        const curEnabled =
+          bus === "sfx" ? cur.sfxEnabled : bus === "bgm" ? cur.bgmEnabled : cur.voiceEnabled;
+        const nextEnabled = cur.masterMuted ? true : !curEnabled;
+        if (this.callbacks.onSetAudioBusEnabled) {
+          this.callbacks.onSetAudioBusEnabled(bus, nextEnabled);
+        } else {
+          this.muted = !nextEnabled;
+          this.callbacks.onToggleMute?.(this.muted);
+        }
+        this.syncAudioSettings();
+        if (nextEnabled) {
+          this.callbacks.onUiClick?.();
+        }
+      });
+
+      topLine.append(labelEl, toggleBtn);
+
+      const sliderLine = document.createElement("div");
+      sliderLine.className = "rs-audio-bus-slider-row";
+
+      const sliderEl = document.createElement("input");
+      sliderEl.type = "range";
+      sliderEl.min = "0";
+      sliderEl.max = "100";
+      sliderEl.step = "5";
+      sliderEl.className = "rs-audio-bus-slider";
+      sliderEl.dataset.audioSlider = bus;
+      sliderEl.addEventListener("input", () => {
+        const pct = Number(sliderEl.value);
+        const vol = Math.max(0, Math.min(1, pct / 100));
+        this.callbacks.onSetAudioBusVolume?.(bus, vol);
+        if (vol > 0) {
+          const cur = this.getResolvedAudioSettings();
+          const curEnabled =
+            bus === "sfx" ? cur.sfxEnabled : bus === "bgm" ? cur.bgmEnabled : cur.voiceEnabled;
+          if (!curEnabled || cur.masterMuted) {
+            this.callbacks.onSetAudioBusEnabled?.(bus, true);
+          }
+        }
+        this.syncAudioSettings();
+      });
+
+      const pctEl = document.createElement("span");
+      pctEl.className = "rs-audio-bus-pct";
+      pctEl.textContent = "85%";
+
+      sliderLine.append(sliderEl, pctEl);
+      row.append(topLine, sliderLine);
+      pop.appendChild(row);
+
+      this.audioBusRows[bus] = { labelEl, toggleBtn, sliderEl, pctEl };
+    }
+
+    return pop;
+  }
+
+  private getResolvedAudioSettings(): AudioMixerSettings {
+    return (
+      this.callbacks.getAudioSettings?.() ?? {
+        sfxEnabled: !this.muted,
+        bgmEnabled: !this.muted,
+        voiceEnabled: !this.muted,
+        sfxVolume: 0.88,
+        bgmVolume: 0.56,
+        voiceVolume: 0.96,
+        masterMuted: this.muted,
+      }
+    );
+  }
+
+  private syncAudioPopoverState(explicit?: AudioMixerSettings): void {
+    const ui = getUiStrings(this.locale);
+    const s = explicit ?? this.getResolvedAudioSettings();
+    if (this.audioPopoverTitleEl) {
+      this.audioPopoverTitleEl.textContent = ui.hud.audioPopoverTitle;
+    }
+    const labelMap: Record<AudioBusKind, string> = {
+      sfx: ui.hud.audioSfxLabel,
+      bgm: ui.hud.audioBgmLabel,
+      voice: ui.hud.audioVoiceLabel,
+    };
+    const buses: readonly AudioBusKind[] = ["sfx", "bgm", "voice"];
+    for (const bus of buses) {
+      const refs = this.audioBusRows[bus];
+      if (!refs) continue;
+      const enabled =
+        !s.masterMuted &&
+        (bus === "sfx" ? s.sfxEnabled : bus === "bgm" ? s.bgmEnabled : s.voiceEnabled);
+      const vol = bus === "sfx" ? s.sfxVolume : bus === "bgm" ? s.bgmVolume : s.voiceVolume;
+      const pct = Math.round(Math.max(0, Math.min(1, vol)) * 100);
+      refs.labelEl.textContent = labelMap[bus];
+      refs.toggleBtn.textContent = enabled ? ui.hud.audioOnLabel : ui.hud.audioOffLabel;
+      refs.toggleBtn.classList.toggle("is-active", enabled);
+      refs.toggleBtn.setAttribute("aria-pressed", enabled ? "true" : "false");
+      refs.sliderEl.value = String(pct);
+      refs.sliderEl.disabled = !enabled;
+      refs.sliderEl.setAttribute("aria-label", labelMap[bus]);
+      refs.pctEl.textContent = `${pct}%`;
+      refs.pctEl.classList.toggle("is-dim", !enabled);
+    }
   }
 
   private updateMuteLabel(): void {
     if (!this.muteBtn) return;
+    const ui = getUiStrings(this.locale);
     this.muteBtn.classList.toggle("is-muted", this.muted);
-    this.muteBtn.textContent = this.muted
-      ? pickText("已静音", "Muted", this.locale)
-      : pickText("音效", "Audio", this.locale);
+    this.muteBtn.textContent = this.muted ? ui.hud.audioMutedButton : ui.hud.audioButton;
   }
 
   private updateQuickBuy(

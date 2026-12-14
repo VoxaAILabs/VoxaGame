@@ -351,7 +351,7 @@ describe("@pressmake/engine-three-3d — Flagship 3D scaffold, constrained Three
       );
     }
 
-    // 4. Confirm runespire-vale validates, builds cleanly with zero .wasm sidecars, and seals all 11 UI atlas slots
+    // 4. Confirm runespire-vale validates, builds cleanly with zero .wasm sidecars, and seals all 11 UI + 51 audio slots
     const runespireWs = path.join(root, "runespire-vale-proj");
     await engine.scaffold(runespireWs, "runespire-vale", "Runespire Vale Check");
     const runespireBuilt = await engine.validateAndBuild(runespireWs, path.join(root, "runespire-out"), { timeoutMs: 30_000 });
@@ -360,8 +360,10 @@ describe("@pressmake/engine-three-3d — Flagship 3D scaffold, constrained Three
     expect(runespireBuilt.artifact!.manifest.files.some((f) => f.path.toLowerCase().endsWith(".wasm"))).toBe(false);
     const runespireManifest = JSON.parse(
       await readFile(path.join(runespireWs, "src", "assets.manifest.json"), "utf8"),
-    ) as { slots: Array<{ slotId: string; adoptedPath: string; adoptedHash: string }> };
-    expect(runespireManifest.slots).toHaveLength(11);
+    ) as { slots: Array<{ slotId: string; kind: string; adoptedPath: string; adoptedHash: string }> };
+    expect(runespireManifest.slots.filter((s) => s.kind !== "audio")).toHaveLength(11);
+    expect(runespireManifest.slots.filter((s) => s.kind === "audio")).toHaveLength(51);
+    expect(runespireManifest.slots).toHaveLength(62);
     for (const slot of runespireManifest.slots) {
       expect(runespireBuilt.artifact!.manifest.files).toContainEqual(
         expect.objectContaining({ path: slot.adoptedPath, sha256Hex: slot.adoptedHash }),

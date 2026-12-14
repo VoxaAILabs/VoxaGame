@@ -55,6 +55,7 @@ export function createRunespireAudioSynth(options?: {
   readonly masterVolume?: number;
   readonly muted?: boolean;
   readonly autoAttachUnlock?: boolean;
+  readonly enableAmbientDrone?: boolean;
 }): RunespireAudioSynth {
   let ctx: AudioContext | null = null;
   let masterGain: GainNode | null = null;
@@ -118,18 +119,20 @@ export function createRunespireAudioSynth(options?: {
 
       noiseBuf = createNoiseBuffer(ctx, 1.2);
 
-      const droneFilter = ctx.createBiquadFilter();
-      droneFilter.type = "lowpass";
-      droneFilter.frequency.value = 145;
-      ambientGain = ctx.createGain();
-      ambientGain.gain.value = 0.012;
-      ambientOsc = ctx.createOscillator();
-      ambientOsc.type = "triangle";
-      ambientOsc.frequency.value = 55;
-      ambientOsc.connect(droneFilter);
-      droneFilter.connect(ambientGain);
-      ambientGain.connect(compressor);
-      ambientOsc.start();
+      if (options?.enableAmbientDrone ?? true) {
+        const droneFilter = ctx.createBiquadFilter();
+        droneFilter.type = "lowpass";
+        droneFilter.frequency.value = 145;
+        ambientGain = ctx.createGain();
+        ambientGain.gain.value = 0.012;
+        ambientOsc = ctx.createOscillator();
+        ambientOsc.type = "triangle";
+        ambientOsc.frequency.value = 55;
+        ambientOsc.connect(droneFilter);
+        droneFilter.connect(ambientGain);
+        ambientGain.connect(compressor);
+        ambientOsc.start();
+      }
     } catch {
       ctx = null;
       return null;
@@ -222,13 +225,14 @@ export function createRunespireAudioSynth(options?: {
     }
 
     g.gain.setValueAtTime(0.0001, t0);
-    g.gain.linearRampToValueAtTime(Math.max(0.0002, gainPeak), t0 + Math.min(0.025, dur * 0.25));
+    g.gain.linearRampToValueAtTime(Math.max(0.0002, gainPeak * 0.88), t0 + Math.min(0.03, dur * 0.28));
     g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
 
-    if (filterHz && filterHz > 0) {
+    const effectiveFilterHz = filterHz && filterHz > 0 ? filterHz : type === "sawtooth" ? 1650 : 0;
+    if (effectiveFilterHz > 0) {
       const f = audio.createBiquadFilter();
       f.type = "lowpass";
-      f.frequency.setValueAtTime(filterHz, t0);
+      f.frequency.setValueAtTime(effectiveFilterHz, t0);
       osc.connect(f);
       f.connect(g);
     } else {
@@ -405,6 +409,11 @@ export function createRunespireAudioSynth(options?: {
       case "rune_pickup":
         tone(audio, dest, "sine", 587.33, 880, 0, 0.22, 0.18 * amp);
         tone(audio, dest, "triangle", 880, 1174.66, 0.06, 0.26, 0.16 * amp);
+        break;
+
+      case "gold_coin":
+        tone(audio, dest, "sine", 1680, 1740, 0, 0.09, 0.14 * amp);
+        tone(audio, dest, "sine", 2420, 2480, 0.045, 0.11, 0.12 * amp);
         break;
 
       case "buy_item":
