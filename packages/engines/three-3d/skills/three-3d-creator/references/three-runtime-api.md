@@ -1,12 +1,24 @@
 ---
 name: three-runtime-api
 description: Concise quick reference of verified @pressmake/three-runtime public exports, lifecycle callbacks, ArtRecipe, stylized cel/outline/VFX, actor animation, and craft helpers.
-triggers: [three-runtime, api, original-game, onfixedstep, onreset, art-recipe, stylized-cel, outline, animation-graph, humanoid, craft, three-3d, runtimesession, runtime-session, clockwork, audio, audio-bridge, bgm, sfx, reactive-water, bathymetry, caustics]
+triggers: [webgpu, tsl, telemetry, snapshot, 观测, 遥测, 音频, 音效, three-runtime, api, original-game, onfixedstep, onreset, art-recipe, stylized-cel, outline, animation-graph, humanoid, craft, three-3d, runtimesession, runtime-session, clockwork, audio, audio-bridge, bgm, sfx, reactive-water, bathymetry, caustics]
 ---
 
 # `@pressmake/three-runtime` Public API Quick Reference
 
-Each section gives the public import paths. Keep gameplay simulation deterministic inside `onFixedStep` and `onReset`, with presentation updates in `onFrame`. Any custom `while (accumulator >= FIXED_DT)` loop must use `@pressmake/game-sdk` `createFixedStepPresentation` (`capture()` per fixed step, `reset()` on spawn/restart, one `sample()` per render frame shared by actor, rivals, camera, and VFX) and continuous `renderTime += frameDt` for shake and ambient FX.
+## Native rendering and observation
+
+Use `three`, `three/webgpu`, `three/tsl` and `three/addons/*` offline. A native renderer or adapter needs the visible `domElement`. Call `registerSceneProbe({ renderer, scene, camera, getHeroObject? })` with the drawing objects, or pass `{ canvas, scene, camera }` for a custom canvas backend. Wrap actual GPU work with `await renderSceneFrame(probe, () => renderer.renderAsync(scene, camera))`. Unregister on teardown. WebGPU uses the submitted canvas. WebGL uses its own offscreen audit target. A custom target factory may return a Three RenderTarget.
+
+For automatic observation use `selfManagedWorld: true` on the game or shell. The world skips lights, fog, IBL, grading and post. Supply a camera through `shellOptions.camera` to own its resize. The shell resizes its own camera. Optional `setFocalObject` registers a subject without framing or finishing it in this mode. In kit mode a recipe may stage the camera, style the HUD and enable starter audio. Only tagged placeholders opt into material finishing.
+
+## Gameplay telemetry and picking
+
+- Preserve the game's actual start and restart controls, `?seed=`, `?scene=` and `window.__PRESSMAKE__.getSnapshot()` with schemaVersion 1, phase, sceneId, tick, seed, metrics, recentEvents and objects. Use flat number, string or boolean metrics. The game helper installs the hook. A scene probe alone does not implement gameplay.
+- Report only measured state. Bind selectable objects with `markStageSelectable` and stable IDs when picking is needed. Keep poses and interpolation synchronized and reset history at restart.
+- When surface feedback is explicitly required, pair visible trails with actual contact events. Reserve `land` for a transition from airborne. For custom feedback, a representative action with metric `surfaceFeedback` changing to true must also produce visible motion against idle. No synthetic events or fixed count quotas.
+- Supply measured audio state with `audioTelemetry` when required. The host independently measures output. See the audio bridge below.
+- Clean covers automatically hide the UI root. Extra nodes can be `cleanCoverHudElements: [overlay]` or `cleanCoverHudElements: () => [currentOverlay]`. Use `onCleanCoverToggle` for drawn HUDs.
 
 ## 1. Shell & Deterministic Game Loop (`@pressmake/three-runtime` / `/original-game`)
 
@@ -16,7 +28,7 @@ Each section gives the public import paths. Keep gameplay simulation determinist
 import { createPathSurface } from "@pressmake/three-runtime/path-surface";
 import { mountOriginalThreeGame, type SplineRoadTrack,
   type WetAsphaltSurfaceHandle } from "@pressmake/three-runtime";
-import lookSpec from "./look-spec.json";
+
 
 // mountOriginalThreeGame<TConfig extends Record<string, number | boolean> = Record<string, number | boolean>>
 //   (options: MountOriginalThreeGameOptions<TConfig>): Promise<MountedOriginalThreeGameHandle<TConfig>>
@@ -24,7 +36,7 @@ import lookSpec from "./look-spec.json";
 export async function mountRain(container: HTMLElement, track: SplineRoadTrack) {
   let road: WetAsphaltSurfaceHandle | undefined;
   const game = await mountOriginalThreeGame({
-    container, title: "Rain", lookSpec, requestedBackend: "webgpu", simulationHz: 120,
+    container, title: "Rain", requestedBackend: "webgpu",
     shellOptions: { environmentLighting: true, atmosphereIntent: "cyberpunk-rain", dynamicWeather: true },
     onInit(ctx) { ctx.shell.world.environment?.transitionTo("rain-night", 0); },
     onReset(ctx, seed) { /* reset the world */ },
@@ -43,9 +55,9 @@ export async function mountRain(container: HTMLElement, track: SplineRoadTrack) 
 
 One mesh owns height, normals, metric UVs and wet shading. Never add a second plane over a ribbon. For a custom surface pass `mesh` to `createWetAsphaltSurfaceAsync` once. Leave strategy automatic. Route rain through the shell or `environment.setRainRenderer(fn)` for a single custom rain pass. Wetness can persist after rain stops. Unbind and dispose the path when replacing it.
 
-Load project GLBs with `createConfiguredGltfLoader()` (bundled offline Draco). For level manifests use `loadModelForRole({ slotId, role, levels, camera, parent })` with adopted `{ level, url, sha256? }` entries. Use `primary` for LOD0, `supporting` for reduced and `distant` for coarsest. Handle errors visibly, inspect `getTelemetry()` after drawing and dispose on replacement. Register the visible root with `setFocalObject(root, { occluders })`. Only mark a plain placeholder mesh with `userData.pmStarterPlaceholder = true` if automatic recipe finish is intended. Bind dynamic signals separately from decorative emissions.
+Load project GLBs with `createConfiguredGltfLoader()` (bundled offline Draco). For level manifests use `loadModelForRole({ slotId, role, levels, camera, parent })` with adopted `{ level, url, sha256? }` entries. Use `primary` for LOD0, `supporting` for reduced and `distant` for coarsest. Handle errors visibly, inspect `getTelemetry()` after drawing and dispose on replacement. For subject tracking, register the visible root with `setFocalObject(root, { occluders })`. Only mark a plain placeholder mesh with `userData.pmStarterPlaceholder = true` if automatic recipe finish is intended. Bind dynamic signals separately from decorative emissions.
 
-Use an async boot function. Explicitly select `simulationHz: 120` for 120 Hz racing physics. Keep old synchronous `createOriginalThreeGame` templates intact. Read `game.activeBackend` after mounting. Never hardcode a backend or infer it from navigator.gpu.
+Use an async boot function and retain the inferred handle or `MountedOriginalThreeGameHandle`. Read `game.activeBackend` after mounting. The legacy synchronous `createOriginalThreeGame` returns the base handle.
 
 - Pass `title` and optional `container`, `lookSpec` (`src/look-spec.json` enables live `world-art-recipe`), `config`, `shellOptions` (`{ lightingPreset: "arena-crisp" | "hero-daylight" | "twilight-clash" }`), `touchActions`, `touchActionsMobileOnly` (defaults to `true`: shown only when real touch capability exists via `maxTouchPoints`/coarse pointer; never shown on mouse desktop), `outcomePresentation: "shell" | "custom"`, `customOutcome`, `audioTelemetry` (`() => combatJuice.getAudioTelemetry()`), `onCleanCoverToggle`, or `cleanCoverHudElements` (native `pressmake:capture-clean-cover` handshake).
 - Lifecycle: `onInit(ctx)` builds the scene, `onReset(ctx, seed)` resets deterministic state from `seed`/`ctx.rng()`, `onFixedStep(ctx, dt, elapsed)` runs fixed-rate sim/physics/timers, `onFrame(ctx, dt, elapsed)` updates camera/presentation. Unhandled `onFixedStep`/`onFrame` or render faults log `[PM_SHELL_FRAME_ERROR]` / `[PM_SHELL_RENDER_ERROR]` once, lock sim, and show a recoverable error overlay with clean restart.
@@ -106,7 +118,7 @@ const water = createReactiveWater(scene, {
   caustics: { intensity: 0.35, turbidity: 0.08 }, // opt-in analytical wave-curvature caustics (false/omit = compiled out)
 });
 
-// In 60 Hz fixed tick (before stepFixed):
+// In this example’s fixed tick (before stepFixed):
 water.recordWakePoint(boat.x, boat.z, boat.speed);
 water.stepFixed(tick);
 // Manual splashes: water.addImpulse(x, z, 0.3, 0.4, { ring: true });
@@ -146,7 +158,7 @@ createMergedCelSmoke(
 
 ## 3b. Commercial-Grade 3D GPU Skill VFX (`@pressmake/three-runtime` / `/vfx-presets`)
 
-Prefer `createVfxLabManager` over hand-built spheres/rings/particles whenever a MOBA, ARPG, shooter, or racing game needs slashes, elemental spells, beams, portals, shields, impacts, dash trails, or level-up bursts:
+`createVfxLabManager` is one option alongside custom TSL, particles and other effects.
 
 ```ts
 import { createVfxLabManager } from "@pressmake/three-runtime/vfx-presets";

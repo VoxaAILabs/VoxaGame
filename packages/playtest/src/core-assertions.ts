@@ -170,11 +170,17 @@ function formatSnapshotDiffSummary(diffs: readonly string[], maxItems = 6): stri
   return diffs.length > maxItems ? `${shown} (+${diffs.length - maxItems} more)` : shown;
 }
 
+// At the same simulation tick two paints can have different interpolation phases.
+// Allow up to 1% of a viewport on replay only. Never hide a collapsed small target.
+const PROJECTION_TOLERANCE = 0.005;
+const RESTART_PROJECTION_TOLERANCE = 0.01;
+
 function describeObjectsDiff(
   a: GameSnapshot,
   b: GameSnapshot,
   labelA = "ctrl",
   labelB = "input",
+  projectionTolerance = PROJECTION_TOLERANCE,
 ): string[] {
   const diffs: string[] = [];
   const aObjs = a.objects;
@@ -222,7 +228,11 @@ function describeObjectsDiff(
     }
     if (ba && bb) {
       for (const field of ["x", "y", "w", "h"] as const) {
-        if (valuesDiffer(ba[field], bb[field], 0.005)) {
+        let tolerance = oa.kind === "camera" ? PROJECTION_TOLERANCE : projectionTolerance;
+        if (projectionTolerance === RESTART_PROJECTION_TOLERANCE && (field === "w" || field === "h")) {
+          tolerance = Math.min(tolerance, Math.max(ba[field], bb[field]) * 0.1);
+        }
+        if (valuesDiffer(ba[field], bb[field], tolerance)) {
           diffs.push(
             `object[${ref}].screenBounds.${field} (${labelA}=${formatDiffValue(ba[field], 4)}, ${labelB}=${formatDiffValue(bb[field], 4)})`,
           );
@@ -268,6 +278,7 @@ function describeInteractiveSnapshotDiff(
   labelA = "ctrl",
   labelB = "input",
   includeBaselineFields = false,
+  projectionTolerance = PROJECTION_TOLERANCE,
 ): string[] {
   const diffs: string[] = [];
   if (includeBaselineFields && a.seed !== b.seed) {
@@ -279,7 +290,7 @@ function describeInteractiveSnapshotDiff(
   if (a.sceneId !== b.sceneId) {
     diffs.push(`sceneId (${labelA}=${a.sceneId}, ${labelB}=${b.sceneId})`);
   }
-  diffs.push(...describeObjectsDiff(a, b, labelA, labelB));
+  diffs.push(...describeObjectsDiff(a, b, labelA, labelB, projectionTolerance));
   diffs.push(...describeMetricsDiff(a, b, undefined, labelA, labelB));
   if (
     includeBaselineFields &&
@@ -896,7 +907,7 @@ export function evaluateRestartCleanliness(
     for (const { snapshot, tick } of postRestartDrained.points) {
       const baseline = ctrlByTick.get(tick)?.snapshot;
       if (!baseline || baseline.phase !== "playing" || snapshot.phase !== "playing") continue;
-      const diffs = describeInteractiveSnapshotDiff(baseline, snapshot, "ctrl", "postRestart");
+      const diffs = describeInteractiveSnapshotDiff(baseline, snapshot, "ctrl", "postRestart", false, RESTART_PROJECTION_TOLERANCE);
       if (diffs.length > 0) {
         return {
           ok: false,
@@ -908,7 +919,7 @@ export function evaluateRestartCleanliness(
     const exactEndBaseline = ctrlByTick.get(postEnd.tick)?.snapshot;
     const baselineRef =
       exactEndBaseline ?? findNearestTrajectoryPoint(ctrlPoints, postEnd.tick).snapshot;
-    const postRestartObjDiffs = describeObjectsDiff(baselineRef, postEnd, "ctrl", "postRestart");
+    const postRestartObjDiffs = describeObjectsDiff(baselineRef, postEnd, "ctrl", "postRestart", RESTART_PROJECTION_TOLERANCE);
     if (postRestartObjDiffs.length > 0) {
       return {
         ok: false,
@@ -1085,13 +1096,16 @@ export function finalizeGatedEvidence(params: {
   const hookDetected = params.allViewportsDetectedHook && params.environments.length > 0;
   const smokeAuthorized = Boolean(params.profile.allowSmokePromotion);
   const hasErrors = params.pageErrors.length > 0 || params.consoleErrors.length > 0;
+  const actionVerified = (viewport: string) =>
+    ["real_input_moves_player", "representative_action_replayed"].every(id => params.assertions.some(assertion =>
+      assertion.id === id && assertion.viewportId === viewport && assertion.mandatory && assertion.passed));
+  const metric = params.profile.experienceProbe?.metric;
   const qualityRuns = (params.qualityRuns ?? []).map(run => ({
     ...run,
     runtime: {
       ...run.runtime,
-      localizedInteractionVerified: Boolean(params.profile.experienceProbe?.metric && run.frames.localizedInputExercised &&
-        ["real_input_moves_player", "representative_action_replayed"].every(id => params.assertions.some(assertion =>
-          assertion.id === id && assertion.viewportId === run.viewport && assertion.mandatory && assertion.passed))),
+      localizedInteractionVerified: Boolean(metric && run.frames.localizedInputExercised && actionVerified(run.viewport)),
+      surfaceFeedbackVerified: metric?.name === "surfaceFeedback" && metric.equals === true && actionVerified(run.viewport),
     },
   }));
   const assertions = [...params.assertions];

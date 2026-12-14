@@ -217,6 +217,7 @@ const BASE_RUNTIME = {
   footSlipMeters: 0.02,
   surfaceTrailPoints: 34,
   contactEventsCount: 18,
+  renderObservation: parseRenderObservation({ renderObservation: { contacts: { observed: 1, accepted: 1, unmatched: 0 } } }),
   audioMuted: false,
   audioActiveCues: 4,
   audioWindLevel: 0.26,
@@ -430,7 +431,8 @@ it("requires the same rig, trail, audio, and canvas evidence on every custom vie
   expect(assess().tier).toBe("deliverable");
   const desktop = runs[0]!, mobile = runs[1]!;
   const { surfaceTrailPoints, contactEventsCount, ...noTrail } = mobile.runtime;
-  const missing = assess(environments, [desktop, { ...mobile, runtime: noTrail }]);
+  expect(assess(environments, [desktop, { ...mobile, runtime: noTrail }]).tier).toBe("deliverable");
+  const missing = assess(environments, [desktop, { ...mobile, runtime: noTrail }], { ...BLANK_PROFILE, requiresSurfaceTrails: true });
   expect(missing.tier).toBe("unverified");
   expect(missing.checks.find(c => c.id === "surface_feedback_and_trails")).toMatchObject({ required: true, passed: false });
   expect(missing.rejectionReasons.join("\n")).toMatch(/mobile: surface_feedback_and_trails/);
@@ -1977,7 +1979,7 @@ describe("Visual Craft Pipeline Gate & Authoritative VisualAssessment in finaliz
     }
   });
 
-  it("does not penalize custom 3D fighting/action games in surface_feedback_and_trails while keeping racing/skiing/surfing trail gates strict", () => {
+  it("requires surface feedback only for explicit contracts and rejects invented contacts", () => {
     const richFrames = { ...pair, playingPng: makeRichScenePng(0), actionPng: makeRichScenePng(10) };
 
     // 1. Custom 3D fighting game reporting ContactBus contactEventsCount=0 and surfaceTrailPoints=0 during neutral movement -> deliverable!
@@ -2028,17 +2030,24 @@ describe("Visual Craft Pipeline Gate & Authoritative VisualAssessment in finaliz
       runtime: { ...BASE_RUNTIME, surfaceTrailPoints: 1 },
     });
     expect(intermittentTrails.checks.find((c) => c.id === "surface_feedback_and_trails")).toMatchObject({
-      required: true,
-      passed: false,
+      required: false,
+      passed: true,
     });
 
-    // 3. Trail-carving archetypes (slope-glide-3d, street-racer-3d, ocean-skiff-3d) STILL strictly require surface_feedback_and_trails!
+    const { renderObservation, contactEventsCount, ...noBus } = BASE_RUNTIME;
+    const contract = { artifactDigestHex: DIGEST, suiteVersion: "2", archetypeId: "custom-3d-runtime",
+      gameplayVerified: true, frames: richFrames, requiresSurfaceTrails: true };
+    const passes = (runtime: ViewportQuality["runtime"]) => evaluateDeliverableQuality({ ...contract, runtime })
+      .checks.find(c => c.id === "surface_feedback_and_trails")!.passed;
+    expect(passes({ ...noBus, contactEventsCount: 999 })).toBe(false);
+    expect(passes({ ...noBus, renderObservation, surfaceTrailPoints: 1 })).toBe(true);
+    expect(passes({ ...noBus, surfaceFeedbackVerified: true })).toBe(true);
+
     for (const archetypeId of ["slope-glide-3d", "street-racer-3d", "ocean-skiff-3d"] as const) {
       const racingNoTrails = evaluateDeliverableQuality({
         artifactDigestHex: DIGEST,
         suiteVersion: "2.0.0",
         archetypeId,
-        requiresSurfaceTrails: false,
         gameplayVerified: true,
         frames: richFrames,
         runtime: {
@@ -2048,10 +2057,10 @@ describe("Visual Craft Pipeline Gate & Authoritative VisualAssessment in finaliz
           contactEventsCount: 0,
         },
       });
-      expect(racingNoTrails.tier).not.toBe("deliverable");
+      expect(racingNoTrails.tier).toBe("deliverable");
       expect(racingNoTrails.checks.find((c) => c.id === "surface_feedback_and_trails")).toMatchObject({
-        required: true,
-        passed: false,
+        required: false,
+        passed: true,
       });
     }
   });
@@ -2437,6 +2446,42 @@ describe("Wave 1B — visual-review-v2 Honest Gate (No Fake-100 Visual Ship, No 
     expect(voxelEvidence.qualityAssessment?.rejectionReasons).toEqual([]);
     // Zero anti-box repair directives in rejectionReasons or blockingIssues
     expect(JSON.stringify(voxelEvidence.qualityAssessment?.rejectionReasons)).not.toMatch(/foregroundBox|primitive-box|plain box/i);
+  });
+
+  it("promotes a healthy game without trail metrics and still blocks real failures", () => {
+    const { contactEventsCount, surfaceTrailPoints, renderObservation, ...runtime } = BASE_RUNTIME;
+    const params: Parameters<typeof finalizeGatedEvidence>[0] = {
+      evidenceId: "ev-v2-no-feedback-contract", artifactDigestHex: DIGEST, suiteVersion: "1.1.0",
+      profile: v2Profile, seed: 42, startSceneId: "main", environments: hwEnv, assertions: passingAssertions,
+      contactSheetPaths: ["frames/02-desktop-playing.png", "frames/03-desktop-action.png"],
+      tracePath: "trace.json", consoleErrors: [], waivedConsoleErrors: [], pageErrors: [],
+      allViewportsDetectedHook: true, durationMs: 1200,
+      qualityRuns: [{
+        viewport: "desktop", runtime: { ...runtime, rendererBackend: "webgl2" },
+        frames: { ...pair, playingPng: makeRichScenePng(0), actionPng: makeRichScenePng(10) },
+      }],
+    };
+    const healthy = finalizeGatedEvidence(params);
+    expect(healthy.promotable).toBe(true);
+    expect(healthy.qualityAssessment?.checks.find(c => c.id === "surface_feedback_and_trails")?.required).toBe(false);
+    for (const failure of [
+      { consoleErrors: ["uncaught error"] }, { pageErrors: ["TypeError"] },
+      ...passingAssertions.map(failed => ({ assertions: passingAssertions.map(a => ({ ...a, passed: a !== failed })) })),
+      { qualityRuns: [{ ...params.qualityRuns![0]!, frames: { ...pair, playingPng: mkAllBlackPng(), actionPng: mkAllBlackPng() } }] },
+    ]) {
+      expect(finalizeGatedEvidence({ ...params, ...failure }).promotable).toBe(false);
+    }
+
+    const profile: PlaytestProfile = { ...v2Profile, requiresSurfaceTrails: true, experienceProbe: {
+      action: "Make a mark", expected: "The surface changes", desktop: [{ type: "key", code: "Space" }],
+      mobile: [{ type: "tap", at: { target: "action" } }], metric: { name: "surfaceFeedback", equals: true },
+    } };
+    const missing = finalizeGatedEvidence({ ...params, profile });
+    expect(missing.promotable).toBe(false);
+    const verified = finalizeGatedEvidence({ ...params, profile, assertions: [...passingAssertions,
+      { id: "representative_action_replayed", viewportId: "desktop", name: "Make a mark", mandatory: true, passed: true },
+    ] });
+    expect(verified.qualityAssessment?.checks.find(c => c.id === "surface_feedback_and_trails")?.passed).toBe(true);
   });
 
   it("strictly fails playabilityStatus on hard technical failures under visual-review-v2 (black/blank/frozen frame, HUD clip, hero occluded, software fallback, dead audio)", () => {

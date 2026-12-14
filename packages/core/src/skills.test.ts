@@ -427,6 +427,13 @@ describe("Project skill mutation and discovery", () => {
     );
     expect(puzzleCreate.promptMeta.attachedReferences.some((r) => r.refSlug === "combat-and-telemetry")).toBe(false);
     expect(puzzleCreate.promptMeta.truncated).toBe(false);
+    expect(puzzleCreate.block).not.toMatch(/pressmake-look-spec|materialize_art_kit|IN_GAME_SAAS_CARD_SLOP/);
+    const native = resolveInvokedSkills("Inspect WebGPU and TSL telemetry", threeSkills, threeBlank);
+    expect(native.promptMeta.attachedReferences.map(ref => ref.refSlug)).toContain("three-runtime-api");
+    expect(native.promptMeta.attachedReferences.map(ref => ref.refSlug)).not.toContain("combat-and-telemetry");
+    const preset = resolveInvokedSkills("Change the controls", threeSkills, { ...threeBlank, lookPreset: "standard-pbr" });
+    expect(preset.block).toContain('preset="standard-pbr" optional="true"');
+    expect(preset.block).not.toContain("materialize_art_kit");
 
     const racingCreate = resolveInvokedSkills(
       "Build a 3D stylized kart racing circuit with coastal curves and drift boost pads",
@@ -546,8 +553,9 @@ describe("Project skill mutation and discovery", () => {
       archetypeId: "custom-3d-runtime", servingProfile: "standard-static" as const, createdAt: "2026-12-08T00:00:00.000Z",
     };
     const prompt = "Adjust drift timing using $race-rules";
+    // Fill the create budget while leaving room for the reference index with edit-only skills collapsed.
     const withProjectSkill = [...skills, {
-      ...makeSkill("race-rules", "Race constraints.\n".repeat(1_100).trim()),
+      ...makeSkill("race-rules", "Race constraints.\n".repeat(1_450).trim()),
       scope: "project" as const,
       editable: true,
     }];
@@ -558,8 +566,8 @@ describe("Project skill mutation and discovery", () => {
     expect(edit.promptMeta.attachedReferences.map((ref) => ref.refSlug)).toEqual(["driving-presets"]);
     expect(edit.promptMeta.truncated).toBe(false);
     expect(edit.fingerprint).toBe(create.fingerprint);
-    expect(create.block).toContain('pressmake_asset (action: "materialize_art_kit")');
-    expect(edit.block).toContain("pressmake_materialize_art_kit");
+    expect(create.block).not.toContain("materialize_art_kit");
+    expect(edit.block).not.toContain("materialize_art_kit");
     const changed = withProjectSkill.map((skill) => skill.slug === "three-3d-creator"
       ? {
           ...skill,

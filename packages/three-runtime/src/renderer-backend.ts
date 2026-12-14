@@ -128,6 +128,8 @@ export interface RendererBackendLostEvent {
 }
 
 export interface CreateRendererBackendOptions {
+  /** Leave the renderer's own color space, tone mapping and exposure untouched. */
+  readonly selfManagedWorld?: boolean;
   readonly requestedBackend?: RequestedRendererBackend;
   readonly container?: HTMLElement | null;
   readonly canvas?: HTMLCanvasElement | null;
@@ -896,9 +898,11 @@ export async function createRendererBackend(
         });
         renderer.setPixelRatio?.(currentDpr);
         renderer.setSize?.(currentWidth, currentHeight, false);
-        renderer.toneMapping = THREE.ACESFilmicToneMapping;
-        renderer.toneMappingExposure = 1.0;
-        renderer.outputColorSpace = THREE.SRGBColorSpace;
+        if (!options.selfManagedWorld) {
+          renderer.toneMapping = THREE.ACESFilmicToneMapping;
+          renderer.toneMappingExposure = 1.0;
+          renderer.outputColorSpace = THREE.SRGBColorSpace;
+        }
 
         const t0 = nowMilliseconds(options.nowMs);
         await renderer.init();
@@ -1041,9 +1045,11 @@ export async function createRendererBackend(
           : new THREE.WebGLRenderer({ canvas, context: gl2, ...attrs });
         renderer.setPixelRatio?.(glClass.isSoftwareFallback ? Math.min(currentDpr, 1) : currentDpr);
         renderer.setSize?.(currentWidth, currentHeight, false);
-        renderer.toneMapping = THREE.ACESFilmicToneMapping;
-        renderer.toneMappingExposure = 1.0;
-        renderer.outputColorSpace = THREE.SRGBColorSpace;
+        if (!options.selfManagedWorld) {
+          renderer.toneMapping = THREE.ACESFilmicToneMapping;
+          renderer.toneMappingExposure = 1.0;
+          renderer.outputColorSpace = THREE.SRGBColorSpace;
+        }
 
         const t0 = nowMilliseconds(options.nowMs);
         await (options.verifyFirstFrame ?? runDefaultFirstFrameCheck)(renderer, "webgl2");

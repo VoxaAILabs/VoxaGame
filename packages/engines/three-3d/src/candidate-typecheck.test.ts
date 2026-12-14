@@ -141,7 +141,13 @@ describe("Three.js candidate semantic typecheck gate", () => {
     await writeFile(main, (await readFile(main, "utf8")) + `
 import { createEnvironmentLightingController, createWetAsphaltSurfaceAsync, createLayoutClearance } from "@pressmake/three-runtime";
 async function preview() {
-  const game = await mountOriginalThreeGame({ requestedBackend: "auto", simulationHz: 120, title: "Racing" });
+  const game = await mountOriginalThreeGame({ requestedBackend: "auto", simulationHz: 120, title: "Racing",
+    onInit(ctx) { ctx.shell.world.sunLight.intensity = 1; },
+  });
+  game.shell.world.post.getTelemetry();
+  const direct = await mountOriginalThreeGame<{ speed: number }>({ title: "Direct", selfManagedWorld: true, cleanCoverHudElements: [] });
+  const light: null = direct.shell.world.sunLight;
+  direct.dispose();
   const env = game.shell.world.environment ?? createEnvironmentLightingController(game.renderer, game.scene);
   env.bindWetSurface(await createWetAsphaltSurfaceAsync({ backend: game.activeBackend === "webgpu" ? "webgpu" : "webgl2" }));
   createLayoutClearance({ length: 42, sampleAtS: s => ({ x: 0, z: -s, tx: 0, tz: -1 }) })
@@ -527,6 +533,15 @@ async function preview() {
       "  vec3,",
       "  float,",
       '} from "three/tsl";',
+      'import { registerSceneProbe, renderSceneFrame, unregisterSceneProbe } from "@pressmake/three-runtime";',
+      'export async function nativeDraw(renderer: WebGPURenderer, scene: WebGPUScene, camera: THREE.Camera) {',
+      '  const material = new MeshStandardNodeMaterial();',
+      '  material.colorNode = vec3(0.3, 0.1, 0.6);',
+      '  scene.add(new THREE.Mesh(new THREE.BoxGeometry(), material));',
+      '  const probe = registerSceneProbe({ renderer, scene, camera, createAuditRenderTarget: (w,h) => new THREE.RenderTarget(w,h) });',
+      '  try { await renderSceneFrame(probe, () => renderer.renderAsync(scene, camera)); }',
+      '  finally { unregisterSceneProbe(probe); }',
+      '}',
       'import { ssr } from "three/addons/tsl/display/SSRNode.js";',
       'import { bloom } from "three/addons/tsl/display/BloomNode.js";',
       "",

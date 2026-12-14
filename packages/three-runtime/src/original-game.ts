@@ -282,8 +282,9 @@ export interface OriginalGameOutcomeOwnerInfo {
 
 export interface OriginalThreeGameContext<
   TConfig extends Record<string, number | boolean> = Record<string, number | boolean>,
+  SelfManaged extends boolean = boolean,
 > {
-  readonly shell: ThreeGameShellHandle;
+  readonly shell: ThreeGameShellHandle<SelfManaged>;
   readonly scene: THREE.Scene;
   readonly camera: THREE.PerspectiveCamera;
   readonly renderer: THREE.WebGLRenderer;
@@ -328,8 +329,11 @@ export interface OriginalThreeGameContext<
 
 export interface OriginalThreeGameOptions<
   TConfig extends Record<string, number | boolean> = Record<string, number | boolean>,
+  SelfManaged extends boolean = boolean,
 > {
   readonly container?: HTMLElement | null;
+  /** Direct rendering without automatic world presentation, recipes or camera framing. */
+  readonly selfManagedWorld?: SelfManaged;
   readonly lookSpec?: BoundThreeLookSpecInput | null;
   /** Optional static `src/art-recipe.json` runtime binding driving default HUD styling, focus material tuning, safe-frame camera, and event audio. */
   readonly artRecipe?: BoundArtRecipe | BoundArtRecipeFamilyId | Record<string, unknown> | null;
@@ -362,32 +366,32 @@ export interface OriginalThreeGameOptions<
   readonly uiSurface?: OriginalGameUiSurfaceAdapter;
   /** Optional opt-in mobile-native gesture/analog controls feeding buffered actions into the fixed tick. */
   readonly mobileControls?: OriginalGameMobileControlsAdapter;
-  readonly shellOptions?: ThreeGameShellOptions;
+  readonly shellOptions?: ThreeGameShellOptions & { readonly selfManagedWorld?: SelfManaged };
   /** Optional fixed simulation step rate in Hz (defaults to 60 in `createOriginalThreeGame`, 120 in `mountOriginalThreeGame`). */
   readonly simulationHz?: number;
   /** Maximum fixed simulation substeps executed per display frame (frame-drop protection). */
   readonly maxSubSteps?: number;
   /** Optional render interpolation hook invoked every display frame with `alpha` in `[0, 1]`. */
   readonly onInterpolate?: (
-    ctx: OriginalThreeGameContext<TConfig>,
+    ctx: OriginalThreeGameContext<TConfig, SelfManaged>,
     alpha: number,
     dt: number,
     elapsed: number,
   ) => void;
   /** Optional pre-mounted shell (used internally by `mountOriginalThreeGame`). */
-  readonly preCreatedShell?: ThreeGameShellHandle;
+  readonly preCreatedShell?: ThreeGameShellHandle<SelfManaged>;
   /** Optional live GPU capability probe provider attached to `window.__PRESSMAKE__`. */
   readonly getGpuCapabilityProbe?: () => GpuCapabilityProbe | null;
-  readonly onInit?: (ctx: OriginalThreeGameContext<TConfig>) => void;
-  readonly onReset?: (ctx: OriginalThreeGameContext<TConfig>, seed: number) => void;
-  readonly onStart?: (ctx: OriginalThreeGameContext<TConfig>) => void;
-  readonly onFixedStep?: (ctx: OriginalThreeGameContext<TConfig>, dt: number, elapsed: number) => void;
-  readonly onFrame?: (ctx: OriginalThreeGameContext<TConfig>, dt: number, elapsed: number) => void;
+  readonly onInit?: (ctx: OriginalThreeGameContext<TConfig, SelfManaged>) => void;
+  readonly onReset?: (ctx: OriginalThreeGameContext<TConfig, SelfManaged>, seed: number) => void;
+  readonly onStart?: (ctx: OriginalThreeGameContext<TConfig, SelfManaged>) => void;
+  readonly onFixedStep?: (ctx: OriginalThreeGameContext<TConfig, SelfManaged>, dt: number, elapsed: number) => void;
+  readonly onFrame?: (ctx: OriginalThreeGameContext<TConfig, SelfManaged>, dt: number, elapsed: number) => void;
   readonly onTuningChange?: (values: TConfig, changedKeys: string[]) => void;
   readonly onObjectPatch?: (
     entityId: string,
     patch: Record<string, RuntimeEditablePropValue>,
-    ctx: OriginalThreeGameContext<TConfig>,
+    ctx: OriginalThreeGameContext<TConfig, SelfManaged>,
     meta: RuntimeObjectPatchMeta & { readonly applyPolicy: RuntimeEditApplyPolicy },
   ) => void | Record<string, RuntimeEditablePropValue>;
   readonly cameraEntityId?: string;
@@ -405,12 +409,12 @@ export interface OriginalThreeGameOptions<
   /** Optional controlled handler invoked when `window.__PRESSMAKE__.step(ticks, actions)` supplies deterministic actions. */
   readonly onDeterministicActions?: (
     actions: readonly RuntimeInputActionFrameEvent[],
-    ctx: OriginalThreeGameContext<TConfig>,
+    ctx: OriginalThreeGameContext<TConfig, SelfManaged>,
   ) => void;
   /** Optional controlled handler invoked by `window.__PRESSMAKE__.restoreBookmark(bookmark)` (return `false` to reject). */
   readonly onRestoreBookmark?: (
     bookmark: RuntimeReplayBookmark | Record<string, unknown>,
-    ctx: OriginalThreeGameContext<TConfig>,
+    ctx: OriginalThreeGameContext<TConfig, SelfManaged>,
   ) => boolean | void;
   readonly onTouchAction?: (actionId: string, active: boolean) => void;
   readonly onAudioUnlock?: (audioCtx?: AudioContext) => void;
@@ -419,20 +423,21 @@ export interface OriginalThreeGameOptions<
   /** Optional callback invoked when `pressmake:capture-clean-cover` hides (`true`) or restores (`false`) HUD chrome. */
   readonly onCleanCoverToggle?: (hidden: boolean) => void;
   /** Optional authored inspection angle. The host captures pixels and restores the gameplay view. */
-  readonly onReviewCamera?: (angle: "rear-quarter" | null, ctx: OriginalThreeGameContext<TConfig>) => void;
-  /** Optional supplier of custom game HUD elements to hide/restore during `pressmake:capture-clean-cover`. */
-  readonly cleanCoverHudElements?: () => readonly (HTMLElement | null | undefined)[];
+  readonly onReviewCamera?: (angle: "rear-quarter" | null, ctx: OriginalThreeGameContext<TConfig, SelfManaged>) => void;
+  /** Optional extra HUD nodes. The current UI root is hidden automatically. */
+  readonly cleanCoverHudElements?: readonly (HTMLElement | null | undefined)[] |
+    (() => readonly (HTMLElement | null | undefined)[]);
   /**
    * Optional async asset-readiness hook (e.g. `() => preloadManifestModels(...)` or awaiting GLB swaps).
    * While pending, `window.__PRESSMAKE__.isReady()` returns `false` until this settles or
    * `assetsReadyTimeoutMs` elapses, preventing cold-start playtest baselines from racing async GLB loads.
    */
-  readonly awaitAssetsReady?: (ctx: OriginalThreeGameContext<TConfig>, signal: AbortSignal) => Promise<unknown> | void;
+  readonly awaitAssetsReady?: (ctx: OriginalThreeGameContext<TConfig, SelfManaged>, signal: AbortSignal) => Promise<unknown> | void;
   /** Safety timeout in milliseconds for `awaitAssetsReady` (default 8000ms) to prevent indefinite hangs. */
   readonly assetsReadyTimeoutMs?: number;
-  readonly getState?: (ctx: OriginalThreeGameContext<TConfig>) => OriginalGameStateContribution | void;
+  readonly getState?: (ctx: OriginalThreeGameContext<TConfig, SelfManaged>) => OriginalGameStateContribution | void;
   readonly runSelfTests?: (
-    ctx: OriginalThreeGameContext<TConfig>,
+    ctx: OriginalThreeGameContext<TConfig, SelfManaged>,
   ) => OriginalGameSelfTestResult | Promise<OriginalGameSelfTestResult>;
 }
 
@@ -470,8 +475,9 @@ export interface PressMakeOriginalGameHook<
 
 export interface OriginalThreeGameHandle<
   TConfig extends Record<string, number | boolean> = Record<string, number | boolean>,
+  SelfManaged extends boolean = boolean,
 > {
-  readonly shell: ThreeGameShellHandle;
+  readonly shell: ThreeGameShellHandle<SelfManaged>;
   readonly scene: THREE.Scene;
   readonly camera: THREE.PerspectiveCamera;
   readonly renderer: THREE.WebGLRenderer;
@@ -484,7 +490,7 @@ export interface OriginalThreeGameHandle<
   readonly interpolationAlpha: number;
   readonly rng: () => number;
   readonly artRecipe: BoundArtRecipe | null;
-  readonly context: OriginalThreeGameContext<TConfig>;
+  readonly context: OriginalThreeGameContext<TConfig, SelfManaged>;
   getGpuCapabilityProbe(): GpuCapabilityProbe | null;
   /** Advance one display frame delta (`dtSec`), stepping the fixed simulation accumulator with spiral-of-death protection and returning interpolation `alpha`. */
   advanceRenderFrame(dtSec: number): { readonly subSteps: number; readonly alpha: number; readonly tick: number };
@@ -1080,18 +1086,26 @@ function hasTouchInputCapability(): boolean {
  * authoritative `window.__PRESSMAKE__` + stage-bridge projection/picking contract — while keeping
  * the game 100% in charge of its rules, camera composition, level geometry, and player decisions.
  */
+export function createOriginalThreeGame<TConfig extends Record<string, number | boolean>>(
+  options: OriginalThreeGameOptions<TConfig, true> & { readonly selfManagedWorld: true },
+): OriginalThreeGameHandle<TConfig, true>;
+export function createOriginalThreeGame<
+  TConfig extends Record<string, number | boolean> = Record<string, number | boolean>,
+  SelfManaged extends boolean = false,
+>(options: OriginalThreeGameOptions<TConfig, SelfManaged>): OriginalThreeGameHandle<TConfig, SelfManaged>;
 export function createOriginalThreeGame<
   TConfig extends Record<string, number | boolean> = Record<string, number | boolean>,
 >(options: OriginalThreeGameOptions<TConfig>): OriginalThreeGameHandle<TConfig> {
+  const selfManagedWorld = options.selfManagedWorld ?? options.shellOptions?.selfManagedWorld ?? false;
   const search = typeof window !== "undefined" ? window.location?.search : undefined;
   let seed = parseUrlSeed(search, options.defaultSeed ?? 42);
   const sceneId = parseUrlSceneId(search, options.defaultSceneId ?? "main");
   const initialDoc =
     options.editableDocument !== undefined ? options.editableDocument : readInitialEditableDocument();
   const initialOverrides = extractInitialEntityOverrides(initialDoc);
-  const scaffoldRecipe = coerceBoundArtRecipe(options.artRecipe);
+  const scaffoldRecipe = selfManagedWorld ? null : coerceBoundArtRecipe(options.artRecipe);
   const declaredRecipeId = typeof initialDoc?.artRecipeId === "string" ? initialDoc.artRecipeId.trim() : undefined;
-  const declaredRecipe = coerceBoundArtRecipe(declaredRecipeId);
+  const declaredRecipe = selfManagedWorld ? null : coerceBoundArtRecipe(declaredRecipeId);
   const savedEntityRecipeId = initialOverrides.get(LIVE_ART_RECIPE_OBJECT_ID)?.artRecipeId;
   const savedRecipeId = declaredRecipe || declaredRecipeId === "original" ? declaredRecipeId : savedEntityRecipeId;
   const persistedRecipe = scaffoldRecipe ? coerceBoundArtRecipe(savedRecipeId) : declaredRecipe;
@@ -1112,7 +1126,7 @@ export function createOriginalThreeGame<
   const container = options.shellOptions?.container === undefined
     ? options.container ?? null
     : options.shellOptions.container;
-  const lookSpec = options.shellOptions?.lookSpec === undefined ? options.lookSpec : options.shellOptions.lookSpec;
+  const lookSpec = selfManagedWorld ? null : options.shellOptions?.lookSpec === undefined ? options.lookSpec : options.shellOptions.lookSpec;
   const bindStarterLiveRecipe = Boolean(scaffoldRecipe && !options.runtimeSession);
   let activeFrameError: ThreeGameShellFrameError | null = null;
   let handleShellFrameError: ((info: ThreeGameShellFrameError) => void) | null = null;
@@ -1133,6 +1147,7 @@ export function createOriginalThreeGame<
   const shell = options.preCreatedShell ?? createThreeGameShell({
     ...(options.lookSpec !== undefined ? { lookSpec: options.lookSpec } : {}),
     ...(options.shellOptions ?? {}),
+    selfManagedWorld,
     ...(scaffoldRecipe && lookSpec == null ? {
       world: { ...resolveShellOptionsFromArtRecipe(scaffoldRecipe), ...options.shellOptions?.world },
     } : {}),
@@ -1461,7 +1476,7 @@ export function createOriginalThreeGame<
   let autoOcclusion = true;
   const protectFollowShot = () => {
     const subject = currentFocalObject;
-    if (!subject || cameraEdited || options.focalFraming === "manual" || phase !== "playing") return;
+    if (selfManagedWorld || !subject || cameraEdited || options.focalFraming === "manual" || phase !== "playing") return;
     subject.getWorldPosition(focusPosition);
     following ||= priorFocus.distanceToSquared(focusPosition) > 1e-10;
     priorFocus.copy(focusPosition);
@@ -2448,7 +2463,7 @@ export function createOriginalThreeGame<
       degraded:
         disposed ||
         gpuProbe?.activeBackend === "unavailable" ||
-        (!gpuProbe && !worldTel.postProcessActive) ||
+        (!selfManagedWorld && !gpuProbe && !worldTel.postProcessActive) ||
         shell.renderer.getContext?.()?.isContextLost?.() === true,
       lookPreset: worldTel.lookPreset,
       postProcessActive: worldTel.postProcessActive,
@@ -3162,10 +3177,11 @@ export function createOriginalThreeGame<
       motionPreference?.addEventListener?.("change", syncReducedMotion);
       domCleanups.push(() => motionPreference?.removeEventListener?.("change", syncReducedMotion));
     }
+    const extraHud = options.cleanCoverHudElements;
     domCleanups.push(mountCleanCoverBridge({
       container,
       getHudRoot: () => customUiSurfaceRoot ?? options.uiSurface?.getRootElement?.() ?? hudRoot,
-      ...(options.cleanCoverHudElements ? { getCustomHud: options.cleanCoverHudElements } : {}),
+      ...(extraHud ? { getCustomHud: typeof extraHud === "function" ? extraHud : () => extraHud } : {}),
       onToggle: (hidden) => {
         options.uiSurface?.setCleanCoverHidden?.(hidden);
         options.mobileControls?.setCleanCoverHidden?.(hidden);
@@ -3184,7 +3200,7 @@ export function createOriginalThreeGame<
     options.onInit?.(ctx);
     rng = createSeededRng(seed);
     options.onReset?.(ctx, seed);
-    if ((lookSpec || scaffoldRecipe) && !options.runtimeSession) {
+    if ((lookSpec || scaffoldRecipe) && shell.world.sunLight && !options.runtimeSession) {
       liveArtRecipe = bindSceneLiveArtRecipe({
         scene: shell.scene,
         world: shell.world,
@@ -3397,7 +3413,8 @@ export function createOriginalThreeGame<
 
 export interface MountOriginalThreeGameOptions<
   TConfig extends Record<string, number | boolean> = Record<string, number | boolean>,
-> extends Omit<OriginalThreeGameOptions<TConfig>, "preCreatedShell" | "getGpuCapabilityProbe"> {
+  SelfManaged extends boolean = boolean,
+> extends Omit<OriginalThreeGameOptions<TConfig, SelfManaged>, "preCreatedShell" | "getGpuCapabilityProbe"> {
   /** Requested rendering backend (`"auto"` tries WebGPU first then falls back independently to WebGL2). */
   readonly requestedBackend?: RequestedRendererBackend;
   /** Optional low-level options forwarded to `createRendererBackend`. */
@@ -3418,8 +3435,9 @@ export interface MountOriginalThreeGameOptions<
 
 export interface MountedOriginalThreeGameHandle<
   TConfig extends Record<string, number | boolean> = Record<string, number | boolean>,
-> extends OriginalThreeGameHandle<TConfig> {
-  readonly asyncShell: AsyncThreeGameShellHandle;
+  SelfManaged extends boolean = boolean,
+> extends OriginalThreeGameHandle<TConfig, SelfManaged> {
+  readonly asyncShell: AsyncThreeGameShellHandle<SelfManaged>;
   readonly backendHandle: RendererBackendHandle;
   readonly activeBackend: ActiveRendererBackend;
   getGpuCapabilityProbe(): GpuCapabilityProbe;
@@ -3435,6 +3453,13 @@ export interface MountedOriginalThreeGameHandle<
  *   `globalThis.__PRESSMAKE_GPU_CAPABILITY_PROBE__`.
  * - Recovers cleanly from `device.lost` / `webglcontextlost` onto a fresh canvas without resetting gameplay state.
  */
+export function mountOriginalThreeGame<TConfig extends Record<string, number | boolean>>(
+  options: MountOriginalThreeGameOptions<TConfig, true> & { readonly selfManagedWorld: true },
+): Promise<MountedOriginalThreeGameHandle<TConfig, true>>;
+export function mountOriginalThreeGame<
+  TConfig extends Record<string, number | boolean> = Record<string, number | boolean>,
+  SelfManaged extends boolean = false,
+>(options: MountOriginalThreeGameOptions<TConfig, SelfManaged>): Promise<MountedOriginalThreeGameHandle<TConfig, SelfManaged>>;
 export async function mountOriginalThreeGame<
   TConfig extends Record<string, number | boolean> = Record<string, number | boolean>,
 >(
@@ -3444,7 +3469,8 @@ export async function mountOriginalThreeGame<
     options.shellOptions?.container === undefined
       ? options.container ?? null
       : options.shellOptions.container;
-  const lookSpec =
+  const selfManagedWorld = options.selfManagedWorld ?? options.shellOptions?.selfManagedWorld ?? false;
+  const lookSpec = selfManagedWorld ? null :
     options.shellOptions?.lookSpec === undefined ? options.lookSpec : options.shellOptions.lookSpec;
   const lookBackendPref = (lookSpec as { readonly backendPreference?: unknown } | null | undefined)
     ?.backendPreference;
@@ -3455,13 +3481,13 @@ export async function mountOriginalThreeGame<
   const requestedBackend: RequestedRendererBackend =
     options.requestedBackend ?? inferredBackend;
 
-  const scaffoldRecipe = coerceBoundArtRecipe(options.artRecipe);
+  const scaffoldRecipe = selfManagedWorld ? null : coerceBoundArtRecipe(options.artRecipe);
   const initialDoc =
     options.editableDocument !== undefined ? options.editableDocument : readInitialEditableDocument();
   const initialOverrides = extractInitialEntityOverrides(initialDoc);
   const declaredRecipeId =
     typeof initialDoc?.artRecipeId === "string" ? initialDoc.artRecipeId.trim() : undefined;
-  const declaredRecipe = coerceBoundArtRecipe(declaredRecipeId);
+  const declaredRecipe = selfManagedWorld ? null : coerceBoundArtRecipe(declaredRecipeId);
   const savedEntityRecipeId = initialOverrides.get(LIVE_ART_RECIPE_OBJECT_ID)?.artRecipeId;
   const savedRecipeId =
     declaredRecipe || declaredRecipeId === "original" ? declaredRecipeId : savedEntityRecipeId;
@@ -3471,6 +3497,7 @@ export async function mountOriginalThreeGame<
   const asyncShellOpts: AsyncThreeGameShellOptions = {
     ...(options.lookSpec !== undefined ? { lookSpec: options.lookSpec } : {}),
     ...(options.shellOptions ?? {}),
+    selfManagedWorld,
     ...(scaffoldRecipe && lookSpec == null
       ? {
           world: {

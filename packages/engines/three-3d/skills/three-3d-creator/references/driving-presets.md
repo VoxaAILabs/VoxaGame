@@ -145,9 +145,7 @@ export function mountCoastalDrive(
 
 ## B. Cartoon Kart Circuit (`theme="cartoon-circuit"`)
 
-On a blank project, keep the existing `createOriginalThreeGame` shell and its bound LookSpec. Use the relevant controller, track and presentation pieces below inside that shell. The world settings and rivals in this standalone example are optional scene choices.
-
-Pair `surfaceStyle: "stylized-circuit"` and `KartDriftController` with a driver visible from the chase camera. Use free steering, drift entry, counter-steer recovery and manual boost. In a first playable practice event, place a bend within reach of the normal start and verify an earned drift charge and actual boost on desktop and touch. Wire chase height or distance and at least one meaningful handling value to the existing live tuning path. Where rivals are in scope, share GLB parts with `cloneHeroAssetForOpponent`. Keep the player kart freely steered.
+This example combines a controller, track and presentation. Use only the parts that suit the brief. Choose opponents independently or share assets where appropriate. The standalone world is unnecessary inside a presentation kit.
 
 Check that the start grid and finish seam share the direction of travel, and that the car actually reaches the first bend from the grid. Keep the countdown and approach short enough to replay the core action within the native input budget. Validate a real lap through every checkpoint and a restart from the result screen.
 
@@ -289,13 +287,8 @@ export async function mountNightStreet(
 }
 ```
 
-## Driving guardrails
-- Update `wet.update(dt, camera, scene, renderer)` once per frame. Keep one path mesh through banks and crests. Never stack a flat reflector. Use one weather owner for rain.
-- Use ready local Blender/Env output for v1. Load custom GLBs with `createConfiguredGltfLoader`. Prefer `loadModelForRole` with reduced levels for opponents. Check draw telemetry. Pass the interpolated root as `subject` to the follow camera capability and register solid blockers as `occluders`.
-- Emit `land` once on touchdown after `air_takeoff` for the same object. Ground travel uses real `ground_carve` contacts.
-- **120 Hz fixed-step presentation (MUST)**: Custom `while (accumulator >= FIXED_DT)` loops MUST interpolate player/rival poses via `@pressmake/game-sdk` `createFixedStepPresentation` (`lerpPresentationValue`/`lerpPresentationAngle`), `capture()` per step, `reset()` on spawn/recovery/restart, **one** `sample(alpha)`/frame for hero, rivals, chase camera & VFX, and continuous `renderTime += frameDt` for shake/ripples/rain (never stepped `simTime`).
-- **Mainstream racing chase camera (MUST)**: Keep default `chase` camera horizontally centered on straights (no permanent lateral offset; restrained corner/drift swing only) at **1.8–2.1× vehicle height** (supercars/sedans: `y ≈ 2.4–2.7m`, back `5.8–6.8m`, look-at `12–18m` ahead at `y ≈ 1.1–1.3m`; narrow/portrait adds `~0.25m` height & pullback) to clear the roof, frame the car in the lower third, and reveal corners, boost pads, and rivals. Never default to `<1.8m` showroom/beauty angles.
-- Banked clearance: anchor cliffs/buildings deep (`y <= -12m` / `-35m`), tilt/lower bridge crossbeams under banked turns (`roadHalfWidth * Math.sin(|bank|) + 0.9m`).
-- Clone only a reduced opponent model with distinct livery/numbers via `cloneHeroAssetForOpponent`; open cockpits always show a driver.
-- Articulated hero vehicles (zero-Blender 100K/2K/Draco): generate with `assetProfile: "articulated-vehicle"` + `assetTier: "hero"`, process with `role: "vehicle_prop"` + `budgetTier: "hero"`, and bind rolling/steering via `createVehicleWheelRigController` / `mountVehicleWheelRig` (`deltaDistance / radius`, front-only `steerPivot`, spinning `spinPivot`, stationary brake calipers on `steerPivot`). Never drive welded wheels (`readyForAnimation: false`); mount `wheelMode: "pbr-replacement"` wheels only onto clean wheel-less chassis using `wheelFit`.
-- Call `breakTrack()` / `fx.reset()` on drift end or respawn.
+## Check the chosen interaction
+
+Verify handling, route clearance, collision and restart with actual controls. Reset camera and interpolation history with the simulation. Tune distance and tracking to the intended view. Check legibility on both viewports. Use real slip, contact or other gameplay signals for requested feedback. See `three-runtime-api.md` for observation.
+
+For a wet path, update the effect once per frame and check that the material follows the same banks and crests as the mesh. Inspect the actual loaded detail at the camera distances that matter.

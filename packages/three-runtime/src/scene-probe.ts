@@ -1,8 +1,16 @@
 import { WebGLRenderTarget } from "three";
 import type * as THREE from "three";
 
-export interface PressMakeSceneProbeEntry {
-  readonly renderer: THREE.WebGLRenderer;
+/** A native WebGPURenderer, WebGLRenderer or a canvas-backed renderer adapter. */
+export interface SceneProbeRenderer {
+  readonly domElement: HTMLCanvasElement;
+  readonly isWebGLRenderer?: boolean;
+  readonly getContext?: () => unknown;
+  readonly activeRenderer?: unknown;
+}
+
+export interface PressMakeSceneProbeEntry<Renderer extends SceneProbeRenderer = SceneProbeRenderer> {
+  readonly renderer: Renderer;
   readonly scene: THREE.Scene;
   readonly camera: THREE.Camera;
   readonly sunLight?: THREE.DirectionalLight | null;
@@ -11,7 +19,12 @@ export interface PressMakeSceneProbeEntry {
   readonly getHeroObject?: () => THREE.Object3D | null | undefined;
   readonly roleTags?: WeakMap<THREE.Object3D, string>;
   readonly auditOriginalGeometry?: boolean;
-  readonly createAuditRenderTarget?: (width: number, height: number) => THREE.WebGLRenderTarget;
+  readonly createAuditRenderTarget?: (width: number, height: number) => THREE.RenderTarget;
+}
+
+/** Direct canvas users can register without modeling either renderer's API. */
+export interface CanvasSceneProbeOptions extends Omit<PressMakeSceneProbeEntry, "renderer"> {
+  readonly canvas: HTMLCanvasElement;
 }
 
 interface PressMakeSceneProbeGlobal {
@@ -35,26 +48,26 @@ function syncGlobalProbe(): void {
  * so the host playtest runner can audit cast shadows, lit world materials, instanced
  * dressing craft, and hero viewport framing directly against the live scene graph.
  */
-export function registerSceneProbe(entry: PressMakeSceneProbeEntry): PressMakeSceneProbeEntry {
+export function registerSceneProbe<R extends SceneProbeRenderer>(entry: PressMakeSceneProbeEntry<R>): PressMakeSceneProbeEntry<R>;
+export function registerSceneProbe(entry: CanvasSceneProbeOptions): PressMakeSceneProbeEntry;
+export function registerSceneProbe(input: PressMakeSceneProbeEntry | CanvasSceneProbeOptions): PressMakeSceneProbeEntry {
+  const entry: PressMakeSceneProbeEntry = "renderer" in input ? input : {
+    ...input,
+    renderer: {
+      domElement: input.canvas,
+      // Called by the host only after independently observing a GL context.
+      getContext: () => input.canvas.getContext("webgl2") ?? input.canvas.getContext("webgl"),
+    },
+  };
   const roleTags = entry.roleTags ?? new WeakMap<THREE.Object3D, string>();
   const normalized: PressMakeSceneProbeEntry = {
-    renderer: entry.renderer,
-    scene: entry.scene,
-    camera: entry.camera,
-    ...(entry.sunLight !== undefined ? { sunLight: entry.sunLight } : {}),
-    ...(entry.look !== undefined ? { look: entry.look } : {}),
-    ...(entry.getHeroObject !== undefined ? { getHeroObject: entry.getHeroObject } : {}),
-    ...(entry.auditOriginalGeometry ? { auditOriginalGeometry: true } : {}),
-    ...(entry.getLighting ? { getLighting: entry.getLighting } : {}),
+    ...entry,
     roleTags,
-    createAuditRenderTarget: (width, height) => new WebGLRenderTarget(width, height),
+    // WebGPU is sampled at submission. Only GL supports the host's offscreen re-render.
+    ...(!entry.createAuditRenderTarget && (entry.renderer.isWebGLRenderer || "activeRenderer" in entry.renderer)
+      ? { createAuditRenderTarget: (width, height) => new WebGLRenderTarget(width, height) }
+      : {}),
   };
-
-  // Avoid duplicate stack entries for the exact same normalized object.
-  const existingIdx = probeStack.indexOf(normalized);
-  if (existingIdx >= 0) {
-    probeStack.splice(existingIdx, 1);
-  }
   probeStack.push(normalized);
   syncGlobalProbe();
   return normalized;
@@ -112,4 +125,23 @@ export function attachPressMakeSceneProbe(entry: PressMakeSceneProbeEntry): () =
     disposed = true;
     unregisterSceneProbe(registered);
   };
+}
+
+/**
+ * Bind one native draw (including async work) to its registered scene, camera and canvas.
+ * No monkey-patching or second draw. The host still verifies the actual GPU submission.
+ */
+export async function renderSceneFrame(
+  entry: PressMakeSceneProbeEntry,
+  draw: () => void | Promise<void>,
+): Promise<void> {
+  const host = globalThis as typeof globalThis & {
+    __pmBeginSceneRender?: (renderer: object, scene: THREE.Scene, camera: THREE.Camera) => (() => void) | undefined;
+  };
+  const end = host.__pmBeginSceneRender?.(entry.renderer, entry.scene, entry.camera);
+  try {
+    await draw();
+  } finally {
+    end?.();
+  }
 }

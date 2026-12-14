@@ -6,7 +6,7 @@ triggers: [vfx, custom-vfx, vfx-recipe, vfx.json, create_vfx_recipe, slash, spel
 
 # Custom 3D GPU VFX Authoring (`src/vfx/*.vfx.json`)
 
-Use `pressmake_asset` (`action: "create_vfx_recipe"`) to validate, sanitize, and write custom GPU 3D effects into `src/vfx/<slug>.vfx.json`, then statically import and register them on `VfxLabManager`:
+This format is optional. Custom TSL, particle systems and other effects can use the same reduced-motion and reduced-flash checks. For recipes, use `pressmake_asset` (`action: "create_vfx_recipe"`) to validate, sanitize, and write custom GPU 3D effects into `src/vfx/<slug>.vfx.json`, then statically import and register them on `VfxLabManager`:
 
 ```ts
 import { createVfxLabManager } from "@pressmake/three-runtime/vfx-presets";
@@ -15,7 +15,7 @@ import azureSlash from "./vfx/azure-dragon-slash.vfx.json";
 const vfx = createVfxLabManager(ctx.scene, { surfaceMode: "daylight", onScreenCue });
 vfx.registerRecipe(azureSlash);
 vfx.spawn("azure-dragon-slash", { position: [x, 0, z], rotationY: yaw });
-// Deterministic loop: vfx.update(ctx.tick / 60); in onReset: vfx.reset();
+// Deterministic loop: vfx.update(elapsedSeconds); in onReset: vfx.reset();
 ```
 
 ## 1. `VfxRecipeDocument` Quick Field Reference
@@ -110,8 +110,4 @@ vfx.spawn("azure-dragon-slash", { position: [x, 0, z], rotationY: yaw });
 ```
 
 ## 3. Daylight vs Dark Pitfall Checklist
-- **Avoid flat white washes in daylight**: Anchor every gradient with a deep, saturated shadow stop (e.g. `#081c4f`, `#5c082d`, `#160842`), keep `additive` around `0.15..0.45` (or `0` for `daylightRole: "ink"`), and keep `core <= 0.5` unless using `daylightRole: "core"` on thin lightning/blade spines.
-- **Never ship unmasked `plane` slabs**: Prefer `ring`, `disc`, `dome`, `cylinder`, `spikes`, or curved `ribbon`. If you use `plane`, always apply procedural `noise` + non-zero `fadeV0`/`fadeV1`.
-- **Taper travel ribbons**: Always start `sizeCurve` at `{ t: 0, v: 0 }` on `mode: "travel"` ribbons so leading edges slice cleanly without rectangular blunt ends.
-- **Dark/Night scenes**: Set `surfaceMode: "dark"` on both `createVfxLabManager` and your recipe so high-additive neon blooms and luminous cores pop cleanly against dark floors.
-- **Check sanitizer `warnings` & preview metrics**: Always fix any `warnings` returned by `create_vfx_recipe`, and confirm `hasVisibleVfx === true` and low `clippedWhiteRatio` (< 0.15).
+Preview in the actual scene at gameplay distance. Check unintended clipping, abrupt ribbon ends and distracting flashes. Review sanitizer warnings and verify reduced motion and reduced flash while preserving essential cues.
