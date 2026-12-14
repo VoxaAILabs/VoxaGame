@@ -8,6 +8,7 @@ window.VOXAGAME_CONFIG = {
   repoUrl: "https://github.com/VoxaAILabs/VoxaGame",
   releasesUrl: "https://github.com/VoxaAILabs/VoxaGame/releases",
   communityUrl: "https://play.bigsmart.cc",
+  websiteUrl: "https://voxa3d.ai/voxagame/",
   voxa3dUrl: "https://voxa3d.ai/?utm_source=voxagame&utm_medium=website",
   sourceLaunchCmd: [
     "git clone https://github.com/VoxaAILabs/VoxaGame.git",

@@ -9,6 +9,7 @@
 <p><strong>From one idea to a playable 2D &amp; 3D game — built, tuned, and playtested locally in one window.</strong></p>
 
 <p>
+  <a href="https://voxa3d.ai/voxagame/"><img src="https://img.shields.io/badge/Website-voxa3d.ai%2Fvoxagame-111827?style=flat-square" alt="Website - voxa3d.ai/voxagame" /></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-2ea44f?style=flat-square" alt="Apache-2.0 License" /></a>
   <img src="https://img.shields.io/badge/Three.js-3D-111827?style=flat-square" alt="Three.js 3D" />
   <a href="https://voxa3d.ai/?utm_source=voxagame&utm_medium=readme"><img src="https://img.shields.io/badge/3D_Assets-Voxa3D-111827?style=flat-square" alt="3D Assets - Voxa3D" /></a>
@@ -18,12 +19,22 @@
 </p>
 
 <p>
+  <a href="https://voxa3d.ai/voxagame/"><strong>Website ↗</strong></a> &nbsp;·&nbsp;
   <a href="#live-studio-workbench">Workbench</a> &nbsp;·&nbsp;
   <a href="#flagship-templates">Templates</a> &nbsp;·&nbsp;
   <a href="#core-experience">Highlights</a> &nbsp;·&nbsp;
   <a href="#architecture">Architecture</a> &nbsp;·&nbsp;
-  <a href="#quick-start">Quick Start</a> &nbsp;·&nbsp;
-  <a href="https://voxa3d.ai/?utm_source=voxagame&utm_medium=readme"><strong>Voxa3D ↗</strong></a>
+  <a href="#quick-start">Quick Start</a>
+</p>
+
+<p>
+  <a href="https://voxa3d.ai/?utm_source=voxagame&utm_medium=readme">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/readme/voxa3d-banner-dark.svg" />
+      <source media="(prefers-color-scheme: light)" srcset="./docs/assets/readme/voxa3d-banner-light.svg" />
+      <img alt="Voxa3D — AI 3D Model Generator · Auto-Rig &amp; Animation" src="./docs/assets/readme/voxa3d-banner-light.svg" width="640" />
+    </picture>
+  </a>
 </p>
 
 <img src="./docs/images/showcase-en.jpg" alt="Your game plays now — a moonlit floating island and a caped game hero leaping toward a glowing star." width="100%" />
@@ -153,7 +164,7 @@ pnpm --dir apps/desktop start
 
 ## Voxa AI Labs Ecosystem
 
-| **VoxaGame** | **[Voxa3D ↗](https://voxa3d.ai/?utm_source=voxagame&utm_medium=readme)** |
+| **[VoxaGame Website ↗](https://voxa3d.ai/voxagame/)** | **[Voxa3D ↗](https://voxa3d.ai/?utm_source=voxagame&utm_medium=readme)** |
 | :--- | :--- |
 | Open-source local-first AI studio for playable 2D & 3D games. | Production AI 3D model generator, T-Pose auto-rigging & motion with native VoxaGame MCP & API integration. |
 
