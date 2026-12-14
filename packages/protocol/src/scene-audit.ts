@@ -275,6 +275,7 @@ export const SceneAuditViewportReportSchema = z
     environmentActive: z.boolean().optional(),
     roughnessLayers: z.number().int().min(0).optional(),
     contactShadowObserved: z.boolean().optional(),
+    visibleModelHashes: z.array(z.string().regex(/^[a-f0-9]{64}$/)).max(16).optional(),
     visibleShadowCasterCount: z.number().int().min(0),
     visibleShadowReceiverCount: z.number().int().min(0),
     shadowReceiverDeltaRatio: z.number().finite().min(0).max(1).optional(),
@@ -662,6 +663,7 @@ export function normalizeSceneAuditViewportReport(
     ...(audit.environmentActive === undefined ? {} : { environmentActive: audit.environmentActive }),
     ...(audit.roughnessLayers === undefined ? {} : { roughnessLayers: audit.roughnessLayers }),
     ...(audit.contactShadowObserved === undefined ? {} : { contactShadowObserved: audit.contactShadowObserved }),
+    ...(audit.visibleModelHashes ? { visibleModelHashes: audit.visibleModelHashes } : {}),
     visibleShadowCasterCount: audit.visibleShadowCasterCount,
     visibleShadowReceiverCount: audit.visibleShadowReceiverCount,
     ...(audit.shadowReceiverDeltaRatio !== undefined

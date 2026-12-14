@@ -172,8 +172,16 @@ export class DesktopAiRuntime {
     });
   }
 
+  cancelStageModels(projectId: string, creationJobId: string) {
+    this.backgroundMediaJobs.revoke(projectId, (kind, _provider, _slot, operationId) => {
+      if (kind !== "model3d" || !operationId) return false;
+      const job = this.getOrOpenMediaJobJournal().getJobByOperationId(projectId, kind, operationId);
+      return job?.collectionOptions?.stageModel?.creationJobId === creationJobId;
+    });
+  }
+
   bindCreatorMediaPolicy(projectId: string, policy: import("@pressmake/protocol").CreatorMediaPolicy) {
-    this.mediaExecutor.bindPolicy(projectId, policy);
+    this.mediaExecutor.bindPolicy(projectId, policy, true);
   }
 
   async invalidateCodexProject(projectId: string, workspaceDir: string): Promise<void> {

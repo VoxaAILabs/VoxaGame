@@ -1,3 +1,5 @@
+import { createRestrictedWorkspaceOps, permittedStageModel } from "@pressmake/core";
+import { executeUnifiedHostTool } from "@pressmake/agent";
 import { blockedMediaKinds, creatorMediaPolicy, mediaBlocked } from "@pressmake/protocol";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
@@ -681,11 +683,14 @@ export async function runDesktopAgentTurn(
   playtestCandidate?: UnifiedHostToolCallbacks["playtestCandidate"],
   stageRouting?: DesktopStageRoutingRequest,
 ): Promise<DesktopAgentTurnResult> {
-  const mediaPolicy = mediaExecutor.bindPolicy(params.project.projectId, creatorMediaPolicy("", {
+  const { command } = params.request;
+  const legacyPrompt = !params.request.mediaPolicy && command && "prompt" in command ? command.prompt : "";
+  const requestedPolicy = creatorMediaPolicy(legacyPrompt, {
     prior: params.project.mediaPolicy,
-    approvedRules: [...(params.request.mediaPolicy?.rules ?? []), ...(params.request.blockedMediaKinds ?? []).map(source =>
+    approvedRules: [...(params.request.mediaPolicy?.rules ?? []), ...(params.request.blockedMediaKinds ?? []).filter(source => !mediaBlocked(params.request.mediaPolicy, source)).map(source =>
       ({ source, origin: "creator" as const, effect: "deny" as const, evidence: "Host exclusion" }))],
-  }));
+  });
+  const mediaPolicy = params.request.mode === "plan" ? requestedPolicy : mediaExecutor.bindPolicy(params.project.projectId, requestedPolicy);
   const blocked = blockedMediaKinds(mediaPolicy);
   params = { ...params, request: { ...params.request, mediaPolicy, blockedMediaKinds: blocked } };
   const refinement = params.request.stageRouting?.isolatedRefinement === true;
@@ -779,9 +784,25 @@ export async function runDesktopAgentTurn(
     onEvent(projectAudioNoticeToRuntimeEvent(notice, params.request.attemptId, allSecrets));
   };
 
+  const routing = params.request.stageRouting ?? params.stageRouting;
+  const scope = routing?.mediaScope;
+  const projectId = params.project.projectId;
+  if (scope && (!stageRouting || scope.creationJobId !== routing?.jobId ||
+      scope.revision !== params.request.baseRevision || scope.casVersion !== params.request.command.expectedCasVersion)) {
+    throw new Error("Invalid stage media authority");
+  }
+  const currentModels = new Set<string>();
+  const lookup = () => scope && !signal.aborted && !blocked.includes("model3d")
+    ? permittedStageModel(host.getOrOpenMediaJobJournal(), projectId, mediaPolicy, scope) : null;
+  const handoff = () => {
+    const grant = lookup();
+    return grant ? { modelHandoff: { operationId: grant.job.idempotencyKey, status: grant.job.status,
+      outputPath: grant.target, required: grant.required } } : {};
+  };
   const observedStageEvidenceTools: string[] = [];
   const attemptFailures: string[] = [];
   const withAttemptDiagnostics = (receipt: StageExecutionReceipt) => StageExecutionReceiptSchema.parse({
+    ...handoff(),
     ...receipt, attemptId: params.request.attemptId, runId: randomUUID(),
     ...(observedStageEvidenceTools.length ? { attemptActions: observedStageEvidenceTools.slice(-128) } : {}),
     ...(attemptFailures.length ? { attemptFailures: attemptFailures.slice(-128) } : {}),
@@ -976,18 +997,43 @@ export async function runDesktopAgentTurn(
       },
       toolSurface,
       libraryRoots: host.libraryRoots,
+      ...(scope ? {
+        stageModelScope: scope,
+        onModelIntake: (operationId: string, hash: string) => {
+          signal.throwIfAborted();
+          host.getOrOpenMediaJobJournal().recordStageIntake(projectId, scope, operationId, hash);
+        },
+        authorizeModelResume: (operationId: string, outputPath: string) => {
+          const grant = lookup();
+          if (!grant || grant.job.idempotencyKey !== operationId || grant.target !== outputPath) {
+            throw new Error("Use the authorized operation and its original versioned destination");
+          }
+        },
+      } : {}),
       mediaOperationScope: token ?? params.request.attemptId,
       getMediaCollectionOptions: (kind, operationId) =>
         host.getOrOpenMediaJobJournal().getJobByOperationId(params.project.projectId, kind, operationId)?.collectionOptions ?? null,
       drainMediaReadyNotices: () =>
         host.backgroundMediaJobs.drainNotices({
           projectId: params.project.projectId,
-        }).filter(notice => !mediaBlocked(mediaPolicy, notice.kind, { provider: notice.provider, slot: notice.outputPath })),
+        }).filter(notice => {
+          if (mediaBlocked(mediaPolicy, notice.kind, { provider: notice.provider, slot: notice.outputPath })) return false;
+          if (notice.kind !== "model3d") return true;
+          if (stageRouting) return scope ? lookup()?.job.jobId === notice.jobId : currentModels.has(notice.operationId);
+          return !host.getOrOpenMediaJobJournal().getJob(notice.jobId)?.collectionOptions?.stageModel;
+        }),
       resumeMediaOperation: async (kind, operationId, resumeSignal, opts) => {
         if (kind === "sfx" || kind === "music") {
           mediaExecutor.assertAgentCanResumeAudioOperation(params.project.projectId, kind, operationId);
         }
+        if (kind === "model3d" && stageRouting && !scope && !currentModels.has(operationId)) {
+          throw new Error("Cross-stage model recovery requires explicit creator permission");
+        }
+        if (kind === "model3d" && scope && lookup()?.job.idempotencyKey !== operationId) {
+          throw new Error("No matching stage model lease");
+        }
         return mediaExecutor.resumeMediaOperation(params.project.projectId, kind, operationId, resumeSignal ?? signal, {
+          ...(scope ? { stageScope: scope } : {}),
           ...(opts?.waitBudgetMs !== undefined ? { waitBudgetMs: opts.waitBudgetMs } : {}),
           noticeScope,
         });
@@ -1127,10 +1173,12 @@ export async function runDesktopAgentTurn(
             },
           }
         : {}),
-      ...(!blocked.includes("model3d") && mediaCaps.model3dAvailable
+      ...(!blocked.includes("model3d") && routing?.mediaBudgetAvailable !== false && mediaCaps.model3dAvailable
         ? {
-            generateModel3d: (args) =>
-              mediaExecutor.generateModel3dWithSettings(
+            generateModel3d: (args) => {
+              signal.throwIfAborted();
+              currentModels.add(args.operationId);
+              return mediaExecutor.generateModel3dWithSettings(
                 settings,
                 {
                   projectId: params.project.projectId,
@@ -1160,7 +1208,8 @@ export async function runDesktopAgentTurn(
                   ...(args.waitBudgetMs !== undefined ? { waitBudgetMs: args.waitBudgetMs } : {}),
                   noticeScope,
                 },
-              ),
+              );
+            },
           }
         : {}),
     };
@@ -1185,9 +1234,39 @@ export async function runDesktopAgentTurn(
             callbacks: effectiveHostToolCallbacks,
           })
         : "";
-    const pendingMediaContext = isExecuteMode && !stageRouting
-      ? redactAudioDiagnostics(mediaExecutor.formatCrossTurnMediaReceipts(params.project.projectId, toolSurface), allSecrets)
-      : "";
+    let pendingMediaContext = "";
+    if (isExecuteMode && !stageRouting) {
+      pendingMediaContext = redactAudioDiagnostics(mediaExecutor.formatCrossTurnMediaReceipts(projectId, toolSurface), allSecrets);
+    } else if (isExecuteMode && scope && !blocked.includes("model3d")) {
+      const grant = lookup();
+      if (grant) {
+        const operationId = grant.job.idempotencyKey;
+        const outputPath = grant.target;
+        let collection = "uncollected";
+        if (refinement && grant.job.status !== "failed" &&
+            (grant.job.status !== "unknown_outcome" || grant.job.providerJobId)) {
+          // One non-blocking observation in the current private candidate. No asynchronous workspace writer.
+          const checked = await executeUnifiedHostTool({
+            mode: "execute", workspaceDir: params.request.workspaceDir, ops: createRestrictedWorkspaceOps(params.request.workspaceDir),
+            toolSurface, mediaPolicy, blockedMediaKinds: blocked, signal, callbacks: hostToolCallbacks,
+          }, toolSurface === "legacy" ? "pressmake_resume_media_operation" : "pressmake_asset", {
+            ...(toolSurface === "legacy" ? {} : { action: "resume_media" }), kind: "model3d", operationId, outputPath, waitSeconds: 0,
+          });
+          signal.throwIfAborted();
+          collection = String(checked.details?.outcome ?? "intake_failed");
+        }
+        const current = lookup();
+        if (current) pendingMediaContext = [
+          "[Host stage model] " + JSON.stringify({ operationId, outputPath, provider: current.job.providerId,
+            status: current.job.status, collection, sha256: current.intakeHash, required: current.required,
+            profile: current.job.collectionOptions?.assetProfile, maxTriangles: current.job.collectionOptions?.maxGameTriangles }),
+          "Never resubmit. Collect only via resume_media with kind=model3d and the given operationId/outputPath. Keep the local fallback.",
+          "Use loadConfiguredGlb(createConfiguredGltfLoader(), outputPath, signal, sha256) from @pressmake/three-runtime. Verify scale, pivot, collisions, motion and visibility in both action views.",
+        ].join("\n").slice(0, 1200);
+      } else {
+        pendingMediaContext = "For authorized generation, start with at most one focal subject. Use the versioned outputPath in the Host receipt, never replace the local fallback.";
+      }
+    }
     const globalInstructions = settings.customInstructions?.trim();
     const boundedStageContext = stageRouting?.boundedContextPrompt?.trim();
     const effectiveSystemPrompt = [

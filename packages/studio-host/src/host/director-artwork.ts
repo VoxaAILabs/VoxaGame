@@ -1,3 +1,4 @@
+import { mediaBlocked, mediaDecision } from "@pressmake/protocol";
 import { readCreatorMediaLimits, type DesignConstraints } from "@pressmake/protocol";
 import path from "node:path";
 import { DirectorAsyncMediaBridge } from "../director/director-async-media-bridge.js";
@@ -16,6 +17,7 @@ export function startDirectorArtwork(params: {
   signal: AbortSignal;
 }) {
   const { host, ctx, constraints, turnToken } = params;
+  if (mediaBlocked(ctx.project.mediaPolicy, "model3d") && mediaDecision(ctx.project.mediaPolicy, "image") !== "allow") return undefined;
   if (readCreatorMediaLimits("", ctx.project.mediaPolicy).blocked.includes("image") || !host.mediaProviderFactory) return undefined;
   if ([constraints.creatorRequest, params.originalRequest].some(request =>
     request && readCreatorMediaLimits(request).blocked.includes("image"),

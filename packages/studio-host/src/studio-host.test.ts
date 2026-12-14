@@ -4064,7 +4064,7 @@ describe("@pressmake/studio-host — M0 host lifecycle, env sandbox, credentials
       let ids = { projectId: created.project.projectId, projectSessionId: created.projectSessionId };
       const base = { expectedRevision: 0, expectedCasVersion: created.pointers.casVersion };
       const previous = await host.submitPlanTurn({ ...ids, ...base, prompt: "Original plan" });
-      const instructions = "Use a 16-color pixel art palette";
+      const instructions = "Use a 16-color pixel art palette. No external models.";
       await expect(host.updateLockedRules({
         ...ids, ...base, lockedRules: [], customInstructions: ` ${instructions} `,
       })).resolves.toMatchObject({ committed: true, keptRevision: null });
@@ -4083,6 +4083,9 @@ describe("@pressmake/studio-host — M0 host lifecycle, env sandbox, credentials
       const reopened = await host.openProject({ projectDir: targetDir, autoBootstrapV1: false });
       ids = { ...ids, projectSessionId: reopened.projectSessionId };
       expect(reopened.constraints?.customInstructions).toBe(instructions);
+      expect(reopened.project.mediaPolicy?.rules).toContainEqual(expect.objectContaining({
+        source: "model3d", effect: "deny", origin: "settings",
+      }));
       expect((await host.getChatHistory(ids)).items.map((item) => item.text)).toContain("Original plan");
       const baseline = { expectedRevision: 0, expectedCasVersion: reopened.pointers.casVersion };
       const current = await host.submitPlanTurn({ ...ids, ...baseline, prompt: "Plan again" });
@@ -4090,6 +4093,7 @@ describe("@pressmake/studio-host — M0 host lifecycle, env sandbox, credentials
       expect(current.baseSourceRev).not.toBe(previous.baseSourceRev);
       expect(planRequests.at(-1)?.systemPrompt).toContain("STRICT READ-ONLY PLAN MODE");
       expect(planRequests.at(-1)?.systemPrompt).toContain(instructions);
+      expect(planRequests.at(-1)?.blockedMediaKinds).toContain("model3d");
 
       const approval = { ...ids, ...baseline, prompt: "Do not trust this caller text", approvedPlanId: current.plan!.planId };
       await expect(host.submitAgentTurn(approval)).resolves.toMatchObject({ committed: false, errorMessage: "HTTP 503 unavailable" });

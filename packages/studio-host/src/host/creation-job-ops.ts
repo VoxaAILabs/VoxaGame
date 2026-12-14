@@ -1,3 +1,4 @@
+import { modelScope, stageModelVisible } from "@pressmake/core";
 import { requiresRealisticLighting } from "@pressmake/protocol";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
@@ -533,6 +534,7 @@ async function controlCreationJob(
     if (manager && turn && !entry) return fail("Active turn does not own this creation job");
     if (manager && isTerminalCreationJob(manager.getReceipt())) return fail("Creation job has ended");
     if (action === "cancel") {
+      if (manager) host.getMediaContext?.()?.mediaJobJournal.cancelStageModel(ctx.project.projectId, manager.getReceipt().jobId);
       const assets = ctx.assetProductionJobs;
       if (!manager && !turn && !assets?.hasPendingBatches()) return fail("No active creation job");
       // Never hold the filesystem lock while waiting for the orchestrator to release its lease.
@@ -716,7 +718,8 @@ export async function preservesBlenderAdoption(ctx: OpenProjectSession, sourceRe
 
 // Called under the project lock. A cached job or a generated but unused file is not adoption.
 export async function refreshCreationChecks(ctx: OpenProjectSession, manager: CreationJobManager,
-  revision: RevisionRecord, proof: PlaytestEvidence, casVersion: number, attemptId: string, userEdit = false) {
+  revision: RevisionRecord, proof: PlaytestEvidence, casVersion: number, attemptId: string, userEdit = false,
+  journal?: import("@pressmake/core").MediaJobJournal) {
   const projectId = ctx.project.projectId;
   if (proof.artifactDigestHex !== revision.artifactDigestHex || !proof.promotable) {
     throw new LedgerConflictError("Creation checkpoint evidence changed");
@@ -744,9 +747,25 @@ export async function refreshCreationChecks(ctx: OpenProjectSession, manager: Cr
     throw new LedgerConflictError("Creation checkpoint lost its revision");
   }
   if (adopted.length) ctx.ledger.recordBlenderAdoption(projectId, revision.revision, proof.artifactDigestHex, adopted);
-  const { check, gaps } = ctx.ledger.creationMachineChecks(projectId, revision.revision, proof);
   if (userEdit) await manager.recordVerifiedEdit(revision.revision, proof.visualDeliveryStatus === "visual_passed");
   const previous = manager.getReceipt();
+  const required = previous.hardConstraints.includes("External 3D model");
+  const scope = modelScope(previous.jobId, ctx.project.mediaPolicy, revision.revision - 1, casVersion - 1, required);
+  if (!userEdit && journal && scope) {
+    const grant = journal.stageModel(projectId, scope);
+    let visible = false;
+    if (grant?.intakeHash && grant.job.status === "completed") {
+      const source = await ctx.store.openSourceSnapshot(revision.sourceRev);
+      visible = source.files.some(file => file.path === grant.target && file.sha256Hex === grant.intakeHash) &&
+        stageModelVisible(proof, grant.intakeHash);
+    }
+    if (grant) journal.advanceStageModel(projectId, scope, { casVersion, revision: revision.revision,
+      ...(visible ? { adoptedDigest: proof.artifactDigestHex } : {}) });
+    if (visible && grant?.intakeHash) {
+      ctx.ledger.recordStageModelProof(projectId, revision.revision, proof.artifactDigestHex, grant.intakeHash);
+    }
+  }
+  const { check, gaps } = ctx.ledger.creationMachineChecks(projectId, revision.revision, proof);
   await manager.checkpoint({
     ...(!userEdit ? { checkpoint: { revision: revision.revision, artifactDigestHex: proof.artifactDigestHex, casVersion, attemptId } } : {}),
     machineChecks: [...(previous.machineChecks ?? []), check].slice(-128),
@@ -913,7 +932,13 @@ export async function prepareDeepStageTurnRoutingOp(
     if (ctx.project.engineId === "three-3d" && requiresRealisticLighting(originalPrompt)) {
       gaps.hardConstraints.push("Realistic 3D lighting");
     }
+    if (modelScope("check", ctx.project.mediaPolicy, 0, 0, false) &&
+        /(?:must|require[d]?|必须|务必|指定).{0,50}(?:voxa[ -]?3d|meshy|external (?:generated )?(?:3d )?models?|外部生成模型)/iu.test(originalPrompt)) {
+      gaps.hardConstraints.push("External 3D model");
+    }
     const started = await CreationJobManager.start(ctx.canonicalWorkspaceDir, {
+      ...(params.resumedCandidate && receipt && receipt.originalPrompt === originalPrompt &&
+          !receipt.checkpoint && receipt.targetedRefinementPlan?.stopReason !== "user_cancelled" ? { jobId: receipt.jobId } : {}),
       projectId, originalPrompt, depthMode, hardConstraints: gaps.hardConstraints, unmetRequirements: gaps.unmetRequirements,
       ...(ctx.project.mediaPolicy ? { mediaPolicy: ctx.project.mediaPolicy } : {}),
       ...(params.startedAtIso ? { now: params.startedAtIso } : {}),
@@ -981,8 +1006,12 @@ export async function prepareDeepStageTurnRoutingOp(
     offlineCompiler: true, proceduralArtOnly: readCreatorMediaLimits(receipt.originalPrompt).proceduralArtOnly,
     ...(stage === "bootstrap-playable" ? { bootstrapBrief: receipt.originalPrompt } : {}),
   });
+  const mediaScope = modelScope(receipt.jobId, ctx.project.mediaPolicy, expectedRevision, expectedCasVersion,
+    receipt.hardConstraints.includes("External 3D model"));
   const stageRouting: CodingStageRoutingContext = {
     stage, jobId: receipt.jobId, projectSessionId: sessionId,
+    ...(mediaScope ? { mediaScope } : {}),
+    mediaBudgetAvailable: budget.maxCostUsd === undefined || (receipt.totalEstimatedCostUsd ?? 0) < budget.maxCostUsd,
     ...blenderContext,
     depthMode,
     deepCreationBudget: budget,
@@ -1139,6 +1168,9 @@ export async function prepareDeepStageTurnRoutingOp(
       // asset jobs. Other failures still require a successful retry of that operation.
       // Unknown violations (e.g. unauthorized_write) must continue to block handoff.
       const recovered = (name: string) =>
+        (name.startsWith("model_optional:") && history.some(run => run.modelHandoff &&
+          !run.modelHandoff.required && name === "model_optional:" + run.modelHandoff.operationId &&
+          ["failed", "unknown_outcome"].includes(run.modelHandoff.status))) ||
         /^(pressmake_)?(playtest_candidate|play_session|simulate_game|run_blender_asset_job|compile_environment_asset)$/.test(name) ||
         (/^(pressmake_|godot_|asset\.|audio\.)/.test(name) && actions.includes(name));
       const settled = !invalidRun && settledRuns > 0 && settledRuns === repairIndex + 1;

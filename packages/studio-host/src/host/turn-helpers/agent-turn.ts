@@ -1,3 +1,4 @@
+import { createRestrictedWorkspaceOps, modelScope, stageModelVisible } from "@pressmake/core";
 import { firstPlayablePolicy, requiresExperienceProbe } from "@pressmake/protocol";
 import { resolveHealthyTempDir } from "@pressmake/core";
 import { creatorMediaPolicy } from "@pressmake/protocol";
@@ -964,7 +965,7 @@ export async function submitAgentTurnOp(
                 await ownedJob.markPlayableDraft({ activeDraftRevision: res.revision!.revision });
                 const proof = res.evidence ?? ctx.ledger.getEvidence(res.revision!.evidenceId);
                 if (!proof?.promotable || !res.publication || proof.artifactDigestHex !== res.revision!.artifactDigestHex) return;
-                await refreshCreationChecks(ctx, ownedJob, res.revision!, proof, res.publication.casVersion, res.attemptId);
+                await refreshCreationChecks(ctx, ownedJob, res.revision!, proof, res.publication.casVersion, res.attemptId, false, host.getMediaContext?.()?.mediaJobJournal);
                 const stage = ownedJob.getReceipt().stageReceipts?.find(item => item.stage === "bootstrap-playable");
                 const completed = stage?.status === "completed" && stage.attemptId === res.attemptId &&
                   stage.artifactDigestHex === res.revision!.artifactDigestHex;
@@ -1146,6 +1147,8 @@ async function authorRefinement(host: StudioHostOpsContext, ctx: OpenProjectSess
         blenderCapability: blenderContext.blenderCapability, offlineCompiler: true, proceduralArtOnly }),
     });
     const depthMode = receipt.depthMode;
+    const mediaScope = modelScope(receipt.jobId, mediaPolicy, baselineRevision, checkpoint.casVersion,
+      receipt.hardConstraints.includes("External 3D model"));
     const runAuthor = async (prior?: CodingRunResult, repairFeedback?: AiRepairFeedback) => {
       if (!current() || !remaining()) throw new LedgerConflictError("Refinement grant expired");
       const tools = refinementTools(host, ctx, workspaceDir, assets, receipt.originalPrompt, signal, current);
@@ -1181,6 +1184,9 @@ async function authorRefinement(host: StudioHostOpsContext, ctx: OpenProjectSess
             formatCreatorMediaLimits([receipt.originalPrompt], mediaPolicy),
           ].filter(Boolean).join("\n"),
           stageRouting: { ...blenderContext, stage: "targeted-refinement", isolatedRefinement: true, depthMode, jobId: receipt.jobId,
+            ...(mediaScope ? { mediaScope } : {}),
+            mediaBudgetAvailable: receipt.budget?.maxCostUsd === undefined ||
+              (receipt.totalEstimatedCostUsd ?? 0) < receipt.budget.maxCostUsd,
             projectSessionId: ctx.projectSessionId, ...(receipt.budget ? { deepCreationBudget: receipt.budget } : {}),
             ...(prior?.stageAssignment ? { stageAssignment: prior.stageAssignment } : {}),
             ...(assignments?.stageRouting?.stageAssignments ? { stageAssignments: assignments.stageRouting.stageAssignments } : {}) },
@@ -1302,6 +1308,7 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
           inputTokens: authorReceipt.inputTokens, outputTokens: authorReceipt.outputTokens,
           attemptActions: authorReceipt.attemptActions,
           attemptFailures: authorReceipt.attemptFailures,
+          ...(authorReceipt.modelHandoff ? { modelHandoff: authorReceipt.modelHandoff } : {}),
         } : {}),
         ...(stage === "targeted-refinement" ? { estimatedCostUsd: spent } : {}),
         ...(unmetNote ? { unmetNote: truncateCreationDiagnostic(unmetNote) } : {}),
@@ -1743,6 +1750,22 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                     const repairable = !trackViolation && (buildFailed || (candPlaytestRes.ok && !candPlaytestRes.promotable));
                     return { ok: false as const, reason, failure, repairable, candPlaytestRes, expectedSourceRev };
                   }
+                  const scope = modelScope(receipt.jobId, ctx.project.mediaPolicy, bestRevision, bestCasVersion,
+                    receipt.hardConstraints.includes("External 3D model"));
+                  const grant = scope && host.getMediaContext?.()?.mediaJobJournal.stageModel(projectId, scope);
+                  if (grant) {
+                    const file = await createRestrictedWorkspaceOps(candidate.candidateWorkspaceDir, {
+                      maxFileBytes: 64 * 1024 * 1024,
+                    }).readBytes(grant.target).catch((error: NodeJS.ErrnoException) => {
+                      if (error.code !== "ENOENT") throw error;
+                      return null;
+                    });
+                    if ((file || grant.adoptedDigest) && (!file || !grant.intakeHash || sha256Hex(file) !== grant.intakeHash ||
+                        !stageModelVisible(capturedCandidate.evidence, grant.intakeHash))) {
+                      return { ok: false as const, reason: "Verify staged model digest and visible action frames in both viewports.",
+                        failure: "hard_gate_failed" as const, repairable: true, candPlaytestRes, expectedSourceRev };
+                    }
+                  }
                   const nextChecks = ctx.ledger.creationMachineChecks(projectId, bestRevision + 1, capturedCandidate.evidence);
                   const currentChecks = ownedJob.getReceipt().machineChecks?.at(-1);
                   const effectiveHardGates: CandidateAdoptionHardGates = {
@@ -2071,7 +2094,7 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                       !abortController.signal.aborted && !entry.pauseRequested && ctx.activeCreationJob === entry &&
                       owns(bestRevision, bestCasVersion, bestArtifactDigestHex));
                   }
-                  await refreshCreationChecks(ctx, ownedJob, finalRev, finalEv!, committedNewCas, commitRes!.attemptId);
+                  await refreshCreationChecks(ctx, ownedJob, finalRev, finalEv!, committedNewCas, commitRes!.attemptId, false, host.getMediaContext?.()?.mediaJobJournal);
                   outcome = bestVerdict.decision;
                   completed = true;
                   await record("completed");
@@ -2121,6 +2144,9 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
           const current = ownedJob.getReceipt();
           const best = current.checkpoint!;
           if (!owns(best.revision, best.casVersion, best.artifactDigestHex) || current.paused) return;
+          if (abortController.signal.aborted && !entry.pauseRequested && !host.closingProjects.has(ctx)) {
+            host.getMediaContext?.()?.mediaJobJournal.cancelStageModel(projectId, receipt.jobId);
+          }
           const cancelled = abortController.signal.aborted;
           if (String(abortController.signal.reason).includes("Superseded by creator edit")) {
             outcome = "rebase_required";

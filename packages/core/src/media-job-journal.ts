@@ -19,6 +19,7 @@ import {
   type MediaJobCheckpoint,
   type MediaJobCollectionOptions,
   type MediaJobKind,
+  type StageModelScope,
   type MediaJobRecord,
   type MediaJobStatus,
   type Model3dResumeSettings,
@@ -374,6 +375,14 @@ export class MediaJobJournal {
         ON media_jobs(provider_id, provider_job_id);
       CREATE INDEX IF NOT EXISTS idx_media_jobs_operation
         ON media_jobs(project_id, kind, idempotency_key);
+
+      CREATE TABLE IF NOT EXISTS stage_models (
+        project_id TEXT NOT NULL, creation_id TEXT NOT NULL,
+        media_job_id TEXT UNIQUE NOT NULL REFERENCES media_jobs(job_id),
+        policy_digest TEXT NOT NULL, cas_version INTEGER NOT NULL, revision INTEGER NOT NULL,
+        cancelled INTEGER NOT NULL DEFAULT 0, intake_hash TEXT, adopted_digest TEXT,
+        PRIMARY KEY(project_id, creation_id)
+      );
     `);
     this.runTransaction(() => {
       const columns = this.db.prepare("PRAGMA table_info(media_jobs)").all();
@@ -481,6 +490,54 @@ export class MediaJobJournal {
       throw new MediaJobConflictError("Media operation ID matches more than one legacy provider account");
     }
     return rows[0] ? mapJobRow(rows[0]) : null;
+  }
+
+  /** A single durable paid subject per creation. An inbox notification never owns this grant. */
+  stageModel(projectId: string, scope: StageModelScope) {
+    const row = this.db.prepare("SELECT * FROM stage_models WHERE project_id=? AND creation_id=?")
+      .get(projectId, scope.creationJobId);
+    if (!row) return null;
+    if (row.cancelled || row.cas_version !== scope.casVersion || row.revision !== scope.revision ||
+        row.policy_digest !== scope.policyDigest || scope.policyVersion !== 1) {
+      throw new MediaJobConflictError("Expired or cancelled stage model lease");
+    }
+    const job = this.getJob(String(row.media_job_id));
+    if (!job || job.projectId !== projectId || job.kind !== "model3d" ||
+        job.collectionOptions?.stageModel?.creationJobId !== scope.creationJobId ||
+        job.collectionOptions.stageModel.policyDigest !== scope.policyDigest || !job.collectionOptions.outputPath) {
+      throw new MediaJobConflictError("Invalid creation media identity");
+    }
+    return { job, target: job.collectionOptions.outputPath, slot: job.collectionOptions.stageModel.slot,
+      required: job.collectionOptions.stageModel.required, adoptedDigest: row.adopted_digest as string | null,
+      intakeHash: row.intake_hash as string | null };
+  }
+
+  recordStageIntake(projectId: string, scope: StageModelScope, operationId: string, hash: string) {
+    this.runTransaction(() => {
+      const grant = this.stageModel(projectId, scope);
+      if (!grant || grant.job.idempotencyKey !== operationId || grant.job.status !== "completed" ||
+          !isValidSha256Hex(hash) || grant.adoptedDigest) throw new MediaJobConflictError("Invalid model intake");
+      this.db.prepare("UPDATE stage_models SET intake_hash=? WHERE media_job_id=?").run(hash, grant.job.jobId);
+    });
+  }
+
+  /** Only a verified Host publication can advance the lease to the next candidate. */
+  advanceStageModel(projectId: string, scope: StageModelScope, next: { casVersion: number; revision: number; adoptedDigest?: string }) {
+    this.runTransaction(() => {
+      const grant = this.stageModel(projectId, scope);
+      if (!grant) return;
+      if (next.casVersion !== scope.casVersion + 1 || next.revision !== scope.revision + 1 ||
+          (next.adoptedDigest && (!grant.intakeHash || !isValidSha256Hex(next.adoptedDigest)))) {
+        throw new MediaJobConflictError("Unverified model handoff");
+      }
+      this.db.prepare("UPDATE stage_models SET cas_version=?, revision=?, adopted_digest=? WHERE media_job_id=?")
+        .run(next.casVersion, next.revision, next.adoptedDigest ?? null, grant.job.jobId);
+    });
+  }
+
+  cancelStageModel(projectId: string, creationJobId: string) {
+    // Revoke local collection, without falsely claiming the remote provider cancelled.
+    this.db.prepare("UPDATE stage_models SET cancelled=1 WHERE project_id=? AND creation_id=?").run(projectId, creationJobId);
   }
 
   listJobs(filter?: MediaJobListFilter): MediaJobRecord[] {
@@ -603,12 +660,27 @@ export class MediaJobJournal {
             model3dResume ? JSON.stringify(model3dResume) : null,
             collectionOptions ? JSON.stringify(collectionOptions) : null,
           );
+        const scope = collectionOptions?.stageModel;
+        if (scope) {
+          if (kind !== "model3d" || !collectionOptions?.outputPath || collectionOptions.expectedOutputBaseHash !== null ||
+              this.stageModel(projectId, scope)) throw new MediaJobConflictError("Use the original stage model operation");
+          this.db.prepare("INSERT INTO stage_models(project_id,creation_id,media_job_id,policy_digest,cas_version,revision) VALUES (?,?,?,?,?,?)")
+            .run(projectId, scope.creationJobId, created.jobId, scope.policyDigest, scope.casVersion, scope.revision);
+        }
         return { action: "submit", job: created };
       }
 
       const compatibleLegacyRow = !existing.model3dResume && existing.requestFingerprint === input.legacyRequestFingerprint;
       if ((!compatibleLegacyRow && existing.requestFingerprint !== requestFingerprint) || existing.providerAccountId !== providerAccountId) {
         throw new MediaJobFingerprintMismatchError(idempotencyKey);
+      }
+
+      if (existing.collectionOptions?.stageModel || collectionOptions?.stageModel) {
+        const grant = collectionOptions?.stageModel && this.stageModel(projectId, collectionOptions.stageModel);
+        if (!grant || grant.job.jobId !== existing.jobId || grant.target !== collectionOptions?.outputPath ||
+            grant.slot !== collectionOptions.stageModel!.slot) throw new MediaJobConflictError("Mismatched stage model operation");
+        // Observation cannot reclaim a failed job, even when the provider marked it retryable.
+        return this.resolveExistingClaim(existing, now);
       }
 
       return this.resolveExistingClaim(

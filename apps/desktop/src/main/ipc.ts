@@ -2007,7 +2007,17 @@ export function registerDesktopIpc(params: {
   handle(IPC_CHANNELS.updateLockedRules, (_ev, rawReq) => {
     const req = UpdateLockedRulesRequestSchema.parse(rawReq);
     const projectSessionId = currentSessionFor(req);
-    return params.worker.call("updateLockedRules", { ...req, projectSessionId }, 120_000);
+    return params.worker.call<{ committed: boolean }>("updateLockedRules", { ...req, projectSessionId }, 120_000).then(async result => {
+      if (result.committed) {
+        const fresh = await params.worker.call<StudioProjectSnapshot>("getProjectState");
+        if (activeProject?.projectSessionId === projectSessionId && fresh.projectSessionId === projectSessionId &&
+            fresh.project.projectId === req.projectId && fresh.project.mediaPolicy) {
+          activeProject = fresh;
+          params.aiRuntime?.bindCreatorMediaPolicy?.(req.projectId, fresh.project.mediaPolicy);
+        }
+      }
+      return result;
+    });
   });
 
   handle(IPC_CHANNELS.updateArtDirection, (_ev, rawReq) => {
@@ -2078,11 +2088,13 @@ export function registerDesktopIpc(params: {
   handle(IPC_CHANNELS.cancelCreationJob, (_ev, rawReq) => {
     const req = CancelCreationJobRequestSchema.parse(rawReq);
     const projectSessionId = currentSessionFor(req);
-    return withActiveSession({ ...req, projectSessionId }, () => params.worker.call(
-      "cancelCreationJob",
-      { ...req, projectSessionId },
-      60_000,
-    ));
+    return withActiveSession({ ...req, projectSessionId }, async () => {
+      const result = await params.worker.call<{ ok: boolean; cancelled?: boolean; jobId?: string }>(
+        "cancelCreationJob", { ...req, projectSessionId }, 60_000);
+      const id = result.jobId ?? req.jobId;
+      if (result.ok && result.cancelled && id) params.aiRuntime?.cancelStageModels?.(req.projectId, id);
+      return result;
+    });
   });
 
   handle(IPC_CHANNELS.getCreationJobProgress, (_ev, rawReq) => {

@@ -86,6 +86,7 @@ export function parseSceneAuditViewportReport(
     ...(typeof record.environmentActive === "boolean" ? { environmentActive: record.environmentActive } : {}),
     ...(typeof record.roughnessLayers === "number" ? { roughnessLayers: record.roughnessLayers } : {}),
     ...(typeof record.contactShadowObserved === "boolean" ? { contactShadowObserved: record.contactShadowObserved } : {}),
+    ...(Array.isArray(record.visibleModelHashes) ? { visibleModelHashes: record.visibleModelHashes } : {}),
     activeShadowLightCount: typeof record.activeShadowLightCount === "number" ? Math.max(0, Math.round(record.activeShadowLightCount)) : 0,
     visibleShadowCasterCount: typeof record.visibleShadowCasterCount === "number" ? Math.max(0, Math.round(record.visibleShadowCasterCount)) : 0,
     visibleShadowReceiverCount: typeof record.visibleShadowReceiverCount === "number" ? Math.max(0, Math.round(record.visibleShadowReceiverCount)) : 0,
@@ -195,6 +196,7 @@ export const IN_PAGE_RUN_SCENE_AUDIT_FN = String.raw`(() => {
 
   const scene = entry.scene;
   const gl = window.__pmGetGameplayAuditContext?.(entry);
+  const webgpuSubmittedFrames = window.__pmWebGpuSubmissionCount?.(gl) ?? 0;
   if (!gl) return empty();
   // After a device-loss fallback the stable adapter can own a fresh GL renderer.
   const recovered = entry.renderer?.activeRenderer;
@@ -745,6 +747,21 @@ export const IN_PAGE_RUN_SCENE_AUDIT_FN = String.raw`(() => {
   let activeLightCount = 0;
   let contactShadowObserved = false;
   const roughnessLayers = new Set();
+  const visibleModelHashes = new Set();
+  // WebGL exposes the submitted render list. WebGPU exposes frame submission
+  // evidence through the canvas probe and has no Three WebGLRenderList.
+  const submittedMeshes = renderList ? new Set([
+    ...renderList.opaque, ...renderList.transmissive, ...renderList.transparent,
+  ].map(item => item.object)) : null;
+  const observeModel = (obj, geom, instances) => {
+    const hash = geom?.userData?.pressmakeVerifiedModelHash;
+    if (typeof hash !== "string" || !/^[a-f0-9]{64}$/.test(hash) || visibleModelHashes.size >= 16) return;
+    countVisibleInstancesInCameraFrustum(obj, getLocalBox(geom), obj.isInstancedMesh, instances, rect => {
+      const w = Math.min(1, rect[2]) - Math.max(-1, rect[0]);
+      const h = Math.min(1, rect[3]) - Math.max(-1, rect[1]);
+      if (w > 0 && h > 0 && w * h >= 0.001) visibleModelHashes.add(hash);
+    });
+  };
   let activeShadowLightCount = 0;
   let visibleShadowCasterCount = 0;
   let visibleShadowReceiverCount = 0;
@@ -817,6 +834,10 @@ export const IN_PAGE_RUN_SCENE_AUDIT_FN = String.raw`(() => {
         const baseTris = iCount > 0 ? Math.floor(iCount / 3) : Math.floor(vCount / 3);
         if (transparent && mats.some(m => m.opacity > 0 && (m.isShadowMaterial ||
             (m.map && /(?:contact|shadow|occlusion)/i.test(name))))) contactShadowObserved = true;
+        if (geom.userData?.pressmakeVerifiedModelHash && baseTris && !outline && !vfx && !isSkyOrCloud &&
+            (submittedMeshes ? submittedMeshes.has(obj) : webgpuSubmittedFrames >= 2) &&
+            (!obj.layers || !camera?.layers || obj.layers.test(camera.layers)) &&
+            mats.some(m => m.visible !== false && m.colorWrite !== false && m.opacity > 0.05)) observeModel(obj, geom, instances);
         const specialPresentation = vfx || outline || isSkyOrCloud;
         if (!specialPresentation && !transparent) {
           if (obj.castShadow === true && !isPureBackSide) {
@@ -917,6 +938,7 @@ export const IN_PAGE_RUN_SCENE_AUDIT_FN = String.raw`(() => {
       const plainBox = !hasDrawnSurfaceDetail(mat) &&
         (/^Box(?:Buffer)?Geometry$/i.test(geom.type || "") || hasBoxTopology(geom, vCount, tris, getLocalBox(geom)));
       const instances = obj.isInstancedMesh ? obj.count : 1;
+      observeModel(obj, geom, instances);
       const projected = (plainBox || focal) ? rect => {
         const left = Math.max(-1, rect[0]), bottom = Math.max(-1, rect[1]);
         const right = Math.min(1, rect[2]), top = Math.min(1, rect[3]);
@@ -1504,7 +1526,6 @@ export const IN_PAGE_RUN_SCENE_AUDIT_FN = String.raw`(() => {
   let shadowReceiverDeltaRatio;
   const width = 160;
   const height = 90;
-  const webgpuSubmittedFrames = window.__pmWebGpuSubmissionCount?.(gl) ?? 0;
   const measureLuminance = (lumaOn) => {
     const spread = (values) => {
       const sorted = Float32Array.from(values).sort();
@@ -1687,6 +1708,7 @@ export const IN_PAGE_RUN_SCENE_AUDIT_FN = String.raw`(() => {
     environmentActive: Boolean(scene.environment && scene.environmentIntensity !== 0),
     contactShadowObserved,
     roughnessLayers: roughnessLayers.size,
+    visibleModelHashes: Array.from(visibleModelHashes),
     activeShadowLightCount,
     visibleShadowCasterCount,
     visibleShadowReceiverCount,

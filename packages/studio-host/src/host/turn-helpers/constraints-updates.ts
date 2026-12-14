@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import {
   DesignConstraintsSchema,
+  withPinnedMediaRules,
   type ArtDirection,
   type CodingSession,
   type DesignConstraints,
@@ -110,6 +111,7 @@ export async function updateLockedRulesOp(
   if (!proj) throw new Error("Project missing from ledger");
 
   const turnToken = req.turnToken ?? turnOpts?.turnToken;
+  let savedInstructions: string | undefined;
   const updateConstraints = (workspaceDir: string) => {
     const ops = createRestrictedWorkspaceOps(workspaceDir);
     return ops.updateJsonFile("design-constraints.json", (parsed) => {
@@ -120,13 +122,28 @@ export async function updateLockedRulesOp(
         if (instructions) next.customInstructions = instructions;
         else delete next.customInstructions;
       }
+      savedInstructions = next.customInstructions;
       return DesignConstraintsSchema.parse(next);
     });
   };
 
   return host.trackProjectWrite(ctx, turnToken, async (abortController) => {
+    const bind = (result: TurnExecutionResult) => {
+      if (!result.committed) return result;
+      const version = ctx.ledger.getProjectSyncState(req.projectId)?.casVersion;
+      if (version === undefined || version < req.expectedCasVersion || version > req.expectedCasVersion + 1) {
+        throw new LedgerConflictError("Project changed during creator settings update");
+      }
+      const current = ctx.project.mediaPolicy;
+      const rules = req.lockedRules.map(rule => rule.statement);
+      if (savedInstructions) rules.push(savedInstructions);
+      const policy = withPinnedMediaRules(current, rules);
+      ctx.ledger.setCreatorMediaPolicy(req.projectId, policy, version);
+      ctx.project.mediaPolicy = policy;
+      return result;
+    };
     if (req.expectedRevision === 0) {
-      return updateBlankProjectConstraintsOp(host, ctx, req.expectedCasVersion, updateConstraints, abortController.signal);
+      return bind(await updateBlankProjectConstraintsOp(host, ctx, req.expectedCasVersion, updateConstraints, abortController.signal));
     }
     const prior = ctx.ledger.getRevision(ctx.project.projectId, req.expectedRevision);
     const constraints = prior ? await readDesignConstraintsFromSourceRev(ctx.store, prior.sourceRev) : null;
@@ -164,7 +181,7 @@ export async function updateLockedRulesOp(
       restore: (s) => baseSession.restore(s),
     };
 
-    return host.runOrchestratedTurn({
+    return bind(await host.runOrchestratedTurn({
       ctx,
       kind: "edit",
       turnToken,
@@ -185,7 +202,7 @@ export async function updateLockedRulesOp(
         createdAt: new Date().toISOString(),
         expiresAt: new Date(Date.now() + 30 * 60_000).toISOString(),
       },
-    });
+    }));
   });
 }
 

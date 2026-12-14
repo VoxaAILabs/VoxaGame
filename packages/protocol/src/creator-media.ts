@@ -35,7 +35,7 @@ type Rule = z.infer<typeof RuleSchema>;
 type Scope = { provider?: string | undefined; slot?: string | undefined };
 const EXTERNAL_VISUAL = ["model3d", "downloads", "image", "reference"] as const;
 const NEG = /(?:不要|不想|不用|不允许|不使用|禁止|禁用|别用|无需|无|不得|不能)\s*(?:再|调用|采用|用|使用|通过|从|任何|借助|依赖|下载|生成)*\s*|\b(?:no|without|avoid|never|do not|don['’]t|must not|cannot|forbid)\s+(?:(?:use|using|any|rely on|generate|download|call|include)\s+)*/iu;
-const ALLOW = /(?:允许|同意|可以用|请用|请使用|使用|启用)|\b(?:allow|permit|use|using|enable|generate with|require)\s+/iu;
+const ALLOW = /(?:允许|同意|可以用|请用|请使用|使用|启用|用)(?:使用|用)?|\b(?:allow using|allow|permit|use|using|enable|generate with|require|generate (?:a )?model with)\s+/iu;
 const MODEL = /^(?:(?:外部|外接|远程|云端|在线|第三方|AI|下载|现成|生成|的|3D|\s)*模型|(?:external|downloaded|pre[- ]?made|generated|cloud|third[- ]party|AI[- ]generated|remote|stock|3d)(?:[- ](?:generated|3d|AI|external|downloaded|stock))* models?\b)/iu;
 const PROVIDER = /^(voxa[\s-]?3d|meshy|tripo)\b|^(voxa[\s-]?3d|meshy|tripo)(?=[\u3400-\u9fff])/iu;
 const normalize = (s: string) => s.toLowerCase().replace(/[\s_-]/g, "");
@@ -47,7 +47,7 @@ export function creatorMediaPolicy(prompt: string, options: {
   strictZeroExternalAssets?: boolean;
   approvedRules?: readonly Rule[];
 } = {}): CreatorMediaPolicy {
-  const rules = [...(options.prior?.rules ?? []), ...(options.approvedRules ?? [])];
+  const rules = [...(options.prior?.rules ?? [])];
   const add = (sources: readonly MediaSource[], evidence: string, effect: Rule["effect"] = "deny",
     scope: Pick<Rule, "slot" | "provider"> = {}, origin = options.origin ?? "creator") => {
     for (const source of sources) {
@@ -56,12 +56,16 @@ export function creatorMediaPolicy(prompt: string, options: {
           r.slot === rule.slot && r.provider === rule.provider)) rules.push(rule);
     }
   };
+  for (const rule of options.approvedRules ?? []) {
+    add([rule.source], rule.evidence, rule.effect,
+      { ...(rule.provider ? { provider: rule.provider } : {}), ...(rule.slot ? { slot: rule.slot } : {}) }, rule.origin);
+  }
   if (options.strictZeroExternalAssets) add(EXTERNAL_VISUAL, "strictZeroExternalAssets", "deny", {}, "legacy");
   // Ignore quoted examples in metalinguistic instructions, not quoted creator requirements.
   const text = prompt.normalize("NFKC")
     .replace(/(?:example|phrase|quote|label|title|示例|字样|标题|引用)\s*[:=]?\s*["“「][^"”」\n]*["”」]/giu, "")
     .replace(/\b(?:not (?:forbidden|prohibited) to use|do not (?:ban|forbid|prohibit))\b|(?:并非|不是|并不|不)(?:不要|禁止|禁用)/giu, "");
-  for (const part of text.split(/[.?!;\n。！？；,，]|(?:\bbut\b|然而|但是)/iu)) {
+  for (const part of text.split(/[.?!;\n。！？；,，]|(?:\bbut\b|然而|但是)|\band\s+(?=(?:use|allow|avoid|no|do not|never|without)\b)/iu)) {
     const clause = part.trim();
     if (!clause) continue;
     if (NO_AI_ASSETS.test(clause)) add(GENERATED_MEDIA_KINDS, clause);
@@ -104,14 +108,22 @@ export function creatorMediaPolicy(prompt: string, options: {
   return CreatorMediaPolicySchema.parse({ version: 1, rules });
 }
 
+/** Only a successful creator settings transaction may replace settings-origin rules. */
+export function withPinnedMediaRules(prior: CreatorMediaPolicy | undefined, statements: readonly string[]) {
+  return creatorMediaPolicy(statements.join("\n"), {
+    prior: { version: 1, rules: (prior?.rules ?? []).filter(rule => rule.origin !== "settings") },
+    origin: "settings",
+  });
+}
+
 export function mediaDecision(policy: CreatorMediaPolicy | undefined, source: MediaSource, scope: Scope = {}) {
   const relevant = policy?.rules.filter(rule => rule.source === source || (source === "reference" && rule.source === "image")) ?? [];
   const matches = relevant.filter(rule => {
-    if (rule.provider && (!scope.provider || !normalize(scope.provider).includes(normalize(rule.provider))))
-      return !scope.provider && rule.effect === "deny";
-    if (rule.slot && (!scope.slot || !scope.slot.toLowerCase().split(/[/._-]/).includes(rule.slot.toLowerCase()) && !scope.slot.toLowerCase().includes(rule.slot.toLowerCase())))
-      return !scope.slot && rule.effect === "deny";
-    return true;
+    const providerMatches = !rule.provider || (scope.provider
+      ? normalize(scope.provider).includes(normalize(rule.provider)) : rule.effect === "deny");
+    const slotMatches = !rule.slot || (scope.slot
+      ? scope.slot.toLowerCase().includes(rule.slot.toLowerCase()) : rule.effect === "deny");
+    return providerMatches && slotMatches;
   });
   const allowed = matches.some(rule => rule.effect === "allow");
   if (matches.some(rule => rule.effect === "deny")) return allowed ? "conflict" : "deny";

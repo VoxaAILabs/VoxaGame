@@ -29,6 +29,10 @@ it("preserves scoped exceptions, unscoped legacy locks and quoted instructions",
   const providers = creatorMediaPolicy("no Voxa3D, use Meshy");
   expect(mediaDecision(providers, "model3d", { provider: "voxa-3d-mcp" })).toBe("deny");
   expect(mediaDecision(providers, "model3d", { provider: "meshy" })).toBe("allow");
+  const mixed = creatorMediaPolicy("Use Blender and use Voxa3D for hero, no Meshy for foliage");
+  expect(mediaDecision(mixed, "model3d", { provider: "voxa3d", slot: "assets/hero.glb" })).toBe("allow");
+  expect(mediaDecision(mixed, "model3d", { slot: "hero" })).toBe("unspecified");
+  expect(mediaDecision(mixed, "model3d", { provider: "meshy", slot: "foliage" })).toBe("deny");
   expect(mediaBlocked(creatorMediaPolicy("", { strictZeroExternalAssets: true }), "model3d")).toBe(true);
   for (const prompt of ["做一个有趣的立体跳跃游戏", 'Use the label "no external models"', "do not ban external models",
     "Build a farm without stock environments", "不要 AI 对手"]) expect(readCreatorMediaLimits(prompt).blocked).toEqual([]);

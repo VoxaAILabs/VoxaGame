@@ -1,3 +1,4 @@
+export * from "./stage-model.js";
 export * from "./healthy-temp.js";
 export * from "./lock.js";
 export * from "./image-probe.js";

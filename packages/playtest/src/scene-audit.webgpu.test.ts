@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { generateProceduralGlbBuffer } from "@pressmake/core";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -13,7 +15,7 @@ import type { GameplayCanvasProbe } from "./assertion-primitives.js";
 // and MSAA resolve pass. Never import WebGPU modules from an external server.
 const candidate = `
 import * as THREE from "three";
-import { mountOriginalThreeGame, createWetAsphaltSurfaceAsync, type WetAsphaltSurfaceHandle } from "@pressmake/three-runtime";
+import { mountOriginalThreeGame, createWetAsphaltSurfaceAsync, createConfiguredGltfLoader, loadConfiguredGlb, type WetAsphaltSurfaceHandle } from "@pressmake/three-runtime";
 const sign = new THREE.Mesh(new THREE.BoxGeometry(1.45, 1.05, 0.24), new THREE.MeshBasicMaterial({ color: 0xff0020 }));
 sign.position.set(-1.4, 1.9, 0);
 let road: WetAsphaltSurfaceHandle | undefined;
@@ -36,6 +38,12 @@ async function boot() {
       sign.position.x = x;
       sign.material.color.setHex(color);
       road!.setReflectionsEnabled(enabled);
+    },
+    async showModel(hash: string) {
+      const { scene } = await loadConfiguredGlb(createConfiguredGltfLoader(), "assets/subject.glb", new AbortController().signal, hash);
+      scene.position.set(0, 1, 0);
+      game.scene.add(scene);
+      Object.assign(window, { moveModel: () => { scene.position.x = 500; } });
     },
     async curve() {
       const surface = await createWetAsphaltSurfaceAsync({ backend, geometryKind: "curved" });
@@ -195,6 +203,22 @@ it.for(["webgpu", "webgl2", "native"])("binds the submitted %s action to the liv
     expect(await page.evaluate("window.curve()")).toMatchObject({
       localProbeCaptures: 1, hasWebGpuReflector: false, strategy: { activeStrategy: "probe-only", usesSsr: false },
     });
+    const { glbBuffer } = generateProceduralGlbBuffer({ preset: "crate" });
+    const hash = createHash("sha256").update(glbBuffer).digest("hex");
+    await page.route("**/assets/subject.glb", route => route.fulfill({
+      body: Buffer.from(glbBuffer), contentType: "model/gltf-binary",
+    }));
+    await expect(page.evaluate('window.showModel("' + "0".repeat(64) + '")')).rejects.toThrow(/digest mismatch/);
+    await page.evaluate('window.showModel("' + hash + '")');
+    const modelHashes = async () => {
+      const frame = await page.evaluate<{ audit: unknown }>(
+        "window.__pmCaptureGameplayAuditFrame(() => " + IN_PAGE_RUN_SCENE_AUDIT_FN + ")",
+      );
+      return parseSceneAuditViewportReport(frame.audit, "desktop")?.visibleModelHashes;
+    };
+    expect(await modelHashes()).toEqual([hash]);
+    await page.evaluate("window.moveModel()");
+    expect(await modelHashes()).toEqual([]);
     await page.close();
     expect(errors).toEqual([]);
   } finally {
