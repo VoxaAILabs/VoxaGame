@@ -1,3 +1,4 @@
+import type { PlaytestEvidence } from "./playtest.js";
 import { z } from "zod";
 import { SafeNonNegativeIntSchema } from "./artifact.js";
 import { assertSafeRelativePosixPath, isValidSha256Hex } from "./codec.js";
@@ -188,6 +189,21 @@ export const CreationJobReceiptSchema = z
     depthMode: CreationDepthModeSchema.optional(),
     budget: DeepCreationBudgetSchema.optional(),
     stageReceipts: z.array(StageExecutionReceiptSchema).max(32).optional(),
+    startedAtIso: z.string().datetime().optional(),
+    endedAtIso: z.string().datetime().optional(),
+    pausedAtIso: z.string().datetime().optional(),
+    pausedMs: SafeNonNegativeIntSchema.optional(),
+    runs: z.array(StageExecutionReceiptSchema).max(64).optional(),
+    checkpoint: z.object({
+      revision: SafeNonNegativeIntSchema, casVersion: SafeNonNegativeIntSchema,
+      artifactDigestHex: z.string().refine(isValidSha256Hex),
+      attemptId: z.string().min(1),
+    }).strict().optional(),
+    machineChecks: z.array(z.object({
+      revision: SafeNonNegativeIntSchema, artifactDigestHex: z.string().refine(isValidSha256Hex),
+      webgpu: z.enum(["pending", "satisfied", "unmet"]).optional(),
+      blender: z.enum(["pending", "satisfied", "unmet"]).optional(),
+    }).strict()).max(128).optional(),
     shadowScores: z.array(StageShadowScoreRecordSchema).max(64).optional(),
     blenderJobReceipts: z.array(z.string().trim().min(1).max(200)).max(64).optional(),
     paused: z.boolean().optional(),
@@ -282,4 +298,37 @@ export function deriveVisualDeliveryState(receipt: CreationJobReceipt): VisualDe
     return "visual_review_pending";
   }
   return "playable_draft";
+}
+
+/** Optional on legacy bundles. Dual captures are reviewed and hashed as one ordered set. */
+export function reviewManifestForEvidence(
+  ev: Pick<PlaytestEvidence, "artifactDigestHex" | "seed" | "visualReviewEvidence" |
+    "visualAssessment" | "visualReviewManifests" | "environments">,
+  requireDual = false,
+) {
+  const primary = ev.visualReviewEvidence ?? ev.visualAssessment?.visualReviewEvidence;
+  const captures = ev.visualReviewManifests;
+  if (!captures?.length) return requireDual ? undefined : primary;
+  const desktop = captures.find(m => m.viewport.id === "desktop");
+  const mobile = captures.find(m => m.viewport.id === "mobile");
+  if (!desktop || !mobile || new Set(captures.map(m => m.viewport.id)).size !== captures.length ||
+      captures.some(m => m.artifactDigestHex !== ev.artifactDigestHex || m.seed !== ev.seed ||
+        m.inputTraceDigest !== desktop.inputTraceDigest ||
+        !ev.environments.some(env => env.viewportId === m.viewport.id &&
+          env.viewportWidth === m.viewport.width && env.viewportHeight === m.viewport.height)) ||
+      (primary && (primary.viewport.id !== "desktop" ||
+        primary.frames.length !== desktop.frames.length ||
+        primary.frames.some((f, i) => f.sha256Hex !== desktop.frames[i]?.sha256Hex ||
+          f.relPath !== desktop.frames[i]?.relPath)))) return undefined;
+  const frames: VisualReviewEvidenceFrame[] = [];
+  for (let i = 0; i < Math.max(...captures.map(m => m.frames.length)); i++) {
+    for (const m of captures) {
+      const frame = m.frames[i];
+      if (!frame) continue;
+      const { id, width, height } = m.viewport;
+      frames.push({ ...frame, id: [id, width, height, m.backend, i, frame.id].join("-").slice(0, 120) });
+    }
+  }
+  const result = VisualReviewEvidenceManifestSchema.safeParse({ ...desktop, frames });
+  return result.success ? result.data : undefined;
 }

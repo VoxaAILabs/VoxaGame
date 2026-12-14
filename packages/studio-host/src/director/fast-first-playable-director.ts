@@ -1309,3 +1309,16 @@ export function projectFastPlanToOriginalIdeaDirection(plan: FastFirstPlayablePl
     directorSpec: plan.compactDirectorSpec,
   };
 }
+
+/** A small execution brief. The complete, authoritative brief stays on the job and command. */
+export function bootstrapPlayableScope(prompt: string): string {
+  const { intentRecord: { firstPlayableScope }, capabilityModules } = planFastFirstPlayable({ prompt });
+  return [
+    "First playable only. Within 60s write the runnable entry FIRST using built-in runtime modules.",
+    "Keep the start flow, a clear objective, real controls, reachable feedback, restart and touch controls in both viewports.",
+    "For driving include steering, throttle, brake, drift, a short route and chase camera.",
+    ...(capabilityModules.length ? ["Compose the existing modules: " + capabilityModules.join(", ")] : []),
+    firstPlayableScope.coreAction, firstPlayableScope.primaryOutcome, firstPlayableScope.restartPath,
+    "Verify the slice immediately. Stop when promotable. Defer expanded maps, asset batches and visual polishing.",
+  ].join("\\n");
+}

@@ -103,6 +103,7 @@ export class StudioWorkerBridge {
   private workerGeneration = 0;
   private startup: Promise<{ pid: number }> | undefined;
   private shutdown?: Promise<void>;
+  private readonly activeReviews = new Map<string, AbortController>();
   private readonly activePlaySessionOperations = new Map<string, AbortController>();
   private playSessions?: PlaySessionBackend;
   private readonly pendingRpc = new Map<
@@ -258,6 +259,8 @@ export class StudioWorkerBridge {
         this.activePlaytests.clear();
         for (const [, entry] of this.activeSharedVerifications) entry.ac.abort();
         this.activeSharedVerifications.clear();
+        for (const ac of this.activeReviews.values()) ac.abort();
+        this.activeReviews.clear();
         for (const ac of this.activePlaySessionOperations.values()) ac.abort();
         this.activePlaySessionOperations.clear();
         void playSessions?.closeAll().catch(() => {});
@@ -425,6 +428,25 @@ export class StudioWorkerBridge {
           return;
         }
 
+        if (msg.type === "cancel_visual_review") {
+          this.activeReviews.get(msg.requestId)?.abort();
+          return;
+        }
+        if (msg.type === "run_visual_review") {
+          const { requestId } = msg;
+          if (this.activeReviews.has(requestId)) return;
+          const ac = new AbortController();
+          this.activeReviews.set(requestId, ac);
+          const finish = (response?: { modelId: string; text: string }) => {
+            if (this.port !== mainPort || this.activeReviews.get(requestId) !== ac) return;
+            this.activeReviews.delete(requestId);
+            this.safePost({ type: "visual_review_result", requestId,
+              ...(response && !ac.signal.aborted ? { response } : {}) });
+          };
+          if (!this.opts.aiRuntime) finish();
+          else void this.opts.aiRuntime.runVisualReview(msg, ac.signal).then(finish, () => finish());
+          return;
+        }
         if (msg.type === "run_agent_turn") {
           if (!this.opts.aiRuntime) {
             this.safePost({
@@ -856,6 +878,8 @@ export class StudioWorkerBridge {
     for (const [, entry] of this.activePlaytests) entry.ac.abort();
     this.activePlaytests.clear();
     for (const [, entry] of this.activeSharedVerifications) entry.ac.abort();
+    for (const ac of this.activeReviews.values()) ac.abort();
+    this.activeReviews.clear();
     for (const ac of this.activePlaySessionOperations.values()) ac.abort();
     this.activePlaySessionOperations.clear();
     for (const [, entry] of this.activeAgentRuns) entry.ac.abort();

@@ -30,3 +30,5 @@ export * from "./claude-code/index.js";
 export * from "./acp/index.js";
 
 export { MediaGenerationHttpError, redactMediaProviderText } from "./media-network.js";
+
+export * from "./cli-visual-critic.js";

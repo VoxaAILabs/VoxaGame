@@ -1191,6 +1191,7 @@ describe("Wave 3D deep creation stage timeline — observable events, pause/resu
       jobId: "job-wave3d-1",
       depthMode: "deep-aaa",
       activeStage: "asset-production",
+      hasOwner: true, heartbeatAtIso: new Date().toISOString(),
       stageReceipts: [
         {
           stage: "bootstrap-playable",
@@ -1239,6 +1240,18 @@ describe("Wave 3D deep creation stage timeline — observable events, pause/resu
       ...overrides,
     };
   }
+
+  it("withdraws stale, orphaned and terminal controls even when an earlier critic receipt was running", () => {
+    setActiveWorkbenchLocale("en-US");
+    const active = makeDeepProgressFixture();
+    for (const patch of [{ hasOwner: false }, { terminal: true }, { heartbeatAtIso: "2000-01-01T00:00:00Z" }]) {
+      const ui = projectDeepStageTimelinePresentation({ ...active, ...patch });
+      expect(ui.showControlBar).toBe(false);
+      expect(ui.stages.some(step => step.status === "running")).toBe(false);
+      expect(ui.headline).not.toMatch(/[\u4e00-\u9fff]/);
+    }
+    setActiveWorkbenchLocale("zh-CN");
+  });
 
   it("renders single-row neutral pause/resume & stop controls for deep-aaa/auto-refine, honest stage counts, and unmet Blender hint (only flipping paused on host ACK)", async () => {
     const store = new LiveGrowthStateStore();
@@ -1421,7 +1434,7 @@ describe("Wave 3D deep creation stage timeline — observable events, pause/resu
   });
 
   it("wires depthMode, pauseDeepCreation, resumeDeepCreation, and cancelDeepCreation cleanly in createTurnController", async () => {
-    const submitAgentTurn = vi.fn(async () => ({ workspaceConflict: true }));
+    const submitAgentTurn = vi.fn(async (_request: unknown) => ({ workspaceConflict: true }));
     const pauseCreationJob = vi.fn(async () => ({ ok: true, paused: true }));
     const resumeCreationJob = vi.fn(async () => ({ ok: true, paused: false }));
     const cancelCreationJob = vi.fn(async () => ({ ok: true, cancelled: true }));
@@ -1490,6 +1503,8 @@ describe("Wave 3D deep creation stage timeline — observable events, pause/resu
       onLiveStageProgress,
     });
 
+    await turns.runAiAgentTurn("Build an AAA WebGPU game");
+    expect(submitAgentTurn.mock.calls.at(-1)?.[0]).not.toHaveProperty("depthMode");
     turns.setCreationDepthMode("deep-aaa", true);
     expect(turns.getCreationDepthMode()).toBe("deep-aaa");
     expect(turns.getComposerEffortMode()).toBe("deep");
@@ -1709,6 +1724,7 @@ describe("Wave 3D deep creation stage timeline — observable events, pause/resu
       jobId: "job-wave3e-ui",
       depthMode: "deep-aaa",
       activeStage: "asset-production",
+      hasOwner: true, heartbeatAtIso: new Date().toISOString(),
       stageReceipts: [
         {
           stage: "bootstrap-playable",

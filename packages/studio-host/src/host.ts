@@ -37,6 +37,8 @@ import {
   assertLocalNonNetworkRootAsync,
   assertNoSymlinkPath,
   createLocalBlenderExecutor,
+  LedgerConflictError,
+  withExclusiveWorkspaceLock,
   deleteProjectCustomSkill,
   ensureSealedArtifactForRevision,
   isProcessAlive,
@@ -331,11 +333,16 @@ import {
 } from "./verification/visual-critic.js";
 import {
   registerPrepareOriginalClockSample,
+  scheduleCreationReview,
   type AgentTurnVisualCriticConfig,
 } from "./host/turn-helpers/agent-turn.js";
+import { CreationJobManager, isTerminalCreationJob } from "./director/creation-job.js";
 import type { AssetProductionJobManager } from "./director/asset-production-jobs.js";
 import {
   cancelCreationJobOp,
+  prewarmBlender,
+  refreshCreationChecks,
+  emitLiveStageProgressForProjectOp,
   getCreationJobProgressOp,
   openOrGetAssetProductionJobManagerOp,
   pauseCreationJobOp,
@@ -1419,6 +1426,12 @@ export class StudioHost {
       }
 
       const snap = await this.getProjectState();
+      if (snap.pointers.previewRev && !opened.needsRepair && !opened.busyByOtherProcess) {
+        const saved = await CreationJobManager.load(opened.canonicalWorkspaceDir).catch(() => null);
+        if (saved?.getReceipt().checkpoint && !isTerminalCreationJob(saved.getReceipt())) {
+          scheduleCreationReview(this.opsCtx, this.activeProject, saved);
+        }
+      }
       this.emit({
         type: "project_state_changed",
         bootstrapState: snap.bootstrapState,
@@ -1457,6 +1470,14 @@ export class StudioHost {
     }
   }
 
+  prewarmBlenderCapabilities(): void {
+    prewarmBlender(this.blenderExecutor);
+  }
+
+  async awaitCreationReview(): Promise<void> {
+    await this.activeProject?.backgroundReview?.settled;
+  }
+
   getBlenderExecutor(): BlenderAssetExecutor | undefined {
     return this.blenderExecutor;
   }
@@ -1477,6 +1498,17 @@ export class StudioHost {
       resumeCreationJobOp(this.opsCtx, rawReq, signal, (manager, stage, ctx) => {
         const receipt = manager.getReceipt();
         const base = this.resolveCurrentSourceRev(ctx);
+        if (receipt.checkpoint) {
+          const saved = receipt.checkpoint;
+          if (base.revision !== saved.revision || base.casVersion !== saved.casVersion ||
+              ctx.ledger.getRevision(receipt.projectId, base.revision)?.artifactDigestHex !== saved.artifactDigestHex) {
+            throw new LedgerConflictError("Paused creation checkpoint is stale");
+          }
+          return manager.resumeJob().then(() => {
+            scheduleCreationReview(this.opsCtx, ctx, manager);
+            return manager.buildLiveStageProgressSnapshot();
+          });
+        }
         // The resumed turn is itself a tracked write. Only acknowledge after its session.run starts.
         return new Promise<LiveStageProgressSnapshot>((resolve, reject) => {
           const turn = this.submitAgentTurn({
@@ -1619,7 +1651,10 @@ export class StudioHost {
       throw new Error(`Turn token "${turnToken}" is already active`);
     }
     const abortController = new AbortController();
-    const settledPromise = Promise.resolve().then(() => {
+    const previous = ctx.backgroundReview;
+    previous?.controller.abort(new Error("Superseded by creator edit"));
+    const settledPromise = Promise.resolve().then(async () => {
+      if (previous) await previous.settled;
       abortController.signal.throwIfAborted();
       this.assertNotClosing(ctx);
       return run(abortController);
@@ -3922,6 +3957,23 @@ export class StudioHost {
           } else {
             handoffResult.nextSession?.close();
           }
+        }
+        if (res.committed && !res.replayed && !res.workspaceSyncPending && !res.workspaceSyncSuperseded &&
+            !ctx.activeCreationJob && ctx.project.skeletonId === "blank" && res.revision && res.evidence?.promotable &&
+            res.publication && res.revision.revision > 1 && this.activeProject === ctx && !this.closingProjects.has(ctx)) {
+          const { revision, publication, evidence } = res;
+          await withExclusiveWorkspaceLock(ctx.store.locksDir, ctx.canonicalWorkspaceDir, async () => {
+            const job = await CreationJobManager.load(ctx.canonicalWorkspaceDir);
+            if (!job || job.getReceipt().projectId !== ctx.project.projectId || !job.getReceipt().playabilityVerified ||
+                ctx.activeCreationJob || this.activeProject !== ctx || this.closingProjects.has(ctx)) return;
+            const live = ctx.ledger.getProjectSyncState(ctx.project.projectId);
+            if (live?.workerEpoch !== publication.workerEpoch || live.activeAttemptId ||
+                live.casVersion !== publication.casVersion || live.previewRev !== revision.revision) return;
+            await refreshCreationChecks(ctx, job, revision, evidence, publication.casVersion, res.attemptId, true);
+            emitLiveStageProgressForProjectOp(this.opsCtx, ctx, job);
+          }).catch(() => {
+            // A stale projection must never invalidate a published edit. SQLite checks remain authoritative.
+          });
         }
         if (!res.committed) {
           const candidateRev =
