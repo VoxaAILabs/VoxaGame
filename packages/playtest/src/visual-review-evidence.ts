@@ -17,6 +17,16 @@ import { sha256Hex } from "@pressmake/protocol/node";
 import { decodeStandardPngRgba } from "./png.js";
 import type { ViewportQuality } from "./quality-gate.js";
 
+/** Bind extra diagnostics to the same pixels as the selected action, outside the signed input trace. */
+export function collectRenderObservations(runs: readonly ViewportQuality[]) {
+  return runs.flatMap(({ viewport, frames, runtime }) => {
+    const frame = runtime.sceneAudit?.actionFrame;
+    if (!runtime.renderObservation || !frame || frame.tick !== frames.actionTick ||
+        !frames.actionPng || frame.sha256Hex !== sha256Hex(frames.actionPng)) return [];
+    return [{ viewport, tick: frame.tick, sha256Hex: frame.sha256Hex, ...runtime.renderObservation }];
+  });
+}
+
 /**
  * Strictly enumerates host-side black-box capture origins.
  * Game self-reported PNGs or agent-supplied images are NEVER permitted here.

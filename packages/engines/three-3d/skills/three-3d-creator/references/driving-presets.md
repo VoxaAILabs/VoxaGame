@@ -258,7 +258,7 @@ import { createWindowFacadeMaterial } from "@pressmake/three-runtime/facade-mate
 import { createKitbashDressing } from "@pressmake/three-runtime/scene-dressing";
 import { createHeroPresentation, createSignatureEffects } from "@pressmake/three-runtime/hero-presentation";
 
-export function mountNightStreet(
+export async function mountNightStreet(
   renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.PerspectiveCamera,
   track: SplineRoadTrack, bus: ContactBus, seed: number,
 ) {
@@ -266,13 +266,16 @@ export function mountNightStreet(
     look: "unbound-neon", preset: "night-city", assets: { hdrUrl: "./assets/art-kit/hdri/night-city.hdr" },
   });
   const road = createPathSurface(scene, track, {
-    look: "unbound-neon", wetness: { intensity: 0.78, coplanar: true, renderer },
+    look: "unbound-neon",
     maps: {
       albedoUrl: "./assets/art-kit/pbr/asphalt_diff.jpg",
       normalUrl: "./assets/art-kit/pbr/asphalt_nor.jpg",
       roughnessUrl: "./assets/art-kit/pbr/asphalt_rough.jpg",
     },
   });
+  // This standalone example receives an actual WebGLRenderer. In a shell pass game.activeBackend.
+  const wet = await road.bindWetLayer({ backend: "webgl2", wetness: 0.78 });
+  world.environment?.bindWetSurface(wet);
   const facade = createWindowFacadeMaterial({ quality: "near", roomDepth: 0.32 });
   const skyline = createKitbashDressing(scene, {
     look: "unbound-neon", style: "urban-canyon", glbUrl: "./assets/art-kit/models/city_kit.glb", distantSkyline: true, seed, track,
@@ -282,14 +285,17 @@ export function mountNightStreet(
   });
   world.setHeroObject(hero.root);
   const fx = createSignatureEffects(scene, bus, { look: "unbound-neon", heroMount: hero.body, track });
-  return { world, road, facade, skyline, hero, fx };
+  return { world, road, wet, facade, skyline, hero, fx };
 }
 ```
 
 ## Driving guardrails
+- Update `wet.update(dt, camera, scene, renderer)` once per frame. Keep one path mesh through banks and crests. Never stack a flat reflector. Use one weather owner for rain.
+- Use ready local Blender/Env output for v1. Load custom GLBs with `createConfiguredGltfLoader`. Prefer `loadModelForRole` with reduced levels for opponents. Check draw telemetry. Pass the interpolated root as `subject` to the follow camera capability and register solid blockers as `occluders`.
+- Emit `land` once on touchdown after `air_takeoff` for the same object. Ground travel uses real `ground_carve` contacts.
 - **120 Hz fixed-step presentation (MUST)**: Custom `while (accumulator >= FIXED_DT)` loops MUST interpolate player/rival poses via `@pressmake/game-sdk` `createFixedStepPresentation` (`lerpPresentationValue`/`lerpPresentationAngle`), `capture()` per step, `reset()` on spawn/recovery/restart, **one** `sample(alpha)`/frame for hero, rivals, chase camera & VFX, and continuous `renderTime += frameDt` for shake/ripples/rain (never stepped `simTime`).
 - **Mainstream racing chase camera (MUST)**: Keep default `chase` camera horizontally centered on straights (no permanent lateral offset; restrained corner/drift swing only) at **1.8–2.1× vehicle height** (supercars/sedans: `y ≈ 2.4–2.7m`, back `5.8–6.8m`, look-at `12–18m` ahead at `y ≈ 1.1–1.3m`; narrow/portrait adds `~0.25m` height & pullback) to clear the roof, frame the car in the lower third, and reveal corners, boost pads, and rivals. Never default to `<1.8m` showroom/beauty angles.
 - Banked clearance: anchor cliffs/buildings deep (`y <= -12m` / `-35m`), tilt/lower bridge crossbeams under banked turns (`roadHalfWidth * Math.sin(|bank|) + 0.9m`).
-- Kart rivals must reuse the hero GLB via `cloneHeroAssetForOpponent` with distinct livery/numbers; open cockpits always show a driver.
+- Clone only a reduced opponent model with distinct livery/numbers via `cloneHeroAssetForOpponent`; open cockpits always show a driver.
 - Articulated hero vehicles (zero-Blender 100K/2K/Draco): generate with `assetProfile: "articulated-vehicle"` + `assetTier: "hero"`, process with `role: "vehicle_prop"` + `budgetTier: "hero"`, and bind rolling/steering via `createVehicleWheelRigController` / `mountVehicleWheelRig` (`deltaDistance / radius`, front-only `steerPivot`, spinning `spinPivot`, stationary brake calipers on `steerPivot`). Never drive welded wheels (`readyForAnimation: false`); mount `wheelMode: "pbr-replacement"` wheels only onto clean wheel-less chassis using `wheelFit`.
 - Call `breakTrack()` / `fx.reset()` on drift end or respawn.

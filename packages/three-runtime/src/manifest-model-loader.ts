@@ -330,6 +330,99 @@ export function fitGlbToSlot(
   }
 }
 
+export interface ModelLod {
+  readonly level: number;
+  readonly url: string;
+  readonly sha256?: string;
+}
+export type ModelRole = "primary" | "supporting" | "distant";
+
+/** LOD 0 is the highest resolution. Never silently use raw intermediates or
+ * pay for a primary mesh when a reduced level was requested. */
+export function selectModelLod(levels: readonly ModelLod[], role: ModelRole): ModelLod {
+  const choices = levels.filter(l => Number.isSafeInteger(l.level) && l.level >= 0 &&
+    l.url.trim() && !/(?:^|[./_-])raw\.glb(?:[?#]|$)/i.test(l.url) &&
+    (role === "primary" || l.level > 0)).sort((a, b) => a.level - b.level);
+  const chosen = role === "distant" ? choices.at(-1) : choices[0];
+  if (!chosen || (role === "primary" && chosen.level !== 0)) throw new Error("No suitable LOD for " + role);
+  return chosen;
+}
+
+/** Load just the selected level, fail closed on decoding or integrity errors,
+ * and count actual main-camera draws separately from scene attachment. */
+export async function loadModelForRole(options: {
+  slotId: string; role: ModelRole; levels: readonly ModelLod[];
+  camera: THREE.Camera; parent?: THREE.Object3D; signal?: AbortSignal;
+}) {
+  const selected = selectModelLod(options.levels, options.role);
+  const signal = options.signal ?? new AbortController().signal;
+  const gltf = await loadConfiguredGlb(createConfiguredGltfLoader(), selected.url, signal, selected.sha256);
+  const root = gltf.scene;
+  const release = () => disposeLoadedObjects(gltfScenes(gltf));
+  if (signal.aborted) { release(); signal.throwIfAborted(); }
+  const stats = { slotId: options.slotId, role: options.role, level: selected.level,
+    verifiedSha256: selected.sha256?.toLowerCase() ?? null, meshes: 0, triangles: 0, mainDraws: 0 };
+  const detach: (() => void)[] = [];
+  const drawn = new Set<THREE.Mesh>();
+  const frustum = new THREE.Frustum();
+  const clip = new THREE.Matrix4();
+  root.traverse(node => {
+    const mesh = node as THREE.Mesh;
+    if (!mesh.isMesh) return;
+    const count = mesh.geometry.index?.count ?? mesh.geometry.getAttribute("position")?.count ?? 0;
+    stats.triangles += Math.floor(count / 3);
+    stats.meshes++;
+    const prior = mesh.onAfterRender;
+    const observe: typeof prior = function(this: THREE.Mesh, ...args) {
+      prior.apply(this, args);
+      if (args[2] === options.camera) {
+        stats.mainDraws++;
+        drawn.add(this);
+      }
+    };
+    mesh.onAfterRender = observe;
+    detach.push(() => { if (mesh.onAfterRender === observe) mesh.onAfterRender = prior; });
+  });
+  if (!stats.triangles) { release(); throw new Error("Selected LOD contains no triangle geometry"); }
+  root.userData.pmLoadedAsset = stats;
+  root.userData.assetSlotId = options.slotId;
+  options.parent?.add(root);
+  let disposed = false;
+  return {
+    root, animations: gltf.animations,
+    getTelemetry: () => {
+      let parent = root.parent;
+      while (parent?.parent) parent = parent.parent;
+      const mounted = !disposed && !!(parent as THREE.Scene | null)?.isScene;
+      let visibleMeshes = 0;
+      if (mounted && drawn.size) {
+        const { camera } = options;
+        camera.updateWorldMatrix(true, false);
+        root.updateWorldMatrix(true, true);
+        frustum.setFromProjectionMatrix(clip.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse),
+          camera.coordinateSystem);
+        for (const mesh of drawn) {
+          if (!hasVisibleBoundsAncestry(mesh) || !camera.layers.test(mesh.layers)) continue;
+          const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+          if (materials.some(m => m.visible && (!m.transparent || m.opacity > 0)) && frustum.intersectsObject(mesh)) {
+            visibleMeshes++;
+          }
+        }
+      }
+      // Draw history + current frustum eligibility. This cannot assert depth-test pixel coverage.
+      return { ...stats, loaded: !disposed, mounted, visibleMeshes, visibleInMainPass: visibleMeshes > 0 };
+    },
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      root.removeFromParent();
+      drawn.clear();
+      for (const fn of detach) fn();
+      release();
+    },
+  };
+}
+
 export interface ManifestModelSlotLike {
   readonly slotId: string;
   readonly kind: string;
@@ -551,6 +644,7 @@ export async function preloadManifestModels(
         ? fitGlbToSlot(gltf.scene, { ...fitOpts, animations })
         : null;
       const scene = fitted ? fitted.root : gltf.scene;
+      scene.userData.pmLoadedAsset = true;
       if (scene && scene.userData && scene.userData.assetSlotId === undefined) {
         scene.userData.assetSlotId = slot.slotId;
       }

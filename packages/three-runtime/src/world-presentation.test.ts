@@ -711,6 +711,9 @@ describe("Phase 4 World Presentation & Lighting Suite", () => {
       expect(path.chevronsGroup).toBeNull();
       expect(path.gantryGroup).toBeNull();
       expect(path.wetRoad?.isPlanarActive()).toBe(true);
+      const surfaces: THREE.Object3D[] = [];
+      path.group.traverseVisible(o => { if ((o as THREE.Mesh).isMesh) surfaces.push(o); });
+      expect(surfaces).toEqual([path.roadMesh]);
       expect((path.wetRoad!.reflector!.material as THREE.ShaderMaterial).transparent).toBe(true);
       path.wetRoad!.setTier("mobile-portrait");
       expect(path.wetRoad!.isPlanarActive()).toBe(false);
@@ -723,6 +726,31 @@ describe("Phase 4 World Presentation & Lighting Suite", () => {
 
       path.update(1.2, { position: [0, 0, -40], speed: 32 });
       path.dispose();
+    });
+
+    it("binds wet PBR to the original crowned mesh and restores it without duplicating geometry", async () => {
+      const scene = new THREE.Scene();
+      const track = makeCurvedTrack({ closed: true });
+      const path = createPathSurface(scene, track, { materialMode: "pbr" });
+      const dry = path.material as THREE.MeshPhysicalMaterial;
+      expect([dry.map, dry.roughnessMap, dry.normalMap].every(Boolean)).toBe(true);
+      const geo = path.roadMesh.geometry;
+      const meters = geo.getAttribute("surfaceMeters");
+      expect(meters.getX(0)).toBeLessThan(0);
+      expect(meters.getX(3)).toBeGreaterThan(0);
+      expect(meters.getY(meters.count - 1)).toBeCloseTo(geo.userData.surfaceLength, 2);
+      const wet = await path.bindWetLayer({ backend: "webgpu", wetness: 0.6 });
+      try {
+        expect(wet.mesh).toBe(path.roadMesh);
+        expect(wet.mesh.geometry).toBe(geo);
+        expect(wet.getState().strategy.activeStrategy).toBe("probe-only");
+        await expect(path.bindWetLayer({})).rejects.toThrow();
+        wet.setRainIntensity(1);
+        expect(wet.getState().wetness).toBe(0.6);
+        wet.dispose();
+        expect(path.roadMesh.material).toBe(dry);
+        expect(path.roadMesh.parent).toBe(path.group);
+      } finally { path.dispose(); }
     });
 
     it("joins a crowned closed loop with integer texture repeats and identical seam normals", () => {

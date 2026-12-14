@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import { markOpaqueRuntimeModule } from "../../runtime-session.js";
-import { createFollowCamera3C, type CameraTargetState, type FollowCamera3C } from "../../camera-3c.js";
+import { computeVisibleObjectBounds } from "../../manifest-model-loader.js";
+import { createSceneLensResolver, createOcclusionSolver, createSubjectFramer, createFollowCamera3C, type CameraTargetState, type FollowCamera3C } from "../../camera-3c.js";
 import type { ContactBus } from "../../contact-bus.js";
 import {
   computeCraftCameraSafeFrame,
@@ -122,6 +123,12 @@ export const FOLLOW_CAMERA_3C_PARAMETERS: readonly RuntimeDeclaredParameterSpec[
 ];
 
 export interface FollowCamera3CCapabilityState {
+  readonly targetX?: number;
+  readonly targetY?: number;
+  readonly targetZ?: number;
+  readonly followHeading?: number;
+  readonly speed?: number;
+  readonly acceleration?: number;
   readonly posX: number;
   readonly posY: number;
   readonly posZ: number;
@@ -148,7 +155,10 @@ export interface FollowCamera3CCapabilityOptions {
   readonly occluders?: readonly THREE.Object3D[];
   /** Optional staged camera for all shots. The owner advances it and sets its subject anchor. */
   readonly cameraStager?: CraftCameraStagerHandle;
-  /** Automatically apply 9:16 portrait safe-frame pullback when camera aspect < 1 (opt-in). */
+  /** The rendered subject, or its current world bounds after animation. */
+  readonly subject?: THREE.Object3D;
+  readonly subjectBounds?: () => THREE.Box3;
+  /** Narrow viewports default to a larger lower inset for touch controls. */
   readonly portraitSafeFrame?: boolean;
 }
 
@@ -187,6 +197,10 @@ export function createFollowCamera3CCapability(
     }
     return { x: 0, y: 0, z: 0, heading: 0, speed: 0, carveAngle: 0, boosting: false };
   };
+  const frame = options.camera && createSubjectFramer(options.camera);
+  const sceneLens = options.camera && !options.occluders && !options.occlusionDistanceProvider && createSceneLensResolver(options.camera);
+  const bounds = new THREE.Box3();
+  const occlusion = createOcclusionSolver({ occluders: options.occluders ?? [], margin: 0.3, probeRadius: 0.12, recoverRate: 9 });
   let rig: FollowCamera3C | null = null;
   if (options.camera && options.terrain && options.contactBus) {
     rig = createFollowCamera3C(options.camera, options.terrain, options.contactBus, {
@@ -247,6 +261,8 @@ export function createFollowCamera3CCapability(
           : (recipeShot?.fov ?? 60);
       const desired = computeDesired(target, dist, height, 0, ctx.getParam("reducedMotion") === true);
       return {
+        targetX: target.x, targetY: target.y, targetZ: target.z,
+        followHeading: target.heading, speed: target.speed, acceleration: 0,
         posX: desired.x,
         posY: desired.y,
         posZ: desired.z,
@@ -273,7 +289,21 @@ export function createFollowCamera3CCapability(
       const damping = (ctx.getParam("cameraDamping") as number | undefined) ?? 9.0;
       const reducedMotion = ctx.getParam("reducedMotion") === true;
 
-      const desired = computeDesired(target, dist, height, driftLateralOffset, reducedMotion);
+      // Move the arm's origin by the full measured displacement (also handles reverse,
+      // teleport and varying simulation rates). Only local boom motion is damped.
+      const dx = target.x - (state.targetX ?? target.x);
+      const dy = target.y - (state.targetY ?? target.y);
+      const dz = target.z - (state.targetZ ?? target.z);
+      const turn = target.heading - (state.followHeading ?? target.heading);
+      const followHeading = target.heading - THREE.MathUtils.clamp(
+        Math.atan2(Math.sin(turn), Math.cos(turn)) * Math.exp(-damping * fixedDt), -0.5, 0.5);
+      const acceleration = damp(state.acceleration ?? 0, THREE.MathUtils.clamp(
+        (target.speed - (state.speed ?? target.speed)) / Math.max(fixedDt, 0.001), -20, 20), 5, fixedDt);
+      const localSlip = damp(state.lateralOffset, reducedMotion ? 0 :
+        THREE.MathUtils.clamp(target.slip ?? target.carveAngle, -1, 1) * driftLateralOffset, damping, fixedDt);
+      const desired = computeDesired({ ...target, heading: followHeading,
+        slip: localSlip / Math.max(0.001, driftLateralOffset) },
+        dist + (reducedMotion ? 0 : Math.max(0, acceleration) * 0.025), height, driftLateralOffset, reducedMotion);
 
       let effX = desired.x;
       let effY = desired.y;
@@ -293,22 +323,30 @@ export function createFollowCamera3CCapability(
         }
       }
 
-      const posX = damp(state.posX, effX, damping, fixedDt);
-      const posY = damp(state.posY, effY, damping, fixedDt);
-      const posZ = damp(state.posZ, effZ, damping, fixedDt);
-      const lookX = damp(state.lookX, desired.lookX, damping * 1.25, fixedDt);
-      const lookY = damp(state.lookY, desired.lookY, damping * 1.25, fixedDt);
-      const lookZ = damp(state.lookZ, desired.lookZ, damping * 1.25, fixedDt);
+      // Rotate the previous boom and aim with the smoothed frame. Damping their
+      // world coordinates would cut the corner through the subject on hard turns.
+      const yaw = followHeading - (state.followHeading ?? followHeading);
+      const c = Math.cos(yaw), s = Math.sin(yaw);
+      const rotateX = (x: number, z: number) => target.x + c * (x + dx - target.x) + s * (z + dz - target.z);
+      const rotateZ = (x: number, z: number) => target.z - s * (x + dx - target.x) + c * (z + dz - target.z);
+      const posX = occlusionPullback > 0 ? effX : damp(rotateX(state.posX, state.posZ), effX, damping, fixedDt);
+      const posY = occlusionPullback > 0 ? effY : damp(state.posY + dy, effY, damping, fixedDt);
+      const posZ = occlusionPullback > 0 ? effZ : damp(rotateZ(state.posX, state.posZ), effZ, damping, fixedDt);
+      const lookX = damp(rotateX(state.lookX, state.lookZ), desired.lookX, damping * 1.25, fixedDt);
+      const lookY = damp(state.lookY + dy, desired.lookY, damping * 1.25, fixedDt);
+      const lookZ = damp(rotateZ(state.lookX, state.lookZ), desired.lookZ, damping * 1.25, fixedDt);
 
       const boostFactor = target.boosting ? Math.max(0.7, target.boost ?? 1) : (target.boost ?? 0);
       const desiredFov = baseFov + (reducedMotion ? 0 : boostFovKick * boostFactor);
       const currentFov = damp(state.currentFov, desiredFov, damping * 0.85, fixedDt);
-      const lateralOffset = damp(state.lateralOffset, desired.lateral, damping * 0.7, fixedDt);
+      const lateralOffset = localSlip;
       const trauma = Math.max(0, state.trauma * Math.exp(-2.4 * fixedDt));
       const lagMeters = Math.hypot(posX - effX, posY - effY, posZ - effZ);
 
       return {
         state: {
+          targetX: target.x, targetY: target.y, targetZ: target.z,
+          followHeading, speed: target.speed, acceleration,
           posX,
           posY,
           posZ,
@@ -364,7 +402,7 @@ export function createFollowCamera3CCapability(
         let lookAt = anchor as readonly [number, number, number];
         let fov = readonlyState.currentFov;
 
-        if (options.portraitSafeFrame === true && options.camera.aspect > 0 && options.camera.aspect < 1) {
+        if (options.portraitSafeFrame !== false && !options.subject && !options.subjectBounds && options.camera.aspect > 0 && options.camera.aspect < 1) {
           const shot = RUNTIME_ART_RECIPE_BINDINGS["kinetic-arcade-coastal"].cameraComposition.coreAction;
           const backward = new THREE.Vector3().fromArray(position).sub(new THREE.Vector3().fromArray(anchor));
           const safe = computeCraftCameraSafeFrame(
@@ -379,6 +417,24 @@ export function createFollowCamera3CCapability(
         options.camera.fov = fov;
         options.camera.updateProjectionMatrix();
         options.camera.lookAt(...lookAt);
+        const box = options.subjectBounds?.() ?? (options.subject
+          ? computeVisibleObjectBounds(options.subject, bounds) : null);
+        if (box && frame) {
+          frame(box, { resolveLens(center, lens) {
+            if (sceneLens && options.subject) sceneLens(options.subject, center, lens);
+            else occlusion.resolve(center, lens, 0, lens);
+            if (!options.occlusionDistanceProvider) return;
+            const hit = options.occlusionDistanceProvider(center.toArray(), lens.toArray());
+            const distance = center.distanceTo(lens);
+            if (hit !== null && Number.isFinite(hit) && hit > 0 && hit < distance) {
+              lens.lerp(center, 1 - Math.max(0.01, hit - 0.3) / distance);
+            }
+          } });
+        } else if (options.occluders?.length) {
+          const pivot = new THREE.Vector3(readonlyState.targetX, (readonlyState.targetY ?? 0) + 1, readonlyState.targetZ);
+          occlusion.resolve(pivot, options.camera.position, 0, options.camera.position);
+          options.camera.lookAt(...lookAt);
+        }
       }
     },
 

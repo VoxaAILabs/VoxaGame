@@ -125,6 +125,7 @@ export interface WebGpuPostProcessingHandle {
   readonly qualityTier: WebGpuQualityTier;
   readonly toneMapping: WebGpuToneMappingMode;
   readonly bloomEnabled: boolean;
+  readonly bloomStrength: number;
   readonly ssrEnabled: boolean;
   readonly reducedMotion: boolean;
   setQualityTier(tier: WebGpuQualityTier): void;
@@ -192,14 +193,14 @@ export function getCachedThreeTslModule(): WebGpuTslModuleLike | null {
 
 export async function loadThreeWebGpuNodeModule(): Promise<WebGpuNodeModuleLike> {
   if (cachedWebGpuNodeModule) return cachedWebGpuNodeModule;
-  const mod = (await import("three/webgpu")) as unknown as WebGpuNodeModuleLike;
+  const mod = (await import("./webgpu-modules.js")) as unknown as WebGpuNodeModuleLike;
   cachedWebGpuNodeModule = mod;
   return mod;
 }
 
 export async function loadThreeTslModule(): Promise<WebGpuTslModuleLike> {
   if (cachedTslModule) return cachedTslModule;
-  const mod = (await import("three/tsl")) as unknown as WebGpuTslModuleLike;
+  const mod = (await import("./webgpu-modules.js")) as unknown as WebGpuTslModuleLike;
   cachedTslModule = mod;
   return mod;
 }
@@ -332,7 +333,7 @@ export async function createWebGpuReflectorNode(
 
   try {
     const refNode = tsl.reflector({
-      resolutionScale,
+      resolution: resolutionScale,
       bounces: options.bounces ?? false,
       generateMipmaps: options.generateMipmaps ?? true,
     });
@@ -390,9 +391,9 @@ export async function createWebGpuPostProcessing(
   renderer.toneMappingExposure = baseExposure;
 
   const baseBloomRequested = options.bloom ?? true;
-  const baseBloomStrength = options.bloomStrength ?? 0.34;
+  const baseBloomStrength = options.bloomStrength ?? 0.21;
   const bloomRadius = options.bloomRadius ?? 0.42;
-  const bloomThreshold = options.bloomThreshold ?? 0.92;
+  const bloomThreshold = options.bloomThreshold ?? 1.12;
   let postInstance: WebGpuPostProcessingInstanceLike | null = null;
   let bloomNodeRef: { strength?: { value: number } } | null = null;
   let active = false;
@@ -513,6 +514,9 @@ export async function createWebGpuPostProcessing(
     toneMapping,
     get bloomEnabled() {
       return bloomEnabled && !disposed;
+    },
+    get bloomStrength() {
+      return bloomEnabled && !disposed ? (bloomNodeRef?.strength?.value ?? computeEffectiveBloomStrength()) : 0;
     },
     get ssrEnabled() {
       return ssrEnabled && !disposed;

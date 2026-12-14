@@ -442,10 +442,26 @@ function probePostCapabilities(renderer: THREE.WebGLRenderer) {
   return probeHalfFloatTargets(renderer, Math.max(...Object.values(RENDER_TIER_CONFIGS).map(config => config.msaaSamples)));
 }
 
+/** WebGPU never has a WebGL half-float probe. Use the initialized device
+ * and host adapter classification instead, including real fallback adapters. */
+export function resolveWebGpuTier(
+  probe: { isSoftwareFallback: boolean; confidence: string },
+  textureLimit?: number,
+): "high" | "medium" | "low" {
+  if (probe.isSoftwareFallback || (textureLimit !== undefined && textureLimit < 2048) ||
+      (typeof navigator !== "undefined" && navigator.hardwareConcurrency <= 2)) return "low";
+  // Portrait emulation and window resizes do not change the physical adapter.
+  if (probe.confidence !== "verified" ||
+      (textureLimit !== undefined && textureLimit < 8192)) return "medium";
+  return "high";
+}
+
 export function detectRenderCapabilityTier(
   renderer?: THREE.WebGLRenderer | null,
   viewport?: { readonly width?: number; readonly height?: number },
 ): RenderCapabilityTier {
+  const gpu = (renderer as { webgpuQuality?: string } | null)?.webgpuQuality;
+  if (gpu) return gpu === "high" ? "high-desktop" : gpu === "medium" ? "balanced-laptop" : "low-capability";
   return renderer && !probePostCapabilities(renderer).supported ? "low-capability" : preferredTier(viewport);
 }
 

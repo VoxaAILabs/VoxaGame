@@ -498,7 +498,9 @@ async function attachZeroExternalNetworkGuard(context: BrowserContext): Promise<
 async function prepareDeterministicStarterFixture(workspaceDir: string): Promise<void> {
   const mainPath = path.join(workspaceDir, "src", "main.ts");
   const original = await readFile(mainPath, "utf8");
-  const patched = original.replace(
+  // This fixture asserts WebGL2 context identity and GL resource counts.
+  // The unmodified auto-backend scaffold is exercised in runner.test.ts.
+  const patched = original.replace('requestedBackend: "auto"', 'requestedBackend: "webgl2"').replace(
     `const onKeyDown = (ev: KeyboardEvent) => {`,
     `(window as unknown as { __PM_WEBGL_MEMORY__?: () => { geometries: number; textures: number } }).__PM_WEBGL_MEMORY__ = () => ({
       geometries: activeGame.renderer.info.memory.geometries,
@@ -515,7 +517,7 @@ async function prepareDeterministicStarterFixture(workspaceDir: string): Promise
         return;
       }`,
   );
-  if (patched === original) {
+  if (!patched.includes("__PM_WEBGL_MEMORY__") || !patched.includes('requestedBackend: "webgl2"')) {
     throw new Error("Failed to patch blank/src/main.ts test hook");
   }
   await writeFile(mainPath, patched, "utf8");

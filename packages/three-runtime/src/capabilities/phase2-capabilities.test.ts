@@ -297,6 +297,47 @@ describe("Phase 2 review regressions", () => {
     expect(() => session.replayFromBookmark(session.createBookmark("initial"), { schemaVersion: 1, seed: 202, fixedDt: 1 / 60, totalTicks: 1, events: [] }, { paramOverrides: { profileRingCount: 18 } })).toThrow(/requires restart/);
   });
 
+  it.each([16 / 9, 390 / 844])("keeps the animated bounds in the safe frame through drift, warp and restart at aspect %f", aspect => {
+    const camera = new THREE.PerspectiveCamera(55, aspect, 0.1, 500);
+    const subject = new THREE.Mesh(new THREE.BoxGeometry(2, 1.6, 4.5));
+    const target = { x: 0, y: 0, z: 0, heading: 0, speed: 0, carveAngle: 0, boosting: true };
+    let calls = 0;
+    const module = createFollowCamera3CCapability({
+      camera, subject, targetProvider: () => target,
+      occlusionDistanceProvider: () => { calls++; return target.speed === 60 ? 5.8 : null; },
+    }).module;
+    const session = new RuntimeSession();
+    const point = new THREE.Vector3();
+    let maxX = 0, maxY = 0;
+    for (let run = 0; run < 2; run++) {
+      Object.assign(target, { x: 0, y: 0, z: 0, heading: 0, speed: 0, carveAngle: 0 });
+      session.load({ schemaVersion: 1, projectId: "follow", fixedDt: 1 / 120 }, [module]);
+      for (let tick = 0; tick < 180; tick++) {
+        target.speed = Math.min(110, tick);
+        target.heading = Math.atan2(Math.sin(tick / 13), Math.cos(tick / 13));
+        target.carveAngle = Math.sin(tick / 9);
+        target.x -= target.speed * Math.sin(target.heading) / 120;
+        target.z -= target.speed * Math.cos(target.heading) / 120;
+        if (tick === 97) target.x += 300;
+        subject.position.set(target.x, target.y + 0.8, target.z);
+        subject.rotation.y = target.heading + target.carveAngle;
+        session.step();
+        session.present();
+        camera.updateMatrixWorld();
+        for (const x of [-1, 1]) for (const y of [-0.8, 0.8]) for (const z of [-2.25, 2.25]) {
+          point.set(x, y, z).applyMatrix4(subject.matrixWorld).project(camera);
+          maxX = Math.max(maxX, Math.abs(point.x));
+          maxY = Math.max(maxY, Math.abs(point.y));
+          expect(Math.abs(point.z)).toBeLessThan(1);
+        }
+      }
+    }
+    expect(calls).toBeGreaterThan(0);
+    expect(maxX).toBeLessThan(0.9);
+    expect(maxY).toBeLessThan(0.9);
+    subject.geometry.dispose();
+  });
+
   it("keeps visible follow-camera pose equal to simulation with the legacy rig attached", () => {
     const driving = createDrivingPhysicsCapability();
     const camera = new THREE.PerspectiveCamera();

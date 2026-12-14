@@ -91,6 +91,7 @@ import {
 } from "./core-assertions.js";
 import {
   collectVisualReviewFramesFromViewportRun,
+  collectRenderObservations,
   computeInputTraceDigest,
   persistVisualReviewEvidenceManifest,
   resolveVisualReviewBackend,
@@ -394,7 +395,10 @@ export class PlaywrightPlaytestRunner {
       }
 
       const tracePath = path.join(params.evidenceOutputDir, "trace.json");
-      await writeFile(tracePath, JSON.stringify({ seed: params.seed, traceSteps }, null, 2), "utf8");
+      const renderObservations = collectRenderObservations(qualityRuns);
+      await writeFile(tracePath, JSON.stringify({
+        seed: params.seed, traceSteps, ...(renderObservations.length ? { renderObservations } : {}),
+      }, null, 2), "utf8");
 
       const visualReviewManifests: import("@pressmake/protocol").VisualReviewEvidenceManifest[] = [];
       let visualReviewEvidence: import("@pressmake/protocol").VisualReviewEvidenceManifest | undefined;

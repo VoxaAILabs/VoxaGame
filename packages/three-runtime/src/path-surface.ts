@@ -10,13 +10,70 @@ import {
   type CelLightingController,
 } from "./cel-material.js";
 import {
+  createProceduralAsphaltTextures,
   createPlanarWetRoad,
   isCoplanarWetRoadGeometry,
   type PlanarWetRoadHandle,
   type TextureLoaderLike,
   type WetRoadHeroState,
 } from "./planar-wet-road.js";
+import { createWetAsphaltSurfaceAsync, type WetAsphaltSurfaceHandle, type WetAsphaltSurfaceOptions } from "./wet-surface.js";
 import type { CinemaLookPreset, RenderCapabilityTier } from "./render-pipeline.js";
+
+/** WebGL compatibility for synchronous wetness.renderer callers. Project the
+ * off-scene capture onto the existing lit material in the same draw. */
+function bindPlanarCapture(mesh: THREE.Mesh<THREE.BufferGeometry, THREE.Material>, mirror: PlanarWetRoadHandle, wetness: number) {
+  const projection = new THREE.Matrix4();
+  const inverse = new THREE.Matrix4();
+  const source = { value: null as THREE.Texture | null };
+  const strength = { value: 0 };
+  const material = mesh.material;
+  const compile = material.onBeforeCompile.bind(material);
+  const key = material.customProgramCacheKey();
+  material.customProgramCacheKey = () => key + "|wet-capture";
+  material.onBeforeCompile = (shader, renderer) => {
+    compile(shader, renderer);
+    Object.assign(shader.uniforms, {
+      pmCapture: source, pmCaptureStrength: strength, pmCaptureMatrix: { value: projection },
+    });
+    shader.vertexShader = "uniform mat4 pmCaptureMatrix; varying vec4 pmProjected;\n" +
+      shader.vertexShader.replace("#include <project_vertex>",
+        "#include <project_vertex>\n pmProjected = pmCaptureMatrix * vec4(transformed, 1.0);");
+    shader.fragmentShader = "uniform sampler2D pmCapture; uniform float pmCaptureStrength; varying vec4 pmProjected;\n" +
+      shader.fragmentShader.replace("#include <opaque_fragment>", `
+        if (pmCaptureStrength > 0.0 && pmProjected.w > 0.0) {
+          #ifdef STANDARD
+            float pmRough = clamp(roughnessFactor, 0.04, 1.0);
+          #else
+            float pmRough = 0.45;
+          #endif
+          vec2 pmUv = pmProjected.xy / pmProjected.w + normal.xy * (0.002 + pmRough * 0.007);
+          vec2 pmTap = vec2(0.0, 0.002 + pmRough * 0.027);
+          vec3 pmRadiance = texture2D(pmCapture, pmUv).rgb * 0.5 +
+            (texture2D(pmCapture, pmUv + pmTap).rgb + texture2D(pmCapture, pmUv - pmTap).rgb) * 0.25;
+          float pmFresnel = 0.025 + 0.975 * pow(clamp(1.0 - dot(normal, normalize(vViewPosition)), 0.0, 1.0), 5.0);
+          outgoingLight += pmRadiance * pmCaptureStrength * (1.0 - pmRough) * pmFresnel;
+        }
+        #include <opaque_fragment>`);
+  };
+  mesh.onBeforeRender = (renderer, scene, camera, geometry, mat, group) => {
+    source.value = null;
+    strength.value = 0;
+    const capture = mirror.reflector;
+    if (!capture || !mirror.isPlanarActive() || !(renderer instanceof THREE.WebGLRenderer) || mat !== material || !wetness) return;
+    capture.updateMatrix();
+    capture.matrixWorld.multiplyMatrices(mesh.matrixWorld, capture.matrix);
+    const visible = mesh.visible;
+    mesh.visible = false;
+    try {
+      capture.onBeforeRender(renderer, scene, camera, geometry, mat, group);
+      const matrix = (capture.material as THREE.ShaderMaterial).uniforms.textureMatrix!.value;
+      projection.multiplyMatrices(matrix, inverse.copy(capture.matrix).invert());
+      source.value = capture.getRenderTarget().texture;
+      strength.value = wetness;
+    } finally { mesh.visible = visible; }
+  };
+}
 
 export interface PathSurfaceMaps {
   readonly albedo?: THREE.Texture | null;
@@ -134,6 +191,8 @@ export interface PathSurfaceOptions {
 export interface PathSurfaceHandle {
   readonly group: THREE.Group;
   readonly roadMesh: THREE.Mesh;
+  /** Install a single wet material on this mesh, never a second strip. */
+  bindWetLayer(options: Omit<WetAsphaltSurfaceOptions, "mesh" | "geometry">): Promise<WetAsphaltSurfaceHandle>;
   readonly material: THREE.Material;
   readonly ready: Promise<void>;
   readonly kerbsGroup: THREE.Group | null;
@@ -611,6 +670,8 @@ export function createPathSurface(
   const crown = [0.0, crownHeight, crownHeight, 0.0] as const;
 
   const roadPositions = new Float32Array(rowCount * cols * 3);
+  const metric = new Float32Array(rowCount * cols * 2);
+  const profile = new Float32Array(rowCount * cols * 2);
   const roadUvs = new Float32Array(rowCount * cols * 2);
   const roadIndices: number[] = [];
 
@@ -623,6 +684,10 @@ export function createPathSurface(
       roadPositions[idx * 3] = f.pos.x + f.right.x * off + f.up.x * cr;
       roadPositions[idx * 3 + 1] = f.pos.y + f.right.y * off + f.up.y * cr;
       roadPositions[idx * 3 + 2] = f.pos.z + f.right.z * off + f.up.z * cr;
+      metric[idx * 2] = off;
+      metric[idx * 2 + 1] = f.s;
+      profile[idx * 2] = cr;
+      profile[idx * 2 + 1] = hw - Math.abs(off);
       roadUvs[idx * 2] = uCoords[c]!;
       roadUvs[idx * 2 + 1] = f.s;
     }
@@ -641,6 +706,12 @@ export function createPathSurface(
   const roadGeo = new THREE.BufferGeometry();
   roadGeo.setAttribute("position", new THREE.BufferAttribute(roadPositions, 3));
   roadGeo.setAttribute("uv", new THREE.BufferAttribute(roadUvs, 2));
+  // Signed lateral/s and crown/nearest edge distance, all in metres.
+  roadGeo.setAttribute("surfaceProfile", new THREE.BufferAttribute(profile, 2));
+  roadGeo.setAttribute("surfaceMeters", new THREE.BufferAttribute(metric, 2));
+  roadGeo.userData.surfaceWidth = roadWidth;
+  roadGeo.userData.surfaceLength = curve.totalLength;
+  roadGeo.userData.surfaceClosed = curve.closed;
   roadGeo.setIndex(roadIndices);
   roadGeo.computeVertexNormals();
   if (curve.closed) {
@@ -657,9 +728,13 @@ export function createPathSurface(
   geometries.push(roadGeo);
 
   // 3. Create lit PBR or cel-specular road material with roughness explicitly wired into specular sheen.
-  const initialAlbedo = opts.maps?.albedo ?? null;
-  const initialNormal = opts.maps?.normal ?? null;
-  const initialRoughness = opts.maps?.roughness ?? null;
+  const generated = !isStylizedCircuit &&
+      !(opts.maps?.albedo && opts.maps.normal && opts.maps.roughness)
+    ? createProceduralAsphaltTextures(maxAnisotropy) : null;
+  if (generated) ownedTextures.push(generated.albedo, generated.normal, generated.roughness);
+  const initialAlbedo = opts.maps?.albedo ?? (materialMode === "pbr" ? generated?.albedo : null) ?? null;
+  const initialNormal = opts.maps?.normal ?? generated?.normal ?? null;
+  const initialRoughness = opts.maps?.roughness ?? generated?.roughness ?? null;
   if (initialAlbedo) configureRoadTexture(initialAlbedo, true, repeatU, repeatVPerMeter, maxAnisotropy);
   if (initialNormal) configureRoadTexture(initialNormal, false, repeatU, repeatVPerMeter, maxAnisotropy);
   if (initialRoughness) configureRoadTexture(initialRoughness, false, repeatU, repeatVPerMeter, maxAnisotropy);
@@ -696,7 +771,7 @@ export function createPathSurface(
   let roadMaterial: THREE.Material;
   if (materialMode === "pbr") {
     const pbrMat = new THREE.MeshPhysicalMaterial({
-      color: opts.baseColor ?? (isStylizedCircuit ? (resolvedAlbedo ? "#ffffff" : "#5f6f8a") : look === "unbound-neon" ? "#222836" : "#4a4552"),
+      color: opts.baseColor ?? (isStylizedCircuit ? (resolvedAlbedo ? "#ffffff" : "#5f6f8a") : generated && !opts.maps?.albedo ? "#ffffff" : look === "unbound-neon" ? "#222836" : "#4a4552"),
       map: resolvedAlbedo,
       normalMap: initialNormal,
       normalScale: new THREE.Vector2(opts.normalScale ?? 0.65, opts.normalScale ?? 0.65),
@@ -723,7 +798,7 @@ export function createPathSurface(
       lighting,
       map: resolvedAlbedo,
       normalMap: initialNormal,
-      normalScale: new THREE.Vector2(opts.normalScale ?? 0.55, opts.normalScale ?? 0.55),
+      normalScale: new THREE.Vector2().setScalar(opts.normalScale ?? (initialNormal && initialNormal === generated?.normal ? 0.12 : 0.55)),
       shadowTint: isStylizedCircuit ? "#5a6799" : "#59508d",
       midTint: isStylizedCircuit ? "#f7f9ff" : "#fff5e8",
       highlightTint: isStylizedCircuit ? "#ffffff" : "#ffe8c6",
@@ -1483,7 +1558,9 @@ vec3 specContrib = uSpecColor * specBand * uSpecStrength * ( 0.30 + 1.25 * roadG
         : {}),
     });
     wetRoad = mirror;
-    group.add(mirror.group);
+    // Keep the legacy control handle, but only render the original ribbon.
+    // Reflector is an off-scene capture camera, never a second pickable surface.
+    bindPlanarCapture(roadMesh, mirror, wetnessAmount);
     void ready.then(() => {
       if (disposed) return;
       const litMaterial = roadMaterial as THREE.MeshToonMaterial | THREE.MeshPhysicalMaterial;
@@ -1497,11 +1574,25 @@ vec3 specContrib = uSpecColor * specBand * uSpecStrength * ( 0.30 + 1.25 * roadG
   }
 
   scene.add(group);
+  let layer: WetAsphaltSurfaceHandle | undefined;
+  let pending = false;
 
   return {
     group,
     roadMesh,
-    material: roadMaterial,
+    get material() { return roadMesh.material; },
+    async bindWetLayer(options) {
+      if (disposed || pending || layer || wetRoad) throw new Error("Surface unavailable or already bound");
+      pending = true;
+      try {
+        await ready;
+        if (disposed) throw new Error("Surface disposed");
+        const wet = await createWetAsphaltSurfaceAsync({ ...options, mesh: roadMesh });
+        if (disposed) { wet.dispose(); throw new Error("Surface disposed"); }
+        layer = wet;
+        return wet;
+      } finally { pending = false; }
+    },
     ready,
     kerbsGroup,
     parapetGroup,
@@ -1526,6 +1617,7 @@ vec3 specContrib = uSpecColor * specBand * uSpecStrength * ( 0.30 + 1.25 * roadG
     dispose(): void {
       if (disposed) return;
       disposed = true;
+      layer?.dispose();
       wetRoad?.dispose();
       scene.remove(group);
       for (const geo of geometries) geo.dispose();

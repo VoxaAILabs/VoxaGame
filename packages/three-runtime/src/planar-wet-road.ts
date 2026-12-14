@@ -425,12 +425,12 @@ function hash2d(x: number, y: number): number {
   return s - Math.floor(s);
 }
 
-function createProceduralAsphaltTextures(maxAnisotropy: number): {
+export function createProceduralAsphaltTextures(maxAnisotropy: number): {
   albedo: THREE.DataTexture;
   normal: THREE.DataTexture;
   roughness: THREE.DataTexture;
 } {
-  const size = 64;
+  const size = 256;
   const albedoData = new Uint8Array(size * size * 4);
   const normalData = new Uint8Array(size * size * 4);
   const roughData = new Uint8Array(size * size * 4);

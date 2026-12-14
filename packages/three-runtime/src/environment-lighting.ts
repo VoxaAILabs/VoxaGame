@@ -24,6 +24,8 @@ export interface WeatherAtmosphereState {
 
 export type CloudQualityMode = "layered" | "volumetric" | "off";
 
+export type EmissionRole = "window" | "sign" | "fixture" | "signal";
+
 export interface EmissiveMaterialLike {
   emissiveIntensity: number;
 }
@@ -69,7 +71,11 @@ export interface EnvironmentLightingHandle {
   transitionTo(target: WeatherPresetId | Partial<WeatherAtmosphereState>, durationSec?: number): void;
   setState(target: WeatherPresetId | Partial<WeatherAtmosphereState>): void;
   bindWetSurface(surface: WetAsphaltSurfaceHandle | null): void;
-  registerEmissiveTarget(material: EmissiveMaterialLike, baseIntensity?: number): () => void;
+  /** Register a custom precipitation effect instead of rendering two independent rain fields. */
+  /** Art-direction tint fades under rain and at night so weather remains authoritative. */
+  setSkyPalette(palette: { skyZenith: string; skyHorizon: string } | null): void;
+  setRainRenderer(renderer: ((strength: number, time: number) => void) | null): void;
+  registerEmissiveTarget(material: EmissiveMaterialLike, baseIntensity?: number, role?: EmissionRole): () => void;
   update(dt: number, anchor?: THREE.Vector3 | readonly [number, number, number]): void;
   getState(): WeatherAtmosphereState;
   isTransitioning(): boolean;
@@ -114,7 +120,7 @@ export const WEATHER_ATMOSPHERE_PRESETS: Readonly<
     wetness: 0.94,
     puddleCoverage: 0.78,
     rainIntensity: 0.85,
-    windowSignEmissive: 4.5,
+    windowSignEmissive: 1.48,
     sunElevationDeg: -12,
     sunAzimuthDeg: 215,
     transitionDurationSec: 6,
@@ -248,7 +254,7 @@ function computeOpticalAtmosphereColors(
   const overcastMute = clamp(state.cloudCoverage * 0.65 + state.rainIntensity * 0.25, 0, 0.9);
 
   // Rayleigh zenith: deep indigo night -> cobalt sky -> muted slate overcast
-  const nightZenith = new THREE.Color(0x060b1c);
+  const nightZenith = new THREE.Color(0x182845);
   const clearZenith = new THREE.Color(0x144596);
   const overcastZenith = new THREE.Color(0x3b4d63);
   const zenith = nightZenith
@@ -257,7 +263,7 @@ function computeOpticalAtmosphereColors(
     .lerp(overcastZenith, overcastMute * dayFactor);
 
   // Mie horizon scattering: dark steel-blue night -> warm golden horizon -> crisp daylight haze -> stormy grey
-  const nightHorizon = new THREE.Color(0x13223c);
+  const nightHorizon = new THREE.Color(0x455a79);
   const dayHorizon = new THREE.Color(0x9bc8ee);
   const goldenHorizon = new THREE.Color(0xeaa164);
   const overcastHorizon = new THREE.Color(0x738496);
@@ -268,7 +274,7 @@ function computeOpticalAtmosphereColors(
     .lerp(overcastHorizon, overcastMute * (0.035 + 0.865 * dayFactor));
 
   // Sun / moonlight color temperature
-  const moonColor = new THREE.Color(0x7ca7e8);
+  const moonColor = new THREE.Color(0xa6caff);
   const warmSun = new THREE.Color(0xffb468);
   const crispSun = new THREE.Color(0xfff4df);
   const sunColor = moonColor
@@ -278,15 +284,15 @@ function computeOpticalAtmosphereColors(
 
   // Aerial perspective fog tracks horizon scattering and atmospheric luminance
   const fogColor = horizon.clone().lerp(zenith, 0.14);
-  const hemiSky = horizon.clone().lerp(zenith, 0.32);
-  const hemiGround = new THREE.Color(0x161b29).lerp(new THREE.Color(0x525d6e), dayFactor * (1 - state.wetness * 0.35));
+  const hemiSky = horizon.clone().lerp(zenith, 0.32).lerp(new THREE.Color(0xc3d8fd), (1 - dayFactor) * 0.82);
+  const hemiGround = new THREE.Color(0x63536a).lerp(new THREE.Color(0x525d6e), dayFactor * (1 - state.wetness * 0.35));
 
   const lumScale = clamp(state.skyLuminance, 0.12, 3.0);
   const sunIntensity =
-    (0.45 + 2.45 * dayFactor * (1 - overcastMute * 0.52)) * Math.sqrt(lumScale);
+    (0.45 + 2.45 * dayFactor * (1 - overcastMute * 0.52)) * Math.sqrt(lumScale) + 1.24 * (1 - dayFactor);
   const hemiIntensity =
-    (0.21 + 0.79 * dayFactor) * Math.sqrt(lumScale);
-  const exposure = clamp(baseExposure * (0.86 + 0.16 * clamp(state.skyLuminance, 0.2, 2.0)), 0.7, 1.45);
+    (0.21 + 0.79 * dayFactor) * Math.sqrt(lumScale) + 1.08 * (1 - dayFactor);
+  const exposure = clamp(baseExposure * (0.86 + 0.16 * clamp(state.skyLuminance, 0.2, 2.0) + 0.16 * (1 - dayFactor)), 0.7, 1.45);
   const fogExpDensity = 0.00025 + state.fogDensity * 0.0115;
 
   return {
@@ -623,8 +629,20 @@ export function createEnvironmentLightingController(
   scene.background = background;
 
   let boundWetSurface: WetAsphaltSurfaceHandle | null = options.wetSurface ?? null;
-  const emissiveTargets = new Map<EmissiveMaterialLike, number>();
+  // Local lights and self-lit status cues are authored separately. Only
+  // architectural sources follow sky adaptation, with independent HDR ceilings.
+  const emissiveTargets = new Map<EmissiveMaterialLike, { base: number; role: EmissionRole; original: number }>();
+  const applyEmission = (mat: EmissiveMaterialLike, base: number, role: EmissionRole) => {
+    const factor = currentState.windowSignEmissive;
+    if (role === "signal") return;
+    mat.emissiveIntensity = role === "window" ? Math.min(0.95, base * factor * 0.65) :
+      role === "fixture" ? Math.min(3, base * Math.sqrt(factor)) : Math.min(1.85, base * factor);
+  };
+  let renderRain: ((strength: number, time: number) => void) | null = null;
+  let lastWetness = -1;
+  let lastCoverage = -1;
   let latestOptics = initialOptics;
+  let palette: { zenith: THREE.Color; horizon: THREE.Color } | null = null;
 
   const applyCurrentStateToScene = (anchor?: THREE.Vector3 | readonly [number, number, number]): void => {
     computeSunDirectionFromAngles(
@@ -633,6 +651,14 @@ export function createEnvironmentLightingController(
       sunDir,
     );
     const optics = computeOpticalAtmosphereColors(currentState, baseExposure);
+    if (palette) {
+      const daylight = smoothstep01((currentState.sunElevationDeg + 10) / 42);
+      const weight = (0.2 + 0.72 * daylight) * (1 - currentState.rainIntensity);
+      optics.zenith.lerp(palette.zenith, weight);
+      optics.horizon.lerp(palette.horizon, weight);
+      optics.fogColor.lerp(optics.horizon, weight);
+      optics.hemiSky.lerp(optics.horizon, weight * 0.3);
+    }
     latestOptics = optics;
 
     // Sky uniforms (GLSL path) or WGSL-compatible vertex-colored optical dome (WebGPU path)
@@ -694,13 +720,18 @@ export function createEnvironmentLightingController(
     const az = anchor ? (anchor instanceof THREE.Vector3 ? anchor.z : anchor[2]) : 0;
     skyGroup.position.set(ax, ay, az);
     rain.position.y = (boundWetSurface?.mesh.matrixWorld.elements[13] ?? 0) - ay;
-    updateRain(ax, az);
+    if (renderRain) {
+      rain.visible = false;
+      renderRain(currentState.rainIntensity, elapsedTime);
+    } else updateRain(ax, az);
     const sunDist = Math.max(40, shadowExtent * 2);
     // Keep directional light slightly above horizon when sun is below so moonlight/rim shadows stay clean.
     const lightY = sunDir.y >= 0.08 ? sunDir.y : Math.max(0.24, Math.abs(sunDir.y));
     const lightVec = new THREE.Vector3(sunDir.x, lightY, sunDir.z).normalize();
     sunLight.target.position.set(ax, ay, az);
     sunLight.position.set(ax + lightVec.x * sunDist, ay + lightVec.y * sunDist, az + lightVec.z * sunDist);
+
+    const night = 1 - smoothstep01((currentState.sunElevationDeg + 10) / 42);
 
     // Aerial perspective fog & background
     fog.color.copy(optics.fogColor);
@@ -710,7 +741,7 @@ export function createEnvironmentLightingController(
     }
 
     // Local IBL intensity & renderer exposure
-    ibl.setIntensity(clamp(0.085 + 0.88 * currentState.skyLuminance, 0.13, 1.6));
+    ibl.setIntensity(clamp(0.085 + 0.88 * currentState.skyLuminance + 0.70 * night, 0.13, 1.6));
     if (renderer) {
       try {
         renderer.toneMappingExposure = optics.exposure;
@@ -720,14 +751,13 @@ export function createEnvironmentLightingController(
     }
 
     // Emissive window/sign targets
-    for (const [mat, baseInt] of emissiveTargets) {
-      mat.emissiveIntensity = Number((baseInt * currentState.windowSignEmissive).toFixed(4));
-    }
+    for (const [mat, target] of emissiveTargets) applyEmission(mat, target.base, target.role);
 
     // Wet surface linkage
     if (boundWetSurface) {
-      boundWetSurface.setWetness(currentState.wetness);
-      boundWetSurface.setPuddleCoverage(currentState.puddleCoverage);
+      if (lastWetness !== currentState.wetness) boundWetSurface.setWetness(lastWetness = currentState.wetness);
+      if (lastCoverage !== currentState.puddleCoverage) boundWetSurface.setPuddleCoverage(lastCoverage = currentState.puddleCoverage);
+      boundWetSurface.setRainIntensity(currentState.rainIntensity);
       boundWetSurface.setFog(optics.fogColor, optics.fogExpDensity);
       if (boundWetSurface.uniforms.uAmbientSkyColor) {
         (boundWetSurface.uniforms.uAmbientSkyColor.value as THREE.Color).copy(optics.zenith);
@@ -791,15 +821,29 @@ export function createEnvironmentLightingController(
     bindWetSurface(surface: WetAsphaltSurfaceHandle | null): void {
       if (disposed) return;
       boundWetSurface = surface;
+      lastWetness = lastCoverage = -1;
       if (boundWetSurface) {
         applyCurrentStateToScene();
       }
     },
-    registerEmissiveTarget(material: EmissiveMaterialLike, baseIntensity = 1.0): () => void {
-      const safeBase = Number.isFinite(baseIntensity) && baseIntensity >= 0 ? baseIntensity : 1.0;
-      emissiveTargets.set(material, safeBase);
-      material.emissiveIntensity = Number((safeBase * currentState.windowSignEmissive).toFixed(4));
+    setSkyPalette(next) {
+      if (disposed) return;
+      palette = next ? { zenith: new THREE.Color(next.skyZenith), horizon: new THREE.Color(next.skyHorizon) } : null;
+    },
+    setRainRenderer(renderer) {
+      if (disposed) return;
+      renderRain = renderer;
+      rain.visible = !renderer && currentState.rainIntensity > 0;
+    },
+    registerEmissiveTarget(material, baseIntensity = 1.0, role = "sign") {
+      const base = Number.isFinite(baseIntensity) && baseIntensity >= 0 ? baseIntensity : 1;
+      const original = emissiveTargets.get(material)?.original ?? material.emissiveIntensity;
+      const entry = { base, role, original };
+      emissiveTargets.set(material, entry);
+      applyEmission(material, base, role);
       return () => {
+        if (emissiveTargets.get(material) !== entry) return;
+        if (role !== "signal") material.emissiveIntensity = original;
         emissiveTargets.delete(material);
       };
     },
@@ -847,7 +891,9 @@ export function createEnvironmentLightingController(
     dispose(): void {
       if (disposed) return;
       disposed = true;
+      for (const [mat, entry] of emissiveTargets) if (entry.role !== "signal") mat.emissiveIntensity = entry.original;
       emissiveTargets.clear();
+      renderRain = null;
       boundWetSurface = null;
       rain.geometry.dispose();
       rain.material.dispose();

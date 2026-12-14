@@ -5,7 +5,7 @@ import { chromium } from "playwright-core";
 import { expect, it } from "vitest";
 import { resolveChromiumBinary } from "./browser.js";
 import { IN_PAGE_INSTALL_GAMEPLAY_CANVAS_PROBE_FN, IN_PAGE_READ_GAMEPLAY_CANVAS_FN } from "./core-assertions.js";
-import { IN_PAGE_RUN_SCENE_AUDIT_FN, parseSceneAuditViewportReport } from "./scene-audit.js";
+import { IN_PAGE_RUN_SCENE_AUDIT_FN, parseSceneAuditViewportReport, parseRenderObservation } from "./scene-audit.js";
 import { decodeStandardPngRgba } from "./png.js";
 import type { GameplayCanvasProbe } from "./assertion-primitives.js";
 
@@ -102,6 +102,14 @@ it.for(["webgpu", "webgl2"])("binds the submitted %s action to the live camera, 
       expect(frame?.tick, errors.join("\n")).toBeGreaterThan(0);
       const audit = parseSceneAuditViewportReport(frame.audit, "desktop");
       expect(audit?.probeDetected).toBe(true);
+      const observation = parseRenderObservation(frame.audit);
+      expect(observation).toMatchObject({
+        backend: backend === "webgpu" ? "webgpu" : "webgl",
+        subjectMeshCount: 1, materialCount: 1, bloomEnabled: false,
+      });
+      expect(observation?.materialIds).toHaveLength(1);
+      if (x > 0) expect(observation).toMatchObject({ comparedMeshes: 1, changedMaterialBindings: 0 });
+      expect(observation?.projectedBounds).toHaveLength(4);
       expect(audit?.worldLuminanceSpreadP95P10).toBeDefined();
       expect(audit?.heroClipped).toBe(Math.abs(x) > 5);
       if (backend === "webgpu") expect(audit?.webgpuSubmittedFrames).toBeGreaterThan(1);

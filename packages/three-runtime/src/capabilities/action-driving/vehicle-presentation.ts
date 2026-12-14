@@ -1,3 +1,6 @@
+// Reuse the same verified, role-aware loader as other subject types.
+export { loadModelForRole, selectModelLod } from "../../manifest-model-loader.js";
+
 export {
   alignVehicleLightBundles,
   buildFallbackRimAccents,

@@ -3,6 +3,8 @@ import { describe, expect, it } from "vitest";
 import {
   createFollowCamera3C,
   createHeroFramingDolly,
+  createSceneLensResolver,
+  createSubjectFramer,
   createObjectiveScreenGuide,
   createThirdPersonOrbitCamera,
   createTopDownCamera,
@@ -121,6 +123,36 @@ describe("live objective guide layout measurement", () => {
 });
 
 describe("opt-in hero framing for portrait pursuit cameras", () => {
+  it("discovers a late-mounted wall, clears the lens and restores the requested FOV when it leaves", () => {
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(55, 390 / 844, 0.1, 100);
+    const hero = new THREE.Mesh(new THREE.BoxGeometry(2, 1.5, 3));
+    scene.add(hero);
+    const frame = createSubjectFramer(camera);
+    const resolve = createSceneLensResolver(camera);
+    const bounds = new THREE.Box3().setFromObject(hero);
+    const pose = () => {
+      camera.position.set(0, 1, 7);
+      camera.lookAt(0, 0, 0);
+      return frame(bounds, { resolveLens: (center, lens) => resolve(hero, center, lens) });
+    };
+    expect(pose()).toBe(true);
+    const requested = camera.fov;
+    const wall = wallAt(5);
+    scene.add(wall);
+    expect(pose()).toBe(true);
+    expect(camera.position.z).toBeLessThan(4.8);
+    expect(camera.fov).toBeGreaterThan(requested);
+    wall.visible = false;
+    expect(pose()).toBe(true);
+    expect(camera.fov).toBeCloseTo(requested);
+    expect(camera.position.z).toBeGreaterThan(5);
+    wall.visible = true;
+    wall.userData.cameraIgnore = true;
+    expect(pose()).toBe(true);
+    expect(camera.position.z).toBeGreaterThan(5);
+  });
+
   const viewport = { width: 390, height: 720, insets: { left: 14, right: 34, top: 65, bottom: 140 } };
   const bounds = new THREE.Box3(new THREE.Vector3(1.0, -0.7, -3.1), new THREE.Vector3(2.0, 0.4, -2.8));
 

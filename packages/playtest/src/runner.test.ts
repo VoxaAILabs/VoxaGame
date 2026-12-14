@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { expect, it } from "vitest";
@@ -40,6 +40,8 @@ it("returns both viewport manifests for the same sealed blank, matching real cle
       { id: "mobile", width: 390, height: 844, dpr: 1 },
     ]);
     expect(evidence.visualReviewEvidence).toEqual(manifests[0]);
+    const trace = JSON.parse(await readFile(path.join(root, "evidence", "trace.json"), "utf8"));
+    expect(trace.renderObservations).toHaveLength(2);
     for (const manifest of manifests) {
       const env = evidence.environments.find(e => e.viewportId === manifest.viewport.id)!;
       expect(env.frameTiming!.frameCount).toBeGreaterThan(1);
@@ -53,6 +55,10 @@ it("returns both viewport manifests for the same sealed blank, matching real cle
       const action = manifest.frames.find(f => f.id.endsWith("-clean-action"))!;
       const audit = evidence.sceneAudit?.viewports.find(v => v.viewportId === manifest.viewport.id);
       expect(audit?.actionFrame).toEqual({ tick: action.tick, sha256Hex: action.sha256Hex });
+      expect(trace.renderObservations).toContainEqual(expect.objectContaining({
+        viewport: manifest.viewport.id, tick: action.tick, sha256Hex: action.sha256Hex,
+        materialCount: expect.any(Number),
+      }));
       if (manifest.backend === "webgpu") {
         expect(manifest.qualityTier).toBe("high-desktop");
         expect(audit?.webgpuSubmittedFrames).toBeGreaterThan(1);

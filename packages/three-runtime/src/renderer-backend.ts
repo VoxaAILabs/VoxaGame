@@ -581,7 +581,7 @@ export async function probeGpuBackendCapabilities(
 }
 
 async function defaultLoadWebGpuModule(): Promise<WebGpuModuleLike> {
-  const mod = (await import("three/webgpu")) as unknown as WebGpuModuleLike;
+  const mod = (await import("./webgpu-modules.js")) as unknown as WebGpuModuleLike;
   if (!mod || typeof mod.WebGPURenderer !== "function") {
     throw new Error("three/webgpu did not export WebGPURenderer");
   }

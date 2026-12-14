@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { detectRenderCapabilityTier, resolveWebGpuTier } from "./render-pipeline.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   classifyGpuAdapterInfo,
@@ -234,6 +235,17 @@ afterEach(() => {
 });
 
 describe("renderer-backend & render-webgpu", () => {
+  it("classifies the initialized GPU without querying a GL context", () => {
+    const probe = { isSoftwareFallback: false, confidence: "verified" };
+    expect(resolveWebGpuTier(probe, 16384)).toBe("high");
+    expect(resolveWebGpuTier(probe, 4096)).toBe("medium");
+    expect(resolveWebGpuTier({ ...probe, confidence: "unknown" })).toBe("medium");
+    expect(resolveWebGpuTier({ ...probe, isSoftwareFallback: true }, 16384)).toBe("low");
+    const getContext = vi.fn();
+    expect(detectRenderCapabilityTier({ webgpuQuality: "high", getContext } as unknown as THREE.WebGLRenderer))
+      .toBe("high-desktop");
+    expect(getContext).not.toHaveBeenCalled();
+  });
   it("classifies redacted, software, and verified hardware adapters honestly without fabricating hardware", () => {
     const sw = classifyGpuAdapterInfo({ adapterName: "ANGLE (Google, SwiftShader Device)" });
     expect(sw.isSoftwareFallback).toBe(true);

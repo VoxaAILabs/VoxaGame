@@ -13,14 +13,15 @@ Each section gives the public import paths. Keep gameplay simulation determinist
 ### WebGPU, single sky and wet reflection
 
 ```ts
-import { mountOriginalThreeGame, createWetAsphaltSurfaceAsync,
+import { createPathSurface } from "@pressmake/three-runtime/path-surface";
+import { mountOriginalThreeGame, type SplineRoadTrack,
   type WetAsphaltSurfaceHandle } from "@pressmake/three-runtime";
 import lookSpec from "./look-spec.json";
 
 // mountOriginalThreeGame<TConfig extends Record<string, number | boolean> = Record<string, number | boolean>>
 //   (options: MountOriginalThreeGameOptions<TConfig>): Promise<MountedOriginalThreeGameHandle<TConfig>>
 // createWetAsphaltSurfaceAsync(options?: WetAsphaltSurfaceOptions): Promise<WetAsphaltSurfaceHandle>
-export async function mountRain(container: HTMLElement) {
+export async function mountRain(container: HTMLElement, track: SplineRoadTrack) {
   let road: WetAsphaltSurfaceHandle | undefined;
   const game = await mountOriginalThreeGame({
     container, title: "Rain", lookSpec, requestedBackend: "webgpu", simulationHz: 120,
@@ -30,16 +31,19 @@ export async function mountRain(container: HTMLElement) {
     onFixedStep(ctx, dt, elapsed) { /* step physics while ctx.phase === "playing" */ },
     onFrame(ctx, dt, elapsed) { road?.update(dt, ctx.camera, ctx.scene, ctx.renderer); },
   });
+  const path = createPathSurface(game.scene, track, { look: "unbound-neon" });
   if (game.activeBackend === "webgpu" || game.activeBackend === "webgl2") {
-    road = await createWetAsphaltSurfaceAsync({ backend: game.activeBackend, width: 16, length: 48,
-      laneWidth: 4, geometryKind: "planar", strategy: "planar", wetness: 0.9 });
-    game.scene.add(road.group);
+    road = await path.bindWetLayer({ backend: game.activeBackend, wetness: 0.9 });
     game.shell.world.environment?.bindWetSurface(road);
     road.setViewportSize(container.clientWidth, container.clientHeight);
   }
-  return { game, road };
+  return { game, path, road };
 }
 ```
+
+One mesh owns height, normals, metric UVs and wet shading. Never add a second plane over a ribbon. For a custom surface pass `mesh` to `createWetAsphaltSurfaceAsync` once. Leave strategy automatic. Route rain through the shell or `environment.setRainRenderer(fn)` for a single custom rain pass. Wetness can persist after rain stops. Unbind and dispose the path when replacing it.
+
+Load project GLBs with `createConfiguredGltfLoader()` (bundled offline Draco). For level manifests use `loadModelForRole({ slotId, role, levels, camera, parent })` with adopted `{ level, url, sha256? }` entries. Use `primary` for LOD0, `supporting` for reduced and `distant` for coarsest. Handle errors visibly, inspect `getTelemetry()` after drawing and dispose on replacement. Register the visible root with `setFocalObject(root, { occluders })`. Only mark a plain placeholder mesh with `userData.pmStarterPlaceholder = true` if automatic recipe finish is intended. Bind dynamic signals separately from decorative emissions.
 
 Use an async boot function. Explicitly select `simulationHz: 120` for 120 Hz racing physics. Keep old synchronous `createOriginalThreeGame` templates intact. Read `game.activeBackend` after mounting. Never hardcode a backend or infer it from navigator.gpu.
 

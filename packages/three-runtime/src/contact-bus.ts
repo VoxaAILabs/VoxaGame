@@ -37,6 +37,13 @@ export type ContactEventListener = (event: ContactEvent) => void;
  * A single physical contact produces one canonical event consumed by every presentation layer.
  */
 export class ContactBus {
+  private observe(event: ContactEvent | null) {
+    // Optional host observation only. Listeners and gameplay are never gated by telemetry.
+    try {
+      (globalThis as { __pmContactEvent?: (bus: object, event: ContactEvent | null) => void })
+        .__pmContactEvent?.(this, event);
+    } catch { /* Host instrumentation cannot interrupt simulation. */ }
+  }
   private readonly listeners = new Set<ContactEventListener>();
   private readonly history: ContactEvent[] = [];
   private totalEmitted = 0;
@@ -54,6 +61,7 @@ export class ContactBus {
   }
 
   emit(event: ContactEvent): void {
+    this.observe(event);
     this.totalEmitted += 1;
     this.history.push(event);
     if (this.history.length > this.maxHistory) {
@@ -82,6 +90,7 @@ export class ContactBus {
   }
 
   reset(): void {
+    this.observe(null);
     this.history.length = 0;
     this.totalEmitted = 0;
   }
