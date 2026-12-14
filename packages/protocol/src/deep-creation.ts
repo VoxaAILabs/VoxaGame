@@ -7,6 +7,13 @@ import { isValidSha256Hex } from "./codec.js";
 export const CREATION_HEARTBEAT_MS = 1_000;
 export const CREATION_LEASE_MS = 2 * CREATION_HEARTBEAT_MS;
 
+/** Match Zod's UTF-16 length limit without cutting a surrogate pair in half. */
+export function truncateCreationDiagnostic(message: string): string {
+  const text = message.trim();
+  if (text.length <= 500) return text;
+  return text.slice(0, 499).replace(/[\uD800-\uDBFF]$/, "") + "…";
+}
+
 export const CreationDepthModeSchema = z.enum([
   "fast-prototype",
   "auto-refine",
@@ -74,6 +81,8 @@ export const StageExecutionReceiptSchema = z
     attemptId: z.string().min(1).optional(),
     runId: z.string().min(1).optional(),
     repairIndex: SafeNonNegativeIntSchema.optional(),
+    /** Successful host dispatches, independent of the provider's outer event stream. */
+    attemptActions: z.array(z.string().min(1).max(160)).max(128).optional(),
     attemptFailures: z.array(z.string().min(1).max(160)).max(128).optional(),
     outcome: z.enum(["visual_passed", "needs_targeted_refinement", "critic_unavailable",
       "refinement_author_failed", "refinement_verification_failed", "refinement_regressed",

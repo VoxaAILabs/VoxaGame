@@ -32,6 +32,7 @@ import { planFastFirstPlayable } from "./fast-first-playable-director.js";
 import {
   CreationJobManager,
   advanceCreationJobRefinementRound,
+  buildLiveStageProgressSnapshot,
   buildTargetedRefinementPlan,
   createCreationJobReceipt,
   describeCreationJobStatus,
@@ -47,6 +48,27 @@ import {
 } from "./creation-job.js";
 
 const tempDirs: string[] = [];
+
+it("persists bounded creation diagnostics across checkpoint, stage and stop without splitting Unicode", async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "pm-creation-errors-"));
+  tempDirs.push(dir);
+  const prompt = "创作者原始要求".repeat(120);
+  const long = "x".repeat(498) + "🚙" + "Zod failure".repeat(90);
+  const bounded = "x".repeat(498) + "…";
+  const job = await CreationJobManager.start(dir, { projectId: "project", originalPrompt: prompt, unmetRequirements: [long] });
+  expect(job.getReceipt().unmetRequirements).toEqual([bounded]);
+  await job.checkpoint({ unmetRequirements: ["Blender " + long] });
+  await job.recordStageReceipt({
+    stage: "bootstrap-playable", status: "failed", assignedProviderId: "codex-cli", assignedModelId: "model",
+    wallTimeMs: 5, updatedAtIso: new Date().toISOString(), unmetNote: long,
+  });
+  await job.stopWithGaps({ reason: long });
+  const saved = (await loadCreationJobReceipt(dir))!;
+  expect(saved.originalPrompt).toBe(prompt);
+  expect(saved.stageReceipts?.[0]?.unmetNote).toBe(bounded);
+  expect(saved.unmetRequirements).toEqual(["Blender " + "x".repeat(491) + "…", bounded]);
+  expect(buildLiveStageProgressSnapshot(saved).unmetRequirements).toEqual(saved.unmetRequirements);
+});
 
 afterEach(async () => {
   await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true }).catch(() => {})));
@@ -377,9 +399,11 @@ describe("Wave 1C Studio-Host — decoupled LookSpec, zero boilerplate tax & leg
             cancelled: false,
             finalText: "Built initial playable draft.",
             stageReceipt: {
-              stage: "bootstrap-playable", status: "pending", attemptId: runReq.attemptId, runId: "repair-1",
+              stage: "bootstrap-playable", status: "failed", attemptId: runReq.attemptId, runId: "repair-1",
+              unmetNote: "仅返回普通文本响应",
               assignedProviderId: "mock", assignedModelId: "mock-model", actualModelId: "mock-model",
-              attemptFailures: ["pressmake_playtest_candidate"], inputTokens: 371976, outputTokens: 148508,
+              attemptFailures: ["pressmake_playtest_candidate", "pressmake_play_session",
+                "run_blender_asset_job", "compile_environment_asset"], inputTokens: 371976, outputTokens: 148508,
               estimatedCostUsd: 0.42, wallTimeMs: 1352467, updatedAtIso: new Date().toISOString(),
             },
             provider: "mock",
@@ -518,8 +542,11 @@ describe("Wave 1C Studio-Host — decoupled LookSpec, zero boilerplate tax & leg
       expect(committedReceipt!.depthMode).toBe("deep-aaa");
       expect(committedReceipt!.stageReceipts?.[0]).toMatchObject({
         stage: "bootstrap-playable", status: "completed", inputTokens: 371976, outputTokens: 148508,
-        attemptFailures: ["pressmake_playtest_candidate"], artifactDigestHex: v1.revision!.artifactDigestHex,
+        attemptFailures: ["pressmake_playtest_candidate", "pressmake_play_session",
+          "run_blender_asset_job", "compile_environment_asset"], artifactDigestHex: v1.revision!.artifactDigestHex,
       });
+      expect(committedReceipt!.stageReceipts?.[0]?.unmetNote).toBeUndefined();
+      expect(committedReceipt!.runs?.[0]).toMatchObject({ status: "failed", unmetNote: "仅返回普通文本响应" });
       expect(committedReceipt!.totalEstimatedCostUsd).toBeCloseTo(0.42);
       expect(committedReceipt!.machineChecks?.[0]?.webgpu).toBe("pending");
       const progress = await host.getCreationJobProgress();

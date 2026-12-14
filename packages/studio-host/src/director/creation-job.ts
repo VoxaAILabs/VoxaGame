@@ -15,6 +15,7 @@ import {
   VisualCriticPairwiseResultSchema,
   VisualCriticVerdictSchema,
   assertHonestStageReceipts,
+  truncateCreationDiagnostic,
   canonicalJson,
   defaultDeepCreationBudget,
   deriveVisualDeliveryState,
@@ -198,6 +199,14 @@ function dedupeStrings(items: readonly (string | undefined | null)[]): string[] 
     out.push(trimmed);
   }
   return out;
+}
+
+function boundedRequirements(items: readonly string[]): string[] {
+  return dedupeStrings(items.map(truncateCreationDiagnostic));
+}
+
+function boundedStageNote(stage: StageExecutionReceipt): StageExecutionReceipt {
+  return stage.unmetNote ? { ...stage, unmetNote: truncateCreationDiagnostic(stage.unmetNote) } : stage;
 }
 
 function timestamp(now?: string): string {
@@ -447,7 +456,7 @@ export function detectHardRequirementGaps(
 
   return {
     hardConstraints: dedupeStrings(hardConstraints),
-    unmetRequirements: dedupeStrings(unmetRequirements),
+    unmetRequirements: boundedRequirements(unmetRequirements),
   };
 }
 
@@ -484,7 +493,7 @@ export function createCreationJobReceipt(params: CreateCreationJobParams): Creat
     visualReviewStatus: "not_captured",
     refinementRound: 0,
     maxRefinementRounds,
-    unmetRequirements: dedupeStrings(params.unmetRequirements ?? []),
+    unmetRequirements: boundedRequirements(params.unmetRequirements ?? []),
     openDefects: [],
     depthMode: resolvedDepthMode,
     budget: resolvedBudget,
@@ -533,7 +542,7 @@ export function recordCreationJobStageReceipt(
   now?: string,
 ): CreationJobReceipt {
   const parsed = CreationJobReceiptSchema.parse(receipt);
-  const validatedStage = StageExecutionReceiptSchema.parse(stageReceipt);
+  const validatedStage = StageExecutionReceiptSchema.parse(boundedStageNote(stageReceipt));
   assertHonestStageReceipts([validatedStage]);
 
   const existing = [...(parsed.stageReceipts ?? [])];
@@ -629,7 +638,7 @@ export function pauseCreationJob(
       ? StageExecutionReceiptSchema.parse({
           ...entry,
           status: "paused",
-          ...(note ? { unmetNote: note.slice(0, 500) } : {}),
+          ...(note ? { unmetNote: truncateCreationDiagnostic(note) } : {}),
           updatedAtIso: updatedAt,
         })
       : entry,
@@ -691,7 +700,7 @@ export function cancelCreationJob(
       ? StageExecutionReceiptSchema.parse({
           ...entry,
           status: "cancelled",
-          ...(reason ? { unmetNote: reason.slice(0, 500) } : {}),
+          ...(reason ? { unmetNote: truncateCreationDiagnostic(reason) } : {}),
           updatedAtIso: updatedAt,
         })
       : entry,
@@ -755,8 +764,8 @@ export function buildLiveStageProgressSnapshot(
     estimatedCostUsd: parsed.totalEstimatedCostUsd ?? 0,
     paused,
     resumable,
-    // Keep the full diagnostics on disk. Long build errors must not break the heartbeat.
-    unmetRequirements: parsed.unmetRequirements.slice(0, 128).map(gap => gap.slice(0, 500)),
+    // Older receipts can still contain unbounded diagnostics.
+    unmetRequirements: parsed.unmetRequirements.slice(0, 128).map(truncateCreationDiagnostic),
   });
 }
 
@@ -769,7 +778,7 @@ export function markCreationJobPlayableDraft(
   params: MarkPlayableDraftParams = {},
 ): CreationJobReceipt {
   const parsed = CreationJobReceiptSchema.parse(receipt);
-  const nextUnmet = dedupeStrings([
+  const nextUnmet = boundedRequirements([
     ...parsed.unmetRequirements,
     ...(params.unmetRequirements ?? []),
   ]);
@@ -803,7 +812,7 @@ export function enterCreationJobVisualReview(
       `Cannot enter visual_review before playability is verified (current stage: ${parsed.stage})`,
     );
   }
-  const nextUnmet = dedupeStrings([
+  const nextUnmet = boundedRequirements([
     ...parsed.unmetRequirements,
     ...(params.unmetRequirements ?? []),
   ]);
@@ -842,7 +851,7 @@ export function recordCreationJobVisualReviewOutcome(
       `Cannot record visual review outcome before playability is verified (current stage: ${parsed.stage})`,
     );
   }
-  const nextUnmet = dedupeStrings([
+  const nextUnmet = boundedRequirements([
     ...parsed.unmetRequirements,
     ...(params.unmetRequirements ?? []),
   ]);
@@ -898,7 +907,7 @@ export function advanceCreationJobRefinementRound(
   params: AdvanceRefinementRoundParams = {},
 ): CreationJobReceipt {
   const parsed = CreationJobReceiptSchema.parse(receipt);
-  const nextUnmet = dedupeStrings([
+  const nextUnmet = boundedRequirements([
     ...parsed.unmetRequirements,
     ...(params.unmetRequirements ?? []),
   ]);
@@ -994,7 +1003,7 @@ export function recordCreationJobVisualCriticVerdict(
   const selectedDefects = selectTopVisualDefects(verdict);
   const reviewDefects = convertCriticDefectsToReviewDefects(verdict.defects, verdict.confidence);
   const machineGaps = creationMachineGaps(parsedReceipt);
-  const nextUnmet = dedupeStrings([...machineGaps, ...verdict.unmetUserRequirements]);
+  const nextUnmet = boundedRequirements([...machineGaps, ...verdict.unmetUserRequirements]);
   const nextDraftRevision = options.activeDraftRevision ?? parsedReceipt.activeDraftRevision;
 
   // 1. Pending / unavailable critic: preserve active playable draft without faking pass.
@@ -1168,7 +1177,7 @@ export function stopCreationJobWithGaps(
   params: StopWithGapsParams = {},
 ): CreationJobReceipt {
   const parsed = CreationJobReceiptSchema.parse(receipt);
-  const nextUnmet = dedupeStrings([
+  const nextUnmet = boundedRequirements([
     ...parsed.unmetRequirements,
     ...(params.unmetRequirements ?? []),
     ...(params.reason ? [params.reason] : []),
@@ -1264,9 +1273,13 @@ export async function saveCreationJobReceipt(
   projectDir: string,
   receipt: CreationJobReceipt,
 ): Promise<CreationJobReceipt> {
-  const parsed = CreationJobReceiptSchema.parse(isTerminalCreationJob(receipt)
-    ? { ...receipt, endedAtIso: receipt.endedAtIso ?? receipt.updatedAt }
-    : receipt);
+  const parsed = CreationJobReceiptSchema.parse({
+    ...receipt,
+    unmetRequirements: boundedRequirements(receipt.unmetRequirements),
+    ...(receipt.stageReceipts ? { stageReceipts: receipt.stageReceipts.map(boundedStageNote) } : {}),
+    ...(receipt.runs ? { runs: receipt.runs.map(boundedStageNote) } : {}),
+    ...(isTerminalCreationJob(receipt) ? { endedAtIso: receipt.endedAtIso ?? receipt.updatedAt } : {}),
+  });
   const receiptPath = resolveCreationJobReceiptPath(projectDir);
   await mkdir(path.dirname(receiptPath), { recursive: true });
   const tmpPath = `${receiptPath}.tmp-${randomUUID()}`;

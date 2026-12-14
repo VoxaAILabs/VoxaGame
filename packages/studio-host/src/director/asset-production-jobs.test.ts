@@ -633,6 +633,24 @@ describe("AssetProductionJobManager — Wave 3D dual-track parallel slot schedul
     expect(adoptSpy).not.toHaveBeenCalled();
   });
 
+  it("persists a long asset compiler failure in both the job and the unmet requirements list", async () => {
+    const projectDir = await mkdtemp(path.join(os.tmpdir(), "pm-long-asset-error-"));
+    tempDirs.push(projectDir);
+    const manager = new AssetProductionJobManager({
+      projectDir,
+      environmentCompiler: {
+        compilerVersion: "test", async compileEnvironmentAsset() { throw new Error("Invalid enum ".repeat(200)); },
+      },
+    });
+    const batch = await manager.runBatch([{ track: "zero-blender", jobId: "bad", order: makeEnvOrder("road") }]);
+    expect(batch.failedCount).toBe(1);
+    const note = batch.records[0]!.unmetRequirement!;
+    expect(note).toHaveLength(500);
+    expect(note.endsWith("…")).toBe(true);
+    const saved = JSON.parse(await readFile(path.join(projectDir, ASSET_PRODUCTION_JOBS_REL_PATH), "utf8"));
+    expect(saved.unmetRequirements).toEqual([note]);
+  });
+
   it("preserves existing playable world and records honest unmetRequirements on Blender unavailable, timeout, and cancellation", async () => {
     const projectDir = await mkdtemp(path.join(os.tmpdir(), "pm-asset-jobs-degrade-"));
     tempDirs.push(projectDir);

@@ -96,6 +96,8 @@ export class LockedRuleViolationError extends Error {
   }
 }
 
+class DesignConstraintsValidationError extends PromotionGateError {}
+
 export class WorkspaceEditConflictError extends Error {
   readonly code = "MANUAL_EDIT_CONFLICT";
 
@@ -1317,6 +1319,7 @@ export class TurnOrchestrator {
             expectedDisplacedSourceRev: options?.expectedLiveSourceRev ?? baselineSourceRev,
             publishedSourceRev: baselineSourceRev,
           })).sourceRev;
+          let designError: string | undefined;
           const candidateDesign = await verifyDesignConstraintsPreserved({
             store: this.deps.store,
             sourceRev,
@@ -1327,6 +1330,10 @@ export class TurnOrchestrator {
             allowCustomInstructionsChange: options?.allowCustomInstructionsChange ?? false,
             allowArtDirectionChange: options?.allowArtDirectionChange ?? false,
           }).catch((error: unknown) => {
+            if (error instanceof DesignConstraintsValidationError) {
+              designError = error.message;
+              return undefined;
+            }
             if (error instanceof LockedRuleViolationError && error.canAuthorize) {
               lockedRuleCandidate = { ...failureBaseline, candidateSourceRev: sourceRev };
             }
@@ -1355,7 +1362,7 @@ export class TurnOrchestrator {
             ...(cumulativeChangedFiles ? { cumulativeChangedFiles } : {}),
           });
           if (
-            metadataEdit &&
+            !designError && metadataEdit &&
             priorRev &&
             unchangedParentProbes
           ) {
@@ -1399,24 +1406,25 @@ export class TurnOrchestrator {
           }
 
           const missingProbe = (options?.originalRequest || (options?.recordVisibleChat && baselineConstraints?.experienceProbe)) && !candidateDesign?.experienceProbe;
-          if (missingProbe || (candidatePlaytestMode !== undefined && candidatePlaytestMode !== profile.gameplayMode)) {
-            const modeErr = missingProbe
+          if (designError || missingProbe ||
+              (candidatePlaytestMode !== undefined && candidatePlaytestMode !== profile.gameplayMode)) {
+            const validationError = designError ?? (missingProbe
               ? "Define design-constraints.json.experienceProbe with the player's representative action and real desktop/touch controls, then verify its result."
-              : `Unauthorized playtestMode change in src/config.json: candidate requested "${candidatePlaytestMode}", but project policy requires "${profile.gameplayMode}"`;
+              : `Unauthorized playtestMode change in src/config.json: candidate requested "${candidatePlaytestMode}", but project policy requires "${profile.gameplayMode}"`);
             if (round < maxAiRepairRounds && !options?.signal?.aborted) {
               repairAttempts = round + 1;
               repairFeedback = {
                 round: repairAttempts,
                 stage: "validation",
-                summary: modeErr,
-                details: [modeErr],
+                summary: validationError,
+                details: [validationError],
               };
               safeEmit({
                 type: "ai_repair_started",
                 attemptId,
                 repairAttempt: repairAttempts,
                 stage: "validation",
-                reason: modeErr,
+                reason: validationError,
                 timestamp: new Date().toISOString(),
               });
               continue;
@@ -1424,11 +1432,11 @@ export class TurnOrchestrator {
             if (!options?.signal?.aborted) {
               failedDiagnosis = formatPlaytestFailureDiagnosisZh({
                 stage: "validation",
-                reasons: [modeErr],
+                reasons: [validationError],
                 candidateSourceRev: sourceRev,
               });
             }
-            throw new PromotionGateError(modeErr);
+            throw new PromotionGateError(validationError);
           }
           const buildStaging = await this.deps.store.createIsolatedStagingFromSourceRev(
             sourceRev,
@@ -2435,16 +2443,48 @@ export async function verifyDesignConstraintsPreserved(params: {
     return;
   }
 
-  let candidate: DesignConstraints;
+  let raw: unknown;
   try {
-    candidate = DesignConstraintsSchema.parse(JSON.parse(candidateRaw.toString("utf8")));
+    raw = JSON.parse(candidateRaw.toString("utf8"));
   } catch (err) {
-    throw new LockedRuleViolationError(
-      `Invalid or corrupted design-constraints.json blocks commit: ${err instanceof Error ? err.message : String(err)}`,
-      params.baseline?.lockedRules.map((r) => r.id) ?? [],
+    throw new DesignConstraintsValidationError(
+      `Invalid design-constraints.json: ${err instanceof Error ? err.message : String(err)}`,
     );
   }
 
+  const parsed = DesignConstraintsSchema.safeParse(raw);
+  if (!parsed.success) {
+    // A typo in a mutable field must not mask a simultaneous edit to a protected field.
+    // Validate just the protected portion against the known-good baseline, including
+    // only the locked prefix of regressionProbes (new probes are editable).
+    const base = params.baseline;
+    if (base && raw && typeof raw === "object" && !Array.isArray(raw)) {
+      const doc = raw as Record<string, unknown>;
+      const lockedCount = base.regressionProbes?.length ?? 0;
+      const protectedFields = DesignConstraintsSchema.safeParse({
+        ...base, creatorRequest: doc.creatorRequest, lockedRules: doc.lockedRules,
+        ...(!params.allowCustomInstructionsChange ? { customInstructions: doc.customInstructions } : {}),
+        ...(!params.allowArtDirectionChange ? { artDirection: doc.artDirection } : {}),
+        ...(lockedCount ? { regressionProbes: Array.isArray(doc.regressionProbes)
+          ? doc.regressionProbes.slice(0, lockedCount) : doc.regressionProbes } : {}),
+      });
+      if (!protectedFields.success) {
+        throw new LockedRuleViolationError("Invalid protected fields in design-constraints.json: " + protectedFields.error.message);
+      }
+      assertDesignLocksPreserved(protectedFields.data, params, false);
+    }
+    const details = parsed.error.issues.map(issue => `${issue.path.join(".")}: ${issue.message}`);
+    throw new DesignConstraintsValidationError("Invalid design-constraints.json: " + details.join("\n"));
+  }
+  assertDesignLocksPreserved(parsed.data, params, true);
+  return parsed.data;
+}
+
+function assertDesignLocksPreserved(
+  candidate: DesignConstraints,
+  params: Parameters<typeof verifyDesignConstraintsPreserved>[0],
+  validDocument: boolean,
+): void {
   if (candidate.creatorRequest !== params.baseline?.creatorRequest) {
     throw new LockedRuleViolationError("Preserve the original creatorRequest; put evolving design decisions in coreLoop, visualDirection and signatureMoment.");
   }
@@ -2459,7 +2499,7 @@ export async function verifyDesignConstraintsPreserved(params: {
   }
 
   if (!params.baseline) {
-    return candidate;
+    return;
   }
 
   const authorized = new Set(params.authorizedRuleChangeIds ?? []);
@@ -2523,10 +2563,9 @@ export async function verifyDesignConstraintsPreserved(params: {
     throw new LockedRuleViolationError(
       messages.join("; "),
       [...new Set(violatedIds)],
-      violatedIds.length === ruleViolationCount,
+      validDocument && violatedIds.length === ruleViolationCount,
     );
   }
-  return candidate;
 }
 
 export function formatDesignConstraintsPromptBlock(parsed: DesignConstraints): string {

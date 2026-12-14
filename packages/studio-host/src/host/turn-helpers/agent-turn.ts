@@ -14,6 +14,7 @@ import {
   formatQuestionnaireAnswers,
   formatCreatorMediaLimits,
   readCreatorMediaLimits,
+  truncateCreationDiagnostic,
   type AiRepairFeedback,
   type CreationJobReceipt,
   type CodingRunResult,
@@ -797,6 +798,7 @@ export async function submitAgentTurnOp(
             });
             if (stageState.current && !input.repairFeedback) turnOpts?.onStageStarted?.(stageState.current);
             const result = await running;
+            stageState.current?.finishRun(result.attemptId, settledAuthor(result) && !result.plan && !result.questionnaire);
             if (stageState.current && result.stageReceipt) {
               stageState.current.recordStageReceipt(result.stageReceipt);
             }
@@ -946,12 +948,14 @@ export async function submitAgentTurnOp(
               await withProjectLock(async () => {
                 if (!canWriteCreationJobForAttempt(res.attemptId, commitGuard)) return;
                 await ownedJob.markPlayableDraft({ activeDraftRevision: res.revision!.revision });
-                if (!res.evidence || !res.publication || !res.evidence.promotable ||
-                    res.evidence.artifactDigestHex !== res.revision!.artifactDigestHex) return;
-                await refreshCreationChecks(ctx, ownedJob, res.revision!, res.evidence, res.publication.casVersion, res.attemptId);
+                const proof = res.evidence ?? ctx.ledger.getEvidence(res.revision!.evidenceId);
+                if (!proof?.promotable || !res.publication || proof.artifactDigestHex !== res.revision!.artifactDigestHex) return;
+                await refreshCreationChecks(ctx, ownedJob, res.revision!, proof, res.publication.casVersion, res.attemptId);
                 const stage = ownedJob.getReceipt().stageReceipts?.find(item => item.stage === "bootstrap-playable");
-                if (stage?.status !== "completed" || requestedDeepMode === "fast-prototype") {
-                  await ownedJob.stopWithGaps({ reason: stage?.status === "completed" ? "pending_visual_review" : "bootstrap verification failed" });
+                const completed = stage?.status === "completed" && stage.attemptId === res.attemptId &&
+                  stage.artifactDigestHex === res.revision!.artifactDigestHex;
+                if (!completed || requestedDeepMode === "fast-prototype") {
+                  await ownedJob.stopWithGaps({ reason: completed ? "pending_visual_review" : "bootstrap verification failed" });
                 } else if (!ownedJob.getReceipt().paused) {
                   handoff = ownedJob;
                 }
@@ -1268,10 +1272,11 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
           assignedModelId: authorReceipt.assignedModelId, assignedProviderId: authorReceipt.assignedProviderId,
           actualModelId: authorReceipt.actualModelId, actualProviderId: authorReceipt.actualProviderId,
           inputTokens: authorReceipt.inputTokens, outputTokens: authorReceipt.outputTokens,
+          attemptActions: authorReceipt.attemptActions,
           attemptFailures: authorReceipt.attemptFailures,
         } : {}),
         ...(stage === "targeted-refinement" ? { estimatedCostUsd: spent } : {}),
-        ...(unmetNote ? { unmetNote: unmetNote.slice(0, 500) } : {}),
+        ...(unmetNote ? { unmetNote: truncateCreationDiagnostic(unmetNote) } : {}),
         ...(outcome ? { outcome } : {}), updatedAtIso: new Date().toISOString(),
         wallTimeMs: Date.now() - stageStarted, artifactDigestHex: ownedJob.getReceipt().checkpoint!.artifactDigestHex,
       });

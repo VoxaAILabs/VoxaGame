@@ -120,22 +120,25 @@ export interface CodexCodingSessionOptions {
   waitExtendedMs?: number;
 }
 
-async function syncIsolatedWorkspaceBack(
-  isolatedWorkspace: string,
+async function syncTrackedWorkspace(
+  sourceWorkspace: string,
   targetWorkspace: string,
   signal: AbortSignal,
+  changedSince?: ReadonlyMap<string, string>,
 ): Promise<void> {
+  await assertNoSymlinkPath(sourceWorkspace, { leaf: "directory" });
+  await assertNoSymlinkPath(targetWorkspace, { leaf: "directory" });
   const targetRoot = await realpath(targetWorkspace);
   const targetOps = createRestrictedWorkspaceOps(targetRoot);
   const [srcFiles, dstFiles] = await Promise.all([
-    listTrackedSourceFiles(isolatedWorkspace, signal),
+    listTrackedSourceFiles(sourceWorkspace, signal),
     listTrackedSourceFiles(targetRoot, signal),
   ]);
   const srcSet = new Set(srcFiles);
   const dstSet = new Set(dstFiles);
   for (const rel of dstFiles) {
     signal.throwIfAborted();
-    if (srcSet.has(rel)) continue;
+    if (srcSet.has(rel) || (changedSince && !changedSince.has(rel))) continue;
     const old = await resolveWorkspacePath(targetRoot, rel);
     await targetOps.deleteFile(rel);
     for (let parent = path.dirname(old); parent !== targetRoot; parent = path.dirname(parent)) {
@@ -150,7 +153,8 @@ async function syncIsolatedWorkspaceBack(
   }
   for (const rel of srcFiles) {
     signal.throwIfAborted();
-    const source = await resolveWorkspacePath(isolatedWorkspace, rel);
+    const source = await resolveWorkspacePath(sourceWorkspace, rel);
+    if (changedSince && changedSince.get(rel) === await trackedFileVersion(source)) continue;
     const target = await resolveWorkspacePath(targetRoot, rel, { allowMissingLeaf: true });
     const bytes = (await lstat(source)).size;
     if (dstSet.has(rel) && (await lstat(target)).size === bytes) {
@@ -169,6 +173,69 @@ async function syncIsolatedWorkspaceBack(
       await rm(temporary, { force: true }).catch(() => {});
     }
   }
+}
+
+async function trackedFileVersion(file: string): Promise<string> {
+  const st = await lstat(file, { bigint: true });
+  return `${st.dev}:${st.ino}:${st.size}:${st.mtimeNs}:${st.ctimeNs}`;
+}
+
+// The worker lease is bound to staging. Keep Codex and local media/file tools
+// in their sandbox, and cross the boundary only for worker-bound callbacks.
+// In particular the GLB/manifest must arrive *before* host-tools audits it.
+function isolatedCallbacks(
+  callbacks: UnifiedHostToolCallbacks,
+  sandbox: string,
+  staging: string,
+  signal: AbortSignal,
+  pending: Set<Promise<unknown>>,
+): UnifiedHostToolCallbacks {
+  let queue = Promise.resolve();
+  // The registry already fences late callback responses on abort. Drain file
+  // transfers separately so cancellation never waits for an unresponsive RPC.
+  const mirror = async (from: string, to: string, before?: ReadonlyMap<string, string>) => {
+    signal.throwIfAborted();
+    const transfer = syncTrackedWorkspace(from, to, signal, before);
+    pending.add(transfer);
+    try { await transfer; } finally { pending.delete(transfer); }
+  };
+  const withStaging = <T>(call: () => Promise<T>, writes = false): Promise<T> => {
+    // exec may issue several MCP calls concurrently. Never push a stale copy
+    // over an asset that another callback has not yet imported.
+    const task = queue.then(async () => {
+      await mirror(sandbox, staging);
+      const before = new Map<string, string>();
+      if (writes) {
+        for (const rel of await listTrackedSourceFiles(staging, signal)) {
+          before.set(rel, await trackedFileVersion(await resolveWorkspacePath(staging, rel)));
+        }
+      }
+      signal.throwIfAborted();
+      const result = await call();
+      // Import only host edits. A long Blender job can overlap native shell
+      // edits, including new files and deletions, in the Codex sandbox.
+      if (writes) await mirror(staging, sandbox, before);
+      return result;
+    });
+    queue = task.then(() => {}, () => {});
+    return task;
+  };
+  const { playtestCandidate, playSession, simulateGame, produceStageAsset, godot } = callbacks;
+  return {
+    ...callbacks,
+    ...(playtestCandidate ? { playtestCandidate: opts => withStaging(() =>
+      playtestCandidate({ ...opts, candidateWorkspaceDir: staging })) } : {}),
+    ...(playSession ? { playSession: args => args.action === "open"
+      ? withStaging(() => playSession({ ...args, candidateWorkspaceDir: staging }))
+      : playSession(args) } : {}),
+    ...(simulateGame ? { simulateGame: opts => withStaging(() =>
+      simulateGame({ ...opts, candidateWorkspaceDir: staging })) } : {}),
+    ...(produceStageAsset ? { produceStageAsset: spec => withStaging(() => produceStageAsset(spec), true) } : {}),
+    ...(godot ? { godot: {
+      ...godot, runHeadless: opts => withStaging(() => godot.runHeadless(opts), true),
+      ...(godot.exportWeb ? { exportWeb: opts => withStaging(() => godot.exportWeb!(opts), true) } : {}),
+    } } : {}),
+  };
 }
 
 function findParentPressMakeDir(dir: string): string | null {
@@ -521,6 +588,7 @@ export class CodexCodingSession implements CodingSession {
   private lastMaterializationStrategy: "in-place" | "isolated-copy" | null = null;
   private lastWarmServerReused = false;
   private lastThreadForked = false;
+  private successfulHostActions = 0;
 
   private activeAttempt: {
     attemptId: string;
@@ -546,11 +614,13 @@ export class CodexCodingSession implements CodingSession {
     materializationStrategy: "in-place" | "isolated-copy" | null;
     warmServerReused: boolean;
     threadForked: boolean;
+    successfulHostActions: number;
   } {
     return {
       materializationStrategy: this.lastMaterializationStrategy,
       warmServerReused: this.lastWarmServerReused,
       threadForked: this.lastThreadForked,
+      successfulHostActions: this.successfulHostActions,
     };
   }
 
@@ -590,6 +660,7 @@ export class CodexCodingSession implements CodingSession {
       },
     };
     this.activeAttempt = attempt;
+    this.successfulHostActions = 0;
     this.settledPromises.set(request.attemptId, settledPromise);
 
     const baseEnv = this.options.env ?? buildCodexChildEnv();
@@ -702,6 +773,9 @@ export class CodexCodingSession implements CodingSession {
       }
       const env: Record<string, string> = { ...baseEnv };
       const ops = createRestrictedWorkspaceOps(realIsolatedWs);
+      const callbacks = needsSyncBack && hostToolCallbacks
+        ? isolatedCallbacks(hostToolCallbacks, realIsolatedWs, request.workspaceDir, attemptAbort.signal, inFlightCallbacks)
+        : hostToolCallbacks;
 
       let proposedPlan: ExecutionPlanProposal | undefined;
       let requestedQuestionnaire: TurnQuestionnaire | undefined;
@@ -725,7 +799,14 @@ export class CodexCodingSession implements CodingSession {
         mediaAsyncDefaults: true,
         mediaWaitBudgetMs: DEFAULT_AGENT_MEDIA_WAIT_BUDGET_MS,
         callbacks: {
-          ...(hostToolCallbacks ?? {}),
+          ...callbacks,
+          // Count registry dispatches exactly once, independent of whether the
+          // stream exposes a top-level tool item or only a wrapping JS exec.
+          onStageAction: (action: string, ok: boolean) => {
+            if (attemptAbort.signal.aborted || this.activeAttempt !== attempt) return;
+            if (ok) ++this.successfulHostActions;
+            callbacks?.onStageAction?.(action, ok);
+          },
           onQuestionnaire: (q: TurnQuestionnaire) => {
             requestedQuestionnaire = q;
             hostToolCallbacks?.onQuestionnaire?.(q);
@@ -1621,7 +1702,8 @@ export class CodexCodingSession implements CodingSession {
       attemptAbort.signal.throwIfAborted();
 
       if (needsSyncBack) {
-        await syncIsolatedWorkspaceBack(realIsolatedWs, request.workspaceDir, attemptAbort.signal);
+        await Promise.race([Promise.allSettled([...inFlightCallbacks]), abortGate]);
+        await syncTrackedWorkspace(realIsolatedWs, request.workspaceDir, attemptAbort.signal);
         syncedBackOnSuccess = true;
         attemptAbort.signal.throwIfAborted();
       }
@@ -1704,7 +1786,7 @@ export class CodexCodingSession implements CodingSession {
         const cleanupTimer = setTimeout(() => cleanupAc.abort(), 10_000);
         cleanupTimer.unref?.();
         try {
-          await syncIsolatedWorkspaceBack(isolatedWsForCleanup, request.workspaceDir, cleanupAc.signal);
+          await syncTrackedWorkspace(isolatedWsForCleanup, request.workspaceDir, cleanupAc.signal);
         } catch {
           // Best-effort partial progress preservation; never mask primary outcome.
         } finally {

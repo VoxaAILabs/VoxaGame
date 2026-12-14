@@ -6,6 +6,7 @@ import {
   StageModelAssignmentSchema,
   StageShadowScoreRecordSchema,
   assertHonestStageReceipts,
+  truncateCreationDiagnostic,
   defaultDeepCreationBudget,
   type BlenderCapabilityReport,
   type CreationDepthMode,
@@ -665,7 +666,7 @@ export class StageModelRouter {
               assignedProviderId: "unassigned",
               assignedModelId: "unassigned",
               wallTimeMs: 0,
-              unmetNote: note,
+              unmetNote: truncateCreationDiagnostic(note),
               updatedAtIso: this.nowIso(),
             }),
             input.onStageUpdated,
@@ -685,7 +686,7 @@ export class StageModelRouter {
               assignedProviderId: assignment.providerId,
               assignedModelId: assignment.modelId,
               wallTimeMs: 0,
-              unmetNote: note,
+              unmetNote: truncateCreationDiagnostic(note),
               updatedAtIso: this.nowIso(),
             }),
             input.onStageUpdated,
@@ -859,9 +860,18 @@ export class StageModelRouter {
       const telemetryProvider = out.actualProviderId?.trim() || undefined;
       const telemetryModel = out.actualModelId?.trim() || undefined;
 
-      if (out.status === "completed") {
+      // An executor can return provisional provider telemetry together with
+      // the host's newly sealed output. A critic needs an actual review verdict.
+      const author = params.stage === "bootstrap-playable" || params.stage === "targeted-refinement";
+      const digest = out.artifactDigestHex ?? (author ? out.nextSealedArtifact?.artifactDigestHex : undefined);
+      const freshOutput = author && digest && digest !== params.boundedContext.sealedArtifactDigestHex &&
+        (!out.nextSealedArtifact?.artifactDigestHex || out.nextSealedArtifact.artifactDigestHex === digest);
+      const verifiedPending = out.status === "pending" && !params.signal?.aborted &&
+        (out.verifiedEvidence === true || freshOutput);
+      const status = verifiedPending ? "completed" : out.status;
+      if (status === "completed") {
         const hasRealTelemetry = Boolean(telemetryModel);
-        const hasExecutionProof = Boolean(out.artifactDigestHex) || out.verifiedEvidence === true;
+        const hasExecutionProof = Boolean(digest) || out.verifiedEvidence === true;
         if (!hasRealTelemetry || !hasExecutionProof) {
           const reasons: string[] = [];
           if (!hasRealTelemetry) {
@@ -883,7 +893,7 @@ export class StageModelRouter {
             ...(out.estimatedCostUsd !== undefined ? { estimatedCostUsd: out.estimatedCostUsd } : {}),
             wallTimeMs: totalWallTimeMs,
             ...(out.artifactDigestHex ? { artifactDigestHex: out.artifactDigestHex } : {}),
-            unmetNote: reasonText.slice(0, 500),
+            unmetNote: truncateCreationDiagnostic(reasonText),
             updatedAtIso: this.nowIso(),
           });
           assertHonestStageReceipts([downgraded]);
@@ -892,7 +902,7 @@ export class StageModelRouter {
       }
 
       const effectiveStatus =
-        params.signal?.aborted && out.status !== "completed" ? "cancelled" : out.status;
+        params.signal?.aborted && status !== "completed" ? "cancelled" : status;
       const receipt = StageExecutionReceiptSchema.parse({
         stage: params.stage,
         status: effectiveStatus,
@@ -904,8 +914,8 @@ export class StageModelRouter {
         ...(out.outputTokens !== undefined ? { outputTokens: out.outputTokens } : {}),
         ...(out.estimatedCostUsd !== undefined ? { estimatedCostUsd: out.estimatedCostUsd } : {}),
         wallTimeMs: totalWallTimeMs,
-        ...(out.artifactDigestHex ? { artifactDigestHex: out.artifactDigestHex } : {}),
-        ...(out.unmetNote ? { unmetNote: out.unmetNote.slice(0, 500) } : {}),
+        ...(digest ? { artifactDigestHex: digest } : {}),
+        ...(out.unmetNote && !verifiedPending ? { unmetNote: truncateCreationDiagnostic(out.unmetNote) } : {}),
         updatedAtIso: this.nowIso(),
       });
       assertHonestStageReceipts([receipt]);
@@ -964,9 +974,8 @@ export class StageModelRouter {
         ...(fallbackTelemetryProvider ? { actualProviderId: fallbackTelemetryProvider } : {}),
         ...(fallbackTelemetryModel ? { actualModelId: fallbackTelemetryModel } : {}),
         wallTimeMs: primaryAttempt.wallTimeMs + fallbackAttempt.wallTimeMs,
-        unmetNote: `Primary (${params.assignment.providerId}) failed: ${primaryError}; fallback (${params.assignment.fallbackProviderId}) failed: ${fallbackError}`.slice(
-          0,
-          500,
+        unmetNote: truncateCreationDiagnostic(
+          `Primary (${params.assignment.providerId}) failed: ${primaryError}; fallback (${params.assignment.fallbackProviderId}) failed: ${fallbackError}`,
         ),
         updatedAtIso: this.nowIso(),
       });
@@ -987,9 +996,8 @@ export class StageModelRouter {
       ...(primaryTelemetryProvider ? { actualProviderId: primaryTelemetryProvider } : {}),
       ...(primaryTelemetryModel ? { actualModelId: primaryTelemetryModel } : {}),
       wallTimeMs: primaryAttempt.wallTimeMs,
-      unmetNote: `Provider "${params.assignment.providerId}" failed at stage "${params.stage}": ${primaryError}`.slice(
-        0,
-        500,
+      unmetNote: truncateCreationDiagnostic(
+        `Provider "${params.assignment.providerId}" failed at stage "${params.stage}": ${primaryError}`,
       ),
       updatedAtIso: this.nowIso(),
     });
@@ -1062,7 +1070,7 @@ export class StageModelRouter {
       assignedProviderId: assignment?.providerId ?? "unassigned",
       assignedModelId: assignment?.modelId ?? "unassigned",
       wallTimeMs: 0,
-      unmetNote: note.slice(0, 500),
+      unmetNote: truncateCreationDiagnostic(note),
       updatedAtIso: this.nowIso(),
     });
   }

@@ -1,16 +1,17 @@
 import { randomFillSync, randomUUID } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { createServer } from "node:http";
-import { chmod, lstat, mkdir, mkdtemp, readFile, realpath, rm, symlink, truncate, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, truncate, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { deflateSync } from "node:zlib";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CodingRunResult, RuntimeEvent, TurnCommand } from "@pressmake/protocol";
-import { sha256FileStreaming } from "@pressmake/protocol/node";
+import { BlenderAssetJobReceiptSchema } from "@pressmake/protocol";
+import { sha256FileStreaming, sha256Hex } from "@pressmake/protocol/node";
 import { resolveHealthyTempDir } from "./codex/discovery.js";
 import * as codexImages from "./codex/images.js";
-import { createRestrictedWorkspaceOps } from "@pressmake/core";
+import { compileEnvironmentAssetOrder, createRestrictedWorkspaceOps, generateProceduralGlbBuffer } from "@pressmake/core";
 import {
   BYOK_PRESETS,
   CODEX_ISOLATION_CONFIG,
@@ -104,7 +105,7 @@ function makeRealPng(w = 16, h = 16): Buffer {
 
 const FAKE_CODEX_SERVER_JS = `
 import readline from "node:readline";
-import { closeSync, openSync, writeFileSync, writeSync } from "node:fs";
+import { closeSync, existsSync, openSync, readFileSync, symlinkSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
 import path from "node:path";
 
 const mode = process.env.FAKE_CODEX_MODE || "full";
@@ -113,6 +114,12 @@ const rl = readline.createInterface({ input: process.stdin });
 const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
 let threadCounter = 0;
 let lastStartParams = null;
+let assetReplies = 0;
+function hostCall(id, tool, args) {
+  send({ id, method: "item/tool/call", params: {
+    threadId: "thr_" + threadCounter, turnId: "turn_1", callId: id, tool, arguments: args,
+  } });
+}
 
 rl.on("line", (line) => {
   if (!line.trim()) return;
@@ -165,6 +172,13 @@ rl.on("line", (line) => {
   if (msg.method === "turn/start") {
     const tid = msg.params.threadId;
     send({ id: msg.id, result: { turn: { id: "turn_1" } } });
+    if (mode === "exec") {
+      writeFileSync("src/main.ts", "latest");
+      unlinkSync("src/removed.ts");
+      if (process.env.FAKE_LINK) symlinkSync(process.env.FAKE_LINK, "src/escape.ts");
+      hostCall("open", "pressmake_verify", { action: "play_session", sessionAction: "open" });
+      return;
+    }
     if (mode === "inline-image") {
       const notifications = [
         { method: "item/completed", params: { threadId: tid, turnId: "turn_1", item: { id: "img_1", type: "imageGeneration", status: "completed", result: pngB64 } } },
@@ -211,6 +225,27 @@ rl.on("line", (line) => {
         arguments: { patch: { turnRate: 4.2 } },
       },
     });
+    return;
+  }
+  if (mode === "exec" && msg.id) {
+    const finish = error => send({ method: "turn/completed", params: { threadId: "thr_" + threadCounter,
+      turn: { id: "turn_1", status: error ? "failed" : "completed", error: { message: error } } } });
+    if (!msg.result?.success) return finish(JSON.stringify(msg));
+    if (msg.id === "open") {
+      hostCall("blender", "pressmake_asset", { action: "run_blender_asset_job", slotId: "car",
+        mode: "parametric-library", recipeId: "hero-sports-car-lod0", seed: 7 });
+      hostCall("environment", "pressmake_asset", { action: "compile_environment_asset", slotId: "city",
+        archetype: "street-block", seed: 8, dimensionsMeters: { width: 32, height: 18, depth: 14 },
+        styleIntent: "rainy street block" });
+    } else if (msg.id === "verify") {
+      writeFileSync("src/final.ts", "after verification");
+      finish();
+    } else if (++assetReplies === 2) {
+      if (existsSync(".pressmake/private") || !existsSync("assets/env/city/slot-manifest.json") ||
+          !existsSync("assets/slot-adoptions.json") || !existsSync("assets/blender/car/lod0.glb") ||
+          readFileSync("src/main.ts", "utf8") !== "during job") return finish("stale or private sandbox contents");
+      hostCall("verify", "pressmake_verify", { action: "playtest_candidate" });
+    }
     return;
   }
   if (msg.id === "srv_call_1") {
@@ -825,6 +860,7 @@ describe("@pressmake/agent — BYOK presets, Codex CLI app-server, dual-channel 
     expect(res.generatedImages?.length).toBe(1);
     expect(res.generatedImages?.[0]?.mediaType).toBe("image/png");
     expect(events.some((e) => e.type === "tool_finished" && e.toolName === "pressmake_update_tuning_config" && e.ok)).toBe(true);
+    expect(session.getLastRunTelemetry().successfulHostActions).toBe(1);
     const updatedCfg = JSON.parse(await readFile(path.join(ws, "src", "config.json"), "utf8"));
     expect(updatedCfg.values.turnRate).toBe(4.2);
     expect(await readFile(path.join(ws, "src", "codex-note.txt"), "utf8")).toContain("edited-by-codex");
@@ -886,6 +922,126 @@ describe("@pressmake/agent — BYOK presets, Codex CLI app-server, dual-channel 
     });
     expect(imgRes.mediaType).toBe("image/png");
     expect(imgRes.bytes.equals(png)).toBe(true);
+  });
+
+  it("keeps isolated exec edits, overlapping asset jobs and worker-bound playtests synchronized", async () => {
+    const workspaceDir = path.join(tempDir, "candidate", "work");
+    const server = path.join(tempDir, "exec.mjs");
+    await mkdir(path.join(workspaceDir, "src"), { recursive: true });
+    await mkdir(path.join(workspaceDir, ".pressmake"));
+    await writeFile(path.join(workspaceDir, ".pressmake/private"), "never copy");
+    await writeFile(path.join(workspaceDir, "src/main.ts"), "before");
+    await writeFile(path.join(workspaceDir, "src/removed.ts"), "deleted");
+    await writeFile(server, FAKE_CODEX_SERVER_JS);
+    const { glbBuffer } = generateProceduralGlbBuffer({ preset: "crate" });
+    const actions = vi.fn();
+    const sandbox = path.join(tempDir, "codex-work");
+    const session = new CodexCodingSession({
+      sandboxBaseDir: sandbox, projectDir: workspaceDir, engineId: "three-3d", toolSurface: "unified",
+      spawnSpec: { command: process.execPath, args: [server] },
+      env: { ...buildCodexChildEnv(), FAKE_CODEX_MODE: "exec" },
+      hostToolCallbacks: {
+        onStageAction: actions,
+        async playSession(args) {
+          expect(args.candidateWorkspaceDir).toBe(workspaceDir);
+          expect(await readFile(path.join(workspaceDir, "src/main.ts"), "utf8")).toBe("latest");
+          await expect(lstat(path.join(workspaceDir, "src/removed.ts"))).rejects.toMatchObject({ code: "ENOENT" });
+          return { action: "open", ok: true, sessionId: "test" };
+        },
+        blenderExecutor: {
+          async probeCapabilities() {
+            return { available: true, gltfExporterAvailable: true, sandboxMode: "library-only",
+              supportedRecipes: ["hero-sports-car-lod0"], maxConcurrency: 1, defaultWallClockSec: 180 };
+          },
+          async runAssetJob() { throw new Error("Expected worker-owned asset production"); },
+        },
+        async produceStageAsset(spec) {
+          const { order } = spec;
+          if (spec.track === "zero-blender") {
+            const outputRelDir = "assets/env/city";
+            const compiled = await compileEnvironmentAssetOrder(order, path.join(workspaceDir, outputRelDir),
+              { relPathPrefix: outputRelDir });
+            return { outputRelDir, environmentReceipt: compiled.receipt };
+          }
+          // Model can still edit code while a worker is running Blender.
+          const [run] = await readdir(sandbox);
+          await writeFile(path.join(sandbox, run!, "workspace/src/main.ts"), "during job");
+          const outputRelDir = "assets/blender/car";
+          const glbRelPath = outputRelDir + "/lod0.glb";
+          await mkdir(path.join(workspaceDir, outputRelDir), { recursive: true });
+          await writeFile(path.join(workspaceDir, glbRelPath), glbBuffer);
+          await writeFile(path.join(workspaceDir, "assets/slot-adoptions.json"), "{}");
+          return { outputRelDir, blenderReceipt: BlenderAssetJobReceiptSchema.parse({
+            receiptVersion: 1, jobKey: "job-car", jobId: spec.jobId, slotId: order.slotId, status: "completed",
+            mode: spec.order.mode, sandboxMode: "library-only", originMode: order.originMode,
+            platform: process.platform, seed: order.seed, optimizerVersion: "test", rawGlbRelPath: glbRelPath,
+            lodEntries: [{ slotId: order.slotId, archetype: "landmark-prop", lodTier: "near-0-30m",
+              glbRelPath, glbSha256Hex: sha256Hex(glbBuffer), textureHashes: {},
+              boundsMeters: { min: [-1, 0, -1], max: [1, 1, 1] }, pivot: [0, 0, 0],
+              triangleCount: 12, materialCount: 1, colliderKind: "box", provenance: {
+                track: "blender-managed", originMode: order.originMode, compilerVersion: "test", seed: order.seed } }],
+            totalBytes: glbBuffer.length, validation: { zeroExternalUris: true, zeroSymlinkEscapes: true,
+              boundsFinite: true, dracoVerified: true, preservedNodeNames: [], animationClipsVerified: true,
+              licenseProvenance: "strict-original-blender-parametric" },
+            wallTimeMs: 10, reusedFromCache: false, warnings: [], completedAtIso: new Date().toISOString(),
+          }) };
+        },
+        async playtestCandidate(opts) {
+          expect(opts?.candidateWorkspaceDir).toBe(workspaceDir);
+          expect(await readFile(path.join(workspaceDir, "src/main.ts"), "utf8")).toBe("during job");
+          expect(await readFile(path.join(workspaceDir, "assets/blender/car/lod0.glb"))).toEqual(glbBuffer);
+          return { ok: true, promotable: true, summary: "passed", passedCount: 1, totalCount: 1,
+            consoleErrors: [], failedAssertions: [], screenshotDataUrls: [] };
+        },
+      },
+    });
+    const result = await session.run({
+      attemptId: "exec", mode: "execute", workspaceDir, systemPrompt: "Studio", userPrompt: "Build",
+      command: { commandId: "exec", projectId: "project", kind: "edit", prompt: "Build",
+        expectedRevision: 1, expectedCasVersion: 1, workerEpoch: 1,
+        createdAt: "2026-11-28T10:00:00.000Z", expiresAt: "2099-01-01T00:00:00.000Z" },
+    });
+    expect(result.settled, result.errorMessage).toBe(true);
+    expect(session.getLastRunTelemetry()).toMatchObject({ materializationStrategy: "isolated-copy", successfulHostActions: 4 });
+    expect(actions.mock.calls).toHaveLength(4);
+    expect(actions.mock.calls).toEqual(expect.arrayContaining([
+      ["pressmake_play_session", true], ["pressmake_playtest_candidate", true],
+      ["run_blender_asset_job", true], ["compile_environment_asset", true],
+    ]));
+    expect(await readFile(path.join(workspaceDir, "src/final.ts"), "utf8")).toBe("after verification");
+    expect(await readFile(path.join(workspaceDir, ".pressmake/private"), "utf8")).toBe("never copy");
+    expect(await readFile(path.join(workspaceDir, "assets/blender/car/lod0.glb"))).toEqual(glbBuffer);
+    expect(await readdir(sandbox)).toEqual([]);
+  });
+
+  it.each(process.platform === "win32" ? ["cancel"] : ["cancel", "symlink"])("fences isolated callbacks on %s", async scenario => {
+    const server = path.join(tempDir, "exec.mjs");
+    const workspaceDir = path.join(tempDir, "work");
+    await mkdir(path.join(workspaceDir, "src"), { recursive: true });
+    await writeFile(path.join(workspaceDir, "src/removed.ts"), "before");
+    await writeFile(server, FAKE_CODEX_SERVER_JS);
+    const controller = new AbortController();
+    const playSession = vi.fn(async () => {
+      controller.abort();
+      return new Promise<never>(() => {});
+    });
+    const session = new CodexCodingSession({
+      projectDir: workspaceDir, sandboxBaseDir: path.join(tempDir, "isolated"), toolSurface: "unified",
+      env: { ...buildCodexChildEnv(), FAKE_CODEX_MODE: "exec", ...(scenario === "symlink" ? { FAKE_LINK: server } : {}) },
+      hostToolCallbacks: { playSession }, spawnSpec: { command: process.execPath, args: [server] },
+    });
+    const result = await session.run({
+      attemptId: scenario, signal: controller.signal, mode: "execute", workspaceDir, systemPrompt: "Studio", userPrompt: "Build",
+      command: { commandId: scenario, projectId: "project", kind: "edit", prompt: "Build",
+        expectedRevision: 1, expectedCasVersion: 1, workerEpoch: 1,
+        createdAt: "2026-11-28T10:00:00.000Z", expiresAt: "2099-01-01T00:00:00.000Z" },
+    });
+    expect(result.settled).toBe(false);
+    expect(result.cancelled).toBe(scenario === "cancel");
+    expect(playSession).toHaveBeenCalledTimes(scenario === "cancel" ? 1 : 0);
+    if (scenario === "symlink") expect(result.errorMessage).toMatch(/symlink/i);
+    await expect(lstat(path.join(workspaceDir, "src/escape.ts"))).rejects.toMatchObject({ code: "ENOENT" });
+    expect(session.getLastRunTelemetry().successfulHostActions).toBe(0);
   });
 
   it("syncs changed and unchanged >64 MiB assets from an isolated Codex workspace", async () => {

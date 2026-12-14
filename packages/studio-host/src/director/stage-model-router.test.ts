@@ -14,6 +14,34 @@ import {
   readyLocalAssetTools,
 } from "./stage-model-router.js";
 
+it("settles provisional author and review receipts from sealed artifacts and verified verdicts", async () => {
+  const router = new StageModelRouter({ depthMode: "auto-refine", assignments: makeFullAssignments() });
+  const stages = ["bootstrap-playable", "visual-critic", "targeted-refinement"] as const;
+  const result = await router.runPlan({
+    originalPrompt: "Rally", stages,
+    executeStage: async ({ stage, modelId }) => ({
+      status: "pending", actualModelId: modelId, unmetNote: "Awaiting host proof",
+      ...(stage === "visual-critic" ? { verifiedEvidence: true } : {
+        nextSealedArtifact: { summary: "published", artifactDigestHex: (stage === "bootstrap-playable" ? "a" : "b").repeat(64) },
+      }),
+    }),
+  });
+  expect(result.completedStages).toEqual(stages);
+  expect(result.stageReceipts.map(r => r.artifactDigestHex)).toEqual(["a".repeat(64), undefined, "b".repeat(64)]);
+  expect(result.stageReceipts.every(r => !r.unmetNote)).toBe(true);
+});
+
+it.each(["targeted-refinement", "visual-critic"] as const)("does not promote %s on the input digest alone", async stage => {
+  const router = new StageModelRouter({ depthMode: "auto-refine", assignments: makeFullAssignments() });
+  const artifactDigestHex = "a".repeat(64);
+  const result = await router.runPlan({
+    originalPrompt: "Rally", stages: [stage], initialSealedArtifact: { artifactDigestHex, summary: "v1" },
+    executeStage: async ({ modelId }) => ({ status: "pending", actualModelId: modelId, artifactDigestHex }),
+  });
+  expect(result.completedStages).toEqual([]);
+  expect(result.stageReceipts[0]?.status).toBe("pending");
+});
+
 it("offers local tools only for fitting deep-mode briefs and verified capabilities", () => {
   const input = { engineId: "three-3d", depthMode: "auto-refine" as const, bootstrapBrief: "写实森林解谜",
     offlineCompiler: true, proceduralArtOnly: false };

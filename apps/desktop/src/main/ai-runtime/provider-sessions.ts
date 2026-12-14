@@ -39,6 +39,7 @@ import {
   StageExecutionReceiptSchema,
   StageModelAssignmentSchema,
   assertHonestStageReceipts,
+  truncateCreationDiagnostic,
   type AcpAgentSettings,
   type AiEngineMode,
   type AiSettings,
@@ -350,7 +351,7 @@ function buildSkippedUnmetStageReceipt(
     assignedProviderId,
     assignedModelId,
     wallTimeMs: 0,
-    unmetNote,
+    unmetNote: truncateCreationDiagnostic(unmetNote),
     updatedAtIso: new Date().toISOString(),
   });
 }
@@ -619,17 +620,17 @@ export function buildStageExecutionReceipt(params: {
       status = "completed";
     } else {
       status = "pending";
-      if (!unmetNote) {
-        unmetNote =
-          mergedEvidence?.turnMode === "plan" || result.plan || result.questionnaire
-            ? `阶段 "${params.stage}" 仅输出计划或询问内容，未产生已落盘产物或验证证明，未标记为 completed。`
-            : `阶段 "${params.stage}" 仅返回普通文本响应，缺少真实产物摘要、工具产出或阶段验证证明，未标记为 completed。`;
+      if (!unmetNote && (mergedEvidence?.turnMode === "plan" || result.plan || result.questionnaire)) {
+        unmetNote = `阶段 "${params.stage}" 仅输出计划或询问内容，未产生已落盘产物或验证证明，未标记为 completed。`;
+      } else if (!unmetNote && !mergedEvidence?.verifiedToolCount) {
+        // The worker may still commit shell edits, or bind the critic's verdict to the frames.
+        unmetNote = `阶段 "${params.stage}" 待宿主核验本轮产物或阶段证明。`;
       }
     }
   } else {
     status = "failed";
     if (!unmetNote && result.errorMessage?.trim()) {
-      unmetNote = result.errorMessage.trim().slice(0, 500);
+      unmetNote = result.errorMessage;
     }
   }
 
@@ -661,7 +662,7 @@ export function buildStageExecutionReceipt(params: {
       : {}),
     wallTimeMs: safeWallTimeMs,
     ...(effectiveDigest ? { artifactDigestHex: effectiveDigest } : {}),
-    ...(unmetNote ? { unmetNote: unmetNote.slice(0, 500) } : {}),
+    ...(unmetNote ? { unmetNote: truncateCreationDiagnostic(unmetNote) } : {}),
     updatedAtIso: new Date().toISOString(),
   });
   assertHonestStageReceipts([receipt]);
@@ -773,6 +774,7 @@ export async function runDesktopAgentTurn(
   const attemptFailures: string[] = [];
   const withAttemptDiagnostics = (receipt: StageExecutionReceipt) => StageExecutionReceiptSchema.parse({
     ...receipt, attemptId: params.request.attemptId, runId: randomUUID(),
+    ...(observedStageEvidenceTools.length ? { attemptActions: observedStageEvidenceTools.slice(-128) } : {}),
     ...(attemptFailures.length ? { attemptFailures: attemptFailures.slice(-128) } : {}),
   });
   let resolvedStageTarget: ResolvedDesktopStageSessionTarget | null = null;
@@ -944,7 +946,7 @@ export async function runDesktopAgentTurn(
           throw new Error("No active stage asset workspace lease");
         }),
         onStageAction: (action, ok) => {
-          if (ok) observedStageEvidenceTools.push(action);
+          if (ok) observedStageEvidenceTools.push(action.slice(0, 160));
           else attemptFailures.push(action.slice(0, 160));
         },
       } : {}),
@@ -1357,6 +1359,8 @@ export async function runDesktopAgentTurn(
           })
         : undefined;
       const effectiveEvidence: DesktopStageCompletionEvidence = {
+        verifiedToolCount: observedStageEvidenceTools.length,
+        verifiedToolNames: observedStageEvidenceTools,
         ...stageRouting.completionEvidence, ...verifiedByCallback, turnMode,
       };
       const provisional = buildStageExecutionReceipt({

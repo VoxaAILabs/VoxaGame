@@ -433,8 +433,14 @@ describe("@pressmake/core — fenced old-worker workspace isolation, DB-trusted 
     } finally { reopened.close(); }
   });
 
-  it.each(["three-3d", "godot-4", "phaser-2d"] as const)("scopes model production to 3D-capable execution prompts (%s)", async (engineId) => {
-    const meta: ProjectMeta = { ...project, engineId, projectId: "prompt-test", skeletonId: "blank" };
+  it.each([
+    ["three-3d", "custom-3d-runtime", true],
+    ["godot-4", "godot-puzzle-3d", true],
+    ["godot-4", undefined, false],
+    ["phaser-2d", "custom-2d-runtime", false],
+  ] as const)("scopes model production to 3D-capable execution prompts (%s, %s)", async (engineId, archetypeId, supports3d) => {
+    const meta: ProjectMeta = { ...project, engineId, projectId: "prompt-test", skeletonId: "blank",
+      ...(archetypeId ? { archetypeId } : {}) };
     ledger.createProject(meta);
     const engine = { ...makeFakeEngine(), id: engineId };
     await engine.scaffold(workspaceDir, meta.skeletonId, meta.name);
@@ -451,12 +457,14 @@ describe("@pressmake/core — fenced old-worker workspace isolation, DB-trusted 
     }, () => {});
     expect(run).toHaveBeenCalledOnce();
     const prompt = run.mock.calls[0]![0].systemPrompt;
-    if (engineId === "phaser-2d") {
+    expect(prompt).toContain('pressmake_verify (action: "playtest_candidate")');
+    expect(prompt).toContain('pressmake_asset (action: "library_search")');
+    expect(prompt).toContain("src/assets.manifest.json");
+    if (!supports3d) {
       expect(prompt).not.toContain("generate_3d_model");
     } else {
-      expect(prompt).toMatch(
-        /pressmake_asset \(action: "library_search"\)[\s\S]*pressmake_asset \(action: "generate_3d_model"\)[\s\S]*assets\.manifest\.json[\s\S]*pressmake_verify \(action: "playtest_candidate"\)/,
-      );
+      expect(prompt).toContain('pressmake_asset (action: "generate_3d_model")');
+      expect(prompt).toContain('pressmake_asset (action: "process_3d_actor")');
     }
   });
 
@@ -1884,6 +1892,24 @@ describe("@pressmake/core — fenced old-worker workspace isolation, DB-trusted 
               expect(req.repairFeedback.round).toBe(1);
               await writeFile(path.join(req.workspaceDir, "src", "main.ts"), "export const mode = 'repaired-v2';\n", "utf8");
             }
+          } else if (req.command.kind === "edit" && req.command.prompt.startsWith("probe-")) {
+            const file = path.join(req.workspaceDir, "design-constraints.json");
+            const original = await readFile(path.join(ws, "design-constraints.json"), "utf8");
+            const doc = JSON.parse(original);
+            if (req.repairFeedback) {
+              expect(req.repairFeedback).toMatchObject({ stage: "validation", round: 1 });
+              expect(req.repairFeedback.summary).toContain("design-constraints.json");
+              if (req.command.prompt === "probe-typo") {
+                expect(req.repairFeedback.details.join(" ")).toContain("experienceProbe.desktop");
+              }
+              await writeFile(file, original);
+              await writeFile(path.join(req.workspaceDir, "src/main.ts"), "export const mode = '" + req.command.prompt + "';");
+            } else {
+              doc.experienceProbe = { action: "Drive", expected: "Moves", desktop: [{ type: "keey" }] };
+              if (req.command.prompt === "probe-and-lock") doc.lockedRules = [];
+              if (req.command.prompt === "probe-and-prompt") doc.creatorRequest = "replacement";
+              await writeFile(file, req.command.prompt === "probe-json" ? "{" : JSON.stringify(doc));
+            }
           } else if (req.command.kind === "edit" && req.command.prompt.includes("delete-lock")) {
             const raw = JSON.parse(await readFile(path.join(req.workspaceDir, "design-constraints.json"), "utf8"));
             raw.lockedRules = [];
@@ -2068,6 +2094,29 @@ describe("@pressmake/core — fenced old-worker workspace isolation, DB-trusted 
       expect(costSummary.llmTurns).toBe(8);
       expect(costSummary.totalInputTokens).toBe(960);
       expect(costSummary.totalOutputTokens).toBe(480);
+
+      for (const prompt of ["probe-typo", "probe-json", "probe-no-budget", "probe-and-lock", "probe-and-prompt"]) {
+        const before = runCalls;
+        const pointers = ledger.getProject(project.projectId)!.pointers;
+        const result = await orch.execute({
+          commandId: prompt, projectId: project.projectId, expectedRevision: pointers.previewRev!,
+          expectedCasVersion: pointers.casVersion, workerEpoch: pointers.workerEpoch,
+          kind: "edit", prompt, createdAt: "2026-11-28T00:00:02.000Z", expiresAt: "2099-01-01T00:00:00.000Z",
+        }, undefined, { maxAiRepairRounds: prompt === "probe-no-budget" ? 0 : 2 });
+        if (prompt === "probe-no-budget") {
+          expect(result).toMatchObject({ committed: false, errorCode: "PROMOTION_GATE_FAILED" });
+          expect(result.errorMessage).toContain("experienceProbe.desktop");
+          expect(runCalls - before).toBe(1);
+        } else if (prompt.startsWith("probe-and-")) {
+          expect(result).toMatchObject({ committed: false, errorCode: "LOCKED_RULE_VIOLATION" });
+          expect(result.lockedRuleCandidate).toBeUndefined();
+          expect(runCalls - before).toBe(1);
+        } else {
+          expect(result, result.errorMessage).toMatchObject({ committed: true, repairAttempts: 1 });
+          expect(runCalls - before).toBe(2);
+        }
+      }
+
       ledger.close();
     } finally {
       await rm(root, { recursive: true, force: true });
