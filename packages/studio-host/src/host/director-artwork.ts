@@ -16,7 +16,7 @@ export function startDirectorArtwork(params: {
   signal: AbortSignal;
 }) {
   const { host, ctx, constraints, turnToken } = params;
-  if (!host.mediaProviderFactory) return undefined;
+  if (readCreatorMediaLimits("", ctx.project.mediaPolicy).blocked.includes("image") || !host.mediaProviderFactory) return undefined;
   if ([constraints.creatorRequest, params.originalRequest].some(request =>
     request && readCreatorMediaLimits(request).blocked.includes("image"),
   )) return undefined;

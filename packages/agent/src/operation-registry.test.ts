@@ -1,3 +1,5 @@
+import { creatorMediaPolicy } from "@pressmake/protocol";
+import { stageCodingSkills } from "./coding-skills.js";
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -59,6 +61,27 @@ describe("OperationRegistry & Legacy Compat Quarantine (ADR-006)", () => {
     await DEFAULT_OPERATION_REGISTRY.executeOperation(ctx, "pressmake_audio", { action: "music", prompt: "ink", outputPath: "assets/ink.mp3" }, execute);
     expect(execute).toHaveBeenCalledTimes(2);
   });
+  it("projects the same host restrictions into both catalogs and staged skill references", async () => {
+    const mediaPolicy = creatorMediaPolicy("纯程序化，允许音频");
+    const ctx = { mode: "execute" as const, mediaPolicy, blockedMediaKinds: [], callbacks: {
+      generateModel3d: true, generateImage: true, generateMusic: true, resumeMediaOperation: true,
+    } };
+    for (const toolSurface of ["legacy", "unified"] as const) {
+      const specs = DEFAULT_OPERATION_REGISTRY.buildToolSpecsForSurface({ ...ctx, toolSurface });
+      expect(JSON.stringify(specs)).not.toMatch(/generate_3d_model|generate_image|fetch_pbr_material|search_pbr_materials/);
+      expect(JSON.stringify(specs)).toMatch(/resume_media/);
+    }
+    const body = "generate_3d_model\nrun_blender_asset_job\ngenerate_image\nfetch_pbr_material";
+    const staged = await stageCodingSkills([{ slug: "test-media", description: "guide", disableModelInvocation: false, body,
+      references: [{ slug: "example", body }] }], [], mediaPolicy);
+    try {
+      for (const text of [...staged!.files.values(), ...staged!.referenceFiles.values()]) {
+        expect(text).toContain("run_blender_asset_job");
+        expect(text).not.toMatch(/generate_3d_model|generate_image|fetch_pbr_material/);
+      }
+    } finally { await staged?.cleanup(); }
+  });
+
   it("registers all canonical operations once with permission, impactScope, idempotency, and longRunning metadata", () => {
     const all = DEFAULT_OPERATION_REGISTRY.listAll();
     expect(all).toHaveLength(38);

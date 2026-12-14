@@ -1,3 +1,4 @@
+import { creatorMediaPolicy } from "@pressmake/protocol";
 import { randomUUID } from "node:crypto";
 import { cp, mkdtemp, readdir, realpath, rm } from "node:fs/promises";
 import os from "node:os";
@@ -514,6 +515,14 @@ export async function submitAgentTurnOp(
         ctx.project,
         skillResolveOpts,
       );
+    }
+
+    if (revisionMatches && casMatches) {
+      const prior = ctx.ledger.getProject(ctx.project.projectId)?.mediaPolicy ?? ctx.project.mediaPolicy;
+      const mediaPolicy = creatorMediaPolicy([prior ? "" : sealedConstraints?.creatorRequest, originalCreateRequest,
+        initialApproved?.supplementalPrompt].filter(Boolean).join("\n"), { prior, origin: initialApproved ? "approved" : "creator" });
+      ctx.ledger.setCreatorMediaPolicy(ctx.project.projectId, mediaPolicy, req.expectedCasVersion);
+      ctx.project.mediaPolicy = mediaPolicy;
     }
 
     const prepareOriginalClock = revisionMatches && casMatches && req.expectedRevision === 0
@@ -1104,7 +1113,8 @@ async function authorRefinement(host: StudioHostOpsContext, ctx: OpenProjectSess
   const factory = host.codingSessionFactory;
   try {
     const blenderContext = await blenderStageContext(host.blenderExecutor, signal);
-    const { blocked, proceduralArtOnly } = readCreatorMediaLimits(receipt.originalPrompt);
+    const mediaPolicy = creatorMediaPolicy(receipt.originalPrompt, { prior: ctx.project.mediaPolicy ?? receipt.mediaPolicy });
+    const { blocked, proceduralArtOnly } = readCreatorMediaLimits(receipt.originalPrompt, mediaPolicy);
     const design = await readDesignConstraintsFromSourceRev(ctx.store, rev.sourceRev);
     const skills = toCodingSkills(await host.listSkillsForProject(ctx));
     const files = (await ctx.store.openSourceSnapshot(rev.sourceRev)).files.map(f => f.path)
@@ -1157,12 +1167,13 @@ async function authorRefinement(host: StudioHostOpsContext, ctx: OpenProjectSess
             expectedCasVersion: checkpoint.casVersion, workerEpoch: ctx.ledger.getProjectSyncState(projectId)!.workerEpoch,
             prompt: userPrompt, createdAt: new Date(now).toISOString(), expiresAt: new Date(now + remaining()).toISOString(),
           },
+          mediaPolicy,
           ...(blocked.length ? { blockedMediaKinds: blocked } : {}),
           ...(repairFeedback ? { repairFeedback } : {}),
           userPrompt,
           systemPrompt: [
             "Refine the whole candidate as needed. Keep gameplay, controls, constraints and performance intact. Do not publish.",
-            formatCreatorMediaLimits([receipt.originalPrompt]),
+            formatCreatorMediaLimits([receipt.originalPrompt], mediaPolicy),
           ].filter(Boolean).join("\n"),
           stageRouting: { ...blenderContext, stage: "targeted-refinement", isolatedRefinement: true, depthMode, jobId: receipt.jobId,
             projectSessionId: ctx.projectSessionId, ...(receipt.budget ? { deepCreationBudget: receipt.budget } : {}),

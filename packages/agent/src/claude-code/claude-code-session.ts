@@ -603,6 +603,7 @@ export class ClaudeCodeCodingSession implements CodingSession {
           ...(request.baselineArtDirection !== undefined
             ? { baselineArtDirection: request.baselineArtDirection }
             : {}),
+          ...(request.mediaPolicy ? { mediaPolicy: request.mediaPolicy } : {}),
           ...(request.blockedMediaKinds ? { blockedMediaKinds: request.blockedMediaKinds } : {}),
           userPrompt: request.userPrompt,
           signal: attemptAbort.signal,
@@ -682,7 +683,7 @@ export class ClaudeCodeCodingSession implements CodingSession {
         };
       }
 
-      if (mode !== "text") stagedSkills = await stageCodingSkills(request.skills ?? []);
+      if (mode !== "text") stagedSkills = await stageCodingSkills(request.skills ?? [], request.blockedMediaKinds, request.mediaPolicy);
       attemptAbort.signal.throwIfAborted();
       const effectiveSystemPrompt = [
         request.systemPrompt.trim(),

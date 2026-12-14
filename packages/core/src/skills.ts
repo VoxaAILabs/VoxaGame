@@ -1041,7 +1041,7 @@ export function resolveInvokedSkills(
     ...(opts?.stagedSkillsRoot ? { stagedSkillsRoot: opts.stagedSkillsRoot } : {}),
   };
   const matchedReferences = selectMatchingReferences(invoked, formatOptions);
-  const media = readCreatorMediaLimits([opts?.projectCreatorRequest, opts?.creatorPrompt ?? prompt].join("\n"));
+  const media = readCreatorMediaLimits([opts?.projectCreatorRequest, opts?.creatorPrompt ?? prompt].join("\n"), project.mediaPolicy);
   const formattedSkills = renderInvokedSkillsPrompt(
     invoked.map(skill => scopeBundledMediaExamples(skill, media)), matchedReferences, formatOptions,
   );

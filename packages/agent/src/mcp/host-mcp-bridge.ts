@@ -102,6 +102,7 @@ export interface HostMcpBridgeOptions {
   baseSourceRev?: string;
   baseRevision?: number;
   baselineArtDirection?: ArtDirection | null;
+  mediaPolicy?: import("@pressmake/protocol").CreatorMediaPolicy | undefined;
   blockedMediaKinds?: readonly MediaOperationKind[];
   strictZeroExternalAssets?: boolean;
   originMode?: UnifiedHostToolContext["originMode"];
@@ -333,6 +334,7 @@ export class HostMcpBridge {
       ...(options.blenderExecutor ? { blenderExecutor: options.blenderExecutor } : {}),
       ...(options.originMode ? { originMode: options.originMode } : {}),
       ...(options.strictZeroExternalAssets ? { strictZeroExternalAssets: true } : {}),
+      ...(options.mediaPolicy ? { mediaPolicy: options.mediaPolicy } : {}),
       ...(options.blockedMediaKinds ? { blockedMediaKinds: options.blockedMediaKinds } : {}),
       signal: this.signal,
       mediaAsyncDefaults: true,

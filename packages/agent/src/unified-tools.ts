@@ -124,6 +124,7 @@ export type UnifiedAudioProviderInfo = {
 
 export type UnifiedToolAvailability = {
   mode: UnifiedHostToolContext["mode"];
+  mediaPolicy?: import("@pressmake/protocol").CreatorMediaPolicy | undefined;
   blockedMediaKinds?: UnifiedHostToolContext["blockedMediaKinds"];
   engineId?: string | undefined;
   toolSurface?: HostToolSurface | undefined;

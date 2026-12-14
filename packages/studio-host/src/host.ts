@@ -1740,7 +1740,7 @@ export class StudioHost {
     const costSummary = ctx.ledger.getProjectCostSummary(ctx.project.projectId);
     return {
       projectSessionId: ctx.projectSessionId,
-      project: { ...projectMeta, ...(ctx.project.preparedOriginal ? { preparedOriginal: true } : {}) },
+      project: { ...projectMeta, ...(ctx.project.mediaPolicy ? { mediaPolicy: ctx.project.mediaPolicy } : {}), ...(ctx.project.preparedOriginal ? { preparedOriginal: true } : {}) },
       workspaceDir: ctx.canonicalWorkspaceDir,
       pointers,
       syncState: sync,

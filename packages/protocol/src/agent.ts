@@ -1602,6 +1602,7 @@ export interface CodingRunRequest {
   /** Null records a sealed baseline with no Art Style Bible. Omission allows workspace fallback. */
   baselineArtDirection?: ArtDirection | null;
   /** Media generation exclusions derived by the host from the creator's original request. */
+  mediaPolicy?: import("./creator-media.js").CreatorMediaPolicy;
   blockedMediaKinds?: readonly import("./media.js").MediaOperationKind[];
   skills?: readonly CodingSkill[];
   /** Creator answers supplied when resuming after a short Plan Mode questionnaire. */

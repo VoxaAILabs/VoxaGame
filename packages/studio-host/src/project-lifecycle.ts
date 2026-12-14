@@ -1,3 +1,4 @@
+import { creatorMediaPolicy } from "@pressmake/protocol";
 import { constants as fsConstants } from "node:fs";
 import {
   copyFile,
@@ -143,11 +144,13 @@ const ProjectMetaFileSchema = z
     worldTheme: WorldThemeIdSchema.optional(),
     sceneAuditPolicy: SceneAuditPolicySchema.optional(),
     preparedOriginal: z.literal(true).optional(),
+    strictZeroExternalAssets: z.boolean().optional(),
+    mediaPolicy: z.unknown().optional(),
     servingProfile: z.enum(["standard-static", "cross-origin-isolated"]),
     createdAt: z.string().datetime(),
   })
   .strict()
-  .transform(({ archetypeId, lookPreset, worldTheme, sceneAuditPolicy, ...project }): ProjectMeta => ({
+  .transform(({ archetypeId, lookPreset, worldTheme, sceneAuditPolicy, strictZeroExternalAssets: _legacy, mediaPolicy: _ignored, ...project }): ProjectMeta => ({
     ...project,
     ...(archetypeId === undefined ? {} : { archetypeId }),
     ...(lookPreset === undefined ? {} : { lookPreset }),
@@ -660,6 +663,7 @@ export async function initStudioProject(
         expectedSuiteVersion: params.playtestSuiteVersion,
       };
       ledger.createProject(project, policy);
+      if (prompt) ledger.setCreatorMediaPolicy(project.projectId, creatorMediaPolicy(prompt), 0);
       const initLease = ledger.acquireMaintenanceLease(project.projectId, `maint-init-${randomUUID()}`);
       try {
         const snap = await store.snapshotSource(workspaceDir);
@@ -1041,6 +1045,10 @@ export async function openStudioProject(params: {
       needsRepair = true;
       repairReason = `Project record "${project.projectId}" missing from ledger.sqlite`;
     } else {
+      if (projRow.mediaPolicy) effectiveProject = { ...effectiveProject, mediaPolicy: projRow.mediaPolicy };
+      else if (JSON.parse(raw).strictZeroExternalAssets === true) {
+        effectiveProject = { ...effectiveProject, mediaPolicy: creatorMediaPolicy("", { strictZeroExternalAssets: true }) };
+      }
       if (projRow.name && projRow.name !== project.name) {
         effectiveProject = { ...effectiveProject, name: projRow.name };
       }
@@ -1079,7 +1087,7 @@ export async function openStudioProject(params: {
           try {
             const current = ledger.getProject(project.projectId)!;
             effectiveProject = {
-              ...project,
+              ...effectiveProject,
               name: current.name,
               ...(current.archetypeId ? { archetypeId: current.archetypeId } : {}),
               ...(current.lookPreset ? { lookPreset: current.lookPreset } : {}),

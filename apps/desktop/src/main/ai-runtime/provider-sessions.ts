@@ -1,3 +1,4 @@
+import { blockedMediaKinds, creatorMediaPolicy, mediaBlocked } from "@pressmake/protocol";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { app } from "electron";
@@ -679,6 +680,13 @@ export async function runDesktopAgentTurn(
   playtestCandidate?: UnifiedHostToolCallbacks["playtestCandidate"],
   stageRouting?: DesktopStageRoutingRequest,
 ): Promise<DesktopAgentTurnResult> {
+  const mediaPolicy = mediaExecutor.bindPolicy(params.project.projectId, creatorMediaPolicy("", {
+    prior: params.project.mediaPolicy,
+    approvedRules: [...(params.request.mediaPolicy?.rules ?? []), ...(params.request.blockedMediaKinds ?? []).map(source =>
+      ({ source, origin: "creator" as const, effect: "deny" as const, evidence: "Host exclusion" }))],
+  }));
+  const blocked = blockedMediaKinds(mediaPolicy);
+  params = { ...params, request: { ...params.request, mediaPolicy, blockedMediaKinds: blocked } };
   const refinement = params.request.stageRouting?.isolatedRefinement === true;
   if (refinement && (stageRouting?.stage !== "targeted-refinement" || params.request.stageRouting?.stage !== stageRouting.stage ||
       params.request.mode !== "execute" || params.workspaceDir !== params.request.workspaceDir ||
@@ -973,7 +981,7 @@ export async function runDesktopAgentTurn(
       drainMediaReadyNotices: () =>
         host.backgroundMediaJobs.drainNotices({
           projectId: params.project.projectId,
-        }),
+        }).filter(notice => !mediaBlocked(mediaPolicy, notice.kind, { provider: notice.provider, slot: notice.outputPath })),
       resumeMediaOperation: async (kind, operationId, resumeSignal, opts) => {
         if (kind === "sfx" || kind === "music") {
           mediaExecutor.assertAgentCanResumeAudioOperation(params.project.projectId, kind, operationId);
@@ -995,7 +1003,7 @@ export async function runDesktopAgentTurn(
         assertWorkspace(args.candidateWorkspaceDir);
         return playSession(refinement ? { ...args, candidateWorkspaceDir: params.request.workspaceDir } : args);
       } } : {}),
-      ...(mediaCaps.imageAvailable
+      ...(!blocked.includes("image") && mediaCaps.imageAvailable
         ? {
             generateImage: (args) =>
               mediaExecutor.generateImageOperationWithSettings(
@@ -1110,7 +1118,7 @@ export async function runDesktopAgentTurn(
             },
           }
         : {}),
-      ...(mediaCaps.model3dAvailable
+      ...(!blocked.includes("model3d") && mediaCaps.model3dAvailable
         ? {
             generateModel3d: (args) =>
               mediaExecutor.generateModel3dWithSettings(
@@ -1155,6 +1163,7 @@ export async function runDesktopAgentTurn(
       toolSurface === "unified" && turnMode !== "text"
         ? formatUnifiedToolGuidance({
             mode: turnMode,
+            mediaPolicy,
             blockedMediaKinds: params.request.blockedMediaKinds,
             engineId: params.project.engineId,
             toolSurface,

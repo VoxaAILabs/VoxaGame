@@ -176,6 +176,10 @@ export class DesktopAiRuntime {
     });
   }
 
+  bindCreatorMediaPolicy(projectId: string, policy: import("@pressmake/protocol").CreatorMediaPolicy) {
+    this.mediaExecutor.bindPolicy(projectId, policy);
+  }
+
   async invalidateCodexProject(projectId: string, workspaceDir: string): Promise<void> {
     const canonical = await realpath(workspaceDir).catch(() => path.resolve(workspaceDir));
     await this.codexPool.invalidateProject(codexProjectPoolKey(projectId, canonical));

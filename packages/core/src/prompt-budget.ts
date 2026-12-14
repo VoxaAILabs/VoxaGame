@@ -1,3 +1,4 @@
+import { scopeMediaGuidance } from "@pressmake/protocol";
 import { formatCreatorMediaLimits, readCreatorMediaLimits, type AiRepairFeedback, type ProjectMeta, type TurnCommand } from "@pressmake/protocol";
 
 export type PromptToolSurface = "unified" | "legacy";
@@ -8,6 +9,7 @@ export interface BuildSystemPromptOptions {
   turnKind?: PromptTurnKind;
   /** Injects the fixed Creator natural-language reporting constraint into Layer 1 (stable prefix). */
   creatorReporting?: boolean;
+  mediaPolicy?: ProjectMeta["mediaPolicy"];
   creatorRequests?: readonly string[];
 }
 
@@ -141,7 +143,7 @@ function assembleSystemPromptLayers(
       project.skeletonId !== "forward-plus-3d" &&
       project.lookPreset !== "godot-forward-plus");
   const creatorRequests = options?.creatorRequests ?? [];
-  const media = readCreatorMediaLimits(creatorRequests.join("\n"));
+  const media = readCreatorMediaLimits(creatorRequests.join("\n"), options?.mediaPolicy ?? project.mediaPolicy);
 
   const skillBlocks: string[] = [];
   const dynamicExtraBlocks: string[] = [];
@@ -154,7 +156,7 @@ function assembleSystemPromptLayers(
       continue;
     }
     if (isSkillGuidanceBlock(trimmed)) {
-      skillBlocks.push(trimmed);
+      skillBlocks.push(scopeMediaGuidance(trimmed, media.blocked, options?.mediaPolicy ?? project.mediaPolicy));
     } else {
       dynamicExtraBlocks.push(trimmed);
     }
@@ -173,7 +175,7 @@ function assembleSystemPromptLayers(
   const layer2 = [...layer2StaticParts, ...skillBlocks].filter(Boolean).join("\n\n");
 
   // Layer 3: Per-turn dynamic context (design constraints, pending media, dynamic hints)
-  const layer3Dynamic = [formatCreatorMediaLimits(creatorRequests), constraintsBlock.trim(), ...dynamicExtraBlocks]
+  const layer3Dynamic = [formatCreatorMediaLimits(creatorRequests, options?.mediaPolicy ?? project.mediaPolicy), constraintsBlock.trim(), ...dynamicExtraBlocks]
     .filter(Boolean)
     .join("\n\n");
 

@@ -12,6 +12,7 @@ import {
   resolveWorkspacePath,
 } from "@pressmake/core";
 import {
+  mediaBlocked,
   ExternalCliSnapshotSchema,
   formatQuestionnaireAnswers,
   resolveEffectiveTurnEffort,
@@ -669,7 +670,7 @@ export class CodexCodingSession implements CodingSession {
     const modelId = this.options.modelId?.trim() || "gpt-6.2-sol";
     const mode = request.mode ?? "execute";
     const allowInlineImages = mode === "execute" && this.options.imageGenerationEnabled !== false &&
-      !request.blockedMediaKinds?.includes("image");
+      !request.blockedMediaKinds?.includes("image") && !mediaBlocked(request.mediaPolicy, "image");
     const blind = this.options.blindReview === true;
     const refinement = request.stageRouting?.isolatedRefinement === true;
     const isReadOnlyMode = mode === "plan" || mode === "text";
@@ -793,6 +794,7 @@ export class CodexCodingSession implements CodingSession {
         ...(request.baseSourceRev ? { baseSourceRev: request.baseSourceRev } : {}),
         ...(request.baseRevision !== undefined ? { baseRevision: request.baseRevision } : {}),
         ...(request.baselineArtDirection !== undefined ? { baselineArtDirection: request.baselineArtDirection } : {}),
+        ...(request.mediaPolicy ? { mediaPolicy: request.mediaPolicy } : {}),
         ...(request.blockedMediaKinds ? { blockedMediaKinds: request.blockedMediaKinds } : {}),
         userPrompt: request.userPrompt,
         signal: attemptAbort.signal,
@@ -833,7 +835,7 @@ export class CodexCodingSession implements CodingSession {
         },
       };
 
-      stagedSkills = await stageCodingSkills(request.skills ?? []);
+      stagedSkills = await stageCodingSkills(request.skills ?? [], request.blockedMediaKinds, request.mediaPolicy);
       attemptAbort.signal.throwIfAborted();
 
       let streamedText = "";

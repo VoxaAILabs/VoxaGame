@@ -898,6 +898,7 @@ export async function prepareDeepStageTurnRoutingOp(
     const gaps = detectHardRequirementGaps(originalPrompt);
     const started = await CreationJobManager.start(ctx.canonicalWorkspaceDir, {
       projectId, originalPrompt, depthMode, hardConstraints: gaps.hardConstraints, unmetRequirements: gaps.unmetRequirements,
+      ...(ctx.project.mediaPolicy ? { mediaPolicy: ctx.project.mediaPolicy } : {}),
       ...(params.startedAtIso ? { now: params.startedAtIso } : {}),
     });
     if (isInitialCreate) ctx.ledger.bindCreationRequirements(projectId, attemptId, gaps.hardConstraints);

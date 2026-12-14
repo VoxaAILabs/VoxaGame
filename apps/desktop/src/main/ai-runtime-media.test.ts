@@ -1,3 +1,4 @@
+import { creatorMediaPolicy } from "@pressmake/protocol";
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -61,6 +62,19 @@ afterEach(async () => {
   await Promise.all(runtimes.splice(0).map((runtime) => runtime.disposeAll()));
   await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
 });
+
+it.each(["不要外部生成模型", "no external generated models", "without downloaded models", "纯程序化", "不要用Voxa3D"])(
+  "prevents reference and model calls before claim under %s", async prompt => {
+    const { openRuntime, job } = await fixture();
+    const fetchImpl = vi.fn<typeof fetch>(async () => { throw new Error("unexpected external call"); });
+    const runtime = openRuntime(fetchImpl);
+    runtime.bindCreatorMediaPolicy(projectId, creatorMediaPolicy(prompt));
+    const request = { projectId, providerId: "voxa3d", idempotencyKey: "forbidden-job", prompt: "model", skipReferenceImage: false };
+    await expect(runtime.generateModel3d(request, signal)).rejects.toThrow("CREATOR_MEDIA_RESTRICTED");
+    await expect(runtime.resumeMediaOperation(projectId, "model3d", request.idempotencyKey, signal)).rejects.toThrow();
+    expect(job("model3d", request.idempotencyKey)).toBeFalsy();
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
 
 it.each([400, 503])("classifies image rejection using HTTP status %s instead of the provider error body", async (status) => {
   const { openRuntime, job } = await fixture();
@@ -1439,6 +1453,13 @@ it("falls back to Voxa3D text_to_3d when no image provider is configured, aborts
   );
   expect(noImgTools).toEqual(["text_to_3d", "get_task"]);
   expect(noImgRes).toMatchObject({ outcome: "completed", generationMode: "text_to_3d_no_image_provider" });
+
+  const imageForbidden = openRuntime(noImgFetch);
+  imageForbidden.bindCreatorMediaPolicy(projectId, creatorMediaPolicy("no external images"));
+  await imageForbidden.generateModel3d({ projectId, idempotencyKey: "voxa-no-img-02", providerId: "voxa3d",
+    skipReferenceImage: false, prompt: "Wooden barrel" }, signal);
+  expect(noImgTools).toEqual(["text_to_3d", "get_task", "text_to_3d", "get_task"]);
+  expect(noImgFetch.mock.calls.every(([url]) => String(url).includes("voxa3d.ai"))).toBe(true);
 
   // 2. Abort during Step 1 reference image -> 0 Voxa3D calls!
   const cancelAc = new AbortController();

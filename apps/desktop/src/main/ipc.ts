@@ -1,3 +1,4 @@
+import { mediaBlocked, creatorMediaPolicy } from "@pressmake/protocol";
 import { createHash, randomUUID } from "node:crypto";
 import { lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
@@ -798,6 +799,8 @@ export function registerDesktopIpc(params: {
       );
       authorizedProjectDirs.add(canonicalWorkspace);
       activeProject = snap;
+      params.aiRuntime?.bindCreatorMediaPolicy?.(snap.project.projectId, snap.project.mediaPolicy ??
+        creatorMediaPolicy(snap.constraints?.creatorRequest ?? ""));
       void recentStore
         .record({
           workspaceDir: snap.workspaceDir,
@@ -1828,6 +1831,8 @@ export function registerDesktopIpc(params: {
           }
         : undefined;
     return await withActiveSession({ projectId: req.projectId, projectSessionId }, async () => {
+      const policy = activeProject!.project.mediaPolicy ?? creatorMediaPolicy(activeProject!.constraints?.creatorRequest ?? "");
+      if (mediaBlocked(policy, "model3d", { provider: req.providerId })) throw new Error("CREATOR_MEDIA_RESTRICTED: model3d");
       const resolvedReferenceImage = await resolveModel3dReferenceImage(referenceImage, activeProject!.workspaceDir);
       currentSessionFor({ projectId: req.projectId, projectSessionId });
       let projectArtDirection: ArtDirection | undefined;
@@ -1859,7 +1864,7 @@ export function registerDesktopIpc(params: {
           ...(animationInPlace !== undefined ? { animationInPlace } : {}),
           ...(effectiveMode !== undefined ? { mode: effectiveMode } : {}),
           ...(resolvedReferenceImage ? { referenceImage: resolvedReferenceImage } : {}),
-          ...(skipReferenceImage !== undefined ? { skipReferenceImage } : {}),
+          ...(mediaBlocked(policy, "reference") ? { skipReferenceImage: true } : skipReferenceImage !== undefined ? { skipReferenceImage } : {}),
           ...(projectArtDirection !== undefined ? { artDirection: projectArtDirection } : {}),
           ...(collectionOptions ? { collectionOptions } : {}),
         },
@@ -1878,6 +1883,8 @@ export function registerDesktopIpc(params: {
       waitSeconds: mediaWaitSeconds,
     }).strict().parse(rawReq);
     return await withActiveSession(req, async () => {
+      const policy = activeProject!.project.mediaPolicy ?? creatorMediaPolicy(activeProject!.constraints?.creatorRequest ?? "");
+      if (mediaBlocked(policy, req.kind)) throw new Error("CREATOR_MEDIA_RESTRICTED: " + req.kind);
       const result = await requireAiRuntime().resumeMediaOperation(
         req.projectId,
         req.kind,

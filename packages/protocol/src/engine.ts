@@ -72,6 +72,7 @@ export interface PlaytestProfile {
 }
 
 export interface ProjectMeta {
+  mediaPolicy?: import("./creator-media.js").CreatorMediaPolicy;
   projectId: string;
   name: string;
   engineId: EngineId;

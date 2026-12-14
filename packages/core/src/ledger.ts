@@ -1,3 +1,4 @@
+import { CreatorMediaPolicySchema, type CreatorMediaPolicy } from "@pressmake/protocol";
 import { DatabaseSync } from "node:sqlite";
 import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync } from "node:fs";
 import path from "node:path";
@@ -804,6 +805,9 @@ export class LocalLedger {
       if (!projectCols.some((column) => column.name === "world_theme")) {
         this.db.exec(`ALTER TABLE projects ADD COLUMN world_theme TEXT`);
       }
+      if (!projectCols.some(column => column.name === "media_policy_json")) {
+        this.db.exec("ALTER TABLE projects ADD COLUMN media_policy_json TEXT");
+      }
       if (!projectCols.some((column) => column.name === "scene_audit_policy_json")) {
         this.db.exec(`ALTER TABLE projects ADD COLUMN scene_audit_policy_json TEXT`);
       }
@@ -976,6 +980,12 @@ export class LocalLedger {
     }
   }
 
+  setCreatorMediaPolicy(projectId: string, policy: CreatorMediaPolicy, casVersion: number) {
+    const result = this.db.prepare("UPDATE projects SET media_policy_json = ? WHERE project_id = ? AND cas_version = ?")
+      .run(JSON.stringify(CreatorMediaPolicySchema.parse(policy)), projectId, casVersion);
+    if (result.changes !== 1) throw new LedgerConflictError("Stale media policy update");
+  }
+
   createProject(meta: ProjectMeta, initialPolicy?: ProjectPlaytestPolicy): ProjectPointers {
     const now = meta.createdAt;
     this.db
@@ -1003,6 +1013,7 @@ export class LocalLedger {
         now,
         now,
       );
+    if (meta.mediaPolicy) this.setCreatorMediaPolicy(meta.projectId, meta.mediaPolicy, 0);
     return {
       projectId: meta.projectId,
       previewRev: null,
@@ -1657,6 +1668,7 @@ export class LocalLedger {
       parsedWorldTheme = parsedPolicy.worldTheme;
     }
     return {
+      ...(typeof row.media_policy_json === "string" ? { mediaPolicy: CreatorMediaPolicySchema.parse(JSON.parse(row.media_policy_json)) } : {}),
       projectId: String(row.project_id),
       name: String(row.name),
       engineId: String(row.engine_id) as EngineId,

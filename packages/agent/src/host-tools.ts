@@ -1,3 +1,4 @@
+import { mediaBlocked } from "@pressmake/protocol";
 import { randomUUID } from "node:crypto";
 import { lstat, mkdtemp, readFile, rm } from "node:fs/promises";
 import os from "node:os";
@@ -510,6 +511,7 @@ export interface UnifiedHostToolContext {
   baseSourceRev?: string;
   baseRevision?: number;
   baselineArtDirection?: ArtDirection | null;
+  mediaPolicy?: import("@pressmake/protocol").CreatorMediaPolicy | undefined;
   blockedMediaKinds?: readonly MediaOperationKind[];
   /** Explicit strict zero-external-asset project flag (auto-locks environment compilation to strict-original). */
   strictZeroExternalAssets?: boolean;
@@ -1676,7 +1678,8 @@ export async function executeUnifiedHostTool(
         result.details?.outcome === "unknown_outcome")
         ? result.details.operationId
         : undefined;
-    const filtered = rawNotices.filter((n) => n.operationId !== justHandledOpId || n.kind !== result.details?.kind);
+    const filtered = rawNotices.filter(n => !ctx.blockedMediaKinds?.includes(n.kind) && !mediaBlocked(ctx.mediaPolicy, n.kind) &&
+      (n.operationId !== justHandledOpId || n.kind !== result.details?.kind));
     if (filtered.length > 0) {
       const noticeText = formatMediaReadyNoticeText(
         filtered,
@@ -1740,7 +1743,7 @@ async function resolveSafeEnvironmentOutputDir(
 }
 
 function shouldAutoLockStrictOriginalEnvironment(ctx: UnifiedHostToolContext): boolean {
-  if (ctx.strictZeroExternalAssets === true || ctx.originMode === "strict-original") {
+  if (mediaBlocked(ctx.mediaPolicy, "downloads") || ctx.strictZeroExternalAssets === true || ctx.originMode === "strict-original") {
     return true;
   }
   if (ctx.blockedMediaKinds?.includes("model3d")) {
@@ -3205,7 +3208,8 @@ async function executeHostOperation(
         if (!mediaType) throw new Error(`Reference image "${safeRef}" is not a valid PNG, JPEG, or WebP file`);
         referenceImage = { dataBase64: refBytes.toString("base64"), mediaType };
       }
-      const skipReferenceImage = rawArgs.skipReferenceImage === true;
+      const skipReferenceImage = rawArgs.skipReferenceImage === true || ctx.blockedMediaKinds?.includes("image") === true ||
+        mediaBlocked(ctx.mediaPolicy, "reference");
       let artDirection: ArtDirection | null | undefined;
       if (!referenceImage && rawArgs.mode !== "image-to-3d" && !skipReferenceImage) {
         if (ctx.baselineArtDirection !== undefined) {
