@@ -1,0 +1,442 @@
+import { z } from "zod";
+import { SafeNonNegativeIntSchema } from "./artifact.js";
+import {
+  AssetOriginModeSchema,
+  EnvironmentSlotManifestEntrySchema,
+  type AssetOriginMode,
+} from "./asset-production.js";
+import { assertSafeRelativePosixPath, canonicalJson, isValidSha256Hex } from "./codec.js";
+
+const SafeRelativePosixPathSchema = z.string().refine((value) => {
+  try {
+    return assertSafeRelativePosixPath(value) === value;
+  } catch {
+    return false;
+  }
+}, "Expected a safe workspace-relative POSIX path");
+
+const SafeSeedSchema = z
+  .number()
+  .int()
+  .refine(Number.isSafeInteger, "Seed must be a safe integer");
+
+export const DEFAULT_BLENDER_MAX_OUTPUT_BYTES = 64 * 1024 * 1024;
+export const MAX_BLENDER_OUTPUT_BYTES = 512 * 1024 * 1024;
+
+export const BlenderSandboxModeSchema = z.enum([
+  "library-only",
+  "os-sandbox-verified",
+  "unavailable",
+]);
+export type BlenderSandboxMode = z.infer<typeof BlenderSandboxModeSchema>;
+
+export const BlenderSandboxEngineSchema = z.enum([
+  "macos-seatbelt",
+  "linux-bwrap",
+  "windows-appcontainer",
+  "container-runner",
+  "none",
+]);
+export type BlenderSandboxEngine = z.infer<typeof BlenderSandboxEngineSchema>;
+
+export const BlenderSandboxVerificationSchema = z
+  .object({
+    verifiedAtIso: z.string().datetime(),
+    platform: z.string().trim().min(1).max(64),
+    engine: BlenderSandboxEngineSchema,
+    denyHomeRead: z.boolean(),
+    denyNetwork: z.boolean(),
+    denySubprocess: z.boolean(),
+    writeScopedToOutput: z.boolean(),
+    details: z.string().trim().min(1).max(1000).optional(),
+  })
+  .strict();
+export type BlenderSandboxVerification = z.infer<typeof BlenderSandboxVerificationSchema>;
+
+export const BlenderLibraryRecipeIdSchema = z.enum([
+  "hero-sports-car-lod0",
+  "hero-character-rigged",
+  "architectural-facade-block",
+  "street-prop-hero",
+  "terrain-cliff-setpiece",
+]);
+export type BlenderLibraryRecipeId = z.infer<typeof BlenderLibraryRecipeIdSchema>;
+
+export const BlenderCapabilityReportSchema = z
+  .object({
+    available: z.boolean(),
+    executablePath: z.string().trim().min(1).max(1024).optional(),
+    version: z.string().trim().min(1).max(120).optional(),
+    gltfExporterAvailable: z.boolean(),
+    sandboxMode: BlenderSandboxModeSchema,
+    sandboxVerification: BlenderSandboxVerificationSchema.optional(),
+    supportedRecipes: z.array(BlenderLibraryRecipeIdSchema).max(32),
+    maxConcurrency: z.number().int().min(1).max(4),
+    defaultWallClockSec: z.number().int().min(30).max(600),
+    reason: z.string().trim().min(1).max(500).optional(),
+  })
+  .strict();
+export type BlenderCapabilityReport = z.infer<typeof BlenderCapabilityReportSchema>;
+
+export const BlenderJobModeSchema = z.enum(["parametric-library", "sandboxed-script"]);
+export type BlenderJobMode = z.infer<typeof BlenderJobModeSchema>;
+
+export const BlenderLodTargetsSchema = z
+  .object({
+    lod0MaxTris: z.number().int().positive().max(200_000).default(120_000),
+    lod1MaxTris: z.number().int().positive().max(200_000).default(35_000),
+    lod2MaxTris: z.number().int().positive().max(200_000).default(10_000),
+    preserveArticulatedNodes: z.boolean().default(true),
+  })
+  .strict()
+  .superRefine((targets, ctx) => {
+    if (targets.lod0MaxTris < targets.lod1MaxTris) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "lod0MaxTris must be >= lod1MaxTris",
+      });
+    }
+    if (targets.lod1MaxTris < targets.lod2MaxTris) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "lod1MaxTris must be >= lod2MaxTris",
+      });
+    }
+  });
+export type BlenderLodTargets = z.infer<typeof BlenderLodTargetsSchema>;
+
+export const BlenderAssetJobOrderSchema = z
+  .object({
+    jobId: z.string().trim().min(1).max(120),
+    slotId: z.string().trim().min(1).max(120),
+    mode: BlenderJobModeSchema,
+    originMode: AssetOriginModeSchema,
+    seed: SafeSeedSchema,
+    recipeId: BlenderLibraryRecipeIdSchema.optional(),
+    recipeParams: z.record(z.string(), z.unknown()).optional(),
+    scriptSourceSha256: z.string().refine(isValidSha256Hex, "Invalid SHA-256 hex").optional(),
+    inputAssetHashes: z.record(z.string().min(1), z.string().min(1)).optional(),
+    lodTargets: BlenderLodTargetsSchema.optional(),
+    preserveNodes: z.array(z.string().trim().min(1).max(200)).max(256).optional(),
+    wallClockLimitSec: z.number().int().min(30).max(600).default(180),
+    maxOutputBytes: z
+      .number()
+      .int()
+      .positive()
+      .max(MAX_BLENDER_OUTPUT_BYTES)
+      .default(DEFAULT_BLENDER_MAX_OUTPUT_BYTES),
+    offlineOnly: z.boolean().default(true),
+  })
+  .strict()
+  .superRefine((order, ctx) => {
+    if (order.mode === "parametric-library" && order.recipeId === undefined) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["recipeId"],
+        message: 'BlenderAssetJobOrder with mode="parametric-library" requires recipeId',
+      });
+    }
+    if (order.mode === "sandboxed-script" && order.scriptSourceSha256 === undefined) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["scriptSourceSha256"],
+        message: 'BlenderAssetJobOrder with mode="sandboxed-script" requires scriptSourceSha256',
+      });
+    }
+  });
+export type BlenderAssetJobOrder = z.infer<typeof BlenderAssetJobOrderSchema>;
+
+export const BlenderAssetValidationSummarySchema = z
+  .object({
+    zeroExternalUris: z.boolean(),
+    zeroSymlinkEscapes: z.boolean(),
+    boundsFinite: z.boolean(),
+    dracoVerified: z.boolean(),
+    preservedNodeNames: z.array(z.string().trim().min(1).max(200)),
+    animationClipsVerified: z.boolean(),
+    licenseProvenance: z.string().trim().min(1).max(400),
+  })
+  .strict();
+export type BlenderAssetValidationSummary = z.infer<typeof BlenderAssetValidationSummarySchema>;
+
+export const BlenderAssetJobStatusSchema = z.enum([
+  "completed",
+  "failed",
+  "cancelled",
+  "timed_out",
+  "sandbox_rejected",
+]);
+export type BlenderAssetJobStatus = z.infer<typeof BlenderAssetJobStatusSchema>;
+
+export const BlenderAssetJobReceiptSchema = z
+  .object({
+    receiptVersion: z.literal(1),
+    jobKey: z.string().trim().min(1).max(200),
+    jobId: z.string().trim().min(1).max(120),
+    slotId: z.string().trim().min(1).max(120),
+    status: BlenderAssetJobStatusSchema,
+    mode: BlenderJobModeSchema,
+    sandboxMode: BlenderSandboxModeSchema,
+    originMode: AssetOriginModeSchema,
+    blenderVersion: z.string().trim().min(1).max(120).optional(),
+    platform: z.string().trim().min(1).max(64),
+    seed: SafeSeedSchema,
+    optimizerVersion: z.string().trim().min(1).max(120),
+    rawBlendRelPath: SafeRelativePosixPathSchema.refine(
+      (value) => /\.blend$/i.test(value),
+      "Expected a relative .blend path",
+    ).optional(),
+    rawGlbRelPath: SafeRelativePosixPathSchema.refine(
+      (value) => /\.glb$/i.test(value),
+      "Expected a relative .glb path",
+    ).optional(),
+    lodEntries: z.array(EnvironmentSlotManifestEntrySchema).max(64),
+    totalBytes: SafeNonNegativeIntSchema,
+    validation: BlenderAssetValidationSummarySchema,
+    wallTimeMs: SafeNonNegativeIntSchema,
+    reusedFromCache: z.boolean(),
+    warnings: z.array(z.string()),
+    errorCode: z.string().trim().min(1).max(120).optional(),
+    errorMessage: z.string().trim().min(1).max(1000).optional(),
+    completedAtIso: z.string().datetime(),
+  })
+  .strict()
+  .superRefine((receipt, ctx) => {
+    if (receipt.status === "completed") {
+      if (receipt.lodEntries.length === 0) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: 'BlenderAssetJobReceipt with status="completed" requires at least one lodEntry',
+        });
+      }
+      if (!receipt.validation.zeroExternalUris) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: 'BlenderAssetJobReceipt with status="completed" requires validation.zeroExternalUris=true',
+        });
+      }
+      if (!receipt.validation.zeroSymlinkEscapes) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message:
+            'BlenderAssetJobReceipt with status="completed" requires validation.zeroSymlinkEscapes=true',
+        });
+      }
+      if (!receipt.validation.boundsFinite) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: 'BlenderAssetJobReceipt with status="completed" requires validation.boundsFinite=true',
+        });
+      }
+    }
+    const seenKeys = new Set<string>();
+    for (const entry of receipt.lodEntries) {
+      const key = `${entry.slotId}:${entry.lodTier}:${entry.glbRelPath}`;
+      if (seenKeys.has(key)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: `Duplicate blender LOD manifest entry: ${key}`,
+        });
+      }
+      seenKeys.add(key);
+    }
+  });
+export type BlenderAssetJobReceipt = z.infer<typeof BlenderAssetJobReceiptSchema>;
+
+export interface BlenderAssetExecutor {
+  probeCapabilities(opts?: {
+    verifySandbox?: boolean;
+    signal?: AbortSignal;
+  }): Promise<BlenderCapabilityReport>;
+  runAssetJob(
+    order: BlenderAssetJobOrder,
+    ctx: {
+      workspaceDir: string;
+      outputRelDir: string;
+      scriptSource?: string;
+      signal?: AbortSignal;
+      onProgress?: (stage: string, detail: string) => void;
+    },
+  ): Promise<BlenderAssetJobReceipt>;
+}
+
+export interface BlenderJobKeyInput {
+  order: Pick<
+    BlenderAssetJobOrder,
+    | "slotId"
+    | "mode"
+    | "originMode"
+    | "seed"
+    | "recipeId"
+    | "recipeParams"
+    | "scriptSourceSha256"
+    | "inputAssetHashes"
+    | "lodTargets"
+    | "preserveNodes"
+    | "offlineOnly"
+  >;
+  platform: string;
+  blenderVersion: string;
+  optimizerVersion: string;
+}
+
+export interface BlenderJobKeyPayload {
+  keyVersion: 1;
+  slotId: string;
+  mode: BlenderJobMode;
+  originMode: AssetOriginMode;
+  seed: number;
+  platform: string;
+  blenderVersion: string;
+  optimizerVersion: string;
+  offlineOnly: boolean;
+  lodTargets: BlenderLodTargets;
+  preserveNodes: string[];
+  inputAssetHashes: Record<string, string>;
+  recipeId?: BlenderLibraryRecipeId;
+  recipeParams?: Record<string, unknown>;
+  scriptSourceSha256?: string;
+}
+
+function normalizeJsonValue(value: unknown): unknown {
+  if (value === null || typeof value === "boolean" || typeof value === "string") {
+    return value;
+  }
+  if (typeof value === "number") {
+    if (!Number.isFinite(value)) {
+      throw new Error(`Cannot normalize non-finite number in Blender job key: ${String(value)}`);
+    }
+    return Object.is(value, -0) ? 0 : value;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => normalizeJsonValue(item));
+  }
+  if (typeof value === "object") {
+    const proto = Object.getPrototypeOf(value);
+    if (proto !== Object.prototype && proto !== null) {
+      throw new Error("Blender job key payload only supports plain JSON objects");
+    }
+    const record = value as Record<string, unknown>;
+    const normalized: Record<string, unknown> = {};
+    for (const key of Object.keys(record).sort()) {
+      const entry = record[key];
+      if (entry !== undefined) {
+        normalized[key] = normalizeJsonValue(entry);
+      }
+    }
+    return normalized;
+  }
+  throw new Error(`Unsupported value type in Blender job key payload: ${typeof value}`);
+}
+
+/**
+ * Produces a normalized, RFC 8785 `canonicalJson`-ready payload for deterministic
+ * cross-platform / Blender-version / seed / optimizer-version cache keying.
+ * Omits volatile per-run fields such as `jobId`, `wallClockLimitSec`, and `maxOutputBytes`.
+ */
+export function computeBlenderJobKeyPayload(input: BlenderJobKeyInput): BlenderJobKeyPayload {
+  const platform = input.platform.trim();
+  const blenderVersion = input.blenderVersion.trim();
+  const optimizerVersion = input.optimizerVersion.trim();
+  if (!platform) throw new Error("platform must be a non-empty string");
+  if (!blenderVersion) throw new Error("blenderVersion must be a non-empty string");
+  if (!optimizerVersion) throw new Error("optimizerVersion must be a non-empty string");
+
+  const slotId = input.order.slotId.trim();
+  if (!slotId) throw new Error("order.slotId must be a non-empty string");
+  const seed = SafeSeedSchema.parse(input.order.seed);
+  const mode = BlenderJobModeSchema.parse(input.order.mode);
+  const originMode = AssetOriginModeSchema.parse(input.order.originMode);
+  const lodTargets = BlenderLodTargetsSchema.parse(input.order.lodTargets ?? {});
+  const preserveNodes = [
+    ...new Set((input.order.preserveNodes ?? []).map((name) => name.trim()).filter(Boolean)),
+  ].sort();
+
+  const sortedInputAssetHashes: Record<string, string> = {};
+  if (input.order.inputAssetHashes) {
+    for (const key of Object.keys(input.order.inputAssetHashes).sort()) {
+      const hash = input.order.inputAssetHashes[key];
+      if (hash !== undefined) {
+        sortedInputAssetHashes[key] = hash;
+      }
+    }
+  }
+
+  const payload: BlenderJobKeyPayload = {
+    keyVersion: 1,
+    slotId,
+    mode,
+    originMode,
+    seed,
+    platform,
+    blenderVersion,
+    optimizerVersion,
+    offlineOnly: input.order.offlineOnly ?? true,
+    lodTargets,
+    preserveNodes,
+    inputAssetHashes: sortedInputAssetHashes,
+  };
+
+  if (mode === "parametric-library") {
+    if (input.order.recipeId === undefined) {
+      throw new Error('computeBlenderJobKeyPayload requires order.recipeId for mode="parametric-library"');
+    }
+    payload.recipeId = BlenderLibraryRecipeIdSchema.parse(input.order.recipeId);
+    if (input.order.recipeParams !== undefined) {
+      payload.recipeParams = normalizeJsonValue(input.order.recipeParams) as Record<string, unknown>;
+    }
+  } else {
+    if (input.order.scriptSourceSha256 === undefined || !isValidSha256Hex(input.order.scriptSourceSha256)) {
+      throw new Error(
+        'computeBlenderJobKeyPayload requires valid 64-char hex order.scriptSourceSha256 for mode="sandboxed-script"',
+      );
+    }
+    payload.scriptSourceSha256 = input.order.scriptSourceSha256;
+  }
+
+  // Assert the payload is strictly RFC 8785 canonicalizable before returning.
+  canonicalJson(payload);
+  return payload;
+}
+
+/**
+ * Strict fail-closed gate for executing a Blender job mode against probed host capabilities:
+ * - Unavailable Blender, missing glTF exporter, or `sandboxMode === "unavailable"` -> always `false`
+ * - `"parametric-library"` -> allowed only in `"library-only"` or `"os-sandbox-verified"`
+ * - `"sandboxed-script"` -> allowed strictly in `"os-sandbox-verified"` (and if a `sandboxVerification`
+ *   record is attached, all isolation checks must pass with a non-"none" engine)
+ */
+export function canRunBlenderJobMode(
+  capability: BlenderCapabilityReport,
+  mode: BlenderJobMode,
+): boolean {
+  if (!capability.available || !capability.gltfExporterAvailable) {
+    return false;
+  }
+  if (capability.sandboxMode === "unavailable") {
+    return false;
+  }
+  if (mode === "parametric-library") {
+    return (
+      capability.sandboxMode === "library-only" ||
+      capability.sandboxMode === "os-sandbox-verified"
+    );
+  }
+  if (mode === "sandboxed-script") {
+    if (capability.sandboxMode !== "os-sandbox-verified") {
+      return false;
+    }
+    const verification = capability.sandboxVerification;
+    if (verification !== undefined) {
+      return (
+        verification.engine !== "none" &&
+        verification.denyHomeRead &&
+        verification.denyNetwork &&
+        verification.denySubprocess &&
+        verification.writeScopedToOutput
+      );
+    }
+    return true;
+  }
+  return false;
+}

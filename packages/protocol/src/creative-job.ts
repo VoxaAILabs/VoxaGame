@@ -1,6 +1,12 @@
 import { z } from "zod";
 import { SafeNonNegativeIntSchema } from "./artifact.js";
 import { assertSafeRelativePosixPath, isValidSha256Hex } from "./codec.js";
+import {
+  CreationDepthModeSchema,
+  DeepCreationBudgetSchema,
+  StageExecutionReceiptSchema,
+  StageShadowScoreRecordSchema,
+} from "./deep-creation.js";
 import { TargetedRefinementPlanSchema } from "./visual-critic.js";
 
 const SafeRelativePosixPathSchema = z.string().refine((value) => {
@@ -179,6 +185,13 @@ export const CreationJobReceiptSchema = z
     latestCriticVerdictHash: z.string().refine(isValidSha256Hex, "Invalid SHA-256 hex").optional(),
     targetedRefinementPlan: TargetedRefinementPlanSchema.optional(),
     environmentOrderReceipts: z.array(z.string().trim().min(1).max(200)).max(64).optional(),
+    depthMode: CreationDepthModeSchema.optional(),
+    budget: DeepCreationBudgetSchema.optional(),
+    stageReceipts: z.array(StageExecutionReceiptSchema).max(32).optional(),
+    shadowScores: z.array(StageShadowScoreRecordSchema).max(64).optional(),
+    blenderJobReceipts: z.array(z.string().trim().min(1).max(200)).max(64).optional(),
+    paused: z.boolean().optional(),
+    totalEstimatedCostUsd: z.number().finite().nonnegative().optional(),
     updatedAt: z.string().datetime(),
   })
   .strict()
@@ -222,6 +235,19 @@ export const CreationJobReceiptSchema = z
           code: z.ZodIssueCode.custom,
           message: "deliverableRevision requires playabilityVerified=true and visualReviewStatus='visual_passed'",
         });
+      }
+    }
+    if (receipt.stageReceipts) {
+      for (const stageReceipt of receipt.stageReceipts) {
+        const hasActualModel =
+          typeof stageReceipt.actualModelId === "string" &&
+          stageReceipt.actualModelId.trim().length > 0;
+        if (stageReceipt.status === "completed" && !hasActualModel && stageReceipt.wallTimeMs === 0) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: `Dishonest stage receipt in CreationJobReceipt: stage "${stageReceipt.stage}" is marked "completed" without actualModelId and with wallTimeMs=0`,
+          });
+        }
       }
     }
   });

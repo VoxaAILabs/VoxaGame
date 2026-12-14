@@ -8,6 +8,7 @@ import {
   VisualReviewDefectSchema,
   VisualReviewEvidenceManifestSchema,
   VisualReviewStatusSchema,
+  defaultDeepCreationBudget,
   deriveVisualDeliveryState,
   isCreationJobDeliverable,
 } from "./index.js";
@@ -213,5 +214,70 @@ describe("creative-job protocol contracts", () => {
     expect(withWave2.refinementRoundsCompleted).toBe(1);
     expect(withWave2.targetedRefinementPlan?.selectedDefectIds).toEqual(["def-wet-puddle-01"]);
     expect(withWave2.environmentOrderReceipts).toEqual(["ord-street-01", "ord-road-02"]);
+
+    // Wave 3 optional fields parse cleanly while remaining backward-compatible when omitted
+    const withWave3 = CreationJobReceiptSchema.parse({
+      ...withWave2,
+      depthMode: "deep-aaa",
+      budget: defaultDeepCreationBudget("deep-aaa"),
+      stageReceipts: [
+        {
+          stage: "bootstrap-playable",
+          status: "completed",
+          assignedProviderId: "anthropic",
+          assignedModelId: "claude-sonnet-4-5",
+          actualProviderId: "anthropic",
+          actualModelId: "claude-sonnet-4-5",
+          wallTimeMs: 32_000,
+          estimatedCostUsd: 0.12,
+          updatedAtIso: "2026-12-14T00:05:00.000Z",
+        },
+        {
+          stage: "asset-production",
+          status: "running",
+          assignedProviderId: "anthropic",
+          assignedModelId: "claude-sonnet-4-5",
+          wallTimeMs: 12_000,
+          updatedAtIso: "2026-12-14T00:06:00.000Z",
+        },
+      ],
+      shadowScores: [
+        {
+          stage: "visual-critic",
+          primaryProviderId: "google",
+          primaryModelId: "gemini-2.5-pro",
+          shadowProviderId: "openai",
+          shadowModelId: "gpt-5",
+          scoreDelta: 1.5,
+          wallTimeDeltaMs: -420,
+          costDeltaUsd: -0.01,
+          recordedAtIso: "2026-12-14T00:07:00.000Z",
+        },
+      ],
+      blenderJobReceipts: ["bjob-car-01", "bjob-facade-02"],
+      paused: false,
+      totalEstimatedCostUsd: 0.34,
+    });
+    expect(withWave3.depthMode).toBe("deep-aaa");
+    expect(withWave3.budget?.allowPauseResume).toBe(true);
+    expect(withWave3.blenderJobReceipts).toEqual(["bjob-car-01", "bjob-facade-02"]);
+    expect(withWave3.totalEstimatedCostUsd).toBe(0.34);
+
+    // Reject dishonest auto-checked completed stage receipts inside CreationJobReceiptSchema
+    expect(
+      CreationJobReceiptSchema.safeParse({
+        ...withWave3,
+        stageReceipts: [
+          {
+            stage: "visual-critic",
+            status: "completed",
+            assignedProviderId: "google",
+            assignedModelId: "gemini-2.5-pro",
+            wallTimeMs: 0,
+            updatedAtIso: "2026-12-14T00:08:00.000Z",
+          },
+        ],
+      }).success,
+    ).toBe(false);
   });
 });
