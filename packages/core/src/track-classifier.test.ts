@@ -1015,7 +1015,7 @@ describe("TurnOrchestrator & LocalLedger dual-track execution", () => {
     ).rejects.toThrow();
   });
 
-  it("aligns buildSystemPrompt tool references when toolSurface=unified while preserving legacy default", () => {
+  it("uses unified optional asset tools without requiring an offline kit for Blank", () => {
     const threeBlank: ProjectMeta = {
       projectId: "proj-unified",
       name: "Unified 3D",
@@ -1029,11 +1029,13 @@ describe("TurnOrchestrator & LocalLedger dual-track execution", () => {
     expect(unified3d).toContain('pressmake_verify (action: "playtest_candidate")');
     expect(unified3d).toContain('pressmake_asset (action: "generate_3d_model")');
     expect(unified3d).toContain('pressmake_asset (action: "process_3d_actor")');
-    expect(unified3d).toContain('pressmake_asset (action: "materialize_art_kit")');
+    expect(unified3d).toContain('pressmake_asset (action: "resume_media")');
+    expect(unified3d).toContain("Optional sources, only when authorized and available");
+    expect(unified3d).not.toContain("materialize_art_kit");
     expect(unified3d).not.toContain("pressmake_playtest_candidate");
     expect(unified3d).not.toContain("pressmake_generate_3d_model");
     expect(unified3d).not.toContain("pressmake_process_3d_actor");
-    expect(unified3d).not.toContain("pressmake_materialize_art_kit");
+    expect(unified3d).not.toContain("pressmake_resume_media_operation");
 
     const phaser2d: ProjectMeta = {
       ...threeBlank,

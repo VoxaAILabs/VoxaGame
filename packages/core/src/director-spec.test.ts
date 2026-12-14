@@ -126,34 +126,31 @@ describe("Director Production Spec prompt wiring, pixel-diorama skills, and pres
     expect(block).toContain("Near grandstand fades cleanly via createCutawayController");
   });
 
-  it("injects opening-shot, live-world, silhouette, contract, and expanded Three.js visual kits into buildSystemPrompt cleanly", () => {
+  it("keeps Blank direction author-owned and verification shared across Three and Phaser", () => {
     const threePrompt = buildSystemPrompt(
       makeProject({ engineId: "three-3d", skeletonId: "blank", lookPreset: "pixel-diorama-3d" }),
       "## Versioned Design Constraints (Diorama Tennis 3D)",
     );
-    expect(threePrompt).toContain("First-2-seconds opening shot & live world menu");
-    expect(threePrompt).toContain("live moving attract-mode scene");
-    expect(threePrompt).toContain("zero auto-driving");
-    expect(threePrompt).toContain("third-person hero back, shoulders, tail");
-    expect(threePrompt).toContain("Contract-first & single-table coupling");
-    expect(threePrompt).toContain("design-constraints.json.directorSpec.verificationChecklist");
-    expect(threePrompt).toContain("createPixelDioramaPipeline");
-    expect(threePrompt).toContain("createCutawayController");
-    expect(threePrompt).toContain("createMirrorWaterSurface");
-    expect(threePrompt).toContain("halftoneShadows: true");
-    expect(threePrompt).toContain("createComicOnomatopoeiaSystem");
-
-    // Non-Three engines receive universal Director craft guidance without leaking Three.js runtime symbols.
     const phaserPrompt = buildSystemPrompt(
       makeProject({ engineId: "phaser-2d", skeletonId: "blank", archetypeId: "custom-2d-runtime", name: "Mirror Pond 2D" }),
       "## Versioned Design Constraints (Mirror Pond 2D)",
     );
-    expect(phaserPrompt).toContain("First-2-seconds opening shot & live world menu");
-    expect(phaserPrompt).toContain("design-constraints.json.directorSpec.verificationChecklist");
-    expect(phaserPrompt).not.toMatch(/createPixelDioramaPipeline|createMirrorWaterSurface|@pressmake\/three-runtime/i);
+
+    for (const prompt of [threePrompt, phaserPrompt]) {
+      expect(prompt).toContain("Follow approved plans");
+      expect(prompt).toContain("unapproved director suggestions as adjustable defaults");
+      expect(prompt).toContain("You own the scene tree, main loop, camera, lighting, exposure, shaders, UI style and asset production");
+      expect(prompt).toContain("sandboxing, version isolation, builds and real play verification");
+      expect(prompt).toContain("Inspect the action frame");
+      expect(prompt).not.toMatch(/First-2-seconds|attract-mode|third-person hero back|single-table coupling/);
+      expect(prompt).not.toMatch(/createPixelDioramaPipeline|createCutawayController|createMirrorWaterSurface|halftoneShadows|createComicOnomatopoeiaSystem/);
+    }
+    expect(threePrompt).toContain("selfManagedWorld: true");
+    expect(phaserPrompt).toContain("procedural drawing, sprites and custom effects");
+    expect(phaserPrompt).not.toMatch(/@pressmake\/three-runtime|three\/webgpu|selfManagedWorld/);
   });
 
-  it("auto-invokes three-3d-creator and injects pixel-diorama-3d look-spec block in resolveInvokedSkills", async () => {
+  it("offers relevant skill references without inferring a Blank preset and marks stored presets optional", async () => {
     const skills = await listAvailableSkills({
       engineId: "three-3d",
       engineSkillsDir: fileURLToPath(new URL("../../engines/three-3d/skills/", import.meta.url)),
@@ -164,8 +161,10 @@ describe("Director Production Spec prompt wiring, pixel-diorama skills, and pres
       skills,
       makeProject({ engineId: "three-3d", skeletonId: "blank", archetypeId: "custom-3d-runtime" }),
     );
-    expect(fromPrompt.block).toContain('<pressmake-look-spec preset="pixel-diorama-3d"');
-    expect(fromPrompt.block).toContain("@pressmake/three-runtime/pixel-diorama");
+    expect(fromPrompt.block).not.toContain("<pressmake-look-spec");
+    expect(fromPrompt.promptMeta.attachedReferences).toContainEqual(expect.objectContaining({
+      skillSlug: "three-3d-creator", refSlug: "vib3-visual-kits", mode: "indexed", truncated: false,
+    }));
     expect(fromPrompt.block).toContain("### $three-3d-creator");
 
     const fromProjectPreset = resolveInvokedSkills(
@@ -179,7 +178,9 @@ describe("Director Production Spec prompt wiring, pixel-diorama skills, and pres
         sceneAuditPolicy: { lighting: "nocturnal", setting: "land" },
       }),
     );
-    expect(fromProjectPreset.block).toContain('<pressmake-look-spec preset="pixel-diorama-3d" ibl="night-city"');
+    expect(fromProjectPreset.block).toContain('<pressmake-look-spec preset="pixel-diorama-3d" optional="true">');
+    expect(fromProjectPreset.block).toContain("Lighting: nocturnal");
+    expect(fromProjectPreset.block).not.toMatch(/ibl=|materialize_art_kit|Quality Gate Telemetry Required/);
     expect(fromProjectPreset.block).toContain("### $three-3d-creator");
   });
 
