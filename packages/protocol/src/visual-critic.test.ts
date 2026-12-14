@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import {
   TargetedRefinementPlanSchema,
   TargetedRefinementStopReasonSchema,
+  SingleVisualCriticDecisionSchema,
   VisualCriticDecisionSchema,
   VisualCriticDefectSchema,
   VisualCriticDimensionIdSchema,
@@ -62,6 +63,7 @@ describe("visual-critic protocol contracts", () => {
       "gameplay_readability",
     ]);
     expect(VisualDefectSeveritySchema.options).toEqual(["blocker", "major", "minor"]);
+    expect(SingleVisualCriticDecisionSchema.safeParse("rejected_regression").success).toBe(false);
     expect(VisualCriticDecisionSchema.options).toEqual([
       "visual_passed",
       "needs_targeted_refinement",
@@ -140,6 +142,7 @@ describe("visual-critic protocol contracts", () => {
   it("enforces evaluateVisualCriticGate defaults (overall>=80, minCritical>=70, blindIsolation, no blockers/unmet)", () => {
     expect(evaluateVisualCriticGate(makeVerdict())).toEqual({ passed: true, reasons: [] });
 
+    expect(evaluateVisualCriticGate(makeVerdict({ overallScore: 96, confidence: 0 })).passed).toBe(false);
     const unblind = evaluateVisualCriticGate(makeVerdict({ blindIsolationVerified: false }));
     expect(unblind.passed).toBe(false);
     expect(unblind.reasons.join(" ")).toMatch(/blind isolation/i);

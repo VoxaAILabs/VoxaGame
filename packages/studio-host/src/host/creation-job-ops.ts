@@ -29,6 +29,7 @@ import {
   type LiveStageProgressSnapshot,
   type StageExecutionReceipt,
   type StageModelAssignment,
+  readCreatorMediaLimits,
   type VisualCriticDefect,
   type VisualCriticDimensionId,
   type VisualReviewDefect,
@@ -60,6 +61,7 @@ import {
   type PauseCreationJobRequest,
   type ResumeCreationJobRequest,
 } from "../rpc.js";
+import { readyLocalAssetTools } from "../director/stage-model-router.js";
 import { assetUpgradeGuidance, bootstrapPlayableScope } from "../director/fast-first-playable-director.js";
 import { updateBlankProjectConstraintsOp } from "./turn-helpers/constraints-updates.js";
 import { createDeterministicStudioSession } from "../project-lifecycle.js";
@@ -954,6 +956,11 @@ export async function prepareDeepStageTurnRoutingOp(
   });
 
   const stageAssignment = params.stageAssignments?.[stage] ?? router.getPrimaryAssignment(stage);
+  const tools = readyLocalAssetTools({
+    engineId: ctx.project.engineId, depthMode, blenderCapability: blenderContext.blenderCapability,
+    offlineCompiler: true, proceduralArtOnly: readCreatorMediaLimits(receipt.originalPrompt).proceduralArtOnly,
+    ...(stage === "bootstrap-playable" ? { bootstrapBrief: receipt.originalPrompt } : {}),
+  });
   const stageRouting: CodingStageRoutingContext = {
     stage, jobId: receipt.jobId, projectSessionId: sessionId,
     ...blenderContext,
@@ -964,10 +971,10 @@ export async function prepareDeepStageTurnRoutingOp(
     ...(params.preferredProviderId ? { preferredProviderId: params.preferredProviderId } : {}),
     ...(params.preferredModelId ? { preferredModelId: params.preferredModelId } : {}),
     boundedContextPrompt: isInitialCreate && stage === "bootstrap-playable"
-      ? bootstrapPlayableScope(receipt.originalPrompt)
+      ? bootstrapPlayableScope(receipt.originalPrompt, tools)
       : [
           stage === "asset-production" || stage === "targeted-refinement"
-            ? assetUpgradeGuidance(ctx.project.engineId, receipt.hardConstraints, boundedTargetDefects, stage === "asset-production")
+            ? assetUpgradeGuidance(ctx.project.engineId, receipt.hardConstraints, boundedTargetDefects, stage === "asset-production", tools)
             : "",
           boundedContext.promptText,
         ].filter(Boolean).join("\n\n"),

@@ -60,6 +60,8 @@ export const VisualCriticDecisionSchema = z.enum([
   "pending_visual_review",
   "rejected_regression",
 ]);
+// Historical receipts retain the fourth value. Model replies for one artifact never may.
+export const SingleVisualCriticDecisionSchema = VisualCriticDecisionSchema.exclude(["rejected_regression"]);
 export type VisualCriticDecision = z.infer<typeof VisualCriticDecisionSchema>;
 
 export const VisualCriticVerdictSchema = z
@@ -74,6 +76,10 @@ export const VisualCriticVerdictSchema = z
     minCriticalScore: z.number().finite().min(0).max(100),
     defects: z.array(VisualCriticDefectSchema).max(64),
     unmetUserRequirements: z.array(z.string().trim().min(1).max(500)).max(64),
+    /** One reference per observation. Several observations can concern the same brief clause. */
+    unmetRequirementIds: z.array(z.string().trim().min(1).max(120)).max(64).optional(),
+    reportedDecision: VisualCriticDecisionSchema.optional(),
+    normalizationReason: z.enum(["single_artifact", "gate_failed", "invalid_evidence"]).optional(),
     confidence: z.number().finite().min(0).max(1),
     decision: VisualCriticDecisionSchema,
     pairwise: VisualCriticPairwiseResultSchema.optional(),
@@ -81,6 +87,9 @@ export const VisualCriticVerdictSchema = z
   })
   .strict()
   .superRefine((verdict, ctx) => {
+    if (verdict.unmetRequirementIds && verdict.unmetRequirementIds.length !== verdict.unmetUserRequirements.length) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: "Each unmet observation must reference a requirement" });
+    }
     const seenDims = new Set<string>();
     for (const entry of verdict.dimensionScores) {
       if (seenDims.has(entry.dimension)) {
@@ -119,6 +128,7 @@ export const TargetedRefinementPlanSchema = z
   .object({
     roundIndex: z.number().int().min(1).max(3),
     maxRounds: z.number().int().min(1).max(3),
+    unmetRequirementIds: z.array(z.string().min(1).max(120)).max(128).optional(),
     selectedDefectIds: z.array(z.string().trim().min(1).max(120)).max(2),
     fixPromptDirectives: z.array(z.string().trim().min(1).max(600)).max(16),
     baselineArtifactDigestHex: z.string().refine(isValidSha256Hex, "Invalid SHA-256 hex"),
@@ -152,6 +162,8 @@ export interface VisualCriticGateResult {
   reasons: string[];
 }
 
+// Below even odds the critic must review again before a release or a comparison.
+export const MIN_VISUAL_CRITIC_CONFIDENCE = 0.5;
 export const DEFAULT_VISUAL_CRITIC_MIN_OVERALL_SCORE = 80;
 export const DEFAULT_VISUAL_CRITIC_MIN_CRITICAL_SCORE = 70;
 
@@ -171,6 +183,12 @@ export function evaluateVisualCriticGate(
   const minCriticalScore = opts?.minCriticalScore ?? DEFAULT_VISUAL_CRITIC_MIN_CRITICAL_SCORE;
   const reasons: string[] = [];
 
+  if (!(verdict.confidence >= MIN_VISUAL_CRITIC_CONFIDENCE)) {
+    reasons.push("Visual critic confidence is too low for delivery");
+  }
+  if (verdict.dimensionScores.length !== VisualCriticDimensionIdSchema.options.length) {
+    reasons.push("Visual critic did not score all dimensions");
+  }
   if (verdict.blindIsolationVerified !== true) {
     reasons.push("Visual critic blind isolation was not verified");
   }

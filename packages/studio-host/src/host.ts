@@ -336,7 +336,7 @@ import {
   scheduleCreationReview,
   type AgentTurnVisualCriticConfig,
 } from "./host/turn-helpers/agent-turn.js";
-import { CreationJobManager, isTerminalCreationJob } from "./director/creation-job.js";
+import { CreationJobManager } from "./director/creation-job.js";
 import type { AssetProductionJobManager } from "./director/asset-production-jobs.js";
 import {
   cancelCreationJobOp,
@@ -928,7 +928,9 @@ export class StudioHost {
     ctx: OpenProjectSession,
     protectedSourceRevs: Set<string>,
   ): Promise<void> {
+    const job = await CreationJobManager.load(ctx.canonicalWorkspaceDir);
     const list = new Set([
+      ...(job?.getReceipt().refinementFailures ?? []).flatMap(f => f.candidateSourceRev ? [f.candidateSourceRev] : []),
       ...(ctx.recentFailedCandidateSourceRevs ?? []),
       ...ctx.ledger.listRecentLockedCandidateSourceRevs(ctx.project.projectId),
       ...ctx.ledger.listRecentResumableCandidateSourceRevs(ctx.project.projectId),
@@ -1430,7 +1432,7 @@ export class StudioHost {
       const snap = await this.getProjectState();
       if (snap.pointers.previewRev && !opened.needsRepair && !opened.busyByOtherProcess) {
         const saved = await CreationJobManager.load(opened.canonicalWorkspaceDir).catch(() => null);
-        if (saved?.getReceipt().checkpoint && !isTerminalCreationJob(saved.getReceipt())) {
+        if (saved?.getReceipt().checkpoint) {
           scheduleCreationReview(this.opsCtx, this.activeProject, saved);
         }
       }

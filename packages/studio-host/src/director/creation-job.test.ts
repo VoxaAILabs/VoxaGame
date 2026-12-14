@@ -695,10 +695,33 @@ describe("Wave 2D — Targeted Refinement Loop (<= 3 rounds), Top-2 Defect Selec
     expect(r3.receipt.refinementRoundsCompleted).toBe(3);
   });
 
+  it("requires a blind win, rejects per-dimension drops and compares requirement IDs across split observations", () => {
+    const baseline = makeCriticVerdictFixture({ overallScore: 27, minCriticalScore: 12,
+      unmetUserRequirements: ["More varied backgrounds"], unmetRequirementIds: ["art-1"] });
+    baseline.dimensionScores.find(d => d.dimension === "gameplay_readability")!.score = 45;
+    baseline.dimensionScores.find(d => d.dimension === "geometry_proportion")!.score = 12;
+    const candidate = structuredClone(baseline);
+    candidate.artifactDigestHex = "c".repeat(64);
+    candidate.overallScore = 32;
+    candidate.unmetUserRequirements = ["More varied foreground", "More varied horizon"];
+    candidate.unmetRequirementIds = ["art-1", "art-1"];
+    const hardGates = { gameplayHardGatePassed: true, performanceHardGatePassed: true, hardConstraintsRegressed: false };
+    const judge = () => shouldAdoptRefinedCandidate({ baseline, candidate, hardGates });
+    expect(judge().adopt).toBe(false);
+    candidate.pairwise = { candidateAId: "a", candidateBId: "b", winner: "B",
+      presentedOrder: ["A", "B"], scoreDelta: 5, rationale: "More depth" };
+    expect(judge().adopt).toBe(true);
+    candidate.unmetRequirementIds[1] = "controls-2";
+    expect(judge().adopt).toBe(false);
+    candidate.unmetRequirementIds[1] = "art-1";
+    candidate.dimensionScores.find(d => d.dimension === "gameplay_readability")!.score = 13;
+    expect(judge()).toMatchObject({ adopt: false, reason: expect.stringMatching(/gameplay_readability/) });
+  });
+
   it("rejects regressed candidates on hard-gate failure, constraint increase, or A/B loss and adopts only verified net improvements", () => {
     const baseline = makeCriticVerdictFixture({ overallScore: 74, minCriticalScore: 68 });
     const better = makeCriticVerdictFixture({
-      overallScore: 81,
+      artifactDigestHex: "e".repeat(64), overallScore: 81,
       minCriticalScore: 76,
       dimensionScores: [
         { dimension: "composition_spatial_depth", score: 82, rationale: "Clear horizon depth." },
@@ -1357,7 +1380,9 @@ describe("Wave 2D — Targeted Refinement Loop (<= 3 rounds), Top-2 Defect Selec
               ],
               overallScore: 65,
               minCriticalScore: 64,
-              defects: [],
+              defects: [{ defectId: "shadow", severity: "major", dimension: "gameplay_readability",
+                frameIds: ["Frame 1"], regionHint: "center", observedProblem: "Target hidden by shadows",
+                targetSlotOrModule: "lighting", reproducibleCheck: "Inspect target at spawn" }],
               unmetUserRequirements: [],
               confidence: 0.88,
               decision: "needs_targeted_refinement",

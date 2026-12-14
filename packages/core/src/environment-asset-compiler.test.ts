@@ -12,6 +12,7 @@ import {
   ENVIRONMENT_ASSET_COMPILER_VERSION,
   compileEnvironmentAssetOrder,
 } from "./environment-asset-compiler.js";
+import { storefrontLabels, storefrontSignRect, storefrontStyleFromOrder } from "./storefront-atlas.js";
 import { inspectGlbBuffer, readGlbDocument } from "./glb.js";
 import { validateOptimizationGeometry } from "./glb-wasm-optimizer.js";
 
@@ -240,6 +241,40 @@ describe("Track A offline zero-blender environment asset compiler", () => {
         }
       }
     }
+  });
+
+  it("renders original multilingual labels per lot and binds the fifth sign independently", async () => {
+    const labels = ["A&B", "花店", "本屋", "ORBIT", "星の工房"];
+    expect(storefrontLabels()).toHaveLength(4);
+    expect(storefrontStyleFromOrder({ styleIntent: "dense", materialHints: [
+      "signLabel=琉璃", "signLabel=星の工房", "palette=#abc123", "locale=ja", "theme=classic",
+    ] })).toEqual({ signLabels: ["琉璃", "星の工房"], palette: ["#abc123"], locale: "ja", theme: "classic" });
+    expect(new Set(storefrontLabels({ locale: "zh", theme: "古典" }, 16)).size).toBe(16);
+    expect(storefrontLabels({ locale: "ja" })).not.toEqual(storefrontLabels({ locale: "en" }));
+    const render = async (last: string) => {
+      const dir = await makeTempOutDir("pm-sign-");
+      const block = await compileEnvironmentAssetOrder(makeBaseOrder("street-block", { variantCount: 5,
+        signLabels: [...labels.slice(0, 4), last], locale: "ja", theme: "fantasy", palette: ["#faf1b4"] }),
+        dir, { lodTiers: ["near-0-30m"] });
+      const doc = await new NodeIO().readBinary(await readFile(path.join(dir, block.manifest.entries[0]!.glbRelPath)));
+      const root = doc.getRoot();
+      const signs = root.listNodes().filter(n => n.getName().endsWith("_Backlit_Sign"));
+      expect(signs).toHaveLength(5);
+      const starts = signs.map(n => n.getMesh()!.listPrimitives()[0]!.getAttribute("TEXCOORD_0")!.getMin([]).join(","));
+      expect(new Set(starts).size).toBe(5);
+      const png = root.listTextures().find(t => t.getName() === "storefront-atlas_emissive")!.getImage()!;
+      const sharp = (await import("sharp")).default;
+      return Promise.all(labels.map((_, index) => {
+        const rect = storefrontSignRect(index, labels.length);
+        return sharp(png).extract({ left: Math.round((rect.u + 0.08 * rect.width) * 1024),
+          top: Math.round((rect.v + 0.12 * rect.height) * 1024), width: Math.floor(rect.width * 0.84 * 1024),
+          height: Math.floor(rect.height * 0.76 * 1024) }).raw().toBuffer();
+      }));
+    };
+    const a = await render(labels[4]!);
+    const b = await render("月の工房");
+    expect(a.every(pixels => pixels.some(byte => byte > 150))).toBe(true);
+    expect(a.map((pixels, i) => pixels.equals(b[i]!))).toEqual([true, true, true, true, false]);
   });
 
   it("binds the shared shop atlas, physical display depth, structural footprints and arch clearance to the exported geometry", async () => {

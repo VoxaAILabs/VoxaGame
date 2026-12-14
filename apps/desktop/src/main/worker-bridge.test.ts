@@ -1316,7 +1316,10 @@ it.each(["win", "preempt", "cancel", "restart", "slow", "pause", "mismatch", "un
         await expect(lstat(adoptions)).rejects.toMatchObject({ code: "ENOENT" });
       }
       expect(authors[1]?.request.effortMode).toBe("deep");
-      expect(authors[1]?.request.userPrompt).toMatch(/run_blender_asset_job[\s\S]*compile_environment_asset/);
+      expect(authors[1]?.request.userPrompt).toContain("compile_environment_asset");
+      expect(authors[1]?.request.userPrompt).toContain("createConfiguredGltfLoader");
+      expect(authors[1]?.request.userPrompt.includes("run_blender_asset_job")).toBe(
+        authors[1]?.request.stageRouting?.blenderCapability?.sandboxMode === "os-sandbox-verified");
     }
     if (scenario === "win") {
       expect(requests.map(r => r.kind)).toEqual(["review", "review", "compare"]);
@@ -1332,8 +1335,9 @@ it.each(["win", "preempt", "cancel", "restart", "slow", "pause", "mismatch", "un
       expect(authors[1]?.request.userPrompt).toContain("Weak paint contrast");
       expect(authors[1]?.initialSnapshot).toBeUndefined();
     } else if (scenario === "slow") {
-      expect(report.refinementRoundsCompleted).toBe(2);
-      expect(requests.filter(r => r.kind === "compare")).toHaveLength(2);
+      expect(report.refinementRoundsCompleted).toBe(0);
+      expect(report.refinementFailures[0]).toMatchObject({ outcome: "performance_regressed" });
+      expect(requests.filter(r => r.kind === "compare")).toHaveLength(0);
     } else if (scenario === "restart" || scenario === "pause") {
       expect(requests).toHaveLength(2);
       expect(requests[1]!.scope.jobId).toBe(requests[0]!.scope.jobId);

@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it, vi } from "vitest";
-import { encodePngRgba, type PlaytestExecutor } from "@pressmake/core";
+import { LocalCasStore, encodePngRgba, type PlaytestExecutor } from "@pressmake/core";
 import {
   PLAYTEST_SUITE_VERSION,
   AssetsManifestSchema,
@@ -662,7 +662,9 @@ async function blankProject(beforeRun?: (req: CodingRunRequest) => Promise<void>
 // evidence relocation, comparison, publication and project storage run on the real Host.
 describe("Background refinement promotion", () => {
   it.each(["win", "second round", "crash", "fatal", "cancelled", "unsettled", "no change", "bad build",
-    "tampered GLB", "source drift", "missing trace", "regression", "slow mobile", "critic offline"])(
+    "tampered GLB", "source drift", "missing trace", "regression", "slow mobile", "critic offline",
+    "single regression", "hard gap only", "timeout", "invalid frames", "invalid candidate review",
+    "unavailable baseline", "no comparison", "tie"])(
     "seals only verified improvements after a recovered tool failure (%s)", async scenario => {
       const dir = await mkdtemp(path.join(os.tmpdir(), "w35-promotion-"));
       const withAssets = scenario === "win" || scenario === "second round";
@@ -697,7 +699,7 @@ describe("Background refinement promotion", () => {
             const image = encodePngRgba({ width: 2, height: 2,
               rgba: new Uint8Array(16).fill(builds.length * 20 + i + (vp.id === "mobile" ? 10 : 0)) });
             const file = path.join(params.evidenceOutputDir, "frames", id + ".png");
-            await writeFile(file, image);
+            await writeFile(file, scenario === "invalid frames" && builds.length === 2 ? Buffer.from("bad frame") : image);
             return { id, kind, cameraLabel: "gameplay-action", tick: i, timestampMs: i * 16,
               relPath: path.relative(params.evidenceBaseDir!, file).split(path.sep).join("/"), sha256Hex: sha256Hex(image) };
           })),
@@ -731,10 +733,12 @@ describe("Background refinement promotion", () => {
         playtest, maxVisualRefinementRounds: lastRound,
         ...(!withAssets ? { blenderExecutor: null } : {}),
         visualCriticAdapter: {
-          modelId: "blind-model", requiresDualViewport: true,
+          modelId: "blind-model", requiresDualViewport: scenario !== "single regression",
           async evaluateBlindFrames(packet) {
             reviewSizes.push(packet.frames.length);
-            const passed = reviewSizes.length > lastRound;
+            const passed = scenario === "hard gap only" || reviewSizes.length > lastRound;
+            if (scenario === "invalid candidate review" && passed) return {};
+            if (scenario === "unavailable baseline" && reviewSizes.length <= 2) return {};
             const score = passed ? 90 : reviewSizes.length === 1 ? 27 : 65;
             return {
               dimensionScores: ["composition_spatial_depth", "geometry_proportion", "lighting_pbr_reflections",
@@ -745,16 +749,17 @@ describe("Background refinement promotion", () => {
                 frameIds: ["Frame 1", "Frame 2"], observedProblem: "Missing street lamps", regionHint: "Road",
                 targetSlotOrModule: "street-lamp-hero", reproducibleCheck: "Look at the street" }],
               unmetUserRequirements: passed ? [] : ["Detailed street lamps"],
-              decision: passed ? "visual_passed" : "needs_targeted_refinement",
+              decision: passed ? "visual_passed" : scenario === "single regression" ? "rejected_regression" : "needs_targeted_refinement",
             };
           },
-          async compareBlindPairwise(packet) {
+          ...(scenario === "no comparison" ? {} : { async compareBlindPairwise(packet) {
             pairs.push([packet.leftFrames.length, packet.rightFrames.length]);
             if (scenario === "critic offline") throw new Error("offline");
+            if (scenario === "tie") return { winner: "tie", scoreDelta: 0, rationale: "Equivalent quality" };
             if (scenario === "source drift") await writeFile(path.join(stagingDir, "src/unused.ts"), "// after verification");
             const left = packet.presentedOrder[0] === (scenario === "regression" ? "A" : "B");
             return { winner: left ? "left" : "right", scoreDelta: left ? -12 : 12, rationale: "Better geometry" };
-          },
+          } }),
         },
         codingSessionFactory: ({ produceStageAsset }) => {
           const session = makeMockSession();
@@ -763,7 +768,12 @@ describe("Background refinement promotion", () => {
             authorBases.push(req.baseRevision!);
             stagingDir = req.workspaceDir;
             deadlines.push(Date.parse(req.command.expiresAt) - Date.parse(req.command.createdAt));
+            if (scenario === "hard gap only" || scenario === "unavailable baseline") {
+              expect(req.userPrompt).toContain("pipeline.blender");
+              expect(req.userPrompt).toContain('"defects":[]');
+            }
             if (scenario === "crash") throw new Error("provider crashed");
+            if (scenario === "timeout") throw new Error("Provider timed out");
             const stageReceipt = StageExecutionReceiptSchema.parse({
               stage: "targeted-refinement", status: scenario === "win" ? "failed" : "pending",
               assignedProviderId: "assigned", assignedModelId: "assigned-model",
@@ -816,16 +826,44 @@ describe("Background refinement promotion", () => {
         const stage = receipt.stageReceipts!.find(r => r.stage === "targeted-refinement");
         expect(authorBases, stage?.unmetNote).toEqual(lastRound === 2 ? [1, 2] : [1]);
         expect(deadlines.every(ms => ms > 60 * 60_000 && ms <= 65 * 60_000)).toBe(true);
-        if (scenario !== "crash") expect(stage).toMatchObject({
+        if (scenario !== "crash" && scenario !== "timeout") expect(stage).toMatchObject({
           actualProviderId: "antigravity-cli", actualModelId: "gemini-4-neon", inputTokens: 385626, outputTokens: 107029,
           attemptFailures: ["read_file", "pressmake_playtest_candidate"], estimatedCostUsd: 0.25 * lastRound,
         });
         if (!withAssets) {
           expect(receipt.stage).toBe("stopped_with_gaps");
+          if (scenario === "single regression" || scenario === "hard gap only") {
+            expect(receipt.activeDraftRevision).toBe(2);
+            expect(receipt.refinementRoundsCompleted).toBe(1);
+            expect(receipt.deliverableRevision).toBeUndefined();
+            expect(receipt.unmetRequirements.join(" ")).toContain("Blender pipeline gap");
+            return;
+          }
           const authorFailed = ["fatal", "crash", "unsettled", "cancelled"].includes(scenario);
-          expect(stage?.outcome).toBe(scenario === "critic offline" ? "critic_unavailable" :
-            scenario === "regression" || scenario === "slow mobile" ? "refinement_regressed" :
-              authorFailed ? "refinement_author_failed" : "refinement_verification_failed");
+          const expectedOutcome = ["critic offline", "invalid candidate review", "unavailable baseline"].includes(scenario) ? "critic_unavailable"
+            : scenario === "no comparison" ? "comparison_unavailable" : scenario === "tie" ? "comparison_tied"
+            : scenario === "regression" ? "refinement_regressed" : scenario === "slow mobile" ? "performance_regressed"
+            : scenario === "timeout" ? "refinement_timeout" : scenario === "bad build" ? "refinement_build_failed"
+            : scenario === "invalid frames" ? "evidence_invalid"
+            : authorFailed ? "refinement_author_failed" : "refinement_verification_failed";
+          expect(stage?.outcome, stage?.unmetNote).toBe(expectedOutcome);
+          expect(receipt.refinementRoundsCompleted).toBe(scenario === "regression" || scenario === "tie" ? 1 : 0);
+          const failure = receipt.refinementFailures?.at(-1);
+          expect(failure).toMatchObject({ outcome: expectedOutcome, baselineRevision: 1, casVersion: 1,
+            candidateSourceRev: expect.stringMatching(/^[0-9a-f]{64}$/) });
+          if (scenario === "tampered GLB") expect(failure?.assetJobKeys.length).toBe(1);
+          if (scenario === "regression") expect(failure?.comparison?.winner).toBe("A");
+          if (scenario === "no comparison" || scenario === "unavailable baseline") expect(pairs).toHaveLength(0);
+          if (scenario === "bad build") {
+            expect(failure!.candidateSourceRev).not.toBe(failure!.baselineSourceRev);
+            const cas = new LocalCasStore(path.join(dir, ".pressmake", "cas"));
+            const restored = await cas.createIsolatedStagingFromSourceRev(failure!.candidateSourceRev!);
+            try {
+              expect(await readFile(path.join(restored.stagingWorkspace, "src/main.ts"), "utf8")).toBe("const broken =");
+            } finally { await restored.cleanup(); }
+            expect(await readFile(path.join(dir, "src/main.ts"), "utf8")).not.toContain("const broken =");
+          }
+          if (scenario === "invalid candidate review") expect(reviewSizes).toHaveLength(3);
           if (authorFailed) {
             expect(stage?.status).toBe("failed");
             expect(receipt.visualReviewStatus).toBe("visual_needs_refinement");
@@ -921,6 +959,11 @@ describe("Production receipt and asset regressions", () => {
       expect(observed?.stageRouting?.blenderCapability).toEqual(verified);
       expect(observed?.stageRouting?.blenderProbePending).toBeUndefined();
       expect(observed?.userPrompt.startsWith("Phase 1")).toBe(true);
+      for (const prompt of [observed?.userPrompt, observed?.stageRouting?.boundedContextPrompt]) {
+        expect(prompt).toContain("compile_environment_asset");
+        expect(prompt).toContain("run_blender_asset_job");
+        expect(prompt).toContain("createConfiguredGltfLoader");
+      }
       expect(observed?.userPrompt).toContain(original);
       expect(design).toBe(original);
       expect((await loadCreationJobReceipt(dir))?.originalPrompt).toBe(original);

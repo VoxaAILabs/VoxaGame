@@ -735,6 +735,10 @@ describe("Wave 1B — Workbench Honest Status Badges (visual-review-v2 vs legacy
         dimensionScores: [
           { dimension: "composition_spatial_depth", score: 84, rationale: "Layered skyline depth." },
           { dimension: "lighting_pbr_reflections", score: 85, rationale: "Perspective wet reflections." },
+          { dimension: "geometry_proportion", score: 84, rationale: "Crisp forms." },
+          { dimension: "atmosphere_color_cohesion", score: 84, rationale: "Balanced contrast." },
+          { dimension: "motion_camera_craft", score: 84, rationale: "Stable framing." },
+          { dimension: "gameplay_readability", score: 84, rationale: "Readable targets." },
         ],
         overallScore: 84,
         minCriticalScore: 84,

@@ -57,7 +57,7 @@ import {
   resolveWorkspacePath,
 } from "./sandbox.js";
 
-export const BLENDER_RUNNER_VERSION = "blender-asset-runner-v2";
+export const BLENDER_RUNNER_VERSION = "blender-asset-runner-v3";
 export const BLENDER_RUNNER_OPTIMIZER_VERSION = `${BLENDER_GLB_OPTIMIZER_VERSION}/${BLENDER_RUNNER_VERSION}`;
 
 export const BLENDER_SUPPORTED_RECIPES: readonly BlenderLibraryRecipeId[] = [
@@ -506,6 +506,7 @@ def build_hero_sports_car_lod0(params, seed):
     mat_carbon = make_pbr_material("Trim_CarbonMatte", (0.05, 0.055, 0.065), metallic=0.22, roughness=0.40)
     mat_rubber = make_pbr_material("Tire_Rubber", (0.04, 0.04, 0.045), metallic=0.0, roughness=0.84)
     mat_alloy = make_pbr_material("Rim_Alloy", (0.76, 0.79, 0.84), metallic=0.94, roughness=0.20)
+    mat_dashboard = make_pbr_material("Dashboard_Emissive", (0.06, 0.08, 0.10), metallic=0.0, roughness=0.45, emission=(0.8, 0.95, 1.0), emission_strength=0.1)
     mat_head = make_pbr_material("Headlight_Emissive", (0.85, 0.96, 1.0), metallic=0.0, roughness=0.1, emission=(0.8, 0.95, 1.0), emission_strength=6.5)
     mat_tail = make_pbr_material("Taillight_Emissive", (0.95, 0.08, 0.12), metallic=0.0, roughness=0.12, emission=(1.0, 0.011, 0.006), emission_strength=4.2)
     mat_caliper = make_pbr_material("BrakeCaliper_Accent", (0.88, 0.14, 0.08), metallic=0.5, roughness=0.28)
@@ -525,7 +526,7 @@ ${HERO_BODY_PYTHON}
         bm_add_box(bm_cockpit, (sx, -0.40, 0.98), (0.24, 0.10, 0.18), mat_index=0)
         bm_add_box(bm_cockpit, (sx - 0.19, -0.24, 0.56), (0.08, 0.34, 0.34), mat_index=1)
         bm_add_box(bm_cockpit, (sx + 0.19, -0.24, 0.56), (0.08, 0.34, 0.34), mat_index=1)
-    cockpit_obj = create_mesh_object("Cockpit_Interior", bm_cockpit, material=[mat_leather, mat_carbon, mat_head])
+    cockpit_obj = create_mesh_object("Cockpit_Interior", bm_cockpit, material=[mat_leather, mat_carbon, mat_dashboard])
     if subsurf_levels > 0:
         m_c = cockpit_obj.modifiers.new("CockpitSubsurf", "SUBSURF")
         m_c.levels = min(2, subsurf_levels)

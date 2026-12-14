@@ -7,9 +7,12 @@ import {
   CreationJobReceiptSchema,
   DeepCreationBudgetSchema,
   LiveStageProgressSnapshotSchema,
+  MIN_VISUAL_CRITIC_CONFIDENCE,
+  VisualCriticDimensionIdSchema,
   StageExecutionReceiptSchema,
   StageShadowScoreRecordSchema,
   TargetedRefinementPlanSchema,
+  VisualCriticPairwiseResultSchema,
   VisualCriticVerdictSchema,
   assertHonestStageReceipts,
   canonicalJson,
@@ -283,6 +286,7 @@ export function buildTargetedRefinementPlan(params: {
   readonly roundIndex: number;
   readonly maxRounds?: number;
   readonly maxDefects?: number;
+  readonly machineGaps?: readonly string[];
   readonly stopReason?: TargetedRefinementStopReason;
 }): TargetedRefinementPlan {
   const parsed = VisualCriticVerdictSchema.parse(params.verdict);
@@ -290,7 +294,12 @@ export function buildTargetedRefinementPlan(params: {
   const clampedRoundIndex = Math.min(clampedMaxRounds, Math.max(1, Math.floor(params.roundIndex)));
   const topDefects = selectTopVisualDefects(parsed, params.maxDefects ?? 2);
 
-  const fixPromptDirectives: string[] = [];
+  const gaps = params.machineGaps ?? [];
+  const machineTasks = gaps.map(text => ({
+    id: /^WebGPU backend/.test(text) ? "backend.webgpu" : /^Blender pipeline/.test(text)
+      ? "pipeline.blender" : "constraint-" + sha256Hex(text).slice(0, 16), text,
+  }));
+  const fixPromptDirectives = machineTasks.slice(0, 12).map(({ id, text }) => ("[" + id + "] " + text).slice(0, 600));
   for (const defect of topDefects) {
     const budgetPart = defect.fixBudgetHint ? ` (budget: ${defect.fixBudgetHint})` : "";
     const directive =
@@ -298,14 +307,15 @@ export function buildTargetedRefinementPlan(params: {
       `${defect.observedProblem}. Reproducible check: ${defect.reproducibleCheck}${budgetPart}`;
     fixPromptDirectives.push(directive.slice(0, 600));
   }
-  for (const req of parsed.unmetUserRequirements) {
+  for (const [index, req] of parsed.unmetUserRequirements.entries()) {
     if (fixPromptDirectives.length >= 16) break;
-    fixPromptDirectives.push(`Satisfy unmet user requirement: ${req}`.slice(0, 600));
+    fixPromptDirectives.push(`Satisfy unmet user requirement [${parsed.unmetRequirementIds?.[index] ?? "legacy"}]: ${req}`.slice(0, 600));
   }
 
   return TargetedRefinementPlanSchema.parse({
     roundIndex: clampedRoundIndex,
     maxRounds: clampedMaxRounds,
+    unmetRequirementIds: dedupeStrings([...machineTasks.map(r => r.id), ...(parsed.unmetRequirementIds ?? [])]).slice(0, 128),
     selectedDefectIds: topDefects.map((d) => d.defectId),
     fixPromptDirectives,
     baselineArtifactDigestHex: parsed.artifactDigestHex,
@@ -315,10 +325,8 @@ export function buildTargetedRefinementPlan(params: {
 }
 
 /**
- * Regression rollback adjudication: adopts a refined candidate ONLY when gameplay hard gates,
- * performance hard gates, and user hard constraints have ZERO regression AND either the critic's
- * net score improved or blind A/B pairwise comparison decisively chose Candidate B.
- * Otherwise rejects the candidate and preserves the previous best playable candidate.
+ * Switching the active draft requires both independent absolute scores and a real
+ * A/B win. Only the separate release gate can sign a draft for delivery.
  */
 export function shouldAdoptRefinedCandidate(
   input: ShouldAdoptRefinedCandidateInput,
@@ -361,93 +369,38 @@ export function shouldAdoptRefinedCandidate(
       scoreDelta,
     };
   }
-  if (candidate.unmetUserRequirements.length > baseline.unmetUserRequirements.length) {
-    return {
-      adopt: false,
-      reason: `Rejected refined candidate: unmet user requirements increased (${baseline.unmetUserRequirements.length} -> ${candidate.unmetUserRequirements.length}).`,
-      scoreDelta,
-    };
+  const reject = (reason: string) => ({ adopt: false, reason: "Rejected refined candidate: " + reason, scoreDelta });
+  if ([baseline, candidate].some(v => !v.blindIsolationVerified || v.confidence < MIN_VISUAL_CRITIC_CONFIDENCE ||
+      v.decision === "pending_visual_review" || v.decision === "rejected_regression")) {
+    return reject("blind visual critique unavailable, uncertain or rejected.");
   }
-  if (!candidate.blindIsolationVerified || candidate.decision === "pending_visual_review") {
-    return {
-      adopt: false,
-      reason: "Rejected refined candidate: blind visual critique was unavailable or unverified.",
-      scoreDelta,
-    };
+  const comparison = VisualCriticPairwiseResultSchema.safeParse(input.pairwise ?? candidate.pairwise);
+  const pairwise = comparison.data;
+  if (candidate.artifactDigestHex === baseline.artifactDigestHex || !pairwise || pairwise.candidateAId === pairwise.candidateBId || pairwise.winner !== "B" ||
+      !(pairwise.scoreDelta > 0) || candidate.overallScore < baseline.overallScore) {
+    return reject("no blind A/B win with a non-decreasing score.");
   }
-  if (candidate.decision === "rejected_regression") {
-    return {
-      adopt: false,
-      reason: "Rejected refined candidate: critic flagged visual regression.",
-      scoreDelta,
-    };
+  // A legacy observation has no stable identity. Never infer equivalence from the number of lines.
+  const previous = new Set(baseline.unmetRequirementIds ?? []);
+  if (candidate.unmetUserRequirements.length && (!candidate.unmetRequirementIds ||
+      candidate.unmetRequirementIds.some(id => !previous.has(id)))) {
+    return reject("new or unverified unmet requirement ID.");
   }
-
-  const baselineGate = evaluateVisualCriticGate(baseline, {
-    ...(input.minOverallScore !== undefined ? { minOverallScore: input.minOverallScore } : {}),
-    ...(input.minCriticalScore !== undefined ? { minCriticalScore: input.minCriticalScore } : {}),
-  });
-  const candidateGate = evaluateVisualCriticGate(candidate, {
-    ...(input.minOverallScore !== undefined ? { minOverallScore: input.minOverallScore } : {}),
-    ...(input.minCriticalScore !== undefined ? { minCriticalScore: input.minCriticalScore } : {}),
-  });
-
-  const baselineBlockers = baseline.defects.filter((d) => d.severity === "blocker").length;
-  const candidateBlockers = candidate.defects.filter((d) => d.severity === "blocker").length;
-  if (!candidateGate.passed && candidateBlockers > baselineBlockers) {
-    return {
-      adopt: false,
-      reason: `Rejected refined candidate: blocker visual defects increased (${baselineBlockers} -> ${candidateBlockers}).`,
-      scoreDelta,
-    };
+  if (candidate.defects.filter(d => d.severity === "blocker").length >
+      baseline.defects.filter(d => d.severity === "blocker").length) {
+    return reject("blocker visual defects increased.");
   }
-
-  const pairwise = input.pairwise ?? candidate.pairwise;
-  if (pairwise) {
-    if (pairwise.winner === "A" || pairwise.scoreDelta < 0) {
-      return {
-        adopt: false,
-        reason: `Rejected refined candidate: blind A/B preferred baseline A (delta ${pairwise.scoreDelta}).`,
-        scoreDelta,
-      };
-    }
-    if (pairwise.winner === "B" && pairwise.scoreDelta > 0) {
-      if (candidate.minCriticalScore < baseline.minCriticalScore - 5 && !candidateGate.passed) {
-        return {
-          adopt: false,
-          reason: `Rejected refined candidate: critical dimension score regressed (${baseline.minCriticalScore} -> ${candidate.minCriticalScore}).`,
-          scoreDelta,
-        };
-      }
-      return {
-        adopt: true,
-        reason: `Adopted refined candidate: blind A/B preferred B (+${pairwise.scoreDelta}) with zero hard-gate regression.`,
-        scoreDelta,
-      };
+  const floor = input.minCriticalScore ?? 70;
+  const regressed = (before: number, after: number) => before - after > 5 || (before >= floor && after < floor);
+  for (const dimension of VisualCriticDimensionIdSchema.options) {
+    const before = baseline.dimensionScores.find(d => d.dimension === dimension)?.score;
+    const after = candidate.dimensionScores.find(d => d.dimension === dimension)?.score;
+    if (before === undefined || after === undefined || regressed(before, after)) {
+      return reject(dimension + " missing or regressed (" + before + " -> " + after + ").");
     }
   }
-
-  if (candidateGate.passed && !baselineGate.passed) {
-    return {
-      adopt: true,
-      reason: "Adopted refined candidate: cleared formal visual critic gate with zero hard-gate regression.",
-      scoreDelta,
-    };
-  }
-
-  if (scoreDelta > 0 && candidate.minCriticalScore >= baseline.minCriticalScore) {
-    return {
-      adopt: true,
-      reason: `Adopted refined candidate: critic score improved by +${scoreDelta} with non-regressing critical dimensions.`,
-      scoreDelta,
-    };
-  }
-
-  return {
-    adopt: false,
-    reason: `Rejected refined candidate: no net visual improvement (score delta ${scoreDelta}).`,
-    scoreDelta,
-  };
+  if (regressed(baseline.minCriticalScore, candidate.minCriticalScore)) return reject("critical minimum regressed.");
+  return { adopt: true, reason: "Blind A/B preferred B with verified hard gates and no critical regression.", scoreDelta };
 }
 
 /**
@@ -643,6 +596,16 @@ export function recordCreationJobBlenderReceipt(
   });
 }
 
+/** The old single-artifact stop never attempted a refinement. Do not revive real cancellations or A/B defeats. */
+export function isLegacySingleReviewStop(receipt: CreationJobReceipt): boolean {
+  const stages = receipt.stageReceipts ?? [];
+  return receipt.stage === "stopped_with_gaps" && receipt.playabilityVerified && !receipt.paused &&
+    receipt.checkpoint?.revision === 1 && receipt.activeDraftRevision === 1 && !receipt.refinementRoundsCompleted &&
+    receipt.targetedRefinementPlan?.stopReason === undefined && receipt.maxRefinementRounds > 0 &&
+    stages.some(s => s.stage === "visual-critic" && s.outcome === "rejected_regression" && s.status === "completed") &&
+    stages.every(s => s.stage !== "targeted-refinement" && s.status !== "cancelled");
+}
+
 export function isTerminalCreationJob(receipt: CreationJobReceipt): boolean {
   return receipt.stage === "deliverable" || receipt.stage === "stopped_with_gaps" ||
     receipt.targetedRefinementPlan?.stopReason === "user_cancelled";
@@ -782,6 +745,8 @@ export function buildLiveStageProgressSnapshot(
     depthMode, hasOwner, terminal,
     ...(hasOwner ? { heartbeatAtIso: new Date().toISOString(), waitingFor: opts.waitingFor } : {}),
     ...(parsed.activeDraftRevision ? { bestRevision: parsed.activeDraftRevision } : {}),
+    ...(parsed.stage === "deliverable" && isCreationJobDeliverable(parsed) && parsed.deliverableRevision
+      ? { deliverableRevision: parsed.deliverableRevision } : {}),
     ...(activeStage ? { activeStage } : {}),
     stageReceipts,
     activeAssetJobs: validatedAssetJobs,
@@ -845,6 +810,10 @@ export function enterCreationJobVisualReview(
   return CreationJobReceiptSchema.parse({
     ...parsed,
     stage: "visual_review",
+    ...(isLegacySingleReviewStop(parsed) ? {
+      endedAtIso: undefined,
+      pausedMs: (parsed.pausedMs ?? 0) + Math.max(0, Date.parse(timestamp(params.now)) - Date.parse(parsed.endedAtIso ?? parsed.updatedAt)),
+    } : {}),
     playabilityVerified: true,
     visualReviewStatus: "pending_visual_review",
     ...(nextDraftRevision !== undefined ? { activeDraftRevision: nextDraftRevision } : {}),
@@ -986,6 +955,12 @@ export function markCreationJobVisualPassed(
   });
 }
 
+export function creationMachineGaps(receipt: CreationJobReceipt): string[] {
+  return receipt.machineChecks?.length
+    ? receipt.unmetRequirements.filter(gap => /^(WebGPU backend|Blender pipeline) (gap|pending)/.test(gap))
+    : receipt.unmetRequirements;
+}
+
 /**
  * Records a formal multimodal VisualCriticVerdict onto a CreationJobReceipt, enforcing:
  * - Independent `evaluateVisualCriticGate` checks
@@ -1017,12 +992,8 @@ export function recordCreationJobVisualCriticVerdict(
   const cappedMaxRounds = Math.min(3, Math.max(0, parsedReceipt.maxRefinementRounds));
   const selectedDefects = selectTopVisualDefects(verdict, 2);
   const reviewDefects = convertCriticDefectsToReviewDefects(verdict.defects, verdict.confidence);
-  const nextUnmet = dedupeStrings([
-    ...(parsedReceipt.machineChecks?.length
-      ? parsedReceipt.unmetRequirements.filter(gap => /^(WebGPU backend|Blender pipeline) (gap|pending)/.test(gap))
-      : parsedReceipt.unmetRequirements),
-    ...verdict.unmetUserRequirements,
-  ]);
+  const machineGaps = creationMachineGaps(parsedReceipt);
+  const nextUnmet = dedupeStrings([...machineGaps, ...verdict.unmetUserRequirements]);
   const nextDraftRevision = options.activeDraftRevision ?? parsedReceipt.activeDraftRevision;
 
   // 1. Pending / unavailable critic: preserve active playable draft without faking pass.
@@ -1085,7 +1056,7 @@ export function recordCreationJobVisualCriticVerdict(
     ...(options.minOverallScore !== undefined ? { minOverallScore: options.minOverallScore } : {}),
     ...(options.minCriticalScore !== undefined ? { minCriticalScore: options.minCriticalScore } : {}),
   });
-  if (verdict.decision === "visual_passed" && gate.passed) {
+  if (verdict.decision === "visual_passed" && gate.passed && !nextUnmet.length) {
     const resolvedDeliverableRevision = options.deliverableRevision ?? nextDraftRevision;
     const passedReceipt = markCreationJobVisualPassed(
       {
@@ -1118,14 +1089,17 @@ export function recordCreationJobVisualCriticVerdict(
   }
 
   // 4. Evaluate loop stopping criteria (max rounds, 2-round plateau / A/B non-win)
-  const loopStop = shouldStopRefinementLoop(history, {
+  // A visual pass cannot close a machine task (including on a subsequent improved draft).
+  const loopHistory = machineGaps.length ? history.map(v => v.decision === "visual_passed"
+    ? { ...v, decision: "needs_targeted_refinement" as const } : v) : history;
+  const loopStop = shouldStopRefinementLoop(loopHistory, {
     maxRounds: cappedMaxRounds,
     ...(options.minGainPoints !== undefined ? { minGainPoints: options.minGainPoints } : {}),
     ...(options.minOverallScore !== undefined ? { minOverallScore: options.minOverallScore } : {}),
     ...(options.minCriticalScore !== undefined ? { minCriticalScore: options.minCriticalScore } : {}),
   });
 
-  if (loopStop.stop || cappedMaxRounds === 0) {
+  if (loopStop.stop || inferredRoundsCompleted >= cappedMaxRounds) {
     const reason: TargetedRefinementStopReason = loopStop.stop ? loopStop.reason : "max_rounds_reached";
     const finalPlan =
       options.plan ??
@@ -1162,6 +1136,7 @@ export function recordCreationJobVisualCriticVerdict(
       ? TargetedRefinementPlanSchema.parse(options.plan)
       : buildTargetedRefinementPlan({
           verdict,
+          machineGaps,
           roundIndex: nextRoundIndex,
           maxRounds: cappedMaxRounds,
         });
@@ -1429,7 +1404,7 @@ export class CreationJobManager {
     });
   }
 
-  async checkpoint(patch: Pick<Partial<CreationJobReceipt>, "checkpoint" | "machineChecks" | "unmetRequirements" | "runs" | "blenderJobReceipts">) {
+  async checkpoint(patch: Pick<Partial<CreationJobReceipt>, "checkpoint" | "refinementFailures" | "machineChecks" | "unmetRequirements" | "runs" | "blenderJobReceipts">) {
     this.receipt = await saveCreationJobReceipt(this.projectDir, {
       ...this.receipt, ...patch, updatedAt: timestamp(),
     });
