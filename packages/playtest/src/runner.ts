@@ -62,6 +62,8 @@ import {
   IN_PAGE_CLEAR_RECORDER_FN,
   IN_PAGE_DRAIN_RECORDER_FN,
   IN_PAGE_INSTALL_GAMEPLAY_CANVAS_PROBE_FN,
+  IN_PAGE_PAUSE_ACTION_TIMING_FN,
+  IN_PAGE_FINISH_ACTION_TIMING_FN,
   IN_PAGE_READ_GAMEPLAY_CANVAS_FN,
   IN_PAGE_READ_INPUT_DELIVERY_FN,
   IN_PAGE_RELEASE_POINTER_LOCK_FN,
@@ -1865,6 +1867,7 @@ export class PlaywrightPlaytestRunner {
         inputDrained.points.at(-1)?.snapshot ?? (fallbackEndRes?.ok ? fallbackEndRes.snapshot : null);
 
       const frameAction = path.join(params.framesDir, `03-${vp.id}-action.png`);
+      if (startOk && hookDetected) await page.evaluate(IN_PAGE_PAUSE_ACTION_TIMING_FN);
       let capturedAction = false;
       try {
         const actionBuf = await page.screenshot({ path: frameAction, ...screenshotOpts });
@@ -1928,6 +1931,10 @@ export class PlaywrightPlaytestRunner {
         ...(snapInputEnd ? { tick: snapInputEnd.tick } : {}),
         ...((inputCheck.reason ?? inputCheck.detail) ? { message: inputCheck.reason ?? inputCheck.detail } : {}),
       });
+
+      if (inputCheck.ok && params.profile.engineId === "three-3d" && params.profile.visualGateMode === "visual-review-v2") {
+        await page.evaluate(IN_PAGE_FINISH_ACTION_TIMING_FN);
+      }
 
       // Phase C: Trigger REAL restart after non-trivial progress & verify clean reset + post-restart determinism!
       let snapBeforeRestart = snapInputEnd;

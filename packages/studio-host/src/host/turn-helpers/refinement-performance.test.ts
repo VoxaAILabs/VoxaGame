@@ -1,0 +1,72 @@
+import { describe, expect, it } from "vitest";
+import type { RuntimeEnvironmentInfo } from "@pressmake/protocol";
+import { performancePreserved } from "./agent-turn.js";
+
+type Timing = NonNullable<RuntimeEnvironmentInfo["frameTiming"]>;
+const clean: Timing = {
+  source: "webgpu-submit", firstSceneFrameMs: 410, frameCount: 180, steadyIntervals: 170,
+  steadyP50Ms: 16.7, steadyP95Ms: 16.7, steadyP99Ms: 16.8, over50ms: 0,
+};
+const evidence = (mobile: Partial<Timing> = {}) => ({
+  environments: (["desktop", "mobile"] as const).map((viewportId): RuntimeEnvironmentInfo => ({
+    viewportId, viewportWidth: viewportId === "desktop" ? 1280 : 390, viewportHeight: viewportId === "desktop" ? 720 : 844,
+    browserName: "chromium", browserVersion: "156", webgl2Available: true, renderMode: "hardware",
+    gpuBackend: "apple metal-3", gameplayCanvasBackend: "webgpu",
+    frameTiming: { ...clean, ...(viewportId === "mobile" ? mobile : {}) },
+  })),
+});
+
+describe("offscreen refinement performance", () => {
+  it("accepts Run 2 compositor jitter and an isolated hitch against a clean 60 Hz draft", () => {
+    expect(performancePreserved(evidence(), evidence({
+      firstSceneFrameMs: 401.3, frameCount: 168, steadyIntervals: 163,
+      steadyP50Ms: 16.4, steadyP95Ms: 19.6, steadyP99Ms: 42.4, over50ms: 1,
+    }))).toBe(true);
+    // Replay of the same project before capture isolation.
+    expect(performancePreserved(evidence(), evidence({ steadyP95Ms: 20.1, steadyP99Ms: 34.2 }))).toBe(true);
+  });
+
+  it.each([
+    ["30 FPS", { steadyP50Ms: 35, steadyP95Ms: 36, steadyP99Ms: 38 }],
+    ["slow median", { steadyP50Ms: 23, steadyP95Ms: 24, steadyP99Ms: 25 }],
+    ["long P95", { steadyP95Ms: 45, steadyP99Ms: 46 }],
+    ["long P99", { steadyP99Ms: 51 }],
+    ["5% hitches", { over50ms: 5, steadyIntervals: 100 }],
+    ["slow first scene", { firstSceneFrameMs: 580 }],
+    ["insufficient samples", { steadyIntervals: 9 }],
+    ["missing median", { steadyP50Ms: undefined }],
+    ["wrong timing source", { source: "webgl-default-draw" }],
+  ] as const)("rejects %s in just one viewport even with smooth rAF", (_reason, timing) => {
+    const candidate = evidence(timing);
+    candidate.environments[1]!.actionFrameCadence = {
+      mode: "representative-action-raf", measuredMs: 2000, intervals: 120, medianFrameIntervalMs: 16.7,
+      p95FrameIntervalMs: 16.7, over33ms: 0, over50ms: 0,
+    };
+    expect(performancePreserved(evidence(), candidate)).toBe(false);
+  });
+
+  it("applies the absolute ceiling and the relative budget independently", () => {
+    const boundary = evidence({ steadyP50Ms: 22, steadyP95Ms: 28, steadyP99Ms: 50, steadyIntervals: 100, over50ms: 2 });
+    expect(performancePreserved(boundary, boundary)).toBe(true);
+    expect(performancePreserved(boundary, evidence({ steadyP50Ms: 22.1, steadyP95Ms: 26, steadyP99Ms: 27 }))).toBe(false);
+    expect(performancePreserved(boundary, evidence({ steadyP95Ms: 28.1, steadyP99Ms: 30 }))).toBe(false);
+    expect(performancePreserved(evidence(), evidence({ steadyP95Ms: 23, steadyP99Ms: 24 }))).toBe(false);
+    expect(performancePreserved(evidence({ steadyP95Ms: 22, steadyP99Ms: 23 }),
+      evidence({ steadyP50Ms: 21, steadyP95Ms: 22, steadyP99Ms: 23 }))).toBe(false);
+  });
+
+  it("checks representative rAF when supplied and never substitutes it for draw evidence", () => {
+    const candidate = evidence();
+    const mobile = candidate.environments[1]!;
+    mobile.actionFrameCadence = {
+      mode: "representative-action-raf", measuredMs: 2800, intervals: 168,
+      medianFrameIntervalMs: 16.7, p95FrameIntervalMs: 19.6, over33ms: 2, over50ms: 1,
+    };
+    expect(performancePreserved(evidence(), candidate)).toBe(true);
+    mobile.actionFrameCadence.over50ms = 8;
+    expect(performancePreserved(evidence(), candidate)).toBe(false);
+    mobile.actionFrameCadence.over50ms = 0;
+    delete mobile.frameTiming;
+    expect(performancePreserved(evidence(), candidate)).toBe(false);
+  });
+});

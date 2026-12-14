@@ -41,6 +41,8 @@ import {
   IN_PAGE_FIND_LARGEST_CANVAS_RECT_FN,
   IN_PAGE_INSTALL_DELIVERY_HEALTH_PROBE_FN,
   IN_PAGE_INSTALL_GAMEPLAY_CANVAS_PROBE_FN,
+  IN_PAGE_PAUSE_ACTION_TIMING_FN,
+  IN_PAGE_FINISH_ACTION_TIMING_FN,
   IN_PAGE_READ_DELIVERY_HEALTH_PROBE_FN,
   IN_PAGE_READ_GAMEPLAY_CANVAS_FN,
   assessNonBlankCanvasFrame,
@@ -2046,6 +2048,7 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
         inputDrained.points.at(-1)?.snapshot ?? (fallbackEndRes?.ok ? fallbackEndRes.snapshot : null);
 
       const reachedAction = inputDelivery !== null && snapInputEnd !== null;
+      if (startOk && hookDetected) await evalVoid(inputHandle, IN_PAGE_PAUSE_ACTION_TIMING_FN, params.signal);
       inputHandle.resetPaintCache();
       const frameAction = path.join(params.framesDir, `03-${vp.id}-action.png`);
       const capturedAction = reachedAction && await capturePng(
@@ -2108,11 +2111,17 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
         ...(inputCheck.reason ? { message: inputCheck.reason } : {}),
       });
 
+      let restartTick = snapInputEnd?.tick ?? 26;
+      if (inputCheck.ok && params.profile.engineId === "three-3d" && params.profile.visualGateMode === "visual-review-v2") {
+        await evalVoid(inputHandle, IN_PAGE_FINISH_ACTION_TIMING_FN, params.signal);
+        const beforeRestart = await readSnapshotSafe(inputHandle, params.signal);
+        if (beforeRestart.ok) restartTick = beforeRestart.snapshot.tick;
+      }
       inputHandle.resetPaintCache();
       if (startOk && hookDetected && !inputInteractionError) {
         try {
           await evalVoid(inputHandle, IN_PAGE_CLEAR_RECORDER_FN, params.signal);
-          await triggerRealRestart(inputHandle, vp.hasTouch, trace, snapInputEnd?.tick ?? 26, params.signal);
+          await triggerRealRestart(inputHandle, vp.hasTouch, trace, restartTick, params.signal);
           await waitForBootReady(inputHandle, params.profile.bootTimeoutMs, true, params.signal);
           await evalVoid(inputHandle, IN_PAGE_CLEAR_RECORDER_FN, params.signal);
           await sleep(80, params.signal);

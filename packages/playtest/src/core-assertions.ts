@@ -1352,8 +1352,9 @@ export const IN_PAGE_INSTALL_GAMEPLAY_CANVAS_PROBE_FN = `(() => {
   const firstDrawMs = new WeakMap();
   const deviceLostCounts = new WeakMap();
   const frameStats = new WeakMap();
-  // Measure scene draws, not page rAF callbacks. Group GL draw calls by browser
-  // frame and exclude the warm-up intervals from the bounded steady-state window.
+  // Count every submitted scene frame for the audit. Only time consecutive
+  // frames in a Host-delimited, capture-free stretch of real gameplay.
+  let actionTiming;
   const recordFrame = (context, source) => {
     const now = performance.now();
     const stamp = document.timeline?.currentTime ?? now;
@@ -1363,11 +1364,13 @@ export const IN_PAGE_INSTALL_GAMEPLAY_CANVAS_PROBE_FN = `(() => {
       frameStats.set(context, stats);
     }
     if (stats.stamp === stamp) return false;
-    if (stats.frameCount >= 5) {
-      stats.intervals.push(now - stats.last);
-      if (stats.intervals.length > 600) stats.intervals.shift();
+    if (actionTiming?.context === context && actionTiming.running && stats.frameCount >= 5) {
+      if (actionTiming.last !== undefined) {
+        stats.intervals.push(now - actionTiming.last);
+        if (stats.intervals.length > 600) stats.intervals.shift();
+      }
+      actionTiming.last = now;
     }
-    stats.last = now;
     stats.stamp = stamp;
     stats.frameCount++;
     return true;
@@ -1550,6 +1553,44 @@ export const IN_PAGE_INSTALL_GAMEPLAY_CANVAS_PROBE_FN = `(() => {
     }
     return largest;
   };
+  Object.defineProperty(window, "__pmBeginActionTiming", { value: ({ seed, sceneId, tick }) => {
+    const context = contexts.get(selectGameplayCanvas())?.context;
+    if (context && !actionTiming) actionTiming = { context, running: true, seed, sceneId, tick };
+  } });
+  Object.defineProperty(window, "__pmPauseActionTiming", { value: () => {
+    if (actionTiming) actionTiming.running = false;
+  } });
+  Object.defineProperty(window, "__pmFinishActionTiming", { value: () => {
+    // A short input can otherwise leave fewer than 100 intervals, making
+    // nearest-rank P99 identical to the maximum. Continue on the same canvas
+    // after the action screenshot, with a fresh timestamp and a bounded wait.
+    const windowStats = actionTiming && frameStats.get(actionTiming.context);
+    if (!windowStats?.intervals.length || windowStats.intervals.length >= 100 || actionTiming.running) return;
+    const start = captureIdentity();
+    if (start?.phase !== "playing" || start.seed !== actionTiming.seed || start.sceneId !== actionTiming.sceneId ||
+        start.tick <= actionTiming.tick || contexts.get(selectGameplayCanvas())?.context !== actionTiming.context) return;
+    actionTiming.last = undefined;
+    actionTiming.running = true;
+    return new Promise(resolve => {
+      let frame;
+      const finish = () => {
+        actionTiming.running = false;
+        nativeCancelFrame(frame);
+        nativeClearTimeout(deadline);
+        resolve();
+      };
+      const deadline = nativeSetTimeout(finish, 1800);
+      const check = () => {
+        const current = window.__pmSamples?.at(-1);
+        if (!actionTiming.running || windowStats.intervals.length >= 100 || frameStats.get(actionTiming.context) !== windowStats ||
+            (current && (current.phase !== "playing" || current.seed !== start.seed || current.sceneId !== start.sceneId))) {
+          return finish();
+        }
+        frame = nativeRequestFrame(check);
+      };
+      frame = nativeRequestFrame(check);
+    });
+  } });
   let capturedCanvas;
   let capturedProbe;
   const resolveSceneProbe = () => {
@@ -1681,6 +1722,8 @@ export const IN_PAGE_INSTALL_GAMEPLAY_CANVAS_PROBE_FN = `(() => {
 })()`;
 
 export const IN_PAGE_READ_GAMEPLAY_CANVAS_FN = "window.__pmReadGameplayCanvas?.() ?? null";
+export const IN_PAGE_PAUSE_ACTION_TIMING_FN = "window.__pmPauseActionTiming?.()";
+export const IN_PAGE_FINISH_ACTION_TIMING_FN = "window.__pmFinishActionTiming?.()";
 
 interface QualityInputTarget {
   x: number;
@@ -1868,6 +1911,7 @@ export const IN_PAGE_ARM_INPUT_DELIVERY_FN = `(() => {
     disarm();
     const snapshot = window.__PRESSMAKE__?.getSnapshot?.();
     if (snapshot?.phase === "playing" && Array.isArray(snapshot.recentEvents)) {
+      window.__pmBeginActionTiming?.(snapshot);
       const contact = event.pointerType === "touch" ? event : event.changedTouches?.[0];
       const target = event.target;
       const gameplayTarget = !!target?.closest?.("canvas, [data-pm-gesture-surface], [data-pm-gesture-zone], [data-pm-action], [data-pm-control], [data-control], button") &&
@@ -1900,6 +1944,7 @@ export function inPageInstallRecorder(gameplayMode: GameplayVerificationMode, ex
   const sample = () => {
     try {
       const s = window.__PRESSMAKE__ && window.__PRESSMAKE__.getSnapshot ? window.__PRESSMAKE__.getSnapshot() : null;
+      if (s?.phase !== "playing") window.__pmPauseActionTiming?.();
       if (!s || typeof s !== "object") {
         if (window.__pmSawPlaying) {
           window.__pmRecorderErrors.push("getSnapshot() returned null or non-object during playing");

@@ -707,7 +707,7 @@ describe("Background refinement promotion", () => {
           ...(scenario === "missing trace" && builds.length === 2 ? { tracePath: "evidence/missing.json" } : {}),
           sceneAudit: { schemaVersion: 2, passed: true, probeDetected: true, defects: [], blockingDefectCodes: [],
             warningDefectCodes: [], viewports: captures.map(c => ({
-              schemaVersion: 2, viewportId: c.viewport.id, probeDetected: true, webgpuSubmittedFrames: 175,
+              schemaVersion: 2, viewportId: c.viewport.id, probeDetected: true, webgpuSubmittedFrames: 150,
               actionFrame: { tick: 0, sha256Hex: c.frames[0]!.sha256Hex }, worldLuminanceSpreadP95P10: 0.48,
               shadowMapEnabled: true, activeShadowLightCount: 1, visibleShadowCasterCount: 4, visibleShadowReceiverCount: 2,
               unlitOpaqueWorldMeshRatio: 0, unlitOpaqueWorldTriangleRatio: 0,
@@ -715,10 +715,16 @@ describe("Background refinement promotion", () => {
             })) },
           gpuCapabilityProbe: { isSecureContext: true, hasNavigatorGpu: true, adapterInfoRedacted: false,
             isSoftwareFallback: false, confidence: "verified", requestedBackend: "webgpu", activeBackend: "webgpu", deviceLostCount: 0 },
+          // Run 2 offscreen measurements must survive comparison to a clean 60 Hz draft.
           environments: base.environments.map(env => ({ ...env, gameplayCanvasBackend: "webgpu",
-            frameTiming: { source: "webgpu-submit", firstSceneFrameMs: 410, frameCount: 180,
-              steadyIntervals: 170, steadyP95Ms: 16.7, over50ms: 0,
-              steadyP99Ms: scenario === "slow mobile" && builds.length > 1 && env.viewportId === "mobile" ? 35 : 17 } })),
+            frameTiming: { source: "webgpu-submit", ...(builds.length === 1
+              ? { firstSceneFrameMs: 410, frameCount: 180, steadyIntervals: 170, over50ms: 0,
+                  steadyP50Ms: 16.7, steadyP95Ms: 16.7, steadyP99Ms: 16.8 }
+              : env.viewportId === "mobile"
+                ? { firstSceneFrameMs: 401.3, frameCount: 168, steadyIntervals: 163, over50ms: 1,
+                    steadyP50Ms: 16.4, steadyP95Ms: 19.6, steadyP99Ms: scenario === "slow mobile" ? 55 : 42.4 }
+                : { firstSceneFrameMs: 468.5, frameCount: 177, steadyIntervals: 172, over50ms: 0,
+                    steadyP50Ms: 16.7, steadyP95Ms: 19.2, steadyP99Ms: 39 }) } })),
         });
       };
       const host = new StudioHost({

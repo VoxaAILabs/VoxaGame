@@ -20,7 +20,9 @@ import {
   type TerminalPlaytest,
 } from "@pressmake/protocol";
 import { normalizeAndHashManifest, sha256Hex } from "@pressmake/protocol/node";
-import { verifyVisualReviewEvidenceManifestFiles } from "@pressmake/playtest/kernel";
+import {
+  IN_PAGE_PAUSE_ACTION_TIMING_FN, IN_PAGE_FINISH_ACTION_TIMING_FN, verifyVisualReviewEvidenceManifestFiles,
+} from "@pressmake/playtest/kernel";
 
 const mockPngBytes = vi.hoisted(() => ({ bytes: Buffer.alloc(0), clamped: undefined as Buffer | undefined }));
 const browserWindowInstances = vi.hoisted(() => ({
@@ -1343,7 +1345,20 @@ describe("ElectronPlaytestRunner fastSmoke mode", () => {
       // 2b. Under visual-review-v2, ElectronPlaytestRunner emits a digest-bound visualReviewEvidence manifest + verifiable PNG frames!
       browserWindowInstances.count = 0;
       browserWindowInstances.destroyedCount = 0;
-      mockBehavior.customHarness = makeFullGateHarness({});
+      const harness = makeFullGateHarness({});
+      const timingEvents: string[] = [];
+      mockBehavior.customHarness = {
+        ...harness,
+        evaluate(expr, win) {
+          if (expr === IN_PAGE_PAUSE_ACTION_TIMING_FN) timingEvents.push("pause-" + win.width);
+          if (expr === IN_PAGE_FINISH_ACTION_TIMING_FN) timingEvents.push("finish-" + win.width);
+          return harness.evaluate(expr, win);
+        },
+        paintOverride(win) {
+          if (timingEvents.at(-1) === "pause-" + win.width) timingEvents.push("capture-" + win.width);
+          return harness.paintOverride(win);
+        },
+      };
       const v2EvDir = path.join(root, "ev-full-visual-v2");
       const v2Evidence = await runner.run({
         artifact,
@@ -1358,6 +1373,8 @@ describe("ElectronPlaytestRunner fastSmoke mode", () => {
         evidenceBaseDir: root,
       });
       expect(v2Evidence.visualGateMode).toBe("visual-review-v2");
+      expect(timingEvents).toEqual(["pause-1280", "capture-1280", "finish-1280",
+        "pause-390", "capture-390", "finish-390"]);
       expect(v2Evidence.visualDeliveryStatus).toBe("pending_visual_review");
       expect(v2Evidence.visualReviewEvidence).toBeDefined();
       expect(v2Evidence.visualReviewEvidence!.artifactDigestHex).toBe(artifact.artifactDigestHex);

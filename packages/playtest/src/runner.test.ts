@@ -43,6 +43,9 @@ it("returns both viewport manifests for the same sealed blank, matching real cle
     for (const manifest of manifests) {
       const env = evidence.environments.find(e => e.viewportId === manifest.viewport.id)!;
       expect(env.frameTiming!.frameCount).toBeGreaterThan(1);
+      expect(env.frameTiming!.steadyIntervals).toBeGreaterThanOrEqual(10);
+      expect(env.frameTiming!.steadyIntervals).toBeLessThan(env.frameTiming!.frameCount - 5);
+      expect(env.frameTiming!.steadyP50Ms).toBeGreaterThan(0);
       expect(manifest.artifactDigestHex).toBe(artifact.artifactDigestHex);
       expect(manifest.inputTraceDigest).toBe(manifests[0]!.inputTraceDigest);
       expect(new Set(manifest.frames.map(f => f.kind))).toEqual(new Set(["clean_frame", "hud_frame", "burst_frame"]));
