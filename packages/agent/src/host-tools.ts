@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { lstat, mkdtemp, readFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { Type } from "typebox";
@@ -2219,21 +2219,133 @@ async function executeRunBlenderAssetJobOperation(
     });
     const receipt: BlenderAssetJobReceipt = BlenderAssetJobReceiptSchema.parse(rawReceipt);
 
-    // Defense-in-depth: confirm all reported output paths stay strictly inside workspace assets/
-    for (const rel of [
+    const completed = receipt.status === "completed";
+
+    // Strict post-execution receipt audit:
+    // 1. Every reported artifact path MUST stay strictly under THIS invocation's `safeOutputDir`
+    //    (rejecting stale cross-directory cache reuse such as assets/one when assets/two was requested).
+    // 2. When status === "completed", every reported artifact file MUST physically exist on disk
+    //    as a non-symlink regular file with non-zero bytes inside the workspace.
+    const reportedArtifactPaths = [
       receipt.rawBlendRelPath,
       receipt.rawGlbRelPath,
       ...receipt.lodEntries.map((entry) => entry.glbRelPath),
-    ]) {
-      if (!rel) continue;
-      const safeRel = assertSafeRelativePosixPath(rel);
-      if (safeRel !== safeOutputDir && !safeRel.startsWith(`${safeOutputDir}/`) && !safeRel.startsWith("assets/")) {
-        throw new Error(`Blender executor reported an output path outside safe workspace assets/: "${rel}"`);
+    ].filter((rel): rel is string => typeof rel === "string" && rel.length > 0);
+
+    for (const rel of reportedArtifactPaths) {
+      let safeRel: string;
+      try {
+        safeRel = assertSafeRelativePosixPath(rel);
+      } catch {
+        const reason = `Blender executor returned an unsafe artifact path "${rel}" outside requested outputDir "${safeOutputDir}".`;
+        emitProgress("failed", reason);
+        const payload: Record<string, unknown> = {
+          ok: false,
+          status: "failed",
+          errorCode: "BLENDER_OUTPUT_SCOPE_MISMATCH",
+          outputDir: safeOutputDir,
+          offendingPath: rel,
+          reason,
+          receipt,
+          capability,
+          events,
+          fallbackTrackA,
+        };
+        return {
+          ok: false,
+          errorCode: "BLENDER_OUTPUT_SCOPE_MISMATCH",
+          text: JSON.stringify(payload, null, 2),
+          details: payload,
+        };
       }
-      await resolveWorkspacePath(ctx.workspaceDir, safeRel, { allowMissingLeaf: true });
+
+      if (!safeRel.startsWith(`${safeOutputDir}/`)) {
+        const reason = `Blender executor returned artifact path "${safeRel}" outside requested outputDir "${safeOutputDir}".`;
+        emitProgress("failed", reason);
+        const payload: Record<string, unknown> = {
+          ok: false,
+          status: "failed",
+          errorCode: "BLENDER_OUTPUT_SCOPE_MISMATCH",
+          outputDir: safeOutputDir,
+          offendingPath: safeRel,
+          reason,
+          receipt,
+          capability,
+          events,
+          fallbackTrackA,
+        };
+        return {
+          ok: false,
+          errorCode: "BLENDER_OUTPUT_SCOPE_MISMATCH",
+          text: JSON.stringify(payload, null, 2),
+          details: payload,
+        };
+      }
+
+      if (completed) {
+        let resolvedAbsPath: string;
+        try {
+          resolvedAbsPath = await resolveWorkspacePath(ctx.workspaceDir, safeRel, {
+            allowMissingLeaf: false,
+          });
+        } catch (err) {
+          const code = (err as NodeJS.ErrnoException | undefined)?.code;
+          const isMissing = code === "ENOENT";
+          const errorCode = isMissing ? "BLENDER_OUTPUT_MISSING" : "BLENDER_OUTPUT_SCOPE_MISMATCH";
+          const reason = isMissing
+            ? `Blender executor reported completed artifact "${safeRel}" inside "${safeOutputDir}", but the file does not exist on disk.`
+            : `Blender executor artifact "${safeRel}" failed workspace boundary verification: ${err instanceof Error ? err.message : String(err)}`;
+          emitProgress("failed", reason);
+          const payload: Record<string, unknown> = {
+            ok: false,
+            status: "failed",
+            errorCode,
+            outputDir: safeOutputDir,
+            offendingPath: safeRel,
+            reason,
+            receipt,
+            capability,
+            events,
+            fallbackTrackA,
+          };
+          return {
+            ok: false,
+            errorCode,
+            text: JSON.stringify(payload, null, 2),
+            details: payload,
+          };
+        }
+
+        const leafStat = await lstat(resolvedAbsPath).catch(() => null);
+        if (!leafStat || leafStat.isSymbolicLink() || !leafStat.isFile() || leafStat.size <= 0) {
+          const isSymlink = Boolean(leafStat?.isSymbolicLink());
+          const errorCode = isSymlink ? "BLENDER_OUTPUT_SCOPE_MISMATCH" : "BLENDER_OUTPUT_MISSING";
+          const reason = isSymlink
+            ? `Blender executor artifact "${safeRel}" is a forbidden symlink.`
+            : `Blender executor reported completed artifact "${safeRel}", but no non-empty regular file exists on disk.`;
+          emitProgress("failed", reason);
+          const payload: Record<string, unknown> = {
+            ok: false,
+            status: "failed",
+            errorCode,
+            outputDir: safeOutputDir,
+            offendingPath: safeRel,
+            reason,
+            receipt,
+            capability,
+            events,
+            fallbackTrackA,
+          };
+          return {
+            ok: false,
+            errorCode,
+            text: JSON.stringify(payload, null, 2),
+            details: payload,
+          };
+        }
+      }
     }
 
-    const completed = receipt.status === "completed";
     emitProgress(
       completed ? "done" : receipt.status,
       completed ? `已输出 ${receipt.lodEntries.length} 个 LOD 产物` : (receipt.errorMessage ?? receipt.status),

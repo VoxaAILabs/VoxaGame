@@ -1627,6 +1627,11 @@ it("registers and executes blender_capabilities and run_blender_asset_job with s
       receivedOrders.push(order);
       ctx.onProgress?.("modeling", "生成车身曲面与四轮骨架");
       ctx.onProgress?.("export", "导出 Draco GLB LOD0");
+      const outAbsDir = path.join(ctx.workspaceDir, ctx.outputRelDir);
+      await mkdir(outAbsDir, { recursive: true });
+      const { glbBuffer } = generateProceduralGlbBuffer({ preset: "crate" });
+      await writeFile(path.join(outAbsDir, "raw.glb"), glbBuffer);
+      await writeFile(path.join(outAbsDir, "lod0.glb"), glbBuffer);
       return BlenderAssetJobReceiptSchema.parse({
         receiptVersion: 1,
         jobKey: `key-${order.slotId}-${order.seed}`,
@@ -1832,6 +1837,183 @@ it("registers and executes blender_capabilities and run_blender_asset_job with s
       expect(rejected.ok, `expected path escape "${badDir}" to be rejected`).toBe(false);
     }
     expect(runAssetJobMock).toHaveBeenCalledTimes(2); // only the 2 valid calls ran
+  } finally {
+    await rm(tempRoot, { recursive: true, force: true });
+  }
+}, 30_000);
+
+it("rejects cross-directory stale cache receipts, missing output files, and symlinked outputs in run_blender_asset_job (P1-1 regression)", async () => {
+  const tempRoot = await mkdtemp(path.join(os.tmpdir(), "pressmake-blender-p1-1-"));
+  const workspaceDir = path.join(tempRoot, "ws");
+  const outsideDir = path.join(tempRoot, "outside");
+  try {
+    await mkdir(path.join(workspaceDir, "assets", "one"), { recursive: true });
+    await mkdir(path.join(workspaceDir, "assets", "two"), { recursive: true });
+    await mkdir(path.join(workspaceDir, "assets", "sym-out"), { recursive: true });
+    await mkdir(outsideDir, { recursive: true });
+    const ops = createRestrictedWorkspaceOps(workspaceDir);
+    const { glbBuffer } = generateProceduralGlbBuffer({ preset: "crate" });
+
+    // Materialize real files ONLY inside assets/one (simulating a stale cached run from an earlier directory)
+    await writeFile(path.join(workspaceDir, "assets", "one", "raw.glb"), glbBuffer);
+    await writeFile(path.join(workspaceDir, "assets", "one", "lod0.glb"), glbBuffer);
+    await writeFile(path.join(outsideDir, "escaped.glb"), glbBuffer);
+    await symlink(
+      path.join(outsideDir, "escaped.glb"),
+      path.join(workspaceDir, "assets", "sym-out", "lod0.glb"),
+    );
+
+    const baseCap: BlenderCapabilityReport = BlenderCapabilityReportSchema.parse({
+      available: true,
+      version: "5.3.0",
+      gltfExporterAvailable: true,
+      sandboxMode: "library-only",
+      supportedRecipes: ["street-prop-hero"],
+      maxConcurrency: 2,
+      defaultWallClockSec: 180,
+    });
+
+    const makeReceipt = (
+      order: BlenderAssetJobOrder,
+      rawGlbRelPath: string,
+      lod0RelPath: string,
+      reusedFromCache: boolean,
+    ) =>
+      BlenderAssetJobReceiptSchema.parse({
+        receiptVersion: 1,
+        jobKey: `key-${order.slotId}-${order.seed}`,
+        jobId: order.jobId,
+        slotId: order.slotId,
+        status: "completed",
+        mode: order.mode,
+        sandboxMode: "library-only",
+        originMode: order.originMode,
+        blenderVersion: "5.3.0",
+        platform: process.platform,
+        seed: order.seed,
+        optimizerVersion: "1.0.0",
+        rawGlbRelPath,
+        lodEntries: [
+          {
+            slotId: order.slotId,
+            archetype: "landmark-prop",
+            lodTier: "near-0-30m",
+            glbRelPath: lod0RelPath,
+            glbSha256Hex: "a".repeat(64),
+            textureHashes: { albedo: "b".repeat(64) },
+            boundsMeters: { min: [-1, 0, -1], max: [1, 2, 1] },
+            pivot: [0, 0, 0],
+            triangleCount: 1200,
+            materialCount: 1,
+            colliderKind: "box",
+            provenance: {
+              track: "blender-managed",
+              originMode: order.originMode,
+              compilerVersion: "blender-5.3.0",
+              seed: order.seed,
+            },
+          },
+        ],
+        totalBytes: glbBuffer.byteLength,
+        validation: {
+          zeroExternalUris: true,
+          zeroSymlinkEscapes: true,
+          boundsFinite: true,
+          dracoVerified: true,
+          preservedNodeNames: [],
+          animationClipsVerified: true,
+          licenseProvenance: "strict-original-blender-parametric",
+        },
+        wallTimeMs: 4,
+        reusedFromCache,
+        warnings: [],
+        completedAtIso: new Date().toISOString(),
+      });
+
+    // 1. Cross-directory stale cache receipt: caller requested assets/two, executor returns assets/one/...
+    const staleCacheExecutor: BlenderAssetExecutor = {
+      probeCapabilities: vi.fn(async () => baseCap),
+      runAssetJob: vi.fn(async (order) =>
+        makeReceipt(order, "assets/one/raw.glb", "assets/one/lod0.glb", true),
+      ),
+    };
+    const crossDirRes = await executeUnifiedHostTool(
+      { workspaceDir, ops, mode: "execute", engineId: "three-3d", blenderExecutor: staleCacheExecutor },
+      "pressmake_asset",
+      {
+        action: "run_blender_asset_job",
+        slotId: "city-prop",
+        mode: "parametric-library",
+        originMode: "strict-original",
+        seed: 7,
+        recipeId: "street-prop-hero",
+        outputDir: "assets/two",
+      },
+    );
+    expect(crossDirRes.ok).toBe(false);
+    expect(crossDirRes.details).toMatchObject({
+      ok: false,
+      errorCode: "BLENDER_OUTPUT_SCOPE_MISMATCH",
+      outputDir: "assets/two",
+      offendingPath: "assets/one/raw.glb",
+    });
+
+    // 2. Missing output file on disk inside requested outputDir -> BLENDER_OUTPUT_MISSING
+    const missingFileExecutor: BlenderAssetExecutor = {
+      probeCapabilities: vi.fn(async () => baseCap),
+      runAssetJob: vi.fn(async (order, ctx) =>
+        makeReceipt(order, `${ctx.outputRelDir}/raw.glb`, `${ctx.outputRelDir}/lod0.glb`, false),
+      ),
+    };
+    const missingRes = await executeUnifiedHostTool(
+      { workspaceDir, ops, mode: "execute", engineId: "three-3d", blenderExecutor: missingFileExecutor },
+      "pressmake_asset",
+      {
+        action: "run_blender_asset_job",
+        slotId: "city-prop",
+        mode: "parametric-library",
+        originMode: "strict-original",
+        seed: 8,
+        recipeId: "street-prop-hero",
+        outputDir: "assets/two",
+      },
+    );
+    expect(missingRes.ok).toBe(false);
+    expect(missingRes.details).toMatchObject({
+      ok: false,
+      errorCode: "BLENDER_OUTPUT_MISSING",
+      outputDir: "assets/two",
+      offendingPath: "assets/two/raw.glb",
+    });
+
+    // 3. Symlinked artifact inside requested outputDir -> BLENDER_OUTPUT_SCOPE_MISMATCH
+    await writeFile(path.join(workspaceDir, "assets", "sym-out", "raw.glb"), glbBuffer);
+    const symlinkExecutor: BlenderAssetExecutor = {
+      probeCapabilities: vi.fn(async () => baseCap),
+      runAssetJob: vi.fn(async (order, ctx) =>
+        makeReceipt(order, `${ctx.outputRelDir}/raw.glb`, `${ctx.outputRelDir}/lod0.glb`, false),
+      ),
+    };
+    const symlinkRes = await executeUnifiedHostTool(
+      { workspaceDir, ops, mode: "execute", engineId: "three-3d", blenderExecutor: symlinkExecutor },
+      "pressmake_asset",
+      {
+        action: "run_blender_asset_job",
+        slotId: "city-prop",
+        mode: "parametric-library",
+        originMode: "strict-original",
+        seed: 9,
+        recipeId: "street-prop-hero",
+        outputDir: "assets/sym-out",
+      },
+    );
+    expect(symlinkRes.ok).toBe(false);
+    expect(symlinkRes.details).toMatchObject({
+      ok: false,
+      errorCode: "BLENDER_OUTPUT_SCOPE_MISMATCH",
+      outputDir: "assets/sym-out",
+      offendingPath: "assets/sym-out/lod0.glb",
+    });
   } finally {
     await rm(tempRoot, { recursive: true, force: true });
   }

@@ -299,13 +299,19 @@ describe("Wave 3C — Desktop Staged Provider Session Routing & Honest Execution
     expect(defaultRes.stageReceipt).toBeUndefined();
 
     // 2. Staged visual-critic call routes to configured Google Gemini and records honest receipt
+    //    ONLY when real verification / artifact evidence is produced
     const recorded: StageExecutionReceipt[] = [];
+    const verifiedDigest = "c".repeat(64);
     const stagedRes = await runDesktopStagedAgentTurn(
       host,
       makeMockMediaExecutor(),
       makeTurnRequest(rootDir),
       {
         stage: "visual-critic",
+        verifyStageCompletion: () => ({
+          artifactDigestHex: verifiedDigest,
+          verificationPassed: true,
+        }),
         onStageReceipt: (r) => recorded.push(r),
       },
       () => {},
@@ -326,6 +332,7 @@ describe("Wave 3C — Desktop Staged Provider Session Routing & Honest Execution
       assignedModelId: "gemini-4-hydrogen",
       actualProviderId: "google",
       actualModelId: "gemini-4-hydrogen",
+      artifactDigestHex: verifiedDigest,
       inputTokens: 1200,
       outputTokens: 450,
     });
@@ -333,6 +340,7 @@ describe("Wave 3C — Desktop Staged Provider Session Routing & Honest Execution
     expect(() => assertHonestStageReceipts([receipt])).not.toThrow();
 
     // 3. buildStageExecutionReceipt never emits a dishonest "completed" receipt when modelId is missing and wallTimeMs=0
+    //    and never backfills actualProviderId/actualModelId from planned assignment
     const dishonestAttempt = buildStageExecutionReceipt({
       stage: "asset-production",
       assignment: {
@@ -351,9 +359,162 @@ describe("Wave 3C — Desktop Staged Provider Session Routing & Honest Execution
         provider: "",
         modelId: "",
       },
+      evidence: {
+        artifactDigestHex: verifiedDigest,
+        verificationPassed: true,
+      },
       wallTimeMs: 0,
     });
     expect(dishonestAttempt.status).toBe("failed");
+    expect(dishonestAttempt.actualProviderId).toBeUndefined();
+    expect(dishonestAttempt.actualModelId).toBeUndefined();
     expect(() => assertHonestStageReceipts([dishonestAttempt])).not.toThrow();
+  });
+
+  it("emits a failed receipt via onStageReceipt when the stage provider throws Provider disconnected (P1-2 regression)", async () => {
+    const rootDir = await mkdtemp(path.join(os.tmpdir(), "pm-desktop-provider-err-"));
+    tempDirs.push(rootDir);
+
+    const settings = AiSettingsSchema.parse({
+      activeEngine: "pi-byok",
+      byok: {
+        presetId: "google",
+        providerId: "google",
+        modelId: "gemini-4-hydrogen",
+      },
+    });
+    const host = makeMockHost({
+      rootDir,
+      settings,
+      secrets: { google: "AIza-google-live-secret" },
+    });
+
+    vi.spyOn(PiCodingSession.prototype, "run").mockImplementation(async () => {
+      await new Promise((r) => setTimeout(r, 5));
+      throw new Error("Provider disconnected");
+    });
+
+    const receipts: StageExecutionReceipt[] = [];
+    await expect(
+      runDesktopStagedAgentTurn(
+        host,
+        makeMockMediaExecutor(),
+        makeTurnRequest(rootDir),
+        {
+          stage: "asset-production",
+          onStageReceipt: (r) => receipts.push(r),
+        },
+        () => {},
+        new AbortController().signal,
+      ),
+    ).rejects.toThrow("Provider disconnected");
+
+    expect(receipts).toHaveLength(1);
+    const failedReceipt = StageExecutionReceiptSchema.parse(receipts[0]);
+    expect(failedReceipt).toMatchObject({
+      stage: "asset-production",
+      status: "failed",
+      assignedProviderId: "google",
+      assignedModelId: "gemini-4-hydrogen",
+    });
+    expect(failedReceipt.actualProviderId).toBeUndefined();
+    expect(failedReceipt.actualModelId).toBeUndefined();
+    expect(failedReceipt.wallTimeMs).toBeGreaterThanOrEqual(0);
+    expect(failedReceipt.unmetNote).toContain("Provider disconnected");
+    expect(() => assertHonestStageReceipts(receipts)).not.toThrow();
+
+    // AbortSignal cancellation emits a cancelled receipt before throwing
+    const abortCtrl = new AbortController();
+    vi.spyOn(PiCodingSession.prototype, "run").mockImplementation(async () => {
+      abortCtrl.abort(new Error("User stopped stage"));
+      const abortErr = new Error("Aborted");
+      abortErr.name = "AbortError";
+      throw abortErr;
+    });
+    const cancelReceipts: StageExecutionReceipt[] = [];
+    await expect(
+      runDesktopStagedAgentTurn(
+        host,
+        makeMockMediaExecutor(),
+        makeTurnRequest(rootDir),
+        {
+          stage: "asset-production",
+          onStageReceipt: (r) => cancelReceipts.push(r),
+        },
+        () => {},
+        abortCtrl.signal,
+      ),
+    ).rejects.toThrow("Aborted");
+    expect(cancelReceipts).toHaveLength(1);
+    expect(cancelReceipts[0]?.status).toBe("cancelled");
+    expect(cancelReceipts[0]?.actualProviderId).toBeUndefined();
+    expect(cancelReceipts[0]?.actualModelId).toBeUndefined();
+  });
+
+  it("never marks asset-production as completed when the provider only returns plain plan text without artifacts or tool evidence (P1-2 regression)", async () => {
+    const rootDir = await mkdtemp(path.join(os.tmpdir(), "pm-desktop-plan-text-"));
+    tempDirs.push(rootDir);
+
+    const settings = AiSettingsSchema.parse({
+      activeEngine: "pi-byok",
+      byok: {
+        presetId: "google",
+        providerId: "google",
+        modelId: "gemini-4-hydrogen",
+      },
+    });
+    const host = makeMockHost({
+      rootDir,
+      settings,
+      secrets: { google: "AIza-google-plan-secret" },
+    });
+
+    vi.spyOn(PiCodingSession.prototype, "run").mockImplementation(async function (this: PiCodingSession) {
+      const opts = (this as unknown as { options: { provider: string; modelId: string } }).options;
+      return {
+        ...makeSettledRunResult(opts.provider, opts.modelId),
+        finalText: "Plan: 1) Build sports car LOD0. 2) Compile wet street block.",
+      };
+    });
+
+    // (a) Plan-mode text reply on asset-production MUST NOT be marked completed
+    const planReceipts: StageExecutionReceipt[] = [];
+    const planReq = makeTurnRequest(rootDir);
+    planReq.request.mode = "plan";
+    const planRes = await runDesktopStagedAgentTurn(
+      host,
+      makeMockMediaExecutor(),
+      planReq,
+      {
+        stage: "asset-production",
+        onStageReceipt: (r) => planReceipts.push(r),
+      },
+      () => {},
+      new AbortController().signal,
+    );
+    expect(planReceipts).toHaveLength(1);
+    expect(planRes.stageReceipt?.status).not.toBe("completed");
+    expect(planRes.stageReceipt?.status).toBe("pending");
+    expect(planRes.stageReceipt?.unmetNote).toBeTruthy();
+    expect(planRes.stageReceipt?.artifactDigestHex).toBeUndefined();
+
+    // (b) Execute-mode plain text reply with zero artifacts / zero stage tools MUST NOT be marked completed either
+    const execTextReceipts: StageExecutionReceipt[] = [];
+    const execTextRes = await runDesktopStagedAgentTurn(
+      host,
+      makeMockMediaExecutor(),
+      makeTurnRequest(rootDir),
+      {
+        stage: "asset-production",
+        onStageReceipt: (r) => execTextReceipts.push(r),
+      },
+      () => {},
+      new AbortController().signal,
+    );
+    expect(execTextReceipts).toHaveLength(1);
+    expect(execTextRes.stageReceipt?.status).not.toBe("completed");
+    expect(execTextRes.stageReceipt?.status).toBe("pending");
+    expect(execTextRes.stageReceipt?.unmetNote).toBeTruthy();
+    expect(() => assertHonestStageReceipts([...planReceipts, ...execTextReceipts])).not.toThrow();
   });
 });

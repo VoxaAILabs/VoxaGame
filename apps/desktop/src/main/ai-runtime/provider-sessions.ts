@@ -84,6 +84,29 @@ const BUILTIN_STAGE_BYOK_PROVIDERS = [
   "openrouter",
 ] as const;
 
+export interface DesktopStageCompletionEvidence {
+  /** Verified SHA-256 hex digest of a real stage artifact (e.g. compiled GLB/manifest/candidate snapshot). */
+  readonly artifactDigestHex?: string;
+  /** Number of successful stage-relevant mutating/verification/asset tool completions observed during this turn. */
+  readonly verifiedToolCount?: number;
+  /** Names of successful stage-relevant tools observed during this turn. */
+  readonly verifiedToolNames?: readonly string[];
+  /** Explicit stage gate / critic / artifact verification pass proof. */
+  readonly verificationPassed?: boolean;
+  /** Turn execution mode (`plan` and `text` turns cannot complete an execution stage). */
+  readonly turnMode?: "execute" | "plan" | "text";
+  /** True when the stage paused cleanly at a checkpoint awaiting resume. */
+  readonly paused?: boolean;
+}
+
+export interface DesktopStageRuntimeTelemetry {
+  readonly actualProviderId?: string;
+  readonly actualModelId?: string;
+  readonly inputTokens?: number;
+  readonly outputTokens?: number;
+  readonly estimatedCostUsd?: number;
+}
+
 export interface DesktopStageRoutingRequest {
   /** Active deep-creation stage being executed. */
   readonly stage: DeepCreationStageId;
@@ -96,6 +119,14 @@ export interface DesktopStageRoutingRequest {
   readonly deepCreationBudget?: DeepCreationBudget;
   /** Optional probed Blender capability report forwarded read-only to ACP sessions. */
   readonly blenderCapability?: BlenderCapabilityReport;
+  /** Optional pre-verified stage completion evidence supplied by host/orchestrator. */
+  readonly completionEvidence?: DesktopStageCompletionEvidence;
+  /** Optional verifier invoked after a settled turn to confirm real stage artifacts/verification before marking completed. */
+  readonly verifyStageCompletion?: (ctx: {
+    readonly stage: DeepCreationStageId;
+    readonly result: CodingRunResult;
+    readonly observedTools: readonly string[];
+  }) => Promise<DesktopStageCompletionEvidence | null | undefined> | DesktopStageCompletionEvidence | null | undefined;
   /** Optional callback invoked when the stage execution receipt is finalized. */
   readonly onStageReceipt?: (receipt: StageExecutionReceipt) => void;
 }
@@ -498,9 +529,94 @@ export async function resolveDesktopStageSessionTarget(params: {
   };
 }
 
+const NON_EVIDENCE_STAGE_TOOLS = new Set<string>([
+  "read_file",
+  "list_files",
+  "search_files",
+  "grep",
+  "glob",
+  "get_stage_context",
+  "pressmake_get_stage_context",
+  "pressmake_context",
+  "pressmake_blender_status",
+  "blender_capabilities",
+  "pressmake_list_art_kit",
+  "pressmake_plan",
+  "pressmake_ask_questionnaire",
+  "pressmake_submit_plan",
+]);
+
+const ASSET_STAGE_EVIDENCE_TOOLS = new Set<string>([
+  "pressmake_asset",
+  "run_blender_asset_job",
+  "compile_environment_asset",
+  "pressmake_audio",
+  "pressmake_generate_image",
+  "pressmake_generate_3d_model",
+  "pressmake_generate_3d_prop",
+  "pressmake_process_3d_actor",
+  "pressmake_blend_to_glb",
+  "pressmake_generate_kitbash",
+  "pressmake_materialize_art_kit",
+  "pressmake_fetch_pbr_material",
+  "write_file",
+  "edit_file",
+]);
+
+const VERIFY_STAGE_EVIDENCE_TOOLS = new Set<string>([
+  "pressmake_verify",
+  "pressmake_playtest_candidate",
+  "pressmake_play_session",
+  "pressmake_simulate",
+]);
+
+function isStageCompletionEvidenceTool(stage: DeepCreationStageId, toolName: string): boolean {
+  const clean = toolName.trim();
+  if (!clean || NON_EVIDENCE_STAGE_TOOLS.has(clean)) return false;
+  if (stage === "asset-production") {
+    return ASSET_STAGE_EVIDENCE_TOOLS.has(clean);
+  }
+  if (stage === "visual-critic" || stage === "final-ship-gate") {
+    return VERIFY_STAGE_EVIDENCE_TOOLS.has(clean);
+  }
+  return true;
+}
+
+function isValidSha256Digest(value: string | undefined): value is string {
+  return typeof value === "string" && /^[0-9a-f]{64}$/i.test(value.trim());
+}
+
+function sanitizeActualRuntimeId(raw: string | undefined): string | undefined {
+  const trimmed = raw?.trim();
+  if (!trimmed) return undefined;
+  const lowered = trimmed.toLowerCase();
+  if (lowered === "unassigned" || lowered === "default" || lowered === "unknown") {
+    return undefined;
+  }
+  return trimmed;
+}
+
+function hasVerifiedStageCompletionEvidence(
+  stage: DeepCreationStageId,
+  evidence: DesktopStageCompletionEvidence | undefined,
+  result: CodingRunResult | undefined,
+): boolean {
+  if (!evidence) return false;
+  if (evidence.turnMode === "plan" || evidence.turnMode === "text") return false;
+  if (result?.plan || result?.questionnaire) return false;
+  if (isValidSha256Digest(evidence.artifactDigestHex)) return true;
+  if (evidence.verificationPassed === true) return true;
+  const verifiedNames = (evidence.verifiedToolNames ?? []).filter((name) =>
+    isStageCompletionEvidenceTool(stage, name),
+  );
+  const toolCount = Math.max(evidence.verifiedToolCount ?? 0, verifiedNames.length);
+  return toolCount > 0;
+}
+
 /**
- * Builds an honest, schema-validated `StageExecutionReceipt` recording both assigned and actual
- * provider/model execution telemetry (tokens & wall-clock duration).
+ * Builds an honest, schema-validated `StageExecutionReceipt` recording assigned vs real runtime
+ * provider/model telemetry (never fabricating `actualProviderId`/`actualModelId` from planned
+ * assignment and never marking plain text/plan replies as `"completed"` without real evidence).
  */
 export function buildStageExecutionReceipt(params: {
   stage: DeepCreationStageId;
@@ -510,28 +626,74 @@ export function buildStageExecutionReceipt(params: {
   status?: StageExecutionReceipt["status"];
   unmetNote?: string;
   artifactDigestHex?: string;
+  evidence?: DesktopStageCompletionEvidence;
+  runtimeTelemetry?: DesktopStageRuntimeTelemetry;
 }): StageExecutionReceipt {
   const safeWallTimeMs = Number.isFinite(params.wallTimeMs)
     ? Math.max(0, Math.round(params.wallTimeMs))
     : 0;
   const result = params.result;
-  const actualProviderId = result?.provider?.trim() || undefined;
-  const actualModelId = result?.modelId?.trim() || undefined;
+  const telemetry = params.runtimeTelemetry;
+  // Strictly read actualProviderId / actualModelId from real runtime telemetry or returned result;
+  // never backfill from `assignment.providerId` / `assignment.modelId`.
+  const actualProviderId = sanitizeActualRuntimeId(
+    telemetry?.actualProviderId ?? (result ? result.provider : undefined),
+  );
+  const actualModelId = sanitizeActualRuntimeId(
+    telemetry?.actualModelId ?? (result ? result.modelId : undefined),
+  );
 
-  let status: StageExecutionReceipt["status"] = params.status
-    ? params.status
-    : !result
-      ? "failed"
-      : result.cancelled || result.disposition === "cancelled"
-        ? "cancelled"
-        : result.settled && result.disposition === "settled"
-          ? "completed"
-          : "failed";
+  const effectiveDigest = isValidSha256Digest(params.artifactDigestHex)
+    ? params.artifactDigestHex.trim()
+    : isValidSha256Digest(params.evidence?.artifactDigestHex)
+      ? params.evidence!.artifactDigestHex!.trim()
+      : undefined;
+  const mergedEvidence: DesktopStageCompletionEvidence | undefined =
+    params.evidence || effectiveDigest
+      ? {
+          ...(params.evidence ?? {}),
+          ...(effectiveDigest ? { artifactDigestHex: effectiveDigest } : {}),
+        }
+      : undefined;
+
+  let unmetNote = params.unmetNote?.trim() || undefined;
+  let status: StageExecutionReceipt["status"];
+  if (params.status) {
+    status = params.status;
+  } else if (mergedEvidence?.paused) {
+    status = "paused";
+  } else if (!result) {
+    status = "failed";
+  } else if (result.cancelled || result.disposition === "cancelled") {
+    status = "cancelled";
+  } else if (result.settled && result.disposition === "settled") {
+    if (hasVerifiedStageCompletionEvidence(params.stage, mergedEvidence, result)) {
+      status = "completed";
+    } else {
+      status = "pending";
+      if (!unmetNote) {
+        unmetNote =
+          mergedEvidence?.turnMode === "plan" || result.plan || result.questionnaire
+            ? `阶段 "${params.stage}" 仅输出计划或询问内容，未产生已落盘产物或验证证明，未标记为 completed。`
+            : `阶段 "${params.stage}" 仅返回普通文本响应，缺少真实产物摘要、工具产出或阶段验证证明，未标记为 completed。`;
+      }
+    }
+  } else {
+    status = "failed";
+    if (!unmetNote && result.errorMessage?.trim()) {
+      unmetNote = result.errorMessage.trim().slice(0, 500);
+    }
+  }
 
   // Never emit a dishonest "completed" receipt lacking both actualModelId and wallTimeMs > 0
   if (status === "completed" && !actualModelId && safeWallTimeMs === 0) {
     status = "failed";
+    unmetNote ??= `阶段 "${params.stage}" 缺少真实运行期模型遥测与执行耗时，拒绝标记为 completed。`;
   }
+
+  const inputTokensRaw = telemetry?.inputTokens ?? result?.inputTokens;
+  const outputTokensRaw = telemetry?.outputTokens ?? result?.outputTokens;
+  const costUsdRaw = telemetry?.estimatedCostUsd ?? result?.costUsd;
 
   const receipt = StageExecutionReceiptSchema.parse({
     stage: params.stage,
@@ -540,18 +702,18 @@ export function buildStageExecutionReceipt(params: {
     assignedModelId: params.assignment.modelId,
     ...(actualProviderId ? { actualProviderId } : {}),
     ...(actualModelId ? { actualModelId } : {}),
-    ...(result && typeof result.inputTokens === "number" && Number.isFinite(result.inputTokens)
-      ? { inputTokens: Math.max(0, Math.round(result.inputTokens)) }
+    ...(typeof inputTokensRaw === "number" && Number.isFinite(inputTokensRaw)
+      ? { inputTokens: Math.max(0, Math.round(inputTokensRaw)) }
       : {}),
-    ...(result && typeof result.outputTokens === "number" && Number.isFinite(result.outputTokens)
-      ? { outputTokens: Math.max(0, Math.round(result.outputTokens)) }
+    ...(typeof outputTokensRaw === "number" && Number.isFinite(outputTokensRaw)
+      ? { outputTokens: Math.max(0, Math.round(outputTokensRaw)) }
       : {}),
-    ...(result && typeof result.costUsd === "number" && Number.isFinite(result.costUsd) && result.costUsd >= 0
-      ? { estimatedCostUsd: result.costUsd }
+    ...(typeof costUsdRaw === "number" && Number.isFinite(costUsdRaw) && costUsdRaw >= 0
+      ? { estimatedCostUsd: costUsdRaw }
       : {}),
     wallTimeMs: safeWallTimeMs,
-    ...(params.artifactDigestHex ? { artifactDigestHex: params.artifactDigestHex } : {}),
-    ...(params.unmetNote ? { unmetNote: params.unmetNote } : {}),
+    ...(effectiveDigest ? { artifactDigestHex: effectiveDigest } : {}),
+    ...(unmetNote ? { unmetNote: unmetNote.slice(0, 500) } : {}),
     updatedAtIso: new Date().toISOString(),
   });
   assertHonestStageReceipts([receipt]);
@@ -648,8 +810,25 @@ export async function runDesktopAgentTurn(
     onEvent(projectAudioNoticeToRuntimeEvent(notice, params.request.attemptId, allSecrets));
   };
 
+  const observedStageEvidenceTools: string[] = [];
+  let resolvedStageTarget: ResolvedDesktopStageSessionTarget | null = null;
+  let stageReceiptEmitted = false;
+  const emitStageReceiptOnce = (receipt: StageExecutionReceipt) => {
+    if (!stageRouting || stageReceiptEmitted) return;
+    stageReceiptEmitted = true;
+    stageRouting.onStageReceipt?.(receipt);
+  };
+
   const safeOnEvent = (ev: RuntimeEvent) => {
     if (ev.type === "tool_finished" && ev.callId.startsWith("audio-notice:")) return;
+    if (
+      stageRouting &&
+      ev.type === "tool_finished" &&
+      ev.ok === true &&
+      isStageCompletionEvidenceTool(stageRouting.stage, ev.toolName)
+    ) {
+      observedStageEvidenceTools.push(ev.toolName);
+    }
     if (ev.type === "assistant_delta") {
       lastDeltaAttemptId = ev.attemptId;
       const safeText = streamRedactor.push(ev.text);
@@ -692,7 +871,6 @@ export async function runDesktopAgentTurn(
     });
 
     // Optional per-stage provider routing (100% opt-in; default single-provider flow untouched when omitted)
-    let resolvedStageTarget: ResolvedDesktopStageSessionTarget | null = null;
     if (stageRouting) {
       const stageResolution = await resolveDesktopStageSessionTarget({
         host,
@@ -705,7 +883,7 @@ export async function runDesktopAgentTurn(
         ...(stageRouting.preferredModelId ? { preferredModelId: stageRouting.preferredModelId } : {}),
       });
       if (!stageResolution.ok) {
-        stageRouting.onStageReceipt?.(stageResolution.receipt);
+        emitStageReceiptOnce(stageResolution.receipt);
         flushStreamRedactor();
         const fallbackSnapshot =
           params.initialSnapshot ??
@@ -1160,13 +1338,39 @@ export async function runDesktopAgentTurn(
         : {}),
     };
     if (stageRouting && resolvedStageTarget) {
+      const verifiedByCallback = stageRouting.verifyStageCompletion
+        ? await stageRouting.verifyStageCompletion({
+            stage: stageRouting.stage,
+            result: redactedResult,
+            observedTools: [...observedStageEvidenceTools],
+          })
+        : undefined;
+      const mergedTools = Array.from(
+        new Set([
+          ...observedStageEvidenceTools,
+          ...(stageRouting.completionEvidence?.verifiedToolNames ?? []),
+          ...(verifiedByCallback?.verifiedToolNames ?? []),
+        ]),
+      );
+      const effectiveEvidence: DesktopStageCompletionEvidence = {
+        turnMode,
+        ...(stageRouting.completionEvidence ?? {}),
+        ...(verifiedByCallback ?? {}),
+        verifiedToolNames: mergedTools,
+        verifiedToolCount: Math.max(
+          stageRouting.completionEvidence?.verifiedToolCount ?? 0,
+          verifiedByCallback?.verifiedToolCount ?? 0,
+          mergedTools.length,
+        ),
+      };
       const stageReceipt = buildStageExecutionReceipt({
         stage: stageRouting.stage,
         assignment: resolvedStageTarget.assignment,
         result: redactedResult,
         wallTimeMs: Date.now() - stageStartedAt,
+        evidence: effectiveEvidence,
       });
-      stageRouting.onStageReceipt?.(stageReceipt);
+      emitStageReceiptOnce(stageReceipt);
       return {
         ...redactedResult,
         stageReceipt,
@@ -1177,6 +1381,32 @@ export async function runDesktopAgentTurn(
   } catch (err) {
     flushStreamRedactor();
     const msg = redactSecrets(err instanceof Error ? err.message : String(err), allSecrets);
+    if (stageRouting && !stageReceiptEmitted) {
+      const isCancelled =
+        signal.aborted ||
+        (err instanceof Error && (err.name === "AbortError" || /\b(?:abort|aborted|cancel|cancelled)\b/i.test(err.message)));
+      const fallbackAssignment: StageModelAssignment =
+        resolvedStageTarget?.assignment ??
+        StageModelAssignmentSchema.parse({
+          stage: stageRouting.stage,
+          providerId: stageRouting.preferredProviderId ?? "unassigned",
+          modelId: stageRouting.preferredModelId ?? "unassigned",
+          capabilities: {
+            coding: false,
+            toolCalling: false,
+            multimodalVision: false,
+            blenderScripting: false,
+          },
+        });
+      const errorReceipt = buildStageExecutionReceipt({
+        stage: stageRouting.stage,
+        assignment: fallbackAssignment,
+        wallTimeMs: Date.now() - stageStartedAt,
+        status: isCancelled ? "cancelled" : "failed",
+        unmetNote: msg || (isCancelled ? "Stage execution cancelled." : "Stage execution failed."),
+      });
+      emitStageReceiptOnce(errorReceipt);
+    }
     const sanitized = new Error(msg);
     if (err instanceof Error && err.name) sanitized.name = err.name;
     throw sanitized;
