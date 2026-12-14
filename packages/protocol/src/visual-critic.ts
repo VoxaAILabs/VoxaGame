@@ -129,7 +129,7 @@ export const TargetedRefinementPlanSchema = z
     roundIndex: z.number().int().min(1).max(3),
     maxRounds: z.number().int().min(1).max(3),
     unmetRequirementIds: z.array(z.string().min(1).max(120)).max(128).optional(),
-    selectedDefectIds: z.array(z.string().trim().min(1).max(120)).max(2),
+    selectedDefectIds: z.array(z.string().trim().min(1).max(120)).max(64),
     fixPromptDirectives: z.array(z.string().trim().min(1).max(600)).max(16),
     baselineArtifactDigestHex: z.string().refine(isValidSha256Hex, "Invalid SHA-256 hex"),
     baselineOverallScore: z.number().finite().min(0).max(100).optional(),

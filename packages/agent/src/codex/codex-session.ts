@@ -600,6 +600,7 @@ export class CodexCodingSession implements CodingSession {
     const allowInlineImages = mode === "execute" && this.options.imageGenerationEnabled !== false &&
       !request.blockedMediaKinds?.includes("image");
     const blind = this.options.blindReview === true;
+    const refinement = request.stageRouting?.isolatedRefinement === true;
     const isReadOnlyMode = mode === "plan" || mode === "text";
     const useServerPool = Boolean(this.options.serverPool) && mode !== "text";
     const onAbort = () => {
@@ -651,11 +652,21 @@ export class CodexCodingSession implements CodingSession {
 
       if (blind && (mode !== "text" || request.skills || this.options.initialSnapshot ||
           !request.userAttachments?.length)) throw new Error("Invalid review isolation");
-      // M3.3-1: Single-materialize direct edit when candidate is ALREADY outside `.pressmake/` and `/tmp`!
-      const directInPlace = await canEditCandidateDirectlyInPlace(
-        request.workspaceDir,
-        this.options.projectDir,
-      );
+      // The worker has already materialized a private CAS run. A second copy here
+      // would leave play_session and staged assets observing a different file tree.
+      if (refinement) {
+        const root = path.dirname(request.workspaceDir);
+        const stat = await lstat(root);
+        if (mode !== "execute" || request.stageRouting?.stage !== "targeted-refinement" ||
+            path.basename(request.workspaceDir) !== "work" || !/^run-\d+-[0-9a-f-]{36}$/.test(path.basename(root)) ||
+            request.privateTmpDir !== path.join(root, "tmp") || !stat.isDirectory() ||
+            (process.platform !== "win32" && (stat.mode & 0o077) !== 0) ||
+            findParentPressMakeDir(root) || await realpath(request.workspaceDir) !== request.workspaceDir ||
+            await realpath(request.privateTmpDir) !== request.privateTmpDir) {
+          throw new Error("Unverified Codex refinement workspace");
+        }
+      }
+      const directInPlace = refinement || await canEditCandidateDirectlyInPlace(request.workspaceDir, this.options.projectDir);
       let realIsolatedWs: string;
       let realPrivateTmpDir: string | undefined;
       needsSyncBack = !directInPlace && mode === "execute";
@@ -1237,10 +1248,11 @@ export class CodexCodingSession implements CodingSession {
               ? "disabled"
               : "cached"
             : (this.options.webSearchMode ?? "cached");
-      const networkEnabled = isReadOnlyMode ? false : this.options.shellNetworkMode === "project-allowed";
-      const allowedMcpSet = new Set(isReadOnlyMode ? [] : this.options.allowedMcpServers ?? []);
+      const networkEnabled = !isReadOnlyMode && !refinement && this.options.shellNetworkMode === "project-allowed";
+      const allowedMcpSet = new Set(isReadOnlyMode || refinement ? [] : this.options.allowedMcpServers ?? []);
       const profile = isReadOnlyMode ? "pressmake-plan-read-only" : "pressmake-workspace";
-      const fsPerm: Record<string, unknown> = { ":root": blind ? "none" : "read" };
+      const fsPerm: Record<string, unknown> = { ":root": blind || refinement ? "none" : "read" };
+      if (refinement && stagedSkills) fsPerm[stagedSkills.root] = "read";
       if (mode === "execute") {
         fsPerm[realIsolatedWs] = "write";
         fsPerm[realPrivateTmpDir] = "write";
@@ -1367,7 +1379,7 @@ export class CodexCodingSession implements CodingSession {
       // M3.3-2: Revision-bound thread/fork continuity & in-turn repair branch reuse!
       this.lastThreadForked = false;
       let usedThreadContinuation = false;
-      const repairBranch = mode === "execute" && request.repairFeedback &&
+      const repairBranch = !refinement && mode === "execute" && request.repairFeedback &&
         this.inTurnBranch?.attemptId === request.attemptId
         ? this.inTurnBranch
         : null;
@@ -1376,14 +1388,16 @@ export class CodexCodingSession implements CodingSession {
         previousTurnId = this.lastTurnId;
         usedThreadContinuation = true;
       } else {
-        const revisionAligned = this.committedRevision === null ||
-          request.baseRevision === undefined || this.committedRevision === request.baseRevision;
+        const revisionAligned = refinement
+          ? this.committedRevision !== null && this.committedRevision === (request.repairFeedback ? request.nextRevision : request.baseRevision)
+          : this.committedRevision === null || request.baseRevision === undefined || this.committedRevision === request.baseRevision;
         const isolationAligned = this.memoryIsolationVersion === CODEX_MEMORY_ISOLATION_VERSION;
         const forkThreadId = repairBranch?.threadId ?? (revisionAligned && isolationAligned ? this.threadId : null);
         const tryFork = mode === "execute" && forkThreadId &&
-          (this.toolSignature === undefined || this.toolSignature === toolSignature);
+          ((!refinement && this.toolSignature === undefined) || this.toolSignature === toolSignature);
         let started: {
-          thread?: { id?: string };
+          thread?: { id?: string; cwd?: string };
+          cwd?: string;
           activePermissionProfile?: { id?: string } | null;
           sandbox?: {
             type?: string;
@@ -1413,7 +1427,13 @@ export class CodexCodingSession implements CodingSession {
               },
               20_000,
             );
-            if (started?.thread?.id) {
+            if (started?.thread?.id && (!refinement || (started.thread.id !== forkThreadId &&
+                (started.cwd ?? started.thread.cwd) === realIsolatedWs))) {
+              if (refinement) requireCodexIsolatedWorkspaceSandbox(started, profile, {
+                allowedWritableRoots: [realIsolatedWs, realPrivateTmpDir],
+                requiredWritableRoots: [realPrivateTmpDir],
+                expectedNetworkAccess: networkEnabled,
+              });
               this.lastThreadForked = true;
               usedThreadContinuation = true;
             } else {
@@ -1454,6 +1474,10 @@ export class CodexCodingSession implements CodingSession {
             expectedNetworkAccess: networkEnabled,
           });
         }
+        if (refinement && (started.thread?.id === this.threadId ||
+            [started.cwd, started.thread?.cwd].some(cwd => cwd !== undefined && cwd !== realIsolatedWs))) {
+          throw new Error("Codex returned a stale refinement thread");
+        }
         activeThreadId = started.thread?.id ?? null;
         if (!activeThreadId) {
           throw new Error("Codex app-server did not return a thread ID");
@@ -1461,7 +1485,7 @@ export class CodexCodingSession implements CodingSession {
       }
       attempt.threadId = activeThreadId;
 
-      const userAttachments = (request.userAttachments ?? []).slice(0, blind ? 24 : 4);
+      const userAttachments = (request.userAttachments ?? []).slice(0, blind ? 24 : refinement ? 16 : 4);
       const attachedNames: string[] = [];
       const attachedImageUrls: string[] = [];
       for (const att of userAttachments) {
@@ -1479,7 +1503,7 @@ export class CodexCodingSession implements CodingSession {
       const answersBlock = formatQuestionnaireAnswers(request.questionnaireAnswers, request.questionnaireQuestions);
       const stripLegacyAssistantReplies = this.memoryIsolationVersion !== CODEX_MEMORY_ISOLATION_VERSION;
       const fullPrompt = [
-        `${usedThreadContinuation ? "" : buildHandoffPrefix(this.transcript, { userOnly: stripLegacyAssistantReplies })}${request.userPrompt}`,
+        `${usedThreadContinuation || refinement ? "" : buildHandoffPrefix(this.transcript, { userOnly: stripLegacyAssistantReplies })}${request.userPrompt}`,
         attachmentCaption,
         answersBlock,
         // Repair rounds can reuse the thread while staging a fresh directory for each run.

@@ -52,7 +52,7 @@ export const DEEP_CREATION_STAGE_ORDER: readonly DeepCreationStageId[] = [
 
 export const DEFAULT_STAGE_CONTEXT_MAX_CHARS = 16_000;
 export const HARD_MAX_STAGE_CONTEXT_CHARS = 32_000;
-export const MAX_STAGE_TARGET_DEFECTS = 2;
+export const MAX_STAGE_TARGET_DEFECTS = 64;
 
 const DEFECT_SEVERITY_ORDER: Record<VisualCriticDefect["severity"], number> = {
   blocker: 3,
@@ -76,7 +76,7 @@ export interface BuildStageBoundedContextInput {
   readonly originalPrompt: string;
   readonly hardConstraints?: readonly string[];
   readonly sealedArtifact?: SealedArtifactSummary;
-  /** Candidate visual defects for targeted repair; strictly capped to top 1-2 items. */
+  /** Candidate visual defects for targeted repair; ranked within the context budget. */
   readonly targetDefects?: readonly VisualCriticDefect[];
   /** Optional character budget cap; clamped to <= HARD_MAX_STAGE_CONTEXT_CHARS (32k). */
   readonly maxContextChars?: number;
@@ -271,7 +271,7 @@ export function validateAssignmentCapabilitiesForStage(
  * 1. Verbatim original user prompt
  * 2. Persistent hard constraints
  * 3. Current sealed artifact summary + SHA-256 digest
- * 4. Top 1-2 concrete visual defects to repair in this round
+ * 4. Ranked visual defects to repair in this round
  *
  * Strictly forbids cross-stage/cross-model transfer of 500k redundant chat transcripts.
  */

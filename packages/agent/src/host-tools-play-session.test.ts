@@ -100,9 +100,12 @@ describe("pressmake_play_session unified host tool registration & execution", ()
     expect(playSession).not.toHaveBeenCalled();
 
     const execCtx = { workspaceDir, ops, mode: "execute" as const, callbacks: { playSession } };
+    await expect(executeUnifiedHostTool(execCtx, "pressmake_play_session", {
+      action: "open", candidateWorkspaceDir: "/tmp/evil-escape",
+    })).resolves.toMatchObject({ ok: false });
+    expect(playSession).not.toHaveBeenCalled();
     const openRes = await executeUnifiedHostTool(execCtx, "pressmake_play_session", {
       action: "open",
-      candidateWorkspaceDir: "/tmp/evil-escape",
       viewport: "mobile",
       seed: 5,
       sceneId: "boss-room",
@@ -141,6 +144,18 @@ describe("pressmake_play_session unified host tool registration & execution", ()
     expect(capRes.text).not.toContain(largeShot);
     expect(capRes.details).toMatchObject({ attachedScreenshots: 2, motionDeltas: [0.12] });
 
+    const original = await executeUnifiedHostTool(execCtx, "pressmake_verify", {
+      action: "play_session", sessionAction: "capture", sessionId: "ps-demo", screenshotMode: "original",
+    });
+    expect(original.images?.[0]?.dataUrl).toEqual(largeShot);
+    const cropped = await executeUnifiedHostTool(execCtx, "pressmake_verify", {
+      action: "play_session", sessionAction: "capture", sessionId: "ps-demo", crop: { x: 801, y: 351, width: 413, height: 80 },
+    });
+    const detail = decodePngRgba(Buffer.from(cropped.images![0]!.dataUrl.split(",")[1]!, "base64"));
+    expect([detail.width, detail.height, ...detail.rgba.slice(0, 4)]).toEqual([413, 80, 66, 190, 180, 255]);
+    await expect(executeUnifiedHostTool(execCtx, "pressmake_verify", {
+      action: "play_session", sessionAction: "capture", sessionId: "ps-demo", crop: { x: 1280, y: 0, width: 2, height: 2 },
+    })).resolves.toMatchObject({ ok: false });
     // Validation guards
     await expect(
       executeUnifiedHostTool(execCtx, "pressmake_play_session", { action: "act", sessionId: "ps-demo", actions: [{ type: "wait", ms: 9000 }] }),

@@ -220,16 +220,16 @@ const DIMENSION_TO_REVIEW_CATEGORY: Record<VisualCriticDimensionId, VisualReview
 };
 
 /**
- * Selects at most `maxCount` (default 2, hard-capped at 2) highest-leverage defects from a
+ * Selects up to `maxCount` highest-leverage defects from a
  * VisualCriticVerdict, prioritizing `blocker > major > minor` and defects targeting the lowest
  * scoring dimensions with explicit `targetSlotOrModule` and `reproducibleCheck`.
  */
 export function selectTopVisualDefects(
   verdict: VisualCriticVerdict,
-  maxCount = 2,
+  maxCount = verdict.defects.length,
 ): VisualCriticDefect[] {
   const parsed = VisualCriticVerdictSchema.parse(verdict);
-  const cap = Math.max(0, Math.min(2, Math.floor(maxCount)));
+  const cap = Math.max(0, Math.min(parsed.defects.length, Math.floor(maxCount)));
   if (cap === 0 || parsed.defects.length === 0) return [];
 
   const dimScoreById = new Map<VisualCriticDimensionId, number>();
@@ -278,8 +278,8 @@ export function convertCriticDefectsToReviewDefects(
 }
 
 /**
- * Builds a focused `TargetedRefinementPlan` targeting ONLY the top 1-2 highest-impact defects
- * (never dumping a noisy backlog of minor complaints onto the repair agent).
+ * Preserve ranked evidence across the scene. Directives are a short action list,
+ * independent of the full defect index supplied to the author.
  */
 export function buildTargetedRefinementPlan(params: {
   readonly verdict: VisualCriticVerdict;
@@ -292,7 +292,7 @@ export function buildTargetedRefinementPlan(params: {
   const parsed = VisualCriticVerdictSchema.parse(params.verdict);
   const clampedMaxRounds = Math.min(3, Math.max(1, Math.floor(params.maxRounds ?? DEFAULT_MAX_REFINEMENT_ROUNDS)));
   const clampedRoundIndex = Math.min(clampedMaxRounds, Math.max(1, Math.floor(params.roundIndex)));
-  const topDefects = selectTopVisualDefects(parsed, params.maxDefects ?? 2);
+  const topDefects = selectTopVisualDefects(parsed, params.maxDefects);
 
   const gaps = params.machineGaps ?? [];
   const machineTasks = gaps.map(text => ({
@@ -301,6 +301,7 @@ export function buildTargetedRefinementPlan(params: {
   }));
   const fixPromptDirectives = machineTasks.slice(0, 12).map(({ id, text }) => ("[" + id + "] " + text).slice(0, 600));
   for (const defect of topDefects) {
+    if (fixPromptDirectives.length >= 16) break;
     const budgetPart = defect.fixBudgetHint ? ` (budget: ${defect.fixBudgetHint})` : "";
     const directive =
       `[${defect.severity.toUpperCase()}/${defect.dimension}] Fix ${defect.targetSlotOrModule} (${defect.regionHint}): ` +
@@ -964,7 +965,7 @@ export function creationMachineGaps(receipt: CreationJobReceipt): string[] {
 /**
  * Records a formal multimodal VisualCriticVerdict onto a CreationJobReceipt, enforcing:
  * - Independent `evaluateVisualCriticGate` checks
- * - Focused top 1-2 defect `TargetedRefinementPlan` generation
+ * - Ranked defect `TargetedRefinementPlan` generation
  * - Strict `shouldStopRefinementLoop` stopping bounds (max 3 rounds, 2-round <3pt plateau,
  *   user cancellation, budget exhaustion, or unavailable critic)
  * - Persistent `latestCriticVerdictHash` and `refinementRoundsCompleted` receipts
@@ -990,7 +991,7 @@ export function recordCreationJobVisualCriticVerdict(
     options.refinementRoundsCompleted ??
     Math.max(parsedReceipt.refinementRoundsCompleted ?? 0, Math.max(0, history.length - 1));
   const cappedMaxRounds = Math.min(3, Math.max(0, parsedReceipt.maxRefinementRounds));
-  const selectedDefects = selectTopVisualDefects(verdict, 2);
+  const selectedDefects = selectTopVisualDefects(verdict);
   const reviewDefects = convertCriticDefectsToReviewDefects(verdict.defects, verdict.confidence);
   const machineGaps = creationMachineGaps(parsedReceipt);
   const nextUnmet = dedupeStrings([...machineGaps, ...verdict.unmetUserRequirements]);
@@ -1129,7 +1130,7 @@ export function recordCreationJobVisualCriticVerdict(
     return { receipt: stopped, stopReason: reason, selectedDefects };
   }
 
-  // 5. Continue into targeted refinement with a focused 1-2 defect plan
+  // 5. Continue into targeted refinement with a ranked plan
   const nextRoundIndex = Math.min(cappedMaxRounds, inferredRoundsCompleted + 1);
   const plan =
     options.plan !== undefined

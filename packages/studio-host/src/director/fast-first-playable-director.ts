@@ -1397,14 +1397,31 @@ export function buildRefinementTurnPrompt(input: {
   constraints: readonly string[];
   defects: readonly VisualCriticDefect[];
   frameLabels: readonly string[];
+  handoff?: Record<string, unknown>;
   unmetRequirementIds: readonly string[];
   directives: readonly string[];
   readyTools: readonly LocalAssetTool[];
 }): string {
+  // Keep all ranked IDs and frame references. Compress verbose lower-ranked
+  // findings once the detailed portion of the handoff reaches its text budget.
+  let budget = 24_000;
+  const defects = input.defects.map(defect => {
+    budget -= JSON.stringify(defect).length;
+    if (budget >= 0) return defect;
+    return {
+      defectId: defect.defectId, severity: defect.severity, dimension: defect.dimension,
+      frameIds: defect.frameIds.filter(label => input.frameLabels.includes(label)),
+      observedProblem: defect.observedProblem.slice(0, 220), targetSlotOrModule: defect.targetSlotOrModule,
+      reproducibleCheck: defect.reproducibleCheck.slice(0, 140),
+    };
+  });
   return [
     assetUpgradeGuidance(input.engineId, input.constraints, input.defects, true, input.readyTools),
-    'Attached frames follow frameLabels order. Reproduce and check fixes with pressmake_verify (action: "playtest_candidate") in both viewports. The host independently verifies the candidate.',
+    "Continue in the current private workspace. Re-read its files and use only this turn's tools. Earlier paths and permissions are obsolete.",
+    "You may rework composition, lighting, materials, layout and motion together. Preserve locked rules and working controls.",
+    'Baseline images follow frameLabels order, then creator references. Use pressmake_verify action "play_session" with sessionAction open, act, capture, close. Reopen after editing. Use screenshotMode "original" or crop {x,y,width,height} in pixels for detail.',
+    'For rapid iteration use action "playtest_candidate" with viewports ["desktop"] or ["mobile"]. Check candidateSourceDigest and errors, revise and recapture. The host independently verifies both viewports and compares against the baseline.',
     JSON.stringify({ brief: input.brief, constraints: input.constraints, frameLabels: input.frameLabels,
-      defects: input.defects, unmetRequirementIds: input.unmetRequirementIds, directives: input.directives }),
+      defects, unmetRequirementIds: input.unmetRequirementIds, directives: input.directives, handoff: input.handoff }),
   ].join("\n\n");
 }

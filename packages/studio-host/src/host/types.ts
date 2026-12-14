@@ -205,6 +205,7 @@ export interface StudioCandidatePlaytestResult {
   ok: boolean;
   promotable: boolean;
   artifactDigestHex?: string;
+  candidateSourceDigest?: string;
   partial?: boolean;
   evaluatedViewports?: ViewportId[];
   requiredViewports?: ViewportId[];
@@ -296,6 +297,7 @@ export interface StudioPlaySessionActionResult {
   ok: boolean;
   action: "open" | "act" | "inspect" | "capture" | "close";
   artifactDigestHex?: string;
+  candidateSourceDigest?: string;
   sessionId?: string;
   viewport?: "desktop" | "mobile";
   url?: string;

@@ -574,8 +574,8 @@ function makeCriticVerdictFixture(overrides: Partial<VisualCriticVerdict> = {}):
   });
 }
 
-describe("Wave 2D — Targeted Refinement Loop (<= 3 rounds), Top-2 Defect Selection & Regression Rollback", () => {
-  it("selects at most 2 highest-impact defects prioritized blocker > major > minor and builds focused TargetedRefinementPlan", () => {
+describe("Wave 2D — Targeted Refinement Loop (<= 3 rounds), Ranked Defect Selection & Regression Rollback", () => {
+  it("selects a bounded scene-wide defect list prioritized blocker > major > minor and builds focused TargetedRefinementPlan", () => {
     const defects: VisualCriticDefect[] = [
       {
         defectId: "def-minor-1",
@@ -631,17 +631,16 @@ describe("Wave 2D — Targeted Refinement Loop (<= 3 rounds), Top-2 Defect Selec
     ];
 
     const verdict = makeCriticVerdictFixture({ defects });
-    const top2 = selectTopVisualDefects(verdict);
+    const top2 = selectTopVisualDefects(verdict, 2);
     expect(top2).toHaveLength(2);
     // Blocker first, then major on the lowest-scoring dimension (lighting_pbr_reflections = 62 < geometry = 72)
     expect(top2.map((d) => d.defectId)).toEqual(["def-blocker-1", "def-major-2"]);
 
-    // Never returns more than 2 even if caller requests 10
-    expect(selectTopVisualDefects(verdict, 10)).toHaveLength(2);
+    expect(selectTopVisualDefects(verdict, 10)).toHaveLength(defects.length);
 
     const plan = buildTargetedRefinementPlan({ verdict, roundIndex: 1, maxRounds: 3 });
-    expect(plan.selectedDefectIds).toEqual(["def-blocker-1", "def-major-2"]);
-    expect(plan.fixPromptDirectives).toHaveLength(2);
+    expect(plan.selectedDefectIds).toEqual(["def-blocker-1", "def-major-2", "def-major-1", "def-minor-2", "def-minor-1"]);
+    expect(plan.fixPromptDirectives).toHaveLength(defects.length);
     expect(plan.fixPromptDirectives[0]).toContain("src/render/wet-road-material.ts");
     expect(plan.fixPromptDirectives[1]).toContain("src/render/lighting.ts");
   });

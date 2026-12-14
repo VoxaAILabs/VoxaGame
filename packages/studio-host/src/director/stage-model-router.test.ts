@@ -189,7 +189,7 @@ describe("StageModelRouter — Wave 3D multi-stage model routing & bounded conte
     expect(res.stageReceipts[0]?.actualModelId).toBe("claude-sonnet-4.5");
   });
 
-  it("strictly packs lean bounded context (prompt + constraints + sealed artifact digest + <=2 defects) preventing 500k transcript bloat", () => {
+  it("strictly packs lean bounded context (prompt + constraints + sealed artifact digest + ranked defects) preventing 500k transcript bloat", () => {
     const hugeSummary = "A".repeat(600_000); // Simulate accidental 600KB blob
     const defects: VisualCriticDefect[] = [
       makeDefect("minor-1", "minor"),
@@ -217,11 +217,10 @@ describe("StageModelRouter — Wave 3D multi-stage model routing & bounded conte
     expect(ctx.promptText).toContain("Keep WebGPU reflections");
     expect(ctx.promptText).toContain("c".repeat(64));
     expect(ctx.hardConstraints).toEqual(["Keep WebGPU reflections", "Maintain 60fps"]);
-    // Strictly at most 2 highest-severity defects (blocker first, then major-1)
-    expect(ctx.targetDefectIds).toEqual(["blocker-1", "major-1"]);
-    expect(ctx.droppedDefectCount).toBe(2);
-    expect(ctx.promptText).not.toContain("minor-1");
-    expect(ctx.promptText).not.toContain("major-2");
+    expect(ctx.targetDefectIds).toEqual(["blocker-1", "major-1", "major-2", "minor-1"]);
+    expect(ctx.droppedDefectCount).toBe(0);
+    expect(ctx.promptText).toContain("minor-1");
+    expect(ctx.promptText).toContain("major-2");
   });
 
   it("records shadow scoring deltas without altering primary receipts and survives shadow failures gracefully", async () => {

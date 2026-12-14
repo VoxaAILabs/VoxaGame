@@ -271,7 +271,7 @@ export async function buildCandidateInspectionOp(
   signal?: AbortSignal,
   prepareSnapshot?: (workspaceDir: string) => Promise<void>,
   compilationCache?: CompilationReceiptCache,
-): Promise<{ artifact: BuiltArtifact; design: DesignConstraints } | { errors: string[] }> {
+): Promise<{ artifact: BuiltArtifact; design: DesignConstraints; candidateSourceDigest: string } | { errors: string[] }> {
   const workCopy = path.join(tmpBase, "work");
   try {
     const before = await ctx.store.computeSourceDigest(candidateWorkspaceDir, signal);
@@ -300,6 +300,7 @@ export async function buildCandidateInspectionOp(
       }
       return {
         design: DesignConstraintsSchema.parse(JSON.parse(await readFile(path.join(workCopy, "design-constraints.json"), "utf8"))),
+        candidateSourceDigest: copied,
         artifact: compiled.artifact,
       };
     }
@@ -311,6 +312,7 @@ export async function buildCandidateInspectionOp(
     }
     return {
       design: DesignConstraintsSchema.parse(JSON.parse(await readFile(path.join(workCopy, "design-constraints.json"), "utf8"))),
+      candidateSourceDigest: copied,
       artifact: await ctx.engine.build(workCopy, outDir, { timeoutMs: 120_000, ...limits }),
     };
   } finally {
@@ -419,6 +421,8 @@ export async function handlePlaySessionActionOp(
         return {
           ok: true,
           action: "open",
+          candidateSourceDigest: candidate.candidateSourceDigest,
+          artifactDigestHex: candidate.artifact.artifactDigestHex,
           sessionId: opened.sessionId,
           ...legacySessionViewport(opened.viewport),
           url: opened.url,

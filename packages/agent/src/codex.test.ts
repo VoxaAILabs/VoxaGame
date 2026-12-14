@@ -1,7 +1,7 @@
-import { randomFillSync } from "node:crypto";
+import { randomFillSync, randomUUID } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { createServer } from "node:http";
-import { lstat, mkdir, mkdtemp, readFile, realpath, rm, symlink, truncate, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, mkdtemp, readFile, realpath, rm, symlink, truncate, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { deflateSync } from "node:zlib";
@@ -1373,7 +1373,7 @@ rl.on("line", (line) => {
     send({
       id: msg.id,
       result: {
-        thread: { id: lastThreadId },
+        thread: { id: lastThreadId, cwd: process.env.FAKE_STALE_CWD && msg.method === "thread/fork" ? "/previous" : lastCandidate },
         activePermissionProfile: { id: lastPermissions },
         sandbox,
       },
@@ -1722,6 +1722,24 @@ rl.on("line", (line) => {
       });
       expect(mismatched.settled, mismatched.errorMessage).toBe(true);
       expect(meta(mismatched).method).toBe("thread/start");
+
+      // Private author must edit the exact directory that the worker will render,
+      // even though Desktop uses that same directory as the pool's project key.
+      for (const stale of [false, true]) {
+        const stage = await candidate(`run-${process.pid}-${randomUUID()}`);
+        await chmod(stage.base, 0o700);
+        const author = makeSession(repair.snapshot, stage.workspaceDir, { ...baseEnv, FAKE_STALE_CWD: stale ? "1" : "" });
+        const result = await author.run({ ...run2, ...stage, baseRevision: 5, nextRevision: 6,
+          userAttachments: Array.from({ length: 8 }, (_, i) => ({ id: String(i), mediaType: "image/png",
+            dataUrl: "data:image/png;base64," + pngB64 })),
+          stageRouting: { stage: "targeted-refinement", isolatedRefinement: true } });
+        expect(result.settled, result.errorMessage).toBe(true);
+        expect(meta(result)).toMatchObject({
+          method: stale ? "thread/start" : "thread/fork", candidate: stage.workspaceDir, inputImages: 8,
+          filesystem: { ":root": "none", [stage.workspaceDir]: "write" }, hasPlaytestImage: true,
+        });
+        expect(meta(result).filesystem[cand2.workspaceDir]).toBeUndefined();
+      }
 
       const copiedDir = path.join(nonTmpBase, "project-copy");
       await mkdir(copiedDir);

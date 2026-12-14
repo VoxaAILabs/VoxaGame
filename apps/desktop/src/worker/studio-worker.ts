@@ -470,7 +470,19 @@ export function attachStudioHost(
               snapshot: currentSnapshot,
             });
           }
+          const refinement = req.stageRouting?.isolatedRefinement;
+          if (refinement && (req.stageRouting?.stage !== "targeted-refinement" || req.workspaceDir !== workspaceDir ||
+              !req.stageRouting.jobId || !req.stageRouting.projectSessionId || req.command.projectId !== project.projectId ||
+              req.mode !== "execute" || !playSession || !playtestCandidate)) {
+            throw new Error("Invalid isolated refinement binding");
+          }
           const runId = randomUUID();
+          const assertGrant = (requested?: string) => {
+            if (refinement && (requested !== undefined && requested !== workspaceDir ||
+                req.signal?.aborted || !pendingAgents.has(runId))) {
+              throw new Error("Unauthorized or expired refinement workspace");
+            }
+          };
           activeRunIds.set(req.attemptId, runId);
           const { signal: reqSignal, ...serializableReq } = req;
           return new Promise<CodingRunResult>((resolve, reject) => {
@@ -483,16 +495,19 @@ export function attachStudioHost(
               ...(onStageReceipt ? { onStageReceipt } : {}),
               ...(req.stageRouting && req.mode === "execute" && produceStageAsset ? { produceStageAsset } : {}),
               ...(playSession && req.mode !== "plan" ? {
-                playSession: (args: StudioPlaySessionActionRequest) => playSession({
-                  ...args,
-                  ...(args.action === "open" ? { candidateWorkspaceDir: req.workspaceDir } : {}),
-                }),
+                playSession: async (args: StudioPlaySessionActionRequest) => {
+                  assertGrant(args.candidateWorkspaceDir);
+                  return playSession({
+                    ...args,
+                    ...(args.action === "open" ? { candidateWorkspaceDir: req.workspaceDir } : {}),
+                  });
+                },
               } : {}),
               ...(playtestCandidate && req.mode === "execute" ? {
-                playtestCandidate: (opts) => playtestCandidate({
-                  ...opts,
-                  candidateWorkspaceDir: req.workspaceDir,
-                }),
+                playtestCandidate: async (opts) => {
+                  assertGrant(opts?.candidateWorkspaceDir);
+                  return playtestCandidate({ ...opts, candidateWorkspaceDir: req.workspaceDir });
+                },
               } : {}),
               resolve: (result) => {
                 reqSignal?.removeEventListener("abort", onAbort);
@@ -516,7 +531,9 @@ export function attachStudioHost(
                 project,
                 workspaceDir,
                 ...(toolSurface ? { toolSurface } : {}),
-                ...(!req.stageRouting ? { initialSnapshot: currentSnapshot } : {}),
+                ...(!req.stageRouting || (refinement && currentSnapshot.creationStage &&
+                  (currentSnapshot.adapterKind === "codex-cli" || currentSnapshot.adapterKind === "acp-cli"))
+                  ? { initialSnapshot: currentSnapshot } : {}),
                 request: serializableReq,
                 ...(req.stageRouting ? { stageRouting: req.stageRouting } : {}),
               },
