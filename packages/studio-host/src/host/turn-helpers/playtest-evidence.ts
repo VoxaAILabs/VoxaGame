@@ -830,17 +830,41 @@ export async function playtestCandidateWorkspaceOp(
     const passedCount = evidence.assertions.filter((a) => a.passed).length;
     const pageErrors = evidence.pageErrors.slice(0, 10);
     const consoleErrors = evidence.consoleErrors.slice(0, 10);
-    const subsetPromotable = evidence.promotable && gate.promotable;
+    const fastTrackNotFullGate =
+      evidence.verificationTrack === "fast_tweak" ||
+      (evidence.needsFullShipCheck === true && !profile.allowSmokePromotion);
+    const subsetPromotable = evidence.promotable && gate.promotable && !fastTrackNotFullGate;
     const promotable = coveredAllBaseViewports && subsetPromotable;
     const partialReason = !coveredAllBaseViewports
       ? `Partial diagnostic playtest (局部诊断，非可晋升): evaluated [${evaluatedViewportIds.join(", ")}], missing required viewports [${missingViewportIds.join(", ")}]. Omit viewports for full promotable verification.`
       : undefined;
-    const effectiveGateReasons = partialReason ? [...gate.reasons, partialReason] : gate.reasons;
+    const fastTrackReason = fastTrackNotFullGate
+      ? "Candidate playtest produced fast_tweak / incomplete ship-check evidence instead of full_gate verification."
+      : undefined;
+    const effectiveGateReasons = [
+      ...gate.reasons,
+      ...(partialReason ? [partialReason] : []),
+      ...(fastTrackReason ? [fastTrackReason] : []),
+    ];
+    const verifiedEvidence: PlaytestEvidence =
+      promotable &&
+      coveredAllBaseViewports &&
+      !fastTrackNotFullGate &&
+      evidence.verificationLevel === "gameplay_verified"
+        ? (evidence.verificationTrack === "full_gate" && evidence.needsFullShipCheck === false
+            ? evidence
+            : PlaytestEvidenceSchema.parse({
+                ...evidence,
+                verificationTrack: "full_gate",
+                needsFullShipCheck: false,
+              }))
+        : evidence;
     if (
       promotable &&
       coveredAllBaseViewports &&
+      !fastTrackNotFullGate &&
       runner.suiteVersion === policy.expectedSuiteVersion &&
-      evidence.artifactDigestHex === built.artifactDigestHex &&
+      verifiedEvidence.artifactDigestHex === built.artifactDigestHex &&
       params.onVerifiedEvidence
     ) {
       await Promise.resolve(
@@ -850,7 +874,7 @@ export async function playtestCandidateWorkspaceOp(
           seed: usedSeed,
           startSceneId: usedSceneId,
           testSuiteVersion: runner.suiteVersion,
-          evidence,
+          evidence: verifiedEvidence,
           evidenceDir: evDir,
           evidenceBaseDir: tmpBase,
         }),

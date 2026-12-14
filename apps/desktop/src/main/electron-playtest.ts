@@ -532,10 +532,14 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
           seed: params.seed,
           startSceneId: params.startSceneId,
         });
+        const finalVerificationLevel = regressionGate.promotable
+          ? finalEvidence.verificationLevel
+          : "failed";
         finalEvidence = PlaytestEvidenceSchema.parse({
           ...withRegression,
           promotable: regressionGate.promotable,
-          verificationLevel: regressionGate.promotable ? finalEvidence.verificationLevel : "failed",
+          verificationLevel: finalVerificationLevel,
+          needsFullShipCheck: !(regressionGate.promotable && finalVerificationLevel === "gameplay_verified"),
         });
       }
 

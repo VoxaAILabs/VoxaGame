@@ -1025,7 +1025,15 @@ type ReviewOptions = Parameters<typeof submitAgentTurnOp>[2] & {
 
 // Offscreen compositing adds a few milliseconds of scheduling jitter to 60 Hz
 // draws. Bound sustained cost, tails and hitches separately, on each viewport.
-const OFFSCREEN_LIMITS = { p50Ms: 22, p95Ms: 28, p99Ms: 50, over50Ratio: 0.02, p95JitterMs: 2 };
+const OFFSCREEN_LIMITS = {
+  p50Ms: 22,
+  p95Ms: 28,
+  p99Ms: 50,
+  over50Ratio: 0.02,
+  p95JitterMs: 2,
+  firstSceneFrameFloorMs: 2500,
+  firstSceneFrameMultiplier: 2.5,
+};
 
 function withinFrameBudget(value: number | undefined, limit: number, prior?: number, jitterMs = 0): boolean {
   if (value === undefined || !(value > 0 && value <= limit)) return false;
@@ -1049,7 +1057,11 @@ export function performancePreserved(best: PerformanceEvidence | undefined, cand
           !withinFrameBudget(timing.steadyP99Ms, OFFSCREEN_LIMITS.p99Ms) ||
           timing.over50ms / timing.steadyIntervals > OFFSCREEN_LIMITS.over50Ratio ||
           (sample.gameplayCanvasBackend === "webgpu" && timing.source !== "webgpu-submit") ||
-          (prior && timing.firstSceneFrameMs > prior.firstSceneFrameMs * 1.15 + 100)) return false;
+          !(timing.firstSceneFrameMs >= 0 &&
+            timing.firstSceneFrameMs <= Math.max(
+              OFFSCREEN_LIMITS.firstSceneFrameFloorMs,
+              (prior?.firstSceneFrameMs ?? 0) * OFFSCREEN_LIMITS.firstSceneFrameMultiplier,
+            ))) return false;
       if (!baseline.actionFrameCadence && !stats) return true;
     }
     return !!stats &&
@@ -1689,6 +1701,9 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                   ) {
                     const buildFailed = candPlaytestRes.summary.startsWith("Candidate validation failed") ||
                       (!candPlaytestRes.ok && /\b(?:BUNDLE_ERROR|TYPECHECK_ERROR|TS\d{4})\b/.test(candPlaytestRes.summary));
+                    const trackViolation =
+                      candPlaytestRes.gateReasons?.some((r) => /\bfast_tweak\b/.test(r)) === true ||
+                      capturedCandidate?.evidence.verificationTrack === "fast_tweak";
                     const reason = capturedCandidate?.artifactDigestHex === bestArtifactDigestHex
                       ? "Refinement artifact unchanged from the current playable version."
                       : `Refinement failed host playtest or visual manifest capture (${candPlaytestRes.summary}).`;
@@ -1696,7 +1711,7 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                       : capturedCandidate && (!candManifest || candManifest.artifactDigestHex !== capturedCandidate.artifactDigestHex)
                         ? "evidence_invalid" : "refinement_verification_failed";
                     // Do not retry invalid evidence, tampering, cancellations, or infrastructure errors.
-                    const repairable = buildFailed || (candPlaytestRes.ok && !candPlaytestRes.promotable);
+                    const repairable = !trackViolation && (buildFailed || (candPlaytestRes.ok && !candPlaytestRes.promotable));
                     return { ok: false as const, reason, failure, repairable, candPlaytestRes, expectedSourceRev };
                   }
                   const nextChecks = ctx.ledger.creationMachineChecks(projectId, bestRevision + 1, capturedCandidate.evidence);
@@ -1795,7 +1810,7 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                 const pairwiseRes = await compareCandidatesBlindAB({
                   ...(bestEvidence ? { playback: [bestEvidence, capturedCandidate.evidence] as const } : {}),
                   candidateAId: `rev-${bestRevision}`,
-                  maxFramesPerCandidate: 8,
+                  maxFramesPerCandidate: 4,
                   manifestA: bestManifest,
                   evidenceBaseDirA: bestBaseDir,
                   fallbackEvidenceDirA: bestFallbackDir,

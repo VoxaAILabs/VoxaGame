@@ -4,10 +4,12 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   evaluatePromotionGate,
+  playtestProfileRequiresFullGate,
   type BuiltArtifact,
   type PlaytestProfile,
 } from "@pressmake/protocol";
 import { normalizeAndHashManifest, sha256Hex } from "@pressmake/protocol/node";
+import { finalizeGatedEvidence } from "./core-assertions.js";
 import { PlaywrightPlaytestRunner } from "./runner.js";
 import { assessNonBlankCanvasFrame } from "./kernel.js";
 
@@ -501,4 +503,279 @@ describe("PlaywrightPlaytestRunner fastSmoke mode", () => {
     expect(render?.passed).toBe(true);
     expect(render?.message).toContain("valid dark scene");
   }, 30_000);
+
+  it("emits verificationTrack=full_gate and needsFullShipCheck=false for ordinary non-strict profiles on full runs while keeping fastSmoke on fast_tweak", async () => {
+    const {
+      experienceProbe: _exp,
+      regressionProbes: _reg,
+      ...baseStrictProfile
+    } = STRICT_DUAL_VIEWPORT_PROFILE;
+    const ordinary3dProfile: PlaytestProfile = {
+      ...baseStrictProfile,
+      engineId: "three-3d",
+      requiresWebGL: false,
+      requireHardware3D: false,
+      requireAudioResponse: false,
+    };
+    expect(playtestProfileRequiresFullGate(ordinary3dProfile)).toBe(false);
+
+    const digest = "a".repeat(64);
+    const envs = ordinary3dProfile.viewports.map((vp) => ({
+      browserName: "chromium",
+      browserVersion: "136",
+      gpuBackend: "angle-metal",
+      renderMode: "hardware" as const,
+      webgl2Available: true,
+      viewportId: vp.id,
+      viewportWidth: vp.width,
+      viewportHeight: vp.height,
+    }));
+    const passingAssertions = ordinary3dProfile.viewports.flatMap((vp) =>
+      ordinary3dProfile.mandatoryAssertions.map((id) => ({
+        id,
+        viewportId: vp.id,
+        name: id,
+        mandatory: true,
+        passed: true,
+        screenshotPath: `frames/01-${vp.id}.png`,
+      })),
+    );
+    const contactSheetPaths = ordinary3dProfile.viewports.map((vp) => `frames/01-${vp.id}.png`);
+
+    // 1. finalizeGatedEvidence: passing ordinary 3D/2D full run -> full_gate + needsFullShipCheck=false
+    const passedEv = finalizeGatedEvidence({
+      evidenceId: "ev-ordinary-pass",
+      artifactDigestHex: digest,
+      suiteVersion: "2.0.0",
+      profile: ordinary3dProfile,
+      seed: 42,
+      startSceneId: "cove-main",
+      environments: envs,
+      assertions: passingAssertions,
+      contactSheetPaths,
+      tracePath: "trace.json",
+      consoleErrors: [],
+      waivedConsoleErrors: [],
+      pageErrors: [],
+      allViewportsDetectedHook: true,
+      durationMs: 120,
+    });
+    expect(passedEv.promotable).toBe(true);
+    expect(passedEv.verificationLevel).toBe("gameplay_verified");
+    expect(passedEv.verificationTrack).toBe("full_gate");
+    expect(passedEv.needsFullShipCheck).toBe(false);
+
+    // 2. finalizeGatedEvidence: failed full run -> full_gate + needsFullShipCheck=true
+    const failedEv = finalizeGatedEvidence({
+      evidenceId: "ev-ordinary-fail",
+      artifactDigestHex: digest,
+      suiteVersion: "2.0.0",
+      profile: ordinary3dProfile,
+      seed: 42,
+      startSceneId: "cove-main",
+      environments: envs,
+      assertions: passingAssertions,
+      contactSheetPaths,
+      tracePath: "trace.json",
+      consoleErrors: [],
+      waivedConsoleErrors: [],
+      pageErrors: ["Uncaught ReferenceError: boom"],
+      allViewportsDetectedHook: true,
+      durationMs: 120,
+    });
+    expect(failedEv.promotable).toBe(false);
+    expect(failedEv.verificationLevel).toBe("failed");
+    expect(failedEv.verificationTrack).toBe("full_gate");
+    expect(failedEv.needsFullShipCheck).toBe(true);
+
+    // 3. finalizeGatedEvidence: boot_smoke_only with allowSmokePromotion -> needsFullShipCheck=true
+    const smokeOnlyEv = finalizeGatedEvidence({
+      evidenceId: "ev-ordinary-smoke-only",
+      artifactDigestHex: digest,
+      suiteVersion: "2.0.0",
+      profile: { ...ordinary3dProfile, requiresPressMakeHook: false, allowSmokePromotion: true },
+      seed: 42,
+      startSceneId: "cove-main",
+      environments: envs,
+      assertions: passingAssertions,
+      contactSheetPaths,
+      tracePath: "trace.json",
+      consoleErrors: [],
+      waivedConsoleErrors: [],
+      pageErrors: [],
+      allViewportsDetectedHook: false,
+      durationMs: 120,
+    });
+    expect(smokeOnlyEv.verificationLevel).toBe("boot_smoke_only");
+    expect(smokeOnlyEv.verificationTrack).toBe("full_gate");
+    expect(smokeOnlyEv.needsFullShipCheck).toBe(true);
+
+    // 4. Real PlaywrightPlaytestRunner: full run (fastSmoke=false) vs fastSmoke=true on ordinary profile
+    const root = await mkdtemp(path.join(os.tmpdir(), "pm-ordinary-track-"));
+    tempDirs.push(root);
+    const fullPlayableHtml = `<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <link rel="icon" href="data:," />
+  <style>
+    html,body{margin:0;padding:0;overflow:hidden;background:#0b1026;color:#fff}
+    canvas{display:block;width:100vw;height:100vh}
+    #btn-start,#btn-hud-restart,#touch-right,#touch-boost{position:fixed;z-index:10;padding:12px 18px}
+    #btn-start{left:20px;top:20px}
+    #btn-hud-restart{right:20px;top:20px}
+    #touch-right{left:20px;bottom:20px}
+    #touch-boost{right:20px;bottom:20px}
+  </style>
+</head>
+<body>
+<canvas id="c" width="640" height="360"></canvas>
+<button id="btn-start">Start</button>
+<button id="btn-hud-restart" hidden>Restart</button>
+<button id="touch-right" hidden>Right</button>
+<button id="touch-boost" hidden>Boost</button>
+<script>
+const qs = new URLSearchParams(location.search);
+const rawSeed = qs.get("seed");
+const seed = rawSeed !== null && /^-?\\d+$/.test(rawSeed) ? Number.parseInt(rawSeed, 10) : 42;
+const sceneId = qs.get("scene") ?? "cove-main";
+const c = document.getElementById("c");
+const ctx = c.getContext("2d");
+const btnStart = document.getElementById("btn-start");
+const btnRestart = document.getElementById("btn-hud-restart");
+const btnRight = document.getElementById("touch-right");
+const btnBoost = document.getElementById("touch-boost");
+const state = { phase: "menu", tick: 0, seed, sceneId, score: 0, hull: 3, maxHull: 3, ringsPassed: 0, upgradeCount: 0, boostCharge: 1, playerX: 200, playerY: 400, recentEvents: [] };
+const input = { right: false, boost: false };
+function render() {
+  const grad = ctx.createLinearGradient(0, 0, c.width, c.height);
+  grad.addColorStop(0, "#102038");
+  grad.addColorStop(0.5, "#f97316");
+  grad.addColorStop(1, "#0f172a");
+  ctx.fillStyle = grad; ctx.fillRect(0, 0, c.width, c.height);
+  ctx.fillStyle = "#1e293b"; ctx.fillRect(0, 210, c.width, 150);
+  ctx.fillStyle = "#fbbf24";
+  for (let i = 0; i < 6; i++) {
+    ctx.fillRect((i * 120 + (state.tick * 12)) % c.width, 280, 56, 8);
+  }
+  ctx.fillStyle = "#22d3ee"; ctx.fillRect(Math.round(state.playerX) % 520, 220, 76, 44);
+  ctx.fillStyle = "#ef4444"; ctx.fillRect(Math.round(state.playerX) % 520 + 8, 232, 16, 12);
+}
+const isTouch = navigator.maxTouchPoints > 0 || window.matchMedia("(pointer: coarse)").matches;
+btnStart.addEventListener("click", () => {
+  state.phase = "playing";
+  btnStart.hidden = true;
+  btnRestart.hidden = false;
+  btnRight.hidden = !isTouch;
+  btnBoost.hidden = !isTouch;
+  render();
+});
+btnRestart.addEventListener("click", () => {
+  state.phase = "playing"; state.tick = 0; state.score = 0; state.hull = 3; state.ringsPassed = 0;
+  state.upgradeCount = 0; state.boostCharge = 1; state.playerX = 200; state.playerY = 400;
+  state.recentEvents = ["game_restart"];
+  render();
+});
+window.addEventListener("keydown", (e) => {
+  if (e.code === "ArrowRight") { e.preventDefault(); input.right = true; }
+  if (e.code === "Space") { e.preventDefault(); input.boost = true; }
+});
+window.addEventListener("keyup", (e) => {
+  if (e.code === "ArrowRight") input.right = false;
+  if (e.code === "Space") input.boost = false;
+});
+btnRight.addEventListener("pointerdown", (e) => { e.preventDefault(); input.right = true; });
+btnRight.addEventListener("pointerup", (e) => { e.preventDefault(); input.right = false; });
+btnBoost.addEventListener("pointerdown", (e) => { e.preventDefault(); input.boost = true; });
+btnBoost.addEventListener("pointerup", (e) => { e.preventDefault(); input.boost = false; });
+function loop() {
+  if (state.phase === "playing") {
+    state.tick += 1;
+    let speedY = 2.5;
+    if (input.boost && state.boostCharge >= 0.45) {
+      state.boostCharge = Math.max(0, state.boostCharge - 0.55);
+      state.recentEvents.push("boost");
+      speedY = 5.5;
+    }
+    state.playerY -= speedY;
+    if (input.right) state.playerX += 3.2;
+    if (state.tick >= 20) state.score = 100;
+    render();
+  }
+  requestAnimationFrame(loop);
+}
+render();
+requestAnimationFrame(loop);
+window.__PRESSMAKE__ = {
+  schemaVersion: 1,
+  getSnapshot: () => ({
+    schemaVersion: 1, phase: state.phase, sceneId: state.sceneId, tick: state.tick, seed: state.seed,
+    metrics: {
+      score: state.score, hull: state.hull, maxHull: state.maxHull, ringsPassed: state.ringsPassed,
+      playerX: Math.round(state.playerX * 10) / 10, playerY: Math.round(state.playerY * 10) / 10,
+      boostCharge: Math.round(state.boostCharge * 100) / 100, upgradeCount: state.upgradeCount,
+    },
+    recentEvents: [...state.recentEvents], objects: [],
+  }),
+};
+</script>
+</body>
+</html>`;
+    const artifact = await buildSealedTestArtifact(root, fullPlayableHtml);
+    const runner = new PlaywrightPlaytestRunner();
+
+    const runnerProfile: PlaytestProfile = {
+      ...ordinary3dProfile,
+      visualGateMode: "visual-review-v2",
+    };
+    const fullEvDir = path.join(root, "ev-full");
+    const fullEv = await runner.run({
+      artifact,
+      profile: runnerProfile,
+      seed: 42,
+      startSceneId: "cove-main",
+      evidenceOutputDir: fullEvDir,
+      evidenceBaseDir: root,
+      fastSmoke: false,
+    });
+    const fullGate = evaluatePromotionGate(fullEv, runnerProfile, {
+      artifactDigestHex: artifact.artifactDigestHex,
+      testSuiteVersion: runner.suiteVersion,
+      seed: 42,
+      startSceneId: "cove-main",
+    });
+    expect(
+      fullEv.promotable,
+      JSON.stringify({
+        reasons: fullGate.reasons,
+        failed: fullEv.assertions.filter((a) => !a.passed),
+        consoleErrors: fullEv.consoleErrors,
+        pageErrors: fullEv.pageErrors,
+      }),
+    ).toBe(true);
+    expect(fullEv.verificationLevel).toBe("gameplay_verified");
+    expect(fullEv.verificationTrack).toBe("full_gate");
+    expect(fullEv.needsFullShipCheck).toBe(false);
+    expect(fullEv.environments).toHaveLength(2);
+    const fullSaved = JSON.parse(await readFile(path.join(fullEvDir, "evidence.json"), "utf8"));
+    expect(fullSaved.verificationTrack).toBe("full_gate");
+    expect(fullSaved.needsFullShipCheck).toBe(false);
+
+    const smokeEvDir = path.join(root, "ev-smoke");
+    const smokeEv = await runner.run({
+      artifact,
+      profile: ordinary3dProfile,
+      seed: 42,
+      startSceneId: "cove-main",
+      evidenceOutputDir: smokeEvDir,
+      evidenceBaseDir: root,
+      fastSmoke: true,
+    });
+    expect(smokeEv.promotable).toBe(true);
+    expect(smokeEv.verificationLevel).toBe("boot_smoke_only");
+    expect(smokeEv.verificationTrack).toBe("fast_tweak");
+    expect(smokeEv.needsFullShipCheck).toBe(true);
+    expect(smokeEv.environments).toHaveLength(1);
+  }, 60_000);
 });

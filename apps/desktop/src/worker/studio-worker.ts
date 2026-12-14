@@ -417,7 +417,7 @@ export function attachStudioHost(
           post({ type: "cancel_visual_review", requestId });
           pendingReviews.get(requestId)?.();
         };
-        const timer = setTimeout(cancel, 90_000);
+        const timer = setTimeout(cancel, 155_000);
         signal?.addEventListener("abort", cancel, { once: true });
         pendingReviews.set(requestId, response => {
           clearTimeout(timer);

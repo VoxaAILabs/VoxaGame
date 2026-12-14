@@ -428,7 +428,7 @@ export class DesktopAiRuntime {
     });
     if (!resolved.ok || !permitted.has(resolved.target.providerId)) throw unavailable();
     const { providerId, modelId, byokEndpoint, byokApiKey } = resolved.target;
-    const timed = AbortSignal.any([signal, AbortSignal.timeout(85_000)]);
+    const timed = AbortSignal.any([signal, AbortSignal.timeout(150_000)]);
     const input = { systemPrompt, userPrompt, frames };
     let text: string;
     if (providerId === "antigravity-cli" || providerId === "codex-cli") {
@@ -444,7 +444,7 @@ export class DesktopAiRuntime {
         pin.account = probe.accountEmail;
       }
       timed.throwIfAborted();
-      text = await runCliVisualCritic({ providerId, modelId, ...(binaryPath ? { binaryPath } : {}) }, input, timed);
+      text = await runCliVisualCritic({ providerId, modelId, timeoutMs: 150_000, ...(binaryPath ? { binaryPath } : {}) }, input, timed);
     } else {
       if (!byokEndpoint || !byokApiKey || byokEndpoint.providerId !== providerId) throw unavailable();
       const fingerprint = createHash("sha256").update(byokApiKey).digest("hex");
