@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { expect, it } from "vitest";
@@ -6,7 +6,7 @@ import { PlaytestEvidenceSchema } from "@pressmake/protocol";
 import { PlaywrightPlaytestRunner } from "./runner.js";
 import { verifyVisualReviewEvidenceManifestFiles } from "./visual-review-evidence.js";
 
-it("returns both viewport manifests for the same sealed blank, matching real clean action frames", async () => {
+it("returns both viewport manifests for the same self-managed scene, matching real clean action frames", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "pm-dual-viewport-"));
   try {
     const moduleUrl = new URL("../../engines/three-3d/dist/index.js", import.meta.url).href;
@@ -14,6 +14,20 @@ it("returns both viewport manifests for the same sealed blank, matching real cle
     const engine = new Three3DEngineAdapter();
     const workspace = path.join(root, "blank");
     await engine.scaffold(workspace, "blank", "Focus");
+    // A pristine blank deliberately has nothing to draw. Exercise a real authored scene.
+    const entry = path.join(workspace, "src/main.ts");
+    await writeFile(entry, 'import * as THREE from "three";\n' + (await readFile(entry, "utf8"))
+      .replace("event.preventDefault();", 'event.preventDefault(); game.context.triggerAudioEvent("action");')
+      .replace("onInit(_ctx) {", `starterAudio: true,
+      onInit(ctx) {
+        ctx.scene.background = new THREE.Color(0x334455);
+        const mark = new THREE.Mesh(new THREE.BoxGeometry(1.4, 1.4, 1.4),
+          new THREE.MeshBasicMaterial({ color: 0xff9955 }));
+        ctx.scene.add(mark);
+        ctx.setFocalObject(mark);
+      },
+      onFrame(ctx) {
+        ctx.scene.children[0]!.position.x = actionCount ? 0.55 : -0.55;`));
     const artifact = await engine.build(workspace, path.join(root, "out"), { timeoutMs: 30000 });
     const evidence = await new PlaywrightPlaytestRunner().run({
       artifact,
@@ -34,6 +48,7 @@ it("returns both viewport manifests for the same sealed blank, matching real cle
     expect(evidence.consoleErrors).toEqual([]);
     expect(evidence.assertions.filter(a => !a.passed && a.mandatory)).toEqual([]);
     expect(evidence.visualDeliveryStatus).toBe("pending_visual_review");
+    expect(evidence.promotable, JSON.stringify(evidence.qualityAssessment?.rejectionReasons)).toBe(true);
     const manifests = evidence.visualReviewManifests!;
     expect(manifests.map(m => m.viewport)).toEqual([
       { id: "desktop", width: 1280, height: 720, dpr: 1 },

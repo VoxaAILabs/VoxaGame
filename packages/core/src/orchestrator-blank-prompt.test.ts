@@ -30,80 +30,50 @@ describe("Fresh Three.js blank turn prompt guidance & LookSpec wiring", () => {
     const result = resolveInvokedSkills("Adjust the interaction cooldown", [], makeProject({
       lookPreset: "standard-pbr",
       sceneAuditPolicy: { artMedium: "paper", lighting: "nocturnal", setting: "land" },
-    }));
-    expect(result.block).toContain('preset="standard-pbr" ibl="night-city"');
-    expect(result.block).toContain('artMedium="paper"');
-    expect(result.block).toContain("layered cut edges");
+    }), { turnKind: "edit" });
+    expect(result.block).toContain('preset="standard-pbr" optional="true"');
+    expect(result.block).toContain("Art medium: paper");
+    expect(result.block).toContain("Lighting: nocturnal");
+    expect(result.block).not.toMatch(/ibl=|layered cut edges|materialize_art_kit/);
 
     const daylightEdit = resolveInvokedSkills("Add a small origami prop and moonlight icon on the HUD", [], makeProject({
       lookPreset: "standard-pbr",
       worldTheme: "daylight-general",
       sceneAuditPolicy: { lighting: "daylight", setting: "land" },
-    }));
-    expect(daylightEdit.block).toContain('preset="standard-pbr" ibl="alpine-day"');
-    expect(daylightEdit.block).not.toContain('artMedium="paper"');
+    }), { turnKind: "edit" });
+    expect(daylightEdit.block).toContain('preset="standard-pbr" optional="true"');
+    expect(daylightEdit.block).toContain("Lighting: daylight");
+    expect(daylightEdit.block).not.toMatch(/Art medium:|ibl=|materialize_art_kit/);
   });
-  it("injects Phase 4 Three.js world-craft guidance into fresh Three.js blank turns while preserving original blank & ExperienceProbe instructions", () => {
-    const prompt = buildSystemPrompt(
-      makeProject({ engineId: "three-3d", skeletonId: "blank", name: "Amalfi Sunset Drift" }),
-      "## Versioned Design Constraints (Amalfi Sunset Drift)",
-    );
 
-    // Phase 4 composable runtime modules
-    expect(prompt).toContain("createWorldPresentation");
-    expect(prompt).toContain("createTerrainSurface");
-    expect(prompt).toContain("createPathSurface");
-    expect(prompt).toContain("createKitbashDressing");
-    expect(prompt).toContain("createWindowFacadeMaterial");
-    expect(prompt).toContain("createHeroPresentation");
-    expect(prompt).toContain("createFollowCamera3C");
-    expect(prompt).not.toContain("KartDriftController");
-    expect(prompt).toContain("createSignatureEffects");
-    expect(prompt).toContain("createThreeGameShell");
-    expect(prompt).toContain("createActorAnimationGraph");
-    expect(prompt).toContain("createThirdPersonOrbitCamera");
-    expect(prompt).toContain("createTopDownCamera");
-    expect(prompt).not.toContain("Lock 30s core loop");
+  it("keeps Blank author-managed and observable on both tool surfaces", () => {
+    const project = makeProject({ name: "Prism Garden" });
+    const constraints = "## Versioned Design Constraints (Prism Garden)";
+    const prompt = buildSystemPrompt(project, constraints, [], { toolSurface: "unified" });
+    const legacyPrompt = buildSystemPrompt(project, constraints, [], { toolSurface: "legacy" });
 
-    // Exact offline art-kit IDs and unified tool surface defaults.
-    expect(prompt).toContain('pressmake_asset (action: "materialize_art_kit")');
-    expect(prompt).toContain("hdri/golden-coast");
-    expect(prompt).toContain("pbr/asphalt/diff");
-    expect(prompt).toContain("models/coastal_kit");
-    expect(prompt).toContain("hdri/night-city");
-    expect(prompt).toContain("models/city_kit");
+    for (const text of [prompt, legacyPrompt]) {
+      expect(text).toContain(constraints);
+      expect(text).toContain("Develop an original game around the creator's idea.");
+      expect(text).toContain("three/webgpu and three/tsl");
+      expect(text).toContain("mountOriginalThreeGame with selfManagedWorld: true");
+      expect(text).toContain("Bind the actual gameplay canvas, scene and camera");
+      expect(text).toContain("Preserve any agreed design-constraints.json.experienceProbe");
+      expect(text).toContain("real desktop and touch inputs");
+      expect(text).toContain("clean repeated restarts");
+      expect(text).toContain("Omit viewports for full verification");
+      expect(text).toContain("actual mesh and articulation");
+      expect(text).not.toMatch(/createOriginalThreeGame|setFocalObject|createWorldPresentation|createFollowCamera3C/);
+      expect(text).not.toMatch(/materialize_art_kit|hdri\/|models\/coastal_kit|Write design-constraints\.json\.experienceProbe/);
+      expect(text).not.toMatch(/SHADOWLESS_SUNLIT_WORLD|UNLIT_WORLD_MATERIALS|PRIMITIVE_DRESSING_SPAM/);
+    }
+
     expect(prompt).toContain('pressmake_asset (action: "generate_3d_model")');
     expect(prompt).toContain('pressmake_asset (action: "process_3d_actor")');
-    expect(prompt).toContain("actual mesh and articulation");
-
-    // Anti-slop bans
-    expect(prompt).toContain("SHADOWLESS_SUNLIT_WORLD");
-    expect(prompt).toContain("UNLIT_WORLD_MATERIALS");
-    expect(prompt).toContain("PRIMITIVE_DRESSING_SPAM");
-    expect(prompt).toContain("MeshBasicMaterial");
-    expect(prompt).toContain("IcosahedronGeometry");
-
-    // Original ca9e057 blank brief & ExperienceProbe instructions preserved 100%
-    expect(prompt).toContain("Develop an original game around the creator's idea.");
-    expect(prompt).toContain("one polished, replayable slice");
-    expect(prompt).toContain("Explicit creator requirements and approved plans");
-    expect(prompt).toContain("Write design-constraints.json.experienceProbe");
-    expect(prompt).toContain("Assert its player-visible consequence");
-    expect(prompt).toContain('Call pressmake_verify (action: "playtest_candidate") with both viewports after the core action works');
-    expect(prompt).toContain("3D asset production:");
-    expect(prompt).toContain("## Versioned Design Constraints (Amalfi Sunset Drift)");
-
-    // Explicit legacy toolSurface override stays supported for legacy callers/tests.
-    const legacyPrompt = buildSystemPrompt(
-      makeProject({ engineId: "three-3d", skeletonId: "blank", name: "Amalfi Sunset Drift" }),
-      "## Versioned Design Constraints (Amalfi Sunset Drift)",
-      [],
-      { toolSurface: "legacy" },
-    );
-    expect(legacyPrompt).toContain("pressmake_materialize_art_kit");
+    expect(prompt).toContain('pressmake_verify (action: "playtest_candidate")');
     expect(legacyPrompt).toContain("pressmake_generate_3d_model");
     expect(legacyPrompt).toContain("pressmake_process_3d_actor");
-    expect(legacyPrompt).toContain("Call pressmake_playtest_candidate with both viewports after the core action works");
+    expect(legacyPrompt).toContain("pressmake_playtest_candidate");
   });
 
   it.each([
@@ -163,9 +133,10 @@ describe("Fresh Three.js blank turn prompt guidance & LookSpec wiring", () => {
       }),
       "## Constraints",
     );
-    expect(templatePrompt).toContain("High-Craft 3D Runtime & Studio Production Pipeline");
-    expect(templatePrompt).toContain("createWorldPresentation");
-    expect(templatePrompt).toContain("SlopeGlideController");
+    expect(templatePrompt).toContain("Preserve the template's rendering, input and live editing");
+    expect(templatePrompt).toContain("optional presentation helpers");
+    expect(templatePrompt).toContain("@pressmake/three-runtime");
+    expect(templatePrompt).not.toMatch(/selfManagedWorld|createWorldPresentation|SlopeGlideController|MANDATORY/);
     expect(templatePrompt).not.toContain("Develop an original game around the creator's idea.");
   });
 

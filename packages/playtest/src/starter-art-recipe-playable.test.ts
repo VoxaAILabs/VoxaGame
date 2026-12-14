@@ -490,16 +490,16 @@ async function attachZeroExternalNetworkGuard(context: BrowserContext): Promise<
 }
 
 /**
- * Augments a scaffolded `blank` project's `src/main.ts` minimally to add deterministic `KeyW` (success)
+ * Uses the legacy starter showcase to add deterministic `KeyW` (success)
  * and `KeyF` (failure) result triggers plus a read-only `window.__PM_WEBGL_MEMORY__` reporter, while
  * keeping 100% of the scaffolded `art-recipe.json`, `createStarterCraftStageMaterials`, HUD, camera,
  * and `createOriginalThreeGame` event audio pipeline untouched.
  */
 async function prepareDeterministicStarterFixture(workspaceDir: string): Promise<void> {
   const mainPath = path.join(workspaceDir, "src", "main.ts");
-  const original = await readFile(mainPath, "utf8");
+  const original = await readFile(new URL("./fixtures/legacy-starter.ts.txt", import.meta.url), "utf8");
   // This fixture asserts WebGL2 context identity and GL resource counts.
-  // The unmodified auto-backend scaffold is exercised in runner.test.ts.
+  // The self-managed auto-backend path is exercised in runner.test.ts.
   const patched = original.replace('requestedBackend: "auto"', 'requestedBackend: "webgl2"').replace(
     `const onKeyDown = (ev: KeyboardEvent) => {`,
     `(window as unknown as { __PM_WEBGL_MEMORY__?: () => { geometries: number; textures: number } }).__PM_WEBGL_MEMORY__ = () => ({
@@ -548,6 +548,10 @@ describe("Starter ArtRecipe Playable Visuals, HUD & Procedural Event Audio (Zero
       expect(binaryFiles).toEqual([]);
 
       const recipePath = path.join(templateDir, "src/art-recipe.json");
+      if (templateName === "blank") {
+        await expect(stat(recipePath)).rejects.toMatchObject({ code: "ENOENT" });
+        continue;
+      }
       const recipe = JSON.parse(await readFile(recipePath, "utf8")) as {
         family: string;
         palette: { hudSurface: string; hudInk: string };
@@ -564,13 +568,10 @@ describe("Starter ArtRecipe Playable Visuals, HUD & Procedural Event Audio (Zero
     const presentationBytes = (
       await stat(path.join(REPO_ROOT, "packages/three-runtime/src/craft/starter-presentation.ts"))
     ).size;
-    const blankRecipeBytes = (
-      await stat(path.join(REPO_ROOT, "packages/engines/three-3d/templates/blank/src/art-recipe.json"))
-    ).size;
     const clockworkRecipeBytes = (
       await stat(path.join(REPO_ROOT, "packages/engines/three-3d/templates/clockwork-puzzle-pilot/src/art-recipe.json"))
     ).size;
-    expect(presentationBytes + blankRecipeBytes + clockworkRecipeBytes).toBeLessThan(64 * 1024);
+    expect(presentationBytes + clockworkRecipeBytes).toBeLessThan(64 * 1024);
 
     // 2. Real initStudioProject emits src/art-recipe.json for both clockwork-puzzle-pilot and three-3d blank
     const { initStudioProject } = await loadStudioHostModule();
@@ -681,7 +682,13 @@ describe("Starter ArtRecipe Playable Visuals, HUD & Procedural Event Audio (Zero
     const coolServer = await startArtifactServer(coolOut);
 
     const bin = await resolveChromiumBinary();
-    const windowsArgs = starterChromiumArgs("win32");
+    // Test both simulated Windows policies independently of the actual browser's hardware requirement.
+    const windowsArgs = resolveRunnerWebglPolicy(STARTER_WEBGL_PROFILE, {
+      platform: "win32", requireHardware3DEnv: undefined,
+    }).renderingArgs;
+    expect(resolveRunnerWebglPolicy(STARTER_WEBGL_PROFILE, {
+      platform: "win32", requireHardware3DEnv: "1",
+    }).renderingArgs).toEqual([]);
     expect(windowsArgs).toEqual(expect.arrayContaining(["--enable-unsafe-swiftshader", "--use-angle=swiftshader"]));
     expect(windowsArgs.every((arg) => !arg.startsWith("--disable-webgl"))).toBe(true);
     const browser = await chromium.launch({
@@ -960,6 +967,7 @@ describe("Starter ArtRecipe Playable Visuals, HUD & Procedural Event Audio (Zero
 
     const ceramicOut = path.join(tmpRoot, "dist-ceramic");
     const clockworkOut = path.join(tmpRoot, "dist-clockwork");
+    await prepareDeterministicStarterFixture(ceramicInit.workspaceDir);
     await adapter.build(ceramicInit.workspaceDir, ceramicOut, DEFAULT_LIMITS);
     await adapter.build(clockworkInit.workspaceDir, clockworkOut, DEFAULT_LIMITS);
 

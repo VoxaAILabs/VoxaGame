@@ -6,7 +6,7 @@ triggers: [procedural-sculpt, procedural-foliage, sculpt, voxel-ao, boss, creatu
 
 # Procedural 3D Sculpting, Organic Foliage & Analytical IK
 
-Prefer these modules over primitive box/cylinder characters and cone trees when building original 3D heroes, bosses, creatures, or lush biomes.
+These optional helpers support custom silhouettes, seams, normals and joint motion. Select them by the desired form and camera distance.
 
 ## 1. Procedural 3D Sculpting (`@pressmake/three-runtime/procedural-sculpt`)
 

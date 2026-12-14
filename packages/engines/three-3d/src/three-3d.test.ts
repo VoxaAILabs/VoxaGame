@@ -268,25 +268,25 @@ describe("@pressmake/engine-three-3d — Flagship 3D scaffold, constrained Three
     expect(builtAddon.manifest.files.some((f) => f.path === "assets/main.js")).toBe(true);
   });
 
-  it("blank 3D template demonstrates deterministic onFixedStep/onReset(ctx, seed) while preserving lookSpec and world-art-recipe", async () => {
+  it("blank mounts an unstyled, observable world with a typed live backend", async () => {
     const engine = new Three3DEngineAdapter();
     const ws = path.join(root, "blank-3d-template");
     await engine.scaffold(ws, "blank", "Blank Deterministic 3D");
 
     const mainSrc = await readFile(path.join(ws, "src", "main.ts"), "utf8");
-    expect(mainSrc).toContain("lookSpec");
-    expect(mainSrc).toContain("onFixedStep(ctx, fixedDt)");
-    expect(mainSrc).toContain("onReset(ctx, seed)");
-    expect(mainSrc).toContain("onFrame(ctx, dt)");
-    expect(mainSrc).toContain("await mountOriginalThreeGame");
-    expect(mainSrc).toContain("simulationHz: 60");
+    expect(mainSrc).toContain("selfManagedWorld: true");
+    expect(mainSrc).toContain("game.activeBackend");
+    expect(mainSrc).not.toMatch(/lookSpec|artRecipe|OctahedronGeometry|TorusGeometry|hero-focus/);
+    for (const name of ["look-spec.json", "art-recipe.json"]) {
+      await expect(readFile(path.join(ws, "src", name))).rejects.toMatchObject({ code: "ENOENT" });
+    }
 
     const validated = await engine.validate(ws, { timeoutMs: 30_000 });
     expect(validated.ok, JSON.stringify(validated.issues)).toBe(true);
     const built = await engine.build(ws, path.join(root, "blank-built"), { timeoutMs: 30_000 });
     const bundle = await readFile(path.join(root, "blank-built", "assets", "main.js"), "utf8");
     expect(built.manifest.engineId).toBe("three-3d");
-    expect(bundle).toContain("world-art-recipe");
+    expect(bundle).toContain("__PRESSMAKE__");
   });
 
   it("gracefully falls back defaultSceneId to main when an older 3D project references a retired skeletonId", () => {

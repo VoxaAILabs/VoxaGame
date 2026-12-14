@@ -845,7 +845,7 @@ export function bindSceneLiveArtRecipe(options: BindSceneLiveArtRecipeOptions): 
 export function createLiveArtRecipe(shell: ThreeGameShellHandle) {
   const binding = bindSceneLiveArtRecipe({
     scene: shell.scene,
-    world: shell.world,
+    world: shell.world.sunLight ? shell.world : null,
     tintMaterials: false,
     fogMode: "exp2",
     exactWorldRigIntensities: true,

@@ -49,7 +49,41 @@ async function boot() {
 void boot();
 `;
 
-it.for(["webgpu", "webgl2"])("binds the submitted %s action to the live camera, sign and wet reflection", { timeout: 60000 }, async (backend, ctx) => {
+const nativeCandidate = `
+import { BoxGeometry, Mesh, PerspectiveCamera, Scene } from "three";
+import { MeshBasicNodeMaterial, WebGPURenderer } from "three/webgpu";
+import { vec3 } from "three/tsl";
+import { registerSceneProbe, renderSceneFrame, unregisterSceneProbe } from "@pressmake/three-runtime";
+
+async function boot() {
+  const renderer = new WebGPURenderer({ antialias: true });
+  await renderer.init();
+  renderer.setSize(800, 450);
+  document.getElementById("three-root")!.append(renderer.domElement);
+  const scene = new Scene(), camera = new PerspectiveCamera(55, 800/450, 0.1, 50);
+  camera.position.z = 3;
+  const material = new MeshBasicNodeMaterial();
+  material.colorNode = vec3(1, 0.2, 0.1);
+  const subject = new Mesh(new BoxGeometry(1.6, 1.6, 1.6), material);
+  scene.add(subject);
+  const probe = registerSceneProbe({ renderer, scene, camera, getHeroObject: () => subject });
+  let tick = 0;
+  Object.assign(window, {
+    __PRESSMAKE__: { getSnapshot: () => ({ seed: 42, sceneId: "main", phase: "playing", tick }) },
+    pose: (x: number) => { subject.position.x = x; },
+    dispose: () => { unregisterSceneProbe(probe); },
+  });
+  async function draw() {
+    tick++;
+    await renderSceneFrame(probe, () => renderer.renderAsync(scene, camera));
+    requestAnimationFrame(draw);
+  }
+  await draw();
+}
+void boot();
+`;
+
+it.for(["webgpu", "webgl2", "native"])("binds the submitted %s action to the live camera and materials", { timeout: 60000 }, async (backend, ctx) => {
   const root = await mkdtemp(path.join(os.tmpdir(), "pm-road-audit-"));
   const { executablePath } = await resolveChromiumBinary();
   const browser = await chromium.launch({ headless: true, ...(executablePath ? { executablePath } : {}) });
@@ -63,7 +97,7 @@ it.for(["webgpu", "webgl2"])("binds the submitted %s action to the live camera, 
     await page.addInitScript(IN_PAGE_INSTALL_GAMEPLAY_CANVAS_PROBE_FN);
     await page.route("http://localhost/**", route => route.fulfill({ body: "<canvas></canvas>", contentType: "text/html" }));
     await page.goto("http://localhost/");
-    if (backend === "webgpu") {
+    if (backend !== "webgl2") {
       const available = await page.evaluate(`(async () => {
         const adapter = await navigator.gpu?.requestAdapter();
         if (!adapter) return false;
@@ -83,7 +117,7 @@ it.for(["webgpu", "webgl2"])("binds the submitted %s action to the live camera, 
     const engine = new Three3DEngineAdapter();
     const src = path.join(root, "src"), out = path.join(root, "out");
     await engine.scaffold(src, "blank", "Wet road");
-    await writeFile(path.join(src, "src/main.ts"), candidate);
+    await writeFile(path.join(src, "src/main.ts"), backend === "native" ? nativeCandidate : candidate);
     await engine.build(src, out, { timeoutMs: 30000 });
     await page.unrouteAll();
     await page.route("**/*", route => {
@@ -94,7 +128,25 @@ it.for(["webgpu", "webgl2"])("binds the submitted %s action to the live camera, 
     await page.goto("http://localhost/index.html?" + backend);
     await page.waitForFunction("typeof window.pose === 'function' && window.__pmReadGameplayCanvas()?.frameTiming?.frameCount >= 3");
     const observed = await page.evaluate<GameplayCanvasProbe>(IN_PAGE_READ_GAMEPLAY_CANVAS_FN);
-    expect(observed.backend).toBe(backend);
+    expect(observed.backend).toBe(backend === "native" ? "webgpu" : backend);
+    if (backend === "native") {
+      expect(observed.frameTiming?.source).toBe("webgpu-submit");
+      const frame = await page.evaluate<{ tick: number; audit: unknown }>(
+        `window.__pmCaptureGameplayAuditFrame(() => ${IN_PAGE_RUN_SCENE_AUDIT_FN})`,
+      );
+      expect(frame?.tick, errors.join("\n")).toBeGreaterThan(0);
+      const audit = parseSceneAuditViewportReport(frame.audit, "desktop");
+      expect(audit?.probeDetected).toBe(true);
+      expect(audit?.webgpuSubmittedFrames).toBeGreaterThan(1);
+      expect(audit?.worldLuminanceSpreadP95P10).toBeGreaterThan(0);
+      expect(parseRenderObservation(frame.audit)).toMatchObject({
+        backend: "webgpu", subjectMeshCount: 1, materialCount: 1,
+      });
+      await page.evaluate("window.dispose()");
+      expect(await page.evaluate("window.__PRESSMAKE_SCENE_PROBE__")).toBeUndefined();
+      expect(errors).toEqual([]);
+      return;
+    }
     const capture = async (x: number, color: number, on: boolean) => {
       const frame = await page.evaluate<{ png: string; tick: number; audit: unknown }>(
         `(window.pose(${x}, ${color}, ${on}), window.__pmCaptureGameplayAuditFrame(() => ${IN_PAGE_RUN_SCENE_AUDIT_FN}))`,

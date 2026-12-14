@@ -185,6 +185,7 @@ function makeMockNavigatorGpu(opts?: {
 }
 
 function makeMockWebGpuModule(opts?: {
+  exposure?: number;
   failInit?: boolean;
   onInit?: () => void;
   lostDeferred?: { promise: Promise<GpuDeviceLostInfoLike> };
@@ -201,7 +202,7 @@ function makeMockWebGpuModule(opts?: {
         readonly device?: { readonly lost?: Promise<GpuDeviceLostInfoLike> };
       };
       toneMapping: THREE.ToneMapping = THREE.ACESFilmicToneMapping;
-      toneMappingExposure = 1;
+      toneMappingExposure = opts?.exposure ?? 1;
       outputColorSpace: THREE.ColorSpace = THREE.SRGBColorSpace;
       shadowMap = { enabled: false, type: THREE.PCFSoftShadowMap as THREE.ShadowMapType };
       readonly render = vi.fn();
@@ -560,6 +561,42 @@ describe("renderer-backend & render-webgpu", () => {
     runner.dispose();
     pp.dispose();
     refl.dispose();
+  });
+
+  it("keeps the native renderer untouched on a self-managed WebGPU mount and recovery", async () => {
+    const game = await mountOriginalThreeGame({
+      container: makeFakeContainer(), title: "Unstyled", selfManagedWorld: true,
+      requestedBackend: "auto", artRecipe: "sunlit-craft-ceramic",
+      shellOptions: { exposure: 0.4, environmentLighting: true, bloom: true },
+      backendOptions: {
+        isSecureContext: true, navigatorGpu: makeMockNavigatorGpu(),
+        canvasFactory: () => makeFakeCanvas(makeFakeGl2("Apple M3 Max")),
+        loadWebGpuModule: async () => makeMockWebGpuModule({ exposure: 2.7 }),
+        createWebGlRenderer: ({ canvas, context }) => {
+          const renderer = makeMockWebGlRenderer(canvas, context);
+          renderer.toneMappingExposure = 1.8;
+          return renderer;
+        },
+      },
+    });
+    try {
+      expect(game.activeBackend).toBe("webgpu");
+      expect(game.asyncShell.webgpuFrameRunner).toBeNull();
+      expect(game.scene.children).toHaveLength(0);
+      expect(game.renderer.toneMappingExposure).toBe(2.7);
+      expect(game.shell.getTelemetry()).toMatchObject({ postProcessActive: false, lookPreset: "self-managed" });
+      expect(game.scene.background).toBeNull();
+      expect(game.scene.fog).toBeNull();
+      game.renderer.toneMappingExposure = 3;
+      expect(game.backendHandle.renderer?.toneMappingExposure).toBe(3);
+      expect(game.backendHandle.renderer?.shadowMap?.enabled).toBe(false);
+      await game.recoverBackend("webgl2");
+      expect(game.activeBackend).toBe("webgl2");
+      expect(game.renderer.toneMappingExposure).toBe(1.8);
+      expect(game.scene.children).toHaveLength(0);
+    } finally {
+      game.dispose();
+    }
   });
 
   it("mountOriginalThreeGame decouples 120Hz simulation from 30/60/120Hz render frames and preserves state across backend recovery", async () => {

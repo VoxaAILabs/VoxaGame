@@ -27,7 +27,6 @@ import {
   parseSkillMentions,
   readCreatorMediaLimits,
   resolveArchetypeSkills,
-  resolveDecoupledLookSpecForPrompt,
   resolveLookSpecForPrompt,
   type ProjectMeta,
   type CodingSkill,
@@ -783,7 +782,7 @@ function renderInvokedSkillsPrompt(
 
   const sections: string[] = [
     "## Project Craft Skills",
-    "Apply the following skills selected for this project and creator request.",
+    "Use relevant guidance as needed. Creator constraints and approved plans take priority.",
   ];
   const preambleLen = sections.join("\n").length;
   const isIndexedSkill = skills.map((skill) => Boolean(options?.indexedSkillSlugs?.has(skill.slug)));
@@ -914,35 +913,13 @@ export function formatInvokedSkillsPromptBlock(
 // fingerprints, and the surrounding UI, physics and QA requirements intact.
 function scopeBundledMediaExamples(skill: LoadedSkillEntry, { blocked }: ReturnType<typeof readCreatorMediaLimits>): LoadedSkillEntry {
   if (!blocked.length || skill.scope === "project") return skill;
-  let body = skill.body;
-  if (blocked.includes("image")) {
-    body = body
-      .replace(/(?: via `pressmake_asset`)? \([^()\n]*\bgenerate_(?:ui_skin|image)\b[^()\n]*\)/g, "")
-      .replace(/ via `generate_image` → `bg_remove` \+ `trim`/g, " drawn in code")
-      .replace(/ while queuing slow sprites\/tiles [^\n]+/g, ".")
-      .replace(/## 1\. Generate for cutout\n[\s\S]*?(?=\n## 2\.)/, "");
-  }
-  if (blocked.includes("model3d") || blocked.includes("music")) {
-    body = body.replace(/^2\. \*\*Async Hero production\*\*:.+$/m,
-      "2. Use permitted assets and verify their integration before playtesting.");
-  }
-  if (blocked.includes("model3d")) {
-    body = body
-      .replace(" or `generate_3d_model`", "")
-      .replace(" vs. Cloud 360° (`generate_3d_model`)", "")
-      .replace(/ Reserve Voxa3D `generate_3d_model`.+/g, "")
-      .replace(/Queue `pressmake_asset` \(`action: "generate_3d_model"`.+?run `inspect_glb`/g, "For permitted models, run `inspect_glb`")
-      .replace(/^- (?:For AI humanoids |`pressmake_asset` )\(`generate_3d_model`.*$/gm, "")
-      .replace(/: generate with `assetProfile: "articulated-vehicle"`.+?; process with/g, ": process with")
-      .replace(/Generate (?:separately )?via two `generate_3d_model` calls:[^.]+\./g, "Keep the open-cockpit vehicle and seated driver meshes cleanly separated and proportioned.")
-      .replace(/Realtime `generate_3d_model` \/ `resume_media` auto-separates[^.]+\./g, "Permitted local vehicle GLBs auto-separate wheels when within triangle & byte budgets.")
-      .replace(/`generate_3d_model`/g, "permitted local models")
-      .replace(/^2\. \*\*Queue slow 3D\/image\/audio.+$/m,
-        "2. Use permitted assets or procedural geometry and verify materials, scale and articulation.");
-  }
-  if (blocked.includes("sfx") || blocked.includes("music")) {
-    body = body.replace(/`pressmake_audio` \([^()\n]*\)/g, "permitted sounds");
-  }
+  const body = skill.body.split("\n").filter(line => {
+    if (blocked.includes("image") && /\bgenerate_(?:ui_skin|image)\b/.test(line)) return false;
+    if (blocked.includes("model3d") && /\bgenerate_3d_model\b/.test(line)) return false;
+    if (blocked.includes("music") && /\baction: "music"/.test(line)) return false;
+    if (blocked.includes("sfx") && /\baction: "sfx"/.test(line)) return false;
+    return true;
+  }).join("\n");
   return { ...skill, body };
 }
 
@@ -999,10 +976,7 @@ export function resolveInvokedSkills(
               : {}),
           })
         : isBlankOriginal3d
-          ? resolveDecoupledLookSpecForPrompt(prompt, {
-              engineId: project.engineId,
-              ...(artDirectionHint ? { artDirectionHint } : {}),
-            })
+          ? undefined
           : resolveLookSpecForPrompt(prompt, project.engineId, artDirectionHint)
     : undefined;
   const effectiveSkillSlugs = [...selection.skillSlugs];
@@ -1031,9 +1005,17 @@ export function resolveInvokedSkills(
     return skill && (!skill.disableModelInvocation || explicitSkills.includes(slug)) ? [skill] : [];
   });
   const toolSurface = resolvePromptToolSurface(opts?.toolSurface);
-  const lookSpecBlock = lookSpec
-    ? formatLookSpecPromptBlock(lookSpec, toolSurface, { decoupledOriginal: isBlankOriginal3d })
-    : "";
+  // A project preset can be useful context. Blank never opts into a recipe,
+  // offline pack, module list or proxy telemetry by virtue of its route.
+  const lookSpecBlock = !lookSpec ? "" : isBlankOriginal3d
+    ? [
+        `<pressmake-look-spec preset="${lookSpec.presetId}" optional="true">`,
+        project.sceneAuditPolicy?.artMedium ? `Art medium: ${project.sceneAuditPolicy.artMedium}` : "",
+        project.sceneAuditPolicy?.lighting ? `Lighting: ${project.sceneAuditPolicy.lighting}` : "",
+        "Use only if consistent with the creator's intent. The author controls rendering.",
+        "</pressmake-look-spec>",
+      ].filter(Boolean).join("\n")
+    : formatLookSpecPromptBlock(lookSpec, toolSurface);
   const nonGenericToken = (value?: string): string | undefined => {
     const trimmed = value?.trim();
     if (!trimmed || GENERIC_MATCH_TOKENS.has(trimmed.toLowerCase())) return undefined;
@@ -1069,7 +1051,7 @@ export function resolveInvokedSkills(
     fingerprints.push([`ref:${skillSlug}/${ref.slug}`, ref.sha256Hex]);
   }
   if (archetypeBlock) fingerprints.push([archetypeBlock]);
-  if (lookSpec) fingerprints.push([toolSurface === "unified" ? lookSpecBlock : formatLookSpecPromptBlock(lookSpec)]);
+  if (lookSpec) fingerprints.push([isBlankOriginal3d || toolSurface === "unified" ? lookSpecBlock : formatLookSpecPromptBlock(lookSpec)]);
   return {
     block: [context, formattedSkills.block].filter(Boolean).join("\n\n"),
     fingerprint: sha256Hex(JSON.stringify(fingerprints)),

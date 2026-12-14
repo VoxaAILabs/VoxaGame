@@ -8,6 +8,8 @@ triggers: [pixel, voxel, diorama, hd-2d, isometric, cutaway, mirror, lagoon, ref
 
 ## A. 3D Pixel-Art Diorama (`look="pixel-diorama-3d"`)
 
+These techniques are optional and independent. Choose water response, outlines and shading to match the brief.
+
 For HD-2D floating islands, courts, arenas and stadiums: `createWorldPresentation(..., { look: "pixel-diorama-3d" })` (or standalone `createPixelDioramaPipeline` for custom rigs) + `createCutawayController` (doll's-house near-wall fade/lift) + merged-by-material voxel meshes (`mergeGeometries`) with lit `MeshLambertMaterial` / `MeshStandardMaterial` so shadows cast and draw calls stay low. Route C = depth outlines + OKLab 90-color Bayer dither.
 
 ```ts
@@ -57,7 +59,7 @@ export function mountPixelDiorama(
 
 ## B. Mirror Water + Spring Scarf Inertia
 
-`createMirrorWaterSurface(scene, { bus })`: planar reflections on desktop, IBL Fresnel fallback on mobile, 16-slot ContactBus ripple ring buffer. Add a damped spring scarf/cloak on the hero's back so third-person motion feels alive.
+`createMirrorWaterSurface(scene, { bus })`: planar reflections on desktop, IBL Fresnel fallback on mobile, 16-slot ContactBus ripple ring buffer. The following example also demonstrates a spring accessory.
 
 ```ts
 import * as THREE from "three";
@@ -124,7 +126,6 @@ export function createComicHeroFeedback(scene: THREE.Scene, lighting: CelLightin
 }
 ```
 
-## Visual-kit guardrails
-- High-poly GLBs (`>15k` tris): `attachSmoothOutline` thickness `0.48–0.65`; outline matching landmarks too.
-- Zero flat glow quads: feathered radial textures or `createHeroPresentation` haze + contact shadows, never untextured `PlaneGeometry` halos.
-- Procedural ribbons: upward CCW winding (`a,b,c,b,d,c`) + `THREE.DoubleSide`.
+## Inspect the result
+
+Check silhouettes, readability and winding at the actual camera distance. Measure draw calls, dispose owned resources and confirm that effects respect motion settings.

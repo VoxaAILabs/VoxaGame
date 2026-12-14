@@ -86,7 +86,8 @@ describe("prompt-budget — KV-cache layering, turnKind scoping & unified tool s
     const layer1Prefix = createPrompt.slice(0, layer1End);
     expect(editPrompt.startsWith(layer1Prefix)).toBe(true);
     expect(repairPrompt.startsWith(layer1Prefix)).toBe(true);
-    expect(layer1Prefix).toContain("Preserve fixed-timestep simulation determinism");
+    expect(layer1Prefix).toContain("seeded reset");
+    expect(layer1Prefix).toContain("sandboxing, version isolation, builds and real play verification");
     expect(layer1Prefix).toContain("Preserve customInstructions, artDirection, lockedRules");
 
     // Layer 2 (engine + skill guidance) appears BEFORE Layer 3 (dynamic constraints + dynamic extra hints).
@@ -109,7 +110,11 @@ describe("prompt-budget — KV-cache layering, turnKind scoping & unified tool s
     const repairPrompt = buildSystemPrompt(project, "## Constraints", [], { turnKind: "repair" });
 
     expect(createPrompt).toContain("Develop an original game around the creator's idea.");
-    expect(createPrompt).toContain("First-2-seconds opening shot & live world menu");
+    expect(createPrompt).toContain("You own the scene tree");
+    expect(createPrompt).toContain("selfManagedWorld: true");
+    for (const prompt of [createPrompt, editPrompt, repairPrompt]) {
+      expect(prompt).not.toMatch(/createOriginalThreeGame|setFocalObject|materialize_art_kit|<=1 substantial|single-table|Write design-constraints.json.experienceProbe|First-2-seconds/);
+    }
     expect(createPrompt).toContain("Preserve every requested mode, number, unit and exclusion");
     expect(createPrompt).toContain("director suggestions as adjustable defaults");
     expect(createPrompt).toContain("real desktop and touch inputs");
@@ -162,7 +167,8 @@ describe("prompt-budget — KV-cache layering, turnKind scoping & unified tool s
     const phaserBlank = makeProject({ engineId: "phaser-2d", archetypeId: "custom-2d-runtime" });
     const ink = resolveInvokedSkills(original, phaserSkills, phaserBlank);
     expect(ink.block).not.toMatch(/generate_image|generate_ui_skin|generate_3d_model/);
-    expect(ink.block).toContain("IN_GAME_SAAS_CARD_SLOP");
+    expect(ink.block).not.toContain("IN_GAME_SAAS_CARD_SLOP");
+    expect(ink.block).toContain("monochrome");
     expect(ink.block).toContain("createAudioDirector");
     const restricted3d = resolveInvokedSkills("Tune the camera", threeSkills, threeBlank, {
       projectCreatorRequest: "做 3D 滚球，不用 AI 素材。",
@@ -182,6 +188,10 @@ describe("prompt-budget — KV-cache layering, turnKind scoping & unified tool s
       { turnKind: "create" },
     );
     expect(threeCreateInvoked.promptMeta.truncated).toBe(false);
+    expect(threeCreateSys).toContain("sandboxed-script");
+    expect(threeCreateSys).toContain("three/tsl");
+    expect(threeCreateSys).not.toMatch(/hero-sports-car-lod0|IN_GAME_SAAS_CARD_SLOP|<=60s|120 Hz|materialize_art_kit/);
+    expect(measureUtf8Bytes(threeCreateSys)).toBeLessThan(18_000);
     expect(threeCreateInvoked.promptMeta.attachedReferences.every((r) => !r.truncated)).toBe(true);
     // >= 35% reduction vs 61,599 BEFORE baseline (<= 40,039 chars)
     expect(threeCreateSys.length).toBeLessThanOrEqual(40_039);

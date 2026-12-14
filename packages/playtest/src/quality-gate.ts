@@ -131,6 +131,8 @@ export interface RuntimeQualitySignal {
   readonly tuningDeltas?: Record<string, number>;
   readonly surfaceTrailPoints?: number;
   readonly contactEventsCount?: number;
+  /** Verified by the host against the seeded idle run, never copied from a snapshot. */
+  readonly surfaceFeedbackVerified?: boolean;
   readonly audioMuted?: boolean;
   readonly audioActiveCues?: number;
   readonly audioWindLevel?: number;
@@ -497,14 +499,9 @@ function resolveQualityRequirements(contract: QualityContract, observations: rea
     requiresAnimatedRig,
     requireFootSlip: slope || contract.actorContact === "grounded" || footObserved || !requireAttachment,
     requireAttachment,
-    requiresSurfaceTrails: Boolean(
-      template?.requiresSurfaceTrails ||
-      runtimeArchetype?.requiresSurfaceTrails ||
-      contract.requiresSurfaceTrails ||
-      (isCustom3D &&
-        contract.requiresSurfaceTrails !== false &&
-        observations.some(rt => finite(rt.surfaceTrailPoints) && rt.surfaceTrailPoints > 0)),
-    ),
+    // A route suggestion or an incidental metric is not a gameplay contract.
+    requiresSurfaceTrails: contract.requiresSurfaceTrails ??
+      Boolean(contract.skeletonId && template?.requiresSurfaceTrails),
     audio: contract.requireAudioResponse ?? true,
     controls: slope ? slopeControls(contract.skeletonId) : [],
     tuning: slope || Boolean(contract.requireTuningSensitivity),
@@ -787,12 +784,15 @@ function evaluateQuality(input: QualityGateInput, requirements: ReturnType<typeo
     ["bones=" + rt.activeBoneCount, "pose delta=" + rt.animatedBoneDelta,
       ...contactMetrics.map(({ key, value }) => key + "=" + value)].join(", "));
   const contacts = rt.renderObservation?.contacts;
-  const verifiedContacts = contacts?.observed
-    ? Math.min(contacts.accepted, rt.contactEventsCount ?? 0) : rt.contactEventsCount ?? 0;
-  check("surface_feedback_and_trails", "Contact-driven surface trails", requirements.requiresSurfaceTrails,
-    finite(rt.surfaceTrailPoints) && finite(rt.contactEventsCount), (rt.surfaceTrailPoints ?? 0) >= 4 && verifiedContacts >= 2,
-    "trail points=" + rt.surfaceTrailPoints + ", contacts=" + verifiedContacts +
-      (contacts?.observed ? ", unmatched landings=" + contacts.unmatched : ""));
+  const observedBus = Boolean(contacts?.observed);
+  const customFeedback = rt.surfaceFeedbackVerified === true && frames.inputExercised === true && hardFrameAlive;
+  const busFeedback = finite(rt.surfaceTrailPoints) && rt.surfaceTrailPoints > 0 &&
+    !!contacts?.accepted && !contacts.unmatched;
+  check("surface_feedback_and_trails", "Surface feedback during a real action", requirements.requiresSurfaceTrails,
+    observedBus ? finite(rt.surfaceTrailPoints) : customFeedback,
+    observedBus ? busFeedback : customFeedback,
+    observedBus ? `trail points=${rt.surfaceTrailPoints}, accepted contacts=${contacts?.accepted}, unmatched landings=${contacts?.unmatched}`
+      : `surfaceFeedback action verified=${customFeedback}`);
   check("audio_responsiveness", "Running audio responds to gameplay input", requirements.audio,
     typeof rt.audioMuted === "boolean" && typeof rt.audioUnlocked === "boolean" && !!rt.audioContextState && finite(rt.audioCueCount) && finite(rt.audioPeakDelta),
     rt.hostAudioVerified !== false && rt.audioMuted === false && rt.audioUnlocked === true &&

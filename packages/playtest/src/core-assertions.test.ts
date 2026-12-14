@@ -4,6 +4,7 @@ import {
   describeMetricsDiff,
   IN_PAGE_INSTALL_CONTACT_OBSERVER,
   evaluateSameTickDifferential,
+  evaluateRestartCleanliness,
   isNonDeterministicAudioAmplitudeKey,
   parseDrainedTrajectory,
 } from "./core-assertions.js";
@@ -43,6 +44,26 @@ function makeSnapshot(metrics: GameSnapshot["metrics"], tick = 8): GameSnapshot 
     objects: [],
   };
 }
+
+it("isolates restart projection jitter from logic, camera, collision and identity regressions", () => {
+  const snapshot = (y: number, h: number, metrics = { cameraYaw: 1, collision: false }, id = "subject") => ({
+    ...makeSnapshot(metrics), objects: [{ objectId: id, sceneId: "arena", kind: "actor", label: "Subject",
+      screenBounds: { x: 0.4, y, w: 0.12, h } }],
+  });
+  const point = (s: GameSnapshot) => ({ tick: s.tick, x: 0, y: 0, boostCharge: 0, score: 0, recentEvents: [], snapshot: s });
+  const baseline = snapshot(0.5035, 0.107);
+  const check = (after: GameSnapshot) => evaluateRestartCleanliness(
+    baseline, makeSnapshot({}, 120), after, [point(baseline)], { points: [point(after)], violations: [] },
+    42, "arena", "generic-interactive",
+  ).ok;
+  expect(check(snapshot(0.4984, 0.0999))).toBe(true);
+  expect(check(snapshot(0.46, 0.107))).toBe(false);
+  expect(check(snapshot(0.5035, 0.107, { cameraYaw: 1.1, collision: false }))).toBe(false);
+  expect(check(snapshot(0.5035, 0.107, { cameraYaw: 1, collision: true }))).toBe(false);
+  expect(check(snapshot(0.5035, 0.107, undefined, "other"))).toBe(false);
+  expect(check({ ...baseline, objects: [] })).toBe(false);
+  expect(check({ ...baseline, tick: 121 })).toBe(false);
+});
 
 describe("core-assertions determinism diffing & overflow diagnostics", () => {
   it("ignores real-time hardware audio amplitude jitter in describeMetricsDiff while strictly catching deterministic state divergence", () => {

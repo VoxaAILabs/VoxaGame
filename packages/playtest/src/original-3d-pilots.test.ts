@@ -1568,8 +1568,9 @@ describe("Step 1 E2E Pilots — Original Three.js 3D Foundation (Dual-Viewport C
       specs[id] = parsed;
 
       const mainSrc = await readFile(path.join(canonicalWorkspaceDir, "src/main.ts"), "utf8");
-      expect(mainSrc).toContain("createOriginalThreeGame");
-      expect(mainSrc).toContain("./look-spec.json");
+      expect(mainSrc).toContain("await mountOriginalThreeGame");
+      expect(mainSrc).toContain("selfManagedWorld: true");
+      expect(mainSrc).not.toMatch(/look-spec\.json|art-recipe\.json/);
       expect(mainSrc).not.toContain("alpine-day");
       expect(mainSrc).not.toContain("standard-pbr");
     }
@@ -1743,8 +1744,9 @@ describe("Step 1 E2E Pilots — Original Three.js 3D Foundation (Dual-Viewport C
       await page.goto(`${pathToFileURL(untouchedHtml).href}?seed=0&scene=main`, { waitUntil: "domcontentloaded" });
       await page.waitForFunction("window.__PRESSMAKE__?.isReady() === true", undefined, { timeout: 30_000 });
       const untouchedPick = await page.evaluate("window.__PRESSMAKE__.pickAtNormalized(0.5, 0.5)");
-      expect(untouchedPick).toMatchObject({ objectId: "hero-focus", sceneId: "main" });
-      expect(untouchedPick).not.toHaveProperty("assetSlotId");
+      expect(untouchedPick).toBeNull();
+      expect(await page.evaluate("window.__PRESSMAKE_SCENE_PROBE__.scene.children.length")).toBe(0);
+      expect(await page.evaluate("window.__PRESSMAKE__.getSnapshot().metrics.lookPreset")).toBe("self-managed");
       await page.locator("#btn-start").click();
       await page.locator("#btn-hud-restart").click();
       expect(await page.evaluate("window.__PRESSMAKE__.getSnapshot().seed")).toBe(0);

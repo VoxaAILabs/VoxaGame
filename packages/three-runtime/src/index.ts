@@ -434,6 +434,9 @@ export {
   attachPressMakeSceneProbe,
   getActiveSceneProbe,
   registerSceneProbe,
+  renderSceneFrame,
+  type SceneProbeRenderer,
+  type CanvasSceneProbeOptions,
   unregisterSceneProbe,
   type PressMakeSceneProbeEntry,
 } from "./scene-probe.js";

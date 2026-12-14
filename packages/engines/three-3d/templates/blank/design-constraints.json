@@ -12,9 +12,9 @@
     "palette": ["#0D1117", "#E6EDF3"],
     "camera": "3D camera defined per game genre",
     "readabilityHierarchy": [
-      "Primary 3D character, environment & interactive targets"
+      "Creator-defined interactive targets"
     ],
-    "uiSafeZones": "Keep center 3D viewport unobstructed with minimal HUD.",
+    "uiSafeZones": "Keep essential actions visible and reachable across viewports.",
     "referenceAssetHashes": []
   },
   "audioDirection": {

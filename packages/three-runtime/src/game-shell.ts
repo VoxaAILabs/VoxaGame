@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import { resolveWebGpuTier } from "./render-pipeline.js";
+import { detectRenderCapabilityTier, resolveWebGpuTier } from "./render-pipeline.js";
 import {
   resolveShellOptionsFromLookSpec,
   type BoundThreeLookSpecInput,
@@ -21,7 +21,7 @@ import {
   type WebGpuQualityTier,
   type WebGpuToneMappingMode,
 } from "./render-webgpu.js";
-import { getActiveSceneProbe, type PressMakeSceneProbeEntry } from "./scene-probe.js";
+import { attachPressMakeSceneProbe, getActiveSceneProbe, renderSceneFrame, type PressMakeSceneProbeEntry } from "./scene-probe.js";
 import {
   createWorldPresentation,
   type WorldLightingPresetId,
@@ -102,6 +102,8 @@ export interface ThreeGameShellFrameError {
 }
 
 export interface ThreeGameShellOptions extends Omit<WorldPresentationOptions, "width" | "height" | "dpr"> {
+  /** Use direct rendering and observation only. Skip world, lighting, grading and post setup. */
+  readonly selfManagedWorld?: boolean;
   /** Host DOM element where a new WebGL2 canvas is mounted when `renderer` is omitted. */
   readonly container?: HTMLElement | null;
   /** Optional existing canvas element (used only when `renderer` is omitted). */
@@ -146,11 +148,11 @@ export interface ThreeGameShellOptions extends Omit<WorldPresentationOptions, "w
   readonly onRestartRequest?: () => void;
 }
 
-export interface ThreeGameShellHandle extends StagePicker {
+export interface ThreeGameShellHandle<SelfManaged extends boolean = boolean> extends StagePicker {
   readonly renderer: THREE.WebGLRenderer;
   readonly scene: THREE.Scene;
   readonly camera: THREE.PerspectiveCamera;
-  readonly world: WorldPresentationHandle;
+  readonly world: SelfManaged extends true ? SelfManagedWorld : WorldPresentationHandle;
   readonly probe: PressMakeSceneProbeEntry | null;
   readonly domElement: HTMLCanvasElement | undefined;
   setHeroObject(hero: THREE.Object3D | null): void;
@@ -165,7 +167,7 @@ export interface ThreeGameShellHandle extends StagePicker {
   getFrameError(): ThreeGameShellFrameError | null;
   clearFrameError(): void;
   isSimulationLocked(): boolean;
-  getTelemetry(): WorldPresentationTelemetry;
+  getTelemetry(): SelfManaged extends true ? SelfManagedTelemetry : WorldPresentationTelemetry;
   dispose(): void;
 }
 
@@ -403,13 +405,14 @@ function extractWorldOptions(opts: ThreeGameShellOptions): Omit<WorldPresentatio
     autoResize: _autoResize,
     disposeRenderer: _disposeRenderer,
     lookSpec,
+    selfManagedWorld,
     world,
     heroObject: _heroObject,
     onFrameError: _onFrameError,
     onRestartRequest: _onRestartRequest,
     ...topLevelWorld
   } = opts;
-  const resolvedLook = lookSpec ? resolveShellOptionsFromLookSpec(lookSpec) : {};
+  const resolvedLook = !selfManagedWorld && lookSpec ? resolveShellOptionsFromLookSpec(lookSpec) : {};
   const {
     width: _rw,
     height: _rh,
@@ -424,13 +427,95 @@ function extractWorldOptions(opts: ThreeGameShellOptions): Omit<WorldPresentatio
   };
 }
 
+type SelfManagedTelemetry = Omit<WorldPresentationTelemetry, "preset" | "lookPreset" | "lightingPreset"> & {
+  readonly preset: "self-managed";
+  readonly lookPreset: "self-managed";
+  readonly lightingPreset: "self-managed";
+};
+
+type SelfManagedWorld = Pick<WorldPresentationHandle,
+  "ready" | "roleTags" | "setHeroObject" | "update" | "render" | "resize" | "setReducedMotion" | "dispose"
+> & {
+  readonly sunLight: null;
+  readonly environment: null;
+  readonly sky: null;
+  readonly post: null;
+  getTelemetry(): SelfManagedTelemetry;
+};
+
+/** No presentation resources, scene edits or ownership of author objects. */
+function observeWorld(
+  renderer: THREE.WebGLRenderer,
+  scene: THREE.Scene,
+  camera: THREE.PerspectiveCamera,
+  opts: WorldPresentationOptions,
+  ownsCamera: boolean,
+): SelfManagedWorld {
+  const roleTags = new WeakMap<THREE.Object3D, string>();
+  let subject: THREE.Object3D | null = null;
+  let reducedMotion = opts.reducedMotion ?? false;
+  let disposed = false;
+  const setHeroObject = (next: THREE.Object3D | null) => {
+    if (subject && roleTags.get(subject) === "hero") roleTags.delete(subject);
+    subject = next;
+    if (next) roleTags.set(next, "hero");
+  };
+  const detach = opts.registerProbe === false ? null : attachPressMakeSceneProbe({
+    scene, camera, renderer, roleTags, getHeroObject: opts.getHeroObject ?? (() => subject),
+    auditOriginalGeometry: opts.auditOriginalGeometry ?? false,
+  });
+  const tier = detectRenderCapabilityTier(renderer, opts);
+  return {
+    ready: Promise.resolve(), environment: null, sunLight: null, sky: null, post: null, roleTags, setHeroObject,
+    update(params) {
+      if (params?.heroObject !== undefined) setHeroObject(params.heroObject);
+    },
+    render() {
+      if (!disposed) renderer.render(scene, camera);
+    },
+    resize(width, height, dpr) {
+      if (disposed) return;
+      if (ownsCamera && width > 0 && height > 0) {
+        camera.aspect = width / height;
+        camera.updateProjectionMatrix();
+      }
+      if (opts.manageOutputSize !== false && typeof renderer.setDrawingBufferSize === "function") {
+        renderer.setDrawingBufferSize(width, height, dpr ?? renderer.getPixelRatio());
+      }
+    },
+    setReducedMotion(value) { reducedMotion = value; },
+    getTelemetry() {
+      return {
+        preset: "self-managed", lookPreset: "self-managed", lightingPreset: "self-managed",
+        tier, postProcessActive: false, bloomEnabled: false, bloomStrength: 0, renderScale: 1,
+        reducedMotion, actionIntensity: 0, avgFrameTimeMs: 0, fallbackReason: null, adaptiveQuality: "disabled",
+        pixelDiorama: null, iblLoaded: Boolean(scene.environment), iblSource: scene.environment ? "external" : "none",
+        shadowsEnabled: Boolean(renderer.shadowMap?.enabled), shadowMapSize: 0, shadowExtent: 0, texelWorldSize: 0,
+        skyActive: false, probeRegistered: !disposed && !!detach, lastSnappedTarget: [0, 0, 0],
+      };
+    },
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      detach?.();
+    },
+  };
+}
+
 /**
  * One-line PressMake 3D shell assembling:
  * `WebGLRenderer` (WebGL2) + `createWorldPresentation` + `registerSceneProbe` +
  * Raycaster depth-sorted stage picker (`userData.pressmakeSelectable` / `userData.pm`) +
  * automatic resize, render loop helpers, and full `dispose()`.
  */
+export function createThreeGameShell<SelfManaged extends boolean = false>(
+  options?: ThreeGameShellOptions & { readonly selfManagedWorld?: SelfManaged },
+): ThreeGameShellHandle<SelfManaged>;
 export function createThreeGameShell(options: ThreeGameShellOptions = {}): ThreeGameShellHandle {
+  return createShell(options, !options.camera);
+}
+
+function createShell(options: ThreeGameShellOptions, ownsCamera: boolean): ThreeGameShellHandle {
   const maxDpr = typeof options.maxDpr === "number" && Number.isFinite(options.maxDpr) && options.maxDpr > 0
     ? options.maxDpr
     : 2;
@@ -519,13 +604,16 @@ export function createThreeGameShell(options: ThreeGameShellOptions = {}): Three
   }
 
   const worldOpts = extractWorldOptions(options);
-  const world = createWorldPresentation(renderer, scene, camera, {
+  const worldOptions = {
     ...worldOpts,
     width: currentWidth,
     height: currentHeight,
     dpr: currentDpr,
-  });
-  if (!world.sky && !scene.background && worldOpts.fogColor !== undefined) {
+  };
+  const world = options.selfManagedWorld
+    ? observeWorld(renderer, scene, camera, worldOptions, ownsCamera)
+    : createWorldPresentation(renderer, scene, camera, worldOptions);
+  if (!options.selfManagedWorld && !world.sky && !scene.background && worldOpts.fogColor !== undefined) {
     scene.background = new THREE.Color(worldOpts.fogColor);
   }
   let occluders: readonly THREE.Object3D[] = Object.freeze([]);
@@ -856,7 +944,7 @@ export interface AsyncThreeGameShellOptions extends ThreeGameShellOptions {
   readonly onBackendRecovered?: (handle: RendererBackendHandle) => void;
 }
 
-export interface AsyncThreeGameShellHandle extends ThreeGameShellHandle {
+export interface AsyncThreeGameShellHandle<SelfManaged extends boolean = boolean> extends ThreeGameShellHandle<SelfManaged> {
   readonly backendHandle: RendererBackendHandle;
   readonly activeBackend: ActiveRendererBackend;
   readonly webgpuFrameRunner: WebGpuFrameRunnerHandle | null;
@@ -868,6 +956,7 @@ export interface AsyncThreeGameShellHandle extends ThreeGameShellHandle {
 function createNonWebGlRendererAdapter(
   backendHandle: RendererBackendHandle,
   getWebGpuRunner: () => WebGpuFrameRunnerHandle | null,
+  selfManagedWorld: boolean,
 ): THREE.WebGLRenderer {
   let toneMapping: THREE.ToneMapping = THREE.ACESFilmicToneMapping;
   let toneMappingExposure = 1.0;
@@ -880,10 +969,16 @@ function createNonWebGlRendererAdapter(
     type: THREE.PCFSoftShadowMap as THREE.ShadowMapType,
   };
 
-  const syncToActive = (): void => {
+  const syncToActive = (field: "toneMapping" | "toneMappingExposure" | "outputColorSpace"): void => {
     const active = backendHandle.renderer;
     if (!active) return;
     try {
+      if (selfManagedWorld) {
+        if (field === "toneMapping") active.toneMapping = toneMapping;
+        if (field === "toneMappingExposure") active.toneMappingExposure = toneMappingExposure;
+        if (field === "outputColorSpace") active.outputColorSpace = outputColorSpace;
+        return;
+      }
       active.toneMapping = toneMapping;
       active.toneMappingExposure = toneMappingExposure;
       active.outputColorSpace = outputColorSpace;
@@ -896,18 +991,13 @@ function createNonWebGlRendererAdapter(
     }
   };
 
-  // Expose only the lifetime of a real scene render. The host independently
-  // observes the canvas texture, draw pass, queue submission and pixel readback.
-  function beginAudit(scene: THREE.Scene, camera: THREE.Camera) {
-    const host = globalThis as typeof globalThis & {
-      __pmBeginSceneRender?: (renderer: object, scene: THREE.Scene, camera: THREE.Camera) => (() => void) | undefined;
-    };
-    return host.__pmBeginSceneRender?.(adapter, scene, camera);
-  }
   let webgpuRenderInFlight = false;
   const adapter = {
     get activeRenderer() { return backendHandle.renderer; },
-    get webgpuQuality() { return getWebGpuRunner()?.getMetrics().qualityTier; },
+    get webgpuQuality() {
+      return getWebGpuRunner()?.getMetrics().qualityTier ??
+        (backendHandle.isWebGpu ? resolveWebGpuTier(backendHandle.getProbe()) : undefined);
+    },
     get activeBackend() { return backendHandle.activeBackend; },
     get gpuPost() { return getWebGpuRunner()?.postProcessing; },
     get domElement() {
@@ -922,21 +1012,21 @@ function createNonWebGlRendererAdapter(
     },
     set toneMapping(value: THREE.ToneMapping) {
       toneMapping = value;
-      syncToActive();
+      syncToActive("toneMapping");
     },
     get toneMappingExposure() {
       return backendHandle.renderer?.toneMappingExposure ?? toneMappingExposure;
     },
     set toneMappingExposure(value: number) {
       toneMappingExposure = value;
-      syncToActive();
+      syncToActive("toneMappingExposure");
     },
     get outputColorSpace() {
       return (backendHandle.renderer?.outputColorSpace ?? outputColorSpace) as THREE.ColorSpace;
     },
     set outputColorSpace(value: THREE.ColorSpace) {
       outputColorSpace = value;
-      syncToActive();
+      syncToActive("outputColorSpace");
     },
     getContext: () => backendHandle.webglRenderer?.getContext() ?? null,
     getPixelRatio: () => pixelRatio,
@@ -956,40 +1046,25 @@ function createNonWebGlRendererAdapter(
       }
     },
     render: (scene: THREE.Scene, camera: THREE.Camera) => {
-      const runner = getWebGpuRunner();
-      if (runner) {
-        if (webgpuRenderInFlight) return;
-        webgpuRenderInFlight = true;
-        const endAudit = beginAudit(scene, camera);
-        void runner
-          .renderFrame()
-          .then((metrics) => {
-            if (metrics.firstFrameMs !== null) {
-              backendHandle.recordFirstFrame(metrics.firstFrameMs);
-            }
-          })
-          .catch(error => console.error("[PM_SHELL_RENDER_ERROR]", error))
-          .finally(() => {
-            endAudit?.();
-            webgpuRenderInFlight = false;
-          });
-        return;
-      }
       const active = backendHandle.renderer;
       if (!active) return;
       if (backendHandle.isWebGpu) {
         if (webgpuRenderInFlight) return;
         webgpuRenderInFlight = true;
-        const endAudit = beginAudit(scene, camera);
         const gpu = active as WebGpuRendererLike;
-        const promise =
-          typeof gpu.renderAsync === "function"
-            ? gpu.renderAsync(scene, camera)
-            : Promise.resolve(gpu.render(scene, camera));
-        void promise
+        const runner = getWebGpuRunner();
+        void renderSceneFrame({ renderer: adapter, scene, camera }, async () => {
+          if (runner) {
+            const metrics = await runner.renderFrame();
+            if (metrics.firstFrameMs !== null) backendHandle.recordFirstFrame(metrics.firstFrameMs);
+          } else if (gpu.renderAsync) {
+            await gpu.renderAsync(scene, camera);
+          } else {
+            await gpu.render(scene, camera);
+          }
+        })
           .catch(error => console.error("[PM_SHELL_RENDER_ERROR]", error))
           .finally(() => {
-            endAudit?.();
             webgpuRenderInFlight = false;
           });
       } else {
@@ -1009,6 +1084,9 @@ function createNonWebGlRendererAdapter(
  * preserving full compatibility with `ThreeGameShellHandle` while adding live GPU capability probing
  * and safe device/context-loss recovery without resetting the scene or gameplay state.
  */
+export function createAsyncThreeGameShell<SelfManaged extends boolean = false>(
+  options?: AsyncThreeGameShellOptions & { readonly selfManagedWorld?: SelfManaged },
+): Promise<AsyncThreeGameShellHandle<SelfManaged>>;
 export async function createAsyncThreeGameShell(
   options: AsyncThreeGameShellOptions = {},
 ): Promise<AsyncThreeGameShellHandle> {
@@ -1051,7 +1129,7 @@ export async function createAsyncThreeGameShell(
   ): Promise<void> => {
     webgpuRunner?.dispose();
     webgpuRunner = null;
-    if (handle.isWebGpu && handle.webgpuRenderer) {
+    if (!options.selfManagedWorld && handle.isWebGpu && handle.webgpuRenderer) {
       webgpuRunner = await createWebGpuFrameRunner(handle.webgpuRenderer, scene, camera, {
         qualityTier: options.webgpuQualityTier ?? resolveWebGpuTier(
           handle.getProbe(),
@@ -1071,6 +1149,7 @@ export async function createAsyncThreeGameShell(
 
   const backendHandle = await createRendererBackend({
     ...(options.backendOptions ?? {}),
+    selfManagedWorld: options.selfManagedWorld ?? false,
     requestedBackend:
       options.requestedBackend ?? options.backendOptions?.requestedBackend ?? "auto",
     ...(options.container !== undefined ? { container: options.container } : {}),
@@ -1115,7 +1194,7 @@ export async function createAsyncThreeGameShell(
   const rendererForShell: THREE.WebGLRenderer =
     backendHandle.activeBackend === "webgl2" && backendHandle.webglRenderer
       ? backendHandle.webglRenderer
-      : createNonWebGlRendererAdapter(backendHandle, () => webgpuRunner);
+      : createNonWebGlRendererAdapter(backendHandle, () => webgpuRunner, !!options.selfManagedWorld);
 
   const {
     requestedBackend: _reqBackend,
@@ -1129,7 +1208,7 @@ export async function createAsyncThreeGameShell(
     ...syncShellOpts
   } = options;
 
-  const baseShell = createThreeGameShell({
+  const baseShell = createShell({
     ...syncShellOpts,
     environmentLighting: syncShellOpts.environmentLighting ?? syncShellOpts.world?.environmentLighting ??
       (syncShellOpts.lookSpec?.strictLegacyLookLock !== true &&
@@ -1145,7 +1224,7 @@ export async function createAsyncThreeGameShell(
     dpr: initialDpr,
     maxDpr,
     disposeRenderer: false,
-  });
+  }, !options.camera);
   shellRef = baseShell;
 
   const recoverBackend = async (
@@ -1252,7 +1331,7 @@ export async function createAsyncThreeGameShell(
     },
     getGpuCapabilityProbe: () => backendHandle.getProbe(),
     getWebGpuFrameMetrics: () => webgpuRunner?.getMetrics() ?? null,
-    getTelemetry(): WorldPresentationTelemetry {
+    getTelemetry(): WorldPresentationTelemetry | SelfManagedTelemetry {
       const base = baseShell.getTelemetry();
       const gpu = webgpuRunner?.getMetrics();
       if (!gpu) return base;

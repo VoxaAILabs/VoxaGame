@@ -203,7 +203,7 @@ vi.mock("@pressmake/three-runtime", async (importOriginal) => {
   return {
     ...actual,
     mountOriginalThreeGame: async (opts: Parameters<typeof actual.mountOriginalThreeGame>[0]) => {
-      expect(opts).toMatchObject({ requestedBackend: "auto", simulationHz: 60 });
+      expect(opts).toMatchObject({ requestedBackend: "auto", selfManagedWorld: true });
       const game = actual.createOriginalThreeGame({
         ...opts,
         shellOptions: {
@@ -211,6 +211,8 @@ vi.mock("@pressmake/three-runtime", async (importOriginal) => {
           renderer: createMockWebGL2Renderer(),
         },
       });
+      expect(game.scene.children).toHaveLength(0);
+      expect(game.artRecipe).toBeNull();
       runtimeCapture.createdGames.push(game);
       return game;
     },
@@ -263,7 +265,7 @@ describe("Three.js 3D blank template __PRESSMAKE__ snapshot compliance", () => {
     expect(parsed.success, JSON.stringify(parsed)).toBe(true);
 
     const objects = snap.objects as Array<Record<string, unknown>>;
-    expect(objects.length).toBeGreaterThan(0);
+    expect(objects.every(obj => obj.kind === "camera")).toBe(true);
     for (const obj of objects) {
       const objParsed = StableObjectRefSchema.safeParse(obj);
       expect(objParsed.success, JSON.stringify({ obj, objParsed })).toBe(true);

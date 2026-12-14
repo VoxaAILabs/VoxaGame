@@ -1359,7 +1359,75 @@ describe("createOriginalThreeGame", () => {
     expect(collectObjectMaterials(heroRoot)).toEqual([]);
   });
 
-  it("authenticates clean-cover requests and matching restores, and keeps a fixed watchdog under duplicate requests", () => {
+  it("leaves an authored world intact during registration, motion, reset and disposal", () => {
+    const { renderer, renderCalls } = createMockWebGL2Renderer();
+    renderer.toneMappingExposure = 2.8;
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(33, 1.5, 0.2, 80);
+    camera.position.set(1, 5, 3);
+    camera.lookAt(1, 0, 0);
+    camera.updateMatrixWorld();
+    const pose = camera.matrixWorld.clone();
+    const fog = new THREE.Fog(0x888888, 3, 10);
+    const background = new THREE.Color(0x222222);
+    scene.fog = fog;
+    scene.background = background;
+    const light = new THREE.AmbientLight(0x123456, 0.42);
+    const subject = new THREE.Group();
+    const texture = new THREE.Texture();
+    const materials = [new THREE.MeshStandardMaterial({ color: 0x223344 }),
+      new THREE.MeshStandardMaterial({ emissive: 0xff2200 }), new THREE.MeshStandardMaterial({ map: texture })];
+    const meshes = materials.map(material => new THREE.Mesh(new THREE.BoxGeometry(), material));
+    meshes[0]!.userData.pmStarterPlaceholder = true;
+    subject.add(...meshes);
+    scene.add(light, subject);
+    const assertUntouched = () => {
+      expect(scene.children).toEqual([light, subject]);
+      expect(light.intensity).toBe(0.42);
+      expect(scene.background).toBe(background);
+      expect(scene.fog).toBe(fog);
+      expect(scene.environment).toBeNull();
+      expect(renderer.toneMappingExposure).toBe(2.8);
+      expect(renderer.toneMapping).toBe(THREE.NoToneMapping);
+      expect(renderer.shadowMap.enabled).toBe(false);
+      camera.updateMatrixWorld();
+      expect(camera.matrixWorld.equals(pose)).toBe(true);
+      expect([camera.fov, camera.aspect]).toEqual([33, 1.5]);
+      meshes.forEach((mesh, index) => {
+        expect(mesh.material).toBe(materials[index]);
+        expect(mesh.castShadow || mesh.receiveShadow).toBe(false);
+      });
+      expect(meshes[0]!.material.color.getHex()).toBe(0x223344);
+      expect(meshes[2]!.material.map).toBe(texture);
+    };
+    const game = createOriginalThreeGame({
+      title: "Own world", selfManagedWorld: true, artRecipe: "sunlit-craft-ceramic",
+      lookSpec: { presetId: "stylized-cel" },
+      shellOptions: { scene, camera, renderer, environmentLighting: true, exposure: 0.2, bloom: true },
+      onInit(ctx) { assertUntouched(); ctx.setFocalObject(subject); assertUntouched(); },
+    });
+    try {
+      expect(getActiveSceneProbe()?.getHeroObject?.()).toBe(subject);
+      expect(game.shell.world.post).toBeNull();
+      expect(game.artRecipe).toBeNull();
+      expect(game.getSnapshot().metrics.degraded).toBe(false);
+      game.restart(42, true);
+      subject.position.x = 40;
+      game.advanceRenderFrame(1 / 30);
+      materials[1]!.emissiveIntensity = 4;
+      game.shell.resize(390, 844);
+      game.shell.render(1 / 30);
+      expect(renderCalls).toHaveBeenCalledWith(scene, camera);
+      expect(meshes[1]!.material.emissiveIntensity).toBe(4);
+      assertUntouched();
+    } finally {
+      game.dispose();
+    }
+    expect(getActiveSceneProbe()).toBeNull();
+    assertUntouched();
+  });
+
+  it.each(["getter", "array"])("authenticates clean-cover requests and matching restores with a HUD %s", mode => {
     vi.useFakeTimers();
     const env = createMockBrowserEnv();
     const parent = { postMessage: vi.fn() };
@@ -1385,7 +1453,7 @@ describe("createOriginalThreeGame", () => {
       container: env.container,
       title: "Clean Cover",
       shellOptions: { renderer, registerProbe: false },
-      cleanCoverHudElements: () => [customHud as unknown as HTMLElement],
+      cleanCoverHudElements: mode === "array" ? [customHud as unknown as HTMLElement] : () => [customHud as unknown as HTMLElement],
       onCleanCoverToggle: onToggle,
     });
 
