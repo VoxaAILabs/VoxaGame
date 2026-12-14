@@ -1,3 +1,4 @@
+import { firstPlayablePolicy, requiresExperienceProbe } from "@pressmake/protocol";
 import { resolveHealthyTempDir } from "@pressmake/core";
 import { creatorMediaPolicy } from "@pressmake/protocol";
 import { randomUUID } from "node:crypto";
@@ -437,6 +438,9 @@ export async function submitAgentTurnOp(
         expectedCasVersion: req.expectedCasVersion,
         workerEpoch,
         ...(turnOpts?.resumeJobId ? { resumeJobId: turnOpts.resumeJobId } : {}),
+        ...(req.resumeFromCandidateSourceRev && req.resumeCandidateBaseline ? { resumedCandidate: {
+          sourceRev: req.resumeFromCandidateSourceRev, attemptId: req.resumeCandidateBaseline.attemptId,
+        } } : {}),
         depthMode: requestedDeepMode!,
         startedAtIso: new Date(agentAcceptedWallMs).toISOString(),
         originalPrompt: originalCreateRequest,
@@ -659,6 +663,8 @@ export async function submitAgentTurnOp(
             ...(opts?.viewports ? { viewports: opts.viewports } : {}),
             ...(turnToken ? { turnToken } : {}),
             trustedCreatorRequest: sealedConstraints?.creatorRequest ?? originalCreateRequest,
+            probeRequired: requiresExperienceProbe({ originalCreate: isBlankOriginalCreate, visibleTurn: true,
+              baselineHasProbe: Boolean(sealedConstraints?.experienceProbe) }),
             ...(initialApproved?.plan.directorSpec?.verificationChecklist?.length
               ? { approvedDirectorChecklist: initialApproved.plan.directorSpec.verificationChecklist }
               : {}),
@@ -884,9 +890,7 @@ export async function submitAgentTurnOp(
         ...(invoked.block || artwork || preparedPrompt || isBlankOriginalCreate ? { extraSystemPromptBlocks: [
           invoked.block,
           preparedPrompt || isBlankOriginalCreate
-            ? toolSurface === "unified"
-              ? 'Land a playable draft slice quickly (core controls, visible scene, restart), then run pressmake_verify (action: "playtest_candidate") so the host can verify playability and advance into formal visual review & refinement. Do not treat the first playable check as final visual delivery, and skip round-1 UI skin / handwritten directEditBridge glue unless explicitly requested.'
-              : 'Land a playable draft slice quickly (core controls, visible scene, restart), then run pressmake_playtest_candidate so the host can verify playability and advance into formal visual review & refinement. Do not treat the first playable check as final visual delivery, and skip round-1 UI skin / handwritten directEditBridge glue unless explicitly requested.'
+            ? firstPlayablePolicy(requestedDeepMode ?? "auto-refine", ctx.project.engineId === "three-3d", originalCreateRequest).verification
             : undefined,
           artwork?.guidance,
         ].filter(
@@ -1683,6 +1687,7 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                     },
                     turnToken,
                     trustedCreatorRequest: originalCreateRequest,
+                    probeRequired: true,
                     signal: abortController.signal,
                     onVerifiedEvidence: async (verified) => {
                       const cacheDir = await mkdtemp(

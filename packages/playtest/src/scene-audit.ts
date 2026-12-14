@@ -82,6 +82,10 @@ export function parseSceneAuditViewportReport(
     probeDetected: Boolean(record.probeDetected),
     ...(typeof record.webgpuSubmittedFrames === "number" ? { webgpuSubmittedFrames: record.webgpuSubmittedFrames } : {}),
     shadowMapEnabled: Boolean(record.shadowMapEnabled),
+    ...(typeof record.activeLightCount === "number" ? { activeLightCount: record.activeLightCount } : {}),
+    ...(typeof record.environmentActive === "boolean" ? { environmentActive: record.environmentActive } : {}),
+    ...(typeof record.roughnessLayers === "number" ? { roughnessLayers: record.roughnessLayers } : {}),
+    ...(typeof record.contactShadowObserved === "boolean" ? { contactShadowObserved: record.contactShadowObserved } : {}),
     activeShadowLightCount: typeof record.activeShadowLightCount === "number" ? Math.max(0, Math.round(record.activeShadowLightCount)) : 0,
     visibleShadowCasterCount: typeof record.visibleShadowCasterCount === "number" ? Math.max(0, Math.round(record.visibleShadowCasterCount)) : 0,
     visibleShadowReceiverCount: typeof record.visibleShadowReceiverCount === "number" ? Math.max(0, Math.round(record.visibleShadowReceiverCount)) : 0,
@@ -738,6 +742,9 @@ export const IN_PAGE_RUN_SCENE_AUDIT_FN = String.raw`(() => {
     }
   };
 
+  let activeLightCount = 0;
+  let contactShadowObserved = false;
+  const roughnessLayers = new Set();
   let activeShadowLightCount = 0;
   let visibleShadowCasterCount = 0;
   let visibleShadowReceiverCount = 0;
@@ -762,6 +769,7 @@ export const IN_PAGE_RUN_SCENE_AUDIT_FN = String.raw`(() => {
       obj.isSpotLight === true ||
       obj.isPointLight === true ||
       /^(Directional|Spot|Point)Light$/i.test(obj.type || "");
+    if (!vfx && obj.isLight && obj.intensity > 0.01) activeLightCount++;
     if (!vfx && isShadowLight && obj.castShadow === true && (obj.intensity === undefined || obj.intensity > 0.01)) {
       activeShadowLightCount += 1;
     }
@@ -807,6 +815,8 @@ export const IN_PAGE_RUN_SCENE_AUDIT_FN = String.raw`(() => {
         const vCount = posAttr && typeof posAttr.count === "number" ? posAttr.count : 0;
         const iCount = geom.index && typeof geom.index.count === "number" ? geom.index.count : 0;
         const baseTris = iCount > 0 ? Math.floor(iCount / 3) : Math.floor(vCount / 3);
+        if (transparent && mats.some(m => m.opacity > 0 && (m.isShadowMaterial ||
+            (m.map && /(?:contact|shadow|occlusion)/i.test(name))))) contactShadowObserved = true;
         const specialPresentation = vfx || outline || isSkyOrCloud;
         if (!specialPresentation && !transparent) {
           if (obj.castShadow === true && !isPureBackSide) {
@@ -817,6 +827,10 @@ export const IN_PAGE_RUN_SCENE_AUDIT_FN = String.raw`(() => {
           }
 
           if (!isPureBackSide && !isSmallEmissiveLamp && mats.length > 0) {
+            for (const m of mats) {
+              if (Number.isFinite(m.roughness)) roughnessLayers.add(Math.round(m.roughness * 10));
+              if (isTextureLike(m.roughnessMap)) roughnessLayers.add("texture");
+            }
             const basicCount = mats.filter(isBasicMaterial).length;
             const isUnlit = basicCount > mats.length * 0.5;
             totalOpaqueWorldMeshes += 1;
@@ -1669,6 +1683,10 @@ export const IN_PAGE_RUN_SCENE_AUDIT_FN = String.raw`(() => {
     },
     ...(webgpuSubmittedFrames >= 2 ? { webgpuSubmittedFrames } : {}),
     shadowMapEnabled,
+    activeLightCount,
+    environmentActive: Boolean(scene.environment && scene.environmentIntensity !== 0),
+    contactShadowObserved,
+    roughnessLayers: roughnessLayers.size,
     activeShadowLightCount,
     visibleShadowCasterCount,
     visibleShadowReceiverCount,

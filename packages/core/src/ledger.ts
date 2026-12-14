@@ -1,3 +1,4 @@
+import { lightingGaps } from "@pressmake/protocol";
 import { CreatorMediaPolicySchema, type CreatorMediaPolicy } from "@pressmake/protocol";
 import { DatabaseSync } from "node:sqlite";
 import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync } from "node:fs";
@@ -810,6 +811,9 @@ export class LocalLedger {
       }
       if (!projectCols.some((column) => column.name === "scene_audit_policy_json")) {
         this.db.exec(`ALTER TABLE projects ADD COLUMN scene_audit_policy_json TEXT`);
+      }
+      if (!this.db.prepare("PRAGMA table_info(creation_requirements)").all().some(c => c.name === "lighting")) {
+        this.db.exec("ALTER TABLE creation_requirements ADD COLUMN lighting INTEGER NOT NULL DEFAULT 0");
       }
       const attemptCols = this.db.prepare(`PRAGMA table_info(attempts)`).all();
       if (!attemptCols.some((column) => column.name === "failure_base_source_rev")) {
@@ -1744,9 +1748,9 @@ export class LocalLedger {
     if (this.getProjectSyncState(projectId)?.activeAttemptId !== attemptId) {
       throw new LedgerConflictError("Creation requirements lost attempt ownership");
     }
-    this.db.prepare("INSERT OR IGNORE INTO creation_requirements VALUES (?, ?, ?, ?)").run(
+    this.db.prepare("INSERT OR IGNORE INTO creation_requirements (attempt_id,project_id,webgpu,blender,lighting) VALUES (?, ?, ?, ?, ?)").run(
       attemptId, projectId, Number(constraints.some(c => c.startsWith("WebGPU "))),
-      Number(constraints.some(c => c.startsWith("Blender "))));
+      Number(constraints.some(c => c.startsWith("Blender "))), Number(constraints.includes("Realistic 3D lighting")));
   }
 
   recordBlenderAdoption(projectId: string, revision: number, digest: string, keys: string | readonly string[]): void {
@@ -1763,7 +1767,7 @@ export class LocalLedger {
 
   creationMachineChecks(projectId: string, revision: number, ev: PlaytestEvidence) {
     const required = this.db.prepare(`
-      SELECT c.webgpu, c.blender FROM creation_requirements c
+      SELECT c.webgpu, c.blender, c.lighting FROM creation_requirements c
       JOIN attempts a ON a.attempt_id = c.attempt_id AND a.project_id = c.project_id
       JOIN revisions r ON r.project_id = a.project_id AND r.command_id = a.command_id
       WHERE c.project_id = ? AND r.revision = 1`).get(projectId);
@@ -1777,6 +1781,7 @@ export class LocalLedger {
     ).get(projectId, revision, ev.artifactDigestHex);
     const blender = adopted ? "satisfied" as const : "unmet" as const;
     const gaps: string[] = [];
+    if (required?.lighting) gaps.push(...lightingGaps(ev));
     if (required?.webgpu && webgpu !== "satisfied") gaps.push(webgpu === "pending"
       ? "WebGPU backend pending verification" : "WebGPU backend gap: verified WebGPU required");
     if (required?.blender && blender !== "satisfied") gaps.push("Blender pipeline gap: verified adoption required");
@@ -3647,8 +3652,10 @@ export class LocalLedger {
           `Cannot persist visual_passed verdict for v${params.revision}: ${gate.reasons.join("; ")}`,
         );
       }
+      const unmetLighting = this.creationMachineChecks(params.projectId, params.revision, existingEvidence)
+        .gaps.some(gap => gap.startsWith("Lighting "));
       const nextDeliveryStatus =
-        verdict.decision === "visual_passed" && gate.passed
+        verdict.decision === "visual_passed" && gate.passed && !unmetLighting
           ? "visual_passed"
           : verdict.decision === "pending_visual_review" || !verdict.blindIsolationVerified
             ? "pending_visual_review"

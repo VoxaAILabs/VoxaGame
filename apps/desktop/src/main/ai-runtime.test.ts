@@ -90,8 +90,8 @@ describe("DesktopAiRuntime — multi-provider BYOK profiles, Gemini image/TTS ro
   it.each(["codex-cli", "acp-cli"] as const)("routes %s blind images through a fresh tool-free session", async activeEngine => {
     const runtime = new DesktopAiRuntime(secretStore, { settingsFilePath });
     const codex = activeEngine === "codex-cli";
-    await runtime.saveSettings({ activeEngine, codex: { enabled: true, modelId: "gpt-6.2-sol" },
-      acp: { activeAgentId: "antigravity", agents: { antigravity: { enabled: true, modelId: "gemini-4-neon" } } },
+    await runtime.saveSettings({ activeEngine, codex: { enabled: true, modelId: "gpt-6.2-sol", reasoningEffort: "xhigh" },
+      acp: { activeAgentId: "antigravity", agents: { antigravity: { enabled: true, modelId: "gemini-4-neon", effort: "high" } } },
       customInstructions: "NEVER FORWARD AUTHOR HISTORY" });
     const signed = { signedIn: true, compatible: true, supportsImages: true, accountEmail: "test@invalid" };
     vi.spyOn(runtime, "probeAcpAgent").mockResolvedValue(signed as Awaited<ReturnType<typeof runtime.probeAcpAgent>>);
@@ -104,6 +104,7 @@ describe("DesktopAiRuntime — multi-provider BYOK profiles, Gemini image/TTS ro
         const response = await runtime.runVisualReview(blindRequest(kind), new AbortController().signal);
         expect(response.text).toContain("winner");
       }
+      expect(run.mock.instances[0]).toMatchObject({ options: codex ? { reasoningEffort: "xhigh" } : { effort: "high" } });
       expect(run.mock.instances[0]).not.toBe(run.mock.instances[1]);
       const input = run.mock.calls[0]![0];
       expect(input.userAttachments).toHaveLength(6);
@@ -125,11 +126,12 @@ describe("DesktopAiRuntime — multi-provider BYOK profiles, Gemini image/TTS ro
       Response.json({ candidates: [{ content: { parts: [{ text: '{"overallScore":80}' }] } }] }));
     const runtime = new DesktopAiRuntime(secretStore, { settingsFilePath, fetchImpl });
     try {
-      await runtime.saveSettings({ activeEngine: "pi-byok", byok: { presetId: "google", modelId: "gemini-4-neon" } });
+      await runtime.saveSettings({ activeEngine: "pi-byok", byok: { presetId: "google", modelId: "gemini-4-neon", thinkingLevel: "xhigh" } });
       const response = await runtime.runVisualReview(blindRequest("review"), new AbortController().signal);
       expect(response.text).toContain("overallScore");
       const init = fetchImpl.mock.calls[0]![1]!;
       expect(init.headers).toHaveProperty("x-goog-api-key", key);
+      expect(JSON.parse(String(init.body)).generationConfig.thinkingConfig.thinkingLevel).toBe("XHIGH");
       expect(String(init.body)).toContain("inlineData");
       expect(String(init.body)).not.toMatch(/internal-project|opaque-test|private-request/);
       await secretStore.setSecret("google", "different-account");

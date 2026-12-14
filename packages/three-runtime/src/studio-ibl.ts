@@ -263,7 +263,10 @@ export function createStudioIblEnvironment(
 ): StudioIblHandle {
   const preset: StudioIblPreset = opts?.preset ?? "golden-coast";
   const palette = STUDIO_IBL_PALETTES[preset];
-  const hdrUrl = opts?.hdrUrl?.trim() ? opts.hdrUrl.trim() : undefined;
+  // Presentation defaults may use packaged files only. Unsupported/remote URLs use local procedural PMREM.
+  const candidate = opts?.hdrUrl?.trim();
+  const hdrUrl = candidate && !/^(?:[a-z][\w+.-]*:|\/\/)|[\\\u0000-\u001f]/i.test(candidate) &&
+    !candidate.split("/").includes("..") ? candidate : undefined;
   const applyBackground = Boolean(opts?.applyBackground);
   const backgroundBlurriness = opts?.backgroundBlurriness ?? 0.08;
   const backgroundIntensity = opts?.backgroundIntensity ?? 0.35;

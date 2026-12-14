@@ -286,6 +286,17 @@ export async function buildCandidateInspectionOp(
     await ctx.engine.prepareCandidateWorkspace?.(workCopy);
     signal?.throwIfAborted();
     const limits = signal ? { signal } : {};
+    const designDoc: unknown = JSON.parse(await readFile(path.join(workCopy, "design-constraints.json"), "utf8"));
+    const parsedDesign = DesignConstraintsSchema.safeParse(designDoc);
+    // Keep the engine's full issue list. Supply the protocol example even for
+    // adapters that omit per-field validation diagnostics.
+    const probeIssues: ValidationIssue[] = parsedDesign.success ? [] : parsedDesign.error.issues
+      .filter(issue => issue.path[0] === "experienceProbe")
+      .map(issue => ({ severity: "error", code: "SCHEMA_INVALID", file: "design-constraints.json",
+        message: issue.path.join(".") + ": " + issue.message }));
+    const validationErrors = (issues: readonly ValidationIssue[]) => formatCandidateValidationErrors(
+      issues.some(issue => issue.code === "SCHEMA_INVALID" && issue.message.includes("experienceProbe"))
+        ? issues : [...issues, ...probeIssues]);
     const outDir = path.join(tmpBase, "out");
     if (compilationCache) {
       const compiled = await compilationCache.validateAndBuildWithReceipt(
@@ -294,25 +305,25 @@ export async function buildCandidateInspectionOp(
         outDir,
         { timeoutMs: 120_000, ...limits },
       );
-      if (!compiled.validation.ok || !compiled.artifact) {
+      if (!compiled.validation.ok || !compiled.artifact || probeIssues.length) {
         return {
-          errors: formatCandidateValidationErrors(compiled.validation.issues),
+          errors: validationErrors(compiled.validation.issues),
         };
       }
       return {
-        design: DesignConstraintsSchema.parse(JSON.parse(await readFile(path.join(workCopy, "design-constraints.json"), "utf8"))),
+        design: parsedDesign.success ? parsedDesign.data : DesignConstraintsSchema.parse(designDoc),
         candidateSourceDigest: copied,
         artifact: compiled.artifact,
       };
     }
     const validation = await ctx.engine.validate(workCopy, { timeoutMs: 30_000, ...limits });
-    if (!validation.ok) {
+    if (!validation.ok || probeIssues.length) {
       return {
-        errors: formatCandidateValidationErrors(validation.issues),
+        errors: validationErrors(validation.issues),
       };
     }
     return {
-      design: DesignConstraintsSchema.parse(JSON.parse(await readFile(path.join(workCopy, "design-constraints.json"), "utf8"))),
+      design: parsedDesign.success ? parsedDesign.data : DesignConstraintsSchema.parse(designDoc),
       candidateSourceDigest: copied,
       artifact: await ctx.engine.build(workCopy, outDir, { timeoutMs: 120_000, ...limits }),
     };

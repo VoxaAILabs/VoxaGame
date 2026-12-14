@@ -115,6 +115,7 @@ function makeMockHost(opts: {
 function makeMockMediaExecutor(): DesktopMediaExecutor {
   return {
     getAudioIntentNotices: () => [],
+    bindPolicy: (_: string, policy: unknown) => policy,
     formatCrossTurnMediaReceipts: () => "",
   } as unknown as DesktopMediaExecutor;
 }
@@ -327,7 +328,7 @@ describe("Wave 3C — Desktop Staged Provider Session Routing & Honest Execution
           { stage }, () => {}, new AbortController().signal);
         expect(result.settled, result.errorMessage).toBe(true);
       }
-      expect(observed).toEqual(["medium", "xhigh", "xhigh"]);
+      expect(observed).toEqual(["xhigh", "xhigh", "xhigh"]);
       expect(settings.acp?.agents.antigravity?.effort).toBe("xhigh");
     } finally { host.getOrOpenMediaJobJournal().close(); }
   });

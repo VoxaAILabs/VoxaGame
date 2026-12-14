@@ -1,3 +1,4 @@
+import { firstPlayablePolicy } from "@pressmake/protocol";
 import type { LocalAssetTool } from "./stage-model-router.js";
 import { performance } from "node:perf_hooks";
 import { z } from "zod";
@@ -915,7 +916,7 @@ function buildCompactFirstPlayablePromptBlock(params: {
     `Error/Restart: ${intentRecord.firstPlayableScope.errorRecoveryPath} | ${intentRecord.firstPlayableScope.restartPath}`,
     `Creator Explicit Requirements (NEVER drop):`,
     ...reqLines,
-    `Stage Status: playable_draft target (<=60s); formal visual review follows (skip round-1 UI skin / handwritten directEditBridge boilerplate unless requested).`,
+    `Offer an early playable_draft preview. Formal visual review follows (skip round-1 UI skin / handwritten directEditBridge boilerplate unless requested).`,
   ].join("\n");
 }
 
@@ -1316,15 +1317,17 @@ export function projectFastPlanToOriginalIdeaDirection(plan: FastFirstPlayablePl
 }
 
 /** A small execution brief. The complete, authoritative brief stays on the job and command. */
-export function bootstrapPlayableScope(prompt: string, tools: readonly LocalAssetTool[] = []): string {
+export function bootstrapPlayableScope(prompt: string, tools: readonly LocalAssetTool[] = [],
+  depth: CreationDepthMode = "auto-refine", three = false): string {
+  const policy = firstPlayablePolicy(depth, three, prompt);
   const { intentRecord: { firstPlayableScope }, capabilityModules } = planFastFirstPlayable({ prompt });
   return [
-    "First playable only. Within 60s write the runnable entry FIRST using built-in runtime modules.",
+    policy.goal, policy.presentation,
     "Keep the start flow, a clear objective, real controls, reachable feedback, restart and touch controls in both viewports.",
     ...bootstrapAssetInstructions(tools),
     ...(capabilityModules.length ? ["Compose the existing modules: " + capabilityModules.join(", ")] : []),
     firstPlayableScope.coreAction, firstPlayableScope.primaryOutcome, firstPlayableScope.restartPath,
-    "Verify the representative slice immediately. Stop when promotable. Defer expansion, asset batches and secondary polish.",
+    policy.verification, policy.finish,
   ].join("\n");
 }
 
@@ -1339,6 +1342,7 @@ export function buildBootstrapTurnPrompt(input: {
 }): string {
   const { originalPrompt, userPrompt, depthMode, engineId, toolSurface } = input;
   const three = engineId === "three-3d";
+  const policy = firstPlayablePolicy(depthMode, three, originalPrompt);
   const context = StagedCreativeContextSchema.parse({ stage: "playable_draft", originalPrompt });
   // A prepared plan or repair may already include the full request and additional instructions.
   const brief = formatStagedCreativeContextPromptBlock(context);
@@ -1346,12 +1350,12 @@ export function buildBootstrapTurnPrompt(input: {
     : userPrompt.includes(originalPrompt) ? userPrompt : brief + "\n\n" + userPrompt;
   const verify = toolSurface === "unified" ? 'pressmake_verify (action: "playtest_candidate")' : "pressmake_playtest_candidate";
   return [
-    "Phase 1 — first playable v1 only (target 1–3 minutes). The brief below covers the whole game. Keep its core gameplay, style and constraints. Defer long polish requests.",
+    "Phase 1 — " + policy.goal, policy.presentation,
     three ? "Write the runnable entry first with mountOriginalThreeGame and @pressmake/three-runtime. Use three-runtime-api.md for exact signatures."
       : "Write the runnable entry first with the built-in engine modules.",
     ...(three && depthMode !== "fast-prototype" && toolSurface === "unified"
       ? bootstrapAssetInstructions(input.readyTools ?? []) : []),
-    "Pass " + verify + " on desktop and mobile, then stop for immediate v1 promotion so the creator can play.",
+    policy.verification + " Run " + verify + ". " + policy.finish,
     depthMode === "fast-prototype" ? "Leave further work for a later turn."
       : "Phase 2 uses live evidence to refine visual defects and missing requirements while preserving the verified gameplay.",
     "",
@@ -1364,7 +1368,7 @@ function localAssetInstructions(tools: readonly LocalAssetTool[]): string[] {
   return [
     "Ready local pressmake_asset actions: " + tools.join(", ") + ". Respect the original asset restrictions.",
     ...(tools.includes("run_blender_asset_job")
-      ? ['Use only supported recipes from pressmake_context (action: "blender_capabilities") in verified isolation.'] : []),
+      ? ['Check pressmake_context (action: "blender_capabilities"). Use compatible recipes or sandboxed-script only with verified OS isolation.'] : []),
     ...(tools.includes("compile_environment_asset")
       ? ["Compile only relevant near geometry. For signage set materialHints entries signLabel=<original text>, locale=<language tag>, theme=<style>, palette=<#RRGGBB>. Repeat labels and colors per subject."] : []),
     "Bind returned slot paths with createConfiguredGltfLoader from @pressmake/three-runtime. Use LOD0/near for the focal view and appropriate lower LODs at distance. Verify decoding, on-screen placement, clearance and material roles. Report load failures.",

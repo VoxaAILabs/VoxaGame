@@ -1173,6 +1173,8 @@ export async function runDesktopAgentTurn(
         ? formatUnifiedToolGuidance({
             mode: turnMode,
             mediaPolicy,
+            bootstrapDepth: stageRouting?.stage === "bootstrap-playable" ? params.request.stageRouting?.depthMode : undefined,
+            refinement: Boolean(stageRouting && stageRouting.stage !== "bootstrap-playable"),
             blockedMediaKinds: params.request.blockedMediaKinds,
             engineId: params.project.engineId,
             toolSurface,

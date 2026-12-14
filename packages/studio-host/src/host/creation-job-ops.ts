@@ -1,3 +1,4 @@
+import { requiresRealisticLighting } from "@pressmake/protocol";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -90,6 +91,9 @@ interface PersistedSlotAdoptionsFile {
 }
 
 interface PersistedSlotRollbackEntry {
+  readonly projectId?: string;
+  readonly attemptId?: string;
+  readonly baseCasVersion?: number;
   readonly token: string;
   readonly slotId: string;
   readonly previousSlotRecord: PersistedSlotAdoptionRecord | null;
@@ -232,6 +236,9 @@ async function applySlotChange(ctx: OpenProjectSession, workspace: string, chang
     if (slot) updated = { ...slot, adoptedPath, adoptedHash };
     token = `rb_${randomUUID()}`;
     history.rollbacks[token] = {
+      projectId: ctx.project.projectId, baseCasVersion: adoption.expectedCasVersion,
+      ...(ctx.ledger.getProjectSyncState(ctx.project.projectId)?.activeAttemptId
+        ? { attemptId: ctx.ledger.getProjectSyncState(ctx.project.projectId)!.activeAttemptId! } : {}),
       token, slotId, previousSlotRecord: current ?? null, previousSlot: slot ?? null,
       jobKey: adoption.jobKey, adoptedPath, adoptedHash, createdAtIso: now,
     };
@@ -668,7 +675,7 @@ export async function blenderStageContext(executor: BlenderRunner | undefined, s
 
 function matchesSlot(slot: PersistedSlotAdoptionRecord | undefined, job: PersistedAssetJobRecord) {
   const primary = job.entries.find(e => e.lodTier === "near-0-30m") ?? job.entries[0];
-  return !!slot && !!primary && Array.isArray(slot.entries) && slot.slotId === job.slotId && slot.track === job.track &&
+  return !!slot && !!primary && slot.jobId === job.jobId && slot.outputRelDir === job.outputRelDir && Array.isArray(slot.entries) && slot.slotId === job.slotId && slot.track === job.track &&
     slot.jobKey === job.jobKey && slot.artifactDigestHex === job.artifactDigestHex &&
     slot.primaryGlbRelPath === primary.glbRelPath && canonicalJson(slot.entries) === canonicalJson(job.entries);
 }
@@ -852,6 +859,7 @@ export interface PrepareDeepStageTurnRoutingParams {
   readonly expectedCasVersion: number;
   readonly workerEpoch: number;
   readonly resumeJobId?: string;
+  readonly resumedCandidate?: { attemptId: string; sourceRev: string };
   readonly turnToken?: string;
   readonly sealedArtifact?: SealedArtifactSummary;
   readonly stageOverride?: DeepCreationStageId;
@@ -902,6 +910,9 @@ export async function prepareDeepStageTurnRoutingOp(
       return existing;
     }
     const gaps = detectHardRequirementGaps(originalPrompt);
+    if (ctx.project.engineId === "three-3d" && requiresRealisticLighting(originalPrompt)) {
+      gaps.hardConstraints.push("Realistic 3D lighting");
+    }
     const started = await CreationJobManager.start(ctx.canonicalWorkspaceDir, {
       projectId, originalPrompt, depthMode, hardConstraints: gaps.hardConstraints, unmetRequirements: gaps.unmetRequirements,
       ...(ctx.project.mediaPolicy ? { mediaPolicy: ctx.project.mediaPolicy } : {}),
@@ -980,7 +991,7 @@ export async function prepareDeepStageTurnRoutingOp(
     ...(params.preferredProviderId ? { preferredProviderId: params.preferredProviderId } : {}),
     ...(params.preferredModelId ? { preferredModelId: params.preferredModelId } : {}),
     boundedContextPrompt: isInitialCreate && stage === "bootstrap-playable"
-      ? bootstrapPlayableScope(receipt.originalPrompt, tools)
+      ? bootstrapPlayableScope(receipt.originalPrompt, tools, depthMode, ctx.project.engineId === "three-3d")
       : [
           stage === "asset-production" || stage === "targeted-refinement"
             ? assetUpgradeGuidance(ctx.project.engineId, receipt.hardConstraints, boundedTargetDefects, stage === "asset-production", tools)
@@ -1055,6 +1066,38 @@ export async function prepareDeepStageTurnRoutingOp(
     ...(params.signal ? { signal: params.signal } : {}),
   });
 
+  // The original rollback grant is stored outside the candidate. Reconstruct only for an
+  // authenticated failed v0 attempt whose exact sealed files also survived this publication.
+  async function restoreStagedGrants() {
+    const resume = params.resumedCandidate;
+    if (!isInitialCreate || expectedRevision !== 0 || !resume) return;
+    const failed = ctx.ledger.getFailedCandidate(projectId, resume.attemptId);
+    if (!failed || failed.baseRevision !== 0 || failed.baseCasVersion !== expectedCasVersion ||
+        failed.candidateSourceRev !== resume.sourceRev) return;
+    const priorBytes = await ctx.store.readSourceFile(resume.sourceRev, SLOT_ADOPTIONS_REL_PATH);
+    if (!priorBytes) return;
+    const rollbackFile = path.join(ctx.canonicalWorkspaceDir, SLOT_ROLLBACKS_REL_PATH);
+    await assertNoSymlinkPath(rollbackFile, { leaf: "file", allowMissing: true });
+    const history = await readJsonFileOrNull<PersistedSlotRollbacksFile>(rollbackFile);
+    if (!history) return;
+    const prior = JSON.parse(priorBytes.toString()) as PersistedSlotAdoptionsFile;
+    const snapshot = await ctx.store.openSourceSnapshot(resume.sourceRev);
+    const jobs = await host.getAssetProductionJobManager();
+    for (const job of jobs.getPersistedRecords()) {
+      const slot = prior?.slots?.[job.slotId];
+      if (staged.has(job.slotId) || job.adopted || !job.artifactDigestHex || !job.entries.length ||
+          !["completed", "reused_cache"].includes(job.status) || !matchesSlot(slot, job) ||
+          job.entries.some(lod => lod.slotId !== job.slotId || !lod.glbRelPath.startsWith(job.outputRelDir + "/") ||
+            !snapshot.files.some(file => file.path === lod.glbRelPath && file.sha256Hex === lod.glbSha256Hex))) continue;
+      const grant = Object.entries(history.rollbacks).find(([token, entry]) =>
+        token === entry.token && entry.projectId === projectId && entry.attemptId === failed.attemptId &&
+        entry.baseCasVersion === expectedCasVersion && entry.createdAtIso === slot!.adoptedAtIso &&
+        entry.slotId === job.slotId && entry.jobKey === job.jobKey && entry.adoptedPath === slot!.primaryGlbRelPath &&
+        job.entries.some(lod => lod.glbRelPath === entry.adoptedPath && lod.glbSha256Hex === entry.adoptedHash));
+      if (grant) staged.set(job.slotId, { jobKey: job.jobKey, token: grant[0], blenderJobReceipts: job.blenderJobReceipts });
+    }
+  }
+
   const flushStageReceipts = async (result: TurnExecutionResult) => {
     const history = [...runs.values()];
     const reported = history.at(-1) ?? startingReceipt;
@@ -1086,6 +1129,7 @@ export async function prepareDeepStageTurnRoutingOp(
             latest?.workerEpoch === workerEpoch && latest.casVersion === sync.casVersion &&
             latest.previewRev === sync.previewRev && !latest.activeAttemptId;
         };
+        if (stillPublished()) await restoreStagedGrants();
         await confirm(manager, revision, sync.casVersion, stillPublished);
       }
       const { artifactDigestHex: _claimed, unmetNote, ...telemetry } = reported;

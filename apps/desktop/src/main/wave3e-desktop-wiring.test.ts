@@ -297,7 +297,9 @@ describe("Wave 3E — Desktop Main runtime, WorkerBridge stageRouting, and IPC p
       expect(routing).toBeDefined();
       expect(routing.stage).toBe("bootstrap-playable");
       expect(routing.deepCreationBudget?.mode).toBe("deep-aaa");
-      expect(routing.boundedContextPrompt).toContain("First playable only.");
+      expect(routing.boundedContextPrompt).toContain("soft 4–8 minute first-pass target");
+      expect(routing.boundedContextPrompt).toContain("experienceProbe");
+      expect(routing.boundedContextPrompt).not.toMatch(/60s|Stop when promotable/);
       expect(routing.boundedContextPrompt).not.toContain("\\n");
       const request = runAgentTurn.mock.calls[0]![0].request;
       expect(request.userPrompt).toMatch(/^Phase 1[\s\S]*Create deep-aaa neon skyline level$/);

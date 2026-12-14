@@ -1,3 +1,4 @@
+import { firstPlayablePolicy, type CreationDepthMode } from "@pressmake/protocol";
 import type {
   CodexDynamicToolSpec,
   UnifiedHostToolCallbacks,
@@ -123,6 +124,8 @@ export type UnifiedAudioProviderInfo = {
 };
 
 export type UnifiedToolAvailability = {
+  bootstrapDepth?: CreationDepthMode | undefined;
+  refinement?: boolean | undefined;
   mode: UnifiedHostToolContext["mode"];
   mediaPolicy?: import("@pressmake/protocol").CreatorMediaPolicy | undefined;
   blockedMediaKinds?: UnifiedHostToolContext["blockedMediaKinds"];
@@ -304,14 +307,15 @@ export function formatUnifiedToolGuidance<T extends UnifiedToolAvailability>(ctx
     }
     lines.push(`- \`${spec.name}\`: actions = ${actionList}.`);
   }
-  if (ctx.mode === "execute") {
+  if (ctx.mode === "execute" && !ctx.refinement) {
+    const policy = ctx.bootstrapDepth && firstPlayablePolicy(ctx.bootstrapDepth, ctx.engineId === "three-3d", "");
     const godot = ctx.engineId === "godot-4";
     const grayboxTarget = godot ? "a runnable playable scene" : "a compiling, playable graybox (`src/main.ts`)";
     const keepCompilingTarget = godot ? "Keep the project runnable" : "Keep `src/main.ts` compiling";
     lines.push(
       "",
-      "[Progressive Live-Growth Workflow (60-Second First Playable)]",
-      `- Aim for ${grayboxTarget} in the first few edits (~60s). Start with the genre's main action, a readable outcome, and restart. When a playable template exists, evolve it in place.`,
+      policy ? "[First playable] " + policy.goal : "[Progressive Live-Growth Workflow (60-Second First Playable)]",
+      policy ? policy.verification : `- Aim for ${grayboxTarget} in the first few edits (~60s). Start with the genre's main action, a readable outcome, and restart. When a playable template exists, evolve it in place.`,
       ctx.blockedMediaKinds?.length
         ? `- ${keepCompilingTarget} between coherent edit batches. Follow the creator’s media restrictions throughout.`
         : `- ${keepCompilingTarget} between coherent edit batches, and hot-swap async generated assets one-by-one with a fallback.`,

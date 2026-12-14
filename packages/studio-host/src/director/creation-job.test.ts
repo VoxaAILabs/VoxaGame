@@ -75,6 +75,20 @@ afterEach(async () => {
   await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true }).catch(() => {})));
 });
 
+// The positive ship fixtures explicitly ask for reflections, so their simulated action
+// captures must carry the same lighting observations as a real successful renderer.
+function litScene(viewports: readonly { id: PlaytestEvidence["environments"][number]["viewportId"] }[]): NonNullable<PlaytestEvidence["sceneAudit"]> {
+  return {
+    schemaVersion: 2, probeDetected: true, passed: true, blockingDefectCodes: [], warningDefectCodes: [], defects: [],
+    viewports: viewports.map(({ id }) => ({
+      viewportId: id, schemaVersion: 2, probeDetected: true, environmentActive: true, activeLightCount: 2,
+      roughnessLayers: 3, shadowMapEnabled: true, activeShadowLightCount: 1, visibleShadowCasterCount: 2,
+      visibleShadowReceiverCount: 1, unlitOpaqueWorldMeshRatio: 0.02, unlitOpaqueWorldTriangleRatio: 0.01,
+      repeatedPrimitiveDressingInstances: 0, texturedWorldSurfaceCount: 3, defects: [],
+    })),
+  };
+}
+
 const COMPLEX_NEO_KYOTO_PROMPT = [
   "Build a photorealistic AAA open-world racing game inspired by Forza Horizon, using Blender, Three.js and WebGPU.",
   "Create a densely detailed Japanese metropolis with realistic wet asphalt reflections, dynamic rain-to-dusk weather transitions,",
@@ -877,6 +891,7 @@ describe("Wave 2D — Targeted Refinement Loop (<= 3 rounds), Ranked Defect Sele
           ]),
         );
         return {
+          sceneAudit: litScene(params.profile.viewports),
           evidenceId: `ev-p11-${Date.now()}-${Math.random().toString(16).slice(2, 6)}`,
           artifactDigestHex: params.artifact.artifactDigestHex,
           testSuiteVersion: PLAYTEST_SUITE_VERSION,
@@ -1275,6 +1290,7 @@ describe("Wave 2D — Targeted Refinement Loop (<= 3 rounds), Ranked Defect Sele
           ]),
         );
         return {
+          sceneAudit: litScene(params.profile.viewports),
           evidenceId: `ev-p12-${playtestSeq}-${Math.random().toString(16).slice(2, 6)}`,
           artifactDigestHex: params.artifact.artifactDigestHex,
           testSuiteVersion: PLAYTEST_SUITE_VERSION,

@@ -1,3 +1,4 @@
+import { requiresExperienceProbe, formatExperienceProbeSchemaHint } from "@pressmake/protocol";
 import { randomUUID } from "node:crypto";
 import { constants as fsConstants } from "node:fs";
 import { lstat, open, readFile, realpath, writeFile } from "node:fs/promises";
@@ -1410,11 +1411,13 @@ export class TurnOrchestrator {
             }
           }
 
-          const missingProbe = (options?.originalRequest || (options?.recordVisibleChat && baselineConstraints?.experienceProbe)) && !candidateDesign?.experienceProbe;
+          const missingProbe = requiresExperienceProbe({ originalCreate: Boolean(options?.originalRequest),
+            visibleTurn: Boolean(options?.recordVisibleChat), baselineHasProbe: Boolean(baselineConstraints?.experienceProbe) }) &&
+            !candidateDesign?.experienceProbe;
           if (designError || missingProbe ||
               (candidatePlaytestMode !== undefined && candidatePlaytestMode !== profile.gameplayMode)) {
             const validationError = designError ?? (missingProbe
-              ? "Define design-constraints.json.experienceProbe with the player's representative action and real desktop/touch controls, then verify its result."
+              ? "Define design-constraints.json.experienceProbe with the player's representative action and real desktop/touch controls, then verify its result. " + formatExperienceProbeSchemaHint()
               : `Unauthorized playtestMode change in src/config.json: candidate requested "${candidatePlaytestMode}", but project policy requires "${profile.gameplayMode}"`);
             if (round < maxAiRepairRounds && !options?.signal?.aborted) {
               repairAttempts = round + 1;
@@ -2479,6 +2482,9 @@ export async function verifyDesignConstraintsPreserved(params: {
       assertDesignLocksPreserved(protectedFields.data, params, false);
     }
     const details = parsed.error.issues.map(issue => `${issue.path.join(".")}: ${issue.message}`);
+    if (parsed.error.issues.some(issue => ["experienceProbe", "regressionProbes"].includes(String(issue.path[0])))) {
+      details.push(formatExperienceProbeSchemaHint());
+    }
     throw new DesignConstraintsValidationError("Invalid design-constraints.json: " + details.join("\n"));
   }
   assertDesignLocksPreserved(parsed.data, params, true);

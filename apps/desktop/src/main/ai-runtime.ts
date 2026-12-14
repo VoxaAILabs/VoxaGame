@@ -6,6 +6,7 @@ import path from "node:path";
 import { app } from "electron";
 import {
   BYOK_PRESETS,
+  inferFallbackModelCapabilities,
   runCliVisualCritic,
   BackgroundMediaJobManager,
   CodexServerPool,
@@ -468,7 +469,9 @@ export class DesktopAiRuntime {
           pin.account = probe.accountEmail;
         }
         timed.throwIfAborted();
-        text = await runCliVisualCritic({ providerId, modelId, timeoutMs: 150_000, ...(binaryPath ? { binaryPath } : {}) }, input, timed);
+        const effort = providerId === "codex-cli" ? settings.codex.reasoningEffort : settings.acp?.agents?.antigravity?.effort;
+        text = await runCliVisualCritic({ providerId, modelId, timeoutMs: 150_000,
+          ...(binaryPath ? { binaryPath } : {}), ...(effort ? { effort } : {}) }, input, timed);
       } else {
         phase = "identity";
         if (!byokEndpoint || !byokApiKey || byokEndpoint.providerId !== providerId) throw unavailable();
@@ -488,12 +491,26 @@ export class DesktopAiRuntime {
         if (url.protocol !== "https:" && !["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)) throw unavailable();
         timed.throwIfAborted();
         phase = "provider";
+        const body = visualCriticRequestBody(protocol, modelId, systemPrompt, userPrompt, frames);
+        const level = settings.byok.thinkingLevel;
+        if (level) {
+          const caps = inferFallbackModelCapabilities(modelId, protocol);
+          const supported = caps.thinkingLevelMap ? caps.thinkingLevelMap[level] : caps.reasoning ? level : undefined;
+          if (supported && google && caps.thinkingLevelMap && body.generationConfig) {
+            Object.assign(body.generationConfig, { thinkingConfig: { thinkingLevel: supported.toUpperCase() } });
+          } else if (supported && anthropic && caps.thinkingLevelMap) {
+            Object.assign(body, { thinking: { type: "adaptive" }, output_config: { effort: supported } });
+          } else if (supported && !google && !anthropic && level !== "max") {
+            const effort = level === "off" ? "none" : supported;
+            Object.assign(body, responses ? { reasoning: { effort } } : { reasoning_effort: effort, temperature: undefined });
+          }
+        }
         const result = await (this.fetchImpl ?? fetch)(url, {
           method: "POST", signal: timed, redirect: "error",
           headers: { "content-type": "application/json", ...(google ? { "x-goog-api-key": byokApiKey }
             : anthropic ? { "x-api-key": byokApiKey, "anthropic-version": "2023-06-01" }
             : { authorization: "Bearer " + byokApiKey }) },
-          body: JSON.stringify(visualCriticRequestBody(protocol, modelId, systemPrompt, userPrompt, frames)),
+          body: JSON.stringify(body),
         });
         if (!result.ok) throw Object.assign(unavailable(), { code: "HTTP_" + result.status });
         phase = "response";
