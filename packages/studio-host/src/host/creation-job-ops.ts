@@ -17,6 +17,7 @@ import {
   MAX_BLENDER_OUTPUT_BYTES,
   StageExecutionReceiptSchema,
   assertHonestStageReceipts,
+  truncateCreationDiagnostic,
   canonicalJson,
   defaultDeepCreationBudget,
   type BlenderCapabilityReport,
@@ -825,6 +826,7 @@ export interface DeepStageTurnContext {
   readonly stageRouting: CodingStageRoutingContext;
   readonly produceAsset: (spec: AssetProductionJobSpec, workspace: string) => Promise<PersistedAssetJobRecord>;
   readonly beginRun: () => void;
+  readonly finishRun: (runAttemptId: string, settled: boolean) => void;
   readonly recordStageReceipt: (receipt: StageExecutionReceipt) => void;
   readonly flushStageReceipts: (result: TurnExecutionResult) => Promise<void>;
   readonly emitProgress: (attemptId?: string) => LiveStageProgressSnapshot;
@@ -1012,6 +1014,8 @@ export async function prepareDeepStageTurnRoutingOp(
 
   // Provider telemetry is provisional until the host seals this attempt.
   let repairIndex = -1;
+  let invalidRun = false;
+  let settledRuns = 0;
   const runs = new Map<number, StageExecutionReceipt>();
   const emitProgress = (attemptId?: string): LiveStageProgressSnapshot =>
     emitLiveStageProgressForProjectOp(host, ctx, manager, {
@@ -1020,16 +1024,19 @@ export async function prepareDeepStageTurnRoutingOp(
     });
 
   const recordStageReceipt = (rawReceipt: StageExecutionReceipt): void => {
-    const parsed = StageExecutionReceiptSchema.parse(rawReceipt);
+    const parsed = StageExecutionReceiptSchema.parse(rawReceipt.unmetNote
+      ? { ...rawReceipt, unmetNote: truncateCreationDiagnostic(rawReceipt.unmetNote) } : rawReceipt);
     assertHonestStageReceipts([parsed]);
     if (ctx.activeCreationJob !== entry) return;
-    if (parsed.stage !== stage || (parsed.attemptId && parsed.attemptId !== attemptId)) {
+    const previous = runs.get(repairIndex);
+    if (parsed.stage !== stage || (parsed.attemptId && parsed.attemptId !== attemptId) ||
+        (previous?.runId && parsed.runId !== previous.runId)) {
+      invalidRun = true;
       runs.set(repairIndex, { ...startingReceipt, status: "failed", unmetNote: "Receipt identity mismatch" });
       return;
     }
-    const previous = runs.get(repairIndex);
     if (previous && (previous.status === "failed" || previous.status === "cancelled" ||
-        previous.status === "skipped_unmet" || (previous.runId && parsed.runId !== previous.runId))) return;
+        previous.status === "skipped_unmet" || previous.status === "paused")) return;
     // Callback and return report the same run, including engineering retries.
     runs.set(repairIndex, { ...parsed, attemptId, repairIndex: Math.max(0, repairIndex) });
     entry.waitingFor = "verification";
@@ -1055,11 +1062,16 @@ export async function prepareDeepStageTurnRoutingOp(
           (sync.activeAttemptId !== null && sync.activeAttemptId !== attemptId) ||
           sync.casVersion !== (result.publication?.casVersion ?? expectedCasVersion) ||
           (sync.previewRev ?? 0) !== (result.revision?.revision ?? expectedRevision)) return;
-      if (result.committed && result.revision && !result.workspaceSyncPending &&
-          !params.signal?.aborted && result.evidence?.promotable &&
-          result.evidence.artifactDigestHex === result.revision.artifactDigestHex &&
-          sync.casVersion === expectedCasVersion + 1 && sync.previewRev === expectedRevision + 1 &&
-          ctx.ledger.getAttemptByCommandId(result.revision.commandId)?.attemptId === attemptId) {
+      const { revision, publication } = result;
+      const published = revision && ctx.ledger.getRevision(projectId, revision.revision);
+      const proof = published && ctx.ledger.getEvidence(published.evidenceId);
+      const verifiedPublication = result.committed && revision && publication && !result.workspaceSyncPending &&
+        !params.signal?.aborted && sync.casVersion === expectedCasVersion + 1 && sync.previewRev === expectedRevision + 1 &&
+        published?.artifactDigestHex === revision.artifactDigestHex && published.sourceRev === revision.sourceRev &&
+        ctx.ledger.getAttemptByCommandId(published.commandId)?.attemptId === attemptId &&
+        proof?.promotable && proof.artifactDigestHex === revision.artifactDigestHex &&
+        (!result.evidence || (result.evidence.promotable && result.evidence.artifactDigestHex === proof.artifactDigestHex));
+      if (verifiedPublication) {
         const stillPublished = () => {
           const latest = ctx.ledger.getProjectSyncState(projectId);
           return !params.signal?.aborted && ctx.activeCreationJob === entry && host.getActiveProject() === ctx &&
@@ -1067,47 +1079,48 @@ export async function prepareDeepStageTurnRoutingOp(
             latest?.workerEpoch === workerEpoch && latest.casVersion === sync.casVersion &&
             latest.previewRev === sync.previewRev && !latest.activeAttemptId;
         };
-        await confirm(manager, result.revision, sync.casVersion, stillPublished);
+        await confirm(manager, revision, sync.casVersion, stillPublished);
       }
-      const { artifactDigestHex: claimed, unmetNote, ...telemetry } = reported;
+      const { artifactDigestHex: _claimed, unmetNote, ...telemetry } = reported;
+      const actions = history.flatMap(run => run.attemptActions ?? []);
       const failures = history.flatMap(run => run.attemptFailures ?? []);
-      const unsafe = history.some(run => (run.artifactDigestHex && run.artifactDigestHex !== result.revision?.artifactDigestHex) ||
-        run.status === "failed" || run.status === "cancelled" ||
-        run.status === "skipped_unmet") || failures.some(name => !/^(pressmake_)?playtest_candidate$/.test(name));
+      // The final verified artifact supersedes failed candidate probes and optional
+      // asset jobs. Other failures still require a successful retry of that operation.
+      // Unknown violations (e.g. unauthorized_write) must continue to block handoff.
+      const recovered = (name: string) =>
+        /^(pressmake_)?(playtest_candidate|play_session|simulate_game|run_blender_asset_job|compile_environment_asset)$/.test(name) ||
+        (/^(pressmake_|godot_|asset\.|audio\.)/.test(name) && actions.includes(name));
+      const settled = !invalidRun && settledRuns > 0 && settledRuns === repairIndex + 1;
+      const unsafe = !settled || failures.some(name => !recovered(name)) || history.some(run =>
+        (run.artifactDigestHex && run.artifactDigestHex !== result.revision?.artifactDigestHex) ||
+        run.status === "cancelled" || run.status === "paused" || run.status === "skipped_unmet");
       if (history.length) await manager.checkpoint({ runs: [...(receipt.runs ?? []), ...history].slice(-64) });
       let status = reported.status;
-      const revision = result.revision;
-      const proof = result.evidence;
-      if (status === "completed" || status === "pending" || status === "running") {
-        if (unsafe || !result.committed || !revision || !result.publication || params.signal?.aborted ||
-            result.workspaceSyncPending || (claimed && claimed !== revision.artifactDigestHex) ||
-            sync.casVersion !== expectedCasVersion + 1 || revision.revision !== expectedRevision + 1 ||
-            ctx.ledger.getAttemptByCommandId(revision.commandId)?.attemptId !== attemptId ||
-            ctx.ledger.getRevision(projectId, revision.revision)?.artifactDigestHex !== revision.artifactDigestHex) {
+      if (status === "completed" || status === "pending" || status === "running" ||
+          (status === "failed" && settled && (stage === "bootstrap-playable" || stage === "targeted-refinement"))) {
+        if (unsafe || !verifiedPublication || params.signal?.aborted) {
           status = result.errorCode === "CANCELLED" || params.signal?.aborted || history.some(r => r.status === "cancelled") ? "cancelled" : "failed";
         } else {
           let proven = false;
-          if (proof?.promotable && proof.artifactDigestHex === revision.artifactDigestHex) {
-            if (stage === "final-ship-gate") {
-              proven = proof.verificationTrack === "full_gate" && !proof.needsFullShipCheck &&
-                proof.visualDeliveryStatus === "visual_passed";
-            } else if (stage === "visual-critic") {
-              proven = proof.visualDeliveryStatus === "visual_passed";
-            } else if (stage === "bootstrap-playable") {
-              proven = proof.verificationLevel === "gameplay_verified" && !proof.needsFullShipCheck &&
-                proof.playabilityStatus !== "failed" && revision.sourceRev !== result.publication.baseSourceRev;
-            } else if (revision.sourceRev !== result.publication.baseSourceRev) {
-              const [before, after] = await Promise.all([
-                ctx.store.openSourceSnapshot(result.publication.baseSourceRev),
-                ctx.store.openSourceSnapshot(revision.sourceRev),
-              ]);
-              const prior = new Map(before.files.map(file => [file.path, file.sha256Hex]));
-              proven = after.files.some(file =>
-                file.bytes > 0 && prior.get(file.path) !== file.sha256Hex &&
-                (stage === "asset-production"
-                  ? [...staged.keys()].some(slot => file.path.startsWith("assets/blender/jobs/" + slot + "/") || file.path.startsWith("assets/env/jobs/" + slot + "/"))
-                  : /^(src|assets)\//.test(file.path) && file.path !== "assets/slot-adoptions.json"));
-            }
+          if (stage === "final-ship-gate") {
+            proven = proof.verificationTrack === "full_gate" && !proof.needsFullShipCheck &&
+              proof.visualDeliveryStatus === "visual_passed";
+          } else if (stage === "visual-critic") {
+            proven = proof.visualDeliveryStatus === "visual_passed";
+          } else if (stage === "bootstrap-playable") {
+            proven = proof.verificationLevel === "gameplay_verified" && !proof.needsFullShipCheck &&
+              proof.playabilityStatus !== "failed" && revision.sourceRev !== publication.baseSourceRev;
+          } else if (revision.sourceRev !== publication.baseSourceRev) {
+            const [before, after] = await Promise.all([
+              ctx.store.openSourceSnapshot(publication.baseSourceRev),
+              ctx.store.openSourceSnapshot(revision.sourceRev),
+            ]);
+            const prior = new Map(before.files.map(file => [file.path, file.sha256Hex]));
+            proven = after.files.some(file =>
+              file.bytes > 0 && prior.get(file.path) !== file.sha256Hex &&
+              (stage === "asset-production"
+                ? [...staged.keys()].some(slot => file.path.startsWith("assets/blender/jobs/" + slot + "/") || file.path.startsWith("assets/env/jobs/" + slot + "/"))
+                : /^(src|assets)\//.test(file.path) && file.path !== "assets/slot-adoptions.json"));
           }
           status = proven ? "completed" : "failed";
         }
@@ -1118,9 +1131,10 @@ export async function prepareDeepStageTurnRoutingOp(
         inputTokens: history.reduce((n, run) => n + (run.inputTokens ?? 0), 0),
         outputTokens: history.reduce((n, run) => n + (run.outputTokens ?? 0), 0),
         estimatedCostUsd: history.reduce((n, run) => n + (run.estimatedCostUsd ?? 0), 0),
+        ...(actions.length ? { attemptActions: actions.slice(-128) } : {}),
         attemptFailures: failures.slice(-128),
         ...(status === "completed" ? { artifactDigestHex: revision!.artifactDigestHex }
-          : { unmetNote: (result.errorMessage || unmetNote || "Awaiting verified stage output").slice(0, 500) }),
+          : { unmetNote: truncateCreationDiagnostic(result.errorMessage || unmetNote || "Awaiting verified stage output") }),
       });
     });
   };
@@ -1131,6 +1145,10 @@ export async function prepareDeepStageTurnRoutingOp(
   pulse.unref();
   return {
     beginRun: () => { ++repairIndex; entry.waitingFor = "entry"; },
+    finishRun: (runAttemptId, settled) => {
+      if (!settled || runAttemptId !== attemptId) invalidRun = true;
+      else ++settledRuns;
+    },
     manager,
     router,
     depthMode,

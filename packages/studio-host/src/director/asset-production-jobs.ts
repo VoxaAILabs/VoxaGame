@@ -16,6 +16,7 @@ import {
   assertSafeRelativePosixPath,
   canRunBlenderJobMode,
   canonicalJson,
+  truncateCreationDiagnostic,
   computeBlenderJobKeyPayload,
   isValidSha256Hex,
   type ActiveAssetJobSnapshot,
@@ -1130,7 +1131,7 @@ export class AssetProductionJobManager {
           if (adoption.adopted) {
             completedRecord = this.persistedByJobKey.get(jobKey) ?? completedRecord;
           } else if (adoption.reason) {
-            this.unmetRequirements.add(`${slotId}: Slot adoption deferred (${adoption.reason})`);
+            this.unmetRequirements.add(truncateCreationDiagnostic(`${slotId}: Slot adoption deferred (${adoption.reason})`));
           }
         }
         return completedRecord;
@@ -1161,7 +1162,7 @@ export class AssetProductionJobManager {
       const validatedReceipt = CompiledEnvironmentAssetReceiptSchema.parse(receipt);
       for (const unmet of validatedReceipt.unmetCapabilities) {
         const trimmed = unmet.trim();
-        if (trimmed) this.unmetRequirements.add(`${slotId}: ${trimmed}`);
+        if (trimmed) this.unmetRequirements.add(truncateCreationDiagnostic(`${slotId}: ${trimmed}`));
       }
       if (validatedReceipt.status !== "compiled") {
         const reason =
@@ -1229,7 +1230,7 @@ export class AssetProductionJobManager {
         if (adoption.adopted) {
           completedRecord = this.persistedByJobKey.get(jobKey) ?? completedRecord;
         } else if (adoption.reason) {
-          this.unmetRequirements.add(`${slotId}: Slot adoption deferred (${adoption.reason})`);
+          this.unmetRequirements.add(truncateCreationDiagnostic(`${slotId}: Slot adoption deferred (${adoption.reason})`));
         }
       }
       return completedRecord;
@@ -1377,7 +1378,8 @@ export class AssetProductionJobManager {
     readonly blenderReceipt?: BlenderAssetJobReceipt;
     readonly environmentReceipt?: CompiledEnvironmentAssetReceipt;
   }): PersistedAssetJobRecord {
-    this.unmetRequirements.add(params.unmetRequirement);
+    const unmetRequirement = truncateCreationDiagnostic(params.unmetRequirement);
+    this.unmetRequirements.add(unmetRequirement);
     const record = PersistedAssetJobRecordSchema.parse({
       jobKey: params.jobKey,
       jobId: params.jobId,
@@ -1392,7 +1394,7 @@ export class AssetProductionJobManager {
       adopted: false,
       reusedFromCache: false,
       errorMessage: params.errorMessage.slice(0, 1000),
-      unmetRequirement: params.unmetRequirement.slice(0, 500),
+      unmetRequirement,
       updatedAtIso: new Date().toISOString(),
     });
     // A rejected replay must never erase the published receipt or its undo token.

@@ -146,7 +146,6 @@ import {
   type ResolvedOperationInvocation,
 } from "./operation-registry.js";
 import {
-  resolveUnifiedToolDispatch,
   COMPILE_ENVIRONMENT_ASSET_ACTION,
   UNIFIED_READ_ONLY_TOOLS,
   UNIFIED_TOOL_NAMES,
@@ -1632,10 +1631,16 @@ export async function executeUnifiedHostTool(
   requestedToolName: string,
   requestedArgs: Record<string, unknown>,
 ): Promise<UnifiedHostToolResult> {
-  const result = await executeUnifiedHostToolInner(ctx, requestedToolName, requestedArgs);
-  if (ctx.mode === "execute" && ctx.callbacks?.onStageAction) {
-    const dispatch = resolveUnifiedToolDispatch(requestedToolName, requestedArgs);
-    if (dispatch && !dispatch.readOnly) ctx.callbacks.onStageAction(dispatch.legacyToolName, result.ok);
+  const { operationId, impactScope: _scope, permission, idempotent: _idempotent, viaQuarantinedLegacySurface: _legacy, ...result } =
+    await DEFAULT_OPERATION_REGISTRY.executeOperation(ctx, requestedToolName, requestedArgs, executeHostOperation);
+  // Codex dynamic calls, MCP and Pi all pass here, even when the provider only
+  // reports an outer exec. Use the actual dispatch, including legacy aliases.
+  if (ctx.mode === "execute" && !ctx.signal?.aborted && ctx.callbacks?.onStageAction &&
+      operationId && permission !== "denied") {
+    const operation = DEFAULT_OPERATION_REGISTRY.get(operationId);
+    if (operation && !operation.readOnly) {
+      ctx.callbacks.onStageAction(operation.legacyAlias ?? operation.directInvocationName ?? operationId, result.ok);
+    }
   }
   if (ctx.mode === "execute" && !ctx.signal?.aborted && ctx.callbacks?.drainMediaReadyNotices) {
     const rawNotices = ctx.callbacks.drainMediaReadyNotices();
@@ -2479,16 +2484,6 @@ async function executeRunBlenderAssetJobOperation(
       text: `Error: ${err instanceof Error ? err.message : String(err)}`,
     };
   }
-}
-
-async function executeUnifiedHostToolInner(
-  ctx: UnifiedHostToolContext,
-  requestedToolName: string,
-  requestedArgs: Record<string, unknown>,
-): Promise<UnifiedHostToolResult> {
-  const { operationId: _, impactScope: _scope, permission: _permission, idempotent: _idempotent, viaQuarantinedLegacySurface: _legacy, ...result } =
-    await DEFAULT_OPERATION_REGISTRY.executeOperation(ctx, requestedToolName, requestedArgs, executeHostOperation);
-  return result;
 }
 
 async function executeHostOperation(

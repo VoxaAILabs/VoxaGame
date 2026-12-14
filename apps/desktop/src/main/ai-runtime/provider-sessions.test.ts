@@ -1,10 +1,12 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   AiSettingsSchema,
   MockSessionSnapshotSchema,
+  PLAYTEST_SUITE_VERSION,
+  PlaytestEvidenceSchema,
   StageExecutionReceiptSchema,
   assertHonestStageReceipts,
   resolveEffectiveTurnEffort,
@@ -13,8 +15,10 @@ import {
   type ProjectMeta,
   type StageExecutionReceipt,
 } from "@pressmake/protocol";
-import { AcpCodingSession, BackgroundMediaJobManager, CodexServerPool, PiCodingSession } from "@pressmake/agent";
-import { MediaJobJournal } from "@pressmake/core";
+import { AcpCodingSession, BackgroundMediaJobManager, CodexCodingSession, CodexServerPool, HostMcpBridge, PiCodingSession } from "@pressmake/agent";
+import { MediaJobJournal, createRestrictedWorkspaceOps, encodePngRgba } from "@pressmake/core";
+import { sha256Hex } from "@pressmake/protocol/node";
+import { StudioHost, loadCreationJobReceipt } from "@pressmake/studio-host";
 import {
   buildStageExecutionReceipt,
   collectConfiguredDesktopStageCandidates,
@@ -141,6 +145,166 @@ function makeSettledRunResult(provider: string, modelId: string): CodingRunResul
 }
 
 describe("Wave 3C — Desktop Staged Provider Session Routing & Honest Execution Receipts", () => {
+  it("publishes v1, blind review and staging self-review to v2 with MCP inside exec and zero provider tool items", async () => {
+    const rootDir = await mkdtemp(path.join(os.tmpdir(), "pm-codex-exec-"));
+    tempDirs.push(rootDir);
+    const dir = path.join(rootDir, "project");
+    const modelId = "gpt-6.3-astra";
+    const runtime = makeMockHost({ rootDir, secrets: {}, settings: AiSettingsSchema.parse({
+      activeEngine: "codex-cli", codex: { enabled: true, modelId },
+    }) });
+    const screenshots: string[] = [];
+    const prompts: string[] = [];
+    const prompt = "Build a detailed 3D night rally game with street lamps.";
+    // Simulate only the provider. No item/started, item/completed or MCP stream
+    // events. The real HTTP bridge executes operations against the active grant.
+    vi.spyOn(CodexCodingSession.prototype, "run").mockImplementation(async (req, _emit, callbacks) => {
+      const refining = req.stageRouting!.stage === "targeted-refinement";
+      prompts.push(req.stageRouting!.stage);
+      if (refining) expect(req.userAttachments!.length).toBeGreaterThan(1);
+      const ops = createRestrictedWorkspaceOps(req.workspaceDir);
+      const design = JSON.parse(await ops.readText("design-constraints.json"));
+      design.experienceProbe = { action: "Accelerate the vehicle", expected: "Car moves forward",
+        desktop: [{ type: "key", code: "KeyW", holdMs: 250 }], mobile: [{ type: "tap", at: { x: 0.5, y: 0.5 } }] };
+      await ops.writeText("design-constraints.json", JSON.stringify(design));
+      const config = JSON.parse(await ops.readText("src/config.json"));
+      if (!refining) {
+        config.specs.push({ key: "lampCount", type: "number", label: "Lamps", category: "presentation",
+          defaultValue: 1, min: 1, max: 10, step: 1 });
+        config.values.lampCount = 1;
+        await ops.writeText("src/config.json", JSON.stringify(config));
+      }
+      await ops.writeText("src/main.ts", await ops.readText("src/main.ts") + "\nconsole.info('lamps-" + req.nextRevision + "');\n");
+      const bridge = await HostMcpBridge.start({
+        workspaceDir: req.workspaceDir, ops, mode: "execute", toolSurface: "unified", engineId: "three-3d",
+        callbacks: callbacks!, writeConfigFile: false,
+      });
+      const call = async (name: string, args: object) => {
+        const response = await fetch(bridge.url, {
+          method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + bridge.authToken },
+          body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
+        });
+        const payload = await response.json() as { result: { isError?: boolean; content: { type: string; text?: string }[] } };
+        return payload.result;
+      };
+      try {
+        const attempt = await call("pressmake_verify", { action: "play_session", sessionAction: "open" });
+        expect(attempt.isError).toBe(true);
+        const update = await call("pressmake_tuning", { patch: { lampCount: refining ? 8 : 4 } });
+        expect(update.isError, update.content[0]?.text).toBeFalsy();
+        const checked = await call("pressmake_verify", { action: "playtest_candidate" });
+        expect(checked.isError, checked.content[0]?.text).toBeFalsy();
+        expect(checked.content.some(item => item.type === "image")).toBe(true);
+        const summary = JSON.parse(checked.content[0]!.text!);
+        expect(summary.promotable).toBe(true);
+        screenshots.push(summary.artifactDigestHex);
+      } finally { await bridge.close(); }
+      return { ...makeSettledRunResult("codex-cli", modelId), attemptId: req.attemptId };
+    });
+    let reviews = 0;
+    const host = new StudioHost({
+      blenderExecutor: null, maxVisualRefinementRounds: 1,
+      codingSessionFactory: ({ project, workspaceDir, playtestCandidate, onStageReceipt }) => ({
+        adapterKind: "mock", async cancel() {}, async awaitSettled() {}, async restore() {},
+        async exportSnapshot() { return makeSettledRunResult("codex-cli", modelId).snapshot; },
+        run: (request, onEvent) => runDesktopStagedAgentTurn(runtime, makeMockMediaExecutor(),
+          { project, workspaceDir, request, toolSurface: "unified" },
+          { stage: request.stageRouting!.stage, ...(onStageReceipt ? { onStageReceipt } : {}) }, onEvent ?? (() => {}),
+          request.signal ?? new AbortController().signal, async ({ action }) => ({ ok: false, action }), async opts => {
+            const { qualityAssessment, ...result } = await playtestCandidate!(opts);
+            return { ...result, ...(qualityAssessment ? { qualityAssessment } : {}) };
+          }),
+      }),
+      visualCriticAdapter: {
+        modelId: "blind-critic", requiresDualViewport: true,
+        async evaluateBlindFrames(packet) {
+          expect(packet.frames).toHaveLength(8);
+          const passed = ++reviews === 2;
+          const score = passed ? 94 : 30;
+          return {
+            dimensionScores: ["composition_spatial_depth", "geometry_proportion", "lighting_pbr_reflections",
+              "atmosphere_color_cohesion", "motion_camera_craft", "gameplay_readability"]
+              .map(dimension => ({ dimension, score, rationale: "Road and lamp details" })),
+            overallScore: score, minCriticalScore: score, confidence: 0.95,
+            defects: passed ? [] : [{ defectId: "street", severity: "blocker", dimension: "geometry_proportion",
+              frameIds: ["Frame 1"], observedProblem: "Missing street lamps", regionHint: "Road",
+              targetSlotOrModule: "street-lamps", reproducibleCheck: "Look at the street" }],
+            unmetUserRequirements: passed ? [] : ["Street lamps"],
+            decision: passed ? "visual_passed" : "needs_targeted_refinement",
+          };
+        },
+        async compareBlindPairwise(packet) {
+          const left = packet.presentedOrder[0] === "B";
+          return { winner: left ? "left" : "right", scoreDelta: left ? -12 : 12, rationale: "Better lighting" };
+        },
+      },
+      playtest: {
+        suiteVersion: PLAYTEST_SUITE_VERSION,
+        async run(p) {
+          const digest = p.artifact.artifactDigestHex;
+          await mkdir(path.join(p.evidenceOutputDir, "frames"), { recursive: true });
+          const manifests = await Promise.all(p.profile.viewports.map(async vp => ({
+            schemaVersion: 2, artifactDigestHex: digest, seed: p.seed, backend: "webgpu", exposure: 1, qualityTier: "high",
+            viewport: { id: vp.id, width: vp.width, height: vp.height, dpr: 1 },
+            frames: await Promise.all(["clean_frame", "hud_frame", "hud_frame", "burst_frame"].map(async (kind, i) => {
+              const id = vp.id + "-" + i;
+              const file = path.join(p.evidenceOutputDir, "frames", id + ".png");
+              const image = encodePngRgba({ width: 2, height: 2, rgba: new Uint8Array(16).fill(
+                Number.parseInt(digest.slice(0, 2), 16) + i + (vp.id === "desktop" ? 10 : 0)) });
+              await writeFile(file, image);
+              return { id, kind, cameraLabel: "gameplay", tick: i, timestampMs: i * 16,
+                relPath: path.relative(p.evidenceBaseDir!, file).split(path.sep).join("/"), sha256Hex: sha256Hex(image) };
+            })),
+          })));
+          const frames = manifests.map(m => path.join(p.evidenceBaseDir!, m.frames[0]!.relPath));
+          return PlaytestEvidenceSchema.parse({
+            evidenceId: crypto.randomUUID(), artifactDigestHex: digest, seed: p.seed, startSceneId: p.startSceneId,
+            testSuiteVersion: PLAYTEST_SUITE_VERSION, gameplayMode: p.profile.gameplayMode ?? "action",
+            verificationLevel: "gameplay_verified", verificationTrack: "full_gate", promotable: true, hookDetected: true,
+            playabilityStatus: "verified", visualGateMode: "visual-review-v2", visualDeliveryStatus: "pending_visual_review",
+            experienceProbe: p.profile.experienceProbe, visualReviewEvidence: manifests[0], visualReviewManifests: manifests,
+            environments: p.profile.viewports.map(vp => ({ browserName: "chromium", browserVersion: "136",
+              gpuBackend: "angle-metal", renderMode: "hardware", webgl2Available: true, viewportId: vp.id,
+              viewportWidth: vp.width, viewportHeight: vp.height, frameTiming: { source: "webgpu-submit",
+                firstSceneFrameMs: 410, frameCount: 180, steadyIntervals: 170, over50ms: 0,
+                steadyP50Ms: 16.7, steadyP95Ms: 16.7, steadyP99Ms: 16.8 } })),
+            assertions: p.profile.viewports.flatMap((vp, i) =>
+              [...new Set([...p.profile.mandatoryAssertions, "representative_action_replayed"])].map(id =>
+                ({ id, name: id, viewportId: vp.id, passed: true, mandatory: true, screenshotPath: frames[i] }))),
+            contactSheetPaths: frames, consoleErrors: [], waivedConsoleErrors: [], pageErrors: [],
+            durationMs: 20, createdAt: new Date().toISOString(),
+          });
+        },
+      },
+    });
+    try {
+      const opened = await host.createProject({ targetDir: dir, name: "Rally", engineId: "three-3d",
+        skeletonId: "blank", autoBootstrapV1: false });
+      const ids = { projectId: opened.project.projectId, projectSessionId: opened.projectSessionId };
+      const first = await host.submitAgentTurn({ ...ids, expectedRevision: 0, expectedCasVersion: 0, prompt });
+      expect(first.committed, first.errorMessage).toBe(true);
+      expect(first.revision?.revision).toBe(1);
+      await host.awaitCreationReview();
+      const receipt = (await loadCreationJobReceipt(dir))!;
+      expect(receipt.stageReceipts?.map(r => [r.stage, r.status]), JSON.stringify(receipt.stageReceipts)).toEqual([
+        ["bootstrap-playable", "completed"], ["visual-critic", "completed"], ["targeted-refinement", "completed"],
+      ]);
+      expect(prompts).toEqual(["bootstrap-playable", "targeted-refinement"]);
+      expect(receipt.activeDraftRevision).toBe(2);
+      for (const revision of [1, 2]) {
+        const { evidence } = await host.getRevisionEvidence({ ...ids, revision });
+        expect(evidence).toMatchObject({ promotable: true, verificationLevel: "gameplay_verified",
+          artifactDigestHex: screenshots[revision - 1] });
+        const stage = receipt.stageReceipts!.find(r => r.stage === prompts[revision - 1])!;
+        expect(stage).toMatchObject({ artifactDigestHex: evidence.artifactDigestHex, actualProviderId: "codex-cli",
+          attemptActions: ["pressmake_update_tuning_config", "pressmake_playtest_candidate"],
+          attemptFailures: ["pressmake_play_session"] });
+        expect(stage.unmetNote).toBeUndefined();
+      }
+      expect(JSON.parse(await readFile(path.join(dir, "src/config.json"), "utf8")).values.lampCount).toBe(8);
+    } finally { await host.close(); runtime.getOrOpenMediaJobJournal().close(); }
+  });
+
   it("forwards separately routed stages to ACP and keeps the creator's configured xhigh tier intact", async () => {
     const rootDir = await mkdtemp(path.join(os.tmpdir(), "pm-stage-effort-"));
     tempDirs.push(rootDir);
@@ -183,6 +347,7 @@ describe("Wave 3C — Desktop Staged Provider Session Routing & Honest Execution
     const result = await runDesktopStagedAgentTurn(host, makeMockMediaExecutor(), makeTurnRequest(rootDir),
       { stage }, () => {}, new AbortController().signal);
     expect(result.stageReceipt).toMatchObject({ status: "pending", attemptId: "att-stage-1",
+      attemptActions: ["pressmake_playtest_candidate"],
       attemptFailures: ["pressmake_playtest_candidate"], inputTokens: 1200, estimatedCostUsd: 0.012 });
     host.getOrOpenMediaJobJournal().close();
   });
