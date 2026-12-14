@@ -1,5 +1,13 @@
+import { createContext, runInContext } from "node:vm";
 import { RuntimeEnvironmentInfoSchema } from "@pressmake/protocol";
 import { describe, expect, it, vi } from "vitest";
+import {
+  IN_PAGE_ARM_INPUT_DELIVERY_FN,
+  IN_PAGE_FINISH_ACTION_TIMING_FN,
+  IN_PAGE_INSTALL_GAMEPLAY_CANVAS_PROBE_FN,
+  IN_PAGE_PAUSE_ACTION_TIMING_FN,
+  IN_PAGE_READ_GAMEPLAY_CANVAS_FN,
+} from "./core-assertions.js";
 import {
   armRepresentativeCadence,
   auditFixedStepPresentation,
@@ -8,6 +16,69 @@ import {
   summarizeFrameCadence,
   summarizeRepresentativeCadence,
 } from "./frame-cadence.js";
+it("counts all scene draws but excludes capture and restart gaps without filtering genuine gameplay stalls", async () => {
+  let now = 0;
+  let raf: (() => void) | undefined;
+  class Gl {
+    drawArrays() {}
+    isContextLost() { return false; }
+    getExtension() { return null; }
+    getParameter() { return "MockGL"; }
+  }
+  const gl = new Gl();
+  class Canvas {
+    width = 1280;
+    height = 720;
+    getContext(_kind: string) { return gl; }
+    getBoundingClientRect() { return { left: 0, top: 0, right: this.width, bottom: this.height }; }
+    toDataURL() { return ""; }
+  }
+  const canvas = new Canvas();
+  const host = Object.assign(new EventTarget(), {
+    WebGL2RenderingContext: Gl,
+    requestAnimationFrame(callback: () => void) { raf = callback; return 1; },
+    cancelAnimationFrame() { raf = undefined; },
+    setTimeout, clearTimeout,
+    __PRESSMAKE__: { getSnapshot: () => ({ phase: "playing", seed: 42, sceneId: "main", tick: Math.floor(now / 16), recentEvents: [] }) },
+  });
+  const page = createContext({
+    window: host, HTMLCanvasElement: Canvas, innerWidth: 1280, innerHeight: 720, structuredClone,
+    performance: { now: () => now },
+    document: { querySelectorAll: () => [canvas], timeline: { get currentTime() { return now; } } },
+  });
+  runInContext(IN_PAGE_INSTALL_GAMEPLAY_CANVAS_PROBE_FN, page);
+  canvas.getContext("webgl2");
+  const draw = (ms: number) => {
+    now += ms;
+    gl.drawArrays();
+    gl.drawArrays(); // multiple calls in one document frame
+    raf?.();
+  };
+  const read = () => runInContext(IN_PAGE_READ_GAMEPLAY_CANVAS_FN, page).frameTiming;
+  for (let i = 0; i < 8; i++) draw(120); // cold start and pipeline compilation
+  runInContext(IN_PAGE_ARM_INPUT_DELIVERY_FN, page);
+  host.dispatchEvent(new Event("keydown")); // untrusted
+  draw(300); // before-input screenshot
+  expect(read()).toMatchObject({ frameCount: 9, steadyIntervals: 0 });
+  const event = new Event("keydown");
+  Object.defineProperty(event, "isTrusted", { value: true });
+  host.dispatchEvent(event);
+  draw(100);
+  for (let i = 0; i < 20; i++) draw(i < 2 ? 65 : 16);
+  runInContext(IN_PAGE_PAUSE_ACTION_TIMING_FN, page);
+  draw(400); // action screenshot and host readback
+  expect(read()).toMatchObject({ steadyIntervals: 20, over50ms: 2 });
+  const finish = runInContext(IN_PAGE_FINISH_ACTION_TIMING_FN, page);
+  draw(350); // fresh timestamp after capture
+  for (let i = 0; i < 80; i++) draw(16);
+  await finish;
+  draw(500); // restart and stepped visual audit
+  expect(read()).toEqual({
+    source: "webgl-default-draw", firstSceneFrameMs: 120, frameCount: 113,
+    steadyIntervals: 100, steadyP50Ms: 16, steadyP95Ms: 16, steadyP99Ms: 65, over50ms: 2,
+  });
+});
+
 describe("opt-in frame cadence diagnostic", () => {
   it("reports p95 and long intervals, not an easy average FPS", () => {
     const times = [0];

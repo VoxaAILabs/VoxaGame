@@ -429,6 +429,24 @@ describe("renderer-backend & render-webgpu", () => {
     handle.dispose();
   });
 
+  it.each(["hardware", "redacted", "fallback"])("reads %s WebIDL GPUAdapterInfo getters from the prototype", async mode => {
+    class AdapterInfo {
+      get vendor() { return mode === "redacted" ? "" : "apple"; }
+      get architecture() { return mode === "redacted" ? "" : "metal-3"; }
+      get isFallbackAdapter() { return mode === "fallback"; }
+    }
+    const info = new AdapterInfo();
+    expect(Object.keys(info)).toEqual([]);
+    const { probe } = await probeGpuBackendCapabilities({
+      requestedBackend: "webgpu", isSecureContext: true, probeWebGl2: false,
+      navigatorGpu: { async requestAdapter() { return { info, async requestDevice() { return {}; } }; } },
+    });
+    expect(probe.adapterName).toBe(mode === "redacted" ? undefined : "apple metal-3");
+    expect(probe.adapterInfoRedacted).toBe(mode === "redacted");
+    expect(probe.confidence).toBe(mode === "redacted" ? "unknown" : "verified");
+    expect(probe.isSoftwareFallback).toBe(mode === "fallback");
+  });
+
   it("probes capabilities honestly when adapter info is missing or software fallback", async () => {
     const res = await probeGpuBackendCapabilities({
       requestedBackend: "auto",

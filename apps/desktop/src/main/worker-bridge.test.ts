@@ -1148,7 +1148,7 @@ it.each(["win", "preempt", "cancel", "restart", "slow", "pause", "mismatch", "un
       return { attemptId: req.attemptId, disposition: "settled", settled: true, cancelled: false,
         finalText: "Built draft", inputTokens: 50, outputTokens: 12, costUsd: 0.01,
         provider: "test", modelId: "author", snapshot: makeInitialEmptySessionSnapshot(),
-        ...(req.stageRouting?.stage === "bootstrap-playable" ? { stageReceipt: {
+        ...(req.stageRouting ? { stageReceipt: {
           stage: req.stageRouting.stage, assignedProviderId: "test", actualProviderId: "test", assignedModelId: "author",
           actualModelId: "author", status: "pending", attemptId: req.attemptId, wallTimeMs: 1, inputTokens: 50,
           outputTokens: 12, estimatedCostUsd: 0.01, updatedAtIso: new Date().toISOString(),
@@ -1321,6 +1321,11 @@ it.each(["win", "preempt", "cancel", "restart", "slow", "pause", "mismatch", "un
     if (scenario === "win") {
       expect(requests.map(r => r.kind)).toEqual(["review", "review", "compare"]);
       expect(requests[2]!.frames).toHaveLength(4);
+      expect(report.stageReceipts).toContainEqual(expect.objectContaining({
+        stage: "targeted-refinement", outcome: "visual_passed", status: "completed",
+        actualProviderId: "test", actualModelId: "author", inputTokens: 50, outputTokens: 12,
+        attemptFailures: ["pressmake_playtest_candidate"],
+      }));
       expect(authors[1]?.request.stageRouting?.stage).toBe("targeted-refinement");
       expect(authors[1]?.request.workspaceDir).not.toBe(dir);
       expect(authors[1]?.request.userAttachments).toHaveLength(1);

@@ -4192,7 +4192,10 @@ describe("Wave B Frontend Experience (Cut 1 / Cut 3 / Cut 4 / Cut 5)", () => {
     expect([...model3dHit.connected, ...model3dHit.available].some((p) => p.id === "voxa3d")).toBe(true);
   });
 
-  it("tracks agent_wait_state without mutating lastActivityAtMs and offers resume for cancelled drafts", async () => {
+  it.each([
+    ["resume", "tracks agent_wait_state without mutating lastActivityAtMs and offers resume for cancelled drafts"],
+    ["refine", "offers v2 after background settlement and keeps the current game until the creator switches"],
+  ])("%s — %s", async scenario => {
     const byId = new Map<string, MockDomNode>();
     const makeEl = (tag: string, id: string, initialClass = "") => {
       const node = new MockDomNode(tag, id);
@@ -4278,6 +4281,8 @@ describe("Wave B Frontend Experience (Cut 1 / Cut 3 / Cut 4 / Cut 5)", () => {
       const studioListeners: Array<(ev: Record<string, unknown>) => void> = [];
       const candidateRev = "c".repeat(64);
       const baseRev = "a".repeat(64);
+      const mountPreviewRevision = vi.fn(async () => ({}));
+      const refreshSnapshot = vi.fn(async () => state.project.snapshot);
       let resolveTurn!: (v: unknown) => void;
       const submitAgentTurn = vi.fn(() => new Promise((resolve) => { resolveTurn = resolve; }));
       const addNote = vi.fn();
@@ -4310,9 +4315,9 @@ describe("Wave B Frontend Experience (Cut 1 / Cut 3 / Cut 4 / Cut 5)", () => {
         settings: { t: i18n.t, isAiReady: () => true, openAiSettingsModal: vi.fn() } as never,
         skills: { closeSkillMentionPopover: vi.fn() } as never,
         assets: { renderAssetsPanel: vi.fn() } as never,
-        preview: { hasUsableStageBox: () => false, mountPreviewRevision: vi.fn(async () => ({})), stopDraftPreview: vi.fn(async () => {}) } as never,
+        preview: { hasUsableStageBox: () => false, mountPreviewRevision, stopDraftPreview: vi.fn(async () => {}) } as never,
         projects: {
-          refreshSnapshot: vi.fn(async () => state.project.snapshot),
+          refreshSnapshot,
           refreshManagedProjects: vi.fn(async () => {}),
           refreshStorageUsage: vi.fn(async () => {}),
           renderBlankStageBanner: vi.fn(),
@@ -4329,6 +4334,30 @@ describe("Wave B Frontend Experience (Cut 1 / Cut 3 / Cut 4 / Cut 5)", () => {
         tuning: { renderTuningPanel: vi.fn(), syncDraftFromSnapshot: vi.fn(() => ({})), getDirtyPatch: () => ({}) } as never,
       });
       turns.bindEvents();
+
+      if (scenario === "refine") {
+        const current = state.project.snapshot!;
+        refreshSnapshot.mockResolvedValueOnce({
+          ...current, pointers: { ...current.pointers, previewRev: 2, casVersion: 3 },
+          syncState: { ...current.syncState, syncedCasVersion: 3 },
+        });
+        const emitReview = (event: Record<string, unknown>) => studioListeners.forEach(cb => cb({
+          projectId: current.project.projectId, projectSessionId: sessionId, turnToken: "review-job", event,
+        }));
+        emitReview({ type: "turn_committed", attemptId: "background" });
+        expect(refreshSnapshot).not.toHaveBeenCalled();
+        emitReview({ type: "turn_settled", attemptId: "background", committedRevision: 2 });
+        await Promise.resolve();
+        expect(refreshSnapshot).toHaveBeenCalledExactlyOnceWith(sessionId);
+        expect(addNote).toHaveBeenCalledWith("agent", expect.stringContaining("v2"),
+          expect.objectContaining({ aiRevision: 2, onAction: expect.any(Function) }));
+        expect(mountPreviewRevision).not.toHaveBeenCalled();
+        addNote.mock.lastCall![2].onAction();
+        expect(mountPreviewRevision).toHaveBeenCalledExactlyOnceWith({
+          projectSessionId: sessionId, revision: 2, captureFreeze: true,
+        });
+        return;
+      }
 
       const runPromise = turns.runAiAgentTurn("增加战术掩体与换弹动画");
       await Promise.resolve();

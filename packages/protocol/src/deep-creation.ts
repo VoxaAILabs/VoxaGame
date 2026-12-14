@@ -76,6 +76,7 @@ export const StageExecutionReceiptSchema = z
     repairIndex: SafeNonNegativeIntSchema.optional(),
     attemptFailures: z.array(z.string().min(1).max(160)).max(128).optional(),
     outcome: z.enum(["visual_passed", "needs_targeted_refinement", "critic_unavailable",
+      "refinement_author_failed", "refinement_verification_failed", "refinement_regressed",
       "pending_visual_review", "rejected_regression", "budget_exhausted", "user_cancelled"]).optional(),
     status: DeepCreationStageStatusSchema,
     assignedProviderId: z.string().trim().min(1).max(120),

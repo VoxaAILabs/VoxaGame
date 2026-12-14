@@ -17,6 +17,7 @@ import {
   MAX_BLENDER_OUTPUT_BYTES,
   StageExecutionReceiptSchema,
   assertHonestStageReceipts,
+  canonicalJson,
   defaultDeepCreationBudget,
   type BlenderCapabilityReport,
   type RevisionRecord,
@@ -656,18 +657,34 @@ export async function blenderStageContext(executor: BlenderRunner | undefined, s
   }
 }
 
-/** A visual edit can retain verified Blender assets, but cannot substitute different bytes. */
-export async function preservesBlenderAdoption(ctx: OpenProjectSession, sourceRev: string, workspace: string) {
+function matchesSlot(slot: PersistedSlotAdoptionRecord | undefined, job: PersistedAssetJobRecord) {
+  const primary = job.entries.find(e => e.lodTier === "near-0-30m") ?? job.entries[0];
+  return !!slot && !!primary && Array.isArray(slot.entries) && slot.slotId === job.slotId && slot.track === job.track &&
+    slot.jobKey === job.jobKey && slot.artifactDigestHex === job.artifactDigestHex &&
+    slot.primaryGlbRelPath === primary.glbRelPath && canonicalJson(slot.entries) === canonicalJson(job.entries);
+}
+
+/** A later round may add slots. Only the Host's verified replacement can change an existing Blender slot. */
+export async function preservesBlenderAdoption(ctx: OpenProjectSession, sourceRev: string, workspace: string,
+  staged: ReadonlyMap<string, { jobKey: string }>) {
   try {
     const bytes = await ctx.store.readSourceFile(sourceRev, SLOT_ADOPTIONS_REL_PATH);
     if (!bytes) return false;
     const tracked = createRestrictedWorkspaceOps(workspace, { maxFileBytes: MAX_BLENDER_OUTPUT_BYTES });
-    if ((await tracked.readText(SLOT_ADOPTIONS_REL_PATH)) !== bytes) return false;
+    const next = JSON.parse(await tracked.readText(SLOT_ADOPTIONS_REL_PATH)) as PersistedSlotAdoptionsFile;
     const slots = (JSON.parse(bytes) as PersistedSlotAdoptionsFile).slots;
     const files = await ctx.store.openSourceSnapshot(sourceRev);
     let retained = false;
     for (const slot of Object.values(slots)) {
       if (slot.track !== "blender-managed") continue;
+      const candidate = next.slots[slot.slotId];
+      if (candidate?.track !== "blender-managed") return false;
+      // Staged entries and all their LOD bytes were checked in the Host's build snapshot.
+      if (staged.get(slot.slotId)?.jobKey === candidate.jobKey) {
+        retained = true;
+        continue;
+      }
+      if (canonicalJson(candidate) !== canonicalJson(slot)) return false;
       for (const lod of slot.entries) {
         const source = files.files.find(file => file.path === lod.glbRelPath);
         if (!source || source.sha256Hex !== lod.glbSha256Hex ||
@@ -689,18 +706,18 @@ export async function refreshCreationChecks(ctx: OpenProjectSession, manager: Cr
     throw new LedgerConflictError("Creation checkpoint evidence changed");
   }
   const adopted: string[] = [];
-  if (manager.getReceipt().hardConstraints.some(c => c.startsWith("Blender "))) {
+  if (ctx.assetProductionJobs) {
     const bytes = await ctx.store.readSourceFile(revision.sourceRev, SLOT_ADOPTIONS_REL_PATH);
     const slots = bytes ? (JSON.parse(bytes.toString()) as PersistedSlotAdoptionsFile).slots : {};
     const files = await ctx.store.openSourceSnapshot(revision.sourceRev);
-    for (const record of ctx.assetProductionJobs?.getPersistedRecords() ?? []) {
+    for (const record of ctx.assetProductionJobs.getPersistedRecords()) {
       const result = BlenderAssetJobReceiptSchema.safeParse(record.blenderReceipt);
       const slot = slots?.[record.slotId];
       if (!result.success || result.data.status !== "completed" || !slot || !record.adopted ||
           !record.blenderJobReceipts.includes(result.data.jobKey) ||
-          slot.jobKey !== record.jobKey || slot.artifactDigestHex !== record.artifactDigestHex ||
-          result.data.slotId !== record.slotId || !result.data.lodEntries.some(lod =>
-            lod.glbRelPath === slot.primaryGlbRelPath &&
+          !matchesSlot(slot, record) || result.data.slotId !== record.slotId ||
+          !result.data.lodEntries.some(lod => lod.glbRelPath === slot.primaryGlbRelPath) ||
+          !result.data.lodEntries.every(lod =>
             files.files.some(file => file.path === lod.glbRelPath && file.sha256Hex === lod.glbSha256Hex))) continue;
       adopted.push(result.data.jobKey);
     }
@@ -710,7 +727,7 @@ export async function refreshCreationChecks(ctx: OpenProjectSession, manager: Cr
       ctx.ledger.getRevision(projectId, revision.revision)?.artifactDigestHex !== proof.artifactDigestHex) {
     throw new LedgerConflictError("Creation checkpoint lost its revision");
   }
-  if (adopted[0]) ctx.ledger.recordBlenderAdoption(projectId, revision.revision, proof.artifactDigestHex, adopted[0]);
+  if (adopted.length) ctx.ledger.recordBlenderAdoption(projectId, revision.revision, proof.artifactDigestHex, adopted);
   const { check, gaps } = ctx.ledger.creationMachineChecks(projectId, revision.revision, proof);
   if (userEdit) await manager.recordVerifiedEdit(revision.revision, proof.visualDeliveryStatus === "visual_passed");
   const previous = manager.getReceipt();
@@ -760,6 +777,22 @@ export function createStagedAssetProducer(params: {
     return job;
   }
 
+  async function checkStagedAssets(workspace: string) {
+    if (!staged.size) return;
+    const tracked = createRestrictedWorkspaceOps(workspace, { maxFileBytes: MAX_BLENDER_OUTPUT_BYTES });
+    const { slots } = JSON.parse(await tracked.readText(SLOT_ADOPTIONS_REL_PATH)) as PersistedSlotAdoptionsFile;
+    const records = ctx.assetProductionJobs!.getPersistedRecords();
+    for (const [slot, { jobKey }] of staged) {
+      const job = records.find(record => record.jobKey === jobKey && record.slotId === slot);
+      if (!job || !matchesSlot(slots[slot], job)) throw new Error(`Staged asset slot changed: ${slot}`);
+      for (const lod of job.entries) {
+        if (sha256Hex(await tracked.readBytes(lod.glbRelPath)) !== lod.glbSha256Hex) {
+          throw new Error(`Staged asset digest changed: ${lod.glbRelPath}`);
+        }
+      }
+    }
+  }
+
   async function confirm(manager: CreationJobManager, revision: RevisionRecord, casVersion: number, stillPublished: () => boolean) {
     if (!staged.size || casVersion !== expectedCasVersion + 1 || !stillPublished()) return;
     const bytes = await ctx.store.readSourceFile(revision.sourceRev, SLOT_ADOPTIONS_REL_PATH);
@@ -768,8 +801,7 @@ export function createStagedAssetProducer(params: {
     for (const [slot, { jobKey, token, blenderJobReceipts }] of staged) {
       const published = adopted?.slots[slot];
       const job = ctx.assetProductionJobs?.getPersistedRecords().find(r => r.jobKey === jobKey && r.slotId === slot);
-      if (stillPublished() && published?.jobKey === jobKey && job?.artifactDigestHex &&
-          published.artifactDigestHex === job.artifactDigestHex && job.entries.length > 0 &&
+      if (stillPublished() && job?.artifactDigestHex && matchesSlot(published, job) &&
           job.entries.every(lod => source.files.some(f => f.path === lod.glbRelPath && f.sha256Hex === lod.glbSha256Hex))) {
         await ctx.assetProductionJobs!.confirmStagedAdoption(jobKey, token, casVersion);
         for (const key of blenderJobReceipts) {
@@ -780,7 +812,7 @@ export function createStagedAssetProducer(params: {
       }
     }
   }
-  return { produceAsset, confirm, staged };
+  return { produceAsset, checkStagedAssets, confirm, staged };
 }
 
 export interface DeepStageTurnContext {

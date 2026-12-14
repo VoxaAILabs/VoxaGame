@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it, vi } from "vitest";
 import { encodePngRgba, type PlaytestExecutor } from "@pressmake/core";
 import {
@@ -22,6 +23,7 @@ import { blenderStageContext } from "./host/creation-job-ops.js";
 import {
   StudioHost,
   type AssetProductionJobSpec,
+  type PersistedAssetJobRecord,
   loadCreationJobReceipt,
   makeInitialEmptySessionSnapshot,
   type SequencedStudioEvent,
@@ -654,6 +656,238 @@ async function blankProject(beforeRun?: (req: CodingRunRequest) => Promise<void>
   };
   return { host, dir, ids, submit, cleanup };
 }
+
+// Exercise the built-in isolated author, not the onTargetedRefinementRound shortcut.
+// Only the model replies and renderer observations are simulated. Build, asset jobs,
+// evidence relocation, comparison, publication and project storage run on the real Host.
+describe("Background refinement promotion", () => {
+  it.each(["win", "second round", "crash", "fatal", "cancelled", "unsettled", "no change", "bad build",
+    "tampered GLB", "source drift", "missing trace", "regression", "slow mobile", "critic offline"])(
+    "seals only verified improvements after a recovered tool failure (%s)", async scenario => {
+      const dir = await mkdtemp(path.join(os.tmpdir(), "w35-promotion-"));
+      const withAssets = scenario === "win" || scenario === "second round";
+      const lastRound = scenario === "second round" ? 2 : 1;
+      const produced: PersistedAssetJobRecord[] = [];
+      const authorBases: number[] = [];
+      const commits: string[] = [];
+      const settled: number[] = [];
+      const deadlines: number[] = [];
+      const reviewSizes: number[] = [];
+      const pairs: number[][] = [];
+      const playtest = makePassingPlaytest();
+      const pass = playtest.run;
+      const builds: string[] = [];
+      const checkedGlbs: string[] = [];
+      let stagingDir = "";
+      playtest.run = async params => {
+        const base = await pass(params);
+        const digest = params.artifact.artifactDigestHex;
+        builds.push(digest);
+        for (const job of produced) {
+          for (const lod of job.entries) {
+            const bytes = await readFile(path.join(params.artifact.outDir, lod.glbRelPath));
+            if (sha256Hex(bytes) === lod.glbSha256Hex) checkedGlbs.push(lod.glbRelPath);
+          }
+        }
+        const captures = await Promise.all(params.profile.viewports.map(async vp => ({
+          schemaVersion: 2, artifactDigestHex: digest, seed: params.seed, backend: "webgpu",
+          viewport: { id: vp.id, width: vp.width, height: vp.height, dpr: 1 }, exposure: 1, qualityTier: "high",
+          frames: await Promise.all(["clean_frame", "hud_frame", "hud_frame", "burst_frame"].map(async (kind, i) => {
+            const id = vp.id + "-" + i;
+            const image = encodePngRgba({ width: 2, height: 2,
+              rgba: new Uint8Array(16).fill(builds.length * 20 + i + (vp.id === "mobile" ? 10 : 0)) });
+            const file = path.join(params.evidenceOutputDir, "frames", id + ".png");
+            await writeFile(file, image);
+            return { id, kind, cameraLabel: "gameplay-action", tick: i, timestampMs: i * 16,
+              relPath: path.relative(params.evidenceBaseDir!, file).split(path.sep).join("/"), sha256Hex: sha256Hex(image) };
+          })),
+        })));
+        return PlaytestEvidenceSchema.parse({
+          ...base, visualReviewEvidence: captures.find(c => c.viewport.id === "desktop"), visualReviewManifests: captures,
+          ...(scenario === "missing trace" && builds.length === 2 ? { tracePath: "evidence/missing.json" } : {}),
+          sceneAudit: { schemaVersion: 2, passed: true, probeDetected: true, defects: [], blockingDefectCodes: [],
+            warningDefectCodes: [], viewports: captures.map(c => ({
+              schemaVersion: 2, viewportId: c.viewport.id, probeDetected: true, webgpuSubmittedFrames: 150,
+              actionFrame: { tick: 0, sha256Hex: c.frames[0]!.sha256Hex }, worldLuminanceSpreadP95P10: 0.48,
+              shadowMapEnabled: true, activeShadowLightCount: 1, visibleShadowCasterCount: 4, visibleShadowReceiverCount: 2,
+              unlitOpaqueWorldMeshRatio: 0, unlitOpaqueWorldTriangleRatio: 0,
+              repeatedPrimitiveDressingInstances: 0, texturedWorldSurfaceCount: 30,
+            })) },
+          gpuCapabilityProbe: { isSecureContext: true, hasNavigatorGpu: true, adapterInfoRedacted: false,
+            isSoftwareFallback: false, confidence: "verified", requestedBackend: "webgpu", activeBackend: "webgpu", deviceLostCount: 0 },
+          // Run 2 offscreen measurements must survive comparison to a clean 60 Hz draft.
+          environments: base.environments.map(env => ({ ...env, gameplayCanvasBackend: "webgpu",
+            frameTiming: { source: "webgpu-submit", ...(builds.length === 1
+              ? { firstSceneFrameMs: 410, frameCount: 180, steadyIntervals: 170, over50ms: 0,
+                  steadyP50Ms: 16.7, steadyP95Ms: 16.7, steadyP99Ms: 16.8 }
+              : env.viewportId === "mobile"
+                ? { firstSceneFrameMs: 401.3, frameCount: 168, steadyIntervals: 163, over50ms: 1,
+                    steadyP50Ms: 16.4, steadyP95Ms: 19.6, steadyP99Ms: scenario === "slow mobile" ? 55 : 42.4 }
+                : { firstSceneFrameMs: 468.5, frameCount: 177, steadyIntervals: 172, over50ms: 0,
+                    steadyP50Ms: 16.7, steadyP95Ms: 19.2, steadyP99Ms: 39 }) } })),
+        });
+      };
+      const host = new StudioHost({
+        playtest, maxVisualRefinementRounds: lastRound,
+        ...(!withAssets ? { blenderExecutor: null } : {}),
+        visualCriticAdapter: {
+          modelId: "blind-model", requiresDualViewport: true,
+          async evaluateBlindFrames(packet) {
+            reviewSizes.push(packet.frames.length);
+            const passed = reviewSizes.length > lastRound;
+            const score = passed ? 90 : reviewSizes.length === 1 ? 27 : 65;
+            return {
+              dimensionScores: ["composition_spatial_depth", "geometry_proportion", "lighting_pbr_reflections",
+                "atmosphere_color_cohesion", "motion_camera_craft", "gameplay_readability"]
+                .map(dimension => ({ dimension, score, rationale: "Vehicle and street detail" })),
+              overallScore: score, minCriticalScore: score, confidence: 0.95,
+              defects: passed ? [] : [{ defectId: "street", severity: "blocker", dimension: "geometry_proportion",
+                frameIds: ["Frame 1", "Frame 2"], observedProblem: "Missing street lamps", regionHint: "Road",
+                targetSlotOrModule: "street-lamp-hero", reproducibleCheck: "Look at the street" }],
+              unmetUserRequirements: passed ? [] : ["Detailed street lamps"],
+              decision: passed ? "visual_passed" : "needs_targeted_refinement",
+            };
+          },
+          async compareBlindPairwise(packet) {
+            pairs.push([packet.leftFrames.length, packet.rightFrames.length]);
+            if (scenario === "critic offline") throw new Error("offline");
+            if (scenario === "source drift") await writeFile(path.join(stagingDir, "src/unused.ts"), "// after verification");
+            const left = packet.presentedOrder[0] === (scenario === "regression" ? "A" : "B");
+            return { winner: left ? "left" : "right", scoreDelta: left ? -12 : 12, rationale: "Better geometry" };
+          },
+        },
+        codingSessionFactory: ({ produceStageAsset }) => {
+          const session = makeMockSession();
+          return { ...session, async run(req) {
+            if (req.stageRouting?.stage !== "targeted-refinement") return session.run(req);
+            authorBases.push(req.baseRevision!);
+            stagingDir = req.workspaceDir;
+            deadlines.push(Date.parse(req.command.expiresAt) - Date.parse(req.command.createdAt));
+            if (scenario === "crash") throw new Error("provider crashed");
+            const stageReceipt = StageExecutionReceiptSchema.parse({
+              stage: "targeted-refinement", status: scenario === "win" ? "failed" : "pending",
+              assignedProviderId: "assigned", assignedModelId: "assigned-model",
+              attemptFailures: ["read_file", "pressmake_playtest_candidate"], runId: "round-" + req.baseRevision,
+              wallTimeMs: 32, updatedAtIso: new Date().toISOString(),
+            });
+            if (withAssets && req.baseRevision === 1) {
+              const second = { ...blenderSpec, jobId: "lamp-b", order: { ...blenderSpec.order,
+                jobId: "lamp-b", slotId: "lamp-b", seed: 8 } };
+              const specs = [blenderSpec, second, envSpec];
+              await writeFile(path.join(req.workspaceDir, "src/assets.manifest.json"), JSON.stringify({
+                schemaVersion: 1, slots: specs.map(({ order: { slotId } }) => ({
+                  slotId, label: slotId, kind: "model3d", adoptedPath: "assets/" + slotId + ".glb",
+                  adoptedHash: "a".repeat(64), provenance: { source: "procedural", license: "CC0" },
+                })),
+              }));
+              for (const spec of specs) produced.push(await produceStageAsset!(spec));
+            } else if (withAssets) {
+              produced.push(await produceStageAsset!(road("road-b")));
+            } else if (scenario === "tampered GLB") {
+              const job = await produceStageAsset!(envSpec);
+              await writeFile(path.join(req.workspaceDir, job.entries.at(-1)!.glbRelPath), "tampered");
+            }
+            if (scenario !== "no change") {
+              const main = path.join(req.workspaceDir, "src/main.ts");
+              await writeFile(main, scenario === "bad build" ? "const broken =" :
+                await readFile(main, "utf8") + "\nconsole.info('refinement " + req.baseRevision + "');\n");
+            }
+            return { attemptId: req.attemptId, disposition: "settled",
+              settled: scenario !== "unsettled", cancelled: scenario === "cancelled",
+              ...(scenario === "fatal" ? { errorMessage: "Fatal author error" } : {}),
+              finalText: "Refined", provider: "antigravity-cli", modelId: "gemini-4-neon", stageReceipt,
+              inputTokens: 385626, outputTokens: 107029, costUsd: 0.25, snapshot: await session.exportSnapshot() };
+          } };
+        },
+      });
+      host.subscribe(({ event, turnToken }) => {
+        if (event.type === "turn_committed" && turnToken?.startsWith("review-")) commits.push(event.attemptId);
+        if (event.type === "turn_settled" && turnToken?.startsWith("review-")) settled.push(event.committedRevision);
+      });
+      try {
+        const opened = await host.createProject({ targetDir: dir, name: "Promotion", engineId: "three-3d",
+          skeletonId: "blank", autoBootstrapV1: false });
+        const ids = { projectId: opened.project.projectId, projectSessionId: opened.projectSessionId };
+        const first = await host.submitAgentTurn({ ...ids, expectedRevision: 0, expectedCasVersion: 0,
+          prompt: "Build an AAA WebGPU rally game with Blender street lamps." });
+        expect(first.committed, first.errorMessage).toBe(true);
+        await host.awaitCreationReview();
+        const receipt = (await loadCreationJobReceipt(dir))!;
+        const stage = receipt.stageReceipts!.find(r => r.stage === "targeted-refinement");
+        expect(authorBases, stage?.unmetNote).toEqual(lastRound === 2 ? [1, 2] : [1]);
+        expect(deadlines.every(ms => ms > 60 * 60_000 && ms <= 65 * 60_000)).toBe(true);
+        if (scenario !== "crash") expect(stage).toMatchObject({
+          actualProviderId: "antigravity-cli", actualModelId: "gemini-4-neon", inputTokens: 385626, outputTokens: 107029,
+          attemptFailures: ["read_file", "pressmake_playtest_candidate"], estimatedCostUsd: 0.25 * lastRound,
+        });
+        if (!withAssets) {
+          expect(receipt.stage).toBe("stopped_with_gaps");
+          const authorFailed = ["fatal", "crash", "unsettled", "cancelled"].includes(scenario);
+          expect(stage?.outcome).toBe(scenario === "critic offline" ? "critic_unavailable" :
+            scenario === "regression" || scenario === "slow mobile" ? "refinement_regressed" :
+              authorFailed ? "refinement_author_failed" : "refinement_verification_failed");
+          if (authorFailed) {
+            expect(stage?.status).toBe("failed");
+            expect(receipt.visualReviewStatus).toBe("visual_needs_refinement");
+            expect(builds).toHaveLength(1);
+          }
+          if (scenario === "no change") expect(stage?.unmetNote).toMatch(/unchanged/i);
+          if (scenario === "missing trace") expect(stage?.unmetNote).toMatch(/reviewed playtest evidence/i);
+          if (scenario === "source drift") expect(stage?.unmetNote).toMatch(/staging directory mutated/i);
+          if (scenario === "slow mobile") expect(stage?.unmetNote).toMatch(/performance/i);
+          if (scenario === "tampered GLB") expect(stage?.unmetNote).toMatch(/digest changed/i);
+          expect((await host.getProjectState()).pointers.previewRev).toBe(1);
+          expect(commits).toEqual([]);
+          return;
+        }
+        expect(stage, stage?.unmetNote).toMatchObject({ status: "completed", outcome: "visual_passed" });
+        expect(receipt).toMatchObject({ stage: "deliverable", deliverableRevision: lastRound + 1,
+          activeDraftRevision: lastRound + 1, refinementRoundsCompleted: lastRound });
+        expect(commits).toHaveLength(lastRound);
+        expect(settled).toEqual(authorBases.map(revision => revision + 1));
+        expect(reviewSizes).toEqual(Array(lastRound + 1).fill(8));
+        expect(pairs).toEqual(Array(lastRound).fill([8, 8]));
+        expect(builds).toHaveLength(lastRound + 1);
+        expect(receipt.runs?.filter(r => r.stage === "targeted-refinement").map(r => r.runId))
+          .toEqual(authorBases.map(i => "round-" + i));
+        expect(await readFile(path.join(dir, "src/main.ts"), "utf8")).toContain("refinement " + lastRound);
+        const manifest = AssetsManifestSchema.parse(JSON.parse(await readFile(path.join(dir, "src/assets.manifest.json"), "utf8")));
+        const keys = produced.flatMap(record => record.blenderJobReceipts).sort();
+        expect(keys).toHaveLength(2);
+        expect(receipt.blenderJobReceipts?.sort()).toEqual(keys);
+        const manager = await host.getAssetProductionJobManager();
+        const undo = JSON.parse(await readFile(path.join(dir, ".pressmake/asset-jobs/slot-rollbacks.json"), "utf8"));
+        for (const job of produced) {
+          const record = manager.getPersistedRecords().find(r => r.jobKey === job.jobKey)!;
+          expect(record.adopted).toBe(true);
+          expect(undo.rollbacks[record.rollbackToken!].jobKey).toBe(job.jobKey);
+          if (record.slotId !== "road-b") expect(manifest.slots.find(s => s.slotId === record.slotId)?.adoptedPath)
+            .toBe(job.entries.find(l => l.lodTier === "near-0-30m")!.glbRelPath);
+          for (const lod of job.entries) {
+            expect(checkedGlbs).toContain(lod.glbRelPath);
+            expect(sha256Hex(await readFile(path.join(dir, lod.glbRelPath)))).toBe(lod.glbSha256Hex);
+          }
+        }
+        const db = new DatabaseSync(path.join(dir, ".pressmake/ledger.sqlite"), { readOnly: true });
+        const journal = new DatabaseSync(path.join(manager.candidateDir, ".pressmake/blender-jobs.sqlite"), { readOnly: true });
+        try {
+          expect(journal.prepare("SELECT job_key FROM blender_jobs WHERE status='completed'").all()
+            .map(row => row.job_key).sort()).toEqual(keys);
+          for (const revision of authorBases.map(r => r + 1)) {
+            const { evidence } = await host.getRevisionEvidence({ ...ids, revision });
+            expect(evidence.visualCriticVerdict?.pairwise?.winner).toBe("B");
+            expect(evidence.visualReviewManifests?.map(m => m.frames.length)).toEqual([4, 4]);
+            expect(evidence.artifactDigestHex).toBe(builds[revision - 1]);
+            expect(db.prepare("SELECT receipt_key FROM creation_blender_proofs WHERE revision=? AND digest=?")
+              .all(revision, evidence.artifactDigestHex).map(row => row.receipt_key).sort()).toEqual(keys);
+          }
+        } finally { db.close(); journal.close(); }
+      } finally {
+        await host.close();
+        await rm(dir, { recursive: true, force: true });
+      }
+    }, 90_000);
+});
 
 describe("Production receipt and asset regressions", () => {
   const verified: BlenderCapabilityReport = {

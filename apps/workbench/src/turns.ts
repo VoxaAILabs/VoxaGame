@@ -4083,11 +4083,14 @@ export function createTurnController(context: TurnControllerContext) {
       const snap = projectState.snapshot;
       if (!snap || projectState.projectSwitching || seqEv.projectSessionId !== snap.projectSessionId) return;
       if (seqEv.turnToken?.startsWith("review-")) {
-        // A background publication updates the baseline without taking over the playing iframe.
-        if (type === "turn_committed" && !turnState.isMutatingTurn) {
+        // SQL commit can precede workspace sync. Offer the exact settled revision
+        // without replacing the player's running iframe.
+        if (ev.type === "turn_settled" && !turnState.isMutatingTurn) {
+          const previous = snap.pointers.previewRev ?? 0;
           void context.projects.refreshSnapshot(snap.projectSessionId).then(latest => {
             const revision = latest?.pointers.previewRev;
-            if (!latest || !revision || revision <= (snap.pointers.previewRev ?? 0) ||
+            if (!latest || !revision || revision !== ev.committedRevision || revision <= previous ||
+                shell.isSyncPendingSnapshot(latest) ||
                 projectState.snapshot?.projectSessionId !== snap.projectSessionId || turnState.isMutatingTurn) return;
             stageState.aiPreviewPending = true;
             context.stream.addNote("agent", tr(`v${revision} 已可试玩，当前对局继续。`,

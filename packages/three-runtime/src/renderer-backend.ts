@@ -192,7 +192,7 @@ const SOFTWARE_RENDERER_RE =
   /swiftshader|llvmpipe|lavapipe|softpipe|microsoft\s+basic\s+render|apple\s+software|software\s+(?:renderer|rasterizer|adapter|gpu)|basic\s+render\s+driver|fallback|\bwarp\b/i;
 
 const KNOWN_HARDWARE_GPU_RE =
-  /\b(?:apple\s*(?:gpu|m\d|a\d)|nvidia|geforce|rtx|gtx|quadro|tesla|amd|radeon|rx\s*\d|intel|iris|uhd|arc\s*a|adreno|mali|qualcomm|powervr|imagination|mesa\s+intel|mesa\s+radeon|angle\s*\([^)]*(?:apple|nvidia|amd|radeon|intel|geforce|rtx|gtx|adreno|mali|qualcomm))/i;
+  /\b(?:apple\s*(?:gpu|m\d|a\d|metal-\d+\b)|nvidia|geforce|rtx|gtx|quadro|tesla|amd|radeon|rx\s*\d|intel|iris|uhd|arc\s*a|adreno|mali|qualcomm|powervr|imagination|mesa\s+intel|mesa\s+radeon|angle\s*\([^)]*(?:apple|nvidia|amd|radeon|intel|geforce|rtx|gtx|adreno|mali|qualcomm))/i;
 
 const REDACTED_ADAPTER_RE =
   /^(?:unknown|generic|masked|redacted|unavailable|none|webgl(?:\s*2(?:\.0)?)?|opengl(?:\s*es)?|angle|google|mozilla|webkit|gpu|default)$/i;
@@ -451,11 +451,14 @@ export async function probeGpuBackendCapabilities(
               info = undefined;
             }
           }
+          // GPUAdapterInfo exposes WebIDL getters on its prototype. Spreading it
+          // drops the adapter identity and even the fallback flag in Chromium.
           webgpuAdapterInfo = {
-            ...(info ?? {}),
-            ...(adapter.isFallbackAdapter !== undefined && info?.isFallbackAdapter === undefined
-              ? { isFallbackAdapter: adapter.isFallbackAdapter }
-              : {}),
+            ...(info?.vendor ? { vendor: info.vendor } : {}),
+            ...(info?.architecture ? { architecture: info.architecture } : {}),
+            ...(info?.device ? { device: info.device } : {}),
+            ...(info?.description ? { description: info.description } : {}),
+            isFallbackAdapter: info?.isFallbackAdapter === true || adapter.isFallbackAdapter === true,
           };
 
           let device: GpuDeviceLike | null = null;

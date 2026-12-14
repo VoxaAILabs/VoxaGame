@@ -295,6 +295,9 @@ export function formatDeepStageUnmetHint(unmetRequirements: readonly string[]): 
       case "pending visual review": return tt("deepStage.gap.pending");
       case "bootstrap verification failed": return tt("deepStage.gap.bootstrap");
       case "needs targeted refinement": return tt("deepStage.gap.refine");
+      case "refinement author failed": return tt("deepStage.gap.author");
+      case "refinement verification failed": return tt("deepStage.gap.verification");
+      case "refinement regressed":
       case "rejected regression": return tt("deepStage.gap.regression");
       case "blender pipeline gap: verified adoption required": return tt("deepStage.gap.blender");
     }
@@ -391,17 +394,35 @@ export function projectDeepStageTimelinePresentation(
   } else if (!live && !allDone) {
     const review = receiptByStage.get("visual-critic");
     const last = receiptByStage.get("targeted-refinement") ?? review;
-    headline = snapshot.stageReceipts.some(r => r.status === "cancelled")
-      ? tr("已停止", "Stopped")
-      : last?.outcome === "critic_unavailable"
-        ? tr("画面评审不可用 · 保留可玩版", "Visual review unavailable · Playable version kept")
-        : last?.outcome === "visual_passed"
-          ? tr("画面评审已通过", "Visual review passed")
-          : last?.outcome === "needs_targeted_refinement" || last?.outcome === "rejected_regression"
-            ? tr("保留可玩版 · 画面仍需精修", "Playable version kept · Visual polish needed")
-            : snapshot.bestRevision || stages[0]?.completed
-              ? tr("草稿可玩 · 等待评审", "Playable draft · Awaiting review")
-              : tr("创作已停止", "Creation stopped");
+    if (snapshot.stageReceipts.some(r => r.status === "cancelled")) {
+      headline = tr("已停止", "Stopped");
+    } else {
+      switch (last?.outcome) {
+        case "refinement_author_failed":
+          headline = tr("精修生成失败 · 保留可玩版", "Refinement generation failed · Playable version kept");
+          break;
+        case "refinement_verification_failed":
+          headline = tr("精修版验证失败 · 保留可玩版", "Refinement verification failed · Playable version kept");
+          break;
+        case "refinement_regressed":
+        case "rejected_regression":
+          headline = tr("精修效果未达标 · 保留上一版", "Refinement fell short · Previous version kept");
+          break;
+        case "critic_unavailable":
+          headline = tr("画面评审不可用 · 保留可玩版", "Visual review unavailable · Playable version kept");
+          break;
+        case "visual_passed":
+          headline = tr("画面评审已通过", "Visual review passed");
+          break;
+        case "needs_targeted_refinement":
+          headline = tr("保留可玩版 · 画面仍需精修", "Playable version kept · Visual polish needed");
+          break;
+        default:
+          headline = snapshot.bestRevision || stages[0]?.completed
+            ? tr("草稿可玩 · 等待评审", "Playable draft · Awaiting review")
+            : tr("创作已停止", "Creation stopped");
+      }
+    }
   } else if (allDone) {
     headline =
       snapshot.depthMode === "fast-prototype"

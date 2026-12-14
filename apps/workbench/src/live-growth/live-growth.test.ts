@@ -1198,6 +1198,25 @@ describe("Wave 3D deep creation stage timeline — observable events, pause/resu
     expect(projectDeepStageTimelinePresentation(snapshot).unmetHint).toBe("Remaining: " + en);
   });
 
+  it.each([
+    ["refinement_author_failed", "精修生成失败", "Refinement generation failed"],
+    ["refinement_verification_failed", "精修版验证失败", "Refinement verification failed"],
+    ["refinement_regressed", "精修效果未达标", "Refinement fell short"],
+    ["critic_unavailable", "画面评审不可用", "Visual review unavailable"],
+  ] as const)("distinguishes %s in the terminal headline without leaking diagnostics", (outcome, zh, en) => {
+    const snapshot = makeDeepProgressFixture({ terminal: true, hasOwner: false, bestRevision: 1,
+      unmetRequirements: [outcome], stageReceipts: [{
+        ...makeDeepProgressFixture().stageReceipts[0]!, stage: "targeted-refinement",
+        status: "failed", outcome, unmetNote: "内部错误详情",
+      }] });
+    expect(projectDeepStageTimelinePresentation(snapshot).headline).toContain(zh);
+    setActiveWorkbenchLocale("en-US");
+    const view = projectDeepStageTimelinePresentation(snapshot);
+    expect(view.headline).toContain(en);
+    expect(view.unmetHint).not.toContain(outcome);
+    expect(view.headline + view.unmetHint).not.toMatch(/\p{Script=Han}/u);
+  });
+
   function makeDeepProgressFixture(
     overrides: Partial<LiveStageProgressSnapshot> = {},
   ): LiveStageProgressSnapshot {
