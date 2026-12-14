@@ -380,14 +380,19 @@ export function createRunespireAudioSynth(options?: {
         break;
 
       case "kill":
-        tone(audio, dest, "sine", 130, 44, 0, 0.35, 0.36 * amp);
-        brassChord(audio, dest, [196, 293.66, 392], 0.02, 0.46, 0.28 * amp);
+        // Tight sub-bass lethal thud + crisp metallic dark-steel blade ring + crystal shimmer (zero brass)
+        tone(audio, dest, "sine", 118, 38, 0, 0.28, 0.4 * amp);
+        noiseBurst(audio, dest, 0, 0.11, 0.32 * amp, "highpass", 3400, 1400, 1.4);
+        tone(audio, dest, "triangle", 1760, 1318.5, 0.006, 0.18, 0.16 * amp, 4200);
+        tone(audio, dest, "sine", 2637, 2637, 0.03, 0.34, 0.11 * amp);
         break;
 
       case "shutdown":
-        tone(audio, dest, "sine", 98, 36, 0, 0.56, 0.42 * amp);
-        brassChord(audio, dest, [146.83, 220, 329.63, 440], 0.02, 0.64, 0.34 * amp);
-        noiseBurst(audio, dest, 0, 0.36, 0.26 * amp, "bandpass", 920, 260, 1.8);
+        // Heavier sub impact + double metallic blade cleave + crystalline decay (zero brass)
+        tone(audio, dest, "sine", 96, 32, 0, 0.42, 0.44 * amp);
+        noiseBurst(audio, dest, 0, 0.16, 0.34 * amp, "bandpass", 3200, 950, 1.5);
+        tone(audio, dest, "triangle", 1480, 987.77, 0.008, 0.24, 0.18 * amp, 3800);
+        tone(audio, dest, "sine", 2217.46, 1975.53, 0.04, 0.44, 0.13 * amp);
         break;
 
       case "tower_fall":

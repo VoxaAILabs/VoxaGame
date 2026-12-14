@@ -315,7 +315,7 @@
       "slotId": "audio-sfx-kill-stinger",
       "kind": "audio",
       "label": "圣符峡谷 Foley 音效：kill-stinger",
-      "adoptedHash": "5953c206a8efadd582d962430b52ce2a233a1317ad3e6fe726a37c6a848ff5df",
+      "adoptedHash": "d97d34505a65089e002c4fd65ee15a20a0ec034d739e413d432da1304a199b3c",
       "adoptedPath": "assets/audio/sfx/kill-stinger.mp3",
       "provenance": {
         "source": "generated",
@@ -484,7 +484,7 @@
       "slotId": "audio-voice-zh-ally-tower-down",
       "kind": "audio",
       "label": "圣符峡谷战场播报（中文）：ally-tower-down",
-      "adoptedHash": "25d5a09c2a6eec8040bc4ac42926dc60e4c0063edcce60fa36e83af6d162453b",
+      "adoptedHash": "49b6a479000232adbd08230bb50f618b7a25a066d120c6170a036a304224a579",
       "adoptedPath": "assets/audio/voice/zh/ally-tower-down.mp3",
       "provenance": {
         "source": "generated",
@@ -497,7 +497,7 @@
       "slotId": "audio-voice-zh-defeat",
       "kind": "audio",
       "label": "圣符峡谷战场播报（中文）：defeat",
-      "adoptedHash": "72dc088b3daa950321fc6d1ab331630bff75b5750f8f59b9e354b5ba62e0fcf9",
+      "adoptedHash": "0efec03d6842074c40d392e13b1ec3aee65815957bab2ef0f333b32c36a291b5",
       "adoptedPath": "assets/audio/voice/zh/defeat.mp3",
       "provenance": {
         "source": "generated",
@@ -510,7 +510,7 @@
       "slotId": "audio-voice-zh-double-kill",
       "kind": "audio",
       "label": "圣符峡谷战场播报（中文）：double-kill",
-      "adoptedHash": "cac215b261723758e1759bcbf7c90b38c20012b2a14e4078c217c60ba1c0a278",
+      "adoptedHash": "77d45dd0b6a9c1edb08c2c264f671603e325af6de2ba3ea35c2cb7e4f6b7e87d",
       "adoptedPath": "assets/audio/voice/zh/double-kill.mp3",
       "provenance": {
         "source": "generated",
@@ -523,7 +523,7 @@
       "slotId": "audio-voice-zh-dragon-awake",
       "kind": "audio",
       "label": "圣符峡谷战场播报（中文）：dragon-awake",
-      "adoptedHash": "b6646fb80521eface3583d6a5acd70bb1015d04f36728e145a9f376afc069095",
+      "adoptedHash": "14fb87cf5c4b26d2635fd8753b1996dd3c8f7e4e24d6dee42cdcbb5ae7e7eef4",
       "adoptedPath": "assets/audio/voice/zh/dragon-awake.mp3",
       "provenance": {
         "source": "generated",
@@ -536,7 +536,7 @@
       "slotId": "audio-voice-zh-dragon-slain",
       "kind": "audio",
       "label": "圣符峡谷战场播报（中文）：dragon-slain",
-      "adoptedHash": "56c774fde758e744b2c4be7fa317fb32e9aa9137e0e89c3ff031f2582ac59cef",
+      "adoptedHash": "72a37663f398c8b7b1f720a440391bed2daf289f8e9f283daf3ba30278fec57a",
       "adoptedPath": "assets/audio/voice/zh/dragon-slain.mp3",
       "provenance": {
         "source": "generated",
@@ -549,7 +549,7 @@
       "slotId": "audio-voice-zh-enemy-tower-down",
       "kind": "audio",
       "label": "圣符峡谷战场播报（中文）：enemy-tower-down",
-      "adoptedHash": "62dee6f9ba4520d1556cd59926962ac2a7404be0cca7c92a0d502d5d6e56cbe1",
+      "adoptedHash": "2809b14b0f2efeb081ca185d138d087d507959651bc377259a1ad560e4618e83",
       "adoptedPath": "assets/audio/voice/zh/enemy-tower-down.mp3",
       "provenance": {
         "source": "generated",
@@ -562,7 +562,7 @@
       "slotId": "audio-voice-zh-first-blood",
       "kind": "audio",
       "label": "圣符峡谷战场播报（中文）：first-blood",
-      "adoptedHash": "fb966f5727daa6e6a272e8d74e937c0e8595b4abde334d248ffe202b03ae42e8",
+      "adoptedHash": "9b76ac63e1344d5d23433c2442a57143e56a2f8b963444706dd8dddd95b6af39",
       "adoptedPath": "assets/audio/voice/zh/first-blood.mp3",
       "provenance": {
         "source": "generated",
@@ -575,7 +575,7 @@
       "slotId": "audio-voice-zh-penta-kill",
       "kind": "audio",
       "label": "圣符峡谷战场播报（中文）：penta-kill",
-      "adoptedHash": "0813ce8301f266417300f49fa655acca295024066b18bda49cfd22f7e115585c",
+      "adoptedHash": "f2986cf05fc60e9a9d22e3cb06d43e8c87d74d129150c0c20623215eacb6463e",
       "adoptedPath": "assets/audio/voice/zh/penta-kill.mp3",
       "provenance": {
         "source": "generated",
@@ -588,7 +588,7 @@
       "slotId": "audio-voice-zh-quadra-kill",
       "kind": "audio",
       "label": "圣符峡谷战场播报（中文）：quadra-kill",
-      "adoptedHash": "ad745aa0753db2d0a4c0beca6538ca3721e88a298e65b86b46d85df747bd0e34",
+      "adoptedHash": "110682e11b5121f314f447c41a2c01e69aa32b5a9e927115648e0d5a3be6b754",
       "adoptedPath": "assets/audio/voice/zh/quadra-kill.mp3",
       "provenance": {
         "source": "generated",
@@ -601,7 +601,7 @@
       "slotId": "audio-voice-zh-shutdown",
       "kind": "audio",
       "label": "圣符峡谷战场播报（中文）：shutdown",
-      "adoptedHash": "6aa7f6ea86e9d456c8d5d2cb55b80fded9b9282591467164e59d31c54c3f5447",
+      "adoptedHash": "4b01528981aa9af8a827832dee54123af5fe18cc1dbeef67e128d4da593e5267",
       "adoptedPath": "assets/audio/voice/zh/shutdown.mp3",
       "provenance": {
         "source": "generated",
@@ -614,7 +614,7 @@
       "slotId": "audio-voice-zh-triple-kill",
       "kind": "audio",
       "label": "圣符峡谷战场播报（中文）：triple-kill",
-      "adoptedHash": "8dde77eef972adbb2dc3b32b35735852bcc961e70c18564790bba95f1c90afa6",
+      "adoptedHash": "bb586efeb332423e32e94ef67687d3ed6f578619ee6586c3af636a48fb2f8475",
       "adoptedPath": "assets/audio/voice/zh/triple-kill.mp3",
       "provenance": {
         "source": "generated",
@@ -627,7 +627,7 @@
       "slotId": "audio-voice-zh-victory",
       "kind": "audio",
       "label": "圣符峡谷战场播报（中文）：victory",
-      "adoptedHash": "080e2ef4715f50d1296f111f7f10137137c23b2792ef9c33b1edb82963f3e260",
+      "adoptedHash": "93d66ec599729212b198554c00cf10da0f43e07a1b76df67fd8d26ad56350743",
       "adoptedPath": "assets/audio/voice/zh/victory.mp3",
       "provenance": {
         "source": "generated",
@@ -640,7 +640,7 @@
       "slotId": "audio-voice-zh-welcome",
       "kind": "audio",
       "label": "圣符峡谷战场播报（中文）：welcome",
-      "adoptedHash": "612f9f571233d4bb60fd6ad00f6f95873d905e28f9c49f7fab48ff91144d7120",
+      "adoptedHash": "5bbd9460f445f3d77d14592ee5d021da22a9cfd2e4a9e64b5ce935d510efe0cc",
       "adoptedPath": "assets/audio/voice/zh/welcome.mp3",
       "provenance": {
         "source": "generated",
