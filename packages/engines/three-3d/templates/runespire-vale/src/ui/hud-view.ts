@@ -78,6 +78,7 @@ export interface HudViewCallbacks {
   readonly getGroundBasis?: () => ScreenGroundBasis;
   readonly getUnits?: () => readonly UnitEntity[];
   readonly getFogOfWarGrid?: () => Uint8Array | null;
+  readonly getExploredFogGrid?: () => Uint8Array | null;
   readonly getMinimapRenderSnapshot?: () => RenderSnapshot | null;
   readonly getCameraWorldBounds?: () => CameraWorldBounds | null;
 }
@@ -773,6 +774,10 @@ export class RunespireHudView implements IHudView {
     return this.overlays?.getActivePanel() ?? null;
   }
 
+  public resetMatchState(): void {
+    this.minimapRenderer.resetFogCache();
+  }
+
   public dispose(): void {
     if (this.outsideAudioClickHandler) {
       window.removeEventListener("pointerdown", this.outsideAudioClickHandler, true);
@@ -1123,6 +1128,7 @@ export class RunespireHudView implements IHudView {
       snapshot,
       renderSnapshot: this.callbacks.getMinimapRenderSnapshot?.() ?? null,
       fogGrid: this.callbacks.getFogOfWarGrid?.() ?? null,
+      exploredGrid: this.callbacks.getExploredFogGrid?.() ?? null,
       cameraBounds: this.callbacks.getCameraWorldBounds?.() ?? null,
       locale: this.locale,
     });

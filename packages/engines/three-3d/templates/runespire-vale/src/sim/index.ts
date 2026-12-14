@@ -30,6 +30,8 @@ export {
 } from "./nav.ts";
 export {
   FOG_GRID_SIZE,
+  FOG_WORLD_SPAN,
+  FOG_WORLD_HALF,
   CLOSE_REVEAL_RADIUS,
   UPHILL_VISION_RADIUS,
   SENTRY_TRUE_SIGHT_RADIUS,
@@ -42,6 +44,7 @@ export {
   isDetectedByTrueSight,
   isUnitVisibleToTeam,
   computeFogGrid,
+  sampleFogBufferAtWorld,
   type VisionUnitLike,
   type TreeSpatialGrid,
 } from "./vision.ts";

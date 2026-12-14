@@ -914,6 +914,7 @@ export interface RuneEntity {
   readonly z: number;
   readonly active: boolean;
   readonly readyInSec: number;
+  readonly visibleToPlayer?: boolean;
 }
 
 export interface WardEntity extends UnitEntity {
@@ -1190,6 +1191,8 @@ export interface RenderSnapshot {
   readonly playerRuneLockSec?: number;
   readonly inspectedUnitId?: number | null;
   readonly orderTargetId?: number | null;
+  readonly fogGrid?: Uint8Array | null;
+  readonly exploredGrid?: Uint8Array | null;
 }
 
 export interface ISimEngine {

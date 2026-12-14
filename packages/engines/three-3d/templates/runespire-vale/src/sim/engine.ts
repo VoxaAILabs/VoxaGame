@@ -137,8 +137,8 @@ import {
 } from "./targeting.ts";
 import {
   computeFogGrid,
-  createTreeSpatialGrid,
   FOG_GRID_SIZE,
+  type TreeSpatialGrid,
   type VisionUnitLike,
 } from "./vision.ts";
 
@@ -159,7 +159,7 @@ function defaultInitOptions(): MatchInitOptions {
     playerLane: 1,
     playerBuildIndex: 0,
     paceId: "blitz",
-    difficultyId: "normal",
+    difficultyId: "novice",
     seed: 20260401,
     autoPlay: false,
     autoLearn: false,
@@ -253,12 +253,15 @@ export class RunespireSimEngine implements ISimEngine {
 
   reset(options: MatchInitOptions): void {
     const nav = createNavGrid(this.topology);
-    const treeGrid = createTreeSpatialGrid(this.topology.trees);
+    const treeGrid: TreeSpatialGrid = {
+      trees: nav.trees,
+      buckets: nav.treeBuckets,
+    };
     const mode =
       this.topology.pacePresets.find((p) => p.id === options.paceId) ?? PACE_PRESETS[0];
     const diff =
       this.topology.aiDifficulties.find((d) => d.id === options.difficultyId) ??
-      AI_DIFFICULTIES[1];
+      AI_DIFFICULTIES[0];
     const playerDef = HEROES_BY_ID.get(options.playerHeroId) ?? HEROES[0]!;
     const playerRole = playerDef.index;
     const playerLane = options.playerLane;
@@ -314,6 +317,10 @@ export class RunespireSimEngine implements ISimEngine {
       killFeed: [],
       zones: [],
       fogBuffer: new Uint8Array(FOG_GRID_SIZE * FOG_GRID_SIZE),
+      exploredBuffer: new Uint8Array(FOG_GRID_SIZE * FOG_GRID_SIZE),
+      fogDirty: true,
+      fogLastComputedTime: -1,
+      lastExploredSampleTime: -1,
     };
     this.world = world;
 
@@ -411,6 +418,7 @@ export class RunespireSimEngine implements ISimEngine {
     this.defenses();
     this.initMap();
     this.spawnWave();
+    this.refreshFogGrids(true);
   }
 
   private random(): number {
@@ -793,6 +801,7 @@ export class RunespireSimEngine implements ISimEngine {
     ward.expires = w.time + def.lifetimeSec;
     ward.vision = def.sightRadius;
     w.wards.push(ward);
+    w.fogDirty = true;
     this.emit("ward", actor, ward, { slot: wardIdx });
     return { ok: true };
   }
@@ -843,6 +852,9 @@ export class RunespireSimEngine implements ISimEngine {
     u.speed = 0;
     if (u.type === "ward") {
       this.world.wards = this.world.wards.filter((wd) => wd !== u);
+    }
+    if (u.team === 0) {
+      this.world.fogDirty = true;
     }
   }
 
@@ -1229,8 +1241,13 @@ export class RunespireSimEngine implements ISimEngine {
         player.speed = body.currentSpeed;
         player.lastMove = w.time;
       }
-      // Walk-A: if player tapped Basic Attack while moving and target is inside attack range, fire!
-      if (w.order?.kind === "focus" && isAlive(w.order.target) && inAttackRange(player, w.order.target)) {
+      // Walk-A: if player tapped Basic Attack while moving and target is still visible & inside attack range, fire!
+      if (
+        w.order?.kind === "focus" &&
+        isAlive(w.order.target) &&
+        inAttackRange(player, w.order.target) &&
+        this.visible(w.order.target, player.team as 0 | 1)
+      ) {
         launchBasicAttack(w, player, w.order.target, this.cb);
       }
       return;
@@ -1527,6 +1544,11 @@ export class RunespireSimEngine implements ISimEngine {
         w.units.splice(i, 1);
       }
     }
+
+    // Periodically accumulate explored fog coverage at 4Hz (or immediately when fogDirty)
+    if (w.fogDirty || w.lastExploredSampleTime < 0 || w.time - w.lastExploredSampleTime >= 0.25) {
+      this.refreshFogGrids(true);
+    }
   }
 
   step(dt = FIXED_DT): void {
@@ -1595,14 +1617,23 @@ export class RunespireSimEngine implements ISimEngine {
 
     const srcVisible = this.visible(source, 0);
     const tgtVisible = target ? this.visible(target, 0) : false;
-    const eventVisible =
-      srcVisible ||
-      tgtVisible ||
+    const isTargetAnchoredVfx =
+      type === "hit" ||
+      type === "miss" ||
+      type === "heal" ||
+      type === "death" ||
+      type === "kill" ||
+      type === "buyback" ||
+      type === "rebirth";
+    const vfxVisible = isTargetAnchoredVfx ? tgtVisible : srcVisible;
+    const audioGlobalVisible =
       type === "kill" ||
       type === "awakening" ||
       type === "bossDown" ||
       type === "buyback" ||
-      type === "rebirth";
+      type === "rebirth" ||
+      (type === "death" && Boolean(target && isBuilding(target)));
+    const audioVisible = vfxVisible || audioGlobalVisible;
 
     const isOwn = source === w.player;
     const isIncoming = target === w.player;
@@ -1640,7 +1671,7 @@ export class RunespireSimEngine implements ISimEngine {
     };
 
     const mappedVfx = vfxKindMap[type];
-    if (mappedVfx && eventVisible) {
+    if (mappedVfx && vfxVisible) {
       const slotIndex = typeof extra.slot === "number" ? extra.slot : undefined;
       const radius = typeof extra.radius === "number" ? extra.radius : 1.5;
       const durationSec = typeof extra.duration === "number" ? extra.duration : 0.3;
@@ -1704,7 +1735,7 @@ export class RunespireSimEngine implements ISimEngine {
     };
 
     const isZh = w.locale === "zh-CN";
-    if (type === "hit" && target && (isOwn || isIncoming)) {
+    if (type === "hit" && target && tgtVisible && (isOwn || isIncoming)) {
       const amount = typeof extra.amount === "number" ? extra.amount : 0;
       if (amount > 0 && !(target.dead && !isIncoming && !isHero(target))) {
         const crit = Boolean(extra.crit);
@@ -1713,15 +1744,15 @@ export class RunespireSimEngine implements ISimEngine {
         const color = isIncoming ? "#ff8867" : spell ? "#a7eaff" : "#fff2b5";
         pushPopup(crit ? "crit" : spell ? "magic" : "phys", target, text, color);
       }
-    } else if (type === "heal" && target && (isOwn || isIncoming)) {
+    } else if (type === "heal" && target && tgtVisible && (isOwn || isIncoming)) {
       const amount = typeof extra.amount === "number" ? extra.amount : 0;
       if (amount >= 36) pushPopup("heal", target, `+${amount}`, "#9bff90");
-    } else if (type === "miss" && target && (isOwn || isIncoming)) {
+    } else if (type === "miss" && target && tgtVisible && (isOwn || isIncoming)) {
       pushPopup("miss", target, isZh ? "仰攻未命中" : "MISS", "#e8e5de");
     } else if (type === "level" && target === w.player) {
       const lv = typeof extra.amount === "number" ? extra.amount : target.level;
       pushPopup("gold", target, isZh ? `等级 ${lv}` : `Lv.${lv}`, "#ffdd79");
-    } else if (type === "death" && isOwn && target && !isHero(target) && !isBuilding(target)) {
+    } else if (type === "death" && isOwn && target && tgtVisible && !isHero(target) && !isBuilding(target)) {
       const denied = Boolean(extra.denied);
       const amt = typeof extra.amount === "number" ? extra.amount : 0;
       const text = denied
@@ -1763,7 +1794,7 @@ export class RunespireSimEngine implements ISimEngine {
       if (w.audioEvents.length > 160) w.audioEvents.splice(0, 60);
     };
 
-    if (eventVisible) {
+    if (audioVisible) {
       if (type === "attack") {
         pushAudio(source.range > 4 ? "attack_ranged" : "attack_melee", isOwn ? 0.96 : isHero(source) ? 0.59 : 0.25);
       } else if (type === "hit") {
@@ -2145,8 +2176,16 @@ export class RunespireSimEngine implements ISimEngine {
     return getHeroQuickBuySuggestions(this.world, this.world.player, limit);
   }
 
-  getFogOfWarGrid(): Uint8Array {
+  private refreshFogGrids(force = false): void {
     const w = this.world;
+    if (
+      !force &&
+      !w.fogDirty &&
+      w.fogLastComputedTime >= 0 &&
+      Math.abs(w.time - w.fogLastComputedTime) < 0.1
+    ) {
+      return;
+    }
     const visionList: VisionUnitLike[] = [];
     for (let i = 0; i < w.units.length; i++) {
       const u = w.units[i]!;
@@ -2157,14 +2196,28 @@ export class RunespireSimEngine implements ISimEngine {
         team: "azure",
         x: u.x,
         z: u.z,
-        visionRadius: BASE_VISION[u.type],
+        visionRadius: u.vision,
+        effectiveVisionRadius: u.vision,
         elevationTier: sampleElevationTier(u.x, u.z),
         dead: false,
         invisible: u.veil > 0,
         ...(u.type === "ward" ? { wardKind: u.kind === 1 ? "ward_sentry" : "ward_obs" } : {}),
       });
     }
-    return computeFogGrid(w.treeGrid, visionList, "azure", w.dusk, w.fogBuffer);
+    computeFogGrid(w.treeGrid, visionList, "azure", w.dusk, w.fogBuffer, w.exploredBuffer);
+    w.fogLastComputedTime = w.time;
+    w.lastExploredSampleTime = w.time;
+    w.fogDirty = false;
+  }
+
+  getFogOfWarGrid(force = true): Uint8Array {
+    this.refreshFogGrids(force);
+    return this.world.fogBuffer;
+  }
+
+  getExploredFogGrid(): Uint8Array {
+    this.refreshFogGrids(false);
+    return this.world.exploredBuffer;
   }
 
   dispatchCommand(cmd: SimCommand): SimActionResult {
@@ -2366,6 +2419,10 @@ export class RunespireSimEngine implements ISimEngine {
   }
 
   private toRuneEntity(r: RuneState): RuneEntity {
+    const w = this.world;
+    const visibleToPlayer = w.units.some(
+      (u) => !u.dead && u.team === 0 && canUnitSeePoint(w.nav, u, r),
+    );
     return {
       id: r.id,
       kind: r.kind,
@@ -2376,7 +2433,8 @@ export class RunespireSimEngine implements ISimEngine {
       y: Math.max(0, sampleGroundHeight(r.x, r.z)),
       z: r.z,
       active: r.active,
-      readyInSec: r.active ? 0 : Math.max(0, r.readyAt - this.world.time),
+      readyInSec: r.active ? 0 : Math.max(0, r.readyAt - w.time),
+      visibleToPlayer,
     };
   }
 
@@ -2485,6 +2543,7 @@ export class RunespireSimEngine implements ISimEngine {
       visible: w.units.some((u) => !u.dead && u.team === 0 && canUnitSeePoint(w.nav, u, c)),
     }));
     const bossAlive = isAlive(w.boss);
+    this.refreshFogGrids(false);
 
     return {
       timeSec: w.time,
@@ -2510,6 +2569,8 @@ export class RunespireSimEngine implements ISimEngine {
       inspectedUnitId: w.inspectedUnitId,
       orderTargetId:
         w.order?.kind === "focus" && isAlive(w.order.target) ? w.order.target.id : null,
+      fogGrid: w.fogBuffer,
+      exploredGrid: w.exploredBuffer,
     };
   }
 }

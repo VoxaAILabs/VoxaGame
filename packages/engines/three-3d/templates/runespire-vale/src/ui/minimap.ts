@@ -54,6 +54,7 @@ export interface MinimapFrameContext {
   readonly snapshot: HudSnapshot;
   readonly renderSnapshot?: RenderSnapshot | null;
   readonly fogGrid?: Uint8Array | null;
+  readonly exploredGrid?: Uint8Array | null;
   readonly cameraBounds?: CameraWorldBounds | null;
   readonly locale: Locale;
 }
@@ -633,6 +634,10 @@ export class RunespireMinimapRenderer {
   private fogImageData: ImageData | null = null;
   private fogRawAlpha: Uint8Array = new Uint8Array(FOG_RES * FOG_RES);
   private fogBlurAlpha: Uint8Array = new Uint8Array(FOG_RES * FOG_RES);
+  private exploredRawAlpha: Uint8Array = new Uint8Array(FOG_RES * FOG_RES);
+  private exploredBlurAlpha: Uint8Array = new Uint8Array(FOG_RES * FOG_RES);
+  private readonly campLastKnownActive = new Map<number, boolean>();
+  private readonly campExpectedRespawnAt = new Map<number, number>();
   private lastFogUpdateTimeSec = -999;
 
   constructor(size = MINIMAP_RESOLUTION) {
@@ -654,6 +659,8 @@ export class RunespireMinimapRenderer {
 
   public resetFogCache(): void {
     this.lastFogUpdateTimeSec = -999;
+    this.campLastKnownActive.clear();
+    this.campExpectedRespawnAt.clear();
   }
 
   public render(canvas: HTMLCanvasElement, frame: MinimapFrameContext): void {
@@ -666,7 +673,7 @@ export class RunespireMinimapRenderer {
 
     this.ensureBaked();
     const s = this.size;
-    const { snapshot, renderSnapshot, fogGrid, cameraBounds, locale } = frame;
+    const { snapshot, renderSnapshot, fogGrid, exploredGrid, cameraBounds, locale } = frame;
 
     // 1. Pre-baked high-detail topographic terrain base
     if (this.baseCanvas) {
@@ -676,13 +683,19 @@ export class RunespireMinimapRenderer {
       ctx.fillRect(0, 0, s, s);
     }
 
-    // 2. Smooth Fog of War overlay (throttled ~8Hz for silky 60fps perf)
-    this.drawFogOverlay(ctx, s, snapshot, fogGrid ?? null);
+    // 2. Smooth 2-tier Fog of War overlay (Unexplored vs Explored Shroud vs Lit Vision)
+    this.drawFogOverlay(
+      ctx,
+      s,
+      snapshot,
+      fogGrid ?? renderSnapshot?.fogGrid ?? null,
+      exploredGrid ?? renderSnapshot?.exploredGrid ?? null,
+    );
 
-    // 3. Subtle jungle camp active pips, wards & lane minions
+    // 3. Subtle jungle camp pips (fog-respecting memory), wards & lane minions
     if (renderSnapshot) {
-      this.drawCampPips(ctx, s, renderSnapshot);
-      this.drawWards(ctx, s, renderSnapshot);
+      this.drawCampPips(ctx, s, snapshot, renderSnapshot);
+      this.drawWards(ctx, s, snapshot, renderSnapshot);
       this.drawMinions(ctx, s, renderSnapshot);
     }
 
@@ -708,17 +721,21 @@ export class RunespireMinimapRenderer {
     size: number,
     snapshot: HudSnapshot,
     fogGrid: Uint8Array | null,
+    exploredGrid: Uint8Array | null,
   ): void {
     if (!this.fogCanvas || !this.fogCtx || !this.fogImageData) return;
 
     const dt = Math.abs(snapshot.timeSec - this.lastFogUpdateTimeSec);
-    if (dt >= 0.12 || this.lastFogUpdateTimeSec < 0) {
+    if (dt >= 0.1 || this.lastFogUpdateTimeSec < 0) {
       this.lastFogUpdateTimeSec = snapshot.timeSec;
       const raw = this.fogRawAlpha;
       const blur = this.fogBlurAlpha;
+      const expRaw = this.exploredRawAlpha;
+      const expBlur = this.exploredBlurAlpha;
+      const hasExplored = Boolean(exploredGrid && exploredGrid.length === FOG_GRID_SIZE * FOG_GRID_SIZE);
 
       if (fogGrid && fogGrid.length === FOG_GRID_SIZE * FOG_GRID_SIZE) {
-        // Sample the [-50, 50] playable square from the 168x168 [-72, 72] fog buffer
+        // Sample the [-50, 50] playable square from the unified 168x168 [-72, 72] fog & explored buffers
         for (let py = 0; py < FOG_RES; py++) {
           const wz = ((py + 0.5) / FOG_RES) * WORLD_SPAN - WORLD_HALF;
           const gz = clamp(
@@ -734,12 +751,17 @@ export class RunespireMinimapRenderer {
               0,
               FOG_GRID_SIZE - 1,
             );
-            raw[py * FOG_RES + px] = fogGrid[rowOff + gx] ?? 0;
+            const cellIdx = rowOff + gx;
+            const outIdx = py * FOG_RES + px;
+            const visVal = fogGrid[cellIdx] ?? 0;
+            raw[outIdx] = visVal;
+            expRaw[outIdx] = hasExplored ? (exploredGrid![cellIdx] ?? visVal) : visVal;
           }
         }
       } else {
         // Graceful fallback when fog buffer isn't provided (soft vision circles around allied units)
         raw.fill(0);
+        expRaw.fill(0);
         const viewers: Array<{ x: number; z: number; r: number }> = [];
         for (const t of snapshot.towers) {
           if (!t.dead && t.team === snapshot.player.team) {
@@ -768,7 +790,9 @@ export class RunespireMinimapRenderer {
                 break;
               }
             }
-            raw[py * FOG_RES + px] = vis;
+            const outIdx = py * FOG_RES + px;
+            raw[outIdx] = vis;
+            expRaw[outIdx] = vis;
           }
         }
       }
@@ -780,7 +804,7 @@ export class RunespireMinimapRenderer {
         for (let x = 0; x < FOG_RES; x++) {
           const x0 = x > 0 ? x - 1 : 0;
           const x2 = x < FOG_RES - 1 ? x + 1 : FOG_RES - 1;
-          const sum =
+          const sumVis =
             raw[y0 * FOG_RES + x0]! +
             raw[y0 * FOG_RES + x]! +
             raw[y0 * FOG_RES + x2]! +
@@ -790,21 +814,38 @@ export class RunespireMinimapRenderer {
             raw[y2 * FOG_RES + x0]! +
             raw[y2 * FOG_RES + x]! +
             raw[y2 * FOG_RES + x2]!;
-          blur[y * FOG_RES + x] = Math.round(sum / 9);
+          const sumExp =
+            expRaw[y0 * FOG_RES + x0]! +
+            expRaw[y0 * FOG_RES + x]! +
+            expRaw[y0 * FOG_RES + x2]! +
+            expRaw[y * FOG_RES + x0]! +
+            expRaw[y * FOG_RES + x]! +
+            expRaw[y * FOG_RES + x2]! +
+            expRaw[y2 * FOG_RES + x0]! +
+            expRaw[y2 * FOG_RES + x]! +
+            expRaw[y2 * FOG_RES + x2]!;
+          const outIdx = y * FOG_RES + x;
+          blur[outIdx] = Math.round(sumVis / 9);
+          expBlur[outIdx] = Math.round(sumExp / 9);
         }
       }
 
-      // Cool midnight-indigo fog veil (keeps terrain legible while clearly showing illuminated vision)
+      // 2-tier Fog of War shading:
+      // - Unexplored: deep obsidian-indigo (~190..202/255 alpha)
+      // - Explored shroud: moody slate-indigo (~138..152/255 alpha)
+      // - Lit current vision: 0 alpha (crisp full terrain clarity)
       const img = this.fogImageData.data;
-      const duskBoost = snapshot.duskFactor * 16;
-      const maxFogAlpha = Math.round(112 + duskBoost);
+      const unexploredAlpha = 190 + snapshot.duskFactor * 12;
+      const exploredAlpha = 138 + snapshot.duskFactor * 14;
       for (let i = 0; i < FOG_RES * FOG_RES; i++) {
         const vis = blur[i]! / 255;
-        const alpha = Math.round((1 - vis) * maxFogAlpha);
+        const exp = expBlur[i]! / 255;
+        const fogBaseAlpha = lerp(unexploredAlpha, exploredAlpha, exp);
+        const alpha = Math.round((1 - vis) * fogBaseAlpha);
         const o = i * 4;
-        img[o] = 7;
-        img[o + 1] = 11;
-        img[o + 2] = 20;
+        img[o] = Math.round(lerp(5, 9, exp));
+        img[o + 1] = Math.round(lerp(9, 15, exp));
+        img[o + 2] = Math.round(lerp(18, 28, exp));
         img[o + 3] = alpha;
       }
       this.fogCtx.putImageData(this.fogImageData, 0, 0);
@@ -819,16 +860,44 @@ export class RunespireMinimapRenderer {
   private drawCampPips(
     ctx: CanvasRenderingContext2D,
     size: number,
+    snapshot: HudSnapshot,
     renderSnapshot: RenderSnapshot,
   ): void {
     const activeCampIds = new Set<number>();
+    const visibleCampIds = new Set<number>();
+
     if (renderSnapshot.camps && renderSnapshot.camps.length > 0) {
       for (const c of renderSnapshot.camps) {
-        if (c.stacks > 0) activeCampIds.add(c.id);
+        if (!this.campLastKnownActive.has(c.id)) {
+          // All 8 jungle camps spawn at match start; assume alive until scouted empty
+          this.campLastKnownActive.set(c.id, true);
+        }
+        if (c.visible) {
+          visibleCampIds.add(c.id);
+          const alive = c.stacks > 0;
+          this.campLastKnownActive.set(c.id, alive);
+          if (!alive && c.spawnInSec > 0) {
+            this.campExpectedRespawnAt.set(c.id, snapshot.timeSec + c.spawnInSec);
+          } else if (alive) {
+            this.campExpectedRespawnAt.delete(c.id);
+          }
+        } else if (this.campLastKnownActive.get(c.id) === false) {
+          const expectedRespawn = this.campExpectedRespawnAt.get(c.id);
+          if (expectedRespawn !== undefined && snapshot.timeSec >= expectedRespawn) {
+            this.campLastKnownActive.set(c.id, true);
+            this.campExpectedRespawnAt.delete(c.id);
+          }
+        }
+        if (this.campLastKnownActive.get(c.id)) {
+          activeCampIds.add(c.id);
+        }
       }
     } else {
       for (const n of renderSnapshot.neutrals) {
-        if (!n.dead && !n.isBoss) activeCampIds.add(n.campId);
+        if (!n.dead && !n.isBoss && n.visibleToPlayer) {
+          activeCampIds.add(n.campId);
+          visibleCampIds.add(n.campId);
+        }
       }
     }
 
@@ -837,9 +906,10 @@ export class RunespireMinimapRenderer {
       if (!activeCampIds.has(camp.id)) continue;
       const cx = toMapX(camp.position.x, size);
       const cy = toMapY(camp.position.z, size);
-      const r = 3.1;
-      ctx.fillStyle = "rgba(232, 184, 92, 0.85)";
-      ctx.strokeStyle = "#10141c";
+      const isLive = visibleCampIds.has(camp.id);
+      const r = isLive ? 3.2 : 2.7;
+      ctx.fillStyle = isLive ? "rgba(240, 194, 98, 0.94)" : "rgba(210, 168, 86, 0.44)";
+      ctx.strokeStyle = isLive ? "#10141c" : "rgba(16, 20, 28, 0.55)";
       ctx.lineWidth = 1.1;
       ctx.beginPath();
       ctx.moveTo(cx, cy - r);
@@ -856,9 +926,11 @@ export class RunespireMinimapRenderer {
   private drawWards(
     ctx: CanvasRenderingContext2D,
     size: number,
+    snapshot: HudSnapshot,
     renderSnapshot: RenderSnapshot,
   ): void {
     if (renderSnapshot.wards.length === 0) return;
+    const playerTeam = snapshot.player.team;
     ctx.save();
     for (const w of renderSnapshot.wards) {
       if (w.dead || !w.visibleToPlayer) continue;
@@ -866,15 +938,28 @@ export class RunespireMinimapRenderer {
       const wy = toMapY(w.z, size);
       const isSentry = w.wardKind === "ward_sentry";
 
-      // Subtle vision halo for allied wards
-      if (w.team === "azure") {
+      // Accurate world-scaled vision & true-sight halos for allied wards
+      if (w.team === playerTeam) {
+        const visionPx = (w.visionRadius / WORLD_SPAN) * size;
         ctx.strokeStyle = isSentry
-          ? "rgba(138, 178, 255, 0.36)"
-          : "rgba(245, 206, 108, 0.32)";
-        ctx.lineWidth = 1;
+          ? "rgba(138, 192, 255, 0.48)"
+          : "rgba(245, 206, 108, 0.40)";
+        ctx.lineWidth = 1.1;
+        ctx.setLineDash([]);
         ctx.beginPath();
-        ctx.arc(wx, wy, isSentry ? 16 : 22, 0, Math.PI * 2);
+        ctx.arc(wx, wy, visionPx, 0, Math.PI * 2);
         ctx.stroke();
+
+        if (isSentry && w.trueSightRadius > 0) {
+          const trueSightPx = (w.trueSightRadius / WORLD_SPAN) * size;
+          ctx.strokeStyle = "rgba(110, 198, 255, 0.52)";
+          ctx.lineWidth = 1.0;
+          ctx.setLineDash([3, 3]);
+          ctx.beginPath();
+          ctx.arc(wx, wy, trueSightPx, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.setLineDash([]);
+        }
       }
 
       // Stylized ward eye beacon
@@ -919,7 +1004,7 @@ export class RunespireMinimapRenderer {
   ): void {
     ctx.save();
     for (const rune of snapshot.runes) {
-      if (!rune.active) continue;
+      if (!rune.active || rune.visibleToPlayer === false) continue;
       const rx = toMapX(rune.x, size);
       const ry = toMapY(rune.z, size);
 

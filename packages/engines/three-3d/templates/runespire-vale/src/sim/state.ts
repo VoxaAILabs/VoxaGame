@@ -364,6 +364,10 @@ export interface SimWorldState {
   killFeed: KillFeedEvent[];
   zones: ZoneEffectEntity[];
   fogBuffer: Uint8Array;
+  exploredBuffer: Uint8Array;
+  fogDirty: boolean;
+  fogLastComputedTime: number;
+  lastExploredSampleTime: number;
 }
 
 export function teamIdxToId(team: 0 | 1 | 2): FactionId {

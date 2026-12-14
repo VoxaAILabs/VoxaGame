@@ -411,9 +411,7 @@ export class RunespireRenderer implements IRendererHost {
       this.scene?.remove(entry.group);
     }
     this.runeNodes.clear();
-    if (this.lastSnapshot) {
-      this.arenaWorld?.resetFog(this.lastSnapshot);
-    }
+    this.arenaWorld?.invalidateFog();
   }
 
   public getCanvas(): HTMLCanvasElement | null {
@@ -718,9 +716,9 @@ export class RunespireRenderer implements IRendererHost {
       const sinkY = h.dead && h.deathProgress > 0.65 ? (h.deathProgress - 0.65) * 2.5 : 0;
       rec.rig.root.position.set(pose.x, pose.y - sinkY, pose.z);
       rec.rig.root.rotation.y = pose.yaw;
-      this.entityPosLookup.set(h.id, new THREE.Vector3(pose.x, pose.y, pose.z));
 
       if (visible) {
+        this.entityPosLookup.set(h.id, new THREE.Vector3(pose.x, pose.y, pose.z));
         updateRigAnimation(rec.rig, rec.animState, tSec, dt, {
           speed: h.dead ? 0 : h.currentSpeed,
           attack: h.attackAnimProgress,
@@ -805,9 +803,9 @@ export class RunespireRenderer implements IRendererHost {
       const sinkY = m.dead && m.deathProgress > 0.65 ? (m.deathProgress - 0.65) * 2.5 : 0;
       rec.rig.root.position.set(pose.x, pose.y - sinkY, pose.z);
       rec.rig.root.rotation.y = pose.yaw;
-      this.entityPosLookup.set(m.id, new THREE.Vector3(pose.x, pose.y, pose.z));
 
       if (visible) {
+        this.entityPosLookup.set(m.id, new THREE.Vector3(pose.x, pose.y, pose.z));
         updateRigAnimation(rec.rig, rec.animState, tSec, dt, {
           speed: m.dead ? 0 : m.currentSpeed,
           attack: m.attackAnimProgress,
@@ -871,9 +869,9 @@ export class RunespireRenderer implements IRendererHost {
       const sinkY = n.dead && n.deathProgress > 0.65 ? (n.deathProgress - 0.65) * 2.5 : 0;
       rec.rig.root.position.set(pose.x, pose.y - sinkY, pose.z);
       rec.rig.root.rotation.y = pose.yaw;
-      this.entityPosLookup.set(n.id, new THREE.Vector3(pose.x, pose.y, pose.z));
 
       if (visible) {
+        this.entityPosLookup.set(n.id, new THREE.Vector3(pose.x, pose.y, pose.z));
         updateRigAnimation(rec.rig, rec.animState, tSec, dt, {
           speed: n.dead ? 0 : n.currentSpeed,
           attack: n.attackAnimProgress,
@@ -959,8 +957,8 @@ export class RunespireRenderer implements IRendererHost {
       }
       const pose = rec.presentation.sample(alpha * FIXED_SIM_DT, FIXED_SIM_DT);
       rec.rig.root.position.set(pose.x, pose.y, pose.z);
-      this.entityPosLookup.set(w.id, new THREE.Vector3(pose.x, pose.y, pose.z));
       if (visible) {
+        this.entityPosLookup.set(w.id, new THREE.Vector3(pose.x, pose.y, pose.z));
         updateRigAnimation(rec.rig, rec.animState, tSec, dt, {
           speed: 0,
           attack: -1,
@@ -991,10 +989,11 @@ export class RunespireRenderer implements IRendererHost {
         entry.kind = r.kind;
       }
       entry.lastSeenFrame = this.frameCounter;
-      entry.group.visible = r.active;
+      const runeVisible = r.active && (r.visibleToPlayer ?? true);
+      entry.group.visible = runeVisible;
       const gy = Math.max(0, this.topology.sampleGroundHeight(r.x, r.z));
       entry.group.position.set(r.x, gy, r.z);
-      if (r.active) {
+      if (runeVisible) {
         const crystal = entry.group.getObjectByName("runeCrystal");
         const ring = entry.group.getObjectByName("runeRing");
         if (crystal) {

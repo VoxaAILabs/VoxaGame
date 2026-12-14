@@ -16,8 +16,15 @@
 
 import * as THREE from "three";
 import { sampleRiverSignedDist } from "../data/map-topology.ts";
+import {
+  FOG_GRID_SIZE,
+  FOG_WORLD_HALF,
+  FOG_WORLD_SPAN,
+  sampleFogBufferAtWorld,
+} from "../sim/vision.ts";
 import type { MapTopology, RenderSnapshot, RunespireTheme, TeamId, Vec2 } from "../types.ts";
 import {
+  attachWorldFogOfWar,
   createEmissiveAccentMaterial,
   createFacetedCrystalMaterial,
   createPainterlyTerrainMaterial,
@@ -29,6 +36,7 @@ import {
   injectHeroOccluderFade,
   samplePainterlyNoise,
   type RunespireTextureBundle,
+  type WorldFogUniforms,
 } from "./textures.ts";
 
 const PI = Math.PI;
@@ -763,7 +771,7 @@ interface StructureVisual {
   readonly root: THREE.Group;
   readonly baseY: number;
   readonly crystalYOffset: number;
-  readonly update: (timeSec: number, hpRatio: number) => void;
+  readonly update: (timeSec: number, hpRatio: number, fogVis: number) => void;
 }
 
 function buildStructureVisual(
@@ -774,7 +782,7 @@ function buildStructureVisual(
   accentMat: THREE.Material,
   crystalMat: THREE.Material,
   castShadows: boolean,
-): { root: THREE.Group; crystalYOffset: number; update: (t: number, hpRatio: number) => void } {
+): { root: THREE.Group; crystalYOffset: number; update: (t: number, hpRatio: number, fogVis: number) => void } {
   const isCore = kind === "core";
   const radScale = isCore ? 1.72 : 1;
   const pal = FACTION_ARCH_PALETTES[teamIdx];
@@ -1017,12 +1025,15 @@ function buildStructureVisual(
     0.51,
   );
 
-  const update = (timeSec: number, hpRatio: number): void => {
+  const update = (timeSec: number, hpRatio: number, fogVis: number): void => {
     const alive = clamp01(hpRatio);
+    const visFactor = clamp01(fogVis);
     crystalMesh.rotation.y = timeSec * 0.76;
     crystalMesh.position.y = crystalY + 0.11 * sin(timeSec * 2.38 + teamIdx * 3.1);
     crystalMesh.visible = alive > 0;
-    glow.material.opacity = alive === 0 ? 0 : (0.21 + 0.07 * sin(timeSec * 2.5)) * (0.5 + alive * 0.5);
+    const baseOpacity = alive === 0 ? 0 : (0.21 + 0.07 * sin(timeSec * 2.5)) * (0.5 + alive * 0.5);
+    glow.material.opacity = baseOpacity * visFactor;
+    glow.visible = alive > 0 && visFactor > 0.02;
     glow.position.y = crystalMesh.position.y + crystalH * 0.59;
   };
 
@@ -1417,166 +1428,75 @@ function distToLanes(segs: readonly LaneSeg[], x: number, z: number): number {
 }
 
 // ---------------------------------------------------------------------------
-// Dynamic 168×168 Fog of War (`rM`)
+// Unified World-Space 168×168 Fog of War GPU Texture (Single Source of Truth)
 // ---------------------------------------------------------------------------
 
 interface FogOfWarHandle {
+  readonly uniforms: WorldFogUniforms;
   update(snapshot: RenderSnapshot, force?: boolean): void;
+  invalidate(): void;
+  sampleVisibility(wx: number, wz: number): number;
   dispose(): void;
 }
 
-function createFogOfWar(scene: THREE.Scene, topology: MapTopology): FogOfWarHandle {
-  const RES = 168;
-  const WORLD_SIZE = 144;
-  const STEP = WORLD_SIZE / RES;
-  const pixels = new Uint8Array(RES * RES * 4);
-  pixels.fill(255);
+function createFogOfWar(): FogOfWarHandle {
+  const RES = FOG_GRID_SIZE;
+  const CELL_COUNT = RES * RES;
+  const pixels = new Uint8Array(CELL_COUNT * 4);
+  for (let i = 0; i < CELL_COUNT; i++) {
+    const o = i * 4;
+    pixels[o] = 255;
+    pixels[o + 1] = 255;
+    pixels[o + 2] = 0;
+    pixels[o + 3] = 255;
+  }
 
   const tex = new THREE.DataTexture(pixels, RES, RES, THREE.RGBAFormat);
-  tex.flipY = true;
+  tex.flipY = false;
   tex.generateMipmaps = false;
   tex.magFilter = THREE.LinearFilter;
   tex.minFilter = THREE.LinearFilter;
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.colorSpace = THREE.NoColorSpace;
+  tex.needsUpdate = true;
 
-  const geo = new THREE.PlaneGeometry(WORLD_SIZE, WORLD_SIZE, 128, 128);
-  geo.rotateX(-PI / 2);
-  const pos = geo.attributes.position as THREE.BufferAttribute;
-  for (let i = 0; i < pos.count; i++) {
-    const wx = pos.getX(i);
-    const wz = pos.getZ(i);
-    pos.setY(i, max(0, topology.sampleGroundHeight(wx, wz)) + 0.19);
-  }
-  const mat = new THREE.MeshBasicMaterial({
-    color: 0x09111c,
-    map: tex,
-    transparent: true,
-    depthWrite: false,
-  });
-  const mesh = new THREE.Mesh(geo, mat);
-  mesh.renderOrder = 1;
-  scene.add(mesh);
-
-  // Spatial tree lookup for fast sight-line occlusion
-  const gridCells = 26;
-  const cellSpan = 4;
-  const treeGrid: Array<Array<{ x: number; z: number; r: number }>> = Array.from(
-    { length: gridCells * gridCells },
-    () => [],
-  );
-  const toCell = (v: number): number => max(0, min(gridCells - 1, floor((v + 50) / cellSpan)));
-  for (const t of topology.trees) {
-    const entry = { x: t.x, z: t.z, r: t.radius };
-    for (let cx = toCell(t.x - 2.4); cx <= toCell(t.x + 2.4); cx++) {
-      for (let cz = toCell(t.z - 2.4); cz <= toCell(t.z + 2.4); cz++) {
-        treeGrid[cx + gridCells * cz]!.push(entry);
-      }
-    }
-  }
-
-  const hasLineOfSight = (ax: number, az: number, bx: number, bz: number): boolean => {
-    const dx = bx - ax;
-    const dz = bz - az;
-    const steps = max(1, Math.ceil(max(abs(dx), abs(dz)) / 3));
-    let lastCell: Array<{ x: number; z: number; r: number }> | null = null;
-    const lenSq = dx * dx + dz * dz;
-    for (let s = 0; s <= steps; s++) {
-      const px = ax + (dx * s) / steps;
-      const pz = az + (dz * s) / steps;
-      const cell = treeGrid[toCell(px) + gridCells * toCell(pz)]!;
-      if (cell !== lastCell) {
-        lastCell = cell;
-        for (let i = 0; i < cell.length; i++) {
-          const tr = cell[i]!;
-          const proj = lenSq < 1e-6 ? 0 : clamp01(((tr.x - ax) * dx + (tr.z - az) * dz) / lenSq);
-          const distSq = (tr.x - ax - dx * proj) ** 2 + (tr.z - az - dz * proj) ** 2;
-          if (distSq < tr.r * tr.r - 2e-4) return false;
-        }
-      }
-    }
-    return true;
+  const uniforms: WorldFogUniforms = {
+    uFogTex: { value: tex },
+    uFogColor: { value: new THREE.Color(0x081220) },
+    uFogSpan: { value: FOG_WORLD_SPAN },
+    uFogHalfSpan: { value: FOG_WORLD_HALF },
   };
 
-  const cellCoords = new Float32Array(RES * RES * 2);
-  const cellTier = new Uint8Array(RES * RES);
-  for (let idx = 0; idx < RES * RES; idx++) {
-    const wx = ((idx % RES) + 0.5) * STEP - 72;
-    const wz = (floor(idx / RES) + 0.5) * STEP - 72;
-    cellCoords[idx * 2] = wx;
-    cellCoords[idx * 2 + 1] = wz;
-    cellTier[idx] = topology.sampleElevationTier(wx, wz);
-  }
-
-  let lastUpdateSec = -1;
+  let lastUpdateSec = -999;
+  let lastFogGrid: Uint8Array | null = null;
 
   return {
+    uniforms,
     update(snapshot: RenderSnapshot, force = false): void {
-      if (!force && abs(lastUpdateSec - snapshot.timeSec) < 0.115) return;
+      const fogGrid = snapshot.fogGrid ?? null;
+      const exploredGrid = snapshot.exploredGrid ?? fogGrid;
+      if (!fogGrid || fogGrid.length !== CELL_COUNT) return;
+      if (!force && lastUpdateSec >= 0 && abs(lastUpdateSec - snapshot.timeSec) < 0.095) return;
       lastUpdateSec = snapshot.timeSec;
+      lastFogGrid = fogGrid;
 
-      for (let i = 3; i < pixels.length; i += 4) {
-        pixels[i] = 162;
+      const hasExplored = Boolean(exploredGrid && exploredGrid.length === CELL_COUNT);
+      for (let i = 0; i < CELL_COUNT; i++) {
+        const o = i * 4;
+        const vis = fogGrid[i]!;
+        pixels[o] = vis;
+        pixels[o + 1] = hasExplored ? exploredGrid![i]! : vis;
       }
-
-      const playerHero = snapshot.heroes.find((h) => h.id === snapshot.playerId);
-      const playerTeam: TeamId = playerHero?.team === "vermilion" ? "vermilion" : "azure";
-
-      const stampVision = (
-        ux: number,
-        uz: number,
-        vision: number,
-        ignoresHeight: boolean,
-        unitTier: number,
-      ): void => {
-        const v2 = vision * vision;
-        const x0 = max(0, floor((ux + 72 - vision) / STEP));
-        const z0 = max(0, floor((uz + 72 - vision) / STEP));
-        const span = Math.ceil((2 * vision) / STEP);
-        const x1 = min(RES - 1, x0 + span);
-        const z1 = min(RES - 1, z0 + span);
-        for (let gz = z0; gz <= z1; gz++) {
-          const rowOff = gz * RES;
-          for (let gx = x0; gx <= x1; gx++) {
-            const bi = rowOff + gx;
-            const alphaIdx = bi * 4 + 3;
-            if (pixels[alphaIdx] === 0) continue;
-            const cx = cellCoords[bi * 2]!;
-            const cz = cellCoords[bi * 2 + 1]!;
-            const d2 = (ux - cx) ** 2 + (uz - cz) ** 2;
-            if (d2 > v2) continue;
-            if (d2 >= 2.8 * 2.8) {
-              if (!ignoresHeight && d2 > 5.35 * 5.35 && unitTier < cellTier[bi]!) continue;
-              if (!hasLineOfSight(ux, uz, cx, cz)) continue;
-            }
-            const nextAlpha = max(0, (d2 / v2 - 0.72) * 592);
-            if (nextAlpha < pixels[alphaIdx]!) {
-              pixels[alphaIdx] = nextAlpha;
-            }
-          }
-        }
-      };
-
-      for (const h of snapshot.heroes) {
-        if (!h.dead && h.team === playerTeam) stampVision(h.x, h.z, h.visionRadius, false, h.elevationTier);
-      }
-      for (const m of snapshot.minions) {
-        if (!m.dead && m.team === playerTeam) stampVision(m.x, m.z, m.visionRadius, false, m.elevationTier);
-      }
-      for (const t of snapshot.towers) {
-        if (!t.dead && t.team === playerTeam) stampVision(t.x, t.z, t.visionRadius, true, 2);
-      }
-      for (const c of snapshot.cores) {
-        if (!c.dead && c.team === playerTeam) stampVision(c.x, c.z, c.visionRadius, true, 2);
-      }
-      for (const w of snapshot.wards) {
-        if (!w.dead && w.team === playerTeam) stampVision(w.x, w.z, w.visionRadius, true, 2);
-      }
-
       tex.needsUpdate = true;
     },
+    invalidate(): void {
+      lastUpdateSec = -999;
+    },
+    sampleVisibility(wx: number, wz: number): number {
+      return sampleFogBufferAtWorld(lastFogGrid, wx, wz);
+    },
     dispose(): void {
-      scene.remove(mesh);
-      geo.dispose();
-      mat.dispose();
       tex.dispose();
     },
   };
@@ -1605,6 +1525,7 @@ export interface ArenaWorldHandle {
   ): void;
   updateShadows(entries: readonly { x: number; y: number; z: number; radius: number }[]): void;
   resetFog(snapshot: RenderSnapshot): void;
+  invalidateFog(): void;
   dispose(): void;
 }
 
@@ -1649,7 +1570,9 @@ export function createArenaWorld(
   rimLight.position.set(2, 4, -8);
   scene.add(rimLight);
 
-  // Shared uniforms
+  // Shared uniforms + World-Space Fog of War GPU texture
+  const fogOfWar = createFogOfWar();
+  const fogUniforms = fogOfWar.uniforms;
   const focusUniform = { value: new THREE.Vector2(0, 0) };
   const heroCenterUniform = { value: new THREE.Vector3(0, 1.24, 0) };
   const timeUniform = { value: 0 };
@@ -1714,7 +1637,7 @@ export function createArenaWorld(
   terrainGeo.setAttribute("color", tCol);
   terrainGeo.computeVertexNormals();
 
-  const terrainMat = createPainterlyTerrainMaterial();
+  const terrainMat = attachWorldFogOfWar(createPainterlyTerrainMaterial(), fogUniforms, "terrain");
   const TILE_DIM = 8;
   const TILE_CELLS = TERRAIN_SEGS / TILE_DIM;
   const srcIndex = terrainGeo.index!.array;
@@ -1819,6 +1742,7 @@ export function createArenaWorld(
           totalEmissiveRadiance = vec3(0.010, 0.024, 0.036) + vec3(0.54, 0.82, 0.92) * (froth * 0.80 + sheen * 0.38 + smoothstep(0.91, 0.98, rip) * 0.20);`,
         );
     };
+    attachWorldFogOfWar(riverMat, fogUniforms, "river");
     const riverMesh = new THREE.Mesh(riverGeo, riverMat);
     riverMesh.name = "RunespireRiver";
     riverMesh.receiveShadow = true;
@@ -2246,13 +2170,14 @@ export function createArenaWorld(
     }
   }
 
-  // Finalize baked meshes with painterly + wind + hero-occluder-dissolve shaders
+  // Finalize baked meshes with painterly + wind + hero-occluder-dissolve + world-space FOW shaders
   const rockMat = createPainterlyTerrainMaterial({ side: THREE.DoubleSide, flatShading: true });
   const baseRockCompile = rockMat.onBeforeCompile;
   rockMat.onBeforeCompile = (shader, renderer) => {
     baseRockCompile.call(rockMat, shader, renderer);
     injectHeroOccluderFade(shader, heroCenterUniform);
   };
+  attachWorldFogOfWar(rockMat, fogUniforms, "rock");
 
   const atlas = getFoliageAtlasTexture();
   const alphaBoost = "diffuseColor.rgb *= min(1.43, 1.0 / max(0.36, diffuseColor.a));";
@@ -2269,6 +2194,7 @@ export function createArenaWorld(
       `#include <color_fragment>\n${alphaBoost}`,
     );
   };
+  attachWorldFogOfWar(floorFoliageMat, fogUniforms, "floorFoliage");
 
   const treeFoliageMat = new THREE.MeshLambertMaterial({
     vertexColors: true,
@@ -2296,6 +2222,7 @@ export function createArenaWorld(
     );
     injectHeroOccluderFade(shader, heroCenterUniform);
   };
+  attachWorldFogOfWar(treeFoliageMat, fogUniforms, "treeFoliage");
 
   for (const ch of chunks.values()) {
     ch.rocks.toMesh(root, rockMat, castShadows, true);
@@ -2303,7 +2230,11 @@ export function createArenaWorld(
     ch.floor.toMesh(root, floorFoliageMat, false, true);
   }
 
-  const groundRoadMat = createPainterlyTerrainMaterial({ side: THREE.DoubleSide, flatShading: true });
+  const groundRoadMat = attachWorldFogOfWar(
+    createPainterlyTerrainMaterial({ side: THREE.DoubleSide, flatShading: true }),
+    fogUniforms,
+    "groundRoad",
+  );
   groundBuilder.tileGround(root, groundRoadMat);
 
   const archSculptMat = createSculptedStructureMaterial();
@@ -2313,12 +2244,18 @@ export function createArenaWorld(
     baseArchCompile.call(archSculptMat, shader, renderer);
     injectHeroOccluderFade(shader, heroCenterUniform);
   };
+  attachWorldFogOfWar(archSculptMat, fogUniforms, "archSculpt");
+  attachWorldFogOfWar(archPropMat, fogUniforms, "archProp");
+
   const accentMat = createEmissiveAccentMaterial();
   const accentPropMat = accentMat.clone();
   accentPropMat.onBeforeCompile = (shader) => {
     injectHeroOccluderFade(shader, heroCenterUniform);
   };
-  const crystalMat = createFacetedCrystalMaterial();
+  attachWorldFogOfWar(accentMat, fogUniforms, "accent");
+  attachWorldFogOfWar(accentPropMat, fogUniforms, "accentProp");
+
+  const crystalMat = attachWorldFogOfWar(createFacetedCrystalMaterial(), fogUniforms, "crystal");
 
   stoneBuilder.toMesh(root, archPropMat, castShadows, true);
   glowBuilder.toMesh(root, accentPropMat, false, false);
@@ -2353,6 +2290,7 @@ export function createArenaWorld(
       );
     injectHeroOccluderFade(shader, heroCenterUniform);
   };
+  attachWorldFogOfWar(bannerMat, fogUniforms, "banner");
   bannerBuilder.toMesh(root, bannerMat, castShadows, true);
 
   // -------------------------------------------------------------------------
@@ -2375,11 +2313,18 @@ export function createArenaWorld(
       depthWrite: false,
       vertexColors: true,
       blending: THREE.AdditiveBlending,
-      uniforms: { focus: focusUniform, gTime: timeUniform },
+      uniforms: {
+        focus: focusUniform,
+        gTime: timeUniform,
+        uFogTex: fogUniforms.uFogTex,
+        uFogSpan: fogUniforms.uFogSpan,
+        uFogHalfSpan: fogUniforms.uFogHalfSpan,
+      },
       vertexShader: `
         uniform vec2 focus;
         uniform float gTime;
         varying vec4 tint;
+        varying vec2 vFogWorldXZ;
         void main() {
           vec3 p = position;
           float t = gTime + position.x;
@@ -2387,15 +2332,22 @@ export function createArenaWorld(
           p.y += 0.31 * sin(t) + 0.86;
           p.x += 0.45 * sin(0.51 * t);
           p.z += 0.31 * cos(0.63 * t);
+          vFogWorldXZ = p.xz;
           gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0);
           gl_PointSize = 3.0 + position.y * 0.66;
           tint = vec4(color, 0.24 + 0.70 * pow(0.5 + 0.5 * sin(t * 1.62), 2.0));
         }`,
       fragmentShader: `
+        uniform sampler2D uFogTex;
+        uniform float uFogSpan;
+        uniform float uFogHalfSpan;
         varying vec4 tint;
+        varying vec2 vFogWorldXZ;
         void main() {
           float v = 1.0 - length(gl_PointCoord - 0.5) * 2.0;
-          gl_FragColor = vec4(tint.rgb, tint.a * max(0.0, v * v * v));
+          vec2 fowUv = clamp((vFogWorldXZ + uFogHalfSpan) / uFogSpan, 0.002, 0.998);
+          float fowVis = texture2D(uFogTex, fowUv).r;
+          gl_FragColor = vec4(tint.rgb, tint.a * max(0.0, v * v * v) * mix(0.05, 1.0, fowVis));
           #include <tonemapping_fragment>
           #include <colorspace_fragment>
         }`,
@@ -2519,8 +2471,6 @@ export function createArenaWorld(
   shadowMesh.count = 0;
   scene.add(shadowMesh);
 
-  const fogOfWar = createFogOfWar(scene, topology);
-
   const tmpShadowObj = new THREE.Object3D();
   const tmpTargetVec = new THREE.Vector3();
 
@@ -2560,9 +2510,15 @@ export function createArenaWorld(
         sunLight.target.position.z + 13,
       );
 
-      // Pulse shrine/brazier/obelisk ambient glow sprites
+      // Upload unified sim Fog of War texture BEFORE dimming world sprites & tower glows
+      fogOfWar.update(snapshot, false);
+
+      // Pulse shrine/brazier/obelisk ambient glow sprites (strictly dimmed/hidden in Fog of War)
       for (let i = 0; i < pulsingSprites.length; i++) {
-        pulsingSprites[i]!.material.opacity = 0.35 + 0.086 * sin(t * 2.9 + i * 3.5);
+        const sp = pulsingSprites[i]!;
+        const vis = fogOfWar.sampleVisibility(sp.position.x, sp.position.z);
+        sp.visible = vis > 0.03;
+        sp.material.opacity = (0.35 + 0.086 * sin(t * 2.9 + i * 3.5)) * vis;
       }
 
       // Sync 12 towers & 2 cores + laser beams
@@ -2588,7 +2544,8 @@ export function createArenaWorld(
         const vis = towerLookupByPos.get(`${Math.round(tw.x)},${Math.round(tw.z)}`);
         if (!vis) continue;
         const hpRatio = tw.dead ? 0 : tw.hp / max(1, tw.maxHp);
-        vis.update(t, hpRatio);
+        const fogVis = fogOfWar.sampleVisibility(tw.x, tw.z);
+        vis.update(t, hpRatio, fogVis);
         vis.root.position.y = vis.baseY - (tw.dead ? tw.deathProgress * 3.8 : 0);
         vis.root.visible = !tw.dead || tw.deathProgress < 0.99;
         if (!tw.dead) {
@@ -2602,7 +2559,8 @@ export function createArenaWorld(
         const vis = coreByTeam[team];
         if (!vis) continue;
         const hpRatio = co.dead ? 0 : co.hp / max(1, co.maxHp);
-        vis.update(t, hpRatio);
+        const fogVis = fogOfWar.sampleVisibility(co.x, co.z);
+        vis.update(t, hpRatio, fogVis);
         vis.root.position.y = vis.baseY - (co.dead ? co.deathProgress * 4.2 : 0);
         vis.root.visible = !co.dead || co.deathProgress < 0.99;
         if (!co.dead) {
@@ -2613,8 +2571,6 @@ export function createArenaWorld(
       for (let i = beamIdx; i < beamPool.length; i++) {
         beamPool[i]!.mesh.visible = false;
       }
-
-      fogOfWar.update(snapshot, false);
     },
 
     updateShadows(entries): void {
@@ -2632,6 +2588,10 @@ export function createArenaWorld(
 
     resetFog(snapshot): void {
       fogOfWar.update(snapshot, true);
+    },
+
+    invalidateFog(): void {
+      fogOfWar.invalidate();
     },
 
     dispose(): void {

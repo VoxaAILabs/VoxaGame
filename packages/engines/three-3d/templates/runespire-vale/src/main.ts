@@ -338,6 +338,7 @@ async function bootstrap(): Promise<void> {
     renderer.setCameraFollow(true);
     renderer.snapCameraTo(player.x, player.z);
     renderer.resetInterpolation();
+    hud.resetMatchState();
 
     updateShellMode("playing");
     audioSynth.onMatchStart();
@@ -436,7 +437,8 @@ async function bootstrap(): Promise<void> {
     },
     getGroundBasis: () => input.getGroundBasis(),
     getUnits: () => input.getAllUnits(),
-    getFogOfWarGrid: () => sim.getFogOfWarGrid(),
+    getFogOfWarGrid: () => currSnapshot.fogGrid ?? sim.getFogOfWarGrid(false),
+    getExploredFogGrid: () => currSnapshot.exploredGrid ?? sim.getExploredFogGrid(),
     getMinimapRenderSnapshot: () => currSnapshot,
     getCameraWorldBounds: () => {
       const rect = stageRootEl.getBoundingClientRect();
@@ -531,6 +533,15 @@ async function bootstrap(): Promise<void> {
     renderer.setShadowsEnabled(tuning.highShadows);
     input.setSmartCast(tuning.smartCast);
     sim.setTargetPriority(PRIORITY_ORDER[clamp(Math.round(tuning.targetPriorityIndex), 0, 2)]!);
+    if (patch.difficultyIndex !== undefined) {
+      const nextDiff =
+        AI_DIFFICULTIES[clamp(Math.round(tuning.difficultyIndex), 0, AI_DIFFICULTIES.length - 1)]!;
+      activeMatchOptions = {
+        ...activeMatchOptions,
+        difficultyId: nextDiff.id,
+      };
+      lobby.setDifficultyId(nextDiff.id);
+    }
     return { ...tuning };
   };
 
@@ -619,6 +630,7 @@ async function bootstrap(): Promise<void> {
     renderer.setCameraFollow(!player.dead);
     renderer.snapCameraTo(focusX, focusZ);
     renderer.resetInterpolation();
+    hud.resetMatchState();
 
     const events = flushPendingEvents();
     const renderSnap = buildInterpolatedRenderSnapshot(
