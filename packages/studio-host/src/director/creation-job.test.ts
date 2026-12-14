@@ -1565,3 +1565,159 @@ describe("Wave 2D — Targeted Refinement Loop (<= 3 rounds), Top-2 Defect Selec
     }
   });
 });
+
+describe("Wave 3D — CreationJobManager deep mode, pause/resume/cancel, receipts & live progress snapshot", () => {
+  it("initializes and upgrades depthMode/budget, persists stage/shadow/blender receipts, and supports pause/resume/cancel with withLock + casGuard protection", async () => {
+    const projectDir = await mkdtemp(path.join(os.tmpdir(), "pm-wave3d-deep-job-"));
+    tempDirs.push(projectDir);
+    const locksDir = path.join(projectDir, ".pressmake", "cas", "locks");
+
+    // Auto-detects deep-aaa from AAA/Blender/WebGPU prompt complexity
+    const manager = await CreationJobManager.start(projectDir, {
+      projectId: "proj-wave3d-1",
+      originalPrompt: COMPLEX_NEO_KYOTO_PROMPT,
+      now: "2026-12-14T01:00:00.000Z",
+    });
+
+    expect(manager.getReceipt().depthMode).toBe("deep-aaa");
+    expect(manager.getReceipt().budget?.maxWallClockMinutes).toBe(65);
+    expect(manager.getReceipt().budget?.allowPauseResume).toBe(true);
+    expect(manager.getReceipt().paused).toBe(false);
+
+    // Can switch/upgrade depthMode & budget atomically under withLock + casGuard
+    const upgraded = await manager.configureDepthMode({
+      depthMode: "auto-refine",
+      budget: { maxCostUsd: 4.5 },
+      casGuard: () => true,
+      withLock: (fn) => withExclusiveWorkspaceLock(locksDir, projectDir, fn),
+      now: "2026-12-14T01:00:05.000Z",
+    });
+    expect(upgraded?.depthMode).toBe("auto-refine");
+    expect(upgraded?.budget?.maxCostUsd).toBe(4.5);
+
+    await manager.configureDepthMode({
+      depthMode: "deep-aaa",
+      budget: { maxCostUsd: 12 },
+      now: "2026-12-14T01:00:10.000Z",
+    });
+    await manager.markPlayableDraft({ activeDraftRevision: 1, now: "2026-12-14T01:00:40.000Z" });
+
+    // Record honest stage receipts, shadow score & Blender receipt key
+    await manager.recordStageReceipt({
+      stage: "bootstrap-playable",
+      status: "completed",
+      assignedProviderId: "anthropic",
+      assignedModelId: "claude-sonnet-4.5",
+      actualProviderId: "anthropic",
+      actualModelId: "claude-sonnet-4.5",
+      inputTokens: 2200,
+      outputTokens: 900,
+      estimatedCostUsd: 0.12,
+      wallTimeMs: 30_000,
+      artifactDigestHex: "a".repeat(64),
+      updatedAtIso: "2026-12-14T01:00:40.000Z",
+    });
+    await manager.recordStageReceipt({
+      stage: "asset-production",
+      status: "running",
+      assignedProviderId: "openai",
+      assignedModelId: "gpt-5.2-codex",
+      wallTimeMs: 15_000,
+      estimatedCostUsd: 0.08,
+      updatedAtIso: "2026-12-14T01:00:55.000Z",
+    });
+    await manager.recordShadowScore({
+      stage: "bootstrap-playable",
+      primaryProviderId: "anthropic",
+      primaryModelId: "claude-sonnet-4.5",
+      shadowProviderId: "openai",
+      shadowModelId: "gpt-5.2-codex",
+      scoreDelta: 1.5,
+      wallTimeDeltaMs: -2500,
+      costDeltaUsd: -0.02,
+      recordedAtIso: "2026-12-14T01:00:42.000Z",
+    });
+    await manager.recordBlenderJobReceipt("blend-receipt-hero-car-1");
+    await manager.recordBlenderJobReceipt("blend-receipt-hero-car-1"); // deduplicated
+
+    expect(manager.getReceipt().totalEstimatedCostUsd).toBeCloseTo(0.2, 5);
+    expect(manager.getReceipt().shadowScores).toHaveLength(1);
+    expect(manager.getReceipt().blenderJobReceipts).toEqual(["blend-receipt-hero-car-1"]);
+
+    // Rejects dishonest completed receipt (missing actualModelId + wallTimeMs=0)
+    await expect(
+      manager.recordStageReceipt({
+        stage: "visual-critic",
+        status: "completed",
+        assignedProviderId: "google",
+        assignedModelId: "gemini-3.1-pro",
+        wallTimeMs: 0,
+        updatedAtIso: "2026-12-14T01:01:00.000Z",
+      }),
+    ).rejects.toThrow(/Dishonest stage receipt/);
+
+    // Stale casGuard blocks pauseJob without mutating disk
+    const stalePause = await manager.pauseJob("Stale pause attempt", {
+      casGuard: () => false,
+      withLock: (fn) => withExclusiveWorkspaceLock(locksDir, projectDir, fn),
+    });
+    expect(stalePause).toBeNull();
+    expect(manager.getReceipt().paused).toBe(false);
+
+    // Valid pauseJob persists paused=true and pauses running stage while preserving activeDraftRevision
+    const paused = await manager.pauseJob("Paused by creator", {
+      casGuard: () => true,
+      withLock: (fn) => withExclusiveWorkspaceLock(locksDir, projectDir, fn),
+      now: "2026-12-14T01:01:05.000Z",
+    });
+    expect(paused?.paused).toBe(true);
+    expect(paused?.activeDraftRevision).toBe(1);
+    expect(paused?.stageReceipts?.find((s) => s.stage === "asset-production")?.status).toBe("paused");
+
+    // LiveStageProgressSnapshot reflects paused, resumable, elapsedMs, cost, and active asset jobs
+    const progressSnap = manager.buildLiveStageProgressSnapshot([
+      {
+        jobId: "job-car",
+        slotId: "hero-sports-car-lod0",
+        track: "blender-managed",
+        status: "running",
+        label: "主车精细建模",
+        progressPct: 60,
+      },
+    ]);
+    expect(progressSnap.depthMode).toBe("deep-aaa");
+    expect(progressSnap.activeStage).toBe("asset-production");
+    expect(progressSnap.paused).toBe(true);
+    expect(progressSnap.resumable).toBe(true);
+    expect(progressSnap.elapsedMs).toBe(45_000);
+    expect(progressSnap.estimatedCostUsd).toBeCloseTo(0.2, 5);
+    expect(progressSnap.activeAssetJobs).toHaveLength(1);
+
+    // Reload from disk across restart and resume cleanly
+    const reloaded = (await CreationJobManager.load(projectDir))!;
+    expect(reloaded.getReceipt().paused).toBe(true);
+    const resumed = await reloaded.resumeJob({ now: "2026-12-14T01:02:00.000Z" });
+    expect(resumed?.paused).toBe(false);
+    expect(resumed?.stageReceipts?.find((s) => s.stage === "asset-production")?.status).toBe("pending");
+    expect(resumed?.stageReceipts?.find((s) => s.stage === "bootstrap-playable")?.status).toBe("completed");
+
+    // Cancel preserves playable draft revision 1 and marks active/paused stages cancelled
+    await reloaded.recordStageReceipt({
+      stage: "asset-production",
+      status: "running",
+      assignedProviderId: "openai",
+      assignedModelId: "gpt-5.2-codex",
+      wallTimeMs: 16_000,
+      updatedAtIso: "2026-12-14T01:02:10.000Z",
+    });
+    const cancelled = await reloaded.cancelJob("Stopped refining — keep playable v1", {
+      now: "2026-12-14T01:02:15.000Z",
+    });
+    expect(cancelled?.stage).toBe("stopped_with_gaps");
+    expect(cancelled?.paused).toBe(false);
+    expect(cancelled?.activeDraftRevision).toBe(1);
+    expect(cancelled?.unmetRequirements).toContain("Stopped refining — keep playable v1");
+    expect(cancelled?.stageReceipts?.find((s) => s.stage === "asset-production")?.status).toBe("cancelled");
+    expect(cancelled?.stageReceipts?.find((s) => s.stage === "bootstrap-playable")?.status).toBe("completed");
+  });
+});

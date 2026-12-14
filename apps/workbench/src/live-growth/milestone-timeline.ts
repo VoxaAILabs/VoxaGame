@@ -2,6 +2,7 @@ import { tr } from "../i18n/runtime-locale.js";
 import { formatRelativeTime } from "../state.js";
 import {
   formatMilestoneStepCode,
+  projectDeepStageTimelinePresentation,
   type LiveGrowthStateStore,
 } from "./live-growth-state.js";
 import {
@@ -55,6 +56,9 @@ export interface MilestoneTimelineDeps {
   container: HTMLElement;
   store: LiveGrowthStateStore;
   onSelectLiveCandidate: (candidateId: string) => void;
+  onPauseDeepCreation?: (jobId: string) => void | boolean | Promise<void | boolean>;
+  onResumeDeepCreation?: (jobId: string) => void | boolean | Promise<void | boolean>;
+  onCancelDeepCreation?: (jobId: string) => void | boolean | Promise<void | boolean>;
 }
 
 function stageGlyphPath(stageKind: LiveGrowthStageKind): string {
@@ -179,6 +183,9 @@ export class MilestoneTimelineView {
     container.classList.toggle("is-expanded", expanded);
     container.classList.toggle("is-collapsed", !expanded);
 
+    const deepSnap = snap.deepStageProgress;
+    const deepPresentation = deepSnap ? projectDeepStageTimelinePresentation(deepSnap) : null;
+
     const head = document.createElement("div");
     head.className = "pm-lg-timeline-head";
 
@@ -198,7 +205,9 @@ export class MilestoneTimelineView {
 
     const toggleLabel = document.createElement("span");
     toggleLabel.className = "pm-lg-timeline-title";
-    toggleLabel.textContent = tr("本轮试玩", "This Turn");
+    toggleLabel.textContent = deepPresentation
+      ? deepPresentation.depthModeLabel
+      : tr("本轮试玩", "This Turn");
     toggleBtn.appendChild(toggleLabel);
 
     toggleBtn.addEventListener("click", (ev) => {
@@ -209,18 +218,114 @@ export class MilestoneTimelineView {
     });
     head.appendChild(toggleBtn);
 
+    if (deepSnap && deepPresentation) {
+      const deepBar = document.createElement("div");
+      deepBar.className = "pm-deep-stage-bar";
+      deepBar.dataset.depthMode = deepPresentation.depthMode;
+      deepBar.dataset.paused = String(deepPresentation.isPaused);
+
+      const meta = document.createElement("div");
+      meta.className = "pm-deep-stage-meta";
+
+      const statusEl = document.createElement("span");
+      statusEl.className = "pm-deep-stage-status";
+      statusEl.textContent = deepPresentation.headline;
+      meta.appendChild(statusEl);
+
+      const elapsedEl = document.createElement("span");
+      elapsedEl.className = "pm-deep-stage-elapsed";
+      elapsedEl.textContent = deepPresentation.progressText;
+      meta.appendChild(elapsedEl);
+
+      deepBar.appendChild(meta);
+
+      if (deepPresentation.showControlBar) {
+        const actions = document.createElement("div");
+        actions.className = "pm-deep-stage-actions";
+
+        if (deepPresentation.showPauseResume) {
+          const pauseResumeBtn = document.createElement("button");
+          pauseResumeBtn.type = "button";
+          pauseResumeBtn.className = "pm-deep-stage-btn";
+          pauseResumeBtn.dataset.action = deepPresentation.isPaused
+            ? "deep-stage-resume"
+            : "deep-stage-pause";
+          pauseResumeBtn.textContent = deepPresentation.pauseResumeLabel;
+          pauseResumeBtn.addEventListener("click", (ev) => {
+            ev.stopPropagation();
+            const targetPaused = !deepPresentation.isPaused;
+            const handler = targetPaused
+              ? this.deps.onPauseDeepCreation
+              : this.deps.onResumeDeepCreation;
+            if (!handler) {
+              // Never optimistically flip local paused state without a real host handler/ACK.
+              return;
+            }
+            const jobId = deepSnap.jobId;
+            void Promise.resolve()
+              .then(() => handler(jobId))
+              .then((ack) => {
+                if (ack === true && store.getDeepStageProgress()?.jobId === jobId) {
+                  store.setDeepStagePaused(targetPaused);
+                  this.render();
+                }
+              })
+              .catch(() => {
+                // Keep existing state intact on host rejection.
+              });
+          });
+          actions.appendChild(pauseResumeBtn);
+        }
+
+        if (deepPresentation.showStopRefining) {
+          const stopBtn = document.createElement("button");
+          stopBtn.type = "button";
+          stopBtn.className = "pm-deep-stage-btn pm-deep-stage-stop-btn";
+          stopBtn.dataset.action = "deep-stage-stop";
+          stopBtn.textContent = deepPresentation.stopRefiningLabel;
+          stopBtn.addEventListener("click", (ev) => {
+            ev.stopPropagation();
+            this.deps.onCancelDeepCreation?.(deepSnap.jobId);
+          });
+          actions.appendChild(stopBtn);
+        }
+
+        deepBar.appendChild(actions);
+      }
+
+      head.appendChild(deepBar);
+    }
+
     const body = document.createElement("div");
     body.className = `pm-lg-timeline-body${expanded ? "" : " hidden"}`;
 
     if (expanded) {
-      const track = document.createElement("div");
-      track.className = "pm-lg-timeline-track";
-      track.setAttribute("role", "list");
-
-      for (const entry of milestones) {
-        track.appendChild(this.buildMilestoneItem(entry, snap.selectedMilestoneId === entry.id));
+      if (deepPresentation) {
+        const stepsList = document.createElement("div");
+        stepsList.className = "pm-deep-stage-steps";
+        stepsList.setAttribute("role", "list");
+        for (const step of deepPresentation.stages) {
+          const stepEl = document.createElement("span");
+          stepEl.className = `pm-deep-stage-step is-${step.status}`;
+          stepEl.setAttribute("role", "listitem");
+          stepEl.dataset.stage = step.stage;
+          stepEl.dataset.status = step.status;
+          stepEl.textContent = step.label;
+          stepsList.appendChild(stepEl);
+        }
+        body.appendChild(stepsList);
       }
-      body.appendChild(track);
+
+      if (milestones.length > 0) {
+        const track = document.createElement("div");
+        track.className = "pm-lg-timeline-track";
+        track.setAttribute("role", "list");
+
+        for (const entry of milestones) {
+          track.appendChild(this.buildMilestoneItem(entry, snap.selectedMilestoneId === entry.id));
+        }
+        body.appendChild(track);
+      }
     }
 
     const popover = document.createElement("div");
@@ -235,7 +340,15 @@ export class MilestoneTimelineView {
     });
     this.popoverEl = popover;
 
-    container.replaceChildren(head, body, popover);
+    const nodes: HTMLElement[] = [head];
+    if (deepPresentation?.unmetHint) {
+      const gapsEl = document.createElement("div");
+      gapsEl.className = "pm-deep-stage-gaps";
+      gapsEl.textContent = deepPresentation.unmetHint;
+      nodes.push(gapsEl);
+    }
+    nodes.push(body, popover);
+    container.replaceChildren(...nodes);
     if (expanded && this.hoveredMilestoneId) {
       this.renderPopover();
     }

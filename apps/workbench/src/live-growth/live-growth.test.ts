@@ -1,16 +1,23 @@
 import { readFile } from "node:fs/promises";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { LiveStageProgressSnapshot } from "@pressmake/protocol";
+import { setActiveWorkbenchLocale } from "../i18n/runtime-locale.js";
 import { shouldReplayCommittedDraftPatches } from "../preview-stage.js";
 import { SingleStageController } from "../stage-controller.js";
+import { createTurnController, mapCreationDepthModeToEffortMode, resolveCreationDepthMode } from "../turns.js";
 import type { PreviewSessionInfo, RevisionEvidenceResponse, StudioProjectSnapshot } from "../types.js";
 import {
+  LiveGrowthStateStore,
   MAX_VISIBLE_BUBBLES,
+  MilestoneTimelineView,
   computeMilestonePopoverPosition,
   createLiveGrowthController,
+  formatDeepStageElapsed,
   isSafeAudioDataUrl,
   isSafeHexColor,
   isSafeImageDataUrl,
   parseLiveGrowthEvent,
+  projectDeepStageTimelinePresentation,
   shouldDeferLiveAutoSwap,
   type AuditionAudioHandle,
 } from "./index.js";
@@ -535,6 +542,8 @@ describe("LiveGrowthController stage HUD, bubbles, audio audition & milestone ti
     (globalThis as unknown as { window: unknown }).window = {
       innerWidth: 1280,
       innerHeight: 800,
+      setInterval: globalThis.setInterval.bind(globalThis),
+      clearInterval: globalThis.clearInterval.bind(globalThis),
     };
     hudEl = new SafeElement("div");
     bubblesEl = new SafeElement("aside");
@@ -1146,5 +1155,521 @@ describe("live-growth.css Apple HIG & macOS Craft hygiene", () => {
     expect(css).toContain('.stage-pane[data-has-project="false"] .pm-lg-timeline');
     expect(css).toContain(".window.stage-fullscreen .pm-lg-timeline");
     expect(css).not.toMatch(/#(?:a855f7|c026d3|d946ef|9333ea)|magenta/i);
+  });
+});
+
+describe("Wave 3D deep creation stage timeline — observable events, pause/resume/cancel, bilingual en-US 0-CJK & Apple Craft restraint", () => {
+  let prevDocument: unknown;
+  let prevWindow: unknown;
+
+  beforeEach(() => {
+    prevDocument = globalThis.document;
+    prevWindow = globalThis.window;
+    (globalThis as unknown as { document: unknown }).document = {
+      createElement: (tag: string) => new SafeElement(tag),
+      createElementNS: (_ns: string, tag: string) => new SafeElement(tag),
+    };
+    (globalThis as unknown as { window: unknown }).window = {
+      innerWidth: 1280,
+      innerHeight: 800,
+      setInterval: globalThis.setInterval.bind(globalThis),
+      clearInterval: globalThis.clearInterval.bind(globalThis),
+    };
+    setActiveWorkbenchLocale("zh-CN");
+  });
+
+  afterEach(() => {
+    setActiveWorkbenchLocale("zh-CN");
+    (globalThis as unknown as { document: unknown }).document = prevDocument;
+    (globalThis as unknown as { window: unknown }).window = prevWindow;
+  });
+
+  function makeDeepProgressFixture(
+    overrides: Partial<LiveStageProgressSnapshot> = {},
+  ): LiveStageProgressSnapshot {
+    return {
+      jobId: "job-wave3d-1",
+      depthMode: "deep-aaa",
+      activeStage: "asset-production",
+      stageReceipts: [
+        {
+          stage: "bootstrap-playable",
+          status: "completed",
+          assignedProviderId: "anthropic",
+          assignedModelId: "claude-sonnet-4.5",
+          actualProviderId: "anthropic",
+          actualModelId: "claude-sonnet-4.5",
+          wallTimeMs: 38_000,
+          estimatedCostUsd: 0.12,
+          updatedAtIso: "2026-12-14T02:00:38.000Z",
+        },
+        {
+          stage: "asset-production",
+          status: "running",
+          assignedProviderId: "openai",
+          assignedModelId: "gpt-5.2-codex",
+          wallTimeMs: 42_000,
+          estimatedCostUsd: 0.08,
+          updatedAtIso: "2026-12-14T02:01:20.000Z",
+        },
+      ],
+      activeAssetJobs: [
+        {
+          jobId: "asset-1",
+          slotId: "street-block-north",
+          track: "zero-blender",
+          status: "running",
+          label: "街区",
+          progressPct: 45,
+        },
+        {
+          jobId: "asset-2",
+          slotId: "hero-sports-car-lod0",
+          track: "blender-managed",
+          status: "running",
+          label: "主车",
+          progressPct: 20,
+        },
+      ],
+      elapsedMs: 80_000,
+      estimatedCostUsd: 0.2,
+      paused: false,
+      resumable: true,
+      unmetRequirements: ["hero-sports-car-lod0: Blender unavailable on host"],
+      ...overrides,
+    };
+  }
+
+  it("renders single-row neutral pause/resume & stop controls for deep-aaa/auto-refine, honest stage counts, and unmet Blender hint (only flipping paused on host ACK)", async () => {
+    const store = new LiveGrowthStateStore();
+    const container = new SafeElement("section");
+    const onPause = vi.fn(async () => true);
+    const onResume = vi.fn(async () => true);
+    const onCancel = vi.fn(async () => true);
+
+    const view = new MilestoneTimelineView({
+      container: container as unknown as HTMLElement,
+      store,
+      onSelectLiveCandidate: vi.fn(),
+      onPauseDeepCreation: onPause,
+      onResumeDeepCreation: onResume,
+      onCancelDeepCreation: onCancel,
+    });
+
+    expect(store.setDeepStageProgress(makeDeepProgressFixture())).toBe(true);
+    expect(store.shouldShowTimeline()).toBe(true);
+    view.render();
+
+    expect(container.classList.contains("hidden")).toBe(false);
+    expect(container.textContent).toContain("3A 深度");
+    expect(container.textContent).toContain("街区与主车资产构建中");
+    expect(container.textContent).toContain("1/5 · 01:20 · $0.20");
+    expect(container.textContent).toContain("还差：Blender 实机建模");
+
+    // Click Pause -> transitions to Paused · Resumable ONLY after host ACK resolves true
+    const pauseBtn = container.find((el) => el.dataset.action === "deep-stage-pause");
+    expect(pauseBtn?.textContent).toBe("暂停");
+    pauseBtn!.click();
+    await flushMicrotasks();
+    expect(onPause).toHaveBeenCalledWith("job-wave3d-1");
+    expect(container.textContent).toContain("已暂停 · 可继续");
+
+    const resumeBtn = container.find((el) => el.dataset.action === "deep-stage-resume");
+    expect(resumeBtn?.textContent).toBe("继续");
+    resumeBtn!.click();
+    await flushMicrotasks();
+    expect(onResume).toHaveBeenCalledWith("job-wave3d-1");
+    expect(store.getDeepStageProgress()?.paused).toBe(false);
+
+    // Click Stop refining (keep playable)
+    const stopBtn = container.find((el) => el.dataset.action === "deep-stage-stop");
+    expect(stopBtn?.textContent).toBe("停止精修（保留当前可玩版）");
+    expect(stopBtn?.classList.contains("pm-deep-stage-stop-btn")).toBe(true);
+    stopBtn!.click();
+    await flushMicrotasks();
+    expect(onCancel).toHaveBeenCalledWith("job-wave3d-1");
+
+    // P1-4: Missing or rejected host pause handler MUST NOT optimistically flip paused state!
+    const noAckStore = new LiveGrowthStateStore();
+    const noAckContainer = new SafeElement("section");
+    noAckStore.setDeepStageProgress(makeDeepProgressFixture({ paused: false }));
+    const noAckView = new MilestoneTimelineView({
+      container: noAckContainer as unknown as HTMLElement,
+      store: noAckStore,
+      onSelectLiveCandidate: vi.fn(),
+      onPauseDeepCreation: async () => false,
+    });
+    noAckView.render();
+    noAckContainer.find((el) => el.dataset.action === "deep-stage-pause")!.click();
+    await flushMicrotasks();
+    expect(noAckStore.getDeepStageProgress()?.paused).toBe(false);
+    expect(noAckContainer.find((el) => el.dataset.action === "deep-stage-pause")).toBeDefined();
+    noAckView.dispose();
+
+    // Expanding shows individual stage steps without faking unexecuted steps as completed
+    container.find((el) => el.dataset.action === "toggle-timeline")!.click();
+    const steps = container.findAll((el) => el.classList.contains("pm-deep-stage-step"));
+    expect(steps).toHaveLength(5);
+    expect(steps[0]?.dataset.status).toBe("completed");
+    expect(steps[1]?.dataset.status).toBe("running");
+    expect(steps[2]?.dataset.status).toBe("pending");
+
+    // fast-prototype hides the multi-stage pause/stop control strip
+    store.setDeepStageProgress(
+      makeDeepProgressFixture({
+        depthMode: "fast-prototype",
+        activeStage: undefined,
+        activeAssetJobs: [],
+        unmetRequirements: [],
+        stageReceipts: [
+          {
+            stage: "bootstrap-playable",
+            status: "completed",
+            assignedProviderId: "anthropic",
+            assignedModelId: "claude-sonnet-4.5",
+            actualProviderId: "anthropic",
+            actualModelId: "claude-sonnet-4.5",
+            wallTimeMs: 18_000,
+            updatedAtIso: "2026-12-14T02:00:18.000Z",
+          },
+        ],
+      }),
+    );
+    view.render();
+    expect(container.find((el) => el.dataset.action === "deep-stage-pause")).toBeUndefined();
+    expect(container.find((el) => el.dataset.action === "deep-stage-stop")).toBeUndefined();
+    expect(container.textContent).toContain("草稿可玩");
+    view.dispose();
+  });
+
+  it("P1-4 regression: renders zero CJK characters in en-US even when activeAssetJobs.label and unmetRequirements contain Chinese text", () => {
+    setActiveWorkbenchLocale("en-US");
+    const CJK_RE = /[\u4e00-\u9fff]/;
+
+    const activePres = projectDeepStageTimelinePresentation(
+      makeDeepProgressFixture({
+        activeAssetJobs: [
+          {
+            jobId: "asset-zh-1",
+            slotId: "hero-sports-car-lod0",
+            track: "blender-managed",
+            status: "running",
+            label: "主车模型 LOD0",
+          },
+          {
+            jobId: "asset-zh-2",
+            slotId: "custom-building-01",
+            track: "zero-blender",
+            status: "running",
+            label: "自定义霓虹街角",
+          },
+        ],
+        unmetRequirements: [
+          "主车产物尚未生成",
+          "hero-sports-car-lod0: 主车模型待补充",
+        ],
+      }),
+    );
+    const pausedPres = projectDeepStageTimelinePresentation(
+      makeDeepProgressFixture({ paused: true, activeAssetJobs: [] }),
+    );
+    const enOutputs = [
+      activePres.depthModeLabel,
+      activePres.headline,
+      activePres.progressText,
+      activePres.pauseResumeLabel,
+      activePres.stopRefiningLabel,
+      activePres.unmetHint ?? "",
+      pausedPres.headline,
+      pausedPres.pauseResumeLabel,
+      formatDeepStageElapsed(3_725_000),
+      ...activePres.stages.map((s) => s.label),
+    ];
+    for (const text of enOutputs) {
+      expect(text.length).toBeGreaterThan(0);
+      expect(CJK_RE.test(text), `Unexpected CJK in en-US deep-stage output: "${text}"`).toBe(false);
+    }
+    expect(activePres.headline).toContain("hero vehicle");
+    expect(activePres.unmetHint).toContain("Remaining:");
+    expect(formatDeepStageElapsed(3_725_000)).toBe("1:02:05");
+
+    // Dishonest completed receipt (no actualModelId + wallTimeMs=0) is never counted as completed
+    const dishonestPres = projectDeepStageTimelinePresentation(
+      makeDeepProgressFixture({
+        stageReceipts: [
+          {
+            stage: "bootstrap-playable",
+            status: "completed",
+            assignedProviderId: "anthropic",
+            assignedModelId: "claude-sonnet-4.5",
+            wallTimeMs: 0,
+            updatedAtIso: "2026-12-14T02:00:00.000Z",
+          },
+        ],
+      }),
+    );
+    expect(dishonestPres.completedCount).toBe(0);
+
+    // Effort <-> CreationDepthMode mappings
+    expect(resolveCreationDepthMode("fast")).toBe("fast-prototype");
+    expect(resolveCreationDepthMode("auto")).toBe("auto-refine");
+    expect(resolveCreationDepthMode("deep")).toBe("deep-aaa");
+    expect(resolveCreationDepthMode("fast", "deep-aaa")).toBe("deep-aaa");
+    expect(mapCreationDepthModeToEffortMode("fast-prototype")).toBe("fast");
+    expect(mapCreationDepthModeToEffortMode("auto-refine")).toBe("auto");
+    expect(mapCreationDepthModeToEffortMode("deep-aaa")).toBe("deep");
+  });
+
+  it("wires depthMode, pauseDeepCreation, resumeDeepCreation, and cancelDeepCreation cleanly in createTurnController", async () => {
+    const submitAgentTurn = vi.fn(async () => ({ workspaceConflict: true }));
+    const pauseCreationJob = vi.fn(async () => ({ ok: true, paused: true }));
+    const resumeCreationJob = vi.fn(async () => ({ ok: true, paused: false }));
+    const cancelCreationJob = vi.fn(async () => ({ ok: true, cancelled: true }));
+    const cancelActiveTurn = vi.fn(async () => ({ outcome: "cancelled" as const }));
+    const onLiveStageProgress = vi.fn();
+    const showToast = vi.fn();
+
+    const snap = makeSnapshot([1], 1);
+    const turns = createTurnController({
+      dom: {
+        composerInput: { value: "", style: {} },
+        btnComposerEffort: { dataset: {}, textContent: "", title: "" },
+        turnProgressLabel: { textContent: "" },
+        composerQueueBar: { classList: new FakeClassList() },
+        composerQueueTitle: { textContent: "" },
+        composerQueueList: { replaceChildren: vi.fn() },
+        composerRetryBanner: { classList: new FakeClassList() },
+        composerRetryText: { textContent: "" },
+      } as never,
+      desktop: {
+        submitAgentTurn,
+        pauseCreationJob,
+        resumeCreationJob,
+        cancelCreationJob,
+        cancelActiveTurn,
+      } as never,
+      stage: {
+        getCurrentPreview: () => makePreview(),
+        getAbState: () => null,
+      } as never,
+      state: {
+        project: { snapshot: snap, projectSwitching: false },
+        turn: {
+          isMutatingTurn: false,
+          activeTurnToken: null,
+          activeTurnCancelledLocally: false,
+          activeTurnPhase: "",
+          liveTimeline: [],
+          liveStreamText: "",
+          liveStreamSteps: [],
+          liveProgressTimerId: null,
+        },
+        stage: { selectedObject: null },
+        shell: { activeTab: "game" },
+        tuning: {},
+        settings: {},
+      } as never,
+      shell: {
+        isAnyWriteRunning: () => false,
+        isSyncPendingSnapshot: () => false,
+        isCurrentWorkspaceRevision: () => true,
+        showToast,
+        updateStatusChrome: vi.fn(),
+      } as never,
+      settings: { t: (k: string) => k, isAiReady: () => true, openAiSettingsModal: vi.fn() } as never,
+      skills: { closeSkillMentionPopover: vi.fn() } as never,
+      assets: { renderAssetsPanel: vi.fn() } as never,
+      tuning: { renderTuningPanel: vi.fn() } as never,
+      preview: { hasUsableStageBox: () => false, captureStageFreezeUrl: vi.fn(), clearSelectionUi: vi.fn() } as never,
+      projects: { refreshSnapshot: vi.fn(async () => snap) } as never,
+      revisions: { renderVersionPopover: vi.fn(), resetDiffComparison: vi.fn() } as never,
+      stream: {
+        expandLiveTimeline: vi.fn(),
+        renderStream: vi.fn(),
+        addNote: vi.fn(),
+        getCurrentAiErrorContext: () => ({}),
+      } as never,
+      onLiveStageProgress,
+    });
+
+    turns.setCreationDepthMode("deep-aaa", true);
+    expect(turns.getCreationDepthMode()).toBe("deep-aaa");
+    expect(turns.getComposerEffortMode()).toBe("deep");
+    expect(showToast).toHaveBeenCalledWith("deepStage.switchedDeep");
+
+    await turns.runAiAgentTurn("Upgrade road puddle reflections");
+    expect(submitAgentTurn).toHaveBeenCalledWith(
+      expect.objectContaining({
+        prompt: "Upgrade road puddle reflections",
+        effortMode: "deep",
+        depthMode: "deep-aaa",
+      }),
+    );
+
+    expect(await turns.pauseDeepCreation("Playtesting current build")).toBe(true);
+    expect(pauseCreationJob).toHaveBeenCalledWith(
+      expect.objectContaining({
+        projectId: "proj-1",
+        projectSessionId: "sess-1",
+        reason: "Playtesting current build",
+      }),
+    );
+
+    expect(await turns.resumeDeepCreation()).toBe(true);
+    expect(resumeCreationJob).toHaveBeenCalledWith(
+      expect.objectContaining({
+        projectId: "proj-1",
+        projectSessionId: "sess-1",
+      }),
+    );
+
+    expect(await turns.cancelDeepCreation("Keep playable v1")).toBe(true);
+    expect(cancelCreationJob).toHaveBeenCalledWith(
+      expect.objectContaining({
+        projectId: "proj-1",
+        projectSessionId: "sess-1",
+        reason: "Keep playable v1",
+      }),
+    );
+    expect(onLiveStageProgress).toHaveBeenLastCalledWith(null);
+
+    // P1-4 regression: when Host IPC is missing or returns { ok: false }, NEVER toast success or mutate local state!
+    const missingIpcToasts: string[] = [];
+    const missingIpcTurns = createTurnController({
+      dom: {
+        composerInput: { value: "", style: {} },
+        btnComposerEffort: { dataset: {}, textContent: "", title: "" },
+        turnProgressLabel: { textContent: "" },
+        composerQueueBar: { classList: new FakeClassList() },
+        composerQueueTitle: { textContent: "" },
+        composerQueueList: { replaceChildren: vi.fn() },
+        composerRetryBanner: { classList: new FakeClassList() },
+        composerRetryText: { textContent: "" },
+      } as never,
+      desktop: {
+        submitAgentTurn,
+        // Intentionally NO pauseCreationJob / resumeCreationJob / cancelCreationJob / cancelActiveTurn!
+      } as never,
+      stage: {
+        getCurrentPreview: () => makePreview(),
+        getAbState: () => null,
+      } as never,
+      state: {
+        project: { snapshot: snap, projectSwitching: false },
+        turn: {
+          isMutatingTurn: false,
+          activeTurnToken: null,
+          activeTurnCancelledLocally: false,
+          activeTurnPhase: "",
+          liveTimeline: [],
+          liveStreamText: "",
+          liveStreamSteps: [],
+          liveProgressTimerId: null,
+        },
+        stage: { selectedObject: null },
+        shell: { activeTab: "game" },
+        tuning: {},
+        settings: {},
+      } as never,
+      shell: {
+        isAnyWriteRunning: () => false,
+        isSyncPendingSnapshot: () => false,
+        isCurrentWorkspaceRevision: () => true,
+        showToast: (msg: string) => missingIpcToasts.push(msg),
+        updateStatusChrome: vi.fn(),
+      } as never,
+      settings: { t: (k: string) => k, isAiReady: () => true, openAiSettingsModal: vi.fn() } as never,
+      skills: { closeSkillMentionPopover: vi.fn() } as never,
+      assets: { renderAssetsPanel: vi.fn() } as never,
+      tuning: { renderTuningPanel: vi.fn() } as never,
+      preview: { hasUsableStageBox: () => false, captureStageFreezeUrl: vi.fn(), clearSelectionUi: vi.fn() } as never,
+      projects: { refreshSnapshot: vi.fn(async () => snap) } as never,
+      revisions: { renderVersionPopover: vi.fn(), resetDiffComparison: vi.fn() } as never,
+      stream: {
+        expandLiveTimeline: vi.fn(),
+        renderStream: vi.fn(),
+        addNote: vi.fn(),
+        getCurrentAiErrorContext: () => ({}),
+      } as never,
+    });
+
+    expect(await missingIpcTurns.pauseDeepCreation()).toBe(false);
+    expect(await missingIpcTurns.resumeDeepCreation()).toBe(false);
+    expect(await missingIpcTurns.cancelDeepCreation()).toBe(false);
+    expect(missingIpcToasts).toEqual([
+      "deepStage.toastPauseUnsupported",
+      "deepStage.toastResumeUnsupported",
+      "deepStage.toastStopUnsupported",
+    ]);
+
+    // When Host IPC returns { ok: false }, MUST reject without faking success
+    const failedToasts: string[] = [];
+    const failedIpcTurns = createTurnController({
+      dom: {
+        composerInput: { value: "", style: {} },
+        btnComposerEffort: { dataset: {}, textContent: "", title: "" },
+        turnProgressLabel: { textContent: "" },
+        composerQueueBar: { classList: new FakeClassList() },
+        composerQueueTitle: { textContent: "" },
+        composerQueueList: { replaceChildren: vi.fn() },
+        composerRetryBanner: { classList: new FakeClassList() },
+        composerRetryText: { textContent: "" },
+      } as never,
+      desktop: {
+        submitAgentTurn,
+        pauseCreationJob: vi.fn(async () => ({ ok: false })),
+        resumeCreationJob: vi.fn(async () => ({ ok: false })),
+        cancelCreationJob: vi.fn(async () => ({ ok: false })),
+      } as never,
+      stage: {
+        getCurrentPreview: () => makePreview(),
+        getAbState: () => null,
+      } as never,
+      state: {
+        project: { snapshot: snap, projectSwitching: false },
+        turn: {
+          isMutatingTurn: false,
+          activeTurnToken: null,
+          activeTurnCancelledLocally: false,
+          activeTurnPhase: "",
+          liveTimeline: [],
+          liveStreamText: "",
+          liveStreamSteps: [],
+          liveProgressTimerId: null,
+        },
+        stage: { selectedObject: null },
+        shell: { activeTab: "game" },
+        tuning: {},
+        settings: {},
+      } as never,
+      shell: {
+        isAnyWriteRunning: () => false,
+        isSyncPendingSnapshot: () => false,
+        isCurrentWorkspaceRevision: () => true,
+        showToast: (msg: string) => failedToasts.push(msg),
+        updateStatusChrome: vi.fn(),
+      } as never,
+      settings: { t: (k: string) => k, isAiReady: () => true, openAiSettingsModal: vi.fn() } as never,
+      skills: { closeSkillMentionPopover: vi.fn() } as never,
+      assets: { renderAssetsPanel: vi.fn() } as never,
+      tuning: { renderTuningPanel: vi.fn() } as never,
+      preview: { hasUsableStageBox: () => false, captureStageFreezeUrl: vi.fn(), clearSelectionUi: vi.fn() } as never,
+      projects: { refreshSnapshot: vi.fn(async () => snap) } as never,
+      revisions: { renderVersionPopover: vi.fn(), resetDiffComparison: vi.fn() } as never,
+      stream: {
+        expandLiveTimeline: vi.fn(),
+        renderStream: vi.fn(),
+        addNote: vi.fn(),
+        getCurrentAiErrorContext: () => ({}),
+      } as never,
+    });
+    expect(await failedIpcTurns.pauseDeepCreation()).toBe(false);
+    expect(await failedIpcTurns.resumeDeepCreation()).toBe(false);
+    expect(await failedIpcTurns.cancelDeepCreation()).toBe(false);
+    expect(failedToasts).toEqual([
+      "deepStage.toastPauseFailed",
+      "deepStage.toastResumeFailed",
+      "deepStage.toastStopFailed",
+    ]);
   });
 });
