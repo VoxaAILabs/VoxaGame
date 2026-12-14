@@ -75,6 +75,7 @@ export interface EnqueueVoiceOptions {
   readonly clearQueue?: boolean;
   readonly volume?: number;
   readonly countInTelemetry?: boolean;
+  readonly delayMs?: number;
 }
 
 export interface GameAudioMixerTelemetry {
@@ -123,6 +124,7 @@ interface QueuedVoiceItem {
   readonly expiresMs: number;
   readonly volume: number;
   readonly enqueuedAt: number;
+  readonly readyAt: number;
   readonly countInTelemetry: boolean;
 }
 
@@ -230,6 +232,9 @@ export class GameAudioMixer {
   private readonly voiceQueue: QueuedVoiceItem[] = [];
   private activeVoiceSource: AudioBufferSourceNode | null = null;
   private activeVoiceId: string | null = null;
+  private activeVoiceItem: QueuedVoiceItem | null = null;
+  private activeVoiceStartAudioTime = 0;
+  private voiceGeneration = 0;
   private lastVoiceEnqueued = new Map<string, number>();
   private voiceBusy = false;
 
@@ -1098,6 +1103,7 @@ export class GameAudioMixer {
     const expiresMs = opts.expiresMs ?? config.expiresMs ?? 4000;
     const locale = opts.locale ?? this.locale;
     const volume = opts.volume ?? config.volume ?? 1;
+    const delayMs = Math.max(0, Number.isFinite(opts.delayMs) ? (opts.delayMs ?? 0) : 0);
 
     const item: QueuedVoiceItem = {
       id: voiceId,
@@ -1106,6 +1112,7 @@ export class GameAudioMixer {
       expiresMs,
       volume,
       enqueuedAt: now,
+      readyAt: now + delayMs,
       countInTelemetry: opts.countInTelemetry ?? true,
     };
 
@@ -1114,23 +1121,44 @@ export class GameAudioMixer {
       this.stopCurrentVoice(false);
       this.voiceQueue.push(item);
     } else {
-      // Insert ordered by descending priority (FIFO within same priority)
-      let insertIdx = this.voiceQueue.length;
-      for (let i = 0; i < this.voiceQueue.length; i++) {
-        if (priority > this.voiceQueue[i]!.priority) {
-          insertIdx = i;
-          break;
+      this.insertVoiceByPriority(item);
+
+      // If a lower-priority voice is only scheduled in the future (has not begun emitting audio yet),
+      // preempt it cleanly with zero overlap and keep it queued behind the higher-priority callout.
+      if (
+        this.voiceBusy &&
+        this.activeVoiceSource &&
+        this.activeVoiceItem &&
+        this.ctx &&
+        this.ctx.currentTime < this.activeVoiceStartAudioTime - 0.002 &&
+        priority > this.activeVoiceItem.priority
+      ) {
+        const displaced = this.activeVoiceItem;
+        this.stopCurrentVoice(false);
+        if (now - displaced.enqueuedAt <= displaced.expiresMs) {
+          this.insertVoiceByPriority(displaced);
         }
-      }
-      this.voiceQueue.splice(insertIdx, 0, item);
-      // Cap queue length to avoid unbounded buildup in frantic brawls
-      if (this.voiceQueue.length > 6) {
-        this.voiceQueue.length = 6;
       }
     }
 
     this.pumpVoiceQueue();
     return true;
+  }
+
+  private insertVoiceByPriority(item: QueuedVoiceItem): void {
+    // Insert ordered by descending priority (FIFO within same priority)
+    let insertIdx = this.voiceQueue.length;
+    for (let i = 0; i < this.voiceQueue.length; i++) {
+      if (item.priority > this.voiceQueue[i]!.priority) {
+        insertIdx = i;
+        break;
+      }
+    }
+    this.voiceQueue.splice(insertIdx, 0, item);
+    // Cap queue length to avoid unbounded buildup in frantic brawls
+    if (this.voiceQueue.length > 6) {
+      this.voiceQueue.length = 6;
+    }
   }
 
   public getPendingVoiceIds(): string[] {
@@ -1147,9 +1175,12 @@ export class GameAudioMixer {
   }
 
   private stopCurrentVoice(restoreDuck = true): void {
+    this.voiceGeneration += 1;
     const src = this.activeVoiceSource;
     this.activeVoiceSource = null;
     this.activeVoiceId = null;
+    this.activeVoiceItem = null;
+    this.activeVoiceStartAudioTime = 0;
     this.voiceBusy = false;
     if (src) {
       try {
@@ -1218,12 +1249,15 @@ export class GameAudioMixer {
         this.pumpVoiceQueue();
         return;
       }
+      const loadGen = this.voiceGeneration;
       this.voiceBusy = true;
       this.activeVoiceId = next.id;
+      this.activeVoiceItem = next;
       void this.loadBuffer(url).then((loaded) => {
-        if (this.disposed) return;
+        if (this.disposed || this.voiceGeneration !== loadGen) return;
         this.voiceBusy = false;
         this.activeVoiceId = null;
+        this.activeVoiceItem = null;
         if (loaded && this.nowMs() - next.enqueuedAt <= next.expiresMs) {
           this.voiceQueue.unshift(next);
         }
@@ -1242,9 +1276,14 @@ export class GameAudioMixer {
       src.connect(gainNode);
       gainNode.connect(this.voiceBus);
 
+      const remainingDelaySec = Math.max(0, (next.readyAt - this.nowMs()) / 1000);
+      const startTime = audio.currentTime + remainingDelaySec;
+
       this.voiceBusy = true;
       this.activeVoiceSource = src;
       this.activeVoiceId = next.id;
+      this.activeVoiceItem = next;
+      this.activeVoiceStartAudioTime = startTime;
       if (next.countInTelemetry) {
         this.cueCount += 1;
       }
@@ -1256,6 +1295,8 @@ export class GameAudioMixer {
         if (this.activeVoiceSource === src) {
           this.activeVoiceSource = null;
           this.activeVoiceId = null;
+          this.activeVoiceItem = null;
+          this.activeVoiceStartAudioTime = 0;
           this.voiceBusy = false;
         }
         try {
@@ -1267,11 +1308,13 @@ export class GameAudioMixer {
         this.pumpVoiceQueue();
       };
 
-      src.start(audio.currentTime);
+      src.start(startTime);
     } catch {
       this.voiceBusy = false;
       this.activeVoiceSource = null;
       this.activeVoiceId = null;
+      this.activeVoiceItem = null;
+      this.activeVoiceStartAudioTime = 0;
       this.pumpVoiceQueue();
     }
   }

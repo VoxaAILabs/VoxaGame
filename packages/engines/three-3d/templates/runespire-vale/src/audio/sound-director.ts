@@ -334,18 +334,20 @@ export function createRunespireSoundDirector(options?: {
     }
 
     // Priority order: Penta/Quadra/Triple/Double > First Blood > Shutdown
+    // Stagger kill announcer by 150ms so kill-stinger punches cleanly at t=0ms without compressor masking.
+    const killVoiceOpts = { delayMs: 150 };
     if (multiCount >= 5) {
-      mixer.enqueueVoice("penta-kill");
+      mixer.enqueueVoice("penta-kill", killVoiceOpts);
     } else if (multiCount === 4) {
-      mixer.enqueueVoice("quadra-kill");
+      mixer.enqueueVoice("quadra-kill", killVoiceOpts);
     } else if (multiCount === 3) {
-      mixer.enqueueVoice("triple-kill");
+      mixer.enqueueVoice("triple-kill", killVoiceOpts);
     } else if (multiCount === 2) {
-      mixer.enqueueVoice("double-kill");
+      mixer.enqueueVoice("double-kill", killVoiceOpts);
     } else if (isFirstBlood) {
-      mixer.enqueueVoice("first-blood");
+      mixer.enqueueVoice("first-blood", killVoiceOpts);
     } else if (ev.isShutdown || ev.kind === "shutdown") {
-      mixer.enqueueVoice("shutdown");
+      mixer.enqueueVoice("shutdown", killVoiceOpts);
     }
   }
 
@@ -386,7 +388,7 @@ export function createRunespireSoundDirector(options?: {
     if (ev.kind === "boss_slain") {
       const ok = mixer.playSfx("dragon-roar", { isGlobal: true, volume: 0.95, pitch: 0.92, fallbackPayload: ev });
       mixer.playSfx("kill-stinger", { isGlobal: true, volume: 0.9 });
-      mixer.enqueueVoice("dragon-slain");
+      mixer.enqueueVoice("dragon-slain", { delayMs: 150 });
       return ok;
     }
     if (ev.kind === "tower_fall") {

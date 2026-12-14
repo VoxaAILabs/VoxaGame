@@ -405,6 +405,78 @@ describe("GameAudioMixer", () => {
     mixer.dispose();
     reloaded.dispose();
   });
+
+  it("supports delayed voice scheduling (delayMs) and clean priority preemption without overlap", () => {
+    let clockMs = 1000;
+    const fake = createFakeAudioContext("running");
+    const voiceCatalog: VoiceCueConfig[] = [
+      { id: "tower", priority: 65, expiresMs: 4000, urlByLocale: { "zh-CN": "./zh/tower.mp3" } },
+      { id: "first-blood", priority: 86, expiresMs: 4000, urlByLocale: { "zh-CN": "./zh/fb.mp3" } },
+      { id: "penta", priority: 92, expiresMs: 4000, urlByLocale: { "zh-CN": "./zh/penta.mp3" } },
+      { id: "victory", priority: 100, clearQueue: true, expiresMs: 6000, urlByLocale: { "zh-CN": "./zh/victory.mp3" } },
+    ];
+    const mixer = createGameAudioMixer({
+      voiceCatalog,
+      initialLocale: "zh-CN",
+      autoAttachUnlock: false,
+      storage: null,
+      audioContextFactory: () => fake.ctx,
+      nowMs: () => clockMs,
+    });
+    for (const v of voiceCatalog) {
+      mixer.setBuffer(v.urlByLocale["zh-CN"]!, makeFakeBuffer(v.id));
+    }
+    mixer.unlock();
+
+    // 1. Enqueue delayed voice (150ms): scheduled on WebAudio clock at currentTime + 0.15s
+    expect(mixer.enqueueVoice("tower", { delayMs: 150 })).toBe(true);
+    expect(mixer.getActiveVoiceId()).toBe("tower");
+    const towerSrc = fake.createdSources[0]!;
+    expect(towerSrc.startedAt).toBeCloseTo(1.15, 3);
+
+    // 2. Higher-priority voice arrives 50ms later BEFORE tower starts sounding -> preempts cleanly with zero overlap
+    clockMs += 50;
+    fake.ctx.advanceTime(0.05);
+    expect(mixer.enqueueVoice("first-blood", { delayMs: 150 })).toBe(true);
+    expect(towerSrc.stopped).toBe(true);
+    expect(mixer.getActiveVoiceId()).toBe("first-blood");
+    expect(mixer.getPendingVoiceIds()).toEqual(["tower"]);
+    const fbSrc = fake.createdSources[1]!;
+    expect(fbSrc.startedAt).toBeCloseTo(1.2, 3);
+
+    // 3. Once first-blood has begun sounding (t >= 1.2s), a non-clearQueue higher-priority voice waits without overlapping
+    clockMs += 200;
+    fake.ctx.advanceTime(0.2);
+    expect(mixer.enqueueVoice("penta", { delayMs: 150 })).toBe(true);
+    expect(fbSrc.stopped).toBe(false);
+    expect(mixer.getActiveVoiceId()).toBe("first-blood");
+    expect(mixer.getPendingVoiceIds()).toEqual(["penta", "tower"]);
+
+    // 4. When first-blood finishes, penta starts immediately (its readyAt was already reached)
+    clockMs += 1000;
+    fake.ctx.advanceTime(1.0);
+    fbSrc.finish();
+    expect(mixer.getActiveVoiceId()).toBe("penta");
+    const pentaSrc = fake.createdSources[2]!;
+    expect(pentaSrc.startedAt).toBeCloseTo(fake.ctx.currentTime, 3);
+
+    // 5. clearQueue voice cancels even a future-scheduled voice cleanly
+    pentaSrc.finish();
+    const resumedTowerSrc = fake.createdSources[3]!;
+    expect(mixer.getActiveVoiceId()).toBe("tower");
+    resumedTowerSrc.finish();
+
+    clockMs += 2000;
+    expect(mixer.enqueueVoice("first-blood", { delayMs: 150 })).toBe(true);
+    const delayedFbSrc = fake.createdSources[4]!;
+    expect(delayedFbSrc.startedAt).toBeCloseTo(fake.ctx.currentTime + 0.15, 3);
+    expect(mixer.enqueueVoice("victory")).toBe(true);
+    expect(delayedFbSrc.stopped).toBe(true);
+    expect(mixer.getActiveVoiceId()).toBe("victory");
+    expect(mixer.getPendingVoiceIds()).toEqual([]);
+
+    mixer.dispose();
+  });
 });
 
 describe("RunespireSoundDirector catalog & event routing", () => {
@@ -526,5 +598,71 @@ describe("RunespireSoundDirector catalog & event routing", () => {
     expect(director.mixer.getPendingVoiceIds()).toEqual([]);
 
     director.dispose();
+  });
+
+  it("staggers hero kill and dragon slain announcer callouts by 150ms after kill-stinger", () => {
+    const fake = createFakeAudioContext("running");
+    const director = createRunespireSoundDirector({
+      locale: "zh-CN",
+      autoAttachUnlock: false,
+      storage: null,
+      audioContextFactory: () => fake.ctx,
+    });
+    for (const url of director.mixer.getAllCatalogUrls()) {
+      director.mixer.setBuffer(url, makeFakeBuffer(url));
+    }
+    director.unlock();
+
+    // Hero kill: kill-stinger at t=currentTime, first-blood announcer at currentTime + 0.15s
+    director.playEvent({
+      id: 201,
+      kind: "kill",
+      x: 0,
+      z: 0,
+      own: true,
+      incoming: false,
+      intensity: 1,
+      heroIndex: 0,
+      killerTeam: "azure",
+    });
+    const killSfxSrc = fake.createdSources[0]!;
+    const fbVoiceSrc = fake.createdSources[1]!;
+    expect(killSfxSrc.startedAt).toBeCloseTo(1.0, 3);
+    expect(fbVoiceSrc.startedAt).toBeCloseTo(1.15, 2);
+    expect(director.mixer.getActiveVoiceId()).toBe("first-blood");
+    director.dispose();
+
+    // Separate director for boss_slain so kill-stinger's real-time 260ms cooldown does not suppress it
+    const fakeBoss = createFakeAudioContext("running");
+    const bossDirector = createRunespireSoundDirector({
+      locale: "zh-CN",
+      autoAttachUnlock: false,
+      storage: null,
+      audioContextFactory: () => fakeBoss.ctx,
+    });
+    for (const url of bossDirector.mixer.getAllCatalogUrls()) {
+      bossDirector.mixer.setBuffer(url, makeFakeBuffer(url));
+    }
+    bossDirector.unlock();
+
+    bossDirector.playEvent({
+      id: 202,
+      kind: "boss_slain",
+      x: 0,
+      z: 0,
+      own: true,
+      incoming: false,
+      intensity: 1.1,
+    });
+    // boss_slain plays dragon-roar + kill-stinger at t=1.0s, and dragon-slain voice at t=1.15s
+    const dragonSfxSrc = fakeBoss.createdSources[0]!;
+    const dragonKillStingerSrc = fakeBoss.createdSources[1]!;
+    const dragonVoiceSrc = fakeBoss.createdSources[2]!;
+    expect(dragonSfxSrc.startedAt).toBeCloseTo(1.0, 3);
+    expect(dragonKillStingerSrc.startedAt).toBeCloseTo(1.0, 3);
+    expect(dragonVoiceSrc.startedAt).toBeCloseTo(1.15, 2);
+    expect(bossDirector.mixer.getActiveVoiceId()).toBe("dragon-slain");
+
+    bossDirector.dispose();
   });
 });
