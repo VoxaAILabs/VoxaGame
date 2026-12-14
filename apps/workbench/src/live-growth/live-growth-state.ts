@@ -6,7 +6,7 @@ import {
   type DeepCreationStageId,
   type LiveStageProgressSnapshot,
 } from "@pressmake/protocol";
-import { getActiveWorkbenchLocale, tr } from "../i18n/runtime-locale.js";
+import { getActiveWorkbenchLocale, tr, tt } from "../i18n/runtime-locale.js";
 import { formatBytes } from "../state.js";
 import type { PreviewSessionInfo, StudioProjectSnapshot } from "../types.js";
 import {
@@ -279,6 +279,25 @@ export function formatDeepStageUnmetHint(unmetRequirements: readonly string[]): 
   if (cleaned.length === 0) return null;
   const isEn = getActiveWorkbenchLocale() === "en-US";
   const formatted = cleaned.slice(0, 2).map((item) => {
+    switch (item.toLowerCase().replace(/[.。]$/, "").replace(/[_-]+/g, " ")) {
+      case "time budget reached":
+      case "creation deadline exceeded":
+      case "wall clock budget exceeded": return tt("deepStage.gap.time");
+      case "cost budget reached":
+      case "cost budget exceeded": return tt("deepStage.gap.cost");
+      case "turn was cancelled":
+      case "turn was canceled":
+      case "turn cancelled": return tt("deepStage.gap.turnCancelled");
+      case "creation budget exhausted":
+      case "budget exhausted": return tt("deepStage.gap.budget");
+      case "user cancelled": return tt("deepStage.gap.cancelled");
+      case "critic unavailable": return tt("deepStage.gap.critic");
+      case "pending visual review": return tt("deepStage.gap.pending");
+      case "bootstrap verification failed": return tt("deepStage.gap.bootstrap");
+      case "needs targeted refinement": return tt("deepStage.gap.refine");
+      case "rejected regression": return tt("deepStage.gap.regression");
+      case "blender pipeline gap: verified adoption required": return tt("deepStage.gap.blender");
+    }
     if (/blender.*unavailable|blender.*不可用|BLENDER_UNAVAILABLE/i.test(item)) {
       return tr("Blender 实机建模", "Blender host modeling");
     }
@@ -292,13 +311,13 @@ export function formatDeepStageUnmetHint(unmetRequirements: readonly string[]): 
       return tr("部分资产构建超时", "asset build timed out");
     }
     if (/cost.*budget|费用上限/i.test(item)) {
-      return tr("已达费用上限", "cost budget reached");
+      return tt("deepStage.gap.cost");
     }
     if (/wall[- ]?clock|时长上限/i.test(item)) {
-      return tr("已达时长上限", "time budget reached");
+      return tt("deepStage.gap.time");
     }
     if (/cancel|取消|停止精修/i.test(item)) {
-      return tr("已手动停止精修", "refinement cancelled");
+      return tt("deepStage.gap.cancelled");
     }
     if (isEn && DEEP_STAGE_CJK_RE.test(item)) {
       const colonIdx = item.indexOf(":");
@@ -313,7 +332,7 @@ export function formatDeepStageUnmetHint(unmetRequirements: readonly string[]): 
     return item;
   });
   const suffix = cleaned.length > 2 ? tr(` 等 ${cleaned.length} 项`, ` (+${cleaned.length - 2} more)`) : "";
-  return tr(`还差：${formatted.join("、")}${suffix}`, `Remaining: ${formatted.join(", ")}${suffix}`);
+  return tt("deepStage.remaining", { items: formatted.join(isEn ? ", " : "、") + suffix });
 }
 
 export function projectDeepStageTimelinePresentation(

@@ -7,12 +7,13 @@ import {
   MockSessionSnapshotSchema,
   StageExecutionReceiptSchema,
   assertHonestStageReceipts,
+  resolveEffectiveTurnEffort,
   type AiSettings,
   type CodingRunResult,
   type ProjectMeta,
   type StageExecutionReceipt,
 } from "@pressmake/protocol";
-import { BackgroundMediaJobManager, CodexServerPool, PiCodingSession } from "@pressmake/agent";
+import { AcpCodingSession, BackgroundMediaJobManager, CodexServerPool, PiCodingSession } from "@pressmake/agent";
 import { MediaJobJournal } from "@pressmake/core";
 import {
   buildStageExecutionReceipt,
@@ -140,6 +141,33 @@ function makeSettledRunResult(provider: string, modelId: string): CodingRunResul
 }
 
 describe("Wave 3C — Desktop Staged Provider Session Routing & Honest Execution Receipts", () => {
+  it("forwards separately routed stages to ACP and keeps the creator's configured xhigh tier intact", async () => {
+    const rootDir = await mkdtemp(path.join(os.tmpdir(), "pm-stage-effort-"));
+    tempDirs.push(rootDir);
+    const settings = AiSettingsSchema.parse({ activeEngine: "acp-cli", acp: {
+      activeAgentId: "antigravity", agents: { antigravity: { enabled: true, modelId: "gemini-4-neon", effort: "xhigh" } },
+    } });
+    const host = makeMockHost({ rootDir, settings, secrets: {} });
+    const observed: string[] = [];
+    vi.spyOn(AcpCodingSession.prototype, "run").mockImplementation(async function (this: AcpCodingSession, req) {
+      const { options } = this as unknown as { options: { effort: string; deepCreationStage: string } };
+      expect(req.stageRouting?.stage).toBe(options.deepCreationStage);
+      observed.push(resolveEffectiveTurnEffort(options.effort, { stage: req.stageRouting?.stage, effortMode: req.effortMode! }));
+      return makeSettledRunResult("antigravity-cli", "gemini-4-neon");
+    });
+    try {
+      for (const stage of ["bootstrap-playable", "asset-production", "targeted-refinement"] as const) {
+        const params = makeTurnRequest(rootDir);
+        params.request.effortMode = "auto";
+        const result = await runDesktopStagedAgentTurn(host, makeMockMediaExecutor(), params,
+          { stage }, () => {}, new AbortController().signal);
+        expect(result.settled, result.errorMessage).toBe(true);
+      }
+      expect(observed).toEqual(["medium", "xhigh", "xhigh"]);
+      expect(settings.acp?.agents.antigravity?.effort).toBe("xhigh");
+    } finally { host.getOrOpenMediaJobJournal().close(); }
+  });
+
   it("keeps #120 as attempt diagnostics after #135 succeeds and awaits Host publication", async () => {
     const rootDir = await mkdtemp(path.join(os.tmpdir(), "pm-stage-recovery-"));
     tempDirs.push(rootDir);

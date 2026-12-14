@@ -1111,12 +1111,13 @@ it.each(["win", "preempt", "cancel", "restart", "slow", "pause", "mismatch", "un
   const gate = new Promise<void>(resolve => { release = resolve; });
   const requests: VisualReviewRequest[] = [];
   const authors: MainAgentTurnRequest[] = [];
+  const assetRoots: string[] = [];
   const images = [90, 150, 180, 230].map(shade => encodePngRgba({
     width: 2, height: 2, rgba: new Uint8Array(16).fill(shade),
   }));
   const runtime = {
     releaseTurnPin: vi.fn(), disposeAll: vi.fn(async () => {}),
-    async runAgentTurn(params: MainAgentTurnRequest) {
+    async runAgentTurn(...[params, , , , , stage]: Parameters<DesktopAiRuntime["runAgentTurn"]>) {
       authors.push(params);
       const req = params.request;
       if (req.stageRouting?.stage === "bootstrap-playable") {
@@ -1132,6 +1133,15 @@ it.each(["win", "preempt", "cancel", "restart", "slow", "pause", "mismatch", "un
           updatedAt: new Date().toISOString(),
         }));
       } else {
+        if (scenario === "win" || scenario === "slow") {
+          const asset = await stage!.produceStageAsset!({
+            track: "zero-blender", jobId: "review-shop", lodTiers: ["far-120m-plus"],
+            order: { orderId: "review-shop", slotId: "shop", archetype: "street-block", seed: 123,
+              track: "zero-blender", originMode: "strict-original", dimensionsMeters: { width: 10, height: 8, depth: 6 },
+              styleIntent: "Neon storefront", strictZeroExternalAssets: true },
+          });
+          assetRoots.push(asset.outputRelDir);
+        }
         const main = path.join(req.workspaceDir, "src/main.ts");
         await writeFile(main, (await readFile(main, "utf8")) + "\n;(globalThis as Record<string, unknown>).__paint = 2;\n");
       }
@@ -1250,6 +1260,7 @@ it.each(["win", "preempt", "cancel", "restart", "slow", "pause", "mismatch", "un
     }
     await vi.waitFor(() => expect(requests).toHaveLength(1), { timeout: 3000 });
     expect(authors[0]?.request.stageRouting?.depthMode).toBe("deep-aaa");
+    expect(authors[0]?.request.userPrompt).toMatch(/^Phase 1[\s\S]*playtest_candidate[\s\S]*Phase 2[\s\S]*Build an AAA/);
     expect(requests[0]?.scope).toMatchObject({ ...ids, revision: 1 });
     expect(requests[0]?.frames).toHaveLength(2);
     expect(JSON.stringify(requests[0]?.frames)).not.toMatch(/presentedOrder|relPath|digest|jobId/i);
@@ -1294,6 +1305,19 @@ it.each(["win", "preempt", "cancel", "restart", "slow", "pause", "mismatch", "un
     const report = JSON.parse(await readFile(path.join(dir, ".pressmake/creation-job.json"), "utf8"));
     expect(snapshot.pointers.previewRev, JSON.stringify({ report, attempts, calls: requests.map(r => r.kind), authors: authors.length }))
       .toBe(scenario === "win" ? 2 : 1);
+    if (scenario === "win" || scenario === "slow") {
+      expect(assetRoots.length).toBeGreaterThan(0);
+      const jobs = JSON.parse(await readFile(path.join(dir, ".pressmake/asset-production-jobs.json"), "utf8")).jobs;
+      expect(Object.values(jobs)).toMatchObject([{ slotId: "shop", adopted: scenario === "win" }]);
+      const adoptions = path.join(dir, "assets/slot-adoptions.json");
+      if (scenario === "win") {
+        expect(JSON.parse(await readFile(adoptions, "utf8")).slots.shop.outputRelDir).toBe(assetRoots[0]);
+      } else {
+        await expect(lstat(adoptions)).rejects.toMatchObject({ code: "ENOENT" });
+      }
+      expect(authors[1]?.request.effortMode).toBe("deep");
+      expect(authors[1]?.request.userPrompt).toMatch(/run_blender_asset_job[\s\S]*compile_environment_asset/);
+    }
     if (scenario === "win") {
       expect(requests.map(r => r.kind)).toEqual(["review", "review", "compare"]);
       expect(requests[2]!.frames).toHaveLength(4);

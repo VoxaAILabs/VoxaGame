@@ -54,8 +54,11 @@ export function parseAcpChoices(payload: Record<string, unknown>): AcpChoices {
   const options = Array.isArray(payload.configOptions) ? payload.configOptions : [];
   for (const raw of options) {
     const opt = asRecord(raw);
-    if (!opt || opt.type !== "select" || typeof opt.id !== "string") continue;
+    if (!opt || typeof opt.id !== "string") continue;
+    // Some ACP thought_level menus omit the select tag. Only accept advertised choices.
+    if (opt.type !== "select" && !(opt.type === undefined && opt.id === "thought_level" && opt.category === "thought_level")) continue;
     const values = flattenSelectValues(opt.options);
+    if (!values.length) continue;
     const choice: AcpChoice = {
       configId: opt.id,
       values,

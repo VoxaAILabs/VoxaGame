@@ -14,6 +14,9 @@ import {
   LOCAL_HARBOR_POST_SKELETON_ID,
   LOCAL_RULE_PUZZLE_SKELETON_ID,
   applyLightRemoteEnrichment,
+  bootstrapPlayableScope,
+  buildBootstrapTurnPrompt,
+  assetUpgradeGuidance,
   buildLightFirstPlayableEnrichmentMessages,
   planFastFirstPlayable,
   projectFastPlanToOriginalIdeaDirection,
@@ -24,6 +27,32 @@ import { prepareFastOriginalIdea } from "../host/original-idea.js";
 import { createDrivingPhysicsCapability, createFollowCamera3CCapability, createDriftFeedbackCapability } from "@pressmake/three-runtime/capabilities/action-driving";
 import { createOrbitShowcaseCameraCapability, createTactileMaterialCraftCapability, createSurfaceSculptPaintCapability } from "@pressmake/three-runtime/capabilities/tactile-object-studio";
 import { createMechanismGraphCapability, createTurnOrTickPuzzleCapability } from "@pressmake/three-runtime/capabilities/rule-puzzle-mechanics";
+
+it("separates the playable slice from refinement without truncating the brief", () => {
+  const originalPrompt = "  Build a WebGPU rally with Blender.\n" + "夜景".repeat(18_000) + " Take several hours.\n";
+  const scope = bootstrapPlayableScope("Build an AAA driving game");
+  expect(scope.split("\n").length).toBeGreaterThan(5);
+  expect(scope).not.toContain("\\n");
+  for (const depthMode of ["auto-refine", "deep-aaa", "fast-prototype"] as const) {
+    const message = buildBootstrapTurnPrompt({ depthMode, originalPrompt, userPrompt: originalPrompt,
+      engineId: "three-3d", toolSurface: "unified" });
+    expect(message.startsWith("Phase 1")).toBe(true);
+    expect(message.endsWith(originalPrompt)).toBe(true);
+    expect(message.split(originalPrompt)).toHaveLength(2);
+    expect(message).toContain("mountOriginalThreeGame");
+    expect(message).toContain("playtest_candidate");
+    expect(message.includes("Phase 2")).toBe(depthMode !== "fast-prototype");
+  }
+  const prepared = buildBootstrapTurnPrompt({ depthMode: "auto-refine", originalPrompt, userPrompt: "Supplemental plan",
+    engineId: "phaser-2d", toolSurface: "legacy" });
+  expect(prepared).toContain(originalPrompt);
+  expect(prepared).toContain("Supplemental plan");
+  expect(prepared).not.toContain("three-runtime");
+  expect(assetUpgradeGuidance("three-3d", [], [])).toBe("");
+  const upgrade = assetUpgradeGuidance("three-3d", ["Blender asset pipeline requested"], []);
+  for (const term of ["blender_capabilities", "run_blender_asset_job", "hero-sports-car-lod0",
+    "compile_environment_asset", "1024 PBR", "clearance", "WebGPU"]) expect(upgrade).toContain(term);
+});
 
 describe("FastFirstPlayableDirector — Phase 2B fast routing, intent preservation & ArtRecipe assembly", () => {
   it("routes all three creation lanes deterministically in <10ms with deferredAsyncDoc decoupling", () => {

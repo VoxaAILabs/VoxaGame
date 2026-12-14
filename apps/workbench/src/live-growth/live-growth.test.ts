@@ -1184,6 +1184,20 @@ describe("Wave 3D deep creation stage timeline — observable events, pause/resu
     (globalThis as unknown as { window: unknown }).window = prevWindow;
   });
 
+  it.each([
+    ["Time budget reached", "已达时间上限", "time limit reached"],
+    ["Cost budget reached", "已达费用上限", "cost limit reached"],
+    ["Turn was cancelled", "本轮已取消", "turn cancelled"],
+    ["budget_exhausted", "已用完创作预算", "creation budget exhausted"],
+    ["critic_unavailable", "画面评审暂不可用", "visual review unavailable"],
+    ["pending_visual_review", "等待画面评审", "visual review pending"],
+  ])("localizes stopped_with_gaps reason %s in both locales", (reason, zh, en) => {
+    const snapshot = makeDeepProgressFixture({ terminal: true, hasOwner: false, unmetRequirements: [reason] });
+    expect(projectDeepStageTimelinePresentation(snapshot).unmetHint).toBe("还差：" + zh);
+    setActiveWorkbenchLocale("en-US");
+    expect(projectDeepStageTimelinePresentation(snapshot).unmetHint).toBe("Remaining: " + en);
+  });
+
   function makeDeepProgressFixture(
     overrides: Partial<LiveStageProgressSnapshot> = {},
   ): LiveStageProgressSnapshot {

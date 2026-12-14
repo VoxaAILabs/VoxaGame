@@ -112,6 +112,41 @@ describe("@pressmake/engine-three-3d — Flagship 3D scaffold, constrained Three
     expect(proof).toEqual({ edit: true, remaining: 0, bookmark: "initial", tick: 1 });
   });
 
+  it("typechecks the first-playable reference snippets and drives both controllers without project node_modules", async () => {
+    const engine = new Three3DEngineAdapter();
+    const refs = path.join(engine.skillsDir(), "three-3d-creator/references");
+    const ws = path.join(root, "driving-ref");
+    await engine.scaffold(ws, "blank", "Driving");
+    for (const [file, heading, name] of [
+      ["three-runtime-api", "WebGPU, single sky and wet reflection", "rain"],
+      ["three-runtime-api", "Spline clearance", "street"],
+      ["driving-presets", "First playable driving", "drivers"],
+    ] as const) {
+      const doc = await readFile(path.join(refs, file + ".md"), "utf8");
+      const code = doc.split(heading)[1]?.match(/\x60\x60\x60ts\n([\s\S]*?)\x60\x60\x60/)?.[1];
+      expect(code, heading).toBeTruthy();
+      await writeFile(path.join(ws, "src", name + ".ts"), code!);
+    }
+    await writeFile(path.join(ws, "src/main.ts"), [
+      'import { PerspectiveCamera } from "three";',
+      'import { driving, arcade } from "./drivers";',
+      'import { planStreet } from "./street";',
+      'export { mountRain } from "./rain";',
+      'const camera = new PerspectiveCamera(), d = driving(camera), a = arcade(camera, d.track);',
+      'const input = { steer: 0, throttle: 1, brake: 0, drift: false, nitro: false };',
+      'export const proof = [d.step(input, 1/120).speed, a.step(input, 1/120).speed, planStreet(d.track).roadStrips.length];',
+    ].join("\n"));
+    const validation = await engine.validate(ws, { timeoutMs: 30_000 });
+    expect(validation.ok, JSON.stringify(validation.issues)).toBe(true);
+    const out = path.join(root, "driving-out");
+    await engine.build(ws, out, { timeoutMs: 30_000 });
+    const modulePath = path.join(out, "driving.mjs");
+    await writeFile(modulePath, await readFile(path.join(out, "assets/main.js")));
+    const { proof } = await import(pathToFileURL(modulePath).href);
+    expect(proof).toHaveLength(3);
+    for (const value of proof) expect(value).toBeGreaterThan(0);
+  });
+
   it("resolves reactive water through the sealed adapter with only packaged runtime files", async () => {
     const nodeModulesDir = path.join(root, "packaged", "node_modules");
     const typecheckNodeModules = path.join(root, "packaged", "typecheck", "node_modules");

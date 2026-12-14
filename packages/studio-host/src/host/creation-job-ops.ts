@@ -59,7 +59,7 @@ import {
   type PauseCreationJobRequest,
   type ResumeCreationJobRequest,
 } from "../rpc.js";
-import { bootstrapPlayableScope } from "../director/fast-first-playable-director.js";
+import { assetUpgradeGuidance, bootstrapPlayableScope } from "../director/fast-first-playable-director.js";
 import { updateBlankProjectConstraintsOp } from "./turn-helpers/constraints-updates.js";
 import { createDeterministicStudioSession } from "../project-lifecycle.js";
 import type { ActiveCreationJobEntry, OpenProjectSession, StudioHostOpsContext } from "./types.js";
@@ -618,17 +618,42 @@ export function registerActiveCreationJob(
 }
 
 type BlenderRunner = NonNullable<StudioHostOpsContext["blenderExecutor"]>;
-const warmProbes = new WeakMap<BlenderRunner, { report?: BlenderCapabilityReport }>();
+const warmProbes = new WeakMap<BlenderRunner, Promise<BlenderCapabilityReport>>();
 
-export function prewarmBlender(executor: BlenderRunner | undefined): BlenderCapabilityReport | undefined {
+export function prewarmBlender(executor: BlenderRunner | undefined) {
   if (!executor) return;
   const current = warmProbes.get(executor);
-  if (current) return current.report;
-  const state: { report?: BlenderCapabilityReport } = {};
-  warmProbes.set(executor, state);
-  void Promise.resolve().then(() => executor.warmSandboxVerification?.() ??
-    executor.probeCapabilities({ verifySandbox: true }))
-    .then(report => { state.report = report; }, () => warmProbes.delete(executor));
+  if (current) return current;
+  const flight = Promise.resolve().then(() => executor.warmSandboxVerification?.() ??
+    executor.probeCapabilities({ verifySandbox: true })).catch((): BlenderCapabilityReport => {
+      warmProbes.delete(executor); // A transient failure must not poison the next project.
+      return { available: false, gltfExporterAvailable: false, sandboxMode: "unavailable",
+        supportedRecipes: [], maxConcurrency: 1, defaultWallClockSec: 180, reason: "Blender verification failed" };
+    });
+  warmProbes.set(executor, flight);
+  return flight;
+}
+
+/** Bound only the waiter. Seatbelt verification remains shared across turns and projects. */
+export async function blenderStageContext(executor: BlenderRunner | undefined, signal?: AbortSignal):
+  Promise<Pick<CodingStageRoutingContext, "blenderCapability" | "blenderProbePending">> {
+  signal?.throwIfAborted();
+  const flight = prewarmBlender(executor);
+  if (!flight) return {};
+  let timer: NodeJS.Timeout | undefined;
+  let abort: (() => void) | undefined;
+  const timeout = new Promise<undefined>((resolve, reject) => {
+    timer = setTimeout(() => resolve(undefined), 2_500);
+    abort = () => reject(signal?.reason);
+    signal?.addEventListener("abort", abort, { once: true });
+  });
+  try {
+    const blenderCapability = await Promise.race([flight, timeout]);
+    return blenderCapability ? { blenderCapability } : { blenderProbePending: true };
+  } finally {
+    clearTimeout(timer);
+    if (abort) signal?.removeEventListener("abort", abort);
+  }
 }
 
 /** A visual edit can retain verified Blender assets, but cannot substitute different bytes. */
@@ -696,6 +721,68 @@ export async function refreshCreationChecks(ctx: OpenProjectSession, manager: Cr
   });
 }
 
+/** Produce into an isolated candidate. Only the winning, published source can confirm adoption. */
+export function createStagedAssetProducer(params: {
+  host: StudioHostOpsContext;
+  ctx: OpenProjectSession;
+  workerEpoch: number;
+  expectedCasVersion: number;
+  attemptId?: string;
+  ownsCandidate: () => boolean;
+  signal?: AbortSignal;
+}) {
+  const { host, ctx, workerEpoch, expectedCasVersion, attemptId, ownsCandidate } = params;
+  const staged = new Map<string, { jobKey: string; token: string; blenderJobReceipts: readonly string[] }>();
+  async function produceAsset(spec: AssetProductionJobSpec, workspace: string) {
+    if (!ownsCandidate() || workspace === ctx.canonicalWorkspaceDir) {
+      throw new LedgerConflictError("Asset production requires the active isolated attempt");
+    }
+    const jobs = await host.getAssetProductionJobManager();
+    const batch = await jobs.runBatch([spec], {
+      adoptOnComplete: false, verifySandbox: true, ...(params.signal ? { signal: params.signal } : {}),
+    });
+    const job = batch.records[0];
+    if (!job?.artifactDigestHex || (job.status !== "completed" && job.status !== "reused_cache")) {
+      throw new Error(job?.errorMessage || "Asset production did not complete");
+    }
+    const { blenderReceipt, environmentReceipt, ...record } = job;
+    const adopt: SlotAdoptionContext = {
+      ...record, artifactDigestHex: job.artifactDigestHex, workerEpoch, expectedCasVersion,
+      ...(blenderReceipt ? { blenderReceipt } : {}),
+      ...(environmentReceipt ? { environmentReceipt } : {}),
+    };
+    await withExclusiveWorkspaceLock(ctx.store.locksDir, ctx.canonicalWorkspaceDir, async () => {
+      if (!ownsCandidate()) throw new LedgerConflictError("Asset attempt changed");
+      slotGuard(host, ctx, adopt, attemptId);
+      const token = await applySlotChange(ctx, workspace, { adopt });
+      staged.set(job.slotId, { jobKey: job.jobKey, token, blenderJobReceipts: [...job.blenderJobReceipts] });
+    }, params.signal ? { signal: params.signal } : undefined);
+    return job;
+  }
+
+  async function confirm(manager: CreationJobManager, revision: RevisionRecord, casVersion: number, stillPublished: () => boolean) {
+    if (!staged.size || casVersion !== expectedCasVersion + 1 || !stillPublished()) return;
+    const bytes = await ctx.store.readSourceFile(revision.sourceRev, SLOT_ADOPTIONS_REL_PATH);
+    const adopted: PersistedSlotAdoptionsFile | null = bytes ? JSON.parse(bytes.toString()) : null;
+    const source = await ctx.store.openSourceSnapshot(revision.sourceRev);
+    for (const [slot, { jobKey, token, blenderJobReceipts }] of staged) {
+      const published = adopted?.slots[slot];
+      const job = ctx.assetProductionJobs?.getPersistedRecords().find(r => r.jobKey === jobKey && r.slotId === slot);
+      if (stillPublished() && published?.jobKey === jobKey && job?.artifactDigestHex &&
+          published.artifactDigestHex === job.artifactDigestHex && job.entries.length > 0 &&
+          job.entries.every(lod => source.files.some(f => f.path === lod.glbRelPath && f.sha256Hex === lod.glbSha256Hex))) {
+        await ctx.assetProductionJobs!.confirmStagedAdoption(jobKey, token, casVersion);
+        for (const key of blenderJobReceipts) {
+          if (job.blenderReceipt?.status === "completed" && key === job.blenderReceipt.jobKey) {
+            await manager.recordBlenderJobReceipt(key, { casGuard: stillPublished });
+          }
+        }
+      }
+    }
+  }
+  return { produceAsset, confirm, staged };
+}
+
 export interface DeepStageTurnContext {
   readonly manager: CreationJobManager;
   readonly router: StageModelRouter;
@@ -754,7 +841,7 @@ export async function prepareDeepStageTurnRoutingOp(
     return sync?.activeAttemptId === attemptId && sync.workerEpoch === workerEpoch &&
       sync.casVersion === expectedCasVersion && (sync.previewRev ?? 0) === expectedRevision;
   };
-  const blenderCapability = prewarmBlender(host.blenderExecutor);
+  const blenderContext = await blenderStageContext(host.blenderExecutor, params.signal);
   const manager = await withExclusiveWorkspaceLock(ctx.store.locksDir, ctx.canonicalWorkspaceDir, async () => {
     const existing = await CreationJobManager.load(ctx.canonicalWorkspaceDir);
     const receipt = existing?.getReceipt();
@@ -837,16 +924,21 @@ export async function prepareDeepStageTurnRoutingOp(
   const stageAssignment = params.stageAssignments?.[stage] ?? router.getPrimaryAssignment(stage);
   const stageRouting: CodingStageRoutingContext = {
     stage, jobId: receipt.jobId, projectSessionId: sessionId,
-    ...(!blenderCapability && host.blenderExecutor ? { blenderProbePending: true } : {}),
+    ...blenderContext,
     depthMode,
     deepCreationBudget: budget,
     ...(stageAssignment ? { stageAssignment } : {}),
     ...(params.stageAssignments ? { stageAssignments: params.stageAssignments } : {}),
     ...(params.preferredProviderId ? { preferredProviderId: params.preferredProviderId } : {}),
     ...(params.preferredModelId ? { preferredModelId: params.preferredModelId } : {}),
-    ...(blenderCapability ? { blenderCapability } : {}),
-    boundedContextPrompt: stage === "bootstrap-playable"
-      ? bootstrapPlayableScope(receipt.originalPrompt) : boundedContext.promptText,
+    boundedContextPrompt: isInitialCreate && stage === "bootstrap-playable"
+      ? bootstrapPlayableScope(receipt.originalPrompt)
+      : [
+          stage === "asset-production" || stage === "targeted-refinement"
+            ? assetUpgradeGuidance(ctx.project.engineId, receipt.hardConstraints, boundedTargetDefects, stage === "asset-production")
+            : "",
+          boundedContext.promptText,
+        ].filter(Boolean).join("\n\n"),
   };
 
   const owner = [...host.pendingWrites].find(write => write.ctx === ctx &&
@@ -904,33 +996,11 @@ export async function prepareDeepStageTurnRoutingOp(
     entry.waitingFor = "verification";
   };
 
-  const staged = new Map<string, { jobKey: string; token: string; blenderJobReceipts: readonly string[] }>();
-  async function produceAsset(spec: AssetProductionJobSpec, workspace: string) {
-    if (!ownsAttempt() || ctx.activeCreationJob !== entry || workspace === ctx.canonicalWorkspaceDir) {
-      throw new LedgerConflictError("Asset production requires the active isolated attempt");
-    }
-    const jobs = await host.getAssetProductionJobManager();
-    const batch = await jobs.runBatch([spec], {
-      adoptOnComplete: false, verifySandbox: true, ...(params.signal ? { signal: params.signal } : {}),
-    });
-    const job = batch.records[0];
-    if (!job?.artifactDigestHex || (job.status !== "completed" && job.status !== "reused_cache")) {
-      throw new Error(job?.errorMessage || "Asset production did not complete");
-    }
-    const { blenderReceipt, environmentReceipt, ...record } = job;
-    const adopt: SlotAdoptionContext = {
-      ...record, artifactDigestHex: job.artifactDigestHex, workerEpoch, expectedCasVersion,
-      ...(blenderReceipt ? { blenderReceipt } : {}),
-      ...(environmentReceipt ? { environmentReceipt } : {}),
-    };
-    await withExclusiveWorkspaceLock(ctx.store.locksDir, ctx.canonicalWorkspaceDir, async () => {
-      if (!ownsAttempt() || ctx.activeCreationJob !== entry) throw new LedgerConflictError("Asset attempt changed");
-      slotGuard(host, ctx, adopt, attemptId);
-      const token = await applySlotChange(ctx, workspace, { adopt });
-      staged.set(job.slotId, { jobKey: job.jobKey, token, blenderJobReceipts: [...job.blenderJobReceipts] });
-    }, params.signal ? { signal: params.signal } : undefined);
-    return job;
-  }
+  const { produceAsset, confirm, staged } = createStagedAssetProducer({
+    host, ctx, workerEpoch, expectedCasVersion, attemptId,
+    ownsCandidate: () => ownsAttempt() && ctx.activeCreationJob === entry,
+    ...(params.signal ? { signal: params.signal } : {}),
+  });
 
   const flushStageReceipts = async (result: TurnExecutionResult) => {
     const history = [...runs.values()];
@@ -946,14 +1016,11 @@ export async function prepareDeepStageTurnRoutingOp(
           (sync.activeAttemptId !== null && sync.activeAttemptId !== attemptId) ||
           sync.casVersion !== (result.publication?.casVersion ?? expectedCasVersion) ||
           (sync.previewRev ?? 0) !== (result.revision?.revision ?? expectedRevision)) return;
-      if (staged.size && result.committed && result.revision && !result.workspaceSyncPending &&
+      if (result.committed && result.revision && !result.workspaceSyncPending &&
           !params.signal?.aborted && result.evidence?.promotable &&
           result.evidence.artifactDigestHex === result.revision.artifactDigestHex &&
           sync.casVersion === expectedCasVersion + 1 && sync.previewRev === expectedRevision + 1 &&
           ctx.ledger.getAttemptByCommandId(result.revision.commandId)?.attemptId === attemptId) {
-        const bytes = await ctx.store.readSourceFile(result.revision.sourceRev, SLOT_ADOPTIONS_REL_PATH);
-        const adopted: PersistedSlotAdoptionsFile | null = bytes ? JSON.parse(bytes.toString()) : null;
-        const source = await ctx.store.openSourceSnapshot(result.revision.sourceRev);
         const stillPublished = () => {
           const latest = ctx.ledger.getProjectSyncState(projectId);
           return !params.signal?.aborted && ctx.activeCreationJob === entry && host.getActiveProject() === ctx &&
@@ -961,20 +1028,7 @@ export async function prepareDeepStageTurnRoutingOp(
             latest?.workerEpoch === workerEpoch && latest.casVersion === sync.casVersion &&
             latest.previewRev === sync.previewRev && !latest.activeAttemptId;
         };
-        for (const [slot, { jobKey, token, blenderJobReceipts }] of staged) {
-          const published = adopted?.slots[slot];
-          const job = ctx.assetProductionJobs?.getPersistedRecords().find(r => r.jobKey === jobKey && r.slotId === slot);
-          if (stillPublished() && published?.jobKey === jobKey && job?.artifactDigestHex &&
-              published.artifactDigestHex === job.artifactDigestHex && job.entries.length > 0 &&
-              job.entries.every(lod => source.files.some(f => f.path === lod.glbRelPath && f.sha256Hex === lod.glbSha256Hex))) {
-            await ctx.assetProductionJobs!.confirmStagedAdoption(jobKey, token, sync.casVersion);
-            for (const key of blenderJobReceipts) {
-              if (job.blenderReceipt?.status === "completed" && key === job.blenderReceipt.jobKey) {
-                await manager.recordBlenderJobReceipt(key, { casGuard: stillPublished });
-              }
-            }
-          }
-        }
+        await confirm(manager, result.revision, sync.casVersion, stillPublished);
       }
       const { artifactDigestHex: claimed, unmetNote, ...telemetry } = reported;
       const failures = history.flatMap(run => run.attemptFailures ?? []);

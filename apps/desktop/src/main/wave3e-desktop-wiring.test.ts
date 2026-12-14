@@ -195,7 +195,7 @@ describe("Wave 3E — Desktop Main runtime, WorkerBridge stageRouting, and IPC p
         const receipt = stageRouting
           ? StageExecutionReceiptSchema.parse({
               stage: stageRouting.stage,
-              status: "completed",
+              status: "pending", // Only the host can bind a completed stage to the published digest.
               assignedProviderId: "openai",
               assignedModelId: "gpt-5.4",
               actualProviderId: "openai",
@@ -204,7 +204,6 @@ describe("Wave 3E — Desktop Main runtime, WorkerBridge stageRouting, and IPC p
               outputTokens: 320,
               estimatedCostUsd: 0.031,
               wallTimeMs: 1420,
-              artifactDigestHex: "b".repeat(64),
               updatedAtIso: new Date().toISOString(),
             })
           : undefined;
@@ -298,7 +297,11 @@ describe("Wave 3E — Desktop Main runtime, WorkerBridge stageRouting, and IPC p
       expect(routing).toBeDefined();
       expect(routing.stage).toBe("bootstrap-playable");
       expect(routing.deepCreationBudget?.mode).toBe("deep-aaa");
-      expect(routing.boundedContextPrompt).toContain("neon skyline");
+      expect(routing.boundedContextPrompt).toContain("First playable only.");
+      expect(routing.boundedContextPrompt).not.toContain("\\n");
+      const request = runAgentTurn.mock.calls[0]![0].request;
+      expect(request.userPrompt).toMatch(/^Phase 1[\s\S]*Create deep-aaa neon skyline level$/);
+      expect(request.userPrompt).not.toContain("mountOriginalThreeGame");
       expect(typeof routing.onStageReceipt).toBe("function");
 
       // Verify persisted stage receipt came back over MessagePort agent_stage_receipt
@@ -308,6 +311,7 @@ describe("Wave 3E — Desktop Main runtime, WorkerBridge stageRouting, and IPC p
         stage: "bootstrap-playable",
         status: "completed",
         actualModelId: "gpt-5.4",
+        artifactDigestHex: (await bridge.call<StudioProjectSnapshot>("getProjectState")).revisions[0]!.artifactDigestHex,
       });
 
       // Verify typed liveStageProgressPush channel AND studioEventPush both fired
@@ -429,6 +433,7 @@ describe("Wave 3E — Desktop Main runtime, WorkerBridge stageRouting, and IPC p
         provider, bounded: req.systemPrompt.includes("### Original Creator Prompt"),
       });
       if (req.stageRouting) {
+        expect(req.userPrompt).not.toContain("Phase 1"); // All turns in this fixture follow v1.
         const invoke = async (args: Record<string, unknown>) => {
           const result = await executeUnifiedHostTool({
             workspaceDir: req.workspaceDir, ops: createRestrictedWorkspaceOps(req.workspaceDir),
@@ -525,11 +530,13 @@ describe("Wave 3E — Desktop Main runtime, WorkerBridge stageRouting, and IPC p
       expect(observed[1]).toMatchObject({ provider: "deepseek", history: true, bounded: false });
       await submit("auto-refine");
       await submit("deep-aaa");
-      expect(observed[2]).toEqual({ provider: "google", history: false, bounded: true });
-      expect(observed[3]).toEqual({ provider: "google", history: false, bounded: true });
-      const pending = await loadCreationJobReceipt(dir);
-      expect(pending?.stageReceipts?.map(r => [r.stage, r.status])).toEqual([
-        ["targeted-refinement", "pending"], ["bootstrap-playable", "pending"],
+      // Inferred stages stay on the creator's active account, even when another provider is available.
+      expect(observed[2]).toEqual({ provider: "deepseek", history: false, bounded: true });
+      expect(observed[3]).toEqual({ provider: "deepseek", history: false, bounded: true });
+      // Read-only actions without changed source must fail the host proof check after publication.
+      const unproven = await loadCreationJobReceipt(dir);
+      expect(unproven?.stageReceipts?.map(r => [r.stage, r.status])).toEqual([
+        ["targeted-refinement", "failed"], ["bootstrap-playable", "failed"],
       ]);
       operation = "write";
       await submit("deep-aaa");

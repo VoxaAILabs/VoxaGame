@@ -1157,6 +1157,8 @@ export async function runDesktopAgentTurn(
       .join("\n\n");
     const effectiveRequest = {
       ...params.request,
+      // Direct staged calls may supply routing separately from the serialized worker request.
+      ...(stageRouting ? { stageRouting: { ...params.request.stageRouting, stage: stageRouting.stage } } : {}),
       systemPrompt: effectiveSystemPrompt,
       signal,
     };

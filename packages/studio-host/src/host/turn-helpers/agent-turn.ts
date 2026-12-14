@@ -11,6 +11,8 @@ import {
   evaluateVisualCriticGate,
   formatDirectorSpecPromptBlock,
   formatQuestionnaireAnswers,
+  formatCreatorMediaLimits,
+  readCreatorMediaLimits,
   type CodingSession,
   type DeepCreationStageId,
   type PlaytestEvidence,
@@ -30,6 +32,7 @@ import {
   type ResolveInvokedSkillsOptions,
   type TurnExecutionResult,
 } from "@pressmake/core";
+import { assetUpgradeGuidance, buildBootstrapTurnPrompt } from "../../director/fast-first-playable-director.js";
 import { inferCreationDepthMode, StageModelRouter } from "../../director/stage-model-router.js";
 import { startDirectorArtwork } from "../director-artwork.js";
 import {
@@ -65,6 +68,8 @@ import {
   type StudioPlaySessionActionResult,
 } from "../types.js";
 import {
+  blenderStageContext,
+  createStagedAssetProducer,
   prepareDeepStageTurnRoutingOp,
   refreshCreationChecks,
   preservesBlenderAdoption,
@@ -450,7 +455,7 @@ export async function submitAgentTurnOp(
       const receipt = deep.manager.getReceipt();
       const remaining = deep.router.remainingBudgetMs(creationElapsedMs(receipt), receipt.totalEstimatedCostUsd ?? 0);
       deadline = setTimeout(() => abortController.abort(new Error("Creation deadline exceeded")),
-        isInitialCreate ? Math.min(remaining, 300_000) : remaining);
+        isInitialCreate ? deep.router.turnDeadlineMs(deep.stage, remaining, req.resumeFromCandidateSourceRev) : remaining);
       deadline.unref();
       creationJobState.manager = deep.manager;
       creationJobState.attemptId = attemptId;
@@ -757,6 +762,12 @@ export async function submitAgentTurnOp(
               ? {
                   ...input,
                   stageRouting: stageState.current.stageRouting,
+                  ...(isInitialCreate && stageState.current.stage === "bootstrap-playable" ? {
+                    userPrompt: buildBootstrapTurnPrompt({
+                      originalPrompt: originalCreateRequest, userPrompt: input.userPrompt,
+                      engineId: ctx.project.engineId, depthMode: stageState.current.depthMode, toolSurface,
+                    }),
+                  } : {}),
                 }
               : input;
             stageWorkspace = attemptWorkDir;
@@ -841,8 +852,7 @@ export async function submitAgentTurnOp(
         ...(req.verificationTrack ? { verificationTrack: req.verificationTrack } : {}),
         toolSurface,
         tryReuseVerifiedEvidence: (reuseReq) => evidenceCache.tryReuseVerifiedEvidence(reuseReq),
-        ...(isInitialCreate && ctx.project.skeletonId === "blank" && ctx.project.archetypeId
-          ? { originalRequest: originalCreateRequest } : {}),
+        ...(isBlankOriginalCreate ? { originalRequest: originalCreateRequest } : {}),
         skills: toCodingSkills(skills),
         ...(invoked.block || artwork || preparedPrompt || isBlankOriginalCreate ? { extraSystemPromptBlocks: [
           invoked.block,
@@ -1009,7 +1019,8 @@ function performancePreserved(best: PlaytestEvidence | undefined, candidate: Pla
 }
 
 async function authorRefinement(host: StudioHostOpsContext, ctx: OpenProjectSession, manager: CreationJobManager,
-  input: AgentTurnTargetedRefinementContext, assignments: ReviewOptions) {
+  input: AgentTurnTargetedRefinementContext, assignments: ReviewOptions,
+  assets: ReturnType<typeof createStagedAssetProducer>) {
   const { baselineRevision, baselineVerdict, baselineEvidence, plan, signal } = input;
   const { projectId } = ctx.project;
   const receipt = manager.getReceipt();
@@ -1028,26 +1039,46 @@ async function authorRefinement(host: StudioHostOpsContext, ctx: OpenProjectSess
   const staging = await ctx.store.createIsolatedStagingFromSourceRev(rev.sourceRev, {
     signal, ...(host.externalStagingBaseDir ? { externalBaseDir: host.externalStagingBaseDir } : {}),
   });
+  const pending = new Set<Promise<unknown>>();
+  let authoring = true;
   try {
+    const blenderContext = await blenderStageContext(host.blenderExecutor, signal);
     const session = await host.codingSessionFactory({ project: ctx.project, workspaceDir: staging.stagingWorkspace,
-      toolSurface: "unified" });
-    const prompt = JSON.stringify({ brief: receipt.originalPrompt, constraints: receipt.hardConstraints, defects: selected });
+      toolSurface: "unified",
+      produceStageAsset: async spec => {
+        if (!authoring) throw new LedgerConflictError("Refinement authoring ended");
+        const job = assets.produceAsset(spec, staging.stagingWorkspace);
+        pending.add(job);
+        try { return await job; } finally { pending.delete(job); }
+      },
+    });
+    const { blocked, proceduralArtOnly } = readCreatorMediaLimits(receipt.originalPrompt);
+    const prompt = [proceduralArtOnly ? "" : assetUpgradeGuidance(ctx.project.engineId, receipt.hardConstraints, selected),
+      JSON.stringify({ brief: receipt.originalPrompt, constraints: receipt.hardConstraints, defects: selected }),
+    ].filter(Boolean).join("\n\n");
     const now = Date.now();
     const run = await session.run({
       attemptId: randomUUID(), workspaceDir: staging.stagingWorkspace, privateTmpDir: staging.privateTmpDir,
-      baseRevision: baselineRevision, baseSourceRev: rev.sourceRev, mode: "execute", signal,
+      baseRevision: baselineRevision, baseSourceRev: rev.sourceRev, mode: "execute", effortMode: "deep", signal,
       command: {
         commandId: randomUUID(), projectId, kind: "edit", expectedRevision: baselineRevision,
         expectedCasVersion: receipt.checkpoint.casVersion, workerEpoch: ctx.ledger.getProjectSyncState(projectId)!.workerEpoch,
         prompt, createdAt: new Date(now).toISOString(), expiresAt: new Date(now + 900_000).toISOString(),
       },
-      userPrompt: prompt, systemPrompt: "Edit only the listed visual defects. Keep gameplay, controls, constraints and performance intact. Do not publish. The host will rebuild and verify.",
-      stageRouting: { stage: "targeted-refinement", depthMode: receipt.depthMode, jobId: receipt.jobId,
+      ...(blocked.length ? { blockedMediaKinds: blocked } : {}),
+      userPrompt: prompt,
+      systemPrompt: [
+        "Fix the selected visual defects and required asset or backend gaps. Keep gameplay, controls, constraints and performance intact. Do not publish. The host will rebuild and verify.",
+        formatCreatorMediaLimits([receipt.originalPrompt]),
+      ].filter(Boolean).join("\n"),
+      stageRouting: { ...blenderContext, stage: "targeted-refinement", depthMode: receipt.depthMode, jobId: receipt.jobId,
         projectSessionId: ctx.projectSessionId, ...(receipt.budget ? { deepCreationBudget: receipt.budget } : {}),
         ...(assignments?.stageRouting?.stageAssignments ? { stageAssignments: assignments.stageRouting.stageAssignments } : {}) },
       userAttachments: frames.map(frame => ({ id: randomUUID(), mediaType: frame.mimeType,
         dataUrl: "data:" + frame.mimeType + ";base64," + frame.base64 })),
     });
+    authoring = false;
+    await Promise.all(pending);
     ctx.ledger.recordCost({
       entryId: randomUUID(), attemptId: receipt.checkpoint.attemptId, projectId, category: "llm",
       provider: run.provider, model: run.modelId, costUsd: run.costUsd, inputTokens: run.inputTokens,
@@ -1061,6 +1092,8 @@ async function authorRefinement(host: StudioHostOpsContext, ctx: OpenProjectSess
     }
     return { candidateWorkspaceDir: staging.stagingWorkspace, cleanup: staging.cleanup, telemetry: run };
   } catch (error) {
+    authoring = false;
+    await Promise.allSettled(pending);
     await staging.cleanup();
     throw error;
   }
@@ -1076,6 +1109,7 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
   const projectId = receipt.projectId;
   const sessionId = ctx.projectSessionId;
   const workerEpoch = ctx.ledger.getProjectSyncState(projectId)?.workerEpoch;
+  if (workerEpoch === undefined) return;
   const controller = new AbortController();
   const settled = host.trackProjectWrite(ctx, undefined, async abortController => {
     const cancel = () => abortController.abort(controller.signal.reason);
@@ -1163,8 +1197,7 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
       const onTargetedRefinementRound: AgentTurnVisualCriticConfig["onTargetedRefinementRound"] =
         turnOpts?.onTargetedRefinementRound ??
         projectCritic?.onTargetedRefinementRound ??
-        host.onTargetedRefinementRound ?? (criticAdapter?.requiresDualViewport
-          ? input => authorRefinement(host, ctx, ownedJob, input, turnOpts) : undefined);
+        host.onTargetedRefinementRound;
       const configuredMaxRounds = Math.min(
         router.budget.maxRefinementRounds,
         Math.max(
@@ -1323,7 +1356,7 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
             baselineRecorded.persisted &&
             !baselineRecorded.stopReason &&
             bestVerdict.decision === "needs_targeted_refinement" &&
-            onTargetedRefinementRound &&
+            (onTargetedRefinementRound || criticAdapter.requiresDualViewport) &&
             configuredMaxRounds > 0
           ) {
             for (let roundIndex = (receipt.refinementRoundsCompleted ?? 0) + 1; roundIndex <= configuredMaxRounds; roundIndex += 1) {
@@ -1346,7 +1379,14 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                 roundIndex,
                 maxRounds: configuredMaxRounds,
               });
-              const candidate = await onTargetedRefinementRound({
+              const assets = createStagedAssetProducer({
+                host, ctx, workerEpoch, expectedCasVersion: bestCasVersion,
+                ownsCandidate: () => ctx.activeCreationJob === entry && makeGuard(),
+                signal: abortController.signal,
+              });
+              const author = onTargetedRefinementRound ?? ((input: AgentTurnTargetedRefinementContext) =>
+                authorRefinement(host, ctx, ownedJob, input, turnOpts, assets));
+              const candidate: AgentTurnTargetedRefinementCandidate | null = await author({
                 roundIndex,
                 maxRounds: configuredMaxRounds,
                 plan,
@@ -1772,6 +1812,11 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                   bestBaseDir = ctx.store.storeRoot;
                   bestFallbackDir = ctx.store.evidenceDir;
 
+                  if (!commitRes!.workspaceSyncPending && finalEv?.promotable) {
+                    await assets.confirm(ownedJob, finalRev, committedNewCas, () =>
+                      !abortController.signal.aborted && !entry.pauseRequested && ctx.activeCreationJob === entry &&
+                      owns(bestRevision, bestCasVersion, bestArtifactDigestHex));
+                  }
                   await refreshCreationChecks(ctx, ownedJob, finalRev, finalEv!, committedNewCas, commitRes!.attemptId);
                   outcome = bestVerdict.decision;
                   completed = true;

@@ -7,10 +7,10 @@ description: Three.js 3D composition, lighting/PBR/reflections, 120 Hz feel, and
 
 ## 1. Two-Stage Cadence (`playable_draft` -> `visual_review` -> `refining`)
 - **Playable draft (<=60s)**: Land `src/main.ts` with clear framing, real lighting, desktop + touch input, core mechanic, outcome, and deterministic reset.
-- **Async assets & refinement**: Queue heavy 3D/audio jobs (`waitSeconds: 0`), split modules, adopt assets under `assets/`, and iterate from real frames via `pressmake_verify` (`playtest_candidate`). First playable is a draft, not final visual delivery.
+- **Refinement**: After v1, queue heavy 3D/audio jobs (`waitSeconds: 0`), adopt under `assets/`, iterate on real `pressmake_verify` (`playtest_candidate`) frames.
 
 ## 2. Composition, Lighting, PBR & Reflections
-- **Camera-distance detail & compiled environment GLBs**: Focus hero/0–30m detail via `pressmake_asset` (`action: "compile_environment_asset"`) for street blocks, roads, and terrain GLBs instead of hand-coded cylinders/striped canvases; instance mid/far silhouettes.
+- **Near detail**: Use `pressmake_asset` (`action: "compile_environment_asset"`) for 0–30m street, road and terrain GLBs. Instance distant silhouettes.
 - **WebGPU/WebGL2** Use the bound lookSpec and shell weather. For wet roads use `createWetAsphaltSurfaceAsync`, planar on flats, local probes on bends. Set `simulationHz: 120` for 120 Hz racing physics.
 - **Offline imports only**: Relative modules, `three`, `three/addons/*`, `@pressmake/game-sdk`, `@pressmake/three-runtime` (`/craft`, `/procedural-sculpt`, `/procedural-foliage`, `/rig`, `/audio-bridge`, `/reactive-water`, `/capabilities/*`).
 
@@ -20,10 +20,9 @@ description: Three.js 3D composition, lighting/PBR/reflections, 120 Hz feel, and
 
 ```ts
 import { Group, Mesh, MeshStandardMaterial, SphereGeometry, type AnimationClip } from "three";
-import lookSpec from "./look-spec.json";
-import { createActorAnimationGraph, mountOriginalThreeGame } from "@pressmake/three-runtime";
+import { createActorAnimationGraph, mountOriginalThreeGame, type BoundThreeLookSpecInput } from "@pressmake/three-runtime";
 
-export async function mountOriginalSample(container: HTMLElement, clips: readonly AnimationClip[] = []) {
+export async function mountOriginalSample(container: HTMLElement, lookSpec: BoundThreeLookSpecInput, clips: readonly AnimationClip[] = []) {
   let held = false, touch = false, t = 0, z = 0;
   const hero = new Group();
   let anim: ReturnType<typeof createActorAnimationGraph> | null = null;
@@ -49,4 +48,5 @@ export async function mountOriginalSample(container: HTMLElement, clips: readonl
 }
 ```
 
-Refs (`references/`): `three-runtime-api`, `live-growth-workflow`, `driving-presets`, `procedural-sculpt-and-foliage`, `custom-vfx-authoring`, `racing-audio`, `vib3-visual-kits`, `combat-and-telemetry`.
+Exact TS in `references/three-runtime-api.md` and `driving-presets.md`. Skip `node_modules/@pressmake` scans.
+Refs: `live-growth-workflow`, `procedural-sculpt-and-foliage`, `custom-vfx-authoring`, `racing-audio`, `vib3-visual-kits`, `combat-and-telemetry`.

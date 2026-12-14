@@ -491,8 +491,8 @@ export type ResumeFailureContext = z.infer<typeof ResumeFailureContextSchema>;
 export const SubmitAgentTurnRequestSchema = z
   .object({
     ...ProjectSessionFields,
-    prompt: z.string().trim().min(1),
-    originalPrompt: z.string().trim().min(1).optional(),
+    prompt: z.string().refine(value => value.trim().length > 0),
+    originalPrompt: z.string().refine(value => value.trim().length > 0).optional(),
     expectedRevision: z.number().int().nonnegative(),
     expectedCasVersion: SafeNonNegativeIntSchema,
     selectedObject: StableObjectRefSchema.optional(),
