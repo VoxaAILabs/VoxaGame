@@ -368,6 +368,9 @@ export function createLiveGrowthController(deps: LiveGrowthControllerDeps): Live
       if (!result.handled) return true;
 
       renderAll();
+      if (parsed.type === "live_preview_building") {
+        deps.onChromeUpdated?.();
+      }
       if (result.autoMountCandidate) {
         triggerCandidateMount(result.autoMountCandidate.candidateId, {
           muted: result.autoMountCandidate.muted,
@@ -533,6 +536,10 @@ export function createLiveGrowthController(deps: LiveGrowthControllerDeps): Live
 
     getDeepStageProgress(): LiveStageProgressSnapshot | null {
       return store.getDeepStageProgress();
+    },
+
+    getStatusMessage(): string | null {
+      return store.getSnapshot().statusMessage;
     },
 
     closeMilestonePopover() {

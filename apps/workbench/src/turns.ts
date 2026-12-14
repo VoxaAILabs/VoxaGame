@@ -4304,6 +4304,7 @@ export function createTurnController(context: TurnControllerContext) {
           });
         }
         context.stream.renderLiveStream("timeline");
+        if (isBlankUninitializedProject(snap)) context.projects.renderBlankStageBanner?.();
         return;
       }
 
@@ -4350,6 +4351,7 @@ export function createTurnController(context: TurnControllerContext) {
           });
         }
         context.stream.renderLiveStream("timeline");
+        if (isBlankUninitializedProject(snap)) context.projects.renderBlankStageBanner?.();
         return;
       }
 
@@ -4404,6 +4406,7 @@ export function createTurnController(context: TurnControllerContext) {
           });
         }
         context.stream.renderLiveStream("timeline");
+        if (isBlankUninitializedProject(snap)) context.projects.renderBlankStageBanner?.();
         return;
       }
 
@@ -4432,6 +4435,7 @@ export function createTurnController(context: TurnControllerContext) {
           startedAtMs: now,
         });
         context.stream.renderLiveStream("timeline");
+        if (isBlankUninitializedProject(snap)) context.projects.renderBlankStageBanner?.();
         return;
       }
 
@@ -4528,6 +4532,7 @@ export function createTurnController(context: TurnControllerContext) {
           });
         }
         context.stream.renderLiveStream("timeline");
+        if (isBlankUninitializedProject(snap)) context.projects.renderBlankStageBanner?.();
         return;
       }
 
@@ -4546,6 +4551,7 @@ export function createTurnController(context: TurnControllerContext) {
           startedAtMs: now,
         });
         context.stream.renderLiveStream("timeline");
+        if (isBlankUninitializedProject(snap)) context.projects.renderBlankStageBanner?.();
         return;
       }
 
@@ -4561,6 +4567,7 @@ export function createTurnController(context: TurnControllerContext) {
           startedAtMs: now,
         });
         context.stream.renderLiveStream("timeline");
+        if (isBlankUninitializedProject(snap)) context.projects.renderBlankStageBanner?.();
         return;
       }
 

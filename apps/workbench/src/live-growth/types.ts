@@ -77,6 +77,7 @@ export interface LiveGrowthController {
   hasSeenCandidate(candidateId: string, artifactDigestHex?: string): boolean;
   setDeepStageProgress(snapshot: LiveStageProgressSnapshot | null): boolean;
   getDeepStageProgress(): LiveStageProgressSnapshot | null;
+  getStatusMessage?(): string | null;
   closeMilestonePopover(): boolean;
   refreshLocale?(): void;
   dispose(): void;

@@ -76,6 +76,13 @@ export const STAGE_ZH_CN = {
   "stage.blankStartAi": "用 AI 从零生成游戏",
   "stage.blankStartPlan": "先让 AI 出规划方案",
   "stage.blankOpenCode": "查看初始代码",
+  "stage.creatingRailAria": "游戏创建工序",
+  "stage.creatingStep1Short": "构思世界观",
+  "stage.creatingStep1Label": "构思方案",
+  "stage.creatingStep2Label": "雕琢资产",
+  "stage.creatingStep3Label": "搭建玩法",
+  "stage.creatingStep4Label": "自动试玩",
+  "stage.creatingStep1Ticker": "正在规划核心玩法循环、镜头语言与光影氛围参数…",
 
   // Fullscreen / Theatre / Bottom HUD
   "stage.exitFullscreenTitle": "退出全屏试玩 (Esc)",
@@ -231,6 +238,13 @@ export const STAGE_EN_US: Readonly<Record<keyof typeof STAGE_ZH_CN, string>> = {
   "stage.blankStartAi": "Generate Game with AI",
   "stage.blankStartPlan": "Draft a Plan with AI First",
   "stage.blankOpenCode": "View Starter Code",
+  "stage.creatingRailAria": "Game creation pipeline",
+  "stage.creatingStep1Short": "Planning world",
+  "stage.creatingStep1Label": "Plan",
+  "stage.creatingStep2Label": "Assets",
+  "stage.creatingStep3Label": "Build",
+  "stage.creatingStep4Label": "Playtest",
+  "stage.creatingStep1Ticker": "Planning core gameplay loop, camera framing, and lighting atmosphere…",
 
   "stage.exitFullscreenTitle": "Exit fullscreen playtest (Esc)",
   "stage.exitTheatre": "Exit Theatre · Esc",

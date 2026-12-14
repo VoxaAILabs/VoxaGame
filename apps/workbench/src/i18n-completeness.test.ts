@@ -32,6 +32,7 @@ import {
 } from "./live-growth/live-growth-state.js";
 import { formatLanExpiryLabel } from "./preview-stage.js";
 import { formatBlankStageCreatingPhase } from "./projects-workspace.js";
+import { resolveCreatingStageState } from "./stage/creating-terrain-canvas.js";
 import { formatRollbackTiming } from "./rollback-feedback.js";
 import { formatQualificationStatusZh } from "./studio-ux/qualification-badge.js";
 import {
@@ -312,6 +313,17 @@ describe("App-wide i18n completeness regression gate", () => {
       formatBlankStageCreatingPhase("准备更新"),
       formatBlankStageCreatingPhase("打包游戏"),
       formatBlankStageCreatingPhase("自动试玩检查"),
+      ...(["准备更新", "生成贴图", "打包游戏", "自动试玩检查"] as const).flatMap((phase) => {
+        const p = resolveCreatingStageState({
+          engineId: "three-3d",
+          activeTurnPhase: phase,
+          liveTimeline: [
+            { id: "t-1", kind: "tool", label: "修改代码", target: "src/main.ts", status: "running", startedAtMs: 0 },
+          ],
+          liveStatusMessage: "正在构建可玩草稿…",
+        });
+        return [p.hudDomain, p.hudStepText, p.stateShort, p.tickerTag, p.tickerText, ...p.steps.map((s) => s.label)];
+      }),
       formatLanExpiryLabel(undefined),
       formatRollbackTiming({ sqlCommitMs: 5, totalMs: 25 }, 42),
       formatQualificationStatusZh("engineering_runnable", "passed").label,

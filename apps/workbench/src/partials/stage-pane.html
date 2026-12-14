@@ -150,17 +150,59 @@
       </div>
 
       <div class="godot-stage-banner blank-stage-banner hidden" id="blank-stage-banner" data-blank-state="idle">
+        <canvas class="blank-creating-canvas" id="blank-creating-canvas" aria-hidden="true"></canvas>
+        <div class="blank-creating-hud-tl" id="blank-creating-hud-tl" aria-hidden="true">
+          <span>VOXAGAME</span>
+          <span class="blank-creating-hud-sep">/</span>
+          <span id="blank-creating-hud-domain">WORLD TOPOLOGY</span>
+        </div>
+        <div class="blank-creating-hud-tr" id="blank-creating-hud-step" aria-hidden="true">v1 · STEP 01 / 04</div>
         <div class="blank-stage-surface">
-          <div class="blank-creating-indicator" id="blank-creating-indicator" aria-hidden="true">
-            <span class="blank-creating-ring"></span>
-          </div>
           <div class="blank-stage-head">
             <strong id="blank-stage-title" data-i18n="stage.blankTitle">从零开始创作你的游戏</strong>
             <span class="secret-badge hidden" id="blank-stage-badge" data-i18n="stage.blankBadge" hidden>空白</span>
+            <span class="blank-creating-state" id="blank-creating-state" aria-live="polite">
+              <span class="blank-creating-pulse-dot" aria-hidden="true"></span>
+              <span id="blank-creating-state-short" data-i18n="stage.creatingStep1Short">构思世界观</span>
+            </span>
           </div>
           <p id="blank-stage-desc" class="blank-stage-desc" data-i18n="stage.blankDesc">
             在左侧直接描述你的游戏想法，或点选下方灵感快速填入。
           </p>
+          <div class="blank-creating-rail" id="blank-creating-rail" role="list" aria-label="游戏创建工序" data-i18n-aria-label="stage.creatingRailAria">
+            <div class="blank-creating-node active" data-creating-step="0" role="listitem">
+              <div class="blank-creating-node-bar"><div class="blank-creating-node-fill"></div></div>
+              <div class="blank-creating-node-meta">
+                <span class="blank-creating-node-num">01</span>
+                <span class="blank-creating-node-label" data-i18n="stage.creatingStep1Label">构思方案</span>
+              </div>
+            </div>
+            <div class="blank-creating-node" data-creating-step="1" role="listitem">
+              <div class="blank-creating-node-bar"><div class="blank-creating-node-fill"></div></div>
+              <div class="blank-creating-node-meta">
+                <span class="blank-creating-node-num">02</span>
+                <span class="blank-creating-node-label" data-i18n="stage.creatingStep2Label">雕琢资产</span>
+              </div>
+            </div>
+            <div class="blank-creating-node" data-creating-step="2" role="listitem">
+              <div class="blank-creating-node-bar"><div class="blank-creating-node-fill"></div></div>
+              <div class="blank-creating-node-meta">
+                <span class="blank-creating-node-num">03</span>
+                <span class="blank-creating-node-label" data-i18n="stage.creatingStep3Label">搭建玩法</span>
+              </div>
+            </div>
+            <div class="blank-creating-node" data-creating-step="3" role="listitem">
+              <div class="blank-creating-node-bar"><div class="blank-creating-node-fill"></div></div>
+              <div class="blank-creating-node-meta">
+                <span class="blank-creating-node-num">04</span>
+                <span class="blank-creating-node-label" data-i18n="stage.creatingStep4Label">自动试玩</span>
+              </div>
+            </div>
+          </div>
+          <div class="blank-creating-ticker" id="blank-creating-ticker" aria-live="polite">
+            <span class="blank-creating-ticker-tag" id="blank-creating-ticker-tag">PLAN</span>
+            <span class="blank-creating-ticker-text" id="blank-creating-ticker-text" data-i18n="stage.creatingStep1Ticker">正在规划核心玩法循环、镜头语言与光影氛围参数…</span>
+          </div>
           <div class="blank-idea-chips" id="blank-idea-chips">
             <button class="blank-idea-chip" type="button" data-blank-idea-key="stage.blankIdea1Prompt" data-blank-idea="帮我做一个躲避陨石、收集能量水晶的太空街机小游戏，支持键盘和触屏，有连击得分和清脆音效">
               <span data-i18n="stage.blankIdea1Title">太空街机 · 躲陨石接水晶</span>
