@@ -517,4 +517,21 @@ describe("Wave 3C — Desktop Staged Provider Session Routing & Honest Execution
     expect(execTextRes.stageReceipt?.unmetNote).toBeTruthy();
     expect(() => assertHonestStageReceipts([...planReceipts, ...execTextReceipts])).not.toThrow();
   });
+
+  it("refuses a requested completion based on tool names, counts, or a failed result", () => {
+    const input = {
+      stage: "asset-production" as const,
+      assignment: {
+        stage: "asset-production" as const, providerId: "google", modelId: "gemini-4-hydrogen",
+        capabilities: { coding: true, toolCalling: true, multimodalVision: true, blenderScripting: true },
+      },
+      status: "completed" as const, wallTimeMs: 25,
+      evidence: { verifiedToolNames: ["pressmake_asset", "unknown"], verifiedToolCount: 2 },
+      result: makeSettledRunResult("google", "gemini-4-hydrogen"),
+    };
+    expect(buildStageExecutionReceipt(input).status).toBe("pending");
+    expect(buildStageExecutionReceipt({
+      ...input, result: { ...input.result, errorMessage: "Denied" },
+    }).status).toBe("failed");
+  });
 });

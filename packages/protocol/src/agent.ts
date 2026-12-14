@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { SafeNonNegativeIntSchema } from "./artifact.js";
 import { DirectorSpecSchema, OriginalIdeaDirectionSchema, type ArtDirection, type CodingSkill } from "./creative.js";
+import { DeepCreationStageIdSchema } from "./deep-creation.js";
 import type {
   CodingStageRoutingContext,
   StageExecutionReceipt,
@@ -1063,6 +1064,7 @@ export function classifyAiRequestError(
  * and non-null `activeLeafId` actually exists in `entriesJson` (preventing broken branch restores).
  */
 export const PiSessionSnapshotBaseSchema = z.object({
+  creationStage: DeepCreationStageIdSchema.optional(),
   formatVersion: z.literal(1),
   adapterKind: z.literal("pi-sdk"),
   provider: z.string().min(1),
@@ -1507,6 +1509,7 @@ export const PiSessionSnapshotSchema = PiSessionSnapshotBaseSchema.superRefine(
 );
 
 export const ExternalCliSnapshotSchema = z.object({
+  creationStage: DeepCreationStageIdSchema.optional(),
   formatVersion: z.literal(1),
   adapterKind: z.enum(["claude-code", "codex-cli", "opencode", "acp-cli"]),
   provider: z.string().min(1),
@@ -1519,6 +1522,7 @@ export const ExternalCliSnapshotSchema = z.object({
 });
 
 export const MockSessionSnapshotSchema = z.object({
+  creationStage: DeepCreationStageIdSchema.optional(),
   formatVersion: z.literal(1),
   adapterKind: z.literal("mock"),
   provider: z.string().min(1),

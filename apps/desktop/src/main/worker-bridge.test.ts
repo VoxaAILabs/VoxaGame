@@ -1042,3 +1042,62 @@ it("wires Electron shared verification transport and CreatorSession verified ass
     await rm(fixture.root, { recursive: true, force: true });
   }
 }, 60_000);
+
+it("waits for cancellation settlement and the Worker shutdown ACK before disposing Main resources", async () => {
+  fixture.root = await mkdtemp(path.join(os.tmpdir(), "worker-shutdown-"));
+  fixture.attach = attachStudioHost;
+  let releaseAgent!: () => void;
+  let releaseHost!: () => void;
+  const agentGate = new Promise<void>(resolve => { releaseAgent = resolve; });
+  const hostGate = new Promise<void>(resolve => { releaseHost = resolve; });
+  const order: string[] = [];
+  const originalClose = StudioHost.prototype.close;
+  const close = vi.spyOn(StudioHost.prototype, "close").mockImplementation(async function (this: StudioHost) {
+    await originalClose.call(this);
+    await hostGate;
+    order.push("host");
+  });
+  const runtime = {
+    releaseTurnPin: vi.fn(),
+    disposeAll: async () => { order.push("dispose"); },
+    runAgentTurn: async (_params: MainAgentTurnRequest, _event: unknown, signal: AbortSignal) => {
+      order.push("running");
+      try {
+        await untilAborted(signal);
+      } finally {
+        order.push("cancel");
+        await agentGate;
+        order.push("agent");
+      }
+    },
+  };
+  const bridge = new StudioWorkerBridge({
+    workerEntryPath: "fixture", engineOptions: {}, aiRuntime: runtime as unknown as DesktopAiRuntime,
+    playtest: { suiteVersion: PLAYTEST_SUITE_VERSION, async run() { throw new Error("Unexpected playtest"); } },
+  });
+  try {
+    await bridge.start();
+    const project = await bridge.call<StudioProjectSnapshot>("createProject", {
+      targetDir: path.join(fixture.root, "project"), name: "Shutdown", engineId: "phaser-2d", autoBootstrapV1: false,
+    });
+    const turn = bridge.call("submitAgentTurn", {
+      projectId: project.project.projectId, projectSessionId: project.projectSessionId,
+      expectedRevision: 0, expectedCasVersion: 0, prompt: "Build a small platformer",
+    }).catch(error => error);
+    await vi.waitFor(() => expect(order).toEqual(["running"]), { timeout: 5_000 });
+    const stopped = bridge.stop();
+    await vi.waitFor(() => expect(order).toEqual(["running", "cancel"]));
+    releaseAgent();
+    await turn;
+    expect(order).toEqual(["running", "cancel", "agent"]);
+    releaseHost();
+    await stopped;
+    expect(order).toEqual(["running", "cancel", "agent", "host", "dispose"]);
+  } finally {
+    releaseAgent();
+    releaseHost();
+    await bridge.stop();
+    close.mockRestore();
+    await rm(fixture.root, { recursive: true, force: true });
+  }
+});

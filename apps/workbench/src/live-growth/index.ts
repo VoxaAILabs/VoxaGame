@@ -324,6 +324,11 @@ export function createLiveGrowthController(deps: LiveGrowthControllerDeps): Live
       if (disposed) return false;
       const rawType = typeof seqEv.event?.type === "string" ? seqEv.event.type : "";
       if (rawType === "live_stage_progress" || rawType === "creation_job_progress") {
+        const project = deps.getSnapshot();
+        const token = deps.getActiveTurnToken();
+        if (!project || deps.isProjectSwitching() || seqEv.projectId !== project.project.projectId ||
+            seqEv.projectSessionId !== project.projectSessionId ||
+            (token && seqEv.turnToken && seqEv.turnToken !== token)) return false;
         const candidatePayload =
           "snapshot" in seqEv.event && seqEv.event.snapshot ? seqEv.event.snapshot : seqEv.event;
         const parsedStage = LiveStageProgressSnapshotSchema.safeParse(candidatePayload);

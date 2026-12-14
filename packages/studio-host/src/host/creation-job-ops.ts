@@ -1,15 +1,19 @@
 import { createHash, randomUUID } from "node:crypto";
-import { lstat, mkdir, readFile, realpath, rename, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
 import {
   ENVIRONMENT_ASSET_COMPILER_VERSION,
   LedgerConflictError,
+  assertNoSymlinkPath,
   compileEnvironmentAssetOrder,
+  createRestrictedWorkspaceOps,
+  type TurnExecutionResult,
   resolveWorkspacePath,
   withExclusiveWorkspaceLock,
 } from "@pressmake/core";
 import {
   AssetsManifestSchema,
+  MAX_BLENDER_OUTPUT_BYTES,
   StageExecutionReceiptSchema,
   assertHonestStageReceipts,
   defaultDeepCreationBudget,
@@ -29,11 +33,11 @@ import {
   type EnvironmentAssetCompiler,
   type SlotAdoptionContext,
   type SlotAdoptionHandler,
-  type SlotAdoptionResult,
+  type AssetProductionJobSpec,
+  type PersistedAssetJobRecord,
   type SlotRevertParams,
-  type SlotRevertResult,
 } from "../director/asset-production-jobs.js";
-import { CreationJobManager, detectHardRequirementGaps } from "../director/creation-job.js";
+import { CreationJobManager, detectHardRequirementGaps, isTerminalCreationJob } from "../director/creation-job.js";
 import {
   StageModelRouter,
   buildStageBoundedContext,
@@ -51,6 +55,8 @@ import {
   type PauseCreationJobRequest,
   type ResumeCreationJobRequest,
 } from "../rpc.js";
+import { updateBlankProjectConstraintsOp } from "./turn-helpers/constraints-updates.js";
+import { createDeterministicStudioSession } from "../project-lifecycle.js";
 import type { ActiveCreationJobEntry, OpenProjectSession, StudioHostOpsContext } from "./types.js";
 
 const SLOT_ADOPTIONS_REL_PATH = "assets/slot-adoptions.json";
@@ -78,7 +84,12 @@ interface PersistedSlotRollbackEntry {
   readonly token: string;
   readonly slotId: string;
   readonly previousSlotRecord: PersistedSlotAdoptionRecord | null;
-  readonly previousManifestRaw: string | null;
+  /** Version 1 tokens from before per-slot rollback. */
+  readonly previousManifestRaw?: string | null;
+  readonly previousSlot?: AssetSlot | null;
+  readonly jobKey?: string;
+  readonly adoptedPath?: string;
+  readonly adoptedHash?: string;
   readonly createdAtIso: string;
 }
 
@@ -123,6 +134,7 @@ export function createHostEnvironmentAssetCompiler(): EnvironmentAssetCompiler {
       const outputAbsDir = await resolveWorkspacePath(ctx.workspaceDir, ctx.outputRelDir);
       const compiled = await compileEnvironmentAssetOrder(order, outputAbsDir, {
         relPathPrefix: normalizePosixRel(ctx.outputRelDir),
+        ...(ctx.lodTiers ? { lodTiers: ctx.lodTiers } : {}),
         ...(ctx.signal ? { signal: ctx.signal } : {}),
         ...(ctx.onProgress
           ? {
@@ -137,267 +149,196 @@ export function createHostEnvironmentAssetCompiler(): EnvironmentAssetCompiler {
   };
 }
 
-/**
- * Production `SlotAdoptionHandler` backed by the project's SQLite ledger CAS + `workerEpoch`
- * and workspace exclusive locking. Re-verifies every entry SHA-256 on disk inside the lock
- * before updating `assets/slot-adoptions.json` (and matching `src/assets.manifest.json` slots)
- * and advancing CAS.
- */
-export function createHostSlotAdoptionHandler(ctx: OpenProjectSession): SlotAdoptionHandler {
-  const adoptionsAbsPath = path.join(ctx.canonicalWorkspaceDir, SLOT_ADOPTIONS_REL_PATH);
-  const rollbacksAbsPath = path.join(ctx.canonicalWorkspaceDir, SLOT_ROLLBACKS_REL_PATH);
-  const manifestAbsPath = path.join(ctx.canonicalWorkspaceDir, "src", "assets.manifest.json");
+const MANIFEST_PATH = "src/assets.manifest.json";
+type AssetSlot = ReturnType<typeof AssetsManifestSchema.parse>["slots"][number];
+type SlotChange = { adopt: SlotAdoptionContext } | { revert: SlotRevertParams };
 
+function slotGuard(host: StudioHostOpsContext, ctx: OpenProjectSession,
+  request: SlotAdoptionContext | SlotRevertParams, owner?: string) {
+  host.assertNotClosing(ctx);
+  const sync = ctx.ledger.getProjectSyncState(ctx.project.projectId);
+  if (host.getActiveProject() !== ctx || !sync || sync.workerEpoch !== request.workerEpoch ||
+      sync.casVersion !== request.expectedCasVersion || sync.activeAttemptId !== (owner ?? null) ||
+      sync.pendingSyncSourceRev !== null || sync.syncedCasVersion !== sync.casVersion) {
+    throw new LedgerConflictError("Asset slot CAS, worker epoch or active attempt changed");
+  }
+  return sync;
+}
+
+async function copySlotFiles(candidateDir: string, targetDir: string, adoption: SlotAdoptionContext) {
+  const expectedRoot = `assets/${adoption.track === "zero-blender" ? "env" : "blender"}/jobs/${adoption.slotId}/${adoption.jobKey}`;
+  if (adoption.outputRelDir !== expectedRoot) throw new Error("Invalid asset job output root");
+  const files = new Map<string, string | undefined>();
+  for (const entry of adoption.entries) files.set(entry.glbRelPath, entry.glbSha256Hex);
+  for (const rel of [adoption.blenderReceipt?.rawBlendRelPath, adoption.blenderReceipt?.rawGlbRelPath]) {
+    if (rel && !files.has(rel)) files.set(rel, undefined);
+  }
+  if (adoption.environmentReceipt) {
+    files.set(`${expectedRoot}/slot-manifest.json`, undefined);
+    files.set(`${expectedRoot}/receipt.json`, undefined);
+  }
+  const source = createRestrictedWorkspaceOps(candidateDir, { maxFileBytes: MAX_BLENDER_OUTPUT_BYTES });
+  const target = createRestrictedWorkspaceOps(targetDir, { maxFileBytes: MAX_BLENDER_OUTPUT_BYTES });
+  for (const [rel, hash] of files) {
+    if (!rel.startsWith(`${expectedRoot}/`)) throw new Error("Asset escaped job output root");
+    const bytes = await source.readBytes(rel);
+    if (!bytes.length || (hash && sha256Hex(bytes) !== hash.toLowerCase())) throw new Error(`Invalid asset SHA-256: ${rel}`);
+    await target.writeBytes(rel, bytes);
+  }
+}
+
+// Only mutate a leased staging workspace. Rollback metadata lives outside tracked source.
+async function applySlotChange(ctx: OpenProjectSession, workspace: string, change: SlotChange) {
+  const manager = ctx.assetProductionJobs!;
+  const files = createRestrictedWorkspaceOps(workspace);
+  const load = async <T>(rel: string) => readJsonFileOrNull<T>(
+    await resolveWorkspacePath(workspace, rel, { allowMissingLeaf: true }));
+  const now = new Date().toISOString();
+  const adoptions = await load<PersistedSlotAdoptionsFile>(SLOT_ADOPTIONS_REL_PATH);
+  const slots = { ...adoptions?.slots };
+  const slotId = "adopt" in change ? change.adopt.slotId : change.revert.slotId;
+  const current = slots[slotId];
+  const raw = await load<ReturnType<typeof AssetsManifestSchema.parse>>(MANIFEST_PATH);
+  if (raw) AssetsManifestSchema.parse(raw);
+  const index = raw?.slots.findIndex(s => s.slotId === slotId) ?? -1;
+  const slot = raw?.slots[index];
+  const rollbackFile = path.join(ctx.canonicalWorkspaceDir, SLOT_ROLLBACKS_REL_PATH);
+  await assertNoSymlinkPath(rollbackFile, { leaf: "file", allowMissing: true });
+  const history = await readJsonFileOrNull<PersistedSlotRollbacksFile>(rollbackFile) ??
+    { schemaVersion: 1, rollbacks: {} } as PersistedSlotRollbacksFile;
+  let token: string;
+  let updated: AssetSlot | undefined;
+  if ("adopt" in change) {
+    const adoption = change.adopt;
+    const primary = adoption.entries.find(e => e.lodTier === "near-0-30m") ?? adoption.entries[0];
+    if (!primary) throw new Error("Asset has no verified GLB");
+    await copySlotFiles(manager.candidateDir, workspace, adoption);
+    const adoptedPath = primary.glbRelPath;
+    const adoptedHash = primary.glbSha256Hex;
+    slots[slotId] = {
+      slotId, jobId: adoption.jobId, jobKey: adoption.jobKey, track: adoption.track,
+      outputRelDir: adoption.outputRelDir, artifactDigestHex: adoption.artifactDigestHex,
+      primaryGlbRelPath: adoptedPath, entries: adoption.entries, adoptedAtIso: now,
+    };
+    if (slot) updated = { ...slot, adoptedPath, adoptedHash };
+    token = `rb_${randomUUID()}`;
+    history.rollbacks[token] = {
+      token, slotId, previousSlotRecord: current ?? null, previousSlot: slot ?? null,
+      jobKey: adoption.jobKey, adoptedPath, adoptedHash, createdAtIso: now,
+    };
+    // Prewrite the undo data. It is unreachable unless publication succeeds and
+    // the manager associates the token with this specific job.
+    await atomicWriteJsonFile(rollbackFile, history);
+  } else {
+    const { rollbackToken, primaryEntry, jobKey } = change.revert;
+    token = rollbackToken;
+    const undo = history.rollbacks[token];
+    const pathAfter = undo?.adoptedPath ?? primaryEntry?.glbRelPath;
+    const hashAfter = undo?.adoptedHash ?? primaryEntry?.glbSha256Hex;
+    if (!undo || undo.token !== token || undo.slotId !== slotId || !current ||
+        current.jobKey !== (undo.jobKey ?? jobKey) || current.jobKey !== jobKey ||
+        current.primaryGlbRelPath !== pathAfter ||
+        !current.entries.some(e => e.glbRelPath === pathAfter && e.glbSha256Hex === hashAfter)) {
+      throw new LedgerConflictError("Rollback token does not match the current slot adoption");
+    }
+    const actual = await files.readBytes(current.primaryGlbRelPath, { maxFileBytes: MAX_BLENDER_OUTPUT_BYTES });
+    if (sha256Hex(actual) !== hashAfter?.toLowerCase()) throw new LedgerConflictError("Adopted GLB has changed");
+    const previous = undo.previousSlot ?? (undo.previousManifestRaw
+      ? AssetsManifestSchema.parse(JSON.parse(undo.previousManifestRaw)).slots.find(s => s.slotId === slotId)
+      : undefined);
+    if (previous) {
+      if (previous.slotId !== slotId || !slot || slot.adoptedPath !== pathAfter || slot.adoptedHash !== hashAfter) {
+        throw new LedgerConflictError("Manifest slot has changed since adoption");
+      }
+      updated = previous;
+    }
+    if (undo.previousSlotRecord) slots[slotId] = undo.previousSlotRecord;
+    else delete slots[slotId];
+  }
+  if (raw && updated) {
+    raw.slots[index] = updated;
+    AssetsManifestSchema.parse(raw);
+    await files.writeText(MANIFEST_PATH, JSON.stringify(raw, null, 2) + "\n");
+  }
+  await files.writeText(SLOT_ADOPTIONS_REL_PATH, JSON.stringify({ schemaVersion: 1, slots, updatedAtIso: now }, null, 2) + "\n");
+  return token;
+}
+
+async function publishSlotChange(host: StudioHostOpsContext, ctx: OpenProjectSession, change: SlotChange) {
+  const request = "adopt" in change ? change.adopt : change.revert;
+  const sync = slotGuard(host, ctx, request);
+  const projectId = ctx.project.projectId;
+  return host.trackProjectWrite(ctx, undefined, async abortController => {
+    const { signal } = abortController;
+    let token: string | undefined;
+    const stage = async (dir: string, owner: string) =>
+      withExclusiveWorkspaceLock(ctx.store.locksDir, ctx.canonicalWorkspaceDir, async () => {
+        signal.throwIfAborted();
+        slotGuard(host, ctx, request, owner);
+        token = await applySlotChange(ctx, dir, change);
+      }, { signal });
+    let result: TurnExecutionResult;
+    if (sync.previewRev === null) {
+      result = await updateBlankProjectConstraintsOp(host, ctx, sync.casVersion, stage, signal);
+    } else {
+      const session = createDeterministicStudioSession(ctx.ledger.getSessionSnapshot(projectId, sync.previewRev) ?? undefined);
+      const summary = `${"adopt" in change ? "Adopt" : "Revert"} asset slot ${request.slotId}`;
+      const now = Date.now();
+      result = await host.runOrchestratedTurn({
+        ctx, kind: "edit", abortController, turnToken: undefined, maxAiRepairRounds: 0,
+        sessionOverride: {
+          ...session,
+          async run(req) {
+            await stage(req.workspaceDir, req.attemptId);
+            return {
+              attemptId: req.attemptId, disposition: "settled", settled: true, cancelled: false,
+              finalText: summary, inputTokens: 0, outputTokens: 0, costUsd: 0,
+              provider: "pressmake-local", modelId: "asset-slot", snapshot: await session.exportSnapshot(),
+            };
+          },
+        },
+        command: {
+          commandId: `slot-${randomUUID()}`, projectId, kind: "edit", prompt: summary,
+          expectedRevision: sync.previewRev, expectedCasVersion: sync.casVersion, workerEpoch: sync.workerEpoch,
+          createdAt: new Date(now).toISOString(), expiresAt: new Date(now + 30 * 60_000).toISOString(),
+        },
+      });
+    }
+    if (!result.committed || result.workspaceSyncPending || !token) {
+      throw new Error(result.errorMessage ?? "Asset slot publication did not finish syncing");
+    }
+    const nextCasVersion = sync.casVersion + 1;
+    await withExclusiveWorkspaceLock(ctx.store.locksDir, ctx.canonicalWorkspaceDir, async () => {
+      slotGuard(host, ctx, { ...request, expectedCasVersion: nextCasVersion });
+      if ("revert" in change) {
+        const file = path.join(ctx.canonicalWorkspaceDir, SLOT_ROLLBACKS_REL_PATH);
+        const history = await readJsonFileOrNull<PersistedSlotRollbacksFile>(file);
+        if (history) {
+          delete history.rollbacks[change.revert.rollbackToken];
+          await atomicWriteJsonFile(file, history);
+        }
+      }
+    });
+    return { nextCasVersion, rollbackToken: token };
+  });
+}
+
+function createHostSlotAdoptionHandler(host: StudioHostOpsContext, ctx: OpenProjectSession): SlotAdoptionHandler {
   return {
-    async adoptSlot(adoptCtx: SlotAdoptionContext): Promise<SlotAdoptionResult> {
-      return withExclusiveWorkspaceLock(ctx.store.locksDir, ctx.canonicalWorkspaceDir, async () => {
-        const sync = ctx.ledger.getProjectSyncState(ctx.project.projectId);
-        if (!sync) {
-          return { adopted: false, reason: `Project not found in ledger: ${ctx.project.projectId}` };
-        }
-        if (sync.workerEpoch !== adoptCtx.workerEpoch) {
-          return {
-            adopted: false,
-            reason: `Stale workerEpoch on slot "${adoptCtx.slotId}": expected ${adoptCtx.workerEpoch}, current ${sync.workerEpoch}`,
-          };
-        }
-        if (sync.casVersion !== adoptCtx.expectedCasVersion) {
-          return {
-            adopted: false,
-            reason: `CAS version conflict on slot "${adoptCtx.slotId}": expected ${adoptCtx.expectedCasVersion}, current ${sync.casVersion}`,
-          };
-        }
-
-        const canonicalRoot = await realpath(ctx.canonicalWorkspaceDir).catch(() =>
-          path.resolve(ctx.canonicalWorkspaceDir),
-        );
-        const expectedPrefix = `${normalizePosixRel(adoptCtx.outputRelDir)}/`;
-
-        for (const entry of adoptCtx.entries) {
-          const normalizedRel = normalizePosixRel(entry.glbRelPath);
-          if (!normalizedRel.startsWith(expectedPrefix)) {
-            return {
-              adopted: false,
-              reason: `Asset entry "${entry.glbRelPath}" escapes output root "${adoptCtx.outputRelDir}"`,
-            };
-          }
-          let absPath: string;
-          try {
-            absPath = await resolveWorkspacePath(ctx.canonicalWorkspaceDir, normalizedRel);
-          } catch (err) {
-            return {
-              adopted: false,
-              reason: `Invalid asset path "${entry.glbRelPath}": ${err instanceof Error ? err.message : String(err)}`,
-            };
-          }
-          try {
-            const st = await lstat(absPath);
-            if (!st.isFile() || st.isSymbolicLink()) {
-              return {
-                adopted: false,
-                reason: `Asset file "${entry.glbRelPath}" is not a regular file`,
-              };
-            }
-            const resolvedReal = await realpath(absPath);
-            const relCheck = path.relative(canonicalRoot, resolvedReal);
-            if (!relCheck || relCheck.startsWith("..") || path.isAbsolute(relCheck)) {
-              return {
-                adopted: false,
-                reason: `Asset file "${entry.glbRelPath}" resolves outside workspace root`,
-              };
-            }
-            const bytes = await readFile(absPath);
-            const actualSha = sha256Hex(bytes);
-            if (actualSha.toLowerCase() !== entry.glbSha256Hex.toLowerCase()) {
-              return {
-                adopted: false,
-                reason: `Asset SHA-256 mismatch for "${entry.glbRelPath}": expected ${entry.glbSha256Hex}, got ${actualSha}`,
-              };
-            }
-          } catch (err) {
-            return {
-              adopted: false,
-              reason: `Asset file "${entry.glbRelPath}" unavailable on disk: ${err instanceof Error ? err.message : String(err)}`,
-            };
-          }
-        }
-
-        const primaryEntry =
-          adoptCtx.entries.find((e) => e.lodTier === "near-0-30m") ?? adoptCtx.entries[0];
-        if (!primaryEntry) {
-          return { adopted: false, reason: `Slot "${adoptCtx.slotId}" has no GLB entries to adopt` };
-        }
-
-        const nowIso = new Date().toISOString();
-        const existingAdoptions = (await readJsonFileOrNull<PersistedSlotAdoptionsFile>(adoptionsAbsPath)) ?? {
-          schemaVersion: 1 as const,
-          slots: {},
-          updatedAtIso: nowIso,
-        };
-        const previousSlotRecord = existingAdoptions.slots[adoptCtx.slotId] ?? null;
-
-        let previousManifestRaw: string | null = null;
-        let nextManifestRaw: string | null = null;
-        try {
-          const rawManifest = await readFile(manifestAbsPath, "utf8");
-          const parsedManifest = AssetsManifestSchema.safeParse(JSON.parse(rawManifest));
-          if (parsedManifest.success) {
-            const slotIdx = parsedManifest.data.slots.findIndex((s) => s.slotId === adoptCtx.slotId);
-            if (slotIdx >= 0) {
-              previousManifestRaw = rawManifest;
-              const updatedSlots = [...parsedManifest.data.slots];
-              const existingSlot = updatedSlots[slotIdx]!;
-              updatedSlots[slotIdx] = {
-                ...existingSlot,
-                adoptedPath: normalizePosixRel(primaryEntry.glbRelPath),
-                adoptedHash: primaryEntry.glbSha256Hex,
-              };
-              nextManifestRaw = `${JSON.stringify({ ...parsedManifest.data, slots: updatedSlots }, null, 2)}\n`;
-            }
-          }
-        } catch {
-          // Optional manifest update: projects without a pre-declared matching slot still record slot-adoptions.json
-        }
-
-        const rollbackToken = `rb_${randomUUID().replace(/-/g, "").slice(0, 16)}`;
-        const existingRollbacks = (await readJsonFileOrNull<PersistedSlotRollbacksFile>(rollbacksAbsPath)) ?? {
-          schemaVersion: 1 as const,
-          rollbacks: {},
-        };
-
-        const nextAdoptions: PersistedSlotAdoptionsFile = {
-          schemaVersion: 1,
-          slots: {
-            ...existingAdoptions.slots,
-            [adoptCtx.slotId]: {
-              slotId: adoptCtx.slotId,
-              jobId: adoptCtx.jobId,
-              jobKey: adoptCtx.jobKey,
-              track: adoptCtx.track,
-              outputRelDir: normalizePosixRel(adoptCtx.outputRelDir),
-              artifactDigestHex: adoptCtx.artifactDigestHex,
-              primaryGlbRelPath: normalizePosixRel(primaryEntry.glbRelPath),
-              entries: [...adoptCtx.entries],
-              adoptedAtIso: nowIso,
-            },
-          },
-          updatedAtIso: nowIso,
-        };
-        const nextRollbacks: PersistedSlotRollbacksFile = {
-          schemaVersion: 1,
-          rollbacks: {
-            ...existingRollbacks.rollbacks,
-            [rollbackToken]: {
-              token: rollbackToken,
-              slotId: adoptCtx.slotId,
-              previousSlotRecord,
-              previousManifestRaw,
-              createdAtIso: nowIso,
-            },
-          },
-        };
-
-        let nextCasVersion = sync.casVersion;
-        if (sync.activeAttemptId === null) {
-          try {
-            const advanced = ctx.ledger.advanceAssetSlotAdoptionCas({
-              projectId: ctx.project.projectId,
-              expectedCasVersion: adoptCtx.expectedCasVersion,
-              expectedWorkerEpoch: adoptCtx.workerEpoch,
-            });
-            nextCasVersion = advanced.nextCasVersion;
-          } catch (err) {
-            if (err instanceof LedgerConflictError) {
-              return { adopted: false, reason: err.message };
-            }
-            throw err;
-          }
-        }
-
-        await atomicWriteJsonFile(rollbacksAbsPath, nextRollbacks);
-        await atomicWriteJsonFile(adoptionsAbsPath, nextAdoptions);
-        if (nextManifestRaw !== null) {
-          const tmpManifest = `${manifestAbsPath}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`;
-          await writeFile(tmpManifest, nextManifestRaw, "utf8");
-          await rename(tmpManifest, manifestAbsPath);
-        }
-
-        return {
-          adopted: true,
-          nextCasVersion,
-          rollbackToken,
-        };
-      });
+    async adoptSlot(adopt) {
+      try {
+        return { adopted: true, ...await publishSlotChange(host, ctx, { adopt }) };
+      } catch (error) {
+        return { adopted: false, reason: error instanceof Error ? error.message : String(error) };
+      }
     },
-
-    async revertSlot(params: SlotRevertParams): Promise<SlotRevertResult> {
-      return withExclusiveWorkspaceLock(ctx.store.locksDir, ctx.canonicalWorkspaceDir, async () => {
-        const sync = ctx.ledger.getProjectSyncState(ctx.project.projectId);
-        if (!sync) {
-          return { reverted: false, reason: `Project not found in ledger: ${ctx.project.projectId}` };
-        }
-        if (sync.workerEpoch !== params.workerEpoch) {
-          return {
-            reverted: false,
-            reason: `Stale workerEpoch reverting slot "${params.slotId}": expected ${params.workerEpoch}, current ${sync.workerEpoch}`,
-          };
-        }
-        if (sync.casVersion !== params.expectedCasVersion) {
-          return {
-            reverted: false,
-            reason: `CAS version conflict reverting slot "${params.slotId}": expected ${params.expectedCasVersion}, current ${sync.casVersion}`,
-          };
-        }
-
-        const existingRollbacks = await readJsonFileOrNull<PersistedSlotRollbacksFile>(rollbacksAbsPath);
-        const rollback = existingRollbacks?.rollbacks?.[params.rollbackToken];
-        if (!rollback || rollback.slotId !== params.slotId) {
-          return { reverted: false, reason: `Rollback token "${params.rollbackToken}" not found for slot "${params.slotId}"` };
-        }
-
-        let nextCasVersion = sync.casVersion;
-        if (sync.activeAttemptId === null) {
-          try {
-            const advanced = ctx.ledger.advanceAssetSlotAdoptionCas({
-              projectId: ctx.project.projectId,
-              expectedCasVersion: params.expectedCasVersion,
-              expectedWorkerEpoch: params.workerEpoch,
-            });
-            nextCasVersion = advanced.nextCasVersion;
-          } catch (err) {
-            if (err instanceof LedgerConflictError) {
-              return { reverted: false, reason: err.message };
-            }
-            throw err;
-          }
-        }
-
-        const nowIso = new Date().toISOString();
-        const existingAdoptions = (await readJsonFileOrNull<PersistedSlotAdoptionsFile>(adoptionsAbsPath)) ?? {
-          schemaVersion: 1 as const,
-          slots: {},
-          updatedAtIso: nowIso,
-        };
-        const nextSlots = { ...existingAdoptions.slots };
-        if (rollback.previousSlotRecord) {
-          nextSlots[params.slotId] = rollback.previousSlotRecord;
-        } else {
-          delete nextSlots[params.slotId];
-        }
-        await atomicWriteJsonFile(adoptionsAbsPath, {
-          schemaVersion: 1,
-          slots: nextSlots,
-          updatedAtIso: nowIso,
-        });
-
-        if (rollback.previousManifestRaw !== null) {
-          const tmpManifest = `${manifestAbsPath}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`;
-          await writeFile(tmpManifest, rollback.previousManifestRaw, "utf8");
-          await rename(tmpManifest, manifestAbsPath);
-        }
-
+    async revertSlot(revert) {
+      try {
+        const { nextCasVersion } = await publishSlotChange(host, ctx, { revert });
         return { reverted: true, nextCasVersion };
-      });
+      } catch (error) {
+        return { reverted: false, reason: error instanceof Error ? error.message : String(error) };
+      }
     },
   };
 }
@@ -421,6 +362,9 @@ export function emitLiveStageProgressForProjectOp(
   const snapshot = manager.buildLiveStageProgressSnapshot(activeAssetJobs, {
     ...(elapsedMs !== undefined ? { elapsedMs } : {}),
   });
+  if (host.getActiveProject() !== ctx || host.closingProjects.has(ctx) ||
+      manager.getReceipt().projectId !== ctx.project.projectId ||
+      (ctx.activeCreationJob && ctx.activeCreationJob.manager !== manager)) return snapshot;
   host.emit(
     {
       type: "live_stage_progress",
@@ -428,6 +372,7 @@ export function emitLiveStageProgressForProjectOp(
     },
     opts?.attemptId,
     opts?.turnToken ?? ctx.activeCreationJob?.turnToken,
+    ctx,
   );
   return snapshot;
 }
@@ -445,14 +390,29 @@ export async function openOrGetAssetProductionJobManagerOp(
     return ctx.assetProductionJobs;
   }
 
+  if (ctx.openingAssetJobs) return ctx.openingAssetJobs;
+  const opening = openManager(host, ctx, liveCas, liveEpoch);
+  ctx.openingAssetJobs = opening;
+  try {
+    return await opening;
+  } finally {
+    delete ctx.openingAssetJobs;
+  }
+}
+
+async function openManager(host: StudioHostOpsContext, ctx: OpenProjectSession, liveCas: number, liveEpoch: number) {
+  const candidateDir = path.join(ctx.canonicalWorkspaceDir, ".pressmake", "asset-jobs", "candidates");
+  await assertNoSymlinkPath(candidateDir, { leaf: "directory", allowMissing: true });
+  await mkdir(candidateDir, { recursive: true });
   const environmentCompiler =
     host.environmentAssetCompiler ?? createHostEnvironmentAssetCompiler();
   const slotAdoptionHandler = host.slotAdoptionHandlerFactory
     ? host.slotAdoptionHandlerFactory(ctx)
-    : createHostSlotAdoptionHandler(ctx);
+    : createHostSlotAdoptionHandler(host, ctx);
 
   const manager = await AssetProductionJobManager.open({
     projectDir: ctx.canonicalWorkspaceDir,
+    candidateDir,
     ...(host.blenderExecutor ? { blenderExecutor: host.blenderExecutor } : {}),
     environmentCompiler,
     slotAdoptionHandler,
@@ -468,6 +428,7 @@ export async function openOrGetAssetProductionJobManagerOp(
       }
     },
   });
+  host.assertNotClosing(ctx);
   manager.setCurrentCasVersion(liveCas);
   ctx.assetProductionJobs = manager;
   return manager;
@@ -485,289 +446,154 @@ function resolveNextResumeStageForReceipt(manager: CreationJobManager): DeepCrea
   return router.resumeFromReceipt(receipt).nextResumeStage;
 }
 
+function assertCurrentProject(
+  host: StudioHostOpsContext, ctx: OpenProjectSession,
+  req: GetCreationJobProgressRequest, signal: AbortSignal,
+): void {
+  signal.throwIfAborted();
+  host.assertNotClosing(ctx);
+  if (host.getActiveProject() !== ctx) throw new Error("Project session has changed");
+  host.assertMatchingProjectId(ctx, req.projectId, req.projectSessionId);
+}
+
 export async function getCreationJobProgressOp(
-  host: StudioHostOpsContext,
-  rawReq?: GetCreationJobProgressRequest,
+  host: StudioHostOpsContext, rawReq: GetCreationJobProgressRequest | undefined, signal: AbortSignal,
 ): Promise<LiveStageProgressSnapshot | null> {
-  const req = rawReq ? GetCreationJobProgressRequestSchema.parse(rawReq) : undefined;
   const ctx = host.requireProject();
-  host.assertNotClosing(ctx);
-  if (req) {
-    host.assertMatchingProjectId(ctx, req.projectId, req.projectSessionId);
-  }
-
-  const manager =
-    ctx.activeCreationJob?.manager ??
-    (await CreationJobManager.load(ctx.canonicalWorkspaceDir));
-  if (!manager) return null;
-
-  const activeAssetJobs = ctx.assetProductionJobs?.getActiveAssetJobSnapshots() ?? [];
-  const elapsedMs =
+  const req = GetCreationJobProgressRequestSchema.parse(rawReq ?? {
+    projectId: ctx.project.projectId, projectSessionId: ctx.projectSessionId,
+  });
+  assertCurrentProject(host, ctx, req, signal);
+  const manager = ctx.activeCreationJob?.manager ?? await CreationJobManager.load(ctx.canonicalWorkspaceDir);
+  assertCurrentProject(host, ctx, req, signal);
+  if (!manager || manager.getReceipt().projectId !== req.projectId) return null;
+  return manager.buildLiveStageProgressSnapshot(ctx.assetProductionJobs?.getActiveAssetJobSnapshots() ?? [],
     ctx.activeCreationJob?.manager === manager
-      ? Math.max(0, Date.now() - ctx.activeCreationJob.startedAtMs)
-      : undefined;
-  return manager.buildLiveStageProgressSnapshot(activeAssetJobs, {
-    ...(elapsedMs !== undefined ? { elapsedMs } : {}),
-  });
+      ? { elapsedMs: Math.max(0, Date.now() - ctx.activeCreationJob.startedAtMs) } : {});
 }
 
-export async function pauseCreationJobOp(
-  host: StudioHostOpsContext,
-  rawReq: PauseCreationJobRequest,
+type ScheduleResume = (
+  manager: CreationJobManager, stage: DeepCreationStageId, ctx: OpenProjectSession,
+) => Promise<LiveStageProgressSnapshot>;
+
+async function controlCreationJob(
+  host: StudioHostOpsContext, req: PauseCreationJobRequest, signal: AbortSignal,
+  action: "pause" | "resume" | "cancel", schedule?: ScheduleResume,
 ): Promise<CreationJobControlResult> {
-  const req = PauseCreationJobRequestSchema.parse(rawReq);
   const ctx = host.requireProject();
-  host.assertNotClosing(ctx);
-  host.assertMatchingProjectId(ctx, req.projectId, req.projectSessionId);
-
-  const activeEntry = ctx.activeCreationJob;
-  if (req.turnToken && activeEntry?.turnToken && activeEntry.turnToken !== req.turnToken) {
-    return {
-      ok: false,
-      paused: false,
-      reason: `Creation job turnToken mismatch (active="${activeEntry.turnToken}", requested="${req.turnToken}")`,
-    };
-  }
-
-  const manager = activeEntry?.manager ?? (await CreationJobManager.load(ctx.canonicalWorkspaceDir));
-  if (!manager) {
-    return {
-      ok: false,
-      paused: false,
-      reason: "No creation job exists for the active project.",
-    };
-  }
-
-  const currentReceipt = manager.getReceipt();
-  if (req.jobId && currentReceipt.jobId !== req.jobId) {
-    return {
-      ok: false,
-      paused: false,
-      jobId: currentReceipt.jobId,
-      reason: `Creation job ID mismatch (active="${currentReceipt.jobId}", requested="${req.jobId}")`,
-    };
-  }
-  if (currentReceipt.stage === "deliverable") {
-    return {
-      ok: false,
-      paused: false,
-      jobId: currentReceipt.jobId,
-      resumable: false,
-      reason: "Creation job is already delivered and cannot be paused.",
-    };
-  }
-
-  await withExclusiveWorkspaceLock(ctx.store.locksDir, ctx.canonicalWorkspaceDir, async () => {
-    await manager.pauseJob(req.reason);
-  });
-
-  if (activeEntry && activeEntry.manager === manager) {
-    activeEntry.pauseRequested = true;
-    if (req.reason) activeEntry.pauseReason = req.reason;
-    activeEntry.router?.pause(req.reason);
-  }
-
-  const snapshot = emitLiveStageProgressForProjectOp(host, ctx, manager, {
-    ...(req.turnToken ? { turnToken: req.turnToken } : {}),
-  });
-  return {
-    ok: true,
-    jobId: snapshot.jobId,
-    paused: true,
-    resumable: snapshot.resumable,
-    snapshot,
+  const assertCurrent = () => assertCurrentProject(host, ctx, req, signal);
+  assertCurrent();
+  const entry = ctx.activeCreationJob;
+  const turn = host.getActiveTurnCtx();
+  const expectedId = req.jobId ?? entry?.manager.getReceipt().jobId ??
+    (await CreationJobManager.load(ctx.canonicalWorkspaceDir))?.getReceipt().jobId;
+  const fail = (reason: string): CreationJobControlResult => ({ ok: false, reason, resumable: false });
+  const locked = <T>(fn: () => Promise<T>) =>
+    withExclusiveWorkspaceLock(ctx.store.locksDir, ctx.canonicalWorkspaceDir, fn, { signal });
+  const loadCurrent = async () => {
+    const disk = await CreationJobManager.load(ctx.canonicalWorkspaceDir);
+    assertCurrent();
+    const receipt = disk?.getReceipt();
+    if (receipt?.jobId !== expectedId || (receipt && receipt.projectId !== req.projectId) ||
+        (ctx.activeCreationJob && ctx.activeCreationJob !== entry) ||
+        (host.getActiveTurnCtx() && host.getActiveTurnCtx() !== turn) ||
+        (entry && entry.manager.getReceipt().jobId !== expectedId)) return undefined;
+    return ctx.activeCreationJob?.manager ?? disk;
   };
-}
-
-export async function resumeCreationJobOp(
-  host: StudioHostOpsContext,
-  rawReq: ResumeCreationJobRequest,
-): Promise<CreationJobControlResult> {
-  const req = ResumeCreationJobRequestSchema.parse(rawReq);
-  const ctx = host.requireProject();
-  host.assertNotClosing(ctx);
-  host.assertMatchingProjectId(ctx, req.projectId, req.projectSessionId);
-
-  const activeEntry = ctx.activeCreationJob;
-  if (req.turnToken && activeEntry?.turnToken && activeEntry.turnToken !== req.turnToken) {
-    return {
-      ok: false,
-      paused: false,
-      reason: `Creation job turnToken mismatch (active="${activeEntry.turnToken}", requested="${req.turnToken}")`,
-    };
-  }
-
-  const manager = activeEntry?.manager ?? (await CreationJobManager.load(ctx.canonicalWorkspaceDir));
-  if (!manager) {
-    return {
-      ok: false,
-      paused: false,
-      reason: "No persisted creation job found to resume.",
-    };
-  }
-
-  const currentReceipt = manager.getReceipt();
-  if (req.jobId && currentReceipt.jobId !== req.jobId) {
-    return {
-      ok: false,
-      paused: false,
-      jobId: currentReceipt.jobId,
-      reason: `Creation job ID mismatch (active="${currentReceipt.jobId}", requested="${req.jobId}")`,
-    };
-  }
-  if (currentReceipt.stage === "deliverable") {
-    return {
-      ok: false,
-      paused: false,
-      jobId: currentReceipt.jobId,
-      resumable: false,
-      reason: "Creation job is already delivered.",
-    };
-  }
-  const isStoppedNonPaused =
-    currentReceipt.stage === "stopped_with_gaps" && !currentReceipt.paused;
-  if (isStoppedNonPaused) {
-    return {
-      ok: false,
-      paused: false,
-      jobId: currentReceipt.jobId,
-      resumable: false,
-      reason: "Stopped or cancelled creation job cannot be resumed.",
-    };
-  }
-
-  await withExclusiveWorkspaceLock(ctx.store.locksDir, ctx.canonicalWorkspaceDir, async () => {
-    await manager.resumeJob();
-  });
-
-  if (activeEntry && activeEntry.manager === manager) {
-    activeEntry.pauseRequested = false;
-    delete activeEntry.pauseReason;
-    activeEntry.router?.resume();
-  }
-
-  const nextResumeStage = resolveNextResumeStageForReceipt(manager);
-  const snapshot = emitLiveStageProgressForProjectOp(host, ctx, manager, {
-    ...(req.turnToken ? { turnToken: req.turnToken } : {}),
-  });
-  return {
-    ok: true,
-    jobId: snapshot.jobId,
-    paused: false,
-    resumable: snapshot.resumable,
-    ...(nextResumeStage ? { nextResumeStage } : {}),
-    snapshot,
+  const emit = (manager: CreationJobManager) => {
+    assertCurrent();
+    if (manager.getReceipt().jobId !== expectedId) throw new Error("Creation job changed");
+    const snapshot = emitLiveStageProgressForProjectOp(host, ctx, manager,
+      req.turnToken ? { turnToken: req.turnToken } : {});
+    return { ok: true, jobId: snapshot.jobId, paused: snapshot.paused,
+      resumable: snapshot.resumable, snapshot };
   };
-}
-
-export async function cancelCreationJobOp(
-  host: StudioHostOpsContext,
-  rawReq: CancelCreationJobRequest,
-): Promise<CreationJobControlResult> {
-  const req = CancelCreationJobRequestSchema.parse(rawReq);
-  const ctx = host.requireProject();
-  host.assertNotClosing(ctx);
-  host.assertMatchingProjectId(ctx, req.projectId, req.projectSessionId);
-
-  const activeEntry = ctx.activeCreationJob;
-  const activeTurn = host.getActiveTurnCtx();
-  if (
-    req.turnToken &&
-    activeEntry?.turnToken &&
-    activeEntry.turnToken !== req.turnToken
-  ) {
-    return {
-      ok: false,
-      cancelled: false,
-      reason: `Creation job turnToken mismatch (active="${activeEntry.turnToken}", requested="${req.turnToken}")`,
-    };
-  }
-  if (
-    req.turnToken &&
-    !activeEntry &&
-    activeTurn?.turnToken &&
-    activeTurn.turnToken !== req.turnToken
-  ) {
-    return {
-      ok: false,
-      cancelled: false,
-      reason: `Active turn token mismatch (active="${activeTurn.turnToken}", requested="${req.turnToken}")`,
-    };
-  }
-
-  const manager = activeEntry?.manager ?? (await CreationJobManager.load(ctx.canonicalWorkspaceDir));
-  if (manager && req.jobId && manager.getReceipt().jobId !== req.jobId) {
-    return {
-      ok: false,
-      cancelled: false,
-      jobId: manager.getReceipt().jobId,
-      reason: `Creation job ID mismatch (active="${manager.getReceipt().jobId}", requested="${req.jobId}")`,
-    };
-  }
-
-  const hasActiveAssetJobs = Boolean(
-    ctx.assetProductionJobs?.getActiveAssetJobSnapshots().some(
-      (j) => j.status === "queued" || j.status === "running",
-    ),
-  );
-  if (!manager && !activeTurn && !hasActiveAssetJobs) {
-    return {
-      ok: false,
-      cancelled: false,
-      reason: "No active creation job or turn to cancel.",
-    };
-  }
-
-  // 1. Cancel in-flight asset production batch and active turn FIRST so subprocesses/sandboxes
-  //    settle and are reclaimed BEFORE persisting cancellation receipt and returning ACK.
-  ctx.assetProductionJobs?.cancelAll();
-
-  const cancelTurnToken = req.turnToken ?? activeEntry?.turnToken;
-  const turnCancelRes = await host.cancelActiveTurn({
-    projectId: ctx.project.projectId,
-    projectSessionId: ctx.projectSessionId,
-    ...(cancelTurnToken ? { turnToken: cancelTurnToken } : {}),
-  });
-
-  if (!manager) {
-    if (turnCancelRes.outcome === "cancelled" || hasActiveAssetJobs) {
-      return {
-        ok: true,
-        cancelled: true,
-        paused: false,
-        resumable: false,
-        snapshot: null,
-      };
+  const decision = await locked(async () => {
+    const manager = await loadCurrent();
+    if (manager === undefined) return fail("Creation job ID or active attempt mismatch");
+    if (req.turnToken && req.turnToken !== (ctx.activeCreationJob?.turnToken ?? host.getActiveTurnCtx()?.turnToken)) {
+      return fail("Creation job turnToken mismatch");
     }
-    return {
-      ok: false,
-      cancelled: false,
-      reason:
-        turnCancelRes.outcome === "already_committed_syncing"
-          ? "Active turn already committed and is syncing."
-          : "No cancellable creation job or turn found.",
-    };
-  }
-
-  await withExclusiveWorkspaceLock(ctx.store.locksDir, ctx.canonicalWorkspaceDir, async () => {
-    await manager.cancelJob(req.reason ?? "Cancelled by creator");
+    if (manager && turn && !entry) return fail("Active turn does not own this creation job");
+    if (manager && isTerminalCreationJob(manager.getReceipt())) return fail("Creation job has ended");
+    if (action === "cancel") {
+      const assets = ctx.assetProductionJobs;
+      if (!manager && !turn && !assets?.hasPendingBatches()) return fail("No active creation job");
+      // Never hold the filesystem lock while waiting for the orchestrator to release its lease.
+      const drain = assets?.cancelAndWait();
+      const stopped = turn && host.getActiveTurnCtx() === turn
+        ? host.cancelActiveTurn({ projectId: req.projectId, projectSessionId: ctx.projectSessionId,
+            ...(turn.turnToken ? { turnToken: turn.turnToken } : {}) })
+        : undefined;
+      // Visual review can still own the outer project write after the SQL turn settled.
+      const owner = entry?.owner;
+      if (owner && !turn) owner.abortController.abort();
+      return { drain: Promise.all([drain, stopped, owner?.settledPromise.catch(() => {})]) };
+    }
+    if (!manager) return fail("No persisted creation job");
+    const active = ctx.activeCreationJob;
+    if (action === "pause") {
+      await manager.pauseJob(req.reason);
+      if (active) {
+        active.pauseRequested = true;
+        if (req.reason) active.pauseReason = req.reason;
+        active.router?.pause(req.reason);
+      }
+      return emit(manager);
+    }
+    if (!manager.getReceipt().paused) return fail("Creation job is not paused");
+    const stage = resolveNextResumeStageForReceipt(manager);
+    if (!stage) return fail("No unfinished stage");
+    if (!active || !turn || turn.state.sqlCommitted) {
+      return { manager, stage, boundary: active?.owner?.settledPromise };
+    }
+    await manager.resumeJob();
+    active.pauseRequested = false;
+    delete active.pauseReason;
+    active.router?.resume();
+    return { ...emit(manager), nextResumeStage: stage };
   });
-
-  const snapshot = emitLiveStageProgressForProjectOp(host, ctx, manager, {
-    ...(cancelTurnToken ? { turnToken: cancelTurnToken } : {}),
-  });
-  if (ctx.activeCreationJob?.manager === manager) {
-    delete ctx.activeCreationJob;
+  if ("drain" in decision) {
+    await decision.drain;
+    return locked(async () => {
+      const manager = await loadCurrent();
+      if (manager === undefined) return fail("Creation job changed during cancellation");
+      if (!manager) return { ok: true, cancelled: true, paused: false, resumable: false, snapshot: null };
+      if (isTerminalCreationJob(manager.getReceipt())) return fail("Creation job has ended");
+      await manager.cancelJob(req.reason ?? "Cancelled by creator");
+      return { ...emit(manager), cancelled: true };
+    });
   }
+  if ("manager" in decision) {
+    assertCurrent();
+    try {
+      await decision.boundary;
+      assertCurrent();
+      const snapshot = await schedule!(decision.manager, decision.stage, ctx);
+      assertCurrent();
+      if (snapshot.jobId !== expectedId || snapshot.paused) return fail("Resume did not start");
+      return { ok: true, jobId: snapshot.jobId, paused: false, resumable: snapshot.resumable,
+        nextResumeStage: decision.stage, snapshot };
+    } catch (error) {
+      assertCurrent();
+      return fail(error instanceof Error ? error.message : String(error));
+    }
+  }
+  return decision;
+}
 
-  return {
-    ok: true,
-    jobId: snapshot.jobId,
-    cancelled: true,
-    paused: false,
-    resumable: false,
-    snapshot,
-  };
+export function pauseCreationJobOp(host: StudioHostOpsContext, rawReq: PauseCreationJobRequest, signal: AbortSignal) {
+  return controlCreationJob(host, PauseCreationJobRequestSchema.parse(rawReq), signal, "pause");
+}
+
+export function resumeCreationJobOp(
+  host: StudioHostOpsContext, rawReq: ResumeCreationJobRequest, signal: AbortSignal, schedule: ScheduleResume,
+) {
+  return controlCreationJob(host, ResumeCreationJobRequestSchema.parse(rawReq), signal, "resume", schedule);
+}
+
+export function cancelCreationJobOp(host: StudioHostOpsContext, rawReq: CancelCreationJobRequest, signal: AbortSignal) {
+  return controlCreationJob(host, CancelCreationJobRequestSchema.parse(rawReq), signal, "cancel");
 }
 
 export function registerActiveCreationJob(
@@ -788,8 +614,9 @@ export interface DeepStageTurnContext {
   readonly depthMode: CreationDepthMode;
   readonly stage: DeepCreationStageId;
   readonly stageRouting: CodingStageRoutingContext;
+  readonly produceAsset: (spec: AssetProductionJobSpec, workspace: string) => Promise<PersistedAssetJobRecord>;
   readonly recordStageReceipt: (receipt: StageExecutionReceipt) => void;
-  readonly flushStageReceipts: () => Promise<void>;
+  readonly flushStageReceipts: (result: TurnExecutionResult) => Promise<void>;
   readonly emitProgress: (attemptId?: string) => LiveStageProgressSnapshot;
   readonly isPausedAtStageBoundary: () => boolean;
   readonly dispose: () => void;
@@ -801,6 +628,11 @@ export interface PrepareDeepStageTurnRoutingParams {
   readonly depthMode: CreationDepthMode;
   readonly originalPrompt: string;
   readonly isInitialCreate: boolean;
+  readonly attemptId: string;
+  readonly expectedRevision: number;
+  readonly expectedCasVersion: number;
+  readonly workerEpoch: number;
+  readonly resumeJobId?: string;
   readonly turnToken?: string;
   readonly sealedArtifact?: SealedArtifactSummary;
   readonly stageOverride?: DeepCreationStageId;
@@ -822,59 +654,52 @@ export async function prepareDeepStageTurnRoutingOp(
   params: PrepareDeepStageTurnRoutingParams,
 ): Promise<DeepStageTurnContext> {
   const { host, ctx, depthMode, originalPrompt, isInitialCreate, turnToken } = params;
-  const budget = defaultDeepCreationBudget(depthMode);
-
-  let manager: CreationJobManager | null = null;
-  let resumedNextStage: DeepCreationStageId | undefined;
-  const existing = await CreationJobManager.load(ctx.canonicalWorkspaceDir).catch(() => null);
-  if (
-    existing &&
-    existing.getReceipt().projectId === ctx.project.projectId &&
-    existing.getReceipt().stage !== "deliverable" &&
-    !(existing.getReceipt().stage === "stopped_with_gaps" && !existing.getReceipt().paused)
-  ) {
-    manager = existing;
-    if (manager.getReceipt().paused) {
-      await withExclusiveWorkspaceLock(
-        ctx.store.locksDir,
-        ctx.canonicalWorkspaceDir,
-        async () => {
-          await manager!.resumeJob();
-        },
-        params.signal ? { signal: params.signal } : undefined,
-      );
+  const { attemptId, expectedRevision, expectedCasVersion, workerEpoch } = params;
+  const projectId = ctx.project.projectId;
+  const sessionId = ctx.projectSessionId;
+  const ownsAttempt = () => {
+    if (params.signal?.aborted || host.getActiveProject() !== ctx || host.closingProjects.has(ctx) ||
+        ctx.project.projectId !== projectId || ctx.projectSessionId !== sessionId) return false;
+    const sync = ctx.ledger.getProjectSyncState(projectId);
+    return sync?.activeAttemptId === attemptId && sync.workerEpoch === workerEpoch &&
+      sync.casVersion === expectedCasVersion && (sync.previewRev ?? 0) === expectedRevision;
+  };
+  let blenderCapability: BlenderCapabilityReport | undefined;
+  try {
+    blenderCapability = await host.blenderExecutor?.probeCapabilities({
+      verifySandbox: false, ...(params.signal ? { signal: params.signal } : {}),
+    });
+  } catch {
+    // A missing Blender installation still permits the offline track.
+  }
+  const manager = await withExclusiveWorkspaceLock(ctx.store.locksDir, ctx.canonicalWorkspaceDir, async () => {
+    const existing = await CreationJobManager.load(ctx.canonicalWorkspaceDir);
+    const receipt = existing?.getReceipt();
+    if (!ownsAttempt() || (receipt && receipt.projectId !== projectId)) {
+      throw new LedgerConflictError("Creation job attempt lost write authority");
     }
-    if (manager.getReceipt().depthMode !== depthMode) {
-      await withExclusiveWorkspaceLock(
-        ctx.store.locksDir,
-        ctx.canonicalWorkspaceDir,
-        async () => {
-          await manager!.configureDepthMode({ depthMode, budget });
-        },
-        params.signal ? { signal: params.signal } : undefined,
-      );
+    if (params.resumeJobId && (receipt?.jobId !== params.resumeJobId || !receipt.paused ||
+        isTerminalCreationJob(receipt) || (existing && resolveNextResumeStageForReceipt(existing) !== params.stageOverride))) {
+      throw new LedgerConflictError("Paused job or resume stage changed");
     }
-  } else {
+    if (existing && receipt && !isTerminalCreationJob(receipt)) {
+      if (receipt.depthMode !== depthMode) {
+        await existing.configureDepthMode({ depthMode, casGuard: ownsAttempt });
+      }
+      if (receipt.paused) await existing.resumeJob({ casGuard: ownsAttempt });
+      return existing;
+    }
     const gaps = detectHardRequirementGaps(originalPrompt, {
       ...(ctx.project.engineId === "three-3d" ? { activeBackend: "webgl2" } : {}),
     });
-    manager = await withExclusiveWorkspaceLock(
-      ctx.store.locksDir,
-      ctx.canonicalWorkspaceDir,
-      async () => {
-        const started = await CreationJobManager.start(ctx.canonicalWorkspaceDir, {
-          projectId: ctx.project.projectId,
-          originalPrompt,
-          hardConstraints: gaps.hardConstraints,
-          unmetRequirements: gaps.unmetRequirements,
-        });
-        await started.configureDepthMode({ depthMode, budget });
-        return started;
-      },
-      params.signal ? { signal: params.signal } : undefined,
-    );
-  }
-
+    const started = await CreationJobManager.start(ctx.canonicalWorkspaceDir, {
+      projectId, originalPrompt, hardConstraints: gaps.hardConstraints, unmetRequirements: gaps.unmetRequirements,
+    });
+    await started.configureDepthMode({ depthMode, casGuard: ownsAttempt });
+    return started;
+  }, params.signal ? { signal: params.signal } : undefined);
+  const budget = manager.getReceipt().budget ?? defaultDeepCreationBudget(depthMode);
+  let resumedNextStage: DeepCreationStageId | undefined;
   const assignmentsList: StageModelAssignment[] = params.stageAssignments
     ? Object.values(params.stageAssignments).filter(
         (entry): entry is StageModelAssignment => Boolean(entry),
@@ -927,15 +752,6 @@ export async function prepareDeepStageTurnRoutingOp(
     ...(boundedTargetDefects.length > 0 ? { targetDefects: boundedTargetDefects } : {}),
   });
 
-  let blenderCapability: BlenderCapabilityReport | undefined;
-  if (host.blenderExecutor) {
-    try {
-      blenderCapability = await host.blenderExecutor.probeCapabilities({ verifySandbox: false });
-    } catch {
-      // Read-only probe failure must never abort a turn
-    }
-  }
-
   const stageAssignment = params.stageAssignments?.[stage] ?? router.getPrimaryAssignment(stage);
   const stageRouting: CodingStageRoutingContext = {
     stage,
@@ -949,7 +765,11 @@ export async function prepareDeepStageTurnRoutingOp(
     boundedContextPrompt: boundedContext.promptText,
   };
 
+  const owner = [...host.pendingWrites].find(write => write.ctx === ctx &&
+    write.writesProject && write.abortController.signal === params.signal);
   const entry: ActiveCreationJobEntry = {
+    attemptId,
+    ...(owner ? { owner } : {}),
     manager,
     router,
     ...(turnToken ? { turnToken } : {}),
@@ -957,10 +777,26 @@ export async function prepareDeepStageTurnRoutingOp(
     startedAtMs: Date.now(),
   };
   const unregister = registerActiveCreationJob(ctx, entry);
+  const startingReceipt = StageExecutionReceiptSchema.parse({
+    stage, status: "running",
+    assignedProviderId: stageAssignment?.providerId ?? params.preferredProviderId ?? "unassigned",
+    assignedModelId: stageAssignment?.modelId ?? params.preferredModelId ?? "unassigned",
+    wallTimeMs: 0, updatedAtIso: new Date().toISOString(),
+  });
+  try {
+    await withExclusiveWorkspaceLock(ctx.store.locksDir, ctx.canonicalWorkspaceDir, async () => {
+      if (!ownsAttempt() || ctx.activeCreationJob !== entry || isTerminalCreationJob(manager.getReceipt())) {
+        throw new LedgerConflictError("Stage lost its attempt");
+      }
+      if (!manager.getReceipt().paused) await manager.recordStageReceipt(startingReceipt);
+    }, params.signal ? { signal: params.signal } : undefined);
+  } catch (error) {
+    unregister();
+    throw error;
+  }
 
-  const seenReceipts = new Set<string>();
-  let receiptChain: Promise<void> = Promise.resolve();
-
+  // Provider telemetry is provisional until the host seals this attempt.
+  let lastReceipt: StageExecutionReceipt | undefined;
   const emitProgress = (attemptId?: string): LiveStageProgressSnapshot =>
     emitLiveStageProgressForProjectOp(host, ctx, manager, {
       ...(attemptId ? { attemptId } : {}),
@@ -970,19 +806,96 @@ export async function prepareDeepStageTurnRoutingOp(
   const recordStageReceipt = (rawReceipt: StageExecutionReceipt): void => {
     const parsed = StageExecutionReceiptSchema.parse(rawReceipt);
     assertHonestStageReceipts([parsed]);
-    const dedupeKey = `${parsed.stage}|${parsed.status}|${parsed.updatedAtIso}|${parsed.wallTimeMs}`;
-    if (seenReceipts.has(dedupeKey)) return;
-    seenReceipts.add(dedupeKey);
-    receiptChain = receiptChain
-      .then(async () => {
-        await withExclusiveWorkspaceLock(ctx.store.locksDir, ctx.canonicalWorkspaceDir, async () => {
-          await manager.recordStageReceipt(parsed);
-        });
-        emitProgress();
-      })
-      .catch(() => {
-        // Isolate stage receipt persistence failures from crashing turn teardown
+    if (parsed.stage === stage && ctx.activeCreationJob === entry) lastReceipt = parsed;
+  };
+
+  const staged = new Map<string, { jobKey: string; token: string }>();
+  async function produceAsset(spec: AssetProductionJobSpec, workspace: string) {
+    if (!ownsAttempt() || ctx.activeCreationJob !== entry || workspace === ctx.canonicalWorkspaceDir) {
+      throw new LedgerConflictError("Asset production requires the active isolated attempt");
+    }
+    const jobs = await host.getAssetProductionJobManager();
+    const batch = await jobs.runBatch([spec], {
+      adoptOnComplete: false, verifySandbox: true, ...(params.signal ? { signal: params.signal } : {}),
+    });
+    const job = batch.records[0];
+    if (!job?.artifactDigestHex || (job.status !== "completed" && job.status !== "reused_cache")) {
+      throw new Error(job?.errorMessage || "Asset production did not complete");
+    }
+    const { blenderReceipt, environmentReceipt, ...record } = job;
+    const adopt: SlotAdoptionContext = {
+      ...record, artifactDigestHex: job.artifactDigestHex, workerEpoch, expectedCasVersion,
+      ...(blenderReceipt ? { blenderReceipt } : {}),
+      ...(environmentReceipt ? { environmentReceipt } : {}),
+    };
+    await withExclusiveWorkspaceLock(ctx.store.locksDir, ctx.canonicalWorkspaceDir, async () => {
+      if (!ownsAttempt() || ctx.activeCreationJob !== entry) throw new LedgerConflictError("Asset attempt changed");
+      slotGuard(host, ctx, adopt, attemptId);
+      const token = await applySlotChange(ctx, workspace, { adopt });
+      staged.set(job.slotId, { jobKey: job.jobKey, token });
+    }, params.signal ? { signal: params.signal } : undefined);
+    return job;
+  }
+
+  const flushStageReceipts = async (result: TurnExecutionResult) => {
+    const reported = lastReceipt ?? startingReceipt;
+    if (result.replayed || result.attemptId !== attemptId) return;
+    await withExclusiveWorkspaceLock(ctx.store.locksDir, ctx.canonicalWorkspaceDir, async () => {
+      const disk = await CreationJobManager.load(ctx.canonicalWorkspaceDir);
+      const sync = ctx.ledger.getProjectSyncState(projectId);
+      if (host.getActiveProject() !== ctx || host.closingProjects.has(ctx) ||
+          ctx.projectSessionId !== sessionId || ctx.activeCreationJob !== entry ||
+          disk?.getReceipt().jobId !== receipt.jobId || isTerminalCreationJob(disk.getReceipt()) ||
+          !sync || sync.workerEpoch !== workerEpoch ||
+          (sync.activeAttemptId !== null && sync.activeAttemptId !== attemptId) ||
+          sync.casVersion !== (result.publication?.casVersion ?? expectedCasVersion) ||
+          (sync.previewRev ?? 0) !== (result.revision?.revision ?? expectedRevision)) return;
+      if (staged.size && result.committed && result.revision && !result.workspaceSyncPending) {
+        const bytes = await ctx.store.readSourceFile(result.revision.sourceRev, SLOT_ADOPTIONS_REL_PATH);
+        const adopted: PersistedSlotAdoptionsFile | null = bytes ? JSON.parse(bytes.toString()) : null;
+        for (const [slot, { jobKey, token }] of staged) {
+          if (adopted?.slots[slot]?.jobKey === jobKey) {
+            await ctx.assetProductionJobs?.confirmStagedAdoption(jobKey, token, sync.casVersion);
+          }
+        }
+      }
+      const { artifactDigestHex: _untrusted, unmetNote, ...telemetry } = reported;
+      let status = reported.status;
+      const revision = result.revision;
+      const proof = result.evidence;
+      if (status === "completed" || status === "pending" || status === "running") {
+        if (!result.committed || !revision || !result.publication || params.signal?.aborted) {
+          status = result.errorCode === "CANCELLED" ? "cancelled" : "failed";
+        } else {
+          let proven = false;
+          if (proof?.promotable && proof.artifactDigestHex === revision.artifactDigestHex) {
+            if (stage === "final-ship-gate") {
+              proven = proof.verificationTrack === "full_gate" && !proof.needsFullShipCheck &&
+                proof.visualDeliveryStatus === "visual_passed";
+            } else if (stage === "visual-critic") {
+              proven = proof.visualDeliveryStatus === "visual_passed";
+            } else if (revision.sourceRev !== result.publication.baseSourceRev) {
+              const [before, after] = await Promise.all([
+                ctx.store.openSourceSnapshot(result.publication.baseSourceRev),
+                ctx.store.openSourceSnapshot(revision.sourceRev),
+              ]);
+              const prior = new Map(before.files.map(file => [file.path, file.sha256Hex]));
+              proven = after.files.some(file =>
+                file.bytes > 0 && prior.get(file.path) !== file.sha256Hex &&
+                (stage === "asset-production"
+                  ? /^assets\/.+\.(glb|gltf|png|jpe?g|webp|ogg|mp3|wav)$/i.test(file.path)
+                  : /^(src|assets)\//.test(file.path) && file.path !== "assets/slot-adoptions.json"));
+            }
+          }
+          status = proven && (reported.actualModelId || reported.wallTimeMs > 0) ? "completed" : "pending";
+        }
+      }
+      await manager.recordStageReceipt({
+        ...telemetry, status, updatedAtIso: new Date().toISOString(),
+        ...(status === "completed" ? { artifactDigestHex: revision!.artifactDigestHex }
+          : { unmetNote: (result.errorMessage || unmetNote || "Awaiting verified stage output").slice(0, 500) }),
       });
+    });
   };
 
   return {
@@ -991,8 +904,9 @@ export async function prepareDeepStageTurnRoutingOp(
     depthMode,
     stage,
     stageRouting,
+    produceAsset,
     recordStageReceipt,
-    flushStageReceipts: () => receiptChain,
+    flushStageReceipts,
     emitProgress,
     isPausedAtStageBoundary: () =>
       Boolean(entry.pauseRequested || router.isPaused() || manager.getReceipt().paused),

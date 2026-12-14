@@ -82,6 +82,8 @@ import type {
 } from "../rpc.js";
 import type {
   AssetProductionJobManager,
+  AssetProductionJobSpec,
+  PersistedAssetJobRecord,
   EnvironmentAssetCompiler,
   SlotAdoptionHandler,
 } from "../director/asset-production-jobs.js";
@@ -348,6 +350,7 @@ export interface StudioCodingSessionFactoryParams {
   initialSnapshot?: SessionSnapshot;
   /** Real-time stage receipt callback invoked when a stage-routed turn emits a finalized receipt. */
   onStageReceipt?: (receipt: StageExecutionReceipt) => void;
+  produceStageAsset?: (spec: AssetProductionJobSpec) => Promise<PersistedAssetJobRecord>;
   simulateGame?: (opts: SimulateGameRequest) => Promise<MultiSeedSimulationReport>;
   playtestCandidate?: (opts?: {
     candidateWorkspaceDir?: string;
@@ -523,6 +526,8 @@ export interface StudioHostOptions {
 }
 
 export interface ActiveCreationJobEntry {
+  readonly attemptId: string;
+  readonly owner?: PendingProjectWrite;
   readonly manager: CreationJobManager;
   readonly router?: StageModelRouter;
   readonly turnToken?: string;
@@ -534,6 +539,7 @@ export interface ActiveCreationJobEntry {
 export type OpenProjectSession = OpenedStudioProject & {
   directorMediaBridge?: import("../director/director-async-media-bridge.js").DirectorAsyncMediaBridge;
   assetProductionJobs?: AssetProductionJobManager;
+  openingAssetJobs?: Promise<AssetProductionJobManager>;
   activeCreationJob?: ActiveCreationJobEntry;
   projectSessionId: string;
   draftPreview?: { artifact: BuiltArtifact; outDir: string };
@@ -857,6 +863,7 @@ export interface StudioHostOpsContext {
     event: SequencedStudioEvent["event"],
     attemptId?: string,
     turnToken?: string,
+    source?: OpenProjectSession,
   ): SequencedStudioEvent;
   withPreviewLock<T>(fn: () => Promise<T>): Promise<T>;
   trackMaintenanceOp<T>(

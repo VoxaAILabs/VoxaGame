@@ -640,6 +640,11 @@ export function recordCreationJobBlenderReceipt(
   });
 }
 
+export function isTerminalCreationJob(receipt: CreationJobReceipt): boolean {
+  return receipt.stage === "deliverable" || receipt.stage === "stopped_with_gaps" ||
+    receipt.targetedRefinementPlan?.stopReason === "user_cancelled";
+}
+
 /**
  * Pauses a deep-mode creation job cleanly at the current stage boundary while preserving
  * `activeDraftRevision` and all completed stage receipts for lossless resume.
@@ -649,6 +654,7 @@ export function pauseCreationJob(
   params: { readonly reason?: string; readonly now?: string } = {},
 ): CreationJobReceipt {
   const parsed = CreationJobReceiptSchema.parse(receipt);
+  if (isTerminalCreationJob(parsed)) throw new Error("Creation job has ended");
   const updatedAt = timestamp(params.now);
   const note = params.reason?.trim();
   const nextStageReceipts = (parsed.stageReceipts ?? []).map((entry) =>
@@ -679,6 +685,7 @@ export function resumeCreationJob(
   params: { readonly now?: string } = {},
 ): CreationJobReceipt {
   const parsed = CreationJobReceiptSchema.parse(receipt);
+  if (isTerminalCreationJob(parsed)) throw new Error("Creation job has ended");
   const updatedAt = timestamp(params.now);
   const nextStageReceipts = (parsed.stageReceipts ?? []).map((entry) =>
     entry.status === "paused"
@@ -779,9 +786,10 @@ export function buildLiveStageProgressSnapshot(
     opts.elapsedMs !== undefined
       ? Math.max(0, Math.round(opts.elapsedMs))
       : stageReceipts.reduce((sum, entry) => sum + entry.wallTimeMs, 0);
-  const paused = Boolean(parsed.paused);
+  const terminal = isTerminalCreationJob(parsed);
+  const paused = !terminal && Boolean(parsed.paused);
   const resumable =
-    parsed.stage !== "deliverable" &&
+    !terminal &&
     (paused ||
       budget.allowPauseResume ||
       stageReceipts.some((entry) => entry.status === "paused" || entry.status === "failed"));

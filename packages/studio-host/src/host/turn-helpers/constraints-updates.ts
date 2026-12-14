@@ -27,7 +27,7 @@ export async function updateBlankProjectConstraintsOp(
   host: StudioHostOpsContext,
   ctx: OpenProjectSession,
   expectedCasVersion: number,
-  updateConstraints: (workspaceDir: string) => Promise<unknown>,
+  updateConstraints: (workspaceDir: string, leaseId: string) => Promise<unknown>,
   signal: AbortSignal,
 ): Promise<TurnExecutionResult> {
   const projectId = ctx.project.projectId;
@@ -46,7 +46,7 @@ export async function updateBlankProjectConstraintsOp(
     await host.verifyActiveWorkspace(ctx, previousSourceRev, signal);
     const staged = await ctx.store.createIsolatedStagingFromSourceRev(previousSourceRev);
     try {
-      await updateConstraints(staged.stagingWorkspace);
+      await updateConstraints(staged.stagingWorkspace, leaseId);
       signal.throwIfAborted();
       const { sourceRev } = await ctx.store.snapshotSource(staged.stagingWorkspace);
       if (sourceRev === previousSourceRev) return { attemptId: leaseId, committed: true, keptRevision: null };

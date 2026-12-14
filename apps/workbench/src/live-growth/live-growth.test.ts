@@ -1430,6 +1430,13 @@ describe("Wave 3D deep creation stage timeline — observable events, pause/resu
     const showToast = vi.fn();
 
     const snap = makeSnapshot([1], 1);
+    const project = { snapshot: snap, projectSwitching: false };
+    const turn = {
+      isMutatingTurn: false, activeTurnToken: null as string | null, activeTurnCancelledLocally: false,
+      activeTurnPhase: "", liveTimeline: [], liveStreamText: "", liveStreamSteps: [], liveProgressTimerId: null,
+    };
+    const persisted = makeDeepProgressFixture({ paused: true });
+    const getCreationJobProgress = vi.fn(async () => persisted);
     const turns = createTurnController({
       dom: {
         composerInput: { value: "", style: {} },
@@ -1442,6 +1449,7 @@ describe("Wave 3D deep creation stage timeline — observable events, pause/resu
         composerRetryText: { textContent: "" },
       } as never,
       desktop: {
+        getCreationJobProgress,
         submitAgentTurn,
         pauseCreationJob,
         resumeCreationJob,
@@ -1453,17 +1461,7 @@ describe("Wave 3D deep creation stage timeline — observable events, pause/resu
         getAbState: () => null,
       } as never,
       state: {
-        project: { snapshot: snap, projectSwitching: false },
-        turn: {
-          isMutatingTurn: false,
-          activeTurnToken: null,
-          activeTurnCancelledLocally: false,
-          activeTurnPhase: "",
-          liveTimeline: [],
-          liveStreamText: "",
-          liveStreamSteps: [],
-          liveProgressTimerId: null,
-        },
+        project, turn,
         stage: { selectedObject: null },
         shell: { activeTab: "game" },
         tuning: {},
@@ -1532,6 +1530,32 @@ describe("Wave 3D deep creation stage timeline — observable events, pause/resu
       }),
     );
     expect(onLiveStageProgress).toHaveBeenLastCalledWith(null);
+
+    // Rehydrate after reopen and discard obsolete queries and control ACKs.
+    await turns.restoreCreationJobProgress(snap);
+    expect(getCreationJobProgress).toHaveBeenCalledWith({ projectId: "proj-1", projectSessionId: "sess-1" });
+    expect(turns.getLiveStageProgress()).toEqual(persisted);
+    turns.applyExternalStageProgress(null);
+    const staleQuery = turns.restoreCreationJobProgress(snap);
+    project.snapshot = { ...snap, projectSessionId: "session-b" };
+    await staleQuery;
+    expect(turns.getLiveStageProgress()).toBeNull();
+    project.snapshot = snap;
+    turns.applyExternalStageProgress(persisted);
+    const staleResume = turns.resumeDeepCreation();
+    project.snapshot = { ...snap, projectSessionId: "session-b" };
+    expect(await staleResume).toBe(false);
+    expect(turns.getLiveStageProgress()?.paused).toBe(true);
+    project.snapshot = snap;
+    const stalePause = turns.pauseDeepCreation();
+    turn.activeTurnToken = "new-turn";
+    turn.activeTurnCancelledLocally = false;
+    expect(await stalePause).toBe(false);
+    const staleCancel = turns.cancelDeepCreation();
+    turns.applyExternalStageProgress({ ...persisted, jobId: "job-new" });
+    expect(await staleCancel).toBe(false);
+    expect(turns.getLiveStageProgress()?.jobId).toBe("job-new");
+    expect(turn.activeTurnCancelledLocally).toBe(false);
 
     // P1-4 regression: when Host IPC is missing or returns { ok: false }, NEVER toast success or mutate local state!
     const missingIpcToasts: string[] = [];
@@ -1904,6 +1928,9 @@ describe("Wave 3D deep creation stage timeline — observable events, pause/resu
       }),
     );
     expect(liveGrowth.getDeepStageProgress()?.resumable).toBe(false);
+    expect(findActionBtn("deep-stage-pause")).toBeUndefined();
+    expect(findActionBtn("deep-stage-resume")).toBeUndefined();
+    expect(findActionBtn("deep-stage-stop")).toBeUndefined();
     expect(toasts).toContain("deepStage.toastPauseFailed");
     expect(toasts).toContain("deepStage.toastPaused");
     expect(toasts).toContain("deepStage.toastResumed");

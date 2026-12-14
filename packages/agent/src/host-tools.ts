@@ -65,6 +65,8 @@ import {
   EnvironmentAssetOrderSchema,
   EnvironmentLodTierSchema,
   type EnvironmentArchetype,
+  type EnvironmentAssetOrder,
+  type CompiledEnvironmentAssetReceipt,
   type EnvironmentLodTier,
   ExecutionPlanProposalSchema,
   FetchPbrMaterialInputSchema,
@@ -142,6 +144,7 @@ import {
 import {
   BLENDER_CAPABILITIES_ACTION,
   BLENDER_CAPABILITIES_TOOL_NAME,
+  resolveUnifiedToolDispatch,
   COMPILE_ENVIRONMENT_ASSET_ACTION,
   COMPILE_ENVIRONMENT_ASSET_TOOL_NAME,
   RUN_BLENDER_ASSET_JOB_ACTION,
@@ -409,6 +412,17 @@ export interface UnifiedHostPreviewVfxRecipeOutput {
 }
 
 export interface UnifiedHostToolCallbacks {
+  /** Diagnostics only. An action still requires independent artifact or gate verification. */
+  onStageAction?: (action: string, ok: boolean) => void;
+  /** Bound to a Worker-owned, currently leased attempt. No workspace path travels from the model. */
+  produceStageAsset?: (spec:
+    | { track: "zero-blender"; jobId: string; order: EnvironmentAssetOrder; lodTiers?: EnvironmentLodTier[] }
+    | { track: "blender-managed"; jobId: string; order: BlenderAssetJobOrder; scriptSource?: string }
+  ) => Promise<{
+    outputRelDir: string;
+    environmentReceipt?: CompiledEnvironmentAssetReceipt | undefined;
+    blenderReceipt?: BlenderAssetJobReceipt | undefined;
+  }>;
   toolSurface?: HostToolSurface;
   godot?: GodotControlledToolsCallbacks & {
     exportWeb?: (opts?: { timeoutMs?: number }) => Promise<unknown>;
@@ -1602,6 +1616,10 @@ export async function executeUnifiedHostTool(
   requestedArgs: Record<string, unknown>,
 ): Promise<UnifiedHostToolResult> {
   const result = await executeUnifiedHostToolInner(ctx, requestedToolName, requestedArgs);
+  if (ctx.mode === "execute" && ctx.callbacks?.onStageAction) {
+    const dispatch = resolveUnifiedToolDispatch(requestedToolName, requestedArgs);
+    if (dispatch && !dispatch.readOnly) ctx.callbacks.onStageAction(dispatch.legacyToolName, result.ok);
+  }
   if (ctx.mode === "execute" && !ctx.signal?.aborted && ctx.callbacks?.drainMediaReadyNotices) {
     const rawNotices = ctx.callbacks.drainMediaReadyNotices();
     const justHandledOpId =
@@ -1760,6 +1778,25 @@ async function executeCompileEnvironmentAssetOperation(
       events.push(event);
       ctx.callbacks?.onEnvironmentAssetEvent?.(event);
     };
+
+    if (ctx.callbacks?.produceStageAsset) {
+      const job = await ctx.callbacks.produceStageAsset({
+        track: "zero-blender", jobId: parsedOrder.orderId, order: parsedOrder,
+        ...(lodTiers ? { lodTiers } : {}),
+      });
+      const receipt = job.environmentReceipt;
+      if (receipt?.status !== "compiled") throw new Error("Missing verified environment receipt");
+      const manifestRelPath = `${job.outputRelDir}/slot-manifest.json`;
+      const manifest = JSON.parse(await ctx.ops.readText(manifestRelPath));
+      const payload = {
+        ok: true, outputDir: job.outputRelDir, receipt, lockedStrictOriginal, events,
+        statusLabel: formatArchetypeCompileLabel(parsedOrder.archetype),
+        manifestRelPath, receiptRelPath: `${job.outputRelDir}/receipt.json`,
+        glbPaths: Object.fromEntries(receipt.entries.map(e => [e.lodTier, e.glbRelPath])),
+        collision: manifest.collision, architecturalVariants: manifest.architecturalVariants,
+      };
+      return { ok: true, text: JSON.stringify(payload, null, 2), details: payload };
+    }
 
     const stagingDir = await mkdtemp(path.join(os.tmpdir(), "pressmake-env-compile-"));
     try {
@@ -2039,7 +2076,7 @@ async function executeRunBlenderAssetJobOperation(
       };
     }
 
-    const safeOutputDir = await resolveSafeBlenderOutputDir(ctx.workspaceDir, slotId, rawOutputDir);
+    let safeOutputDir = await resolveSafeBlenderOutputDir(ctx.workspaceDir, slotId, rawOutputDir);
 
     if (rawScriptSource !== undefined && typeof rawScriptSource !== "string") {
       return {
@@ -2210,7 +2247,12 @@ async function executeRunBlenderAssetJobOperation(
     };
 
     emitProgress("queued", "初始化受控 Blender 作业");
-    const rawReceipt = await executor.runAssetJob(parsedOrder, {
+    const staged = ctx.callbacks?.produceStageAsset ? await ctx.callbacks.produceStageAsset({
+      track: "blender-managed", jobId: parsedOrder.jobId, order: parsedOrder,
+      ...(scriptSource !== undefined ? { scriptSource } : {}),
+    }) : undefined;
+    if (staged) safeOutputDir = staged.outputRelDir;
+    const rawReceipt = staged ? staged.blenderReceipt : await executor.runAssetJob(parsedOrder, {
       workspaceDir: ctx.workspaceDir,
       outputRelDir: safeOutputDir,
       ...(scriptSource !== undefined ? { scriptSource } : {}),

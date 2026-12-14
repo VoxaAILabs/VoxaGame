@@ -385,7 +385,7 @@ export function projectDeepStageTimelinePresentation(
     progressParts.push(`$${snapshot.estimatedCostUsd.toFixed(2)}`);
   }
 
-  const showControlBar = isRefinableMode && !allDone;
+  const showControlBar = isRefinableMode && !allDone && snapshot.resumable;
   return {
     depthMode: snapshot.depthMode,
     depthModeLabel: formatDeepCreationModeLabel(snapshot.depthMode),
@@ -532,7 +532,7 @@ export class LiveGrowthStateStore {
   }
 
   setDeepStagePaused(paused: boolean): boolean {
-    if (!this.deepStageProgress) return false;
+    if (!this.deepStageProgress?.resumable) return false;
     const next = Boolean(paused);
     if (this.deepStageProgress.paused === next) return false;
     this.deepStageProgress = {

@@ -188,6 +188,7 @@ export function attachStudioHost(
       reject: (err: Error) => void;
       onEvent?: (ev: RuntimeEvent) => void;
       onStageReceipt?: (receipt: StageExecutionReceipt) => void;
+      produceStageAsset?: StudioCodingSessionFactoryParams["produceStageAsset"];
       playSession?: (args: StudioPlaySessionActionRequest) => Promise<StudioPlaySessionActionResult>;
       playtestCandidate?: StudioCodingSessionFactoryParams["playtestCandidate"];
     }
@@ -402,7 +403,7 @@ export function attachStudioHost(
       : {}),
     ...(hasNativePlaySessions ? { playSessionManager: proxyPlaySessions } : {}),
     ...(libraryRoots ? { libraryRoots } : {}),
-    codingSessionFactory: ({ project, workspaceDir, initialSnapshot, turnToken, playSession, playtestCandidate, toolSurface, onStageReceipt }) => {
+    codingSessionFactory: ({ project, workspaceDir, initialSnapshot, turnToken, playSession, playtestCandidate, toolSurface, onStageReceipt, produceStageAsset }) => {
       let currentSnapshot: SessionSnapshot = initialSnapshot ?? makeInitialEmptySessionSnapshot();
       const activeRunIds = new Map<string, string>();
       const proxySession: CodingSession = {
@@ -434,6 +435,7 @@ export function attachStudioHost(
             pendingAgents.set(runId, {
               ...(onEvent ? { onEvent } : {}),
               ...(onStageReceipt ? { onStageReceipt } : {}),
+              ...(req.stageRouting && req.mode === "execute" && produceStageAsset ? { produceStageAsset } : {}),
               ...(playSession && req.mode !== "plan" ? {
                 playSession: (args: StudioPlaySessionActionRequest) => playSession({
                   ...args,
@@ -468,7 +470,7 @@ export function attachStudioHost(
                 project,
                 workspaceDir,
                 ...(toolSurface ? { toolSurface } : {}),
-                initialSnapshot: currentSnapshot,
+                ...(!req.stageRouting ? { initialSnapshot: currentSnapshot } : {}),
                 request: serializableReq,
                 ...(req.stageRouting ? { stageRouting: req.stageRouting } : {}),
               },
@@ -641,6 +643,9 @@ export function attachStudioHost(
         return host.createProject(req.params as Parameters<StudioHost["createProject"]>[0]);
       case "openProject":
         return host.openProject(req.params as Parameters<StudioHost["openProject"]>[0]);
+      case "shutdownHost":
+        await host.close();
+        return { ok: true };
       case "closeProject":
         await host.closeProject();
         return { ok: true };
@@ -736,6 +741,15 @@ export function attachStudioHost(
         } finally {
           candidatePlaytests.delete(req.id);
         }
+      }
+      case "produceStageAsset": {
+        const { agentRunId, spec } = req.params as {
+          agentRunId: string;
+          spec: Parameters<NonNullable<StudioCodingSessionFactoryParams["produceStageAsset"]>>[0];
+        };
+        const produce = pendingAgents.get(agentRunId)?.produceStageAsset;
+        if (!produce) throw new Error("Stale or unauthorized stage asset request");
+        return produce(spec);
       }
       case "playtestCandidateWorkspace": {
         const { agentRunId, ...args } = req.params as Omit<

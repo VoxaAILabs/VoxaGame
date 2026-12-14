@@ -2079,10 +2079,10 @@ function startWorkbench(): void {
     desktop.onLiveStageProgress?.((payload) => {
       const snap = projectState.snapshot;
       if (!snap || projectState.projectSwitching) return;
-      if (payload?.projectSessionId !== snap.projectSessionId) return;
+      if (payload?.projectId !== snap.project.projectId || payload.projectSessionId !== snap.projectSessionId) return;
       const parsed = LiveStageProgressSnapshotSchema.safeParse(payload.snapshot);
       if (!parsed.success) return;
-      turns.applyExternalStageProgress(parsed.data);
+      turns.applyExternalStageProgress(parsed.data, payload.turnToken);
     });
   }
 

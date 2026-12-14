@@ -749,7 +749,7 @@ export class StudioHost {
       assertMatchingProjectId: (ctx, projectId, sessionId) =>
         this.assertMatchingProjectId(ctx, projectId, sessionId),
       refreshBusyFlag: (ctx) => this.refreshBusyFlag(ctx),
-      emit: (event, attemptId, turnToken) => this.emit(event, attemptId, turnToken),
+      emit: (event, attemptId, turnToken, source) => this.emit(event, attemptId, turnToken, source),
       withPreviewLock: (fn) => this.withPreviewLock(fn),
       trackMaintenanceOp: (ctx, run) => this.trackMaintenanceOp(ctx, run),
       safeReleaseMaintenanceLease: (ctx, leaseId) => this.safeReleaseMaintenanceLease(ctx, leaseId),
@@ -973,11 +973,12 @@ export class StudioHost {
     event: SequencedStudioEvent["event"],
     attemptId?: string,
     turnToken?: string,
+    source = this.activeProject,
   ): SequencedStudioEvent {
     const wrapped: SequencedStudioEvent = {
       seq: ++this.eventSeq,
-      projectId: this.activeProject?.project.projectId ?? null,
-      projectSessionId: this.activeProject?.projectSessionId ?? null,
+      projectId: source?.project.projectId ?? null,
+      projectSessionId: source?.projectSessionId ?? null,
       ...(attemptId ? { attemptId } : {}),
       ...(turnToken ? { turnToken } : {}),
       timestamp: new Date().toISOString(),
@@ -1463,23 +1464,47 @@ export class StudioHost {
   async getAssetProductionJobManager(): Promise<AssetProductionJobManager> {
     const ctx = this.requireProject();
     this.assertNotClosing(ctx);
-    return openOrGetAssetProductionJobManagerOp(this.opsCtx, ctx);
+    return this.trackMaintenanceOp(ctx, () => openOrGetAssetProductionJobManagerOp(this.opsCtx, ctx));
   }
 
   pauseCreationJob(rawReq: PauseCreationJobRequest): Promise<CreationJobControlResult> {
-    return pauseCreationJobOp(this.opsCtx, rawReq);
+    return this.trackMaintenanceOp(this.requireProject(), ({ signal }) =>
+      pauseCreationJobOp(this.opsCtx, rawReq, signal));
   }
 
   resumeCreationJob(rawReq: ResumeCreationJobRequest): Promise<CreationJobControlResult> {
-    return resumeCreationJobOp(this.opsCtx, rawReq);
+    return this.trackMaintenanceOp(this.requireProject(), ({ signal }) =>
+      resumeCreationJobOp(this.opsCtx, rawReq, signal, (manager, stage, ctx) => {
+        const receipt = manager.getReceipt();
+        const base = this.resolveCurrentSourceRev(ctx);
+        // The resumed turn is itself a tracked write. Only acknowledge after its session.run starts.
+        return new Promise<LiveStageProgressSnapshot>((resolve, reject) => {
+          const turn = this.submitAgentTurn({
+            projectId: ctx.project.projectId,
+            projectSessionId: ctx.projectSessionId,
+            prompt: receipt.originalPrompt,
+            depthMode: receipt.depthMode ?? "auto-refine",
+            expectedRevision: base.revision,
+            expectedCasVersion: base.casVersion,
+            turnToken: `resume-${randomUUID()}`,
+          }, {
+            resumeJobId: receipt.jobId,
+            stageRouting: { stage },
+            onStageStarted: (started) => resolve(started.emitProgress()),
+          });
+          void turn.then(result => reject(new Error(result.errorMessage ?? "Stage did not start")), reject);
+        });
+      }));
   }
 
   cancelCreationJob(rawReq: CancelCreationJobRequest): Promise<CreationJobControlResult> {
-    return cancelCreationJobOp(this.opsCtx, rawReq);
+    return this.trackMaintenanceOp(this.requireProject(), ({ signal }) =>
+      cancelCreationJobOp(this.opsCtx, rawReq, signal));
   }
 
   getCreationJobProgress(rawReq?: GetCreationJobProgressRequest): Promise<LiveStageProgressSnapshot | null> {
-    return getCreationJobProgressOp(this.opsCtx, rawReq);
+    return this.trackMaintenanceOp(this.requireProject(), ({ signal }) =>
+      getCreationJobProgressOp(this.opsCtx, rawReq, signal));
   }
 
   private async closeProjectUnlocked(): Promise<void> {
@@ -1496,9 +1521,7 @@ export class StudioHost {
     this.activeCreatorSession = null;
     this.degradedCreatorSessionSnapshot = null;
     if (ctx) {
-      ctx.assetProductionJobs?.cancelAll();
-      delete ctx.assetProductionJobs;
-      delete ctx.activeCreationJob;
+      const drainAssets = ctx.assetProductionJobs?.drainAndClose();
       const active = this.activeTurnCtx;
       const pending = [...this.pendingWrites].filter((write) => write.ctx === ctx);
       for (const write of pending) {
@@ -1511,6 +1534,9 @@ export class StudioHost {
         ...(active ? [active.settledPromise] : []),
         ...(this.bootstrapPromise ? [this.bootstrapPromise] : []),
       ]);
+      await drainAssets;
+      delete ctx.assetProductionJobs;
+      delete ctx.activeCreationJob;
       await clearUiSkinPreviews(this.opsCtx, ctx);
     }
     this.activeMediaContext?.close();

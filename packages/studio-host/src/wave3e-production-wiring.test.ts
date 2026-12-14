@@ -1,11 +1,14 @@
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { encodePngRgba, type PlaytestExecutor } from "@pressmake/core";
 import {
   PLAYTEST_SUITE_VERSION,
+  AssetsManifestSchema,
+  type SessionSnapshot,
   PlaytestEvidenceSchema,
   StageExecutionReceiptSchema,
   type CodingRunRequest,
@@ -15,6 +18,7 @@ import {
 } from "@pressmake/protocol";
 import {
   StudioHost,
+  type AssetProductionJobSpec,
   loadCreationJobReceipt,
   makeInitialEmptySessionSnapshot,
   type SequencedStudioEvent,
@@ -49,6 +53,11 @@ function makePassingPlaytest(): PlaytestExecutor {
         startSceneId: params.startSceneId,
         gameplayMode: params.profile.gameplayMode ?? "action",
         hookDetected: true,
+        ...(params.profile.experienceProbe ? { experienceProbe: params.profile.experienceProbe } : {}),
+        verificationTrack: "full_gate",
+        playabilityStatus: "verified",
+        visualGateMode: params.profile.visualGateMode ?? "visual-review-v2",
+        visualDeliveryStatus: "pending_visual_review",
         verificationLevel: "gameplay_verified",
         promotable: true,
         environments: params.profile.viewports.map((vp) => ({
@@ -62,7 +71,8 @@ function makePassingPlaytest(): PlaytestExecutor {
           viewportHeight: vp.height,
         })),
         assertions: params.profile.viewports.flatMap((vp) =>
-          params.profile.mandatoryAssertions.map((id) => ({
+          [...new Set([...params.profile.mandatoryAssertions,
+            ...(params.profile.experienceProbe ? ["representative_action_replayed"] : [])])].map((id) => ({
             id,
             viewportId: vp.id,
             name: id,
@@ -81,6 +91,54 @@ function makePassingPlaytest(): PlaytestExecutor {
       });
     },
   };
+}
+
+const [blenderSpec, envSpec] = [
+  {
+    track: "blender-managed",
+    jobId: "job-street-prop-real",
+    label: "Street Prop Hero",
+    order: {
+      jobId: "job-street-prop-real",
+      slotId: "street-lamp-hero",
+      mode: "parametric-library",
+      originMode: "strict-original",
+      recipeId: "street-prop-hero",
+      recipeParams: { heightMeters: 3.8, accentWarmth: 0.7 },
+      seed: 20260417,
+      lodTargets: {
+        lod0MaxTris: 12000,
+        lod1MaxTris: 4000,
+        lod2MaxTris: 1200,
+        preserveArticulatedNodes: true,
+      },
+      preserveNodes: ["Prop_Base", "Prop_Primary", "Prop_Detail"],
+      wallClockLimitSec: 120,
+      maxOutputBytes: 64 * 1024 * 1024,
+      offlineOnly: true,
+    },
+  },
+  {
+    track: "zero-blender",
+    jobId: "job-road-corridor-real",
+    label: "Road Corridor",
+    order: {
+      orderId: "env-road-corridor-real",
+      slotId: "tokyo-road-segment",
+      archetype: "road-corridor",
+      originMode: "strict-original",
+      track: "zero-blender",
+      seed: 20260417,
+      dimensionsMeters: { width: 14, height: 1, depth: 40 },
+      styleIntent: "wet asphalt neon tokyo corridor",
+      colliderKind: "spline-ribbon",
+      strictZeroExternalAssets: true,
+    },
+  },
+] satisfies [AssetProductionJobSpec, AssetProductionJobSpec];
+
+function road(slotId: string): AssetProductionJobSpec {
+  return { ...envSpec, jobId: `job-${slotId}`, order: { ...envSpec.order, slotId, orderId: `env-${slotId}` } };
 }
 
 describe("Wave 3E — Real StudioHost production wiring E2E", () => {
@@ -113,49 +171,7 @@ describe("Wave 3E — Real StudioHost production wiring E2E", () => {
 
         const manager = await host.getAssetProductionJobManager();
         const batch = await manager.runBatch(
-          [
-            {
-              track: "blender-managed",
-              jobId: "job-street-prop-real",
-              label: "Street Prop Hero",
-              order: {
-                jobId: "job-street-prop-real",
-                slotId: "street-lamp-hero",
-                mode: "parametric-library",
-                originMode: "strict-original",
-                recipeId: "street-prop-hero",
-                recipeParams: { heightMeters: 3.8, accentWarmth: 0.7 },
-                seed: 20260417,
-                lodTargets: {
-                  lod0MaxTris: 12000,
-                  lod1MaxTris: 4000,
-                  lod2MaxTris: 1200,
-                  preserveArticulatedNodes: true,
-                },
-                preserveNodes: ["Prop_Base", "Prop_Primary", "Prop_Detail"],
-                wallClockLimitSec: 120,
-                maxOutputBytes: 64 * 1024 * 1024,
-                offlineOnly: true,
-              },
-            },
-            {
-              track: "zero-blender",
-              jobId: "job-road-corridor-real",
-              label: "Road Corridor",
-              order: {
-                orderId: "env-road-corridor-real",
-                slotId: "tokyo-road-segment",
-                archetype: "road-corridor",
-                originMode: "strict-original",
-                track: "zero-blender",
-                seed: 20260417,
-                dimensionsMeters: { width: 14, height: 1, depth: 40 },
-                styleIntent: "wet asphalt neon tokyo corridor",
-                colliderKind: "spline-ribbon",
-                strictZeroExternalAssets: true,
-              },
-            },
-          ],
+          [blenderSpec, envSpec],
           { adoptOnComplete: false, verifySandbox: true },
         );
 
@@ -173,7 +189,8 @@ describe("Wave 3E — Real StudioHost production wiring E2E", () => {
         // Verify EVERY Track B GLB exists on disk inside assets/blender/jobs/... and SHA-256 matches
         for (const entry of blenderRecord!.entries) {
           expect(entry.glbRelPath.startsWith(`${blenderRecord!.outputRelDir}/`)).toBe(true);
-          const absGlb = path.join(projectDir, entry.glbRelPath);
+          const absGlb = path.join(manager.candidateDir, entry.glbRelPath);
+          await expect(readFile(path.join(projectDir, entry.glbRelPath))).rejects.toMatchObject({ code: "ENOENT" });
           const bytes = await readFile(absGlb);
           expect(bytes.byteLength).toBeGreaterThan(128);
           expect(sha256Hex(bytes)).toBe(entry.glbSha256Hex.toLowerCase());
@@ -184,7 +201,8 @@ describe("Wave 3E — Real StudioHost production wiring E2E", () => {
         expect(envRecord!.outputRelDir).toMatch(/^assets\/env\/jobs\/tokyo-road-segment\/[a-f0-9]{64}$/);
         expect(envRecord!.entries.length).toBeGreaterThanOrEqual(1);
         for (const entry of envRecord!.entries) {
-          const absGlb = path.join(projectDir, entry.glbRelPath);
+          const absGlb = path.join(manager.candidateDir, entry.glbRelPath);
+          await expect(readFile(path.join(projectDir, entry.glbRelPath))).rejects.toMatchObject({ code: "ENOENT" });
           const bytes = await readFile(absGlb);
           expect(sha256Hex(bytes)).toBe(entry.glbSha256Hex.toLowerCase());
         }
@@ -257,6 +275,10 @@ describe("Wave 3E — Real StudioHost production wiring E2E", () => {
           adapterKind: snap.adapterKind,
           async run(req) {
             observedRequests.push(req);
+            if (req.stageRouting) {
+              await writeFile(path.join(req.workspaceDir, "src", "stage-output.ts"),
+                `export const revision = ${req.nextRevision};`);
+            }
             if (holdNextTurn) {
               holdNextTurn = false;
               holdState.entered?.();
@@ -438,8 +460,19 @@ describe("Wave 3E — Real StudioHost production wiring E2E", () => {
         const resumeAck = await host2.resumeCreationJob({ ...ids2, jobId });
         expect(resumeAck.ok).toBe(true);
         expect(resumeAck.paused).toBe(false);
-        expect(resumeAck.nextResumeStage).toBeDefined();
+        expect(resumeAck.nextResumeStage).toBe("bootstrap-playable");
+        expect(resumeAck.snapshot?.activeStage).toBe(resumeAck.nextResumeStage);
+        expect(resumeAck.snapshot?.stageReceipts).toContainEqual(expect.objectContaining({
+          stage: resumeAck.nextResumeStage, status: "running",
+        }));
         expect(host2Progress.at(-1)?.paused).toBe(false);
+
+        expect(observedRequests.at(-1)?.stageRouting?.stage).toBe(resumeAck.nextResumeStage);
+        await vi.waitFor(async () => {
+          const after = await host2.getProjectState();
+          expect(after.activeTurn).toBeNull();
+          expect(after.pointers.previewRev).toBe(3);
+        });
 
         // 6. Cancel an IN-FLIGHT deep turn via cancelCreationJob -> aborts turn, awaits settlement, persists cancel receipt
         holdNextTurn = true;
@@ -480,6 +513,11 @@ describe("Wave 3E — Real StudioHost production wiring E2E", () => {
         // Attempting to resume a cancelled job MUST fail closed (never fake success)
         const resumeCancelled = await host2.resumeCreationJob({ ...ids2, jobId });
         expect(resumeCancelled.ok).toBe(false);
+        expect(cancelAck.resumable).toBe(false);
+        expect(cancelAck.snapshot?.resumable).toBe(false);
+        expect((await host2.pauseCreationJob({ ...ids2, jobId })).ok).toBe(false);
+        expect((await host2.resumeCreationJob({ ...ids2, jobId })).ok).toBe(false);
+        expect(await loadCreationJobReceipt(projectDir)).toEqual(afterCancelDisk);
       } finally {
         holdState.release?.();
         await host2.close();
@@ -490,4 +528,291 @@ describe("Wave 3E — Real StudioHost production wiring E2E", () => {
       await rm(root, { recursive: true, force: true });
     }
   }, 90_000);
+});
+
+const makeMockSession = (): CodingSession => {
+  const snap: SessionSnapshot = {
+    formatVersion: 1,
+    adapterKind: "mock",
+    provider: "mock",
+    modelId: "mock-model",
+    headerJson: "{}",
+    entriesJson: "[]",
+    activeLeafId: "leaf-1",
+    savedAt: new Date().toISOString(),
+  };
+  return {
+    adapterKind: "mock",
+    async run(runReq) {
+      await writeFile(
+        path.join(runReq.workspaceDir, "design-constraints.json"),
+        JSON.stringify({
+          schemaVersion: 1,
+          gameTitle: "Committed Original",
+          engineId: "three-3d",
+          creatorRequest: "prompt" in runReq.command ? runReq.command.prompt : "Committed Original",
+          coreFantasy: "Neon mountain rally racing",
+          coreLoop: "Accelerate, drift corners, and beat the timer",
+          keyChoices: ["Late apex drift", "Boost timing"],
+          lockedRules: [],
+          visualDirection: {
+            palette: ["#0B1026", "#22D3EE"],
+            camera: "Low rear-3/4 chase camera",
+            readabilityHierarchy: ["Player car", "Wet track"],
+            uiSafeZones: "Top bar HUD",
+            referenceAssetHashes: [],
+          },
+          audioDirection: {
+            mood: "Synthwave turbo",
+            eventCues: ["engine_rev"],
+          },
+          experienceProbe: {
+            action: "Hold W to accelerate forward",
+            expected: "Car accelerates along the track",
+            desktop: [{ type: "key", code: "KeyW", holdMs: 250 }],
+            mobile: [{ type: "tap", at: { x: 0.5, y: 0.5 } }],
+          },
+          updatedAt: new Date().toISOString(),
+        }, null, 2),
+        "utf8",
+      );
+      return {
+        attemptId: runReq.attemptId,
+        disposition: "settled",
+        settled: true,
+        cancelled: false,
+        finalText: "Built initial playable draft.",
+        provider: "mock",
+        modelId: "mock-model",
+        inputTokens: 10,
+        outputTokens: 10,
+        costUsd: 0,
+        snapshot: snap,
+      };
+    },
+    async cancel() {},
+    async awaitSettled() {},
+    async exportSnapshot() {
+      return snap;
+    },
+    async restore() {},
+  };
+};
+
+function deferred() {
+  let release!: () => void;
+  const wait = new Promise<void>(resolve => { release = resolve; });
+  return { wait, release };
+}
+
+async function blankProject(beforeRun?: (req: CodingRunRequest) => Promise<void>) {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "wave3e-regression-"));
+  const host = new StudioHost({
+    playtest: makePassingPlaytest(),
+    codingSessionFactory: () => {
+      const session = makeMockSession();
+      return {
+        ...session,
+        async run(req) {
+          await beforeRun?.(req);
+          await writeFile(path.join(req.workspaceDir, "src", "road.ts"), `export const road = ${req.nextRevision};`);
+          const result = await session.run(req);
+          return {
+            ...result,
+            ...(req.stageRouting ? { stageReceipt: StageExecutionReceiptSchema.parse({
+              stage: req.stageRouting.stage, status: "completed", assignedProviderId: "mock",
+              assignedModelId: "mock-model", actualProviderId: "mock", actualModelId: "mock-model",
+              wallTimeMs: 10, updatedAtIso: new Date().toISOString(),
+            }) } : {}),
+          };
+        },
+      };
+    },
+  });
+  const created = await host.createProject({
+    targetDir: dir, name: "Rally", engineId: "three-3d", skeletonId: "blank", autoBootstrapV1: false,
+  });
+  const ids = { projectId: created.project.projectId, projectSessionId: created.projectSessionId };
+  const submit = async () => {
+    const { pointers } = await host.getProjectState();
+    return host.submitAgentTurn({
+      ...ids, expectedCasVersion: pointers.casVersion, expectedRevision: pointers.previewRev ?? 0,
+      prompt: "Build a tactile neon mountain rally prototype with wet reflections.",
+    });
+  };
+  const cleanup = async () => {
+    await host.close();
+    await rm(dir, { recursive: true, force: true });
+  };
+  return { host, dir, ids, submit, cleanup };
+}
+
+describe("Production receipt and asset regressions", () => {
+  it("keeps one paused blank job through publication, rejects concurrent adoption and leaves stale CAS bytes intact", async () => {
+    const started = deferred();
+    const gate = deferred();
+    const { host, dir, ids, cleanup } = await blankProject(async () => { started.release(); await gate.wait; });
+    const pushes: string[] = [];
+    host.subscribe(ev => {
+      if (ev.event.type === "live_stage_progress") pushes.push(ev.event.snapshot.jobId);
+    });
+    try {
+      const manager = await host.getAssetProductionJobManager();
+      const request = {
+        ...ids, expectedRevision: 0, expectedCasVersion: 0, turnToken: "first-deep", depthMode: "deep-aaa" as const,
+        prompt: "Build a tactile neon mountain rally prototype with wet reflections.",
+      };
+      const turn = host.submitAgentTurn(request);
+      await Promise.race([started.wait, turn.then(() => { throw new Error("Turn did not run"); })]);
+      const jobId = pushes[0]!;
+      expect((await host.pauseCreationJob({ ...ids, jobId, turnToken: request.turnToken })).paused).toBe(true);
+      const batch = await manager.runBatch([road("road-c")]);
+      expect(batch.adoptedSlots).toEqual([]);
+      expect(batch.completedCount).toBe(1);
+      expect((await host.getProjectState()).pointers.casVersion).toBe(0);
+      gate.release();
+      const result = await turn;
+      expect(result.committed, result.errorMessage).toBe(true);
+      expect([...new Set(pushes)]).toEqual([jobId]);
+      expect(await loadCreationJobReceipt(dir)).toMatchObject({
+        jobId, depthMode: "deep-aaa", paused: true, activeDraftRevision: 1,
+        stageReceipts: [{ status: "completed", artifactDigestHex: result.revision!.artifactDigestHex }],
+      });
+      const file = path.join(dir, ".pressmake", "creation-job.json");
+      const paused = await readFile(file);
+      for (const expectedRevision of [0, 1]) {
+        const rejected = await host.submitAgentTurn({
+          ...request, expectedRevision, depthMode: "auto-refine", turnToken: "expired",
+        }).catch((error: Error) => error);
+        expect(rejected instanceof Error || !rejected.committed).toBe(true);
+        expect(await readFile(file)).toEqual(paused);
+      }
+    } finally {
+      gate.release();
+      await cleanup();
+    }
+  });
+
+  it.each(["adopt", "revert", "candidate"])("supports a normal edit after %s and still protects external changes", async action => {
+    const { host, dir, submit, cleanup } = await blankProject();
+    try {
+      const first = await submit();
+      expect(first.committed, first.errorMessage).toBe(true);
+      const manager = await host.getAssetProductionJobManager();
+      const batch = await manager.runBatch([road("road-d")], { adoptOnComplete: action !== "candidate" });
+      expect(batch.completedCount).toBe(1);
+      expect(batch.adoptedSlots, batch.unmetRequirements.join(", ")).toEqual(action === "candidate" ? [] : ["road-d"]);
+      if (action === "revert") {
+        const undo = await manager.revertAdoptedSlot("road-d");
+        expect(undo.reverted, undo.reason).toBe(true);
+      }
+      const { pointers, syncState } = await host.getProjectState();
+      expect(pointers.casVersion).toBe(action === "candidate" ? 1 : action === "adopt" ? 2 : 3);
+      expect(syncState.syncedCasVersion).toBe(pointers.casVersion);
+      expect(syncState.pendingSyncSourceRev).toBeNull();
+      const next = await submit();
+      expect(next.committed, next.errorMessage).toBe(true);
+      const external = path.join(dir, "src", "manual.ts");
+      await writeFile(external, "// local edit");
+      const rejected = await submit().catch((error: Error & { code?: string }) => ({ errorCode: error.code }));
+      expect(rejected.errorCode).toBe("MANUAL_EDIT_CONFLICT");
+      expect(await readFile(external, "utf8")).toBe("// local edit");
+    } finally {
+      await cleanup();
+    }
+  });
+
+  it.each([false, true])("undoes only road-a and consumes its token (legacy=%s)", async legacy => {
+    const { host, dir, ids, cleanup } = await blankProject();
+    try {
+      const manifest = path.join(dir, "src", "assets.manifest.json");
+      const original = AssetsManifestSchema.parse({
+        schemaVersion: 1, slots: ["road-a", "road-b"].map(slotId => ({
+          slotId, label: slotId, kind: "model3d", adoptedPath: `assets/${slotId}.glb`,
+          adoptedHash: "a".repeat(64), provenance: { source: "procedural", license: "CC0" },
+        })),
+      });
+      await writeFile(manifest, JSON.stringify(original));
+      expect((await host.resolveExternalWorkspaceChanges({ ...ids, expectedCasVersion: 0, mode: "adopt" })).ok).toBe(true);
+      const manager = await host.getAssetProductionJobManager();
+      const first = await manager.runBatch([road("road-a")]);
+      expect(first.adoptedSlots, first.unmetRequirements.join(", ")).toEqual(["road-a"]);
+      const token = first.records[0]!.rollbackToken!;
+      const file = path.join(dir, ".pressmake", "asset-jobs", "slot-rollbacks.json");
+      if (legacy) {
+        const log = JSON.parse(await readFile(file, "utf8"));
+        log.rollbacks[token] = {
+          token, slotId: "road-a", previousSlotRecord: null,
+          previousManifestRaw: JSON.stringify(original), createdAtIso: new Date().toISOString(),
+        };
+        await writeFile(file, JSON.stringify(log));
+      }
+      const second = await manager.runBatch([road("road-b")]);
+      expect(second.adoptedSlots).toEqual(["road-b"]);
+      const read = async () => AssetsManifestSchema.parse(JSON.parse(await readFile(manifest, "utf8"))).slots;
+      const before = await read();
+      expect(before[1]?.adoptedPath).toContain("assets/env/jobs/road-b/");
+      expect((await manager.revertAdoptedSlot("road-a", { expectedCasVersion: 2 })).reverted).toBe(false);
+      const undo = await manager.revertAdoptedSlot("road-a", { expectedCasVersion: 3 });
+      expect(undo.reverted, undo.reason).toBe(true);
+      expect(await read()).toEqual([original.slots[0], before[1]]);
+      expect(JSON.parse(await readFile(file, "utf8")).rollbacks[token]).toBeUndefined();
+      expect((await manager.revertAdoptedSlot("road-a")).reverted).toBe(false);
+      expect((await host.getProjectState()).pointers.casVersion).toBe(4);
+    } finally {
+      await cleanup();
+    }
+  });
+
+  it("refuses rollback after a newer source revision replaces the slot bytes", async () => {
+    const { host, dir, ids, cleanup } = await blankProject();
+    try {
+      const manager = await host.getAssetProductionJobManager();
+      const first = await manager.runBatch([road("road-e")]);
+      expect(first.adoptedSlots).toEqual(["road-e"]);
+      const file = first.records[0]!.entries.find(e => e.lodTier === "near-0-30m")!;
+      const target = path.join(dir, file.glbRelPath);
+      await writeFile(target, "external replacement");
+      expect((await host.resolveExternalWorkspaceChanges({ ...ids, expectedCasVersion: 1, mode: "adopt" })).ok).toBe(true);
+      const current = await host.getAssetProductionJobManager();
+      const undo = await current.revertAdoptedSlot("road-e", { expectedCasVersion: 2 });
+      expect(undo.reverted).toBe(false);
+      expect(undo.reason).toContain("GLB has changed");
+      expect((await host.getProjectState()).pointers.casVersion).toBe(2);
+      expect(await readFile(target, "utf8")).toBe("external replacement");
+    } finally {
+      await cleanup();
+    }
+  });
+
+  it.each(["cancel", "close"])("drains a live Blender process and its journal before %s returns", async action => {
+    const { host, dir, ids, cleanup } = await blankProject();
+    try {
+      const manager = await host.getAssetProductionJobManager();
+      const cap = await host.getBlenderExecutor()!.probeCapabilities({ verifySandbox: true });
+      expect(cap.sandboxMode).toBe("os-sandbox-verified");
+      const processes = () => execFileSync("ps", ["-ax", "-o", "pid=,command="], { encoding: "utf8" })
+        .split("\n").filter(line => line.includes("--background") && line.includes("pm-blender-job-"))
+        .map(line => Number(line.trim().split(/\s+/)[0]));
+      const previous = new Set(processes());
+      let settled = false;
+      const batch = manager.runBatch([blenderSpec], { adoptOnComplete: false }).finally(() => { settled = true; });
+      let pid: number | undefined;
+      await vi.waitFor(() => {
+        expect(manager.getActiveAssetJobSnapshots()[0]?.status).toBe("running");
+        pid = processes().find(id => !previous.has(id));
+        expect(pid).toBeDefined();
+      }, { interval: 10, timeout: 12_000 });
+      if (action === "cancel") expect((await host.cancelCreationJob(ids)).ok).toBe(true);
+      else await host.close();
+      expect(settled).toBe(true);
+      expect(processes()).not.toContain(pid);
+      expect(manager.getActiveAssetJobSnapshots()[0]?.status).toBe("cancelled");
+      const journal = JSON.parse(await readFile(path.join(dir, ".pressmake", "asset-production-jobs.json"), "utf8"));
+      expect(journal.jobs[(await batch).records[0]!.jobKey].status).toBe("cancelled");
+      if (action === "close") await expect(manager.runBatch([])).rejects.toThrow(/closed/);
+    } finally {
+      await cleanup();
+    }
+  });
 });
