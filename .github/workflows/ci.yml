@@ -118,10 +118,17 @@ jobs:
         if: runner.os == 'Windows' && runner.arch == 'X64'
         run: pnpm --filter @pressmake/playtest exec playwright-core install chromium --only-shell
 
-      - name: Run fast unit, core, agent, desktop & script tests
+      # The bridge runs live Chromium input and capture. Give it the runner's
+      # CPU budget before starting the parallel unit pool and native exports.
+      - name: Run real desktop browser bridge tests
+        id: desktop_bridge
+        run: pnpm run test:desktop-bridge
+
+      - name: Run parallel unit, core, agent, desktop & script tests
+        if: "!cancelled() && (success() || steps.desktop_bridge.outcome == 'failure')"
         env:
           PRESSMAKE_VITEST_MAX_WORKERS: "2"
-        run: pnpm test:unit
+        run: pnpm run test:unit:parallel
 
   native-modeling:
     name: Native Blender and Seatbelt (macOS arm64)

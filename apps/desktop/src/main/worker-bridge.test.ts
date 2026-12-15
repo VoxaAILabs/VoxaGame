@@ -1111,9 +1111,10 @@ it("waits for cancellation settlement and the Worker shutdown ACK before disposi
 it.each(["win", "preempt", "cancel", "restart", "slow", "pause", "mismatch", "unsafe",
   "codex-cli", "acp-cli", "pi-byok"] as const)(
   "drives the background review across the actual utility port, %s", async scenario => {
-  fixture.root = await mkdtemp(path.join(os.tmpdir(), "review-port-"));
+  const reviewRoot = await mkdtemp(path.join(os.tmpdir(), "review-port-"));
+  fixture.root = reviewRoot;
   fixture.attach = attachStudioHost;
-  const dir = path.join(fixture.root, "game");
+  const dir = path.join(reviewRoot, "game");
   let release!: () => void;
   const gate = new Promise<void>(resolve => { release = resolve; });
   const requests: VisualReviewRequest[] = [];
@@ -1127,7 +1128,8 @@ it.each(["win", "preempt", "cancel", "restart", "slow", "pause", "mismatch", "un
     if (privateAuthor && releasedAt) timings.push([stage, Math.round(performance.now() - releasedAt)]);
   };
   const secrets = new InMemorySecretStore();
-  const ai = new DesktopAiRuntime(secrets, { settingsFilePath: path.join(fixture.root, "settings.json"), blenderExecutor: null });
+  const ai = new DesktopAiRuntime(secrets, { settingsFilePath: path.join(reviewRoot, "settings.json"), blenderExecutor: null });
+  let providerSpy: { mockRestore(): void } | undefined;
   let stale: UnifiedHostToolCallbacks["playtestCandidate"];
   const captures: string[] = [];
   if (privateAuthor) {
@@ -1206,11 +1208,11 @@ it.each(["win", "preempt", "cancel", "restart", "slow", "pause", "mismatch", "un
         finalText: "Checked live captures", inputTokens: 50, outputTokens: 12, costUsd: 0.01,
         provider, modelId, snapshot: makeInitialEmptySessionSnapshot() };
     };
-    if (scenario === "codex-cli") vi.spyOn(CodexCodingSession.prototype, "run")
+    if (scenario === "codex-cli") providerSpy = vi.spyOn(CodexCodingSession.prototype, "run")
       .mockImplementation(function(req, _event, callbacks) { return play(req, callbacks!, this); });
-    if (scenario === "acp-cli") vi.spyOn(AcpCodingSession.prototype, "run")
+    if (scenario === "acp-cli") providerSpy = vi.spyOn(AcpCodingSession.prototype, "run")
       .mockImplementation(function(req, _event, callbacks) { return play(req, callbacks!, this); });
-    if (scenario === "pi-byok") vi.spyOn(PiCodingSession.prototype, "run")
+    if (scenario === "pi-byok") providerSpy = vi.spyOn(PiCodingSession.prototype, "run")
       .mockImplementation(function(this: PiCodingSession, req) {
         return play(req, (this as unknown as { options: { hostToolCallbacks: UnifiedHostToolCallbacks } }).options.hostToolCallbacks, this);
       });
@@ -1486,9 +1488,13 @@ it.each(["win", "preempt", "cancel", "restart", "slow", "pause", "mismatch", "un
     }
   } finally {
     release();
-    await bridge.stop();
-    await ai.disposeAll();
-    vi.restoreAllMocks();
-    await rm(fixture.root, { recursive: true, force: true });
+    try {
+      await bridge.stop();
+      await ai.disposeAll();
+    } finally {
+      // A late shutdown must never remove the next case's project or provider stub.
+      providerSpy?.mockRestore();
+      await rm(reviewRoot, { recursive: true, force: true });
+    }
   }
 }, 30_000);
