@@ -17,6 +17,7 @@ import {
   ActiveAssetJobStatusSchema,
   AssetProductionTrackSchema,
   AssetStageReceiptSchema,
+  DEFAULT_BLENDER_WALL_CLOCK_SEC,
   MAX_BLENDER_OUTPUT_BYTES,
   BlenderAssetJobOrderSchema,
   BlenderAssetJobReceiptSchema,
@@ -50,7 +51,7 @@ export const DEFAULT_BLENDER_JOBS_OUTPUT_ROOT = "assets/blender/jobs";
 export const DEFAULT_ENV_JOBS_OUTPUT_ROOT = "assets/env/jobs";
 export const DEFAULT_ASSET_JOB_CONCURRENCY = 2;
 export const MAX_ASSET_JOB_CONCURRENCY = 4;
-export const DEFAULT_ASSET_JOB_WALL_CLOCK_MS = 180_000;
+export const DEFAULT_ASSET_JOB_WALL_CLOCK_MS = 600_000;
 export const DEFAULT_ASSET_OPTIMIZER_VERSION = BLENDER_RUNNER_OPTIMIZER_VERSION;
 
 const SAFE_SLOT_ID_SEGMENT_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,119}$/;
@@ -1116,7 +1117,7 @@ export class AssetProductionJobManager {
       10,
       spec.wallClockLimitMs ??
         (spec.track === "blender-managed"
-          ? (spec.order.wallClockLimitSec ?? 180) * 1000
+          ? (spec.order.wallClockLimitSec ?? DEFAULT_BLENDER_WALL_CLOCK_SEC) * 1000
           : DEFAULT_ASSET_JOB_WALL_CLOCK_MS),
     );
 

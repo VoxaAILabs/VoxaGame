@@ -10,7 +10,9 @@ import {
   BlenderCapabilityReportSchema,
   BlenderLibraryRecipeIdSchema,
   BlenderLodTargetsSchema,
+  DEFAULT_BLENDER_WALL_CLOCK_SEC,
   EnvironmentSlotManifestEntrySchema,
+  MAX_BLENDER_WALL_CLOCK_SEC,
   assertSafeRelativePosixPath,
   canRunBlenderJobMode,
   canonicalJson,
@@ -60,6 +62,13 @@ import {
 
 export const BLENDER_RUNNER_VERSION = "blender-asset-runner-v4";
 export const BLENDER_RUNNER_OPTIMIZER_VERSION = `${BLENDER_GLB_OPTIMIZER_VERSION}/${BLENDER_RUNNER_VERSION}`;
+export const MAX_BLENDER_CONCURRENCY = 4;
+export const DEFAULT_BLENDER_CAPABILITY_CACHE_TTL_MS = 30 * 60_000;
+
+export function resolveDefaultBlenderConcurrency(cpuCount = os.cpus().length): number {
+  const safeCpus = Number.isFinite(cpuCount) && cpuCount > 0 ? Math.floor(cpuCount) : 1;
+  return Math.min(MAX_BLENDER_CONCURRENCY, Math.max(1, Math.floor(safeCpus / 2)));
+}
 
 export const BLENDER_SUPPORTED_RECIPES: readonly BlenderLibraryRecipeId[] = [
   "hero-sports-car-lod0",
@@ -1093,6 +1102,8 @@ export interface LocalBlenderExecutorOptions {
   configuredBlenderPath?: string;
   maxConcurrency?: number;
   defaultWallClockSec?: number;
+  /** Session TTL for cached Blender/sandbox capability probes (defaults to 30 minutes). */
+  capabilityCacheTtlMs?: number;
   /** Optional shared SQLite WAL journal for cache & crash recovery. */
   journal?: MediaJobJournal;
   /** Optional explicit SQLite journal path (if `journal` is not provided). */
@@ -1238,7 +1249,7 @@ export type LocalBlenderReceipt = BlenderAssetJobReceipt & ReturnType<typeof res
 
 export interface LocalBlenderAssetExecutor extends BlenderAssetExecutor {
   runAssetJob(order: BlenderAssetJobOrder, ctx: RunBlenderAssetJobContext): Promise<LocalBlenderReceipt>;
-  warmSandboxVerification(opts?: { signal?: AbortSignal }): Promise<BlenderCapabilityReport>;
+  warmSandboxVerification(opts?: { signal?: AbortSignal; forceRefresh?: boolean }): Promise<BlenderCapabilityReport>;
   /** Clears cached capability probe so next call re-probes host Blender/sandbox. */
   resetCapabilityCache(): void;
   drainProbes(): Promise<void>;
@@ -1295,7 +1306,7 @@ function buildErrorReceipt(params: {
 /**
  * Creates a local `BlenderAssetExecutor` with:
  * - Real Blender discovery + `io_scene_gltf2` probe + macOS Seatbelt OS sandbox verification
- * - Controlled concurrency (1..2 slots), process-tree kill on timeout/cancel
+ * - Controlled concurrency (1..4 slots, CPU-adaptive default), process-tree kill on timeout/cancel
  * - Host-audited parametric `bpy` recipe library + AST-gated `sandboxed-script` execution
  * - Multi-LOD Draco P16/N12/UV16 optimization + `preserveNodes` & finite bounds verification
  * - Deterministic `jobKey` content-hash caching & crash recovery via `MediaJobJournal`
@@ -1303,13 +1314,25 @@ function buildErrorReceipt(params: {
 export function createLocalBlenderExecutor(
   options: LocalBlenderExecutorOptions = {},
 ): LocalBlenderAssetExecutor {
-  const maxConcurrency = Math.max(1, Math.min(2, Math.round(options.maxConcurrency ?? 2)));
-  const defaultWallClockSec = Math.max(30, Math.min(600, Math.round(options.defaultWallClockSec ?? 180)));
+  const defaultConcurrency = resolveDefaultBlenderConcurrency();
+  const maxConcurrency = Math.max(
+    1,
+    Math.min(MAX_BLENDER_CONCURRENCY, Math.round(options.maxConcurrency ?? defaultConcurrency)),
+  );
+  const defaultWallClockSec = Math.max(
+    30,
+    Math.min(MAX_BLENDER_WALL_CLOCK_SEC, Math.round(options.defaultWallClockSec ?? DEFAULT_BLENDER_WALL_CLOCK_SEC)),
+  );
+  const capabilityCacheTtlMs =
+    options.capabilityCacheTtlMs !== undefined && Number.isFinite(options.capabilityCacheTtlMs)
+      ? Math.max(0, Math.round(options.capabilityCacheTtlMs))
+      : DEFAULT_BLENDER_CAPABILITY_CACHE_TTL_MS;
   const semaphore = new AsyncSemaphore(maxConcurrency);
   const ownedJournals = new Map<string, MediaJobJournal>();
   const targetDirLocks = new Map<string, Promise<void>>();
   const inFlightJobs = new Map<string, Promise<BlenderAssetJobReceipt>>();
   let cachedCapability: BlenderCapabilityReport | null = null;
+  let cachedAtMs = 0;
   let cacheKey: string | undefined;
   let binaryPath: string | undefined;
   let epoch = 0;
@@ -1322,6 +1345,7 @@ export function createLocalBlenderExecutor(
 
   function invalidateCapabilityCache(): void {
     cachedCapability = null;
+    cachedAtMs = 0;
     epoch++;
     cacheKey = undefined;
     inFlightProbe = null;
@@ -1575,25 +1599,45 @@ export function createLocalBlenderExecutor(
     if (epochAtStart !== epoch) throw new Error("Blender discovery invalidated");
     binaryPath = selected;
     cacheKey = key;
+    cachedAtMs = Date.now();
     cachedCapability = report;
     return report;
   }
 
   async function probeCapabilities(opts?: {
     verifySandbox?: boolean;
+    forceRefresh?: boolean;
     signal?: AbortSignal;
   }): Promise<BlenderCapabilityReport> {
     opts?.signal?.throwIfAborted();
-    const epochAtStart = epoch;
-    if (cachedCapability?.verificationStatus === "failed" ||
-        (cachedCapability?.sandboxVerification && Date.now() - Date.parse(cachedCapability.sandboxVerification.verifiedAtIso) > 60_000)) {
+    if (opts?.forceRefresh) {
       invalidateCapabilityCache();
-      return probeCapabilities(opts);
+    }
+    let epochAtStart = epoch;
+    const isSettledCache =
+      cachedCapability !== null &&
+      cachedCapability.verificationStatus !== "pending" &&
+      cachedCapability.verificationStatus !== "verifying";
+    const verifiedAtMs = cachedCapability?.sandboxVerification
+      ? Date.parse(cachedCapability.sandboxVerification.verifiedAtIso)
+      : cachedAtMs;
+    if (
+      cachedCapability &&
+      (cachedCapability.verificationStatus === "failed" ||
+        (isSettledCache && Number.isFinite(verifiedAtMs) && Date.now() - verifiedAtMs > capabilityCacheTtlMs))
+    ) {
+      invalidateCapabilityCache();
+      epochAtStart = epoch;
     }
     if (cachedCapability && binaryPath) {
       const key = await fingerprint(cachedCapability, binaryPath, resolveSeatbeltBin() ?? MACOS_SANDBOX_EXEC_BIN);
-      if (epochAtStart !== epoch) return probeCapabilities(opts);
-      if (key !== cacheKey) invalidateCapabilityCache();
+      if (epochAtStart !== epoch) {
+        return probeCapabilities(opts?.forceRefresh ? { ...opts, forceRefresh: false } : opts);
+      }
+      if (key !== cacheKey) {
+        invalidateCapabilityCache();
+        epochAtStart = epoch;
+      }
     }
     if (!cachedCapability) {
       if (!inFlightProbe) {
@@ -1621,6 +1665,7 @@ export function createLocalBlenderExecutor(
           verificationStatus: verified ? "verified" : result.verification?.engine === "none" ? "unsupported" : "failed",
           ...(!verified ? { reason: result.verification?.details?.slice(0, 500) } : {}),
         });
+        cachedAtMs = Date.now();
         cachedCapability = report;
         return report;
       })();
@@ -1787,7 +1832,7 @@ export function createLocalBlenderExecutor(
         if (cached) return cached;
       }
 
-      // Acquire bounded concurrency slot (1..2)
+      // Acquire bounded concurrency slot (1..4)
       ctx.onProgress?.("acquiring_slot", "Waiting for Blender concurrency slot");
       let releaseSlot: (() => void) | null = null;
       try {

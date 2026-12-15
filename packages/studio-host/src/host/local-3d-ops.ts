@@ -2,7 +2,8 @@ import { randomInt, randomUUID } from "node:crypto";
 import { lstat, mkdir, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import {
-  BlenderAssetJobOrderSchema, canRunBlenderJobMode, canonicalJson, isOfflineArtSourcePath, mediaBlocked,
+  BlenderAssetJobOrderSchema, DEFAULT_BLENDER_MAX_OUTPUT_BYTES, DEFAULT_BLENDER_WALL_CLOCK_SEC,
+  canRunBlenderJobMode, canonicalJson, isOfflineArtSourcePath, mediaBlocked,
   type AdoptLocal3dRequest, type AdoptLocal3dResult, type BlenderCapabilityReport,
   type CancelLocal3dRequest, type DiscardLocal3dRequest, type Local3dCapabilities, type Local3dCandidate,
   type Local3dModel, type Local3dProgress, type Local3dWorkerStart, type ReadLocal3dRequest,
@@ -50,8 +51,11 @@ type Job = {
   adopted?: AdoptLocal3dResult;
 };
 const ttl = 30 * 60_000;
-const jobTimeoutMs = 240_000;
-const maxBytes = 256 * 1024 * 1024;
+const jobTimeoutMs = 900_000;
+const blenderTaskTimeoutSec = DEFAULT_BLENDER_WALL_CLOCK_SEC;
+const blenderTaskTimeoutMs = blenderTaskTimeoutSec * 1000;
+const maxRetainedCandidates = 6;
+const maxBytes = 384 * 1024 * 1024;
 const active = new Set<Job>();
 const terminal = (stage: Stage) => ["preview_ready", "failed", "cancelled"].includes(stage);
 const paths = (asset: string) => ({
@@ -233,7 +237,7 @@ export class Local3dOps {
     this.jobs.set(result.candidateId, job);
     active.add(job);
     this.emit(job, state.stage);
-    const timeout = AbortSignal.timeout(jobTimeoutMs);
+    let timeout: AbortSignal | undefined;
     const policyWatch = setInterval(() => {
       try { this.check(job); }
       catch { job.controller.abort(); }
@@ -241,24 +245,28 @@ export class Local3dOps {
     policyWatch.unref();
     const pin = Promise.resolve().then(() => this.options.probeLocal3dModel?.(state.jobId)).catch(() => undefined);
     job.settled = this.host.trackMaintenanceOp(ctx, async ac => {
-      const signal = AbortSignal.any([job.controller.signal, ac.signal, timeout]);
+      const queueSignal = AbortSignal.any([job.controller.signal, ac.signal]);
+      if (preceding) {
+        await waitForShared(preceding.settled, queueSignal);
+        this.check(job, queueSignal);
+        this.emit(job, "probing");
+      }
+      // Execution deadline starts strictly after dequeue so queued wait never burns execution time.
+      job.expiresAt = Date.now() + jobTimeoutMs;
+      timeout = AbortSignal.timeout(jobTimeoutMs);
+      const signal = AbortSignal.any([queueSignal, timeout]);
       const [report, model] = await waitForShared(Promise.all([this.probe(signal), pin]), signal);
       this.check(job, signal);
       const caps = local3dCapabilities(report, model || unavailable, false);
       if (!caps.eligible || !model || !this.host.codingSessionFactory) throw new Error(caps.reasonCode.toUpperCase());
       if (request.referenceImage && !model.supportsInlineImages) throw new Error("IMAGE_UNSUPPORTED");
       Object.assign(state, model);
-      if (preceding) {
-        await waitForShared(preceding.settled, signal);
-        this.check(job, signal);
-        this.emit(job, "probing");
-      }
       await this.build(job, signal);
       this.check(job, signal);
     }).finally(() => clearInterval(policyWatch)).then(() => this.finish(job, "preview_ready"), async error => {
       // The main process deliberately redacts provider errors. The worker still owns
       // the deadline and can distinguish a slow author from an explicit cancellation.
-      const timedOut = timeout.aborted || error?.name === "TimeoutError";
+      const timedOut = Boolean(timeout?.aborted) || error?.name === "TimeoutError";
       const aborted = job.controller.signal.aborted || (!timedOut && error?.name === "AbortError");
       const message = error instanceof Error ? error.message : "";
       const authoring = state.stage === "authoring_script" || state.stage === "repairing";
@@ -290,7 +298,7 @@ export class Local3dOps {
     const saved = [...this.jobs.values()].filter(j => terminal(j.state.stage)).sort((a,b) => a.touched-b.touched);
     let count = saved.length, bytes = saved.reduce((n,j) => n+j.bytes, 0);
     for (const j of saved) {
-      if (j.adopting || j.refs || (count <= 3 && bytes <= maxBytes && Date.now()-j.touched < ttl)) continue;
+      if (j.adopting || j.refs || (count <= maxRetainedCandidates && bytes <= maxBytes && Date.now()-j.touched < ttl)) continue;
       count--;
       bytes -= j.bytes;
       this.trackCleanup(this.remove(j));
@@ -315,8 +323,8 @@ export class Local3dOps {
     const session = await this.host.codingSessionFactory!({
       project: job.ctx.project, workspaceDir, turnToken: job.state.jobId, purpose: "local-3d",
     });
-    // Share the job deadline across probe, queue, authoring and repairs. A single
-    // detailed script can use the unused repair time. Blender retains its own cap.
+    // Share the post-dequeue job deadline across probe, authoring and repairs. A single
+    // detailed script can use the unused repair time. Blender retains its own 600s cap.
     this.check(job, signal);
     const abort = () => { void session.cancel(attemptId).catch(() => {}); };
     signal.addEventListener("abort", abort, { once: true });
@@ -397,11 +405,12 @@ export class Local3dOps {
         const maxTriangles = triangles(req.category);
         const order = BlenderAssetJobOrderSchema.parse({
           jobId: job.state.jobId, slotId: "local-model", seed, mode: "sandboxed-script", originMode: "strict-original",
-          scriptSourceSha256: scriptHash, preserveNodes: output.preserveNodes, wallClockLimitSec: 60,
+          scriptSourceSha256: scriptHash, preserveNodes: output.preserveNodes, wallClockLimitSec: blenderTaskTimeoutSec,
           recipeParams: Object.fromEntries(Object.entries(output.params).map(([key, p]) => [key,p.value])),
-          lodTargets: { lod0MaxTris: maxTriangles }, maxOutputBytes: 64 * 1024 * 1024,
+          lodTargets: { lod0MaxTris: maxTriangles }, maxOutputBytes: DEFAULT_BLENDER_MAX_OUTPUT_BYTES,
         });
-        const timed = AbortSignal.any([signal, AbortSignal.timeout(60_000)]);
+        const blenderTimeout = AbortSignal.timeout(blenderTaskTimeoutMs);
+        const timed = AbortSignal.any([signal, blenderTimeout]);
         this.check(job, timed);
         const receipt = await this.host.blenderExecutor!.runAssetJob(order, {
           workspaceDir: work, outputRelDir: "assets/preview", scriptPath: "model.py", previewScope: true,
@@ -411,6 +420,7 @@ export class Local3dOps {
             }
           },
         });
+        if (blenderTimeout.aborted && !signal.aborted) throw new Error("BLENDER_TIMEOUT");
         this.check(job, timed);
         checkReceipt(receipt);
         const lod = receipt.lodEntries.find(item => item.lodTier === "near-0-30m");
@@ -435,7 +445,7 @@ export class Local3dOps {
         return;
       } catch (error) {
         this.check(job, signal);
-        if (!(error instanceof Repairable) || parent || round >= 2 || seenErrors.has(error.message)) throw error;
+        if (!(error instanceof Repairable) || Boolean(req.paramOverrides && parent) || round >= 2 || seenErrors.has(error.message)) throw error;
         seenErrors.add(error.message);
         repair = { prior: text, diagnostic: error.message };
       } finally {

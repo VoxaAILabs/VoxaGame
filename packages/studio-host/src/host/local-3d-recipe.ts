@@ -1,18 +1,23 @@
 import { z } from "zod";
 import {
+  DEFAULT_BLENDER_MAX_OUTPUT_BYTES,
   Local3dParamsSchema, Local3dOverridesSchema,
   type Local3dWorkerStart, type Local3dMeshChecks, type Local3dStats, type BlenderAssetJobReceipt,
 } from "@pressmake/protocol";
 import { sha256Hex } from "@pressmake/protocol/node";
 import {
+  ACTOR_ROLE_BUDGETS,
   inspectGlbBufferAsync, assessGlbRuntimeIntakeAsync, collectGltfSceneNodes,
   decodeAndAnalyzeActorGlb, preflightAndFitHumanoidPose,
   readGlbDocument, checkBlenderPythonScriptSafety,
 } from "@pressmake/core";
 
 export const RESPONSE_LIMIT = 128 * 1024;
-export const GLB_LIMIT = 32 * 1024 * 1024;
-export const triangles = (category: Local3dWorkerStart["category"]) => category === "prop" ? 50_000 : 100_000;
+export const GLB_LIMIT = DEFAULT_BLENDER_MAX_OUTPUT_BYTES;
+export const triangles = (category: Local3dWorkerStart["category"]) =>
+  category === "prop" ? ACTOR_ROLE_BUDGETS.environment_prop.maxTriangles : ACTOR_ROLE_BUDGETS.hero.maxTriangles;
+export const maxRuntimeBytes = (category: Local3dWorkerStart["category"]) =>
+  category === "prop" ? ACTOR_ROLE_BUDGETS.environment_prop.maxBytes : ACTOR_ROLE_BUDGETS.hero.maxBytes;
 const hash = z.string().regex(/^[a-f0-9]{64}$/);
 const recipe = z.object({
   params: Local3dParamsSchema,
@@ -113,10 +118,17 @@ export async function inspectCandidate(bytes: Buffer, category: Local3dWorkerSta
   const mesh: Local3dMeshChecks = { zeroAreaFaces: 0, invalidNormals: 0, mirroredPrimitives: 0,
     inconsistentEdges: 0, inwardClosedComponents: 0, openComponents: 0 };
   const maxTriangles = triangles(category);
+  const maxBytes = maxRuntimeBytes(category);
   const inspection = await inspectGlbBufferAsync(bytes, { signal, maxFileBytes: GLB_LIMIT,
     strictGeometry: { maxTriangles, maxVertices: 600_000, meshChecks: mesh } });
-  const intake = await assessGlbRuntimeIntakeAsync(bytes, { inspection, maxTriangles,
-    profile: category === "prop" ? "static" : category === "character" ? "animated-humanoid" : "articulated-vehicle" });
+  const intake = await assessGlbRuntimeIntakeAsync(bytes, {
+    inspection,
+    maxTriangles,
+    maxBytes,
+    profile: category === "prop" ? "static" : category === "character" ? "static-humanoid" : "articulated-vehicle",
+    role: category === "prop" ? "environment_prop" : category === "character" ? "humanoid_actor" : "vehicle_prop",
+    budgetTier: category === "prop" ? "environment_prop" : "hero",
+  });
   if (!inspection.valid || !inspection.selfContained || !inspection.bounds || inspection.geometryVerified === false ||
       inspection.bounds.size.some(n => !Number.isFinite(n)) || !inspection.triangleCount ||
       mesh.zeroAreaFaces >= inspection.triangleCount) throw new Repairable("EMPTY_GEOMETRY");
