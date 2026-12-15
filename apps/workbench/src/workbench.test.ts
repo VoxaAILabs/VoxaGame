@@ -3964,6 +3964,184 @@ describe("Wave B Frontend Experience (Cut 1 / Cut 3 / Cut 4 / Cut 5)", () => {
     expect(exporter.getShipCheckStateForCloudTarget(cloudTargetFor(snapB))?.status).toBe("passed");
   });
 
+  it("Y19: passes playableAdMode from single-file HTML export into formatPlayableAdBudgetBadge", async () => {
+    setActiveWorkbenchLocale("zh-CN");
+    const byId = new Map<string, MockDomNode>();
+    const makeEl = (tag: string, id: string, initialClass = "") => {
+      const node = new MockDomNode(tag, id);
+      if (initialClass) node.className = initialClass;
+      byId.set(id, node);
+      return node;
+    };
+    vi.stubGlobal("document", {
+      createElement: (tag: string) => new MockDomNode(tag),
+      getElementById: (id: string) => byId.get(id) ?? null,
+    });
+    const dom = {
+      btnExportZip: makeEl("button", "btn-export-zip"),
+      verPopover: makeEl("div", "verPopover"),
+      bridgePopover: makeEl("div", "bridgePopover"),
+      btnLanPreview: makeEl("button", "btn-lan-preview"),
+      btnExportMraidHtml: makeEl("button", "btn-export-mraid-html"),
+      exportMraidHtmlSub: makeEl("span", "export-mraid-html-sub"),
+      exportMraidCtaInput: makeEl("input", "export-mraid-cta-input"),
+      btnExportMenuSourceZip: makeEl("button", "btn-export-menu-source-zip"),
+      btnExportSourceZip: makeEl("button", "btn-export-source-zip"),
+      btnOpenExportFactory: makeEl("button", "btn-open-export-factory"),
+      exportFactoryModal: makeEl("div", "export-factory-modal"),
+      btnCloseExportFactory: makeEl("button", "btn-close-export-factory"),
+      btnExportFactoryDone: makeEl("button", "btn-export-factory-done"),
+      exportFactoryTargetMeta: makeEl("p", "export-factory-target-meta"),
+      exportFactoryFormatBadge: makeEl("span", "export-factory-format-badge"),
+      selExportFactoryTarget: makeEl("select", "sel-export-factory-target"),
+      exportFactoryProfileMeta: makeEl("p", "export-factory-profile-meta"),
+      selExportFactoryOrientation: makeEl("select", "sel-export-factory-orientation"),
+      inpExportFactoryAppId: makeEl("input", "inp-export-factory-appid"),
+      inpExportFactoryCta: makeEl("input", "inp-export-factory-cta"),
+      btnExportFactoryRun: makeEl("button", "btn-export-factory-run"),
+      exportFactoryStatus: makeEl("span", "export-factory-status"),
+      exportFactoryChecks: makeEl("div", "export-factory-checks"),
+      exportFactoryGodotSection: makeEl("section", "export-factory-godot-section"),
+      godotDesktopAvailBadge: makeEl("span", "godot-desktop-avail-badge"),
+      godotDesktopHint: makeEl("p", "godot-desktop-hint"),
+      selGodotDesktopPlatform: makeEl("select", "sel-godot-desktop-platform"),
+      selGodotDesktopArch: makeEl("select", "sel-godot-desktop-arch"),
+      inpGodotDesktopAppName: makeEl("input", "inp-godot-desktop-appname"),
+      inpGodotDesktopBundleId: makeEl("input", "inp-godot-desktop-bundleid"),
+      btnCheckGodotDesktopTpl: makeEl("button", "btn-check-godot-desktop-tpl"),
+      btnExportGodotDesktop: makeEl("button", "btn-export-godot-desktop"),
+      godotDesktopTplStatus: makeEl("div", "godot-desktop-tpl-status"),
+      cloudPublishModal: makeEl("div", "cloud-publish-modal"),
+      btnCloseCloudPublish: makeEl("button", "btn-close-cloud-publish"),
+      btnCloudPublishCancel: makeEl("button", "btn-cloud-publish-cancel"),
+      cloudPublishTargetMeta: makeEl("p", "cloud-publish-target-meta"),
+      selCloudProvider: makeEl("select", "sel-cloud-provider"),
+      cloudFieldsCloudflare: makeEl("div", "cloud-fields-cloudflare"),
+      inpCfAccountId: makeEl("input", "inp-cf-account-id"),
+      inpCfProjectName: makeEl("input", "inp-cf-project-name"),
+      inpCfBranch: makeEl("input", "inp-cf-branch"),
+      inpCfCustomUrl: makeEl("input", "inp-cf-custom-url"),
+      cloudFieldsS3: makeEl("div", "cloud-fields-s3"),
+      inpS3Bucket: makeEl("input", "inp-s3-bucket"),
+      inpS3Region: makeEl("input", "inp-s3-region"),
+      inpS3Endpoint: makeEl("input", "inp-s3-endpoint"),
+      inpS3Prefix: makeEl("input", "inp-s3-prefix"),
+      inpS3PublicUrl: makeEl("input", "inp-s3-public-url"),
+      inpS3AccessKeyId: makeEl("input", "inp-s3-access-key-id"),
+      cloudFieldsGithub: makeEl("div", "cloud-fields-github"),
+      inpGhOwner: makeEl("input", "inp-gh-owner"),
+      inpGhRepo: makeEl("input", "inp-gh-repo"),
+      inpGhBranch: makeEl("input", "inp-gh-branch"),
+      inpGhCname: makeEl("input", "inp-gh-cname"),
+      cloudFieldsByo: makeEl("div", "cloud-fields-byo"),
+      chkByoLaunchers: makeEl("input", "chk-byo-launchers"),
+      inpByoPlannedUrl: makeEl("input", "inp-byo-planned-url"),
+      cloudSecretSection: makeEl("section", "cloud-secret-section"),
+      cloudSecretLabel: makeEl("span", "cloud-secret-label"),
+      cloudSecretBadge: makeEl("span", "cloud-secret-badge"),
+      inpCloudSecret: makeEl("input", "inp-cloud-secret"),
+      btnCloudSaveSecret: makeEl("button", "btn-cloud-save-secret"),
+      btnCloudDeleteSecret: makeEl("button", "btn-cloud-delete-secret"),
+      cloudSecretHint: makeEl("p", "cloud-secret-hint"),
+      cloudVerifyLiveRow: makeEl("label", "cloud-verify-live-row"),
+      chkCloudVerifyLive: makeEl("input", "chk-cloud-verify-live"),
+      cloudPublishResult: makeEl("div", "cloud-publish-result", "hidden"),
+      cloudPublishStatus: makeEl("span", "cloud-publish-status"),
+      btnCloudPublishRun: makeEl("button", "btn-cloud-publish-run"),
+    };
+    const mib = 1024 * 1024;
+    const snap = {
+      projectSessionId: "sess-y19",
+      project: {
+        projectId: "proj-y19",
+        name: "Orbital 3D",
+        engineId: "three-3d" as const,
+        skeletonId: "blank",
+        servingProfile: "standard-static" as const,
+        createdAt: "2026-12-16T00:00:00.000Z",
+      },
+      workspaceDir: "/tmp/proj-y19",
+      pointers: {
+        projectId: "proj-y19",
+        previewRev: 2,
+        casVersion: 1,
+        workerEpoch: 1,
+        publishedRev: null,
+        publishedDigestLabel: null,
+        updatedAt: "2026-12-16T00:00:00.000Z",
+      },
+      syncState: {
+        projectId: "proj-y19",
+        syncedCasVersion: 1,
+        activeAttemptId: null,
+        updatedAt: "2026-12-16T00:00:00.000Z",
+      },
+      bootstrapState: "ready" as const,
+      busyByOtherProcess: false,
+      needsRepair: false,
+      activeTurn: null,
+      revisions: [{ revision: 2, artifactDigestHex: "b".repeat(64) } as never],
+      config: null,
+      assetsManifest: null,
+      preview: null,
+    };
+    const state = createWorkbenchState();
+    state.project.snapshot = snap;
+    const addNote = vi.fn();
+    const exportSingleFileHtml = vi.fn(async (req: { outHtmlPath: string; playableAdMode?: "standard" | "mraid" }) => ({
+      outHtmlPath: req.outHtmlPath,
+      htmlBytes: 8 * mib,
+      gzipBytes: 6 * mib,
+      budgetTier: "web_only" as const,
+      playableAdMode: req.playableAdMode ?? "standard",
+      embeddedAssetCount: 4,
+    }));
+    const i18n = createWorkbenchI18n({ initialLocale: "zh-CN", storage: null });
+    const exporter = createExportPopover({
+      dom: dom as never,
+      desktop: {
+        pickExportHtmlPath: vi.fn(async (name: string) => ({ canceled: false, path: `/tmp/${name}` })),
+        exportSingleFileHtml,
+        listDeploySecrets: vi.fn(async () => []),
+      } as never,
+      stage: {
+        getAbState: () => null,
+        getCurrentPreview: () => ({ projectSessionId: snap.projectSessionId, revision: 2 }),
+      } as never,
+      shell: {
+        isAnyWriteRunning: () => false,
+        showToast: vi.fn(),
+        updateStatusChrome: vi.fn(),
+        isCurrentWorkspaceRevision: () => true,
+        setActiveTab: vi.fn(),
+        isSyncPendingSnapshot: () => false,
+        copyTextWithToast: vi.fn(async () => {}),
+        writeClipboardText: vi.fn(),
+      },
+      state,
+      settings: { t: i18n.t, isGodotSurfaceVisible: () => false } as never,
+      preview: { setStageMoreOpen: vi.fn() } as never,
+      projects: { refreshSnapshot: vi.fn(async () => snap), runBackgroundV1Bootstrap: vi.fn() } as never,
+      stream: { addNote } as never,
+    });
+
+    await exporter.handleExportSingleHtml("standard");
+    expect(addNote).toHaveBeenNthCalledWith(
+      1,
+      "agent",
+      expect.stringContaining("单文件离线 HTML"),
+      expect.objectContaining({ subtext: expect.stringContaining("gzip 估算 ≤ 25 MiB") }),
+    );
+
+    await exporter.handleExportSingleHtml("mraid");
+    expect(addNote).toHaveBeenNthCalledWith(
+      2,
+      "agent",
+      expect.stringContaining("MRAID 试玩广告单文件 HTML"),
+      expect.objectContaining({ subtext: expect.stringContaining("gzip 估算 > 5 MiB") }),
+    );
+  });
+
   it("accumulates enhance_prompt_delta in memory during Creator Mode silentAutoEnhance without rewriting #composer-input or bloating the user chat bubble", async () => {
     const byId = new Map<string, MockDomNode>();
     const makeEl = (tag: string, id: string, initialClass = "") => {
