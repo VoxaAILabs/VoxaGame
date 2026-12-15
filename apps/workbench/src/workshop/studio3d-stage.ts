@@ -284,6 +284,8 @@ export function createStudio3dStageController(
   function syncStudio3dViewportControls(): void {
     const active = localState.studio3dActiveModel;
     const hasModel = Boolean(active && active.glbDataUrl);
+    const hasHeadTarget = hasModel || Boolean(localState.studio3dLargeGuardFile);
+    const viewportHead = document.getElementById("studio3d-viewport-head");
     const btnSolid = document.getElementById("btn-studio3d-solid") as HTMLButtonElement | null;
     const btnWire = document.getElementById("btn-studio3d-wire") as HTMLButtonElement | null;
     const btnReset = document.getElementById("btn-studio3d-reset") as HTMLButtonElement | null;
@@ -295,15 +297,22 @@ export function createStudio3dStageController(
     const isWire = Boolean(inlineGlbViewer?.getWireframe());
     const isSpinning = Boolean(inlineGlbViewer?.getAutoSpin());
     const isRawActive = Boolean(active?.relPath && isRawSourceModelPath(active.relPath));
+
+    viewportHead?.classList.toggle("hidden", !hasHeadTarget);
+    // Keep ONE pure-white primary CTA per screen: when top-right Use-in-Game is active, soften dock submit CTAs.
+    const equipActive = hasModel && Boolean(snap) && !isRawActive;
+    dom.btnAi3dGenerate.classList.toggle("is-secondary-cta", equipActive);
+    dom.btnProp3dAdopt.classList.toggle("is-secondary-cta", equipActive);
+
     if (btnSolid) {
       btnSolid.disabled = !hasModel;
-      btnSolid.classList.toggle("active", !isWire);
-      btnSolid.setAttribute("aria-pressed", String(!isWire));
+      btnSolid.classList.toggle("active", hasModel && !isWire);
+      btnSolid.setAttribute("aria-pressed", String(hasModel && !isWire));
     }
     if (btnWire) {
       btnWire.disabled = !hasModel;
-      btnWire.classList.toggle("active", isWire);
-      btnWire.setAttribute("aria-pressed", String(isWire));
+      btnWire.classList.toggle("active", hasModel && isWire);
+      btnWire.setAttribute("aria-pressed", String(hasModel && isWire));
     }
     if (btnReset) btnReset.disabled = !hasModel;
     if (btnSpin) {
@@ -356,7 +365,7 @@ export function createStudio3dStageController(
     if (titleEl) titleEl.textContent = tr("3D 模型预览", "3D Model Preview");
     if (telemetryEl) telemetryEl.textContent = tr("点选左侧模型即可拖拽旋转查看", "Select a model on the left to orbit and inspect");
     if (emptyTitleEl) emptyTitleEl.textContent = emptyTitle ?? tr("3D 模型预览", "3D Model Preview");
-    if (emptySubEl) emptySubEl.textContent = emptySub ?? tr("点选左侧模型即可拖拽旋转查看，或在下方输入描述生成新模型", "Select a model on the left to orbit, or describe a new model below");
+    if (emptySubEl) emptySubEl.textContent = emptySub ?? tr("在下方描述想生成的 3D 模型，或从左侧导入本地模型即可拖拽旋转查看", "Describe a 3D model below, or import a local model from the left to orbit and inspect");
     emptyEl?.classList.remove("hidden");
     syncStudio3dViewportControls();
   }
@@ -802,14 +811,12 @@ export function createStudio3dStageController(
 
     if (totalCount === 0) {
       const empty = document.createElement("div");
-      empty.className = "agent-muted";
-      empty.style.padding = "10px 8px";
-      empty.style.fontSize = "11.5px";
+      empty.className = "agent-muted studio3d-shelf-empty";
       empty.textContent = !snap
-        ? tr("打开项目后自动扫描 3D 模型", "Open a project to scan 3D models")
+        ? tr("打开项目后查看 3D 模型", "Open a project to view 3D models")
         : rawGlbFiles.length > 0
-          ? tr("此项目只有高模源文件。展开下方备份即可查看。", "Only high-poly source files found. Expand the backup section below to inspect.")
-          : tr("当前暂无可用的游戏 3D 模型，可在下方生成", "No game 3D models yet. Generate one below.");
+          ? tr("仅有高模源文件，可展开下方备份查看", "Only high-poly source files found; expand backups below")
+          : tr("暂无 3D 模型", "No 3D models yet");
       list.appendChild(empty);
     }
 
@@ -931,7 +938,7 @@ export function createStudio3dStageController(
     const activeLabel = activeDesc ? getProp3dPresetLabel(activeDesc) : localState.prop3dPreset;
     dom.prop3dStatusHint.textContent = busy
       ? tr(`正在生成 3D 道具「${activeLabel}」…`, `Generating 3D prop "${activeLabel}"…`)
-      : tr("免 API Key 离线生成，点击预览即可在上方 360° 检视；保存时自动生成防覆盖文件名", "Offline & free (no API key). Click Preview to orbit 360° above; auto-names on save to avoid overwrites.");
+      : tr("离线即时生成低模道具，预览满意后可直接保存到项目", "Instant offline low-poly props — preview and save directly to your project");
   }
 
   async function handleGenerateProcedural3DProp(adoptIntoProject: boolean): Promise<string | null> {

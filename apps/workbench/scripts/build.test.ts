@@ -65,6 +65,7 @@ it("builds production Workbench without sourcemaps, removes prior dev maps, and 
   expect((await readdir(path.join(outDir, "workshop"))).sort()).toContain("vfx-workshop.css");
   expect((await readdir(path.join(outDir, "workshop"))).sort()).toContain("ui-skin-workshop.css");
   expect((await readdir(path.join(outDir, "workshop"))).sort()).toContain("visual-assets-craft.css");
+  expect((await readdir(path.join(outDir, "workshop"))).sort()).toContain("assets-workshop-craft.css");
   expect((await readdir(path.join(outDir, "live-growth"))).sort()).toContain("live-growth.css");
   expect((await readdir(path.join(outDir, "styles"))).sort()).toContain("blank-stage-craft.css");
   expect((await readdir(path.join(outDir, "styles"))).sort()).toContain("home-lobby.css");
@@ -73,6 +74,7 @@ it("builds production Workbench without sourcemaps, removes prior dev maps, and 
   expect(builtIndexHtml).toContain("./styles/blank-stage-craft.css");
   expect(builtIndexHtml).toContain("./workshop/vfx-workshop.css");
   expect(builtIndexHtml).toContain("./workshop/visual-assets-craft.css");
+  expect(builtIndexHtml).toContain("./workshop/assets-workshop-craft.css");
   expect(builtIndexHtml).toContain("./styles/home-lobby.css");
   expect(builtIndexHtml).toContain('data-surface="home"');
   const stylesheetLinks = [...builtIndexHtml.matchAll(/<link\s+rel="stylesheet"\s+href="([^"]+)"\s*\/>/g)].map((m) => m[1]);
@@ -118,6 +120,10 @@ it("builds production Workbench without sourcemaps, removes prior dev maps, and 
   await rm(path.join(outDir, "styles", "home-lobby.css"));
   await expect(assertBuiltWorkbenchAssets(outDir)).rejects.toThrow(/home-lobby\.css/);
   await writeFile(path.join(outDir, "styles", "home-lobby.css"), homeLobbyCss);
+  const assetsCraftCss = await readFile(path.join(outDir, "workshop", "assets-workshop-craft.css"));
+  await rm(path.join(outDir, "workshop", "assets-workshop-craft.css"));
+  await expect(assertBuiltWorkbenchAssets(outDir)).rejects.toThrow(/assets-workshop-craft\.css/);
+  await writeFile(path.join(outDir, "workshop", "assets-workshop-craft.css"), assetsCraftCss);
   await rm(path.join(outDir, "live-growth", "live-growth.css"));
   await expect(assertBuiltWorkbenchAssets(outDir)).rejects.toThrow(/live-growth\.css/);
   await rm(path.join(outDir, "workshop", "vfx-workshop.css"));

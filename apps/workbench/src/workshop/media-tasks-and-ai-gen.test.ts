@@ -449,7 +449,7 @@ describe("P0-3, P1-6 & P2-10: Workshop 3D Reference Image, Auto-Grow Textarea, P
     expect(refModeTag.textContent).toBe("用参考图生成 3D");
     expect(genBtn.textContent).toBe("用参考图生成 3D");
     expect(promptTextarea.disabled).toBe(true);
-    expect(promptLimit.textContent).toBe("Voxa 3D 会根据参考图生成模型");
+    expect(promptLimit.textContent).toBe("Voxa3D 会根据参考图生成模型");
 
     await ctrl.handleAi3d(false);
     expect(generateModel3dAsset).toHaveBeenCalledTimes(1);
@@ -505,7 +505,7 @@ describe("P0-3, P1-6 & P2-10: Workshop 3D Reference Image, Auto-Grow Textarea, P
     promptTextarea.value = "x".repeat(601);
     expect(ctrl.syncAi3dPromptLimit()).toBe(true);
     expect(promptLimit.textContent).toContain("601/600");
-    expect(promptLimit.textContent).toContain("预设另占");
+    expect(promptLimit.textContent).not.toContain("预设另占");
     expect(promptTextarea.getAttribute("aria-invalid")).toBe("true");
     expect(genBtn.disabled).toBe(true);
 
@@ -536,17 +536,19 @@ describe("P0-3, P1-6 & P2-10: Workshop 3D Reference Image, Auto-Grow Textarea, P
     expect(formatModel3dPendingTaskTitle("3D 模型", "星刃剑豪", "正在导出模型", 95)).toBe("正在导出模型「星刃剑豪」… (95%)");
 
     const stagePaneHtml = await readFile(new URL("../partials/stage-pane.html", import.meta.url), "utf8");
-    expect(stagePaneHtml).toContain('<textarea\n                  id="ai-3d-prompt-input"');
+    expect(stagePaneHtml).toContain('id="ai-3d-prompt-input"');
+    expect(stagePaneHtml).toContain("<textarea");
     expect(stagePaneHtml).not.toContain('<input id="ai-3d-prompt-input"');
-    expect(stagePaneHtml).toContain("选一张参考图生成 3D（可选）");
+    expect(stagePaneHtml).toContain('id="studio3d-ref-popover"');
+    expect(stagePaneHtml).toContain('id="studio3d-params-popover"');
+    expect(stagePaneHtml).toContain('id="studio3d-import-popover"');
+    expect(stagePaneHtml).toContain('id="btn-ai-3d-tier-toggle"');
+    expect(stagePaneHtml).not.toContain('id="ai-3d-poly-select"');
     expect(stagePaneHtml).toContain("不要底座");
     expect(stagePaneHtml).toContain("自然站姿");
     expect(stagePaneHtml).toContain("游戏流畅面数");
-    expect(stagePaneHtml).toContain("普通资产（默认 · 5 万面）");
-    expect(stagePaneHtml).toContain("主角 / 车 / 船（精细 · 10 万面）");
-    expect(stagePaneHtml).toContain('value="50000" selected');
+    expect(stagePaneHtml).toContain("普通 · 5 万面 ⇄");
     expect(stagePaneHtml).toContain('data-ai3d-poly="50000"');
-    expect(stagePaneHtml).toContain('data-ai3d-poly="100000"');
 
     const tsSource = await readFile(new URL("./media-tasks-and-ai-gen.ts", import.meta.url), "utf8");
     expect(tsSource).not.toMatch(/\.innerHTML\s*=/);

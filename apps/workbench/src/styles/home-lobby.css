@@ -432,6 +432,8 @@
   min-height: 0;
   display: grid;
   grid-template-columns: clamp(292px, 33vw, 360px) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  overflow: hidden;
 }
 
 #appWindow[data-surface="workspace"].stage-theatre > #creator-workspace.workspace,

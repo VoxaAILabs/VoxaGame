@@ -468,7 +468,7 @@ export function createLightboxAndArtBibleController(
 
     const btnFixPixel = document.createElement("button");
     btnFixPixel.type = "button";
-    btnFixPixel.className = "primary-btn";
+    btnFixPixel.className = "vg-btn-subtle vg-btn-xs";
     btnFixPixel.textContent = tr("像素画修复", "Fix Pixel Art");
     btnFixPixel.disabled = actionsDisabled;
     btnFixPixel.addEventListener("click", () => {
@@ -551,8 +551,8 @@ export function createLightboxAndArtBibleController(
     interpSelect.style.fontSize = "11px";
     interpSelect.style.width = "auto";
     for (const [val, lbl] of [
-      ["nearest", tr("最近邻(像素)", "Nearest (Pixel)")],
-      ["bilinear", tr("双线性", "Bilinear")],
+      ["nearest", tr("像素清晰", "Crisp Pixels")],
+      ["bilinear", tr("平滑缩放", "Smooth Scale")],
     ] as const) {
       const o = document.createElement("option");
       o.value = val;
@@ -587,7 +587,7 @@ export function createLightboxAndArtBibleController(
       head.className = "pixel-check-head";
       const summary = document.createElement("strong");
       summary.textContent = tr(
-        `${report.passed ? "✓ 像素画体检通过" : "⚠ 检测到像素画瑕疵"} · 逻辑网格 ${report.logicalWidth}×${report.logicalHeight} · ${report.scale}x · ${report.paletteSize} 色`,
+        `${report.passed ? "✓ 像素画体检通过" : "⚠ 检测到像素画瑕疵"} · 像素网格 ${report.logicalWidth}×${report.logicalHeight} · ${report.scale}x · ${report.paletteSize} 色`,
         `${report.passed ? "✓ Pixel Art Check Passed" : "⚠ Pixel Art Issues Found"} · Grid ${report.logicalWidth}×${report.logicalHeight} · ${report.scale}x · ${report.paletteSize} colors`,
       );
       const clearBtn = document.createElement("button");

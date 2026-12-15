@@ -446,6 +446,7 @@ function setupVfxDom() {
   reg("button", "btn-vfx-refresh");
   reg("div", "vfx-shelf-list");
   reg("span", "vfx-shelf-count");
+  reg("div", "vfx-stage-head");
   reg("strong", "vfx-stage-title");
   reg("span", "vfx-stage-meta");
   const cueSelect = reg("select", "vfx-cue-select");
@@ -459,6 +460,8 @@ function setupVfxDom() {
   reg("div", "vfx-viewport-empty");
   reg("strong", "vfx-empty-title");
   reg("span", "vfx-empty-sub");
+  const emptyCta = reg("button", "btn-vfx-empty-describe");
+  emptyCta.classList.add("hidden");
   const statusPill = reg("div", "vfx-stage-status");
   statusPill.classList.add("hidden");
 
@@ -1218,6 +1221,55 @@ describe("Batch 1A VFX Live Preview & Audio Regenerate", () => {
       audioStage.disposeAudioWaveformStage();
       expect(audioStage.getAudioStageDebugState().hasPauseListener).toBe(false);
       expect(closeCtxSpy).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe("Apple Craft empty state & cross-tab isolation", () => {
+    it("hides stage head in empty state, wires Describe VFX CTA to composer, and hides sibling asset sections on open", async () => {
+      const env = setupVfxDom();
+      const visualSec = new FakeElement("div");
+      visualSec.id = "assets-visual-section";
+      const utilStack = new FakeElement("div");
+      utilStack.id = "assets-visual-utility-stack";
+      const studio3dShell = new FakeElement("div");
+      studio3dShell.id = "studio3d-shell";
+      env.nodes.set(visualSec.id, visualSec);
+      env.nodes.set(utilStack.id, utilStack);
+      env.nodes.set(studio3dShell.id, studio3dShell);
+
+      const onFocusComposer = vi.fn();
+      const snap = makeSnapshot();
+      const ctrl = createVfxPreviewStageController({
+        desktop: {
+          listWorkspaceFiles: vi.fn(async () => []),
+          readWorkspaceFile: vi.fn(),
+        },
+        getSnapshot: () => snap,
+        isProjectSwitching: () => false,
+        isSyncPendingSnapshot: () => false,
+        isCurrentWorkspaceRevision: () => true,
+        onPauseSiblingStudios: vi.fn(),
+        onResumeSiblingStudios: vi.fn(),
+        onInsertComposerDraft: vi.fn(),
+        onFocusComposer,
+        showToast: vi.fn(),
+      });
+
+      ctrl.bindEvents();
+      ctrl.setWorkshopTabActive(true);
+      ctrl.openPanel();
+      await ctrl.refreshRecipes();
+
+      expect(visualSec.classList.contains("hidden")).toBe(true);
+      expect(utilStack.classList.contains("hidden")).toBe(true);
+      expect(studio3dShell.classList.contains("hidden")).toBe(true);
+      expect(env.nodes.get("vfx-stage-head")?.classList.contains("hidden")).toBe(true);
+      expect(env.nodes.get("btn-vfx-empty-describe")?.classList.contains("hidden")).toBe(false);
+
+      env.nodes.get("btn-vfx-empty-describe")?.click();
+      expect(onFocusComposer).toHaveBeenCalledTimes(1);
+
+      ctrl.dispose();
     });
   });
 });

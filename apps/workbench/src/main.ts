@@ -274,7 +274,16 @@ function startWorkbench(): void {
       rawAssets.setTabActive(false);
     },
     onResumeSiblingStudios: () => {
+      rawAssets.applyAssetsCategoryFilter();
       rawAssets.setTabActive(shellState.activeTab === "assets");
+    },
+    onFocusComposer: () => {
+      if (shellState.activeTab !== "game") {
+        setActiveTab("game");
+      }
+      dom.composerInput.focus();
+      dom.composerInput.setSelectionRange(dom.composerInput.value.length, dom.composerInput.value.length);
+      dom.composerInput.scrollIntoView({ behavior: "smooth", block: "nearest" });
     },
     onInsertComposerDraft: (instruction, dedupeToken) => {
       dom.composerInput.value = appendPromptToComposerDraft(
