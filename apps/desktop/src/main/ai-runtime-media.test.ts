@@ -1637,3 +1637,170 @@ it("falls back to Voxa3D text_to_3d when no image provider is configured, aborts
     releaseZeroRef();
   }
 });
+
+it("propagates a single resolved 3D intent through concept reference image and direct text-to-3d without T-pose/4-wheel/no-pedestal conflicts", async () => {
+  const { openRuntime, job } = await fixture();
+  const glb = generateProceduralGlbBuffer({ preset: "crate" }).glbBuffer;
+  const refPng = encodePngRgba({ width: 4, height: 4, rgba: new Uint8Array(4 * 4 * 4).fill(180) });
+  const seenImagePrompts: string[] = [];
+  const seenTextPrompts: string[] = [];
+  let seq = 0;
+
+  const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
+    const url = String(input);
+    if (url.includes("/images/generations")) {
+      const body = JSON.parse(String(init?.body)) as { prompt?: string };
+      seenImagePrompts.push(String(body.prompt ?? ""));
+      return Response.json({ data: [{ b64_json: refPng.toString("base64") }] });
+    }
+    if (url === "https://voxa3d.ai/mcp") {
+      const rpc = JSON.parse(String(init?.body)) as {
+        id: number;
+        params?: { name?: string; arguments?: Record<string, unknown> };
+      };
+      const name = rpc.params?.name ?? "";
+      const wrap = (payload: unknown) =>
+        Response.json({
+          jsonrpc: "2.0",
+          id: rpc.id,
+          result: { content: [{ type: "text", text: JSON.stringify(payload) }], structuredContent: payload },
+        });
+      if (name === "upload_image") return wrap({ id: `img_intent_${++seq}` });
+      if (name === "image_to_3d") return wrap({ id: `task_intent_img_${++seq}`, status: "PENDING" });
+      if (name === "text_to_3d") {
+        seenTextPrompts.push(String(rpc.params?.arguments?.prompt ?? ""));
+        return wrap({ id: `task_intent_txt_${++seq}`, status: "PENDING" });
+      }
+      if (name === "get_task") {
+        const taskId = String(rpc.params?.arguments?.task_id ?? "task_intent");
+        return wrap({
+          id: taskId,
+          mode: "textured",
+          status: "SUCCEEDED",
+          progress: 100,
+          model_urls: { glb: `https://cdn.voxa3d.ai/${taskId}.glb` },
+        });
+      }
+      throw new Error(`Unexpected Voxa tool: ${name}`);
+    }
+    if (url.startsWith("https://cdn.voxa3d.ai/")) {
+      return new Response(new Uint8Array(glb), { status: 200, headers: { "Content-Type": "model/gltf-binary" } });
+    }
+    throw new Error(`Unexpected URL: ${url}`);
+  });
+
+  const runtime = openRuntime(fetchImpl);
+
+  // 1. Statue with crossed arms and stone pedestal -> static + preserveBaseOrShape (auto ref & direct text)
+  const statueRefOutcome = await runtime.generateModel3d(
+    {
+      projectId,
+      idempotencyKey: "intent-statue-ref",
+      providerId: "voxa3d",
+      prompt: "机器人雕像，双臂抱胸，带石座",
+    },
+    signal,
+  );
+  expect(statueRefOutcome.outcome).toBe("completed");
+  expect(seenImagePrompts[0]).not.toMatch(/T-pose|A-pose|four distinct well-separated wheels|no pedestal/i);
+  expect(job("model3d", "intent-statue-ref")?.model3dResume).toMatchObject({
+    assetProfile: "static",
+    assetTier: "standard",
+    targetPolycount: 50_000,
+  });
+
+  // 2. Manual preserve_shape override on a warrior prompt -> concept ref AND direct text NEVER force T-pose or no-pedestal
+  await runtime.generateModel3d(
+    {
+      projectId,
+      idempotencyKey: "intent-override-ref",
+      providerId: "voxa3d",
+      prompt: "穿着铠甲的英雄战士",
+      collectionOptions: { manualOverride: "preserve_shape" },
+    },
+    signal,
+  );
+  expect(seenImagePrompts[1]).not.toMatch(/T-pose|A-pose|no pedestal/i);
+
+  await runtime.generateModel3d(
+    {
+      projectId,
+      idempotencyKey: "intent-override-txt",
+      providerId: "voxa3d",
+      prompt: "穿着铠甲的英雄战士",
+      skipReferenceImage: true,
+      collectionOptions: { manualOverride: "preserve_shape" },
+    },
+    signal,
+  );
+  expect(seenTextPrompts[0]).toBe("穿着铠甲的英雄战士");
+  expect(seenTextPrompts[0]).not.toMatch(/T-pose|no base|no pedestal/i);
+
+  // 3. 6-wheel off-road vehicle -> hero 100k, preserve_wheel_count (never 4-wheel template in ref image OR text_to_3d)
+  await runtime.generateModel3d(
+    {
+      projectId,
+      idempotencyKey: "intent-6x6-ref",
+      providerId: "voxa3d",
+      prompt: "六轮越野车",
+    },
+    signal,
+  );
+  expect(seenImagePrompts[2]).not.toMatch(/four distinct well-separated wheels/i);
+  expect(seenImagePrompts[2]).toMatch(/preserve the exact described wheel count/i);
+  expect(job("model3d", "intent-6x6-ref")?.model3dResume).toMatchObject({
+    assetProfile: "articulated-vehicle",
+    assetTier: "hero",
+    targetPolycount: 100_000,
+  });
+
+  await runtime.generateModel3d(
+    {
+      projectId,
+      idempotencyKey: "intent-6x6-txt",
+      providerId: "voxa3d",
+      prompt: "六轮越野车",
+      skipReferenceImage: true,
+    },
+    signal,
+  );
+  expect(seenTextPrompts[1]).not.toMatch(/Four complete wheels/i);
+  expect(seenTextPrompts[1]).toMatch(/Keep the exact described wheel count/i);
+
+  // 4. Spaceship -> static + hero 100k, zero wheel clauses in ref image OR direct text_to_3d
+  await runtime.generateModel3d(
+    {
+      projectId,
+      idempotencyKey: "intent-ship-txt",
+      providerId: "voxa3d",
+      prompt: "星际飞船",
+      skipReferenceImage: true,
+    },
+    signal,
+  );
+  expect(seenTextPrompts[2]).toBe("星际飞船");
+  expect(job("model3d", "intent-ship-txt")?.model3dResume).toMatchObject({
+    assetProfile: "static",
+    assetTier: "hero",
+    targetPolycount: 100_000,
+  });
+
+  // 5. Mixed CN/EN negation: "kart driver，无车" with duplicate short T-pose -> canonical T-pose synthesized ONCE
+  await runtime.generateModel3d(
+    {
+      projectId,
+      idempotencyKey: "intent-driver-dedup-txt",
+      providerId: "voxa3d",
+      prompt: "kart driver，无车, natural upright T-pose facing forward",
+      skipReferenceImage: true,
+    },
+    signal,
+  );
+  expect(seenTextPrompts[3]?.toLowerCase()).not.toContain("natural upright t-pose");
+  expect(seenTextPrompts[3]?.match(/t-pose/gi)?.length).toBe(1);
+  expect(job("model3d", "intent-driver-dedup-txt")?.model3dResume).toMatchObject({
+    assetProfile: "animated-humanoid",
+    assetTier: "hero",
+    targetPolycount: 100_000,
+  });
+});

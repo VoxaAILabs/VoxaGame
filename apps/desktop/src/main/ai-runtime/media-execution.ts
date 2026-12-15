@@ -21,6 +21,7 @@ import {
   assertAmbientLoopFallbackAuthorized,
   assertMediaWaitBudget,
   audioCapabilityLabelZh,
+  buildVoxa3dReferenceImagePrompt,
   claimModel3dSubmission,
   classifyAudioProviderError,
   deriveAudioFallbackSubKey,
@@ -76,7 +77,6 @@ import {
   MediaJobFingerprintMismatchError,
   type MediaJobJournal,
   assertNoSymlinkPath,
-  classifyModel3dAssetTier,
   createRestrictedWorkspaceOps,
   ensureGlbDracoDecoderReady,
   resolveModel3dTargetPolycount,
@@ -92,6 +92,7 @@ import {
   migrateBuiltinImageModelRef,
   Model3dGenerationRequestSchema,
   MusicGenerationRequestSchema,
+  resolve3dAssetIntent,
   SfxGenerationRequestSchema,
   SfxGenerationResultSchema,
   TtsGenerationResultSchema,
@@ -104,6 +105,7 @@ import {
   type MediaOperationKind,
   type Model3dGenerationOutcome,
   type ProviderCatalogEntry,
+  type Resolved3dAssetIntent,
   type SfxGenerationResult,
   type SpeechAssetGenerationOutcome,
 } from "@pressmake/protocol";
@@ -2982,25 +2984,87 @@ export class DesktopMediaExecutor {
         if (!config) throw new Error(`服务商「${provider.displayName}」尚未保存 API Key。`);
         const idempotencyKey = MediaOperationIdSchema.parse(params.idempotencyKey);
         await ensureGlbDracoDecoderReady();
-        const resolvedAssetTier =
-          params.collectionOptions?.assetTier ??
-          classifyModel3dAssetTier({
-            outputPath: params.collectionOptions?.outputPath,
-            prompt: params.prompt,
-          });
-        const resolvedTargetPolycount = resolveModel3dTargetPolycount({
-          targetPolycount: params.targetPolycount ?? params.collectionOptions?.requestedPolycount,
-          assetTier: params.collectionOptions?.assetTier,
-          outputPath: params.collectionOptions?.outputPath,
+        const effectiveMode = params.mode ?? (params.referenceImage ? "image-to-3d" : "text-to-3d");
+        const explicitManualOverride = params.collectionOptions?.manualOverride;
+        const hasManualOverride =
+          explicitManualOverride !== undefined && explicitManualOverride !== "auto";
+        const explicitSlotProfile =
+          params.assetProfile ??
+          params.collectionOptions?.assetProfile ??
+          (params.rig === true ? "animated-humanoid" : undefined);
+        const explicitSlotRole =
+          params.collectionOptions?.slotRole ??
+          params.collectionOptions?.stageModel?.slot ??
+          (hasManualOverride ? undefined : params.collectionOptions?.outputPath);
+        const explicitTargetPolycount =
+          params.targetPolycount ?? params.collectionOptions?.requestedPolycount;
+        const baseIntent = resolve3dAssetIntent({
           prompt: params.prompt,
+          hasReferenceImage: Boolean(params.referenceImage) || effectiveMode === "image-to-3d",
+          ...(explicitSlotRole ? { slotRole: explicitSlotRole } : {}),
+          ...(explicitSlotProfile !== undefined ? { slotProfile: explicitSlotProfile } : {}),
+          ...(params.collectionOptions?.parentCategory !== undefined
+            ? { parentCategory: params.collectionOptions.parentCategory }
+            : {}),
+          ...(explicitManualOverride !== undefined ? { manualOverride: explicitManualOverride } : {}),
+          ...(explicitTargetPolycount !== undefined ? { explicitPolycount: explicitTargetPolycount } : {}),
+          ...(params.collectionOptions?.assetTier !== undefined
+            ? { explicitTier: params.collectionOptions.assetTier }
+            : {}),
         });
+        const effectivePreserveBaseOrShape =
+          params.collectionOptions?.preserveBaseOrShape ?? baseIntent.preserveBaseOrShape;
+        const effectiveStructure = effectivePreserveBaseOrShape
+          ? "static"
+          : (params.collectionOptions?.intentStructure ?? baseIntent.structure);
+        const effectiveWheelPolicy =
+          effectiveStructure === "articulated-wheels" && !effectivePreserveBaseOrShape
+            ? (params.collectionOptions?.wheelPolicy ?? baseIntent.wheelPolicy)
+            : "none";
+        const resolvedIntent: Resolved3dAssetIntent = {
+          ...baseIntent,
+          structure: effectiveStructure,
+          mappedCategory:
+            effectiveStructure === "humanoid-tpose"
+              ? "character"
+              : effectiveStructure === "articulated-wheels"
+                ? "vehicle"
+                : "prop",
+          assetProfile:
+            effectiveStructure === "humanoid-tpose"
+              ? "animated-humanoid"
+              : effectiveStructure === "articulated-wheels"
+                ? "articulated-vehicle"
+                : "static",
+          pose: effectiveStructure === "humanoid-tpose" ? "t-pose" : "none",
+          preserveBaseOrShape: effectivePreserveBaseOrShape,
+          wheelPolicy: effectiveWheelPolicy,
+        };
+        const resolvedAssetTier = resolvedIntent.assetTier;
+        const resolvedTargetPolycount =
+          explicitTargetPolycount !== undefined
+            ? resolveModel3dTargetPolycount({
+                targetPolycount: explicitTargetPolycount,
+                assetTier: resolvedAssetTier,
+                outputPath: params.collectionOptions?.outputPath,
+                prompt: params.prompt,
+              })
+            : resolvedIntent.targetPolycount;
+        const effectivePosePreset =
+          effectiveMode === "text-to-3d" &&
+          resolvedIntent.assetProfile === "animated-humanoid" &&
+          !resolvedIntent.preserveBaseOrShape
+            ? (params.posePreset ??
+                params.collectionOptions?.posePreset ??
+                (resolvedIntent.pose === "t-pose" ? "t-pose" : undefined))
+            : undefined;
         const request = Model3dGenerationRequestSchema.parse({
           idempotencyKey,
           providerAccountId: provider.id,
           prompt: params.prompt,
           providerId: provider.id,
           modelId,
-          mode: params.mode ?? (params.referenceImage ? "image-to-3d" : "text-to-3d"),
+          mode: effectiveMode,
           ...(params.referenceImage ? {
             referenceImage: {
               mediaType: params.referenceImage.mediaType,
@@ -3011,16 +3075,11 @@ export class DesktopMediaExecutor {
           ...(params.skipReferenceImage !== undefined ? { skipReferenceImage: params.skipReferenceImage } : {}),
           targetPolycount: resolvedTargetPolycount,
           assetTier: resolvedAssetTier,
-          ...(params.assetProfile !== undefined
-            ? { assetProfile: params.assetProfile }
-            : params.collectionOptions?.assetProfile !== undefined
-              ? { assetProfile: params.collectionOptions.assetProfile }
-              : {}),
-          ...(params.posePreset !== undefined
-            ? { posePreset: params.posePreset }
-            : params.collectionOptions?.posePreset !== undefined
-              ? { posePreset: params.collectionOptions.posePreset }
-              : {}),
+          assetProfile: resolvedIntent.assetProfile,
+          preserveBaseOrShape: resolvedIntent.preserveBaseOrShape,
+          wheelPolicy: resolvedIntent.wheelPolicy,
+          intentStructure: resolvedIntent.structure,
+          ...(effectivePosePreset !== undefined ? { posePreset: effectivePosePreset } : {}),
           texture: params.texture ?? true,
           pbr: params.pbr ?? true,
           rig: params.rig ?? false,
@@ -3049,10 +3108,19 @@ export class DesktopMediaExecutor {
               const refSecrets = imageTarget.apiKey ? [...secrets, imageTarget.apiKey] : secrets;
               const safeRefText = (text: string) =>
                 redactMediaProviderText(redactSecrets(text, refSecrets), refSecrets);
+              const resolvedRefPrompt = buildVoxa3dReferenceImagePrompt({
+                prompt: params.prompt,
+                intent: resolvedIntent,
+                ...(effectivePosePreset !== undefined ? { posePreset: effectivePosePreset } : {}),
+                ...(params.rig !== undefined ? { rig: params.rig } : {}),
+                ...(params.collectionOptions?.outputPath ? { outputPath: params.collectionOptions.outputPath } : {}),
+                ...(params.artDirection !== undefined ? { artDirection: params.artDirection } : {}),
+              });
               voxaReferenceImage = {
                 available: true,
                 ...(params.artDirection !== undefined ? { artDirection: params.artDirection } : {}),
-                generate: async ({ prompt: refPrompt, aspectRatio, jobId, signal: refSignal }) => {
+                intent: resolvedIntent,
+                generate: async ({ aspectRatio, jobId, signal: refSignal }) => {
                   const execRefSignal = refSignal ?? signal;
                   execRefSignal.throwIfAborted();
                   this.authorize(params.projectId, "model3d", vendor, slot);
@@ -3063,7 +3131,7 @@ export class DesktopMediaExecutor {
                       providerId: imageTarget.provider.id,
                       ...(imageTarget.provider.baseUrl ? { baseUrl: imageTarget.provider.baseUrl } : {}),
                       ...(imageTarget.apiKey ? { apiKey: imageTarget.apiKey } : {}),
-                      prompt: refPrompt,
+                      prompt: resolvedRefPrompt.prompt,
                       ...(imageTarget.modelId ? { model: imageTarget.modelId } : {}),
                       aspectRatio,
                       transparentBackground: false,
