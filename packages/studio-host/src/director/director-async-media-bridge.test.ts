@@ -240,7 +240,8 @@ describe("DirectorAsyncMediaBridge — project-level async jobs, provenance & un
     });
     await lateStarted;
     const closing = bridge.close(); releaseLate(); await closing;
-    expect(bridge.getJob(late.jobs[0]!.jobId)?.status).toBe("candidate_ready");
+    expect(bridge.getJob(late.jobs[0]!.jobId)?.status).toBe("quarantined");
+    expect(bridge.getReadyCandidates(opened.project.projectId).some(item => item.jobId === late.jobs[0]!.jobId)).toBe(false);
     expect(bridge.listJournalRecords(opened.project.projectId).find((r) => r.collectionOptions?.outputPath === "assets/director/late.png")?.status).toBe("completed");
   });
 
@@ -279,4 +280,59 @@ describe("DirectorAsyncMediaBridge — project-level async jobs, provenance & un
     expect(enqueued.jobs[0]!.provenance.source).toBe("fallback_procedural");
     expect(enqueued.jobs[0]!.fallback).toBe("Procedural warm rice-paper texture");
   });
+});
+
+it("reserves only authorized paid slots, quarantines a changed baseline and never replaces manual bytes", async () => {
+  const { mediaPermissionDigest } = await import("@pressmake/core");
+  const projectDir = await makeTempDir("voxa-reservations-");
+  const staged = await makeTempDir("voxa-staged-");
+  await initStudioProject({ targetDir: projectDir, name: "Study", engineId: "three-3d", skeletonId: "blank", playtestSuiteVersion: "2.0.0" });
+  const { project, store, ledger } = await openStudioProject({ projectDir, playtest: makeStubPlaytest() });
+  const journal = new MediaJobJournal(path.join(projectDir, ".pressmake", "media.sqlite"));
+  const bridge = new DirectorAsyncMediaBridge({ journal });
+  cleanups.push(async () => { await bridge.close(); journal.close(); ledger.close(); });
+  await mkdir(path.join(staged, "src"));
+  await mkdir(path.join(staged, "assets"));
+  await writeFile(path.join(staged, "src/assets.manifest.json"), await readFile(path.join(projectDir, "src/assets.manifest.json")));
+  const policy = { version: 1 as const, rules: [{ source: "image" as const, effect: "allow" as const, origin: "approved" as const, evidence: "authorized" }] };
+  let baselineDigest = "a".repeat(64);
+  const readLease = (slot: string, outputPath: string) => ({
+    policy, baselineDigest,
+    authorization: {
+      projectId: project.projectId, kind: "image" as const, creationJobId: "create", intentVersion: 1, slot, outputPath, model: "one", providerId: "studio",
+      providerAccountId: "account", policyDigest: mediaPermissionDigest(policy)!, reserveMicros: 100, budgetMicros: 200,
+    },
+  });
+  const bytes = encodePngRgba({ width: 2, height: 2, rgba: new Uint8Array(16).fill(210) });
+  const generateImage = vi.fn(async () => {
+    if (generateImage.mock.calls.length === 1) baselineDigest = "b".repeat(64);
+    return { outcome: "completed" as const, provider: "studio", model: "one", bytes, costUsd: 0.0001, mediaType: "image/png" as const };
+  });
+  const mediaProviderFactory = (): StudioMediaProviderHandle => ({
+    providerAccountId: "account", modelName: "one",
+    provider: { id: "studio", displayName: "Studio", kind: "byok-http", guaranteesIdempotencyKeyDedup: true,
+      async isAvailable() { return true; }, generateImage },
+  });
+  const enqueue = async (id: string, authorized = true) => {
+    const result = bridge.enqueuePlannedArtwork({
+      projectId: project.projectId, ledger, store, mediaProviderFactory,
+      assetPlan: [{ id, kind: "image", role: "pattern", fallback: "solid", targetPath: "assets/" + id + ".png" }],
+      ...(authorized ? { readLease } : {}),
+    });
+    return bridge.waitForJob(result.jobs[0]!.jobId);
+  };
+  expect((await enqueue("denied", false)).status).toBe("failed");
+  expect(generateImage).not.toHaveBeenCalled();
+  expect((await enqueue("first")).status).toBe("quarantined");
+  const ready = await enqueue("second");
+  expect(ready.status, ready.errorMessage).toBe("candidate_ready");
+  expect(Object.isFrozen(ready.change)).toBe(true);
+  expect((await enqueue("second")).jobId).toBe(ready.jobId);
+  await writeFile(path.join(staged, ready.targetPath), "manual");
+  await expect(bridge.adoptReadyCandidate({ jobId: ready.jobId, workspaceDir: staged })).rejects.toThrow();
+  expect(bridge.getJob(ready.jobId)?.status).toBe("quarantined");
+  expect(await readFile(path.join(staged, ready.targetPath), "utf8")).toBe("manual");
+  expect((await enqueue("third")).status).toBe("failed");
+  expect(generateImage).toHaveBeenCalledTimes(2);
+  expect(journal.listJobs({ projectId: project.projectId })).toHaveLength(2);
 });

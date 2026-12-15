@@ -24,6 +24,8 @@ import {
   type MediaJobStatus,
   type Model3dResumeSettings,
 } from "@pressmake/protocol";
+import { computeCanonicalFingerprint } from "@pressmake/protocol/node";
+import { paidMediaOperationId } from "./stage-model.js";
 import { isProcessAlive } from "./lock.js";
 import { assertLocalNonNetworkRoot, assertNoSymlinkPathSync } from "./sandbox.js";
 
@@ -55,7 +57,25 @@ export type MediaJobClaimAction =
   | "in_progress"
   | "failed_terminal";
 
+/** Host-issued, never parsed from a project or a provider callback. All amounts
+ * are integer millionths of USD. Reservations survive unknown outcomes. */
+export interface PaidMediaAuthorization {
+  readonly projectId: string;
+  readonly kind: MediaJobKind;
+  readonly creationJobId: string;
+  readonly slot: string;
+  readonly intentVersion: number;
+  readonly policyDigest: string;
+  readonly providerId: string;
+  readonly providerAccountId: string;
+  readonly model: string;
+  readonly outputPath: string;
+  readonly reserveMicros: number;
+  readonly budgetMicros: number;
+}
+
 export interface MediaJobClaimInput {
+  paidAuthorization?: PaidMediaAuthorization;
   projectId: string;
   kind: MediaJobKind;
   providerId: string;
@@ -376,6 +396,16 @@ export class MediaJobJournal {
       CREATE INDEX IF NOT EXISTS idx_media_jobs_operation
         ON media_jobs(project_id, kind, idempotency_key);
 
+      CREATE TABLE IF NOT EXISTS paid_media (
+        project_id TEXT NOT NULL, creation_id TEXT NOT NULL, slot TEXT NOT NULL,
+        intent_version INTEGER NOT NULL, operation_id TEXT UNIQUE NOT NULL,
+        media_job_id TEXT UNIQUE NOT NULL REFERENCES media_jobs(job_id),
+        reserved INTEGER NOT NULL, budget INTEGER NOT NULL, authorization TEXT NOT NULL,
+        quarantined INTEGER NOT NULL DEFAULT 0,
+        policy_digest TEXT NOT NULL, cas_version INTEGER NOT NULL, revision INTEGER NOT NULL,
+        cancelled INTEGER NOT NULL DEFAULT 0, intake_hash TEXT, adopted_digest TEXT,
+        PRIMARY KEY(project_id, creation_id, slot, intent_version)
+      );
       CREATE TABLE IF NOT EXISTS stage_models (
         project_id TEXT NOT NULL, creation_id TEXT NOT NULL,
         media_job_id TEXT UNIQUE NOT NULL REFERENCES media_jobs(job_id),
@@ -492,10 +522,63 @@ export class MediaJobJournal {
     return rows[0] ? mapJobRow(rows[0]) : null;
   }
 
-  /** A single durable paid subject per creation. An inbox notification never owns this grant. */
-  stageModel(projectId: string, scope: StageModelScope) {
-    const row = this.db.prepare("SELECT * FROM stage_models WHERE project_id=? AND creation_id=?")
-      .get(projectId, scope.creationJobId);
+  private reservePaid(job: MediaJobRecord, grant: PaidMediaAuthorization): void {
+    const { projectId, kind, collectionOptions: options } = job;
+    const stage = options?.stageModel;
+    if (projectId !== grant.projectId || kind !== grant.kind ||
+        requireSafeIdentity(grant.creationJobId, "creationJobId") !== grant.creationJobId ||
+        requireSafeIdentity(grant.slot, "slot") !== grant.slot ||
+        !isValidSha256Hex(grant.policyDigest) || grant.providerId !== job.providerId ||
+        grant.providerAccountId !== job.providerAccountId || grant.model !== job.model ||
+        grant.outputPath !== options?.outputPath || options.expectedOutputBaseHash !== null ||
+        ![grant.intentVersion, grant.reserveMicros, grant.budgetMicros].every(n => Number.isSafeInteger(n) && n > 0) ||
+        job.idempotencyKey !== paidMediaOperationId(projectId, kind, grant) ||
+        (kind === "model3d" && (!stage || stage.slot !== grant.slot || stage.creationJobId !== grant.creationJobId ||
+          stage.policyDigest !== grant.policyDigest)) || (kind !== "model3d" && stage)) {
+      throw new MediaJobConflictError("Invalid paid operation authorization");
+    }
+    if (kind === "model3d" && this.db.prepare("SELECT 1 FROM stage_models WHERE project_id=? AND creation_id=?")
+        .get(projectId, grant.creationJobId)) throw new MediaJobConflictError("Legacy single-operation grant already used");
+    const budget = this.db.prepare(`
+      SELECT MIN(budget) AS cap, SUM(MAX(reserved, cost_usd * 1000000)) AS used,
+        MAX(CASE WHEN slot=? THEN intent_version ELSE 0 END) AS latest, MAX(cancelled) AS cancelled
+      FROM paid_media JOIN media_jobs ON media_jobs.job_id=paid_media.media_job_id
+      WHERE paid_media.project_id=? AND creation_id=?
+    `).get(grant.slot, projectId, grant.creationJobId)!;
+    if (budget.cancelled || Number(budget.latest) >= grant.intentVersion ||
+        (budget.cap !== null && budget.cap !== grant.budgetMicros) ||
+        Number(budget.used) > grant.budgetMicros - grant.reserveMicros) {
+      throw new MediaJobConflictError("Paid budget exceeded, cancelled or stale intent");
+    }
+    this.db.prepare(`INSERT INTO paid_media(project_id, creation_id, slot, intent_version, operation_id,
+      media_job_id, reserved, budget, policy_digest, authorization, cas_version, revision)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`).run(projectId, grant.creationJobId, grant.slot, grant.intentVersion,
+        job.idempotencyKey, job.jobId, grant.reserveMicros, grant.budgetMicros, grant.policyDigest,
+        computeCanonicalFingerprint(grant), stage?.casVersion ?? 0, stage?.revision ?? 0);
+  }
+
+  quarantinePaidJob(jobId: string): void {
+    this.db.prepare("UPDATE paid_media SET quarantined=1 WHERE media_job_id=?").run(jobId);
+  }
+
+  /** Recheck before dispatch and again before collection. Superseded jobs remain billable history. */
+  assertPaidAuthorization(jobId: string, grant: PaidMediaAuthorization): void {
+    const row = this.db.prepare(`SELECT authorization FROM paid_media p WHERE media_job_id=? AND cancelled=0 AND quarantined=0
+      AND NOT EXISTS (SELECT 1 FROM paid_media n WHERE n.project_id=p.project_id AND n.creation_id=p.creation_id
+        AND n.slot=p.slot AND n.intent_version>p.intent_version)`).get(jobId);
+    if (!row || row.authorization !== computeCanonicalFingerprint(grant)) {
+      throw new MediaJobConflictError("Expired or mismatched paid authorization");
+    }
+  }
+
+  /** Legacy callers can see only their single grant. Paid slots require the exact operation. */
+  stageModel(projectId: string, scope: StageModelScope, operationId?: string) {
+    const row = operationId
+      ? this.db.prepare(`SELECT * FROM paid_media p WHERE project_id=? AND creation_id=? AND operation_id=? AND quarantined=0
+          AND NOT EXISTS (SELECT 1 FROM paid_media n WHERE n.project_id=p.project_id AND n.creation_id=p.creation_id
+            AND n.slot=p.slot AND n.intent_version>p.intent_version)`).get(projectId, scope.creationJobId, operationId)
+      : this.db.prepare("SELECT * FROM stage_models WHERE project_id=? AND creation_id=?")
+        .get(projectId, scope.creationJobId);
     if (!row) return null;
     if (row.cancelled || row.cas_version !== scope.casVersion || row.revision !== scope.revision ||
         row.policy_digest !== scope.policyDigest || scope.policyVersion !== 1) {
@@ -514,30 +597,37 @@ export class MediaJobJournal {
 
   recordStageIntake(projectId: string, scope: StageModelScope, operationId: string, hash: string) {
     this.runTransaction(() => {
-      const grant = this.stageModel(projectId, scope);
-      if (!grant || grant.job.idempotencyKey !== operationId || grant.job.status !== "completed" ||
+      const paid = this.stageModel(projectId, scope, operationId);
+      const grant = paid ?? this.stageModel(projectId, scope);
+      if (!grant || (paid && paid.job.contentHash !== hash) || (grant.intakeHash && grant.intakeHash !== hash) ||
+          grant.job.idempotencyKey !== operationId || grant.job.status !== "completed" ||
           !isValidSha256Hex(hash) || grant.adoptedDigest) throw new MediaJobConflictError("Invalid model intake");
-      this.db.prepare("UPDATE stage_models SET intake_hash=? WHERE media_job_id=?").run(hash, grant.job.jobId);
+      this.db.prepare(paid ? "UPDATE paid_media SET intake_hash=? WHERE media_job_id=?" : "UPDATE stage_models SET intake_hash=? WHERE media_job_id=?").run(hash, grant.job.jobId);
     });
   }
 
   /** Only a verified Host publication can advance the lease to the next candidate. */
-  advanceStageModel(projectId: string, scope: StageModelScope, next: { casVersion: number; revision: number; adoptedDigest?: string }) {
+  advanceStageModel(projectId: string, scope: StageModelScope, next: { casVersion: number; revision: number; adoptedDigest?: string }, operationId?: string) {
     this.runTransaction(() => {
-      const grant = this.stageModel(projectId, scope);
+      const grant = this.stageModel(projectId, scope, operationId);
+      if (operationId && (!grant || grant.adoptedDigest)) throw new MediaJobConflictError("Expired paid stage grant");
       if (!grant) return;
       if (next.casVersion !== scope.casVersion + 1 || next.revision !== scope.revision + 1 ||
           (next.adoptedDigest && (!grant.intakeHash || !isValidSha256Hex(next.adoptedDigest)))) {
         throw new MediaJobConflictError("Unverified model handoff");
       }
-      this.db.prepare("UPDATE stage_models SET cas_version=?, revision=?, adopted_digest=? WHERE media_job_id=?")
+      this.db.prepare(operationId ? "UPDATE paid_media SET cas_version=?, revision=?, adopted_digest=? WHERE media_job_id=?" :
+        "UPDATE stage_models SET cas_version=?, revision=?, adopted_digest=? WHERE media_job_id=?")
         .run(next.casVersion, next.revision, next.adoptedDigest ?? null, grant.job.jobId);
     });
   }
 
   cancelStageModel(projectId: string, creationJobId: string) {
     // Revoke local collection, without falsely claiming the remote provider cancelled.
-    this.db.prepare("UPDATE stage_models SET cancelled=1 WHERE project_id=? AND creation_id=?").run(projectId, creationJobId);
+    this.runTransaction(() => {
+      this.db.prepare("UPDATE stage_models SET cancelled=1 WHERE project_id=? AND creation_id=?").run(projectId, creationJobId);
+      this.db.prepare("UPDATE paid_media SET cancelled=1 WHERE project_id=? AND creation_id=?").run(projectId, creationJobId);
+    });
   }
 
   listJobs(filter?: MediaJobListFilter): MediaJobRecord[] {
@@ -599,7 +689,10 @@ export class MediaJobJournal {
       : null;
 
     return this.runTransaction(() => {
-      const existing = input.operationScoped
+      const paid = input.paidAuthorization;
+      const reservation = this.db.prepare("SELECT media_job_id FROM paid_media WHERE operation_id=?").get(idempotencyKey);
+      if (reservation && !paid) throw new MediaJobConflictError("Paid authorization required");
+      const existing = paid || input.operationScoped
         ? this.getJobByOperationId(projectId, kind, idempotencyKey)
         : this.getJobByKey({ projectId, kind, providerAccountId, idempotencyKey });
       const now = new Date().toISOString();
@@ -661,13 +754,31 @@ export class MediaJobJournal {
             collectionOptions ? JSON.stringify(collectionOptions) : null,
           );
         const scope = collectionOptions?.stageModel;
-        if (scope) {
+        if (paid) {
+          this.reservePaid(created, paid);
+        } else if (scope) {
+          if (this.db.prepare("SELECT 1 FROM paid_media p JOIN media_jobs m ON m.job_id=p.media_job_id WHERE p.project_id=? AND creation_id=? AND m.kind='model3d'").get(projectId, scope.creationJobId)) {
+            throw new MediaJobConflictError("Creation already has explicit paid slots");
+          }
           if (kind !== "model3d" || !collectionOptions?.outputPath || collectionOptions.expectedOutputBaseHash !== null ||
               this.stageModel(projectId, scope)) throw new MediaJobConflictError("Use the original stage model operation");
           this.db.prepare("INSERT INTO stage_models(project_id,creation_id,media_job_id,policy_digest,cas_version,revision) VALUES (?,?,?,?,?,?)")
             .run(projectId, scope.creationJobId, created.jobId, scope.policyDigest, scope.casVersion, scope.revision);
         }
         return { action: "submit", job: created };
+      }
+
+      if (paid) {
+        this.assertPaidAuthorization(existing.jobId, paid);
+        if (existing.requestFingerprint !== requestFingerprint || existing.providerAccountId !== providerAccountId ||
+            existing.providerId !== providerId || existing.model !== model ||
+            computeCanonicalFingerprint(existing.collectionOptions) !== computeCanonicalFingerprint(collectionOptions)) {
+          throw new MediaJobFingerprintMismatchError(idempotencyKey);
+        }
+        if (collectionOptions?.stageModel && !this.stageModel(projectId, collectionOptions.stageModel, idempotencyKey)) {
+          throw new MediaJobConflictError("Expired paid model grant");
+        }
+        return this.resolveExistingClaim(existing, now);
       }
 
       const compatibleLegacyRow = !existing.model3dResume && existing.requestFingerprint === input.legacyRequestFingerprint;
@@ -708,7 +819,10 @@ export class MediaJobJournal {
     const ownerPid = normalizeOwnerPid(params.ownerPid);
     return this.runTransaction(() => {
       const existing = this.requireExistingJob(jobId);
-      if (existing.status !== "queued" || existing.version !== params.expectedVersion) {
+      if (this.db.prepare(`SELECT 1 FROM paid_media p WHERE media_job_id=? AND (cancelled=1 OR quarantined=1 OR EXISTS
+          (SELECT 1 FROM paid_media n WHERE n.project_id=p.project_id AND n.creation_id=p.creation_id AND n.slot=p.slot
+           AND n.intent_version>p.intent_version))`).get(jobId) ||
+          existing.status !== "queued" || existing.version !== params.expectedVersion) {
         return { claimed: false, job: existing };
       }
       const now = new Date().toISOString();
@@ -1125,7 +1239,11 @@ export class MediaJobJournal {
       const nextVersion = existing.version + 1;
       const nextLocalPath = localPath ?? existing.localPath;
       const nextProviderJobId = providerJobId ?? existing.providerJobId;
-      const nextCostUsd = params.costUsd ?? existing.costUsd;
+      const nextCostUsd = Math.max(params.costUsd ?? 0, existing.costUsd);
+      // Retain evidence of a charge even if it exceeded the host reservation.
+      // Such a result may not be promoted into a live slot.
+      this.db.prepare("UPDATE paid_media SET quarantined=1 WHERE media_job_id=? AND reserved < ?")
+        .run(jobId, nextCostUsd * 1_000_000);
       const nextResultJson = resultJson ?? existing.resultJson;
 
       const res = this.db

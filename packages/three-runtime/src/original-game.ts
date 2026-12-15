@@ -327,6 +327,9 @@ export interface OriginalThreeGameContext<
   reset(seed?: number, autoPlay?: boolean): OriginalGameSnapshot;
 }
 
+// Existing native loops may attach observation without mounting either game shell.
+export { observeSelfManagedWorld, type WorldObservationHooks } from "./scene-probe.js";
+
 export interface OriginalThreeGameOptions<
   TConfig extends Record<string, number | boolean> = Record<string, number | boolean>,
   SelfManaged extends boolean = boolean,
@@ -1145,8 +1148,8 @@ export function createOriginalThreeGame<
         ? Math.max(MAX_FIXED_SUBSTEPS, Math.ceil(simulationHz / 12))
         : MAX_FIXED_SUBSTEPS;
   const shell = options.preCreatedShell ?? createThreeGameShell({
-    ...(options.lookSpec !== undefined ? { lookSpec: options.lookSpec } : {}),
     ...(options.shellOptions ?? {}),
+    ...(lookSpec !== undefined ? { lookSpec } : {}),
     selfManagedWorld,
     ...(scaffoldRecipe && lookSpec == null ? {
       world: { ...resolveShellOptionsFromArtRecipe(scaffoldRecipe), ...options.shellOptions?.world },
@@ -3495,8 +3498,8 @@ export async function mountOriginalThreeGame<
   const bindStarterLiveRecipe = Boolean(scaffoldRecipe && !options.runtimeSession);
 
   const asyncShellOpts: AsyncThreeGameShellOptions = {
-    ...(options.lookSpec !== undefined ? { lookSpec: options.lookSpec } : {}),
     ...(options.shellOptions ?? {}),
+    ...(lookSpec !== undefined ? { lookSpec } : {}),
     selfManagedWorld,
     ...(scaffoldRecipe && lookSpec == null
       ? {

@@ -392,3 +392,9 @@ describe("blender-sandbox REAL Blender + macOS Seatbelt verification", () => {
     45_000,
   );
 });
+
+it("keeps static rejection codes and reports the source line", () => {
+  expect(checkBlenderPythonScriptSafety("# safe\n\nimport socket\n")).toMatchObject({
+    ok: false, firstViolationLine: 3, violations: ["FORBIDDEN_IMPORT:socket"],
+  });
+});

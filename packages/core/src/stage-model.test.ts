@@ -51,3 +51,34 @@ it("requires the same verified GLB in each action camera", () => {
   expect(test("b".repeat(64))).toBe(false);
   expect(test(hash)).toBe(true);
 });
+
+it("requires explicit separate slots, preserves the creation cap and rejects stale paid intake", () => {
+  const journal = new MediaJobJournal(":memory:");
+  const policy = creatorMediaPolicy("Allow external models");
+  const scope = modelScope("creation", policy, 0, 0, true)!;
+  const plan = (slot: string, intentVersion = 1) => {
+    const { operationId, outputPath } = stageModelPlan(scope, slot, { projectId: "project", intentVersion });
+    return { projectId: "project", kind: "model3d" as const, requestFingerprint: "a".repeat(64),
+      model: "one", providerId: "vendor", providerAccountId: "account", idempotencyKey: operationId,
+      paidAuthorization: { projectId: "project", kind: "model3d" as const, slot, intentVersion, creationJobId: scope.creationJobId, policyDigest: scope.policyDigest,
+        providerId: "vendor", model: "one", providerAccountId: "account", reserveMicros: 25, budgetMicros: 75, outputPath },
+      collectionOptions: { stageModel: { ...scope, slot, source: "external-model3d" as const }, outputPath, expectedOutputBaseHash: null } };
+  };
+  try {
+    const a = plan("a"), b = plan("b");
+    const first = journal.claimSubmission(a);
+    expect(journal.claimSubmission(b).action).toBe("submit");
+    expect(permittedStageModel(journal, "project", policy, scope)).toBeNull();
+    expect(permittedStageModel(journal, "project", policy, scope, a.idempotencyKey)?.slot).toBe("a");
+    expect(journal.claimSubmission(a).action).toBe("in_progress");
+    journal.recordCompleted(first.job.jobId, { contentHash: "b".repeat(64), mediaType: "model/gltf-binary" });
+    expect(() => journal.recordStageIntake("project", scope, a.idempotencyKey, "c".repeat(64))).toThrow();
+    journal.recordStageIntake("project", scope, a.idempotencyKey, "b".repeat(64));
+    expect(journal.claimSubmission(plan("a", 2)).action).toBe("submit");
+    expect(() => journal.claimSubmission(a)).toThrow();
+    expect(() => journal.claimSubmission(plan("extra"))).toThrow(/budget/);
+    expect(journal.listJobs({ projectId: "project" })).toHaveLength(3);
+    journal.cancelStageModel("project", scope.creationJobId);
+    expect(() => journal.claimSubmission(b)).toThrow();
+  } finally { journal.close(); }
+});

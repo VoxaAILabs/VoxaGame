@@ -58,7 +58,7 @@ import {
   resolveWorkspacePath,
 } from "./sandbox.js";
 
-export const BLENDER_RUNNER_VERSION = "blender-asset-runner-v3";
+export const BLENDER_RUNNER_VERSION = "blender-asset-runner-v4";
 export const BLENDER_RUNNER_OPTIMIZER_VERSION = `${BLENDER_GLB_OPTIMIZER_VERSION}/${BLENDER_RUNNER_VERSION}`;
 
 export const BLENDER_SUPPORTED_RECIPES: readonly BlenderLibraryRecipeId[] = [
@@ -1010,7 +1010,7 @@ def main():
     elif mode == "sandboxed-script":
         script_path = spec["scriptFilePath"]
         expected_sha = spec.get("scriptSourceSha256")
-        with open(script_path, "r", encoding="utf-8") as fp:
+        with open(script_path, "r", encoding="utf-8", newline="") as fp:
             source_text = fp.read()
         tree = pm_verify_sandboxed_script_ast(source_text, expected_sha)
         code_obj = compile(tree, "<sandboxed-script>", "exec")
@@ -1028,6 +1028,7 @@ def main():
             "Euler": Euler,
             "PM_OUTPUT_DIR": out_dir,
             "PM_SEED": int(spec.get("seed", 0)),
+            "PM_INPUTS": spec.get("inputs") or {},
             "PM_PARAMS": spec.get("recipeParams") or {},
         }
         exec(code_obj, safe_globals, safe_globals)
@@ -1087,7 +1088,135 @@ export interface LocalBlenderExecutorOptions {
   resolveSeatbeltBinary?: () => string | undefined;
 }
 
+type ParamRule = {
+  type: "number" | "integer" | "boolean" | "rgb" | "enum";
+  default: unknown;
+  min?: number;
+  max?: number;
+  values?: string[];
+  whenVariant?: string;
+};
+const size = (value: number): ParamRule => ({ type: "number", default: value, min: 0.001, max: 10000 });
+const recipeRules: Record<BlenderLibraryRecipeId, Record<string, ParamRule>> = {
+  "hero-sports-car-lod0": {
+    subsurfLevels: { type: "integer", default: 2, min: 0, max: 3 },
+    wheelSegments: { type: "integer", default: 40, min: 24, max: 64 },
+    paintColor: { type: "rgb", default: [0.06, 0.34, 0.78] },
+  },
+  "hero-character-rigged": { heightMeters: { type: "number", default: 1.78, min: 1.2, max: 2.4 } },
+  "architectural-facade-block": {
+    stories: { type: "integer", default: 4, min: 2, max: 12 },
+    bays: { type: "integer", default: 4, min: 2, max: 8 },
+    width: size(12), depth: size(6), storyHeight: size(3.2), groundHeight: size(4),
+  },
+  "street-prop-hero": {
+    variant: { type: "enum", default: "street-lamp", values: ["street-lamp", "vending-machine", "traffic-gantry"] },
+    spanMeters: { ...size(8), whenVariant: "traffic-gantry" },
+    heightMeters: { ...size(6.2), whenVariant: "traffic-gantry" },
+  },
+  "terrain-cliff-setpiece": {
+    width: size(16), depth: size(10), cliffHeight: size(8.5),
+    strataCount: { type: "integer", default: 5, min: 3, max: 10 },
+    hasWaterfall: { type: "boolean", default: true }, hasRiverbank: { type: "boolean", default: true },
+  },
+};
+
+export function resolveBlenderParams(order: BlenderAssetJobOrder) {
+  const supplied = order.recipeParams ?? {};
+  if (Buffer.byteLength(canonicalJson(supplied)) > 64 * 1024) throw new Error("Parameter byte limit exceeded");
+  const supportedParams = order.mode === "parametric-library" ? structuredClone(recipeRules[order.recipeId!]) : {};
+  const adoptedParams: Record<string, unknown> = {};
+  const ignoredParams: string[] = [];
+  if (order.mode === "sandboxed-script") return { adoptedParams: structuredClone(supplied), ignoredParams, supportedParams };
+  for (const [key, value] of Object.entries(supplied)) {
+    const rule = Object.hasOwn(supportedParams, key) ? supportedParams[key] : undefined;
+    if (!rule || (rule.whenVariant && supplied.variant !== rule.whenVariant)) {
+      ignoredParams.push(key);
+      continue;
+    }
+    const valid = rule.type === "boolean" ? typeof value === "boolean"
+      : rule.type === "enum" ? typeof value === "string" && rule.values!.includes(value)
+      : rule.type === "rgb" ? Array.isArray(value) && value.length === 3 &&
+        value.every(v => typeof v === "number" && Number.isFinite(v) && v >= 0 && v <= 1)
+      : typeof value === "number" && Number.isFinite(value) && value >= rule.min! && value <= rule.max! &&
+        (rule.type !== "integer" || Number.isInteger(value));
+    if (!valid) throw new Error("Invalid recipeParams." + key + " expected " + JSON.stringify(rule));
+    adoptedParams[key] = key === "wheelSegments" ? Math.ceil(Number(value) / 4) * 4 : value;
+  }
+  return { adoptedParams, ignoredParams: ignoredParams.sort(), supportedParams };
+}
+
+export interface BlenderSourceOptions {
+  readonly scriptPath?: string;
+  readonly scriptSource?: string;
+  /** Maps logical PM_INPUTS names to workspace-relative data files. */
+  readonly inputs?: Readonly<Record<string, string>>;
+  /** Partial overrides for a rerun. */
+  readonly params?: Readonly<Record<string, unknown>>;
+}
+
+export async function prepareBlenderSource(raw: BlenderAssetJobOrder, options: BlenderSourceOptions & {
+  workspaceDir: string; signal?: AbortSignal; inputData?: ReadonlyMap<string, Uint8Array>;
+}) {
+  const { scriptPath, inputs, signal, workspaceDir } = options;
+  const order = structuredClone(raw);
+  if (options.params) order.recipeParams = { ...order.recipeParams, ...options.params };
+  let scriptSource = options.scriptSource;
+  if (scriptPath !== undefined && scriptSource !== undefined) throw new Error("Specify only one script source");
+  if (order.mode !== "sandboxed-script" && (scriptPath !== undefined || inputs || scriptSource !== undefined)) {
+    throw new Error("Source files require sandboxed-script mode");
+  }
+  const read = async (rel: string, limit: number) => {
+    const safe = assertSafeRelativePosixPath(rel);
+    const file = await resolveWorkspacePath(workspaceDir, safe);
+    const bytes = await readRegularFileBounded(file, limit, signal);
+    if (await resolveWorkspacePath(workspaceDir, safe) !== file) throw new Error("Source path changed");
+    return bytes;
+  };
+  if (scriptPath !== undefined) {
+    if (!/\.py$/i.test(scriptPath)) throw new Error("Expected a relative .py source");
+    const bytes = await read(scriptPath, 1024 * 1024);
+    scriptSource = bytes.toString("utf8");
+    if (!Buffer.from(scriptSource).equals(bytes)) throw new Error("Invalid UTF-8 script");
+    const hash = sha256Hex(bytes);
+    if (order.scriptSourceSha256 !== undefined && order.scriptSourceSha256 !== hash) {
+      throw new Error(scriptPath + ": SCRIPT_SHA256_MISMATCH");
+    }
+    order.scriptSourceSha256 = hash;
+  }
+  const data = new Map<string, Buffer>();
+  if (inputs && options.inputData) throw new Error("Duplicate input manifest");
+  if (inputs || options.inputData) {
+    if (order.mode !== "sandboxed-script") throw new Error("Input data requires a script");
+    const names = (inputs ? Object.keys(inputs) : [...options.inputData!.keys()]).sort();
+    if (names.length > 32 || Object.keys(order.inputAssetHashes ?? {}).some(key => !names.includes(key))) {
+      throw new Error("Invalid Blender input manifest");
+    }
+    let remaining = 32 * 1024 * 1024;
+    for (const name of names) {
+      if (!/^[A-Za-z][\w.-]{0,79}$/.test(name) || Object.hasOwn(Object.prototype, name)) throw new Error("Invalid input name");
+      const bytes = inputs ? await read(inputs[name]!, remaining) : Buffer.from(options.inputData!.get(name)!);
+      if (bytes.length > remaining) throw new Error("Input byte limit exceeded");
+      remaining -= bytes.length;
+      const hash = sha256Hex(bytes);
+      const expected = order.inputAssetHashes?.[name];
+      if (expected !== undefined && hash !== expected) throw new Error("Input digest mismatch for " + name);
+      (order.inputAssetHashes ??= {})[name] = hash;
+      data.set(name, bytes);
+    }
+  }
+  const parsed = BlenderAssetJobOrderSchema.parse(order);
+  return { order: parsed, scriptSource, data, ...resolveBlenderParams(parsed) };
+}
+
+export type LocalBlenderReceipt = BlenderAssetJobReceipt & ReturnType<typeof resolveBlenderParams> & {
+  readonly scriptSourceSha256?: string;
+  readonly inputAssetHashes?: Record<string, string>;
+  readonly materializationKey: string;
+};
+
 export interface LocalBlenderAssetExecutor extends BlenderAssetExecutor {
+  runAssetJob(order: BlenderAssetJobOrder, ctx: RunBlenderAssetJobContext): Promise<LocalBlenderReceipt>;
   warmSandboxVerification(opts?: { signal?: AbortSignal }): Promise<BlenderCapabilityReport>;
   /** Clears cached capability probe so next call re-probes host Blender/sandbox. */
   resetCapabilityCache(): void;
@@ -1382,14 +1511,15 @@ export function createLocalBlenderExecutor(
 
   // Recheck the selected path, symlink target and file generation on every use.
   // A changed generation re-runs --version, exporter discovery and all OS probes.
+  async function identify(file: string) {
+    try {
+      const resolved = await realpath(file);
+      const st = await lstat(resolved, { bigint: true });
+      return [file, resolved, st.dev, st.ino, st.size, st.mtimeNs, st.ctimeNs].join(":");
+    } catch { return "missing:" + file; }
+  }
+
   async function fingerprint(report: BlenderCapabilityReport, selected: string, wrapper: string) {
-    const identify = async (file: string) => {
-      try {
-        const resolved = await realpath(file);
-        const st = await lstat(resolved, { bigint: true });
-        return [file, resolved, st.dev, st.ino, st.size, st.mtimeNs, st.ctimeNs].join(":");
-      } catch { return "missing:" + file; }
-    };
     const files = await Promise.all([identify(selected), identify(wrapper),
       ...(options.configuredBlenderPath ? [identify(options.configuredBlenderPath)] : [])]);
     return JSON.stringify([files, process.env.PATH, report.version, report.executablePath,
@@ -1480,18 +1610,28 @@ export function createLocalBlenderExecutor(
     return structuredClone(report);
   }
 
-  async function runAssetJob(
-    rawOrder: BlenderAssetJobOrder,
-    ctx: {
-      workspaceDir: string;
-      outputRelDir: string;
-      scriptSource?: string;
-      signal?: AbortSignal;
-      onProgress?: (stage: string, detail: string) => void;
-    },
-  ): Promise<BlenderAssetJobReceipt> {
+  async function runAssetJob(rawOrder: BlenderAssetJobOrder, ctx: RunBlenderAssetJobContext): Promise<LocalBlenderReceipt> {
+    const prepared = await prepareBlenderSource(rawOrder, ctx);
+    const { order, scriptSource, data, adoptedParams, ignoredParams, supportedParams } = prepared;
+    const outputRelDir = assertSafeRelativePosixPath(ctx.outputRelDir);
+    const receipt = await execute({ ...order, recipeParams: adoptedParams }, {
+      ...ctx, outputRelDir, ...(scriptSource !== undefined ? { scriptSource } : {}),
+    }, data);
+    const materializationKey = sha256Hex(canonicalJson({ jobKey: receipt.jobKey, outputRelDir }));
+    const warnings = [...receipt.warnings];
+    if (ignoredParams.length) warnings.push("Ignored recipeParams " + ignoredParams.join(", ") +
+      ". Supported parameters " + JSON.stringify(supportedParams));
+    // Keep the strict v1 wire shape. Local callers also receive structured diagnostics.
+    const result = { ...receipt, warnings } as LocalBlenderReceipt;
+    for (const [name, value] of Object.entries({ adoptedParams, ignoredParams, supportedParams,
+      materializationKey, scriptSourceSha256: order.scriptSourceSha256, inputAssetHashes: order.inputAssetHashes })) {
+      Object.defineProperty(result, name, { value, enumerable: false });
+    }
+    return result;
+  }
+
+  async function execute(order: BlenderAssetJobOrder, ctx: RunBlenderAssetJobContext, data: Map<string, Buffer>): Promise<BlenderAssetJobReceipt> {
     const startedAt = Date.now();
-    const order = BlenderAssetJobOrderSchema.parse(rawOrder);
     const platform = process.platform;
     const outputRelDir = assertSafeRelativePosixPath(ctx.outputRelDir);
 
@@ -1535,12 +1675,20 @@ export function createLocalBlenderExecutor(
     }
 
     const blenderVersion = capability.version ?? "unknown";
-    const jobKey = computeBlenderJobKey({
+    const contentKey = computeBlenderJobKey({
       order,
       platform,
       blenderVersion,
       optimizerVersion: BLENDER_RUNNER_OPTIMIZER_VERSION,
     });
+
+    // Library artifacts can still be materialized to other targets after verification.
+    // Script output identity also binds the specific output directory.
+    const jobKey = sha256Hex(canonicalJson({
+      contentKey, policy: capability.sandboxPolicyHash ?? null, sandbox: capability.sandboxMode,
+      executable: binaryPath ? await identify(binaryPath) : null, loader: sha256Hex(BLENDER_HOST_LOADER_PYTHON),
+      ...(order.mode === "sandboxed-script" ? { outputRelDir, inputs: [...data.keys()] } : {}),
+    }));
 
     // Strict fail-closed capability & sandbox gate BEFORE any workspace or journal writes
     if (!canRunBlenderJobMode(capability, order.mode) || !capability.executablePath) {
@@ -1589,7 +1737,7 @@ export function createLocalBlenderExecutor(
           platform,
           wallTimeMs: Date.now() - startedAt,
           errorCode: "SCRIPT_SECURITY_REJECTED",
-          errorMessage: `Sandboxed script failed pre-flight security check: ${staticCheck.violations.join("; ")}`,
+          errorMessage: `${ctx.scriptPath ?? ctx.sourceLabel ?? "<sandboxed-script>"}:${staticCheck.firstViolationLine ?? 1} failed pre-flight security check: ${staticCheck.violations.join("; ")}`,
         });
       }
     }
@@ -1720,6 +1868,13 @@ export function createLocalBlenderExecutor(
           await writeFile(scriptFilePath, ctx.scriptSource, "utf8");
         }
 
+        const inputs: Record<string, string> = {};
+        for (const [name, bytes] of data) {
+          ctx.signal?.throwIfAborted();
+          const file = path.join(inputDir, "input-" + name);
+          await writeFile(file, bytes, { flag: "wx", mode: 0o400 });
+          inputs[name] = file;
+        }
         await writeFile(hostLoaderPath, BLENDER_HOST_LOADER_PYTHON, "utf8");
         await writeFile(
           jobSpecPath,
@@ -1729,6 +1884,7 @@ export function createLocalBlenderExecutor(
             seed: order.seed,
             recipeId: order.recipeId,
             recipeParams: order.recipeParams ?? {},
+            inputs,
             blendFileName,
             rawGlbFileName,
             ...(scriptFilePath ? { scriptFilePath } : {}),
@@ -1851,6 +2007,8 @@ export function createLocalBlenderExecutor(
 
         if (runResult.code !== 0) {
           const combinedOut = `${runResult.stdout}\n${runResult.stderr}`.trim();
+          const line = [...combinedOut.matchAll(/<sandboxed-script>(?:", line |:)(\d+)/g)].at(-1)?.[1];
+          const location = line ? (ctx.scriptPath ?? ctx.sourceLabel ?? "<sandboxed-script>") + ":" + line + " " : "";
           const isPermissionBlock =
             /PermissionError|Operation not permitted|AST_FORBIDDEN_|SCRIPT_SHA256_MISMATCH/i.test(combinedOut);
           const status: Exclude<BlenderAssetJobStatus, "completed"> = isPermissionBlock
@@ -1865,7 +2023,7 @@ export function createLocalBlenderExecutor(
             platform,
             wallTimeMs: Date.now() - startedAt,
             errorCode: isPermissionBlock ? "SANDBOX_VIOLATION" : "BLENDER_EXIT_NONZERO",
-            errorMessage: `Blender exited with code ${String(runResult.code)}: ${combinedOut.slice(-600)}`,
+            errorMessage: `${location}Blender exited with code ${String(runResult.code)}: ${combinedOut.slice(-600)}`,
           });
           recordNonCompleted(status, receipt);
           return receipt;
@@ -2269,10 +2427,12 @@ export function createLocalBlenderExecutor(
   };
 }
 
-export interface RunBlenderAssetJobContext {
+export interface RunBlenderAssetJobContext extends BlenderSourceOptions {
+  /** Host-prepared bytes, rehashed before use. */
+  inputData?: ReadonlyMap<string, Uint8Array>;
+  sourceLabel?: string;
   workspaceDir: string;
   outputRelDir: string;
-  scriptSource?: string;
   signal?: AbortSignal;
   onProgress?: (stage: string, detail: string) => void;
   executorOptions?: LocalBlenderExecutorOptions;
@@ -2284,7 +2444,7 @@ export interface RunBlenderAssetJobContext {
 export async function runBlenderAssetJob(
   order: BlenderAssetJobOrder,
   ctx: RunBlenderAssetJobContext,
-): Promise<BlenderAssetJobReceipt> {
+): Promise<LocalBlenderReceipt> {
   const executor = createLocalBlenderExecutor(ctx.executorOptions);
   try {
     return await executor.runAssetJob(order, ctx);

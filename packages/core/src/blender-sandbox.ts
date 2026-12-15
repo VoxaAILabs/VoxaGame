@@ -62,6 +62,7 @@ export interface BlenderStaticScriptCheckResult {
   ok: boolean;
   sha256: string;
   violations: string[];
+  firstViolationLine?: number;
 }
 
 export interface BlenderOutputScanFile {
@@ -392,26 +393,32 @@ export function checkBlenderPythonScriptSafety(
   }
 
   const cleaned = stripPythonComments(scriptSource);
-  const importRegex = /^\s*(?:import\s+([^\n;]+)|from\s+([A-Za-z0-9_.]+)\s+import\b)/gm;
+  let firstViolation = Infinity;
+  const mark = (index: number) => { firstViolation = Math.min(firstViolation, index); };
+  const importRegex = /^[ \t]*(?:import\s+([^\n;]+)|from\s+([A-Za-z0-9_.]+)\s+import\b)/gm;
   let m: RegExpExecArray | null;
   while ((m = importRegex.exec(cleaned)) !== null) {
     if (m[1]) {
       for (const rawPart of m[1].split(",")) {
         const rootMod = rawPart.trim().split(/\s+as\s+/)[0]?.split(".")[0]?.trim() ?? "";
         if (FORBIDDEN_PYTHON_MODULES.has(rootMod)) {
+          mark(m.index);
           violations.push(`FORBIDDEN_IMPORT:${rootMod}`);
         }
       }
     } else if (m[2]) {
       const rootMod = m[2].split(".")[0]?.trim() ?? "";
       if (FORBIDDEN_PYTHON_MODULES.has(rootMod)) {
+        mark(m.index);
         violations.push(`FORBIDDEN_IMPORT:${rootMod}`);
       }
     }
   }
 
   for (const rule of FORBIDDEN_PYTHON_PATTERNS) {
-    if (rule.re.test(cleaned)) {
+    const match = rule.re.exec(cleaned);
+    if (match) {
+      mark(match.index);
       violations.push(rule.code);
     }
   }
@@ -420,6 +427,7 @@ export function checkBlenderPythonScriptSafety(
     ok: violations.length === 0,
     sha256,
     violations: [...new Set(violations)],
+    ...(Number.isFinite(firstViolation) ? { firstViolationLine: cleaned.slice(0, firstViolation).split("\n").length } : {}),
   };
 }
 
@@ -460,15 +468,15 @@ def pm_verify_sandboxed_script_ast(source_text, expected_sha256):
             for alias in node.names:
                 root = alias.name.split(".")[0]
                 if root in _PM_FORBIDDEN_MODULES:
-                    raise PermissionError(f"AST_FORBIDDEN_IMPORT:{root}")
+                    raise PermissionError(f"AST_FORBIDDEN_IMPORT:{root} at <sandboxed-script>:{node.lineno}")
         elif isinstance(node, _pm_ast.ImportFrom):
             if node.module:
                 root = node.module.split(".")[0]
                 if root in _PM_FORBIDDEN_MODULES:
-                    raise PermissionError(f"AST_FORBIDDEN_IMPORT:{root}")
+                    raise PermissionError(f"AST_FORBIDDEN_IMPORT:{root} at <sandboxed-script>:{node.lineno}")
         elif isinstance(node, _pm_ast.Call):
             if isinstance(node.func, _pm_ast.Name) and node.func.id in _PM_FORBIDDEN_BUILTINS:
-                raise PermissionError(f"AST_FORBIDDEN_CALL:{node.func.id}")
+                raise PermissionError(f"AST_FORBIDDEN_CALL:{node.func.id} at <sandboxed-script>:{node.lineno}")
             if isinstance(node.func, _pm_ast.Attribute):
                 # Only the two literal bpy collection expressions. Never allow generic .link or aliases.
                 collection_link = (node.func.attr == "link" and len(node.args) == 1 and not node.keywords
@@ -479,14 +487,14 @@ def pm_verify_sandboxed_script_ast(source_text, expected_sha256):
                     helper = "_pm_link_scene" if ".scene." in _pm_ast.unparse(node.func.value) else "_pm_link_active"
                     node.func = _pm_ast.copy_location(_pm_ast.Name(id=helper, ctx=_pm_ast.Load()), node.func)
                 elif node.func.attr in _PM_FORBIDDEN_OS_ATTRS:
-                    raise PermissionError(f"AST_FORBIDDEN_ATTR_CALL:{node.func.attr}")
+                    raise PermissionError(f"AST_FORBIDDEN_ATTR_CALL:{node.func.attr} at <sandboxed-script>:{node.lineno}")
         elif isinstance(node, _pm_ast.Attribute):
             if node.attr in {"__subclasses__", "__globals__", "__builtins__", "__import__", "__loader__"}:
-                raise PermissionError(f"AST_FORBIDDEN_DUNDER:{node.attr}")
+                raise PermissionError(f"AST_FORBIDDEN_DUNDER:{node.attr} at <sandboxed-script>:{node.lineno}")
         elif isinstance(node, _pm_ast.Constant) and isinstance(node.value, str):
             val = node.value.strip()
             if val.startswith(_PM_ABS_PATH_PREFIXES) or (len(val) >= 3 and val[1] == ":" and val[2] in ("\\", "/")):
-                raise PermissionError(f"AST_FORBIDDEN_ABS_PATH:{val[:48]}")
+                raise PermissionError(f"AST_FORBIDDEN_ABS_PATH:{val[:48]} at <sandboxed-script>:{node.lineno}")
     return tree
 `;
 

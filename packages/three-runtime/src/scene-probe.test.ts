@@ -32,3 +32,26 @@ it("registers a canvas without opening a context and closes failed async draws",
   }
   expect(getActiveSceneProbe()).toBeNull();
 });
+
+it("follows a custom camera, exposes only attached hooks and unwinds nested owners", async () => {
+  const { observeSelfManagedWorld } = await import("./scene-probe.js");
+  const prior = { prior: true };
+  vi.stubGlobal("__PRESSMAKE__", prior);
+  let camera = new Camera();
+  const pickAtNormalized = vi.fn(() => null);
+  const input = { canvas: {} as HTMLCanvasElement, scene: new Scene(), get camera() { return camera; }, hooks: { pickAtNormalized } };
+  const a = observeSelfManagedWorld(input);
+  const b = observeSelfManagedWorld(input);
+  try {
+    camera = new Camera();
+    const hook = Reflect.get(globalThis, "__PRESSMAKE__");
+    expect(hook).toEqual({ schemaVersion: 1, pickAtNormalized });
+    const draw = vi.fn();
+    await b.draw(draw);
+    expect(draw).toHaveBeenCalledOnce();
+    expect(getActiveSceneProbe()?.camera).toBe(camera);
+    a.dispose();
+    b.dispose();
+    expect(Reflect.get(globalThis, "__PRESSMAKE__")).toBe(prior);
+  } finally { a.dispose(); b.dispose(); vi.unstubAllGlobals(); }
+});

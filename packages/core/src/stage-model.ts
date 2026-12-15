@@ -1,6 +1,6 @@
 import { computeCanonicalFingerprint } from "@pressmake/protocol/node";
 import { mediaDecision, type CreatorMediaPolicy, type PlaytestEvidence, type StageModelScope } from "@pressmake/protocol";
-import type { MediaJobJournal } from "./media-job-journal.js";
+import type { MediaJobJournal, PaidMediaAuthorization } from "./media-job-journal.js";
 
 /** A re-opened project may replay the same constraints in a different order.
  * Preserve provenance in the Host ledger but compare effective permissions. */
@@ -19,15 +19,23 @@ export function modelScope(creationJobId: string, policy: CreatorMediaPolicy | u
   return { creationJobId, revision, casVersion, policyVersion: policy.version, policyDigest, required };
 }
 
-export function stageModelPlan(scope: StageModelScope, slot: string) {
-  const operationId = computeCanonicalFingerprint({ creation: scope.creationJobId, kind: "model3d", slot });
+/** Business identity is independent of the selected account, process and retry count. */
+export function paidMediaOperationId(projectId: string, kind: string,
+  { creationJobId, slot, intentVersion }: Pick<PaidMediaAuthorization, "creationJobId" | "slot" | "intentVersion">) {
+  return computeCanonicalFingerprint({ projectId, kind, creationJobId, slot, intentVersion });
+}
+
+export function stageModelPlan(scope: StageModelScope, slot: string, paid?: { projectId: string; intentVersion: number }) {
+  const operationId = paid ? paidMediaOperationId(paid.projectId, "model3d", {
+    creationJobId: scope.creationJobId, slot, intentVersion: paid.intentVersion,
+  }) : computeCanonicalFingerprint({ creation: scope.creationJobId, kind: "model3d", slot });
   return { operationId, outputPath: "assets/generated/" + operationId + ".glb" };
 }
 
 export function permittedStageModel(journal: MediaJobJournal, projectId: string, policy: CreatorMediaPolicy,
-  scope: StageModelScope) {
+  scope: StageModelScope, operationId?: string) {
   if (scope.policyDigest !== mediaPermissionDigest(policy)) return null;
-  const grant = journal.stageModel(projectId, scope);
+  const grant = journal.stageModel(projectId, scope, operationId);
   if (!grant || grant.adoptedDigest || mediaDecision(policy, "model3d", { provider: grant.job.providerId, slot: grant.slot }) !== "allow") return null;
   return grant;
 }
