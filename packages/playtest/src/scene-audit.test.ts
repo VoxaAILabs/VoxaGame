@@ -1242,6 +1242,19 @@ describe("Three.js r174 scene audit in Chromium WebGL2", () => {
     expect(await page.evaluate("sampleSurface(true, 'procedural', 0.8, 220)")).toBe(true);
     expect((await audit()).modelSurfaces).toMatchObject([{ missingMaps: channels, intent: "procedural",
       probeUpdates: 2, movedProbeUpdates: 1 }]);
+    await page.evaluate(`(() => {
+      const { THREE, renderer, scene, camera, hero } = window.fixture;
+      const mesh = hero.getObjectByName("Shell");
+      mesh.material = new THREE.MeshBasicMaterial({ color: 0x3388aa });
+      renderer.render(scene, camera);
+    })()`);
+    expect((await audit()).modelSurfaces).toMatchObject([{ missingMaps: channels, intent: "unspecified" }]);
+    await page.evaluate(`(() => {
+      const { renderer, scene, camera, hero } = window.fixture;
+      hero.getObjectByName("Shell").material.userData.pressmakeMaterialIntent = "stylized";
+      renderer.render(scene, camera);
+    })()`);
+    expect((await audit()).modelSurfaces).toMatchObject([{ missingMaps: channels, intent: "stylized" }]);
   });
 
   it("measures real r174 cast-shadow pixels and preserves the visible post-processed frame", async () => {

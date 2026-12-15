@@ -3977,7 +3977,9 @@ export class StudioHost {
             // A metadata edit may be the first operation after reopening. Revalidate
             // published slots and bytes against persisted receipts at this exact CAS.
             if (!ctx.assetProductionJobs && job.getReceipt().blenderJobReceipts?.length) {
-              await openOrGetAssetProductionJobManagerOp(this.opsCtx, ctx);
+              // An unreadable job index provides no adoption proof. Still project
+              // the current revision and its gaps instead of retaining the old pass.
+              await openOrGetAssetProductionJobManagerOp(this.opsCtx, ctx).catch(() => undefined);
             }
             await refreshCreationChecks(ctx, job, revision, evidence, publication.casVersion, res.attemptId, true);
             emitLiveStageProgressForProjectOp(this.opsCtx, ctx, job);

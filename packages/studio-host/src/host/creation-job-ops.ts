@@ -711,7 +711,17 @@ function matchesSlot(slot: PersistedSlotAdoptionRecord | undefined, job: Persist
 
 function manifestMatches(slot: AssetSlot | undefined, adopted: PersistedSlotAdoptionRecord) {
   // Legacy direct-path loads have no model manifest entry.
-  return !slot || adopted.entries.some(e => e.glbRelPath === slot.adoptedPath && e.glbSha256Hex === slot.adoptedHash);
+  return !slot || (slot.kind === "model3d" && adopted.entries.some(e =>
+    e.glbRelPath === slot.adoptedPath && e.glbSha256Hex === slot.adoptedHash));
+}
+
+function matchesAssetReceipt(job: PersistedAssetJobRecord, casVersion: number) {
+  const trace = job.assetReceipt;
+  return (job.status === "completed" || job.status === "reused_cache") &&
+    job.track === "blender-managed" && !!trace && trace.jobKey === job.jobKey && trace.slotId === job.slotId &&
+    trace.outputSha256Hex === job.artifactDigestHex && canonicalJson(trace.lodEntries) === canonicalJson(job.entries) &&
+    trace.stages[2] === "adopted" && trace.adoptedCasVersion === job.adoptedCasVersion &&
+    job.adoptedCasVersion !== undefined && job.adoptedCasVersion <= casVersion;
 }
 
 /** A later round may add slots. Only the Host's verified replacement can change an existing Blender slot. */
@@ -789,6 +799,7 @@ export async function refreshCreationChecks(ctx: OpenProjectSession, manager: Cr
       const result = BlenderAssetJobReceiptSchema.safeParse(record.blenderReceipt);
       const slot = slots?.[record.slotId];
       if (!result.success || result.data.status !== "completed" || !slot || !record.adopted ||
+          !matchesAssetReceipt(record, casVersion) ||
           !record.blenderJobReceipts.includes(result.data.jobKey) ||
           !matchesSlot(slot, record) || result.data.slotId !== record.slotId ||
           !manifestMatches(manifest?.slots.find(s => s.slotId === slot.slotId), slot) ||
@@ -855,7 +866,7 @@ export function createStagedAssetProducer(params: {
   const projectId = ctx.project.projectId;
   const latest = new Map<string, symbol>();
   async function produceAsset(spec: AssetProductionJobSpec, workspace: string) {
-    if (spec.track === "blender-managed" && params.brief && !stageBlenderAllowed(ctx, params.brief)) {
+    if (spec.track === "blender-managed" && !stageBlenderAllowed(ctx, params.brief ?? "")) {
       throw new LedgerConflictError("Local modeling is unavailable for this project");
     }
     const slot = spec.order.slotId;
@@ -1006,7 +1017,31 @@ export function createStagedAssetProducer(params: {
       }
     }
   }
-  return { produceAsset, checkStagedAssets, confirm, staged };
+  // A replacement for a model previously observed in action must itself be
+  // observed in those views. A successful job or a copied GLB proves neither.
+  async function replacementGap(sourceRev: string, baseline: PlaytestEvidence | undefined, candidate: PlaytestEvidence) {
+    const before = baseline?.sceneAudit ?? baseline?.visualAssessment?.sceneAudit;
+    if (!before?.viewports.some(v => v.visibleModelHashes?.length)) return;
+    const bytes = await ctx.store.readSourceFile(sourceRev, SLOT_ADOPTIONS_REL_PATH);
+    if (!bytes) return;
+    const { slots } = JSON.parse(bytes) as PersistedSlotAdoptionsFile;
+    const after = candidate.sceneAudit ?? candidate.visualAssessment?.sceneAudit;
+    const jobs = ctx.assetProductionJobs?.getPersistedRecords() ?? [];
+    for (const prior of Object.values(slots)) {
+      if (prior.track !== "blender-managed") continue;
+      const replacement = staged.get(prior.slotId);
+      const next = replacement ? jobs.find(job => job.jobKey === replacement.jobKey && job.slotId === prior.slotId) : prior;
+      for (const view of before.viewports) {
+        if (!view.probeDetected || !prior.entries.some(entry => view.visibleModelHashes?.includes(entry.glbSha256Hex))) continue;
+        const observed = after?.viewports.find(v => v.probeDetected && v.viewportId === view.viewportId);
+        if (!next || next.track !== "blender-managed" ||
+            !next.entries.some(entry => observed?.visibleModelHashes?.includes(entry.glbSha256Hex))) {
+          return "Verify the current model for slot " + prior.slotId + " in the " + view.viewportId + " action view.";
+        }
+      }
+    }
+  }
+  return { produceAsset, checkStagedAssets, confirm, staged, replacementGap };
 }
 
 export interface DeepStageTurnContext {

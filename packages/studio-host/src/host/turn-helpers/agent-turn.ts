@@ -1,4 +1,4 @@
-import { createRestrictedWorkspaceOps, modelScope, stageModelVisible } from "@pressmake/core";
+import { createRestrictedWorkspaceOps, mediaPermissionDigest, modelScope, stageModelVisible } from "@pressmake/core";
 import { firstPlayablePolicy, requiresExperienceProbe } from "@pressmake/protocol";
 import { resolveHealthyTempDir } from "@pressmake/core";
 import { creationMediaPolicy } from "@pressmake/protocol";
@@ -1479,6 +1479,7 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
   }
   const sessionId = ctx.projectSessionId;
   const workerEpoch = ctx.ledger.getProjectSyncState(projectId)?.workerEpoch;
+  const permissions = mediaPermissionDigest(ctx.project.mediaPolicy);
   if (workerEpoch === undefined) return;
   const controller = new AbortController();
   const settled = host.trackProjectWrite(ctx, undefined, async abortController => {
@@ -1744,6 +1745,11 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
 
           let draft: RefinementDraft | undefined;
           const seen = new Set([bestArtifactDigestHex]);
+          // The final edit has its own writer. Its lease must still depend on the
+          // original continuation and permissions inside the SQLite transaction.
+          const reviewCurrent = () => permissions === mediaPermissionDigest(ctx.project.mediaPolicy) &&
+            (!head || bestRevision !== checkpoint.revision ||
+              ctx.ledger.workingHeadForReview(projectId, checkpoint.attemptId, rev, bestCasVersion) === head);
           const makeGuard = () => {
             if (
               !canWriteCreationJobForAttempt(res.attemptId, {
@@ -1754,12 +1760,12 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
               return false;
             }
             const liveRev = ctx.ledger.getRevision(ctx.project.projectId, bestRevision);
-            return Boolean(liveRev && liveRev.artifactDigestHex === bestArtifactDigestHex && liveRev.sourceRev === bestSourceRev &&
-              (!head || bestRevision !== checkpoint.revision ||
-                ctx.ledger.workingHeadForReview(projectId, checkpoint.attemptId, liveRev, bestCasVersion) === head));
+            return Boolean(liveRev && liveRev.artifactDigestHex === bestArtifactDigestHex &&
+              liveRev.sourceRev === bestSourceRev && reviewCurrent());
           };
 
           const initialGaps = creationMachineGaps(ownedJob.getReceipt());
+          const canRepairBaseline = canInvokeAuthor && (bestVerdict.decision === "needs_targeted_refinement" || initialGaps.length > 0);
           const compareHead = !!head && canCompareAB && !baselineEval.unavailableReason &&
             bestVerdict.blindIsolationVerified && bestVerdict.decision !== "pending_visual_review";
           const baselineRecorded = await withProjectLock(async () => {
@@ -1932,7 +1938,7 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                 await Promise.resolve(candidate.onRejected?.(reason)).catch(() => {});
                 if (!roundVerdict.pairwise || (failure !== "refinement_regressed" && failure !== "comparison_tied")) return true;
                 if (reviewSource) {
-                  return !canInvokeAuthor || bestVerdict.decision !== "needs_targeted_refinement";
+                  return !canRepairBaseline;
                 }
                 history.push(VisualCriticVerdictSchema.parse({
                   ...roundVerdict, decision: failure === "comparison_tied" ? "needs_targeted_refinement" : "rejected_regression",
@@ -2045,7 +2051,8 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                     capturedCandidate.evidence.verificationTrack !== "full_gate" ||
                     capturedCandidate.evidence.needsFullShipCheck ||
                     !expectedSourceRev ||
-                    (reviewSource && (expectedSourceRev !== reviewSource || !hasPlayableCheckpointEvidence(capturedCandidate.evidence))) ||
+                    (reviewSource && expectedSourceRev !== reviewSource) ||
+                    ((requiresDualViewport || reviewSource) && !hasPlayableCheckpointEvidence(capturedCandidate.evidence)) ||
                     !candManifest ||
                     !roundCacheRoot ||
                     capturedCandidate.evidence.artifactDigestHex !==
@@ -2085,6 +2092,13 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                   }
                   const nextChecks = ctx.ledger.creationMachineChecks(projectId, bestRevision + 1, capturedCandidate.evidence);
                   const currentChecks = ownedJob.getReceipt().machineChecks?.at(-1);
+                  const modelGap = await assets.replacementGap(bestSourceRev, bestEvidence, capturedCandidate.evidence);
+                  if (modelGap) return { ok: false as const, reason: modelGap, failure: "hard_gate_failed" as const,
+                    repairable: false, candPlaytestRes, expectedSourceRev };
+                  const priorGaps = creationMachineGaps(ownedJob.getReceipt());
+                  const lostLighting = nextChecks.gaps.find(gap => gap.startsWith("Lighting ") && !priorGaps.includes(gap));
+                  if (lostLighting) return { ok: false as const, reason: lostLighting, failure: "hard_gate_failed" as const,
+                    repairable: false, candPlaytestRes, expectedSourceRev };
                   // Adoption proofs are written only after publication. Require their
                   // exact bytes here before allowing a continuation to become final.
                   if (reviewSource) {
@@ -2159,6 +2173,9 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                 }
                 if (!verified.ok) {
                   await rejectCandidateAndRecord(verified.reason, bestVerdict, verified.failure);
+                  // Never hand a broken continuation to the author. A failed build,
+                  // gameplay or timing check leaves the playable baseline editable.
+                  if (reviewSource && canRepairBaseline && verified.repairable) continue;
                   break;
                 }
                 refinementTimer.mark("verify");
@@ -2168,7 +2185,7 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                 if (seen.has(capturedCandidate.artifactDigestHex)) {
                   await rejectCandidateAndRecord("Refinement artifact unchanged from an already reviewed version.");
                   // Metadata-only continuations still leave the baseline's repair budget intact.
-                  if (reviewSource && canInvokeAuthor && bestVerdict.decision === "needs_targeted_refinement") continue;
+                  if (reviewSource && canRepairBaseline) continue;
                   break;
                 }
                 seen.add(capturedCandidate.artifactDigestHex);
@@ -2337,7 +2354,7 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                     projectId, sessionId, signal: abortController.signal,
                     ...(reviewSource ? { workingHeadAttemptId: checkpoint.attemptId } : {}),
                     current: () => host.getActiveProject() === ctx && ctx.projectSessionId === sessionId &&
-                      !host.closingProjects.has(ctx) && ctx.activeCreationJob === entry && !entry.pauseRequested,
+                      !host.closingProjects.has(ctx) && ctx.activeCreationJob === entry && !entry.pauseRequested && reviewCurrent(),
                   }, () => host.runOrchestratedTurn({
                     ctx,
                     kind: "edit",

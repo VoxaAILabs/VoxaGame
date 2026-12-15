@@ -9,6 +9,7 @@ export function surfaceFeedback(evidence: PlaytestEvidence) {
     return [{
       viewport: view.viewportId, lights: view.activeLightCount, environment: view.environmentActive,
       contactShadow: view.contactShadowObserved, shadowLights: view.activeShadowLightCount,
+      heroOcclusionRatio: view.heroOcclusionRatio,
       surfaces: view.modelSurfaces,
     }];
   }) ?? [];
@@ -42,7 +43,8 @@ export async function refinementModels(ctx: OpenProjectSession, source: Verified
   const manifest = await source.readFile("src/assets.manifest.json", 16 * 1024 * 1024);
   const bindings = manifest ? AssetsManifestSchema.parse(JSON.parse(manifest.toString())).slots : [];
   const hashes = new Map(source.files.map(f => [f.path, f.sha256Hex]));
-  const visible = new Set(views.flatMap(v => v.surfaces.map(s => s.modelHash).filter(Boolean)));
+  const audit = evidence.sceneAudit ?? evidence.visualAssessment?.sceneAudit;
+  const visible = new Set(audit?.viewports.flatMap(v => v.probeDetected ? (v.visibleModelHashes ?? []) : []));
   const models = (ctx.assetProductionJobs?.getPersistedRecords() ?? []).flatMap(job => {
     const slot = slots?.[job.slotId];
     if (!slot || slot.jobKey !== job.jobKey || slot.artifactDigestHex !== job.artifactDigestHex) return [];

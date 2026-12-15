@@ -219,6 +219,7 @@ export interface StudioCandidatePlaytestResult {
   screenshotDataUrls: string[];
   qualityAssessment?: PlaytestEvidence["qualityAssessment"];
   reviewContext?: {
+    modelViews?: ReturnType<typeof import("./turn-helpers/surface-feedback.js").surfaceFeedback>;
     creatorRequest?: string;
     signatureMoment?: string;
     intendedResult?: string;

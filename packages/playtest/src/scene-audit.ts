@@ -764,7 +764,7 @@ export const IN_PAGE_RUN_SCENE_AUDIT_FN = String.raw`(() => {
     if (bounds[0] >= bounds[2] || bounds[1] >= bounds[3]) return;
     for (let i = 0; i < Math.min(mats.length, 8); ++i) {
       const mat = mats[i], original = source.sources[i];
-      if (!Array.isArray(original?.channels) || mat.visible === false || mat.opacity <= 0.05) continue;
+      if (!Array.isArray(original?.channels) || mat.visible === false || mat.colorWrite === false || mat.opacity <= 0.05) continue;
       const sourceMaps = ["map", "normalMap", "roughnessMap", "metalnessMap"].filter(key => original.channels.includes(key));
       const intent = mat.userData?.pressmakeMaterialIntent;
       const probe = mat.envMap?.userData?.pressmakeProbe;
@@ -776,7 +776,7 @@ export const IN_PAGE_RUN_SCENE_AUDIT_FN = String.raw`(() => {
         ...(typeof hash === "string" && /^[a-f0-9]{64}$/.test(hash) ? { modelHash: hash } : {}),
         sourceMaps, missingMaps: sourceMaps.filter(key => !isTextureLike(mat[key])),
         intent: ["stylized","procedural","custom"].includes(intent) ? intent :
-          mat.isShaderMaterial || mat.isNodeMaterial || !mat.isMeshStandardMaterial ? "custom" : "unspecified",
+          mat.isShaderMaterial || mat.isNodeMaterial ? "custom" : "unspecified",
         ...(probe && Number.isSafeInteger(probe.updates) && Number.isSafeInteger(probe.movedUpdates)
           ? { probeUpdates: probe.updates, movedProbeUpdates: probe.movedUpdates } : {}),
       });
@@ -870,7 +870,7 @@ export const IN_PAGE_RUN_SCENE_AUDIT_FN = String.raw`(() => {
         const baseTris = iCount > 0 ? Math.floor(iCount / 3) : Math.floor(vCount / 3);
         if (transparent && mats.some(m => m.opacity > 0 && (m.isShadowMaterial ||
             (m.map && /(?:contact|shadow|occlusion)/i.test(name))))) contactShadowObserved = true;
-        if (obj.userData?.pressmakeSurfaceSource && baseTris && !outline && !vfx && !isSkyOrCloud &&
+        if (obj.userData?.pressmakeSurfaceSource && baseTris && geom.drawRange?.count !== 0 && !outline && !vfx && !isSkyOrCloud &&
             (submittedMeshes ? submittedMeshes.has(obj) : webgpuSubmittedFrames >= 2) &&
             (!obj.layers || !camera?.layers || obj.layers.test(camera.layers))) observeSurface(obj, mats, baseTris, localBox);
         if (geom.userData?.pressmakeVerifiedModelHash && baseTris && !outline && !vfx && !isSkyOrCloud &&
