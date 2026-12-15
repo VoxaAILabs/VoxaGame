@@ -1167,7 +1167,6 @@ export function createSettingsModal(context: SettingsModalContext) {
     dom.chkGameServicesOptIn.addEventListener("change", () => void studioAndGodot.handleToggleGameServicesOptIn());
     dom.chkPluginGodot4?.addEventListener("change", () => void studioAndGodot.handleToggleGodotPlugin());
     dom.btnRefreshPlugins.addEventListener("click", () => void studioAndGodot.refreshInstalledPluginsUi());
-    dom.btnCheckAppUpdates.addEventListener("click", () => void studioAndGodot.handleCheckForAppUpdates());
     const chkStudioDevMode = document.getElementById("chk-studio-dev-mode") as HTMLInputElement | null;
     chkStudioDevMode?.addEventListener("change", () => {
       setUiModeFromSettings(chkStudioDevMode.checked ? "developer" : "creator");

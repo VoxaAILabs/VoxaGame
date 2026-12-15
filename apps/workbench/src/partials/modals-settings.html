@@ -755,19 +755,45 @@
             </div>
           </section>
 
-          <section class="settings-group-card settings-section-card">
-            <div class="settings-section-head">
-              <span class="settings-section-title" data-i18n="settings.updates">版本更新</span>
-              <span class="secret-badge" id="app-update-version-badge">v0.1.0</span>
+          <section class="settings-group-card settings-app-updates-card" id="settings-app-updates-card">
+            <div class="app-updates-card-body">
+              <div class="app-update-meta-row">
+                <span class="settings-section-title" data-i18n="updater.cardTitle">应用更新</span>
+                <span class="secret-badge" id="app-update-version-badge">v0.1.0</span>
+              </div>
+              <p class="app-update-status-line" id="app-update-status" data-i18n="updater.statusIdleSupported">
+                静默检查新版本，仅在你点击「下载更新」后才会开始下载。
+              </p>
+              <p class="app-update-release-note hidden" id="app-update-note"></p>
+              <div class="app-update-progress-wrap hidden" id="app-update-progress-wrap">
+                <div class="app-update-progress-track">
+                  <div class="app-update-progress-fill" id="app-update-progress-fill"></div>
+                </div>
+              </div>
+              <span class="app-update-checked-at hidden" id="app-update-checked-at"></span>
+              <div class="app-update-actions-row">
+                <button class="outline-btn" id="btn-check-app-updates" type="button" data-i18n="updater.checkBtn">检查更新</button>
+                <button class="primary-btn hidden" id="btn-download-app-update" type="button" data-i18n="updater.downloadBtn">下载更新</button>
+                <button class="primary-btn hidden" id="btn-restart-app-update" type="button" data-i18n="updater.restartBtn">重启更新</button>
+                <button class="outline-btn hidden" id="btn-install-on-quit-update" type="button" data-i18n="updater.installOnQuitBtn">退出时安装</button>
+                <button class="outline-btn hidden" id="btn-open-app-downloads" type="button" data-i18n="updater.openDownloadsBtn">前往下载</button>
+              </div>
+              <div class="app-update-result hidden" id="app-update-result"></div>
             </div>
-            <p class="agent-muted" data-i18n="studio.updateHelp">
-              仅在手动触发检查时以只读方式查询官方发布版本元数据，不自动下载或静默覆盖应用。
-            </p>
-            <div class="test-conn-row">
-              <button class="outline-btn" id="btn-check-app-updates" type="button" data-i18n="studio.updateCheck">检查新版本</button>
-              <span class="agent-muted" id="app-update-status"></span>
+            <div class="settings-group-row settings-inline-toggle-row">
+              <div class="settings-row-left">
+                <div class="settings-row-text">
+                  <strong class="settings-row-title" data-i18n="updater.autoCheckTitle">自动检查更新</strong>
+                  <span class="settings-row-sub" data-i18n="updater.autoCheckDesc">启动后与后台定时静默检查新版本，绝不未经确认自动下载或重启</span>
+                </div>
+              </div>
+              <div class="settings-row-right">
+                <label class="pm-switch is-on" id="auto-check-updates-switch" data-i18n-title="updater.autoCheckAria" title="自动检查更新">
+                  <input type="checkbox" id="chk-auto-check-updates" checked data-i18n-aria-label="updater.autoCheckAria" aria-label="自动检查更新" />
+                  <span class="pm-switch-track"></span>
+                </label>
+              </div>
             </div>
-            <div class="app-update-result hidden" id="app-update-result"></div>
           </section>
           </div>
         </div>

@@ -4,6 +4,7 @@ import {
   CLOUD_IPC_CHANNELS,
   IPC_CHANNELS,
   WORKBENCH_ORIGIN,
+  type AppUpdateState,
   type CloudRemixImportProgressEvent,
   type CloudUploadProgressEvent,
   type PressMakeCloudDesktopBridgePhase2Complete,
@@ -194,8 +195,24 @@ const api = {
     ipcRenderer.invoke(IPC_CHANNELS.setGameServicesOptIn, req),
   listInstalledPlugins: (req?: unknown) =>
     ipcRenderer.invoke(IPC_CHANNELS.listInstalledPlugins, req),
+  getAppUpdateState: () => ipcRenderer.invoke(IPC_CHANNELS.getAppUpdateState),
   checkForAppUpdates: (req?: unknown) =>
     ipcRenderer.invoke(IPC_CHANNELS.checkForAppUpdates, req),
+  downloadAppUpdate: () => ipcRenderer.invoke(IPC_CHANNELS.downloadAppUpdate),
+  installAppUpdate: (req?: unknown) =>
+    ipcRenderer.invoke(IPC_CHANNELS.installAppUpdate, req),
+  dismissAppUpdate: (req?: unknown) =>
+    ipcRenderer.invoke(IPC_CHANNELS.dismissAppUpdate, req),
+  setAutoCheckUpdates: (req: unknown) =>
+    ipcRenderer.invoke(IPC_CHANNELS.setAutoCheckUpdates, req),
+  onAppUpdateState: (callback: (state: AppUpdateState) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, payload: unknown) =>
+      callback(payload as AppUpdateState);
+    ipcRenderer.on(IPC_CHANNELS.appUpdateStatePush, handler);
+    return () => {
+      ipcRenderer.removeListener(IPC_CHANNELS.appUpdateStatePush, handler);
+    };
+  },
   saveProjectCover: (req: unknown) => ipcRenderer.invoke(IPC_CHANNELS.saveProjectCover, req),
   saveStageClip: (req: unknown) => ipcRenderer.invoke(IPC_CHANNELS.saveStageClip, req),
   exportDiagnosticsZip: (req: unknown) =>

@@ -1,4 +1,8 @@
+import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
+import type * as FsType from "node:fs";
+import type * as FsPromisesType from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -11,9 +15,25 @@ const { spawnMock, existsSyncMock, renameMock, rmMock, verifyMacAppMock, verifyM
   verifyMacDmgMock: vi.fn(),
 }));
 
+const actualFsPromise = vi.importActual<typeof FsType>("node:fs");
+const actualFsPromisesPromise = vi.importActual<typeof FsPromisesType>("node:fs/promises");
+
 vi.mock("node:child_process", () => ({ spawn: spawnMock }));
-vi.mock("node:fs", () => ({ existsSync: existsSyncMock }));
-vi.mock("node:fs/promises", () => ({ rename: renameMock, rm: rmMock }));
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  return {
+    ...actual,
+    existsSync: existsSyncMock,
+  };
+});
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  return {
+    ...actual,
+    rename: renameMock,
+    rm: rmMock,
+  };
+});
 vi.mock("./verify-mac-app.mjs", () => ({
   verifyMacApp: verifyMacAppMock,
   verifyMacDmg: verifyMacDmgMock,
@@ -26,8 +46,12 @@ import notarizeMacApp, {
   MAC_CAFFEINATE_BIN,
   MAC_SKIP_NOTARIZE_ENV,
   notarizeAndStapleMacDistArtifacts,
+  refreshMacZipFromApp,
   resetMacBuildHookState,
   resolveMacNotarizationConfig,
+  syncMacUpdateMetadataForArtifacts,
+  syncMacUpdateMetadataInDir,
+  updateMacUpdateMetadataYaml,
   wrapNotaryCommandWithCaffeinate,
 } from "./notarize-mac.mjs";
 
@@ -497,5 +521,215 @@ describe("notarize-mac hook and shared notarization gating", () => {
 
     await expect(notarizeMacApp(signedContext)).rejects.toThrow("Signing team mismatch");
     expect(spawnMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("latest-mac.yml checksum sync after macOS .zip refresh and stapling", () => {
+  const tempDirs: string[] = [];
+
+  async function makeTempDir(): Promise<string> {
+    const realFsPromises = await actualFsPromisesPromise;
+    const dir = await realFsPromises.mkdtemp(path.join(os.tmpdir(), "voxa-notarize-yml-"));
+    tempDirs.push(dir);
+    return dir;
+  }
+
+  afterEach(async () => {
+    const realFsPromises = await actualFsPromisesPromise;
+    for (const dir of tempDirs.splice(0)) {
+      await realFsPromises.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("updates matching files[] entry and top-level path/sha512/size while preserving other arch entries and removing stale blockMapSize", () => {
+    const initialYaml = [
+      "version: 0.2.0",
+      "files:",
+      "  - url: VoxaGame-0.2.0-mac-arm64.zip",
+      "    sha512: OLD_ARM64_ZIP_SHA==",
+      "    size: 111111",
+      "    blockMapSize: 4096",
+      "  - url: VoxaGame-0.2.0-mac-x64.zip",
+      "    sha512: KEEP_X64_ZIP_SHA==",
+      "    size: 222222",
+      "    blockMapSize: 5120",
+      "  - url: VoxaGame-0.2.0-mac-arm64.dmg",
+      "    sha512: OLD_ARM64_DMG_SHA==",
+      "    size: 333333",
+      "    blockMapSize: 6144",
+      "path: VoxaGame-0.2.0-mac-arm64.zip",
+      "sha512: OLD_ARM64_ZIP_SHA==",
+      "size: 111111",
+      "releaseDate: '2026-12-15T12:00:00.000Z'",
+      "",
+    ].join("\n");
+
+    const updated = updateMacUpdateMetadataYaml(initialYaml, [
+      {
+        fileName: "VoxaGame-0.2.0-mac-arm64.zip",
+        sha512: "NEW_ARM64_ZIP_SHA==",
+        size: 987654,
+        removeBlockMapSize: true,
+      },
+    ]);
+
+    expect(updated.changed).toBe(true);
+    expect(updated.updatedFiles).toEqual(["VoxaGame-0.2.0-mac-arm64.zip"]);
+    expect(updated.text).toBe(
+      [
+        "version: 0.2.0",
+        "files:",
+        "  - url: VoxaGame-0.2.0-mac-arm64.zip",
+        "    sha512: NEW_ARM64_ZIP_SHA==",
+        "    size: 987654",
+        "  - url: VoxaGame-0.2.0-mac-x64.zip",
+        "    sha512: KEEP_X64_ZIP_SHA==",
+        "    size: 222222",
+        "    blockMapSize: 5120",
+        "  - url: VoxaGame-0.2.0-mac-arm64.dmg",
+        "    sha512: OLD_ARM64_DMG_SHA==",
+        "    size: 333333",
+        "    blockMapSize: 6144",
+        "path: VoxaGame-0.2.0-mac-arm64.zip",
+        "sha512: NEW_ARM64_ZIP_SHA==",
+        "size: 987654",
+        "releaseDate: '2026-12-15T12:00:00.000Z'",
+        "",
+      ].join("\n"),
+    );
+  });
+
+  it("refreshes .zip via ditto, atomically updates latest-mac.yml with recomputed sha512/size, and removes stale .zip.blockmap", async () => {
+    const realFs = await actualFsPromise;
+    const realFsPromises = await actualFsPromisesPromise;
+    const dir = await makeTempDir();
+    const appPath = path.join(dir, "mac-arm64", "VoxaGame.app");
+    const zipPath = path.join(dir, "VoxaGame-0.2.0-mac-arm64.zip");
+    const blockmapPath = `${zipPath}.blockmap`;
+    const dmgPath = path.join(dir, "VoxaGame-0.2.0-mac-arm64.dmg");
+    const metadataPath = path.join(dir, "latest-mac.yml");
+
+    await realFsPromises.writeFile(zipPath, "old-pre-staple-zip-bytes");
+    await realFsPromises.writeFile(blockmapPath, "stale-blockmap-bytes");
+    await realFsPromises.writeFile(dmgPath, "dmg-bytes");
+    await realFsPromises.writeFile(
+      metadataPath,
+      [
+        "version: 0.2.0",
+        "files:",
+        "  - url: VoxaGame-0.2.0-mac-arm64.zip",
+        "    sha512: STALE_HASH==",
+        "    size: 24",
+        "    blockMapSize: 20",
+        "  - url: VoxaGame-0.2.0-mac-arm64.dmg",
+        "    sha512: DMG_HASH==",
+        "    size: 9",
+        "path: VoxaGame-0.2.0-mac-arm64.zip",
+        "sha512: STALE_HASH==",
+        "releaseDate: '2026-12-15T12:00:00.000Z'",
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+
+    const newZipPayload = Buffer.from("refreshed-stapled-app-zip-payload-v0.2.0-with-offline-ticket");
+    const expectedSha512 = createHash("sha512").update(newZipPayload).digest("base64");
+
+    existsSyncMock.mockImplementation((p: FsType.PathLike) => realFs.existsSync(p));
+    renameMock.mockImplementation((from: FsType.PathLike, to: FsType.PathLike) =>
+      realFsPromises.rename(from, to),
+    );
+    rmMock.mockImplementation((target: FsType.PathLike, opts?: FsType.RmOptions) =>
+      realFsPromises.rm(target, opts),
+    );
+    spawnMock.mockImplementation((cmd: string, args: string[]) => {
+      if (cmd === "ditto") {
+        const outTmpZip = args[4]!;
+        realFs.writeFileSync(outTmpZip, newZipPayload);
+      }
+      return makeSpawnResult();
+    });
+
+    await refreshMacZipFromApp(appPath, zipPath);
+
+    expect(realFs.existsSync(blockmapPath)).toBe(false);
+    expect(await realFsPromises.readFile(zipPath)).toEqual(newZipPayload);
+
+    const updatedYaml = await realFsPromises.readFile(metadataPath, "utf8");
+    expect(updatedYaml).toContain(`    sha512: ${expectedSha512}`);
+    expect(updatedYaml).toContain(`    size: ${newZipPayload.byteLength}`);
+    expect(updatedYaml).toContain(`path: VoxaGame-0.2.0-mac-arm64.zip\nsha512: ${expectedSha512}`);
+    expect(updatedYaml).not.toContain("blockMapSize:");
+    expect(updatedYaml).toContain("sha512: DMG_HASH==");
+    // Ensure no leftover temp files in directory
+    const leftovers = (await realFsPromises.readdir(dir)).filter((name) => name.includes(".tmp"));
+    expect(leftovers).toEqual([]);
+  });
+
+  it("reconciles drifted checksums in latest-mac.yml post-build while keeping matching artifacts and their blockmaps untouched", async () => {
+    const realFs = await actualFsPromise;
+    const realFsPromises = await actualFsPromisesPromise;
+    const dir = await makeTempDir();
+    const armZip = path.join(dir, "VoxaGame-0.2.0-mac-arm64.zip");
+    const x64Zip = path.join(dir, "VoxaGame-0.2.0-mac-x64.zip");
+    const armBytes = Buffer.from("stapled-arm64-zip-new-content");
+    const x64Bytes = Buffer.from("unchanged-x64-zip-content");
+    const armSha = createHash("sha512").update(armBytes).digest("base64");
+    const x64Sha = createHash("sha512").update(x64Bytes).digest("base64");
+
+    await realFsPromises.writeFile(armZip, armBytes);
+    await realFsPromises.writeFile(`${armZip}.blockmap`, "stale-arm-blockmap");
+    await realFsPromises.writeFile(x64Zip, x64Bytes);
+    await realFsPromises.writeFile(`${x64Zip}.blockmap`, "valid-x64-blockmap");
+    await realFsPromises.writeFile(
+      path.join(dir, "latest-mac.yml"),
+      [
+        "version: 0.2.0",
+        "files:",
+        "  - url: VoxaGame-0.2.0-mac-arm64.zip",
+        "    sha512: PRE_STAPLE_ARM_SHA==",
+        "    size: 10",
+        "    blockMapSize: 18",
+        "  - url: VoxaGame-0.2.0-mac-x64.zip",
+        `    sha512: ${x64Sha}`,
+        `    size: ${x64Bytes.byteLength}`,
+        "    blockMapSize: 18",
+        "path: VoxaGame-0.2.0-mac-arm64.zip",
+        "sha512: PRE_STAPLE_ARM_SHA==",
+        "releaseDate: '2026-12-15T12:00:00.000Z'",
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+
+    existsSyncMock.mockImplementation((p: FsType.PathLike) => realFs.existsSync(p));
+    renameMock.mockImplementation((from: FsType.PathLike, to: FsType.PathLike) =>
+      realFsPromises.rename(from, to),
+    );
+    rmMock.mockImplementation((target: FsType.PathLike, opts?: FsType.RmOptions) =>
+      realFsPromises.rm(target, opts),
+    );
+
+    const first = await syncMacUpdateMetadataInDir(dir);
+    expect(first.updated).toBe(true);
+    expect(first.updatedFiles).toEqual(["VoxaGame-0.2.0-mac-arm64.zip"]);
+    expect(first.removedBlockmaps).toEqual([`${armZip}.blockmap`]);
+    expect(realFs.existsSync(`${armZip}.blockmap`)).toBe(false);
+    expect(realFs.existsSync(`${x64Zip}.blockmap`)).toBe(true);
+
+    const syncedYaml = await realFsPromises.readFile(path.join(dir, "latest-mac.yml"), "utf8");
+    expect(syncedYaml).toContain(`    sha512: ${armSha}`);
+    expect(syncedYaml).toContain(`    size: ${armBytes.byteLength}`);
+    expect(syncedYaml).toContain(`path: VoxaGame-0.2.0-mac-arm64.zip\nsha512: ${armSha}`);
+    expect(syncedYaml).toContain("blockMapSize: 18"); // preserved on unchanged x64 entry
+
+    // Idempotent second run changes nothing
+    const second = await syncMacUpdateMetadataInDir(dir);
+    expect(second).toEqual({ updated: false, updatedFiles: [], removedBlockmaps: [] });
+
+    // No-op when latest-mac.yml is absent
+    const emptyDir = await makeTempDir();
+    const missingRes = await syncMacUpdateMetadataForArtifacts([path.join(emptyDir, "missing.zip")]);
+    expect(missingRes).toEqual({ updatedMetadataFiles: [], removedBlockmaps: [] });
   });
 });

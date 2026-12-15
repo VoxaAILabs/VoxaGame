@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
-import { existsSync } from "node:fs";
-import { rename, rm } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { createReadStream, existsSync } from "node:fs";
+import { readFile, rename, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { verifyMacApp, verifyMacDmg } from "./verify-mac-app.mjs";
@@ -318,7 +319,411 @@ export async function stapleAndValidateArtifact(
   });
 }
 
-export async function refreshMacZipFromApp(appPath, zipPath, { secrets = [] } = {}) {
+export const MAC_UPDATE_METADATA_FILENAME = "latest-mac.yml";
+
+function unquoteYamlScalar(raw) {
+  const trimmed = String(raw ?? "").trim();
+  if (trimmed.length >= 2) {
+    if (
+      (trimmed.startsWith("'") && trimmed.endsWith("'")) ||
+      (trimmed.startsWith('"') && trimmed.endsWith('"'))
+    ) {
+      return trimmed.slice(1, -1);
+    }
+  }
+  return trimmed;
+}
+
+function normalizeArtifactMatchKey(rawValue) {
+  const unquoted = unquoteYamlScalar(rawValue);
+  try {
+    return decodeURIComponent(unquoted);
+  } catch {
+    return unquoted;
+  }
+}
+
+export function computeFileSha512Base64AndSize(filePath) {
+  return new Promise((resolve, reject) => {
+    const hash = createHash("sha512");
+    let size = 0;
+    const stream = createReadStream(filePath);
+    stream.on("data", (chunk) => {
+      hash.update(chunk);
+      size += chunk.byteLength;
+    });
+    stream.once("error", reject);
+    stream.once("end", () => {
+      resolve({ sha512: hash.digest("base64"), size });
+    });
+  });
+}
+
+function parseLatestMacYmlFileEntries(yamlText) {
+  const lines = String(yamlText ?? "").split(/\r?\n/);
+  const entries = [];
+  let inFiles = false;
+  let current = null;
+
+  const flush = () => {
+    if (current?.url) entries.push(current);
+    current = null;
+  };
+
+  for (const line of lines) {
+    if (!inFiles) {
+      if (/^files:\s*$/.test(line)) {
+        inFiles = true;
+      }
+      continue;
+    }
+    if (line.length > 0 && !/^\s/.test(line)) {
+      flush();
+      inFiles = false;
+      continue;
+    }
+    const itemStart = line.match(/^\s*-\s+([A-Za-z0-9_]+):\s*(.*)$/);
+    if (itemStart) {
+      flush();
+      current = {};
+      const key = itemStart[1];
+      const val = unquoteYamlScalar(itemStart[2]);
+      if (key === "url") current.url = val;
+      else if (key === "sha512") current.sha512 = val;
+      else if (key === "size") current.size = Number.parseInt(val, 10);
+      continue;
+    }
+    if (!current) continue;
+    const kv = line.match(/^\s+([A-Za-z0-9_]+):\s*(.*)$/);
+    if (!kv) continue;
+    const key = kv[1];
+    const val = unquoteYamlScalar(kv[2]);
+    if (key === "url") current.url = val;
+    else if (key === "sha512") current.sha512 = val;
+    else if (key === "size") current.size = Number.parseInt(val, 10);
+  }
+  flush();
+  return entries;
+}
+
+/**
+ * Pure-Node updater for electron-builder's `latest-mac.yml` (runs inside staged `build-stage` with
+ * zero npm dependencies). Updates `sha512` and `size` for matching `files[]` entries and matching
+ * top-level `path`/`sha512`/`size`, and strips stale `blockMapSize` when requested.
+ */
+export function updateMacUpdateMetadataYaml(yamlText, artifactUpdates) {
+  const updatesByName = new Map();
+  for (const item of artifactUpdates ?? []) {
+    if (!item?.fileName || !item?.sha512 || !Number.isFinite(item?.size)) continue;
+    updatesByName.set(item.fileName, item);
+    updatesByName.set(normalizeArtifactMatchKey(item.fileName), item);
+  }
+  if (updatesByName.size === 0) {
+    return { changed: false, text: yamlText, updatedFiles: [] };
+  }
+
+  const eol = yamlText.includes("\r\n") ? "\r\n" : "\n";
+  const hasTrailingNewline = yamlText.endsWith("\n");
+  const rawLines = yamlText.replace(/\r?\n$/, "").split(/\r?\n/);
+
+  // Pass 1: discover top-level `path:` value so top-level `sha512`/`size` updates match accurately.
+  let topLevelPath = null;
+  for (const line of rawLines) {
+    const m = line.match(/^path:\s*(.+)$/);
+    if (m) {
+      topLevelPath = normalizeArtifactMatchKey(m[1]);
+      break;
+    }
+  }
+  const topUpdate = topLevelPath ? updatesByName.get(topLevelPath) ?? null : null;
+
+  const updatedFiles = new Set();
+  const outLines = [];
+
+  const rewriteFileItemBlock = (blockLines) => {
+    let urlValue = null;
+    let keyIndent = "    ";
+    for (const bLine of blockLines) {
+      const startMatch = bLine.match(/^(\s*)-\s+([A-Za-z0-9_]+):\s*(.*)$/);
+      if (startMatch) {
+        keyIndent = `${startMatch[1]}  `;
+        if (startMatch[2] === "url") urlValue = normalizeArtifactMatchKey(startMatch[3]);
+        continue;
+      }
+      const propMatch = bLine.match(/^(\s+)([A-Za-z0-9_]+):\s*(.*)$/);
+      if (propMatch) {
+        keyIndent = propMatch[1];
+        if (propMatch[2] === "url") urlValue = normalizeArtifactMatchKey(propMatch[3]);
+      }
+    }
+    const update = urlValue ? updatesByName.get(urlValue) ?? null : null;
+    if (!update) {
+      outLines.push(...blockLines);
+      return;
+    }
+    updatedFiles.add(update.fileName);
+    const removeBlockMapSize = update.removeBlockMapSize !== false;
+    let sawSha512 = false;
+    let sawSize = false;
+    for (const bLine of blockLines) {
+      const startMatch = bLine.match(/^(\s*-\s+)([A-Za-z0-9_]+):\s*(.*)$/);
+      if (startMatch) {
+        const [, prefix, key] = startMatch;
+        if (key === "sha512") {
+          sawSha512 = true;
+          outLines.push(`${prefix}sha512: ${update.sha512}`);
+          continue;
+        }
+        if (key === "size") {
+          sawSize = true;
+          outLines.push(`${prefix}size: ${update.size}`);
+          continue;
+        }
+        outLines.push(bLine);
+        continue;
+      }
+      const propMatch = bLine.match(/^(\s+)([A-Za-z0-9_]+):\s*(.*)$/);
+      if (propMatch) {
+        const [, indent, key] = propMatch;
+        if (key === "sha512") {
+          sawSha512 = true;
+          outLines.push(`${indent}sha512: ${update.sha512}`);
+          continue;
+        }
+        if (key === "size") {
+          sawSize = true;
+          outLines.push(`${indent}size: ${update.size}`);
+          continue;
+        }
+        if (key === "blockMapSize" && removeBlockMapSize) {
+          continue;
+        }
+      }
+      outLines.push(bLine);
+    }
+    if (!sawSha512) outLines.push(`${keyIndent}sha512: ${update.sha512}`);
+    if (!sawSize) outLines.push(`${keyIndent}size: ${update.size}`);
+  };
+
+  let idx = 0;
+  while (idx < rawLines.length) {
+    const line = rawLines[idx];
+    if (/^files:\s*$/.test(line)) {
+      outLines.push(line);
+      idx += 1;
+      let currentBlock = null;
+      while (idx < rawLines.length) {
+        const sub = rawLines[idx];
+        if (sub.length > 0 && !/^\s/.test(sub)) {
+          break;
+        }
+        if (/^\s*-\s+/.test(sub)) {
+          if (currentBlock) rewriteFileItemBlock(currentBlock);
+          currentBlock = [sub];
+        } else if (currentBlock) {
+          if (sub.trim() === "") {
+            rewriteFileItemBlock(currentBlock);
+            currentBlock = null;
+            outLines.push(sub);
+          } else {
+            currentBlock.push(sub);
+          }
+        } else {
+          outLines.push(sub);
+        }
+        idx += 1;
+      }
+      if (currentBlock) rewriteFileItemBlock(currentBlock);
+      continue;
+    }
+
+    if (topUpdate) {
+      if (/^sha512:\s*/.test(line)) {
+        updatedFiles.add(topUpdate.fileName);
+        outLines.push(`sha512: ${topUpdate.sha512}`);
+        idx += 1;
+        continue;
+      }
+      if (/^size:\s*/.test(line)) {
+        updatedFiles.add(topUpdate.fileName);
+        outLines.push(`size: ${topUpdate.size}`);
+        idx += 1;
+        continue;
+      }
+      if (/^blockMapSize:\s*/.test(line) && topUpdate.removeBlockMapSize !== false) {
+        idx += 1;
+        continue;
+      }
+    }
+
+    outLines.push(line);
+    idx += 1;
+  }
+
+  const nextText = outLines.join(eol) + (hasTrailingNewline ? eol : "");
+  return {
+    changed: nextText !== yamlText,
+    text: nextText,
+    updatedFiles: Array.from(updatedFiles),
+  };
+}
+
+/**
+ * Recomputes SHA-512 + byte size for modified macOS distribution artifacts (such as a `.zip`
+ * refreshed via `ditto` from a stapled `.app` or a stapled `.dmg`), removes any stale `.blockmap`
+ * sidecar so `electron-updater` never fails differential verification, and atomically updates
+ * `latest-mac.yml` when present in the same directory.
+ */
+export async function syncMacUpdateMetadataForArtifacts(
+  artifactPaths,
+  {
+    exists = existsSync,
+    hashFile = computeFileSha512Base64AndSize,
+    removeBlockmap = true,
+  } = {},
+) {
+  const byDir = new Map();
+  for (const artifactPath of artifactPaths ?? []) {
+    if (!artifactPath) continue;
+    const dir = path.dirname(artifactPath);
+    const list = byDir.get(dir) ?? [];
+    list.push(artifactPath);
+    byDir.set(dir, list);
+  }
+
+  const updatedMetadataFiles = [];
+  const removedBlockmaps = [];
+
+  for (const [dir, pathsInDir] of byDir.entries()) {
+    const metadataPath = path.join(dir, MAC_UPDATE_METADATA_FILENAME);
+    const hasMetadata = exists(metadataPath);
+    const updates = [];
+
+    for (const artifactPath of pathsInDir) {
+      if (removeBlockmap) {
+        const blockmapPath = `${artifactPath}.blockmap`;
+        if (exists(blockmapPath)) {
+          await rm(blockmapPath, { force: true });
+          removedBlockmaps.push(blockmapPath);
+        }
+      }
+      if (hasMetadata && exists(artifactPath)) {
+        const { sha512, size } = await hashFile(artifactPath);
+        updates.push({
+          fileName: path.basename(artifactPath),
+          sha512,
+          size,
+          removeBlockMapSize: removeBlockmap,
+        });
+      }
+    }
+
+    if (!hasMetadata || updates.length === 0) continue;
+
+    const currentYaml = await readFile(metadataPath, "utf8");
+    const result = updateMacUpdateMetadataYaml(currentYaml, updates);
+    if (!result.changed) continue;
+
+    const tmpMeta = `${metadataPath}.sync-${process.pid}-${Date.now()}.tmp`;
+    try {
+      await writeFile(tmpMeta, result.text, "utf8");
+      await rename(tmpMeta, metadataPath);
+      updatedMetadataFiles.push({
+        metadataPath,
+        updatedFiles: result.updatedFiles,
+      });
+    } catch (error) {
+      await rm(tmpMeta, { force: true }).catch(() => {});
+      throw error;
+    }
+  }
+
+  return { updatedMetadataFiles, removedBlockmaps };
+}
+
+/**
+ * Post-build reconciliation for `latest-mac.yml` in a macOS release directory.
+ * Re-checks each `.zip`/`.dmg` entry against actual files on disk and only rewrites entries
+ * (and removes their stale `.blockmap`) when the checksum or byte size drifted after signing,
+ * stapling, or `.zip` refresh.
+ */
+export async function syncMacUpdateMetadataInDir(
+  outDir,
+  {
+    exists = existsSync,
+    hashFile = computeFileSha512Base64AndSize,
+  } = {},
+) {
+  if (!outDir) return { updated: false, updatedFiles: [], removedBlockmaps: [] };
+  const metadataPath = path.join(outDir, MAC_UPDATE_METADATA_FILENAME);
+  if (!exists(metadataPath)) {
+    return { updated: false, updatedFiles: [], removedBlockmaps: [] };
+  }
+
+  const currentYaml = await readFile(metadataPath, "utf8");
+  const entries = parseLatestMacYmlFileEntries(currentYaml);
+  const driftedPaths = [];
+  const updates = [];
+  const removedBlockmaps = [];
+
+  for (const entry of entries) {
+    const fileName = entry.url;
+    if (!fileName || fileName.includes("/") || fileName.includes("\\") || fileName.includes("..")) {
+      continue;
+    }
+    if (!/\.(?:zip|dmg)$/i.test(fileName)) continue;
+    const artifactPath = path.join(outDir, fileName);
+    if (!exists(artifactPath)) continue;
+    const { sha512, size } = await hashFile(artifactPath);
+    if (entry.sha512 !== sha512 || entry.size !== size) {
+      driftedPaths.push(artifactPath);
+      updates.push({
+        fileName,
+        sha512,
+        size,
+        removeBlockMapSize: true,
+      });
+    }
+  }
+
+  if (updates.length === 0) {
+    return { updated: false, updatedFiles: [], removedBlockmaps: [] };
+  }
+
+  for (const artifactPath of driftedPaths) {
+    const blockmapPath = `${artifactPath}.blockmap`;
+    if (exists(blockmapPath)) {
+      await rm(blockmapPath, { force: true });
+      removedBlockmaps.push(blockmapPath);
+    }
+  }
+
+  const result = updateMacUpdateMetadataYaml(currentYaml, updates);
+  if (!result.changed) {
+    return { updated: false, updatedFiles: [], removedBlockmaps };
+  }
+
+  const tmpMeta = `${metadataPath}.sync-${process.pid}-${Date.now()}.tmp`;
+  try {
+    await writeFile(tmpMeta, result.text, "utf8");
+    await rename(tmpMeta, metadataPath);
+  } catch (error) {
+    await rm(tmpMeta, { force: true }).catch(() => {});
+    throw error;
+  }
+
+  return {
+    updated: true,
+    updatedFiles: result.updatedFiles,
+    removedBlockmaps,
+  };
+}
+
+export async function refreshMacZipFromApp(
+  appPath,
+  zipPath,
+  { secrets = [], exists = existsSync, hashFile = computeFileSha512Base64AndSize } = {},
+) {
   const tmpZip = `${zipPath}.stapled-${process.pid}-${Date.now()}.tmp`;
   try {
     await runRedactedCommand("ditto", ["-c", "-k", "--keepParent", appPath, tmpZip], {
@@ -330,6 +735,7 @@ export async function refreshMacZipFromApp(appPath, zipPath, { secrets = [] } = 
     await rm(tmpZip, { force: true }).catch(() => {});
     throw error;
   }
+  await syncMacUpdateMetadataForArtifacts([zipPath], { exists, hashFile, removeBlockmap: true });
 }
 
 async function runNotarytoolSubmit(artifactPath, config, { secrets, platform, exists, timeoutMs = 1_200_000 } = {}) {
@@ -377,6 +783,7 @@ export async function notarizeAndStapleMacDistArtifacts({
       retryCount: stapleRetryCount,
       retryDelayMs: stapleRetryDelayMs,
     });
+    await syncMacUpdateMetadataForArtifacts([dmgPath], { exists, removeBlockmap: true });
 
     if (appPath) {
       console.log(`[notarize] Stapling & validating ticket on ${path.basename(appPath)}...`);
@@ -389,7 +796,7 @@ export async function notarizeAndStapleMacDistArtifacts({
 
     if (zipPath && appPath) {
       console.log(`[notarize] Refreshing ${path.basename(zipPath)} from stapled ${path.basename(appPath)}...`);
-      await refreshMacZipFromApp(appPath, zipPath, { secrets });
+      await refreshMacZipFromApp(appPath, zipPath, { secrets, exists });
     }
 
     console.log("[notarize] Single-submission macOS DMG notarization & dual stapling succeeded.");
@@ -428,7 +835,7 @@ export async function notarizeAndStapleMacDistArtifacts({
 
   if (zipPath) {
     console.log(`[notarize] Refreshing ${path.basename(zipPath)} from stapled ${path.basename(appPath)}...`);
-    await refreshMacZipFromApp(appPath, zipPath, { secrets });
+    await refreshMacZipFromApp(appPath, zipPath, { secrets, exists });
   }
 
   console.log("[notarize] macOS notarization & stapling succeeded.");

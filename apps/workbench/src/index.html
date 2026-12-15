@@ -20,11 +20,44 @@
     <link rel="stylesheet" href="./workshop/visual-assets-craft.css" />
     <link rel="stylesheet" href="./live-growth/live-growth.css" />
     <link rel="stylesheet" href="./styles/blank-stage-craft.css" />
+    <link rel="stylesheet" href="./styles/app-updater.css" />
     <link rel="stylesheet" href="./styles/home-lobby.css" />
   </head>
   <body>
     <div class="window" id="appWindow" data-theme="dark" data-platform="darwin" data-surface="home">
       <!-- @include partials/titlebar-rail.html -->
+      <div
+        class="app-update-capsule"
+        id="app-update-capsule"
+        role="status"
+        aria-live="polite"
+        aria-label="应用更新提示"
+        data-i18n-aria-label="updater.capsuleAria"
+        hidden
+      >
+        <span class="app-update-capsule-icon" id="app-update-capsule-icon" aria-hidden="true"></span>
+        <div class="app-update-capsule-copy">
+          <span class="app-update-capsule-text" id="app-update-capsule-text"></span>
+          <span class="app-update-capsule-hint" id="app-update-capsule-hint" hidden></span>
+        </div>
+        <div class="app-update-capsule-progress" id="app-update-capsule-progress" hidden>
+          <div class="app-update-capsule-progress-fill" id="app-update-capsule-progress-fill"></div>
+        </div>
+        <div class="app-update-capsule-actions">
+          <button class="app-update-capsule-cta" id="btn-capsule-update-primary" type="button" hidden></button>
+          <button class="app-update-capsule-quiet" id="btn-capsule-update-secondary" type="button" hidden></button>
+          <button
+            class="app-update-capsule-close"
+            id="btn-capsule-update-close"
+            type="button"
+            title="收起更新提示"
+            aria-label="收起更新提示"
+            data-i18n-title="updater.hideAria"
+            data-i18n-aria-label="updater.hideAria"
+            hidden
+          >×</button>
+        </div>
+      </div>
       <!-- @include partials/home-lobby.html -->
       <div class="workspace" id="creator-workspace" role="region" aria-label="项目工作台" data-i18n-aria-label="app.workspaceAria" hidden inert>
         <!-- @include partials/chat-composer.html -->

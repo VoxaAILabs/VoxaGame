@@ -1,6 +1,7 @@
 import { LiveStageProgressSnapshotSchema, type ByokPresetId } from "@pressmake/protocol";
 import type { ProviderCapabilityFilter } from "./ai-config.js";
 import type { WorkbenchAppContext, WorkbenchShell } from "./app-context.js";
+import { createAppUpdaterController } from "./app-updater.js";
 import { createAssetsWorkshop } from "./assets-workshop.js";
 import {
   createCloudCommunityGalleryView,
@@ -28,6 +29,7 @@ import { createStudioUxCoordinator } from "./studio-ux/index.js";
 import { createTuningPanel } from "./tuning.js";
 import { createTurnController } from "./turns.js";
 import type {
+  AppUpdateState,
   PreviewSessionInfo,
   StudioProjectSnapshot,
   WorkbenchSurface,
@@ -326,6 +328,43 @@ function startWorkbench(): void {
       getAiSettings: () => settingsState.readAiSettings(() => desktop.getAiSettings()),
     },
   });
+  const appUpdater = createAppUpdaterController({
+    dom: {
+      capsule: dom.appUpdateCapsule,
+      capsuleIcon: dom.appUpdateCapsuleIcon,
+      capsuleText: dom.appUpdateCapsuleText,
+      capsuleHint: dom.appUpdateCapsuleHint,
+      capsuleProgress: dom.appUpdateCapsuleProgress,
+      capsuleProgressFill: dom.appUpdateCapsuleProgressFill,
+      capsulePrimaryBtn: dom.btnCapsuleUpdatePrimary,
+      capsuleSecondaryBtn: dom.btnCapsuleUpdateSecondary,
+      capsuleCloseBtn: dom.btnCapsuleUpdateClose,
+      versionBadge: dom.appUpdateVersionBadge,
+      statusLine: dom.appUpdateStatus,
+      releaseNote: dom.appUpdateNote,
+      checkedAtLine: dom.appUpdateCheckedAt,
+      progressWrap: dom.appUpdateProgressWrap,
+      progressFill: dom.appUpdateProgressFill,
+      btnCheck: dom.btnCheckAppUpdates,
+      btnDownload: dom.btnDownloadAppUpdate,
+      btnRestart: dom.btnRestartAppUpdate,
+      btnInstallOnQuit: dom.btnInstallOnQuitUpdate,
+      btnOpenDownloads: dom.btnOpenAppDownloads,
+      autoCheckInput: dom.chkAutoCheckUpdates,
+      autoCheckSwitch: dom.autoCheckUpdatesSwitch,
+      legacyResultBox: dom.appUpdateResult,
+    },
+    desktop,
+    getLocale: () => settings.getLocale(),
+    t: (key, params) => settings.t(key, params),
+    isCreationBusy: () =>
+      isAnyWriteRunning() ||
+      Boolean(projectState.snapshot?.activeTurn) ||
+      Boolean(controllersReady && preview.isStageRecording()),
+    showToast,
+    copyTextWithToast,
+    getFallbackVersion: () => shellState.desktopInfo?.appVersion ?? "0.1.0",
+  });
   const studioUx = createStudioUxCoordinator({
     desktop,
     creatorSession,
@@ -357,6 +396,7 @@ function startWorkbench(): void {
   settings.subscribeLocale(() => {
     studioUx.refreshLocale();
     if (controllersReady) {
+      appUpdater.render();
       versionHistory.syncPill();
       syncExportTopButtonLabel();
       if (dom.newProjectModal.classList.contains("open")) {
@@ -1280,7 +1320,10 @@ function startWorkbench(): void {
     }
 
     projects.renderBlankStageBanner();
-    if (controllersReady) liveGrowth.syncProjectSnapshot(snap, currentPreview);
+    if (controllersReady) {
+      appUpdater.render();
+      liveGrowth.syncProjectSnapshot(snap, currentPreview);
+    }
     studioUx.syncProjectState(snap);
     settings.updateAiFooterChrome();
   }
@@ -1451,6 +1494,11 @@ function startWorkbench(): void {
       switchAbSide: (side: "A" | "B") => preview.switchAbSide(side),
       exitAbCompare: () => preview.exitAbCompare(),
       syncFromHost: () => syncFromHost(),
+      getAppUpdateState: () => appUpdater.getState(),
+      setAppUpdateStateForTest: (
+        next: AppUpdateState,
+        opts?: { creationBusyOverride?: boolean | null },
+      ) => appUpdater.setStateForTest(next, opts),
       waitForInit: () => initReadyPromise,
     };
   }
@@ -1508,6 +1556,7 @@ function startWorkbench(): void {
       requestAnimationFrame(() => requestAnimationFrame(projects.backfillStartupProjectMetadata));
 
       shellState.desktopInfo = info;
+      void appUpdater.hydrate();
       if (info) {
         dom.appWindow.setAttribute("data-platform", info.platform);
         if (info.platform === "win32") {
@@ -1736,6 +1785,7 @@ function startWorkbench(): void {
       window.removeEventListener("languagechange", refreshLanguage);
       window.removeEventListener("focus", refreshLanguage);
       uiMode.dispose();
+      appUpdater.dispose();
       turns.disposePromptQueueAndRetry();
       settings.stopGodotInstallPolling();
       preview.cancelStageRecording();

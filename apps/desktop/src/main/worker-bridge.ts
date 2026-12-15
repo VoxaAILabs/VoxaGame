@@ -879,6 +879,19 @@ export class StudioWorkerBridge {
     });
   }
 
+  hasActiveCreationWork(): boolean {
+    return (
+      this.activeAgentRuns.size > 0 ||
+      this.activePlaytests.size > 0 ||
+      this.activeSharedVerifications.size > 0 ||
+      this.activePlaySessionOperations.size > 0 ||
+      this.activeImageRuns.size > 0 ||
+      this.activeTtsRuns.size > 0 ||
+      this.activeReviews.size > 0 ||
+      this.activeEnhanceRuns.size > 0
+    );
+  }
+
   stop(): Promise<void> {
     return this.shutdown ??= this.stopWorker();
   }

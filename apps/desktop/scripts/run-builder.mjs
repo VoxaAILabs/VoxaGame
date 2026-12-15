@@ -4,7 +4,11 @@ import { readFile, realpath } from "node:fs/promises";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
-import { isTruthyEnvFlag, resolveMacNotarizationConfig } from "./notarize-mac.mjs";
+import {
+  isTruthyEnvFlag,
+  resolveMacNotarizationConfig,
+  syncMacUpdateMetadataInDir,
+} from "./notarize-mac.mjs";
 import { resolveMacSigning } from "./verify-mac-app.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -176,6 +180,19 @@ async function main() {
 
   const builderCli = path.join(desktopDir, "node_modules", "electron-builder", "cli.js");
   await runNodeScript(builderCli, builderArgs, stageDir, builderEnv, Boolean(signing));
+
+  // electron-builder writes `latest-mac.yml` in PublishManager.awaitTasks() AFTER
+  // `afterAllArtifactBuild`, using hashes captured before DMG signing, stapling, and `.zip`
+  // refresh. Reconcile `latest-mac.yml` against the final on-disk `.zip`/`.dmg` artifacts.
+  if (platform === "darwin" && !isDirOnly) {
+    const releaseOutDir = path.join(desktopDir, signing ? path.join("release", "signed") : "release");
+    const reconciled = await syncMacUpdateMetadataInDir(releaseOutDir);
+    if (reconciled.updated) {
+      console.log(
+        `[auto-update] Reconciled latest-mac.yml checksums for ${reconciled.updatedFiles.join(", ")}`,
+      );
+    }
+  }
 }
 
 async function isMainModule() {
