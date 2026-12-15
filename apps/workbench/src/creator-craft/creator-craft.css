@@ -1,7 +1,7 @@
 /* ============================================================================
  * Press Make Wave 1B — Apple Craft Creator Stream & Stage Deference
  * Standalone scoped stylesheet (zero edits to styles.css)
- * Aligns creator workspace with #0B0C0F community gallery & OhMyGame switcher.
+ * Aligns creator workspace with #0B0C0F community gallery & compact model switcher.
  * ============================================================================ */
 
 /* ----------------------------------------------------------------------------
@@ -937,7 +937,7 @@ html[data-ui-mode="creator"] .chat-pane > .pane-header {
   color: var(--pm-text-3);
 }
 
-/* Zero nested double borders on OhMyGame model pill & composer inline controls */
+/* Zero nested double borders on compact model pill & composer inline controls */
 .composer .composer-attach-btn {
   width: 28px;
   height: 28px;

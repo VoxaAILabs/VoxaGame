@@ -1366,7 +1366,7 @@ describe("Workbench Phase 2/3 Studio UX — Real Chromium Regression", () => {
     expect(consoleErrors).toEqual([]);
   });
 
-  it("renders OhMyGame-style compact model & thinking depth switcher with search, recent recall, all-models expand, settings sync, and Esc close", async () => {
+  it("renders compact model & thinking depth switcher with search, recent recall, all-models expand, settings sync, and Esc close", async () => {
     page = await browser.newPage({ viewport: { width: 1360, height: 860 } });
     page.setDefaultTimeout(8000);
     const pageErrors: string[] = [];
