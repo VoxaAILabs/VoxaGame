@@ -10,6 +10,7 @@ export * from "./playtest.js";
 export * from "./turn.js";
 export * from "./agent.js";
 export * from "./media.js";
+export * from "./model-3d-intent.js";
 export * from "./catalog.js";
 export * from "./look-spec.js";
 export * from "./scene-audit.js";
