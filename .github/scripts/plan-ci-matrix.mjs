@@ -500,6 +500,23 @@ export function planCiMatrix({
   };
 }
 
+// Keep native helpers on the exact same runner image and architecture. A single
+// consumer compiles locally to avoid an extra install and artifact transfer.
+export function sharedBuildPlatforms(plan) {
+  const consumers = [
+    ...(plan.run_unit_and_typecheck ? plan.platforms : []),
+    ...(plan.run_browser_gates ? plan.browser_shards : []),
+    ...(plan.run_package_and_smoke ? plan.platforms : []),
+  ];
+  const shared = new Map();
+  const seen = new Set();
+  for (const { os, platform, label } of consumers) {
+    if (seen.has(label)) shared.set(label, { os, platform, label });
+    seen.add(label);
+  }
+  return [...shared.values()];
+}
+
 function runGit(args, cwd) {
   return execFileSync("git", ["-c", "core.quotePath=false", ...args], {
     cwd,
@@ -585,6 +602,7 @@ export function formatStepSummaryMarkdown(plan) {
     `- **Reason**: ${plan.reason}`,
     `- **Changed files**: ${plan.changedFilesCount === null ? "unavailable (fallback)" : plan.changedFilesCount}`,
     `- **Build, Typecheck & Unit**: ${plan.run_unit_and_typecheck ? plan.platforms.map((p) => p.label).join(", ") : "skipped"}`,
+    `- **Shared builds** — ${sharedBuildPlatforms(plan).map(p => p.label).join(", ") || "none"}`,
     `- **Browser Gates**: ${plan.run_browser_gates ? plan.browser_shards.map((s) => `${s.label} · ${s.shard}`).join(", ") : "skipped"}`,
     `- **Desktop Package & Smoke**: ${plan.run_package_and_smoke ? plan.platforms.map((p) => p.label).join(", ") : "skipped"}`,
   ];
@@ -649,6 +667,7 @@ function main() {
   }
 
   const plan = planCiMatrix({ eventName, ref, inputs, changedFiles });
+  const builds = sharedBuildPlatforms(plan);
 
   if (process.env.GITHUB_OUTPUT) {
     const safeReason = String(plan.reason).replace(/[\r\n]+/g, " ");
@@ -658,6 +677,8 @@ function main() {
       `run_unit_and_typecheck=${String(plan.run_unit_and_typecheck)}`,
       `run_browser_gates=${String(plan.run_browser_gates)}`,
       `run_package_and_smoke=${String(plan.run_package_and_smoke)}`,
+      `shared_builds=${JSON.stringify(builds)}`,
+      `shared_labels=${JSON.stringify(builds.map(p => p.label))}`,
       `platforms=${JSON.stringify(plan.platforms)}`,
       `browser_shards=${JSON.stringify(plan.browser_shards)}`,
       "",
@@ -670,7 +691,7 @@ function main() {
   }
 
   if (printJson || !process.env.GITHUB_OUTPUT) {
-    process.stdout.write(`${JSON.stringify(plan, null, 2)}\n`);
+    process.stdout.write(`${JSON.stringify({ ...plan, shared_builds: builds }, null, 2)}\n`);
   }
 }
 

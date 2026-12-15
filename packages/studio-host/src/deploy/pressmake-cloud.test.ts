@@ -6,6 +6,9 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  detectBlockedSecretFilePath,
+  inferAllowedCloudContentType,
+  validateSafeRelativeArtifactPath,
   CLOUD_API_ROUTES,
   CLOUD_UPLOAD_HEADERS,
   cloudFail,
@@ -405,6 +408,33 @@ describe("deploy/pressmake-cloud streaming client", () => {
     expect(deleteCalled).toBe(true);
     expect(commitCalled).toBe(false);
     expect(stages[stages.length - 1]).toBe("canceled");
+  });
+
+  it("publishes environment assets without offline masters and still checks every nested secret", async () => {
+    const filesDir = await makeTempDir("pm-cloud-env-");
+    const root = path.join(filesDir, "assets/env/jobs/park");
+    await mkdir(root, { recursive: true });
+    await writeFile(path.join(filesDir, "index.html"), "<html></html>");
+    await writeFile(path.join(root, "block.glb"), "model");
+    await writeFile(path.join(root, "block.BLEND"), "offline");
+    const options = { filesDir, engineId: "three-3d", servingProfile: "standard-static" } as const;
+    const { manifest } = await prepareAndScanCloudPublishManifest(options);
+    expect(manifest.files.map(f => f.path)).toEqual(["assets/env/jobs/park/block.glb", "index.html"]);
+    expect(inferAllowedCloudContentType("assets/env/jobs/park/block.blend").ok).toBe(false);
+    const expectedFiles = [...manifest.files, { path: "assets/env/jobs/park/block.BLEND", bytes: 7,
+      sha256Hex: sha256("offline"), contentType: "application/octet-stream" }];
+    expect((await prepareAndScanCloudPublishManifest({ ...options, expectedFiles })).manifest).toEqual(manifest);
+    await writeFile(path.join(root, "block.BLEND"), "changed");
+    await expect(prepareAndScanCloudPublishManifest({ ...options, expectedFiles })).rejects.toMatchObject({ code: "SHA256_MISMATCH" });
+    expect(detectBlockedSecretFilePath("assets/env").blocked).toBe(true);
+    for (const name of ["env/a.js", "assets/ENV/file.js", "assets/env/.env", "assets/env/.env.prod",
+      "assets/env/env.json", "assets/env/.hidden/key.txt", "assets/env/credentials.json", "assets/env/env/file.js"]) {
+      expect(validateSafeRelativeArtifactPath(name).ok, name).toBe(false);
+    }
+    await writeFile(path.join(root, "data.js"), 'const CLOUDFLARE_API_TOKEN = "sampleCredential0123456789ABCDEF";');
+    await expect(prepareAndScanCloudPublishManifest(options)).rejects.toMatchObject({ code: "SECRET_CONTENT_BLOCKED" });
+    await writeFile(path.join(root, "env.json"), "{}");
+    await expect(prepareAndScanCloudPublishManifest(options)).rejects.toMatchObject({ code: "SECRET_FILE_BLOCKED" });
   });
 
   it("blocks secret filenames, chunk-boundary secret content, symlinks, and invalid covers before any network call", async () => {

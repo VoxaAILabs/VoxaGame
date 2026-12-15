@@ -17,6 +17,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "stage": "node scripts/stage-app.mjs",
     "pack:dir": "pnpm --filter @pressmake/workbench build && pnpm build && node scripts/run-builder.mjs --dir",
+    "pack:dist:prebuilt": "node scripts/run-builder.mjs",
     "pack:dist": "pnpm --filter @pressmake/workbench build && pnpm build && node scripts/run-builder.mjs",
     "smoke:dev": "node scripts/run-smoke.mjs --mode dev",
     "smoke:packaged": "node scripts/run-smoke.mjs --mode packaged",

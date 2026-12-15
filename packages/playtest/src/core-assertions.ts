@@ -2159,6 +2159,95 @@ export const IN_PAGE_DRAIN_RECORDER_FN = `(() => {
   window.__pmRecorderErrors = [];
   return { samples, errors };
 })()`;
+
+export interface StartTarget {
+  visible: boolean;
+  enabled: boolean;
+  selector?: string;
+  reason?: string;
+  x: number;
+  y: number;
+  canvas?: boolean;
+  safeKey?: boolean;
+}
+
+// Both drivers evaluate the same hit test and deliver native input at the tested point.
+export const IN_PAGE_FIND_START_TARGET = String.raw`(() => {
+  const interactive = 'button, [role="button"], input, select, textarea, a[href], [contenteditable]';
+  const startLabel = /^(?:start|play|begin)(?: (?:game|now))?$|^(?:开始|开始游戏|进入游戏|立即开始|开始试玩|开玩)$/i;
+  const selectors = ['[data-pressmake-start]', '#btn-start', '[data-pm-action="start"]', '[data-pm-control="start"]',
+    'button, [role="button"], input[type="button"], input[type="submit"]'];
+  let blocked;
+  for (const selector of selectors) {
+    for (const el of document.querySelectorAll(selector)) {
+      if (selector === selectors.at(-1) && !startLabel.test((el.getAttribute("aria-label") || el.value || el.textContent || "").trim())) continue;
+      const r = el.getBoundingClientRect();
+      if (r.width < 2 || r.height < 2 || !el.checkVisibility({ opacityProperty: true, visibilityProperty: true })) continue;
+      const x = Math.floor((Math.max(0, r.left) + Math.min(innerWidth, r.right)) / 2);
+      const y = Math.floor((Math.max(0, r.top) + Math.min(innerHeight, r.bottom)) / 2);
+      const hit = document.elementFromPoint(x, y);
+      const disabled = el.matches(":disabled") || el.closest('[inert], [aria-disabled="true"]') || getComputedStyle(el).pointerEvents === "none";
+      if (disabled || !hit || !el.contains(hit)) {
+        blocked ??= { visible: true, enabled: false, x, y, reason: disabled ? "disabled" : "obscured" };
+        continue;
+      }
+      return { visible: true, enabled: true, x, y, selector: el.id ? "#" + CSS.escape(el.id)
+        : document.querySelector(selector) === el && selector !== selectors.at(-1) ? selector : undefined };
+    }
+  }
+  const x = Math.floor(innerWidth / 2), y = Math.floor(innerHeight / 2);
+  const center = document.elementFromPoint(x, y);
+  return blocked ?? { visible: false, enabled: false, x, y,
+    canvas: center?.tagName === "CANVAS" && !center.closest(interactive), safeKey: !document.activeElement?.closest(interactive) };
+})()`;
+
+export async function runStartProbe(options: {
+  locate: () => Promise<StartTarget>;
+  tap: (x: number, y: number) => Promise<void>;
+  space: () => Promise<void>;
+  isPlaying: () => Promise<boolean>;
+  delay: (ms: number) => Promise<void>;
+  touch: boolean;
+  trace: InputTraceStep[];
+  requirePlaying: boolean;
+  width: number;
+  height: number;
+}): Promise<boolean> {
+  const readyDeadline = Date.now() + 1000;
+  let target = await options.locate();
+  while (target.visible && !target.enabled && Date.now() < readyDeadline) {
+    await options.delay(40);
+    target = await options.locate();
+  }
+  if (target.visible && !target.enabled) throw new Error("Start control is " + target.reason);
+  if (target.visible || target.canvas) {
+    options.trace.push(target.selector ? { tick: 0, action: "click_selector", selector: target.selector }
+      : { tick: 0, action: "pointer_tap", xRatio: target.x / options.width, yRatio: target.y / options.height });
+    await options.tap(target.x, target.y);
+  } else if (!options.touch && target.safeKey) {
+    options.trace.push({ tick: 0, action: "key_down", key: "Space" });
+    await options.space();
+    options.trace.push({ tick: 0, action: "key_up", key: "Space" });
+  } else {
+    throw new Error("No actionable start control or gameplay surface");
+  }
+  if (options.requirePlaying) {
+    // Bound even a hook that returns a promise that never settles.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const expired = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error("Start input did not transition game out of 'menu' to 'playing'")), 2500);
+    });
+    try {
+      while (!(await Promise.race([options.isPlaying(), expired]))) {
+        await Promise.race([options.delay(40), expired]);
+      }
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  return target.visible;
+}
+
 export const REAL_RESTART_SELECTORS = ['[data-pm-action="restart"]', "#btn-hud-restart", "#btn-restart"] as const;
 
 // Return pointer control to the browser before clicking a restart control.

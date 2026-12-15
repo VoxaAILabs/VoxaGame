@@ -67,6 +67,10 @@ import {
   IN_PAGE_ARM_INPUT_DELIVERY_FN,
   IN_PAGE_READ_INPUT_DELIVERY_FN,
   IN_PAGE_RELEASE_POINTER_LOCK_FN,
+  findDomMobileGesture,
+  IN_PAGE_FIND_START_TARGET,
+  runStartProbe,
+  type StartTarget,
   REAL_RESTART_SELECTORS,
   buildGpuCapabilityProbe,
   classifyRenderMode,
@@ -721,35 +725,8 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
 
       if (!navigationError) {
         try {
-          const primaryStart = await locateElementCenter(handle, "#btn-start", signal);
-          const startControl = primaryStart.visible || primaryStart.reason === "Element is obscured"
-            ? primaryStart
-            : await locateElementCenter(handle, "[data-pressmake-start]", signal);
-          if (startControl.reason === "Element is obscured") {
-            throw new Error("Visible Start button is obscured");
-          }
-          if (startControl.visible) {
-            clickedVisibleStart = true;
-            await triggerRealStart(handle, vp, trace, signal);
-            if (hookDetected && bootPhase === "menu") {
-              const deadline = Date.now() + 1000;
-              let started = false;
-              while (Date.now() < deadline) {
-                const probeSnap = await readSnapshotSafe(handle, signal);
-                if (probeSnap.ok && probeSnap.snapshot.phase === "playing") {
-                  started = true;
-                  break;
-                }
-                await sleep(40, signal);
-              }
-              if (!started) {
-                startTransitionError = "Visible Start button did not transition game to 'playing' phase";
-                throw new Error(startTransitionError);
-              }
-              await sleep(60, signal);
-            } else {
-              await sleep(80, signal);
-            }
+          clickedVisibleStart = await triggerRealStart(handle, vp, trace, signal, hookDetected && bootPhase === "menu");
+          if (clickedVisibleStart) {
             if (!useTouch) {
               trace.push({ tick: smokeTick ?? 1, action: "key_down", key: "Space" });
               await cdpKeyEvent(handle, "rawKeyDown", "Space", signal);
@@ -762,17 +739,8 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
               await cdpTouchHold(handle, Math.round(vp.width * 0.5), Math.round(vp.height * 0.5), 45, signal);
               await sleep(40, signal);
             }
-          } else if (useTouch) {
-            trace.push({ tick: smokeTick ?? 0, action: "pointer_tap", xRatio: 0.5, yRatio: 0.5 });
-            await cdpTouchHold(handle, Math.round(vp.width * 0.5), Math.round(vp.height * 0.5), 45, signal);
-            await sleep(80, signal);
           } else {
-            trace.push({ tick: smokeTick ?? 0, action: "key_down", key: "Space" });
-            await cdpKeyEvent(handle, "rawKeyDown", "Space", signal);
-            await sleep(45, signal);
-            await cdpKeyEvent(handle, "keyUp", "Space", signal);
-            trace.push({ tick: smokeTick ?? 0, action: "key_up", key: "Space" });
-            await sleep(80, signal);
+            await sleep(100, signal);
           }
         } catch (err) {
           if ((err as Error).name === "AbortError") throw err;
@@ -1587,8 +1555,7 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
       if (!navigationError) {
         try {
           ctrlHandle.resetPaintCache();
-          await triggerRealStart(ctrlHandle, vp, trace, params.signal);
-          await sleep(80, params.signal);
+          await triggerRealStart(ctrlHandle, vp, trace, params.signal, probe.hasHook);
         } catch (err) {
           if ((err as Error).name === "AbortError") throw err;
           startInteractionError = err instanceof Error ? err.message : String(err);
@@ -1769,7 +1736,6 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
           await evalVoid(inputHandle, inPageInstallRecorder(gameplayMode, hasExtendedProbes), params.signal);
 
           await triggerRealStart(inputHandle, vp, trace, params.signal);
-          await sleep(60, params.signal);
 
           let snapInStartRes = await readSnapshotSafe(inputHandle, params.signal);
           const earliestCtrlTick = Math.min(
@@ -1801,7 +1767,8 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
           await evalVoid(inputHandle, IN_PAGE_ARM_INPUT_DELIVERY_FN, params.signal);
           const firstInputTraceIndex = trace.length;
           const gesture = vp.hasTouch && !params.profile.experienceProbe
-            ? await findDeclaredMobileGesture(vp, { evaluate: script => evalJson(inputHandle, script, params.signal) })
+            ? await findDeclaredMobileGesture(vp, { evaluate: script => evalJson(inputHandle, script, params.signal) }) ??
+              await findDomMobileGesture(vp, script => evalJson(inputHandle, script, params.signal))
             : undefined;
           if (params.profile.experienceProbe) {
             const probe = params.profile.experienceProbe;
@@ -2142,7 +2109,6 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
           if (snapAfterRestart && snapAfterRestart.phase === "menu") {
             await evalVoid(inputHandle, IN_PAGE_CLEAR_RECORDER_FN, params.signal);
             await triggerRealStart(inputHandle, vp, trace, params.signal);
-            await sleep(80, params.signal);
             const afterMenuStartRes = await readSnapshotSafe(inputHandle, params.signal);
             if (!afterMenuStartRes.ok) {
               postRestartDrained.violations.push(
@@ -2243,7 +2209,7 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
         verifiedCombatInput: inputCheck.ok && experienceAssertionIndex >= 0 && assertions[experienceAssertionIndex]?.passed === true,
         representativeAudio,
         evaluate: script => evalJson(inputHandle, script, params.signal),
-        ...(startOk ? { startGameplay: () => triggerRealStart(inputHandle, vp, [], params.signal) } : {}),
+        ...(startOk ? { startGameplay: async () => { await triggerRealStart(inputHandle, vp, [], params.signal); } } : {}),
         capture: async label => {
           inputHandle.resetPaintCache();
           return capturePngBytes(inputHandle, params.startMs, "quality-" + label, params.signal);
@@ -2298,7 +2264,6 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
               await waitForBootReady(handle, timeout, params.profile.requiresPressMakeHook, retrySignal);
               await evalVoid(handle, inPageInstallRecorder(gameplayMode), retrySignal);
               await triggerRealStart(handle, vp, [], retrySignal);
-              await sleep(80, retrySignal);
               const started = await readSnapshotSafe(handle, retrySignal);
               if (!started.ok) return null;
               await waitForRecordedTick(handle, targetTick, 2800, retrySignal);
@@ -2416,7 +2381,7 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
                 await navigateWithTimeout(handle, targetUrl, timeoutMs, params.signal);
               },
               waitForBootReady: (timeoutMs) => waitForBootReady(handle, timeoutMs, true, params.signal),
-              triggerRealStart: (targetTrace) => triggerRealStart(handle, targetVp, targetTrace, params.signal),
+              triggerRealStart: async (targetTrace) => { await triggerRealStart(handle, targetVp, targetTrace, params.signal); },
               evaluate: <T = unknown>(expression: string) => evalJson<T>(handle, expression, params.signal),
               readSnapshot: async () => {
                 const res = await readSnapshotSafe(handle, params.signal);
@@ -2501,13 +2466,7 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
         await waitForBootReady(wheelHandle, params.profile.bootTimeoutMs, true, params.signal);
         await triggerRealStart(wheelHandle, vp, trace, params.signal);
 
-        const startDeadline = Date.now() + 2_500;
-        let startedSnap = await readSnapshotSafe(wheelHandle, params.signal);
-        while (Date.now() < startDeadline && (!startedSnap.ok || startedSnap.snapshot.phase !== "playing")) {
-          params.signal?.throwIfAborted();
-          await sleep(30, params.signal);
-          startedSnap = await readSnapshotSafe(wheelHandle, params.signal);
-        }
+        const startedSnap = await readSnapshotSafe(wheelHandle, params.signal);
         if (
           !startedSnap.ok ||
           startedSnap.snapshot.phase !== "playing" ||
@@ -2918,7 +2877,6 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
 
       probeHandle.resetPaintCache();
       await triggerRealStart(probeHandle, vp, params.trace, params.signal);
-      await sleep(60, params.signal);
 
       const startSnapRes = await readSnapshotSafe(probeHandle, params.signal);
       if (!startSnapRes.ok) {
@@ -3089,7 +3047,6 @@ export class ElectronPlaytestRunner implements PlaytestExecutor {
       await evalVoid(handle, inPageInstallRecorder(params.gameplayMode, true), params.signal);
       handle.resetPaintCache();
       await triggerRealStart(handle, params.viewport, [], params.signal);
-      await sleep(60, params.signal);
       await waitForRecordedTick(
         handle,
         params.targetTick,
@@ -3580,29 +3537,24 @@ async function triggerRealStart(
   vp: ViewportPreset,
   trace: InputTraceStep[],
   signal?: AbortSignal,
-): Promise<void> {
-  const selectors = ["#btn-start", "[data-pressmake-start]", "button"];
-  for (const sel of selectors) {
-    const loc = await locateElementCenter(handle, sel, signal);
-    if (loc.found && loc.visible) {
-      if (!loc.enabled) {
-        throw new Error(`Start control "${sel}" is visible but disabled`);
-      }
-      trace.push({ tick: 0, action: "click_selector", selector: sel });
-      if (vp.hasTouch || vp.isMobile) {
-        await cdpTouchHold(handle, loc.x, loc.y, 45, signal);
-      } else {
-        await cdpMouseClick(handle, loc.x, loc.y, signal);
-      }
-      return;
-    }
-  }
-  // Fallback: press Space if no visible start button exists
-  trace.push({ tick: 0, action: "key_down", key: "Space" });
-  await cdpKeyEvent(handle, "rawKeyDown", "Space", signal);
-  await sleep(50, signal);
-  await cdpKeyEvent(handle, "keyUp", "Space", signal);
-  trace.push({ tick: 0, action: "key_up", key: "Space" });
+  requirePlaying = true,
+): Promise<boolean> {
+  const touch = vp.hasTouch || vp.isMobile;
+  return runStartProbe({
+    locate: () => evalJson<StartTarget>(handle, IN_PAGE_FIND_START_TARGET, signal),
+    tap: (x, y) => touch ? cdpTouchHold(handle, x, y, 45, signal) : cdpMouseClick(handle, x, y, signal),
+    space: async () => {
+      await cdpKeyEvent(handle, "rawKeyDown", "Space", signal);
+      await sleep(45, signal);
+      await cdpKeyEvent(handle, "keyUp", "Space", signal);
+    },
+    isPlaying: async () => {
+      const state = await readSnapshotSafe(handle, signal);
+      return state.ok && state.snapshot.phase === "playing";
+    },
+    delay: ms => sleep(ms, signal),
+    touch, trace, requirePlaying, width: vp.width, height: vp.height,
+  });
 }
 
 async function triggerRealRestart(

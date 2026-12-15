@@ -8,6 +8,7 @@ import {
   detectChangedFilesFromGit,
   formatStepSummaryMarkdown,
   planCiMatrix,
+  sharedBuildPlatforms,
 } from "./plan-ci-matrix.mjs";
 
 const tempDirs: string[] = [];
@@ -42,6 +43,38 @@ afterEach(() => {
 });
 
 describe("plan-ci-matrix", () => {
+  it("shares builds only across matching platforms with multiple consumers", () => {
+    const pr = (file: string) => planCiMatrix({ eventName: "pull_request", changedFiles: [file] });
+    expect(sharedBuildPlatforms(pr("README.md"))).toEqual([]);
+    expect(sharedBuildPlatforms(pr("apps/workbench/src/styles.css"))).toEqual([]);
+    expect(sharedBuildPlatforms(pr("apps/workbench/src/main.ts"))).toEqual([WINDOWS_X64]);
+    const desktop = pr("apps/desktop/src/main/ipc.ts");
+    expect(sharedBuildPlatforms(desktop)).toEqual([WINDOWS_X64, MACOS_ARM64]);
+    expect(desktop.browser_shards).toEqual(fullPrBrowserShards);
+    expect(desktop.run_package_and_smoke).toBe(true);
+    const release = planCiMatrix({ eventName: "push", ref: "refs/tags/v1" });
+    expect(sharedBuildPlatforms(release).map(p => p.os).sort()).toEqual(["macos-latest", "windows-11-arm", "windows-latest"]);
+    expect(release.browser_shards.some(s => s.os === "ubuntu-latest")).toBe(true);
+  });
+
+  it("preserves standalone checks and local packaging while CI restores before packaging", () => {
+    const scripts = (file: string) => JSON.parse(readFileSync(file, "utf8")).scripts;
+    const root = scripts("package.json");
+    expect(root.typecheck).toBe("pnpm -r --if-present typecheck");
+    expect(root["typecheck:after-build"]).toContain("--filter @pressmake/studio-host");
+    expect(root["typecheck:after-build"]).toContain("--filter @pressmake/workbench");
+    const desktop = scripts("apps/desktop/package.json");
+    expect(desktop["pack:dist"]).toContain("@pressmake/workbench build && pnpm build");
+    expect(desktop["pack:dist:prebuilt"]).toBe("node scripts/run-builder.mjs");
+    const workflow = readFileSync(".github/workflows/ci.yml", "utf8");
+    expect(workflow).toContain("run: pnpm typecheck:after-build");
+    expect(workflow).toContain("runner.arch");
+    expect(workflow).toContain("hashFiles('pnpm-lock.yaml')");
+    const pack = workflow.slice(workflow.indexOf("  package-and-smoke:"));
+    expect(pack).toMatch(/\*restore-build[\s\S]*test -s[\s\S]*pack:dist:prebuilt/);
+    expect(pack).not.toContain("pnpm build");
+  });
+
   it("Tier 1: skips all build, browser, and package jobs for pure docs/brand/metadata changes", () => {
     const plan = planCiMatrix({
       eventName: "pull_request",
@@ -471,6 +504,8 @@ describe("plan-ci-matrix", () => {
     expect(proc.status).toBe(0);
 
     const out = readFileSync(outputFile, "utf8");
+    expect(out).toContain("shared_builds=[]\n");
+    expect(out).toContain("shared_labels=[]\n");
     expect(out).toContain("tier=light-unit\n");
     expect(out).toContain("run_unit_and_typecheck=true\n");
     expect(out).toContain("run_browser_gates=false\n");
