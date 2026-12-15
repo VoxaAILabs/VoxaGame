@@ -38,7 +38,6 @@ import {
   formatSlotImageErrorZh,
   isVisualSlotKind,
   mediaCacheKey,
-  normalizeHexInput,
   type AssetsWorkshopContext,
   type AssetsWorkshopLocalState,
   type SlotImageDraft,
@@ -61,12 +60,9 @@ export function createAssetsWorkshop(context: AssetsWorkshopContext) {
     openAssetGenSlotId: null,
     openWorkshopPath: null,
     sfxRequest: null,
-    prop3dRequest: null,
-    prop3dLastPreview: null,
     ai3dLastPreview: null,
     assetsCategory: "visual",
     assetsCategoryProjectSessionId: null,
-    studio3dMode: "ai",
     audioStudioMode: "sfx",
     workspaceHasGlb: null,
     workspaceGlbFiles: [],
@@ -84,7 +80,6 @@ export function createAssetsWorkshop(context: AssetsWorkshopContext) {
     sfxLastPreview: null,
     aiAudioLastPreview: null,
     ttsLastPreview: null,
-    prop3dPathManuallyEdited: false,
     sfxPathManuallyEdited: false,
     ttsPathManuallyEdited: false,
     artBibleDraft: null,
@@ -97,8 +92,6 @@ export function createAssetsWorkshop(context: AssetsWorkshopContext) {
     lightboxMode: "static",
     sfxPreset: "jump",
     sfxRequestSeq: 0,
-    prop3dPreset: "crate",
-    prop3dRequestSeq: 0,
     artBiblePresetId: "custom",
     artBiblePaletteColors: [],
     artBibleDrawerOpen: false,
@@ -151,14 +144,9 @@ export function createAssetsWorkshop(context: AssetsWorkshopContext) {
   }
 
   const studio3dStage = createStudio3dStageController(context, localState, {
-    isDeveloperMode,
-    collectExistingWorkspacePaths,
     insertInstructionIntoComposer,
     readProjectMediaTasks: (projectId) => mediaTasks.readVisibleProjectMediaTasks(projectId),
     handleAi3d: (resume, taskLabelOverride) => mediaTasks.handleAi3d(resume, taskLabelOverride),
-    resetWorkspaceMedia,
-    renderAssetsPanel,
-    refreshWorkspaceMediaSection,
   });
 
   const audioStage = createAudioWaveformStageController(context, localState, {
@@ -219,8 +207,6 @@ export function createAssetsWorkshop(context: AssetsWorkshopContext) {
     audioStage.initWaveformObservers();
     audioStage.populateTtsModelAndVoiceSelects();
     audioStage.renderProceduralSfxStudio();
-    studio3dStage.renderProcedural3DStudio();
-    studio3dStage.applyStudio3dDockMode();
     audioStage.applyAudioStudioMode();
     audioStage.syncAudioStageControls();
   }
@@ -322,9 +308,10 @@ export function createAssetsWorkshop(context: AssetsWorkshopContext) {
     const voxaGuideEl = getById("studio3d-voxa-guide");
     const voxaPoweredEl = getById("studio3d-voxa-powered");
     voxaGuideEl?.classList.toggle("hidden", voxaConfigured || caps.model3dAvailable);
+    const showVoxaPowered = voxaConfigured && (!textured3d || isActiveVoxa);
     if (voxaPoweredEl) {
       voxaPoweredEl.dataset.voxa3dConfigured = String(voxaConfigured);
-      voxaPoweredEl.classList.toggle("hidden", !voxaConfigured || localState.studio3dMode !== "ai");
+      voxaPoweredEl.classList.toggle("hidden", !showVoxaPowered);
     }
   }
 
@@ -372,10 +359,9 @@ export function createAssetsWorkshop(context: AssetsWorkshopContext) {
     const shouldRender3d = showModel3d && shellState.activeTab === "assets";
     studio3dStage.setInlineViewerPaused(!shouldRender3d);
     if (showModel3d) {
-      studio3dStage.applyStudio3dDockMode();
+      dom.assetsAi3dSection.classList.remove("hidden");
     } else {
       studio3dPopovers.close();
-      dom.assets3dSection.classList.add("hidden");
       dom.assetsAi3dSection.classList.add("hidden");
     }
 
@@ -421,7 +407,6 @@ export function createAssetsWorkshop(context: AssetsWorkshopContext) {
     lightboxAndArtBible.renderArtBibleCard();
     renderMediaCapabilitiesUi();
     audioStage.renderProceduralSfxStudio();
-    studio3dStage.renderProcedural3DStudio();
     const snap = projectState.snapshot;
     const syncPending = shell.isSyncPendingSnapshot(snap);
     const inAb = Boolean(stage.getAbState()?.active);
@@ -1020,17 +1005,6 @@ export function createAssetsWorkshop(context: AssetsWorkshopContext) {
         applyAssetsCategoryFilter();
       });
     }
-    const studio3dModeTabs = document.getElementById("studio3d-mode-tabs");
-    if (studio3dModeTabs) {
-      for (const btn of studio3dModeTabs.querySelectorAll<HTMLButtonElement>("[data-studio3d-mode]")) {
-        btn.addEventListener("click", () => {
-          const mode = btn.dataset.studio3dMode === "procedural" ? "procedural" : "ai";
-          localState.studio3dMode = mode;
-          studio3dPopovers.close();
-          studio3dStage.applyStudio3dDockMode();
-        });
-      }
-    }
     const audioSubtabs = document.getElementById("audio-studio-subtabs");
     if (audioSubtabs) {
       for (const btn of audioSubtabs.querySelectorAll<HTMLButtonElement>("[data-audio-mode]")) {
@@ -1044,11 +1018,7 @@ export function createAssetsWorkshop(context: AssetsWorkshopContext) {
     document.getElementById("btn-studio3d-new")?.addEventListener("click", () => {
       localState.studio3dSelectedKey = "__new__";
       studio3dStage.renderStudio3dShelf();
-      if (localState.studio3dMode === "ai") {
-        dom.ai3dPromptInput.focus();
-      } else {
-        dom.prop3dPresetChips.querySelector<HTMLButtonElement>("button")?.focus();
-      }
+      dom.ai3dPromptInput.focus();
     });
     document.getElementById("btn-studio3d-refresh")?.addEventListener("click", () => {
       resetWorkspaceMedia();
@@ -1113,9 +1083,6 @@ export function createAssetsWorkshop(context: AssetsWorkshopContext) {
         ev.preventDefault();
         void mediaTasks.handleAiAudio(false);
       }
-    });
-    dom.prop3dOutputPathInput.addEventListener("input", () => {
-      localState.prop3dPathManuallyEdited = dom.prop3dOutputPathInput.value.trim().length > 0;
     });
     dom.sfxOutputPathInput.addEventListener("input", () => {
       localState.sfxPathManuallyEdited = dom.sfxOutputPathInput.value.trim().length > 0;
@@ -1186,35 +1153,6 @@ export function createAssetsWorkshop(context: AssetsWorkshopContext) {
     });
     dom.btnSfxPreview.addEventListener("click", () => void audioStage.handleSynthesizeProceduralAudio(false));
     dom.btnSfxAdopt.addEventListener("click", () => void audioStage.handleSynthesizeProceduralAudio(true));
-    dom.prop3dPrimaryPicker.addEventListener("input", () => {
-      dom.prop3dPrimaryInput.value = dom.prop3dPrimaryPicker.value.toUpperCase();
-    });
-    dom.prop3dPrimaryInput.addEventListener("change", () => {
-      const clean = normalizeHexInput(dom.prop3dPrimaryInput.value, dom.prop3dPrimaryPicker.value.toUpperCase());
-      dom.prop3dPrimaryInput.value = clean;
-      dom.prop3dPrimaryPicker.value = clean;
-    });
-    dom.prop3dAccentPicker.addEventListener("input", () => {
-      dom.prop3dAccentInput.value = dom.prop3dAccentPicker.value.toUpperCase();
-    });
-    dom.prop3dAccentInput.addEventListener("change", () => {
-      const clean = normalizeHexInput(dom.prop3dAccentInput.value, dom.prop3dAccentPicker.value.toUpperCase());
-      dom.prop3dAccentInput.value = clean;
-      dom.prop3dAccentPicker.value = clean;
-    });
-    dom.btnProp3dRandomSeed.addEventListener("click", () => {
-      dom.prop3dSeedInput.value = String(Math.floor(Math.random() * 100_000));
-    });
-    dom.btnProp3dPreview.addEventListener("click", () => void studio3dStage.handleGenerateProcedural3DProp(false));
-    dom.btnProp3dAdopt.addEventListener("click", () => void studio3dStage.handleGenerateProcedural3DProp(true));
-    dom.btnProp3dOpenLightbox.addEventListener("click", () => {
-      if (!localState.prop3dLastPreview) return;
-      lightboxAndArtBible.openGlbLightbox(
-        localState.prop3dLastPreview.title,
-        localState.prop3dLastPreview.meta,
-        localState.prop3dLastPreview.glbDataUrl,
-      );
-    });
     dom.btnRefreshMediaAssets.addEventListener("click", () => {
       resetWorkspaceMedia();
       void refreshWorkspaceMediaSection();
@@ -1245,8 +1183,6 @@ export function createAssetsWorkshop(context: AssetsWorkshopContext) {
     dom.sfxPreviewAudio.removeAttribute("src");
     dom.sfxPreviewAudio.load();
     dom.sfxPreviewMeta.textContent = "";
-    localState.prop3dRequest = null;
-    localState.prop3dLastPreview = null;
     localState.ai3dLastPreview = null;
     localState.studio3dSelectedKey = null;
     localState.studio3dRawBackupsExpanded = false;
@@ -1255,10 +1191,8 @@ export function createAssetsWorkshop(context: AssetsWorkshopContext) {
     localState.sfxLastPreview = null;
     localState.aiAudioLastPreview = null;
     localState.ttsLastPreview = null;
-    localState.prop3dPathManuallyEdited = false;
     localState.sfxPathManuallyEdited = false;
     localState.ttsPathManuallyEdited = false;
-    dom.prop3dOutputPathInput.value = "";
     dom.sfxOutputPathInput.value = "";
     dom.ttsOutputPathInput.value = "";
     studio3dStage.clearInlineStudio3dViewport();
@@ -1280,8 +1214,6 @@ export function createAssetsWorkshop(context: AssetsWorkshopContext) {
     localState.assetsCategory = resolveDefaultAssetsCategory(projectState.snapshot?.project.engineId);
     localState.workspaceHasGlb = null;
     applyAssetsCategoryFilter();
-    dom.prop3dPreviewBox.classList.add("hidden");
-    dom.prop3dPreviewMeta.textContent = "";
     localState.openWorkshopPath = null;
     localState.openAssetGenSlotId = null;
     localState.artBibleDrawerOpen = false;

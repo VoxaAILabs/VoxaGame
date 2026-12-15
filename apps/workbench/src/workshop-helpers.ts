@@ -3,7 +3,6 @@ import type {
   AudioPresetId,
   PlayableAdBudgetTier,
   ProjectSkillSummary,
-  Prop3DPresetId,
 } from "@pressmake/protocol";
 import { tr } from "./i18n/runtime-locale.js";
 
@@ -262,28 +261,6 @@ export function refreshArtBibleDraft(current: ArtBibleDraft | null, latest: ArtB
     }
   }
   return latest;
-}
-
-export interface Prop3DPresetDescriptor {
-  id: Prop3DPresetId;
-  labelZh: string;
-  labelEn: string;
-  defaultPrimaryHex: string;
-  defaultAccentHex: string;
-  defaultFileName: string;
-}
-
-export const PROP_3D_STUDIO_PRESETS: readonly Prop3DPresetDescriptor[] = [
-  { id: "crate", labelZh: "补给木箱", labelEn: "Supply Crate", defaultPrimaryHex: "#B47B46", defaultAccentHex: "#475569", defaultFileName: "prop_crate.glb" },
-  { id: "crystal", labelZh: "能量水晶", labelEn: "Energy Crystal", defaultPrimaryHex: "#38BDF8", defaultAccentHex: "#A855F7", defaultFileName: "prop_crystal.glb" },
-  { id: "tree", labelZh: "低模松树", labelEn: "Low-Poly Pine", defaultPrimaryHex: "#22C55E", defaultAccentHex: "#78350F", defaultFileName: "prop_tree.glb" },
-  { id: "spaceship", labelZh: "星际战机", labelEn: "Starfighter", defaultPrimaryHex: "#E2E8F0", defaultAccentHex: "#38BDF8", defaultFileName: "prop_spaceship.glb" },
-  { id: "tower", labelZh: "防御哨塔", labelEn: "Defense Tower", defaultPrimaryHex: "#64748B", defaultAccentHex: "#FBBF24", defaultFileName: "prop_tower.glb" },
-  { id: "coin", labelZh: "星耀金币", labelEn: "Gold Coin", defaultPrimaryHex: "#FBBF24", defaultAccentHex: "#FEF08A", defaultFileName: "prop_coin.glb" },
-] as const;
-
-export function getProp3dPresetLabel(preset: Pick<Prop3DPresetDescriptor, "labelZh" | "labelEn">): string {
-  return tr(preset.labelZh, preset.labelEn);
 }
 
 export function formatPlayableAdBudgetBadge(
@@ -567,23 +544,14 @@ export function removeMediaTask(
   return tasks.filter((t) => !(t.operationId === operationId && t.kind === kind));
 }
 
-const PROCEDURAL_3D_PRESET_IDS = new Set<string>(PROP_3D_STUDIO_PRESETS.map((p) => p.id));
-
-export function isProceduralStudio3dPath(relPath: string): boolean {
-  const base = (relPath.split("/").pop() ?? relPath).replace(/\.glb$/i, "").toLowerCase();
-  if (base.startsWith("prop_")) {
-    return PROCEDURAL_3D_PRESET_IDS.has(base.slice(5));
-  }
-  const dashIdx = base.indexOf("-");
-  if (dashIdx > 0) {
-    const prefix = base.slice(0, dashIdx);
-    const suffix = base.slice(dashIdx + 1);
-    if (PROCEDURAL_3D_PRESET_IDS.has(prefix) && /^[a-z0-9]{3,10}$/i.test(suffix)) {
-      return true;
-    }
-  }
-  return PROCEDURAL_3D_PRESET_IDS.has(base);
-}
+const LEGACY_3D_PROP_LABELS: Readonly<Record<string, readonly [zh: string, en: string]>> = {
+  crate: ["补给木箱", "Supply Crate"],
+  crystal: ["能量水晶", "Energy Crystal"],
+  tree: ["松树", "Pine Tree"],
+  spaceship: ["星际战机", "Starfighter"],
+  tower: ["防御哨塔", "Defense Tower"],
+  coin: ["星耀金币", "Gold Coin"],
+};
 
 export function formatStudio3dDisplayName(relPath: string, friendlyLabel?: string | null): string {
   const label = friendlyLabel?.trim();
@@ -591,10 +559,10 @@ export function formatStudio3dDisplayName(relPath: string, friendlyLabel?: strin
   const base = (relPath.split("/").pop() ?? relPath).replace(/\.glb$/i, "").trim();
   if (!base) return tr("3D 模型", "3D Model");
   const lower = base.toLowerCase();
-  for (const preset of PROP_3D_STUDIO_PRESETS) {
-    if (lower === `prop_${preset.id}` || lower === preset.id || lower.startsWith(`${preset.id}-`)) {
-      return getProp3dPresetLabel(preset);
-    }
+  const legacyKey = lower.startsWith("prop_") || lower.startsWith("prop-") ? lower.slice(5) : lower;
+  const legacyLabel = LEGACY_3D_PROP_LABELS[legacyKey];
+  if (legacyLabel) {
+    return tr(legacyLabel[0], legacyLabel[1]);
   }
   return base.replace(/[_]+/g, " ").trim() || base;
 }

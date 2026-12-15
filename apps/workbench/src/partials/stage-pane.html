@@ -671,10 +671,6 @@
                 <span data-i18n="studio3d.advImportSummary">导入本地模型 / .blend 转 .glb</span>
                 <button class="studio3d-popover-close" type="button" data-popover-close="true" aria-label="关闭浮层" data-i18n-aria-label="studio3d.closePopoverAria">×</button>
               </div>
-              <label class="studio3d-pop-field" data-dev-only="true">
-                <span data-i18n="studio3d.procOutputPathLabel">自定义程序化 3D 输出路径（.glb，留空自动生成防覆盖唯一路径）</span>
-                <input id="prop3d-output-path-input" class="text-field" type="text" value="" placeholder="自动生成 assets/models/<preset>-<id>.glb" data-i18n-placeholder="studio3d.procOutputPathPh" />
-              </label>
               <label class="studio3d-pop-field">
                 <span data-i18n="studio3d.blendInputLabel">本地 .blend 文件路径</span>
                 <input id="blender-input-path" class="text-field" type="text" placeholder="assets/models/hero.blend" />
@@ -692,10 +688,7 @@
 
             <div class="studio3d-omni-dock" id="studio3d-omni-dock">
               <div class="studio3d-dock-header">
-                <div id="studio3d-mode-tabs" class="studio3d-mode-tabs" role="tablist" aria-label="3D 创建模式" data-i18n-aria-label="studio3d.modeTabsAria">
-                  <button class="filter-pill active" data-studio3d-mode="ai" type="button" role="tab" aria-selected="true" data-i18n="studio3d.modeAi">AI 生成</button>
-                  <button class="filter-pill" data-studio3d-mode="procedural" type="button" role="tab" aria-selected="false" data-i18n="studio3d.modeProcedural">免费低模</button>
-                </div>
+                <span class="studio3d-dock-title" data-i18n="studio3d.dockTitle">3D 生成</span>
                 <div class="studio3d-dock-header-meta">
                   <span class="agent-muted studio3d-prompt-limit" id="ai-3d-prompt-limit" hidden></span>
                   <div class="studio3d-service-meta" id="studio3d-service-meta">
@@ -834,47 +827,6 @@
                   </div>
                 </div>
               </div>
-
-              <!-- Free Low-Poly 3D -->
-              <div class="hidden" id="assets-3d-section">
-                <div id="prop3d-controls-box">
-                  <div class="sfx-preset-chips" id="prop3d-preset-chips" role="group" aria-label="程序化 3D 预设" data-i18n-aria-label="studio3d.procPresetsAria"></div>
-                  <div class="studio3d-dock-bar">
-                    <div class="studio3d-lowpoly-params">
-                      <label class="studio3d-param-pill">
-                        <input id="prop3d-primary-picker" class="prop3d-color-picker" type="color" value="#B47B46" aria-label="选择主色" data-i18n-aria-label="studio3d.primaryColorAria" />
-                        <span data-i18n="studio3d.primaryColor">主色</span>
-                        <input id="prop3d-primary-input" class="studio3d-hex-input" type="text" value="#B47B46" maxlength="7" aria-label="选择主色" data-i18n-aria-label="studio3d.primaryColorAria" />
-                      </label>
-                      <label class="studio3d-param-pill">
-                        <input id="prop3d-accent-picker" class="prop3d-color-picker" type="color" value="#475569" aria-label="选择点缀色" data-i18n-aria-label="studio3d.accentColorAria" />
-                        <span data-i18n="studio3d.accentColor">点缀</span>
-                        <input id="prop3d-accent-input" class="studio3d-hex-input" type="text" value="#475569" maxlength="7" aria-label="选择点缀色" data-i18n-aria-label="studio3d.accentColorAria" />
-                      </label>
-                      <label class="studio3d-param-pill">
-                        <span data-i18n="studio3d.scale">缩放</span>
-                        <input id="prop3d-scale-input" class="studio3d-num-input" type="number" min="0.2" max="10" step="0.1" value="1" />
-                      </label>
-                      <label class="studio3d-param-pill">
-                        <span data-i18n="studio3d.seed">种子</span>
-                        <input id="prop3d-seed-input" class="studio3d-num-input" type="number" min="0" max="1000000" step="1" value="42" />
-                        <button class="studio3d-seed-btn" id="btn-prop3d-random-seed" type="button" title="随机造型变化" data-i18n="studio3d.randomBtn" data-i18n-title="studio3d.randomSeedTitle">随机</button>
-                      </label>
-                    </div>
-                    <div class="studio3d-dock-right">
-                      <button class="outline-btn" id="btn-prop3d-preview" type="button" data-i18n="studio3d.procPreviewBtn">即时 3D 预览</button>
-                      <button class="primary-btn studio3d-gen-btn" id="btn-prop3d-adopt" type="button" data-i18n="studio3d.procAdoptBtn">保存并接入项目</button>
-                    </div>
-                  </div>
-                  <span class="agent-muted studio3d-lowpoly-hint" id="prop3d-status-hint" data-i18n="studio3d.procStatusHint">离线即时生成低模道具，预览满意后可直接保存到项目</span>
-                  <div class="tts-preview-box hidden" id="prop3d-preview-box">
-                    <div class="prop3d-preview-row">
-                      <div class="tts-preview-meta" id="prop3d-preview-meta"></div>
-                      <button class="outline-btn" id="btn-prop3d-open-lightbox" type="button" style="height:24px;font-size:11px;" data-i18n="studio3d.openLightboxBtn">放大全屏预览</button>
-                    </div>
-                  </div>
-                </div>
-              </div>
             </div>
           </div>
         </section>
@@ -998,7 +950,7 @@
                       <span data-i18n="audio.sfxSeed">随机变化</span>
                       <div class="secret-row">
                         <input id="sfx-seed-input" class="text-field" type="number" min="0" max="1000000" step="1" value="42" />
-                        <button class="outline-btn" id="btn-sfx-random-seed" type="button" title="随机种子变化" data-i18n="studio3d.randomBtn" data-i18n-title="audio.sfxSeedTitle">随机</button>
+                        <button class="outline-btn" id="btn-sfx-random-seed" type="button" title="随机种子变化" data-i18n="audio.randomBtn" data-i18n-title="audio.sfxSeedTitle">随机</button>
                       </div>
                     </label>
                   </div>

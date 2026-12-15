@@ -33,13 +33,13 @@ import { createGodotStatusRequestGate } from "./godot-status.js";
 import { decodeGlbDataUrl, parseGlbTrianglesForViewer } from "./glb-viewer.js";
 import { SpriteSheetPlayer, computeSpriteFrameRect, guessSpriteSheetGrid } from "./sprite-animator.js";
 import {
-  PROP_3D_STUDIO_PRESETS,
   SFX_STUDIO_PRESETS,
   applySkillCompletion,
   buildMcpSetupSnippets,
   filterSkillsForQuery,
   findActiveSkillTrigger,
   formatPlayableAdBudgetBadge,
+  formatStudio3dDisplayName,
   isComposerImeActive,
   parseAvoidListInput,
   parseHexPaletteInput,
@@ -1764,7 +1764,6 @@ describe("@pressmake/workbench M5R — Capability-driven Providers Registry, Def
   });
 
   it("M11: separates raw HTML bytes from gzip estimates and validates CTA URLs", () => {
-    expect(PROP_3D_STUDIO_PRESETS).toHaveLength(6);
     const mib = 1024 * 1024;
     expect(formatPlayableAdBudgetBadge(6 * mib, 2 * mib, "ad_ready_2mb")).toEqual({
       labelZh: "gzip 估算 ≤ 2 MiB", status: "ok", detailZh: "原始 HTML 6.00 MiB · gzip 估算 2.00 MiB",
@@ -1782,6 +1781,28 @@ describe("@pressmake/workbench M5R — Capability-driven Providers Registry, Def
     expect(validatePlayableCtaUrlInput("javascript:alert(1)").ok).toBe(false);
     expect(validatePlayableCtaUrlInput("https:example.com").ok).toBe(false);
     expect(validatePlayableCtaUrlInput("not-a-url").ok).toBe(false);
+  });
+
+  it("Item 286: formats legacy 3D .glb names without misclassifying custom files or leaking low-poly labels", () => {
+    setActiveWorkbenchLocale("zh-CN");
+    expect(formatStudio3dDisplayName("assets/models/prop-crate.glb")).toBe("补给木箱");
+    expect(formatStudio3dDisplayName("assets/models/prop_crystal.glb")).toBe("能量水晶");
+    expect(formatStudio3dDisplayName("assets/models/tree.glb")).toBe("松树");
+    expect(formatStudio3dDisplayName("assets/models/prop-spaceship.glb")).toBe("星际战机");
+    expect(formatStudio3dDisplayName("assets/models/prop_tower.glb")).toBe("防御哨塔");
+    expect(formatStudio3dDisplayName("assets/models/coin.glb")).toBe("星耀金币");
+    // Slot label always takes precedence over legacy filename mapping
+    expect(formatStudio3dDisplayName("assets/models/prop-crate.glb", "主场景补给箱")).toBe("主场景补给箱");
+    // Prefix collisions must NOT be misclassified as legacy props
+    expect(formatStudio3dDisplayName("assets/models/tree-ancient-oak.glb")).toBe("tree-ancient-oak");
+    expect(formatStudio3dDisplayName("assets/models/tower-boss.glb")).toBe("tower-boss");
+    expect(formatStudio3dDisplayName("assets/models/hero_knight.glb")).toBe("hero knight");
+
+    setActiveWorkbenchLocale("en-US");
+    expect(formatStudio3dDisplayName("assets/models/prop-crate.glb")).toBe("Supply Crate");
+    expect(formatStudio3dDisplayName("assets/models/prop_tree.glb")).toBe("Pine Tree");
+    expect(formatStudio3dDisplayName("assets/models/tree-ancient-oak.glb")).toBe("tree-ancient-oak");
+    setActiveWorkbenchLocale("zh-CN");
   });
 
   it("parses StageProjectionSnapshot with and without optional perf telemetry under strict positive bounds", () => {

@@ -4,7 +4,6 @@ import {
   type AudioPresetId,
   type MediaOperationKind,
   type PixelArtCheckReport,
-  type Prop3DPresetId,
 } from "@pressmake/protocol";
 import type { WorkbenchAppContext } from "../app-context.js";
 import type {
@@ -35,7 +34,6 @@ export interface Studio3dActiveModel {
   promptHint?: string;
   operationId?: string;
   metaFallback?: string;
-  isUnsavedProcedural?: boolean;
 }
 
 export interface AudioStageProvenance {
@@ -95,12 +93,9 @@ export interface AssetsWorkshopLocalState {
   openAssetGenSlotId: string | null;
   openWorkshopPath: string | null;
   sfxRequest: { projectSessionId: string; seq: number } | null;
-  prop3dRequest: { projectSessionId: string; seq: number } | null;
-  prop3dLastPreview: { title: string; meta: string; glbDataUrl: string; bytes?: number } | null;
   ai3dLastPreview: { title: string; meta: string; glbDataUrl: string; bytes: number; prompt: string; operationId: string; providerLabel?: string } | null;
   assetsCategory: AssetsWorkshopCategory;
   assetsCategoryProjectSessionId: string | null;
-  studio3dMode: "ai" | "procedural";
   audioStudioMode: "sfx" | "ai-audio" | "tts";
   workspaceHasGlb: boolean | null;
   workspaceGlbFiles: WorkspaceFileEntry[];
@@ -119,7 +114,6 @@ export interface AssetsWorkshopLocalState {
   aiAudioLastPreview: AudioStageItem | null;
   builtinAudioPreview?: { projectSessionId: string; item: AudioStageItem };
   ttsLastPreview: AudioStageItem | null;
-  prop3dPathManuallyEdited: boolean;
   sfxPathManuallyEdited: boolean;
   ttsPathManuallyEdited: boolean;
   artBibleDraft: ArtBibleDraft | null;
@@ -132,8 +126,6 @@ export interface AssetsWorkshopLocalState {
   lightboxMode: "static" | "anim" | "glb";
   sfxPreset: AudioPresetId;
   sfxRequestSeq: number;
-  prop3dPreset: Prop3DPresetId;
-  prop3dRequestSeq: number;
   artBiblePresetId: ArtDirectionPresetId;
   artBiblePaletteColors: string[];
   artBibleDrawerOpen: boolean;
@@ -167,13 +159,6 @@ export function formatAudioDuration(sec?: number): string {
   const m = Math.floor(sec / 60);
   const s = Math.floor(sec % 60);
   return `${m}:${String(s).padStart(2, "0")}`;
-}
-
-export function normalizeHexInput(raw: string, fallback: string): string {
-  const cleaned = raw.trim().toUpperCase();
-  if (/^#[0-9A-F]{6}$/.test(cleaned)) return cleaned;
-  if (/^[0-9A-F]{6}$/.test(cleaned)) return `#${cleaned}`;
-  return fallback;
 }
 
 export function formatSlotImageErrorZh(rawMsg: string | undefined, errorCode?: string): string {

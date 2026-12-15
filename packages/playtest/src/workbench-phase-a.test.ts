@@ -575,20 +575,31 @@ it("resolves external workspace edits in one click and automatically resumes the
 it("keeps 3D controls available only on 3D-capable projects or when a GLB is present", async () => {
   await openWorkbench();
   const pill = page.locator('[data-assets-cat="model3d"]');
-  const workshop = page.locator("#assets-3d-section");
+  const shell = page.locator("#studio3d-shell");
+  const inputSection = page.locator("#assets-ai-3d-section");
+  const promptInput = page.locator("#ai-3d-prompt-input");
   const scan = () => page.evaluate(() => (window as FixtureWindow).__PM_WORKBENCH_TEST__.setActiveTab("assets"));
   await scan();
+  // Legacy 6-preset UI, mode tabs, and custom procedural output field must not exist in DOM
+  expect(await page.locator("#studio3d-mode-tabs").count()).toBe(0);
+  expect(await page.locator("#assets-3d-section").count()).toBe(0);
+  expect(await page.locator("#prop3d-output-path-input").count()).toBe(0);
   expect(await pill.isVisible()).toBe(false);
-  expect(await workshop.isVisible()).toBe(false);
+  expect(await shell.isVisible()).toBe(false);
+  expect(await inputSection.isVisible()).toBe(false);
   await page.evaluate(() => { (window as FixtureWindow).qa.hasGlb = true; });
   await scan();
   await expect.poll(() => pill.isVisible()).toBe(true);
   await pill.click();
   expect(await pill.getAttribute("aria-selected")).toBe("true");
-  await expect.poll(() => page.locator("#studio3d-shell").isVisible()).toBe(true);
+  await expect.poll(() => shell.isVisible()).toBe(true);
+  expect(await inputSection.isVisible()).toBe(true);
+  expect(await promptInput.isVisible()).toBe(true);
   await page.evaluate(() => { (window as FixtureWindow).qa.hasGlb = false; });
   await scan();
   await expect.poll(() => pill.isVisible()).toBe(false);
+  expect(await shell.isVisible()).toBe(false);
+  expect(await inputSection.isVisible()).toBe(false);
   expect(await page.locator('[data-assets-cat="visual"]').getAttribute("aria-selected")).toBe("true");
   for (const engine of ["three-3d", "godot-4"] as const) {
     await page.evaluate((engine) => {
@@ -598,7 +609,9 @@ it("keeps 3D controls available only on 3D-capable projects or when a GLB is pre
     }, engine);
     expect(await pill.isVisible()).toBe(true);
     if (engine === "godot-4") await pill.click();
-    expect(await page.locator("#studio3d-shell").isVisible()).toBe(true);
+    expect(await shell.isVisible()).toBe(true);
+    expect(await inputSection.isVisible()).toBe(true);
+    expect(await promptInput.isVisible()).toBe(true);
   }
 });
 
