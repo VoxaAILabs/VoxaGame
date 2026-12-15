@@ -22,6 +22,104 @@
   gap: 1px;
 }
 
+/* ---------- 1b. Single-Slot Replacement Undo Bar (Monochrome Hairline, ZERO Dots) ---------- */
+.studio3d-local3d-undo-bar {
+  flex: 0 0 auto;
+  padding: 6px 16px;
+  border-bottom: 1px solid var(--s3d-hair, rgba(255, 255, 255, 0.085));
+  background: var(--s3d-bg, #111216);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 36px;
+  z-index: 9;
+}
+
+.studio3d-local3d-undo-bar.hidden {
+  display: none;
+}
+
+.studio3d-local3d-undo-text {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--s3d-fg, #f3f4f6);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.studio3d-local3d-undo-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.studio3d-local3d-undo-btn {
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 6px;
+  border: 1px solid var(--s3d-hair-strong, rgba(255, 255, 255, 0.16));
+  background: var(--s3d-sec-bg, rgba(255, 255, 255, 0.07));
+  color: var(--s3d-fg, #f3f4f6);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 550;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.studio3d-local3d-undo-btn:hover:not(:disabled) {
+  background: var(--s3d-sel, rgba(255, 255, 255, 0.12));
+}
+
+.studio3d-local3d-undo-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* ---------- 1c. Auto-Intent Hint & Native 3-Item Override Menu ---------- */
+.studio3d-intent-hint {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 0;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--s3d-sub, #a3a9b6);
+}
+
+.studio3d-intent-hint.hidden {
+  display: none;
+}
+
+.studio3d-intent-hint-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.studio3d-intent-hint-sep {
+  flex-shrink: 0;
+  color: var(--s3d-sub, #a3a9b6);
+}
+
+.studio3d-popover-intent {
+  min-width: 172px;
+  max-width: min(240px, calc(100% - 28px));
+  max-height: min(240px, calc(100vh - 200px));
+}
+
+.studio3d-local3d-edit-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
 /* ---------- 2. Live Local Blender Progress Strip (Hairline Monochrome) ---------- */
 .studio3d-local3d-progress {
   flex: 0 0 auto;

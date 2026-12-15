@@ -1300,6 +1300,27 @@ export function createWebGlGlbViewer(
     isLoopRunning() {
       return rafId !== null;
     },
+    captureCleanReferenceFrame(): string | null {
+      if (disposed || contextLost || !currentModel) return null;
+      const prevGridVisible = gridHelper.visible;
+      const prevWireframe = wireframe;
+      const prevBg = scene.background;
+      try {
+        gridHelper.visible = false;
+        if (prevWireframe) applyWireframeToModel(currentModel, false);
+        scene.background = new THREE.Color(0xf5f6f8);
+        renderer.render(scene, camera);
+        const dataUrl = canvas.toDataURL("image/png");
+        return /^data:image\/png;base64,/i.test(dataUrl) ? dataUrl : null;
+      } catch {
+        return null;
+      } finally {
+        gridHelper.visible = prevGridVisible;
+        if (prevWireframe) applyWireframeToModel(currentModel, true);
+        scene.background = prevBg;
+        if (canRenderNow()) renderer.render(scene, camera);
+      }
+    },
     clear,
     dispose,
   };

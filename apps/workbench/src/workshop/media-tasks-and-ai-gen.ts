@@ -8,6 +8,7 @@ import {
   MODEL3D_HERO_POLYCOUNT,
   MODEL3D_STANDARD_POLYCOUNT,
   MediaOperationIdSchema,
+  resolve3dAssetIntent,
   scrubCredentialPatterns,
   scrubMediaProviderText,
   type AudioPresetId,
@@ -16,6 +17,8 @@ import {
   type MediaCapabilitiesStatus,
   type MediaOperationKind,
   type Model3dAssetTier,
+  type Model3dIntentManualOverride,
+  type Resolved3dAssetIntent,
 } from "@pressmake/protocol";
 import { formatBytes, makeTurnToken } from "../state.js";
 import type {
@@ -711,12 +714,23 @@ export function resolveAi3dCategorySpec(category: Ai3dCategoryPreset): Ai3dCateg
   return AI3D_CATEGORY_SPECS[normalizeAi3dCategory(category)];
 }
 
+export function resolvePresetsFor3dIntent(intent: Resolved3dAssetIntent): readonly Ai3dPromptPresetId[] {
+  if (intent.preserveBaseOrShape) {
+    return ["game-poly"];
+  }
+  if (intent.pose === "t-pose") {
+    return ["no-base", "natural-pose", "game-poly"];
+  }
+  return ["no-base", "game-poly"];
+}
+
 export function buildAi3dGeneratePayload(params: {
   readonly projectId: string;
   readonly projectSessionId: string;
   readonly idempotencyKey: string;
   readonly rawPrompt: string;
   readonly category?: Ai3dCategoryPreset;
+  readonly resolvedIntent?: Resolved3dAssetIntent;
   readonly activePresets?: Iterable<Ai3dPromptPresetId>;
   readonly maxPromptChars?: number;
   readonly referenceImage: Ai3dReferenceImageSelection | null;
@@ -729,16 +743,26 @@ export function buildAi3dGeneratePayload(params: {
   readonly pbr?: boolean;
   readonly waitSeconds?: number;
 }) {
-  const categorySpec = resolveAi3dCategorySpec(params.category ?? DEFAULT_AI3D_CATEGORY);
-  const assetProfile: GlbRuntimeProfile = params.assetProfile ?? categorySpec.assetProfile;
+  const autoIntent =
+    params.resolvedIntent ??
+    (params.category === undefined && params.assetProfile === undefined
+      ? resolve3dAssetIntent({
+          prompt: params.rawPrompt,
+          hasReferenceImage: Boolean(params.referenceImage),
+          ...(params.assetTier ? { explicitTier: params.assetTier } : {}),
+          ...(params.targetPolycount !== undefined ? { explicitPolycount: params.targetPolycount } : {}),
+        })
+      : undefined);
+  const categorySpec = resolveAi3dCategorySpec(params.category ?? autoIntent?.mappedCategory ?? DEFAULT_AI3D_CATEGORY);
+  const assetProfile: GlbRuntimeProfile = params.assetProfile ?? autoIntent?.assetProfile ?? categorySpec.assetProfile;
   const targetPolycount =
     typeof params.targetPolycount === "number" && Number.isFinite(params.targetPolycount) && params.targetPolycount >= 100
       ? Math.round(params.targetPolycount)
       : params.assetTier !== undefined
         ? (params.assetTier === "hero" ? HERO_AI3D_TARGET_POLYCOUNT : DEFAULT_AI3D_TARGET_POLYCOUNT)
-        : categorySpec.targetPolycount;
-  const assetTier: Model3dAssetTier = params.assetTier ?? resolveAi3dAssetTier(targetPolycount);
-  const effectivePresets = params.activePresets ?? categorySpec.presets;
+        : (autoIntent?.targetPolycount ?? categorySpec.targetPolycount);
+  const assetTier: Model3dAssetTier = params.assetTier ?? autoIntent?.assetTier ?? resolveAi3dAssetTier(targetPolycount);
+  const effectivePresets = params.activePresets ?? (autoIntent ? resolvePresetsFor3dIntent(autoIntent) : categorySpec.presets);
   const composedPrompt = composeAi3dPrompt(params.rawPrompt, effectivePresets, params.maxPromptChars);
   const referencePayload = params.referenceImage
     ? params.referenceImage.workspaceRelPath
@@ -752,7 +776,9 @@ export function buildAi3dGeneratePayload(params: {
   const mode: "text-to-3d" | "image-to-3d" = referencePayload ? "image-to-3d" : "text-to-3d";
   const effectivePosePreset =
     mode === "text-to-3d"
-      ? (params.posePreset ?? (assetProfile === "animated-humanoid" ? categorySpec.posePreset : undefined))
+      ? (params.posePreset ?? (autoIntent
+          ? (autoIntent.pose === "t-pose" ? "t-pose" : undefined)
+          : (assetProfile === "animated-humanoid" ? categorySpec.posePreset : undefined)))
       : undefined;
   const effectivePrompt =
     composedPrompt ||
@@ -861,6 +887,7 @@ export interface MediaTasksAndAiGenCallbacks {
   closeStudio3dPopovers?(): void;
   isLocal3dEngineActive?(): boolean;
   isLocal3dEditing?(): boolean;
+  isLocal3dParamsOnly?(): boolean;
   isLocal3dBusy?(): boolean;
   getLocal3dPromptMaxChars?(): number;
   onAi3dCategoryChanged?(): void;
@@ -880,8 +907,23 @@ export function createMediaTasksAndAiGenController(
   let referenceThumbObserver: IntersectionObserver | undefined;
   let activeSlotContext: { slotId: string; label: string } | null = null;
   let boundSessionIdFor3dUi: string | null = projectState.snapshot?.projectSessionId ?? null;
+  let manualIntentOverride: Model3dIntentManualOverride = localState.ai3dIntentOverride ?? "auto";
+  localState.ai3dIntentOverride = manualIntentOverride;
   let selectedCategory: Ai3dCategoryPreset = normalizeAi3dCategory(localState.ai3dCategory);
   localState.ai3dCategory = selectedCategory;
+
+  function resolveCurrentAi3dIntent(promptOverride?: string): Resolved3dAssetIntent {
+    const rawPrompt = (promptOverride ?? dom.ai3dPromptInput?.value ?? "").trim();
+    const resolved = resolve3dAssetIntent({
+      prompt: rawPrompt,
+      hasReferenceImage: Boolean(selectedRefImage),
+      ...(activeSlotContext ? { slotRole: activeSlotContext.slotId } : {}),
+      manualOverride: manualIntentOverride,
+    });
+    selectedCategory = resolved.mappedCategory;
+    localState.ai3dCategory = resolved.mappedCategory;
+    return resolved;
+  }
 
   function syncSessionScoped3dUi(): void {
     const nextSessionId = projectState.snapshot?.projectSessionId ?? null;
@@ -891,6 +933,8 @@ export function createMediaTasksAndAiGenController(
     selectedRefImage = null;
     if (activeSlotContext) dom.ai3dPromptInput.value = "";
     activeSlotContext = null;
+    manualIntentOverride = "auto";
+    localState.ai3dIntentOverride = "auto";
     selectedCategory = DEFAULT_AI3D_CATEGORY;
     localState.ai3dCategory = selectedCategory;
     localState.ai3dBusy = false;
@@ -1145,16 +1189,36 @@ export function createMediaTasksAndAiGenController(
     }
   }
 
-  function setAi3dCategory(category: Ai3dCategoryPreset): void {
-    selectedCategory = normalizeAi3dCategory(category);
-    localState.ai3dCategory = selectedCategory;
+  function setIntentOverride(override: Model3dIntentManualOverride): Resolved3dAssetIntent {
+    manualIntentOverride = override;
+    localState.ai3dIntentOverride = override;
+    const resolved = resolveCurrentAi3dIntent();
     renderCategorySegState();
     syncAi3dPromptLimit();
     callbacks.onAi3dCategoryChanged?.();
+    return resolved;
+  }
+
+  function resetIntentOverride(): void {
+    manualIntentOverride = "auto";
+    localState.ai3dIntentOverride = "auto";
+    resolveCurrentAi3dIntent();
+    renderCategorySegState();
+  }
+
+  function setAi3dCategory(category: Ai3dCategoryPreset): void {
+    const normalized = normalizeAi3dCategory(category);
+    const mapped: Model3dIntentManualOverride =
+      normalized === "character"
+        ? "humanoid_tpose"
+        : normalized === "vehicle"
+          ? "articulated_wheels"
+          : "preserve_shape";
+    setIntentOverride(mapped);
   }
 
   function resolveSelectedTargetPolycount(): number {
-    return resolveAi3dCategorySpec(selectedCategory).targetPolycount;
+    return resolveCurrentAi3dIntent().targetPolycount;
   }
 
   function switchTo3dAiWorkshop(): void {
@@ -2326,11 +2390,11 @@ export function createMediaTasksAndAiGenController(
     const isVoxa = isVoxaSelected();
     const baseMax = isVoxa ? MAX_VOXA_PROMPT_CHARS : MAX_WORKBENCH_MODEL3D_PROMPT_CHARS;
     if (!isVoxa) return baseMax;
-    const spec = resolveAi3dCategorySpec(selectedCategory);
+    const intent = resolveCurrentAi3dIntent();
     return getModel3dUserPromptBudget({
       mode: selectedRefImage ? "image-to-3d" : "text-to-3d",
-      assetProfile: spec.assetProfile,
-      ...(spec.posePreset ? { posePreset: spec.posePreset } : {}),
+      assetProfile: intent.assetProfile,
+      ...(intent.pose === "t-pose" ? { posePreset: "t-pose" as const } : {}),
       maxChars: baseMax,
       includeVehicleClause: true,
     });
@@ -2350,7 +2414,8 @@ export function createMediaTasksAndAiGenController(
     const tooLong = !imageOnly && rawPrompt.length > limit;
     const nearLimit = !imageOnly && rawPrompt.length >= Math.floor(limit * 0.85);
     const busy = isLocal ? Boolean(callbacks.isLocal3dBusy?.()) : localState.ai3dBusy;
-    dom.ai3dPromptInput.disabled = imageOnly || busy;
+    const paramsOnly = isLocal && Boolean(callbacks.isLocal3dParamsOnly?.());
+    dom.ai3dPromptInput.disabled = imageOnly || busy || paramsOnly;
     dom.ai3dPromptLimit.hidden = !(imageOnly || nearLimit || tooLong);
     dom.ai3dPromptLimit.classList.toggle("is-over-limit", tooLong);
     dom.ai3dPromptLimit.textContent = imageOnly
@@ -2360,7 +2425,7 @@ export function createMediaTasksAndAiGenController(
         : `${rawPrompt.length}/${limit}`;
     if (tooLong) dom.ai3dPromptInput.setAttribute("aria-invalid", "true");
     else dom.ai3dPromptInput.removeAttribute("aria-invalid");
-    dom.btnAi3dGenerate.disabled = busy || tooLong;
+    dom.btnAi3dGenerate.disabled = busy || tooLong || paramsOnly;
     return tooLong;
   }
 
@@ -2410,8 +2475,8 @@ export function createMediaTasksAndAiGenController(
     const isCurrent = workshopRequest("model3d", projectSessionId);
     const operationId = id.data;
     const priorTask = readProjectMediaTasks(projectId).find((task) => task.kind === "model3d" && task.operationId === operationId);
-    const categorySpec = resolveAi3dCategorySpec(selectedCategory);
-    const panelAssetProfile = categorySpec.assetProfile;
+    const resolvedIntent = resolveCurrentAi3dIntent(rawPrompt);
+    const panelAssetProfile = resolvedIntent.assetProfile;
     const taskLabel = resume
       ? (taskLabelOverride || priorTask?.label || tr("AI 3D 模型", "AI 3D Model"))
       : (taskLabelOverride || rawPrompt || (selectedRefImage ? tr(`参考图 · ${selectedRefImage.label}`, `Ref · ${selectedRefImage.label}`) : tr("AI 3D 模型", "AI 3D Model")));
@@ -2463,17 +2528,18 @@ export function createMediaTasksAndAiGenController(
           projectSessionId,
           idempotencyKey: operationId,
           rawPrompt,
-          category: selectedCategory,
-          activePresets: imageOnly ? [] : categorySpec.presets,
+          resolvedIntent,
+          category: resolvedIntent.mappedCategory,
+          activePresets: imageOnly ? [] : resolvePresetsFor3dIntent(resolvedIntent),
           maxPromptChars: currentModel3dPromptLimit(),
           referenceImage: reference,
-          assetProfile: categorySpec.assetProfile,
-          ...(categorySpec.posePreset && !reference ? { posePreset: categorySpec.posePreset } : {}),
+          assetProfile: resolvedIntent.assetProfile,
+          ...(resolvedIntent.pose === "t-pose" && !reference ? { posePreset: "t-pose" as const } : {}),
           ...(texturedModel
             ? { providerId: texturedModel.providerId, modelId: texturedModel.modelId }
             : {}),
-          targetPolycount: categorySpec.targetPolycount,
-          assetTier: categorySpec.assetTier,
+          targetPolycount: resolvedIntent.targetPolycount,
+          assetTier: resolvedIntent.assetTier,
           pbr: true,
           waitSeconds: 0,
         });
@@ -2692,9 +2758,11 @@ export function createMediaTasksAndAiGenController(
     },
     clearSelectedReferenceImage,
     closeRefPicker: () => setRefPickerOpen(false),
-    getActivePromptPresets: () => [...resolveAi3dCategorySpec(selectedCategory).presets],
+    getActivePromptPresets: () => [...resolvePresetsFor3dIntent(resolveCurrentAi3dIntent())],
     getActiveSlotContext: () => activeSlotContext,
-    getSelectedCategory: () => selectedCategory,
+    getIntentOverride: () => manualIntentOverride,
+    getResolvedIntent: resolveCurrentAi3dIntent,
+    getSelectedCategory: () => resolveCurrentAi3dIntent().mappedCategory,
     getSelectedReferenceImage: () => selectedRefImage,
     getTargetPolycount: resolveSelectedTargetPolycount,
     handleAi3d,
@@ -2704,11 +2772,13 @@ export function createMediaTasksAndAiGenController(
     handleProbeBlender,
     readMediaOperationId,
     readVisibleProjectMediaTasks,
+    resetIntentOverride,
     trackedMediaOperations,
     renderMediaTaskStrips,
     setAi3dBusy,
     setAi3dCategory,
     setBlenderBusy,
+    setIntentOverride,
     setSelectedReferenceImage,
     syncAi3dPromptLimit,
     syncAiAudioKind,

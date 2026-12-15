@@ -1108,7 +1108,8 @@ it("M5: registers and validates all 8 new IPC channels and invalidates Codex pro
     const localReq = { projectId: "proj-m5", sessionId: projectSessionId, category: "prop", prompt: "model", idempotencyKey: "local" };
     for (const channel of [IPC_CHANNELS.getLocal3dCapabilities, IPC_CHANNELS.resolveModelSource, IPC_CHANNELS.startLocal3d,
       IPC_CHANNELS.readLocal3d, IPC_CHANNELS.readLocal3dOriginal,
-      IPC_CHANNELS.adoptLocal3d, IPC_CHANNELS.discardLocal3d, IPC_CHANNELS.cancelLocal3d]) {
+      IPC_CHANNELS.prepareLocal3dSlotPreview, IPC_CHANNELS.adoptLocal3d, IPC_CHANNELS.undoLocal3dSlotReplace,
+      IPC_CHANNELS.discardLocal3d, IPC_CHANNELS.cancelLocal3d]) {
       await expect(invokeUntrusted(channel, localReq)).rejects.toThrow(/non-main subframe|origin|sender/i);
     }
     await invoke(IPC_CHANNELS.getLocal3dCapabilities, "proj-m5");
@@ -1120,6 +1121,57 @@ it("M5: registers and validates all 8 new IPC channels and invalidates Codex pro
     const candUuid = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
     await invoke(IPC_CHANNELS.readLocal3dOriginal, { projectId: "proj-m5", sessionId: projectSessionId, candidateId: candUuid, includeGlb: true });
     expect(call).toHaveBeenCalledWith("readLocal3dOriginal", { projectId: "proj-m5", sessionId: projectSessionId, candidateId: candUuid, includeGlb: true }, 0);
+    const slotPreviewReq = {
+      projectId: "proj-m5",
+      sessionId: projectSessionId,
+      candidateId: candUuid,
+      slotId: "car.body",
+      expectedRootGlbSha256: "a".repeat(64),
+    };
+    await invoke(IPC_CHANNELS.prepareLocal3dSlotPreview, slotPreviewReq);
+    expect(call).toHaveBeenCalledWith("prepareLocal3dSlotPreview", slotPreviewReq, 0);
+    await expect(
+      invoke(IPC_CHANNELS.prepareLocal3dSlotPreview, { ...slotPreviewReq, slotId: "../escape" }),
+    ).rejects.toThrow();
+    await expect(
+      invoke(IPC_CHANNELS.prepareLocal3dSlotPreview, { ...slotPreviewReq, sessionId: "stale" }),
+    ).rejects.toThrow();
+    const replaceReq = {
+      projectId: "proj-m5",
+      sessionId: projectSessionId,
+      candidateId: candUuid,
+      expectedRevision: 1,
+      expectedCasVersion: 2,
+      category: "vehicle" as const,
+      writeToken: "write_tok_12345678",
+      disposition: "replace_slot" as const,
+      slotId: "car.body",
+      previewToken: "sp_0123456789abcdefABCDEF_-012345",
+    };
+    await invoke(IPC_CHANNELS.adoptLocal3d, replaceReq);
+    expect(call).toHaveBeenCalledWith("adoptLocal3d", replaceReq, Infinity);
+    await expect(
+      invoke(IPC_CHANNELS.adoptLocal3d, { ...replaceReq, previewToken: "forged_preview_token_123" }),
+    ).rejects.toThrow();
+    await expect(
+      invoke(IPC_CHANNELS.adoptLocal3d, { ...replaceReq, saveAsStatic: true }),
+    ).rejects.toThrow();
+    const undoReq = {
+      projectId: "proj-m5",
+      sessionId: projectSessionId,
+      undoToken: "su_0123456789abcdefABCDEF_-012345",
+      expectedRevision: 2,
+      expectedCasVersion: 3,
+      writeToken: "undo_tok_12345678",
+    };
+    await invoke(IPC_CHANNELS.undoLocal3dSlotReplace, undoReq);
+    expect(call).toHaveBeenCalledWith("undoLocal3dSlotReplace", undoReq, Infinity);
+    await expect(
+      invoke(IPC_CHANNELS.undoLocal3dSlotReplace, { ...undoReq, undoToken: "bad_undo_token_123" }),
+    ).rejects.toThrow();
+    await expect(
+      invoke(IPC_CHANNELS.undoLocal3dSlotReplace, { ...undoReq, sessionId: "stale" }),
+    ).rejects.toThrow();
     await expect(invoke(IPC_CHANNELS.startLocal3d, { ...localReq, parentAssetRelPath: "assets/models/shiro_gt.glb" }))
       .rejects.toThrow("INVALID_LOCAL_3D_REQUEST");
     for (const bad of [{ sessionId: "stale" }, { purpose: "local-3d" }, { scriptPath: "/tmp/test.py" },
@@ -1155,6 +1207,12 @@ it("M5: registers and validates all 8 new IPC channels and invalidates Codex pro
     await controller.authorizeImportFile(file);
     await invoke(IPC_CHANNELS.startLocal3d, { ...localReq, referenceImage: { sourceFilePath: file } });
     expect(call).toHaveBeenLastCalledWith("startLocal3d", { ...localReq, referenceImage: { dataBase64: image.toString("base64") } });
+    const inlinePngUrl = `data:image/png;base64,${image.toString("base64")}`;
+    await invoke(IPC_CHANNELS.startLocal3d, { ...localReq, referenceImage: { dataUrl: inlinePngUrl } });
+    expect(call).toHaveBeenLastCalledWith("startLocal3d", { ...localReq, referenceImage: { dataBase64: image.toString("base64") } });
+    await expect(
+      invoke(IPC_CHANNELS.startLocal3d, { ...localReq, referenceImage: { dataUrl: "data:image/svg+xml;base64,PHN2Zz4=" } }),
+    ).rejects.toThrow();
     await expect(invokeUntrusted(IPC_CHANNELS.getMediaCapabilities)).rejects.toThrow(/non-main subframe|origin|sender/i);
 
     // 1. probeClaudeCodeStatus

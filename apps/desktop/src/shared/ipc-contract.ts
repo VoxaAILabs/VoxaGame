@@ -191,9 +191,11 @@ export const IPC_CHANNELS = {
   startLocal3d: "pressmake:startLocal3d",
   readLocal3d: "pressmake:readLocal3d",
   readLocal3dOriginal: "pressmake:readLocal3dOriginal",
+  prepareLocal3dSlotPreview: "pressmake:prepareLocal3dSlotPreview",
   cancelLocal3d: "pressmake:cancelLocal3d",
   discardLocal3d: "pressmake:discardLocal3d",
   adoptLocal3d: "pressmake:adoptLocal3d",
+  undoLocal3dSlotReplace: "pressmake:undoLocal3dSlotReplace",
   local3dProgress: "pressmake:local3dProgress",
   generateProcedural3DProp: "pressmake:generateProcedural3DProp",
   generateSfxAsset: "pressmake:generateSfxAsset",
@@ -986,9 +988,11 @@ export interface MainToWorkerRpcRequest {
     | "startLocal3d"
     | "readLocal3d"
     | "readLocal3dOriginal"
+    | "prepareLocal3dSlotPreview"
     | "cancelLocal3d"
     | "discardLocal3d"
     | "adoptLocal3d"
+    | "undoLocal3dSlotReplace"
     | "generateProcedural3DProp"
     | "convertBlendToGlb"
     | "useAssetFromLibrary"

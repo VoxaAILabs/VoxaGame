@@ -13,7 +13,8 @@ import type {
 import {
   Local3dReferenceCheckSchema, Local3dCapabilityRequestSchema, ResolveModelSourceRequestSchema,
   Local3dWorkerStartSchema, ReadLocal3dRequestSchema, ReadLocal3dOriginalRequestSchema,
-  CancelLocal3dRequestSchema, DiscardLocal3dRequestSchema, AdoptLocal3dRequestSchema, type Local3dModel,
+  PrepareLocal3dSlotPreviewRequestSchema, CancelLocal3dRequestSchema, DiscardLocal3dRequestSchema,
+  AdoptLocal3dRequestSchema, UndoLocal3dSlotReplaceRequestSchema, type Local3dModel,
   PLAYTEST_SUITE_VERSION,
   type CodingRunResult,
   type CodingSession,
@@ -926,9 +927,11 @@ export function attachStudioHost(
       }
       case "readLocal3d": return host.readLocal3d(ReadLocal3dRequestSchema.parse(req.params));
       case "readLocal3dOriginal": return host.readLocal3dOriginal(ReadLocal3dOriginalRequestSchema.parse(req.params));
+      case "prepareLocal3dSlotPreview": return host.prepareLocal3dSlotPreview(PrepareLocal3dSlotPreviewRequestSchema.parse(req.params));
       case "cancelLocal3d": return host.cancelLocal3d(CancelLocal3dRequestSchema.parse(req.params));
       case "discardLocal3d": return host.discardLocal3d(DiscardLocal3dRequestSchema.parse(req.params));
       case "adoptLocal3d": return host.adoptLocal3d(AdoptLocal3dRequestSchema.parse(req.params));
+      case "undoLocal3dSlotReplace": return host.undoLocal3dSlotReplace(UndoLocal3dSlotReplaceRequestSchema.parse(req.params));
       case "generateProcedural3DProp":
         return host.generateProcedural3DProp(
           req.params as Parameters<StudioHost["generateProcedural3DProp"]>[0],

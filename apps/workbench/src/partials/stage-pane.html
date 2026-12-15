@@ -549,7 +549,7 @@
       <div class="studio3d-shell hidden" id="studio3d-shell">
         <aside class="studio3d-shelf" id="studio3d-shelf" aria-label="项目 3D 模型架" data-i18n-aria-label="studio3d.shelfAria">
           <div class="studio3d-shelf-head">
-            <span class="studio3d-shelf-title"><span data-i18n="studio3d.shelfTitle">项目模型</span> <span id="studio3d-shelf-count" class="agent-muted"></span></span>
+            <span class="studio3d-shelf-title"><span data-i18n="studio3d.shelfTitle">模型</span> <span id="studio3d-shelf-count" class="agent-muted"></span></span>
             <button class="icon-btn studio3d-shelf-refresh" id="btn-studio3d-refresh" type="button" title="重新扫描项目 .glb 模型" aria-label="刷新项目 3D 模型" data-i18n-title="studio3d.refreshTitle" data-i18n-aria-label="studio3d.refreshAria" style="width:24px;height:24px;">
               <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M12.5 8a4.5 4.5 0 1 1-1.2-3.1" />
@@ -613,6 +613,15 @@
             </div>
           </div>
 
+          <!-- Single-Slot Replacement Undo Bar (Monochrome Hairline, ZERO Colored Dots) -->
+          <div class="studio3d-local3d-undo-bar hidden" id="studio3d-local3d-undo-bar" role="status" aria-live="polite">
+            <span class="studio3d-local3d-undo-text" id="studio3d-local3d-undo-text"></span>
+            <div class="studio3d-local3d-undo-actions">
+              <button class="outline-btn studio3d-local3d-undo-btn" id="btn-local3d-undo-replace" type="button" data-i18n="studio3d.undoReplaceBtn">撤销替换</button>
+              <button class="studio3d-popover-close studio3d-local3d-undo-close" id="btn-local3d-undo-dismiss" type="button" aria-label="关闭提示" data-i18n-aria-label="studio3d.undoDismissAria">×</button>
+            </div>
+          </div>
+
           <div class="studio3d-viewport-canvas-wrap" id="studio3d-viewport-canvas-wrap">
             <canvas class="studio3d-inline-canvas hidden" id="studio3d-inline-canvas" width="640" height="320" aria-label="3D 模型交互预览" data-i18n-aria-label="studio3d.canvasAria"></canvas>
             <div class="studio3d-viewport-empty" id="studio3d-viewport-empty" style="display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;text-align:center;padding:20px;">
@@ -652,23 +661,12 @@
 
           <!-- Quiet Hairline Unsaved Preview Bar -->
           <div class="studio3d-local3d-preview hidden" id="studio3d-local3d-preview" role="region" aria-label="本地建模未保存预览" data-i18n-aria-label="studio3d.localPreviewAria">
-            <!-- Upward Popover: Local Blender Parameter Tuning -->
-            <div class="studio3d-popover studio3d-popover-params hidden" id="studio3d-local3d-params-popover" role="dialog" aria-label="调整模型参数" data-i18n-aria-label="studio3d.localParamsAria">
-              <div class="studio3d-popover-head">
-                <span data-i18n="studio3d.localParamsTitle">调整模型参数</span>
-                <button class="studio3d-popover-close" type="button" data-popover-close="true" aria-label="关闭浮层" data-i18n-aria-label="studio3d.closePopoverAria">×</button>
-              </div>
-              <div class="studio3d-params-list" id="studio3d-local3d-params-list"></div>
-              <div class="studio3d-pop-foot studio3d-params-foot">
-                <span class="studio3d-pop-status" data-i18n="studio3d.localParamsHint">直接由 Blender 重建</span>
-                <div class="studio3d-params-actions">
-                  <button class="quiet-btn studio3d-params-reset-btn" id="btn-local3d-params-reset" type="button" data-i18n="tuning.reset">还原</button>
-                  <button class="primary-btn studio3d-gen-btn studio3d-params-apply-btn" id="btn-local3d-params-apply" type="button" disabled data-i18n="studio3d.localParamsApply">应用微调</button>
-                </div>
-              </div>
-            </div>
-            <!-- Upward Menu: Preview More Actions (Params / Refine / Discard) -->
+            <!-- Upward Menu: Preview More Actions (Compare Prev / Params / Refine / Save as New / Discard) -->
             <div class="studio3d-menu studio3d-popover-preview-more hidden" id="studio3d-preview-more-popover" role="menu" aria-label="预览更多操作" data-i18n-aria-label="studio3d.previewMoreAria">
+              <button class="studio3d-menu-item hidden" id="btn-local3d-compare-prev" type="button" role="menuitem">
+                <span class="studio3d-menu-check" aria-hidden="true"></span>
+                <span class="studio3d-menu-label" data-i18n="studio3d.localComparePrevious">对比上一版</span>
+              </button>
               <button class="studio3d-menu-item hidden" id="btn-local3d-params" type="button" role="menuitem" aria-expanded="false" aria-controls="studio3d-local3d-params-popover">
                 <span class="studio3d-menu-check" aria-hidden="true"></span>
                 <span class="studio3d-menu-label" data-i18n="studio3d.localParamsBtn">调整参数…</span>
@@ -677,9 +675,13 @@
                 <span class="studio3d-menu-check" aria-hidden="true"></span>
                 <span class="studio3d-menu-label" data-i18n="studio3d.localRefineBtn">继续修改</span>
               </button>
+              <button class="studio3d-menu-item hidden" id="btn-local3d-menu-save-new" type="button" role="menuitem">
+                <span class="studio3d-menu-check" aria-hidden="true"></span>
+                <span class="studio3d-menu-label" data-i18n="studio3d.localSaveAsNewBtn">保存为新模型</span>
+              </button>
               <button class="studio3d-menu-item" id="btn-local3d-discard" type="button" role="menuitem">
                 <span class="studio3d-menu-check" aria-hidden="true"></span>
-                <span class="studio3d-menu-label" data-i18n="studio3d.localDiscardBtn">放弃</span>
+                <span class="studio3d-menu-label" data-i18n="studio3d.localDiscardBtn">丢弃</span>
               </button>
             </div>
             <div class="studio3d-local3d-preview-main">
@@ -689,7 +691,7 @@
               </div>
               <div class="studio3d-local3d-preview-actions">
                 <button class="outline-btn studio3d-local3d-action-btn hidden" id="btn-local3d-compare" type="button" data-i18n="studio3d.localComparePrev">对比原版</button>
-                <button class="icon-btn studio3d-tool-icon" id="btn-local3d-preview-more" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="studio3d-preview-more-popover" title="调整参数与放弃" aria-label="调整参数与放弃" data-i18n-title="studio3d.previewMoreAria" data-i18n-aria-label="studio3d.previewMoreAria">
+                <button class="icon-btn studio3d-tool-icon" id="btn-local3d-preview-more" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="studio3d-preview-more-popover" title="调整参数与更多操作" aria-label="调整参数与更多操作" data-i18n-title="studio3d.previewMoreAria" data-i18n-aria-label="studio3d.previewMoreAria">
                   <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
                     <circle cx="3.2" cy="8" r="1.25" />
                     <circle cx="8" cy="8" r="1.25" />
@@ -710,6 +712,41 @@
             <!-- 3-Line Native-Style Engine Menu (ZERO title, ZERO close X, ZERO cards, ZERO dots) -->
             <div class="studio3d-menu studio3d-popover-engine hidden" id="studio3d-engine-popover" role="menu" aria-label="选择 3D 生成引擎" data-i18n-aria-label="studio3d.enginePopoverAria">
               <div class="studio3d-engine-options" id="studio3d-engine-options" role="none"></div>
+            </div>
+            <!-- Lightweight 3-Item Native Intent Override Menu (ZERO colored dots) -->
+            <div class="studio3d-menu studio3d-popover-intent hidden" id="studio3d-intent-popover" role="menu" aria-label="更改 3D 模型生成类型" data-i18n-aria-label="studio3d.intentMenuAria">
+              <button class="studio3d-menu-item" id="btn-studio3d-intent-prop" type="button" role="menuitemradio" aria-checked="false" data-intent-override="preserve_shape">
+                <span class="studio3d-menu-check" aria-hidden="true"></span>
+                <span class="studio3d-menu-label" data-i18n="studio3d.categoryProp">道具</span>
+              </button>
+              <button class="studio3d-menu-item" id="btn-studio3d-intent-character" type="button" role="menuitemradio" aria-checked="false" data-intent-override="humanoid_tpose">
+                <span class="studio3d-menu-check" aria-hidden="true"></span>
+                <span class="studio3d-menu-label" data-i18n="studio3d.categoryCharacter">角色</span>
+              </button>
+              <button class="studio3d-menu-item" id="btn-studio3d-intent-vehicle" type="button" role="menuitemradio" aria-checked="false" data-intent-override="articulated_wheels">
+                <span class="studio3d-menu-check" aria-hidden="true"></span>
+                <span class="studio3d-menu-label" data-i18n="studio3d.categoryVehicle">载具</span>
+              </button>
+              <div class="studio3d-menu-sep hidden" id="studio3d-intent-reset-sep" role="separator"></div>
+              <button class="studio3d-menu-item hidden" id="btn-studio3d-intent-auto" type="button" role="menuitem" data-intent-override="auto">
+                <span class="studio3d-menu-check" aria-hidden="true"></span>
+                <span class="studio3d-menu-label" data-i18n="studio3d.intentResetAuto">恢复自动识别</span>
+              </button>
+            </div>
+            <!-- Upward Popover: Local Blender Parameter Tuning (usable from both saved-model refine and preview) -->
+            <div class="studio3d-popover studio3d-popover-params hidden" id="studio3d-local3d-params-popover" role="dialog" aria-label="调整模型参数" data-i18n-aria-label="studio3d.localParamsAria">
+              <div class="studio3d-popover-head">
+                <span data-i18n="studio3d.localParamsTitle">调整模型参数</span>
+                <button class="studio3d-popover-close" type="button" data-popover-close="true" aria-label="关闭浮层" data-i18n-aria-label="studio3d.closePopoverAria">×</button>
+              </div>
+              <div class="studio3d-params-list" id="studio3d-local3d-params-list"></div>
+              <div class="studio3d-pop-foot studio3d-params-foot">
+                <span class="studio3d-pop-status" data-i18n="studio3d.localParamsHint">直接由 Blender 重建</span>
+                <div class="studio3d-params-actions">
+                  <button class="quiet-btn studio3d-params-reset-btn" id="btn-local3d-params-reset" type="button" data-i18n="tuning.reset">还原</button>
+                  <button class="primary-btn studio3d-gen-btn studio3d-params-apply-btn" id="btn-local3d-params-apply" type="button" disabled data-i18n="studio3d.localParamsApply">应用微调</button>
+                </div>
+              </div>
             </div>
             <!-- Popover 1: Reference Image Selector -->
             <div class="studio3d-popover studio3d-popover-ref hidden" id="studio3d-ref-popover" role="dialog" aria-label="添加 3D 参考图" data-i18n-aria-label="studio3d.refPopoverAria">
@@ -776,7 +813,10 @@
                 <!-- Target Header Row: ONLY visible in Refine mode -->
                 <div class="studio3d-local3d-edit-bar hidden" id="studio3d-local3d-edit-bar" role="status">
                   <span class="studio3d-local3d-edit-text" id="studio3d-local3d-edit-text"></span>
-                  <button class="studio3d-target-exit" id="btn-local3d-edit-exit" type="button" data-i18n="studio3d.localExitRefine">新建 3D</button>
+                  <div class="studio3d-local3d-edit-actions">
+                    <button class="studio3d-inline-action hidden" id="btn-local3d-edit-params" type="button" data-i18n="studio3d.localParamsBtn">调整参数…</button>
+                    <button class="studio3d-target-exit" id="btn-local3d-edit-exit" type="button" data-i18n="studio3d.localExitRefine">新建 3D</button>
+                  </div>
                 </div>
 
                 <!-- One-Time Honest Referential Edit Confirmation Guard -->
@@ -791,8 +831,9 @@
                   </div>
                   <div class="studio3d-ref-guard-actions">
                     <button class="outline-btn studio3d-guard-btn hidden" id="btn-studio3d-ref-guard-refine" type="button" data-i18n="studio3d.refGuardRefine">优化此模型</button>
-                    <button class="outline-btn studio3d-guard-btn" id="btn-studio3d-ref-guard-new" type="button" data-i18n="studio3d.refGuardNew">仍按新模型生成</button>
+                    <button class="outline-btn studio3d-guard-btn hidden" id="btn-studio3d-ref-guard-visual-remake" type="button" data-i18n="studio3d.refGuardVisualRemake">按外观参考新建</button>
                     <button class="outline-btn studio3d-guard-btn hidden" id="btn-studio3d-ref-guard-chat" type="button" data-i18n="studio3d.refGuardChat">带入对话修改</button>
+                    <button class="outline-btn studio3d-guard-btn" id="btn-studio3d-ref-guard-new" type="button" data-i18n="studio3d.refGuardNew">直接按描述新建</button>
                     <button class="quiet-btn studio3d-guard-btn" id="btn-studio3d-ref-guard-cancel" type="button" data-i18n="settings.cancel">取消</button>
                   </div>
                 </div>
@@ -805,6 +846,21 @@
                   placeholder="描述你想新建的 3D 模型（外观、材质、配色等）…"
                   data-i18n-placeholder="studio3d.promptPh"
                 ></textarea>
+
+                <!-- Conditional Monochrome Auto-Intent Hint (ONLY visible for structural constraints or manual override) -->
+                <div class="studio3d-intent-hint hidden" id="studio3d-intent-hint" role="status">
+                  <span class="studio3d-intent-hint-text" id="studio3d-intent-hint-text"></span>
+                  <span class="studio3d-intent-hint-sep" aria-hidden="true">·</span>
+                  <button
+                    class="studio3d-inline-action studio3d-intent-change-btn"
+                    id="btn-studio3d-intent-change"
+                    type="button"
+                    aria-haspopup="menu"
+                    aria-expanded="false"
+                    aria-controls="studio3d-intent-popover"
+                    data-i18n="studio3d.intentChange"
+                  >更改</button>
+                </div>
 
                 <!-- Quiet Single-Line Status / Boundary / Fault Note -->
                 <div class="studio3d-local3d-dock-note hidden" id="studio3d-local3d-dock-note" role="status">
@@ -844,46 +900,6 @@
                       <span class="studio3d-engine-text" id="ai-3d-cap-badge-text" data-i18n="studio3d.configService">配置 3D</span>
                       <span class="studio3d-engine-chevron" id="ai-3d-engine-chevron" aria-hidden="true">⌄</span>
                     </button>
-
-                    <!-- Lightweight 3-way Category Seg (Visible in Free Create, HIDDEN & locked in Refine mode) -->
-                    <div
-                      class="studio3d-category-seg"
-                      id="ai-3d-category-seg"
-                      role="radiogroup"
-                      aria-label="3D 模型类型"
-                      data-i18n-aria-label="studio3d.categorySegAria"
-                    >
-                      <button
-                        type="button"
-                        class="studio3d-category-btn is-active"
-                        data-ai3d-category="prop"
-                        role="radio"
-                        aria-checked="true"
-                        title="道具：默认 5 万面游戏流畅规范（带贴图）"
-                        data-i18n="studio3d.categoryProp"
-                        data-i18n-title="studio3d.categoryPropTitle"
-                      >道具</button>
-                      <button
-                        type="button"
-                        class="studio3d-category-btn"
-                        data-ai3d-category="character"
-                        role="radio"
-                        aria-checked="false"
-                        title="角色：精细档位，默认自然站姿"
-                        data-i18n="studio3d.categoryCharacter"
-                        data-i18n-title="studio3d.categoryCharacterTitle"
-                      >角色</button>
-                      <button
-                        type="button"
-                        class="studio3d-category-btn"
-                        data-ai3d-category="vehicle"
-                        role="radio"
-                        aria-checked="false"
-                        title="载具：精细档位，载具结构规范"
-                        data-i18n="studio3d.categoryVehicle"
-                        data-i18n-title="studio3d.categoryVehicleTitle"
-                      >载具</button>
-                    </div>
 
                     <button
                       type="button"

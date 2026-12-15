@@ -935,7 +935,13 @@ export function createStudio3dStageController(
     });
   }
 
+  function captureCleanReferenceFrame(): string | null {
+    if (!localState.studio3dActiveModel || !inlineGlbViewer) return null;
+    return inlineGlbViewer.captureCleanReferenceFrame();
+  }
+
   return {
+    captureCleanReferenceFrame,
     clearInlineStudio3dViewport,
     forceLoadLargeGuardFile,
     handleEquipSelected3dModel,
@@ -945,6 +951,7 @@ export function createStudio3dStageController(
     selectWorkspaceGlbFile,
     setInlineViewerPaused,
     setInlineWireframe,
+    setViewportOrigin,
     syncStudio3dViewportControls,
     toggleInlineAutoSpin,
   };

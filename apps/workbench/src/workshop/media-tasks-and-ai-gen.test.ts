@@ -508,7 +508,7 @@ describe("P0-3, P1-6 & P2-10: Workshop 3D Reference Image, Auto-Grow Textarea, P
     autoGrowAi3dTextarea(promptTextarea as unknown as HTMLTextAreaElement);
     expect(promptTextarea.style.height).toBe("108px");
 
-    // 2) Reference image with default Prop category: submits image-to-3d, 50k standard, forced textured + PBR
+    // 2) Reference image in Auto mode: image-to-3d stays static/50k standard, forced textured + PBR
     promptTextarea.value = "绯红战姬双刃角色";
     ctrl.setSelectedReferenceImage({
       source: "workspace",
@@ -539,23 +539,18 @@ describe("P0-3, P1-6 & P2-10: Workshop 3D Reference Image, Auto-Grow Textarea, P
     expect(firstCall.targetPolycount).toBe(50_000);
     expect(firstCall.assetTier).toBe("standard");
     expect("posePreset" in firstCall).toBe(false);
-    expect(propBtn.classList.contains("is-active")).toBe(true);
-    expect(charBtn.classList.contains("is-active")).toBe(false);
     // Visible textarea MUST remain clean (unpolluted by preset English clauses!)
     expect(promptTextarea.value).toBe("绯红战姬双刃角色");
     expect(statusHint.textContent).toContain("排队等待空位");
 
-    // 3) Click Character segment & clear ref image -> text-to-3d with animated-humanoid, 100k hero, T-pose, no-base, game-ready, textured + PBR
-    charBtn.click();
-    expect(ctrl.getSelectedCategory()).toBe("character");
-    expect(ctrl.getTargetPolycount()).toBe(100_000);
-    expect(charBtn.classList.contains("is-active")).toBe(true);
-    expect(charBtn.getAttribute("aria-checked")).toBe("true");
-    expect(propBtn.classList.contains("is-active")).toBe(false);
-
+    // 3) Clear ref image -> resolve3dAssetIntent auto-infers Character (animated-humanoid, 100k hero, T-pose, no-base, game-ready)
     ctrl.clearSelectedReferenceImage();
     expect(genBtn.textContent).toBe("生成 3D");
     expect(promptTextarea.disabled).toBe(false);
+    const autoCharIntent = ctrl.getResolvedIntent();
+    expect(autoCharIntent.mappedCategory).toBe("character");
+    expect(autoCharIntent.structure).toBe("humanoid-tpose");
+    expect(ctrl.getTargetPolycount()).toBe(100_000);
 
     await ctrl.handleAi3d(false);
     expect(generateModel3dAsset).toHaveBeenCalledTimes(2);
@@ -575,12 +570,10 @@ describe("P0-3, P1-6 & P2-10: Workshop 3D Reference Image, Auto-Grow Textarea, P
     expect(secondCall.prompt).toContain("game-ready");
     expect(promptTextarea.value).toBe("绯红战姬双刃角色");
 
-    // 4) Click Vehicle segment -> articulated-vehicle, 100k hero, no T-pose, textured + PBR
-    vehicleBtn.click();
+    // 4) Manual override to Vehicle (or auto vehicle prompt) -> articulated-vehicle, 100k hero, no T-pose, textured + PBR
+    ctrl.setIntentOverride("articulated_wheels");
     expect(ctrl.getSelectedCategory()).toBe("vehicle");
     expect(ctrl.getTargetPolycount()).toBe(100_000);
-    expect(vehicleBtn.classList.contains("is-active")).toBe(true);
-    expect(charBtn.classList.contains("is-active")).toBe(false);
 
     await ctrl.handleAi3d(false);
     expect(generateModel3dAsset).toHaveBeenCalledTimes(3);
@@ -596,11 +589,12 @@ describe("P0-3, P1-6 & P2-10: Workshop 3D Reference Image, Auto-Grow Textarea, P
     expect(thirdCall.texture).toBe(true);
     expect(thirdCall.pbr).toBe(true);
 
-    // 5) Switching back to Prop restores 50k standard; 2000-char Voxa prompt works cleanly while 2001 chars stays blocked.
+    // 5) Resetting to Auto / Prop restores 50k standard; 2000-char Voxa prompt works cleanly while 2001 chars stays blocked.
     expect(MAX_VOXA_PROMPT_CHARS).toBe(2000);
     expect(MAX_AI3D_REFERENCE_IMAGE_BYTES).toBe(MAX_REFERENCE_IMAGE_RAW_BYTES);
-    propBtn.click();
-    expect(ctrl.getSelectedCategory()).toBe("prop");
+    ctrl.resetIntentOverride();
+    promptTextarea.value = "一个木头宝箱";
+    expect(ctrl.getResolvedIntent().mappedCategory).toBe("prop");
     expect(ctrl.getTargetPolycount()).toBe(50_000);
 
     promptTextarea.value = "x".repeat(2001);
@@ -614,7 +608,7 @@ describe("P0-3, P1-6 & P2-10: Workshop 3D Reference Image, Auto-Grow Textarea, P
     const expectedCharBudget = MAX_VOXA_PROMPT_CHARS - CANONICAL_HUMANOID_TPOSE_CLAUSE.length - 1;
     const expectedVehicleBudget = MAX_VOXA_PROMPT_CHARS - CANONICAL_ARTICULATED_VEHICLE_CLAUSE.length - 1;
     promptTextarea.value = "a".repeat(1200);
-    charBtn.click();
+    ctrl.setIntentOverride("humanoid_tpose");
     expect(ctrl.syncAi3dPromptLimit()).toBe(false);
     expect(genBtn.disabled).toBe(false);
     promptTextarea.value = "a".repeat(expectedCharBudget + 1);
@@ -622,11 +616,11 @@ describe("P0-3, P1-6 & P2-10: Workshop 3D Reference Image, Auto-Grow Textarea, P
     expect(promptLimit.textContent).toContain(`${expectedCharBudget + 1}/${expectedCharBudget}`);
 
     promptTextarea.value = "v".repeat(expectedVehicleBudget + 1);
-    vehicleBtn.click();
+    ctrl.setIntentOverride("articulated_wheels");
     expect(ctrl.syncAi3dPromptLimit()).toBe(true);
     expect(promptLimit.textContent).toContain(`${expectedVehicleBudget + 1}/${expectedVehicleBudget}`);
 
-    propBtn.click();
+    ctrl.resetIntentOverride();
     const exact2000 = `${"x".repeat(1999)}Z`;
     promptTextarea.value = exact2000;
     expect(ctrl.syncAi3dPromptLimit()).toBe(false);
@@ -663,10 +657,14 @@ describe("P0-3, P1-6 & P2-10: Workshop 3D Reference Image, Auto-Grow Textarea, P
     expect(stagePaneHtml).toContain('id="studio3d-import-popover"');
     expect(stagePaneHtml).toContain('id="studio3d-task-id-popover" data-dev-only="true"');
     expect(stagePaneHtml).toContain('id="btn-studio3d-task-id-toggle"');
-    expect(stagePaneHtml).toContain('id="ai-3d-category-seg"');
-    expect(stagePaneHtml).toContain('data-ai3d-category="prop"');
-    expect(stagePaneHtml).toContain('data-ai3d-category="character"');
-    expect(stagePaneHtml).toContain('data-ai3d-category="vehicle"');
+    // Wave 2 PR 2: permanent 3-way segmented control removed; replaced by conditional monochrome auto-intent hint + 3-item override menu
+    expect(stagePaneHtml).not.toContain('id="ai-3d-category-seg"');
+    expect(stagePaneHtml).toContain('id="studio3d-intent-hint"');
+    expect(stagePaneHtml).toContain('id="studio3d-intent-popover"');
+    expect(stagePaneHtml).toContain('id="studio3d-local3d-undo-bar"');
+    expect(stagePaneHtml).toContain('id="btn-studio3d-ref-guard-visual-remake"');
+    expect(stagePaneHtml).toContain('id="btn-local3d-menu-save-new"');
+    expect(stagePaneHtml).toContain('id="btn-local3d-compare-prev"');
     expect(stagePaneHtml).toContain('id="ai-3d-cap-badge"');
     expect(stagePaneHtml).toContain('id="studio3d-origin"');
     expect(stagePaneHtml).toContain('id="studio3d-referential-guard"');

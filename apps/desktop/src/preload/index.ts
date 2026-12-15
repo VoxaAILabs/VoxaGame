@@ -38,9 +38,11 @@ const local3d: import("@pressmake/protocol").Local3dApi = {
   startLocal3d: req => ipcRenderer.invoke(IPC_CHANNELS.startLocal3d, req),
   readLocal3d: req => ipcRenderer.invoke(IPC_CHANNELS.readLocal3d, req),
   readLocal3dOriginal: req => ipcRenderer.invoke(IPC_CHANNELS.readLocal3dOriginal, req),
+  prepareLocal3dSlotPreview: req => ipcRenderer.invoke(IPC_CHANNELS.prepareLocal3dSlotPreview, req),
   cancelLocal3d: req => ipcRenderer.invoke(IPC_CHANNELS.cancelLocal3d, req),
   discardLocal3d: req => ipcRenderer.invoke(IPC_CHANNELS.discardLocal3d, req),
   adoptLocal3d: req => ipcRenderer.invoke(IPC_CHANNELS.adoptLocal3d, req),
+  undoLocal3dSlotReplace: req => ipcRenderer.invoke(IPC_CHANNELS.undoLocal3dSlotReplace, req),
   onLocal3dProgress: callback => {
     const handler = (_event: Electron.IpcRendererEvent, progress: import("@pressmake/protocol").Local3dProgress) => callback(progress);
     ipcRenderer.on(IPC_CHANNELS.local3dProgress, handler);

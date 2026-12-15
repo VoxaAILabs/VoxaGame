@@ -1483,9 +1483,15 @@ export class StudioHost {
   readLocal3dOriginal(req: Parameters<Local3dApi["readLocal3dOriginal"]>[0]) {
     return this.local3d.readOriginal(req);
   }
+  prepareLocal3dSlotPreview(req: Parameters<Local3dApi["prepareLocal3dSlotPreview"]>[0]) {
+    return this.local3d.prepareSlotPreview(req);
+  }
   cancelLocal3d(req: Parameters<Local3dApi["cancelLocal3d"]>[0]) { return this.local3d.cancel(req); }
   discardLocal3d(req: Parameters<Local3dApi["discardLocal3d"]>[0]) { return this.local3d.discard(req); }
   adoptLocal3d(req: Parameters<Local3dApi["adoptLocal3d"]>[0]) { return this.local3d.adopt(req); }
+  undoLocal3dSlotReplace(req: Parameters<Local3dApi["undoLocal3dSlotReplace"]>[0]) {
+    return this.local3d.undoSlotReplace(req);
+  }
 
   prewarmBlenderCapabilities(): void {
     prewarmBlender(this.blenderExecutor);

@@ -5,11 +5,19 @@ import type {
   Local3dCapabilities,
   Local3dCandidate,
   Local3dFailureDetail,
+  Local3dOriginalResult,
   Local3dParams,
   Local3dProgress,
+  Local3dSlotPreviewResult,
   Local3dStats,
   MediaCapabilitiesStatus,
+  PrepareLocal3dSlotPreviewRequest,
+  ReadLocal3dOriginalRequest,
+  ResolveModelSourceRequest,
+  ResolveModelSourceResult,
   StartLocal3dRequest,
+  UndoLocal3dSlotReplaceRequest,
+  UndoLocal3dSlotReplaceResult,
 } from "@pressmake/protocol";
 import { setActiveWorkbenchLocale } from "../i18n/runtime-locale.js";
 import {
@@ -279,11 +287,16 @@ function createControllerHarness(options?: {
   cloudAvailable?: boolean;
   cloudProvider?: { providerId: string; providerName: string; protocol: string };
   localSupported?: boolean;
+  resolveModelSource?: (req: ResolveModelSourceRequest) => Promise<ResolveModelSourceResult>;
   startLocal3d?: (req: StartLocal3dRequest) => Promise<{ jobId: string; candidateId: string; queued: boolean }>;
   readLocal3d?: (req: { projectId: string; sessionId: string; candidateId: string; includeGlb?: boolean }) => Promise<Local3dCandidate>;
+  readLocal3dOriginal?: (req: ReadLocal3dOriginalRequest) => Promise<Local3dOriginalResult>;
+  prepareLocal3dSlotPreview?: (req: PrepareLocal3dSlotPreviewRequest) => Promise<Local3dSlotPreviewResult>;
   cancelLocal3d?: (req: { projectId: string; sessionId: string; jobId: string }) => Promise<void>;
   discardLocal3d?: (req: { projectId: string; sessionId: string; candidateId: string }) => Promise<void>;
   adoptLocal3d?: (req: AdoptLocal3dRequest) => Promise<AdoptLocal3dResult>;
+  undoLocal3dSlotReplace?: (req: UndoLocal3dSlotReplaceRequest) => Promise<UndoLocal3dSlotReplaceResult>;
+  captureStageReferenceFrame?: () => string | null;
 }) {
   const byId = new Map<string, FakeElement>();
   const reg = (tag: string, id: string, cls = "") => {
@@ -308,14 +321,21 @@ function createControllerHarness(options?: {
   reg("span", "studio3d-local3d-queue-pill").classList.add("hidden");
   reg("button", "btn-local3d-cancel");
 
+  reg("div", "studio3d-local3d-undo-bar").classList.add("hidden");
+  reg("span", "studio3d-local3d-undo-text");
+  reg("button", "btn-local3d-undo-replace");
+  reg("button", "btn-local3d-undo-dismiss");
+
   const previewBar = reg("div", "studio3d-local3d-preview");
   previewBar.classList.add("hidden");
   reg("span", "studio3d-local3d-badge");
   reg("span", "studio3d-local3d-stats");
   reg("button", "btn-local3d-discard");
   reg("button", "btn-local3d-compare").classList.add("hidden");
+  reg("button", "btn-local3d-compare-prev").classList.add("hidden");
   reg("button", "btn-local3d-params").classList.add("hidden");
   reg("button", "btn-local3d-refine");
+  reg("button", "btn-local3d-menu-save-new").classList.add("hidden");
   reg("button", "btn-local3d-preview-more");
   const adoptBtn = reg("button", "btn-local3d-adopt");
   adoptBtn.disabled = true;
@@ -330,6 +350,7 @@ function createControllerHarness(options?: {
 
   reg("div", "studio3d-local3d-edit-bar").classList.add("hidden");
   reg("span", "studio3d-local3d-edit-text");
+  reg("button", "btn-local3d-edit-params").classList.add("hidden");
   reg("button", "btn-local3d-edit-exit");
   reg("div", "studio3d-local3d-dock-note").classList.add("hidden");
   reg("span", "studio3d-local3d-dock-note-icon").classList.add("hidden");
@@ -339,9 +360,31 @@ function createControllerHarness(options?: {
   reg("div", "studio3d-referential-guard").classList.add("hidden");
   reg("span", "studio3d-ref-guard-text");
   reg("button", "btn-studio3d-ref-guard-refine").classList.add("hidden");
+  reg("button", "btn-studio3d-ref-guard-visual-remake").classList.add("hidden");
   reg("button", "btn-studio3d-ref-guard-new");
   reg("button", "btn-studio3d-ref-guard-chat");
   reg("button", "btn-studio3d-ref-guard-cancel");
+
+  const intentHint = reg("div", "studio3d-intent-hint");
+  intentHint.classList.add("hidden");
+  reg("span", "studio3d-intent-hint-text");
+  reg("button", "btn-studio3d-intent-change");
+  const intentPopover = reg("div", "studio3d-intent-popover");
+  intentPopover.classList.add("hidden");
+  const makeMenuBtn = (id: string) => {
+    const btn = reg("button", id, "studio3d-menu-item");
+    const chk = new FakeElement("span");
+    chk.className = "studio3d-menu-check";
+    const lbl = new FakeElement("span");
+    lbl.className = "studio3d-menu-label";
+    btn.append(chk, lbl);
+    return btn;
+  };
+  makeMenuBtn("btn-studio3d-intent-prop");
+  makeMenuBtn("btn-studio3d-intent-character");
+  makeMenuBtn("btn-studio3d-intent-vehicle");
+  reg("div", "studio3d-intent-reset-sep").classList.add("hidden");
+  makeMenuBtn("btn-studio3d-intent-auto").classList.add("hidden");
 
   reg("button", "btn-ai-3d-ref-toggle");
   reg("button", "btn-ai-3d-ref-project");
@@ -349,11 +392,6 @@ function createControllerHarness(options?: {
   reg("div", "studio3d-shelf-list");
   reg("div", "studio3d-telemetry");
   reg("span", "studio3d-origin");
-
-  const catSeg = reg("div", "ai-3d-category-seg");
-  const charBtn = new FakeElement("button");
-  charBtn.dataset.ai3dCategory = "character";
-  catSeg.appendChild(charBtn);
 
   const promptInput = reg("textarea", "ai-3d-prompt-input");
   const genBtn = reg("button", "btn-ai-3d-generate");
@@ -447,6 +485,10 @@ function createControllerHarness(options?: {
       sha256: "a".repeat(64),
     };
   });
+  const resolveModelSource = options?.resolveModelSource ? vi.fn(options.resolveModelSource) : undefined;
+  const readLocal3dOriginal = options?.readLocal3dOriginal ? vi.fn(options.readLocal3dOriginal) : undefined;
+  const prepareLocal3dSlotPreview = options?.prepareLocal3dSlotPreview ? vi.fn(options.prepareLocal3dSlotPreview) : undefined;
+  const undoLocal3dSlotReplace = options?.undoLocal3dSlotReplace ? vi.fn(options.undoLocal3dSlotReplace) : undefined;
   const onLocal3dProgress = vi.fn((listener: (ev: Local3dProgress) => void) => {
     callOrder.push("onLocal3dProgress");
     progressListeners.add(listener);
@@ -485,11 +527,17 @@ function createControllerHarness(options?: {
   });
 
   const insertInstructionIntoComposer = vi.fn();
+  const captureStageReferenceFrame = vi.fn(options?.captureStageReferenceFrame ?? (() => "data:image/png;base64,iVBORw0KGgo="));
+  const setViewportOrigin = vi.fn((label: string) => {
+    const el = byId.get("studio3d-origin");
+    if (el) el.textContent = label;
+  });
   const hooks: Local3dWorkshopHooks = {
     getCloudCapabilities: () => makeCloudCaps(options?.cloudAvailable ?? false, options?.cloudProvider),
     getSelectedCategory: () => selectedCategory,
     setSelectedCategory: (c) => { selectedCategory = c; },
     getSelectedReferenceImage: () => selectedRefImage,
+    setSelectedReferenceImage: (ref) => { selectedRefImage = ref; },
     clearSelectedReferenceImage: () => { selectedRefImage = null; },
     getActiveSlotContext: () => activeSlotContext,
     clearActiveSlotContext: () => { activeSlotContext = null; },
@@ -498,6 +546,8 @@ function createControllerHarness(options?: {
       localState.studio3dActiveModel = model;
       loadedModels.push(model);
     }),
+    setViewportOrigin,
+    captureStageReferenceFrame,
     clearInlineStudio3dViewport,
     renderStudio3dShelf: vi.fn(),
     syncStudio3dViewportControls: vi.fn(),
@@ -515,11 +565,15 @@ function createControllerHarness(options?: {
     ? {}
     : {
         getLocal3dCapabilities,
+        ...(resolveModelSource ? { resolveModelSource } : {}),
         startLocal3d,
         readLocal3d,
+        ...(readLocal3dOriginal ? { readLocal3dOriginal } : {}),
+        ...(prepareLocal3dSlotPreview ? { prepareLocal3dSlotPreview } : {}),
         cancelLocal3d,
         discardLocal3d,
         adoptLocal3d,
+        ...(undoLocal3dSlotReplace ? { undoLocal3dSlotReplace } : {}),
         onLocal3dProgress,
         openExternalUrl: vi.fn(async () => ({ ok: true as const })),
       };
@@ -527,7 +581,6 @@ function createControllerHarness(options?: {
   const context = {
     dom: {
       ai3dCapBadge: capBadge,
-      ai3dCategorySeg: catSeg,
       ai3dPromptInput: promptInput,
       btnAi3dGenerate: genBtn,
     },
@@ -563,13 +616,19 @@ function createControllerHarness(options?: {
     refreshSnapshot,
     refreshWorkspaceMediaSection,
     getLocal3dCapabilities,
+    resolveModelSource,
     startLocal3d,
     readLocal3d,
+    readLocal3dOriginal,
+    prepareLocal3dSlotPreview,
     cancelLocal3d,
     discardLocal3d,
     adoptLocal3d,
+    undoLocal3dSlotReplace,
     onLocal3dProgress,
     insertInstructionIntoComposer,
+    captureStageReferenceFrame,
+    setViewportOrigin,
     emitProgress: (ev: Local3dProgress) => {
       for (const listener of progressListeners) listener(ev);
     },
@@ -1551,17 +1610,18 @@ describe("Local Blender 3D Workshop (PR 2 Frontend)", () => {
     h.controller.handleWorkspaceModelSelected(savedLocalPath, { title: "木质宝箱", userInitiated: false });
     expect(h.controller.isEditing()).toBe(false);
     expect(h.controller.getActiveEngine()).toBe("cloud");
-    expect(h.byId.get("ai-3d-category-seg")!.classList.contains("hidden")).toBe(false);
+    // Permanent 3-way category seg is removed in Wave 2; plain prop create stays silent!
+    expect(h.byId.get("studio3d-intent-hint")!.classList.contains("hidden")).toBe(true);
 
     // 4) User explicitly clicks editable local model with empty draft -> enters Refine mode,
-    //    locks static "本机建模" (no chevron), hides category seg, and preserves preferredCreateEngine ("cloud")!
+    //    locks static "本机建模" (no chevron), hides auto-intent hint, and preserves preferredCreateEngine ("cloud")!
     h.controller.handleWorkspaceModelSelected(savedLocalPath, { title: "木质宝箱", userInitiated: true });
     expect(h.controller.isEditing()).toBe(true);
     expect(h.controller.getActiveEngine()).toBe("local");
     expect(h.byId.get("ai-3d-cap-badge")!.classList.contains("is-static")).toBe(true);
     expect(h.byId.get("ai-3d-cap-badge-text")!.textContent).toBe("本机建模");
     expect(h.byId.get("ai-3d-engine-chevron")!.classList.contains("hidden")).toBe(true);
-    expect(h.byId.get("ai-3d-category-seg")!.classList.contains("hidden")).toBe(true);
+    expect(h.byId.get("studio3d-intent-hint")!.classList.contains("hidden")).toBe(true);
     expect(h.byId.get("studio3d-local3d-edit-bar")!.classList.contains("hidden")).toBe(false);
     expect(h.byId.get("studio3d-local3d-edit-text")!.textContent).toBe("优化 木质宝箱");
 
@@ -1572,14 +1632,13 @@ describe("Local Blender 3D Workshop (PR 2 Frontend)", () => {
     expect(h.controller.isEditing()).toBe(true);
     expect(h.promptInput.value).toBe("加厚铜边并增加发光符文");
 
-    // 6) Exiting edit mode immediately restores user's preferredCreateEngine ("cloud") & unhides category seg!
+    // 6) Exiting edit mode immediately restores user's preferredCreateEngine ("cloud")!
     h.controller.exitEditMode();
     expect(h.controller.isEditing()).toBe(false);
     expect(h.controller.getActiveEngine()).toBe("cloud");
     expect(h.byId.get("ai-3d-cap-badge")!.classList.contains("is-static")).toBe(false);
     expect(h.byId.get("ai-3d-cap-badge-text")!.textContent).toBe("CloudMesh");
     expect(h.byId.get("ai-3d-engine-chevron")!.classList.contains("hidden")).toBe(false);
-    expect(h.byId.get("ai-3d-category-seg")!.classList.contains("hidden")).toBe(false);
 
     // 7) Referential guard "Send to Chat" hands model path & prompt cleanly to composer
     h.promptInput.value = "把这辆车优化得更有金属质感";
@@ -1911,4 +1970,342 @@ it("requires a separate explicit static-copy action for an unmet slot and keeps 
     await h.controller.handleAdoptPreview(true);
     expect(adopted).toMatchObject([{ saveAsStatic: true, saveAsNew: true }]);
   } finally { setActiveWorkbenchLocale("zh-CN"); }
+});
+
+describe("3D Workshop V3 Wave 2 (PR 2 auto-intent + PR 3 provenance/compare/remake + PR 4 slot replace & undo)", () => {
+  it("PR 2: hides intent hint for plain props, infers vehicle/character constraints with debounce + pre-submit sync, supports monochrome 3-item override + auto reset, and keeps en-US 0 CJK", async () => {
+    vi.useFakeTimers();
+    const h = createControllerHarness();
+    try {
+      h.controller.bindEvents();
+      await Promise.resolve();
+
+      // Plain prop -> no distracting hint
+      h.promptInput.value = "一只木头宝箱，带铜质搭扣";
+      h.controller.handlePromptInputEdited();
+      await vi.advanceTimersByTimeAsync(120);
+      expect(h.byId.get("studio3d-intent-hint")!.classList.contains("hidden")).toBe(true);
+
+      // Vehicle prompt -> conditional monochrome hint row appears
+      h.promptInput.value = "一辆赛博朋克风格的双门跑车，银白色烤漆";
+      h.controller.handlePromptInputEdited();
+      await vi.advanceTimersByTimeAsync(120);
+      expect(h.byId.get("studio3d-intent-hint")!.classList.contains("hidden")).toBe(false);
+      expect(h.byId.get("studio3d-intent-hint-text")!.textContent).toBe("按载具生成（独立车轮）");
+      expect(h.byId.get("btn-studio3d-intent-vehicle")!.getAttribute("aria-checked")).toBe("true");
+      expect(h.byId.get("btn-studio3d-intent-auto")!.classList.contains("hidden")).toBe(true);
+
+      // Clicking "道具" manual override marks ✓, reveals "恢复自动识别", and sends category="prop"
+      h.byId.get("btn-studio3d-intent-prop")!.click();
+      expect(h.byId.get("studio3d-intent-hint")!.classList.contains("hidden")).toBe(false);
+      expect(h.byId.get("studio3d-intent-hint-text")!.textContent).toContain("道具");
+      expect(h.byId.get("btn-studio3d-intent-prop")!.getAttribute("aria-checked")).toBe("true");
+      expect(h.byId.get("btn-studio3d-intent-auto")!.classList.contains("hidden")).toBe(false);
+
+      await h.controller.handleGenerateSubmit();
+      expect(h.startLocal3d).toHaveBeenCalledWith(expect.objectContaining({ category: "prop" }));
+
+      // Reset to auto -> immediately re-infers vehicle on submit even without waiting for debounce!
+      h.byId.get("btn-studio3d-intent-auto")!.click();
+      expect(h.byId.get("btn-studio3d-intent-auto")!.classList.contains("hidden")).toBe(true);
+      h.promptInput.value = "一名身穿银甲的RPG骑士主角";
+      await h.controller.handleGenerateSubmit();
+      expect(h.startLocal3d).toHaveBeenLastCalledWith(expect.objectContaining({ category: "character" }));
+      expect(h.byId.get("studio3d-intent-hint-text")!.textContent).toBe("按角色生成（T-Pose）");
+
+      // en-US 0 CJK check across hint & override menu
+      setActiveWorkbenchLocale("en-US");
+      h.controller.render();
+      const enHint = h.byId.get("studio3d-intent-hint-text")!.textContent;
+      expect(enHint).toBe("Generating as Character (T-Pose)");
+      expect(CJK_RE.test(enHint)).toBe(false);
+      expect(CJK_RE.test(h.byId.get("btn-studio3d-intent-change")!.textContent)).toBe(false);
+    } finally {
+      h.controller.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it("PR 3: guards resolveModelSource races, enters source-ref refine with parentSourceRef & params_only, compares original vs previous, and captures clean frame ONLY on explicit visual remake click", async () => {
+    let resolveFirst!: (val: ResolveModelSourceResult) => void;
+    const firstPromise = new Promise<ResolveModelSourceResult>((r) => { resolveFirst = r; });
+    const cand1Id = "11111111-1111-4111-8111-111111111111";
+    const cand2Id = "22222222-2222-4222-8222-222222222222";
+    const sourceRef = "sr_0123456789abcdefABCDEF_-012345";
+    const h = createControllerHarness({
+      resolveModelSource: async (req) => {
+        if (req.relPath === "assets/models/slow_old.glb") return firstPromise;
+        if (req.relPath === "assets/models/shiro_gt.glb") {
+          return {
+            relPath: req.relPath,
+            glbSha256: "a".repeat(64),
+            sourceRev: "b".repeat(64),
+            origin: "blender",
+            editKind: "script_refine",
+            category: "vehicle",
+            sourceRef,
+            slotIds: ["shiro_gt"],
+            canReplaceSlot: true,
+            reasonCode: "verified_blender_provenance",
+          };
+        }
+        if (req.relPath === "assets/models/huge_library.glb") {
+          return {
+            relPath: req.relPath,
+            glbSha256: "c".repeat(64),
+            sourceRev: "b".repeat(64),
+            origin: "blender",
+            editKind: "params_only",
+            category: "vehicle",
+            sourceRef: "sr_abcdef0123456789ABCDEF_-012345",
+            params: { wheel_scale: { type: "number", min: 0.5, max: 2, value: 1 } },
+            slotIds: [],
+            canReplaceSlot: false,
+            editLimitBytes: 128 * 1024,
+            reasonCode: "script_too_large_for_text_edit",
+          };
+        }
+        return {
+          relPath: req.relPath,
+          glbSha256: "d".repeat(64),
+          sourceRev: "b".repeat(64),
+          origin: "voxa3d",
+          providerName: "Voxa3D",
+          editKind: "visual_remake_only",
+          slotIds: [],
+          canReplaceSlot: false,
+          reasonCode: "cloud_generated",
+        };
+      },
+      startLocal3d: async () => ({ jobId: "99999999-9999-4999-8999-999999999999", candidateId: cand2Id, queued: false }),
+      readLocal3d: async (req) => ({
+        projectId: req.projectId,
+        sessionId: req.sessionId,
+        jobId: "99999999-9999-4999-8999-999999999999",
+        candidateId: req.candidateId,
+        ...(req.candidateId === cand2Id ? { parentCandidateId: cand1Id } : {}),
+        sequence: 4,
+        stage: "preview_ready",
+        category: "vehicle",
+        expectedRevision: 3,
+        expectedCasVersion: 7,
+        modelCalls: 1,
+        adoptable: true,
+        stats: makeStats(),
+        before: makeStats(),
+        rootTarget: {
+          assetRelPath: "assets/models/shiro_gt.glb",
+          glbSha256: "a".repeat(64),
+          sourceRev: "b".repeat(64),
+          category: "vehicle",
+          slotIds: ["shiro_gt"],
+          canReplaceSlot: true,
+          editKind: "script_refine",
+        },
+        modelDataLocality: "local",
+        supportsInlineImages: true,
+        ...(req.includeGlb ? { glbBase64: SAMPLE_GLB_BASE64 } : {}),
+      }),
+      readLocal3dOriginal: async (req) => ({
+        projectId: req.projectId,
+        sessionId: req.sessionId,
+        candidateId: req.candidateId,
+        rootAssetRelPath: "assets/models/shiro_gt.glb",
+        rootGlbSha256: "a".repeat(64),
+        rootSourceRev: "b".repeat(64),
+        category: "vehicle",
+        slotIds: ["shiro_gt"],
+        canReplaceSlot: true,
+        stats: makeStats(),
+        glbBase64: SAMPLE_GLB_BASE64,
+      }),
+    });
+
+    h.controller.bindEvents();
+    await Promise.resolve();
+
+    // 1) Race guard: select slow_old then shiro_gt; late resolution of slow_old MUST NOT clobber shiro_gt!
+    h.controller.handleWorkspaceModelSelected("assets/models/slow_old.glb", { title: "Old", userInitiated: true });
+    h.controller.handleWorkspaceModelSelected("assets/models/shiro_gt.glb", { title: "Shiro GT", userInitiated: true });
+    await Promise.resolve();
+    await Promise.resolve();
+    resolveFirst({
+      relPath: "assets/models/slow_old.glb",
+      glbSha256: "e".repeat(64),
+      sourceRev: "b".repeat(64),
+      origin: "voxa3d",
+      providerName: "Voxa3D",
+      editKind: "visual_remake_only",
+      slotIds: [],
+      canReplaceSlot: false,
+      reasonCode: "cloud_generated",
+    });
+    await Promise.resolve();
+
+    expect(h.byId.get("studio3d-origin")!.textContent).toBe("由 Blender 生成");
+    expect(h.controller.isEditing()).toBe(true);
+    expect(h.byId.get("studio3d-local3d-edit-text")!.textContent).toBe("优化 Shiro GT");
+
+    // 2) Submitting refine sends parentSourceRef (NEVER parentAssetRelPath!)
+    h.promptInput.value = "换成碳纤维尾翼";
+    await h.controller.handleGenerateSubmit();
+    expect(h.startLocal3d).toHaveBeenCalledWith(expect.objectContaining({
+      parentSourceRef: sourceRef,
+      editInstruction: "换成碳纤维尾翼",
+    }));
+    expect(h.startLocal3d.mock.calls[0]![0]).not.toHaveProperty("parentAssetRelPath");
+
+    // 3) Multi-round preview: Compare Original calls readLocal3dOriginal; overflow menu offers Compare Previous!
+    h.emitProgress({
+      projectId: "proj_local3d", sessionId: "sess_local3d_1",
+      jobId: "99999999-9999-4999-8999-999999999999", candidateId: cand2Id,
+      sequence: 4, stage: "preview_ready",
+    });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(h.byId.get("btn-local3d-compare")!.classList.contains("hidden")).toBe(false);
+    expect(h.byId.get("btn-local3d-compare")!.textContent).toBe("对比原版");
+    expect(h.byId.get("btn-local3d-compare-prev")!.classList.contains("hidden")).toBe(false);
+
+    h.byId.get("btn-local3d-compare")!.click();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(h.readLocal3dOriginal).toHaveBeenCalledTimes(1);
+    expect(h.byId.get("studio3d-local3d-badge")!.textContent).toBe("正在对比原版");
+    expect(h.byId.get("btn-local3d-compare")!.textContent).toBe("返回当前版");
+    // Exit original compare -> back to latest
+    h.byId.get("btn-local3d-compare")!.click();
+    expect(h.byId.get("studio3d-local3d-badge")!.textContent).toBe("未保存");
+    // Compare previous from overflow menu -> back to latest
+    h.byId.get("btn-local3d-compare-prev")!.click();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(h.byId.get("studio3d-local3d-badge")!.textContent).toBe("正在对比上一版");
+    h.byId.get("btn-local3d-compare")!.click();
+    expect(h.byId.get("studio3d-local3d-badge")!.textContent).toBe("未保存");
+
+    // 4) params_only model (>128 KB): shows Adjust Params button, disables text submit, shows honest note
+    h.localState.studio3dSelectedKey = "file:assets/models/huge_library.glb";
+    h.localState.studio3dActiveModel = null;
+    h.controller.handleWorkspaceModelSelected("assets/models/huge_library.glb", { title: "Huge Car", userInitiated: true });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(h.controller.isParamsOnlyRefine()).toBe(true);
+    expect(h.byId.get("btn-local3d-edit-params")!.classList.contains("hidden")).toBe(false);
+    expect(h.byId.get("studio3d-local3d-dock-note-text")!.textContent).toContain("128 KB");
+    expect(h.genBtn.disabled).toBe(true);
+
+    // 5) Non-editable Voxa3D model referential guard: captures clean frame ONLY on explicit click of "按外观参考新建"!
+    h.controller.exitEditMode();
+    h.controller.handleWorkspaceModelSelected("assets/models/voxa_car.glb", { title: "Voxa Car", userInitiated: true });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(h.byId.get("studio3d-origin")!.textContent).toBe("由 Voxa3D 生成");
+    h.promptInput.value = "把这辆车优化得更有赛车感";
+    expect(h.controller.checkReferentialGuardBeforeSubmit()).toBe("blocked");
+    expect(h.captureStageReferenceFrame).not.toHaveBeenCalled();
+    expect(h.byId.get("btn-studio3d-ref-guard-visual-remake")!.classList.contains("hidden")).toBe(false);
+
+    h.byId.get("btn-studio3d-ref-guard-visual-remake")!.click();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(h.captureStageReferenceFrame).toHaveBeenCalledTimes(1);
+    expect(h.startLocal3d).toHaveBeenLastCalledWith(expect.objectContaining({
+      referenceImage: { dataUrl: "data:image/png;base64,iVBORw0KGgo=" },
+    }));
+  });
+
+  it("PR 4: runs slot-fit preview, switches primary CTA to Replace Current Model, commits replace_slot -> monochrome Undo bar -> undoLocal3dSlotReplace, and keeps en-US 0 CJK", async () => {
+    const candId = "55555555-5555-4555-8555-555555555555";
+    const jobId = "66666666-6666-4666-8666-666666666666";
+    const previewToken = "sp_0123456789abcdefABCDEF_-012345";
+    const undoToken = "su_0123456789abcdefABCDEF_-012345";
+    const h = createControllerHarness({
+      startLocal3d: async () => ({ jobId, candidateId: candId, queued: false }),
+      readLocal3d: async (req) => ({
+        projectId: req.projectId, sessionId: req.sessionId, jobId, candidateId: req.candidateId,
+        sequence: 5, stage: "preview_ready", category: "vehicle",
+        expectedRevision: 3, expectedCasVersion: 7, modelCalls: 1, adoptable: true,
+        stats: makeStats(),
+        before: makeStats(),
+        rootTarget: {
+          assetRelPath: "assets/models/shiro_gt.glb",
+          glbSha256: "a".repeat(64),
+          sourceRev: "b".repeat(64),
+          category: "vehicle",
+          slotIds: ["shiro_gt"],
+          canReplaceSlot: true,
+          editKind: "script_refine",
+        },
+        modelDataLocality: "local", supportsInlineImages: true,
+        ...(req.includeGlb ? { glbBase64: SAMPLE_GLB_BASE64 } : {}),
+      }),
+      prepareLocal3dSlotPreview: async (req) => ({
+        projectId: req.projectId, sessionId: req.sessionId, candidateId: req.candidateId,
+        slotId: req.slotId, targetRelPath: "assets/models/shiro_gt.glb",
+        rootGlbSha256: "a".repeat(64),
+        candidateGlbSha256: "f".repeat(64),
+        sourceRev: "b".repeat(64),
+        status: "compatible", compatible: true, issues: [],
+        metrics: {
+          beforeSize: [1.8, 1.2, 3.6], afterSize: [1.84, 1.22, 3.65],
+          scaleRatio: [1.02, 1.02, 1.01], beforeGrounded: true, afterGrounded: true,
+          beforeTriangles: 1600, afterTriangles: 1850, wheelNodesBefore: 4, wheelNodesAfter: 4,
+          orientationChecked: true,
+        },
+        previewToken,
+        expiresAtIso: "2099-01-01T00:00:00.000Z",
+      }),
+      adoptLocal3d: async (req) => ({
+        committed: true, revision: 4, workspaceSyncPending: false,
+        assetRelPath: "assets/models/shiro_gt.glb",
+        adoptedRelPath: "assets/models/shiro_gt.glb",
+        sha256: "f".repeat(64),
+        disposition: req.disposition ?? "save_new",
+        ...(req.slotId ? { replacedSlotId: req.slotId } : {}),
+        ...(req.disposition === "replace_slot" ? { undoToken } : {}),
+      }),
+      undoLocal3dSlotReplace: async () => ({
+        committed: true, revision: 5, workspaceSyncPending: false,
+        restoredSlotId: "shiro_gt", restoredRelPath: "assets/models/shiro_gt.glb",
+        restoredSha256: "a".repeat(64),
+      }),
+    });
+
+    h.controller.bindEvents();
+    await Promise.resolve();
+    h.promptInput.value = "GT race car";
+    await h.controller.handleGenerateSubmit();
+    h.emitProgress({ projectId: "proj_local3d", sessionId: "sess_local3d_1", jobId, candidateId: candId, sequence: 5, stage: "preview_ready" });
+    await new Promise((r) => setTimeout(r, 0));
+    h.controller.handleSceneLoaded(h.loadedModels[0]!);
+
+    expect(h.prepareLocal3dSlotPreview).toHaveBeenCalledTimes(1);
+    expect(h.adoptBtn.disabled).toBe(false);
+    expect(h.adoptBtn.textContent).toBe("替换当前模型");
+    expect(h.byId.get("btn-local3d-menu-save-new")!.classList.contains("hidden")).toBe(false);
+    expect(h.byId.get("studio3d-local3d-stats")!.textContent).toContain("4 车轮");
+
+    // Verify en-US preview & undo bar have 0 CJK
+    setActiveWorkbenchLocale("en-US");
+    h.controller.render();
+    expect(h.adoptBtn.textContent).toBe("Replace Current Model");
+    expect(CJK_RE.test(h.adoptBtn.textContent)).toBe(false);
+    expect(CJK_RE.test(h.byId.get("studio3d-local3d-stats")!.textContent)).toBe(false);
+
+    // Click primary CTA -> sends disposition: "replace_slot" with previewToken -> shows monochrome Undo bar
+    h.adoptBtn.click();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(h.adoptLocal3d).toHaveBeenCalledWith(expect.objectContaining({
+      disposition: "replace_slot",
+      slotId: "shiro_gt",
+      previewToken,
+    }));
+    const undoBar = h.byId.get("studio3d-local3d-undo-bar")!;
+    const undoBtn = h.byId.get("btn-local3d-undo-replace")!;
+    expect(undoBar.classList.contains("hidden")).toBe(false);
+    expect(undoBtn.textContent).toBe("Undo Replace");
+    expect(CJK_RE.test(h.byId.get("studio3d-local3d-undo-text")!.textContent)).toBe(false);
+
+    // Click Undo Replace -> invokes undoLocal3dSlotReplace -> clears undo bar & refreshes shelf
+    undoBtn.click();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(h.undoLocal3dSlotReplace).toHaveBeenCalledWith(expect.objectContaining({ undoToken }));
+    expect(undoBar.classList.contains("hidden")).toBe(true);
+    expect(h.refreshWorkspaceMediaSection).toHaveBeenCalledTimes(2);
+  });
 });

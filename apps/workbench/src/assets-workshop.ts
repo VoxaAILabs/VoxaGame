@@ -99,6 +99,7 @@ export function createAssetsWorkshop(context: AssetsWorkshopContext) {
     aiAudioBusy: false,
     ai3dBusy: false,
     ai3dCategory: "prop",
+    ai3dIntentOverride: "auto",
     mediaNotices: new Map(),
     requestSeq: {
       audio: 0,
@@ -212,11 +213,21 @@ export function createAssetsWorkshop(context: AssetsWorkshopContext) {
         }
       },
     },
+    {
+      popoverId: "studio3d-intent-popover",
+      triggerId: "btn-studio3d-intent-change",
+      isMenu: true,
+      anchorToTrigger: true,
+      onOpen: () => {
+        local3d?.render();
+      },
+    },
     ...(local3dSupported
       ? [
           {
             popoverId: "studio3d-local3d-params-popover" as const,
             triggerId: "btn-local3d-params",
+            allowProgrammaticOpen: true,
             onOpen: () => local3d?.render(),
           },
         ]
@@ -234,6 +245,7 @@ export function createAssetsWorkshop(context: AssetsWorkshopContext) {
     closeStudio3dPopovers: () => studio3dPopovers.close(),
     isLocal3dEngineActive: () => local3d?.isLocalEngineActive() ?? false,
     isLocal3dEditing: () => local3d?.isEditing() ?? false,
+    isLocal3dParamsOnly: () => local3d?.isParamsOnlyRefine() ?? false,
     isLocal3dBusy: () => local3d?.isBusy() ?? false,
     getLocal3dPromptMaxChars: () => local3d?.getPromptMaxChars() ?? 8000,
     onAi3dCategoryChanged: () => local3d?.handleCategoryChanged(),
@@ -255,12 +267,19 @@ export function createAssetsWorkshop(context: AssetsWorkshopContext) {
     getCloudCapabilities: () => context.settings.getEffectiveMediaCapabilities(),
     getSelectedCategory: () => mediaTasks.getSelectedCategory(),
     setSelectedCategory: (cat) => mediaTasks.setAi3dCategory(cat),
+    getIntentOverride: () => mediaTasks.getIntentOverride(),
+    setIntentOverride: (ov) => mediaTasks.setIntentOverride(ov),
+    resetIntentOverride: () => mediaTasks.resetIntentOverride(),
+    getResolvedIntent: (promptOverride) => mediaTasks.getResolvedIntent(promptOverride),
     getSelectedReferenceImage: () => mediaTasks.getSelectedReferenceImage(),
+    setSelectedReferenceImage: (selection) => mediaTasks.setSelectedReferenceImage(selection),
     clearSelectedReferenceImage: () => mediaTasks.clearSelectedReferenceImage(),
     getActiveSlotContext: () => mediaTasks.getActiveSlotContext(),
     clearActiveSlotContext: () => mediaTasks.clearActiveSlotContext(),
     loadModelIntoInlineViewport: (model) => studio3dStage.loadModelIntoInlineViewport(model),
     clearInlineStudio3dViewport: () => studio3dStage.clearInlineStudio3dViewport(),
+    setViewportOrigin: (origin) => studio3dStage.setViewportOrigin(origin),
+    captureStageReferenceFrame: () => studio3dStage.captureCleanReferenceFrame(),
     renderStudio3dShelf: () => studio3dStage.renderStudio3dShelf(),
     syncStudio3dViewportControls: () => studio3dStage.syncStudio3dViewportControls(),
     closeStudio3dPopovers: (id, opts) => studio3dPopovers.close(id, opts),
@@ -1249,7 +1268,7 @@ export function createAssetsWorkshop(context: AssetsWorkshopContext) {
       localState.requestSeq[scope]++;
     }
     mediaTasks.syncAiAudioKind();
-    mediaTasks.setAi3dCategory("prop");
+    mediaTasks.resetIntentOverride();
     mediaTasks.setAi3dBusy(false);
     mediaTasks.setBlenderBusy(false);
     const projectId = projectState.snapshot?.project.projectId;

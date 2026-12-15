@@ -1203,18 +1203,41 @@ describe("Workbench LAN Mobile QR Modal & 3D Assets Workshop UX", () => {
     await enginePopover.waitFor({ state: "hidden" });
     expect(await p.evaluate(() => document.activeElement?.id)).toBe("ai-3d-cap-badge");
 
-    // The textured default exposes lightweight category choices instead of a style selector.
-    const categories = p.locator("#ai-3d-category-seg [role=radio]");
-    expect(await categories.allTextContents()).toEqual(["道具", "角色", "载具"]);
-    await categories.last().click();
-    expect(await categories.last().getAttribute("aria-checked")).toBe("true");
+    // Wave 2 PR 2: Permanent 3-way category segmented control is gone; auto-intent infers constraints conditionally.
+    expect(await p.locator("#ai-3d-category-seg").count()).toBe(0);
     expect(await p.locator("#ai-3d-model-select").count()).toBe(0);
+    const intentHint = p.locator("#studio3d-intent-hint");
+    expect(await intentHint.isVisible()).toBe(false);
 
-    // Referential edit prompt on non-editable project model triggers one-time confirmation guard without calling AI
+    await p.locator("#ai-3d-prompt-input").fill("一辆赛博朋克双门跑车");
+    await expect.poll(() => intentHint.isVisible()).toBe(true);
+    expect(await p.locator("#studio3d-intent-hint-text").textContent()).toContain("按载具生成");
+    await p.locator("#btn-studio3d-intent-change").click();
+    const intentPopover = p.locator("#studio3d-intent-popover");
+    await intentPopover.waitFor({ state: "visible" });
+    expect(await intentPopover.locator('[role="menuitemradio"] .studio3d-menu-label').allTextContents()).toEqual([
+      "道具",
+      "角色",
+      "载具",
+    ]);
+    await p.locator("#btn-studio3d-intent-character").click();
+    await intentPopover.waitFor({ state: "hidden" });
+    expect(await p.locator("#studio3d-intent-hint-text").textContent()).toContain("按角色生成");
+    await p.locator("#btn-studio3d-intent-change").click();
+    await intentPopover.waitFor({ state: "visible" });
+    await p.locator("#btn-studio3d-intent-auto").click();
+    await intentPopover.waitFor({ state: "hidden" });
+    await p.locator("#ai-3d-prompt-input").fill("");
+    await expect.poll(() => intentHint.isVisible()).toBe(false);
+
+    // Referential edit prompt on non-editable project model triggers one-time confirmation guard without calling AI,
+    // offering explicit visual remake, send to chat, create from description, and cancel.
     await p.locator("#ai-3d-prompt-input").fill("把这个模型优化得更精致一些");
     await p.locator("#btn-ai-3d-generate").click();
     await p.locator("#studio3d-referential-guard").waitFor({ state: "visible" });
     expect(await p.locator("#studio3d-ref-guard-text").textContent()).toContain("胖胖熊");
+    expect(await p.locator("#btn-studio3d-ref-guard-visual-remake").isVisible()).toBe(true);
+    expect(await p.locator("#btn-studio3d-ref-guard-chat").isVisible()).toBe(true);
     expect(await p.evaluate(() => (window as unknown as Lan3dFixtureWindow).qaLan3d.aiCalls)).toBe(0);
     await p.locator("#btn-studio3d-ref-guard-cancel").click();
     await p.locator("#studio3d-referential-guard").waitFor({ state: "hidden" });

@@ -23,6 +23,8 @@ export const Local3dPreserveNodesSchema = z.array(nodeName).max(256)
 const uuid = z.string().uuid();
 const sha256 = z.string().regex(/^[a-f0-9]{64}$/);
 const sourceRefToken = z.string().regex(/^sr_[A-Za-z0-9_-]{16,64}$/);
+const previewToken = z.string().regex(/^sp_[A-Za-z0-9_-]{16,64}$/);
+const undoToken = z.string().regex(/^su_[A-Za-z0-9_-]{16,64}$/);
 const session = z.object({ projectId: id, sessionId: id }).strict();
 const category = z.enum(["prop", "character", "vehicle"]);
 const number = z.number().finite().min(-1e6).max(1e6);
@@ -172,6 +174,9 @@ const snapshot = z.object({ workspaceRelPath: z.string().max(256).regex(/^assets
   .refine(p => { try { return assertSafeRelativePosixPath(p) === p; } catch { return false; } }) }).strict();
 const local = z.object({ sourceFilePath: z.string().min(1).max(1024).regex(/\.(png|jpe?g|webp)$/i)
   .refine(p => !p.includes("\0") && !/(?:^|[\\/])\.\.(?:$|[\\/])/.test(p)) }).strict();
+const inlineDataUrl = z.object({
+  dataUrl: z.string().min(22).max(14_000_000).regex(/^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/i),
+}).strict();
 const slotContext = z.object({ slotId: Local3dSlotIdSchema }).strict().optional();
 export const Local3dReferenceCheckSchema = session.extend({ slotContext });
 const base = session.extend({
@@ -193,25 +198,50 @@ function validEdit(r: z.infer<typeof base> & { referenceImage?: unknown }) {
     !(r.referenceImage && r.paramOverrides);
   return !r.editInstruction && !r.paramOverrides && Boolean(r.prompt.trim() || r.referenceImage);
 }
-export const StartLocal3dRequestSchema = base.extend({ referenceImage: z.union([snapshot, local]).optional() }).refine(validEdit);
+export const StartLocal3dRequestSchema = base.extend({ referenceImage: z.union([snapshot, local, inlineDataUrl]).optional() }).refine(validEdit);
 export const Local3dWorkerStartSchema = base.extend({ referenceImage: z.union([snapshot,
   z.object({ dataBase64: z.string().max(14_000_000).regex(/^[A-Za-z0-9+/]+={0,2}$/) }).strict(),
 ]).optional() }).refine(validEdit);
 export const ReadLocal3dRequestSchema = session.extend({ candidateId: uuid, includeGlb: z.boolean().optional() });
 export const ReadLocal3dOriginalRequestSchema = session.extend({ candidateId: uuid, includeGlb: z.boolean().optional() }).strict();
+export const PrepareLocal3dSlotPreviewRequestSchema = session.extend({
+  candidateId: uuid,
+  slotId: Local3dSlotIdSchema,
+  expectedRootGlbSha256: sha256,
+  sourceRev: sha256.optional(),
+}).strict();
 export const CancelLocal3dRequestSchema = session.extend({ jobId: uuid });
 export const DiscardLocal3dRequestSchema = session.extend({ candidateId: uuid });
+export const AdoptLocal3dDispositionSchema = z.enum(["save_new", "replace_slot"]);
+export type AdoptLocal3dDisposition = z.infer<typeof AdoptLocal3dDispositionSchema>;
 export const AdoptLocal3dRequestSchema = DiscardLocal3dRequestSchema.extend({
   expectedRevision: z.number().int().safe().nonnegative(), expectedCasVersion: z.number().int().safe().nonnegative(),
   writeToken: id, category, saveAsNew: z.boolean().optional(), saveAsStatic: z.boolean().optional(),
+  disposition: AdoptLocal3dDispositionSchema.optional(),
+  slotId: Local3dSlotIdSchema.optional(),
+  previewToken: previewToken.optional(),
+}).strict().refine(r => {
+  const mode = r.disposition ?? "save_new";
+  if (mode === "replace_slot") {
+    return Boolean(r.slotId && r.previewToken && !r.saveAsNew && !r.saveAsStatic);
+  }
+  return !r.previewToken && !r.slotId;
 });
+export const UndoLocal3dSlotReplaceRequestSchema = session.extend({
+  undoToken,
+  expectedRevision: z.number().int().safe().nonnegative(),
+  expectedCasVersion: z.number().int().safe().nonnegative(),
+  writeToken: id,
+}).strict();
 export type StartLocal3dRequest = z.infer<typeof StartLocal3dRequestSchema>;
 export type Local3dWorkerStart = z.infer<typeof Local3dWorkerStartSchema>;
 export type ReadLocal3dRequest = z.infer<typeof ReadLocal3dRequestSchema>;
 export type ReadLocal3dOriginalRequest = z.infer<typeof ReadLocal3dOriginalRequestSchema>;
+export type PrepareLocal3dSlotPreviewRequest = z.infer<typeof PrepareLocal3dSlotPreviewRequestSchema>;
 export type CancelLocal3dRequest = z.infer<typeof CancelLocal3dRequestSchema>;
 export type DiscardLocal3dRequest = z.infer<typeof DiscardLocal3dRequestSchema>;
 export type AdoptLocal3dRequest = z.infer<typeof AdoptLocal3dRequestSchema>;
+export type UndoLocal3dSlotReplaceRequest = z.infer<typeof UndoLocal3dSlotReplaceRequestSchema>;
 
 export interface ResolveModelSourceResult {
   readonly relPath: string;
@@ -480,13 +510,81 @@ export interface Local3dCandidate extends Local3dProgress, Local3dModel {
   rootTarget?: Local3dRootTarget;
   glbBase64?: string;
 }
+export const Local3dSlotPreviewStatusSchema = z.enum(["compatible", "incompatible"]);
+export type Local3dSlotPreviewStatus = z.infer<typeof Local3dSlotPreviewStatusSchema>;
+
+export const Local3dSlotPreviewIssueSchema = z.enum([
+  "slot_not_found",
+  "slot_path_shared",
+  "root_target_mismatch",
+  "root_hash_mismatch",
+  "source_rev_mismatch",
+  "candidate_not_ready",
+  "missing_independent_wheels",
+  "missing_humanoid_rig",
+  "pose_not_t_pose",
+  "missing_required_animations",
+  "bounds_aspect_mismatch",
+  "grounding_mismatch",
+  "triangle_budget",
+  "byte_budget",
+  "intake_not_eligible",
+  "policy_blocked",
+]);
+export type Local3dSlotPreviewIssue = z.infer<typeof Local3dSlotPreviewIssueSchema>;
+
+export interface Local3dSlotPreviewMetrics {
+  readonly beforeSize?: readonly [number, number, number];
+  readonly afterSize: readonly [number, number, number];
+  readonly scaleRatio?: readonly [number, number, number];
+  readonly beforeTriangles?: number;
+  readonly afterTriangles: number;
+  readonly triangleDelta?: number;
+  readonly beforeGrounded?: boolean;
+  readonly afterGrounded: boolean;
+  readonly orientationChecked: boolean;
+  readonly wheelNodesBefore?: number;
+  readonly wheelNodesAfter?: number;
+  readonly pose?: "t-pose" | "other" | "unknown";
+}
+
+export interface Local3dSlotPreviewResult {
+  readonly projectId: string;
+  readonly sessionId: string;
+  readonly candidateId: string;
+  readonly slotId: string;
+  readonly slotLabel?: string;
+  readonly targetRelPath: string;
+  readonly compatible: boolean;
+  readonly status: Local3dSlotPreviewStatus;
+  readonly previewToken?: string;
+  readonly issues: readonly Local3dSlotPreviewIssue[];
+  readonly metrics: Local3dSlotPreviewMetrics;
+  readonly rootGlbSha256: string;
+  readonly candidateGlbSha256: string;
+  readonly sourceRev: string;
+  readonly expiresAtIso?: string;
+}
+
 export interface StartLocal3dResult { jobId: string; candidateId: string; queued: boolean }
 export interface AdoptLocal3dResult {
   committed: boolean;
   revision?: number;
   workspaceSyncPending: boolean;
   assetRelPath?: string;
+  adoptedRelPath?: string;
   sha256?: string;
+  disposition?: AdoptLocal3dDisposition;
+  replacedSlotId?: string;
+  undoToken?: string;
+}
+export interface UndoLocal3dSlotReplaceResult {
+  committed: boolean;
+  revision?: number;
+  workspaceSyncPending: boolean;
+  restoredSlotId?: string;
+  restoredRelPath?: string;
+  restoredSha256?: string;
 }
 export interface Local3dApi {
   getLocal3dCapabilities(projectId?: string): Promise<Local3dCapabilities>;
@@ -494,8 +592,10 @@ export interface Local3dApi {
   startLocal3d(req: StartLocal3dRequest): Promise<StartLocal3dResult>;
   readLocal3d(req: ReadLocal3dRequest): Promise<Local3dCandidate>;
   readLocal3dOriginal(req: ReadLocal3dOriginalRequest): Promise<Local3dOriginalResult>;
+  prepareLocal3dSlotPreview(req: PrepareLocal3dSlotPreviewRequest): Promise<Local3dSlotPreviewResult>;
   cancelLocal3d(req: CancelLocal3dRequest): Promise<void>;
   discardLocal3d(req: DiscardLocal3dRequest): Promise<void>;
   adoptLocal3d(req: AdoptLocal3dRequest): Promise<AdoptLocal3dResult>;
+  undoLocal3dSlotReplace(req: UndoLocal3dSlotReplaceRequest): Promise<UndoLocal3dSlotReplaceResult>;
   onLocal3dProgress(listener: (progress: Local3dProgress) => void): () => void;
 }

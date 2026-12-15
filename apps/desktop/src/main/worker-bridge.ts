@@ -880,6 +880,7 @@ export class StudioWorkerBridge {
       "generateAndAdoptAsset",
       "produceUiSkin",
       "adoptLocal3d",
+      "undoLocal3dSlotReplace",
       "generateTtsAsset",
       "processWorkspaceImage",
       "convertBlendToGlb",
@@ -897,7 +898,7 @@ export class StudioWorkerBridge {
       params && typeof params === "object" && "turnToken" in params && typeof (params as { turnToken?: unknown }).turnToken === "string"
         ? (params as { turnToken: string }).turnToken
         : undefined;
-    const effectiveTurnToken = method === "adoptLocal3d"
+    const effectiveTurnToken = method === "adoptLocal3d" || method === "undoLocal3dSlotReplace"
       ? "local-3d-write-" + (params as { writeToken: string }).writeToken
       : isTurnMethod ? (suppliedTurnToken ?? id) : undefined;
     const enhanceToken = method === "enhancePrompt" ? id : undefined;
@@ -910,7 +911,7 @@ export class StudioWorkerBridge {
         ? (params as { requestId: string }).requestId.trim() || undefined
         : undefined;
     const outboundParams =
-      isTurnMethod && method !== "adoptLocal3d" && params && typeof params === "object" && !suppliedTurnToken
+      isTurnMethod && method !== "adoptLocal3d" && method !== "undoLocal3dSlotReplace" && params && typeof params === "object" && !suppliedTurnToken
         ? { ...(params as Record<string, unknown>), turnToken: effectiveTurnToken }
         : params;
 

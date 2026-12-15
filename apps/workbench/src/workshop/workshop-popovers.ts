@@ -9,6 +9,7 @@ export type Studio3dPopoverId =
   | "studio3d-task-id-popover"
   | "studio3d-import-popover"
   | "studio3d-engine-popover"
+  | "studio3d-intent-popover"
   | "studio3d-local3d-params-popover"
   | "studio3d-more-popover"
   | "studio3d-preview-more-popover";
@@ -18,6 +19,7 @@ interface PopoverEntry {
   readonly triggerId: string;
   readonly isMenu?: boolean;
   readonly anchorToTrigger?: boolean;
+  readonly allowProgrammaticOpen?: boolean;
   readonly onOpen?: () => void;
   readonly onClose?: () => void;
 }
@@ -169,7 +171,7 @@ export function createStudio3dPopoverController(
   ): void {
     const entry = findEntry(id);
     if (!entry) return;
-    if (isTriggerDisabled(getById(entry.triggerId))) return;
+    if (!entry.allowProgrammaticOpen && isTriggerDisabled(getById(entry.triggerId))) return;
     if (activeId && activeId !== id) {
       close(activeId);
     }
