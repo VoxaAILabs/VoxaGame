@@ -117,6 +117,9 @@ it("accepts 2-wheel motorcycles and 6/8-wheel trucks while rejecting 1-wheel and
     { name: "wheel_fr", x: 0.92, z: -0.99 },
     { name: "wheel_rl", x: -0.92, z: 0.99 },
   ]);
+  expect(assessGlbRuntimeIntake(threeWheels, { profile: "static", role: "vehicle_prop" })).toMatchObject({
+    status: "eligible-for-scene-review", profile: "static", actual: { animationReadiness: "static" },
+  });
   expect(assessGlbRuntimeIntake(threeWheels, { profile: "articulated-vehicle" })).toMatchObject({
     status: "source-only",
     issues: ["missing-independent-wheels"],
@@ -326,4 +329,27 @@ it("admits valid unrigged static T-pose characters under static-humanoid/static-
     issues: ["missing-humanoid-rig"],
     actual: { hasUsableHumanoidRig: false, animationReadiness: "static" },
   });
+});
+
+it("recognizes large grounded racing wheels by real spin about the authored pivot", async () => {
+  const io = new NodeIO();
+  const doc = await io.readBinary(await buildRealisticF1ArticulatedGlb({ includeTextures: false }));
+  const nodes = doc.getRoot().listNodes();
+  nodes.find(node => node.getName() === "F1_Chassis")!.setScale([1, 0.5, 1]);
+  const wheels = nodes.filter(node => node.getName().startsWith("Wheel_"));
+  const inspect = async () => assessGlbRuntimeIntake(Buffer.from(await io.writeBinary(doc)), { profile: "articulated-vehicle" });
+  expect((await inspect()).actual.wheelNodes).toBe(4);
+  const first = wheels[0]!;
+  const [x, y, z] = first.getTranslation();
+  first.setTranslation([x, y + 0.05, z]);
+  expect((await inspect()).issues).toContain("missing-independent-wheels");
+  first.setTranslation([x, y, z]);
+  for (const wheel of wheels) {
+    const pos = wheel.getMesh()!.listPrimitives()[0]!.getAttribute("POSITION")!;
+    for (let i = 0; i < pos.getCount(); i++) {
+      const v = pos.getElement(i, []);
+      pos.setElement(i, [v[0]!, v[1]!, v[2]! + 0.08]);
+    }
+  }
+  expect((await inspect()).issues).toContain("missing-independent-wheels");
 });

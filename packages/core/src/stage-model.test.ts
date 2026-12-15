@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import { creatorMediaPolicy, type PlaytestEvidence } from "@pressmake/protocol";
 import { MediaJobJournal } from "./media-job-journal.js";
-import { modelScope, permittedStageModel, stageModelPlan, stageModelVisible } from "./stage-model.js";
+import { local3dPermissionDigest, mediaPermissionDigest, modelScope, permittedStageModel, stageModelPlan, stageModelVisible } from "./stage-model.js";
 
 it("isolates the paid claim by creation id, contract and policy, even for a confirmed failure", () => {
   const policy = creatorMediaPolicy("Allow external models");
@@ -81,4 +81,20 @@ it("requires explicit separate slots, preserves the creation cap and rejects sta
     journal.cancelStageModel("project", scope.creationJobId);
     expect(() => journal.claimSubmission(b)).toThrow();
   } finally { journal.close(); }
+});
+
+it("binds local jobs to the requested slots and reference permissions but keeps paid digests complete", () => {
+  const policy = creatorMediaPolicy("Allow external models");
+  const music = creatorMediaPolicy("No music", { prior: policy });
+  expect(mediaPermissionDigest(music)).not.toBe(mediaPermissionDigest(policy));
+  const digest = (p: typeof policy, ref = false) => local3dPermissionDigest(p, ["car.body"], ref);
+  expect(digest(music)).toBe(digest(policy));
+  const image = creatorMediaPolicy("No images", { prior: policy });
+  expect(digest(image)).toBe(digest(policy));
+  expect(digest(image, true)).not.toBe(digest(policy, true));
+  const local = creatorMediaPolicy("No local Blender", { prior: policy });
+  expect(digest(local)).not.toBe(digest(policy));
+  const other = { version: 1 as const, rules: local.rules.map(r => ({ ...r, slot: "another" })) };
+  expect(digest(other)).toBe(digest(policy));
+  expect(local3dPermissionDigest(other, [], false)).not.toBe(digest(policy));
 });

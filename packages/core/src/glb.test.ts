@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { withGlbFixtureDocument } from "./test-fixtures.js";
 import {
   GLB_WARNING_MAX_BYTES,
   GLB_WARNING_MAX_TRIANGLES,
@@ -56,4 +57,18 @@ describe("glb inspection warning thresholds (L9 unified hero alignment)", () => 
     expect(largeReport.valid).toBe(true);
     expect(largeReport.warnings.some((w) => /Large GLB asset/i.test(w))).toBe(true);
   });
+});
+
+it("ignores application metadata but flags resource URIs in extensions and unknown structures", () => {
+  const base = buildMinimalValidGlb();
+  const tagged = withGlbFixtureDocument(base, doc => {
+    doc.extras = { uri: "urn:design:local001" };
+    doc.nodes[0].extras = { uri: "urn:design:node" };
+  });
+  expect(inspectGlbBuffer(tagged)).toMatchObject({ selfContained: true, externalUris: [] });
+  const linked = withGlbFixtureDocument(tagged, doc => {
+    doc.extensions = { Other: { extras: { uri: "music.wav" } } };
+    doc.images = [{ uri: "paint.png" }];
+  });
+  expect(inspectGlbBuffer(linked).externalUris.sort()).toEqual(["music.wav", "paint.png"]);
 });

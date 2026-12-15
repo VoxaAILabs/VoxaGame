@@ -201,6 +201,7 @@ p = "/Users/victim/.ssh/id_rsa"
     const cleanGlb = buildGlbFromJson(
       {
         asset: { version: "2.0" },
+        extras: { uri: "urn:design:local001" }, nodes: [{ extras: { uri: "urn:design:node" } }],
         buffers: [{ byteLength: 4 }],
       },
       Buffer.alloc(4),
@@ -212,6 +213,11 @@ p = "/Users/victim/.ssh/id_rsa"
     expect(cleanScan.zeroExternalUris).toBe(true);
     expect(cleanScan.totalFiles).toBe(1);
     expect(cleanScan.totalBytes).toBe(cleanGlb.byteLength);
+
+    for (const extensions of [{ KHR_audio: { uri: "file.wav" } }, { unknown: { extras: { uri: "file.bin" } } }]) {
+      await writeFile(path.join(cleanDir, "resources.gltf"), JSON.stringify({ extensions }));
+      expect(await scanBlenderJobOutputs({ outputDir: cleanDir })).toMatchObject({ ok: false, zeroExternalUris: false });
+    }
 
     // 4. Byte budget rejection
     const overBudget = await scanBlenderJobOutputs({ outputDir: cleanDir, maxOutputBytes: 16 });
@@ -402,6 +408,9 @@ it("keeps static rejection codes and reports the source line", () => {
 
 it("Plan A: keeps Layer-1 workshop static checks and Layer-2 Python AST guard 100% aligned", async () => {
   const allowedSamples = [
+    "# no filepath\nname = '__trim__'\ndir = 1\ninput = 5\np.load = 1\nfilepath = 2\n",
+    "s = '''# no filepath\nimport os\nopen('x')\n'''\n",
+    "p.save = 4\nwidth = dir + input\n",
     "import math, bmesh\nfrom mathutils import Vector, Matrix\n",
     "from dataclasses import dataclass\nclass Part:\n    def __init__(self, x):\n        self.x = x\n",
     "col = bpy.data.collections.new('Hero')\nbpy.context.scene.collection.children.link(col)\ncol.objects.link(obj)\ncol.objects.unlink(obj)\n",
@@ -416,6 +425,12 @@ it("Plan A: keeps Layer-1 workshop static checks and Layer-2 Python AST guard 10
     { code: "import os\n", ruleId: "ast_forbidden_import" },
     { code: "import subprocess\n", ruleId: "ast_forbidden_import" },
     { code: "import sys\n", ruleId: "ast_forbidden_import" },
+    { code: "p.load('file')\n", ruleId: "workshop_forbidden_attr" },
+    { code: "p.load == 1\n", ruleId: "workshop_forbidden_attr" },
+    { code: "p = bpy.data.libraries\n", ruleId: "workshop_forbidden_attr" },
+    { code: "dir()\n", ruleId: "workshop_forbidden_builtin" },
+    { code: "input()\n", ruleId: "workshop_forbidden_builtin" },
+    { code: "getattr(p, 'load')\n", ruleId: "workshop_forbidden_builtin" },
     { code: "import io\n", ruleId: "ast_forbidden_import" },
     { code: "import pickle\n", ruleId: "ast_forbidden_import" },
     { code: "open('a.txt', 'w')\n", ruleId: "workshop_forbidden_builtin" },

@@ -14,6 +14,12 @@ import {
 import { assertSafeRelativePosixPath, isOfflineArtSourcePath } from "./codec.js";
 
 const id = z.string().min(1).max(128).regex(/^[a-zA-Z0-9_-]+$/);
+export const Local3dSlotIdSchema = z.string().max(120).regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/)
+  .refine(value => !value.includes("..") && !value.endsWith("."))
+  .refine(value => { try { return assertSafeRelativePosixPath(value) === value; } catch { return false; } });
+const nodeName = z.string().min(1).max(200).regex(/^\P{Cc}+$/u);
+export const Local3dPreserveNodesSchema = z.array(nodeName).max(256)
+  .refine(names => new Set(names).size === names.length);
 const uuid = z.string().uuid();
 const sha256 = z.string().regex(/^[a-f0-9]{64}$/);
 const sourceRefToken = z.string().regex(/^sr_[A-Za-z0-9_-]{16,64}$/);
@@ -51,6 +57,7 @@ export const ModelSourceReasonCodeSchema = z.enum([
   "inline_script_missing",
   "script_tampered",
   "script_incompatible",
+  "script_too_large_for_text_edit",
   "unverified_duplicate_or_copy",
   "snapshot_disk_mismatch",
   "missing_file",
@@ -70,7 +77,7 @@ export const BlenderSourceProvenanceSchema = z.object({
   track: z.literal("blender-managed"),
   jobId: z.string().min(1).max(120),
   jobKey: sha256,
-  slotId: z.string().min(1).max(120),
+  slotId: Local3dSlotIdSchema,
   mode: z.enum(["sandboxed-script", "parametric-library"]),
   originMode: AssetOriginModeSchema,
   seed: z.number().int().refine(Number.isSafeInteger),
@@ -92,7 +99,7 @@ export const BlenderSourceProvenanceSchema = z.object({
     originalPath: safePosixRelPath.optional(),
     bytes: z.number().int().nonnegative(),
   }).strict()).max(32),
-  preserveNodes: z.array(z.string().min(1).max(200)).max(256),
+  preserveNodes: Local3dPreserveNodesSchema,
   coordinateConvention: z.object({
     upAxis: z.enum(["Z", "Y"]),
     forwardAxis: z.enum(["-Y", "-Z", "+Y", "+Z"]),
@@ -165,7 +172,7 @@ const snapshot = z.object({ workspaceRelPath: z.string().max(256).regex(/^assets
   .refine(p => { try { return assertSafeRelativePosixPath(p) === p; } catch { return false; } }) }).strict();
 const local = z.object({ sourceFilePath: z.string().min(1).max(1024).regex(/\.(png|jpe?g|webp)$/i)
   .refine(p => !p.includes("\0") && !/(?:^|[\\/])\.\.(?:$|[\\/])/.test(p)) }).strict();
-const slotContext = z.object({ slotId: id }).strict().optional();
+const slotContext = z.object({ slotId: Local3dSlotIdSchema }).strict().optional();
 export const Local3dReferenceCheckSchema = session.extend({ slotContext });
 const base = session.extend({
   idempotencyKey: id, category, prompt: z.string().max(8000),
@@ -196,7 +203,7 @@ export const CancelLocal3dRequestSchema = session.extend({ jobId: uuid });
 export const DiscardLocal3dRequestSchema = session.extend({ candidateId: uuid });
 export const AdoptLocal3dRequestSchema = DiscardLocal3dRequestSchema.extend({
   expectedRevision: z.number().int().safe().nonnegative(), expectedCasVersion: z.number().int().safe().nonnegative(),
-  writeToken: id, category, saveAsNew: z.boolean().optional(),
+  writeToken: id, category, saveAsNew: z.boolean().optional(), saveAsStatic: z.boolean().optional(),
 });
 export type StartLocal3dRequest = z.infer<typeof StartLocal3dRequestSchema>;
 export type Local3dWorkerStart = z.infer<typeof Local3dWorkerStartSchema>;
@@ -219,6 +226,7 @@ export interface ResolveModelSourceResult {
   readonly slotIds: readonly string[];
   readonly canReplaceSlot: boolean;
   readonly reasonCode?: ModelSourceReasonCode;
+  readonly editLimitBytes?: number;
   readonly recipeId?: string;
 }
 
@@ -308,6 +316,7 @@ export type Local3dResourceCounts = z.infer<typeof Local3dResourceCountsSchema>;
 
 export const Local3dFailureDetailSchema = BlenderFailureDetailSchema.extend({
   diagnosticId: Local3dDiagnosticIdSchema.optional(),
+  editField: z.enum(["params", "baseHash", "old", "replacement", "conflict", "object"]).optional(),
   receiptStatus: BlenderAssetJobStatusSchema.optional(),
   attempt: z.number().int().positive().max(16).optional(),
   category: category.optional(),
@@ -394,9 +403,9 @@ export const Local3dStatsSchema = z.object({
   grounded: z.boolean(),
   materials: z.number().int().nonnegative(),
   playableClips: z.number().int().nonnegative(),
-  nodeNames: z.array(z.string().min(1).max(200)).max(256),
+  nodeNames: Local3dPreserveNodesSchema,
   nodes: z.array(z.object({
-    name: z.string().min(1).max(200),
+    name: nodeName,
     translation: vec3Tuple,
     scale: vec3Tuple,
   }).strict()).max(256),
@@ -407,7 +416,7 @@ export const Local3dRootTargetSchema = z.object({
   glbSha256: sha256,
   sourceRev: sha256,
   category,
-  slotIds: z.array(id).max(32),
+  slotIds: z.array(Local3dSlotIdSchema).max(32),
   canReplaceSlot: z.boolean(),
   editKind: ModelSourceEditKindSchema,
   recipeId: z.string().min(1).max(120).optional(),
@@ -421,6 +430,7 @@ export const Local3dCandidateSchema = Local3dProgressSchema.extend({
   expectedCasVersion: z.number().int().safe().nonnegative(),
   modelCalls: z.number().int().nonnegative(),
   adoptable: z.boolean(),
+  staticAdoptable: z.boolean().optional(),
   params: Local3dParamsSchema.optional(),
   stats: Local3dStatsSchema.optional(),
   before: Local3dStatsSchema.optional(),
@@ -458,6 +468,8 @@ export interface Local3dCandidate extends Local3dProgress, Local3dModel {
   modelCalls: number;
   /** Geometry and pose eligibility. Host still checks preview receipt, policy and version on adoption. */
   adoptable: boolean;
+  /** Save a separate static model without satisfying or modifying a bound slot. */
+  staticAdoptable?: boolean;
   params?: Local3dParams;
   stats?: Local3dStats;
   before?: Local3dStats;

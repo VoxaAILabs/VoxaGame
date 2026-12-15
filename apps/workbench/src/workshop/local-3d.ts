@@ -1,3 +1,4 @@
+import { Local3dSlotIdSchema } from "@pressmake/protocol";
 import type {
   AdoptLocal3dRequest,
   AdoptLocal3dResult,
@@ -390,6 +391,12 @@ export function formatLocal3dError(codeOrErr: unknown, detail?: Local3dFailureDe
 
   // 1. Prefer structured, redacted failureDetail when available for precise user guidance.
   if (detail) {
+    if (detail.reasonCode === "INVALID_EDIT" && detail.editField) {
+      if (detail.editField === "conflict") return withRef(tr(
+        "参数修改和脚本补丁不能同时提交，请分开修改", "Submit parameter changes and script patches separately.",
+      ));
+      return withRef(tr(`模型补丁字段 ${detail.editField} 无效，请重试`, `Invalid model patch field ${detail.editField}. Please retry.`));
+    }
     switch (detail.ruleId) {
       case "ast_forbidden_attr_link":
         return withRef(tr(
@@ -895,6 +902,10 @@ export type BuildLocal3dStartResult =
 export function buildLocal3dStartRequest(
   params: BuildLocal3dStartRequestParams,
 ): BuildLocal3dStartResult {
+  if (params.slotContext && !Local3dSlotIdSchema.safeParse(params.slotContext.slotId).success) {
+    return { ok: false, reasonCode: "INVALID_LOCAL_3D_REQUEST",
+      message: tr("槽位 ID 无效，请重新选择槽位", "Invalid slot ID. Select the slot again.") };
+  }
   const hasParams = Boolean(params.paramOverrides && Object.keys(params.paramOverrides).length > 0);
   const trimmedEdit = (params.editInstruction ?? "").trim();
   const trimmedPrompt = (params.prompt ?? "").trim();
@@ -1028,6 +1039,7 @@ export function buildLocal3dAdoptRequest(params: {
   readonly writeToken: string;
   readonly latestBaseline?: { readonly revision: number; readonly casVersion: number };
   readonly saveAsNew?: boolean;
+  readonly saveAsStatic?: boolean;
 }): AdoptLocal3dRequest {
   const expectedRevision = params.saveAsNew && params.latestBaseline
     ? params.latestBaseline.revision
@@ -1044,6 +1056,7 @@ export function buildLocal3dAdoptRequest(params: {
     category: params.candidate.category,
     writeToken: params.writeToken,
     ...(params.saveAsNew ? { saveAsNew: true } : {}),
+    ...(params.saveAsStatic ? { saveAsStatic: true } : {}),
   };
 }
 
@@ -2325,14 +2338,14 @@ export function createLocal3dWorkshopController(
     render();
   }
 
-  function canAdoptCurrentPreview(): boolean {
+  function canAdoptCurrentPreview(staticCopy = false): boolean {
     const snap = projectState.snapshot;
     const prev = getPreviewState();
     return Boolean(
       snap &&
       prev &&
       prev.candidate.stage === "preview_ready" &&
-      prev.candidate.adoptable === true &&
+      (staticCopy ? prev.candidate.staticAdoptable : prev.candidate.adoptable) === true &&
       prev.viewerLoaded === true &&
       !prev.viewerError &&
       !prev.adopting &&
@@ -2349,7 +2362,8 @@ export function createLocal3dWorkshopController(
     const snap = projectState.snapshot;
     const prev = getPreviewState();
     if (!snap || !prev || typeof desktop.adoptLocal3d !== "function") return;
-    if (!saveAsNew && !canAdoptCurrentPreview()) return;
+    const staticCopy = saveAsNew && !prev.candidate.adoptable && prev.candidate.staticAdoptable === true;
+    if (!canAdoptCurrentPreview(staticCopy)) return;
     if (pendingStart || prev.adopting || prev.adopted) return;
 
     const gen = sessionGeneration;
@@ -2367,6 +2381,7 @@ export function createLocal3dWorkshopController(
       writeToken: makeFreshLocal3dToken().replaceAll("-", ""),
       ...(latestBaseline ? { latestBaseline } : {}),
       ...(saveAsNew ? { saveAsNew: true } : {}),
+      ...(staticCopy ? { saveAsStatic: true } : {}),
     });
 
     try {
@@ -2920,7 +2935,8 @@ export function createLocal3dWorkshopController(
         adoptBtn.title = "";
       } else {
         // Honest PR 1 copy: NEVER claim in-place overwrite!
-        adoptBtn.textContent = tr("保存为新模型", "Save as New Model");
+        adoptBtn.textContent = prev.candidate.staticAdoptable && !prev.slotContext && !prev.candidate.rootTarget?.slotIds.length
+          ? tr("保存静态模型", "Save Static Model") : tr("保存为新模型", "Save as New Model");
         if (!prev.viewerLoaded && !prev.viewerError) {
           adoptBtn.title = tr("等待 3D 视口加载完成后可保存", "Wait for the 3D viewport to finish loading before saving");
         } else if (prev.viewerError) {
@@ -2937,9 +2953,12 @@ export function createLocal3dWorkshopController(
       }
     }
 
-    const unadoptableMsg = !prev.candidate.adoptable ? formatLocal3dUnadoptableReason(prev.candidate) : "";
+    const staticCopy = !prev.candidate.adoptable && prev.candidate.staticAdoptable === true;
+    const unadoptableMsg = staticCopy
+      ? tr("当前模型不满足槽位动作要求，可另存静态模型，原槽位保持不变", "This model lacks the required movement. Saving a static copy leaves the slot unchanged.")
+      : !prev.candidate.adoptable ? formatLocal3dUnadoptableReason(prev.candidate) : "";
     const effectiveNotice = prev.adoptNotice || prev.viewerError || unadoptableMsg || null;
-    const showSaveAsNew = Boolean(prev.adoptConflict && !prev.adoptConflict.slotBlocked && !prev.adopted);
+    const showSaveAsNew = !prev.adopted && (prev.adoptConflict ? !prev.adoptConflict.slotBlocked : staticCopy);
 
     if (noticeRow && noticeText) {
       noticeRow.classList.toggle("hidden", !effectiveNotice);
@@ -2949,10 +2968,10 @@ export function createLocal3dWorkshopController(
     }
     if (saveAsNewBtn) {
       saveAsNewBtn.classList.toggle("hidden", !showSaveAsNew);
-      saveAsNewBtn.disabled = Boolean(pendingStart) || prev.adopting || !prev.viewerLoaded || !prev.candidate.adoptable;
+      saveAsNewBtn.disabled = !canAdoptCurrentPreview(staticCopy);
       saveAsNewBtn.textContent = prev.adopting
         ? tr("保存中…", "Saving…")
-        : tr("保存为新模型", "Save as New Model");
+        : staticCopy ? tr("另存静态模型", "Save Static Copy") : tr("保存为新模型", "Save as New Model");
     }
   }
 

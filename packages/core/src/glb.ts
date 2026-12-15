@@ -597,6 +597,29 @@ export function transformGltfCoordinate(m: Mat4, x: number, y: number, z: number
   return m[axis]! * x + m[4+axis]! * y + m[8+axis]! * z + m[12+axis]!;
 }
 
+/** Only core glTF properties define extras as inert application metadata.
+ * Unknown structures (including extensions with fields named extras) stay scanned. */
+export function externalGltfUris(doc: unknown): string[] {
+  const result: string[] = [];
+  const coreProperty = /^(?:asset|(?:accessors|animations|buffers|bufferViews|cameras|images|materials|meshes|nodes|samplers|scenes|skins|textures)\[\](?:\.(?:primitives|channels|samplers)\[\])?)$/;
+  function visit(value: unknown, path: string) {
+    if (!value || typeof value !== "object") return;
+    if (Array.isArray(value)) {
+      for (const item of value) visit(item, path + "[]");
+      return;
+    }
+    for (const [key, child] of Object.entries(value)) {
+      if (key === "extras" && (!path || coreProperty.test(path))) continue;
+      if (key === "uri" && typeof child === "string" && !/^data:[a-z0-9.+-]+\/[a-z0-9.+-]+;base64,/i.test(child)) {
+        result.push(child);
+      }
+      if (child && typeof child === "object") visit(child, path ? path + "." + key : key);
+    }
+  }
+  visit(doc, "");
+  return result;
+}
+
 export function visitGltfPositionBounds(
   accessor: Record<string, unknown> | undefined,
   matrix: Mat4,
@@ -681,13 +704,11 @@ function parseGlbJsonChunk(
     else if (typeof view.buffer === "number") realBuffers.add(view.buffer);
     meshoptViews.push({ source, label });
   }
-  const externalUris: string[] = [];
+  const externalUris = externalGltfUris(root);
   const resourceUri = (record: Record<string, unknown>, label: string): string | undefined => {
     if (record.uri === undefined) return undefined;
     if (typeof record.uri !== "string" || !record.uri.trim()) throw new Error(`Invalid ${label}.uri`);
-    const uri = record.uri;
-    if (!/^data:/i.test(uri)) externalUris.push(uri);
-    return uri;
+    return record.uri;
   };
 
   const bufferSizes = buffers.map((item, index) => {

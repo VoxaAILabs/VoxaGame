@@ -1,3 +1,5 @@
+import type { Transform } from "@gltf-transform/extensions";
+import { listTextureInfoByMaterial } from "@gltf-transform/functions";
 import type { Document, Material, Texture } from "@gltf-transform/core";
 import { encodeProceduralPng } from "./environment-asset-compiler.js";
 import { createConfiguredNodeIO, readOptimizationDocument, validateOptimizationGeometry, type MultiLodGlbTierResult } from "./glb-wasm-optimizer.js";
@@ -15,7 +17,10 @@ export type BlenderPbrFinish =
 
 export type BlenderPbrLodLevel = "lod0" | "lod1" | "lod2";
 
+export type BlenderMaterialStyle = "pbr" | "flat" | "vertex-color";
+
 export interface BakeBlenderPbrOptions {
+  readonly materialStyle?: BlenderMaterialStyle;
   readonly lodLevel?: BlenderPbrLodLevel;
 }
 
@@ -230,15 +235,30 @@ export async function bakeBlenderPbr(
   const doc = await readOptimizationDocument(io, bytes);
   validateOptimizationGeometry(doc);
   const root = doc.getRoot();
+  const pbr = (options.materialStyle ?? "pbr") === "pbr";
   let fallback: Material | undefined;
   for (const mesh of root.listMeshes()) {
     for (const prim of mesh.listPrimitives()) {
-      if (!prim.getAttribute("TEXCOORD_0")) throw new Error("Missing Blender UVs for " + mesh.getName());
-      if (!prim.getMaterial()) prim.setMaterial(fallback ??= doc.createMaterial("Satin").setMetallicFactor(0.08).setRoughnessFactor(0.55));
+      const mat = prim.getMaterial();
+      const usedChannels = new Set<number>();
+      for (const info of mat ? listTextureInfoByMaterial(mat) : []) {
+        const transform = info.getExtension<Transform>("KHR_texture_transform");
+        usedChannels.add(transform?.getTexCoord() ?? info.getTexCoord());
+      }
+      // New procedural layers use UV0. Authored textures can select other channels.
+      if (pbr && (!mat?.getBaseColorTexture() || !mat.getNormalTexture() ||
+          !mat.getMetallicRoughnessTexture() || !mat.getOcclusionTexture() ||
+          (surface(mat) === "lamp" && !mat.getEmissiveTexture()))) usedChannels.add(0);
+      for (const channel of usedChannels) {
+        if (!prim.getAttribute("TEXCOORD_" + channel)) {
+          throw new Error("Missing Blender UVs for " + mesh.getName() + " (TEXCOORD_" + channel + ")");
+        }
+      }
+      if (pbr && !mat) prim.setMaterial(fallback ??= doc.createMaterial("Satin").setMetallicFactor(0.08).setRoughnessFactor(0.55));
     }
   }
   const maps = new Map<BlenderPbrFinish, ReturnType<typeof bakeFinish>>();
-  for (const mat of root.listMaterials()) {
+  for (const mat of pbr ? root.listMaterials() : []) {
     const finish = surface(mat);
     const layer = maps.get(finish) ?? bakeFinish(doc, finish, seed, lodLevel);
     maps.set(finish, layer);

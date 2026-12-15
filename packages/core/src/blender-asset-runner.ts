@@ -36,7 +36,7 @@ import {
   type Local3dPythonExceptionType,
 } from "@pressmake/protocol";
 import { sha256Hex } from "@pressmake/protocol/node";
-import { bakeBlenderPbr, verifyHeroLods } from "./blender-pbr-bake.js";
+import { bakeBlenderPbr, verifyHeroLods, type BlenderMaterialStyle } from "./blender-pbr-bake.js";
 import { HERO_BODY_PYTHON } from "./blender-hero-body.js";
 import {
   BLENDER_PYTHON_AST_GUARD_SNIPPET,
@@ -1066,25 +1066,50 @@ def main():
                 "tuple", "zip",
                 "Exception", "ValueError", "TypeError", "KeyError", "IndexError", "AttributeError",
                 "RuntimeError", "ZeroDivisionError", "StopIteration", "NotImplementedError",
-                "AssertionError",
+                "AssertionError", "ArithmeticError", "FloatingPointError", "OverflowError", "LookupError",
+                "hasattr", "UnboundLocalError", "NameError", "RecursionError", "StopAsyncIteration",
             )}
             _pm_safe_builtins["__build_class__"] = _pm_builtins.__build_class__
             _pm_safe_builtins["__import__"] = _pm_safe_import
             safe_globals["__builtins__"] = _pm_safe_builtins
+            from collections.abc import Mapping
+            params = safe_globals["PM_PARAMS"]
+            reads = set()
+            # Mapping.items(), values(), get(), and dict(mapping) all route
+            # through __getitem__ only when a value is actually consumed.
+            class WorkshopParams(Mapping):
+                def __getitem__(self, key):
+                    value = params[key]
+                    reads.add(key)
+                    return value
+                def __contains__(self, key):
+                    return key in params
+                def __iter__(self):
+                    return iter(params)
+                def __len__(self):
+                    return len(params)
+                def copy(self):
+                    return dict(self)
+            safe_globals["PM_PARAMS"] = WorkshopParams()
         exec(code_obj, safe_globals, safe_globals)
+        if is_preview_scope:
+            if not any(isinstance(n, (_pm_ast.FunctionDef, _pm_ast.AsyncFunctionDef)) for n in _pm_ast.walk(tree)):
+                raise RuntimeError("PM_MISSING_EDITABLE_PARTS:function")
+            missing = sorted(set(params) - reads)
+            if missing:
+                raise RuntimeError("PM_MISSING_EDITABLE_PARTS:params:" + ",".join(missing))
         if not os.path.isfile(glb_out):
             export_apply = True
     else:
         raise ValueError(f"Unsupported Blender job mode: {mode}")
 
-    # Both routes receive host UVs before the audited GLB export. A custom
-    # mesh with a valid unwrap keeps it. Empty generated UV layers are repaired.
+    # Only the procedural PBR pass adds textures requiring a generated UV0.
     for obj in bpy.context.scene.objects:
-        if obj.type == "MESH":
+        if obj.type == "MESH" and spec["materialStyle"] == "pbr":
             uv = obj.data.uv_layers.active
             if not uv or not any(loop.uv.length_squared > 0.0 for loop in uv.data):
                 add_uv_projection(obj)
-    if not os.path.isfile(blend_out):
+    if not spec.get("previewScope") and not os.path.isfile(blend_out):
         bpy.ops.wm.save_as_mainfile(filepath=blend_out)
     if not os.path.isfile(glb_out):
         res = bpy.ops.export_scene.gltf(
@@ -1092,6 +1117,7 @@ def main():
             export_format="GLB",
             export_apply=export_apply,
             export_materials="EXPORT",
+            **({"export_vertex_color": "ACTIVE"} if spec["materialStyle"] == "vertex-color" else {}),
             export_animations=True,
             export_skins=True,
         )
@@ -1163,8 +1189,19 @@ const recipeRules: Record<BlenderLibraryRecipeId, Record<string, ParamRule>> = {
   },
 };
 
-export function resolveBlenderParams(order: BlenderAssetJobOrder) {
-  const supplied = order.recipeParams ?? {};
+type BlenderOrderWithOverrides = BlenderAssetJobOrder & { params?: Readonly<Record<string, unknown>> };
+
+function mergedRecipeParams(order: BlenderOrderWithOverrides, overrides?: BlenderSourceOptions["params"]) {
+  for (const bag of [order.recipeParams, order.params, overrides]) {
+    if (bag !== undefined && (!bag || typeof bag !== "object" || Array.isArray(bag))) {
+      throw new Error("Expected a Blender parameter object");
+    }
+  }
+  return { ...order.recipeParams, ...order.params, ...overrides };
+}
+
+export function resolveBlenderParams(order: BlenderOrderWithOverrides) {
+  const supplied = mergedRecipeParams(order);
   if (Buffer.byteLength(canonicalJson(supplied)) > 64 * 1024) throw new Error("Parameter byte limit exceeded");
   const supportedParams = order.mode === "parametric-library" ? structuredClone(recipeRules[order.recipeId!]) : {};
   const adoptedParams: Record<string, unknown> = {};
@@ -1197,12 +1234,14 @@ export interface BlenderSourceOptions {
   readonly params?: Readonly<Record<string, unknown>>;
 }
 
-export async function prepareBlenderSource(raw: BlenderAssetJobOrder, options: BlenderSourceOptions & {
+export async function prepareBlenderSource(raw: BlenderOrderWithOverrides, options: BlenderSourceOptions & {
   workspaceDir: string; signal?: AbortSignal; inputData?: ReadonlyMap<string, Uint8Array>;
 }) {
   const { scriptPath, inputs, signal, workspaceDir } = options;
-  const order = structuredClone(raw);
-  if (options.params) order.recipeParams = { ...order.recipeParams, ...options.params };
+  const { params, ...order } = structuredClone(raw);
+  if (params !== undefined || options.params !== undefined) {
+    order.recipeParams = mergedRecipeParams(raw, options.params);
+  }
   let scriptSource = options.scriptSource;
   if (scriptPath !== undefined && scriptSource !== undefined) throw new Error("Specify only one script source");
   if (order.mode !== "sandboxed-script" && (scriptPath !== undefined || inputs || scriptSource !== undefined)) {
@@ -1228,6 +1267,9 @@ export async function prepareBlenderSource(raw: BlenderAssetJobOrder, options: B
   }
   const data = new Map<string, Buffer>();
   if (inputs && options.inputData) throw new Error("Duplicate input manifest");
+  if (!inputs && !options.inputData && Object.keys(order.inputAssetHashes ?? {}).length) {
+    throw new Error("Missing Blender input manifest");
+  }
   if (inputs || options.inputData) {
     if (order.mode !== "sandboxed-script") throw new Error("Input data requires a script");
     const names = (inputs ? Object.keys(inputs) : [...options.inputData!.keys()]).sort();
@@ -1283,7 +1325,7 @@ export function classifyBlenderExitFailure(
   exitCode: number | null,
 ): {
   readonly status: "sandbox_rejected" | "failed";
-  readonly errorCode: "SANDBOX_VIOLATION" | "BLENDER_EXIT_NONZERO";
+  readonly errorCode: "SANDBOX_VIOLATION" | "BLENDER_EXIT_NONZERO" | "MISSING_EDITABLE_PARTS";
   readonly lineNumber?: number;
   readonly failureDetail: BlenderFailureDetail;
 } {
@@ -1337,9 +1379,9 @@ export function classifyBlenderExitFailure(
   }
 
   const status: "sandbox_rejected" | "failed" = isPermissionBlock ? "sandbox_rejected" : "failed";
-  const errorCode: "SANDBOX_VIOLATION" | "BLENDER_EXIT_NONZERO" = isPermissionBlock
-    ? "SANDBOX_VIOLATION"
-    : "BLENDER_EXIT_NONZERO";
+  const errorCode = isPermissionBlock ? "SANDBOX_VIOLATION"
+    : /RuntimeError: PM_MISSING_EDITABLE_PARTS:(?:function|params:)/.test(combinedOut)
+      ? "MISSING_EDITABLE_PARTS" : "BLENDER_EXIT_NONZERO";
   const safeExitCode =
     typeof exitCode === "number" && Number.isInteger(exitCode) && exitCode >= -1024 && exitCode <= 1024
       ? exitCode
@@ -1376,7 +1418,7 @@ function classifyOutputScanFailure(violations: readonly string[]): {
     ruleId = "output_external_gltf_uri";
   } else if (violations.some((v) => v.startsWith("NON_REGULAR_FILE:"))) {
     ruleId = "output_non_regular_file";
-  } else if (violations.some((v) => v.startsWith("MAX_OUTPUT_BYTES_EXCEEDED:"))) {
+  } else if (violations.every((v) => v.startsWith("MAX_OUTPUT_BYTES_EXCEEDED:"))) {
     errorCode = "MAX_OUTPUT_BYTES_EXCEEDED";
     ruleId = "output_bytes_exceeded";
   } else if (violations.some((v) => v.startsWith("MAX_OUTPUT_FILES_EXCEEDED:"))) {
@@ -1929,6 +1971,8 @@ export function createLocalBlenderExecutor(
     }
 
     const blenderVersion = capability.version ?? "unknown";
+    const materialStyle = order.mode === "sandboxed-script" && (ctx.materialStyle === "flat" || ctx.materialStyle === "vertex-color")
+      ? ctx.materialStyle : "pbr";
     const contentKey = computeBlenderJobKey({
       order,
       platform,
@@ -1940,7 +1984,7 @@ export function createLocalBlenderExecutor(
     // Script output identity also binds the specific output directory.
     const jobKey = sha256Hex(canonicalJson({
       contentKey, policy: capability.sandboxPolicyHash ?? null, sandbox: capability.sandboxMode,
-      ...(ctx.previewScope ? { previewScope: true } : {}),
+      materialStyle, output: ctx.previewScope ? "preview-lod0" : "production",
       executable: binaryPath ? await identify(binaryPath) : null, loader: sha256Hex(BLENDER_HOST_LOADER_PYTHON),
       ...(order.mode === "sandboxed-script" ? { outputRelDir, inputs: [...data.keys()] } : {}),
     }));
@@ -2156,6 +2200,7 @@ export function createLocalBlenderExecutor(
             recipeId: order.recipeId,
             recipeParams: order.recipeParams ?? {},
             previewScope: ctx.previewScope === true,
+            materialStyle,
             inputs,
             blendFileName,
             rawGlbFileName,
@@ -2314,21 +2359,24 @@ export function createLocalBlenderExecutor(
 
         if (!scan.ok) {
           const scanFailure = classifyOutputScanFailure(scan.violations);
+          const capacity = scan.violations.every(v => /^MAX_OUTPUT_(BYTES|FILES)_EXCEEDED:/.test(v));
+          const status = capacity ? "failed" : "sandbox_rejected";
           const receipt = buildErrorReceipt({
             jobKey,
             order,
-            status: "sandbox_rejected",
+            status,
             sandboxMode: actualSandboxMode,
             ...(capability.version ? { blenderVersion: capability.version } : {}),
             platform,
             wallTimeMs: Date.now() - startedAt,
-            errorCode: scanFailure.errorCode,
-            errorMessage: `Blender output failed security scan: ${scan.violations.join("; ")}`,
+            errorCode: capacity && scanFailure.failureDetail.ruleId === "output_files_exceeded"
+              ? "MAX_OUTPUT_FILES_EXCEEDED" : scanFailure.errorCode,
+            errorMessage: `Blender output ${capacity ? "exceeded capacity" : "failed security scan"}: ${scan.violations.join("; ")}`,
             failureDetail: scanFailure.failureDetail,
             zeroExternalUris: scan.zeroExternalUris,
             zeroSymlinkEscapes: scan.zeroSymlinkEscapes,
           });
-          recordNonCompleted("sandbox_rejected", receipt);
+          recordNonCompleted(status, receipt);
           return receipt;
         }
 
@@ -2354,10 +2402,10 @@ export function createLocalBlenderExecutor(
         currentStage = "pbr_bake";
         ctx.onProgress?.("baking_pbr", "Compositing embedded base color, normal, ORM and emission layers");
         const rawGlbBytes = await bakeBlenderPbr(
-          await readRegularFileBounded(rawGlbEntry.absPath, order.maxOutputBytes, ctx.signal), order.seed,
+          await readRegularFileBounded(rawGlbEntry.absPath, order.maxOutputBytes, ctx.signal), order.seed, { materialStyle },
         );
         ctx.signal?.throwIfAborted();
-        const rawBlendBytes = rawBlendEntry
+        const rawBlendBytes = !ctx.previewScope && rawBlendEntry
           ? await readRegularFileBounded(rawBlendEntry.absPath, order.maxOutputBytes, ctx.signal)
           : null;
 
@@ -2371,7 +2419,8 @@ export function createLocalBlenderExecutor(
         ];
 
         currentStage = "lod_optimize";
-        ctx.onProgress?.("optimizing_lods", "Building LOD0/LOD1/LOD2 Draco GLBs and verifying preserved nodes");
+        ctx.onProgress?.("optimizing_lods", ctx.previewScope
+          ? "Building and verifying the LOD0 preview" : "Building LOD0/LOD1/LOD2 Draco GLBs and verifying preserved nodes");
         const lodTargets = BlenderLodTargetsSchema.parse(order.lodTargets ?? {});
         const isHero = order.mode === "parametric-library" && order.recipeId === "hero-sports-car-lod0";
         const multiLod = await buildMultiLodGlbSet(rawGlbBytes, {
@@ -2387,6 +2436,7 @@ export function createLocalBlenderExecutor(
           preserveNodes,
           draco: true,
           requireDraco: isHero,
+          previewOnly: ctx.previewScope === true,
           ...(ctx.signal ? { signal: ctx.signal } : {}),
         });
 
@@ -2396,7 +2446,7 @@ export function createLocalBlenderExecutor(
 
         // Compute final promoted workspace paths and verify total output byte budget
         const rawBlendRelPath = rawBlendBytes ? joinRelPosix(outputRelDir, blendFileName) : undefined;
-        const rawGlbRelPath = joinRelPosix(outputRelDir, rawGlbFileName);
+        const rawGlbRelPath = ctx.previewScope ? undefined : joinRelPosix(outputRelDir, rawGlbFileName);
 
         const stagedPromotions: Array<{ relPath: string; bytes: Uint8Array; sha256: string }> = [];
         if (rawBlendBytes && rawBlendRelPath) {
@@ -2406,7 +2456,7 @@ export function createLocalBlenderExecutor(
             sha256: sha256Hex(rawBlendBytes),
           });
         }
-        stagedPromotions.push({
+        if (rawGlbRelPath) stagedPromotions.push({
           relPath: rawGlbRelPath,
           bytes: rawGlbBytes,
           sha256: sha256Hex(rawGlbBytes),
@@ -2459,7 +2509,7 @@ export function createLocalBlenderExecutor(
           const receipt = buildErrorReceipt({
             jobKey,
             order,
-            status: "sandbox_rejected",
+            status: "failed",
             sandboxMode: actualSandboxMode,
             ...(capability.version ? { blenderVersion: capability.version } : {}),
             platform,
@@ -2472,7 +2522,7 @@ export function createLocalBlenderExecutor(
               ruleId: "output_bytes_exceeded",
             },
           });
-          recordNonCompleted("sandbox_rejected", receipt);
+          recordNonCompleted("failed", receipt);
           return receipt;
         }
 
@@ -2497,7 +2547,7 @@ export function createLocalBlenderExecutor(
           seed: order.seed,
           optimizerVersion: BLENDER_RUNNER_OPTIMIZER_VERSION,
           ...(rawBlendRelPath ? { rawBlendRelPath } : {}),
-          rawGlbRelPath,
+          ...(rawGlbRelPath ? { rawGlbRelPath } : {}),
           lodEntries,
           totalBytes,
           validation: {
@@ -2741,6 +2791,8 @@ export function createLocalBlenderExecutor(
 
 export interface RunBlenderAssetJobContext extends BlenderSourceOptions {
   previewScope?: boolean;
+  /** Declared script style. Library presets retain their full PBR contract. */
+  materialStyle?: BlenderMaterialStyle;
   /** Host-prepared bytes, rehashed before use. */
   inputData?: ReadonlyMap<string, Uint8Array>;
   sourceLabel?: string;
