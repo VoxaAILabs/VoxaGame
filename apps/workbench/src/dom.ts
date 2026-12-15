@@ -80,7 +80,7 @@ export function bindWorkbenchDom() {
     composerAiDot: el<HTMLSpanElement>("composer-ai-dot"),
     composerModeLabel: el<HTMLSpanElement>("composer-mode-label"),
     composerAiCaret: el<HTMLSpanElement>("composer-ai-caret"),
-    composerCostLabel: el<HTMLSpanElement>("composer-cost-label"),
+    composerOptions: el<HTMLDetailsElement>("composer-options"),
     modelSwitcherPopover: el<HTMLDivElement>("model-switcher-popover"),
     inpSwitcherSearch: el<HTMLInputElement>("inp-switcher-search"),
     btnSwitcherRefresh: el<HTMLButtonElement>("btn-switcher-refresh"),

@@ -847,6 +847,8 @@ describe("Lane F — Workbench browser-safe local-path sanitization & streaming 
     });
     state.project.snapshot = snap;
     const mounted = { projectSessionId: snap.projectSessionId, revision: 1, artifactDigestHex: snap.revisions[0]!.artifactDigestHex };
+    const getChatHistory = vi.fn();
+    const refreshSnapshot = vi.fn();
     const getRevisionEvidence = vi.fn();
     const getShareSummary = vi.fn();
     const playLatestAiRevision = vi.fn(async () => {
@@ -858,7 +860,7 @@ describe("Lane F — Workbench browser-safe local-path sanitization & streaming 
     const setActiveTab = vi.fn();
     const stream = createStreamView({
       dom: { chatScroll } as never,
-      desktop: { getRevisionEvidence, getShareSummary } as never,
+      desktop: { getRevisionEvidence, getShareSummary, getChatHistory } as never,
       state,
       stage: { getCurrentPreview: () => mounted, getAbState: () => null } as never,
       shell: { isAnyWriteRunning: () => false, isCurrentWorkspaceRevision: () => state.project.snapshot === snap,
@@ -866,9 +868,9 @@ describe("Lane F — Workbench browser-safe local-path sanitization & streaming 
       preview: { playLatestAiRevision, mountPreviewRevision, openPointEdit } as never,
       revisions: { readRevisionDrawers: () => ({}), toggleProofDrawer } as never,
       settings: { isAiReady: () => true } as never,
-      assets: {} as never, projects: {} as never, tuning: {} as never, turns: {} as never,
+      assets: {} as never, projects: { refreshSnapshot } as never, tuning: {} as never, turns: {} as never,
     });
-    return { stream, chatScroll, state, snap, getRevisionEvidence, getShareSummary, mounted,
+    return { stream, chatScroll, state, snap, refreshSnapshot, getRevisionEvidence, getShareSummary, getChatHistory, mounted,
       playLatestAiRevision, mountPreviewRevision, openPointEdit, toggleProofDrawer, setActiveTab };
   }
 
@@ -889,7 +891,7 @@ describe("Lane F — Workbench browser-safe local-path sanitization & streaming 
     expect(chatScroll.querySelectorAll(".card-quick-actions button").map(btn => btn.textContent)).toEqual(["Resume", "Resend"]);
     stream.markResumed("B");
     stream.addNote("agent", 'Drive ready\n{"command":"npm run check"}', {
-      aiRevision: 1, timelineDurationSec: 750, traceText: "Used 120 tokens",
+      aiRevision: 1, timelineDurationSec: 750, timelineTokens: 120, traceText: "Used 120 tokens",
       timeline: [{ id: "3", kind: "tool", label: "Build", status: "done", startedAtMs: 0, summary: "$ node check.js" }],
     });
     expect(chatScroll.querySelectorAll(".card-quick-actions button")).toHaveLength(0);
@@ -901,7 +903,8 @@ describe("Lane F — Workbench browser-safe local-path sanitization & streaming 
       zh ? ["试玩 v2", "正在试玩 v1"] : ["Play v2", "Playing v1"],
     );
     expect(chatScroll.textContent).toContain(zh ? "用时 12 分 30 秒" : "12m 30s");
-    expect(chatScroll.textContent).not.toMatch(/stdout|node check|command|tokens|\d+ steps?|\d+ 步/);
+    expect(chatScroll.textContent).not.toMatch(/stdout|node check|command|Used 120/);
+    expect(chatScroll.textContent).toContain(zh ? "1 步 · 120 tokens" : "1 step · 120 tokens");
     expect(chatScroll.textContent).toContain("Drive ready");
     chatScroll.querySelectorAll(".timeline-head").at(-1)!.click();
     expect(chatScroll.textContent).toContain("npm run check");
@@ -912,6 +915,107 @@ describe("Lane F — Workbench browser-safe local-path sanitization & streaming 
     expect(chatScroll.textContent).toContain("stdout: trace-B");
     expect(chatScroll.querySelectorAll(".card-quick-actions button")).toHaveLength(0);
     if (!zh) expect(chatScroll.textContent).not.toMatch(/[\u3400-\u9fff\u3000-\u303f\uff00-\uffef]/);
+  });
+
+  it("restores a folded turn once across sessions with a full reply and no cached tool output", async () => {
+    setActiveWorkbenchLocale("en-US");
+    const storage = createMemoryStorage();
+    vi.stubGlobal("window", { localStorage: storage });
+    const full = "A long voyage ".repeat(12) + "reaches the harbor.";
+    const first = createResultFixture();
+    first.getRevisionEvidence.mockRejectedValue(new Error("offline"));
+    first.stream.addNote("agent", full, {
+      aiRevision: 1, timelineDurationSec: 1928, timelineTokens: 13_600_000,
+      timeline: Array.from({ length: 126 }, (_, n) => ({
+        id: String(n), label: "Write file", kind: "tool", status: "done", startedAtMs: 0,
+        snippet: "private runtime data", target: "private argument",
+      })),
+    });
+    expect(storage.getItem("pressmake.turnMetrics.v1")).not.toContain("private");
+    const restored = createResultFixture();
+    restored.snap.projectSessionId = "another-session";
+    restored.snap.revisions[0]!.summary = full.slice(0, 140);
+    restored.getRevisionEvidence.mockRejectedValue(new Error("offline"));
+    restored.getChatHistory.mockResolvedValue({
+      revision: 1, items: [{ id: "unrelated-history-id", role: "assistant", text: full, adapterKind: "mock" }],
+    });
+    await restored.stream.refreshChatHistory(restored.snap);
+    expect(restored.chatScroll.textContent.split(full.slice(0, 140))).toHaveLength(2);
+    expect(restored.chatScroll.textContent).toContain("reaches the harbor.");
+    const head = restored.chatScroll.querySelector(".timeline-head")!;
+    expect(head.textContent).toContain("32m 8s · 126 steps · 13.6M tokens");
+    expect(head.getAttribute("aria-expanded")).toBe("false");
+    head.click();
+    expect(restored.chatScroll.querySelectorAll(".timeline-step")).toHaveLength(126);
+    expect(restored.chatScroll.textContent).not.toContain("private");
+  });
+
+  it("rebinds replaced evidence without moving the stage, and rejects stale artifact receipts", async () => {
+    setActiveWorkbenchLocale("en-US");
+    const { stream, chatScroll, snap, refreshSnapshot, getRevisionEvidence, mountPreviewRevision } = createResultFixture();
+    const before = snap.revisions[0]!;
+    snap.revisions = [before];
+    getRevisionEvidence.mockRejectedValue(new Error("offline"));
+    stream.addNote("agent", "First drive", { aiRevision: 1, timelineDurationSec: 15 });
+    const progress = {
+      jobId: "review", depthMode: "auto-refine" as const, terminal: true, paused: false, resumable: false,
+      bestRevision: 1, deliverableRevision: 1, elapsedMs: 1928000, estimatedCostUsd: 0,
+      activeAssetJobs: [], stageReceipts: [], unmetRequirements: [],
+      stepCount: 126, totalTokens: 13600000, evidenceId: "reviewed", artifactDigestHex: before.artifactDigestHex,
+      casVersion: snap.pointers.casVersion,
+    };
+    refreshSnapshot.mockImplementation(() => {
+      snap.revisions = [{ ...before, evidenceId: "reviewed" }];
+      return snap;
+    });
+    await stream.settleRevision(progress);
+    expect(refreshSnapshot).toHaveBeenCalledOnce();
+    expect(chatScroll.textContent).toContain("32m 8s · 126 steps · 13.6M tokens");
+    await stream.settleRevision({ ...progress, artifactDigestHex: "f".repeat(64), totalTokens: 99 });
+    expect(chatScroll.textContent).toContain("13.6M tokens");
+    expect(mountPreviewRevision).not.toHaveBeenCalled();
+  });
+
+  it("refreshes pending proof on the same artifact and still requires independent share approval", async () => {
+    setActiveWorkbenchLocale("en-US");
+    const { stream, chatScroll, getRevisionEvidence, getShareSummary, snap } = createResultFixture();
+    const revision = snap.revisions[0]!;
+    snap.revisions = [revision];
+    let passed = false;
+    const artifactDigestHex = revision.artifactDigestHex;
+    getRevisionEvidence.mockImplementation(async () => ({
+      revision, frames: [],
+      evidence: {
+        evidenceId: revision.evidenceId, artifactDigestHex, promotable: true, assertions: [],
+        environments: [{ viewportId: "desktop" }, { viewportId: "mobile" }],
+        verificationLevel: "gameplay_verified", visualGateMode: "visual-review-v2",
+        visualDeliveryStatus: passed ? "visual_passed" : "pending_visual_review",
+        ...(passed ? { visualCriticVerdict: { artifactDigestHex, blindIsolationVerified: true,
+          decision: "visual_passed", confidence: 1, overallScore: 96, minCriticalScore: 92,
+          dimensionScores: Array.from({ length: 6 }, () => ({ score: 96 })), defects: [], unmetUserRequirements: [],
+        } } : {}),
+      },
+    }));
+    const share = deferred<unknown>();
+    getShareSummary.mockReturnValue(share.promise);
+    stream.addNote("agent", "First drive", { aiRevision: 1, timelineDurationSec: 90 });
+    await vi.waitFor(() => expect(chatScroll.textContent).toContain("Visual review pending"));
+    passed = true;
+    stream.settleRevision({
+      jobId: "job", depthMode: "auto-refine", terminal: true, paused: false, resumable: false,
+      bestRevision: 1, deliverableRevision: 1, elapsedMs: 120000, estimatedCostUsd: 0,
+      activeAssetJobs: [], stageReceipts: [], unmetRequirements: [],
+    });
+    await vi.waitFor(() => expect(chatScroll.textContent).toContain("Verified"));
+    expect(chatScroll.textContent).not.toContain("Ready to Publish");
+    expect(chatScroll.textContent).not.toContain("Visual review pending");
+    expect(chatScroll.textContent).toContain("2m 0s");
+    share.resolve({ revision: 1, readiness: {
+      status: "gameplay_verified", readyForInstantShare: true, recommendsFullShipCheck: false,
+    } });
+    await vi.waitFor(() => expect(chatScroll.textContent).toContain("Ready to Publish"));
+    expect(getRevisionEvidence).toHaveBeenCalledTimes(2);
+    expect(chatScroll.querySelectorAll(".stream-result")).toHaveLength(1);
   });
 
   it("binds each frame, verification and editing action to its own revision without stealing the live stage", async () => {

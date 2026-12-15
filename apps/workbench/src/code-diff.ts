@@ -958,8 +958,8 @@ export function createCodeDiff(context: CodeDiffContext) {
     const drawerIsOpen = () =>
       projectState.snapshot?.projectSessionId === snap.projectSessionId && localState.openProofRevs.has(revNum);
     try {
-      await fetchRevisionEvidenceCached(snap, revNum);
-      if (!drawerIsOpen()) return;
+      const evidence = await fetchRevisionEvidenceCached(snap, revNum);
+      if (!drawerIsOpen() || !evidence) return;
       if (!localState.evidenceCache.get(snap.projectSessionId, revNum)) {
         localState.openProofRevs.delete(revNum);
         shell.showToast(tr(`v${revNum} 验收帧超出工作台缓存预算`, `v${revNum} verification frames exceed cache budget`));
@@ -1034,6 +1034,20 @@ export function createCodeDiff(context: CodeDiffContext) {
     clearDiffEvidenceFilmstrip();
   }
 
+  function refreshRevisionEvidence(snap: StudioProjectSnapshot, revision: number): void {
+    localState.evidenceCache.invalidate(snap.projectSessionId, revision);
+    if (localState.openProofRevs.has(revision)) {
+      void fetchRevisionEvidenceCached(snap, revision).then(() => {
+        if (projectState.snapshot?.projectSessionId === snap.projectSessionId) context.stream.renderStream();
+      }).catch(() => {
+        if (projectState.snapshot?.projectSessionId === snap.projectSessionId) {
+          localState.openProofRevs.delete(revision);
+          context.stream.renderStream();
+        }
+      });
+    }
+  }
+
   function resetRevisionEvidence(): void {
     localState.evidenceCache.clear();
     localState.openProofRevs.clear();
@@ -1086,6 +1100,7 @@ export function createCodeDiff(context: CodeDiffContext) {
     clearRevisionDiffs,
     closeRevisionDiffs,
     resetDiffComparison,
+    refreshRevisionEvidence,
     resetRevisionEvidence,
     resetDiffFilmstrip,
     resetWorkspaceCode,

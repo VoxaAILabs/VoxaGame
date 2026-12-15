@@ -207,6 +207,17 @@ export function deriveInstantOriginalTitle(
   return truncateUtf16Safe(normalized, maxUtf16) || defaultOriginalTitle(opts?.locale);
 }
 
+/** Only substitute a generated title for the exact automatic Home name. */
+export function resolveCreationTitle(name: string, prompt: string, gameTitle?: string, reply?: string): string | null {
+  if (!prompt.trim() || name !== deriveInstantOriginalTitle(prompt) ||
+      ZH_EXPLICIT_QUOTED_TITLE_RE.test(prompt) || EN_EXPLICIT_QUOTED_TITLE_RE.test(prompt)) return null;
+  const fromReply = reply?.match(/^(?:#{1,3}\s+([^\n]+)|(?:《([^》\n]+)》|\*\*([^*\n]+)\*\*))/u);
+  const title = gameTitle?.trim() || fromReply?.slice(1).find(Boolean)?.trim();
+  if (!title || title === name || /^(?:my game|untitled|original game|原创游戏)$/iu.test(title)) return null;
+  const checked = validateManualProjectName(title);
+  return checked.ok ? checked.name : null;
+}
+
 export type ProjectNameValidationError = "empty" | "too_long" | "invalid_chars";
 
 export function validateManualProjectName(

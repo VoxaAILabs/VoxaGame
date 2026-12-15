@@ -84,7 +84,7 @@
   font-family: var(--pm-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
   font-size: 10.5px;
   letter-spacing: 0.1em;
-  color: rgba(255, 255, 255, 0.28);
+  color: rgba(255, 255, 255, 0.52);
   text-transform: uppercase;
   pointer-events: none;
 }
@@ -103,7 +103,7 @@
   font-size: 10.5px;
   letter-spacing: 0.08em;
   font-variant-numeric: tabular-nums;
-  color: rgba(255, 255, 255, 0.28);
+  color: rgba(255, 255, 255, 0.52);
   pointer-events: none;
 }
 
@@ -218,21 +218,21 @@
   font-family: var(--pm-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
   font-size: 10px;
   font-variant-numeric: tabular-nums;
-  color: rgba(255, 255, 255, 0.24);
+  color: rgba(255, 255, 255, 0.52);
   flex-shrink: 0;
 }
 
 .blank-creating-node-label {
   font-size: 12px;
   font-weight: 480;
-  color: rgba(255, 255, 255, 0.3);
+  color: rgba(255, 255, 255, 0.52);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
 .blank-creating-node.done .blank-creating-node-num {
-  color: rgba(255, 255, 255, 0.4);
+  color: rgba(255, 255, 255, 0.58);
 }
 
 .blank-creating-node.done .blank-creating-node-label {
@@ -265,7 +265,7 @@
   font-family: var(--pm-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
   font-size: 10px;
   letter-spacing: 0.08em;
-  color: rgba(255, 255, 255, 0.38);
+  color: rgba(255, 255, 255, 0.54);
   padding-right: 8px;
   border-right: 1px solid rgba(255, 255, 255, 0.14);
 }
@@ -364,7 +364,7 @@
 #blank-stage-banner .blank-idea-chip span.blank-idea-go {
   font-size: 11.5px;
   font-weight: 500;
-  color: rgba(255, 255, 255, 0.42);
+  color: rgba(255, 255, 255, 0.55);
   flex-shrink: 0;
   transition: color 140ms ease;
 }

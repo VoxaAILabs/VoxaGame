@@ -203,6 +203,10 @@ export function resolveCreatingStageState(input: CreatingStageResolveInput): Cre
   const deep = input.deepStageProgress;
   const isDeepLive = Boolean(deep && deep.hasOwner && !deep.terminal && !deep.paused);
   const latestTimelineStep = pickLatestTimelineStep(input.liveTimeline);
+  // Reading a file or thinking between writes is not a new planning phase.
+  const lastWork = input.liveTimeline?.findLast(step => (classifyTimelineStep(step) ?? 0) > 0);
+  const observedStep = classifyTimelineStep(lastWork ?? null) ||
+    classifySignalText(input.activeTurnPhase ?? "") || classifySignalText(input.liveStatusMessage ?? "");
 
   let stepIndex: CreatingStageStepIndex | null = null;
 
@@ -216,24 +220,18 @@ export function resolveCreatingStageState(input: CreatingStageResolveInput): Cre
       deep.activeStage === "final-ship-gate"
     ) {
       stepIndex = 3;
-    } else if (deep.waitingFor === "assets" || deep.activeStage === "asset-production") {
+    } else if (deep.waitingFor === "assets" || deep.activeStage === "asset-production" ||
+        deep.activeAssetJobs.some(job => job.status === "running")) {
       stepIndex = 1;
     } else if (deep.waitingFor === "refinement" || deep.activeStage === "targeted-refinement") {
       stepIndex = 2;
     } else if (deep.waitingFor === "entry" || deep.activeStage === "bootstrap-playable") {
-      stepIndex =
-        classifyTimelineStep(latestTimelineStep) ??
-        classifySignalText(input.activeTurnPhase ?? "") ??
-        2;
+      stepIndex = observedStep || 2;
     }
   }
 
   if (stepIndex === null) {
-    stepIndex =
-      classifyTimelineStep(latestTimelineStep) ??
-      classifySignalText(input.activeTurnPhase ?? "") ??
-      classifySignalText(input.liveStatusMessage ?? "") ??
-      0;
+    stepIndex = observedStep ?? 0;
   }
 
   const isEn = getActiveWorkbenchLocale() === "en-US";
@@ -272,7 +270,10 @@ export function resolveCreatingStageState(input: CreatingStageResolveInput): Cre
   }
 
   if (!tickerText) {
-    tickerText = formatTimelineStepTicker(latestTimelineStep, stepIndex, is2d);
+    const activity = classifyTimelineStep(latestTimelineStep) === stepIndex ? latestTimelineStep : lastWork;
+    if (activity && classifyTimelineStep(activity) === stepIndex) {
+      tickerText = formatTimelineStepTicker(activity, stepIndex, is2d);
+    }
   }
 
   if (!tickerText) {
@@ -296,7 +297,7 @@ export function resolveCreatingStageState(input: CreatingStageResolveInput): Cre
     stepIndex,
     stepCode,
     hudDomain: is2d ? "STAGE CANVAS" : "WORLD TOPOLOGY",
-    hudStepText: `v1 · STEP ${stepCode} / 04`,
+    hudStepText: `STEP ${stepCode} / 04`,
     stateShort: getStepShortState(stepIndex, is2d),
     tickerTag: STEP_TAGS[stepIndex],
     tickerText,

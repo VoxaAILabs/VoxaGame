@@ -1,11 +1,25 @@
 import { describe, expect, it } from "vitest";
 import {
   deriveInstantOriginalTitle,
+  resolveCreationTitle,
   hasLoneSurrogate,
   resolveInstantOriginalPromptStart,
   truncateUtf16Safe,
   validateManualProjectName,
 } from "./instant-original-title.js";
+
+describe("resolveCreationTitle", () => {
+  it("only replaces the derived name and honors explicit titles and renames", () => {
+    const prompt = "Create a vibrant sailing adventure across the sea and islands, with a golden sunset";
+    const auto = deriveInstantOriginalTitle(prompt);
+    expect(resolveCreationTitle(auto, prompt, "Windward")).toBe("Windward");
+    expect(resolveCreationTitle(auto, prompt, undefined, "**Windward** is ready.")).toBe("Windward");
+    expect(resolveCreationTitle("My Harbor", prompt, "Windward")).toBeNull();
+    expect(resolveCreationTitle("Sail", 'Make a game called "Sail"', "Windward")).toBeNull();
+    expect(resolveCreationTitle(auto, prompt, "My Game")).toBeNull();
+    expect(resolveCreationTitle(auto, prompt, undefined, "The work is ready.")).toBeNull();
+  });
+});
 
 describe("deriveInstantOriginalTitle", () => {
   it("passes the fixed F1 regression case exactly", () => {

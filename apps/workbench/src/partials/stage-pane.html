@@ -1,14 +1,26 @@
 <!-- 3. Right Hero Stage -->
 <main class="stage-pane" id="stage-pane" data-active-tab="game" data-has-project="false">
-  <div class="stage-tabs-bar stage-dev-toolbar">
-    <div class="stage-w3-tools" id="stage-w3-tools" data-dev-only="true" role="group" aria-label="画圈标注、场景树与剪辑工具" data-i18n-aria-label="stage.w3ToolsAria">
+  <div class="popover stage-more-popover" id="stage-more-popover" popover="manual" role="group" aria-label="更多舞台工具" data-i18n-aria-label="stage.moreToolsAria">
+    <div id="live-growth-details"></div>
+    <div class="pm-lg-hud hidden" id="live-growth-hud"></div>
+    <div class="pm-lg-tools" id="live-growth-tools"></div>
+    <button class="quiet-btn" id="btn-more-annotate" type="button" title="冻结当前画面画圈标注并直接发给 AI 精修" data-i18n="stage.annotate" data-i18n-title="stage.annotateTitle" disabled>
+      画圈标注
+    </button>
+    <button class="quiet-btn" id="btn-capture-cover" type="button" title="把当前舞台画面保存为项目封面" data-i18n="stage.captureCover" data-i18n-title="stage.captureCoverTitle" disabled>
+      抓拍封面
+    </button>
+    <button class="quiet-btn" id="btn-record-clip" type="button" title="录制实机试玩短视频（最长 30 秒）" data-i18n="stage.recordClip" data-i18n-title="stage.recordClipTitle" disabled>
+      录制
+    </button>
+    <div class="stage-dev-actions" id="stage-w3-tools" data-dev-only="true" role="group" aria-label="画圈标注、场景树与剪辑工具" data-i18n-aria-label="stage.w3ToolsAria">
       <button class="quiet-btn" id="btn-stage-annotate" data-dev-only="true" type="button" title="冻结当前画面画圈标注并直接发给 AI 精修" data-i18n="stage.annotate" data-i18n-title="stage.annotateTitle" disabled>画圈标注</button>
       <button class="quiet-btn" id="btn-inspector-toggle" data-dev-only="true" type="button" title="展开实时场景对象层级树与属性检查器" data-i18n="stage.inspector" data-i18n-title="stage.inspectorTitle" disabled>场景树</button>
       <button class="quiet-btn" id="btn-clip-studio" data-dev-only="true" type="button" title="裁剪实机录屏并合成带片头片尾的宣传预告片" data-i18n="stage.clipStudio" data-i18n-title="stage.clipStudioTitle" disabled>剪辑预告</button>
       <button class="quiet-btn" id="btn-theatre-toggle" data-dev-only="true" type="button" title="展开宽屏剧场试玩模式（折叠侧栏）" data-i18n="stage.theatre" data-i18n-title="stage.theatreTitle" disabled>剧场</button>
     </div>
 
-    <div class="stage-icons">
+    <div class="stage-dev-actions">
       <button class="quiet-btn hidden" id="btn-open-in-godot" title="在本地 Godot 4 编辑器中打开当前项目" data-i18n="stage.godotEdit" data-i18n-title="stage.godotEditTitle">
         Godot 编辑
       </button>
@@ -25,20 +37,6 @@
         <span data-i18n="stage.envBtn">环境</span>
       </button>
     </div>
-  </div>
-  <div class="popover stage-more-popover" id="stage-more-popover" popover="manual" role="group" aria-label="更多舞台工具" data-i18n-aria-label="stage.moreToolsAria">
-    <div id="live-growth-details"></div>
-    <div class="pm-lg-hud hidden" id="live-growth-hud"></div>
-    <div class="pm-lg-tools" id="live-growth-tools"></div>
-    <button class="quiet-btn" id="btn-more-annotate" type="button" title="冻结当前画面画圈标注并直接发给 AI 精修" data-i18n="stage.annotate" data-i18n-title="stage.annotateTitle" disabled>
-      画圈标注
-    </button>
-    <button class="quiet-btn" id="btn-capture-cover" type="button" title="把当前舞台画面保存为项目封面" data-i18n="stage.captureCover" data-i18n-title="stage.captureCoverTitle" disabled>
-      抓拍封面
-    </button>
-    <button class="quiet-btn" id="btn-record-clip" type="button" title="录制实机试玩短视频（最长 30 秒）" data-i18n="stage.recordClip" data-i18n-title="stage.recordClipTitle" disabled>
-      录制
-    </button>
     <div class="stage-more-sep" aria-hidden="true" data-dev-only="true"></div>
     <button class="quiet-btn console-toggle-btn" id="btn-console-toggle" data-dev-only="true" type="button" title="查看游戏运行日志或把报错一键发给 AI 修复" data-i18n-title="stage.consoleTitle">
       <span data-i18n="stage.console">控制台</span>
@@ -158,7 +156,7 @@
           <span class="blank-creating-hud-sep">/</span>
           <span id="blank-creating-hud-domain">WORLD TOPOLOGY</span>
         </div>
-        <div class="blank-creating-hud-tr" id="blank-creating-hud-step" aria-hidden="true">v1 · STEP 01 / 04</div>
+        <div class="blank-creating-hud-tr" id="blank-creating-hud-step" aria-hidden="true">STEP 01 / 04</div>
         <div class="blank-stage-surface">
           <div class="blank-stage-head">
             <strong id="blank-stage-title" data-i18n="stage.blankTitle">从零开始创作你的游戏</strong>
@@ -266,7 +264,8 @@
           </svg>
         </button>
         <button class="stage-hud-btn" id="btn-stage-more" type="button" aria-controls="stage-more-popover" aria-expanded="false">
-          <span data-i18n="stage.more">更多 ▾</span>
+          <span class="stage-more-label" data-i18n="stage.more">更多 ▾</span>
+          <span class="stage-dev-label" data-dev-only="true" data-i18n="stage.devTools">开发工具 ▾</span>
           <span class="console-badge err hidden" id="stage-more-err-badge" title="运行错误" data-i18n-title="stage.moreErrTitle" aria-hidden="true"></span>
           <span class="console-badge warn hidden" id="stage-more-warn-badge" title="运行警告" data-i18n-title="stage.moreWarnTitle" aria-hidden="true"></span>
         </button>

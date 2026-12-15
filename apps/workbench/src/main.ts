@@ -23,7 +23,7 @@ import { CreatorSessionClient } from "./session/creator-session-client.js";
 import { StageObjectInspectorPanel } from "./session/object-inspector.js";
 import { createSkillsStudio } from "./skills-studio.js";
 import { SingleStageController } from "./stage-controller.js";
-import { createWorkbenchState, engineDisplayName, isBlankUninitializedProject } from "./state.js";
+import { createWorkbenchState, engineDisplayName, isBlankUninitializedProject, readWorkbenchTheme, rememberManualTheme } from "./state.js";
 import { createStreamView } from "./stream-view.js";
 import { createStudioUxCoordinator } from "./studio-ux/index.js";
 import { createTuningPanel } from "./tuning.js";
@@ -167,6 +167,7 @@ function startWorkbench(): void {
     bindShortcutTarget: document,
     onModeChange: (mode, policies) => {
       if (!controllersReady) return;
+      dom.composerOptions.open = false;
       if (policies.forceExecuteMode) {
         turns.setComposerMode("execute");
       }
@@ -635,6 +636,7 @@ function startWorkbench(): void {
   }
 
   function closeAllTransientPopovers(): void {
+    dom.composerOptions.open = false;
     versionHistory.closePopover();
     liveGrowth.closeMilestonePopover();
     dismissModelSwitcherPopover();
@@ -760,7 +762,7 @@ function startWorkbench(): void {
     const snap = projectState.snapshot;
     const locale = controllersReady ? settings.getLocale() : "zh-CN";
     const displayName = snap
-      ? resolveDisplayedProjectName(snap.project, locale, projectState.engineCatalog)
+      ? projects.getCreationTitle() ?? resolveDisplayedProjectName(snap.project, locale, projectState.engineCatalog)
       : "VoxaGame";
     document.title =
       shellState.surface === "workspace" && snap ? `${displayName} — VoxaGame` : "VoxaGame";
@@ -1006,14 +1008,8 @@ function startWorkbench(): void {
     }
   }
 
-  async function applyTheme(theme: WorkbenchTheme): Promise<{ ok: boolean; theme: WorkbenchTheme }> {
-    const res = await desktop.setWindowTheme({ theme });
-    if (!res?.ok) {
-      throw new Error(`Native window theme update failed for "${theme}"`);
-    }
-    shellState.theme = res.theme;
-    dom.appWindow.setAttribute("data-theme", res.theme);
-    const toLight = res.theme === "dark";
+  function renderThemeToggle(): void {
+    const toLight = shellState.theme === "dark";
     const isEn = controllersReady && settings.getLocale() === "en-US";
     const themeLabel = toLight
       ? (isEn ? "Switch to Warm Light" : "切换暖白主题")
@@ -1021,12 +1017,21 @@ function startWorkbench(): void {
     dom.btnThemeToggle.innerHTML = `${toLight ? THEME_SUN_ICON_SVG : THEME_MOON_ICON_SVG}<span>${themeLabel}</span>`;
     dom.btnThemeToggle.title = themeLabel;
     dom.btnThemeToggle.setAttribute("aria-label", themeLabel);
-    revisions.setEditorTheme(res.theme);
-    try {
-      window.localStorage.setItem("pressmake.theme", res.theme);
-    } catch {
-      // ignore
+  }
+
+  let themeRequest = 0;
+  async function applyTheme(theme: WorkbenchTheme, manual = false): Promise<{ ok: boolean; theme: WorkbenchTheme }> {
+    const request = ++themeRequest;
+    const res = await desktop.setWindowTheme({ theme });
+    if (!res?.ok || res.theme !== theme) {
+      throw new Error("Native window did not apply the requested theme");
     }
+    if (request !== themeRequest) return res;
+    shellState.theme = theme;
+    dom.appWindow.setAttribute("data-theme", theme);
+    renderThemeToggle();
+    revisions.setEditorTheme(theme);
+    if (manual) rememberManualTheme(theme);
     return res;
   }
 
@@ -1138,11 +1143,14 @@ function startWorkbench(): void {
         !snap.needsRepair,
     );
 
+    const isBlankPreV1 = isBlankUninitializedProject(snap);
     dom.stagePane.dataset.hasProject = String(hasProject);
-    dom.quickTuneStrip.classList.toggle("hidden", !hasProject);
+    dom.stageStatePill.classList.toggle("hidden", isBlankPreV1 && isAnyWriteRunning() && !syncPending && !snap?.needsRepair);
+    const hasSliders = snap?.config?.specs.some(spec => spec.type === "number");
+    dom.quickTuneStrip.classList.toggle("hidden", !snap || (!hasSliders && !hasDirty && shellState.activeTab !== "tuning"));
     const activeLocale = controllersReady ? settings.getLocale() : "zh-CN";
     const displayedProjectName = snap
-      ? resolveDisplayedProjectName(snap.project, activeLocale, projectState.engineCatalog)
+      ? projects.getCreationTitle() ?? resolveDisplayedProjectName(snap.project, activeLocale, projectState.engineCatalog)
       : "VoxaGame";
     dom.topProjectName.textContent = displayedProjectName;
     dom.btnOpenProjectTop.setAttribute(
@@ -1163,7 +1171,6 @@ function startWorkbench(): void {
     dom.btnGodotSetup.classList.toggle("hidden", !showGodotStageControls);
     syncExportTopButtonLabel();
 
-    const isBlankPreV1 = isBlankUninitializedProject(snap);
     const chatOpsDisabled = !hasProject || isAnyWriteRunning() || projectState.projectSwitching;
     dom.btnChatCompact.disabled = chatOpsDisabled;
     dom.btnChatNew.disabled = chatOpsDisabled;
@@ -1548,17 +1555,9 @@ function startWorkbench(): void {
 
       const startupNavGen = shellState.surfaceNavGen;
 
-      const savedTheme: WorkbenchTheme = (() => {
-        try {
-          return window.localStorage.getItem("pressmake.theme") === "light" ? "light" : "dark";
-        } catch {
-          return "dark";
-        }
-      })();
-
       const { desktopInfo: info, engineCatalog } = await runWorkbenchStartupHydration({
         hydrateRailFromCache: () => projects.hydrateRailFromCache(),
-        applyTheme: () => applyTheme(savedTheme),
+        applyTheme: () => applyTheme(readWorkbenchTheme()),
         getDesktopInfo: () => desktop.getDesktopInfo(),
         refreshAiConfiguration: () => settings.refreshAiConfiguration(),
         isAiReady: () => settings.isAiReady(),
@@ -1670,7 +1669,7 @@ function startWorkbench(): void {
       }
     });
     dom.btnThemeToggle.addEventListener("click", () => {
-      void applyTheme(shellState.theme === "dark" ? "light" : "dark").catch((err) => {
+      void applyTheme(shellState.theme === "dark" ? "light" : "dark", true).catch((err) => {
         showToast(tr(`主题切换失败：${err instanceof Error ? err.message : String(err)}`, `Theme switch failed: ${err instanceof Error ? err.message : String(err)}`));
       });
     });
@@ -1679,17 +1678,29 @@ function startWorkbench(): void {
       if (shellState.surface !== "workspace") return;
       versionHistory.togglePopover();
     });
+    dom.composerOptions.addEventListener("click", event => {
+      if (event.target instanceof Element && event.target.closest(
+        "#btn-composer-skills, #btn-composer-enhance, #btn-composer-enhance-undo, #composer-mode-seg button"
+      )) dom.composerOptions.open = false;
+    });
+    document.addEventListener("keydown", event => {
+      if (event.key !== "Escape" || !dom.composerOptions.open || dom.stageMorePopover.matches(":popover-open")) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      dom.composerOptions.open = false;
+      dom.composerOptions.querySelector("summary")?.focus();
+    }, true);
     dom.bridgeIcon.addEventListener("click", (e) => {
       e.stopPropagation();
       preview.setStageMoreOpen(false);
       versionHistory.closePopover();
       dom.bridgePopover.classList.toggle("open");
       if (dom.bridgePopover.classList.contains("open")) {
-        const rect = dom.bridgeIcon.getBoundingClientRect();
+        const rect = dom.btnStageMore.getBoundingClientRect();
         if (rect.width > 0 || rect.height > 0) {
           const popWidth = dom.bridgePopover.offsetWidth || 300;
           const left = Math.max(12, Math.min(rect.right - popWidth, window.innerWidth - popWidth - 12));
-          const top = Math.min(rect.bottom + 8, window.innerHeight - 160);
+          const top = Math.max(12, rect.top - dom.bridgePopover.offsetHeight - 8);
           dom.bridgePopover.style.position = "fixed";
           dom.bridgePopover.style.left = `${Math.round(left)}px`;
           dom.bridgePopover.style.top = `${Math.round(top)}px`;
@@ -1705,6 +1716,7 @@ function startWorkbench(): void {
         dom.bridgePopover.classList.remove("open");
       }
       if (target && !dom.stageMorePopover.contains(target) && !dom.btnStageMore.contains(target)) {
+        if (!dom.composerOptions.contains(target)) dom.composerOptions.open = false;
         preview.setStageMoreOpen(false);
       }
     });
@@ -1762,7 +1774,7 @@ function startWorkbench(): void {
       versionHistory.syncPill();
       syncExportTopButtonLabel();
       studioUx.refreshLocale();
-      void applyTheme(shellState.theme).catch(() => {});
+      renderThemeToggle();
       if (communityGallery.isOpen()) communityGallery.render();
       if (communityPlayerModal.isOpen()) communityPlayerModal.render();
     };

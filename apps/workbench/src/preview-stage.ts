@@ -4206,11 +4206,18 @@ export function createPreviewStage(context: PreviewStageContext) {
       syncStageFloatingHud();
     };
     window.addEventListener("resize", onStageViewportResize);
+    dom.stageFrame.addEventListener("load", () => {
+      // A restored tab can finish navigating before its first non-zero layout.
+      if (typeof requestAnimationFrame === "function") requestAnimationFrame(onStageLayout);
+    });
+    function onStageLayout() {
+      if (localState.pendingMount && hasUsableStageBox()) resumeDeferredMount();
+      syncStageFloatingHud();
+      context.liveGrowth?.refreshStageAvailability?.();
+    }
     if (typeof ResizeObserver === "function") {
-      const hudObserver = new ResizeObserver(() => {
-        syncStageFloatingHud();
-        context.liveGrowth?.refreshStageAvailability?.();
-      });
+      const hudObserver = new ResizeObserver(onStageLayout);
+      hudObserver.observe(dom.stageFrame);
       hudObserver.observe(dom.stageFrameBox);
       hudObserver.observe(dom.stageMorePopover);
       hudObserver.observe(dom.stagePane);

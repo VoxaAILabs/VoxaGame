@@ -78,6 +78,22 @@
   --pm-craft-tonal-btn-active: rgba(15, 20, 28, 0.13);
 }
 
+#appWindow { color-scheme: dark; }
+#appWindow[data-theme="light"] { color-scheme: light; }
+
+#appWindow[data-surface="workspace"] {
+  --pm-text-2: #b1b2ba;
+  --pm-text-3: #96979f;
+}
+
+#appWindow[data-surface="workspace"][data-theme="light"] {
+  --pm-text-2: #57585f;
+  --pm-text-3: #65666c;
+}
+
+.chat-scroll .msg-agent.is-restored,
+.chat-scroll .msg-user.is-restored { opacity: 1; }
+
 /* Creator workspace canvas & subtle hairlines (leave community mode untouched) */
 .window:not(.mode-community) {
   background: var(--pm-app);
@@ -359,7 +375,7 @@ html[data-ui-mode="creator"] .chat-pane > .pane-header .pane-header-btn:disabled
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 4px 6px;
+  gap: 4px;
 }
 
 .stream-result .stream-result-controls > button {
@@ -370,7 +386,7 @@ html[data-ui-mode="creator"] .chat-pane > .pane-header .pane-header-btn:disabled
   justify-content: center;
   gap: 5px;
   min-height: 27px;
-  padding: 4px 8px;
+  padding: 4px 7px;
   border: 0;
   border-radius: 7px;
   font-size: 11.5px;
@@ -410,6 +426,20 @@ html[data-ui-mode="creator"] .chat-pane > .pane-header .pane-header-btn:disabled
   padding: 4px 0;
   min-height: 24px;
   justify-content: flex-start;
+  gap: 5px;
+  white-space: nowrap;
+  letter-spacing: -0.012em;
+}
+
+.chat-scroll .timeline-head-right { gap: 5px; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .chat-scroll .timeline-body:not([hidden]) { animation: trace-open 155ms ease-out; }
+}
+
+@keyframes trace-open {
+  from { opacity: 0; transform: translateY(-3px); }
+  to { opacity: 1; transform: translateY(0); }
 }
 
 .chat-scroll .timeline-head-left {
@@ -426,7 +456,7 @@ html[data-ui-mode="creator"] .chat-pane > .pane-header .pane-header-btn:disabled
 
 .chat-scroll .timeline-timer:not(:empty)::before {
   content: "·";
-  margin-right: 7px;
+  margin-right: 5px;
 }
 
 .chat-scroll .timeline-head .status-dot {
@@ -450,10 +480,6 @@ html[data-ui-mode="creator"] .chat-pane > .pane-header .pane-header-btn:disabled
   color: var(--pm-text-2);
 }
 
-.chat-scroll .timeline-body .timeline-count-pill {
-  align-self: flex-start;
-  color: var(--pm-text-2);
-}
 
 /* User Message Bubble — Soft Tonal Surface, Zero Heavy Border, 14px Radius */
 .msg.user,
@@ -614,15 +640,6 @@ html[data-ui-mode="creator"] .chat-pane > .pane-header .pane-header-btn:disabled
 .timeline-head-right {
   gap: 7px;
   font-size: 11px;
-  color: var(--pm-text-3);
-  font-variant-numeric: tabular-nums;
-}
-
-.timeline-count-pill {
-  padding: 0;
-  border: 0;
-  border-radius: 0;
-  background: transparent;
   color: var(--pm-text-3);
   font-variant-numeric: tabular-nums;
 }
@@ -1196,6 +1213,94 @@ html[data-ui-mode="creator"] .chat-pane > .pane-header .pane-header-btn:disabled
   color: var(--pm-text-3);
 }
 
+#composer-box .composer-foot {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 4px;
+}
+
+#composer-box .composer-foot-left { min-width: 0; }
+#composer-box .composer-foot-right { flex-wrap: nowrap; }
+#composer-box .composer-attach-btn, #composer-box .send-circle { flex: none; }
+#composer-box :is(.pm-model-pill-effort, .pm-model-pill-speed) { color: var(--pm-text-2); }
+
+#composer-options { position: relative; }
+#composer-options summary {
+  width: 28px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  cursor: pointer;
+  color: var(--pm-text-2);
+}
+
+#composer-options:is([open], :hover) summary {
+  background: var(--pm-craft-tonal-btn-hover);
+  color: var(--pm-text);
+}
+
+#composer-options:has([aria-pressed="true"], #btn-mode-plan.active) summary::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  right: 1px;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+#composer-options .composer-tools-group {
+  position: absolute;
+  z-index: 30;
+  right: -32px;
+  bottom: calc(100% + 9px);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2px;
+  width: 218px;
+  max-width: none;
+  max-height: min(320px, 60vh);
+  overflow-y: auto;
+  padding: 6px;
+  background: var(--pm-craft-menu-glass);
+  backdrop-filter: blur(24px);
+  border: 1px solid var(--pm-craft-hairline);
+  border-radius: 13px;
+  box-shadow: 0 10px 36px rgba(0, 0, 0, 0.18);
+}
+
+.composer-options-title {
+  color: var(--pm-text-2);
+  padding: 6px 10px;
+  font-size: 11.5px;
+  font-weight: 550;
+}
+
+#composer-options .quiet-btn {
+  height: 30px;
+  justify-content: flex-start;
+  padding-inline: 10px;
+  border-radius: 7px;
+  font-size: 12px;
+  color: var(--pm-text);
+  background: transparent;
+  border: 0;
+}
+
+#composer-options .quiet-btn:hover:not(:disabled) { background: var(--pm-craft-tonal-btn-hover); }
+#composer-options [aria-pressed="true"]::after { content: "✓"; margin-left: auto; }
+#composer-options .composer-mode-seg { margin: 4px; }
+#composer-options .composer-mode-seg button {
+  flex: 1;
+  height: 26px;
+  font-size: 12px;
+  color: var(--pm-text-2);
+}
+
+#composer-options .composer-mode-seg button.active { color: var(--pm-text); }
+
 /* Zero nested double borders on compact model pill & composer inline controls */
 .composer .composer-attach-btn {
   width: 28px;
@@ -1245,13 +1350,14 @@ html[data-ui-mode="creator"] .chat-pane > .pane-header .pane-header-btn:disabled
 
 [data-theme="light"] .composer .send-circle,
 :root[data-theme="light"] .composer .send-circle {
-  background: #18181b;
-  color: #ffffff;
+  background: #fff;
+  color: #18181b;
+  box-shadow: inset 0 0 0 1px #818189, 0 1px 3px rgba(0, 0, 0, 0.09);
 }
 
 [data-theme="light"] .composer .send-circle:hover:not(:disabled),
 :root[data-theme="light"] .composer .send-circle:hover:not(:disabled) {
-  background: #27272a;
+  background: #eeeef0;
 }
 
 /* ----------------------------------------------------------------------------
@@ -1270,6 +1376,40 @@ html[data-ui-mode="creator"] .chat-pane > .pane-header .pane-header-btn:disabled
 #stage-frame {
   background: var(--pm-stage-bg);
 }
+
+/* Size the browsing context at its final dimensions before the game reads its viewport. */
+#stage-frame-box {
+  transition: none;
+  flex: none;
+}
+
+#stage-frame-box[data-stage-preset="desktop-16x9"] {
+  width: 100%;
+  height: 100%;
+  aspect-ratio: auto;
+}
+
+#stage-frame {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.stage-pane:not([data-has-preview="true"]) :is(#stage-w3-tools, #btn-stage-title, #btn-ab-toggle),
+:root[data-ui-mode="developer"] :is(#btn-more-annotate, .stage-more-label) {
+  display: none;
+}
+
+.stage-dev-actions { display: contents; }
+
+#stage-more-popover {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  max-height: min(620px, calc(100dvh - 64px));
+}
+
+#stage-more-popover > * { flex-shrink: 0; }
 
 /* Borderless Artwork Frame — Maximum Contrast for Live Game */
 #stage-frame-box,

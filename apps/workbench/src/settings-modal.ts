@@ -49,7 +49,6 @@ import {
   type WelcomeOnboardingPillDisplay,
   type WelcomeOnboardingPillInput,
 } from "./settings/types.js";
-import { formatCompactTokens } from "./state.js";
 import type {
   ByokModelDiscoveryResult,
   ByokPresetDefinition,
@@ -359,35 +358,6 @@ export function createSettingsModal(context: SettingsModalContext) {
     dom.welcomeAiText.textContent = welcomePill.text;
     if (dom.btnWelcomeAiPill) {
       dom.btnWelcomeAiPill.title = welcomePill.title;
-    }
-
-    const cost = projectState.snapshot?.costSummary;
-    if (!cost || (cost.totalInputTokens === 0 && cost.totalOutputTokens === 0 && cost.imageGenerations === 0)) {
-      const caps = getEffectiveMediaCapabilities();
-      if (settingsState.aiSettings.activeEngine === "codex-cli" && settingsState.aiSettings.codex.enabled) {
-        dom.composerCostLabel.textContent = caps.imageAvailable
-          ? tr("本机 Codex · 生图已就绪", "Local Codex · Image Ready")
-          : tr("本机 Codex CLI", "Local Codex CLI");
-      } else if (settingsState.aiSettings.activeEngine === "claude-code" && settingsState.aiSettings.claudeCode?.enabled) {
-        dom.composerCostLabel.textContent = tr("本机 Claude Code CLI", "Local Claude Code CLI");
-      } else if (settingsState.aiSettings.activeEngine === "acp-cli" && getAntigravitySettingsFrom(settingsState.aiSettings).enabled) {
-        dom.composerCostLabel.textContent = tr("本机 Antigravity CLI", "Local Antigravity CLI");
-      } else if (caps.imageAvailable && caps.speechAvailable) {
-        dom.composerCostLabel.textContent = tr("AI 生图 / 配音已就绪", "AI Image & Voice Ready");
-      } else if (caps.imageAvailable) {
-        dom.composerCostLabel.textContent = tr("AI 生图已就绪", "AI Image Ready");
-      } else if (caps.speechAvailable) {
-        dom.composerCostLabel.textContent = tr("AI 配音已就绪", "AI Voice Ready");
-      } else {
-        dom.composerCostLabel.textContent = "";
-      }
-    } else {
-      const totalTok = cost.totalInputTokens + cost.totalOutputTokens;
-      const parts: string[] = [];
-      if (totalTok > 0) parts.push(`${formatCompactTokens(totalTok)} tokens`);
-      if (cost.totalUsd > 0) parts.push(`$${cost.totalUsd.toFixed(4)}`);
-      if (cost.imageGenerations > 0) parts.push(tr(`生图 ${cost.imageGenerations}`, `${cost.imageGenerations} imgs`));
-      dom.composerCostLabel.textContent = parts.join(" · ");
     }
   }
 
