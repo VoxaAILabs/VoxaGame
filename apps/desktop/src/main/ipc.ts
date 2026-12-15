@@ -166,12 +166,14 @@ import {
   CopyTextToClipboardRequestSchema,
   CreateManagedProjectRequestSchema,
   DeleteProjectRequestSchema,
+  DismissAppUpdateIpcRequestSchema,
   DuplicateManagedProjectRequestSchema,
   ExportDiagnosticsZipRequestSchema,
   ExportGodotDesktopIpcRequestSchema,
   ExportTargetPackageIpcRequestSchema,
   GetGameServicesConfigRequestSchema,
   IPC_CHANNELS,
+  InstallAppUpdateIpcRequestSchema,
   ListInstalledPluginsIpcRequestSchema,
   ListManagedProjectsRequestSchema,
   NotifyTurnFinishedRequestSchema,
@@ -184,6 +186,7 @@ import {
   SaveGodotPathRequestSchema,
   SaveProjectCoverRequestSchema,
   SaveStageClipRequestSchema,
+  SetAutoCheckUpdatesIpcRequestSchema,
   SetGameServicesOptInRequestSchema,
   SetWindowThemeRequestSchema,
   StartDesktopPreviewRequestSchema,
@@ -206,7 +209,7 @@ import {
 } from "./ai-runtime.js";
 import { probeAcpAgentForRuntime } from "./ai-runtime/probe-and-diagnostics.js";
 import type { GameServicesBroker, GameServicesProjectGrant } from "./game-services.js";
-import { checkForAppUpdates } from "./release-check.js";
+import { DesktopAutoUpdater, UPDATER_SETTINGS_FILENAME } from "./auto-updater.js";
 import {
   buildRedactedDiagnosticsZip,
   buildRedactionIncompleteDiagnosticsZip,
@@ -575,6 +578,7 @@ export function registerDesktopIpc(params: {
   cloudOpenExternal?: (url: string) => Promise<void>;
   aiRuntime?: DesktopAiRuntime;
   godotService?: DesktopGodotService;
+  autoUpdater?: DesktopAutoUpdater;
   recentProjectsFilePath?: string;
   managedProjectsRoot: string;
   offlineVerification?: boolean;
@@ -2507,25 +2511,47 @@ export function registerDesktopIpc(params: {
     });
   });
 
+  const ownedAutoUpdater = !params.autoUpdater;
+  const autoUpdater =
+    params.autoUpdater ??
+    new DesktopAutoUpdater({
+      currentVersion: typeof app.getVersion === "function" ? app.getVersion() : "0.1.0",
+      isPackaged: params.isPackaged,
+      settingsFilePath: path.join(userDataDir, UPDATER_SETTINGS_FILENAME),
+      ...(params.offlineVerification !== undefined ? { offlineVerification: params.offlineVerification } : {}),
+      isCreationBusy: () =>
+        inFlightMutatingTurns.size > 0 ||
+        (typeof params.worker.hasActiveCreationWork === "function" && params.worker.hasActiveCreationWork()),
+    });
+
+  handle(IPC_CHANNELS.getAppUpdateState, async () => {
+    return autoUpdater.getStateReady();
+  });
+
   handle(IPC_CHANNELS.checkForAppUpdates, async (_ev, rawReq) => {
     const req = CheckForAppUpdatesIpcRequestSchema.parse(rawReq);
-    const userDataDir =
-      typeof app.getPath === "function" ? app.getPath("userData") : path.dirname(params.managedProjectsRoot);
-    const currentVersion = typeof app.getVersion === "function" ? app.getVersion() : "0.1.0";
-    const result = await checkForAppUpdates({
-      currentVersion,
-      cacheFilePath: path.join(userDataDir, "update-check-cache.json"),
-      isSmokeTest: process.env.PRESSMAKE_SMOKE_TEST === "1",
-      ...(req?.forceRefresh !== undefined ? { forceRefresh: req.forceRefresh } : {}),
-    });
-    return {
-      status: result.status,
-      currentVersion: result.currentVersion,
-      ...(result.latestVersion ? { latestVersion: result.latestVersion } : {}),
-      ...(result.releaseUrl ? { releaseUrl: result.releaseUrl } : {}),
-      ...(result.error ? { message: result.error } : result.notes ? { message: result.notes } : {}),
-      checkedAt: new Date(result.checkedAtMs).toISOString(),
-    };
+    return autoUpdater.checkForUpdates({ manual: req?.manual ?? true });
+  });
+
+  handle(IPC_CHANNELS.downloadAppUpdate, async () => {
+    return autoUpdater.downloadUpdate();
+  });
+
+  handle(IPC_CHANNELS.installAppUpdate, async (_ev, rawReq) => {
+    const req = InstallAppUpdateIpcRequestSchema.parse(rawReq);
+    return autoUpdater.installAndRestart(
+      req?.deferUntilQuit !== undefined ? { deferUntilQuit: req.deferUntilQuit } : undefined,
+    );
+  });
+
+  handle(IPC_CHANNELS.dismissAppUpdate, async (_ev, rawReq) => {
+    const req = DismissAppUpdateIpcRequestSchema.parse(rawReq);
+    return autoUpdater.dismissUpdate(req?.version);
+  });
+
+  handle(IPC_CHANNELS.setAutoCheckUpdates, async (_ev, rawReq) => {
+    const req = SetAutoCheckUpdatesIpcRequestSchema.parse(rawReq);
+    return autoUpdater.setAutoCheckUpdates(req.enabled);
   });
 
   handle(IPC_CHANNELS.saveProjectCover, async (_ev, rawReq) => {
@@ -3928,6 +3954,12 @@ export function registerDesktopIpc(params: {
     }
   });
 
+  const unsubscribeAppUpdate = autoUpdater.subscribe((nextState) => {
+    if (!disposed && !params.mainWindow.isDestroyed()) {
+      params.mainWindow.webContents.send(IPC_CHANNELS.appUpdateStatePush, nextState);
+    }
+  });
+
   const onMainWindowClosed = () => {
     stopActiveStageCapture();
   };
@@ -3968,6 +4000,8 @@ export function registerDesktopIpc(params: {
       }
       unsubscribeEvents();
       unsubscribeMediaReady?.();
+      unsubscribeAppUpdate();
+      if (ownedAutoUpdater) autoUpdater.dispose();
       for (const entry of activeEnhanceRuns) entry.controller.abort(makeEnhanceAbortError());
       activeEnhanceRuns.clear();
       authorizedExportPaths.clear();

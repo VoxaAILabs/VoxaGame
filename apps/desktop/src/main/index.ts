@@ -23,6 +23,7 @@ import {
 } from "../shared/ipc-contract.js";
 import { resolveDesktopRuntimePaths } from "../shared/runtime-paths.js";
 import { DesktopAiRuntime } from "./ai-runtime.js";
+import { DesktopAutoUpdater, UPDATER_SETTINGS_FILENAME } from "./auto-updater.js";
 import { ElectronPlaytestRunner } from "./electron-playtest.js";
 import { createElectronSharedVerificationTransport } from "./electron-shared-verification.js";
 import { GameServicesBroker } from "./game-services.js";
@@ -174,6 +175,7 @@ let mainWindow: BrowserWindow | null = null;
 let workerBridge: StudioWorkerBridge | null = null;
 let ipcController: DesktopIpcController | null = null;
 let activeGodotService: DesktopGodotService | null = null;
+let activeAutoUpdater: DesktopAutoUpdater | null = null;
 let gameServicesBroker: GameServicesBroker | null = null;
 let gameServicesBrokerStartPromise: Promise<GameServicesBroker> | null = null;
 
@@ -617,6 +619,20 @@ async function bootstrapDesktopApp(): Promise<void> {
     })().catch(() => { cleaningUpClose = false; });
   });
 
+  const autoUpdater = new DesktopAutoUpdater({
+    currentVersion: typeof app.getVersion === "function" ? app.getVersion() : "0.1.0",
+    isPackaged: paths.isPackaged,
+    settingsFilePath: path.join(app.getPath("userData"), UPDATER_SETTINGS_FILENAME),
+    offlineVerification: Boolean(noviceOutboundGuard),
+    isCreationBusy: () => Boolean(ipcController?.hasActiveMutatingTurn() || worker.hasActiveCreationWork()),
+    prepareForQuitAndInstall: async () => {
+      quittingAppConfirmed = true;
+      ipcController?.dispose();
+      await Promise.allSettled([godotService.dispose(), worker.stop(), stopGameServicesBroker()]);
+    },
+  });
+  activeAutoUpdater = autoUpdater;
+
   ipcController = registerDesktopIpc({
     mainWindow: win,
     titleBarOverlayEnabled,
@@ -625,6 +641,7 @@ async function bootstrapDesktopApp(): Promise<void> {
     cloudSecretStore,
     aiRuntime,
     godotService,
+    autoUpdater,
     managedProjectsRoot,
     offlineVerification: Boolean(noviceOutboundGuard),
     isPackaged: paths.isPackaged,
@@ -637,6 +654,9 @@ async function bootstrapDesktopApp(): Promise<void> {
 
   if (!IS_ISOLATED_SMOKE) {
     void ipcController.probeGodotOnStartup().catch(() => {});
+  }
+  if (!IS_ISOLATED_SMOKE && !IS_NOVICE_STARTUP_PROBE) {
+    void autoUpdater.start().catch(() => {});
   }
 
   if (!IS_ISOLATED_SMOKE && !IS_NOVICE_STARTUP_PROBE) {
@@ -777,6 +797,7 @@ app.on("before-quit", (ev) => {
 });
 
 app.on("will-quit", () => {
+  activeAutoUpdater?.dispose();
   ipcController?.dispose();
 });
 

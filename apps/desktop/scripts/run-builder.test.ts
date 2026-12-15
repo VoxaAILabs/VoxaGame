@@ -115,6 +115,9 @@ describe("run-builder CLI argument and macOS signing configuration", () => {
     expect(builderYaml).toContain("afterSign: scripts/notarize-mac.mjs");
     expect(builderYaml).toContain("artifactBuildCompleted: scripts/notarize-mac.mjs");
     expect(builderYaml).toContain("afterAllArtifactBuild: scripts/notarize-mac.mjs");
+    expect(builderYaml).toContain("appId: com.pressmake.desktop");
+    expect(builderYaml).toContain("productName: VoxaGame");
+    expect(builderYaml).toMatch(/publish:\s*\n\s+provider:\s*github\s*\n\s+owner:\s*VoxaAILabs\s*\n\s+repo:\s*VoxaGame\s*\n\s+releaseType:\s*release/);
   });
 
   it("disables online TSA timestamps and skips non-Mach-O static assets for signed macOS --dir builds while preserving Developer ID identity", () => {

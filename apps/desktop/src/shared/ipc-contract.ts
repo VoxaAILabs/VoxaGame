@@ -222,7 +222,12 @@ export const IPC_CHANNELS = {
   getGameServicesConfig: "pressmake:getGameServicesConfig",
   setGameServicesOptIn: "pressmake:setGameServicesOptIn",
   listInstalledPlugins: "pressmake:listInstalledPlugins",
+  getAppUpdateState: "pressmake:updater:getState",
   checkForAppUpdates: "pressmake:checkForAppUpdates",
+  downloadAppUpdate: "pressmake:updater:download",
+  installAppUpdate: "pressmake:updater:install",
+  dismissAppUpdate: "pressmake:updater:dismiss",
+  setAutoCheckUpdates: "pressmake:updater:setAutoCheck",
   saveProjectCover: "pressmake:saveProjectCover",
   saveStageClip: "pressmake:saveStageClip",
   exportDiagnosticsZip: "pressmake:exportDiagnosticsZip",
@@ -284,7 +289,64 @@ export const IPC_CHANNELS = {
   stageFramePush: "pressmake:stageFrame",
   mediaJobReadyPush: "pressmake:mediaJobReady",
   liveStageProgressPush: "pressmake:liveStageProgress",
+  appUpdateStatePush: "pressmake:updater:state",
 } as const;
+
+export const DEFAULT_APP_RELEASES_URL =
+  "https://github.com/VoxaAILabs/VoxaGame/releases/latest" as const;
+
+export type AppUpdateStatus =
+  | "idle"
+  | "checking"
+  | "up-to-date"
+  | "available"
+  | "downloading"
+  | "downloaded"
+  | "error";
+
+export type AppUpdateDisabledReason =
+  | "unpackaged"
+  | "env_disabled"
+  | "smoke_test"
+  | "offline_verification";
+
+export type AppUpdateErrorCode =
+  | "offline"
+  | "read_only_volume"
+  | "not_found"
+  | "rate_limited"
+  | "signature_invalid"
+  | "unknown";
+
+export interface AppUpdateState {
+  status: AppUpdateStatus;
+  currentVersion: string;
+  autoCheckUpdates: boolean;
+  autoUpdateSupported: boolean;
+  disabledReason?: AppUpdateDisabledReason;
+  lastCheckedAt?: string;
+  version?: string;
+  releaseDate?: string;
+  releaseNotesSummary?: string;
+  releaseUrl: string;
+  percent?: number;
+  transferred?: number;
+  total?: number;
+  bytesPerSecond?: number;
+  dismissedVersion?: string | null;
+  installOnQuitArmed?: boolean;
+  errorCode?: AppUpdateErrorCode;
+  errorMessageZh?: string;
+  errorMessageEn?: string;
+}
+
+export interface InstallAppUpdateResult {
+  ok: boolean;
+  blockedByActiveCreation?: boolean;
+  installOnQuitArmed?: boolean;
+  reason?: "active_creation" | "not_downloaded" | "unsupported" | "error";
+  state: AppUpdateState;
+}
 
 export interface LiveStageProgressPushPayload {
   readonly projectId: string;
@@ -645,9 +707,30 @@ export const ListInstalledPluginsIpcRequestSchema = z
 export const CheckForAppUpdatesIpcRequestSchema = z
   .object({
     forceRefresh: z.boolean().optional(),
+    manual: z.boolean().optional(),
   })
   .strict()
   .optional();
+
+export const InstallAppUpdateIpcRequestSchema = z
+  .object({
+    deferUntilQuit: z.boolean().optional(),
+  })
+  .strict()
+  .optional();
+
+export const DismissAppUpdateIpcRequestSchema = z
+  .object({
+    version: z.string().trim().min(1).max(64).optional(),
+  })
+  .strict()
+  .optional();
+
+export const SetAutoCheckUpdatesIpcRequestSchema = z
+  .object({
+    enabled: z.boolean(),
+  })
+  .strict();
 
 export interface ManagedProjectSummary {
   projectId: string;

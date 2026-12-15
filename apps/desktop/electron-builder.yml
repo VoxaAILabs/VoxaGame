@@ -10,6 +10,12 @@ npmRebuild: false
 directories:
   output: ../release
 
+publish:
+  provider: github
+  owner: VoxaAILabs
+  repo: VoxaGame
+  releaseType: release
+
 files:
   - dist/**/*
   - renderer/**/*

@@ -409,77 +409,6 @@ export function createStudioAndGodotPanelController(
     }
   }
 
-  async function handleCheckForAppUpdates(): Promise<void> {
-    if (localState.updateCheckBusy) return;
-    if (typeof desktop.checkForAppUpdates !== "function") {
-      studioText(dom.appUpdateStatus, "studio.updatesUnavailable");
-      return;
-    }
-    localState.updateCheckBusy = true;
-    dom.btnCheckAppUpdates.disabled = true;
-    studioText(dom.appUpdateStatus, "studio.updatesChecking");
-    try {
-      const res = await desktop.checkForAppUpdates({ forceRefresh: true });
-      dom.appUpdateVersionBadge.textContent = `v${res.currentVersion}`;
-      const headline = `studio.${res.status}` as const;
-      const version = { version: res.latestVersion ?? "" };
-      studioText(dom.appUpdateStatus, headline, version);
-
-      const box = document.createElement("div");
-      box.className = "export-summary-banner";
-      const strong = document.createElement("strong");
-      studioText(strong, headline, version);
-      const verLine = document.createElement("span");
-      verLine.className = "agent-muted";
-      studioText(verLine, res.latestVersion ? "studio.updateVersions" : "studio.updateCurrent",
-        { current: res.currentVersion, latest: res.latestVersion ?? "" });
-      box.append(strong, verLine);
-      if (res.message) {
-        const noteLine = document.createElement("span");
-        noteLine.className = "agent-muted";
-        noteLine.textContent = res.message;
-        box.appendChild(noteLine);
-      }
-      if (res.checkedAt) {
-        const tsLine = document.createElement("span");
-        tsLine.className = "agent-muted";
-        studioText(tsLine, "studio.updateTime", { timestamp: res.checkedAt });
-        box.appendChild(tsLine);
-      }
-      if (res.releaseUrl && /^https:\/\//i.test(res.releaseUrl)) {
-        const url = res.releaseUrl;
-        const actions = document.createElement("div");
-        actions.className = "export-summary-actions";
-        const btnOpen = document.createElement("button");
-        btnOpen.type = "button";
-        btnOpen.className = "outline-btn";
-        studioText(btnOpen, "studio.updateRelease");
-        btnOpen.addEventListener("click", () => {
-          if (typeof desktop.openExternalUrl === "function") {
-            void desktop.openExternalUrl({ url });
-          } else {
-            void shell.copyTextWithToast(url, i18n.t("studio.updateRelease"));
-          }
-        });
-        actions.appendChild(btnOpen);
-        box.appendChild(actions);
-      }
-      dom.appUpdateResult.classList.remove("hidden");
-      dom.appUpdateResult.replaceChildren(box);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      studioText(dom.appUpdateStatus, "studio.updateError", { error: msg });
-      const errBox = document.createElement("p");
-      errBox.className = "agent-muted";
-      errBox.textContent = msg;
-      dom.appUpdateResult.classList.remove("hidden");
-      dom.appUpdateResult.replaceChildren(errBox);
-    } finally {
-      localState.updateCheckBusy = false;
-      dom.btnCheckAppUpdates.disabled = false;
-    }
-  }
-
   const requestGodotStatus = createGodotStatusRequestGate();
   let godotInstallPollTimer: ReturnType<typeof setInterval> | null = null;
   let godotInstallPollInFlight = false;
@@ -813,7 +742,6 @@ export function createStudioAndGodotPanelController(
 
   return {
     handleCancelGodotTemplateInstall,
-    handleCheckForAppUpdates,
     handleExportDiagnosticsZip,
     handleOpenProjectInGodot,
     handleStartGodotTemplateInstall,

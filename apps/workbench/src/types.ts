@@ -1794,14 +1794,14 @@ export interface PressMakeDesktopBridge extends Partial<PressMakeCloudDesktopBri
   }>;
   checkForAppUpdates?(req?: {
     forceRefresh?: boolean;
-  }): Promise<{
-    status: "up_to_date" | "update_available" | "disabled" | "error";
-    currentVersion: string;
-    latestVersion?: string;
-    releaseUrl?: string;
-    message?: string;
-    checkedAt?: string;
-  }>;
+    manual?: boolean;
+  }): Promise<AppUpdateState>;
+  getAppUpdateState?(): Promise<AppUpdateState>;
+  downloadAppUpdate?(): Promise<AppUpdateState>;
+  installAppUpdate?(req?: { deferUntilQuit?: boolean }): Promise<InstallAppUpdateResult>;
+  dismissAppUpdate?(req?: { version?: string }): Promise<AppUpdateState>;
+  setAutoCheckUpdates?(req: { enabled: boolean }): Promise<AppUpdateState>;
+  onAppUpdateState?(callback: (state: AppUpdateState) => void): () => void;
   runFullShipVerification?: (req: {
     projectId: string;
     projectSessionId?: string;
@@ -2053,6 +2053,59 @@ export interface WorkbenchUiSkinProduceResult extends TurnExecutionResult {
   readonly restoredVia?: "creator-session-undo" | "revision-rollback";
   readonly rollbackTargetRevision?: number;
   readonly sessionSnapshot?: CreatorSessionSnapshot;
+}
+
+export type AppUpdateStatus =
+  | "idle"
+  | "checking"
+  | "up-to-date"
+  | "available"
+  | "downloading"
+  | "downloaded"
+  | "error";
+
+export type AppUpdateDisabledReason =
+  | "unpackaged"
+  | "env_disabled"
+  | "smoke_test"
+  | "offline_verification";
+
+export type AppUpdateErrorCode =
+  | "offline"
+  | "read_only_volume"
+  | "not_found"
+  | "rate_limited"
+  | "signature_invalid"
+  | "unknown";
+
+export interface AppUpdateState {
+  status: AppUpdateStatus;
+  currentVersion: string;
+  autoCheckUpdates: boolean;
+  autoUpdateSupported: boolean;
+  disabledReason?: AppUpdateDisabledReason;
+  lastCheckedAt?: string;
+  version?: string;
+  releaseDate?: string;
+  releaseNotesSummary?: string;
+  releaseUrl: string;
+  percent?: number;
+  transferred?: number;
+  total?: number;
+  bytesPerSecond?: number;
+  dismissedVersion?: string | null;
+  installOnQuitArmed?: boolean;
+  errorCode?: AppUpdateErrorCode;
+  errorMessageZh?: string;
+  errorMessageEn?: string;
+}
+
+export interface InstallAppUpdateResult {
+  ok: boolean;
+  blockedByActiveCreation?: boolean;
+  installOnQuitArmed?: boolean;
+  reason?: "active_creation" | "not_downloaded" | "unsupported" | "error";
+  state: AppUpdateState;
 }
 
 export type PressMakeDesktopApi = PressMakeDesktopBridge;
