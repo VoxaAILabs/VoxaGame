@@ -2600,7 +2600,10 @@ export function createLocal3dWorkshopController(
     handleSceneLoaded,
     handleSceneError,
     handleWorkspaceModelSelected,
-    handleCategoryChanged: () => render(),
+    handleCategoryChanged: () => {
+      render();
+      hooks.syncAi3dPromptLimit();
+    },
     handleNew3dClicked: () => {
       getById("studio3d-local3d-error")?.classList.add("hidden");
       if (editTarget) exitEditMode();

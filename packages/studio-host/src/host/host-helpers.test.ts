@@ -1,5 +1,21 @@
 import { describe, expect, it } from "vitest";
 import {
+  MAX_REFERENCE_IMAGE_ATTACHMENTS,
+  MAX_REFERENCE_IMAGE_DATA_URL_CHARS,
+  MAX_REFERENCE_IMAGE_RAW_BYTES,
+} from "@pressmake/protocol";
+import {
+  ImportLocalAssetRequestSchema,
+  SubmitAgentTurnRequestSchema,
+  SubmitPlanTurnRequestSchema,
+} from "../rpc.js";
+import {
+  MAX_AUDIO_PREVIEW_BYTES,
+  MAX_IMAGE_PREVIEW_BYTES,
+  MAX_LOCAL_IMPORT_BYTES,
+  MAX_TTS_AUDIO_BYTES,
+} from "./types.js";
+import {
   classifyWorkspaceFileKind,
   resolveSafeInflate3DOutputPath,
   resolveSafeProcedural3DPropOutputPath,
@@ -94,5 +110,61 @@ describe("decomposed host domain helpers", () => {
     expect(compacted.result.beforeEntries).toBe(10);
     expect(compacted.result.afterEntries).toBe(5);
     expect(compacted.result.summary).toContain("keep controls");
+  });
+
+  it("L8 & L12: aligns host preview/import caps (32 MiB audio/import, 16 MiB image) and RPC reference-image contracts", () => {
+    expect(MAX_AUDIO_PREVIEW_BYTES).toBe(32 * 1024 * 1024);
+    expect(MAX_LOCAL_IMPORT_BYTES).toBe(32 * 1024 * 1024);
+    expect(MAX_TTS_AUDIO_BYTES).toBe(32 * 1024 * 1024);
+    expect(MAX_IMAGE_PREVIEW_BYTES).toBe(MAX_REFERENCE_IMAGE_RAW_BYTES);
+    expect(MAX_IMAGE_PREVIEW_BYTES).toBe(16 * 1024 * 1024);
+
+    // 15 MiB raw PNG (~20 MiB DataURL) + 6 attachments pass SubmitAgentTurnRequestSchema, SubmitPlanTurnRequestSchema & ImportLocalAssetRequestSchema
+    const raw15MiB = Buffer.alloc(15 * 1024 * 1024, 0x55);
+    const bigDataUrl = `data:image/png;base64,${raw15MiB.toString("base64")}`;
+    expect(bigDataUrl.length).toBeLessThanOrEqual(MAX_REFERENCE_IMAGE_DATA_URL_CHARS);
+
+    const tinyUrl =
+      "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+    const sixAttachments = [
+      { id: "att-1", name: "big.png", mediaType: "image/png" as const, dataUrl: bigDataUrl },
+      ...Array.from({ length: MAX_REFERENCE_IMAGE_ATTACHMENTS - 1 }, (_, i) => ({
+        id: `att-${i + 2}`,
+        mediaType: "image/png" as const,
+        dataUrl: tinyUrl,
+      })),
+    ];
+
+    expect(
+      SubmitAgentTurnRequestSchema.parse({
+        projectId: "proj-l8",
+        prompt: "Build with 6 high-res references",
+        expectedRevision: 1,
+        expectedCasVersion: 1,
+        stageScreenshotDataUrl: bigDataUrl,
+        userAttachments: sixAttachments,
+      }).userAttachments,
+    ).toHaveLength(6);
+
+    expect(
+      SubmitPlanTurnRequestSchema.parse({
+        projectId: "proj-l8",
+        prompt: "Plan with 6 high-res references",
+        expectedRevision: 1,
+        expectedCasVersion: 1,
+        stageScreenshotDataUrl: bigDataUrl,
+        userAttachments: sixAttachments,
+      }).userAttachments,
+    ).toHaveLength(6);
+
+    expect(
+      ImportLocalAssetRequestSchema.parse({
+        projectId: "proj-l8",
+        slotId: "hero",
+        expectedRevision: 1,
+        expectedCasVersion: 1,
+        referenceImageDataUrl: bigDataUrl,
+      }),
+    ).toBeDefined();
   });
 });

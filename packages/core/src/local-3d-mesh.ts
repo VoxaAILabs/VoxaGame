@@ -1,14 +1,30 @@
-import type { Local3dMeshChecks, UserPromptImageAttachment } from "@pressmake/protocol";
+import {
+  MAX_REFERENCE_IMAGE_DATA_URL_CHARS,
+  MAX_REFERENCE_IMAGE_RAW_BYTES,
+  type Local3dMeshChecks,
+  type UserPromptImageAttachment,
+} from "@pressmake/protocol";
 
 /** Re-encode a single raster frame. No EXIF, source path, animation or embedded profiles cross the model boundary. */
 export async function prepareLocal3dReference(bytes: Buffer): Promise<UserPromptImageAttachment> {
-  if (!bytes.length || bytes.length > 10 * 1024 * 1024) throw new Error("INVALID_REFERENCE");
+  if (!bytes.length || bytes.length > MAX_REFERENCE_IMAGE_RAW_BYTES) throw new Error("INVALID_REFERENCE");
   const { default: sharp } = await import("sharp");
   const raster = sharp(bytes, { limitInputPixels: 24_000_000, failOn: "warning" });
   const info = await raster.metadata();
   if (!["png", "webp", "jpeg"].includes(info.format) || (info.pages ?? 1) !== 1) throw new Error("INVALID_REFERENCE");
-  const data = await raster.rotate().resize(1280, 1280, { fit: "inside", withoutEnlargement: true }).png().toBuffer();
-  return { id: "reference", mediaType: "image/png", dataUrl: "data:image/png;base64," + data.toString("base64") };
+  let data = await raster.rotate().resize(1280, 1280, { fit: "inside", withoutEnlargement: true }).png().toBuffer();
+  let dataUrl = "data:image/png;base64," + data.toString("base64");
+  for (const edge of [960, 720]) {
+    if (dataUrl.length <= MAX_REFERENCE_IMAGE_DATA_URL_CHARS) break;
+    data = await sharp(bytes, { limitInputPixels: 24_000_000, failOn: "warning" })
+      .rotate()
+      .resize(edge, edge, { fit: "inside", withoutEnlargement: true })
+      .png()
+      .toBuffer();
+    dataUrl = "data:image/png;base64," + data.toString("base64");
+  }
+  if (dataUrl.length > MAX_REFERENCE_IMAGE_DATA_URL_CHARS) throw new Error("INVALID_REFERENCE");
+  return { id: "reference", mediaType: "image/png", dataUrl };
 }
 
 type Reader = { count: number; read(i: number, axis: number): number };

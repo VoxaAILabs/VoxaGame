@@ -130,12 +130,13 @@ function mcpJsonResponse(id: number, result: Record<string, unknown>): Response 
 }
 
 describe("Item 66 & Item 121 · Voxa T-pose default prompt composition & fingerprinting", () => {
-  it("injects canonical T-pose clause by default for humanoid text requests within <= 600 UTF-16 code units, drops optional style first, and surfaces pose/weapon conflicts", () => {
+  it("injects canonical T-pose clause by default for humanoid text requests within <= 2000 UTF-16 code units, drops optional style first, and surfaces pose/weapon conflicts", () => {
+    expect(MAX_VOXA_PROMPT_CHARS).toBe(2000);
     const res = composeModel3dPromptForProfile({
       prompt: "Crimson armored martial artist warrior holding sword in dynamic combat pose, jade pauldrons, silk sash, ornate boots",
       mode: "text-to-3d",
       assetProfile: "animated-humanoid",
-      optionalStylePadding: "highly detailed 4k unreal engine stylized PBR cinematic studio lighting volumetric rim glow masterpiece",
+      optionalStylePadding: "highly detailed 4k unreal engine stylized PBR cinematic studio lighting volumetric rim glow masterpiece ".repeat(18),
       maxChars: MAX_VOXA_PROMPT_CHARS,
     });
     expect(res.poseClauseApplied).toBe(true);
@@ -146,8 +147,21 @@ describe("Item 66 & Item 121 · Voxa T-pose default prompt composition & fingerp
     expect(res.codeUnits).toBe(res.prompt.length);
     expect(res.codeUnits).toBeLessThanOrEqual(MAX_VOXA_PROMPT_CHARS);
     expect(res.droppedStylePadding).toBe(true);
+    expect(res.truncatedBasePrompt).toBe(false);
     expect(res.conflicts).toContain("held_weapon_conflict");
     expect(res.conflicts).toContain("incompatible_pose_conflict");
+
+    // Rich 1,000-char user description fits cleanly alongside full T-pose clause without truncation!
+    const detailedUserDesc = "Intricate jade-plated martial hero with layered lacquer armor, embroidered scarf, bronze shin guards. ".repeat(10);
+    const detailedRes = composeModel3dPromptForProfile({
+      prompt: detailedUserDesc,
+      mode: "text-to-3d",
+      assetProfile: "animated-humanoid",
+    });
+    expect(detailedRes.truncatedBasePrompt).toBe(false);
+    expect(detailedRes.prompt).toContain(detailedUserDesc.trim());
+    expect(detailedRes.prompt).toContain(CANONICAL_HUMANOID_TPOSE_CLAUSE);
+    expect(detailedRes.codeUnits).toBeLessThanOrEqual(MAX_VOXA_PROMPT_CHARS);
 
     // Idempotent: re-composing does NOT duplicate the pose clause!
     const again = composeModel3dPromptForProfile({
@@ -170,8 +184,8 @@ describe("Item 66 & Item 121 · Voxa T-pose default prompt composition & fingerp
     expect(apose.prompt).toContain(CANONICAL_HUMANOID_APOSE_CLAUSE);
     expect(apose.codeUnits).toBeLessThanOrEqual(MAX_VOXA_PROMPT_CHARS);
 
-    // Extremely long base prompt still strictly fits <= 600 UTF-16 code units with full T-pose clause preserved!
-    const longBase = "Armored samurai fighter with gilded plates and dragon motif ".repeat(20);
+    // Extremely long base prompt still strictly fits <= 2000 UTF-16 code units with full T-pose clause preserved!
+    const longBase = "Armored samurai fighter with gilded plates and dragon motif ".repeat(40);
     const clamped = composeModel3dPromptForProfile({
       prompt: longBase,
       mode: "text-to-3d",
@@ -306,11 +320,11 @@ describe("Item 66 & Item 121 · Voxa T-pose default prompt composition & fingerp
     expect(fetchImpl).not.toHaveBeenCalled();
     const prependedClause = composeModel3dPromptForProfile({
       assetProfile: "animated-humanoid", posePreset: "t-pose",
-      prompt: `${"🥋".repeat(180)} ${CANONICAL_HUMANOID_APOSE_CLAUSE}`,
+      prompt: `${"🥋".repeat(900)} ${CANONICAL_HUMANOID_APOSE_CLAUSE}`,
     });
     expect(prependedClause.prompt.endsWith(CANONICAL_HUMANOID_TPOSE_CLAUSE)).toBe(true);
     expect(prependedClause.prompt).not.toContain(CANONICAL_HUMANOID_APOSE_CLAUSE);
-    expect(prependedClause.prompt.length).toBeLessThanOrEqual(600);
+    expect(prependedClause.prompt.length).toBeLessThanOrEqual(MAX_VOXA_PROMPT_CHARS);
     expect(Buffer.from(prependedClause.prompt).toString("utf8")).toBe(prependedClause.prompt);
   });
 

@@ -1,5 +1,8 @@
 import {
+  getModel3dUserPromptBudget,
   GLB_RUNTIME_PROFILES,
+  MAX_REFERENCE_IMAGE_DATA_URL_CHARS,
+  MAX_REFERENCE_IMAGE_RAW_BYTES,
   MAX_VOXA_PROMPT_CHARS,
   MAX_WORKBENCH_MODEL3D_PROMPT_CHARS,
   MODEL3D_HERO_POLYCOUNT,
@@ -53,9 +56,55 @@ import {
 import { getActiveWorkbenchLocale, tr } from "../i18n/runtime-locale.js";
 
 export const OPEN_3D_AI_GENERATOR_EVENT = "pressmake:open-3d-ai-generator";
-export const MAX_AI3D_REFERENCE_IMAGE_BYTES = 10 * 1024 * 1024;
+export const MAX_AI3D_REFERENCE_IMAGE_BYTES = MAX_REFERENCE_IMAGE_RAW_BYTES;
 export const DEFAULT_AI3D_TARGET_POLYCOUNT = MODEL3D_STANDARD_POLYCOUNT;
 export const HERO_AI3D_TARGET_POLYCOUNT = MODEL3D_HERO_POLYCOUNT;
+
+export async function compressOversizedReferenceImageDataUrl(
+  rawDataUrl: string,
+  mime: "image/png" | "image/jpeg" | "image/webp",
+  maxDataUrlLength = MAX_REFERENCE_IMAGE_DATA_URL_CHARS,
+): Promise<string | null> {
+  if (!RASTER_PREVIEW_URL_RE.test(rawDataUrl)) return null;
+  if (rawDataUrl.length <= maxDataUrlLength) return rawDataUrl;
+  if (typeof Image === "undefined" || typeof document === "undefined") return null;
+  const img = await new Promise<HTMLImageElement | null>((resolve) => {
+    const el = new Image();
+    el.onload = () => resolve(el);
+    el.onerror = () => resolve(null);
+    el.src = rawDataUrl;
+  });
+  if (!img) return null;
+  const w = img.naturalWidth || img.width;
+  const h = img.naturalHeight || img.height;
+  if (w <= 0 || h <= 0) return null;
+  const longest = Math.max(w, h);
+  for (const edge of [2048, 1600, 1280, 960, 720]) {
+    const scale = longest > edge ? edge / longest : 1;
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(w * scale));
+    canvas.height = Math.max(1, Math.round(h * scale));
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return null;
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+    const candidates: Array<readonly [string, number | undefined]> =
+      mime === "image/png"
+        ? [["image/png", undefined], ["image/webp", 0.9], ["image/jpeg", 0.88]]
+        : [[mime, 0.88], [mime, 0.78], ["image/jpeg", 0.78]];
+    for (const [targetMime, quality] of candidates) {
+      try {
+        const encoded =
+          quality !== undefined ? canvas.toDataURL(targetMime, quality) : canvas.toDataURL(targetMime);
+        if (RASTER_PREVIEW_URL_RE.test(encoded) && encoded.length <= maxDataUrlLength) {
+          return encoded;
+        }
+      } catch {
+        // Try next candidate
+      }
+    }
+  }
+  return null;
+}
 
 const PROCEDURAL_PROVIDER_ID = "pressmake-procedural";
 
@@ -1092,6 +1141,7 @@ export function createMediaTasksAndAiGenController(
     selectedCategory = normalizeAi3dCategory(category);
     localState.ai3dCategory = selectedCategory;
     renderCategorySegState();
+    syncAi3dPromptLimit();
     callbacks.onAi3dCategoryChanged?.();
   }
 
@@ -1200,8 +1250,8 @@ export function createMediaTasksAndAiGenController(
         shell.showToast(tr("仅支持 PNG、JPG 或 WebP 格式的参考图", "Only PNG, JPG, or WebP reference images are supported"));
         return;
       }
-      if (file.size <= 0 || file.size > MAX_AI3D_REFERENCE_IMAGE_BYTES) {
-        shell.showToast(tr("参考图文件过大，请选择 10 MB 以内的图片", "Reference image is too large. Choose an image under 10 MB."));
+      if (file.size <= 0) {
+        shell.showToast(tr("参考图文件无效，请重新选择", "Invalid reference image file. Please select again."));
         return;
       }
       const reader = new FileReader();
@@ -1210,19 +1260,41 @@ export function createMediaTasksAndAiGenController(
       const isCurrentSelection = () => selectionRevision === referenceSelectionRevision &&
         sessionId === projectState.snapshot?.projectSessionId && !projectState.projectSwitching && !localState.ai3dBusy;
       reader.onload = () => {
-        if (!isCurrentSelection()) return;
-        const dataUrl = typeof reader.result === "string" ? reader.result : "";
-        if (!RASTER_PREVIEW_URL_RE.test(dataUrl)) {
-          shell.showToast(tr("读取参考图失败，请重新选择", "Failed to read reference image. Please select again."));
-          return;
-        }
-        setSelectedReferenceImage({
-          source: "local",
-          label: file.name,
-          dataUrl,
-          previewUrl: dataUrl,
-        });
-        callbacks.closeStudio3dPopovers?.();
+        void (async () => {
+          if (!isCurrentSelection()) return;
+          const rawDataUrl = typeof reader.result === "string" ? reader.result : "";
+          if (!RASTER_PREVIEW_URL_RE.test(rawDataUrl)) {
+            shell.showToast(tr("读取参考图失败，请重新选择", "Failed to read reference image. Please select again."));
+            return;
+          }
+          let dataUrl = rawDataUrl;
+          if (file.size > MAX_AI3D_REFERENCE_IMAGE_BYTES || dataUrl.length > MAX_REFERENCE_IMAGE_DATA_URL_CHARS) {
+            const compressed = await compressOversizedReferenceImageDataUrl(
+              rawDataUrl,
+              mime,
+              MAX_REFERENCE_IMAGE_DATA_URL_CHARS,
+            );
+            if (!isCurrentSelection()) return;
+            if (!compressed) {
+              const limitMb = Math.round(MAX_AI3D_REFERENCE_IMAGE_BYTES / (1024 * 1024));
+              shell.showToast(
+                tr(
+                  `参考图文件过大，请选择 ${limitMb} MB 以内的图片`,
+                  `Reference image is too large. Choose an image under ${limitMb} MB.`,
+                ),
+              );
+              return;
+            }
+            dataUrl = compressed;
+          }
+          setSelectedReferenceImage({
+            source: "local",
+            label: file.name,
+            dataUrl,
+            previewUrl: dataUrl,
+          });
+          callbacks.closeStudio3dPopovers?.();
+        })();
       };
       reader.onerror = () => {
         if (isCurrentSelection()) shell.showToast(tr("读取参考图失败，请重新选择", "Failed to read reference image. Please select again."));
@@ -2240,7 +2312,17 @@ export function createMediaTasksAndAiGenController(
   }
 
   function currentModel3dPromptLimit(): number {
-    return isVoxaSelected() ? MAX_VOXA_PROMPT_CHARS : MAX_WORKBENCH_MODEL3D_PROMPT_CHARS;
+    const isVoxa = isVoxaSelected();
+    const baseMax = isVoxa ? MAX_VOXA_PROMPT_CHARS : MAX_WORKBENCH_MODEL3D_PROMPT_CHARS;
+    if (!isVoxa) return baseMax;
+    const spec = resolveAi3dCategorySpec(selectedCategory);
+    return getModel3dUserPromptBudget({
+      mode: selectedRefImage ? "image-to-3d" : "text-to-3d",
+      assetProfile: spec.assetProfile,
+      ...(spec.posePreset ? { posePreset: spec.posePreset } : {}),
+      maxChars: baseMax,
+      includeVehicleClause: true,
+    });
   }
 
   function syncAi3dPromptLimit(): boolean {
@@ -2252,9 +2334,7 @@ export function createMediaTasksAndAiGenController(
     const imageOnly = isVoxa && Boolean(selectedRefImage);
     const limit = isLocal
       ? (callbacks.getLocal3dPromptMaxChars?.() ?? 8000)
-      : isVoxa
-        ? MAX_VOXA_PROMPT_CHARS
-        : MAX_WORKBENCH_MODEL3D_PROMPT_CHARS;
+      : currentModel3dPromptLimit();
     const rawPrompt = dom.ai3dPromptInput.value.trim();
     const tooLong = !imageOnly && rawPrompt.length > limit;
     const nearLimit = !imageOnly && rawPrompt.length >= Math.floor(limit * 0.85);

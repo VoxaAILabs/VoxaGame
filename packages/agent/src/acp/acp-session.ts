@@ -14,6 +14,9 @@ import {
   DirectorSpecSchema,
   ExecutionPlanProposalSchema,
   ExternalCliSnapshotSchema,
+  MAX_REFERENCE_IMAGE_ATTACHMENTS,
+  MAX_REFERENCE_IMAGE_BASE64_CHARS,
+  MAX_REFERENCE_IMAGE_RAW_BYTES,
   TurnQuestionnaireSchema,
   canRunBlenderJobMode,
   formatQuestionnaireAnswers,
@@ -68,7 +71,7 @@ import { AgentWaitStateTracker, type AgentWaitPhase } from "../wait-state-tracke
 
 const CANCEL_GRACE_MS = 2_500;
 const CLOSE_GRACE_MS = 1_000;
-const MAX_STAGE_IMAGE_BYTES = 12 * 1024 * 1024;
+const MAX_STAGE_IMAGE_BYTES = MAX_REFERENCE_IMAGE_RAW_BYTES;
 const ACP_AUTH_REQUIRED_CODE = -32000;
 
 /**
@@ -335,7 +338,7 @@ function parseImageDataUrl(
   if (!match) return null;
   const mimeType = match[1]!.toLowerCase();
   const base64 = match[2]!.replace(/\s+/g, "");
-  if (!base64 || base64.length > Math.ceil(MAX_STAGE_IMAGE_BYTES / 3) * 4) return null;
+  if (!base64 || base64.length > MAX_REFERENCE_IMAGE_BASE64_CHARS) return null;
   const bytes = Buffer.from(base64, "base64");
   if (bytes.byteLength === 0 || bytes.byteLength > MAX_STAGE_IMAGE_BYTES) return null;
   const ext = mimeType === "image/jpeg" ? "jpg" : mimeType === "image/webp" ? "webp" : "png";
@@ -1476,7 +1479,10 @@ export class AcpCodingSession implements CodingSession {
           const parsed = parseImageDataUrl(compact);
           if (parsed) visualBlocks.push({ label: "Current rendered stage screenshot", parsed });
         }
-        const attachments = (request.userAttachments ?? []).slice(0, refinement ? 16 : 4);
+        const attachments = (request.userAttachments ?? []).slice(
+          0,
+          refinement ? 16 : MAX_REFERENCE_IMAGE_ATTACHMENTS,
+        );
         for (let i = 0; i < attachments.length; i++) {
           const att = attachments[i]!;
           const compact = downscalePngDataUrlForAi(att.dataUrl, 1280);

@@ -8,6 +8,12 @@ import { describe, expect, it, vi } from "vitest";
 import { synthesizeProceduralWavBuffer } from "@pressmake/core";
 import { AiSettingsSchema, MINIMAX_SPEECH_VOICES } from "@pressmake/protocol";
 import {
+  DEFAULT_AUDIO_PROVIDER_TIMEOUT_MS,
+  MAX_AUDIO_PROVIDER_TIMEOUT_MS,
+  MAX_FAL_POLLS,
+  resolveAudioProviderTimeoutMs,
+} from "./audio-providers.js";
+import {
   AudioProviderPreExecutionError,
   DEFAULT_FAL_MUSIC_MODEL,
   DEFAULT_FAL_SFX_MODEL,
@@ -909,6 +915,112 @@ describe("Multi-provider Audio Adapters (audio-providers.ts)", () => {
       dohSpy.mockRestore();
       lookupSpy.mockRestore();
       clearProviderDnsCache();
+    }
+  });
+
+  it("L12: honors explicit long audio timeouts up to 300s without clamping back to 120s and allows Fal queue polling up to 180 polls", async () => {
+    expect(DEFAULT_AUDIO_PROVIDER_TIMEOUT_MS).toBe(120_000);
+    expect(MAX_AUDIO_PROVIDER_TIMEOUT_MS).toBe(300_000);
+    expect(MAX_FAL_POLLS).toBe(180);
+    expect(resolveAudioProviderTimeoutMs(undefined)).toBe(120_000);
+    expect(resolveAudioProviderTimeoutMs(240_000)).toBe(240_000);
+    expect(resolveAudioProviderTimeoutMs(300_000)).toBe(300_000);
+    expect(resolveAudioProviderTimeoutMs(600_000)).toBe(300_000);
+
+    const wav = makeFakeWav();
+    const timeoutSpy = vi.spyOn(AbortSignal, "timeout");
+    try {
+      const miniMaxFetch = vi.fn<typeof fetch>(async () =>
+        Response.json({ base_resp: { status_code: 0 }, data: { audio: wav.toString("hex") } }),
+      );
+      await generateMusicWithMiniMax({
+        apiKey: "mm-long-timeout-key",
+        prompt: "ambient synth pads",
+        timeoutMs: 240_000,
+        fetchImpl: miniMaxFetch,
+      });
+      expect(timeoutSpy).toHaveBeenCalledWith(240_000);
+
+      const compatFetch = vi.fn<typeof fetch>(async () =>
+        new Response(new Uint8Array(wav), { status: 200, headers: { "content-type": "audio/wav" } }),
+      );
+      await generateAudioWithOpenAiCompat({
+        kind: "music",
+        baseUrl: "https://audio.example/v1",
+        apiKey: "compat-long-timeout-key",
+        prompt: "cinematic orchestra",
+        timeoutMs: 300_000,
+        fetchImpl: compatFetch,
+      });
+      expect(timeoutSpy).toHaveBeenCalledWith(300_000);
+
+      // Verify Fal queue polling survives past the old 60-poll ceiling (completes on poll 70)
+      let statusPolls = 0;
+      const falFetch = vi.fn<typeof fetch>(async (input, init) => {
+        const url = String(input);
+        if (init?.method === "POST") {
+          return Response.json(
+            {
+              status: "IN_QUEUE",
+              request_id: "11111111-2222-4333-8444-555555555555",
+              status_url: "https://queue.fal.run/fal-ai/stable-audio-25/requests/11111111-2222-4333-8444-555555555555/status",
+              response_url: "https://queue.fal.run/fal-ai/stable-audio-25/requests/11111111-2222-4333-8444-555555555555",
+            },
+            { status: 202 },
+          );
+        }
+        if (url.endsWith("/status")) {
+          statusPolls += 1;
+          if (statusPolls < 70) {
+            return Response.json({ status: "IN_PROGRESS" });
+          }
+          return Response.json({ status: "COMPLETED" });
+        }
+        if (url.includes("/requests/11111111-2222-4333-8444-555555555555")) {
+          return Response.json({ audio_file: { url: "https://v3.fal.media/files/long-bgm.wav" } });
+        }
+        return new Response(new Uint8Array(wav), { status: 200, headers: { "content-type": "audio/wav" } });
+      });
+
+      const falRes = await generateMusicWithFal({
+        apiKey: "fal-long-poll-key",
+        prompt: "long atmospheric dungeon soundtrack",
+        timeoutMs: 260_000,
+        pollIntervalMs: 0,
+        fetchImpl: falFetch,
+      });
+      expect(statusPolls).toBe(70);
+      expect(falRes.mediaType).toBe("audio/wav");
+      expect(timeoutSpy).toHaveBeenCalledWith(260_000);
+
+      // Verify the 180-poll ceiling is enforced when a queue never finishes
+      let stalledPolls = 0;
+      const stalledFetch = vi.fn<typeof fetch>(async (_input, init) => {
+        if (init?.method === "POST") {
+          return Response.json(
+            {
+              status: "IN_QUEUE",
+              request_id: "22222222-3333-4444-8555-666666666666",
+              status_url: "https://queue.fal.run/fal-ai/stable-audio-25/requests/22222222-3333-4444-8555-666666666666/status",
+              response_url: "https://queue.fal.run/fal-ai/stable-audio-25/requests/22222222-3333-4444-8555-666666666666",
+            },
+            { status: 202 },
+          );
+        }
+        stalledPolls += 1;
+        return Response.json({ status: "IN_PROGRESS" });
+      });
+      await expect(
+        generateSfxWithFal({
+          apiKey: "fal-stalled-poll-key",
+          prompt: "endless drone",
+          pollIntervalMs: 0,
+          fetchImpl: stalledFetch,
+        }),
+      ).rejects.toThrow(/exceeded the queue polling limit/i);
+      expect(stalledPolls).toBe(MAX_FAL_POLLS);
+    } finally {
+      timeoutSpy.mockRestore();
     }
   });
 });

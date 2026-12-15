@@ -167,6 +167,16 @@ export const RuntimeEventSchema = z.discriminatedUnion("type", [
 ]);
 export type RuntimeEvent = z.infer<typeof RuntimeEventSchema>;
 
+/**
+ * Single authoritative reference-image size & count contract shared across
+ * Workbench, RPC schemas, Core image processing, and all Agent backends.
+ */
+export const MAX_REFERENCE_IMAGE_RAW_BYTES = 16 * 1024 * 1024; // 16 MiB raw binary image
+export const MAX_REFERENCE_IMAGE_BASE64_CHARS = Math.ceil(MAX_REFERENCE_IMAGE_RAW_BYTES / 3) * 4;
+export const MAX_REFERENCE_IMAGE_DATA_URL_CHARS =
+  Math.ceil((MAX_REFERENCE_IMAGE_RAW_BYTES * 4) / 3) + 4096;
+export const MAX_REFERENCE_IMAGE_ATTACHMENTS = 6;
+
 export const UserPromptImageAttachmentSchema = z
   .object({
     id: z.string().min(1).max(64),
@@ -175,7 +185,7 @@ export const UserPromptImageAttachmentSchema = z
     dataUrl: z
       .string()
       .min(20)
-      .max(12 * 1024 * 1024)
+      .max(MAX_REFERENCE_IMAGE_DATA_URL_CHARS)
       .refine(
         (v) => /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=\s]+$/i.test(v.trim()),
         "Attachment must be a valid base64 PNG/JPEG/WebP data URL",

@@ -1192,7 +1192,7 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
       op: "bg_remove", inputPath: "crop.png", keyColorHex: "#INVALID",
     })).rejects.toThrow(/invalid keyColorHex/i);
     await expect(processImageInWorkspace(ops, {
-      op: "resize", inputPath: "crop.png", width: 4096, height: 4096,
+      op: "resize", inputPath: "crop.png", width: 4097, height: 4097,
     })).rejects.toThrow(/dimensions/i);
 
     const pixels = Buffer.alloc(4 * 2 * 4);

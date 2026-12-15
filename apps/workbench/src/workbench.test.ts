@@ -743,7 +743,7 @@ describe("@pressmake/workbench M5 — CodeMirror 6, console bridge, attachments,
     stage.dispose();
   });
 
-  it("validates composer reference image attachments (MIME, data URL, max 4 cap)", () => {
+  it("validates composer reference image attachments (MIME, data URL, max 6 cap)", () => {
     const validPng = {
       id: "att-1",
       name: "ref.png",
@@ -770,15 +770,15 @@ describe("@pressmake/workbench M5 — CodeMirror 6, console bridge, attachments,
       }).ok,
     ).toBe(false);
 
-    // Enforces MAX_COMPOSER_ATTACHMENTS = 4
+    // Enforces MAX_COMPOSER_ATTACHMENTS = 6
     let list: Array<typeof validPng> = [];
     for (let i = 0; i < MAX_COMPOSER_ATTACHMENTS; i++) {
       const res = appendComposerAttachment(list, { ...validPng, id: `att-${i}` });
       expect(res.ok).toBe(true);
       if (res.ok) list = res.next as Array<typeof validPng>;
     }
-    expect(list).toHaveLength(4);
-    const overflow = appendComposerAttachment(list, { ...validPng, id: "att-5" });
+    expect(list).toHaveLength(6);
+    const overflow = appendComposerAttachment(list, { ...validPng, id: "att-7" });
     expect(overflow.ok).toBe(false);
   });
 
@@ -1642,19 +1642,30 @@ describe("@pressmake/workbench M5R — Capability-driven Providers Registry, Def
 
   it.each([
     { resource: "nodes", opts: { nodeCopies: 10_000 } },
-    { resource: "transformed vertices", opts: { nodeCopies: 64, vertexCount: 2048 } },
-    { resource: "decoded indices", opts: { nodeCopies: 2, indexCount: 66_000 } },
-    { resource: "processed triangles", opts: { nodeCopies: 128, indexCount: 1_200 } },
+    { resource: "mesh triangles", opts: { nodeCopies: 1_500, indexCount: 1_200 } },
     {
       resource: "node depth",
       opts: { nodes: Array.from({ length: 40 }, (_, i) => i === 39 ? { mesh: 0 } : { children: [i + 1] }), roots: [0] },
     },
-  ])("M11: caps total GLB viewer work for $resource before decoding geometry", ({ resource, opts }) => {
+  ])("M11: caps extreme GLB viewer work for $resource before decoding geometry", ({ resource, opts }) => {
     const glb = makeViewerGlb(opts);
     const started = performance.now();
     expect(() => parseGlbTrianglesForViewer(glb, { maxTriangles: 1 }))
       .toThrow(expect.objectContaining({ name: "GlbViewerBudgetError", resource }));
     expect(performance.now() - started).toBeLessThan(250);
+  });
+
+  it("M11/L7: parses 50k+ triangle and 130k+ vertex GLBs cleanly without throwing GlbViewerBudgetError", () => {
+    const mediumVerts = makeViewerGlb({ nodeCopies: 64, vertexCount: 2048 });
+    expect(parseGlbTrianglesForViewer(mediumVerts, { maxTriangles: 1 })).toMatchObject({
+      triangles: [expect.any(Object)],
+      truncated: true,
+    });
+    const mediumTris = makeViewerGlb({ nodeCopies: 128, indexCount: 1_200 });
+    expect(parseGlbTrianglesForViewer(mediumTris)).toMatchObject({
+      totalTriangles: 51_200,
+      truncated: false,
+    });
   });
 
   it("M11: rejects repeated roots, shared children and cycles before processing meshes", () => {
