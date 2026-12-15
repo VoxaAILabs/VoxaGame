@@ -1,6 +1,7 @@
 import {
-  Local3dProjectIdSchema, StartLocal3dRequestSchema, Local3dWorkerStartSchema, ReadLocal3dRequestSchema,
-  CancelLocal3dRequestSchema, DiscardLocal3dRequestSchema, AdoptLocal3dRequestSchema,
+  Local3dProjectIdSchema, ResolveModelSourceRequestSchema, StartLocal3dRequestSchema, Local3dWorkerStartSchema,
+  ReadLocal3dRequestSchema, ReadLocal3dOriginalRequestSchema, CancelLocal3dRequestSchema, DiscardLocal3dRequestSchema,
+  AdoptLocal3dRequestSchema,
 } from "@pressmake/protocol";
 import { mediaBlocked, creationMediaPolicy } from "@pressmake/protocol";
 import { createHash, randomUUID } from "node:crypto";
@@ -23,6 +24,7 @@ import {
   isOutsideRoot,
   probeImageBytes,
   readRegularFileBounded,
+  resolveActorPipelineBudget,
   searchAssetLibrary,
   withExclusiveWorkspaceLock,
 } from "@pressmake/core";
@@ -151,6 +153,7 @@ import {
   GLB_RUNTIME_PROFILES,
   VOXA_MAX_ANIMATION_CLIPS,
   type GlbRuntimeProfile,
+  type Model3dAssetTier,
   MediaOperationKindSchema,
   MusicGenerationRequestSchema,
   SfxGenerationRequestSchema,
@@ -1814,7 +1817,10 @@ export function registerDesktopIpc(params: {
     });
   });
   for (const [method, schema] of [
-    ["readLocal3d", ReadLocal3dRequestSchema], ["cancelLocal3d", CancelLocal3dRequestSchema],
+    ["resolveModelSource", ResolveModelSourceRequestSchema],
+    ["readLocal3d", ReadLocal3dRequestSchema],
+    ["readLocal3dOriginal", ReadLocal3dOriginalRequestSchema],
+    ["cancelLocal3d", CancelLocal3dRequestSchema],
     ["discardLocal3d", DiscardLocal3dRequestSchema],
   ] as const) {
     handle(IPC_CHANNELS[method], (_ev, raw) => {
@@ -1834,13 +1840,43 @@ export function registerDesktopIpc(params: {
     if (!params.aiRuntime) throw new Error("AI runtime is unavailable");
     return params.aiRuntime;
   };
-  const serializeModel3d = async (outcome: Model3dGenerationOutcome, profile?: GlbRuntimeProfile) => {
+  const serializeModel3d = async (
+    outcome: Model3dGenerationOutcome,
+    intake?: {
+      readonly profile?: GlbRuntimeProfile;
+      readonly assetTier?: Model3dAssetTier;
+      readonly targetPolycount?: number;
+      readonly maxTriangles?: number;
+      readonly outputPath?: string;
+    },
+  ) => {
     if (outcome.outcome !== "completed") return outcome;
     const { bytes, ...metadata } = outcome;
     const buffer = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     const payload = { ...metadata, bytes: bytes.byteLength, glbBase64: buffer.toString("base64") };
+    const profile = intake?.profile;
+    const assetTier = intake?.assetTier;
+    const baseBudget = resolveActorPipelineBudget({
+      ...(profile ? { profile } : {}),
+      ...(assetTier ? { assetTier } : {}),
+      ...(intake?.outputPath ? { outputPath: intake.outputPath } : {}),
+    });
+    const resolvedMaxTriangles =
+      intake?.maxTriangles ??
+      (intake?.targetPolycount !== undefined
+        ? Math.max(baseBudget.maxTriangles, intake.targetPolycount)
+        : undefined);
     try {
-      return { ...payload, readiness: await assessGlbRuntimeIntakeAsync(buffer, profile ? { profile } : {}) };
+      return {
+        ...payload,
+        readiness: await assessGlbRuntimeIntakeAsync(buffer, {
+          ...(profile ? { profile } : {}),
+          ...(assetTier ? { assetTier } : {}),
+          ...(assetTier === "hero" ? { budgetTier: "hero" as const } : {}),
+          ...(resolvedMaxTriangles !== undefined ? { maxTriangles: resolvedMaxTriangles } : {}),
+          ...(intake?.outputPath ? { outputPath: intake.outputPath } : {}),
+        }),
+      };
     } catch {
       // Keep a completed provider receipt recoverable even if local GLB inspection fails.
       return { ...payload, readinessUnavailable: true };
@@ -1884,11 +1920,12 @@ export function registerDesktopIpc(params: {
       ...req
     } = parsed.data;
     const collectionOptions =
-      assetProfile || posePreset || assetTier
+      assetProfile || posePreset || assetTier || req.targetPolycount !== undefined
         ? {
             ...(assetProfile ? { assetProfile } : {}),
             ...(posePreset ? { posePreset } : {}),
             ...(assetTier ? { assetTier } : {}),
+            ...(req.targetPolycount !== undefined ? { requestedPolycount: req.targetPolycount } : {}),
           }
         : undefined;
     return await withActiveSession({ projectId: req.projectId, projectSessionId }, async () => {
@@ -1933,7 +1970,11 @@ export function registerDesktopIpc(params: {
         ...mediaWait(waitSeconds),
       );
       currentSessionFor({ projectId: req.projectId, projectSessionId });
-      return await serializeModel3d(result, assetProfile);
+      return await serializeModel3d(result, {
+        ...(assetProfile ? { profile: assetProfile } : {}),
+        ...(assetTier ? { assetTier } : {}),
+        ...(req.targetPolycount !== undefined ? { targetPolycount: req.targetPolycount } : {}),
+      });
     });
   });
 
@@ -1941,6 +1982,8 @@ export function registerDesktopIpc(params: {
     const req = z.object({
       ...assetSessionFields, kind: MediaOperationKindSchema, operationId: MediaOperationIdSchema,
       assetProfile: z.enum(GLB_RUNTIME_PROFILES).optional(),
+      assetTier: Model3dAssetTierSchema.optional(),
+      targetPolycount: z.number().int().min(100).max(300_000).optional(),
       waitSeconds: mediaWaitSeconds,
     }).strict().parse(rawReq);
     return await withActiveSession(req, async () => {
@@ -1957,9 +2000,18 @@ export function registerDesktopIpc(params: {
       currentSessionFor(req);
       // Journal-persisted collectionOptions ALWAYS take precedence over legacy/compat IPC args.
       const resolvedProfile = result.collectionOptions?.assetProfile ?? req.assetProfile;
+      const resolvedAssetTier = result.collectionOptions?.assetTier ?? req.assetTier;
+      const resolvedMaxTriangles = result.collectionOptions?.maxGameTriangles;
+      const resolvedTargetPolycount = result.collectionOptions?.requestedPolycount ?? req.targetPolycount;
       return {
         ...result,
-        result: await serializeModel3d(result.result, resolvedProfile),
+        result: await serializeModel3d(result.result, {
+          ...(resolvedProfile ? { profile: resolvedProfile } : {}),
+          ...(resolvedAssetTier ? { assetTier: resolvedAssetTier } : {}),
+          ...(resolvedMaxTriangles !== undefined ? { maxTriangles: resolvedMaxTriangles } : {}),
+          ...(resolvedTargetPolycount !== undefined ? { targetPolycount: resolvedTargetPolycount } : {}),
+          ...(result.collectionOptions?.outputPath ? { outputPath: result.collectionOptions.outputPath } : {}),
+        }),
       };
     });
   });

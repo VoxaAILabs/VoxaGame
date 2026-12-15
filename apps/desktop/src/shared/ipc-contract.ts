@@ -187,8 +187,10 @@ export const IPC_CHANNELS = {
   checkWorkspacePixelArt: "pressmake:checkWorkspacePixelArt",
   synthesizeProceduralAudio: "pressmake:synthesizeProceduralAudio",
   getLocal3dCapabilities: "pressmake:getLocal3dCapabilities",
+  resolveModelSource: "pressmake:resolveModelSource",
   startLocal3d: "pressmake:startLocal3d",
   readLocal3d: "pressmake:readLocal3d",
+  readLocal3dOriginal: "pressmake:readLocal3dOriginal",
   cancelLocal3d: "pressmake:cancelLocal3d",
   discardLocal3d: "pressmake:discardLocal3d",
   adoptLocal3d: "pressmake:adoptLocal3d",
@@ -980,8 +982,10 @@ export interface MainToWorkerRpcRequest {
     | "synthesizeProceduralAudio"
     | "checkLocal3dReference"
     | "getLocal3dCapabilities"
+    | "resolveModelSource"
     | "startLocal3d"
     | "readLocal3d"
+    | "readLocal3dOriginal"
     | "cancelLocal3d"
     | "discardLocal3d"
     | "adoptLocal3d"

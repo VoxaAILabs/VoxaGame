@@ -1,13 +1,22 @@
 import { z } from "zod";
 import type { GlbRuntimeIntake } from "./media.js";
-import { assertSafeRelativePosixPath } from "./codec.js";
+import { AssetOriginModeSchema } from "./asset-production.js";
+import { BlenderLibraryRecipeIdSchema, BlenderSandboxModeSchema } from "./blender-production.js";
+import { assertSafeRelativePosixPath, isOfflineArtSourcePath } from "./codec.js";
 
 const id = z.string().min(1).max(128).regex(/^[a-zA-Z0-9_-]+$/);
 const uuid = z.string().uuid();
+const sha256 = z.string().regex(/^[a-f0-9]{64}$/);
+const sourceRefToken = z.string().regex(/^sr_[A-Za-z0-9_-]{16,64}$/);
 const session = z.object({ projectId: id, sessionId: id }).strict();
 const category = z.enum(["prop", "character", "vehicle"]);
 const number = z.number().finite().min(-1e6).max(1e6);
 const color = z.string().regex(/^#[a-fA-F0-9]{6}$/);
+const safePosixRelPath = z.string().min(1).max(400).refine(p => {
+  try { return assertSafeRelativePosixPath(p) === p; } catch { return false; }
+});
+const safeArtSourceRelPath = safePosixRelPath.refine(p => isOfflineArtSourcePath(p));
+const safeModelRelPath = safePosixRelPath.refine(p => /\.glb$/i.test(p));
 const key = z.string().regex(/^[A-Za-z][A-Za-z0-9_]{0,47}$/)
   .refine(value => !Object.hasOwn(Object.prototype, value) && value !== "prototype");
 export const Local3dOverridesSchema = z.record(key, z.union([number, color, z.boolean()]))
@@ -20,8 +29,129 @@ export const Local3dParamsSchema = z.record(key, z.discriminatedUnion("type", [
   Object.values(params).every(p => p.type !== "number" || (p.min < p.max && p.value >= p.min && p.value <= p.max)));
 export type Local3dParams = z.infer<typeof Local3dParamsSchema>;
 
+export const ModelSourceOriginSchema = z.enum(["blender", "voxa3d", "cloud", "user-upload", "unknown"]);
+export type ModelSourceOrigin = z.infer<typeof ModelSourceOriginSchema>;
+export const ModelSourceEditKindSchema = z.enum(["script_refine", "params_only", "visual_remake_only", "none"]);
+export type ModelSourceEditKind = z.infer<typeof ModelSourceEditKindSchema>;
+export const ModelSourceReasonCodeSchema = z.enum([
+  "verified_workshop_recipe",
+  "verified_blender_provenance",
+  "verified_blender_library_recipe",
+  "verified_legacy_blender_script",
+  "blend_only_no_script",
+  "inline_script_missing",
+  "script_tampered",
+  "script_incompatible",
+  "unverified_duplicate_or_copy",
+  "snapshot_disk_mismatch",
+  "missing_file",
+  "policy_blocked",
+  "cloud_generated",
+  "user_uploaded",
+  "conflicting_evidence",
+  "no_verified_evidence",
+]);
+export type ModelSourceReasonCode = z.infer<typeof ModelSourceReasonCodeSchema>;
+
+export const BlenderSourceProvenanceSchema = z.object({
+  schemaVersion: z.literal(1),
+  assetId: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/),
+  version: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/),
+  origin: z.literal("blender"),
+  track: z.literal("blender-managed"),
+  jobId: z.string().min(1).max(120),
+  jobKey: sha256,
+  slotId: z.string().min(1).max(120),
+  mode: z.enum(["sandboxed-script", "parametric-library"]),
+  originMode: AssetOriginModeSchema,
+  seed: z.number().int().refine(Number.isSafeInteger),
+  recipeId: BlenderLibraryRecipeIdSchema.optional(),
+  recipeVersion: z.string().min(1).max(120).optional(),
+  scriptRelPath: safeArtSourceRelPath.optional(),
+  scriptSourceSha256: sha256.optional(),
+  originalScriptPath: safePosixRelPath.optional(),
+  params: z.object({
+    actual: z.record(z.string(), z.unknown()),
+    supported: z.record(z.string(), z.unknown()).optional(),
+    ignored: z.array(z.string()).optional(),
+    editable: Local3dParamsSchema.optional(),
+  }).strict(),
+  inputs: z.array(z.object({
+    name: z.string().min(1).max(80),
+    relPath: safeArtSourceRelPath,
+    sha256Hex: sha256,
+    originalPath: safePosixRelPath.optional(),
+    bytes: z.number().int().nonnegative(),
+  }).strict()).max(32),
+  preserveNodes: z.array(z.string().min(1).max(200)).max(256),
+  coordinateConvention: z.object({
+    upAxis: z.enum(["Z", "Y"]),
+    forwardAxis: z.enum(["-Y", "-Z", "+Y", "+Z"]),
+    units: z.literal("meters"),
+    groundedAtZ0: z.boolean(),
+  }).strict(),
+  toolVersions: z.object({
+    blenderVersion: z.string().min(1).max(120),
+    optimizerVersion: z.string().min(1).max(120),
+    runnerVersion: z.string().min(1).max(120),
+    platform: z.string().min(1).max(64),
+  }).strict(),
+  category,
+  purpose: z.object({
+    role: z.string().min(1).max(64),
+    profile: z.string().min(1).max(64),
+    archetype: z.string().min(1).max(64).optional(),
+  }).strict(),
+  budget: z.object({
+    lod0MaxTris: z.number().int().positive(),
+    lod1MaxTris: z.number().int().positive(),
+    lod2MaxTris: z.number().int().positive(),
+    maxOutputBytes: z.number().int().positive(),
+    preserveArticulatedNodes: z.boolean(),
+  }).strict(),
+  policy: z.object({
+    policyDigest: z.string().min(1).max(256).nullable(),
+    sandboxMode: BlenderSandboxModeSchema,
+    offlineOnly: z.boolean(),
+  }).strict(),
+  source: z.object({
+    licenseProvenance: z.string().min(1).max(400),
+    originMode: AssetOriginModeSchema,
+  }).strict(),
+  artifacts: z.object({
+    primaryGlbRelPath: safePosixRelPath,
+    primaryGlbSha256Hex: sha256,
+    rawGlbRelPath: safePosixRelPath.optional(),
+    rawGlbSha256Hex: sha256.optional(),
+    rawBlendRelPath: safePosixRelPath.optional(),
+    rawBlendSha256Hex: sha256.optional(),
+    lodEntries: z.array(z.object({
+      lodTier: z.string().min(1).max(64),
+      glbRelPath: safePosixRelPath,
+      glbSha256Hex: sha256,
+      triangleCount: z.number().int().nonnegative(),
+      materialCount: z.number().int().nonnegative(),
+    }).strict()).min(1).max(64),
+    runtimeDerivatives: z.array(z.object({
+      glbRelPath: safePosixRelPath,
+      glbSha256Hex: sha256,
+      actorContractRelPath: safePosixRelPath.optional(),
+      transformSteps: z.array(z.string().min(1).max(120)).max(32).optional(),
+    }).strict()).max(32).optional(),
+    artifactDigestHex: sha256,
+  }).strict(),
+  createdAtIso: z.string().datetime(),
+}).strict();
+export type BlenderSourceProvenance = z.infer<typeof BlenderSourceProvenanceSchema>;
+
 export const Local3dCapabilityRequestSchema = session.optional();
 export const Local3dProjectIdSchema = id;
+export const ResolveModelSourceRequestSchema = session.extend({
+  relPath: safeModelRelPath,
+  sourceRev: sha256.optional(),
+}).strict();
+export type ResolveModelSourceRequest = z.infer<typeof ResolveModelSourceRequestSchema>;
+
 const snapshot = z.object({ workspaceRelPath: z.string().max(256).regex(/^assets\/.+\.(png|jpe?g|webp)$/i)
   .refine(p => { try { return assertSafeRelativePosixPath(p) === p; } catch { return false; } }) }).strict();
 const local = z.object({ sourceFilePath: z.string().min(1).max(1024).regex(/\.(png|jpe?g|webp)$/i)
@@ -32,13 +162,18 @@ const base = session.extend({
   idempotencyKey: id, category, prompt: z.string().max(8000),
   parentCandidateId: uuid.optional(),
   parentAssetRelPath: z.string().regex(/^assets\/models\/local-[a-f0-9]{32}-v1\.glb$/).optional(),
+  parentSourceRef: sourceRefToken.optional(),
   editInstruction: z.string().trim().min(1).max(4000).optional(),
   paramOverrides: Local3dOverridesSchema.optional(),
   slotContext,
 });
 function validEdit(r: z.infer<typeof base> & { referenceImage?: unknown }) {
-  if (r.parentCandidateId && r.parentAssetRelPath) return false;
-  if (r.parentCandidateId || r.parentAssetRelPath) return Boolean(r.editInstruction) !== Boolean(r.paramOverrides) &&
+  const parentCount =
+    Number(Boolean(r.parentCandidateId)) +
+    Number(Boolean(r.parentAssetRelPath)) +
+    Number(Boolean(r.parentSourceRef));
+  if (parentCount > 1) return false;
+  if (parentCount === 1) return Boolean(r.editInstruction) !== Boolean(r.paramOverrides) &&
     !(r.referenceImage && r.paramOverrides);
   return !r.editInstruction && !r.paramOverrides && Boolean(r.prompt.trim() || r.referenceImage);
 }
@@ -47,6 +182,7 @@ export const Local3dWorkerStartSchema = base.extend({ referenceImage: z.union([s
   z.object({ dataBase64: z.string().max(14_000_000).regex(/^[A-Za-z0-9+/]+={0,2}$/) }).strict(),
 ]).optional() }).refine(validEdit);
 export const ReadLocal3dRequestSchema = session.extend({ candidateId: uuid, includeGlb: z.boolean().optional() });
+export const ReadLocal3dOriginalRequestSchema = session.extend({ candidateId: uuid, includeGlb: z.boolean().optional() }).strict();
 export const CancelLocal3dRequestSchema = session.extend({ jobId: uuid });
 export const DiscardLocal3dRequestSchema = session.extend({ candidateId: uuid });
 export const AdoptLocal3dRequestSchema = DiscardLocal3dRequestSchema.extend({
@@ -56,9 +192,51 @@ export const AdoptLocal3dRequestSchema = DiscardLocal3dRequestSchema.extend({
 export type StartLocal3dRequest = z.infer<typeof StartLocal3dRequestSchema>;
 export type Local3dWorkerStart = z.infer<typeof Local3dWorkerStartSchema>;
 export type ReadLocal3dRequest = z.infer<typeof ReadLocal3dRequestSchema>;
+export type ReadLocal3dOriginalRequest = z.infer<typeof ReadLocal3dOriginalRequestSchema>;
 export type CancelLocal3dRequest = z.infer<typeof CancelLocal3dRequestSchema>;
 export type DiscardLocal3dRequest = z.infer<typeof DiscardLocal3dRequestSchema>;
 export type AdoptLocal3dRequest = z.infer<typeof AdoptLocal3dRequestSchema>;
+
+export interface ResolveModelSourceResult {
+  readonly relPath: string;
+  readonly sourceRev: string | null;
+  readonly glbSha256?: string;
+  readonly origin: ModelSourceOrigin;
+  readonly providerName?: string;
+  readonly editKind: ModelSourceEditKind;
+  readonly sourceRef?: string;
+  readonly params?: Local3dParams;
+  readonly category?: StartLocal3dRequest["category"];
+  readonly slotIds: readonly string[];
+  readonly canReplaceSlot: boolean;
+  readonly reasonCode?: ModelSourceReasonCode;
+  readonly recipeId?: string;
+}
+
+export interface Local3dRootTarget {
+  readonly assetRelPath: string;
+  readonly glbSha256: string;
+  readonly sourceRev: string;
+  readonly category: StartLocal3dRequest["category"];
+  readonly slotIds: readonly string[];
+  readonly canReplaceSlot: boolean;
+  readonly editKind: ModelSourceEditKind;
+  readonly recipeId?: string;
+}
+
+export interface Local3dOriginalResult {
+  readonly projectId: string;
+  readonly sessionId: string;
+  readonly candidateId: string;
+  readonly rootAssetRelPath: string;
+  readonly rootGlbSha256: string;
+  readonly rootSourceRev: string;
+  readonly category: StartLocal3dRequest["category"];
+  readonly slotIds: readonly string[];
+  readonly canReplaceSlot: boolean;
+  readonly stats?: Local3dStats;
+  readonly glbBase64?: string;
+}
 
 export interface Local3dModel {
   activeModelLabel?: string;
@@ -110,8 +288,11 @@ export interface Local3dCandidate extends Local3dProgress, Local3dModel {
   params?: Local3dParams;
   stats?: Local3dStats;
   before?: Local3dStats;
+  original?: Local3dStats;
   parentCandidateId?: string;
   parentAssetRelPath?: string;
+  parentSourceRef?: string;
+  rootTarget?: Local3dRootTarget;
   glbBase64?: string;
 }
 export interface StartLocal3dResult { jobId: string; candidateId: string; queued: boolean }
@@ -124,8 +305,10 @@ export interface AdoptLocal3dResult {
 }
 export interface Local3dApi {
   getLocal3dCapabilities(projectId?: string): Promise<Local3dCapabilities>;
+  resolveModelSource(req: ResolveModelSourceRequest): Promise<ResolveModelSourceResult>;
   startLocal3d(req: StartLocal3dRequest): Promise<StartLocal3dResult>;
   readLocal3d(req: ReadLocal3dRequest): Promise<Local3dCandidate>;
+  readLocal3dOriginal(req: ReadLocal3dOriginalRequest): Promise<Local3dOriginalResult>;
   cancelLocal3d(req: CancelLocal3dRequest): Promise<void>;
   discardLocal3d(req: DiscardLocal3dRequest): Promise<void>;
   adoptLocal3d(req: AdoptLocal3dRequest): Promise<AdoptLocal3dResult>;

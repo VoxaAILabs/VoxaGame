@@ -5,15 +5,19 @@ import { randomUUID } from "node:crypto";
 import { afterEach, expect, it, vi } from "vitest";
 import {
   createLocalBlenderExecutor, generateProceduralGlbBuffer, encodePngRgba, MediaJobJournal,
+  processActorGlbInWorkspace,
 } from "@pressmake/core";
 import { buildStaticHumanoidGlb } from "@pressmake/core/test-fixtures";
 import {
+  BlenderAssetJobOrderSchema, canonicalJson, isOfflineArtSourcePath,
   type BlenderAssetExecutor, type BlenderAssetJobReceipt, type BlenderCapabilityReport, type Local3dProgress,
   type Local3dWorkerStart, type CodingRunRequest, StartLocal3dRequestSchema,
 } from "@pressmake/protocol";
 import { sha256Hex } from "@pressmake/protocol/node";
 import { StudioHost, makeInitialEmptySessionSnapshot } from "../index.js";
 import { makePassingPlaytest } from "../session/handoff-playtest.fixture.js";
+import { createStagedAssetProducer } from "./creation-job-ops.js";
+import { runVerifiedAssetWriteOp } from "./asset-ops.js";
 import { local3dCapabilities } from "./local-3d-ops.js";
 import { PATCH_SNIPPET_LIMIT, parseModel, type Recipe } from "./local-3d-recipe.js";
 
@@ -538,4 +542,937 @@ it("runs verified Blender with a real syntax repair, PBR, compressed geometry an
   expect(new Set(closed.map(j => j.dbPath)).size).toBe(2);
   for (const j of closed) expect(j.isOpen()).toBe(false);
   expect((await runner.probeCapabilities()).sandboxMode).toBe("os-sandbox-verified");
+}, 120_000);
+
+function buildTestVehicleGlb(wheelScale = 1, extraNodeNames: readonly string[] = []): Buffer {
+  const cubePos = [
+    -0.5, -0.5, -0.5, 0.5, -0.5, -0.5, 0.5, 0.5, -0.5, -0.5, 0.5, -0.5,
+    -0.5, -0.5, 0.5, 0.5, -0.5, 0.5, 0.5, 0.5, 0.5, -0.5, 0.5, 0.5,
+  ];
+  const cubeIdx = [
+    0, 2, 1, 0, 3, 2, 4, 5, 6, 4, 6, 7, 0, 1, 5, 0, 5, 4,
+    3, 7, 6, 3, 6, 2, 1, 2, 6, 1, 6, 5, 0, 4, 7, 0, 7, 3,
+  ];
+  const bodyPos = [
+    -0.9, 0.35, -1.6, 0.9, 0.35, -1.6, 0.9, 1.15, -1.6, -0.9, 1.15, -1.6,
+    -0.9, 0.35, 1.6, 0.9, 0.35, 1.6, 0.9, 1.15, 1.6, -0.9, 1.15, 1.6,
+  ];
+  const chunks: Buffer[] = [];
+  let offset = 0;
+  const bufferViews: Array<{ buffer: number; byteOffset: number; byteLength: number }> = [];
+  const accessors: Array<{ bufferView: number; type: string; count: number; componentType: number; min?: number[]; max?: number[] }> = [];
+  const add = (nums: number[], type: "VEC3" | "SCALAR", min?: number[], max?: number[]) => {
+    const bytes = Buffer.alloc(nums.length * 4);
+    nums.forEach((v, i) => (type === "VEC3" ? bytes.writeFloatLE(v, i * 4) : bytes.writeUInt32LE(v, i * 4)));
+    const bufferView = bufferViews.push({ buffer: 0, byteOffset: offset, byteLength: bytes.length }) - 1;
+    chunks.push(bytes);
+    offset += bytes.length;
+    return accessors.push({
+      bufferView,
+      type,
+      count: nums.length / (type === "VEC3" ? 3 : 1),
+      componentType: type === "VEC3" ? 5126 : 5125,
+      ...(min && max ? { min, max } : {}),
+    }) - 1;
+  };
+  const bodyMesh = {
+    primitives: [{ attributes: { POSITION: add(bodyPos, "VEC3", [-0.9, 0.35, -1.6], [0.9, 1.15, 1.6]) }, indices: add(cubeIdx, "SCALAR") }],
+  };
+  const wheelMesh = {
+    primitives: [{ attributes: { POSITION: add(cubePos, "VEC3", [-0.5, -0.5, -0.5], [0.5, 0.5, 0.5]) }, indices: add(cubeIdx, "SCALAR") }],
+  };
+  const s = Number((0.36 * wheelScale).toFixed(4));
+  const nodes: Array<{ name: string; mesh: number; translation?: [number, number, number]; scale?: [number, number, number] }> = [
+    { name: "Chassis_Body", mesh: 0 },
+    { name: "Wheel_FL", mesh: 1, translation: [-0.92, s / 2, -1.05], scale: [0.24, s, s] },
+    { name: "Wheel_FR", mesh: 1, translation: [0.92, s / 2, -1.05], scale: [0.24, s, s] },
+    { name: "Wheel_RL", mesh: 1, translation: [-0.92, s / 2, 1.05], scale: [0.24, s, s] },
+    { name: "Wheel_RR", mesh: 1, translation: [0.92, s / 2, 1.05], scale: [0.24, s, s] },
+    ...extraNodeNames.map((name, idx) => ({
+      name,
+      mesh: 1,
+      translation: [0, 0.6 + idx * 0.01, 0] as [number, number, number],
+      scale: [0.1, 0.1, 0.1] as [number, number, number],
+    })),
+  ];
+  const jsonBuf = Buffer.from(JSON.stringify({
+    asset: { version: "2.0" },
+    scene: 0,
+    scenes: [{ nodes: nodes.map((_, i) => i) }],
+    nodes,
+    meshes: [bodyMesh, wheelMesh],
+    accessors,
+    bufferViews,
+    buffers: [{ byteLength: offset }],
+  }));
+  const jsonPad = Buffer.alloc((4 - (jsonBuf.length % 4)) % 4, 0x20);
+  const binBuf = Buffer.concat(chunks);
+  const binPad = Buffer.alloc((4 - (binBuf.length % 4)) % 4, 0x00);
+  const totalLength = 12 + 8 + jsonBuf.length + jsonPad.length + 8 + binBuf.length + binPad.length;
+  const header = Buffer.alloc(12);
+  header.write("glTF", 0, "ascii");
+  header.writeUInt32LE(2, 4);
+  header.writeUInt32LE(totalLength, 8);
+  const jsonHdr = Buffer.alloc(8);
+  jsonHdr.writeUInt32LE(jsonBuf.length + jsonPad.length, 0);
+  jsonHdr.write("JSON", 4, "ascii");
+  const binHdr = Buffer.alloc(8);
+  binHdr.writeUInt32LE(binBuf.length + binPad.length, 0);
+  binHdr.write("BIN\0", 4, "ascii");
+  return Buffer.concat([header, jsonHdr, jsonBuf, jsonPad, binHdr, binBuf, binPad]);
+}
+
+it("PR3 E2E: retains main-creation Blender vehicle provenance, resolves cross-session sourceRef without leaking script, refines multi-gen with root inheritance & readLocal3dOriginal, and saves new safely", async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "pm-pr3-shiro-e2e-"));
+  cleanup.push(() => rm(dir, { force: true, recursive: true }));
+  const targetDir = path.join(dir, "shiro-game");
+  const vehicleScript = [
+    "def build_shiro_gt():",
+    "    wheel_scale = PM_PARAMS['wheel_scale']",
+    "    paint_hex = PM_PARAMS['paint_hex']",
+    "    bpy.ops.mesh.primitive_cube_add(size=wheel_scale, location=(0, 0, wheel_scale / 2))",
+    "    bpy.context.object.name = 'Chassis_Body'",
+    "    # SECRET_SOURCE_MARKER_SHIRO_GT",
+    "build_shiro_gt()",
+  ].join("\n");
+  const vehicleNodes = ["Chassis_Body", "Wheel_FL", "Wheel_FR", "Wheel_RL", "Wheel_RR"];
+  let blenderRunCount = 0;
+
+  const runner: BlenderAssetExecutor = {
+    async probeCapabilities() {
+      return { ...report, supportedRecipes: ["hero-sports-car-lod0"] };
+    },
+    async runAssetJob(order, ctx) {
+      blenderRunCount++;
+      const outAbs = path.join(ctx.workspaceDir, ctx.outputRelDir);
+      await mkdir(outAbs, { recursive: true });
+      const scale = Number(order.recipeParams?.wheel_scale ?? 1);
+      const scriptText = ctx.scriptSource ?? (ctx.scriptPath ? await readFile(path.join(ctx.workspaceDir, ctx.scriptPath), "utf8") : "");
+      const bronzeBoost = scriptText.includes("BRONZE_RIMS") ? 1.08 : 1;
+      const glbBytes = buildTestVehicleGlb(scale * bronzeBoost);
+      const glbRelPath = `${ctx.outputRelDir}/${order.slotId}_lod0.glb`;
+      await writeFile(path.join(ctx.workspaceDir, glbRelPath), glbBytes);
+      return {
+        receiptVersion: 1,
+        jobKey: sha256Hex(canonicalJson([order.slotId, order.scriptSourceSha256, order.recipeParams, order.seed])),
+        jobId: order.jobId,
+        slotId: order.slotId,
+        status: "completed",
+        mode: order.mode,
+        sandboxMode: "os-sandbox-verified",
+        originMode: order.originMode,
+        blenderVersion: "5.3",
+        platform: "darwin",
+        seed: order.seed,
+        optimizerVersion: "test-opt",
+        lodEntries: [{
+          slotId: order.slotId,
+          archetype: "landmark-prop",
+          lodTier: "near-0-30m",
+          glbRelPath,
+          glbSha256Hex: sha256Hex(glbBytes),
+          textureHashes: {},
+          boundsMeters: { min: [-1, 0, -1.6], max: [1, 1.2, 1.6] },
+          pivot: [0, 0, 0],
+          triangleCount: 60,
+          materialCount: 1,
+          colliderKind: "box",
+          provenance: { track: "blender-managed", originMode: order.originMode, compilerVersion: "blender-asset-runner-v4+blender-5.3", seed: order.seed },
+        }],
+        totalBytes: glbBytes.byteLength,
+        validation: {
+          zeroExternalUris: true,
+          zeroSymlinkEscapes: true,
+          boundsFinite: true,
+          dracoVerified: false,
+          preservedNodeNames: order.preserveNodes ?? vehicleNodes,
+          animationClipsVerified: true,
+          licenseProvenance: `pressmake-sandboxed-script:${(order.scriptSourceSha256 ?? "0".repeat(64)).slice(0, 16)}:strict-original`,
+        },
+        wallTimeMs: 10,
+        reusedFromCache: false,
+        warnings: [],
+        completedAtIso: new Date().toISOString(),
+      } satisfies BlenderAssetJobReceipt;
+    },
+  };
+
+  const events: Local3dProgress[] = [];
+  const makeHost = () => new StudioHost({
+    playtest: makePassingPlaytest(),
+    blenderExecutor: runner,
+    probeLocal3dModel: async () => model,
+    onLocal3dProgress: ev => events.push(ev),
+    codingSessionFactory: () => {
+      const snapshot = makeInitialEmptySessionSnapshot();
+      return {
+        adapterKind: "mock",
+        async run(r) {
+          const parsedPrompt = JSON.parse(r.userPrompt) as { scriptHash?: string };
+          return {
+            attemptId: r.attemptId,
+            provider: "test",
+            modelId: "test-model",
+            snapshot,
+            cancelled: false,
+            inputTokens: 0,
+            outputTokens: 0,
+            costUsd: 0,
+            settled: true,
+            disposition: "settled",
+            finalText: JSON.stringify({
+              baseHash: parsedPrompt.scriptHash,
+              old: "# SECRET_SOURCE_MARKER_SHIRO_GT",
+              replacement: "# BRONZE_RIMS_UPGRADE",
+            }),
+          };
+        },
+        async awaitSettled() {},
+        async cancel() {},
+        async restore() {},
+        async exportSnapshot() { return snapshot; },
+      };
+    },
+  });
+
+  const host1 = makeHost();
+  cleanup.push(() => host1.close());
+  const created = await host1.createProject({
+    targetDir, name: "Shiro GT Race", engineId: "three-3d", skeletonId: "reedlight-post", autoBootstrapV1: false,
+  });
+  const v1 = await host1.ensureV1Bootstrapped({ projectId: created.project.projectId });
+  expect(v1?.committed).toBe(true);
+
+  // Seed manifest slot `shiro_gt` and commit a real main-creation Blender job via createStagedAssetProducer
+  const initialGlb = buildTestVehicleGlb(0.9);
+  const seedWrite = await runVerifiedAssetWriteOp(host1["opsCtx"], {
+    projectId: created.project.projectId,
+    projectSessionId: created.projectSessionId,
+    expectedRevision: 1,
+    expectedCasVersion: (await host1.getProjectState()).pointers.casVersion,
+    turnToken: "seed-shiro-slot",
+  }, "Seed Shiro GT manifest slot", async (ws) => {
+    await mkdir(path.join(ws, "assets/models"), { recursive: true });
+    await writeFile(path.join(ws, "assets/models/placeholder.glb"), initialGlb);
+    await writeFile(path.join(ws, "src/assets.manifest.json"), JSON.stringify({
+      schemaVersion: 1,
+      slots: [{
+        slotId: "shiro_gt",
+        kind: "model3d",
+        label: "Shiro GT",
+        adoptedPath: "assets/models/placeholder.glb",
+        adoptedHash: sha256Hex(initialGlb),
+        provenance: { source: "procedural", license: "cc0-procedural" },
+      }],
+    }, null, 2));
+    return "src/assets.manifest.json";
+  });
+  expect(seedWrite.committed).toBe(true);
+
+  const stateBeforeProd = await host1.getProjectState();
+  let adoptedGlbPath = "";
+  let adoptedGlbSha = "";
+  let provenanceRelPath = "";
+  let stagedJobKey = "";
+  let stagedToken = "";
+  const prodCommit = await runVerifiedAssetWriteOp(host1["opsCtx"], {
+    projectId: created.project.projectId,
+    projectSessionId: created.projectSessionId,
+    expectedRevision: stateBeforeProd.pointers.previewRev!,
+    expectedCasVersion: stateBeforeProd.pointers.casVersion,
+    turnToken: "main-blender-shiro-gt",
+  }, "Produce Shiro GT via Blender", async (ws, signal) => {
+    const ctx = host1["requireProject"]();
+    const sync = ctx.ledger.getProjectSyncState(ctx.project.projectId)!;
+    const producer = createStagedAssetProducer({
+      host: host1["opsCtx"],
+      ctx,
+      workerEpoch: sync.workerEpoch,
+      expectedCasVersion: sync.casVersion,
+      ...(sync.activeAttemptId ? { attemptId: sync.activeAttemptId } : {}),
+      ownsCandidate: () => true,
+      signal,
+    });
+    const job = await producer.produceAsset({
+      track: "blender-managed",
+      jobId: "shiro-job-1",
+      scriptSource: vehicleScript,
+      order: BlenderAssetJobOrderSchema.parse({
+        jobId: "shiro-job-1",
+        slotId: "shiro_gt",
+        mode: "sandboxed-script",
+        originMode: "strict-original",
+        seed: 2026,
+        scriptSourceSha256: sha256Hex(vehicleScript),
+        recipeParams: { wheel_scale: 1, paint_hex: "#cc2233" },
+        preserveNodes: vehicleNodes,
+      }),
+    }, ws);
+    adoptedGlbPath = job.entries[0]!.glbRelPath;
+    adoptedGlbSha = job.entries[0]!.glbSha256Hex;
+    provenanceRelPath = producer.staged.get("shiro_gt")!.provenanceRelPath!;
+    stagedJobKey = job.jobKey;
+    stagedToken = producer.staged.get("shiro_gt")!.token;
+    await producer.checkStagedAssets(ws);
+    return adoptedGlbPath;
+  }, (_res, artifact) => {
+    // Offline art-source isolation: ZERO .py or provenance files enter built runtime artifact!
+    expect(artifact.manifest.files.some(f => isOfflineArtSourcePath(f.path))).toBe(false);
+    expect(artifact.manifest.files.some(f => f.path.endsWith(".py"))).toBe(false);
+  });
+  expect(prodCommit.committed).toBe(true);
+  const manager = await host1["opsCtx"].getAssetProductionJobManager();
+  await manager.confirmStagedAdoption(
+    stagedJobKey,
+    stagedToken,
+    (await host1.getProjectState()).pointers.casVersion,
+  );
+  expect(provenanceRelPath).toMatch(/^art-source\/blender-shiro_gt\/v-[a-f0-9]{16}\/provenance\.json$/);
+  await host1.closeProject();
+
+  // Cross-session reopen with a fresh StudioHost instance!
+  const host2 = makeHost();
+  cleanup.push(() => host2.close());
+  const reopened = await host2.openProject({ projectDir: targetDir, autoBootstrapV1: false });
+  const id2 = { projectId: reopened.project.projectId, sessionId: reopened.projectSessionId };
+  const wait2 = async (candidateId: string) => {
+    await vi.waitFor(() => expect(events.some(e => e.candidateId === candidateId &&
+      ["cancelled", "failed", "preview_ready"].includes(e.stage))).toBe(true), { timeout: 60_000 });
+    return host2.readLocal3d({ ...id2, candidateId, includeGlb: true });
+  };
+
+  const runsBeforeResolve = blenderRunCount;
+  const resolved = await host2.resolveModelSource({ ...id2, relPath: adoptedGlbPath });
+  // Browsing / resolving MUST NEVER execute Blender!
+  expect(blenderRunCount).toBe(runsBeforeResolve);
+  expect(resolved).toMatchObject({
+    relPath: adoptedGlbPath,
+    glbSha256: adoptedGlbSha,
+    origin: "blender",
+    editKind: "script_refine",
+    category: "vehicle",
+    slotIds: ["shiro_gt"],
+    canReplaceSlot: true,
+    reasonCode: "verified_blender_provenance",
+  });
+  expect(resolved.sourceRef).toMatch(/^sr_[A-Za-z0-9_-]{16,64}$/);
+  expect(resolved.params?.wheel_scale).toMatchObject({ type: "number", value: 1 });
+  expect(resolved.params?.paint_hex).toMatchObject({ type: "color", value: "#cc2233" });
+  // Renderer MUST NEVER receive executable script source!
+  expect(JSON.stringify(resolved)).not.toContain("SECRET_SOURCE_MARKER_SHIRO_GT");
+  expect(JSON.stringify(resolved)).not.toContain("def build_shiro_gt");
+
+  // Generation 1 refinement via parentSourceRef
+  const gen1Start = host2.startLocal3d({
+    ...id2,
+    idempotencyKey: randomUUID(),
+    category: "vehicle",
+    prompt: "",
+    parentSourceRef: resolved.sourceRef!,
+    editInstruction: "upgrade rims to bronze",
+  });
+  const gen1 = await wait2(gen1Start.candidateId);
+  expect(gen1.stage).toBe("preview_ready");
+  expect(gen1.adoptable).toBe(true);
+  expect(gen1.before?.sha256).toBe(adoptedGlbSha);
+  expect(gen1.original?.sha256).toBe(adoptedGlbSha);
+  expect(gen1.rootTarget).toMatchObject({
+    assetRelPath: adoptedGlbPath,
+    glbSha256: adoptedGlbSha,
+    sourceRev: resolved.sourceRev,
+    category: "vehicle",
+    slotIds: ["shiro_gt"],
+    canReplaceSlot: true,
+    editKind: "script_refine",
+  });
+
+  // Generation 2 tweak on unsaved candidate (parentCandidateId) -> MUST inherit rootTarget & original!
+  const gen2Start = host2.startLocal3d({
+    ...id2,
+    idempotencyKey: randomUUID(),
+    category: "vehicle",
+    prompt: "",
+    parentCandidateId: gen1.candidateId,
+    paramOverrides: { wheel_scale: 1.3 },
+  });
+  const gen2 = await wait2(gen2Start.candidateId);
+  expect(gen2.stage).toBe("preview_ready");
+  expect(gen2.modelCalls).toBe(0);
+  expect(gen2.adoptable).toBe(true);
+  expect(gen2.before?.sha256).toBe(gen1.stats!.sha256); // "对比上一版" = Gen 1
+  expect(gen2.original?.sha256).toBe(adoptedGlbSha);     // "对比原版" = Root Shiro GT!
+  expect(gen2.rootTarget).toEqual(gen1.rootTarget);
+
+  // readLocal3dOriginal returns exact verified root original GLB snapshot!
+  const origFull = await host2.readLocal3dOriginal({ ...id2, candidateId: gen2.candidateId, includeGlb: true });
+  expect(origFull.rootAssetRelPath).toBe(adoptedGlbPath);
+  expect(origFull.rootGlbSha256).toBe(adoptedGlbSha);
+  expect(origFull.rootSourceRev).toBe(resolved.sourceRev);
+  expect(origFull.slotIds).toEqual(["shiro_gt"]);
+  expect(origFull.canReplaceSlot).toBe(true);
+  expect(origFull.stats?.sha256).toBe(adoptedGlbSha);
+  expect(sha256Hex(Buffer.from(origFull.glbBase64!, "base64"))).toBe(adoptedGlbSha);
+  const origMeta = await host2.readLocal3dOriginal({ ...id2, candidateId: gen2.candidateId, includeGlb: false });
+  expect(origMeta.glbBase64).toBeUndefined();
+  expect(origMeta.rootGlbSha256).toBe(adoptedGlbSha);
+
+  // Safe adoptLocal3d (save_new) creates a brand new file and NEVER mutates original slot or file hash!
+  const saved = await host2.adoptLocal3d({
+    ...id2,
+    candidateId: gen2.candidateId,
+    category: "vehicle",
+    expectedRevision: gen2.expectedRevision,
+    expectedCasVersion: gen2.expectedCasVersion,
+    writeToken: randomUUID(),
+  });
+  expect(saved.committed).toBe(true);
+  expect(saved.assetRelPath).toMatch(/^assets\/models\/local-[a-f0-9]{32}-v1\.glb$/);
+  expect(saved.assetRelPath).not.toBe(adoptedGlbPath);
+  expect(sha256Hex(await readFile(path.join(targetDir, adoptedGlbPath)))).toBe(adoptedGlbSha);
+  const manifestAfter = JSON.parse(await readFile(path.join(targetDir, "src/assets.manifest.json"), "utf8")) as {
+    slots: Array<{ slotId: string; adoptedPath: string; adoptedHash: string }>;
+  };
+  expect(manifestAfter.slots[0]).toMatchObject({
+    slotId: "shiro_gt",
+    adoptedPath: adoptedGlbPath,
+    adoptedHash: adoptedGlbSha,
+  });
+
+  // Stale sourceRef from previous revision MUST automatically expire after commit!
+  expect(() => host2.startLocal3d({
+    ...id2,
+    idempotencyKey: randomUUID(),
+    category: "vehicle",
+    prompt: "",
+    parentSourceRef: resolved.sourceRef!,
+    editInstruction: "stale retry",
+  })).toThrow("SOURCE_REF_EXPIRED");
+
+  // Saved workshop 3-piece suite resolves cleanly via resolveModelSource as well
+  const resolvedSaved = await host2.resolveModelSource({ ...id2, relPath: saved.assetRelPath! });
+  expect(resolvedSaved).toMatchObject({
+    origin: "blender",
+    editKind: "script_refine",
+    category: "vehicle",
+    reasonCode: "verified_workshop_recipe",
+    canReplaceSlot: false,
+  });
+  expect(resolvedSaved.sourceRef).toMatch(/^sr_/);
+}, 120_000);
+
+it("PR3 parametric-library: exposes only real supported params as params_only, blocks editInstruction, rebuilds with 0 model calls, and adopts cleanly", async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "pm-pr3-library-"));
+  cleanup.push(() => rm(dir, { force: true, recursive: true }));
+  const targetDir = path.join(dir, "lib-game");
+  const libExtraNodes = [
+    "Cockpit_Interior", "Mirror_Rearview", "Steering_Wheel", "Rear_Diffuser_Grille",
+    "Tail_Lenses", "Canopy_Laminated", "Aero_Panel_Seams", "Caliper_FL", "Caliper_FR", "Caliper_RL", "Caliper_RR",
+  ];
+  const events: Local3dProgress[] = [];
+  const runner: BlenderAssetExecutor = {
+    async probeCapabilities() {
+      return { ...report, sandboxMode: "library-only", supportedRecipes: ["hero-sports-car-lod0"] };
+    },
+    async runAssetJob(order, ctx) {
+      expect(order.mode).toBe("parametric-library");
+      expect(order.recipeId).toBe("hero-sports-car-lod0");
+      const outAbs = path.join(ctx.workspaceDir, ctx.outputRelDir);
+      await mkdir(outAbs, { recursive: true });
+      const segs = Number(order.recipeParams?.wheelSegments ?? 40);
+      const glbBytes = buildTestVehicleGlb(segs / 40, libExtraNodes);
+      const glbRelPath = `${ctx.outputRelDir}/${order.slotId}_lod0.glb`;
+      await writeFile(path.join(ctx.workspaceDir, glbRelPath), glbBytes);
+      return {
+        receiptVersion: 1,
+        jobKey: sha256Hex(canonicalJson([order.slotId, order.recipeId, order.recipeParams, order.seed])),
+        jobId: order.jobId,
+        slotId: order.slotId,
+        status: "completed",
+        mode: "parametric-library",
+        sandboxMode: "library-only",
+        originMode: order.originMode,
+        blenderVersion: "5.3",
+        platform: "darwin",
+        seed: order.seed,
+        optimizerVersion: "test-opt",
+        lodEntries: [{
+          slotId: order.slotId,
+          archetype: "landmark-prop",
+          lodTier: "near-0-30m",
+          glbRelPath,
+          glbSha256Hex: sha256Hex(glbBytes),
+          textureHashes: {},
+          boundsMeters: { min: [-1, 0, -1.6], max: [1, 1.2, 1.6] },
+          pivot: [0, 0, 0],
+          triangleCount: 80,
+          materialCount: 1,
+          colliderKind: "box",
+          provenance: { track: "blender-managed", originMode: order.originMode, compilerVersion: "blender-asset-runner-v4+blender-5.3", seed: order.seed },
+        }],
+        totalBytes: glbBytes.byteLength,
+        validation: {
+          zeroExternalUris: true,
+          zeroSymlinkEscapes: true,
+          boundsFinite: true,
+          dracoVerified: false,
+          preservedNodeNames: ["Chassis_Body", "Wheel_FL", "Wheel_FR", "Wheel_RL", "Wheel_RR", ...libExtraNodes],
+          animationClipsVerified: true,
+          licenseProvenance: "pressmake-host-library:hero-sports-car-lod0:strict-original",
+        },
+        wallTimeMs: 10,
+        reusedFromCache: false,
+        warnings: [],
+        completedAtIso: new Date().toISOString(),
+      } satisfies BlenderAssetJobReceipt;
+    },
+  };
+  const host = new StudioHost({
+    playtest: makePassingPlaytest(),
+    blenderExecutor: runner,
+    onLocal3dProgress: ev => events.push(ev),
+  });
+  cleanup.push(() => host.close());
+  const created = await host.createProject({
+    targetDir, name: "Library Car", engineId: "three-3d", skeletonId: "reedlight-post", autoBootstrapV1: false,
+  });
+  await host.ensureV1Bootstrapped({ projectId: created.project.projectId });
+  const manager = await host["opsCtx"].getAssetProductionJobManager();
+  const batch = await manager.runBatch([{
+    track: "blender-managed",
+    jobId: "lib-car-1",
+    order: BlenderAssetJobOrderSchema.parse({
+      jobId: "lib-car-1",
+      slotId: "player_car",
+      mode: "parametric-library",
+      recipeId: "hero-sports-car-lod0",
+      originMode: "strict-original",
+      seed: 9,
+      recipeParams: { subsurfLevels: 2, wheelSegments: 40, paintColor: [0.1, 0.2, 0.8], unsupportedParam: 99 },
+    }),
+  }], { adoptOnComplete: true, verifySandbox: false });
+  expect(batch.adoptedSlots).toEqual(["player_car"]);
+  const adoptedPath = batch.records[0]!.entries[0]!.glbRelPath;
+  const identity = { projectId: created.project.projectId, sessionId: created.projectSessionId };
+
+  const resolved = await host.resolveModelSource({ ...identity, relPath: adoptedPath });
+  expect(resolved).toMatchObject({
+    origin: "blender",
+    editKind: "params_only",
+    category: "vehicle",
+    recipeId: "hero-sports-car-lod0",
+    reasonCode: "verified_blender_library_recipe",
+  });
+  // ONLY real supported params exposed (no unsupportedParam!)
+  expect(Object.keys(resolved.params!).sort()).toEqual(["paintColor", "subsurfLevels", "wheelSegments"]);
+  expect(resolved.sourceRef).toMatch(/^sr_/);
+
+  // editInstruction MUST be rejected for params_only source!
+  expect(() => host.startLocal3d({
+    ...identity,
+    idempotencyKey: randomUUID(),
+    category: "vehicle",
+    prompt: "",
+    parentSourceRef: resolved.sourceRef!,
+    editInstruction: "add wings",
+  })).toThrow("PARAMS_ONLY_SOURCE");
+
+  // paramOverrides rebuild succeeds with 0 model calls even under library-only sandbox!
+  const started = host.startLocal3d({
+    ...identity,
+    idempotencyKey: randomUUID(),
+    category: "vehicle",
+    prompt: "",
+    parentSourceRef: resolved.sourceRef!,
+    paramOverrides: { wheelSegments: 48, paintColor: "#ff3322" },
+  });
+  await vi.waitFor(() => expect(events.some(e => e.candidateId === started.candidateId &&
+    ["preview_ready", "failed", "cancelled"].includes(e.stage))).toBe(true), { timeout: 30_000 });
+  const cand = await host.readLocal3d({ ...identity, candidateId: started.candidateId, includeGlb: true });
+  expect(cand.stage).toBe("preview_ready");
+  expect(cand.modelCalls).toBe(0);
+  expect(cand.adoptable).toBe(true);
+  expect(cand.params?.paintColor).toEqual({ type: "color", value: "#ff3322" });
+
+  const saved = await host.adoptLocal3d({
+    ...identity,
+    candidateId: cand.candidateId,
+    category: "vehicle",
+    expectedRevision: cand.expectedRevision,
+    expectedCasVersion: cand.expectedCasVersion,
+    writeToken: randomUUID(),
+  });
+  expect(saved.committed).toBe(true);
+  const reResolved = await host.resolveModelSource({ ...identity, relPath: saved.assetRelPath! });
+  expect(reResolved).toMatchObject({
+    origin: "blender",
+    editKind: "params_only",
+    recipeId: "hero-sports-car-lod0",
+    reasonCode: "verified_workshop_recipe",
+  });
+}, 90_000);
+
+it("PR3 security & provenance matrix: distinguishes Voxa3D/cloud/user-upload/conflict, traces .actor.json derivation, and strictly rejects missing inline scripts, .blend-only, tampered scripts, incompatible scripts, copies, duplicates, and policy revocation", async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "pm-pr3-security-"));
+  cleanup.push(() => rm(dir, { force: true, recursive: true }));
+  const targetDir = path.join(dir, "sec-game");
+  const dupDir = path.join(dir, "sec-game-clone");
+
+  const vehicleNodes = ["Chassis_Body", "Wheel_FL", "Wheel_FR", "Wheel_RL", "Wheel_RR"];
+  const validScript = [
+    "def build_car():",
+    "    s = PM_PARAMS['wheel_scale']",
+    "    bpy.ops.mesh.primitive_cube_add(size=s)",
+    "build_car()",
+  ].join("\n");
+  const incompatibleScript = [
+    "import math",
+    "def build_car():",
+    "    s = PM_PARAMS['wheel_scale']",
+    "    bpy.ops.mesh.primitive_cube_add(size=math.fabs(s))",
+    "build_car()",
+  ].join("\n");
+  const glbValid = buildTestVehicleGlb(1.0);
+  const glbIncompatible = buildTestVehicleGlb(1.1);
+  const glbVoxa = generateProceduralGlbBuffer({ preset: "crate", scale: 1.0 }).glbBuffer;
+  const glbCloud = generateProceduralGlbBuffer({ preset: "crate", scale: 1.15 }).glbBuffer;
+  const glbUpload = generateProceduralGlbBuffer({ preset: "crate", scale: 1.25 }).glbBuffer;
+  const glbConflict = generateProceduralGlbBuffer({ preset: "crate", scale: 1.35 }).glbBuffer;
+  const glbBlendOnly = generateProceduralGlbBuffer({ preset: "crate", scale: 1.45 }).glbBuffer;
+  const glbLegacyMissingInline = generateProceduralGlbBuffer({ preset: "crate", scale: 1.55 }).glbBuffer;
+  const glbArbitraryNamed = generateProceduralGlbBuffer({ preset: "crate", scale: 1.65 }).glbBuffer;
+
+  const runner: BlenderAssetExecutor = {
+    async probeCapabilities() { return report; },
+    async runAssetJob(order, ctx) {
+      const outAbs = path.join(ctx.workspaceDir, ctx.outputRelDir);
+      await mkdir(outAbs, { recursive: true });
+      const bytes = order.slotId === "incompat_car" ? glbIncompatible : glbValid;
+      const glbRelPath = `${ctx.outputRelDir}/${order.slotId}_lod0.glb`;
+      await writeFile(path.join(ctx.workspaceDir, glbRelPath), bytes);
+      return {
+        receiptVersion: 1,
+        jobKey: sha256Hex(canonicalJson([order.slotId, order.scriptSourceSha256, order.seed])),
+        jobId: order.jobId,
+        slotId: order.slotId,
+        status: "completed",
+        mode: "sandboxed-script",
+        sandboxMode: "os-sandbox-verified",
+        originMode: order.originMode,
+        blenderVersion: "5.3",
+        platform: "darwin",
+        seed: order.seed,
+        optimizerVersion: "test-opt",
+        lodEntries: [{
+          slotId: order.slotId,
+          archetype: "landmark-prop",
+          lodTier: "near-0-30m",
+          glbRelPath,
+          glbSha256Hex: sha256Hex(bytes),
+          textureHashes: {},
+          boundsMeters: { min: [-1, 0, -1.6], max: [1, 1.2, 1.6] },
+          pivot: [0, 0, 0],
+          triangleCount: 60,
+          materialCount: 1,
+          colliderKind: "box",
+          provenance: { track: "blender-managed", originMode: order.originMode, compilerVersion: "blender-asset-runner-v4+blender-5.3", seed: order.seed },
+        }],
+        totalBytes: bytes.byteLength,
+        validation: {
+          zeroExternalUris: true,
+          zeroSymlinkEscapes: true,
+          boundsFinite: true,
+          dracoVerified: false,
+          preservedNodeNames: vehicleNodes,
+          animationClipsVerified: true,
+          licenseProvenance: `pressmake-sandboxed-script:${(order.scriptSourceSha256 ?? "0".repeat(64)).slice(0, 16)}:strict-original`,
+        },
+        wallTimeMs: 5,
+        reusedFromCache: false,
+        warnings: [],
+        completedAtIso: new Date().toISOString(),
+      } satisfies BlenderAssetJobReceipt;
+    },
+  };
+
+  const host = new StudioHost({ playtest: makePassingPlaytest(), blenderExecutor: runner });
+  cleanup.push(() => host.close());
+  const created = await host.createProject({
+    targetDir, name: "Security Matrix", engineId: "three-3d", skeletonId: "reedlight-post", autoBootstrapV1: false,
+  });
+  await host.ensureV1Bootstrapped({ projectId: created.project.projectId });
+  const identity = { projectId: created.project.projectId, sessionId: created.projectSessionId };
+
+  // Record verified media journal receipts for Voxa3D, third-party cloud, and conflicting asset
+  const mediaCtx = host["opsCtx"].getMediaContext!()!;
+  mediaCtx.recordCompletedMediaJob({
+    kind: "model3d", providerId: "voxa3d", model: "voxa-v2", idempotencyKey: "op-voxa",
+    requestFingerprint: sha256Hex("op-voxa"), contentHash: sha256Hex(glbVoxa),
+    mediaType: "model/gltf-binary", outputPath: "assets/models/voxa_model.glb",
+  });
+  mediaCtx.recordCompletedMediaJob({
+    kind: "model3d", providerId: "partner-cloud-3d", model: "cloud-3d-v3", idempotencyKey: "op-cloud",
+    requestFingerprint: sha256Hex("op-cloud"), contentHash: sha256Hex(glbCloud),
+    mediaType: "model/gltf-binary", outputPath: "assets/models/cloud_model.glb",
+  });
+  mediaCtx.recordCompletedMediaJob({
+    kind: "model3d", providerId: "voxa3d", model: "voxa-v2", idempotencyKey: "op-conflict",
+    requestFingerprint: sha256Hex("op-conflict"), contentHash: sha256Hex(glbConflict),
+    mediaType: "model/gltf-binary", outputPath: "assets/models/conflict_model.glb",
+  });
+
+  // Produce two Blender jobs: one valid (trusted_car) and one incompatible (incompat_car with `import math`)
+  let validJobPath = "";
+  let incompatJobPath = "";
+  let validProvScriptPath = "";
+  const stagedToConfirm: Array<{ jobKey: string; token: string }> = [];
+  const state1 = await host.getProjectState();
+  const commit1 = await runVerifiedAssetWriteOp(host["opsCtx"], {
+    projectId: identity.projectId,
+    projectSessionId: identity.sessionId,
+    expectedRevision: state1.pointers.previewRev!,
+    expectedCasVersion: state1.pointers.casVersion,
+    turnToken: "pr3-sec-setup",
+  }, "Commit security test fixtures", async (ws, signal) => {
+    const ctx = host["requireProject"]();
+    const sync = ctx.ledger.getProjectSyncState(ctx.project.projectId)!;
+    const producer = createStagedAssetProducer({
+      host: host["opsCtx"], ctx, workerEpoch: sync.workerEpoch, expectedCasVersion: sync.casVersion,
+      ...(sync.activeAttemptId ? { attemptId: sync.activeAttemptId } : {}), ownsCandidate: () => true, signal,
+    });
+    const j1 = await producer.produceAsset({
+      track: "blender-managed", jobId: "j-valid", scriptSource: validScript,
+      order: BlenderAssetJobOrderSchema.parse({
+        jobId: "j-valid", slotId: "trusted_car", mode: "sandboxed-script", originMode: "strict-original",
+        seed: 11, scriptSourceSha256: sha256Hex(validScript), recipeParams: { wheel_scale: 1 }, preserveNodes: vehicleNodes,
+      }),
+    }, ws);
+    const j2 = await producer.produceAsset({
+      track: "blender-managed", jobId: "j-incompat", scriptSource: incompatibleScript,
+      order: BlenderAssetJobOrderSchema.parse({
+        jobId: "j-incompat", slotId: "incompat_car", mode: "sandboxed-script", originMode: "strict-original",
+        seed: 12, scriptSourceSha256: sha256Hex(incompatibleScript), recipeParams: { wheel_scale: 1 }, preserveNodes: vehicleNodes,
+      }),
+    }, ws);
+    validJobPath = j1.entries[0]!.glbRelPath;
+    incompatJobPath = j2.entries[0]!.glbRelPath;
+    validProvScriptPath = producer.staged.get("trusted_car")!.provenanceRelPath!.replace(/provenance\.json$/, "source.py");
+
+    // Create a verified .actor.json runtime derivative from validJobPath!
+    await processActorGlbInWorkspace({
+      workspaceDir: ws,
+      inputRelPath: validJobPath,
+      outputRelPath: "assets/models/trusted_car_runtime.glb",
+      role: "vehicle_prop",
+      preserveOriginalGeometry: true,
+    });
+
+    // Write additional negative & provenance fixtures into tracked workspace
+    await mkdir(path.join(ws, "assets/models"), { recursive: true });
+    await writeFile(path.join(ws, "assets/models/voxa_model.glb"), glbVoxa);
+    await writeFile(path.join(ws, "assets/models/cloud_model.glb"), glbCloud);
+    await writeFile(path.join(ws, "assets/models/user_upload.glb"), glbUpload);
+    await writeFile(path.join(ws, "assets/models/conflict_model.glb"), glbConflict);
+    await writeFile(path.join(ws, "assets/models/from_blend.glb"), glbBlendOnly);
+    await writeFile(path.join(ws, "assets/models/legacy_inline_missing.glb"), glbLegacyMissingInline);
+    await writeFile(path.join(ws, "assets/models/arbitrary_car.glb"), glbArbitraryNamed);
+    // Arbitrary same-name .py file MUST NEVER be trusted or executed!
+    await writeFile(path.join(ws, "assets/models/arbitrary_car.py"), validScript);
+    // Exact byte-for-byte copy of verified Blender GLB at a different path (no .actor.json!)
+    await writeFile(path.join(ws, "assets/models/copied_car.glb"), glbValid);
+    await writeFile(path.join(ws, "CREDITS.md"), [
+      "# Asset Credits",
+      "| `assets/models/from_blend.glb` | | See the source .blend file | | | `blend:art-source/car.blend` | |",
+    ].join("\n"));
+
+    // Add a legacy slot-adoptions entry pointing to legacy_inline_missing.glb with no provenance.json
+    const adoptionsPath = path.join(ws, "assets/slot-adoptions.json");
+    const adoptions = JSON.parse(await readFile(adoptionsPath, "utf8")) as { slots: Record<string, unknown> };
+    const legacyKey = sha256Hex("legacy-inline-job");
+    adoptions.slots.legacy_inline = {
+      slotId: "legacy_inline",
+      jobId: "legacy-inline-job",
+      jobKey: legacyKey,
+      track: "blender-managed",
+      outputRelDir: `assets/blender/jobs/legacy_inline/${legacyKey}`,
+      artifactDigestHex: sha256Hex("legacy-digest"),
+      primaryGlbRelPath: "assets/models/legacy_inline_missing.glb",
+      entries: [{
+        slotId: "legacy_inline",
+        archetype: "landmark-prop",
+        lodTier: "near-0-30m",
+        glbRelPath: "assets/models/legacy_inline_missing.glb",
+        glbSha256Hex: sha256Hex(glbLegacyMissingInline),
+        textureHashes: {},
+        boundsMeters: { min: [-1, 0, -1], max: [1, 1, 1] },
+        pivot: [0, 0, 0],
+        triangleCount: 12,
+        materialCount: 1,
+        colliderKind: "box",
+        provenance: { track: "blender-managed", originMode: "strict-original", compilerVersion: "v3", seed: 1 },
+      }],
+      adoptedAtIso: new Date().toISOString(),
+    };
+    await writeFile(adoptionsPath, JSON.stringify(adoptions, null, 2));
+
+    await writeFile(path.join(ws, "src/assets.manifest.json"), JSON.stringify({
+      schemaVersion: 1,
+      slots: [
+        { slotId: "upload_slot", kind: "model3d", label: "Upload", adoptedPath: "assets/models/user_upload.glb", adoptedHash: sha256Hex(glbUpload), provenance: { source: "user-upload", license: "user-supplied" } },
+        { slotId: "conflict_slot", kind: "model3d", label: "Conflict", adoptedPath: "assets/models/conflict_model.glb", adoptedHash: sha256Hex(glbConflict), provenance: { source: "user-upload", license: "user-supplied" } },
+        { slotId: "blend_slot", kind: "model3d", label: "Blend", adoptedPath: "assets/models/from_blend.glb", adoptedHash: sha256Hex(glbBlendOnly), provenance: { source: "user-upload", license: "See the source .blend file" } },
+      ],
+    }, null, 2));
+    stagedToConfirm.push(
+      { jobKey: j1.jobKey, token: producer.staged.get("trusted_car")!.token },
+      { jobKey: j2.jobKey, token: producer.staged.get("incompat_car")!.token },
+    );
+    return validJobPath;
+  });
+  expect(commit1.committed).toBe(true);
+  const mgr = await host["opsCtx"].getAssetProductionJobManager();
+  const postCas = (await host.getProjectState()).pointers.casVersion;
+  for (const item of stagedToConfirm) {
+    await mgr.confirmStagedAdoption(item.jobKey, item.token, postCas);
+  }
+  // Inject a legacy persisted job record (missing sourcePath -> inline script missing) directly into .pressmake/asset-production-jobs.json
+  const jobsFile = path.join(targetDir, ".pressmake/asset-production-jobs.json");
+  const jobsJson = JSON.parse(await readFile(jobsFile, "utf8")) as { jobs: Record<string, unknown> };
+  const legacyKey = sha256Hex("legacy-inline-job");
+  jobsJson.jobs[legacyKey] = {
+    jobKey: legacyKey,
+    jobId: "legacy-inline-job",
+    slotId: "legacy_inline",
+    track: "blender-managed",
+    label: "legacy_inline",
+    status: "completed",
+    outputRelDir: `assets/blender/jobs/legacy_inline/${legacyKey}`,
+    artifactDigestHex: sha256Hex("legacy-digest"),
+    entries: [{
+      slotId: "legacy_inline",
+      archetype: "landmark-prop",
+      lodTier: "near-0-30m",
+      glbRelPath: "assets/models/legacy_inline_missing.glb",
+      glbSha256Hex: sha256Hex(glbLegacyMissingInline),
+      textureHashes: {},
+      boundsMeters: { min: [-1, 0, -1], max: [1, 1, 1] },
+      pivot: [0, 0, 0],
+      triangleCount: 12,
+      materialCount: 1,
+      colliderKind: "box",
+      provenance: { track: "blender-managed", originMode: "strict-original", compilerVersion: "v3", seed: 1 },
+    }],
+    blenderReceipt: {
+      receiptVersion: 1, jobKey: legacyKey, jobId: "legacy-inline-job", slotId: "legacy_inline",
+      status: "completed", mode: "sandboxed-script", sandboxMode: "os-sandbox-verified", originMode: "strict-original",
+      blenderVersion: "5.3", platform: "darwin", seed: 1, optimizerVersion: "opt",
+      lodEntries: [{
+        slotId: "legacy_inline", archetype: "landmark-prop", lodTier: "near-0-30m",
+        glbRelPath: "assets/models/legacy_inline_missing.glb", glbSha256Hex: sha256Hex(glbLegacyMissingInline),
+        textureHashes: {}, boundsMeters: { min: [-1, 0, -1], max: [1, 1, 1] }, pivot: [0, 0, 0],
+        triangleCount: 12, materialCount: 1, colliderKind: "box",
+        provenance: { track: "blender-managed", originMode: "strict-original", compilerVersion: "v3", seed: 1 },
+      }],
+      totalBytes: glbLegacyMissingInline.byteLength,
+      validation: { zeroExternalUris: true, zeroSymlinkEscapes: true, boundsFinite: true, dracoVerified: false, preservedNodeNames: ["prop-crate"], animationClipsVerified: true, licenseProvenance: "pressmake-sandboxed-script:deadbeef:strict-original" },
+      wallTimeMs: 5, reusedFromCache: false, warnings: [], completedAtIso: new Date().toISOString(),
+    },
+    adopted: true,
+    adoptedCasVersion: postCas,
+    reusedFromCache: false,
+    updatedAtIso: new Date().toISOString(),
+  };
+  await writeFile(jobsFile, JSON.stringify(jobsJson, null, 2));
+  // Reopen so host reads the persisted job store fresh
+  await host.closeProject();
+  const reopened = await host.openProject({ projectDir: targetDir, autoBootstrapV1: false });
+  const id2 = { projectId: reopened.project.projectId, sessionId: reopened.projectSessionId };
+
+  // Positive: verified .actor.json runtime derivative resolves back to original Blender script!
+  const derivedRes = await host.resolveModelSource({ ...id2, relPath: "assets/models/trusted_car_runtime.glb" });
+  expect(derivedRes).toMatchObject({ origin: "blender", editKind: "script_refine", category: "vehicle", reasonCode: "verified_blender_provenance" });
+  expect(derivedRes.sourceRef).toMatch(/^sr_/);
+
+  // Cloud / Voxa3D / user-upload / conflict / .blend-only / missing inline / incompatible / arbitrary / copy
+  expect(await host.resolveModelSource({ ...id2, relPath: "assets/models/voxa_model.glb" })).toMatchObject({
+    origin: "voxa3d", providerName: "Voxa3D", editKind: "visual_remake_only", reasonCode: "cloud_generated",
+  });
+  expect(await host.resolveModelSource({ ...id2, relPath: "assets/models/cloud_model.glb" })).toMatchObject({
+    origin: "cloud", providerName: "partner-cloud-3d", editKind: "visual_remake_only", reasonCode: "cloud_generated",
+  });
+  expect(await host.resolveModelSource({ ...id2, relPath: "assets/models/user_upload.glb" })).toMatchObject({
+    origin: "user-upload", editKind: "visual_remake_only", reasonCode: "user_uploaded", slotIds: ["upload_slot"], canReplaceSlot: true,
+  });
+  expect(await host.resolveModelSource({ ...id2, relPath: "assets/models/conflict_model.glb" })).toMatchObject({
+    origin: "unknown", editKind: "visual_remake_only", reasonCode: "conflicting_evidence",
+  });
+  expect(await host.resolveModelSource({ ...id2, relPath: "assets/models/from_blend.glb" })).toMatchObject({
+    origin: "blender", editKind: "visual_remake_only", reasonCode: "blend_only_no_script",
+  });
+  expect(await host.resolveModelSource({ ...id2, relPath: "assets/models/legacy_inline_missing.glb" })).toMatchObject({
+    origin: "blender", editKind: "visual_remake_only", reasonCode: "inline_script_missing",
+  });
+  expect(await host.resolveModelSource({ ...id2, relPath: incompatJobPath })).toMatchObject({
+    origin: "blender", editKind: "visual_remake_only", reasonCode: "script_incompatible",
+  });
+  expect(await host.resolveModelSource({ ...id2, relPath: "assets/models/arbitrary_car.glb" })).toMatchObject({
+    origin: "unknown", editKind: "visual_remake_only", reasonCode: "no_verified_evidence",
+  });
+  expect(await host.resolveModelSource({ ...id2, relPath: "assets/models/copied_car.glb" })).toMatchObject({
+    origin: "unknown", editKind: "visual_remake_only", reasonCode: "unverified_duplicate_or_copy",
+  });
+
+  // Duplicate project MUST NOT inherit host job trust or accept Project A's sourceRef!
+  const dup = await host.duplicateProject({ sourceWorkspaceDir: targetDir, targetDir: dupDir, newName: "Cloned Security" });
+  const validBeforeDup = await host.resolveModelSource({ ...id2, relPath: validJobPath });
+  expect(validBeforeDup.editKind).toBe("script_refine");
+  expect(validBeforeDup.sourceRef).toMatch(/^sr_/);
+  await host.closeProject();
+  const openedDup = await host.openProject({ projectDir: dup.canonicalWorkspaceDir, autoBootstrapV1: false });
+  const dupId = { projectId: openedDup.project.projectId, sessionId: openedDup.projectSessionId };
+  const resolvedInDup = await host.resolveModelSource({ ...dupId, relPath: validJobPath });
+  expect(resolvedInDup).toMatchObject({ origin: "unknown", editKind: "visual_remake_only", reasonCode: "unverified_duplicate_or_copy" });
+  expect(resolvedInDup.sourceRef).toBeUndefined();
+  expect(() => host.startLocal3d({
+    ...dupId, idempotencyKey: randomUUID(), category: "vehicle", prompt: "",
+    parentSourceRef: validBeforeDup.sourceRef!, editInstruction: "cross-project replay",
+  })).toThrow("SOURCE_REF_EXPIRED");
+
+  // Reopen original project and test script tampering, same-size GLB replacement, and policy revocation!
+  await host.closeProject();
+  const re2 = await host.openProject({ projectDir: targetDir, autoBootstrapV1: false });
+  const id3 = { projectId: re2.project.projectId, sessionId: re2.projectSessionId };
+  const freshRef = await host.resolveModelSource({ ...id3, relPath: validJobPath });
+  expect(freshRef.editKind).toBe("script_refine");
+
+  // Policy revocation blocks edit and invalidates existing sourceRef
+  const ctx3 = host["requireProject"]();
+  ctx3.project.mediaPolicy = { version: 1, rules: [{ source: "local", effect: "deny", origin: "creator", evidence: "deny" }] };
+  expect(await host.resolveModelSource({ ...id3, relPath: validJobPath })).toMatchObject({
+    origin: "blender", editKind: "none", reasonCode: "policy_blocked",
+  });
+  expect(() => host.startLocal3d({
+    ...id3, idempotencyKey: randomUUID(), category: "vehicle", prompt: "",
+    parentSourceRef: freshRef.sourceRef!, editInstruction: "after policy deny",
+  })).toThrow("POLICY_BLOCKED");
+  delete ctx3.project.mediaPolicy;
+
+  // Script tampering on disk -> script_tampered, no sourceRef!
+  const absScript = path.join(targetDir, validProvScriptPath);
+  const origScriptBytes = await readFile(absScript);
+  await writeFile(absScript, origScriptBytes.toString("utf8") + "\n# tampered");
+  const tamperedRes = await host.resolveModelSource({ ...id3, relPath: validJobPath });
+  expect(tamperedRes).toMatchObject({ origin: "blender", editKind: "visual_remake_only", reasonCode: "script_tampered" });
+  expect(tamperedRes.sourceRef).toBeUndefined();
+  await writeFile(absScript, origScriptBytes);
+
+  // Same-size disk replacement of GLB -> snapshot_disk_mismatch, no sourceRef!
+  const absGlb = path.join(targetDir, validJobPath);
+  const origGlbBytes = await readFile(absGlb);
+  const sameSizeModified = Buffer.from(origGlbBytes);
+  sameSizeModified[sameSizeModified.length - 1] = sameSizeModified[sameSizeModified.length - 1]! ^ 0xff;
+  expect(sameSizeModified.byteLength).toBe(origGlbBytes.byteLength);
+  await writeFile(absGlb, sameSizeModified);
+  const sameSizeRes = await host.resolveModelSource({ ...id3, relPath: validJobPath });
+  expect(sameSizeRes).toMatchObject({ origin: "unknown", editKind: "visual_remake_only", reasonCode: "snapshot_disk_mismatch" });
+  expect(sameSizeRes.sourceRef).toBeUndefined();
 }, 120_000);
