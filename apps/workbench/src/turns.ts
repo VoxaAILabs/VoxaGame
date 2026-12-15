@@ -26,7 +26,7 @@ import {
   MAX_COMPOSER_ATTACHMENTS,
 } from "./composer-attachments.js";
 import { parseDirectTuning, parseZeroKeyTuning } from "./creator-flow.js";
-import { tr, tt } from "./i18n/runtime-locale.js";
+import { isEnLocale, tr, tt } from "./i18n/runtime-locale.js";
 import {
   PromptQueueController,
   RetryAfterController,
@@ -322,7 +322,7 @@ export function projectPostCommitDraftHandoff(input: {
       draftToSync: {},
       unapplied: {},
       notices: [
-        `v${revision} 已保存且可正常试玩，但草稿会话同步失败，无法确认旧滑条草稿的状态${suffix}。`,
+        tr(`v${revision} 已保存且可正常试玩，但草稿会话同步失败，无法确认旧滑条草稿的状态${suffix}。`, `v${revision} is playable. Draft sync failed, so previous slider settings could not be confirmed.`),
       ],
     };
   }
@@ -340,7 +340,7 @@ export function projectPostCommitDraftHandoff(input: {
       draftToSync: {},
       unapplied: extractUnappliedParamConflicts(handoff.conflicts),
       notices: [
-        `v${revision} 已保存且可正常试玩，但编辑器草稿会话未能恢复${reasonPart}。${archivePart}`.trim(),
+        tr(`v${revision} 已保存且可正常试玩，但编辑器草稿会话未能恢复${reasonPart}。${archivePart}`.trim(), `v${revision} is playable. The editor could not reopen your draft.`),
       ],
     };
   }
@@ -354,7 +354,7 @@ export function projectPostCommitDraftHandoff(input: {
       draftToSync,
       unapplied: {},
       notices: Object.keys(draftToSync).length > 0
-        ? ["已保留并迁移独立滑条草稿到新版，支持撤销与重启恢复。"]
+        ? [tr("已保留并迁移独立滑条草稿到新版，支持撤销与重启恢复。", "Slider settings carried over. You can undo them or restore them after restarting.")]
         : [],
     };
   }
@@ -366,7 +366,7 @@ export function projectPostCommitDraftHandoff(input: {
       const labels = replayedKeys.map(
         (key) => previousSpecs.find((item) => item.key === key)?.label ?? key,
       );
-      notices.push(`已保留未冲突的独立滑条草稿（${labels.join("、")}）。`);
+      notices.push(tr(`已保留未冲突的独立滑条草稿（${labels.join("、")}）。`, "Compatible slider settings carried over."));
     }
     const conflictItems = handoff.conflicts.slice(0, 8).map((conflict) =>
       formatConflictLabel(conflict, previousSpecs),
@@ -377,13 +377,13 @@ export function projectPostCommitDraftHandoff(input: {
       ? `（归档快照：.pressmake/creator-session/${handoff.archivedJournalFile}）`
       : "";
     if (!archiveRef) {
-      notices.push("旧草稿与新版存在冲突，未能确认可恢复的归档快照。");
+      notices.push(tr("旧草稿与新版存在冲突，未能确认可恢复的归档快照。", "The draft conflicts with this version. No backup could be confirmed."));
     } else if (conflictItems.length > 0) {
       notices.push(
-        `以下草稿与新版冲突，已归档保护而未覆盖新版${archiveRef}：${conflictItems.join("、")}。`,
+        tr(`以下草稿与新版冲突，已归档保护而未覆盖新版${archiveRef}：${conflictItems.join("、")}。`, "Conflicting draft changes were archived. Your new version is intact."),
       );
     } else {
-      notices.push(`旧草稿与新版存在冲突，已归档保护而未覆盖新版${archiveRef}。`);
+      notices.push(tr(`旧草稿与新版存在冲突，已归档保护而未覆盖新版${archiveRef}。`, "The conflicting draft was archived. Your new version is intact."));
     }
     return {
       draftToSync,
@@ -2592,7 +2592,7 @@ export function createTurnController(context: TurnControllerContext) {
     turnState.liveStreamText = "";
     localState.liveThinkingChars = 0;
     turnState.liveStreamSteps = [initialLabel];
-    context.stream.expandLiveTimeline();
+    context.stream.expandLiveTimeline(false);
     turnState.liveTimeline = [
       {
         id: `step-${now}-0`,
@@ -2996,11 +2996,14 @@ export function createTurnController(context: TurnControllerContext) {
             (!approvingLockedRules && !context.settings.isAiReady())) return;
       }
       if (opts?.retryAttempt === undefined && !isExplicitRetry && opts?.beforeSubmit && !opts.beforeSubmit()) return;
-      if (opts?.onStarted || opts?.onAttemptStarted) {
+      const continuation = opts?.resumeCandidateBaseline?.attemptId;
+      if (opts?.onStarted || opts?.onAttemptStarted || continuation) {
         pendingComposerTurn = {
           turnToken,
-          onStarted: opts.onStarted ?? (() => {}),
-          ...(opts.onAttemptStarted ? { onAttemptStarted: opts.onAttemptStarted } : {}),
+          onStarted: () => {
+            if (!continuation || !context.stream.markResumed(continuation)) opts?.onStarted?.();
+          },
+          ...(opts?.onAttemptStarted ? { onAttemptStarted: opts.onAttemptStarted } : {}),
         };
       }
       const effectiveEffortMode: TurnEffortMode = creatorPolicies?.autoEffortMode ? "auto" : localState.composerEffortMode;
@@ -3099,7 +3102,7 @@ export function createTurnController(context: TurnControllerContext) {
           context.tuning.renderTuningPanel();
           stageState.aiRevisionDraft = { revision, unapplied: draft };
           if (Object.keys(draft).length) {
-            draftNotices.push("当前编辑器无法验证草稿迁移。旧滑条值未应用到新版。");
+            draftNotices.push(tr("当前编辑器无法验证草稿迁移。旧滑条值未应用到新版。", "Could not verify the draft. Previous slider values were left out of this version."));
           }
         } else {
           // Legacy fallback only when CreatorSession IPC is completely absent on the host bridge.
@@ -3107,14 +3110,14 @@ export function createTurnController(context: TurnControllerContext) {
           const unapplied = context.tuning.syncDraftFromSnapshot(draft);
           context.tuning.renderTuningPanel();
           stageState.aiRevisionDraft = { revision, unapplied };
-          if (tuningState.dirtyKeys.size) draftNotices.push("已保留滑条草稿。试玩新版时会继续使用这些值。");
+          if (tuningState.dirtyKeys.size) draftNotices.push(tr("已保留滑条草稿。试玩新版时会继续使用这些值。", "Your slider settings will carry over when you play this version."));
           const incompatible = Object.entries(unapplied);
           if (incompatible.length) {
             const values = incompatible.map(([key, value]) => {
               const spec = snap.config?.specs.find((item) => item.key === key);
               return `${spec?.label ?? key} ${formatSpecValue(value, spec?.type === "number" ? spec.unit : undefined)}`;
             });
-            draftNotices.push(`新版无法应用这部分草稿。撤回本次修改可恢复：${values.join("、")}。`);
+            draftNotices.push(tr(`新版无法应用这部分草稿。撤回本次修改可恢复：${values.join("、")}。`, `Undo this change to recover ${values.length} incompatible draft settings.`));
           }
         }
         context.revisions.resetDiffComparison();
@@ -3138,14 +3141,20 @@ export function createTurnController(context: TurnControllerContext) {
           : res.reusedCandidatePlaytest
             ? tr("复用已验证试玩", "Reused verified playtest")
             : undefined;
-        const details = [playing ? tr(`v${revision} 已可试玩，当前这局正在继续。`, `v${revision} is ready to play; your current run continues.`) : "", ...draftNotices, usageNote]
-          .filter(Boolean).join(" ");
+        const mounted = stage.getCurrentPreview();
+        const legacyRun = playing && mounted && !mounted.artifactDigestHex && !mounted.isDraft &&
+          mounted.projectSessionId === origSessionId && mounted.revision !== revision;
+        const details = [
+          legacyRun ? tr(`v${revision} 已可试玩，当前这局正在继续。`, `v${revision} is ready. Your current game continues.`) : "",
+          ...draftNotices,
+        ].filter(Boolean).join(" ");
         context.stream.addNote(
           "agent",
           `${res.assistantMessage || res.revision.summary}${repairNote}`,
           {
             ...settledTimeline,
             aiRevision: revision,
+            ...(usageNote ? { traceText: usageNote } : {}),
             ...(details ? { subtext: details } : {}),
             ...(res.generatedImages?.length ? { images: res.generatedImages } : {}),
           },
@@ -3216,6 +3225,7 @@ export function createTurnController(context: TurnControllerContext) {
             const { candidateSourceRev, ...baseline } = res.resumableCandidate;
             context.stream.addNote("agent", copy.text, {
               ...settledTimeline,
+              interruptedAttemptId: baseline.attemptId,
               ...(copy.subtext ? { subtext: copy.subtext } : {}),
               ...(copy.actionLabel ? { actionLabel: copy.actionLabel } : {}),
               onAction: () => {
@@ -3324,6 +3334,7 @@ export function createTurnController(context: TurnControllerContext) {
             ...settledTimeline,
             aiErrorDiagnosis: aiDiag,
             retryAction: retry.retryAction,
+            ...(resumable ? { interruptedAttemptId: resumable.attemptId } : {}),
             ...(resumeAction ? { resumeAction } : {}),
           });
         }
@@ -4040,6 +4051,10 @@ export function createTurnController(context: TurnControllerContext) {
     });
     dom.btnCancelAutoRetry.addEventListener("click", () => cancelVisibleRetry());
     const localizeToolCall = (toolName: string, rawTarget?: string): { label: string; displayTarget?: string } => {
+      if (isEnLocale()) {
+        const label = toolName.replace(/^pressmake_/, "").replace(/_/g, " ").replace(/([a-z])([A-Z])/g, "$1 $2").toLowerCase();
+        return { label: label.charAt(0).toUpperCase() + label.slice(1), ...(rawTarget ? { displayTarget: rawTarget } : {}) };
+      }
       const parts = rawTarget ? rawTarget.split(" · ") : [];
       const actionHead = parts[0]?.trim();
       const actionDetail = parts.length > 1 ? parts.slice(1).join(" · ").trim() || undefined : undefined;
@@ -4322,12 +4337,13 @@ export function createTurnController(context: TurnControllerContext) {
                 shell.isSyncPendingSnapshot(latest) ||
                 projectState.snapshot?.projectSessionId !== snap.projectSessionId || turnState.isMutatingTurn) return;
             stageState.aiPreviewPending = true;
-            context.stream.addNote("agent", tr(`v${revision} 已可试玩，当前对局继续。`,
-              `v${revision} is ready. Your current game continues.`), {
+            context.stream.addNote("agent", tr(`v${revision} 已完成后台精修。`, `Background refinement finished for v${revision}.`), {
               aiRevision: revision, actionLabel: tr("切换新版", "Play update"),
               onAction: () => {
                 if (shell.isCurrentWorkspaceRevision(latest)) void context.preview.mountPreviewRevision({
                   projectSessionId: snap.projectSessionId, revision, captureFreeze: true,
+                }).catch(() => {
+                  if (shell.isCurrentWorkspaceRevision(latest)) shell.showToast(tr(`无法打开 v${revision}`, `Could not open v${revision}`));
                 });
               },
             });
@@ -4502,7 +4518,7 @@ export function createTurnController(context: TurnControllerContext) {
           turnState.liveTimeline.push({
             id: `build-${now}-${turnState.liveTimeline.length}`,
             kind: "build",
-            label: "构建与打包游戏",
+            label: tr("构建与打包游戏", "Build game"),
             status: "running",
             startedAtMs: now,
           });
@@ -4522,15 +4538,15 @@ export function createTurnController(context: TurnControllerContext) {
         if (runningBuild) {
           runningBuild.status = ok ? "done" : "error";
           if (durationMs !== undefined) runningBuild.durationMs = durationMs;
-          runningBuild.summary = ok ? (digest ? `构建通过 · ${digest}` : "构建通过") : "构建编译失败";
+          runningBuild.summary = ok ? tr("构建通过", "Build passed") + (digest ? ` · ${digest}` : "") : tr("构建编译失败", "Build failed");
         } else {
           turnState.liveTimeline.push({
             id: `build-fin-${now}`,
             kind: "build",
-            label: "构建与打包游戏",
+            label: tr("构建与打包游戏", "Build game"),
             status: ok ? "done" : "error",
             ...(durationMs !== undefined ? { durationMs } : {}),
-            summary: ok ? "构建通过" : "构建编译失败",
+            summary: ok ? tr("构建通过", "Build passed") : tr("构建编译失败", "Build failed"),
             startedAtMs: now,
           });
         }
@@ -4547,7 +4563,7 @@ export function createTurnController(context: TurnControllerContext) {
           turnState.liveTimeline.push({
             id: `playtest-${now}-${turnState.liveTimeline.length}`,
             kind: "playtest",
-            label: "双视口自动试玩验收",
+            label: tr("双视口自动试玩验收", "Desktop and touch playtest"),
             status: "running",
             startedAtMs: now,
           });
@@ -4565,7 +4581,10 @@ export function createTurnController(context: TurnControllerContext) {
         const runningPt = [...turnState.liveTimeline]
           .reverse()
           .find((s) => s.kind === "playtest" && s.status === "running");
-        const summary = `断言 ${passedCount}/${totalCount}${promotable ? " 全部通过" : " 未通过"}`;
+        const summary = tr(
+          `断言 ${passedCount}/${totalCount}${promotable ? " 全部通过" : " 未通过"}`,
+          `${passedCount}/${totalCount} checks passed${promotable ? "" : " · Playtest failed"}`,
+        );
         if (runningPt) {
           runningPt.status = promotable ? "done" : "error";
           if (durationMs !== undefined) runningPt.durationMs = durationMs;
@@ -4574,7 +4593,7 @@ export function createTurnController(context: TurnControllerContext) {
           turnState.liveTimeline.push({
             id: `playtest-fin-${now}`,
             kind: "playtest",
-            label: "双视口自动试玩验收",
+            label: tr("双视口自动试玩验收", "Desktop and touch playtest"),
             status: promotable ? "done" : "error",
             ...(durationMs !== undefined ? { durationMs } : {}),
             summary,
@@ -4622,7 +4641,7 @@ export function createTurnController(context: TurnControllerContext) {
         const activeThinking = [...turnState.liveTimeline]
           .reverse()
           .find((s) => s.kind === "thinking" && s.status === "running");
-        const thinkLabel = `深度思考（已推演 ${formatCompactTokens(ev.thinkingChars)} 字）`;
+        const thinkLabel = tr(`深度思考（已推演 ${formatCompactTokens(ev.thinkingChars)} 字）`, `Thinking (${formatCompactTokens(ev.thinkingChars)} characters)`);
         if (activeThinking) {
           activeThinking.label = thinkLabel;
           if (snippet) activeThinking.snippet = snippet;
@@ -4776,9 +4795,9 @@ export function createTurnController(context: TurnControllerContext) {
         turnState.liveTimeline.push({
           id: `asset-${now}-${turnState.liveTimeline.length}`,
           kind: "asset",
-          label: isAudio ? "已生成音频素材" : "已生成图像素材",
+          label: isAudio ? tr("已生成音频素材", "Generated audio") : tr("已生成图像素材", "Generated image"),
           ...(filename ? { target: filename } : {}),
-          ...(source ? { summary: `来源：${source}` } : {}),
+          ...(source ? { summary: tr(`来源：${source}`, `Source: ${source}`) } : {}),
           status: "done",
           startedAtMs: now,
         });
@@ -4788,7 +4807,7 @@ export function createTurnController(context: TurnControllerContext) {
       }
 
       if ((type === "plan_proposed" || type === "questionnaire_requested") && turnState.isMutatingTurn) {
-        const label = type === "plan_proposed" ? "已生成执行方案" : "已生成澄清问题";
+        const label = type === "plan_proposed" ? tr("已生成执行方案", "Plan ready") : tr("已生成澄清问题", "Questions ready");
         finalizeRunningTimelineSteps("done");
         turnState.liveStreamSteps.push(label);
         turnState.liveTimeline.push({
@@ -4806,13 +4825,13 @@ export function createTurnController(context: TurnControllerContext) {
       if (type === "ai_repair_started" && turnState.isMutatingTurn) {
         const round = Number(ev.repairAttempt ?? 1);
         const reason = typeof ev.reason === "string" ? ev.reason : undefined;
-        turnState.activeTurnPhase = `自动修复（第 ${round} 次）`;
+        turnState.activeTurnPhase = tr(`自动修复（第 ${round} 次）`, `Repairing (round ${round})`);
         finalizeRunningTimelineSteps("done");
         turnState.liveStreamSteps.push(`检测到问题，自动修复第 ${round} 次`);
         turnState.liveTimeline.push({
           id: `repair-${now}-${round}`,
           kind: "repair",
-          label: `自动定向修复（第 ${round} 轮）`,
+          label: tr(`自动定向修复（第 ${round} 轮）`, `Targeted repair (round ${round})`),
           ...(reason ? { summary: reason } : {}),
           status: "running",
           startedAtMs: now,

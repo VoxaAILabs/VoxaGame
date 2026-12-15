@@ -22,6 +22,7 @@ import {
   type CraftVerifyStatus,
 } from "./creator-craft/index.js";
 import {
+  RevisionEvidenceCache,
   auditedActionEvidenceFrames,
   buildPlaytestPolishPrompt,
   evidenceFrameLabel,
@@ -30,6 +31,8 @@ import {
   type SummarizeRevisionEvidenceOptions,
   type VisualCriticDefectItem,
 } from "./evidence.js";
+import { createStreamNavigation, formatStreamDuration, splitStreamText } from "./creator-craft/stream-chrome.js";
+import { isSafeImageDataUrl } from "./live-growth/types.js";
 import { projectSafeStreamingText, renderSafeMarkdown, sanitizeLocalPathsForDisplay } from "./markdown.js";
 import type { SettingsModalTab } from "./settings-modal.js";
 import type { StreamNote, TurnTimelineStep } from "./state.js";
@@ -41,30 +44,25 @@ import type { RevisionEvidenceResponse, StudioProjectSnapshot } from "./types.js
 
 export function formatRunTraceHeadline(
   status: "done" | "error" | "cancelled" | "limit_reached",
-  stepCount: number,
-  lastStepLabel?: string,
+  _stepCount: number,
+  _lastStepLabel?: string,
 ): string {
-  if (status === "error") {
-    return tr(
-      `执行过程（未通过：${lastStepLabel || "已终止"}）`,
-      `Run Trace (Failed: ${lastStepLabel || "Stopped"})`,
-    );
-  }
+  if (status === "error") return tr("未能完成", "Couldn’t finish");
   if (status === "limit_reached") {
     return tt("stream.trace.limitReached");
   }
   if (status === "cancelled") {
     return tt("stream.trace.cancelled");
   }
-  return tr(
-    `思考与工具轨迹（共 ${stepCount} 步）`,
-    `Thinking & Tool Trace (${stepCount} step${stepCount === 1 ? "" : "s"})`,
-  );
+  return tr("创作完成", "Creation complete");
 }
+
+type Revision = StudioProjectSnapshot["revisions"][number];
+type StreamEntry = StreamNote & { interruptedAttemptId?: string; resumed?: boolean; traceText?: string };
 
 type StreamViewContext = Pick<WorkbenchAppContext,
   "assets" | "desktop" | "dom" | "preview" | "projects" | "revisions" | "settings" | "shell" | "stage"
-  | "state" | "tuning" | "turns"
+  | "state" | "tuning" | "turns" | "liveGrowth"
 >;
 
 export function createPlanDirectorSpecElement(
@@ -281,6 +279,7 @@ export function createStreamView(context: StreamViewContext) {
     stage: stageState,
   } = state;
 
+  const navigation = createStreamNavigation(dom.chatScroll);
   const localState = {
     boundProjectSessionId: null as string | null,
     fencedLiveTurnToken: null as string | null,
@@ -288,13 +287,19 @@ export function createStreamView(context: StreamViewContext) {
     restoredInterruptedTurn: null as InterruptedTurnSummary | null,
     dismissedInterruptedAttemptIds: new Set<string>(),
     restoredChatHistorySeq: 0,
-    streamNotes: [] as StreamNote[],
-    liveTimelineExpanded: true,
+    streamNotes: [] as StreamEntry[],
+    liveTimelineExpanded: false,
     liveTimelineFollowBottom: true,
     liveTimelineScrollTop: 0,
     expandedTimelineNoteIds: new Set<string>(),
-    expandedTurnVerifyNoteIds: new Set<string>(),
-    turnVerifyEvidenceCache: new Map<string, RevisionEvidenceResponse>(),
+    evidence: new RevisionEvidenceCache(evicted => {
+      for (const { sessionId: key } of evicted) {
+        localState.requestedEvidence.delete(key);
+        localState.publishReady.delete(key);
+      }
+    }),
+    requestedEvidence: new Set<string>(),
+    publishReady: new Set<string>(),
     staleFailureAttemptIds: new Set<string>(),
     questionnaireAnswersById: new Map<string, Record<string, string | string[]>>(),
     submittedQuestionnaireIds: new Set<string>(),
@@ -312,8 +317,10 @@ export function createStreamView(context: StreamViewContext) {
     localState.restoredChatHistorySeq++;
     localState.streamNotes = [];
     localState.expandedTimelineNoteIds.clear();
-    localState.expandedTurnVerifyNoteIds.clear();
-    localState.turnVerifyEvidenceCache.clear();
+    localState.evidence.clear();
+    localState.requestedEvidence.clear();
+    localState.publishReady.clear();
+    navigation.reset();
     localState.questionnaireAnswersById.clear();
     localState.submittedQuestionnaireIds.clear();
     localState.approvedPlanIds.clear();
@@ -339,7 +346,9 @@ export function createStreamView(context: StreamViewContext) {
     text: string,
     opts?: Partial<
       Pick<
-        StreamNote,
+        StreamEntry,
+        | "interruptedAttemptId"
+        | "traceText"
         | "subtext"
         | "aiRevision"
         | "images"
@@ -390,12 +399,18 @@ export function createStreamView(context: StreamViewContext) {
         }
       }
     }
+    const streamedTrace = opts?.timeline && turnState.liveStreamText
+      ? splitStreamText(turnState.liveStreamText).trace : "";
+    const traceText = [streamedTrace && !text.includes(streamedTrace) ? streamedTrace : "", opts?.traceText]
+      .filter(Boolean).join("\n");
     const id = `n-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     localState.streamNotes.push({
       id,
       role,
       text,
       ...(opts?.subtext ? { subtext: opts.subtext } : {}),
+      ...(opts?.interruptedAttemptId ? { interruptedAttemptId: opts.interruptedAttemptId } : {}),
+      ...(traceText ? { traceText } : {}),
       ...(opts?.aiRevision !== undefined ? { aiRevision: opts.aiRevision } : {}),
       ...(opts?.images?.length ? { images: opts.images } : {}),
       ...(opts?.userAttachments?.length ? { userAttachments: opts.userAttachments } : {}),
@@ -438,6 +453,27 @@ export function createStreamView(context: StreamViewContext) {
       }
     }
     renderStream();
+  }
+
+  // Only an accepted continuation consumes the controls. An unavailable engine,
+  // failed attachment read or preflight rejection must leave them usable.
+  function markResumed(attemptId: string): boolean {
+    const interrupted = localState.restoredInterruptedTurn;
+    const note = localState.streamNotes.find(item => item.interruptedAttemptId === attemptId);
+    if (!note && interrupted?.attemptId !== attemptId) return false;
+    if (note) {
+      note.resumed = true;
+      localState.expandedTimelineNoteIds.delete(note.id);
+    } else if (interrupted?.attemptId === attemptId) {
+      localState.streamNotes.push({
+        id: "resumed-" + attemptId, role: "agent", text: interrupted.prompt, resumed: true,
+        interruptedAttemptId: attemptId,
+      });
+    }
+    if (interrupted?.attemptId === attemptId) localState.restoredInterruptedTurn = null;
+    localState.dismissedInterruptedAttemptIds.add(attemptId);
+    renderStream();
+    return true;
   }
 
   function removeNoteBySubmissionKey(submissionKey: string): void {
@@ -651,13 +687,20 @@ export function createStreamView(context: StreamViewContext) {
     renderSafeMarkdown(container, text, openSafeExternalLink);
   }
 
-  function formatLiveTimerWithActivity(elapsedSec: number): string {
-    const base = formatElapsedShort(elapsedSec);
-    const lastMs = turnState.lastActivityAtMs;
-    if (!lastMs) return base;
-    const idleSec = Math.max(0, Math.floor((Date.now() - lastMs) / 1000));
-    if (idleSec < 5) return `${base} · ${tr("刚刚活跃", "active now")}`;
-    return `${base} · ${tr(`${formatElapsedShort(idleSec)}前活跃`, `active ${formatElapsedShort(idleSec)} ago`)}`;
+  function safeDetail(text: string): string {
+    return scrubCredentialPatterns(sanitizeLocalPathsForDisplay(text));
+  }
+
+  function localizedDetail(text: string, fallback: string): string {
+    return getActiveWorkbenchLocale() === "en-US" && /[\u3400-\u9fff\u3000-\u303f\uff00-\uffef]/.test(text)
+      ? fallback : text;
+  }
+
+  function traceBlock(text: string): HTMLElement {
+    const pre = document.createElement("pre");
+    pre.className = "stream-trace";
+    pre.textContent = safeDetail(text);
+    return pre;
   }
 
   async function refreshChatHistory(snap: StudioProjectSnapshot): Promise<void> {
@@ -734,10 +777,10 @@ export function createStreamView(context: StreamViewContext) {
 
     const lbl = document.createElement("span");
     lbl.className = "timeline-step-label";
-    lbl.textContent = sanitizeLocalPathsForDisplay(step.label) || tr("处理中", "Working");
+    lbl.textContent = localizedDetail(safeDetail(step.label), tr("处理中", "Working")) || tr("处理中", "Working");
     top.append(icon, lbl);
 
-    const safeTarget = step.target ? sanitizeLocalPathsForDisplay(step.target) : "";
+    const safeTarget = step.target ? safeDetail(step.target) : "";
     if (safeTarget) {
       const tgt = document.createElement("span");
       tgt.className = "timeline-step-target";
@@ -765,8 +808,8 @@ export function createStreamView(context: StreamViewContext) {
 
     row.appendChild(top);
 
-    const rawDetailText = step.summary || step.snippet;
-    const detailText = rawDetailText ? sanitizeLocalPathsForDisplay(rawDetailText) : "";
+    const rawDetailText = [...new Set([step.summary, step.snippet].filter(Boolean))].join("\n");
+    const detailText = rawDetailText ? safeDetail(rawDetailText) : "";
     if (detailText) {
       const det = document.createElement("div");
       det.className = "timeline-step-detail";
@@ -778,7 +821,7 @@ export function createStreamView(context: StreamViewContext) {
 
   function createTimelineCardElement(opts: {
     steps: readonly TurnTimelineStep[];
-    isLive: boolean;
+    trace: string;
     expanded: boolean;
     headline: string;
     elapsedSec: number;
@@ -786,7 +829,7 @@ export function createStreamView(context: StreamViewContext) {
     onToggle: () => void;
   }): HTMLDivElement {
     const card = document.createElement("div");
-    card.className = `timeline-card pm-craft-step-capsule ${resolveTimelineToneClass(opts.overallStatus)}${opts.isLive ? " is-live" : ""}`;
+    card.className = `timeline-card pm-craft-step-capsule ${resolveTimelineToneClass(opts.overallStatus)}`;
 
     const head = document.createElement("button");
     head.type = "button";
@@ -813,28 +856,68 @@ export function createStreamView(context: StreamViewContext) {
     right.className = "timeline-head-right";
     const timerEl = document.createElement("span");
     timerEl.className = "timeline-timer";
-    timerEl.textContent = formatElapsedShort(opts.elapsedSec);
+    timerEl.textContent = opts.elapsedSec > 0 ? formatStreamDuration(opts.elapsedSec, false) : "";
     const countEl = document.createElement("span");
     countEl.className = "timeline-count-pill";
     countEl.textContent = tr(`${opts.steps.length} 步`, `${opts.steps.length} step${opts.steps.length === 1 ? "" : "s"}`);
     const chev = document.createElement("span");
     chev.textContent = opts.expanded ? "▾" : "▸";
-    right.append(timerEl, countEl, chev);
-
+    right.append(timerEl, chev);
+    head.title = tr("技术详情", "Technical details");
     head.append(left, right);
     head.addEventListener("click", opts.onToggle);
     card.appendChild(head);
 
-    if (opts.expanded && opts.steps.length > 0) {
+    if (opts.expanded) {
       const body = document.createElement("div");
       body.className = "timeline-body";
+      if (opts.steps.length) body.appendChild(countEl);
       for (const step of opts.steps) {
         body.appendChild(createTimelineStepElement(step));
       }
+      if (opts.trace) body.appendChild(traceBlock(opts.trace));
       card.appendChild(body);
     }
 
     return card;
+  }
+
+  function appendReply(wrap: HTMLElement, note: StreamEntry): void {
+    const { prose, trace } = splitStreamText(note.text);
+    const sub = splitStreamText(note.subtext ?? "");
+    const details = [trace, sub.trace, note.traceText].filter(Boolean).join("\n");
+    if (note.timeline?.length || details || note.resumed) {
+      const status = note.resumed ? "done" : note.timelineStatus ?? "done";
+      const expanded = localState.expandedTimelineNoteIds.has(note.id);
+      const headline = note.resumed ? tr("已继续", "Resumed")
+        : note.timeline?.length ? formatRunTraceHeadline(status, note.timeline.length)
+        : tr("技术详情", "Technical details");
+      const timeline = createTimelineCardElement({
+        steps: note.timeline ?? [],
+        trace: note.resumed ? [note.text, note.subtext, note.traceText].filter(Boolean).join("\n") : details,
+        expanded, headline, elapsedSec: note.timelineDurationSec ?? 0, overallStatus: status,
+        onToggle: () => {
+          if (expanded) localState.expandedTimelineNoteIds.delete(note.id);
+          else localState.expandedTimelineNoteIds.add(note.id);
+          renderStream();
+        },
+      });
+      if (note.resumed) timeline.classList.add("is-resumed");
+      wrap.appendChild(timeline);
+    }
+    if (note.resumed || note.aiErrorDiagnosis) return;
+    if (prose) {
+      const el = document.createElement("div");
+      el.className = "agent-prose";
+      renderProse(el, prose);
+      wrap.appendChild(el);
+    }
+    if (sub.prose) {
+      const el = document.createElement("div");
+      el.className = "agent-muted";
+      el.textContent = sanitizeLocalPathsForDisplay(sub.prose);
+      wrap.appendChild(el);
+    }
   }
 
   function createFailureDiagnosisCardElement(
@@ -1102,18 +1185,10 @@ export function createStreamView(context: StreamViewContext) {
 
     const guidance = document.createElement("div");
     guidance.className = "ai-error-guidance";
-    guidance.textContent = sanitizeLocalPathsForDisplay(diag.guidanceZh);
+    guidance.textContent = localizedDetail(sanitizeLocalPathsForDisplay(diag.guidanceZh), "Check your connection and settings before trying again.");
     card.appendChild(guidance);
 
-    const safeRawMessage = sanitizeLocalPathsForDisplay(diag.rawMessage);
-    const snippetText = safeRawMessage.replace(/\s+/g, " ").trim();
-    const needsFullDetails = safeRawMessage.length > 220 || safeRawMessage.includes("\n");
-    if (snippetText) {
-      const snippet = document.createElement("div");
-      snippet.className = "ai-error-raw-snippet";
-      snippet.textContent = needsFullDetails ? `${snippetText.slice(0, 220)}…` : snippetText;
-      card.appendChild(snippet);
-    }
+    const safeRawMessage = safeDetail(diag.rawMessage);
 
     const actions = document.createElement("div");
     actions.className = "ai-error-actions";
@@ -1175,7 +1250,7 @@ export function createStreamView(context: StreamViewContext) {
     actions.appendChild(copyBtn);
     card.appendChild(actions);
 
-    if (needsFullDetails) {
+    if (safeRawMessage) {
       const details = document.createElement("details");
       details.className = "failure-raw-details";
       const sum = document.createElement("summary");
@@ -1220,6 +1295,7 @@ export function createStreamView(context: StreamViewContext) {
   function syncLiveWaitBanner(live: NonNullable<typeof liveAssistant>): void {
     const el = live.timelineWait;
     if (!el) return;
+    if (!localState.liveTimelineExpanded) { el.hidden = true; return; }
     const wait = turnState.liveWaitState;
     if (wait) {
       el.hidden = false;
@@ -1249,11 +1325,6 @@ export function createStreamView(context: StreamViewContext) {
     delete el.dataset.waitState;
     delete el.dataset.waitPhase;
     el.textContent = "";
-  }
-
-  function isChatNearBottom(): boolean {
-    const chat = dom.chatScroll;
-    return chat.scrollHeight - chat.scrollTop - chat.clientHeight < 64;
   }
 
   function isTimelineBodyNearBottom(body: HTMLDivElement): boolean {
@@ -1298,7 +1369,8 @@ export function createStreamView(context: StreamViewContext) {
     const countEl = document.createElement("span");
     countEl.className = "timeline-count-pill";
     const chev = document.createElement("span");
-    right.append(timerEl, countEl, chev);
+    right.append(timerEl, chev);
+    head.title = tr("技术详情", "Technical details");
 
     head.append(left, right);
     head.addEventListener("click", () => {
@@ -1377,7 +1449,7 @@ export function createStreamView(context: StreamViewContext) {
     ) {
       discardLiveAssistant();
     }
-    const follow = isChatNearBottom();
+    const follow = navigation.atBottom();
     if (!liveAssistant) {
       const card = document.createElement("div");
       card.className = "live-stream-card";
@@ -1401,7 +1473,7 @@ export function createStreamView(context: StreamViewContext) {
       : 0;
 
     if (update === "tick" && live.timeline && live.timelineTimer) {
-      live.timelineTimer.textContent = formatLiveTimerWithActivity(elapsedSec);
+      live.timelineTimer.textContent = formatStreamDuration(elapsedSec, true);
       syncLiveWaitBanner(live);
       if (reattached) syncLiveTimelineBodyScroll(live);
       return;
@@ -1421,19 +1493,7 @@ export function createStreamView(context: StreamViewContext) {
         localState.liveTimelineScrollTop = body.scrollTop;
       }
 
-      const activeStep =
-        [...turnState.liveTimeline].reverse().find((s) => s.status === "running") ??
-        turnState.liveTimeline[turnState.liveTimeline.length - 1];
-      const safeActiveLabel = activeStep ? sanitizeLocalPathsForDisplay(activeStep.label) || tr("AI 正在处理…", "AI is working…") : "";
-      const safeActiveTarget = activeStep?.target ? sanitizeLocalPathsForDisplay(activeStep.target) : "";
-      const safeActivePhase = turnState.activeTurnPhase ? sanitizeLocalPathsForDisplay(turnState.activeTurnPhase) : "";
-      const headline = activeStep
-        ? safeActiveTarget
-          ? `${safeActiveLabel} · ${safeActiveTarget}`
-          : safeActiveLabel
-        : safeActivePhase
-          ? tr(`正在${safeActivePhase}…`, `${safeActivePhase}…`)
-          : tr("AI 正在处理…", "AI is working…");
+      const headline = tr("正在制作", "Creating");
 
       const timelineSteps: TurnTimelineStep[] =
         turnState.liveTimeline.length > 0
@@ -1448,34 +1508,33 @@ export function createStreamView(context: StreamViewContext) {
 
       live.timelineHead!.setAttribute("aria-expanded", String(localState.liveTimelineExpanded));
       live.timelineHeadline!.textContent = headline;
-      live.timelineTimer!.textContent = formatLiveTimerWithActivity(elapsedSec);
+      live.timelineTimer!.textContent = formatStreamDuration(elapsedSec, true);
       live.timelineCount!.textContent = tr(`${timelineSteps.length} 步`, `${timelineSteps.length} step${timelineSteps.length === 1 ? "" : "s"}`);
       live.timelineChev!.textContent = localState.liveTimelineExpanded ? "▾" : "▸";
       syncLiveWaitBanner(live);
 
-      const showBody = localState.liveTimelineExpanded && timelineSteps.length > 0;
-      body.hidden = !showBody;
-      if (showBody) {
-        body.replaceChildren(...timelineSteps.map((step) => createTimelineStepElement(step)));
+      body.hidden = !localState.liveTimelineExpanded;
+      if (!body.hidden) {
+        body.replaceChildren(live.timelineCount!, ...timelineSteps.map(step => createTimelineStepElement(step)));
         syncLiveTimelineBodyScroll(live);
-        if (localState.liveTimelineFollowBottom) {
-          requestAnimationFrame(() => {
-            if (liveAssistant === live && localState.liveTimelineFollowBottom) {
-              syncLiveTimelineBodyScroll(live);
-            }
-          });
-        }
       }
     } else if (reattached) {
       syncLiveTimelineBodyScroll(live);
     }
 
-    if (update !== "timeline") {
-      const safeLiveText = projectSafeStreamingText(turnState.liveStreamText);
-      live.prose.hidden = !safeLiveText;
-      live.prose.textContent = safeLiveText;
+    const { prose, trace } = splitStreamText(projectSafeStreamingText(turnState.liveStreamText));
+    live.prose.hidden = !prose;
+    live.prose.textContent = prose;
+    const body = live.timelineBody!;
+    if (!body.hidden) {
+      body.querySelector(".stream-trace")?.remove();
+      if (trace) body.appendChild(traceBlock(trace));
+      syncLiveTimelineBodyScroll(live);
     }
-    if (follow) dom.chatScroll.scrollTop = dom.chatScroll.scrollHeight;
+    if (update !== "all") {
+      if (follow) dom.chatScroll.scrollTop = dom.chatScroll.scrollHeight;
+      navigation.update(update === "text");
+    }
   }
 
   function populateProofDrawer(
@@ -1643,48 +1702,325 @@ export function createStreamView(context: StreamViewContext) {
     drawer.appendChild(meta);
   }
 
-  function createVerifyStatusIcon(status: VerifyPillStatus): HTMLSpanElement {
-    return createCraftVerifyIcon(status);
+  function evidenceKey(snap: StudioProjectSnapshot, rev: Revision): string {
+    return JSON.stringify([snap.projectSessionId, rev.revision, rev.evidenceId, rev.artifactDigestHex, rev.verificationTrack, rev.needsFullShipCheck]);
   }
 
-  function createAiRevisionActions(snap: StudioProjectSnapshot, rev: StudioProjectSnapshot["revisions"][number]): HTMLElement {
-    const quickActions = document.createElement("div");
-    quickActions.className = "card-quick-actions ai-revision-actions";
-    quickActions.dataset.revision = String(rev.revision);
-    const isCurrent = () => shell.isCurrentWorkspaceRevision(snap) && !shell.isAnyWriteRunning() && !shell.isSyncPendingSnapshot(projectState.snapshot);
-    const actions = [{
-      label: tr(`试玩 v${rev.revision}`, `Play v${rev.revision}`), primary: true,
-      run: () => void context.preview.playLatestAiRevision(snap),
-    }];
-    if (rev.parentRevision !== null) {
-      const parent = rev.parentRevision;
-      actions.push({
-        label: tr("同起点对比", "A/B Compare"), primary: false,
-        run: () => void context.preview.startAbCompare(parent, rev.revision),
-      }, {
-        label: tr("撤回", "Undo"), primary: false,
-        run: () => void context.tuning.handleRollback(parent, { ...stageState.aiRevisionDraft?.unapplied, ...context.tuning.getDirtyPatch() }),
-      });
+  function matchesEvidence(rev: Revision, data: RevisionEvidenceResponse | undefined): data is RevisionEvidenceResponse {
+    return !!data && !!rev.evidenceId && !!rev.artifactDigestHex &&
+      data.revision.projectId === rev.projectId && data.revision.revision === rev.revision &&
+      data.revision.artifactDigestHex === rev.artifactDigestHex && data.revision.evidenceId === rev.evidenceId &&
+      data.evidence.evidenceId === rev.evidenceId && data.evidence.artifactDigestHex === rev.artifactDigestHex;
+  }
+
+  function selectActionFrame(data: RevisionEvidenceResponse) {
+    const frames = selectPlayableEvidenceFrames(data.frames);
+    return frames.find(f => f.name.endsWith("desktop-action.png"))
+      ?? data.auditFrames?.find(f => f.name === "quality-desktop-action.png")
+      ?? frames.find(f => f.name.endsWith("mobile-action.png"))
+      ?? data.frames.find(f => f.name.endsWith("desktop-playing.png"))
+      ?? frames[0];
+  }
+
+  function requestResult(snap: StudioProjectSnapshot, rev: Revision) {
+    const key = evidenceKey(snap, rev);
+    if (!desktop.getRevisionEvidence || rev.projectId !== snap.project.projectId || !rev.evidenceId || !rev.artifactDigestHex ||
+        localState.requestedEvidence.has(key) || localState.evidence.get(key, rev.revision)) return;
+    localState.requestedEvidence.add(key);
+    const scope = { projectId: snap.project.projectId, projectSessionId: snap.projectSessionId, revision: rev.revision };
+    const current = () => projectState.snapshot?.projectSessionId === snap.projectSessionId &&
+      projectState.snapshot.revisions.some(item => evidenceKey(snap, item) === key);
+    // Keep only the action capture in the bounded cache. Full-size proof sets
+    // belong to the existing on-demand drawer, never to every history row.
+    void localState.evidence.load(key, rev.revision, async () => {
+      const data = await desktop.getRevisionEvidence(scope);
+      if (!matchesEvidence(rev, data)) throw new Error("Revision evidence mismatch");
+      const frame = selectActionFrame(data);
+      return { revision: data.revision, evidence: data.evidence, frames: frame ? [frame] : [] };
+    }).then(async data => {
+      if (!data || !current()) return;
+      renderStream();
+      if (!desktop.getShareSummary || resolveVerifyPillState(rev, data).status !== "passed") return;
+      const result = await desktop.getShareSummary(scope);
+      if (!current() || result.revision !== rev.revision || result.readiness.status !== "gameplay_verified" ||
+          !result.readiness.readyForInstantShare || result.readiness.recommendsFullShipCheck) return;
+      localState.publishReady.add(key);
+      renderStream();
+    }).catch(() => {
+      // A missing historical frame cannot prevent play. The drawer can retry.
+    });
+  }
+
+  const visibleResults = typeof IntersectionObserver === "function"
+    ? new IntersectionObserver(entries => {
+        const snap = projectState.snapshot;
+        if (!snap) return;
+        for (const { target, isIntersecting } of entries) {
+          if (!isIntersecting || !target.isConnected) continue;
+          visibleResults?.unobserve(target);
+          const rev = snap.revisions.find(item => item.revision === Number((target as HTMLElement).dataset.revision));
+          if (rev) requestResult(snap, rev);
+        }
+      }, { root: dom.chatScroll, rootMargin: "160px" })
+    : null;
+
+  function mountedRevision(snap: StudioProjectSnapshot): number | null {
+    const mounted = stage.getCurrentPreview();
+    if (!mounted || mounted.projectSessionId !== snap.projectSessionId || mounted.isDraft ||
+        mounted.candidateId || mounted.isPrebuiltSample || !mounted.artifactDigestHex) return null;
+    return snap.revisions.some(item => item.revision === mounted.revision &&
+      item.artifactDigestHex === mounted.artifactDigestHex) ? mounted.revision : null;
+  }
+
+  // Mounting from version history also updates the version pill. Read only
+  // the actual stage identity here, never the pill's localized text.
+  let lastMountedRevision: number | null = null;
+  if (dom.verBtnLabel && typeof MutationObserver === "function") {
+    new MutationObserver(() => {
+      const snap = projectState.snapshot;
+      if (snap && !projectState.projectSwitching && mountedRevision(snap) !== lastMountedRevision) renderStream();
+    }).observe(dom.verBtnLabel, { childList: true });
+  }
+
+  function appendResult(wrap: HTMLElement, snap: StudioProjectSnapshot, rev: Revision, playUpdate?: () => void): void {
+    const latest = snap.pointers.previewRev === rev.revision;
+    const playing = lastMountedRevision;
+    const card = document.createElement("section");
+    card.className = "stream-result";
+    card.dataset.revision = String(rev.revision);
+    const actions = document.createElement("div");
+    actions.className = "ai-revision-actions";
+    actions.dataset.revision = String(rev.revision);
+    const key = evidenceKey(snap, rev);
+    const { isProofOpen: isOpen, evidence: drawerEvidence, isDiffOpen, diff: cachedDiff } =
+      context.revisions.readRevisionDrawers(snap.projectSessionId, rev.revision);
+    const proof = rev.projectId === snap.project.projectId && matchesEvidence(rev, drawerEvidence) ? drawerEvidence : undefined;
+    const cached = localState.evidence.get(key, rev.revision);
+    const evidence = proof ?? cached;
+    if (!evidence) {
+      if (latest || !visibleResults) requestResult(snap, rev);
+      else visibleResults.observe(card);
     }
-    for (const action of actions) {
+    const verifyState = resolveVerifyPillState(rev, evidence);
+    const ev = evidence?.evidence;
+    const viewports = new Set(ev?.environments?.map(env => env.viewportId));
+    const dual = viewports.has("desktop") && viewports.has("mobile");
+    const summary = ev && summarizeRevisionEvidence(ev);
+    const verified = dual && verifyState.status === "passed" && ev?.promotable &&
+      ev.verificationLevel === "gameplay_verified" && ev.visualCriticVerdict?.blindIsolationVerified &&
+      ev.visualCriticVerdict.artifactDigestHex === rev.artifactDigestHex &&
+      summary?.visualDeliveryStatus === "visual_passed" && !summary.qualityGaps.length;
+    const ready = verified && rev.verificationTrack === "full_gate" && !rev.needsFullShipCheck &&
+      !ev.needsFullShipCheck && ev.verificationTrack !== "fast_tweak" && localState.publishReady.has(key) &&
+      !shell.isSyncPendingSnapshot(snap) && !snap.needsRepair;
+    const isCurrent = () => shell.isCurrentWorkspaceRevision(snap) && !shell.isAnyWriteRunning() &&
+      !shell.isSyncPendingSnapshot(projectState.snapshot) && !context.preview.isStageRecording?.();
+    const version = "v" + rev.revision;
+    const identity = document.createElement("div");
+    identity.className = "stream-result-identity";
+    const name = document.createElement("strong");
+    name.textContent = version;
+    identity.appendChild(name);
+    const statuses = [
+      latest && tr("正在编辑", "Editing"),
+      verifyState.status !== "failed" && tr("目前可玩", "Playable"),
+      verified && tr("已独立验证", "Verified"),
+      ready && tr("可发布", "Ready to Publish"),
+    ];
+    for (const label of statuses) {
+      if (!label) continue;
+      const item = document.createElement("span");
+      item.textContent = label;
+      identity.appendChild(item);
+    }
+    card.appendChild(identity);
+    if (latest && playing !== null && playing !== rev.revision) {
+      const active = document.createElement("div");
+      active.className = "stream-result-playing";
+      active.textContent = tr(`正在试玩 v${playing} · 最新已采用 ${version}`, `Playing v${playing} · Latest adopted ${version}`);
+      card.appendChild(active);
+    }
+
+    async function play(tool?: "tuning" | "point") {
+      if (!isCurrent()) return;
+      try {
+        if (latest) {
+          if (mountedRevision(snap) !== rev.revision || stage.getAbState()?.active) {
+            await context.preview.playLatestAiRevision(snap);
+          } else shell.setActiveTab("game");
+        } else {
+          if (stage.getAbState()?.active) return;
+          shell.setActiveTab("game");
+          if (mountedRevision(snap) !== rev.revision) {
+            await context.preview.mountPreviewRevision({ projectSessionId: snap.projectSessionId, revision: rev.revision, captureFreeze: true });
+          }
+        }
+        if (!isCurrent()) return;
+        renderStream();
+        if (!latest || mountedRevision(snap) !== rev.revision || stage.getAbState()?.active) return;
+        if (tool === "tuning") shell.setActiveTab("tuning");
+        if (tool === "point") await context.preview.openPointEdit();
+      } catch {
+        if (isCurrent()) shell.showToast(tr(`无法打开 ${version}`, `Could not open ${version}`));
+      }
+    }
+    const playButton = document.createElement("button");
+    playButton.type = "button";
+    playButton.className = "stream-result-play";
+    playButton.disabled = !isCurrent() || (!latest && !!stage.getAbState()?.active);
+    playButton.addEventListener("click", () => {
+      if (playUpdate && latest && stageState.aiPreviewPending && mountedRevision(snap) !== rev.revision && !stage.getAbState()?.active) {
+        if (!isCurrent()) return;
+        shell.setActiveTab("game");
+        playUpdate();
+      } else void play();
+    });
+    const frame = proof ? selectActionFrame(proof) : cached?.frames[0];
+    const src = frame?.dataUrl ?? context.liveGrowth?.getCommittedThumbnail(rev.revision, rev.artifactDigestHex);
+    if (isSafeImageDataUrl(src, 6_000_000)) {
+      const image = document.createElement("img");
+      image.alt = "";
+      if (frame?.name.includes("mobile-")) image.className = "is-touch-frame";
+      image.src = src;
+      image.loading = "lazy";
+      image.addEventListener("error", () => image.remove());
+      playButton.appendChild(image);
+    }
+    const label = document.createElement("span");
+    label.textContent = tr(`试玩 ${version}`, `Play ${version}`);
+    playButton.appendChild(label);
+    actions.appendChild(playButton);
+    card.appendChild(actions);
+
+    const gap = verifyState.status === "failed" ? tr("自动检查未通过", "Auto-check failed")
+      : verifyState.status === "needs_refinement" || summary?.qualityGaps.length
+        ? localizedDetail(safeDetail(summary?.qualityGaps[0] || tr("画面待精修", "Visual refinement needed")), "Visual refinement needed")
+        : verifyState.status === "pending_visual" ? tr("画面待评审", "Visual review pending")
+        : rev.needsFullShipCheck || ev?.needsFullShipCheck ? tr("发布前还需双端验证", "Desktop and touch checks needed before publishing")
+        : "";
+    if (gap) {
+      const hint = document.createElement("div");
+      hint.className = "stream-result-gap";
+      hint.textContent = gap;
+      card.appendChild(hint);
+    }
+
+    const proofRow = document.createElement("div");
+    proofRow.className = "proof-line-row stream-result-controls";
+    const proofBtn = document.createElement("button");
+    proofBtn.type = "button";
+    proofBtn.className = `proof-line turn-verify-pill is-verify-${verifyState.status}`;
+    proofBtn.dataset.verifyStatus = verifyState.status;
+    proofBtn.setAttribute("aria-expanded", String(isOpen));
+    proofBtn.title = localizedDetail(verifyState.label, "Verification details");
+    const proofText = document.createElement("span");
+    proofText.textContent = dual ? tr("双端证据", "Desktop & Touch") : tr("验证详情", "Evidence");
+    const proofVersion = document.createElement("span");
+    proofVersion.className = "vtag";
+    proofVersion.textContent = version;
+    proofVersion.dataset.devOnly = "true";
+    proofBtn.append(createCraftVerifyIcon(verifyState.status), proofText, proofVersion);
+    proofBtn.setAttribute("aria-label", proofText.textContent + " · " + version);
+    proofBtn.addEventListener("click", () => {
+      if (shell.isCurrentWorkspaceRevision(snap)) void context.revisions.toggleProofDrawer(rev.revision);
+    });
+    proofRow.appendChild(proofBtn);
+    function addControl(label: string, run: () => void, row = proofRow) {
       const button = document.createElement("button");
       button.type = "button";
-      button.className = action.primary && stageState.aiPreviewPending
-        ? "primary-btn pm-craft-action-btn"
-        : "outline-btn pm-craft-action-btn";
-      button.textContent = action.label;
+      button.textContent = label;
       button.disabled = !isCurrent();
-      button.addEventListener("click", () => { if (isCurrent()) action.run(); });
-      quickActions.appendChild(button);
+      button.addEventListener("click", () => { if (isCurrent()) run(); });
+      row.appendChild(button);
     }
-    return quickActions;
+    if (latest) {
+      addControl(tr("调手感", "Tune"), () => void play("tuning"));
+      addControl(tr("指点画面", "Point & Edit"), () => void play("point"));
+    }
+
+    const diffBtn = document.createElement("button");
+    diffBtn.type = "button";
+    diffBtn.className = "proof-line rev-diff-btn";
+    diffBtn.dataset.devOnly = "true";
+    const diffLabel = document.createElement("span");
+    diffLabel.textContent = cachedDiff?.fileDiff
+      ? `${tr("文件变更", "Files")} (${cachedDiff.fileDiff.filesChanged}) ${isDiffOpen ? "▾" : "›"}`
+      : `${tr("文件变更", "Files")} ${isDiffOpen ? "▾" : "›"}`;
+    diffBtn.appendChild(diffLabel);
+    if (cachedDiff?.fileDiff && (cachedDiff.fileDiff.totalAdded > 0 || cachedDiff.fileDiff.totalRemoved > 0)) {
+      const addSpan = document.createElement("span");
+      addSpan.className = "rev-diff-stat-add";
+      addSpan.textContent = `+${cachedDiff.fileDiff.totalAdded}`;
+      const delSpan = document.createElement("span");
+      delSpan.className = "rev-diff-stat-del";
+      delSpan.textContent = `-${cachedDiff.fileDiff.totalRemoved}`;
+      diffBtn.append(addSpan, delSpan);
+    }
+    diffBtn.addEventListener("click", () => {
+      void context.revisions.toggleRevisionDiffDrawer(rev.revision);
+    });
+    proofRow.appendChild(diffBtn);
+    card.appendChild(proofRow);
+
+    if (isDiffOpen) {
+      const diffDrawer = document.createElement("div");
+      diffDrawer.className = "proof-drawer open";
+      if (!cachedDiff) {
+        const loading = document.createElement("div");
+        loading.className = "agent-muted";
+        loading.textContent = tr("正在计算该版本文件变更…", "Computing file diff for this version…");
+        diffDrawer.appendChild(loading);
+      } else if (cachedDiff.fileDiff) {
+        diffDrawer.appendChild(context.revisions.renderCodeDiffFilesElement(cachedDiff.fileDiff, snap, rev.revision, { compact: true }));
+      } else {
+        const empty = document.createElement("div");
+        empty.className = "agent-muted";
+        empty.textContent = tr("暂无文件级变更记录。", "No file-level changes recorded.");
+        diffDrawer.appendChild(empty);
+      }
+      card.appendChild(diffDrawer);
+    }
+
+    const drawer = document.createElement("div");
+    drawer.className = `proof-drawer${isOpen ? " open" : ""}`;
+    if (isOpen) {
+      // Older records have only a source or build label. They can still be
+      // inspected on demand, but cannot supply a result cover or a verdict.
+      const legacy = !rev.evidenceId && !rev.artifactDigestHex && drawerEvidence &&
+        !drawerEvidence.evidence.artifactDigestHex && !drawerEvidence.evidence.evidenceId &&
+        !drawerEvidence.revision.artifactDigestHex && !drawerEvidence.revision.evidenceId &&
+        drawerEvidence.revision.revision === rev.revision && drawerEvidence.revision.projectId === rev.projectId &&
+        (rev.sourceRev || rev.artifactDigestLabel) && drawerEvidence.revision.sourceRev === rev.sourceRev &&
+        drawerEvidence.revision.artifactDigestLabel === rev.artifactDigestLabel;
+      if (drawerEvidence && !proof && !legacy) {
+        drawer.textContent = tr("这组证据与当前版本不匹配。", "These captures do not match this version.");
+      } else populateProofDrawer(drawer, snap, rev, drawerEvidence);
+    }
+    card.appendChild(drawer);
+
+    const parent = rev.parentRevision;
+    if (latest && parent !== null) {
+      const changes = document.createElement("div");
+      changes.className = "stream-result-controls stream-result-changes";
+      actions.appendChild(changes);
+      addControl(tr("同起点对比", "A/B Compare"), () => void context.preview.startAbCompare(parent, rev.revision), changes);
+      addControl(tr("撤回", "Undo"), () => void context.tuning.handleRollback(parent, {
+        ...(stageState.aiRevisionDraft?.revision === rev.revision ? stageState.aiRevisionDraft.unapplied : {}),
+        ...context.tuning.getDirtyPatch(),
+      }), changes);
+    } else if (!latest && snap.pointers.previewRev) {
+      const target = snap.pointers.previewRev;
+      addControl(tr(`对比 ${version}`, `Compare ${version}`), () => void context.preview.startAbCompare(rev.revision, target));
+      addControl(tr(`回到 ${version}`, `Restore ${version}`), () => void context.tuning.handleRollback(rev.revision));
+    }
+    wrap.appendChild(card);
   }
 
   function renderStream(): void {
     const snap = projectState.snapshot;
     syncBoundProjectSession(snap);
-    const follow = isChatNearBottom();
-    const scrollTop = dom.chatScroll.scrollTop;
+    const restore = navigation.capture();
+    visibleResults?.disconnect();
     dom.chatScroll.replaceChildren();
 
     if (!snap) {
@@ -1696,145 +2032,34 @@ export function createStreamView(context: StreamViewContext) {
         ),
       );
       dom.chatScroll.appendChild(intro);
+      navigation.reset();
       return;
     }
 
-    const hasAiCompletionNote = localState.streamNotes.some((note) =>
-      note.aiRevision !== undefined && note.aiRevision === snap.pointers.previewRev,
-    );
-    for (const rev of snap.revisions) {
+    lastMountedRevision = mountedRevision(snap);
+    const completions = new Map(localState.streamNotes
+      .filter(note => note.aiRevision !== undefined && !note.aiErrorDiagnosis && !note.failedDiagnosis)
+      .map(note => [note.aiRevision!, note.id]));
+    const restoredResults = new Map<string, Revision>();
+    const unpaired = snap.revisions.filter(rev => {
+      if (completions.has(rev.revision)) return false;
+      const item = localState.restoredChatHistory.find(message =>
+        message.role === "assistant" && message.id === rev.piActiveLeafId);
+      if (!item || restoredResults.has(item.id)) return true;
+      restoredResults.set(item.id, rev);
+      return false;
+    });
+    const appendRevision = (rev: Revision) => {
       const card = document.createElement("div");
       card.className = "msg-agent";
-
-      const prose = document.createElement("div");
-      prose.className = "agent-prose";
-      renderProse(prose, rev.summary);
-      card.appendChild(prose);
-
-      const proofRow = document.createElement("div");
-      proofRow.className = "proof-line-row";
-
-      const proofBtn = document.createElement("button");
-      proofBtn.type = "button";
-      const { isProofOpen: isOpen, evidence: drawerEvidence, isDiffOpen, diff: cachedDiff } =
-        context.revisions.readRevisionDrawers(snap.projectSessionId, rev.revision);
-      const evidence =
-        drawerEvidence ?? localState.turnVerifyEvidenceCache.get(`${snap.projectSessionId}:${rev.revision}`);
-      const verifyState = resolveVerifyPillState(rev, evidence);
-      proofBtn.className = `proof-line turn-verify-pill is-verify-${verifyState.status}`;
-      proofBtn.dataset.verifyStatus = verifyState.status;
-      proofBtn.setAttribute("aria-expanded", String(isOpen));
-      const leftWrap = document.createElement("span");
-      leftWrap.className = "turn-verify-left";
-      const statusIcon = createVerifyStatusIcon(verifyState.status);
-      const verifyText = document.createElement("span");
-      verifyText.className = "turn-verify-text";
-      verifyText.textContent = verifyState.label;
-      const vtag = document.createElement("span");
-      vtag.className = "vtag";
-      vtag.textContent = `v${rev.revision}`;
-      leftWrap.append(statusIcon, verifyText, vtag);
-      const detailHint = document.createElement("span");
-      detailHint.className = "turn-verify-detail";
-      detailHint.textContent = `${tr("详情", "Details")} ${isOpen ? "▾" : "›"}`;
-      proofBtn.append(leftWrap, detailHint);
-      proofBtn.addEventListener("click", () => {
-        void context.revisions.toggleProofDrawer(rev.revision);
-      });
-      proofRow.appendChild(proofBtn);
-
-      const diffBtn = document.createElement("button");
-      diffBtn.type = "button";
-      diffBtn.className = "proof-line rev-diff-btn";
-      diffBtn.dataset.devOnly = "true";
-      const diffLabel = document.createElement("span");
-      diffLabel.textContent = cachedDiff?.fileDiff
-        ? `${tr("文件变更", "Files")} (${cachedDiff.fileDiff.filesChanged}) ${isDiffOpen ? "▾" : "›"}`
-        : `${tr("文件变更", "Files")} ${isDiffOpen ? "▾" : "›"}`;
-      diffBtn.appendChild(diffLabel);
-      if (cachedDiff?.fileDiff && (cachedDiff.fileDiff.totalAdded > 0 || cachedDiff.fileDiff.totalRemoved > 0)) {
-        const addSpan = document.createElement("span");
-        addSpan.className = "rev-diff-stat-add";
-        addSpan.textContent = `+${cachedDiff.fileDiff.totalAdded}`;
-        const delSpan = document.createElement("span");
-        delSpan.className = "rev-diff-stat-del";
-        delSpan.textContent = `-${cachedDiff.fileDiff.totalRemoved}`;
-        diffBtn.append(addSpan, delSpan);
-      }
-      diffBtn.addEventListener("click", () => {
-        void context.revisions.toggleRevisionDiffDrawer(rev.revision);
-      });
-      proofRow.appendChild(diffBtn);
-      card.appendChild(proofRow);
-
-      if (isDiffOpen) {
-        const diffDrawer = document.createElement("div");
-        diffDrawer.className = "proof-drawer open";
-        if (!cachedDiff) {
-          const loading = document.createElement("div");
-          loading.className = "agent-muted";
-          loading.textContent = tr("正在计算该版本文件变更…", "Computing file diff for this version…");
-          diffDrawer.appendChild(loading);
-        } else if (cachedDiff.fileDiff) {
-          diffDrawer.appendChild(context.revisions.renderCodeDiffFilesElement(cachedDiff.fileDiff, snap, rev.revision, { compact: true }));
-        } else {
-          const empty = document.createElement("div");
-          empty.className = "agent-muted";
-          empty.textContent = tr("暂无文件级变更记录。", "No file-level changes recorded.");
-          diffDrawer.appendChild(empty);
-        }
-        card.appendChild(diffDrawer);
-      }
-
-      const drawer = document.createElement("div");
-      drawer.className = `proof-drawer${isOpen ? " open" : ""}`;
-      if (isOpen) {
-        populateProofDrawer(drawer, snap, rev, evidence);
-      }
-      card.appendChild(drawer);
-
-      const quickActions = document.createElement("div");
-      quickActions.className = "card-quick-actions";
-      if (snap.pointers.previewRev === rev.revision && (stageState.aiPreviewPending || stageState.aiRevisionDraft?.revision === rev.revision)) {
-        if (!hasAiCompletionNote) card.appendChild(createAiRevisionActions(snap, rev));
-      } else if (rev.parentRevision && snap.pointers.previewRev === rev.revision) {
-        const cmpPrevBtn = document.createElement("button");
-        cmpPrevBtn.type = "button";
-        cmpPrevBtn.className = "outline-btn pm-craft-action-btn";
-        cmpPrevBtn.textContent = tr(`对比 v${rev.parentRevision}`, `Compare v${rev.parentRevision}`);
-        cmpPrevBtn.addEventListener("click", () => {
-          void context.preview.startAbCompare(rev.parentRevision!, rev.revision);
-        });
-        const undoBtn = document.createElement("button");
-        undoBtn.type = "button";
-        undoBtn.className = "outline-btn pm-craft-action-btn";
-        undoBtn.textContent = tr(`撤销回 v${rev.parentRevision}`, `Revert to v${rev.parentRevision}`);
-        undoBtn.addEventListener("click", () => {
-          void context.tuning.handleRollback(rev.parentRevision!);
-        });
-        quickActions.append(cmpPrevBtn, undoBtn);
-      } else if (snap.pointers.previewRev && snap.pointers.previewRev !== rev.revision) {
-        const cmpBtn = document.createElement("button");
-        cmpBtn.type = "button";
-        cmpBtn.className = "outline-btn pm-craft-action-btn";
-        cmpBtn.textContent = tr(`对比 v${rev.revision}`, `Compare v${rev.revision}`);
-        cmpBtn.addEventListener("click", () => {
-          void context.preview.startAbCompare(rev.revision, snap.pointers.previewRev!);
-        });
-        const rbBtn = document.createElement("button");
-        rbBtn.type = "button";
-        rbBtn.className = "outline-btn pm-craft-action-btn";
-        rbBtn.textContent = tr(`回到 v${rev.revision}`, `Restore v${rev.revision}`);
-        rbBtn.addEventListener("click", () => {
-          void context.tuning.handleRollback(rev.revision);
-        });
-        quickActions.append(cmpBtn, rbBtn);
-      }
-      if (quickActions.childElementCount > 0) {
-        card.appendChild(quickActions);
-      }
-
+      const id = "revision-" + rev.revision;
+      card.dataset.streamKey = id;
+      appendReply(card, { id, role: "agent", text: rev.summary });
+      appendResult(card, snap, rev);
       dom.chatScroll.appendChild(card);
+    };
+    for (const rev of unpaired) {
+      if (rev.revision !== snap.pointers.previewRev) appendRevision(rev);
     }
 
     if (localState.restoredChatHistory.length > 0) {
@@ -1852,6 +2077,7 @@ export function createStreamView(context: StreamViewContext) {
       for (const item of localState.restoredChatHistory) {
         if (item.role === "compaction" || item.role === "reset") {
           const compDiv = document.createElement("div");
+          compDiv.dataset.streamKey = item.id;
           compDiv.className = "stream-divider-chip";
           const t = document.createElement("div");
           t.className = "stream-divider-title";
@@ -1860,18 +2086,21 @@ export function createStreamView(context: StreamViewContext) {
             : tr("历史上下文压缩摘要", "Compacted Context Summary");
           compDiv.appendChild(t);
           if (item.role === "compaction") {
-            const safeCompaction = sanitizeLocalPathsForDisplay(item.text);
+            const { prose, trace } = splitStreamText(item.text);
+            const safeCompaction = sanitizeLocalPathsForDisplay(prose);
             if (safeCompaction) {
               const s = document.createElement("div");
               s.className = "stream-divider-summary";
               s.textContent = safeCompaction;
               compDiv.appendChild(s);
             }
+            if (trace) appendReply(compDiv, { id: item.id, role: "agent", text: "", traceText: trace });
           }
           dom.chatScroll.appendChild(compDiv);
         } else if (item.role === "user") {
           const bubble = document.createElement("div");
           bubble.className = "msg-user is-restored";
+          bubble.dataset.streamKey = item.id;
           const body = document.createElement("div");
           body.className = "msg-user-body";
           body.textContent = item.text;
@@ -1880,25 +2109,25 @@ export function createStreamView(context: StreamViewContext) {
         } else {
           const wrap = document.createElement("div");
           wrap.className = "msg-agent is-restored";
-          const prose = document.createElement("div");
-          prose.className = "agent-prose";
-          renderProse(prose, item.text);
-          wrap.appendChild(prose);
-          const safeToolSummary = item.toolSummary ? sanitizeLocalPathsForDisplay(item.toolSummary) : "";
-          if (safeToolSummary) {
-            const pill = document.createElement("span");
-            pill.className = "history-tool-pill";
-            pill.textContent = safeToolSummary;
-            wrap.appendChild(pill);
-          }
+          wrap.dataset.streamKey = item.id;
+          const toolSummary = item.toolSummary?.replace(/^执行了 (\d+) 次工具调用(?:（(.+)）)?$/, (raw, count, tools) =>
+            tr(raw, `${count} tool calls${tools ? " (" + tools.replaceAll("、", ", ") + ")" : ""}`));
+          appendReply(wrap, { id: item.id, role: "agent", text: item.text,
+            ...(toolSummary ? { traceText: toolSummary } : {}) });
+          const result = restoredResults.get(item.id);
+          if (result) appendResult(wrap, snap, result);
           dom.chatScroll.appendChild(wrap);
         }
       }
     }
 
+    const current = unpaired.find(rev => rev.revision === snap.pointers.previewRev);
+    if (current) appendRevision(current);
+
     const interrupted = localState.restoredInterruptedTurn;
     if (
       interrupted &&
+      !localState.streamNotes.some(n => n.interruptedAttemptId === interrupted.attemptId) &&
       !turnState.isMutatingTurn &&
       !localState.dismissedInterruptedAttemptIds.has(interrupted.attemptId)
     ) {
@@ -1906,6 +2135,7 @@ export function createStreamView(context: StreamViewContext) {
       card.className = "interrupted-turn-card";
       const head = document.createElement("div");
       head.className = "interrupted-turn-head";
+      card.dataset.streamKey = "interrupted-" + interrupted.attemptId;
       const title = document.createElement("strong");
       const isInterruptedBudgetLimit =
         interrupted.errorCode === "TIME_BUDGET_EXHAUSTED" ||
@@ -1992,6 +2222,7 @@ export function createStreamView(context: StreamViewContext) {
       };
 
       const dismissInterrupted = () => {
+        if (localState.restoredInterruptedTurn?.attemptId !== interrupted.attemptId) return;
         localState.interruptedMissingAttachmentAttempts.delete(interrupted.attemptId);
         localState.dismissedInterruptedAttemptIds.add(interrupted.attemptId);
         localState.restoredInterruptedTurn = null;
@@ -2014,8 +2245,8 @@ export function createStreamView(context: StreamViewContext) {
         allowTextOnlyFallback = false,
       ) => {
         if (allowTextOnlyFallback) {
-          dismissInterrupted();
           void context.turns.runAiAgentTurn(interrupted.prompt, {
+            onStarted: dismissInterrupted,
             ...opts,
             onAttemptStarted: (attemptId: string) =>
               context.projects.recordWelcomeOriginalAttemptId(
@@ -2033,8 +2264,8 @@ export function createStreamView(context: StreamViewContext) {
             renderStream();
             return;
           }
-          dismissInterrupted();
           void context.turns.runAiAgentTurn(interrupted.prompt, {
+            onStarted: dismissInterrupted,
             ...opts,
             ...(result.attachments?.length ? {
               userAttachments: result.attachments,
@@ -2173,7 +2404,12 @@ export function createStreamView(context: StreamViewContext) {
       dom.chatScroll.appendChild(card);
     }
 
-    for (const note of localState.streamNotes) {
+    let resumedGroup: StreamEntry[] = [];
+    for (const [index, note] of localState.streamNotes.entries()) {
+      if (note.resumed) {
+        resumedGroup.push(note);
+        if (localState.streamNotes[index + 1]?.resumed) continue;
+      }
       if (note.role === "divider") {
         const div = document.createElement("div");
         div.className = "stream-divider-chip";
@@ -2192,6 +2428,7 @@ export function createStreamView(context: StreamViewContext) {
       } else if (note.role === "user") {
         const bubble = document.createElement("div");
         bubble.className = "msg-user";
+        bubble.dataset.streamKey = note.id;
         const body = document.createElement("div");
         body.className = "msg-user-body";
         body.textContent = note.text;
@@ -2219,106 +2456,23 @@ export function createStreamView(context: StreamViewContext) {
       } else {
         const wrap = document.createElement("div");
         wrap.className = "msg-agent";
-        if (note.timeline?.length) {
-          const expanded = localState.expandedTimelineNoteIds.has(note.id);
-          const lastStep = note.timeline[note.timeline.length - 1];
-          const status = note.timelineStatus ?? "done";
-          const safeLastStepLabel = lastStep?.label ? sanitizeLocalPathsForDisplay(lastStep.label) : "";
-          const headline = formatRunTraceHeadline(status, note.timeline.length, safeLastStepLabel);
-          wrap.appendChild(
-            createTimelineCardElement({
-              steps: note.timeline,
-              isLive: false,
-              expanded,
-              headline,
-              elapsedSec: note.timelineDurationSec ?? 0,
-              overallStatus: status,
-              onToggle: () => {
-                if (localState.expandedTimelineNoteIds.has(note.id)) {
-                  localState.expandedTimelineNoteIds.delete(note.id);
-                } else {
-                  localState.expandedTimelineNoteIds.add(note.id);
-                }
-                renderStream();
-              },
-            }),
-          );
+        wrap.dataset.streamKey = note.id;
+        if (note.resumed) {
+          appendReply(wrap, {
+            id: note.id, role: "agent", resumed: true,
+            text: resumedGroup.flatMap(item => [item.text, item.subtext, item.traceText, item.aiErrorDiagnosis?.rawMessage])
+              .filter(Boolean).join("\n"),
+            timeline: resumedGroup.flatMap(item => item.timeline ?? []),
+            timelineDurationSec: resumedGroup.reduce((total, item) => total + (item.timelineDurationSec ?? 0), 0),
+          });
+          resumedGroup = [];
+          dom.chatScroll.appendChild(wrap);
+          continue;
         }
-        if (!note.aiErrorDiagnosis) {
-          const prose = document.createElement("div");
-          prose.className = "agent-prose";
-          renderProse(prose, note.text);
-          wrap.appendChild(prose);
-          const safeSubtext = note.subtext ? sanitizeLocalPathsForDisplay(note.subtext) : "";
-          if (safeSubtext) {
-            const sub = document.createElement("div");
-            sub.className = "agent-muted";
-            sub.textContent = safeSubtext;
-            wrap.appendChild(sub);
-          }
-        }
-        if (note.aiRevision !== undefined && !note.aiErrorDiagnosis && !note.failedDiagnosis) {
-          const rev = snap.revisions.find((record) => record.revision === note.aiRevision);
-          if (rev) {
-            const cacheKey = `${snap.projectSessionId}:${rev.revision}`;
-            const cachedEvidence =
-              localState.turnVerifyEvidenceCache.get(cacheKey) ??
-              context.revisions.readRevisionDrawers(snap.projectSessionId, rev.revision).evidence;
-            const isVerifyOpen = localState.expandedTurnVerifyNoteIds.has(note.id);
-            const verifyState = resolveVerifyPillState(rev, cachedEvidence);
-            const verifyPill = document.createElement("button");
-            verifyPill.type = "button";
-            verifyPill.className = `turn-verify-pill is-verify-${verifyState.status}`;
-            verifyPill.dataset.verifyStatus = verifyState.status;
-            verifyPill.setAttribute("aria-expanded", String(isVerifyOpen));
-            const pillLeft = document.createElement("span");
-            pillLeft.className = "turn-verify-left";
-            const pillIcon = createVerifyStatusIcon(verifyState.status);
-            const pillText = document.createElement("span");
-            pillText.className = "turn-verify-text";
-            pillText.textContent = verifyState.label;
-            const pillRev = document.createElement("span");
-            pillRev.className = "vtag";
-            pillRev.textContent = `v${rev.revision}`;
-            pillLeft.append(pillIcon, pillText, pillRev);
-            const pillDetail = document.createElement("span");
-            pillDetail.className = "turn-verify-detail";
-            pillDetail.textContent = `${tr("详情", "Details")} ${isVerifyOpen ? "▾" : "›"}`;
-            verifyPill.append(pillLeft, pillDetail);
-            verifyPill.addEventListener("click", () => {
-              if (localState.expandedTurnVerifyNoteIds.has(note.id)) {
-                localState.expandedTurnVerifyNoteIds.delete(note.id);
-                renderStream();
-                return;
-              }
-              localState.expandedTurnVerifyNoteIds.add(note.id);
-              renderStream();
-              if (!cachedEvidence && typeof desktop.getRevisionEvidence === "function") {
-                const reqSessionId = snap.projectSessionId;
-                void desktop.getRevisionEvidence({
-                  projectId: snap.project.projectId,
-                  projectSessionId: reqSessionId,
-                  revision: rev.revision,
-                }).then((res) => {
-                  if (projectState.snapshot?.projectSessionId !== reqSessionId) return;
-                  localState.turnVerifyEvidenceCache.set(cacheKey, res);
-                  if (localState.expandedTurnVerifyNoteIds.has(note.id)) {
-                    renderStream();
-                  }
-                }).catch(() => {});
-              }
-            });
-            wrap.appendChild(verifyPill);
-            if (isVerifyOpen) {
-              const verifyDrawer = document.createElement("div");
-              verifyDrawer.className = "proof-drawer open";
-              populateProofDrawer(verifyDrawer, snap, rev, cachedEvidence);
-              wrap.appendChild(verifyDrawer);
-            }
-            if (note.aiRevision === snap.pointers.previewRev) {
-              wrap.appendChild(createAiRevisionActions(snap, rev));
-            }
-          }
+        appendReply(wrap, note);
+        if (note.aiRevision !== undefined && completions.get(note.aiRevision) === note.id) {
+          const rev = snap.revisions.find(record => record.revision === note.aiRevision);
+          if (rev) appendResult(wrap, snap, rev, note.onAction);
         }
         if (note.aiErrorDiagnosis) {
           wrap.appendChild(
@@ -2509,7 +2663,7 @@ export function createStreamView(context: StreamViewContext) {
           pCard.appendChild(pActions);
           wrap.appendChild(pCard);
         }
-        if ((note.actionLabel && note.onAction) || note.extraActions?.length) {
+        if (!note.aiRevision && ((note.actionLabel && note.onAction) || note.onSecondaryAction || note.extraActions?.length)) {
           const actRow = document.createElement("div");
           actRow.className = "card-quick-actions";
           if (note.actionLabel && note.onAction) {
@@ -2552,7 +2706,7 @@ export function createStreamView(context: StreamViewContext) {
 
     const hasUserInteraction =
       localState.restoredChatHistory.length > 0 || localState.streamNotes.some((n) => n.role === "user");
-    if (!hasUserInteraction && !turnState.isMutatingTurn) {
+    if (!hasUserInteraction && !completions.size && !turnState.isMutatingTurn) {
       const guide = document.createElement("div");
       guide.className = "chat-guide-card";
       const guideTitle = document.createElement("div");
@@ -2623,7 +2777,7 @@ export function createStreamView(context: StreamViewContext) {
       }
     }
 
-    dom.chatScroll.scrollTop = follow ? dom.chatScroll.scrollHeight : scrollTop;
+    restore(snap.pointers.previewRev, localState.streamNotes.at(-1)?.id ?? localState.restoredChatHistory.at(-1)?.id ?? "");
   }
 
   function clearStaleFailureAttempts(): void {
@@ -2652,8 +2806,10 @@ export function createStreamView(context: StreamViewContext) {
     localState.submissionNoteIds.clear();
     localState.noteSubmissionKeyById.clear();
     localState.expandedTimelineNoteIds.clear();
-    localState.expandedTurnVerifyNoteIds.clear();
-    localState.turnVerifyEvidenceCache.clear();
+    localState.evidence.clear();
+    localState.requestedEvidence.clear();
+    localState.publishReady.clear();
+    navigation.reset();
     localState.dismissedInterruptedAttemptIds.clear();
     localState.questionnaireAnswersById.clear();
     localState.submittedQuestionnaireIds.clear();
@@ -2667,8 +2823,8 @@ export function createStreamView(context: StreamViewContext) {
     localState.expandedTimelineNoteIds.clear();
   }
 
-  function expandLiveTimeline(): void {
-    localState.liveTimelineExpanded = true;
+  function expandLiveTimeline(expanded = true): void {
+    localState.liveTimelineExpanded = expanded;
     localState.liveTimelineFollowBottom = true;
     localState.liveTimelineScrollTop = 0;
   }
@@ -2681,6 +2837,7 @@ export function createStreamView(context: StreamViewContext) {
 
   return {
     retainFailureNotesAfterRollback,
+    markResumed,
     expandLiveTimeline,
     collapseSavedTimelines,
     clearNotes,
