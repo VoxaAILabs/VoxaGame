@@ -21,6 +21,7 @@ import {
 } from "@pressmake/protocol";
 import { StageModelRouter } from "./director/stage-model-router.js";
 import { blenderStageContext } from "./host/creation-job-ops.js";
+import { performancePreserved } from "./host/turn-helpers/agent-turn.js";
 import {
   StudioHost,
   type AssetProductionJobSpec,
@@ -737,7 +738,7 @@ describe("Background refinement promotion", () => {
                   steadyP50Ms: 16.7, steadyP95Ms: 16.7, steadyP99Ms: 16.8 }
               : env.viewportId === "mobile"
                 ? { firstSceneFrameMs: 401.3, frameCount: 168, steadyIntervals: 163, over50ms: 1,
-                    steadyP50Ms: 16.4, steadyP95Ms: 19.6, steadyP99Ms: scenario === "slow mobile" ? 55 : 42.4 }
+                    steadyP50Ms: 16.4, steadyP95Ms: 19.6, steadyP99Ms: scenario === "slow mobile" ? 80 : 42.4 }
                 : { firstSceneFrameMs: 468.5, frameCount: 177, steadyIntervals: 172, over50ms: 0,
                     steadyP50Ms: 16.7, steadyP95Ms: 19.2, steadyP99Ms: 39 }) } })),
         });
@@ -1682,5 +1683,119 @@ describe("Production receipt and asset regressions", () => {
     } finally {
       await cleanup();
     }
+  });
+});
+
+describe("L14 offscreen frame timing gate (performancePreserved)", () => {
+  type Timing = {
+    steadyP50Ms: number;
+    steadyP95Ms: number;
+    steadyP99Ms: number;
+    over50ms: number;
+    steadyIntervals?: number;
+    firstSceneFrameMs?: number;
+  };
+  const makePerfEvidence = (desktop: Timing, mobile: Timing) => ({
+    environments: [
+      {
+        browserName: "chromium",
+        browserVersion: "136",
+        gpuBackend: "angle-metal",
+        renderMode: "hardware" as const,
+        webgl2Available: true,
+        gameplayCanvasBackend: "webgpu" as const,
+        viewportId: "desktop" as const,
+        viewportWidth: 1280,
+        viewportHeight: 720,
+        frameTiming: {
+          source: "webgpu-submit" as const,
+          firstSceneFrameMs: desktop.firstSceneFrameMs ?? 400,
+          frameCount: 180,
+          steadyIntervals: desktop.steadyIntervals ?? 100,
+          steadyP50Ms: desktop.steadyP50Ms,
+          steadyP95Ms: desktop.steadyP95Ms,
+          steadyP99Ms: desktop.steadyP99Ms,
+          over50ms: desktop.over50ms,
+        },
+      },
+      {
+        browserName: "chromium",
+        browserVersion: "136",
+        gpuBackend: "angle-metal",
+        renderMode: "hardware" as const,
+        webgl2Available: true,
+        gameplayCanvasBackend: "webgpu" as const,
+        viewportId: "mobile" as const,
+        viewportWidth: 390,
+        viewportHeight: 844,
+        frameTiming: {
+          source: "webgpu-submit" as const,
+          firstSceneFrameMs: mobile.firstSceneFrameMs ?? 450,
+          frameCount: 180,
+          steadyIntervals: mobile.steadyIntervals ?? 100,
+          steadyP50Ms: mobile.steadyP50Ms,
+          steadyP95Ms: mobile.steadyP95Ms,
+          steadyP99Ms: mobile.steadyP99Ms,
+          over50ms: mobile.over50ms,
+        },
+      },
+    ],
+  });
+
+  it("tolerates 1-2 frame GC hitches and aligns desktop 24ms / mobile 30fps budgets while keeping relative baseline guards", () => {
+    const baseline = makePerfEvidence(
+      { steadyP50Ms: 22, steadyP95Ms: 30, steadyP99Ms: 42, over50ms: 1 },
+      { steadyP50Ms: 31, steadyP95Ms: 40, steadyP99Ms: 55, over50ms: 2 },
+    );
+
+    // Desktop up to 24/34/66 & 5% over50ms, mobile up to 34/45/75 & 8% over50ms (within relative baseline budget) pass.
+    const withinNewBudgets = makePerfEvidence(
+      { steadyP50Ms: 24, steadyP95Ms: 34, steadyP99Ms: 66, over50ms: 5 },
+      { steadyP50Ms: 34, steadyP95Ms: 45, steadyP99Ms: 75, over50ms: 8 },
+    );
+    expect(performancePreserved(baseline, withinNewBudgets)).toBe(true);
+
+    // 1-2 frame GC spike on a clean 60Hz baseline no longer vetoes visual refinement.
+    const clean60Hz = makePerfEvidence(
+      { steadyP50Ms: 16.7, steadyP95Ms: 17.0, steadyP99Ms: 18.0, over50ms: 0 },
+      { steadyP50Ms: 16.7, steadyP95Ms: 17.5, steadyP99Ms: 20.0, over50ms: 0 },
+    );
+    const gcHitch = makePerfEvidence(
+      { steadyP50Ms: 17.5, steadyP95Ms: 20.0, steadyP99Ms: 62.0, over50ms: 3 },
+      { steadyP50Ms: 18.0, steadyP95Ms: 21.0, steadyP99Ms: 68.0, over50ms: 4 },
+    );
+    expect(performancePreserved(clean60Hz, gcHitch)).toBe(true);
+
+    // Absolute ceiling breaches still fail for desktop & mobile.
+    expect(performancePreserved(baseline, makePerfEvidence(
+      { steadyP50Ms: 24.5, steadyP95Ms: 34, steadyP99Ms: 66, over50ms: 5 },
+      { steadyP50Ms: 34, steadyP95Ms: 45, steadyP99Ms: 75, over50ms: 8 },
+    ))).toBe(false);
+    expect(performancePreserved(baseline, makePerfEvidence(
+      { steadyP50Ms: 24, steadyP95Ms: 34, steadyP99Ms: 67, over50ms: 5 },
+      { steadyP50Ms: 34, steadyP95Ms: 45, steadyP99Ms: 75, over50ms: 8 },
+    ))).toBe(false);
+    expect(performancePreserved(baseline, makePerfEvidence(
+      { steadyP50Ms: 24, steadyP95Ms: 34, steadyP99Ms: 66, over50ms: 6 },
+      { steadyP50Ms: 34, steadyP95Ms: 45, steadyP99Ms: 75, over50ms: 8 },
+    ))).toBe(false);
+    expect(performancePreserved(baseline, makePerfEvidence(
+      { steadyP50Ms: 24, steadyP95Ms: 34, steadyP99Ms: 66, over50ms: 5 },
+      { steadyP50Ms: 34.5, steadyP95Ms: 45, steadyP99Ms: 75, over50ms: 8 },
+    ))).toBe(false);
+    expect(performancePreserved(baseline, makePerfEvidence(
+      { steadyP50Ms: 24, steadyP95Ms: 34, steadyP99Ms: 66, over50ms: 5 },
+      { steadyP50Ms: 34, steadyP95Ms: 45, steadyP99Ms: 76, over50ms: 8 },
+    ))).toBe(false);
+    expect(performancePreserved(baseline, makePerfEvidence(
+      { steadyP50Ms: 24, steadyP95Ms: 34, steadyP99Ms: 66, over50ms: 5 },
+      { steadyP50Ms: 34, steadyP95Ms: 45, steadyP99Ms: 75, over50ms: 9 },
+    ))).toBe(false);
+
+    // Relative baseline regression guard remains enforced (e.g. 16.7ms -> 22ms steady p50 is >1.15x).
+    expect(performancePreserved(clean60Hz, makePerfEvidence(
+      { steadyP50Ms: 22.0, steadyP95Ms: 23.0, steadyP99Ms: 30.0, over50ms: 0 },
+      { steadyP50Ms: 17.0, steadyP95Ms: 18.0, steadyP99Ms: 25.0, over50ms: 0 },
+    ))).toBe(false);
   });
 });

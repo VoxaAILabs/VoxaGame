@@ -90,6 +90,9 @@ export async function resolveExternalStagingBaseDir(
   return pathMod.join(userDataDir, "candidate-staging");
 }
 
+export const DEFAULT_WORKER_RPC_TIMEOUT_MS = 120_000;
+export const ENSURE_V1_BOOTSTRAPPED_RPC_TIMEOUT_MS = 360_000;
+
 /**
  * Main-process supervisor for the trusted Press Make Studio UtilityProcess:
  * - Spawns the worker with `buildMinimalChildEnv()` so NO API keys, `NODE_OPTIONS`,
@@ -800,7 +803,9 @@ export class StudioWorkerBridge {
   async call<T>(
     method: MainToWorkerRpcRequest["method"],
     params?: unknown,
-    timeoutMs = 120_000,
+    timeoutMs = method === "ensureV1Bootstrapped"
+      ? ENSURE_V1_BOOTSTRAPPED_RPC_TIMEOUT_MS
+      : DEFAULT_WORKER_RPC_TIMEOUT_MS,
     signal?: AbortSignal,
   ): Promise<T> {
     signal?.throwIfAborted();

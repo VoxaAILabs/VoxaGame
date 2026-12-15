@@ -1262,17 +1262,27 @@ type ReviewOptions = Parameters<typeof submitAgentTurnOp>[2] & {
   stageScreenshotDataUrl?: string;
 };
 
-// Offscreen compositing adds a few milliseconds of scheduling jitter to 60 Hz
-// draws. Bound sustained cost, tails and hitches separately, on each viewport.
+// Offscreen compositing adds scheduling & GC jitter on top of 60 Hz desktop
+// (24 ms render-pipeline degradation budget) and 30 Hz mobile viewports.
+// Bound sustained cost, tails and hitches per viewport while preserving
+// relative baseline regression protection.
 const OFFSCREEN_LIMITS = {
-  p50Ms: 22,
-  p95Ms: 28,
-  p99Ms: 50,
-  over50Ratio: 0.02,
+  desktop: {
+    p50Ms: 24,
+    p95Ms: 34,
+    p99Ms: 66,
+    over50Ratio: 0.05,
+  },
+  mobile: {
+    p50Ms: 34,
+    p95Ms: 45,
+    p99Ms: 75,
+    over50Ratio: 0.08,
+  },
   p95JitterMs: 2,
   firstSceneFrameFloorMs: 2500,
   firstSceneFrameMultiplier: 2.5,
-};
+} as const;
 
 function withinFrameBudget(value: number | undefined, limit: number, prior?: number, jitterMs = 0): boolean {
   if (value === undefined || !(value > 0 && value <= limit)) return false;
@@ -1281,7 +1291,8 @@ function withinFrameBudget(value: number | undefined, limit: number, prior?: num
 
 type PerformanceEvidence = Pick<PlaytestEvidence, "environments" | "visualReviewManifests">;
 export function performancePreserved(best: PerformanceEvidence | undefined, candidate: PerformanceEvidence) {
-  return ["desktop", "mobile"].every(view => {
+  return (["desktop", "mobile"] as const).every(view => {
+    const limits = OFFSCREEN_LIMITS[view];
     const sample = candidate.environments.find(e => e.viewportId === view);
     const baseline = best?.environments.find(e => e.viewportId === view);
     const stats = sample?.actionFrameCadence;
@@ -1291,10 +1302,10 @@ export function performancePreserved(best: PerformanceEvidence | undefined, cand
     if (!sample || !baseline || (baseline.renderMode === "hardware" && sample.renderMode !== "hardware")) return false;
     if (prior || timing || candidate.visualReviewManifests?.length) {
       if (!timing || timing.steadyIntervals < 10 ||
-          !withinFrameBudget(timing.steadyP50Ms, OFFSCREEN_LIMITS.p50Ms, prior?.steadyP50Ms) ||
-          !withinFrameBudget(timing.steadyP95Ms, OFFSCREEN_LIMITS.p95Ms, prior?.steadyP95Ms, OFFSCREEN_LIMITS.p95JitterMs) ||
-          !withinFrameBudget(timing.steadyP99Ms, OFFSCREEN_LIMITS.p99Ms) ||
-          timing.over50ms / timing.steadyIntervals > OFFSCREEN_LIMITS.over50Ratio ||
+          !withinFrameBudget(timing.steadyP50Ms, limits.p50Ms, prior?.steadyP50Ms) ||
+          !withinFrameBudget(timing.steadyP95Ms, limits.p95Ms, prior?.steadyP95Ms, OFFSCREEN_LIMITS.p95JitterMs) ||
+          !withinFrameBudget(timing.steadyP99Ms, limits.p99Ms) ||
+          timing.over50ms / timing.steadyIntervals > limits.over50Ratio ||
           (sample.gameplayCanvasBackend === "webgpu" && timing.source !== "webgpu-submit") ||
           !(timing.firstSceneFrameMs >= 0 &&
             timing.firstSceneFrameMs <= Math.max(
@@ -1304,10 +1315,10 @@ export function performancePreserved(best: PerformanceEvidence | undefined, cand
       if (!baseline.actionFrameCadence && !stats) return true;
     }
     return !!stats &&
-      withinFrameBudget(stats.medianFrameIntervalMs, OFFSCREEN_LIMITS.p50Ms, baseline.actionFrameCadence?.medianFrameIntervalMs) &&
-      withinFrameBudget(stats.p95FrameIntervalMs, OFFSCREEN_LIMITS.p95Ms,
+      withinFrameBudget(stats.medianFrameIntervalMs, limits.p50Ms, baseline.actionFrameCadence?.medianFrameIntervalMs) &&
+      withinFrameBudget(stats.p95FrameIntervalMs, limits.p95Ms,
         baseline.actionFrameCadence?.p95FrameIntervalMs, OFFSCREEN_LIMITS.p95JitterMs) &&
-      (stats.over50ms ?? stats.over33ms) / stats.intervals <= OFFSCREEN_LIMITS.over50Ratio;
+      (stats.over50ms ?? stats.over33ms) / stats.intervals <= limits.over50Ratio;
   });
 }
 

@@ -81,11 +81,16 @@ describe("deep-creation protocol contracts", () => {
     const deep = DeepCreationBudgetSchema.parse(defaultDeepCreationBudget("deep-aaa"));
     expect(deep).toEqual({
       mode: "deep-aaa",
-      maxRefinementRounds: 3,
+      maxRefinementRounds: 6,
       maxConcurrentAssetJobs: 2,
       allowPauseResume: true,
     });
     expect(deep.maxWallClockMinutes).toBeUndefined();
+
+    // Accepts up to 10 refinement rounds for deep refinement
+    expect(
+      DeepCreationBudgetSchema.parse({ ...deep, maxRefinementRounds: 10 }).maxRefinementRounds,
+    ).toBe(10);
 
     // Legacy persisted creation-job.json budgets with maxWallClockMinutes remain valid
     expect(
@@ -100,7 +105,7 @@ describe("deep-creation protocol contracts", () => {
       DeepCreationBudgetSchema.safeParse({ ...deep, maxWallClockMinutes: 181 }).success,
     ).toBe(false);
     expect(
-      DeepCreationBudgetSchema.safeParse({ ...deep, maxRefinementRounds: 4 }).success,
+      DeepCreationBudgetSchema.safeParse({ ...deep, maxRefinementRounds: 11 }).success,
     ).toBe(false);
     expect(
       DeepCreationBudgetSchema.safeParse({ ...deep, maxConcurrentAssetJobs: 5 }).success,

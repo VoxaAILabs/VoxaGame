@@ -228,7 +228,7 @@ import type { DesktopGodotService } from "./godot-service.js";
 import { RecentProjectsStore, listAllProjects, type RecentProjectRecord } from "./recent-projects.js";
 import { registerCloudPublishIpc } from "./cloud-publish-ipc.js";
 import { systemUiLocale } from "../shared/ui-language.js";
-import type { StudioWorkerBridge } from "./worker-bridge.js";
+import { ENSURE_V1_BOOTSTRAPPED_RPC_TIMEOUT_MS, type StudioWorkerBridge } from "./worker-bridge.js";
 
 const StartDesktopDraftPreviewRequestSchema = StartDraftPreviewRequestSchema.omit({ frameAncestorsOrigin: true });
 
@@ -1217,7 +1217,11 @@ export function registerDesktopIpc(params: {
   handle(IPC_CHANNELS.ensureV1Bootstrapped, (_ev, rawReq) => {
     const req = EnsureV1BootstrappedRequestSchema.parse(rawReq);
     const projectSessionId = currentSessionFor(req);
-    return params.worker.call("ensureV1Bootstrapped", { ...req, projectSessionId });
+    return params.worker.call(
+      "ensureV1Bootstrapped",
+      { ...req, projectSessionId },
+      ENSURE_V1_BOOTSTRAPPED_RPC_TIMEOUT_MS,
+    );
   });
 
   handle(IPC_CHANNELS.startPreview, async (_ev, rawReq) => {

@@ -1138,7 +1138,7 @@ export class TurnOrchestrator {
 
         const maxAiRepairRounds =
           !approvingLockedRules && (command.kind === "create" || command.kind === "edit")
-            ? Math.max(0, Math.min(2, Math.trunc(options?.maxAiRepairRounds ?? 0)))
+            ? Math.max(0, Math.min(3, Math.trunc(options?.maxAiRepairRounds ?? 0)))
             : 0;
         let repairFeedback: AiRepairFeedback | undefined;
         let sourceRev!: string;

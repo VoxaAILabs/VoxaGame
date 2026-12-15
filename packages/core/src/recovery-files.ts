@@ -1,19 +1,22 @@
 import { randomUUID } from "node:crypto";
 import type { BigIntStats } from "node:fs";
-import { lstat, mkdir, readdir, rmdir } from "node:fs/promises";
+import { lstat, mkdir, readdir, readFile, rm, rmdir, unlink } from "node:fs/promises";
 import path from "node:path";
 import { runBoundedParallel } from "@pressmake/protocol/node";
 import { recoveryStat } from "./recovery-links.js";
 import { assertNoSymlinkPath, renameWithWindowsRetry, SandboxViolationError } from "./sandbox.js";
 import { moveSlotExclusive } from "./slot-move.js";
 
-// An editor can keep writing through a descriptor opened before rename, even
-// after the last digest check. Keep that inode until the user retires it.
-// Bound admission, never evict by age, digest equality or number of later saves.
+// An editor can keep writing through a descriptor opened before rename.
+// Bound admission and safely LRU-evict the oldest inactive history entries back
+// below the 80% safe watermark when approaching or reaching capacity, while
+// never deleting the newest entry, pending scaffolds, or active transactions.
 const limits = {
   workspace: { count: 4096, bytes: 1024 ** 3, directory: "previous-workspaces" },
   config: { count: 16384, bytes: 128 * 1024 ** 2, directory: "previous-configs" },
 };
+const SAFE_WATERMARK_RATIO = 0.8;
+const NEAR_LIMIT_REMAINING_RATIO = 0.1;
 
 type HistoryKind = keyof typeof limits;
 const archiveName = /^\d+-\d+-[a-f0-9-]{36}-(restore-[a-zA-Z0-9]{6})(?:-(\d+-\d+))?$/;
@@ -78,10 +81,140 @@ export class HistoryCapacityError extends Error {
   readonly code = "HISTORY_CAPACITY";
   constructor(readonly kind: HistoryKind, readonly requiredBytes: number, readonly remainingBytes: number,
     readonly remainingEntries: number, directory: string) {
-    super(`Previous files storage is full. Need 1 entry and ${requiredBytes} bytes, ` +
+    super(`Previous files storage is full even after pruning older history. Need 1 entry and ${requiredBytes} bytes, ` +
       `${remainingEntries} entries and ${remainingBytes} bytes available. ` +
       `Close editors and move reviewed versions out of ${directory} before retrying.`);
   }
+}
+
+function parseChargedBytes(name: string): number {
+  const match = /^(\d+)-/.exec(name);
+  return match ? Number(match[1]) : 0;
+}
+
+function parseRetainedAtMs(name: string): number {
+  const match = /^\d+-(\d+)-/.exec(name);
+  return match ? Number(match[1]) : 0;
+}
+
+async function findProtectedHistoryEntries(ownerDir: string, kind: HistoryKind): Promise<{
+  activeTransactions: Set<string>;
+  protectedNames: Set<string>;
+}> {
+  const activeTransactions = new Set<string>();
+  const protectedNames = new Set<string>();
+  if (kind === "workspace") {
+    const entries = await readdir(ownerDir, { withFileTypes: true }).catch(() => []);
+    for (const entry of entries) {
+      if (entry.isDirectory() && /^restore-[a-zA-Z0-9]{6}$/.test(entry.name)) {
+        activeTransactions.add(entry.name);
+      }
+    }
+    return { activeTransactions, protectedNames };
+  }
+  const intentPath = path.join(ownerDir, "mirror-pending", "intent.json");
+  try {
+    await assertNoSymlinkPath(intentPath, { leaf: "file" });
+    const parsed = JSON.parse(await readFile(intentPath, "utf8")) as { reservation?: { name?: unknown } };
+    if (typeof parsed?.reservation?.name === "string" && parsed.reservation.name.trim().length > 0) {
+      protectedNames.add(parsed.reservation.name);
+    }
+  } catch {
+    // No pending config reservation or unreadable intent; proceed conservatively.
+  }
+  return { activeTransactions, protectedNames };
+}
+
+async function evictOldestHistoryToSafeWatermark(
+  ownerDir: string,
+  kind: HistoryKind,
+  entries: Awaited<ReturnType<typeof listHistory>>,
+  incomingCharge: number,
+): Promise<number> {
+  const limit = limits[kind];
+  const dir = path.join(ownerDir, limit.directory);
+  const chargedEntries = entries.filter(entry => entry.charged);
+  // Always keep at least the single newest charged history entry.
+  if (chargedEntries.length <= 1) return 0;
+
+  const targetCount = Math.floor(limit.count * SAFE_WATERMARK_RATIO);
+  const targetBytes = Math.floor(limit.bytes * SAFE_WATERMARK_RATIO);
+  const { activeTransactions, protectedNames } = await findProtectedHistoryEntries(ownerDir, kind);
+
+  const inspected = await runBoundedParallel(chargedEntries, 8, async (entry) => {
+    if (!entry.name || entry.name === "." || entry.name === ".." || entry.name.includes("/") || entry.name.includes("\\")) {
+      return null;
+    }
+    const entryPath = path.join(dir, entry.name);
+    let st: BigIntStats;
+    try {
+      st = await lstat(entryPath, { bigint: true });
+    } catch {
+      return null;
+    }
+    const isSymlink = st.isSymbolicLink();
+    const protectedByTransaction = Boolean(entry.transaction && activeTransactions.has(entry.transaction));
+    const protectedByName = protectedNames.has(entry.name);
+    const protectedByIncomplete = Boolean(entry.scan && (entry.scan.incompletePaths.length > 0 || entry.scan.rootError));
+    return {
+      entry,
+      entryPath,
+      admittedBytes: parseChargedBytes(entry.name),
+      retainedAtMs: parseRetainedAtMs(entry.name),
+      mtimeNs: st.mtimeNs,
+      isDirectory: st.isDirectory(),
+      isFile: st.isFile(),
+      protected: isSymlink || protectedByTransaction || protectedByName || protectedByIncomplete || (!st.isDirectory() && !st.isFile()),
+    };
+  });
+
+  const candidates = inspected.filter((item): item is NonNullable<typeof item> => item !== null);
+  if (candidates.length <= 1) return 0;
+
+  candidates.sort((a, b) => {
+    if (a.mtimeNs !== b.mtimeNs) return a.mtimeNs < b.mtimeNs ? -1 : 1;
+    if (a.retainedAtMs !== b.retainedAtMs) return a.retainedAtMs - b.retainedAtMs;
+    return a.entry.name.localeCompare(b.entry.name);
+  });
+
+  // Never evict the most recently written history entry.
+  const newestName = candidates[candidates.length - 1]!.entry.name;
+  const initialSummary = summarizeHistory(kind, entries, ownerDir);
+  let currentCount = initialSummary.count;
+  let currentBytes = initialSummary.admittedBytes;
+  let evicted = 0;
+
+  for (const candidate of candidates) {
+    if (currentCount + 1 <= targetCount && currentBytes + incomingCharge <= targetBytes) break;
+    if (candidate.protected || candidate.entry.name === newestName) continue;
+    try {
+      if (candidate.isDirectory) {
+        await assertNoSymlinkPath(candidate.entryPath, { leaf: "directory" });
+        await rm(candidate.entryPath, { recursive: true, force: true });
+      } else {
+        await assertNoSymlinkPath(candidate.entryPath, { leaf: "file" });
+        await unlink(candidate.entryPath);
+      }
+      currentCount = Math.max(0, currentCount - 1);
+      currentBytes = Math.max(0, currentBytes - candidate.admittedBytes);
+      evicted += 1;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException | null)?.code;
+      if (code === "ENOENT") {
+        currentCount = Math.max(0, currentCount - 1);
+        currentBytes = Math.max(0, currentBytes - candidate.admittedBytes);
+        evicted += 1;
+        continue;
+      }
+      if (error instanceof SandboxViolationError ||
+          ["EACCES", "EPERM", "EBUSY", "EIO", "ENOTEMPTY", "EISDIR", "ENOTDIR"].includes(code ?? "")) {
+        continue;
+      }
+      throw error;
+    }
+  }
+
+  return evicted;
 }
 
 function summarizeHistory(kind: HistoryKind, entries: Awaited<ReturnType<typeof listHistory>>, relativeTo: string) {
@@ -128,9 +261,30 @@ export async function projectHistoryCapacity(workspaceDir: string) {
 }
 
 export async function checkHistoryCapacity(ownerDir: string, kind: HistoryKind, bytes: number) {
-  const space = await historyCapacity(ownerDir, kind);
+  const entries = await listHistory(ownerDir, kind);
+  for (const { scan } of entries) {
+    if (scan?.rootError) throw scan.rootError;
+  }
+  let space = summarizeHistory(kind, entries, ownerDir);
   const charge = Math.max(4096, bytes);
-  if (space.full || !Number.isSafeInteger(charge) || charge > space.remainingBytes) {
+  const limit = limits[kind];
+  if (!Number.isSafeInteger(charge) || charge > limit.bytes) {
+    throw new HistoryCapacityError(kind, charge, space.remainingBytes, space.remainingEntries, path.join(ownerDir, space.directory));
+  }
+  const postCount = space.count + 1;
+  const postBytes = space.admittedBytes + charge;
+  const exceedsLimit = space.full || charge > space.remainingBytes || postCount > limit.count || postBytes > limit.bytes;
+  const approachingLimit =
+    space.nearLimit ||
+    limit.count - postCount <= limit.count * NEAR_LIMIT_REMAINING_RATIO ||
+    limit.bytes - postBytes <= limit.bytes * NEAR_LIMIT_REMAINING_RATIO;
+  if (exceedsLimit || approachingLimit) {
+    const evicted = await evictOldestHistoryToSafeWatermark(ownerDir, kind, entries, charge);
+    if (evicted > 0) {
+      space = await historyCapacity(ownerDir, kind);
+    }
+  }
+  if (space.full || charge > space.remainingBytes) {
     throw new HistoryCapacityError(kind, charge, space.remainingBytes, space.remainingEntries, path.join(ownerDir, space.directory));
   }
   return charge;

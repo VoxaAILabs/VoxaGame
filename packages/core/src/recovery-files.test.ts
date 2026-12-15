@@ -1,4 +1,4 @@
-import fs, { mkdir, mkdtemp, open, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
+import fs, { mkdir, mkdtemp, open, readFile, readdir, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
 import path from "node:path";
@@ -70,7 +70,7 @@ it("keeps the old transaction discoverable if retiring the backup fails", async 
   expect(await readFile(file, "utf8")).toBe("next");
 });
 
-it("stops before publication when the admitted byte budget is exhausted, without eviction", async () => {
+it("stops before publication when the sole latest entry exhausts the admitted byte budget", async () => {
   const { file, apply } = await versions();
   const marker = path.join(live, ".pressmake/previous-workspaces/1073741824-existing");
   await mkdir(marker, { recursive: true });
@@ -228,6 +228,11 @@ it.each([false, true])("keeps partial history discoverable and charges only conf
     await mkdir(path.join(live, relative), { recursive: true });
     await writeFile(path.join(live, relative, "note.txt"), relative);
   }
+  // Keep deterministic mtime ordering across coarse-clock filesystems: `older` is the latest entry.
+  const tBase = new Date("2026-01-01T00:00:00.000Z");
+  const tLater = new Date("2026-01-01T00:01:00.000Z");
+  await utimes(path.join(live, archive), tBase, tBase);
+  await utimes(path.join(live, older), tLater, tLater);
   const list = fs.readdir;
   const txnBackup = transaction + "/backup";
   const denied = new Set([unknown, txnBackup].map(file => path.join(live, file)));
@@ -289,4 +294,144 @@ it.each([false, true])("keeps partial history discoverable and charges only conf
     expect.objectContaining({ path: older, kind: "workspace", admittedBytes: olderBytes }),
     expect.objectContaining({ path: independent, kind: "transaction", files: 1 }),
   ]));
+});
+
+it("LRU-evicts oldest workspace archives below 80% safe watermark on byte capacity without deleting newest or active entries", async () => {
+  const meta = path.join(live, ".pressmake");
+  const historyDir = path.join(meta, "previous-workspaces");
+  await mkdir(historyDir, { recursive: true });
+  const mib = 1024 * 1024;
+  const chunk = 260 * mib;
+
+  // Create an active restore transaction whose archive has the oldest mtime (must remain protected).
+  const activeTxn = "restore-abc123";
+  await mkdir(path.join(meta, activeTxn), { recursive: true });
+  const activeArchive = `${chunk}-1700000000000-00000000-0000-4000-8000-000000000000-${activeTxn}`;
+  const old1 = `${chunk}-1700000001000-11111111-1111-4111-8111-111111111111-restore-old001`;
+  const old2 = `${chunk}-1700000002000-22222222-2222-4222-8222-222222222222-restore-old002`;
+  const newest = `${chunk}-1700000003000-33333333-3333-4333-8333-333333333333-restore-new003`;
+
+  const ordered = [activeArchive, old1, old2, newest] as const;
+  for (let i = 0; i < ordered.length; i++) {
+    const dir = path.join(historyDir, ordered[i]!);
+    await mkdir(dir, { recursive: true });
+    await writeFile(path.join(dir, "marker.txt"), ordered[i]!);
+    const t = new Date(1_700_000_000_000 + i * 60_000);
+    await utimes(dir, t, t);
+  }
+
+  // Total is 4 * 260 MiB = 1040 MiB (> 1 GiB). Requesting 100 MiB must evict old1 & old2
+  // until remaining + 100 MiB <= 80% of 1 GiB (819.2 MiB), preserving activeArchive and newest.
+  const charge = await checkHistoryCapacity(meta, "workspace", 100 * mib);
+  expect(charge).toBe(100 * mib);
+
+  const surviving = (await readdir(historyDir)).sort();
+  expect(surviving).toEqual([activeArchive, newest].sort());
+  const [wsCap] = await projectHistoryCapacity(live);
+  expect(wsCap!.admittedBytes + charge).toBeLessThanOrEqual(Math.floor(1024 ** 3 * 0.8));
+});
+
+it("proactively LRU-evicts oldest workspace history when approaching capacity (>=90%) down to <=80%", async () => {
+  const meta = path.join(live, ".pressmake");
+  const historyDir = path.join(meta, "previous-workspaces");
+  await mkdir(historyDir, { recursive: true });
+  const mib = 1024 * 1024;
+  const chunk = 240 * mib; // 4 * 240 MiB = 960 MiB (93.75% -> nearLimit)
+  const names = [
+    `${chunk}-1700000001000-a`,
+    `${chunk}-1700000002000-b`,
+    `${chunk}-1700000003000-c`,
+    `${chunk}-1700000004000-d`,
+  ] as const;
+  for (let i = 0; i < names.length; i++) {
+    const dir = path.join(historyDir, names[i]!);
+    await mkdir(dir, { recursive: true });
+    const t = new Date(1_700_000_000_000 + i * 60_000);
+    await utimes(dir, t, t);
+  }
+
+  await expect(checkHistoryCapacity(meta, "workspace", 4096)).resolves.toBe(4096);
+  const surviving = (await readdir(historyDir)).sort();
+  // Evicting oldest entry drops 960 MiB -> 720 MiB (<= 819.2 MiB = 80% safe watermark).
+  expect(surviving).toEqual([names[1], names[2], names[3]].sort());
+});
+
+it("LRU-evicts oldest previous-configs entries while protecting mirror-pending reservation and newest entry", async () => {
+  const sessionDir = path.join(live, ".pressmake", "creator-session");
+  const configDir = path.join(sessionDir, "previous-configs");
+  await mkdir(configDir, { recursive: true });
+  const mib = 1024 * 1024;
+  const chunk = 35 * mib; // 4 * 35 MiB = 140 MiB > 128 MiB limit
+
+  const reserved = `${chunk}-1700000000000-reserved.json`;
+  const old1 = `${chunk}-1700000001000-old1.json`;
+  const old2 = `${chunk}-1700000002000-old2.json`;
+  const newest = `${chunk}-1700000003000-newest.json`;
+
+  await mkdir(path.join(sessionDir, "mirror-pending"), { recursive: true });
+  await writeFile(
+    path.join(sessionDir, "mirror-pending", "intent.json"),
+    JSON.stringify({ reservation: { name: reserved, charge: chunk } }),
+    "utf8",
+  );
+
+  const ordered = [reserved, old1, old2, newest] as const;
+  for (let i = 0; i < ordered.length; i++) {
+    const file = path.join(configDir, ordered[i]!);
+    await writeFile(file, "{}", "utf8");
+    const t = new Date(1_700_000_000_000 + i * 60_000);
+    await utimes(file, t, t);
+  }
+
+  await expect(checkHistoryCapacity(sessionDir, "config", 10 * mib)).resolves.toBe(10 * mib);
+  const surviving = (await readdir(configDir)).sort();
+  expect(surviving).toEqual([reserved, newest].sort());
+});
+
+it("LRU-evicts oldest workspace history entries down to <=80% when hitting the 4096 entry count ceiling", async () => {
+  const meta = path.join(live, ".pressmake");
+  const historyDir = path.join(meta, "previous-workspaces");
+  await mkdir(historyDir, { recursive: true });
+
+  const total = 4096;
+  const baseMs = 1_700_000_000_000;
+  // Create 4096 zero-byte directory markers with deterministic increasing timestamps in name & mtime.
+  const batchSize = 128;
+  for (let start = 0; start < total; start += batchSize) {
+    await Promise.all(
+      Array.from({ length: Math.min(batchSize, total - start) }, async (_, offset) => {
+        const i = start + offset;
+        const name = `4096-${baseMs + i * 1000}-${String(i).padStart(4, "0")}`;
+        const dir = path.join(historyDir, name);
+        await mkdir(dir);
+        const t = new Date(baseMs + i * 1000);
+        await utimes(dir, t, t);
+      }),
+    );
+  }
+
+  await expect(checkHistoryCapacity(meta, "workspace", 4096)).resolves.toBe(4096);
+  const surviving = (await readdir(historyDir)).sort();
+  const targetCount = Math.floor(4096 * 0.8);
+  expect(surviving.length + 1).toBeLessThanOrEqual(targetCount);
+  expect(surviving).toContain(`4096-${baseMs + (total - 1) * 1000}-${String(total - 1).padStart(4, "0")}`);
+  expect(surviving).not.toContain(`4096-${baseMs}-0000`);
+});
+
+it("rejects a single oversized snapshot above max capacity without evicting existing history", async () => {
+  const meta = path.join(live, ".pressmake");
+  const historyDir = path.join(meta, "previous-workspaces");
+  await mkdir(historyDir, { recursive: true });
+  const existing1 = path.join(historyDir, "4096-1700000000000-keep1");
+  const existing2 = path.join(historyDir, "4096-1700000001000-keep2");
+  await mkdir(existing1);
+  await mkdir(existing2);
+
+  await expect(checkHistoryCapacity(meta, "workspace", 1024 ** 3 + 4096)).rejects.toMatchObject({
+    code: "HISTORY_CAPACITY",
+  });
+  expect((await readdir(historyDir)).sort()).toEqual([
+    "4096-1700000000000-keep1",
+    "4096-1700000001000-keep2",
+  ]);
 });

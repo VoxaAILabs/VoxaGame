@@ -1545,3 +1545,47 @@ it.each(["win", "preempt", "cancel", "restart", "slow", "pause", "mismatch", "un
     await rm(fixture.root, { recursive: true, force: true });
   }
 }, 30_000);
+
+it("defaults ensureV1Bootstrapped RPC timeout to 360_000ms while preserving 120_000ms default for other RPCs", async () => {
+  fixture.root = await mkdtemp(path.join(os.tmpdir(), "pressmake-ensure-v1-bridge-timeout-"));
+  fixture.attach = (port) => {
+    port.on("message", (event) => {
+      const msg = event.data as { type?: string; id?: string; method?: string };
+      if (msg.type === "rpc_request" && msg.method !== "ensureV1Bootstrapped" && msg.method !== "getProjectState") {
+        port.postMessage({ type: "rpc_response", id: msg.id, ok: true, result: {} });
+      }
+    });
+    port.start();
+    port.postMessage({ type: "worker_ready", pid: process.pid });
+  };
+  const bridge = new StudioWorkerBridge({
+    workerEntryPath: "fixture",
+    engineOptions: {},
+    playtest: { suiteVersion: PLAYTEST_SUITE_VERSION, async run() { throw new Error("Unexpected Playtest"); } },
+  });
+  try {
+    await bridge.start();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const ensureCall = bridge.call("ensureV1Bootstrapped", { projectId: "proj-godot" });
+    const regularCall = bridge.call("getProjectState");
+    let ensureSettled = false;
+    void ensureCall.then(() => { ensureSettled = true; }, () => { ensureSettled = true; });
+    const regularRejected = expect(regularCall).rejects.toThrow(/timed out after 120000ms/);
+    const ensureRejected = expect(ensureCall).rejects.toThrow(/timed out after 360000ms/);
+
+    await vi.advanceTimersByTimeAsync(120_000);
+    await regularRejected;
+    expect(ensureSettled).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(239_999);
+    expect(ensureSettled).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(1);
+    await ensureRejected;
+    vi.useRealTimers();
+  } finally {
+    vi.useRealTimers();
+    await bridge.stop();
+    await rm(fixture.root, { recursive: true, force: true });
+  }
+});

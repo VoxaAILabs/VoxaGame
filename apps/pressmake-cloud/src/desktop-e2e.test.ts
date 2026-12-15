@@ -857,9 +857,9 @@ describe("PressMake Cloud Phase 1 real HTTP cross-layer integration (2A <-> 2B)"
     expect(patched.title).toBe("Voxel Drift 3D Turbo");
 
     // =========================================================================
-    // 5. Abuse report auto-hide -> Admin one-click takedown + cache purge -> Sandbox 451
+    // 5. Abuse report auto-hide (2 independent reports for malware_or_phishing) -> Admin one-click takedown + cache purge -> Sandbox 451
     // =========================================================================
-    const reportRes = await rawHttpRequest({
+    const reportRes1 = await rawHttpRequest({
       port: cloud.port,
       hostHeader: cloud.portalHost,
       method: "POST",
@@ -870,7 +870,29 @@ describe("PressMake Cloud Phase 1 real HTTP cross-layer integration (2A <-> 2B)"
       },
       body: JSON.stringify({
         reason: "malware_or_phishing",
-        details: "Automated integration test safety trigger",
+        details: "Automated integration test safety trigger (1/2)",
+        turnstileToken: cloud.turnstileToken,
+      }),
+    });
+    expect(reportRes1.status).toBe(201);
+    const reportEnvelope1 = reportRes1.json<CloudApiResponse<CloudCreateReportResponse>>();
+    expect(reportEnvelope1.ok).toBe(true);
+    if (reportEnvelope1.ok) {
+      expect(reportEnvelope1.data.autoHidden).toBe(false);
+    }
+
+    const reportRes = await rawHttpRequest({
+      port: cloud.port,
+      hostHeader: cloud.portalHost,
+      method: "POST",
+      path: CLOUD_API_ROUTES.releaseReport(releaseId3d),
+      headers: {
+        "content-type": "application/json",
+        "cf-connecting-ip": "203.0.113.43",
+      },
+      body: JSON.stringify({
+        reason: "malware_or_phishing",
+        details: "Automated integration test safety trigger (2/2)",
         turnstileToken: cloud.turnstileToken,
       }),
     });

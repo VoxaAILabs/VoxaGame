@@ -25,7 +25,7 @@ import { MAX_COVER_PNG_OUTPUT_BYTES, processProjectCoverPng } from "./diagnostic
 import { MAX_MODEL3D_REFERENCE_IMAGE_BYTES, model3dRequestSchema, registerDesktopIpc } from "./ipc.js";
 import { RecentProjectsStore, listAllProjects } from "./recent-projects.js";
 import type { FrameSubscriptionNativeImage } from "./stage-capture.js";
-import type { StudioWorkerBridge } from "./worker-bridge.js";
+import { ENSURE_V1_BOOTSTRAPPED_RPC_TIMEOUT_MS, type StudioWorkerBridge } from "./worker-bridge.js";
 
 type Handler = (event: unknown, ...args: unknown[]) => Promise<unknown>;
 const handlers = vi.hoisted(() => new Map<string, Handler>());
@@ -4080,6 +4080,50 @@ it("excludes undecryptable Keychain entries from configured providers, surfaces 
     });
   } finally {
     await aiRuntime.disposeAll();
+    controller.dispose();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it("forwards ensureV1Bootstrapped with an explicit 360_000ms RPC timeout so Godot builds are not killed at 120s", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "pressmake-ensure-v1-timeout-"));
+  const frame = { url: WORKBENCH_ORIGIN + "/index.html" };
+  const sender = Object.assign(new EventEmitter(), { mainFrame: frame, isDestroyed: () => false });
+  const projectSessionId = "22222222-2222-4222-8222-222222222222";
+  const call = vi.fn(async (method: string) => {
+    if (method === "openProject") {
+      return {
+        project: { projectId: "proj-godot-1", name: "Godot Demo", engineId: "godot-4", skeletonId: "dodge-3d", createdAt: "2026-01-01" },
+        projectSessionId,
+        workspaceDir: root,
+      };
+    }
+    if (method === "ensureV1Bootstrapped") {
+      return { attemptId: "att-1", committed: true, keptRevision: 1 };
+    }
+    throw new Error(`Unexpected method ${method}`);
+  });
+  const controller = registerDesktopIpc({
+    mainWindow: { isDestroyed: () => false, webContents: sender } as unknown as BrowserWindow,
+    worker: { call, onEvent: () => () => {} } as unknown as StudioWorkerBridge,
+    secretStore: new InMemorySecretStore(),
+    isPackaged: false,
+    managedProjectsRoot: root,
+  });
+  try {
+    await controller.authorizeProjectDir(root);
+    await handlers.get(IPC_CHANNELS.openProject)!({ sender, senderFrame: frame }, { projectDir: root });
+    await handlers.get(IPC_CHANNELS.ensureV1Bootstrapped)!({ sender, senderFrame: frame }, {
+      projectId: "proj-godot-1",
+      projectSessionId,
+    });
+    expect(ENSURE_V1_BOOTSTRAPPED_RPC_TIMEOUT_MS).toBe(360_000);
+    expect(call).toHaveBeenCalledWith(
+      "ensureV1Bootstrapped",
+      { projectId: "proj-godot-1", projectSessionId },
+      360_000,
+    );
+  } finally {
     controller.dispose();
     await rm(root, { recursive: true, force: true });
   }
