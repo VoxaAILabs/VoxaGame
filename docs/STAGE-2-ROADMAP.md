@@ -4,20 +4,20 @@
 
 # Press Make — Stage 2 自我迭代路线图（M6 · M7 · M8）
 
-> 基于对 **OhMyGame**、**OpenGame**、**Rosebud AI**、**Summer Engine** 与 **ThreeDog.js** 的深度竞品调研，以及 Press Make Stage 1.5（M0–M5 + Capability Provider Registry）代码基线 `493c217` 制定。
+> 基于对主流 AI 游戏创作工具的深度对比调研，以及 Press Make Stage 1.5（M0–M5 + Capability Provider Registry）代码基线 `493c217` 制定。
 
 ---
 
-## 一、竞品对比与差异化定位
+## 一、主流 AI 游戏创作工具对比与差异化定位
 
-| 维度 | OhMyGame | OpenGame | Rosebud AI | Press Make 现有优势 | Press Make Stage 2 超越点 |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| **版本安全与回退** | 可变工作区 Checkpoint，Undo 可能遇文件冲突需手工裁决 | 可变草稿目录，无事务性版本回退 | 浏览器草稿，30+ 轮易改崩 | 不可变 CAS + SQLite WAL + `<5ms` 指针回退 + 双视口试玩门禁 + 失败快照定向续修 | 零冲突 CAS 逐文件 `+N -M` 代码级 Diff + 持久化对话恢复（随回退同步） |
-| **多引擎与本地深度** | Web + 插件适配（重依赖插件包） | HTML5 / Three.js 为主 | 仅浏览器 + 付费导出 `.exe` | 原生 Phaser 2D + Three.js 3D + Godot 4.3+（17MB 模板自动装）+ Blender `.glb` | 保持零云端锁死与双平台纯净，增强多格式本地分发 |
-| **服务商与媒体生态** | 服务商注册表 + 能力默认路由 | Model Gateway + BYOK | 平台托管订阅制 | 已完成能力导向 Provider Registry（OpenAI/Gemini/OpenRouter/Codex/Claude Code/自定义免 Key 本地网关） | 保持完全开源零绑定，补齐纯 Node 像素画修复/体检、可视化抠图切帧、实时程序化 SFX/BGM 工坊 |
-| **资产后处理** | Sharp + FFmpeg（native/GPL 体积大） | 外部资产库 + FFmpeg | 仅基础生成 | 纯 Node PNG/WAV 工具藏在 Agent 内部 | 零 native 依赖全开放到素材页 UI + 精灵动画预览 + 像素画对齐修复 |
-| **对外分发与生态互操作** | 云端托管 + `ohmygame-studio` MCP | 单文件 HTML / Playable Ad + 12 个 MCP 工具 | 云端托管链接 | itch.io HTML5 ZIP + 纯净源码 ZIP + 局域网扫码试玩 | 一键单文件离线 HTML 导出 + 舞台封面抓拍/实机录制 + 标准 stdio `pressmake mcp` 供任意外部 Agent 接入 |
-| **错误处理与诊断** | 结构化错误分类卡片 + 脱敏诊断 ZIP | 简明运行日志 | 简单错误提示 | 流式脱敏 + 舞台实时 Console 抽屉 | 结构化 AI 请求错误分类卡片（401/429/代理/额度/CLI）+ 全局/项目自定义指令 + 一键脱敏诊断 ZIP |
+| 维度 | OpenGame | Rosebud AI | Press Make 现有优势 | Press Make Stage 2 超越点 |
+| :--- | :--- | :--- | :--- | :--- |
+| **版本安全与回退** | 可变草稿目录，无事务性版本回退 | 浏览器草稿，30+ 轮易改崩 | 不可变 CAS + SQLite WAL + `<5ms` 指针回退 + 双视口试玩门禁 + 失败快照定向续修 | 零冲突 CAS 逐文件 `+N -M` 代码级 Diff + 持久化对话恢复（随回退同步） |
+| **多引擎与本地深度** | HTML5 / Three.js 为主 | 仅浏览器 + 付费导出 `.exe` | 原生 Phaser 2D + Three.js 3D + Godot 4.3+（17MB 模板自动装）+ Blender `.glb` | 保持零云端锁死与双平台纯净，增强多格式本地分发 |
+| **服务商与媒体生态** | Model Gateway + BYOK | 平台托管订阅制 | 已完成能力导向 Provider Registry（OpenAI/Gemini/OpenRouter/Codex/Claude Code/自定义免 Key 本地网关） | 保持完全开源零绑定，补齐纯 Node 像素画修复/体检、可视化抠图切帧、实时程序化 SFX/BGM 工坊 |
+| **资产后处理** | 外部资产库 + FFmpeg | 仅基础生成 | 纯 Node PNG/WAV 工具藏在 Agent 内部 | 零 native 依赖全开放到素材页 UI + 精灵动画预览 + 像素画对齐修复 |
+| **对外分发与生态互操作** | 单文件 HTML / Playable Ad + 12 个 MCP 工具 | 云端托管链接 | itch.io HTML5 ZIP + 纯净源码 ZIP + 局域网扫码试玩 | 一键单文件离线 HTML 导出 + 舞台封面抓拍/实机录制 + 标准 stdio `pressmake mcp` 供任意外部 Agent 接入 |
+| **错误处理与诊断** | 简明运行日志 | 简单错误提示 | 流式脱敏 + 舞台实时 Console 抽屉 | 结构化 AI 请求错误分类卡片（401/429/代理/额度/CLI）+ 全局/项目自定义指令 + 一键脱敏诊断 ZIP |
 
 ---
 
@@ -30,7 +30,7 @@
 2. **CAS 零冲突文件级代码 Diff 引擎（Code-Level Revision Diff）**：
    - 在 `@pressmake/studio-host` 实现纯 TypeScript 统一行级 Diff 算法（LCS/Myers，安全限制单文件字节数与二进制检测），基于不可变 CAS `source_rev` 计算任意两版本（默认 `vN-1 ↔ vN`，支持任意 `vA ↔ vB`）的增删改文件清单、总计 `+N -M` 与可展开绿红代码 Diff；
    - 升级 **「变更」页**（保留配置/素材变更，新增版本对选择 + 完整文件树与绿红行级 Diff + 一键跳转 CodeMirror 6 编辑）；
-   - 在聊天流每个已提交的 `vN` 回复卡片下方展示紧凑可折叠的「变更 N 个文件 `+X -Y`」面板（借鉴并超越 OhMyGame，零文件冲突）。
+   - 在聊天流每个已提交的 `vN` 回复卡片下方展示紧凑可折叠的「变更 N 个文件 `+X -Y`」面板（基于不可变 CAS，零文件冲突）。
 3. **结构化 AI 错误诊断卡片（Actionable Error Diagnostics）**：
    - 在 `@pressmake/protocol` 定义结构化错误分类器（`auth` 401/403、`rate_limit` 429、`quota` 余额不足、`network` DNS/TLS/代理/超时、`context_length` 上下文超长、`cli_unavailable` 本地 CLI 未安装或未登录、`unknown`），所有详情先脱敏；
    - 工作台聊天流渲染结构化错误卡片：中文标题 + 修复建议 + 一键 **「打开对应设置」** + **「复制脱敏诊断」** + 可折叠原始详情。

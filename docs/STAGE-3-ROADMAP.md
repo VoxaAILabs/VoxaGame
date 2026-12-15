@@ -4,7 +4,7 @@
 
 # Press Make — Stage 3 自我迭代路线图（M9 · M10 · M11）
 
-> 在 Stage 2（M6 / M7 / M8，commit `17c3210`）完成持久化对话、CAS 代码级 Diff、纯 Node 素材工坊、单文件离线 HTML 导出与本地 stdio MCP Server 之后，基于对 **OhMyGame**、**OpenGame**、**Makko AI**、**Rosebud AI** 与 **Ludo.ai** 的进一步深度对比分析，制定 Stage 3 三大超越里程碑。
+> 在 Stage 2（M6 / M7 / M8，commit `17c3210`）完成持久化对话、CAS 代码级 Diff、纯 Node 素材工坊、单文件离线 HTML 导出与本地 stdio MCP Server 之后，基于对主流 AI 游戏创作工具的进一步深度对比分析，制定 Stage 3 三大超越里程碑。
 
 ---
 
@@ -13,8 +13,8 @@
 | 维度 | 竞品亮点 | 竞品痛点 | Press Make Stage 3 超越方案 |
 | :--- | :--- | :--- | :--- |
 | **多题材开箱模板库** | OpenGame 内置多题材 2D/3D/9:16 模板一键 Remix | 原始 HTML 文件，无实时热调桥、无种子确定性试玩门禁、无 CAS 零冲突回退 | **M9**：新增 4 款精品零 Key 即玩模板（弹幕肉鸽、横版像素跑酷、9:16 竖屏算术门、3D 体素晶核防卫），全部接入 `PreviewBridge` 热调滑条、对象点选、双视口自动试玩门禁与单文件离线 HTML 导出 |
-| **Skill 调度与画风一致性** | OhMyGame `$skill` 提及语法；Makko AI 画风锁死防跑偏；OpenGame 细分工程手册 | OhMyGame 强依赖守护进程与插件包；Makko AI 锁死窄题材、无源码掌控 | **M10**：新增 4 份硬核玩法工程 Skill + 创作流 `$skill` 自动补全提及引擎 + 项目本地自定义 `.pressmake/skills/` + **画风圣经（Art Style Bible）**（统一注入代码 Agent 与 AI 生图管线，全引擎画风零漂移） |
-| **3D 资产工坊、视觉验收与试玩广告** | OhMyGame 3D 生成（依赖收费 API/外部工具）；OpenGame 9:16 试玩广告 | 无零成本内置 3D 资产生成与交互预览；版本历史缺少前后试玩截图可视化对照 | **M11**：纯 Node 零成本低模 `.glb` 3D 道具工坊（6 类游戏道具）+ 素材 Lightbox 交互式 Three.js 3D 轨道预览 + 「变更」页双版本 **试玩证据胶片（Playtest Filmstrip）** + 单文件 HTML **MRAID 试玩广告模式与 2MB/5MB 预算体检** + 15 工具 MCP 升级 |
+| **Skill 调度与画风一致性** | `$skill` 提及语法；Makko AI 画风锁死防跑偏；OpenGame 细分工程手册 | 部分方案强依赖守护进程与插件包；Makko AI 锁死窄题材、无源码掌控 | **M10**：新增 4 份硬核玩法工程 Skill + 创作流 `$skill` 自动补全提及引擎 + 项目本地自定义 `.pressmake/skills/` + **画风圣经（Art Style Bible）**（统一注入代码 Agent 与 AI 生图管线，全引擎画风零漂移） |
+| **3D 资产工坊、视觉验收与试玩广告** | 外部 3D 生成（依赖收费 API/外部工具）；OpenGame 9:16 试玩广告 | 无零成本内置 3D 资产生成与交互预览；版本历史缺少前后试玩截图可视化对照 | **M11**：纯 Node 零成本低模 `.glb` 3D 道具工坊（6 类游戏道具）+ 素材 Lightbox 交互式 Three.js 3D 轨道预览 + 「变更」页双版本 **试玩证据胶片（Playtest Filmstrip）** + 单文件 HTML **MRAID 试玩广告模式与 2MB/5MB 预算体检** + 15 工具 MCP 升级 |
 
 ---
 
