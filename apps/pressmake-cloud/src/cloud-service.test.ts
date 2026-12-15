@@ -979,8 +979,9 @@ describe("PressMake Cloud Service (Worker 2A) end-to-end integration", () => {
     expect(dupRpt.status).toBe(409);
     expect(((await dupRpt.json()) as CloudApiFailure).error.code).toBe("REPORT_DUPLICATE");
 
-    // 2. High-confidence report on publicGame immediately triggers auto-hide + cache purge + snapshot rebuild
-    const highConfRpt = await h.fetch(`${PORTAL}/api/v1/releases/${publicGame.releaseId}/reports`, {
+    // 2. High-confidence report (`malware_or_phishing`) requires >= 2 independent reporters so a single
+    //    anonymous report cannot take down a release unilaterally; 2nd independent report triggers auto-hide.
+    const highConfRpt1 = await h.fetch(`${PORTAL}/api/v1/releases/${publicGame.releaseId}/reports`, {
       method: "POST",
       headers: { "content-type": "application/json", "cf-connecting-ip": "203.0.113.2" },
       body: JSON.stringify({
@@ -989,8 +990,21 @@ describe("PressMake Cloud Service (Worker 2A) end-to-end integration", () => {
         turnstileToken: "valid-turnstile-token",
       }),
     });
-    expect(highConfRpt.status).toBe(201);
-    expect(((await highConfRpt.json()) as CloudApiSuccess<{ autoHidden: boolean }>).data.autoHidden).toBe(true);
+    expect(highConfRpt1.status).toBe(201);
+    expect(((await highConfRpt1.json()) as CloudApiSuccess<{ autoHidden: boolean }>).data.autoHidden).toBe(false);
+    expect((await h.fetch(`${publicGame.sandboxOrigin}/`)).status).toBe(200);
+
+    const highConfRpt2 = await h.fetch(`${PORTAL}/api/v1/releases/${publicGame.releaseId}/reports`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "cf-connecting-ip": "203.0.113.3" },
+      body: JSON.stringify({
+        reason: "malware_or_phishing",
+        details: "Confirmed credential harvesting prompt",
+        turnstileToken: "valid-turnstile-token",
+      }),
+    });
+    expect(highConfRpt2.status).toBe(201);
+    expect(((await highConfRpt2.json()) as CloudApiSuccess<{ autoHidden: boolean }>).data.autoHidden).toBe(true);
 
     // Previously edge-cached sandbox immediately returns 423 Locked + Cache-Control: no-store
     await h.cache.put(`${publicGame.sandboxOrigin}/`, otherEdgeAsset);
@@ -1101,6 +1115,62 @@ describe("PressMake Cloud Service (Worker 2A) end-to-end integration", () => {
     expect(actions).toContain("author_unpublish");
     expect(actions).toContain("account_suspend");
     expect(actions).toContain("admin_takedown");
+  });
+
+  it("keeps zero-tolerance auto-hide (1 report) for illegal_or_csam while requiring 2 independent reporters for privacy_or_secrets and malware_or_phishing", async () => {
+    const h = makeHarness();
+    const author = await signInDesktopViaEmailOtp(h, "tiers@example.com");
+    const privacyGame = await publishSimpleGame(h, {
+      accessToken: author.accessToken,
+      visibility: "public",
+      title: "Privacy Target",
+    });
+    const csamGame = await publishSimpleGame(h, {
+      accessToken: author.accessToken,
+      visibility: "public",
+      title: "Zero Tolerance Target",
+    });
+
+    // privacy_or_secrets: 1st anonymous report does NOT hide; 2nd independent reporter DOES hide
+    const p1 = await h.fetch(`${PORTAL}/api/v1/releases/${privacyGame.releaseId}/reports`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "cf-connecting-ip": "198.51.100.11" },
+      body: JSON.stringify({
+        reason: "privacy_or_secrets",
+        details: "Single anonymous privacy claim",
+        turnstileToken: "valid-turnstile-token",
+      }),
+    });
+    expect(p1.status).toBe(201);
+    expect(((await p1.json()) as CloudApiSuccess<{ autoHidden: boolean }>).data.autoHidden).toBe(false);
+    expect((await h.fetch(`${privacyGame.sandboxOrigin}/`)).status).toBe(200);
+
+    const p2 = await h.fetch(`${PORTAL}/api/v1/releases/${privacyGame.releaseId}/reports`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "cf-connecting-ip": "198.51.100.12" },
+      body: JSON.stringify({
+        reason: "privacy_or_secrets",
+        details: "Second independent privacy report",
+        turnstileToken: "valid-turnstile-token",
+      }),
+    });
+    expect(p2.status).toBe(201);
+    expect(((await p2.json()) as CloudApiSuccess<{ autoHidden: boolean }>).data.autoHidden).toBe(true);
+    expect((await h.fetch(`${privacyGame.sandboxOrigin}/`)).status).toBe(423);
+
+    // illegal_or_csam: zero-tolerance immediate auto-hide on the very first report
+    const z1 = await h.fetch(`${PORTAL}/api/v1/releases/${csamGame.releaseId}/reports`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "cf-connecting-ip": "198.51.100.13" },
+      body: JSON.stringify({
+        reason: "illegal_or_csam",
+        details: "Severe illegal content report",
+        turnstileToken: "valid-turnstile-token",
+      }),
+    });
+    expect(z1.status).toBe(201);
+    expect(((await z1.json()) as CloudApiSuccess<{ autoHidden: boolean }>).data.autoHidden).toBe(true);
+    expect((await h.fetch(`${csamGame.sandboxOrigin}/`)).status).toBe(423);
   });
 
   it("enforces account/IP quotas, global circuit breaker, and scheduled cron cleanup of expired staging uploads", async () => {
@@ -2199,16 +2269,26 @@ describe("PressMake Cloud Service (Worker 2A) end-to-end integration", () => {
     expect(missingLike.status).toBe(404);
     expect(((await missingLike.json()) as CloudApiFailure).error.code).toBe("RELEASE_NOT_FOUND");
 
-    const hideRpt = await h.fetch(`${PORTAL}/api/v1/releases/${game.releaseId}/reports`, {
+    const hideRpt1 = await h.fetch(`${PORTAL}/api/v1/releases/${game.releaseId}/reports`, {
       method: "POST",
       headers: { "content-type": "application/json", "cf-connecting-ip": "203.0.113.99" },
       body: JSON.stringify({
         reason: "malware_or_phishing",
-        details: "Trigger hidden state for engagement check",
+        details: "Trigger hidden state for engagement check (1/2)",
         turnstileToken: "valid-turnstile-token",
       }),
     });
-    expect(hideRpt.status).toBe(201);
+    expect(hideRpt1.status).toBe(201);
+    const hideRpt2 = await h.fetch(`${PORTAL}/api/v1/releases/${game.releaseId}/reports`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "cf-connecting-ip": "203.0.113.100" },
+      body: JSON.stringify({
+        reason: "malware_or_phishing",
+        details: "Trigger hidden state for engagement check (2/2)",
+        turnstileToken: "valid-turnstile-token",
+      }),
+    });
+    expect(hideRpt2.status).toBe(201);
     const hiddenLike = await h.fetch(`${PORTAL}/api/v1/releases/${game.releaseId}/like`, {
       method: "POST",
       headers: { authorization: `Bearer ${author.accessToken}`, "cf-connecting-ip": "198.51.100.70" },
@@ -3432,17 +3512,27 @@ describe("PressMake Cloud Phase 2 (Worker 3A): stable projects, fail-closed, SSR
       withCover: true,
     });
 
-    // High-confidence report auto-hides aV2 -> 423 RELEASE_HIDDEN (NO rollback to aV1, NO title/cover/OG leak)
-    const reportResp = await h.fetch(`${PORTAL}/api/v1/releases/${aV2.releaseId}/reports`, {
+    // Corroborated high-confidence reports auto-hide aV2 -> 423 RELEASE_HIDDEN (NO rollback to aV1, NO title/cover/OG leak)
+    const reportResp1 = await h.fetch(`${PORTAL}/api/v1/releases/${aV2.releaseId}/reports`, {
       method: "POST",
       headers: { "content-type": "application/json", "cf-connecting-ip": "203.0.113.44" },
       body: JSON.stringify({
         reason: "malware_or_phishing",
-        details: "Malicious redirect",
+        details: "Malicious redirect (1/2)",
         turnstileToken: "valid-turnstile-token",
       }),
     });
-    expect(reportResp.status).toBe(201);
+    expect(reportResp1.status).toBe(201);
+    const reportResp2 = await h.fetch(`${PORTAL}/api/v1/releases/${aV2.releaseId}/reports`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "cf-connecting-ip": "203.0.113.45" },
+      body: JSON.stringify({
+        reason: "malware_or_phishing",
+        details: "Malicious redirect (2/2)",
+        turnstileToken: "valid-turnstile-token",
+      }),
+    });
+    expect(reportResp2.status).toBe(201);
 
     const hiddenApi = await h.fetch(`${PORTAL}/api/v1/projects/vault-project-a`);
     expect(hiddenApi.status).toBe(423);

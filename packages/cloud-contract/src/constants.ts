@@ -101,11 +101,19 @@ export const CLOUD_REPORT_REASONS = [
 export type CloudReportReason = (typeof CLOUD_REPORT_REASONS)[number];
 
 /**
- * Severe/high-confidence abuse categories that trigger immediate auto-hide pending review
- * (threshold = `CLOUD_DEFAULT_QUOTAS.highConfidenceAutoHideThreshold`).
+ * Zero-tolerance illegal abuse categories that trigger immediate auto-hide pending review
+ * on the very first unique report (`CLOUD_DEFAULT_QUOTAS.zeroToleranceAutoHideThreshold`).
+ */
+export const CLOUD_ZERO_TOLERANCE_AUTO_HIDE_REASONS: readonly CloudReportReason[] = [
+  "illegal_or_csam",
+] as const;
+
+/**
+ * High-confidence abuse categories that require corroborated unique reports before auto-hide
+ * (`CLOUD_DEFAULT_QUOTAS.highConfidenceAutoHideThreshold`) so a single anonymous report
+ * cannot take down a release unilaterally.
  */
 export const CLOUD_HIGH_CONFIDENCE_AUTO_HIDE_REASONS: readonly CloudReportReason[] = [
-  "illegal_or_csam",
   "malware_or_phishing",
   "privacy_or_secrets",
 ] as const;
@@ -179,9 +187,9 @@ const MIB = 1024 * 1024;
 const GIB = 1024 * MIB;
 
 export const CLOUD_LIMITS = {
-  maxTotalBytes: 30 * MIB,
+  maxTotalBytes: 100 * MIB,
   maxSingleFileBytes: 15 * MIB,
-  maxFilesPerRelease: 64,
+  maxFilesPerRelease: 512,
   maxCoverBytes: 2 * MIB,
   minCoverWidth: 160,
   minCoverHeight: 90,
@@ -255,9 +263,9 @@ export const CLOUD_COVER_CAPTURE_SPEC = {
  * Desktop static import to prevent disk-fill or zip-bomb style abuse.
  */
 export const CLOUD_REMIX_LIMITS = {
-  maxFilesPerRemix: 64,
+  maxFilesPerRemix: 512,
   maxSingleFileBytes: 15 * MIB,
-  maxTotalBytes: 30 * MIB,
+  maxTotalBytes: 100 * MIB,
   maxPathLength: 240,
   maxPathDepth: 8,
   maxOmittedPathsListed: 64,
@@ -275,7 +283,8 @@ export const CLOUD_DEFAULT_QUOTAS = {
   otpRequestsPerIpPerHour: 15,
   reportsPerIpPerHour: 10,
   autoHideUniqueReportThreshold: 3,
-  highConfidenceAutoHideThreshold: 1,
+  highConfidenceAutoHideThreshold: 2,
+  zeroToleranceAutoHideThreshold: 1,
   likeActionsPerAccountPerHour: 120,
   likeActionsPerIpPerHour: 180,
   viewRecordsPerIpPerHour: 120,
@@ -286,3 +295,35 @@ export const CLOUD_DEFAULT_QUOTAS = {
   remixFilesPerIpPerHour: 600,
   remixFilesPerAccountPerHour: 1200,
 } as const;
+
+export interface CloudReportAutoHideThresholdQuotas {
+  readonly autoHideUniqueReportThreshold: number;
+  readonly highConfidenceAutoHideThreshold: number;
+  readonly zeroToleranceAutoHideThreshold?: number;
+}
+
+/**
+ * Resolves the unique-report auto-hide threshold for a given abuse report category:
+ * - Zero-tolerance (`illegal_or_csam`): immediate auto-hide (default 1)
+ * - High-confidence (`malware_or_phishing`, `privacy_or_secrets`): corroborated (default 2)
+ * - Standard categories: general unique-report threshold (default 3)
+ */
+export function getCloudReportAutoHideThreshold(
+  reason: CloudReportReason,
+  quotas: CloudReportAutoHideThresholdQuotas = CLOUD_DEFAULT_QUOTAS,
+): number {
+  if (CLOUD_ZERO_TOLERANCE_AUTO_HIDE_REASONS.includes(reason)) {
+    return Math.min(
+      quotas.zeroToleranceAutoHideThreshold ?? CLOUD_DEFAULT_QUOTAS.zeroToleranceAutoHideThreshold,
+      quotas.highConfidenceAutoHideThreshold,
+      quotas.autoHideUniqueReportThreshold,
+    );
+  }
+  if (CLOUD_HIGH_CONFIDENCE_AUTO_HIDE_REASONS.includes(reason)) {
+    return Math.min(
+      quotas.highConfidenceAutoHideThreshold,
+      quotas.autoHideUniqueReportThreshold,
+    );
+  }
+  return quotas.autoHideUniqueReportThreshold;
+}

@@ -11,6 +11,7 @@ import {
   CLOUD_FEED_PRIMARY_SORT_VALUES,
   CLOUD_FEED_SORT_VALUES,
   CLOUD_FEED_TIME_RANGE_VALUES,
+  CLOUD_HIGH_CONFIDENCE_AUTO_HIDE_REASONS,
   CLOUD_IPC_CHANNELS,
   CLOUD_LIMITS,
   CLOUD_PROJECT_UNAVAILABLE_POLICY,
@@ -18,6 +19,7 @@ import {
   CLOUD_REMIX_LIMITS,
   CLOUD_RESERVED_PROJECT_SLUGS,
   CLOUD_VIEW_SOURCES,
+  CLOUD_ZERO_TOLERANCE_AUTO_HIDE_REASONS,
   DEFAULT_PORTAL_ORIGIN,
   DEFAULT_SANDBOX_HOST_PATTERN,
   DESKTOP_EMBED_ANCESTOR_SCHEME,
@@ -59,6 +61,7 @@ import {
   formatProjectSlugCandidate,
   formatReleaseIdFromBytes,
   getCloudFeedTimeRangeCutoffIso,
+  getCloudReportAutoHideThreshold,
   getHttpStatusForCloudError,
   inferAllowedCloudContentType,
   inferAllowedRemixContentType,
@@ -229,6 +232,20 @@ function makeValidManifest(overrides: Record<string, unknown> = {}) {
 describe("@pressmake/cloud-contract errors & constants", () => {
   it("maps every CloudErrorCode to a valid HTTP 4xx/5xx status and builds typed envelopes", () => {
     expect(CLOUD_CONTRACT_VERSION).toBe(1);
+    expect(CLOUD_LIMITS.maxTotalBytes).toBe(100 * 1024 * 1024);
+    expect(CLOUD_LIMITS.maxFilesPerRelease).toBe(512);
+    expect(CLOUD_REMIX_LIMITS.maxTotalBytes).toBe(100 * 1024 * 1024);
+    expect(CLOUD_REMIX_LIMITS.maxFilesPerRemix).toBe(512);
+    expect(CLOUD_ZERO_TOLERANCE_AUTO_HIDE_REASONS).toEqual(["illegal_or_csam"]);
+    expect(CLOUD_HIGH_CONFIDENCE_AUTO_HIDE_REASONS).toEqual(["malware_or_phishing", "privacy_or_secrets"]);
+    expect(CLOUD_DEFAULT_QUOTAS.zeroToleranceAutoHideThreshold).toBe(1);
+    expect(CLOUD_DEFAULT_QUOTAS.highConfidenceAutoHideThreshold).toBe(2);
+    expect(CLOUD_DEFAULT_QUOTAS.autoHideUniqueReportThreshold).toBe(3);
+    expect(getCloudReportAutoHideThreshold("illegal_or_csam")).toBe(1);
+    expect(getCloudReportAutoHideThreshold("malware_or_phishing")).toBe(2);
+    expect(getCloudReportAutoHideThreshold("privacy_or_secrets")).toBe(2);
+    expect(getCloudReportAutoHideThreshold("spam_or_broken")).toBe(3);
+    expect(getCloudReportAutoHideThreshold("copyright_or_dmca")).toBe(3);
     expect(CLOUD_IPC_CHANNELS.publishRevision).toBe("pressmake:cloud:publishRevision");
     for (const code of CLOUD_ERROR_CODES) {
       const status = getHttpStatusForCloudError(code);
@@ -529,7 +546,32 @@ describe("@pressmake/cloud-contract manifest, path, MIME, secret scan & cover va
     });
     expect(isAllowedContentTypeForPath("assets/hero.png", "text/html")).toBe(false);
 
-    // Too many files (>64)
+    // Large 3D bundle with >64 files and >30 MiB (within 512 files & 100 MiB) succeeds
+    const rich3dFiles = [
+      { path: "index.html", bytes: 100, sha256Hex: SAMPLE_SHA, contentType: "text/html; charset=utf-8" },
+      ...Array.from({ length: 6 }, (_, i) => ({
+        path: `assets/models/hero_${i}.glb`,
+        bytes: 12 * 1024 * 1024,
+        sha256Hex: SAMPLE_SHA_B,
+        contentType: "model/gltf-binary",
+      })),
+      ...Array.from({ length: 80 }, (_, i) => ({
+        path: `assets/textures/t_${i}.png`,
+        bytes: 1024,
+        sha256Hex: SAMPLE_SHA,
+        contentType: "image/png",
+      })),
+    ];
+    expect(
+      validatePublishManifest(
+        makeValidManifest({
+          files: rich3dFiles,
+          totalBytes: rich3dFiles.reduce((acc, f) => acc + f.bytes, 0),
+        }),
+      ),
+    ).toMatchObject({ ok: true });
+
+    // Too many files (>512)
     const manyFiles = Array.from({ length: CLOUD_LIMITS.maxFilesPerRelease + 1 }, (_, i) => ({
       path: i === 0 ? "index.html" : `assets/f${i}.png`,
       bytes: 100,
@@ -541,12 +583,15 @@ describe("@pressmake/cloud-contract manifest, path, MIME, secret scan & cover va
     );
     expect(tooMany).toMatchObject({ ok: false, error: { code: "TOO_MANY_FILES" } });
 
-    // Oversized bundle (>30 MiB)
+    // Oversized bundle (>100 MiB)
     const bigFiles = [
       { path: "index.html", bytes: 100, sha256Hex: SAMPLE_SHA, contentType: "text/html; charset=utf-8" },
-      { path: "assets/a.glb", bytes: 15 * 1024 * 1024, sha256Hex: SAMPLE_SHA, contentType: "model/gltf-binary" },
-      { path: "assets/b.glb", bytes: 15 * 1024 * 1024, sha256Hex: SAMPLE_SHA_B, contentType: "model/gltf-binary" },
-      { path: "assets/c.glb", bytes: 1024, sha256Hex: SAMPLE_SHA, contentType: "model/gltf-binary" },
+      ...Array.from({ length: 7 }, (_, i) => ({
+        path: `assets/chunk_${i}.glb`,
+        bytes: 15 * 1024 * 1024,
+        sha256Hex: i % 2 === 0 ? SAMPLE_SHA : SAMPLE_SHA_B,
+        contentType: "model/gltf-binary",
+      })),
     ];
     const tooBig = validatePublishManifest(
       makeValidManifest({
@@ -1611,6 +1656,67 @@ describe("@pressmake/cloud-contract Phase 2 stable project links, SSR OG, HD cov
       }),
     );
     expect(hugeSingle).toMatchObject({ ok: false, error: { code: "FILE_TOO_LARGE" } });
+
+    // Rich 3D Remix bundle (>64 files and >30 MiB, within 512 files & 100 MiB) succeeds
+    const richRemixFiles = [
+      {
+        path: "index.html",
+        bytes: 512,
+        sha256Hex: SAMPLE_SHA,
+        contentType: "text/html; charset=utf-8",
+        downloadUrl: CLOUD_API_ROUTES.releaseRemixFile(SAMPLE_RELEASE_ID, "index.html"),
+      },
+      ...Array.from({ length: 5 }, (_, i) => ({
+        path: `assets/models/part_${i}.glb`,
+        bytes: 12 * 1024 * 1024,
+        sha256Hex: SAMPLE_SHA_B,
+        contentType: "model/gltf-binary",
+        downloadUrl: CLOUD_API_ROUTES.releaseRemixFile(SAMPLE_RELEASE_ID, `assets/models/part_${i}.glb`),
+      })),
+      ...Array.from({ length: 80 }, (_, i) => ({
+        path: `assets/tex/tex_${i}.png`,
+        bytes: 1024,
+        sha256Hex: SAMPLE_SHA,
+        contentType: "image/png",
+        downloadUrl: CLOUD_API_ROUTES.releaseRemixFile(SAMPLE_RELEASE_ID, `assets/tex/tex_${i}.png`),
+      })),
+    ];
+    expect(
+      validateRemixBundleManifest(
+        makeValidRemixManifest({
+          files: richRemixFiles,
+          fileCount: richRemixFiles.length,
+          totalBytes: richRemixFiles.reduce((sum, f) => sum + f.bytes, 0),
+        }),
+      ),
+    ).toMatchObject({ ok: true });
+
+    // Remix bundle exceeding 100 MiB is blocked
+    const hugeRemixTotalFiles = [
+      {
+        path: "index.html",
+        bytes: 512,
+        sha256Hex: SAMPLE_SHA,
+        contentType: "text/html; charset=utf-8",
+        downloadUrl: CLOUD_API_ROUTES.releaseRemixFile(SAMPLE_RELEASE_ID, "index.html"),
+      },
+      ...Array.from({ length: 7 }, (_, i) => ({
+        path: `assets/big_${i}.glb`,
+        bytes: 15 * 1024 * 1024,
+        sha256Hex: SAMPLE_SHA_B,
+        contentType: "model/gltf-binary",
+        downloadUrl: CLOUD_API_ROUTES.releaseRemixFile(SAMPLE_RELEASE_ID, `assets/big_${i}.glb`),
+      })),
+    ];
+    expect(
+      validateRemixBundleManifest(
+        makeValidRemixManifest({
+          files: hugeRemixTotalFiles,
+          fileCount: hugeRemixTotalFiles.length,
+          totalBytes: hugeRemixTotalFiles.reduce((sum, f) => sum + f.bytes, 0),
+        }),
+      ),
+    ).toMatchObject({ ok: false, error: { code: "BUNDLE_TOO_LARGE" } });
 
     // 4. Phase 2 error codes, quotas, IPC channels & strict bridge backward compatibility
     expect(CLOUD_API_ROUTES.releaseRemixBundle(SAMPLE_RELEASE_ID)).toBe(

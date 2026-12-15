@@ -12,7 +12,7 @@ import { sha256Hex, verifyBuiltArtifactOnDisk } from "@pressmake/protocol/node";
 import { parse, type DefaultTreeAdapterTypes } from "parse5";
 import { writeAtomicExportFile, type ExportDestinationOptions } from "./export-destination.js";
 
-export const MAX_SINGLE_FILE_HTML_BYTES = 24 * 1024 * 1024;
+export const MAX_SINGLE_FILE_HTML_BYTES = 48 * 1024 * 1024;
 export const PLAYABLE_AD_STRICT_GZIP_BYTES = 2 * 1024 * 1024;
 export const PLAYABLE_AD_STANDARD_GZIP_BYTES = 5 * 1024 * 1024;
 
@@ -40,7 +40,7 @@ export interface ExportSingleFileHtmlResult {
   htmlSha256Hex: string;
 }
 
-const SIZE_ERROR = "Single-file HTML exceeds the 24 MiB limit. Export as itch.io ZIP instead.";
+const SIZE_ERROR = "Single-file HTML exceeds the 48 MiB limit. Export as itch.io ZIP instead.";
 const ASSET_SCHEME = "pm-singlefile-asset:";
 const HYDRATE = "<script>globalThis.__pmSingleFileHydrate()</script>";
 

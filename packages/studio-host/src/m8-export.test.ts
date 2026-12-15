@@ -113,12 +113,24 @@ describe("@pressmake/studio-host M8 single-file offline HTML export", () => {
     expect(Buffer.byteLength(res.html)).toBeLessThan(2 * 1024 * 1024);
   });
 
-  it("rejects the final HTML when encoding would put it over 24 MiB", () => {
-    const entries = new Map<string, Buffer>([
+  it("allows single-file HTML between 24 MiB and 48 MiB and rejects output exceeding 48 MiB", () => {
+    expect(MAX_SINGLE_FILE_HTML_BYTES).toBe(48 * 1024 * 1024);
+
+    // 20 MiB binary asset base64-encodes to ~26.7 MiB (>24 MiB, <48 MiB) -> succeeds
+    const mediumEntries = new Map<string, Buffer>([
+      ["index.html", Buffer.from("<!doctype html><img src='./assets/medium.png'>")],
+      ["assets/medium.png", Buffer.alloc(20 * 1024 * 1024)],
+    ]);
+    const built = buildSingleFileHtmlFromEntries(mediumEntries);
+    expect(Buffer.byteLength(built.html)).toBeGreaterThan(24 * 1024 * 1024);
+    expect(Buffer.byteLength(built.html)).toBeLessThanOrEqual(MAX_SINGLE_FILE_HTML_BYTES);
+
+    // 36 MiB binary asset base64-encodes past 48 MiB with loader shim -> rejected
+    const oversizedEntries = new Map<string, Buffer>([
       ["index.html", Buffer.from("<!doctype html><img src='./assets/big.png'>")],
       ["assets/big.png", Buffer.alloc(MAX_SINGLE_FILE_HTML_BYTES * 3 / 4)],
     ]);
-    expect(() => buildSingleFileHtmlFromEntries(entries)).toThrow(/24 MiB/);
+    expect(() => buildSingleFileHtmlFromEntries(oversizedEntries)).toThrow(/48 MiB/);
   });
 
   it.each(["file:///Users/test/Export/game.html", "file:///C:/Users/Test/Export/game.html"])(

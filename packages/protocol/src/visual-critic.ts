@@ -126,8 +126,8 @@ export type TargetedRefinementStopReason = z.infer<typeof TargetedRefinementStop
 
 export const TargetedRefinementPlanSchema = z
   .object({
-    roundIndex: z.number().int().min(1).max(3),
-    maxRounds: z.number().int().min(1).max(3),
+    roundIndex: z.number().int().min(1).max(10),
+    maxRounds: z.number().int().min(1).max(10),
     unmetRequirementIds: z.array(z.string().min(1).max(120)).max(128).optional(),
     selectedDefectIds: z.array(z.string().trim().min(1).max(120)).max(64),
     fixPromptDirectives: z.array(z.string().trim().min(1).max(600)).max(16),

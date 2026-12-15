@@ -734,6 +734,67 @@ describe("Wave 2D — Targeted Refinement Loop (<= 3 rounds), Ranked Defect Sele
     expect(r3.stopReason).toBe("max_rounds_reached");
     expect(r3.receipt.stage).toBe("stopped_with_gaps");
     expect(r3.receipt.refinementRoundsCompleted).toBe(3);
+
+    // Case 3: deep-aaa defaults to 6 refinement rounds (and allows up to 10), advancing past round 3
+    //         on steady +4pt improvements while still triggering no_improvement_plateau on 2 <3pt rounds.
+    let deepReceipt = createCreationJobReceipt({
+      projectId: "proj-loop-deep-aaa",
+      originalPrompt: COMPLEX_NEO_KYOTO_PROMPT,
+      depthMode: "deep-aaa",
+    });
+    expect(deepReceipt.maxRefinementRounds).toBe(6);
+    expect(deepReceipt.budget?.maxRefinementRounds).toBe(6);
+    deepReceipt = markCreationJobPlayableDraft(deepReceipt, { activeDraftRevision: 1 });
+    deepReceipt = enterCreationJobVisualReview(deepReceipt, { activeDraftRevision: 1 });
+
+    const deepScores = [50, 54, 58, 62, 66, 70, 74].map((overallScore) =>
+      makeCriticVerdictFixture({ overallScore }),
+    );
+    const deepAtRound3 = recordCreationJobVisualCriticVerdict(deepReceipt, {
+      verdict: deepScores[3]!,
+      verdictHistory: deepScores.slice(0, 4),
+      refinementRoundsCompleted: 3,
+    });
+    expect(deepAtRound3.stopReason).toBeUndefined();
+    expect(deepAtRound3.receipt.stage).toBe("refining");
+    expect(deepAtRound3.receipt.targetedRefinementPlan).toMatchObject({
+      roundIndex: 4,
+      maxRounds: 6,
+    });
+
+    const deepAtRound6 = recordCreationJobVisualCriticVerdict(deepAtRound3.receipt, {
+      verdict: deepScores[6]!,
+      verdictHistory: deepScores,
+      refinementRoundsCompleted: 6,
+    });
+    expect(deepAtRound6.stopReason).toBe("max_rounds_reached");
+    expect(deepAtRound6.receipt.stage).toBe("stopped_with_gaps");
+    expect(deepAtRound6.receipt.targetedRefinementPlan).toMatchObject({
+      roundIndex: 6,
+      maxRounds: 6,
+      stopReason: "max_rounds_reached",
+    });
+
+    // Plateau early-stop remains intact even under deep-aaa (6 rounds budget)
+    const deepPlateau = recordCreationJobVisualCriticVerdict(deepReceipt, {
+      verdict: makeCriticVerdictFixture({ overallScore: 53 }),
+      verdictHistory: [
+        makeCriticVerdictFixture({ overallScore: 50 }),
+        makeCriticVerdictFixture({ overallScore: 52 }),
+        makeCriticVerdictFixture({ overallScore: 53 }),
+      ],
+      refinementRoundsCompleted: 2,
+    });
+    expect(deepPlateau.stopReason).toBe("no_improvement_plateau");
+    expect(deepPlateau.receipt.stage).toBe("stopped_with_gaps");
+
+    // buildTargetedRefinementPlan clamps maxRounds at 10 (no longer 3)
+    const tenRoundPlan = buildTargetedRefinementPlan({
+      verdict: deepScores[0]!,
+      roundIndex: 8,
+      maxRounds: 12,
+    });
+    expect(tenRoundPlan).toMatchObject({ roundIndex: 8, maxRounds: 10 });
   });
 
   it("requires a blind win, rejects per-dimension drops and compares requirement IDs across split observations", () => {

@@ -49,6 +49,7 @@ import { inferCreationDepthMode } from "./stage-model-router.js";
 
 export const CREATION_JOB_RECEIPT_REL_PATH = ".pressmake/creation-job.json";
 export const DEFAULT_MAX_REFINEMENT_ROUNDS = 3;
+export const MAX_REFINEMENT_ROUNDS = 10;
 
 export interface HostCapabilitySnapshot {
   /** Active rendering backend actually observed/available (e.g. "webgl2" vs "webgpu"). */
@@ -300,7 +301,10 @@ export function buildTargetedRefinementPlan(params: {
   readonly stopReason?: TargetedRefinementStopReason;
 }): TargetedRefinementPlan {
   const parsed = VisualCriticVerdictSchema.parse(params.verdict);
-  const clampedMaxRounds = Math.min(3, Math.max(1, Math.floor(params.maxRounds ?? DEFAULT_MAX_REFINEMENT_ROUNDS)));
+  const clampedMaxRounds = Math.min(
+    MAX_REFINEMENT_ROUNDS,
+    Math.max(1, Math.floor(params.maxRounds ?? DEFAULT_MAX_REFINEMENT_ROUNDS)),
+  );
   const clampedRoundIndex = Math.min(clampedMaxRounds, Math.max(1, Math.floor(params.roundIndex)));
   const topDefects = selectTopVisualDefects(parsed, params.maxDefects);
 
@@ -478,7 +482,7 @@ export function createCreationJobReceipt(params: CreateCreationJobParams): Creat
     ...(params.budget ?? {}),
     mode: resolvedDepthMode,
     ...(params.maxRefinementRounds !== undefined && params.budget?.maxRefinementRounds === undefined
-      ? { maxRefinementRounds: Math.min(3, Math.max(0, Math.floor(params.maxRefinementRounds))) }
+      ? { maxRefinementRounds: Math.min(MAX_REFINEMENT_ROUNDS, Math.max(0, Math.floor(params.maxRefinementRounds))) }
       : {}),
   });
   const maxRefinementRounds =
@@ -992,7 +996,7 @@ export function creationMachineGaps(receipt: CreationJobReceipt): string[] {
  * Records a formal multimodal VisualCriticVerdict onto a CreationJobReceipt, enforcing:
  * - Independent `evaluateVisualCriticGate` checks
  * - Ranked defect `TargetedRefinementPlan` generation
- * - Strict `shouldStopRefinementLoop` stopping bounds (max 3 rounds, 2-round <3pt plateau,
+ * - Strict `shouldStopRefinementLoop` stopping bounds (up to 10 rounds, 2-round <3pt plateau,
  *   user cancellation, budget exhaustion, or unavailable critic)
  * - Persistent `latestCriticVerdictHash` and `refinementRoundsCompleted` receipts
  */
@@ -1016,7 +1020,7 @@ export function recordCreationJobVisualCriticVerdict(
   const inferredRoundsCompleted =
     options.refinementRoundsCompleted ??
     Math.max(parsedReceipt.refinementRoundsCompleted ?? 0, Math.max(0, history.length - 1));
-  const cappedMaxRounds = Math.min(3, Math.max(0, parsedReceipt.maxRefinementRounds));
+  const cappedMaxRounds = Math.min(MAX_REFINEMENT_ROUNDS, Math.max(0, parsedReceipt.maxRefinementRounds));
   const selectedDefects = selectTopVisualDefects(verdict);
   const reviewDefects = convertCriticDefectsToReviewDefects(verdict.defects, verdict.confidence);
   const machineGaps = creationMachineGaps(parsedReceipt);

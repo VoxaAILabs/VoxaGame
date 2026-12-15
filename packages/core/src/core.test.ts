@@ -1994,7 +1994,11 @@ describe("@pressmake/core — fenced old-worker workspace isolation, DB-trusted 
             });
             await writeFile(path.join(req.workspaceDir, "design-constraints.json"), JSON.stringify(raw), "utf8");
           } else if (req.command.kind === "edit" && req.command.prompt.includes("always-broken")) {
-            await writeFile(path.join(req.workspaceDir, "src", "main.ts"), "export const mode = 'SYNTAX_BROKEN';\n", "utf8");
+            await writeFile(
+              path.join(req.workspaceDir, "src", "main.ts"),
+              `export const mode = 'SYNTAX_BROKEN'; // attempt ${runCalls}\n`,
+              "utf8",
+            );
           }
           return {
             attemptId: req.attemptId,
@@ -2121,7 +2125,7 @@ describe("@pressmake/core — fenced old-worker workspace isolation, DB-trusted 
       expect(addLockFail.errorCode).toBe("LOCKED_RULE_VIOLATION");
       expect(addLockFail.violatedRuleIds).toEqual(["ai-sneaky-rule"]);
 
-      // maxAiRepairRounds is hard-capped at 2 (so even passing 5 only invokes the model 1 + 2 = 3 times!)
+      // maxAiRepairRounds is hard-capped at 3 (so even passing 5 only invokes the model 1 + 3 = 4 times!)
       const callsBeforeCap = runCalls;
       const p4 = ledger.getProject(project.projectId)!.pointers;
       const cappedFail = await orch.execute(
@@ -2140,7 +2144,7 @@ describe("@pressmake/core — fenced old-worker workspace isolation, DB-trusted 
         { maxAiRepairRounds: 5 },
       );
       expect(cappedFail.committed).toBe(false);
-      expect(runCalls).toBe(callsBeforeCap + 3);
+      expect(runCalls).toBe(callsBeforeCap + 4);
 
       // Cross-project cost_ledger attribution MUST be rejected by composite FK / ownership check!
       ledger.createProject({ ...project, projectId: "proj-other", name: "Other Project" });
@@ -2161,9 +2165,9 @@ describe("@pressmake/core — fenced old-worker workspace isolation, DB-trusted 
       ).toThrow(/does not belong|FOREIGN KEY/i);
 
       const costSummary = ledger.getProjectCostSummary(project.projectId);
-      expect(costSummary.llmTurns).toBe(8);
-      expect(costSummary.totalInputTokens).toBe(960);
-      expect(costSummary.totalOutputTokens).toBe(480);
+      expect(costSummary.llmTurns).toBe(9);
+      expect(costSummary.totalInputTokens).toBe(1080);
+      expect(costSummary.totalOutputTokens).toBe(540);
 
       for (const prompt of ["probe-typo", "probe-json", "probe-no-budget", "probe-and-lock", "probe-and-prompt"]) {
         const before = runCalls;
