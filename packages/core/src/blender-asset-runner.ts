@@ -1013,6 +1013,19 @@ def main():
         with open(script_path, "r", encoding="utf-8", newline="") as fp:
             source_text = fp.read()
         tree = pm_verify_sandboxed_script_ast(source_text, expected_sha)
+        if spec.get("previewScope"):
+            # The workshop receives only numeric, color and boolean parameters.
+            # The trusted loader owns all filesystem access and export.
+            blocked = {"open", "input", "globals", "locals", "vars", "dir", "getattr", "setattr",
+                       "delattr", "help", "breakpoint", "memoryview", "PM_OUTPUT_DIR", "PM_INPUTS"}
+            for n in _pm_ast.walk(tree):
+                if (isinstance(n, (_pm_ast.Import, _pm_ast.ImportFrom)) or
+                    (isinstance(n, _pm_ast.Name) and (n.id in blocked or n.id.startswith("__"))) or
+                    (isinstance(n, _pm_ast.Attribute) and (n.attr.startswith("__") or n.attr in {
+                        "filepath", "filepath_raw", "load", "save", "save_render", "save_as_mainfile",
+                        "export_scene", "export_mesh", "import_scene", "import_mesh", "wm", "libraries",
+                        "scripts", "addons", "handlers", "timers", "driver_add", "render_write"}))):
+                    raise PermissionError("AST_FORBIDDEN_WORKSHOP_OPERATION")
         code_obj = compile(tree, "<sandboxed-script>", "exec")
         safe_globals = {
             "__name__": "__main__",
@@ -1031,6 +1044,14 @@ def main():
             "PM_INPUTS": spec.get("inputs") or {},
             "PM_PARAMS": spec.get("recipeParams") or {},
         }
+        if spec.get("previewScope"):
+            safe_globals.pop("PM_OUTPUT_DIR")
+            safe_globals.pop("PM_INPUTS")
+            import builtins
+            safe_globals["__builtins__"] = {name: getattr(builtins, name) for name in (
+                "abs", "all", "any", "bool", "dict", "enumerate", "filter", "float", "int", "isinstance",
+                "len", "list", "map", "max", "min", "pow", "range", "reversed", "round", "set", "slice",
+                "sorted", "str", "sum", "tuple", "zip", "Exception", "ValueError", "TypeError", "KeyError")}
         exec(code_obj, safe_globals, safe_globals)
         if not os.path.isfile(glb_out):
             export_apply = True
@@ -1220,6 +1241,7 @@ export interface LocalBlenderAssetExecutor extends BlenderAssetExecutor {
   warmSandboxVerification(opts?: { signal?: AbortSignal }): Promise<BlenderCapabilityReport>;
   /** Clears cached capability probe so next call re-probes host Blender/sandbox. */
   resetCapabilityCache(): void;
+  drainProbes(): Promise<void>;
   close(): void;
 }
 
@@ -1686,6 +1708,7 @@ export function createLocalBlenderExecutor(
     // Script output identity also binds the specific output directory.
     const jobKey = sha256Hex(canonicalJson({
       contentKey, policy: capability.sandboxPolicyHash ?? null, sandbox: capability.sandboxMode,
+      ...(ctx.previewScope ? { previewScope: true } : {}),
       executable: binaryPath ? await identify(binaryPath) : null, loader: sha256Hex(BLENDER_HOST_LOADER_PYTHON),
       ...(order.mode === "sandboxed-script" ? { outputRelDir, inputs: [...data.keys()] } : {}),
     }));
@@ -1884,6 +1907,7 @@ export function createLocalBlenderExecutor(
             seed: order.seed,
             recipeId: order.recipeId,
             recipeParams: order.recipeParams ?? {},
+            previewScope: ctx.previewScope === true,
             inputs,
             blendFileName,
             rawGlbFileName,
@@ -2077,6 +2101,7 @@ export function createLocalBlenderExecutor(
         const rawGlbBytes = await bakeBlenderPbr(
           await readRegularFileBounded(rawGlbEntry.absPath, order.maxOutputBytes, ctx.signal), order.seed,
         );
+        ctx.signal?.throwIfAborted();
         const rawBlendBytes = rawBlendEntry
           ? await readRegularFileBounded(rawBlendEntry.absPath, order.maxOutputBytes, ctx.signal)
           : null;
@@ -2410,10 +2435,33 @@ export function createLocalBlenderExecutor(
     }
   }
 
+  const scopes = new Map<string, { runs: number; ephemeral: boolean }>();
   return {
+    async drainProbes() {
+      await Promise.allSettled([inFlightProbe, verification]);
+    },
     probeCapabilities,
     warmSandboxVerification: (opts) => probeCapabilities({ ...opts, verifySandbox: true }),
-    runAssetJob,
+    async runAssetJob(order, ctx) {
+      if (options.journal || options.journalPath) return runAssetJob(order, ctx);
+      const dir = await realpath(ctx.workspaceDir);
+      const scope = scopes.get(dir) ?? { runs: 0, ephemeral: false };
+      scope.runs++;
+      scope.ephemeral ||= Boolean(ctx.previewScope);
+      scopes.set(dir, scope);
+      try {
+        return await runAssetJob(order, { ...ctx, workspaceDir: dir });
+      } finally {
+        if (--scope.runs === 0) {
+          scopes.delete(dir);
+          if (scope.ephemeral) {
+            const db = path.join(dir, ".pressmake", "blender-jobs.sqlite");
+            ownedJournals.get(db)?.close();
+            ownedJournals.delete(db);
+          }
+        }
+      }
+    },
     resetCapabilityCache() {
       invalidateCapabilityCache();
     },
@@ -2428,6 +2476,7 @@ export function createLocalBlenderExecutor(
 }
 
 export interface RunBlenderAssetJobContext extends BlenderSourceOptions {
+  previewScope?: boolean;
   /** Host-prepared bytes, rehashed before use. */
   inputData?: ReadonlyMap<string, Uint8Array>;
   sourceLabel?: string;

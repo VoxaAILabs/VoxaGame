@@ -214,6 +214,7 @@ export function formatAcpHostCapabilityContext(
 export interface AcpCodingSessionOptions {
   /** Dedicated tool-free ephemeral review. Never stage files for text-only agents. */
   readonly blindReview?: boolean;
+  readonly isolatedText?: boolean;
   readonly blenderProbePending?: boolean;
   /** Built-in ACP agent ID (default `"antigravity"`) or explicit profile instance. */
   agentId?: string;
@@ -577,10 +578,10 @@ export class AcpCodingSession implements CodingSession {
     });
 
     const mode = request.mode ?? "execute";
-    const blind = this.options.blindReview === true;
+    const blind = this.options.blindReview === true || this.options.isolatedText === true;
     const refinement = request.stageRouting?.isolatedRefinement === true;
     if (blind && (mode !== "text" || this.profile.id !== "antigravity" || request.skills ||
-        this.options.initialSnapshot || !request.userAttachments?.length)) throw new Error("Invalid review isolation");
+        this.options.initialSnapshot || (!this.options.isolatedText && !request.userAttachments?.length))) throw new Error("Invalid text isolation");
     const configuredModel = this.options.modelId?.trim() || "";
     const effectiveModelLabel = configuredModel || "default";
     const attemptAbort = new AbortController();
@@ -1201,7 +1202,7 @@ export class AcpCodingSession implements CodingSession {
           `${this.profile.displayName} 使用 ACP v${caps.protocolVersion}，Press Make 需要 ACP v1。`,
         );
       }
-      if (blind && !caps.supportsImages) throw new Error("Image capability unavailable");
+      if (blind && request.userAttachments?.length && !caps.supportsImages) throw new Error("Image capability unavailable");
       canCloseSession = caps.canClose;
 
       // 2. Build dual-mode MCP server registration (HTTP direct if supported, stdio relay fallback otherwise)
@@ -1251,7 +1252,7 @@ export class AcpCodingSession implements CodingSession {
 
       const modeInstructions =
         mode === "text"
-          ? blind ? "Only evaluate the inline frames. No tools, files or commands. Return JSON." : ACP_TEXT_MODE_INSTRUCTIONS
+          ? this.options.blindReview ? "Only evaluate the inline frames. No tools, files or commands. Return JSON." : ACP_TEXT_MODE_INSTRUCTIONS
           : mode === "plan"
             ? formatAcpPlanModeInstructions(advertisedTools)
             : "";
@@ -1413,7 +1414,9 @@ export class AcpCodingSession implements CodingSession {
         if (blind && !selected) throw new Error("Requested review model is unavailable");
       }
 
-      if (effectiveEffort && currentChoices.thought) {
+      if (this.options.isolatedText && this.options.effort) {
+        if (!await applyChoice("thought", this.options.effort)) throw new Error("Requested reasoning effort is unavailable");
+      } else if (effectiveEffort && currentChoices.thought && !this.options.isolatedText) {
         await applyChoice("thought", effectiveEffort);
       }
 
@@ -1462,7 +1465,7 @@ export class AcpCodingSession implements CodingSession {
       // Process visual attachments (stage screenshot, creator attachments, repair screenshots)
       const visualBlocks: Array<{ label: string; parsed: NonNullable<ReturnType<typeof parseImageDataUrl>> }> = [];
       if (blind) {
-        for (const att of request.userAttachments!) {
+        for (const att of request.userAttachments ?? []) {
           const parsed = parseImageDataUrl(att.dataUrl);
           if (!parsed) throw new Error("Invalid review frame");
           visualBlocks.push({ label: "Frame", parsed });
@@ -1497,6 +1500,7 @@ export class AcpCodingSession implements CodingSession {
 
       const stagedFallbackLines: string[] = [];
       if (visualBlocks.length > 0 && !caps.supportsImages) {
+        if (blind) throw new Error("Image capability unavailable");
         for (let i = 0; i < visualBlocks.length; i++) {
           const item = visualBlocks[i]!;
           const imgPath = path.join(turnPrivateDir, `visual-${i + 1}.${item.parsed.ext}`);

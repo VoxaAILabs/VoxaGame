@@ -358,6 +358,7 @@ export interface PrivatePreviewSnapshot {
 }
 
 export interface StudioCodingSessionFactoryParams {
+  purpose?: "local-3d";
   /** Worker-only callback. Neither request identity nor path is provided by a renderer or tool. */
   previewSnapshot?: (request: Parameters<CodingSession["run"]>[0], snapshot: PrivatePreviewSnapshot) => Promise<void>;
   project: ProjectMeta;
@@ -479,6 +480,8 @@ type StudioCodingSession = CodingSession & {
 };
 
 export interface StudioHostOptions {
+  probeLocal3dModel?: (jobId?: string) => Promise<import("@pressmake/protocol").Local3dModel | undefined>;
+  onLocal3dProgress?: (progress: import("@pressmake/protocol").Local3dProgress) => void;
   /** Pluggable Playtest executor: CLI/tests inject PlaywrightPlaytestRunner; Desktop injects ElectronPlaytestRunner! */
   playtest: PlaytestExecutor;
   /** Optional injected browser transport for shared ship verification (Desktop Electron offscreen runner without playwright-core). */
@@ -766,7 +769,7 @@ export interface RunOrchestratedTurnParams {
   sessionOverride?: CodingSession;
   manualEdits?: SubmitManualFileEditRequest["edits"];
   expectedLiveSourceRev?: string;
-  verifyCandidateArtifact?: (artifact: BuiltArtifact) => void;
+  verifyCandidateArtifact?: (artifact: BuiltArtifact, sourceRev: string) => void;
   applyReadyDirectorArtwork?: (workspaceDir: string) => Promise<void>;
   metadataOnly?: boolean;
   authorizedRuleChangeIds?: readonly string[];

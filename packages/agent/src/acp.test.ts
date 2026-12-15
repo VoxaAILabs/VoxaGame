@@ -1406,24 +1406,25 @@ describe("AcpCodingSession end-to-end lifecycle (execute, stdio relay, fork/fall
     expect(xmlRes.plan?.directorSpec?.openingShot).toBe("霓虹雨夜屋顶");
   });
 
-  it("retains anonymous inline review images in an empty ACP session and rejects tool permissions", async () => {
+  it.each([true, false])("isolates new and review inline images with zero ACP tools (workshop=%s)", async workshop => {
     const dir = await makeTempDir("acp-review-");
     const { scriptPath } = await createFakeAcpExecutable(dir);
     const trace = path.join(dir, "trace.json");
     const session = new AcpCodingSession({
-      agentId: "antigravity", blindReview: true, modelId: "gemini-4-neon",
+      agentId: "antigravity", blindReview: !workshop, isolatedText: workshop, modelId: "gemini-4-neon",
       spawnSpec: { command: process.execPath, argsPrefix: [scriptPath] },
       env: { ...buildAcpChildEnv(ANTIGRAVITY_ACP_PROFILE), FAKE_ACP_SCENARIO: "text-probe", FAKE_ACP_LOG: trace },
     });
     const result = await session.run(makeRunRequest(dir, { mode: "text", userPrompt: "JSON",
-      userAttachments: Array.from({ length: 6 }, (_, i) => ({ id: String(i),
+      userAttachments: Array.from({ length: workshop ? 1 : 6 }, (_, i) => ({ id: String(i),
         mediaType: "image/png", dataUrl: makeTinyPngDataUrl() })) }));
     expect(result.settled, result.errorMessage).toBe(true);
     const log = JSON.parse(await readFile(trace, "utf8"));
     expect(log.find((e: { method: string }) => e.method === "session/new").params.mcpServers).toEqual([]);
     expect(log.some((e: { method: string }) => e.method === "session/fork")).toBe(false);
     const prompt = log.find((e: { method: string }) => e.method === "session/prompt").params.prompt;
-    expect(prompt.filter((p: { type: string }) => p.type === "image")).toHaveLength(6);
+    expect(prompt.filter((p: { type: string }) => p.type === "image")).toHaveLength(workshop ? 1 : 6);
+    expect(JSON.stringify(prompt)).not.toContain(dir);
     expect(log.find((e: { event: string }) => e.event === "text-perm").perm.outcome.optionId).toBe("reject_once");
   });
 

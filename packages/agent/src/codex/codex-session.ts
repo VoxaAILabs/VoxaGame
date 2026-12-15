@@ -87,6 +87,7 @@ interface CodexStoredPayload {
 
 export interface CodexCodingSessionOptions {
   readonly blindReview?: boolean;
+  readonly isolatedText?: boolean;
   binaryPath?: string;
   modelId?: string;
   reasoningEffort?: string;
@@ -682,7 +683,7 @@ export class CodexCodingSession implements CodingSession {
     const mode = request.mode ?? "execute";
     const allowInlineImages = mode === "execute" && this.options.imageGenerationEnabled !== false &&
       !request.blockedMediaKinds?.includes("image") && !mediaBlocked(request.mediaPolicy, "image");
-    const blind = this.options.blindReview === true;
+    const blind = this.options.blindReview === true || this.options.isolatedText === true;
     const refinement = request.stageRouting?.isolatedRefinement === true;
     const isReadOnlyMode = mode === "plan" || mode === "text";
     const useServerPool = Boolean(this.options.serverPool) && mode !== "text";
@@ -734,7 +735,7 @@ export class CodexCodingSession implements CodingSession {
       }
 
       if (blind && (mode !== "text" || request.skills || this.options.initialSnapshot ||
-          !request.userAttachments?.length)) throw new Error("Invalid review isolation");
+          (!this.options.isolatedText && !request.userAttachments?.length))) throw new Error("Invalid text isolation");
       // The worker has already materialized a private CAS run. A second copy here
       // would leave play_session and staged assets observing a different file tree.
       if (refinement) {
@@ -1349,7 +1350,7 @@ export class CodexCodingSession implements CodingSession {
       attempt.server = server;
       attemptAbort.signal.throwIfAborted();
 
-      if (blind) {
+      if (blind && request.userAttachments?.length) {
         const list = await server.request<{ data?: Array<{ id: string; model?: string; inputModalities?: string[]; isDefault?: boolean }> }>(
           "model/list", { limit: 100 }, 15_000);
         if (!list.data?.some(m => (this.options.modelId ? m.id === modelId || m.model === modelId : m.isDefault) &&
@@ -1784,11 +1785,11 @@ export class CodexCodingSession implements CodingSession {
       if (inFlightCallbacks.size > 0) {
         await Promise.allSettled([...inFlightCallbacks]);
       }
-      if (poolLease) {
-        await poolLease.release(serverHealthyForPool);
-      } else {
-        await attempt.server?.stop();
-      }
+      let processError: unknown;
+      try {
+        if (poolLease) await poolLease.release(serverHealthyForPool);
+        else await attempt.server?.stop();
+      } catch (error) { processError = error; }
       // On cancel/failure in `isolated-copy` mode, sync already-written files back AFTER the
       // Codex process and all dynamic tool callbacks have fully stopped so Orchestrator can seal them.
       if (needsSyncBack && !syncedBackOnSuccess && isolatedWsForCleanup && !serverHealthyForPool) {
@@ -1815,6 +1816,7 @@ export class CodexCodingSession implements CodingSession {
       }
       this.settledPromises.delete(request.attemptId);
       resolveSettled();
+      if (processError) throw processError;
     }
   }
 

@@ -1,3 +1,4 @@
+import { settleProcessGroup } from "../settle-process-group.js";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { channel } from "node:diagnostics_channel";
@@ -593,6 +594,7 @@ export class CodexAppServer {
         }
         await waitForClose(1_000);
       }
+      await settleProcessGroup(pid);
     })();
     return this.stopPromise;
   }
@@ -695,7 +697,9 @@ export async function listCodexModels(
         }
       }
     }
-    models.push({ id, displayName, reasoningEfforts: [...new Set(efforts)], serviceTiers });
+    models.push({ id, displayName, reasoningEfforts: [...new Set(efforts)], serviceTiers,
+      ...(rec.isDefault === true ? { isDefault: true } : {}),
+      ...(Array.isArray(rec.inputModalities) ? { supportsImages: rec.inputModalities.includes("image") } : {}) });
   }
   return models;
 }

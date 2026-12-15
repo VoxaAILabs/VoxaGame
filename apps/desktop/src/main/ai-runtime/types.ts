@@ -50,6 +50,7 @@ export interface ManagedCloudGatewayInfo {
 }
 
 export interface MainAgentTurnRequest {
+  purpose?: "local-3d";
   toolSurface?: HostToolSurface;
   project: ProjectMeta;
   workspaceDir?: string;

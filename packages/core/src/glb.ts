@@ -1,4 +1,5 @@
 import { readFile } from "node:fs/promises";
+import { checkLocal3dPrimitive } from "./local-3d-mesh.js";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -437,6 +438,8 @@ export function tryReadDracoPrimitiveAttribute(
   }
 }
 
+type StrictGeometry = { maxTriangles: number; maxVertices: number; meshChecks?: import("@pressmake/protocol").Local3dMeshChecks };
+
 export interface GlbBounds {
   min: [number, number, number];
   max: [number, number, number];
@@ -628,7 +631,7 @@ function parseGlbJsonChunk(
   signal?: AbortSignal,
   binary?: Buffer,
   root = parseGlbDocumentJson(json),
-  strictGeometry?: { maxTriangles: number; maxVertices: number },
+  strictGeometry?: StrictGeometry,
 ): GlbInspectionReport {
   const asset = asRecord(root.asset);
   const assetVersion = typeof asset?.version === "string" ? asset.version : "";
@@ -919,6 +922,13 @@ function parseGlbJsonChunk(
             if (indices.read(i, 0) >= positions.count) throw new Error("glTF mesh index references a missing vertex");
           }
         }
+        if (strictGeometry.meshChecks) {
+          checkLocal3dPrimitive(strictGeometry.meshChecks, positions.count, v => {
+            const x = restPosition(v, 0), y = restPosition(v, 1), z = restPosition(v, 2);
+            return [transform(matrix,x,y,z,0), transform(matrix,x,y,z,1), transform(matrix,x,y,z,2)];
+          }, dracoDecoded?.indices ?? readAccessor(idxAccIdx, "SCALAR"),
+          dracoDecoded?.attributes.get("NORMAL") ?? readAccessor(attrs?.NORMAL, "VEC3"), matrix, mode, signal);
+        }
       }
       const skinSemantics = Object.keys(attrs ?? {}).filter(key => /^(?:JOINTS|WEIGHTS)_/.test(key));
       if (node.skin === undefined && skinSemantics.length) invalidSkin = true;
@@ -1195,7 +1205,7 @@ interface GlbReadOptions {
   maxFileBytes?: number;
   signal?: AbortSignal;
   /** Verify real vertex/index buffers and cap geometry before runtime adoption. */
-  strictGeometry?: { maxTriangles: number; maxVertices: number };
+  strictGeometry?: StrictGeometry;
 }
 
 function checkGlbSize(bytes: number, max = DEFAULT_MAX_GLB_FILE_BYTES): void {
