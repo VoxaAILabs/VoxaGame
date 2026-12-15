@@ -1,3 +1,4 @@
+import { DatabaseSync } from "node:sqlite";
 import { creatorMediaPolicy, firstPlayablePolicy } from "@pressmake/protocol";
 import { executeUnifiedHostTool } from "@pressmake/agent";
 import { modelScope, stageModelPlan, generateProceduralGlbBuffer } from "@pressmake/core";
@@ -24,6 +25,9 @@ import { sha256Hex } from "@pressmake/protocol/node";
 import { StudioHost, loadCreationJobReceipt } from "@pressmake/studio-host";
 import {
   buildStageExecutionReceipt,
+  checkSessionBinding,
+  dispatchPaidModel,
+  type PaidModelSlot,
   collectConfiguredDesktopStageCandidates,
   resolveDesktopStageSessionTarget,
   runDesktopAgentTurn,
@@ -160,11 +164,22 @@ describe("Wave 3C — Desktop Staged Provider Session Routing & Honest Execution
     let initialRequest: { payload: string; runId?: string; effort: string } | undefined;
     const screenshots: string[] = [];
     const prompts: string[] = [];
+    let authorWorkspace: string | undefined;
+    let continued = false;
     const prompt = "Build a detailed 3D night rally game with street lamps.";
     // Simulate only the provider. No item/started, item/completed or MCP stream
     // events. The real HTTP bridge executes operations against the active grant.
     vi.spyOn(CodexCodingSession.prototype, "run").mockImplementation(async function (this: CodexCodingSession, req, _emit, callbacks, turn) {
       const refining = req.stageRouting!.stage === "targeted-refinement";
+      if (req.stageRouting?.continuation) {
+        expect(req.workspaceDir).toBe(authorWorkspace);
+        expect(req.userPrompt).toContain(prompt);
+        expect(req.userPrompt).toContain(screenshots[0]);
+        expect(req.stageRouting.authorLease?.attemptId).toBe(req.attemptId);
+        continued = true;
+        return { ...makeSettledRunResult("codex-cli", modelId), attemptId: req.attemptId };
+      }
+      authorWorkspace = req.workspaceDir;
       if (!refining) {
         const { options } = this as unknown as { options: { reasoningEffort: string } };
         initialRequest = {
@@ -211,6 +226,16 @@ describe("Wave 3C — Desktop Staged Provider Session Routing & Honest Execution
         const summary = JSON.parse(checked.content[0]!.text!);
         expect(summary.promotable).toBe(true);
         screenshots.push(summary.artifactDigestHex);
+        if (!refining) {
+          const db = new DatabaseSync(path.join(dir, ".pressmake", "ledger.sqlite"), { readOnly: true });
+          try {
+            expect(db.prepare("SELECT digest FROM playable_checkpoints WHERE attempt_id=?").get(req.attemptId)?.digest)
+              .toBe(summary.artifactDigestHex);
+            expect(db.prepare("SELECT preview_rev, published_rev FROM projects").get()).toMatchObject({
+              preview_rev: null, published_rev: null,
+            });
+          } finally { db.close(); }
+        }
       } finally { await bridge.close(); }
       return { ...makeSettledRunResult("codex-cli", modelId), attemptId: req.attemptId };
     });
@@ -302,6 +327,7 @@ describe("Wave 3C — Desktop Staged Provider Session Routing & Honest Execution
       expect(receipt.stageReceipts?.map(r => [r.stage, r.status]), JSON.stringify(receipt.stageReceipts)).toEqual([
         ["bootstrap-playable", "completed"], ["visual-critic", "completed"], ["targeted-refinement", "completed"],
       ]);
+      expect(continued).toBe(true);
       expect(prompts).toEqual(["bootstrap-playable", "targeted-refinement"]);
       // Snapshot the merged request at provider dispatch, including the live host's
       // bootstrap, skills, stage-routing and unified tool layers.
@@ -897,6 +923,68 @@ it("reconciles one delayed Voxa model across staging, notification drain, restar
     host.getOrOpenMediaJobJournal().close();
   }
 }, 30_000);
+
+it("rejects changed author bindings and reports the reason without a workspace path", () => {
+  const previous = { revision: 1, identity: "same", isolation: "same", workspace: "same", tools: "same" };
+  expect(checkSessionBinding(previous, previous)).toBe("continued");
+  expect(checkSessionBinding(undefined, previous)).toBe("missing_identity");
+  for (const [key, reason] of Object.entries({ revision: "revision_changed", identity: "provider_changed",
+    workspace: "workspace_changed", isolation: "isolation_changed", tools: "tools_changed" })) {
+    expect(checkSessionBinding(previous, { ...previous, [key]: "changed" })).toBe(reason);
+  }
+});
+
+it("reserves a paid slot once across restart, replay, different inputs and late cancellation", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "vx-paid-slot-"));
+  tempDirs.push(root);
+  const db = path.join(root, "jobs.sqlite");
+  let journal = new MediaJobJournal(db);
+  const projectId = "paid-project";
+  const policy = creatorMediaPolicy("Use Voxa3D. No external images.");
+  const scope = modelScope("paid-create", policy, 0, 0, false)!;
+  const slot = "assets/a.glb";
+  const plan = stageModelPlan(scope, slot, { projectId, intentVersion: 1 });
+  const glb = generateProceduralGlbBuffer({ preset: "crate" }).glbBuffer;
+  const ac = new AbortController();
+  let submissions = 0;
+  const binding: PaidModelSlot = {
+    authorization: { projectId, kind: "model3d", creationJobId: scope.creationJobId, slot, intentVersion: 1,
+      providerId: "voxa3d", providerAccountId: "pinned", model: "textured", policyDigest: scope.policyDigest,
+      outputPath: plan.outputPath, reserveMicros: 1000000, budgetMicros: 1000000 },
+    config: { protocol: "voxa-3d-mcp", providerId: "voxa3d", apiKey: "test-only",
+      fetchImpl: async (url, init) => {
+        if (String(url).endsWith(".glb")) return new Response(new Uint8Array(glb));
+        const rpc = JSON.parse(String(init?.body));
+        const creating = rpc.params.name === "text_to_3d";
+        if (creating) submissions++;
+        const data = creating ? { id: "item", status: "PENDING" } :
+          { id: "item", status: "SUCCEEDED", mode: "textured", progress: 100, model_urls: { glb: "https://cdn.voxa3d.ai/item.glb" } };
+        return Response.json({ jsonrpc: "2.0", id: rpc.id, result: { content: [{ type: "text", text: JSON.stringify(data) }],
+          structuredContent: data } });
+      } },
+    current: () => !ac.signal.aborted,
+    async persistArtifact({ bytes }) { const file = path.join(root, "item.glb"); await writeFile(file, bytes); return file; },
+    readPersistedArtifact: () => readFile(path.join(root, "item.glb")),
+  };
+  const args = { operationId: plan.operationId, prompt: "Create an original object", collectionOptions: {
+    stageModel: { ...scope, slot, source: "external-model3d" as const }, outputPath: plan.outputPath, expectedOutputBaseHash: null,
+  } };
+  try {
+    const result = await dispatchPaidModel(journal, binding, scope, ac.signal, args);
+    expect(result.outcome, JSON.stringify(result.outcome === "completed" ? "" : result)).toBe("completed");
+    journal.close();
+    journal = new MediaJobJournal(db);
+    for (let n = 0; n < 2; n++) {
+      expect((await dispatchPaidModel(journal, binding, scope, ac.signal)).outcome).toBe("completed");
+    }
+    await expect(dispatchPaidModel(journal, binding, scope, ac.signal, { ...args, prompt: "changed" })).rejects.toThrow();
+    await expect(dispatchPaidModel(journal, binding, { ...scope, casVersion: 3 }, ac.signal)).rejects.toThrow();
+    ac.abort();
+    await expect(dispatchPaidModel(journal, binding, scope, ac.signal)).rejects.toThrow();
+    expect(submissions).toBe(1);
+    expect(journal.listJobs()).toHaveLength(1);
+  } finally { journal.close(); }
+});
 
 it("continues creation without a stale paid grant from tentative model language", async () => {
   const rootDir = await mkdtemp(path.join(os.tmpdir(), "pm-ambiguous-"));

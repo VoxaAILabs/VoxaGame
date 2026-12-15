@@ -6,6 +6,13 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import {
   AssetCandidateSchema,
+  CreationTimingSchema,
+  hasPlayableCheckpointEvidence,
+  observeVisualQuality,
+  type AuthorLease,
+  type CreationPointers,
+  type CreationTiming,
+  type PlayableCheckpoint,
   DesignConstraintsSchema,
   GameplayModeSchema,
   LookPresetIdSchema,
@@ -55,6 +62,7 @@ import { computeCanonicalFingerprint, decodeStandardPngRgba, sha256Hex } from "@
 import { extractChatHistoryFromSnapshot } from "./chat-history.js";
 import {
   sanitizeCreatorDisplayText,
+  sanitizeVisibleErrorMessage,
   sanitizeSessionSnapshotVisibleText,
   sanitizeVisibleChatItems,
 } from "./chat-sanitize.js";
@@ -148,6 +156,30 @@ function stripUndefinedForJson<T>(val: T): unknown {
 export function fingerprintTurnCommand(command: TurnCommand): string {
   const { createdAt: _c, expiresAt: _e, ...semantic } = command;
   return computeCanonicalFingerprint(stripUndefinedForJson(semantic));
+}
+
+interface VerifiedBuild {
+  projectId: string;
+  attemptId: string;
+  commandId: string;
+  expectedRevision: number;
+  expectedCasVersion: number;
+  expectedWorkerEpoch: number;
+  sourceRev: string;
+  artifactDigestHex: string;
+  artifactDigestLabel: string;
+  evidence: PlaytestEvidence;
+  reuseParentEvidence?: boolean;
+  /** Authorizes fast-track smoke promotion ONLY when SQLite confirms a gameplay_verified ancestor revision exists within drift budget. */
+  allowFastTrackSmoke?: boolean;
+  /** Optional cross-check only; authoritative policy is ALWAYS loaded from DB! */
+  expectedTestSuiteVersion?: string;
+  writer?: AuthorWrite;
+}
+
+export interface AuthorWrite {
+  readonly lease: AuthorLease;
+  readonly current: () => boolean;
 }
 
 export interface ProjectSyncState {
@@ -496,6 +528,7 @@ function isPidAlive(pid: number | null): boolean {
 
 export class LocalLedger {
   private readonly db: DatabaseSync;
+  private readonly issuedWriters = new WeakSet<AuthorWrite>();
   readonly dbPath: string;
 
   /** Short-lived, read-only lookup for an independently opened editor. No creation or migration. */
@@ -574,6 +607,27 @@ export class LocalLedger {
       PRIMARY KEY (project_id, revision, digest, receipt_key)
     );`;
     const schema = `
+      CREATE TABLE IF NOT EXISTS author_writers (
+        generation INTEGER PRIMARY KEY AUTOINCREMENT, project_id TEXT NOT NULL, session_id TEXT NOT NULL,
+        attempt_id TEXT UNIQUE NOT NULL, worker_epoch INTEGER NOT NULL, base_revision INTEGER NOT NULL, cas_version INTEGER NOT NULL,
+        working_head TEXT
+      );
+      CREATE TABLE IF NOT EXISTS author_recovery (
+        generation INTEGER PRIMARY KEY, original_request TEXT NOT NULL, approved_plan TEXT
+      );
+      CREATE TABLE IF NOT EXISTS playable_checkpoints (
+        generation INTEGER PRIMARY KEY, project_id TEXT NOT NULL, attempt_id TEXT UNIQUE NOT NULL,
+        source_rev TEXT NOT NULL, digest TEXT NOT NULL, evidence_id TEXT NOT NULL,
+        evidence_digest TEXT NOT NULL, policy_digest TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS creation_reports (
+        project_id TEXT NOT NULL, attempt_id TEXT NOT NULL, round INTEGER NOT NULL,
+        timing TEXT NOT NULL, source_rev TEXT, digest TEXT, shadow TEXT,
+        PRIMARY KEY(project_id, attempt_id, round)
+      );
+      CREATE TABLE IF NOT EXISTS creation_approvals (
+        project_id TEXT PRIMARY KEY, revision INTEGER NOT NULL
+      );
       CREATE TABLE IF NOT EXISTS projects (
         project_id TEXT PRIMARY KEY,
         name TEXT NOT NULL,
@@ -1202,6 +1256,14 @@ export class LocalLedger {
       if (base) keepCandidateBasenames.add(base);
     }
 
+    for (const row of this.db.prepare("SELECT working_head FROM author_writers WHERE project_id=? AND working_head IS NOT NULL")
+        .all(projectId)) protectedSourceRevs.add(String(row.working_head));
+    for (const row of this.db.prepare("SELECT * FROM playable_checkpoints WHERE project_id=?").all(projectId)) {
+      protectedSourceRevs.add(String(row.source_rev));
+      keepArtifactDigests.add(String(row.digest));
+      const proof = this.getEvidence(String(row.evidence_id));
+      addEvidenceFrameDirs(JSON.stringify(proof), String(row.attempt_id));
+    }
     return {
       protectedSourceRevs,
       keepArtifactDigests,
@@ -1961,11 +2023,17 @@ export class LocalLedger {
           )
           .run(now, sync.activeAttemptId, projectId);
 
-        if (sync.previewRev !== null) {
-          const rev = this.getRevision(projectId, sync.previewRev);
-          reconcileSourceRev = rev?.sourceRev ?? reconcileSourceRev;
-        } else if (sync.baselineSourceRev) {
-          reconcileSourceRev = sync.baselineSourceRev;
+        // A private author never installed its working bytes. Replaying the old
+        // baseline after a crash would displace edits made outside that lease.
+        const privateDraft = this.db.prepare("SELECT 1 FROM playable_checkpoints WHERE project_id=? AND attempt_id=?")
+          .get(projectId, sync.activeAttemptId);
+        if (!privateDraft) {
+          if (sync.previewRev !== null) {
+            const rev = this.getRevision(projectId, sync.previewRev);
+            reconcileSourceRev = rev?.sourceRev ?? reconcileSourceRev;
+          } else if (sync.baselineSourceRev) {
+            reconcileSourceRev = sync.baselineSourceRev;
+          }
         }
       }
 
@@ -2897,182 +2965,335 @@ export class LocalLedger {
     });
   }
 
-  commitVerifiedRevision(params: {
-    projectId: string;
-    attemptId: string;
-    commandId: string;
-    expectedRevision: number;
-    expectedCasVersion: number;
-    expectedWorkerEpoch: number;
-    sourceRev: string;
-    artifactDigestHex: string;
-    artifactDigestLabel: string;
-    evidence: PlaytestEvidence;
-    reuseParentEvidence?: boolean;
-    /** Authorizes fast-track smoke promotion ONLY when SQLite confirms a gameplay_verified ancestor revision exists within drift budget. */
-    allowFastTrackSmoke?: boolean;
+  bindAuthor(input: Omit<AuthorLease, "generation">, current: () => boolean,
+    intent?: { originalRequest: string; approvedPlan?: string }): AuthorWrite {
+    return this.runTransaction(() => {
+      const { projectId, sessionId, attemptId, workerEpoch, baseRevision, casVersion } = input;
+      if (!sessionId || !current()) throw new LedgerConflictError("Author session ended");
+      const row = this.db.prepare(`INSERT INTO author_writers
+        (project_id, session_id, attempt_id, worker_epoch, base_revision, cas_version) VALUES (?,?,?,?,?,?)`)
+        .run(projectId, sessionId, attemptId, workerEpoch, baseRevision, casVersion);
+      const writer = Object.freeze({ lease: Object.freeze({ ...input, generation: Number(row.lastInsertRowid) }), current });
+      if (intent) this.db.prepare("INSERT INTO author_recovery VALUES(?,?,?)")
+        .run(writer.lease.generation, intent.originalRequest, intent.approvedPlan ?? null);
+      this.issuedWriters.add(writer);
+      this.assertAuthor(writer);
+      return writer;
+    });
+  }
+
+  authorRecovery(projectId: string, attemptId: string, candidateSourceRev: string) {
+    const failed = this.getFailedCandidate(projectId, attemptId);
+    const sync = this.getProjectSyncState(projectId);
+    if (!failed || failed.candidateSourceRev !== candidateSourceRev || sync?.casVersion !== failed.baseCasVersion ||
+        (sync.previewRev ?? 0) !== failed.baseRevision) return null;
+    const row = this.db.prepare(`SELECT original_request, approved_plan FROM author_recovery JOIN author_writers USING(generation)
+      WHERE project_id=? AND attempt_id=?`).get(projectId, attemptId);
+    if (!row) return null;
+    return {
+      originalRequest: sanitizeVisibleErrorMessage(String(row.original_request)),
+      approvedPlan: row.approved_plan ? sanitizeVisibleErrorMessage(String(row.approved_plan)) : undefined,
+      failure: failed.errorCode,
+    };
+  }
+
+  assertAuthor(writer: AuthorWrite): void {
+    if (!this.issuedWriters.has(writer)) throw new LedgerConflictError("Unrecognized writer");
+    const { lease, current } = writer;
+    const { projectId, sessionId, attemptId, generation, workerEpoch, baseRevision, casVersion } = lease;
+    this.assertActiveLease(projectId, attemptId, workerEpoch);
+    if (!current() || !this.db.prepare(`SELECT 1 FROM author_writers w
+        JOIN projects p ON p.project_id=w.project_id JOIN attempts a ON a.attempt_id=w.attempt_id
+        WHERE w.project_id=? AND w.session_id=? AND w.attempt_id=? AND w.generation=? AND w.worker_epoch=?
+        AND w.base_revision=? AND w.cas_version=? AND p.cas_version=w.cas_version AND COALESCE(p.preview_rev,0)=w.base_revision
+        AND a.base_revision=w.base_revision AND a.base_cas_version=w.cas_version AND a.worker_epoch=w.worker_epoch
+        AND a.project_id=w.project_id AND a.status IN ('queued','running','building','playtesting')`)
+        .get(projectId, sessionId, attemptId, generation, workerEpoch, baseRevision, casVersion)) {
+      throw new LedgerConflictError("Author session, generation or baseline expired");
+    }
+  }
+
+  private assertBoundWriter(params: { projectId: string; attemptId: string; writer?: AuthorWrite }) {
+    if (params.writer) {
+      if (params.writer.lease.projectId !== params.projectId || params.writer.lease.attemptId !== params.attemptId) {
+        throw new LedgerConflictError("Mismatched author identity");
+      }
+      this.assertAuthor(params.writer);
+    } else if (this.db.prepare("SELECT 1 FROM author_writers WHERE attempt_id=?").get(params.attemptId)) {
+      throw new LedgerConflictError("Missing author lease");
+    }
+  }
+
+  recordWorkingHead(writer: AuthorWrite, sourceRev: string) {
+    if (!isValidSha256Hex(sourceRev)) throw new Error("Invalid working source");
+    this.runTransaction(() => {
+      this.assertAuthor(writer);
+      this.db.prepare("UPDATE author_writers SET working_head=? WHERE generation=?").run(sourceRev, writer.lease.generation);
+    });
+  }
+
+  freezePlayable(params: VerifiedBuild & { writer: AuthorWrite }): PlayableCheckpoint {
+    const evidence = PlaytestEvidenceSchema.parse(params.evidence);
+    return this.runTransaction(() => {
+      this.assertBoundWriter(params);
+      if (!hasPlayableCheckpointEvidence(evidence) || params.reuseParentEvidence || params.allowFastTrackSmoke) {
+        throw new PromotionGateError("Checkpoint requires full desktop and mobile input, result and restart evidence");
+      }
+      const { policy } = this.validateVerifiedBuild(params, evidence);
+      const checkpoint = {
+        ...params.writer.lease, sourceRev: params.sourceRev, artifactDigestHex: params.artifactDigestHex,
+        evidenceId: evidence.evidenceId, evidenceDigest: computeCanonicalFingerprint(stripUndefinedForJson(evidence)),
+        policyDigest: computeProjectPolicyHash(policy),
+      };
+      this.insertEvidenceImmutable(params.projectId, params.attemptId, evidence);
+      this.db.prepare(`INSERT INTO playable_checkpoints
+        (generation, project_id, attempt_id, source_rev, digest, evidence_id, evidence_digest, policy_digest)
+        VALUES (?,?,?,?,?,?,?,?)`).run(checkpoint.generation, params.projectId, params.attemptId, params.sourceRev,
+          params.artifactDigestHex, evidence.evidenceId, checkpoint.evidenceDigest, checkpoint.policyDigest);
+      this.db.prepare("UPDATE author_writers SET working_head=? WHERE generation=?").run(params.sourceRev, checkpoint.generation);
+      return Object.freeze(checkpoint);
+    });
+  }
+
+  getCreationPointers(projectId: string, attemptId?: string): CreationPointers {
+    const scope = attemptId ?? null;
+    const identity = (row: Record<string, unknown>): AuthorLease => ({
+      projectId, sessionId: String(row.session_id), attemptId: String(row.attempt_id), generation: Number(row.generation),
+      workerEpoch: Number(row.worker_epoch), baseRevision: Number(row.base_revision), casVersion: Number(row.cas_version),
+    });
+    const head = this.db.prepare(`SELECT * FROM author_writers WHERE project_id=? AND working_head IS NOT NULL
+      AND (? IS NULL OR attempt_id=?) ORDER BY generation DESC LIMIT 1`).get(projectId, scope, scope);
+    const row = this.db.prepare(`SELECT * FROM playable_checkpoints JOIN author_writers USING(generation,project_id,attempt_id)
+      WHERE project_id=? AND (? IS NULL OR attempt_id=?) ORDER BY generation DESC LIMIT 1`).get(projectId, scope, scope);
+    const approval = this.db.prepare("SELECT revision FROM creation_approvals WHERE project_id=?").get(projectId);
+    return {
+      workingHead: head ? { ...identity(head), sourceRev: String(head.working_head) } : null,
+      playableCheckpoint: row ? {
+        ...identity(row), sourceRev: String(row.source_rev), artifactDigestHex: String(row.digest),
+        evidenceId: String(row.evidence_id), evidenceDigest: String(row.evidence_digest), policyDigest: String(row.policy_digest),
+      } : null,
+      approvedRevision: approval ? Number(approval.revision) : null,
+      publishedRevision: this.getProject(projectId)?.pointers.publishedRev ?? null,
+    };
+  }
+
+  private recordApproval(revision: RevisionRecord, evidence: PlaytestEvidence) {
+    const verdict = evidence.visualCriticVerdict;
+    if (!verdict || verdict.decision !== "visual_passed" || !evaluateVisualCriticGate(verdict).passed ||
+        !hasPlayableCheckpointEvidence(evidence) || verdict.artifactDigestHex !== revision.artifactDigestHex ||
+        !isVisuallyDeliverable(evidence, this.getProjectPolicy(revision.projectId)?.profile)) return;
+    const prior = this.db.prepare("SELECT revision FROM creation_approvals WHERE project_id=?").get(revision.projectId);
+    const pair = verdict.pairwise;
+    if (prior) {
+      if (revision.parentRevision === null || revision.parentRevision !== prior.revision || pair?.candidateAId !== "rev-" + prior.revision ||
+          pair.winner !== "B" || pair.scoreDelta <= 0) return;
+      const base = this.getRevision(revision.projectId, revision.parentRevision);
+      const previous = base && this.getEvidence(base.evidenceId)?.visualCriticVerdict;
+      if (!previous || previous.artifactDigestHex === verdict.artifactDigestHex ||
+          previous.overallScore > verdict.overallScore || previous.minCriticalScore - verdict.minCriticalScore > 5 ||
+          previous.dimensionScores.some(before => {
+            const after = verdict.dimensionScores.find(item => item.dimension === before.dimension);
+            return !after || before.score - after.score > 5;
+          })) return;
+    }
+    this.db.prepare(`INSERT INTO creation_approvals VALUES(?,?) ON CONFLICT(project_id)
+      DO UPDATE SET revision=excluded.revision`).run(revision.projectId, revision.revision);
+  }
+
+  recordCreationReport(projectId: string, attemptId: string, round: number, timing: CreationTiming,
+    sourceRev?: string, evidence?: PlaytestEvidence) {
+    const summary = CreationTimingSchema.parse(timing);
+    if (!Number.isSafeInteger(round) || round < 0 || (sourceRev && !isValidSha256Hex(sourceRev))) throw new Error("Invalid run");
+    this.db.prepare(`INSERT INTO creation_reports SELECT ?,?,?,?,?,?,?
+        WHERE EXISTS (SELECT 1 FROM attempts WHERE project_id=? AND attempt_id=?)
+      ON CONFLICT(project_id,attempt_id,round) DO UPDATE SET timing=excluded.timing`)
+      .run(projectId, attemptId, round, JSON.stringify(summary), sourceRev ?? null, evidence?.artifactDigestHex ?? null,
+        evidence ? JSON.stringify(observeVisualQuality(evidence)) : null, projectId, attemptId);
+  }
+
+  creationReports(projectId: string, attemptId: string) {
+    return this.db.prepare("SELECT * FROM creation_reports WHERE project_id=? AND attempt_id=? ORDER BY round")
+      .all(projectId, attemptId).map(row => ({
+        round: Number(row.round), sourceRev: row.source_rev, artifactDigestHex: row.digest,
+        timing: CreationTimingSchema.parse(JSON.parse(String(row.timing))),
+        shadow: row.shadow ? JSON.parse(String(row.shadow)) as ReturnType<typeof observeVisualQuality> : null,
+      }));
+  }
+
+  private validateVerifiedBuild(params: VerifiedBuild, evidence: PlaytestEvidence) {
+    const policy = this.getProjectPolicy(params.projectId);
+    if (!policy) {
+      throw new PromotionGateError(
+        `Project "${params.projectId}" has no trusted DB PlaytestPolicy registered; refusing commit`,
+      );
+    }
+    if (
+      params.expectedTestSuiteVersion &&
+      params.expectedTestSuiteVersion !== policy.expectedSuiteVersion
+    ) {
+      throw new PromotionGateError(
+        `Caller testSuiteVersion (${params.expectedTestSuiteVersion}) conflicts with DB-trusted policy (${policy.expectedSuiteVersion})`,
+      );
+    }
+
+    const sync = this.getProjectSyncState(params.projectId);
+    if (!sync) throw new Error(`Project not found: ${params.projectId}`);
+    if (sync.activeAttemptId !== params.attemptId) {
+      throw new LedgerConflictError(
+        `Attempt "${params.attemptId}" does not hold write authority for project "${params.projectId}" (holder=${String(sync.activeAttemptId)})`,
+      );
+    }
+    if (sync.workerEpoch !== params.expectedWorkerEpoch) {
+      throw new LedgerConflictError(
+        `Stale workerEpoch on commit: current=${sync.workerEpoch}, expected=${params.expectedWorkerEpoch}`,
+      );
+    }
+    const currentPreview = sync.previewRev ?? 0;
+    if (currentPreview !== params.expectedRevision) {
+      throw new LedgerConflictError(
+        `Preview CAS conflict on commit: current=${currentPreview}, expected=${params.expectedRevision}`,
+      );
+    }
+    if (sync.casVersion !== params.expectedCasVersion) {
+      throw new LedgerConflictError(
+        `Monotonic CAS conflict on commit: current=${sync.casVersion}, expected=${params.expectedCasVersion}`,
+      );
+    }
+
+    // Verify attempt-bound candidate sourceRev / artifactDigestHex / seed / sceneId from DB!
+    const attRow = this.db
+      .prepare(
+        `SELECT candidate_source_rev, candidate_digest_hex, expected_seed, expected_scene_id, expected_gameplay_mode
+         FROM attempts
+         WHERE attempt_id = ? AND project_id = ? AND command_id = ? AND worker_epoch = ?`,
+      )
+      .get(
+        params.attemptId,
+        params.projectId,
+        params.commandId,
+        params.expectedWorkerEpoch,
+      ) as
+      | {
+          candidate_source_rev: string | null;
+          candidate_digest_hex: string | null;
+          expected_seed: number | null;
+          expected_scene_id: string | null;
+          expected_gameplay_mode: string | null;
+        }
+      | undefined;
+    if (
+      !attRow ||
+      !attRow.candidate_source_rev ||
+      !attRow.candidate_digest_hex ||
+      attRow.expected_seed === null ||
+      !attRow.expected_scene_id
+    ) {
+      throw new PromotionGateError(
+        `Attempt "${params.attemptId}" has no DB-bound build candidate; call recordAttemptBuildCandidate first`,
+      );
+    }
+    if (attRow.candidate_source_rev !== params.sourceRev) {
+      throw new PromotionGateError(
+        `sourceRev mismatch vs attempt build candidate: commit=${params.sourceRev}, built=${attRow.candidate_source_rev}`,
+      );
+    }
+    if (attRow.candidate_digest_hex !== params.artifactDigestHex) {
+      throw new PromotionGateError(
+        `artifactDigestHex mismatch vs attempt build candidate: commit=${params.artifactDigestHex}, built=${attRow.candidate_digest_hex}`,
+      );
+    }
+
+    const expectedGameplayMode = policy.profile.gameplayMode ?? "action";
+    if (attRow.expected_gameplay_mode !== expectedGameplayMode) {
+      throw new PromotionGateError("Attempt gameplay mode is missing or conflicts with DB-trusted policy");
+    }
+
+    const parentRev = sync.previewRev;
+    const dbFastTrackAuthorized = evidence.verificationLevel === "boot_smoke_only" &&
+      (params.allowFastTrackSmoke === true || evidence.verificationTrack === "fast_tweak");
+    if (dbFastTrackAuthorized) {
+      if (policy.profile.uiCraftProfile === "fighting-ui-v1") {
+        throw new PromotionGateError("Fast smoke promotion is forbidden for strict fighting-ui-v1 projects");
+      }
+      const parent = parentRev === null ? null : this.getRevision(params.projectId, parentRev);
+      const drift = this.getFastTrackDriftStatus(params.projectId, parentRev);
+      if (params.allowFastTrackSmoke !== true || !parent || !drift.lastFullSourceRev ||
+          drift.consecutiveFastTweaks >= DEFAULT_MAX_CONSECUTIVE_FAST_TWEAKS || this.dbPath === ":memory:") {
+        throw new PromotionGateError("Fast smoke requires full-gate lineage within the consecutive drift budget");
+      }
+      const root = path.join(path.dirname(this.dbPath), "cas");
+      const candidate = openSourceSnapshotForCommit(root, attRow.candidate_source_rev);
+      const previous = openSourceSnapshotForCommit(root, parent.sourceRev);
+      const checkpoint = drift.lastFullSourceRev === parent.sourceRev
+        ? previous : openSourceSnapshotForCommit(root, drift.lastFullSourceRev);
+      const changed = listChangedSourceEntries(previous.files, candidate.files);
+      const cumulative = listChangedSourceEntries(checkpoint.files, candidate.files);
+      if (changed.length > MAX_FAST_TWEAK_CHANGED_FILES || cumulative.length > DEFAULT_MAX_CUMULATIVE_FAST_FILES) {
+        throw new PromotionGateError("Fast smoke exceeds the changed source file budget");
+      }
+      if (cumulative.some((file) => !isFastTrackSourceFile(file)) || changed.some((file) => !isFastTrackSourceFile(file))) {
+        throw new PromotionGateError("Fast smoke cannot promote executable or unclassified runtime changes");
+      }
+      const candidateDesign = readCommitDesign(candidate);
+      if (readCommitGameplayMode(candidate) !== readCommitGameplayMode(previous) ||
+          !canReuseParentEvidenceForDesignProbes(candidateDesign, readCommitDesign(previous)) ||
+          !canReuseParentEvidenceForDesignProbes(candidateDesign, readCommitDesign(checkpoint))) {
+        throw new PromotionGateError("Fast smoke cannot promote changes to gameplay mode or playtest probes");
+      }
+    }
+    const casRoot = this.dbPath !== ":memory:" ? path.join(path.dirname(this.dbPath), "cas") : null;
+    // The app uses the adjacent CAS. Older standalone ledgers may use a separate store.
+    const useSealedSources = casRoot !== null && (existsSync(path.join(casRoot, "sources", attRow.candidate_source_rev, "sealed.json")) ||
+      (policy.expectedSuiteVersion === PLAYTEST_SUITE_VERSION &&
+        (path.basename(path.dirname(this.dbPath)) === ".pressmake" || existsSync(path.join(casRoot, "sources")))));
+    const candidateCommitDesign = useSealedSources
+      ? readCommitDesign(openSourceSnapshotForCommit(casRoot, attRow.candidate_source_rev))
+      : null;
+    const effectiveProfile = buildPlaytestProfileWithDesignProbes(policy.profile, candidateCommitDesign);
+    const gate = evaluatePromotionGate(evidence, effectiveProfile, {
+      artifactDigestHex: attRow.candidate_digest_hex,
+      testSuiteVersion: policy.expectedSuiteVersion,
+      seed: Number(attRow.expected_seed),
+      startSceneId: attRow.expected_scene_id,
+      gameplayMode: expectedGameplayMode,
+      ...(dbFastTrackAuthorized ? { allowFastTrackSmoke: true } : {}),
+    });
+    if (!gate.promotable) {
+      throw new PromotionGateError(
+        `Authoritative DB-policy promotion gate rejected commit: ${gate.reasons.join("; ")}`,
+      );
+    }
+
+    if (dbFastTrackAuthorized) {
+      this.verifyFastSmokeFrame(evidence, effectiveProfile, params.reuseParentEvidence ? undefined : params.attemptId);
+    }
+
+    this.verifyVisualAssessmentFiles(evidence, params.reuseParentEvidence ? undefined : params.attemptId);
+    this.verifyVisualReviewManifestFiles(evidence);
+    this.verifyUiCraftFiles(evidence, effectiveProfile, params.reuseParentEvidence ? undefined : params.attemptId);
+    this.verifyTerminalFrames(evidence, effectiveProfile, params.reuseParentEvidence ? undefined : params.attemptId);
+
+    return { sync, currentPreview, parentRev, dbFastTrackAuthorized, useSealedSources, casRoot, candidateCommitDesign, policy };
+  }
+
+  commitVerifiedRevision(params: VerifiedBuild & {
     sessionSnapshot: SessionSnapshot;
     visibleChat?: readonly ChatHistoryItem[];
     summary: string;
-    /** Optional cross-check only; authoritative policy is ALWAYS loaded from DB! */
-    expectedTestSuiteVersion?: string;
   }): { revision: RevisionRecord; nextCasVersion: number } {
     const evidence = PlaytestEvidenceSchema.parse(params.evidence);
     const snapshot = SessionSnapshotSchema.parse(params.sessionSnapshot);
 
     return this.runTransaction(() => {
-      const policy = this.getProjectPolicy(params.projectId);
-      if (!policy) {
-        throw new PromotionGateError(
-          `Project "${params.projectId}" has no trusted DB PlaytestPolicy registered; refusing commit`,
-        );
+      this.assertBoundWriter(params);
+      const { sync, currentPreview, parentRev, dbFastTrackAuthorized, useSealedSources, casRoot, candidateCommitDesign, policy } =
+        this.validateVerifiedBuild(params, evidence);
+      const frozen = this.db.prepare("SELECT * FROM playable_checkpoints WHERE project_id=? AND attempt_id=?")
+        .get(params.projectId, params.attemptId);
+      if (frozen && (params.sourceRev !== frozen.source_rev || params.artifactDigestHex !== frozen.digest ||
+          frozen.policy_digest !== computeProjectPolicyHash(policy) || !hasPlayableCheckpointEvidence(evidence))) {
+        throw new PromotionGateError("Frozen checkpoint cannot be replaced by an unreviewed candidate");
       }
-      if (
-        params.expectedTestSuiteVersion &&
-        params.expectedTestSuiteVersion !== policy.expectedSuiteVersion
-      ) {
-        throw new PromotionGateError(
-          `Caller testSuiteVersion (${params.expectedTestSuiteVersion}) conflicts with DB-trusted policy (${policy.expectedSuiteVersion})`,
-        );
-      }
-
-      const sync = this.getProjectSyncState(params.projectId);
-      if (!sync) throw new Error(`Project not found: ${params.projectId}`);
-      if (sync.activeAttemptId !== params.attemptId) {
-        throw new LedgerConflictError(
-          `Attempt "${params.attemptId}" does not hold write authority for project "${params.projectId}" (holder=${String(sync.activeAttemptId)})`,
-        );
-      }
-      if (sync.workerEpoch !== params.expectedWorkerEpoch) {
-        throw new LedgerConflictError(
-          `Stale workerEpoch on commit: current=${sync.workerEpoch}, expected=${params.expectedWorkerEpoch}`,
-        );
-      }
-      const currentPreview = sync.previewRev ?? 0;
-      if (currentPreview !== params.expectedRevision) {
-        throw new LedgerConflictError(
-          `Preview CAS conflict on commit: current=${currentPreview}, expected=${params.expectedRevision}`,
-        );
-      }
-      if (sync.casVersion !== params.expectedCasVersion) {
-        throw new LedgerConflictError(
-          `Monotonic CAS conflict on commit: current=${sync.casVersion}, expected=${params.expectedCasVersion}`,
-        );
-      }
-
-      // Verify attempt-bound candidate sourceRev / artifactDigestHex / seed / sceneId from DB!
-      const attRow = this.db
-        .prepare(
-          `SELECT candidate_source_rev, candidate_digest_hex, expected_seed, expected_scene_id, expected_gameplay_mode
-           FROM attempts
-           WHERE attempt_id = ? AND project_id = ? AND command_id = ? AND worker_epoch = ?`,
-        )
-        .get(
-          params.attemptId,
-          params.projectId,
-          params.commandId,
-          params.expectedWorkerEpoch,
-        ) as
-        | {
-            candidate_source_rev: string | null;
-            candidate_digest_hex: string | null;
-            expected_seed: number | null;
-            expected_scene_id: string | null;
-            expected_gameplay_mode: string | null;
-          }
-        | undefined;
-      if (
-        !attRow ||
-        !attRow.candidate_source_rev ||
-        !attRow.candidate_digest_hex ||
-        attRow.expected_seed === null ||
-        !attRow.expected_scene_id
-      ) {
-        throw new PromotionGateError(
-          `Attempt "${params.attemptId}" has no DB-bound build candidate; call recordAttemptBuildCandidate first`,
-        );
-      }
-      if (attRow.candidate_source_rev !== params.sourceRev) {
-        throw new PromotionGateError(
-          `sourceRev mismatch vs attempt build candidate: commit=${params.sourceRev}, built=${attRow.candidate_source_rev}`,
-        );
-      }
-      if (attRow.candidate_digest_hex !== params.artifactDigestHex) {
-        throw new PromotionGateError(
-          `artifactDigestHex mismatch vs attempt build candidate: commit=${params.artifactDigestHex}, built=${attRow.candidate_digest_hex}`,
-        );
-      }
-
-      const expectedGameplayMode = policy.profile.gameplayMode ?? "action";
-      if (attRow.expected_gameplay_mode !== expectedGameplayMode) {
-        throw new PromotionGateError("Attempt gameplay mode is missing or conflicts with DB-trusted policy");
-      }
-
-      const parentRev = sync.previewRev;
-      const dbFastTrackAuthorized = evidence.verificationLevel === "boot_smoke_only" &&
-        (params.allowFastTrackSmoke === true || evidence.verificationTrack === "fast_tweak");
-      if (dbFastTrackAuthorized) {
-        if (policy.profile.uiCraftProfile === "fighting-ui-v1") {
-          throw new PromotionGateError("Fast smoke promotion is forbidden for strict fighting-ui-v1 projects");
-        }
-        const parent = parentRev === null ? null : this.getRevision(params.projectId, parentRev);
-        const drift = this.getFastTrackDriftStatus(params.projectId, parentRev);
-        if (params.allowFastTrackSmoke !== true || !parent || !drift.lastFullSourceRev ||
-            drift.consecutiveFastTweaks >= DEFAULT_MAX_CONSECUTIVE_FAST_TWEAKS || this.dbPath === ":memory:") {
-          throw new PromotionGateError("Fast smoke requires full-gate lineage within the consecutive drift budget");
-        }
-        const root = path.join(path.dirname(this.dbPath), "cas");
-        const candidate = openSourceSnapshotForCommit(root, attRow.candidate_source_rev);
-        const previous = openSourceSnapshotForCommit(root, parent.sourceRev);
-        const checkpoint = drift.lastFullSourceRev === parent.sourceRev
-          ? previous : openSourceSnapshotForCommit(root, drift.lastFullSourceRev);
-        const changed = listChangedSourceEntries(previous.files, candidate.files);
-        const cumulative = listChangedSourceEntries(checkpoint.files, candidate.files);
-        if (changed.length > MAX_FAST_TWEAK_CHANGED_FILES || cumulative.length > DEFAULT_MAX_CUMULATIVE_FAST_FILES) {
-          throw new PromotionGateError("Fast smoke exceeds the changed source file budget");
-        }
-        if (cumulative.some((file) => !isFastTrackSourceFile(file)) || changed.some((file) => !isFastTrackSourceFile(file))) {
-          throw new PromotionGateError("Fast smoke cannot promote executable or unclassified runtime changes");
-        }
-        const candidateDesign = readCommitDesign(candidate);
-        if (readCommitGameplayMode(candidate) !== readCommitGameplayMode(previous) ||
-            !canReuseParentEvidenceForDesignProbes(candidateDesign, readCommitDesign(previous)) ||
-            !canReuseParentEvidenceForDesignProbes(candidateDesign, readCommitDesign(checkpoint))) {
-          throw new PromotionGateError("Fast smoke cannot promote changes to gameplay mode or playtest probes");
-        }
-      }
-      const casRoot = this.dbPath !== ":memory:" ? path.join(path.dirname(this.dbPath), "cas") : null;
-      // The app uses the adjacent CAS. Older standalone ledgers may use a separate store.
-      const useSealedSources = casRoot !== null && (existsSync(path.join(casRoot, "sources", attRow.candidate_source_rev, "sealed.json")) ||
-        (policy.expectedSuiteVersion === PLAYTEST_SUITE_VERSION &&
-          (path.basename(path.dirname(this.dbPath)) === ".pressmake" || existsSync(path.join(casRoot, "sources")))));
-      const candidateCommitDesign = useSealedSources
-        ? readCommitDesign(openSourceSnapshotForCommit(casRoot, attRow.candidate_source_rev))
-        : null;
-      const effectiveProfile = buildPlaytestProfileWithDesignProbes(policy.profile, candidateCommitDesign);
-      const gate = evaluatePromotionGate(evidence, effectiveProfile, {
-        artifactDigestHex: attRow.candidate_digest_hex,
-        testSuiteVersion: policy.expectedSuiteVersion,
-        seed: Number(attRow.expected_seed),
-        startSceneId: attRow.expected_scene_id,
-        gameplayMode: expectedGameplayMode,
-        ...(dbFastTrackAuthorized ? { allowFastTrackSmoke: true } : {}),
-      });
-      if (!gate.promotable) {
-        throw new PromotionGateError(
-          `Authoritative DB-policy promotion gate rejected commit: ${gate.reasons.join("; ")}`,
-        );
-      }
-
-      if (dbFastTrackAuthorized) {
-        this.verifyFastSmokeFrame(evidence, effectiveProfile, params.reuseParentEvidence ? undefined : params.attemptId);
-      }
-
-      this.verifyVisualAssessmentFiles(evidence, params.reuseParentEvidence ? undefined : params.attemptId);
-      this.verifyVisualReviewManifestFiles(evidence);
-      this.verifyUiCraftFiles(evidence, effectiveProfile, params.reuseParentEvidence ? undefined : params.attemptId);
-      this.verifyTerminalFrames(evidence, effectiveProfile, params.reuseParentEvidence ? undefined : params.attemptId);
-
       const nextRev = this.getNextRevision(params.projectId);
       const storedSnapshot = sanitizeSessionSnapshotVisibleText(
         alignSnapshotRevision(snapshot, nextRev),
@@ -3087,7 +3308,7 @@ export class LocalLedger {
             canonicalJson(stripUndefinedForJson(storedEvidence)) !== canonicalJson(stripUndefinedForJson(evidence))) {
           throw new PromotionGateError("Reused evidence must match the current revision's verified artifact and evidence");
         }
-        if (useSealedSources) {
+        if (useSealedSources && casRoot) {
           const parentCommitDesign = readCommitDesign(openSourceSnapshotForCommit(casRoot, parent.sourceRev));
           if (!canReuseParentEvidenceForDesignProbes(candidateCommitDesign, parentCommitDesign)) {
             throw new PromotionGateError("Cannot reuse parent evidence when design playtest probes changed");
@@ -3227,6 +3448,7 @@ export class LocalLedger {
         throw new LedgerConflictError(`Failed to advance project pointers for "${params.projectId}"`);
       }
 
+      this.recordApproval(candidateRecord, evidence);
       return { revision: candidateRecord, nextCasVersion: nextCas };
     });
   }
@@ -3241,11 +3463,13 @@ export class LocalLedger {
     attemptId: string;
     commandId: string;
     targetRevision: number;
+    writer?: AuthorWrite;
     expectedRevision: number;
     expectedCasVersion: number;
     expectedWorkerEpoch: number;
   }): { pointers: ProjectPointers; target: RevisionRecord; snapshot: SessionSnapshot } {
     return this.runTransaction(() => {
+      this.assertBoundWriter(params);
       const proj = this.getProject(params.projectId);
       const sync = this.getProjectSyncState(params.projectId);
       if (!proj || !sync) throw new Error(`Project not found: ${params.projectId}`);
@@ -3712,6 +3936,7 @@ export class LocalLedger {
       if (!updatedRevision) {
         throw new Error(`Revision v${params.revision} disappeared during visual critic attachment`);
       }
+      this.recordApproval(updatedRevision, nextEvidence);
       return { revision: updatedRevision, evidence: nextEvidence };
     });
   }

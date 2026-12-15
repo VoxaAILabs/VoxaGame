@@ -1058,6 +1058,43 @@ export const PlaytestEvidenceSchema = z
   });
 export type PlaytestEvidence = z.infer<typeof PlaytestEvidenceSchema>;
 
+/** Independent diagnostics only. These measurements never participate in a gate. */
+export function observeVisualQuality(evidence: PlaytestEvidence) {
+  return {
+    schemaVersion: 1,
+    views: evidence.environments.map(env => {
+      const passed = (id: string) => evidence.assertions.find(a =>
+        a.viewportId === env.viewportId && a.id === id)?.passed ?? null;
+      const audit = (evidence.sceneAudit ?? evidence.visualAssessment?.sceneAudit)?.viewports
+        .find(view => view.viewportId === env.viewportId);
+      const gestures = evidence.gestureProbeEvidence?.filter(g => g.viewportId === env.viewportId && g.dispatched);
+      return {
+        viewport: env.viewportId,
+        contactShadowObserved: audit?.contactShadowObserved ?? null,
+        receiverDeltaRatio: audit?.shadowReceiverDeltaRatio ?? null,
+        inputConsequence: passed("real_input_moves_player"),
+        representativeReplay: passed("representative_action_replayed"),
+        restart: passed("restart_resets_state_cleanly"),
+        dispatchedGestures: gestures?.length ?? null,
+        responsiveGestures: gestures?.filter(g => g.stateChanged && !g.committedOnBlockedOrCancelled).length ?? null,
+        steadyP95Ms: env.frameTiming?.steadyP95Ms ?? null,
+      };
+    }),
+    silhouette: evidence.visualAssessment?.subscores.heroSilhouette ?? null,
+    motion: evidence.visualAssessment?.subscores.motionEffects ?? null,
+    readability: evidence.visualAssessment?.subscores.gameplayReadability ?? null,
+  };
+}
+
+export function hasPlayableCheckpointEvidence(ev: PlaytestEvidence): boolean {
+  const complete = (id: ViewportId) => ev.environments.some(e => e.viewportId === id) &&
+    ["real_input_moves_player", "restart_resets_state_cleanly"].every(name =>
+      ev.assertions.some(a => a.id === name && a.viewportId === id && a.passed));
+  return ev.promotable && ev.verificationLevel === "gameplay_verified" && ev.playabilityStatus !== "failed" &&
+    !ev.needsFullShipCheck && ev.verificationTrack !== "fast_tweak" &&
+    complete("desktop") && (complete("mobile") || complete("mobile-landscape"));
+}
+
 export interface PromotionGateDecision {
   promotable: boolean;
   reasons: string[];

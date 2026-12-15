@@ -1,4 +1,4 @@
-import { stageModelPlan } from "@pressmake/core";
+import { prepareBlenderSource, stageModelPlan, type BlenderSourceOptions } from "@pressmake/core";
 import { createTempWorkspace } from "@pressmake/core";
 import { mediaBlocked } from "@pressmake/protocol";
 import { randomUUID } from "node:crypto";
@@ -52,7 +52,6 @@ import {
   ACTOR_BUDGET_TIERS,
   AUDIO_ASSET_EXTENSIONS,
   AssetsManifestSchema,
-  BlenderAssetJobOrderSchema,
   BlenderAssetJobReceiptSchema,
   BlenderCapabilityReportSchema,
   canRunBlenderJobMode,
@@ -428,7 +427,7 @@ export interface UnifiedHostToolCallbacks {
   /** Bound to a Worker-owned, currently leased attempt. No workspace path travels from the model. */
   produceStageAsset?: (spec:
     | { track: "zero-blender"; jobId: string; order: EnvironmentAssetOrder; lodTiers?: EnvironmentLodTier[] }
-    | { track: "blender-managed"; jobId: string; order: BlenderAssetJobOrder; scriptSource?: string }
+    | ({ track: "blender-managed"; jobId: string; order: BlenderAssetJobOrder } & BlenderSourceOptions)
   ) => Promise<{
     outputRelDir: string;
     environmentReceipt?: CompiledEnvironmentAssetReceipt | undefined;
@@ -468,6 +467,8 @@ export interface UnifiedHostToolCallbacks {
   mediaOperationScope?: string;
   stageModelScope?: import("@pressmake/protocol").StageModelScope;
   onModelIntake?: (operationId: string, sha256Hex: string) => void;
+  stageModelIntent?: (slot: string) => { projectId: string; intentVersion: number };
+  validateModelIntake?: (operationId: string, outputPath: string, digest: string) => void;
   authorizeModelResume?: (operationId: string, outputPath: string) => void;
   /** Read the original destination and intake options after the durable operation has resolved. */
   getMediaCollectionOptions?: (kind: MediaOperationKind, operationId: string) => MediaJobCollectionOptions | null;
@@ -1112,6 +1113,7 @@ async function finishMediaTool(
   let resolvedOutputPath = outputPath;
   try {
     const result = await run();
+    ctx.signal?.throwIfAborted();
     kind = result.kind;
     const getCollectionOptions = ctx.callbacks?.getMediaCollectionOptions;
     const localAudio = "journaled" in result.result && result.result.journaled === false;
@@ -1596,6 +1598,8 @@ async function finishMediaTool(
       };
       return { ok: false, text: JSON.stringify(summary, null, 2), details: summary };
     }
+    ctx.signal?.throwIfAborted();
+    if (persistedOpts?.stageModel) ctx.callbacks?.validateModelIntake?.(operationId, outputPath, sha256Hex(finalBytes));
     if (localRigContract) {
       await publishCollectedActor(ctx.workspaceDir, outputPath, finalBytes, localRigContract, expectedBaseHash, ctx.signal);
     } else await writeMediaBytes(finalBytes, MAX_MODEL3D_FILE_BYTES);
@@ -2176,7 +2180,7 @@ async function executeRunBlenderAssetJobOperation(
     const {
       action: _omitAction,
       outputDir: rawOutputDir,
-      scriptSource: rawScriptSource,
+      scriptSource: rawScriptSource, scriptPath, inputs, params,
       ...orderFields
     } = rawArgs;
 
@@ -2225,21 +2229,28 @@ async function executeRunBlenderAssetJobOperation(
         ? orderFields.jobId.trim()
         : `blender-${sanitizeEnvironmentSlotDirSegment(slotId)}-${randomUUID().slice(0, 8)}`;
 
-    const parsedOrderResult = BlenderAssetJobOrderSchema.safeParse({
-      ...orderFields,
-      jobId,
-      slotId,
-      originMode: resolvedOriginMode,
+    const source: BlenderSourceOptions = {
+      ...(scriptSource !== undefined ? { scriptSource } : {}),
+      ...(typeof scriptPath === "string" ? { scriptPath } : {}),
+      ...(inputs ? { inputs: inputs as Record<string, string> } : {}),
+      ...(params ? { params: params as Record<string, unknown> } : {}),
+    };
+    const order = {
+      ...orderFields, jobId, slotId, originMode: resolvedOriginMode,
       ...(scriptSourceSha256 !== undefined ? { scriptSourceSha256 } : {}),
-    });
-    if (!parsedOrderResult.success) {
-      return {
-        ok: false,
-        errorCode: "INVALID_ARGUMENTS",
-        text: `Error: Invalid BlenderAssetJobOrder: ${parsedOrderResult.error.issues.map((i) => `${i.path.join(".") || "order"}: ${i.message}`).join("; ")}`,
-      };
+    };
+    // Pin private workspace bytes before dispatch. Both executors recheck these digests.
+    let prepared: Awaited<ReturnType<typeof prepareBlenderSource>>;
+    try {
+      prepared = await prepareBlenderSource(order as BlenderAssetJobOrder, {
+        ...source, workspaceDir: ctx.workspaceDir, ...(abortSignal ? { signal: abortSignal } : {}),
+      });
+    } catch (error) {
+      abortSignal?.throwIfAborted();
+      return { ok: false, errorCode: "INVALID_ARGUMENTS",
+        text: "Invalid Blender job. " + sanitizeLocalPathsForStorage(error instanceof Error ? error.message : String(error)) };
     }
-    const parsedOrder = parsedOrderResult.data;
+    const parsedOrder = prepared.order;
     const fallbackTrackA = buildTrackAFallbackSuggestion(parsedOrder);
 
     const executor = resolveBlenderExecutor(ctx);
@@ -2362,13 +2373,13 @@ async function executeRunBlenderAssetJobOperation(
     emitProgress("queued", "初始化受控 Blender 作业");
     const staged = ctx.callbacks?.produceStageAsset ? await ctx.callbacks.produceStageAsset({
       track: "blender-managed", jobId: parsedOrder.jobId, order: parsedOrder,
-      ...(scriptSource !== undefined ? { scriptSource } : {}),
+      ...source,
     }) : undefined;
     if (staged) safeOutputDir = staged.outputRelDir;
     const rawReceipt = staged ? staged.blenderReceipt : await executor.runAssetJob(parsedOrder, {
       workspaceDir: ctx.workspaceDir,
       outputRelDir: safeOutputDir,
-      ...(scriptSource !== undefined ? { scriptSource } : {}),
+      ...source,
       ...(abortSignal ? { signal: abortSignal } : {}),
       onProgress: emitProgress,
     });
@@ -2521,6 +2532,10 @@ async function executeRunBlenderAssetJobOperation(
       blenderJobReceipts: completed ? staged?.blenderJobReceipts ?? [receipt.jobKey] : [],
       ...(completed && staged?.assetReceipt ? { assetReceipt: stagedReceipt(staged.assetReceipt) } : {}),
       lockedStrictOriginal,
+      adoptedParams: prepared.adoptedParams,
+      ignoredParams: prepared.ignoredParams,
+      supportedParams: prepared.supportedParams,
+      ...(source.scriptPath ? { scriptPath: source.scriptPath } : {}),
       outputDir: safeOutputDir,
       receipt,
       capability,
@@ -2558,7 +2573,7 @@ async function executeRunBlenderAssetJobOperation(
     return {
       ok: false,
       errorCode: "EXECUTION_ERROR",
-      text: `Error: ${err instanceof Error ? err.message : String(err)}`,
+      text: "Error: " + sanitizeLocalPathsForStorage(err instanceof Error ? err.message : String(err)),
     };
   }
 }
@@ -3238,7 +3253,7 @@ async function executeHostOperation(
       if (!prompt) throw new Error("prompt is required");
       const slot = mediaToolOutputPath(rawArgs.outputPath, "model3d");
       const stage = ctx.callbacks?.stageModelScope;
-      const plan = stage && stageModelPlan(stage, slot);
+      const plan = stage && stageModelPlan(stage, slot, ctx.callbacks?.stageModelIntent?.(slot));
       const outputPath = plan?.outputPath ?? slot;
       const operationId = plan?.operationId ?? mediaOperationId(ctx, "model3d", outputPath, rawArgs.operationId);
       const waitBudgetMs = resolveMediaWaitBudgetMs(

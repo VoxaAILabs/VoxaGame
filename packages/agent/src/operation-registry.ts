@@ -102,6 +102,7 @@ export type OperationAvailabilityContext = {
 
 export type OperationJsonSchemaBranch = Readonly<{
   type?: "object";
+  oneOf?: readonly { required: readonly string[] }[];
   properties?: Readonly<Record<string, Record<string, unknown>>>;
   required?: readonly string[];
   additionalProperties?: boolean;
@@ -559,6 +560,7 @@ function resolveSchemaBranch(
       .map(({ values, branch }) => {
         const label = values.map((v) => JSON.stringify(v)).join("|");
         const extraReq = (branch.required ?? []).filter((k) => !baseReqSet.has(k));
+        if (branch.oneOf) extraReq.push(branch.oneOf.map(option => option.required.join(", ")).join(" or "));
         return extraReq.length > 0 ? `${label} requires ${extraReq.join(", ")}` : `${label}`;
       })
       .join("; ");
@@ -1099,6 +1101,10 @@ export const RUN_BLENDER_ASSET_JOB_INPUT_PROPERTIES: Readonly<Record<string, Rec
       type: "object",
       description: "Parametric fields depend on recipeId. Facade uses stories (2–12), bays (2–8), width, depth, storyHeight, groundHeight. Terrain uses width, depth, cliffHeight, strataCount (3–10), hasWaterfall, hasRiverbank. Rig uses heightMeters (1.2–2.4). Street prop uses variant (street-lamp, vending-machine or traffic-gantry), spanMeters and heightMeters for gantries. Articulated body uses subsurfLevels, wheelSegments, paintColor [r,g,b]. Scripts receive their own parameter bag.",
     },
+    scriptPath: { type: "string", minLength: 1, description: "Workspace-relative .py source instead of scriptSource." },
+    inputs: { type: "object", additionalProperties: { type: "string" },
+      description: "Map logical PM_INPUTS names to workspace-relative files." },
+    params: { type: "object", description: "Overrides for recipeParams. Inspect adoptedParams and ignoredParams." },
     scriptSource: {
       type: "string",
       minLength: 1,
@@ -1873,6 +1879,10 @@ export class OperationRegistry {
         "maxTriangles",
         "/maxTriangles",
       );
+    }
+    if (operation.operationId === "asset.run_blender_asset_job" && normalizedArgs.mode === "sandboxed-script" &&
+        (normalizedArgs.scriptSource === undefined) === (normalizedArgs.scriptPath === undefined)) {
+      pushSemanticIssue("Specify exactly one of scriptSource or scriptPath", "scriptSource", "/scriptSource");
     }
     if (
       operation.operationId === "asset.run_blender_asset_job" &&
@@ -3069,6 +3079,7 @@ const CANONICAL_CORE_OPERATIONS: readonly CanonicalOperationSpecInput[] = [
             seed: RUN_BLENDER_ASSET_JOB_INPUT_PROPERTIES.seed!,
             recipeId: RUN_BLENDER_ASSET_JOB_INPUT_PROPERTIES.recipeId!,
             recipeParams: RUN_BLENDER_ASSET_JOB_INPUT_PROPERTIES.recipeParams!,
+            params: RUN_BLENDER_ASSET_JOB_INPUT_PROPERTIES.params!,
             inputAssetHashes: RUN_BLENDER_ASSET_JOB_INPUT_PROPERTIES.inputAssetHashes!,
             lodTargets: RUN_BLENDER_ASSET_JOB_INPUT_PROPERTIES.lodTargets!,
             preserveNodes: RUN_BLENDER_ASSET_JOB_INPUT_PROPERTIES.preserveNodes!,
@@ -3089,6 +3100,9 @@ const CANONICAL_CORE_OPERATIONS: readonly CanonicalOperationSpecInput[] = [
             originMode: RUN_BLENDER_ASSET_JOB_INPUT_PROPERTIES.originMode!,
             seed: RUN_BLENDER_ASSET_JOB_INPUT_PROPERTIES.seed!,
             recipeParams: RUN_BLENDER_ASSET_JOB_INPUT_PROPERTIES.recipeParams!,
+            params: RUN_BLENDER_ASSET_JOB_INPUT_PROPERTIES.params!,
+            inputs: RUN_BLENDER_ASSET_JOB_INPUT_PROPERTIES.inputs!,
+            scriptPath: RUN_BLENDER_ASSET_JOB_INPUT_PROPERTIES.scriptPath!,
             scriptSource: RUN_BLENDER_ASSET_JOB_INPUT_PROPERTIES.scriptSource!,
             scriptSourceSha256: RUN_BLENDER_ASSET_JOB_INPUT_PROPERTIES.scriptSourceSha256!,
             inputAssetHashes: RUN_BLENDER_ASSET_JOB_INPUT_PROPERTIES.inputAssetHashes!,
@@ -3099,12 +3113,14 @@ const CANONICAL_CORE_OPERATIONS: readonly CanonicalOperationSpecInput[] = [
             offlineOnly: RUN_BLENDER_ASSET_JOB_INPUT_PROPERTIES.offlineOnly!,
             outputDir: RUN_BLENDER_ASSET_JOB_INPUT_PROPERTIES.outputDir!,
           },
-          required: ["slotId", "mode", "seed", "scriptSource"],
+          required: ["slotId", "mode", "seed"],
+          oneOf: [{ required: ["scriptSource"] }, { required: ["scriptPath"] }],
           additionalProperties: false,
         },
       ],
     },
-    resultSchema: makeResultSchema("Produce a controlled Blender asset with embedded PBR.", { receipt: { type: "object" }, capability: { type: "object" } }),
+    resultSchema: makeResultSchema("Produce a controlled Blender asset with embedded PBR.", { receipt: { type: "object" }, capability: { type: "object" },
+      adoptedParams: { type: "object" }, ignoredParams: { type: "array", items: { type: "string" } } }),
   },
   {
     operationId: "asset.generate_kitbash",

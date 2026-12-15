@@ -1,12 +1,16 @@
-import { createRestrictedWorkspaceOps, mediaPermissionDigest, permittedStageModel } from "@pressmake/core";
-import { executeUnifiedHostTool } from "@pressmake/agent";
-import { randomUUID } from "node:crypto";
+import { createRestrictedWorkspaceOps, mediaPermissionDigest, permittedStageModel, stageModelPlan,
+  type MediaJobJournal, type PaidMediaAuthorization } from "@pressmake/core";
+import { executeUnifiedHostTool, generateModel3dWithJournal, resumeModel3dWithJournal,
+  type GenerateModel3dWithJournalParams, type MediaJobJournalLike, type UnifiedHostGenerateModel3dArgs } from "@pressmake/agent";
+import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
 import { app } from "electron";
 import {
   AcpCodingSession,
   ClaudeCodeCodingSession,
   CodexCodingSession,
+  CODEX_MEMORY_ISOLATION_VERSION,
+  buildCodexDynamicToolSpecs,
   PiCodingSession,
   StreamingSecretRedactor,
   assertProceduralAudioAuthorized,
@@ -32,6 +36,7 @@ import {
 } from "@pressmake/agent";
 import {
   BOOTSTRAP_HEADER,
+  Model3dGenerationRequestSchema, mediaDecision, CreationTimer, type StageModelScope,
   blockedMediaKinds,
   bootstrapRules,
   creatorMediaPolicy,
@@ -119,7 +124,68 @@ export interface DesktopStageRuntimeTelemetry {
   readonly estimatedCostUsd?: number;
 }
 
+/** Desktop-only bindings. Secrets and authority never travel through tool arguments. */
+export interface PaidModelSlot {
+  authorization: PaidMediaAuthorization;
+  config: GenerateModel3dWithJournalParams["config"];
+  persistArtifact: NonNullable<GenerateModel3dWithJournalParams["persistArtifact"]>;
+  readPersistedArtifact: NonNullable<GenerateModel3dWithJournalParams["readPersistedArtifact"]>;
+  current: () => boolean;
+}
+
+export async function dispatchPaidModel(journal: MediaJobJournal, slot: PaidModelSlot, scope: StageModelScope,
+  signal: AbortSignal, args?: UnifiedHostGenerateModel3dArgs) {
+  const grant = Object.freeze({ ...slot.authorization });
+  const { projectId, intentVersion } = grant;
+  const plan = stageModelPlan(scope, grant.slot, { projectId, intentVersion });
+  const check = () => {
+    signal.throwIfAborted();
+    if (!slot.current() || grant.kind !== "model3d" || grant.policyDigest !== scope.policyDigest ||
+        grant.creationJobId !== scope.creationJobId || grant.outputPath !== plan.outputPath) {
+      throw new Error("Expired paid model slot");
+    }
+  };
+  check();
+  const options = { journal, signal, persistArtifact: slot.persistArtifact, readPersistedArtifact: slot.readPersistedArtifact };
+  if (!args) {
+    const bound = journal.stageModel(projectId, scope, plan.operationId);
+    if (!bound || bound.adoptedDigest) throw new Error("No authorized paid operation to resume");
+    journal.assertPaidAuthorization(bound.job.jobId, grant);
+    const result = await resumeModel3dWithJournal(options, bound.job.jobId, slot.config);
+    check();
+    journal.assertPaidAuthorization(result.job.jobId, grant);
+    return result.outcome;
+  }
+  const { operationId, collectionOptions, artDirection: _art, signal: _signal, waitBudgetMs: _wait,
+    referenceImage, ...request } = args;
+  const stage = collectionOptions?.stageModel;
+  if (!stage || operationId !== plan.operationId || stage.slot !== grant.slot || stage.revision !== scope.revision ||
+      stage.casVersion !== scope.casVersion || stage.required !== scope.required ||
+      (args.providerId && args.providerId !== grant.providerId) || (args.modelId && args.modelId !== grant.model)) {
+    throw new Error("Mismatched paid model request");
+  }
+  // Use the provider's canonical request fingerprint and the journal's own SQLite
+  // transaction. No mutation of the shared journal, even with overlapping slots.
+  const scoped: MediaJobJournalLike = Object.create(journal);
+  scoped.claimSubmission = input => {
+    check();
+    return journal.claimSubmission({ ...input, paidAuthorization: grant });
+  };
+  const result = await generateModel3dWithJournal({
+    ...options, journal: scoped, config: slot.config, projectId, collectionOptions,
+    request: Model3dGenerationRequestSchema.parse({
+      ...request, idempotencyKey: operationId, providerId: grant.providerId, providerAccountId: grant.providerAccountId,
+      modelId: grant.model, skipReferenceImage: true,
+      ...(referenceImage ? { referenceImage: { mediaType: referenceImage.mediaType, bytesBase64: referenceImage.dataBase64 } } : {}),
+    }),
+  });
+  check();
+  journal.assertPaidAuthorization(result.job.jobId, grant);
+  return result.outcome;
+}
+
 export interface DesktopStageRoutingRequest {
+  readonly paidModelSlots?: readonly PaidModelSlot[];
   readonly probeStageBlender?: (signal?: AbortSignal) => Promise<BlenderCapabilityReport>;
   readonly produceStageAsset?: UnifiedHostToolCallbacks["produceStageAsset"];
   /** Active deep-creation stage being executed. */
@@ -680,6 +746,28 @@ export function buildStageExecutionReceipt(params: {
   return receipt;
 }
 
+type Continuity = NonNullable<StageExecutionReceipt["continuity"]>;
+type SessionBinding = {
+  revision: number;
+  identity: string;
+  isolation: string;
+  workspace: string;
+  tools: string;
+};
+const sessionBindings = new WeakMap<CodexCodingSession, SessionBinding>();
+const forkBindings = new WeakMap<ProviderSessionHost, Map<string, SessionBinding>>();
+const hashBinding = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+
+export function checkSessionBinding(previous: SessionBinding | undefined, requested: SessionBinding): Continuity {
+  if (!previous) return "missing_identity";
+  if (previous.revision !== requested.revision) return "revision_changed";
+  if (previous.identity !== requested.identity) return "provider_changed";
+  if (previous.workspace !== requested.workspace) return "workspace_changed";
+  if (previous.isolation !== requested.isolation) return "isolation_changed";
+  if (previous.tools !== requested.tools) return "tools_changed";
+  return "continued";
+}
+
 export async function runDesktopAgentTurn(
   host: ProviderSessionHost,
   mediaExecutor: DesktopMediaExecutor,
@@ -712,6 +800,12 @@ export async function runDesktopAgentTurn(
   // Retiring an ambiguous grant must not fall back to unscoped paid generation.
   const blocked = blockedMediaKinds(mediaPolicy, narrowed("model3d") || staleGrant ? ["model3d"] : []);
   params = { ...params, request: { ...params.request, mediaPolicy, blockedMediaKinds: blocked } };
+  const lease = routing?.authorLease;
+  if (lease && (lease.projectId !== params.project.projectId || lease.sessionId !== routing.projectSessionId ||
+      lease.attemptId !== params.request.attemptId || lease.baseRevision !== params.request.baseRevision ||
+      lease.casVersion !== command.expectedCasVersion || lease.workerEpoch !== command.workerEpoch ||
+      !Number.isSafeInteger(lease.generation) || lease.generation < 1)) throw new Error("Stale creation writer");
+  if (routing?.continuation && !lease) throw new Error("Continuation requires a current creation writer");
   const refinement = params.request.stageRouting?.isolatedRefinement === true;
   if (refinement && (stageRouting?.stage !== "targeted-refinement" || params.request.stageRouting?.stage !== stageRouting.stage ||
       params.request.mode !== "execute" || params.workspaceDir !== params.request.workspaceDir ||
@@ -811,19 +905,58 @@ export async function runDesktopAgentTurn(
     throw new Error("Invalid stage media authority");
   }
   const currentModels = new Set<string>();
-  const lookup = () => scope && !signal.aborted && !blocked.includes("model3d")
-    ? permittedStageModel(host.getOrOpenMediaJobJournal(), projectId, mediaPolicy, scope) : null;
+  const paid = new Map<string, PaidModelSlot>();
+  if (stageRouting?.paidModelSlots) {
+    if (!scope) throw new Error("Missing creation media authority");
+    const slots = new Set<string>();
+    for (const binding of stageRouting.paidModelSlots) {
+      const grant = Object.freeze({ ...binding.authorization });
+      if (grant.projectId !== projectId || grant.kind !== "model3d" || grant.creationJobId !== scope.creationJobId ||
+          grant.policyDigest !== scope.policyDigest || slots.has(grant.slot) ||
+          mediaDecision(mediaPolicy, "model3d", { provider: grant.providerId, slot: grant.slot }) !== "allow") {
+        throw new Error("Invalid paid model authority");
+      }
+      slots.add(grant.slot);
+      paid.set(stageModelPlan(scope, grant.slot, grant).operationId, { ...binding, authorization: grant });
+    }
+  }
+  const lookup = (operationId?: string) => {
+    if (!scope || signal.aborted || blocked.includes("model3d")) return null;
+    const journal = host.getOrOpenMediaJobJournal();
+    if (!stageRouting?.paidModelSlots) return permittedStageModel(journal, projectId, mediaPolicy, scope);
+    for (const [id, binding] of paid) {
+      if ((operationId && operationId !== id) || !binding.current()) continue;
+      const record = permittedStageModel(journal, projectId, mediaPolicy, scope, id);
+      if (record) {
+        journal.assertPaidAuthorization(record.job.jobId, binding.authorization);
+        return record;
+      }
+    }
+    return null;
+  };
   const handoff = () => {
     const grant = lookup();
     return grant ? { modelHandoff: { operationId: grant.job.idempotencyKey, status: grant.job.status,
       outputPath: grant.target, required: grant.required } } : {};
   };
+  const timer = new CreationTimer();
+  let continuity: Continuity = params.initialSnapshot && stageRouting ? "missing_identity" : "fresh";
+  const activeTools = new Set<string>();
+  let toolsStarted = 0;
+  let awaitingImage = false;
+  let providerStarted = 0;
+  const imageReturned = (images?: readonly string[]) => {
+    if (!images?.length) return;
+    timer.mark("imageSent");
+    awaitingImage = true;
+  };
+  const snapshots = new Map<string, string>();
   const observedStageEvidenceTools: string[] = [];
   const attemptFailures: string[] = [];
   const runId = randomUUID();
   const withAttemptDiagnostics = (receipt: StageExecutionReceipt) => StageExecutionReceiptSchema.parse({
     ...handoff(),
-    ...receipt, attemptId: params.request.attemptId, runId,
+    ...receipt, attemptId: params.request.attemptId, runId, timing: timer.summary, continuity,
     ...(observedStageEvidenceTools.length ? { attemptActions: observedStageEvidenceTools.slice(-128) } : {}),
     ...(attemptFailures.length ? { attemptFailures: attemptFailures.slice(-128) } : {}),
   });
@@ -837,6 +970,16 @@ export async function runDesktopAgentTurn(
 
   const safeOnEvent = (ev: RuntimeEvent) => {
     if (ev.type === "tool_finished" && ev.callId.startsWith("audio-notice:")) return;
+    if (awaitingImage && (ev.type === "assistant_delta" || ev.type === "thinking_pulse" || ev.type === "tool_started")) {
+      timer.mark("providerReceipt");
+      awaitingImage = false;
+    }
+    if (ev.type === "tool_started") {
+      if (!activeTools.size) toolsStarted = Date.now();
+      activeTools.add(ev.callId);
+    } else if (ev.type === "tool_finished" && activeTools.delete(ev.callId) && !activeTools.size) {
+      timer.summary.toolRoundTripMs += Math.max(0, Date.now() - toolsStarted);
+    }
     if (ev.type === "assistant_delta") {
       lastDeltaAttemptId = ev.attemptId;
       const safeText = streamRedactor.push(ev.text);
@@ -1019,12 +1162,25 @@ export async function runDesktopAgentTurn(
       libraryRoots: host.libraryRoots,
       ...(scope ? {
         stageModelScope: scope,
+        ...(stageRouting?.paidModelSlots ? {
+          stageModelIntent: (slot: string) => {
+            const binding = [...paid.values()].find(b => b.authorization.slot === slot);
+            if (!binding?.current()) throw new Error("Slot has no active paid authorization");
+            return { projectId, intentVersion: binding.authorization.intentVersion };
+          },
+          validateModelIntake: (operationId: string, output: string, digest: string) => {
+            const record = lookup(operationId);
+            if (!record || record.target !== output || record.job.status !== "completed" || record.job.contentHash !== digest) {
+              throw new Error("Paid model bytes or slot changed");
+            }
+          },
+        } : {}),
         onModelIntake: (operationId: string, hash: string) => {
           signal.throwIfAborted();
           host.getOrOpenMediaJobJournal().recordStageIntake(projectId, scope, operationId, hash);
         },
         authorizeModelResume: (operationId: string, outputPath: string) => {
-          const grant = lookup();
+          const grant = lookup(operationId);
           if (!grant || grant.job.idempotencyKey !== operationId || grant.target !== outputPath) {
             throw new Error("Use the authorized operation and its original versioned destination");
           }
@@ -1039,7 +1195,7 @@ export async function runDesktopAgentTurn(
         }).filter(notice => {
           if (mediaBlocked(mediaPolicy, notice.kind, { provider: notice.provider, slot: notice.outputPath })) return false;
           if (notice.kind !== "model3d") return true;
-          if (stageRouting) return scope ? lookup()?.job.jobId === notice.jobId : currentModels.has(notice.operationId);
+          if (stageRouting) return scope ? lookup(notice.operationId)?.job.jobId === notice.jobId : currentModels.has(notice.operationId);
           return !host.getOrOpenMediaJobJournal().getJob(notice.jobId)?.collectionOptions?.stageModel;
         }),
       resumeMediaOperation: async (kind, operationId, resumeSignal, opts) => {
@@ -1049,8 +1205,16 @@ export async function runDesktopAgentTurn(
         if (kind === "model3d" && stageRouting && !scope && !currentModels.has(operationId)) {
           throw new Error("Cross-stage model recovery requires explicit creator permission");
         }
-        if (kind === "model3d" && scope && lookup()?.job.idempotencyKey !== operationId) {
+        if (kind === "model3d" && scope && lookup(operationId)?.job.idempotencyKey !== operationId) {
           throw new Error("No matching stage model lease");
+        }
+        if (kind === "model3d" && scope && stageRouting?.paidModelSlots) {
+          const binding = paid.get(operationId);
+          if (!binding) throw new Error("Unauthorized operation");
+          const journal = host.getOrOpenMediaJobJournal();
+          const result = await dispatchPaidModel(journal, binding, scope,
+            resumeSignal ? AbortSignal.any([signal, resumeSignal]) : signal);
+          return { kind, operationId, collectionOptions: journal.stageModel(projectId, scope, operationId)!.job.collectionOptions ?? null, result };
         }
         return mediaExecutor.resumeMediaOperation(params.project.projectId, kind, operationId, resumeSignal ?? signal, {
           ...(scope ? { stageScope: scope } : {}),
@@ -1072,11 +1236,32 @@ export async function runDesktopAgentTurn(
       } : host.blenderExecutor ? { blenderExecutor: host.blenderExecutor } : {}),
       ...(playtestCandidate ? { playtestCandidate: async opts => {
         assertWorkspace(opts?.candidateWorkspaceDir);
-        return playtestCandidate(refinement ? { ...opts, candidateWorkspaceDir: params.request.workspaceDir } : opts);
+        const result = await playtestCandidate(refinement ? { ...opts, candidateWorkspaceDir: params.request.workspaceDir } : opts);
+        signal.throwIfAborted();
+        if (result.screenshotDataUrls?.length) timer.mark("firstBrowserFrame");
+        if (result.reviewContext?.observedActions.some(a => a.passed)) {
+          timer.mark("inputDelivered");
+          timer.mark("stateChanged");
+        }
+        imageReturned(result.screenshotDataUrls);
+        return result;
       } } : {}),
       ...(playSession ? { playSession: async args => {
         assertWorkspace(args.candidateWorkspaceDir);
-        return playSession(refinement ? { ...args, candidateWorkspaceDir: params.request.workspaceDir } : args);
+        const result = await playSession(refinement ? { ...args, candidateWorkspaceDir: params.request.workspaceDir } : args);
+        signal.throwIfAborted();
+        const id = result.sessionId ?? args.sessionId;
+        if (result.ok && args.action === "open" && (snapshots.size || routing?.continuation)) timer.mark("reopen");
+        if (result.screenshotDataUrls?.length) timer.mark("firstBrowserFrame");
+        const realInput = result.actionResults?.some(step => step.ok && ["key", "click", "drag"].includes(step.type));
+        if (realInput) timer.mark("inputDelivered");
+        if (id && result.snapshot) {
+          const digest = hashBinding(result.snapshot);
+          if (realInput && snapshots.has(id) && snapshots.get(id) !== digest) timer.mark("stateChanged");
+          snapshots.set(id, digest);
+        }
+        imageReturned(result.screenshotDataUrls);
+        return result;
       } } : {}),
       ...(!blocked.includes("image") && mediaCaps.imageAvailable
         ? {
@@ -1193,10 +1378,16 @@ export async function runDesktopAgentTurn(
             },
           }
         : {}),
-      ...(!blocked.includes("model3d") && routing?.mediaBudgetAvailable !== false && mediaCaps.model3dAvailable
+      ...(!blocked.includes("model3d") && routing?.mediaBudgetAvailable !== false && (paid.size > 0 || mediaCaps.model3dAvailable)
         ? {
             generateModel3d: (args) => {
               signal.throwIfAborted();
+              if (scope && stageRouting?.paidModelSlots) {
+                const binding = paid.get(args.operationId);
+                if (!binding) throw new Error("Unauthorized slot");
+                return dispatchPaidModel(host.getOrOpenMediaJobJournal(), binding, scope,
+                  args.signal ? AbortSignal.any([args.signal, signal]) : signal, args);
+              }
               currentModels.add(args.operationId);
               return mediaExecutor.generateModel3dWithSettings(
                 settings,
@@ -1315,18 +1506,60 @@ export async function runDesktopAgentTurn(
       signal,
     };
 
+    providerStarted = Date.now();
+    timer.summary.queueMs = Math.max(0, providerStarted - stageStartedAt);
+    const bindings = forkBindings.get(host) ?? new Map<string, SessionBinding>();
+    const bindSession = (provider: string, model: string): SessionBinding => ({
+      revision: params.request.baseRevision ?? 0,
+      identity: hashBinding([projectId, routing?.projectSessionId, routing?.jobId, token, lease,
+        params.request.baseSourceRev, provider, model]),
+      workspace: hashBinding([params.request.workspaceDir, params.request.privateTmpDir]),
+      isolation: hashBinding([CODEX_MEMORY_ISOLATION_VERSION, settings.codex.projectPermissions[projectId],
+        settings.codex.binaryPath, settings.codex.webSearchMode, settings.codex.imageGenerationEnabled,
+        settings.acp, refinement, mediaPermissionDigest(mediaPolicy)]),
+      tools: hashBinding(buildCodexDynamicToolSpecs({ mode: turnMode, toolSurface,
+        engineId: params.project.engineId, callbacks: effectiveHostToolCallbacks, mediaPolicy, blockedMediaKinds: blocked })),
+    });
     // Only the Host's checkpoint or the failed private attempt can seed a fork.
     // Pi's full session tree contains old tool results and cwd, so it uses the structured handoff.
     const continuation = (provider: string, model?: string) => {
       const snapshot = params.initialSnapshot;
-      if (!snapshot || snapshot.provider !== provider || (model && snapshot.modelId !== model)) return {};
+      if (!snapshot) return {};
+      if (snapshot.provider !== provider || (model && snapshot.modelId !== model)) {
+        continuity = "provider_changed";
+        return {};
+      }
       if (!stageRouting) return snapshot.creationStage ? {} : { initialSnapshot: snapshot };
       if (!refinement || !model || model === "default" ||
           (snapshot.creationStage !== "bootstrap-playable" && snapshot.creationStage !== "targeted-refinement") ||
           (snapshot.adapterKind !== "codex-cli" && snapshot.adapterKind !== "acp-cli") ||
           snapshot.adapterKind !== resolvedStageTarget?.engine ||
           snapshot.restoreCapability !== "full" || !snapshot.cliSessionId) return {};
-      return { initialSnapshot: snapshot };
+      const binding = bindings.get(snapshot.cliSessionId);
+      continuity = checkSessionBinding(binding, bindSession(provider, model));
+      if (continuity !== "continued") return {};
+      try {
+        const payload = JSON.parse(snapshot.payloadJson);
+        const revision = params.request.repairFeedback ? params.request.nextRevision : params.request.baseRevision;
+        if (payload.revision !== revision) {
+          continuity = "revision_changed";
+          return {};
+        }
+        if (snapshot.adapterKind === "codex-cli" && payload.memoryIsolationVersion !== CODEX_MEMORY_ISOLATION_VERSION) {
+          continuity = "isolation_changed";
+          return {};
+        }
+        if (snapshot.adapterKind === "codex-cli" && !/^[a-f0-9]{64}$/.test(payload.toolSignature)) {
+          continuity = "tools_changed";
+          return {};
+        }
+        const { revision: saved, memoryIsolationVersion, toolSignature, lastTurnId, agentId } = payload;
+        const payloadJson = JSON.stringify({ revision: saved, memoryIsolationVersion, toolSignature, lastTurnId, agentId, transcript: [] });
+        return { initialSnapshot: { ...snapshot, payloadJson } };
+      } catch {
+        continuity = "missing_identity";
+        return {};
+      }
     };
     let result: CodingRunResult;
     const effectiveEngine: AiEngineMode = resolvedStageTarget?.engine ?? settings.activeEngine;
@@ -1348,9 +1581,13 @@ export async function runDesktopAgentTurn(
       const attemptKey = JSON.stringify([projectKey, params.request.attemptId,
         stageRouting?.stage, resolvedStageTarget?.providerId, stageModelOverride ?? settings.codex.modelId]);
       const previousAttempt = host.codexAttempts.get(attemptKey);
-      const session = !refinement && params.request.repairFeedback && previousAttempt?.turnToken === token
-        ? previousAttempt?.session
-        : undefined;
+      const binding = bindSession("codex-cli", stageModelOverride ?? settings.codex.modelId ?? "default");
+      const canContinue = !refinement && Boolean(params.request.repairFeedback || routing?.continuation);
+      if (canContinue) {
+        continuity = checkSessionBinding(previousAttempt?.session && sessionBindings.get(previousAttempt.session), binding);
+      }
+      const session = canContinue && continuity === "continued" && previousAttempt?.turnToken === token
+        ? previousAttempt?.session : undefined;
       const effectiveCodexModel = stageModelOverride ?? settings.codex.modelId;
       const activeSession = session ?? new CodexCodingSession({
         ...(settings.codex.binaryPath ? { binaryPath: settings.codex.binaryPath } : {}),
@@ -1377,9 +1614,16 @@ export async function runDesktopAgentTurn(
           if (oldest) host.codexAttempts.delete(oldest);
         }
       }
-      result = await activeSession.run(effectiveRequest, safeOnEvent, effectiveHostToolCallbacks, {
-        toolSurface, runId,
-      });
+      const privateContinuation = session && routing?.continuation && params.request.nextRevision !== undefined;
+      // The provider stores the produced revision. The command and the ledger retain their original CAS base.
+      result = await activeSession.run(privateContinuation
+        ? { ...effectiveRequest, baseRevision: params.request.nextRevision! } : effectiveRequest,
+        safeOnEvent, effectiveHostToolCallbacks, { toolSurface, runId });
+      const telemetry = activeSession.getLastRunTelemetry();
+      if ((privateContinuation || (refinement && continuity === "continued")) && !telemetry.threadForked) continuity = "fork_declined";
+      if (isExecuteMode && !refinement && result.settled && !result.cancelled && !result.errorMessage &&
+          telemetry.materializationStrategy === "in-place") sessionBindings.set(activeSession, binding);
+      else sessionBindings.delete(activeSession);
     } else if (effectiveEngine === "claude-code") {
       const claudeCfg: NonNullable<AiSettings["claudeCode"]> = {
         ...DEFAULT_CLAUDE_CODE_SETTINGS,
@@ -1464,6 +1708,15 @@ export async function runDesktopAgentTurn(
       result = await session.run(effectiveRequest, safeOnEvent);
     }
 
+    if (refinement && result.settled && !result.cancelled && !result.errorMessage &&
+        (result.snapshot.adapterKind === "codex-cli" || result.snapshot.adapterKind === "acp-cli") &&
+        result.snapshot.cliSessionId && result.snapshot.restoreCapability === "full") {
+      bindings.set(result.snapshot.cliSessionId, bindSession(result.snapshot.provider, result.snapshot.modelId));
+      if (bindings.size > 32) bindings.delete(bindings.keys().next().value!);
+      forkBindings.set(host, bindings);
+    }
+    if (awaitingImage && !result.cancelled && result.settled) timer.mark("providerReceipt");
+    timer.summary.modelWaitMs = Math.max(0, Date.now() - providerStarted - timer.summary.toolRoundTripMs);
     flushStreamRedactor();
     const redactedResult: CodingRunResult = {
       ...result,

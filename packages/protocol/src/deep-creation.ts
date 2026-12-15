@@ -75,8 +75,77 @@ export const StageModelAssignmentSchema = z
   });
 export type StageModelAssignment = z.infer<typeof StageModelAssignmentSchema>;
 
+export interface AuthorLease {
+  readonly projectId: string;
+  readonly sessionId: string;
+  readonly attemptId: string;
+  readonly generation: number;
+  readonly workerEpoch: number;
+  readonly baseRevision: number;
+  readonly casVersion: number;
+}
+
+export interface PlayableCheckpoint extends AuthorLease {
+  readonly sourceRev: string;
+  readonly artifactDigestHex: string;
+  readonly evidenceId: string;
+  readonly evidenceDigest: string;
+  readonly policyDigest: string;
+}
+
+export interface CreationPointers {
+  workingHead: (AuthorLease & { sourceRev: string }) | null;
+  playableCheckpoint: PlayableCheckpoint | null;
+  approvedRevision: number | null;
+  publishedRevision: number | null;
+}
+
+export const CreationMilestoneSchema = z.enum([
+  "writeEnd", "stableSnapshot", "compileStart", "compileEnd", "firstBrowserFrame",
+  "inputDelivered", "stateChanged", "imageSent", "providerReceipt", "reopen", "verify", "critic", "promote",
+]);
+export type CreationMilestone = z.infer<typeof CreationMilestoneSchema>;
+
+// Missing observations stay absent. Clocks are host wall times in milliseconds.
+export const CreationTimingSchema = z.object({
+  marks: z.record(CreationMilestoneSchema, SafeNonNegativeIntSchema),
+  counts: z.record(CreationMilestoneSchema, SafeNonNegativeIntSchema),
+  modelWaitMs: SafeNonNegativeIntSchema,
+  toolRoundTripMs: SafeNonNegativeIntSchema,
+  buildMs: SafeNonNegativeIntSchema,
+  queueMs: SafeNonNegativeIntSchema,
+  reviewWaitMs: SafeNonNegativeIntSchema,
+}).strict();
+export type CreationTiming = z.infer<typeof CreationTimingSchema>;
+
+export class CreationTimer {
+  readonly summary: CreationTiming = {
+    marks: {}, counts: {}, modelWaitMs: 0, toolRoundTripMs: 0, buildMs: 0, queueMs: 0, reviewWaitMs: 0,
+  };
+
+  mark(name: CreationMilestone, time = Date.now()) {
+    this.summary.marks[name] ??= time;
+    this.summary.counts[name] = (this.summary.counts[name] ?? 0) + 1;
+  }
+
+  include(other: CreationTiming) {
+    for (const name of CreationMilestoneSchema.options) {
+      const time = other.marks[name];
+      if (time === undefined) continue;
+      this.summary.marks[name] = Math.min(time, this.summary.marks[name] ?? time);
+      this.summary.counts[name] = (this.summary.counts[name] ?? 0) + (other.counts[name] ?? 1);
+    }
+    for (const key of ["modelWaitMs", "toolRoundTripMs", "buildMs", "queueMs", "reviewWaitMs"] as const) {
+      this.summary[key] += other[key];
+    }
+  }
+}
+
 export const StageExecutionReceiptSchema = z
   .object({
+    timing: CreationTimingSchema.optional(),
+    continuity: z.enum(["continued", "fresh", "revision_changed", "isolation_changed", "tools_changed",
+      "workspace_changed", "provider_changed", "fork_declined", "missing_identity"]).optional(),
     modelHandoff: z.object({
       operationId: z.string().min(1).max(128), status: z.string().min(1).max(32),
       outputPath: z.string().min(1).max(320), required: z.boolean(),
@@ -189,6 +258,9 @@ export type LiveStageProgressSnapshot = z.infer<typeof LiveStageProgressSnapshot
  * when executing deep-creation turns (`auto-refine` / `deep-aaa`).
  */
 export interface CodingStageRoutingContext {
+  /** Host identity only. This carries no credentials or workspace paths. */
+  readonly authorLease?: AuthorLease;
+  readonly continuation?: boolean;
   readonly mediaScope?: import("./media.js").StageModelScope;
   readonly mediaBudgetAvailable?: boolean;
   readonly stage: DeepCreationStageId;
