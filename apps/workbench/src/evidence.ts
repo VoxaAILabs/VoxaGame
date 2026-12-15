@@ -626,6 +626,16 @@ export class RevisionEvidenceCache {
     return pending;
   }
 
+  invalidate(sessionId: string, revision: number): void {
+    const key = sessionId + ":" + revision;
+    this.inFlight.delete(key);
+    const entry = this.entries.get(key);
+    if (!entry) return;
+    this.entries.delete(key);
+    this.bytes -= entry.bytes;
+    this.revokeUnusedObjectUrls([entry.payload]);
+  }
+
   evictSession(sessionId: string): void {
     const prefix = `${sessionId}:`;
     const evicted: EvidenceCacheEntry[] = [];

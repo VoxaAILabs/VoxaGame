@@ -17,6 +17,7 @@ import {
   type TurnEffortMode,
   type UserPromptImageAttachment,
 } from "@pressmake/protocol";
+import { receiptTokens, type ProgressReading } from "./creator-craft/turn-history.js";
 import { projectDeepStageTimelinePresentation, savedJobRevision } from "./live-growth/live-growth-state.js";
 import type { WorkbenchAppContext } from "./app-context.js";
 import { hasCompleteStageObjectList } from "./bridge-client.js";
@@ -971,7 +972,7 @@ export function createTurnController(context: TurnControllerContext) {
   let progressGeneration = 0;
   let progressSignature = "";
   let progressExpiry: ReturnType<typeof setTimeout> | undefined;
-  function applyLiveStageProgressSnapshot(next: LiveStageProgressSnapshot | null): void {
+  function applyLiveStageProgressSnapshot(next: ProgressReading | null): void {
     // The studio stream and the dedicated push deliver the same canonical snapshot.
     // heartbeatAtIso is part of the signature, so a renewed lease still reschedules expiry.
     const signature = JSON.stringify([projectState.snapshot?.projectSessionId, turnState.activeTurnToken, next]);
@@ -992,7 +993,17 @@ export function createTurnController(context: TurnControllerContext) {
     if (next && turnState.isMutatingTurn && dom.turnProgressLabel) {
       dom.turnProgressLabel.textContent = projectDeepStageTimelinePresentation(next).headline;
     }
+    if (next?.hasOwner && turnState.isMutatingTurn) {
+      if (next.elapsedMs > 0) turnState.activeTurnStartedAtMs = Date.now() - next.elapsedMs;
+      const tokens = receiptTokens(next);
+      turnState.liveTokens = Math.max(tokens, turnState.liveTokens);
+      turnState.reportedSteps = Math.max(next.stepCount ?? 0, turnState.reportedSteps);
+      context.stream.renderLiveStream("tick");
+    }
     context.liveGrowth?.setDeepStageProgress?.(next);
+    if (next?.terminal || next?.visualDeliveryStatus === "visual_passed") {
+      void context.stream.settleRevision?.(next);
+    }
     context.onLiveStageProgress?.(next);
   }
 
@@ -2569,6 +2580,8 @@ export function createTurnController(context: TurnControllerContext) {
   function captureTimelineSnapshot(status: "done" | "error" | "cancelled" | "limit_reached"): {
     timeline?: TurnTimelineStep[];
     timelineDurationSec?: number;
+    timelineTokens?: number;
+    timelineStepCount?: number;
     timelineStatus?: "done" | "error" | "cancelled" | "limit_reached";
   } {
     if (turnState.liveTimeline.length === 0) return {};
@@ -2579,6 +2592,8 @@ export function createTurnController(context: TurnControllerContext) {
     return {
       timeline: turnState.liveTimeline.map((s) => ({ ...s })),
       timelineDurationSec: elapsedSec,
+      timelineTokens: turnState.liveTokens,
+      timelineStepCount: Math.max(turnState.reportedSteps, turnState.liveTimeline.length),
       timelineStatus: status,
     };
   }
@@ -2587,6 +2602,8 @@ export function createTurnController(context: TurnControllerContext) {
     const now = Date.now();
     turnState.activeAttemptId = null;
     turnState.activeTurnStartedAtMs = now;
+    turnState.liveTokens = 0;
+    turnState.reportedSteps = 0;
     turnState.lastActivityAtMs = now;
     turnState.liveWaitState = null;
     turnState.liveStreamText = "";
@@ -2742,6 +2759,7 @@ export function createTurnController(context: TurnControllerContext) {
         });
         return false;
       }
+      if (res.usage) turnState.liveTokens = Math.max(res.usage.inputTokens + res.usage.outputTokens, turnState.liveTokens);
       const settledTimeline = captureTimelineSnapshot("done");
       const usageNote = res.usage
         ? tr(
@@ -3071,11 +3089,16 @@ export function createTurnController(context: TurnControllerContext) {
         turnOutcome = "committed";
         const revision = res.revision.revision;
         if (!latest || latest.pointers.previewRev !== revision) return;
+        if (res.usage) turnState.liveTokens = Math.max(res.usage.inputTokens + res.usage.outputTokens, turnState.liveTokens);
         const settledTimeline = captureTimelineSnapshot("done");
         if (res.workspaceSyncPending || shell.isSyncPendingSnapshot(latest)) {
-          context.stream.addNote("agent", `v${revision} 已保存，工作区等待同步。恢复同步后可确认草稿状态。`, {
+          context.stream.addNote("agent", tr(
+            "v" + revision + " 已保存，工作区等待同步。恢复同步后可确认草稿状态。",
+            "Saved v" + revision + ". Restore workspace sync to check the draft.",
+          ), {
             ...settledTimeline,
-            actionLabel: "重新打开并恢复同步",
+            aiRevision: revision,
+            actionLabel: tr("重新打开并恢复同步", "Reopen and sync"),
             onAction: () => { if (shell.isCurrentWorkspaceRevision(latest)) void context.projects.openProjectByPath(latest.workspaceDir); },
           });
           return;
@@ -3159,6 +3182,7 @@ export function createTurnController(context: TurnControllerContext) {
             ...(res.generatedImages?.length ? { images: res.generatedImages } : {}),
           },
         );
+        if (revision === 1) context.projects.syncCreationTitle?.(latest, opts?.originalIntent ?? prompt, res.assistantMessage);
         updateContextPressure(res.usage?.contextInputTokens);
         void desktop.notifyTurnFinished?.({
           title: tr(`${latest.project.name} · v${revision} 已可试玩`, `${latest.project.name} · v${revision} Ready to Play`),
@@ -3400,7 +3424,8 @@ export function createTurnController(context: TurnControllerContext) {
         turnState.liveStreamSteps = [];
         turnState.liveTimeline = [];
         context.liveGrowth?.finishTurn(turnOutcome, projectState.snapshot, stage.getCurrentPreview());
-        if (localState.latestStageProgress && projectState.snapshot?.projectSessionId === origSessionId) {
+        if ((turnOutcome === "committed" || localState.latestStageProgress) &&
+            projectState.snapshot?.projectSessionId === origSessionId) {
           void restoreCreationJobProgress(projectState.snapshot);
         }
       }
@@ -4327,6 +4352,11 @@ export function createTurnController(context: TurnControllerContext) {
       const snap = projectState.snapshot;
       if (!snap || projectState.projectSwitching || seqEv.projectSessionId !== snap.projectSessionId) return;
       if (seqEv.turnToken?.startsWith("review-")) {
+        if ((type === "creation_job_progress" || type === "live_stage_progress") &&
+            seqEv.projectId === snap.project.projectId && !turnState.isMutatingTurn) {
+          const review = LiveStageProgressSnapshotSchema.safeParse(ev.snapshot ?? ev);
+          if (review.success && review.data.terminal) void restoreCreationJobProgress(snap);
+        }
         // SQL commit can precede workspace sync. Offer the exact settled revision
         // without replacing the player's running iframe.
         if (ev.type === "turn_settled" && !turnState.isMutatingTurn) {
@@ -5166,7 +5196,7 @@ export function createTurnController(context: TurnControllerContext) {
       if (token && (fencedTurnTokens.has(token) || pendingCancelTokens.has(token))) {
         // Publication fences the turn stream before the final stage receipt is durable.
         // Only re-read from the currently bound project. Never apply the late payload.
-        if (projectState.snapshot && snapshot?.jobId === localState.latestStageProgress?.jobId) {
+        if (projectState.snapshot && (snapshot?.jobId === localState.latestStageProgress?.jobId || snapshot?.terminal)) {
           void restoreCreationJobProgress(projectState.snapshot);
         }
         return;

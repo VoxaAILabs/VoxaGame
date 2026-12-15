@@ -237,7 +237,7 @@ export class MilestoneTimelineView {
     this.cancel.hidden = !this.confirming;
     update(this.cancel, this.confirming ? tr("取消", "Cancel") : "");
     this.details.hidden = !visible || !(view || failure || stage?.blocked || restarts);
-    update(this.receipt, view ? `${view.depthModeLabel} · ${view.progressText}` : "");
+    update(this.receipt, view ? view.depthModeLabel + " · " + (progress?.terminal ? view.elapsedText : view.progressText) : "");
     const currentPhase = view?.stages.find(s => s.stage === progress?.activeStage);
     update(this.phase, progress?.paused ? tr("已暂停", "Paused")
       : currentPhase?.status === "running" ? currentPhase.label : view ? status : "");

@@ -73,6 +73,7 @@ import {
 } from "./settings/ai-settings-sync.js";
 import {
   deriveInstantOriginalTitle,
+  resolveCreationTitle,
   resolveInstantOriginalPromptStart,
   validateManualProjectName,
 } from "./instant-original-title.js";
@@ -222,6 +223,24 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
   let hubBackfillSeq = 0;
   let projectSwitchGen = 0;
   let activeProjectNameGen = 0;
+  let creationTitle: { original: string; title: string } | null = null;
+
+  function syncCreationTitle(snap: StudioProjectSnapshot, prompt: string, reply?: string, gameTitle?: string): void {
+    const current = projectState.snapshot;
+    if (!current || current.projectSessionId !== snap.projectSessionId || current.project.skeletonId !== "blank" ||
+        current.project.name !== snap.project.name || !current.pointers.previewRev ||
+        committedRenamesByDir.has(normalizeRenameDirKey(current.workspaceDir))) return;
+    const title = resolveCreationTitle(current.project.name, prompt, gameTitle ?? current.constraints?.gameTitle, reply);
+    if (title) {
+      creationTitle = { original: current.project.name, title };
+      shell.updateStatusChrome();
+    }
+  }
+
+  function getCreationTitle(): string | null {
+    return creationTitle && projectState.snapshot?.project.name === creationTitle.original &&
+      projectState.snapshot.pointers.previewRev ? creationTitle.title : null;
+  }
   let liveManagedProjectsLoaded = false;
   let lastAppliedProjectsSeq = 0;
   let lastAppliedHubDetailSeq = 0;
@@ -701,6 +720,7 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
       params.activeSnapshot &&
       projectState.snapshot?.projectSessionId === params.activeSnapshot.projectSessionId
     ) {
+      creationTitle = null;
       const current = projectState.snapshot;
       // Preserve live activeTurn, preview, syncState, Composer, and sliders while applying the new name!
       projectState.snapshot =
@@ -2614,6 +2634,7 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
     const syncChanged = wasSyncPending !== projectState.workspaceSyncPending;
     context.assets.syncArtBibleSnapshot(snap, syncChanged);
     if (sessionChanged) {
+      creationTitle = null;
       cancelWelcomePreparation("project_switch");
       workspaceStageMount?.controller.abort();
       deferredWorkspaceStage = null;
@@ -4997,6 +5018,8 @@ export function createProjectsWorkspace(context: ProjectsWorkspaceContext) {
       samples: instantCreateTimingSamples.map((sample) => ({ ...sample })),
     }),
     closeProjectsHub,
+    syncCreationTitle,
+    getCreationTitle,
     hydrateRailFromCache,
     openNewProjectModal,
     openProjectByPath,

@@ -31,7 +31,9 @@ import {
   type SummarizeRevisionEvidenceOptions,
   type VisualCriticDefectItem,
 } from "./evidence.js";
-import { createStreamNavigation, formatStreamDuration, splitStreamText } from "./creator-craft/stream-chrome.js";
+import { createTurnHistory, pairReplies, receiptTokens, traceMetrics, type ProgressReading } from "./creator-craft/turn-history.js";
+import { savedJobRevision, projectDeepStageTimelinePresentation } from "./live-growth/live-growth-state.js";
+import { createStreamNavigation, splitStreamText } from "./creator-craft/stream-chrome.js";
 import { isSafeImageDataUrl } from "./live-growth/types.js";
 import { projectSafeStreamingText, renderSafeMarkdown, sanitizeLocalPathsForDisplay } from "./markdown.js";
 import type { SettingsModalTab } from "./settings-modal.js";
@@ -280,6 +282,9 @@ export function createStreamView(context: StreamViewContext) {
   } = state;
 
   const navigation = createStreamNavigation(dom.chatScroll);
+  const turnHistory = createTurnHistory();
+  let settledProgress: ProgressReading | null = null;
+  let reviewRequest = 0;
   const localState = {
     boundProjectSessionId: null as string | null,
     fencedLiveTurnToken: null as string | null,
@@ -298,7 +303,7 @@ export function createStreamView(context: StreamViewContext) {
         localState.publishReady.delete(key);
       }
     }),
-    requestedEvidence: new Set<string>(),
+    requestedEvidence: new Map<string, symbol>(),
     publishReady: new Set<string>(),
     staleFailureAttemptIds: new Set<string>(),
     questionnaireAnswersById: new Map<string, Record<string, string | string[]>>(),
@@ -311,6 +316,8 @@ export function createStreamView(context: StreamViewContext) {
 
   function resetSessionScopedState(nextSessionId: string | null): void {
     localState.boundProjectSessionId = nextSessionId;
+    settledProgress = null;
+    ++reviewRequest;
     localState.restoredChatHistory = [];
     localState.restoredInterruptedTurn = null;
     localState.dismissedInterruptedAttemptIds.clear();
@@ -366,6 +373,8 @@ export function createStreamView(context: StreamViewContext) {
         | "resumeAction"
         | "timeline"
         | "timelineDurationSec"
+        | "timelineTokens"
+        | "timelineStepCount"
         | "timelineStatus"
         | "actionLabel"
         | "onAction"
@@ -427,6 +436,8 @@ export function createStreamView(context: StreamViewContext) {
       ...(opts?.resumeAction ? { resumeAction: opts.resumeAction } : {}),
       ...(opts?.timeline?.length ? { timeline: opts.timeline } : {}),
       ...(opts?.timelineDurationSec !== undefined ? { timelineDurationSec: opts.timelineDurationSec } : {}),
+      ...(opts?.timelineStepCount ? { timelineStepCount: opts.timelineStepCount } : {}),
+      ...(opts?.timelineTokens ? { timelineTokens: opts.timelineTokens } : {}),
       ...(opts?.timelineStatus ? { timelineStatus: opts.timelineStatus } : {}),
       ...(opts?.actionLabel && opts?.onAction
         ? { actionLabel: opts.actionLabel, onAction: opts.onAction }
@@ -436,6 +447,10 @@ export function createStreamView(context: StreamViewContext) {
         : {}),
       ...(opts?.extraActions?.length ? { extraActions: opts.extraActions } : {}),
     });
+    if (opts?.aiRevision && opts.timeline?.length) {
+      const rev = projectState.snapshot?.revisions.find(item => item.revision === opts.aiRevision);
+      if (rev) turnHistory.save(rev, revisionReply(rev, localState.streamNotes.at(-1)!), safeDetail);
+    }
     if (submissionKey) {
       localState.submissionNoteIds.set(submissionKey, id);
       localState.noteSubmissionKeyById.set(id, submissionKey);
@@ -725,6 +740,12 @@ export function createStreamView(context: StreamViewContext) {
       }
       localState.restoredChatHistory = Array.isArray(res.items) ? res.items : [];
       localState.restoredInterruptedTurn = res.interruptedTurn ?? null;
+      const firstPrompt = snap.constraints?.creatorRequest ?? localState.restoredChatHistory.find(item => item.role === "user")?.text;
+      if (firstPrompt) {
+        const first = [...pairReplies(snap.revisions, localState.restoredChatHistory)].find(([, rev]) => rev.revision === 1);
+        if (first) context.projects.syncCreationTitle?.(snap, firstPrompt,
+          localState.restoredChatHistory.find(item => item.id === first[0])?.text, settledProgress?.gameTitle);
+      }
       // Reconcile any provisional submission-keyed user bubbles against authoritative chat history
       // so the same submission never appears twice after history reload.
       if (localState.restoredChatHistory.length > 0 && localState.submissionNoteIds.size > 0) {
@@ -824,7 +845,7 @@ export function createStreamView(context: StreamViewContext) {
     trace: string;
     expanded: boolean;
     headline: string;
-    elapsedSec: number;
+    metrics: string;
     overallStatus: "running" | "done" | "error" | "cancelled" | "limit_reached";
     onToggle: () => void;
   }): HTMLDivElement {
@@ -854,10 +875,10 @@ export function createStreamView(context: StreamViewContext) {
 
     const right = document.createElement("span");
     right.className = "timeline-head-right";
-    if (opts.elapsedSec > 0) {
+    if (opts.metrics) {
       const timerEl = document.createElement("span");
       timerEl.className = "timeline-timer";
-      timerEl.textContent = formatStreamDuration(opts.elapsedSec, false);
+      timerEl.textContent = opts.metrics;
       right.appendChild(timerEl);
     }
     const chev = document.createElement("span");
@@ -871,11 +892,8 @@ export function createStreamView(context: StreamViewContext) {
     if (opts.expanded) {
       const body = document.createElement("div");
       body.className = "timeline-body";
-      if (opts.steps.length) {
-        const countEl = document.createElement("span");
-        countEl.className = "timeline-count-pill";
-        countEl.textContent = tr(`${opts.steps.length} 步`, `${opts.steps.length} step${opts.steps.length === 1 ? "" : "s"}`);
-        body.appendChild(countEl);
+      if (!opts.steps.length && !opts.trace) {
+        body.textContent = tr("本轮仅保留了进度摘要。", "Only the progress summary is available for this turn.");
       }
       for (const step of opts.steps) {
         body.appendChild(createTimelineStepElement(step));
@@ -891,16 +909,18 @@ export function createStreamView(context: StreamViewContext) {
     const { prose, trace } = splitStreamText(note.text);
     const sub = splitStreamText(note.subtext ?? "");
     const details = [trace, sub.trace, note.traceText].filter(Boolean).join("\n");
-    if (note.timeline?.length || details || note.resumed) {
+    const count = note.timelineStepCount ?? note.timeline?.length ?? 0;
+    const metrics = traceMetrics(note.timelineDurationSec ?? 0, false, note.resumed ? 0 : count, note.timelineTokens);
+    if (metrics || details || note.resumed) {
       const status = note.resumed ? "done" : note.timelineStatus ?? "done";
       const expanded = localState.expandedTimelineNoteIds.has(note.id);
       const headline = note.resumed ? tr("已继续", "Resumed")
-        : note.timeline?.length ? formatRunTraceHeadline(status, note.timeline.length)
+        : metrics ? formatRunTraceHeadline(status, count)
         : tr("技术详情", "Technical details");
       const timeline = createTimelineCardElement({
         steps: note.timeline ?? [],
         trace: note.resumed ? [note.text, note.subtext, note.traceText].filter(Boolean).join("\n") : details,
-        expanded, headline, elapsedSec: note.timelineDurationSec ?? 0, overallStatus: status,
+        expanded, headline, metrics, overallStatus: status,
         onToggle: () => {
           if (expanded) localState.expandedTimelineNoteIds.delete(note.id);
           else localState.expandedTimelineNoteIds.add(note.id);
@@ -1279,7 +1299,6 @@ export function createStreamView(context: StreamViewContext) {
     timelineHead?: HTMLButtonElement;
     timelineHeadline?: HTMLSpanElement;
     timelineTimer?: HTMLSpanElement;
-    timelineCount?: HTMLSpanElement;
     timelineChev?: HTMLSpanElement;
     timelineWait?: HTMLDivElement;
     timelineBody?: HTMLDivElement;
@@ -1371,8 +1390,6 @@ export function createStreamView(context: StreamViewContext) {
     right.className = "timeline-head-right";
     const timerEl = document.createElement("span");
     timerEl.className = "timeline-timer";
-    const countEl = document.createElement("span");
-    countEl.className = "timeline-count-pill";
     const chev = document.createElement("span");
     right.append(timerEl, chev);
     head.title = tr("技术详情", "Technical details");
@@ -1409,7 +1426,6 @@ export function createStreamView(context: StreamViewContext) {
     live.timelineHead = head;
     live.timelineHeadline = titleEl;
     live.timelineTimer = timerEl;
-    live.timelineCount = countEl;
     live.timelineChev = chev;
     live.timelineWait = waitEl;
     live.timelineBody = body;
@@ -1477,8 +1493,10 @@ export function createStreamView(context: StreamViewContext) {
       ? Math.max(0, Math.floor((Date.now() - turnState.activeTurnStartedAtMs) / 1000))
       : 0;
 
+    const metrics = traceMetrics(elapsedSec, true,
+      Math.max(turnState.liveTimeline.length || turnState.liveStreamSteps.length, turnState.reportedSteps), turnState.liveTokens);
     if (update === "tick" && live.timeline && live.timelineTimer) {
-      live.timelineTimer.textContent = formatStreamDuration(elapsedSec, true);
+      live.timelineTimer.textContent = metrics;
       syncLiveWaitBanner(live);
       if (reattached) syncLiveTimelineBodyScroll(live);
       return;
@@ -1513,14 +1531,13 @@ export function createStreamView(context: StreamViewContext) {
 
       live.timelineHead!.setAttribute("aria-expanded", String(localState.liveTimelineExpanded));
       live.timelineHeadline!.textContent = headline;
-      live.timelineTimer!.textContent = formatStreamDuration(elapsedSec, true);
-      live.timelineCount!.textContent = tr(`${timelineSteps.length} 步`, `${timelineSteps.length} step${timelineSteps.length === 1 ? "" : "s"}`);
+      live.timelineTimer!.textContent = metrics;
       live.timelineChev!.textContent = localState.liveTimelineExpanded ? "▾" : "▸";
       syncLiveWaitBanner(live);
 
       body.hidden = !localState.liveTimelineExpanded;
       if (!body.hidden) {
-        body.replaceChildren(live.timelineCount!, ...timelineSteps.map(step => createTimelineStepElement(step)));
+        body.replaceChildren(...timelineSteps.map(step => createTimelineStepElement(step)));
         syncLiveTimelineBodyScroll(live);
       }
     } else if (reattached) {
@@ -1707,6 +1724,72 @@ export function createStreamView(context: StreamViewContext) {
     drawer.appendChild(meta);
   }
 
+  function revisionReply(rev: Revision, note: StreamEntry): StreamEntry {
+    const restored = note.timeline?.length ? note : { ...turnHistory.read(rev), ...note };
+    const progress = settledProgress;
+    if (!progress || rev.revision !== progress.bestRevision || rev.revision !== savedJobRevision(projectState.snapshot, progress) ||
+        (progress.artifactDigestHex && rev.artifactDigestHex !== progress.artifactDigestHex)) return restored;
+    const timeline = restored.timeline ?? projectDeepStageTimelinePresentation(progress).stages
+      .filter(step => step.completed)
+      .map((step): TurnTimelineStep => ({
+        id: step.stage, kind: "phase", status: "done", label: step.label, startedAtMs: 0,
+      }));
+    return {
+      ...restored, timeline,
+      timelineStepCount: Math.max(progress.stepCount ?? 0, restored.timelineStepCount ?? restored.timeline?.length ?? 0) ||
+        timeline.length,
+      timelineDurationSec: progress.elapsedMs ? Math.floor(progress.elapsedMs / 1000) : restored.timelineDurationSec ?? 0,
+      timelineTokens: Math.max(receiptTokens(progress), restored.timelineTokens ?? 0),
+    };
+  }
+
+  async function settleRevision(progress: ProgressReading): Promise<void> {
+    const initial = projectState.snapshot;
+    if (!initial || !progress.bestRevision || (!progress.terminal && progress.visualDeliveryStatus !== "visual_passed")) return;
+    syncBoundProjectSession(initial);
+    const previous = settledProgress;
+    if (previous?.jobId === progress.jobId && previous.bestRevision === progress.bestRevision &&
+        previous.evidenceId === progress.evidenceId && previous.terminal === progress.terminal &&
+        previous.artifactDigestHex === progress.artifactDigestHex && previous.gameTitle === progress.gameTitle &&
+        previous.visualDeliveryStatus === progress.visualDeliveryStatus &&
+        previous.deliverableRevision === progress.deliverableRevision && previous.elapsedMs === progress.elapsedMs &&
+        previous.stepCount === progress.stepCount && receiptTokens(previous) === receiptTokens(progress)) return;
+    const request = ++reviewRequest;
+    // The ledger may replace the evidence ID without moving the preview pointer.
+    // Read the authoritative revision first and keep the running iframe intact.
+    const before = initial.revisions.find(item => item.revision === progress.bestRevision);
+    if (before && progress.artifactDigestHex && before.artifactDigestHex !== progress.artifactDigestHex) return;
+    if (!before || !progress.evidenceId || before.evidenceId !== progress.evidenceId) {
+      await context.projects.refreshSnapshot?.(initial.projectSessionId, { skipWhileSwitching: true });
+    }
+    const snap = projectState.snapshot;
+    if (!snap || request !== reviewRequest || snap.projectSessionId !== initial.projectSessionId ||
+        snap.project.projectId !== initial.project.projectId || projectState.projectSwitching ||
+        (progress.casVersion !== undefined && progress.casVersion !== snap.pointers.casVersion)) return;
+    const revision = savedJobRevision(snap, progress);
+    const rev = snap.revisions.find(item => item.revision === revision);
+    if (!rev || (progress.artifactDigestHex && progress.artifactDigestHex !== rev.artifactDigestHex) ||
+        (progress.evidenceId && progress.evidenceId !== rev.evidenceId)) return;
+    settledProgress = progress;
+    if (progress.terminal) {
+      const note = localState.streamNotes.findLast(item => item.aiRevision === revision) ??
+        { id: "revision-" + revision, role: "agent", text: "" } satisfies StreamEntry;
+      turnHistory.save(rev, revisionReply(rev, note), safeDetail);
+    }
+    if (revision === 1 && (progress.gameTitle || snap.constraints?.gameTitle)) {
+      const prompt = snap.constraints?.creatorRequest ?? localState.restoredChatHistory.find(item => item.role === "user")?.text ??
+        localState.streamNotes.find(item => item.role === "user")?.text;
+      if (prompt) context.projects.syncCreationTitle?.(snap, prompt, undefined, progress.gameTitle);
+    }
+    const key = evidenceKey(snap, rev);
+    localState.evidence.evictSession(key);
+    localState.requestedEvidence.delete(key);
+    localState.publishReady.delete(key);
+    context.revisions.refreshRevisionEvidence?.(snap, rev.revision);
+    requestResult(snap, rev);
+    renderStream();
+  }
+
   function evidenceKey(snap: StudioProjectSnapshot, rev: Revision): string {
     return JSON.stringify([snap.projectSessionId, rev.revision, rev.evidenceId, rev.artifactDigestHex, rev.verificationTrack, rev.needsFullShipCheck]);
   }
@@ -1731,9 +1814,11 @@ export function createStreamView(context: StreamViewContext) {
     const key = evidenceKey(snap, rev);
     if (!desktop.getRevisionEvidence || rev.projectId !== snap.project.projectId || !rev.evidenceId || !rev.artifactDigestHex ||
         localState.requestedEvidence.has(key) || localState.evidence.get(key, rev.revision)) return;
-    localState.requestedEvidence.add(key);
+    const request = Symbol();
+    localState.requestedEvidence.set(key, request);
     const scope = { projectId: snap.project.projectId, projectSessionId: snap.projectSessionId, revision: rev.revision };
-    const current = () => projectState.snapshot?.projectSessionId === snap.projectSessionId &&
+    const current = () => localState.requestedEvidence.get(key) === request &&
+      projectState.snapshot?.projectSessionId === snap.projectSessionId &&
       projectState.snapshot.revisions.some(item => evidenceKey(snap, item) === key);
     // Keep only the action capture in the bounded cache. Full-size proof sets
     // belong to the existing on-demand drawer, never to every history row.
@@ -1924,11 +2009,7 @@ export function createStreamView(context: StreamViewContext) {
     proofBtn.title = localizedDetail(verifyState.label, "Verification details");
     const proofText = document.createElement("span");
     proofText.textContent = dual ? tr("双端证据", "Desktop & Touch") : tr("验证详情", "Evidence");
-    const proofVersion = document.createElement("span");
-    proofVersion.className = "vtag";
-    proofVersion.textContent = version;
-    proofVersion.dataset.devOnly = "true";
-    proofBtn.append(createCraftVerifyIcon(verifyState.status), proofText, proofVersion);
+    proofBtn.append(createCraftVerifyIcon(verifyState.status), proofText);
     proofBtn.setAttribute("aria-label", proofText.textContent + " · " + version);
     proofBtn.addEventListener("click", () => {
       if (shell.isCurrentWorkspaceRevision(snap)) void context.revisions.toggleProofDrawer(rev.revision);
@@ -2049,21 +2130,15 @@ export function createStreamView(context: StreamViewContext) {
     const completions = new Map(localState.streamNotes
       .filter(note => note.aiRevision !== undefined && !note.aiErrorDiagnosis && !note.failedDiagnosis)
       .map(note => [note.aiRevision!, note.id]));
-    const restoredResults = new Map<string, Revision>();
-    const unpaired = snap.revisions.filter(rev => {
-      if (completions.has(rev.revision)) return false;
-      const item = localState.restoredChatHistory.find(message =>
-        message.role === "assistant" && message.id === rev.piActiveLeafId);
-      if (!item || restoredResults.has(item.id)) return true;
-      restoredResults.set(item.id, rev);
-      return false;
-    });
+    const restoredResults = pairReplies(snap.revisions, localState.restoredChatHistory);
+    const paired = new Set(restoredResults.values());
+    const unpaired = snap.revisions.filter(rev => !completions.has(rev.revision) && !paired.has(rev));
     const appendRevision = (rev: Revision) => {
       const card = document.createElement("div");
       card.className = "msg-agent";
       const id = "revision-" + rev.revision;
       card.dataset.streamKey = id;
-      appendReply(card, { id, role: "agent", text: rev.summary });
+      appendReply(card, revisionReply(rev, { id, role: "agent", text: rev.summary }));
       appendResult(card, snap, rev);
       dom.chatScroll.appendChild(card);
     };
@@ -2116,14 +2191,16 @@ export function createStreamView(context: StreamViewContext) {
           bubble.appendChild(body);
           dom.chatScroll.appendChild(bubble);
         } else {
+          const result = restoredResults.get(item.id);
+          if (result && completions.has(result.revision)) continue;
           const wrap = document.createElement("div");
           wrap.className = "msg-agent is-restored";
           wrap.dataset.streamKey = item.id;
           const toolSummary = item.toolSummary?.replace(/^执行了 (\d+) 次工具调用(?:（(.+)）)?$/, (raw, count, tools) =>
             tr(raw, `${count} tool calls${tools ? " (" + tools.replaceAll("、", ", ") + ")" : ""}`));
-          appendReply(wrap, { id: item.id, role: "agent", text: item.text,
-            ...(toolSummary ? { traceText: toolSummary } : {}) });
-          const result = restoredResults.get(item.id);
+          const note: StreamEntry = { id: item.id, role: "agent", text: item.text,
+            ...(toolSummary ? { traceText: toolSummary } : {}) };
+          appendReply(wrap, result ? revisionReply(result, note) : note);
           if (result) appendResult(wrap, snap, result);
           dom.chatScroll.appendChild(wrap);
         }
@@ -2478,11 +2555,10 @@ export function createStreamView(context: StreamViewContext) {
           dom.chatScroll.appendChild(wrap);
           continue;
         }
-        appendReply(wrap, note);
-        if (note.aiRevision !== undefined && completions.get(note.aiRevision) === note.id) {
-          const rev = snap.revisions.find(record => record.revision === note.aiRevision);
-          if (rev) appendResult(wrap, snap, rev, note.onAction);
-        }
+        const revision = note.aiRevision !== undefined && completions.get(note.aiRevision) === note.id
+          ? snap.revisions.find(record => record.revision === note.aiRevision) : undefined;
+        appendReply(wrap, revision ? revisionReply(revision, note) : note);
+        if (revision) appendResult(wrap, snap, revision, note.onAction);
         if (note.aiErrorDiagnosis) {
           wrap.appendChild(
             createAiErrorDiagnosisCardElement(note.aiErrorDiagnosis, note.retryAction, note.resumeAction),
@@ -2847,6 +2923,7 @@ export function createStreamView(context: StreamViewContext) {
   return {
     retainFailureNotesAfterRollback,
     markResumed,
+    settleRevision,
     expandLiveTimeline,
     collapseSavedTimelines,
     clearNotes,

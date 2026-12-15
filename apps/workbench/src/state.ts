@@ -59,6 +59,8 @@ export interface StreamNote {
   resumeAction?: () => void;
   timeline?: TurnTimelineStep[];
   timelineDurationSec?: number;
+  timelineTokens?: number;
+  timelineStepCount?: number;
   timelineStatus?: "done" | "error" | "cancelled" | "limit_reached";
   actionLabel?: string;
   onAction?: () => void;
@@ -69,6 +71,22 @@ export interface StreamNote {
     onClick: () => void;
     variant?: "primary" | "outline" | "quiet";
   }>;
+}
+
+const THEME_KEY = "pressmake.theme";
+
+export function readWorkbenchTheme(): WorkbenchTheme {
+  try {
+    return window.localStorage.getItem(THEME_KEY) === "light" ? "light" : "dark";
+  } catch {
+    return "dark";
+  }
+}
+
+export function rememberManualTheme(theme: WorkbenchTheme): void {
+  try {
+    window.localStorage.setItem(THEME_KEY, theme);
+  } catch { /* The explicit choice still applies to this window. */ }
 }
 
 export function makeTurnToken(prefix: string): string {
@@ -199,6 +217,8 @@ export function createWorkbenchState() {
       liveProgressTimerId: null as number | null,
       activeTurnCancelledLocally: false,
       liveStreamText: "",
+      liveTokens: 0,
+      reportedSteps: 0,
       liveStreamSteps: [] as string[],
       liveTimeline: [] as TurnTimelineStep[],
       isBootstrapping: false,

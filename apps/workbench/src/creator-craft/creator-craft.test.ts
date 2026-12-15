@@ -1,5 +1,8 @@
 import { readFile } from "node:fs/promises";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { setActiveWorkbenchLocale } from "../i18n/runtime-locale.js";
+import { readWorkbenchTheme, rememberManualTheme } from "../state.js";
+import { traceMetrics } from "./turn-history.js";
 import {
   computeStageMorePopoverLayout,
   createCraftEmptyStreamIntro,
@@ -49,6 +52,40 @@ function createFakeDoc(): CraftDomDocument {
 }
 
 describe("Wave 1B creator-craft pure-DOM helpers & stylesheet contract", () => {
+  it("defaults to dark even on a light system and only persists an explicit selection", () => {
+    const values = new Map<string, string>();
+    const getItem = vi.fn((key: string) => values.get(key) ?? null);
+    const setItem = vi.fn((key: string, value: string) => values.set(key, value));
+    vi.stubGlobal("window", { localStorage: { getItem, setItem }, matchMedia: () => ({ matches: true }) });
+    try {
+      expect(readWorkbenchTheme()).toBe("dark");
+      values.set("pressmake.theme", "system");
+      expect(readWorkbenchTheme()).toBe("dark");
+      expect(setItem).not.toHaveBeenCalled();
+      rememberManualTheme("light");
+      expect(readWorkbenchTheme()).toBe("light");
+      rememberManualTheme("dark");
+      expect(readWorkbenchTheme()).toBe("dark");
+      getItem.mockImplementation(() => { throw new Error("unavailable"); });
+      expect(readWorkbenchTheme()).toBe("dark");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("formats live and settled usage without inventing a zero or pluralizing a single step", () => {
+    try {
+      setActiveWorkbenchLocale("en-US");
+      expect(traceMetrics(408, true, 42, 1_200_000)).toBe("06:48 · 42 steps · 1.2M tokens");
+      expect(traceMetrics(408, true, 1, 0)).toBe("06:48 · 1 step");
+      setActiveWorkbenchLocale("zh-CN");
+      expect(traceMetrics(408, true, 12)).toBe("06:48 · 12 步");
+      expect(traceMetrics(1928, false, 126, 13_600_000)).toBe("用时 32 分 8 秒 · 126 步 · 13.6M tokens");
+    } finally {
+      setActiveWorkbenchLocale(null);
+    }
+  });
+
   it("builds pure-DOM SVG verification icons with zero innerHTML for all statuses", () => {
     const doc = createFakeDoc();
     for (const [status, expectedPath] of [

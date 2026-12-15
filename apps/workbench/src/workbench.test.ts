@@ -2952,12 +2952,12 @@ describe("AI Enhance Prompt UI & Plan Mode DirectorSpec rendering", () => {
 
     // Default mode is "auto"
     expect(turns.getComposerEffortMode()).toBe("auto");
-    expect(dom.btnComposerEffort.textContent).toBe("⚡ 智能");
+    expect(dom.btnComposerEffort.textContent).toBe("创作节奏 · 智能");
 
     // Cycle auto -> fast -> deep -> auto
     dom.btnComposerEffort.click();
     expect(turns.getComposerEffortMode()).toBe("fast");
-    expect(dom.btnComposerEffort.textContent).toBe("⚡ 快速");
+    expect(dom.btnComposerEffort.textContent).toBe("创作节奏 · 快速");
 
     dom.composerInput.value = "把漂移加速度调大 15%";
     await turns.handleComposerSubmit();
@@ -2979,7 +2979,7 @@ describe("AI Enhance Prompt UI & Plan Mode DirectorSpec rendering", () => {
 
     dom.btnComposerEffort.click();
     expect(turns.getComposerEffortMode()).toBe("deep");
-    expect(dom.btnComposerEffort.textContent).toBe("🧠 深度");
+    expect(dom.btnComposerEffort.textContent).toBe("创作节奏 · 深度");
     dom.btnComposerEffort.click();
     expect(turns.getComposerEffortMode()).toBe("auto");
   });
@@ -3535,7 +3535,6 @@ describe("Wave B Frontend Experience (Cut 1 / Cut 3 / Cut 4 / Cut 5)", () => {
       composerAiDot: makeEl("span", "composer-ai-dot"),
       composerAiCaret: makeEl("span", "composer-ai-caret"),
       composerModeLabel: makeEl("span", "composer-mode-label"),
-      composerCostLabel: makeEl("span", "composer-cost-label"),
       btnWelcomeAiPill: makeEl("button", "btn-welcome-ai-pill"),
       welcomeAiDot: makeEl("span", "welcome-ai-dot"),
       welcomeAiText: makeEl("span", "welcome-ai-text"),

@@ -88,7 +88,7 @@ export function createLiveGrowthController(deps: LiveGrowthControllerDeps): Live
   let failure: LiveStagePresentation["failure"] = null;
   let engaged = false;
   let autoUpgradeUsed = false;
-  let followedFailure = false;
+  let quietProbe = false;
   let focusEpoch = 0;
   let turnStarted = 0;
   const metrics = new Set<LiveTurnMetric>();
@@ -162,7 +162,7 @@ export function createLiveGrowthController(deps: LiveGrowthControllerDeps): Live
     focusEpoch++;
     manual = null;
     failure = null;
-    engaged = autoUpgradeUsed = followedFailure = false;
+    engaged = autoUpgradeUsed = quietProbe = false;
     inFlightMount?.controller.abort();
     inFlightMount = null;
     clearCaptureTimer();
@@ -232,7 +232,7 @@ export function createLiveGrowthController(deps: LiveGrowthControllerDeps): Live
       opening: !!inFlightMount,
       switching: !!inFlightMount?.switching,
       blocked: guard(),
-      failure,
+      failure: quietProbe && snap.turnActive && !project?.pointers.previewRev ? null : failure,
       engaged,
       savedRevision: project && project.projectSessionId === snap.projectSessionId &&
         (!deps.getActiveJobId || deps.getActiveJobId() === snap.deepStageProgress?.jobId)
@@ -309,6 +309,7 @@ export function createLiveGrowthController(deps: LiveGrowthControllerDeps): Live
       if (choice) {
         deps.onDiagnostic?.({ request: ++diagnosticSeq, intent: "manual", phases: {}, outcome: reason, elapsedMs: 0 });
         manual = null;
+        quietProbe = false;
         failure = { reason: "blocked", restored: !!mounted, retryId: candidate.candidateId };
       }
       timeline.render();
@@ -330,8 +331,7 @@ export function createLiveGrowthController(deps: LiveGrowthControllerDeps): Live
             store.isVerified(mounted.candidateId!) || !store.isVerified(candidate.candidateId)) return;
         autoUpgradeUsed = true;
       } else if (failure) {
-        if (followedFailure || failure.retryId === candidate.candidateId) return;
-        followedFailure = true;
+        if (!quietProbe || failure.retryId === candidate.candidateId) return;
       } else if (engaged || deps.getSnapshot()?.pointers.previewRev) return;
     }
     void mount(candidate, choice);
@@ -388,7 +388,7 @@ export function createLiveGrowthController(deps: LiveGrowthControllerDeps): Live
           store.isLiveGrowthDraftActive(mounted)) {
         markConfirmed();
         trace.outcome = "mounted";
-        followedFailure = false;
+        quietProbe = false;
         if (choice) autoUpgradeUsed = true;
         engaged = !!frame && doc?.activeElement === frame;
         if (choice) trace.phases[focusGame(choice, mounted) ? "focus" : "focus-skipped"] = elapsed();
@@ -396,7 +396,7 @@ export function createLiveGrowthController(deps: LiveGrowthControllerDeps): Live
       } else if (!manual) {
         const reason = result.ok ? "identity" : result.reason;
         trace.outcome = reason;
-        if (choice || previous) followedFailure = true;
+        quietProbe = !choice && !previous && !project.pointers.previewRev;
         const expired = reason === "expired" || reason === "identity" || reason === "base";
         if (expired) store.evictCandidate(candidateId);
         failure = { reason, retryId: expired ? null : candidateId, restored: !result.ok && result.restored && !!mounted };
@@ -547,6 +547,7 @@ export function createLiveGrowthController(deps: LiveGrowthControllerDeps): Live
       if (queued) manual = null;
       if (inFlightMount?.id === candidateId) inFlightMount.controller.abort();
       if (queued || failure?.retryId === candidateId || inFlightMount?.id === candidateId) {
+        quietProbe = !queued && !deps.getMountedPreview() && !deps.getSnapshot()?.pointers.previewRev;
         failure = { reason: "expired", restored: false, retryId: null };
       }
       store.evictCandidate(candidateId);

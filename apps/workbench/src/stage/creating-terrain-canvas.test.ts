@@ -271,6 +271,25 @@ describe("creating-terrain-canvas", () => {
     expect(Math.max(...ctxStep4.strokeWidths)).toBeGreaterThan(Math.max(...ctxStep2.strokeWidths));
   });
 
+  it("keeps the last substantive activity across thinking pulses and prioritizes active work", () => {
+    const thinking = { id: "think", label: "Thinking", kind: "thinking", status: "running", startedAtMs: 0 } as const;
+    const work = resolveCreatingStageState({
+      liveTimeline: [
+        { id: "build", label: "Write file", kind: "tool", status: "done", startedAtMs: 0 }, thinking,
+      ],
+    });
+    expect(work.tickerTag).toBe("BUILD");
+    expect(work.hudStepText).not.toContain("v1");
+    const assets = resolveCreatingStageState({
+      liveTimeline: [thinking],
+      deepStageProgress: makeDeepProgress({
+        activeStage: "bootstrap-playable", waitingFor: "entry",
+        activeAssetJobs: [{ jobId: "1", slotId: "sky", label: "Sky", status: "running", track: "zero-blender" }],
+      }),
+    });
+    expect(assets.tickerTag).toBe("ASSET");
+  });
+
   it("maps real creation progress across steps 0..3 for 3D & 2D projects with 0 CJK leaks in en-US", () => {
     // Step 0: Plan / initial phase
     const s0 = resolveCreatingStageState({
@@ -279,7 +298,7 @@ describe("creating-terrain-canvas", () => {
     });
     expect(s0.stepIndex).toBe(0);
     expect(s0.hudDomain).toBe("WORLD TOPOLOGY");
-    expect(s0.hudStepText).toBe("v1 · STEP 01 / 04");
+    expect(s0.hudStepText).toBe("STEP 01 / 04");
     expect(s0.tickerTag).toBe("PLAN");
     expect(s0.steps.map((s) => s.state)).toEqual(["active", "pending", "pending", "pending"]);
 
@@ -301,7 +320,7 @@ describe("creating-terrain-canvas", () => {
       }),
     });
     expect(s1.stepIndex).toBe(1);
-    expect(s1.hudStepText).toBe("v1 · STEP 02 / 04");
+    expect(s1.hudStepText).toBe("STEP 02 / 04");
     expect(s1.tickerTag).toBe("ASSET");
     expect(s1.tickerText).toContain("Blender");
     expect(s1.steps.map((s) => s.state)).toEqual(["done", "active", "pending", "pending"]);
@@ -313,7 +332,7 @@ describe("creating-terrain-canvas", () => {
     });
     expect(s2.stepIndex).toBe(2);
     expect(s2.hudDomain).toBe("STAGE CANVAS");
-    expect(s2.hudStepText).toBe("v1 · STEP 03 / 04");
+    expect(s2.hudStepText).toBe("STEP 03 / 04");
     expect(s2.tickerTag).toBe("BUILD");
     expect(s2.steps.map((s) => s.state)).toEqual(["done", "done", "active", "pending"]);
 
@@ -326,7 +345,7 @@ describe("creating-terrain-canvas", () => {
       }),
     });
     expect(s3.stepIndex).toBe(3);
-    expect(s3.hudStepText).toBe("v1 · STEP 04 / 04");
+    expect(s3.hudStepText).toBe("STEP 04 / 04");
     expect(s3.tickerTag).toBe("PLAYTEST");
     expect(s3.steps.map((s) => s.state)).toEqual(["done", "done", "done", "active"]);
 

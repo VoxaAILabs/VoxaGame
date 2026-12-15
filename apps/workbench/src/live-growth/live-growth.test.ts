@@ -965,7 +965,7 @@ describe("LiveGrowthController stage HUD, bubbles, audio audition & milestone ti
     return { ctrl, requests, button, frame, guards, ready, finish, diagnostic, metric, snap };
   }
 
-  it("never preselects, surfaces a failed first frame, retries once on click, then upgrades in place", async () => {
+  it("keeps automatic first-frame probes quiet but offers retry for an explicit failed open", async () => {
     const h = stageHarness();
     expect(timelineEl.textContent).toContain("正在制作第一版");
     h.ready(CAND_UUID_1);
@@ -973,19 +973,22 @@ describe("LiveGrowthController stage HUD, bubbles, audio audition & milestone ti
     expect(h.button().hidden).toBe(true);
     await h.finish(0, false);
     const retry = h.button();
-    expect(timelineEl.textContent).toContain("草稿没能打开");
-    expect(retry.textContent).toBe("重试");
+    expect(timelineEl.textContent).not.toContain("草稿没能打开");
+    expect(retry.hidden).toBe(true);
     h.ready(CAND_UUID_1);
     expect(h.requests).toHaveLength(1);
-    expect(h.button()).toBe(retry);
-    retry.click();
+    expect(h.ctrl.applyPendingCandidate()).toBe(true);
     expect(h.requests[1]?.options.intent).toBe("manual");
+    await h.finish(1, false);
+    expect(timelineEl.textContent).toContain("草稿没能打开");
+    expect(retry.textContent).toBe("重试");
+    retry.click();
     Object.assign(document, { activeElement: new SafeElement("textarea") });
-    await h.finish(1);
+    await h.finish(2);
     expect(h.frame.focus).not.toHaveBeenCalled();
     expect(timelineEl.textContent).toContain("画面预览 · 正在检查玩法");
     h.ready(CAND_UUID_1, true);
-    expect(h.requests).toHaveLength(2);
+    expect(h.requests).toHaveLength(3);
     expect(h.metric.mock.calls.map(call => call[0])).toEqual(["first-build", "first-confirmed-frame", "first-playable"]);
     expect(timelineEl.textContent).toContain("草稿可玩 · 尚未保存");
     setActiveWorkbenchLocale("en-US");
@@ -1039,7 +1042,7 @@ describe("LiveGrowthController stage HUD, bubbles, audio audition & milestone ti
     h.ctrl.dispose();
   });
 
-  it("follows only one newer candidate after first failure, retires retries, and fences late ACKs", async () => {
+  it("follows distinct snapshots after failed probes, retires retries, and fences late ACKs", async () => {
     const h = stageHarness();
     h.ready(CAND_UUID_1);
     h.ready(CAND_UUID_2);
@@ -1049,11 +1052,10 @@ describe("LiveGrowthController stage HUD, bubbles, audio audition & milestone ti
     h.ctrl.handleCandidateEvicted(CAND_UUID_2, "turn");
     expect(h.ctrl.hasSeenCandidate(CAND_UUID_2, "a".repeat(64))).toBe(false);
     expect(h.button().hidden).toBe(true);
-    expect(timelineEl.textContent).toContain("等待下一版");
+    expect(timelineEl.textContent).toContain("正在制作第一版");
     h.ready(CAND_UUID_3, true);
-    expect(h.requests).toHaveLength(2);
-    expect(h.button().textContent).toBe("打开新版");
-    h.button().click();
+    expect(h.requests).toHaveLength(3);
+    expect(h.requests[2]?.options.intent).toBe("auto");
     h.ctrl.fenceTurn("turn");
     await h.finish(2);
     expect(h.frame.focus).not.toHaveBeenCalled();
@@ -1473,7 +1475,7 @@ describe("Wave 3D deep creation stage timeline — observable events, pause/resu
     const draft = makeDeepProgressFixture({ terminal: true, hasOwner: false, bestRevision: 2 });
     expect(projectDeepStageTimelinePresentation(draft).headline).not.toContain("ready for delivery");
     expect(projectDeepStageTimelinePresentation({ ...draft, deliverableRevision: 1 }).headline).not.toContain("ready for delivery");
-    expect(projectDeepStageTimelinePresentation({ ...draft, deliverableRevision: 2 }).headline).toBe("v2 ready for delivery");
+    expect(projectDeepStageTimelinePresentation({ ...draft, deliverableRevision: 2 }).headline).toBe("v2 Ready to Publish");
   });
 
   function makeDeepProgressFixture(
@@ -2136,6 +2138,8 @@ describe("Wave 3D deep creation stage timeline — observable events, pause/resu
         project: { snapshot: snap, projectSwitching: false },
         turn: {
           isMutatingTurn: true,
+          liveTokens: 0,
+          reportedSteps: 0,
           activeTurnToken: "tok-wave3e",
           activeTurnCancelledLocally: false,
           activeTurnPhase: "running",
@@ -2165,6 +2169,7 @@ describe("Wave 3D deep creation stage timeline — observable events, pause/resu
       revisions: { renderVersionPopover: vi.fn(), resetDiffComparison: vi.fn() } as never,
       stream: {
         expandLiveTimeline: vi.fn(),
+        renderLiveStream: vi.fn(),
         renderStream: vi.fn(),
         addNote: vi.fn(),
         getCurrentAiErrorContext: () => ({}),

@@ -227,7 +227,7 @@
 }
 
 #appWindow #tb-ws-left .proj-trigger {
-  max-width: 220px;
+  max-width: 310px;
   min-width: 0;
   overflow: hidden;
 }
@@ -431,7 +431,7 @@
   flex: 1 1 auto;
   min-height: 0;
   display: grid;
-  grid-template-columns: clamp(300px, 26vw, 360px) minmax(0, 1fr);
+  grid-template-columns: clamp(292px, 33vw, 360px) minmax(0, 1fr);
 }
 
 #appWindow[data-surface="workspace"].stage-theatre > #creator-workspace.workspace,
@@ -441,12 +441,6 @@
 
 html[data-ui-mode="creator"] #appWindow[data-surface="workspace"][data-active-tab="assets"]:not(.stage-fullscreen):not(.stage-theatre) > #creator-workspace.workspace {
   grid-template-columns: minmax(0, 1fr);
-}
-
-@media (max-width: 1120px) {
-  #appWindow[data-surface="workspace"] > #creator-workspace.workspace {
-    grid-template-columns: clamp(264px, 29vw, 320px) minmax(0, 1fr);
-  }
 }
 
 /* Workspace composer shared tools wrapper */
@@ -1206,7 +1200,8 @@ html[data-ui-mode="creator"] #appWindow[data-surface="workspace"][data-active-ta
   flex: 0 0 auto;
 }
 
-@media (max-width: 1060px) {
+@media (max-width: 1320px) {
+  #appWindow[data-surface="workspace"] #top-project-engine,
   #appWindow[data-surface="workspace"] #tb-ws-left #stage-state-pill {
     display: none;
   }

@@ -414,7 +414,7 @@ export function projectDeepStageTimelinePresentation(
   if (snapshot.paused) {
     headline = tr("已暂停 · 可继续", "Paused · Resumable");
   } else if (snapshot.terminal && snapshot.deliverableRevision && snapshot.deliverableRevision === snapshot.bestRevision) {
-    headline = tr(`v${snapshot.deliverableRevision} 可交付`, `v${snapshot.deliverableRevision} ready for delivery`);
+    headline = tr(`v${snapshot.deliverableRevision} 可发布`, `v${snapshot.deliverableRevision} Ready to Publish`);
   } else if (!live && !allDone) {
     const review = receiptByStage.get("visual-critic");
     const last = receiptByStage.get("targeted-refinement") ?? review ?? receiptByStage.get("bootstrap-playable");
