@@ -116,8 +116,61 @@ class StaleFailureCandidateError extends Error {
   }
 }
 
+const NON_USER_ABORT_CODES = new Set([
+  "TIME_BUDGET_EXHAUSTED",
+  "COST_BUDGET_EXHAUSTED",
+  "BUDGET_EXHAUSTED",
+  "TURN_TIMEOUT",
+]);
+
+function extractStructuredAbortReason(signal?: AbortSignal): { code: string; message: string } | null {
+  if (!signal?.aborted) return null;
+  const reason = signal.reason;
+  if (!reason || typeof reason !== "object") return null;
+  const code =
+    "code" in reason && typeof (reason as { code?: unknown }).code === "string"
+      ? (reason as { code: string }).code
+      : undefined;
+  const message =
+    reason instanceof Error
+      ? reason.message
+      : "message" in reason && typeof (reason as { message?: unknown }).message === "string"
+        ? (reason as { message: string }).message
+        : undefined;
+  if (code && NON_USER_ABORT_CODES.has(code)) {
+    return {
+      code,
+      message:
+        message?.trim() ||
+        (code === "COST_BUDGET_EXHAUSTED"
+          ? "Cost budget reached"
+          : code === "TIME_BUDGET_EXHAUSTED"
+            ? "Time budget reached"
+            : code === "TURN_TIMEOUT"
+              ? "Turn timed out"
+              : "Creation budget exhausted"),
+    };
+  }
+  if (message && /creation deadline exceeded|time budget reached|wall[- ]?clock budget/i.test(message)) {
+    return { code: "TIME_BUDGET_EXHAUSTED", message: message.trim() };
+  }
+  if (message && /cost budget reached|cost budget exceeded/i.test(message)) {
+    return { code: "COST_BUDGET_EXHAUSTED", message: message.trim() };
+  }
+  if (message && /creation budget exhausted|budget[_ ]?exhausted/i.test(message)) {
+    return { code: "BUDGET_EXHAUSTED", message: message.trim() };
+  }
+  return null;
+}
+
 function assertNotAborted(signal?: AbortSignal, phase = "before commit"): void {
   if (!signal?.aborted) return;
+  const structured = extractStructuredAbortReason(signal);
+  if (structured) {
+    const err = new Error(structured.message);
+    (err as { code?: string }).code = structured.code;
+    throw err;
+  }
   const err = new Error(`Turn cancelled ${phase}`);
   err.name = "AbortError";
   (err as { code?: string }).code = "TURN_CANCELLED";
@@ -1263,10 +1316,50 @@ export class TurnOrchestrator {
             }
 
             if (runResult.cancelled) {
+              const nonUserAbort = extractStructuredAbortReason(options?.signal);
               const resumableCandidate =
                 (await sealPartialCandidateIfChanged()) ?? progressFromDiagnosis();
               if (baselineSnapshot) {
                 await this.deps.session.restore(baselineSnapshot);
+              }
+              if (nonUserAbort) {
+                this.deps.ledger.finishAttemptUnsuccessful({
+                  projectId: command.projectId,
+                  attemptId,
+                  commandId: command.commandId,
+                  expectedRevision: command.expectedRevision,
+                  expectedCasVersion: command.expectedCasVersion,
+                  expectedWorkerEpoch: command.workerEpoch,
+                  status: "failed",
+                  ...(resumableCandidate
+                    ? {
+                        failureCandidate: {
+                          baseSourceRev: resumableCandidate.baseSourceRev,
+                          candidateSourceRev: resumableCandidate.candidateSourceRev,
+                        },
+                      }
+                    : {}),
+                  errorCode: nonUserAbort.code,
+                  errorMessage: nonUserAbort.message,
+                });
+                safeEmit({
+                  type: "turn_failed",
+                  attemptId,
+                  code: nonUserAbort.code,
+                  message: nonUserAbort.message,
+                  keptRevision: priorRev?.revision ?? null,
+                  timestamp: new Date().toISOString(),
+                });
+                return {
+                  attemptId,
+                  committed: false,
+                  keptRevision: priorRev?.revision ?? null,
+                  ...(resumableCandidate ? { resumableCandidate } : {}),
+                  ...(repairAttempts > 0 ? { repairAttempts } : {}),
+                  ...(turnUsage ? { usage: turnUsage } : {}),
+                  errorCode: nonUserAbort.code,
+                  errorMessage: nonUserAbort.message,
+                };
               }
               this.deps.ledger.finishAttemptUnsuccessful({
                 projectId: command.projectId,
@@ -1862,13 +1955,20 @@ export class TurnOrchestrator {
         err && typeof err === "object" && "code" in err && typeof (err as { code?: unknown }).code === "string"
           ? (err as { code: string }).code
           : "TURN_ERROR";
-      const message = err instanceof Error ? err.message : String(err);
+      const nonUserAbort = extractStructuredAbortReason(options?.signal);
+      const isNonUserLimitAbort = Boolean(nonUserAbort) || NON_USER_ABORT_CODES.has(rawCode);
+      const message = nonUserAbort?.message ?? (err instanceof Error ? err.message : String(err));
       const isCancelled =
-        Boolean(options?.signal?.aborted) ||
-        rawCode === "TURN_CANCELLED" ||
-        rawCode === "ABORT_ERR" ||
-        (err instanceof Error && err.name === "AbortError");
-      const typedCode = isCancelled ? "TURN_CANCELLED" : rawCode;
+        !isNonUserLimitAbort &&
+        (Boolean(options?.signal?.aborted) ||
+          rawCode === "TURN_CANCELLED" ||
+          rawCode === "ABORT_ERR" ||
+          (err instanceof Error && err.name === "AbortError"));
+      const typedCode = isCancelled
+        ? "TURN_CANCELLED"
+        : nonUserAbort
+          ? nonUserAbort.code
+          : rawCode;
       const terminalStatus = isCancelled ? "cancelled" : "failed";
       const workspaceConflict = !isCancelled && err instanceof WorkspaceEditConflictError
         ? err.workspaceConflict : undefined;
@@ -1888,14 +1988,14 @@ export class TurnOrchestrator {
           if (settleTimer) clearTimeout(settleTimer);
         }
       }
-      if (!isCancelled && failedDiagnosis && turnBaselineSourceRev && hasCandidateProgress(turnBaselineSourceRev, failedDiagnosis.candidateSourceRev)) {
+      if (!isCancelled && !isNonUserLimitAbort && failedDiagnosis && turnBaselineSourceRev && hasCandidateProgress(turnBaselineSourceRev, failedDiagnosis.candidateSourceRev)) {
         failedDiagnosis.baseline = {
           attemptId, baseRevision: attempt.baseRevision, baseCasVersion: attempt.baseCasVersion,
           baseSourceRev: turnBaselineSourceRev,
         };
       }
       const resumableCandidate =
-        !(err instanceof HistoryCapacityError) && !lockedRuleCandidate && (!failedDiagnosis?.candidateSourceRev || isCancelled)
+        !(err instanceof HistoryCapacityError) && !lockedRuleCandidate && (!failedDiagnosis?.candidateSourceRev || isCancelled || isNonUserLimitAbort)
           ? (await sealPartialCandidateIfChanged()) ?? progressFromDiagnosis()
           : undefined;
 

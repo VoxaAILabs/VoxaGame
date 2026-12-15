@@ -198,9 +198,13 @@ export function formatAcpHostCapabilityContext(
       lines.push(`- Deep Creation Stage: ${stage}.`);
     }
     if (budget) {
+      const wallClockPart =
+        budget.maxWallClockMinutes !== undefined
+          ? `, maxWallClockMinutes=${budget.maxWallClockMinutes}`
+          : ", wallClockLimit=unlimited";
       const costPart = budget.maxCostUsd !== undefined ? `, maxCostUsd=${budget.maxCostUsd}` : "";
       lines.push(
-        `- Stage Budget Boundary: mode=${budget.mode}, maxWallClockMinutes=${budget.maxWallClockMinutes}, maxRefinementRounds=${budget.maxRefinementRounds}, maxConcurrentAssetJobs=${budget.maxConcurrentAssetJobs}, allowPauseResume=${budget.allowPauseResume}${costPart}.`,
+        `- Stage Budget Boundary: mode=${budget.mode}${wallClockPart}, maxRefinementRounds=${budget.maxRefinementRounds}, maxConcurrentAssetJobs=${budget.maxConcurrentAssetJobs}, allowPauseResume=${budget.allowPauseResume}${costPart}.`,
       );
     }
   }

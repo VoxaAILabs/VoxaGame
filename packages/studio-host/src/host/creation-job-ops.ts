@@ -16,6 +16,7 @@ import {
 import {
   AssetsManifestSchema,
   CREATION_HEARTBEAT_MS,
+  DeepCreationBudgetSchema,
   MAX_BLENDER_OUTPUT_BYTES,
   StageExecutionReceiptSchema,
   assertHonestStageReceipts,
@@ -28,6 +29,7 @@ import {
   BlenderAssetJobReceiptSchema,
   type CodingStageRoutingContext,
   type CreationDepthMode,
+  type DeepCreationBudget,
   type DeepCreationStageId,
   type LiveStageProgressSnapshot,
   type StageExecutionReceipt,
@@ -885,6 +887,7 @@ export interface PrepareDeepStageTurnRoutingParams {
   readonly stageAssignments?: Partial<Record<DeepCreationStageId, StageModelAssignment>>;
   readonly preferredProviderId?: string;
   readonly preferredModelId?: string;
+  readonly budgetOverride?: Partial<Omit<DeepCreationBudget, "mode">>;
   readonly signal?: AbortSignal;
 }
 
@@ -940,13 +943,17 @@ export async function prepareDeepStageTurnRoutingOp(
       ...(params.resumedCandidate && receipt && receipt.originalPrompt === originalPrompt &&
           !receipt.checkpoint && receipt.targetedRefinementPlan?.stopReason !== "user_cancelled" ? { jobId: receipt.jobId } : {}),
       projectId, originalPrompt, depthMode, hardConstraints: gaps.hardConstraints, unmetRequirements: gaps.unmetRequirements,
+      ...(params.budgetOverride ? { budget: params.budgetOverride } : {}),
       ...(ctx.project.mediaPolicy ? { mediaPolicy: ctx.project.mediaPolicy } : {}),
       ...(params.startedAtIso ? { now: params.startedAtIso } : {}),
     });
     if (isInitialCreate) ctx.ledger.bindCreationRequirements(projectId, attemptId, gaps.hardConstraints);
     return started;
   }, params.signal ? { signal: params.signal } : undefined);
-  const budget = manager.getReceipt().budget ?? defaultDeepCreationBudget(depthMode);
+  const baseBudget = manager.getReceipt().budget ?? defaultDeepCreationBudget(depthMode);
+  const budget = params.budgetOverride
+    ? DeepCreationBudgetSchema.parse({ ...baseBudget, ...params.budgetOverride, mode: depthMode })
+    : baseBudget;
   let resumedNextStage: DeepCreationStageId | undefined;
   const assignmentsList: StageModelAssignment[] = params.stageAssignments
     ? Object.values(params.stageAssignments).filter(
@@ -1179,10 +1186,18 @@ export async function prepareDeepStageTurnRoutingOp(
         run.status === "cancelled" || run.status === "paused" || run.status === "skipped_unmet");
       if (history.length) await manager.checkpoint({ runs: [...(receipt.runs ?? []), ...history].slice(-64) });
       let status = reported.status;
+      const isBudgetLimit =
+        result.errorCode === "TIME_BUDGET_EXHAUSTED" ||
+        result.errorCode === "COST_BUDGET_EXHAUSTED" ||
+        result.errorCode === "BUDGET_EXHAUSTED";
       if (status === "completed" || status === "pending" || status === "running" ||
           (status === "failed" && settled && (stage === "bootstrap-playable" || stage === "targeted-refinement"))) {
         if (unsafe || !verifiedPublication || params.signal?.aborted) {
-          status = result.errorCode === "CANCELLED" || params.signal?.aborted || history.some(r => r.status === "cancelled") ? "cancelled" : "failed";
+          status = isBudgetLimit
+            ? "skipped_unmet"
+            : result.errorCode === "CANCELLED" || result.errorCode === "TURN_CANCELLED" || params.signal?.aborted || history.some(r => r.status === "cancelled")
+              ? "cancelled"
+              : "failed";
         } else {
           let proven = false;
           if (stage === "final-ship-gate") {
@@ -1216,6 +1231,7 @@ export async function prepareDeepStageTurnRoutingOp(
         estimatedCostUsd: history.reduce((n, run) => n + (run.estimatedCostUsd ?? 0), 0),
         ...(actions.length ? { attemptActions: actions.slice(-128) } : {}),
         attemptFailures: failures.slice(-128),
+        ...(isBudgetLimit ? { outcome: "budget_exhausted" as const } : {}),
         ...(status === "completed" ? { artifactDigestHex: revision!.artifactDigestHex }
           : { unmetNote: truncateCreationDiagnostic(result.errorMessage || unmetNote || "Awaiting verified stage output") }),
       });

@@ -1950,7 +1950,17 @@ describe("AcpCodingSession end-to-end lifecycle (execute, stdio relay, fork/fall
     expect(promptText).toContain("Track B");
     expect(promptText).toContain("library-only");
     expect(promptText).toContain("asset-production");
-    expect(promptText).toContain("maxWallClockMinutes=65");
+    expect(promptText).toContain("wallClockLimit=unlimited");
+    expect(promptText).not.toContain("maxWallClockMinutes=undefined");
+
+    const boundedPromptText = formatAcpHostCapabilityContext({
+      blender: summary,
+      deepCreation: {
+        stage: "asset-production",
+        budget: { ...defaultDeepCreationBudget("deep-aaa"), maxWallClockMinutes: 65 },
+      },
+    });
+    expect(boundedPromptText).toContain("maxWallClockMinutes=65");
 
     expect(
       buildAntigravitySessionMeta({
@@ -2010,7 +2020,7 @@ describe("AcpCodingSession end-to-end lifecycle (execute, stdio relay, fork/fall
         stage: "asset-production",
         budget: {
           mode: "auto-refine",
-          maxWallClockMinutes: 15,
+          maxRefinementRounds: 3,
         },
       },
     });

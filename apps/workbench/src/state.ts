@@ -59,7 +59,7 @@ export interface StreamNote {
   resumeAction?: () => void;
   timeline?: TurnTimelineStep[];
   timelineDurationSec?: number;
-  timelineStatus?: "done" | "error" | "cancelled";
+  timelineStatus?: "done" | "error" | "cancelled" | "limit_reached";
   actionLabel?: string;
   onAction?: () => void;
   secondaryActionLabel?: string;

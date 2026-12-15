@@ -80,6 +80,7 @@ import {
 } from "./main.js";
 import { createExportPopover } from "./exports.js";
 import { createWorkbenchI18n } from "./i18n.js";
+import { setActiveWorkbenchLocale } from "./i18n/runtime-locale.js";
 import { createProjectsWorkspace } from "./projects-workspace.js";
 import { formatRollbackTiming, measureFirstInteractiveMs } from "./rollback-feedback.js";
 import {
@@ -91,8 +92,8 @@ import { CreatorSessionClient } from "./session/creator-session-client.js";
 import { buildVerifiedPointEditEntityBinding } from "./stage-point-edit.js";
 import { SingleStageController } from "./stage-controller.js";
 import { createWorkbenchState } from "./state.js";
-import { createPlanDirectorSpecElement, createStreamView } from "./stream-view.js";
-import { createTurnController } from "./turns.js";
+import { createPlanDirectorSpecElement, createStreamView, formatRunTraceHeadline } from "./stream-view.js";
+import { classifyTurnTermination, createTurnController, formatTurnTerminationCopy } from "./turns.js";
 import { createUiModeController } from "./ui-mode.js";
 import type {
   ByokPresetDefinition,
@@ -4421,6 +4422,8 @@ describe("Wave B Frontend Experience (Cut 1 / Cut 3 / Cut 4 / Cut 5)", () => {
         (call) => call[0] === "agent" && (call[2] as { actionLabel?: string } | undefined)?.actionLabel === "继续上次进度",
       );
       expect(resumeNote).toBeTruthy();
+      expect(resumeNote![1]).toBe("已取消本轮 AI 修改，已自动保存已落盘的候选进度。");
+      expect((resumeNote![2] as { timelineStatus?: string }).timelineStatus).toBe("cancelled");
       const onResume = (resumeNote![2] as { onAction: () => void }).onAction;
       onResume();
       await Promise.resolve();
@@ -4434,10 +4437,94 @@ describe("Wave B Frontend Experience (Cut 1 / Cut 3 / Cut 4 / Cut 5)", () => {
           baseSourceRev: baseRev,
         },
       });
-      resolveTurn({ attemptId: "att-2", committed: false, keptRevision: 1, errorCode: "CANCELLED" });
+      // Non-user budget limit termination MUST show stage-limit status/copy rather than cancelled
+      resolveTurn({
+        attemptId: "att-2",
+        committed: false,
+        keptRevision: 1,
+        errorCode: "TIME_BUDGET_EXHAUSTED",
+        errorMessage: "Creation deadline exceeded",
+        resumableCandidate: {
+          attemptId: "att-2",
+          baseRevision: 1,
+          baseCasVersion: 2,
+          baseSourceRev: baseRev,
+          candidateSourceRev: candidateRev,
+        },
+      });
       await new Promise((r) => setTimeout(r, 0));
+
+      const limitNote = addNote.mock.calls.find(
+        (call) => call[0] === "agent" && (call[2] as { timelineStatus?: string } | undefined)?.timelineStatus === "limit_reached",
+      );
+      expect(limitNote).toBeTruthy();
+      expect(limitNote![1]).toBe("已达阶段限制，进度已自动保存，可点击继续完成。");
+      expect(limitNote![1]).not.toContain("已取消");
+      expect(limitNote![1]).not.toContain("已停止本轮 AI 修改");
+      expect((limitNote![2] as { actionLabel?: string }).actionLabel).toBe("继续上次进度");
     } finally {
       vi.unstubAllGlobals();
+    }
+  });
+
+  it("distinguishes user cancel vs stage/cost budget limit vs model timeout/quota in both zh-CN and en-US", () => {
+    try {
+      setActiveWorkbenchLocale("zh-CN");
+      expect(classifyTurnTermination({ errorCode: "CANCELLED", errorMessage: "Turn was cancelled" })).toEqual({
+        kind: "user_cancelled",
+      });
+      expect(classifyTurnTermination({ errorCode: "TIME_BUDGET_EXHAUSTED", errorMessage: "Creation deadline exceeded" })).toEqual({
+        kind: "budget_limit",
+        budgetKind: "stage",
+      });
+      expect(classifyTurnTermination({ errorCode: "CANCELLED", errorMessage: "Time budget reached" })).toEqual({
+        kind: "budget_limit",
+        budgetKind: "stage",
+      });
+      expect(classifyTurnTermination({ errorCode: "COST_BUDGET_EXHAUSTED", errorMessage: "Cost budget reached" })).toEqual({
+        kind: "budget_limit",
+        budgetKind: "cost",
+      });
+      expect(classifyTurnTermination({ errorCode: "CANCELLED", errorMessage: "Codex turn exceeded maximum duration (900s)" })).toEqual({
+        kind: "error",
+      });
+      expect(classifyTurnTermination({ errorCode: "TURN_CANCELLED", errorMessage: "You exceeded your current quota" })).toEqual({
+        kind: "error",
+      });
+      expect(classifyTurnTermination({ errorCode: "TURN_ERROR", errorMessage: "HTTP 402 quota exceeded" })).toEqual({
+        kind: "error",
+      });
+
+      const zhLimit = formatTurnTerminationCopy({
+        classification: { kind: "budget_limit", budgetKind: "stage" },
+        hasResumableCandidate: true,
+        isBlankPreV1Turn: true,
+        hasCurrentPreview: false,
+      });
+      expect(zhLimit.timelineStatus).toBe("limit_reached");
+      expect(zhLimit.text).toBe("已达阶段限制，进度已自动保存，可点击继续完成。");
+      expect(zhLimit.text).not.toContain("已取消");
+      expect(formatRunTraceHeadline("limit_reached", 5)).toBe("执行过程（已达阶段限制）");
+      expect(formatRunTraceHeadline("cancelled", 5)).toBe("执行过程（已取消）");
+
+      setActiveWorkbenchLocale("en-US");
+      const enLimit = formatTurnTerminationCopy({
+        classification: { kind: "budget_limit", budgetKind: "stage" },
+        hasResumableCandidate: true,
+        isBlankPreV1Turn: true,
+        hasCurrentPreview: false,
+      });
+      expect(enLimit.timelineStatus).toBe("limit_reached");
+      expect(enLimit.text).toBe("Stage limit reached — progress saved, click Resume to continue.");
+      expect(enLimit.text).not.toMatch(/cancel/i);
+      expect(enLimit.actionLabel).toBe("Resume Progress");
+      expect(formatRunTraceHeadline("limit_reached", 5)).toBe("Run Trace (Stage Limit Reached)");
+      expect(formatRunTraceHeadline("cancelled", 5)).toBe("Run Trace (Cancelled)");
+      expect(
+        `${enLimit.text} ${enLimit.subtext ?? ""} ${enLimit.actionLabel ?? ""} ${enLimit.secondaryActionLabel} ${formatRunTraceHeadline("limit_reached", 5)}`,
+      ).not.toMatch(/[\u4e00-\u9fff]/);
+    } finally {
+      setActiveWorkbenchLocale("zh-CN");
     }
   });
 
