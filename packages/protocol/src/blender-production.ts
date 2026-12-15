@@ -278,6 +278,9 @@ export interface BlenderAssetExecutor {
       workspaceDir: string;
       outputRelDir: string;
       scriptSource?: string;
+      scriptPath?: string;
+      /** Private ephemeral workspace. Release its owned journal after the last run. */
+      previewScope?: boolean;
       signal?: AbortSignal;
       onProgress?: (stage: string, detail: string) => void;
     },

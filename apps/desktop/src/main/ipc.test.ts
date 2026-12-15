@@ -1052,6 +1052,7 @@ it("M5: registers and validates all 8 new IPC channels and invalidates Codex pro
         workspaceDir: projectDir,
       };
     }
+    if (method === "checkLocal3dReference") return true;
     if (method === "startLanPreview") return { active: true, url: "http://192.168.1.10:5555/?seed=42&scene=main", allUrls: ["http://192.168.1.10:5555/?seed=42&scene=main"], hostIp: "192.168.1.10", port: 5555, revision: 1, artifactDigestLabel: "abc", seed: 42, sceneId: "main", qrSvg: "<svg/>" };
     if (method === "getLanPreviewStatus") return { active: true };
     if (method === "stopLanPreview") return { ok: true };
@@ -1103,6 +1104,26 @@ it("M5: registers and validates all 8 new IPC channels and invalidates Codex pro
     await invoke(IPC_CHANNELS.openProject, { projectDir, autoBootstrapV1: false });
 
     // Reject untrusted sender
+    const localReq = { projectId: "proj-m5", sessionId: projectSessionId, category: "prop", prompt: "model", idempotencyKey: "local" };
+    for (const channel of [IPC_CHANNELS.getLocal3dCapabilities, IPC_CHANNELS.startLocal3d, IPC_CHANNELS.readLocal3d,
+      IPC_CHANNELS.adoptLocal3d, IPC_CHANNELS.discardLocal3d, IPC_CHANNELS.cancelLocal3d]) {
+      await expect(invokeUntrusted(channel, localReq)).rejects.toThrow(/non-main subframe|origin|sender/i);
+    }
+    await invoke(IPC_CHANNELS.getLocal3dCapabilities, "proj-m5");
+    expect(call).toHaveBeenCalledWith("getLocal3dCapabilities", { projectId: "proj-m5", sessionId: projectSessionId });
+    for (const bad of [{ sessionId: "stale" }, { purpose: "local-3d" }, { scriptPath: "/tmp/test.py" },
+      { referenceImage: { sourceFilePath: path.join(root, "ungranted.png") } }, { apiKey: "key" }]) {
+      await expect(invoke(IPC_CHANNELS.startLocal3d, { ...localReq, ...bad })).rejects.toThrow();
+    }
+    expect(call.mock.calls.some(([method]) => method === "startLocal3d")).toBe(false);
+    await invoke(IPC_CHANNELS.startLocal3d, localReq);
+    expect(call).toHaveBeenCalledWith("startLocal3d", localReq);
+    const file = path.join(root, "granted.png");
+    const image = encodePngRgba({ width: 1, height: 1, rgba: new Uint8Array([220,110,70,255]) });
+    await writeFile(file, image);
+    await controller.authorizeImportFile(file);
+    await invoke(IPC_CHANNELS.startLocal3d, { ...localReq, referenceImage: { sourceFilePath: file } });
+    expect(call).toHaveBeenLastCalledWith("startLocal3d", { ...localReq, referenceImage: { dataBase64: image.toString("base64") } });
     await expect(invokeUntrusted(IPC_CHANNELS.getMediaCapabilities)).rejects.toThrow(/non-main subframe|origin|sender/i);
 
     // 1. probeClaudeCodeStatus

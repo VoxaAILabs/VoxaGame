@@ -32,7 +32,22 @@ if (location.href === WORKBENCH_ORIGIN + "/startup.html") {
  * Main process additionally enforces `event.senderFrame === mainWindow.webContents.mainFrame`
  * and exact `pressmake://workbench` origin on every single channel.
  */
+const local3d: import("@pressmake/protocol").Local3dApi = {
+  getLocal3dCapabilities: req => ipcRenderer.invoke(IPC_CHANNELS.getLocal3dCapabilities, req),
+  startLocal3d: req => ipcRenderer.invoke(IPC_CHANNELS.startLocal3d, req),
+  readLocal3d: req => ipcRenderer.invoke(IPC_CHANNELS.readLocal3d, req),
+  cancelLocal3d: req => ipcRenderer.invoke(IPC_CHANNELS.cancelLocal3d, req),
+  discardLocal3d: req => ipcRenderer.invoke(IPC_CHANNELS.discardLocal3d, req),
+  adoptLocal3d: req => ipcRenderer.invoke(IPC_CHANNELS.adoptLocal3d, req),
+  onLocal3dProgress: callback => {
+    const handler = (_event: Electron.IpcRendererEvent, progress: import("@pressmake/protocol").Local3dProgress) => callback(progress);
+    ipcRenderer.on(IPC_CHANNELS.local3dProgress, handler);
+    return () => { ipcRenderer.removeListener(IPC_CHANNELS.local3dProgress, handler); };
+  },
+};
+
 const api = {
+  ...local3d,
   getDesktopInfo: () => ipcRenderer.invoke(IPC_CHANNELS.getDesktopInfo),
   getSystemLanguage: () => ipcRenderer.invoke(IPC_CHANNELS.getSystemLanguage),
   getHostStatus: () => ipcRenderer.invoke(IPC_CHANNELS.getHostStatus),

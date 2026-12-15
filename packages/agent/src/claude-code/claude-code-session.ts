@@ -1,3 +1,4 @@
+import { settleProcessGroup } from "../settle-process-group.js";
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { realpath, rm, writeFile } from "node:fs/promises";
@@ -50,6 +51,7 @@ export interface ClaudeCodeSpawnSpec {
 }
 
 export interface ClaudeCodeCodingSessionOptions {
+  isolatedText?: boolean;
   binaryPath?: string;
   modelId?: string;
   effort?: ClaudeCodeEffort;
@@ -417,6 +419,10 @@ export class ClaudeCodeCodingSession implements CodingSession {
 
     const modelId = this.options.modelId?.trim() || "sonnet";
     const mode = request.mode ?? "execute";
+    if (this.options.isolatedText && (mode !== "text" || request.userAttachments?.length || request.skills ||
+        request.stageScreenshotDataUrl || request.repairFeedback || this.options.initialSnapshot)) {
+      throw new Error("Invalid text-only request");
+    }
     const env = { ...(this.options.env ?? buildClaudeCodeChildEnv()) };
     let childProc: ChildProcess | null = null;
     let killPromise: Promise<void> | null = null;
@@ -712,7 +718,7 @@ export class ClaudeCodeCodingSession implements CodingSession {
         stage: request.stageRouting?.stage,
         fallback: "",
       });
-      if (effectiveEffort) {
+      if (effectiveEffort && (!this.options.isolatedText || this.options.effort)) {
         cliArgs.push("--effort", effectiveEffort);
       }
       if (effectiveSystemPrompt) {
@@ -723,6 +729,7 @@ export class ClaudeCodeCodingSession implements CodingSession {
       }
       if (mode === "text") {
         cliArgs.push("--permission-mode", "plan", "--tools", "");
+        if (this.options.isolatedText) cliArgs.push("--strict-mcp-config", "--no-session-persistence", "--disable-slash-commands", "--setting-sources", "");
       } else if (mode === "plan") {
         cliArgs.push("--permission-mode", "plan", "--tools", "Read,Glob,Grep");
       } else {
@@ -1375,6 +1382,7 @@ export class ClaudeCodeCodingSession implements CodingSession {
       attemptAbort.abort();
       // Await pending host writes even when the child has already exited.
       await Promise.all([killActiveChild(), mcpBridge?.close()]);
+      const processError = await settleProcessGroup(childProc?.pid).catch((error: unknown) => error);
       await stagedSkills?.cleanup();
       if (turnPrivateDir) {
         await rm(turnPrivateDir, { recursive: true, force: true }).catch(() => {});
@@ -1384,6 +1392,7 @@ export class ClaudeCodeCodingSession implements CodingSession {
       }
       this.settledPromises.delete(request.attemptId);
       resolveSettled();
+      if (processError) throw processError;
     }
   }
 

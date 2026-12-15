@@ -1,3 +1,5 @@
+import { Local3dOps } from "./host/local-3d-ops.js";
+import type { Local3dApi, Local3dWorkerStart } from "@pressmake/protocol";
 import { existsSync } from "node:fs";
 import { lstat, mkdir, readdir, readFile, realpath, rm } from "node:fs/promises";
 import path from "node:path";
@@ -528,6 +530,7 @@ export class StudioHost {
   private readonly maxVisualRefinementRounds?: number;
   private readonly visualCriticOutputLocale?: "en-US" | "zh-CN";
   private readonly blenderExecutor?: BlenderAssetExecutor;
+  private readonly local3d: Local3dOps;
   private readonly ownedBlenderExecutor?: LocalBlenderAssetExecutor;
   private readonly environmentAssetCompiler?: StudioHostOptions["environmentAssetCompiler"];
   private readonly slotAdoptionHandlerFactory?: StudioHostOptions["slotAdoptionHandlerFactory"];
@@ -766,6 +769,7 @@ export class StudioHost {
       getAssetProductionJobManager: () => this.getAssetProductionJobManager(),
     };
 
+    this.local3d = new Local3dOps(this.opsCtx, options);
     this.creatorSessionBridge = {
       assertWritable: (ctx) => {
         if (this.pruningCache || ctx.needsRepair || this.refreshBusyFlag(ctx) || this.activeTurnCtx ||
@@ -1456,6 +1460,7 @@ export class StudioHost {
       await this.closeProject();
     } finally {
       try {
+        await this.ownedBlenderExecutor?.drainProbes();
         this.ownedBlenderExecutor?.close();
       } catch {
         // ignore disposal errors
@@ -1463,6 +1468,18 @@ export class StudioHost {
       this.listeners.clear();
     }
   }
+
+  getLocal3dCapabilities(identity?: { projectId: string; sessionId: string }) {
+    return this.local3d.capabilities(identity);
+  }
+  checkLocal3dReference(req: Pick<Local3dWorkerStart, "projectId" | "sessionId" | "slotContext">) {
+    return this.local3d.checkReference(req);
+  }
+  startLocal3d(req: Local3dWorkerStart) { return this.local3d.start(req); }
+  readLocal3d(req: Parameters<Local3dApi["readLocal3d"]>[0]) { return this.local3d.read(req); }
+  cancelLocal3d(req: Parameters<Local3dApi["cancelLocal3d"]>[0]) { return this.local3d.cancel(req); }
+  discardLocal3d(req: Parameters<Local3dApi["discardLocal3d"]>[0]) { return this.local3d.discard(req); }
+  adoptLocal3d(req: Parameters<Local3dApi["adoptLocal3d"]>[0]) { return this.local3d.adopt(req); }
 
   prewarmBlenderCapabilities(): void {
     prewarmBlender(this.blenderExecutor);
@@ -1565,6 +1582,7 @@ export class StudioHost {
       delete ctx.activeCreationJob;
       await clearUiSkinPreviews(this.opsCtx, ctx);
     }
+    await this.local3d.close();
     this.activeMediaContext?.close();
     this.activeMediaContext = null;
     this.turnMedia = null;

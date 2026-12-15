@@ -186,6 +186,13 @@ export const IPC_CHANNELS = {
   processWorkspaceImage: "pressmake:processWorkspaceImage",
   checkWorkspacePixelArt: "pressmake:checkWorkspacePixelArt",
   synthesizeProceduralAudio: "pressmake:synthesizeProceduralAudio",
+  getLocal3dCapabilities: "pressmake:getLocal3dCapabilities",
+  startLocal3d: "pressmake:startLocal3d",
+  readLocal3d: "pressmake:readLocal3d",
+  cancelLocal3d: "pressmake:cancelLocal3d",
+  discardLocal3d: "pressmake:discardLocal3d",
+  adoptLocal3d: "pressmake:adoptLocal3d",
+  local3dProgress: "pressmake:local3dProgress",
   generateProcedural3DProp: "pressmake:generateProcedural3DProp",
   generateSfxAsset: "pressmake:generateSfxAsset",
   generateMusicAsset: "pressmake:generateMusicAsset",
@@ -971,6 +978,13 @@ export interface MainToWorkerRpcRequest {
     | "processWorkspaceImage"
     | "checkWorkspacePixelArt"
     | "synthesizeProceduralAudio"
+    | "checkLocal3dReference"
+    | "getLocal3dCapabilities"
+    | "startLocal3d"
+    | "readLocal3d"
+    | "cancelLocal3d"
+    | "discardLocal3d"
+    | "adoptLocal3d"
     | "generateProcedural3DProp"
     | "convertBlendToGlb"
     | "useAssetFromLibrary"
@@ -1144,7 +1158,10 @@ export interface VisualReviewRequest {
     slotLabel: string; role: "clean_gameplay" | "hud_overlay" | "action_burst" }[];
 }
 
+export type { Local3dApi } from "@pressmake/protocol";
 export type MainToWorkerMessage =
+  | { type: "cancel_local_3d_start"; rpcId: string }
+  | { type: "local_3d_model"; requestId: string; model?: import("@pressmake/protocol").Local3dModel }
   | { type: "visual_review_result"; requestId: string; diagnostic?: import("@pressmake/protocol").ReviewFailure; response?: { modelId: string; text: string } }
   | MainToWorkerRpcRequest
   | { type: "play_session_result"; runId: string; result: unknown }
@@ -1233,6 +1250,7 @@ export interface WorkerToMainAgentRun {
   playtestCandidateAvailable?: true;
   turnToken?: string;
   params: {
+    purpose?: "local-3d";
     toolSurface?: "unified" | "legacy";
     project: ProjectMeta;
     workspaceDir?: string;
@@ -1295,6 +1313,8 @@ export interface WorkerToMainReady {
 }
 
 export type WorkerToMainMessage =
+  | { type: "probe_local_3d_model"; requestId: string; jobId?: string }
+  | { type: "local_3d_progress"; progress: import("@pressmake/protocol").Local3dProgress }
   | VisualReviewRequest
   | { type: "cancel_visual_review"; requestId: string }
   | WorkerToMainReady

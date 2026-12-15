@@ -11,6 +11,8 @@ import type {
   PlaySessionBackend,
 } from "@pressmake/playtest/kernel";
 import {
+  Local3dReferenceCheckSchema, Local3dCapabilityRequestSchema, Local3dWorkerStartSchema, ReadLocal3dRequestSchema,
+  CancelLocal3dRequestSchema, DiscardLocal3dRequestSchema, AdoptLocal3dRequestSchema, type Local3dModel,
   PLAYTEST_SUITE_VERSION,
   type CodingRunResult,
   type CodingSession,
@@ -401,6 +403,9 @@ export function attachStudioHost(
         }
       : undefined;
 
+  const runningLocal3d = new Set<string>();
+  const starts = new Map<string, import("@pressmake/protocol").CancelLocal3dRequest>();
+  const modelProbes = new Map<string, (model?: Local3dModel) => void>();
   const pendingReviews = new Map<string, (response?: { modelId: string; text: string }, diagnostic?: ReviewFailure) => void>();
   const proxyCritic: VisualCriticModelAdapter = {
     modelId: "pending", requiresDualViewport: true,
@@ -454,9 +459,25 @@ export function attachStudioHost(
       : {}),
     ...(hasNativePlaySessions ? { playSessionManager: proxyPlaySessions } : {}),
     ...(libraryRoots ? { libraryRoots } : {}),
-    codingSessionFactory: ({ project, workspaceDir, initialSnapshot, turnToken, playSession, playtestCandidate, toolSurface, onStageReceipt, produceStageAsset }) => {
+    probeLocal3dModel: jobId => new Promise(resolve => {
+      const requestId = randomUUID();
+      modelProbes.set(requestId, model => {
+        modelProbes.delete(requestId);
+        resolve(model);
+      });
+      post({ type: "probe_local_3d_model", requestId, ...(jobId ? { jobId } : {}) });
+    }),
+    onLocal3dProgress: progress => {
+      if (["failed", "cancelled", "preview_ready"].includes(progress.stage)) {
+        runningLocal3d.delete(progress.jobId);
+        for (const [id, request] of starts) if (request.jobId === progress.jobId) starts.delete(id);
+      } else runningLocal3d.add(progress.jobId);
+      post({ type: "local_3d_progress", progress });
+    },
+    codingSessionFactory: ({ purpose, project, workspaceDir, initialSnapshot, turnToken, playSession, playtestCandidate, toolSurface, onStageReceipt, produceStageAsset }) => {
       let currentSnapshot: SessionSnapshot = initialSnapshot ?? makeInitialEmptySessionSnapshot();
       const activeRunIds = new Map<string, string>();
+      const settlements = new Map<string, Promise<void>>();
       const proxySession: CodingSession = {
         adapterKind: currentSnapshot.adapterKind,
         run(req, onEvent) {
@@ -490,7 +511,7 @@ export function attachStudioHost(
           };
           activeRunIds.set(req.attemptId, runId);
           const { signal: reqSignal, ...serializableReq } = req;
-          return new Promise<CodingRunResult>((resolve, reject) => {
+          const pending = new Promise<CodingRunResult>((resolve, reject) => {
             const onAbort = () => {
               post({ type: "cancel_agent_turn", runId });
             };
@@ -546,7 +567,7 @@ export function attachStudioHost(
                 project,
                 workspaceDir,
                 ...(toolSurface ? { toolSurface } : {}),
-                ...(!req.stageRouting || (refinement && currentSnapshot.creationStage &&
+                ...(purpose ? { purpose } : !req.stageRouting || (refinement && currentSnapshot.creationStage &&
                   (currentSnapshot.adapterKind === "codex-cli" || currentSnapshot.adapterKind === "acp-cli"))
                   ? { initialSnapshot: currentSnapshot } : {}),
                 request: serializableReq,
@@ -554,12 +575,16 @@ export function attachStudioHost(
               },
             });
           });
+          const settled = pending.then(() => {}, () => {});
+          settlements.set(req.attemptId, settled);
+          void settled.then(() => settlements.delete(req.attemptId));
+          return pending;
         },
         async cancel(attemptId) {
           const runId = activeRunIds.get(attemptId);
           if (runId) post({ type: "cancel_agent_turn", runId });
         },
-        async awaitSettled() {},
+        async awaitSettled(attemptId) { await settlements.get(attemptId); },
         async exportSnapshot() {
           return currentSnapshot;
         },
@@ -889,6 +914,18 @@ export function attachStudioHost(
           req.params as Parameters<StudioHost["synthesizeProceduralAudio"]>[0],
           { turnToken: req.id },
         );
+      case "checkLocal3dReference": return host.checkLocal3dReference(Local3dReferenceCheckSchema.parse(req.params));
+      case "getLocal3dCapabilities": return host.getLocal3dCapabilities(Local3dCapabilityRequestSchema.parse(req.params));
+      case "startLocal3d": {
+        const request = Local3dWorkerStartSchema.parse(req.params);
+        const result = host.startLocal3d(request);
+        if (runningLocal3d.has(result.jobId)) starts.set(req.id, { projectId: request.projectId, sessionId: request.sessionId, jobId: result.jobId });
+        return result;
+      }
+      case "readLocal3d": return host.readLocal3d(ReadLocal3dRequestSchema.parse(req.params));
+      case "cancelLocal3d": return host.cancelLocal3d(CancelLocal3dRequestSchema.parse(req.params));
+      case "discardLocal3d": return host.discardLocal3d(DiscardLocal3dRequestSchema.parse(req.params));
+      case "adoptLocal3d": return host.adoptLocal3d(AdoptLocal3dRequestSchema.parse(req.params));
       case "generateProcedural3DProp":
         return host.generateProcedural3DProp(
           req.params as Parameters<StudioHost["generateProcedural3DProp"]>[0],
@@ -1154,6 +1191,15 @@ export function attachStudioHost(
     const msg = event.data as MainToWorkerMessage;
     if (!msg || typeof msg !== "object") return;
 
+    if (msg.type === "cancel_local_3d_start") {
+      const job = starts.get(msg.rpcId);
+      if (job) void host.cancelLocal3d(job).catch(() => {});
+      return;
+    }
+    if (msg.type === "local_3d_model") {
+      modelProbes.get(msg.requestId)?.(msg.model);
+      return;
+    }
     if (msg.type === "visual_review_result") {
       pendingReviews.get(msg.requestId)?.(msg.response, msg.diagnostic);
       return;

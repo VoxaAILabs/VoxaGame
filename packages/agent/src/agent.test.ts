@@ -181,6 +181,33 @@ describe("@pressmake/agent — Pi SDK 1.3.0 isolated resources, tools, cancel, 5
     await expect(readFile(stagedPath!)).rejects.toMatchObject({ code: "ENOENT" });
   });
 
+  it("sends workshop inline images only with both metadata and adapter support", async () => {
+    const { faux, runtime, model } = await setupFauxPi();
+    const request = { attemptId: "local", mode: "text" as const, command: makeCmd("local", 1, "model"),
+      workspaceDir, userPrompt: "model", systemPrompt: "model", userAttachments: [{ id: "ref",
+        mediaType: "image/png" as const, dataUrl: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j7ioAAAAASUVORK5CYII=" }] };
+    let sent = 0;
+    faux.setResponses([({ messages }) => {
+      expect(JSON.stringify(messages)).not.toContain("read_file");
+      expect(JSON.stringify(messages), JSON.stringify(messages)).toContain('"type":"image"');
+      sent++;
+      return fauxAssistantMessage("ok");
+    }]);
+    for (const [metadata, native] of [[false, true], [true, false], [true, true]] as const) {
+      const session = new PiCodingSession({
+        cwd: workspaceDir, provider: "faux-pressmake", modelId: model.id, modelRuntime: runtime,
+        isolatedText: true, modelMetadata: { supportsImages: metadata }, retrySettings: { enabled: false },
+        model: { ...model, input: native ? ["text", "image"] : ["text"] },
+      });
+      if (metadata && native) {
+        const result = await session.run(request);
+        expect(result.finalText, result.errorMessage).toBe("ok");
+      }
+      else await expect(session.run(request)).rejects.toThrow(/Unverified inline/);
+    }
+    expect(sent).toBe(1);
+  });
+
   it("does not execute custom write tools while Pi is planning", async () => {
     const { faux, runtime, model } = await setupFauxPi();
     const output = path.join(workspaceDir, "unauthorized.txt");

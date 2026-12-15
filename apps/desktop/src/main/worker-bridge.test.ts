@@ -99,6 +99,55 @@ function makeFoxSlotPng(color: readonly [number, number, number, number]): Buffe
   return encodePngRgba({ width, height, rgba });
 }
 
+it("isolates local workshop cancellation from a concurrent main session across the actual utility port", async t => {
+  fixture.root = await mkdtemp(path.join(os.tmpdir(), "pm-local-worker-"));
+  fixture.attach = attachStudioHost;
+  const signals = new Map<string, AbortSignal>();
+  const progress: string[] = [];
+  const release = vi.fn();
+  let drained = false;
+  const runtime = {
+    releaseTurnPin: release, disposeAll: vi.fn(async () => {}),
+    probeLocal3dModel: async () => ({ activeModelLabel: "test", supportsInlineImages: false, modelDataLocality: "remote" }),
+    async runAgentTurn(params: MainAgentTurnRequest, emit: unknown, signal: AbortSignal) {
+      signals.set(params.turnToken!, signal);
+      if (params.purpose) {
+        expect(params.request.mode).toBe("text");
+        expect(params.initialSnapshot).toBeUndefined();
+        try { await untilAborted(signal); }
+        finally { await new Promise(resolve => setTimeout(resolve, 25)); drained = true; }
+      }
+      return untilAborted(signal);
+    },
+  } as unknown as DesktopAiRuntime;
+  const bridge = new StudioWorkerBridge({ workerEntryPath: "fixture", engineOptions: {}, aiRuntime: runtime,
+    playtest: { suiteVersion: PLAYTEST_SUITE_VERSION, async run() { throw new Error("unexpected"); } } });
+  bridge.onLocal3dProgress(ev => progress.push(ev.stage));
+  try {
+    await bridge.start();
+    const created = await bridge.call<StudioProjectSnapshot>("createProject", { name: "Isolated", engineId: "three-3d",
+      targetDir: path.join(fixture.root, "project"), skeletonId: "reedlight-post", autoBootstrapV1: false });
+    const identity = { projectId: created.project.projectId, sessionId: created.projectSessionId };
+    const caps = await bridge.call<import("@pressmake/protocol").Local3dCapabilities>("getLocal3dCapabilities", identity);
+    if (!caps.eligible) return t.skip();
+    const plan = bridge.call("submitPlanTurn", { projectId: identity.projectId, projectSessionId: identity.sessionId,
+      prompt: "continue", expectedRevision: 0, expectedCasVersion: 0, turnToken: "main" }).catch(error => error);
+    await vi.waitFor(() => expect(signals.has("main")).toBe(true), { timeout: 5000 });
+    const result = await bridge.call<import("@pressmake/protocol").StartLocal3dResult>("startLocal3d",
+      { ...identity, idempotencyKey: "first", category: "prop", prompt: "model" });
+    await vi.waitFor(() => expect(signals.has(result.jobId)).toBe(true), { timeout: 5000 });
+    expect(bridge.hasActiveCreationWork()).toBe(true);
+    await bridge.call("cancelLocal3d", { ...identity, jobId: result.jobId });
+    expect(drained).toBe(true);
+    expect(progress.at(-1)).toBe("cancelled");
+    expect(signals.get("main")!.aborted).toBe(false);
+    expect(release).toHaveBeenCalledWith(result.jobId);
+    await bridge.call("cancelActiveTurn", { projectId: identity.projectId, projectSessionId: identity.sessionId, turnToken: "main" });
+    await plan;
+    expect(bridge.hasActiveCreationWork()).toBe(false);
+  } finally { await bridge.stop(); await rm(fixture.root, { recursive: true, force: true }); }
+}, 60_000);
+
 it("cancels the Worker build by candidate run ID and binds concurrent planning RPCs to their own token", async () => {
   fixture.root = await mkdtemp(path.join(os.tmpdir(), "pressmake-worker-cancel-"));
   fixture.attach = attachStudioHost;

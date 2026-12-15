@@ -74,6 +74,7 @@ function tailThinkingSnippet(raw: string, maxLen = 280): string {
 }
 
 export interface PiCodingSessionOptions {
+  isolatedText?: boolean;
   cwd: string;
   provider: string;
   modelId: string;
@@ -307,6 +308,8 @@ export class PiCodingSession implements CodingSession {
       const emit = (event: RuntimeEvent) => onEvent?.(event);
 
       const settingsManager = SettingsManager.inMemory({
+        // Host has already re-encoded these. A second resize can silently omit an attachment.
+        ...(this.options.isolatedText ? { images: { autoResize: false } } : {}),
         ...(this.options.retrySettings ? { retry: this.options.retrySettings } : {}),
       });
 
@@ -613,7 +616,7 @@ export class PiCodingSession implements CodingSession {
         const stageImage = parseStageScreenshotImage(request.stageScreenshotDataUrl);
         if (stageImage) promptImages.push(stageImage);
         for (const att of userAttachments) {
-          const compact = downscalePngDataUrlForAi(att.dataUrl, 1280);
+          const compact = this.options.isolatedText ? att.dataUrl : downscalePngDataUrlForAi(att.dataUrl, 1280);
           const attImg = parseStageScreenshotImage(compact);
           if (attImg) {
             promptImages.push(attImg);
@@ -626,6 +629,10 @@ export class PiCodingSession implements CodingSession {
         }
       }
 
+      if (this.options.isolatedText && (mode !== "text" || request.skills || this.options.initialSnapshot ||
+          (userAttachments.length && (!this.options.modelMetadata?.supportsImages || promptImages.length !== userAttachments.length)))) {
+        throw new Error("Unverified inline image or invalid isolated request");
+      }
       const attachmentCaption = attachedNames.length
         ? `[Attached creator reference images (${attachedNames.length}): ${attachedNames.join(", ")}]`
         : "";
@@ -669,7 +676,7 @@ export class PiCodingSession implements CodingSession {
 
         // If the model hit maxTokens mid-write (`stopReason === "length"`), auto-continue up to 2 times
         // inside the same live session so unfinished files (e.g. `src/main.ts`) are never silently skipped!
-        for (let cont = 0; cont < 2; cont += 1) {
+        for (let cont = 0; !this.options.isolatedText && cont < 2; cont += 1) {
           if (attemptState.aborted || agentSettledAborted) break;
           const curLast = findLastAssistantMessage(session.messages);
           if (curLast?.stopReason !== "length") break;

@@ -1406,6 +1406,14 @@ if (isPlan) {
     expect(/[a-f0-9]{64}/.test(visible)).toBe(false);
   });
 
+  it("rejects workshop images before starting the text-only process", async () => {
+    const session = new ClaudeCodeCodingSession({ isolatedText: true });
+    await expect(session.run({ attemptId: "local", mode: "text", command: makeCmd("local", "brief"),
+      workspaceDir, privateTmpDir, userPrompt: "brief", systemPrompt: "text",
+      userAttachments: [{ id: "ref", mediaType: "image/png", dataUrl: makeTinyPngDataUrl() }] }))
+      .rejects.toThrow(/text-only/);
+  });
+
   it("isolates mode='text' with --tools \"\", no MCP bridge, no Plan Mode instructions, and no session resume", async () => {
     const script = path.join(tempRoot, "echo-text-mode.mjs");
     await writeFile(script, `

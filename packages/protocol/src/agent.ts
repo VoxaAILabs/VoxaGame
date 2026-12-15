@@ -740,6 +740,7 @@ export const AcpDiscoveryStatusSchema = z.object({
   supportsHttpMcp: z.boolean().default(false),
   supportsFork: z.boolean().default(false),
   supportsImages: z.boolean().default(false),
+  currentModelId: z.string().min(1).optional(),
   models: z.array(AcpModelInfoSchema).default([]),
   modes: z.array(z.string()).default([]),
   quotas: z.array(AcpQuotaGroupSchema).optional(),
@@ -761,6 +762,8 @@ export const CodexModelInfoSchema = z.object({
   displayName: z.string().min(1),
   reasoningEfforts: z.array(z.string()).default([]),
   serviceTiers: z.array(CodexModelServiceTierSchema).optional(),
+  supportsImages: z.boolean().optional(),
+  isDefault: z.boolean().optional(),
 });
 export type CodexModelInfo = z.infer<typeof CodexModelInfoSchema>;
 

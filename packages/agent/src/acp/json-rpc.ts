@@ -1,3 +1,4 @@
+import { settleProcessGroup } from "../settle-process-group.js";
 import { spawn, type ChildProcess } from "node:child_process";
 import { StringDecoder } from "node:string_decoder";
 import { redactMediaProviderText } from "../media-network.js";
@@ -461,6 +462,7 @@ export class AcpJsonRpcClient {
           await waitForClose(1_000);
         }
       }
+      await settleProcessGroup(this.child.pid);
       this.child.stdout?.destroy();
       this.child.stderr?.destroy();
     })();

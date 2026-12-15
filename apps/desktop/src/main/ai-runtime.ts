@@ -57,6 +57,7 @@ import {
 } from "./ai-runtime/probe-and-diagnostics.js";
 import {
   runDesktopAgentTurn,
+  resolveLocalChat, runLocalChat,
   collectConfiguredDesktopStageCandidates,
   resolveDesktopStageSessionTarget,
   type DesktopAgentTurnResult,
@@ -127,6 +128,7 @@ export class DesktopAiRuntime {
     account?: string | null;
     keyFingerprint?: string;
   }>();
+  private readonly local3dPins = new Map<string, string>();
   private readonly pinnedTurnSettings = new Map<string, PinnedTurnState>();
   private readonly codexAttempts = new Map<string, CodexAttemptEntry>();
   private readonly codexPool = new CodexServerPool();
@@ -248,7 +250,9 @@ export class DesktopAiRuntime {
     return this.disposal ??= Promise.allSettled([
       this.backgroundMediaJobs.disposeAll(),
       this.codexPool.disposeAll(),
+      this.ownedBlenderExecutor?.drainProbes(),
     ]).then(() => {
+      this.local3dPins.clear();
       this.pinnedTurnSettings.clear();
       this.reviewPins.clear();
       this.codexAttempts.clear();
@@ -384,6 +388,7 @@ export class DesktopAiRuntime {
 
   releaseTurnPin(turnToken?: string): void {
     if (!turnToken) return;
+    this.local3dPins.delete(turnToken);
     this.pinnedTurnSettings.delete(turnToken);
     for (const [key, attempt] of this.codexAttempts) {
       if (attempt.turnToken === turnToken) this.codexAttempts.delete(key);
@@ -539,6 +544,21 @@ export class DesktopAiRuntime {
     }
   }
 
+  private async localChatRoute(forceRefresh: boolean) {
+    return resolveLocalChat(await this.getSettings(), {
+      byokModelsCache: this.byokModelsCache, getAiSecret: id => this.getAiSecret(id),
+      probeCodex: () => this.probeCodex({ forceRefresh }),
+      probeClaudeCode: () => this.probeClaudeCode({ forceRefresh }),
+      probeAcpAgent: opts => this.probeAcpAgent({ ...opts, forceRefresh }),
+    });
+  }
+
+  async probeLocal3dModel(jobId?: string) {
+    const route = await this.localChatRoute(Boolean(jobId));
+    if (jobId && !this.disposal) this.local3dPins.set(jobId, route.fingerprint);
+    return route.info;
+  }
+
   async runAgentTurn(
     params: MainAgentTurnRequest,
     onEvent: (event: RuntimeEvent) => void,
@@ -547,6 +567,15 @@ export class DesktopAiRuntime {
     playtestCandidate?: UnifiedHostToolCallbacks["playtestCandidate"],
     stageRouting?: DesktopStageRoutingRequest,
   ): Promise<DesktopAgentTurnResult> {
+    if (params.purpose === "local-3d") {
+      try {
+        if (!params.turnToken || playSession || playtestCandidate || stageRouting) throw new Error("Invalid job");
+        const route = await this.localChatRoute(false);
+        const secrets = await this.collectAllStoredSecrets();
+        if (this.local3dPins.get(params.turnToken) !== route.fingerprint) throw new Error("Model changed");
+        return await runLocalChat(route, params, signal, secrets);
+      } catch { throw new Error("LOCAL_3D_MODEL_FAILED"); }
+    }
     const rawStage: CodingStageRoutingContext | undefined =
       params.stageRouting ?? params.request.stageRouting;
     const pin = rawStage?.jobId && rawStage.projectSessionId
