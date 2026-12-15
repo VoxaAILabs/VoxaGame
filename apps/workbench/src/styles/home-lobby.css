@@ -292,6 +292,10 @@
   flex-direction: column;
 }
 
+#appWindow #stage-more-settings-slot:empty {
+  display: none;
+}
+
 #appWindow #stage-more-settings-slot .pm-tb-settings-btn {
   width: 100%;
   height: 30px;
@@ -299,8 +303,6 @@
   padding: 0 9px;
   border-radius: 7px;
   border: 0;
-  background: transparent;
-  color: var(--pm-text-2, var(--hl-ink-2));
   display: flex;
   align-items: center;
   justify-content: flex-start;
@@ -308,11 +310,6 @@
   font-size: 12px;
   font-weight: 500;
   text-align: left;
-}
-
-#appWindow #stage-more-settings-slot .pm-tb-settings-btn:hover {
-  background: var(--pm-hover, rgba(255, 255, 255, 0.08));
-  color: var(--pm-text, var(--hl-ink));
 }
 
 #appWindow #stage-more-settings-slot .pm-settings-btn-label {

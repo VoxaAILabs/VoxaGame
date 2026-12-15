@@ -235,9 +235,9 @@ export class LiveGrowthOverlay {
     hud.classList.toggle("hidden", !visible);
     if (!visible) return;
     this.mute.setAttribute("aria-pressed", String(snap.autoMuted));
-    const label = snap.autoMuted ? tr("开启游戏声音", "Unmute game")
-      : snap.muteAwaitingGesture ? tr("点一下画面开启声音", "Click the stage for sound")
-        : tr("静音", "Mute game");
+    const label = snap.autoMuted ? tr("开启游戏声音", "Unmute Game")
+      : snap.muteAwaitingGesture ? tr("点一下画面开启声音", "Click the Stage for Sound")
+        : tr("静音", "Mute Game");
     if (this.mute.textContent !== label) this.mute.textContent = label;
   }
 

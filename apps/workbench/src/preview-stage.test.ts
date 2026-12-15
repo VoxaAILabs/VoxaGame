@@ -421,6 +421,24 @@ describe("createPreviewStage unified deferred prepare/settle handoff", () => {
     vi.stubGlobal("getComputedStyle", originalGetComputedStyle);
   });
 
+  it("leaves More expanded as focus enters the first visible action and clears expansion on close", () => {
+    const h = createPreviewStageHarness();
+    try {
+      const menu = (h.dom as unknown as Record<string, FakeElement>).stageMorePopover!;
+      const trigger = (h.dom as unknown as Record<string, FakeElement>).btnStageMore!;
+      const focus = vi.fn();
+      Object.assign(menu, { querySelectorAll: () => [
+        { getClientRects: () => [], focus: vi.fn() },
+        { getClientRects: () => [{}], focus },
+      ] });
+      h.previewStage.setStageMoreOpen(true);
+      expect(focus).toHaveBeenCalledOnce();
+      expect(trigger.getAttribute("aria-expanded")).toBe("true");
+      h.previewStage.setStageMoreOpen(false);
+      expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    } finally { h.stage.dispose(); }
+  });
+
   it("formats clear Chinese diagnostic notices for timeout and runtime failure rollbacks", () => {
     expect(formatDeferredPreviewFailureMessage(new Error("Candidate did not draw a ready frame"), true, true))
       .toContain("候选预览切换失败：新画面首帧加载超时");

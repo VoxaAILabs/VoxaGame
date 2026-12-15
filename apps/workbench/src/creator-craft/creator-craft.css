@@ -1140,6 +1140,21 @@ html[data-ui-mode="creator"] .chat-pane > .pane-header {
   color: var(--pm-text);
 }
 
+/* Focus can move into the popover or back to its trigger independently of hover. */
+#btn-stage-more[aria-expanded="true"] {
+  background: var(--pm-craft-tonal-btn-active);
+  color: var(--pm-text);
+}
+
+#btn-stage-more[aria-expanded="false"] {
+  background: transparent;
+  transition-property: color;
+}
+
+#btn-stage-more[aria-expanded="false"]:hover:not(:disabled) {
+  color: color-mix(in srgb, var(--pm-text-2), var(--pm-text));
+}
+
 .stage-hud-actions > #btn-record-clip.is-recording {
   background: rgba(248, 113, 113, 0.16);
   color: #fca5a5;
@@ -1220,12 +1235,19 @@ html[data-ui-mode="creator"] .chat-pane > .pane-header {
   padding-inline: 9px;
   border-radius: 7px;
   font-size: 12px;
+}
+
+.stage-more-popover button:not(.is-confirming) {
   color: var(--pm-text);
   opacity: 0.86;
 }
 
-.stage-more-popover .quiet-btn:hover:not(:disabled) {
-  opacity: 1;
+.stage-more-popover button:disabled {
+  opacity: 0.42;
+  cursor: default;
+}
+
+.stage-more-popover button:hover:not(:disabled):not(.is-confirming) {
   background: var(--pm-craft-tonal-btn-hover);
 }
 

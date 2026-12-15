@@ -259,7 +259,7 @@ export const STAGE_EN_US: Readonly<Record<keyof typeof STAGE_ZH_CN, string>> = {
   "stage.desktopViewBtn": "Desktop View",
   "stage.aspectToggleTitle": "Toggle Desktop 16:9 / Mobile Portrait 9:16",
   "stage.fullscreenTitle": "Fullscreen Playtest (Esc to exit)",
-  "stage.fullscreenAria": "Fullscreen playtest",
+  "stage.fullscreenAria": "Fullscreen Playtest",
   "stage.moreErrTitle": "Runtime errors",
   "stage.moreWarnTitle": "Runtime warnings",
 

@@ -991,6 +991,9 @@ describe("LiveGrowthController stage HUD, bubbles, audio audition & milestone ti
     setActiveWorkbenchLocale("en-US");
     h.ctrl.refreshLocale?.();
     expect(timelineEl.textContent + hudEl.textContent).not.toMatch(/[一-鿿]/);
+    expect(hudEl.textContent).toBe("Unmute Game");
+    h.ctrl.setAutoMuted(false);
+    expect(hudEl.textContent).toBe("Mute Game");
     setActiveWorkbenchLocale("zh-CN");
     h.ctrl.dispose();
   });
@@ -1350,6 +1353,15 @@ describe("LiveGrowthController stage HUD, bubbles, audio audition & milestone ti
 });
 
 describe("live-growth.css Apple HIG & macOS Craft hygiene", () => {
+  it("hides preview-only More actions and empty groups together while keeping recording controls outside the menu independent", async () => {
+    const css = await readFile(new URL("./live-growth.css", import.meta.url), "utf8");
+    const empty = css.slice(css.indexOf('.stage-pane:not([data-has-preview="true"])')).split("}")[0]!;
+    expect(empty).toContain(".stage-more-popover > :is(");
+    for (const selector of [".pm-lg-tools", "#btn-more-annotate", "#btn-capture-cover", "#btn-record-clip",
+      "#btn-aspect-toggle", ".stage-more-sep"]) expect(empty).toContain(selector);
+    expect(empty).toContain("display: none");
+  });
+
   it("uses frosted glass, dark+light theme parity, tabular-nums, and zero neon purple glows", async () => {
     const css = await readFile(new URL("./live-growth.css", import.meta.url), "utf8");
     expect(css).toContain("backdrop-filter: blur(24px) saturate(180%)");
@@ -2236,7 +2248,7 @@ describe("Wave 3D deep creation stage timeline — observable events, pause/resu
 
     // 4. Click Stop Refining -> IPC ACK cancels job and refreshes UI
     const stopBtn = findActionBtn("deep-stage-stop");
-    expect(stopBtn?.textContent).toBe(saved ? "Stop refining (keep v1)" : "Stop creating (this draft is unsaved)");
+    expect(stopBtn?.textContent).toBe(saved ? "Stop Refining (keep v1)" : "Stop Creating (this draft is unsaved)");
     stopBtn!.click();
     expect(cancelCreationJob).not.toHaveBeenCalled();
     expect(stopBtn!.classList.contains("is-confirming")).toBe(true);

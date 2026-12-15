@@ -11,7 +11,7 @@ import {
 } from "./creator-craft/index.js";
 import { getSelectedObjectAssetSlot, getSelectedObjectTuningKeys } from "./creator-flow.js";
 import { el } from "./dom.js";
-import { tr } from "./i18n/runtime-locale.js";
+import { tr, tt } from "./i18n/runtime-locale.js";
 import { createSlotAdoptionController } from "./slot-adoption/index.js";
 import { SingleStageController } from "./stage-controller.js";
 import { StageClipRecorder, type StageClip, type StageClipFrameSessionAdapter } from "./stage-recorder.js";
@@ -1410,7 +1410,7 @@ export function createPreviewStage(context: PreviewStageContext) {
     dom.btnAspectToggle.classList.toggle("active", portrait);
     const aspectLabel = dom.btnAspectToggle.querySelector(".stage-hud-btn-label");
     if (aspectLabel) {
-      aspectLabel.textContent = portrait ? tr("桌面视角", "Desktop") : tr("手机视角", "Mobile");
+      aspectLabel.textContent = tt(portrait ? "stage.desktopViewBtn" : "stage.mobileViewBtn");
     }
     dom.diagStagePresetSelect.value = preset;
   }
