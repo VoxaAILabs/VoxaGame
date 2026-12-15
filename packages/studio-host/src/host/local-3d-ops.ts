@@ -23,15 +23,15 @@ import {
 } from "@pressmake/protocol";
 import { sha256Hex } from "@pressmake/protocol/node";
 import {
-  assertNoSymlinkPath,
+  assertNoSymlinkPath, buildActorContractFromInspection, buildWheelFitFromDetectedNodes,
   createRestrictedWorkspaceOps, createTempWorkspace, inspectGlbBufferAsync, inspectGlbRigMetadata,
   local3dPermissionDigest, openSourceSnapshotForCommit,
   prepareLocal3dReference, readRegularFileBounded, resolveHealthyTempDir,
-  validateActorContractFile, type ActorContractFile,
+  validateActorContractFile, type ActorContractFile, type GlbInspectionReport,
 } from "@pressmake/core";
 import { evaluateModelSlotFit } from "../model-slot-fit.js";
 import type { OpenProjectSession, StudioHostOpsContext, StudioHostOptions } from "./types.js";
-import { runVerifiedAssetWriteOp } from "./asset-ops.js";
+import { modelClipNames, runVerifiedAssetWriteOp } from "./asset-ops.js";
 import {
   applyParamOverridesToLibraryParams, buildEditableParamsFromLibrary,
   checkReceipt, GLB_LIMIT, inferLocal3dCategory, inspectCandidate, isWorkshopScriptCompatible,
@@ -89,9 +89,11 @@ type IssuedSlotUndoRecord = {
   readonly sessionId: string;
   readonly ctx: OpenProjectSession;
   readonly epoch: number;
+  readonly candidateId: string;
   readonly slotId: string;
   readonly targetRelPath: string;
   readonly previousSourceRev: string;
+  readonly replacedSourceRev: string;
   readonly previousGlbSha256: string;
   readonly replacedGlbSha256: string;
   readonly replacedFiles: ReadonlyArray<{
@@ -260,6 +262,40 @@ const paths = (asset: string) => ({
   glb: "assets/models/" + asset + "-v1.glb",
 });
 const commandId = (asset: string) => "studio-local3d-" + asset;
+
+function retainsSlotAnimations(before: Buffer, after: Buffer, required: readonly string[] = []): boolean {
+  const names = new Set(modelClipNames(after));
+  return [...modelClipNames(before), ...required].every(name => names.has(name));
+}
+
+function rebuildSlotActor(
+  previous: ActorContractFile, bytes: Buffer, hash: string, inspection: GlbInspectionReport,
+): ActorContractFile {
+  const rig = inspectGlbRigMetadata(bytes, previous.role, inspection);
+  const bounds = inspection.bounds;
+  const wheelFit = previous.role === "vehicle_prop" && rig.wheelBounds && bounds
+    ? buildWheelFitFromDetectedNodes({
+        glbSha256: hash, source: "glb-wheel-nodes", wheels: rig.wheelBounds,
+        vehicleCenter: [
+          (bounds.min[0] + bounds.max[0]) / 2,
+          (bounds.min[1] + bounds.max[1]) / 2,
+          (bounds.min[2] + bounds.max[2]) / 2,
+        ],
+      })
+    : undefined;
+  const next = buildActorContractFromInspection({
+    actorId: previous.actorId, role: previous.role, stylePreset: previous.stylePreset,
+    sourceGlbPath: previous.sourceGlbPath, sourceGlbSha256: hash, targetHeightMeters: previous.heightMeters,
+    inspection, ...rig,
+    ...(wheelFit ? { wheelFit } : {}),
+    ...(previous.styleMode ? { styleMode: previous.styleMode } : {}),
+    ...(previous.facingYawDeg !== undefined ? { facingYawDeg: previous.facingYawDeg } : {}),
+    ...(previous.clipMap ? { clipMap: previous.clipMap } : {}),
+    ...(previous.socketMap ? { socketMap: previous.socketMap } : {}),
+  });
+  if (previous.readyForAnimation && !next.readyForAnimation) throw new Error("PREVIEW_NOT_ADOPTABLE");
+  return next;
+}
 
 export function local3dCapabilities(report: BlenderCapabilityReport | undefined, model: Local3dModel,
   blocked: boolean): Local3dCapabilities {
@@ -2452,6 +2488,7 @@ export class Local3dOps {
           ? await inspectGlbBufferAsync(beforeBytes, { signal: ac.signal, maxFileBytes: GLB_LIMIT }).catch(() => null)
           : null;
 
+        if (beforeBytes && !beforeInspection) addIssue("intake_not_eligible");
         const beforeWheels = beforeBytes && beforeInspection
           ? inspectGlbRigMetadata(beforeBytes, "vehicle_prop", beforeInspection).wheelNodes.length
           : undefined;
@@ -2460,7 +2497,7 @@ export class Local3dOps {
         // Strictly enforce M1: movable/articulated slots NEVER accept non-articulated/static replacements.
         if (stats.intake.issues.includes("missing-independent-wheels") ||
             ((state.category === "vehicle" || (beforeWheels !== undefined && beforeWheels >= 2)) &&
-              afterWheels < Math.max(2, Math.min(4, beforeWheels ?? 2)))) {
+              afterWheels < Math.max(2, beforeWheels ?? 2))) {
           addIssue("missing_independent_wheels");
         }
         if (stats.intake.issues.includes("missing-humanoid-rig") ||
@@ -2474,7 +2511,8 @@ export class Local3dOps {
           ? (beforeInspection.playableAnimationCount ?? beforeInspection.animationCount)
           : 0;
         const afterAnimCount = afterInspection.playableAnimationCount ?? afterInspection.animationCount;
-        if (beforeAnimCount > 0 && afterAnimCount < beforeAnimCount) {
+        if (afterAnimCount < beforeAnimCount ||
+            (beforeBytes && beforeInspection?.animationCount && !retainsSlotAnimations(beforeBytes, candidateBytes))) {
           addIssue("missing_required_animations");
         }
         if (stats.intake.issues.includes("triangle-budget")) addIssue("triangle_budget");
@@ -2489,7 +2527,8 @@ export class Local3dOps {
             slotLabel: slot.label,
             adoptedPath: slot.adoptedPath,
           });
-          if (fit.status === "rejected") {
+          // The committed GLB must be byte-identical to the preview. No normalization runs later.
+          if (fit.status === "rejected" || fit.needsNormalization) {
             addIssue(fit.reasons.includes("triangle_budget") ? "triangle_budget" : "bounds_aspect_mismatch");
           }
           if (beforeInspection.pivotGrounded && !stats.grounded) {
@@ -2524,7 +2563,7 @@ export class Local3dOps {
           ...(stats.pose ? { pose: stats.pose } : {}),
         };
 
-        this.check(j, ac.signal);
+        if (this.check(j, ac.signal).sourceRev !== sourceRev) addIssue("source_rev_mismatch");
         if (issues.length === 0 && slot) {
           const issued = this.issueSlotPreviewToken({
             projectId: req.projectId,
@@ -2621,7 +2660,7 @@ export class Local3dOps {
           previewEntry.rootGlbSha256 !== j.rootTarget.glbSha256) {
         throw new Error("INVALID_SLOT_PREVIEW_TOKEN");
       }
-      if (j.adopted) return j.adopted;
+      if (j.adopted) throw new Error("PREVIEW_NOT_ADOPTABLE");
       const slotPolicy = baseline(ctx, { slotContext: { slotId: previewEntry.slotId } }, j.inheritedReference, [previewEntry.slotId]);
       if (slotPolicy.policy !== previewEntry.policyDigest) {
         throw new Error("POLICY_CHANGED");
@@ -2633,20 +2672,6 @@ export class Local3dOps {
         j.conflicted = true;
         throw new Error("LOCAL_3D_CAS_CONFLICT");
       }
-      // Fast-fail disk drift pre-check before runVerifiedAssetWriteOp (which also re-checks inside the exclusive tx).
-      {
-        const preDiskOps = createRestrictedWorkspaceOps(ctx.canonicalWorkspaceDir, { maxFileBytes: GLB_LIMIT });
-        try {
-          const liveTarget = await preDiskOps.readBytes(previewEntry.targetRelPath, { maxFileBytes: GLB_LIMIT });
-          if (sha256Hex(liveTarget) !== previewEntry.rootGlbSha256) {
-            throw new Error("SLOT_TARGET_CONFLICT");
-          }
-        } catch (err) {
-          if (err instanceof Error && err.message === "SLOT_TARGET_CONFLICT") throw err;
-          throw new Error("SLOT_TARGET_CONFLICT");
-        }
-      }
-
       const replaceAssetId = "local-" + state.candidateId.replaceAll("-", "");
       const suite = paths(replaceAssetId);
       const slotRecordRel = workshopSlotReplaceRelPath(previewEntry.slotId);
@@ -2680,6 +2705,13 @@ export class Local3dOps {
       j.adopting = true;
       let replaceStageError: Error | null = null;
       try {
+        // Reserve the candidate before the first await, including the disk preflight.
+        const disk = createRestrictedWorkspaceOps(ctx.canonicalWorkspaceDir, { maxFileBytes: GLB_LIMIT });
+        const liveTarget = await disk.readBytes(targetRelPath, { maxFileBytes: GLB_LIMIT }).catch(() => null);
+        if (!liveTarget || sha256Hex(liveTarget) !== previewEntry.rootGlbSha256) throw new Error("SLOT_TARGET_CONFLICT");
+        if (previewEntry.expiresAt <= Date.now() || !this.slotPreviewTokens.has(previewEntry.token)) {
+          throw new Error("SLOT_PREVIEW_EXPIRED");
+        }
         const result = await runVerifiedAssetWriteOp<StagedSlotReplaceEvidence>(this.host, {
           projectId: req.projectId, projectSessionId: req.sessionId, expectedRevision: req.expectedRevision,
           expectedCasVersion: req.expectedCasVersion, turnToken: "local-3d-write-" + req.writeToken,
@@ -2735,7 +2767,9 @@ export class Local3dOps {
               sha256Hex(wsManifestBytes) !== snapManifestEntry.sha256Hex) {
             throw new Error("SLOT_TARGET_CONFLICT");
           }
-          const manifest = AssetsManifestSchema.parse(JSON.parse(wsManifestBytes.toString("utf8")));
+          // Validate ownership with the schema, but keep extensions and absent optional fields intact.
+          const rawManifest = JSON.parse(wsManifestBytes.toString("utf8")) as { slots: Record<string, unknown>[] };
+          const manifest = AssetsManifestSchema.parse(rawManifest);
           const matchingSlots = manifest.slots.filter(
             s => s.adoptedPath.toLowerCase() === targetRelPath.toLowerCase(),
           );
@@ -2753,7 +2787,7 @@ export class Local3dOps {
           const afterWheels = state.stats?.intake.actual.wheelNodes ?? 0;
           if ((state.category === "vehicle" || beforeWheels >= 2) &&
               (state.stats?.intake.issues.includes("missing-independent-wheels") ||
-                afterWheels < Math.max(2, Math.min(4, beforeWheels)))) {
+                afterWheels < Math.max(2, beforeWheels))) {
             throw new Error("PREVIEW_NOT_ADOPTABLE");
           }
           if ((beforeInspect.hasSkinningAttributes && !afterInspect.hasSkinningAttributes) ||
@@ -2765,8 +2799,8 @@ export class Local3dOps {
             ? `pressmake-host-library:${recipe.recipeId}:v1`
             : "Original asset generated via local Blender";
           const nextManifest = {
-            ...manifest,
-            slots: manifest.slots.map(s => s.slotId === previewEntry.slotId
+            ...rawManifest,
+            slots: rawManifest.slots.map(s => s.slotId === previewEntry.slotId
               ? {
                   ...s,
                   adoptedHash: recipe.glbHash,
@@ -2782,28 +2816,30 @@ export class Local3dOps {
           const nextManifestBytes = Buffer.from(nextManifestText, "utf8");
           const nextManifestHash = sha256Hex(nextManifestBytes);
 
-          // Update bound .actor.json sidecar if present and bound to previous GLB hash so it remains consistent.
+          // Geometry-derived fields (including wheelFit) must be bound to the new GLB.
           let updatedActorJson: string | undefined;
           let updatedActorHash: string | undefined;
           const prevActorEntry = prevSnap.files.find(f => f.path === actorRelPath);
           if (prevActorEntry) {
+            let parsedActor: ActorContractFile;
             try {
               const prevActorBytes = await wsOps.readBytes(actorRelPath, { maxFileBytes: 2 * 1024 * 1024, signal });
-              if (sha256Hex(prevActorBytes) === prevActorEntry.sha256Hex) {
-                const parsedActor = validateActorContractFile(JSON.parse(prevActorBytes.toString("utf8")));
-                if (parsedActor.sourceGlbPath === targetRelPath &&
-                    parsedActor.sourceGlbSha256.toLowerCase() === previewEntry.rootGlbSha256) {
-                  const nextActor = validateActorContractFile({
-                    ...parsedActor,
-                    sourceGlbSha256: recipe.glbHash,
-                  });
-                  updatedActorJson = `${JSON.stringify(nextActor, null, 2)}\n`;
-                  updatedActorHash = sha256Hex(Buffer.from(updatedActorJson, "utf8"));
-                }
-              }
+              if (sha256Hex(prevActorBytes) !== prevActorEntry.sha256Hex) throw new Error("SLOT_TARGET_CONFLICT");
+              parsedActor = validateActorContractFile(JSON.parse(prevActorBytes.toString("utf8")));
             } catch {
-              // Ignore unrelated or invalid .actor.json files.
+              signal.throwIfAborted();
+              throw new Error("SLOT_TARGET_CONFLICT");
             }
+            if (parsedActor.sourceGlbPath !== targetRelPath ||
+                parsedActor.sourceGlbSha256.toLowerCase() !== previewEntry.rootGlbSha256) {
+              throw new Error("SLOT_TARGET_CONFLICT");
+            }
+            if (parsedActor.clipMap && !retainsSlotAnimations(wsTargetBytes, candidateBytes, Object.values(parsedActor.clipMap))) {
+              throw new Error("PREVIEW_NOT_ADOPTABLE");
+            }
+            const nextActor = rebuildSlotActor(parsedActor, candidateBytes, recipe.glbHash, afterInspect);
+            updatedActorJson = `${JSON.stringify(nextActor, null, 2)}\n`;
+            updatedActorHash = sha256Hex(Buffer.from(updatedActorJson, "utf8"));
           }
 
           const prevHadSlotRecord = prevSnap.files.some(f => f.path === slotRecordRel);
@@ -2894,19 +2930,21 @@ export class Local3dOps {
           return { committed: false, workspaceSyncPending: false };
         }
         this.slotPreviewTokens.delete(previewEntry.token);
-        const undoRecord = this.issueSlotUndoRecord({
+        const undoRecord = result.assetResult && result.revision ? this.issueSlotUndoRecord({
           projectId: req.projectId,
           sessionId: req.sessionId,
           ctx,
           epoch: sync.workerEpoch,
+          candidateId: previewEntry.candidateId,
           slotId: previewEntry.slotId,
           targetRelPath,
           previousSourceRev: previewEntry.sourceRev,
+          replacedSourceRev: result.revision.sourceRev,
           previousGlbSha256: previewEntry.rootGlbSha256,
           replacedGlbSha256: recipe.glbHash,
-          replacedFiles: result.assetResult?.replacedFiles ?? [],
-        });
-        return j.adopted = {
+          replacedFiles: result.assetResult.replacedFiles,
+        }) : undefined;
+        j.adopted = {
           committed: true,
           workspaceSyncPending: Boolean(result.workspaceSyncPending),
           ...(result.revision ? { revision: result.revision.revision } : {}),
@@ -2915,8 +2953,8 @@ export class Local3dOps {
           sha256: recipe.glbHash,
           disposition: "replace_slot",
           replacedSlotId: previewEntry.slotId,
-          undoToken: undoRecord.token,
         };
+        return undoRecord ? { ...j.adopted, undoToken: undoRecord.token } : j.adopted;
       } finally {
         j.adopting = false;
       }
@@ -2926,6 +2964,7 @@ export class Local3dOps {
         !(req.saveAsStatic ? state.staticAdoptable : state.adoptable)) {
       throw new Error("PREVIEW_NOT_ADOPTABLE");
     }
+    if (j.adopted?.disposition === "replace_slot") throw new Error("PREVIEW_NOT_ADOPTABLE");
     if (j.adopted) return j.adopted;
     if (j.adopting || ctx.activeCreationJob || ctx.backgroundReview || sync.activeAttemptId || sync.pendingSyncSourceRev ||
         sync.syncedCasVersion !== sync.casVersion) throw new Error("PROJECT_BUSY");
@@ -3022,26 +3061,18 @@ export class Local3dOps {
     if ((sync.previewRev ?? 0) !== req.expectedRevision || sync.casVersion !== req.expectedCasVersion) {
       throw new Error("LOCAL_3D_CAS_CONFLICT");
     }
-    if (!sourceRev) throw new Error("UNDO_TARGET_CONFLICT");
-    // Fast-fail disk drift pre-check before runVerifiedAssetWriteOp (which also re-checks inside the exclusive tx).
-    {
-      const preDiskOps = createRestrictedWorkspaceOps(ctx.canonicalWorkspaceDir, { maxFileBytes: GLB_LIMIT });
-      for (const item of record.replacedFiles) {
-        try {
-          const liveBytes = await preDiskOps.readBytes(item.relPath, { maxFileBytes: GLB_LIMIT });
-          if (sha256Hex(liveBytes) !== item.expectedCurrentSha256) {
-            throw new Error("UNDO_TARGET_CONFLICT");
-          }
-        } catch (err) {
-          if (err instanceof Error && err.message === "UNDO_TARGET_CONFLICT") throw err;
-          throw new Error("UNDO_TARGET_CONFLICT");
-        }
-      }
-    }
-
+    if (!sourceRev || sourceRev !== record.replacedSourceRev) throw new Error("UNDO_TARGET_CONFLICT");
     record.undoing = true;
     let undoStageError: Error | null = null;
     try {
+      const preDiskOps = createRestrictedWorkspaceOps(ctx.canonicalWorkspaceDir, { maxFileBytes: GLB_LIMIT });
+      for (const item of record.replacedFiles) {
+        const liveBytes = await preDiskOps.readBytes(item.relPath, { maxFileBytes: GLB_LIMIT }).catch(() => null);
+        if (!liveBytes || sha256Hex(liveBytes) !== item.expectedCurrentSha256) {
+          throw new Error("UNDO_TARGET_CONFLICT");
+        }
+      }
+      if (record.expiresAt <= Date.now()) throw new Error("UNDO_TOKEN_EXPIRED");
       type StagedUndoEvidence = {
         readonly expectedRestoredHashes: ReadonlyArray<{ readonly relPath: string; readonly sha256Hex: string }>;
         readonly expectedRemovedPaths: readonly string[];
@@ -3056,7 +3087,7 @@ export class Local3dOps {
         try {
         const latest = baseline(ctx, { slotContext: { slotId: record.slotId } }, false, [record.slotId]);
         if (latest.sync.workerEpoch !== record.epoch) throw new Error("SESSION_CHANGED");
-        if (!latest.sourceRev) throw new Error("UNDO_TARGET_CONFLICT");
+        if (latest.sourceRev !== record.replacedSourceRev) throw new Error("UNDO_TARGET_CONFLICT");
 
         const currentSnap = await ctx.store.openSourceSnapshot(latest.sourceRev);
         const prevSnap = await ctx.store.openSourceSnapshot(record.previousSourceRev);

@@ -1230,6 +1230,19 @@ describe("Workbench LAN Mobile QR Modal & 3D Assets Workshop UX", () => {
     await p.locator("#ai-3d-prompt-input").fill("");
     await expect.poll(() => intentHint.isVisible()).toBe(false);
 
+    // The resumed cloud preview must not inherit the previously selected project file.
+    const cloudTitle = await p.locator("#studio3d-viewport-title").innerText();
+    expect(cloudTitle).not.toContain("胖胖熊");
+    await p.locator("#ai-3d-prompt-input").fill("把这个模型优化得更精致一些");
+    await p.locator("#btn-ai-3d-generate").click();
+    await p.locator("#studio3d-referential-guard").waitFor({ state: "visible" });
+    expect(await p.locator("#studio3d-ref-guard-text").innerText()).toContain(cloudTitle);
+    expect(await p.locator("#btn-studio3d-ref-guard-visual-remake").isVisible()).toBe(true);
+    expect(await p.locator("#btn-studio3d-ref-guard-refine").isVisible()).toBe(false);
+    await p.locator('#studio3d-shelf-list [data-rel-path="assets/models/char_bear.glb"]').click();
+    await p.locator("#studio3d-referential-guard").waitFor({ state: "hidden" });
+    expect(await p.locator("#studio3d-viewport-title").innerText()).toBe("胖胖熊");
+
     // Referential edit prompt on non-editable project model triggers one-time confirmation guard without calling AI,
     // offering explicit visual remake, send to chat, create from description, and cancel.
     await p.locator("#ai-3d-prompt-input").fill("把这个模型优化得更精致一些");

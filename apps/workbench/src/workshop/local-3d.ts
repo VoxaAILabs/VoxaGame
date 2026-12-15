@@ -130,6 +130,7 @@ export type Studio3dIntentState =
 
 export interface Studio3dReferentialGuardState {
   readonly prompt: string;
+  readonly viewedKey: string;
   readonly targetTitle: string;
   readonly targetRelPath?: string;
   readonly targetEditable: boolean;
@@ -178,7 +179,7 @@ export interface Local3dWorkshopHooks {
   loadModelIntoInlineViewport(model: Studio3dActiveModel): void;
   clearInlineStudio3dViewport(): void;
   setViewportOrigin?(origin: string): void;
-  captureStageReferenceFrame?(): string | null;
+  captureStageReferenceFrame?(viewedKey: string): string | null;
   renderStudio3dShelf(): void;
   syncStudio3dViewportControls(): void;
   closeStudio3dPopovers(id?: Studio3dPopoverId, opts?: { readonly restoreFocus?: boolean }): void;
@@ -2090,6 +2091,9 @@ export function createLocal3dWorkshopController(
 
     const sourceTarget = isSupported() ? buildSourceRefEditTarget(res, normalized, title, rememberedCat) : null;
     const editable = Boolean(sourceTarget);
+    if (pendingReferentialGuard?.targetRelPath === normalized) {
+      pendingReferentialGuard = { ...pendingReferentialGuard, targetEditable: editable };
+    }
     viewedAsset = {
       kind: "workspace-file",
       relPath: normalized,
@@ -2155,6 +2159,17 @@ export function createLocal3dWorkshopController(
     hooks.syncAi3dPromptLimit();
   }
 
+  function handleCloudPreviewSelected(title: string, operationId: string): void {
+    modelSourceResolveSeq++;
+    viewedAsset = { kind: "cloud-preview", title, operationId };
+    pendingReferentialGuard = null;
+    confirmedReferentialBypass = null;
+    pendingSwitchOffer = null;
+    boundaryNoticeTarget = null;
+    if (intentState.mode === "refine" && !hasUnsentDraft()) exitEditMode();
+    else render();
+  }
+
   function handleWorkspaceModelSelected(
     relPath: string,
     options?: { readonly title?: string; readonly userInitiated?: boolean },
@@ -2168,7 +2183,9 @@ export function createLocal3dWorkshopController(
 
     const normalized = relPath.replace(/\\/g, "/").replace(/^(?:\.\/|\/)+/, "");
     const title = options?.title?.trim() || formatStudio3dDisplayName(normalized);
-    const fallbackEditable = isSupported() && isSavedLocal3dAssetPath(normalized);
+    const snap = projectState.snapshot;
+    const hasResolveIpc = Boolean(snap && typeof desktop.resolveModelSource === "function");
+    const fallbackEditable = !hasResolveIpc && isSupported() && isSavedLocal3dAssetPath(normalized);
     const userInitiated = options?.userInitiated ?? true;
     const resolveSeq = ++modelSourceResolveSeq;
     const gen = sessionGeneration;
@@ -2185,12 +2202,10 @@ export function createLocal3dWorkshopController(
     pendingSwitchOffer = null;
     boundaryNoticeTarget = null;
 
-    const snap = projectState.snapshot;
     const rememberedCat = snap
       ? savedAssetCategories.get(`${snap.project.projectId}:${normalized}`)
       : undefined;
     const draftPresent = hasUnsentDraft();
-    const hasResolveIpc = Boolean(snap && typeof desktop.resolveModelSource === "function");
 
     if (!userInitiated) {
       // Automatic initial selection or background refresh NEVER auto-enters Refine mode.
@@ -2204,7 +2219,7 @@ export function createLocal3dWorkshopController(
       }
       render();
       hooks.syncAi3dPromptLimit();
-    } else if (fallbackEditable && !hasResolveIpc) {
+    } else if (fallbackEditable) {
       const target: Local3dEditTarget = {
         kind: "saved-asset",
         assetRelPath: normalized,
@@ -2263,7 +2278,7 @@ export function createLocal3dWorkshopController(
           ) {
             return;
           }
-          applyResolvedWorkspaceModelSource(res, normalized, title, userInitiated, rememberedCat);
+          applyResolvedWorkspaceModelSource(res, normalized, title, viewedAsset.userSelected, rememberedCat);
         })
         .catch(() => {
           if (
@@ -2275,25 +2290,9 @@ export function createLocal3dWorkshopController(
           ) {
             return;
           }
-          // Graceful fallback when resolveModelSource fails (e.g. legacy host or transient error)
-          if (userInitiated) {
-            if (fallbackEditable) {
-              const target: Local3dEditTarget = {
-                kind: "saved-asset",
-                assetRelPath: normalized,
-                ...(rememberedCat ? { category: rememberedCat } : {}),
-                title,
-              };
-              if (!hasUnsentDraft()) {
-                stashCurrentDraft();
-                intentState = { mode: "refine", target };
-                dom.ai3dPromptInput.value = refineDrafts.get(editTargetKey(target)) ?? "";
-              } else {
-                pendingSwitchOffer = target;
-              }
-            } else {
-              boundaryNoticeTarget = { title, relPath: normalized };
-            }
+          // A failed provenance check cannot grant edit access based on a filename.
+          if (viewedAsset.userSelected) {
+            boundaryNoticeTarget = { title, relPath: normalized };
             render();
             hooks.syncAi3dPromptLimit();
           }
@@ -2341,7 +2340,7 @@ export function createLocal3dWorkshopController(
         return;
       }
     }
-    if (!isSavedLocal3dAssetPath(normalized)) return;
+    if (typeof desktop.resolveModelSource === "function" || !isSavedLocal3dAssetPath(normalized)) return;
     const target: Local3dEditTarget = {
       kind: "saved-asset",
       assetRelPath: normalized,
@@ -2438,7 +2437,7 @@ export function createLocal3dWorkshopController(
 
   function checkReferentialGuardBeforeSubmit(): "proceed" | "blocked" {
     if (intentState.mode !== "create") return "proceed";
-    if (!viewedAsset || viewedAsset.kind !== "workspace-file") return "proceed";
+    if (!viewedAsset || viewedAsset.kind === "local-candidate") return "proceed";
     const prompt = dom.ai3dPromptInput.value.trim();
     if (!prompt) return "proceed";
     // Cloud Voxa3D image-only mode does not send text prompt.
@@ -2449,7 +2448,9 @@ export function createLocal3dWorkshopController(
     }
     if (!isReferentialEditPrompt(prompt)) return "proceed";
 
-    const viewedKey = `file:${viewedAsset.relPath}`;
+    const viewedKey = viewedAsset.kind === "workspace-file"
+      ? `file:${viewedAsset.relPath}`
+      : `cloud:${viewedAsset.operationId}`;
     if (
       confirmedReferentialBypass &&
       confirmedReferentialBypass.prompt === prompt &&
@@ -2460,14 +2461,15 @@ export function createLocal3dWorkshopController(
 
     const snap = projectState.snapshot;
     const targetCategory =
-      viewedAsset.editable && snap
+      viewedAsset.kind === "workspace-file" && viewedAsset.editable && snap
         ? savedAssetCategories.get(`${snap.project.projectId}:${viewedAsset.relPath}`)
         : undefined;
     pendingReferentialGuard = {
       prompt,
+      viewedKey,
       targetTitle: viewedAsset.title,
-      targetRelPath: viewedAsset.relPath,
-      targetEditable: viewedAsset.editable,
+      ...(viewedAsset.kind === "workspace-file" ? { targetRelPath: viewedAsset.relPath } : {}),
+      targetEditable: viewedAsset.kind === "workspace-file" && viewedAsset.editable,
       ...(targetCategory ? { targetCategory } : {}),
     };
     render();
@@ -2477,8 +2479,7 @@ export function createLocal3dWorkshopController(
   function confirmReferentialCreateAsNew(): void {
     const guard = pendingReferentialGuard;
     if (!guard) return;
-    const viewedKey = guard.targetRelPath ? `file:${guard.targetRelPath}` : "";
-    confirmedReferentialBypass = { prompt: guard.prompt, viewedKey };
+    confirmedReferentialBypass = { prompt: guard.prompt, viewedKey: guard.viewedKey };
     pendingReferentialGuard = null;
     render();
     if (hooks.submitViaActiveCreateEngine) {
@@ -2512,8 +2513,8 @@ export function createLocal3dWorkshopController(
 
   function confirmReferentialVisualRemake(): void {
     const guard = pendingReferentialGuard;
-    if (!guard) return;
-    const dataUrl = hooks.captureStageReferenceFrame?.() ?? null;
+    if (!guard || guard.targetEditable) return;
+    const dataUrl = hooks.captureStageReferenceFrame?.(guard.viewedKey) ?? null;
     if (!dataUrl) {
       shell.showToast(
         tr(
@@ -2531,8 +2532,7 @@ export function createLocal3dWorkshopController(
       previewUrl: dataUrl,
       label: refLabel,
     });
-    const viewedKey = guard.targetRelPath ? `file:${guard.targetRelPath}` : "";
-    confirmedReferentialBypass = { prompt: guard.prompt, viewedKey };
+    confirmedReferentialBypass = { prompt: guard.prompt, viewedKey: guard.viewedKey };
     pendingReferentialGuard = null;
     render();
     hooks.syncAi3dPromptLimit();
@@ -2918,7 +2918,7 @@ export function createLocal3dWorkshopController(
           candidateId: prev.candidate.candidateId,
           includeGlb: true,
         });
-        if (gen !== sessionGeneration || getPreviewState() !== prev) return;
+        if (gen !== sessionGeneration || getPreviewState() !== prev || viewedAsset?.kind !== "local-candidate") return;
         if (!orig.glbBase64) {
           shell.showToast(
             tr("原版 GLB 暂不可读取", "Original model GLB is unavailable."),
@@ -2978,7 +2978,7 @@ export function createLocal3dWorkshopController(
           candidateId: prev.candidate.parentCandidateId,
           includeGlb: true,
         });
-        if (gen !== sessionGeneration || getPreviewState() !== prev) return;
+        if (gen !== sessionGeneration || getPreviewState() !== prev || viewedAsset?.kind !== "local-candidate") return;
         if (!parent.glbBase64) {
           shell.showToast(tr("上一版预览已不可读取，仅显示统计变化", "Previous preview GLB is unavailable; showing stats comparison only."), 3600);
           return;
@@ -3045,6 +3045,18 @@ export function createLocal3dWorkshopController(
       !shell.isSyncPendingSnapshot(snap) &&
       !stage.getAbState()?.active,
     );
+  }
+
+  function queueSlotPlaytest(sessionId: string, revision?: number): void {
+    const snap = projectState.snapshot;
+    if (!revision || snap?.projectSessionId !== sessionId || snap.pointers.previewRev !== revision ||
+        stage.getAbState()?.active || projectState.projectSwitching) return;
+    // The stage defers the mount until Play becomes visible. Keep the workshop and undo bar open.
+    void context.preview.mountPreviewRevision({ projectSessionId: sessionId, revision }).catch(() => {
+      if (projectState.snapshot?.projectSessionId === sessionId && projectState.snapshot.pointers.previewRev === revision) {
+        shell.showToast(tr("版本已保存，试玩加载失败", "Version saved. Playtest failed to load."), 4000);
+      }
+    });
   }
 
   async function handleAdoptPreview(
@@ -3117,6 +3129,7 @@ export function createLocal3dWorkshopController(
       }
 
       const targetRelPath = res.adoptedRelPath ?? res.assetRelPath;
+      if (isReplace) queueSlotPlaytest(prev.candidate.sessionId, res.revision);
       if (targetRelPath) {
         rememberSavedAssetCategory(prev.candidate.projectId, targetRelPath, prev.candidate.category);
       }
@@ -3158,14 +3171,14 @@ export function createLocal3dWorkshopController(
         savedCard?.scrollIntoView?.({ block: "nearest" });
       }
 
-      if (isReplace) {
+      if (isReplace && (!activeUndoNotice || !getById("studio3d-local3d-undo-bar"))) {
         shell.showToast(
           res.revision !== undefined
             ? tr(`已替换「${prev.title}」（v${res.revision}）`, `Replaced "${prev.title}" (v${res.revision})`)
             : tr(`已替换「${prev.title}」`, `Replaced "${prev.title}"`),
           3400,
         );
-      } else {
+      } else if (!isReplace) {
         shell.showToast(
           res.revision !== undefined
             ? tr(`已保存为新模型（v${res.revision}）`, `Saved as new model (v${res.revision})`)
@@ -3260,10 +3273,16 @@ export function createLocal3dWorkshopController(
         return;
       }
       activeUndoNotice = null;
-      await context.projects.refreshSnapshot(notice.sessionId).catch(() => null);
+      const latestSnap = await context.projects.refreshSnapshot(notice.sessionId).catch(() => null);
       if (gen !== sessionGeneration) return;
       context.revisions.renderVersionPopover();
+      if (res.workspaceSyncPending || (latestSnap && shell.isSyncPendingSnapshot(latestSnap))) {
+        projectState.workspaceSyncPending = true;
+        shell.showToast(tr("撤销已提交，正在等待工作区同步", "Undo committed. Workspace sync pending."), 4600);
+        return;
+      }
       const restoredPath = res.restoredRelPath ?? notice.relPath;
+      queueSlotPlaytest(notice.sessionId, res.revision);
       localState.studio3dSelectedKey = `file:${restoredPath}`;
       localState.studio3dActiveModel = null;
       hooks.resetWorkspaceMedia();
@@ -4075,9 +4094,12 @@ export function createLocal3dWorkshopController(
         newBtn.textContent = tr("仍按新模型生成", "Generate as New Model");
       }
     } else {
-      msgEl.textContent = tr(
+      msgEl.textContent = guard.targetRelPath ? tr(
         `「${guard.targetTitle}」暂无可编辑源码，无法原地修改。可按外观参考新建一版，或带入对话由 AI 协同修改。`,
         `"${guard.targetTitle}" has no editable source and cannot be modified in place. Create a new model using its appearance as reference, or send it to chat.`,
+      ) : tr(
+        `「${guard.targetTitle}」是云端预览，无法原地修改。可按外观参考或描述新建模型。`,
+        `"${guard.targetTitle}" is a cloud preview. Create a new model from its appearance or your description.`,
       );
       refineBtn?.classList.add("hidden");
       if (visualRemakeBtn) {
@@ -4085,7 +4107,7 @@ export function createLocal3dWorkshopController(
         visualRemakeBtn.textContent = tr("按外观参考新建", "Create Using Appearance Reference");
       }
       if (chatBtn) {
-        chatBtn.classList.remove("hidden");
+        chatBtn.classList.toggle("hidden", !guard.targetRelPath);
         chatBtn.textContent = tr("带入对话修改", "Send to Chat");
       }
       if (newBtn) {
@@ -4745,11 +4767,13 @@ export function createLocal3dWorkshopController(
     handleSceneLoaded,
     handleSceneError,
     handleWorkspaceModelSelected,
+    handleCloudPreviewSelected,
     handleCategoryChanged: () => {
       render();
       hooks.syncAi3dPromptLimit();
     },
     handleNew3dClicked: () => {
+      if (viewedAsset?.kind === "workspace-file") viewedAsset = { ...viewedAsset, userSelected: false };
       getById("studio3d-local3d-error")?.classList.add("hidden");
       boundaryNoticeTarget = null;
       pendingSwitchOffer = null;

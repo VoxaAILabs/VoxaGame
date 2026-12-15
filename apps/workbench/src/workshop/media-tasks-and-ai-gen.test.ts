@@ -491,7 +491,9 @@ describe("P0-3, P1-6 & P2-10: Workshop 3D Reference Image, Auto-Grow Textarea, P
       requestSeq: { audio: 0, model3d: 0, blender: 0 },
     } as unknown as AssetsWorkshopLocalState;
 
+    let localEngine = false;
     const ctrl = createMediaTasksAndAiGenController(context, localState, {
+      isLocal3dEngineActive: () => localEngine,
       loadModelIntoInlineViewport: vi.fn(),
       loadAudioIntoWaveformStage: vi.fn(),
       renderStudio3dShelf: vi.fn(),
@@ -524,6 +526,14 @@ describe("P0-3, P1-6 & P2-10: Workshop 3D Reference Image, Auto-Grow Textarea, P
     expect(genBtn.textContent).toBe("仅按图片生成");
     expect(promptTextarea.disabled).toBe(true);
     expect(promptLimit.textContent).toBe("仅按参考图生成（文字草稿已保留）");
+    expect(ctrl.getResolvedIntent().assetProfile).toBe("static");
+    localEngine = true;
+    expect(ctrl.getResolvedIntent().assetProfile).toBe("animated-humanoid");
+    ctrl.setIntentOverride("articulated_wheels");
+    localEngine = false;
+    expect(ctrl.getResolvedIntent().assetProfile).toBe("articulated-vehicle");
+    ctrl.resetIntentOverride();
+    expect(ctrl.getResolvedIntent().assetProfile).toBe("static");
 
     await ctrl.handleAi3d(false);
     expect(generateModel3dAsset).toHaveBeenCalledTimes(1);

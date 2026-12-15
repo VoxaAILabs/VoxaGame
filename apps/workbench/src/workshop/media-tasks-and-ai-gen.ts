@@ -913,7 +913,9 @@ export function createMediaTasksAndAiGenController(
   localState.ai3dCategory = selectedCategory;
 
   function resolveCurrentAi3dIntent(promptOverride?: string): Resolved3dAssetIntent {
-    const rawPrompt = (promptOverride ?? dom.ai3dPromptInput?.value ?? "").trim();
+    // Image-only generation keeps the text draft but does not submit it.
+    const imageOnly = selectedRefImage && !callbacks.isLocal3dEngineActive?.() && isVoxaSelected();
+    const rawPrompt = imageOnly ? "" : (promptOverride ?? dom.ai3dPromptInput?.value ?? "").trim();
     const resolved = resolve3dAssetIntent({
       prompt: rawPrompt,
       hasReferenceImage: Boolean(selectedRefImage),

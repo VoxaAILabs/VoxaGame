@@ -5,7 +5,8 @@ import { randomUUID } from "node:crypto";
 import { afterEach, expect, it, vi } from "vitest";
 import {
   createLocalBlenderExecutor, generateProceduralGlbBuffer, encodePngRgba, MediaJobJournal,
-  processActorGlbInWorkspace,
+  buildActorContractFromInspection, buildWheelFitFromDetectedNodes, inspectGlbBufferAsync,
+  inspectGlbRigMetadata, processActorGlbInWorkspace, validateActorContractFile,
 } from "@pressmake/core";
 import { buildStaticHumanoidGlb } from "@pressmake/core/test-fixtures";
 import {
@@ -552,6 +553,7 @@ function buildTestVehicleGlb(
   wheelScale = 1,
   extraNodeNames: readonly string[] = [],
   includeWheels = true,
+  options: { middleAxle?: boolean; offsetX?: number; clip?: string } = {},
 ): Buffer {
   const cubePos = [
     -0.5, -0.5, -0.5, 0.5, -0.5, -0.5, 0.5, 0.5, -0.5, -0.5, 0.5, -0.5,
@@ -569,9 +571,9 @@ function buildTestVehicleGlb(
   let offset = 0;
   const bufferViews: Array<{ buffer: number; byteOffset: number; byteLength: number }> = [];
   const accessors: Array<{ bufferView: number; type: string; count: number; componentType: number; min?: number[]; max?: number[] }> = [];
-  const add = (nums: number[], type: "VEC3" | "SCALAR", min?: number[], max?: number[]) => {
+  const add = (nums: number[], type: "VEC3" | "SCALAR", min?: number[], max?: number[], float = type === "VEC3") => {
     const bytes = Buffer.alloc(nums.length * 4);
-    nums.forEach((v, i) => (type === "VEC3" ? bytes.writeFloatLE(v, i * 4) : bytes.writeUInt32LE(v, i * 4)));
+    nums.forEach((v, i) => (float ? bytes.writeFloatLE(v, i * 4) : bytes.writeUInt32LE(v, i * 4)));
     const bufferView = bufferViews.push({ buffer: 0, byteOffset: offset, byteLength: bytes.length }) - 1;
     chunks.push(bytes);
     offset += bytes.length;
@@ -579,7 +581,7 @@ function buildTestVehicleGlb(
       bufferView,
       type,
       count: nums.length / (type === "VEC3" ? 3 : 1),
-      componentType: type === "VEC3" ? 5126 : 5125,
+      componentType: float ? 5126 : 5125,
       ...(min && max ? { min, max } : {}),
     }) - 1;
   };
@@ -600,6 +602,11 @@ function buildTestVehicleGlb(
           { name: "Wheel_RR", mesh: 1, translation: [0.92, s / 2, 1.05] as [number, number, number], scale: [0.24, s, s] as [number, number, number] },
         ]
       : []),
+    ...(options.middleAxle ? [-1, 1].map(side => ({
+      name: side < 0 ? "Wheel_ML" : "Wheel_MR", mesh: 1,
+      translation: [side * 0.92, s / 2, 0] as [number, number, number],
+      scale: [0.24, s, s] as [number, number, number],
+    })) : []),
     ...extraNodeNames.map((name, idx) => ({
       name,
       mesh: 1,
@@ -607,11 +614,26 @@ function buildTestVehicleGlb(
       scale: [0.1, 0.1, 0.1] as [number, number, number],
     })),
   ];
+  if (options.offsetX) {
+    for (const node of nodes) {
+      node.translation ??= [0, 0, 0];
+      node.translation[0] += options.offsetX;
+    }
+  }
+  const animations = [];
+  if (options.clip) {
+    const times = add([0, 1], "SCALAR", [0], [1], true);
+    animations.push({
+      name: options.clip, samplers: [{ input: times, output: add([1, 1, 1, 1, 1.02, 1], "VEC3") }],
+      channels: [{ sampler: 0, target: { node: 0, path: "scale" } }],
+    });
+  }
   const jsonBuf = Buffer.from(JSON.stringify({
     asset: { version: "2.0" },
     scene: 0,
     scenes: [{ nodes: nodes.map((_, i) => i) }],
     nodes,
+    ...(animations.length ? { animations } : {}),
     meshes: [bodyMesh, wheelMesh],
     accessors,
     bufferViews,
@@ -2038,10 +2060,23 @@ it("PR4 full loop: prepareLocal3dSlotPreview -> adopt(replace_slot) -> provenanc
     slotGlbPath = job.entries[0]!.glbRelPath;
     stagedKey = job.jobKey;
     stagedTok = producer.staged.get("hero_car")!.token;
+    const inspection = await inspectGlbBufferAsync(origGlb);
+    const rig = inspectGlbRigMetadata(origGlb, "vehicle_prop", inspection);
+    const actor = buildActorContractFromInspection({
+      actorId: "hero_car", role: "vehicle_prop", stylePreset: "pbr", inspection,
+      sourceGlbPath: slotGlbPath, sourceGlbSha256: sha256Hex(origGlb), ...rig,
+      wheelFit: buildWheelFitFromDetectedNodes({
+        glbSha256: sha256Hex(origGlb), source: "glb-wheel-nodes",
+        vehicleCenter: [0, 0, 0], wheels: rig.wheelBounds!,
+      }),
+    });
+    await writeFile(path.join(ws, slotGlbPath.replace(/\.glb$/, ".actor.json")), JSON.stringify(actor));
     await writeFile(path.join(ws, "src/assets.manifest.json"), JSON.stringify({
       schemaVersion: 1,
+      customSettings: { quality: "hero" },
       slots: [{
         slotId: "hero_car",
+        runtimeTag: "player",
         kind: "model3d",
         label: "Hero Car",
         adoptedPath: slotGlbPath,
@@ -2055,6 +2090,8 @@ it("PR4 full loop: prepareLocal3dSlotPreview -> adopt(replace_slot) -> provenanc
   const mgr = await host["opsCtx"].getAssetProductionJobManager();
   await mgr.confirmStagedAdoption(stagedKey, stagedTok, (await host.getProjectState()).pointers.casVersion);
   const origDiskGlb = await readFile(path.join(targetDir, slotGlbPath));
+  const actorPath = path.join(targetDir, slotGlbPath.replace(/\.glb$/, ".actor.json"));
+  const originalActor = await readFile(actorPath, "utf8");
   const origManifestText = await readFile(path.join(targetDir, "src/assets.manifest.json"), "utf8");
   expect(sha256Hex(origDiskGlb)).toBe(sha256Hex(origGlb));
 
@@ -2100,12 +2137,18 @@ it("PR4 full loop: prepareLocal3dSlotPreview -> adopt(replace_slot) -> provenanc
   })).rejects.toThrow("SLOT_PREVIEW_EXPIRED");
 
   // 3. Commit single-slot replace -> returns undoToken and updates disk + manifest
-  const replaced = await host.adoptLocal3d({
+  const replaceRequest = {
     ...id, candidateId: cand.candidateId, category: "vehicle",
     expectedRevision: cand.expectedRevision, expectedCasVersion: cand.expectedCasVersion,
     writeToken: randomUUID(), disposition: "replace_slot", slotId: "hero_car",
     previewToken: preview.previewToken!,
-  });
+  } as const;
+  await expect(host.adoptLocal3d({ ...replaceRequest, slotId: "another_slot" })).rejects.toThrow("INVALID_SLOT_PREVIEW_TOKEN");
+  await expect(host.adoptLocal3d({ ...replaceRequest, sessionId: randomUUID() })).rejects.toThrow();
+  await expect(host.adoptLocal3d({ ...replaceRequest, projectId: randomUUID() })).rejects.toThrow();
+  const replacing = host.adoptLocal3d(replaceRequest);
+  await expect(host.adoptLocal3d({ ...replaceRequest, writeToken: randomUUID() })).rejects.toThrow("PROJECT_BUSY");
+  const replaced = await replacing;
   expect(replaced).toMatchObject({
     committed: true,
     disposition: "replace_slot",
@@ -2119,6 +2162,23 @@ it("PR4 full loop: prepareLocal3dSlotPreview -> adopt(replace_slot) -> provenanc
     slots: Array<{ slotId: string; adoptedHash: string }>;
   };
   expect(manifestAfterReplace.slots[0]!.adoptedHash).toBe(sha256Hex(refinedGlb));
+  const nextActor = validateActorContractFile(JSON.parse(await readFile(actorPath, "utf8")));
+  expect(nextActor.sourceGlbSha256).toBe(sha256Hex(refinedGlb));
+  expect(nextActor.wheelFit?.glbSha256).toBe(sha256Hex(refinedGlb));
+  expect(nextActor.wheelFit?.wheels[0]?.radius).toBeCloseTo(0.18 * 1.08);
+  expect(nextActor.readyForAnimation).toBe(true);
+  expect(manifestAfterReplace).toMatchObject({ customSettings: { quality: "hero" }, slots: [{ runtimeTag: "player" }] });
+  expect(manifestAfterReplace.slots[0]).not.toHaveProperty("maxAspectDelta");
+  const offlineSuite = path.join(targetDir, "art-source", "local-" + cand.candidateId.replaceAll("-", ""));
+  expect(await readFile(path.join(offlineSuite, "v1.py"), "utf8")).toContain("#11aacc");
+  const slotRecordPath = path.join(targetDir, "art-source/workshop-slots/hero_car.json");
+  expect(await readFile(slotRecordPath, "utf8")).not.toContain(replaced.undoToken!);
+
+  // A second disposition must not return an earlier replacement result or its undo capability.
+  await expect(host.adoptLocal3d({
+    ...id, candidateId: cand.candidateId, category: "vehicle", disposition: "save_new",
+    expectedRevision: cand.expectedRevision, expectedCasVersion: cand.expectedCasVersion, writeToken: randomUUID(),
+  })).rejects.toThrow("PREVIEW_NOT_ADOPTABLE");
 
   // Replay of consumed previewToken fails!
   await expect(host.adoptLocal3d({
@@ -2142,13 +2202,18 @@ it("PR4 full loop: prepareLocal3dSlotPreview -> adopt(replace_slot) -> provenanc
 
   // 5. Undo single-slot replace -> restores original GLB + manifest byte-for-byte!
   const stAfterReplace = await host.getProjectState();
-  const undone = await host.undoLocal3dSlotReplace({
+  const undoRequest = {
     ...id,
     undoToken: replaced.undoToken!,
     expectedRevision: stAfterReplace.pointers.previewRev!,
     expectedCasVersion: stAfterReplace.pointers.casVersion,
     writeToken: randomUUID(),
-  });
+  };
+  await expect(host.undoLocal3dSlotReplace({ ...undoRequest, sessionId: randomUUID() })).rejects.toThrow();
+  await expect(host.undoLocal3dSlotReplace({ ...undoRequest, projectId: randomUUID() })).rejects.toThrow();
+  const undoing = host.undoLocal3dSlotReplace(undoRequest);
+  await expect(host.undoLocal3dSlotReplace({ ...undoRequest, writeToken: randomUUID() })).rejects.toThrow("PROJECT_BUSY");
+  const undone = await undoing;
   expect(undone).toMatchObject({
     committed: true,
     restoredSlotId: "hero_car",
@@ -2157,6 +2222,10 @@ it("PR4 full loop: prepareLocal3dSlotPreview -> adopt(replace_slot) -> provenanc
   });
   expect(await readFile(path.join(targetDir, slotGlbPath))).toEqual(origDiskGlb);
   expect(await readFile(path.join(targetDir, "src/assets.manifest.json"), "utf8")).toBe(origManifestText);
+  expect(await readFile(actorPath, "utf8")).toBe(originalActor);
+  for (const file of [slotRecordPath, path.join(offlineSuite, "v1.py"), path.join(offlineSuite, "v1.json")]) {
+    await expect(stat(file)).rejects.toMatchObject({ code: "ENOENT" });
+  }
 
   // Second undo with consumed undoToken throws UNDO_TOKEN_EXPIRED!
   const stAfterUndo = await host.getProjectState();
@@ -2209,6 +2278,29 @@ it("PR4 full loop: prepareLocal3dSlotPreview -> adopt(replace_slot) -> provenanc
   const round2Cand = await wait(host2, id2, round2Start.candidateId);
   expect(round2Cand.stage).toBe("preview_ready");
   expect(round2Cand.stats!.sha256).toBe(sha256Hex(round2Glb));
+
+  // Replacing an already-refined slot must restore the previous offline proof on undo.
+  const previousRecord = await readFile(slotRecordPath);
+  const round2Preview = await host2.prepareLocal3dSlotPreview({
+    ...id2, candidateId: round2Cand.candidateId, slotId: "hero_car",
+    expectedRootGlbSha256: round2Cand.rootTarget!.glbSha256,
+  });
+  const round2Replace = await host2.adoptLocal3d({
+    ...id2, candidateId: round2Cand.candidateId, category: "vehicle", disposition: "replace_slot",
+    slotId: "hero_car", previewToken: round2Preview.previewToken!, writeToken: randomUUID(),
+    expectedRevision: round2Cand.expectedRevision, expectedCasVersion: round2Cand.expectedCasVersion,
+  });
+  expect(round2Replace.committed).toBe(true);
+  expect(await readFile(slotRecordPath)).not.toEqual(previousRecord);
+  const round2State = await host2.getProjectState();
+  expect(await host2.undoLocal3dSlotReplace({
+    ...id2, undoToken: round2Replace.undoToken!, writeToken: randomUUID(),
+    expectedRevision: round2State.pointers.previewRev!, expectedCasVersion: round2State.pointers.casVersion,
+  })).toMatchObject({ committed: true, restoredSha256: sha256Hex(refinedGlb) });
+  expect(await readFile(slotRecordPath)).toEqual(previousRecord);
+  expect(await host2.resolveModelSource({ ...id2, relPath: slotGlbPath })).toMatchObject({
+    editKind: "script_refine", canReplaceSlot: true, glbSha256: sha256Hex(refinedGlb),
+  });
 }, 120_000);
 
 it("PR4 security & M1 negative gates: rejects disk drift on replace_slot and undo, and refuses articulated slot downgrade while allowing explicit save_new static copy", async () => {
@@ -2223,16 +2315,17 @@ it("PR4 security & M1 negative gates: rejects disk drift on replace_slot and und
     "    bpy.ops.mesh.primitive_cube_add(size=s)",
     "build_car()",
   ].join("\n");
-  const origGlb = buildTestVehicleGlb(1.0);
+  const movingTruck = { middleAxle: true, clip: "suspension" };
+  const origGlb = buildTestVehicleGlb(1.0, [], true, movingTruck);
   const staticGlbNoWheels = buildTestVehicleGlb(1.0, [], false);
-  const refinedGlb = buildTestVehicleGlb(1.05);
+  const refinedGlb = buildTestVehicleGlb(1.05, [], true, movingTruck);
 
-  let mode: "orig" | "no_wheels" | "valid_v2" = "orig";
+  let outputGlb = origGlb;
   const runner: BlenderAssetExecutor = {
     async probeCapabilities() { return report; },
     async runAssetJob(order, ctx) {
       ctx.onProgress?.("running_blender", "");
-      const glbBytes = mode === "orig" ? origGlb : mode === "no_wheels" ? staticGlbNoWheels : refinedGlb;
+      const glbBytes = outputGlb;
       const glbRelPath = `${ctx.outputRelDir}/${order.slotId}_lod0.glb`;
       await mkdir(path.join(ctx.workspaceDir, ctx.outputRelDir), { recursive: true });
       await writeFile(path.join(ctx.workspaceDir, glbRelPath), glbBytes);
@@ -2342,7 +2435,7 @@ it("PR4 security & M1 negative gates: rejects disk drift on replace_slot and und
   const resolved = await host.resolveModelSource({ ...id, relPath: slotGlbPath });
 
   // Gate A (M1): Candidate without independent wheels CANNOT replace articulated vehicle slot; only save_new static copy allowed!
-  mode = "no_wheels";
+  outputGlb = staticGlbNoWheels;
   const staticStart = host.startLocal3d({
     ...id, idempotencyKey: randomUUID(), category: "vehicle", prompt: "",
     parentSourceRef: resolved.sourceRef!, editInstruction: "make static sculpture",
@@ -2358,6 +2451,39 @@ it("PR4 security & M1 negative gates: rejects disk drift on replace_slot and und
   expect(badSlotPreview.previewToken).toBeUndefined();
   expect(badSlotPreview.issues).toContain("missing_independent_wheels");
 
+  outputGlb = buildTestVehicleGlb(1.05, [], true, { clip: movingTruck.clip });
+  const four = await wait(host.startLocal3d({
+    ...id, idempotencyKey: randomUUID(), category: "vehicle", prompt: "",
+    parentSourceRef: resolved.sourceRef!, editInstruction: "repaint wheels",
+  }).candidateId);
+  expect(four.adoptable).toBe(true);
+  const downgraded = await host.prepareLocal3dSlotPreview({
+    ...id, candidateId: four.candidateId, slotId: "rally_car",
+    expectedRootGlbSha256: four.rootTarget!.glbSha256,
+  });
+  expect(downgraded.metrics).toMatchObject({ wheelNodesBefore: 6, wheelNodesAfter: 4 });
+  expect(downgraded.issues).toContain("missing_independent_wheels");
+  expect(downgraded.previewToken).toBeUndefined();
+
+  for (const [issue, options] of [
+    ["bounds_aspect_mismatch", { ...movingTruck, offsetX: 4 }],
+    ["missing_required_animations", { ...movingTruck, clip: "different" }],
+  ] as const) {
+    outputGlb = buildTestVehicleGlb(1.05, [], true, options);
+    const candidate = await wait(host.startLocal3d({
+      ...id, idempotencyKey: randomUUID(), category: "vehicle", prompt: "",
+      parentSourceRef: resolved.sourceRef!, editInstruction: "change the bodywork",
+    }).candidateId);
+    expect(candidate.adoptable).toBe(true);
+    expect(candidate.stats?.playableClips).toBe(1);
+    const incompatible = await host.prepareLocal3dSlotPreview({
+      ...id, candidateId: candidate.candidateId, slotId: "rally_car",
+      expectedRootGlbSha256: candidate.rootTarget!.glbSha256,
+    });
+    expect(incompatible.issues).toContain(issue);
+    expect(incompatible.previewToken).toBeUndefined();
+  }
+
   // Explicit save_new static copy succeeds while original articulated slot stays intact!
   const savedStatic = await host.adoptLocal3d({
     ...id, candidateId: staticCand.candidateId, category: "vehicle",
@@ -2370,7 +2496,7 @@ it("PR4 security & M1 negative gates: rejects disk drift on replace_slot and und
   expect(sha256Hex(await readFile(path.join(targetDir, slotGlbPath)))).toBe(sha256Hex(origGlb));
 
   // Gate B: Disk drift between prepareLocal3dSlotPreview and adopt(replace_slot) -> SLOT_TARGET_CONFLICT!
-  mode = "valid_v2";
+  outputGlb = refinedGlb;
   const resolved2 = await host.resolveModelSource({ ...id, relPath: slotGlbPath });
   const validStart = host.startLocal3d({
     ...id, idempotencyKey: randomUUID(), category: "vehicle", prompt: "",
@@ -2384,6 +2510,12 @@ it("PR4 security & M1 negative gates: rejects disk drift on replace_slot and und
     sourceRev: validCand.rootTarget!.sourceRev,
   });
   expect(goodPreview.compatible).toBe(true);
+  await expect(host.adoptLocal3d({
+    ...id, candidateId: four.candidateId, category: "vehicle",
+    expectedRevision: validCand.expectedRevision, expectedCasVersion: validCand.expectedCasVersion,
+    writeToken: randomUUID(), disposition: "replace_slot", slotId: "rally_car",
+    previewToken: goodPreview.previewToken!,
+  })).rejects.toThrow("INVALID_SLOT_PREVIEW_TOKEN");
 
   const absSlotPath = path.join(targetDir, slotGlbPath);
   const origBytes = await readFile(absSlotPath);
@@ -2399,6 +2531,18 @@ it("PR4 security & M1 negative gates: rejects disk drift on replace_slot and und
   })).rejects.toThrow("SLOT_TARGET_CONFLICT");
   // Disk was NOT overwritten on conflict!
   expect(await readFile(absSlotPath)).toEqual(driftedBytes);
+
+  const future = vi.spyOn(Date, "now").mockReturnValue(Date.parse(goodPreview.expiresAtIso!) + 1);
+  try {
+    await expect(host.adoptLocal3d({
+      ...id, candidateId: validCand.candidateId, category: "vehicle",
+      expectedRevision: validCand.expectedRevision, expectedCasVersion: validCand.expectedCasVersion,
+      writeToken: randomUUID(), disposition: "replace_slot", slotId: "rally_car",
+      previewToken: goodPreview.previewToken!,
+    })).rejects.toThrow("SLOT_PREVIEW_EXPIRED");
+  } finally {
+    future.mockRestore();
+  }
 
   // Restore disk bytes, commit replace_slot, then drift disk before undo -> UNDO_TARGET_CONFLICT!
   await writeFile(absSlotPath, origBytes);
@@ -2429,4 +2573,30 @@ it("PR4 security & M1 negative gates: rejects disk drift on replace_slot and und
   })).rejects.toThrow("UNDO_TARGET_CONFLICT");
   // External user edit was preserved, never clobbered!
   expect(await readFile(absSlotPath)).toEqual(externalUserEdit);
+  await writeFile(absSlotPath, refinedGlb);
+  // A new project snapshot invalidates the undo even if the slot files themselves are identical.
+  const next = await runVerifiedAssetWriteOp(host["opsCtx"], {
+    projectId: id.projectId, projectSessionId: id.sessionId,
+    expectedRevision: stAfterCommit.pointers.previewRev!, expectedCasVersion: stAfterCommit.pointers.casVersion,
+    turnToken: randomUUID(),
+  }, "Save a separate model", async ws => {
+    await writeFile(path.join(ws, "assets/other-model.glb"), origGlb);
+    return true;
+  });
+  expect(next.committed).toBe(true);
+  const latest = await host.getProjectState();
+  await expect(host.undoLocal3dSlotReplace({
+    ...id, undoToken: committedReplace.undoToken!, expectedRevision: latest.pointers.previewRev!,
+    expectedCasVersion: latest.pointers.casVersion, writeToken: randomUUID(),
+  })).rejects.toThrow("UNDO_TARGET_CONFLICT");
+  expect(await readFile(absSlotPath)).toEqual(refinedGlb);
+  const expired = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 31 * 60_000);
+  try {
+    await expect(host.undoLocal3dSlotReplace({
+      ...id, undoToken: committedReplace.undoToken!, expectedRevision: latest.pointers.previewRev!,
+      expectedCasVersion: latest.pointers.casVersion, writeToken: randomUUID(),
+    })).rejects.toThrow("UNDO_TOKEN_EXPIRED");
+  } finally {
+    expired.mockRestore();
+  }
 }, 120_000);

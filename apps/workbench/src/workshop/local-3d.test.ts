@@ -520,6 +520,7 @@ function createControllerHarness(options?: {
   const loadedModels: Studio3dActiveModel[] = [];
   const showToast = vi.fn();
   const refreshSnapshot = vi.fn(async () => projectState.snapshot);
+  const mountPreviewRevision = vi.fn(async () => null);
   const refreshWorkspaceMediaSection = vi.fn(async () => {});
   const resetWorkspaceMedia = vi.fn();
   const clearInlineStudio3dViewport = vi.fn(() => {
@@ -593,6 +594,7 @@ function createControllerHarness(options?: {
     },
     state: { project: projectState },
     projects: { refreshSnapshot },
+    preview: { mountPreviewRevision },
     revisions: { renderVersionPopover: vi.fn() },
     settings: { openAiSettingsModal: vi.fn() },
   } as unknown as AssetsWorkshopContext;
@@ -614,6 +616,7 @@ function createControllerHarness(options?: {
     loadedModels,
     showToast,
     refreshSnapshot,
+    mountPreviewRevision,
     refreshWorkspaceMediaSection,
     getLocal3dCapabilities,
     resolveModelSource,
@@ -1500,6 +1503,7 @@ describe("Local Blender 3D Workshop (PR 2 Frontend)", () => {
     h.controller.handleSceneLoaded(h.loadedModels.at(-1)!);
     await h.controller.handleAdoptPreview(false);
     expect(h.localState.studio3dSelectedKey).toBe(`file:${savedRelPath}`);
+    expect(h.showToast).toHaveBeenCalledWith(expect.stringContaining("已保存为新模型"), 3400);
     expect(h.refreshWorkspaceMediaSection).toHaveBeenCalledTimes(1);
     expect(h.revokedBlobUrls.length).toBeGreaterThanOrEqual(2);
   });
@@ -2026,6 +2030,38 @@ describe("3D Workshop V3 Wave 2 (PR 2 auto-intent + PR 3 provenance/compare/rema
     }
   });
 
+  it("keeps a late source response from switching New 3D or a cloud preview back to an old edit target", async () => {
+    const path = "assets/models/local-11111111111141118111111111111111-v1.glb";
+    const h = createControllerHarness({
+      resolveModelSource: async () => ({
+        relPath: path, sourceRev: "a".repeat(64), origin: "blender", editKind: "script_refine",
+        sourceRef: "sr_0123456789abcdefABCDEF_-012345", slotIds: [], canReplaceSlot: false,
+        reasonCode: "verified_workshop_recipe",
+      }),
+    });
+    h.controller.handleWorkspaceModelSelected(path, { userInitiated: true });
+    h.controller.handleNew3dClicked();
+    await new Promise(r => setTimeout(r, 0));
+    expect(h.controller.isEditing()).toBe(false);
+    expect(h.controller.getViewedAsset()).toMatchObject({ editable: true, userSelected: false });
+    h.controller.handleWorkspaceModelSelected(path, { userInitiated: true });
+    h.controller.handleCloudPreviewSelected("Fresh", "op-1");
+    await new Promise(r => setTimeout(r, 0));
+    expect(h.controller.getViewedAsset()).toMatchObject({ kind: "cloud-preview", operationId: "op-1" });
+    expect(h.controller.isEditing()).toBe(false);
+    h.promptInput.value = "把这个模型优化得更精致一些";
+    expect(h.controller.checkReferentialGuardBeforeSubmit()).toBe("blocked");
+    expect(h.controller.getPendingReferentialGuard()).toMatchObject({ viewedKey: "cloud:op-1", targetTitle: "Fresh" });
+    expect(h.captureStageReferenceFrame).not.toHaveBeenCalled();
+    h.promptInput.value = "";
+    h.resolveModelSource!.mockRejectedValueOnce(new Error("unavailable"));
+    h.controller.handleWorkspaceModelSelected(path, { userInitiated: true });
+    await new Promise(r => setTimeout(r, 0));
+    expect(h.controller.getViewedAsset()).toMatchObject({ editable: false });
+    expect(h.controller.isEditing()).toBe(false);
+    h.controller.dispose();
+  });
+
   it("PR 3: guards resolveModelSource races, enters source-ref refine with parentSourceRef & params_only, compares original vs previous, and captures clean frame ONLY on explicit visual remake click", async () => {
     let resolveFirst!: (val: ResolveModelSourceResult) => void;
     const firstPromise = new Promise<ResolveModelSourceResult>((r) => { resolveFirst = r; });
@@ -2204,12 +2240,13 @@ describe("3D Workshop V3 Wave 2 (PR 2 auto-intent + PR 3 provenance/compare/rema
     h.byId.get("btn-studio3d-ref-guard-visual-remake")!.click();
     await new Promise((r) => setTimeout(r, 0));
     expect(h.captureStageReferenceFrame).toHaveBeenCalledTimes(1);
+    expect(h.captureStageReferenceFrame).toHaveBeenCalledWith("file:assets/models/voxa_car.glb");
     expect(h.startLocal3d).toHaveBeenLastCalledWith(expect.objectContaining({
       referenceImage: { dataUrl: "data:image/png;base64,iVBORw0KGgo=" },
     }));
   });
 
-  it("PR 4: runs slot-fit preview, switches primary CTA to Replace Current Model, commits replace_slot -> monochrome Undo bar -> undoLocal3dSlotReplace, and keeps en-US 0 CJK", async () => {
+  it.each([false, true])("PR 4: shows only the monochrome bar on replace and reports undo accurately (sync pending %s)", async (syncPending) => {
     const candId = "55555555-5555-4555-8555-555555555555";
     const jobId = "66666666-6666-4666-8666-666666666666";
     const previewToken = "sp_0123456789abcdefABCDEF_-012345";
@@ -2260,7 +2297,7 @@ describe("3D Workshop V3 Wave 2 (PR 2 auto-intent + PR 3 provenance/compare/rema
         ...(req.disposition === "replace_slot" ? { undoToken } : {}),
       }),
       undoLocal3dSlotReplace: async () => ({
-        committed: true, revision: 5, workspaceSyncPending: false,
+        committed: true, revision: 5, workspaceSyncPending: syncPending,
         restoredSlotId: "shiro_gt", restoredRelPath: "assets/models/shiro_gt.glb",
         restoredSha256: "a".repeat(64),
       }),
@@ -2288,6 +2325,11 @@ describe("3D Workshop V3 Wave 2 (PR 2 auto-intent + PR 3 provenance/compare/rema
     expect(CJK_RE.test(h.byId.get("studio3d-local3d-stats")!.textContent)).toBe(false);
 
     // Click primary CTA -> sends disposition: "replace_slot" with previewToken -> shows monochrome Undo bar
+    h.refreshSnapshot.mockImplementation(async () => {
+      h.projectState.snapshot.pointers.previewRev++;
+      h.projectState.snapshot.pointers.casVersion++;
+      return h.projectState.snapshot;
+    });
     h.adoptBtn.click();
     await new Promise((r) => setTimeout(r, 0));
     expect(h.adoptLocal3d).toHaveBeenCalledWith(expect.objectContaining({
@@ -2299,6 +2341,8 @@ describe("3D Workshop V3 Wave 2 (PR 2 auto-intent + PR 3 provenance/compare/rema
     const undoBtn = h.byId.get("btn-local3d-undo-replace")!;
     expect(undoBar.classList.contains("hidden")).toBe(false);
     expect(undoBtn.textContent).toBe("Undo Replace");
+    expect(h.showToast).not.toHaveBeenCalled();
+    expect(h.mountPreviewRevision).toHaveBeenCalledWith({ projectSessionId: "sess_local3d_1", revision: 4 });
     expect(CJK_RE.test(h.byId.get("studio3d-local3d-undo-text")!.textContent)).toBe(false);
 
     // Click Undo Replace -> invokes undoLocal3dSlotReplace -> clears undo bar & refreshes shelf
@@ -2306,6 +2350,12 @@ describe("3D Workshop V3 Wave 2 (PR 2 auto-intent + PR 3 provenance/compare/rema
     await new Promise((r) => setTimeout(r, 0));
     expect(h.undoLocal3dSlotReplace).toHaveBeenCalledWith(expect.objectContaining({ undoToken }));
     expect(undoBar.classList.contains("hidden")).toBe(true);
-    expect(h.refreshWorkspaceMediaSection).toHaveBeenCalledTimes(2);
+    expect(h.projectState.workspaceSyncPending).toBe(syncPending);
+    expect(h.mountPreviewRevision).toHaveBeenCalledTimes(syncPending ? 1 : 2);
+    if (!syncPending) expect(h.mountPreviewRevision).toHaveBeenLastCalledWith({ projectSessionId: "sess_local3d_1", revision: 5 });
+    expect(h.showToast).toHaveBeenCalledWith(
+      expect.stringContaining(syncPending ? "Workspace sync pending" : "Undid replacement"), expect.any(Number),
+    );
+    expect(h.refreshWorkspaceMediaSection).toHaveBeenCalledTimes(syncPending ? 1 : 2);
   });
 });
