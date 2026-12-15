@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
-import { EXPERIENCE_PROBE_RULE, firstPlayablePolicy, lightingGaps, parseCreationConstraints, renderCreationRules, requiresRealisticLighting } from "./creation-guidance.js";
+import { mediaBlocked } from "./creator-media.js";
+import { creationMediaPolicy, EXPERIENCE_PROBE_RULE, firstPlayablePolicy, lightingGaps, parseCreationConstraints, renderCreationRules, requiresRealisticLighting } from "./creation-guidance.js";
 import type { PlaytestEvidence } from "./playtest.js";
 
 it("targets lighting contradictions in realistic 3D briefs without changing stylized or 2D projects", () => {
@@ -35,6 +36,16 @@ it.each([
   ["No external models", "externalModels", "forbidden"],
   ["不要外部生成模型", "externalModels", "forbidden"],
   ["禁止下载", "downloads", "forbidden"],
+  ["without external downloads or paid assets", "downloads", "forbidden"],
+  ["without external downloads or paid assets", "paidAssets", "forbidden"],
+  ["without external downloads or paid assets", "externalModels", "forbidden"],
+  ["no paid assets", "paidAssets", "forbidden"],
+  ["不要外部下载或付费素材", "paidAssets", "forbidden"],
+  ["不要外部下载或付费素材", "downloads", "forbidden"],
+  ["零付费", "paidAssets", "forbidden"],
+  ["禁止外部模型和付费资源", "externalModels", "forbidden"],
+  ["No paid assets or external 3D models", "externalModels", "forbidden"],
+  ["Paid assets are optional", "paidAssets", "preferred"],
   ["WebGPU 可选", "webgpu", "preferred"],
   ["WebGPU optional", "webgpu", "preferred"],
   ["WebGPU is not required", "webgpu", "preferred"],
@@ -54,6 +65,18 @@ it.each([
   const evidence = decision.evidence[0]!;
   expect(input.slice(evidence.start, evidence.end)).toBe(prompt);
   expect(evidence.text).toBe(prompt);
+});
+
+it("compiles paid operation denials independently from download and local permissions", () => {
+  const policy = creationMediaPolicy("No paid assets. Use external models.");
+  for (const kind of ["model3d", "image", "reference", "music", "speech", "sfx"] as const) {
+    expect(mediaBlocked(policy, kind, { provider: "configured", slot: "primary" })).toBe(true);
+  }
+  for (const kind of ["user", "local", "downloads"] as const) expect(mediaBlocked(policy, kind)).toBe(false);
+  expect(creationMediaPolicy("Paid assets are optional.").rules).toEqual([]);
+  expect(creationMediaPolicy('Display the label "no paid assets".').rules).toEqual([]);
+  expect(creationMediaPolicy("标题「零付费」").rules).toEqual([]);
+  expect(mediaBlocked(creationMediaPolicy("禁止下载"), "music")).toBe(false);
 });
 
 it("keeps contradictory evidence, scopes negation to its target and never promotes preferences", () => {

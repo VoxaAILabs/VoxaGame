@@ -180,9 +180,13 @@ function assembleSystemPromptLayers(
   // Suppress only its exact serialized record when the user turn already owns it.
   const original = creatorRequests[0];
   const repeatedRecord = "\nOriginal creator request (preserve this record; apply later requested changes): " + original + "\n";
-  const constraints = (turnKind === "create" || turnKind === "repair") && original && creatorRequests.length > 1 &&
-    original === creatorRequests.at(-1) && constraintsBlock.startsWith("## Versioned Design Constraints (")
-    ? constraintsBlock.replace(repeatedRecord, "\n") : constraintsBlock;
+  let constraints = constraintsBlock;
+  if ((turnKind === "create" || turnKind === "repair") && original && creatorRequests.length > 1 &&
+      original === creatorRequests.at(-1) && constraintsBlock.startsWith("## Versioned Design Constraints (")) {
+    // Older sealed scaffolds used the full brief for both generated fields.
+    constraints = constraints.replace(repeatedRecord, "\n")
+      .replace("\nCore Fantasy: " + original + "\nCore Loop: ", "\nCore Loop: ");
+  }
   const layer3Dynamic = [
     formatCreatorMediaLimits(creatorRequests, options?.mediaPolicy ?? project.mediaPolicy),
     constraints.trim(),

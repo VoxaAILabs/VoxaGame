@@ -362,6 +362,18 @@ function createHostSlotAdoptionHandler(host: StudioHostOpsContext, ctx: OpenProj
   };
 }
 
+function withRevisionStatus(ctx: OpenProjectSession, snapshot: LiveStageProgressSnapshot, persist = false) {
+  if (!snapshot.bestRevision) return snapshot;
+  const saved = ctx.ledger.creationProgress(ctx.project.projectId);
+  if (!saved || saved.revision !== snapshot.bestRevision) return snapshot;
+  const { snapshot: previous, revision: _revision, visualDeliveryStatus, ...metadata } = saved;
+  const current = { ...snapshot, ...metadata, visualDeliveryStatus: visualDeliveryStatus ?? snapshot.visualDeliveryStatus };
+  if (persist && (current.terminal || previous?.evidenceId !== current.evidenceId || previous?.jobId !== current.jobId)) {
+    ctx.ledger.recordCreationProgress(ctx.project.projectId, current);
+  }
+  return current;
+}
+
 export function emitLiveStageProgressForProjectOp(
   host: StudioHostOpsContext,
   ctx: OpenProjectSession,
@@ -374,14 +386,15 @@ export function emitLiveStageProgressForProjectOp(
 ): LiveStageProgressSnapshot {
   const activeAssetJobs = ctx.assetProductionJobs?.getActiveAssetJobSnapshots() ?? [];
   const owner = ctx.activeCreationJob;
-  const snapshot = manager.buildLiveStageProgressSnapshot(activeAssetJobs, {
+  const progress = manager.buildLiveStageProgressSnapshot(activeAssetJobs, {
     hasOwner: owner?.manager === manager && !!owner.owner && !owner.owner.abortController.signal.aborted,
     ...(activeAssetJobs.some(j => j.status === "running" || j.status === "queued")
       ? { waitingFor: "assets" as const } : owner?.waitingFor ? { waitingFor: owner.waitingFor } : {}),
   });
   if (host.getActiveProject() !== ctx || host.closingProjects.has(ctx) ||
       manager.getReceipt().projectId !== ctx.project.projectId ||
-      (ctx.activeCreationJob && ctx.activeCreationJob.manager !== manager)) return snapshot;
+      (ctx.activeCreationJob && ctx.activeCreationJob.manager !== manager)) return progress;
+  const snapshot = withRevisionStatus(ctx, progress, true);
   host.emit(
     {
       type: "live_stage_progress",
@@ -484,11 +497,15 @@ export async function getCreationJobProgressOp(
   assertCurrentProject(host, ctx, req, signal);
   const manager = ctx.activeCreationJob?.manager ?? await CreationJobManager.load(ctx.canonicalWorkspaceDir);
   assertCurrentProject(host, ctx, req, signal);
-  if (!manager || manager.getReceipt().projectId !== req.projectId) return null;
-  return manager.buildLiveStageProgressSnapshot(ctx.assetProductionJobs?.getActiveAssetJobSnapshots() ?? [],
+  if (!manager) {
+    const saved = ctx.ledger.creationProgress(req.projectId)?.snapshot;
+    return saved?.terminal ? saved : null;
+  }
+  if (manager.getReceipt().projectId !== req.projectId) return null;
+  return withRevisionStatus(ctx, manager.buildLiveStageProgressSnapshot(ctx.assetProductionJobs?.getActiveAssetJobSnapshots() ?? [],
     { hasOwner: ctx.activeCreationJob?.manager === manager && !!ctx.activeCreationJob.owner &&
         !ctx.activeCreationJob.owner.abortController.signal.aborted,
-      ...(ctx.activeCreationJob?.waitingFor ? { waitingFor: ctx.activeCreationJob.waitingFor } : {}) });
+      ...(ctx.activeCreationJob?.waitingFor ? { waitingFor: ctx.activeCreationJob.waitingFor } : {}) }));
 }
 
 type ScheduleResume = (
@@ -932,7 +949,7 @@ export interface DeepStageTurnContext {
   readonly stageRouting: CodingStageRoutingContext;
   readonly produceAsset: (spec: AssetProductionJobSpec, workspace: string) => Promise<PersistedAssetJobRecord>;
   readonly beginRun: () => void;
-  readonly finishRun: (runAttemptId: string, settled: boolean) => void;
+  readonly finishRun: (run: CodingRunResult, settled: boolean) => void;
   readonly recordContinuation: (run: CodingRunResult) => void;
   readonly recordStageReceipt: (receipt: StageExecutionReceipt) => void;
   readonly flushStageReceipts: (result: TurnExecutionResult) => Promise<void>;
@@ -1142,7 +1159,7 @@ export async function prepareDeepStageTurnRoutingOp(
   // Provider telemetry is provisional until the host seals this attempt.
   let repairIndex = -1;
   let invalidRun = false;
-  let continuation: CodingRunResult | undefined;
+  let continuation: StageExecutionReceipt | undefined;
   let settledRuns = 0;
   const runs = new Map<number, StageExecutionReceipt>();
   const emitProgress = (attemptId?: string): LiveStageProgressSnapshot =>
@@ -1243,13 +1260,14 @@ export async function prepareDeepStageTurnRoutingOp(
         await confirm(manager, revision, sync.casVersion, stillPublished);
       }
       const { artifactDigestHex: _claimed, unmetNote, ...telemetry } = reported;
-      const actions = history.flatMap(run => run.attemptActions ?? []);
-      const failures = history.flatMap(run => run.attemptFailures ?? []);
+      const allRuns = continuation ? [...history, continuation] : history;
+      const actions = allRuns.flatMap(run => run.attemptActions ?? []);
+      const failures = allRuns.flatMap(run => run.attemptFailures ?? []);
       // The final verified artifact supersedes failed candidate probes and optional
       // asset jobs. Other failures still require a successful retry of that operation.
       // Unknown violations (e.g. unauthorized_write) must continue to block handoff.
       const recovered = (name: string) =>
-        (name.startsWith("model_optional:") && history.some(run => run.modelHandoff &&
+        (name.startsWith("model_optional:") && allRuns.some(run => run.modelHandoff &&
           !run.modelHandoff.required && name === "model_optional:" + run.modelHandoff.operationId &&
           ["failed", "unknown_outcome"].includes(run.modelHandoff.status))) ||
         /^(pressmake_)?(playtest_candidate|play_session|simulate_game|run_blender_asset_job|compile_environment_asset)$/.test(name) ||
@@ -1258,8 +1276,8 @@ export async function prepareDeepStageTurnRoutingOp(
       const unsafe = !settled || failures.some(name => !recovered(name)) || history.some(run =>
         (run.artifactDigestHex && run.artifactDigestHex !== result.revision?.artifactDigestHex) ||
         run.status === "cancelled" || run.status === "paused" || run.status === "skipped_unmet");
-      if (history.length || continuation?.stageReceipt) await manager.checkpoint({
-        runs: [...(receipt.runs ?? []), ...history, ...(continuation?.stageReceipt ? [continuation.stageReceipt] : [])].slice(-64),
+      if (allRuns.length) await manager.checkpoint({
+        runs: [...(receipt.runs ?? []), ...allRuns].slice(-64),
       });
       let status = reported.status;
       const isBudgetLimit =
@@ -1302,9 +1320,9 @@ export async function prepareDeepStageTurnRoutingOp(
       await manager.recordStageReceipt({
         ...telemetry, status, attemptId, updatedAtIso: new Date().toISOString(),
         wallTimeMs: Math.max(0, Date.now() - entry.startedAtMs),
-        inputTokens: history.reduce((n, run) => n + (run.inputTokens ?? 0), continuation?.inputTokens ?? 0),
-        outputTokens: history.reduce((n, run) => n + (run.outputTokens ?? 0), continuation?.outputTokens ?? 0),
-        estimatedCostUsd: history.reduce((n, run) => n + (run.estimatedCostUsd ?? 0), continuation?.costUsd ?? 0),
+        inputTokens: allRuns.reduce((n, run) => n + (run.inputTokens ?? 0), 0),
+        outputTokens: allRuns.reduce((n, run) => n + (run.outputTokens ?? 0), 0),
+        estimatedCostUsd: allRuns.reduce((n, run) => n + (run.estimatedCostUsd ?? 0), 0),
         ...(actions.length ? { attemptActions: actions.slice(-128) } : {}),
         attemptFailures: failures.slice(-128),
         ...(isBudgetLimit ? { outcome: "budget_exhausted" as const } : {}),
@@ -1314,6 +1332,12 @@ export async function prepareDeepStageTurnRoutingOp(
     });
   };
 
+  const measuredRun = (run: CodingRunResult, provisional = run.stageReceipt ?? startingReceipt): StageExecutionReceipt => ({
+    ...provisional, stage, attemptId,
+    actualProviderId: provisional.actualProviderId ?? run.provider, actualModelId: provisional.actualModelId ?? run.modelId,
+    inputTokens: provisional.inputTokens ?? run.inputTokens, outputTokens: provisional.outputTokens ?? run.outputTokens,
+    estimatedCostUsd: provisional.estimatedCostUsd ?? run.costUsd,
+  });
   const pulse = setInterval(() => {
     if (ctx.activeCreationJob === entry && !params.signal?.aborted) emitProgress(attemptId);
   }, CREATION_HEARTBEAT_MS);
@@ -1321,12 +1345,16 @@ export async function prepareDeepStageTurnRoutingOp(
   return {
     recordContinuation: run => {
       const id = run.stageReceipt?.runId;
-      if (!id || ![...runs.values()].some(prior => prior.runId === id)) continuation = run;
+      if (run.attemptId !== attemptId || (run.stageReceipt && (run.stageReceipt.stage !== stage ||
+          (run.stageReceipt.attemptId && run.stageReceipt.attemptId !== attemptId)))) {
+        invalidRun = true;
+      } else if (!id || ![...runs.values()].some(prior => prior.runId === id)) continuation = measuredRun(run);
     },
     beginRun: () => { ++repairIndex; entry.waitingFor = "entry"; },
-    finishRun: (runAttemptId, settled) => {
-      if (!settled || runAttemptId !== attemptId) invalidRun = true;
+    finishRun: (run, settled) => {
+      if (!settled || run.attemptId !== attemptId) invalidRun = true;
       else ++settledRuns;
+      runs.set(repairIndex, measuredRun(run, runs.get(repairIndex)));
     },
     manager,
     router,

@@ -39,7 +39,7 @@ import {
   Model3dGenerationRequestSchema, mediaDecision, CreationTimer, type StageModelScope,
   blockedMediaKinds,
   bootstrapRules,
-  creatorMediaPolicy,
+  creationMediaPolicy,
   mediaBlocked,
   playableCheckRule,
   renderCreationRules,
@@ -780,7 +780,7 @@ export async function runDesktopAgentTurn(
 ): Promise<DesktopAgentTurnResult> {
   const { command } = params.request;
   const legacyPrompt = !params.request.mediaPolicy && command && "prompt" in command ? command.prompt : "";
-  const incomingPolicy = creatorMediaPolicy(legacyPrompt, {
+  const incomingPolicy = creationMediaPolicy(legacyPrompt, {
     prior: params.project.mediaPolicy,
     approvedRules: [...(params.request.mediaPolicy?.rules ?? []), ...(params.request.blockedMediaKinds ?? []).filter(source => !mediaBlocked(params.request.mediaPolicy, source)).map(source =>
       ({ source, origin: "creator" as const, effect: "deny" as const, evidence: "Host exclusion" }))],
@@ -793,7 +793,7 @@ export async function runDesktopAgentTurn(
     incomingPolicy.rules.some(rule => rule.source === source && rule.effect === "allow") &&
     !requestedPolicy.rules.some(rule => rule.source === source && rule.effect === "allow");
   // Apply a turn-local restriction. A later explicit approval can grant access.
-  const mediaPolicy = narrowed("downloads") ? creatorMediaPolicy("", { prior: boundPolicy, approvedRules: [
+  const mediaPolicy = narrowed("downloads") ? creationMediaPolicy("", { prior: boundPolicy, approvedRules: [
     { source: "downloads", effect: "deny", origin: "creator", evidence: "Download authorization unclear" },
   ] }) : boundPolicy;
   const staleGrant = routing?.mediaScope && routing.mediaScope.policyDigest !== mediaPermissionDigest(mediaPolicy);
@@ -943,6 +943,7 @@ export async function runDesktopAgentTurn(
   let continuity: Continuity = params.initialSnapshot && stageRouting ? "missing_identity" : "fresh";
   const activeTools = new Set<string>();
   let toolsStarted = 0;
+  let stepCount = 0;
   let awaitingImage = false;
   let providerStarted = 0;
   const imageReturned = (images?: readonly string[]) => {
@@ -957,6 +958,7 @@ export async function runDesktopAgentTurn(
   const withAttemptDiagnostics = (receipt: StageExecutionReceipt) => StageExecutionReceiptSchema.parse({
     ...handoff(),
     ...receipt, attemptId: params.request.attemptId, runId, timing: timer.summary, continuity,
+    stepCount: Math.max(stepCount, observedStageEvidenceTools.length + attemptFailures.length),
     ...(observedStageEvidenceTools.length ? { attemptActions: observedStageEvidenceTools.slice(-128) } : {}),
     ...(attemptFailures.length ? { attemptFailures: attemptFailures.slice(-128) } : {}),
   });
@@ -975,6 +977,7 @@ export async function runDesktopAgentTurn(
       awaitingImage = false;
     }
     if (ev.type === "tool_started") {
+      if (!activeTools.has(ev.callId)) ++stepCount;
       if (!activeTools.size) toolsStarted = Date.now();
       activeTools.add(ev.callId);
     } else if (ev.type === "tool_finished" && activeTools.delete(ev.callId) && !activeTools.size) {

@@ -3,6 +3,7 @@ import { SafeNonNegativeIntSchema } from "./artifact.js";
 import { AssetProductionTrackSchema } from "./asset-production.js";
 import type { BlenderCapabilityReport } from "./blender-production.js";
 import { isValidSha256Hex } from "./codec.js";
+import type { VisualReviewStatus } from "./creative-job.js";
 
 export const CREATION_HEARTBEAT_MS = 1_000;
 export const CREATION_LEASE_MS = 2 * CREATION_HEARTBEAT_MS;
@@ -154,6 +155,8 @@ export const StageExecutionReceiptSchema = z
     attemptId: z.string().min(1).optional(),
     runId: z.string().min(1).optional(),
     repairIndex: SafeNonNegativeIntSchema.optional(),
+    /** Count before the diagnostic action lists are capped. */
+    stepCount: SafeNonNegativeIntSchema.optional(),
     /** Successful host dispatches, independent of the provider's outer event stream. */
     attemptActions: z.array(z.string().min(1).max(160)).max(128).optional(),
     attemptFailures: z.array(z.string().min(1).max(160)).max(128).optional(),
@@ -242,6 +245,21 @@ export const LiveStageProgressSnapshotSchema = z
     waitingFor: z.enum(["entry", "verification", "assets", "frames", "review", "refinement", "commit"]).optional(),
     bestRevision: SafeNonNegativeIntSchema.optional(),
     deliverableRevision: SafeNonNegativeIntSchema.optional(),
+    approvedRevision: SafeNonNegativeIntSchema.nullable().optional(),
+    artifactDigestHex: z.string().refine(isValidSha256Hex).optional(),
+    casVersion: SafeNonNegativeIntSchema.optional(),
+    evidenceId: z.string().min(1).optional(),
+    playabilityStatus: z.enum(["verified", "failed"]).optional(),
+    verificationLevel: z.enum(["gameplay_verified", "boot_smoke_only", "failed"]).optional(),
+    verificationTrack: z.enum(["fast_tweak", "full_gate"]).optional(),
+    needsFullShipCheck: z.boolean().optional(),
+    gameTitle: z.string().min(1).optional(),
+    visualDeliveryStatus: z.enum(["not_captured", "pending_visual_review", "visual_passed",
+      "visual_needs_refinement", "legacy_proxy_only"] satisfies [VisualReviewStatus, ...VisualReviewStatus[]]).optional(),
+    stepCount: SafeNonNegativeIntSchema.optional(),
+    inputTokens: SafeNonNegativeIntSchema.optional(),
+    outputTokens: SafeNonNegativeIntSchema.optional(),
+    totalTokens: SafeNonNegativeIntSchema.optional(),
     stageReceipts: z.array(StageExecutionReceiptSchema).max(32),
     activeAssetJobs: z.array(ActiveAssetJobSnapshotSchema).max(64),
     elapsedMs: SafeNonNegativeIntSchema,
