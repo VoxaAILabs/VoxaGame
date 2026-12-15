@@ -3,7 +3,6 @@ import type {
   SequencedStudioEvent,
   StudioProjectSnapshot,
 } from "../types.js";
-import { isBlankUninitializedProject } from "../state.js";
 import {
   LiveStageProgressSnapshotSchema,
   type LiveGrowthMediaRef,
@@ -15,15 +14,20 @@ import {
 } from "./live-growth-overlay.js";
 import {
   LiveGrowthStateStore,
-  shouldDeferLiveAutoSwap,
+  savedJobRevision,
   type LiveGrowthBubbleItem,
   type PendingLiveCandidate,
 } from "./live-growth-state.js";
-import { MilestoneTimelineView } from "./milestone-timeline.js";
+import { MilestoneTimelineView, type LiveStagePresentation } from "./milestone-timeline.js";
 import {
   isSafeAudioDataUrl,
   parseLiveGrowthEvent,
   type LiveGrowthController,
+  type LiveGrowthMountCandidateOptions,
+  type LiveMountResult,
+  type LiveMountTrace,
+  type LiveStageGuard,
+  type LiveTurnMetric,
 } from "./types.js";
 
 export * from "./types.js";
@@ -31,18 +35,17 @@ export * from "./live-growth-state.js";
 export * from "./live-growth-overlay.js";
 export * from "./milestone-timeline.js";
 
-export interface LiveGrowthMountCandidateOptions {
-  captureFreeze: boolean;
-  muted: boolean;
-  isLiveGrowth: true;
-  canSwap: () => boolean;
-  signal: AbortSignal;
-}
-
 export interface LiveGrowthControllerDeps {
   hudContainer: HTMLElement;
   bubblesContainer: HTMLElement;
   timelineContainer: HTMLElement;
+  detailsContainer?: HTMLElement;
+  onVisibility?: (visible: boolean) => void;
+  onDiagnostic?: (event: LiveMountTrace) => void;
+  onTurnMetric?: (name: LiveTurnMetric, elapsedMs: number) => void;
+  getActiveJobId?: () => string | undefined;
+  isStageVisible?: () => boolean;
+  isStageOccupied?: () => boolean;
   getSnapshot: () => StudioProjectSnapshot | null;
   getMountedPreview: () => PreviewSessionInfo | null;
   getActiveTurnToken: () => string | null;
@@ -59,7 +62,7 @@ export interface LiveGrowthControllerDeps {
   onMountLiveCandidate: (
     candidateId: string,
     opts: LiveGrowthMountCandidateOptions,
-  ) => Promise<PreviewSessionInfo | null | void>;
+  ) => Promise<LiveMountResult>;
   onCaptureThumbnail?: () => Promise<string | undefined>;
   readWorkspaceMediaAsset?: (req: {
     projectId: string;
@@ -79,8 +82,31 @@ export interface LiveGrowthControllerDeps {
 export function createLiveGrowthController(deps: LiveGrowthControllerDeps): LiveGrowthController {
   const store = new LiveGrowthStateStore();
   let mountSeq = 0;
-  let inFlightMount: AbortController | null = null;
-  let applyWhenUnlocked = false;
+  type Choice = { candidate: PendingLiveCandidate; focus: Element | null; focusEpoch: number };
+  let inFlightMount: { controller: AbortController; id: string; prepared: boolean; confirming: boolean; switching: boolean } | null = null;
+  let manual: Choice | null = null;
+  let failure: LiveStagePresentation["failure"] = null;
+  let engaged = false;
+  let autoUpgradeUsed = false;
+  let followedFailure = false;
+  let focusEpoch = 0;
+  let turnStarted = 0;
+  const metrics = new Set<LiveTurnMetric>();
+  function mark(name: LiveTurnMetric): void {
+    if (metrics.has(name)) return;
+    metrics.add(name);
+    deps.onTurnMetric?.(name, Math.round(performance.now() - turnStarted));
+  }
+
+  function markConfirmed(): void {
+    const id = store.getSnapshot().activeLiveCandidateId;
+    if (!id) return;
+    mark("first-confirmed-frame");
+    if (store.isVerified(id)) mark("first-playable");
+  }
+
+  const doc = typeof document === "undefined" ? undefined : document;
+  const frame = deps.getStageFrame?.() as HTMLIFrameElement | undefined;
   let auditionPreview: { preview: PreviewSessionInfo; muted: boolean } | null = null;
   let captureTimer: ReturnType<typeof setTimeout> | null = null;
   let disposed = false;
@@ -111,58 +137,36 @@ export function createLiveGrowthController(deps: LiveGrowthControllerDeps): Live
     return isSafeAudioDataUrl(res?.dataUrl) ? res.dataUrl.trim() : null;
   };
 
-  const shouldDeferAutoSwap = (): boolean => {
-    if (deps.isProjectSwitching() || inFlightMount) return true;
-    const doc = typeof document !== "undefined" ? document : undefined;
-    const activeTab = deps.getActiveTab?.();
-    const stageFrame = deps.getStageFrame?.();
-    return shouldDeferLiveAutoSwap({
-      hasMountedPreview: Boolean(deps.getMountedPreview()),
-      ...(activeTab !== undefined ? { activeTab } : {}),
-      ...(stageFrame !== undefined ? { stageFrame } : {}),
-      ...(doc ? { activeElement: doc.activeElement, pointerLockElement: doc.pointerLockElement } : {}),
-      isAnnotating: Boolean(deps.isAnnotatorOpen?.()),
-      isRecording: Boolean(deps.isStageRecording?.()),
-      isAbComparing: Boolean(deps.isAbComparing?.()),
-      isTuningActive: Boolean(deps.isTuningActive?.()),
-      isPickMode: Boolean(deps.isPickModeActive?.()),
-    });
-  };
+  function guard(): LiveStageGuard | null {
+    if (deps.isProjectSwitching()) return "project";
+    if (deps.getActiveTab && deps.getActiveTab() !== "game") return "tab";
+    if (deps.isStageRecording?.()) return "recording";
+    if (deps.isAnnotatorOpen?.()) return "annotation";
+    if (deps.isAbComparing?.()) return "comparison";
+    if (deps.isTuningActive?.()) return "tuning";
+    if (deps.isPickModeActive?.()) return "picking";
+    if (doc?.pointerLockElement) return "pointer";
+    if (doc?.hidden || deps.isStageVisible?.() === false) return "hidden";
+    if (deps.isStageOccupied?.()) return "occupied";
+    return null;
+  }
 
-  const canManuallySwap = (): boolean => {
-    const activeTab = deps.getActiveTab?.();
-    return !deps.isProjectSwitching() && (!activeTab || activeTab === "game") &&
-      !deps.isAnnotatorOpen?.() && !deps.isStageRecording?.() && !deps.isAbComparing?.() && !deps.isPickModeActive?.();
-  };
+  function currentTurn(): boolean {
+    const snap = store.getSnapshot();
+    return !disposed && snap.turnActive && snap.activeTurnToken === deps.getActiveTurnToken() &&
+      snap.projectSessionId === deps.getSnapshot()?.projectSessionId;
+  }
 
-  const cancelMount = (): void => {
-    mountSeq += 1;
-    applyWhenUnlocked = false;
-    inFlightMount?.abort();
+  function cancelMount(): void {
+    mountSeq++;
+    focusEpoch++;
+    manual = null;
+    failure = null;
+    engaged = autoUpgradeUsed = followedFailure = false;
+    inFlightMount?.controller.abort();
     inFlightMount = null;
     clearCaptureTimer();
-  };
-
-  const applyPendingCandidate = (): boolean => {
-    if (disposed || !canManuallySwap()) return false;
-    if (inFlightMount) {
-      if (!store.getSnapshot().pendingCandidate) return false;
-      applyWhenUnlocked = true;
-      inFlightMount.abort();
-      return true;
-    }
-    const pending = store.consumePendingCandidate();
-    if (!pending) return false;
-    overlay.renderHud();
-    triggerCandidateMount(pending.candidateId, {
-      muted: store.isAutoMuted(),
-      needsThumbnailCapture: pending.needsThumbnailCapture,
-      manual: true,
-      retry: pending,
-      ...(pending.artifactDigestHex ? { artifactDigestHex: pending.artifactDigestHex } : {}),
-    });
-    return true;
-  };
+  }
 
   const overlay = new LiveGrowthOverlay({
     hudContainer: deps.hudContainer,
@@ -172,14 +176,6 @@ export function createLiveGrowthController(deps: LiveGrowthControllerDeps): Live
       const nextMuted = store.toggleAutoMuted();
       if (!auditionPreview && store.isLiveGrowthDraftActive(deps.getMountedPreview())) deps.setPreviewMuted(nextMuted);
       overlay.renderHud();
-    },
-    onApplyPendingCandidate: () => {
-      applyPendingCandidate();
-    },
-    isStageAwaitingFirstPreview: () => {
-      const projectSnap = deps.getSnapshot();
-      const mounted = deps.getMountedPreview();
-      return Boolean(isBlankUninitializedProject(projectSnap) && !mounted);
     },
     resolveBubbleAudioUrl,
     onAuditionChange: (playing) => {
@@ -200,110 +196,233 @@ export function createLiveGrowthController(deps: LiveGrowthControllerDeps): Live
     ...(deps.createAudio ? { createAudio: deps.createAudio } : {}),
   });
 
-  const triggerCandidateMount = (
-    candidateId: string,
-    opts: { muted: boolean; needsThumbnailCapture: boolean; artifactDigestHex?: string; manual?: boolean; retry?: PendingLiveCandidate },
-  ): void => {
-    if (inFlightMount || !store.getSnapshot().turnActive) return;
-    const canSwap = opts.manual ? canManuallySwap : () => !shouldDeferAutoSwap();
-    if (!canSwap()) return;
-    overlay.stopAudio();
-    const cancellation = new AbortController();
-    const canSwapCurrent = () => {
-      if (inFlightMount !== cancellation || cancellation.signal.aborted || !canManuallySwap()) return false;
-      if (opts.manual) return true;
-      const doc = typeof document !== "undefined" ? document : undefined;
-      return !deps.getMountedPreview() && !deps.isTuningActive?.() && !doc?.pointerLockElement &&
-        (!deps.getStageFrame || doc?.activeElement !== deps.getStageFrame());
-    };
-    inFlightMount = cancellation;
-    const reqSeq = ++mountSeq;
-    const sessionId = deps.getSnapshot()?.projectSessionId ?? store.getSnapshot().projectSessionId;
-    clearCaptureTimer();
-    void Promise.resolve(
-      deps.onMountLiveCandidate(candidateId, {
-        captureFreeze: true,
-        muted: opts.muted,
-        isLiveGrowth: true,
-        canSwap: canSwapCurrent,
-        signal: cancellation.signal,
-      }),
-    )
-      .then((mountedPreview) => {
+  function scheduleCapture(candidateId: string, mountedPreview: PreviewSessionInfo, reqSeq: number): void {
+    const sessionId = mountedPreview.projectSessionId;
+    if (!store.getSnapshot().inTurnMilestones.find(entry => entry.candidateId === candidateId)?.thumbnailDataUrl && deps.onCaptureThumbnail) {
+      const delayMs = deps.captureThumbnailDelayMs ?? 220;
+      const runCapture = () => {
+        captureTimer = null;
         if (disposed || reqSeq !== mountSeq) return;
-        const currentSession = deps.getSnapshot()?.projectSessionId ?? store.getSnapshot().projectSessionId;
-        if (sessionId && currentSession !== sessionId) return;
-        if (!mountedPreview || deps.getMountedPreview() !== mountedPreview || mountedPreview.candidateId !== candidateId ||
-            (opts.artifactDigestHex && mountedPreview.artifactDigestHex !== opts.artifactDigestHex)) return;
-
-        store.setCandidateMounted(candidateId);
-        overlay.renderHud();
-        timeline.render();
-        deps.onChromeUpdated?.();
-
-        if (opts.needsThumbnailCapture && deps.onCaptureThumbnail) {
-          const delayMs = deps.captureThumbnailDelayMs ?? 220;
-          const runCapture = () => {
-            captureTimer = null;
-            if (disposed || reqSeq !== mountSeq) return;
+        if (deps.getMountedPreview() !== mountedPreview) return;
+        void deps
+          .onCaptureThumbnail?.()
+          .then((thumb) => {
+            if (disposed || reqSeq !== mountSeq || !thumb) return;
+            const liveSession = deps.getSnapshot()?.projectSessionId ?? store.getSnapshot().projectSessionId;
+            if (sessionId && liveSession !== sessionId) return;
             if (deps.getMountedPreview() !== mountedPreview) return;
-            void deps
-              .onCaptureThumbnail?.()
-              .then((thumb) => {
-                if (disposed || reqSeq !== mountSeq || !thumb) return;
-                const liveSession = deps.getSnapshot()?.projectSessionId ?? store.getSnapshot().projectSessionId;
-                if (sessionId && liveSession !== sessionId) return;
-                if (deps.getMountedPreview() !== mountedPreview) return;
-                if (store.setCandidateThumbnail(candidateId, thumb)) {
-                  timeline.render();
-                }
-              })
-              .catch(() => {
-                // Best-effort thumbnail capture never disrupts live playback.
-              });
-          };
-          if (delayMs <= 0) {
-            runCapture();
-          } else {
-            captureTimer = setTimeout(runCapture, delayMs);
-          }
-        }
-      })
-      .catch(() => {
-        // Keep last-known-good build visible with zero error popups.
-      })
-      .finally(() => {
-        if (inFlightMount === cancellation) inFlightMount = null;
-        if (disposed || reqSeq !== mountSeq) return;
-        if (applyWhenUnlocked) {
-          applyWhenUnlocked = false;
-          applyPendingCandidate();
-          return;
-        }
-        if (deps.getMountedPreview()?.candidateId === candidateId) return;
-        const entry = store.getSnapshot().inTurnMilestones.find((item) => item.candidateId === candidateId);
-        if (!entry?.turnToken) return;
-        store.offerPendingCandidate(opts.retry ?? {
-          candidateId, artifactDigestHex: entry.artifactDigestHex, milestoneIndex: entry.order,
-          milestoneLabel: entry.label, badgeLabel: entry.detail ?? entry.label,
-          turnToken: entry.turnToken, needsThumbnailCapture: opts.needsThumbnailCapture,
-        });
-        overlay.renderHud();
+            if (store.setCandidateThumbnail(candidateId, thumb)) {
+              timeline.render();
+            }
+          })
+          .catch(() => {
+            // Best-effort thumbnail capture never disrupts live playback.
+          });
+      };
+      if (delayMs <= 0) runCapture();
+      else captureTimer = setTimeout(runCapture, delayMs);
+    }
+  }
+
+  function stagePresentation(): LiveStagePresentation {
+    const snap = store.getSnapshot();
+    const project = deps.getSnapshot();
+    return {
+      mounted: !!deps.getMountedPreview(),
+      opening: !!inFlightMount,
+      switching: !!inFlightMount?.switching,
+      blocked: guard(),
+      failure,
+      engaged,
+      savedRevision: project && project.projectSessionId === snap.projectSessionId &&
+        (!deps.getActiveJobId || deps.getActiveJobId() === snap.deepStageProgress?.jobId)
+        ? savedJobRevision(project, snap.deepStageProgress) : null,
+    };
+  }
+
+  function stillValid(candidate: PendingLiveCandidate): boolean {
+    return currentTurn() && candidate.turnToken === store.getSnapshot().activeTurnToken &&
+      store.candidate(candidate.candidateId)?.artifactDigestHex === candidate.artifactDigestHex;
+  }
+
+  function focusGame(choice: Choice, preview: PreviewSessionInfo): boolean {
+    if (!frame?.focus || guard() || !stillValid(choice.candidate) || choice.focusEpoch !== focusEpoch ||
+        manual || deps.getMountedPreview() !== preview || preview.candidateId !== choice.candidate.candidateId ||
+        !store.isLiveGrowthDraftActive(preview) || doc?.hasFocus?.() === false) return false;
+    const active = doc?.activeElement;
+    if (active && active !== doc?.body && active !== frame && (active !== choice.focus ||
+        active.matches?.("input,textarea,select,[contenteditable]"))) return false;
+    frame.focus({ preventScroll: true });
+    engaged = doc?.activeElement === frame;
+    return engaged;
+  }
+
+  function select(candidateId: string): boolean {
+    const candidate = store.candidate(candidateId);
+    if (!candidate || !stillValid(candidate)) return false;
+    const blocked = guard();
+    if (blocked) {
+      deps.onDiagnostic?.({ request: ++diagnosticSeq, intent: "manual", phases: {}, outcome: blocked, elapsedMs: 0 });
+      timeline.render();
+      return false;
+    }
+    const choice = { candidate, focus: doc?.activeElement ?? null, focusEpoch };
+    const mounted = deps.getMountedPreview();
+    if (!inFlightMount && mounted && mounted.candidateId === candidateId && store.isLiveGrowthDraftActive(mounted)) {
+      const focused = focusGame(choice, mounted);
+      deps.onDiagnostic?.({ request: ++diagnosticSeq, intent: "manual",
+        phases: focused ? { focus: 0 } : { "focus-skipped": 0 }, outcome: focused ? "focused" : "blocked", elapsedMs: 0 });
+      timeline.render();
+      return focused;
+    }
+    // Pin what was clicked. Unsolicited newer builds may update the button, never this choice.
+    manual = choice;
+    store.clearPending(candidateId);
+    if (inFlightMount) {
+      const previous = inFlightMount;
+      if (!previous.confirming) previous.controller.abort();
+      // Preparation has not touched the iframe. Do not wait for delayed IPC, but
+      // coalesce same-task clicks. Once navigation starts, wait for rollback/ACK.
+      if (!previous.prepared && !previous.confirming) queueMicrotask(() => {
+        if (inFlightMount !== previous || !manual) return;
+        inFlightMount = null;
+        drain();
       });
-  };
+      timeline.render();
+    } else drain();
+    return true;
+  }
+
+  function applyPendingCandidate(): boolean {
+    const target = store.getSnapshot().pendingCandidate?.candidateId ?? failure?.retryId;
+    return !!target && select(target);
+  }
+
+  function drain(): void {
+    if (inFlightMount || !currentTurn()) return;
+    const choice = manual;
+    const candidate = choice?.candidate ?? store.getSnapshot().pendingCandidate;
+    if (!candidate || !stillValid(candidate)) return;
+    const mounted = deps.getMountedPreview();
+    const reason = guard();
+    if (reason) {
+      if (choice) {
+        deps.onDiagnostic?.({ request: ++diagnosticSeq, intent: "manual", phases: {}, outcome: reason, elapsedMs: 0 });
+        manual = null;
+        failure = { reason: "blocked", restored: !!mounted, retryId: candidate.candidateId };
+      }
+      timeline.render();
+      return;
+    }
+    if (choice) {
+      manual = null;
+      if (mounted && mounted.candidateId === candidate.candidateId && store.isLiveGrowthDraftActive(mounted)) {
+        focusGame(choice, mounted);
+        timeline.render();
+        return;
+      }
+    } else {
+      if (frame && doc?.activeElement === frame) engaged = true;
+      if (mounted) {
+        // The only allowed upgrade replaces an untouched visual preview from this very turn.
+        if (failure || autoUpgradeUsed || engaged || !frame || !doc || doc.hasFocus?.() === false ||
+            deps.getSnapshot()?.pointers.previewRev || !store.isLiveGrowthDraftActive(mounted) ||
+            store.isVerified(mounted.candidateId!) || !store.isVerified(candidate.candidateId)) return;
+        autoUpgradeUsed = true;
+      } else if (failure) {
+        if (followedFailure || failure.retryId === candidate.candidateId) return;
+        followedFailure = true;
+      } else if (engaged || deps.getSnapshot()?.pointers.previewRev) return;
+    }
+    void mount(candidate, choice);
+  }
+
+  let diagnosticSeq = 0;
+  async function mount(candidate: PendingLiveCandidate, choice: Choice | null): Promise<void> {
+    const { candidateId, artifactDigestHex, turnToken } = candidate;
+    const project = deps.getSnapshot()!;
+    const previous = deps.getMountedPreview();
+    const intent = choice ? "manual" : "auto";
+    const started = performance.now();
+    const trace: LiveMountTrace = { request: ++diagnosticSeq, intent, phases: {}, outcome: "cancelled", elapsedMs: 0 };
+    const elapsed = () => Math.round(performance.now() - started);
+    const request = { controller: new AbortController(), id: candidateId, prepared: false, confirming: false, switching: !!previous };
+    const { signal } = request.controller;
+    const seq = ++mountSeq;
+    inFlightMount = request;
+    store.clearPending(candidateId);
+    failure = null;
+    overlay.stopAudio();
+    clearCaptureTimer();
+    timeline.render();
+    const current = () => inFlightMount === request && !signal.aborted && stillValid(candidate) &&
+      deps.getSnapshot()?.project.projectId === project.project.projectId;
+    const canSwap = () => {
+      if (!current()) return false;
+      const reason = guard();
+      if (reason) { trace.guard = reason; return false; }
+      const stage = deps.getMountedPreview();
+      if (stage && stage !== previous) return false;
+      return !!choice || !stage || (!engaged && doc?.activeElement !== frame && !store.isVerified(stage.candidateId!));
+    };
+    try {
+      let result: LiveMountResult;
+      try {
+        result = await deps.onMountLiveCandidate(candidateId, {
+          intent, captureFreeze: true, muted: store.isAutoMuted(), isLiveGrowth: true, signal, canSwap,
+          expected: { candidateId, artifactDigestHex, turnToken, projectId: project.project.projectId,
+            projectSessionId: project.projectSessionId },
+          trace: phase => {
+            if (phase === "prepare") request.prepared = true;
+            if (phase === "confirm") request.confirming = true;
+            trace.phases[phase] = elapsed();
+          },
+        });
+      } catch {
+        result = { ok: false, reason: "prepare", restored: !!previous && previous === deps.getMountedPreview() };
+      }
+      if (!current()) return;
+      const mounted = deps.getMountedPreview();
+      store.syncCommittedRevisions(deps.getSnapshot(), mounted);
+      if (result.ok && mounted && result.preview === mounted && mounted.candidateId === candidateId &&
+          store.isLiveGrowthDraftActive(mounted)) {
+        markConfirmed();
+        trace.outcome = "mounted";
+        followedFailure = false;
+        if (choice) autoUpgradeUsed = true;
+        engaged = !!frame && doc?.activeElement === frame;
+        if (choice) trace.phases[focusGame(choice, mounted) ? "focus" : "focus-skipped"] = elapsed();
+        scheduleCapture(candidateId, mounted, seq);
+      } else if (!manual) {
+        const reason = result.ok ? "identity" : result.reason;
+        trace.outcome = reason;
+        if (choice || previous) followedFailure = true;
+        const expired = reason === "expired" || reason === "identity" || reason === "base";
+        if (expired) store.evictCandidate(candidateId);
+        failure = { reason, retryId: expired ? null : candidateId, restored: !result.ok && result.restored && !!mounted };
+      }
+    } finally {
+      trace.elapsedMs = elapsed();
+      if (inFlightMount === request) {
+        inFlightMount = null;
+        if (currentTurn()) {
+          drain();
+          overlay.renderHud();
+          timeline.render();
+          deps.onChromeUpdated?.();
+        }
+      }
+      if (project.projectSessionId === deps.getSnapshot()?.projectSessionId) deps.onDiagnostic?.(trace);
+    }
+  }
 
   const timeline = new MilestoneTimelineView({
     container: deps.timelineContainer,
+    ...(deps.detailsContainer ? { detailsContainer: deps.detailsContainer } : {}),
+    ...(deps.onVisibility ? { onVisibility: deps.onVisibility } : {}),
     store,
-    onSelectLiveCandidate: (candidateId) => {
-      const entry = store.getSnapshot().inTurnMilestones.find((m) => m.candidateId === candidateId);
-      triggerCandidateMount(candidateId, {
-        muted: store.isAutoMuted(),
-        manual: true,
-        needsThumbnailCapture: !entry?.thumbnailDataUrl,
-        ...(entry?.artifactDigestHex ? { artifactDigestHex: entry.artifactDigestHex } : {}),
-      });
-    },
+    stage: stagePresentation,
+    onSelectLiveCandidate: select,
     ...(deps.onPauseDeepCreation ? { onPauseDeepCreation: deps.onPauseDeepCreation } : {}),
     ...(deps.onResumeDeepCreation ? { onResumeDeepCreation: deps.onResumeDeepCreation } : {}),
     ...(deps.onCancelDeepCreation ? { onCancelDeepCreation: deps.onCancelDeepCreation } : {}),
@@ -315,12 +434,50 @@ export function createLiveGrowthController(deps: LiveGrowthControllerDeps): Live
     timeline.render();
   }
 
+  function candidateChanged(): void {
+    mark("first-build");
+    store.syncCommittedRevisions(deps.getSnapshot(), deps.getMountedPreview());
+    markConfirmed();
+    drain();
+    overlay.renderHud();
+    timeline.render();
+  }
+
+  function refreshStageAvailability(): void {
+    if (disposed) return;
+    if (guard()) focusEpoch++;
+    if (frame && doc?.activeElement === frame && deps.getMountedPreview()) engaged = true;
+    drain();
+    timeline.render();
+  }
+
+  const onFrameFocus = () => {
+    if (deps.getMountedPreview()) engaged = true;
+    timeline.render();
+  };
+  const onFocusChange = (event: FocusEvent) => {
+    if (event.target !== frame && event.target !== doc?.body) focusEpoch++;
+  };
+  // A click in a cross-origin iframe blurs the parent window. Remember it even
+  // if the user returns to the composer before the next verified build arrives.
+  const onWindowBlur = () => queueMicrotask(() => {
+    if (!disposed && doc?.activeElement === frame) onFrameFocus();
+  });
+  globalThis.window?.addEventListener?.("blur", onWindowBlur);
+  frame?.addEventListener?.("focus", onFrameFocus);
+  doc?.addEventListener?.("focusin", onFocusChange);
+  doc?.addEventListener?.("pointerlockchange", refreshStageAvailability);
+  doc?.addEventListener?.("visibilitychange", refreshStageAvailability);
+
   return {
+    refreshStageAvailability,
     beginTurn(turnToken, projectSessionId) {
       if (disposed) return;
       cancelMount();
       overlay.stopAudio();
       timeline.closePopover();
+      turnStarted = performance.now();
+      metrics.clear();
       store.beginTurn(turnToken, projectSessionId);
       renderAll();
       deps.onChromeUpdated?.();
@@ -357,78 +514,22 @@ export function createLiveGrowthController(deps: LiveGrowthControllerDeps): Live
         return true;
       }
 
-      const deferAutoSwap = parsed.type === "live_preview_updated" ? shouldDeferAutoSwap() : false;
-      const mounted = deps.getMountedPreview();
-      const result = store.handleEvent(parsed, {
-        projectSessionId: seqEv.projectSessionId,
-        ...(seqEv.turnToken ? { turnToken: seqEv.turnToken } : {}),
-        deferAutoSwap,
-        alreadyMounted: parsed.type === "live_preview_updated" && mounted?.artifactDigestHex === parsed.artifactDigestHex,
-      });
-      if (!result.handled) return true;
-
-      renderAll();
-      if (parsed.type === "live_preview_building") {
-        deps.onChromeUpdated?.();
-      }
-      if (result.autoMountCandidate) {
-        triggerCandidateMount(result.autoMountCandidate.candidateId, {
-          muted: result.autoMountCandidate.muted,
-          needsThumbnailCapture: result.autoMountCandidate.needsThumbnailCapture,
-          ...(result.autoMountCandidate.artifactDigestHex
-            ? { artifactDigestHex: result.autoMountCandidate.artifactDigestHex }
-            : {}),
-        });
+      const project = deps.getSnapshot();
+      if (!project || project.projectSessionId !== seqEv.projectSessionId || project.project.projectId !== seqEv.projectId) return false;
+      const result = store.handleEvent(parsed, { projectSessionId: seqEv.projectSessionId, turnToken: activeTurnToken });
+      if (!result.handled) return false;
+      if (parsed.type === "live_preview_updated") candidateChanged();
+      else {
+        renderAll();
+        if (parsed.type === "live_preview_building") deps.onChromeUpdated?.();
       }
       return true;
     },
 
-    handleCandidatePreviewReady(
-      candidateId: string,
-      artifactDigestHex?: string,
-      turnToken?: string,
-      verified?: boolean,
-    ): boolean {
-      if (disposed || !candidateId) return false;
-      const activeTurnToken = deps.getActiveTurnToken();
-      const current = store.getSnapshot();
-      if (!current.turnActive || !activeTurnToken || turnToken !== activeTurnToken || turnToken !== current.activeTurnToken) {
-        return false;
-      }
-      const mounted = deps.getMountedPreview();
-      if (
-        mounted &&
-        (mounted.candidateId === candidateId ||
-          (artifactDigestHex && mounted.artifactDigestHex === artifactDigestHex))
-      ) {
-        store.handleCandidatePreviewReady({
-          candidateId,
-          ...(artifactDigestHex ? { artifactDigestHex } : {}),
-          ...(turnToken ? { turnToken } : {}),
-          alreadyMounted: true,
-          ...(verified !== undefined ? { verified } : {}),
-        });
-        renderAll();
-        return true;
-      }
-      const result = store.handleCandidatePreviewReady({
-        candidateId,
-        ...(artifactDigestHex ? { artifactDigestHex } : {}),
-        ...(turnToken ? { turnToken } : {}),
-        deferAutoSwap: shouldDeferAutoSwap(),
-        ...(verified !== undefined ? { verified } : {}),
-      });
-      if (!result.handled) return false;
-      renderAll();
-      if (result.autoMountCandidate) {
-        triggerCandidateMount(result.autoMountCandidate.candidateId, {
-          muted: result.autoMountCandidate.muted,
-          needsThumbnailCapture: result.autoMountCandidate.needsThumbnailCapture,
-          ...(result.autoMountCandidate.artifactDigestHex
-            ? { artifactDigestHex: result.autoMountCandidate.artifactDigestHex }
-            : {}),
-        });
-      }
+    handleCandidatePreviewReady(candidateId, artifactDigestHex, turnToken, verified): boolean {
+      if (!currentTurn() || !turnToken || !artifactDigestHex) return false;
+      if (!store.recordCandidate(candidateId, artifactDigestHex, turnToken, !!verified).handled) return false;
+      candidateChanged();
       return true;
     },
 
@@ -442,6 +543,12 @@ export function createLiveGrowthController(deps: LiveGrowthControllerDeps): Live
 
     handleCandidateEvicted(candidateId, turnToken) {
       if (disposed || turnToken !== store.getSnapshot().activeTurnToken) return;
+      const queued = manual?.candidate.candidateId === candidateId;
+      if (queued) manual = null;
+      if (inFlightMount?.id === candidateId) inFlightMount.controller.abort();
+      if (queued || failure?.retryId === candidateId || inFlightMount?.id === candidateId) {
+        failure = { reason: "expired", restored: false, retryId: null };
+      }
       store.evictCandidate(candidateId);
       renderAll();
     },
@@ -472,7 +579,7 @@ export function createLiveGrowthController(deps: LiveGrowthControllerDeps): Live
       deps.onChromeUpdated?.();
     },
 
-    syncProjectSnapshot(snapshot, mountedPreview) {
+    syncProjectSnapshot(snapshot) {
       if (disposed) return;
       const prevSession = store.getSnapshot().projectSessionId;
       const nextSession = snapshot?.projectSessionId ?? null;
@@ -481,10 +588,10 @@ export function createLiveGrowthController(deps: LiveGrowthControllerDeps): Live
         overlay.stopAudio();
         timeline.closePopover();
       }
-      const changed = store.syncCommittedRevisions(snapshot, mountedPreview ?? deps.getMountedPreview());
-      if (changed || prevSession !== nextSession) {
-        renderAll();
-      }
+      // A delayed status callback may hold an earlier instance of the same ID.
+      const changed = store.syncCommittedRevisions(snapshot, deps.getMountedPreview());
+      if (changed || prevSession !== nextSession) overlay.renderHud();
+      refreshStageAvailability();
     },
 
     resetForProjectSwitch(nextProjectSessionId = null) {
@@ -526,6 +633,10 @@ export function createLiveGrowthController(deps: LiveGrowthControllerDeps): Live
 
     setDeepStageProgress(snapshot: LiveStageProgressSnapshot | null): boolean {
       if (disposed) return false;
+      const project = deps.getSnapshot();
+      if (snapshot && project && !store.getSnapshot().projectSessionId) {
+        store.syncCommittedRevisions(project, deps.getMountedPreview());
+      }
       const changed = store.setDeepStageProgress(snapshot);
       if (changed) {
         timeline.render();
@@ -552,6 +663,11 @@ export function createLiveGrowthController(deps: LiveGrowthControllerDeps): Live
 
     dispose() {
       disposed = true;
+      globalThis.window?.removeEventListener?.("blur", onWindowBlur);
+      frame?.removeEventListener?.("focus", onFrameFocus);
+      doc?.removeEventListener?.("focusin", onFocusChange);
+      doc?.removeEventListener?.("pointerlockchange", refreshStageAvailability);
+      doc?.removeEventListener?.("visibilitychange", refreshStageAvailability);
       cancelMount();
       overlay.dispose();
       timeline.dispose();

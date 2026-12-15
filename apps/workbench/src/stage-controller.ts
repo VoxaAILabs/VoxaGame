@@ -1,6 +1,6 @@
 import type { TuningParamSpec } from "@pressmake/protocol";
 import { PreviewBridgeClient, type BridgeConnectResult, type BridgeMode } from "./bridge-client.js";
-import { isSafeImageDataUrl } from "./live-growth/types.js";
+import { isSafeImageDataUrl, type LiveMountPhase, type LiveMountTrace, type LiveTurnMetric } from "./live-growth/types.js";
 import type { PreviewSessionInfo, StageConsoleEntry, StageProjectionSnapshot } from "./types.js";
 
 const MAX_STAGE_CONSOLE_ENTRIES = 200;
@@ -69,6 +69,9 @@ export interface PreviewMuteAck {
 
 export interface StageCandidateSwapOptions {
   canLeaveCurrentFrame(): boolean;
+  canPublishConfirmed?: () => boolean;
+  trace?: (phase: LiveMountPhase) => void;
+  onFreezeFailed?: () => void;
   canRestore(): boolean;
   settle(accept: boolean): Promise<boolean>;
   requireFreezeFrame?: boolean;
@@ -275,6 +278,27 @@ export class SingleStageController {
     if (!entry) return null;
 
     if (this.loadingPreview && entry.source !== "console") this.loadingRuntimeError ??= entry;
+    this.appendConsoleEntry(entry);
+    return entry;
+  }
+
+  recordLiveMetric(name: LiveTurnMetric, elapsedMs: number): void {
+    this.liveDiagnostic({ name, elapsedMs });
+  }
+
+  recordLiveMount(trace: LiveMountTrace): void {
+    this.liveDiagnostic(trace);
+  }
+
+  private liveDiagnostic(trace: LiveMountTrace | { name: LiveTurnMetric; elapsedMs: number }): void {
+    this.appendConsoleEntry({
+      id: `console-${++this.consoleSeq}`,
+      level: "info", source: "console", timestamp: new Date().toISOString(),
+      message: `[live-preview] ${JSON.stringify(trace)}`,
+    });
+  }
+
+  private appendConsoleEntry(entry: StageConsoleEntry): void {
     this.consoleEntries.push(entry);
     if (this.consoleEntries.length > MAX_STAGE_CONSOLE_ENTRIES) {
       this.consoleEntries.splice(0, this.consoleEntries.length - MAX_STAGE_CONSOLE_ENTRIES);
@@ -282,7 +306,6 @@ export class SingleStageController {
     for (const cb of this.consoleListeners) {
       cb(entry);
     }
-    return entry;
   }
 
   dispose(): void {
@@ -600,12 +623,11 @@ export class SingleStageController {
         frozen = await this.captureFreezeFrame(opts.captureRect, mountAbort.signal);
         if (!canContinue()) return superseded;
       }
+      swap?.trace?.("freeze");
       const requireFreeze = swap ? swap.requireFreezeFrame !== false : false;
-      if (
-        swap &&
-        (!swap.canLeaveCurrentFrame() ||
-          (requireFreeze && previous && !this.freezeFrameListener && !isSafeImageDataUrl(frozen, 16_000_000)))
-      ) {
+      if (swap && !swap.canLeaveCurrentFrame()) return superseded;
+      if (requireFreeze && previous && !this.freezeFrameListener && !isSafeImageDataUrl(frozen, 16_000_000)) {
+        swap?.onFreezeFailed?.();
         return superseded;
       }
       if (frozen && opts.onFreezeFrame) {
@@ -678,10 +700,12 @@ export class SingleStageController {
         return superseded;
       }
 
+      swap?.trace?.("load");
       let bridgeResult: BridgeConnectResult = { mode: "legacy" };
       if (swap && swap.requireFrameReady !== false) {
         try {
           await this.waitForCandidateFrame(iframe, opts.preview, mountAbort.signal, swap.frameReadyTimeoutMs);
+          swap.trace?.("frame");
         } catch (err) {
           if (!canContinue()) {
             cancelNavigation();
@@ -709,6 +733,15 @@ export class SingleStageController {
         confirming = true;
         accepted = await swap.settle(true);
         if (!accepted || seq !== this.mountSeq) return superseded;
+        // An accepted lease may already have retired the old server. Never roll back
+        // to it or publish the new frame into a fenced turn or another project.
+        if (swap.canPublishConfirmed?.() === false) {
+          this.bridge.disconnectImmediate();
+          this.rollbackPreview = this.loadingPreview = null;
+          this.activeIframe = null;
+          await this.unloadIframeToBlank(iframe);
+          return superseded;
+        }
       }
 
       this.currentPreview = opts.preview;
@@ -753,7 +786,10 @@ export class SingleStageController {
                 canMount: swap.canRestore,
                 ...(previousTuningSpecs ? { tuningSpecs: previousTuningSpecs } : {}),
               }).catch(() => null);
-              if (restored?.mounted) swap.onRestored?.(restored.preview);
+              if (restored?.mounted) {
+                swap.trace?.("rollback");
+                swap.onRestored?.(restored.preview);
+              }
             } else if (seq === this.mountSeq) {
               this.currentPreview = null;
               this.rollbackPreview = null;

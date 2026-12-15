@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { encodePngRgba, type PlaytestExecutor } from "@pressmake/core";
 import { PlaytestSessionLifecycle, PlaytestSessionManager } from "@pressmake/playtest";
 import { PlaytestEvidenceSchema, type CodingRunRequest, type CodingSession, type SessionSnapshot } from "@pressmake/protocol";
+import type { InteractiveCandidate, OpenProjectSession, BuiltInteractiveCandidate } from "./host/types.js";
 import { StudioHost, type StudioPlaySessionActionResult } from "./host.js";
 import {
   enrichPlaySessionUiLayoutAudit,
@@ -336,7 +337,9 @@ describe("StudioHost interactive playSession routing & turn-scoped cleanup", () 
     const snap = await host.getProjectState();
     closeAllSpy.mockClear();
     const candidateIds: string[] = [];
+    const evicted: string[] = [];
     host.subscribe(({ event }) => {
+      if (event.type === "candidate_preview_evicted") evicted.push(event.candidateId);
       if (event.type === "candidate_preview_ready") candidateIds.push(event.candidateId);
     });
     const turnPromise = host.submitAgentTurn({
@@ -356,6 +359,8 @@ describe("StudioHost interactive playSession routing & turn-scoped cleanup", () 
       expectedBaseRevision: 0, expectedBaseCasVersion: snap.pointers.casVersion,
       frameAncestorsOrigin: "http://127.0.0.1:5173", candidateId: candidateIds[0]!,
     };
+    await expect(host.startDraftPreview({ ...previewRequest, expectedBaseCasVersion: snap.pointers.casVersion + 1 }))
+      .rejects.toThrow(/base revision/);
     const preview = await host.startDraftPreview(previewRequest);
     expect(preview.superseded).toBeFalsy();
     if (preview.superseded) throw new Error("Candidate preview was superseded");
@@ -363,6 +368,43 @@ describe("StudioHost interactive playSession routing & turn-scoped cleanup", () 
     expect(response.ok).toBe(true);
     expect(response.headers.get("content-security-policy")).toContain(previewRequest.frameAncestorsOrigin);
     expect((await host.getProjectState()).pointers.casVersion).toBe(snap.pointers.casVersion);
+
+    if (verifyFirst) {
+      // Feed controlled inputs to the same retention path while a real playable server holds a lease.
+      const retention = host as unknown as {
+        interactiveCandidates: Map<string, InteractiveCandidate>;
+        retainInteractiveCandidate(ctx: OpenProjectSession, candidate: BuiltInteractiveCandidate & {
+          turnToken: string; order: number; casVersion: number; workerEpoch: number;
+        }): string | null;
+      };
+      const first = retention.interactiveCandidates.get(candidateIds[0]!)!;
+      let order = first.order;
+      const retain = async (seed: number, sceneId: string, bytes?: number) => {
+        const tmpDir = await makeTempDir("pm-lease-budget-");
+        return retention.retainInteractiveCandidate(first.ctx, {
+          tmpDir, order: ++order, seed, sceneId, turnToken: first.turnToken, casVersion: first.casVersion,
+          workerEpoch: first.workerEpoch, verified: false,
+          artifact: bytes ? { ...first.artifact, manifest: { ...first.artifact.manifest, totalBytes: bytes } } : first.artifact,
+        });
+      };
+      const second = await retain(first.seed + 1, first.sceneId);
+      const third = await retain(first.seed + 1, "other-scene");
+      expect(second).toBeTruthy();
+      expect(third).toBeTruthy();
+      expect(new Set([first.id, second, third]).size).toBe(3);
+      expect(retention.interactiveCandidates.get(second!)?.verified).toBe(false);
+      for (let i = 2; i <= 5; i++) await retain(first.seed + i, first.sceneId);
+      expect(evicted).toEqual([second]);
+      expect(retention.interactiveCandidates.size).toBe(6);
+      expect(retention.interactiveCandidates.has(first.id)).toBe(true);
+      await expect(host.startDraftPreview({ ...previewRequest, candidateId: second! })).rejects.toThrow(/不可用/);
+      const reissued = await retain(first.seed + 1, first.sceneId);
+      expect(reissued).toBeTruthy();
+      expect(reissued).not.toBe(second);
+      expect(await retain(99, "large", 192 * 1024 * 1024)).toBeNull();
+      expect(retention.interactiveCandidates.has(first.id)).toBe(true);
+      expect(retention.interactiveCandidates.has(reissued!)).toBe(true);
+    }
 
     await host.cancelActiveTurn({ projectId: created.project.projectId, projectSessionId: created.projectSessionId });
     const result = await turnPromise;

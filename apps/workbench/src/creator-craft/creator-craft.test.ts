@@ -129,6 +129,14 @@ describe("Wave 1B creator-craft pure-DOM helpers & stylesheet contract", () => {
     expect(resolveStageHudDensity(0)).toBe("regular");
   });
 
+  it("keeps the More trigger tied to expansion and gives menu actions a common disabled treatment", async () => {
+    const css = await readFile(new URL("./creator-craft.css", import.meta.url), "utf8");
+    expect(css).toMatch(/#btn-stage-more\[aria-expanded="true"\]\s*\{[^}]*background: var\(--pm-craft-tonal-btn-active\)/);
+    expect(css).toMatch(/#btn-stage-more\[aria-expanded="false"\]\s*\{[^}]*background: transparent/);
+    expect(css).toMatch(/\.stage-more-popover button:not\(\.is-confirming\)\s*\{[^}]*color: var\(--pm-text\)/);
+    expect(css).toMatch(/\.stage-more-popover button:disabled\s*\{[^}]*opacity: 0\.42;[^}]*cursor: default/);
+  });
+
   it("declares Apple Craft dark elevation tokens, frosted glass bars, and light theme parity in creator-craft.css", async () => {
     const css = await readFile(new URL("./creator-craft.css", import.meta.url), "utf8");
     expect(css).toContain("--pm-app: #0b0c0f;");

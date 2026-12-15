@@ -344,6 +344,7 @@ export interface GodotTemplateInstallStatus {
 }
 
 export interface PreviewSessionInfo {
+  projectId?: string;
   isDraft?: true;
   candidateId?: string;
   turnToken?: string;

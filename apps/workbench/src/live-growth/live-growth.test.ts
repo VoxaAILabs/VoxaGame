@@ -10,7 +10,9 @@ import {
   LiveGrowthStateStore,
   MAX_VISIBLE_BUBBLES,
   MilestoneTimelineView,
-  computeMilestonePopoverPosition,
+  type LiveGrowthMountCandidateOptions,
+  type LiveMountResult,
+  savedJobRevision,
   createLiveGrowthController,
   formatDeepStageElapsed,
   isSafeAudioDataUrl,
@@ -63,6 +65,7 @@ class SafeElement {
   id = "";
   type = "";
   disabled = false;
+  hidden = false;
   title = "";
   src = "";
   alt = "";
@@ -216,6 +219,7 @@ function makeSnapshot(revisions: number[], previewRev: number | null, sessionId 
     },
     revisions: revisions.map((rev) => ({
       revision: rev,
+      projectId: "proj-1",
       parentRevision: rev > 1 ? rev - 1 : null,
       summary: rev === 1 ? "完成首版可玩骨架" : `第 ${rev} 版玩法与美术打磨`,
       artifactDigestHex: String(rev).repeat(64).slice(0, 64),
@@ -568,7 +572,7 @@ describe("LiveGrowthController stage HUD, bubbles, audio audition & milestone ti
         revision: null,
         turnToken: "turn-1",
       });
-      return mountedPreview;
+      return { ok: true as const, preview: mountedPreview };
     });
     const onCaptureThumbnail = vi.fn(async () => TINY_PNG_DATA_URL);
     const onChromeUpdated = vi.fn();
@@ -639,12 +643,12 @@ describe("LiveGrowthController stage HUD, bubbles, audio audition & milestone ti
     await flushMicrotasks();
 
     expect(hudEl.classList.contains("hidden")).toBe(false);
-    expect(hudEl.textContent).toContain("新 3D 模型已就绪 · 查看");
+    expect(timelineEl.textContent).toContain("画面预览 · 正在检查玩法");
+    expect(timelineEl.textContent).not.toContain("就绪");
     expect(hudEl.textContent).not.toContain("✨");
     expect(onCaptureThumbnail).toHaveBeenCalledTimes(1);
     expect(onChromeUpdated).toHaveBeenCalled();
 
-    // Calm building event DOES appear once a real preview is already mounted on stage
     const handledBuildOnLive = ctrl.handleStudioEvent({
       seq: 21,
       projectId: "proj-1",
@@ -661,18 +665,13 @@ describe("LiveGrowthController stage HUD, bubbles, audio audition & milestone ti
     });
     expect(handledBuildOnLive).toBe(true);
     expect(hudEl.classList.contains("hidden")).toBe(false);
-    expect(hudEl.textContent).toContain("正在编写多文件改动...");
-    expect(hudEl.textContent).toContain("当前画面保持运行");
-
-    // Verify captured thumbnail populated into the expanded milestone timeline
-    timelineEl.find((node) => node.dataset.action === "toggle-timeline")!.click();
-    const thumbImg = timelineEl.find((node) => node.tagName === "IMG" && node.classList.contains("pm-lg-milestone-img"));
-    expect(thumbImg?.src).toBe(TINY_PNG_DATA_URL);
+    expect(timelineEl.textContent).toContain("画面预览 · 正在检查玩法");
+    expect(timelineEl.find(node => node.tagName === "IMG")).toBeUndefined();
 
     // 3. Click Mute/Unmute button toggles live without reloading
     const muteBtn = hudEl.find((node) => node.dataset.action === "toggle-mute");
     expect(muteBtn).toBeDefined();
-    expect(muteBtn?.textContent).toContain("已静音 · 点此开启声音");
+    expect(muteBtn?.textContent).toContain("开启游戏声音");
     muteBtn!.click();
     expect(setPreviewMuted).toHaveBeenCalledWith(false);
     expect(ctrl.isAutoMuted()).toBe(false);
@@ -725,7 +724,7 @@ describe("LiveGrowthController stage HUD, bubbles, audio audition & milestone ti
     ctrl.dispose();
   });
 
-  it("never interrupts an actively playing user in stageFrame, queues calm Apple Craft switch pill, deduplicates candidate_preview_ready, and only inherits thumbnails on exact digest match", async () => {
+  it("never interrupts an actively playing user in stageFrame, offers one manual switch, deduplicates candidate_preview_ready, and only inherits thumbnails on exact digest match", async () => {
     const fakeStageFrame = new SafeElement("iframe");
     let activeElement: unknown = null;
     let pointerLockElement: unknown = null;
@@ -756,7 +755,7 @@ describe("LiveGrowthController stage HUD, bubbles, audio audition & milestone ti
         revision: null,
         turnToken: activeTurnToken,
       });
-      return mountedPreview;
+      return { ok: true as const, preview: mountedPreview };
     });
 
     const ctrl = createLiveGrowthController({
@@ -803,11 +802,9 @@ describe("LiveGrowthController stage HUD, bubbles, audio audition & milestone ti
     expect(onMountLiveCandidate).toHaveBeenCalledTimes(1);
     expect(getMountedPreview()?.candidateId).toBe(CAND_UUID_1);
 
-    // Duplicate candidate_preview_ready with SAME artifactDigestHex must NOT double-mount, and upgrades badge honestly!
-    ctrl.handleCandidatePreviewReady(CAND_UUID_4, digest1, "turn-play", true);
+    ctrl.handleCandidatePreviewReady(CAND_UUID_1, digest1, "turn-play", true);
     expect(onMountLiveCandidate).toHaveBeenCalledTimes(1);
-    expect(hudEl.textContent).toContain("实机试玩通过 · 可试玩");
-    expect(hudEl.textContent).not.toContain("✨");
+    expect(timelineEl.textContent).toContain("草稿可玩 · 尚未保存");
 
     // 2. User focuses inside stageFrame (actively playing!) -> subsequent update MUST NOT auto-swap!
     activeElement = fakeStageFrame;
@@ -836,9 +833,9 @@ describe("LiveGrowthController stage HUD, bubbles, audio audition & milestone ti
     expect(onMountLiveCandidate).toHaveBeenCalledTimes(1);
     expect(getMountedPreview()?.candidateId).toBe(CAND_UUID_1);
 
-    const swapBtn = hudEl.find((n) => n.dataset.action === "apply-pending-candidate");
+    const swapBtn = timelineEl.find((n) => n.dataset.action === "apply-pending-candidate");
     expect(swapBtn).toBeDefined();
-    expect(swapBtn?.textContent).toBe("新版本已就绪 · 切换");
+    expect(swapBtn?.textContent).toBe("试新版");
     expect(swapBtn?.textContent).not.toContain("✨");
     expect(swapBtn?.dataset.candidateId).toBe(CAND_UUID_2);
 
@@ -865,10 +862,10 @@ describe("LiveGrowthController stage HUD, bubbles, audio audition & milestone ti
       },
     });
     expect(onMountLiveCandidate).toHaveBeenCalledTimes(1);
-    const latestSwapBtn = hudEl.find((n) => n.dataset.action === "apply-pending-candidate");
+    const latestSwapBtn = timelineEl.find((n) => n.dataset.action === "apply-pending-candidate");
     expect(latestSwapBtn?.dataset.candidateId).toBe(CAND_UUID_3);
 
-    // 3. Clicking "✨ 有新画面 · 点击切换" swaps immediately with captureFreeze: true!
+    expect(latestSwapBtn).toBe(swapBtn);
     latestSwapBtn!.click();
     await flushMicrotasks();
     expect(onMountLiveCandidate).toHaveBeenCalledTimes(2);
@@ -877,7 +874,7 @@ describe("LiveGrowthController stage HUD, bubbles, audio audition & milestone ti
       muted: true,
       isLiveGrowth: true,
     }));
-    expect(hudEl.find((n) => n.dataset.action === "apply-pending-candidate")).toBeUndefined();
+    expect(timelineEl.find((n) => n.dataset.action === "apply-pending-candidate")).toBeUndefined();
 
     // Verify pure shouldDeferLiveAutoSwap helper covers pointerLock, annotate, record, A/B, tuning, and non-game tab
     expect(shouldDeferLiveAutoSwap({ hasMountedPreview: true, pointerLockElement: {} })).toBe(true);
@@ -932,81 +929,218 @@ describe("LiveGrowthController stage HUD, bubbles, audio audition & milestone ti
     ctrl.dispose();
   });
 
-  it("suppresses the top preview pill on blank uninitialized stage before a real AI preview mounts, and renders emoji-free Apple Craft bilingual pills once ready", async () => {
-    const snap: StudioProjectSnapshot = makeSnapshot([], null);
-    let mountedPreview: PreviewSessionInfo | null = null;
-    let resolveMount: ((preview: PreviewSessionInfo | null) => void) | null = null;
-    const onMountLiveCandidate = vi.fn(
-      () =>
-        new Promise<PreviewSessionInfo | null>((resolve) => {
-          resolveMount = resolve;
-        }),
-    );
-
+  function stageHarness() {
+    const snap = makeSnapshot([], null);
+    const frame = Object.assign(new SafeElement("iframe"), {
+      focus: vi.fn(() => { Object.assign(document, { activeElement: frame }); }),
+    });
+    const requests: Array<{ id: string; options: LiveGrowthMountCandidateOptions; resolve: (r: LiveMountResult) => void }> = [];
+    const diagnostic = vi.fn();
+    const metric = vi.fn();
+    let mounted: PreviewSessionInfo | null = null;
+    const guards = { recording: false, annotating: false, comparing: false, tuning: false, picking: false,
+      visible: true, switching: false, tab: "game" };
     const ctrl = createLiveGrowthController({
-      hudContainer: hudEl as unknown as HTMLElement,
-      bubblesContainer: bubblesEl as unknown as HTMLElement,
+      hudContainer: hudEl as unknown as HTMLElement, bubblesContainer: bubblesEl as unknown as HTMLElement,
       timelineContainer: timelineEl as unknown as HTMLElement,
-      getSnapshot: () => snap,
-      getMountedPreview: () => mountedPreview,
-      getActiveTurnToken: () => "turn-blank-guard",
-      isProjectSwitching: () => false,
-      setPreviewMuted: vi.fn(),
-      onMountLiveCandidate,
-      captureThumbnailDelayMs: 0,
+      getSnapshot: () => snap, getMountedPreview: () => mounted,
+      getActiveTurnToken: () => "turn", getActiveTab: () => guards.tab,
+      getStageFrame: () => frame, isProjectSwitching: () => guards.switching,
+      isStageVisible: () => guards.visible, isStageRecording: () => guards.recording,
+      isAnnotatorOpen: () => guards.annotating, isAbComparing: () => guards.comparing,
+      isTuningActive: () => guards.tuning, isPickModeActive: () => guards.picking,
+      setPreviewMuted: vi.fn(), onDiagnostic: diagnostic, onTurnMetric: metric,
+      onMountLiveCandidate: (id, options) => new Promise(resolve => requests.push({ id, options, resolve })),
     });
+    ctrl.beginTurn("turn", "sess-1");
+    const button = () => timelineEl.find(el => el.classList.contains("pm-lg-primary"))!;
+    const ready = (id: string, verified = false) => ctrl.handleCandidatePreviewReady(id, "a".repeat(64), "turn", verified);
+    const finish = async (index: number, ok = true) => {
+      const req = requests[index]!;
+      const preview = makePreview({ candidateId: req.id, turnToken: "turn", revision: null, isDraft: true });
+      if (ok && !req.options.signal.aborted) mounted = preview;
+      req.resolve(ok ? { ok: true, preview } : { ok: false, reason: "frame", restored: !!mounted });
+      await flushMicrotasks();
+    };
+    return { ctrl, requests, button, frame, guards, ready, finish, diagnostic, metric, snap };
+  }
 
-    ctrl.beginTurn("turn-blank-guard", "sess-1");
-
-    // While mount is still in-flight (blank stage still visible, mountedPreview === null), pill MUST remain hidden!
-    ctrl.handleCandidatePreviewReady(CAND_UUID_1, "a".repeat(64), "turn-blank-guard", false);
-    expect(hudEl.classList.contains("hidden")).toBe(true);
-    expect(hudEl.textContent).toBe("");
-
-    // Even if the first mount attempt fails/returns null, blank stage MUST NOT pop up a false pill!
-    resolveMount!(null);
-    await flushMicrotasks();
-    expect(hudEl.classList.contains("hidden")).toBe(true);
-    expect(hudEl.textContent).toBe("");
-
-    // Once a real AI candidate mounts on stage, the calm Apple Craft pill appears without ✨ or neon green text!
-    ctrl.handleCandidatePreviewReady(CAND_UUID_2, "b".repeat(64), "turn-blank-guard", false);
-    expect(hudEl.classList.contains("hidden")).toBe(true);
-
-    mountedPreview = makePreview({
-      isDraft: true,
-      candidateId: CAND_UUID_2,
-      artifactDigestHex: "b".repeat(64),
-      revision: null,
-      turnToken: "turn-blank-guard",
-    });
-    resolveMount!(mountedPreview);
-    await flushMicrotasks();
-
-    expect(hudEl.classList.contains("hidden")).toBe(false);
-    expect(hudEl.textContent).toContain("新预览已就绪 · 查看");
-    expect(hudEl.textContent).not.toContain("✨");
-    expect(hudEl.textContent).not.toContain("游戏已启动");
-
-    // Switching to en-US updates the pill cleanly with 0 CJK characters
+  it("never preselects, surfaces a failed first frame, retries once on click, then upgrades in place", async () => {
+    const h = stageHarness();
+    expect(timelineEl.textContent).toContain("正在制作第一版");
+    h.ready(CAND_UUID_1);
+    expect(timelineEl.textContent).toContain("正在打开草稿");
+    expect(h.button().hidden).toBe(true);
+    await h.finish(0, false);
+    const retry = h.button();
+    expect(timelineEl.textContent).toContain("草稿没能打开");
+    expect(retry.textContent).toBe("重试");
+    h.ready(CAND_UUID_1);
+    expect(h.requests).toHaveLength(1);
+    expect(h.button()).toBe(retry);
+    retry.click();
+    expect(h.requests[1]?.options.intent).toBe("manual");
+    Object.assign(document, { activeElement: new SafeElement("textarea") });
+    await h.finish(1);
+    expect(h.frame.focus).not.toHaveBeenCalled();
+    expect(timelineEl.textContent).toContain("画面预览 · 正在检查玩法");
+    h.ready(CAND_UUID_1, true);
+    expect(h.requests).toHaveLength(2);
+    expect(h.metric.mock.calls.map(call => call[0])).toEqual(["first-build", "first-confirmed-frame", "first-playable"]);
+    expect(timelineEl.textContent).toContain("草稿可玩 · 尚未保存");
     setActiveWorkbenchLocale("en-US");
-    ctrl.refreshLocale?.();
-    expect(hudEl.textContent).toContain("New preview ready · View");
-    expect(/[\u4e00-\u9fff]/.test(hudEl.textContent)).toBe(false);
-
-    // Subsequent candidate while playing shows calm bilingual switch pill (no ✨, 0 CJK in en-US)
-    ctrl.handleCandidatePreviewReady(CAND_UUID_3, "c".repeat(64), "turn-blank-guard", false);
-    expect(hudEl.classList.contains("hidden")).toBe(false);
-    expect(hudEl.textContent).toBe("Updated version ready · Switch");
-    expect(hudEl.textContent).not.toContain("✨");
-    expect(/[\u4e00-\u9fff]/.test(hudEl.textContent)).toBe(false);
-
+    h.ctrl.refreshLocale?.();
+    expect(timelineEl.textContent + hudEl.textContent).not.toMatch(/[一-鿿]/);
+    expect(hudEl.textContent).toBe("Unmute Game");
+    h.ctrl.setAutoMuted(false);
+    expect(hudEl.textContent).toBe("Mute Game");
     setActiveWorkbenchLocale("zh-CN");
-    ctrl.refreshLocale?.();
-    expect(hudEl.textContent).toBe("新版本已就绪 · 切换");
-    expect(hudEl.textContent).not.toContain("✨");
+    h.ctrl.dispose();
+  });
 
-    ctrl.dispose();
+  it.each([false, true])("pins C while A settles (positive ACK already started: %s) and D stays pending", async confirming => {
+    const h = stageHarness();
+    h.ready(CAND_UUID_1);
+    if (confirming) h.requests[0]!.options.trace("confirm");
+    h.ready(CAND_UUID_2);
+    h.button().click();
+    h.ready(CAND_UUID_3);
+    h.button().click();
+    h.ready(CAND_UUID_4);
+    expect(h.requests[0]!.options.signal.aborted).toBe(!confirming);
+    expect(h.requests).toHaveLength(1);
+    await h.finish(0);
+    expect(h.requests.map(r => r.id)).toEqual([CAND_UUID_1, CAND_UUID_3]);
+    expect(h.requests[1]!.options.intent).toBe("manual");
+    await h.finish(1);
+    expect(h.frame.focus).toHaveBeenCalledTimes(1);
+    expect(h.button().dataset.candidateId).toBe(CAND_UUID_4);
+    expect(h.requests).toHaveLength(2);
+    expect(JSON.stringify(h.diagnostic.mock.calls)).not.toContain("nonce");
+    h.ctrl.dispose();
+  });
+
+  it("does not wait on a stalled prepare or accept its late completion after C mounts", async () => {
+    const h = stageHarness();
+    h.ready(CAND_UUID_1);
+    h.ready(CAND_UUID_2);
+    h.button().click();
+    h.ready(CAND_UUID_3);
+    h.button().click();
+    await flushMicrotasks();
+    expect(h.requests.map(request => request.id)).toEqual([CAND_UUID_1, CAND_UUID_3]);
+    await h.finish(1);
+    expect(h.frame.focus).toHaveBeenCalledTimes(1);
+    expect(h.requests[0]?.options.canSwap()).toBe(false);
+    const before = timelineEl.textContent;
+    await h.finish(0);
+    expect(timelineEl.textContent).toBe(before);
+    expect(h.frame.focus).toHaveBeenCalledTimes(1);
+    h.ctrl.dispose();
+  });
+
+  it("follows only one newer candidate after first failure, retires retries, and fences late ACKs", async () => {
+    const h = stageHarness();
+    h.ready(CAND_UUID_1);
+    h.ready(CAND_UUID_2);
+    await h.finish(0, false);
+    expect(h.requests[1]?.id).toBe(CAND_UUID_2);
+    await h.finish(1, false);
+    h.ctrl.handleCandidateEvicted(CAND_UUID_2, "turn");
+    expect(h.ctrl.hasSeenCandidate(CAND_UUID_2, "a".repeat(64))).toBe(false);
+    expect(h.button().hidden).toBe(true);
+    expect(timelineEl.textContent).toContain("等待下一版");
+    h.ready(CAND_UUID_3, true);
+    expect(h.requests).toHaveLength(2);
+    expect(h.button().textContent).toBe("打开新版");
+    h.button().click();
+    h.ctrl.fenceTurn("turn");
+    await h.finish(2);
+    expect(h.frame.focus).not.toHaveBeenCalled();
+    expect(h.button().hidden).toBe(true);
+    expect(h.ctrl.hasMilestoneCandidate(CAND_UUID_3)).toBe(false);
+    expect(h.ready(CAND_UUID_4)).toBe(false);
+    h.ctrl.dispose();
+  });
+
+  it("keeps same-digest IDs distinct, upgrades the untouched first visual once and focuses Play without reload", async () => {
+    const h = stageHarness();
+    h.ready(CAND_UUID_1);
+    await h.finish(0);
+    h.ready(CAND_UUID_2, true);
+    expect(h.requests[1]?.options.intent).toBe("auto");
+    await h.finish(1);
+    expect(h.frame.focus).not.toHaveBeenCalled();
+    expect(h.button().textContent).toBe("试玩");
+    h.button().click();
+    expect(h.frame.focus).toHaveBeenCalledTimes(1);
+    expect(h.button().hidden).toBe(true);
+    h.ready(CAND_UUID_3, true);
+    expect(h.requests).toHaveLength(2);
+    expect(h.button().textContent).toBe("试新版");
+    h.button().click();
+    await h.finish(2, false);
+    expect(timelineEl.textContent).toContain("新版没能打开，已返回上一版");
+    expect(h.button().textContent).toBe("重试");
+    h.ctrl.dispose();
+  });
+
+  it("matches mounted ID, session, turn and digest independently from receipt order and saved pointers", () => {
+    const store = new LiveGrowthStateStore();
+    store.beginTurn("turn", "sess-1");
+    const snap = makeSnapshot([1], 1);
+    const digest = "a".repeat(64);
+    store.recordCandidate(CAND_UUID_1, digest, "turn", false);
+    store.recordCandidate(CAND_UUID_2, digest, "turn", true);
+    expect(store.recordCandidate(CAND_UUID_1, "b".repeat(64), "turn", true).handled).toBe(false);
+    expect(store.isVerified(CAND_UUID_1)).toBe(false);
+    const preview = makePreview({ isDraft: true, candidateId: CAND_UUID_2, turnToken: "turn" });
+    for (const invalid of [null, { ...preview, turnToken: "old" }, { ...preview, projectSessionId: "old" },
+      { ...preview, artifactDigestHex: "c".repeat(64) }]) {
+      store.syncCommittedRevisions(snap, invalid);
+      expect(store.getSnapshot().selectedMilestoneId).toBeNull();
+    }
+    store.syncCommittedRevisions(snap, preview);
+    expect(store.getSnapshot().activeLiveCandidateId).toBe(CAND_UUID_2);
+    store.evictCandidate(CAND_UUID_2);
+    store.syncCommittedRevisions(snap, preview);
+    expect(store.getSnapshot().selectedMilestoneId).toBeNull();
+    expect(store.isVerified(CAND_UUID_2)).toBe(false);
+    store.recordCandidate(CAND_UUID_3, digest, "turn", false);
+    expect(store.getSnapshot().pendingCandidate?.candidateId).toBe(CAND_UUID_3);
+  });
+
+  it("guards both explicit and automatic requests and resumes once when the stage becomes visible", async () => {
+    const h = stageHarness();
+    h.guards.visible = false;
+    h.ready(CAND_UUID_1);
+    expect(h.ctrl.applyPendingCandidate()).toBe(false);
+    h.guards.visible = true;
+    h.ctrl.refreshStageAvailability?.();
+    await h.finish(0);
+    h.frame.dispatch("focus");
+    h.ready(CAND_UUID_2, true);
+    for (const key of ["recording", "annotating", "comparing", "tuning", "picking", "switching"] as const) {
+      h.guards[key] = true;
+      expect(h.ctrl.applyPendingCandidate()).toBe(false);
+      expect(h.button().disabled).toBe(true);
+      h.guards[key] = false;
+    }
+    h.guards.tab = "assets";
+    expect(h.ctrl.applyPendingCandidate()).toBe(false);
+    h.guards.tab = "game";
+    Object.assign(document, { pointerLockElement: {} });
+    expect(h.ctrl.applyPendingCandidate()).toBe(false);
+    Object.assign(document, { pointerLockElement: null });
+    h.ctrl.refreshStageAvailability?.();
+    expect(h.requests).toHaveLength(1);
+    h.button().click();
+    h.guards.tab = "assets";
+    h.ctrl.refreshStageAvailability?.();
+    expect(h.requests[1]!.options.canSwap()).toBe(false);
+    await h.finish(1);
+    expect(h.frame.focus).not.toHaveBeenCalled();
+    h.ctrl.dispose();
   });
 
   it("renders all live bubble kinds safely, trims to latest 5, and manages inline audio audition cleanly", async () => {
@@ -1023,7 +1157,7 @@ describe("LiveGrowthController stage HUD, bubbles, audio audition & milestone ti
       getActiveTurnToken: () => "turn-2",
       isProjectSwitching: () => false,
       setPreviewMuted: vi.fn(),
-      onMountLiveCandidate: vi.fn(async () => null),
+      onMountLiveCandidate: vi.fn(async () => ({ ok: false, reason: "prepare", restored: false } as const)),
       readWorkspaceMediaAsset,
       createAudio: (src) => {
         const audio = new FakeAudio(src);
@@ -1157,7 +1291,7 @@ describe("LiveGrowthController stage HUD, bubbles, audio audition & milestone ti
 
   it("shows only valid in-turn milestones and ignores late events after the turn closes", async () => {
     const snap = makeSnapshot([1, 2], 2);
-    const onMountLiveCandidate = vi.fn(async () => null);
+    const onMountLiveCandidate = vi.fn(async () => ({ ok: false, reason: "prepare", restored: false } as const));
     const ctrl = createLiveGrowthController({
       hudContainer: hudEl as unknown as HTMLElement,
       bubblesContainer: bubblesEl as unknown as HTMLElement,
@@ -1195,20 +1329,19 @@ describe("LiveGrowthController stage HUD, bubbles, audio audition & milestone ti
       },
     } as const;
     ctrl.handleStudioEvent({ ...event, event: { ...event.event, changedFiles: [...event.event.changedFiles] } });
-    expect(timelineEl.textContent).toContain("本轮试玩");
-    expect(timelineEl.classList.contains("is-collapsed")).toBe(true);
-    timelineEl.find((n) => n.dataset.action === "toggle-timeline")!.click();
-    const item = timelineEl.find((n) => n.dataset.candidateId === CAND_UUID_1)!;
+    expect(ctrl.hasMilestoneCandidate(CAND_UUID_1)).toBe(true);
+    const item = timelineEl.find(n => n.dataset.candidateId === CAND_UUID_1)!;
     item.dispatch("mouseenter");
-    expect(timelineEl.find((n) => n.classList.contains("pm-lg-milestone-popover"))?.textContent).toContain("亮屏骨架");
-    item.find((n) => n.dataset.action === "mount-live-candidate")!.click();
+    expect(timelineEl.find(n => n.classList.contains("pm-lg-milestone-popover"))).toBeUndefined();
+    item.click();
     expect(onMountLiveCandidate).toHaveBeenCalledWith(CAND_UUID_1, expect.objectContaining({
       captureFreeze: true, muted: true, isLiveGrowth: true,
     }));
     await flushMicrotasks();
 
     ctrl.handleCandidateEvicted(CAND_UUID_1, "turn-3");
-    expect(timelineEl.classList.contains("hidden")).toBe(true);
+    expect(ctrl.hasMilestoneCandidate(CAND_UUID_1)).toBe(false);
+    expect(item.hidden).toBe(true);
     ctrl.finishTurn("failed", snap);
     ctrl.handleStudioEvent({ ...event, event: { ...event.event, changedFiles: [...event.event.changedFiles] } });
     expect(timelineEl.classList.contains("hidden")).toBe(true);
@@ -1217,34 +1350,18 @@ describe("LiveGrowthController stage HUD, bubbles, audio audition & milestone ti
     ctrl.dispose();
   });
 
-  it("clamps anchored milestone preview popover cleanly within viewport boundaries", () => {
-    const leftEdge = computeMilestonePopoverPosition(
-      { left: 4, top: 520, right: 116, bottom: 604, width: 112, height: 84 },
-      1024,
-      720,
-    );
-    expect(leftEdge.left).toBe(12);
-    expect(leftEdge.placement).toBe("above");
-
-    const rightEdge = computeMilestonePopoverPosition(
-      { left: 940, top: 520, right: 1052, bottom: 604, width: 112, height: 84 },
-      1024,
-      720,
-    );
-    expect(rightEdge.left).toBe(1024 - 264 - 12);
-    expect(rightEdge.placement).toBe("above");
-
-    const topEdge = computeMilestonePopoverPosition(
-      { left: 300, top: 20, right: 412, bottom: 104, width: 112, height: 84 },
-      1024,
-      720,
-    );
-    expect(topEdge.placement).toBe("below");
-    expect(topEdge.top).toBe(112);
-  });
 });
 
 describe("live-growth.css Apple HIG & macOS Craft hygiene", () => {
+  it("hides preview-only More actions and empty groups together while keeping recording controls outside the menu independent", async () => {
+    const css = await readFile(new URL("./live-growth.css", import.meta.url), "utf8");
+    const empty = css.slice(css.indexOf('.stage-pane:not([data-has-preview="true"])')).split("}")[0]!;
+    expect(empty).toContain(".stage-more-popover > :is(");
+    for (const selector of [".pm-lg-tools", "#btn-more-annotate", "#btn-capture-cover", "#btn-record-clip",
+      "#btn-aspect-toggle", ".stage-more-sep"]) expect(empty).toContain(selector);
+    expect(empty).toContain("display: none");
+  });
+
   it("uses frosted glass, dark+light theme parity, tabular-nums, and zero neon purple glows", async () => {
     const css = await readFile(new URL("./live-growth.css", import.meta.url), "utf8");
     expect(css).toContain("backdrop-filter: blur(24px) saturate(180%)");
@@ -1416,6 +1533,16 @@ describe("Wave 3D deep creation stage timeline — observable events, pause/resu
     };
   }
 
+  it("requires the job revision, workspace pointer and a formal record in this project for the stop promise", () => {
+    const snap = makeSnapshot([1], 1);
+    const job = makeDeepProgressFixture({ bestRevision: 1 });
+    expect(savedJobRevision(snap, job)).toBe(1);
+    expect(savedJobRevision(makeSnapshot([], 1), job)).toBeNull();
+    expect(savedJobRevision(makeSnapshot([1, 2], 2), job)).toBeNull();
+    expect(savedJobRevision(snap, { ...job, bestRevision: 2 })).toBeNull();
+    expect(savedJobRevision({ ...snap, revisions: [{ ...snap.revisions[0]!, projectId: "other" }] }, job)).toBeNull();
+  });
+
   it("withdraws stale, orphaned and terminal controls even when an earlier critic receipt was running", () => {
     setActiveWorkbenchLocale("en-US");
     const active = makeDeepProgressFixture();
@@ -1431,8 +1558,8 @@ describe("Wave 3D deep creation stage timeline — observable events, pause/resu
   it("renders single-row neutral pause/resume & stop controls for deep-aaa/auto-refine, honest stage counts, and unmet Blender hint (only flipping paused on host ACK)", async () => {
     const store = new LiveGrowthStateStore();
     const container = new SafeElement("section");
-    const onPause = vi.fn(async () => true);
-    const onResume = vi.fn(async () => true);
+    const onPause = vi.fn(async () => store.setDeepStageProgress(makeDeepProgressFixture({ paused: true })));
+    const onResume = vi.fn(async () => store.setDeepStageProgress(makeDeepProgressFixture({ paused: false })));
     const onCancel = vi.fn(async () => true);
 
     const view = new MilestoneTimelineView({
@@ -1457,10 +1584,18 @@ describe("Wave 3D deep creation stage timeline — observable events, pause/resu
     // Click Pause -> transitions to Paused · Resumable ONLY after host ACK resolves true
     const pauseBtn = container.find((el) => el.dataset.action === "deep-stage-pause");
     expect(pauseBtn?.textContent).toBe("暂停");
+    const receipt = store.getDeepStageProgress()!;
+    expect(store.setDeepStageProgress({ ...receipt })).toBe(false);
+    pauseBtn!.dispatch("pointerdown");
+    for (let i = 1; i <= 35; i++) {
+      store.setDeepStageProgress({ ...receipt, elapsedMs: receipt.elapsedMs + 1000 * i });
+      view.render();
+      expect(container.find(el => el.dataset.action === "deep-stage-pause")).toBe(pauseBtn);
+    }
     pauseBtn!.click();
     await flushMicrotasks();
     expect(onPause).toHaveBeenCalledWith("job-wave3d-1");
-    expect(container.textContent).toContain("已暂停 · 可继续");
+    expect(container.textContent).toContain("已暂停");
 
     const resumeBtn = container.find((el) => el.dataset.action === "deep-stage-resume");
     expect(resumeBtn?.textContent).toBe("继续");
@@ -1469,10 +1604,12 @@ describe("Wave 3D deep creation stage timeline — observable events, pause/resu
     expect(onResume).toHaveBeenCalledWith("job-wave3d-1");
     expect(store.getDeepStageProgress()?.paused).toBe(false);
 
-    // Click Stop refining (keep playable)
+    // A job receipt alone cannot prove that this project has a saved revision.
     const stopBtn = container.find((el) => el.dataset.action === "deep-stage-stop");
-    expect(stopBtn?.textContent).toBe("停止精修（保留当前可玩版）");
+    expect(stopBtn?.textContent).toBe("停止制作（本轮草稿尚未保存）");
     expect(stopBtn?.classList.contains("pm-deep-stage-stop-btn")).toBe(true);
+    stopBtn!.click();
+    expect(stopBtn!.classList.contains("is-confirming")).toBe(true);
     stopBtn!.click();
     await flushMicrotasks();
     expect(onCancel).toHaveBeenCalledWith("job-wave3d-1");
@@ -1494,13 +1631,9 @@ describe("Wave 3D deep creation stage timeline — observable events, pause/resu
     expect(noAckContainer.find((el) => el.dataset.action === "deep-stage-pause")).toBeDefined();
     noAckView.dispose();
 
-    // Expanding shows individual stage steps without faking unexecuted steps as completed
-    container.find((el) => el.dataset.action === "toggle-timeline")!.click();
-    const steps = container.findAll((el) => el.classList.contains("pm-deep-stage-step"));
-    expect(steps).toHaveLength(5);
-    expect(steps[0]?.dataset.status).toBe("completed");
-    expect(steps[1]?.dataset.status).toBe("running");
-    expect(steps[2]?.dataset.status).toBe("pending");
+    expect(container.find(el => el.classList.contains("pm-deep-stage-step"))).toBeUndefined();
+    const steps = projectDeepStageTimelinePresentation(store.getDeepStageProgress()!).stages;
+    expect(steps.map(s => s.status).slice(0, 3)).toEqual(["completed", "running", "pending"]);
 
     // fast-prototype hides the multi-stage pause/stop control strip
     store.setDeepStageProgress(
@@ -1526,7 +1659,7 @@ describe("Wave 3D deep creation stage timeline — observable events, pause/resu
     view.render();
     expect(container.find((el) => el.dataset.action === "deep-stage-pause")).toBeUndefined();
     expect(container.find((el) => el.dataset.action === "deep-stage-stop")).toBeUndefined();
-    expect(container.textContent).toContain("草稿可玩");
+    expect(container.textContent).not.toContain("保留");
     view.dispose();
   });
 
@@ -1887,7 +2020,7 @@ describe("Wave 3D deep creation stage timeline — observable events, pause/resu
     ]);
   });
 
-  it("Wave 3E: wires createLiveGrowthController timeline pause/resume/stop buttons directly to turns.ts host IPC ACK and keeps en-US CJK-free", async () => {
+  it.each([false, true])("uses the current host ACK for pause, resume, stop and the version promise (saved: %s)", async saved => {
     setActiveWorkbenchLocale("en-US");
     const hudContainer = new SafeElement("div") as unknown as HTMLElement;
     const bubblesContainer = new SafeElement("div") as unknown as HTMLElement;
@@ -1897,6 +2030,7 @@ describe("Wave 3D deep creation stage timeline — observable events, pause/resu
 
     const runningSnapshot: LiveStageProgressSnapshot = {
       jobId: "job-wave3e-ui",
+      ...(saved ? { bestRevision: 1 } : {}),
       depthMode: "deep-aaa",
       activeStage: "asset-production",
       hasOwner: true, heartbeatAtIso: new Date().toISOString(),
@@ -2047,16 +2181,23 @@ describe("Wave 3D deep creation stage timeline — observable events, pause/resu
       getSnapshot: () => snap,
       getMountedPreview: () => makePreview(),
       getActiveTurnToken: () => "tok-wave3e",
+      getActiveJobId: () => turns.getLiveStageProgress()?.jobId,
       isProjectSwitching: () => false,
       setPreviewMuted: vi.fn(),
-      onMountLiveCandidate: vi.fn(async () => null),
+      onMountLiveCandidate: vi.fn(async () => ({ ok: false, reason: "prepare", restored: false } as const)),
       onPauseDeepCreation: (jobId) => turns.pauseDeepCreation(undefined, jobId),
       onResumeDeepCreation: (jobId) => turns.resumeDeepCreation(jobId),
       onCancelDeepCreation: (jobId) => turns.cancelDeepCreation(undefined, jobId),
     });
 
     // Simulate main.ts desktop.onLiveStageProgress push into turns.applyExternalStageProgress
+    const publish = vi.spyOn(liveGrowth, "setDeepStageProgress");
     turns.applyExternalStageProgress(runningSnapshot);
+    turns.applyExternalStageProgress(structuredClone(runningSnapshot), "tok-wave3e");
+    expect(publish).toHaveBeenCalledTimes(1);
+    turns.applyExternalStageProgress({ ...runningSnapshot, elapsedMs: runningSnapshot.elapsedMs + 1000,
+      heartbeatAtIso: new Date(Date.now() + 1000).toISOString() }, "tok-wave3e");
+    expect(publish).toHaveBeenCalledTimes(2);
     expect(liveGrowth.getDeepStageProgress()?.jobId).toBe("job-wave3e-ui");
 
     // Verify en-US rendered timeline has ZERO CJK leakage
@@ -2107,7 +2248,10 @@ describe("Wave 3D deep creation stage timeline — observable events, pause/resu
 
     // 4. Click Stop Refining -> IPC ACK cancels job and refreshes UI
     const stopBtn = findActionBtn("deep-stage-stop");
-    expect(stopBtn).toBeDefined();
+    expect(stopBtn?.textContent).toBe(saved ? "Stop Refining (keep v1)" : "Stop Creating (this draft is unsaved)");
+    stopBtn!.click();
+    expect(cancelCreationJob).not.toHaveBeenCalled();
+    expect(stopBtn!.classList.contains("is-confirming")).toBe(true);
     stopBtn!.click();
     await Promise.resolve();
     await Promise.resolve();
@@ -2125,7 +2269,7 @@ describe("Wave 3D deep creation stage timeline — observable events, pause/resu
     expect(toasts).toContain("deepStage.toastPauseFailed");
     expect(toasts).toContain("deepStage.toastPaused");
     expect(toasts).toContain("deepStage.toastResumed");
-    expect(toasts).toContain("deepStage.toastStopped");
+    expect(toasts).toContain(saved ? "deepStage.toastStoppedSaved" : "deepStage.toastStopped");
 
     liveGrowth.dispose();
     setActiveWorkbenchLocale("zh-CN");

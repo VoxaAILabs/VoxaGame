@@ -395,6 +395,7 @@ import type {
   StudioPlaySessionActionRequest,
   InteractiveTurnContext,
   BuiltInteractiveCandidate,
+  InteractiveCandidate,
   StudioPlaySessionActionResult,
   StudioProcedural3DPropResult,
   StudioProceduralAudioResult,
@@ -458,17 +459,6 @@ export type {
  * - Local image import (`user-upload` provenance) & itch.io HTML5 ZIP export
  * - Narrow encrypted SecretStore boundary (settings never read raw API keys)
  */
-type InteractiveCandidate = BuiltInteractiveCandidate & {
-  attemptId: string;
-  ctx: OpenProjectSession;
-  id: string;
-  turnToken: string;
-  order: number;
-  casVersion: number;
-  workerEpoch: number;
-  previewReadyEmitted: boolean;
-};
-
 const MAX_IN_TURN_ARTIFACT_BYTES = 192 * 1024 * 1024;
 
 const CreateProjectWithRecoverySchema = CreateProjectRequestSchema.extend({
@@ -2188,7 +2178,7 @@ export class StudioHost {
         candidate.sourceRevocationSignal?.aborted || active.state.attemptId !== candidate.attemptId ||
         (active.turnToken ?? active.state.attemptId) !== candidate.turnToken ||
         this.interactiveCandidates.get(candidate.id) !== candidate ||
-        candidate.ctx !== ctx ||
+        candidate.ctx !== ctx || candidate.projectSessionId !== ctx.projectSessionId ||
         this.activeProject !== ctx ||
         this.closingProjects.has(ctx)
       ) {
@@ -3017,7 +3007,8 @@ export class StudioHost {
     const activeKey = active.turnToken ?? active.state.attemptId;
     let latest: InteractiveCandidate | undefined;
     for (const candidate of this.interactiveCandidates.values()) {
-      if (candidate.ctx === ctx && candidate.attemptId === active.state.attemptId &&
+      if (candidate.ctx === ctx && candidate.projectSessionId === ctx.projectSessionId &&
+          candidate.attemptId === active.state.attemptId &&
           candidate.turnToken === activeKey && !candidate.sourceRevocationSignal?.aborted) {
         if (!latest || candidate.order >= latest.order) {
           latest = candidate;
@@ -3079,8 +3070,13 @@ export class StudioHost {
 
     // Clear stale candidates belonging to a prior turn or project session
     for (const [existingId, existing] of this.interactiveCandidates) {
-      if (existing.attemptId !== active.state.attemptId || existing.turnToken !== candidate.turnToken || existing.ctx !== ctx) {
+      const currentScope = existing.ctx === ctx && existing.projectSessionId === ctx.projectSessionId &&
+        existing.attemptId === active.state.attemptId && existing.turnToken === candidate.turnToken;
+      if (!currentScope || existing.sourceRevocationSignal?.aborted ||
+          existing.workerEpoch !== candidate.workerEpoch || existing.casVersion !== candidate.casVersion) {
         this.interactiveCandidates.delete(existingId);
+        if (currentScope) this.emit({ type: "candidate_preview_evicted", candidateId: existingId },
+          existing.attemptId, existing.turnToken);
         void this.scheduleCandidateTmpCleanup(existing.tmpDir);
       }
     }
@@ -3109,6 +3105,7 @@ export class StudioHost {
     const shouldEmitPreviewReady = candidate.emitPreviewReady !== false;
     this.interactiveCandidates.set(id, {
       ...candidate,
+      projectSessionId: ctx.projectSessionId,
       attemptId: active.state.attemptId,
       seed,
       sceneId,
@@ -3157,6 +3154,9 @@ export class StudioHost {
     for (const [id, candidate] of this.interactiveCandidates) {
       if (candidate.tmpDir !== tmpDir) continue;
       this.interactiveCandidates.delete(id);
+      if (candidate.ctx === this.activeProject && candidate.turnToken === this.activeTurnCtx?.turnToken) {
+        this.emit({ type: "candidate_preview_evicted", candidateId: id }, candidate.attemptId, candidate.turnToken);
+      }
       await this.draftPreviewManager.closeTurnCandidate(candidate.turnToken, id);
       await this.scheduleCandidateTmpCleanup(tmpDir);
       return;

@@ -1,3 +1,4 @@
+import type { LiveGrowthMountCandidateOptions, LiveMountFailure, LiveMountResult } from "./live-growth/types.js";
 import type { WorkbenchAppContext } from "./app-context.js";
 import {
   clientPointToNormalizedStageCoords,
@@ -10,7 +11,7 @@ import {
 } from "./creator-craft/index.js";
 import { getSelectedObjectAssetSlot, getSelectedObjectTuningKeys } from "./creator-flow.js";
 import { el } from "./dom.js";
-import { tr } from "./i18n/runtime-locale.js";
+import { tr, tt } from "./i18n/runtime-locale.js";
 import { createSlotAdoptionController } from "./slot-adoption/index.js";
 import { SingleStageController } from "./stage-controller.js";
 import { StageClipRecorder, type StageClip, type StageClipFrameSessionAdapter } from "./stage-recorder.js";
@@ -359,7 +360,12 @@ export function formatDeferredPreviewFailureMessage(
     : tr(`${prefix}：${detail}`, `${prefix}: ${detail}`);
 }
 
+interface LiveDraftRequest extends LiveGrowthMountCandidateOptions {
+  fail: (reason: LiveMountFailure) => void;
+}
+
 export interface StartDraftPreviewOptions {
+  live?: LiveDraftRequest;
   captureFreeze?: boolean;
   muted?: boolean;
   isLiveGrowth?: boolean;
@@ -368,6 +374,7 @@ export interface StartDraftPreviewOptions {
 }
 
 interface PreviewMountOptions {
+  live?: LiveDraftRequest;
   projectSessionId?: string;
   revision?: number;
   candidateId?: string;
@@ -389,6 +396,7 @@ interface PreviewMountOptions {
 }
 
 interface DeferredMountRequest extends PreviewMountOptions {
+  validateLiveTarget?: () => boolean;
   requestSeq: number;
   projectSessionId: string;
   deferredHostLease?: boolean;
@@ -490,6 +498,7 @@ export function createPreviewStage(context: PreviewStageContext) {
     },
     onActiveChange: (active) => {
       dom.stagePane.classList.toggle("point-edit-active", active);
+      context.liveGrowth?.refreshStageAvailability?.();
     },
     onAttachSample: (result) => {
       const attached = context.turns.attachPointEditSample(result);
@@ -633,7 +642,8 @@ export function createPreviewStage(context: PreviewStageContext) {
   function syncStageFloatingHud(): void {
     const hud = document.getElementById("stage-floating-hud");
     if (!hud) return;
-    hud.classList.toggle("hidden", localState.annotatorOpen || localState.pickMode);
+    const live = dom.liveGrowthTimeline && !dom.liveGrowthTimeline.classList.contains("hidden");
+    hud.classList.toggle("hidden", !live && (localState.annotatorOpen || localState.pickMode));
     const width = hud.clientWidth || dom.stagePane.clientWidth;
     if (width > 0) {
       hud.dataset.hudDensity = resolveStageHudDensity(width);
@@ -654,6 +664,7 @@ export function createPreviewStage(context: PreviewStageContext) {
     dom.stageAnnotatorCanvas.height = 0;
     annotator.unbindSession();
     syncStageFloatingHud();
+    if (wasOpen) context.liveGrowth?.refreshStageAvailability?.();
     if (wasOpen && isLiveStageUnderlayVisible() && shellState.activeTab === "game" &&
         !stageState.theatreMode && !stageState.stageFullscreen && !projectState.projectSwitching) {
       dom.stageFrame.focus({ preventScroll: true });
@@ -1399,13 +1410,7 @@ export function createPreviewStage(context: PreviewStageContext) {
     dom.btnAspectToggle.classList.toggle("active", portrait);
     const aspectLabel = dom.btnAspectToggle.querySelector(".stage-hud-btn-label");
     if (aspectLabel) {
-      aspectLabel.textContent = portrait ? tr("桌面视角", "Desktop") : tr("手机视角", "Mobile");
-    }
-    const hudHint = document.getElementById("stage-hud-hint");
-    if (hudHint) {
-      hudHint.textContent = portrait
-        ? tr("滑动 / 点击画面试玩", "Swipe or tap canvas to play")
-        : tr("WASD / 方向键移动 · 点击画面试玩", "WASD / Arrow keys to move · Click canvas to play");
+      aspectLabel.textContent = tt(portrait ? "stage.desktopViewBtn" : "stage.mobileViewBtn");
     }
     dom.diagStagePresetSelect.value = preset;
   }
@@ -1565,7 +1570,10 @@ export function createPreviewStage(context: PreviewStageContext) {
       dom.stageMorePopover.classList.add("open");
       dom.stageMorePopover.showPopover();
       positionStageMorePopover();
+      const buttons = dom.stageMorePopover.querySelectorAll<HTMLButtonElement>("button:not(:disabled)");
+      Array.from(buttons).find(button => button.getClientRects().length)?.focus({ preventScroll: true });
     } else {
+      context.liveGrowth?.closeMilestonePopover();
       if (dom.stageMorePopover.matches(":popover-open")) {
         dom.stageMorePopover.hidePopover();
       }
@@ -3288,6 +3296,21 @@ export function createPreviewStage(context: PreviewStageContext) {
     renderDraftPreviewBar();
   }
 
+  async function startLiveDraftPreview(
+    candidateId: string,
+    opts: LiveGrowthMountCandidateOptions,
+  ): Promise<LiveMountResult> {
+    const previous = stage.getCurrentPreview();
+    let reason: LiveMountFailure = "prepare";
+    const live: LiveDraftRequest = { ...opts, fail: failure => { reason = failure; } };
+    const preview = await startDraftPreview([], candidateId, { ...opts, live });
+    if (preview) return { ok: true, preview };
+    const current = stage.getCurrentPreview();
+    const restored = !!previous && !!current && previous.projectSessionId === current.projectSessionId &&
+      previous.origin === current.origin && previous.artifactDigestHex === current.artifactDigestHex;
+    return { ok: false, reason: opts.signal.aborted ? "cancelled" : reason, restored };
+  }
+
   async function startDraftPreview(
     edits: NonNullable<DraftPreviewRequest["edits"]>,
     candidateId?: string,
@@ -3299,9 +3322,32 @@ export function createPreviewStage(context: PreviewStageContext) {
       await settlingDraft.done;
       if (projectState.projectSwitching || projectState.snapshot?.projectSessionId !== snap.projectSessionId) return null;
     }
+    const live = opts?.live;
     const isLiveGrowth = Boolean(opts?.isLiveGrowth);
     if (opts?.signal?.aborted) return null;
-    if (isLiveGrowth && (!desktop.settleDraftPreview || opts?.canSwap?.() === false || !hasUsableStageBox())) return null;
+    if (isLiveGrowth && (!live || !desktop.settleDraftPreview || opts?.canSwap?.() === false || !hasUsableStageBox())) {
+      live?.fail("blocked");
+      return null;
+    }
+    const matches = (info: PreviewSessionInfo): boolean => {
+      if (!live) return true;
+      const expected = live.expected;
+      const project = projectState.snapshot;
+      if (!project || project.project.projectId !== expected.projectId ||
+          project.projectSessionId !== expected.projectSessionId || state.turn.activeTurnToken !== expected.turnToken ||
+          info.projectId !== expected.projectId || info.projectSessionId !== expected.projectSessionId ||
+          info.turnToken !== expected.turnToken || info.candidateId !== expected.candidateId ||
+          info.artifactDigestHex !== expected.artifactDigestHex || !info.isDraft || candidateId !== expected.candidateId) {
+        live.fail("identity");
+        return false;
+      }
+      if (info.revision !== snap.pointers.previewRev || project.pointers.casVersion !== snap.pointers.casVersion ||
+          project.pointers.previewRev !== snap.pointers.previewRev) {
+        live.fail("base");
+        return false;
+      }
+      return true;
+    };
     const useDeferredHostLease = Boolean(candidateId && desktop.settleDraftPreview);
     const previousBeforeStart = stage.getRollbackPreview();
     const previousSelectionBeforeStart = stageState.selectedObject?.objectId;
@@ -3317,7 +3363,7 @@ export function createPreviewStage(context: PreviewStageContext) {
       ...(opts?.muted !== undefined
         ? { muted: opts.muted }
         : previousBeforeStart ? { muted: previousMutedBeforeStart } : {}),
-      ...(isLiveGrowth ? { isLiveGrowth: true } : {}),
+      ...(live ? { live, isLiveGrowth: true } : {}),
       ...(opts?.canSwap ? { canSwap: opts.canSwap } : {}),
       ...(opts?.signal ? { signal: opts.signal } : {}),
       ...(!isLiveGrowth ? {
@@ -3344,7 +3390,9 @@ export function createPreviewStage(context: PreviewStageContext) {
         ...(candidateId ? { candidateId } : { edits, tuningPatch: context.tuning.getDirtyPatch() }),
         ...(useDeferredHostLease ? { deferActivation: true } : {}),
       });
+      live?.trace("prepare");
       if (info.superseded) {
+        live?.fail("expired");
         if (
           !request.cancelled &&
           isCurrentMount(request) &&
@@ -3367,7 +3415,12 @@ export function createPreviewStage(context: PreviewStageContext) {
         request.settleCandidate = async (accept) => {
           if (accept) {
             if (request.cancelled || request.signal?.aborted || projectState.projectSwitching ||
-                !isCurrentMount(request) || request.canSwap?.() === false) return false;
+                !isCurrentMount(request) || request.canSwap?.() === false) {
+              live?.fail("blocked");
+              return false;
+            }
+            if (!request.preview || !matches(request.preview)) return false;
+            live?.trace("confirm");
             // A positive ACK may retire the previous server immediately. Finish publishing the
             // verified frame before another preview request can change host or renderer state.
             const done = new Promise<void>((resolve) => { finishSettlement = resolve; });
@@ -3417,11 +3470,28 @@ export function createPreviewStage(context: PreviewStageContext) {
       }
       if (!isCurrentMount(request) || request.cancelled || request.signal?.aborted || projectState.projectSwitching) return null;
       request.preview = { ...info, revision: info.baseRevision, isPrebuiltSample: false };
+      if (live) {
+        request.validateLiveTarget = () => {
+          if (!request.preview || !matches(request.preview)) return false;
+          if (!live.canSwap()) { live.fail("blocked"); return false; }
+          return true;
+        };
+        if (!request.validateLiveTarget()) return null;
+      }
       if (!isLiveGrowth) shell.setActiveTab("game");
       const mounted = await mountPreviewRequest(request);
       if (confirmationRejected) throw new Error("Candidate mount confirmation was rejected");
       return mounted;
     } catch (err) {
+      if (live) {
+        const message = String(err);
+        live.fail(/base revision|cas version/i.test(message) ? "base"
+          : /候选已不可用|expired|superseded/i.test(message) ? "expired"
+          : /runtime error/i.test(message) ? "runtime"
+          : /ready frame|frame negotiation/i.test(message) ? "frame"
+          : /iframe/i.test(message) ? "load"
+          : /confirmation/i.test(message) || settlingDraft?.request === request ? "confirmation" : "prepare");
+      }
       const current = stage.getCurrentPreview();
       let restoredPrevious = Boolean(
         previousBeforeStart &&
@@ -3446,6 +3516,7 @@ export function createPreviewStage(context: PreviewStageContext) {
           request,
         );
         restoredPrevious = Boolean(restored);
+        if (restored) live?.trace("rollback");
       }
       if (!isLiveGrowth && !request.cancelled && isCurrentMount(request) && !/superseded/i.test(String(err))) {
         shell.showToast(
@@ -3565,7 +3636,9 @@ export function createPreviewStage(context: PreviewStageContext) {
     const snap = projectState.snapshot;
     const canMount = () => {
       if (!isCurrentMount(request) || request.cancelled || request.signal?.aborted) return false;
+      if (request.validateLiveTarget?.() === false) return false;
       if (hasUsableStageBox() && (!request.isLiveGrowth || shellState.activeTab === "game")) return true;
+      request.live?.fail("blocked");
       if (!request.isLiveGrowth) localState.pendingMount = request;
       return false;
     };
@@ -3614,7 +3687,17 @@ export function createPreviewStage(context: PreviewStageContext) {
         canMount,
         signal: request.signal ? AbortSignal.any([request.signal, controller.signal]) : controller.signal,
         ...(request.settleCandidate ? { candidateSwap: {
-          canLeaveCurrentFrame: () => request.canSwap?.() !== false,
+          ...(request.live ? {
+            trace: request.live.trace,
+            onFreezeFailed: () => request.live?.fail("freeze"),
+            canPublishConfirmed: () => isCurrentMount(request) && !projectState.projectSwitching &&
+              !request.signal?.aborted && state.turn.activeTurnToken === request.live!.expected.turnToken &&
+              projectState.snapshot?.project.projectId === request.live!.expected.projectId,
+          } : {}),
+          canLeaveCurrentFrame: () => {
+            if (request.canSwap?.() === false) { request.live?.fail("blocked"); return false; }
+            return true;
+          },
           canRestore: () =>
             isCurrentMount(request) &&
             !projectState.projectSwitching &&
@@ -4032,6 +4115,7 @@ export function createPreviewStage(context: PreviewStageContext) {
     }
     syncPickModeBanner();
     syncStageFloatingHud();
+    context.liveGrowth?.refreshStageAvailability?.();
   }
 
   function renderSelectedObjectUi(obj: ProjectedStageObject | null): void {
@@ -4123,7 +4207,12 @@ export function createPreviewStage(context: PreviewStageContext) {
     };
     window.addEventListener("resize", onStageViewportResize);
     if (typeof ResizeObserver === "function") {
-      const hudObserver = new ResizeObserver(() => syncStageFloatingHud());
+      const hudObserver = new ResizeObserver(() => {
+        syncStageFloatingHud();
+        context.liveGrowth?.refreshStageAvailability?.();
+      });
+      hudObserver.observe(dom.stageFrameBox);
+      hudObserver.observe(dom.stageMorePopover);
       hudObserver.observe(dom.stagePane);
     }
     syncStageFloatingHud();
@@ -4161,6 +4250,7 @@ export function createPreviewStage(context: PreviewStageContext) {
     dom.btnStopDraftPreview.addEventListener("click", () => void stopDraftPreview());
     dom.btnStageMore.addEventListener("click", () => setStageMoreOpen(!dom.stageMorePopover.classList.contains("open")));
     dom.stageMorePopover.addEventListener("click", (ev) => {
+      if (ev.target instanceof Element && ev.target.closest(".pm-lg-details")) return;
       if (ev.target instanceof Element && ev.target.closest("button:not(:disabled)")) {
         setStageMoreOpen(false);
         dom.btnStageMore.focus();
@@ -4565,6 +4655,9 @@ export function createPreviewStage(context: PreviewStageContext) {
     mountPreviewRevision,
     reloadActivePreview,
     startDraftPreview,
+    startLiveDraftPreview,
+    isStageOccupied: () => Boolean(pendingFormalMount || pendingAbSelectionSeq || localState.pendingMount ||
+      (mountingStage && !mountingStage.request.isLiveGrowth) || (localState.draftRequest && !localState.draftRequest.isLiveGrowth)),
     stopDraftPreview,
     playLatestAiRevision,
     renderDiagnosticsDrawer,

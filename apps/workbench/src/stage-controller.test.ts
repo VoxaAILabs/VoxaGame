@@ -137,6 +137,30 @@ describe("SingleStageController deferred candidate/draft swap lifecycle", () => 
     vi.stubGlobal("window", originalWindow);
   });
 
+  it("does not publish a late positive confirmation after the owning turn was fenced", async () => {
+    const stage = new SingleStageController();
+    const harness = createFakeIframeHarness(fakeWindow);
+    const preview = makePreview({ isDraft: true, turnToken: "old", candidateId: "candidate" });
+    harness.setAutoFrameReady(() => preview);
+    let current = true;
+    const settle = vi.fn(async (accept: boolean) => { current = false; return accept; });
+    try {
+      const result = await stage.mount(harness.frame, {
+        preview, enableBridge: false,
+        candidateSwap: { canLeaveCurrentFrame: () => true, canRestore: () => false,
+          settle, canPublishConfirmed: () => current },
+      });
+      expect(settle.mock.calls).toEqual([[true]]);
+      expect(result.mounted).toBe(false);
+      expect(stage.getCurrentPreview()).toBeNull();
+      expect(harness.navigations.at(-1)).toBe("about:blank");
+      stage.recordLiveMount({ intent: "manual", request: 1, phases: { load: 12, frame: 23 }, outcome: "cancelled", elapsedMs: 30 });
+      const message = stage.getConsoleEntries().at(-1)!.message;
+      expect(message).toContain("cancelled");
+      expect(message).not.toMatch(/nonce|127\.0\.0\.1|old/);
+    } finally { stage.dispose(); }
+  });
+
   it("handles rapid candidate switching on a single iframe, settles superseded leases promptly, and rolls back to the original verified preview if the final candidate fails", async () => {
     const stage = new SingleStageController();
     const harness = createFakeIframeHarness(fakeWindow);

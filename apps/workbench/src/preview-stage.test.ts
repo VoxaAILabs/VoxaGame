@@ -263,6 +263,7 @@ function createPreviewStageHarness() {
   };
 
   const state = {
+    turn: { activeTurnToken: "live-turn" },
     shell: { activeTab: "game" as string },
     project: {
       snapshot: snap as StudioProjectSnapshot | null,
@@ -420,6 +421,24 @@ describe("createPreviewStage unified deferred prepare/settle handoff", () => {
     vi.stubGlobal("getComputedStyle", originalGetComputedStyle);
   });
 
+  it("leaves More expanded as focus enters the first visible action and clears expansion on close", () => {
+    const h = createPreviewStageHarness();
+    try {
+      const menu = (h.dom as unknown as Record<string, FakeElement>).stageMorePopover!;
+      const trigger = (h.dom as unknown as Record<string, FakeElement>).btnStageMore!;
+      const focus = vi.fn();
+      Object.assign(menu, { querySelectorAll: () => [
+        { getClientRects: () => [], focus: vi.fn() },
+        { getClientRects: () => [{}], focus },
+      ] });
+      h.previewStage.setStageMoreOpen(true);
+      expect(focus).toHaveBeenCalledOnce();
+      expect(trigger.getAttribute("aria-expanded")).toBe("true");
+      h.previewStage.setStageMoreOpen(false);
+      expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    } finally { h.stage.dispose(); }
+  });
+
   it("formats clear Chinese diagnostic notices for timeout and runtime failure rollbacks", () => {
     expect(formatDeferredPreviewFailureMessage(new Error("Candidate did not draw a ready frame"), true, true))
       .toContain("候选预览切换失败：新画面首帧加载超时");
@@ -427,6 +446,75 @@ describe("createPreviewStage unified deferred prepare/settle handoff", () => {
       .toContain("已保留上一个可用预览");
     expect(formatDeferredPreviewFailureMessage(new Error("Candidate encountered a runtime error: boom"), false, true))
       .toContain("草稿预览失败：运行期报错：boom，已保留上一个可用预览");
+  });
+
+  function liveOptions() {
+    return {
+      isLiveGrowth: true as const, captureFreeze: true, muted: true, intent: "manual" as const,
+      signal: new AbortController().signal, trace: vi.fn(), canSwap: () => true,
+      expected: { projectId: "proj-test", projectSessionId: "sess-1", turnToken: "live-turn",
+        candidateId: CAND_A, artifactDigestHex: "a".repeat(64) },
+    };
+  }
+
+  it.each(["candidateId", "artifactDigestHex", "projectId", "projectSessionId", "turnToken"] as const)(
+    "rejects mismatched live %s before touching the iframe and releases its exact lease", async field => {
+      const h = createPreviewStageHarness();
+      try {
+        h.startDraftPreview.mockResolvedValueOnce({ ...draftCandidate(h.formalPreview, CAND_A, 18),
+          turnToken: "live-turn", [field]: "other" });
+        const result = await h.previewStage.startLiveDraftPreview(CAND_A, liveOptions());
+        expect(result).toEqual({ ok: false, restored: false, reason: "identity" });
+        expect(h.navigations).toEqual([]);
+        expect(h.settleDraftPreview.mock.calls).toEqual([[expect.objectContaining({ draftGeneration: 18, accept: false })]]);
+        expect(h.stage.getCurrentPreview()).toBeNull();
+      } finally { h.stage.dispose(); }
+    });
+
+  it.each(["auto", "manual"] as const)("accepts a %s first frame at blank base 0 without a freeze or edits", async intent => {
+    const h = createPreviewStageHarness();
+    try {
+      const candidate = { ...draftCandidate(h.formalPreview, CAND_A, 19), baseRevision: null, turnToken: "live-turn" };
+      h.state.project.snapshot!.pointers.previewRev = null;
+      h.startDraftPreview.mockResolvedValueOnce(candidate);
+      h.frameReadyByOrigin.set(candidate.origin, candidate);
+      const opts = { ...liveOptions(), intent };
+      const result = await h.previewStage.startLiveDraftPreview(CAND_A, opts);
+      expect(result).toEqual({ ok: true, preview: h.stage.getCurrentPreview() });
+      expect(h.startDraftPreview.mock.calls[0]?.[0]).toEqual({
+        projectId: "proj-test", projectSessionId: "sess-1", expectedBaseRevision: 0,
+        expectedBaseCasVersion: 2, candidateId: CAND_A, deferActivation: true,
+      });
+      expect(h.captureStageFrame).not.toHaveBeenCalled();
+      expect(h.settleDraftPreview).toHaveBeenCalledWith(expect.objectContaining({ accept: true }));
+      expect(opts.trace.mock.calls.flat()).toEqual(["prepare", "freeze", "load", "frame", "confirm"]);
+      expect(h.setActiveTab).not.toHaveBeenCalled();
+    } finally { h.stage.dispose(); }
+  });
+
+  it.each(["base", "runtime", "confirmation", "freeze"] as const)("classifies live %s failures and protects previous ownership", async reason => {
+    const h = createPreviewStageHarness();
+    try {
+      if (reason === "freeze") {
+        await h.previewStage.mountPreviewRevision({ preview: h.formalPreview });
+        h.captureStageFrame.mockResolvedValueOnce({ dataUrl: "" });
+      }
+      const candidate = { ...draftCandidate(h.formalPreview, CAND_A, 20), turnToken: "live-turn" };
+      h.startDraftPreview.mockResolvedValueOnce(candidate);
+      h.frameReadyByOrigin.set(candidate.origin, reason === "runtime" ? "runtime-error" : candidate);
+      h.settleDraftPreview.mockResolvedValue(false);
+      const opts = liveOptions();
+      if (reason === "base") opts.trace.mockImplementation(phase => {
+        if (phase === "frame") h.state.project.snapshot = { ...h.state.project.snapshot!,
+          pointers: { ...h.state.project.snapshot!.pointers, casVersion: 3 } };
+      });
+      const result = await h.previewStage.startLiveDraftPreview(CAND_A, opts);
+      expect(result).toEqual({ ok: false, reason, restored: reason === "freeze" });
+      expect(h.settleDraftPreview).toHaveBeenCalledWith(expect.objectContaining({ accept: false }));
+      if (reason !== "confirmation") expect(h.settleDraftPreview).not.toHaveBeenCalledWith(expect.objectContaining({ accept: true }));
+      if (reason === "freeze") expect(h.navigations.join()).not.toContain(candidate.origin);
+      expect(h.stage.getCurrentPreview()).toBe(reason === "freeze" ? h.formalPreview : null);
+    } finally { h.stage.dispose(); }
   });
 
   it("routes manual candidate switches through deferActivation + settleDraftPreview and keeps previous state intact on failure", async () => {

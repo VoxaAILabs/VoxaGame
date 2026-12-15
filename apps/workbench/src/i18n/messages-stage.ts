@@ -54,7 +54,7 @@ export const STAGE_ZH_CN = {
   "stage.pointEditCancelAria": "退出指哪改哪",
   "stage.liveGrowthHudAria": "实时成长预览状态",
   "stage.liveGrowthBubblesAria": "实时资产与试玩动态",
-  "stage.liveGrowthTimelineAria": "本轮试玩进度与版本历史",
+  "stage.liveGrowthTimelineAria": "制作进度与试玩",
 
   // Godot Stage Banner
   "stage.godotPreparing": "正在准备 Godot 4 运行环境",
@@ -89,7 +89,7 @@ export const STAGE_ZH_CN = {
   "stage.exitTheatre": "退出剧场 · Esc",
   "stage.exitTheatreTitle": "退出剧场模式 (Esc)",
   "stage.hudAria": "试玩舞台快捷控制",
-  "stage.hudHintDefault": "WASD / 方向键移动 · 点击画面试玩",
+  "stage.hudHintDefault": "点击画面试玩",
   "stage.pointEditBtn": "指哪改哪",
   "stage.pointEditBtnTitle": "在画面上点一下或拖一个框，把精准位置和截图带进对话让 AI 修改",
   "stage.restartBtn": "重开",
@@ -218,7 +218,7 @@ export const STAGE_EN_US: Readonly<Record<keyof typeof STAGE_ZH_CN, string>> = {
   "stage.pointEditCancelAria": "Exit Point & Edit",
   "stage.liveGrowthHudAria": "Live build preview status",
   "stage.liveGrowthBubblesAria": "Live asset and playtest activity",
-  "stage.liveGrowthTimelineAria": "Current build progress and version history",
+  "stage.liveGrowthTimelineAria": "Creation progress and playtest",
 
   "stage.godotPreparing": "Preparing Godot 4 Runtime",
   "stage.godotDesc": "VoxaGame reuses your local Godot 4.3+ installation and downloads only the ~17 MB Web export template on demand.",
@@ -250,7 +250,7 @@ export const STAGE_EN_US: Readonly<Record<keyof typeof STAGE_ZH_CN, string>> = {
   "stage.exitTheatre": "Exit Theatre · Esc",
   "stage.exitTheatreTitle": "Exit theatre mode (Esc)",
   "stage.hudAria": "Stage quick controls",
-  "stage.hudHintDefault": "WASD / Arrow keys to move · Click stage to play",
+  "stage.hudHintDefault": "Click the stage to play",
   "stage.pointEditBtn": "Point & Edit",
   "stage.pointEditBtnTitle": "Click or drag a region on stage to send exact coordinates and screenshot to AI",
   "stage.restartBtn": "Restart",
@@ -259,7 +259,7 @@ export const STAGE_EN_US: Readonly<Record<keyof typeof STAGE_ZH_CN, string>> = {
   "stage.desktopViewBtn": "Desktop View",
   "stage.aspectToggleTitle": "Toggle Desktop 16:9 / Mobile Portrait 9:16",
   "stage.fullscreenTitle": "Fullscreen Playtest (Esc to exit)",
-  "stage.fullscreenAria": "Fullscreen playtest",
+  "stage.fullscreenAria": "Fullscreen Playtest",
   "stage.moreErrTitle": "Runtime errors",
   "stage.moreWarnTitle": "Runtime warnings",
 
