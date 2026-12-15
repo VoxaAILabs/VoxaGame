@@ -1743,6 +1743,12 @@ describe("Local Blender 3D Workshop (PR 2 Frontend)", () => {
         enMatch: /exceeded the 64 MiB limit.*ref l3d_cafebabe/i,
       },
       {
+        code: "INVALID_EDIT",
+        detail: { diagnosticId: "l3d_f00dbabe", stage: "model_generation", reasonCode: "INVALID_EDIT", editField: "old" },
+        zhMatch: /补丁字段 old 无效.*l3d_f00dbabe/,
+        enMatch: /Invalid model patch field old.*ref l3d_f00dbabe/i,
+      },
+      {
         code: "INVALID_JSON",
         detail: { diagnosticId: "l3d_f00dbabe", stage: "model_generation", reasonCode: "INVALID_JSON" },
         zhMatch: /AI 输出格式异常.*l3d_f00dbabe/,
@@ -1858,4 +1864,51 @@ describe("Local Blender 3D Workshop (PR 2 Frontend)", () => {
       vi.useRealTimers();
     }
   });
+});
+
+it("rejects unsafe slot IDs before IPC but keeps dotted IDs intact", () => {
+  const base = { category: "vehicle" as const, projectId: "p", sessionId: "s", idempotencyKey: "k",
+    supportsInlineImages: false, prompt: "wheels" };
+  expect(buildLocal3dStartRequest({ ...base, slotContext: { slotId: "car.body" } }))
+    .toMatchObject({ ok: true, request: { slotContext: { slotId: "car.body" } } });
+  expect(buildLocal3dStartRequest({ ...base, slotContext: { slotId: "car..body" } }))
+    .toMatchObject({ ok: false, reasonCode: "INVALID_LOCAL_3D_REQUEST" });
+});
+
+it("requires a separate explicit static-copy action for an unmet slot and keeps English guidance localized", async () => {
+  const candidateId = "33333333-3333-4333-8333-333333333333";
+  const jobId = "44444444-4444-4444-8444-444444444444";
+  const adopted: AdoptLocal3dRequest[] = [];
+  const h = createControllerHarness({
+    startLocal3d: async () => ({ jobId, candidateId, queued: false }),
+    readLocal3d: async req => ({
+      projectId: req.projectId, sessionId: req.sessionId, jobId, candidateId: req.candidateId, sequence: 4,
+      stage: "preview_ready", category: "character", expectedRevision: 3, expectedCasVersion: 7, modelCalls: 1,
+      adoptable: false, staticAdoptable: true, stats: makeStats({ pose: "other" }),
+      modelDataLocality: "local", supportsInlineImages: true,
+      ...(req.includeGlb ? { glbBase64: SAMPLE_GLB_BASE64 } : {}),
+    }),
+    adoptLocal3d: async req => { adopted.push(req); return { committed: true, workspaceSyncPending: true }; },
+  });
+  setActiveWorkbenchLocale("en-US");
+  try {
+    h.controller.bindEvents();
+    await Promise.resolve();
+    h.setActiveSlotContext({ slotId: "hero.body", label: "Hero" });
+    h.setSelectedCategory("character");
+    h.promptInput.value = "Explorer";
+    await h.controller.handleGenerateSubmit();
+    await new Promise(r => setTimeout(r, 0));
+    const action = h.byId.get("btn-local3d-save-as-new")!;
+    expect(action.disabled).toBe(true);
+    h.controller.handleSceneLoaded(h.loadedModels[0]!);
+    expect(h.adoptBtn.disabled).toBe(true);
+    expect(action.disabled).toBe(false);
+    expect(action.textContent).toBe("Save Static Copy");
+    expect(h.byId.get("studio3d-local3d-preview-notice-text")?.textContent).toMatch(/leaves the slot unchanged/);
+    await h.controller.handleAdoptPreview(false);
+    expect(adopted).toHaveLength(0);
+    await h.controller.handleAdoptPreview(true);
+    expect(adopted).toMatchObject([{ saveAsStatic: true, saveAsNew: true }]);
+  } finally { setActiveWorkbenchLocale("zh-CN"); }
 });

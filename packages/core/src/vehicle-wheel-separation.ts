@@ -106,6 +106,39 @@ export function findGlbWheelNodes(doc: Record<string, unknown>, binary: Buffer |
   const { min, size: [width, height, length] } = inspection.bounds;
   if (Math.min(width, height, length) <= 1e-4) return [];
   type Hub = { index: number; name: string; x: number; z: number; height: number; priority: number; box: WheelBounds };
+  // For nonstandard proportions the authored node origin must be a real
+  // axle. Test actual vertices (including children) rather than AABB corners.
+  const verifiedPivots = new Map<number, boolean>();
+  function verifiesAxle(index: number, box: WheelBounds) {
+    if (verifiedPivots.has(index)) return verifiedPivots.get(index);
+    verifiedPivots.set(index, false);
+    if (Math.abs(box.min[1] - min[1]) > 0.005) return false;
+    const pivot = nodes.get(index)!.matrix;
+    const points: number[] = [];
+    const pending = [index];
+    let bottom = Infinity;
+    while (pending.length) {
+      const { node, matrix } = nodes.get(pending.pop()!)!;
+      if (Array.isArray(node.children)) for (const child of node.children) pending.push(child);
+      if (typeof node.mesh !== "number") continue;
+      for (const prim of meshes[node.mesh]?.primitives ?? []) {
+        const positions = readPrimitivePositions(prim, prim.attributes.POSITION);
+        if (!positions) return false;
+        for (let v = 0; v < positions.count; v++) {
+          const x = positions.read(v, 0), y = positions.read(v, 1), z = positions.read(v, 2);
+          const worldY = transformGltfCoordinate(matrix, x, y, z, 1);
+          bottom = Math.min(bottom, worldY);
+          points.push(0, worldY, transformGltfCoordinate(matrix, x, y, z, 2));
+        }
+      }
+    }
+    if (points.length < 9 || Math.abs(bottom - min[1]) > 0.005) return false;
+    const spin = measureWheelSpinEccentricity(points, [pivot[12]!, pivot[13]!, pivot[14]!]);
+    const verified = spin.aspectDelta < 0.05 && spin.centerOffsetY < 0.005 && spin.centerOffsetZ < 0.005 &&
+      spin.minYDrift < 0.01 && spin.maxYDrift < 0.01;
+    verifiedPivots.set(index, verified);
+    return verified;
+  }
   const candidates = new Map<number, Hub>();
   const select = (geometric: boolean) => {
     const hintsByNode = new Map<number, boolean>();
@@ -133,9 +166,10 @@ export function findGlbWheelNodes(doc: Record<string, unknown>, binary: Buffer |
       const isInline = Math.abs(x) <= width * 0.28 && Math.abs(z) >= length * 0.12;
       const isLateral = Math.abs(x) >= width * 0.12;
       const maxWidthRatio = isInline ? 0.85 : 0.52;
-      if ((!isInline && !isLateral) ||
-          sx > width * maxWidthRatio || sz > length * 0.52 || sy < height * 0.10 || sy > height * 0.75 ||
-          box.min[1] > min[1] + height * 0.32 || y >= 0) continue;
+      if ((!isInline && !isLateral) || sx > width * maxWidthRatio) continue;
+      const conventional = sz <= length * 0.52 && sy >= height * 0.10 && sy <= height * 0.75 &&
+        box.min[1] <= min[1] + height * 0.32 && y < 0;
+      if (!conventional && (!(explicit || named) || !verifiesAxle(index, box))) continue;
       const priority = explicit ? 3 : named ? 2 : hinted ? 1 : 0;
       const previous = candidates.get(index);
       if (!previous || priority > previous.priority || (priority === previous.priority && sy > previous.height)) {

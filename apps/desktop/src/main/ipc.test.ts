@@ -1140,6 +1140,13 @@ it("M5: registers and validates all 8 new IPC channels and invalidates Codex pro
       parentSourceRef: "sr_0123456789abcdefABCDEF_-012345",
       editInstruction: "bronze rims",
     });
+    for (const slotId of ["car..body", ".car", "car.", "car/body", "car\\body"]) {
+      await expect(invoke(IPC_CHANNELS.startLocal3d, { ...localReq, slotContext: { slotId } }))
+        .rejects.toThrow("INVALID_LOCAL_3D_REQUEST");
+    }
+    const dotted = { ...localReq, slotContext: { slotId: "car.body" } };
+    await invoke(IPC_CHANNELS.startLocal3d, dotted);
+    expect(call).toHaveBeenLastCalledWith("startLocal3d", dotted);
     await invoke(IPC_CHANNELS.startLocal3d, localReq);
     expect(call).toHaveBeenCalledWith("startLocal3d", localReq);
     const file = path.join(root, "granted.png");

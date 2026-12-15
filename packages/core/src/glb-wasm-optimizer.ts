@@ -1658,6 +1658,7 @@ export interface MultiLodGlbTierResult {
 }
 
 export interface BuildMultiLodGlbSetOptions {
+  previewOnly?: boolean;
   lodTargets?: Partial<BlenderLodTargets> | undefined;
   preserveNodes?: readonly string[] | undefined;
   draco?: boolean | undefined;
@@ -1746,7 +1747,7 @@ export async function buildMultiLodGlbSet(
   const tiers: MultiLodGlbTierResult[] = [];
   const allWarnings: string[] = [];
 
-  for (const spec of tierSpecs) {
+  for (const spec of options.previewOnly ? tierSpecs.slice(0, 1) : tierSpecs) {
     options.signal?.throwIfAborted();
     const needsForceSimplify = rawTriangles > spec.maxTriangles;
     const optimized = await optimizeGlbZeroBlender(rawGlbBytes, {

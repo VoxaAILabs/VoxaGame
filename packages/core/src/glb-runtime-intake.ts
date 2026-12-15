@@ -1,6 +1,7 @@
 import {
   ACTOR_ROLE_BUDGETS,
   inspectGlbRigMetadata,
+  isValidWheelCount,
   resolveActorPipelineBudget,
   type ActorRole,
 } from "./actor-pipeline.js";
@@ -99,10 +100,11 @@ export function assessGlbRuntimeIntake(
   const hasUsableHumanoidRig = report.geometryVerified !== false && !report.unsupportedSkinningInfluences &&
     report.hasSkinningAttributes && report.skinCount > 0 &&
     report.jointCount >= 12 && report.humanoidRigCoverage >= .65 && (report.heightMeters ?? 0) > 0;
-  const wheels = profile === "articulated-vehicle"
+  // Static display can retain wheel diagnostics without promising an articulated drive.
+  const wheels = profile === "articulated-vehicle" || (profile === "static" && opts.role === "vehicle_prop")
     ? inspectGlbRigMetadata(bytes, "vehicle_prop", report).wheelNodes.length : 0;
   if (profile === "animated-humanoid" && !hasUsableHumanoidRig) issues.push("missing-humanoid-rig");
-  if (profile === "articulated-vehicle" && (wheels < 2 || wheels > 8 || wheels % 2 !== 0)) issues.push("missing-independent-wheels");
+  if (profile === "articulated-vehicle" && !isValidWheelCount(wheels)) issues.push("missing-independent-wheels");
 
   const animationReadiness: "clips" | "rigged-no-clips" | "static" =
     hasUsableHumanoidRig && (report.playableAnimationCount ?? report.animationCount) > 0

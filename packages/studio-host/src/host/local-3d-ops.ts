@@ -6,7 +6,7 @@ import {
   BlenderAssetJobOrderSchema, BlenderAssetJobReceiptSchema, BlenderLibraryRecipeIdSchema,
   BlenderSourceProvenanceSchema,
   DEFAULT_BLENDER_MAX_OUTPUT_BYTES, DEFAULT_BLENDER_WALL_CLOCK_SEC,
-  Local3dFailureDetailSchema, Local3dFailureReasonCodeSchema, Local3dStrictVersionSchema,
+  Local3dPreserveNodesSchema, Local3dFailureDetailSchema, Local3dFailureReasonCodeSchema, Local3dStrictVersionSchema,
   canRunBlenderJobMode, canonicalJson, isOfflineArtSourcePath, mediaBlocked,
   type AdoptLocal3dRequest, type AdoptLocal3dResult, type BlenderAssetJobReceipt,
   type BlenderCapabilityReport, type BlenderLibraryRecipeId,
@@ -21,7 +21,7 @@ import {
 import { sha256Hex } from "@pressmake/protocol/node";
 import {
   assertNoSymlinkPath,
-  createRestrictedWorkspaceOps, createTempWorkspace, mediaPermissionDigest, openSourceSnapshotForCommit,
+  createRestrictedWorkspaceOps, createTempWorkspace, local3dPermissionDigest, openSourceSnapshotForCommit,
   prepareLocal3dReference, readRegularFileBounded, resolveHealthyTempDir,
   validateActorContractFile, type ActorContractFile,
 } from "@pressmake/core";
@@ -30,7 +30,7 @@ import { runVerifiedAssetWriteOp } from "./asset-ops.js";
 import {
   applyParamOverridesToLibraryParams, buildEditableParamsFromLibrary,
   checkReceipt, GLB_LIMIT, inferLocal3dCategory, inspectCandidate, isWorkshopScriptCompatible,
-  Local3dStructuredError, override, parseModel, Repairable, RESPONSE_LIMIT, savedLibraryRecipe, savedRecipe,
+  Local3dStructuredError, override, parseModel, Repairable, RESPONSE_LIMIT, VERIFIED_SCRIPT_LIMIT, savedLibraryRecipe, savedRecipe,
   synthesizeEditableScriptParams, systemPrompt, triangles,
   type EditableRecipe, type ModelOutput,
 } from "./local-3d-recipe.js";
@@ -153,6 +153,8 @@ type Job = {
   lastTotalBytes?: number;
 };
 
+const hasBoundSlot = (job: Job) => Boolean(job.request.slotContext || job.rootSlotIds?.length);
+
 function createLocal3dDiagnosticId(): string {
   return `l3d_${randomBytes(4).toString("hex")}`;
 }
@@ -260,7 +262,8 @@ function baseline(
   }
   const sourceRev = sync.previewRev === null ? sync.baselineSourceRev :
     ctx.ledger.getRevision(ctx.project.projectId, sync.previewRev)?.sourceRev ?? null;
-  return { sync, sourceRev, policy: JSON.stringify(policies.map(p => mediaPermissionDigest(p) ?? null)) };
+  const usesReference = Boolean(inheritedReference || req.referenceImage);
+  return { sync, sourceRev, policy: JSON.stringify(policies.map(p => local3dPermissionDigest(p, slotIds, usesReference))) };
 }
 
 function extractLibraryRecipeIdFromLicense(license: string): BlenderLibraryRecipeId | undefined {
@@ -366,8 +369,8 @@ async function readParent(ctx: OpenProjectSession, sourceRev: string | null, rel
     const hash = current.files.find(f => f.path === name)?.sha256Hex;
     if (!hash || hash !== committed.files.find(f => f.path === name)?.sha256Hex) throw new Error("PARENT_CONFLICT");
   }
-  const [script, json, glb] = await Promise.all([current.readFile(files.py, RESPONSE_LIMIT),
-    current.readFile(files.json, RESPONSE_LIMIT), current.readFile(rel, GLB_LIMIT)]);
+  const [script, json, glb] = await Promise.all([current.readFile(files.py, VERIFIED_SCRIPT_LIMIT),
+    current.readFile(files.json, VERIFIED_SCRIPT_LIMIT), current.readFile(rel, GLB_LIMIT)]);
   signal.throwIfAborted();
   if (!script || !json || !glb) throw new Error("MISSING_RECIPE");
   const metadata = savedRecipe.parse(JSON.parse(json.toString()));
@@ -654,7 +657,11 @@ export class Local3dOps {
     const policies = [projectRow.mediaPolicy, ctx.project.mediaPolicy];
     const policyScopes = slotIds.length > 0 ? slotIds.map(slot => ({ slot })) : [{}];
     const localPolicyBlocked = policyScopes.some(scope => policies.some(p => mediaBlocked(p, "local", scope)));
-    const policyDigest = JSON.stringify(policies.map(p => mediaPermissionDigest(p) ?? null));
+    const referenceBlocked = policyScopes.some(scope => policies.some(p =>
+      mediaBlocked(p, "reference", scope) || mediaBlocked(p, "user", scope)));
+    const sourcePolicy = (usesReference: boolean) =>
+      JSON.stringify(policies.map(p => local3dPermissionDigest(p, slotIds, usesReference)));
+    const policyDigest = sourcePolicy(false);
 
     const actorRelPath = relPath.replace(/\.glb$/i, ".actor.json");
     const actorFile = await readVerifiedSnapFile(actorRelPath, 2 * 1024 * 1024);
@@ -671,6 +678,10 @@ export class Local3dOps {
     }
     const derivedFromHash = actorContract?.originalSourceGlbSha256?.toLowerCase();
 
+    const scriptLimit = {
+      reasonCode: "script_too_large_for_text_edit" as const,
+      editLimitBytes: RESPONSE_LIMIT,
+    };
     const makeResult = (extra: Omit<ResolveModelSourceResult, "relPath" | "sourceRev" | "glbSha256" | "slotIds" | "canReplaceSlot">): ResolveModelSourceResult => ({
       relPath,
       sourceRev: currentSourceRev,
@@ -697,7 +708,7 @@ export class Local3dOps {
       const committed = await ctx.store.openSourceSnapshot(originalSourceRev);
       const committedGlbHash = committed.files.find(f => f.path === suite.glb)?.sha256Hex;
       const committedJsonHash = committed.files.find(f => f.path === suite.json)?.sha256Hex;
-      const jsonFile = await readVerifiedSnapFile(suite.json, RESPONSE_LIMIT);
+      const jsonFile = await readVerifiedSnapFile(suite.json, VERIFIED_SCRIPT_LIMIT);
       if (!committedGlbHash || committedGlbHash !== targetGlbSha256 || !jsonFile ||
           jsonFile.tamperedOnDisk || !committedJsonHash || committedJsonHash !== jsonFile.sha256Hex) {
         return makeResult({
@@ -721,7 +732,7 @@ export class Local3dOps {
             recipeId: meta.recipeId, reasonCode: "script_incompatible",
           });
         }
-        if (localPolicyBlocked) {
+        if (localPolicyBlocked || (meta.referenceHash && referenceBlocked)) {
           return makeResult({
             origin: "blender", editKind: "none", category: meta.category,
             recipeId: meta.recipeId, reasonCode: "policy_blocked",
@@ -735,7 +746,7 @@ export class Local3dOps {
           sourceRev: currentSourceRev,
           targetRelPath: relPath,
           targetGlbSha256,
-          policyDigest,
+          policyDigest: sourcePolicy(Boolean(meta.referenceHash)),
           editKind: "params_only",
           category: meta.category,
           slotIds,
@@ -763,7 +774,7 @@ export class Local3dOps {
       }
       const meta = scriptMetaParsed.data;
       const committedPyHash = committed.files.find(f => f.path === suite.py)?.sha256Hex;
-      const pyFile = await readVerifiedSnapFile(suite.py, RESPONSE_LIMIT);
+      const pyFile = await readVerifiedSnapFile(suite.py, VERIFIED_SCRIPT_LIMIT);
       if (!pyFile) {
         return makeResult({ origin: "blender", editKind: "visual_remake_only", category: meta.category, reasonCode: "inline_script_missing" });
       }
@@ -774,9 +785,10 @@ export class Local3dOps {
       const scriptText = pyFile.bytes.toString("utf8");
       const compat = isWorkshopScriptCompatible(scriptText, meta.preserveNodes, meta.params);
       if (!compat.ok) {
-        return makeResult({ origin: "blender", editKind: "visual_remake_only", category: meta.category, reasonCode: "script_incompatible" });
+        return makeResult({ origin: "blender", editKind: "visual_remake_only", category: meta.category,
+          ...(compat.reason === "SCRIPT_TOO_LARGE_FOR_TEXT_EDIT" ? scriptLimit : { reasonCode: "script_incompatible" }) });
       }
-      if (localPolicyBlocked) {
+      if (localPolicyBlocked || (meta.referenceHash && referenceBlocked)) {
         return makeResult({ origin: "blender", editKind: "none", category: meta.category, reasonCode: "policy_blocked" });
       }
       const issued = this.issueSourceRef({
@@ -787,8 +799,8 @@ export class Local3dOps {
         sourceRev: currentSourceRev,
         targetRelPath: relPath,
         targetGlbSha256,
-        policyDigest,
-        editKind: "script_refine",
+        policyDigest: sourcePolicy(Boolean(meta.referenceHash)),
+        editKind: compat.paramsOnly ? "params_only" : "script_refine",
         category: meta.category,
         slotIds,
         canReplaceSlot,
@@ -801,11 +813,11 @@ export class Local3dOps {
       });
       return makeResult({
         origin: "blender",
-        editKind: "script_refine",
+        editKind: compat.paramsOnly ? "params_only" : "script_refine",
         sourceRef: issued.token,
         ...(meta.params ? { params: meta.params } : {}),
         category: meta.category,
-        reasonCode: "verified_workshop_recipe",
+        ...(compat.paramsOnly ? scriptLimit : { reasonCode: "verified_workshop_recipe" }),
       });
     }
 
@@ -924,7 +936,7 @@ export class Local3dOps {
               optimizerVersion: prov.toolVersions.optimizerVersion,
               maxTriangles: triangles(prov.category),
               params: editableParams,
-              preserveNodes: prov.preserveNodes.filter(n => /^[a-zA-Z][a-zA-Z0-9_.-]{0,63}$/.test(n)).slice(0, 64),
+              preserveNodes: prov.preserveNodes,
             };
             if (libRecipe.preserveNodes.length === 0) {
               return makeResult({
@@ -971,7 +983,7 @@ export class Local3dOps {
               reasonCode: prov.artifacts.rawBlendRelPath ? "blend_only_no_script" : "inline_script_missing",
             });
           }
-          const scriptFile = await readVerifiedSnapFile(prov.scriptRelPath, RESPONSE_LIMIT);
+          const scriptFile = await readVerifiedSnapFile(prov.scriptRelPath, VERIFIED_SCRIPT_LIMIT);
           if (!scriptFile) {
             return makeResult({ origin: "blender", editKind: "visual_remake_only", category: prov.category, reasonCode: "inline_script_missing" });
           }
@@ -993,7 +1005,8 @@ export class Local3dOps {
           const editableParams = prov.params.editable ?? synthesizeEditableScriptParams(scriptText, prov.params.actual);
           const compat = isWorkshopScriptCompatible(scriptText, prov.preserveNodes, editableParams);
           if (!compat.ok) {
-            return makeResult({ origin: "blender", editKind: "visual_remake_only", category: prov.category, reasonCode: "script_incompatible" });
+            return makeResult({ origin: "blender", editKind: "visual_remake_only", category: prov.category,
+              ...(compat.reason === "SCRIPT_TOO_LARGE_FOR_TEXT_EDIT" ? scriptLimit : { reasonCode: "script_incompatible" }) });
           }
           if (localPolicyBlocked) {
             return makeResult({ origin: "blender", editKind: "none", category: prov.category, reasonCode: "policy_blocked" });
@@ -1023,7 +1036,7 @@ export class Local3dOps {
             targetRelPath: relPath,
             targetGlbSha256,
             policyDigest,
-            editKind: "script_refine",
+            editKind: compat.paramsOnly ? "params_only" : "script_refine",
             category: prov.category,
             slotIds,
             canReplaceSlot,
@@ -1036,11 +1049,11 @@ export class Local3dOps {
           });
           return makeResult({
             origin: "blender",
-            editKind: "script_refine",
+            editKind: compat.paramsOnly ? "params_only" : "script_refine",
             sourceRef: issued.token,
             ...(editableParams ? { params: editableParams } : {}),
             category: prov.category,
-            reasonCode: "verified_blender_provenance",
+            ...(compat.paramsOnly ? scriptLimit : { reasonCode: "verified_blender_provenance" }),
           });
         }
 
@@ -1074,8 +1087,8 @@ export class Local3dOps {
               recipeId: legacyRecipeId, reasonCode: "policy_blocked",
             });
           }
-          const preserveNodes = receipt.validation.preservedNodeNames.filter(n => /^[a-zA-Z][a-zA-Z0-9_.-]{0,63}$/.test(n)).slice(0, 64);
-          if (preserveNodes.length === 0) {
+          const preserveNodes = receipt.validation.preservedNodeNames;
+          if (!preserveNodes.length || !Local3dPreserveNodesSchema.safeParse(preserveNodes).success) {
             return makeResult({
               origin: "blender", editKind: "visual_remake_only", category: legacyCategory,
               recipeId: legacyRecipeId, reasonCode: "script_incompatible",
@@ -1134,7 +1147,7 @@ export class Local3dOps {
             reasonCode: receipt.rawBlendRelPath ? "blend_only_no_script" : "inline_script_missing",
           });
         }
-        const legacyScriptFile = await readVerifiedSnapFile(matchedJob.sourcePath, RESPONSE_LIMIT);
+        const legacyScriptFile = await readVerifiedSnapFile(matchedJob.sourcePath, VERIFIED_SCRIPT_LIMIT);
         if (!legacyScriptFile) {
           return makeResult({ origin: "blender", editKind: "visual_remake_only", category: legacyCategory, reasonCode: "inline_script_missing" });
         }
@@ -1156,7 +1169,8 @@ export class Local3dOps {
         const editableParams = synthesizeEditableScriptParams(legacyScript, matchedJob.adoptedParams);
         const compat = isWorkshopScriptCompatible(legacyScript, receipt.validation.preservedNodeNames, editableParams);
         if (!compat.ok) {
-          return makeResult({ origin: "blender", editKind: "visual_remake_only", category: legacyCategory, reasonCode: "script_incompatible" });
+          return makeResult({ origin: "blender", editKind: "visual_remake_only", category: legacyCategory,
+            ...(compat.reason === "SCRIPT_TOO_LARGE_FOR_TEXT_EDIT" ? scriptLimit : { reasonCode: "script_incompatible" }) });
         }
         if (localPolicyBlocked) {
           return makeResult({ origin: "blender", editKind: "none", category: legacyCategory, reasonCode: "policy_blocked" });
@@ -1186,7 +1200,7 @@ export class Local3dOps {
           targetRelPath: relPath,
           targetGlbSha256,
           policyDigest,
-          editKind: "script_refine",
+          editKind: compat.paramsOnly ? "params_only" : "script_refine",
           category: legacyCategory,
           slotIds,
           canReplaceSlot,
@@ -1198,11 +1212,11 @@ export class Local3dOps {
         });
         return makeResult({
           origin: "blender",
-          editKind: "script_refine",
+          editKind: compat.paramsOnly ? "params_only" : "script_refine",
           sourceRef: issued.token,
           ...(editableParams ? { params: editableParams } : {}),
           category: legacyCategory,
-          reasonCode: "verified_legacy_blender_script",
+          ...(compat.paramsOnly ? scriptLimit : { reasonCode: "verified_legacy_blender_script" }),
         });
       }
     }
@@ -1364,7 +1378,10 @@ export class Local3dOps {
       sourceRef = issued;
     }
 
-    const inheritedRootSlotIds = parent?.rootSlotIds ?? sourceRef?.slotIds ?? [];
+    const inheritedRootSlotIds = [...new Set([
+      ...(parent?.rootSlotIds ?? sourceRef?.slotIds ?? []),
+      ...(parent?.request.slotContext ? [parent.request.slotContext.slotId] : []),
+    ])];
     const inheritedReference = Boolean(
       parent?.inheritedReference ||
       parent?.recipe?.referenceHash ||
@@ -1376,7 +1393,7 @@ export class Local3dOps {
       if (sync.workerEpoch !== sourceRef.epoch || sourceRev !== sourceRef.sourceRev) {
         throw new Error("SOURCE_REF_EXPIRED");
       }
-      if (policy !== sourceRef.policyDigest) {
+      if (baseline(ctx, {}, Boolean(sourceRef.recipe.referenceHash), sourceRef.slotIds).policy !== sourceRef.policyDigest) {
         throw new Error("POLICY_CHANGED");
       }
     }
@@ -1558,8 +1575,15 @@ export class Local3dOps {
     if (job.request.referenceImage && "dataBase64" in job.request.referenceImage) job.request.referenceImage.dataBase64 = "";
     active.delete(job);
     job.touched = Date.now();
-    job.state.adoptable = stage === "preview_ready" && job.state.stats?.intake.status === "eligible-for-scene-review" &&
-      (job.state.category !== "character" || job.state.stats.pose === "t-pose");
+    const boundSlot = hasBoundSlot(job);
+    const stats = job.state.stats;
+    job.state.adoptable = stage === "preview_ready" && stats?.intake.status === "eligible-for-scene-review" &&
+      (!boundSlot || job.state.category !== "character" || stats.pose === "t-pose");
+    if (stage === "preview_ready" && stats && job.state.category !== "prop") {
+      // A static copy waives only the wheel/pose promise. All geometry, skin,
+      // texture, hash, policy and CAS checks still apply.
+      job.state.staticAdoptable = stats.intake.issues.every(issue => issue === "missing-independent-wheels");
+    }
     const finalDetail =
       stage === "failed" && failureDetail && job.cleanupFailed && !failureDetail.cleanupFailed
         ? { ...failureDetail, cleanupFailed: true }
@@ -1606,7 +1630,7 @@ export class Local3dOps {
       job.state.modelCalls++;
       const result = await session.run({
         attemptId, workspaceDir, privateTmpDir, mode: "text", signal,
-        systemPrompt: systemPrompt(job.request, Boolean(job.state.before), job.blenderVersion), userPrompt: prompt,
+        systemPrompt: systemPrompt(job.request, Boolean(job.state.before), job.blenderVersion, hasBoundSlot(job)), userPrompt: prompt,
         ...(image ? { userAttachments: [image] } : {}),
         command: { kind: "edit", commandId: attemptId, projectId: job.state.projectId, prompt: "Local Blender",
           expectedRevision: 0, expectedCasVersion: 0, workerEpoch: job.epoch,
@@ -1637,6 +1661,7 @@ export class Local3dOps {
     const req = job.request;
     const root = job.root = await createTempWorkspace("pm-local-3d-" + process.pid + "-");
     this.check(job, signal);
+    const boundSlot = hasBoundSlot(job);
     let parent: EditableRecipe | undefined = job.parent?.recipe;
     if (job.parent) {
       await this.bytes(job.parent);
@@ -1651,14 +1676,14 @@ export class Local3dOps {
       const origBytes = await this.verifySourceRefFiles(job.ctx, ref.sourceRev, ref, signal);
       parent = structuredClone(ref.recipe);
       if (parent.category !== req.category) throw new Error("INVALID_PARENT");
-      const origStats = await inspectCandidate(origBytes, req.category, parent.preserveNodes, signal);
+      const origStats = await inspectCandidate(origBytes, req.category, parent.preserveNodes, signal, boundSlot);
       job.state.before = origStats;
       job.state.original = structuredClone(origStats);
     } else if (req.parentAssetRelPath) {
       const prior = await readParent(job.ctx, job.sourceRev, req.parentAssetRelPath, signal);
       parent = prior.recipe;
       if (parent.category !== req.category) throw new Error("INVALID_PARENT");
-      const origStats = await inspectCandidate(prior.glb, req.category, parent.preserveNodes, signal);
+      const origStats = await inspectCandidate(prior.glb, req.category, parent.preserveNodes, signal, boundSlot);
       job.state.before = origStats;
       job.state.original = structuredClone(origStats);
       if (job.sourceRev) {
@@ -1676,7 +1701,12 @@ export class Local3dOps {
     }
     if (parent) {
       job.parentHash = parent.glbHash;
-      job.inheritedReference = Boolean(job.inheritedReference || parent.referenceHash);
+      if (!job.inheritedReference && parent.referenceHash) {
+        // A sealed parent can reveal reference use only after hash verification.
+        this.check(job, signal);
+        job.inheritedReference = true;
+        job.policy = baseline(job.ctx, req, true, job.rootSlotIds).policy;
+      }
       this.check(job, signal);
     }
 
@@ -1760,7 +1790,7 @@ export class Local3dOps {
         }
         this.enterStage(job, "intake");
         this.emit(job, "inspecting_mesh");
-        const stats = await inspectCandidate(bytes, req.category, parent.preserveNodes, signal);
+        const stats = await inspectCandidate(bytes, req.category, parent.preserveNodes, signal, boundSlot);
         if (stats.sha256 === parent.glbHash) {
           throw new Local3dStructuredError("UNCHANGED_OUTPUT", { stage: "intake", reasonCode: "UNCHANGED_OUTPUT", ruleId: "unchanged_output" });
         }
@@ -1804,6 +1834,9 @@ export class Local3dOps {
       }
     }
 
+    if (parent && !req.paramOverrides && Buffer.byteLength(parent.script) > RESPONSE_LIMIT) {
+      throw new Local3dStructuredError("PARAMS_ONLY_SOURCE", { stage: "capability", reasonCode: "PARAMS_ONLY_SOURCE" });
+    }
     let image: UserPromptImageAttachment | undefined;
     if (req.referenceImage) {
       this.check(job, signal);
@@ -1824,6 +1857,7 @@ export class Local3dOps {
         preserveNodes: parent.preserveNodes,
       } : {}) };
     let repair: { prior: string; diagnostic: string; guidance?: string } | undefined;
+    let lastEditFailure: Local3dFailureDetail | undefined;
     for (let round = 0; ; round++) {
       this.check(job, signal);
       job.attempt = round + 1;
@@ -1839,6 +1873,7 @@ export class Local3dOps {
           this.emit(job, round ? "repairing" : "authoring_script");
           text = await this.model(job, dir, signal, JSON.stringify({ ...brief, repair }), image);
           if (seenResponses.has(sha256Hex(text))) {
+            if (lastEditFailure) throw new Local3dStructuredError("INVALID_EDIT", lastEditFailure);
             throw new Local3dStructuredError("REPEATED_OUTPUT", {
               stage: "model_generation",
               reasonCode: "REPEATED_OUTPUT",
@@ -1868,6 +1903,7 @@ export class Local3dOps {
         try {
           receipt = await this.host.blenderExecutor!.runAssetJob(order, {
             workspaceDir: work, outputRelDir: "assets/preview", scriptPath: "model.py", previewScope: true,
+            ...(output.materialStyle ? { materialStyle: output.materialStyle } : {}),
             signal: timed, onProgress: stage => {
               if (timed.aborted) return;
               const mapped = mapRunnerProgressToFailureStage(stage);
@@ -1909,7 +1945,7 @@ export class Local3dOps {
         }
         this.enterStage(job, "intake");
         this.emit(job, "inspecting_mesh");
-        const stats = await inspectCandidate(bytes, req.category, output.preserveNodes, signal);
+        const stats = await inspectCandidate(bytes, req.category, output.preserveNodes, signal, boundSlot);
         if (stats.sha256 === parent?.glbHash) {
           throw new Local3dStructuredError("UNCHANGED_OUTPUT", {
             stage: "intake",
@@ -1924,6 +1960,7 @@ export class Local3dOps {
           blenderVersion: receipt.blenderVersion ?? "unknown", optimizerVersion: receipt.optimizerVersion,
           ...(output.params ? { params: output.params } : {}),
           preserveNodes: output.preserveNodes,
+          ...(output.materialStyle ? { materialStyle: output.materialStyle } : {}),
         });
         this.enterStage(job, "publish");
         await writeFile(path.join(root, "candidate.glb"), bytes, { flag: "wx", mode: 0o600 });
@@ -1936,6 +1973,7 @@ export class Local3dOps {
         roundPrimaryError = true;
         this.check(job, signal);
         if (!(error instanceof Repairable) || Boolean(req.paramOverrides && parent)) throw error;
+        lastEditFailure = error.errorCode === "INVALID_EDIT" ? error.failureDetail : undefined;
         const isDuplicate = seenErrors.has(error.repairSignature);
         if (round >= 2 || isDuplicate) {
           if (error.errorCode === "BLENDER_FAILED") {
@@ -2062,7 +2100,8 @@ export class Local3dOps {
     const j = this.get(req);
     const { ctx, state, recipe } = j;
     const { sync, sourceRev } = this.check(j);
-    if (!j.previewed || !recipe || state.category !== req.category || !state.adoptable) {
+    if (!j.previewed || !recipe || state.category !== req.category ||
+        !(req.saveAsStatic ? state.staticAdoptable : state.adoptable)) {
       throw new Error("PREVIEW_NOT_ADOPTABLE");
     }
     if (j.adopted) return j.adopted;
@@ -2076,11 +2115,12 @@ export class Local3dOps {
     }
     const asset = "local-" + state.candidateId.replaceAll("-", "");
     const files = paths(asset);
+    const displayOnly = Boolean(req.saveAsStatic || (state.staticAdoptable && !hasBoundSlot(j)));
     const isScriptRecipe = recipe.kind === "script";
     const scriptText = isScriptRecipe ? recipe.script : undefined;
     const json = isScriptRecipe
-      ? (() => { const { kind: _k, script: _s, ...metadata } = recipe; return JSON.stringify(metadata); })()
-      : (() => { const { kind: _k, ...metadata } = recipe; return JSON.stringify(metadata); })();
+      ? (() => { const { kind: _k, script: _s, ...metadata } = recipe; return JSON.stringify(displayOnly ? { ...metadata, displayOnly: true } : metadata); })()
+      : (() => { const { kind: _k, ...metadata } = recipe; return JSON.stringify(displayOnly ? { ...metadata, displayOnly: true } : metadata); })();
     j.adopting = true;
     try {
       const result = await runVerifiedAssetWriteOp(this.host, {

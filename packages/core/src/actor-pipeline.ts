@@ -406,7 +406,7 @@ export interface GlbRigMetadata {
   indexedHumanoidBoneMap?: Record<string, IndexedHumanoidCanonicalRole>;
 }
 
-function isValidWheelCount(count: number): boolean {
+export function isValidWheelCount(count: number): boolean {
   return count >= 2 && count <= 8 && count % 2 === 0;
 }
 

@@ -3,7 +3,7 @@ import {
   BlenderLibraryRecipeIdSchema,
   DEFAULT_BLENDER_MAX_OUTPUT_BYTES,
   Local3dFailureReasonCodeSchema,
-  Local3dParamsSchema, Local3dOverridesSchema,
+  Local3dParamsSchema, Local3dOverridesSchema, Local3dPreserveNodesSchema,
   type BlenderLibraryRecipeId,
   type Local3dFailureDetail,
   type Local3dFailureReasonCode,
@@ -22,25 +22,28 @@ import {
 } from "@pressmake/core";
 
 export const RESPONSE_LIMIT = 128 * 1024;
+export const VERIFIED_SCRIPT_LIMIT = 1024 * 1024;
 export const PATCH_SNIPPET_LIMIT = 32 * 1024;
 export const GLB_LIMIT = DEFAULT_BLENDER_MAX_OUTPUT_BYTES;
-export const PRESERVE_NODE_NAME_RE = /^[a-zA-Z][a-zA-Z0-9_.-]{0,63}$/;
+const materialStyle = z.enum(["pbr", "flat", "vertex-color"]).optional();
 
 export const triangles = (category: Local3dWorkerStart["category"]) =>
   category === "prop" ? ACTOR_ROLE_BUDGETS.environment_prop.maxTriangles : ACTOR_ROLE_BUDGETS.hero.maxTriangles;
 export const maxRuntimeBytes = (category: Local3dWorkerStart["category"]) =>
   category === "prop" ? ACTOR_ROLE_BUDGETS.environment_prop.maxBytes : ACTOR_ROLE_BUDGETS.hero.maxBytes;
 const hash = z.string().regex(/^[a-f0-9]{64}$/);
-const preserveNodesSchema = z.array(z.string().regex(PRESERVE_NODE_NAME_RE)).min(1).max(64)
-  .refine(names => names.length === new Set(names).size);
+const preserveNodesSchema = Local3dPreserveNodesSchema.refine(names => names.length > 0);
 const recipe = z.object({
+  materialStyle,
   params: Local3dParamsSchema,
   preserveNodes: preserveNodesSchema,
 }).strict();
 const generated = recipe.extend({ script: z.string().min(1).max(RESPONSE_LIMIT) });
 export const savedRecipe = z.object({
   version: z.literal(1),
+  displayOnly: z.boolean().optional(),
   mode: z.literal("sandboxed-script").optional(),
+  materialStyle,
   category: z.enum(["prop", "character", "vehicle"]),
   seed: z.number().int().safe(),
   scriptHash: hash,
@@ -56,6 +59,7 @@ export const savedRecipe = z.object({
 }).strict();
 export const savedLibraryRecipe = z.object({
   version: z.literal(1),
+  displayOnly: z.boolean().optional(),
   mode: z.literal("parametric-library"),
   recipeId: BlenderLibraryRecipeIdSchema,
   rawRecipeParams: z.record(z.string(), z.unknown()),
@@ -78,17 +82,16 @@ export type EditableRecipe =
   | ({ kind: "library" } & LibraryRecipe);
 export type ModelOutput = {
   script: string;
+  materialStyle?: Recipe["materialStyle"];
   params?: Local3dParams;
   preserveNodes: string[];
 };
-const patch = z.union([
-  z.object({ params: Local3dOverridesSchema }).strict(),
-  z.object({
-    baseHash: hash,
-    old: z.string().min(1).max(PATCH_SNIPPET_LIMIT),
-    replacement: z.string().max(PATCH_SNIPPET_LIMIT),
-  }).strict(),
-]);
+const paramPatch = z.object({ params: Local3dOverridesSchema }).strict();
+const textPatch = z.object({
+  baseHash: hash,
+  old: z.string().min(1).max(PATCH_SNIPPET_LIMIT),
+  replacement: z.string().max(PATCH_SNIPPET_LIMIT),
+}).strict();
 
 export class Local3dStructuredError extends Error {
   readonly errorCode: string;
@@ -128,18 +131,29 @@ export class Repairable extends Local3dStructuredError {
 
 export function parseModel(text: string, parent?: Recipe): ModelOutput {
   let value: unknown;
-  try { value = JSON.parse(text); } catch {
+  if (Buffer.byteLength(text) > RESPONSE_LIMIT) throw new Local3dStructuredError("RESPONSE_LIMIT", {
+    stage: "model_generation", reasonCode: "RESPONSE_LIMIT",
+  });
+  const fenced = /^```(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n```$/i.exec(text.trim());
+  try { value = JSON.parse(fenced?.[1] ?? text); } catch {
     throw new Repairable("INVALID_JSON", {
       errorCode: "INVALID_JSON",
       failureDetail: { stage: "model_generation", reasonCode: "INVALID_JSON" },
     });
   }
   if (parent) {
-    const delta = patch.safeParse(value);
+    const fields = value && typeof value === "object" && !Array.isArray(value) ? Object.keys(value) : [];
+    const byParams = fields.includes("params");
+    const delta = (byParams ? paramPatch : textPatch).safeParse(value);
     if (!delta.success) {
-      throw new Local3dStructuredError("INVALID_EDIT", {
-        stage: "model_generation",
-        reasonCode: "INVALID_EDIT",
+      const field = delta.error.issues[0]?.path[0];
+      const editField = byParams && fields.some(key => Object.hasOwn(textPatch.shape, key)) ? "conflict"
+        : field === "params" || field === "baseHash" || field === "old" || field === "replacement" ? field : "object";
+      throw new Repairable("INVALID_EDIT_" + editField.toUpperCase(), {
+        errorCode: "INVALID_EDIT",
+        failureDetail: { stage: "model_generation", reasonCode: "INVALID_EDIT", editField },
+        repairHint: "Invalid edit field " + editField +
+          ". Return only params OR one baseHash, old, replacement patch. Use the exact source hash and unique snippet.",
       });
     }
     if ("params" in delta.data) return override(parent, delta.data.params);
@@ -155,8 +169,8 @@ export function parseModel(text: string, parent?: Recipe): ModelOutput {
     return validate({
       script: parent.script.slice(0, offset) + replacement + parent.script.slice(offset + old.length),
       ...(parent.params ? { params: parent.params } : {}),
-      preserveNodes: parent.preserveNodes,
-    }, Boolean(parent.params));
+      preserveNodes: parent.preserveNodes, materialStyle: parent.materialStyle,
+    });
   }
   const result = generated.safeParse(value);
   if (!result.success) {
@@ -165,7 +179,7 @@ export function parseModel(text: string, parent?: Recipe): ModelOutput {
       failureDetail: { stage: "model_generation", reasonCode: "INVALID_RECIPE" },
     });
   }
-  return validate(result.data, true);
+  return validate(result.data);
 }
 
 export function override(parent: Recipe, values: NonNullable<Local3dWorkerStart["paramOverrides"]>): ModelOutput {
@@ -182,12 +196,13 @@ export function override(parent: Recipe, values: NonNullable<Local3dWorkerStart[
   if (!Local3dParamsSchema.safeParse(params).success) {
     throw new Local3dStructuredError("INVALID_PARAMETER", { stage: "capability", reasonCode: "INVALID_PARAMETER" });
   }
-  return validate({ script: parent.script, params, preserveNodes: parent.preserveNodes }, true);
+  return validate({ script: parent.script, params, preserveNodes: parent.preserveNodes, materialStyle: parent.materialStyle },
+    VERIFIED_SCRIPT_LIMIT);
 }
 
-function validate(output: ModelOutput, requireParams = true) {
+function validate(output: ModelOutput, limit = RESPONSE_LIMIT) {
   const { script } = output;
-  if (Buffer.byteLength(script) > RESPONSE_LIMIT) {
+  if (Buffer.byteLength(script) > limit) {
     throw new Local3dStructuredError("RESPONSE_LIMIT", {
       stage: "model_generation",
       reasonCode: "RESPONSE_LIMIT",
@@ -205,18 +220,10 @@ function validate(output: ModelOutput, requireParams = true) {
       ...(safety.firstViolationLine !== undefined ? { lineNumber: safety.firstViolationLine } : {}),
     });
   }
-  const hasParams = Boolean(output.params && Object.keys(output.params).length > 0);
-  if (!/^def \w+\(/m.test(script)) {
+  // The sandbox checks real function nodes and tracks reads, including dynamic keys.
+  if (!safety.hasFunctionToken) {
     throw new Repairable("MISSING_EDITABLE_PARTS", {
-      errorCode: "MISSING_EDITABLE_PARTS",
-      failureDetail: { stage: "model_generation", reasonCode: "MISSING_EDITABLE_PARTS" },
-    });
-  }
-  if ((requireParams || hasParams) && (!script.includes("PM_PARAMS") || !output.params ||
-      !Object.keys(output.params).every(key => script.includes('"' + key + '"') || script.includes("'" + key + "'")))) {
-    throw new Repairable("MISSING_EDITABLE_PARTS", {
-      errorCode: "MISSING_EDITABLE_PARTS",
-      failureDetail: { stage: "model_generation", reasonCode: "MISSING_EDITABLE_PARTS" },
+      repairHint: "Define a Python function to build the model and call it.",
     });
   }
   return output;
@@ -226,31 +233,23 @@ export function isWorkshopScriptCompatible(
   script: string,
   preserveNodes: readonly string[],
   params?: Local3dParams,
-): { readonly ok: true; readonly preserveNodes: string[] } | { readonly ok: false; readonly reason: string } {
-  if (!script.trim() || Buffer.byteLength(script, "utf8") > RESPONSE_LIMIT) {
+): { readonly ok: true; readonly preserveNodes: string[]; readonly paramsOnly: boolean } | { readonly ok: false; readonly reason: string } {
+  if (!script.trim() || Buffer.byteLength(script, "utf8") > VERIFIED_SCRIPT_LIMIT) {
     return { ok: false, reason: "RESPONSE_LIMIT" };
   }
   const safety = checkBlenderPythonScriptSafety(script, sha256Hex(script), { workshopScope: true });
   if (!safety.ok) {
     return { ok: false, reason: "SCRIPT_SECURITY_REJECTED" };
   }
-  if (!/^def \w+\(/m.test(script)) {
-    return { ok: false, reason: "MISSING_EDITABLE_PARTS" };
+  if (!safety.hasFunctionToken) return { ok: false, reason: "MISSING_EDITABLE_PARTS" };
+  const nodes = preserveNodesSchema.safeParse(preserveNodes);
+  if (!nodes.success) return { ok: false, reason: "INVALID_PRESERVE_NODES" };
+  if (params !== undefined && !Local3dParamsSchema.safeParse(params).success) {
+    return { ok: false, reason: "INVALID_PARAMS" };
   }
-  const cleanedNodes = [...new Set(preserveNodes.map(n => n.trim()).filter(n => PRESERVE_NODE_NAME_RE.test(n)))];
-  if (cleanedNodes.length === 0 || cleanedNodes.length > 64) {
-    return { ok: false, reason: "INVALID_PRESERVE_NODES" };
-  }
-  if (params !== undefined) {
-    if (!Local3dParamsSchema.safeParse(params).success) {
-      return { ok: false, reason: "INVALID_PARAMS" };
-    }
-    if (!script.includes("PM_PARAMS") ||
-        !Object.keys(params).every(key => script.includes('"' + key + '"') || script.includes("'" + key + "'"))) {
-      return { ok: false, reason: "MISSING_EDITABLE_PARTS" };
-    }
-  }
-  return { ok: true, preserveNodes: cleanedNodes };
+  const paramsOnly = Buffer.byteLength(script) > RESPONSE_LIMIT;
+  if (paramsOnly && !params) return { ok: false, reason: "SCRIPT_TOO_LARGE_FOR_TEXT_EDIT" };
+  return { ok: true, preserveNodes: nodes.data, paramsOnly };
 }
 
 function rgbTupleToHex(raw: unknown): string | null {
@@ -381,12 +380,11 @@ export function synthesizeEditableScriptParams(
   script: string,
   actualParams: Record<string, unknown> | undefined,
 ): Local3dParams | undefined {
-  if (!actualParams || !script.includes("PM_PARAMS")) return undefined;
+  if (!actualParams || !checkBlenderPythonScriptSafety(script, undefined, { workshopScope: true }).hasParamsToken) return undefined;
   const editable: Record<string, Local3dParams[string]> = {};
   for (const [paramKey, val] of Object.entries(actualParams)) {
     if (!/^[A-Za-z][A-Za-z0-9_]{0,47}$/.test(paramKey) ||
         Object.hasOwn(Object.prototype, paramKey) || paramKey === "prototype") continue;
-    if (!script.includes('"' + paramKey + '"') && !script.includes("'" + paramKey + "'")) continue;
     if (typeof val === "number" && Number.isFinite(val) && val >= -1e6 && val <= 1e6) {
       let min: number;
       let max: number;
@@ -446,7 +444,8 @@ export function inferLocal3dCategory(hints: {
   return "prop";
 }
 
-export function systemPrompt(req: Local3dWorkerStart, editing: boolean, blenderVersion?: string) {
+export function systemPrompt(req: Local3dWorkerStart, editing: boolean, blenderVersion?: string,
+  boundSlot = Boolean(req.slotContext)) {
   const cleanVersion =
     blenderVersion && /^\d{1,3}(?:\.\d{1,3}){1,2}/.test(blenderVersion.trim())
       ? blenderVersion.trim()
@@ -458,12 +457,13 @@ export function systemPrompt(req: Local3dWorkerStart, editing: boolean, blenderV
       : "Target Blender 4.1+/5.x compatibility. Do NOT use removed APIs (such as mesh.use_auto_smooth, mesh.auto_smooth_angle, or mesh.calc_normals_split()). Prefer bmesh and direct bpy.data APIs over context-sensitive bpy.ops operators that fail with poll() context errors.",
     "bpy, bmesh, Vector, Euler, Matrix, random, math are preloaded; standard modeling/math imports (bpy, bmesh, mathutils, math, random, colorsys, itertools, functools, collections, dataclasses, typing, enum, copy, statistics, bisect, heapq, array, re, json, fractions, decimal), collections/sub-collections (.objects.link/.children.link), shader node_tree.links.new, and helper classes are allowed. Never use OS/file/network/subprocess/dynamic-eval imports or APIs (os, sys, subprocess, open, eval, exec, bpy.ops.wm, bpy.data.libraries, filepath). Host owns file I/O and glTF export.",
     "Use random.seed(PM_SEED) for randomness. Build distinct named parts in functions and call them, use independent named materials, bevels and readable proportions.",
-    "Use stable ASCII node names, meters, Z up, ground at z=0, front -Y. Host exports glTF. Preserve salient silhouette and 2-3 identifying features.",
-    req.category === "character" ? "Character in neutral T-pose, separated arms, no promised rig." :
-      req.category === "vehicle" ? "Vehicle with separate wheels and axle pivots when applicable." : "Static prop.",
-    "Triangle limit " + triangles(req.category) + ". PM_PARAMS maps keys to raw values, not descriptors. Use bracket lookup for every exposed key.",
+    "Use stable, unique Unicode node names without control characters, meters, Z up, ground at z=0, front -Y. Host exports glTF. Preserve salient silhouette and 2-3 identifying features.",
+    !boundSlot ? "Static display model. Honor the brief's pose, anatomy and wheel layout." :
+      req.category === "character" ? "Character in neutral T-pose, separated arms, no promised rig." :
+      req.category === "vehicle" ? "For this vehicle slot, preserve separate wheels and centered axle pivots." : "Static prop.",
+    "Triangle limit " + triangles(req.category) + ". PM_PARAMS maps keys to raw values, not descriptors. Read every exposed value by subscript, get or items. Pure math and iteration builtins including divmod, next and iter are available.",
     editing ? 'Edit only requested parts. Prefer {"params":{"width":1.2}} using existing keys and bounds. Otherwise return {"baseHash":"<scriptHash>","old":"<unique exact snippet>","replacement":"<new snippet>"}. Preserve all other parts and names.' :
-      'Return {"script":"...","params":{"width":{"type":"number","value":1,"min":0.1,"max":4},"paint":{"type":"color","value":"#ea3245"},"trim":{"type":"boolean","value":true}},"preserveNodes":["Body"]}. Choose relevant parameters, 1-48 in total. Use exact exported node names.',
+      'Return {"script":"...","params":{"width":{"type":"number","value":1,"min":0.1,"max":4},"paint":{"type":"color","value":"#ea3245"},"trim":{"type":"boolean","value":true}},"preserveNodes":["Body"]}. Choose relevant parameters, 1-48 in total. Use exact exported node names. For solid or vertex colors add top-level "materialStyle":"flat" or "materialStyle":"vertex-color" to preserve authored colors. Default is "pbr".',
   ].join("\n");
 }
 
@@ -584,6 +584,19 @@ export function checkReceipt(receipt: BlenderAssetJobReceipt) {
   const detail = deriveFailureDetailFromReceipt(receipt);
   const trace = receipt.errorMessage ?? "";
 
+  if (receipt.status === "failed" && (detail.reasonCode === "MAX_OUTPUT_BYTES_EXCEEDED" ||
+      detail.ruleId === "output_files_exceeded")) {
+    throw new Local3dStructuredError(detail.ruleId === "output_files_exceeded" ?
+      "MAX_OUTPUT_FILES_EXCEEDED" : "MAX_OUTPUT_BYTES_EXCEEDED", detail);
+  }
+  if (receipt.status === "failed" && detail.reasonCode === "MISSING_EDITABLE_PARTS") {
+    const missing = /PM_MISSING_EDITABLE_PARTS:params:([a-zA-Z0-9_,]+)/.exec(trace)?.[1];
+    throw new Repairable("MISSING_EDITABLE_PARTS", {
+      failureDetail: detail,
+      repairHint: missing ? "Read these PM_PARAMS values when building the model: " + missing :
+        "Define a model-building function and consume every declared PM_PARAMS value.",
+    });
+  }
   // Never retry security/sandbox rejections
   if (receipt.status === "sandbox_rejected") {
     if (receipt.errorCode === "MAX_OUTPUT_BYTES_EXCEEDED" || detail.reasonCode === "MAX_OUTPUT_BYTES_EXCEEDED") {
@@ -674,7 +687,7 @@ export function checkReceipt(receipt: BlenderAssetJobReceipt) {
 }
 
 export async function inspectCandidate(bytes: Buffer, category: Local3dWorkerStart["category"],
-  preserve: string[], signal: AbortSignal): Promise<Local3dStats> {
+  preserve: string[], signal: AbortSignal, boundSlot = false): Promise<Local3dStats> {
   const mesh: Local3dMeshChecks = { zeroAreaFaces: 0, invalidNormals: 0, mirroredPrimitives: 0,
     inconsistentEdges: 0, inwardClosedComponents: 0, openComponents: 0 };
   const maxTriangles = triangles(category);
@@ -685,7 +698,8 @@ export async function inspectCandidate(bytes: Buffer, category: Local3dWorkerSta
     inspection,
     maxTriangles,
     maxBytes,
-    profile: category === "prop" ? "static" : category === "character" ? "static-humanoid" : "articulated-vehicle",
+    profile: category === "character" ? "static-character" :
+      category === "vehicle" && boundSlot ? "articulated-vehicle" : "static",
     role: category === "prop" ? "environment_prop" : category === "character" ? "humanoid_actor" : "vehicle_prop",
     budgetTier: category === "prop" ? "environment_prop" : "hero",
   });

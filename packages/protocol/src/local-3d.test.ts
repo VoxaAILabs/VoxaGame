@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import {
   BlenderSourceProvenanceSchema,
-  Local3dCandidateSchema,
+  Local3dCandidateSchema, Local3dPreserveNodesSchema, Local3dRootTargetSchema,
   Local3dFailureDetailSchema,
   Local3dLastFailureRecordSchema,
   Local3dProgressSchema,
@@ -290,4 +290,26 @@ describe("local-3d protocol schemas (PR 3 provenance & parentSourceRef)", () => 
     expect(Local3dLastFailureRecordSchema.safeParse({ ...validRecord, stdout: "raw output" }).success).toBe(false);
     expect(Local3dLastFailureRecordSchema.safeParse({ ...validRecord, appVersion: "0.2.0 /Users/secret" }).success).toBe(false);
   });
+});
+
+it("uses the slot grammar for dotted workshop slots only", () => {
+  const request = { projectId: "p", sessionId: "s", idempotencyKey: "k", category: "vehicle", prompt: "build" };
+  for (const schema of [StartLocal3dRequestSchema, Local3dWorkerStartSchema]) {
+    expect(schema.parse({ ...request, slotContext: { slotId: "car.body" } }).slotContext?.slotId).toBe("car.body");
+    for (const slotId of [".car", "car.", "car..body", "car/body", "car\\body", "car\0", "car%2ebody", "CON"]) {
+      expect(schema.safeParse({ ...request, slotContext: { slotId } }).success, slotId).toBe(false);
+    }
+    for (const field of ["projectId", "sessionId", "idempotencyKey"]) {
+      expect(schema.safeParse({ ...request, [field]: "car.body" }).success).toBe(false);
+    }
+  }
+  expect(Local3dRootTargetSchema.shape.slotIds.parse(["car.body"])).toEqual(["car.body"]);
+});
+
+it("preserves every Unicode node up to production bounds without dropping invalid entries", () => {
+  const names = ["车身", "车".repeat(200), ...Array.from({ length: 254 }, (_, i) => String(i))];
+  expect(Local3dPreserveNodesSchema.parse(names)).toEqual(names);
+  for (const invalid of [[...names, "extra"], ["车".repeat(201)], ["A", "B\n"], ["名", "名"], ["A", "\u0085"]]) {
+    expect(Local3dPreserveNodesSchema.safeParse(invalid).success).toBe(false);
+  }
 });

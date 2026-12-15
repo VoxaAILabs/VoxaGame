@@ -1,5 +1,5 @@
 import {
-  Local3dProjectIdSchema, ResolveModelSourceRequestSchema, StartLocal3dRequestSchema, Local3dWorkerStartSchema,
+  Local3dProjectIdSchema, Local3dReferenceCheckSchema, ResolveModelSourceRequestSchema, StartLocal3dRequestSchema, Local3dWorkerStartSchema,
   ReadLocal3dRequestSchema, ReadLocal3dOriginalRequestSchema, CancelLocal3dRequestSchema, DiscardLocal3dRequestSchema,
   AdoptLocal3dRequestSchema,
 } from "@pressmake/protocol";
@@ -1802,9 +1802,9 @@ export function registerDesktopIpc(params: {
         const scope = { slot: request.slotContext?.slotId };
         if (mediaBlocked(policy, "local", scope) || mediaBlocked(policy, "reference", scope) ||
             mediaBlocked(policy, "user", scope)) throw new Error("POLICY_BLOCKED");
-        const allowed = await params.worker.call<boolean>("checkLocal3dReference", {
+        const allowed = await params.worker.call<boolean>("checkLocal3dReference", Local3dReferenceCheckSchema.parse({
           projectId: request.projectId, sessionId: request.sessionId, slotContext: request.slotContext,
-        });
+        }));
         currentSessionFor(localSession(request));
         if (allowed !== true) throw new Error("POLICY_BLOCKED");
         const image = await resolveModel3dReferenceImage(ref, activeProject!.workspaceDir);

@@ -241,7 +241,7 @@ it("preserves a parent after natural-language deltas and separates static previe
   const original = await host.readLocal3d({ ...identity, candidateId: parent.candidateId });
   expect(original.params!.width!.value).toBe(1);
   expect(original.glbBase64).toBeUndefined();
-  const charNonTPose = await wait(host.startLocal3d({ ...req, category: "character", idempotencyKey: randomUUID() }).candidateId);
+  const charNonTPose = await wait(host.startLocal3d({ ...req, category: "character", slotContext: { slotId: "hero" }, idempotencyKey: randomUUID() }).candidateId);
   expect(charNonTPose.stats!.intake).toMatchObject({
     status: "eligible-for-scene-review",
     budget: { triangles: 100_000, bytes: 24 * 1024 * 1024 },
@@ -252,13 +252,17 @@ it("preserves a parent after natural-language deltas and separates static previe
   await expect(host.adoptLocal3d({ ...identity, category: "character", candidateId: charNonTPose.candidateId, writeToken: randomUUID(),
     expectedCasVersion: charNonTPose.expectedCasVersion, expectedRevision: charNonTPose.expectedRevision })).rejects.toThrow("NOT_ADOPTABLE");
 
-  const vehicleNoWheels = await wait(host.startLocal3d({ ...req, category: "vehicle", idempotencyKey: randomUUID() }).candidateId);
+  const vehicleNoWheels = await wait(host.startLocal3d({ ...req, category: "vehicle", slotContext: { slotId: "car.body" }, idempotencyKey: randomUUID() }).candidateId);
   expect(vehicleNoWheels.stats!.intake).toMatchObject({
     status: "source-only",
     budget: { triangles: 100_000, bytes: 24 * 1024 * 1024 },
     actual: { hasUsableHumanoidRig: false, wheelNodes: 0, animationClips: 0 },
   });
   expect(vehicleNoWheels.adoptable).toBe(false);
+  expect(vehicleNoWheels.staticAdoptable).toBe(true);
+  const detached = await wait(host.startLocal3d({ ...req, category: "vehicle", parentCandidateId: vehicleNoWheels.candidateId,
+    paramOverrides: { width: 2 }, idempotencyKey: randomUUID() }).candidateId);
+  expect(detached).toMatchObject({ adoptable: false, staticAdoptable: true });
   await expect(host.adoptLocal3d({ ...identity, category: "vehicle", candidateId: vehicleNoWheels.candidateId, writeToken: randomUUID(),
     expectedCasVersion: vehicleNoWheels.expectedCasVersion, expectedRevision: vehicleNoWheels.expectedRevision })).rejects.toThrow("NOT_ADOPTABLE");
 
@@ -1147,7 +1151,8 @@ it("PR3 security & provenance matrix: distinguishes Voxa3D/cloud/user-upload/con
     async runAssetJob(order, ctx) {
       const outAbs = path.join(ctx.workspaceDir, ctx.outputRelDir);
       await mkdir(outAbs, { recursive: true });
-      const bytes = order.slotId === "incompat_car" ? glbIncompatible : glbValid;
+      const bytes = order.slotId === "incompat_car" ? glbIncompatible :
+        order.slotId === "large_car" ? buildTestVehicleGlb(1.23) : glbValid;
       const glbRelPath = `${ctx.outputRelDir}/${order.slotId}_lod0.glb`;
       await writeFile(path.join(ctx.workspaceDir, glbRelPath), bytes);
       return {
@@ -1224,6 +1229,7 @@ it("PR3 security & provenance matrix: distinguishes Voxa3D/cloud/user-upload/con
   // Produce two Blender jobs: one valid (trusted_car) and one incompatible (incompat_car with host I/O `PM_OUTPUT_DIR`/`open`)
   let validJobPath = "";
   let incompatJobPath = "";
+  let largeJobPath = "";
   let validProvScriptPath = "";
   const stagedToConfirm: Array<{ jobKey: string; token: string }> = [];
   const state1 = await host.getProjectState();
@@ -1256,6 +1262,16 @@ it("PR3 security & provenance matrix: distinguishes Voxa3D/cloud/user-upload/con
     }, ws);
     validJobPath = j1.entries[0]!.glbRelPath;
     incompatJobPath = j2.entries[0]!.glbRelPath;
+    const largeSource = (validScript + "\n#").padEnd(1024 * 1024, "x");
+    const j3 = await producer.produceAsset({
+      track: "blender-managed", jobId: "j-large", scriptSource: largeSource,
+      order: BlenderAssetJobOrderSchema.parse({
+        jobId: "j-large", slotId: "large_car", mode: "sandboxed-script", originMode: "strict-original",
+        seed: 13, scriptSourceSha256: sha256Hex(largeSource), recipeParams: { wheel_scale: 1 }, preserveNodes: vehicleNodes,
+      }),
+    }, ws);
+    largeJobPath = j3.entries[0]!.glbRelPath;
+    stagedToConfirm.push({ jobKey: j3.jobKey, token: producer.staged.get("large_car")!.token });
     validProvScriptPath = producer.staged.get("trusted_car")!.provenanceRelPath!.replace(/provenance\.json$/, "source.py");
 
     // Create a verified .actor.json runtime derivative from validJobPath!
@@ -1392,6 +1408,11 @@ it("PR3 security & provenance matrix: distinguishes Voxa3D/cloud/user-upload/con
   const derivedRes = await host.resolveModelSource({ ...id2, relPath: "assets/models/trusted_car_runtime.glb" });
   expect(derivedRes).toMatchObject({ origin: "blender", editKind: "script_refine", category: "vehicle", reasonCode: "verified_blender_provenance" });
   expect(derivedRes.sourceRef).toMatch(/^sr_/);
+  const large = await host.resolveModelSource({ ...id2, relPath: largeJobPath });
+  expect(large).toMatchObject({ origin: "blender", editKind: "params_only", editLimitBytes: 128 * 1024,
+    reasonCode: "script_too_large_for_text_edit", params: { wheel_scale: { value: 1 } } });
+  expect(() => host.startLocal3d({ ...id2, category: "vehicle", idempotencyKey: randomUUID(),
+    prompt: "", parentSourceRef: large.sourceRef!, editInstruction: "text change" })).toThrow("PARAMS_ONLY_SOURCE");
 
   // Cloud / Voxa3D / user-upload / conflict / .blend-only / missing inline / incompatible / arbitrary / copy
   expect(await host.resolveModelSource({ ...id2, relPath: "assets/models/voxa_model.glb" })).toMatchObject({
@@ -1791,3 +1812,76 @@ it("Item 304: cleanup rm failure never masks primary failure and cancel race set
   expect(cancelledState.errorCode).toBeUndefined();
   expect(cancelledState.failureDetail).toBeUndefined();
 }, 60_000);
+
+it("allows music permission changes during authoring and still checks reference restrictions", async () => {
+  const { host, req, wait } = await setup(async () => {
+    host["requireProject"]().project.mediaPolicy = { version: 1, rules: [
+      { source: "music", effect: "deny", origin: "creator", evidence: "music" },
+      { source: "image", effect: "deny", origin: "creator", evidence: "image" },
+    ] };
+    return author();
+  });
+  expect(await wait(host.startLocal3d(req).candidateId)).toMatchObject({ stage: "preview_ready", adoptable: true });
+  expect(() => host.startLocal3d({ ...req, idempotencyKey: randomUUID(),
+    referenceImage: { dataBase64: "AA==" } })).toThrow("POLICY_BLOCKED");
+});
+
+it("keeps the original slot unchanged when explicitly saving a non-T-pose static copy", async () => {
+  const { host, identity, req, wait, targetDir } = await setup();
+  await host.ensureV1Bootstrapped({ projectId: identity.projectId });
+  const state = await wait(host.startLocal3d({ ...req, category: "character", slotContext: { slotId: "hero" } }).candidateId);
+  expect(state).toMatchObject({ adoptable: false, staticAdoptable: true });
+  const adoption = { ...identity, candidateId: state.candidateId, category: state.category, writeToken: randomUUID(),
+    expectedCasVersion: state.expectedCasVersion, expectedRevision: state.expectedRevision };
+  await expect(host.adoptLocal3d(adoption)).rejects.toThrow("PREVIEW_NOT_ADOPTABLE");
+  const manifest = path.join(targetDir, "src/assets.manifest.json");
+  const before = await readFile(manifest);
+  const result = await host.adoptLocal3d({ ...adoption, saveAsStatic: true });
+  expect(result).toMatchObject({ committed: true, sha256: state.stats!.sha256 });
+  expect(await readFile(manifest)).toEqual(before);
+});
+
+it("runs a fenced editable Unicode hover model through real Blender and saves static bytes", async t => {
+  const runner = createLocalBlenderExecutor();
+  cleanup.push(async () => runner.close());
+  if ((await runner.warmSandboxVerification()).sandboxMode !== "os-sandbox-verified") return t.skip();
+  const source = [
+    "# no filepath", "class Part:", "    def __init__(self):", "        self.load = 1",
+    "def build ():", "    dir = 1", "    input = 5", "    p = Part()", "    p.load = 1",
+    "    assert hasattr(p, 'load') and dir + input == 6",
+    "    assert divmod(9, 2) == (4, 1) and next(iter([2])) == 2",
+    "    assert issubclass(ZeroDivisionError, ArithmeticError) and issubclass(OverflowError, ArithmeticError)",
+    "    assert issubclass(FloatingPointError, ArithmeticError) and issubclass(KeyError, LookupError)",
+    "    try:", "        q = 1 / 0", "    except ZeroDivisionError:", "        pass",
+    "    for k, width in PM_PARAMS.items():",
+    "        bpy.ops.mesh.primitive_cube_add(size=width, location=(0,0,width/2))",
+    "        bpy.context.object.name = '车身'",
+    "        bpy.context.object.data.materials.append(bpy.data.materials.new('__trim__'))", "build()",
+  ].join("\n");
+  const response = JSON.stringify({ script: source, preserveNodes: ["车身"], materialStyle: "flat",
+    params: { scale: { type: "number", min: 0.25, max: 2, value: 1 } } });
+  const { host, req, wait, identity, targetDir } = await setup(async () => "```json\n" + response + "\n```", runner);
+  await host.ensureV1Bootstrapped({ projectId: identity.projectId });
+  const state = await wait(host.startLocal3d({ ...req, category: "vehicle", prompt: "hover vehicle" }).candidateId);
+  expect(state, JSON.stringify(state.failureDetail)).toMatchObject({ stage: "preview_ready", modelCalls: 1,
+    adoptable: true, stats: { nodeNames: ["车身"], intake: { profile: "static", actual: { wheelNodes: 0, textures: 0 } } } });
+  const result = await host.adoptLocal3d({ ...identity, candidateId: state.candidateId, category: state.category,
+    expectedRevision: state.expectedRevision, expectedCasVersion: state.expectedCasVersion, writeToken: randomUUID() });
+  expect(result).toMatchObject({ committed: true, sha256: state.stats!.sha256 });
+  expect(sha256Hex(await readFile(path.join(targetDir, result.assetRelPath!)))).toBe(state.stats!.sha256);
+  const next = await wait(host.startLocal3d({ ...req, category: "vehicle", parentAssetRelPath: result.assetRelPath!,
+    idempotencyKey: randomUUID(), paramOverrides: { scale: 1.5 } }).candidateId);
+  expect(next).toMatchObject({ stage: "preview_ready", modelCalls: 0, stats: { intake: { actual: { textures: 0 } } } });
+  expect(next.stats!.size[0]).toBeCloseTo(1.5);
+}, 120_000);
+
+it("preserves a redacted field diagnostic for a repeated edit and requests a targeted patch", async () => {
+  const { host, req, wait, calls } = await setup(async (_, n) => n === 1 ? author() :
+    JSON.stringify({ baseHash: sha256Hex(script), old: "", replacement: "x" }));
+  const parent = await wait(host.startLocal3d(req).candidateId);
+  const child = await wait(host.startLocal3d({ ...req, parentCandidateId: parent.candidateId,
+    editInstruction: "refine", idempotencyKey: randomUUID() }).candidateId);
+  expect(child).toMatchObject({ stage: "failed", errorCode: "INVALID_EDIT", modelCalls: 2,
+    failureDetail: { reasonCode: "INVALID_EDIT", editField: "old", stage: "model_generation" } });
+  expect(JSON.parse(calls[2]!.userPrompt).repair.guidance).toContain("Invalid edit field old");
+});

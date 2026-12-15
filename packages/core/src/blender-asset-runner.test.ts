@@ -818,6 +818,17 @@ it("reports actual defaults, ignored keys and invalid recipe inputs", async () =
     supportedParams: { width: { type: "number", default: 12 }, stories: { type: "integer", default: 4 } },
   });
   expect(() => resolveBlenderParams({ ...order, recipeParams: { stories: 6.1 } })).toThrow("stories");
+  const gantry = { ...order, recipeId: "street-prop-hero" as const, recipeParams: { spanMeters: 8 } };
+  const params = { variant: "traffic-gantry" };
+  expect(resolveBlenderParams({ ...gantry, params }).adoptedParams).toEqual({ ...params, spanMeters: 8 });
+  const { prepareBlenderSource } = await import("./blender-asset-runner.js");
+  const workspaceDir = await makeTempDir("pm-gantry-");
+  expect((await prepareBlenderSource(gantry, { params, workspaceDir })).adoptedParams).toEqual({ ...params, spanMeters: 8 });
+  expect((await prepareBlenderSource({ ...gantry, params }, { workspaceDir, params: { spanMeters: 13 } }))
+    .adoptedParams).toEqual({ ...params, spanMeters: 13 });
+  expect(() => resolveBlenderParams({ ...gantry, params: { ...params, spanMeters: "8" } })).toThrow("spanMeters");
+  expect(() => resolveBlenderParams({ ...gantry, params: { variant: "other" } })).toThrow("variant");
+  expect(resolveBlenderParams({ ...gantry, params: { variant: "street-lamp" } }).ignoredParams).toEqual(["spanMeters"]);
 });
 
 it("snapshots source and data, pins digests, rejects escapes and locates sandbox errors", async ctx => {
@@ -839,6 +850,7 @@ it("snapshots source and data, pins digests, rejects escapes and locates sandbox
   const prepared = await prepareBlenderSource(order, options);
   expect(prepared.order).toMatchObject({ scriptSourceSha256: sha256Hex(script), inputAssetHashes: { data: sha256Hex("1") } });
   expect(prepared.adoptedParams).toEqual({ size: 2 });
+  await expect(prepareBlenderSource(prepared.order, { workspaceDir })).rejects.toThrow("input manifest");
   await writeFile(path.join(workspaceDir, "shape.json"), "2");
   await expect(prepareBlenderSource(prepared.order, options)).rejects.toThrow("digest mismatch");
   await expect(prepareBlenderSource(order, { ...options, scriptPath: "../outside.py" })).rejects.toThrow();
@@ -1046,6 +1058,10 @@ fi
         );
         expect(okReceipt.status, okReceipt.errorMessage).toBe("completed");
         expect(okReceipt.validation.preservedNodeNames).toContain("HeroBody");
+        expect(okReceipt.lodEntries.map(t => t.lodTier)).toEqual(["near-0-30m"]);
+        expect(okReceipt.rawGlbRelPath).toBeUndefined();
+        expect(okReceipt.rawBlendRelPath).toBeUndefined();
+        expect(await readdir(path.join(workspaceDir, "assets/plan-a-ok"))).toEqual(["hero_plan_a_lod0.glb"]);
         expect(okReceipt.validation.dracoVerified).toBe(true);
 
         // 2. Plan A Negative Security Matrix (all blocked deterministically with ruleId, zero retries)
@@ -1199,3 +1215,58 @@ fi
     120_000,
   );
 });
+
+it("separates near-only preview cache from delivery and reports capacity and missing reads precisely", async t => {
+  const workspaceDir = await makeTempDir("pm-preview-contract-");
+  const executor = createLocalBlenderExecutor();
+  try {
+    if ((await executor.warmSandboxVerification()).sandboxMode !== "os-sandbox-verified") return t.skip();
+    const scriptSource = [
+      "def build (", "):",
+      "    # PM_PARAMS['unused'] is documentation only",
+      "    width = PM_PARAMS.get('wi' + 'dth')",
+      "    bpy.ops.mesh.primitive_cube_add(size=width, location=(0,0,width/2))",
+      "    bpy.context.object.name = '车身'",
+      "build()",
+    ].join("\n");
+    const order: BlenderAssetJobOrder = {
+      jobId: "preview", slotId: "car.body", mode: "sandboxed-script", originMode: "strict-original",
+      seed: 5, scriptSourceSha256: sha256Hex(scriptSource), recipeParams: { width: 1 }, preserveNodes: ["车身"],
+      wallClockLimitSec: 60, maxOutputBytes: 16 * 1024 * 1024, offlineOnly: true,
+    };
+    const ctx = { workspaceDir, scriptSource, outputRelDir: "assets/out", previewScope: true, materialStyle: "flat" as const };
+    const preview = await executor.runAssetJob(order, ctx);
+    expect(preview.status, preview.errorMessage).toBe("completed");
+    expect(preview.lodEntries).toHaveLength(1);
+    expect(preview.validation.preservedNodeNames).toEqual(["车身"]);
+    expect((await executor.runAssetJob(order, ctx)).reusedFromCache).toBe(true);
+    const production = await executor.runAssetJob(order, { ...ctx, previewScope: false });
+    expect(production.status, production.errorMessage).toBe("completed");
+    expect(production.lodEntries).toHaveLength(3);
+    expect(production.jobKey).not.toBe(preview.jobKey);
+    expect(production.rawBlendRelPath).toBeTruthy();
+    const colored = scriptSource + "\n" + [
+      "mesh = bpy.context.object.data", "mesh.uv_layers.remove(mesh.uv_layers.active)",
+      "color = mesh.color_attributes.new(name='Tint', type='BYTE_COLOR', domain='CORNER')",
+      "for entry in color.data: entry.color = (1, 0, 0, 1)",
+    ].join("\n");
+    const vertex = await executor.runAssetJob({ ...order, scriptSourceSha256: sha256Hex(colored) },
+      { ...ctx, scriptSource: colored, materialStyle: "vertex-color" });
+    expect(vertex.status, vertex.errorMessage).toBe("completed");
+    const { io } = await createConfiguredNodeIO(false);
+    const root = (await readOptimizationDocument(io,
+      await readFile(path.join(workspaceDir, vertex.lodEntries[0]!.glbRelPath)))).getRoot();
+    expect(root.listMeshes()[0]!.listPrimitives()[0]!.getAttribute("COLOR_0")).toBeTruthy();
+    expect(root.listMeshes()[0]!.listPrimitives()[0]!.getAttribute("TEXCOORD_0")).toBeNull();
+    expect(root.listTextures()).toHaveLength(0);
+    const small = await executor.runAssetJob({ ...order, maxOutputBytes: 128 }, ctx);
+    expect(small).toMatchObject({ status: "failed", errorCode: "MAX_OUTPUT_BYTES_EXCEEDED",
+      failureDetail: { ruleId: "output_bytes_exceeded", stage: "output_scan" } });
+    const unused = await executor.runAssetJob({ ...order, recipeParams: { width: 1, unused: 1 } }, ctx);
+    expect(unused).toMatchObject({ status: "failed", errorCode: "MISSING_EDITABLE_PARTS" });
+    expect(unused.errorMessage).toContain("params:unused");
+    const noFunction = "name = 'def build():'\nbpy.ops.mesh.primitive_cube_add()";
+    expect(await executor.runAssetJob({ ...order, scriptSourceSha256: sha256Hex(noFunction) },
+      { ...ctx, scriptSource: noFunction })).toMatchObject({ status: "failed", errorCode: "MISSING_EDITABLE_PARTS" });
+  } finally { executor.close(); }
+}, 120_000);

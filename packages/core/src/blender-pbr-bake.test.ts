@@ -141,3 +141,29 @@ describe("blender-pbr-bake high-resolution procedural PBR maps (L10)", () => {
     expect(bakedLod1.byteLength).toBeLessThan(bakedLod0.byteLength);
   });
 });
+
+it("preserves authored flat and vertex colors without UV0 and checks the texture's selected UV channel", async () => {
+  const io = new NodeIO();
+  const doc = await io.readBinary(await buildMultiMaterialUvGlb());
+  const prim = doc.getRoot().listMeshes()[0]!.listPrimitives()[0]!;
+  const uv = prim.getAttribute("TEXCOORD_0")!;
+  prim.setAttribute("TEXCOORD_0", null);
+  const colors = doc.createAccessor().setType("VEC3").setArray(new Float32Array([1,0,0,0,1,0,0,0,1]))
+    .setBuffer(doc.getRoot().listBuffers()[0]!);
+  prim.setAttribute("COLOR_0", colors);
+  const raw = await io.writeBinary(doc);
+  for (const materialStyle of ["flat", "vertex-color"] as const) {
+    const baked = await io.readBinary(await bakeBlenderPbr(raw, 42, { materialStyle }));
+    expect(baked.getRoot().listTextures()).toHaveLength(0);
+    expect(baked.getRoot().listMeshes()[0]!.listPrimitives()[0]!.getAttribute("COLOR_0")?.getArray()).toEqual(colors.getArray());
+  }
+  await expect(bakeBlenderPbr(raw, 42)).rejects.toThrow("TEXCOORD_0");
+  const mat = prim.getMaterial()!;
+  const tex = doc.createTexture().setMimeType("image/png").setImage(Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=", "base64"));
+  mat.setBaseColorTexture(tex).getBaseColorTextureInfo()!.setTexCoord(1);
+  await expect(bakeBlenderPbr(await io.writeBinary(doc), 42, { materialStyle: "flat" })).rejects.toThrow("TEXCOORD_1");
+  prim.setAttribute("TEXCOORD_1", uv);
+  const result = await io.readBinary(await bakeBlenderPbr(await io.writeBinary(doc), 42, { materialStyle: "flat" }));
+  expect(result.getRoot().listTextures()).toHaveLength(1);
+});

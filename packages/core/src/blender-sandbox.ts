@@ -13,7 +13,7 @@ import {
 } from "@pressmake/protocol";
 import { sha256Hex } from "@pressmake/protocol/node";
 import { runProcessCollect, type BlenderSpawnSpec } from "./blender-tools.js";
-import { readGlbDocument } from "./glb.js";
+import { externalGltfUris, readGlbDocument } from "./glb.js";
 import { isOutsideRoot, readRegularFileBounded } from "./sandbox.js";
 
 export const DEFAULT_BLENDER_MAX_OUTPUT_FILES = 64;
@@ -63,6 +63,9 @@ export interface BlenderStaticScriptCheckResult {
   ok: boolean;
   sha256: string;
   violations: string[];
+  /** Cheap negative filter for source discovery. Blender verifies FunctionDef and actual reads. */
+  hasFunctionToken?: boolean;
+  hasParamsToken?: boolean;
   firstViolationLine?: number;
   firstRuleId?: Local3dFailureRuleId;
 }
@@ -410,16 +413,16 @@ const WORKSHOP_FORBIDDEN_PATTERNS: ReadonlyArray<{
 }> = [
   { code: "WORKSHOP_FORBIDDEN_HOST_VAR", ruleId: "workshop_forbidden_host_var", re: /(?<![.\w])(?:PM_OUTPUT_DIR|PM_INPUTS)\b/ },
   { code: "WORKSHOP_FORBIDDEN_OPS", ruleId: "workshop_forbidden_ops", re: /\bbpy\s*\.\s*ops\s*\.\s*(?:export\w*|wm|render|import\w*)\b/ },
-  { code: "WORKSHOP_FORBIDDEN_FILEPATH", ruleId: "workshop_forbidden_filepath", re: /\.\s*filepath(?:_raw)?\b|(?<![.\w])filepath(?:_raw)?\s*=/ },
+  { code: "WORKSHOP_FORBIDDEN_FILEPATH", ruleId: "workshop_forbidden_filepath", re: /\.\s*filepath(?:_raw)?\b|[(,]\s*filepath(?:_raw)?\s*=(?!=)/ },
   {
     code: "WORKSHOP_FORBIDDEN_BUILTIN",
     ruleId: "workshop_forbidden_builtin",
-    re: /(?<![.\w])(?:(?:open|globals|locals|vars|getattr|setattr|delattr|help|breakpoint|memoryview)\b|(?:input|dir)\s*\()/,
+    re: /(?<![.\w])(?:(?:open|globals|locals|vars|getattr|setattr|delattr|help|breakpoint|memoryview)\b(?![ \t]*=(?!=))|(?:input|dir)\s*\()/,
   },
   {
     code: "WORKSHOP_FORBIDDEN_ATTR",
     ruleId: "workshop_forbidden_attr",
-    re: /\.\s*(?:save_as_mainfile|save_render|export_scene|export_mesh|import_scene|import_mesh|wm|libraries|scripts|addons|handlers|timers|driver_add|render_write|load|save)\b/,
+    re: /\.\s*(?:save_as_mainfile|save_render|export_scene|export_mesh|import_scene|import_mesh|wm|libraries|scripts|addons|handlers|timers|driver_add|render_write)\b|\.\s*(?:load|save)\b(?![ \t]*=(?!=))/,
   },
 ];
 
@@ -456,7 +459,7 @@ function maskPythonStringLiterals(source: string): string {
       out.push(quote);
       i += quoteLen;
       while (i < source.length) {
-        if (!triple && source[i] === "\\" && i + 1 < source.length) {
+        if (source[i] === "\\" && i + 1 < source.length) {
           out.push(" ", source[i + 1] === "\n" ? "\n" : " ");
           i += 2;
           continue;
@@ -478,24 +481,28 @@ function maskPythonStringLiterals(source: string): string {
 }
 
 function stripPythonComments(source: string): string {
-  return source
-    .split("\n")
-    .map((line) => {
-      let inSingle = false;
-      let inDouble = false;
-      for (let i = 0; i < line.length; i++) {
-        const ch = line[i]!;
-        if (ch === "\\" && (inSingle || inDouble)) {
-          i += 1;
-          continue;
-        }
-        if (ch === "'" && !inDouble) inSingle = !inSingle;
-        else if (ch === '"' && !inSingle) inDouble = !inDouble;
-        else if (ch === "#" && !inSingle && !inDouble) return line.slice(0, i);
+  let quote = "";
+  let start = 0;
+  let cleaned = "";
+  for (let i = 0; i < source.length; i++) {
+    const ch = source[i]!;
+    if (quote) {
+      if (ch === "\\") i++;
+      else if (source.startsWith(quote, i)) {
+        i += quote.length - 1;
+        quote = "";
       }
-      return line;
-    })
-    .join("\n");
+    } else if (ch === "'" || ch === '"') {
+      quote = source.startsWith(ch.repeat(3), i) ? ch.repeat(3) : ch;
+      i += quote.length - 1;
+    } else if (ch === "#") {
+      cleaned += source.slice(start, i);
+      const next = source.indexOf("\n", i);
+      if (next === -1) return cleaned;
+      start = i = next;
+    }
+  }
+  return cleaned + source.slice(start);
 }
 
 /**
@@ -601,6 +608,10 @@ export function checkBlenderPythonScriptSafety(
     ok: deduped.length === 0,
     sha256,
     violations: deduped,
+    ...(workshopScope ? {
+      hasFunctionToken: /\bdef\b/.test(codeOnly),
+      hasParamsToken: /\bPM_PARAMS\b/.test(codeOnly),
+    } : {}),
     ...(Number.isFinite(firstViolation) ? { firstViolationLine: cleaned.slice(0, firstViolation).split("\n").length } : {}),
     ...(firstRuleId ? { firstRuleId } : {}),
   };
@@ -686,13 +697,17 @@ def pm_verify_sandboxed_script_ast(source_text, expected_sha256, workshop_scope=
         elif isinstance(node, _pm_ast.Attribute):
             if node.attr in _PM_FORBIDDEN_DUNDERS:
                 raise PermissionError(f"AST_FORBIDDEN_DUNDER:{node.attr} at <sandboxed-script>:{node.lineno}")
-            if workshop_scope and node.attr in _PM_WORKSHOP_FORBIDDEN_ATTRS:
+            if workshop_scope and node.attr in _PM_WORKSHOP_FORBIDDEN_ATTRS and not (
+                    node.attr in ("load", "save") and isinstance(node.ctx, _pm_ast.Store)):
                 raise PermissionError(f"AST_FORBIDDEN_WORKSHOP_ATTR:{node.attr} at <sandboxed-script>:{node.lineno}")
         elif isinstance(node, _pm_ast.Name):
             if node.id in _PM_FORBIDDEN_DUNDERS:
                 raise PermissionError(f"AST_FORBIDDEN_DUNDER:{node.id} at <sandboxed-script>:{node.lineno}")
-            if workshop_scope and node.id in _PM_WORKSHOP_FORBIDDEN_NAMES:
+            if workshop_scope and node.id in _PM_WORKSHOP_FORBIDDEN_NAMES and (
+                    isinstance(node.ctx, _pm_ast.Load) or node.id in ("PM_OUTPUT_DIR", "PM_INPUTS")):
                 raise PermissionError(f"AST_FORBIDDEN_WORKSHOP_NAME:{node.id} at <sandboxed-script>:{node.lineno}")
+        elif workshop_scope and isinstance(node, _pm_ast.keyword) and node.arg in ("filepath", "filepath_raw"):
+            raise PermissionError(f"AST_FORBIDDEN_WORKSHOP_ATTR:{node.arg} at <sandboxed-script>:{node.lineno}")
         elif isinstance(node, _pm_ast.Constant) and isinstance(node.value, str):
             val = node.value.strip()
             if val.startswith(_PM_ABS_PATH_PREFIXES) or (len(val) >= 3 and val[1] == ":" and val[2] in ("\\", "/")):
@@ -1124,28 +1139,6 @@ export async function runBlenderInSandbox(
   }
 }
 
-function collectExternalGltfUris(node: unknown, pointer: string, found: string[]): void {
-  if (!node || typeof node !== "object") return;
-  if (Array.isArray(node)) {
-    for (let i = 0; i < node.length; i++) {
-      collectExternalGltfUris(node[i], `${pointer}[${i}]`, found);
-    }
-    return;
-  }
-  const rec = node as Record<string, unknown>;
-  for (const [key, value] of Object.entries(rec)) {
-    if (key === "uri" && typeof value === "string") {
-      const trimmed = value.trim();
-      const isEmbeddedDataUri = /^data:[a-z0-9.+-]+\/[a-z0-9.+-]+;base64,/i.test(trimmed);
-      if (!isEmbeddedDataUri) {
-        found.push(`${pointer}.uri=${trimmed.slice(0, 120)}`);
-      }
-    } else if (value && typeof value === "object") {
-      collectExternalGltfUris(value, `${pointer}.${key}`, found);
-    }
-  }
-}
-
 /**
  * Post-execution output gate for Blender job staging directories:
  * - Walks `outputDir` with `lstat` (never following symlinks) and rejects ANY symlink or path escape
@@ -1237,12 +1230,11 @@ export async function scanBlenderJobOutputs(opts: {
       if (lower.endsWith(".glb")) {
         try {
           const { doc } = readGlbDocument(buf);
-          const badUris: string[] = [];
-          collectExternalGltfUris(doc, relPosix, badUris);
+          const badUris = externalGltfUris(doc);
           if (badUris.length > 0) {
             zeroExternalUris = false;
             for (const uri of badUris) {
-              violations.push(`EXTERNAL_GLTF_URI:${uri}`);
+              violations.push(`EXTERNAL_GLTF_URI:${relPosix}.uri=${uri.slice(0, 120)}`);
             }
           }
         } catch (err) {
@@ -1253,12 +1245,11 @@ export async function scanBlenderJobOutputs(opts: {
       } else if (lower.endsWith(".gltf")) {
         try {
           const parsed: unknown = JSON.parse(buf.toString("utf8"));
-          const badUris: string[] = [];
-          collectExternalGltfUris(parsed, relPosix, badUris);
+          const badUris = externalGltfUris(parsed);
           if (badUris.length > 0) {
             zeroExternalUris = false;
             for (const uri of badUris) {
-              violations.push(`EXTERNAL_GLTF_URI:${uri}`);
+              violations.push(`EXTERNAL_GLTF_URI:${relPosix}.uri=${uri.slice(0, 120)}`);
             }
           }
         } catch (err) {

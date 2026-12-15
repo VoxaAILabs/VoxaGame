@@ -11,6 +11,15 @@ export function mediaPermissionDigest(policy: CreatorMediaPolicy | undefined) {
   return computeCanonicalFingerprint({ version: policy.version, rules: [...new Set(rules)].sort() });
 }
 
+/** Local Blender never consumes paid service permissions. Match the same
+ * dependencies as the workshop gate, including image bans for references. */
+export function local3dPermissionDigest(policy: CreatorMediaPolicy | undefined, slotIds: readonly string[], usesReference: boolean) {
+  const sources = usesReference ? ["local", "reference", "image", "user"] : ["local"];
+  const rules = (policy?.rules ?? []).filter(rule => sources.includes(rule.source) &&
+    (!rule.slot || !slotIds.length || slotIds.some(id => id.toLowerCase() === rule.slot!.toLowerCase())));
+  return mediaPermissionDigest({ version: policy?.version ?? 1, rules });
+}
+
 export function modelScope(creationJobId: string, policy: CreatorMediaPolicy | undefined,
   revision: number, casVersion: number, required: boolean): StageModelScope | undefined {
   if (!policy || !policy.rules.some(r => r.source === "model3d" && r.effect === "allow" &&
