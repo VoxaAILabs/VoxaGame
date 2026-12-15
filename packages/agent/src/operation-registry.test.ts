@@ -492,9 +492,10 @@ describe("OperationRegistry & Legacy Compat Quarantine (ADR-006)", () => {
         kind: "sfx",
       });
       expect(unknownAudioKeyErr).not.toBeNull();
-      expect(unknownAudioKeyErr).toContain("Unsupported parameter(s)");
+      expect(unknownAudioKeyErr).toContain("Unknown argument(s): kind");
       expect(unknownAudioKeyErr).toContain("/kind");
       expect(unknownAudioKeyErr).toContain('kind:"audio"');
+      expect(unknownAudioKeyErr).toContain("Valid arguments for sfx:");
       expect(unknownAudioKeyErr).not.toContain(secretPrompt);
 
       // Legacy audio missing required outputPath includes legacy example without action
@@ -532,7 +533,8 @@ describe("OperationRegistry & Legacy Compat Quarantine (ADR-006)", () => {
       const invalidKey = DEFAULT_OPERATION_REGISTRY.validateTransportToolCall(unifiedAssetSpec, "execute", {
         ...buildGenerate3dModelToolCallPayload("unified"), [keySecret]: secretPrompt,
       });
-      expect(invalidKey).toContain("Unsupported parameter(s)");
+      expect(invalidKey).toContain("Unknown argument(s): <redacted>");
+      expect(invalidKey).toContain("Valid arguments for generate_3d_model:");
       expect(invalidKey).not.toContain(keySecret);
       expect(invalidKey).not.toContain(secretPrompt);
 
@@ -813,6 +815,235 @@ describe("OperationRegistry & Legacy Compat Quarantine (ADR-006)", () => {
       expect(assetProps.kind?.enum).toEqual(expect.arrayContaining(["all", "image", "audio", "model3d", "speech", "sfx", "music"]));
       expect(String(assetProps.kind?.description ?? "")).toContain("library_search");
       expect(String(assetProps.kind?.description ?? "")).toContain("resume_media");
+    });
+
+    it("reports unknown fields, all missing required fields, type/enum/range errors, and valid action fields in a single error across unified tools and discriminated branches", async () => {
+      const ctx: UnifiedHostToolContext = {
+        workspaceDir: "/tmp/ws-schema-diagnostics",
+        ops: {} as UnifiedHostToolContext["ops"],
+        mode: "execute",
+        engineId: "three-3d",
+        callbacks: {
+          playSession: async () => ({ ok: true, action: "capture", sessionId: "s1" }),
+          simulateGame: async () => ({ ok: true, seeds: [] } as never),
+        },
+      };
+      const neverExec = vi.fn(async () => ({ ok: true, text: "{}" }));
+      const unifiedSpecs = DEFAULT_OPERATION_REGISTRY.buildUnifiedToolSpecs(ctx);
+      const assetSpec = unifiedSpecs.find((s) => s.name === "pressmake_asset")!;
+      const contextSpec = unifiedSpecs.find((s) => s.name === "pressmake_context")!;
+      const verifySpec = unifiedSpecs.find((s) => s.name === "pressmake_verify")!;
+
+      // 1. Real-world repro 1: compile_environment_asset missing styleIntent + seed AND carrying unknown label + styleMode
+      const envArgs = {
+        action: "compile_environment_asset",
+        slotId: "shinjuku-block-01",
+        archetype: "street-block",
+        dimensionsMeters: { width: 32, height: 18, depth: 14 },
+        label: "SECRET_LABEL_VALUE",
+        styleMode: "SECRET_STYLE_MODE_VALUE",
+      };
+      const envExecRes = await DEFAULT_OPERATION_REGISTRY.executeOperation(ctx, "pressmake_asset", envArgs, neverExec);
+      const envTransportErr = DEFAULT_OPERATION_REGISTRY.validateTransportToolCall(assetSpec, "execute", envArgs);
+      expect(envExecRes).toMatchObject({ ok: false, errorCode: "INVALID_ARGUMENTS", operationId: "asset.compile_environment_asset" });
+      expect(envTransportErr).not.toBeNull();
+      for (const errText of [envExecRes.text, envTransportErr!]) {
+        expect(errText).not.toContain("Value does not match the operation schema");
+        expect(errText).toContain("Unknown argument(s): label, styleMode");
+        expect(errText).toContain("Missing required argument(s):");
+        expect(errText).toContain("seed (integer)");
+        expect(errText).toContain("styleIntent (string");
+        expect(errText).toContain("Valid arguments for compile_environment_asset:");
+        expect(errText).toContain("required: slotId, archetype, seed, dimensionsMeters, styleIntent");
+        expect(errText).toContain("optional: orderId, originMode, track");
+        expect(errText).not.toContain("SECRET_LABEL_VALUE");
+        expect(errText).not.toContain("SECRET_STYLE_MODE_VALUE");
+      }
+
+      // Nested dimensionsMeters validation aggregates missing nested fields and range violations in one pass
+      const envNestedRes = await DEFAULT_OPERATION_REGISTRY.executeOperation(
+        ctx,
+        "pressmake_asset",
+        {
+          action: "compile_environment_asset",
+          slotId: "shinjuku-block-01",
+          archetype: "BAD_ARCHETYPE_VALUE",
+          seed: 7,
+          dimensionsMeters: { width: -5 },
+          styleIntent: "rainy Tokyo block",
+        },
+        neverExec,
+      );
+      expect(envNestedRes).toMatchObject({ ok: false, errorCode: "INVALID_ARGUMENTS" });
+      expect(envNestedRes.text).toContain("/archetype: must be equal to one of the allowed values");
+      expect(envNestedRes.text).toContain("street-block");
+      expect(envNestedRes.text).toContain("/dimensionsMeters: Missing required argument(s): height");
+      expect(envNestedRes.text).toContain("depth");
+      expect(envNestedRes.text).toContain("/dimensionsMeters/width: out of range (expected number (> 0, <= 10000))");
+      expect(envNestedRes.text).not.toContain("BAD_ARCHETYPE_VALUE");
+
+      // 2. Real-world repro 2: run_blender_asset_job (mode: "parametric-library") with extra styleIntent + waitSeconds
+      const blenderLibArgs = {
+        action: "run_blender_asset_job",
+        slotId: "hero-car",
+        mode: "parametric-library",
+        seed: 42,
+        recipeId: "hero-sports-car-lod0",
+        styleIntent: "SECRET_CAR_STYLE",
+        waitSeconds: 60,
+      };
+      const blenderLibExec = await DEFAULT_OPERATION_REGISTRY.executeOperation(ctx, "pressmake_asset", blenderLibArgs, neverExec);
+      const blenderLibTransport = DEFAULT_OPERATION_REGISTRY.validateTransportToolCall(assetSpec, "execute", blenderLibArgs);
+      expect(blenderLibExec).toMatchObject({ ok: false, errorCode: "INVALID_ARGUMENTS", operationId: "asset.run_blender_asset_job" });
+      expect(blenderLibTransport).not.toBeNull();
+      for (const errText of [blenderLibExec.text, blenderLibTransport!]) {
+        expect(errText).not.toContain("Value does not match the operation schema");
+        expect(errText).toContain("Unknown argument(s): styleIntent, waitSeconds");
+        expect(errText).toContain('Valid arguments for run_blender_asset_job (mode="parametric-library"):');
+        expect(errText).toContain("required: slotId, mode, seed, recipeId");
+        expect(errText).toContain("optional: jobId, originMode, recipeParams");
+        expect(errText).not.toContain("scriptSource");
+        expect(errText).not.toContain("SECRET_CAR_STYLE");
+      }
+
+      // 3. run_blender_asset_job sandboxed-script branch: missing seed + scriptSource AND wrong-branch recipeId + unknown waitSeconds
+      const blenderScriptRes = await DEFAULT_OPERATION_REGISTRY.executeOperation(
+        ctx,
+        "pressmake_asset",
+        {
+          action: "run_blender_asset_job",
+          slotId: "custom-kiosk",
+          mode: "sandboxed-script",
+          recipeId: "hero-sports-car-lod0",
+          waitSeconds: 30,
+        },
+        neverExec,
+      );
+      expect(blenderScriptRes).toMatchObject({ ok: false, errorCode: "INVALID_ARGUMENTS" });
+      expect(blenderScriptRes.text).toContain("Unknown argument(s): recipeId, waitSeconds");
+      expect(blenderScriptRes.text).toContain("Missing required argument(s): seed (integer), scriptSource (string (minLength 1))");
+      expect(blenderScriptRes.text).toContain('Valid arguments for run_blender_asset_job (mode="sandboxed-script"):');
+      expect(blenderScriptRes.text).toContain("required: slotId, mode, seed, scriptSource");
+      expect(blenderScriptRes.text).toContain("scriptSourceSha256");
+
+      // Long scriptSource payload is never echoed when another field fails validation
+      const hugeScript = `import bpy\n# SECRET_BLENDER_SCRIPT_BODY\n${"x = 1\n".repeat(400)}`;
+      const blenderLongScriptRes = await DEFAULT_OPERATION_REGISTRY.executeOperation(
+        ctx,
+        "pressmake_asset",
+        {
+          action: "run_blender_asset_job",
+          slotId: "custom-kiosk",
+          mode: "sandboxed-script",
+          seed: 9,
+          scriptSource: hugeScript,
+          waitSeconds: 15,
+        },
+        neverExec,
+      );
+      expect(blenderLongScriptRes).toMatchObject({ ok: false, errorCode: "INVALID_ARGUMENTS" });
+      expect(blenderLongScriptRes.text).toContain("Unknown argument(s): waitSeconds");
+      expect(blenderLongScriptRes.text).not.toContain("SECRET_BLENDER_SCRIPT_BODY");
+      expect(blenderLongScriptRes.text.length).toBeLessThan(800);
+
+      // Missing or invalid discriminator mode clearly reports allowed values and branch requirements
+      const blenderMissingMode = await DEFAULT_OPERATION_REGISTRY.executeOperation(
+        ctx,
+        "pressmake_asset",
+        {
+          action: "run_blender_asset_job",
+          slotId: "hero-car",
+          recipeId: "hero-sports-car-lod0",
+          waitSeconds: 10,
+        },
+        neverExec,
+      );
+      expect(blenderMissingMode).toMatchObject({ ok: false, errorCode: "INVALID_ARGUMENTS" });
+      expect(blenderMissingMode.text).toContain("Unknown argument(s): waitSeconds");
+      expect(blenderMissingMode.text).not.toContain("Unknown argument(s): recipeId");
+      expect(blenderMissingMode.text).toContain('mode (one of: "parametric-library" | "sandboxed-script")');
+      expect(blenderMissingMode.text).toContain("seed (integer)");
+      expect(blenderMissingMode.text).toContain('Branches by mode: "parametric-library" requires recipeId; "sandboxed-script" requires scriptSource');
+
+      const blenderBadMode = await DEFAULT_OPERATION_REGISTRY.executeOperation(
+        ctx,
+        "pressmake_asset",
+        {
+          action: "run_blender_asset_job",
+          slotId: "hero-car",
+          mode: "SECRET_BAD_BLENDER_MODE",
+          seed: 42,
+        },
+        neverExec,
+      );
+      expect(blenderBadMode).toMatchObject({ ok: false, errorCode: "INVALID_ARGUMENTS" });
+      expect(blenderBadMode.text).toContain('/mode: must be equal to one of the allowed values (expected one of: "parametric-library" | "sandboxed-script")');
+      expect(blenderBadMode.text).toContain("Branches by mode:");
+      expect(blenderBadMode.text).not.toContain("SECRET_BAD_BLENDER_MODE");
+
+      // 4. Other unified tools: pressmake_context (blender_capabilities) & pressmake_verify (simulate, play_session)
+      const ctxCapErr = DEFAULT_OPERATION_REGISTRY.validateTransportToolCall(contextSpec, "execute", {
+        action: "blender_capabilities",
+        verifySandbox: "yes",
+        forceRefresh: true,
+      });
+      expect(ctxCapErr).not.toBeNull();
+      expect(ctxCapErr).not.toContain("Value does not match the operation schema");
+      expect(ctxCapErr).toContain("Unknown argument(s): forceRefresh");
+      expect(ctxCapErr).toContain("/verifySandbox: invalid type (expected boolean)");
+      expect(ctxCapErr).toContain("Valid arguments for blender_capabilities: required: (none); optional: verifySandbox");
+
+      const verifySimRes = await DEFAULT_OPERATION_REGISTRY.executeOperation(
+        ctx,
+        "pressmake_verify",
+        {
+          action: "simulate",
+          durationMsPerSeed: 50,
+          strategies: ["SECRET_INVALID_STRATEGY"],
+          extraFlag: true,
+        },
+        neverExec,
+      );
+      expect(verifySimRes).toMatchObject({ ok: false, errorCode: "INVALID_ARGUMENTS", operationId: "verify.simulate" });
+      expect(verifySimRes.text).toContain("Unknown argument(s): extraFlag");
+      expect(verifySimRes.text).toContain("/durationMsPerSeed: out of range (expected integer (>= 200, <= 15000))");
+      expect(verifySimRes.text).toContain('/strategies/0: must be equal to one of the allowed values (expected one of: "reference" | "weak" | "idle")');
+      expect(verifySimRes.text).toContain("Valid arguments for simulate: required: (none); optional: seeds, sceneId, durationMsPerSeed, strategies");
+      expect(verifySimRes.text).not.toContain("SECRET_INVALID_STRATEGY");
+
+      const verifyPlaySessionErr = DEFAULT_OPERATION_REGISTRY.validateTransportToolCall(verifySpec, "execute", {
+        action: "play_session",
+        sessionAction: "capture",
+        burstCount: 9,
+        waitSeconds: 5,
+        crop: { x: 0, y: 0, width: 100, extraCrop: 1 },
+      });
+      expect(verifyPlaySessionErr).not.toBeNull();
+      expect(verifyPlaySessionErr).toContain("Unknown argument(s): waitSeconds");
+      expect(verifyPlaySessionErr).toContain("/burstCount: out of range (expected integer (>= 1, <= 4))");
+      expect(verifyPlaySessionErr).toContain("/crop: Unknown argument(s): extraCrop");
+      expect(verifyPlaySessionErr).toContain("/crop: Missing required argument(s): height");
+      expect(verifyPlaySessionErr).toContain("Valid arguments for play_session: required: sessionAction; optional:");
+
+      // 5. Credential-like unknown keys are redacted while safe unknown keys are named verbatim
+      const credKeyRes = await DEFAULT_OPERATION_REGISTRY.executeOperation(
+        ctx,
+        "pressmake_context",
+        {
+          action: "blender_capabilities",
+          forceRefresh: true,
+          apiKey: "sk-live-secret",
+          authToken: "bearer-secret",
+        },
+        neverExec,
+      );
+      expect(credKeyRes).toMatchObject({ ok: false, errorCode: "INVALID_ARGUMENTS" });
+      expect(credKeyRes.text).toContain("Unknown argument(s): forceRefresh, <redacted>");
+      expect(credKeyRes.text).not.toContain("apiKey");
+      expect(credKeyRes.text).not.toContain("authToken");
+      expect(credKeyRes.text).not.toContain("sk-live-secret");
+      expect(credKeyRes.text).not.toContain("bearer-secret");
+      expect(neverExec).not.toHaveBeenCalled();
     });
   });
 });

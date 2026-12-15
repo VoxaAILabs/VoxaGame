@@ -100,11 +100,20 @@ export type OperationAvailabilityContext = {
     | undefined;
 };
 
+export type OperationJsonSchemaBranch = Readonly<{
+  type?: "object";
+  properties?: Readonly<Record<string, Record<string, unknown>>>;
+  required?: readonly string[];
+  additionalProperties?: boolean;
+}>;
+
 export type OperationJsonSchema = Readonly<{
   type: "object";
   properties: Readonly<Record<string, Record<string, unknown>>>;
   required?: readonly string[];
   additionalProperties?: boolean;
+  oneOf?: readonly OperationJsonSchemaBranch[];
+  anyOf?: readonly OperationJsonSchemaBranch[];
 }>;
 
 export type OperationExecutor = (
@@ -264,86 +273,623 @@ function deepFreeze<T>(value: T): T {
   return Object.freeze(value);
 }
 
-const EXPLAINED_UNSUPPORTED_PARAMS = new Set(["kind", "stylePreset"]);
+const SAFE_ARGUMENT_NAME_RE = /^[A-Za-z_][A-Za-z0-9_.-]{0,47}$/;
+const SENSITIVE_ARGUMENT_NAME_RE =
+  /(?:secret|token|password|passwd|passphrase|pwd|api[_-]?key|access[_-]?key|private[_-]?key|auth[_-]?key|bearer|authorization|credential|cookie|session[_-]?key|jwt|sk-[a-z0-9]|ghp_|gho_|xox[baprs]-)/i;
+const MAX_REPORTED_UNKNOWN_FIELDS = 12;
+const MAX_REPORTED_FIELD_ISSUES = 10;
 
-interface SchemaViolationDetail {
+interface SchemaFieldIssue {
   readonly path: string;
   readonly field: string;
   readonly message: string;
 }
 
+interface SchemaMissingRequired {
+  readonly key: string;
+  readonly expected?: string;
+}
+
+interface SchemaViolationSummary {
+  readonly unknownFields: readonly string[];
+  readonly missingRequired: readonly SchemaMissingRequired[];
+  readonly fieldIssues: readonly SchemaFieldIssue[];
+  readonly effectiveSchema: OperationJsonSchema;
+  readonly branchLabel?: string;
+  readonly branchGuide?: string;
+  readonly firstField: string;
+  readonly firstPath: string;
+}
+
+interface ResolvedSchemaBranch {
+  readonly effectiveSchema: OperationJsonSchema;
+  readonly validationSchema: OperationJsonSchema;
+  readonly unionAllowedKeys: ReadonlySet<string>;
+  readonly branchLabel?: string;
+  readonly branchGuide?: string;
+}
+
+function formatUnknownFieldLabel(key: string): string {
+  if (!SAFE_ARGUMENT_NAME_RE.test(key) || SENSITIVE_ARGUMENT_NAME_RE.test(key)) {
+    return "<redacted>";
+  }
+  return key;
+}
+
+function sanitizeUnknownFieldLabels(keys: readonly string[]): string[] {
+  const seen = new Set<string>();
+  const labels: string[] = [];
+  for (const key of keys) {
+    const label = formatUnknownFieldLabel(key);
+    if (!seen.has(label)) {
+      seen.add(label);
+      labels.push(label);
+    }
+  }
+  return labels;
+}
+
+function formatUnknownFieldList(keys: readonly string[], maxItems = MAX_REPORTED_UNKNOWN_FIELDS): string {
+  const labels = sanitizeUnknownFieldLabels(keys);
+  if (labels.length <= maxItems) return labels.join(", ");
+  return `${labels.slice(0, maxItems).join(", ")} (+${labels.length - maxItems} more)`;
+}
+
+function unescapeJsonPointerSegment(segment: string): string {
+  return segment.replace(/~1/g, "/").replace(/~0/g, "~");
+}
+
 function describePropertyExpectation(propSchema: Record<string, unknown> | undefined): string | undefined {
   if (!propSchema) return undefined;
+  if (propSchema.const !== undefined) {
+    return JSON.stringify(propSchema.const);
+  }
   if (Array.isArray(propSchema.enum) && propSchema.enum.length > 0) {
     return `one of: ${propSchema.enum.map((v) => JSON.stringify(v)).join(" | ")}`;
   }
+  const unionVariants = Array.isArray(propSchema.anyOf)
+    ? propSchema.anyOf
+    : Array.isArray(propSchema.oneOf)
+      ? propSchema.oneOf
+      : undefined;
+  if (unionVariants && unionVariants.length > 0) {
+    const parts = Array.from(
+      new Set(
+        unionVariants
+          .map((variant) => describePropertyExpectation(asRecord(variant) ?? undefined))
+          .filter((part): part is string => Boolean(part)),
+      ),
+    );
+    if (parts.length > 0) return parts.join(" | ");
+  }
   const type = typeof propSchema.type === "string" ? propSchema.type : undefined;
   if (!type) return undefined;
+
+  if (type === "array") {
+    const itemSchema = asRecord(propSchema.items);
+    let base = "array";
+    if (itemSchema) {
+      if (Array.isArray(itemSchema.enum) && itemSchema.enum.length > 0) {
+        base = `array of ${itemSchema.enum.map((v) => JSON.stringify(v)).join(" | ")}`;
+      } else if (typeof itemSchema.type === "string") {
+        base = `array of ${itemSchema.type}`;
+      }
+    }
+    const bounds: string[] = [];
+    if (typeof propSchema.minItems === "number") bounds.push(`minItems ${propSchema.minItems}`);
+    if (typeof propSchema.maxItems === "number") bounds.push(`maxItems ${propSchema.maxItems}`);
+    if (propSchema.uniqueItems === true) bounds.push("unique");
+    return bounds.length > 0 ? `${base} (${bounds.join(", ")})` : base;
+  }
+
+  if (type === "object") {
+    const req = Array.isArray(propSchema.required)
+      ? propSchema.required.filter((k): k is string => typeof k === "string")
+      : [];
+    return req.length > 0 && req.length <= 6 ? `object { ${req.join(", ")} }` : "object";
+  }
+
   const bounds: string[] = [];
-  if (typeof propSchema.minimum === "number") bounds.push(`>= ${propSchema.minimum}`);
-  if (typeof propSchema.maximum === "number") bounds.push(`<= ${propSchema.maximum}`);
-  if (typeof propSchema.minItems === "number") bounds.push(`minItems ${propSchema.minItems}`);
-  if (typeof propSchema.maxItems === "number") bounds.push(`maxItems ${propSchema.maxItems}`);
+  if (type === "string") {
+    const minLen = typeof propSchema.minLength === "number" ? propSchema.minLength : undefined;
+    const maxLen = typeof propSchema.maxLength === "number" ? propSchema.maxLength : undefined;
+    if (minLen !== undefined && maxLen !== undefined) {
+      bounds.push(minLen === maxLen ? `length ${minLen}` : `length ${minLen}..${maxLen}`);
+    } else if (minLen !== undefined) {
+      bounds.push(`minLength ${minLen}`);
+    } else if (maxLen !== undefined) {
+      bounds.push(`maxLength ${maxLen}`);
+    }
+    if (typeof propSchema.pattern === "string") bounds.push(`pattern ${propSchema.pattern}`);
+  } else if (type === "number" || type === "integer") {
+    if (typeof propSchema.minimum === "number" && propSchema.minimum > Number.MIN_SAFE_INTEGER) {
+      bounds.push(`>= ${propSchema.minimum}`);
+    }
+    if (typeof propSchema.exclusiveMinimum === "number") bounds.push(`> ${propSchema.exclusiveMinimum}`);
+    if (typeof propSchema.maximum === "number" && propSchema.maximum < Number.MAX_SAFE_INTEGER) {
+      bounds.push(`<= ${propSchema.maximum}`);
+    }
+    if (typeof propSchema.exclusiveMaximum === "number") bounds.push(`< ${propSchema.exclusiveMaximum}`);
+  }
   return bounds.length > 0 ? `${type} (${bounds.join(", ")})` : type;
 }
 
-function describeSchemaViolation(
-  schema: OperationJsonSchema,
-  value: unknown,
-): SchemaViolationDetail | null {
-  const [valid, errors] = Errors(schema, value);
-  if (valid) return null;
-  const error = errors[0];
-  const [field = "", ...nested] = error?.instancePath.split("/").slice(1, 8) ?? [];
-  // The validator's messages, instance paths and params can contain caller
-  // data. Derive diagnostics from the registered schema and fixed wording.
-  const knownField = Object.hasOwn(schema.properties, field) ? field : "";
-  const missing = error?.keyword === "required" && !knownField
-    ? schema.required?.find((key) => !Object.hasOwn(asRecord(value) ?? {}, key))
-    : undefined;
-  const property = knownField || missing || "";
-  let path = property ? `/${property}` : "/";
-  let propSchema = property ? schema.properties[property] : undefined;
-  let currentValue: unknown = property ? asRecord(value)?.[property] : value;
-  for (const segment of nested) {
-    const properties = asRecord(propSchema?.properties);
-    const isArrayIndex = propSchema?.type === "array" && /^(?:0|[1-9][0-9]{0,5})$/.test(segment);
-    const child = properties && Object.hasOwn(properties, segment) ? asRecord(properties[segment])
-      : isArrayIndex ? asRecord(propSchema?.items)
-      : null;
-    if (!child) break;
-    propSchema = child;
-    path += `/${segment}`;
-    currentValue = isArrayIndex
-      ? (Array.isArray(currentValue) ? currentValue[Number(segment)] : undefined)
-      : asRecord(currentValue)?.[segment];
+function extractBranchLiteralValues(prop: Record<string, unknown> | undefined): unknown[] | null {
+  if (!prop) return null;
+  if (prop.const !== undefined) return [prop.const];
+  if (Array.isArray(prop.enum) && prop.enum.length > 0) return prop.enum;
+  return null;
+}
+
+function buildBranchSchema(
+  parent: OperationJsonSchema,
+  branch: OperationJsonSchemaBranch,
+): OperationJsonSchema {
+  const branchProps = branch.properties ?? {};
+  const narrowsProperties = branch.additionalProperties === false && Object.keys(branchProps).length > 0;
+  const mergedProps: Record<string, Record<string, unknown>> = {};
+  if (narrowsProperties) {
+    for (const [key, prop] of Object.entries(branchProps)) {
+      const parentProp = Object.hasOwn(parent.properties, key) ? parent.properties[key] : undefined;
+      mergedProps[key] = parentProp && prop.const === undefined && prop.enum === undefined
+        ? { ...parentProp, ...prop }
+        : prop;
+    }
+  } else {
+    for (const [key, prop] of Object.entries(parent.properties)) {
+      mergedProps[key] = prop;
+    }
+    for (const [key, prop] of Object.entries(branchProps)) {
+      mergedProps[key] = mergedProps[key] ? { ...mergedProps[key], ...prop } : prop;
+    }
   }
-  if (error?.keyword === "required" && Array.isArray(propSchema?.required)) {
-    const currentRecord = asRecord(currentValue) ?? {};
-    const nestedMissing = propSchema.required.find(
-      (key): key is string => typeof key === "string" && !Object.hasOwn(currentRecord, key),
-    );
-    if (nestedMissing) {
-      path += `/${nestedMissing}`;
-      const nestedProps = asRecord(propSchema.properties);
-      if (nestedProps && Object.hasOwn(nestedProps, nestedMissing)) {
-        propSchema = asRecord(nestedProps[nestedMissing]) ?? propSchema;
+  const required = Array.from(
+    new Set([...(parent.required ?? []), ...(branch.required ?? [])]),
+  ).filter((key) => Object.hasOwn(mergedProps, key));
+  const additionalProperties =
+    branch.additionalProperties !== undefined ? branch.additionalProperties : parent.additionalProperties;
+  return {
+    type: "object",
+    properties: mergedProps,
+    ...(required.length > 0 ? { required } : {}),
+    ...(additionalProperties !== undefined ? { additionalProperties } : {}),
+  };
+}
+
+function resolveSchemaBranch(
+  schema: OperationJsonSchema,
+  record: Record<string, unknown> | null,
+): ResolvedSchemaBranch {
+  const branches = schema.oneOf ?? schema.anyOf;
+  if (!branches || branches.length === 0) {
+    return {
+      effectiveSchema: schema,
+      validationSchema: schema,
+      unionAllowedKeys: new Set(Object.keys(schema.properties)),
+    };
+  }
+
+  // Build union of all known keys across parent + all branches (for missing/invalid discriminator diagnostics)
+  const unionAllowedKeys = new Set<string>(Object.keys(schema.properties));
+  const unionProperties: Record<string, Record<string, unknown>> = { ...schema.properties };
+  for (const branch of branches) {
+    for (const [key, prop] of Object.entries(branch.properties ?? {})) {
+      unionAllowedKeys.add(key);
+      if (!Object.hasOwn(unionProperties, key)) {
+        unionProperties[key] = prop;
       }
     }
   }
+
+  // Detect a clean discriminator key (const or disjoint enum values present in every branch)
+  const candidateKeys = Array.from(
+    new Set(branches.flatMap((branch) => Object.keys(branch.properties ?? {}))),
+  );
+  let discriminatorKey: string | undefined;
+  let discriminatorMap: Array<{ readonly values: readonly unknown[]; readonly branch: OperationJsonSchemaBranch }> = [];
+  for (const key of candidateKeys) {
+    const seenValues = new Set<string>();
+    const entries: Array<{ readonly values: readonly unknown[]; readonly branch: OperationJsonSchemaBranch }> = [];
+    let validDiscriminator = true;
+    for (const branch of branches) {
+      const values = extractBranchLiteralValues(branch.properties?.[key]);
+      if (!values || values.length === 0) {
+        validDiscriminator = false;
+        break;
+      }
+      for (const val of values) {
+        const serialized = JSON.stringify(val);
+        if (seenValues.has(serialized)) {
+          validDiscriminator = false;
+          break;
+        }
+        seenValues.add(serialized);
+      }
+      if (!validDiscriminator) break;
+      entries.push({ values, branch });
+    }
+    if (validDiscriminator && entries.length === branches.length) {
+      discriminatorKey = key;
+      discriminatorMap = entries;
+      break;
+    }
+  }
+
+  if (discriminatorKey) {
+    const allowedValues = discriminatorMap.flatMap((entry) => entry.values);
+    const callerVal = record && Object.hasOwn(record, discriminatorKey) ? record[discriminatorKey] : undefined;
+    const matched = callerVal !== undefined
+      ? discriminatorMap.find((entry) => entry.values.includes(callerVal))
+      : undefined;
+
+    if (matched) {
+      const effectiveSchema = buildBranchSchema(schema, matched.branch);
+      return {
+        effectiveSchema,
+        validationSchema: effectiveSchema,
+        unionAllowedKeys: new Set(Object.keys(effectiveSchema.properties)),
+        branchLabel: `${discriminatorKey}=${JSON.stringify(callerVal)}`,
+      };
+    }
+
+    // Discriminator missing or invalid: validate against base schema (without branch noise) and guide valid branches
+    const baseRequired = Array.from(
+      new Set([
+        ...(schema.required ?? []),
+        ...(branches.every((b) => b.required?.includes(discriminatorKey!)) ? [discriminatorKey] : []),
+      ]),
+    );
+    const existingDiscProp = unionProperties[discriminatorKey] ?? {};
+    const discProp: Record<string, unknown> = {
+      ...existingDiscProp,
+      enum: Array.isArray(existingDiscProp.enum) ? existingDiscProp.enum : allowedValues,
+    };
+    const baseProperties: Record<string, Record<string, unknown>> = {
+      ...unionProperties,
+      [discriminatorKey]: discProp,
+    };
+    const baseSchema: OperationJsonSchema = {
+      type: "object",
+      properties: baseProperties,
+      ...(baseRequired.length > 0 ? { required: baseRequired } : {}),
+      ...(schema.additionalProperties !== undefined ? { additionalProperties: schema.additionalProperties } : {}),
+    };
+    const baseReqSet = new Set(baseRequired);
+    const branchHints = discriminatorMap
+      .map(({ values, branch }) => {
+        const label = values.map((v) => JSON.stringify(v)).join("|");
+        const extraReq = (branch.required ?? []).filter((k) => !baseReqSet.has(k));
+        return extraReq.length > 0 ? `${label} requires ${extraReq.join(", ")}` : `${label}`;
+      })
+      .join("; ");
+    return {
+      effectiveSchema: baseSchema,
+      validationSchema: baseSchema,
+      unionAllowedKeys,
+      ...(branchHints ? { branchGuide: `Branches by ${discriminatorKey}: ${branchHints}` } : {}),
+    };
+  }
+
+  // Fallback for non-discriminated oneOf/anyOf: pick the branch with the fewest errors
+  let bestBranchSchema = buildBranchSchema(schema, branches[0]!);
+  let bestErrorCount = Number.POSITIVE_INFINITY;
+  for (const branch of branches) {
+    const candidate = buildBranchSchema(schema, branch);
+    const [ok, errs] = Errors(candidate, record ?? {});
+    if (ok) {
+      return {
+        effectiveSchema: candidate,
+        validationSchema: candidate,
+        unionAllowedKeys: new Set(Object.keys(candidate.properties)),
+      };
+    }
+    if (errs.length < bestErrorCount) {
+      bestErrorCount = errs.length;
+      bestBranchSchema = candidate;
+    }
+  }
+  return {
+    effectiveSchema: bestBranchSchema,
+    validationSchema: bestBranchSchema,
+    unionAllowedKeys: new Set(Object.keys(bestBranchSchema.properties)),
+  };
+}
+
+function formatSingleTypeBoxError(
+  validationSchema: OperationJsonSchema,
+  value: unknown,
+  error: {
+    readonly keyword?: string;
+    readonly schemaPath?: string;
+    readonly instancePath: string;
+  },
+  rootMissingSet: ReadonlySet<string>,
+  rootUnknownSet: ReadonlySet<string>,
+): SchemaFieldIssue | null {
+  if (error.keyword === "boolean" && error.schemaPath?.endsWith("/additionalProperties")) {
+    return null;
+  }
+
+  const rawSegments = error.instancePath
+    ? error.instancePath.split("/").slice(1, 9).map(unescapeJsonPointerSegment)
+    : [];
+
+  if (rawSegments.length === 0) {
+    if (error.keyword === "required" || error.keyword === "additionalProperties") {
+      return null;
+    }
+    if (error.keyword === "oneOf" || error.keyword === "anyOf") {
+      return null;
+    }
+    if (error.keyword === "type") {
+      return { path: "/", field: "", message: "/: invalid type (expected object)" };
+    }
+    return null;
+  }
+
+  const topSegment = rawSegments[0]!;
+  if (rawSegments.length === 1 && (rootMissingSet.has(topSegment) || rootUnknownSet.has(topSegment))) {
+    return null;
+  }
+
+  // Walk schema safely without interpolating arbitrary untrusted map keys
+  let propSchema: Record<string, unknown> | undefined = Object.hasOwn(validationSchema.properties, topSegment)
+    ? validationSchema.properties[topSegment]
+    : undefined;
+  if (!propSchema) {
+    return null;
+  }
+  const field = topSegment;
+  let path = `/${topSegment}`;
+  let currentValue: unknown = asRecord(value)?.[topSegment];
+
+  for (const segment of rawSegments.slice(1)) {
+    const properties = asRecord(propSchema?.properties);
+    const isArrayIndex = propSchema?.type === "array" && /^(?:0|[1-9][0-9]{0,5})$/.test(segment);
+    if (properties && Object.hasOwn(properties, segment)) {
+      propSchema = asRecord(properties[segment]) ?? undefined;
+      path += `/${segment}`;
+      currentValue = asRecord(currentValue)?.[segment];
+      continue;
+    }
+    if (isArrayIndex) {
+      propSchema = asRecord(propSchema?.items) ?? undefined;
+      path += `/${segment}`;
+      currentValue = Array.isArray(currentValue) ? currentValue[Number(segment)] : undefined;
+      continue;
+    }
+    const additionalSchema = asRecord(propSchema?.additionalProperties);
+    if (additionalSchema) {
+      propSchema = additionalSchema;
+      path += `/${formatUnknownFieldLabel(segment)}`;
+      currentValue = asRecord(currentValue)?.[segment];
+      continue;
+    }
+    break;
+  }
+
+  // Nested missing required properties (aggregated at the parent object path)
+  if (error.keyword === "required" && Array.isArray(propSchema?.required)) {
+    const currentRecord = asRecord(currentValue) ?? {};
+    const nestedProps = asRecord(propSchema.properties);
+    const nestedMissing = propSchema.required
+      .filter(
+        (key): key is string =>
+          typeof key === "string" && (!Object.hasOwn(currentRecord, key) || currentRecord[key] === undefined),
+      )
+      .map((key) => {
+        const nestedPropSchema = nestedProps && Object.hasOwn(nestedProps, key)
+          ? (asRecord(nestedProps[key]) ?? undefined)
+          : undefined;
+        const exp = describePropertyExpectation(nestedPropSchema);
+        return exp ? `${key} (${exp})` : key;
+      });
+    if (nestedMissing.length > 0) {
+      return {
+        path,
+        field,
+        message: `${path}: Missing required argument(s): ${nestedMissing.join(", ")}`,
+      };
+    }
+  }
+
+  // Nested unknown properties (additionalProperties: false)
+  if (error.keyword === "additionalProperties") {
+    const currentRecord = asRecord(currentValue);
+    const nestedProps = asRecord(propSchema?.properties) ?? {};
+    const nestedUnknown = currentRecord
+      ? Object.keys(currentRecord).filter((key) => !Object.hasOwn(nestedProps, key))
+      : [];
+    if (nestedUnknown.length > 0) {
+      return {
+        path,
+        field,
+        message: `${path}: Unknown argument(s): ${formatUnknownFieldList(nestedUnknown)}`,
+      };
+    }
+    return { path, field, message: `${path}: contains unsupported additional properties` };
+  }
+
   const expected = describePropertyExpectation(propSchema);
   const guidance = propSchema?.validationMessage;
-  let message = "Value does not match the operation schema";
-  if (typeof guidance === "string") message = guidance;
-  else if (error?.keyword === "required") message = "Missing required argument";
-  else if (error?.keyword === "minItems" && typeof propSchema?.minItems === "number") {
-    message = `must not have fewer than ${propSchema.minItems} items`;
-  } else if (error?.keyword === "enum") message = "must be equal to one of the allowed values";
-  return { path, field: property, message: `${path}: ${message}${expected ? ` (expected ${expected})` : ""}` };
+  let reason = "invalid value";
+  if (typeof guidance === "string") {
+    reason = guidance;
+  } else if (error.keyword === "enum" || error.keyword === "const") {
+    reason = "must be equal to one of the allowed values";
+  } else if (error.keyword === "type") {
+    reason = "invalid type";
+  } else if (
+    error.keyword === "minimum" ||
+    error.keyword === "maximum" ||
+    error.keyword === "exclusiveMinimum" ||
+    error.keyword === "exclusiveMaximum"
+  ) {
+    reason = "out of range";
+  } else if (error.keyword === "minItems" && typeof propSchema?.minItems === "number") {
+    reason = `must not have fewer than ${propSchema.minItems} items`;
+  } else if (error.keyword === "maxItems" && typeof propSchema?.maxItems === "number") {
+    reason = `must not have more than ${propSchema.maxItems} items`;
+  } else if (error.keyword === "uniqueItems") {
+    reason = "items must be unique";
+  } else if (error.keyword === "minLength" || error.keyword === "maxLength") {
+    reason = "invalid string length";
+  } else if (error.keyword === "pattern") {
+    reason = "invalid format";
+  } else if (error.keyword === "required") {
+    reason = "Missing required argument";
+  }
+
+  const suffix = expected && error.keyword !== "uniqueItems" ? ` (expected ${expected})` : "";
+  return { path, field, message: `${path}: ${reason}${suffix}` };
+}
+
+function analyzeSchemaViolations(
+  schema: OperationJsonSchema,
+  value: unknown,
+  options?: { readonly rejectUnknownTopLevel?: boolean },
+): SchemaViolationSummary | null {
+  const record = asRecord(value);
+  const resolved = resolveSchemaBranch(schema, record);
+  const { effectiveSchema, validationSchema, unionAllowedKeys, branchLabel, branchGuide } = resolved;
+
+  if (!record) {
+    return {
+      unknownFields: [],
+      missingRequired: [],
+      fieldIssues: [{ path: "/", field: "", message: "/: invalid type (expected object)" }],
+      effectiveSchema,
+      ...(branchLabel ? { branchLabel } : {}),
+      ...(branchGuide ? { branchGuide } : {}),
+      firstField: "",
+      firstPath: "/",
+    };
+  }
+
+  const strictTopLevel =
+    effectiveSchema.additionalProperties === false || Boolean(options?.rejectUnknownTopLevel);
+  const rawUnknownKeys = strictTopLevel
+    ? Object.keys(record).filter((key) => {
+        if (unionAllowedKeys.has(key)) return false;
+        return effectiveSchema.additionalProperties === false ? true : record[key] !== undefined;
+      })
+    : [];
+  const unknownFields = sanitizeUnknownFieldLabels(rawUnknownKeys);
+  const rootUnknownSet = new Set(rawUnknownKeys);
+
+  const missingRequired: SchemaMissingRequired[] = [];
+  const rootMissingSet = new Set<string>();
+  for (const key of effectiveSchema.required ?? []) {
+    if (!Object.hasOwn(record, key) || record[key] === undefined) {
+      rootMissingSet.add(key);
+      const expected = describePropertyExpectation(effectiveSchema.properties[key]);
+      missingRequired.push(expected ? { key, expected } : { key });
+    }
+  }
+
+  const [branchValid, rawErrors] = Errors(validationSchema, value);
+  const [schemaValid] = validationSchema === schema ? [branchValid] : Errors(schema, value);
+
+  if (branchValid && schemaValid && rawUnknownKeys.length === 0 && missingRequired.length === 0) {
+    return null;
+  }
+
+  const fieldIssues: SchemaFieldIssue[] = [];
+  const seenMessages = new Set<string>();
+  for (const error of rawErrors) {
+    const formatted = formatSingleTypeBoxError(
+      validationSchema,
+      value,
+      error,
+      rootMissingSet,
+      rootUnknownSet,
+    );
+    if (formatted && !seenMessages.has(formatted.message)) {
+      seenMessages.add(formatted.message);
+      fieldIssues.push(formatted);
+    }
+  }
+
+  // Fallback safeguard if schema failed for an unhandled keyword without any collected issues
+  if (unknownFields.length === 0 && missingRequired.length === 0 && fieldIssues.length === 0) {
+    fieldIssues.push({ path: "/", field: "", message: "/: invalid arguments for operation schema" });
+  }
+
+  const firstSafeUnknown = unknownFields.find((label) => label !== "<redacted>");
+  const firstField = fieldIssues[0]?.field || missingRequired[0]?.key || firstSafeUnknown || "";
+  const firstPath =
+    fieldIssues[0]?.path ||
+    (missingRequired[0] ? `/${missingRequired[0].key}` : undefined) ||
+    (firstSafeUnknown ? `/${firstSafeUnknown}` : "/");
+
+  return {
+    unknownFields,
+    missingRequired,
+    fieldIssues,
+    effectiveSchema,
+    ...(branchLabel ? { branchLabel } : {}),
+    ...(branchGuide ? { branchGuide } : {}),
+    firstField,
+    firstPath,
+  };
+}
+
+function formatValidArgumentsList(
+  actionLabel: string,
+  schema: OperationJsonSchema,
+  options?: { readonly branchLabel?: string; readonly branchGuide?: string },
+): string {
+  const reqKeys = [...(schema.required ?? [])];
+  const reqSet = new Set(reqKeys);
+  const optKeys = Object.keys(schema.properties).filter((key) => !reqSet.has(key));
+  const header = `Valid arguments for ${actionLabel}${options?.branchLabel ? ` (${options.branchLabel})` : ""}`;
+  let body: string;
+  if (reqKeys.length === 0 && optKeys.length === 0) {
+    body = `${header}: (no additional arguments)`;
+  } else if (reqKeys.length > 0 && optKeys.length > 0) {
+    body = `${header}: required: ${reqKeys.join(", ")}; optional: ${optKeys.join(", ")}`;
+  } else if (reqKeys.length > 0) {
+    body = `${header}: required: ${reqKeys.join(", ")}; optional: (none)`;
+  } else {
+    body = `${header}: required: (none); optional: ${optKeys.join(", ")}`;
+  }
+  return options?.branchGuide ? `${body}. ${options.branchGuide}` : body;
+}
+
+function formatSchemaViolationParts(summary: SchemaViolationSummary): string[] {
+  const parts: string[] = [];
+  if (summary.unknownFields.length > 0) {
+    const rendered =
+      summary.unknownFields.length <= MAX_REPORTED_UNKNOWN_FIELDS
+        ? summary.unknownFields.join(", ")
+        : `${summary.unknownFields.slice(0, MAX_REPORTED_UNKNOWN_FIELDS).join(", ")} (+${summary.unknownFields.length - MAX_REPORTED_UNKNOWN_FIELDS} more)`;
+    parts.push(`Unknown argument(s): ${rendered}`);
+  }
+  if (summary.missingRequired.length > 0) {
+    const rendered = summary.missingRequired
+      .map((item) => (item.expected ? `${item.key} (${item.expected})` : item.key))
+      .join(", ");
+    parts.push(`Missing required argument(s): ${rendered}`);
+  }
+  if (summary.fieldIssues.length > 0) {
+    const capped = summary.fieldIssues.slice(0, MAX_REPORTED_FIELD_ISSUES).map((issue) => issue.message);
+    const overflow = summary.fieldIssues.length - capped.length;
+    parts.push(overflow > 0 ? `${capped.join("; ")} (+${overflow} more error(s))` : capped.join("; "));
+  }
+  return parts;
+}
+
+function joinDiagnosticSentences(parts: readonly (string | null | undefined)[]): string {
+  return parts
+    .map((part) => (part ? part.trim().replace(/\.+$/, "") : ""))
+    .filter(Boolean)
+    .join(". ");
 }
 
 function schemaViolation(schema: OperationJsonSchema, value: unknown): string | null {
-  return describeSchemaViolation(schema, value)?.message ?? null;
+  const summary = analyzeSchemaViolations(schema, value);
+  if (!summary) return null;
+  return joinDiagnosticSentences(formatSchemaViolationParts(summary));
 }
 
 function formatOperationValidationHint(
@@ -547,6 +1093,7 @@ export const RUN_BLENDER_ASSET_JOB_INPUT_PROPERTIES: Readonly<Record<string, Rec
     },
     scriptSource: {
       type: "string",
+      minLength: 1,
       description:
         'run_blender_asset_job: sandboxed Blender script source (only permitted when sandboxMode === "os-sandbox-verified"; hashed to scriptSourceSha256 if omitted).',
     },
@@ -1277,81 +1824,115 @@ export class OperationRegistry {
 
   private validateInvocationInput(invocation: ResolvedOperationInvocation): string | null {
     const { operation, normalizedArgs } = invocation;
-    if (operation.operationId === "verify.play_session") {
-      const { action, ...args } = normalizedArgs;
-      return schemaViolation(operation.inputSchema, { ...args, sessionAction: action });
-    }
-    const violation = describeSchemaViolation(operation.inputSchema, normalizedArgs);
-    if (violation) {
-      const hint = formatOperationValidationHint(invocation, {
-        field: violation.field,
-        path: violation.path,
-      });
-      return hint ? `${violation.message}. ${hint}` : violation.message;
-    }
-    if (operation.unifiedTool === "pressmake_asset" || operation.unifiedTool === "pressmake_audio") {
-      const allowedKeys = new Set(Object.keys(operation.inputSchema.properties));
-      const unknownKeys = Object.keys(normalizedArgs).filter(
-        (key) => normalizedArgs[key] !== undefined && !allowedKeys.has(key),
+    const isPlaySession = operation.operationId === "verify.play_session";
+    const schemaToValidate =
+      isPlaySession && invocation.viaQuarantinedLegacySurface
+        ? (operation.legacyInputSchema ?? operation.inputSchema)
+        : operation.inputSchema;
+    const argsToValidate: Record<string, unknown> =
+      isPlaySession && !invocation.viaQuarantinedLegacySurface
+        ? (() => {
+            const { action, ...rest } = normalizedArgs;
+            return { ...rest, sessionAction: action };
+          })()
+        : normalizedArgs;
+    const actionLabel = invocation.viaQuarantinedLegacySurface
+      ? (invocation.legacyToolName ?? operation.operationId)
+      : (operation.action ?? operation.operationId);
+
+    const rejectUnknownTopLevel =
+      operation.unifiedTool === "pressmake_asset" || operation.unifiedTool === "pressmake_audio";
+    const summary = analyzeSchemaViolations(schemaToValidate, argsToValidate, { rejectUnknownTopLevel });
+
+    const semanticIssues: string[] = [];
+    let semanticField = "";
+    let semanticPath = "";
+    const pushSemanticIssue = (issue: string, field: string, path: string) => {
+      semanticIssues.push(issue);
+      if (!semanticField) semanticField = field;
+      if (!semanticPath) semanticPath = path;
+    };
+
+    if (
+      operation.operationId === "asset.process_3d_actor" &&
+      normalizedArgs.maxTriangles !== undefined &&
+      normalizedArgs.maxGameTriangles !== undefined &&
+      normalizedArgs.maxTriangles !== normalizedArgs.maxGameTriangles
+    ) {
+      pushSemanticIssue(
+        "Conflicting triangle limits for process_3d_actor (path: /maxTriangles, /maxGameTriangles): maxTriangles and maxGameTriangles must be equal when both are provided",
+        "maxTriangles",
+        "/maxTriangles",
       );
-      if (unknownKeys.length > 0) {
-        const safeUnknown = unknownKeys.filter((key) => EXPLAINED_UNSUPPORTED_PARAMS.has(key));
-        const toolLabel = invocation.viaQuarantinedLegacySurface
-          ? (invocation.legacyToolName ?? operation.unifiedTool)
-          : operation.unifiedTool;
-        const actionLabel = operation.action ?? operation.operationId;
-        const firstPath = safeUnknown[0] ? `/${safeUnknown[0]}` : "/";
-        const extraFields = [...safeUnknown, ...(safeUnknown.length < unknownKeys.length ? ["<unknown field>"] : [])];
-        const base = invocation.viaQuarantinedLegacySurface
-          ? `Unsupported parameter(s) for ${toolLabel} (path: ${firstPath}): ${extraFields.join(", ")}. Allowed parameters: ${[...allowedKeys].join(", ")}`
-          : `Unsupported parameter(s) for ${toolLabel} action "${actionLabel}" (path: ${firstPath}): ${extraFields.join(", ")}. Allowed parameters: ${[...allowedKeys].join(", ")}`;
-        const hint = formatOperationValidationHint(invocation, {
-          path: firstPath,
-          unknownKeys: extraFields,
-        });
-        return hint ? `${base}. ${hint}` : base;
+    }
+    if (
+      operation.operationId === "asset.run_blender_asset_job" &&
+      normalizedArgs.mode === "sandboxed-script" &&
+      typeof normalizedArgs.scriptSource === "string" &&
+      normalizedArgs.scriptSource.length > 0 &&
+      normalizedArgs.scriptSource.trim().length === 0
+    ) {
+      pushSemanticIssue(
+        "/scriptSource: must be a non-empty string for mode=\"sandboxed-script\"",
+        "scriptSource",
+        "/scriptSource",
+      );
+    }
+    if (operation.operationId === "asset.inflate_image_to_3d") {
+      if (normalizedArgs.widthMeters !== undefined && normalizedArgs.heightMeters !== undefined) {
+        pushSemanticIssue(
+          "Conflicting dimensions for inflate_image_to_3d (path: /widthMeters, /heightMeters): specify at most one of widthMeters or heightMeters",
+          "widthMeters",
+          "/widthMeters",
+        );
       }
-      if (
-        operation.operationId === "asset.process_3d_actor" &&
-        normalizedArgs.maxTriangles !== undefined &&
-        normalizedArgs.maxGameTriangles !== undefined &&
-        normalizedArgs.maxTriangles !== normalizedArgs.maxGameTriangles
-      ) {
-        const hint = formatOperationValidationHint(invocation, { path: "/maxTriangles" });
-        const base =
-          "Conflicting triangle limits for process_3d_actor (path: /maxTriangles, /maxGameTriangles): maxTriangles and maxGameTriangles must be equal when both are provided";
-        return hint ? `${base}. ${hint}` : base;
+      if (normalizedArgs.thicknessMeters !== undefined && normalizedArgs.relativeThickness !== undefined) {
+        pushSemanticIssue(
+          "Conflicting thickness options for inflate_image_to_3d (path: /thicknessMeters, /relativeThickness): specify at most one of thicknessMeters or relativeThickness",
+          "thicknessMeters",
+          "/thicknessMeters",
+        );
       }
-      if (operation.operationId === "asset.run_blender_asset_job") {
-        if (normalizedArgs.mode === "parametric-library" && !normalizedArgs.recipeId) return "Missing recipeId for parametric-library";
-        if (normalizedArgs.mode === "sandboxed-script" && !normalizedArgs.scriptSource) return "Missing scriptSource for sandboxed-script";
-      }
-      if (operation.operationId === "asset.inflate_image_to_3d") {
-        if (normalizedArgs.widthMeters !== undefined && normalizedArgs.heightMeters !== undefined) {
-          const hint = formatOperationValidationHint(invocation, { path: "/widthMeters" });
-          const base =
-            "Conflicting dimensions for inflate_image_to_3d (path: /widthMeters, /heightMeters): specify at most one of widthMeters or heightMeters";
-          return hint ? `${base}. ${hint}` : base;
-        }
-        if (normalizedArgs.thicknessMeters !== undefined && normalizedArgs.relativeThickness !== undefined) {
-          const hint = formatOperationValidationHint(invocation, { path: "/thicknessMeters" });
-          const base =
-            "Conflicting thickness options for inflate_image_to_3d (path: /thicknessMeters, /relativeThickness): specify at most one of thicknessMeters or relativeThickness";
-          return hint ? `${base}. ${hint}` : base;
-        }
-        if (typeof normalizedArgs.outputPath === "string") {
-          try {
-            assertInflate3DModelsOutputPath(normalizedArgs.outputPath);
-          } catch {
-            const hint = formatOperationValidationHint(invocation, { path: "/outputPath" });
-            const base =
-              "Invalid outputPath for inflate_image_to_3d (path: /outputPath): outputPath must be a safe workspace-relative .glb path under assets/models/";
-            return hint ? `${base}. ${hint}` : base;
-          }
+      if (typeof normalizedArgs.outputPath === "string") {
+        try {
+          assertInflate3DModelsOutputPath(normalizedArgs.outputPath);
+        } catch {
+          pushSemanticIssue(
+            "Invalid outputPath for inflate_image_to_3d (path: /outputPath): outputPath must be a safe workspace-relative .glb path under assets/models/",
+            "outputPath",
+            "/outputPath",
+          );
         }
       }
     }
-    return null;
+
+    if (!summary && semanticIssues.length === 0) {
+      return null;
+    }
+
+    const resolvedBranch = summary ? null : resolveSchemaBranch(schemaToValidate, argsToValidate);
+    const effectiveSchema = summary?.effectiveSchema ?? resolvedBranch!.effectiveSchema;
+    const branchLabel = summary?.branchLabel ?? resolvedBranch?.branchLabel;
+    const branchGuide = summary?.branchGuide ?? resolvedBranch?.branchGuide;
+    const validArgsFooter = formatValidArgumentsList(actionLabel, effectiveSchema, {
+      ...(branchLabel ? { branchLabel } : {}),
+      ...(branchGuide ? { branchGuide } : {}),
+    });
+
+    const hintField = summary?.firstField || semanticField || undefined;
+    const hintPath = (summary && summary.firstPath !== "/" ? summary.firstPath : undefined) || semanticPath || "/";
+    const hint = formatOperationValidationHint(invocation, {
+      ...(hintField ? { field: hintField } : {}),
+      path: hintPath,
+      ...(summary && summary.unknownFields.length > 0 ? { unknownKeys: summary.unknownFields } : {}),
+    });
+
+    return joinDiagnosticSentences([
+      ...(summary ? formatSchemaViolationParts(summary) : []),
+      ...semanticIssues,
+      validArgsFooter,
+      hint,
+    ]);
   }
 
   /**
@@ -1411,8 +1992,16 @@ export class OperationRegistry {
             ? rest.playAction.trim()
             : "";
       if (!sessionAction) {
+        const extraKeys = Object.keys(rest).filter(
+          (key) =>
+            key !== "sessionAction" &&
+            key !== "playAction" &&
+            rest[key] !== undefined &&
+            !Object.hasOwn(op.inputSchema.properties, key),
+        );
+        const extraNote = extraKeys.length > 0 ? `. Unknown argument(s): ${formatUnknownFieldList(extraKeys)}` : "";
         throw new Error(
-          'sessionAction is required for pressmake_verify action "play_session" (one of: open, act, inspect, capture, close)',
+          `sessionAction is required for pressmake_verify action "play_session" (one of: open, act, inspect, capture, close)${extraNote}. ${formatValidArgumentsList("play_session", op.inputSchema)}`,
         );
       }
       const { sessionAction: _sa, playAction: _pa, ...sessionRest } = rest;
@@ -1541,19 +2130,17 @@ export class OperationRegistry {
     const schema = asRecord(spec.inputSchema);
     const props = asRecord(schema?.properties);
     const required = Array.isArray(schema?.required) ? schema.required : [];
-    for (const key of required) {
-      if (typeof key === "string" && (args[key] === undefined || args[key] === null)) {
-        const propSpec = props ? (asRecord(props[key]) ?? undefined) : undefined;
-        const expected = describePropertyExpectation(propSpec);
+    const hasActionProp = Boolean(props && Object.hasOwn(props, "action"));
+    if (hasActionProp) {
+      const actionProp = asRecord(props!.action);
+      if (required.includes("action") && (args.action === undefined || args.action === null)) {
+        const expected = describePropertyExpectation(actionProp ?? undefined);
         const base = expected
-          ? `Missing required argument "${key}" for ${spec.name} (path: /${key}; expected ${expected})`
-          : `Missing required argument "${key}" for ${spec.name} (path: /${key})`;
-        const hint = this.formatMissingRequiredTransportHint(spec.name, key, args);
+          ? `Missing required argument "action" for ${spec.name} (path: /action; expected ${expected})`
+          : `Missing required argument "action" for ${spec.name} (path: /action)`;
+        const hint = this.formatMissingRequiredTransportHint(spec.name, "action", args);
         return hint ? `${base}. ${hint}` : base;
       }
-    }
-    if (props && Object.hasOwn(props, "action")) {
-      const actionProp = asRecord(props.action);
       const allowedEnum = Array.isArray(actionProp?.enum) ? actionProp.enum : null;
       if (allowedEnum && args.action !== undefined) {
         if (typeof args.action !== "string" || !allowedEnum.includes(args.action)) {
@@ -1575,6 +2162,18 @@ export class OperationRegistry {
       }
     } catch (err) {
       return err instanceof Error ? err.message : String(err);
+    }
+
+    const missingKeys = required.filter(
+      (key): key is string => typeof key === "string" && (args[key] === undefined || args[key] === null),
+    );
+    if (missingKeys.length > 0) {
+      const rendered = missingKeys.map((key) => {
+        const propSpec = props ? (asRecord(props[key]) ?? undefined) : undefined;
+        const expected = describePropertyExpectation(propSpec);
+        return expected ? `${key} (${expected})` : key;
+      });
+      return `Missing required argument(s) for ${spec.name}: ${rendered.join(", ")}`;
     }
     return null;
   }
@@ -2431,6 +3030,51 @@ const CANONICAL_CORE_OPERATIONS: readonly CanonicalOperationSpecInput[] = [
       properties: RUN_BLENDER_ASSET_JOB_INPUT_PROPERTIES,
       required: ["slotId", "mode", "seed"],
       additionalProperties: false,
+      oneOf: [
+        {
+          type: "object",
+          properties: {
+            jobId: RUN_BLENDER_ASSET_JOB_INPUT_PROPERTIES.jobId!,
+            slotId: RUN_BLENDER_ASSET_JOB_INPUT_PROPERTIES.slotId!,
+            mode: { type: "string", const: "parametric-library" },
+            originMode: RUN_BLENDER_ASSET_JOB_INPUT_PROPERTIES.originMode!,
+            seed: RUN_BLENDER_ASSET_JOB_INPUT_PROPERTIES.seed!,
+            recipeId: RUN_BLENDER_ASSET_JOB_INPUT_PROPERTIES.recipeId!,
+            recipeParams: RUN_BLENDER_ASSET_JOB_INPUT_PROPERTIES.recipeParams!,
+            inputAssetHashes: RUN_BLENDER_ASSET_JOB_INPUT_PROPERTIES.inputAssetHashes!,
+            lodTargets: RUN_BLENDER_ASSET_JOB_INPUT_PROPERTIES.lodTargets!,
+            preserveNodes: RUN_BLENDER_ASSET_JOB_INPUT_PROPERTIES.preserveNodes!,
+            wallClockLimitSec: RUN_BLENDER_ASSET_JOB_INPUT_PROPERTIES.wallClockLimitSec!,
+            maxOutputBytes: RUN_BLENDER_ASSET_JOB_INPUT_PROPERTIES.maxOutputBytes!,
+            offlineOnly: RUN_BLENDER_ASSET_JOB_INPUT_PROPERTIES.offlineOnly!,
+            outputDir: RUN_BLENDER_ASSET_JOB_INPUT_PROPERTIES.outputDir!,
+          },
+          required: ["slotId", "mode", "seed", "recipeId"],
+          additionalProperties: false,
+        },
+        {
+          type: "object",
+          properties: {
+            jobId: RUN_BLENDER_ASSET_JOB_INPUT_PROPERTIES.jobId!,
+            slotId: RUN_BLENDER_ASSET_JOB_INPUT_PROPERTIES.slotId!,
+            mode: { type: "string", const: "sandboxed-script" },
+            originMode: RUN_BLENDER_ASSET_JOB_INPUT_PROPERTIES.originMode!,
+            seed: RUN_BLENDER_ASSET_JOB_INPUT_PROPERTIES.seed!,
+            recipeParams: RUN_BLENDER_ASSET_JOB_INPUT_PROPERTIES.recipeParams!,
+            scriptSource: RUN_BLENDER_ASSET_JOB_INPUT_PROPERTIES.scriptSource!,
+            scriptSourceSha256: RUN_BLENDER_ASSET_JOB_INPUT_PROPERTIES.scriptSourceSha256!,
+            inputAssetHashes: RUN_BLENDER_ASSET_JOB_INPUT_PROPERTIES.inputAssetHashes!,
+            lodTargets: RUN_BLENDER_ASSET_JOB_INPUT_PROPERTIES.lodTargets!,
+            preserveNodes: RUN_BLENDER_ASSET_JOB_INPUT_PROPERTIES.preserveNodes!,
+            wallClockLimitSec: RUN_BLENDER_ASSET_JOB_INPUT_PROPERTIES.wallClockLimitSec!,
+            maxOutputBytes: RUN_BLENDER_ASSET_JOB_INPUT_PROPERTIES.maxOutputBytes!,
+            offlineOnly: RUN_BLENDER_ASSET_JOB_INPUT_PROPERTIES.offlineOnly!,
+            outputDir: RUN_BLENDER_ASSET_JOB_INPUT_PROPERTIES.outputDir!,
+          },
+          required: ["slotId", "mode", "seed", "scriptSource"],
+          additionalProperties: false,
+        },
+      ],
     },
     resultSchema: makeResultSchema("Produce a controlled Blender asset with embedded PBR.", { receipt: { type: "object" }, capability: { type: "object" } }),
   },
