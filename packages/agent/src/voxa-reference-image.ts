@@ -1,8 +1,19 @@
-import type {
-  ArtDirection,
-  GlbRuntimeProfile,
-  HumanoidPosePreset,
-  Model3dAdapterProtocol,
+import {
+  CANONICAL_ARTICULATED_VEHICLE_CLAUSE,
+  CANONICAL_ARTICULATED_VEHICLE_PRESERVE_WHEELS_CLAUSE,
+  CANONICAL_HUMANOID_APOSE_CLAUSE,
+  CANONICAL_HUMANOID_TPOSE_CLAUSE,
+  CANONICAL_HUMANOID_TPOSE_CLAUSE_V1,
+  resolve3dAssetIntent,
+  type ArtDirection,
+  type GlbRuntimeProfile,
+  type HumanoidPosePreset,
+  type Model3dAdapterProtocol,
+  type Model3dAssetCategory,
+  type Model3dAssetStructure,
+  type Model3dIntentManualOverride,
+  type Model3dWheelPolicy,
+  type Resolved3dAssetIntent,
 } from "@pressmake/protocol";
 
 export type Voxa3dReferenceAssetCategory = "character" | "vehicle" | "prop";
@@ -15,6 +26,18 @@ export interface InferVoxa3dReferenceCategoryInput {
   readonly assetProfile?: GlbRuntimeProfile | undefined;
   readonly rig?: boolean | undefined;
   readonly outputPath?: string | undefined;
+  /** Upstream resolved 3D intent — authoritative when passed (never re-guessed). */
+  readonly intent?: Resolved3dAssetIntent | undefined;
+  /** Explicit resolved structure override (e.g. `"static"` forbids re-guessing T-pose/wheels). */
+  readonly structure?: Model3dAssetStructure | undefined;
+  /** Explicit preserve-shape/base flag — forbids T-pose, 4-wheel, and `"no pedestal"` clauses. */
+  readonly preserveBaseOrShape?: boolean | undefined;
+  /** Explicit wheel policy (`"four_detached"` | `"preserve_wheel_count"` | `"none"`). */
+  readonly wheelPolicy?: Model3dWheelPolicy | undefined;
+  /** Optional user manual override (`"preserve_shape"` etc.) when calling without full `intent`. */
+  readonly manualOverride?: Model3dIntentManualOverride | undefined;
+  /** Optional inherited parent category when regenerating an existing asset. */
+  readonly parentCategory?: Model3dAssetCategory | undefined;
 }
 
 export interface BuildVoxa3dReferenceImagePromptInput extends InferVoxa3dReferenceCategoryInput {
@@ -25,6 +48,9 @@ export interface BuildVoxa3dReferenceImagePromptInput extends InferVoxa3dReferen
 export interface BuildVoxa3dReferenceImagePromptResult {
   readonly prompt: string;
   readonly category: Voxa3dReferenceAssetCategory;
+  readonly structure: Model3dAssetStructure;
+  readonly preserveBaseOrShape: boolean;
+  readonly wheelPolicy: Model3dWheelPolicy;
   readonly posePreset?: HumanoidPosePreset;
   readonly appliedArtDirection: boolean;
   readonly emptyCockpitEnforced: boolean;
@@ -71,18 +97,11 @@ export interface Voxa3dReferenceImageOptions {
   readonly available: boolean;
   /** Optional project Art Style Bible injected into the 3D concept reference image prompt. */
   readonly artDirection?: ArtDirection | null | undefined;
+  /** Optional upstream resolved 3D intent reused verbatim for concept image construction. */
+  readonly intent?: Resolved3dAssetIntent | undefined;
   /** Platform image generator invoked when `available` is true and no user reference image was supplied. */
   readonly generate?: Voxa3dReferenceImageGenerator | undefined;
 }
-
-const NEGATED_CHARACTER_RE =
-  /\b(?:no|without|empty|unoccupied)\s+(?:a\s+|an\s+|any\s+|seated\s+)?(?:driver|racer|pilot|rider|character|person|human|figure|occupant|passenger)s?\b|无人(?:驾驶|乘坐)?|无车手|没有车手|空座舱|空驾驶舱/gi;
-
-const CHARACTER_SUBJECT_RE =
-  /\b(?:humanoid|character|driver|racer|pilot|hero|heroine|warrior|knight|mage|wizard|archer|soldier|adventurer|fighter|ninja|samurai|pirate|astronaut|avatar|npc|person|man|woman|boy|girl|chibi|mascot|villager|boss|protagonist)\b|角色|人形|人物|车手|赛车手|驾驶员|主角|英雄|战士|骑士|法师|士兵|冒险者|格斗家|宇航员/i;
-
-const VEHICLE_SUBJECT_RE =
-  /\b(?:kart|go-?kart|car|race\s*car|racing\s*car|vehicle|truck|van|bus|jeep|suv|buggy|rover|motorcycle|motorbike|bike|scooter|ship|spaceship|starship|spacecraft|boat|yacht|speedboat|airplane|plane|jet|fighter\s*jet|helicopter|tank|hovercraft|train|locomotive)\b|卡丁车|赛车|载具|汽车|跑车|越野车|卡车|摩托|飞船|太空船|战舰|小船|快艇|飞机|直升机|坦克|火车/i;
 
 const OPEN_COCKPIT_OR_KART_RE =
   /\b(?:kart|go-?kart|open[- ]?cockpit|open[- ]?top|convertible|buggy|roadster|cockpit|empty\s+seat|no\s+driver|without\s+driver|unoccupied)\b|卡丁车|开放座舱|开放驾驶舱|敞篷|空座舱|空驾驶舱|无车手|无人/i;
@@ -90,11 +109,133 @@ const OPEN_COCKPIT_OR_KART_RE =
 const EXPLICIT_OCCUPIED_VEHICLE_RE =
   /\b(?:with\s+(?:a\s+|the\s+)?(?:driver|racer|pilot|rider|character)\s+(?:inside|seated|sitting|driving)|occupied\s+cockpit|seated\s+driver\s+inside)\b|内置车手|车手坐在里面|含车手/i;
 
-const OUTPUT_PATH_CHARACTER_RE =
-  /(?:^|[/._-])(?:character|humanoid|driver|racer|pilot|hero|avatar|fighter|knight|warrior|npc|player)(?:[/._-]|$)/i;
+const REDUNDANT_SUBJECT_POSE_RE =
+  /(?:^|[,，;；]\s*|\s+)(?:natural\s+(?:upright|standing)\s+(?:t-?pose|a-?pose)(?:\s+facing\s+forward)?|symmetric\s+(?:frontal\s+)?(?:t-?pose|a-?pose)(?:\s+facing\s+forward)?)(?=$|[,，;；.\s])/gi;
 
-const OUTPUT_PATH_VEHICLE_RE =
-  /(?:^|[/._-])(?:kart|car|vehicle|ship|spaceship|boat|truck|buggy|bike|rover|plane|jet|tank)(?:[/._-]|$)/i;
+function structureToReferenceCategory(structure: Model3dAssetStructure): Voxa3dReferenceAssetCategory {
+  if (structure === "humanoid-tpose") return "character";
+  if (structure === "articulated-wheels") return "vehicle";
+  return "prop";
+}
+
+interface ResolvedReferenceIntent {
+  readonly structure: Model3dAssetStructure;
+  readonly category: Voxa3dReferenceAssetCategory;
+  readonly preserveBaseOrShape: boolean;
+  readonly wheelPolicy: Model3dWheelPolicy;
+}
+
+function resolveReferenceIntent(input: InferVoxa3dReferenceCategoryInput): ResolvedReferenceIntent {
+  // 1. Authoritative upstream Resolved3dAssetIntent — never re-guess via prompt keywords.
+  if (input.intent) {
+    const preserveBaseOrShape = input.preserveBaseOrShape ?? input.intent.preserveBaseOrShape;
+    const structure: Model3dAssetStructure = preserveBaseOrShape
+      ? "static"
+      : (input.structure ?? input.intent.structure);
+    const wheelPolicy: Model3dWheelPolicy =
+      structure === "articulated-wheels"
+        ? (input.wheelPolicy ?? input.intent.wheelPolicy)
+        : "none";
+    return {
+      structure,
+      category: structureToReferenceCategory(structure),
+      preserveBaseOrShape,
+      wheelPolicy,
+    };
+  }
+
+  // 2. Explicit static / preserve-shape caller constraint — forbid secondary guessing.
+  if (
+    input.preserveBaseOrShape === true ||
+    input.manualOverride === "preserve_shape" ||
+    input.structure === "static"
+  ) {
+    const staticPreserve =
+      input.preserveBaseOrShape ??
+      (input.manualOverride === "preserve_shape" ||
+        resolve3dAssetIntent({
+          prompt: input.prompt,
+          slotProfile: "static",
+          ...(input.outputPath ? { slotRole: input.outputPath } : {}),
+        }).preserveBaseOrShape);
+    return {
+      structure: "static",
+      category: "prop",
+      preserveBaseOrShape: staticPreserve,
+      wheelPolicy: "none",
+    };
+  }
+
+  // 3. Explicit non-static structure override without full intent object.
+  if (input.structure === "humanoid-tpose") {
+    return {
+      structure: "humanoid-tpose",
+      category: "character",
+      preserveBaseOrShape: false,
+      wheelPolicy: "none",
+    };
+  }
+  if (input.structure === "articulated-wheels") {
+    const wheelPolicy =
+      input.wheelPolicy ??
+      resolve3dAssetIntent({
+        prompt: input.prompt,
+        manualOverride: "articulated_wheels",
+        ...(input.outputPath ? { slotRole: input.outputPath } : {}),
+      }).wheelPolicy;
+    return {
+      structure: "articulated-wheels",
+      category: "vehicle",
+      preserveBaseOrShape: false,
+      wheelPolicy,
+    };
+  }
+
+  // 4. Legacy signature compatibility: delegate to the single shared `resolve3dAssetIntent`.
+  //    Note: explicit `assetProfile: "static"` passes `slotProfile: "static"`, preventing
+  //    any secondary re-guessing into humanoid T-pose or 4-wheel vehicle!
+  const effectiveSlotProfile =
+    input.rig === true
+      ? "animated-humanoid"
+      : input.assetProfile;
+  const resolved = resolve3dAssetIntent({
+    prompt: input.prompt,
+    ...(effectiveSlotProfile !== undefined ? { slotProfile: effectiveSlotProfile } : {}),
+    ...(input.outputPath ? { slotRole: input.outputPath } : {}),
+    ...(input.parentCategory ? { parentCategory: input.parentCategory } : {}),
+    ...(input.manualOverride ? { manualOverride: input.manualOverride } : {}),
+  });
+  const preserveBaseOrShape = input.preserveBaseOrShape ?? resolved.preserveBaseOrShape;
+  const structure: Model3dAssetStructure = preserveBaseOrShape ? "static" : resolved.structure;
+  const wheelPolicy: Model3dWheelPolicy =
+    structure === "articulated-wheels"
+      ? (input.wheelPolicy ?? resolved.wheelPolicy)
+      : "none";
+
+  return {
+    structure,
+    category: structureToReferenceCategory(structure),
+    preserveBaseOrShape,
+    wheelPolicy,
+  };
+}
+
+function sanitizeReferenceSubject(rawPrompt: string, structure: Model3dAssetStructure): string {
+  let subject = rawPrompt
+    .replaceAll(CANONICAL_HUMANOID_APOSE_CLAUSE, " ")
+    .replaceAll(CANONICAL_HUMANOID_TPOSE_CLAUSE, " ")
+    .replaceAll(CANONICAL_HUMANOID_TPOSE_CLAUSE_V1, " ")
+    .replaceAll(CANONICAL_ARTICULATED_VEHICLE_CLAUSE, " ")
+    .replaceAll(CANONICAL_ARTICULATED_VEHICLE_PRESERVE_WHEELS_CLAUSE, " ");
+  if (structure === "humanoid-tpose") {
+    subject = subject.replace(REDUNDANT_SUBJECT_POSE_RE, " ");
+  }
+  return subject
+    .replace(/\s+/g, " ")
+    .replace(/\s*([,，;；])\s*([,，;；])+/g, "$1")
+    .replace(/^[,，;；\s]+|[,，;；\s]+$/g, "")
+    .trim();
+}
 
 export function shouldUseVoxa3dReferenceImageFirst(
   input: ShouldUseVoxa3dReferenceImageInput,
@@ -117,40 +258,7 @@ export function shouldUseVoxa3dReferenceImageFirst(
 export function inferVoxa3dReferenceAssetCategory(
   input: InferVoxa3dReferenceCategoryInput,
 ): Voxa3dReferenceAssetCategory {
-  if (input.assetProfile === "animated-humanoid" || input.rig === true) {
-    return "character";
-  }
-  if (input.assetProfile === "articulated-vehicle") {
-    return "vehicle";
-  }
-  const cleanPrompt = input.prompt.replace(NEGATED_CHARACTER_RE, " ").trim();
-  const hasCharacterPrompt = CHARACTER_SUBJECT_RE.test(cleanPrompt);
-  const hasVehiclePrompt = VEHICLE_SUBJECT_RE.test(cleanPrompt);
-
-  if (hasCharacterPrompt && !hasVehiclePrompt) return "character";
-  if (hasVehiclePrompt && !hasCharacterPrompt) return "vehicle";
-
-  // Disambiguate combined prompts like "kart driver in striped helmet" vs "racing kart"
-  if (hasCharacterPrompt && hasVehiclePrompt) {
-    if (/\b(?:kart|car|race|racing|ship|mech)\s+(?:driver|racer|pilot)\b|卡丁车(?:车手|赛车手|驾驶员)|赛车手|驾驶员/i.test(cleanPrompt)) {
-      return "character";
-    }
-    if (input.outputPath) {
-      if (OUTPUT_PATH_CHARACTER_RE.test(input.outputPath) && !OUTPUT_PATH_VEHICLE_RE.test(input.outputPath)) {
-        return "character";
-      }
-      if (OUTPUT_PATH_VEHICLE_RE.test(input.outputPath) && !OUTPUT_PATH_CHARACTER_RE.test(input.outputPath)) {
-        return "vehicle";
-      }
-    }
-    return "character";
-  }
-
-  if (input.outputPath) {
-    if (OUTPUT_PATH_CHARACTER_RE.test(input.outputPath)) return "character";
-    if (OUTPUT_PATH_VEHICLE_RE.test(input.outputPath)) return "vehicle";
-  }
-  return "prop";
+  return resolveReferenceIntent(input).category;
 }
 
 function formatArtDirectionFor3dReference(artDirection?: ArtDirection | null): {
@@ -182,41 +290,60 @@ function formatArtDirectionFor3dReference(artDirection?: ArtDirection | null): {
 
 /**
  * Pure 3D studio concept reference image prompt builder tailored for Voxa3D `image_to_3d`.
- * Wraps the user/Agent 3D subject description + optional project Art Style Bible into an
- * uncropped, evenly lit, single-subject studio reference render optimized for clean 3D geometry
- * reconstruction, humanoid T-pose cloud rigging, or articulated vehicle wheel separation.
+ * Consumes the upstream `Resolved3dAssetIntent` (or delegates to the exact same shared
+ * `resolve3dAssetIntent` pure function) so concept image framing and downstream 3D generation
+ * never disagree, never re-guess static/preserve-shape subjects into T-pose or 4-wheel cars,
+ * and never force `"no pedestal"` when `preserveBaseOrShape === true`.
  */
 export function buildVoxa3dReferenceImagePrompt(
   input: BuildVoxa3dReferenceImagePromptInput,
 ): BuildVoxa3dReferenceImagePromptResult {
-  const subject = input.prompt.trim();
-  const category = inferVoxa3dReferenceAssetCategory(input);
+  const resolved = resolveReferenceIntent(input);
+  const { structure, category, preserveBaseOrShape, wheelPolicy } = resolved;
+  const subject = sanitizeReferenceSubject(input.prompt, structure);
   const posePreset: HumanoidPosePreset | undefined =
-    category === "character" ? (input.posePreset ?? "t-pose") : undefined;
+    structure === "humanoid-tpose" ? (input.posePreset ?? "t-pose") : undefined;
 
-  const studioFraming =
-    "3D game asset concept turnaround reference render, complete single subject centered in frame with generous safe margin on all four sides, nothing cropped (no clipped limbs, head, feet, wheels, wings, or spoilers). " +
-    "Solid plain light-neutral studio background, no floor clutter, no pedestal, no extra props, no scenery, no text, no watermark, no UI overlay. " +
-    "Even soft diffused studio lighting, no harsh black shadows, no blown-out specular highlights, no depth-of-field blur, crisp clean silhouette and distinct PBR material separation.";
+  const studioFraming = preserveBaseOrShape
+    ? "3D game asset concept turnaround reference render, complete single subject centered in frame with generous safe margin on all four sides, nothing cropped (no clipped limbs, head, feet, wheels, wings, or spoilers). " +
+      "Solid plain light-neutral studio background, no floor clutter, no unrelated extra props, no scenery, no text, no watermark, no UI overlay. " +
+      "Preserve the subject's exact described pose, silhouette, attachments, and any base, pedestal, stand, mount, or hanging loop intact. " +
+      "Even soft diffused studio lighting, no harsh black shadows, no blown-out specular highlights, no depth-of-field blur, crisp clean silhouette and distinct PBR material separation."
+    : "3D game asset concept turnaround reference render, complete single subject centered in frame with generous safe margin on all four sides, nothing cropped (no clipped limbs, head, feet, wheels, wings, or spoilers). " +
+      "Solid plain light-neutral studio background, no floor clutter, no pedestal, no extra props, no scenery, no text, no watermark, no UI overlay. " +
+      "Even soft diffused studio lighting, no harsh black shadows, no blown-out specular highlights, no depth-of-field blur, crisp clean silhouette and distinct PBR material separation.";
 
   let categoryClause: string;
   let emptyCockpitEnforced = false;
 
-  if (category === "character") {
+  if (structure === "humanoid-tpose") {
     categoryClause =
       posePreset === "a-pose"
         ? "Full-body character facing straight forward toward camera in a strict symmetric frontal A-pose: both arms straight at 35 degrees below horizontal, open empty hands with palms facing inward, legs straight and slightly apart, feet flat, clear gaps between arms, torso, and legs, no held weapons or large accessories touching or fused to the body."
         : "Full-body character facing straight forward toward camera in a strict symmetric frontal T-pose: both arms extended straight out horizontally at shoulder height, open empty hands with palms facing down, legs straight and slightly apart, feet flat, clear separation between arms, torso, and legs, no held weapons or large accessories touching or fused to the body.";
-  } else if (category === "vehicle") {
+  } else if (structure === "articulated-wheels") {
     const wantsEmptyCockpit =
       OPEN_COCKPIT_OR_KART_RE.test(subject) && !EXPLICIT_OCCUPIED_VEHICLE_RE.test(subject);
     emptyCockpitEnforced = wantsEmptyCockpit;
     const cockpitClause = wantsEmptyCockpit
       ? " Open cockpit must be completely unoccupied and empty with a clearly visible molded seat and steering wheel, no driver or character inside."
       : "";
+    if (wheelPolicy === "preserve_wheel_count") {
+      categoryClause =
+        "Clean 3/4 front-side full view of the single vehicle showing the entire body completely uncropped; symmetric chassis design, preserve the exact described wheel count with each wheel cleanly separated from wheel arches and fenders, smooth watertight 3D surfaces with crisp panel lines and material contrast." +
+        cockpitClause;
+    } else if (wheelPolicy === "none") {
+      categoryClause =
+        "Clean 3/4 full showcase view of the single vehicle completely uncropped, smooth watertight 3D surfaces with crisp panel lines and material contrast." +
+        cockpitClause;
+    } else {
+      categoryClause =
+        "Clean 3/4 front-side full view of the single vehicle showing the entire body from nose to rear spoiler completely uncropped; symmetric chassis design, four distinct well-separated wheels clearly detached from wheel arches and fenders, smooth watertight 3D surfaces with crisp panel lines and material contrast." +
+        cockpitClause;
+    }
+  } else if (preserveBaseOrShape) {
     categoryClause =
-      "Clean 3/4 front-side full view of the single vehicle showing the entire body from nose to rear spoiler completely uncropped; symmetric chassis design, four distinct well-separated wheels clearly detached from wheel arches and fenders, smooth watertight 3D surfaces with crisp panel lines and material contrast." +
-      cockpitClause;
+      "Clean 3/4 full showcase view of the single 3D subject completely uncropped, strictly preserving its described pose, attachments, and any base, pedestal, mount, or hanging loop, clear volumetric silhouette, crisp edges, and well-separated surface materials.";
   } else {
     categoryClause =
       "Clean 3/4 full showcase view of the single 3D object completely uncropped, clear volumetric silhouette, crisp edges, and well-separated surface materials.";
@@ -233,6 +360,9 @@ export function buildVoxa3dReferenceImagePrompt(
   return {
     prompt: parts.join("\n\n"),
     category,
+    structure,
+    preserveBaseOrShape,
+    wheelPolicy,
     ...(posePreset ? { posePreset } : {}),
     appliedArtDirection: artBible.applied,
     emptyCockpitEnforced,

@@ -11,7 +11,8 @@ import type {
   PlaySessionBackend,
 } from "@pressmake/playtest/kernel";
 import {
-  Local3dReferenceCheckSchema, Local3dCapabilityRequestSchema, Local3dWorkerStartSchema, ReadLocal3dRequestSchema,
+  Local3dReferenceCheckSchema, Local3dCapabilityRequestSchema, ResolveModelSourceRequestSchema,
+  Local3dWorkerStartSchema, ReadLocal3dRequestSchema, ReadLocal3dOriginalRequestSchema,
   CancelLocal3dRequestSchema, DiscardLocal3dRequestSchema, AdoptLocal3dRequestSchema, type Local3dModel,
   PLAYTEST_SUITE_VERSION,
   type CodingRunResult,
@@ -915,6 +916,7 @@ export function attachStudioHost(
         );
       case "checkLocal3dReference": return host.checkLocal3dReference(Local3dReferenceCheckSchema.parse(req.params));
       case "getLocal3dCapabilities": return host.getLocal3dCapabilities(Local3dCapabilityRequestSchema.parse(req.params));
+      case "resolveModelSource": return host.resolveModelSource(ResolveModelSourceRequestSchema.parse(req.params));
       case "startLocal3d": {
         const request = Local3dWorkerStartSchema.parse(req.params);
         const result = host.startLocal3d(request);
@@ -922,6 +924,7 @@ export function attachStudioHost(
         return result;
       }
       case "readLocal3d": return host.readLocal3d(ReadLocal3dRequestSchema.parse(req.params));
+      case "readLocal3dOriginal": return host.readLocal3dOriginal(ReadLocal3dOriginalRequestSchema.parse(req.params));
       case "cancelLocal3d": return host.cancelLocal3d(CancelLocal3dRequestSchema.parse(req.params));
       case "discardLocal3d": return host.discardLocal3d(DiscardLocal3dRequestSchema.parse(req.params));
       case "adoptLocal3d": return host.adoptLocal3d(AdoptLocal3dRequestSchema.parse(req.params));

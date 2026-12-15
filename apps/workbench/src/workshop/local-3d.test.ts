@@ -36,6 +36,7 @@ import {
   type Local3dWorkshopHooks,
 } from "./local-3d.js";
 import type { AssetsWorkshopContext, AssetsWorkshopLocalState, Studio3dActiveModel } from "./types.js";
+import { createStudio3dPopoverController } from "./workshop-popovers.js";
 
 const CJK_RE = /[\u4e00-\u9fff]/;
 
@@ -210,7 +211,13 @@ function makeStats(overrides?: Partial<Local3dStats>): Local3dStats {
   };
 }
 
-function makeCloudCaps(model3dAvailable: boolean): MediaCapabilitiesStatus {
+function makeCloudCaps(
+  model3dAvailable: boolean,
+  provider?: { providerId: string; providerName: string; protocol: string },
+): MediaCapabilitiesStatus {
+  const providerId = provider?.providerId ?? "voxa3d";
+  const providerName = provider?.providerName ?? "Voxa3D";
+  const protocol = provider?.protocol ?? "voxa-3d-mcp";
   return {
     imageAvailable: false,
     speechAvailable: false,
@@ -218,7 +225,7 @@ function makeCloudCaps(model3dAvailable: boolean): MediaCapabilitiesStatus {
     musicAvailable: false,
     model3dAvailable,
     providers: [
-      { id: "voxa3d", hasSecret: model3dAvailable, connected: model3dAvailable } as never,
+      { id: providerId, hasSecret: model3dAvailable, connected: model3dAvailable } as never,
     ],
     availableModels: {
       image: [],
@@ -227,7 +234,7 @@ function makeCloudCaps(model3dAvailable: boolean): MediaCapabilitiesStatus {
       sfx: [],
       music: [],
       model3d: model3dAvailable
-        ? [{ capability: "model3d", providerId: "voxa3d", providerName: "Voxa3D", modelId: "textured", displayName: "PBR", protocol: "voxa-3d-mcp" }]
+        ? [{ capability: "model3d", providerId, providerName, modelId: "textured", displayName: "PBR", protocol }]
         : [],
     },
     resolvedDefaults: {
@@ -237,7 +244,7 @@ function makeCloudCaps(model3dAvailable: boolean): MediaCapabilitiesStatus {
       sfx: null,
       music: null,
       model3d: model3dAvailable
-        ? { capability: "model3d", providerId: "voxa3d", providerName: "Voxa3D", modelId: "textured", displayName: "PBR", protocol: "voxa-3d-mcp" }
+        ? { capability: "model3d", providerId, providerName, modelId: "textured", displayName: "PBR", protocol }
         : null,
     },
   } as unknown as MediaCapabilitiesStatus;
@@ -269,6 +276,7 @@ afterEach(() => {
 function createControllerHarness(options?: {
   localCaps?: Local3dCapabilities;
   cloudAvailable?: boolean;
+  cloudProvider?: { providerId: string; providerName: string; protocol: string };
   localSupported?: boolean;
   startLocal3d?: (req: StartLocal3dRequest) => Promise<{ jobId: string; candidateId: string; queued: boolean }>;
   readLocal3d?: (req: { projectId: string; sessionId: string; candidateId: string; includeGlb?: boolean }) => Promise<Local3dCandidate>;
@@ -285,20 +293,12 @@ function createControllerHarness(options?: {
   };
 
   const capBadge = reg("button", "ai-3d-cap-badge", "studio3d-engine-trigger");
+  const capBadgeIcon = reg("span", "ai-3d-engine-icon", "studio3d-engine-icon");
   const capBadgeText = reg("span", "ai-3d-cap-badge-text", "studio3d-engine-text");
-  capBadge.appendChild(capBadgeText);
+  const capBadgeChevron = reg("span", "ai-3d-engine-chevron", "studio3d-engine-chevron");
+  capBadge.append(capBadgeIcon, capBadgeText, capBadgeChevron);
 
-  const voxaGuide = reg("div", "studio3d-voxa-guide");
-  const voxaGuideText = new FakeElement("span");
-  voxaGuideText.className = "studio3d-voxa-guide-text";
-  const voxaGuideActions = new FakeElement("div");
-  voxaGuideActions.className = "studio3d-voxa-guide-actions";
-  voxaGuide.append(voxaGuideText, voxaGuideActions);
-
-  reg("a", "studio3d-voxa-powered");
   reg("div", "studio3d-engine-options");
-  const upsell = reg("div", "studio3d-engine-upsell");
-  upsell.appendChild(reg("button", "btn-studio3d-engine-upsell"));
 
   const progressBar = reg("div", "studio3d-local3d-progress");
   reg("div", "studio3d-local3d-error").classList.add("hidden");
@@ -315,6 +315,7 @@ function createControllerHarness(options?: {
   reg("button", "btn-local3d-compare").classList.add("hidden");
   reg("button", "btn-local3d-params").classList.add("hidden");
   reg("button", "btn-local3d-refine");
+  reg("button", "btn-local3d-preview-more");
   const adoptBtn = reg("button", "btn-local3d-adopt");
   adoptBtn.disabled = true;
   const noticeRow = reg("div", "studio3d-local3d-preview-notice");
@@ -330,15 +331,23 @@ function createControllerHarness(options?: {
   reg("span", "studio3d-local3d-edit-text");
   reg("button", "btn-local3d-edit-exit");
   reg("div", "studio3d-local3d-dock-note").classList.add("hidden");
+  reg("span", "studio3d-local3d-dock-note-icon").classList.add("hidden");
   reg("span", "studio3d-local3d-dock-note-text");
   reg("button", "btn-local3d-dock-note-action").classList.add("hidden");
+
+  reg("div", "studio3d-referential-guard").classList.add("hidden");
+  reg("span", "studio3d-ref-guard-text");
+  reg("button", "btn-studio3d-ref-guard-refine").classList.add("hidden");
+  reg("button", "btn-studio3d-ref-guard-new");
+  reg("button", "btn-studio3d-ref-guard-chat");
+  reg("button", "btn-studio3d-ref-guard-cancel");
 
   reg("button", "btn-ai-3d-ref-toggle");
   reg("button", "btn-ai-3d-ref-project");
   reg("button", "btn-ai-3d-ref-local");
-  reg("button", "btn-studio3d-local3d-refine-saved").classList.add("hidden");
   reg("div", "studio3d-shelf-list");
   reg("div", "studio3d-telemetry");
+  reg("span", "studio3d-origin");
 
   const catSeg = reg("div", "ai-3d-category-seg");
   const charBtn = new FakeElement("button");
@@ -352,6 +361,7 @@ function createControllerHarness(options?: {
   globalThis.document = {
     getElementById: (id: string) => byId.get(id) ?? null,
     createElement: (tag: string) => new FakeElement(tag),
+    createElementNS: (_ns: string, tag: string) => new FakeElement(tag),
   } as unknown as Document;
   globalThis.window = {
     localStorage: {
@@ -473,8 +483,9 @@ function createControllerHarness(options?: {
     localState.studio3dActiveModel = null;
   });
 
+  const insertInstructionIntoComposer = vi.fn();
   const hooks: Local3dWorkshopHooks = {
-    getCloudCapabilities: () => makeCloudCaps(options?.cloudAvailable ?? false),
+    getCloudCapabilities: () => makeCloudCaps(options?.cloudAvailable ?? false, options?.cloudProvider),
     getSelectedCategory: () => selectedCategory,
     setSelectedCategory: (c) => { selectedCategory = c; },
     getSelectedReferenceImage: () => selectedRefImage,
@@ -496,6 +507,7 @@ function createControllerHarness(options?: {
     resetWorkspaceMedia,
     renderAssetsPanel: vi.fn(),
     syncAi3dPromptLimit: vi.fn(),
+    insertInstructionIntoComposer,
   };
 
   const desktop = options?.localSupported === false
@@ -556,6 +568,7 @@ function createControllerHarness(options?: {
     discardLocal3d,
     adoptLocal3d,
     onLocal3dProgress,
+    insertInstructionIntoComposer,
     emitProgress: (ev: Local3dProgress) => {
       for (const listener of progressListeners) listener(ev);
     },
@@ -566,19 +579,33 @@ function createControllerHarness(options?: {
 }
 
 describe("Local Blender 3D Workshop (PR 2 Frontend)", () => {
-  it("shows a new vehicle immediately on submit, then keeps a failed job's reason in the workshop", async () => {
+  it("guards referential prompt on non-editable GLB before creating a new vehicle, then keeps a failed job's reason", async () => {
     const h = createControllerHarness();
     h.controller.bindEvents();
     await Promise.resolve();
-    h.controller.handleWorkspaceModelSelected("assets/models/shiro_gt.glb");
+    h.controller.handleWorkspaceModelSelected("assets/models/shiro_gt.glb", {
+      title: "Shiro GT",
+      userInitiated: true,
+    });
     h.setSelectedCategory("vehicle");
     h.promptInput.value = "把这个汽车优化的精致一些，像个3A游戏的载具";
-    const start = h.controller.handleGenerateSubmit();
+
+    // First submit is intercepted by the referential guard (never silently creates or wipes draft!)
+    await h.controller.handleGenerateSubmit();
+    expect(h.startLocal3d).not.toHaveBeenCalled();
+    expect(h.byId.get("studio3d-referential-guard")!.classList.contains("hidden")).toBe(false);
+    expect(h.byId.get("studio3d-ref-guard-text")!.textContent).toContain("Shiro GT");
+    expect(h.byId.get("btn-studio3d-ref-guard-refine")!.classList.contains("hidden")).toBe(true);
+    expect(h.promptInput.value).toBe("把这个汽车优化的精致一些，像个3A游戏的载具");
+
+    // User confirms "Generate as New Model" -> proceeds immediately without parentAssetRelPath
+    h.byId.get("btn-studio3d-ref-guard-new")!.click();
+    expect(h.byId.get("studio3d-referential-guard")!.classList.contains("hidden")).toBe(true);
     expect(h.byId.get("studio3d-local3d-progress")!.classList.contains("hidden")).toBe(false);
     expect(h.controller.getShelfEntry()?.variant).toBe("pending");
     expect(h.controller.isBusy()).toBe(true);
     expect(h.genBtn.textContent).toContain("提交");
-    await start;
+    await new Promise((r) => setTimeout(r, 0));
     expect(h.startLocal3d.mock.calls[0]![0]).toMatchObject({ category: "vehicle", prompt: h.promptInput.value });
     expect(h.startLocal3d.mock.calls[0]![0]).not.toHaveProperty("parentAssetRelPath");
     const { jobId, candidateId } = await h.startLocal3d.mock.results[0]!.value;
@@ -686,10 +713,10 @@ describe("Local Blender 3D Workshop (PR 2 Frontend)", () => {
     setActiveWorkbenchLocale("zh-CN");
     const zhCopy = getLocal3dEngineCopy();
     expect(zhCopy.localSubtitle).toBe("使用本机 Blender 与当前对话模型生成");
-    expect(zhCopy.cloudSubtitle).toBe("云端 3D 生成 · 精细材质与角色推荐");
-    expect(zhCopy.cloudUpsell).toBe("想要更精细的贴图与角色？连接云端 3D 服务（Voxa3D）↗");
-    expect(zhCopy.characterStaticNote).toContain("静态角色");
-    expect(zhCopy.characterStaticNote).toContain("不含自动绑骨");
+    expect(zhCopy.cloudSubtitle).toBe("云端 3D 生成");
+    expect(zhCopy.cloudUpsell).toBe("3D 服务设置…");
+    expect(zhCopy.characterStaticNote).toContain("静态");
+    expect(zhCopy.characterStaticNote).toContain("未绑骨");
     expect(zhCopy.localSubtitle).not.toMatch(/额度|免费/);
     const remoteNoteZh = formatLocal3dLocalityNote({ activeModelLabel: "Claude", modelDataLocality: "remote" });
     expect(remoteNoteZh).not.toMatch(/离线|免费/);
@@ -705,9 +732,9 @@ describe("Local Blender 3D Workshop (PR 2 Frontend)", () => {
     setActiveWorkbenchLocale("en-US");
     const enCopy = getLocal3dEngineCopy();
     expect(enCopy.localSubtitle).toBe("Built locally in Blender with your active chat model");
-    expect(enCopy.cloudSubtitle).toBe("Cloud 3D generation · Best for detailed textures & characters");
-    expect(enCopy.cloudUpsell).toBe("Want finer textures & characters? Connect cloud 3D (Voxa3D) ↗");
-    expect(enCopy.characterStaticNote).toBe("Static character mesh (no auto-rigging)");
+    expect(enCopy.cloudSubtitle).toBe("Cloud 3D generation");
+    expect(enCopy.cloudUpsell).toBe("3D Service Settings…");
+    expect(enCopy.characterStaticNote).toBe("Generates a static pose (not rigged)");
 
     const enSamples = [
       enCopy.localTitle,
@@ -771,7 +798,7 @@ describe("Local Blender 3D Workshop (PR 2 Frontend)", () => {
       }),
     ).toMatchObject({ activeEngine: "cloud", showUnconfiguredGuide: false, showCloudUpsellInPopover: false });
 
-    // First entry: cloud disconnected + local ready -> auto seamless local + upsell in popover
+    // First entry: cloud disconnected + local ready -> auto seamless local with zero upsell clutter
     expect(
       resolveStudio3dEngineRoute({
         manualPreference: null,
@@ -780,7 +807,7 @@ describe("Local Blender 3D Workshop (PR 2 Frontend)", () => {
         localCaps: readyLocal,
         localProbing: false,
       }),
-    ).toMatchObject({ activeEngine: "local", showCloudUpsellInPopover: true, showUnconfiguredGuide: false });
+    ).toMatchObject({ activeEngine: "local", showCloudUpsellInPopover: false, showUnconfiguredGuide: false });
 
     // First entry: cloud disconnected + probing -> gentle probing state, no error flash
     expect(
@@ -1458,10 +1485,10 @@ describe("Local Blender 3D Workshop (PR 2 Frontend)", () => {
     await h.controller.handleGenerateSubmit();
     await new Promise((r) => setTimeout(r, 0));
 
-    // Single-source preview metadata: viewport head shows category/preview state, NOT duplicate stats/size;
+    // Single-source preview metadata: viewport head shows plain provenance, NOT duplicate stats/size;
     // preview bar exclusively owns authoritative candidate stats & size.
-    expect(h.loadedModels[0]?.metaFallback).toBe("本地 Blender · 道具预览（未保存）");
-    expect(h.byId.get("studio3d-telemetry")?.textContent).toBe("本地 Blender · 道具预览（未保存）");
+    expect(h.loadedModels[0]?.originLabel).toBe("由 Blender 生成");
+    expect(h.loadedModels[0]?.metaFallback).toBe("由 Blender 生成");
     expect(h.byId.get("studio3d-local3d-stats")?.textContent).toContain("4,200 面");
     expect(h.byId.get("studio3d-local3d-stats")?.textContent).toContain("2 材质");
 
@@ -1476,15 +1503,177 @@ describe("Local Blender 3D Workshop (PR 2 Frontend)", () => {
     ranges[0]!.dispatchEvent({ type: "input" });
     expect(ranges[0]?.styleProps.get("--slider-pct")).toBe("50.0%");
 
-    // Refine button highlights cleanly when entering refine mode and clears on exit
+    // Ready preview auto-enters candidate refine mode; exiting restores Create mode and re-entering syncs active state
     const refineBtn = h.byId.get("btn-local3d-refine")!;
-    expect(refineBtn.classList.contains("is-active")).toBe(false);
-    expect(refineBtn.getAttribute("aria-pressed")).toBe("false");
-    h.controller.enterPreviewRefineMode();
     expect(refineBtn.classList.contains("is-active")).toBe(true);
     expect(refineBtn.getAttribute("aria-pressed")).toBe("true");
     h.controller.exitEditMode();
     expect(refineBtn.classList.contains("is-active")).toBe(false);
     expect(refineBtn.getAttribute("aria-pressed")).toBe("false");
+    h.controller.enterPreviewRefineMode();
+    expect(refineBtn.classList.contains("is-active")).toBe(true);
+    expect(refineBtn.getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("V3: renders a 3-line native engine menu with zero colored dots, real cloud provider name, and isolates create preference from edit mode", async () => {
+    const h = createControllerHarness({
+      cloudAvailable: true,
+      cloudProvider: { providerId: "cloudmesh", providerName: "CloudMesh (API)", protocol: "custom-3d" },
+    });
+    h.controller.bindEvents();
+    await Promise.resolve();
+
+    // 1) Engine trigger shows real third-party cloud provider name (never mislabeled Voxa3D), zero status dots
+    expect(h.byId.get("ai-3d-cap-badge-text")!.textContent).toBe("CloudMesh");
+    expect(h.byId.get("ai-3d-cap-badge")!.classList.contains("saved")).toBe(false);
+    expect(h.byId.get("ai-3d-cap-badge")!.dataset.engineState).toBe("ready");
+
+    // 2) Native 3-line menu: Cloud radio, Local radio, separator, Settings item (ZERO fault items when ready!)
+    const deepText = (el: FakeElement): string =>
+      `${el.textContent}${el.children.map((c) => deepText(c)).join("")}`;
+    const menu = h.byId.get("studio3d-engine-options")!;
+    const radioItems = menu.children.filter((c) => c.getAttribute("role") === "menuitemradio");
+    const menuItems = menu.children.filter((c) => c.getAttribute("role") === "menuitem");
+    const seps = menu.children.filter((c) => c.getAttribute("role") === "separator");
+    expect(radioItems).toHaveLength(2);
+    expect(seps).toHaveLength(1);
+    expect(menuItems).toHaveLength(1);
+    expect(deepText(radioItems[0]!)).toContain("✓");
+    expect(deepText(radioItems[0]!)).toContain("CloudMesh");
+    expect(radioItems[0]!.getAttribute("aria-checked")).toBe("true");
+    expect(deepText(radioItems[1]!)).toContain("Blender");
+    expect(radioItems[1]!.getAttribute("aria-checked")).toBe("false");
+    expect(deepText(menuItems[0]!)).toBe("3D 服务设置…");
+
+    // 3) Auto-select (userInitiated: false) on an editable local model NEVER enters edit mode
+    const savedLocalPath = "assets/models/local-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-v1.glb";
+    h.controller.handleWorkspaceModelSelected(savedLocalPath, { title: "木质宝箱", userInitiated: false });
+    expect(h.controller.isEditing()).toBe(false);
+    expect(h.controller.getActiveEngine()).toBe("cloud");
+    expect(h.byId.get("ai-3d-category-seg")!.classList.contains("hidden")).toBe(false);
+
+    // 4) User explicitly clicks editable local model with empty draft -> enters Refine mode,
+    //    locks static "本机建模" (no chevron), hides category seg, and preserves preferredCreateEngine ("cloud")!
+    h.controller.handleWorkspaceModelSelected(savedLocalPath, { title: "木质宝箱", userInitiated: true });
+    expect(h.controller.isEditing()).toBe(true);
+    expect(h.controller.getActiveEngine()).toBe("local");
+    expect(h.byId.get("ai-3d-cap-badge")!.classList.contains("is-static")).toBe(true);
+    expect(h.byId.get("ai-3d-cap-badge-text")!.textContent).toBe("本机建模");
+    expect(h.byId.get("ai-3d-engine-chevron")!.classList.contains("hidden")).toBe(true);
+    expect(h.byId.get("ai-3d-category-seg")!.classList.contains("hidden")).toBe(true);
+    expect(h.byId.get("studio3d-local3d-edit-bar")!.classList.contains("hidden")).toBe(false);
+    expect(h.byId.get("studio3d-local3d-edit-text")!.textContent).toBe("优化 木质宝箱");
+
+    // 5) Switching to another workspace model while draft is non-empty protects draft & avoids silent rebinding
+    h.promptInput.value = "加厚铜边并增加发光符文";
+    h.controller.handlePromptInputEdited();
+    h.controller.handleWorkspaceModelSelected("assets/models/shiro_gt.glb", { title: "Shiro GT", userInitiated: true });
+    expect(h.controller.isEditing()).toBe(true);
+    expect(h.promptInput.value).toBe("加厚铜边并增加发光符文");
+
+    // 6) Exiting edit mode immediately restores user's preferredCreateEngine ("cloud") & unhides category seg!
+    h.controller.exitEditMode();
+    expect(h.controller.isEditing()).toBe(false);
+    expect(h.controller.getActiveEngine()).toBe("cloud");
+    expect(h.byId.get("ai-3d-cap-badge")!.classList.contains("is-static")).toBe(false);
+    expect(h.byId.get("ai-3d-cap-badge-text")!.textContent).toBe("CloudMesh");
+    expect(h.byId.get("ai-3d-engine-chevron")!.classList.contains("hidden")).toBe(false);
+    expect(h.byId.get("ai-3d-category-seg")!.classList.contains("hidden")).toBe(false);
+
+    // 7) Referential guard "Send to Chat" hands model path & prompt cleanly to composer
+    h.promptInput.value = "把这辆车优化得更有金属质感";
+    h.controller.handlePromptInputEdited();
+    expect(h.controller.checkReferentialGuardBeforeSubmit()).toBe("blocked");
+    h.byId.get("btn-studio3d-ref-guard-chat")!.click();
+    expect(h.insertInstructionIntoComposer).toHaveBeenCalledTimes(1);
+    expect(h.insertInstructionIntoComposer.mock.calls[0]![0]).toContain("assets/models/shiro_gt.glb");
+    expect(h.insertInstructionIntoComposer.mock.calls[0]![0]).toContain("把这辆车优化得更有金属质感");
+  });
+
+  it("V3: supports WAI-ARIA menu keyboard navigation (ArrowDown/Up/Home/End/Escape) and restores focus to trigger", () => {
+    const docListeners = new Map<string, Array<(ev: unknown) => void>>();
+    const trigger = new FakeElement("button", "ai-3d-cap-badge");
+    const menu = new FakeElement("div", "studio3d-engine-popover");
+    menu.classList.add("hidden");
+    const itemA = new FakeElement("button");
+    itemA.setAttribute("role", "menuitemradio");
+    const itemB = new FakeElement("button");
+    itemB.setAttribute("role", "menuitemradio");
+    const itemC = new FakeElement("button");
+    itemC.setAttribute("role", "menuitem");
+    menu.append(itemA, itemB, itemC);
+
+    let activeEl: FakeElement | null = trigger;
+    const focusLog: FakeElement[] = [];
+    for (const el of [trigger, itemA, itemB, itemC]) {
+      el.focus = () => {
+        activeEl = el;
+        focusLog.push(el);
+      };
+    }
+    menu.querySelectorAll = <T = FakeElement>() => [itemA, itemB, itemC] as unknown as T[];
+
+    const byId = new Map<string, FakeElement>([
+      ["ai-3d-cap-badge", trigger],
+      ["studio3d-engine-popover", menu],
+    ]);
+    globalThis.document = {
+      get activeElement() {
+        return activeEl;
+      },
+      getElementById: (id: string) => byId.get(id) ?? null,
+      addEventListener: (type: string, cb: (ev: unknown) => void) => {
+        const list = docListeners.get(type) ?? [];
+        list.push(cb);
+        docListeners.set(type, list);
+      },
+      removeEventListener: () => {},
+    } as unknown as Document;
+
+    const popovers = createStudio3dPopoverController([
+      {
+        popoverId: "studio3d-engine-popover",
+        triggerId: "ai-3d-cap-badge",
+        isMenu: true,
+      },
+    ]);
+    popovers.bind();
+
+    popovers.open("studio3d-engine-popover", { focusItem: "first" });
+    expect(popovers.isOpen("studio3d-engine-popover")).toBe(true);
+    expect(activeEl).toBe(itemA);
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+
+    let clickedItemB = false;
+    itemB.click = () => {
+      clickedItemB = true;
+    };
+
+    const emitMenuKey = (key: string) => {
+      const preventDefault = vi.fn();
+      const stopPropagation = vi.fn();
+      menu.dispatchEvent({ type: "keydown", key, preventDefault, stopPropagation });
+      return preventDefault;
+    };
+
+    emitMenuKey("ArrowDown");
+    expect(activeEl).toBe(itemB);
+    emitMenuKey("Enter");
+    expect(clickedItemB).toBe(true);
+    emitMenuKey("End");
+    expect(activeEl).toBe(itemC);
+    emitMenuKey("ArrowDown");
+    expect(activeEl).toBe(itemA);
+    emitMenuKey("ArrowUp");
+    expect(activeEl).toBe(itemC);
+    emitMenuKey("Home");
+    expect(activeEl).toBe(itemA);
+
+    // Escape closes menu and restores focus to trigger button
+    emitMenuKey("Escape");
+    expect(popovers.isOpen("studio3d-engine-popover")).toBe(false);
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    expect(activeEl).toBe(trigger);
+    expect(focusLog.at(-1)).toBe(trigger);
   });
 });

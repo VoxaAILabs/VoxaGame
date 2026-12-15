@@ -1,9 +1,19 @@
-import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { it, expect, vi } from "vitest";
-import { BlenderAssetJobOrderSchema } from "@pressmake/protocol";
+import {
+  BlenderAssetJobOrderSchema,
+  BlenderSourceProvenanceSchema,
+  isOfflineArtSourcePath,
+  type BlenderAssetExecutor,
+  type BlenderAssetJobReceipt,
+  type BlenderCapabilityReport,
+} from "@pressmake/protocol";
 import { sha256Hex } from "@pressmake/protocol/node";
+import { generateProceduralGlbBuffer } from "@pressmake/core";
+import { StudioHost } from "../index.js";
+import { makePassingPlaytest } from "../session/handoff-playtest.fixture.js";
 import { createStagedAssetProducer } from "./creation-job-ops.js";
 import type { OpenProjectSession, StudioHostOpsContext } from "./types.js";
 
@@ -43,4 +53,180 @@ it.each(["cancel", "session", "edit"])("quarantines a late private asset after %
     expect(await readdir(canonicalWorkspaceDir)).toEqual([]);
     expect((await readdir(workspace)).sort()).toEqual(["create.py", "params.json"]);
   } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+it("retains verified Blender source script, pinned inputs, raw/LOD hashes, and provenance.json under offline art-source/ on staged adoption", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "vx-blender-prov-"));
+  const targetDir = path.join(root, "game");
+  const glbBytes = generateProceduralGlbBuffer({ preset: "crate", scale: 1.2 }).glbBuffer;
+  const rawGlbBytes = generateProceduralGlbBuffer({ preset: "crate", scale: 1.3 }).glbBuffer;
+  const rawBlendBytes = Buffer.from("BLENDER-v305fake-blend-payload");
+  const capability: BlenderCapabilityReport = {
+    available: true,
+    version: "5.3",
+    sandboxMode: "os-sandbox-verified",
+    gltfExporterAvailable: true,
+    verificationStatus: "verified",
+    supportedRecipes: ["hero-sports-car-lod0"],
+    defaultWallClockSec: 120,
+    maxConcurrency: 1,
+    sandboxVerification: {
+      engine: "macos-seatbelt",
+      verifiedAtIso: new Date().toISOString(),
+      platform: "darwin",
+      denyHomeRead: true,
+      denyNetwork: true,
+      denySubprocess: true,
+      writeScopedToOutput: true,
+    },
+  };
+  const blenderExecutor: BlenderAssetExecutor = {
+    async probeCapabilities() { return capability; },
+    async runAssetJob(order, ctx) {
+      const outAbs = path.join(ctx.workspaceDir, ctx.outputRelDir);
+      await mkdir(outAbs, { recursive: true });
+      const lod0Rel = `${ctx.outputRelDir}/${order.slotId}_lod0.glb`;
+      const rawGlbRel = `${ctx.outputRelDir}/${order.slotId}_raw.glb`;
+      const rawBlendRel = `${ctx.outputRelDir}/${order.slotId}.blend`;
+      await writeFile(path.join(ctx.workspaceDir, lod0Rel), glbBytes);
+      await writeFile(path.join(ctx.workspaceDir, rawGlbRel), rawGlbBytes);
+      await writeFile(path.join(ctx.workspaceDir, rawBlendRel), rawBlendBytes);
+      return {
+        receiptVersion: 1,
+        jobKey: sha256Hex(order.jobId + order.slotId),
+        jobId: order.jobId,
+        slotId: order.slotId,
+        status: "completed",
+        mode: order.mode,
+        sandboxMode: "os-sandbox-verified",
+        originMode: order.originMode,
+        blenderVersion: "5.3",
+        platform: "darwin",
+        seed: order.seed,
+        optimizerVersion: "test-opt-1",
+        rawGlbRelPath: rawGlbRel,
+        rawBlendRelPath: rawBlendRel,
+        lodEntries: [{
+          slotId: order.slotId,
+          archetype: "landmark-prop",
+          lodTier: "near-0-30m",
+          glbRelPath: lod0Rel,
+          glbSha256Hex: sha256Hex(glbBytes),
+          textureHashes: {},
+          boundsMeters: { min: [-0.5, 0, -0.5], max: [0.5, 1, 0.5] },
+          pivot: [0, 0, 0],
+          triangleCount: 12,
+          materialCount: 1,
+          colliderKind: "box",
+          provenance: { track: "blender-managed", originMode: order.originMode, compilerVersion: "blender-asset-runner-v4+blender-5.3", seed: order.seed },
+        }],
+        totalBytes: glbBytes.byteLength + rawGlbBytes.byteLength + rawBlendBytes.byteLength,
+        validation: {
+          zeroExternalUris: true,
+          zeroSymlinkEscapes: true,
+          boundsFinite: true,
+          dracoVerified: false,
+          preservedNodeNames: order.preserveNodes ?? ["prop-crate"],
+          animationClipsVerified: true,
+          licenseProvenance: `pressmake-sandboxed-script:${(order.scriptSourceSha256 ?? "0".repeat(64)).slice(0, 16)}:strict-original`,
+        },
+        wallTimeMs: 12,
+        reusedFromCache: false,
+        warnings: [],
+        completedAtIso: new Date().toISOString(),
+      } satisfies BlenderAssetJobReceipt;
+    },
+  };
+
+  const host = new StudioHost({ playtest: makePassingPlaytest(), blenderExecutor });
+  try {
+    await host.createProject({ targetDir, name: "Prov Test", engineId: "three-3d", skeletonId: "reedlight-post", autoBootstrapV1: false });
+    const ctx = host["requireProject"]();
+    const opsCtx = host["opsCtx"];
+    const sync = ctx.ledger.getProjectSyncState(ctx.project.projectId)!;
+    const isolated = await ctx.store.createIsolatedStagingFromSourceRev(sync.baselineSourceRev!);
+    try {
+      const scriptText = [
+        "def build_crate():",
+        "    width = PM_PARAMS['width']",
+        "    bpy.ops.mesh.primitive_cube_add(size=width, location=(0, 0, width / 2))",
+        "    bpy.context.object.name = 'prop-crate'",
+        "build_crate()",
+      ].join("\n");
+      const inputPayload = Buffer.from(JSON.stringify({ trim: "gold" }));
+      await writeFile(path.join(isolated.stagingWorkspace, "author_crate.py"), scriptText, "utf8");
+      await writeFile(path.join(isolated.stagingWorkspace, "palette.json"), inputPayload);
+
+      const producer = createStagedAssetProducer({
+        host: opsCtx,
+        ctx,
+        workerEpoch: sync.workerEpoch,
+        expectedCasVersion: sync.casVersion,
+        ownsCandidate: () => true,
+      });
+
+      const job = await producer.produceAsset({
+        track: "blender-managed",
+        jobId: "job-crate-1",
+        scriptPath: "author_crate.py",
+        inputs: { palette: "palette.json" },
+        params: { width: 1.2 },
+        order: BlenderAssetJobOrderSchema.parse({
+          jobId: "job-crate-1",
+          slotId: "hero_crate",
+          mode: "sandboxed-script",
+          originMode: "strict-original",
+          seed: 77,
+          scriptSourceSha256: sha256Hex(scriptText),
+          preserveNodes: ["prop-crate"],
+        }),
+      }, isolated.stagingWorkspace);
+
+      expect(job.status).toBe("completed");
+      const stagedInfo = producer.staged.get("hero_crate");
+      expect(stagedInfo?.provenanceRelPath).toMatch(/^art-source\/blender-hero_crate\/v-[a-f0-9]{16}\/provenance\.json$/);
+      expect(isOfflineArtSourcePath(stagedInfo!.provenanceRelPath!)).toBe(true);
+
+      const provRaw = await readFile(path.join(isolated.stagingWorkspace, stagedInfo!.provenanceRelPath!), "utf8");
+      expect(sha256Hex(provRaw)).toBe(stagedInfo!.provenanceSha256Hex);
+      const prov = BlenderSourceProvenanceSchema.parse(JSON.parse(provRaw));
+      expect(prov.origin).toBe("blender");
+      expect(prov.seed).toBe(77);
+      expect(prov.scriptRelPath).toBeTruthy();
+      expect(isOfflineArtSourcePath(prov.scriptRelPath!)).toBe(true);
+      expect(await readFile(path.join(isolated.stagingWorkspace, prov.scriptRelPath!), "utf8")).toBe(scriptText);
+      expect(prov.scriptSourceSha256).toBe(sha256Hex(scriptText));
+      expect(prov.params.actual).toEqual({ width: 1.2 });
+      expect(prov.params.editable?.width).toMatchObject({ type: "number", value: 1.2 });
+      expect(prov.inputs).toHaveLength(1);
+      expect(isOfflineArtSourcePath(prov.inputs[0]!.relPath)).toBe(true);
+      expect(prov.inputs[0]!.sha256Hex).toBe(sha256Hex(inputPayload));
+      expect(await readFile(path.join(isolated.stagingWorkspace, prov.inputs[0]!.relPath))).toEqual(inputPayload);
+      expect(prov.artifacts.primaryGlbSha256Hex).toBe(sha256Hex(glbBytes));
+      expect(prov.artifacts.rawGlbSha256Hex).toBe(sha256Hex(rawGlbBytes));
+      expect(prov.artifacts.rawBlendSha256Hex).toBe(sha256Hex(rawBlendBytes));
+      expect(prov.preserveNodes).toContain("prop-crate");
+
+      expect(stagedInfo?.scriptPath).toBe("author_crate.py");
+      expect(await readdir(targetDir)).not.toContain("art-source");
+      expect(ctx.assetProductionJobs!.getPersistedRecords().find(r => r.jobKey === job.jobKey)?.adopted).toBe(false);
+      // Both the editable script and the retained source must match the job.
+      await expect(producer.checkStagedAssets(isolated.stagingWorkspace)).resolves.toBeUndefined();
+      for (const rel of ["author_crate.py", prov.scriptRelPath!, prov.inputs[0]!.relPath, prov.artifacts.rawBlendRelPath!]) {
+        const file = path.join(isolated.stagingWorkspace, rel);
+        const original = await readFile(file);
+        await writeFile(file, "changed");
+        await expect(producer.checkStagedAssets(isolated.stagingWorkspace)).rejects.toThrow(/source changed|provenance changed/i);
+        await writeFile(file, original);
+      }
+      await expect(producer.checkStagedAssets(isolated.stagingWorkspace)).resolves.toBeUndefined();
+      await writeFile(path.join(isolated.stagingWorkspace, stagedInfo!.provenanceRelPath!), provRaw + " ");
+      await expect(producer.checkStagedAssets(isolated.stagingWorkspace)).rejects.toThrow(/provenance changed/i);
+    } finally {
+      await isolated.cleanup();
+    }
+  } finally {
+    await host.close();
+    await rm(root, { recursive: true, force: true });
+  }
 });

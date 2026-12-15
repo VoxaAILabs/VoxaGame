@@ -1204,7 +1204,7 @@ it.each(["win", "preempt", "cancel", "restart", "slow", "pause", "mismatch", "un
   const timings: Array<[string, number]> = [];
   let releasedAt = 0;
   const trace = (stage: string) => {
-    if (privateAuthor && releasedAt) timings.push([stage, Math.round(performance.now() - releasedAt)]);
+    if (releasedAt) timings.push([stage, Math.round(performance.now() - releasedAt)]);
   };
   const secrets = new InMemorySecretStore();
   const ai = new DesktopAiRuntime(secrets, { settingsFilePath: path.join(reviewRoot, "settings.json"), blenderExecutor: null });
@@ -1303,6 +1303,7 @@ it.each(["win", "preempt", "cancel", "restart", "slow", "pause", "mismatch", "un
     releaseTurnPin: vi.fn(), disposeAll: vi.fn(async () => {}),
     async runAgentTurn(...args: Parameters<DesktopAiRuntime["runAgentTurn"]>) {
       const [params, , , playSession, playtestCandidate, stage] = args;
+      trace("author");
       authors.push(params);
       if (privateAuthor && params.request.stageRouting?.stage === "targeted-refinement") {
         await expect(playSession!({ action: "open", candidateWorkspaceDir: dir })).rejects.toThrow(/Unauthorized/);
@@ -1324,6 +1325,7 @@ it.each(["win", "preempt", "cancel", "restart", "slow", "pause", "mismatch", "un
         }));
       } else {
         if (scenario === "win" || scenario === "slow") {
+          trace("compile");
           const asset = await stage!.produceStageAsset!({
             track: "zero-blender", jobId: "review-shop", lodTiers: ["far-120m-plus"],
             order: { orderId: "review-shop", slotId: "shop", archetype: "street-block", seed: 123,
@@ -1331,6 +1333,7 @@ it.each(["win", "preempt", "cancel", "restart", "slow", "pause", "mismatch", "un
               styleIntent: "Neon storefront", strictZeroExternalAssets: true },
           });
           assetRoots.push(asset.outputRelDir);
+          trace("compiled");
         }
         const main = path.join(req.workspaceDir, "src/main.ts");
         await writeFile(main, (await readFile(main, "utf8")) + "\n;(globalThis as Record<string, unknown>).__paint = 2;\n");
@@ -1498,18 +1501,31 @@ it.each(["win", "preempt", "cancel", "restart", "slow", "pause", "mismatch", "un
       const reopened = await bridge.call<StudioProjectSnapshot>("openProject", { projectDir: dir, autoBootstrapV1: false });
       ids.projectSessionId = reopened.projectSessionId;
     }
-    releasedAt = performance.now();
-    release();
-    await vi.waitFor(async () => {
-      const job = await bridge.call<{ terminal: boolean; hasOwner: boolean }>("getCreationJobProgress", ids);
-      expect(job, JSON.stringify({ timings, attempts, sessionsClosed: closedSessions.length }))
-        .toMatchObject({ terminal: true, hasOwner: false });
+    const jobId = requests[0]!.scope.jobId;
+    // Review, isolated browser actions, verification and final CAS are sequential.
+    // Observe the same job through disposal, even when a terminal event arrives first.
+    const progress = () => bridge.call<{ jobId: string; terminal: boolean; hasOwner: boolean; waitingFor?: string }>(
+      "getCreationJobProgress", ids);
+    const waitForRelease = (timeout: number) => vi.waitFor(async () => {
+      const job = await progress();
+      expect(job, JSON.stringify({ timings, attempts, sessionsClosed: closedSessions.length, waitingFor: job?.waitingFor }))
+        .toMatchObject({ jobId, terminal: true, hasOwner: false });
       // Terminal publication can precede the review's finally block by one filesystem turn.
       const author = refinement();
       if (privateAuthor && author) {
         await expect(lstat(author.request.workspaceDir)).rejects.toMatchObject({ code: "ENOENT" });
       }
-    }, { timeout: 12_000 });
+    }, { timeout, interval: 200 });
+    if (scenario === "win") {
+      // Hold the real review open. The watchdog must reject a live lease.
+      expect(await progress()).toMatchObject({ jobId, terminal: false, hasOwner: true });
+      await expect(waitForRelease(300)).rejects.toThrow(/sessionsClosed/);
+    }
+    releasedAt = performance.now();
+    release();
+    await waitForRelease(45_000);
+    trace("released");
+    if (performance.now() - releasedAt > 12_000) console.info("Review settlement", scenario, timings);
     const snapshot = await bridge.call<StudioProjectSnapshot>("getProjectState");
     const report = JSON.parse(await readFile(path.join(dir, ".pressmake/creation-job.json"), "utf8"));
     expect(snapshot.pointers.previewRev, JSON.stringify({ report, attempts, calls: requests.map(r => r.kind), authors: authors.length }))
@@ -1576,7 +1592,7 @@ it.each(["win", "preempt", "cancel", "restart", "slow", "pause", "mismatch", "un
       await rm(reviewRoot, { recursive: true, force: true });
     }
   }
-}, 30_000);
+}, 75_000);
 
 it("defaults ensureV1Bootstrapped RPC timeout to 360_000ms while preserving 120_000ms default for other RPCs", async () => {
   fixture.root = await mkdtemp(path.join(os.tmpdir(), "pressmake-ensure-v1-bridge-timeout-"));

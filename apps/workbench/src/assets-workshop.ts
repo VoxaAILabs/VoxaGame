@@ -30,7 +30,6 @@ import {
   partitionStudio3dFiles,
   pickDefaultStudio3dSelection,
 } from "./workshop/studio3d-models.js";
-import { VOXA3D_DESKTOP_PROMO_URL, openVoxa3dExternal } from "./voxa3d-promo.js";
 import {
   formatAudioDuration,
   formatSlotImageErrorZh,
@@ -149,8 +148,9 @@ export function createAssetsWorkshop(context: AssetsWorkshopContext) {
     handleAi3d: (resume, taskLabelOverride) => mediaTasks.handleAi3d(resume, taskLabelOverride),
     onModelSceneLoaded: (model) => local3d?.handleSceneLoaded(model),
     onModelSceneError: (model, err) => local3d?.handleSceneError(model, err),
-    onWorkspaceGlbSelected: (file) => local3d?.handleWorkspaceModelSelected(file.path),
+    onWorkspaceGlbSelected: (file, meta) => local3d?.handleWorkspaceModelSelected(file.path, meta),
     getLocal3dShelfEntry: () => local3d?.getShelfEntry() ?? null,
+    getLocal3dShelfEntries: () => local3d?.getShelfEntries() ?? [],
     hasUnsavedLocal3dPreview: () => local3d?.hasUnsavedPreview() ?? false,
   });
 
@@ -187,19 +187,33 @@ export function createAssetsWorkshop(context: AssetsWorkshopContext) {
       triggerId: "btn-studio3d-import-local",
       onOpen: () => dom.blenderInputPath.focus(),
     },
+    {
+      popoverId: "studio3d-more-popover",
+      triggerId: "btn-studio3d-more",
+      isMenu: true,
+    },
+    {
+      popoverId: "studio3d-preview-more-popover",
+      triggerId: "btn-local3d-preview-more",
+      isMenu: true,
+    },
+    {
+      popoverId: "studio3d-engine-popover",
+      triggerId: "ai-3d-cap-badge",
+      isMenu: true,
+      anchorToTrigger: true,
+      onOpen: () => {
+        local3d?.render();
+        if (local3dSupported) {
+          const caps = local3d?.getCapabilities();
+          if (!caps || caps.reasonCode === "probing") {
+            void local3d?.refreshCapabilities(true);
+          }
+        }
+      },
+    },
     ...(local3dSupported
       ? [
-          {
-            popoverId: "studio3d-engine-popover" as const,
-            triggerId: "ai-3d-cap-badge",
-            onOpen: () => {
-              local3d?.render();
-              const caps = local3d?.getCapabilities();
-              if (!caps || caps.reasonCode === "probing") {
-                void local3d?.refreshCapabilities(true);
-              }
-            },
-          },
           {
             popoverId: "studio3d-local3d-params-popover" as const,
             triggerId: "btn-local3d-params",
@@ -219,11 +233,23 @@ export function createAssetsWorkshop(context: AssetsWorkshopContext) {
     refreshWorkspaceMediaSection,
     closeStudio3dPopovers: () => studio3dPopovers.close(),
     isLocal3dEngineActive: () => local3d?.isLocalEngineActive() ?? false,
+    isLocal3dEditing: () => local3d?.isEditing() ?? false,
     isLocal3dBusy: () => local3d?.isBusy() ?? false,
     getLocal3dPromptMaxChars: () => local3d?.getPromptMaxChars() ?? 8000,
     onAi3dCategoryChanged: () => local3d?.handleCategoryChanged(),
     onAi3dReferenceChanged: () => local3d?.render(),
   });
+
+  const submit3dGenerate = () => {
+    if (local3d?.checkReferentialGuardBeforeSubmit() === "blocked") {
+      return;
+    }
+    if (local3d?.isLocalEngineActive()) {
+      void local3d.handleGenerateSubmit();
+    } else {
+      void mediaTasks.handleAi3d(false);
+    }
+  };
 
   local3d = createLocal3dWorkshopController(context, localState, {
     getCloudCapabilities: () => context.settings.getEffectiveMediaCapabilities(),
@@ -237,7 +263,8 @@ export function createAssetsWorkshop(context: AssetsWorkshopContext) {
     clearInlineStudio3dViewport: () => studio3dStage.clearInlineStudio3dViewport(),
     renderStudio3dShelf: () => studio3dStage.renderStudio3dShelf(),
     syncStudio3dViewportControls: () => studio3dStage.syncStudio3dViewportControls(),
-    closeStudio3dPopovers: (id) => studio3dPopovers.close(id),
+    closeStudio3dPopovers: (id, opts) => studio3dPopovers.close(id, opts),
+    openStudio3dPopover: (id) => studio3dPopovers.open(id),
     toggleStudio3dPopover: (id) => studio3dPopovers.toggle(id),
     isStudio3dPopoverOpen: (id) => studio3dPopovers.isOpen(id),
     refreshWorkspaceMediaSection,
@@ -245,6 +272,17 @@ export function createAssetsWorkshop(context: AssetsWorkshopContext) {
     renderAssetsPanel,
     syncAi3dPromptLimit: () => {
       mediaTasks.syncAi3dPromptLimit();
+    },
+    insertInstructionIntoComposer,
+    submitViaActiveCreateEngine: () => submit3dGenerate(),
+    restoreWorkspaceModel: async (relPath) => {
+      const matched = localState.workspaceGlbFiles.find((f) => f.path === relPath);
+      if (matched) {
+        await studio3dStage.selectWorkspaceGlbFile(matched, { userInitiated: false });
+      } else {
+        localState.studio3dSelectedKey = null;
+        studio3dStage.clearInlineStudio3dViewport();
+      }
     },
   });
 
@@ -528,7 +566,7 @@ export function createAssetsWorkshop(context: AssetsWorkshopContext) {
         hasActiveModel: Boolean(localState.studio3dActiveModel || localState.studio3dLargeGuardFile),
       });
       if (autoSelectFile) {
-        void studio3dStage.selectWorkspaceGlbFile(autoSelectFile);
+        void studio3dStage.selectWorkspaceGlbFile(autoSelectFile, { userInitiated: false });
       } else if (
         gameModels.length === 0 &&
         localState.studio3dSelectedKey?.startsWith("file:") &&
@@ -1059,8 +1097,10 @@ export function createAssetsWorkshop(context: AssetsWorkshopContext) {
     studio3dPopovers.bind();
     document.getElementById("btn-studio3d-spin")?.addEventListener("click", () => {
       studio3dStage.toggleInlineAutoSpin();
+      studio3dPopovers.close("studio3d-more-popover", { restoreFocus: true });
     });
     document.getElementById("btn-studio3d-fullscreen")?.addEventListener("click", () => {
+      studio3dPopovers.close("studio3d-more-popover");
       const active = localState.studio3dActiveModel;
       if (!active) return;
       const telemetryText = document.getElementById("studio3d-telemetry")?.textContent ?? active.metaFallback ?? "";
@@ -1114,34 +1154,11 @@ export function createAssetsWorkshop(context: AssetsWorkshopContext) {
     dom.aiAudioCapBadge.addEventListener("click", () => {
       void context.settings.openAiSettingsModal("providers", undefined, { providerFilter: "audio" });
     });
-    if (!local3d?.isSupported()) {
-      dom.ai3dCapBadge.addEventListener("click", () => {
-        void context.settings.openAiSettingsModal("providers", undefined, { providerFilter: "model3d" });
-      });
-    }
     local3d?.bindEvents();
-    const submit3dGenerate = () => {
-      if (local3d?.isLocalEngineActive()) {
-        void local3d.handleGenerateSubmit();
-      } else {
-        void mediaTasks.handleAi3d(false);
-      }
-    };
-    if (typeof document !== "undefined" && typeof document.getElementById === "function") {
-      document.getElementById("btn-studio3d-voxa-config")?.addEventListener("click", () => {
-        void context.settings.openAiSettingsModal("providers", undefined, {
-          providerFilter: "model3d",
-          expandProviderId: "voxa3d",
-        });
-      });
-      for (const extId of ["link-studio3d-voxa-visit", "studio3d-voxa-powered"]) {
-        document.getElementById(extId)?.addEventListener("click", (ev) => {
-          ev.preventDefault();
-          openVoxa3dExternal(desktop, VOXA3D_DESKTOP_PROMO_URL);
-        });
-      }
-    }
-    dom.ai3dPromptInput.addEventListener("input", () => mediaTasks.syncAi3dPromptLimit());
+    dom.ai3dPromptInput.addEventListener("input", () => {
+      local3d?.handlePromptInputEdited();
+      mediaTasks.syncAi3dPromptLimit();
+    });
     dom.ai3dPromptInput.addEventListener("keydown", (ev) => {
       if (ev.key === "Enter" && !ev.isComposing && !ev.shiftKey) {
         ev.preventDefault();

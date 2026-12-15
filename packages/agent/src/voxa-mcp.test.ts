@@ -2,7 +2,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { AiSettingsSchema, MAX_VOXA_PROMPT_CHARS } from "@pressmake/protocol";
+import { AiSettingsSchema, CANONICAL_HUMANOID_TPOSE_CLAUSE, MAX_VOXA_PROMPT_CHARS } from "@pressmake/protocol";
 import {
   encodePngRgba,
   generateProceduralGlbBuffer,
@@ -30,8 +30,10 @@ import {
 } from "./index.js";
 import {
   CANONICAL_ARTICULATED_VEHICLE_CLAUSE,
+  CANONICAL_ARTICULATED_VEHICLE_PRESERVE_WHEELS_CLAUSE,
   composeVoxaArticulatedVehiclePrompt,
   MAX_VOXA_VEHICLE_PROMPT_CHARS,
+  prepareVoxaHumanoidTextRequest,
   prepareVoxaVehicleRequest,
   VOXA_VEHICLE_ARTICULATION_PROMPT_VERSION,
 } from "./voxa-mcp.js";
@@ -1352,5 +1354,99 @@ describe("Voxa 3D MCP adapter (voxa-mcp.ts)", () => {
     expect(imgCall.args.image_id).toBe("img_f1_ref");
     // Voxa3D MCP `image_to_3d` rejects unexpected additional property `prompt` at runtime.
     expect(imgCall.args).not.toHaveProperty("prompt");
+  });
+
+  it("never injects 4-wheel, T-pose, or no-base clauses for preserve_shape / preserve_wheel_count and deduplicates short T-pose clauses", async () => {
+    // 1. preserve_wheel_count (6-wheel / motorcycle) uses wheel-count-preserving clause instead of 4-wheel clause
+    const sixWheeler = composeVoxaArticulatedVehiclePrompt({
+      prompt: "六轮重型越野车，带防滚架",
+      wheelPolicy: "preserve_wheel_count",
+    });
+    expect(sixWheeler.vehicleClauseApplied).toBe(true);
+    expect(sixWheeler.wheelPolicy).toBe("preserve_wheel_count");
+    expect(sixWheeler.prompt).not.toContain(CANONICAL_ARTICULATED_VEHICLE_CLAUSE);
+    expect(sixWheeler.prompt).not.toMatch(/four\s+complete\s+wheels/i);
+    expect(sixWheeler.prompt).toContain(CANONICAL_ARTICULATED_VEHICLE_PRESERVE_WHEELS_CLAUSE);
+    expect(composeVoxaArticulatedVehiclePrompt({ prompt: sixWheeler.prompt, wheelPolicy: "preserve_wheel_count" }).prompt).toBe(
+      sixWheeler.prompt,
+    );
+
+    // Auto wheelPolicy detection when caller omits explicit wheelPolicy on a motorcycle prompt
+    const moto = composeVoxaArticulatedVehiclePrompt({ prompt: "Cyberpunk street motorcycle" });
+    expect(moto.wheelPolicy).toBe("preserve_wheel_count");
+    expect(moto.prompt).not.toContain(CANONICAL_ARTICULATED_VEHICLE_CLAUSE);
+
+    // 2. preserveBaseOrShape=true suppresses BOTH vehicle and humanoid structural injections
+    const preserveVehicleReq = {
+      idempotencyKey: "preserve-keychain-1",
+      providerAccountId: "default",
+      prompt: "racing car keychain",
+      mode: "text-to-3d" as const,
+      assetProfile: "articulated-vehicle" as const,
+      preserveBaseOrShape: true,
+      texture: true,
+      pbr: true,
+      rig: false,
+    };
+    expect(prepareVoxaVehicleRequest(preserveVehicleReq)).toBe(preserveVehicleReq);
+
+    const preserveStatueReq = {
+      idempotencyKey: "preserve-statue-1",
+      providerAccountId: "default",
+      prompt: "机器人雕像，双臂抱胸，带石座",
+      mode: "text-to-3d" as const,
+      assetProfile: "animated-humanoid" as const,
+      preserveBaseOrShape: true,
+      texture: true,
+      pbr: true,
+      rig: false,
+    };
+    expect(prepareVoxaHumanoidTextRequest(preserveStatueReq)).toBe(preserveStatueReq);
+
+    // 3. Redundant short frontend T-pose clause is stripped so canonical T-pose appears exactly once
+    const dedupHumanoid = prepareVoxaHumanoidTextRequest({
+      idempotencyKey: "dedup-tpose-1",
+      providerAccountId: "default",
+      prompt: "Chibi human kart driver, natural upright T-pose facing forward",
+      mode: "text-to-3d",
+      assetProfile: "animated-humanoid",
+      texture: true,
+      pbr: true,
+      rig: false,
+    });
+    expect(dedupHumanoid.prompt).toContain(CANONICAL_HUMANOID_TPOSE_CLAUSE);
+    expect(dedupHumanoid.prompt.toLowerCase()).not.toContain("natural upright t-pose");
+    expect(dedupHumanoid.prompt.match(/t-pose/gi)?.length).toBe(1);
+
+    // 4. Over-budget vehicle prompt fails fast instead of silently truncating user text
+    expect(() =>
+      prepareVoxaVehicleRequest({
+        idempotencyKey: "overbudget-car-1",
+        providerAccountId: "default",
+        prompt: "Red Formula 1 racing car with aero package ".repeat(55),
+        mode: "text-to-3d",
+        assetProfile: "articulated-vehicle",
+        texture: true,
+        pbr: true,
+        rig: false,
+      }),
+    ).toThrow(Model3dProviderError);
+
+    // 5. submitVoxaMcpModel3dJob sends exact unmodified prompt when preserveBaseOrShape=true
+    const seenPrompts: string[] = [];
+    const fetchImpl: typeof fetch = vi.fn(async (_input, init) => {
+      const rpc = JSON.parse(String(init?.body ?? "{}")) as {
+        id: number;
+        params: { name: string; arguments: Record<string, unknown> };
+      };
+      if (rpc.params.name === "text_to_3d") {
+        seenPrompts.push(String(rpc.params.arguments.prompt ?? ""));
+      }
+      return mcpJsonResponse(rpc.id, mcpToolResult({ id: `task_preserve_${seenPrompts.length}`, status: "PENDING" }));
+    });
+    const cfg = { protocol: "voxa-3d-mcp" as const, providerId: "voxa3d", apiKey: "vx_test_preserve", fetchImpl };
+    await submitVoxaMcpModel3dJob(cfg, preserveStatueReq);
+    await submitVoxaMcpModel3dJob(cfg, preserveVehicleReq);
+    expect(seenPrompts).toEqual(["机器人雕像，双臂抱胸，带石座", "racing car keychain"]);
   });
 });

@@ -5,6 +5,14 @@ import {
   Model3dAdapterProtocolSchema,
 } from "./agent.js";
 import { decodedBase64ByteLength, isValidSha256Hex } from "./codec.js";
+import {
+  Model3dAssetCategorySchema,
+  Model3dAssetStructureSchema,
+  Model3dIntentManualOverrideSchema,
+  Model3dWheelPolicySchema,
+  type Model3dWheelPolicy,
+  type Resolved3dAssetIntent,
+} from "./model-3d-intent.js";
 
 /** PressMake's text-to-3D Voxa submission budget. Image input is a separate route. */
 export const MAX_VOXA_PROMPT_CHARS = 2000;
@@ -29,31 +37,209 @@ export const CANONICAL_HUMANOID_TPOSE_CLAUSE =
 export const CANONICAL_ARTICULATED_VEHICLE_CLAUSE =
   "Single vehicle, front facing -Z, no base or loose extra parts. Four complete wheels symmetrically mounted at axle positions, each centered on its rotation pivot with clear gaps between tire outer edges and wheel arches or chassis.";
 
-/**
- * Computes the user-available base prompt character budget after reserving any
- * canonical profile clause (humanoid pose or articulated vehicle) appended inside `maxChars`.
- */
-export function getModel3dUserPromptBudget(input: {
+export const CANONICAL_ARTICULATED_VEHICLE_PRESERVE_WHEELS_CLAUSE =
+  "Single vehicle, front facing -Z, no base or loose extra parts. Keep the exact described wheel count, with each wheel complete, centered on its rotation pivot, and clearly separated from wheel arches, fenders, or chassis.";
+
+export type Model3dPromptAppliedClauseKind =
+  | "none"
+  | "humanoid-tpose"
+  | "humanoid-apose"
+  | "vehicle-four-wheels"
+  | "vehicle-preserve-wheels";
+
+export interface Model3dPromptBudgetInput {
+  readonly prompt?: string;
   readonly mode?: "text-to-3d" | "image-to-3d";
   readonly assetProfile?: GlbRuntimeProfile;
   readonly posePreset?: HumanoidPosePreset;
   readonly poseEncodingVersion?: string;
   readonly maxChars?: number;
   readonly includeVehicleClause?: boolean;
-}): number {
-  const maxChars = input.maxChars ?? MAX_VOXA_PROMPT_CHARS;
-  if (input.mode === "image-to-3d") return maxChars;
-  if (input.assetProfile === "animated-humanoid") {
-    const isV1 = input.poseEncodingVersion === "humanoid-pose-v1";
+  readonly preserveBaseOrShape?: boolean;
+  readonly wheelPolicy?: Model3dWheelPolicy;
+  readonly intent?: Resolved3dAssetIntent;
+}
+
+export interface Model3dPromptBudgetBreakdown {
+  readonly maxChars: number;
+  readonly reservedClauseChars: number;
+  readonly userPromptBudget: number;
+  readonly currentPromptChars: number;
+  readonly remainingChars: number;
+  readonly overBudgetBy: number;
+  readonly exceedsBudget: boolean;
+  readonly appliedClauseKind: Model3dPromptAppliedClauseKind;
+  readonly clause: string;
+}
+
+/**
+ * Redundant short pose phrases (e.g. workbench chip `"natural upright T-pose facing forward"`)
+ * stripped when synthesizing the canonical humanoid pose clause from a single source.
+ */
+const REDUNDANT_SHORT_HUMANOID_POSE_RE =
+  /(?:^|[,，;；]\s*|\s+)(?:natural\s+(?:upright|standing)\s+(?:t-?pose|a-?pose)(?:\s+facing\s+forward)?|symmetric\s+(?:frontal\s+)?(?:t-?pose|a-?pose)(?:\s+facing\s+forward)?)(?=$|[,，;；.\s])/gi;
+
+/**
+ * Short `"no base / no pedestal / no stand"` boilerplate stripped from optional padding
+ * whenever `preserveBaseOrShape === true`.
+ */
+const CONFLICTING_NO_BASE_PADDING_RE =
+  /(?:^|[,，;；]\s*|\s+)(?:no\s+base(?:\s*,\s*no\s+pedestal(?:\s*,\s*no\s+stand)?)?|no\s+pedestal|no\s+stand|without\s+(?:a\s+)?(?:base|pedestal|stand)|不要底座|无底座|不带底座)(?=$|[,，;；.\s])/gi;
+
+const REDUNDANT_SHORT_VEHICLE_CLAUSE_RE =
+  /(?:^|[,，;；]\s*|\s+)(?:four\s+(?:complete|independent|detached|well-separated)\s+wheels(?:\s+at\s+axle\s+positions)?)(?=$|[,，;；.\s])/gi;
+
+function cleanupPromptPunctuation(text: string): string {
+  return text
+    .replace(/\s+/g, " ")
+    .replace(/\s*([,，;；])\s*([,，;；])+/g, "$1")
+    .replace(/^[,，;；\s]+|[,，;；\s]+$/g, "")
+    .trim();
+}
+
+function stripRedundantStructuralClauses(
+  rawPrompt: string,
+  clauseKind: Model3dPromptAppliedClauseKind,
+): string {
+  let base = rawPrompt
+    .replaceAll(CANONICAL_HUMANOID_APOSE_CLAUSE, " ")
+    .replaceAll(CANONICAL_HUMANOID_TPOSE_CLAUSE, " ")
+    .replaceAll(CANONICAL_HUMANOID_TPOSE_CLAUSE_V1, " ")
+    .replaceAll(CANONICAL_ARTICULATED_VEHICLE_CLAUSE, " ")
+    .replaceAll(CANONICAL_ARTICULATED_VEHICLE_PRESERVE_WHEELS_CLAUSE, " ");
+
+  if (clauseKind === "humanoid-tpose" || clauseKind === "humanoid-apose") {
+    base = base.replace(REDUNDANT_SHORT_HUMANOID_POSE_RE, " ");
+  } else if (clauseKind === "vehicle-four-wheels" || clauseKind === "vehicle-preserve-wheels") {
+    base = base.replace(REDUNDANT_SHORT_VEHICLE_CLAUSE_RE, " ");
+  }
+
+  return cleanupPromptPunctuation(base);
+}
+
+interface SelectedCanonicalClause {
+  readonly clause: string;
+  readonly clauseKind: Model3dPromptAppliedClauseKind;
+  readonly posePreset?: HumanoidPosePreset;
+  readonly poseEncodingVersion?: string;
+  readonly wheelPolicy?: Model3dWheelPolicy;
+}
+
+function selectCanonicalStructuralClause(input: {
+  readonly rawPrompt?: string;
+  readonly mode?: "text-to-3d" | "image-to-3d";
+  readonly assetProfile?: GlbRuntimeProfile;
+  readonly posePreset?: HumanoidPosePreset;
+  readonly poseEncodingVersion?: string;
+  readonly includeVehicleClause?: boolean;
+  readonly preserveBaseOrShape?: boolean;
+  readonly wheelPolicy?: Model3dWheelPolicy;
+  readonly intent?: Resolved3dAssetIntent;
+}): SelectedCanonicalClause {
+  const mode = input.mode ?? "text-to-3d";
+  const preserveBaseOrShape =
+    input.preserveBaseOrShape ?? input.intent?.preserveBaseOrShape ?? false;
+  if (mode === "image-to-3d" || preserveBaseOrShape) {
+    return { clause: "", clauseKind: "none" };
+  }
+
+  const assetProfile = input.assetProfile ?? input.intent?.assetProfile;
+  if (assetProfile === "animated-humanoid" && input.intent?.pose !== "none") {
+    const encodingVersion = input.poseEncodingVersion ?? VOXA_HUMANOID_POSE_PROMPT_VERSION;
+    const isV1 = encodingVersion === "humanoid-pose-v1";
     const tposeClause = isV1 ? CANONICAL_HUMANOID_TPOSE_CLAUSE_V1 : CANONICAL_HUMANOID_TPOSE_CLAUSE;
-    const posePreset: HumanoidPosePreset = input.posePreset ?? (isV1 ? "a-pose" : "t-pose");
+    const rawBase = input.rawPrompt ?? "";
+    const posePreset: HumanoidPosePreset =
+      input.posePreset ??
+      (isV1
+        ? (rawBase.includes(CANONICAL_HUMANOID_TPOSE_CLAUSE_V1) ? "t-pose" : "a-pose")
+        : (rawBase.includes(CANONICAL_HUMANOID_APOSE_CLAUSE) && !rawBase.includes(CANONICAL_HUMANOID_TPOSE_CLAUSE)
+            ? "a-pose"
+            : "t-pose"));
     const clause = posePreset === "t-pose" ? tposeClause : CANONICAL_HUMANOID_APOSE_CLAUSE;
-    return Math.max(0, maxChars - clause.length - 1);
+    return {
+      clause,
+      clauseKind: posePreset === "t-pose" ? "humanoid-tpose" : "humanoid-apose",
+      posePreset,
+      poseEncodingVersion: encodingVersion,
+    };
   }
-  if (input.includeVehicleClause && input.assetProfile === "articulated-vehicle") {
-    return Math.max(0, maxChars - CANONICAL_ARTICULATED_VEHICLE_CLAUSE.length - 1);
+
+  const shouldIncludeVehicle =
+    input.includeVehicleClause ??
+    (input.intent !== undefined && input.intent.structure === "articulated-wheels");
+  if (shouldIncludeVehicle && assetProfile === "articulated-vehicle") {
+    const wheelPolicy: Model3dWheelPolicy =
+      input.wheelPolicy ?? input.intent?.wheelPolicy ?? "four_detached";
+    if (wheelPolicy === "none") {
+      return { clause: "", clauseKind: "none", wheelPolicy };
+    }
+    if (wheelPolicy === "preserve_wheel_count") {
+      return {
+        clause: CANONICAL_ARTICULATED_VEHICLE_PRESERVE_WHEELS_CLAUSE,
+        clauseKind: "vehicle-preserve-wheels",
+        wheelPolicy,
+      };
+    }
+    return {
+      clause: CANONICAL_ARTICULATED_VEHICLE_CLAUSE,
+      clauseKind: "vehicle-four-wheels",
+      wheelPolicy: "four_detached",
+    };
   }
-  return maxChars;
+
+  return { clause: "", clauseKind: "none" };
+}
+
+/**
+ * Computes the complete net character budget breakdown for a 3D prompt as intent or
+ * structural clauses change dynamically, without ever mutating or silently truncating
+ * the user's original prompt text.
+ */
+export function computeModel3dPromptBudget(
+  input: Model3dPromptBudgetInput = {},
+): Model3dPromptBudgetBreakdown {
+  const maxChars = input.maxChars ?? MAX_VOXA_PROMPT_CHARS;
+  const rawPrompt = (input.prompt ?? "").trim();
+  const selected = selectCanonicalStructuralClause({
+    rawPrompt,
+    ...(input.mode !== undefined ? { mode: input.mode } : {}),
+    ...(input.assetProfile !== undefined ? { assetProfile: input.assetProfile } : {}),
+    ...(input.posePreset !== undefined ? { posePreset: input.posePreset } : {}),
+    ...(input.poseEncodingVersion !== undefined ? { poseEncodingVersion: input.poseEncodingVersion } : {}),
+    ...(input.includeVehicleClause !== undefined ? { includeVehicleClause: input.includeVehicleClause } : {}),
+    ...(input.preserveBaseOrShape !== undefined ? { preserveBaseOrShape: input.preserveBaseOrShape } : {}),
+    ...(input.wheelPolicy !== undefined ? { wheelPolicy: input.wheelPolicy } : {}),
+    ...(input.intent !== undefined ? { intent: input.intent } : {}),
+  });
+  const reservedClauseChars = selected.clause.length > 0 ? selected.clause.length + 1 : 0;
+  const userPromptBudget = Math.max(0, maxChars - reservedClauseChars);
+  const cleanedPrompt = rawPrompt
+    ? stripRedundantStructuralClauses(rawPrompt, selected.clauseKind)
+    : "";
+  const currentPromptChars = cleanedPrompt.length;
+  const overBudgetBy = Math.max(0, currentPromptChars - userPromptBudget);
+  const remainingChars = Math.max(0, userPromptBudget - currentPromptChars);
+
+  return {
+    maxChars,
+    reservedClauseChars,
+    userPromptBudget,
+    currentPromptChars,
+    remainingChars,
+    overBudgetBy,
+    exceedsBudget: currentPromptChars > userPromptBudget,
+    appliedClauseKind: selected.clauseKind,
+    clause: selected.clause,
+  };
+}
+
+/**
+ * Computes the user-available base prompt character budget after reserving any
+ * canonical profile clause (humanoid pose or articulated vehicle) appended inside `maxChars`.
+ */
+export function getModel3dUserPromptBudget(input: Model3dPromptBudgetInput): number {
+  return computeModel3dPromptBudget(input).userPromptBudget;
 }
 
 export interface ComposeModel3dPromptInput {
@@ -64,6 +250,10 @@ export interface ComposeModel3dPromptInput {
   readonly poseEncodingVersion?: string;
   readonly optionalStylePadding?: string;
   readonly maxChars?: number;
+  readonly includeVehicleClause?: boolean;
+  readonly preserveBaseOrShape?: boolean;
+  readonly wheelPolicy?: Model3dWheelPolicy;
+  readonly intent?: Resolved3dAssetIntent;
 }
 
 export interface ComposeModel3dPromptResult {
@@ -71,6 +261,9 @@ export interface ComposeModel3dPromptResult {
   readonly poseClauseApplied: boolean;
   readonly posePreset?: HumanoidPosePreset;
   readonly poseEncodingVersion?: string;
+  readonly vehicleClauseApplied: boolean;
+  readonly vehiclePromptVersion?: string;
+  readonly wheelPolicy?: Model3dWheelPolicy;
   readonly droppedStylePadding: boolean;
   readonly truncatedBasePrompt: boolean;
   readonly conflicts: readonly string[];
@@ -105,22 +298,48 @@ function trimAtBoundary(text: string, maxUnits: number): string {
 }
 
 /**
- * Shared versioned 3D text prompt composition for Voxa and provider adapters.
- * - Injects the canonical T-pose (default) or explicit A-pose clause ONLY for `text-to-3d` humanoid requests.
- * - Never injects into `image-to-3d` mode or `static`/`articulated-vehicle` prop/vehicle prompts.
- * - Strictly enforces `maxChars` in UTF-16 code units (default 2000 for Voxa): reserves the pose clause
- *   first, preserves core appearance/gear, drops optional style padding first, and surfaces conflicts.
+ * Shared single-source versioned 3D text prompt composition for Voxa and provider adapters.
+ * - Injects the canonical humanoid pose clause (T-pose default or explicit A-pose) ONLY for
+ *   `text-to-3d` humanoid requests when `preserveBaseOrShape !== true`.
+ * - Optionally injects the canonical articulated-vehicle clause (`includeVehicleClause: true`)
+ *   matching `wheelPolicy` (`four_detached` vs. `preserve_wheel_count`), never injecting
+ *   conflicting four-wheel or no-base clauses when `preserveBaseOrShape === true` or
+ *   `wheelPolicy === "preserve_wheel_count"` / `"none"`.
+ * - Deduplicates redundant short frontend clauses and canonical clauses so structural
+ *   constraints are synthesized exactly once.
+ * - Strictly enforces `maxChars` in UTF-16 code units (default 2000 for Voxa): reserves the
+ *   structural clause first, preserves core appearance/gear, drops optional style padding first,
+ *   and surfaces conflicts.
  */
 export function composeModel3dPromptForProfile(input: ComposeModel3dPromptInput): ComposeModel3dPromptResult {
   const rawBase = input.prompt.trim();
   const mode = input.mode ?? "text-to-3d";
   const maxChars = input.maxChars ?? MAX_VOXA_PROMPT_CHARS;
-  const stylePadding = input.optionalStylePadding?.trim() ?? "";
+  const preserveBaseOrShape =
+    input.preserveBaseOrShape ?? input.intent?.preserveBaseOrShape ?? false;
+  let stylePadding = input.optionalStylePadding?.trim() ?? "";
+  if (preserveBaseOrShape && stylePadding) {
+    stylePadding = cleanupPromptPunctuation(stylePadding.replace(CONFLICTING_NO_BASE_PADDING_RE, " "));
+  }
 
-  if (mode === "image-to-3d" || input.assetProfile !== "animated-humanoid") {
+  const selected = selectCanonicalStructuralClause({
+    rawPrompt: rawBase,
+    mode,
+    ...(input.assetProfile !== undefined ? { assetProfile: input.assetProfile } : {}),
+    ...(input.posePreset !== undefined ? { posePreset: input.posePreset } : {}),
+    ...(input.poseEncodingVersion !== undefined ? { poseEncodingVersion: input.poseEncodingVersion } : {}),
+    ...(input.includeVehicleClause !== undefined ? { includeVehicleClause: input.includeVehicleClause } : {}),
+    preserveBaseOrShape,
+    ...(input.wheelPolicy !== undefined ? { wheelPolicy: input.wheelPolicy } : {}),
+    ...(input.intent !== undefined ? { intent: input.intent } : {}),
+  });
+
+  if (selected.clauseKind === "none") {
     return {
       prompt: rawBase,
       poseClauseApplied: false,
+      vehicleClauseApplied: false,
+      ...(selected.wheelPolicy !== undefined ? { wheelPolicy: selected.wheelPolicy } : {}),
       droppedStylePadding: false,
       truncatedBasePrompt: false,
       conflicts: [],
@@ -128,28 +347,29 @@ export function composeModel3dPromptForProfile(input: ComposeModel3dPromptInput)
     };
   }
 
-  const encodingVersion = input.poseEncodingVersion ?? VOXA_HUMANOID_POSE_PROMPT_VERSION;
-  const isV1 = encodingVersion === "humanoid-pose-v1";
-  const tposeClause = isV1 ? CANONICAL_HUMANOID_TPOSE_CLAUSE_V1 : CANONICAL_HUMANOID_TPOSE_CLAUSE;
-  const posePreset: HumanoidPosePreset = input.posePreset ??
-    (isV1
-      ? (rawBase.includes(CANONICAL_HUMANOID_TPOSE_CLAUSE_V1) ? "t-pose" : "a-pose")
-      : (rawBase.includes(CANONICAL_HUMANOID_APOSE_CLAUSE) && !rawBase.includes(CANONICAL_HUMANOID_TPOSE_CLAUSE)
-          ? "a-pose"
-          : "t-pose"));
-  const clause = posePreset === "t-pose" ? tposeClause : CANONICAL_HUMANOID_APOSE_CLAUSE;
-  if (!Number.isSafeInteger(maxChars) || maxChars < clause.length) throw new RangeError("Voxa prompt budget cannot contain the full humanoid pose clause");
-  const base = rawBase
-    .replaceAll(CANONICAL_HUMANOID_APOSE_CLAUSE, " ")
-    .replaceAll(CANONICAL_HUMANOID_TPOSE_CLAUSE, " ")
-    .replaceAll(CANONICAL_HUMANOID_TPOSE_CLAUSE_V1, " ")
-    .trim();
-  const conflicts: string[] = [];
-  for (const { code, re } of POSE_CONFLICT_PATTERNS) {
-    if (re.test(base)) conflicts.push(code);
+  const isHumanoidClause =
+    selected.clauseKind === "humanoid-tpose" || selected.clauseKind === "humanoid-apose";
+  const isVehicleClause =
+    selected.clauseKind === "vehicle-four-wheels" || selected.clauseKind === "vehicle-preserve-wheels";
+  const clause = selected.clause;
+
+  if (!Number.isSafeInteger(maxChars) || maxChars < clause.length) {
+    throw new RangeError(
+      isVehicleClause
+        ? "Voxa vehicle prompt budget cannot contain the full articulated-vehicle clause"
+        : "Voxa prompt budget cannot contain the full humanoid pose clause",
+    );
   }
 
-  // Reserve the pose clause FIRST, then fit core appearance/gear, then optional style padding.
+  const base = stripRedundantStructuralClauses(rawBase, selected.clauseKind);
+  const conflicts: string[] = [];
+  if (isHumanoidClause) {
+    for (const { code, re } of POSE_CONFLICT_PATTERNS) {
+      if (re.test(base)) conflicts.push(code);
+    }
+  }
+
+  // Reserve the canonical structural clause FIRST, then fit core appearance/gear, then optional style padding.
   const budgetForBaseAndStyle = Math.max(0, maxChars - clause.length - 1);
   let chosenBase = base;
   let truncatedBasePrompt = false;
@@ -171,9 +391,12 @@ export function composeModel3dPromptForProfile(input: ComposeModel3dPromptInput)
   const finalPrompt = chosenBase.length > 0 ? `${chosenBase} ${clause}` : clause;
   return {
     prompt: finalPrompt,
-    poseClauseApplied: true,
-    posePreset,
-    poseEncodingVersion: encodingVersion,
+    poseClauseApplied: isHumanoidClause,
+    ...(isHumanoidClause && selected.posePreset ? { posePreset: selected.posePreset } : {}),
+    ...(isHumanoidClause && selected.poseEncodingVersion ? { poseEncodingVersion: selected.poseEncodingVersion } : {}),
+    vehicleClauseApplied: isVehicleClause,
+    ...(isVehicleClause ? { vehiclePromptVersion: VOXA_VEHICLE_ARTICULATION_PROMPT_VERSION } : {}),
+    ...(selected.wheelPolicy !== undefined ? { wheelPolicy: selected.wheelPolicy } : {}),
     droppedStylePadding,
     truncatedBasePrompt,
     conflicts,
@@ -593,6 +816,9 @@ export const Model3dGenerationRequestSchema = z
     assetProfile: z.enum(["static", "animated-humanoid", "articulated-vehicle"]).optional(),
     posePreset: HumanoidPosePresetSchema.optional(),
     poseEncodingVersion: z.string().trim().min(1).max(64).optional(),
+    preserveBaseOrShape: z.boolean().optional(),
+    wheelPolicy: Model3dWheelPolicySchema.optional(),
+    intentStructure: Model3dAssetStructureSchema.optional(),
     texture: z.boolean().default(true),
     pbr: z.boolean().default(true),
     rig: z.boolean().default(false),
@@ -807,6 +1033,12 @@ export const MediaJobCollectionOptionsSchema = z
     assetProfile: z.enum(GLB_RUNTIME_PROFILES).optional(),
     posePreset: HumanoidPosePresetSchema.optional(),
     assetTier: Model3dAssetTierSchema.optional(),
+    slotRole: z.string().trim().min(1).max(160).optional(),
+    parentCategory: Model3dAssetCategorySchema.optional(),
+    manualOverride: Model3dIntentManualOverrideSchema.optional(),
+    preserveBaseOrShape: z.boolean().optional(),
+    wheelPolicy: Model3dWheelPolicySchema.optional(),
+    intentStructure: Model3dAssetStructureSchema.optional(),
     assetUsage: z.enum(["realtime", "source"]).optional(),
     maxGameTriangles: z.number().int().min(100).max(300_000).optional(),
     requestedPolycount: z.number().int().min(100).max(300_000).optional(),
@@ -932,6 +1164,9 @@ export const Model3dResumeSettingsSchema = z.object({
   assetProfile: z.enum(["static", "animated-humanoid", "articulated-vehicle"]).optional(),
   posePreset: HumanoidPosePresetSchema.optional(),
   poseEncodingVersion: z.string().trim().min(1).max(64).optional(),
+  preserveBaseOrShape: z.boolean().optional(),
+  wheelPolicy: Model3dWheelPolicySchema.optional(),
+  intentStructure: Model3dAssetStructureSchema.optional(),
   rig: z.boolean().optional(),
   rigAttemptStarted: z.literal(true).optional(),
   animationPreset: z.string().trim().min(1).max(128).optional(),

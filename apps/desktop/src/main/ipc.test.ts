@@ -6,6 +6,7 @@ import path from "node:path";
 import type { BrowserWindow } from "electron";
 import { CodexCodingSession, type CodexCodingSessionOptions, type MediaJobReadyNotice } from "@pressmake/agent";
 import { encodePngRgba, extractChatHistoryFromSnapshot, generateProceduralGlbBuffer, optimizeGlbZeroBlender } from "@pressmake/core";
+import { buildSkinnedHumanoidGlb } from "@pressmake/core/test-fixtures";
 import type { CodingRunRequest, RuntimeEvent } from "@pressmake/protocol";
 import {
   CloudflarePagesDeployAdapter,
@@ -1117,19 +1118,40 @@ it("M5: registers and validates all 8 new IPC channels and invalidates Codex pro
 
     // Reject untrusted sender
     const localReq = { projectId: "proj-m5", sessionId: projectSessionId, category: "prop", prompt: "model", idempotencyKey: "local" };
-    for (const channel of [IPC_CHANNELS.getLocal3dCapabilities, IPC_CHANNELS.startLocal3d, IPC_CHANNELS.readLocal3d,
+    for (const channel of [IPC_CHANNELS.getLocal3dCapabilities, IPC_CHANNELS.resolveModelSource, IPC_CHANNELS.startLocal3d,
+      IPC_CHANNELS.readLocal3d, IPC_CHANNELS.readLocal3dOriginal,
       IPC_CHANNELS.adoptLocal3d, IPC_CHANNELS.discardLocal3d, IPC_CHANNELS.cancelLocal3d]) {
       await expect(invokeUntrusted(channel, localReq)).rejects.toThrow(/non-main subframe|origin|sender/i);
     }
     await invoke(IPC_CHANNELS.getLocal3dCapabilities, "proj-m5");
     expect(call).toHaveBeenCalledWith("getLocal3dCapabilities", { projectId: "proj-m5", sessionId: projectSessionId });
+    await invoke(IPC_CHANNELS.resolveModelSource, { projectId: "proj-m5", sessionId: projectSessionId, relPath: "assets/models/shiro_gt.glb" });
+    expect(call).toHaveBeenCalledWith("resolveModelSource", { projectId: "proj-m5", sessionId: projectSessionId, relPath: "assets/models/shiro_gt.glb" }, 0);
+    await expect(invoke(IPC_CHANNELS.resolveModelSource, { projectId: "proj-m5", sessionId: projectSessionId, relPath: "../escape.glb" }))
+      .rejects.toThrow();
+    const candUuid = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+    await invoke(IPC_CHANNELS.readLocal3dOriginal, { projectId: "proj-m5", sessionId: projectSessionId, candidateId: candUuid, includeGlb: true });
+    expect(call).toHaveBeenCalledWith("readLocal3dOriginal", { projectId: "proj-m5", sessionId: projectSessionId, candidateId: candUuid, includeGlb: true }, 0);
     await expect(invoke(IPC_CHANNELS.startLocal3d, { ...localReq, parentAssetRelPath: "assets/models/shiro_gt.glb" }))
       .rejects.toThrow("INVALID_LOCAL_3D_REQUEST");
     for (const bad of [{ sessionId: "stale" }, { purpose: "local-3d" }, { scriptPath: "/tmp/test.py" },
+      { parentSourceRef: "assets/models/shiro_gt.glb", editInstruction: "refine" },
       { referenceImage: { sourceFilePath: path.join(root, "ungranted.png") } }, { apiKey: "key" }]) {
       await expect(invoke(IPC_CHANNELS.startLocal3d, { ...localReq, ...bad })).rejects.toThrow();
     }
     expect(call.mock.calls.some(([method]) => method === "startLocal3d")).toBe(false);
+    await invoke(IPC_CHANNELS.startLocal3d, {
+      ...localReq,
+      prompt: "",
+      parentSourceRef: "sr_0123456789abcdefABCDEF_-012345",
+      editInstruction: "bronze rims",
+    });
+    expect(call).toHaveBeenLastCalledWith("startLocal3d", {
+      ...localReq,
+      prompt: "",
+      parentSourceRef: "sr_0123456789abcdefABCDEF_-012345",
+      editInstruction: "bronze rims",
+    });
     await invoke(IPC_CHANNELS.startLocal3d, localReq);
     expect(call).toHaveBeenCalledWith("startLocal3d", localReq);
     const file = path.join(root, "granted.png");
@@ -4135,6 +4157,248 @@ it("forwards ensureV1Bootstrapped with an explicit 360_000ms RPC timeout so Godo
       { projectId: "proj-godot-1", projectSessionId },
       360_000,
     );
+  } finally {
+    controller.dispose();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it("PR3 (GPT 2.2): serializeModel3d passes frozen assetTier and targetPolycount on both generate and resume so 70K rigged hero humanoids stay eligible while standard tiers enforce 50K", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "pressmake-ipc-pr3-tier-"));
+  const projectDir = path.join(root, "proj-tier");
+  await mkdir(path.join(projectDir, ".pressmake"), { recursive: true });
+  const projectId = "proj-pr3-tier";
+  const projectSessionId = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+  await writeFile(path.join(projectDir, ".pressmake", "project.json"), JSON.stringify({ projectId }));
+
+  const frame = { url: WORKBENCH_ORIGIN + "/index.html" };
+  const sender = Object.assign(new EventEmitter(), {
+    mainFrame: frame,
+    isDestroyed: () => false,
+    send: vi.fn(),
+  });
+  const invoke = (channel: string, args?: unknown) => handlers.get(channel)!({ sender, senderFrame: frame }, args);
+
+  // Real 70,000-triangle valid skinned humanoid (2 * 200 * 175 = 70,000 tris, 16+ humanoid joints)
+  const heroHumanoid70k = buildSkinnedHumanoidGlb(200, 175);
+  const completedHumanoid = {
+    outcome: "completed" as const,
+    provider: "voxa3d",
+    model: "voxa-rig-v2",
+    jobId: "job-70k-hero",
+    bytes: new Uint8Array(heroHumanoid70k),
+    mediaType: "model/gltf-binary" as const,
+  };
+  const crateGlb = generateProceduralGlbBuffer({ preset: "crate" }).glbBuffer;
+  const completedCrate = {
+    outcome: "completed" as const,
+    provider: "voxa3d",
+    model: "voxa-v2",
+    jobId: "job-crate-std",
+    bytes: new Uint8Array(crateGlb),
+    mediaType: "model/gltf-binary" as const,
+  };
+
+  let resumeCase: "frozen-hero" | "frozen-standard" | "legacy-null" = "frozen-hero";
+  const generateModel3d = vi.fn(async (req: { assetProfile?: string }) =>
+    req.assetProfile === "articulated-vehicle" ? completedCrate : completedHumanoid,
+  );
+  const resumeMediaOperation = vi.fn(async () => {
+    if (resumeCase === "frozen-hero") {
+      return {
+        kind: "model3d" as const,
+        operationId: "op-resume-hero",
+        result: completedHumanoid,
+        collectionOptions: {
+          assetProfile: "animated-humanoid" as const,
+          assetTier: "hero" as const,
+          requestedPolycount: 100_000,
+        },
+      };
+    }
+    if (resumeCase === "frozen-standard") {
+      return {
+        kind: "model3d" as const,
+        operationId: "op-resume-std",
+        result: completedHumanoid,
+        collectionOptions: {
+          assetProfile: "animated-humanoid" as const,
+          assetTier: "standard" as const,
+          requestedPolycount: 50_000,
+        },
+      };
+    }
+    return {
+      kind: "model3d" as const,
+      operationId: "op-resume-legacy",
+      result: completedHumanoid,
+      collectionOptions: null,
+    };
+  });
+
+  const call = vi.fn(async (method: string) => {
+    if (method === "openProject") {
+      return { workspaceDir: projectDir, project: { projectId }, projectSessionId };
+    }
+    return {};
+  });
+
+  const controller = registerDesktopIpc({
+    mainWindow: { isDestroyed: () => false, webContents: sender } as unknown as BrowserWindow,
+    worker: { call, onEvent: () => () => {} } as unknown as StudioWorkerBridge,
+    aiRuntime: {
+      generateModel3d,
+      resumeMediaOperation,
+      subscribeMediaJobReady: () => () => {},
+      invalidateCodexProject: vi.fn(async () => {}),
+      getLibraryRoots: () => [],
+    } as unknown as DesktopAiRuntime,
+    secretStore: new InMemorySecretStore(),
+    managedProjectsRoot: root,
+    isPackaged: false,
+  });
+
+  type SerializedReadiness = {
+    readiness?: {
+      profile: string;
+      status: string;
+      issues: string[];
+      actual: { triangles: number; hasUsableHumanoidRig: boolean };
+      budget: { triangles: number; bytes: number };
+    };
+  };
+
+  try {
+    await invoke(IPC_CHANNELS.openProject, { projectDir });
+
+    // 1. Positive: 70K rigged hero humanoid with assetTier="hero" + targetPolycount=100_000 MUST be eligible-for-scene-review!
+    const genHero = await invoke(IPC_CHANNELS.generateModel3dAsset, {
+      projectId,
+      projectSessionId,
+      idempotencyKey: "op-gen-hero-70k",
+      prompt: "Stylized hero racer driver",
+      assetProfile: "animated-humanoid",
+      assetTier: "hero",
+      targetPolycount: 100_000,
+    }) as SerializedReadiness;
+    expect(genHero.readiness).toMatchObject({
+      profile: "animated-humanoid",
+      status: "eligible-for-scene-review",
+      issues: [],
+      actual: { triangles: 70_000, hasUsableHumanoidRig: true },
+      budget: { triangles: 100_000, bytes: 24 * 1024 * 1024 },
+    });
+    // Also verify collectionOptions persisted requestedPolycount + assetTier for crash/restart recovery!
+    expect(generateModel3d).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        collectionOptions: expect.objectContaining({
+          assetProfile: "animated-humanoid",
+          assetTier: "hero",
+          requestedPolycount: 100_000,
+        }),
+      }),
+      expect.any(AbortSignal),
+    );
+
+    // 2. Positive: 70K rigged hero humanoid with assetTier="hero" and NO explicit targetPolycount STILL passes 100K budget!
+    const genHeroTierOnly = await invoke(IPC_CHANNELS.generateModel3dAsset, {
+      projectId,
+      projectSessionId,
+      idempotencyKey: "op-gen-hero-tier-only",
+      prompt: "Stylized hero racer driver",
+      assetProfile: "animated-humanoid",
+      assetTier: "hero",
+    }) as SerializedReadiness;
+    expect(genHeroTierOnly.readiness).toMatchObject({
+      status: "eligible-for-scene-review",
+      issues: [],
+      budget: { triangles: 100_000, bytes: 24 * 1024 * 1024 },
+    });
+
+    // 3. Negative: same 70K humanoid under assetTier="standard" MUST be flagged source-only with triangle-budget (50K)!
+    const genStd = await invoke(IPC_CHANNELS.generateModel3dAsset, {
+      projectId,
+      projectSessionId,
+      idempotencyKey: "op-gen-std-70k",
+      prompt: "Background NPC",
+      assetProfile: "animated-humanoid",
+      assetTier: "standard",
+      targetPolycount: 50_000,
+    }) as SerializedReadiness;
+    expect(genStd.readiness).toMatchObject({
+      profile: "animated-humanoid",
+      status: "source-only",
+      budget: { triangles: 50_000, bytes: 20 * 1024 * 1024 },
+    });
+    expect(genStd.readiness!.issues).toContain("triangle-budget");
+
+    // 4. Articulated vehicle with explicit assetTier="standard" MUST stay at 50K/20MiB (never wrongly promoted to 100K)!
+    const genStdVehicle = await invoke(IPC_CHANNELS.generateModel3dAsset, {
+      projectId,
+      projectSessionId,
+      idempotencyKey: "op-gen-std-vehicle",
+      prompt: "Traffic sedan",
+      assetProfile: "articulated-vehicle",
+      assetTier: "standard",
+    }) as SerializedReadiness;
+    expect(genStdVehicle.readiness?.budget).toMatchObject({
+      triangles: 50_000,
+      bytes: 20 * 1024 * 1024,
+    });
+
+    // 5. Resume: frozen journal collectionOptions (hero/100K) takes precedence over conflicting compat args!
+    resumeCase = "frozen-hero";
+    const resumedHero = await invoke(IPC_CHANNELS.resumeMediaOperation, {
+      projectId,
+      projectSessionId,
+      kind: "model3d",
+      operationId: "op-resume-hero",
+      assetProfile: "animated-humanoid",
+      assetTier: "standard",
+      targetPolycount: 50_000,
+      waitSeconds: 0,
+    }) as { result: SerializedReadiness };
+    expect(resumedHero.result.readiness).toMatchObject({
+      profile: "animated-humanoid",
+      status: "eligible-for-scene-review",
+      issues: [],
+      budget: { triangles: 100_000, bytes: 24 * 1024 * 1024 },
+    });
+
+    // 6. Resume: frozen journal collectionOptions (standard/50K) rejects 70K even if compat arg says hero!
+    resumeCase = "frozen-standard";
+    const resumedStd = await invoke(IPC_CHANNELS.resumeMediaOperation, {
+      projectId,
+      projectSessionId,
+      kind: "model3d",
+      operationId: "op-resume-std",
+      assetProfile: "animated-humanoid",
+      assetTier: "hero",
+      targetPolycount: 100_000,
+      waitSeconds: 0,
+    }) as { result: SerializedReadiness };
+    expect(resumedStd.result.readiness).toMatchObject({
+      status: "source-only",
+      budget: { triangles: 50_000 },
+    });
+    expect(resumedStd.result.readiness!.issues).toContain("triangle-budget");
+
+    // 7. Backward compatibility: legacy journal row (collectionOptions === null) falls back cleanly to 50K!
+    resumeCase = "legacy-null";
+    const resumedLegacy = await invoke(IPC_CHANNELS.resumeMediaOperation, {
+      projectId,
+      projectSessionId,
+      kind: "model3d",
+      operationId: "op-resume-legacy",
+      assetProfile: "animated-humanoid",
+      waitSeconds: 0,
+    }) as { result: SerializedReadiness };
+    expect(resumedLegacy.result.readiness).toMatchObject({
+      profile: "animated-humanoid",
+      status: "source-only",
+      budget: { triangles: 50_000 },
+    });
+    expect(resumedLegacy.result.readiness!.issues).toContain("triangle-budget");
   } finally {
     controller.dispose();
     await rm(root, { recursive: true, force: true });

@@ -34,8 +34,10 @@ if (location.href === WORKBENCH_ORIGIN + "/startup.html") {
  */
 const local3d: import("@pressmake/protocol").Local3dApi = {
   getLocal3dCapabilities: req => ipcRenderer.invoke(IPC_CHANNELS.getLocal3dCapabilities, req),
+  resolveModelSource: req => ipcRenderer.invoke(IPC_CHANNELS.resolveModelSource, req),
   startLocal3d: req => ipcRenderer.invoke(IPC_CHANNELS.startLocal3d, req),
   readLocal3d: req => ipcRenderer.invoke(IPC_CHANNELS.readLocal3d, req),
+  readLocal3dOriginal: req => ipcRenderer.invoke(IPC_CHANNELS.readLocal3dOriginal, req),
   cancelLocal3d: req => ipcRenderer.invoke(IPC_CHANNELS.cancelLocal3d, req),
   discardLocal3d: req => ipcRenderer.invoke(IPC_CHANNELS.discardLocal3d, req),
   adoptLocal3d: req => ipcRenderer.invoke(IPC_CHANNELS.adoptLocal3d, req),

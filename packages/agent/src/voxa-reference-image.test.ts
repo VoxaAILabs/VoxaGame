@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { resolve3dAssetIntent } from "@pressmake/protocol";
 import { encodePngRgba, generateProceduralGlbBuffer, MediaJobJournal } from "@pressmake/core";
 import {
   buildVoxa3dReferenceImagePrompt,
@@ -183,6 +184,73 @@ describe("Voxa3D reference-image-first prompt builder (pure)", () => {
       label: "正在基于参考图生成 3D 模型",
       hint: "正在基于参考图调用 Voxa3D 生成 3D 模型 (35%)",
     });
+  });
+
+  it("consumes upstream Resolved3dAssetIntent / static / preserve_shape without secondary regex re-guessing or no-pedestal injection", () => {
+    const statueIntent = resolve3dAssetIntent({ prompt: "机器人雕像，双臂抱胸，带石座" });
+    const statueRef = buildVoxa3dReferenceImagePrompt({
+      prompt: "机器人雕像，双臂抱胸，带石座",
+      intent: statueIntent,
+    });
+    expect(statueRef.category).toBe("prop");
+    expect(statueRef.structure).toBe("static");
+    expect(statueRef.preserveBaseOrShape).toBe(true);
+    expect(statueRef.wheelPolicy).toBe("none");
+    expect(statueRef.posePreset).toBeUndefined();
+    expect(statueRef.prompt).not.toMatch(/T-pose|A-pose|four distinct well-separated wheels|no pedestal/i);
+    expect(statueRef.prompt).toMatch(/preserving its described pose/i);
+
+    // Explicit static / preserve_shape on character/vehicle keywords MUST NOT re-guess T-pose or 4-wheel car
+    const overrideKnight = buildVoxa3dReferenceImagePrompt({
+      prompt: "穿着重型铠甲的英雄战士",
+      manualOverride: "preserve_shape",
+    });
+    expect(overrideKnight.category).toBe("prop");
+    expect(overrideKnight.structure).toBe("static");
+    expect(overrideKnight.preserveBaseOrShape).toBe(true);
+    expect(overrideKnight.prompt).not.toMatch(/T-pose|A-pose|no pedestal/i);
+
+    const staticAssetProfileCar = buildVoxa3dReferenceImagePrompt({
+      prompt: "racing car keychain",
+      assetProfile: "static",
+    });
+    expect(staticAssetProfileCar.category).toBe("prop");
+    expect(staticAssetProfileCar.structure).toBe("static");
+    expect(staticAssetProfileCar.preserveBaseOrShape).toBe(true);
+    expect(staticAssetProfileCar.prompt).not.toMatch(/four distinct well-separated wheels|no pedestal/i);
+
+    // Mounted composite figure stays static and preserves combined silhouette
+    const mountedKnight = buildVoxa3dReferenceImagePrompt({ prompt: "骑马的骑士" });
+    expect(mountedKnight.category).toBe("prop");
+    expect(mountedKnight.preserveBaseOrShape).toBe(true);
+    expect(mountedKnight.prompt).not.toMatch(/T-pose|A-pose|no pedestal/i);
+
+    // Non-wheeled craft (spaceship / speedboat) never get wheels; 6x6 / motorcycle never get 4-wheel template
+    const shipRef = buildVoxa3dReferenceImagePrompt({ prompt: "科幻星际飞船" });
+    expect(shipRef.category).toBe("prop");
+    expect(shipRef.wheelPolicy).toBe("none");
+    expect(shipRef.prompt).not.toMatch(/four distinct well-separated wheels/i);
+
+    const sixWheelerRef = buildVoxa3dReferenceImagePrompt({ prompt: "六轮越野车" });
+    expect(sixWheelerRef.category).toBe("vehicle");
+    expect(sixWheelerRef.structure).toBe("articulated-wheels");
+    expect(sixWheelerRef.wheelPolicy).toBe("preserve_wheel_count");
+    expect(sixWheelerRef.prompt).not.toMatch(/four distinct well-separated wheels/i);
+    expect(sixWheelerRef.prompt).toMatch(/preserve the exact described wheel count/i);
+
+    const motoRef = buildVoxa3dReferenceImagePrompt({ prompt: "赛博朋克摩托车" });
+    expect(motoRef.category).toBe("vehicle");
+    expect(motoRef.wheelPolicy).toBe("preserve_wheel_count");
+    expect(motoRef.prompt).not.toMatch(/four distinct well-separated wheels/i);
+
+    // Redundant short frontend T-pose clause is deduplicated in humanoid reference prompt
+    const dedupDriver = buildVoxa3dReferenceImagePrompt({
+      prompt: "Chibi kart driver, natural upright T-pose facing forward",
+      assetProfile: "animated-humanoid",
+    });
+    expect(dedupDriver.category).toBe("character");
+    expect(dedupDriver.prompt.toLowerCase()).not.toContain("natural upright t-pose");
+    expect(dedupDriver.prompt.match(/t-pose/gi)?.length).toBe(1);
   });
 });
 

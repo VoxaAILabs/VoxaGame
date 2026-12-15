@@ -35,6 +35,7 @@ export interface Studio3dActiveModel {
   promptHint?: string;
   operationId?: string;
   metaFallback?: string;
+  originLabel?: string;
   local3dCandidateId?: string;
   isUnsavedLocalPreview?: boolean;
 }
