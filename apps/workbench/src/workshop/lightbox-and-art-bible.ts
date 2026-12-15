@@ -179,7 +179,7 @@ export function createLightboxAndArtBibleController(
     dom.btnCloseLightbox.focus();
   }
 
-  function openGlbLightbox(title: string, meta: string, glbDataUrl: string): void {
+  function openGlbLightbox(title: string, meta: string, glbSource: string | Uint8Array): void {
     setInspectionFeedback();
     lightboxImageLoad?.abort();
     lightboxImageLoad = null;
@@ -205,7 +205,11 @@ export function createLightboxAndArtBibleController(
       glbViewer.setLightingPreset("studio");
       dom.btnLightboxGlbSpin.classList.remove("active");
       dom.btnLightboxGlbWire.classList.remove("active");
-      void glbViewer.loadGlbDataUrl(glbDataUrl);
+      if (glbSource instanceof Uint8Array) {
+        void glbViewer.loadGlbBytes(glbSource);
+      } else {
+        void glbViewer.loadGlbDataUrl(glbSource);
+      }
     }
   }
 
