@@ -43,6 +43,7 @@ import { formatModel3dPendingTaskTitle, formatWorkshopAudioNoticeCopy } from "./
 import {
   formatLocal3dError,
   formatLocal3dLocalityNote,
+  formatLocal3dPreviewHeadSubtitle,
   formatLocal3dReasonCode,
   formatLocal3dStage,
   getLocal3dEngineCopy,
@@ -371,6 +372,7 @@ describe("App-wide i18n completeness regression gate", () => {
       formatLocal3dReasonCode("sandbox_unverified"),
       formatLocal3dLocalityNote({ activeModelLabel: "Claude", modelDataLocality: "remote" }),
       formatLocal3dStage("running_blender"),
+      formatLocal3dPreviewHeadSubtitle("character", false),
       formatLocal3dError("LOCAL_3D_CAS_CONFLICT"),
       formatLocal3dError("PROJECT_BUSY"),
       formatUnreadableSecretBadgeLabel(),

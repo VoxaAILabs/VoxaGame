@@ -469,6 +469,31 @@ export function formatLocal3dParamLabel(key: string): string {
     .replace(/\b\w/g, (c) => c.toUpperCase());
 }
 
+export function computeLocal3dSliderPct(value: number, min: number, max: number): string {
+  if (!Number.isFinite(value) || !Number.isFinite(min) || !Number.isFinite(max) || max <= min) {
+    return "0%";
+  }
+  const clamped = Math.max(min, Math.min(max, value));
+  const pct = ((clamped - min) / (max - min)) * 100;
+  return `${pct.toFixed(1)}%`;
+}
+
+export function formatLocal3dPreviewHeadSubtitle(
+  category: Ai3dCategoryPreset,
+  showingBefore = false,
+): string {
+  if (showingBefore) {
+    return tr("本地 Blender · 正在对比上一版预览", "Local Blender · Comparing previous preview");
+  }
+  if (category === "character") {
+    return tr("本地 Blender · 静态角色预览（未保存）", "Local Blender · Static character preview (unsaved)");
+  }
+  if (category === "vehicle") {
+    return tr("本地 Blender · 载具预览（未保存）", "Local Blender · Vehicle preview (unsaved)");
+  }
+  return tr("本地 Blender · 道具预览（未保存）", "Local Blender · Prop preview (unsaved)");
+}
+
 export function shouldAcceptLocal3dProgress(
   current: Local3dProgressKey,
   event: Local3dProgress,
@@ -1120,7 +1145,7 @@ export function createLocal3dWorkshopController(
         bytes: bytes.byteLength,
         local3dCandidateId: candidate.candidateId,
         isUnsavedLocalPreview: true,
-        metaFallback: formatLocal3dStatsSummary(candidate.stats, candidate.before) || tr("正在加载 3D 预览…", "Loading 3D preview…"),
+        metaFallback: formatLocal3dPreviewHeadSubtitle(candidate.category, false),
       });
       render();
       hooks.renderStudio3dShelf();
@@ -1468,7 +1493,7 @@ export function createLocal3dWorkshopController(
         bytes: prev.bytes.byteLength,
         local3dCandidateId: prev.candidate.candidateId,
         isUnsavedLocalPreview: true,
-        metaFallback: formatLocal3dStatsSummary(prev.candidate.stats, prev.candidate.before),
+        metaFallback: formatLocal3dPreviewHeadSubtitle(prev.candidate.category, false),
       });
       render();
       return;
@@ -1514,7 +1539,7 @@ export function createLocal3dWorkshopController(
       bytes: prev.beforeBytes!.byteLength,
       local3dCandidateId: prev.candidate.parentCandidateId,
       isUnsavedLocalPreview: true,
-      metaFallback: formatLocal3dStatsSummary(prev.candidate.before),
+      metaFallback: formatLocal3dPreviewHeadSubtitle(prev.candidate.category, true),
     });
     render();
   }
@@ -2073,6 +2098,13 @@ export function createLocal3dWorkshopController(
       statsEl.textContent = summary ? `${summary} · ${sizeStr}` : sizeStr;
     }
 
+    if (localState.studio3dActiveModel?.isUnsavedLocalPreview) {
+      const headSub = formatLocal3dPreviewHeadSubtitle(prev.candidate.category, prev.showingBefore);
+      localState.studio3dActiveModel.metaFallback = headSub;
+      const telemetryEl = getById("studio3d-telemetry");
+      if (telemetryEl && !prev.viewerError) telemetryEl.textContent = headSub;
+    }
+
     const hasParams = Boolean(prev.candidate.params && Object.keys(prev.candidate.params).length > 0);
     const hasParent = Boolean(prev.candidate.parentCandidateId);
 
@@ -2093,7 +2125,12 @@ export function createLocal3dWorkshopController(
     }
 
     if (refineBtn) {
+      const isRefiningThisPreview = Boolean(
+        editTarget?.kind === "candidate" && editTarget.candidateId === prev.candidate.candidateId,
+      );
       refineBtn.classList.toggle("hidden", prev.adopted);
+      refineBtn.classList.toggle("is-active", isRefiningThisPreview);
+      refineBtn.setAttribute("aria-pressed", String(isRefiningThisPreview));
       refineBtn.disabled = prev.adopting || activeJobs.size >= 2;
       refineBtn.textContent = tr("继续修改", "Refine");
     }
@@ -2217,11 +2254,13 @@ export function createLocal3dWorkshopController(
         slider.max = String(spec.max);
         slider.step = String(step);
         slider.value = String(currentVal);
+        slider.style.setProperty?.("--slider-pct", computeLocal3dSliderPct(currentVal, spec.min, spec.max));
         slider.addEventListener("input", () => {
           const parsed = Number(slider.value);
           if (!Number.isFinite(parsed)) return;
           prev.paramDraft[key] = parsed;
           valEl.textContent = parsed.toFixed(decimals);
+          slider.style.setProperty?.("--slider-pct", computeLocal3dSliderPct(parsed, spec.min, spec.max));
           syncButtons();
         });
         row.append(header, slider);
@@ -2438,7 +2477,7 @@ export function createLocal3dWorkshopController(
             bytes: prev.bytes.byteLength,
             local3dCandidateId: prev.candidate.candidateId,
             isUnsavedLocalPreview: true,
-            metaFallback: formatLocal3dStatsSummary(prev.candidate.stats, prev.candidate.before),
+            metaFallback: formatLocal3dPreviewHeadSubtitle(prev.candidate.category, false),
           });
           render();
         },

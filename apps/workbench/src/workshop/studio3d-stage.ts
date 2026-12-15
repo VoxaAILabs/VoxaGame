@@ -159,15 +159,23 @@ export function createStudio3dStageController(
         const emptyEl = document.getElementById("studio3d-viewport-empty");
         emptyEl?.classList.add("hidden");
         hideLargeFileGuard();
-        setViewportSizePill(active?.bytes);
-        const texPart = scene.textureCount > 0 ? tr("带贴图", "Textured") : tr(`${scene.materialCount} 材质`, `${scene.materialCount} mats`);
-        const animPart = scene.animations.length > 0 ? tr(` · ${scene.animations.length} 动画`, ` · ${scene.animations.length} anims`) : "";
-        const statsLine = tr(
-          `${scene.totalTriangles.toLocaleString("zh-CN")} 面 · ${texPart}${animPart}`,
-          `${scene.totalTriangles.toLocaleString(getActiveWorkbenchLocale())} tris · ${texPart}${animPart}`,
-        );
-        if (telemetryEl) {
-          telemetryEl.textContent = statsLine;
+        if (active?.isUnsavedLocalPreview) {
+          // Single source of truth: preview bar exclusively owns authoritative candidate stats & size.
+          setViewportSizePill(undefined);
+          if (telemetryEl && active.metaFallback) {
+            telemetryEl.textContent = active.metaFallback;
+          }
+        } else {
+          setViewportSizePill(active?.bytes);
+          const texPart = scene.textureCount > 0 ? tr("带贴图", "Textured") : tr(`${scene.materialCount} 材质`, `${scene.materialCount} mats`);
+          const animPart = scene.animations.length > 0 ? tr(` · ${scene.animations.length} 动画`, ` · ${scene.animations.length} anims`) : "";
+          const statsLine = tr(
+            `${scene.totalTriangles.toLocaleString("zh-CN")} 面 · ${texPart}${animPart}`,
+            `${scene.totalTriangles.toLocaleString(getActiveWorkbenchLocale())} tris · ${texPart}${animPart}`,
+          );
+          if (telemetryEl) {
+            telemetryEl.textContent = statsLine;
+          }
         }
         if (active) callbacks.onModelSceneLoaded?.(active);
         syncStudio3dViewportControls();
@@ -402,7 +410,7 @@ export function createStudio3dStageController(
       revokeUnusedModelUrl(prevModel?.glbDataUrl, Boolean(prevModel?.isUnsavedLocalPreview));
     }
     hideLargeFileGuard();
-    setViewportSizePill(model.bytes);
+    setViewportSizePill(model.isUnsavedLocalPreview ? undefined : model.bytes);
     const titleEl = document.getElementById("studio3d-viewport-title");
     const telemetryEl = document.getElementById("studio3d-telemetry");
     const emptyEl = document.getElementById("studio3d-viewport-empty");

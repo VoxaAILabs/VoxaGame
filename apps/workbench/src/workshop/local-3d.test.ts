@@ -15,12 +15,14 @@ import {
   buildLocal3dAdoptRequest,
   buildLocal3dStartRequest,
   collectChangedLocal3dParams,
+  computeLocal3dSliderPct,
   createLocal3dBlobUrlManager,
   createLocal3dWorkshopController,
   extractLocal3dErrorCode,
   formatLocal3dError,
   formatLocal3dLocalityNote,
   formatLocal3dParamLabel,
+  formatLocal3dPreviewHeadSubtitle,
   formatLocal3dReasonCode,
   formatLocal3dStage,
   formatLocal3dStatsSummary,
@@ -85,7 +87,11 @@ class FakeElement {
   className = "";
   readonly classList = new FakeClassList();
   readonly dataset: Record<string, string> = {};
-  readonly style: Record<string, string> = {};
+  readonly styleProps = new Map<string, string>();
+  readonly style: Record<string, unknown> = {
+    setProperty: (name: string, val: string) => { this.styleProps.set(name, val); },
+    getPropertyValue: (name: string) => this.styleProps.get(name) ?? "",
+  };
   readonly attributes = new Map<string, string>();
   readonly children: FakeElement[] = [];
   readonly listeners = new Map<string, Array<(ev: unknown) => void>>();
@@ -331,6 +337,7 @@ function createControllerHarness(options?: {
   reg("button", "btn-ai-3d-ref-local");
   reg("button", "btn-studio3d-local3d-refine-saved").classList.add("hidden");
   reg("div", "studio3d-shelf-list");
+  reg("div", "studio3d-telemetry");
 
   const catSeg = reg("div", "ai-3d-category-seg");
   const charBtn = new FakeElement("button");
@@ -642,6 +649,10 @@ describe("Local Blender 3D Workshop (PR 2 Frontend)", () => {
       formatLocal3dStatsSummary(makeStats(), makeStats({ materials: 2 })),
       formatLocal3dUnadoptableReason({ category: "character", adoptable: false, stats: makeStats({ pose: "other" }) }),
       formatLocal3dParamLabel("blade_width"),
+      formatLocal3dPreviewHeadSubtitle("prop", false),
+      formatLocal3dPreviewHeadSubtitle("character", false),
+      formatLocal3dPreviewHeadSubtitle("vehicle", false),
+      formatLocal3dPreviewHeadSubtitle("prop", true),
     ];
     for (const s of enSamples) {
       expect(s.length).toBeGreaterThan(0);
@@ -1328,5 +1339,76 @@ describe("Local Blender 3D Workshop (PR 2 Frontend)", () => {
     expect(h.localState.studio3dSelectedKey).toBe(`file:${savedRelPath}`);
     expect(h.refreshWorkspaceMediaSection).toHaveBeenCalledTimes(1);
     expect(h.revokedBlobUrls.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("binds slider --slider-pct accurately on init & drag, keeps single-source preview stats, and syncs Refine button active state", async () => {
+    expect(computeLocal3dSliderPct(1.98, 1.2, 3.0)).toBe("43.3%");
+    expect(computeLocal3dSliderPct(0.08, 0.04, 0.18)).toBe("28.6%");
+    expect(computeLocal3dSliderPct(0, 1, 2)).toBe("0.0%");
+    expect(computeLocal3dSliderPct(5, 1, 2)).toBe("100.0%");
+
+    const candidateId = "abababab-abab-4aba-8aba-abababababab";
+    const jobId = "cdcdcdcd-cdcd-4cdc-8cdc-cdcdcdcdcdcd";
+    const h = createControllerHarness({
+      startLocal3d: async () => ({ jobId, candidateId, queued: false }),
+      readLocal3d: async (req) => ({
+        projectId: req.projectId,
+        sessionId: req.sessionId,
+        jobId,
+        candidateId: req.candidateId,
+        sequence: 4,
+        stage: "preview_ready",
+        category: "prop",
+        expectedRevision: 3,
+        expectedCasVersion: 7,
+        modelCalls: 1,
+        adoptable: true,
+        params: {
+          lantern_height: { type: "number", value: 1.98, min: 1.2, max: 3.0 },
+          frame_thickness: { type: "number", value: 0.08, min: 0.04, max: 0.18 },
+        },
+        stats: makeStats({ materials: 2 }),
+        before: makeStats({ materials: 2 }),
+        activeModelLabel: "Claude Sonnet 4.5",
+        modelDataLocality: "remote",
+        supportsInlineImages: true,
+        ...(req.includeGlb ? { glbBase64: SAMPLE_GLB_BASE64 } : {}),
+      }),
+    });
+
+    h.controller.bindEvents();
+    await Promise.resolve();
+    h.promptInput.value = "晶石灯笼";
+    await h.controller.handleGenerateSubmit();
+    await new Promise((r) => setTimeout(r, 0));
+
+    // Single-source preview metadata: viewport head shows category/preview state, NOT duplicate stats/size;
+    // preview bar exclusively owns authoritative candidate stats & size.
+    expect(h.loadedModels[0]?.metaFallback).toBe("本地 Blender · 道具预览（未保存）");
+    expect(h.byId.get("studio3d-telemetry")?.textContent).toBe("本地 Blender · 道具预览（未保存）");
+    expect(h.byId.get("studio3d-local3d-stats")?.textContent).toContain("4,200 面");
+    expect(h.byId.get("studio3d-local3d-stats")?.textContent).toContain("2 材质");
+
+    // Slider --slider-pct initialized to exact percentages and updates dynamically on input
+    const paramsList = h.byId.get("studio3d-local3d-params-list")!;
+    const ranges = paramsList.querySelectorAll(".studio3d-param-range");
+    expect(ranges).toHaveLength(2);
+    expect(ranges[0]?.styleProps.get("--slider-pct")).toBe("43.3%");
+    expect(ranges[1]?.styleProps.get("--slider-pct")).toBe("28.6%");
+
+    ranges[0]!.value = "2.10";
+    ranges[0]!.dispatchEvent({ type: "input" });
+    expect(ranges[0]?.styleProps.get("--slider-pct")).toBe("50.0%");
+
+    // Refine button highlights cleanly when entering refine mode and clears on exit
+    const refineBtn = h.byId.get("btn-local3d-refine")!;
+    expect(refineBtn.classList.contains("is-active")).toBe(false);
+    expect(refineBtn.getAttribute("aria-pressed")).toBe("false");
+    h.controller.enterPreviewRefineMode();
+    expect(refineBtn.classList.contains("is-active")).toBe(true);
+    expect(refineBtn.getAttribute("aria-pressed")).toBe("true");
+    h.controller.exitEditMode();
+    expect(refineBtn.classList.contains("is-active")).toBe(false);
+    expect(refineBtn.getAttribute("aria-pressed")).toBe("false");
   });
 });
