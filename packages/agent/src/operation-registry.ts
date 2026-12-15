@@ -1,11 +1,16 @@
 import { mediaBlocked, blockedMediaKinds } from "@pressmake/protocol";
-import { KITBASH_RECIPES } from "@pressmake/core";
+import { ACTOR_ROLE_BUDGETS, KITBASH_RECIPES } from "@pressmake/core";
 import { Errors } from "typebox/schema";
 import {
   AssetOriginModeSchema,
   BlenderJobModeSchema,
   BlenderLibraryRecipeIdSchema,
+  DEFAULT_BLENDER_LOD1_MAX_TRIS,
+  DEFAULT_BLENDER_LOD2_MAX_TRIS,
   DEFAULT_BLENDER_MAX_OUTPUT_BYTES,
+  DEFAULT_BLENDER_WALL_CLOCK_SEC,
+  MAX_BLENDER_WALL_CLOCK_SEC,
+  MODEL3D_ASSET_TIERS,
   EnvironmentArchetypeSchema,
   EnvironmentLodTierSchema,
   EnvironmentSlotColliderKindSchema,
@@ -913,7 +918,7 @@ function formatOperationValidationHint(
       return formatInflateImageTo3dSchemaHint({
         surface,
         ...(fieldPath ? { fieldPath } : {}),
-      });
+      }).replace("under assets/models/*.glb", "a runtime .glb under assets/");
     case "asset.process_3d_actor": {
       const payload =
         surface === "unified"
@@ -993,7 +998,10 @@ function blockedMediaKind(
 ): MediaOperationKind | undefined {
   const policy = ctx.mediaPolicy;
   if (mediaBlocked(policy, "downloads") && ["asset.search_pbr_materials", "asset.fetch_pbr_material"].includes(operation.operationId)) return "image";
-  if (mediaBlocked(policy, "local") && operation.operationId === "asset.run_blender_asset_job") return "model3d";
+  const slotId = typeof args?.slotId === "string" ? args.slotId.trim() : undefined;
+  if (operation.operationId === "asset.run_blender_asset_job" &&
+      (args ? mediaBlocked(policy, "local", { slot: slotId }) :
+        policy?.rules.some(r => r.source === "local" && r.effect === "deny" && !r.slot))) return "model3d";
   if (operation.permission !== "external_media") return;
   const blocked = blockedMediaKinds(policy, ctx.blockedMediaKinds);
   const callback = operation.requiredCallback;
@@ -1002,10 +1010,13 @@ function blockedMediaKind(
     : callback && GENERATED_MEDIA_BY_CALLBACK[callback];
   if (!kind) return MediaOperationKindSchema.options.every(k => blocked.includes(k)) ? "image" : undefined;
   if (blocked.includes(kind)) return kind;
-  if (args && mediaBlocked(policy, kind, {
-    provider: typeof args.providerId === "string" ? args.providerId : undefined,
-    slot: typeof args.outputPath === "string" ? args.outputPath : undefined,
-  })) return kind;
+  if (args) {
+    const provider = typeof args.providerId === "string" ? args.providerId : undefined;
+    const path = typeof args.outputPath === "string" ? args.outputPath : undefined;
+    // A conflicting output name must never override a blocked manifest slot (or vice versa).
+    if (mediaBlocked(policy, kind, { provider, slot: path ?? slotId }) ||
+        (slotId && mediaBlocked(policy, kind, { provider, slot: slotId }))) return kind;
+  }
   return;
 }
 
@@ -1073,7 +1084,7 @@ export const RUN_BLENDER_ASSET_JOB_INPUT_PROPERTIES: Readonly<Record<string, Rec
       type: "string",
       minLength: 1,
       maxLength: 120,
-      description: "run_blender_asset_job: target asset slot ID (defaults output to assets/blender/<slotId>/).",
+      description: "run_blender_asset_job: target asset slot ID (direct writes default to assets/blender/<slotId>/).",
     },
     mode: {
       type: "string",
@@ -1121,12 +1132,13 @@ export const RUN_BLENDER_ASSET_JOB_INPUT_PROPERTIES: Readonly<Record<string, Rec
     inputAssetHashes: {
       type: "object",
       additionalProperties: { type: "string" },
-      description: "run_blender_asset_job: optional map of input asset relative path to content hash.",
+      description: "run_blender_asset_job: optional SHA-256 hex digests keyed by the logical names in inputs (e.g. inputs.data and inputAssetHashes.data).",
     },
     lodTargets: {
       type: "object",
       description:
-        "run_blender_asset_job: optional LOD triangle budgets ({ lod0MaxTris, lod1MaxTris, lod2MaxTris, preserveArticulatedNodes }).",
+        `run_blender_asset_job: triangle limits must be non-increasing. Omitted lod1MaxTris and lod2MaxTris default to ${DEFAULT_BLENDER_LOD1_MAX_TRIS} and ${DEFAULT_BLENDER_LOD2_MAX_TRIS}, each capped by the preceding level.`,
+      additionalProperties: false,
       properties: {
         lod0MaxTris: { type: "integer", minimum: 1, maximum: 200_000 },
         lod1MaxTris: { type: "integer", minimum: 1, maximum: 200_000 },
@@ -1143,8 +1155,8 @@ export const RUN_BLENDER_ASSET_JOB_INPUT_PROPERTIES: Readonly<Record<string, Rec
     wallClockLimitSec: {
       type: "integer",
       minimum: 30,
-      maximum: 600,
-      description: "run_blender_asset_job: wall-clock execution budget in seconds (30-600, default 180).",
+      maximum: MAX_BLENDER_WALL_CLOCK_SEC,
+      description: `run_blender_asset_job: wall-clock budget in seconds (30-${MAX_BLENDER_WALL_CLOCK_SEC}, default ${DEFAULT_BLENDER_WALL_CLOCK_SEC}). An earlier outer deadline still applies.`,
     },
     maxOutputBytes: {
       type: "integer",
@@ -1161,7 +1173,7 @@ export const RUN_BLENDER_ASSET_JOB_INPUT_PROPERTIES: Readonly<Record<string, Rec
       minLength: 1,
       maxLength: 256,
       description:
-        "run_blender_asset_job: optional safe workspace-relative output directory under assets/ (defaults to assets/blender/<slotId>).",
+        "run_blender_asset_job: omit for staged jobs. The host assigns and returns outputDir and ignores this field. Direct writes only accept directories under assets/.",
     },
   });
 
@@ -1180,7 +1192,7 @@ export const COMPILE_ENVIRONMENT_ASSET_INPUT_PROPERTIES: Readonly<Record<string,
       type: "string",
       minLength: 1,
       maxLength: 120,
-      description: "compile_environment_asset: target environment slot ID (writes to assets/env/<slotId>/ by default).",
+      description: "compile_environment_asset: target environment slot ID (direct writes default to assets/env/<slotId>/).",
     },
     archetype: {
       type: "string",
@@ -1286,7 +1298,7 @@ export const COMPILE_ENVIRONMENT_ASSET_INPUT_PROPERTIES: Readonly<Record<string,
       minLength: 1,
       maxLength: 256,
       description:
-        "compile_environment_asset: optional safe workspace-relative output directory under assets/ (defaults to assets/env/<slotId>).",
+        "compile_environment_asset: omit for staged jobs. The host assigns and returns outputDir and ignores this field. Direct writes only accept directories under assets/.",
     },
     lodTiers: {
       type: "array",
@@ -1313,8 +1325,28 @@ const mediaWaitSecondsProperty: Record<string, unknown> = {
 const assetProfileProperty: Record<string, unknown> = {
   type: "string",
   enum: [...GLB_RUNTIME_PROFILES],
-  description: "Intended runtime capability: static visual, skinned humanoid, or vehicle with four independent wheels.",
+  description: "Intended runtime capability: static visual, skinned humanoid, or vehicle with 2/4/6/8 independent wheels.",
 };
+
+function budgetSummary(tier: keyof typeof ACTOR_ROLE_BUDGETS): string {
+  const budget = ACTOR_ROLE_BUDGETS[tier];
+  return `${budget.maxTriangles.toLocaleString("en-US")} tris / ${budget.maxTextureDimension}px / ${budget.maxBytes / (1024 * 1024)} MiB`;
+}
+
+const modelTierProperties = {
+  assetTier: {
+    type: "string",
+    enum: [...MODEL3D_ASSET_TIERS],
+    description: `Fidelity by intended use. Hero subjects use ${budgetSummary("hero")}. Standard limits depend on role (see budgetTier).`,
+  },
+  budgetTier: {
+    type: "string",
+    enum: [...ACTOR_BUDGET_TIERS],
+    description: "Runtime limits by usage and role. " + ACTOR_BUDGET_TIERS.map(tier => `${tier} = ${budgetSummary(tier)}`).join(", "),
+  },
+};
+
+const maxTextureDimensionProperty = { type: "integer", minimum: 256, maximum: 4096 };
 
 const mediaOutcomeProperty = {
   type: "string",
@@ -1880,6 +1912,12 @@ export class OperationRegistry {
         "/maxTriangles",
       );
     }
+    if (operation.operationId === "asset.inspect_glb" &&
+        normalizedArgs.assetTier !== undefined && normalizedArgs.budgetTier !== undefined &&
+        (normalizedArgs.assetTier === "hero") !== (normalizedArgs.budgetTier === "hero")) {
+      pushSemanticIssue("Conflicting assetTier and budgetTier for inspect_glb. Both must agree on hero usage.",
+        "budgetTier", "/budgetTier");
+    }
     if (operation.operationId === "asset.run_blender_asset_job" && normalizedArgs.mode === "sandboxed-script" &&
         (normalizedArgs.scriptSource === undefined) === (normalizedArgs.scriptPath === undefined)) {
       pushSemanticIssue("Specify exactly one of scriptSource or scriptPath", "scriptSource", "/scriptSource");
@@ -1902,14 +1940,16 @@ export class OperationRegistry {
       const params = normalizedArgs.recipeParams;
       if (recipe.success && params && typeof params === "object" && !Array.isArray(params)) {
         const fields = RECIPE_FIELDS[recipe.data];
-        const variant = "variant" in params && typeof params.variant === "string" ? params.variant.trim().toLowerCase() : "";
+        // Validate variant-dependent fields against the same overrides passed to the executor.
+        const effective = { ...asRecord(params), ...asRecord(normalizedArgs.params) };
+        const variant = typeof effective.variant === "string" ? effective.variant.trim().toLowerCase() : "";
         const allowed = recipe.data === "street-prop-hero" && variant !== "traffic-gantry"
           ? ["variant"] : fields;
         if (Object.keys(params).some(key => !allowed.includes(key))) {
           pushSemanticIssue(`/recipeParams: unsupported field for ${recipe.data}. Supported fields are ${allowed.join(", ")}.`,
             "recipeParams", "/recipeParams");
         }
-        if (recipe.data === "street-prop-hero" && "variant" in params &&
+        if (recipe.data === "street-prop-hero" && "variant" in effective &&
             !["vending-machine", "street-lamp", "traffic-gantry"].includes(variant)) {
           pushSemanticIssue("/recipeParams/variant: choose street-lamp, vending-machine or traffic-gantry",
             "recipeParams", "/recipeParams/variant");
@@ -1936,7 +1976,7 @@ export class OperationRegistry {
           assertInflate3DModelsOutputPath(normalizedArgs.outputPath);
         } catch {
           pushSemanticIssue(
-            "Invalid outputPath for inflate_image_to_3d (path: /outputPath): outputPath must be a safe workspace-relative .glb path under assets/models/",
+            "Invalid outputPath for inflate_image_to_3d (path: /outputPath): outputPath must be a safe runtime .glb path under assets/ and outside art-source/",
             "outputPath",
             "/outputPath",
           );
@@ -2666,6 +2706,8 @@ const CANONICAL_CORE_OPERATIONS: readonly CanonicalOperationSpecInput[] = [
       properties: {
         path: { type: "string", description: "check_pixel_art / inspect_glb: workspace-relative file path." },
         assetProfile: assetProfileProperty,
+        ...modelTierProperties,
+        maxTextureDimension: maxTextureDimensionProperty,
         maxGameTriangles: {
           type: "integer",
           minimum: 100,
@@ -2920,7 +2962,7 @@ const CANONICAL_CORE_OPERATIONS: readonly CanonicalOperationSpecInput[] = [
           type: "string",
           minLength: 1,
           maxLength: 512,
-          description: "inflate_image_to_3d: workspace-relative .glb destination strictly under assets/models/ (e.g. assets/models/neon-sign.glb).",
+          description: "inflate_image_to_3d: runtime .glb destination under assets/ and outside art-source/ (e.g. assets/props/sign.glb).",
         },
         preset: {
           type: "string",
@@ -3046,7 +3088,9 @@ const CANONICAL_CORE_OPERATIONS: readonly CanonicalOperationSpecInput[] = [
       required: ["slotId", "archetype", "seed", "dimensionsMeters", "styleIntent"],
       additionalProperties: false,
     },
-    resultSchema: makeResultSchema("Compile offline environment LODs and placement data.", { receipt: { type: "object" }, manifestRelPath: { type: "string" } }),
+    resultSchema: makeResultSchema("Compile offline environment LODs and placement data.", {
+      outputDir: { type: "string" }, outputDirNotice: { type: "string" },
+      receipt: { type: "object" }, manifestRelPath: { type: "string" } }),
   },
   {
     operationId: "asset.run_blender_asset_job",
@@ -3120,6 +3164,7 @@ const CANONICAL_CORE_OPERATIONS: readonly CanonicalOperationSpecInput[] = [
       ],
     },
     resultSchema: makeResultSchema("Produce a controlled Blender asset with embedded PBR.", { receipt: { type: "object" }, capability: { type: "object" },
+      outputDir: { type: "string" }, outputDirNotice: { type: "string" },
       adoptedParams: { type: "object" }, ignoredParams: { type: "array", items: { type: "string" } } }),
   },
   {
@@ -3205,18 +3250,7 @@ const CANONICAL_CORE_OPERATIONS: readonly CanonicalOperationSpecInput[] = [
         outputPath: { type: "string", description: "Workspace-relative runtime .glb output path." },
         actorId: { type: "string", description: "process_3d_actor: semantic actor identifier." },
         role: { type: "string", enum: ["humanoid_actor", "creature_actor", "vehicle_prop", "environment_prop"] },
-        budgetTier: {
-          type: "string",
-          enum: [...ACTOR_BUDGET_TIERS],
-          description:
-            "Budget tier: 'hero' = 100,000 tris / 2048px / 12 MiB (player vehicles, champions, focal actors); standard roles = 50,000 tris / 2048px / 8-10 MiB.",
-        },
-        assetTier: {
-          type: "string",
-          enum: ["standard", "hero"],
-          description:
-            "Usage fidelity tier alias: 'hero' = 100,000 tris / 2048px / 12 MiB; 'standard' = 50,000 tris / 2048px / 8-10 MiB.",
-        },
+        ...modelTierProperties,
         stylePreset: { type: "string", enum: ["pbr", "cel-stylized"] },
         styleMode: { type: "string", enum: ["stylized-cel", "unbound-neon", "pbr"] },
         bakeSmoothNormals: { type: "boolean" },
@@ -3235,7 +3269,7 @@ const CANONICAL_CORE_OPERATIONS: readonly CanonicalOperationSpecInput[] = [
           description:
             "process_3d_actor: optional explicit triangle cap override (compatible alias of maxTriangles). Omit to preserve full tier fidelity (100,000 hero / 50,000 standard) without decimation.",
         },
-        maxTextureDimension: { type: "integer", minimum: 256, maximum: 4096 },
+        maxTextureDimension: maxTextureDimensionProperty,
         textureEncoding: { type: "string", enum: ["webp", "preserve"] },
         preserveOriginalGeometry: { type: "boolean" },
         draco: { type: "boolean", description: "process_3d_actor: enable/disable Draco mesh compression (default true for runtime derivations)." },
@@ -3483,16 +3517,7 @@ const CANONICAL_CORE_OPERATIONS: readonly CanonicalOperationSpecInput[] = [
           description: "Optional target triangle count (defaults to 100,000 for hero/articulated-vehicle and 50,000 for standard assets).",
         },
         assetProfile: assetProfileProperty,
-        assetTier: {
-          type: "string",
-          enum: ["standard", "hero"],
-          description: "Usage fidelity tier ('hero' = 100,000 tris / 2048px / 12 MiB; 'standard' = 50,000 tris / 2048px / 8-10 MiB).",
-        },
-        budgetTier: {
-          type: "string",
-          enum: [...ACTOR_BUDGET_TIERS],
-          description: "Budget tier ('hero' = 100,000 tris; standard roles = 50,000 tris).",
-        },
+        ...modelTierProperties,
         posePreset: { type: "string", enum: ["a-pose", "t-pose"], description: "Humanoid pose preset (defaults to symmetric frontal T-pose for Voxa3D reference-image-first and text-to-3D humanoid generation; supports T-pose/A-pose for cloud and local auto-rigging)." },
         maxGameTriangles: {
           type: "integer",
@@ -3576,16 +3601,7 @@ const CANONICAL_CORE_OPERATIONS: readonly CanonicalOperationSpecInput[] = [
         },
         waitSeconds: mediaWaitSecondsProperty,
         assetProfile: assetProfileProperty,
-        assetTier: {
-          type: "string",
-          enum: ["standard", "hero"],
-          description: "Optional usage fidelity tier override on model3d resume ('hero' = 100,000 tris; 'standard' = 50,000 tris).",
-        },
-        budgetTier: {
-          type: "string",
-          enum: [...ACTOR_BUDGET_TIERS],
-          description: "Optional budget tier override on model3d resume ('hero' = 100,000 tris; standard roles = 50,000 tris).",
-        },
+        ...modelTierProperties,
         assetUsage: { type: "string", enum: ["realtime", "source"] },
         maxGameTriangles: { type: "integer", minimum: 100, maximum: 300000 },
         outputPath: { type: "string", description: "Workspace-relative path matching the media format." },

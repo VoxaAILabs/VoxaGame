@@ -192,10 +192,12 @@ export function parseCreationConstraints(prompt: string) {
         ? "forbidden" : classifyMention(before, after);
       const inherited: boolean = !quoted && list && local === "mentioned" && listState !== "mentioned";
       if (!inherited) listStart = start;
-      const state: CreationConstraintState = inherited ? listState : local;
       const key = keys.find(candidate => targets[candidate].exec(term[0])?.[0] === term[0])!;
       const decision = result[key];
       const end = start + text.length;
+      const proposed: CreationConstraintState = inherited ? listState : local;
+      const question = /[?？]/u.test(prompt[end] ?? "") && (key === "externalModels" || key === "downloads");
+      const state: CreationConstraintState = question && proposed !== "forbidden" && !quoted ? "undecided" : proposed;
       decision.evidence.push({ state, start: listStart, end, text: prompt.slice(listStart, end) });
       if (priority[state] > priority[decision.state]) decision.state = state;
       if (key === "downloads" && state === "forbidden" && /^(?:external|外部)/iu.test(term[0])) {
@@ -215,13 +217,19 @@ export function creationMediaPolicy(prompt: string, options: Parameters<typeof c
   const policy = creatorMediaPolicy(prompt, options);
   const constraints = parseCreationConstraints(prompt);
   const deny = (key: "paidAssets" | "externalModels" | "downloads", sources: readonly MediaSource[]) => {
-    const match = constraints[key].evidence.find(item => item.state === "forbidden");
-    if (!match) return;
-    for (const source of sources) {
-      if (policy.rules.some(rule => rule.source === source && rule.effect === "deny" &&
-          !rule.provider && (!rule.slot || (key !== "paidAssets" && match.text.includes(rule.slot))))) continue;
-      policy.rules.push({ source, effect: "deny", origin: options.origin ?? "creator",
-        evidence: (key + " forbidden — " + match.text).slice(0, 200) });
+    for (const match of constraints[key].evidence) {
+      if (match.state !== "forbidden") continue;
+      // Only an explicit slot in this particular prohibition can keep it scoped.
+      // An unrelated prior rule may also name a word appearing in a global instruction.
+      const scoped = key !== "paidAssets" && policy.rules.some(rule => rule.slot)
+        ? creatorMediaPolicy(match.text).rules.filter(rule => rule.effect === "deny" && rule.slot)
+        : [];
+      for (const source of sources) {
+        if (policy.rules.some(rule => rule.source === source && rule.effect === "deny" &&
+            !rule.provider && (!rule.slot || scoped.some(r => r.source === source && r.slot === rule.slot)))) continue;
+        policy.rules.push({ source, effect: "deny", origin: options.origin ?? "creator",
+          evidence: (key + " forbidden — " + match.text).slice(0, 200) });
+      }
     }
   };
   deny("paidAssets", ["model3d", "image", "music", "sfx", "speech"]);

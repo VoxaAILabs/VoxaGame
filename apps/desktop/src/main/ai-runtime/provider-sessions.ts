@@ -42,6 +42,7 @@ import {
   bootstrapRules,
   creationMediaPolicy,
   mediaBlocked,
+  parseCreationConstraints,
   playableCheckRule,
   renderCreationRules,
   restrictCreationMediaPolicy,
@@ -921,9 +922,15 @@ export async function runDesktopAgentTurn(
   const boundPolicy = params.request.mode === "plan" ? requestedPolicy
     : restrictCreationMediaPolicy(mediaExecutor.bindPolicy(params.project.projectId, requestedPolicy));
   const routing = params.request.stageRouting ?? params.stageRouting;
-  const narrowed = (source: "model3d" | "downloads") =>
-    incomingPolicy.rules.some(rule => rule.source === source && rule.effect === "allow") &&
-    !requestedPolicy.rules.some(rule => rule.source === source && rule.effect === "allow");
+  // Tentative language no longer creates an allow rule. Defer the affected operations
+  // for this turn, including when a previous host supplied an ambiguous grant.
+  const intent = parseCreationConstraints("prompt" in command ? command.prompt : "");
+  const narrowed = (source: "model3d" | "downloads") => {
+    if (requestedPolicy.rules.some(rule => rule.source === source && rule.effect === "allow")) return false;
+    const decision = source === "model3d" ? intent.externalModels : intent.downloads;
+    return incomingPolicy.rules.some(rule => rule.source === source && rule.effect === "allow") ||
+      decision.evidence.some(item => item.state === "undecided" || item.state === "preferred");
+  };
   // Apply a turn-local restriction. A later explicit approval can grant access.
   const mediaPolicy = narrowed("downloads") ? creationMediaPolicy("", { prior: boundPolicy, approvedRules: [
     { source: "downloads", effect: "deny", origin: "creator", evidence: "Download authorization unclear" },

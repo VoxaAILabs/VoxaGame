@@ -18,8 +18,8 @@ function collectSecretVariants(secrets: readonly (string | null | undefined)[]):
   return [...variants].sort((a, b) => b.length - a.length);
 }
 
-function redactWithVariants(text: string, variants: readonly string[]): string {
-  let out = scrubCredentialPatterns(text);
+function redactWithVariants(text: string, variants: readonly string[], previousOutput = ""): string {
+  let out = scrubCredentialPatterns(text, previousOutput);
   for (const secret of variants) {
     out = out.replaceAll(secret, "[REDACTED_SECRET]");
   }
@@ -149,6 +149,7 @@ export class StreamingSecretRedactor {
   private readonly maxVariantLen: number;
   private readonly holdbackLen: number;
   private pending = "";
+  private previousOutput = "";
   private suppressUntilNewline = false;
 
   constructor(secrets: readonly (string | null | undefined)[] = []) {
@@ -214,24 +215,30 @@ export class StreamingSecretRedactor {
     if (unfinished.length > Math.max(16_384, this.holdbackLen * 2)) {
       this.suppressUntilNewline = true;
       this.pending = "";
-      return `${redactWithVariants(headRaw, this.variants)}[REDACTED_SECRET]`;
+      const safeHead = redactWithVariants(headRaw, this.variants, this.previousOutput);
+      this.previousOutput = "";
+      return safeHead + "[REDACTED_SECRET]";
     }
 
     const nestedHoldAt = this.findNestedCompleteVariantTailIndex(headRaw);
     const redactable = headRaw.slice(0, nestedHoldAt);
     const nestedTail = headRaw.slice(nestedHoldAt);
-    const redacted = redactWithVariants(redactable, this.variants);
+    const redacted = redactWithVariants(redactable, this.variants, this.previousOutput);
 
     const splitAt = Math.min(
       this.findVariantPrefixHoldbackIndex(redacted),
       findCredentialTriggerHoldbackIndex(redacted),
     );
     this.pending = redacted.slice(splitAt) + nestedTail + unfinished;
-    return redacted.slice(0, splitAt);
+    // Keep only emitted text, so recognizing a split sort call never stalls ordinary code.
+    const emitted = redacted.slice(0, splitAt);
+    if (emitted) this.previousOutput = (this.previousOutput + emitted).slice(-1024);
+    return emitted;
   }
 
   flush(): string {
-    const out = redactWithVariants(this.pending, this.variants);
+    const out = redactWithVariants(this.pending, this.variants, this.previousOutput);
+    this.previousOutput = "";
     this.pending = "";
     this.suppressUntilNewline = false;
     return out;

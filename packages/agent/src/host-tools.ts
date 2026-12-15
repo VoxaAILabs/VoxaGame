@@ -87,6 +87,7 @@ import {
   TtsSpeakerSpecSchema,
   ViewportIdSchema,
   assertInflate3DModelsOutputPath,
+  normalizeRuntimeAssetPath,
   assertSafeRelativePosixPath,
   assertTrackedSourcePath,
   InflateImageTo3DConfigSchema,
@@ -1762,37 +1763,26 @@ function sanitizeEnvironmentSlotDirSegment(slotId: string): string {
   return cleaned || "env-slot";
 }
 
-async function resolveSafeEnvironmentOutputDir(
+async function resolveSafeAssetOutputDir(
   workspaceDir: string,
+  track: "env" | "blender",
   slotId: string,
   rawOutputDir: unknown,
 ): Promise<string> {
-  if (rawOutputDir === undefined || rawOutputDir === null || rawOutputDir === "") {
-    const defaultRel = assertSafeRelativePosixPath(`assets/env/${sanitizeEnvironmentSlotDirSegment(slotId)}`);
-    await resolveWorkspacePath(workspaceDir, `${defaultRel}/slot-manifest.json`, { allowMissingLeaf: true });
-    return defaultRel;
-  }
-  if (typeof rawOutputDir !== "string") {
-    throw new Error("outputDir must be a safe workspace-relative POSIX path string under assets/");
-  }
-  const trimmed = rawOutputDir.trim().replace(/\/+$/g, "");
-  if (!trimmed) {
+  const dir = rawOutputDir === undefined
+    ? `assets/${track}/${sanitizeEnvironmentSlotDirSegment(slotId)}`
+    : rawOutputDir;
+  if (typeof dir !== "string" || !dir.trim()) {
     throw new Error("outputDir must be a non-empty workspace-relative POSIX path under assets/");
   }
-  if (trimmed.includes("\\") || /^[a-zA-Z]:/.test(trimmed) || trimmed.startsWith("/")) {
-    throw new Error(`Invalid outputDir "${rawOutputDir}": must be a relative POSIX path inside workspace assets/`);
-  }
-  const safeRel = assertSafeRelativePosixPath(trimmed);
-  if (safeRel !== "assets" && !safeRel.startsWith("assets/")) {
-    throw new Error(`Invalid outputDir "${safeRel}": environment assets must be written inside assets/`);
-  }
-  if (isOfflineArtSourcePath(safeRel)) {
-    throw new Error(`Invalid outputDir "${safeRel}": environment outputDir cannot live inside art-source/`);
-  }
-  assertTrackedSourcePath(`${safeRel}/slot-manifest.json`);
-  await resolveWorkspacePath(workspaceDir, `${safeRel}/slot-manifest.json`, { allowMissingLeaf: true });
-  return safeRel;
+  // Validate a child, so even a final art-source directory is treated as an offline source.
+  const leaf = track === "env" ? "/slot-manifest.json" : "/receipt.json";
+  const file = normalizeRuntimeAssetPath(dir.trim().replace(/\/+$/, "") + leaf);
+  await resolveWorkspacePath(workspaceDir, file, { allowMissingLeaf: true });
+  return file.slice(0, -leaf.length);
 }
+
+const STAGED_OUTPUT_NOTICE = "Ignored outputDir. The host assigned the staged job directory returned in outputDir.";
 
 function shouldAutoLockStrictOriginalEnvironment(ctx: UnifiedHostToolContext): boolean {
   if (mediaBlocked(ctx.mediaPolicy, "downloads") || ctx.strictZeroExternalAssets === true || ctx.originMode === "strict-original") {
@@ -1833,8 +1823,6 @@ async function executeCompileEnvironmentAssetOperation(
         text: "Error: compile_environment_asset requires a non-empty string slotId.",
       };
     }
-
-    const safeOutputDir = await resolveSafeEnvironmentOutputDir(ctx.workspaceDir, slotId, rawOutputDir);
 
     let lodTiers: EnvironmentLodTier[] | undefined;
     if (rawLodTiers !== undefined) {
@@ -1896,13 +1884,15 @@ async function executeCompileEnvironmentAssetOperation(
       });
       const receipt = job.environmentReceipt;
       if (receipt?.status !== "compiled") throw new Error("Missing verified environment receipt");
-      const manifestRelPath = `${job.outputRelDir}/slot-manifest.json`;
+      const outputDir = await resolveSafeAssetOutputDir(ctx.workspaceDir, "env", slotId, job.outputRelDir);
+      const manifestRelPath = `${outputDir}/slot-manifest.json`;
       const manifest = JSON.parse(await ctx.ops.readText(manifestRelPath));
       const payload = {
-        ok: true, outputDir: job.outputRelDir, receipt, lockedStrictOriginal, events,
+        ok: true, outputDir, receipt, lockedStrictOriginal, events,
+        ...(rawOutputDir !== undefined ? { outputDirNotice: STAGED_OUTPUT_NOTICE } : {}),
         statusLabel: formatArchetypeCompileLabel(parsedOrder.archetype),
         ...(job.assetReceipt ? { assetReceipt: stagedReceipt(job.assetReceipt) } : {}),
-        manifestRelPath, receiptRelPath: `${job.outputRelDir}/receipt.json`,
+        manifestRelPath, receiptRelPath: `${outputDir}/receipt.json`,
         glbPaths: Object.fromEntries(receipt.entries.map(e => [e.lodTier, e.glbRelPath])),
         collision: manifest.collision, architecturalVariants: manifest.architecturalVariants,
         footprints: manifest.footprints, footprintMeters: manifest.footprintMeters,
@@ -1911,6 +1901,7 @@ async function executeCompileEnvironmentAssetOperation(
       return { ok: true, text: JSON.stringify(payload, null, 2), details: payload };
     }
 
+    const safeOutputDir = await resolveSafeAssetOutputDir(ctx.workspaceDir, "env", slotId, rawOutputDir);
     const stagingDir = await createTempWorkspace("pressmake-env-compile-");
     try {
       const compiled = await compileEnvironmentAssetOrder(parsedOrder, stagingDir, {
@@ -2049,38 +2040,6 @@ function formatBlenderRecipeProgressLabel(
   return `正在通过 Blender 沙盒构建${recipeLabel}${suffix}`;
 }
 
-async function resolveSafeBlenderOutputDir(
-  workspaceDir: string,
-  slotId: string,
-  rawOutputDir: unknown,
-): Promise<string> {
-  if (rawOutputDir === undefined || rawOutputDir === null || rawOutputDir === "") {
-    const defaultRel = assertSafeRelativePosixPath(`assets/blender/${sanitizeEnvironmentSlotDirSegment(slotId)}`);
-    await resolveWorkspacePath(workspaceDir, `${defaultRel}/receipt.json`, { allowMissingLeaf: true });
-    return defaultRel;
-  }
-  if (typeof rawOutputDir !== "string") {
-    throw new Error("outputDir must be a safe workspace-relative POSIX path string under assets/");
-  }
-  const trimmed = rawOutputDir.trim().replace(/\/+$/g, "");
-  if (!trimmed) {
-    throw new Error("outputDir must be a non-empty workspace-relative POSIX path under assets/");
-  }
-  if (trimmed.includes("\\") || /^[a-zA-Z]:/.test(trimmed) || trimmed.startsWith("/")) {
-    throw new Error(`Invalid outputDir "${rawOutputDir}": must be a relative POSIX path inside workspace assets/`);
-  }
-  const safeRel = assertSafeRelativePosixPath(trimmed);
-  if (safeRel !== "assets" && !safeRel.startsWith("assets/")) {
-    throw new Error(`Invalid outputDir "${safeRel}": Blender assets must be written inside assets/`);
-  }
-  if (isOfflineArtSourcePath(safeRel)) {
-    throw new Error(`Invalid outputDir "${safeRel}": Blender outputDir cannot live inside art-source/`);
-  }
-  assertTrackedSourcePath(`${safeRel}/receipt.json`);
-  await resolveWorkspacePath(workspaceDir, `${safeRel}/receipt.json`, { allowMissingLeaf: true });
-  return safeRel;
-}
-
 async function executeBlenderCapabilitiesOperation(
   ctx: UnifiedHostToolContext,
   rawArgs: Record<string, unknown>,
@@ -2192,8 +2151,6 @@ async function executeRunBlenderAssetJobOperation(
         text: "Error: run_blender_asset_job requires a non-empty string slotId.",
       };
     }
-
-    let safeOutputDir = await resolveSafeBlenderOutputDir(ctx.workspaceDir, slotId, rawOutputDir);
 
     if (rawScriptSource !== undefined && typeof rawScriptSource !== "string") {
       return {
@@ -2375,7 +2332,8 @@ async function executeRunBlenderAssetJobOperation(
       track: "blender-managed", jobId: parsedOrder.jobId, order: parsedOrder,
       ...source,
     }) : undefined;
-    if (staged) safeOutputDir = staged.outputRelDir;
+    const safeOutputDir = await resolveSafeAssetOutputDir(ctx.workspaceDir, "blender", slotId,
+      staged ? staged.outputRelDir : rawOutputDir);
     const rawReceipt = staged ? staged.blenderReceipt : await executor.runAssetJob(parsedOrder, {
       workspaceDir: ctx.workspaceDir,
       outputRelDir: safeOutputDir,
@@ -2537,6 +2495,7 @@ async function executeRunBlenderAssetJobOperation(
       supportedParams: prepared.supportedParams,
       ...(source.scriptPath ? { scriptPath: source.scriptPath } : {}),
       outputDir: safeOutputDir,
+      ...(staged && rawOutputDir !== undefined ? { outputDirNotice: STAGED_OUTPUT_NOTICE } : {}),
       receipt,
       capability,
       events,
@@ -3477,7 +3436,7 @@ async function executeHostOperation(
       if (!rawInputPath) throw new Error("inputPath is required");
       if (!rawOutputPath) throw new Error("outputPath is required");
       const safeInputPath = assertSafeRelativePosixPath(rawInputPath);
-      const safeOutputPath = assertTrackedSourcePath(assertInflate3DModelsOutputPath(rawOutputPath));
+      const safeOutputPath = assertInflate3DModelsOutputPath(rawOutputPath);
 
       const config = InflateImageTo3DConfigSchema.parse({
         ...(rawArgs.preset !== undefined ? { preset: rawArgs.preset } : {}),

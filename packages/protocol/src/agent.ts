@@ -906,12 +906,40 @@ export type AiRequestErrorDiagnosis = z.infer<typeof AiRequestErrorDiagnosisSche
 
 const REDACTED_SECRET = "[REDACTED_SECRET]";
 
-/** Removes common credentials from messages in both the main process and renderer. */
-export function scrubCredentialPatterns(text: string): string {
-  return scrubDiagnosticFields(text, 0);
+/** Streaming callers can supply the already sanitized tail for syntax spanning chunks. */
+export function scrubCredentialPatterns(text: string, previousOutput = ""): string {
+  return scrubDiagnosticFields(text, 0, previousOutput);
 }
 
-function scrubDiagnosticFields(text: string, depth: number): string {
+/** Only a callable in the argument list of a sort can disambiguate a bare key=.
+ * Never exempt quoted values, query parameters or the rest of the expression. */
+function isSortKeyArgument(input: string, offset: number, prefix: string, previousOutput: string): boolean {
+  if (!/^key\s*=/.test(prefix)) return false;
+  const before = (previousOutput + input.slice(Math.max(0, offset - 1024), offset)).slice(-1024).replace(/\\[rnt]/g, " ");
+  if (!/\b(?:sorted|sort)\s*\((?:(?:[^();'"]|\([^()]*\)|"[^"]*"|'[^']*')*,)?\s*$/.test(before)) return false;
+  const expression = input.slice(offset + prefix.length, offset + prefix.length + 256);
+  if (/^(?:lambda\s+[a-zA-Z_]\w*\s*:|(?:[a-zA-Z_$][\w$]*|\([\w$,\s]*\))\s*=>)/.test(expression)) return true;
+  return /^[a-zA-Z_]\w*(?:\.[a-zA-Z_]\w*)*\s*[,)(]/.test(expression);
+}
+
+function scrubCredentialAssignments(input: string, previousOutput: string): string {
+  const fields = /(\b(?:(?:proxy-authorization|authorization|x-api-key|(?:[a-z0-9]+_)*api[_-]?key|(?:access|refresh)[_-]?token|client[_-]?secret)["']?\s*[:=]|token["']\s*:|(?:key|token)\s*=)\s*)("(?:[^"\\\r\n]|\\.)*"|'(?:[^'\\\r\n]|\\.)*'|(?:basic|bearer)\s+(?:\[REDACTED_SECRET\]|[^\s,;\]}"']+)|\[REDACTED_SECRET\]|[^\s&#,;\[\]{}<>"']+)/gi;
+  let start = 0;
+  let output = "";
+  for (let match; (match = fields.exec(input));) {
+    const prefix = match[1]!;
+    if (isSortKeyArgument(input, match.index, prefix, previousOutput)) {
+      // Consume only the keyword. Continue scanning inside a callable's arguments.
+      fields.lastIndex = match.index + prefix.length;
+      continue;
+    }
+    output += input.slice(start, match.index) + redactField(match[0], prefix, match[2]!);
+    start = fields.lastIndex;
+  }
+  return output + input.slice(start);
+}
+
+function scrubDiagnosticFields(text: string, depth: number, previousOutput = ""): string {
   // A provider may serialize its response body again inside a log message.
   // Decode complete string literals only. Keep the surrounding log, line
   // breaks and non-sensitive fields verbatim, including JSON escape style.
@@ -927,15 +955,14 @@ function scrubDiagnosticFields(text: string, depth: number): string {
       return safe === value ? literal : JSON.stringify(safe);
     });
   }
-  return text
+  text = text
     // Serialized headers may group several cookies in one string array.
     .replace(/(\b(?:set-)?cookie"\s*:\s*)\[(?:"(?:[^"\\\r\n]|\\.)*"|[\s,])*\]/gi, `$1"${REDACTED_SECRET}"`)
     // Cookie names are provider-defined. Remove the whole header value,
     // including secondary cookies, while keeping subsequent diagnostic lines.
     .replace(/(\b(?:set-)?cookie["']?[ \t]*:[ \t]*)("(?:[^"\\\r\n]|\\.)*"|'(?:[^'\\\r\n]|\\.)*'|[^\r\n]+)/gi, redactField)
-    .replace(/(\b(?:https?|socks[45][ah]?):\/\/)[^\s/?#<>"]+@(?=[^\s/?#<>"'])/gi, `$1${REDACTED_SECRET}@`)
-    .replace(/(\b(?:(?:proxy-authorization|authorization|x-api-key|(?:[a-z0-9]+_)*api[_-]?key|(?:access|refresh)[_-]?token|client[_-]?secret)["']?\s*[:=]|token["']\s*:|(?:key|token)\s*=)\s*)("(?:[^"\\\r\n]|\\.)*"|'(?:[^'\\\r\n]|\\.)*'|(?:basic|bearer)\s+(?:\[REDACTED_SECRET\]|[^\s,;\]}"']+)|\[REDACTED_SECRET\]|[^\s&#,;\[\]{}<>"']+)/gi,
-      redactField)
+    .replace(/(\b(?:https?|socks[45][ah]?):\/\/)[^\s/?#<>"]+@(?=[^\s/?#<>"'])/gi, `$1${REDACTED_SECRET}@`);
+  return scrubCredentialAssignments(text, previousOutput)
     .replace(/(\bBearer\s+)(?:\[REDACTED_SECRET\]|[A-Za-z0-9._~+/=-]+)/gi, `$1${REDACTED_SECRET}`)
     .replace(/\b(?:sk-[A-Za-z0-9_-]{12,}|AIza[0-9A-Za-z_-]{20,})\b/g, REDACTED_SECRET);
 }

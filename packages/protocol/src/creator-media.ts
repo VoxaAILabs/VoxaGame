@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { assertTrackedSourcePath } from "./codec.js";
 import type { MediaOperationKind } from "./media.js";
 
 const GENERATED_MEDIA_KINDS: readonly MediaOperationKind[] = ["image", "model3d", "music", "sfx", "speech"];
@@ -34,6 +35,32 @@ export type CreatorMediaPolicy = z.infer<typeof CreatorMediaPolicySchema>;
 type Rule = z.infer<typeof RuleSchema>;
 type Scope = { provider?: string | undefined; slot?: string | undefined };
 const EXTERNAL_VISUAL = ["model3d", "downloads", "image", "reference"] as const;
+const PROCEDURAL = /纯程序化|仅用代码|纯代码绘制|只用手写几何|\b(?:purely procedural|procedural only|all visual assets? from scratch|every visual asset from scratch)\b/iu;
+const TENTATIVE = /(?:\?|是否|要不要|可能|也许|考虑|可选|酌情|优先|尽量|建议|待定|不强制|不要求)|\b(?:maybe|whether|possibly|might|may|could|consider|prefer|optional|if possible|not required)\b/iu;
+
+/** A scoped synthesis request says nothing about the project's other media. */
+function proceduralSources(clause: string): readonly MediaSource[] {
+  const marker = clause.match(PROCEDURAL) ?? clause.match(PROCEDURAL_ART_ONLY);
+  if (!marker) return [];
+  const before = clause.slice(0, marker.index);
+  if (NEG.test(before) || TENTATIVE.test(clause) ||
+      /(?:并非|不是|避免|不必|别|拒绝|不$|非$)|\b(?:not|non|instead of|rather than)\b/iu.test(before)) return [];
+  if (/\b(?:all visual assets?|every visual asset) from scratch\b/iu.test(marker[0])) return EXTERNAL_VISUAL;
+  if (/音频|声音|\baudio\b/iu.test(clause)) return ["sfx", "music", "speech"];
+  const sources: MediaSource[] = [];
+  if (/音效|\b(?:sfx|sound effects?|sounds?)\b/iu.test(clause)) sources.push("sfx");
+  if (/音乐|配乐|\b(?:music|soundtrack|bgm)\b/iu.test(clause)) sources.push("music");
+  if (/语音|配音|\b(?:speech|voices?|voice[- ]?overs?)\b/iu.test(clause)) sources.push("speech");
+  if (/图像|图片|贴图|插画|\b(?:images?|textures?|illustrations?)\b/iu.test(clause)) sources.push("image");
+  if (/模型|\bmodels?\b/iu.test(clause)) sources.push("model3d");
+  if (sources.length) return sources;
+  if (PROCEDURAL_ART_ONLY.test(clause) ||
+      /(?:全局|全项目|整个游戏|所有素材|全部素材|美术|视觉|纯程序化(?:的)?游戏)|\b(?:purely procedural (?:game|project|art|visuals?)|(?:game|project|visuals?|all assets?) (?:must be |is |are )?(?:purely procedural|procedural only))\b/iu.test(clause) ||
+      /^(?:请|只|仅|全部|必须|使用|采用|用|\s)*(?:纯程序化|仅用代码|纯代码绘制|只用手写几何)(?:制作|生成|绘制|实现|建模)?$|^(?:use |make it )?(?:purely procedural|procedural only)$/iu.test(clause)) {
+    return EXTERNAL_VISUAL;
+  }
+  return [];
+}
 const NEG = /(?:不要|不想|不用|不允许|不使用|禁止|禁用|别用|无需|无|不得|不能)\s*(?:再|调用|采用|用|使用|通过|从|任何|借助|依赖|下载|生成)*\s*|\b(?:no|without|avoid|never|do not|don['’]t|must not|cannot|forbid)\s+(?:(?:use|using|any|rely on|generate|download|call|include)\s+)*/iu;
 const ALLOW = /(?:允许|同意|可以用|请用|请使用|使用|启用|用)(?:使用|用)?|\b(?:allow using|allow|permit|use|using|enable|generate with|require|generate (?:a )?model with)\s+/iu;
 const MODEL = /^(?:(?:外部|外接|远程|云端|在线|第三方|AI|下载|现成|生成|的|3D|\s)*模型|(?:external|downloaded|pre[- ]?made|generated|cloud|third[- ]party|AI[- ]generated|remote|stock|3d)(?:[- ](?:generated|3d|AI|external|downloaded|stock))* models?\b)/iu;
@@ -65,11 +92,12 @@ export function creatorMediaPolicy(prompt: string, options: {
   const text = prompt.normalize("NFKC")
     .replace(/(?:example|phrase|quote|label|title|示例|字样|标题|引用)\s*[:=]?\s*["“「][^"”」\n]*["”」]/giu, "")
     .replace(/\b(?:not (?:forbidden|prohibited) to use|do not (?:ban|forbid|prohibit))\b|(?:并非|不是|并不|不)(?:不要|禁止|禁用)/giu, "");
-  for (const part of text.split(/[.?!;\n。！？；,，]|(?:\bbut\b|然而|但是)|\band\s+(?=(?:use|allow|avoid|no|do not|never|without)\b)/iu)) {
+  for (const part of text.split(/[.!;\n。！；,，]|(?<=\?)|(?:\bbut\b|然而|但是)|\band\s+(?=(?:use|allow|avoid|no|do not|never|without)\b)/iu)) {
     const clause = part.trim();
     if (!clause) continue;
     if (NO_AI_ASSETS.test(clause)) add(GENERATED_MEDIA_KINDS, clause);
-    if (PROCEDURAL_ART_ONLY.test(clause) || /纯程序化|仅用代码|纯代码绘制|只用手写几何|\b(?:purely procedural|procedural only|all visual assets? from scratch|every visual asset from scratch)\b/iu.test(clause)) {
+    const procedural = proceduralSources(clause);
+    if (procedural === EXTERNAL_VISUAL && !/(?:\bfor slot\b|槽位)/iu.test(clause)) {
       add(EXTERNAL_VISUAL, clause);
       add(["local"], clause, "allow");
     }
@@ -80,8 +108,10 @@ export function creatorMediaPolicy(prompt: string, options: {
     for (const [kind, pattern] of KIND_EXCLUSION_PATTERNS) {
       if (pattern.test(clause)) add([kind], clause, "deny", scope);
     }
+    if (procedural !== EXTERNAL_VISUAL || scope.slot) add(procedural, clause, "deny", scope);
     const matches = [...clause.matchAll(new RegExp(NEG.source, "giu"))];
-    const positive = clause.match(ALLOW);
+    const positive = TENTATIVE.test(clause) || PROCEDURAL.test(clause) || PROCEDURAL_ART_ONLY.test(clause)
+      ? null : clause.match(ALLOW);
     if (!matches.length && positive) matches.push(positive as RegExpExecArray);
     for (const match of matches) {
       const target = clause.slice(match.index + match[0].length).trim();
@@ -98,11 +128,11 @@ export function creatorMediaPolicy(prompt: string, options: {
       if (/^(?:external (?:visual )?assets?|stock environments?|asset packs?|downloads?|外部素材|外部资产|素材包|素材库|现成环境)/iu.test(target)) {
         add(/external (?:visual )?assets?(?! packs?)|外部素材(?!包)|外部资产/iu.test(target) ? EXTERNAL_VISUAL : ["downloads"], clause, effect, scope);
       }
-      if (/^(?:external )?audio\b|^(?:外部)?音频/iu.test(target)) add(["music", "speech", "sfx"], clause, effect);
-      if (/^(?:(?:generated|external) )?music\b|^(?:生成)?(?:音乐|配乐)/iu.test(target)) add(["music"], clause, effect);
-      if (/^(?:(?:generated|external) )?(?:sfx|sound effects?)\b|^(?:生成)?音效/iu.test(target)) add(["sfx"], clause, effect);
-      if (/^(?:local )?Blender\b|^本地建模/iu.test(target)) add(["local"], clause, effect);
-      if (/^user[- ]provided|^自带素材/iu.test(target)) add(["user"], clause, effect);
+      if (/^(?:external )?audio\b|^(?:外部)?音频/iu.test(target)) add(["music", "speech", "sfx"], clause, effect, scope);
+      if (/^(?:(?:generated|external) )?music\b|^(?:生成)?(?:音乐|配乐)/iu.test(target)) add(["music"], clause, effect, scope);
+      if (/^(?:(?:generated|external) )?(?:sfx|sound effects?)\b|^(?:生成)?音效/iu.test(target)) add(["sfx"], clause, effect, scope);
+      if (/^(?:local )?Blender\b|^本地建模/iu.test(target)) add(["local"], clause, effect, scope);
+      if (/^user[- ]provided|^自带素材/iu.test(target)) add(["user"], clause, effect, scope);
     }
   }
   return CreatorMediaPolicySchema.parse({ version: 1, rules });
@@ -116,14 +146,28 @@ export function withPinnedMediaRules(prior: CreatorMediaPolicy | undefined, stat
   });
 }
 
+function matchesSlot(rule: Rule, slot: string | undefined): boolean {
+  if (!rule.slot) return true;
+  if (!slot?.trim()) return rule.effect === "deny";
+  const target = slot.trim().replace(/\\/g, "/").toLowerCase();
+  const id = rule.slot.toLowerCase();
+  const extension = /\.(?:glb|png|webp|jpe?g|wav|mp3|ogg|flac|m4a)$/;
+  if (!target.includes("/")) return target === id || (rule.effect === "deny" && target.replace(extension, "") === id);
+  // A full path rule never grants another path with the same basename.
+  try { assertTrackedSourcePath(target); } catch { return rule.effect === "deny"; }
+  if (target === id) return true;
+  const segments = target.split("/");
+  const filename = segments.pop()!;
+  return filename.replace(extension, "") === id ||
+    (rule.effect === "deny" && segments.includes(id));
+}
+
 export function mediaDecision(policy: CreatorMediaPolicy | undefined, source: MediaSource, scope: Scope = {}) {
   const relevant = policy?.rules.filter(rule => rule.source === source || (source === "reference" && rule.source === "image")) ?? [];
   const matches = relevant.filter(rule => {
     const providerMatches = !rule.provider || (scope.provider
       ? normalize(scope.provider).includes(normalize(rule.provider)) : rule.effect === "deny");
-    const slotMatches = !rule.slot || (scope.slot
-      ? scope.slot.toLowerCase().includes(rule.slot.toLowerCase()) : rule.effect === "deny");
-    return providerMatches && slotMatches;
+    return providerMatches && matchesSlot(rule, scope.slot);
   });
   const allowed = matches.some(rule => rule.effect === "allow");
   if (matches.some(rule => rule.effect === "deny")) return allowed ? "conflict" : "deny";
@@ -151,7 +195,9 @@ export function blockedMediaKinds(policy?: CreatorMediaPolicy, legacy: readonly 
 
 export function readCreatorMediaLimits(prompt: string, prior?: CreatorMediaPolicy) {
   const policy = creatorMediaPolicy(prompt, { prior });
-  return { blocked: blockedMediaKinds(policy), proceduralArtOnly: PROCEDURAL_ART_ONLY.test(prompt) || /纯程序化|purely procedural/iu.test(prompt) };
+  const proceduralArtOnly = policy.rules.some(rule => !rule.slot && !rule.provider &&
+    rule.effect === "deny" && proceduralSources(rule.evidence) === EXTERNAL_VISUAL);
+  return { blocked: blockedMediaKinds(policy), proceduralArtOnly };
 }
 
 export function formatCreatorMediaLimits(prompts: readonly string[], prior?: CreatorMediaPolicy): string {
@@ -160,7 +206,8 @@ export function formatCreatorMediaLimits(prompts: readonly string[], prior?: Cre
   return [
     blocked.length ? "Creator media requirements take precedence over all asset plans, examples and skill guidance. AI generation is prohibited for: " + blocked.join(", ") + "." : "",
     proceduralArtOnly ? "Draw the artwork in code. Use procedural shapes, textures and effects." : "",
-    mediaBlocked(policy, "downloads") ? "No downloads, stock assets or external packs. Use original local assets." : "",
+    policy.rules.some(r => r.source === "downloads" && r.effect === "deny" && !r.slot && !r.provider)
+      ? "No downloads, stock assets or external packs. Use original local assets." : "",
     ...policy.rules.filter(r => (r.slot || r.provider) && r.effect === "deny").map(r =>
       "Blocked " + r.source + " for " + [r.slot, r.provider].filter(Boolean).join("/")),
   ].filter(Boolean).join(" ");
