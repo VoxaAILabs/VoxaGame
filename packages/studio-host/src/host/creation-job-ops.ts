@@ -1,5 +1,5 @@
-import { modelScope, stageModelVisible } from "@pressmake/core";
-import { requiresRealisticLighting } from "@pressmake/protocol";
+import { modelScope, stageModelVisible, prepareBlenderSource, mediaPermissionDigest } from "@pressmake/core";
+import { requiresRealisticLighting, mediaBlocked, type CodingRunResult } from "@pressmake/protocol";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -170,7 +170,7 @@ type AssetSlot = ReturnType<typeof AssetsManifestSchema.parse>["slots"][number];
 type SlotChange = { adopt: SlotAdoptionContext } | { revert: SlotRevertParams };
 
 function slotGuard(host: StudioHostOpsContext, ctx: OpenProjectSession,
-  request: SlotAdoptionContext | SlotRevertParams, owner?: string) {
+  request: Pick<SlotAdoptionContext, "workerEpoch" | "expectedCasVersion">, owner?: string) {
   host.assertNotClosing(ctx);
   const sync = ctx.ledger.getProjectSyncState(ctx.project.projectId);
   if (host.getActiveProject() !== ctx || !sync || sync.workerEpoch !== request.workerEpoch ||
@@ -718,6 +718,20 @@ export async function preservesBlenderAdoption(ctx: OpenProjectSession, sourceRe
   }
 }
 
+/** Enumerate only host-issued operations. A legacy creation has exactly one unnamed grant. */
+export function stageModelGrants(journal: import("@pressmake/core").MediaJobJournal, projectId: string,
+  scope: import("@pressmake/protocol").StageModelScope) {
+  const legacy = journal.stageModel(projectId, scope);
+  if (legacy) return [{ grant: legacy, operationId: undefined }];
+  return journal.listJobs({ projectId, kind: "model3d" }).flatMap(job => {
+    const stage = job.collectionOptions?.stageModel;
+    if (stage?.creationJobId !== scope.creationJobId || stage.policyDigest !== scope.policyDigest) return [];
+    const operationId = job.idempotencyKey;
+    const grant = journal.stageModel(projectId, scope, operationId);
+    return grant && !grant.adoptedDigest ? [{ grant, operationId }] : [];
+  });
+}
+
 // Called under the project lock. A cached job or a generated but unused file is not adoption.
 export async function refreshCreationChecks(ctx: OpenProjectSession, manager: CreationJobManager,
   revision: RevisionRecord, proof: PlaytestEvidence, casVersion: number, attemptId: string, userEdit = false,
@@ -754,17 +768,19 @@ export async function refreshCreationChecks(ctx: OpenProjectSession, manager: Cr
   const required = previous.hardConstraints.includes("External 3D model");
   const scope = modelScope(previous.jobId, ctx.project.mediaPolicy, revision.revision - 1, casVersion - 1, required);
   if (!userEdit && journal && scope) {
-    const grant = journal.stageModel(projectId, scope);
-    let visible = false;
-    if (grant?.intakeHash && grant.job.status === "completed") {
-      const source = await ctx.store.openSourceSnapshot(revision.sourceRev);
-      visible = source.files.some(file => file.path === grant.target && file.sha256Hex === grant.intakeHash) &&
+    const source = await ctx.store.openSourceSnapshot(revision.sourceRev);
+    const latest = ctx.ledger.getProjectSyncState(projectId);
+    if (latest?.previewRev !== revision.revision || latest.casVersion !== casVersion ||
+        latest.workerEpoch !== sync.workerEpoch || latest.activeAttemptId) throw new LedgerConflictError("Expired media handoff");
+    for (const { grant, operationId } of stageModelGrants(journal, projectId, scope)) {
+      const visible = grant.intakeHash && grant.job.status === "completed" &&
+        source.files.some(file => file.path === grant.target && file.sha256Hex === grant.intakeHash) &&
         stageModelVisible(proof, grant.intakeHash);
-    }
-    if (grant) journal.advanceStageModel(projectId, scope, { casVersion, revision: revision.revision,
-      ...(visible ? { adoptedDigest: proof.artifactDigestHex } : {}) });
-    if (visible && grant?.intakeHash) {
-      ctx.ledger.recordStageModelProof(projectId, revision.revision, proof.artifactDigestHex, grant.intakeHash);
+      journal.advanceStageModel(projectId, scope, { casVersion, revision: revision.revision,
+        ...(visible ? { adoptedDigest: proof.artifactDigestHex } : {}) }, operationId);
+      if (visible && grant.intakeHash) {
+        ctx.ledger.recordStageModelProof(projectId, revision.revision, proof.artifactDigestHex, grant.intakeHash);
+      }
     }
   }
   const { check, gaps } = ctx.ledger.creationMachineChecks(projectId, revision.revision, proof);
@@ -787,17 +803,53 @@ export function createStagedAssetProducer(params: {
 }) {
   const { host, ctx, workerEpoch, expectedCasVersion, attemptId, ownsCandidate } = params;
   const staged = new Map<string, { jobKey: string; token: string; blenderJobReceipts: readonly string[] }>();
+  const sessionId = ctx.projectSessionId;
+  const projectId = ctx.project.projectId;
+  const latest = new Map<string, symbol>();
   async function produceAsset(spec: AssetProductionJobSpec, workspace: string) {
-    if (!ownsCandidate() || workspace === ctx.canonicalWorkspaceDir) {
-      throw new LedgerConflictError("Asset production requires the active isolated attempt");
-    }
+    const slot = spec.order.slotId;
+    const version = Symbol();
+    const policy = mediaPermissionDigest(ctx.project.mediaPolicy);
+    latest.set(slot, version);
+    const assertCurrent = () => {
+      params.signal?.throwIfAborted();
+      if (!ownsCandidate() || path.resolve(workspace) === path.resolve(ctx.canonicalWorkspaceDir) ||
+          latest.get(slot) !== version || ctx.projectSessionId !== sessionId || ctx.project.projectId !== projectId ||
+          policy !== mediaPermissionDigest(ctx.project.mediaPolicy) || mediaBlocked(ctx.project.mediaPolicy, "local", { slot })) {
+        throw new LedgerConflictError("Asset production requires the active isolated attempt");
+      }
+      slotGuard(host, ctx, { workerEpoch, expectedCasVersion }, attemptId);
+    };
+    assertCurrent();
     const jobs = await host.getAssetProductionJobManager();
-    const batch = await jobs.runBatch([spec], {
+    const readSlot = async () => {
+      const file = await resolveWorkspacePath(workspace, SLOT_ADOPTIONS_REL_PATH, { allowMissingLeaf: true });
+      const state = await readJsonFileOrNull<PersistedSlotAdoptionsFile>(file);
+      const manifestFile = await resolveWorkspacePath(workspace, MANIFEST_PATH, { allowMissingLeaf: true });
+      const manifest = await readJsonFileOrNull<ReturnType<typeof AssetsManifestSchema.parse>>(manifestFile);
+      return canonicalJson([state?.slots[slot] ?? null, manifest?.slots.find(entry => entry.slotId === slot) ?? null]);
+    };
+    const initialSlot = await readSlot();
+    // The durable job manager lives in the project. Resolve mutable input paths in the
+    // leased workspace and give it only the exact, digest-bound bytes for this invocation.
+    let pinned: AssetProductionJobSpec & { inputData?: ReadonlyMap<string, Uint8Array> } = spec;
+    if (spec.track === "blender-managed" && (spec.scriptPath || spec.inputs)) {
+      const prepared = await prepareBlenderSource(spec.order, { ...spec, workspaceDir: workspace,
+        ...(params.signal ? { signal: params.signal } : {}) });
+      pinned = { track: spec.track, jobId: spec.jobId, order: prepared.order,
+        ...(prepared.scriptSource === undefined ? {} : { scriptSource: prepared.scriptSource }),
+        ...(prepared.data.size ? { inputData: prepared.data } : {}) };
+    }
+    assertCurrent();
+    const batch = await jobs.runBatch([pinned], {
       adoptOnComplete: false, verifySandbox: true, ...(params.signal ? { signal: params.signal } : {}),
     });
+    assertCurrent();
     const job = batch.records[0];
     if (!job?.artifactDigestHex || (job.status !== "completed" && job.status !== "reused_cache")) {
-      throw new Error(job?.errorMessage || "Asset production did not complete");
+      const message = job?.errorMessage || "Asset production did not complete";
+      throw new Error(spec.track === "blender-managed" && spec.scriptPath
+        ? message.replaceAll("<sandboxed-script>", () => spec.scriptPath!) : message);
     }
     const { blenderReceipt, environmentReceipt, ...record } = job;
     const adopt: SlotAdoptionContext = {
@@ -806,10 +858,30 @@ export function createStagedAssetProducer(params: {
       ...(environmentReceipt ? { environmentReceipt } : {}),
     };
     await withExclusiveWorkspaceLock(ctx.store.locksDir, ctx.canonicalWorkspaceDir, async () => {
-      if (!ownsCandidate()) throw new LedgerConflictError("Asset attempt changed");
-      slotGuard(host, ctx, adopt, attemptId);
-      const token = await applySlotChange(ctx, workspace, { adopt });
-      staged.set(job.slotId, { jobKey: job.jobKey, token, blenderJobReceipts: [...job.blenderJobReceipts] });
+      assertCurrent();
+      if (job.slotId !== slot || job.track !== spec.track || job.baseline?.workerEpoch !== workerEpoch ||
+          job.baseline.casVersion !== expectedCasVersion) throw new LedgerConflictError("Asset baseline changed");
+      const before = (await ctx.store.snapshotSource(workspace, params.signal)).sourceRev;
+      if (await readSlot() !== initialSlot) throw new LedgerConflictError("Slot edited during production");
+      if (spec.track === "blender-managed" && pinned.track === "blender-managed" && (spec.scriptPath || spec.inputs)) {
+        await prepareBlenderSource(pinned.order, { ...spec, workspaceDir: workspace,
+          ...(params.signal ? { signal: params.signal } : {}) });
+      }
+      const isolated = await ctx.store.createIsolatedStagingFromSourceRev(before, params.signal ? { signal: params.signal } : {});
+      try {
+        const token = await applySlotChange(ctx, isolated.stagingWorkspace, { adopt: structuredClone(adopt) });
+        const after = (await ctx.store.snapshotSource(isolated.stagingWorkspace, params.signal)).sourceRev;
+        await ctx.store.restoreSource(after, workspace, {
+          expectedDisplacedSourceRev: before, assertCurrent,
+          beforeApply: async () => {
+            await ctx.store.verifyWorkspaceMatchesSourceRev(workspace, before);
+            assertCurrent();
+          },
+        });
+        staged.set(job.slotId, { jobKey: job.jobKey, token, blenderJobReceipts: [...job.blenderJobReceipts] });
+      } finally {
+        await isolated.cleanup();
+      }
     }, params.signal ? { signal: params.signal } : undefined);
     return job;
   }
@@ -861,6 +933,7 @@ export interface DeepStageTurnContext {
   readonly produceAsset: (spec: AssetProductionJobSpec, workspace: string) => Promise<PersistedAssetJobRecord>;
   readonly beginRun: () => void;
   readonly finishRun: (runAttemptId: string, settled: boolean) => void;
+  readonly recordContinuation: (run: CodingRunResult) => void;
   readonly recordStageReceipt: (receipt: StageExecutionReceipt) => void;
   readonly flushStageReceipts: (result: TurnExecutionResult) => Promise<void>;
   readonly emitProgress: (attemptId?: string) => LiveStageProgressSnapshot;
@@ -1069,6 +1142,7 @@ export async function prepareDeepStageTurnRoutingOp(
   // Provider telemetry is provisional until the host seals this attempt.
   let repairIndex = -1;
   let invalidRun = false;
+  let continuation: CodingRunResult | undefined;
   let settledRuns = 0;
   const runs = new Map<number, StageExecutionReceipt>();
   const emitProgress = (attemptId?: string): LiveStageProgressSnapshot =>
@@ -1184,7 +1258,9 @@ export async function prepareDeepStageTurnRoutingOp(
       const unsafe = !settled || failures.some(name => !recovered(name)) || history.some(run =>
         (run.artifactDigestHex && run.artifactDigestHex !== result.revision?.artifactDigestHex) ||
         run.status === "cancelled" || run.status === "paused" || run.status === "skipped_unmet");
-      if (history.length) await manager.checkpoint({ runs: [...(receipt.runs ?? []), ...history].slice(-64) });
+      if (history.length || continuation?.stageReceipt) await manager.checkpoint({
+        runs: [...(receipt.runs ?? []), ...history, ...(continuation?.stageReceipt ? [continuation.stageReceipt] : [])].slice(-64),
+      });
       let status = reported.status;
       const isBudgetLimit =
         result.errorCode === "TIME_BUDGET_EXHAUSTED" ||
@@ -1226,9 +1302,9 @@ export async function prepareDeepStageTurnRoutingOp(
       await manager.recordStageReceipt({
         ...telemetry, status, attemptId, updatedAtIso: new Date().toISOString(),
         wallTimeMs: Math.max(0, Date.now() - entry.startedAtMs),
-        inputTokens: history.reduce((n, run) => n + (run.inputTokens ?? 0), 0),
-        outputTokens: history.reduce((n, run) => n + (run.outputTokens ?? 0), 0),
-        estimatedCostUsd: history.reduce((n, run) => n + (run.estimatedCostUsd ?? 0), 0),
+        inputTokens: history.reduce((n, run) => n + (run.inputTokens ?? 0), continuation?.inputTokens ?? 0),
+        outputTokens: history.reduce((n, run) => n + (run.outputTokens ?? 0), continuation?.outputTokens ?? 0),
+        estimatedCostUsd: history.reduce((n, run) => n + (run.estimatedCostUsd ?? 0), continuation?.costUsd ?? 0),
         ...(actions.length ? { attemptActions: actions.slice(-128) } : {}),
         attemptFailures: failures.slice(-128),
         ...(isBudgetLimit ? { outcome: "budget_exhausted" as const } : {}),
@@ -1243,6 +1319,10 @@ export async function prepareDeepStageTurnRoutingOp(
   }, CREATION_HEARTBEAT_MS);
   pulse.unref();
   return {
+    recordContinuation: run => {
+      const id = run.stageReceipt?.runId;
+      if (!id || ![...runs.values()].some(prior => prior.runId === id)) continuation = run;
+    },
     beginRun: () => { ++repairIndex; entry.waitingFor = "entry"; },
     finishRun: (runAttemptId, settled) => {
       if (!settled || runAttemptId !== attemptId) invalidRun = true;

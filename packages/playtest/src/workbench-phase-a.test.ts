@@ -1025,6 +1025,7 @@ describe("Phase B — Quiet Workbench and creator flow", () => {
       }
       qa.emit({ type: "tool_started", callId: "c-17", toolName: "pressmake_playtest_candidate", target: "desktop+mobile" }, token);
       const body = document.querySelector<HTMLElement>(".live-stream-card .timeline-body")!;
+      if (body.hidden) document.querySelector<HTMLButtonElement>(".live-stream-card .timeline-head")!.click();
       (window as unknown as { __liveTimelineBody?: HTMLElement }).__liveTimelineBody = body;
       return {
         overflow: body.scrollHeight > body.clientHeight,

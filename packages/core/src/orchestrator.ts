@@ -1,4 +1,5 @@
 import { requiresExperienceProbe, formatExperienceProbeSchemaHint } from "@pressmake/protocol";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { constants as fsConstants } from "node:fs";
 import { lstat, open, readFile, realpath, writeFile } from "node:fs/promises";
@@ -6,6 +7,7 @@ import path from "node:path";
 import { performance } from "node:perf_hooks";
 import {
   creatorMediaPolicy, blockedMediaKinds as blockedKinds,
+  CreationTimer, hasPlayableCheckpointEvidence, type PlayableCheckpoint, type CodingRunResult,
   DesignConstraintsSchema,
   GameConfigSchema,
   GameplayModeSchema,
@@ -54,6 +56,7 @@ import { createVisibleChatTurn } from "./chat-history.js";
 import {
   LedgerConflictError,
   LocalLedger,
+  type AuthorWrite,
   PromotionGateError,
   buildPlaytestProfileWithDesignProbes,
   canReuseParentEvidenceForDesignProbes,
@@ -461,6 +464,21 @@ export interface TurnExecutionResult {
   errorMessage?: string;
 }
 
+interface AuthorSession {
+  projectId: string;
+  sessionId: string;
+  signal: AbortSignal;
+  current: () => boolean;
+  onLease?: (writer: AuthorWrite) => void;
+  onPlayable?: (checkpoint: PlayableCheckpoint, artifact: BuiltArtifact, evidence: PlaytestEvidence) => Promise<CodingRunResult | undefined>;
+}
+
+// Keep the live grant on the host side of provider, worker and chat adapters.
+const authorScope = new AsyncLocalStorage<AuthorSession>();
+export function withAuthorSession<T>(session: AuthorSession, execute: () => Promise<T>): Promise<T> {
+  return authorScope.run(session, execute);
+}
+
 export interface TurnOrchestratorDeps {
   project: ProjectMeta;
   workspaceDir: string;
@@ -720,6 +738,7 @@ export class TurnOrchestrator {
     onEvent?: (event: RuntimeEvent) => void,
     options?: ExecuteTurnOptions,
   ): Promise<TurnExecutionResult> {
+    const acceptedAt = Date.now();
     const command = TurnCommandSchema.parse(rawCommand);
     if (command.projectId !== this.deps.project.projectId) {
       throw new LedgerConflictError(
@@ -793,6 +812,17 @@ export class TurnOrchestrator {
         ? this.deps.ledger.getSessionSnapshot(command.projectId, attempt.baseRevision)
         : null;
 
+    const author = authorScope.getStore();
+    let writer: AuthorWrite | undefined;
+    let timer = new CreationTimer();
+    let reportRound = 0;
+    let reportSource: string | undefined;
+    let reportEvidence: PlaytestEvidence | undefined;
+    const saveReport = () => {
+      try {
+        this.deps.ledger.recordCreationReport(command.projectId, attemptId, reportRound, timer.summary, reportSource, reportEvidence);
+      } catch { /* Metrics cannot determine publication. */ }
+    };
     let baselineSnapshot: SessionSnapshot | null = priorSnapshot;
     let attemptWork:
       | { stagingWorkspace: string; stagingOutDir: string; privateTmpDir: string; cleanup: () => Promise<void> }
@@ -852,6 +882,19 @@ export class TurnOrchestrator {
     };
 
     try {
+      if (author && (author.projectId !== command.projectId || author.signal !== options?.signal)) {
+        throw new LedgerConflictError("Mismatched author session");
+      }
+      writer = this.deps.ledger.bindAuthor({
+        projectId: command.projectId, sessionId: author?.sessionId ?? command.commandId, attemptId,
+        workerEpoch: command.workerEpoch, baseRevision: attempt.baseRevision, casVersion: attempt.baseCasVersion,
+      }, () => !options?.signal?.aborted && (author?.current() ?? true),
+      author && (command.kind === "create" || command.kind === "edit") ? {
+        originalRequest: options?.originalRequest ?? options?.visibleUserPrompt ?? command.prompt,
+        ...(options?.approvedPlanContext ? { approvedPlan: options.approvedPlanContext } : {}),
+      } : undefined);
+      author?.onLease?.(writer);
+      timer.summary.queueMs = Math.max(0, Date.now() - acceptedAt);
       // Preserve initial scaffold & empty session baseline inside lease-protected try block!
       if (attempt.baseRevision === 0) {
         const syncBefore = this.deps.ledger.getProjectSyncState(command.projectId);
@@ -1006,6 +1049,7 @@ export class TurnOrchestrator {
           assertNotAborted(options?.signal, "before rollback commit");
           const sqlT0 = performance.now();
           const rolled = this.deps.ledger.rollbackPreviewPointer({
+            writer: writer!,
             projectId: command.projectId,
             attemptId,
             commandId: command.commandId,
@@ -1141,7 +1185,21 @@ export class TurnOrchestrator {
           startSceneId,
         });
 
+        let lastFailure: string | undefined;
+        const stalled = (failure: string) => {
+          const fingerprint = sha256Hex(canonicalJson([sourceRev, failure]));
+          const repeated = lastFailure === fingerprint;
+          lastFailure = fingerprint;
+          return repeated;
+        };
         for (let round = 0; ; round++) {
+          if (round) {
+            saveReport();
+            timer = new CreationTimer();
+            reportRound = round;
+            reportSource = undefined;
+            reportEvidence = undefined;
+          }
           if (approvingLockedRules && round === 0) {
             summary = "Approved changes to locked rules";
             nextSessionSnapshot = baselineSnapshot ?? (await this.deps.session.exportSnapshot());
@@ -1235,6 +1293,7 @@ export class TurnOrchestrator {
 
             agentStarted = true;
             agentStopped = false;
+            const modelStart = Date.now();
             const runResult = await this.deps.session.run(
               {
                 attemptId,
@@ -1268,6 +1327,8 @@ export class TurnOrchestrator {
             );
             await this.deps.session.awaitSettled(attemptId);
             agentStopped = true;
+            if (runResult.stageReceipt?.timing) timer.include(runResult.stageReceipt.timing);
+            else timer.summary.modelWaitMs += Math.max(0, Date.now() - modelStart);
 
             this.deps.ledger.recordCost({
               entryId: randomUUID(),
@@ -1413,11 +1474,19 @@ export class TurnOrchestrator {
           if (command.kind === "create" && !approvingLockedRules) {
             await removeUnapprovedInitialLocks(workDir, baselineConstraints, options?.authorizedRuleChangeIds);
           }
+          timer.mark("writeEnd");
           sourceRev = (await this.deps.store.snapshotSource(workDir, options?.signal, {
             workspaceDir: this.deps.workspaceDir,
             expectedDisplacedSourceRev: options?.expectedLiveSourceRev ?? baselineSourceRev,
             publishedSourceRev: baselineSourceRev,
           })).sourceRev;
+          timer.mark("stableSnapshot");
+          reportSource = sourceRev;
+          if (author?.onPlayable) {
+            this.deps.ledger.recordWorkingHead(writer, sourceRev);
+            const frozen = this.deps.ledger.getCreationPointers(command.projectId, attemptId).playableCheckpoint;
+            if (frozen) reportSource = sourceRev = frozen.sourceRev;
+          }
           let designError: string | undefined;
           const candidateDesign = await verifyDesignConstraintsPreserved({
             store: this.deps.store,
@@ -1512,7 +1581,7 @@ export class TurnOrchestrator {
             const validationError = designError ?? (missingProbe
               ? "Define design-constraints.json.experienceProbe with the player's representative action and real desktop/touch controls, then verify its result. " + formatExperienceProbeSchemaHint()
               : `Unauthorized playtestMode change in src/config.json: candidate requested "${candidatePlaytestMode}", but project policy requires "${profile.gameplayMode}"`);
-            if (round < maxAiRepairRounds && !options?.signal?.aborted) {
+            if (!stalled(validationError) && round < maxAiRepairRounds && !options?.signal?.aborted) {
               repairAttempts = round + 1;
               repairFeedback = {
                 round: repairAttempts,
@@ -1545,6 +1614,7 @@ export class TurnOrchestrator {
           );
           let buildStageFailure: { stage: "validation" | "build"; message: string; details: string[] } | null = null;
           try {
+            timer.mark("compileStart");
             safeEmit({ type: "build_started", attemptId, timestamp: new Date().toISOString() });
             const buildStart = Date.now();
             const buildLimits = {
@@ -1662,11 +1732,13 @@ export class TurnOrchestrator {
               }
             }
           } finally {
+            timer.mark("compileEnd");
+            timer.summary.buildMs += Math.max(0, Date.now() - (timer.summary.marks.compileStart ?? Date.now()));
             await buildStaging.cleanup();
           }
 
           if (buildStageFailure) {
-            if (round < maxAiRepairRounds && !options?.signal?.aborted) {
+            if (!stalled(buildStageFailure.message) && round < maxAiRepairRounds && !options?.signal?.aborted) {
               repairAttempts = round + 1;
               repairFeedback = {
                 round: repairAttempts,
@@ -1717,6 +1789,7 @@ export class TurnOrchestrator {
             round === 0 ? attemptId : `${attemptId}-r${round}`,
           );
 
+          const reviewStart = Date.now();
           const reusedEvidence = options?.tryReuseVerifiedEvidence
             ? await options
                 .tryReuseVerifiedEvidence({
@@ -1757,6 +1830,16 @@ export class TurnOrchestrator {
             needsFullShipCheck: resolvedNeedsFullShipCheck,
           };
 
+          reportEvidence = evidence;
+          timer.mark("verify");
+          timer.summary.reviewWaitMs += Math.max(0, Date.now() - reviewStart);
+          // A cached replay has no new browser frame or input dispatch.
+          if (!reusedEvidence) {
+            const first = Math.min(...evidence.environments.map(env => env.frameTiming?.firstSceneFrameMs ?? Infinity));
+            if (Number.isFinite(first) && first <= Date.now() - reviewStart) timer.mark("firstBrowserFrame", reviewStart + Math.round(first));
+            if (evidence.gestureProbeEvidence?.some(g => g.dispatched)) timer.mark("inputDelivered");
+            if (evidence.gestureProbeEvidence?.some(g => g.stateChanged && g.dispatched)) timer.mark("stateChanged");
+          }
           const gate = evaluatePromotionGate(evidence, candidateProfile, {
             artifactDigestHex: sealedArtifact.artifactDigestHex,
             testSuiteVersion: policy.expectedSuiteVersion,
@@ -1780,7 +1863,7 @@ export class TurnOrchestrator {
           assertNotAborted(options?.signal, "after evidence save");
 
           if (!gate.promotable) {
-            if (round < maxAiRepairRounds && !options?.signal?.aborted) {
+            if (!stalled(canonicalJson(gate.reasons)) && round < maxAiRepairRounds && !options?.signal?.aborted) {
               const failedAssertions = evidence.assertions
                 .filter((a) => !a.passed)
                 .map((a) => `${a.name}: ${a.message ?? "failed"}`);
@@ -1879,11 +1962,56 @@ export class TurnOrchestrator {
         // The guarded metadata restore already verifies every source blob under the lock before committing.
         if (!reuseParentEvidence) await this.deps.store.assertSourceRecoverable(sourceRev);
 
+        if (author?.onPlayable && !reuseParentEvidence && hasPlayableCheckpointEvidence(evidence)) {
+          await this.deps.store.verifySealedArtifact(sealedArtifact.artifactDigestHex, options?.signal);
+          await verifyActiveWorkspace?.(baselineSourceRev);
+          const priorCheckpoint = this.deps.ledger.getCreationPointers(command.projectId, attemptId).playableCheckpoint;
+          if (priorCheckpoint && (priorCheckpoint.sourceRev !== sourceRev ||
+              priorCheckpoint.artifactDigestHex !== sealedArtifact.artifactDigestHex ||
+              priorCheckpoint.policyDigest !== currentPolicyHash)) {
+            throw new PromotionGateError("Playable build drifted before formal verification");
+          }
+          const checkpoint = priorCheckpoint ?? this.deps.ledger.freezePlayable({
+            writer, projectId: command.projectId, attemptId, commandId: command.commandId,
+            expectedRevision: command.expectedRevision, expectedCasVersion: command.expectedCasVersion,
+            expectedWorkerEpoch: command.workerEpoch, sourceRev, artifactDigestHex: sealedArtifact.artifactDigestHex,
+            artifactDigestLabel: sealedArtifact.artifactDigestLabel, evidence,
+          });
+          saveReport();
+          agentStopped = false;
+          const continuation = await author.onPlayable(checkpoint, structuredClone(sealedArtifact),
+            priorCheckpoint ? this.deps.ledger.getEvidence(checkpoint.evidenceId)! : structuredClone(evidence));
+          agentStopped = true;
+          this.deps.ledger.assertAuthor(writer);
+          if (continuation && (continuation.cancelled || continuation.attemptId !== attemptId)) {
+            throw new LedgerConflictError("Continuation was cancelled or belongs to another attempt");
+          }
+          if (continuation) {
+            const { provider, modelId: model, inputTokens, outputTokens, costUsd } = continuation;
+            this.deps.ledger.recordCost({ entryId: randomUUID(), projectId: command.projectId, attemptId,
+              provider, model, inputTokens, outputTokens, costUsd, category: "llm", createdAt: new Date().toISOString(),
+              succeeded: continuation.settled && !continuation.cancelled && !continuation.errorMessage });
+            if (turnUsage) {
+              turnUsage.costUsd += costUsd;
+              turnUsage.inputTokens += inputTokens;
+              turnUsage.outputTokens += outputTokens;
+            }
+            const continued = new CreationTimer();
+            if (continuation.stageReceipt?.timing) continued.include(continuation.stageReceipt.timing);
+            continued.mark("writeEnd");
+            const head = await this.deps.store.snapshotSource(workDir, options?.signal);
+            continued.mark("stableSnapshot");
+            this.deps.ledger.recordWorkingHead(writer, head.sourceRev);
+            this.deps.ledger.recordCreationReport(command.projectId, attemptId, reportRound + 1, continued.summary, head.sourceRev);
+          }
+          await this.deps.store.verifySealedArtifact(sealedArtifact.artifactDigestHex, options?.signal);
+        }
         await this.deps.onPhaseHook?.("after_disk_flush");
 
         await promoteWorkspace(sourceRev, () => {
           assertNotAborted(options?.signal, "before SQLite commit");
           const committed = this.deps.ledger.commitVerifiedRevision({
+            writer: writer!,
             projectId: command.projectId,
             attemptId,
             commandId: command.commandId,
@@ -1903,6 +2031,7 @@ export class TurnOrchestrator {
             summary,
             expectedTestSuiteVersion: this.deps.playtest.suiteVersion,
           });
+          timer.mark("promote");
           commitState.revision = committed.revision;
           commitState.publication = { baseSourceRev: baselineSourceRev, baseCasVersion: attempt.baseCasVersion,
             casVersion: committed.nextCasVersion, workerEpoch: command.workerEpoch };
@@ -2070,6 +2199,7 @@ export class TurnOrchestrator {
         errorMessage: message,
       };
     } finally {
+      saveReport();
       if (attemptWork) {
         await attemptWork.cleanup().catch(() => {});
       }

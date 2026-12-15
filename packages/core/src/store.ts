@@ -1798,6 +1798,8 @@ export class LocalCasStore {
     targetWorkspaceDir: string,
     options?: {
       beforeApply: () => Promise<void>;
+      /** Private changesets remain reversible until every write has completed under the same lease. */
+      assertCurrent?: () => void;
       retainBackup?: boolean;
       /** Expected source before publication, used to verify the bytes actually displaced. */
       expectedDisplacedSourceRev?: string;
@@ -1917,6 +1919,7 @@ export class LocalCasStore {
         if (occupied) {
           throw new SandboxViolationError(`Restore destination already exists: ${move.to}`);
         }
+        options?.assertCurrent?.();
         if (move.from.startsWith(staged + path.sep)) {
           await installIntoEmptyPath(move.from, move.to, metadata, installed, () => applied.push(move), receipts);
         } else {
@@ -1930,6 +1933,7 @@ export class LocalCasStore {
       await bindSlotWitnesses(canonicalTarget, [...installed.values()]);
       // Keep the moves reversible until the entire installed generation verifies.
       await this.verifyWorkspaceMatchesSourceRev(canonicalTarget, sourceRev);
+      options?.assertCurrent?.();
       if (displaces) {
         // A matching digest classifies the receipt, never permission to unlink
         // an editor's old inode. A failed archive move leaves the original
@@ -2472,6 +2476,26 @@ export class LocalCasStore {
     }
 
     return this.verifySealedArtifact(artifactDigestHex);
+  }
+
+  /** Only the disposable copy belongs to preview eviction. Never pass a CAS directory to preview cleanup. */
+  async copyCheckpointPreview(artifact: BuiltArtifact, signal?: AbortSignal) {
+    const { filesDir, manifest } = await this.verifySealedArtifact(artifact.artifactDigestHex, signal);
+    const tmpDir = await mkdtemp(path.join(this.stagingDir, "checkpoint-"));
+    try {
+      await runBoundedParallel(manifest.files, IO_CONCURRENCY, async entry => {
+        signal?.throwIfAborted();
+        const output = path.join(tmpDir, entry.path);
+        await copyFileCowOrStream(path.join(filesDir, entry.path), output, entry.bytes);
+        if ((await hashRegularFileStreamingNoFollow(output)).sha256Hex !== entry.sha256Hex) {
+          throw new Error("Checkpoint preview digest mismatch");
+        }
+      });
+      return { tmpDir, artifact: { ...artifact, manifest, outDir: tmpDir } };
+    } catch (error) {
+      await rm(tmpDir, { recursive: true, force: true });
+      throw error;
+    }
   }
 
   artifactFilesDir(artifactDigestHex: string): string {

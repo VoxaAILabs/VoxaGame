@@ -958,9 +958,9 @@ describe("OperationRegistry & Legacy Compat Quarantine (ADR-006)", () => {
       );
       expect(blenderScriptRes).toMatchObject({ ok: false, errorCode: "INVALID_ARGUMENTS" });
       expect(blenderScriptRes.text).toContain("Unknown argument(s): recipeId, waitSeconds");
-      expect(blenderScriptRes.text).toContain("Missing required argument(s): seed (integer), scriptSource (string (minLength 1))");
+      expect(blenderScriptRes.text).toContain("Missing required argument(s): seed (integer)");
       expect(blenderScriptRes.text).toContain('Valid arguments for run_blender_asset_job (mode="sandboxed-script"):');
-      expect(blenderScriptRes.text).toContain("required: slotId, mode, seed, scriptSource");
+      expect(blenderScriptRes.text).toContain("Specify exactly one of scriptSource or scriptPath");
       expect(blenderScriptRes.text).toContain("scriptSourceSha256");
 
       // Long scriptSource payload is never echoed when another field fails validation
@@ -1000,7 +1000,7 @@ describe("OperationRegistry & Legacy Compat Quarantine (ADR-006)", () => {
       expect(blenderMissingMode.text).not.toContain("Unknown argument(s): recipeId");
       expect(blenderMissingMode.text).toContain('mode (one of: "parametric-library" | "sandboxed-script")');
       expect(blenderMissingMode.text).toContain("seed (integer)");
-      expect(blenderMissingMode.text).toContain('Branches by mode: "parametric-library" requires recipeId; "sandboxed-script" requires scriptSource');
+      expect(blenderMissingMode.text).toContain('Branches by mode: "parametric-library" requires recipeId; "sandboxed-script" requires scriptSource or scriptPath');
 
       const invalidRecipe = await DEFAULT_OPERATION_REGISTRY.executeOperation(ctx, "pressmake_asset", {
         action: "run_blender_asset_job", slotId: "facade", mode: "parametric-library", seed: 42,
