@@ -1147,6 +1147,7 @@ export class PlaywrightPlaytestRunner {
     let earlySelfTestsAssertion: AssertionResult | undefined;
     let snapCtrlStart: GameSnapshot | null = null;
     let ctrlDrained: DrainedTrajectory = { points: [], violations: [] };
+    let restartControlTail: DrainedTrajectory = { points: [], violations: [] };
     let fallbackScreenshot: string | undefined;
     let latestRuntimeProbe: RuntimeProbeResult | null = null;
     let latestCanvasProbe: GameplayCanvasProbe | null = null;
@@ -1482,6 +1483,12 @@ export class PlaywrightPlaytestRunner {
           vp.id,
           { required: isMandatory("game_self_tests") },
         );
+      }
+      // The recorder keeps sampling this clean run during screenshot and health
+      // collection. A slow restart can advance past the first drain by several
+      // simulation ticks. Keep these actual observations for exact comparisons.
+      if (startOk && gameplayMode === "generic-interactive") {
+        restartControlTail = await drainRecordedTrajectory(page, gameplayMode);
       }
     } finally {
       await ctrlContext.close().catch(() => {});
@@ -1984,6 +1991,7 @@ export class PlaywrightPlaytestRunner {
             params.seed,
             params.startSceneId,
             gameplayMode,
+            restartControlTail,
           );
       assertions.push({
         id: "restart_resets_state_cleanly",

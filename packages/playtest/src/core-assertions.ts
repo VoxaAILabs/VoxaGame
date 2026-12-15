@@ -836,6 +836,7 @@ export function evaluateRestartCleanliness(
   expectedSeed: number,
   expectedSceneId: string,
   gameplayMode: GameplayVerificationMode = "action",
+  controlTail?: DrainedTrajectory,
 ): { ok: boolean; reason?: string; detail?: string } {
   if (postRestartDrained.violations.length > 0) {
     return {
@@ -932,6 +933,18 @@ export function evaluateRestartCleanliness(
     for (const pt of ctrlPoints) {
       if (!ctrlByTick.has(pt.tick)) ctrlByTick.set(pt.tick, pt);
     }
+    const postEnd = postRestartDrained.points[postRestartDrained.points.length - 1]!.snapshot;
+    const lastControlTick = ctrlPoints.at(-1)!.tick;
+    if (postEnd.tick > lastControlTick && controlTail?.points.some(pt => pt.tick === postEnd.tick)) {
+      if (controlTail.violations.length) return { ok: false, reason: "Invalid idle control telemetry during capture" };
+      for (const pt of controlTail.points) {
+        if (pt.tick <= lastControlTick || pt.tick > postEnd.tick) continue;
+        if (pt.snapshot.seed !== expectedSeed || pt.snapshot.sceneId !== expectedSceneId || pt.snapshot.phase !== "playing") {
+          return { ok: false, reason: "Idle control changed seed, scene or phase during capture" };
+        }
+        if (!ctrlByTick.has(pt.tick)) ctrlByTick.set(pt.tick, pt);
+      }
+    }
     for (const { snapshot, tick } of postRestartDrained.points) {
       const baseline = ctrlByTick.get(tick)?.snapshot;
       if (!baseline || baseline.phase !== "playing" || snapshot.phase !== "playing") continue;
@@ -943,7 +956,6 @@ export function evaluateRestartCleanliness(
         };
       }
     }
-    const postEnd = postRestartDrained.points[postRestartDrained.points.length - 1]!.snapshot;
     const exactEndBaseline = ctrlByTick.get(postEnd.tick)?.snapshot;
     const baselineRef =
       exactEndBaseline ?? findNearestTrajectoryPoint(ctrlPoints, postEnd.tick).snapshot;

@@ -2131,6 +2131,18 @@ describe("@pressmake/playtest — exact same-tick differential, WS egress block,
       ),
     ).toEqual({ ok: true });
 
+    // A moving object may change position while the control screenshot is taken.
+    // Only a real observation of the matching tick can establish its new position.
+    const tail = (x: number, seed = 7) => parseDrainedTrajectory(
+      [makeGenericSnap({ tick: 33, objectBoundsX: x, seed })], [], "generic-interactive");
+    const restart = (extra?: ReturnType<typeof tail>) => evaluateRestartCleanliness(
+      startSnap, inEnd, startSnap, ctrlDrained.points, tail(0.32), 7, "puzzle-grid", "generic-interactive", extra);
+    expect(restart().ok).toBe(false);
+    expect(restart(tail(0.32)).ok).toBe(true);
+    expect(restart(tail(0.34)).ok).toBe(false);
+    expect(restart(tail(0.32, 8)).ok).toBe(false);
+    expect(restart({ ...tail(0.32), violations: ["dropped"] }).ok).toBe(false);
+
     // 7. Leaked score after restart -> FAIL
     expect(
       evaluateRestartCleanliness(
