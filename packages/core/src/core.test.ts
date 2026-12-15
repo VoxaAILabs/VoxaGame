@@ -1762,6 +1762,76 @@ describe("@pressmake/core — fenced old-worker workspace isolation, DB-trusted 
     expect(ledger.getAttemptByCommandId("cmd-m0-late-cancel")?.status).toBe("cancelled");
     expect(ledger.getProject(proj.projectId)!.pointers.previewRev).toBe(pLate.previewRev);
 
+    // Structured non-user budget/limit aborts MUST NOT masquerade as CANCELLED / TURN_CANCELLED
+    const budgetAbort = new AbortController();
+    const budgetEvents: string[] = [];
+    const budgetOrch = new TurnOrchestrator({
+      project: proj,
+      workspaceDir: ws,
+      ledger,
+      store,
+      engine,
+      session: {
+        ...makeFakeSession(),
+        async run(req) {
+          await writeFile(path.join(req.workspaceDir, "src", "main.ts"), "// budget-partial-progress\n", "utf8");
+          const limitErr = Object.assign(new Error("Creation deadline exceeded"), {
+            code: "TIME_BUDGET_EXHAUSTED",
+          });
+          budgetAbort.abort(limitErr);
+          return {
+            attemptId: req.attemptId,
+            disposition: "cancelled",
+            settled: false,
+            cancelled: true,
+            finalText: "",
+            provider: "mock",
+            modelId: "mock-model",
+            inputTokens: 0,
+            outputTokens: 0,
+            costUsd: 0,
+            snapshot: await makeFakeSession().exportSnapshot(),
+          };
+        },
+      },
+      playtest: {
+        suiteVersion: "1.0.0",
+        async run({ artifact }) {
+          return makeEvidence(artifact.artifactDigestHex, true, "1.0.0");
+        },
+      },
+    });
+    const pBudget = ledger.getProject(proj.projectId)!.pointers;
+    const budgetRes = await budgetOrch.execute(
+      {
+        commandId: "cmd-m0-budget-limit",
+        projectId: proj.projectId,
+        expectedRevision: pBudget.previewRev!,
+        expectedCasVersion: pBudget.casVersion,
+        workerEpoch: pBudget.workerEpoch,
+        kind: "edit",
+        prompt: "Long edit hit explicit budget limit",
+        expiresAt: "2099-01-01T00:00:00.000Z",
+        createdAt: "2026-11-28T03:05:00.000Z",
+      },
+      (ev) => {
+        budgetEvents.push(ev.type);
+      },
+      { signal: budgetAbort.signal },
+    );
+    expect(budgetRes.committed).toBe(false);
+    expect(budgetRes.errorCode).toBe("TIME_BUDGET_EXHAUSTED");
+    expect(budgetRes.errorMessage).toContain("Creation deadline exceeded");
+    expect(budgetRes.resumableCandidate?.candidateSourceRev).toMatch(/^[0-9a-f]{64}$/);
+    expect(budgetEvents).toContain("turn_failed");
+    expect(budgetEvents).not.toContain("turn_cancelled");
+    expect(ledger.getAttemptByCommandId("cmd-m0-budget-limit")?.status).toBe("failed");
+    expect(ledger.getLatestInterruptedTurn(proj.projectId)).toMatchObject({
+      status: "failed",
+      errorCode: "TIME_BUDGET_EXHAUSTED",
+      candidateSourceRev: budgetRes.resumableCandidate?.candidateSourceRev,
+    });
+
     // Stage 1.5 M0 (P1-2): Mapped Windows network drive AND unverifiable drive types fail closed!
     expect(() =>
       assertLocalNonNetworkRoot("Z:\\PressMake\\proj", {

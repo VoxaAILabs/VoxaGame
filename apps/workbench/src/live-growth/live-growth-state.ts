@@ -410,13 +410,16 @@ export function projectDeepStageTimelinePresentation(
     headline = tr(`v${snapshot.deliverableRevision} 可交付`, `v${snapshot.deliverableRevision} ready for delivery`);
   } else if (!live && !allDone) {
     const review = receiptByStage.get("visual-critic");
-    const last = receiptByStage.get("targeted-refinement") ?? review;
+    const last = receiptByStage.get("targeted-refinement") ?? review ?? receiptByStage.get("bootstrap-playable");
     if (snapshot.stageReceipts.some(r => r.status === "cancelled")) {
       headline = tr("已停止", "Stopped");
     } else {
       const failure = refinementFailureLabel(last?.outcome ?? "");
       if (failure) headline = failure;
       else switch (last?.outcome) {
+        case "budget_exhausted":
+          headline = tt("deepStage.limitReached");
+          break;
         case "refinement_author_failed":
           headline = tr("精修生成失败 · 保留可玩版", "Refinement generation failed · Playable version kept");
           break;

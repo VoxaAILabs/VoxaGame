@@ -87,6 +87,7 @@ describe("Wave 1B creator-craft pure-DOM helpers & stylesheet contract", () => {
     expect(resolveTimelineToneClass("done")).toBe("is-done");
     expect(resolveTimelineToneClass("error")).toBe("is-error");
     expect(resolveTimelineToneClass("cancelled")).toBe("is-cancelled");
+    expect(resolveTimelineToneClass("limit_reached")).toBe("is-limit-reached");
   });
 
   it("computes viewport-clamped stage More popover placement above bottom HUD at 960x720 and 1440x900", () => {

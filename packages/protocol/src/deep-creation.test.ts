@@ -59,33 +59,41 @@ describe("deep-creation protocol contracts", () => {
     ]);
   });
 
-  it("returns exact defaultDeepCreationBudget values for every depth mode", () => {
+  it("returns exact defaultDeepCreationBudget values without default wall-clock limits and keeps legacy budgets parseable", () => {
     const fast = DeepCreationBudgetSchema.parse(defaultDeepCreationBudget("fast-prototype"));
     expect(fast).toEqual({
       mode: "fast-prototype",
-      maxWallClockMinutes: 3,
       maxRefinementRounds: 0,
       maxConcurrentAssetJobs: 1,
       allowPauseResume: false,
     });
+    expect(fast.maxWallClockMinutes).toBeUndefined();
 
     const auto = DeepCreationBudgetSchema.parse(defaultDeepCreationBudget("auto-refine"));
     expect(auto).toEqual({
       mode: "auto-refine",
-      maxWallClockMinutes: 15,
       maxRefinementRounds: 3,
       maxConcurrentAssetJobs: 2,
       allowPauseResume: false,
     });
+    expect(auto.maxWallClockMinutes).toBeUndefined();
 
     const deep = DeepCreationBudgetSchema.parse(defaultDeepCreationBudget("deep-aaa"));
     expect(deep).toEqual({
       mode: "deep-aaa",
-      maxWallClockMinutes: 65,
       maxRefinementRounds: 3,
       maxConcurrentAssetJobs: 2,
       allowPauseResume: true,
     });
+    expect(deep.maxWallClockMinutes).toBeUndefined();
+
+    // Legacy persisted creation-job.json budgets with maxWallClockMinutes remain valid
+    expect(
+      DeepCreationBudgetSchema.parse({ ...deep, maxWallClockMinutes: 65 }).maxWallClockMinutes,
+    ).toBe(65);
+    expect(
+      DeepCreationBudgetSchema.parse({ ...auto, maxWallClockMinutes: 15 }).maxWallClockMinutes,
+    ).toBe(15);
 
     // Reject out-of-range budget fields
     expect(

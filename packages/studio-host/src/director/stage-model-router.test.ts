@@ -54,15 +54,29 @@ it("offers local tools only for fitting deep-mode briefs and verified capabiliti
 });
 
 it.each([
-  ["deep-aaa", 15], ["auto-refine", 10], ["fast-prototype", 6],
-] as const)("bounds only a fresh %s bootstrap, never a candidate resume", (depthMode, minutes) => {
+  "deep-aaa", "auto-refine", "fast-prototype",
+] as const)("leaves default %s bootstrap and refinement unbounded unless an explicit limit is provided", (depthMode) => {
   const router = new StageModelRouter({ depthMode, assignments: [] });
-  const remaining = 60 * 60_000;
-  expect(router.turnDeadlineMs("bootstrap-playable", remaining)).toBe(minutes * 60_000);
+  const remaining = router.remainingBudgetMs(2 * 60 * 60_000, 0);
+  expect(remaining).toBe(Number.POSITIVE_INFINITY);
+  expect(router.turnDeadlineMs("bootstrap-playable", remaining)).toBeNull();
+  expect(router.turnDeadlineMs("bootstrap-playable", remaining, "b".repeat(64))).toBeNull();
+  expect(router.turnDeadlineMs("targeted-refinement", remaining)).toBeNull();
+  expect(router.turnDeadlineMs("asset-production", remaining)).toBeNull();
+
+  // Explicit finite remaining budget or explicit override still applies
   expect(router.turnDeadlineMs("bootstrap-playable", 1234)).toBe(1234);
-  expect(router.turnDeadlineMs("bootstrap-playable", remaining, "b".repeat(64))).toBe(remaining);
-  expect(router.turnDeadlineMs("targeted-refinement", remaining)).toBe(remaining);
-  expect(router.turnDeadlineMs("asset-production", remaining)).toBe(remaining);
+  expect(router.turnDeadlineMs("bootstrap-playable", remaining, undefined, 4500)).toBe(4500);
+  expect(router.turnDeadlineMs("bootstrap-playable", 6000, undefined, 4500)).toBe(4500);
+
+  // Explicit custom maxWallClockMinutes budget still yields a finite remaining window
+  const boundedRouter = new StageModelRouter({
+    depthMode,
+    budget: { maxWallClockMinutes: 10 },
+    assignments: [],
+  });
+  expect(boundedRouter.remainingBudgetMs(2 * 60_000, 0)).toBe(8 * 60_000);
+  expect(boundedRouter.turnDeadlineMs("bootstrap-playable", boundedRouter.remainingBudgetMs(2 * 60_000, 0))).toBe(8 * 60_000);
 });
 
 function makeFullAssignments(
@@ -161,7 +175,6 @@ describe("StageModelRouter — Wave 3D multi-stage model routing & bounded conte
     });
     expect(fastRouter.budget).toEqual({
       mode: "fast-prototype",
-      maxWallClockMinutes: 3,
       maxRefinementRounds: 0,
       maxConcurrentAssetJobs: 1,
       allowPauseResume: false,
@@ -173,7 +186,6 @@ describe("StageModelRouter — Wave 3D multi-stage model routing & bounded conte
     });
     expect(autoRouter.budget).toEqual({
       mode: "auto-refine",
-      maxWallClockMinutes: 15,
       maxRefinementRounds: 3,
       maxConcurrentAssetJobs: 2,
       allowPauseResume: false,
@@ -185,7 +197,6 @@ describe("StageModelRouter — Wave 3D multi-stage model routing & bounded conte
     });
     expect(deepRouter.budget).toEqual({
       mode: "deep-aaa",
-      maxWallClockMinutes: 65,
       maxRefinementRounds: 3,
       maxConcurrentAssetJobs: 2,
       allowPauseResume: true,
@@ -429,7 +440,31 @@ describe("StageModelRouter — Wave 3D multi-stage model routing & bounded conte
     expect(assetReceipt?.status).toBe("skipped_unmet");
     expect(assetReceipt?.unmetNote).toContain("Cost budget");
 
-    // 2. Wall-clock budget cap using deterministic clock
+    // 2a. Default plan (no maxWallClockMinutes) NEVER triggers wall_clock_budget_exceeded even after 2+ hours
+    let unboundedClock = 1_000_000;
+    const unboundedRouter = new StageModelRouter({
+      depthMode: "deep-aaa",
+      assignments: makeFullAssignments(),
+      nowMs: () => unboundedClock,
+    });
+    const unboundedRes = await unboundedRouter.runPlan({
+      originalPrompt: "Build a photorealistic open-world racer.",
+      stages: ["bootstrap-playable", "asset-production"],
+      executeStage: async (req) => {
+        unboundedClock += 90 * 60_000; // 90 minutes per stage
+        return {
+          status: "completed",
+          actualProviderId: req.providerId,
+          actualModelId: req.modelId,
+          wallTimeMs: 90 * 60_000,
+          artifactDigestHex: "9".repeat(64),
+        };
+      },
+    });
+    expect(unboundedRes.stopReason).toBe("completed");
+    expect(unboundedRes.completedStages).toEqual(["bootstrap-playable", "asset-production"]);
+
+    // 2b. Explicit wall-clock budget cap using deterministic clock still enforces limit when configured
     let clock = 1_000_000;
     const wallRouter = new StageModelRouter({
       depthMode: "auto-refine",

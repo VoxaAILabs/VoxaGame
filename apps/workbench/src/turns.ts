@@ -26,7 +26,7 @@ import {
   MAX_COMPOSER_ATTACHMENTS,
 } from "./composer-attachments.js";
 import { parseDirectTuning, parseZeroKeyTuning } from "./creator-flow.js";
-import { tr } from "./i18n/runtime-locale.js";
+import { tr, tt } from "./i18n/runtime-locale.js";
 import {
   PromptQueueController,
   RetryAfterController,
@@ -76,6 +76,112 @@ import {
   type WorkshopAudioFailureKind,
 } from "./workshop/media-tasks-and-ai-gen.js";
 import { acceptAudioJobReadyNotice } from "./workshop/types.js";
+
+const BUDGET_LIMIT_ERROR_CODES = new Set([
+  "TIME_BUDGET_EXHAUSTED",
+  "COST_BUDGET_EXHAUSTED",
+  "BUDGET_EXHAUSTED",
+  "STAGE_LIMIT_REACHED",
+]);
+const BUDGET_LIMIT_MESSAGE_RE =
+  /time budget reached|creation deadline exceeded|cost budget reached|cost budget exceeded|creation budget exhausted|budget[_ ]?exhausted|wall[- ]?clock budget/i;
+const COST_LIMIT_MESSAGE_RE = /cost budget reached|cost budget exceeded|费用上限/i;
+const NON_CANCEL_ERROR_MESSAGE_RE =
+  /timed?[\s_-]*out|无响应超时|超过最大时长|exceeded maximum duration|insufficient_quota|exceeded your current quota|quota|billing|payment required|rate.?limit|402|429/i;
+
+export type TurnTerminationClassification =
+  | { readonly kind: "user_cancelled" }
+  | { readonly kind: "budget_limit"; readonly budgetKind: "cost" | "stage" }
+  | { readonly kind: "error" };
+
+export function classifyTurnTermination(
+  res: { readonly errorCode?: string; readonly errorMessage?: string },
+  cancelledLocally = false,
+): TurnTerminationClassification {
+  const code = res.errorCode?.trim();
+  const message = res.errorMessage?.trim() ?? "";
+
+  if (code && BUDGET_LIMIT_ERROR_CODES.has(code)) {
+    const budgetKind =
+      code === "COST_BUDGET_EXHAUSTED" || COST_LIMIT_MESSAGE_RE.test(message) ? "cost" : "stage";
+    return { kind: "budget_limit", budgetKind };
+  }
+  if (!cancelledLocally && message && BUDGET_LIMIT_MESSAGE_RE.test(message)) {
+    return {
+      kind: "budget_limit",
+      budgetKind: COST_LIMIT_MESSAGE_RE.test(message) ? "cost" : "stage",
+    };
+  }
+  if (code === "CANCELLED" || code === "TURN_CANCELLED") {
+    if (!cancelledLocally && message && NON_CANCEL_ERROR_MESSAGE_RE.test(message)) {
+      return { kind: "error" };
+    }
+    return { kind: "user_cancelled" };
+  }
+  return { kind: "error" };
+}
+
+export function formatTurnTerminationCopy(params: {
+  readonly classification: Exclude<TurnTerminationClassification, { kind: "error" }>;
+  readonly hasResumableCandidate: boolean;
+  readonly isBlankPreV1Turn: boolean;
+  readonly hasCurrentPreview: boolean;
+}): {
+  readonly timelineStatus: "cancelled" | "limit_reached";
+  readonly text: string;
+  readonly subtext?: string;
+  readonly actionLabel?: string;
+  readonly secondaryActionLabel: string;
+} {
+  if (params.classification.kind === "budget_limit") {
+    const isCost = params.classification.budgetKind === "cost";
+    if (params.hasResumableCandidate) {
+      return {
+        timelineStatus: "limit_reached",
+        text: isCost
+          ? tt("stream.turn.costLimitReachedWithProgress")
+          : tt("stream.turn.limitReachedWithProgress"),
+        subtext: params.isBlankPreV1Turn
+          ? tt("stream.turn.limitReachedSubtextBlank")
+          : tt("stream.turn.limitReachedSubtextPlayable"),
+        actionLabel: tt("stream.turn.resumeProgress"),
+        secondaryActionLabel: tt("stream.turn.resend"),
+      };
+    }
+    return {
+      timelineStatus: "limit_reached",
+      text: isCost
+        ? tt("stream.turn.costLimitReachedNoProgress")
+        : tt("stream.turn.limitReachedNoProgress"),
+      secondaryActionLabel: tt("stream.turn.resend"),
+    };
+  }
+  if (params.hasResumableCandidate) {
+    return {
+      timelineStatus: "cancelled",
+      text: tt("stream.turn.cancelledWithProgress"),
+      subtext: params.isBlankPreV1Turn
+        ? tt("stream.turn.cancelledSubtextBlank")
+        : tt("stream.turn.cancelledSubtextPlayable"),
+      actionLabel: tt("stream.turn.resumeProgress"),
+      secondaryActionLabel: tt("stream.turn.resend"),
+    };
+  }
+  return {
+    timelineStatus: "cancelled",
+    text:
+      params.isBlankPreV1Turn && !params.hasCurrentPreview
+        ? tr(
+            "已取消本轮 AI 创作，已保留你的项目与输入草稿。",
+            "AI build cancelled — your project and prompt draft are preserved.",
+          )
+        : tr(
+            "已取消本轮 AI 修改，当前可玩版本与参数草稿均已保留。",
+            "AI edit cancelled — current playable version and draft are preserved.",
+          ),
+    secondaryActionLabel: tt("stream.turn.resend"),
+  };
+}
 
 type TurnControllerContext = Pick<WorkbenchAppContext,
   "assets" | "desktop" | "dom" | "preview" | "projects" | "revisions" | "settings" | "shell"
@@ -2462,10 +2568,10 @@ export function createTurnController(context: TurnControllerContext) {
     }
   }
 
-  function captureTimelineSnapshot(status: "done" | "error" | "cancelled"): {
+  function captureTimelineSnapshot(status: "done" | "error" | "cancelled" | "limit_reached"): {
     timeline?: TurnTimelineStep[];
     timelineDurationSec?: number;
-    timelineStatus?: "done" | "error" | "cancelled";
+    timelineStatus?: "done" | "error" | "cancelled" | "limit_reached";
   } {
     if (turnState.liveTimeline.length === 0) return {};
     finalizeRunningTimelineSteps(status === "error" ? "error" : "done");
@@ -2864,7 +2970,7 @@ export function createTurnController(context: TurnControllerContext) {
           projectState.snapshot?.projectSessionId !== origSessionId
         ) {
           turnOutcome = "cancelled";
-          context.stream.addNote("agent", "已取消本轮 AI 修改，当前可玩版本与参数草稿均已保留。", captureTimelineSnapshot("cancelled"));
+          context.stream.addNote("agent", cancelledNoPlayableCopy, captureTimelineSnapshot("cancelled"));
           return;
         }
       }
@@ -3082,55 +3188,64 @@ export function createTurnController(context: TurnControllerContext) {
             });
           },
         });
-      } else if (res.errorCode === "CANCELLED" || res.errorCode === "TURN_CANCELLED") {
-        turnCancelled = true;
-        turnOutcome = "cancelled";
-        const settledTimeline = captureTimelineSnapshot("cancelled");
-        if (res.resumableCandidate) {
-          const { candidateSourceRev, ...baseline } = res.resumableCandidate;
-          context.stream.addNote("agent", "已停止本轮 AI 修改，已自动保存已落盘的候选进度。", {
-            ...settledTimeline,
-            subtext: isBlankPreV1Turn
-              ? "已保留项目和输入草稿，可从候选进度继续，或重新发送。"
-              : "当前可玩版本与参数草稿均已保留，可直接从已写出的候选进度继续，或重新发送。",
-            actionLabel: "继续上次进度",
-            onAction: () => {
-              if (projectState.snapshot?.projectSessionId !== origSessionId) return;
-              void runAiAgentTurn(prompt, {
-                ...opts,
-                resumeFromCandidateSourceRev: candidateSourceRev,
-                resumeCandidateBaseline: baseline,
-              });
-            },
-            secondaryActionLabel: "重新发送",
-            onSecondaryAction: () => {
-              if (projectState.snapshot?.projectSessionId !== origSessionId) return;
-              const {
-                resumeFromCandidateSourceRev: _rev,
-                resumeCandidateBaseline: _base,
-                resumeFailureContext: _ctx,
-                ...freshOpts
-              } = opts ?? {};
-              void runAiAgentTurn(prompt, freshOpts);
-            },
-          });
-        } else {
-          context.stream.addNote("agent", cancelledNoPlayableCopy, {
-            ...settledTimeline,
-            secondaryActionLabel: "重新发送",
-            onSecondaryAction: () => {
-              if (projectState.snapshot?.projectSessionId !== origSessionId) return;
-              const {
-                resumeFromCandidateSourceRev: _rev,
-                resumeCandidateBaseline: _base,
-                resumeFailureContext: _ctx,
-                ...freshOpts
-              } = opts ?? {};
-              void runAiAgentTurn(prompt, freshOpts);
-            },
-          });
-        }
       } else {
+        const termination = classifyTurnTermination(res, turnState.activeTurnCancelledLocally);
+        if (termination.kind === "user_cancelled" || termination.kind === "budget_limit") {
+          if (termination.kind === "user_cancelled") {
+            turnCancelled = true;
+            turnOutcome = "cancelled";
+          } else {
+            turnOutcome = "failed";
+          }
+          const copy = formatTurnTerminationCopy({
+            classification: termination,
+            hasResumableCandidate: Boolean(res.resumableCandidate),
+            isBlankPreV1Turn,
+            hasCurrentPreview: Boolean(stage.getCurrentPreview()),
+          });
+          const settledTimeline = captureTimelineSnapshot(copy.timelineStatus);
+          const resendAction = () => {
+            if (projectState.snapshot?.projectSessionId !== origSessionId) return;
+            const {
+              resumeFromCandidateSourceRev: _rev,
+              resumeCandidateBaseline: _base,
+              resumeFailureContext: _ctx,
+              ...freshOpts
+            } = opts ?? {};
+            void runAiAgentTurn(prompt, freshOpts);
+          };
+          if (res.resumableCandidate) {
+            const { candidateSourceRev, ...baseline } = res.resumableCandidate;
+            context.stream.addNote("agent", copy.text, {
+              ...settledTimeline,
+              ...(copy.subtext ? { subtext: copy.subtext } : {}),
+              ...(copy.actionLabel ? { actionLabel: copy.actionLabel } : {}),
+              onAction: () => {
+                if (projectState.snapshot?.projectSessionId !== origSessionId) return;
+                void runAiAgentTurn(prompt, {
+                  ...opts,
+                  resumeFromCandidateSourceRev: candidateSourceRev,
+                  resumeCandidateBaseline: baseline,
+                });
+              },
+              secondaryActionLabel: copy.secondaryActionLabel,
+              onSecondaryAction: resendAction,
+            });
+          } else {
+            context.stream.addNote("agent", copy.text, {
+              ...settledTimeline,
+              secondaryActionLabel: copy.secondaryActionLabel,
+              onSecondaryAction: resendAction,
+            });
+          }
+          if (termination.kind === "budget_limit") {
+            void desktop.notifyTurnFinished?.({
+              title: tr(`${snap.project.name} · 已达阶段限制`, `${snap.project.name} · Stage Limit Reached`),
+              body: copy.text.slice(0, 140),
+              ok: false,
+            }).catch(() => {});
+          }
+        } else {
         const settledTimeline = captureTimelineSnapshot("error");
         const errText = res.errorMessage ?? "未知错误";
         const inferredStage: "validation" | "build" | "playtest" | null = res.failedDiagnosis
@@ -3219,6 +3334,7 @@ export function createTurnController(context: TurnControllerContext) {
           body: errText.replace(/\s+/g, " ").slice(0, 140),
           ok: false,
         }).catch(() => {});
+        }
       }
     } catch (err) {
       if (projectState.snapshot?.projectSessionId !== origSessionId) return;
@@ -3227,7 +3343,13 @@ export function createTurnController(context: TurnControllerContext) {
         await showStalePlan(prompt, origSessionId, opts);
       } else if (msg.includes("STALE_FAILURE_CANDIDATE")) {
         await showStaleFailureCandidate(origSessionId, opts?.resumeCandidateBaseline);
-      } else if (turnState.activeTurnCancelledLocally || (err instanceof Error && err.name === "AbortError")) {
+      } else if (
+        turnState.activeTurnCancelledLocally ||
+        (err instanceof Error &&
+          err.name === "AbortError" &&
+          !BUDGET_LIMIT_MESSAGE_RE.test(msg) &&
+          !NON_CANCEL_ERROR_MESSAGE_RE.test(msg))
+      ) {
         turnCancelled = true;
         turnOutcome = "cancelled";
         context.stream.addNote("agent", cancelledNoPlayableCopy, captureTimelineSnapshot("cancelled"));

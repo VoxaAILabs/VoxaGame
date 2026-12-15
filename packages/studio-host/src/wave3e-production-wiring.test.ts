@@ -879,7 +879,7 @@ describe("Background refinement promotion", () => {
           expect((await host.getProjectState()).pointers).toMatchObject({ previewRev: 1, casVersion: 2 });
           return;
         }
-        expect(deadlines.every(ms => ms > 60 * 60_000 && ms <= 65 * 60_000)).toBe(true);
+        expect(deadlines.every(ms => ms >= 24 * 60 * 60_000)).toBe(true);
         if (scenario !== "crash" && scenario !== "timeout") expect(stage).toMatchObject({
           actualProviderId: "antigravity-cli", actualModelId: "gemini-4-neon", inputTokens: 385626, outputTokens: 107029,
           attemptFailures: ["read_file", "pressmake_playtest_candidate"], estimatedCostUsd: 0.25 * authorBases.length,
@@ -1043,7 +1043,7 @@ describe("Production receipt and asset regressions", () => {
     }
   });
 
-  it("resumes the actual sealed v0 candidate with the full remaining deep budget", async () => {
+  it("keeps default initial creation and sealed v0 resume unbounded without wall-clock deadline aborts", async () => {
     const dir = await mkdtemp(path.join(os.tmpdir(), "w35-resume-"));
     const playtest = makePassingPlaytest();
     const pass = playtest.run.bind(playtest);
@@ -1060,18 +1060,173 @@ describe("Production receipt and asset regressions", () => {
         effortMode: "auto" as const, maxAiRepairRounds: 0 };
       const first = await host.submitAgentTurn(request);
       expect(first.errorCode, first.errorMessage).toBe("PLAYTEST_REJECTED");
-      expect(deadline.mock.results[0]?.value).toBe(15 * 60_000);
+      expect(deadline.mock.results[0]?.value).toBeNull();
       const { candidateSourceRev, baseline } = first.failedDiagnosis!;
       expect(candidateSourceRev).toMatch(/^[0-9a-f]{64}$/);
       const resumed = await host.submitAgentTurn({ ...request, resumeFromCandidateSourceRev: candidateSourceRev!,
         resumeCandidateBaseline: baseline! });
       expect(resumed.committed, resumed.errorMessage).toBe(true);
       expect(resumed.revision?.revision).toBe(1);
-      expect(deadline.mock.calls[1]).toEqual(["bootstrap-playable", expect.any(Number), candidateSourceRev]);
-      expect(deadline.mock.results[1]?.value).toBe(deadline.mock.calls[1]![1]);
-      expect(deadline.mock.results[1]?.value).toBeGreaterThan(60 * 60_000);
+      expect(deadline.mock.calls[1]).toEqual(["bootstrap-playable", Number.POSITIVE_INFINITY, candidateSourceRev, undefined]);
+      expect(deadline.mock.results[1]?.value).toBeNull();
     } finally {
       deadline.mockRestore();
+      await host.close();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("supports immediate manual cancellation while distinguishing explicit custom turnDeadlineMs budget stops", async () => {
+    // 1. Default modes (deep-aaa / auto-refine / fast-prototype) do not arm any wall-clock deadline; manual cancel works immediately.
+    for (const depthMode of ["deep-aaa", "auto-refine", "fast-prototype"] as const) {
+      const dir = await mkdtemp(path.join(os.tmpdir(), `w35-no-limit-${depthMode}-`));
+      let releaseTurn!: () => void;
+      const started = new Promise<void>((resolve) => { releaseTurn = resolve; });
+      const host = new StudioHost({
+        playtest: makePassingPlaytest(),
+        blenderExecutor: null,
+        codingSessionFactory: () => {
+          const base = makeMockSession();
+          return {
+            ...base,
+            async run(req) {
+              await writeFile(path.join(req.workspaceDir, "src/main.ts"), `// partial ${depthMode}\n`, "utf8");
+              releaseTurn();
+              return new Promise((resolve) => {
+                const finishCancelled = () => {
+                  void base.exportSnapshot().then((snapshot) =>
+                    resolve({
+                      attemptId: req.attemptId,
+                      disposition: "cancelled",
+                      settled: false,
+                      cancelled: true,
+                      finalText: "",
+                      provider: "mock",
+                      modelId: "mock-model",
+                      inputTokens: 0,
+                      outputTokens: 0,
+                      costUsd: 0,
+                      snapshot,
+                    }),
+                  );
+                };
+                if (req.signal?.aborted) {
+                  finishCancelled();
+                } else {
+                  req.signal?.addEventListener("abort", finishCancelled, { once: true });
+                }
+              });
+            },
+          };
+        },
+      });
+      const deadlineSpy = vi.spyOn(StageModelRouter.prototype, "turnDeadlineMs");
+      try {
+        const project = await host.createProject({
+          targetDir: dir,
+          name: `Cancel-${depthMode}`,
+          engineId: "three-3d",
+          skeletonId: "blank",
+          autoBootstrapV1: false,
+        });
+        const turnPromise = host.submitAgentTurn({
+          projectId: project.project.projectId,
+          projectSessionId: project.projectSessionId,
+          expectedRevision: 0,
+          expectedCasVersion: project.pointers.casVersion,
+          prompt: "Build an open-world 3D racer",
+          depthMode,
+          maxAiRepairRounds: 0,
+        });
+        await started;
+        expect(deadlineSpy.mock.results[0]?.value).toBeNull();
+        const cancelRes = await host.cancelActiveTurn({
+          projectId: project.project.projectId,
+          projectSessionId: project.projectSessionId,
+        });
+        expect(cancelRes.outcome).toBe("cancelled");
+        const turnRes = await turnPromise;
+        expect(turnRes.committed).toBe(false);
+        expect(["CANCELLED", "TURN_CANCELLED"]).toContain(turnRes.errorCode);
+        expect(turnRes.resumableCandidate?.candidateSourceRev).toMatch(/^[0-9a-f]{64}$/);
+      } finally {
+        deadlineSpy.mockRestore();
+        await host.close();
+        await rm(dir, { recursive: true, force: true });
+      }
+    }
+
+    // 2. Explicit custom turnDeadlineMs still triggers budget stop cleanly with structured TIME_BUDGET_EXHAUSTED (not CANCELLED)
+    const dir = await mkdtemp(path.join(os.tmpdir(), "w35-explicit-limit-"));
+    const host = new StudioHost({
+      playtest: makePassingPlaytest(),
+      blenderExecutor: null,
+      codingSessionFactory: () => {
+        const base = makeMockSession();
+        return {
+          ...base,
+          async run(req) {
+            await writeFile(path.join(req.workspaceDir, "src/main.ts"), "// partial-before-explicit-limit\n", "utf8");
+            return new Promise((resolve) => {
+              const finishAborted = () => {
+                void base.exportSnapshot().then((snapshot) =>
+                  resolve({
+                    attemptId: req.attemptId,
+                    disposition: "cancelled",
+                    settled: false,
+                    cancelled: true,
+                    finalText: "",
+                    provider: "mock",
+                    modelId: "mock-model",
+                    inputTokens: 0,
+                    outputTokens: 0,
+                    costUsd: 0,
+                    snapshot,
+                  }),
+                );
+              };
+              if (req.signal?.aborted) {
+                finishAborted();
+              } else {
+                req.signal?.addEventListener("abort", finishAborted, { once: true });
+              }
+            });
+          },
+        };
+      },
+    });
+    try {
+      const project = await host.createProject({
+        targetDir: dir,
+        name: "ExplicitLimit",
+        engineId: "three-3d",
+        skeletonId: "blank",
+        autoBootstrapV1: false,
+      });
+      const turnRes = await host.submitAgentTurn(
+        {
+          projectId: project.project.projectId,
+          projectSessionId: project.projectSessionId,
+          expectedRevision: 0,
+          expectedCasVersion: project.pointers.casVersion,
+          prompt: "Build an AAA open-world racer",
+          depthMode: "deep-aaa",
+          maxAiRepairRounds: 0,
+        },
+        { turnDeadlineMs: 40 },
+      );
+      expect(turnRes.committed).toBe(false);
+      expect(turnRes.errorCode).toBe("TIME_BUDGET_EXHAUSTED");
+      expect(turnRes.errorMessage).toContain("Creation deadline exceeded");
+      expect(turnRes.resumableCandidate?.candidateSourceRev).toMatch(/^[0-9a-f]{64}$/);
+      const receipt = await loadCreationJobReceipt(dir);
+      expect(receipt?.stage).toBe("stopped_with_gaps");
+      expect(receipt?.unmetRequirements).toContain("Time budget reached");
+      expect(receipt?.stageReceipts?.find((r) => r.stage === "bootstrap-playable")).toMatchObject({
+        status: "skipped_unmet",
+        outcome: "budget_exhausted",
+      });
+    } finally {
       await host.close();
       await rm(dir, { recursive: true, force: true });
     }

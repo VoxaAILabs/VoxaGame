@@ -441,14 +441,28 @@ export class StageModelRouter {
 
   remainingBudgetMs(elapsedMs: number, spentUsd: number): number {
     if (this.budget.maxCostUsd !== undefined && spentUsd >= this.budget.maxCostUsd) return 0;
+    if (this.budget.maxWallClockMinutes === undefined) return Number.POSITIVE_INFINITY;
     return Math.max(0, this.budget.maxWallClockMinutes * 60_000 - elapsedMs);
   }
 
-  /** The first slice has a safety ceiling. Resuming a sealed candidate gets the whole remaining budget. */
-  turnDeadlineMs(stage: DeepCreationStageId, remaining: number, resumeFromCandidateSourceRev?: string): number {
-    if (stage !== "bootstrap-playable" || resumeFromCandidateSourceRev) return remaining;
-    const minutes = { "deep-aaa": 15, "auto-refine": 10, "fast-prototype": 6 }[this.depthMode];
-    return Math.min(remaining, minutes * 60_000);
+  /**
+   * Returns a finite wall-clock turn deadline only when an explicit budget or override bounds the turn.
+   * Default creation flows are unbounded (`null`) so active AI creation finishes naturally unless cancelled by the user.
+   */
+  turnDeadlineMs(
+    _stage: DeepCreationStageId,
+    remaining: number,
+    _resumeFromCandidateSourceRev?: string,
+    explicitLimitMs?: number,
+  ): number | null {
+    const candidates: number[] = [];
+    if (Number.isFinite(remaining)) {
+      candidates.push(Math.max(0, remaining));
+    }
+    if (typeof explicitLimitMs === "number" && Number.isFinite(explicitLimitMs)) {
+      candidates.push(Math.max(0, explicitLimitMs));
+    }
+    return candidates.length > 0 ? Math.min(...candidates) : null;
   }
 
   getPrimaryAssignment(stage: DeepCreationStageId): StageModelAssignment | undefined {
@@ -585,7 +599,10 @@ export class StageModelRouter {
       ? input.stages.map((s) => DeepCreationStageIdSchema.parse(s))
       : stagesForDepthMode(this.depthMode);
 
-    const wallClockLimitMs = this.budget.maxWallClockMinutes * 60_000;
+    const wallClockLimitMs =
+      this.budget.maxWallClockMinutes !== undefined
+        ? this.budget.maxWallClockMinutes * 60_000
+        : Number.POSITIVE_INFINITY;
     const hardConstraints = dedupeStrings(input.hardConstraints ?? []);
     let currentSealedArtifact = input.initialSealedArtifact;
     let currentDefects = input.initialDefects ? [...input.initialDefects] : [];
@@ -627,8 +644,8 @@ export class StageModelRouter {
           break;
         }
 
-        // 3. Check wall-clock budget
-        if (this.getElapsedMs() >= wallClockLimitMs) {
+        // 3. Check wall-clock budget (only when an explicit wall-clock limit is configured)
+        if (Number.isFinite(wallClockLimitMs) && this.getElapsedMs() >= wallClockLimitMs) {
           const note = `Wall-clock budget (${this.budget.maxWallClockMinutes}m) exhausted before stage "${stage}"`;
           unmetNotes.push(note);
           this.upsertReceipt(

@@ -10,7 +10,7 @@ import {
 } from "./ai-config.js";
 import { validateComposerAttachment } from "./composer-attachments.js";
 import { evidenceFrameLabel, summarizeRevisionEvidence } from "./evidence.js";
-import { resolveVerifyPillState } from "./stream-view.js";
+import { formatRunTraceHeadline, resolveVerifyPillState } from "./stream-view.js";
 import {
   I18N_DICTIONARIES,
   createWorkbenchI18n,
@@ -40,7 +40,12 @@ import {
   getSfxPresetLabel,
 } from "./workshop-helpers.js";
 import { formatModel3dPendingTaskTitle, formatWorkshopAudioNoticeCopy } from "./workshop/media-tasks-and-ai-gen.js";
-import { projectAudioRuntimeEventNotice, projectWorkbenchTurnAudioNotice } from "./turns.js";
+import {
+  classifyTurnTermination,
+  formatTurnTerminationCopy,
+  projectAudioRuntimeEventNotice,
+  projectWorkbenchTurnAudioNotice,
+} from "./turns.js";
 import { mediaOperationStatus } from "./workshop/types.js";
 
 const CJK_RE = /[\u4e00-\u9fff]/;
@@ -384,6 +389,48 @@ describe("App-wide i18n completeness regression gate", () => {
         providerErrorCode: "subscription_required",
         providerErrorCategory: "auth_or_plan",
       }).message,
+      formatRunTraceHeadline("done", 3),
+      formatRunTraceHeadline("error", 3, "Playtest"),
+      formatRunTraceHeadline("cancelled", 3),
+      formatRunTraceHeadline("limit_reached", 3),
+      ...[
+        formatTurnTerminationCopy({
+          classification: { kind: "budget_limit", budgetKind: "stage" },
+          hasResumableCandidate: true,
+          isBlankPreV1Turn: true,
+          hasCurrentPreview: false,
+        }),
+        formatTurnTerminationCopy({
+          classification: { kind: "budget_limit", budgetKind: "stage" },
+          hasResumableCandidate: false,
+          isBlankPreV1Turn: false,
+          hasCurrentPreview: true,
+        }),
+        formatTurnTerminationCopy({
+          classification: { kind: "budget_limit", budgetKind: "cost" },
+          hasResumableCandidate: true,
+          isBlankPreV1Turn: false,
+          hasCurrentPreview: true,
+        }),
+        formatTurnTerminationCopy({
+          classification: { kind: "budget_limit", budgetKind: "cost" },
+          hasResumableCandidate: false,
+          isBlankPreV1Turn: true,
+          hasCurrentPreview: false,
+        }),
+        formatTurnTerminationCopy({
+          classification: { kind: "user_cancelled" },
+          hasResumableCandidate: true,
+          isBlankPreV1Turn: false,
+          hasCurrentPreview: true,
+        }),
+        formatTurnTerminationCopy({
+          classification: { kind: "user_cancelled" },
+          hasResumableCandidate: false,
+          isBlankPreV1Turn: true,
+          hasCurrentPreview: false,
+        }),
+      ].flatMap((item) => [item.text, item.subtext ?? "", item.actionLabel ?? "", item.secondaryActionLabel].filter(Boolean)),
       projectAudioRuntimeEventNotice({
         projectSessionId: "sess-i18n",
         kind: "music",
@@ -399,6 +446,12 @@ describe("App-wide i18n completeness regression gate", () => {
     }
 
     setActiveWorkbenchLocale("zh-CN");
+    expect(classifyTurnTermination({ errorCode: "TIME_BUDGET_EXHAUSTED", errorMessage: "Creation deadline exceeded" })).toEqual({
+      kind: "budget_limit",
+      budgetKind: "stage",
+    });
+    expect(formatRunTraceHeadline("limit_reached", 3)).toBe("执行过程（已达阶段限制）");
+    expect(formatRunTraceHeadline("cancelled", 3)).toBe("执行过程（已取消）");
     expect(tr("中文测试", "English Test")).toBe("中文测试");
     expect(getSfxPresetLabel(SFX_STUDIO_PRESETS[0]!)).toBe("跳跃");
     expect(mediaOperationStatus({ outcome: "pending", phase: "generating_reference" })).toContain("正在生成 3D 概念参考图");

@@ -92,7 +92,7 @@ export function createCraftEmptyStreamIntro(
 }
 
 export function resolveTimelineToneClass(
-  overallStatus: "running" | "done" | "error" | "cancelled",
+  overallStatus: "running" | "done" | "error" | "cancelled" | "limit_reached",
 ): string {
   switch (overallStatus) {
     case "running":
@@ -101,6 +101,8 @@ export function resolveTimelineToneClass(
       return "is-error";
     case "cancelled":
       return "is-cancelled";
+    case "limit_reached":
+      return "is-limit-reached";
     default:
       return "is-done";
   }

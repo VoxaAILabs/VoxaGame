@@ -23,6 +23,7 @@ import {
   type CreationJobReceipt,
   type CodingRunResult,
   type CodingSession,
+  type DeepCreationBudget,
   type DeepCreationStageId,
   type PlaytestEvidence,
   type SessionSnapshot,
@@ -121,6 +122,15 @@ import {
 const MAX_RECORDED_FIRST_PLAYABLE_TIMELINES = 64;
 const MAX_PREPARE_ORIGINAL_CLOCKS = 16;
 const PREPARE_ORIGINAL_CLOCK_TTL_MS = 15 * 60_000;
+const UNBOUNDED_COMMAND_EXPIRY_MS = 24 * 60 * 60_000;
+
+function resolveCommandExpiresAt(nowMs: number, remainingMs?: number | null): string {
+  const ttlMs =
+    typeof remainingMs === "number" && Number.isFinite(remainingMs)
+      ? Math.max(0, remainingMs)
+      : UNBOUNDED_COMMAND_EXPIRY_MS;
+  return new Date(nowMs + ttlMs).toISOString();
+}
 
 const recentFirstPlayableTimelines = new Map<string, FirstPlayableTimelineSnapshot>();
 const timelineAttemptByTurnToken = new Map<string, string>();
@@ -333,6 +343,8 @@ export async function submitAgentTurnOp(
     outputLocale?: "en-US" | "zh-CN";
     onTargetedRefinementRound?: AgentTurnVisualCriticConfig["onTargetedRefinementRound"];
     resumeJobId?: string;
+    budgetOverride?: Partial<Omit<DeepCreationBudget, "mode">>;
+    turnDeadlineMs?: number;
     onStageStarted?: (stage: DeepStageTurnContext) => void;
     stageRouting?: {
       readonly stage?: DeepCreationStageId;
@@ -393,7 +405,7 @@ export async function submitAgentTurnOp(
           ...(kind === "create" ? { kind, expectedRevision: 0 } : { kind, expectedRevision: req.expectedRevision }),
           prompt: req.prompt,
           createdAt: new Date(now).toISOString(),
-          expiresAt: new Date(now + 120 * 60_000).toISOString(),
+          expiresAt: resolveCommandExpiresAt(now),
         },
       });
     }
@@ -466,14 +478,38 @@ export async function submitAgentTurnOp(
         ...(turnOpts?.stageRouting?.preferredModelId
           ? { preferredModelId: turnOpts.stageRouting.preferredModelId }
           : {}),
+        ...(turnOpts?.budgetOverride ? { budgetOverride: turnOpts.budgetOverride } : {}),
         signal: abortController.signal,
       });
       stageState.current = deep;
       const receipt = deep.manager.getReceipt();
-      const remaining = deep.router.remainingBudgetMs(creationElapsedMs(receipt), receipt.totalEstimatedCostUsd ?? 0);
-      deadline = setTimeout(() => abortController.abort(new Error("Creation deadline exceeded")),
-        isInitialCreate ? deep.router.turnDeadlineMs(deep.stage, remaining, req.resumeFromCandidateSourceRev) : remaining);
-      deadline.unref();
+      const spentUsd = receipt.totalEstimatedCostUsd ?? 0;
+      const costBudgetExhausted =
+        deep.router.budget.maxCostUsd !== undefined && spentUsd >= deep.router.budget.maxCostUsd;
+      const remaining = deep.router.remainingBudgetMs(creationElapsedMs(receipt), spentUsd);
+      const turnLimitMs = deep.router.turnDeadlineMs(
+        deep.stage,
+        remaining,
+        req.resumeFromCandidateSourceRev,
+        turnOpts?.turnDeadlineMs,
+      );
+      if (turnLimitMs !== null && Number.isFinite(turnLimitMs)) {
+        const abortBudgetLimit = () => {
+          const err = new Error(
+            costBudgetExhausted ? "Cost budget reached" : "Creation deadline exceeded",
+          );
+          (err as { code?: string }).code = costBudgetExhausted
+            ? "COST_BUDGET_EXHAUSTED"
+            : "TIME_BUDGET_EXHAUSTED";
+          abortController.abort(err);
+        };
+        if (turnLimitMs <= 0) {
+          abortBudgetLimit();
+        } else {
+          deadline = setTimeout(abortBudgetLimit, turnLimitMs);
+          deadline.unref();
+        }
+      }
       creationJobState.manager = deep.manager;
       creationJobState.attemptId = attemptId;
       deep.emitProgress(attemptId);
@@ -920,7 +956,7 @@ export async function submitAgentTurnOp(
               prompt: turnPrompt,
               ...(req.verificationTrack ? { verificationTrack: req.verificationTrack } : {}),
               createdAt: new Date().toISOString(),
-              expiresAt: new Date(Date.now() + 120 * 60_000).toISOString(),
+              expiresAt: resolveCommandExpiresAt(Date.now()),
             }
           : {
               commandId: `studio-agent-${randomUUID().slice(0, 8)}`,
@@ -933,7 +969,7 @@ export async function submitAgentTurnOp(
               ...(selectedObject ? { selectedObject } : {}),
               ...(req.verificationTrack ? { verificationTrack: req.verificationTrack } : {}),
               createdAt: new Date().toISOString(),
-              expiresAt: new Date(Date.now() + 120 * 60_000).toISOString(),
+              expiresAt: resolveCommandExpiresAt(Date.now()),
             },
       }).catch((err) => {
         if (approved && err instanceof LedgerConflictError) throw new PlanStaleError();
@@ -1004,9 +1040,22 @@ export async function submitAgentTurnOp(
             const latest = ctx.ledger.getProjectSyncState(ctx.project.projectId);
             if (disk?.getReceipt().jobId !== manager.getReceipt().jobId || latest?.workerEpoch !== workerEpoch ||
                 latest.casVersion !== req.expectedCasVersion || latest.activeAttemptId || manager.getReceipt().paused) return;
-            if (abortController.signal.reason?.message === "Creation deadline exceeded") {
+            const abortReason = abortController.signal.reason as { code?: string; message?: string } | undefined;
+            const isCostBudget =
+              abortReason?.code === "COST_BUDGET_EXHAUSTED" ||
+              abortReason?.message === "Cost budget reached";
+            const isTimeBudget =
+              abortReason?.code === "TIME_BUDGET_EXHAUSTED" ||
+              abortReason?.code === "BUDGET_EXHAUSTED" ||
+              abortReason?.message === "Creation deadline exceeded" ||
+              abortReason?.message === "Time budget reached";
+            if (isCostBudget) {
+              await manager.stopWithGaps({ reason: "Cost budget reached", stopReason: "budget_exhausted" });
+            } else if (isTimeBudget) {
               await manager.stopWithGaps({ reason: "Time budget reached", stopReason: "budget_exhausted" });
-            } else await manager.cancelJob("Cancelled by creator");
+            } else {
+              await manager.cancelJob("Cancelled by creator");
+            }
           });
         }
         stageState.current.emitProgress(res.attemptId);
@@ -1173,7 +1222,7 @@ async function authorRefinement(host: StudioHostOpsContext, ctx: OpenProjectSess
           command: {
             commandId: randomUUID(), projectId, kind: "edit", expectedRevision: baselineRevision,
             expectedCasVersion: checkpoint.casVersion, workerEpoch: ctx.ledger.getProjectSyncState(projectId)!.workerEpoch,
-            prompt: userPrompt, createdAt: new Date(now).toISOString(), expiresAt: new Date(now + remaining()).toISOString(),
+            prompt: userPrompt, createdAt: new Date(now).toISOString(), expiresAt: resolveCommandExpiresAt(now, remaining()),
           },
           mediaPolicy,
           ...(blocked.length ? { blockedMediaKinds: blocked } : {}),
@@ -1261,9 +1310,20 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
     const dispose = registerActiveCreationJob(ctx, entry);
     const pulse = () => emitLiveStageProgressForProjectOp(host, ctx, ownedJob);
     const timer = setInterval(pulse, CREATION_HEARTBEAT_MS);
-    const timeout = setTimeout(() => abortController.abort(new Error("Creation budget exhausted")), remaining());
+    const initialRemaining = remaining();
+    let timeout: NodeJS.Timeout | undefined;
+    if (Number.isFinite(initialRemaining)) {
+      timeout = setTimeout(() => {
+        const costHit =
+          router.budget.maxCostUsd !== undefined &&
+          (receipt.totalEstimatedCostUsd ?? 0) - previousCost + spent >= router.budget.maxCostUsd;
+        const err = new Error(costHit ? "Cost budget reached" : "Creation budget exhausted");
+        (err as { code?: string }).code = costHit ? "COST_BUDGET_EXHAUSTED" : "TIME_BUDGET_EXHAUSTED";
+        abortController.abort(err);
+      }, Math.max(0, initialRemaining));
+      timeout.unref();
+    }
     timer.unref();
-    timeout.unref();
     const withProjectLock = <T>(fn: () => Promise<T>): Promise<T> =>
       withExclusiveWorkspaceLock(ctx.store.locksDir, ctx.canonicalWorkspaceDir, async () => {
         const current = await CreationJobManager.load(ctx.canonicalWorkspaceDir);
@@ -2006,7 +2066,7 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                       prompt: refineSummary,
                       verificationTrack: "full_gate",
                       createdAt: new Date().toISOString(),
-                      expiresAt: new Date(Date.now() + remaining()).toISOString(),
+                      expiresAt: resolveCommandExpiresAt(Date.now(), remaining()),
                     },
                   });
                 } catch (commitErr) {
@@ -2136,7 +2196,7 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
       completed = false;
       unmetNote = error instanceof Error ? error.message : String(error);
     } finally {
-      clearTimeout(timeout);
+      if (timeout) clearTimeout(timeout);
       clearInterval(timer);
       controller.signal.removeEventListener("abort", cancel);
       try {

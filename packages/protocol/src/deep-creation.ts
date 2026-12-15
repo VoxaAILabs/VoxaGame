@@ -112,7 +112,8 @@ export type StageExecutionReceipt = z.infer<typeof StageExecutionReceiptSchema>;
 export const DeepCreationBudgetSchema = z
   .object({
     mode: CreationDepthModeSchema,
-    maxWallClockMinutes: z.number().int().min(1).max(180),
+    /** Optional explicit wall-clock limit in minutes; omitted means unlimited (no automatic wall-clock abort). */
+    maxWallClockMinutes: z.number().int().min(1).max(180).optional(),
     maxCostUsd: z.number().finite().nonnegative().optional(),
     maxRefinementRounds: z.number().int().min(0).max(3),
     maxConcurrentAssetJobs: z.number().int().min(1).max(4),
@@ -208,13 +209,14 @@ export interface CodingStageRoutingContext {
 
 /**
  * Returns the canonical default execution budget for each creation depth mode.
+ * Default budgets omit `maxWallClockMinutes` so active AI creation is never aborted
+ * by an artificial wall-clock deadline; callers may still pass an explicit override.
  */
 export function defaultDeepCreationBudget(mode: CreationDepthMode): DeepCreationBudget {
   switch (mode) {
     case "fast-prototype":
       return {
         mode: "fast-prototype",
-        maxWallClockMinutes: 3,
         maxRefinementRounds: 0,
         maxConcurrentAssetJobs: 1,
         allowPauseResume: false,
@@ -222,7 +224,6 @@ export function defaultDeepCreationBudget(mode: CreationDepthMode): DeepCreation
     case "auto-refine":
       return {
         mode: "auto-refine",
-        maxWallClockMinutes: 15,
         maxRefinementRounds: 3,
         maxConcurrentAssetJobs: 2,
         allowPauseResume: false,
@@ -230,7 +231,6 @@ export function defaultDeepCreationBudget(mode: CreationDepthMode): DeepCreation
     case "deep-aaa":
       return {
         mode: "deep-aaa",
-        maxWallClockMinutes: 65,
         maxRefinementRounds: 3,
         maxConcurrentAssetJobs: 2,
         allowPauseResume: true,

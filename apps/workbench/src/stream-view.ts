@@ -14,7 +14,7 @@ import {
 } from "@pressmake/protocol";
 import type { WorkbenchAppContext } from "./app-context.js";
 import type { I18nKey } from "./i18n.js";
-import { getActiveWorkbenchLocale, tr } from "./i18n/runtime-locale.js";
+import { getActiveWorkbenchLocale, tr, tt } from "./i18n/runtime-locale.js";
 import {
   createCraftEmptyStreamIntro,
   createCraftVerifyIcon,
@@ -38,6 +38,29 @@ import { buildFailureDiagnosisRepairPayload, buildFriendlyDiagnosisItems, humani
 import { loadWelcomeDraftAttachments } from "./composer-attachments.js";
 import { resolveInterruptedTurnOriginalAttachments } from "./welcome-original.js";
 import type { RevisionEvidenceResponse, StudioProjectSnapshot } from "./types.js";
+
+export function formatRunTraceHeadline(
+  status: "done" | "error" | "cancelled" | "limit_reached",
+  stepCount: number,
+  lastStepLabel?: string,
+): string {
+  if (status === "error") {
+    return tr(
+      `执行过程（未通过：${lastStepLabel || "已终止"}）`,
+      `Run Trace (Failed: ${lastStepLabel || "Stopped"})`,
+    );
+  }
+  if (status === "limit_reached") {
+    return tt("stream.trace.limitReached");
+  }
+  if (status === "cancelled") {
+    return tt("stream.trace.cancelled");
+  }
+  return tr(
+    `思考与工具轨迹（共 ${stepCount} 步）`,
+    `Thinking & Tool Trace (${stepCount} step${stepCount === 1 ? "" : "s"})`,
+  );
+}
 
 type StreamViewContext = Pick<WorkbenchAppContext,
   "assets" | "desktop" | "dom" | "preview" | "projects" | "revisions" | "settings" | "shell" | "stage"
@@ -386,6 +409,7 @@ export function createStreamView(context: StreamViewContext) {
       ...(opts?.failedIntent ? { failedIntent: opts.failedIntent } : {}),
       ...(opts?.aiErrorDiagnosis ? { aiErrorDiagnosis: opts.aiErrorDiagnosis } : {}),
       ...(opts?.retryAction ? { retryAction: opts.retryAction } : {}),
+      ...(opts?.resumeAction ? { resumeAction: opts.resumeAction } : {}),
       ...(opts?.timeline?.length ? { timeline: opts.timeline } : {}),
       ...(opts?.timelineDurationSec !== undefined ? { timelineDurationSec: opts.timelineDurationSec } : {}),
       ...(opts?.timelineStatus ? { timelineStatus: opts.timelineStatus } : {}),
@@ -758,7 +782,7 @@ export function createStreamView(context: StreamViewContext) {
     expanded: boolean;
     headline: string;
     elapsedSec: number;
-    overallStatus: "running" | "done" | "error" | "cancelled";
+    overallStatus: "running" | "done" | "error" | "cancelled" | "limit_reached";
     onToggle: () => void;
   }): HTMLDivElement {
     const card = document.createElement("div");
@@ -777,7 +801,7 @@ export function createStreamView(context: StreamViewContext) {
         ? "status-dot pulse"
         : opts.overallStatus === "error"
           ? "status-dot rose"
-          : opts.overallStatus === "cancelled"
+          : opts.overallStatus === "cancelled" || opts.overallStatus === "limit_reached"
             ? "status-dot amber"
             : "status-dot";
     const titleEl = document.createElement("span");
@@ -1883,9 +1907,19 @@ export function createStreamView(context: StreamViewContext) {
       const head = document.createElement("div");
       head.className = "interrupted-turn-head";
       const title = document.createElement("strong");
-      title.textContent = interrupted.status === "cancelled"
-        ? tr("上次 AI 修改未完成（已中断/取消）", "Previous AI edit incomplete (cancelled)")
-        : tr("上次 AI 修改意外中断", "Previous AI edit interrupted");
+      const isInterruptedBudgetLimit =
+        interrupted.errorCode === "TIME_BUDGET_EXHAUSTED" ||
+        interrupted.errorCode === "COST_BUDGET_EXHAUSTED" ||
+        interrupted.errorCode === "BUDGET_EXHAUSTED" ||
+        (typeof interrupted.errorMessage === "string" &&
+          /time budget reached|creation deadline exceeded|cost budget reached|cost budget exceeded|budget[_ ]?exhausted|wall[- ]?clock budget/i.test(
+            interrupted.errorMessage,
+          ));
+      title.textContent = isInterruptedBudgetLimit
+        ? tr("上次 AI 修改已达阶段限制（进度已保存）", "Previous AI edit reached stage limit (progress saved)")
+        : interrupted.status === "cancelled"
+          ? tr("上次 AI 修改未完成（已取消）", "Previous AI edit incomplete (cancelled)")
+          : tr("上次 AI 修改意外中断", "Previous AI edit interrupted");
       const durSec =
         interrupted.finishedAt && Date.parse(interrupted.finishedAt) >= Date.parse(interrupted.startedAt)
           ? Math.floor((Date.parse(interrupted.finishedAt) - Date.parse(interrupted.startedAt)) / 1000)
@@ -2190,12 +2224,7 @@ export function createStreamView(context: StreamViewContext) {
           const lastStep = note.timeline[note.timeline.length - 1];
           const status = note.timelineStatus ?? "done";
           const safeLastStepLabel = lastStep?.label ? sanitizeLocalPathsForDisplay(lastStep.label) : "";
-          const headline =
-            status === "error"
-              ? tr(`执行过程（未通过：${safeLastStepLabel || "已终止"}）`, `Run Trace (Failed: ${safeLastStepLabel || "Stopped"})`)
-              : status === "cancelled"
-                ? tr("执行过程（已取消）", "Run Trace (Cancelled)")
-                : tr(`思考与工具轨迹（共 ${note.timeline.length} 步）`, `Thinking & Tool Trace (${note.timeline.length} steps)`);
+          const headline = formatRunTraceHeadline(status, note.timeline.length, safeLastStepLabel);
           wrap.appendChild(
             createTimelineCardElement({
               steps: note.timeline,

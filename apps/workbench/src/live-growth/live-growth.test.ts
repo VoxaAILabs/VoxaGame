@@ -1324,6 +1324,33 @@ describe("Wave 3D deep creation stage timeline — observable events, pause/resu
     expect(view.headline + view.unmetHint).not.toMatch(/\p{Script=Han}/u);
   });
 
+  it("shows a stage-limit headline rather than cancelled when bootstrap stops with budget_exhausted", () => {
+    const snapshot = makeDeepProgressFixture({
+      terminal: true,
+      hasOwner: false,
+      bestRevision: 0,
+      unmetRequirements: ["Time budget reached"],
+      stageReceipts: [{
+        ...makeDeepProgressFixture().stageReceipts[0]!,
+        stage: "bootstrap-playable",
+        status: "skipped_unmet",
+        outcome: "budget_exhausted",
+        unmetNote: "Creation deadline exceeded",
+      }],
+    });
+    const zh = projectDeepStageTimelinePresentation(snapshot);
+    expect(zh.headline).toBe("已达阶段限制");
+    expect(zh.headline).not.toContain("已取消");
+    expect(zh.unmetHint).toBe("还差：已达时间上限");
+
+    setActiveWorkbenchLocale("en-US");
+    const en = projectDeepStageTimelinePresentation(snapshot);
+    expect(en.headline).toBe("Stage limit reached");
+    expect(en.headline).not.toMatch(/cancel/i);
+    expect(en.unmetHint).toBe("Remaining: time limit reached");
+    expect(en.headline + (en.unmetHint ?? "")).not.toMatch(/\p{Script=Han}/u);
+  });
+
   it("distinguishes a refined playable revision from the matching delivery receipt", () => {
     setActiveWorkbenchLocale("en-US");
     const draft = makeDeepProgressFixture({ terminal: true, hasOwner: false, bestRevision: 2 });

@@ -1675,9 +1675,28 @@ describe("Wave 3D — CreationJobManager deep mode, pause/resume/cancel, receipt
     });
 
     expect(manager.getReceipt().depthMode).toBe("deep-aaa");
-    expect(manager.getReceipt().budget?.maxWallClockMinutes).toBe(65);
+    expect(manager.getReceipt().budget?.maxWallClockMinutes).toBeUndefined();
     expect(manager.getReceipt().budget?.allowPauseResume).toBe(true);
     expect(manager.getReceipt().paused).toBe(false);
+
+    // Legacy creation-job.json with persisted maxWallClockMinutes loads cleanly without throwing
+    const legacyReceipt = {
+      ...manager.getReceipt(),
+      budget: {
+        ...manager.getReceipt().budget!,
+        maxWallClockMinutes: 65,
+      },
+    };
+    const legacyDir = await mkdtemp(path.join(os.tmpdir(), "pm-wave3d-legacy-budget-"));
+    tempDirs.push(legacyDir);
+    await mkdir(path.join(legacyDir, ".pressmake"), { recursive: true });
+    await writeFile(
+      path.join(legacyDir, ".pressmake", "creation-job.json"),
+      JSON.stringify(legacyReceipt, null, 2),
+      "utf8",
+    );
+    const loadedLegacy = await CreationJobManager.load(legacyDir);
+    expect(loadedLegacy?.getReceipt().budget?.maxWallClockMinutes).toBe(65);
 
     // Can switch/upgrade depthMode & budget atomically under withLock + casGuard
     const upgraded = await manager.configureDepthMode({

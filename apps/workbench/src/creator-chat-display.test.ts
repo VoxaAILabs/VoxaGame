@@ -927,5 +927,37 @@ describe("Lane F — Workbench browser-safe local-path sanitization & streaming 
       "参考 C:\\Users\\me\\boat.png 做港湾小艇游戏",
     );
     expect(v1Card!.textContent).toContain("包含 1 张参考图");
+
+    // 4. Budget-limit interrupted turn & settled timeline cards distinguish stage limit from user cancellation
+    const budgetView = makeViewFor(snapV1, {
+      attemptId: "att-budget-1",
+      kind: "create",
+      status: "failed",
+      errorCode: "TIME_BUDGET_EXHAUSTED",
+      errorMessage: "Creation deadline exceeded",
+      baseRevision: 0,
+      prompt: "做一个开放世界赛车游戏",
+      startedAt: "2026-12-09T00:00:00.000Z",
+    });
+    await budgetView.stream.refreshChatHistory(snapV1);
+    const budgetCard = budgetView.chatScroll.querySelector(".interrupted-turn-card");
+    expect(budgetCard?.textContent).toContain("上次 AI 修改已达阶段限制（进度已保存）");
+    expect(budgetCard?.textContent).not.toContain("已取消");
+
+    budgetView.stream.addNote("agent", "已达阶段限制，进度已自动保存，可点击继续完成。", {
+      timeline: [{ id: "step-1", kind: "tool", label: "写入场景", status: "done", startedAtMs: 0 }],
+      timelineDurationSec: 900,
+      timelineStatus: "limit_reached",
+    });
+    budgetView.stream.addNote("agent", "已取消本轮 AI 修改，已自动保存已落盘的候选进度。", {
+      timeline: [{ id: "step-2", kind: "tool", label: "写入场景", status: "done", startedAtMs: 0 }],
+      timelineDurationSec: 30,
+      timelineStatus: "cancelled",
+    });
+    const limitTimeline = budgetView.chatScroll.querySelector(".timeline-card.is-limit-reached");
+    const cancelTimeline = budgetView.chatScroll.querySelector(".timeline-card.is-cancelled");
+    expect(limitTimeline?.textContent).toContain("执行过程（已达阶段限制）");
+    expect(limitTimeline?.textContent).not.toContain("已取消");
+    expect(cancelTimeline?.textContent).toContain("执行过程（已取消）");
   });
 });

@@ -2239,7 +2239,8 @@ export class LocalLedger {
     const isInterrupted =
       status === "cancelled" ||
       (status === "failed" &&
-        (errorCode === "WORKER_EPOCH_FENCED" || (errorCode !== undefined && /cancel|interrupt|crash|stale|recover|abort/i.test(errorCode)) ||
+        (errorCode === "WORKER_EPOCH_FENCED" ||
+          (errorCode !== undefined && /cancel|interrupt|crash|stale|recover|abort|budget|deadline|timeout/i.test(errorCode)) ||
           (candidate && errorCode === "TURN_ERROR")));
     if (!isInterrupted || !prompt) return null;
     return {
