@@ -461,6 +461,12 @@ export async function handlePlaySessionActionOp(
         if (params.expectedCandidateSourceRev && candidate.candidateSourceDigest !== params.expectedCandidateSourceRev) {
           throw new Error("Candidate changed before opening the requested session");
         }
+        if (turnContext?.beforeSessionOpen) {
+          signal?.throwIfAborted();
+          host.assertNotClosing(ctx);
+          await turnContext.beforeSessionOpen();
+          signal?.throwIfAborted();
+        }
         host.assertNotClosing(ctx);
         const policy = ctx.ledger.getProjectPolicy(ctx.project.projectId);
         const usedSeed = params.seed ?? policy?.profile.defaultSeed;

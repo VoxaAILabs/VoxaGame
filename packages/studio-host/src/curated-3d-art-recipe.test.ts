@@ -131,6 +131,9 @@ describe("Curated 3D Templates — Live world-art-recipe Switching & Restore", (
               let port: MessagePort | null = null;
               let lastProjection: Record<string, unknown> | null = null;
               let reqCounter = 0;
+              const started = performance.now();
+              const elapsed: Record<string, number> = {};
+              const mark = (stage: string) => { elapsed[stage] = Math.round(performance.now() - started); };
               const pending = new Map<string, (msg: Record<string, unknown>) => void>();
 
               const finishErr = (err: Error) => {
@@ -196,8 +199,10 @@ describe("Curated 3D Templates — Live world-art-recipe Switching & Restore", (
                 if (startedFlow || !lastProjection) return;
                 startedFlow = true;
                 clearInterval(retry);
+                mark("projection");
                 const initialProjection = lastProjection;
                 await sendReq({ type: "pm:bridge:restart", seed: 42, autoPlay: true }, "pm:bridge:restarted", "restart");
+                mark("restarted");
                 await waitTwoFrames();
                 const gl = canvas().getContext("webgl2");
                 const debugInfo = gl?.getExtension("WEBGL_debug_renderer_info");
@@ -205,6 +210,7 @@ describe("Curated 3D Templates — Live world-art-recipe Switching & Restore", (
                 hooks().freezeArtTestFrames();
                 await waitTwoFrames();
                 const originalPixels = await afterRendering(readPixels);
+                mark("originalPixels");
                 const frozenTick = hooks().__PRESSMAKE__.getSnapshot().tick;
 
                 const patches: Array<{
@@ -218,6 +224,7 @@ describe("Curated 3D Templates — Live world-art-recipe Switching & Restore", (
                 for (const family of families) {
                   const reply = await sendPatch(family, rev, `op-${family}-${rev}`);
                   const pixels = await afterRendering(readPixels);
+                  mark(family);
                   const objects = ((lastProjection?.objects as Array<Record<string, unknown>>) ?? []);
                   const artObj = objects.find((o) => o.objectId === "world-art-recipe");
                   patches.push({
@@ -231,6 +238,7 @@ describe("Curated 3D Templates — Live world-art-recipe Switching & Restore", (
 
                 const restoreReply = await sendPatch("original", rev, `op-restore-${rev}`);
                 const restoredPixels = await afterRendering(readPixels);
+                mark("restored");
                 const restoredObjects = ((lastProjection?.objects as Array<Record<string, unknown>>) ?? []);
                 const restoredArtObj = restoredObjects.find((o) => o.objectId === "world-art-recipe");
 
@@ -290,7 +298,7 @@ describe("Curated 3D Templates — Live world-art-recipe Switching & Restore", (
 
               const retry = setInterval(connect, 250);
               const overallTimer = setTimeout(
-                () => finishErr(new Error("Timed out waiting for world-art-recipe bridge projection")),
+                () => finishErr(new Error("Timed out during world-art-recipe verification, elapsed ms " + JSON.stringify(elapsed))),
                 timeoutMs,
               );
               connect();

@@ -283,11 +283,16 @@ export function classifyChangedFile(rawPath) {
   };
 }
 
-// One Windows host run exceeds the job budget before all suites execute.
-// Partition the original file set with Vitest, including newly added suites.
+// Windows host-core exceeds the job budget. The other three suites measure a
+// cold hardware launch, software pixel readback and a live editing session.
+// Keep those Chromium processes on separate runners with their original limits.
 function partitionHostTests(shard) {
-  if (shard.shard !== "host-core") return [shard];
-  return ["1/2", "2/2"].map(part => ({ ...shard, shard: "host-core " + part, part }));
+  const count = shard.shard === "host-core" ? 2 : shard.shard === "host-warehouse" ? 3 : 1;
+  if (count === 1) return [shard];
+  return Array.from({ length: count }, (_, index) => {
+    const part = (index + 1) + "/" + count;
+    return { ...shard, shard: shard.shard + " " + part, part };
+  });
 }
 
 function buildFullMatrix({

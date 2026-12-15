@@ -24,12 +24,18 @@ const windowsHostShards = [
   { ...WINDOWS_X64, shard: "host-core 2/2", script: "test:ci:host-core", part: "2/2" },
 ];
 
+function warehouseShards(platform: typeof MACOS_ARM64) {
+  return ["1/3", "2/3", "3/3"].map(part => ({
+    ...platform, shard: "host-warehouse " + part, script: "test:ci:host-warehouse", part,
+  }));
+}
+
 const fullPrBrowserShards = [
   ...windowsHostShards,
   browserShard(WINDOWS_X64, "playtest-core"),
   browserShard(WINDOWS_X64, "workbench-cli"),
   browserShard(MACOS_ARM64, "host-templates"),
-  browserShard(MACOS_ARM64, "host-warehouse"),
+  ...warehouseShards(MACOS_ARM64),
   browserShard(MACOS_ARM64, "mobile-shell"),
 ];
 
@@ -152,7 +158,7 @@ describe("plan-ci-matrix", () => {
     expect(warehouseTemplate.tier).toBe("targeted");
     expect(warehouseTemplate.browser_shards).toEqual([
       browserShard(MACOS_ARM64, "host-templates"),
-      browserShard(MACOS_ARM64, "host-warehouse"),
+      ...warehouseShards(MACOS_ARM64),
     ]);
 
     const pilotTemplate = planCiMatrix({
@@ -249,7 +255,7 @@ describe("plan-ci-matrix", () => {
       ...windowsHostShards,
       browserShard(WINDOWS_X64, "playtest-core"),
       browserShard(MACOS_ARM64, "host-templates"),
-      browserShard(MACOS_ARM64, "host-warehouse"),
+      ...warehouseShards(MACOS_ARM64),
     ]);
   });
 
@@ -323,7 +329,7 @@ describe("plan-ci-matrix", () => {
       browserShard(WINDOWS_X64, "playtest-core"),
       browserShard(WINDOWS_X64, "workbench-cli"),
       browserShard(LINUX_X64, "host-templates"),
-      browserShard(LINUX_X64, "host-warehouse"),
+      ...warehouseShards(LINUX_X64),
       browserShard(LINUX_X64, "mobile-shell"),
       browserShard(LINUX_X64, "playtest-pilots"),
       browserShard(LINUX_X64, "heavy-evals"),

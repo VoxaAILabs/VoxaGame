@@ -12,6 +12,7 @@ import {
   runBlenderAssetJob,
 } from "./blender-asset-runner.js";
 import { discoverBlenderCli } from "./blender-tools.js";
+import { checkBlenderPythonScriptSafety } from "./blender-sandbox.js";
 import {
   createConfiguredNodeIO,
   readOptimizationDocument,
@@ -362,10 +363,14 @@ fi
         },
       );
       expect(libOnlyReceipt.status).toBe("sandbox_rejected");
+      expect(libOnlyReceipt.errorCode).toBe("SANDBOX_MODE_REJECTED");
       expect(await readdir(workspaceDir)).toEqual([]);
 
       // 2. Malicious AST script rejected before running Blender
       const evilAstScript = `import subprocess\nsubprocess.run(["/bin/echo", "pwn"])\n`;
+      expect(checkBlenderPythonScriptSafety(evilAstScript)).toMatchObject({
+        ok: false, violations: expect.arrayContaining(["FORBIDDEN_IMPORT:subprocess"]),
+      });
       const evilAstReceipt = await runBlenderAssetJob(
         {
           jobId: "sec-evil-ast",
@@ -385,7 +390,9 @@ fi
         },
       );
       expect(evilAstReceipt.status).toBe("sandbox_rejected");
-      expect(evilAstReceipt.errorCode).toBe("SCRIPT_SECURITY_REJECTED");
+      // An unverified host must reject even valid scripts before inspecting their contents.
+      expect(evilAstReceipt.errorCode).toBe(process.platform === "darwin"
+        ? "SCRIPT_SECURITY_REJECTED" : "SANDBOX_MODE_REJECTED");
       expect(await readdir(workspaceDir)).toEqual([]);
 
       if (process.platform !== "darwin") return;

@@ -48,11 +48,11 @@ export function refinementTools(
   const prepareSnapshot = (copy: string) => assets.checkStagedAssets(copy);
   async function play(args: Request) {
     const signal = AbortSignal.any([active, args.signal, args.sourceRevocationSignal].filter((s): s is AbortSignal => !!s));
-    const invoke = (request: StudioPlaySessionActionRequest) => {
+    const invoke = (request: StudioPlaySessionActionRequest, beforeSessionOpen?: () => Promise<void>) => {
       check(args.candidateWorkspaceDir);
       signal.throwIfAborted();
       return host.handlePlaySessionAction({ ...request, signal, candidateWorkspaceDir: workspace },
-        { sessionIds, signal, beforeBuild: prepareSnapshot });
+        { sessionIds, signal, beforeBuild: prepareSnapshot, ...(beforeSessionOpen ? { beforeSessionOpen } : {}) });
     };
     const id = args.sessionId?.trim();
     const previous = id ? sessions.get(id) : undefined;
@@ -101,7 +101,17 @@ export function refinementTools(
         ...(args.viewport ? { viewport: args.viewport } : {}),
       };
       const owned = new Set(sessionIds);
-      const opened = await invoke({ action: "open", ...settings, expectedCandidateSourceRev: digest });
+      // Keep the replay history on a failed build. Once the replacement is built, stop
+      // the stale renderer before launching a second browser for the same private view.
+      const retire = refresh && id ? async () => {
+        const retired = await invoke({ action: "close", sessionId: id });
+        if (!retired.ok || retired.sessionId !== id || sessionIds.has(id)) {
+          throw new LedgerConflictError("Failed to retire previous session");
+        }
+        sessions.delete(id);
+        check();
+      } : undefined;
+      const opened = await invoke({ action: "open", ...settings, expectedCandidateSourceRev: digest }, retire);
       sid = opened.sessionId;
       if (!sid && !opened.ok) return { ...opened, action: args.action };
       if (!sid || owned.has(sid) || !sessionIds.has(sid) || sessions.has(sid)) {
@@ -112,11 +122,6 @@ export function refinementTools(
           throw new LedgerConflictError("Stale refinement build");
         }
         sessions.set(sid, { candidateSourceDigest: digest, artifactDigestHex: opened.artifactDigestHex, settings, trace: [] });
-        if (refresh && id) {
-          const retired = await invoke({ action: "close", sessionId: id });
-          if (!retired.ok || retired.sessionId !== id) throw new LedgerConflictError("Failed to retire previous session");
-          sessions.delete(id);
-        }
       } catch (error) {
         sessions.delete(sid);
         sessionIds.delete(sid);

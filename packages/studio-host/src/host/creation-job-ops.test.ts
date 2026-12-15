@@ -13,7 +13,7 @@ it.each(["cancel", "session", "edit"])("quarantines a late private asset after %
   const canonicalWorkspaceDir = path.join(root, "project");
   const signal = new AbortController();
   const current = { activeAttemptId: "attempt", casVersion: 4, syncedCasVersion: 4, workerEpoch: 2, pendingSyncSourceRev: null };
-  const ctx = { canonicalWorkspaceDir, projectSessionId: "session", project: { projectId: "project" },
+  const ctx = { canonicalWorkspaceDir, projectSessionId: "session", project: { projectId: "project", engineId: "three-3d" },
     ledger: { getProjectSyncState: () => current } } as unknown as OpenProjectSession;
   const runBatch = vi.fn(async () => {
     if (reason === "cancel") signal.abort();
@@ -34,6 +34,7 @@ it.each(["cancel", "session", "edit"])("quarantines a late private asset after %
         jobId: "local", slotId: "item", originMode: "strict-original", seed: 1, mode: "sandboxed-script",
         scriptSourceSha256: sha256Hex("value = 2"),
       }) }, workspace)).rejects.toThrow(/abort|isolated attempt|CAS/i);
+    expect(runBatch).toHaveBeenCalledOnce();
     expect(runBatch).toHaveBeenCalledWith([expect.objectContaining({
       scriptSource: "value = 2", inputData: new Map([["data", Buffer.from("{}")]]),
       order: expect.objectContaining({ recipeParams: { size: 2 }, inputAssetHashes: { data: sha256Hex("{}") } }),

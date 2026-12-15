@@ -293,6 +293,7 @@ export interface InteractiveTurnContext {
   signal?: AbortSignal;
   onCandidate?: (candidate: BuiltInteractiveCandidate) => void;
   beforeBuild?: (workspaceDir: string) => Promise<void>;
+  beforeSessionOpen?: () => Promise<void>;
 }
 
 export interface StudioPlaySessionActionRequest {

@@ -2,16 +2,19 @@ import { mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
-import type { OpenProjectSession, StudioHostOpsContext, StudioPlaySessionActionRequest } from "../types.js";
+import type { InteractiveTurnContext, OpenProjectSession, StudioHostOpsContext, StudioPlaySessionActionRequest } from "../types.js";
 import { refinementTools } from "./refinement-tools.js";
 
 it("rebuilds private sessions from fresh digests, replays successful input only and refuses stale captures", async () => {
   const workspace = await realpath(await mkdtemp(path.join(tmpdir(), "play-refresh-")));
   let digest = "one", serial = 0, changeDuringCapture = false, mismatch = false;
   const ctx = { store: { computeSourceDigest: async () => digest } } as unknown as OpenProjectSession;
-  const handle = vi.fn(async (request: StudioPlaySessionActionRequest, turn: { sessionIds: Set<string> }) => {
+  const handle = vi.fn(async (request: StudioPlaySessionActionRequest, turn: InteractiveTurnContext & { sessionIds: Set<string> }) => {
+    if (request.action === "open" && digest === "broken") return { action: "open", ok: false, errorMessage: "Build failed" };
     const { action, actions, sessionId = "s" + ++serial } = request;
     if (action === "open") {
+      await turn.beforeSessionOpen?.();
+      expect(turn.sessionIds.size).toBe(0);
       turn.sessionIds.add(sessionId);
       return { ok: true, action, sessionId, candidateSourceDigest: digest, artifactDigestHex: "build-" + digest };
     }
@@ -38,6 +41,8 @@ it("rebuilds private sessions from fresh digests, replays successful input only 
     expect(handle.mock.calls[2]?.[0]).toMatchObject({ action: "open", seed: 0, viewport: "mobile", sceneId: "start" });
     expect(handle.mock.calls[4]?.[0]).toMatchObject({ action: "act", sessionId: "s2", actions });
     await expect(play({ action: "inspect", sessionId: "s1" })).resolves.toMatchObject({ ok: false });
+    digest = "broken";
+    await expect(play({ action: "inspect", sessionId: "s2" })).resolves.toMatchObject({ ok: false, errorMessage: "Build failed" });
     digest = "three";
     await expect(play({ action: "inspect", sessionId: "s2" })).resolves.toMatchObject({ sessionId: "s3", replayedSteps: 0 });
     mismatch = true;
