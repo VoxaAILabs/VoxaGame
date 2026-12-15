@@ -113,13 +113,47 @@ export async function verifyMacApp(appPath, expectedTeam) {
   }
 }
 
+export async function verifyMacDmg(dmgPath, expectedTeam) {
+  if (!expectedTeam || !teamIdPattern.test(expectedTeam)) {
+    throw new Error("Configure the expected VoxaGame Apple Developer Team ID before verifying");
+  }
+  try {
+    const { stderr: signature } = await run("/usr/bin/codesign", ["-dv", "--verbose=2", dmgPath]);
+    const team = signature.match(/^TeamIdentifier=([A-Z0-9]{10})$/m)?.[1];
+    if (team !== expectedTeam) throw new Error("Signing team mismatch");
+    if (!/^Authority=Developer ID Application:/m.test(signature)) {
+      throw new Error("Missing Developer ID Application authority");
+    }
+    if (!/^Timestamp=\S+/m.test(signature)) {
+      throw new Error("Missing secure timestamp");
+    }
+    await run("/usr/bin/codesign", ["--verify", "--deep", "--strict", dmgPath]);
+    return team;
+  } catch (error) {
+    if (
+      error.message === "Signing team mismatch" ||
+      error.message === "Missing Developer ID Application authority" ||
+      error.message === "Missing secure timestamp"
+    ) {
+      throw new Error(`Invalid VoxaGame DMG signature. ${error.message}.`);
+    }
+    throw new Error("VoxaGame DMG failed macOS signature verification");
+  }
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
-    const [appPath] = process.argv.slice(2);
-    if (!appPath) throw new Error("Usage: node verify-mac-app.mjs <VoxaGame.app>");
+    const [targetPath] = process.argv.slice(2);
+    if (!targetPath) throw new Error("Usage: node verify-mac-app.mjs <VoxaGame.app|VoxaGame.dmg>");
     const team = configuredSigningTeam(process.env) || (await readLocalSigningIdentity())?.team;
-    await verifyMacApp(path.resolve(appPath), team);
-    console.log("Verified VoxaGame Developer ID signature, designated requirement and nested code");
+    const resolvedPath = path.resolve(targetPath);
+    if (resolvedPath.toLowerCase().endsWith(".dmg")) {
+      await verifyMacDmg(resolvedPath, team);
+      console.log("Verified VoxaGame DMG Developer ID signature and secure timestamp");
+    } else {
+      await verifyMacApp(resolvedPath, team);
+      console.log("Verified VoxaGame Developer ID signature, designated requirement and nested code");
+    }
   } catch (error) {
     console.error(error.message);
     process.exitCode = 1;
