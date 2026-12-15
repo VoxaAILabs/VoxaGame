@@ -227,3 +227,59 @@ export function resolveStudio3dVoxaPromoState(
   const voxa = caps?.providers?.find((p) => p.id === "voxa3d");
   return voxa && (voxa.hasSecret || voxa.connected) ? "configured" : "unconfigured";
 }
+
+const UNTEXTURED_3D_MODEL_RE = /(?:^|[_-])(?:mesh|white|untextured)(?:$|[_-])|^(?:lowpoly|low-poly)$/i;
+const TEXTURED_3D_MODEL_RE = /tex|pbr/i;
+
+export function isUntextured3dModelId(modelId: string): boolean {
+  const clean = modelId.trim().toLowerCase();
+  if (!clean) return false;
+  if (TEXTURED_3D_MODEL_RE.test(clean)) return false;
+  return UNTEXTURED_3D_MODEL_RE.test(clean);
+}
+
+/**
+ * Always resolves the active 3D provider's default textured model so the 3D workshop
+ * never exposes or silently falls back to an untextured/white-mesh variant.
+ */
+export function resolveDefaultTextured3dModel(
+  caps: Pick<MediaCapabilitiesStatus, "availableModels" | "resolvedDefaults"> | null | undefined,
+): MediaCapabilitiesStatus["availableModels"]["model3d"][number] | null {
+  if (!caps) return null;
+  const models = caps.availableModels?.model3d ?? [];
+  const base = caps.resolvedDefaults?.model3d ?? models[0] ?? null;
+  if (!base) return null;
+
+  if (base.protocol === "voxa-3d-mcp") {
+    const voxaTextured = models.find(
+      (m) => m.providerId === base.providerId && m.modelId.trim().toLowerCase() === "textured",
+    );
+    return voxaTextured ?? { ...base, modelId: "textured" };
+  }
+
+  if (!isUntextured3dModelId(base.modelId)) {
+    return base;
+  }
+
+  const sameProvider = models.filter((m) => m.providerId === base.providerId);
+  const explicitTextured = sameProvider.find(
+    (m) => TEXTURED_3D_MODEL_RE.test(m.modelId) && !isUntextured3dModelId(m.modelId),
+  );
+  if (explicitTextured) return explicitTextured;
+  const nonUntextured = sameProvider.find((m) => !isUntextured3dModelId(m.modelId));
+  return nonUntextured ?? base;
+}
+
+/**
+ * Compact provider name for the 3D dock header status trigger (strips noisy protocol suffixes).
+ */
+export function formatCompact3dProviderLabel(providerName: string, displayName?: string): string {
+  const raw = (providerName || displayName || "").trim();
+  if (!raw) return tr("3D 服务", "3D Service");
+  const cleaned = raw
+    .replace(/\s*\((?:MCP|API|CLI)\)\s*/gi, " ")
+    .replace(/\s+(?:MCP|API|CLI|Studio)$/i, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  return cleaned || raw;
+}

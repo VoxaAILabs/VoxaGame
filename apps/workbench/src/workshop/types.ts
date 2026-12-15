@@ -143,7 +143,7 @@ export interface AssetsWorkshopLocalState {
   glbAnimPlaying: boolean;
   aiAudioBusy: boolean;
   ai3dBusy: boolean;
-  ai3dModelOverride: string;
+  ai3dCategory?: "prop" | "character" | "vehicle";
   mediaNotices: Map<MediaOperationKind, WorkbenchMediaJobReadyNotice>;
   requestSeq: {
     audio: number;

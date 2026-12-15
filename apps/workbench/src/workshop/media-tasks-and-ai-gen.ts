@@ -9,11 +9,11 @@ import {
   scrubMediaProviderText,
   type AudioPresetId,
   type GlbRuntimeProfile,
+  type HumanoidPosePreset,
   type MediaCapabilitiesStatus,
   type MediaOperationKind,
   type Model3dAssetTier,
 } from "@pressmake/protocol";
-import { decodeMediaModelRef } from "../ai-config.js";
 import { formatBytes, makeTurnToken } from "../state.js";
 import type {
   StudioProjectSnapshot,
@@ -36,6 +36,7 @@ import {
   filterVisibleMediaTasks,
   formatPlain3dTaskLabel,
   normalizeWorkshopRelPath,
+  resolveDefaultTextured3dModel,
 } from "./studio3d-models.js";
 import {
   acceptAudioJobReadyNotice,
@@ -612,28 +613,81 @@ export function composeAi3dPrompt(
   return result;
 }
 
+export type Ai3dCategoryPreset = "prop" | "character" | "vehicle";
+export const DEFAULT_AI3D_CATEGORY: Ai3dCategoryPreset = "prop";
+
+export interface Ai3dCategorySpec {
+  readonly id: Ai3dCategoryPreset;
+  readonly assetProfile: GlbRuntimeProfile;
+  readonly assetTier: Model3dAssetTier;
+  readonly targetPolycount: number;
+  readonly presets: readonly Ai3dPromptPresetId[];
+  readonly posePreset?: HumanoidPosePreset;
+}
+
+const AI3D_CATEGORY_SPECS: Readonly<Record<Ai3dCategoryPreset, Ai3dCategorySpec>> = {
+  prop: {
+    id: "prop",
+    assetProfile: "static",
+    assetTier: "standard",
+    targetPolycount: MODEL3D_STANDARD_POLYCOUNT,
+    presets: ["no-base", "game-poly"],
+  },
+  character: {
+    id: "character",
+    assetProfile: "animated-humanoid",
+    assetTier: "hero",
+    targetPolycount: MODEL3D_HERO_POLYCOUNT,
+    presets: ["no-base", "natural-pose", "game-poly"],
+    posePreset: "t-pose",
+  },
+  vehicle: {
+    id: "vehicle",
+    assetProfile: "articulated-vehicle",
+    assetTier: "hero",
+    targetPolycount: MODEL3D_HERO_POLYCOUNT,
+    presets: ["no-base", "game-poly"],
+  },
+};
+
+export function normalizeAi3dCategory(raw: unknown): Ai3dCategoryPreset {
+  if (raw === "character" || raw === "vehicle" || raw === "prop") return raw;
+  return DEFAULT_AI3D_CATEGORY;
+}
+
+export function resolveAi3dCategorySpec(category: Ai3dCategoryPreset): Ai3dCategorySpec {
+  return AI3D_CATEGORY_SPECS[normalizeAi3dCategory(category)];
+}
+
 export function buildAi3dGeneratePayload(params: {
   readonly projectId: string;
   readonly projectSessionId: string;
   readonly idempotencyKey: string;
   readonly rawPrompt: string;
-  readonly activePresets: Iterable<Ai3dPromptPresetId>;
+  readonly category?: Ai3dCategoryPreset;
+  readonly activePresets?: Iterable<Ai3dPromptPresetId>;
   readonly maxPromptChars?: number;
   readonly referenceImage: Ai3dReferenceImageSelection | null;
-  readonly assetProfile: GlbRuntimeProfile;
+  readonly assetProfile?: GlbRuntimeProfile;
+  readonly posePreset?: HumanoidPosePreset;
   readonly providerId?: string;
   readonly modelId?: string;
   readonly targetPolycount?: number;
   readonly assetTier?: Model3dAssetTier;
-  readonly pbr: boolean;
+  readonly pbr?: boolean;
   readonly waitSeconds?: number;
 }) {
+  const categorySpec = resolveAi3dCategorySpec(params.category ?? DEFAULT_AI3D_CATEGORY);
+  const assetProfile: GlbRuntimeProfile = params.assetProfile ?? categorySpec.assetProfile;
   const targetPolycount =
     typeof params.targetPolycount === "number" && Number.isFinite(params.targetPolycount) && params.targetPolycount >= 100
       ? Math.round(params.targetPolycount)
-      : params.assetTier === "hero" ? HERO_AI3D_TARGET_POLYCOUNT : DEFAULT_AI3D_TARGET_POLYCOUNT;
+      : params.assetTier !== undefined
+        ? (params.assetTier === "hero" ? HERO_AI3D_TARGET_POLYCOUNT : DEFAULT_AI3D_TARGET_POLYCOUNT)
+        : categorySpec.targetPolycount;
   const assetTier: Model3dAssetTier = params.assetTier ?? resolveAi3dAssetTier(targetPolycount);
-  const composedPrompt = composeAi3dPrompt(params.rawPrompt, params.activePresets, params.maxPromptChars);
+  const effectivePresets = params.activePresets ?? categorySpec.presets;
+  const composedPrompt = composeAi3dPrompt(params.rawPrompt, effectivePresets, params.maxPromptChars);
   const referencePayload = params.referenceImage
     ? params.referenceImage.workspaceRelPath
       ? { workspaceRelPath: params.referenceImage.workspaceRelPath }
@@ -642,10 +696,14 @@ export function buildAi3dGeneratePayload(params: {
         : undefined
     : undefined;
   const mode: "text-to-3d" | "image-to-3d" = referencePayload ? "image-to-3d" : "text-to-3d";
+  const effectivePosePreset =
+    mode === "text-to-3d"
+      ? (params.posePreset ?? (assetProfile === "animated-humanoid" ? categorySpec.posePreset : undefined))
+      : undefined;
   const effectivePrompt =
     composedPrompt ||
     (params.referenceImage
-      ? composeAi3dPrompt(tr("根据参考图生成 3D 模型", "Generate 3D model from reference image"), params.activePresets, params.maxPromptChars)
+      ? composeAi3dPrompt(tr("根据参考图生成 3D 模型", "Generate 3D model from reference image"), effectivePresets, params.maxPromptChars)
       : "");
 
   return {
@@ -655,14 +713,15 @@ export function buildAi3dGeneratePayload(params: {
     prompt: effectivePrompt,
     mode,
     ...(referencePayload ? { referenceImage: referencePayload } : {}),
-    assetProfile: params.assetProfile,
+    assetProfile,
+    ...(effectivePosePreset ? { posePreset: effectivePosePreset } : {}),
     waitSeconds: params.waitSeconds ?? 0,
     ...(params.providerId ? { providerId: params.providerId } : {}),
     ...(params.modelId ? { modelId: params.modelId } : {}),
     targetPolycount,
     assetTier,
     texture: true,
-    pbr: params.pbr,
+    pbr: params.pbr ?? true,
   };
 }
 
@@ -761,10 +820,8 @@ export function createMediaTasksAndAiGenController(
   let referenceThumbObserver: IntersectionObserver | undefined;
   let activeSlotContext: { slotId: string; label: string } | null = null;
   let boundSessionIdFor3dUi: string | null = projectState.snapshot?.projectSessionId ?? null;
-  const activePresetIds = new Set<Ai3dPromptPresetId>(DEFAULT_AI3D_PRESET_IDS);
-  const initialPoly = Number(dom.ai3dPolySelect?.value);
-  let selectedTargetPolycount =
-    Number.isFinite(initialPoly) && initialPoly >= 100 ? Math.round(initialPoly) : DEFAULT_AI3D_TARGET_POLYCOUNT;
+  let selectedCategory: Ai3dCategoryPreset = normalizeAi3dCategory(localState.ai3dCategory);
+  localState.ai3dCategory = selectedCategory;
 
   function syncSessionScoped3dUi(): void {
     const nextSessionId = projectState.snapshot?.projectSessionId ?? null;
@@ -774,13 +831,12 @@ export function createMediaTasksAndAiGenController(
     selectedRefImage = null;
     if (activeSlotContext) dom.ai3dPromptInput.value = "";
     activeSlotContext = null;
+    selectedCategory = DEFAULT_AI3D_CATEGORY;
+    localState.ai3dCategory = selectedCategory;
     localState.ai3dBusy = false;
-    dom.ai3dOperationId.disabled = false;
-    dom.ai3dProfileSelect.disabled = false;
-    if (dom.ai3dPolySelect) dom.ai3dPolySelect.disabled = false;
-    dom.btnAi3dResume.disabled = false;
-    renderPresetChipsState();
-    renderPolyTierState();
+    if (dom.ai3dOperationId) dom.ai3dOperationId.disabled = false;
+    if (dom.btnAi3dResume) dom.btnAi3dResume.disabled = false;
+    renderCategorySegState();
     renderReferenceImageUi();
     renderSlotContextBanner();
     setRefPickerOpen(false);
@@ -1005,86 +1061,30 @@ export function createMediaTasksAndAiGenController(
     syncAi3dPromptLimit();
   }
 
-  function collectPresetChipButtons(): HTMLButtonElement[] {
-    const out: HTMLButtonElement[] = [];
-    const seen = new Set<HTMLButtonElement>();
-    for (const rootId of ["ai-3d-preset-chips", "studio3d-params-popover"]) {
-      const container = document.getElementById(rootId);
-      if (!container) continue;
-      for (const btn of container.querySelectorAll<HTMLButtonElement>("[data-ai3d-preset]")) {
-        if (seen.has(btn)) continue;
-        seen.add(btn);
-        out.push(btn);
-      }
-    }
-    return out;
+  function collectCategoryButtons(): HTMLButtonElement[] {
+    const container = dom.ai3dCategorySeg ?? document.getElementById("ai-3d-category-seg");
+    if (!container || typeof container.querySelectorAll !== "function") return [];
+    return [...container.querySelectorAll<HTMLButtonElement>("[data-ai3d-category]")];
   }
 
-  function renderPresetChipsState(): void {
-    const imageOnly = Boolean(selectedRefImage) && isVoxaSelected();
-    for (const btn of collectPresetChipButtons()) {
-      const id = btn.dataset.ai3dPreset as Ai3dPromptPresetId | undefined;
-      if (!id) continue;
-      const active = activePresetIds.has(id);
-      btn.classList.toggle("is-active", active);
-      btn.setAttribute("aria-pressed", String(active));
-      btn.disabled = localState.ai3dBusy || imageOnly;
-    }
-  }
-
-  function resolveSelectedTargetPolycount(): number {
-    if (dom.ai3dPolySelect) {
-      const parsed = Number(dom.ai3dPolySelect.value);
-      if (Number.isFinite(parsed) && parsed >= 100) {
-        selectedTargetPolycount = Math.round(parsed);
-      }
-    }
-    return selectedTargetPolycount;
-  }
-
-  function renderPolyTierState(): void {
-    const activePoly = resolveSelectedTargetPolycount();
-    const isHero = activePoly >= HERO_AI3D_TARGET_POLYCOUNT;
-    const toggleBtn = document.getElementById("btn-ai-3d-tier-toggle") as HTMLButtonElement | null;
-    if (toggleBtn) {
-      toggleBtn.dataset.ai3dPoly = String(activePoly);
-      toggleBtn.textContent = isHero
-        ? tr("主角 · 10 万面 ⇄", "Hero · 100k ⇄")
-        : tr("普通 · 5 万面 ⇄", "Standard · 50k ⇄");
-      toggleBtn.classList.add("is-active");
-      toggleBtn.classList.toggle("is-hero", isHero);
-      toggleBtn.setAttribute("aria-pressed", String(isHero));
-      toggleBtn.disabled = localState.ai3dBusy;
-    }
-    const container = document.getElementById("ai-3d-tier-seg");
-    if (!container) return;
-    for (const btn of container.querySelectorAll<HTMLButtonElement>("[data-ai3d-poly]")) {
-      if (btn.dataset.ai3dTierToggle === "true") continue;
-      const poly = Number(btn.dataset.ai3dPoly);
-      const active = Number.isFinite(poly) && poly === activePoly;
+  function renderCategorySegState(): void {
+    for (const btn of collectCategoryButtons()) {
+      const cat = normalizeAi3dCategory(btn.dataset.ai3dCategory);
+      const active = cat === selectedCategory;
       btn.classList.toggle("is-active", active);
       btn.setAttribute("aria-checked", String(active));
       btn.disabled = localState.ai3dBusy;
     }
   }
 
-  function setTargetPolycount(polycount: number): void {
-    const normalized =
-      Number.isFinite(polycount) && polycount >= 100
-        ? Math.round(polycount)
-        : DEFAULT_AI3D_TARGET_POLYCOUNT;
-    selectedTargetPolycount = normalized;
-    if (dom.ai3dPolySelect) {
-      dom.ai3dPolySelect.value = String(normalized);
-    }
-    renderPolyTierState();
+  function setAi3dCategory(category: Ai3dCategoryPreset): void {
+    selectedCategory = normalizeAi3dCategory(category);
+    localState.ai3dCategory = selectedCategory;
+    renderCategorySegState();
   }
 
-  function togglePromptPreset(id: Ai3dPromptPresetId): void {
-    if (activePresetIds.has(id)) activePresetIds.delete(id);
-    else activePresetIds.add(id);
-    renderPresetChipsState();
-    syncAi3dPromptLimit();
+  function resolveSelectedTargetPolycount(): number {
+    return resolveAi3dCategorySpec(selectedCategory).targetPolycount;
   }
 
   function switchTo3dAiWorkshop(): void {
@@ -1104,38 +1104,28 @@ export function createMediaTasksAndAiGenController(
   }
 
   function bindEnhanced3dDockEvents(): void {
-    for (const btn of collectPresetChipButtons()) {
-      const id = btn.dataset.ai3dPreset as Ai3dPromptPresetId | undefined;
-      if (!id) continue;
-      btn.addEventListener("click", () => togglePromptPreset(id));
+    const categoryButtons = collectCategoryButtons();
+    for (let idx = 0; idx < categoryButtons.length; idx++) {
+      const btn = categoryButtons[idx]!;
+      const cat = btn.dataset.ai3dCategory;
+      if (cat !== "prop" && cat !== "character" && cat !== "vehicle") continue;
+      btn.addEventListener("click", () => {
+        if (localState.ai3dBusy) return;
+        setAi3dCategory(cat);
+      });
+      btn.addEventListener("keydown", (ev) => {
+        if (localState.ai3dBusy) return;
+        if (ev.key !== "ArrowRight" && ev.key !== "ArrowLeft") return;
+        ev.preventDefault();
+        const delta = ev.key === "ArrowRight" ? 1 : -1;
+        const nextBtn = categoryButtons[(idx + delta + categoryButtons.length) % categoryButtons.length];
+        const nextCat = nextBtn?.dataset.ai3dCategory;
+        if (nextBtn && (nextCat === "prop" || nextCat === "character" || nextCat === "vehicle")) {
+          setAi3dCategory(nextCat);
+          nextBtn.focus();
+        }
+      });
     }
-
-    const tierToggleBtn = document.getElementById("btn-ai-3d-tier-toggle") as HTMLButtonElement | null;
-    tierToggleBtn?.addEventListener("click", () => {
-      if (localState.ai3dBusy) return;
-      const current = resolveSelectedTargetPolycount();
-      setTargetPolycount(
-        current >= HERO_AI3D_TARGET_POLYCOUNT
-          ? DEFAULT_AI3D_TARGET_POLYCOUNT
-          : HERO_AI3D_TARGET_POLYCOUNT,
-      );
-    });
-
-    const tierContainer = document.getElementById("ai-3d-tier-seg");
-    if (tierContainer) {
-      for (const btn of tierContainer.querySelectorAll<HTMLButtonElement>("[data-ai3d-poly]")) {
-        if (btn.dataset.ai3dTierToggle === "true") continue;
-        const poly = Number(btn.dataset.ai3dPoly);
-        if (!Number.isFinite(poly) || poly < 100) continue;
-        btn.addEventListener("click", () => {
-          if (localState.ai3dBusy) return;
-          setTargetPolycount(poly);
-        });
-      }
-    }
-    dom.ai3dPolySelect?.addEventListener("change", () => {
-      renderPolyTierState();
-    });
 
     dom.ai3dPromptInput?.addEventListener("input", () => {
       autoGrowAi3dTextarea(dom.ai3dPromptInput);
@@ -1225,8 +1215,7 @@ export function createMediaTasksAndAiGenController(
       });
     }
 
-    renderPresetChipsState();
-    renderPolyTierState();
+    renderCategorySegState();
     renderReferenceImageUi();
     renderSlotContextBanner();
     autoGrowAi3dTextarea(dom.ai3dPromptInput);
@@ -1300,7 +1289,7 @@ export function createMediaTasksAndAiGenController(
       // The persisted queue also records that migration has already run.
     }
     const input = task.kind === "model3d" ? dom.ai3dOperationId : dom.aiAudioOperationId;
-    if (input.value.trim() === task.operationId) input.value = "";
+    if (input && input.value.trim() === task.operationId) input.value = "";
   }
 
   function readVisibleProjectMediaTasks(projectId: string): PersistedMediaTask[] {
@@ -1552,7 +1541,7 @@ export function createMediaTasksAndAiGenController(
       projectId,
       model3dTasks,
       (task) => {
-        dom.ai3dOperationId.value = task.operationId;
+        if (dom.ai3dOperationId) dom.ai3dOperationId.value = task.operationId;
         void handleAi3d(true, task.label, { operationId: task.operationId });
       },
       localState.ai3dBusy,
@@ -1761,7 +1750,7 @@ export function createMediaTasksAndAiGenController(
         providerName,
         ...failureMeta,
       });
-      element.textContent = copy;
+      if (element) element.textContent = copy;
       const canOffer =
         ("canOfferBuiltinPreview" in status ? status.canOfferBuiltinPreview : undefined) ??
         (providerId !== PROCEDURAL_PROVIDER_ID);
@@ -1778,11 +1767,13 @@ export function createMediaTasksAndAiGenController(
       });
       return;
     }
-    element.textContent = status.outcome === "completed"
-      ? (kind === "model3d"
-          ? tr("新 3D 模型已生成好，点击「放入项目」即可预览", "New 3D model is ready — click Add to Project to preview")
-          : tr("新音频已生成好，点击「放入项目」即可试听", "New audio is ready — click Add to Project to audition"))
-      : mediaOperationStatus(status);
+    if (element) {
+      element.textContent = status.outcome === "completed"
+        ? (kind === "model3d"
+            ? tr("新 3D 模型已生成好，点击「放入项目」即可预览", "New 3D model is ready — click Add to Project to preview")
+            : tr("新音频已生成好，点击「放入项目」即可试听", "New audio is ready — click Add to Project to audition"))
+        : mediaOperationStatus(status);
+    }
   }
 
   const audioNoticeVersions = new Map<string, number>();
@@ -1813,7 +1804,7 @@ export function createMediaTasksAndAiGenController(
       );
       if (notice.kind !== "model3d" && nextStatus === "failed" &&
           (existingTask?.status === "ready" || existingTask?.status === "completed")) return;
-      if (input.value.trim() === notice.operationId && (notice.kind === "model3d" || notice.kind === aiAudioKind())) {
+      if (input && input.value.trim() === notice.operationId && (notice.kind === "model3d" || notice.kind === aiAudioKind())) {
         localState.mediaNotices.set(notice.kind, notice);
       }
       const fallbackLabel =
@@ -1871,7 +1862,7 @@ export function createMediaTasksAndAiGenController(
       }
     }
     if (
-      (notice.kind === "model3d" && dom.ai3dOperationId.value.trim() === notice.operationId) ||
+      (notice.kind === "model3d" && dom.ai3dOperationId?.value.trim() === notice.operationId) ||
       (notice.kind === aiAudioKind() && dom.aiAudioOperationId.value.trim() === notice.operationId)
     ) {
       localState.mediaNotices.set(notice.kind, notice);
@@ -2202,14 +2193,7 @@ export function createMediaTasksAndAiGenController(
   }
 
   function isVoxaSelected(): boolean {
-    const caps = tryGetMediaCapabilities();
-    if (!caps) return false;
-    const selection = decodeMediaModelRef(localState.ai3dModelOverride ?? "");
-    const selected = selection ? caps.availableModels.model3d.find(
-      (option) => option.providerId === selection.providerId && option.modelId === selection.modelId)
-      ?? caps.availableModels.model3d.find((option) => option.providerId === selection.providerId) : undefined;
-    const model = selected ?? caps.resolvedDefaults.model3d ?? caps.availableModels.model3d[0];
-    return model?.protocol === "voxa-3d-mcp";
+    return resolveDefaultTextured3dModel(tryGetMediaCapabilities())?.protocol === "voxa-3d-mcp";
   }
 
   function isAutoRefImageActive(): boolean {
@@ -2223,7 +2207,7 @@ export function createMediaTasksAndAiGenController(
 
   function syncAi3dPromptLimit(): boolean {
     syncSessionScoped3dUi();
-    renderPolyTierState();
+    renderCategorySegState();
     autoGrowAi3dTextarea(dom.ai3dPromptInput);
     const isVoxa = isVoxaSelected();
     const imageOnly = isVoxa && Boolean(selectedRefImage);
@@ -2232,7 +2216,6 @@ export function createMediaTasksAndAiGenController(
     const tooLong = !imageOnly && rawPrompt.length > limit;
     const nearLimit = !imageOnly && rawPrompt.length >= Math.floor(limit * 0.85);
     dom.ai3dPromptInput.disabled = imageOnly || localState.ai3dBusy;
-    document.getElementById("ai-3d-preset-chips")?.classList.toggle("hidden", imageOnly);
     dom.ai3dPromptLimit.hidden = !(imageOnly || nearLimit || tooLong);
     dom.ai3dPromptLimit.classList.toggle("is-over-limit", tooLong);
     dom.ai3dPromptLimit.textContent = imageOnly
@@ -2243,22 +2226,17 @@ export function createMediaTasksAndAiGenController(
     if (tooLong) dom.ai3dPromptInput.setAttribute("aria-invalid", "true");
     else dom.ai3dPromptInput.removeAttribute("aria-invalid");
     dom.btnAi3dGenerate.disabled = localState.ai3dBusy || tooLong;
-    renderPresetChipsState();
     return tooLong;
   }
 
   function setAi3dBusy(busy: boolean): void {
     syncSessionScoped3dUi();
     localState.ai3dBusy = busy;
-    dom.ai3dModelSelect.disabled = busy || dom.ai3dModelSelect.options.length <= 1;
-    dom.ai3dOperationId.disabled = busy;
-    dom.ai3dProfileSelect.disabled = busy;
-    if (dom.ai3dPolySelect) dom.ai3dPolySelect.disabled = busy;
-    renderPresetChipsState();
-    renderPolyTierState();
+    if (dom.ai3dOperationId) dom.ai3dOperationId.disabled = busy;
+    renderCategorySegState();
     renderReferenceImageUi();
     syncAi3dPromptLimit();
-    dom.btnAi3dResume.disabled = busy;
+    if (dom.btnAi3dResume) dom.btnAi3dResume.disabled = busy;
   }
 
   async function handleAi3d(resume: boolean, taskLabelOverride?: string, opts?: HandleAi3dOptions): Promise<void> {
@@ -2286,7 +2264,7 @@ export function createMediaTasksAndAiGenController(
       return;
     }
     if (!resume && syncAi3dPromptLimit()) return;
-    const rawOpId = resume ? (opts?.operationId ?? dom.ai3dOperationId.value) : crypto.randomUUID();
+    const rawOpId = resume ? (opts?.operationId ?? dom.ai3dOperationId?.value ?? "") : crypto.randomUUID();
     const id = MediaOperationIdSchema.safeParse(rawOpId);
     if (!id.success) {
       shell.showToast(tr("请输入有效的 3D 任务 ID", "Enter a valid 3D operation ID"));
@@ -2297,12 +2275,13 @@ export function createMediaTasksAndAiGenController(
     const isCurrent = workshopRequest("model3d", projectSessionId);
     const operationId = id.data;
     const priorTask = readProjectMediaTasks(projectId).find((task) => task.kind === "model3d" && task.operationId === operationId);
-    const panelAssetProfile = dom.ai3dProfileSelect.value as GlbRuntimeProfile;
+    const categorySpec = resolveAi3dCategorySpec(selectedCategory);
+    const panelAssetProfile = categorySpec.assetProfile;
     const taskLabel = resume
       ? (taskLabelOverride || priorTask?.label || tr("AI 3D 模型", "AI 3D Model"))
       : (taskLabelOverride || rawPrompt || (selectedRefImage ? tr(`参考图 · ${selectedRefImage.label}`, `Ref · ${selectedRefImage.label}`) : tr("AI 3D 模型", "AI 3D Model")));
     rememberMediaOperationId(projectId, "model3d", operationId);
-    dom.ai3dOperationId.value = operationId;
+    if (dom.ai3dOperationId) dom.ai3dOperationId.value = operationId;
     localState.mediaNotices.delete("model3d");
     setAi3dBusy(true);
     if (!resume) {
@@ -2314,13 +2293,15 @@ export function createMediaTasksAndAiGenController(
         assetProfile: panelAssetProfile,
       });
     }
-    dom.ai3dStatusHint.textContent = resume
-      ? tr("正在读取 3D 任务结果…", "Loading 3D task result…")
-      : hasRefImage
-        ? tr("正在用参考图生成 3D 模型…", "Generating 3D model from reference image…")
-        : isAutoRefImageActive()
-          ? tr("正在生成 3D 概念参考图…", "Generating 3D concept reference image…")
-          : tr("正在生成 3D 模型…", "Generating 3D model…");
+    if (dom.ai3dStatusHint) {
+      dom.ai3dStatusHint.textContent = resume
+        ? tr("正在读取 3D 任务结果…", "Loading 3D task result…")
+        : hasRefImage
+          ? tr("正在用参考图生成 3D 模型…", "Generating 3D model from reference image…")
+          : isAutoRefImageActive()
+            ? tr("正在生成 3D 概念参考图…", "Generating 3D concept reference image…")
+            : tr("正在生成 3D 模型…", "Generating 3D model…");
+    }
     try {
       const session = { projectId, projectSessionId };
       let res: Awaited<ReturnType<NonNullable<typeof generate>>> | null = null;
@@ -2339,21 +2320,26 @@ export function createMediaTasksAndAiGenController(
             asGlbRuntimeProfile(priorTask?.assetProfile);
         }
       } else {
-        const selected3dRef = localState.ai3dModelOverride
-          ? decodeMediaModelRef(localState.ai3dModelOverride)
-          : null;
+        const texturedModel = resolveDefaultTextured3dModel(
+          context.settings.getEffectiveMediaCapabilities(),
+        );
         const generatePayload = buildAi3dGeneratePayload({
           projectId,
           projectSessionId,
           idempotencyKey: operationId,
           rawPrompt,
-          activePresets: imageOnly ? [] : activePresetIds,
+          category: selectedCategory,
+          activePresets: imageOnly ? [] : categorySpec.presets,
           maxPromptChars: currentModel3dPromptLimit(),
           referenceImage: reference,
-          assetProfile: panelAssetProfile,
-          ...(selected3dRef ? { providerId: selected3dRef.providerId, modelId: selected3dRef.modelId } : {}),
-          targetPolycount: resolveSelectedTargetPolycount(),
-          pbr: dom.ai3dPbrCheck.checked,
+          assetProfile: categorySpec.assetProfile,
+          ...(categorySpec.posePreset && !reference ? { posePreset: categorySpec.posePreset } : {}),
+          ...(texturedModel
+            ? { providerId: texturedModel.providerId, modelId: texturedModel.modelId }
+            : {}),
+          targetPolycount: categorySpec.targetPolycount,
+          assetTier: categorySpec.assetTier,
+          pbr: true,
           waitSeconds: 0,
         });
         res = await generate!(generatePayload);
@@ -2395,13 +2381,15 @@ export function createMediaTasksAndAiGenController(
           `${r.actual.triangles.toLocaleString("zh-CN")} 面 · ${formatBytes(r.actual.bytes)}`,
           `${r.actual.triangles.toLocaleString(getActiveWorkbenchLocale())} tris · ${formatBytes(r.actual.bytes)}`,
         );
-        dom.ai3dStatusHint.textContent = r.status === "source-only"
-          ? tr(
-              `已生成 · 仅作源模型（${r.issues.map(issue => reasons[issue] ?? issue).join("、")}） · ${stats}`,
-              `Generated · Source only (${r.issues.map(issue => reasons[issue] ?? issue).join(", ")}) · ${stats}`,
-            )
-          : tr(`模型已生成，可以先预览效果 · ${stats}`, `Model ready to preview · ${stats}`);
-      } else {
+        if (dom.ai3dStatusHint) {
+          dom.ai3dStatusHint.textContent = r.status === "source-only"
+            ? tr(
+                `已生成 · 仅作源模型（${r.issues.map(issue => reasons[issue] ?? issue).join("、")}） · ${stats}`,
+                `Generated · Source only (${r.issues.map(issue => reasons[issue] ?? issue).join(", ")}) · ${stats}`,
+              )
+            : tr(`模型已生成，可以先预览效果 · ${stats}`, `Model ready to preview · ${stats}`);
+        }
+      } else if (dom.ai3dStatusHint) {
         dom.ai3dStatusHint.textContent = res.readinessUnavailable
           ? tr(`模型已生成（${meta}），暂时无法确认是否适合放进游戏`, `Model generated (${meta}); game-readiness check unavailable`)
           : tr(`模型已生成（${meta}）`, `Model generated (${meta})`);
@@ -2440,7 +2428,9 @@ export function createMediaTasksAndAiGenController(
         const friendlyErr = /no_more_concurrent_tasks|active-task limit/i.test(rawErr)
           ? tr("当前 3D 生成通道已满（最多同时处理 2 个任务），请稍候重试", "3D generation queue is full (max 2 concurrent jobs). Please try again shortly.")
           : rawErr;
-        dom.ai3dStatusHint.textContent = tr(`3D 任务未完成：${friendlyErr}`, `3D task incomplete: ${friendlyErr}`);
+        if (dom.ai3dStatusHint) {
+          dom.ai3dStatusHint.textContent = tr(`3D 任务未完成：${friendlyErr}`, `3D task incomplete: ${friendlyErr}`);
+        }
         if (!resume) {
           recordMediaTask(projectId, {
             operationId,
@@ -2555,7 +2545,8 @@ export function createMediaTasksAndAiGenController(
   return {
     clearSelectedReferenceImage,
     closeRefPicker: () => setRefPickerOpen(false),
-    getActivePromptPresets: () => [...activePresetIds],
+    getActivePromptPresets: () => [...resolveAi3dCategorySpec(selectedCategory).presets],
+    getSelectedCategory: () => selectedCategory,
     getSelectedReferenceImage: () => selectedRefImage,
     getTargetPolycount: resolveSelectedTargetPolycount,
     handleAi3d,
@@ -2568,11 +2559,10 @@ export function createMediaTasksAndAiGenController(
     trackedMediaOperations,
     renderMediaTaskStrips,
     setAi3dBusy,
+    setAi3dCategory,
     setBlenderBusy,
     setSelectedReferenceImage,
-    setTargetPolycount,
     syncAi3dPromptLimit,
     syncAiAudioKind,
-    togglePromptPreset,
   };
 }

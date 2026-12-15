@@ -1,12 +1,12 @@
 /**
  * Lightweight upward-anchored popover coordinator for the 3D Workshop dock
- * (Reference Image picker, More Parameters, and Local .blend Import/Convert).
+ * (Reference Image picker, Developer Task ID lookup, and Local .blend Import/Convert).
  * Prevents bottom-edge clipping on 1280x760 / 1280x800 laptop viewports.
  */
 
 export type Studio3dPopoverId =
   | "studio3d-ref-popover"
-  | "studio3d-params-popover"
+  | "studio3d-task-id-popover"
   | "studio3d-import-popover";
 
 interface PopoverEntry {

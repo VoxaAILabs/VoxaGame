@@ -651,37 +651,18 @@
               <input id="ai-3d-ref-file-input" class="hidden" type="file" accept="image/png,image/jpeg,image/webp" />
             </div>
 
-            <!-- Popover 2: More 3D Generation Parameters (Zero Duplicate Poly Select!) -->
-            <div class="studio3d-popover hidden" id="studio3d-params-popover" role="dialog" aria-label="更多 3D 生成参数" data-i18n-aria-label="studio3d.paramsPopoverAria">
+            <!-- Developer-Only Popover: Recover 3D Task by operationId -->
+            <div class="studio3d-popover studio3d-popover-dev-task hidden" id="studio3d-task-id-popover" data-dev-only="true" role="dialog" aria-label="按任务 ID 查询 3D 任务" data-i18n-aria-label="studio3d.taskIdPopoverAria">
               <div class="studio3d-popover-head">
-                <span data-i18n="studio3d.paramsPopoverTitle">更多 3D 生成参数</span>
+                <span data-i18n="studio3d.taskIdPopoverTitle">查询 3D 任务</span>
                 <button class="studio3d-popover-close" type="button" data-popover-close="true" aria-label="关闭浮层" data-i18n-aria-label="studio3d.closePopoverAria">×</button>
               </div>
-              <div class="studio3d-pop-row">
-                <label class="studio3d-pop-label" for="ai-3d-profile-select" data-i18n="studio3d.gamePurpose">游戏用途</label>
-                <select id="ai-3d-profile-select" class="text-field studio3d-pop-select">
-                  <option value="static" data-i18n="studio3d.profileStatic">静态道具（场景、道具、装饰）</option>
-                  <option value="animated-humanoid" data-i18n="studio3d.profileHumanoid">骨骼角色（需人形动画）</option>
-                  <option value="articulated-vehicle" data-i18n="studio3d.profileVehicle">载具（需独立车轮）</option>
-                </select>
-              </div>
-              <div class="studio3d-pop-row">
-                <span class="studio3d-pop-label" data-i18n="studio3d.preferencesLabel">偏好选项</span>
-                <div class="studio3d-pop-chips">
-                  <button type="button" class="studio3d-preset-chip is-active" data-ai3d-preset="game-poly" aria-pressed="true" data-i18n="studio3d.presetGamePoly">游戏流畅面数</button>
-                  <label class="studio3d-pop-check-chip"><input id="ai-3d-pbr-check" type="checkbox" checked /> <span data-i18n="studio3d.pbrCheck">真实光泽</span></label>
-                </div>
-              </div>
-              <span class="agent-muted studio3d-pop-status" id="ai-3d-status-hint" data-i18n="studio3d.statusHintDefault">输入描述或选择参考图。模型生成后可以先预览，再决定是否用于游戏。</span>
-              <div class="secret-row" data-dev-only="true">
+              <div class="secret-row">
                 <label for="ai-3d-operation-id" data-i18n="studio3d.operationId">任务 ID</label>
                 <input id="ai-3d-operation-id" class="text-field" type="text" maxlength="128" spellcheck="false" />
                 <button class="outline-btn" id="btn-ai-3d-resume" type="button" data-i18n="studio3d.resumeTask">查询任务</button>
               </div>
-              <div class="studio3d-pop-foot">
-                <span class="studio3d-pop-label" data-i18n="studio3d.serviceStatusLabel">3D 服务</span>
-                <button class="cap-status-badge" id="ai-3d-cap-badge" type="button" title="查看或配置 AI 3D 服务" data-i18n="studio3d.configService" data-i18n-title="studio3d.configServiceTitle">配置 3D 服务</button>
-              </div>
+              <span class="agent-muted studio3d-pop-status" id="ai-3d-status-hint" role="status" data-i18n="studio3d.statusHintDefault">输入描述或选择参考图。模型生成后可以先预览，再决定是否用于游戏。</span>
             </div>
 
             <!-- Popover 3: Local Model Import / .blend Conversion -->
@@ -717,18 +698,32 @@
                 </div>
                 <div class="studio3d-dock-header-meta">
                   <span class="agent-muted studio3d-prompt-limit" id="ai-3d-prompt-limit" hidden></span>
-                  <a
-                    class="studio3d-voxa-powered hidden"
-                    id="studio3d-voxa-powered"
-                    href="https://voxa3d.ai/?utm_source=voxagame&amp;utm_medium=desktop_app"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    data-voxa3d-external="true"
-                    data-voxa3d-configured="false"
-                    data-i18n="voxa3dPromo.studio3dPoweredBy"
-                    data-i18n-title="voxa3dPromo.homeFooterTitle"
-                    title="在系统浏览器打开 voxa3d.ai"
-                  >Powered by Voxa3D ↗</a>
+                  <div class="studio3d-service-meta" id="studio3d-service-meta">
+                    <button
+                      class="studio3d-engine-trigger warn"
+                      id="ai-3d-cap-badge"
+                      type="button"
+                      title="查看或配置 AI 3D 服务"
+                      data-i18n-title="studio3d.configServiceTitle"
+                    >
+                      <span class="studio3d-engine-text" id="ai-3d-cap-badge-text" data-i18n="studio3d.configService">配置 3D 服务</span>
+                      <svg class="studio3d-engine-chevron" width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true">
+                        <path d="M4.5 6.5L8 10l3.5-3.5" />
+                      </svg>
+                    </button>
+                    <a
+                      class="studio3d-voxa-powered hidden"
+                      id="studio3d-voxa-powered"
+                      href="https://voxa3d.ai/?utm_source=voxagame&amp;utm_medium=desktop_app"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      data-voxa3d-external="true"
+                      data-voxa3d-configured="false"
+                      data-i18n="voxa3dPromo.studio3dPoweredBy"
+                      data-i18n-title="voxa3dPromo.homeFooterTitle"
+                      title="在系统浏览器打开 voxa3d.ai"
+                    >Powered by Voxa3D ↗</a>
+                  </div>
                 </div>
               </div>
 
@@ -784,39 +779,57 @@
                       </div>
                     </div>
 
-                    <div class="studio3d-preset-chips" id="ai-3d-preset-chips" role="group" aria-label="常用 3D 生成偏好" data-i18n-aria-label="studio3d.presetsAria">
-                      <button type="button" class="studio3d-preset-chip is-active" data-ai3d-preset="no-base" aria-pressed="true" data-i18n="studio3d.presetNoBase">不要底座</button>
-                      <button type="button" class="studio3d-preset-chip" data-ai3d-preset="natural-pose" aria-pressed="false" data-i18n="studio3d.presetNaturalPose">自然站姿</button>
-                    </div>
-
-                    <div class="studio3d-tier-inline" id="ai-3d-tier-seg" role="group" aria-label="3D 模型精细档位" data-i18n-aria-label="studio3d.polyTierAria">
+                    <div
+                      class="studio3d-category-seg"
+                      id="ai-3d-category-seg"
+                      role="radiogroup"
+                      aria-label="3D 模型类型"
+                      data-i18n-aria-label="studio3d.categorySegAria"
+                    >
                       <button
                         type="button"
-                        class="studio3d-dock-chip is-active"
-                        id="btn-ai-3d-tier-toggle"
-                        data-ai3d-tier-toggle="true"
-                        data-ai3d-poly="50000"
-                        aria-pressed="false"
-                        title="点击切换普通 5 万面 / 主角 10 万面"
-                        data-i18n="studio3d.polyToggleStandard"
-                        data-i18n-title="studio3d.polyToggleTitle"
-                      >普通 · 5 万面 ⇄</button>
+                        class="studio3d-category-btn is-active"
+                        data-ai3d-category="prop"
+                        role="radio"
+                        aria-checked="true"
+                        title="道具：默认 5 万面游戏流畅规范（带贴图）"
+                        data-i18n="studio3d.categoryProp"
+                        data-i18n-title="studio3d.categoryPropTitle"
+                      >道具</button>
+                      <button
+                        type="button"
+                        class="studio3d-category-btn"
+                        data-ai3d-category="character"
+                        role="radio"
+                        aria-checked="false"
+                        title="角色：10 万面精细档位，自动附带自然站姿便于绑骨动画"
+                        data-i18n="studio3d.categoryCharacter"
+                        data-i18n-title="studio3d.categoryCharacterTitle"
+                      >角色</button>
+                      <button
+                        type="button"
+                        class="studio3d-category-btn"
+                        data-ai3d-category="vehicle"
+                        role="radio"
+                        aria-checked="false"
+                        title="载具：10 万面精细档位，载具结构友好规范"
+                        data-i18n="studio3d.categoryVehicle"
+                        data-i18n-title="studio3d.categoryVehicleTitle"
+                      >载具</button>
                     </div>
 
                     <button
                       type="button"
                       class="studio3d-dock-chip"
-                      id="btn-studio3d-params-toggle"
+                      id="btn-studio3d-task-id-toggle"
+                      data-dev-only="true"
                       aria-expanded="false"
-                      aria-controls="studio3d-params-popover"
-                      data-i18n="studio3d.paramsBtn"
-                    >参数 ▾</button>
+                      aria-controls="studio3d-task-id-popover"
+                      data-i18n="studio3d.taskIdBtn"
+                    >任务 ID ▾</button>
                   </div>
 
                   <div class="studio3d-dock-right">
-                    <select id="ai-3d-model-select" class="text-field studio3d-model-select studio3d-select-ghost" aria-label="模型样式" data-i18n-aria-label="studio3d.modelStyleAria">
-                      <option value="" data-i18n="studio3d.modelUnconfigured">带贴图（未配置服务）</option>
-                    </select>
                     <button class="primary-btn studio3d-gen-btn" id="btn-ai-3d-generate" type="button" data-i18n="studio3d.generateBtn">生成 3D</button>
                   </div>
                 </div>

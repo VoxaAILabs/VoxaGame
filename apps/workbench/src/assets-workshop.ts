@@ -2,7 +2,6 @@ import type { GeneratedTurnImage } from "@pressmake/protocol";
 import {
   CUSTOM_SPEECH_VOICE_SENTINEL,
   decodeMediaModelRef,
-  encodeMediaModelRef,
   resolveEffectiveImageModel,
   resolveEffectiveSpeechModel,
 } from "./ai-config.js";
@@ -27,9 +26,10 @@ import {
   renderVisualAssetsStage,
 } from "./workshop/visual-assets-gallery.js";
 import {
-  formatPlain3dModelOptionLabels,
+  formatCompact3dProviderLabel,
   partitionStudio3dFiles,
   pickDefaultStudio3dSelection,
+  resolveDefaultTextured3dModel,
   resolveStudio3dVoxaPromoState,
 } from "./workshop/studio3d-models.js";
 import { VOXA3D_DESKTOP_PROMO_URL, openVoxa3dExternal } from "./voxa3d-promo.js";
@@ -108,7 +108,7 @@ export function createAssetsWorkshop(context: AssetsWorkshopContext) {
     glbAnimPlaying: true,
     aiAudioBusy: false,
     ai3dBusy: false,
-    ai3dModelOverride: "",
+    ai3dCategory: "prop",
     mediaNotices: new Map(),
     requestSeq: {
       audio: 0,
@@ -180,8 +180,9 @@ export function createAssetsWorkshop(context: AssetsWorkshopContext) {
       onClose: () => mediaTasks.closeRefPicker(),
     },
     {
-      popoverId: "studio3d-params-popover",
-      triggerId: "btn-studio3d-params-toggle",
+      popoverId: "studio3d-task-id-popover",
+      triggerId: "btn-studio3d-task-id-toggle",
+      onOpen: () => dom.ai3dOperationId?.focus(),
     },
     {
       popoverId: "studio3d-import-popover",
@@ -269,45 +270,35 @@ export function createAssetsWorkshop(context: AssetsWorkshopContext) {
           )
         : tr("先连接一个支持配音的服务商，即可生成游戏旁白与角色台词", "Connect a voiceover provider to generate game narration and character lines");
 
-    // AI 3D capability status & plain-language style selector
-    const model3dModels = caps.availableModels.model3d;
-    if (localState.ai3dModelOverride) {
-      const ref = decodeMediaModelRef(localState.ai3dModelOverride);
-      if (!ref || !model3dModels.some((m) => m.providerId === ref.providerId && m.modelId === ref.modelId)) {
-        localState.ai3dModelOverride = "";
-      }
-    }
-    const plainLabels = formatPlain3dModelOptionLabels(model3dModels);
-    const resolved3d = caps.resolvedDefaults.model3d ?? model3dModels[0] ?? null;
-    const default3dOpt = document.createElement("option");
-    default3dOpt.value = "";
-    const resolvedLabel = resolved3d
-      ? plainLabels.get(`${resolved3d.providerId}::${resolved3d.modelId}`) ?? tr("带贴图（推荐）", "Textured (Recommended)")
-      : "";
-    default3dOpt.textContent = resolvedLabel
-      ? tr(`默认 · ${resolvedLabel}`, `Default · ${resolvedLabel}`)
-      : tr("未配置 3D 服务", "No 3D Provider Configured");
-    const model3dOpts: HTMLOptionElement[] = [default3dOpt];
-    for (const m of model3dModels) {
-      const opt = document.createElement("option");
-      opt.value = encodeMediaModelRef({ providerId: m.providerId, modelId: m.modelId });
-      opt.dataset.providerId = m.providerId;
-      opt.dataset.modelId = m.modelId;
-      opt.textContent = plainLabels.get(`${m.providerId}::${m.modelId}`) ?? tr("带贴图模型", "Textured Model");
-      model3dOpts.push(opt);
-    }
-    dom.ai3dModelSelect.replaceChildren(...model3dOpts);
-    dom.ai3dModelSelect.value = localState.ai3dModelOverride;
+    // AI 3D capability status (always textured + PBR; clean zero-duplication dock header trigger)
+    const textured3d = resolveDefaultTextured3dModel(caps);
+    const voxaPromoState = resolveStudio3dVoxaPromoState(caps);
+    const voxaConfigured = voxaPromoState === "configured";
+    const isActiveVoxa = Boolean(
+      textured3d && (textured3d.providerId === "voxa3d" || textured3d.protocol === "voxa-3d-mcp"),
+    );
+    const ai3dBadgeTextEl =
+      dom.ai3dCapBadge.querySelector<HTMLElement>(".studio3d-engine-text") ?? dom.ai3dCapBadge;
     mediaTasks.syncAi3dPromptLimit();
-    dom.ai3dModelSelect.disabled = model3dModels.length === 0 || localState.ai3dBusy;
 
-    if (caps.model3dAvailable && resolved3d) {
-      dom.ai3dCapBadge.textContent = tr("3D 服务已连接", "3D Connected");
-      dom.ai3dCapBadge.title = tr(`当前在设置中配置的 3D 服务：${resolved3d.providerName} / ${resolved3d.displayName}`, `Configured 3D provider: ${resolved3d.providerName} / ${resolved3d.displayName}`);
+    if (caps.model3dAvailable && textured3d) {
+      if (voxaConfigured && isActiveVoxa) {
+        ai3dBadgeTextEl.textContent = tr("3D 已连接", "3D Connected");
+      } else {
+        const providerShort = formatCompact3dProviderLabel(
+          textured3d.providerName,
+          textured3d.displayName,
+        );
+        ai3dBadgeTextEl.textContent = tr(`${providerShort} 已连接`, `${providerShort} Connected`);
+      }
+      dom.ai3dCapBadge.title = tr(
+        `当前 3D 服务：${textured3d.providerName}（默认带贴图 PBR，点击切换或配置）`,
+        `Active 3D provider: ${textured3d.providerName} (Textured PBR default — click to configure)`,
+      );
       dom.ai3dCapBadge.classList.add("saved");
       dom.ai3dCapBadge.classList.remove("warn");
     } else {
-      dom.ai3dCapBadge.textContent = tr("配置 3D 服务", "Configure 3D");
+      ai3dBadgeTextEl.textContent = tr("配置 3D 服务", "Configure 3D");
       dom.ai3dCapBadge.title = tr("点击前往服务商设置连接 3D 模型生成服务", "Open Provider Settings to connect a 3D model generator");
       dom.ai3dCapBadge.classList.remove("saved");
       dom.ai3dCapBadge.classList.add("warn");
@@ -324,15 +315,13 @@ export function createAssetsWorkshop(context: AssetsWorkshopContext) {
       dom.aiAudioCapBadge.classList.add("warn");
     }
 
-    const voxaPromoState = resolveStudio3dVoxaPromoState(caps);
-    const voxaConfigured = voxaPromoState === "configured";
     const getById =
       typeof document !== "undefined" && typeof document.getElementById === "function"
         ? (id: string) => document.getElementById(id)
         : () => null;
     const voxaGuideEl = getById("studio3d-voxa-guide");
     const voxaPoweredEl = getById("studio3d-voxa-powered");
-    voxaGuideEl?.classList.toggle("hidden", voxaConfigured);
+    voxaGuideEl?.classList.toggle("hidden", voxaConfigured || caps.model3dAvailable);
     if (voxaPoweredEl) {
       voxaPoweredEl.dataset.voxa3dConfigured = String(voxaConfigured);
       voxaPoweredEl.classList.toggle("hidden", !voxaConfigured || localState.studio3dMode !== "ai");
@@ -1017,6 +1006,9 @@ export function createAssetsWorkshop(context: AssetsWorkshopContext) {
       mediaTasks.handleMediaJobReadyNotice(notice);
     });
     context.uiMode?.subscribe(() => {
+      if (!isDeveloperMode() && studio3dPopovers.isOpen("studio3d-task-id-popover")) {
+        studio3dPopovers.close("studio3d-task-id-popover");
+      }
       applyAssetsCategoryFilter();
     });
     for (const btn of dom.assetsCatPills.querySelectorAll<HTMLButtonElement>("[data-assets-cat]")) {
@@ -1152,10 +1144,6 @@ export function createAssetsWorkshop(context: AssetsWorkshopContext) {
         });
       }
     }
-    dom.ai3dModelSelect.addEventListener("change", () => {
-      localState.ai3dModelOverride = dom.ai3dModelSelect.value;
-      mediaTasks.syncAi3dPromptLimit();
-    });
     dom.ai3dPromptInput.addEventListener("input", () => mediaTasks.syncAi3dPromptLimit());
     dom.ai3dPromptInput.addEventListener("keydown", (ev) => {
       if (ev.key === "Enter" && !ev.isComposing && !ev.shiftKey) {
@@ -1167,7 +1155,7 @@ export function createAssetsWorkshop(context: AssetsWorkshopContext) {
     dom.btnAiAudioGenerate.addEventListener("click", () => void mediaTasks.handleAiAudio(false));
     dom.btnAiAudioResume.addEventListener("click", () => void mediaTasks.handleAiAudio(true));
     dom.btnAi3dGenerate.addEventListener("click", () => void mediaTasks.handleAi3d(false));
-    dom.btnAi3dResume.addEventListener("click", () => void mediaTasks.handleAi3d(true));
+    dom.btnAi3dResume?.addEventListener("click", () => void mediaTasks.handleAi3d(true));
     dom.btnBlenderProbe.addEventListener("click", () => void mediaTasks.handleProbeBlender());
     dom.btnBlenderConvert.addEventListener("click", () => void mediaTasks.handleConvertBlend());
     // Vendor-Agnostic Assets Media Capabilities & AI Voiceover Studio
@@ -1279,12 +1267,14 @@ export function createAssetsWorkshop(context: AssetsWorkshopContext) {
       localState.requestSeq[scope]++;
     }
     mediaTasks.syncAiAudioKind();
-    dom.ai3dProfileSelect.value = "static";
+    mediaTasks.setAi3dCategory("prop");
     mediaTasks.setAi3dBusy(false);
     mediaTasks.setBlenderBusy(false);
     const projectId = projectState.snapshot?.project.projectId;
-    dom.ai3dOperationId.value = projectId ? mediaTasks.readMediaOperationId(projectId, "model3d") : "";
-    dom.ai3dStatusHint.textContent = "";
+    if (dom.ai3dOperationId) {
+      dom.ai3dOperationId.value = projectId ? mediaTasks.readMediaOperationId(projectId, "model3d") : "";
+    }
+    if (dom.ai3dStatusHint) dom.ai3dStatusHint.textContent = "";
     dom.blenderStatusHint.textContent = "";
     localState.assetsCategoryProjectSessionId = null;
     localState.assetsCategory = resolveDefaultAssetsCategory(projectState.snapshot?.project.engineId);

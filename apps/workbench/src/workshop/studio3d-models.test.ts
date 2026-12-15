@@ -5,12 +5,15 @@ import { extractLanHostLabel, formatQrSvgDataUrl, resolveLanQrSvgForUrl } from "
 import {
   LARGE_GLB_PREVIEW_THRESHOLD_BYTES,
   filterVisibleMediaTasks,
+  formatCompact3dProviderLabel,
   formatPlain3dModelOptionLabels,
   formatPlain3dTaskLabel,
   isLargeGlbPreviewFile,
   isRawSourceModelPath,
+  isUntextured3dModelId,
   partitionStudio3dFiles,
   pickDefaultStudio3dSelection,
+  resolveDefaultTextured3dModel,
   resolveStudio3dVoxaPromoState,
 } from "./studio3d-models.js";
 import {
@@ -172,5 +175,61 @@ describe("3D Assets Workshop model partitioning, RAW hiding, zombie task cleanup
     expect(openVoxa3dExternal({ openExternalUrl })).toBe(true);
     expect(openExternalUrl).toHaveBeenCalledWith({ url: VOXA3D_DESKTOP_PROMO_URL });
     expect(openVoxa3dExternal({ openExternalUrl }, "https://evil.example.com")).toBe(false);
+  });
+
+  it("always resolves a textured 3D model and formats compact provider labels cleanly", () => {
+    expect(isUntextured3dModelId("mesh")).toBe(true);
+    expect(isUntextured3dModelId("lowpoly")).toBe(true);
+    expect(isUntextured3dModelId("textured")).toBe(false);
+    expect(isUntextured3dModelId("lowpoly_textured")).toBe(false);
+
+    const voxaFromMesh = resolveDefaultTextured3dModel({
+      availableModels: {
+        image: [],
+        video: [],
+        speech: [],
+        sfx: [],
+        music: [],
+        model3d: [
+          { capability: "model3d", providerId: "voxa3d", providerName: "Voxa3D", modelId: "mesh", displayName: "Mesh", protocol: "voxa-3d-mcp" },
+          { capability: "model3d", providerId: "voxa3d", providerName: "Voxa3D", modelId: "textured", displayName: "PBR", protocol: "voxa-3d-mcp" },
+        ],
+      },
+      resolvedDefaults: {
+        image: null,
+        video: null,
+        speech: null,
+        sfx: null,
+        music: null,
+        model3d: { capability: "model3d", providerId: "voxa3d", providerName: "Voxa3D", modelId: "mesh", displayName: "Mesh", protocol: "voxa-3d-mcp" },
+      },
+    });
+    expect(voxaFromMesh?.modelId).toBe("textured");
+
+    const customFromUntextured = resolveDefaultTextured3dModel({
+      availableModels: {
+        image: [],
+        video: [],
+        speech: [],
+        sfx: [],
+        music: [],
+        model3d: [
+          { capability: "model3d", providerId: "custom-3d", providerName: "Custom 3D (API)", modelId: "white_mesh", displayName: "White", protocol: "custom" },
+          { capability: "model3d", providerId: "custom-3d", providerName: "Custom 3D (API)", modelId: "pbr_textured_v1", displayName: "PBR v1", protocol: "custom" },
+        ],
+      },
+      resolvedDefaults: {
+        image: null,
+        video: null,
+        speech: null,
+        sfx: null,
+        music: null,
+        model3d: { capability: "model3d", providerId: "custom-3d", providerName: "Custom 3D (API)", modelId: "white_mesh", displayName: "White", protocol: "custom" },
+      },
+    });
+    expect(customFromUntextured?.modelId).toBe("pbr_textured_v1");
+
+    expect(formatCompact3dProviderLabel("Voxa3D (MCP)")).toBe("Voxa3D");
+    expect(formatCompact3dProviderLabel("Custom 3D API")).toBe("Custom 3D");
   });
 });

@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   AI3D_PROMPT_PRESET_CHIPS,
+  DEFAULT_AI3D_CATEGORY,
   DEFAULT_AI3D_PRESET_IDS,
   DEFAULT_AI3D_TARGET_POLYCOUNT,
   HERO_AI3D_TARGET_POLYCOUNT,
@@ -10,6 +11,7 @@ import {
   composeAi3dPrompt,
   createMediaTasksAndAiGenController,
   formatModel3dPendingTaskTitle,
+  resolveAi3dCategorySpec,
 } from "./media-tasks-and-ai-gen.js";
 import { mediaOperationStatus, type AssetsWorkshopContext, type AssetsWorkshopLocalState } from "./types.js";
 import { mediaTaskQueueStorageKey, readMediaTaskQueue } from "../workshop-helpers.js";
@@ -117,8 +119,7 @@ class FakeElement {
   querySelectorAll<T = FakeElement>(selector: string): T[] {
     const out: FakeElement[] = [];
     const match = (el: FakeElement): boolean => {
-      if (selector === "[data-ai3d-preset]") return typeof el.dataset.ai3dPreset === "string";
-      if (selector === "[data-ai3d-poly]") return typeof el.dataset.ai3dPoly === "string";
+      if (selector === "[data-ai3d-category]") return typeof el.dataset.ai3dCategory === "string";
       if (selector === "[data-assets-cat]") return typeof el.dataset.assetsCat === "string";
       if (selector.startsWith(".")) return el.className.split(/\s+/).includes(selector.slice(1));
       return false;
@@ -261,9 +262,79 @@ describe("P0-3, P1-6 & P2-10: Workshop 3D Reference Image, Auto-Grow Textarea, P
     });
     expect(heroPayload.targetPolycount).toBe(100_000);
     expect(heroPayload.assetTier).toBe("hero");
+    expect(heroPayload.texture).toBe(true);
+    expect(heroPayload.pbr).toBe(true);
+
+    // Item 282: Automatic 3-way category preset mapping (Prop / Character / Vehicle)
+    expect(DEFAULT_AI3D_CATEGORY).toBe("prop");
+    expect(resolveAi3dCategorySpec("prop")).toMatchObject({
+      assetProfile: "static",
+      assetTier: "standard",
+      targetPolycount: 50_000,
+      presets: ["no-base", "game-poly"],
+    });
+    expect(resolveAi3dCategorySpec("prop").posePreset).toBeUndefined();
+
+    expect(resolveAi3dCategorySpec("character")).toMatchObject({
+      assetProfile: "animated-humanoid",
+      assetTier: "hero",
+      targetPolycount: 100_000,
+      presets: ["no-base", "natural-pose", "game-poly"],
+      posePreset: "t-pose",
+    });
+
+    expect(resolveAi3dCategorySpec("vehicle")).toMatchObject({
+      assetProfile: "articulated-vehicle",
+      assetTier: "hero",
+      targetPolycount: 100_000,
+      presets: ["no-base", "game-poly"],
+    });
+    expect(resolveAi3dCategorySpec("vehicle").posePreset).toBeUndefined();
+
+    const charPayload = buildAi3dGeneratePayload({
+      projectId: "proj-1",
+      projectSessionId: "11111111-1111-4111-8111-111111111111",
+      idempotencyKey: "op-char",
+      rawPrompt: "绯红战姬",
+      category: "character",
+      referenceImage: null,
+    });
+    expect(charPayload).toMatchObject({
+      mode: "text-to-3d",
+      assetProfile: "animated-humanoid",
+      assetTier: "hero",
+      targetPolycount: 100_000,
+      posePreset: "t-pose",
+      texture: true,
+      pbr: true,
+    });
+    expect(charPayload.prompt).toContain("no base");
+    expect(charPayload.prompt).toContain("T-pose");
+    expect(charPayload.prompt).toContain("game-ready");
+
+    const vehiclePayload = buildAi3dGeneratePayload({
+      projectId: "proj-1",
+      projectSessionId: "11111111-1111-4111-8111-111111111111",
+      idempotencyKey: "op-veh",
+      rawPrompt: "未来悬浮跑车",
+      category: "vehicle",
+      referenceImage: null,
+    });
+    expect(vehiclePayload).toMatchObject({
+      mode: "text-to-3d",
+      assetProfile: "articulated-vehicle",
+      assetTier: "hero",
+      targetPolycount: 100_000,
+      texture: true,
+      pbr: true,
+    });
+    expect("posePreset" in vehiclePayload).toBe(false);
+    expect(vehiclePayload.prompt).toContain("no base");
+    expect(vehiclePayload.prompt).toContain("game-ready");
+    expect(vehiclePayload.prompt).not.toContain("T-pose");
   });
 
-  it("P0-3 & P2-10: controller submits mode=image-to-3d + referenceImage, applies preset chips without polluting visible textarea, and auto-grows textarea", async () => {
+  it("Item 282: controller wires Prop/Character/Vehicle segmented presets, always forces textured+PBR, supports reference image, and auto-grows textarea", async () => {
     const byId = new Map<string, FakeElement>();
     const reg = (tag: string, id: string) => {
       const el = new FakeElement(tag, id);
@@ -273,18 +344,14 @@ describe("P0-3, P1-6 & P2-10: Workshop 3D Reference Image, Auto-Grow Textarea, P
 
     const promptTextarea = reg("textarea", "ai-3d-prompt-input");
     promptTextarea.scrollHeight = 84;
-    const presetGroup = reg("div", "ai-3d-preset-chips");
-    for (const chip of AI3D_PROMPT_PRESET_CHIPS) {
-      const btn = new FakeElement("button");
-      btn.dataset.ai3dPreset = chip.id;
-      presetGroup.appendChild(btn);
-    }
-    const tierSeg = reg("div", "ai-3d-tier-seg");
-    const stdTierBtn = new FakeElement("button");
-    stdTierBtn.dataset.ai3dPoly = "50000";
-    const heroTierBtn = new FakeElement("button");
-    heroTierBtn.dataset.ai3dPoly = "100000";
-    tierSeg.append(stdTierBtn, heroTierBtn);
+    const categorySeg = reg("div", "ai-3d-category-seg");
+    const propBtn = new FakeElement("button");
+    propBtn.dataset.ai3dCategory = "prop";
+    const charBtn = new FakeElement("button");
+    charBtn.dataset.ai3dCategory = "character";
+    const vehicleBtn = new FakeElement("button");
+    vehicleBtn.dataset.ai3dCategory = "vehicle";
+    categorySeg.append(propBtn, charBtn, vehicleBtn);
     const refEmpty = reg("div", "ai-3d-ref-empty");
     const refSelected = reg("div", "ai-3d-ref-selected");
     refSelected.classList.add("hidden");
@@ -335,13 +402,6 @@ describe("P0-3, P1-6 & P2-10: Workshop 3D Reference Image, Auto-Grow Textarea, P
       stageMessage: "排队等待空位，请稍候",
     }));
 
-    const modelSelect = new FakeElement("select");
-    const polySelect = new FakeElement("select");
-    polySelect.value = "50000";
-    const pbrCheck = new FakeElement("input");
-    pbrCheck.checked = true;
-    const profileSelect = new FakeElement("select");
-    profileSelect.value = "static";
     const promptLimit = new FakeElement("span");
     const statusHint = new FakeElement("span");
     const opInput = new FakeElement("input");
@@ -351,10 +411,7 @@ describe("P0-3, P1-6 & P2-10: Workshop 3D Reference Image, Auto-Grow Textarea, P
     const context = {
       dom: {
         ai3dPromptInput: promptTextarea,
-        ai3dModelSelect: modelSelect,
-        ai3dPolySelect: polySelect,
-        ai3dPbrCheck: pbrCheck,
-        ai3dProfileSelect: profileSelect,
+        ai3dCategorySeg: categorySeg,
         ai3dPromptLimit: promptLimit,
         ai3dStatusHint: statusHint,
         ai3dOperationId: opInput,
@@ -392,10 +449,14 @@ describe("P0-3, P1-6 & P2-10: Workshop 3D Reference Image, Auto-Grow Textarea, P
         getEffectiveMediaCapabilities: () => ({
           model3dAvailable: true,
           availableModels: {
-            model3d: [{ providerId: "voxa3d", modelId: "textured", protocol: "voxa-3d-mcp", displayName: "PBR" }],
+            model3d: [
+              { providerId: "voxa3d", modelId: "mesh", protocol: "voxa-3d-mcp", displayName: "Untextured" },
+              { providerId: "voxa3d", modelId: "textured", protocol: "voxa-3d-mcp", displayName: "PBR" },
+            ],
           },
+          // Even if an older config defaulted to untextured "mesh", the workshop MUST always submit "textured" + PBR!
           resolvedDefaults: {
-            model3d: { providerId: "voxa3d", modelId: "textured", protocol: "voxa-3d-mcp", displayName: "PBR" },
+            model3d: { providerId: "voxa3d", modelId: "mesh", protocol: "voxa-3d-mcp", displayName: "Untextured" },
           },
         }),
         openAiSettingsModal: vi.fn(),
@@ -405,7 +466,7 @@ describe("P0-3, P1-6 & P2-10: Workshop 3D Reference Image, Auto-Grow Textarea, P
     const localState = {
       ai3dBusy: false,
       aiAudioBusy: false,
-      ai3dModelOverride: "",
+      ai3dCategory: "prop" as const,
       ai3dLastPreview: null,
       aiAudioLastPreview: null,
       collectedMediaOperations: new Set<string>(),
@@ -427,14 +488,14 @@ describe("P0-3, P1-6 & P2-10: Workshop 3D Reference Image, Auto-Grow Textarea, P
       refreshWorkspaceMediaSection: vi.fn(async () => {}),
     });
 
-    // 1) Auto-grow clamps height between 52 and 108px
+    // 1) Auto-grow clamps height between 44 and 108px
     autoGrowAi3dTextarea(promptTextarea as unknown as HTMLTextAreaElement);
     expect(promptTextarea.style.height).toBe("84px");
     promptTextarea.scrollHeight = 240;
     autoGrowAi3dTextarea(promptTextarea as unknown as HTMLTextAreaElement);
     expect(promptTextarea.style.height).toBe("108px");
 
-    // Voxa's image-only endpoint takes the selected picture and ignores prompt presets.
+    // 2) Reference image with default Prop category: submits image-to-3d, 50k standard, forced textured + PBR
     promptTextarea.value = "绯红战姬双刃角色";
     ctrl.setSelectedReferenceImage({
       source: "workspace",
@@ -457,26 +518,28 @@ describe("P0-3, P1-6 & P2-10: Workshop 3D Reference Image, Auto-Grow Textarea, P
     expect(firstCall.mode).toBe("image-to-3d");
     expect(firstCall.referenceImage).toEqual({ workspaceRelPath: "assets/valkyrie-concept.png" });
     expect(firstCall.prompt).toBe("根据参考图生成 3D 模型");
+    expect(firstCall.providerId).toBe("voxa3d");
+    expect(firstCall.modelId).toBe("textured");
+    expect(firstCall.texture).toBe(true);
+    expect(firstCall.pbr).toBe(true);
+    expect(firstCall.assetProfile).toBe("static");
     expect(firstCall.targetPolycount).toBe(50_000);
     expect(firstCall.assetTier).toBe("standard");
-    expect(stdTierBtn.classList.contains("is-active")).toBe(true);
-    expect(heroTierBtn.classList.contains("is-active")).toBe(false);
+    expect("posePreset" in firstCall).toBe(false);
+    expect(propBtn.classList.contains("is-active")).toBe(true);
+    expect(charBtn.classList.contains("is-active")).toBe(false);
     // Visible textarea MUST remain clean (unpolluted by preset English clauses!)
     expect(promptTextarea.value).toBe("绯红战姬双刃角色");
-    // Status hint reflects friendly stage message
     expect(statusHint.textContent).toContain("排队等待空位");
 
-    // 3) Switch detail tier to Hero (100,000), toggle presets, clear reference image -> text-to-3d with targetPolycount=100000!
-    heroTierBtn.click();
-    expect(polySelect.value).toBe("100000");
-    expect(heroTierBtn.classList.contains("is-active")).toBe(true);
-    expect(heroTierBtn.getAttribute("aria-checked")).toBe("true");
-    expect(stdTierBtn.classList.contains("is-active")).toBe(false);
+    // 3) Click Character segment & clear ref image -> text-to-3d with animated-humanoid, 100k hero, T-pose, no-base, game-ready, textured + PBR
+    charBtn.click();
+    expect(ctrl.getSelectedCategory()).toBe("character");
     expect(ctrl.getTargetPolycount()).toBe(100_000);
+    expect(charBtn.classList.contains("is-active")).toBe(true);
+    expect(charBtn.getAttribute("aria-checked")).toBe("true");
+    expect(propBtn.classList.contains("is-active")).toBe(false);
 
-    ctrl.togglePromptPreset("no-base");
-    ctrl.togglePromptPreset("game-poly");
-    ctrl.togglePromptPreset("natural-pose");
     ctrl.clearSelectedReferenceImage();
     expect(genBtn.textContent).toBe("生成 3D");
     expect(promptTextarea.disabled).toBe(false);
@@ -486,26 +549,48 @@ describe("P0-3, P1-6 & P2-10: Workshop 3D Reference Image, Auto-Grow Textarea, P
     const secondCall = (generateModel3dAsset.mock.calls[1] as unknown as [Record<string, unknown>])[0];
     expect(secondCall.mode).toBe("text-to-3d");
     expect(secondCall.referenceImage).toBeUndefined();
+    expect(secondCall.providerId).toBe("voxa3d");
+    expect(secondCall.modelId).toBe("textured");
+    expect(secondCall.texture).toBe(true);
+    expect(secondCall.pbr).toBe(true);
+    expect(secondCall.assetProfile).toBe("animated-humanoid");
+    expect(secondCall.posePreset).toBe("t-pose");
     expect(secondCall.targetPolycount).toBe(100_000);
     expect(secondCall.assetTier).toBe("hero");
     expect(secondCall.prompt).toContain("T-pose");
-    expect(secondCall.prompt).not.toContain("no base");
-    expect(secondCall.prompt).not.toContain("game-ready");
+    expect(secondCall.prompt).toContain("no base");
+    expect(secondCall.prompt).toContain("game-ready");
     expect(promptTextarea.value).toBe("绯红战姬双刃角色");
 
-    // Switching back to standard tier restores 50,000
-    stdTierBtn.click();
-    expect(polySelect.value).toBe("50000");
+    // 4) Click Vehicle segment -> articulated-vehicle, 100k hero, no T-pose, textured + PBR
+    vehicleBtn.click();
+    expect(ctrl.getSelectedCategory()).toBe("vehicle");
+    expect(ctrl.getTargetPolycount()).toBe(100_000);
+    expect(vehicleBtn.classList.contains("is-active")).toBe(true);
+    expect(charBtn.classList.contains("is-active")).toBe(false);
+
+    await ctrl.handleAi3d(false);
+    expect(generateModel3dAsset).toHaveBeenCalledTimes(3);
+    const thirdCall = (generateModel3dAsset.mock.calls[2] as unknown as [Record<string, unknown>])[0];
+    expect(thirdCall.assetProfile).toBe("articulated-vehicle");
+    expect(thirdCall.targetPolycount).toBe(100_000);
+    expect(thirdCall.assetTier).toBe("hero");
+    expect("posePreset" in thirdCall).toBe(false);
+    expect(thirdCall.prompt).toContain("no base");
+    expect(thirdCall.prompt).toContain("game-ready");
+    expect(thirdCall.prompt).not.toContain("T-pose");
+    expect(thirdCall.modelId).toBe("textured");
+    expect(thirdCall.texture).toBe(true);
+    expect(thirdCall.pbr).toBe(true);
+
+    // 5) Switching back to Prop restores 50k standard; 600-char Voxa prompt works cleanly while 601 chars stays blocked.
+    propBtn.click();
+    expect(ctrl.getSelectedCategory()).toBe("prop");
     expect(ctrl.getTargetPolycount()).toBe(50_000);
 
-    // 4) Default preset chips must not lock out a valid 600-char Voxa prompt, while 601 chars remains blocked.
-    ctrl.togglePromptPreset("no-base");
-    ctrl.togglePromptPreset("game-poly");
-    ctrl.togglePromptPreset("natural-pose");
     promptTextarea.value = "x".repeat(601);
     expect(ctrl.syncAi3dPromptLimit()).toBe(true);
     expect(promptLimit.textContent).toContain("601/600");
-    expect(promptLimit.textContent).not.toContain("预设另占");
     expect(promptTextarea.getAttribute("aria-invalid")).toBe("true");
     expect(genBtn.disabled).toBe(true);
 
@@ -515,12 +600,14 @@ describe("P0-3, P1-6 & P2-10: Workshop 3D Reference Image, Auto-Grow Textarea, P
     expect(promptTextarea.getAttribute("aria-invalid")).toBeNull();
     expect(genBtn.disabled).toBe(false);
     await ctrl.handleAi3d(false);
-    expect(generateModel3dAsset).toHaveBeenCalledTimes(3);
-    const thirdCall = (generateModel3dAsset.mock.calls[2] as unknown as [Record<string, unknown>])[0];
-    expect(thirdCall.prompt).toBe(exact600);
+    expect(generateModel3dAsset).toHaveBeenCalledTimes(4);
+    const fourthCall = (generateModel3dAsset.mock.calls[3] as unknown as [Record<string, unknown>])[0];
+    expect(fourthCall.prompt).toBe(exact600);
+    expect(fourthCall.assetProfile).toBe("static");
+    expect(fourthCall.targetPolycount).toBe(50_000);
   });
 
-  it("P1-6 & UX guardrails: formats stage-aware 3D status, friendly 429 queue messages, multi-line textarea HTML, and zero innerHTML", async () => {
+  it("P1-6 & UX guardrails: formats stage-aware 3D status, friendly 429 queue messages, ultra-minimal 3D dock HTML, and zero innerHTML", async () => {
     expect(mediaOperationStatus({ outcome: "pending", phase: "queued" })).toContain("排队等待空位");
     expect(mediaOperationStatus({ outcome: "pending", phase: "generating", progressPct: 48 })).toContain("正在建模与贴图（48%）");
     expect(mediaOperationStatus({ outcome: "pending", phase: "exporting", progressPct: 92 })).toContain("正在导出模型（92%）");
@@ -540,15 +627,25 @@ describe("P0-3, P1-6 & P2-10: Workshop 3D Reference Image, Auto-Grow Textarea, P
     expect(stagePaneHtml).toContain("<textarea");
     expect(stagePaneHtml).not.toContain('<input id="ai-3d-prompt-input"');
     expect(stagePaneHtml).toContain('id="studio3d-ref-popover"');
-    expect(stagePaneHtml).toContain('id="studio3d-params-popover"');
     expect(stagePaneHtml).toContain('id="studio3d-import-popover"');
-    expect(stagePaneHtml).toContain('id="btn-ai-3d-tier-toggle"');
+    expect(stagePaneHtml).toContain('id="studio3d-task-id-popover" data-dev-only="true"');
+    expect(stagePaneHtml).toContain('id="btn-studio3d-task-id-toggle"');
+    expect(stagePaneHtml).toContain('id="ai-3d-category-seg"');
+    expect(stagePaneHtml).toContain('data-ai3d-category="prop"');
+    expect(stagePaneHtml).toContain('data-ai3d-category="character"');
+    expect(stagePaneHtml).toContain('data-ai3d-category="vehicle"');
+    expect(stagePaneHtml).toContain('id="ai-3d-cap-badge"');
+    expect(stagePaneHtml).not.toContain('id="studio3d-params-popover"');
+    expect(stagePaneHtml).not.toContain('id="btn-studio3d-params-toggle"');
+    expect(stagePaneHtml).not.toContain('id="ai-3d-model-select"');
+    expect(stagePaneHtml).not.toContain('id="ai-3d-pbr-check"');
+    expect(stagePaneHtml).not.toContain('id="ai-3d-profile-select"');
     expect(stagePaneHtml).not.toContain('id="ai-3d-poly-select"');
-    expect(stagePaneHtml).toContain("不要底座");
-    expect(stagePaneHtml).toContain("自然站姿");
-    expect(stagePaneHtml).toContain("游戏流畅面数");
-    expect(stagePaneHtml).toContain("普通 · 5 万面 ⇄");
-    expect(stagePaneHtml).toContain('data-ai3d-poly="50000"');
+    expect(stagePaneHtml).not.toContain('id="btn-ai-3d-tier-toggle"');
+    expect(stagePaneHtml).not.toContain('id="ai-3d-preset-chips"');
+    expect(stagePaneHtml).not.toContain("纯白模");
+    expect(stagePaneHtml).not.toContain("不要底座");
+    expect(stagePaneHtml).not.toContain("真实光泽");
 
     const tsSource = await readFile(new URL("./media-tasks-and-ai-gen.ts", import.meta.url), "utf8");
     expect(tsSource).not.toMatch(/\.innerHTML\s*=/);
@@ -568,8 +665,14 @@ describe("P0-3, P1-6 & P2-10: Workshop 3D Reference Image, Auto-Grow Textarea, P
     const promptTextarea = reg("textarea", "ai-3d-prompt-input");
     const strip3d = reg("div", "studio3d-task-strip");
     const stripAudio = reg("div", "ai-audio-task-strip");
-    reg("div", "ai-3d-preset-chips");
-    reg("div", "ai-3d-tier-seg");
+    const categorySeg = reg("div", "ai-3d-category-seg");
+    const propCatBtn = new FakeElement("button");
+    propCatBtn.dataset.ai3dCategory = "prop";
+    const charCatBtn = new FakeElement("button");
+    charCatBtn.dataset.ai3dCategory = "character";
+    const vehicleCatBtn = new FakeElement("button");
+    vehicleCatBtn.dataset.ai3dCategory = "vehicle";
+    categorySeg.append(propCatBtn, charCatBtn, vehicleCatBtn);
     reg("div", "ai-3d-ref-empty");
     const refSelected = reg("div", "ai-3d-ref-selected");
     refSelected.classList.add("hidden");
@@ -642,8 +745,6 @@ describe("P0-3, P1-6 & P2-10: Workshop 3D Reference Image, Auto-Grow Textarea, P
       };
     });
 
-    const profileSelect = new FakeElement("select");
-    profileSelect.value = "static";
     const op3dInput = new FakeElement("input");
     const opAudioInput = new FakeElement("input");
     const audioKindSelect = new FakeElement("select");
@@ -658,10 +759,7 @@ describe("P0-3, P1-6 & P2-10: Workshop 3D Reference Image, Auto-Grow Textarea, P
     const context = {
       dom: {
         ai3dPromptInput: promptTextarea,
-        ai3dModelSelect: new FakeElement("select"),
-        ai3dPolySelect: Object.assign(new FakeElement("select"), { value: "50000" }),
-        ai3dPbrCheck: Object.assign(new FakeElement("input"), { checked: true }),
-        ai3dProfileSelect: profileSelect,
+        ai3dCategorySeg: categorySeg,
         ai3dPromptLimit: new FakeElement("span"),
         ai3dStatusHint: statusHint3d,
         ai3dOperationId: op3dInput,
@@ -709,7 +807,7 @@ describe("P0-3, P1-6 & P2-10: Workshop 3D Reference Image, Auto-Grow Textarea, P
     const localState = {
       ai3dBusy: false,
       aiAudioBusy: false,
-      ai3dModelOverride: "",
+      ai3dCategory: "prop" as const,
       ai3dLastPreview: null,
       aiAudioLastPreview: null,
       collectedMediaOperations: new Set<string>(),
@@ -758,7 +856,8 @@ describe("P0-3, P1-6 & P2-10: Workshop 3D Reference Image, Auto-Grow Textarea, P
     });
 
     // User edits UI controls to COMPLETELY DIFFERENT values before resuming!
-    profileSelect.value = "animated-humanoid";
+    charCatBtn.click();
+    expect(ctrl.getSelectedCategory()).toBe("character");
     promptTextarea.value = "另一个完全不相关的新提示词";
     op3dInput.value = "op-3d-original";
     audioKindSelect.value = "music"; // Changed away from original "sfx"!
@@ -777,8 +876,8 @@ describe("P0-3, P1-6 & P2-10: Workshop 3D Reference Image, Auto-Grow Textarea, P
       waitSeconds: 0,
     });
     expect("assetProfile" in resume3dReq).toBe(false);
-    // Current UI panel select was NOT clobbered, original label was preserved, and preview loaded without auto-adopting!
-    expect(profileSelect.value).toBe("animated-humanoid");
+    // Current UI category selection was NOT clobbered, original label was preserved, and preview loaded without auto-adopting!
+    expect(ctrl.getSelectedCategory()).toBe("character");
     expect(localState.ai3dLastPreview?.title).toBe("古老木宝箱");
     expect(localState.ai3dLastPreview?.operationId).toBe("op-3d-original");
     expect(loadModelIntoInlineViewport).toHaveBeenCalledTimes(1);
