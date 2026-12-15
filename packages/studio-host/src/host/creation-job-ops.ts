@@ -1,4 +1,13 @@
-import { modelScope, stageModelVisible, prepareBlenderSource, mediaPermissionDigest } from "@pressmake/core";
+import {
+  BLENDER_RUNNER_VERSION,
+  DEFAULT_RECIPE_PRESERVE_NODES,
+  checkBlenderPythonScriptSafety,
+  mediaPermissionDigest,
+  modelScope,
+  prepareBlenderSource,
+  resolveBlenderParams,
+  stageModelVisible,
+} from "@pressmake/core";
 import { requiresRealisticLighting, mediaBlocked, type CodingRunResult } from "@pressmake/protocol";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
@@ -15,15 +24,23 @@ import {
 } from "@pressmake/core";
 import {
   AssetsManifestSchema,
+  BlenderLibraryRecipeIdSchema,
+  BlenderLodTargetsSchema,
+  BlenderSourceProvenanceSchema,
   CREATION_HEARTBEAT_MS,
+  DEFAULT_BLENDER_MAX_OUTPUT_BYTES,
   DeepCreationBudgetSchema,
   MAX_BLENDER_OUTPUT_BYTES,
   StageExecutionReceiptSchema,
   assertHonestStageReceipts,
+  isOfflineArtSourcePath,
   truncateCreationDiagnostic,
   canonicalJson,
   defaultDeepCreationBudget,
+  type BlenderAssetJobOrder,
   type BlenderCapabilityReport,
+  type BlenderLibraryRecipeId,
+  type BlenderSourceProvenance,
   type RevisionRecord,
   type PlaytestEvidence,
   BlenderAssetJobReceiptSchema,
@@ -39,6 +56,11 @@ import {
   type VisualCriticDimensionId,
   type VisualReviewDefect,
 } from "@pressmake/protocol";
+import {
+  buildEditableParamsFromLibrary,
+  inferLocal3dCategory,
+  synthesizeEditableScriptParams,
+} from "./local-3d-recipe.js";
 import {
   AssetProductionJobManager,
   type EnvironmentAssetCompiler,
@@ -84,7 +106,22 @@ interface PersistedSlotAdoptionRecord {
   readonly artifactDigestHex: string;
   readonly primaryGlbRelPath: string;
   readonly entries: SlotAdoptionContext["entries"];
+  readonly provenanceRelPath?: string;
+  readonly provenanceSha256Hex?: string;
   readonly adoptedAtIso: string;
+}
+
+interface StagedBlenderSourceContext {
+  readonly order: BlenderAssetJobOrder;
+  readonly scriptSource?: string;
+  readonly originalScriptPath?: string;
+  readonly inputData?: ReadonlyMap<string, Uint8Array>;
+  readonly originalInputs?: Readonly<Record<string, string>>;
+  readonly adoptedParams?: Record<string, unknown>;
+  readonly ignoredParams?: string[];
+  readonly supportedParams?: Record<string, unknown>;
+  readonly policyDigest: string | null;
+  readonly rawHashes?: Readonly<Record<string, string>>;
 }
 
 interface PersistedSlotAdoptionsFile {
@@ -167,7 +204,262 @@ export function createHostEnvironmentAssetCompiler(): EnvironmentAssetCompiler {
 
 const MANIFEST_PATH = "src/assets.manifest.json";
 type AssetSlot = ReturnType<typeof AssetsManifestSchema.parse>["slots"][number];
-type SlotChange = { adopt: SlotAdoptionContext } | { revert: SlotRevertParams };
+type SlotChange =
+  | { adopt: SlotAdoptionContext; blenderSource?: StagedBlenderSourceContext }
+  | { revert: SlotRevertParams };
+
+function sanitizeProvenanceSegment(raw: string, fallback = "asset"): string {
+  const cleaned = raw.replace(/[^a-zA-Z0-9._-]+/g, "-").replace(/^[^a-zA-Z0-9]+/, "").slice(0, 100);
+  return cleaned || fallback;
+}
+
+function extractLibraryRecipeIdFromLicense(license: string): BlenderLibraryRecipeId | undefined {
+  const match = /^pressmake-host-library:([a-z0-9-]+):/.exec(license);
+  if (!match?.[1]) return undefined;
+  const parsed = BlenderLibraryRecipeIdSchema.safeParse(match[1]);
+  return parsed.success ? parsed.data : undefined;
+}
+
+async function writeBlenderSourceProvenance(
+  ctx: OpenProjectSession,
+  workspace: string,
+  adoption: SlotAdoptionContext,
+  slot: AssetSlot | undefined,
+  sourceContext: StagedBlenderSourceContext | undefined,
+  now: string,
+): Promise<{ readonly provenanceRelPath: string; readonly provenanceSha256Hex: string } | null> {
+  if (adoption.track !== "blender-managed" || adoption.blenderReceipt?.status !== "completed") {
+    return null;
+  }
+  const receipt = adoption.blenderReceipt;
+  const primary = adoption.entries.find(e => e.lodTier === "near-0-30m") ?? adoption.entries[0];
+  if (!primary) return null;
+
+  const managerRecord = ctx.assetProductionJobs
+    ?.getPersistedRecords()
+    .find(r => r.jobKey === adoption.jobKey && r.slotId === adoption.slotId);
+  const ops = createRestrictedWorkspaceOps(workspace, { maxFileBytes: MAX_BLENDER_OUTPUT_BYTES });
+  const mode = sourceContext?.order.mode ?? receipt.mode;
+  const recipeId = mode === "parametric-library"
+    ? (sourceContext?.order.recipeId ?? extractLibraryRecipeIdFromLicense(receipt.validation.licenseProvenance))
+    : undefined;
+
+  let scriptSource = sourceContext?.scriptSource;
+  let scriptSourceSha256 = sourceContext?.order.scriptSourceSha256 ?? managerRecord?.assetReceipt?.scriptSourceSha256;
+  const originalScriptPath = sourceContext?.originalScriptPath ?? managerRecord?.sourcePath;
+
+  if (mode === "sandboxed-script" && scriptSource === undefined && originalScriptPath && scriptSourceSha256) {
+    try {
+      const bytes = await ops.readBytes(originalScriptPath, { maxFileBytes: 1024 * 1024 });
+      if (sha256Hex(bytes) === scriptSourceSha256) {
+        const text = bytes.toString("utf8");
+        if (Buffer.from(text, "utf8").equals(bytes)) {
+          scriptSource = text;
+        }
+      }
+    } catch {
+      // Missing or unreadable script path falls through without fabricating source text.
+    }
+  }
+  if (mode === "sandboxed-script" && scriptSource !== undefined) {
+    const actualScriptSha = sha256Hex(Buffer.from(scriptSource, "utf8"));
+    if (scriptSourceSha256 && actualScriptSha !== scriptSourceSha256) {
+      throw new Error("Blender source script SHA-256 mismatch during provenance retention");
+    }
+    scriptSourceSha256 = actualScriptSha;
+    const safety = checkBlenderPythonScriptSafety(scriptSource, scriptSourceSha256);
+    if (!safety.ok) {
+      throw new Error(`Unsafe Blender script rejected during provenance retention: ${safety.violations.join(", ")}`);
+    }
+  }
+
+  const assetId = `blender-${sanitizeProvenanceSegment(adoption.slotId, "slot")}`;
+  const version = `v-${adoption.jobKey.slice(0, 16)}`;
+  const baseDir = `art-source/${assetId}/${version}`;
+  const provenanceRelPath = `${baseDir}/provenance.json`;
+  if (!isOfflineArtSourcePath(provenanceRelPath)) {
+    throw new Error("Blender provenance path must stay inside offline art-source/");
+  }
+
+  let scriptRelPath: string | undefined;
+  if (mode === "sandboxed-script" && scriptSource !== undefined && scriptSourceSha256) {
+    scriptRelPath = `${baseDir}/source.py`;
+    if (!isOfflineArtSourcePath(scriptRelPath)) {
+      throw new Error("Blender source script path must stay inside offline art-source/");
+    }
+    await ops.writeBytes(scriptRelPath, Buffer.from(scriptSource, "utf8"), { maxFileBytes: 1024 * 1024 });
+  }
+
+  const expectedInputHashes =
+    sourceContext?.order.inputAssetHashes ?? managerRecord?.assetReceipt?.inputAssetHashes ?? {};
+  const originalInputs = sourceContext?.originalInputs ?? managerRecord?.sourceInputs ?? {};
+  const inputEntries: BlenderSourceProvenance["inputs"] = [];
+  const inputMap = new Map<string, Uint8Array>();
+  if (sourceContext?.inputData) {
+    for (const [name, data] of sourceContext.inputData.entries()) {
+      inputMap.set(name, data);
+    }
+  } else if (mode === "sandboxed-script") {
+    for (const [name, rel] of Object.entries(originalInputs)) {
+      const expected = expectedInputHashes[name];
+      if (!expected) continue;
+      try {
+        const bytes = await ops.readBytes(rel, { maxFileBytes: 32 * 1024 * 1024 });
+        if (sha256Hex(bytes) === expected) inputMap.set(name, bytes);
+      } catch {
+        // Ignore missing inputs during fallback provenance capture.
+      }
+    }
+  }
+  for (const name of [...inputMap.keys()].sort()) {
+    const bytes = inputMap.get(name)!;
+    const hash = sha256Hex(bytes);
+    const expected = expectedInputHashes[name];
+    if (expected && hash !== expected) {
+      throw new Error(`Blender input SHA-256 mismatch for "${name}" during provenance retention`);
+    }
+    const safeName = sanitizeProvenanceSegment(name, "input");
+    const relPath = `${baseDir}/inputs/${safeName}`;
+    if (!isOfflineArtSourcePath(relPath)) {
+      throw new Error("Blender input provenance path must stay inside offline art-source/");
+    }
+    await ops.writeBytes(relPath, Buffer.from(bytes), { maxFileBytes: 32 * 1024 * 1024 });
+    inputEntries.push({
+      name,
+      relPath,
+      sha256Hex: hash,
+      ...(originalInputs[name] ? { originalPath: normalizePosixRel(originalInputs[name]!) } : {}),
+      bytes: bytes.byteLength,
+    });
+  }
+
+  const rawHashes = sourceContext?.rawHashes ?? managerRecord?.rawHashes ?? {};
+  const resolveRawHash = async (rel: string | undefined): Promise<string | undefined> => {
+    if (!rel) return undefined;
+    const known = rawHashes[rel]?.toLowerCase();
+    if (known && /^[a-f0-9]{64}$/.test(known)) return known;
+    try {
+      const bytes = await ops.readBytes(rel, { maxFileBytes: MAX_BLENDER_OUTPUT_BYTES });
+      return sha256Hex(bytes);
+    } catch {
+      return undefined;
+    }
+  };
+  const [rawGlbSha256Hex, rawBlendSha256Hex] = await Promise.all([
+    resolveRawHash(receipt.rawGlbRelPath),
+    resolveRawHash(receipt.rawBlendRelPath),
+  ]);
+
+  const preserveNodes = [...new Set([
+    ...(recipeId ? DEFAULT_RECIPE_PRESERVE_NODES[recipeId] : []),
+    ...(sourceContext?.order.preserveNodes ?? []),
+    ...receipt.validation.preservedNodeNames,
+  ].map(name => name.trim()).filter(Boolean))];
+
+  const actualParams: Record<string, unknown> = structuredClone(
+    sourceContext?.adoptedParams ??
+    managerRecord?.adoptedParams ??
+    sourceContext?.order.recipeParams ??
+    {},
+  );
+  const supportedParams = sourceContext?.supportedParams ?? managerRecord?.supportedParams;
+  const ignoredParams = sourceContext?.ignoredParams ?? managerRecord?.ignoredParams;
+  const editableParams = mode === "parametric-library" && recipeId
+    ? buildEditableParamsFromLibrary(recipeId, actualParams)
+    : mode === "sandboxed-script" && scriptSource
+      ? synthesizeEditableScriptParams(scriptSource, actualParams)
+      : undefined;
+
+  const category = inferLocal3dCategory({
+    ...(recipeId ? { recipeId } : {}),
+    preserveNodes,
+    slotId: adoption.slotId,
+    ...(slot?.label ? { slotLabel: slot.label } : {}),
+    glbRelPath: primary.glbRelPath,
+  });
+  const lodTargets = BlenderLodTargetsSchema.parse(sourceContext?.order.lodTargets ?? {});
+  const provenance = BlenderSourceProvenanceSchema.parse({
+    schemaVersion: 1,
+    assetId,
+    version,
+    origin: "blender",
+    track: "blender-managed",
+    jobId: adoption.jobId,
+    jobKey: adoption.jobKey,
+    slotId: adoption.slotId,
+    mode,
+    originMode: receipt.originMode,
+    seed: receipt.seed,
+    ...(recipeId ? { recipeId, recipeVersion: BLENDER_RUNNER_VERSION } : {}),
+    ...(scriptRelPath ? { scriptRelPath } : {}),
+    ...(scriptSourceSha256 ? { scriptSourceSha256 } : {}),
+    ...(originalScriptPath ? { originalScriptPath: normalizePosixRel(originalScriptPath) } : {}),
+    params: {
+      actual: actualParams,
+      ...(supportedParams && Object.keys(supportedParams).length > 0 ? { supported: supportedParams } : {}),
+      ...(ignoredParams && ignoredParams.length > 0 ? { ignored: [...ignoredParams] } : {}),
+      ...(editableParams ? { editable: editableParams } : {}),
+    },
+    inputs: inputEntries,
+    preserveNodes,
+    coordinateConvention: {
+      upAxis: "Z",
+      forwardAxis: "-Y",
+      units: "meters",
+      groundedAtZ0: true,
+    },
+    toolVersions: {
+      blenderVersion: receipt.blenderVersion ?? "unknown",
+      optimizerVersion: receipt.optimizerVersion,
+      runnerVersion: primary.provenance.compilerVersion,
+      platform: receipt.platform,
+    },
+    category,
+    purpose: {
+      role: category === "vehicle" ? "vehicle_prop" : category === "character" ? "humanoid_actor" : "environment_prop",
+      profile: category === "vehicle" ? "articulated-vehicle" : category === "character" ? "static-humanoid" : "static",
+      archetype: primary.archetype,
+    },
+    budget: {
+      lod0MaxTris: lodTargets.lod0MaxTris,
+      lod1MaxTris: lodTargets.lod1MaxTris,
+      lod2MaxTris: lodTargets.lod2MaxTris,
+      maxOutputBytes: sourceContext?.order.maxOutputBytes ?? DEFAULT_BLENDER_MAX_OUTPUT_BYTES,
+      preserveArticulatedNodes: lodTargets.preserveArticulatedNodes,
+    },
+    policy: {
+      policyDigest: sourceContext?.policyDigest ?? mediaPermissionDigest(ctx.project.mediaPolicy) ?? null,
+      sandboxMode: receipt.sandboxMode,
+      offlineOnly: sourceContext?.order.offlineOnly ?? true,
+    },
+    source: {
+      licenseProvenance: receipt.validation.licenseProvenance,
+      originMode: receipt.originMode,
+    },
+    artifacts: {
+      primaryGlbRelPath: primary.glbRelPath,
+      primaryGlbSha256Hex: primary.glbSha256Hex.toLowerCase(),
+      ...(receipt.rawGlbRelPath && rawGlbSha256Hex
+        ? { rawGlbRelPath: receipt.rawGlbRelPath, rawGlbSha256Hex } : {}),
+      ...(receipt.rawBlendRelPath && rawBlendSha256Hex
+        ? { rawBlendRelPath: receipt.rawBlendRelPath, rawBlendSha256Hex } : {}),
+      lodEntries: adoption.entries.map(entry => ({
+        lodTier: entry.lodTier,
+        glbRelPath: entry.glbRelPath,
+        glbSha256Hex: entry.glbSha256Hex.toLowerCase(),
+        triangleCount: entry.triangleCount,
+        materialCount: entry.materialCount,
+      })),
+      artifactDigestHex: adoption.artifactDigestHex.toLowerCase(),
+    },
+    createdAtIso: receipt.completedAtIso || now,
+  });
+
+  const provenanceBytes = Buffer.from(`${JSON.stringify(provenance, null, 2)}\n`, "utf8");
+  const provenanceSha256Hex = sha256Hex(provenanceBytes);
+  await ops.writeBytes(provenanceRelPath, provenanceBytes, { maxFileBytes: 1024 * 1024 });
+  return { provenanceRelPath, provenanceSha256Hex };
+}
 
 function slotGuard(host: StudioHostOpsContext, ctx: OpenProjectSession,
   request: Pick<SlotAdoptionContext, "workerEpoch" | "expectedCasVersion">, owner?: string) {
@@ -229,14 +521,40 @@ async function applySlotChange(ctx: OpenProjectSession, workspace: string, chang
     const primary = adoption.entries.find(e => e.lodTier === "near-0-30m") ?? adoption.entries[0];
     if (!primary) throw new Error("Asset has no verified GLB");
     await copySlotFiles(manager.candidateDir, workspace, adoption);
+    const provenance = await writeBlenderSourceProvenance(
+      ctx,
+      workspace,
+      adoption,
+      slot,
+      change.blenderSource,
+      now,
+    );
     const adoptedPath = primary.glbRelPath;
     const adoptedHash = primary.glbSha256Hex;
     slots[slotId] = {
       slotId, jobId: adoption.jobId, jobKey: adoption.jobKey, track: adoption.track,
       outputRelDir: adoption.outputRelDir, artifactDigestHex: adoption.artifactDigestHex,
-      primaryGlbRelPath: adoptedPath, entries: adoption.entries, adoptedAtIso: now,
+      primaryGlbRelPath: adoptedPath, entries: adoption.entries,
+      ...(provenance ? {
+        provenanceRelPath: provenance.provenanceRelPath,
+        provenanceSha256Hex: provenance.provenanceSha256Hex,
+      } : {}),
+      adoptedAtIso: now,
     };
-    if (slot) updated = { ...slot, adoptedPath, adoptedHash };
+    if (slot) {
+      updated = adoption.track === "blender-managed"
+        ? {
+            ...slot,
+            adoptedPath,
+            adoptedHash,
+            provenance: {
+              source: "procedural",
+              license: adoption.blenderReceipt?.validation.licenseProvenance ?? "pressmake-blender-local",
+              provider: "blender",
+            },
+          }
+        : { ...slot, adoptedPath, adoptedHash };
+    }
     token = `rb_${randomUUID()}`;
     history.rollbacks[token] = {
       projectId: ctx.project.projectId, baseCasVersion: adoption.expectedCasVersion,
@@ -722,6 +1040,13 @@ export async function preservesBlenderAdoption(ctx: OpenProjectSession, sourceRe
         continue;
       }
       if (canonicalJson(candidate) !== canonicalJson(slot)) return false;
+      if (slot.provenanceRelPath && slot.provenanceSha256Hex) {
+        const provSource = files.files.find(file => file.path === slot.provenanceRelPath);
+        if (!provSource || provSource.sha256Hex !== slot.provenanceSha256Hex ||
+            sha256Hex(await tracked.readBytes(slot.provenanceRelPath)) !== provSource.sha256Hex) {
+          return false;
+        }
+      }
       for (const lod of slot.entries) {
         const source = files.files.find(file => file.path === lod.glbRelPath);
         if (!source || source.sha256Hex !== lod.glbSha256Hex ||
@@ -819,7 +1144,13 @@ export function createStagedAssetProducer(params: {
   signal?: AbortSignal;
 }) {
   const { host, ctx, workerEpoch, expectedCasVersion, attemptId, ownsCandidate } = params;
-  const staged = new Map<string, { jobKey: string; token: string; blenderJobReceipts: readonly string[] }>();
+  const staged = new Map<string, {
+    jobKey: string;
+    token: string;
+    blenderJobReceipts: readonly string[];
+    provenanceRelPath?: string;
+    provenanceSha256Hex?: string;
+  }>();
   const sessionId = ctx.projectSessionId;
   const projectId = ctx.project.projectId;
   const latest = new Map<string, symbol>();
@@ -850,12 +1181,40 @@ export function createStagedAssetProducer(params: {
     // The durable job manager lives in the project. Resolve mutable input paths in the
     // leased workspace and give it only the exact, digest-bound bytes for this invocation.
     let pinned: AssetProductionJobSpec & { inputData?: ReadonlyMap<string, Uint8Array> } = spec;
-    if (spec.track === "blender-managed" && (spec.scriptPath || spec.inputs)) {
-      const prepared = await prepareBlenderSource(spec.order, { ...spec, workspaceDir: workspace,
-        ...(params.signal ? { signal: params.signal } : {}) });
-      pinned = { track: spec.track, jobId: spec.jobId, order: prepared.order,
-        ...(prepared.scriptSource === undefined ? {} : { scriptSource: prepared.scriptSource }),
-        ...(prepared.data.size ? { inputData: prepared.data } : {}) };
+    let blenderSourceBase: Omit<StagedBlenderSourceContext, "rawHashes"> | undefined;
+    if (spec.track === "blender-managed") {
+      if (spec.scriptPath || spec.inputs) {
+        const prepared = await prepareBlenderSource(spec.order, { ...spec, workspaceDir: workspace,
+          ...(params.signal ? { signal: params.signal } : {}) });
+        pinned = { track: spec.track, jobId: spec.jobId, order: prepared.order,
+          ...(prepared.scriptSource === undefined ? {} : { scriptSource: prepared.scriptSource }),
+          ...(prepared.data.size ? { inputData: prepared.data } : {}) };
+        blenderSourceBase = {
+          order: structuredClone(prepared.order),
+          ...(prepared.scriptSource === undefined ? {} : { scriptSource: prepared.scriptSource }),
+          ...(spec.scriptPath ? { originalScriptPath: spec.scriptPath } : {}),
+          ...(prepared.data.size ? { inputData: new Map(prepared.data) } : {}),
+          ...(spec.inputs ? { originalInputs: { ...spec.inputs } } : {}),
+          adoptedParams: structuredClone(prepared.adoptedParams),
+          ignoredParams: [...prepared.ignoredParams],
+          supportedParams: structuredClone(prepared.supportedParams),
+          policyDigest: policy ?? null,
+        };
+      } else {
+        const effectiveOrder: BlenderAssetJobOrder = structuredClone(spec.order);
+        if (spec.params) {
+          effectiveOrder.recipeParams = { ...effectiveOrder.recipeParams, ...spec.params };
+        }
+        const resolvedParams = resolveBlenderParams(effectiveOrder);
+        blenderSourceBase = {
+          order: effectiveOrder,
+          ...(spec.scriptSource === undefined ? {} : { scriptSource: spec.scriptSource }),
+          adoptedParams: structuredClone(resolvedParams.adoptedParams),
+          ignoredParams: [...resolvedParams.ignoredParams],
+          supportedParams: structuredClone(resolvedParams.supportedParams),
+          policyDigest: policy ?? null,
+        };
+      }
     }
     assertCurrent();
     const batch = await jobs.runBatch([pinned], {
@@ -874,6 +1233,15 @@ export function createStagedAssetProducer(params: {
       ...(blenderReceipt ? { blenderReceipt } : {}),
       ...(environmentReceipt ? { environmentReceipt } : {}),
     };
+    const blenderSource: StagedBlenderSourceContext | undefined = blenderSourceBase
+      ? {
+          ...blenderSourceBase,
+          ...(job.adoptedParams ? { adoptedParams: structuredClone(job.adoptedParams) } : {}),
+          ...(job.ignoredParams ? { ignoredParams: [...job.ignoredParams] } : {}),
+          ...(job.supportedParams ? { supportedParams: structuredClone(job.supportedParams) } : {}),
+          ...(job.rawHashes ? { rawHashes: { ...job.rawHashes } } : {}),
+        }
+      : undefined;
     await withExclusiveWorkspaceLock(ctx.store.locksDir, ctx.canonicalWorkspaceDir, async () => {
       assertCurrent();
       if (job.slotId !== slot || job.track !== spec.track || job.baseline?.workerEpoch !== workerEpoch ||
@@ -886,7 +1254,14 @@ export function createStagedAssetProducer(params: {
       }
       const isolated = await ctx.store.createIsolatedStagingFromSourceRev(before, params.signal ? { signal: params.signal } : {});
       try {
-        const token = await applySlotChange(ctx, isolated.stagingWorkspace, { adopt: structuredClone(adopt) });
+        const token = await applySlotChange(ctx, isolated.stagingWorkspace, {
+          adopt: structuredClone(adopt),
+          ...(blenderSource ? { blenderSource } : {}),
+        });
+        const stagedAdoptions = await readJsonFileOrNull<PersistedSlotAdoptionsFile>(
+          await resolveWorkspacePath(isolated.stagingWorkspace, SLOT_ADOPTIONS_REL_PATH, { allowMissingLeaf: true }),
+        );
+        const stagedSlot = stagedAdoptions?.slots[job.slotId];
         const after = (await ctx.store.snapshotSource(isolated.stagingWorkspace, params.signal)).sourceRev;
         await ctx.store.restoreSource(after, workspace, {
           expectedDisplacedSourceRev: before, assertCurrent,
@@ -895,7 +1270,13 @@ export function createStagedAssetProducer(params: {
             assertCurrent();
           },
         });
-        staged.set(job.slotId, { jobKey: job.jobKey, token, blenderJobReceipts: [...job.blenderJobReceipts] });
+        staged.set(job.slotId, {
+          jobKey: job.jobKey,
+          token,
+          blenderJobReceipts: [...job.blenderJobReceipts],
+          ...(stagedSlot?.provenanceRelPath ? { provenanceRelPath: stagedSlot.provenanceRelPath } : {}),
+          ...(stagedSlot?.provenanceSha256Hex ? { provenanceSha256Hex: stagedSlot.provenanceSha256Hex } : {}),
+        });
       } finally {
         await isolated.cleanup();
       }
@@ -908,12 +1289,19 @@ export function createStagedAssetProducer(params: {
     const tracked = createRestrictedWorkspaceOps(workspace, { maxFileBytes: MAX_BLENDER_OUTPUT_BYTES });
     const { slots } = JSON.parse(await tracked.readText(SLOT_ADOPTIONS_REL_PATH)) as PersistedSlotAdoptionsFile;
     const records = ctx.assetProductionJobs!.getPersistedRecords();
-    for (const [slot, { jobKey }] of staged) {
+    for (const [slot, { jobKey, provenanceRelPath, provenanceSha256Hex }] of staged) {
       const job = records.find(record => record.jobKey === jobKey && record.slotId === slot);
       if (!job || !matchesSlot(slots[slot], job)) throw new Error(`Staged asset slot changed: ${slot}`);
       for (const lod of job.entries) {
         if (sha256Hex(await tracked.readBytes(lod.glbRelPath)) !== lod.glbSha256Hex) {
           throw new Error(`Staged asset digest changed: ${lod.glbRelPath}`);
+        }
+      }
+      if (provenanceRelPath && provenanceSha256Hex) {
+        if (slots[slot]?.provenanceRelPath !== provenanceRelPath ||
+            slots[slot]?.provenanceSha256Hex !== provenanceSha256Hex ||
+            sha256Hex(await tracked.readBytes(provenanceRelPath)) !== provenanceSha256Hex) {
+          throw new Error(`Staged asset provenance changed: ${slot}`);
         }
       }
     }
@@ -924,10 +1312,15 @@ export function createStagedAssetProducer(params: {
     const bytes = await ctx.store.readSourceFile(revision.sourceRev, SLOT_ADOPTIONS_REL_PATH);
     const adopted: PersistedSlotAdoptionsFile | null = bytes ? JSON.parse(bytes.toString()) : null;
     const source = await ctx.store.openSourceSnapshot(revision.sourceRev);
-    for (const [slot, { jobKey, token, blenderJobReceipts }] of staged) {
+    for (const [slot, { jobKey, token, blenderJobReceipts, provenanceRelPath, provenanceSha256Hex }] of staged) {
       const published = adopted?.slots[slot];
       const job = ctx.assetProductionJobs?.getPersistedRecords().find(r => r.jobKey === jobKey && r.slotId === slot);
-      if (stillPublished() && job?.artifactDigestHex && matchesSlot(published, job) &&
+      const provenanceMatches = !provenanceRelPath || !provenanceSha256Hex || (
+        published?.provenanceRelPath === provenanceRelPath &&
+        published?.provenanceSha256Hex === provenanceSha256Hex &&
+        source.files.some(f => f.path === provenanceRelPath && f.sha256Hex === provenanceSha256Hex)
+      );
+      if (stillPublished() && job?.artifactDigestHex && matchesSlot(published, job) && provenanceMatches &&
           job.entries.every(lod => source.files.some(f => f.path === lod.glbRelPath && f.sha256Hex === lod.glbSha256Hex))) {
         await ctx.assetProductionJobs!.confirmStagedAdoption(jobKey, token, casVersion);
         for (const key of blenderJobReceipts) {

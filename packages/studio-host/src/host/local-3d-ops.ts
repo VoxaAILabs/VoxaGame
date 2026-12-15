@@ -1,29 +1,116 @@
-import { randomInt, randomUUID } from "node:crypto";
+import { randomBytes, randomInt, randomUUID } from "node:crypto";
 import { lstat, mkdir, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import {
-  BlenderAssetJobOrderSchema, DEFAULT_BLENDER_MAX_OUTPUT_BYTES, DEFAULT_BLENDER_WALL_CLOCK_SEC,
+  AssetsManifestSchema,
+  BlenderAssetJobOrderSchema, BlenderAssetJobReceiptSchema, BlenderLibraryRecipeIdSchema,
+  BlenderSourceProvenanceSchema,
+  DEFAULT_BLENDER_MAX_OUTPUT_BYTES, DEFAULT_BLENDER_WALL_CLOCK_SEC,
   canRunBlenderJobMode, canonicalJson, isOfflineArtSourcePath, mediaBlocked,
-  type AdoptLocal3dRequest, type AdoptLocal3dResult, type BlenderCapabilityReport,
+  type AdoptLocal3dRequest, type AdoptLocal3dResult, type BlenderAssetJobReceipt,
+  type BlenderCapabilityReport, type BlenderLibraryRecipeId,
   type CancelLocal3dRequest, type DiscardLocal3dRequest, type Local3dCapabilities, type Local3dCandidate,
-  type Local3dModel, type Local3dProgress, type Local3dWorkerStart, type ReadLocal3dRequest,
+  type Local3dModel, type Local3dOriginalResult, type Local3dProgress, type Local3dRootTarget,
+  type Local3dWorkerStart, type ModelSourceOrigin, type ModelSourceReasonCode,
+  type ReadLocal3dOriginalRequest, type ReadLocal3dRequest,
+  type ResolveModelSourceRequest, type ResolveModelSourceResult,
   type StartLocal3dResult, type UserPromptImageAttachment,
 } from "@pressmake/protocol";
 import { sha256Hex } from "@pressmake/protocol/node";
 import {
+  assertNoSymlinkPath,
   createRestrictedWorkspaceOps, createTempWorkspace, mediaPermissionDigest, openSourceSnapshotForCommit,
-  prepareLocal3dReference, resolveHealthyTempDir,
+  prepareLocal3dReference, readRegularFileBounded, resolveHealthyTempDir,
+  validateActorContractFile, type ActorContractFile,
 } from "@pressmake/core";
 import type { OpenProjectSession, StudioHostOpsContext, StudioHostOptions } from "./types.js";
 import { runVerifiedAssetWriteOp } from "./asset-ops.js";
 import {
-  checkReceipt, GLB_LIMIT, inspectCandidate, override, parseModel, Repairable, RESPONSE_LIMIT, savedRecipe,
-  systemPrompt, triangles, type Recipe, type ModelOutput,
+  applyParamOverridesToLibraryParams, buildEditableParamsFromLibrary,
+  checkReceipt, GLB_LIMIT, inferLocal3dCategory, inspectCandidate, isWorkshopScriptCompatible,
+  override, parseModel, Repairable, RESPONSE_LIMIT, savedLibraryRecipe, savedRecipe,
+  synthesizeEditableScriptParams, systemPrompt, triangles,
+  type EditableRecipe, type ModelOutput,
 } from "./local-3d-recipe.js";
 
 const unavailable: Local3dModel = { modelDataLocality: "unknown", supportsInlineImages: false };
 type Identity = Pick<Local3dWorkerStart, "projectId" | "sessionId">;
 type Stage = Local3dProgress["stage"];
+
+const SLOT_ADOPTIONS_REL_PATH = "assets/slot-adoptions.json";
+const ASSET_PRODUCTION_JOBS_REL_PATH = ".pressmake/asset-production-jobs.json";
+const MANIFEST_REL_PATH = "src/assets.manifest.json";
+const LOCAL_WORKSHOP_MODEL_RE = /^assets\/models\/(local-[a-f0-9]{32})-v1\.glb$/;
+const MAX_SOURCE_REFS = 128;
+const SOURCE_REF_TTL_MS = 30 * 60_000;
+
+interface SlotAdoptionRecordView {
+  readonly slotId: string;
+  readonly jobId: string;
+  readonly jobKey: string;
+  readonly track: string;
+  readonly outputRelDir: string;
+  readonly artifactDigestHex: string;
+  readonly primaryGlbRelPath: string;
+  readonly entries: ReadonlyArray<{
+    readonly slotId?: string;
+    readonly lodTier: string;
+    readonly glbRelPath: string;
+    readonly glbSha256Hex: string;
+  }>;
+  readonly provenanceRelPath?: string;
+  readonly provenanceSha256Hex?: string;
+}
+
+interface PersistedJobRecordView {
+  readonly jobKey: string;
+  readonly jobId: string;
+  readonly slotId: string;
+  readonly track: string;
+  readonly outputRelDir: string;
+  readonly artifactDigestHex?: string;
+  readonly entries: ReadonlyArray<{
+    readonly slotId?: string;
+    readonly lodTier: string;
+    readonly glbRelPath: string;
+    readonly glbSha256Hex: string;
+  }>;
+  readonly adopted?: boolean;
+  readonly adoptedCasVersion?: number;
+  readonly blenderReceipt?: BlenderAssetJobReceipt;
+  readonly sourcePath?: string;
+  readonly sourceInputs?: Record<string, string>;
+  readonly rawHashes?: Record<string, string>;
+  readonly adoptedParams?: Record<string, unknown>;
+  readonly assetReceipt?: {
+    readonly scriptSourceSha256?: string;
+    readonly inputAssetHashes?: Record<string, string>;
+  };
+}
+
+type IssuedSourceRef = {
+  readonly token: string;
+  readonly projectId: string;
+  readonly sessionId: string;
+  readonly ctx: OpenProjectSession;
+  readonly epoch: number;
+  readonly sourceRev: string;
+  readonly targetRelPath: string;
+  readonly targetGlbSha256: string;
+  readonly recipeDigest: string;
+  readonly policyDigest: string;
+  readonly editKind: "script_refine" | "params_only";
+  readonly category: StartLocal3dRequestCategory;
+  readonly slotIds: readonly string[];
+  readonly canReplaceSlot: boolean;
+  readonly recipe: EditableRecipe;
+  readonly sourceFiles: ReadonlyArray<{ readonly relPath: string; readonly sha256Hex: string }>;
+  readonly issuedAt: number;
+  readonly expiresAt: number;
+};
+
+type StartLocal3dRequestCategory = Local3dWorkerStart["category"];
+
 type Job = {
   ctx: OpenProjectSession;
   request: Local3dWorkerStart;
@@ -40,10 +127,13 @@ type Job = {
   refs: number;
   bytes: number;
   root?: string;
-  recipe?: Recipe;
+  recipe?: EditableRecipe;
   parent?: Job;
   parentHash?: string;
   snapshotHash?: string;
+  sourceRef?: IssuedSourceRef;
+  rootTarget?: Local3dRootTarget;
+  rootSlotIds?: readonly string[];
   previewed?: boolean;
   adopting?: boolean;
   conflicted?: boolean;
@@ -104,20 +194,118 @@ async function reapOrphans() {
   }
 }
 
-function baseline(ctx: OpenProjectSession, req: Pick<Local3dWorkerStart, "slotContext" | "referenceImage">,
-  inheritedReference = false) {
+function baseline(
+  ctx: OpenProjectSession,
+  req: Pick<Local3dWorkerStart, "slotContext" | "referenceImage">,
+  inheritedReference = false,
+  extraSlotIds: readonly string[] = [],
+) {
   const project = ctx.ledger.getProject(ctx.project.projectId);
   const sync = ctx.ledger.getProjectSyncState(ctx.project.projectId);
   if (!project || !sync) throw new Error("MISSING_PROJECT");
-  const scope = { slot: req.slotContext?.slotId };
+  const slotIds = [...new Set([req.slotContext?.slotId, ...extraSlotIds].filter((s): s is string => Boolean(s)))];
+  const scopes = slotIds.length > 0 ? slotIds.map(slot => ({ slot })) : [{}];
   const policies = [project.mediaPolicy, ctx.project.mediaPolicy];
-  if (policies.some(p => mediaBlocked(p, "local", scope) ||
-    ((inheritedReference || req.referenceImage) && (mediaBlocked(p, "reference", scope) || mediaBlocked(p, "user", scope))))) {
-    throw new Error("POLICY_BLOCKED");
+  for (const scope of scopes) {
+    if (policies.some(p => mediaBlocked(p, "local", scope) ||
+      ((inheritedReference || req.referenceImage) && (mediaBlocked(p, "reference", scope) || mediaBlocked(p, "user", scope))))) {
+      throw new Error("POLICY_BLOCKED");
+    }
   }
   const sourceRev = sync.previewRev === null ? sync.baselineSourceRev :
     ctx.ledger.getRevision(ctx.project.projectId, sync.previewRev)?.sourceRev ?? null;
   return { sync, sourceRev, policy: JSON.stringify(policies.map(p => mediaPermissionDigest(p) ?? null)) };
+}
+
+function extractLibraryRecipeIdFromLicense(license: string): BlenderLibraryRecipeId | undefined {
+  const match = /^pressmake-host-library:([a-z0-9-]+):/.exec(license);
+  if (!match?.[1]) return undefined;
+  const parsed = BlenderLibraryRecipeIdSchema.safeParse(match[1]);
+  return parsed.success ? parsed.data : undefined;
+}
+
+function matchesAdoptedJobSlot(slot: SlotAdoptionRecordView | undefined, job: PersistedJobRecordView): boolean {
+  const primary = job.entries.find(e => e.lodTier === "near-0-30m") ?? job.entries[0];
+  return Boolean(
+    slot && primary &&
+    slot.jobId === job.jobId &&
+    slot.outputRelDir === job.outputRelDir &&
+    Array.isArray(slot.entries) &&
+    slot.slotId === job.slotId &&
+    slot.track === job.track &&
+    slot.jobKey === job.jobKey &&
+    slot.artifactDigestHex === job.artifactDigestHex &&
+    slot.primaryGlbRelPath === primary.glbRelPath &&
+    canonicalJson(slot.entries) === canonicalJson(job.entries),
+  );
+}
+
+async function readPersistedAssetJobsReadOnly(ctx: OpenProjectSession): Promise<PersistedJobRecordView[]> {
+  if (ctx.assetProductionJobs) {
+    return ctx.assetProductionJobs.getPersistedRecords() as unknown as PersistedJobRecordView[];
+  }
+  const filePath = path.join(ctx.canonicalWorkspaceDir, ASSET_PRODUCTION_JOBS_REL_PATH);
+  try {
+    await assertNoSymlinkPath(filePath, { leaf: "file", allowMissing: true });
+    const raw = await readRegularFileBounded(filePath, 8 * 1024 * 1024);
+    const parsed = JSON.parse(raw.toString("utf8")) as { schemaVersion?: unknown; jobs?: Record<string, unknown> } | null;
+    if (!parsed || parsed.schemaVersion !== 1 || !parsed.jobs || typeof parsed.jobs !== "object") return [];
+    const out: PersistedJobRecordView[] = [];
+    for (const item of Object.values(parsed.jobs)) {
+      if (!item || typeof item !== "object") continue;
+      const rec = item as Record<string, unknown>;
+      if (typeof rec.jobKey !== "string" || typeof rec.jobId !== "string" || typeof rec.slotId !== "string" ||
+          typeof rec.track !== "string" || typeof rec.outputRelDir !== "string" || !Array.isArray(rec.entries)) {
+        continue;
+      }
+      const receiptParse = rec.blenderReceipt !== undefined
+        ? BlenderAssetJobReceiptSchema.safeParse(rec.blenderReceipt)
+        : null;
+      out.push({
+        jobKey: rec.jobKey,
+        jobId: rec.jobId,
+        slotId: rec.slotId,
+        track: rec.track,
+        outputRelDir: rec.outputRelDir,
+        ...(typeof rec.artifactDigestHex === "string" ? { artifactDigestHex: rec.artifactDigestHex } : {}),
+        entries: rec.entries as PersistedJobRecordView["entries"],
+        adopted: rec.adopted === true,
+        ...(typeof rec.adoptedCasVersion === "number" ? { adoptedCasVersion: rec.adoptedCasVersion } : {}),
+        ...(receiptParse?.success ? { blenderReceipt: receiptParse.data } : {}),
+        ...(typeof rec.sourcePath === "string" ? { sourcePath: rec.sourcePath } : {}),
+        ...(rec.sourceInputs && typeof rec.sourceInputs === "object"
+          ? { sourceInputs: rec.sourceInputs as Record<string, string> } : {}),
+        ...(rec.rawHashes && typeof rec.rawHashes === "object"
+          ? { rawHashes: rec.rawHashes as Record<string, string> } : {}),
+        ...(rec.adoptedParams && typeof rec.adoptedParams === "object"
+          ? { adoptedParams: rec.adoptedParams as Record<string, unknown> } : {}),
+        ...(rec.assetReceipt && typeof rec.assetReceipt === "object"
+          ? { assetReceipt: rec.assetReceipt as NonNullable<PersistedJobRecordView["assetReceipt"]> } : {}),
+      });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+function classifyCloudProvider(providerId: string): { origin: "voxa3d" | "cloud"; providerName: string } {
+  const trimmed = providerId.trim();
+  if (/^voxa(?:[-_ ]?3d)?$/i.test(trimmed)) {
+    return { origin: "voxa3d", providerName: "Voxa3D" };
+  }
+  return { origin: "cloud", providerName: trimmed };
+}
+
+function creditsHasBlendOrigin(creditsText: string | null, relPath: string): boolean {
+  if (!creditsText) return false;
+  const targetCell = `\`${relPath}\``;
+  for (const line of creditsText.split(/\r?\n/)) {
+    if (line.includes(targetCell) && /`blend:[^`]+`/.test(line)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 async function readParent(ctx: OpenProjectSession, sourceRev: string | null, rel: string, signal: AbortSignal) {
@@ -138,12 +326,14 @@ async function readParent(ctx: OpenProjectSession, sourceRev: string | null, rel
   if (!script || !json || !glb) throw new Error("MISSING_RECIPE");
   const metadata = savedRecipe.parse(JSON.parse(json.toString()));
   if (sha256Hex(script) !== metadata.scriptHash || sha256Hex(glb) !== metadata.glbHash) throw new Error("PARENT_CONFLICT");
-  return { recipe: { ...metadata, script: script.toString() }, glb };
+  const recipe: EditableRecipe = { kind: "script", ...metadata, script: script.toString() };
+  return { recipe, glb };
 }
 
 export class Local3dOps {
   private readonly jobs = new Map<string, Job>();
   private readonly seen = new Map<string, string>();
+  private readonly sourceRefs = new Map<string, IssuedSourceRef>();
   private timer?: NodeJS.Timeout;
   private readonly cleanup = new Set<Promise<void>>();
   constructor(private readonly host: StudioHostOpsContext,
@@ -166,7 +356,7 @@ export class Local3dOps {
   private check(job: Job, signal = job.controller.signal) {
     signal.throwIfAborted();
     const ctx = this.project(job.state);
-    const latest = baseline(ctx, job.request, job.inheritedReference);
+    const latest = baseline(ctx, job.request, job.inheritedReference, job.rootSlotIds);
     if (ctx !== job.ctx || latest.sync.workerEpoch !== job.epoch) throw new Error("SESSION_CHANGED");
     if (latest.policy !== job.policy) throw new Error("POLICY_CHANGED");
     return latest;
@@ -183,6 +373,82 @@ export class Local3dOps {
   private async probe(signal?: AbortSignal) {
     return this.host.blenderExecutor?.probeCapabilities({ verifySandbox: true, ...(signal ? { signal } : {}) })
       .catch(() => undefined);
+  }
+
+  private sweepSourceRefs() {
+    const now = Date.now();
+    for (const [token, entry] of this.sourceRefs) {
+      if (entry.expiresAt <= now) this.sourceRefs.delete(token);
+    }
+    if (this.sourceRefs.size > MAX_SOURCE_REFS) {
+      const oldest = [...this.sourceRefs.values()].sort((a, b) => a.issuedAt - b.issuedAt);
+      for (const entry of oldest.slice(0, this.sourceRefs.size - MAX_SOURCE_REFS)) {
+        this.sourceRefs.delete(entry.token);
+      }
+    }
+  }
+
+  private issueSourceRef(input: Omit<IssuedSourceRef, "token" | "recipeDigest" | "issuedAt" | "expiresAt">): IssuedSourceRef {
+    this.sweepSourceRefs();
+    const now = Date.now();
+    const token = "sr_" + randomBytes(24).toString("base64url");
+    const recipeDigest = sha256Hex(canonicalJson({
+      editKind: input.editKind,
+      category: input.category,
+      targetRelPath: input.targetRelPath,
+      targetGlbSha256: input.targetGlbSha256,
+      sourceFiles: input.sourceFiles,
+      recipeKind: input.recipe.kind,
+      seed: input.recipe.seed,
+      preserveNodes: input.recipe.preserveNodes,
+      ...(input.recipe.kind === "script"
+        ? { scriptHash: input.recipe.scriptHash, params: input.recipe.params ?? null }
+        : { recipeId: input.recipe.recipeId, rawRecipeParams: input.recipe.rawRecipeParams }),
+    }));
+    const entry: IssuedSourceRef = {
+      ...input,
+      token,
+      recipeDigest,
+      issuedAt: now,
+      expiresAt: now + SOURCE_REF_TTL_MS,
+    };
+    this.sourceRefs.set(token, entry);
+    return entry;
+  }
+
+  private async verifySourceRefFiles(
+    ctx: OpenProjectSession,
+    sourceRev: string,
+    ref: IssuedSourceRef,
+    signal: AbortSignal,
+  ): Promise<Buffer> {
+    const snapshot = await ctx.store.openSourceSnapshot(sourceRev);
+    const diskOps = createRestrictedWorkspaceOps(ctx.canonicalWorkspaceDir, { maxFileBytes: GLB_LIMIT });
+    let targetGlbBytes: Buffer | null = null;
+    for (const file of ref.sourceFiles) {
+      signal.throwIfAborted();
+      const snapEntry = snapshot.files.find(f => f.path === file.relPath);
+      if (!snapEntry || snapEntry.sha256Hex !== file.sha256Hex) {
+        throw new Error("PARENT_CONFLICT");
+      }
+      let diskBytes: Buffer;
+      try {
+        diskBytes = await diskOps.readBytes(file.relPath, { maxFileBytes: GLB_LIMIT, signal });
+      } catch {
+        throw new Error("PARENT_CONFLICT");
+      }
+      if (sha256Hex(diskBytes) !== file.sha256Hex) {
+        throw new Error("PARENT_CONFLICT");
+      }
+      if (file.relPath === ref.targetRelPath) {
+        targetGlbBytes = await snapshot.readFile(file.relPath, GLB_LIMIT);
+      }
+    }
+    signal.throwIfAborted();
+    if (!targetGlbBytes || sha256Hex(targetGlbBytes) !== ref.targetGlbSha256) {
+      throw new Error("PARENT_CONFLICT");
+    }
+    return targetGlbBytes;
   }
 
   checkReference(req: Identity & Pick<Local3dWorkerStart, "slotContext">) {
@@ -202,6 +468,784 @@ export class Local3dOps {
     return local3dCapabilities(report, this.host.codingSessionFactory && model || unavailable, blocked);
   }
 
+  async resolveModelSource(req: ResolveModelSourceRequest): Promise<ResolveModelSourceResult> {
+    const ctx = this.project(req);
+    const relPath = req.relPath;
+    const sync = ctx.ledger.getProjectSyncState(ctx.project.projectId);
+    const projectRow = ctx.ledger.getProject(ctx.project.projectId);
+    if (!sync || !projectRow) throw new Error("MISSING_PROJECT");
+    const currentSourceRev = sync.previewRev === null
+      ? sync.baselineSourceRev
+      : ctx.ledger.getRevision(ctx.project.projectId, sync.previewRev)?.sourceRev ?? null;
+    if (!currentSourceRev) {
+      return {
+        relPath, sourceRev: null, origin: "unknown", editKind: "none",
+        slotIds: [], canReplaceSlot: false, reasonCode: "missing_file",
+      };
+    }
+    if (req.sourceRev && req.sourceRev !== currentSourceRev) {
+      return {
+        relPath, sourceRev: currentSourceRev, origin: "unknown", editKind: "none",
+        slotIds: [], canReplaceSlot: false, reasonCode: "snapshot_disk_mismatch",
+      };
+    }
+    const snapshot = await ctx.store.openSourceSnapshot(currentSourceRev);
+    const diskOps = createRestrictedWorkspaceOps(ctx.canonicalWorkspaceDir, { maxFileBytes: GLB_LIMIT });
+    let diskBytes: Buffer;
+    try {
+      diskBytes = await diskOps.readBytes(relPath, { maxFileBytes: GLB_LIMIT });
+    } catch {
+      return {
+        relPath, sourceRev: currentSourceRev, origin: "unknown", editKind: "none",
+        slotIds: [], canReplaceSlot: false, reasonCode: "missing_file",
+      };
+    }
+    const diskSha256 = sha256Hex(diskBytes);
+    const snapEntry = snapshot.files.find(f => f.path === relPath);
+    if (!snapEntry || snapEntry.sha256Hex !== diskSha256) {
+      return {
+        relPath, sourceRev: currentSourceRev, glbSha256: diskSha256,
+        origin: "unknown", editKind: "visual_remake_only",
+        slotIds: [], canReplaceSlot: false, reasonCode: "snapshot_disk_mismatch",
+      };
+    }
+    const targetGlbSha256 = diskSha256;
+
+    const readVerifiedSnapFile = async (fileRel: string, limit: number): Promise<{
+      readonly bytes: Buffer;
+      readonly sha256Hex: string;
+      readonly tamperedOnDisk: boolean;
+    } | null> => {
+      const entry = snapshot.files.find(f => f.path === fileRel);
+      if (!entry) return null;
+      const snapBytes = await snapshot.readFile(fileRel, limit);
+      if (!snapBytes || sha256Hex(snapBytes) !== entry.sha256Hex) return null;
+      let tamperedOnDisk = false;
+      try {
+        const disk = await diskOps.readBytes(fileRel, { maxFileBytes: limit });
+        if (sha256Hex(disk) !== entry.sha256Hex) tamperedOnDisk = true;
+      } catch {
+        tamperedOnDisk = true;
+      }
+      return { bytes: snapBytes, sha256Hex: entry.sha256Hex, tamperedOnDisk };
+    };
+
+    const manifestFile = await readVerifiedSnapFile(MANIFEST_REL_PATH, 4 * 1024 * 1024);
+    const manifestParsed = manifestFile
+      ? (() => {
+          try { return AssetsManifestSchema.safeParse(JSON.parse(manifestFile.bytes.toString("utf8"))); }
+          catch { return null; }
+        })()
+      : null;
+    const manifest = manifestParsed?.success ? manifestParsed.data : null;
+
+    const slotAdoptionsFile = await readVerifiedSnapFile(SLOT_ADOPTIONS_REL_PATH, 4 * 1024 * 1024);
+    const slotAdoptions = slotAdoptionsFile
+      ? (() => {
+          try {
+            const parsed = JSON.parse(slotAdoptionsFile.bytes.toString("utf8")) as {
+              schemaVersion?: unknown;
+              slots?: Record<string, SlotAdoptionRecordView>;
+            } | null;
+            return parsed?.schemaVersion === 1 && parsed.slots && typeof parsed.slots === "object"
+              ? parsed.slots
+              : null;
+          } catch { return null; }
+        })()
+      : null;
+
+    const manifestSlotsAtPath = manifest?.slots.filter(
+      s => s.kind === "model3d" && s.adoptedPath.toLowerCase() === relPath.toLowerCase(),
+    ) ?? [];
+    const manifestMatchingSlots = manifestSlotsAtPath.filter(
+      s => s.adoptedPath === relPath && s.adoptedHash.toLowerCase() === targetGlbSha256,
+    );
+    const adoptionMatchingSlotIds = slotAdoptions
+      ? Object.values(slotAdoptions)
+          .filter(s => s.primaryGlbRelPath === relPath &&
+            s.entries.some(e => e.glbRelPath === relPath && e.glbSha256Hex.toLowerCase() === targetGlbSha256))
+          .map(s => s.slotId)
+      : [];
+    const slotIds = [...new Set([...manifestMatchingSlots.map(s => s.slotId), ...adoptionMatchingSlotIds])];
+    const canReplaceSlot =
+      !isOfflineArtSourcePath(relPath) &&
+      manifestMatchingSlots.length === 1 &&
+      manifestSlotsAtPath.length === 1 &&
+      slotIds.length === 1;
+
+    const policies = [projectRow.mediaPolicy, ctx.project.mediaPolicy];
+    const policyScopes = slotIds.length > 0 ? slotIds.map(slot => ({ slot })) : [{}];
+    const localPolicyBlocked = policyScopes.some(scope => policies.some(p => mediaBlocked(p, "local", scope)));
+    const policyDigest = JSON.stringify(policies.map(p => mediaPermissionDigest(p) ?? null));
+
+    const actorRelPath = relPath.replace(/\.glb$/i, ".actor.json");
+    const actorFile = await readVerifiedSnapFile(actorRelPath, 2 * 1024 * 1024);
+    let actorContract: ActorContractFile | null = null;
+    if (actorFile && !actorFile.tamperedOnDisk) {
+      try {
+        const parsed = validateActorContractFile(JSON.parse(actorFile.bytes.toString("utf8")));
+        if (parsed.sourceGlbPath === relPath && parsed.sourceGlbSha256.toLowerCase() === targetGlbSha256) {
+          actorContract = parsed;
+        }
+      } catch {
+        // Ignore invalid or unbound .actor.json sidecars.
+      }
+    }
+    const derivedFromHash = actorContract?.originalSourceGlbSha256?.toLowerCase();
+
+    const makeResult = (extra: Omit<ResolveModelSourceResult, "relPath" | "sourceRev" | "glbSha256" | "slotIds" | "canReplaceSlot">): ResolveModelSourceResult => ({
+      relPath,
+      sourceRev: currentSourceRev,
+      glbSha256: targetGlbSha256,
+      slotIds,
+      canReplaceSlot,
+      ...extra,
+    });
+
+    // 1. Workshop saved model suite: assets/models/local-<32hex>-v1.glb + art-source/local-<32hex>/v1.{json,py?}
+    const workshopMatch = LOCAL_WORKSHOP_MODEL_RE.exec(relPath);
+    if (workshopMatch) {
+      const asset = workshopMatch[1]!;
+      const suite = paths(asset);
+      const revision = ctx.ledger.getCommittedAttemptByCommandBase(ctx.project.projectId, commandId(asset))?.committedRevision;
+      const originalSourceRev = revision ? ctx.ledger.getRevision(ctx.project.projectId, revision)?.sourceRev : null;
+      if (!originalSourceRev) {
+        return makeResult({
+          origin: "unknown",
+          editKind: "visual_remake_only",
+          reasonCode: "unverified_duplicate_or_copy",
+        });
+      }
+      const committed = await ctx.store.openSourceSnapshot(originalSourceRev);
+      const committedGlbHash = committed.files.find(f => f.path === suite.glb)?.sha256Hex;
+      const committedJsonHash = committed.files.find(f => f.path === suite.json)?.sha256Hex;
+      const jsonFile = await readVerifiedSnapFile(suite.json, RESPONSE_LIMIT);
+      if (!committedGlbHash || committedGlbHash !== targetGlbSha256 || !jsonFile ||
+          jsonFile.tamperedOnDisk || !committedJsonHash || committedJsonHash !== jsonFile.sha256Hex) {
+        return makeResult({
+          origin: "blender",
+          editKind: "visual_remake_only",
+          reasonCode: "script_tampered",
+        });
+      }
+      let rawJson: unknown;
+      try { rawJson = JSON.parse(jsonFile.bytes.toString("utf8")); } catch { rawJson = null; }
+      const libParsed = savedLibraryRecipe.safeParse(rawJson);
+      if (libParsed.success) {
+        const meta = libParsed.data;
+        if (meta.glbHash !== targetGlbSha256) {
+          return makeResult({ origin: "blender", editKind: "visual_remake_only", category: meta.category, reasonCode: "script_tampered" });
+        }
+        const editableParams = buildEditableParamsFromLibrary(meta.recipeId, meta.rawRecipeParams);
+        if (!editableParams) {
+          return makeResult({
+            origin: "blender", editKind: "visual_remake_only", category: meta.category,
+            recipeId: meta.recipeId, reasonCode: "script_incompatible",
+          });
+        }
+        if (localPolicyBlocked) {
+          return makeResult({
+            origin: "blender", editKind: "none", category: meta.category,
+            recipeId: meta.recipeId, reasonCode: "policy_blocked",
+          });
+        }
+        const issued = this.issueSourceRef({
+          projectId: req.projectId,
+          sessionId: req.sessionId,
+          ctx,
+          epoch: sync.workerEpoch,
+          sourceRev: currentSourceRev,
+          targetRelPath: relPath,
+          targetGlbSha256,
+          policyDigest,
+          editKind: "params_only",
+          category: meta.category,
+          slotIds,
+          canReplaceSlot,
+          recipe: { kind: "library", ...meta, params: editableParams },
+          sourceFiles: [
+            { relPath: suite.glb, sha256Hex: targetGlbSha256 },
+            { relPath: suite.json, sha256Hex: jsonFile.sha256Hex },
+          ],
+        });
+        return makeResult({
+          origin: "blender",
+          editKind: "params_only",
+          sourceRef: issued.token,
+          params: editableParams,
+          category: meta.category,
+          recipeId: meta.recipeId,
+          reasonCode: "verified_workshop_recipe",
+        });
+      }
+
+      const scriptMetaParsed = savedRecipe.safeParse(rawJson);
+      if (!scriptMetaParsed.success) {
+        return makeResult({ origin: "blender", editKind: "visual_remake_only", reasonCode: "script_tampered" });
+      }
+      const meta = scriptMetaParsed.data;
+      const committedPyHash = committed.files.find(f => f.path === suite.py)?.sha256Hex;
+      const pyFile = await readVerifiedSnapFile(suite.py, RESPONSE_LIMIT);
+      if (!pyFile) {
+        return makeResult({ origin: "blender", editKind: "visual_remake_only", category: meta.category, reasonCode: "inline_script_missing" });
+      }
+      if (pyFile.tamperedOnDisk || !committedPyHash || committedPyHash !== pyFile.sha256Hex ||
+          pyFile.sha256Hex !== meta.scriptHash || meta.glbHash !== targetGlbSha256) {
+        return makeResult({ origin: "blender", editKind: "visual_remake_only", category: meta.category, reasonCode: "script_tampered" });
+      }
+      const scriptText = pyFile.bytes.toString("utf8");
+      const compat = isWorkshopScriptCompatible(scriptText, meta.preserveNodes, meta.params);
+      if (!compat.ok) {
+        return makeResult({ origin: "blender", editKind: "visual_remake_only", category: meta.category, reasonCode: "script_incompatible" });
+      }
+      if (localPolicyBlocked) {
+        return makeResult({ origin: "blender", editKind: "none", category: meta.category, reasonCode: "policy_blocked" });
+      }
+      const issued = this.issueSourceRef({
+        projectId: req.projectId,
+        sessionId: req.sessionId,
+        ctx,
+        epoch: sync.workerEpoch,
+        sourceRev: currentSourceRev,
+        targetRelPath: relPath,
+        targetGlbSha256,
+        policyDigest,
+        editKind: "script_refine",
+        category: meta.category,
+        slotIds,
+        canReplaceSlot,
+        recipe: { kind: "script", ...meta, preserveNodes: compat.preserveNodes, script: scriptText },
+        sourceFiles: [
+          { relPath: suite.glb, sha256Hex: targetGlbSha256 },
+          { relPath: suite.json, sha256Hex: jsonFile.sha256Hex },
+          { relPath: suite.py, sha256Hex: pyFile.sha256Hex },
+        ],
+      });
+      return makeResult({
+        origin: "blender",
+        editKind: "script_refine",
+        sourceRef: issued.token,
+        ...(meta.params ? { params: meta.params } : {}),
+        category: meta.category,
+        reasonCode: "verified_workshop_recipe",
+      });
+    }
+
+    // 2. Adopted main-creation Blender job & verified derivation chain (PR 3 provenance + legacy job proof)
+    const persistedJobs = await readPersistedAssetJobsReadOnly(ctx);
+    let sawUnverifiedBlenderSlotForTarget = false;
+    if (slotAdoptions && !slotAdoptionsFile?.tamperedOnDisk) {
+      for (const slot of Object.values(slotAdoptions)) {
+        if (slot.track !== "blender-managed") continue;
+        const directEntry = slot.entries.find(
+          e => e.glbRelPath === relPath && e.glbSha256Hex.toLowerCase() === targetGlbSha256,
+        );
+        const derivedEntry = derivedFromHash
+          ? slot.entries.find(e => e.glbSha256Hex.toLowerCase() === derivedFromHash)
+          : undefined;
+        const matchedJob = persistedJobs.find(
+          job => job.track === "blender-managed" &&
+            job.adopted === true &&
+            job.blenderReceipt?.status === "completed" &&
+            matchesAdoptedJobSlot(slot, job),
+        );
+        const directRawMatch = Boolean(
+          matchedJob?.blenderReceipt?.rawGlbRelPath === relPath &&
+          matchedJob.rawHashes?.[relPath]?.toLowerCase() === targetGlbSha256,
+        );
+        const derivedRawMatch = Boolean(
+          derivedFromHash &&
+          matchedJob?.blenderReceipt?.rawGlbRelPath &&
+          matchedJob.rawHashes?.[matchedJob.blenderReceipt.rawGlbRelPath]?.toLowerCase() === derivedFromHash,
+        );
+        const matchesThisTarget = Boolean(directEntry || derivedEntry || directRawMatch || derivedRawMatch);
+        if (!matchesThisTarget) continue;
+
+        if (!matchedJob) {
+          sawUnverifiedBlenderSlotForTarget = true;
+          continue;
+        }
+        const ledgerProvesAdoption =
+          sync.previewRev !== null ||
+          (matchedJob.adoptedCasVersion !== undefined && matchedJob.adoptedCasVersion <= sync.casVersion);
+        if (!ledgerProvesAdoption) {
+          sawUnverifiedBlenderSlotForTarget = true;
+          continue;
+        }
+        const receipt = matchedJob.blenderReceipt!;
+        const baseSourceFiles: Array<{ relPath: string; sha256Hex: string }> = [
+          { relPath, sha256Hex: targetGlbSha256 },
+          { relPath: SLOT_ADOPTIONS_REL_PATH, sha256Hex: slotAdoptionsFile!.sha256Hex },
+          ...(actorContract && actorFile ? [{ relPath: actorRelPath, sha256Hex: actorFile.sha256Hex }] : []),
+        ];
+
+        // 2A. PR 3 art-source/<assetId>/<version>/provenance.json
+        if (slot.provenanceRelPath) {
+          if (!isOfflineArtSourcePath(slot.provenanceRelPath)) {
+            return makeResult({ origin: "blender", editKind: "visual_remake_only", reasonCode: "script_tampered" });
+          }
+          const provFile = await readVerifiedSnapFile(slot.provenanceRelPath, 1024 * 1024);
+          if (!provFile || provFile.tamperedOnDisk ||
+              (slot.provenanceSha256Hex && provFile.sha256Hex !== slot.provenanceSha256Hex)) {
+            return makeResult({ origin: "blender", editKind: "visual_remake_only", reasonCode: "script_tampered" });
+          }
+          let provJson: unknown;
+          try { provJson = JSON.parse(provFile.bytes.toString("utf8")); } catch { provJson = null; }
+          const provParsed = BlenderSourceProvenanceSchema.safeParse(provJson);
+          if (!provParsed.success) {
+            return makeResult({ origin: "blender", editKind: "visual_remake_only", reasonCode: "script_tampered" });
+          }
+          const prov = provParsed.data;
+          const provMatchesArtifact =
+            prov.jobKey === matchedJob.jobKey &&
+            prov.slotId === matchedJob.slotId &&
+            prov.artifacts.artifactDigestHex === matchedJob.artifactDigestHex &&
+            (
+              (prov.artifacts.primaryGlbRelPath === relPath && prov.artifacts.primaryGlbSha256Hex === targetGlbSha256) ||
+              (prov.artifacts.rawGlbRelPath === relPath && prov.artifacts.rawGlbSha256Hex === targetGlbSha256) ||
+              prov.artifacts.lodEntries.some(e => e.glbRelPath === relPath && e.glbSha256Hex === targetGlbSha256) ||
+              Boolean(derivedFromHash && (
+                prov.artifacts.primaryGlbSha256Hex === derivedFromHash ||
+                prov.artifacts.rawGlbSha256Hex === derivedFromHash ||
+                prov.artifacts.lodEntries.some(e => e.glbSha256Hex === derivedFromHash)
+              ))
+            );
+          if (!provMatchesArtifact) {
+            return makeResult({ origin: "blender", editKind: "visual_remake_only", category: prov.category, reasonCode: "script_tampered" });
+          }
+
+          if (prov.mode === "parametric-library") {
+            const licenseRecipe = extractLibraryRecipeIdFromLicense(receipt.validation.licenseProvenance);
+            if (!prov.recipeId || (licenseRecipe && licenseRecipe !== prov.recipeId)) {
+              return makeResult({ origin: "blender", editKind: "visual_remake_only", category: prov.category, reasonCode: "script_tampered" });
+            }
+            const editableParams = buildEditableParamsFromLibrary(prov.recipeId, prov.params.actual);
+            if (!editableParams) {
+              return makeResult({
+                origin: "blender", editKind: "visual_remake_only", category: prov.category,
+                recipeId: prov.recipeId, reasonCode: "script_incompatible",
+              });
+            }
+            if (localPolicyBlocked) {
+              return makeResult({
+                origin: "blender", editKind: "none", category: prov.category,
+                recipeId: prov.recipeId, reasonCode: "policy_blocked",
+              });
+            }
+            const libRecipe: EditableRecipe = {
+              kind: "library",
+              version: 1,
+              mode: "parametric-library",
+              recipeId: prov.recipeId,
+              rawRecipeParams: structuredClone(prov.params.actual),
+              category: prov.category,
+              seed: prov.seed,
+              glbHash: targetGlbSha256,
+              origin: "strict-original",
+              blenderVersion: prov.toolVersions.blenderVersion,
+              optimizerVersion: prov.toolVersions.optimizerVersion,
+              maxTriangles: triangles(prov.category),
+              params: editableParams,
+              preserveNodes: prov.preserveNodes.filter(n => /^[a-zA-Z][a-zA-Z0-9_.-]{0,63}$/.test(n)).slice(0, 64),
+            };
+            if (libRecipe.preserveNodes.length === 0) {
+              return makeResult({
+                origin: "blender", editKind: "visual_remake_only", category: prov.category,
+                recipeId: prov.recipeId, reasonCode: "script_incompatible",
+              });
+            }
+            const issued = this.issueSourceRef({
+              projectId: req.projectId,
+              sessionId: req.sessionId,
+              ctx,
+              epoch: sync.workerEpoch,
+              sourceRev: currentSourceRev,
+              targetRelPath: relPath,
+              targetGlbSha256,
+              policyDigest,
+              editKind: "params_only",
+              category: prov.category,
+              slotIds,
+              canReplaceSlot,
+              recipe: libRecipe,
+              sourceFiles: [
+                ...baseSourceFiles,
+                { relPath: slot.provenanceRelPath, sha256Hex: provFile.sha256Hex },
+              ],
+            });
+            return makeResult({
+              origin: "blender",
+              editKind: "params_only",
+              sourceRef: issued.token,
+              params: editableParams,
+              category: prov.category,
+              recipeId: prov.recipeId,
+              reasonCode: "verified_blender_library_recipe",
+            });
+          }
+
+          // prov.mode === "sandboxed-script"
+          if (!prov.scriptRelPath || !prov.scriptSourceSha256) {
+            return makeResult({
+              origin: "blender",
+              editKind: "visual_remake_only",
+              category: prov.category,
+              reasonCode: prov.artifacts.rawBlendRelPath ? "blend_only_no_script" : "inline_script_missing",
+            });
+          }
+          const scriptFile = await readVerifiedSnapFile(prov.scriptRelPath, RESPONSE_LIMIT);
+          if (!scriptFile) {
+            return makeResult({ origin: "blender", editKind: "visual_remake_only", category: prov.category, reasonCode: "inline_script_missing" });
+          }
+          if (scriptFile.tamperedOnDisk ||
+              scriptFile.sha256Hex !== prov.scriptSourceSha256 ||
+              (matchedJob.assetReceipt?.scriptSourceSha256 && matchedJob.assetReceipt.scriptSourceSha256 !== prov.scriptSourceSha256)) {
+            return makeResult({ origin: "blender", editKind: "visual_remake_only", category: prov.category, reasonCode: "script_tampered" });
+          }
+          for (const inputItem of prov.inputs) {
+            const inFile = await readVerifiedSnapFile(inputItem.relPath, 32 * 1024 * 1024);
+            if (!inFile || inFile.tamperedOnDisk || inFile.sha256Hex !== inputItem.sha256Hex) {
+              return makeResult({ origin: "blender", editKind: "visual_remake_only", category: prov.category, reasonCode: "script_tampered" });
+            }
+          }
+          if (prov.inputs.length > 0) {
+            return makeResult({ origin: "blender", editKind: "visual_remake_only", category: prov.category, reasonCode: "script_incompatible" });
+          }
+          const scriptText = scriptFile.bytes.toString("utf8");
+          const editableParams = prov.params.editable ?? synthesizeEditableScriptParams(scriptText, prov.params.actual);
+          const compat = isWorkshopScriptCompatible(scriptText, prov.preserveNodes, editableParams);
+          if (!compat.ok) {
+            return makeResult({ origin: "blender", editKind: "visual_remake_only", category: prov.category, reasonCode: "script_incompatible" });
+          }
+          if (localPolicyBlocked) {
+            return makeResult({ origin: "blender", editKind: "none", category: prov.category, reasonCode: "policy_blocked" });
+          }
+          const scriptRecipe: EditableRecipe = {
+            kind: "script",
+            version: 1,
+            mode: "sandboxed-script",
+            category: prov.category,
+            seed: prov.seed,
+            scriptHash: prov.scriptSourceSha256,
+            glbHash: targetGlbSha256,
+            origin: "strict-original",
+            blenderVersion: prov.toolVersions.blenderVersion,
+            optimizerVersion: prov.toolVersions.optimizerVersion,
+            maxTriangles: triangles(prov.category),
+            ...(editableParams ? { params: editableParams } : {}),
+            preserveNodes: compat.preserveNodes,
+            script: scriptText,
+          };
+          const issued = this.issueSourceRef({
+            projectId: req.projectId,
+            sessionId: req.sessionId,
+            ctx,
+            epoch: sync.workerEpoch,
+            sourceRev: currentSourceRev,
+            targetRelPath: relPath,
+            targetGlbSha256,
+            policyDigest,
+            editKind: "script_refine",
+            category: prov.category,
+            slotIds,
+            canReplaceSlot,
+            recipe: scriptRecipe,
+            sourceFiles: [
+              ...baseSourceFiles,
+              { relPath: slot.provenanceRelPath, sha256Hex: provFile.sha256Hex },
+              { relPath: prov.scriptRelPath, sha256Hex: scriptFile.sha256Hex },
+            ],
+          });
+          return makeResult({
+            origin: "blender",
+            editKind: "script_refine",
+            sourceRef: issued.token,
+            ...(editableParams ? { params: editableParams } : {}),
+            category: prov.category,
+            reasonCode: "verified_blender_provenance",
+          });
+        }
+
+        // 2B. Legacy main-creation Blender job (pre-PR3, no provenance.json)
+        const legacyRecipeId = receipt.mode === "parametric-library"
+          ? extractLibraryRecipeIdFromLicense(receipt.validation.licenseProvenance)
+          : undefined;
+        const legacyCategory = inferLocal3dCategory({
+          ...(legacyRecipeId ? { recipeId: legacyRecipeId } : {}),
+          ...(actorContract?.role ? { actorRole: actorContract.role } : {}),
+          preserveNodes: receipt.validation.preservedNodeNames,
+          slotId: matchedJob.slotId,
+          ...(manifestMatchingSlots[0]?.label ? { slotLabel: manifestMatchingSlots[0].label } : {}),
+          glbRelPath: relPath,
+        });
+        if (receipt.mode === "parametric-library") {
+          if (!legacyRecipeId) {
+            return makeResult({ origin: "blender", editKind: "visual_remake_only", category: legacyCategory, reasonCode: "script_incompatible" });
+          }
+          const rawActual = matchedJob.adoptedParams ?? {};
+          const editableParams = buildEditableParamsFromLibrary(legacyRecipeId, rawActual);
+          if (!editableParams) {
+            return makeResult({
+              origin: "blender", editKind: "visual_remake_only", category: legacyCategory,
+              recipeId: legacyRecipeId, reasonCode: "script_incompatible",
+            });
+          }
+          if (localPolicyBlocked) {
+            return makeResult({
+              origin: "blender", editKind: "none", category: legacyCategory,
+              recipeId: legacyRecipeId, reasonCode: "policy_blocked",
+            });
+          }
+          const preserveNodes = receipt.validation.preservedNodeNames.filter(n => /^[a-zA-Z][a-zA-Z0-9_.-]{0,63}$/.test(n)).slice(0, 64);
+          if (preserveNodes.length === 0) {
+            return makeResult({
+              origin: "blender", editKind: "visual_remake_only", category: legacyCategory,
+              recipeId: legacyRecipeId, reasonCode: "script_incompatible",
+            });
+          }
+          const libRecipe: EditableRecipe = {
+            kind: "library",
+            version: 1,
+            mode: "parametric-library",
+            recipeId: legacyRecipeId,
+            rawRecipeParams: structuredClone(rawActual),
+            category: legacyCategory,
+            seed: receipt.seed,
+            glbHash: targetGlbSha256,
+            origin: "strict-original",
+            blenderVersion: receipt.blenderVersion ?? "unknown",
+            optimizerVersion: receipt.optimizerVersion,
+            maxTriangles: triangles(legacyCategory),
+            params: editableParams,
+            preserveNodes,
+          };
+          const issued = this.issueSourceRef({
+            projectId: req.projectId,
+            sessionId: req.sessionId,
+            ctx,
+            epoch: sync.workerEpoch,
+            sourceRev: currentSourceRev,
+            targetRelPath: relPath,
+            targetGlbSha256,
+            policyDigest,
+            editKind: "params_only",
+            category: legacyCategory,
+            slotIds,
+            canReplaceSlot,
+            recipe: libRecipe,
+            sourceFiles: baseSourceFiles,
+          });
+          return makeResult({
+            origin: "blender",
+            editKind: "params_only",
+            sourceRef: issued.token,
+            params: editableParams,
+            category: legacyCategory,
+            recipeId: legacyRecipeId,
+            reasonCode: "verified_blender_library_recipe",
+          });
+        }
+
+        // Legacy sandboxed-script job
+        const expectedScriptSha = matchedJob.assetReceipt?.scriptSourceSha256;
+        if (!matchedJob.sourcePath || !expectedScriptSha) {
+          return makeResult({
+            origin: "blender",
+            editKind: "visual_remake_only",
+            category: legacyCategory,
+            reasonCode: receipt.rawBlendRelPath ? "blend_only_no_script" : "inline_script_missing",
+          });
+        }
+        const legacyScriptFile = await readVerifiedSnapFile(matchedJob.sourcePath, RESPONSE_LIMIT);
+        if (!legacyScriptFile) {
+          return makeResult({ origin: "blender", editKind: "visual_remake_only", category: legacyCategory, reasonCode: "inline_script_missing" });
+        }
+        if (legacyScriptFile.tamperedOnDisk || legacyScriptFile.sha256Hex !== expectedScriptSha) {
+          return makeResult({ origin: "blender", editKind: "visual_remake_only", category: legacyCategory, reasonCode: "script_tampered" });
+        }
+        const inputHashes = matchedJob.assetReceipt?.inputAssetHashes ?? {};
+        for (const [name, inputRel] of Object.entries(matchedJob.sourceInputs ?? {})) {
+          const expected = inputHashes[name];
+          const inFile = await readVerifiedSnapFile(inputRel, 32 * 1024 * 1024);
+          if (!expected || !inFile || inFile.tamperedOnDisk || inFile.sha256Hex !== expected) {
+            return makeResult({ origin: "blender", editKind: "visual_remake_only", category: legacyCategory, reasonCode: "script_tampered" });
+          }
+        }
+        if (Object.keys(inputHashes).length > 0) {
+          return makeResult({ origin: "blender", editKind: "visual_remake_only", category: legacyCategory, reasonCode: "script_incompatible" });
+        }
+        const legacyScript = legacyScriptFile.bytes.toString("utf8");
+        const editableParams = synthesizeEditableScriptParams(legacyScript, matchedJob.adoptedParams);
+        const compat = isWorkshopScriptCompatible(legacyScript, receipt.validation.preservedNodeNames, editableParams);
+        if (!compat.ok) {
+          return makeResult({ origin: "blender", editKind: "visual_remake_only", category: legacyCategory, reasonCode: "script_incompatible" });
+        }
+        if (localPolicyBlocked) {
+          return makeResult({ origin: "blender", editKind: "none", category: legacyCategory, reasonCode: "policy_blocked" });
+        }
+        const legacyRecipe: EditableRecipe = {
+          kind: "script",
+          version: 1,
+          mode: "sandboxed-script",
+          category: legacyCategory,
+          seed: receipt.seed,
+          scriptHash: expectedScriptSha,
+          glbHash: targetGlbSha256,
+          origin: "strict-original",
+          blenderVersion: receipt.blenderVersion ?? "unknown",
+          optimizerVersion: receipt.optimizerVersion,
+          maxTriangles: triangles(legacyCategory),
+          ...(editableParams ? { params: editableParams } : {}),
+          preserveNodes: compat.preserveNodes,
+          script: legacyScript,
+        };
+        const issued = this.issueSourceRef({
+          projectId: req.projectId,
+          sessionId: req.sessionId,
+          ctx,
+          epoch: sync.workerEpoch,
+          sourceRev: currentSourceRev,
+          targetRelPath: relPath,
+          targetGlbSha256,
+          policyDigest,
+          editKind: "script_refine",
+          category: legacyCategory,
+          slotIds,
+          canReplaceSlot,
+          recipe: legacyRecipe,
+          sourceFiles: [
+            ...baseSourceFiles,
+            { relPath: matchedJob.sourcePath, sha256Hex: legacyScriptFile.sha256Hex },
+          ],
+        });
+        return makeResult({
+          origin: "blender",
+          editKind: "script_refine",
+          sourceRef: issued.token,
+          ...(editableParams ? { params: editableParams } : {}),
+          category: legacyCategory,
+          reasonCode: "verified_legacy_blender_script",
+        });
+      }
+    }
+
+    if (sawUnverifiedBlenderSlotForTarget) {
+      return makeResult({
+        origin: "unknown",
+        editKind: "visual_remake_only",
+        reasonCode: "unverified_duplicate_or_copy",
+      });
+    }
+
+    // 3. Detect unverified copy of another verified local/Blender GLB at a different path (no valid derivation)
+    const copiedFromOtherVerifiedPath = snapshot.files.some(
+      f => f.path !== relPath &&
+        f.sha256Hex === targetGlbSha256 &&
+        (LOCAL_WORKSHOP_MODEL_RE.test(f.path) || f.path.startsWith("assets/blender/jobs/")),
+    );
+
+    // 4. Completed media journal receipts + project manifest + CREDITS.md .blend conversion evidence
+    type OriginEvidence = {
+      readonly origin: Exclude<ModelSourceOrigin, "unknown">;
+      readonly providerName?: string;
+      readonly reasonCode: ModelSourceReasonCode;
+    };
+    const signals: OriginEvidence[] = [];
+
+    const journal = this.host.getMediaContext?.()?.mediaJobJournal;
+    if (journal) {
+      const completedJobs = journal.listJobs({
+        projectId: ctx.project.projectId,
+        kind: "model3d",
+        status: "completed",
+      });
+      for (const job of completedJobs) {
+        const hash = job.contentHash?.toLowerCase();
+        if (!hash) continue;
+        if (hash === targetGlbSha256 || (derivedFromHash && hash === derivedFromHash)) {
+          const classified = classifyCloudProvider(job.providerId);
+          signals.push({
+            origin: classified.origin,
+            providerName: classified.providerName,
+            reasonCode: "cloud_generated",
+          });
+        }
+      }
+    }
+
+    const creditsFile = await readVerifiedSnapFile("CREDITS.md", 1024 * 1024);
+    const hasBlendCredit = creditsHasBlendOrigin(
+      creditsFile && !creditsFile.tamperedOnDisk ? creditsFile.bytes.toString("utf8") : null,
+      relPath,
+    );
+    if (hasBlendCredit) {
+      signals.push({ origin: "blender", reasonCode: "blend_only_no_script" });
+    }
+
+    for (const slot of manifestMatchingSlots) {
+      const prov = slot.provenance;
+      if (prov.source === "user-upload") {
+        if (prov.license === "See the source .blend file") {
+          signals.push({ origin: "blender", reasonCode: "blend_only_no_script" });
+        } else {
+          signals.push({ origin: "user-upload", reasonCode: "user_uploaded" });
+        }
+      } else if (prov.source === "generated" && prov.provider?.trim()) {
+        const classified = classifyCloudProvider(prov.provider);
+        signals.push({
+          origin: classified.origin,
+          providerName: classified.providerName,
+          reasonCode: "cloud_generated",
+        });
+      }
+    }
+
+    const inferredCategory = actorContract?.role || manifestMatchingSlots.length > 0
+      ? inferLocal3dCategory({
+          ...(actorContract?.role ? { actorRole: actorContract.role } : {}),
+          ...(manifestMatchingSlots[0]?.slotId ? { slotId: manifestMatchingSlots[0].slotId } : {}),
+          ...(manifestMatchingSlots[0]?.label ? { slotLabel: manifestMatchingSlots[0].label } : {}),
+          glbRelPath: relPath,
+        })
+      : undefined;
+
+    if (signals.length > 0) {
+      const uniqueKeys = new Set(signals.map(s => `${s.origin}:${s.providerName ?? ""}`));
+      if (uniqueKeys.size > 1) {
+        return makeResult({
+          origin: "unknown",
+          editKind: "visual_remake_only",
+          ...(inferredCategory ? { category: inferredCategory } : {}),
+          reasonCode: "conflicting_evidence",
+        });
+      }
+      const agreed = signals[0]!;
+      return makeResult({
+        origin: agreed.origin,
+        ...(agreed.providerName ? { providerName: agreed.providerName } : {}),
+        editKind: "visual_remake_only",
+        ...(inferredCategory ? { category: inferredCategory } : {}),
+        reasonCode: agreed.reasonCode,
+      });
+    }
+
+    if (copiedFromOtherVerifiedPath) {
+      return makeResult({
+        origin: "unknown",
+        editKind: "visual_remake_only",
+        ...(inferredCategory ? { category: inferredCategory } : {}),
+        reasonCode: "unverified_duplicate_or_copy",
+      });
+    }
+
+    return makeResult({
+      origin: "unknown",
+      editKind: "visual_remake_only",
+      ...(inferredCategory ? { category: inferredCategory } : {}),
+      reasonCode: "no_verified_evidence",
+    });
+  }
+
   start(request: Local3dWorkerStart): StartLocal3dResult {
     const ctx = this.project(request);
     const fingerprint = sha256Hex(canonicalJson(request));
@@ -212,13 +1256,68 @@ export class Local3dOps {
       if (previous.fingerprint !== fingerprint) throw new Error("IDEMPOTENCY_CONFLICT");
       return previous.result;
     }
-    const { policy, sync, sourceRev } = baseline(ctx, request);
     this.sweep();
+    this.sweepSourceRefs();
     if (active.size >= 2) throw new Error("LOCAL_3D_BUSY");
+
     const parent = request.parentCandidateId ? this.get({ ...request, candidateId: request.parentCandidateId }) : undefined;
     if (parent && (!parent.recipe || parent.state.stage !== "preview_ready" || parent.state.category !== request.category)) {
       throw new Error("INVALID_PARENT");
     }
+    if (parent?.recipe?.kind === "library" && !request.paramOverrides) {
+      throw new Error("PARAMS_ONLY_SOURCE");
+    }
+
+    let sourceRef: IssuedSourceRef | undefined;
+    if (request.parentSourceRef) {
+      const issued = this.sourceRefs.get(request.parentSourceRef);
+      if (!issued || issued.expiresAt <= Date.now()) {
+        throw new Error("SOURCE_REF_EXPIRED");
+      }
+      if (issued.ctx !== ctx || issued.projectId !== request.projectId || issued.sessionId !== request.sessionId) {
+        throw new Error("SOURCE_REF_EXPIRED");
+      }
+      if (issued.category !== request.category) {
+        throw new Error("INVALID_PARENT");
+      }
+      if (issued.editKind === "params_only" && !request.paramOverrides) {
+        throw new Error("PARAMS_ONLY_SOURCE");
+      }
+      sourceRef = issued;
+    }
+
+    const inheritedRootSlotIds = parent?.rootSlotIds ?? sourceRef?.slotIds ?? [];
+    const inheritedReference = Boolean(
+      parent?.inheritedReference ||
+      parent?.recipe?.referenceHash ||
+      parent?.request.referenceImage ||
+      sourceRef?.recipe.referenceHash,
+    );
+    const { policy, sync, sourceRev } = baseline(ctx, request, inheritedReference, inheritedRootSlotIds);
+    if (sourceRef) {
+      if (sync.workerEpoch !== sourceRef.epoch || sourceRev !== sourceRef.sourceRev) {
+        throw new Error("SOURCE_REF_EXPIRED");
+      }
+      if (policy !== sourceRef.policyDigest) {
+        throw new Error("POLICY_CHANGED");
+      }
+    }
+
+    const rootTarget: Local3dRootTarget | undefined = parent?.rootTarget
+      ? structuredClone(parent.rootTarget)
+      : sourceRef
+        ? {
+            assetRelPath: sourceRef.targetRelPath,
+            glbSha256: sourceRef.targetGlbSha256,
+            sourceRev: sourceRef.sourceRev,
+            category: sourceRef.category,
+            slotIds: [...sourceRef.slotIds],
+            canReplaceSlot: sourceRef.canReplaceSlot,
+            editKind: sourceRef.editKind,
+            ...(sourceRef.recipe.kind === "library" ? { recipeId: sourceRef.recipe.recipeId } : {}),
+          }
+        : undefined;
+
     const preceding = [...active].at(-1);
     const result = { candidateId: randomUUID(), jobId: randomUUID(), queued: Boolean(preceding) };
     const state: Local3dCandidate = {
@@ -227,11 +1326,21 @@ export class Local3dOps {
       modelCalls: 0, adoptable: false, expectedRevision: sync.previewRev ?? 0, expectedCasVersion: sync.casVersion,
       ...(request.parentCandidateId ? { parentCandidateId: request.parentCandidateId } : {}),
       ...(request.parentAssetRelPath ? { parentAssetRelPath: request.parentAssetRelPath } : {}),
+      ...(request.parentSourceRef ? { parentSourceRef: request.parentSourceRef } : {}),
+      ...(rootTarget ? { rootTarget: structuredClone(rootTarget) } : {}),
+      ...(parent?.state.original ? { original: structuredClone(parent.state.original) } : {}),
     };
-    const job: Job = { ctx, state, request: structuredClone(request), fingerprint, result, sourceRev, policy,
+    const job: Job = {
+      ctx, state, request: structuredClone(request), fingerprint, result, sourceRev, policy,
       epoch: sync.workerEpoch, controller: new AbortController(), expiresAt: Date.now() + jobTimeoutMs,
       touched: Date.now(), refs: 0, bytes: 0,
-      settled: Promise.resolve(), ...(parent ? { parent } : {}) };
+      settled: Promise.resolve(),
+      ...(parent ? { parent } : {}),
+      ...(sourceRef ? { sourceRef } : {}),
+      ...(rootTarget ? { rootTarget } : {}),
+      ...(inheritedRootSlotIds.length > 0 ? { rootSlotIds: [...inheritedRootSlotIds] } : {}),
+      ...(inheritedReference ? { inheritedReference: true } : {}),
+    };
     if (parent) parent.refs++;
     this.seen.set(request.idempotencyKey, result.candidateId);
     this.jobs.set(result.candidateId, job);
@@ -243,7 +1352,13 @@ export class Local3dOps {
       catch { job.controller.abort(); }
     }, 500);
     policyWatch.unref();
-    const pin = Promise.resolve().then(() => this.options.probeLocal3dModel?.(state.jobId)).catch(() => undefined);
+    const isParamOnlyRebuild = Boolean(request.paramOverrides && (parent || sourceRef || request.parentAssetRelPath));
+    const isLibraryRebuild = Boolean(
+      (parent?.recipe?.kind === "library") || (sourceRef?.recipe.kind === "library"),
+    );
+    const pin = isParamOnlyRebuild
+      ? Promise.resolve(undefined)
+      : Promise.resolve().then(() => this.options.probeLocal3dModel?.(state.jobId)).catch(() => undefined);
     job.settled = this.host.trackMaintenanceOp(ctx, async ac => {
       const queueSignal = AbortSignal.any([job.controller.signal, ac.signal]);
       if (preceding) {
@@ -257,10 +1372,19 @@ export class Local3dOps {
       const signal = AbortSignal.any([queueSignal, timeout]);
       const [report, model] = await waitForShared(Promise.all([this.probe(signal), pin]), signal);
       this.check(job, signal);
-      const caps = local3dCapabilities(report, model || unavailable, false);
-      if (!caps.eligible || !model || !this.host.codingSessionFactory) throw new Error(caps.reasonCode.toUpperCase());
-      if (request.referenceImage && !model.supportsInlineImages) throw new Error("IMAGE_UNSUPPORTED");
-      Object.assign(state, model);
+      if (isParamOnlyRebuild) {
+        const mode = isLibraryRebuild ? "parametric-library" : "sandboxed-script";
+        if (!report?.available) throw new Error("NO_BLENDER");
+        if (!report.gltfExporterAvailable) throw new Error("NO_GLTF_EXPORTER");
+        if (report.verificationStatus === "pending" || report.verificationStatus === "verifying") throw new Error("PROBING");
+        if (report.verificationStatus === "unsupported") throw new Error("SANDBOX_UNSUPPORTED");
+        if (!canRunBlenderJobMode(report, mode)) throw new Error("SANDBOX_UNVERIFIED");
+      } else {
+        const caps = local3dCapabilities(report, model || unavailable, false);
+        if (!caps.eligible || !model || !this.host.codingSessionFactory) throw new Error(caps.reasonCode.toUpperCase());
+        if (request.referenceImage && !model.supportsInlineImages) throw new Error("IMAGE_UNSUPPORTED");
+        Object.assign(state, model);
+      }
       await this.build(job, signal);
       this.check(job, signal);
     }).finally(() => clearInterval(policyWatch)).then(() => this.finish(job, "preview_ready"), async error => {
@@ -353,21 +1477,128 @@ export class Local3dOps {
     const req = job.request;
     const root = job.root = await createTempWorkspace("pm-local-3d-" + process.pid + "-");
     this.check(job, signal);
-    let parent = job.parent?.recipe;
+    let parent: EditableRecipe | undefined = job.parent?.recipe;
     if (job.parent) {
       await this.bytes(job.parent);
-      job.state.before = job.parent.state.stats!;
+      job.state.before = structuredClone(job.parent.state.stats!);
+      if (job.parent.state.original) {
+        job.state.original = structuredClone(job.parent.state.original);
+      }
+    } else if (job.sourceRef) {
+      const ref = job.sourceRef;
+      const latest = this.check(job, signal);
+      if (latest.sourceRev !== ref.sourceRev) throw new Error("SOURCE_REF_EXPIRED");
+      const origBytes = await this.verifySourceRefFiles(job.ctx, ref.sourceRev, ref, signal);
+      parent = structuredClone(ref.recipe);
+      if (parent.category !== req.category) throw new Error("INVALID_PARENT");
+      const origStats = await inspectCandidate(origBytes, req.category, parent.preserveNodes, signal);
+      job.state.before = origStats;
+      job.state.original = structuredClone(origStats);
     } else if (req.parentAssetRelPath) {
       const prior = await readParent(job.ctx, job.sourceRev, req.parentAssetRelPath, signal);
       parent = prior.recipe;
       if (parent.category !== req.category) throw new Error("INVALID_PARENT");
-      job.state.before = await inspectCandidate(prior.glb, req.category, parent.preserveNodes, signal);
+      const origStats = await inspectCandidate(prior.glb, req.category, parent.preserveNodes, signal);
+      job.state.before = origStats;
+      job.state.original = structuredClone(origStats);
+      if (job.sourceRev) {
+        job.rootTarget = {
+          assetRelPath: req.parentAssetRelPath,
+          glbSha256: parent.glbHash,
+          sourceRev: job.sourceRev,
+          category: req.category,
+          slotIds: req.slotContext?.slotId ? [req.slotContext.slotId] : [],
+          canReplaceSlot: false,
+          editKind: "script_refine",
+        };
+        job.state.rootTarget = structuredClone(job.rootTarget);
+      }
     }
     if (parent) {
       job.parentHash = parent.glbHash;
-      job.inheritedReference = Boolean(parent.referenceHash);
+      job.inheritedReference = Boolean(job.inheritedReference || parent.referenceHash);
       this.check(job, signal);
     }
+
+    // Parametric-library param-only rebuild (zero model calls)
+    if (parent?.kind === "library") {
+      if (!req.paramOverrides) throw new Error("PARAMS_ONLY_SOURCE");
+      const { rawRecipeParams, editableParams } = applyParamOverridesToLibraryParams(
+        parent.recipeId,
+        parent.rawRecipeParams,
+        req.paramOverrides,
+      );
+      const dir = path.join(root, "0");
+      await mkdir(dir, { mode: 0o700 });
+      try {
+        const work = path.join(dir, "build");
+        await mkdir(work, { mode: 0o700 });
+        const maxTriangles = triangles(req.category);
+        const order = BlenderAssetJobOrderSchema.parse({
+          jobId: job.state.jobId,
+          slotId: "local-model",
+          seed: parent.seed,
+          mode: "parametric-library",
+          recipeId: parent.recipeId,
+          originMode: "strict-original",
+          preserveNodes: parent.preserveNodes,
+          wallClockLimitSec: blenderTaskTimeoutSec,
+          recipeParams: rawRecipeParams,
+          lodTargets: { lod0MaxTris: maxTriangles },
+          maxOutputBytes: DEFAULT_BLENDER_MAX_OUTPUT_BYTES,
+        });
+        const blenderTimeout = AbortSignal.timeout(blenderTaskTimeoutMs);
+        const timed = AbortSignal.any([signal, blenderTimeout]);
+        this.check(job, timed);
+        const receipt = await this.host.blenderExecutor!.runAssetJob(order, {
+          workspaceDir: work,
+          outputRelDir: "assets/preview",
+          previewScope: true,
+          signal: timed,
+          onProgress: stage => {
+            if (!timed.aborted && (stage === "running_blender" || stage === "baking_pbr" || stage === "optimizing_lods")) {
+              this.emit(job, stage);
+            }
+          },
+        });
+        if (blenderTimeout.aborted && !signal.aborted) throw new Error("BLENDER_TIMEOUT");
+        this.check(job, timed);
+        checkReceipt(receipt);
+        const lod = receipt.lodEntries.find(item => item.lodTier === "near-0-30m");
+        if (!lod || !lod.glbRelPath.startsWith("assets/preview/")) throw new Error("INVALID_LOD");
+        const bytes = await createRestrictedWorkspaceOps(work).readBytes(lod.glbRelPath, { maxFileBytes: GLB_LIMIT });
+        if (sha256Hex(bytes) !== lod.glbSha256Hex) throw new Error("GLB_HASH_MISMATCH");
+        this.emit(job, "inspecting_mesh");
+        const stats = await inspectCandidate(bytes, req.category, parent.preserveNodes, signal);
+        if (stats.sha256 === parent.glbHash) throw new Error("UNCHANGED_OUTPUT");
+        const metadata = savedLibraryRecipe.parse({
+          version: 1,
+          mode: "parametric-library",
+          recipeId: parent.recipeId,
+          rawRecipeParams,
+          category: req.category,
+          seed: parent.seed,
+          maxTriangles,
+          glbHash: stats.sha256,
+          parentHash: parent.glbHash,
+          ...(parent.referenceHash ? { referenceHash: parent.referenceHash } : {}),
+          origin: parent.origin,
+          blenderVersion: receipt.blenderVersion ?? "unknown",
+          optimizerVersion: receipt.optimizerVersion,
+          params: editableParams,
+          preserveNodes: parent.preserveNodes,
+        });
+        await writeFile(path.join(root, "candidate.glb"), bytes, { flag: "wx", mode: 0o600 });
+        job.recipe = { kind: "library", ...metadata };
+        job.bytes = bytes.length + Buffer.byteLength(JSON.stringify(job.recipe));
+        job.state.params = metadata.params;
+        job.state.stats = stats;
+        return;
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    }
+
     let image: UserPromptImageAttachment | undefined;
     if (req.referenceImage) {
       this.check(job, signal);
@@ -381,7 +1612,12 @@ export class Local3dOps {
     const seed = parent?.seed ?? randomInt(1, 2 ** 31);
     const seenErrors = new Set<string>(), seenResponses = new Set<string>();
     const brief = { brief: req.prompt, edit: req.editInstruction, category: req.category,
-      ...(parent ? { script: parent.script, scriptHash: parent.scriptHash, params: parent.params, preserveNodes: parent.preserveNodes } : {}) };
+      ...(parent ? {
+        script: parent.script,
+        scriptHash: parent.scriptHash,
+        ...(parent.params ? { params: parent.params } : {}),
+        preserveNodes: parent.preserveNodes,
+      } : {}) };
     let repair: { prior: string; diagnostic: string } | undefined;
     for (let round = 0; ; round++) {
       this.check(job, signal);
@@ -406,7 +1642,9 @@ export class Local3dOps {
         const order = BlenderAssetJobOrderSchema.parse({
           jobId: job.state.jobId, slotId: "local-model", seed, mode: "sandboxed-script", originMode: "strict-original",
           scriptSourceSha256: scriptHash, preserveNodes: output.preserveNodes, wallClockLimitSec: blenderTaskTimeoutSec,
-          recipeParams: Object.fromEntries(Object.entries(output.params).map(([key, p]) => [key,p.value])),
+          recipeParams: output.params
+            ? Object.fromEntries(Object.entries(output.params).map(([key, p]) => [key, p.value]))
+            : {},
           lodTargets: { lod0MaxTris: maxTriangles }, maxOutputBytes: DEFAULT_BLENDER_MAX_OUTPUT_BYTES,
         });
         const blenderTimeout = AbortSignal.timeout(blenderTaskTimeoutMs);
@@ -435,12 +1673,13 @@ export class Local3dOps {
           version: 1, category: req.category, seed, maxTriangles, scriptHash, glbHash: stats.sha256,
           parentHash: parent?.glbHash, referenceHash, origin: referenceHash ? "user-reference" : "strict-original",
           blenderVersion: receipt.blenderVersion ?? "unknown", optimizerVersion: receipt.optimizerVersion,
-          params: output.params, preserveNodes: output.preserveNodes,
+          ...(output.params ? { params: output.params } : {}),
+          preserveNodes: output.preserveNodes,
         });
         await writeFile(path.join(root, "candidate.glb"), bytes, { flag: "wx", mode: 0o600 });
-        job.recipe = { ...metadata, script: output.script };
+        job.recipe = { kind: "script", ...metadata, script: output.script };
         job.bytes = bytes.length + Buffer.byteLength(JSON.stringify(job.recipe));
-        job.state.params = metadata.params;
+        if (metadata.params) job.state.params = metadata.params;
         job.state.stats = stats;
         return;
       } catch (error) {
@@ -468,7 +1707,9 @@ export class Local3dOps {
     if (!job.recipe || !job.root || job.state.stage !== "preview_ready") throw new Error("NOT_READY");
     const bytes = await createRestrictedWorkspaceOps(job.root).readBytes("candidate.glb", { maxFileBytes: GLB_LIMIT });
     if (sha256Hex(bytes) !== job.recipe.glbHash || job.recipe.glbHash !== job.state.stats?.sha256 ||
-        sha256Hex(job.recipe.script) !== job.recipe.scriptHash) throw new Error("CANDIDATE_HASH_MISMATCH");
+        (job.recipe.kind === "script" && sha256Hex(job.recipe.script) !== job.recipe.scriptHash)) {
+      throw new Error("CANDIDATE_HASH_MISMATCH");
+    }
     return bytes;
   }
 
@@ -483,6 +1724,46 @@ export class Local3dOps {
         this.check(j, ac.signal);
         j.previewed = true;
         return { ...structuredClone(j.state), glbBase64: bytes.toString("base64") };
+      });
+    } finally { j.refs--; }
+  }
+
+  async readOriginal(req: ReadLocal3dOriginalRequest): Promise<Local3dOriginalResult> {
+    const j = this.get(req);
+    const rootTarget = j.rootTarget;
+    if (!rootTarget) throw new Error("NO_ORIGINAL_TARGET");
+    j.refs++;
+    try {
+      return await this.host.trackMaintenanceOp(j.ctx, async ac => {
+        this.check(j, ac.signal);
+        const snap = await j.ctx.store.openSourceSnapshot(rootTarget.sourceRev);
+        const entry = snap.files.find(f => f.path === rootTarget.assetRelPath);
+        if (!entry || entry.sha256Hex !== rootTarget.glbSha256) {
+          throw new Error("ORIGINAL_HASH_MISMATCH");
+        }
+        let glbBase64: string | undefined;
+        if (req.includeGlb !== false) {
+          const bytes = await snap.readFile(rootTarget.assetRelPath, GLB_LIMIT);
+          ac.signal.throwIfAborted();
+          if (!bytes || sha256Hex(bytes) !== rootTarget.glbSha256) {
+            throw new Error("ORIGINAL_HASH_MISMATCH");
+          }
+          glbBase64 = bytes.toString("base64");
+        }
+        this.check(j, ac.signal);
+        return {
+          projectId: req.projectId,
+          sessionId: req.sessionId,
+          candidateId: req.candidateId,
+          rootAssetRelPath: rootTarget.assetRelPath,
+          rootGlbSha256: rootTarget.glbSha256,
+          rootSourceRev: rootTarget.sourceRev,
+          category: rootTarget.category,
+          slotIds: [...rootTarget.slotIds],
+          canReplaceSlot: rootTarget.canReplaceSlot,
+          ...(j.state.original ? { stats: structuredClone(j.state.original) } : {}),
+          ...(glbBase64 !== undefined ? { glbBase64 } : {}),
+        };
       });
     } finally { j.refs--; }
   }
@@ -519,8 +1800,11 @@ export class Local3dOps {
     }
     const asset = "local-" + state.candidateId.replaceAll("-", "");
     const files = paths(asset);
-    const { script, ...metadata } = recipe;
-    const json = JSON.stringify(metadata);
+    const isScriptRecipe = recipe.kind === "script";
+    const scriptText = isScriptRecipe ? recipe.script : undefined;
+    const json = isScriptRecipe
+      ? (() => { const { kind: _k, script: _s, ...metadata } = recipe; return JSON.stringify(metadata); })()
+      : (() => { const { kind: _k, ...metadata } = recipe; return JSON.stringify(metadata); })();
     j.adopting = true;
     try {
       const result = await runVerifiedAssetWriteOp(this.host, {
@@ -531,6 +1815,22 @@ export class Local3dOps {
         if (j.request.parentAssetRelPath) {
           const prior = await readParent(ctx, sourceRev, j.request.parentAssetRelPath, signal);
           if (prior.recipe.glbHash !== j.parentHash) throw new Error("PARENT_CONFLICT");
+        } else if (j.rootTarget) {
+          if (!sourceRev) throw new Error("PARENT_CONFLICT");
+          const currentSnap = await ctx.store.openSourceSnapshot(sourceRev);
+          const rootEntry = currentSnap.files.find(f => f.path === j.rootTarget!.assetRelPath);
+          if (!rootEntry || rootEntry.sha256Hex !== j.rootTarget.glbSha256) {
+            throw new Error("PARENT_CONFLICT");
+          }
+          if (j.sourceRef) {
+            const checkRef = sourceRev === j.rootTarget.sourceRev
+              ? j.sourceRef
+              : {
+                  ...j.sourceRef,
+                  sourceFiles: j.sourceRef.sourceFiles.filter(f => f.relPath !== SLOT_ADOPTIONS_REL_PATH),
+                };
+            await this.verifySourceRefFiles(ctx, sourceRev, checkRef, signal);
+          }
         }
         const ref = j.request.referenceImage;
         if (ref && "workspaceRelPath" in ref) {
@@ -541,14 +1841,17 @@ export class Local3dOps {
         this.check(j, signal);
         const ops = createRestrictedWorkspaceOps(workspace, { maxFileBytes: GLB_LIMIT });
         const exclusive = { maxFileBytes: GLB_LIMIT, expectedBaseHash: null, claimCreation: true, signal };
-        await ops.writeBytes(files.py, Buffer.from(script), exclusive);
+        if (scriptText !== undefined) {
+          await ops.writeBytes(files.py, Buffer.from(scriptText), exclusive);
+        }
         await ops.writeBytes(files.json, Buffer.from(json), exclusive);
         await ops.writeBytes(files.glb, bytes, exclusive);
         return files.glb;
       }, (_, artifact, candidateSource) => {
         this.check(j);
         const source = openSourceSnapshotForCommit(ctx.store.storeRoot, candidateSource);
-        if (source.readFile(files.py) !== script || source.readFile(files.json) !== json ||
+        if ((scriptText !== undefined && source.readFile(files.py) !== scriptText) ||
+            source.readFile(files.json) !== json ||
             source.files.find(file => file.path === files.glb)?.sha256Hex !== recipe.glbHash ||
             artifact.manifest.files.some(file => isOfflineArtSourcePath(file.path)) ||
             artifact.manifest.files.find(file => file.path === files.glb)?.sha256Hex !== recipe.glbHash) {
@@ -567,6 +1870,7 @@ export class Local3dOps {
     await Promise.allSettled(jobs.map(j => j.settled));
     clearTimeout(this.timer);
     this.seen.clear();
+    this.sourceRefs.clear();
     await Promise.allSettled([...jobs.map(j => this.remove(j)), ...this.cleanup]);
   }
 }

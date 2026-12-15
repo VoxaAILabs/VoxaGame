@@ -1472,11 +1472,17 @@ export class StudioHost {
   getLocal3dCapabilities(identity?: { projectId: string; sessionId: string }) {
     return this.local3d.capabilities(identity);
   }
+  resolveModelSource(req: Parameters<Local3dApi["resolveModelSource"]>[0]) {
+    return this.local3d.resolveModelSource(req);
+  }
   checkLocal3dReference(req: Pick<Local3dWorkerStart, "projectId" | "sessionId" | "slotContext">) {
     return this.local3d.checkReference(req);
   }
   startLocal3d(req: Local3dWorkerStart) { return this.local3d.start(req); }
   readLocal3d(req: Parameters<Local3dApi["readLocal3d"]>[0]) { return this.local3d.read(req); }
+  readLocal3dOriginal(req: Parameters<Local3dApi["readLocal3dOriginal"]>[0]) {
+    return this.local3d.readOriginal(req);
+  }
   cancelLocal3d(req: Parameters<Local3dApi["cancelLocal3d"]>[0]) { return this.local3d.cancel(req); }
   discardLocal3d(req: Parameters<Local3dApi["discardLocal3d"]>[0]) { return this.local3d.discard(req); }
   adoptLocal3d(req: Parameters<Local3dApi["adoptLocal3d"]>[0]) { return this.local3d.adopt(req); }
