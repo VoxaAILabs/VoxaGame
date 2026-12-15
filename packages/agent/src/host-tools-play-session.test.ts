@@ -130,9 +130,17 @@ describe("pressmake_play_session unified host tool registration & execution", ()
     });
     expect(actRes.ok).toBe(true);
 
+    const native = await executeUnifiedHostTool(execCtx, "pressmake_play_session", {
+      action: "capture", sessionId: "ps-demo",
+    });
+    expect(native.images?.[0]?.dataUrl).toBe(largeShot);
+    expect(native.details?.frameMetadata).toContainEqual(expect.objectContaining({
+      mode: "original", sourceWidth: 1280, sourceHeight: 720, width: 1280, height: 720,
+    }));
     const capRes = await executeUnifiedHostTool(execCtx, "pressmake_play_session", {
       action: "capture",
       sessionId: "ps-demo",
+      screenshotMode: "compact",
       burstCount: 2,
       intervalMs: 150,
     });
@@ -141,6 +149,7 @@ describe("pressmake_play_session unified host tool registration & execution", ()
     const firstImgB64 = capRes.images![0]!.dataUrl.split(",")[1]!;
     const decoded = decodePngRgba(Buffer.from(firstImgB64, "base64"));
     expect(Math.max(decoded.width, decoded.height)).toBeLessThanOrEqual(640);
+    expect([decoded.width, decoded.height]).toEqual([640, 360]);
     expect(capRes.text).not.toContain(largeShot);
     expect(capRes.details).toMatchObject({ attachedScreenshots: 2, motionDeltas: [0.12] });
 
@@ -153,6 +162,12 @@ describe("pressmake_play_session unified host tool registration & execution", ()
     });
     const detail = decodePngRgba(Buffer.from(cropped.images![0]!.dataUrl.split(",")[1]!, "base64"));
     expect([detail.width, detail.height, ...detail.rgba.slice(0, 4)]).toEqual([413, 80, 66, 190, 180, 255]);
+    const source = decodePngRgba(Buffer.from(largeShot.split(",")[1]!, "base64"));
+    for (let y = 0; y < detail.height; y++) {
+      const offset = ((351 + y) * source.width + 801) * 4;
+      const length = detail.width * 4;
+      expect(detail.rgba.subarray(y * length, (y + 1) * length)).toEqual(source.rgba.subarray(offset, offset + length));
+    }
     await expect(executeUnifiedHostTool(execCtx, "pressmake_verify", {
       action: "play_session", sessionAction: "capture", sessionId: "ps-demo", crop: { x: 1280, y: 0, width: 2, height: 2 },
     })).resolves.toMatchObject({ ok: false });

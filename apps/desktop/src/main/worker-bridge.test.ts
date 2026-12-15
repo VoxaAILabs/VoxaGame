@@ -1175,7 +1175,10 @@ it.each(["win", "preempt", "cancel", "restart", "slow", "pause", "mismatch", "un
         if (previous) {
           expect(sessionId).not.toBe(previous);
           expect(opened.details).toMatchObject({ refreshedFrom: previous, replayedSteps: 1 });
-          await expect(callbacks.playSession!({ action: "capture", sessionId: previous })).resolves.toMatchObject({ ok: false });
+          const retired = await callbacks.playSession!({ action: "capture", sessionId: previous });
+          expect(retired).toMatchObject({ ok: false, errorMessage: expect.stringMatching(/retired/i) });
+          expect(retired.screenshotDataUrls).toBeUndefined();
+          expect(closedSessions).toContain(previous);
         }
         expect(opened.details?.candidateSourceDigest).toBe(digest);
         const acted = await verify("play_session", { sessionAction: "act", sessionId,
@@ -1421,6 +1424,11 @@ it.each(["win", "preempt", "cancel", "restart", "slow", "pause", "mismatch", "un
     expect(snapshot.pointers.previewRev, JSON.stringify({ report, attempts, calls: requests.map(r => r.kind), authors: authors.length }))
       .toBe(scenario === "win" || privateAuthor ? 2 : 1);
     if (privateAuthor) {
+      expect(authors.filter(a => a.request.stageRouting?.isolatedRefinement)).toHaveLength(1);
+      expect(refinement()?.request.stageRouting?.stage).toBe("targeted-refinement");
+      if (scenario !== "pi-byok") expect(report.runs).toContainEqual(expect.objectContaining({
+        stage: "targeted-refinement", continuity: "missing_identity",
+      }));
       expect(closedSessions).toHaveLength(2);
       expect(captures).toHaveLength(2);
       expect(captures[0]).not.toBe(captures[1]);

@@ -581,6 +581,13 @@ it("resolves CI software WebGL policy honestly across Linux, Windows, and local 
   }
 
   // Windows CI keeps Canvas2D fast-path when requiresWebGL=false and SwiftShader when requiresWebGL=true
+  const blank = { engineId: "three-3d", skeletonId: "blank", requiresWebGL: false };
+  const windows = { platform: "win32" as const, ci: "true", requireHardware3DEnv: undefined, disableWebglEnv: undefined };
+  expect(resolveRunnerWebglPolicy(blank, windows).renderingArgs).toContain("--use-angle=swiftshader");
+  expect(resolveRunnerWebglPolicy({ ...blank, requireHardware3D: true }, windows)).toEqual({
+    renderingArgs: [], softwareWebgl: false, relaxedHardwareForSoftwareHost: false,
+  });
+  expect(resolveRunnerWebglPolicy({ ...blank, engineId: "phaser-2d" }, windows).renderingArgs).toContain("--disable-webgl2");
   expect(
     resolveRunnerWebglPolicy(
       { engineId: "three-3d", requiresWebGL: false },

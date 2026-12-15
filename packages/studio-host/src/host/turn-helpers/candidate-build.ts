@@ -470,7 +470,10 @@ export async function handlePlaySessionActionOp(
           ...(params.viewport ? { viewport: params.viewport } : {}),
           ...(usedSeed !== undefined ? { seed: usedSeed } : {}),
           ...(usedSceneId ? { sceneId: usedSceneId } : {}),
-          ...(policy?.profile.requiresWebGL !== undefined ? { requiresWebGL: policy.profile.requiresWebGL } : {}),
+          ...(policy?.profile.requiresWebGL !== undefined ? {
+            requiresWebGL: policy.profile.requiresWebGL || (policy.profile.engineId === "three-3d" &&
+              policy.profile.skeletonId === "blank" && process.env.PRESSMAKE_DISABLE_WEBGL !== "1"),
+          } : {}),
           ...(policy?.profile.waivedConsolePatterns ? { waivedConsolePatterns: policy.profile.waivedConsolePatterns } : {}),
           ...(policy?.profile.sceneAuditPolicy ? { sceneAuditPolicy: policy.profile.sceneAuditPolicy } : {}),
           ...(signal ? { signal } : {}),

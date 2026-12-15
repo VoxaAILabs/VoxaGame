@@ -501,9 +501,11 @@ export class StudioWorkerBridge {
               incomingStageRouting
                 ? {
                     stage: incomingStageRouting.stage,
-                    probeStageBlender: signal => this.call("probeStageBlender",
-                      { agentRunId: msg.runId, jobId: incomingStageRouting.jobId }, 0,
-                      signal ? AbortSignal.any([signal, ac.signal]) : ac.signal),
+                    ...(incomingStageRouting.blenderCapability || incomingStageRouting.blenderProbePending ? {
+                      probeStageBlender: signal => this.call("probeStageBlender",
+                        { agentRunId: msg.runId, jobId: incomingStageRouting.jobId }, 0,
+                        signal ? AbortSignal.any([signal, ac.signal]) : ac.signal),
+                    } : {}),
                     produceStageAsset: spec => this.call(
                       "produceStageAsset", { agentRunId: msg.runId, spec }, 0, ac.signal,
                     ),

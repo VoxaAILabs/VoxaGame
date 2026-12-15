@@ -160,7 +160,7 @@ export interface RunnerWebglPolicy {
 }
 
 export function resolveRunnerWebglPolicy(
-  profile: { engineId: string; requiresWebGL: boolean; requireHardware3D?: boolean },
+  profile: { engineId: string; skeletonId?: string; requiresWebGL: boolean; requireHardware3D?: boolean },
   env: {
     platform?: NodeJS.Platform;
     ci?: string | undefined;
@@ -181,6 +181,9 @@ export function resolveRunnerWebglPolicy(
   const strictHardware = profile.requireHardware3D === true || requireHardware3DEnv === "1";
   const usesWebgl =
     profile.requiresWebGL ||
+    // Existing blank projects use the automatic WebGPU/WebGL renderer. Their
+    // persisted profile does not require WebGL specifically. Do not disable both.
+    (profile.engineId === "three-3d" && profile.skeletonId === "blank" && disableWebglEnv !== "1") ||
     (ci === "true" && platform !== "win32" && profile.engineId === "three-3d");
   const renderingArgs = strictHardware
     ? []

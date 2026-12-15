@@ -850,6 +850,13 @@ it("isolates saved project permissions, preserves a Codex repair session and red
     callbacks,
   ) {
     instances.push(this);
+    // A mocked run performs no materialization. Only the first run attests an
+    // in-place workspace. The subsequent run must lose reuse on absent evidence.
+    if (instances.length === 1) {
+      vi.spyOn(this, "getLastRunTelemetry").mockReturnValueOnce({
+        ...this.getLastRunTelemetry(), materializationStrategy: "in-place",
+      });
+    }
     const ts = new Date().toISOString();
     expect(callbacks?.libraryRoots).toEqual([library]);
     if (req.mode === "plan") {
@@ -935,6 +942,11 @@ it("isolates saved project permissions, preserves a Codex repair session and red
     expect(JSON.stringify({ planned, events })).not.toContain(secret);
     expect(planned.plan?.steps[0]?.detail).toBe("[REDACTED_SECRET]");
     expect(planned.questionnaire?.questions[0]?.options).toEqual(["[REDACTED_SECRET]", "fixture"]);
+    await request("proj-a", "attempt", "a-turn", {
+      repairFeedback: { round: 2, stage: "build", summary: "fixture", details: [] },
+    });
+    expect(instances[4]).toBeDefined();
+    expect(instances[4]).not.toBe(instances[1]);
   } finally {
     run.mockRestore();
     await runtime.disposeAll();

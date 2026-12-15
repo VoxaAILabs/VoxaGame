@@ -498,7 +498,7 @@ export function attachStudioHost(
             pendingAgents.set(runId, {
               ...(onEvent ? { onEvent } : {}),
               ...(onStageReceipt ? { onStageReceipt } : {}),
-              ...(req.stageRouting && req.mode === "execute" && produceStageAsset ? {
+              ...((req.stageRouting?.blenderCapability || req.stageRouting?.blenderProbePending) && req.mode === "execute" && produceStageAsset ? {
                 probeStageBlender: async (jobId?: string) => {
                   const executor = host.getBlenderExecutor();
                   if (!executor || !pendingAgents.has(runId) || jobId !== req.stageRouting?.jobId) throw new Error("Stale Blender lease");

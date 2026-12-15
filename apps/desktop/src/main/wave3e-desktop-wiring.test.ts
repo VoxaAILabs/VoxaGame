@@ -296,6 +296,8 @@ describe("Wave 3E — Desktop Main runtime, WorkerBridge stageRouting, and IPC p
       const routing = receivedStageRoutings[0]!;
       expect(routing).toBeDefined();
       expect(routing.stage).toBe("bootstrap-playable");
+      expect(routing.blenderCapability).toBeUndefined();
+      expect(routing.probeStageBlender).toBeUndefined();
       expect(routing.deepCreationBudget?.mode).toBe("deep-aaa");
       expect(routing.boundedContextPrompt).toContain("soft 4–8 minute first-pass target");
       expect(routing.boundedContextPrompt).toContain("experienceProbe");
@@ -518,7 +520,7 @@ describe("Wave 3E — Desktop Main runtime, WorkerBridge stageRouting, and IPC p
       const targetDir = path.join(hoisted.root, "managed", name);
       await ipc.authorizeProjectDir(targetDir);
       const snap = await call(IPC_CHANNELS.createProjectAtAuthorizedDir, {
-        name, targetDir, engineId: "phaser-2d", skeletonId: "pixel-dash", autoBootstrapV1: false,
+        name, targetDir, engineId: "three-3d", skeletonId: "reedlight-post", autoBootstrapV1: false,
       }) as StudioProjectSnapshot;
       return { projectId: snap.project.projectId, projectSessionId: snap.projectSessionId };
     };
@@ -576,6 +578,7 @@ describe("Wave 3E — Desktop Main runtime, WorkerBridge stageRouting, and IPC p
       stub.mockRestore();
       ipc.dispose();
       await bridge.stop();
+      await aiRuntime.disposeAll();
       await rm(hoisted.root, { recursive: true, force: true, maxRetries: 3 });
     }
   }, 90_000);

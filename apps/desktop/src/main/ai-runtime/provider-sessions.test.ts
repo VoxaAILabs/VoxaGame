@@ -39,9 +39,12 @@ import type { MainAgentTurnRequest, ProviderSessionHost } from "./types.js";
 vi.mock("electron", () => ({ app: { getPath: () => os.tmpdir() } }));
 
 const tempDirs: string[] = [];
+const journals = new Set<MediaJobJournal>();
 
 afterEach(async () => {
   vi.restoreAllMocks();
+  for (const journal of journals) journal.close();
+  journals.clear();
   await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
 });
 
@@ -90,6 +93,7 @@ function makeMockHost(opts: {
   secrets: Record<string, string>;
 }): ProviderSessionHost {
   const journal = new MediaJobJournal(path.join(opts.rootDir, "media-jobs.sqlite"));
+  journals.add(journal);
   return {
     settingsPath: path.join(opts.rootDir, "ai-settings.json"),
     libraryRoots: [],
