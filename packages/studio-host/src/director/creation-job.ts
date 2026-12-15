@@ -988,7 +988,7 @@ export function markCreationJobVisualPassed(
 
 export function creationMachineGaps(receipt: CreationJobReceipt): string[] {
   return receipt.machineChecks?.length
-    ? receipt.unmetRequirements.filter(gap => /^(WebGPU backend|Blender pipeline|Lighting|External model) (gap|pending)/.test(gap))
+    ? receipt.unmetRequirements.filter(gap => /^(WebGPU backend|Blender pipeline|Lighting|External model|Frame rate) (gap|pending)/.test(gap))
     : receipt.unmetRequirements;
 }
 

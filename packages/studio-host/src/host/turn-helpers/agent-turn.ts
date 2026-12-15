@@ -1270,10 +1270,8 @@ type ReviewOptions = Parameters<typeof submitAgentTurnOp>[2] & {
   stageScreenshotDataUrl?: string;
 };
 
-// Offscreen compositing adds scheduling & GC jitter on top of 60 Hz desktop
-// (24 ms render-pipeline degradation budget) and 30 Hz mobile viewports.
-// Bound sustained cost, tails and hitches per viewport while preserving
-// relative baseline regression protection.
+// Strict diagnostic targets. Headless draw intervals also include compositor
+// scheduling and cannot establish the game's presentation rate on their own.
 const OFFSCREEN_LIMITS = {
   desktop: {
     p50Ms: 24,
@@ -1292,9 +1290,13 @@ const OFFSCREEN_LIMITS = {
   firstSceneFrameMultiplier: 2.5,
 } as const;
 
+function relativeFrameBudget(prior: number, jitterMs: number): number {
+  return prior * 1.15 + jitterMs;
+}
+
 function withinFrameBudget(value: number | undefined, limit: number, prior?: number, jitterMs = 0): boolean {
   if (value === undefined || !(value > 0 && value <= limit)) return false;
-  return prior === undefined || value <= prior * 1.15 + jitterMs;
+  return prior === undefined || value <= relativeFrameBudget(prior, jitterMs);
 }
 
 type PerformanceEvidence = Pick<PlaytestEvidence, "environments" | "visualReviewManifests">;
@@ -1328,6 +1330,81 @@ export function performancePreserved(best: PerformanceEvidence | undefined, cand
         baseline.actionFrameCadence?.p95FrameIntervalMs, OFFSCREEN_LIMITS.p95JitterMs) &&
       (stats.over50ms ?? stats.over33ms) / stats.intervals <= limits.over50Ratio;
   });
+}
+
+// A creator's numeric minimum is independent of default diagnostic targets.
+// Evaluate the trusted brief, never a candidate's claim about achieved FPS.
+function frameRateGap(evidence: PerformanceEvidence, constraints: readonly string[]) {
+  const minimum = { desktop: 0, mobile: 0 };
+  for (const clause of constraints.join("\n").split(/[。.!?！？；;\n，,]/)) {
+    if (/(?:不要求|不必|无需|不用|不需要|尽量|最好|可选)|\b(?:optional|prefer(?:red|ably)?|ideally|if possible|not required|no need|up to|at most)\b/i.test(clause)) continue;
+    const match = /(?:^|\D)(\d{1,3})\s*(?:fps\b|frames?\s+per\s+second\b|帧\/秒)|(?:每秒|稳定|至少|保持|必须)\s*(\d{1,3})\s*帧|帧率(?:至少|不低于|为)?\s*(\d{1,3})/i.exec(clause);
+    if (!match) continue;
+    const fps = Number(match[1] ?? match[2] ?? match[3]);
+    const desktop = /\bdesktop\b|桌面|电脑/i.test(clause);
+    const mobile = /\b(?:mobile|phone)\b|移动端|手机/i.test(clause);
+    if (desktop || !mobile) minimum.desktop = Math.max(minimum.desktop, fps);
+    if (mobile || !desktop) minimum.mobile = Math.max(minimum.mobile, fps);
+  }
+  for (const view of ["desktop", "mobile"] as const) {
+    const fps = minimum[view];
+    const timing = evidence.environments.find(e => e.viewportId === view)?.frameTiming;
+    if (fps && (!timing || timing.steadyIntervals < 10 || !timing.steadyP50Ms ||
+        Math.round(1000 / timing.steadyP50Ms) < fps)) {
+      return "Frame rate gap: " + view + " cannot verify the requested " + fps + " fps";
+    }
+  }
+}
+
+// Only compare like host observations. Neither a slow offscreen clock nor a
+// missing percentile is evidence that replacing the playable build is worse.
+export function assessRefinementPerformance(best: PerformanceEvidence | undefined, candidate: PerformanceEvidence,
+  constraints: readonly string[]) {
+  const requirement = frameRateGap(candidate, constraints);
+  const notes: string[] = [];
+  const problems: string[] = requirement ? [requirement] : [];
+  const cadenceRegressed = (prior?: number, next?: number, tolerance = 0) =>
+    !!prior && !!next && next > relativeFrameBudget(prior, tolerance);
+  for (const view of ["desktop", "mobile"] as const) {
+    const before = best?.environments.find(e => e.viewportId === view);
+    const after = candidate.environments.find(e => e.viewportId === view);
+    const prior = before?.frameTiming;
+    const next = after?.frameTiming;
+    if (!before || !after || (before.renderMode === "hardware" && after.renderMode !== "hardware") ||
+        (after.gameplayCanvasBackend === "webgpu" && next && next.source !== "webgpu-submit")) {
+      return { blocked: true, repairDraft: false, feedback: "Missing or incompatible " + view + " render evidence." };
+    }
+    const action = after.actionFrameCadence;
+    const baseAction = before.actionFrameCadence;
+    const describe = (t: typeof next, a: typeof action) =>
+      (t ? [t.steadyP50Ms ?? "?", t.steadyP95Ms ?? "?", t.steadyP99Ms ?? "?"].join("/") +
+        "ms, >50ms " + t.over50ms + "/" + t.steadyIntervals : "draw timing unavailable") +
+      (a ? ", action " + a.medianFrameIntervalMs + "/" + a.p95FrameIntervalMs + "ms, " +
+        (a.over50ms === undefined ? ">33ms " + a.over33ms : ">50ms " + a.over50ms) + "/" + a.intervals : "");
+    notes.push(view + " " + describe(prior, baseAction) + " -> " + describe(next, action));
+    if (prior && next && prior.source === next.source) {
+      if (next.firstSceneFrameMs > Math.max(OFFSCREEN_LIMITS.firstSceneFrameFloorMs,
+        prior.firstSceneFrameMs * OFFSCREEN_LIMITS.firstSceneFrameMultiplier)) {
+        problems.push(view + " first scene " + prior.firstSceneFrameMs + " -> " + next.firstSceneFrameMs + "ms");
+      }
+      if (prior.steadyIntervals >= 10 && next.steadyIntervals >= 10 &&
+          (cadenceRegressed(prior.steadyP50Ms, next.steadyP50Ms) ||
+           cadenceRegressed(prior.steadyP95Ms, next.steadyP95Ms, OFFSCREEN_LIMITS.p95JitterMs))) {
+        problems.push(view + " draw cadence regressed");
+      }
+    }
+    if (baseAction && action &&
+        (cadenceRegressed(baseAction.medianFrameIntervalMs, action.medianFrameIntervalMs) ||
+         cadenceRegressed(baseAction.p95FrameIntervalMs, action.p95FrameIntervalMs, OFFSCREEN_LIMITS.p95JitterMs))) {
+      problems.push(view + " action cadence regressed");
+    }
+  }
+  const blocked = problems.length > 0;
+  const feedback = blocked || !performancePreserved(best, candidate)
+    ? (blocked ? "Fix performance. " + problems.join(", ") + ". " : "Diagnostic only. ") +
+      "Offscreen P50/P95/P99, presentation FPS unverified. " + notes.join(". ")
+    : "";
+  return { blocked, repairDraft: blocked, feedback, requirement };
 }
 
 function settledAuthor(run: CodingRunResult): boolean {
@@ -1755,6 +1832,7 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
           let bestEvidence: PlaytestEvidence | undefined = committedEvidence;
 
           let draft: RefinementDraft | undefined;
+          const performanceConstraints = [originalCreateRequest, ...receipt.hardConstraints];
           const seen = new Set([bestArtifactDigestHex]);
           // The final edit has its own writer. Its lease must still depend on the
           // original continuation and permissions inside the SQLite transaction.
@@ -1775,7 +1853,9 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
               liveRev.sourceRev === bestSourceRev && reviewCurrent());
           };
 
-          const initialGaps = creationMachineGaps(ownedJob.getReceipt());
+          const initialGaps = [...creationMachineGaps(ownedJob.getReceipt())];
+          const frameGap = bestEvidence && frameRateGap(bestEvidence, performanceConstraints);
+          if (frameGap && !initialGaps.includes(frameGap)) initialGaps.push(frameGap);
           const canRepairBaseline = canInvokeAuthor && (bestVerdict.decision === "needs_targeted_refinement" || initialGaps.length > 0);
           const compareHead = !!head && canCompareAB && !baselineEval.unavailableReason &&
             bestVerdict.blindIsolationVerified && bestVerdict.decision !== "pending_visual_review";
@@ -1801,6 +1881,9 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
               bestEvidence = attached.evidence;
             }
             if (compareHead) fallbackVerdict = bestVerdict;
+            if (frameGap) await ownedJob.checkpoint({
+              unmetRequirements: [...new Set([...ownedJob.getReceipt().unmetRequirements, frameGap])],
+            });
             return ownedJob.recordVisualCriticVerdict(
               baselineEval.verdict,
               undefined,
@@ -1867,6 +1950,11 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                 roundIndex: Math.max(1, authorRound),
                 maxRounds: configuredMaxRounds,
               });
+              if (!reviewSource && feedbackEvidence) {
+                const assessment = assessRefinementPerformance(bestEvidence, feedbackEvidence, performanceConstraints);
+                if (assessment.feedback) plan.fixPromptDirectives =
+                  [assessment.feedback.slice(0, 600), ...plan.fixPromptDirectives].slice(0, 16);
+              }
               const assets = createStagedAssetProducer({
                 host, ctx, workerEpoch, expectedCasVersion: bestCasVersion, brief: originalCreateRequest,
                 ownsCandidate: () => ctx.activeCreationJob === entry && makeGuard(),
@@ -2119,6 +2207,7 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                     if (unmet.length) return { ok: false as const, reason: unmet.join(" "),
                       failure: "hard_gate_failed" as const, repairable: false, candPlaytestRes, expectedSourceRev };
                   }
+                  const performanceCheck = assessRefinementPerformance(bestEvidence, capturedCandidate.evidence, performanceConstraints);
                   const effectiveHardGates: CandidateAdoptionHardGates = {
                     gameplayHardGatePassed:
                       candidate.hardGates?.gameplayHardGatePassed !== false &&
@@ -2126,7 +2215,7 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                       capturedCandidate.evidence.playabilityStatus !== "failed",
                     performanceHardGatePassed:
                       candidate.hardGates?.performanceHardGatePassed !== false &&
-                      performancePreserved(bestEvidence, capturedCandidate.evidence),
+                      !performanceCheck.blocked,
                     hardConstraintsRegressed:
                       candidate.hardGates?.hardConstraintsRegressed === true ||
                       (currentChecks?.webgpu === "satisfied" && nextChecks.check.webgpu !== "satisfied") ||
@@ -2134,17 +2223,19 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                         ctx, ctx.ledger.getRevision(projectId, bestRevision)!.sourceRev, candidate.candidateWorkspaceDir, assets.staged)),
                   };
 
-                  if (!effectiveHardGates.performanceHardGatePassed || !effectiveHardGates.gameplayHardGatePassed ||
+                  // A playable continuation can still be repaired privately. A new
+                  // author edit already has its own in-place repair path below.
+                  const repairHead = reviewSource && performanceCheck.repairDraft && canInvokeAuthor && roundIndex <= configuredMaxRounds;
+                  if ((!effectiveHardGates.performanceHardGatePassed && !repairHead) || !effectiveHardGates.gameplayHardGatePassed ||
                       effectiveHardGates.hardConstraintsRegressed) {
                     const perf = !effectiveHardGates.performanceHardGatePassed && !effectiveHardGates.hardConstraintsRegressed &&
                       effectiveHardGates.gameplayHardGatePassed;
-                    const failure: Outcome = perf ? "performance_regressed" : "hard_gate_failed";
-                    const reason = perf ? "Candidate performance regressed. " + JSON.stringify(
-                      capturedCandidate.evidence.environments.map(({ viewportId, frameTiming, actionFrameCadence }) =>
-                        ({ viewportId, frameTiming, actionFrameCadence }))) : "Required hard gate regressed.";
+                    const failure: Outcome = perf && !performanceCheck.requirement ? "performance_regressed" : "hard_gate_failed";
+                    const reason = !perf ? "Required hard gate regressed."
+                      : performanceCheck.blocked ? performanceCheck.feedback : "Candidate failed the required performance gate.";
                     return { ok: false as const, reason, failure, repairable: perf, candPlaytestRes, expectedSourceRev };
                   }
-                  return { ok: true as const, capturedCandidate, candManifest, expectedSourceRev, effectiveHardGates };
+                  return { ok: true as const, capturedCandidate, candManifest, expectedSourceRev, effectiveHardGates, performanceCheck };
                 };
 
                 const refinementTimer = new CreationTimer();
@@ -2184,8 +2275,7 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                 }
                 if (!verified.ok) {
                   await rejectCandidateAndRecord(verified.reason, bestVerdict, verified.failure);
-                  // Never hand a broken continuation to the author. A failed build,
-                  // gameplay or timing check leaves the playable baseline editable.
+                  // A failed build or gameplay check leaves the playable baseline editable.
                   if (reviewSource && canRepairBaseline && verified.repairable) continue;
                   break;
                 }
@@ -2224,6 +2314,19 @@ export function scheduleCreationReview(host: StudioHostOpsContext, ctx: OpenProj
                   const shouldStop = await rejectCandidateAndRecord(candEval.unavailableReason ?? "Candidate review pending.", candEval.verdict,
                     candEval.verdict.blindIsolationVerified ? "critic_unavailable" : "evidence_invalid");
                   if (shouldStop) break;
+                  continue;
+                }
+                if (!effectiveHardGates.performanceHardGatePassed) {
+                  // Never compare this version for adoption. Preserve its exact
+                  // source, screenshots and fresh critique for the first edit.
+                  outcome = verified.performanceCheck.requirement ? "hard_gate_failed" : "performance_regressed";
+                  unmetNote = verified.performanceCheck.feedback;
+                  if (!reviewSource || !candEval.verdict.blindIsolationVerified ||
+                      candEval.verdict.decision === "rejected_regression") break;
+                  draft = await sealRefinementDraft(ctx, candidate.candidateWorkspaceDir, expectedSourceRev,
+                    candEval.verdict, capturedCandidate.evidence, capturedCandidate.evidenceBaseDir,
+                    capturedCandidate.evidenceDir, originalCreateRequest, requiresDualViewport, abortController.signal);
+                  history[0] = candEval.verdict;
                   continue;
                 }
                 const pairwiseRes = await compareCandidatesBlindAB({

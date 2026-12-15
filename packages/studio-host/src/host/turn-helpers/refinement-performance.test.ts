@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { RuntimeEnvironmentInfo } from "@pressmake/protocol";
-import { performancePreserved } from "./agent-turn.js";
+import { assessRefinementPerformance, performancePreserved } from "./agent-turn.js";
 
 type Timing = NonNullable<RuntimeEnvironmentInfo["frameTiming"]>;
 const clean: Timing = {
@@ -16,7 +16,85 @@ const evidence = (mobile: Partial<Timing> = {}) => ({
   })),
 });
 
-describe("offscreen refinement performance", () => {
+describe("automatic refinement decisions", () => {
+  const paced = () => {
+    const result = evidence();
+    for (const env of result.environments) Object.assign(env.frameTiming!, {
+      steadyP50Ms: 33.3, steadyP95Ms: 35.6, steadyP99Ms: 80, over50ms: 20,
+    });
+    return result;
+  };
+
+  it("reports equal slow submissions and missing percentiles without vetoing ordinary replacement", () => {
+    expect(assessRefinementPerformance(evidence(), evidence(), [])).toMatchObject({ blocked: false, feedback: "" });
+    expect(assessRefinementPerformance(paced(), paced(), [])).toMatchObject({
+      blocked: false, feedback: expect.stringMatching(/Diagnostic only.*33\.3\/35\.6\/80ms.*20\/170/),
+    });
+    const sparse = evidence({ steadyIntervals: 2, steadyP50Ms: undefined });
+    expect(assessRefinementPerformance(evidence(), sparse, [])).toMatchObject({
+      blocked: false, feedback: expect.stringMatching(/presentation FPS unverified.*mobile.*\?/),
+    });
+    delete sparse.environments[1]!.frameTiming;
+    expect(assessRefinementPerformance(evidence(), sparse, [])).toMatchObject({
+      blocked: false, feedback: expect.stringContaining("timing unavailable"),
+    });
+  });
+
+  it("does not treat absent samples, smooth rAF or a 30 Hz submission clock as evidence for an explicit 60 fps request", () => {
+    for (const sample of [paced(), evidence({ steadyIntervals: 9 }), evidence({ steadyP50Ms: undefined })]) {
+      sample.environments[1]!.actionFrameCadence = {
+        mode: "representative-action-raf", measuredMs: 2000, intervals: 120,
+        medianFrameIntervalMs: 16.7, p95FrameIntervalMs: 16.7, over33ms: 0,
+      };
+      expect(assessRefinementPerformance(sample, sample, ["Maintain 60 FPS"])).toMatchObject({
+        blocked: true, feedback: expect.stringContaining("cannot verify the requested 60 fps"),
+      });
+    }
+    expect(assessRefinementPerformance(evidence(), evidence(), ["Maintain 60 FPS"]).blocked).toBe(false);
+    const split = evidence({ steadyP50Ms: 33.3, steadyP95Ms: 34, steadyP99Ms: 35 });
+    expect(assessRefinementPerformance(split, split, ["桌面保持60帧，手机每秒30帧"]).blocked).toBe(false);
+    expect(assessRefinementPerformance(split, split, ["手机帧率至少60"]).blocked).toBe(true);
+    expect(assessRefinementPerformance(split, split, ["60 fps if possible"]).blocked).toBe(false);
+    expect(assessRefinementPerformance(split, split, ["每秒60个粒子"]).blocked).toBe(false);
+  });
+
+  it("reports a single outlier, but protects against sustained action slowdown", () => {
+    const before = evidence();
+    const after = evidence({ steadyP99Ms: 100, over50ms: 1 });
+    expect(assessRefinementPerformance(before, after, [])).toMatchObject({
+      blocked: false, feedback: expect.stringContaining("100ms"),
+    });
+    const action = { mode: "representative-action-raf" as const, measuredMs: 2000,
+      medianFrameIntervalMs: 16.7, p95FrameIntervalMs: 17, intervals: 120, over33ms: 0 };
+    before.environments[0]!.actionFrameCadence = action;
+    after.environments[0]!.actionFrameCadence = { ...action, intervals: 60, medianFrameIntervalMs: 33.3, p95FrameIntervalMs: 34 };
+    expect(assessRefinementPerformance(before, after, [])).toMatchObject({
+      blocked: true, feedback: expect.stringContaining("desktop action cadence regressed"),
+    });
+  });
+
+  it("protects either viewport against measured regression and incompatible proof", () => {
+    for (const view of [0, 1]) {
+      const candidate = evidence();
+      const env = candidate.environments[view]!;
+      env.frameTiming = { ...clean, steadyP50Ms: 33.3, steadyP95Ms: 34, steadyP99Ms: 35 };
+      expect(assessRefinementPerformance(evidence(), candidate, [])).toMatchObject({
+        blocked: true, repairDraft: true, feedback: expect.stringContaining(env.viewportId + " draw cadence regressed"),
+      });
+      env.frameTiming = { ...clean, steadyP95Ms: 50, steadyP99Ms: 51 };
+      expect(assessRefinementPerformance(evidence(), candidate, []).blocked).toBe(true);
+      env.frameTiming = { ...clean, source: "webgl-default-draw" };
+      expect(assessRefinementPerformance(evidence(), candidate, [])).toMatchObject({ blocked: true, repairDraft: false });
+      env.frameTiming = clean;
+      env.renderMode = "software";
+      expect(assessRefinementPerformance(evidence(), candidate, [])).toMatchObject({ blocked: true, repairDraft: false });
+      candidate.environments.splice(view, 1);
+      expect(assessRefinementPerformance(evidence(), candidate, [])).toMatchObject({ blocked: true, repairDraft: false });
+    }
+  });
+});
+
+describe("strict offscreen performance diagnostics", () => {
   it("accepts Run 2 compositor jitter, an isolated hitch, and richer-asset cold startup (<2500ms) against a clean 60 Hz draft", () => {
     expect(performancePreserved(evidence(), evidence({
       firstSceneFrameMs: 401.3, frameCount: 168, steadyIntervals: 163,

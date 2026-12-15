@@ -97,6 +97,9 @@ it.for([
           data: { type: "pm:bridge:connect", protocolVersion: 1, nonce },
           origin: "pressmake://workbench", source: window.parent, ports: [port2],
         }));
+        // An accepted connection can still be waiting for the first scene.
+        // Reconnecting would cancel its ready timer and discard queued messages.
+        if (port2.onmessage) clearInterval(retry);
       };
       const retry = setInterval(connect, 250);
       const timeout = setTimeout(() => { cleanup(); reject(new Error("No preview bridge projection")); }, timeoutMs);

@@ -269,6 +269,11 @@ describe("Curated 3D Templates — Live world-art-recipe Switching & Restore", (
                 port.onmessage = ({ data }) => {
                   const msg = data as Record<string, unknown> | null;
                   if (!msg || typeof msg !== "object") return;
+                  if (msg.type === "pm:bridge:ready") {
+                    mark("ready");
+                    clearInterval(retry);
+                    return;
+                  }
                   if (msg.type === "pm:bridge:projection") {
                     lastProjection = msg;
                     const objects = Array.isArray(msg.objects) ? msg.objects : [];
@@ -294,6 +299,13 @@ describe("Curated 3D Templates — Live world-art-recipe Switching & Restore", (
                     ports: [ch.port2],
                   }),
                 );
+                // Both bridges bind the receiving port synchronously on acceptance.
+                // Don't tear down a valid channel while a slow render delays its
+                // queued ready/projection messages. The overall deadline still applies.
+                if (ch.port2.onmessage) {
+                  mark("connected");
+                  clearInterval(retry);
+                }
               };
 
               const retry = setInterval(connect, 250);

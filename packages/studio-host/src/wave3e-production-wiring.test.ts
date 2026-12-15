@@ -683,6 +683,7 @@ async function blankProject(beforeRun?: (req: CodingRunRequest) => Promise<void>
 describe("Background refinement promotion", () => {
   it.each(["win", "second round", "repair", "CAS changed", "crash", "fatal", "cancelled", "unsettled", "no change", "bad build",
     "head edit", "head deep", "head plateau", "head floor", "head late drift", "head broken fallback", "head lighting regression",
+    "head paced", "head sparse", "head slow", "head required fps",
     ...(process.platform === "darwin" ? ["head remodel", "head stale load"] : []),
     "head unchanged", "head win", "head loss", "head invalid", "head drift", "head before return",
     "tampered GLB", "source drift", "missing trace", "regression", "slow mobile", "critic offline",
@@ -695,7 +696,8 @@ describe("Background refinement promotion", () => {
       const fallback = scenario === "head broken fallback";
       const floor = scenario === "head floor";
       const lighting = scenario === "head lighting regression";
-      const needsEdit = remodel || floor || lighting || scenario === "head edit" || scenario === "head unchanged" || scenario === "head late drift";
+      const timingHead = ["head paced", "head sparse", "head slow"].includes(scenario);
+      const needsEdit = timingHead || remodel || floor || lighting || scenario === "head edit" || scenario === "head unchanged" || scenario === "head late drift";
       const models: PersistedAssetJobRecord[] = [];
       const loadedModel = (viewport: string) =>
         (scenario === "head stale load" && viewport === "mobile" ? models[0] : models.at(-1))
@@ -707,7 +709,8 @@ describe("Background refinement promotion", () => {
       const continuous = scenario.startsWith("head ");
       const deep = scenario === "head deep" || scenario === "head plateau";
       const reviewedDigests = new Set<string>();
-      const brief = (remodel ? "Use local Blender. " : lighting ? "Use dynamic lighting. " : "") +
+      const brief = (scenario === "head required fps" ? "Maintain 60 fps. " : "") +
+        (remodel ? "Use local Blender. " : lighting ? "Use dynamic lighting. " : "") +
         "Make a stylized 3D experience without external downloads or paid assets.\n" +
         "Keep motion readable and controls responsive. ".repeat(16).trim();
       const pushes: LiveStageProgressSnapshot[] = [];
@@ -781,9 +784,15 @@ describe("Background refinement promotion", () => {
                   steadyP50Ms: 16.7, steadyP95Ms: 16.7, steadyP99Ms: 16.8 }
               : env.viewportId === "mobile"
                 ? { firstSceneFrameMs: 401.3, frameCount: 168, steadyIntervals: 163, over50ms: 1,
-                    steadyP50Ms: 16.4, steadyP95Ms: 19.6, steadyP99Ms: scenario === "slow mobile" ? 80 : 42.4 }
+                    steadyP50Ms: 16.4, steadyP95Ms: 19.6, steadyP99Ms: 42.4 }
                 : { firstSceneFrameMs: 468.5, frameCount: 177, steadyIntervals: 172, over50ms: 0,
-                    steadyP50Ms: 16.7, steadyP95Ms: 19.2, steadyP99Ms: 39 }) } })),
+                    steadyP50Ms: 16.7, steadyP95Ms: 19.2, steadyP99Ms: 39 }),
+              ...(scenario === "head paced" || scenario === "head required fps" ||
+                  (scenario === "head slow" && reviewSizes.length === 1 && !authorBases.length) ||
+                  (scenario === "slow mobile" && builds.length > 1 && env.viewportId === "mobile")
+                ? { steadyP50Ms: 33.3, steadyP95Ms: 35.6, steadyP99Ms: 80 } : {}),
+              ...(scenario === "head sparse" ? { steadyIntervals: 4, steadyP50Ms: undefined } : {}),
+            } })),
         });
       };
       const host = new StudioHost({
@@ -895,6 +904,11 @@ describe("Background refinement promotion", () => {
             }
             if (req.stageRouting?.stage !== "targeted-refinement") return session.run(req);
             authorBases.push(req.baseRevision!);
+            if (scenario === "head required fps") {
+              expect(req.userPrompt).toContain("cannot verify the requested 60 fps");
+              expect(await readFile(path.join(req.workspaceDir, "src/main.ts"), "utf8")).toContain("latest head");
+              if (req.repairFeedback) expect(req.repairFeedback.summary).toContain("33.3");
+            }
             if (deep) {
               const source = await readFile(path.join(req.workspaceDir, "src/main.ts"), "utf8");
               expect(source).toContain("latest head");
@@ -909,6 +923,10 @@ describe("Background refinement promotion", () => {
               expect(req.workspaceDir).not.toBe(dir);
               expect(await readFile(path.join(req.workspaceDir, "src/main.ts"), "utf8")).toContain("latest head");
               expect(req.userPrompt).toContain("Visible split at the rim");
+              if (timingHead) {
+                expect(req.userPrompt).toContain("presentation FPS unverified");
+                expect(req.userPrompt).toContain(scenario === "head slow" ? "draw cadence regressed" : "Diagnostic only");
+              }
               expect(req.userPrompt).toContain(selfChecks.at(-1)!);
               expect(req.userPrompt).toContain(JSON.stringify(brief));
               expect(req.blockedMediaKinds).toContain("model3d");
@@ -1005,6 +1023,19 @@ describe("Background refinement promotion", () => {
         await host.awaitCreationReview();
         const receipt = (await loadCreationJobReceipt(dir))!;
         const stage = receipt.stageReceipts!.find(r => r.stage === "targeted-refinement");
+        if (scenario === "head required fps") {
+          expect(authorBases, stage?.unmetNote).toEqual([1, 1]);
+          expect(reviewSizes).toEqual([8, 8]);
+          expect(pairs).toHaveLength(0);
+          expect(commits).toHaveLength(0);
+          expect(stage?.outcome).toBe("hard_gate_failed");
+          expect(receipt.deliverableRevision).toBeUndefined();
+          expect(pushes.at(-1)?.deliverableRevision).toBeUndefined();
+          expect(receipt.unmetRequirements.join(" ")).toContain("cannot verify the requested 60 fps");
+          expect((await host.getProjectState()).pointers).toMatchObject({ previewRev: 1, casVersion: 1 });
+          expect(await readFile(path.join(dir, "src/main.ts"), "utf8")).not.toContain("latest head");
+          return;
+        }
         if (deep) {
           // Both the playable baseline and the uncommitted continuation precede author round one.
           const plateau = scenario === "head plateau";
@@ -1050,7 +1081,10 @@ describe("Background refinement promotion", () => {
           const changed = scenario !== "head unchanged";
           expect(authorBases, stage?.unmetNote).toEqual([1]);
           expect(reviewSizes, stage?.unmetNote).toEqual(changed ? [8, 8, 8] : [8, 8]);
-          expect(pairs).toHaveLength(changed ? 2 : 1);
+          expect(pairs).toHaveLength(changed && scenario !== "head slow" ? 2 : 1);
+          if (scenario === "head slow") expect(receipt.refinementFailures).toContainEqual(expect.objectContaining({
+            outcome: "performance_regressed", error: expect.stringMatching(/draw cadence regressed.*16\.7.*33\.3/),
+          }));
           const promoted = changed && !floor;
           expect(commits).toHaveLength(promoted ? 1 : 0);
           const revision = promoted ? 2 : 1;
