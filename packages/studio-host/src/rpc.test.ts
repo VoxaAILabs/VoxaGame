@@ -3,8 +3,19 @@ import {
   MAX_MANUAL_EDIT_BYTES,
   MAX_MANUAL_EDIT_FILES,
   MAX_MANUAL_EDIT_TOTAL_BYTES,
+  SubmitAgentTurnRequestSchema,
   SubmitManualFileEditRequestSchema,
 } from "./rpc.js";
+
+it("keeps the explicit in-turn repair ceiling independent of visual review rounds", () => {
+  const request = { projectId: "project", expectedRevision: 1, expectedCasVersion: 1, prompt: "Revise the scene" };
+  for (const maxAiRepairRounds of [0, 2, 3]) {
+    expect(SubmitAgentTurnRequestSchema.parse({ ...request, maxAiRepairRounds }).maxAiRepairRounds).toBe(maxAiRepairRounds);
+  }
+  for (const maxAiRepairRounds of [-1, 1.5, 4, 6]) {
+    expect(SubmitAgentTurnRequestSchema.safeParse({ ...request, maxAiRepairRounds }).success).toBe(false);
+  }
+});
 
 function makeManualEditRequest(edits: Array<{ path: string; content: string }>) {
   return {

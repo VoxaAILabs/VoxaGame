@@ -1,3 +1,4 @@
+import { settleProcessGroup } from "../settle-process-group.js";
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { realpath, rm, writeFile } from "node:fs/promises";
@@ -7,6 +8,9 @@ import {
   DirectorSpecSchema,
   ExecutionPlanProposalSchema,
   ExternalCliSnapshotSchema,
+  MAX_REFERENCE_IMAGE_ATTACHMENTS,
+  MAX_REFERENCE_IMAGE_BASE64_CHARS,
+  MAX_REFERENCE_IMAGE_RAW_BYTES,
   TurnQuestionnaireSchema,
   formatQuestionnaireAnswers,
   resolveEffectiveTurnEffort,
@@ -34,7 +38,7 @@ import {
 import { ClaudeHostMcpBridge, createClaudePrivateDir } from "./host-mcp-bridge.js";
 import { AgentWaitStateTracker } from "../wait-state-tracker.js";
 
-const MAX_STAGE_IMAGE_BYTES = 12 * 1024 * 1024;
+const MAX_STAGE_IMAGE_BYTES = MAX_REFERENCE_IMAGE_RAW_BYTES;
 const MAX_STDERR_BYTES = 4096;
 
 type ClaudeTranscriptEntry = PortableTranscriptEntry;
@@ -50,6 +54,7 @@ export interface ClaudeCodeSpawnSpec {
 }
 
 export interface ClaudeCodeCodingSessionOptions {
+  isolatedText?: boolean;
   binaryPath?: string;
   modelId?: string;
   effort?: ClaudeCodeEffort;
@@ -155,7 +160,7 @@ function parseDataUrlBytes(
   if (!match) return null;
   const mime = match[1]!.toLowerCase();
   const b64 = match[2]!.replace(/\s+/g, "");
-  if (b64.length > Math.ceil(MAX_STAGE_IMAGE_BYTES / 3) * 4) return null;
+  if (b64.length > MAX_REFERENCE_IMAGE_BASE64_CHARS) return null;
   const bytes = Buffer.from(b64, "base64");
   if (bytes.byteLength === 0 || bytes.byteLength > MAX_STAGE_IMAGE_BYTES) return null;
   const ext = mime === "image/jpeg" ? "jpg" : mime === "image/webp" ? "webp" : "png";
@@ -417,6 +422,10 @@ export class ClaudeCodeCodingSession implements CodingSession {
 
     const modelId = this.options.modelId?.trim() || "sonnet";
     const mode = request.mode ?? "execute";
+    if (this.options.isolatedText && (mode !== "text" || request.userAttachments?.length || request.skills ||
+        request.stageScreenshotDataUrl || request.repairFeedback || this.options.initialSnapshot)) {
+      throw new Error("Invalid text-only request");
+    }
     const env = { ...(this.options.env ?? buildClaudeCodeChildEnv()) };
     let childProc: ChildProcess | null = null;
     let killPromise: Promise<void> | null = null;
@@ -542,7 +551,7 @@ export class ClaudeCodeCodingSession implements CodingSession {
         }
       }
 
-      const attachments = (request.userAttachments ?? []).slice(0, 4);
+      const attachments = (request.userAttachments ?? []).slice(0, MAX_REFERENCE_IMAGE_ATTACHMENTS);
       for (let i = 0; i < attachments.length; i++) {
         const att = attachments[i]!;
         const compact = downscalePngDataUrlForAi(att.dataUrl, 1280);
@@ -712,7 +721,7 @@ export class ClaudeCodeCodingSession implements CodingSession {
         stage: request.stageRouting?.stage,
         fallback: "",
       });
-      if (effectiveEffort) {
+      if (effectiveEffort && (!this.options.isolatedText || this.options.effort)) {
         cliArgs.push("--effort", effectiveEffort);
       }
       if (effectiveSystemPrompt) {
@@ -723,6 +732,7 @@ export class ClaudeCodeCodingSession implements CodingSession {
       }
       if (mode === "text") {
         cliArgs.push("--permission-mode", "plan", "--tools", "");
+        if (this.options.isolatedText) cliArgs.push("--strict-mcp-config", "--no-session-persistence", "--disable-slash-commands", "--setting-sources", "");
       } else if (mode === "plan") {
         cliArgs.push("--permission-mode", "plan", "--tools", "Read,Glob,Grep");
       } else {
@@ -1375,6 +1385,7 @@ export class ClaudeCodeCodingSession implements CodingSession {
       attemptAbort.abort();
       // Await pending host writes even when the child has already exited.
       await Promise.all([killActiveChild(), mcpBridge?.close()]);
+      const processError = await settleProcessGroup(childProc?.pid).catch((error: unknown) => error);
       await stagedSkills?.cleanup();
       if (turnPrivateDir) {
         await rm(turnPrivateDir, { recursive: true, force: true }).catch(() => {});
@@ -1384,6 +1395,7 @@ export class ClaudeCodeCodingSession implements CodingSession {
       }
       this.settledPromises.delete(request.attemptId);
       resolveSettled();
+      if (processError) throw processError;
     }
   }
 

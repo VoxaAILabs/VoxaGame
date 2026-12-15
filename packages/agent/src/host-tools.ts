@@ -3868,8 +3868,8 @@ async function executeHostOperation(
       if (!ctx.callbacks?.godot?.exportWeb) throw new Error("godot_export_web is not available");
       const timeoutMs =
         typeof rawArgs.timeoutMs === "number" && Number.isFinite(rawArgs.timeoutMs)
-          ? Math.max(10_000, Math.min(240_000, Math.round(rawArgs.timeoutMs)))
-          : 120_000;
+          ? Math.max(10_000, Math.min(480_000, Math.round(rawArgs.timeoutMs)))
+          : 240_000;
       const res = await ctx.callbacks.godot.exportWeb({ timeoutMs });
       return { ok: true, text: JSON.stringify(res, null, 2) };
     }

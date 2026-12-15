@@ -1,4 +1,5 @@
 import {
+  ACTOR_ROLE_BUDGETS,
   inspectGlbRigMetadata,
   resolveActorPipelineBudget,
   type ActorRole,
@@ -13,8 +14,11 @@ import {
   type GlbRuntimeIntake,
   type Model3dAssetTier,
 } from "@pressmake/protocol";
-export const GLB_RUNTIME_MAX_BYTES = 12 * 1024 * 1024;
+export const GLB_RUNTIME_MAX_BYTES = ACTOR_ROLE_BUDGETS.hero.maxBytes;
 export const GLB_RUNTIME_DEFAULT_TRIANGLES = MODEL3D_STANDARD_POLYCOUNT;
+export const GLB_STATIC_CHARACTER_PROFILES = ["static-humanoid", "static-character"] as const;
+export type GlbStaticCharacterProfile = typeof GLB_STATIC_CHARACTER_PROFILES[number];
+export type GlbRuntimeIntakeProfile = GlbRuntimeProfile | GlbStaticCharacterProfile;
 
 export {
   ACTOR_ROLE_BUDGETS,
@@ -29,7 +33,7 @@ export {
 export function assessGlbRuntimeIntake(
   bytes: Buffer,
   opts: {
-    profile?: GlbRuntimeProfile;
+    profile?: GlbRuntimeIntakeProfile;
     role?: ActorRole;
     budgetTier?: ActorBudgetTier;
     assetTier?: Model3dAssetTier;
@@ -43,11 +47,15 @@ export function assessGlbRuntimeIntake(
     inspection?: GlbInspectionReport;
   } = {},
 ): GlbRuntimeIntake {
-  const profile = opts.profile ?? "static";
-  if (!GLB_RUNTIME_PROFILES.includes(profile)) throw new Error("Unknown GLB runtime profile");
+  const requestedProfile = opts.profile ?? "static";
+  const isStaticCharacter = (GLB_STATIC_CHARACTER_PROFILES as readonly string[]).includes(requestedProfile);
+  if (!isStaticCharacter && !GLB_RUNTIME_PROFILES.includes(requestedProfile as GlbRuntimeProfile)) {
+    throw new Error("Unknown GLB runtime profile");
+  }
+  const profile: GlbRuntimeProfile = isStaticCharacter ? "static" : (requestedProfile as GlbRuntimeProfile);
   const { maxTriangles: limit, maxBytes, maxTextureDimension } = resolveActorPipelineBudget({
     profile,
-    role: opts.role,
+    role: opts.role ?? (isStaticCharacter ? "humanoid_actor" : undefined),
     budgetTier: opts.budgetTier,
     assetTier: opts.assetTier,
     outputPath: opts.outputPath,
@@ -64,12 +72,28 @@ export function assessGlbRuntimeIntake(
   if (report.geometryVerified === false) issues.push("unverified-compressed-geometry");
   if (report.geometryVerified !== false && report.invalidSkinningAttributes) issues.push("invalid-skinning");
   if (report.unsupportedSkinningInfluences) issues.push("unsupported-skinning-influences");
-  if (report.triangleCount < 1) issues.push("no-drawable-geometry");
+  const hasFiniteBounds = Boolean(
+    report.bounds &&
+      report.bounds.size.every((n) => Number.isFinite(n)) &&
+      (report.heightMeters ?? 0) > 0,
+  );
+  if (report.triangleCount < 1 || (isStaticCharacter && !hasFiniteBounds)) {
+    issues.push("no-drawable-geometry");
+  }
   if (report.triangleCount > limit) issues.push("triangle-budget");
   if (bytes.byteLength > maxBytes) issues.push("byte-budget");
-  if (report.valid && report.selfContained &&
-      inspectEmbeddedGlbTextures(bytes).some(({ width, height }) => Math.max(width, height) > maxTextureDimension)) {
-    issues.push("texture-dimension-budget");
+  if (report.valid && report.selfContained) {
+    try {
+      if (inspectEmbeddedGlbTextures(bytes).some(({ width, height }) => Math.max(width, height) > maxTextureDimension)) {
+        issues.push("texture-dimension-budget");
+      }
+    } catch (err) {
+      if (err instanceof Error && /^Image size \(\d+B\) out of allowed bounds/.test(err.message)) {
+        if (!issues.includes("byte-budget")) issues.push("byte-budget");
+      } else {
+        throw err;
+      }
+    }
   }
 
   const hasUsableHumanoidRig = report.geometryVerified !== false && !report.unsupportedSkinningInfluences &&

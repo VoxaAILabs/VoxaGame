@@ -2,9 +2,46 @@ import type { Document, Material, Texture } from "@gltf-transform/core";
 import { encodeProceduralPng } from "./environment-asset-compiler.js";
 import { createConfiguredNodeIO, readOptimizationDocument, validateOptimizationGeometry, type MultiLodGlbTierResult } from "./glb-wasm-optimizer.js";
 
-type Finish = "paint" | "carbon" | "rubber" | "glass" | "metal" | "leather" | "lamp" | "satin";
+export type BlenderPbrFinish =
+  | "paint"
+  | "carbon"
+  | "rubber"
+  | "glass"
+  | "metal"
+  | "leather"
+  | "fabric"
+  | "lamp"
+  | "satin";
 
-function surface(mat: Material): Finish {
+export type BlenderPbrLodLevel = "lod0" | "lod1" | "lod2";
+
+export interface BakeBlenderPbrOptions {
+  readonly lodLevel?: BlenderPbrLodLevel;
+}
+
+const PRIMARY_PBR_FINISHES: ReadonlySet<BlenderPbrFinish> = new Set([
+  "paint",
+  "carbon",
+  "metal",
+  "leather",
+  "fabric",
+]);
+
+const LOD_MAX_RESOLUTION: Readonly<Record<BlenderPbrLodLevel, number>> = {
+  lod0: 1024,
+  lod1: 512,
+  lod2: 256,
+};
+
+export function resolveBlenderPbrResolution(
+  finish: BlenderPbrFinish,
+  lodLevel: BlenderPbrLodLevel = "lod0",
+): number {
+  const baseSize = PRIMARY_PBR_FINISHES.has(finish) ? 1024 : 512;
+  return Math.min(LOD_MAX_RESOLUTION[lodLevel], baseSize);
+}
+
+function surface(mat: Material): BlenderPbrFinish {
   const name = mat.getName().toLowerCase();
   if (mat.getEmissiveFactor().some((v) => v > 0)) return "lamp";
   if (/glass|lens/.test(name)) return "glass";
@@ -12,86 +49,183 @@ function surface(mat: Material): Finish {
   if (/carbon|diffuser/.test(name)) return "carbon";
   if (/rubber|tire/.test(name)) return "rubber";
   if (/leather|seat/.test(name)) return "leather";
-  if (/metal|alloy|steel|brake/.test(name)) return "metal";
+  if (/fabric|cloth|textile|woven|cotton|linen|wool|denim|canvas|jersey|garment/.test(name)) return "fabric";
+  if (/metal|alloy|steel|brake|chrome|iron|alum|titanium|brass|copper|gold/.test(name)) return "metal";
   return "satin";
+}
+
+function hash2d(x: number, y: number, seed: number): number {
+  let h = (Math.imul(x, 374761393) + Math.imul(y, 668265263) + Math.imul(seed, 1442695041)) | 0;
+  h = Math.imul(h ^ (h >>> 13), 1274126177) | 0;
+  return ((h ^ (h >>> 16)) >>> 0) / 0xffffffff;
+}
+
+function clampByte(value: number): number {
+  return value <= 0 ? 0 : value >= 255 ? 255 : Math.round(value);
 }
 
 // Tileable detail layers. Preserve the author's linear tint, metallic and
 // roughness factors. Only albedo and emission are encoded for sRGB sampling.
-function bakeFinish(doc: Document, finish: Finish, seed: number) {
-  const size = finish === "paint" || finish === "carbon" ? 256 : 128;
+function bakeFinish(doc: Document, finish: BlenderPbrFinish, seed: number, lodLevel: BlenderPbrLodLevel) {
+  const size = resolveBlenderPbrResolution(finish, lodLevel);
   const count = size * size;
   const base = new Uint8Array(count * 3);
   const normal = new Uint8Array(count * 3);
   const orm = new Uint8Array(count * 3);
   const glow = finish === "lamp" ? new Uint8Array(count * 3) : null;
   const heights = new Float32Array(count);
-  let rand = seed | 1;
+  const mask = size - 1;
+  const cellShift = size >= 1024 ? 3 : size >= 512 ? 2 : 1;
+  const cellMask = (size >> cellShift) - 1;
+  const fineShift = Math.max(1, cellShift - 1);
+  const fineMask = (size >> fineShift) - 1;
+  const hemWidth = Math.max(1, size >> 8);
+  const scaleFactor = Math.max(1, size >> 8);
+
   for (let i = 0; i < count; i++) {
-    const x = i % size, y = Math.floor(i / size);
-    rand = Math.imul(rand, 1664525) + 1013904223 | 0;
-    const grain = (rand >>> 28) / 15;
-    let shade = 240 + grain * 15, relief = grain * 0.034, polish = 230 + grain * 25;
+    const x = i & mask;
+    const y = i >>> (size === 1024 ? 10 : size === 512 ? 9 : 8);
+    const cx = (x >> cellShift) & cellMask;
+    const cy = (y >> cellShift) & cellMask;
+    const fx = (x >> fineShift) & fineMask;
+    const fy = (y >> fineShift) & fineMask;
+    const cellGrain = hash2d(cx, cy, seed);
+    const fineGrain = hash2d(fx, fy, seed ^ 0x5bd1e995);
+    let shade = 240 + cellGrain * 12;
+    let relief = cellGrain * 0.028;
+    let polish = 230 + cellGrain * 22;
+
     switch (finish) {
       case "paint": {
-        // Hem channel at the edge of each panel and fine aluminium flakes.
-        const lip = Math.min(x, size - x);
-        shade = lip === 0 ? 128 : grain > 0.93 ? 255 : 235 + grain * 12;
-        relief = lip === 0 ? -0.38 : grain * 0.016;
-        polish = lip === 0 ? 255 : 195 + grain * 32;
+        // Panel hem channel + clearcoat micro-flake highlights.
+        const lip = Math.min(x, size - 1 - x);
+        const isHem = lip < hemWidth;
+        const flake = hash2d(x >> 1, y >> 1, seed ^ 0x27d4eb2d) > 0.965;
+        shade = isHem ? 128 : flake ? 255 : 236 + cellGrain * 10;
+        relief = isHem ? -0.36 : cellGrain * 0.014 + (flake ? 0.012 : 0);
+        polish = isHem ? 255 : 196 + cellGrain * 28;
         break;
       }
       case "carbon": {
-        const u = (x + y) & 15, v = (x - y) & 15;
+        const step = Math.max(1, scaleFactor);
+        const sx = Math.floor(x / step);
+        const sy = Math.floor(y / step);
+        const u = (sx + sy) & 15;
+        const v = (sx - sy) & 15;
         const strand = ((u >> 3) ^ (v >> 3)) ? u & 7 : v & 7;
-        shade = 140 + strand * 14;
+        shade = 142 + strand * 14;
         relief = strand * 0.026;
         polish = 196 + strand * 7;
         break;
       }
       case "rubber": {
-        const cut = ((y + Math.abs((x & 31) - 16)) & 15) < 3;
-        shade = cut ? 108 : 215 + grain * 30;
-        relief = cut ? -0.42 : grain * 0.065;
+        const step = Math.max(1, scaleFactor);
+        const sx = Math.floor(x / step);
+        const sy = Math.floor(y / step);
+        const cut = ((sy + Math.abs((sx & 31) - 16)) & 15) < 3;
+        shade = cut ? 108 : 216 + fineGrain * 26;
+        relief = cut ? -0.42 : fineGrain * 0.055;
+        polish = cut ? 248 : 232 + cellGrain * 18;
         break;
       }
-      case "glass":
-        shade = 254; relief = grain * 0.002; polish = 206 + grain * 10; break;
-      case "metal":
-        relief = ((y * 29) & 7) * 0.008; shade = 230 + relief * 320; break;
-      case "leather":
-        relief = grain * 0.12; shade = 190 + grain * 58; break;
+      case "glass": {
+        shade = 254;
+        relief = cellGrain * 0.002;
+        polish = 206 + cellGrain * 8;
+        break;
+      }
+      case "metal": {
+        // Anisotropic directional brushed grain along X with fine vertical scanline modulation.
+        const streak = hash2d(x >> 5, y >> Math.max(0, fineShift - 1), seed ^ 0x1b873593);
+        const band = ((y * 29) & 7) / 7;
+        relief = band * 0.032 + streak * 0.024;
+        shade = 224 + band * 16 + streak * 14;
+        polish = 188 + streak * 36;
+        break;
+      }
+      case "leather": {
+        // Tiled pebble grain with soft domed cells and fine recessed creases.
+        const period = 1 << cellShift;
+        const lx = (x & (period - 1)) / period - 0.5;
+        const ly = (y & (period - 1)) / period - 0.5;
+        const dist = Math.hypot(lx, ly);
+        const crease = dist > 0.44;
+        const dome = Math.max(0, 1 - dist * 1.85);
+        shade = crease ? 174 + cellGrain * 16 : 204 + dome * 32 + cellGrain * 16;
+        relief = crease ? -0.09 : dome * 0.11 + fineGrain * 0.02;
+        polish = crease ? 242 : 208 + cellGrain * 24;
+        break;
+      }
+      case "fabric": {
+        // Interlaced warp/weft textile weave.
+        const thread = Math.max(2, scaleFactor * 2);
+        const tx = Math.floor(x / thread);
+        const ty = Math.floor(y / thread);
+        const over = ((tx + ty) & 1) === 0;
+        const local = over ? (x % thread) / thread : (y % thread) / thread;
+        const arch = Math.sin(local * Math.PI);
+        shade = (over ? 214 : 196) + arch * 28 + cellGrain * 10;
+        relief = (over ? 0.05 : -0.02) + arch * 0.06;
+        polish = 236 + cellGrain * 16;
+        break;
+      }
       case "lamp": {
-        const prism = (x & 7) === 0 || (y & 15) === 0;
+        const pitchX = 8 * scaleFactor;
+        const pitchY = 16 * scaleFactor;
+        const prism = (x & (pitchX - 1)) < scaleFactor || (y & (pitchY - 1)) < scaleFactor;
         relief = prism ? -0.15 : 0;
-        glow!.fill(prism ? 90 : 238 + grain * 17, i * 3, i * 3 + 3);
+        const emitVal = clampByte(prism ? 90 : 238 + cellGrain * 17);
+        glow!.fill(emitVal, i * 3, i * 3 + 3);
+        break;
+      }
+      case "satin": {
+        shade = 236 + cellGrain * 14;
+        relief = cellGrain * 0.022 + fineGrain * 0.01;
+        polish = 224 + cellGrain * 22;
         break;
       }
     }
+
     heights[i] = relief;
-    base.fill(shade, i * 3, i * 3 + 3);
-    orm[i * 3] = 255 + Math.min(0, relief) * 180;
-    orm[i * 3 + 1] = polish;
-    orm[i * 3 + 2] = finish === "rubber" || finish === "leather" ? 0 : 255;
+    const shadeByte = clampByte(shade);
+    base[i * 3] = shadeByte;
+    base[i * 3 + 1] = shadeByte;
+    base[i * 3 + 2] = shadeByte;
+    orm[i * 3] = clampByte(255 + Math.min(0, relief) * 180);
+    orm[i * 3 + 1] = clampByte(polish);
+    orm[i * 3 + 2] = finish === "rubber" || finish === "leather" || finish === "fabric" ? 0 : 255;
   }
-  const mask = size - 1;
+
   const h = (x: number, y: number) => heights[(y & mask) * size + (x & mask)]!;
+  const rowShift = size === 1024 ? 10 : size === 512 ? 9 : 8;
   for (let i = 0; i < count; i++) {
-    const x = i & mask, y = Math.floor(i / size);
-    const dx = h(x - 1, y) - h(x + 1, y), dy = h(x, y + 1) - h(x, y - 1);
+    const x = i & mask;
+    const y = i >>> rowShift;
+    const dx = h(x - 1, y) - h(x + 1, y);
+    const dy = h(x, y + 1) - h(x, y - 1);
     const scale = 127 / Math.sqrt(dx * dx + dy * dy + 1);
     normal[i * 3] = Math.round(128 + dx * scale);
     normal[i * 3 + 1] = Math.round(128 + dy * scale);
     normal[i * 3 + 2] = Math.round(128 + scale);
   }
+
   const texture = (channel: string, pixels: Uint8Array): Texture =>
     doc.createTexture(`${finish}_${channel}`).setMimeType("image/png").setImage(encodeProceduralPng(size, size, pixels));
-  return { base: texture("baseColor", base), normal: texture("normal", normal),
-    orm: texture("ORM", orm), glow: glow && texture("emissive", glow) };
+  return {
+    base: texture("baseColor", base),
+    normal: texture("normal", normal),
+    orm: texture("ORM", orm),
+    glow: glow && texture("emissive", glow),
+  };
 }
 
 /** Only consume already scanned, embedded GLB bytes. No Python, paths or user code at this boundary. */
-export async function bakeBlenderPbr(bytes: Uint8Array, seed: number): Promise<Buffer> {
+export async function bakeBlenderPbr(
+  bytes: Uint8Array,
+  seed: number,
+  options: BakeBlenderPbrOptions = {},
+): Promise<Buffer> {
+  const lodLevel: BlenderPbrLodLevel = options.lodLevel ?? "lod0";
   const { io } = await createConfiguredNodeIO(false);
   const doc = await readOptimizationDocument(io, bytes);
   validateOptimizationGeometry(doc);
@@ -103,10 +237,10 @@ export async function bakeBlenderPbr(bytes: Uint8Array, seed: number): Promise<B
       if (!prim.getMaterial()) prim.setMaterial(fallback ??= doc.createMaterial("Satin").setMetallicFactor(0.08).setRoughnessFactor(0.55));
     }
   }
-  const maps = new Map<Finish, ReturnType<typeof bakeFinish>>();
+  const maps = new Map<BlenderPbrFinish, ReturnType<typeof bakeFinish>>();
   for (const mat of root.listMaterials()) {
     const finish = surface(mat);
-    const layer = maps.get(finish) ?? bakeFinish(doc, finish, seed);
+    const layer = maps.get(finish) ?? bakeFinish(doc, finish, seed, lodLevel);
     maps.set(finish, layer);
     if (!mat.getBaseColorTexture()) mat.setBaseColorTexture(layer.base);
     if (!mat.getNormalTexture()) mat.setNormalTexture(layer.normal);

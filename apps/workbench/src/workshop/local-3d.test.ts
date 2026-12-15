@@ -1,0 +1,1490 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type {
+  AdoptLocal3dRequest,
+  AdoptLocal3dResult,
+  Local3dCapabilities,
+  Local3dCandidate,
+  Local3dParams,
+  Local3dProgress,
+  Local3dStats,
+  MediaCapabilitiesStatus,
+  StartLocal3dRequest,
+} from "@pressmake/protocol";
+import { setActiveWorkbenchLocale } from "../i18n/runtime-locale.js";
+import {
+  buildLocal3dAdoptRequest,
+  buildLocal3dStartRequest,
+  collectChangedLocal3dParams,
+  computeLocal3dSliderPct,
+  createLocal3dBlobUrlManager,
+  createLocal3dWorkshopController,
+  extractLocal3dErrorCode,
+  formatLocal3dError,
+  formatLocal3dLocalityNote,
+  formatLocal3dParamLabel,
+  formatLocal3dPreviewHeadSubtitle,
+  formatLocal3dReasonCode,
+  formatLocal3dStage,
+  formatLocal3dStatsSummary,
+  formatLocal3dUnadoptableReason,
+  getLocal3dEngineCopy,
+  isSavedLocal3dAssetPath,
+  readStudio3dEnginePreference,
+  resolveStudio3dEngineRoute,
+  shouldAcceptLocal3dProgress,
+  writeStudio3dEnginePreference,
+  type Local3dWorkshopHooks,
+} from "./local-3d.js";
+import type { AssetsWorkshopContext, AssetsWorkshopLocalState, Studio3dActiveModel } from "./types.js";
+
+const CJK_RE = /[\u4e00-\u9fff]/;
+
+// Minimal valid glTF 2.0 binary header + empty JSON chunk (base64) for Blob/decode tests
+const SAMPLE_GLB_BASE64 = (() => {
+  const json = Buffer.from(JSON.stringify({ asset: { version: "2.0" } }), "utf8");
+  const pad = (4 - (json.length % 4)) % 4;
+  const paddedJson = Buffer.concat([json, Buffer.alloc(pad, 0x20)]);
+  const totalLen = 12 + 8 + paddedJson.length;
+  const header = Buffer.alloc(12);
+  header.writeUInt32LE(0x46546c67, 0);
+  header.writeUInt32LE(2, 4);
+  header.writeUInt32LE(totalLen, 8);
+  const chunkHead = Buffer.alloc(8);
+  chunkHead.writeUInt32LE(paddedJson.length, 0);
+  chunkHead.writeUInt32LE(0x4e4f534a, 4);
+  return Buffer.concat([header, chunkHead, paddedJson]).toString("base64");
+})();
+
+class FakeClassList {
+  private readonly set = new Set<string>();
+  add(...tokens: string[]): void {
+    for (const t of tokens) if (t) this.set.add(t);
+  }
+  remove(...tokens: string[]): void {
+    for (const t of tokens) this.set.delete(t);
+  }
+  toggle(token: string, force?: boolean): boolean {
+    if (force === undefined) {
+      if (this.set.has(token)) {
+        this.set.delete(token);
+        return false;
+      }
+      this.set.add(token);
+      return true;
+    }
+    if (force) this.set.add(token);
+    else this.set.delete(token);
+    return force;
+  }
+  contains(token: string): boolean {
+    return this.set.has(token);
+  }
+}
+
+class FakeElement {
+  readonly tagName: string;
+  id = "";
+  className = "";
+  readonly classList = new FakeClassList();
+  readonly dataset: Record<string, string> = {};
+  readonly styleProps = new Map<string, string>();
+  readonly style: Record<string, unknown> = {
+    setProperty: (name: string, val: string) => { this.styleProps.set(name, val); },
+    getPropertyValue: (name: string) => this.styleProps.get(name) ?? "",
+  };
+  readonly attributes = new Map<string, string>();
+  readonly children: FakeElement[] = [];
+  readonly listeners = new Map<string, Array<(ev: unknown) => void>>();
+  parentElement: FakeElement | null = null;
+  textContent = "";
+  value = "";
+  placeholder = "";
+  checked = false;
+  disabled = false;
+  hidden = false;
+  title = "";
+  type = "";
+  min = "";
+  max = "";
+  step = "";
+  onclick: (() => void) | null = null;
+
+  constructor(tagName: string, id = "") {
+    this.tagName = tagName.toUpperCase();
+    this.id = id;
+  }
+
+  setAttribute(name: string, value: string): void {
+    this.attributes.set(name, value);
+  }
+  getAttribute(name: string): string | null {
+    return this.attributes.get(name) ?? null;
+  }
+  removeAttribute(name: string): void {
+    this.attributes.delete(name);
+  }
+  appendChild<T extends FakeElement>(child: T): T {
+    child.parentElement = this;
+    this.children.push(child);
+    return child;
+  }
+  append(...nodes: FakeElement[]): void {
+    for (const n of nodes) this.appendChild(n);
+  }
+  replaceChildren(...nodes: FakeElement[]): void {
+    for (const c of this.children) c.parentElement = null;
+    this.children.length = 0;
+    this.append(...nodes);
+  }
+  addEventListener(type: string, cb: (ev: unknown) => void): void {
+    const arr = this.listeners.get(type) ?? [];
+    arr.push(cb);
+    this.listeners.set(type, arr);
+  }
+  click(): void {
+    if (this.disabled) return;
+    this.onclick?.();
+    for (const cb of this.listeners.get("click") ?? []) {
+      cb({ target: this, stopPropagation() {}, preventDefault() {} });
+    }
+  }
+  dispatchEvent(ev: { type: string; [key: string]: unknown }): void {
+    for (const cb of this.listeners.get(ev.type) ?? []) cb(ev);
+  }
+  focus(): void {}
+  scrollIntoView(): void {}
+  querySelectorAll<T = FakeElement>(selector: string): T[] {
+    const out: FakeElement[] = [];
+    const match = (el: FakeElement): boolean => {
+      if (selector.startsWith(".")) return el.className.split(/\s+/).includes(selector.slice(1));
+      const attrMatch = /^\[([a-zA-Z0-9_-]+)="([^"]+)"\]$/.exec(selector);
+      if (attrMatch) {
+        const [, attr, val] = attrMatch;
+        if (attr === "data-ai3d-category") return el.dataset.ai3dCategory === val;
+        if (attr === "data-rel-path") return el.dataset.relPath === val;
+        if (attr === "data-engine-option") return el.dataset.engineOption === val;
+        return el.getAttribute(attr!) === val;
+      }
+      return false;
+    };
+    const walk = (node: FakeElement) => {
+      for (const c of node.children) {
+        if (match(c)) out.push(c);
+        walk(c);
+      }
+    };
+    walk(this);
+    return out as unknown as T[];
+  }
+  querySelector<T = FakeElement>(selector: string): T | null {
+    return this.querySelectorAll<T>(selector)[0] ?? null;
+  }
+}
+
+function makeStats(overrides?: Partial<Local3dStats>): Local3dStats {
+  return {
+    sha256: "a".repeat(64),
+    intake: {
+      profile: "static",
+      status: "eligible-for-scene-review",
+      sceneReviewRequired: true,
+      issues: [],
+      actual: { triangles: 4200, bytes: 128_000, maxTextureDim: 1024, animationCount: 0, skinnedMeshCount: 0 },
+      budget: { maxTriangles: 50_000, maxBytes: 12_000_000, maxTextureDim: 2048 },
+    } as unknown as Local3dStats["intake"],
+    mesh: {
+      zeroAreaFaces: 0,
+      invalidNormals: 0,
+      mirroredPrimitives: 0,
+      inconsistentEdges: 0,
+      inwardClosedComponents: 0,
+      openComponents: 0,
+    },
+    size: [1.2, 1.8, 1.0],
+    grounded: true,
+    materials: 3,
+    playableClips: 0,
+    nodeNames: ["Root", "Body"],
+    nodes: [{ name: "Body", translation: [0, 0, 0], scale: [1, 1, 1] }],
+    ...overrides,
+  };
+}
+
+function makeCloudCaps(model3dAvailable: boolean): MediaCapabilitiesStatus {
+  return {
+    imageAvailable: false,
+    speechAvailable: false,
+    sfxAvailable: false,
+    musicAvailable: false,
+    model3dAvailable,
+    providers: [
+      { id: "voxa3d", hasSecret: model3dAvailable, connected: model3dAvailable } as never,
+    ],
+    availableModels: {
+      image: [],
+      video: [],
+      speech: [],
+      sfx: [],
+      music: [],
+      model3d: model3dAvailable
+        ? [{ capability: "model3d", providerId: "voxa3d", providerName: "Voxa3D", modelId: "textured", displayName: "PBR", protocol: "voxa-3d-mcp" }]
+        : [],
+    },
+    resolvedDefaults: {
+      image: null,
+      video: null,
+      speech: null,
+      sfx: null,
+      music: null,
+      model3d: model3dAvailable
+        ? { capability: "model3d", providerId: "voxa3d", providerName: "Voxa3D", modelId: "textured", displayName: "PBR", protocol: "voxa-3d-mcp" }
+        : null,
+    },
+  } as unknown as MediaCapabilitiesStatus;
+}
+
+const origDocument = globalThis.document;
+const origWindow = globalThis.window;
+const origCreateObjectURL = URL.createObjectURL;
+const origRevokeObjectURL = URL.revokeObjectURL;
+
+afterEach(() => {
+  setActiveWorkbenchLocale("zh-CN");
+  if (origDocument === undefined) {
+    // @ts-expect-error restore node global
+    delete globalThis.document;
+  } else {
+    globalThis.document = origDocument;
+  }
+  if (origWindow === undefined) {
+    // @ts-expect-error restore node global
+    delete globalThis.window;
+  } else {
+    globalThis.window = origWindow;
+  }
+  URL.createObjectURL = origCreateObjectURL;
+  URL.revokeObjectURL = origRevokeObjectURL;
+});
+
+function createControllerHarness(options?: {
+  localCaps?: Local3dCapabilities;
+  cloudAvailable?: boolean;
+  localSupported?: boolean;
+  startLocal3d?: (req: StartLocal3dRequest) => Promise<{ jobId: string; candidateId: string; queued: boolean }>;
+  readLocal3d?: (req: { projectId: string; sessionId: string; candidateId: string; includeGlb?: boolean }) => Promise<Local3dCandidate>;
+  cancelLocal3d?: (req: { projectId: string; sessionId: string; jobId: string }) => Promise<void>;
+  discardLocal3d?: (req: { projectId: string; sessionId: string; candidateId: string }) => Promise<void>;
+  adoptLocal3d?: (req: AdoptLocal3dRequest) => Promise<AdoptLocal3dResult>;
+}) {
+  const byId = new Map<string, FakeElement>();
+  const reg = (tag: string, id: string, cls = "") => {
+    const el = new FakeElement(tag, id);
+    el.className = cls;
+    byId.set(id, el);
+    return el;
+  };
+
+  const capBadge = reg("button", "ai-3d-cap-badge", "studio3d-engine-trigger");
+  const capBadgeText = reg("span", "ai-3d-cap-badge-text", "studio3d-engine-text");
+  capBadge.appendChild(capBadgeText);
+
+  const voxaGuide = reg("div", "studio3d-voxa-guide");
+  const voxaGuideText = new FakeElement("span");
+  voxaGuideText.className = "studio3d-voxa-guide-text";
+  const voxaGuideActions = new FakeElement("div");
+  voxaGuideActions.className = "studio3d-voxa-guide-actions";
+  voxaGuide.append(voxaGuideText, voxaGuideActions);
+
+  reg("a", "studio3d-voxa-powered");
+  reg("div", "studio3d-engine-options");
+  const upsell = reg("div", "studio3d-engine-upsell");
+  upsell.appendChild(reg("button", "btn-studio3d-engine-upsell"));
+
+  const progressBar = reg("div", "studio3d-local3d-progress");
+  reg("div", "studio3d-local3d-error").classList.add("hidden");
+  progressBar.classList.add("hidden");
+  reg("span", "studio3d-local3d-stage");
+  reg("span", "studio3d-local3d-queue-pill").classList.add("hidden");
+  reg("button", "btn-local3d-cancel");
+
+  const previewBar = reg("div", "studio3d-local3d-preview");
+  previewBar.classList.add("hidden");
+  reg("span", "studio3d-local3d-badge");
+  reg("span", "studio3d-local3d-stats");
+  reg("button", "btn-local3d-discard");
+  reg("button", "btn-local3d-compare").classList.add("hidden");
+  reg("button", "btn-local3d-params").classList.add("hidden");
+  reg("button", "btn-local3d-refine");
+  const adoptBtn = reg("button", "btn-local3d-adopt");
+  adoptBtn.disabled = true;
+  const noticeRow = reg("div", "studio3d-local3d-preview-notice");
+  noticeRow.classList.add("hidden");
+  reg("span", "studio3d-local3d-preview-notice-text");
+  reg("button", "btn-local3d-save-as-new").classList.add("hidden");
+
+  reg("div", "studio3d-local3d-params-list");
+  reg("button", "btn-local3d-params-reset");
+  reg("button", "btn-local3d-params-apply");
+
+  reg("div", "studio3d-local3d-edit-bar").classList.add("hidden");
+  reg("span", "studio3d-local3d-edit-text");
+  reg("button", "btn-local3d-edit-exit");
+  reg("div", "studio3d-local3d-dock-note").classList.add("hidden");
+  reg("span", "studio3d-local3d-dock-note-text");
+  reg("button", "btn-local3d-dock-note-action").classList.add("hidden");
+
+  reg("button", "btn-ai-3d-ref-toggle");
+  reg("button", "btn-ai-3d-ref-project");
+  reg("button", "btn-ai-3d-ref-local");
+  reg("button", "btn-studio3d-local3d-refine-saved").classList.add("hidden");
+  reg("div", "studio3d-shelf-list");
+  reg("div", "studio3d-telemetry");
+
+  const catSeg = reg("div", "ai-3d-category-seg");
+  const charBtn = new FakeElement("button");
+  charBtn.dataset.ai3dCategory = "character";
+  catSeg.appendChild(charBtn);
+
+  const promptInput = reg("textarea", "ai-3d-prompt-input");
+  const genBtn = reg("button", "btn-ai-3d-generate");
+
+  const storageMap = new Map<string, string>();
+  globalThis.document = {
+    getElementById: (id: string) => byId.get(id) ?? null,
+    createElement: (tag: string) => new FakeElement(tag),
+  } as unknown as Document;
+  globalThis.window = {
+    localStorage: {
+      getItem: (k: string) => storageMap.get(k) ?? null,
+      setItem: (k: string, v: string) => { storageMap.set(k, v); },
+      removeItem: (k: string) => { storageMap.delete(k); },
+    },
+  } as unknown as Window & typeof globalThis;
+
+  let nextBlobId = 0;
+  const createdBlobUrls: string[] = [];
+  const revokedBlobUrls: string[] = [];
+  URL.createObjectURL = vi.fn(() => {
+    const url = `blob:mock-local3d-${++nextBlobId}`;
+    createdBlobUrls.push(url);
+    return url;
+  });
+  URL.revokeObjectURL = vi.fn((url: string) => {
+    revokedBlobUrls.push(url);
+  });
+
+  const progressListeners = new Set<(ev: Local3dProgress) => void>();
+  const callOrder: string[] = [];
+
+  const defaultCaps: Local3dCapabilities = options?.localCaps ?? {
+    eligible: true,
+    reasonCode: "ready",
+    blenderVersion: "4.3.2",
+    sandboxMode: "sandbox-exec",
+    canConvertBlend: true,
+    activeModelLabel: "Claude Sonnet 4.5",
+    modelDataLocality: "remote",
+    supportsInlineImages: true,
+  };
+
+  const getLocal3dCapabilities = vi.fn(async () => defaultCaps);
+  const startLocal3d = vi.fn(async (req: StartLocal3dRequest) => {
+    callOrder.push("startLocal3d");
+    if (options?.startLocal3d) return options.startLocal3d(req);
+    return {
+      jobId: "11111111-1111-4111-8111-111111111111",
+      candidateId: "22222222-2222-4222-8222-222222222222",
+      queued: false,
+    };
+  });
+  const readLocal3d = vi.fn(async (req: { projectId: string; sessionId: string; candidateId: string; includeGlb?: boolean }) => {
+    callOrder.push(`readLocal3d:${req.includeGlb ? "glb" : "meta"}`);
+    if (options?.readLocal3d) return options.readLocal3d(req);
+    return {
+      projectId: req.projectId,
+      sessionId: req.sessionId,
+      jobId: "11111111-1111-4111-8111-111111111111",
+      candidateId: req.candidateId,
+      sequence: 1,
+      stage: "probing" as const,
+      category: "prop" as const,
+      expectedRevision: 3,
+      expectedCasVersion: 7,
+      modelCalls: 0,
+      adoptable: false,
+      activeModelLabel: "Claude Sonnet 4.5",
+      modelDataLocality: "remote" as const,
+      supportsInlineImages: true,
+    };
+  });
+  const cancelLocal3d = vi.fn(async (req: { projectId: string; sessionId: string; jobId: string }) => {
+    callOrder.push("cancelLocal3d");
+    if (options?.cancelLocal3d) return options.cancelLocal3d(req);
+  });
+  const discardLocal3d = vi.fn(async (req: { projectId: string; sessionId: string; candidateId: string }) => {
+    callOrder.push("discardLocal3d");
+    if (options?.discardLocal3d) return options.discardLocal3d(req);
+  });
+  const adoptLocal3d = vi.fn(async (req: AdoptLocal3dRequest) => {
+    callOrder.push("adoptLocal3d");
+    if (options?.adoptLocal3d) return options.adoptLocal3d(req);
+    return {
+      committed: true,
+      revision: 4,
+      workspaceSyncPending: false,
+      assetRelPath: "assets/models/local-22222222222242228222222222222222-v1.glb",
+      sha256: "a".repeat(64),
+    };
+  });
+  const onLocal3dProgress = vi.fn((listener: (ev: Local3dProgress) => void) => {
+    callOrder.push("onLocal3dProgress");
+    progressListeners.add(listener);
+    return () => {
+      progressListeners.delete(listener);
+    };
+  });
+
+  const snap = {
+    project: { projectId: "proj_local3d", name: "Craft", engineId: "three-3d" },
+    projectSessionId: "sess_local3d_1",
+    pointers: { previewRev: 3, casVersion: 7 },
+    assetsManifest: { slots: [] },
+  };
+  const projectState = {
+    snapshot: snap,
+    projectSwitching: false,
+    workspaceSyncPending: false,
+  };
+  const localState = {
+    studio3dSelectedKey: null as string | null,
+    studio3dActiveModel: null as Studio3dActiveModel | null,
+    ai3dBusy: false,
+  } as unknown as AssetsWorkshopLocalState;
+
+  let selectedCategory: "prop" | "character" | "vehicle" = "prop";
+  let selectedRefImage: ReturnType<Local3dWorkshopHooks["getSelectedReferenceImage"]> = null;
+  let activeSlotContext: { slotId: string; label: string } | null = null;
+  const loadedModels: Studio3dActiveModel[] = [];
+  const showToast = vi.fn();
+  const refreshSnapshot = vi.fn(async () => projectState.snapshot);
+  const refreshWorkspaceMediaSection = vi.fn(async () => {});
+  const resetWorkspaceMedia = vi.fn();
+  const clearInlineStudio3dViewport = vi.fn(() => {
+    localState.studio3dActiveModel = null;
+  });
+
+  const hooks: Local3dWorkshopHooks = {
+    getCloudCapabilities: () => makeCloudCaps(options?.cloudAvailable ?? false),
+    getSelectedCategory: () => selectedCategory,
+    setSelectedCategory: (c) => { selectedCategory = c; },
+    getSelectedReferenceImage: () => selectedRefImage,
+    clearSelectedReferenceImage: () => { selectedRefImage = null; },
+    getActiveSlotContext: () => activeSlotContext,
+    clearActiveSlotContext: () => { activeSlotContext = null; },
+    loadModelIntoInlineViewport: vi.fn((model: Studio3dActiveModel) => {
+      localState.studio3dSelectedKey = model.key;
+      localState.studio3dActiveModel = model;
+      loadedModels.push(model);
+    }),
+    clearInlineStudio3dViewport,
+    renderStudio3dShelf: vi.fn(),
+    syncStudio3dViewportControls: vi.fn(),
+    closeStudio3dPopovers: vi.fn(),
+    toggleStudio3dPopover: vi.fn(() => true),
+    isStudio3dPopoverOpen: vi.fn(() => false),
+    refreshWorkspaceMediaSection,
+    resetWorkspaceMedia,
+    renderAssetsPanel: vi.fn(),
+    syncAi3dPromptLimit: vi.fn(),
+  };
+
+  const desktop = options?.localSupported === false
+    ? {}
+    : {
+        getLocal3dCapabilities,
+        startLocal3d,
+        readLocal3d,
+        cancelLocal3d,
+        discardLocal3d,
+        adoptLocal3d,
+        onLocal3dProgress,
+        openExternalUrl: vi.fn(async () => ({ ok: true as const })),
+      };
+
+  const context = {
+    dom: {
+      ai3dCapBadge: capBadge,
+      ai3dCategorySeg: catSeg,
+      ai3dPromptInput: promptInput,
+      btnAi3dGenerate: genBtn,
+    },
+    desktop,
+    stage: { getAbState: () => null },
+    shell: {
+      showToast,
+      isAnyWriteRunning: () => false,
+      isSyncPendingSnapshot: () => false,
+    },
+    state: { project: projectState },
+    projects: { refreshSnapshot },
+    revisions: { renderVersionPopover: vi.fn() },
+    settings: { openAiSettingsModal: vi.fn() },
+  } as unknown as AssetsWorkshopContext;
+
+  const controller = createLocal3dWorkshopController(context, localState, hooks);
+
+  return {
+    controller,
+    byId,
+    hooks,
+    localState,
+    projectState,
+    promptInput,
+    genBtn,
+    adoptBtn,
+    callOrder,
+    createdBlobUrls,
+    revokedBlobUrls,
+    loadedModels,
+    showToast,
+    refreshSnapshot,
+    refreshWorkspaceMediaSection,
+    getLocal3dCapabilities,
+    startLocal3d,
+    readLocal3d,
+    cancelLocal3d,
+    discardLocal3d,
+    adoptLocal3d,
+    onLocal3dProgress,
+    emitProgress: (ev: Local3dProgress) => {
+      for (const listener of progressListeners) listener(ev);
+    },
+    setSelectedCategory: (cat: "prop" | "character" | "vehicle") => { selectedCategory = cat; },
+    setSelectedRefImage: (ref: typeof selectedRefImage) => { selectedRefImage = ref; },
+    setActiveSlotContext: (slot: typeof activeSlotContext) => { activeSlotContext = slot; },
+  };
+}
+
+describe("Local Blender 3D Workshop (PR 2 Frontend)", () => {
+  it("shows a new vehicle immediately on submit, then keeps a failed job's reason in the workshop", async () => {
+    const h = createControllerHarness();
+    h.controller.bindEvents();
+    await Promise.resolve();
+    h.controller.handleWorkspaceModelSelected("assets/models/shiro_gt.glb");
+    h.setSelectedCategory("vehicle");
+    h.promptInput.value = "把这个汽车优化的精致一些，像个3A游戏的载具";
+    const start = h.controller.handleGenerateSubmit();
+    expect(h.byId.get("studio3d-local3d-progress")!.classList.contains("hidden")).toBe(false);
+    expect(h.controller.getShelfEntry()?.variant).toBe("pending");
+    expect(h.controller.isBusy()).toBe(true);
+    expect(h.genBtn.textContent).toContain("提交");
+    await start;
+    expect(h.startLocal3d.mock.calls[0]![0]).toMatchObject({ category: "vehicle", prompt: h.promptInput.value });
+    expect(h.startLocal3d.mock.calls[0]![0]).not.toHaveProperty("parentAssetRelPath");
+    const { jobId, candidateId } = await h.startLocal3d.mock.results[0]!.value;
+    h.emitProgress({ projectId: "proj_local3d", sessionId: "sess_local3d_1", jobId, candidateId,
+      sequence: 3, stage: "failed", errorCode: "MODEL_TIMEOUT" });
+    const error = h.byId.get("studio3d-local3d-error")!;
+    expect(error.classList.contains("hidden")).toBe(false);
+    expect(error.textContent).toMatch(/对话模型.*超时/);
+    expect(h.controller.getShelfEntry()).toBeNull();
+    expect(h.controller.isBusy()).toBe(false);
+  });
+
+  it("preserves the draft on preflight and IPC errors, and ignores a stale start after switching projects", async () => {
+    const h = createControllerHarness();
+    h.controller.bindEvents();
+    await Promise.resolve();
+    const notice = h.byId.get("studio3d-local3d-error")!;
+    await h.controller.handleGenerateSubmit();
+    expect(notice.textContent).toContain("输入");
+    expect(h.startLocal3d).not.toHaveBeenCalled();
+    h.promptInput.value = "vehicle";
+    h.startLocal3d.mockRejectedValueOnce(new Error("Error invoking remote method 'pressmake:startLocal3d': Error: INVALID_LOCAL_3D_REQUEST"));
+    await h.controller.handleGenerateSubmit();
+    expect(notice.textContent).toContain("请求无效");
+    expect(h.controller.getShelfEntry()).toBeNull();
+    expect(h.controller.isBusy()).toBe(false);
+    expect(h.promptInput.value).toBe("vehicle");
+    const start = h.controller.handleGenerateSubmit();
+    const duplicate = h.controller.handleGenerateSubmit();
+    expect(h.startLocal3d).toHaveBeenCalledTimes(2);
+    h.projectState.snapshot.projectSessionId = "new";
+    h.controller.resetForProjectSwitch();
+    await Promise.all([start, duplicate]);
+    expect(h.controller.getShelfEntry()).toBeNull();
+    expect(notice.classList.contains("hidden")).toBe(true);
+    h.controller.dispose();
+  });
+
+  it("recovers missed terminal progress from metadata, ignoring a different candidate and stopping the clock", async () => {
+    vi.useFakeTimers();
+    const h = createControllerHarness();
+    try {
+      h.controller.bindEvents();
+      await Promise.resolve();
+      h.promptInput.value = "vehicle";
+      await h.controller.handleGenerateSubmit();
+      const first = await h.readLocal3d.mock.results[0]!.value;
+      const failed = { ...first, sequence: 3, stage: "failed" as const, errorCode: "NO_CHAT_MODEL" };
+      h.emitProgress({ ...failed, candidateId: "other" });
+      expect(h.controller.hasActiveJobs()).toBe(true);
+      h.readLocal3d.mockResolvedValueOnce(failed);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(h.controller.hasActiveJobs()).toBe(false);
+      expect(h.byId.get("studio3d-local3d-error")!.textContent).toContain("配置可用的对话模型");
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(h.readLocal3d).toHaveBeenCalledTimes(2);
+    } finally {
+      h.controller.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it("translates all 8 capability reasonCodes and locked copy cleanly in zh-CN and en-US (0 CJK in en-US)", () => {
+    const reasons: Local3dCapabilities["reasonCode"][] = [
+      "ready",
+      "probing",
+      "no_blender",
+      "no_gltf_exporter",
+      "sandbox_unsupported",
+      "sandbox_unverified",
+      "no_chat_model",
+      "policy_blocked",
+    ];
+    const stages: Local3dProgress["stage"][] = [
+      "probing",
+      "queued",
+      "authoring_script",
+      "running_blender",
+      "baking_pbr",
+      "optimizing_lods",
+      "repairing",
+      "inspecting_mesh",
+      "preview_ready",
+      "failed",
+      "cancelled",
+    ];
+    const errorCodes = [
+      "IMAGE_UNSUPPORTED",
+      "POLICY_BLOCKED",
+      "POLICY_CHANGED",
+      "SESSION_CHANGED",
+      "CANDIDATE_EXPIRED",
+      "CANDIDATE_BUSY",
+      "CANDIDATE_HASH_MISMATCH",
+      "PATCH_BASE_CONFLICT",
+      "PREVIEW_NOT_ADOPTABLE",
+      "LOCAL_3D_BUSY",
+      "PROJECT_BUSY",
+      "LOCAL_3D_CAS_CONFLICT",
+      "SCRIPT_SECURITY_REJECTED",
+      "BLENDER_TIMEOUT",
+      "UNKNOWN_CUSTOM_RAW_CODE",
+    ];
+
+    setActiveWorkbenchLocale("zh-CN");
+    const zhCopy = getLocal3dEngineCopy();
+    expect(zhCopy.localSubtitle).toBe("使用本机 Blender 与当前对话模型生成");
+    expect(zhCopy.cloudSubtitle).toBe("云端 3D 生成 · 精细材质与角色推荐");
+    expect(zhCopy.cloudUpsell).toBe("想要更精细的贴图与角色？连接云端 3D 服务（Voxa3D）↗");
+    expect(zhCopy.characterStaticNote).toContain("静态角色");
+    expect(zhCopy.characterStaticNote).toContain("不含自动绑骨");
+    expect(zhCopy.localSubtitle).not.toMatch(/额度|免费/);
+    const remoteNoteZh = formatLocal3dLocalityNote({ activeModelLabel: "Claude", modelDataLocality: "remote" });
+    expect(remoteNoteZh).not.toMatch(/离线|免费/);
+
+    for (const code of errorCodes) {
+      const msg = formatLocal3dError(code);
+      expect(msg.length).toBeGreaterThan(4);
+      expect(msg).not.toContain(code);
+    }
+    expect(extractLocal3dErrorCode(new Error("Error invoking remote method 'pressmake:adoptLocal3d': Error: PROJECT_BUSY"))).toBe("PROJECT_BUSY");
+    expect(extractLocal3dErrorCode(new Error("Error invoking remote method 'pressmake:adoptLocal3d': Error: LOCAL_3D_CAS_CONFLICT"))).toBe("LOCAL_3D_CAS_CONFLICT");
+
+    setActiveWorkbenchLocale("en-US");
+    const enCopy = getLocal3dEngineCopy();
+    expect(enCopy.localSubtitle).toBe("Built locally in Blender with your active chat model");
+    expect(enCopy.cloudSubtitle).toBe("Cloud 3D generation · Best for detailed textures & characters");
+    expect(enCopy.cloudUpsell).toBe("Want finer textures & characters? Connect cloud 3D (Voxa3D) ↗");
+    expect(enCopy.characterStaticNote).toBe("Static character mesh (no auto-rigging)");
+
+    const enSamples = [
+      enCopy.localTitle,
+      enCopy.localSubtitle,
+      enCopy.cloudSubtitle,
+      enCopy.cloudUpsell,
+      enCopy.characterStaticNote,
+      enCopy.imageUnsupportedNote,
+      ...reasons.map((r) => formatLocal3dReasonCode(r)),
+      ...stages.map((s) => formatLocal3dStage(s)),
+      ...errorCodes.map((e) => formatLocal3dError(e)),
+      formatLocal3dLocalityNote({ activeModelLabel: "GPT", modelDataLocality: "remote" }),
+      formatLocal3dLocalityNote({ activeModelLabel: "Ollama", modelDataLocality: "local" }),
+      formatLocal3dLocalityNote({ activeModelLabel: "Custom", modelDataLocality: "unknown" }),
+      formatLocal3dStatsSummary(makeStats(), makeStats({ materials: 2 })),
+      formatLocal3dUnadoptableReason({ category: "character", adoptable: false, stats: makeStats({ pose: "other" }) }),
+      formatLocal3dParamLabel("blade_width"),
+      formatLocal3dPreviewHeadSubtitle("prop", false),
+      formatLocal3dPreviewHeadSubtitle("character", false),
+      formatLocal3dPreviewHeadSubtitle("vehicle", false),
+      formatLocal3dPreviewHeadSubtitle("prop", true),
+    ];
+    for (const s of enSamples) {
+      expect(s.length).toBeGreaterThan(0);
+      expect(CJK_RE.test(s), `CJK leaked in en-US: ${s}`).toBe(false);
+    }
+  });
+
+  it("routes default 3D engine intelligently and honors manual switch memory", () => {
+    const readyLocal: Local3dCapabilities = {
+      eligible: true,
+      reasonCode: "ready",
+      blenderVersion: "4.3.2",
+      canConvertBlend: true,
+      activeModelLabel: "Claude",
+      modelDataLocality: "remote",
+      supportsInlineImages: true,
+    };
+    const probingLocal: Local3dCapabilities = { ...readyLocal, eligible: false, reasonCode: "probing" };
+    const noBlender: Local3dCapabilities = { ...readyLocal, eligible: false, reasonCode: "no_blender" };
+
+    // Non-desktop Web fallback: degrades to cloud gracefully without throwing
+    expect(
+      resolveStudio3dEngineRoute({
+        manualPreference: "local",
+        cloudAvailable: false,
+        localSupported: false,
+        localCaps: null,
+        localProbing: false,
+      }),
+    ).toMatchObject({ activeEngine: "cloud", bothUnavailable: true, showUnconfiguredGuide: true });
+
+    // First entry: cloud connected -> default cloud
+    expect(
+      resolveStudio3dEngineRoute({
+        manualPreference: null,
+        cloudAvailable: true,
+        localSupported: true,
+        localCaps: readyLocal,
+        localProbing: false,
+      }),
+    ).toMatchObject({ activeEngine: "cloud", showUnconfiguredGuide: false, showCloudUpsellInPopover: false });
+
+    // First entry: cloud disconnected + local ready -> auto seamless local + upsell in popover
+    expect(
+      resolveStudio3dEngineRoute({
+        manualPreference: null,
+        cloudAvailable: false,
+        localSupported: true,
+        localCaps: readyLocal,
+        localProbing: false,
+      }),
+    ).toMatchObject({ activeEngine: "local", showCloudUpsellInPopover: true, showUnconfiguredGuide: false });
+
+    // First entry: cloud disconnected + probing -> gentle probing state, no error flash
+    expect(
+      resolveStudio3dEngineRoute({
+        manualPreference: null,
+        cloudAvailable: false,
+        localSupported: true,
+        localCaps: probingLocal,
+        localProbing: true,
+      }),
+    ).toMatchObject({ activeEngine: "local", isProbing: true, showUnconfiguredGuide: false });
+
+    // Manual preference "local" remembered when usable even if cloud is also connected
+    expect(
+      resolveStudio3dEngineRoute({
+        manualPreference: "local",
+        cloudAvailable: true,
+        localSupported: true,
+        localCaps: readyLocal,
+        localProbing: false,
+      }).activeEngine,
+    ).toBe("local");
+
+    // Manual preference "local" falls back to cloud if local becomes unavailable while cloud is connected
+    expect(
+      resolveStudio3dEngineRoute({
+        manualPreference: "local",
+        cloudAvailable: true,
+        localSupported: true,
+        localCaps: noBlender,
+        localProbing: false,
+      }).activeEngine,
+    ).toBe("cloud");
+
+    // Both unavailable -> dual guidance shown
+    expect(
+      resolveStudio3dEngineRoute({
+        manualPreference: null,
+        cloudAvailable: false,
+        localSupported: true,
+        localCaps: noBlender,
+        localProbing: false,
+      }),
+    ).toMatchObject({ bothUnavailable: true, showUnconfiguredGuide: true });
+
+    // Preference storage round-trip
+    const map = new Map<string, string>();
+    const storage = {
+      getItem: (k: string) => map.get(k) ?? null,
+      setItem: (k: string, v: string) => { map.set(k, v); },
+    };
+    expect(readStudio3dEnginePreference(storage)).toBeNull();
+    writeStudio3dEnginePreference(storage, "local");
+    expect(readStudio3dEnginePreference(storage)).toBe("local");
+  });
+
+  it("enforces strict mutual exclusion for edits, paramOverrides (never carrying referenceImage), and supportsInlineImages guard", () => {
+    expect(isSavedLocal3dAssetPath("assets/models/local-0123456789abcdef0123456789abcdef-v1.glb")).toBe(true);
+    expect(isSavedLocal3dAssetPath("./assets/models/local-0123456789abcdef0123456789abcdef-v1.glb")).toBe(true);
+    expect(isSavedLocal3dAssetPath("assets/models/prop-crate.glb")).toBe(false);
+
+    // Rejects simultaneous editInstruction + paramOverrides
+    const both = buildLocal3dStartRequest({
+      projectId: "p1",
+      sessionId: "s1",
+      idempotencyKey: "k1",
+      category: "prop",
+      prompt: "",
+      editTarget: { kind: "candidate", candidateId: "22222222-2222-4222-8222-222222222222", category: "prop", title: "Sword" },
+      editInstruction: "make wider",
+      paramOverrides: { width: 1.5 },
+      supportsInlineImages: true,
+    });
+    expect(both.ok).toBe(false);
+
+    // Param overrides NEVER attach referenceImage even if caller passes one
+    const paramReq = buildLocal3dStartRequest({
+      projectId: "p1",
+      sessionId: "s1",
+      idempotencyKey: "k2",
+      category: "prop",
+      prompt: "",
+      editTarget: { kind: "candidate", candidateId: "22222222-2222-4222-8222-222222222222", category: "prop", title: "Sword" },
+      paramOverrides: { blade_width: 1.4, accent_hex: "#ffaa00", glowing: true },
+      referenceImage: { source: "workspace", label: "ref.png", workspaceRelPath: "assets/ref.png", previewUrl: "" },
+      supportsInlineImages: true,
+    });
+    expect(paramReq.ok).toBe(true);
+    if (paramReq.ok) {
+      expect(paramReq.request.prompt).toBe("");
+      expect(paramReq.request.parentCandidateId).toBe("22222222-2222-4222-8222-222222222222");
+      expect("parentAssetRelPath" in paramReq.request).toBe(false);
+      expect("editInstruction" in paramReq.request).toBe(false);
+      expect("referenceImage" in paramReq.request).toBe(false);
+      expect(paramReq.request.paramOverrides).toEqual({ blade_width: 1.4, accent_hex: "#ffaa00", glowing: true });
+    }
+
+    // Saved local-*-v1.glb asset uses parentAssetRelPath (never parentCandidateId)
+    const savedEdit = buildLocal3dStartRequest({
+      projectId: "p1",
+      sessionId: "s1",
+      idempotencyKey: "k3",
+      category: "prop",
+      prompt: "",
+      editTarget: {
+        kind: "saved-asset",
+        assetRelPath: "assets/models/local-0123456789abcdef0123456789abcdef-v1.glb",
+        title: "Lantern",
+      },
+      editInstruction: "add brass rings",
+      supportsInlineImages: true,
+    });
+    expect(savedEdit.ok).toBe(true);
+    if (savedEdit.ok) {
+      expect(savedEdit.request.prompt).toBe("");
+      expect(savedEdit.request.parentAssetRelPath).toBe("assets/models/local-0123456789abcdef0123456789abcdef-v1.glb");
+      expect("parentCandidateId" in savedEdit.request).toBe(false);
+      expect(savedEdit.request.editInstruction).toBe("add brass rings");
+      expect("paramOverrides" in savedEdit.request).toBe(false);
+    }
+
+    // Frontend supportsInlineImages === false guard blocks referenceImage before IPC
+    const blockedImg = buildLocal3dStartRequest({
+      projectId: "p1",
+      sessionId: "s1",
+      idempotencyKey: "k4",
+      category: "prop",
+      prompt: "crystal lantern",
+      referenceImage: { source: "local", label: "sketch.png", sourceFilePath: "/tmp/sketch.png", previewUrl: "" },
+      supportsInlineImages: false,
+    });
+    expect(blockedImg.ok).toBe(false);
+    if (!blockedImg.ok) expect(blockedImg.reasonCode).toBe("IMAGE_UNSUPPORTED");
+
+    // Local sourceFilePath vs workspaceRelPath reference encoding
+    const localRefReq = buildLocal3dStartRequest({
+      projectId: "p1",
+      sessionId: "s1",
+      idempotencyKey: "k5",
+      category: "vehicle",
+      prompt: "hover kart",
+      referenceImage: { source: "local", label: "kart.png", sourceFilePath: "/Users/me/kart.png", previewUrl: "" },
+      supportsInlineImages: true,
+    });
+    expect(localRefReq.ok).toBe(true);
+    if (localRefReq.ok) expect(localRefReq.request.referenceImage).toEqual({ sourceFilePath: "/Users/me/kart.png" });
+
+    // Param diff clamping & validation
+    const baseParams: Local3dParams = {
+      height: { type: "number", value: 1.5, min: 0.5, max: 3.0 },
+      tint: { type: "color", value: "#336699" },
+      glow: { type: "boolean", value: false },
+    };
+    expect(collectChangedLocal3dParams(baseParams, { height: 1.5, tint: "#336699", glow: false })).toBeNull();
+    expect(collectChangedLocal3dParams(baseParams, { height: 99, tint: "#FF8800", glow: true })).toEqual({
+      height: 3.0,
+      tint: "#ff8800",
+      glow: true,
+    });
+  });
+
+  it("subscribes onLocal3dProgress before startLocal3d, filters sequence monotonically, backfills via readLocal3d, and gates Save until viewport loads + adoptable", async () => {
+    const candidateId = "22222222-2222-4222-8222-222222222222";
+    const jobId = "11111111-1111-4111-8111-111111111111";
+    const params: Local3dParams = {
+      height: { type: "number", value: 1.8, min: 0.5, max: 4.0 },
+      tint: { type: "color", value: "#38bdf8" },
+      emissive: { type: "boolean", value: true },
+    };
+    const h = createControllerHarness({
+      readLocal3d: async (req) => ({
+        projectId: req.projectId,
+        sessionId: req.sessionId,
+        jobId,
+        candidateId: req.candidateId,
+        sequence: req.includeGlb ? 5 : 2,
+        stage: req.includeGlb ? "preview_ready" : "authoring_script",
+        category: "prop",
+        expectedRevision: 3,
+        expectedCasVersion: 7,
+        modelCalls: 1,
+        adoptable: true,
+        params,
+        stats: makeStats(),
+        activeModelLabel: "Claude Sonnet 4.5",
+        modelDataLocality: "remote",
+        supportsInlineImages: true,
+        ...(req.includeGlb ? { glbBase64: SAMPLE_GLB_BASE64 } : {}),
+      }),
+    });
+
+    h.controller.bindEvents();
+    await Promise.resolve();
+    h.promptInput.value = "水晶灯笼";
+    await h.controller.handleGenerateSubmit();
+    await new Promise((r) => setTimeout(r, 0));
+
+    // Must subscribe BEFORE startLocal3d, then immediately backfill via readLocal3d
+    expect(h.callOrder[0]).toBe("onLocal3dProgress");
+    expect(h.callOrder[1]).toBe("startLocal3d");
+    expect(h.callOrder[2]).toBe("readLocal3d:meta");
+
+    // Monotonic sequence filter: reject wrong session/project/job and stale sequence <= 2
+    expect(
+      shouldAcceptLocal3dProgress(
+        { projectId: "proj_local3d", sessionId: "sess_local3d_1", jobId, candidateId, lastSequence: 2 },
+        { projectId: "proj_local3d", sessionId: "sess_local3d_1", jobId, candidateId, sequence: 2, stage: "probing" },
+      ),
+    ).toBe(false);
+    expect(
+      shouldAcceptLocal3dProgress(
+        { projectId: "proj_local3d", sessionId: "sess_local3d_1", jobId, candidateId, lastSequence: 2 },
+        { projectId: "other_proj", sessionId: "sess_local3d_1", jobId, candidateId, sequence: 3, stage: "running_blender" },
+      ),
+    ).toBe(false);
+
+    // Emit stale sequence 1 (ignored) and fresh sequence 3 (accepted)
+    h.emitProgress({ projectId: "proj_local3d", sessionId: "sess_local3d_1", jobId, candidateId, sequence: 1, stage: "probing" });
+    expect(h.byId.get("studio3d-local3d-stage")?.textContent).toContain("编写模型脚本");
+    h.emitProgress({ projectId: "proj_local3d", sessionId: "sess_local3d_1", jobId, candidateId, sequence: 3, stage: "running_blender" });
+    expect(h.byId.get("studio3d-local3d-stage")?.textContent).toContain("Blender 构建模型中");
+
+    // Emit preview_ready -> fetches GLB -> creates Blob URL -> loads into viewport
+    h.emitProgress({ projectId: "proj_local3d", sessionId: "sess_local3d_1", jobId, candidateId, sequence: 5, stage: "preview_ready" });
+    await new Promise((r) => setTimeout(r, 0));
+
+    expect(h.createdBlobUrls).toHaveLength(1);
+    expect(h.loadedModels).toHaveLength(1);
+    expect(h.loadedModels[0]?.isUnsavedLocalPreview).toBe(true);
+    expect(h.loadedModels[0]?.glbBytes).toBeInstanceOf(Uint8Array);
+    // CRITICAL GATE: Save button MUST stay DISABLED before viewport confirms onSceneLoaded!
+    expect(h.adoptBtn.disabled).toBe(true);
+
+    // Viewport finishes rendering -> Save button becomes ENABLED!
+    h.controller.handleSceneLoaded(h.loadedModels[0]!);
+    expect(h.adoptBtn.disabled).toBe(false);
+    expect(h.byId.get("btn-local3d-params")?.classList.contains("hidden")).toBe(false);
+  });
+
+  it("keeps Save disabled when candidate.adoptable === false and explains why while allowing Refine and Discard", async () => {
+    const candidateId = "33333333-3333-4333-8333-333333333333";
+    const jobId = "44444444-4444-4444-8444-444444444444";
+    const h = createControllerHarness({
+      startLocal3d: async () => ({ jobId, candidateId, queued: false }),
+      readLocal3d: async (req) => ({
+        projectId: req.projectId,
+        sessionId: req.sessionId,
+        jobId,
+        candidateId: req.candidateId,
+        sequence: 4,
+        stage: "preview_ready",
+        category: "character",
+        expectedRevision: 3,
+        expectedCasVersion: 7,
+        modelCalls: 1,
+        adoptable: false,
+        stats: makeStats({ pose: "other" }),
+        activeModelLabel: "Claude Sonnet 4.5",
+        modelDataLocality: "remote",
+        supportsInlineImages: true,
+        ...(req.includeGlb ? { glbBase64: SAMPLE_GLB_BASE64 } : {}),
+      }),
+    });
+
+    h.controller.bindEvents();
+    await Promise.resolve();
+    h.setSelectedCategory("character");
+    h.promptInput.value = "剑客角色";
+    await h.controller.handleGenerateSubmit();
+    await new Promise((r) => setTimeout(r, 0));
+
+    h.controller.handleSceneLoaded(h.loadedModels[0]!);
+    // Still disabled because adoptable === false!
+    expect(h.adoptBtn.disabled).toBe(true);
+    expect(h.byId.get("studio3d-local3d-preview-notice-text")?.textContent).toContain("角色姿态");
+    expect(h.byId.get("btn-local3d-refine")?.disabled).toBe(false);
+    expect(h.byId.get("btn-local3d-discard")?.disabled).toBe(false);
+  });
+
+  it("handles PROJECT_BUSY (preserves preview), LOCAL_3D_CAS_CONFLICT (explicit Save as New Model), and workspaceSyncPending cleanly", async () => {
+    const candidateId = "55555555-5555-4555-8555-555555555555";
+    const jobId = "66666666-6666-4666-8666-666666666666";
+    const adoptRequests: AdoptLocal3dRequest[] = [];
+    let attempt = 0;
+
+    const h = createControllerHarness({
+      startLocal3d: async () => ({ jobId, candidateId, queued: false }),
+      readLocal3d: async (req) => ({
+        projectId: req.projectId,
+        sessionId: req.sessionId,
+        jobId,
+        candidateId: req.candidateId,
+        sequence: 4,
+        stage: "preview_ready",
+        category: "prop",
+        expectedRevision: 3,
+        expectedCasVersion: 7,
+        modelCalls: 1,
+        adoptable: true,
+        stats: makeStats(),
+        activeModelLabel: "Claude Sonnet 4.5",
+        modelDataLocality: "remote",
+        supportsInlineImages: true,
+        ...(req.includeGlb ? { glbBase64: SAMPLE_GLB_BASE64 } : {}),
+      }),
+      adoptLocal3d: async (req) => {
+        adoptRequests.push(req);
+        attempt++;
+        if (attempt === 1) throw new Error("Error invoking remote method 'pressmake:adoptLocal3d': Error: PROJECT_BUSY");
+        if (attempt === 2) {
+          h.projectState.snapshot.pointers.previewRev = 5;
+          h.projectState.snapshot.pointers.casVersion = 11;
+          throw new Error("LOCAL_3D_CAS_CONFLICT");
+        }
+        return {
+          committed: true,
+          revision: 6,
+          workspaceSyncPending: true,
+          assetRelPath: "assets/models/local-55555555555545558555555555555555-v1.glb",
+          sha256: "a".repeat(64),
+        };
+      },
+    });
+
+    h.controller.bindEvents();
+    await Promise.resolve();
+    h.promptInput.value = "青铜盾牌";
+    await h.controller.handleGenerateSubmit();
+    await new Promise((r) => setTimeout(r, 0));
+    h.controller.handleSceneLoaded(h.loadedModels[0]!);
+    expect(h.adoptBtn.disabled).toBe(false);
+
+    // 1. PROJECT_BUSY preserves preview and shows mild retry prompt
+    await h.controller.handleAdoptPreview(false);
+    expect(h.controller.hasUnsavedPreview()).toBe(true);
+    expect(h.revokedBlobUrls).toHaveLength(0);
+    expect(h.byId.get("studio3d-local3d-preview-notice-text")?.textContent).toContain("已保留当前预览");
+
+    // 2. LOCAL_3D_CAS_CONFLICT preserves preview, refreshes snapshot, surfaces Save as New Model
+    await h.controller.handleAdoptPreview(false);
+    expect(h.controller.hasUnsavedPreview()).toBe(true);
+    expect(h.refreshSnapshot).toHaveBeenCalledTimes(1);
+    const saveAsNewBtn = h.byId.get("btn-local3d-save-as-new")!;
+    expect(saveAsNewBtn.classList.contains("hidden")).toBe(false);
+
+    // 3. Explicit user click on Save as New Model sends latest baseline + saveAsNew: true + fresh writeToken
+    await h.controller.handleAdoptPreview(true);
+    expect(adoptRequests).toHaveLength(3);
+    expect(adoptRequests[0]?.saveAsNew).toBeUndefined();
+    expect(adoptRequests[2]).toMatchObject({
+      expectedRevision: 5,
+      expectedCasVersion: 11,
+      saveAsNew: true,
+    });
+    expect(adoptRequests[2]?.writeToken).not.toBe(adoptRequests[1]?.writeToken);
+
+    // 4. workspaceSyncPending === true prevents duplicate submission and shows waiting status
+    expect(h.projectState.workspaceSyncPending).toBe(true);
+    expect(h.adoptBtn.disabled).toBe(true);
+    expect(h.byId.get("studio3d-local3d-badge")?.textContent).toContain("等待同步");
+  });
+
+  it("cancels active job BEFORE discarding preview and revokes all Blob URLs on discard and project switch", async () => {
+    const candidate1 = "77777777-7777-4777-8777-777777777777";
+    const job1 = "88888888-8888-4888-8888-888888888888";
+    const job2 = "99999999-9999-4999-8999-999999999999";
+    let startCount = 0;
+
+    const h = createControllerHarness({
+      startLocal3d: async () => {
+        startCount++;
+        return startCount === 1
+          ? { jobId: job1, candidateId: candidate1, queued: false }
+          : { jobId: job2, candidateId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", queued: false };
+      },
+      readLocal3d: async (req) => {
+        if (req.candidateId === candidate1) {
+          return {
+            projectId: req.projectId,
+            sessionId: req.sessionId,
+            jobId: job1,
+            candidateId: candidate1,
+            sequence: 4,
+            stage: "preview_ready",
+            category: "prop",
+            expectedRevision: 3,
+            expectedCasVersion: 7,
+            modelCalls: 1,
+            adoptable: true,
+            stats: makeStats(),
+            activeModelLabel: "Claude Sonnet 4.5",
+            modelDataLocality: "remote",
+            supportsInlineImages: true,
+            ...(req.includeGlb ? { glbBase64: SAMPLE_GLB_BASE64 } : {}),
+          };
+        }
+        return {
+          projectId: req.projectId,
+          sessionId: req.sessionId,
+          jobId: job2,
+          candidateId: req.candidateId,
+          sequence: 1,
+          stage: "running_blender",
+          category: "prop",
+          expectedRevision: 3,
+          expectedCasVersion: 7,
+          modelCalls: 1,
+          adoptable: false,
+          activeModelLabel: "Claude Sonnet 4.5",
+          modelDataLocality: "remote",
+          supportsInlineImages: true,
+        };
+      },
+    });
+
+    h.controller.bindEvents();
+    await Promise.resolve();
+    h.promptInput.value = "木头宝箱";
+    await h.controller.handleGenerateSubmit();
+    await new Promise((r) => setTimeout(r, 0));
+    h.controller.handleSceneLoaded(h.loadedModels[0]!);
+    expect(h.createdBlobUrls).toHaveLength(1);
+
+    // Start a refinement job while preview1 is still mounted
+    h.controller.enterPreviewRefineMode();
+    h.promptInput.value = "加上金属包边";
+    await h.controller.handleGenerateSubmit();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(h.controller.hasActiveJobs()).toBe(true);
+
+    // Click Discard -> MUST cancel active job2 FIRST, THEN discard candidate1, THEN revoke Blob URL!
+    h.callOrder.length = 0;
+    await h.controller.handleDiscardPreview();
+    expect(h.callOrder).toEqual(["cancelLocal3d", "discardLocal3d"]);
+    expect(h.revokedBlobUrls).toEqual([h.createdBlobUrls[0]]);
+    expect(h.controller.hasUnsavedPreview()).toBe(false);
+
+    // Blob manager standalone check
+    const mgr = createLocal3dBlobUrlManager();
+    const { blobUrl } = mgr.createFromBase64(SAMPLE_GLB_BASE64);
+    expect(mgr.activeCount()).toBe(1);
+    mgr.revoke(blobUrl);
+    expect(mgr.activeCount()).toBe(0);
+  });
+
+  it("blocks reference image in UI when supportsInlineImages === false and supports saved local-*-v1.glb refinement", async () => {
+    const h = createControllerHarness({
+      localCaps: {
+        eligible: true,
+        reasonCode: "ready",
+        blenderVersion: "4.3.2",
+        canConvertBlend: true,
+        activeModelLabel: "Text-Only Model",
+        modelDataLocality: "local",
+        supportsInlineImages: false,
+      },
+    });
+    h.controller.bindEvents();
+    await new Promise((r) => setTimeout(r, 0));
+
+    expect(h.byId.get("btn-ai-3d-ref-toggle")?.disabled).toBe(true);
+    expect(h.controller.isReferenceImageBlocked().blocked).toBe(true);
+
+    // Attempting submit with an already-attached reference image is blocked BEFORE IPC
+    h.setSelectedRefImage({ source: "workspace", label: "ref.png", workspaceRelPath: "assets/ref.png", previewUrl: "" });
+    h.promptInput.value = "机械灯塔";
+    await h.controller.handleGenerateSubmit();
+    expect(h.startLocal3d).not.toHaveBeenCalled();
+
+    // Clear ref image and trigger refinement on a saved local-*-v1.glb project asset
+    h.setSelectedRefImage(null);
+    const savedPath = "assets/models/local-abcdef0123456789abcdef0123456789-v1.glb";
+    h.controller.startSavedAssetRefine(savedPath, "机械灯塔");
+    expect(h.controller.isEditing()).toBe(true);
+    h.promptInput.value = "塔顶加上旋转灯罩";
+    await h.controller.handleGenerateSubmit();
+
+    expect(h.startLocal3d).toHaveBeenCalledTimes(1);
+    const req = h.startLocal3d.mock.calls[0]?.[0];
+    expect(req).toMatchObject({
+      prompt: "",
+      parentAssetRelPath: savedPath,
+      editInstruction: "塔顶加上旋转灯罩",
+    });
+    expect("parentCandidateId" in (req ?? {})).toBe(false);
+    expect("paramOverrides" in (req ?? {})).toBe(false);
+  });
+
+  it("builds adopt request with expected baseline by default and latest baseline + saveAsNew on conflict retry", () => {
+    const base = buildLocal3dAdoptRequest({
+      projectId: "p1",
+      sessionId: "s1",
+      candidate: {
+        candidateId: "22222222-2222-4222-8222-222222222222",
+        category: "prop",
+        expectedRevision: 2,
+        expectedCasVersion: 4,
+      },
+      writeToken: "tok1",
+    });
+    expect(base).toEqual({
+      projectId: "p1",
+      sessionId: "s1",
+      candidateId: "22222222-2222-4222-8222-222222222222",
+      category: "prop",
+      expectedRevision: 2,
+      expectedCasVersion: 4,
+      writeToken: "tok1",
+    });
+
+    const retry = buildLocal3dAdoptRequest({
+      projectId: "p1",
+      sessionId: "s1",
+      candidate: {
+        candidateId: "22222222-2222-4222-8222-222222222222",
+        category: "prop",
+        expectedRevision: 2,
+        expectedCasVersion: 4,
+      },
+      writeToken: "tok2",
+      latestBaseline: { revision: 5, casVersion: 9 },
+      saveAsNew: true,
+    });
+    expect(retry).toEqual({
+      projectId: "p1",
+      sessionId: "s1",
+      candidateId: "22222222-2222-4222-8222-222222222222",
+      category: "prop",
+      expectedRevision: 5,
+      expectedCasVersion: 9,
+      writeToken: "tok2",
+      saveAsNew: true,
+    });
+  });
+
+  it("handles queued: true concurrency, LOCAL_3D_BUSY, compare-previous toggle, zero-model param rebuild without referenceImage, normal adopt auto-select, and non-desktop fallback", async () => {
+    // 1. Non-desktop / Web mode never throws
+    const webHarness = createControllerHarness({ localSupported: false, cloudAvailable: false });
+    expect(() => webHarness.controller.bindEvents()).not.toThrow();
+    expect(webHarness.controller.isSupported()).toBe(false);
+    expect(webHarness.controller.getActiveEngine()).toBe("cloud");
+
+    // 2. Compare-previous + zero-model param rebuild (stripping referenceImage) + normal adopt auto-select
+    const parentCandidateId = "12121212-1212-4121-8121-121212121212";
+    const childCandidateId = "34343434-3434-4343-8343-343434343434";
+    const job1 = "56565656-5656-4565-8565-565656565656";
+    const job2 = "78787878-7878-4787-8787-787878787878";
+    const savedRelPath = "assets/models/local-34343434343443438343343434343434-v1.glb";
+    let startCalls = 0;
+
+    const h = createControllerHarness({
+      startLocal3d: async () => {
+        startCalls++;
+        if (startCalls === 1) return { jobId: job1, candidateId: childCandidateId, queued: false };
+        return { jobId: job2, candidateId: "90909090-9090-4909-8909-909090909090", queued: true };
+      },
+      readLocal3d: async (req) => ({
+        projectId: req.projectId,
+        sessionId: req.sessionId,
+        jobId: req.candidateId === childCandidateId ? job1 : job2,
+        candidateId: req.candidateId,
+        sequence: 6,
+        stage: "preview_ready",
+        category: "prop",
+        expectedRevision: 3,
+        expectedCasVersion: 7,
+        modelCalls: 1,
+        adoptable: true,
+        ...(req.candidateId === childCandidateId ? {
+          parentCandidateId,
+          params: {
+            scale_x: { type: "number" as const, value: 1.0, min: 0.5, max: 2.5 },
+            paint: { type: "color" as const, value: "#2288ee" },
+            bevel: { type: "boolean" as const, value: false },
+          },
+          before: makeStats({ materials: 2 }),
+        } : {}),
+        stats: makeStats({ materials: 4 }),
+        activeModelLabel: "Claude Sonnet 4.5",
+        modelDataLocality: "remote",
+        supportsInlineImages: true,
+        ...(req.includeGlb ? { glbBase64: SAMPLE_GLB_BASE64 } : {}),
+      }),
+      adoptLocal3d: async () => ({
+        committed: true,
+        revision: 4,
+        workspaceSyncPending: false,
+        assetRelPath: savedRelPath,
+        sha256: "a".repeat(64),
+      }),
+    });
+
+    h.controller.bindEvents();
+    await Promise.resolve();
+    h.promptInput.value = "晶石灯柱";
+    await h.controller.handleGenerateSubmit();
+    await new Promise((r) => setTimeout(r, 0));
+    h.controller.handleSceneLoaded(h.loadedModels[0]!);
+
+    // Compare button visible because parentCandidateId exists
+    const compareBtn = h.byId.get("btn-local3d-compare")!;
+    expect(compareBtn.classList.contains("hidden")).toBe(false);
+    await h.controller.handleToggleComparePrevious();
+    expect(h.loadedModels.at(-1)?.local3dCandidateId).toBe(parentCandidateId);
+    // Toggle back to latest
+    await h.controller.handleToggleComparePrevious();
+    expect(h.loadedModels.at(-1)?.local3dCandidateId).toBe(childCandidateId);
+    h.controller.handleSceneLoaded(h.loadedModels.at(-1)!);
+
+    // Attach a reference image, tweak a parameter via the rendered input, and apply paramOverrides
+    h.setSelectedRefImage({ source: "workspace", label: "ref.png", workspaceRelPath: "assets/ref.png", previewUrl: "" });
+    const paramsList = h.byId.get("studio3d-local3d-params-list")!;
+    const rangeInput = paramsList.querySelector(".studio3d-param-range")!;
+    rangeInput.value = "1.75";
+    rangeInput.dispatchEvent({ type: "input" });
+    await h.controller.handleApplyParamOverrides();
+
+    expect(h.startLocal3d).toHaveBeenCalledTimes(2);
+    const paramReq = h.startLocal3d.mock.calls[1]?.[0];
+    expect(paramReq).toMatchObject({
+      prompt: "",
+      parentCandidateId: childCandidateId,
+      paramOverrides: { scale_x: 1.75 },
+    });
+    expect("editInstruction" in (paramReq ?? {})).toBe(false);
+    expect("referenceImage" in (paramReq ?? {})).toBe(false);
+
+    // Normal adoption revokes Blob URLs, refreshes workspace media, and selects savedRelPath
+    await new Promise((r) => setTimeout(r, 0));
+    h.controller.handleSceneLoaded(h.loadedModels.at(-1)!);
+    await h.controller.handleAdoptPreview(false);
+    expect(h.localState.studio3dSelectedKey).toBe(`file:${savedRelPath}`);
+    expect(h.refreshWorkspaceMediaSection).toHaveBeenCalledTimes(1);
+    expect(h.revokedBlobUrls.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("binds slider --slider-pct accurately on init & drag, keeps single-source preview stats, and syncs Refine button active state", async () => {
+    expect(computeLocal3dSliderPct(1.98, 1.2, 3.0)).toBe("43.3%");
+    expect(computeLocal3dSliderPct(0.08, 0.04, 0.18)).toBe("28.6%");
+    expect(computeLocal3dSliderPct(0, 1, 2)).toBe("0.0%");
+    expect(computeLocal3dSliderPct(5, 1, 2)).toBe("100.0%");
+
+    const candidateId = "abababab-abab-4aba-8aba-abababababab";
+    const jobId = "cdcdcdcd-cdcd-4cdc-8cdc-cdcdcdcdcdcd";
+    const h = createControllerHarness({
+      startLocal3d: async () => ({ jobId, candidateId, queued: false }),
+      readLocal3d: async (req) => ({
+        projectId: req.projectId,
+        sessionId: req.sessionId,
+        jobId,
+        candidateId: req.candidateId,
+        sequence: 4,
+        stage: "preview_ready",
+        category: "prop",
+        expectedRevision: 3,
+        expectedCasVersion: 7,
+        modelCalls: 1,
+        adoptable: true,
+        params: {
+          lantern_height: { type: "number", value: 1.98, min: 1.2, max: 3.0 },
+          frame_thickness: { type: "number", value: 0.08, min: 0.04, max: 0.18 },
+        },
+        stats: makeStats({ materials: 2 }),
+        before: makeStats({ materials: 2 }),
+        activeModelLabel: "Claude Sonnet 4.5",
+        modelDataLocality: "remote",
+        supportsInlineImages: true,
+        ...(req.includeGlb ? { glbBase64: SAMPLE_GLB_BASE64 } : {}),
+      }),
+    });
+
+    h.controller.bindEvents();
+    await Promise.resolve();
+    h.promptInput.value = "晶石灯笼";
+    await h.controller.handleGenerateSubmit();
+    await new Promise((r) => setTimeout(r, 0));
+
+    // Single-source preview metadata: viewport head shows category/preview state, NOT duplicate stats/size;
+    // preview bar exclusively owns authoritative candidate stats & size.
+    expect(h.loadedModels[0]?.metaFallback).toBe("本地 Blender · 道具预览（未保存）");
+    expect(h.byId.get("studio3d-telemetry")?.textContent).toBe("本地 Blender · 道具预览（未保存）");
+    expect(h.byId.get("studio3d-local3d-stats")?.textContent).toContain("4,200 面");
+    expect(h.byId.get("studio3d-local3d-stats")?.textContent).toContain("2 材质");
+
+    // Slider --slider-pct initialized to exact percentages and updates dynamically on input
+    const paramsList = h.byId.get("studio3d-local3d-params-list")!;
+    const ranges = paramsList.querySelectorAll(".studio3d-param-range");
+    expect(ranges).toHaveLength(2);
+    expect(ranges[0]?.styleProps.get("--slider-pct")).toBe("43.3%");
+    expect(ranges[1]?.styleProps.get("--slider-pct")).toBe("28.6%");
+
+    ranges[0]!.value = "2.10";
+    ranges[0]!.dispatchEvent({ type: "input" });
+    expect(ranges[0]?.styleProps.get("--slider-pct")).toBe("50.0%");
+
+    // Refine button highlights cleanly when entering refine mode and clears on exit
+    const refineBtn = h.byId.get("btn-local3d-refine")!;
+    expect(refineBtn.classList.contains("is-active")).toBe(false);
+    expect(refineBtn.getAttribute("aria-pressed")).toBe("false");
+    h.controller.enterPreviewRefineMode();
+    expect(refineBtn.classList.contains("is-active")).toBe(true);
+    expect(refineBtn.getAttribute("aria-pressed")).toBe("true");
+    h.controller.exitEditMode();
+    expect(refineBtn.classList.contains("is-active")).toBe(false);
+    expect(refineBtn.getAttribute("aria-pressed")).toBe("false");
+  });
+});

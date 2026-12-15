@@ -7,14 +7,20 @@ export { computeVisibleObjectBounds };
 const slotYawAxis = new THREE.Vector3(0, 1, 0);
 
 export interface FitGlbPbrCalibrationOptions {
-  /** Maximum metalness allowed after calibration so dark/metallic AI exports stay readable (default 0.7). */
+  /** Maximum metalness allowed under anti-dark fallback when IBL is absent (default 0.7; preserved up to 1.0 when IBL is active). */
   readonly maxMetalness?: number;
-  /** Minimum roughness clamp (default 0.25). */
+  /** Minimum roughness clamp (default 0.25 without IBL; default 0.04 when IBL is active or anti-dark clamp is disabled). */
   readonly minRoughness?: number;
-  /** Maximum roughness clamp (default 0.92). */
+  /** Maximum roughness clamp (default 0.92 without IBL; default 1.0 when IBL is active or anti-dark clamp is disabled). */
   readonly maxRoughness?: number;
-  /** Minimum `envMapIntensity` floor for standard/physical materials (default 1.05). */
+  /** Minimum `envMapIntensity` floor for standard/physical materials (default 1.05 without IBL; 1.0 only for non-positive/NaN values with IBL). */
   readonly minEnvMapIntensity?: number;
+  /** Optional target scene inspected for active `scene.environment` IBL before mounting. */
+  readonly scene?: THREE.Scene | null;
+  /** Optional explicit override declaring whether active IBL environment reflections are present. */
+  readonly hasEnvironment?: boolean;
+  /** Explicitly disable automatic anti-dark metalness/roughness clamping while keeping `[0, 1]` / NaN sanity guards. */
+  readonly disableAntiDarkClamp?: boolean;
 }
 
 export interface FitGlbToSlotOptions {
@@ -32,8 +38,14 @@ export interface FitGlbToSlotOptions {
   readonly castShadow?: boolean;
   /** Enable `receiveShadow` on all renderable meshes (default true). */
   readonly receiveShadow?: boolean;
-  /** Calibrate PBR materials against pitch-black/over-metallic AI exports (default true). */
+  /** Calibrate PBR materials against pitch-black/over-metallic AI exports when IBL is absent (default true). */
   readonly calibratePbr?: boolean;
+  /** Optional target scene inspected for active `scene.environment` IBL when fitting before mounting. */
+  readonly scene?: THREE.Scene | null;
+  /** Optional explicit override declaring whether active IBL environment reflections are present. */
+  readonly hasEnvironment?: boolean;
+  /** Explicitly disable automatic anti-dark clamping for this asset while keeping `[0, 1]` / NaN sanity guards. */
+  readonly disableAntiDarkClamp?: boolean;
   /** Optional overrides for PBR calibration thresholds. */
   readonly pbrCalibration?: FitGlbPbrCalibrationOptions;
   /** Optional animation clips from the GLTF container to include in the returned metadata. */
@@ -87,30 +99,102 @@ function serializeBox3(box: THREE.Box3): FitGlbToSlotBounds {
   };
 }
 
+function findAncestorScene(obj: THREE.Object3D | null | undefined): THREE.Scene | null {
+  let cur = obj ?? null;
+  while (cur) {
+    if ((cur as THREE.Scene).isScene) return cur as THREE.Scene;
+    cur = cur.parent;
+  }
+  return null;
+}
+
+function sceneHasActiveEnvironment(scene: THREE.Scene | null | undefined): boolean {
+  if (!scene?.environment) return false;
+  const intensity = (scene as THREE.Scene & { environmentIntensity?: number }).environmentIntensity;
+  return intensity === undefined || (Number.isFinite(intensity) && intensity > 0);
+}
+
+function clampUnitBound(value: number | undefined, fallback: number): number {
+  return typeof value === "number" && Number.isFinite(value)
+    ? THREE.MathUtils.clamp(value, 0, 1)
+    : fallback;
+}
+
+interface CalibrateMeshContext {
+  readonly sceneHasIbl: boolean;
+  readonly hasEnvironment?: boolean | undefined;
+  readonly disableAntiDarkClamp: boolean;
+}
+
 function calibrateMeshMaterials(
   mesh: THREE.Mesh,
   pbr: FitGlbPbrCalibrationOptions | undefined,
+  context: CalibrateMeshContext,
 ): void {
-  const maxMetalness = pbr?.maxMetalness ?? 0.7;
-  const minRoughness = pbr?.minRoughness ?? 0.25;
-  const maxRoughness = pbr?.maxRoughness ?? 0.92;
-  const minEnvMapIntensity = pbr?.minEnvMapIntensity ?? 1.05;
-
   const mats = Array.isArray(mesh.material) ? mesh.material : mesh.material ? [mesh.material] : [];
   for (const mat of mats) {
     if (!mat) continue;
     const std = mat as THREE.MeshStandardMaterial;
     if (std.isMeshStandardMaterial || (std as THREE.MeshPhysicalMaterial).isMeshPhysicalMaterial) {
-      if (typeof std.metalness === "number" && Number.isFinite(std.metalness)) {
-        std.metalness = Math.min(std.metalness, maxMetalness);
-      }
-      if (typeof std.roughness === "number" && Number.isFinite(std.roughness)) {
-        std.roughness = THREE.MathUtils.clamp(std.roughness, minRoughness, maxRoughness);
-      }
-      if (typeof std.envMapIntensity === "number" && Number.isFinite(std.envMapIntensity)) {
-        std.envMapIntensity = Math.max(std.envMapIntensity, minEnvMapIntensity);
+      const hasMaterialEnvMap = Boolean(std.envMap);
+      const hasIbl = hasMaterialEnvMap || (context.hasEnvironment ?? context.sceneHasIbl);
+      const skipAntiDarkClamp =
+        context.disableAntiDarkClamp ||
+        hasIbl ||
+        mesh.userData?.disableAntiDarkClamp === true ||
+        mat.userData?.disableAntiDarkClamp === true;
+
+      if (skipAntiDarkClamp) {
+        const maxMetalness = pbr?.maxMetalness !== undefined ? clampUnitBound(pbr.maxMetalness, 1) : 1;
+        const minRoughness = pbr?.minRoughness !== undefined ? clampUnitBound(pbr.minRoughness, 0.04) : 0.04;
+        const maxRoughness = Math.max(
+          minRoughness,
+          pbr?.maxRoughness !== undefined ? clampUnitBound(pbr.maxRoughness, 1) : 1,
+        );
+        if (typeof std.metalness === "number") {
+          std.metalness = Number.isFinite(std.metalness)
+            ? THREE.MathUtils.clamp(std.metalness, 0, maxMetalness)
+            : 0;
+        }
+        if (typeof std.roughness === "number") {
+          std.roughness = Number.isFinite(std.roughness)
+            ? THREE.MathUtils.clamp(std.roughness, minRoughness, maxRoughness)
+            : 0.5;
+        }
+        const explicitEnvFloor =
+          typeof pbr?.minEnvMapIntensity === "number" && Number.isFinite(pbr.minEnvMapIntensity)
+            ? Math.max(0, pbr.minEnvMapIntensity)
+            : undefined;
+        if (typeof std.envMapIntensity !== "number" || !Number.isFinite(std.envMapIntensity) || std.envMapIntensity < 0) {
+          std.envMapIntensity = explicitEnvFloor ?? 1;
+        } else if (explicitEnvFloor !== undefined) {
+          std.envMapIntensity = Math.max(std.envMapIntensity, explicitEnvFloor);
+        } else if (hasIbl && std.envMapIntensity === 0) {
+          std.envMapIntensity = 1;
+        }
       } else {
-        std.envMapIntensity = minEnvMapIntensity;
+        const maxMetalness = clampUnitBound(pbr?.maxMetalness, 0.7);
+        const minRoughness = clampUnitBound(pbr?.minRoughness, 0.25);
+        const maxRoughness = Math.max(minRoughness, clampUnitBound(pbr?.maxRoughness, 0.92));
+        const minEnvMapIntensity =
+          typeof pbr?.minEnvMapIntensity === "number" && Number.isFinite(pbr.minEnvMapIntensity)
+            ? Math.max(0, pbr.minEnvMapIntensity)
+            : 1.05;
+        if (typeof std.metalness === "number") {
+          std.metalness = Number.isFinite(std.metalness)
+            ? THREE.MathUtils.clamp(std.metalness, 0, maxMetalness)
+            : 0;
+        }
+        if (typeof std.roughness === "number") {
+          std.roughness = Number.isFinite(std.roughness)
+            ? THREE.MathUtils.clamp(std.roughness, minRoughness, maxRoughness)
+            : maxRoughness;
+        }
+        if (typeof std.envMapIntensity === "number" && Number.isFinite(std.envMapIntensity)) {
+          std.envMapIntensity = Math.max(std.envMapIntensity, minEnvMapIntensity);
+        } else {
+          std.envMapIntensity = minEnvMapIntensity;
+        }
       }
       if (std.map && std.map.colorSpace === THREE.NoColorSpace) {
         std.map.colorSpace = THREE.SRGBColorSpace;
@@ -143,6 +227,18 @@ export function fitGlbToSlot(
         : 0;
 
   const previousParent = object.parent;
+  const ancestorScene = findAncestorScene(object);
+  const resolvedScene = options.scene ?? options.pbrCalibration?.scene ?? ancestorScene;
+  const explicitHasEnvironment = options.hasEnvironment ?? options.pbrCalibration?.hasEnvironment;
+  const disableAntiDarkClamp =
+    options.disableAntiDarkClamp === true ||
+    options.pbrCalibration?.disableAntiDarkClamp === true ||
+    object.userData?.disableAntiDarkClamp === true;
+  const calibrateContext: CalibrateMeshContext = {
+    sceneHasIbl: sceneHasActiveEnvironment(resolvedScene),
+    hasEnvironment: explicitHasEnvironment,
+    disableAntiDarkClamp,
+  };
   const root = new THREE.Group();
   root.name = "pressmake_fitted_slot_root";
   const previousPosition = object.position.clone();
@@ -194,7 +290,7 @@ export function fitGlbToSlot(
         meshCount += 1;
         mesh.castShadow = castShadow;
         mesh.receiveShadow = receiveShadow;
-        if (calibratePbr) calibrateMeshMaterials(mesh, options.pbrCalibration);
+        if (calibratePbr) calibrateMeshMaterials(mesh, options.pbrCalibration, calibrateContext);
       }
     });
 
@@ -365,6 +461,10 @@ export interface PreloadManifestModelsOptions {
   readonly concurrency?: number;
   /** Cancel outstanding loads when a game times out or is disposed. */
   readonly signal?: AbortSignal;
+  /** Optional target scene forwarded to `fitGlbToSlot` for IBL-aware PBR calibration. */
+  readonly scene?: THREE.Scene | null;
+  /** Optional explicit IBL presence flag forwarded to `fitGlbToSlot` unless overridden per slot. */
+  readonly hasEnvironment?: boolean;
   /** Optional per-slot `fitGlbToSlot` options applied automatically upon load. */
   readonly fitOptionsBySlot?: Readonly<Record<string, FitGlbToSlotOptions>>;
   /** Optional callback fired as each slot settles (`loaded`, `timeout`, or `error`). */
@@ -544,7 +644,12 @@ export async function preloadManifestModels(
       const animations = Array.isArray(gltf.animations) ? [...gltf.animations] : [];
       const fitOpts = options.fitOptionsBySlot?.[slot.slotId];
       const fitted = fitOpts
-        ? fitGlbToSlot(gltf.scene, { ...fitOpts, animations })
+        ? fitGlbToSlot(gltf.scene, {
+            ...(options.scene !== undefined ? { scene: options.scene } : {}),
+            ...(options.hasEnvironment !== undefined ? { hasEnvironment: options.hasEnvironment } : {}),
+            ...fitOpts,
+            animations,
+          })
         : null;
       const scene = fitted ? fitted.root : gltf.scene;
       scene.userData.pmLoadedAsset = true;

@@ -1,6 +1,7 @@
 import {
   ModelSurfaceEvidenceSchema,
   SceneAuditViewportReportSchema,
+  normalizeSceneAuditArtStyle,
   normalizeSceneAuditViewportReport,
   type EvaluateSceneAuditOptions,
   type LookPresetId,
@@ -153,6 +154,9 @@ export function parseSceneAuditViewportReport(
       : {}),
     ...(typeof record.cameraPitchDeg === "number" && record.cameraPitchDeg >= -90 && record.cameraPitchDeg <= 90
       ? { cameraPitchDeg: record.cameraPitchDeg }
+      : {}),
+    ...(normalizeSceneAuditArtStyle(record.artStyle)
+      ? { artStyle: normalizeSceneAuditArtStyle(record.artStyle) }
       : {}),
     defects: [],
   });
@@ -1726,6 +1730,30 @@ export const IN_PAGE_RUN_SCENE_AUDIT_FN = String.raw`(() => {
   }
 
   const ids = Array.from(materialIdentities, m => m.uuid).filter(id => typeof id === "string").slice(0, 128);
+  const normalizeArtStyle = (val) => {
+    if (typeof val !== "string") return undefined;
+    const s = val.trim().toLowerCase();
+    if (!s) return undefined;
+    if (/^(?:voxel|voxel[-_]?art|blocky|pixel[-_]?diorama(?:[-_]?3d)?)$/.test(s)) return "voxel";
+    if (/^(?:minimalist|minimalist[-_]?geometric|minimal[-_]?geometric|geometric|monument[-_]?valley|low[-_]?poly|lowpoly|flat[-_]?geometric)$/.test(s)) return "minimalist-geometric";
+    if (/^(?:cel|cel[-_]?cartoon|cel[-_]?shaded|cartoon|toon|anime[-_]?cel)$/.test(s)) return "cel-cartoon";
+    if (/^(?:neon|neon[-_]?vector|vector[-_]?neon|wireframe[-_]?neon|synthwave[-_]?vector|tron|vector)$/.test(s)) return "neon-vector";
+    if (/^(?:stylized[-_]?unlit|unlit|flat[-_]?unlit|flat[-_]?shaded|stylized)$/.test(s)) return "stylized-unlit";
+    return undefined;
+  };
+  const sceneUd = (scene && scene.userData) || {};
+  const rawArtStyle =
+    entry.artStyle ??
+    entry.visualStyle ??
+    entry.style ??
+    sceneUd.pressmakeArtStyle ??
+    sceneUd.pressmakeVisualStyle ??
+    sceneUd.artStyle ??
+    sceneUd.visualStyle ??
+    (entry.stylizedUnlit === true || sceneUd.pressmakeStylizedUnlit === true || sceneUd.stylizedUnlit === true
+      ? "stylized-unlit"
+      : undefined);
+  const artStyle = normalizeArtStyle(rawArtStyle);
   let lighting;
   try { lighting = entry.getLighting?.(); } catch { /* optional telemetry */ }
   const map = entry.sunLight?.shadow;
@@ -1773,6 +1801,7 @@ export const IN_PAGE_RUN_SCENE_AUDIT_FN = String.raw`(() => {
     ...(heroOcclusionRatio !== undefined ? { heroOcclusionRatio } : {}),
     ...(cameraStyle !== undefined ? { cameraStyle } : {}),
     ...(cameraPitchDeg !== undefined ? { cameraPitchDeg } : {}),
+    ...(artStyle !== undefined ? { artStyle } : {}),
     defects: [],
   };
 })()`;

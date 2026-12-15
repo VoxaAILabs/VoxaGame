@@ -14,6 +14,9 @@ import {
   DirectorSpecSchema,
   ExecutionPlanProposalSchema,
   ExternalCliSnapshotSchema,
+  MAX_REFERENCE_IMAGE_ATTACHMENTS,
+  MAX_REFERENCE_IMAGE_BASE64_CHARS,
+  MAX_REFERENCE_IMAGE_RAW_BYTES,
   TurnQuestionnaireSchema,
   canRunBlenderJobMode,
   formatQuestionnaireAnswers,
@@ -68,7 +71,7 @@ import { AgentWaitStateTracker, type AgentWaitPhase } from "../wait-state-tracke
 
 const CANCEL_GRACE_MS = 2_500;
 const CLOSE_GRACE_MS = 1_000;
-const MAX_STAGE_IMAGE_BYTES = 12 * 1024 * 1024;
+const MAX_STAGE_IMAGE_BYTES = MAX_REFERENCE_IMAGE_RAW_BYTES;
 const ACP_AUTH_REQUIRED_CODE = -32000;
 
 /**
@@ -214,6 +217,7 @@ export function formatAcpHostCapabilityContext(
 export interface AcpCodingSessionOptions {
   /** Dedicated tool-free ephemeral review. Never stage files for text-only agents. */
   readonly blindReview?: boolean;
+  readonly isolatedText?: boolean;
   readonly blenderProbePending?: boolean;
   /** Built-in ACP agent ID (default `"antigravity"`) or explicit profile instance. */
   agentId?: string;
@@ -334,7 +338,7 @@ function parseImageDataUrl(
   if (!match) return null;
   const mimeType = match[1]!.toLowerCase();
   const base64 = match[2]!.replace(/\s+/g, "");
-  if (!base64 || base64.length > Math.ceil(MAX_STAGE_IMAGE_BYTES / 3) * 4) return null;
+  if (!base64 || base64.length > MAX_REFERENCE_IMAGE_BASE64_CHARS) return null;
   const bytes = Buffer.from(base64, "base64");
   if (bytes.byteLength === 0 || bytes.byteLength > MAX_STAGE_IMAGE_BYTES) return null;
   const ext = mimeType === "image/jpeg" ? "jpg" : mimeType === "image/webp" ? "webp" : "png";
@@ -577,10 +581,10 @@ export class AcpCodingSession implements CodingSession {
     });
 
     const mode = request.mode ?? "execute";
-    const blind = this.options.blindReview === true;
+    const blind = this.options.blindReview === true || this.options.isolatedText === true;
     const refinement = request.stageRouting?.isolatedRefinement === true;
     if (blind && (mode !== "text" || this.profile.id !== "antigravity" || request.skills ||
-        this.options.initialSnapshot || !request.userAttachments?.length)) throw new Error("Invalid review isolation");
+        this.options.initialSnapshot || (!this.options.isolatedText && !request.userAttachments?.length))) throw new Error("Invalid text isolation");
     const configuredModel = this.options.modelId?.trim() || "";
     const effectiveModelLabel = configuredModel || "default";
     const attemptAbort = new AbortController();
@@ -1201,7 +1205,7 @@ export class AcpCodingSession implements CodingSession {
           `${this.profile.displayName} 使用 ACP v${caps.protocolVersion}，Press Make 需要 ACP v1。`,
         );
       }
-      if (blind && !caps.supportsImages) throw new Error("Image capability unavailable");
+      if (blind && request.userAttachments?.length && !caps.supportsImages) throw new Error("Image capability unavailable");
       canCloseSession = caps.canClose;
 
       // 2. Build dual-mode MCP server registration (HTTP direct if supported, stdio relay fallback otherwise)
@@ -1251,7 +1255,7 @@ export class AcpCodingSession implements CodingSession {
 
       const modeInstructions =
         mode === "text"
-          ? blind ? "Only evaluate the inline frames. No tools, files or commands. Return JSON." : ACP_TEXT_MODE_INSTRUCTIONS
+          ? this.options.blindReview ? "Only evaluate the inline frames. No tools, files or commands. Return JSON." : ACP_TEXT_MODE_INSTRUCTIONS
           : mode === "plan"
             ? formatAcpPlanModeInstructions(advertisedTools)
             : "";
@@ -1413,7 +1417,9 @@ export class AcpCodingSession implements CodingSession {
         if (blind && !selected) throw new Error("Requested review model is unavailable");
       }
 
-      if (effectiveEffort && currentChoices.thought) {
+      if (this.options.isolatedText && this.options.effort) {
+        if (!await applyChoice("thought", this.options.effort)) throw new Error("Requested reasoning effort is unavailable");
+      } else if (effectiveEffort && currentChoices.thought && !this.options.isolatedText) {
         await applyChoice("thought", effectiveEffort);
       }
 
@@ -1462,7 +1468,7 @@ export class AcpCodingSession implements CodingSession {
       // Process visual attachments (stage screenshot, creator attachments, repair screenshots)
       const visualBlocks: Array<{ label: string; parsed: NonNullable<ReturnType<typeof parseImageDataUrl>> }> = [];
       if (blind) {
-        for (const att of request.userAttachments!) {
+        for (const att of request.userAttachments ?? []) {
           const parsed = parseImageDataUrl(att.dataUrl);
           if (!parsed) throw new Error("Invalid review frame");
           visualBlocks.push({ label: "Frame", parsed });
@@ -1473,7 +1479,10 @@ export class AcpCodingSession implements CodingSession {
           const parsed = parseImageDataUrl(compact);
           if (parsed) visualBlocks.push({ label: "Current rendered stage screenshot", parsed });
         }
-        const attachments = (request.userAttachments ?? []).slice(0, refinement ? 16 : 4);
+        const attachments = (request.userAttachments ?? []).slice(
+          0,
+          refinement ? 16 : MAX_REFERENCE_IMAGE_ATTACHMENTS,
+        );
         for (let i = 0; i < attachments.length; i++) {
           const att = attachments[i]!;
           const compact = downscalePngDataUrlForAi(att.dataUrl, 1280);
@@ -1497,6 +1506,7 @@ export class AcpCodingSession implements CodingSession {
 
       const stagedFallbackLines: string[] = [];
       if (visualBlocks.length > 0 && !caps.supportsImages) {
+        if (blind) throw new Error("Image capability unavailable");
         for (let i = 0; i < visualBlocks.length; i++) {
           const item = visualBlocks[i]!;
           const imgPath = path.join(turnPrivateDir, `visual-${i + 1}.${item.parsed.ext}`);

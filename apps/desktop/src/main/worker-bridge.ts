@@ -1,4 +1,4 @@
-import { reviewFailure } from "@pressmake/protocol";
+import { Local3dProgressSchema, type Local3dProgress, type CancelLocal3dRequest, reviewFailure } from "@pressmake/protocol";
 import { mkdir, realpath } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -90,6 +90,9 @@ export async function resolveExternalStagingBaseDir(
   return pathMod.join(userDataDir, "candidate-staging");
 }
 
+export const DEFAULT_WORKER_RPC_TIMEOUT_MS = 120_000;
+export const ENSURE_V1_BOOTSTRAPPED_RPC_TIMEOUT_MS = 360_000;
+
 /**
  * Main-process supervisor for the trusted Press Make Studio UtilityProcess:
  * - Spawns the worker with `buildMinimalChildEnv()` so NO API keys, `NODE_OPTIONS`,
@@ -122,7 +125,7 @@ export class StudioWorkerBridge {
   private readonly agentSettlements = new Set<Promise<void>>();
   private readonly activeAgentRuns = new Map<
     string,
-    { ac: AbortController; turnToken?: string }
+    { ac: AbortController; turnToken?: string; local3d?: boolean }
   >();
   private readonly activeImageRuns = new Map<
     string,
@@ -136,6 +139,23 @@ export class StudioWorkerBridge {
     string,
     { rpcId: string; requestId?: string; cancel: () => void }
   >();
+  private readonly local3dJobs = new Map<string, Local3dProgress>();
+  private readonly local3dListeners = new Set<(progress: Local3dProgress) => void>();
+
+  onLocal3dProgress(fn: (event: Local3dProgress) => void) {
+    this.local3dListeners.add(fn);
+    return () => this.local3dListeners.delete(fn);
+  }
+
+  private cancelLocal3d({ jobId, projectId, sessionId }: CancelLocal3dRequest) {
+    for (const run of this.activeAgentRuns.values()) if (run.local3d && run.turnToken === jobId) run.ac.abort();
+    return this.call("cancelLocal3d", { jobId, projectId, sessionId }, 0);
+  }
+
+  async cancelLocal3dJobs() {
+    await Promise.allSettled([...this.local3dJobs.values()].map(job => this.cancelLocal3d(job)));
+  }
+
   private readonly eventListeners = new Set<(ev: SequencedStudioEvent) => void>();
 
   constructor(
@@ -272,6 +292,15 @@ export class StudioWorkerBridge {
         for (const [, entry] of this.activeTtsRuns) entry.ac.abort();
         this.activeTtsRuns.clear();
         this.activeEnhanceRuns.clear();
+        // The start RPC can already have resolved. Its rejection cannot notify
+        // the workshop about a worker lost midway through an isolated build.
+        for (const job of this.local3dJobs.values()) {
+          this.opts.aiRuntime?.releaseTurnPin(job.jobId);
+          for (const fn of this.local3dListeners) {
+            fn({ ...job, sequence: job.sequence + 1, stage: "failed", errorCode: "LOCAL_3D_CONNECTION_LOST" });
+          }
+        }
+        this.local3dJobs.clear();
         this.child = null;
         this.port = null;
         reject(exitErr);
@@ -288,6 +317,30 @@ export class StudioWorkerBridge {
           return;
         }
 
+        if (msg.type === "probe_local_3d_model") {
+          const finish = (model?: import("@pressmake/protocol").Local3dModel) => {
+            if (msg.jobId && !this.local3dJobs.has(msg.jobId)) this.opts.aiRuntime?.releaseTurnPin(msg.jobId);
+            this.safePost({ type: "local_3d_model", requestId: msg.requestId, ...(model ? { model } : {}) });
+          };
+          if (!this.opts.aiRuntime || (msg.jobId && !this.local3dJobs.has(msg.jobId))) finish();
+          else {
+            const probe = this.opts.aiRuntime.probeLocal3dModel(msg.jobId).then(finish, () => finish());
+            this.agentSettlements.add(probe);
+            void probe.finally(() => this.agentSettlements.delete(probe));
+          }
+          return;
+        }
+        if (msg.type === "local_3d_progress") {
+          const parsed = Local3dProgressSchema.safeParse(msg.progress);
+          if (!parsed.success) return;
+          const { jobId, stage } = parsed.data;
+          if (["failed", "cancelled", "preview_ready"].includes(stage)) {
+            this.local3dJobs.delete(jobId);
+            this.opts.aiRuntime?.releaseTurnPin(jobId);
+          } else this.local3dJobs.set(jobId, parsed.data);
+          for (const fn of this.local3dListeners) fn(parsed.data);
+          return;
+        }
         if (msg.type === "studio_event") {
           // Resumed turns have no long-lived submitAgentTurn RPC to release the pin.
           if (msg.payload.turnToken?.startsWith("resume-") &&
@@ -464,7 +517,7 @@ export class StudioWorkerBridge {
           }
           const ac = new AbortController();
           this.activeAgentRuns.set(msg.runId, {
-            ac,
+            ac, local3d: msg.params.purpose === "local-3d",
             ...(msg.turnToken ? { turnToken: msg.turnToken } : {}),
           });
           const incomingStageRouting = msg.params.stageRouting ?? msg.params.request.stageRouting;
@@ -752,7 +805,9 @@ export class StudioWorkerBridge {
   async call<T>(
     method: MainToWorkerRpcRequest["method"],
     params?: unknown,
-    timeoutMs = 120_000,
+    timeoutMs = method === "ensureV1Bootstrapped"
+      ? ENSURE_V1_BOOTSTRAPPED_RPC_TIMEOUT_MS
+      : DEFAULT_WORKER_RPC_TIMEOUT_MS,
     signal?: AbortSignal,
   ): Promise<T> {
     signal?.throwIfAborted();
@@ -769,6 +824,7 @@ export class StudioWorkerBridge {
       "submitPlanTurn",
       "generateAndAdoptAsset",
       "produceUiSkin",
+      "adoptLocal3d",
       "generateTtsAsset",
       "processWorkspaceImage",
       "convertBlendToGlb",
@@ -786,7 +842,9 @@ export class StudioWorkerBridge {
       params && typeof params === "object" && "turnToken" in params && typeof (params as { turnToken?: unknown }).turnToken === "string"
         ? (params as { turnToken: string }).turnToken
         : undefined;
-    const effectiveTurnToken = isTurnMethod ? (suppliedTurnToken ?? id) : undefined;
+    const effectiveTurnToken = method === "adoptLocal3d"
+      ? "local-3d-write-" + (params as { writeToken: string }).writeToken
+      : isTurnMethod ? (suppliedTurnToken ?? id) : undefined;
     const enhanceToken = method === "enhancePrompt" ? id : undefined;
     const enhanceClientRequestId =
       method === "enhancePrompt" &&
@@ -797,13 +855,15 @@ export class StudioWorkerBridge {
         ? (params as { requestId: string }).requestId.trim() || undefined
         : undefined;
     const outboundParams =
-      isTurnMethod && params && typeof params === "object" && !suppliedTurnToken
+      isTurnMethod && method !== "adoptLocal3d" && params && typeof params === "object" && !suppliedTurnToken
         ? { ...(params as Record<string, unknown>), turnToken: effectiveTurnToken }
         : params;
 
     return new Promise<T>((resolve, reject) => {
       const cancelCandidate = () => {
-        if (method === "playtestCandidateWorkspace" || method === "playSessionAction") {
+        if (method === "startLocal3d") {
+          this.safePost({ type: "cancel_local_3d_start", rpcId: id });
+        } else if (method === "playtestCandidateWorkspace" || method === "playSessionAction") {
           this.safePost({ type: "cancel_candidate_playtest", playtestRunId: id });
         } else if (method === "enhancePrompt") {
           this.activeEnhanceRuns.delete(id);
@@ -883,6 +943,7 @@ export class StudioWorkerBridge {
 
   hasActiveCreationWork(): boolean {
     return (
+      this.local3dJobs.size > 0 ||
       this.activeAgentRuns.size > 0 ||
       this.activePlaytests.size > 0 ||
       this.activeSharedVerifications.size > 0 ||
@@ -915,8 +976,9 @@ export class StudioWorkerBridge {
     this.cancelEnhancePrompt();
     // Keep the port and executor alive until Host has drained its batches and
     // Main has returned all cancelled agent results to the worker.
+    const previews = this.cancelLocal3dJobs();
     const shutdown = this.port && this.child ? this.call("shutdownHost", undefined, 0) : undefined;
-    const [ack] = await Promise.allSettled([shutdown, ...this.agentSettlements]);
+    const [ack] = await Promise.allSettled([shutdown, previews, ...this.agentSettlements]);
     await Promise.allSettled([
       this.opts.aiRuntime?.disposeAll(),
       this.playSessions?.closeAll(),

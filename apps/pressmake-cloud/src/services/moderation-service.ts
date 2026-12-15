@@ -7,6 +7,8 @@
 import {
   CLOUD_HIGH_CONFIDENCE_AUTO_HIDE_REASONS,
   CLOUD_LIMITS,
+  CLOUD_ZERO_TOLERANCE_AUTO_HIDE_REASONS,
+  getCloudReportAutoHideThreshold,
   isValidReleaseId,
   validateAdminRestoreRequest,
   validateAdminTakedownRequest,
@@ -36,6 +38,7 @@ import {
 } from "../storage/r2-store.js";
 import { rebuildCommunityFeedSnapshot } from "./feed-service.js";
 
+const ZERO_TOLERANCE_SET = new Set<string>(CLOUD_ZERO_TOLERANCE_AUTO_HIDE_REASONS);
 const HIGH_CONFIDENCE_SET = new Set<string>(CLOUD_HIGH_CONFIDENCE_AUTO_HIDE_REASONS);
 
 export async function handleSubmitReleaseReport(params: {
@@ -123,10 +126,9 @@ export async function handleSubmitReleaseReport(params: {
   }
 
   const openReportCount = await repo.countOpenUniqueReports(releaseId);
+  const isZeroTolerance = ZERO_TOLERANCE_SET.has(validated.value.reason);
   const isHighConfidence = HIGH_CONFIDENCE_SET.has(validated.value.reason);
-  const minimumOpenReports = isHighConfidence
-    ? Math.min(config.quotas.highConfidenceAutoHideThreshold, config.quotas.autoHideUniqueReportThreshold)
-    : config.quotas.autoHideUniqueReportThreshold;
+  const minimumOpenReports = getCloudReportAutoHideThreshold(validated.value.reason, config.quotas);
 
   let autoHidden = false;
   if (release.status === "active" && openReportCount >= minimumOpenReports) {
@@ -143,9 +145,11 @@ export async function handleSubmitReleaseReport(params: {
         targetUserId: release.author_id,
         actorId: "system:auto-moderation",
         actorRole: "system",
-        reason: isHighConfidence
-          ? `High-confidence abuse report (${validated.value.reason})`
-          : `Reached unique report auto-hide threshold (${openReportCount})`,
+        reason: isZeroTolerance
+          ? `Zero-tolerance abuse report (${validated.value.reason})`
+          : isHighConfidence
+            ? `High-confidence abuse reports (${validated.value.reason}, ${openReportCount})`
+            : `Reached unique report auto-hide threshold (${openReportCount})`,
         metadata: { reportId, reasonCategory: validated.value.reason, openReportCount, visibility: release.visibility },
         nowIso,
       },

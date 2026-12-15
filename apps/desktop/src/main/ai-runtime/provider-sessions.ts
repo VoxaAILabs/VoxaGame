@@ -12,6 +12,7 @@ import {
   CODEX_MEMORY_ISOLATION_VERSION,
   buildCodexDynamicToolSpecs,
   PiCodingSession,
+  createConfiguredModelRuntime,
   StreamingSecretRedactor,
   assertProceduralAudioAuthorized,
   summarizeIntendedExternalAudioProvider,
@@ -768,6 +769,136 @@ export function checkSessionBinding(previous: SessionBinding | undefined, reques
   return "continued";
 }
 
+type ChatDeps = Pick<ProviderSessionHost, "getAiSecret" | "byokModelsCache"> & {
+  probeCodex(): Promise<import("@pressmake/protocol").CodexDiscoveryStatus>;
+  probeClaudeCode(): Promise<import("@pressmake/protocol").ClaudeCodeDiscoveryStatus>;
+  probeAcpAgent(opts: { agentId: string }): Promise<import("@pressmake/protocol").AcpDiscoveryStatus>;
+};
+
+async function chatEndpoint(settings: AiSettings, host: Pick<ChatDeps, "getAiSecret">) {
+  const endpoint = resolveLlmEndpoint(settings);
+  const custom = findCustomProvider(settings, endpoint.providerId);
+  if (custom?.enabled === false || settings.providers?.[endpoint.providerId]?.enabled === false) {
+    throw new Error("服务商已停用，请在「设置 → 服务商」中启用后再使用。");
+  }
+  const key = (await host.getAiSecret(endpoint.providerId))?.trim() || "";
+  if (!key && !(endpoint.baseUrl && isLoopbackBaseUrl(endpoint.baseUrl)) &&
+      !matchesManagedGatewayUrl(settings, endpoint.baseUrl)) {
+    throw new Error("尚未配置 " + endpoint.providerId + " 的 API Key，请在设置中连接对话模型。");
+  }
+  return { endpoint, key };
+}
+
+function chatCli(settings: AiSettings) {
+  const acp = settings.acp ?? DEFAULT_ACP_SETTINGS;
+  const agentId = acp.activeAgentId || DEFAULT_ACP_SETTINGS.activeAgentId;
+  return {
+    codex: settings.codex, claude: { ...DEFAULT_CLAUDE_CODE_SETTINGS, ...settings.claudeCode },
+    agentId, acp: { ...DEFAULT_ACP_AGENT_SETTINGS, ...acp.agents[agentId] },
+  };
+}
+
+export interface LocalChatRoute {
+  fingerprint: string;
+  info: import("@pressmake/protocol").Local3dModel;
+  create: (dir: string, tmp: string) => import("@pressmake/protocol").CodingSession;
+}
+
+/** Resolve only the active conversation configuration. A failed check never selects another route. */
+export async function resolveLocalChat(settings: AiSettings, deps: ChatDeps): Promise<LocalChatRoute> {
+  const engine = settings.activeEngine;
+  const route = (id: string, supportsInlineImages: boolean, identity: unknown, create: LocalChatRoute["create"],
+    modelDataLocality: "local" | "remote" | "unknown" = "remote"): LocalChatRoute => ({
+    fingerprint: hashBinding([engine, id, identity, supportsInlineImages]), create,
+    info: { activeModelLabel: id, modelDataLocality, supportsInlineImages },
+  });
+  const { codex, claude, acp, agentId } = chatCli(settings);
+  const unavailable = () => new Error("NO_CHAT_MODEL");
+  if (settings.providers?.[engine]?.enabled === false) throw unavailable();
+  if (engine === "codex-cli") {
+    if (!codex.enabled) throw unavailable();
+    const status = await deps.probeCodex();
+    const model = status.models.find(m => codex.modelId ? m.id === codex.modelId : m.isDefault);
+    if (!status.found || !status.compatible || !status.signedIn || !model ||
+        (codex.reasoningEffort && model.reasoningEfforts.length && !model.reasoningEfforts.includes(codex.reasoningEffort))) throw unavailable();
+    return route(model.id, model.supportsImages === true,
+      [status.accountEmail, status.realPath, codex.binaryPath, codex.reasoningEffort, codex.serviceTier],
+      (_, tmp) => new CodexCodingSession({ isolatedText: true, sandboxBaseDir: tmp, modelId: model.id,
+        ...(codex.binaryPath ? { binaryPath: codex.binaryPath } : {}),
+        ...(codex.reasoningEffort ? { reasoningEffort: codex.reasoningEffort } : {}),
+        ...(codex.serviceTier ? { serviceTier: codex.serviceTier } : {}),
+        imageGenerationEnabled: false, shellNetworkMode: "disabled", allowedMcpServers: [], webSearchMode: "disabled" }));
+  }
+  if (engine === "claude-code") {
+    if (!claude.enabled) throw unavailable();
+    const status = await deps.probeClaudeCode();
+    const id = claude.modelId;
+    if (!id) throw unavailable();
+    if (!status.found || !status.compatible || !status.signedIn || !status.models.some(m => m.id === id)) throw unavailable();
+    return route(id, false, [status.realPath, status.accountEmail, claude], () =>
+      new ClaudeCodeCodingSession({ isolatedText: true, modelId: id, permissionMode: "default",
+        ...(claude.binaryPath ? { binaryPath: claude.binaryPath } : {}), ...(claude.effort ? { effort: claude.effort } : {}) }));
+  }
+  if (engine === "acp-cli") {
+    const profile = getAcpAgentProfile(agentId);
+    if (!profile || !acp.enabled || settings.providers?.[profile.providerId]?.enabled === false) throw unavailable();
+    const status = await deps.probeAcpAgent({ agentId });
+    const model = status.models.find(m => m.id === (acp.modelId || status.currentModelId));
+    if (!status.found || !status.compatible || !status.signedIn || status.agentId !== agentId || !model ||
+        (acp.effort && model.reasoningEfforts.length && !model.reasoningEfforts.includes(acp.effort))) throw unavailable();
+    return route(model.id, status.supportsImages, [status.realPath, agentId, acp], (_,tmp) =>
+      new AcpCodingSession({ isolatedText: true, sandbox: true, agentId, modelId: model.id, runtimeStateDir: tmp,
+        ...(acp.binaryPath ? { binaryPath: acp.binaryPath } : {}), ...(acp.effort ? { effort: acp.effort } : {}) }));
+  }
+  const { endpoint: e, key } = await chatEndpoint(settings, deps);
+  if (!e.modelId || e.modelId === "default") throw unavailable();
+  const cache = deps.byokModelsCache.get([e.providerId,e.presetId,e.baseUrl ?? "",e.apiProtocol,key ? "key" : "nokey"].join(":"));
+  const meta = cache && cache.expiresAt > Date.now() ? cache.result.models.find(m => m.id === e.modelId) : undefined;
+  const direct = e.isCustomProvider || (e.allowBaseUrlOverride && e.baseUrl);
+  const cfg = { ...(direct ? {} : { presetId: e.presetId }), providerId: e.providerId, modelId: e.modelId,
+    ...(e.baseUrl ? { baseUrl: e.baseUrl } : {}), apiProtocol: e.apiProtocol, ...(key ? { apiKey: key } : {}),
+    ...(meta ? { modelMetadata: meta } : {}) };
+  const { runtime, model } = await createConfiguredModelRuntime(cfg);
+  if (model.id !== e.modelId) throw unavailable();
+  return route(e.modelId, meta?.supportsImages === true && model.input.includes("image"),
+    [e, key, settings.byok.thinkingLevel], dir => new PiCodingSession({
+      cwd: dir, isolatedText: true, provider: e.providerId, modelId: e.modelId, modelRuntime: runtime, model,
+      ...(meta ? { modelMetadata: meta } : {}), retrySettings: { enabled: false },
+      ...(settings.byok.thinkingLevel ? { thinkingLevel: settings.byok.thinkingLevel } : {}),
+    }), e.baseUrl && isLoopbackBaseUrl(e.baseUrl) ? "local" : "remote");
+}
+
+export async function runLocalChat(route: LocalChatRoute, params: MainAgentTurnRequest, signal: AbortSignal,
+  secrets: string[]): Promise<DesktopAgentTurnResult> {
+  const r = params.request;
+  if (params.purpose !== "local-3d" || !params.turnToken || r.mode !== "text" || params.initialSnapshot ||
+      params.stageRouting || r.stageRouting || r.skills || r.repairFeedback || r.stageScreenshotDataUrl || params.toolSurface ||
+      !r.privateTmpDir || r.workspaceDir !== params.workspaceDir || r.command.projectId !== params.project.projectId ||
+      (r.userAttachments?.length && (!route.info.supportsInlineImages || r.userAttachments.length !== 1))) {
+    throw new Error("INVALID_ISOLATED_REQUEST");
+  }
+  signal.throwIfAborted();
+  const session = route.create(r.workspaceDir, r.privateTmpDir);
+  const controller = new AbortController();
+  let size = 0;
+  try {
+    const result = await session.run({ ...r, signal: AbortSignal.any([signal, controller.signal]) }, event => {
+      if (event.type === "assistant_delta" && (size += Buffer.byteLength(event.text)) > 128 * 1024) controller.abort();
+    });
+    signal.throwIfAborted();
+    if (controller.signal.aborted || result.finalText.includes("[REDACTED_SECRET]") || result.disposition !== "settled" || !result.settled || result.errorMessage ||
+        result.cancelled || result.modelId !== route.info.activeModelLabel || !result.finalText.trim() ||
+        Buffer.byteLength(result.finalText) > 128 * 1024 || redactSecrets(result.finalText, secrets) !== result.finalText) {
+      throw new Error("INVALID_MODEL_RESPONSE");
+    }
+    return { attemptId: result.attemptId, provider: result.provider, modelId: result.modelId,
+      disposition: "settled", settled: true, cancelled: false, finalText: result.finalText,
+      inputTokens: result.inputTokens, outputTokens: result.outputTokens, costUsd: result.costUsd,
+      snapshot: MockSessionSnapshotSchema.parse({ formatVersion: 1, adapterKind: "mock", provider: result.provider,
+        modelId: result.modelId, headerJson: "{}", entriesJson: "[]", activeLeafId: null, savedAt: new Date().toISOString() }) };
+  } finally { await session.awaitSettled(r.attemptId); }
+}
+
 export async function runDesktopAgentTurn(
   host: ProviderSessionHost,
   mediaExecutor: DesktopMediaExecutor,
@@ -778,6 +909,7 @@ export async function runDesktopAgentTurn(
   playtestCandidate?: UnifiedHostToolCallbacks["playtestCandidate"],
   stageRouting?: DesktopStageRoutingRequest,
 ): Promise<DesktopAgentTurnResult> {
+  if (params.purpose) throw new Error("Private job requires a pinned isolated route");
   const { command } = params.request;
   const legacyPrompt = !params.request.mediaPolicy && command && "prompt" in command ? command.prompt : "";
   const incomingPolicy = creationMediaPolicy(legacyPrompt, {
@@ -832,29 +964,9 @@ export async function runDesktopAgentTurn(
   let byokEffective: ResolvedDesktopLlmEndpoint | null = null;
   let byokApiKey = "";
   if (!stageRouting && settings.activeEngine === "pi-byok") {
-    byokEffective = resolveLlmEndpoint(settings);
-    const customProvider = findCustomProvider(settings, byokEffective.providerId);
-    const isDisabledCustom = Boolean(customProvider && customProvider.enabled === false);
-    const isDisabledBuiltin = settings.providers?.[byokEffective.providerId]?.enabled === false;
-    if (isDisabledCustom || isDisabledBuiltin) {
-      throw new Error("服务商已停用，请在「设置 → 服务商」中启用后再使用。");
-    }
-    byokApiKey = (await host.getAiSecret(byokEffective.providerId))?.trim() || "";
-    const managedGateway = detectManagedCloudGateway(settings);
-    const matchesManagedGateway = Boolean(
-      managedGateway.configured &&
-        managedGateway.gatewayUrl &&
-        byokEffective.baseUrl &&
-        normalizeManagedGatewayUrl(byokEffective.baseUrl) === managedGateway.gatewayUrl,
-    );
-    const keylessAllowed =
-      Boolean(byokEffective.baseUrl && isLoopbackBaseUrl(byokEffective.baseUrl)) ||
-      matchesManagedGateway;
-    if (!byokApiKey && !keylessAllowed) {
-      throw new Error(
-        `尚未配置 "${byokEffective.providerId}" 的 API Key：请打开「设置 → 服务商」填入 Key，或切换到本机 Codex / Claude Code / Antigravity / 本地免 Key 服务商。`,
-      );
-    }
+    const active = await chatEndpoint(settings, host);
+    byokEffective = active.endpoint;
+    byokApiKey = active.key;
     if (byokApiKey && !allSecrets.includes(byokApiKey)) allSecrets.push(byokApiKey);
   }
 
@@ -1629,10 +1741,7 @@ export async function runDesktopAgentTurn(
           telemetry.materializationStrategy === "in-place") sessionBindings.set(activeSession, binding);
       else sessionBindings.delete(activeSession);
     } else if (effectiveEngine === "claude-code") {
-      const claudeCfg: NonNullable<AiSettings["claudeCode"]> = {
-        ...DEFAULT_CLAUDE_CODE_SETTINGS,
-        ...(settings.claudeCode ?? {}),
-      };
+      const claudeCfg = chatCli(settings).claude;
       if (!claudeCfg.enabled) {
         throw new Error("本机 Claude Code CLI 尚未启用，请在「设置 → 对话大脑」中先开启连接。");
       }
@@ -1649,7 +1758,7 @@ export async function runDesktopAgentTurn(
       result = await session.run(effectiveRequest, safeOnEvent, effectiveHostToolCallbacks);
     } else if (effectiveEngine === "acp-cli") {
       const acpSettings = settings.acp ?? DEFAULT_ACP_SETTINGS;
-      const agentId = resolvedStageTarget?.acpAgentId ?? (acpSettings.activeAgentId || "antigravity");
+      const agentId = resolvedStageTarget?.acpAgentId ?? chatCli(settings).agentId;
       const profile = getAcpAgentProfile(agentId);
       if (!profile) {
         throw new Error(`未找到 ACP 编程代理配置 "${agentId}"。`);

@@ -4,11 +4,12 @@ import path from "node:path";
 import { deflateSync } from "node:zlib";
 import { afterEach, describe, expect, it } from "vitest";
 import { LocalCasStore, MediaJobJournal, type PlaytestExecutor } from "@pressmake/core";
-import { PersistedEditableDocumentSchema, PlaytestEvidenceSchema } from "@pressmake/protocol";
+import { MAX_MODEL3D_FILE_BYTES, PersistedEditableDocumentSchema, PlaytestEvidenceSchema } from "@pressmake/protocol";
 import { sha256Hex } from "@pressmake/protocol/node";
 import { StudioHost } from "../host.js";
 import { createDeterministicStudioSession } from "../project-lifecycle.js";
 import { CreatorSession } from "./creator-session.js";
+import { MAX_STAGED_ASSET_BYTES, createHostProjectMediaContext } from "./host-asset-adoption.js";
 
 const tempDirs: string[] = [];
 
@@ -653,4 +654,36 @@ describe("StudioHost Production Verified Asset Adoption -> CreatorSession -> CAS
     },
     60_000,
   );
+
+  it("Y12: aligns MAX_STAGED_ASSET_BYTES to 100 MiB (MAX_MODEL3D_FILE_BYTES) and enforces exact boundaries", async () => {
+    expect(MAX_STAGED_ASSET_BYTES).toBe(100 * 1024 * 1024);
+    expect(MAX_STAGED_ASSET_BYTES).toBe(MAX_MODEL3D_FILE_BYTES);
+
+    const root = await mkdtemp(path.join(os.tmpdir(), "pm-stage-cap-"));
+    tempDirs.push(root);
+    const workDir = path.join(root, "work");
+    const metaDir = path.join(root, "meta");
+    await Promise.all([mkdir(workDir, { recursive: true }), mkdir(metaDir, { recursive: true })]);
+
+    const media = createHostProjectMediaContext({
+      canonicalWorkspaceDir: workDir,
+      metaDir,
+      project: { projectId: "proj-stage-cap" },
+    });
+    try {
+      const over64MiB = Buffer.allocUnsafe(65 * 1024 * 1024);
+      await expect(media.stageVerifiedAssetBytes("outside/hero.glb", over64MiB))
+        .rejects.toThrow("Asset slot destinations must be under assets/");
+
+      const exact100MiB = Buffer.allocUnsafe(MAX_STAGED_ASSET_BYTES);
+      await expect(media.stageVerifiedAssetBytes("outside/hero.glb", exact100MiB))
+        .rejects.toThrow("Asset slot destinations must be under assets/");
+
+      const over100MiB = Buffer.allocUnsafe(MAX_STAGED_ASSET_BYTES + 1);
+      await expect(media.stageVerifiedAssetBytes("assets/models/hero.glb", over100MiB))
+        .rejects.toThrow("exceeds allowed limit");
+    } finally {
+      media.close();
+    }
+  });
 });

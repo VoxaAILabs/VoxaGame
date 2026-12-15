@@ -25,7 +25,7 @@ import { MAX_COVER_PNG_OUTPUT_BYTES, processProjectCoverPng } from "./diagnostic
 import { MAX_MODEL3D_REFERENCE_IMAGE_BYTES, model3dRequestSchema, registerDesktopIpc } from "./ipc.js";
 import { RecentProjectsStore, listAllProjects } from "./recent-projects.js";
 import type { FrameSubscriptionNativeImage } from "./stage-capture.js";
-import type { StudioWorkerBridge } from "./worker-bridge.js";
+import { ENSURE_V1_BOOTSTRAPPED_RPC_TIMEOUT_MS, type StudioWorkerBridge } from "./worker-bridge.js";
 
 type Handler = (event: unknown, ...args: unknown[]) => Promise<unknown>;
 const handlers = vi.hoisted(() => new Map<string, Handler>());
@@ -1064,6 +1064,7 @@ it("M5: registers and validates all 8 new IPC channels and invalidates Codex pro
         workspaceDir: projectDir,
       };
     }
+    if (method === "checkLocal3dReference") return true;
     if (method === "startLanPreview") return { active: true, url: "http://192.168.1.10:5555/?seed=42&scene=main", allUrls: ["http://192.168.1.10:5555/?seed=42&scene=main"], hostIp: "192.168.1.10", port: 5555, revision: 1, artifactDigestLabel: "abc", seed: 42, sceneId: "main", qrSvg: "<svg/>" };
     if (method === "getLanPreviewStatus") return { active: true };
     if (method === "stopLanPreview") return { ok: true };
@@ -1115,6 +1116,28 @@ it("M5: registers and validates all 8 new IPC channels and invalidates Codex pro
     await invoke(IPC_CHANNELS.openProject, { projectDir, autoBootstrapV1: false });
 
     // Reject untrusted sender
+    const localReq = { projectId: "proj-m5", sessionId: projectSessionId, category: "prop", prompt: "model", idempotencyKey: "local" };
+    for (const channel of [IPC_CHANNELS.getLocal3dCapabilities, IPC_CHANNELS.startLocal3d, IPC_CHANNELS.readLocal3d,
+      IPC_CHANNELS.adoptLocal3d, IPC_CHANNELS.discardLocal3d, IPC_CHANNELS.cancelLocal3d]) {
+      await expect(invokeUntrusted(channel, localReq)).rejects.toThrow(/non-main subframe|origin|sender/i);
+    }
+    await invoke(IPC_CHANNELS.getLocal3dCapabilities, "proj-m5");
+    expect(call).toHaveBeenCalledWith("getLocal3dCapabilities", { projectId: "proj-m5", sessionId: projectSessionId });
+    await expect(invoke(IPC_CHANNELS.startLocal3d, { ...localReq, parentAssetRelPath: "assets/models/shiro_gt.glb" }))
+      .rejects.toThrow("INVALID_LOCAL_3D_REQUEST");
+    for (const bad of [{ sessionId: "stale" }, { purpose: "local-3d" }, { scriptPath: "/tmp/test.py" },
+      { referenceImage: { sourceFilePath: path.join(root, "ungranted.png") } }, { apiKey: "key" }]) {
+      await expect(invoke(IPC_CHANNELS.startLocal3d, { ...localReq, ...bad })).rejects.toThrow();
+    }
+    expect(call.mock.calls.some(([method]) => method === "startLocal3d")).toBe(false);
+    await invoke(IPC_CHANNELS.startLocal3d, localReq);
+    expect(call).toHaveBeenCalledWith("startLocal3d", localReq);
+    const file = path.join(root, "granted.png");
+    const image = encodePngRgba({ width: 1, height: 1, rgba: new Uint8Array([220,110,70,255]) });
+    await writeFile(file, image);
+    await controller.authorizeImportFile(file);
+    await invoke(IPC_CHANNELS.startLocal3d, { ...localReq, referenceImage: { sourceFilePath: file } });
+    expect(call).toHaveBeenLastCalledWith("startLocal3d", { ...localReq, referenceImage: { dataBase64: image.toString("base64") } });
     await expect(invokeUntrusted(IPC_CHANNELS.getMediaCapabilities)).rejects.toThrow(/non-main subframe|origin|sender/i);
 
     // 1. probeClaudeCodeStatus
@@ -4069,6 +4092,50 @@ it("excludes undecryptable Keychain entries from configured providers, surfaces 
     });
   } finally {
     await aiRuntime.disposeAll();
+    controller.dispose();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it("forwards ensureV1Bootstrapped with an explicit 360_000ms RPC timeout so Godot builds are not killed at 120s", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "pressmake-ensure-v1-timeout-"));
+  const frame = { url: WORKBENCH_ORIGIN + "/index.html" };
+  const sender = Object.assign(new EventEmitter(), { mainFrame: frame, isDestroyed: () => false });
+  const projectSessionId = "22222222-2222-4222-8222-222222222222";
+  const call = vi.fn(async (method: string) => {
+    if (method === "openProject") {
+      return {
+        project: { projectId: "proj-godot-1", name: "Godot Demo", engineId: "godot-4", skeletonId: "dodge-3d", createdAt: "2026-01-01" },
+        projectSessionId,
+        workspaceDir: root,
+      };
+    }
+    if (method === "ensureV1Bootstrapped") {
+      return { attemptId: "att-1", committed: true, keptRevision: 1 };
+    }
+    throw new Error(`Unexpected method ${method}`);
+  });
+  const controller = registerDesktopIpc({
+    mainWindow: { isDestroyed: () => false, webContents: sender } as unknown as BrowserWindow,
+    worker: { call, onEvent: () => () => {} } as unknown as StudioWorkerBridge,
+    secretStore: new InMemorySecretStore(),
+    isPackaged: false,
+    managedProjectsRoot: root,
+  });
+  try {
+    await controller.authorizeProjectDir(root);
+    await handlers.get(IPC_CHANNELS.openProject)!({ sender, senderFrame: frame }, { projectDir: root });
+    await handlers.get(IPC_CHANNELS.ensureV1Bootstrapped)!({ sender, senderFrame: frame }, {
+      projectId: "proj-godot-1",
+      projectSessionId,
+    });
+    expect(ENSURE_V1_BOOTSTRAPPED_RPC_TIMEOUT_MS).toBe(360_000);
+    expect(call).toHaveBeenCalledWith(
+      "ensureV1Bootstrapped",
+      { projectId: "proj-godot-1", projectSessionId },
+      360_000,
+    );
+  } finally {
     controller.dispose();
     await rm(root, { recursive: true, force: true });
   }

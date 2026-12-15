@@ -675,11 +675,11 @@ export interface ActorRuntimeBudget {
 }
 
 export const ACTOR_ROLE_BUDGETS: Readonly<Record<ActorBudgetTier, ActorRuntimeBudget>> = {
-  hero: { maxTriangles: 100_000, maxTextureDimension: 2048, maxBytes: 12 * 1024 * 1024 },
-  humanoid_actor: { maxTriangles: 50_000, maxTextureDimension: 2048, maxBytes: 10 * 1024 * 1024 },
-  creature_actor: { maxTriangles: 50_000, maxTextureDimension: 2048, maxBytes: 10 * 1024 * 1024 },
-  vehicle_prop: { maxTriangles: 50_000, maxTextureDimension: 2048, maxBytes: 10 * 1024 * 1024 },
-  environment_prop: { maxTriangles: 50_000, maxTextureDimension: 2048, maxBytes: 8 * 1024 * 1024 },
+  hero: { maxTriangles: 100_000, maxTextureDimension: 2048, maxBytes: 24 * 1024 * 1024 },
+  humanoid_actor: { maxTriangles: 50_000, maxTextureDimension: 2048, maxBytes: 20 * 1024 * 1024 },
+  creature_actor: { maxTriangles: 50_000, maxTextureDimension: 2048, maxBytes: 20 * 1024 * 1024 },
+  vehicle_prop: { maxTriangles: 50_000, maxTextureDimension: 2048, maxBytes: 20 * 1024 * 1024 },
+  environment_prop: { maxTriangles: 50_000, maxTextureDimension: 2048, maxBytes: 16 * 1024 * 1024 },
 };
 
 export function resolveActorRuntimeBudget(role: ActorRole, budgetTier?: ActorBudgetTier): ActorRuntimeBudget {
@@ -726,8 +726,8 @@ export interface ResolvedActorBudget {
 /**
  * Single authoritative budget resolver shared across generation, recovery, runtime intake,
  * actor normalization, and slot adoption:
- * - Standard runtime models: 50,000 tris / 2,048 px / Draco
- * - Hero / player-controlled subjects (racing car, character, ship, spacecraft): 100,000 tris / 2,048 px / Draco
+ * - Standard runtime models: 50,000 tris / 2,048 px / 16-20 MiB / Draco
+ * - Hero / player-controlled subjects (racing car, character, ship, spacecraft): 100,000 tris / 2,048 px / 24 MiB / Draco
  * - Role stays decoupled from usage tier (`role: "vehicle_prop"` + `budgetTier: "hero"` -> 100K).
  * - Explicit caller overrides (`maxTriangles`, `maxTextureDimension`, `maxBytes`, `draco`, `preserveOriginalGeometry`)
  *   are always preserved and never silently reverted to defaults.
@@ -1225,8 +1225,24 @@ export async function processActorGlbInWorkspace(options: ProcessActorGlbOptions
   if (needsMaterialUpgrade && outputPath === inputPath) {
     throw new Error(`Converting legacy specular-glossiness materials requires a separate output path. ${separateOutputHint}`);
   }
-  const sourceTextures = textureLimit !== undefined || textureEncoding === "webp" || needsMaterialUpgrade
-    ? inspectGlbTextures(input) : undefined;
+  let sourceTextures: ReturnType<typeof inspectGlbTextures> | undefined;
+  if (textureLimit !== undefined || textureEncoding === "webp" || needsMaterialUpgrade) {
+    try {
+      sourceTextures = inspectGlbTextures(input);
+    } catch (err) {
+      if (
+        defaultBudget &&
+        input.length > defaultBudget.maxBytes &&
+        err instanceof Error &&
+        /^Image size \(\d+B\) out of allowed bounds/.test(err.message)
+      ) {
+        throw new Error(
+          `Processed actor did not meet its file byte budget: ${input.length} bytes, limit ${defaultBudget.maxBytes} (${err.message})`,
+        );
+      }
+      throw err;
+    }
+  }
   const needsTextureResize = textureLimit !== undefined &&
     sourceTextures?.images.some(t => Math.max(t.width, t.height) > textureLimit) === true;
   const needsTextureEncode = textureEncoding === "webp" && sourceTextures?.canEncodeWebp === true;
@@ -1726,7 +1742,20 @@ export async function processActorGlbInWorkspace(options: ProcessActorGlbOptions
   const outputSha256 = sha256Hex(bytes);
   const outputBinSha256 = extractGlbBinSha256(bytes);
   const outputDracoCoverage = inspectGlbDracoCoverage(bytes);
-  const outputTexturesAudit = inspectGlbTextureAudit(bytes);
+  let outputTexturesAudit: readonly GlbTextureAuditEntry[];
+  try {
+    outputTexturesAudit = inspectGlbTextureAudit(bytes);
+  } catch (err) {
+    if (
+      options.preserveOriginalGeometry &&
+      err instanceof Error &&
+      /^Image size \(\d+B\) out of allowed bounds/.test(err.message)
+    ) {
+      outputTexturesAudit = [];
+    } else {
+      throw err;
+    }
+  }
   const metrics: ActorFidelityMetrics = {
     route: processingRoute,
     budgetTier: resolvedBudget.budgetTier,

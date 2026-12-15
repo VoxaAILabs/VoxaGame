@@ -23,6 +23,7 @@ import {
 } from "@pressmake/protocol";
 import { StageModelRouter } from "./director/stage-model-router.js";
 import { blenderStageContext } from "./host/creation-job-ops.js";
+import { performancePreserved } from "./host/turn-helpers/agent-turn.js";
 import {
   StudioHost,
   type AssetProductionJobSpec,
@@ -681,7 +682,7 @@ async function blankProject(beforeRun?: (req: CodingRunRequest) => Promise<void>
 // evidence relocation, comparison, publication and project storage run on the real Host.
 describe("Background refinement promotion", () => {
   it.each(["win", "second round", "repair", "CAS changed", "crash", "fatal", "cancelled", "unsettled", "no change", "bad build",
-    "head edit", "head floor", "head late drift", "head broken fallback", "head lighting regression",
+    "head edit", "head deep", "head plateau", "head floor", "head late drift", "head broken fallback", "head lighting regression",
     ...(process.platform === "darwin" ? ["head remodel", "head stale load"] : []),
     "head unchanged", "head win", "head loss", "head invalid", "head drift", "head before return",
     "tampered GLB", "source drift", "missing trace", "regression", "slow mobile", "critic offline",
@@ -704,6 +705,8 @@ describe("Background refinement promotion", () => {
         'bpy.context.active_object.name = "Ceramic"',
       ].join("\n");
       const continuous = scenario.startsWith("head ");
+      const deep = scenario === "head deep" || scenario === "head plateau";
+      const reviewedDigests = new Set<string>();
       const brief = (remodel ? "Use local Blender. " : lighting ? "Use dynamic lighting. " : "") +
         "Make a stylized 3D experience without external downloads or paid assets.\n" +
         "Keep motion readable and controls responsive. ".repeat(16).trim();
@@ -778,26 +781,28 @@ describe("Background refinement promotion", () => {
                   steadyP50Ms: 16.7, steadyP95Ms: 16.7, steadyP99Ms: 16.8 }
               : env.viewportId === "mobile"
                 ? { firstSceneFrameMs: 401.3, frameCount: 168, steadyIntervals: 163, over50ms: 1,
-                    steadyP50Ms: 16.4, steadyP95Ms: 19.6, steadyP99Ms: scenario === "slow mobile" ? 55 : 42.4 }
+                    steadyP50Ms: 16.4, steadyP95Ms: 19.6, steadyP99Ms: scenario === "slow mobile" ? 80 : 42.4 }
                 : { firstSceneFrameMs: 468.5, frameCount: 177, steadyIntervals: 172, over50ms: 0,
                     steadyP50Ms: 16.7, steadyP95Ms: 19.2, steadyP99Ms: 39 }) } })),
         });
       };
       const host = new StudioHost({
-        playtest, maxVisualRefinementRounds: scenario === "head before return" ? 0 : lastRound,
+        playtest, ...(!deep ? { maxVisualRefinementRounds: scenario === "head before return" ? 0 : lastRound } : {}),
         ...(!withAssets && !remodel ? { blenderExecutor: null } : {}),
         visualCriticAdapter: {
           modelId: "blind-model", requiresDualViewport: scenario !== "single regression",
           async evaluateBlindFrames(packet) {
             reviewSizes.push(packet.frames.length);
+            reviewedDigests.add(packet.artifactDigestHex);
             if (scenario === "transient baseline" || (scenario === "hard gap only" && reviewSizes.length === 1)) {
               throw reviewFailure(Object.assign(new Error("/private/path-do-not-leak"), { code: "ENOENT" }), "scratch", Date.now());
             }
-            const passed = fallback ? reviewSizes.length > 1 : needsEdit ? reviewSizes.length > 2 :
+            const passed = deep ? reviewSizes.length === 8 : fallback ? reviewSizes.length > 1 : needsEdit ? reviewSizes.length > 2 :
               continuous || scenario === "hard gap only" || reviewSizes.length > lastRound;
             if (scenario === "invalid candidate review" && passed) return {};
             if (scenario === "unavailable baseline" && reviewSizes.length <= 2) return {};
-            const score = fallback ? (passed ? 90 : 61) : needsEdit ? (passed ? 90 : reviewSizes.length === 1 ? 61 : 72)
+            const score = deep ? (passed ? 90 : 50 + (scenario === "head plateau" ? 2 : 4) * reviewSizes.length)
+              : fallback ? (passed ? 90 : 61) : needsEdit ? (passed ? 90 : reviewSizes.length === 1 ? 61 : 72)
               : continuous && reviewSizes.length === 1 ? 84 : passed ? 90 : reviewSizes.length === 1 ? 27 : 65;
             const geometry = floor && passed ? 69 : score;
             return {
@@ -809,7 +814,7 @@ describe("Background refinement promotion", () => {
               defects: passed && !floor ? [] : [{ defectId: "street", severity: floor ? "major" : "blocker", dimension: "geometry_proportion",
                 frameIds: ["Frame 1", "Frame 2"], observedProblem: needsEdit && reviewSizes.length === 2 ? "Visible split at the rim" : "Missing street lamps", regionHint: "Road",
                 targetSlotOrModule: "street-lamp-hero", reproducibleCheck: "Look at the street" }],
-              unmetUserRequirements: passed || needsEdit || fallback ? [] : ["Detailed street lamps"],
+              unmetUserRequirements: passed || needsEdit || fallback || deep ? [] : ["Detailed street lamps"],
               decision: passed ? "visual_passed" : scenario === "single regression" ? "rejected_regression" : "needs_targeted_refinement",
             };
           },
@@ -890,6 +895,12 @@ describe("Background refinement promotion", () => {
             }
             if (req.stageRouting?.stage !== "targeted-refinement") return session.run(req);
             authorBases.push(req.baseRevision!);
+            if (deep) {
+              const source = await readFile(path.join(req.workspaceDir, "src/main.ts"), "utf8");
+              expect(source).toContain("latest head");
+              expect(req.userPrompt).toContain(builds.at(-1)!);
+              expect((await readFile(path.join(dir, "src/main.ts"), "utf8"))).not.toContain("latest head");
+            }
             if (fallback) {
               expect(req.userPrompt).toContain(selfChecks[0]!);
               expect(await readFile(path.join(req.workspaceDir, "src/main.ts"), "utf8")).not.toContain("latest head");
@@ -988,11 +999,30 @@ describe("Background refinement promotion", () => {
           skeletonId: "blank", autoBootstrapV1: false });
         const ids = { projectId: opened.project.projectId, projectSessionId: opened.projectSessionId };
         const first = await host.submitAgentTurn({ ...ids, expectedRevision: 0, expectedCasVersion: 0,
+          ...(deep ? { depthMode: "deep-aaa" as const } : {}),
           prompt: continuous ? brief : "Build an AAA WebGPU rally game with Blender street lamps." });
         expect(first.committed, first.errorMessage).toBe(true);
         await host.awaitCreationReview();
         const receipt = (await loadCreationJobReceipt(dir))!;
         const stage = receipt.stageReceipts!.find(r => r.stage === "targeted-refinement");
+        if (deep) {
+          // Both the playable baseline and the uncommitted continuation precede author round one.
+          const plateau = scenario === "head plateau";
+          const rounds = plateau ? 2 : 6;
+          expect(receipt.maxRefinementRounds).toBe(6);
+          expect(authorBases, stage?.unmetNote).toEqual(Array(rounds).fill(1));
+          expect(receipt.refinementRoundsCompleted).toBe(rounds);
+          expect(reviewSizes).toEqual(Array(rounds + 2).fill(8));
+          expect(reviewedDigests.size).toBe(rounds + 2);
+          expect(pairs).toHaveLength(rounds + 1);
+          expect(commits).toHaveLength(plateau ? 0 : 1);
+          expect((await host.getProjectState()).pointers.previewRev).toBe(plateau ? 1 : 2);
+          if (plateau) {
+            expect(receipt.targetedRefinementPlan?.stopReason).toBe("no_improvement_plateau");
+            expect(receipt.deliverableRevision).toBeUndefined();
+          } else expect(receipt.deliverableRevision).toBe(2);
+          return;
+        }
         if (fallback) {
           expect(authorBases, stage?.unmetNote).toEqual([1]);
           expect(reviewSizes).toEqual([8, 8]);
@@ -1882,5 +1912,119 @@ describe("Production receipt and asset regressions", () => {
       children.unsubscribe(observe);
       await cleanup();
     }
+  });
+});
+
+describe("L14 offscreen frame timing gate (performancePreserved)", () => {
+  type Timing = {
+    steadyP50Ms: number;
+    steadyP95Ms: number;
+    steadyP99Ms: number;
+    over50ms: number;
+    steadyIntervals?: number;
+    firstSceneFrameMs?: number;
+  };
+  const makePerfEvidence = (desktop: Timing, mobile: Timing) => ({
+    environments: [
+      {
+        browserName: "chromium",
+        browserVersion: "136",
+        gpuBackend: "angle-metal",
+        renderMode: "hardware" as const,
+        webgl2Available: true,
+        gameplayCanvasBackend: "webgpu" as const,
+        viewportId: "desktop" as const,
+        viewportWidth: 1280,
+        viewportHeight: 720,
+        frameTiming: {
+          source: "webgpu-submit" as const,
+          firstSceneFrameMs: desktop.firstSceneFrameMs ?? 400,
+          frameCount: 180,
+          steadyIntervals: desktop.steadyIntervals ?? 100,
+          steadyP50Ms: desktop.steadyP50Ms,
+          steadyP95Ms: desktop.steadyP95Ms,
+          steadyP99Ms: desktop.steadyP99Ms,
+          over50ms: desktop.over50ms,
+        },
+      },
+      {
+        browserName: "chromium",
+        browserVersion: "136",
+        gpuBackend: "angle-metal",
+        renderMode: "hardware" as const,
+        webgl2Available: true,
+        gameplayCanvasBackend: "webgpu" as const,
+        viewportId: "mobile" as const,
+        viewportWidth: 390,
+        viewportHeight: 844,
+        frameTiming: {
+          source: "webgpu-submit" as const,
+          firstSceneFrameMs: mobile.firstSceneFrameMs ?? 450,
+          frameCount: 180,
+          steadyIntervals: mobile.steadyIntervals ?? 100,
+          steadyP50Ms: mobile.steadyP50Ms,
+          steadyP95Ms: mobile.steadyP95Ms,
+          steadyP99Ms: mobile.steadyP99Ms,
+          over50ms: mobile.over50ms,
+        },
+      },
+    ],
+  });
+
+  it("tolerates 1-2 frame GC hitches and aligns desktop 24ms / mobile 30fps budgets while keeping relative baseline guards", () => {
+    const baseline = makePerfEvidence(
+      { steadyP50Ms: 22, steadyP95Ms: 30, steadyP99Ms: 42, over50ms: 1 },
+      { steadyP50Ms: 31, steadyP95Ms: 40, steadyP99Ms: 55, over50ms: 2 },
+    );
+
+    // Desktop up to 24/34/66 & 5% over50ms, mobile up to 34/45/75 & 8% over50ms (within relative baseline budget) pass.
+    const withinNewBudgets = makePerfEvidence(
+      { steadyP50Ms: 24, steadyP95Ms: 34, steadyP99Ms: 66, over50ms: 5 },
+      { steadyP50Ms: 34, steadyP95Ms: 45, steadyP99Ms: 75, over50ms: 8 },
+    );
+    expect(performancePreserved(baseline, withinNewBudgets)).toBe(true);
+
+    // 1-2 frame GC spike on a clean 60Hz baseline no longer vetoes visual refinement.
+    const clean60Hz = makePerfEvidence(
+      { steadyP50Ms: 16.7, steadyP95Ms: 17.0, steadyP99Ms: 18.0, over50ms: 0 },
+      { steadyP50Ms: 16.7, steadyP95Ms: 17.5, steadyP99Ms: 20.0, over50ms: 0 },
+    );
+    const gcHitch = makePerfEvidence(
+      { steadyP50Ms: 17.5, steadyP95Ms: 20.0, steadyP99Ms: 62.0, over50ms: 3 },
+      { steadyP50Ms: 18.0, steadyP95Ms: 21.0, steadyP99Ms: 68.0, over50ms: 4 },
+    );
+    expect(performancePreserved(clean60Hz, gcHitch)).toBe(true);
+
+    // Absolute ceiling breaches still fail for desktop & mobile.
+    expect(performancePreserved(baseline, makePerfEvidence(
+      { steadyP50Ms: 24.5, steadyP95Ms: 34, steadyP99Ms: 66, over50ms: 5 },
+      { steadyP50Ms: 34, steadyP95Ms: 45, steadyP99Ms: 75, over50ms: 8 },
+    ))).toBe(false);
+    expect(performancePreserved(baseline, makePerfEvidence(
+      { steadyP50Ms: 24, steadyP95Ms: 34, steadyP99Ms: 67, over50ms: 5 },
+      { steadyP50Ms: 34, steadyP95Ms: 45, steadyP99Ms: 75, over50ms: 8 },
+    ))).toBe(false);
+    expect(performancePreserved(baseline, makePerfEvidence(
+      { steadyP50Ms: 24, steadyP95Ms: 34, steadyP99Ms: 66, over50ms: 6 },
+      { steadyP50Ms: 34, steadyP95Ms: 45, steadyP99Ms: 75, over50ms: 8 },
+    ))).toBe(false);
+    expect(performancePreserved(baseline, makePerfEvidence(
+      { steadyP50Ms: 24, steadyP95Ms: 34, steadyP99Ms: 66, over50ms: 5 },
+      { steadyP50Ms: 34.5, steadyP95Ms: 45, steadyP99Ms: 75, over50ms: 8 },
+    ))).toBe(false);
+    expect(performancePreserved(baseline, makePerfEvidence(
+      { steadyP50Ms: 24, steadyP95Ms: 34, steadyP99Ms: 66, over50ms: 5 },
+      { steadyP50Ms: 34, steadyP95Ms: 45, steadyP99Ms: 76, over50ms: 8 },
+    ))).toBe(false);
+    expect(performancePreserved(baseline, makePerfEvidence(
+      { steadyP50Ms: 24, steadyP95Ms: 34, steadyP99Ms: 66, over50ms: 5 },
+      { steadyP50Ms: 34, steadyP95Ms: 45, steadyP99Ms: 75, over50ms: 9 },
+    ))).toBe(false);
+
+    // Relative baseline regression guard remains enforced (e.g. 16.7ms -> 22ms steady p50 is >1.15x).
+    expect(performancePreserved(clean60Hz, makePerfEvidence(
+      { steadyP50Ms: 22.0, steadyP95Ms: 23.0, steadyP99Ms: 30.0, over50ms: 0 },
+      { steadyP50Ms: 17.0, steadyP95Ms: 18.0, steadyP99Ms: 25.0, over50ms: 0 },
+    ))).toBe(false);
   });
 });

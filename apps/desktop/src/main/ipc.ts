@@ -1,3 +1,7 @@
+import {
+  Local3dProjectIdSchema, StartLocal3dRequestSchema, Local3dWorkerStartSchema, ReadLocal3dRequestSchema,
+  CancelLocal3dRequestSchema, DiscardLocal3dRequestSchema, AdoptLocal3dRequestSchema,
+} from "@pressmake/protocol";
 import { mediaBlocked, creationMediaPolicy } from "@pressmake/protocol";
 import { createHash, randomUUID } from "node:crypto";
 import { lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
@@ -224,7 +228,7 @@ import type { DesktopGodotService } from "./godot-service.js";
 import { RecentProjectsStore, listAllProjects, type RecentProjectRecord } from "./recent-projects.js";
 import { registerCloudPublishIpc } from "./cloud-publish-ipc.js";
 import { systemUiLocale } from "../shared/ui-language.js";
-import type { StudioWorkerBridge } from "./worker-bridge.js";
+import { ENSURE_V1_BOOTSTRAPPED_RPC_TIMEOUT_MS, type StudioWorkerBridge } from "./worker-bridge.js";
 
 const StartDesktopDraftPreviewRequestSchema = StartDraftPreviewRequestSchema.omit({ frameAncestorsOrigin: true });
 
@@ -1213,7 +1217,11 @@ export function registerDesktopIpc(params: {
   handle(IPC_CHANNELS.ensureV1Bootstrapped, (_ev, rawReq) => {
     const req = EnsureV1BootstrappedRequestSchema.parse(rawReq);
     const projectSessionId = currentSessionFor(req);
-    return params.worker.call("ensureV1Bootstrapped", { ...req, projectSessionId });
+    return params.worker.call(
+      "ensureV1Bootstrapped",
+      { ...req, projectSessionId },
+      ENSURE_V1_BOOTSTRAPPED_RPC_TIMEOUT_MS,
+    );
   });
 
   handle(IPC_CHANNELS.startPreview, async (_ev, rawReq) => {
@@ -1769,6 +1777,55 @@ export function registerDesktopIpc(params: {
     if (!parsed) throw new Error(MODEL3D_REFERENCE_FORMAT_ERROR);
     return parsed;
   };
+
+  const localSession = (req: { projectId: string; sessionId: string }) =>
+    ({ projectId: req.projectId, projectSessionId: req.sessionId });
+  handle(IPC_CHANNELS.getLocal3dCapabilities, (_ev, raw) => {
+    const projectId = Local3dProjectIdSchema.optional().parse(raw) ?? activeProject?.project.projectId;
+    if (!projectId) return params.worker.call("getLocal3dCapabilities");
+    const identity = { projectId, sessionId: activeProject?.projectSessionId ?? "" };
+    return withActiveSession(localSession(identity), () => params.worker.call("getLocal3dCapabilities", identity));
+  });
+  handle(IPC_CHANNELS.startLocal3d, (_ev, raw) => {
+    const parsed = StartLocal3dRequestSchema.safeParse(raw);
+    if (!parsed.success) throw new Error("INVALID_LOCAL_3D_REQUEST");
+    const request = parsed.data;
+    return withActiveSession(localSession(request), async () => {
+      const { referenceImage: ref, ...rest } = request;
+      if (ref && "sourceFilePath" in ref) {
+        if (!path.isAbsolute(ref.sourceFilePath)) throw new Error("INVALID_REFERENCE");
+        const policy = creationMediaPolicy(activeProject!.constraints?.creatorRequest ?? "", { prior: activeProject!.project.mediaPolicy });
+        const scope = { slot: request.slotContext?.slotId };
+        if (mediaBlocked(policy, "local", scope) || mediaBlocked(policy, "reference", scope) ||
+            mediaBlocked(policy, "user", scope)) throw new Error("POLICY_BLOCKED");
+        const allowed = await params.worker.call<boolean>("checkLocal3dReference", {
+          projectId: request.projectId, sessionId: request.sessionId, slotContext: request.slotContext,
+        });
+        currentSessionFor(localSession(request));
+        if (allowed !== true) throw new Error("POLICY_BLOCKED");
+        const image = await resolveModel3dReferenceImage(ref, activeProject!.workspaceDir);
+        currentSessionFor(localSession(request));
+        if (!image) throw new Error("INVALID_REFERENCE");
+        return params.worker.call("startLocal3d", Local3dWorkerStartSchema.parse({
+          ...rest, referenceImage: { dataBase64: image.dataBase64 },
+        }));
+      }
+      return params.worker.call("startLocal3d", Local3dWorkerStartSchema.parse(request));
+    });
+  });
+  for (const [method, schema] of [
+    ["readLocal3d", ReadLocal3dRequestSchema], ["cancelLocal3d", CancelLocal3dRequestSchema],
+    ["discardLocal3d", DiscardLocal3dRequestSchema],
+  ] as const) {
+    handle(IPC_CHANNELS[method], (_ev, raw) => {
+      const req = schema.parse(raw);
+      return withActiveSession(localSession(req), () => params.worker.call(method, req, 0));
+    });
+  }
+  handle(IPC_CHANNELS.adoptLocal3d, (_ev, raw) => {
+    const req = AdoptLocal3dRequestSchema.parse(raw);
+    return trackMutatingTurn(() => withActiveSession(localSession(req), () => params.worker.call("adoptLocal3d", req, Infinity)));
+  });
 
   // Warm up Draco WASM decoder asynchronously so GLB inspection & intake verify Draco meshes immediately.
   void ensureGlbDracoDecoderReady();
@@ -3926,6 +3983,13 @@ export function registerDesktopIpc(params: {
     ...(params.cloudOpenExternal ? { openExternal: params.cloudOpenExternal } : {}),
   });
 
+  const unsubscribeLocal3d = params.worker.onLocal3dProgress?.(progress => {
+    if (!disposed && !params.mainWindow.isDestroyed() && activeProject?.project.projectId === progress.projectId &&
+        activeProject.projectSessionId === progress.sessionId && closingProjectSessionId !== progress.sessionId &&
+        isTrustedWorkbenchUrl(params.mainWindow.webContents.mainFrame.url)) {
+      params.mainWindow.webContents.send(IPC_CHANNELS.local3dProgress, progress);
+    }
+  });
   const unsubscribeEvents = params.worker.onEvent((ev) => {
     if (!params.mainWindow.isDestroyed()) {
       if (ev.event.type === "live_stage_progress" && (
@@ -3961,6 +4025,7 @@ export function registerDesktopIpc(params: {
   });
 
   const onMainWindowClosed = () => {
+    void params.worker.cancelLocal3dJobs?.();
     stopActiveStageCapture();
   };
   if (typeof (params.mainWindow as unknown as { on?: unknown }).on === "function") {
@@ -3998,6 +4063,8 @@ export function registerDesktopIpc(params: {
       if (typeof (params.mainWindow as unknown as { removeListener?: unknown }).removeListener === "function") {
         params.mainWindow.removeListener("closed", onMainWindowClosed);
       }
+      unsubscribeLocal3d?.();
+      void params.worker.cancelLocal3dJobs?.();
       unsubscribeEvents();
       unsubscribeMediaReady?.();
       unsubscribeAppUpdate();

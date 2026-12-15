@@ -187,7 +187,7 @@ export const DeepCreationBudgetSchema = z
     /** Optional explicit wall-clock limit in minutes; omitted means unlimited (no automatic wall-clock abort). */
     maxWallClockMinutes: z.number().int().min(1).max(180).optional(),
     maxCostUsd: z.number().finite().nonnegative().optional(),
-    maxRefinementRounds: z.number().int().min(0).max(3),
+    maxRefinementRounds: z.number().int().min(0).max(10),
     maxConcurrentAssetJobs: z.number().int().min(1).max(4),
     allowPauseResume: z.boolean(),
   })
@@ -321,7 +321,7 @@ export function defaultDeepCreationBudget(mode: CreationDepthMode): DeepCreation
     case "deep-aaa":
       return {
         mode: "deep-aaa",
-        maxRefinementRounds: 3,
+        maxRefinementRounds: 6,
         maxConcurrentAssetJobs: 2,
         allowPauseResume: true,
       };

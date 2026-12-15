@@ -184,6 +184,142 @@ describe("fitGlbToSlot (P2-8)", () => {
     expect(parent.children).toEqual([invalid, sibling]);
     expect(invalid.scale.toArray()).toEqual([1, 1, 1]);
   });
+
+  it("Y10: keeps anti-dark clamp without IBL and preserves true chrome/mirror PBR (metalness=0.98, roughness=0.08) with scene or material IBL", () => {
+    const makeChromeGroup = (opts: {
+      metalness?: number;
+      roughness?: number;
+      envMapIntensity?: number;
+      envMap?: THREE.Texture | null;
+      physical?: boolean;
+    } = {}) => {
+      const group = new THREE.Group();
+      const mat = opts.physical
+        ? new THREE.MeshPhysicalMaterial({
+            color: 0xffffff,
+            metalness: opts.metalness ?? 0.98,
+            roughness: opts.roughness ?? 0.08,
+            envMapIntensity: opts.envMapIntensity ?? 1.4,
+            envMap: opts.envMap ?? null,
+          })
+        : new THREE.MeshStandardMaterial({
+            color: 0xffffff,
+            metalness: opts.metalness ?? 0.98,
+            roughness: opts.roughness ?? 0.08,
+            envMapIntensity: opts.envMapIntensity ?? 1.4,
+            envMap: opts.envMap ?? null,
+          });
+      const mesh = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), mat);
+      group.add(mesh);
+      return { group, mesh, mat };
+    };
+
+    const envTex = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1);
+
+    // 1. Without IBL (no scene.environment and no mat.envMap): anti-dark fallback clamp STILL prevents pure-black metal.
+    const noIbl = makeChromeGroup({ metalness: 0.98, roughness: 0.08, envMapIntensity: 0 });
+    fitGlbToSlot(noIbl.group, { targetHeight: 2 });
+    expect(noIbl.mat.metalness).toBeLessThanOrEqual(0.7);
+    expect(noIbl.mat.roughness).toBeGreaterThanOrEqual(0.25);
+    expect(noIbl.mat.envMapIntensity).toBeGreaterThanOrEqual(1.05);
+
+    // Scene with environmentIntensity = 0 counts as missing effective IBL -> still clamps.
+    const darkScene = new THREE.Scene();
+    darkScene.environment = envTex;
+    darkScene.environmentIntensity = 0;
+    const zeroIntensity = makeChromeGroup({ metalness: 0.98, roughness: 0.08, envMapIntensity: 0 });
+    fitGlbToSlot(zeroIntensity.group, { scene: darkScene });
+    expect(zeroIntensity.mat.metalness).toBeLessThanOrEqual(0.7);
+    expect(zeroIntensity.mat.roughness).toBeGreaterThanOrEqual(0.25);
+
+    // 2. With active scene.environment passed via options.scene -> preserves real chrome (0.98 / 0.08) and mirror glass (1.0 / 0.04).
+    const iblScene = new THREE.Scene();
+    iblScene.environment = envTex;
+    const chromeCar = makeChromeGroup({ metalness: 0.98, roughness: 0.08, envMapIntensity: 1.6 });
+    fitGlbToSlot(chromeCar.group, { scene: iblScene, targetHeight: 1.4 });
+    expect(chromeCar.mat.metalness).toBeCloseTo(0.98, 6);
+    expect(chromeCar.mat.roughness).toBeCloseTo(0.08, 6);
+    expect(chromeCar.mat.envMapIntensity).toBeCloseTo(1.6, 6);
+
+    const mirrorGlass = makeChromeGroup({ metalness: 1.0, roughness: 0.04, envMapIntensity: 0, physical: true });
+    fitGlbToSlot(mirrorGlass.group, { scene: iblScene });
+    expect(mirrorGlass.mat.metalness).toBeCloseTo(1.0, 6);
+    expect(mirrorGlass.mat.roughness).toBeCloseTo(0.04, 6);
+    // Zero envMapIntensity in an IBL scene is restored to 1.0 so reflections stay active.
+    expect(mirrorGlass.mat.envMapIntensity).toBeCloseTo(1.0, 6);
+
+    // 3. Auto-detects active IBL from ancestor THREE.Scene when object is already mounted in the scene.
+    const mountedChrome = makeChromeGroup({ metalness: 0.98, roughness: 0.08, envMapIntensity: 1.2 });
+    iblScene.add(mountedChrome.group);
+    fitGlbToSlot(mountedChrome.group, { targetHeight: 2 });
+    expect(mountedChrome.mat.metalness).toBeCloseTo(0.98, 6);
+    expect(mountedChrome.mat.roughness).toBeCloseTo(0.08, 6);
+
+    // 4. Per-material envMap preserves chrome on that mesh while still protecting an unlit sibling mesh without envMap.
+    const mixedGroup = new THREE.Group();
+    const envMat = new THREE.MeshStandardMaterial({ metalness: 0.98, roughness: 0.06, envMap: envTex });
+    const bareMat = new THREE.MeshStandardMaterial({ metalness: 0.98, roughness: 0.06, envMapIntensity: 0 });
+    mixedGroup.add(
+      new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), envMat),
+      new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), bareMat),
+    );
+    fitGlbToSlot(mixedGroup);
+    expect(envMat.metalness).toBeCloseTo(0.98, 6);
+    expect(envMat.roughness).toBeCloseTo(0.06, 6);
+    expect(bareMat.metalness).toBeLessThanOrEqual(0.7);
+    expect(bareMat.roughness).toBeGreaterThanOrEqual(0.25);
+
+    // 5. Explicit per-asset disableAntiDarkClamp preserves metallic/glossy values while clamping NaN / out-of-range [0, 1].
+    const optOut = makeChromeGroup({ metalness: 0.98, roughness: 0.08, envMapIntensity: 1.25 });
+    fitGlbToSlot(optOut.group, { disableAntiDarkClamp: true });
+    expect(optOut.mat.metalness).toBeCloseTo(0.98, 6);
+    expect(optOut.mat.roughness).toBeCloseTo(0.08, 6);
+
+    const outOfBounds = makeChromeGroup({ metalness: 1.7, roughness: -0.25, envMapIntensity: Number.NaN });
+    fitGlbToSlot(outOfBounds.group, { scene: iblScene });
+    expect(outOfBounds.mat.metalness).toBe(1);
+    expect(outOfBounds.mat.roughness).toBeCloseTo(0.04, 6);
+    expect(outOfBounds.mat.envMapIntensity).toBe(1);
+
+    const nanMat = makeChromeGroup({ metalness: Number.NaN, roughness: Number.NaN });
+    fitGlbToSlot(nanMat.group, { scene: iblScene });
+    expect(nanMat.mat.metalness).toBe(0);
+    expect(nanMat.mat.roughness).toBe(0.5);
+
+    envTex.dispose();
+  });
+
+  it("Y10: preloadManifestModels forwards batch scene IBL to fitted slots", async () => {
+    const iblScene = new THREE.Scene();
+    const envTex = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1);
+    iblScene.environment = envTex;
+    const loader: ManifestGltfLoaderLike = {
+      loadAsync: vi.fn(async () => {
+        const group = new THREE.Group();
+        const mat = new THREE.MeshStandardMaterial({ metalness: 0.98, roughness: 0.08, envMapIntensity: 1.5 });
+        group.add(new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), mat));
+        return { scene: group, animations: [] };
+      }),
+    };
+    const res = await preloadManifestModels(
+      {
+        schemaVersion: 1,
+        slots: [{ slotId: "chrome-supercar", kind: "model3d", adoptedPath: "assets/supercar.glb" }],
+      },
+      loader,
+      {
+        scene: iblScene,
+        fitOptionsBySlot: { "chrome-supercar": { targetHeight: 1.3 } },
+      },
+    );
+    const mesh = res.get("chrome-supercar")?.fitted?.content.children[0] as THREE.Mesh;
+    const mat = mesh.material as THREE.MeshStandardMaterial;
+    expect(mat.metalness).toBeCloseTo(0.98, 6);
+    expect(mat.roughness).toBeCloseTo(0.08, 6);
+    expect(mat.envMapIntensity).toBeCloseTo(1.5, 6);
+    res.dispose();
+    envTex.dispose();
+  });
 });
 
 describe("preloadManifestModels (P2-8)", () => {

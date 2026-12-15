@@ -25,6 +25,7 @@ const staticFiles = [
   "creator-craft/creator-craft.css",
   "slot-adoption/slot-adoption.css",
   "workshop/workshop-3d.css",
+  "workshop/local-3d.css",
   "workshop/vfx-workshop.css",
   "workshop/ui-skin-workshop.css",
   "workshop/visual-assets-craft.css",

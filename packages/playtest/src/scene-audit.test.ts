@@ -2973,4 +2973,113 @@ describe("hero line-of-sight occlusion & HUD safe-area audit", () => {
         .every((d) => d.classification === "diagnostic_telemetry" && d.severity === "warning"),
     ).toBe(true);
   });
+
+  it("Y15: live scene probe extracts scene.userData.pressmakeArtStyle so voxel/neon-vector scenes pass without false primitive/unlit blocks while fatal occlusion/black frames still block", async () => {
+    const camera = makePerspectiveCamera(60, 16 / 9, 0.5, 200, 10);
+    const sunLight = { type: "DirectionalLight", isDirectionalLight: true, visible: true, castShadow: true, intensity: 2.2 };
+    const hero = {
+      type: "Mesh",
+      name: "VoxelHero",
+      visible: true,
+      castShadow: true,
+      receiveShadow: true,
+      matrixWorld: makeIdentityMatrix4(0, 0, 0),
+      geometry: {
+        type: "BufferGeometry",
+        attributes: { position: { count: 1200 } },
+        index: { count: 3600 },
+        boundingBox: { min: { x: -1.4, y: 0, z: -1.4 }, max: { x: 1.4, y: 2.2, z: 1.4 } },
+      },
+      material: { type: "MeshStandardMaterial", map: { isTexture: true } },
+    };
+    const unlitTerrain = {
+      type: "Mesh",
+      name: "VoxelGround",
+      visible: true,
+      castShadow: false,
+      receiveShadow: true,
+      matrixWorld: makeIdentityMatrix4(0, -1, 0),
+      geometry: {
+        type: "PlaneGeometry",
+        parameters: { width: 80, height: 80 },
+        attributes: { position: { count: 400 } },
+        index: { count: 1200 },
+        boundingBox: { min: { x: -40, y: -1, z: -40 }, max: { x: 40, y: 0, z: 40 } },
+      },
+      material: { isMeshBasicMaterial: true, type: "MeshBasicMaterial" },
+    };
+    const voxelBlocks = {
+      type: "InstancedMesh",
+      isInstancedMesh: true,
+      name: "VoxelBlocks",
+      visible: true,
+      count: 80,
+      castShadow: true,
+      receiveShadow: true,
+      matrixWorld: makeIdentityMatrix4(),
+      geometry: {
+        type: "BoxGeometry",
+        parameters: { width: 1, height: 1, depth: 1 },
+        attributes: { position: { count: 24 } },
+        index: { count: 36 },
+        boundingBox: { min: { x: -0.5, y: -0.5, z: -0.5 }, max: { x: 0.5, y: 0.5, z: 0.5 } },
+      },
+      material: { isMeshBasicMaterial: true, type: "MeshBasicMaterial" },
+    };
+    const voxelScene = {
+      type: "Scene",
+      visible: true,
+      userData: { pressmakeArtStyle: "voxel" },
+      children: [sunLight, hero, unlitTerrain, voxelBlocks],
+    };
+    linkParents(voxelScene);
+    const renderer = makeMockRenderer({
+      shadowMapEnabled: true,
+      pixelColor: (x, y, shadowsOn) => {
+        if (y < 7) return [120, 200, 250];
+        if (shadowsOn && x >= 10 && x <= 20 && y >= 10 && y <= 15) return [36, 48, 72];
+        return [180, 210, 150];
+      },
+    });
+
+    const audit = runInPageAudit(
+      { renderer, scene: voxelScene, camera, getHeroObject: () => hero },
+      "standard-pbr",
+      { lighting: "daylight", setting: "land" },
+    );
+    expect(audit.artStyle).toBe("voxel");
+    expect(audit.repeatedPrimitiveDressingInstances).toBe(80);
+    expect(audit.unlitOpaqueWorldTriangleRatio).toBeGreaterThan(0.25);
+    expect(audit.defects.filter((d) => d.severity === "blocking")).toEqual([]);
+    expect(audit.defects.map((d) => d.code)).toEqual(
+      expect.arrayContaining(["UNLIT_WORLD_MATERIALS", "PRIMITIVE_DRESSING_SPAM"]),
+    );
+
+    const voxelProfile: PlaytestProfile = {
+      ...PROFILE_CEL,
+      lookPreset: "standard-pbr",
+      sceneAuditPolicy: { lighting: "daylight", setting: "land" },
+    };
+    const voxelEvidence = await runFinalizedFixture({ profile: voxelProfile, sceneAudit: audit });
+    expect(voxelEvidence.promotable).toBe(true);
+    expect(voxelEvidence.sceneAudit?.passed).toBe(true);
+    expect(voxelEvidence.sceneAudit?.blockingDefectCodes).toEqual([]);
+
+    // Fatal bad frame: 100% occluded hero on the same stylized voxel scene STILL blocks promotion.
+    const occludedEvidence = await runFinalizedFixture({
+      profile: voxelProfile,
+      sceneAudit: { ...audit, heroOcclusionRatio: 1.0 },
+    });
+    expect(occludedEvidence.promotable).toBe(false);
+    expect(occludedEvidence.sceneAudit?.passed).toBe(false);
+    expect(occludedEvidence.sceneAudit?.blockingDefectCodes).toContain("HERO_OCCLUDED");
+
+    // Fatal bad frame: all-black zero-contrast canvas STILL blocks promotion.
+    const blackEvidence = await runFinalizedFixture({
+      profile: voxelProfile,
+      sceneAudit: { ...audit, worldLuminanceSpreadP95P10: 0 },
+    });
+    expect(blackEvidence.promotable).toBe(false);
+    expect(blackEvidence.sceneAudit?.blockingDefectCodes).toContain("LOW_WORLD_CONTRAST");
+  });
 });

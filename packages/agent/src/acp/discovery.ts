@@ -668,6 +668,7 @@ export async function probeAcpAgentStatus(
       supportsHttpMcp: caps.supportsHttpMcp,
       supportsFork: caps.canFork,
       supportsImages: caps.supportsImages,
+      ...(choices.model?.current ? { currentModelId: choices.model.current } : {}),
       models,
       modes,
       ...(quotas && quotas.length > 0 ? { quotas } : {}),

@@ -1,10 +1,13 @@
 import {
+  CANONICAL_ARTICULATED_VEHICLE_CLAUSE,
   composeModel3dPromptForProfile,
+  MAX_REFERENCE_IMAGE_RAW_BYTES,
   MAX_VOXA_PROMPT_CHARS,
   MODEL3D_STANDARD_POLYCOUNT,
   Model3dGenerationRequestSchema,
   Model3dJobPollResultSchema,
   VOXA_HUMANOID_POSE_PROMPT_VERSION,
+  VOXA_VEHICLE_ARTICULATION_PROMPT_VERSION,
   type Model3dGenerationRequest,
   type Model3dJobPollResult,
 } from "@pressmake/protocol";
@@ -23,10 +26,8 @@ export const DEFAULT_VOXA_MAX_WAIT_MS = 900_000;
 export const DEFAULT_VOXA_EXPORT_POLYCOUNT = MODEL3D_STANDARD_POLYCOUNT;
 export const DEFAULT_VOXA_EXPORT_MAX_WAIT_MS = 600_000;
 export const VOXA_MAX_CONCURRENT_TASKS = 2;
-export const VOXA_VEHICLE_ARTICULATION_PROMPT_VERSION = "vehicle-articulation-v2";
+export { CANONICAL_ARTICULATED_VEHICLE_CLAUSE, VOXA_VEHICLE_ARTICULATION_PROMPT_VERSION };
 export const MAX_VOXA_VEHICLE_PROMPT_CHARS = MAX_VOXA_PROMPT_CHARS;
-export const CANONICAL_ARTICULATED_VEHICLE_CLAUSE =
-  "Single vehicle, front facing -Z, no base or loose extra parts. Four complete wheels symmetrically mounted at axle positions, each centered on its rotation pivot with clear gaps between tire outer edges and wheel arches or chassis.";
 
 export type Voxa3dTaskPhase =
   | "generating_reference"
@@ -152,7 +153,7 @@ const VOXA_MODES = new Set(["textured", "mesh", "lowpoly"] as const);
 type Voxa3dMode = "textured" | "mesh" | "lowpoly";
 
 const VOXA_EXPORT_POLYCOUNT_TIERS = [5000, 10000, 20000, 50000, 100000, 200000] as const;
-const MAX_VOXA_IMAGE_BYTES = 10 * 1024 * 1024;
+const MAX_VOXA_IMAGE_BYTES = MAX_REFERENCE_IMAGE_RAW_BYTES;
 const MAX_JSON_RESPONSE_BYTES = 4 * 1024 * 1024;
 const DEFAULT_HTTP_TIMEOUT_MS = 60_000;
 const DEFAULT_EXPORT_POLL_INTERVAL_MS = 2_500;
@@ -890,7 +891,7 @@ function trimVehicleBaseAtBoundary(text: string, maxUnits: number): string {
 /**
  * Composes an articulated-vehicle prompt for Voxa3D while reserving the full structural clause
  * (single vehicle, front -Z, no base/loose parts, 4 symmetric wheels with clear arch/chassis gaps and rotation pivots)
- * inside the strict 600 UTF-16 character budget.
+ * inside the strict `MAX_VOXA_VEHICLE_PROMPT_CHARS` (2000) UTF-16 character budget.
  */
 export function composeVoxaArticulatedVehiclePrompt(input: {
   prompt: string;
@@ -947,7 +948,7 @@ export function prepareVoxaHumanoidTextRequest(
   if (composed.conflicts.length || composed.truncatedBasePrompt) {
     const message = composed.conflicts.length
       ? "Voxa3D humanoid text generation requires the selected A-pose or T-pose and empty hands. Describe the character and separate gear without the conflicting pose or held weapon."
-      : "Shorten the Voxa3D humanoid appearance and gear description to leave room for the full pose clause within 600 UTF-16 code units.";
+      : `Shorten the Voxa3D humanoid appearance and gear description to leave room for the full pose clause within ${MAX_VOXA_PROMPT_CHARS} UTF-16 code units.`;
     throw new Model3dProviderError(message, { category: "bad_request", confirmedNotExecuted: true, retryable: false });
   }
   return {

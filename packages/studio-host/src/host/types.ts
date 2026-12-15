@@ -1,4 +1,8 @@
-import { AUDIO_ASSET_EXTENSIONS, MAX_AUTOMATIC_MODEL3D_PREVIEW_BYTES } from "@pressmake/protocol";
+import {
+  AUDIO_ASSET_EXTENSIONS,
+  MAX_AUTOMATIC_MODEL3D_PREVIEW_BYTES,
+  MAX_REFERENCE_IMAGE_RAW_BYTES,
+} from "@pressmake/protocol";
 import type {
   AssetsManifest,
   AudioPresetId,
@@ -103,11 +107,11 @@ export const CODE_EXTS = new Set([
 export const IMAGE_EXTS = new Set([".png", ".jpg", ".jpeg", ".webp", ".svg"]);
 export const AUDIO_EXTS = new Set<string>(Object.values(AUDIO_ASSET_EXTENSIONS));
 export const MODEL3D_EXTS = new Set([".glb", ".gltf", ".blend", ".obj", ".fbx"]);
-export const MAX_AUDIO_PREVIEW_BYTES = 8 * 1024 * 1024;
-export const MAX_IMAGE_PREVIEW_BYTES = 4 * 1024 * 1024;
+export const MAX_AUDIO_PREVIEW_BYTES = 32 * 1024 * 1024;
+export const MAX_IMAGE_PREVIEW_BYTES = MAX_REFERENCE_IMAGE_RAW_BYTES;
 export const MAX_GLB_PREVIEW_BYTES = MAX_AUTOMATIC_MODEL3D_PREVIEW_BYTES;
 export const MAX_SOURCE_ZIP_TOTAL_BYTES = 256 * 1024 * 1024;
-export const MAX_LOCAL_IMPORT_BYTES = 16 * 1024 * 1024;
+export const MAX_LOCAL_IMPORT_BYTES = 32 * 1024 * 1024;
 export const MAX_TTS_AUDIO_BYTES = 32 * 1024 * 1024;
 export const MAX_TTS_PREVIEW_BASE64_CHARS = Math.ceil(MAX_TTS_AUDIO_BYTES / 3) * 4;
 export const MAX_TTS_PREVIEW_CANDIDATES = 4;
@@ -360,6 +364,7 @@ export interface PrivatePreviewSnapshot {
 }
 
 export interface StudioCodingSessionFactoryParams {
+  purpose?: "local-3d";
   /** Worker-only callback. Neither request identity nor path is provided by a renderer or tool. */
   previewSnapshot?: (request: Parameters<CodingSession["run"]>[0], snapshot: PrivatePreviewSnapshot) => Promise<void>;
   project: ProjectMeta;
@@ -481,6 +486,8 @@ type StudioCodingSession = CodingSession & {
 };
 
 export interface StudioHostOptions {
+  probeLocal3dModel?: (jobId?: string) => Promise<import("@pressmake/protocol").Local3dModel | undefined>;
+  onLocal3dProgress?: (progress: import("@pressmake/protocol").Local3dProgress) => void;
   /** Pluggable Playtest executor: CLI/tests inject PlaywrightPlaytestRunner; Desktop injects ElectronPlaytestRunner! */
   playtest: PlaytestExecutor;
   /** Optional injected browser transport for shared ship verification (Desktop Electron offscreen runner without playwright-core). */
@@ -527,9 +534,9 @@ export interface StudioHostOptions {
    * Pass `null` to explicitly disable environment-variable auto-discovery.
    */
   visualCriticAdapter?: VisualCriticModelAdapter | null;
-  /** Optional isolated targeted refinement round handler (<= 3 rounds) for `visual-review-v2` turns. */
+  /** Optional isolated targeted refinement round handler for `visual-review-v2` turns. */
   onTargetedRefinementRound?: AgentTurnVisualCriticConfig["onTargetedRefinementRound"];
-  /** Optional max targeted visual refinement rounds (0..3, default 3). */
+  /** Author round limit, bounded by the selected creation depth budget (0..10). */
   maxVisualRefinementRounds?: number;
   /** Optional output locale hint forwarded to blind visual critic prompts (`"en-US"` | `"zh-CN"`). */
   visualCriticOutputLocale?: "en-US" | "zh-CN";
@@ -768,7 +775,7 @@ export interface RunOrchestratedTurnParams {
   sessionOverride?: CodingSession;
   manualEdits?: SubmitManualFileEditRequest["edits"];
   expectedLiveSourceRev?: string;
-  verifyCandidateArtifact?: (artifact: BuiltArtifact) => void;
+  verifyCandidateArtifact?: (artifact: BuiltArtifact, sourceRev: string) => void;
   applyReadyDirectorArtwork?: (workspaceDir: string) => Promise<void>;
   metadataOnly?: boolean;
   authorizedRuleChangeIds?: readonly string[];

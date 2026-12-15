@@ -11,6 +11,7 @@ import {
   type BlenderCapabilityReport,
 } from "@pressmake/protocol";
 import {
+  GLB_RUNTIME_MAX_BYTES,
   assessGlbRuntimeIntake,
   createRestrictedWorkspaceOps,
   decodeImageRgba,
@@ -227,7 +228,7 @@ it("separates provider completion from realtime intake and recovers oversized ra
     // This simulates the byte cap of a provider returning a source model without requiring a paid call.
     const jsonSize = glbBuffer.readUInt32LE(12);
     const originalBinOffset = 28 + jsonSize;
-    const bin = Buffer.alloc(13 * 1024 * 1024);
+    const bin = Buffer.alloc(GLB_RUNTIME_MAX_BYTES + 4);
     glbBuffer.copy(bin, 0, originalBinOffset);
     const doc = JSON.parse(glbBuffer.subarray(20, 20 + jsonSize).toString("utf8"));
     doc.buffers[0].byteLength = bin.length;
@@ -631,9 +632,9 @@ it("unifies image (with in-memory bg_remove + art direction), speech, waitSecond
 it("auto-infers assetUsage='source' when writing 3D models under art-source/ without explicit assetUsage", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "pressmake-art-source-infer-"));
   try {
-    // Build an oversized GLB (> 12 MiB) that would be rejected under realtime budget
+    // Exceed even the hero runtime budget while staying within the source-file limit.
     const raw = generateProceduralGlbBuffer({ preset: "crate" }).glbBuffer;
-    const extra = Buffer.alloc(13 * 1024 * 1024);
+    const extra = Buffer.alloc(GLB_RUNTIME_MAX_BYTES + 4);
     const jsonLen = raw.readUInt32LE(12);
     const doc = JSON.parse(raw.toString("utf8", 20, 20 + jsonLen));
     const binStart = 20 + jsonLen + 8;

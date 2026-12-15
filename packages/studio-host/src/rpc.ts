@@ -1,3 +1,7 @@
+export {
+  Local3dCapabilityRequestSchema, Local3dWorkerStartSchema, StartLocal3dRequestSchema,
+  ReadLocal3dRequestSchema, CancelLocal3dRequestSchema, DiscardLocal3dRequestSchema, AdoptLocal3dRequestSchema,
+} from "@pressmake/protocol";
 import { z } from "zod";
 import type {
   CloudPublishManifestFile,
@@ -29,6 +33,8 @@ import {
   LiveGrowthMediaRefSchema,
   LockedRuleSchema,
   MAX_PIXEL_ART_TARGET_DIMENSION,
+  MAX_REFERENCE_IMAGE_ATTACHMENTS,
+  MAX_REFERENCE_IMAGE_DATA_URL_CHARS,
   MAX_SKILL_FILE_BYTES,
   MediaOperationIdSchema,
   PlayableAdModeSchema,
@@ -303,7 +309,9 @@ const ImportLocalAssetFields = z
   .strict();
 export const ImportLocalAssetRequestSchema = z.union([
   ImportLocalAssetFields.extend({ sourceFilePath: z.string().min(1).max(1024) }),
-  ImportLocalAssetFields.extend({ referenceImageDataUrl: z.string().min(16).max(24 * 1024 * 1024) }),
+  ImportLocalAssetFields.extend({
+    referenceImageDataUrl: z.string().min(16).max(MAX_REFERENCE_IMAGE_DATA_URL_CHARS),
+  }),
 ]);
 export type ImportLocalAssetRequest = z.infer<typeof ImportLocalAssetRequestSchema>;
 
@@ -483,7 +491,7 @@ export const ResumeFailureContextSchema = z
     stage: z.enum(["validation", "build", "playtest"]).optional(),
     summary: z.string().trim().min(1).max(2000),
     details: z.array(z.string().max(1000)).max(24).default([]),
-    screenshotDataUrls: z.array(z.string().max(4 * 1024 * 1024)).max(4).optional(),
+    screenshotDataUrls: z.array(z.string().max(MAX_REFERENCE_IMAGE_DATA_URL_CHARS)).max(4).optional(),
   })
   .strict();
 export type ResumeFailureContext = z.infer<typeof ResumeFailureContextSchema>;
@@ -496,13 +504,13 @@ export const SubmitAgentTurnRequestSchema = z
     expectedRevision: z.number().int().nonnegative(),
     expectedCasVersion: SafeNonNegativeIntSchema,
     selectedObject: StableObjectRefSchema.optional(),
-    stageScreenshotDataUrl: z.string().max(14 * 1024 * 1024).optional(),
-    userAttachments: z.array(UserPromptImageAttachmentSchema).max(4).optional(),
+    stageScreenshotDataUrl: z.string().max(MAX_REFERENCE_IMAGE_DATA_URL_CHARS).optional(),
+    userAttachments: z.array(UserPromptImageAttachmentSchema).max(MAX_REFERENCE_IMAGE_ATTACHMENTS).optional(),
     resumeFromCandidateSourceRev: z.string().regex(/^[0-9a-f]{64}$/i).optional(),
     resumeCandidateBaseline: FailedCandidateBaselineSchema.optional(),
     resumeFailureContext: ResumeFailureContextSchema.optional(),
     authorizedRuleChangeIds: z.array(z.string().min(1).max(128)).max(32).optional(),
-    maxAiRepairRounds: z.number().int().min(0).max(2).optional(),
+    maxAiRepairRounds: z.number().int().min(0).max(3).optional(),
     approvedPlanId: z.string().min(1).max(128).optional(),
     expectedBaseSourceRev: z.string().min(1).max(128).optional(),
     effortMode: TurnEffortModeSchema.optional(),
@@ -580,8 +588,8 @@ export const SubmitPlanTurnRequestSchema = z
     expectedRevision: z.number().int().nonnegative(),
     expectedCasVersion: SafeNonNegativeIntSchema,
     selectedObject: StableObjectRefSchema.optional(),
-    stageScreenshotDataUrl: z.string().max(14 * 1024 * 1024).optional(),
-    userAttachments: z.array(UserPromptImageAttachmentSchema).max(4).optional(),
+    stageScreenshotDataUrl: z.string().max(MAX_REFERENCE_IMAGE_DATA_URL_CHARS).optional(),
+    userAttachments: z.array(UserPromptImageAttachmentSchema).max(MAX_REFERENCE_IMAGE_ATTACHMENTS).optional(),
     questionnaireAnswers: z
       .record(z.string().min(1).max(64), z.union([z.string().max(500), z.array(z.string().max(500)).max(8)]))
       .optional(),
@@ -611,7 +619,7 @@ export const GenerateAndAdoptAssetRequestSchema = z.union([
     providerId: z.string().trim().min(1).max(64).optional(),
     modelId: z.string().trim().min(1).max(160).optional(),
     useCurrentSlotAsReference: z.boolean().default(false),
-    referenceImageBase64: z.string().max(16 * 1024 * 1024).optional(),
+    referenceImageBase64: z.string().max(MAX_REFERENCE_IMAGE_DATA_URL_CHARS).optional(),
     idempotencyKey: z.string().min(1).max(128).optional(),
     previewOnly: z.literal(true).optional(),
     promoteToRevision: z.boolean().optional(),
@@ -630,7 +638,7 @@ export const AdoptInlineGeneratedImageRequestSchema = z
   .object({
     ...ProjectSessionFields,
     slotId: z.string().min(1).max(128),
-    dataBase64: z.string().min(16).max(24 * 1024 * 1024),
+    dataBase64: z.string().min(16).max(MAX_REFERENCE_IMAGE_DATA_URL_CHARS),
     prompt: z.string().max(4000).optional(),
     expectedRevision: z.number().int().positive(),
     expectedCasVersion: SafeNonNegativeIntSchema,

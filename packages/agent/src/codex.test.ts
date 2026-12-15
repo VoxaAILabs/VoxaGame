@@ -1192,7 +1192,7 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
       op: "bg_remove", inputPath: "crop.png", keyColorHex: "#INVALID",
     })).rejects.toThrow(/invalid keyColorHex/i);
     await expect(processImageInWorkspace(ops, {
-      op: "resize", inputPath: "crop.png", width: 4096, height: 4096,
+      op: "resize", inputPath: "crop.png", width: 4097, height: 4097,
     })).rejects.toThrow(/dimensions/i);
 
     const pixels = Buffer.alloc(4 * 2 * 4);
@@ -2305,6 +2305,7 @@ rl.on("line", (line) => {
     startCapture = {
       ephemeral: msg.params?.ephemeral,
       shell: msg.params?.config?.["features.shell_tool"],
+      root: msg.params.config.permissions[msg.params.permissions].filesystem[":root"],
       permissions: msg.params?.permissions,
       dynamicTools: msg.params?.dynamicTools,
       developerInstructions: msg.params?.developerInstructions,
@@ -2392,6 +2393,24 @@ rl.on("line", (line) => {
       // Pure-text ephemeral calls must NOT acquire/leak throwaway entries in CodexServerPool
       expect(pool.getStats().misses).toBe(0);
       expect(pool.getStats().warmCount).toBe(0);
+      for (const withImage of [true, false]) {
+        const local = new CodexCodingSession({
+          isolatedText: true, modelId: "gpt-6.2-sol", reasoningEffort: "xhigh", sandboxBaseDir: path.join(tempDir, "local"),
+          spawnSpec: { command: process.execPath, args: [serverScript] },
+        });
+        const response = await local.run({
+          mode: "text", attemptId: "model", workspaceDir: ws, userPrompt: "model", systemPrompt: "ISOLATED",
+          command: { commandId: "model", kind: "create", projectId: "project", prompt: "model",
+            expectedRevision: 0, expectedCasVersion: 0, workerEpoch: 1, createdAt: new Date().toISOString(),
+            expiresAt: "2099-01-01T00:00:00.000Z" },
+          ...(withImage ? { userAttachments: [{ id: "reference", mediaType: "image/png" as const,
+            dataUrl: "data:image/png;base64," + makeRealPng().toString("base64") }] } : {}),
+        });
+        expect(response.settled, response.errorMessage).toBe(true);
+        expect(JSON.parse(response.finalText)).toMatchObject({ ephemeral: true, shell: false, root: "none",
+          images: Number(withImage), turnEffort: "xhigh", dynamicTools: [], webSearch: "disabled", blenderEnabled: false,
+          developerInstructions: "ISOLATED" });
+      }
       const critic = new CodexCodingSession({
         blindReview: true, modelId: "gpt-6.2-sol", sandboxBaseDir: path.join(tempDir, "blind-sandbox"),
         spawnSpec: { command: process.execPath, args: [serverScript] },

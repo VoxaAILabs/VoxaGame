@@ -558,7 +558,7 @@ export interface ExecuteTurnOptions {
     signal?: AbortSignal;
   }) => Promise<PlaytestEvidence | null>;
   /** Check operation-specific requirements on the verified, sealed build before playtesting it. */
-  verifyCandidateArtifact?: (artifact: BuiltArtifact) => void;
+  verifyCandidateArtifact?: (artifact: BuiltArtifact, sourceRev: string) => void;
   applyReadyDirectorArtwork?: (workspaceDir: string) => Promise<void>;
 }
 
@@ -1138,7 +1138,7 @@ export class TurnOrchestrator {
 
         const maxAiRepairRounds =
           !approvingLockedRules && (command.kind === "create" || command.kind === "edit")
-            ? Math.max(0, Math.min(2, Math.trunc(options?.maxAiRepairRounds ?? 0)))
+            ? Math.max(0, Math.min(3, Math.trunc(options?.maxAiRepairRounds ?? 0)))
             : 0;
         let repairFeedback: AiRepairFeedback | undefined;
         let sourceRev!: string;
@@ -1706,7 +1706,7 @@ export class TurnOrchestrator {
                   );
                 }
                 await verifyBuiltArtifactOnDisk(sealedArtifact);
-                options?.verifyCandidateArtifact?.(sealedArtifact);
+                options?.verifyCandidateArtifact?.(sealedArtifact, sourceRev);
               } catch (buildErr) {
                 assertNotAborted(options?.signal, "during build");
                 const errText = buildErr instanceof Error ? buildErr.message : String(buildErr);

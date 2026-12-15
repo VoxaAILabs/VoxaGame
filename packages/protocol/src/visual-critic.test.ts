@@ -143,6 +143,36 @@ describe("visual-critic protocol contracts", () => {
         maxRounds: 2,
       }).success,
     ).toBe(false);
+
+    // Supports deep-aaa multi-round plans up to 10 rounds and rejects > 10
+    expect(
+      TargetedRefinementPlanSchema.parse({
+        ...plan,
+        roundIndex: 6,
+        maxRounds: 6,
+      }),
+    ).toMatchObject({ roundIndex: 6, maxRounds: 6 });
+    expect(
+      TargetedRefinementPlanSchema.parse({
+        ...plan,
+        roundIndex: 10,
+        maxRounds: 10,
+      }),
+    ).toMatchObject({ roundIndex: 10, maxRounds: 10 });
+    expect(
+      TargetedRefinementPlanSchema.safeParse({
+        ...plan,
+        roundIndex: 10,
+        maxRounds: 11,
+      }).success,
+    ).toBe(false);
+    expect(
+      TargetedRefinementPlanSchema.safeParse({
+        ...plan,
+        roundIndex: 11,
+        maxRounds: 10,
+      }).success,
+    ).toBe(false);
   });
 
   it("enforces evaluateVisualCriticGate defaults (overall>=80, minCritical>=70, blindIsolation, no blockers/unmet)", () => {
@@ -243,6 +273,20 @@ describe("visual-critic protocol contracts", () => {
     expect(shouldStopRefinementLoop([baseline, r1Good, r2Good, passed])).toEqual({
       stop: true,
       reason: "visual_passed",
+    });
+
+    // With maxRounds: 6, steady improvement continues past round 3 and caps at round 6
+    const r4Good = makeVerdict({ overallScore: 71, minCriticalScore: 68, decision: "needs_targeted_refinement" });
+    const r5Good = makeVerdict({ overallScore: 75, minCriticalScore: 71, decision: "needs_targeted_refinement" });
+    const r6StillBelow = makeVerdict({ overallScore: 79, minCriticalScore: 74, decision: "needs_targeted_refinement" });
+    const baseLow = makeVerdict({ overallScore: 55, minCriticalScore: 52, decision: "needs_targeted_refinement" });
+    const d1 = makeVerdict({ overallScore: 59, minCriticalScore: 56, decision: "needs_targeted_refinement" });
+    const d2 = makeVerdict({ overallScore: 63, minCriticalScore: 60, decision: "needs_targeted_refinement" });
+    const d3 = makeVerdict({ overallScore: 67, minCriticalScore: 64, decision: "needs_targeted_refinement" });
+    expect(shouldStopRefinementLoop([baseLow, d1, d2, d3], { maxRounds: 6 })).toEqual({ stop: false });
+    expect(shouldStopRefinementLoop([baseLow, d1, d2, d3, r4Good, r5Good, r6StillBelow], { maxRounds: 6 })).toEqual({
+      stop: true,
+      reason: "max_rounds_reached",
     });
 
     // Two consecutive rounds with gain < 3 trigger no_improvement_plateau

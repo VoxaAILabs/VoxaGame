@@ -22,6 +22,9 @@ const SafeSeedSchema = z
 
 export const DEFAULT_BLENDER_MAX_OUTPUT_BYTES = 64 * 1024 * 1024;
 export const MAX_BLENDER_OUTPUT_BYTES = 512 * 1024 * 1024;
+export const DEFAULT_BLENDER_WALL_CLOCK_SEC = 600;
+export const MAX_BLENDER_WALL_CLOCK_SEC = 600;
+export const DEFAULT_BLENDER_LOD0_MAX_TRIS = 100_000;
 
 export const BlenderSandboxModeSchema = z.enum([
   "library-only",
@@ -74,7 +77,7 @@ export const BlenderCapabilityReportSchema = z
     sandboxPolicyHash: z.string().refine(isValidSha256Hex).optional(),
     supportedRecipes: z.array(BlenderLibraryRecipeIdSchema).max(32),
     maxConcurrency: z.number().int().min(1).max(4),
-    defaultWallClockSec: z.number().int().min(30).max(600),
+    defaultWallClockSec: z.number().int().min(30).max(MAX_BLENDER_WALL_CLOCK_SEC),
     reason: z.string().trim().min(1).max(500).optional(),
   })
   .strict();
@@ -85,7 +88,7 @@ export type BlenderJobMode = z.infer<typeof BlenderJobModeSchema>;
 
 export const BlenderLodTargetsSchema = z
   .object({
-    lod0MaxTris: z.number().int().positive().max(200_000).default(120_000),
+    lod0MaxTris: z.number().int().positive().max(200_000).default(DEFAULT_BLENDER_LOD0_MAX_TRIS),
     lod1MaxTris: z.number().int().positive().max(200_000).default(35_000),
     lod2MaxTris: z.number().int().positive().max(200_000).default(10_000),
     preserveArticulatedNodes: z.boolean().default(true),
@@ -120,7 +123,12 @@ export const BlenderAssetJobOrderSchema = z
     inputAssetHashes: z.record(z.string().min(1), z.string().min(1)).optional(),
     lodTargets: BlenderLodTargetsSchema.optional(),
     preserveNodes: z.array(z.string().trim().min(1).max(200)).max(256).optional(),
-    wallClockLimitSec: z.number().int().min(30).max(600).default(180),
+    wallClockLimitSec: z
+      .number()
+      .int()
+      .min(30)
+      .max(MAX_BLENDER_WALL_CLOCK_SEC)
+      .default(DEFAULT_BLENDER_WALL_CLOCK_SEC),
     maxOutputBytes: z
       .number()
       .int()
@@ -267,9 +275,10 @@ export const AssetStageReceiptSchema = z.object({
 export type AssetStageReceipt = z.infer<typeof AssetStageReceiptSchema>;
 
 export interface BlenderAssetExecutor {
-  warmSandboxVerification?(opts?: { signal?: AbortSignal }): Promise<BlenderCapabilityReport>;
+  warmSandboxVerification?(opts?: { signal?: AbortSignal; forceRefresh?: boolean }): Promise<BlenderCapabilityReport>;
   probeCapabilities(opts?: {
     verifySandbox?: boolean;
+    forceRefresh?: boolean;
     signal?: AbortSignal;
   }): Promise<BlenderCapabilityReport>;
   runAssetJob(
@@ -278,6 +287,9 @@ export interface BlenderAssetExecutor {
       workspaceDir: string;
       outputRelDir: string;
       scriptSource?: string;
+      scriptPath?: string;
+      /** Private ephemeral workspace. Release its owned journal after the last run. */
+      previewScope?: boolean;
       signal?: AbortSignal;
       onProgress?: (stage: string, detail: string) => void;
     },

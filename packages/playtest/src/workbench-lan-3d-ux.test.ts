@@ -874,6 +874,25 @@ async function openLan3dWorkbench(opts: {
 }
 
 describe("Workbench LAN Mobile QR Modal & 3D Assets Workshop UX", () => {
+  it("keeps both model shelf actions fully clickable with a scrolling list and a selected model", async () => {
+    const { page: p } = await openLan3dWorkbench({ uiMode: "creator" });
+    await p.evaluate(() => (window as unknown as Lan3dFixtureWindow).__PM_WORKBENCH_TEST__.setActiveTab("assets"));
+    await p.locator("#studio3d-raw-backup-details summary").click();
+    await p.locator("#studio3d-shelf-list .studio3d-shelf-item").nth(2).click();
+    for (const [width, height] of [[1280, 760], [1280, 720], [1280, 700], [960, 620], [800, 540]] as const) {
+      await p.setViewportSize({ width, height });
+      for (const id of ["btn-studio3d-new", "btn-studio3d-import-local"]) {
+        const visible = await p.locator("#" + id).evaluate(button => {
+          const rect = button.getBoundingClientRect();
+          const x = rect.left + rect.width / 2;
+          return rect.height > 0 && rect.bottom <= innerHeight &&
+            [rect.top + 1, rect.bottom - 1].every(y => button.contains(document.elementFromPoint(x, y)));
+        });
+        expect(visible, `${id} at ${width}×${height}`).toBe(true);
+      }
+    }
+  }, SUITE_TIMEOUT_MS);
+
   it("renders creator-visible 1-click Stage LAN QR button, reuses active session, preserves desktop stage, and syncs multi-NIC QR + Copy Link", async () => {
     const { page: p, pageErrors, consoleErrors } = await openLan3dWorkbench({ lanMode: "single", uiMode: "creator" });
 
@@ -1164,16 +1183,19 @@ describe("Workbench LAN Mobile QR Modal & 3D Assets Workshop UX", () => {
     expect(visibleAssetsText).not.toContain("PBR 材质 (textured)");
     expect(visibleAssetsText).not.toContain("Blender 转换");
 
-    // Style selector uses plain Chinese & prompt counter omits vendor name
-    const styleOptions = await p.locator("#ai-3d-model-select option").allTextContents();
-    expect(styleOptions.some((t) => t.includes("带贴图（推荐）"))).toBe(true);
-    expect(styleOptions.some((t) => t.includes("纯白模"))).toBe(true);
-    expect(styleOptions.join(" ")).not.toMatch(/Voxa3D|\(textured\)/i);
+    // The textured default now exposes category choices instead of a style selector.
+    const categories = p.locator("#ai-3d-category-seg [role=radio]");
+    expect(await categories.allTextContents()).toEqual(["道具", "角色", "载具"]);
+    await categories.last().click();
+    expect(await categories.last().getAttribute("aria-checked")).toBe("true");
+    expect(await p.locator("#ai-3d-model-select").count()).toBe(0);
 
     await p.locator("#ai-3d-prompt-input").fill("a".repeat(601));
     const limitText = (await p.locator("#ai-3d-prompt-limit").textContent()) ?? "";
     expect(limitText).toContain("601/600");
-    expect(limitText).toContain("预设另占");
+    expect(limitText).toContain("超出上限");
+    expect(await p.locator("#btn-ai-3d-generate").isDisabled()).toBe(true);
+    expect(await p.locator("#ai-3d-prompt-input").getAttribute("aria-invalid")).toBe("true");
     expect(limitText).not.toContain("Voxa3D");
     await p.locator("#ai-3d-prompt-input").fill("");
 
@@ -1311,7 +1333,7 @@ describe("Workbench LAN Mobile QR Modal & 3D Assets Workshop UX", () => {
     await p.evaluate(() => (window as unknown as Lan3dFixtureWindow).__PM_WORKBENCH_TEST__.setActiveTab("assets"));
     const details = p.locator("#studio3d-raw-backup-details");
     await details.waitFor();
-    expect(await p.locator("#studio3d-shelf-list").innerText()).toContain("此项目只有高模源文件");
+    expect(await p.locator("#studio3d-shelf-list").innerText()).toContain("仅有高模源文件，可展开下方备份查看");
     expect(await p.locator("#studio3d-task-strip").isVisible()).toBe(false);
     await expect.poll(() => p.evaluate(() => [
       localStorage.getItem("pressmake.mediaTaskQueue.proj-ux-3d"),

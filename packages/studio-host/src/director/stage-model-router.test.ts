@@ -198,7 +198,7 @@ describe("StageModelRouter — Wave 3D multi-stage model routing & bounded conte
     });
     expect(deepRouter.budget).toEqual({
       mode: "deep-aaa",
-      maxRefinementRounds: 3,
+      maxRefinementRounds: 6,
       maxConcurrentAssetJobs: 2,
       allowPauseResume: true,
     });

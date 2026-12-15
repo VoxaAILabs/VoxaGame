@@ -867,9 +867,17 @@ describe("Cut 4 — Unified High-Cohesion Agent Tool Surface", () => {
     expect((await executeUnifiedHostTool(godotCtx, "pressmake_godot", { action: "status" })).ok).toBe(true);
     expect((await executeUnifiedHostTool(godotCtx, "pressmake_godot", { action: "run_headless", quitAfterFrames: 30 })).ok).toBe(true);
     expect((await executeUnifiedHostTool(godotCtx, "pressmake_godot", { action: "export_web", timeoutMs: 30_000 })).ok).toBe(true);
+    expect((await executeUnifiedHostTool(godotCtx, "pressmake_godot", { action: "export_web" })).ok).toBe(true);
+    expect((await executeUnifiedHostTool(godotCtx, "pressmake_godot", { action: "export_web", timeoutMs: 360_000 })).ok).toBe(true);
+    expect((await executeUnifiedHostTool(godotCtx, "pressmake_godot", { action: "export_web", timeoutMs: 999_000 })).ok).toBe(true);
+    expect((await executeUnifiedHostTool(godotCtx, "pressmake_godot", { action: "export_web", timeoutMs: 1_000 })).ok).toBe(true);
     expect(callbacks.godot!.probeStatus).toHaveBeenCalledTimes(1);
     expect(callbacks.godot!.runHeadless).toHaveBeenCalledWith({ quitAfterFrames: 30, timeoutMs: 20_000 });
-    expect(callbacks.godot!.exportWeb).toHaveBeenCalledWith({ timeoutMs: 30_000 });
+    expect(callbacks.godot!.exportWeb).toHaveBeenNthCalledWith(1, { timeoutMs: 30_000 });
+    expect(callbacks.godot!.exportWeb).toHaveBeenNthCalledWith(2, { timeoutMs: 240_000 });
+    expect(callbacks.godot!.exportWeb).toHaveBeenNthCalledWith(3, { timeoutMs: 360_000 });
+    expect(callbacks.godot!.exportWeb).toHaveBeenNthCalledWith(4, { timeoutMs: 480_000 });
+    expect(callbacks.godot!.exportWeb).toHaveBeenNthCalledWith(5, { timeoutMs: 10_000 });
 
     // 7. pressmake_plan blocked in execute mode, works in plan mode
     expect(

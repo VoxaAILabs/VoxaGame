@@ -141,7 +141,8 @@ it("routes taps on exported MRAID HTML to ready SDKs and skips mraid.open withou
   }
 });
 
-it("exports a three + three/webgpu + three/tsl + SSRNode build into a self-contained offline single HTML <= 24 MiB", async () => {
+it("exports a three + three/webgpu + three/tsl + SSRNode build into a self-contained offline single HTML <= 48 MiB", async () => {
+  expect(MAX_SINGLE_FILE_HTML_BYTES).toBe(48 * 1024 * 1024);
   const root = await mkdtemp(path.join(os.tmpdir(), "pm-webgpu-single-html-"));
   try {
     const projectDir = path.join(root, "proj");

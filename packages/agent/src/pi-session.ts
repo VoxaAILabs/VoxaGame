@@ -20,6 +20,9 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { createRestrictedWorkspaceOps } from "@pressmake/core";
 import {
+  MAX_REFERENCE_IMAGE_ATTACHMENTS,
+  MAX_REFERENCE_IMAGE_BASE64_CHARS,
+  MAX_REFERENCE_IMAGE_RAW_BYTES,
   PiSessionSnapshotSchema,
   formatQuestionnaireAnswers,
   resolveEffectiveTurnEffort,
@@ -49,7 +52,8 @@ import { StreamingSecretRedactor, redactSecrets, redactSessionSnapshot } from ".
 import { extractPortableTranscript, formatTranscriptHandoffPrefix } from "./snapshot-transcript.js";
 import { createStage1WorkspaceTools } from "./tools.js";
 
-const MAX_STAGE_IMAGE_BYTES = 10 * 1024 * 1024;
+const MAX_STAGE_IMAGE_BYTES = MAX_REFERENCE_IMAGE_RAW_BYTES;
+export const MAX_PI_LENGTH_CONTINUATIONS = 5;
 
 function parseStageScreenshotImage(dataUrl?: string): ImageContent | null {
   if (!dataUrl || typeof dataUrl !== "string") return null;
@@ -57,7 +61,9 @@ function parseStageScreenshotImage(dataUrl?: string): ImageContent | null {
   if (!match) return null;
   const mimeType = match[1]!.toLowerCase();
   const data = match[2]!.replace(/\s+/g, "");
-  if (!data || data.length > Math.ceil(MAX_STAGE_IMAGE_BYTES / 3) * 4) return null;
+  if (!data || data.length > MAX_REFERENCE_IMAGE_BASE64_CHARS) return null;
+  const decodedBytes = Math.floor((data.length * 3) / 4) - (data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0);
+  if (decodedBytes <= 0 || decodedBytes > MAX_STAGE_IMAGE_BYTES) return null;
   return { type: "image", data, mimeType };
 }
 
@@ -74,6 +80,7 @@ function tailThinkingSnippet(raw: string, maxLen = 280): string {
 }
 
 export interface PiCodingSessionOptions {
+  isolatedText?: boolean;
   cwd: string;
   provider: string;
   modelId: string;
@@ -307,6 +314,8 @@ export class PiCodingSession implements CodingSession {
       const emit = (event: RuntimeEvent) => onEvent?.(event);
 
       const settingsManager = SettingsManager.inMemory({
+        // Host has already re-encoded these. A second resize can silently omit an attachment.
+        ...(this.options.isolatedText ? { images: { autoResize: false } } : {}),
         ...(this.options.retrySettings ? { retry: this.options.retrySettings } : {}),
       });
 
@@ -447,6 +456,7 @@ export class PiCodingSession implements CodingSession {
       const toolStartTimes = new Map<string, number>();
       let agentSettledFired = false;
       let agentSettledAborted = false;
+      let lastPromptAssistantMessage: AssistantMessage | undefined;
       let resolveAgentSettled!: () => void;
       const agentSettledGate = new Promise<void>((resolve) => {
         resolveAgentSettled = resolve;
@@ -590,6 +600,13 @@ export class PiCodingSession implements CodingSession {
             });
             break;
           }
+          case "message_end": {
+            const msg = (event as { message?: { role?: string } }).message;
+            if (msg?.role === "assistant") {
+              lastPromptAssistantMessage = msg as AssistantMessage;
+            }
+            break;
+          }
           case "agent_settled": {
             waitTracker.dispose();
             flushDeltaRedactor(ts);
@@ -607,13 +624,20 @@ export class PiCodingSession implements CodingSession {
       let runError: string | undefined;
 
       const promptImages: ImageContent[] = [];
-      const userAttachments = (request.userAttachments ?? []).slice(0, request.stageRouting?.isolatedRefinement ? 16 : 4);
+      const userAttachments = (request.userAttachments ?? []).slice(
+        0,
+        request.stageRouting?.isolatedRefinement ? 16 : MAX_REFERENCE_IMAGE_ATTACHMENTS,
+      );
       const attachedNames: string[] = [];
       if (model.input?.includes("image")) {
-        const stageImage = parseStageScreenshotImage(request.stageScreenshotDataUrl);
+        const stageImage =
+          parseStageScreenshotImage(request.stageScreenshotDataUrl) ??
+          (!this.options.isolatedText && request.stageScreenshotDataUrl
+            ? parseStageScreenshotImage(downscalePngDataUrlForAi(request.stageScreenshotDataUrl, 1280))
+            : null);
         if (stageImage) promptImages.push(stageImage);
         for (const att of userAttachments) {
-          const compact = downscalePngDataUrlForAi(att.dataUrl, 1280);
+          const compact = this.options.isolatedText ? att.dataUrl : downscalePngDataUrlForAi(att.dataUrl, 1280);
           const attImg = parseStageScreenshotImage(compact);
           if (attImg) {
             promptImages.push(attImg);
@@ -621,11 +645,19 @@ export class PiCodingSession implements CodingSession {
           }
         }
         for (const failUrl of (request.repairFeedback?.screenshotDataUrls ?? []).slice(0, 4)) {
-          const failImg = parseStageScreenshotImage(failUrl);
+          const failImg =
+            parseStageScreenshotImage(failUrl) ??
+            (!this.options.isolatedText
+              ? parseStageScreenshotImage(downscalePngDataUrlForAi(failUrl, 1280))
+              : null);
           if (failImg) promptImages.push(failImg);
         }
       }
 
+      if (this.options.isolatedText && (mode !== "text" || request.skills || this.options.initialSnapshot ||
+          (userAttachments.length && (!this.options.modelMetadata?.supportsImages || promptImages.length !== userAttachments.length)))) {
+        throw new Error("Unverified inline image or invalid isolated request");
+      }
       const attachmentCaption = attachedNames.length
         ? `[Attached creator reference images (${attachedNames.length}): ${attachedNames.join(", ")}]`
         : "";
@@ -639,6 +671,7 @@ export class PiCodingSession implements CodingSession {
       const promptAndWait = async (promptText: string, images?: ImageContent[]) => {
         agentSettledFired = false;
         agentSettledAborted = false;
+        lastPromptAssistantMessage = undefined;
         preflightDisposition = undefined;
         let resolveNextSettled!: () => void;
         const nextSettledGate = new Promise<void>((resolve) => {
@@ -667,11 +700,11 @@ export class PiCodingSession implements CodingSession {
         await promptAndWait(effectivePrompt, promptImages);
         this.pendingCrossEngineHandoff = null;
 
-        // If the model hit maxTokens mid-write (`stopReason === "length"`), auto-continue up to 2 times
+        // If the model hit maxTokens mid-write (`stopReason === "length"`), auto-continue up to 5 times
         // inside the same live session so unfinished files (e.g. `src/main.ts`) are never silently skipped!
-        for (let cont = 0; cont < 2; cont += 1) {
+        for (let cont = 0; !this.options.isolatedText && cont < MAX_PI_LENGTH_CONTINUATIONS; cont += 1) {
           if (attemptState.aborted || agentSettledAborted) break;
-          const curLast = findLastAssistantMessage(session.messages);
+          const curLast = lastPromptAssistantMessage ?? findLastAssistantMessage(session.messages);
           if (curLast?.stopReason !== "length") break;
           await promptAndWait(
             "Your previous response was truncated at the output token limit before finishing. Do NOT rewrite already-completed files; inspect which files remain incomplete (especially src/main.ts and window.__PRESSMAKE__) and finish the remaining edits concisely in smaller modular writes.",
@@ -685,7 +718,7 @@ export class PiCodingSession implements CodingSession {
       }
 
       const afterStats = session.getSessionStats();
-      const lastAssistant = findLastAssistantMessage(session.messages);
+      const lastAssistant = lastPromptAssistantMessage ?? findLastAssistantMessage(session.messages);
       if (!runError && lastAssistant?.stopReason === "error") {
         runError = redactSecrets(
           lastAssistant.errorMessage ?? "Assistant returned stopReason='error'",

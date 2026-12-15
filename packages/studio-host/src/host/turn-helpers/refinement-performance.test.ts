@@ -43,8 +43,8 @@ describe("offscreen refinement performance", () => {
     ["30 FPS", { steadyP50Ms: 35, steadyP95Ms: 36, steadyP99Ms: 38 }],
     ["slow median", { steadyP50Ms: 23, steadyP95Ms: 24, steadyP99Ms: 25 }],
     ["long P95", { steadyP95Ms: 45, steadyP99Ms: 46 }],
-    ["long P99", { steadyP99Ms: 51 }],
-    ["5% hitches", { over50ms: 5, steadyIntervals: 100 }],
+    ["long mobile P99", { steadyP99Ms: 76 }],
+    ["9% mobile hitches", { over50ms: 9, steadyIntervals: 100 }],
     ["slow first scene (>2500ms)", { firstSceneFrameMs: 3001 }],
     ["insufficient samples", { steadyIntervals: 9 }],
     ["missing median", { steadyP50Ms: undefined }],
@@ -58,11 +58,27 @@ describe("offscreen refinement performance", () => {
     expect(performancePreserved(evidence(), candidate)).toBe(false);
   });
 
-  it("applies the absolute ceiling and the relative budget independently", () => {
-    const boundary = evidence({ steadyP50Ms: 22, steadyP95Ms: 28, steadyP99Ms: 50, steadyIntervals: 100, over50ms: 2 });
+  it.each([
+    ["desktop", 24, 34, 66, 5],
+    ["mobile", 34, 45, 75, 8],
+  ] as const)("enforces the %s draw ceilings independently of the baseline", (view, p50, p95, p99, hitches) => {
+    const sample = (override: Partial<Timing> = {}) => {
+      const result = evidence();
+      result.environments.find(e => e.viewportId === view)!.frameTiming = {
+        ...clean, steadyP50Ms: p50, steadyP95Ms: p95, steadyP99Ms: p99,
+        steadyIntervals: 100, over50ms: hitches, ...override,
+      };
+      return result;
+    };
+    const boundary = sample();
     expect(performancePreserved(boundary, boundary)).toBe(true);
-    expect(performancePreserved(boundary, evidence({ steadyP50Ms: 22.1, steadyP95Ms: 26, steadyP99Ms: 27 }))).toBe(false);
-    expect(performancePreserved(boundary, evidence({ steadyP95Ms: 28.1, steadyP99Ms: 30 }))).toBe(false);
+    expect(performancePreserved(boundary, sample({ steadyP50Ms: p50 + 0.1 }))).toBe(false);
+    expect(performancePreserved(boundary, sample({ steadyP95Ms: p95 + 0.1 }))).toBe(false);
+    expect(performancePreserved(boundary, sample({ steadyP99Ms: p99 + 0.1 }))).toBe(false);
+    expect(performancePreserved(boundary, sample({ over50ms: hitches + 1 }))).toBe(false);
+  });
+
+  it("rejects relative regressions even below the absolute ceilings", () => {
     expect(performancePreserved(evidence(), evidence({ steadyP95Ms: 23, steadyP99Ms: 24 }))).toBe(false);
     expect(performancePreserved(evidence({ steadyP95Ms: 22, steadyP99Ms: 23 }),
       evidence({ steadyP50Ms: 21, steadyP95Ms: 22, steadyP99Ms: 23 }))).toBe(false);
@@ -76,7 +92,11 @@ describe("offscreen refinement performance", () => {
       medianFrameIntervalMs: 16.7, p95FrameIntervalMs: 19.6, over33ms: 2, over50ms: 1,
     };
     expect(performancePreserved(evidence(), candidate)).toBe(true);
+    mobile.actionFrameCadence.intervals = 100;
+    mobile.actionFrameCadence.over33ms = 9;
     mobile.actionFrameCadence.over50ms = 8;
+    expect(performancePreserved(evidence(), candidate)).toBe(true);
+    mobile.actionFrameCadence.over50ms = 9;
     expect(performancePreserved(evidence(), candidate)).toBe(false);
     mobile.actionFrameCadence.over50ms = 0;
     delete mobile.frameTiming;

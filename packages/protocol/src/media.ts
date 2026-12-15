@@ -1,13 +1,18 @@
 import { z } from "zod";
-import { Model3dAdapterProtocolSchema } from "./agent.js";
+import {
+  MAX_REFERENCE_IMAGE_ATTACHMENTS,
+  MAX_REFERENCE_IMAGE_RAW_BYTES,
+  Model3dAdapterProtocolSchema,
+} from "./agent.js";
 import { decodedBase64ByteLength, isValidSha256Hex } from "./codec.js";
 
 /** PressMake's text-to-3D Voxa submission budget. Image input is a separate route. */
-export const MAX_VOXA_PROMPT_CHARS = 600;
-export const MAX_WORKBENCH_MODEL3D_PROMPT_CHARS = 1024;
+export const MAX_VOXA_PROMPT_CHARS = 2000;
+export const MAX_WORKBENCH_MODEL3D_PROMPT_CHARS = 2000;
 
 /** Versioned humanoid pose prompt encoding for zero-Blender local auto-rigging. */
 export const VOXA_HUMANOID_POSE_PROMPT_VERSION = "humanoid-pose-v2";
+export const VOXA_VEHICLE_ARTICULATION_PROMPT_VERSION = "vehicle-articulation-v2";
 export const HUMANOID_POSE_PRESETS = ["a-pose", "t-pose"] as const;
 export const HumanoidPosePresetSchema = z.enum(HUMANOID_POSE_PRESETS);
 export type HumanoidPosePreset = z.infer<typeof HumanoidPosePresetSchema>;
@@ -20,6 +25,36 @@ export const CANONICAL_HUMANOID_TPOSE_CLAUSE_V1 =
 
 export const CANONICAL_HUMANOID_TPOSE_CLAUSE =
   "Single full-body humanoid, upright and front-facing, symmetric T-pose. Both arms are straight and horizontal at shoulder height. Hands open, relaxed and empty, palms facing down. Legs straight and slightly apart naturally, feet shoulder-width apart, flat and parallel. Leave clear gaps between arms and torso, and between both legs. Show head, hands and feet completely. Keep weapons, shields and large accessories separate from the body.";
+
+export const CANONICAL_ARTICULATED_VEHICLE_CLAUSE =
+  "Single vehicle, front facing -Z, no base or loose extra parts. Four complete wheels symmetrically mounted at axle positions, each centered on its rotation pivot with clear gaps between tire outer edges and wheel arches or chassis.";
+
+/**
+ * Computes the user-available base prompt character budget after reserving any
+ * canonical profile clause (humanoid pose or articulated vehicle) appended inside `maxChars`.
+ */
+export function getModel3dUserPromptBudget(input: {
+  readonly mode?: "text-to-3d" | "image-to-3d";
+  readonly assetProfile?: GlbRuntimeProfile;
+  readonly posePreset?: HumanoidPosePreset;
+  readonly poseEncodingVersion?: string;
+  readonly maxChars?: number;
+  readonly includeVehicleClause?: boolean;
+}): number {
+  const maxChars = input.maxChars ?? MAX_VOXA_PROMPT_CHARS;
+  if (input.mode === "image-to-3d") return maxChars;
+  if (input.assetProfile === "animated-humanoid") {
+    const isV1 = input.poseEncodingVersion === "humanoid-pose-v1";
+    const tposeClause = isV1 ? CANONICAL_HUMANOID_TPOSE_CLAUSE_V1 : CANONICAL_HUMANOID_TPOSE_CLAUSE;
+    const posePreset: HumanoidPosePreset = input.posePreset ?? (isV1 ? "a-pose" : "t-pose");
+    const clause = posePreset === "t-pose" ? tposeClause : CANONICAL_HUMANOID_APOSE_CLAUSE;
+    return Math.max(0, maxChars - clause.length - 1);
+  }
+  if (input.includeVehicleClause && input.assetProfile === "articulated-vehicle") {
+    return Math.max(0, maxChars - CANONICAL_ARTICULATED_VEHICLE_CLAUSE.length - 1);
+  }
+  return maxChars;
+}
 
 export interface ComposeModel3dPromptInput {
   readonly prompt: string;
@@ -73,7 +108,7 @@ function trimAtBoundary(text: string, maxUnits: number): string {
  * Shared versioned 3D text prompt composition for Voxa and provider adapters.
  * - Injects the canonical T-pose (default) or explicit A-pose clause ONLY for `text-to-3d` humanoid requests.
  * - Never injects into `image-to-3d` mode or `static`/`articulated-vehicle` prop/vehicle prompts.
- * - Strictly enforces `maxChars` in UTF-16 code units (default 600 for Voxa): reserves the pose clause
+ * - Strictly enforces `maxChars` in UTF-16 code units (default 2000 for Voxa): reserves the pose clause
  *   first, preserves core appearance/gear, drops optional style padding first, and surfaces conflicts.
  */
 export function composeModel3dPromptForProfile(input: ComposeModel3dPromptInput): ComposeModel3dPromptResult {
@@ -156,7 +191,7 @@ export const MODEL3D_ASSET_TIERS = ["standard", "hero"] as const;
 export const Model3dAssetTierSchema = z.enum(MODEL3D_ASSET_TIERS);
 export type Model3dAssetTier = z.infer<typeof Model3dAssetTierSchema>;
 
-const MAX_REFERENCE_IMAGE_BYTES = 16 * 1024 * 1024; // 16 MiB
+const MAX_REFERENCE_IMAGE_BYTES = MAX_REFERENCE_IMAGE_RAW_BYTES;
 
 export const MediaReferenceImageSchema = z
   .object({
@@ -193,7 +228,7 @@ export const ImageGenerationRequestSchema = z
     modelId: z.string().trim().min(1).max(160).optional(),
     aspectRatio: z.enum(["1:1", "16:9", "9:16", "4:3", "3:4"]).default("1:1"),
     transparentBackground: z.boolean().default(false),
-    references: z.array(MediaReferenceImageSchema).max(6).default([]),
+    references: z.array(MediaReferenceImageSchema).max(MAX_REFERENCE_IMAGE_ATTACHMENTS).default([]),
   })
   .strict();
 export type ImageGenerationRequest = z.infer<typeof ImageGenerationRequestSchema>;
@@ -506,7 +541,7 @@ export const MusicGenerationResultSchema = z
   .strict();
 export type MusicGenerationResult = z.infer<typeof MusicGenerationResultSchema>;
 
-export const VOXA_MAX_ANIMATION_CLIPS = 5;
+export const VOXA_MAX_ANIMATION_CLIPS = 10;
 export const VOXA_ALLOWED_ANIMATION_PRESETS = ["idle", "walk", "run", "wave", "combat_idle"] as const;
 export type VoxaAnimationPreset = (typeof VOXA_ALLOWED_ANIMATION_PRESETS)[number];
 export const VOXA_DEFAULT_ANIMATION_PRESETS: readonly VoxaAnimationPreset[] = ["idle", "walk", "run"];

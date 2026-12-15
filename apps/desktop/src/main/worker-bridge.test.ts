@@ -29,6 +29,7 @@ import { StudioWorkerBridge, resolveExternalStagingBaseDir } from "./worker-brid
 const fixture = vi.hoisted(() => ({
   root: "",
   attach: undefined as typeof attachStudioHost | undefined,
+  exit: undefined as (() => void) | undefined,
 }));
 
 vi.mock("electron", async () => {
@@ -80,7 +81,11 @@ vi.mock("electron", async () => {
   }
   return {
     app: { getPath: () => fixture.root },
-    utilityProcess: { fork: () => new Process() },
+    utilityProcess: { fork: () => {
+      const child = new Process();
+      fixture.exit = () => child.emit("exit", 1);
+      return child;
+    } },
     MessageChannelMain: Channel,
   };
 });
@@ -98,6 +103,80 @@ function makeFoxSlotPng(color: readonly [number, number, number, number]): Buffe
   const rgba = Buffer.alloc(width * height * 4, Buffer.from(color));
   return encodePngRgba({ width, height, rgba });
 }
+
+it("ends local progress with the same identity and next sequence when the worker exits unexpectedly", async () => {
+  fixture.root = await mkdtemp(path.join(os.tmpdir(), "pm-workshop-exit-"));
+  const progress = { projectId: "p", sessionId: "s", jobId: crypto.randomUUID(), candidateId: crypto.randomUUID(),
+    sequence: 2, stage: "authoring_script" };
+  fixture.attach = port => {
+    port.postMessage({ type: "worker_ready", pid: process.pid });
+    port.postMessage({ type: "local_3d_progress", progress });
+  };
+  const bridge = new StudioWorkerBridge({ workerEntryPath: "fixture", engineOptions: {},
+    playtest: { suiteVersion: PLAYTEST_SUITE_VERSION, async run() { throw new Error("unexpected"); } } });
+  const listener = vi.fn();
+  bridge.onLocal3dProgress(listener);
+  try {
+    await bridge.start();
+    expect(listener).toHaveBeenCalledWith(progress);
+    fixture.exit!();
+    expect(listener).toHaveBeenLastCalledWith({ ...progress, sequence: 3, stage: "failed", errorCode: "LOCAL_3D_CONNECTION_LOST" });
+    expect(bridge.hasActiveCreationWork()).toBe(false);
+  } finally {
+    fixture.attach = attachStudioHost;
+    await bridge.stop();
+    await rm(fixture.root, { recursive: true, force: true });
+  }
+});
+
+it("isolates local workshop cancellation from a concurrent main session across the actual utility port", async t => {
+  fixture.root = await mkdtemp(path.join(os.tmpdir(), "pm-local-worker-"));
+  fixture.attach = attachStudioHost;
+  const signals = new Map<string, AbortSignal>();
+  const progress: string[] = [];
+  const release = vi.fn();
+  let drained = false;
+  const runtime = {
+    releaseTurnPin: release, disposeAll: vi.fn(async () => {}),
+    probeLocal3dModel: async () => ({ activeModelLabel: "test", supportsInlineImages: false, modelDataLocality: "remote" }),
+    async runAgentTurn(params: MainAgentTurnRequest, emit: unknown, signal: AbortSignal) {
+      signals.set(params.turnToken!, signal);
+      if (params.purpose) {
+        expect(params.request.mode).toBe("text");
+        expect(params.initialSnapshot).toBeUndefined();
+        try { await untilAborted(signal); }
+        finally { await new Promise(resolve => setTimeout(resolve, 25)); drained = true; }
+      }
+      return untilAborted(signal);
+    },
+  } as unknown as DesktopAiRuntime;
+  const bridge = new StudioWorkerBridge({ workerEntryPath: "fixture", engineOptions: {}, aiRuntime: runtime,
+    playtest: { suiteVersion: PLAYTEST_SUITE_VERSION, async run() { throw new Error("unexpected"); } } });
+  bridge.onLocal3dProgress(ev => progress.push(ev.stage));
+  try {
+    await bridge.start();
+    const created = await bridge.call<StudioProjectSnapshot>("createProject", { name: "Isolated", engineId: "three-3d",
+      targetDir: path.join(fixture.root, "project"), skeletonId: "reedlight-post", autoBootstrapV1: false });
+    const identity = { projectId: created.project.projectId, sessionId: created.projectSessionId };
+    const caps = await bridge.call<import("@pressmake/protocol").Local3dCapabilities>("getLocal3dCapabilities", identity);
+    if (!caps.eligible) return t.skip();
+    const plan = bridge.call("submitPlanTurn", { projectId: identity.projectId, projectSessionId: identity.sessionId,
+      prompt: "continue", expectedRevision: 0, expectedCasVersion: 0, turnToken: "main" }).catch(error => error);
+    await vi.waitFor(() => expect(signals.has("main")).toBe(true), { timeout: 5000 });
+    const result = await bridge.call<import("@pressmake/protocol").StartLocal3dResult>("startLocal3d",
+      { ...identity, idempotencyKey: "first", category: "prop", prompt: "model" });
+    await vi.waitFor(() => expect(signals.has(result.jobId)).toBe(true), { timeout: 5000 });
+    expect(bridge.hasActiveCreationWork()).toBe(true);
+    await bridge.call("cancelLocal3d", { ...identity, jobId: result.jobId });
+    expect(drained).toBe(true);
+    expect(progress.at(-1)).toBe("cancelled");
+    expect(signals.get("main")!.aborted).toBe(false);
+    expect(release).toHaveBeenCalledWith(result.jobId);
+    await bridge.call("cancelActiveTurn", { projectId: identity.projectId, projectSessionId: identity.sessionId, turnToken: "main" });
+    await plan;
+    expect(bridge.hasActiveCreationWork()).toBe(false);
+  } finally { await bridge.stop(); await rm(fixture.root, { recursive: true, force: true }); }
+}, 60_000);
 
 it("cancels the Worker build by candidate run ID and binds concurrent planning RPCs to their own token", async () => {
   fixture.root = await mkdtemp(path.join(os.tmpdir(), "pressmake-worker-cancel-"));
@@ -1498,3 +1577,47 @@ it.each(["win", "preempt", "cancel", "restart", "slow", "pause", "mismatch", "un
     }
   }
 }, 30_000);
+
+it("defaults ensureV1Bootstrapped RPC timeout to 360_000ms while preserving 120_000ms default for other RPCs", async () => {
+  fixture.root = await mkdtemp(path.join(os.tmpdir(), "pressmake-ensure-v1-bridge-timeout-"));
+  fixture.attach = (port) => {
+    port.on("message", (event) => {
+      const msg = event.data as { type?: string; id?: string; method?: string };
+      if (msg.type === "rpc_request" && msg.method !== "ensureV1Bootstrapped" && msg.method !== "getProjectState") {
+        port.postMessage({ type: "rpc_response", id: msg.id, ok: true, result: {} });
+      }
+    });
+    port.start();
+    port.postMessage({ type: "worker_ready", pid: process.pid });
+  };
+  const bridge = new StudioWorkerBridge({
+    workerEntryPath: "fixture",
+    engineOptions: {},
+    playtest: { suiteVersion: PLAYTEST_SUITE_VERSION, async run() { throw new Error("Unexpected Playtest"); } },
+  });
+  try {
+    await bridge.start();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const ensureCall = bridge.call("ensureV1Bootstrapped", { projectId: "proj-godot" });
+    const regularCall = bridge.call("getProjectState");
+    let ensureSettled = false;
+    void ensureCall.then(() => { ensureSettled = true; }, () => { ensureSettled = true; });
+    const regularRejected = expect(regularCall).rejects.toThrow(/timed out after 120000ms/);
+    const ensureRejected = expect(ensureCall).rejects.toThrow(/timed out after 360000ms/);
+
+    await vi.advanceTimersByTimeAsync(120_000);
+    await regularRejected;
+    expect(ensureSettled).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(239_999);
+    expect(ensureSettled).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(1);
+    await ensureRejected;
+    vi.useRealTimers();
+  } finally {
+    vi.useRealTimers();
+    await bridge.stop();
+    await rm(fixture.root, { recursive: true, force: true });
+  }
+});

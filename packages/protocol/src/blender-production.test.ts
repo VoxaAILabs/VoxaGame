@@ -14,7 +14,10 @@ import {
   BlenderSandboxEngineSchema,
   BlenderSandboxModeSchema,
   BlenderSandboxVerificationSchema,
+  DEFAULT_BLENDER_LOD0_MAX_TRIS,
   DEFAULT_BLENDER_MAX_OUTPUT_BYTES,
+  DEFAULT_BLENDER_WALL_CLOCK_SEC,
+  MAX_BLENDER_WALL_CLOCK_SEC,
   canRunBlenderJobMode,
   canonicalJson,
   computeBlenderJobKeyPayload,
@@ -97,8 +100,9 @@ describe("blender-production protocol contracts", () => {
 
   it("applies defaults and monotonic LOD checks in BlenderLodTargetsSchema", () => {
     const defaults = BlenderLodTargetsSchema.parse({});
+    expect(DEFAULT_BLENDER_LOD0_MAX_TRIS).toBe(100_000);
     expect(defaults).toEqual({
-      lod0MaxTris: 120_000,
+      lod0MaxTris: 100_000,
       lod1MaxTris: 35_000,
       lod2MaxTris: 10_000,
       preserveArticulatedNodes: true,
@@ -124,7 +128,9 @@ describe("blender-production protocol contracts", () => {
       recipeParams: { wheelbaseMeters: 2.74, spoilerStyle: "gt-wing" },
       preserveNodes: ["wheel_fl", "wheel_fr", "wheel_rl", "wheel_rr"],
     });
-    expect(libraryOrder.wallClockLimitSec).toBe(180);
+    expect(DEFAULT_BLENDER_WALL_CLOCK_SEC).toBe(600);
+    expect(MAX_BLENDER_WALL_CLOCK_SEC).toBe(600);
+    expect(libraryOrder.wallClockLimitSec).toBe(600);
     expect(libraryOrder.maxOutputBytes).toBe(DEFAULT_BLENDER_MAX_OUTPUT_BYTES);
     expect(libraryOrder.offlineOnly).toBe(true);
 
@@ -174,6 +180,9 @@ describe("blender-production protocol contracts", () => {
     ).toBe(false);
 
     // wallClockLimitSec bounds (30..600)
+    expect(
+      BlenderAssetJobOrderSchema.safeParse({ ...libraryOrder, wallClockLimitSec: 600 }).success,
+    ).toBe(true);
     expect(
       BlenderAssetJobOrderSchema.safeParse({ ...libraryOrder, wallClockLimitSec: 15 }).success,
     ).toBe(false);

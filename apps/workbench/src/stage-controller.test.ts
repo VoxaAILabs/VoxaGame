@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { SingleStageController } from "./stage-controller.js";
+import {
+  DEFAULT_CANDIDATE_FRAME_READY_TIMEOUT_MS,
+  SingleStageController,
+} from "./stage-controller.js";
 import type { PreviewSessionInfo } from "./types.js";
 
 const TINY_PNG_DATA_URL =
@@ -613,6 +616,61 @@ describe("SingleStageController deferred candidate/draft swap lifecycle", () => 
       );
     } finally {
       stage.dispose();
+    }
+  });
+
+  it("Y3: relaxes default candidate first-frame ready timeout from 9_000 ms to 20_000 ms", async () => {
+    expect(DEFAULT_CANDIDATE_FRAME_READY_TIMEOUT_MS).toBe(20_000);
+    vi.useFakeTimers();
+    const stage = new SingleStageController();
+    const harness = createFakeIframeHarness(fakeWindow);
+    const verifiedV1 = makePreview({
+      revision: 1,
+      baseUrl: "http://127.0.0.1:4120",
+      origin: "http://127.0.0.1:4120",
+      artifactDigestHex: "1".repeat(64),
+      bridgeNonce: "nonce-v1",
+    });
+    const slowCandidate = makePreview({
+      isDraft: true,
+      candidateId: "cand-slow",
+      baseUrl: "http://127.0.0.1:4121",
+      origin: "http://127.0.0.1:4121",
+      artifactDigestHex: "2".repeat(64),
+      bridgeNonce: "nonce-slow",
+    });
+    try {
+      await stage.mount(harness.frame, { preview: verifiedV1, enableBridge: false });
+      let rejectedMessage: string | null = null;
+      const pending = stage.mount(harness.frame, {
+        preview: slowCandidate,
+        enableBridge: false,
+        candidateSwap: {
+          canLeaveCurrentFrame: () => true,
+          canRestore: () => false,
+          requireFreezeFrame: false,
+          settle: async () => true,
+        },
+      }).then(
+        () => null,
+        (err: Error) => {
+          rejectedMessage = err.message;
+        },
+      );
+
+      // Past old 9_000 ms timeout and just before 20_000 ms -> still waiting cleanly
+      await vi.advanceTimersByTimeAsync(9_000);
+      expect(rejectedMessage).toBeNull();
+      await vi.advanceTimersByTimeAsync(10_999);
+      expect(rejectedMessage).toBeNull();
+
+      // At 20_000 ms -> rejects with candidate frame timeout
+      await vi.advanceTimersByTimeAsync(1);
+      await pending;
+      expect(rejectedMessage).toBe("Candidate did not draw a ready frame");
+    } finally {
+      stage.dispose();
+      vi.useRealTimers();
     }
   });
 });

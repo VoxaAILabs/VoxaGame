@@ -2632,4 +2632,235 @@ describe("Wave 1B — visual-review-v2 Honest Gate (No Fake-100 Visual Ship, No 
     expect(deadAudio.playabilityStatus).toBe("failed");
     expect(deadAudio.promotable).toBe(false);
   });
+
+  it("Y16: tolerates software WebGL fallback with diagnostic warning in standard verification while hard-blocking explicit requireHardware3d / WebGPU acceptance", () => {
+    const rich1 = makeRichScenePng(0);
+    const rich2 = makeRichScenePng(10);
+    const swGpuRenderer = "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero)), SwiftShader)";
+    const swWebglEnv: RuntimeEnvironmentInfo = {
+      ...hwEnv[0]!,
+      gpuBackend: "ANGLE SwiftShader",
+      gpuRenderer: swGpuRenderer,
+      renderMode: "software",
+      gameplayCanvasBackend: "webgl2",
+    };
+    const baseRun: ViewportQuality = {
+      viewport: "desktop",
+      frames: { ...pair, playingPng: rich1, actionPng: rich2 },
+      runtime: { ...BASE_RUNTIME, rendererBackend: "webgl2", renderMode: "software", gpuRenderer: swGpuRenderer },
+    };
+
+    // 1. Standard verification (no requireHardware3D / requireHardware3d flag): software WebGL fallback records clear diagnostic warning without vetoing playability.
+    const standardProfile: PlaytestProfile = { ...v2Profile };
+    delete standardProfile.requireHardware3D;
+    const standardEvidence = finalizeGatedEvidence({
+      evidenceId: "ev-y16-sw-standard",
+      artifactDigestHex: DIGEST,
+      suiteVersion: "1.1.0",
+      profile: standardProfile,
+      seed: 42,
+      startSceneId: "main",
+      environments: [swWebglEnv],
+      assertions: passingAssertions,
+      contactSheetPaths: ["frames/02-desktop-playing.png", "frames/03-desktop-action.png"],
+      tracePath: "trace.json",
+      consoleErrors: [],
+      waivedConsoleErrors: [],
+      pageErrors: [],
+      allViewportsDetectedHook: true,
+      durationMs: 700,
+      qualityRuns: [baseRun],
+    });
+    expect(standardEvidence.playabilityStatus).toBe("verified");
+    expect(standardEvidence.promotable).toBe(true);
+    const backendCheck = standardEvidence.qualityAssessment?.checks.find((c) => c.id === "runtime_backend_verified");
+    expect(backendCheck).toMatchObject({ required: false, passed: true, score: 0 });
+    expect(backendCheck?.detail).toContain("software_webgl_fallback");
+    expect(backendCheck?.detail).toContain("SwiftShader");
+
+    // Direct evaluateDeliverableQuality also accepts software WebGL fallback in standard mode.
+    const standardDeliverable = evaluateDeliverableQuality({
+      artifactDigestHex: DIGEST,
+      suiteVersion: "1.1.0",
+      archetypeId: "custom-3d-runtime",
+      frames: { ...pair, playingPng: rich1, actionPng: rich2 },
+      runtime: {
+        ...BASE_RUNTIME,
+        rendererBackend: "webgl2",
+        renderMode: "software",
+        gpuRenderer: "ANGLE (SwiftShader)",
+      },
+    });
+    expect(standardDeliverable.tier).toBe("deliverable");
+    expect(standardDeliverable.rejectionReasons).toEqual([]);
+    expect(standardDeliverable.checks.find((c) => c.id === "runtime_backend_verified")?.detail).toContain("software_webgl_fallback");
+
+    // 2. Explicit requireHardware3d: true strictly hard-blocks software WebGL fallback.
+    const strictHw = evaluateDeliverableQuality({
+      artifactDigestHex: DIGEST,
+      suiteVersion: "1.1.0",
+      archetypeId: "custom-3d-runtime",
+      requireHardware3d: true,
+      frames: { ...pair, playingPng: rich1, actionPng: rich2 },
+      runtime: {
+        ...BASE_RUNTIME,
+        rendererBackend: "webgl2",
+        renderMode: "software",
+        gpuRenderer: "ANGLE (SwiftShader)",
+      },
+    });
+    expect(strictHw.tier).toBe("graybox_rejected");
+    expect(strictHw.rejectionReasons.some((r) => r.startsWith("runtime_backend_verified:"))).toBe(true);
+
+    // 3. Explicit WebGPU hard acceptance (requireWebGpu: true OR explicit prompt demand) blocks software WebGL and non-WebGPU hardware WebGL2, while passing hardware WebGPU.
+    const strictWebgpuOnSw = evaluateDeliverableQuality({
+      artifactDigestHex: DIGEST,
+      suiteVersion: "1.1.0",
+      archetypeId: "custom-3d-runtime",
+      prompt: "必须启用 WebGPU 硬验收",
+      frames: { ...pair, playingPng: rich1, actionPng: rich2 },
+      runtime: {
+        ...BASE_RUNTIME,
+        rendererBackend: "webgl2",
+        renderMode: "software",
+        gpuRenderer: "ANGLE (SwiftShader)",
+      },
+    });
+    expect(strictWebgpuOnSw.tier).toBe("graybox_rejected");
+    expect(strictWebgpuOnSw.rejectionReasons.some((r) => r.startsWith("runtime_backend_verified:"))).toBe(true);
+
+    const strictWebgpuOnWebgl2 = evaluateDeliverableQuality({
+      artifactDigestHex: DIGEST,
+      suiteVersion: "1.1.0",
+      archetypeId: "custom-3d-runtime",
+      requireWebGpu: true,
+      frames: { ...pair, playingPng: rich1, actionPng: rich2 },
+      runtime: { ...BASE_RUNTIME, rendererBackend: "webgl2", renderMode: "hardware", gpuRenderer: "Apple M5 Pro" },
+    });
+    expect(strictWebgpuOnWebgl2.tier).toBe("graybox_rejected");
+
+    const strictWebgpuPass = evaluateDeliverableQuality({
+      artifactDigestHex: DIGEST,
+      suiteVersion: "1.1.0",
+      archetypeId: "custom-3d-runtime",
+      requireWebGpu: true,
+      frames: { ...pair, playingPng: rich1, actionPng: rich2 },
+      runtime: { ...BASE_RUNTIME, rendererBackend: "webgpu", renderMode: "hardware", gpuRenderer: "Apple M5 Pro" },
+    });
+    expect(strictWebgpuPass.tier).toBe("deliverable");
+  });
+
+  it("Y16: exempts silent/no-audio games (requireAudioResponse=false or silent/no-audio declarations) without false audio gate failures", () => {
+    const rich1 = makeRichScenePng(0);
+    const rich2 = makeRichScenePng(10);
+    const silentRuntime = {
+      rendererBackend: "webgl2",
+      renderMode: "hardware",
+      gpuRenderer: "Apple M5 Pro",
+      degraded: false,
+      audioMuted: true,
+      audioUnlocked: false,
+      audioContextState: "suspended",
+      audioCueCount: 0,
+      audioPeakDelta: 0,
+      hostAudioVerified: false,
+      hostAudioDiscrepancy: "silent output",
+    };
+
+    // 1. requireAudioResponse === false never fails audio_responsiveness or host_audio_matches_report.
+    const exemptProfile: PlaytestProfile = {
+      ...v2Profile,
+      requireAudioResponse: false,
+    };
+    const exemptEvidence = finalizeGatedEvidence({
+      evidenceId: "ev-y16-silent-flag",
+      artifactDigestHex: DIGEST,
+      suiteVersion: "1.1.0",
+      profile: exemptProfile,
+      seed: 42,
+      startSceneId: "main",
+      environments: hwEnv,
+      assertions: passingAssertions,
+      contactSheetPaths: ["frames/02-desktop-playing.png", "frames/03-desktop-action.png"],
+      tracePath: "trace.json",
+      consoleErrors: [],
+      waivedConsoleErrors: [],
+      pageErrors: [],
+      allViewportsDetectedHook: true,
+      durationMs: 650,
+      qualityRuns: [{ viewport: "desktop", frames: { ...pair, playingPng: rich1, actionPng: rich2 }, runtime: silentRuntime }],
+    });
+    expect(exemptEvidence.playabilityStatus).toBe("verified");
+    expect(exemptEvidence.promotable).toBe(true);
+    expect(exemptEvidence.assertions.some((a) => a.id === "host_audio_matches_report")).toBe(false);
+    const audioCheckFlag = exemptEvidence.qualityAssessment?.checks.find((c) => c.id === "audio_responsiveness");
+    expect(audioCheckFlag).toMatchObject({ required: false, passed: true });
+    expect(audioCheckFlag?.detail).toContain("requireAudioResponse=false");
+
+    // 2. Explicit silent / no-audio-track configuration declarations also exempt cleanly when requireAudioResponse is unset.
+    for (const override of [
+      { audioMode: "silent" as const },
+      { silentGame: true },
+      { hasAudioTrack: false },
+      { audioTrackCount: 0 },
+      { prompt: "纯静音极简益智解谜游戏" },
+    ]) {
+      const res = evaluateDeliverableQuality({
+        artifactDigestHex: DIGEST,
+        suiteVersion: "1.1.0",
+        archetypeId: "custom-2d-runtime",
+        requireHardwareBackend: false,
+        ...override,
+        frames: { ...pair, playingPng: rich1, actionPng: rich2 },
+        runtime: { rendererBackend: "canvas2d", degraded: false },
+      });
+      expect(res.tier).toBe("deliverable");
+      expect(res.rejectionReasons).toEqual([]);
+      expect(res.checks.find((c) => c.id === "audio_responsiveness")).toMatchObject({ required: false, passed: true });
+    }
+
+    // 3. Runtime-declared silent/no-audio-track game passes finalizeGatedEvidence when profile does not force requireAudioResponse=true.
+    const defaultAudioProfile: PlaytestProfile = { ...v2Profile };
+    delete defaultAudioProfile.requireAudioResponse;
+    const runtimeSilentEvidence = finalizeGatedEvidence({
+      evidenceId: "ev-y16-runtime-silent",
+      artifactDigestHex: DIGEST,
+      suiteVersion: "1.1.0",
+      profile: defaultAudioProfile,
+      seed: 42,
+      startSceneId: "main",
+      environments: hwEnv,
+      assertions: passingAssertions,
+      contactSheetPaths: ["frames/02-desktop-playing.png", "frames/03-desktop-action.png"],
+      tracePath: "trace.json",
+      consoleErrors: [],
+      waivedConsoleErrors: [],
+      pageErrors: [],
+      allViewportsDetectedHook: true,
+      durationMs: 650,
+      qualityRuns: [
+        {
+          viewport: "desktop",
+          frames: { ...pair, playingPng: rich1, actionPng: rich2 },
+          runtime: { ...silentRuntime, audioMode: "no-audio", hasAudioTrack: false },
+        },
+      ],
+    });
+    expect(runtimeSilentEvidence.playabilityStatus).toBe("verified");
+    expect(runtimeSilentEvidence.promotable).toBe(true);
+    expect(runtimeSilentEvidence.assertions.some((a) => a.id === "host_audio_matches_report")).toBe(false);
+
+    // 4. Negative control: explicit requireAudioResponse: true STILL rejects a silent/muted runtime even if it self-declares silentGame.
+    const forcedAudio = evaluateDeliverableQuality({
+      artifactDigestHex: DIGEST,
+      suiteVersion: "1.1.0",
+      archetypeId: "custom-2d-runtime",
+      requireHardwareBackend: false,
+      requireAudioResponse: true,
+      frames: { ...pair, playingPng: rich1, actionPng: rich2 },
+      runtime: { ...silentRuntime, rendererBackend: "canvas2d", silentGame: true },
+    });
+    expect(forcedAudio.tier).not.toBe("deliverable");
+    expect(forcedAudio.rejectionReasons.some((r) => r.startsWith("audio_responsiveness:"))).toBe(true);
+  });
 });

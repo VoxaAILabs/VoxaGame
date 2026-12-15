@@ -388,37 +388,50 @@ describe("Item 121 · Voxa3D cloud auto-rigging, animation, remesh & fallback", 
     });
   });
 
-  it("supports custom natural-language prompt animations, clip naming, and 5-clip cost cap protection", async () => {
-    // 1. Schema rejects > 5 animationPrompts upfront
+  it("supports custom natural-language prompt animations, clip naming, and 10-clip cost cap protection", async () => {
+    // 1. Schema accepts up to 10 animationPrompts and rejects > 10 upfront
+    expect(
+      Model3dGenerationRequestSchema.parse({
+        idempotencyKey: "k-ten",
+        prompt: "hero",
+        rig: true,
+        animationPrompts: Array.from({ length: 10 }, (_, idx) => ({
+          clipName: `clip_${idx + 1}`,
+          prompt: `action ${idx + 1}`,
+        })),
+      }).animationPrompts,
+    ).toHaveLength(10);
+
     expect(() =>
       Model3dGenerationRequestSchema.parse({
         idempotencyKey: "k-over",
         prompt: "hero",
         rig: true,
-        animationPrompts: [
-          { clipName: "a", prompt: "one" },
-          { clipName: "b", prompt: "two" },
-          { clipName: "c", prompt: "three" },
-          { clipName: "d", prompt: "four" },
-          { clipName: "e", prompt: "five" },
-          { clipName: "f", prompt: "six" },
-        ],
+        animationPrompts: Array.from({ length: 11 }, (_, idx) => ({
+          clipName: `clip_${idx + 1}`,
+          prompt: `action ${idx + 1}`,
+        })),
       }),
     ).toThrow();
 
-    // 2. Plan caps > 5 animationActions to 5 clips with warning
+    // 2. Plan caps > 10 animationActions to 10 clips with warning
     const capped = resolveVoxaRequestedAnimations({
       animationActions: {
         idle: "idle",
         move: "walk",
         run: "run",
+        wave: "wave",
+        combat: "combat_idle",
         light: "prompt:rapid horizontal sword slash",
         heavy: "prompt:leaping overhead slam",
+        block: "prompt:raise shield defensively",
+        dodge: "prompt:quick lateral dodge roll",
+        victory: "prompt:raise weapon in celebration",
         special: "prompt:spinning whirlwind slash",
       },
     });
-    expect(capped.plan?.uniqueActions).toHaveLength(5);
-    expect(capped.plan?.warning).toMatch(/capped at 5 clips.*special/);
+    expect(capped.plan?.uniqueActions).toHaveLength(10);
+    expect(capped.plan?.warning).toMatch(/capped at 10 clips.*special/);
 
     // 3. End-to-end natural-language prompt submission to animate_model
     const fx = await getRealHumanoidFixtures();

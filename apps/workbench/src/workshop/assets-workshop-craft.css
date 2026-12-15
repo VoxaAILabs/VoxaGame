@@ -64,6 +64,20 @@
   padding: 0 4px 4px;
 }
 
+/* Let the shell size the shelf. Only the middle track may scroll or shrink. */
+.studio3d-shelf {
+  display: grid;
+  height: auto;
+  align-self: stretch;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr);
+  padding-bottom: max(16px, env(safe-area-inset-bottom));
+}
+
+.studio3d-shelf-list > .studio3d-shelf-item {
+  flex: none;
+}
+
 .studio3d-shelf-title,
 .audio-studio-shelf-title,
 .vfx-shelf-title {
@@ -180,6 +194,11 @@
   .vfx-shelf {
     border-right: 0;
     border-bottom: 1px solid var(--pm-line, rgba(255, 255, 255, 0.08));
+  }
+
+  .studio3d-shelf .studio3d-shelf-foot {
+    flex-direction: row;
+    align-items: center;
   }
 }
 

@@ -7,7 +7,9 @@
 export type Studio3dPopoverId =
   | "studio3d-ref-popover"
   | "studio3d-task-id-popover"
-  | "studio3d-import-popover";
+  | "studio3d-import-popover"
+  | "studio3d-engine-popover"
+  | "studio3d-local3d-params-popover";
 
 interface PopoverEntry {
   readonly popoverId: Studio3dPopoverId;

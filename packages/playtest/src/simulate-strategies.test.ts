@@ -5,10 +5,12 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { BuiltArtifact, GameSnapshot } from "@pressmake/protocol";
 import { normalizeAndHashManifest, sha256Hex } from "@pressmake/protocol/node";
 import {
+  DEFAULT_DURATION_MS_PER_SEED,
   computeFirstFeedbackTick,
   didIdleDegradeOrFail,
   doesStrategyOutperformBaseline,
   evaluateMultiStrategyBalance,
+  resolveDurationMsPerSeed,
   runMultiSeedSimulation,
 } from "./simulate.js";
 
@@ -287,4 +289,17 @@ describe("multi-strategy simulation & rhythm/balance diagnostics", () => {
     expect(autoWinReport.balance?.idleDegradedOrFailed).toBe(false);
     expect(autoWinReport.balance?.referenceOutperformsIdle).toBe(false);
   }, 60_000);
+
+  it("Y17: defaults multi-seed simulation duration to 1500ms per seed while honoring shorter caller overrides and bounds", () => {
+    expect(DEFAULT_DURATION_MS_PER_SEED).toBe(1_500);
+    expect(resolveDurationMsPerSeed()).toBe(1_500);
+    expect(resolveDurationMsPerSeed(undefined)).toBe(1_500);
+    expect(resolveDurationMsPerSeed(Number.NaN)).toBe(1_500);
+    // Callers and fast unit tests can still pass shorter values (>= 200ms).
+    expect(resolveDurationMsPerSeed(350)).toBe(350);
+    expect(resolveDurationMsPerSeed(450)).toBe(450);
+    // Bounds [200, 15_000] remain enforced.
+    expect(resolveDurationMsPerSeed(50)).toBe(200);
+    expect(resolveDurationMsPerSeed(30_000)).toBe(15_000);
+  });
 });

@@ -12,6 +12,7 @@ import {
   IncrementalModuleCompiler,
   LiveBehaviorModuleHost,
 } from "./incremental-module-compiler.js";
+import { ISOLATED_BEHAVIOR_MODULE_MEMORY_LIMIT_BYTES } from "./isolated-behavior-module.js";
 
 const MODULE_ID = "game.circuit.drift-combo";
 const SOURCE_PATH = "src/modules/drift-combo.ts";
@@ -663,5 +664,55 @@ describe("IncrementalModuleCompiler — Phase 2B content-addressed incremental c
     expect(sessionPoisonedSwap.activeVersionPreserved).toBe(true);
     expect(sessionPoisonedSwap.requiresFullValidation).toBe(true);
     expect(sessionPoisonedSwap.verificationPolicy.opaqueModuleIds).toContain("game.opaque.helper");
+  });
+
+  it("Y14: relaxes QuickJS behavior module memoryLimit from 8 MiB to 32 MiB while still bounding runaway allocations", async () => {
+    expect(ISOLATED_BEHAVIOR_MODULE_MEMORY_LIMIT_BYTES).toBe(32 * 1024 * 1024);
+
+    const compiler = new IncrementalModuleCompiler();
+    const host = new LiveBehaviorModuleHost();
+
+    // 12 MiB allocation exceeds the old 8 MiB cap and now succeeds cleanly under 32 MiB
+    const alloc12MiBSource = `
+      export function createBehaviorModule() {
+        return {
+          init() {
+            const buf = new Uint8Array(12 * 1024 * 1024);
+            buf[0] = 42;
+            buf[buf.length - 1] = 7;
+            return { tick: 0, size: buf.byteLength, check: buf[0] + buf[buf.length - 1] };
+          },
+          step(state: any) { return { state: { ...state, tick: state.tick + 1 }, events: [] }; },
+          snapshot(state: any) { return { moduleId: "${MODULE_ID}", schemaVersion: 1, tick: state.tick, data: state }; },
+          restore(snap: any) { return snap.data; },
+          migrate(oldSnap: any) { return oldSnap.data; },
+          present() {},
+        };
+      }
+    `;
+    const okRes = await compiler.compileAndHotSwap(host, inputFor(alloc12MiBSource));
+    expect(okRes.outcome, JSON.stringify(okRes.diagnostics)).toBe("deferred_next_restart");
+    host.restartNextRun();
+    expect(host.getActiveState(MODULE_ID)).toEqual({ tick: 0, size: 12 * 1024 * 1024, check: 49 });
+
+    // 40 MiB allocation still exceeds the 32 MiB cap and is rejected safely during live migration
+    const alloc40MiBSource = `
+      export function createBehaviorModule() {
+        return {
+          init() { return { tick: 0 }; },
+          step(state: any) { return { state, events: [] }; },
+          snapshot(state: any) { return { moduleId: "${MODULE_ID}", schemaVersion: 1, tick: state.tick, data: state }; },
+          restore(snap: any) { return snap.data; },
+          migrate(oldSnap: any) {
+            const oom = new Uint8Array(40 * 1024 * 1024);
+            return { ...oldSnap.data, size: oom.byteLength };
+          },
+          present() {},
+        };
+      }
+    `;
+    const overRes = await compiler.compileAndHotSwap(host, inputFor(alloc40MiBSource));
+    expect(overRes.outcome).toBe("rejected_preserved_active");
+    expect(host.getActiveState(MODULE_ID)).toEqual({ tick: 0, size: 12 * 1024 * 1024, check: 49 });
   });
 });

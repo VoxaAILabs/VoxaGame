@@ -1,8 +1,13 @@
 import { buildFourWheelGlb, buildRealisticF1ArticulatedGlb } from "./vehicle-glb.fixture.js";
 import { NodeIO } from "@gltf-transform/core";
 import { buildAnimatedSkinnedHumanoidGlb, buildSkinnedHumanoidGlb, buildVoxa52BoneHumanoidGlb } from "./humanoid-glb.fixture.js";
+import { buildStaticHumanoidGlb } from "./humanoid-rig/test-fixtures.js";
 import { expect, it } from "vitest";
-import { assessGlbRuntimeIntake, resolveActorPipelineBudget } from "./glb-runtime-intake.js";
+import {
+  GLB_RUNTIME_MAX_BYTES,
+  assessGlbRuntimeIntake,
+  resolveActorPipelineBudget,
+} from "./glb-runtime-intake.js";
 import { buildMinimalValidGlb, readGlbDocument } from "./glb.js";
 
 it("classifies the same GLB by intended use rather than equating a successful download with a rig", () => {
@@ -178,13 +183,14 @@ it("resolves unified 50K standard / 100K hero / 2K texture budgets without overr
     budgetTier: "hero",
     outputPath: "assets/models/f1_car.glb",
   });
+  expect(GLB_RUNTIME_MAX_BYTES).toBe(24 * 1024 * 1024);
   expect(heroVehicle).toMatchObject({
     role: "vehicle_prop",
     budgetTier: "hero",
     assetTier: "hero",
     maxTriangles: 100_000,
     maxTextureDimension: 2048,
-    maxBytes: 12 * 1024 * 1024,
+    maxBytes: 24 * 1024 * 1024,
     draco: true,
     textureEncoding: "preserve",
   });
@@ -199,7 +205,7 @@ it("resolves unified 50K standard / 100K hero / 2K texture budgets without overr
     assetTier: "standard",
     maxTriangles: 50_000,
     maxTextureDimension: 2048,
-    maxBytes: 8 * 1024 * 1024,
+    maxBytes: 16 * 1024 * 1024,
     draco: true,
   });
 
@@ -233,7 +239,7 @@ it("resolves unified 50K standard / 100K hero / 2K texture budgets without overr
   expect(intakeHeroOk.status).toBe("eligible-for-scene-review");
   expect(intakeHeroOk.budget).toEqual({
     triangles: 100_000,
-    bytes: 12 * 1024 * 1024,
+    bytes: 24 * 1024 * 1024,
     maxTextureDimension: 2048,
   });
 
@@ -278,5 +284,46 @@ it("admits valid Voxa3D 52-bone (`bone_0..bone_51`) animated humanoids with cove
       hasUsableHumanoidRig: false,
       mappedHumanoidCoverage: 0,
     },
+  });
+});
+
+it("admits valid unrigged static T-pose characters under static-humanoid/static-character while keeping animated-humanoid strict", async () => {
+  const staticTPose = await buildStaticHumanoidGlb({ variant: "t-pose", targetTriangles: 1_800 });
+
+  for (const profile of ["static-humanoid", "static-character"] as const) {
+    const admitted = assessGlbRuntimeIntake(staticTPose, { profile, budgetTier: "hero" });
+    expect(admitted).toMatchObject({
+      profile: "static",
+      status: "eligible-for-scene-review",
+      issues: [],
+      actual: {
+        hasUsableHumanoidRig: false,
+        animationReadiness: "static",
+      },
+      budget: {
+        triangles: 100_000,
+        bytes: 24 * 1024 * 1024,
+        maxTextureDimension: 2048,
+      },
+      sceneReviewRequired: true,
+    });
+  }
+
+  // Budget and geometry checks still strictly apply to static character profiles
+  const overBudget = assessGlbRuntimeIntake(staticTPose, {
+    profile: "static-humanoid",
+    maxTriangles: 100,
+    maxBytes: 64,
+  });
+  expect(overBudget.status).toBe("source-only");
+  expect(overBudget.issues).toEqual(expect.arrayContaining(["triangle-budget", "byte-budget"]));
+
+  // Runtime animated-humanoid check remains completely unrelaxed
+  const strictAnimated = assessGlbRuntimeIntake(staticTPose, { profile: "animated-humanoid" });
+  expect(strictAnimated).toMatchObject({
+    profile: "animated-humanoid",
+    status: "source-only",
+    issues: ["missing-humanoid-rig"],
+    actual: { hasUsableHumanoidRig: false, animationReadiness: "static" },
   });
 });

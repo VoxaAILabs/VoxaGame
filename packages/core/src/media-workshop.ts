@@ -4,6 +4,7 @@ import {
   MAX_PIXEL_ART_TARGET_DIMENSION,
   MAX_MEDIA_FILE_BYTES,
   MAX_MODEL3D_FILE_BYTES,
+  MAX_REFERENCE_IMAGE_RAW_BYTES,
   assertSafeRelativePosixPath,
   assertTrackedSourcePath,
   type AudioPresetId,
@@ -34,7 +35,7 @@ export interface MinimalWorkspaceOps {
 
 const PNG_SIG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const MAX_IMAGE_DIM = 4096;
-const MAX_IMAGE_PIXELS = 4 * 1024 * 1024;
+const MAX_IMAGE_PIXELS = 24 * 1024 * 1024;
 const MEDIA_FILE_LIMIT = { maxFileBytes: MAX_MEDIA_FILE_BYTES };
 
 export interface DecodedRgbaImage {
@@ -906,7 +907,7 @@ export function decodeImageRgba(bytes: Uint8Array): DecodedRgbaImage {
       useTArray: true,
       formatAsRGBA: true,
       maxResolutionInMP: 64,
-      maxMemoryUsageInMB: 64,
+      maxMemoryUsageInMB: 256,
     });
     assertImageDimensions(decoded.width, decoded.height);
     const expectedBytes = decoded.width * decoded.height * 4;
@@ -2591,20 +2592,35 @@ export function derivePbrMapsRgba(img: DecodedRgbaImage, opts: DerivePbrOptions 
   };
 }
 
-export function downscalePngDataUrlForAi(dataUrl: string, maxLongEdge = 640): string {
+export function downscalePngDataUrlForAi(
+  dataUrl: string,
+  maxLongEdge = 640,
+  maxOutputBytes = MAX_REFERENCE_IMAGE_RAW_BYTES,
+): string {
   const m = /^data:image\/(?:png|jpeg|jpg|webp);base64,([A-Za-z0-9+/=\s]+)$/i.exec(dataUrl.trim());
   if (!m) return dataUrl;
   try {
     const raw = Buffer.from(m[1]!, "base64");
     const decoded = decodeImageRgba(raw);
     const longest = Math.max(decoded.width, decoded.height);
-    if (longest <= maxLongEdge) return dataUrl;
-    const scale = maxLongEdge / longest;
-    const targetW = Math.max(1, Math.round(decoded.width * scale));
-    const targetH = Math.max(1, Math.round(decoded.height * scale));
-    const resized = resizeRgba(decoded, targetW, targetH, "bilinear");
-    const encoded = encodePngRgba(resized);
-    if (encoded.byteLength >= raw.byteLength) return dataUrl;
+    if (longest <= maxLongEdge && raw.byteLength <= maxOutputBytes) return dataUrl;
+    let currentEdge = Math.min(longest, maxLongEdge);
+    let encoded: Buffer | null = null;
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      const scale = currentEdge / longest;
+      const targetW = Math.max(1, Math.round(decoded.width * scale));
+      const targetH = Math.max(1, Math.round(decoded.height * scale));
+      const resized =
+        targetW === decoded.width && targetH === decoded.height
+          ? decoded
+          : resizeRgba(decoded, targetW, targetH, "bilinear");
+      encoded = encodePngRgba(resized);
+      if (encoded.byteLength <= maxOutputBytes) break;
+      if (currentEdge <= 256) break;
+      currentEdge = Math.max(256, Math.round(currentEdge * 0.75));
+    }
+    if (!encoded) return dataUrl;
+    if (raw.byteLength <= maxOutputBytes && encoded.byteLength >= raw.byteLength) return dataUrl;
     return `data:image/png;base64,${encoded.toString("base64")}`;
   } catch {
     return dataUrl;

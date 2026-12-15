@@ -2,6 +2,7 @@ import type {
   ArtDirection,
   AudioPresetId,
   PlayableAdBudgetTier,
+  PlayableAdMode,
   ProjectSkillSummary,
 } from "@pressmake/protocol";
 import { tr } from "./i18n/runtime-locale.js";
@@ -263,10 +264,18 @@ export function refreshArtBibleDraft(current: ArtBibleDraft | null, latest: ArtB
   return latest;
 }
 
+export type ExportBudgetTargetMode = PlayableAdMode | "playable_ad" | "web";
+
+export const PLAYABLE_AD_GZIP_OK_BYTES = 2 * 1024 * 1024;
+export const PLAYABLE_AD_GZIP_WARN_BYTES = 5 * 1024 * 1024;
+export const WEB_EXPORT_GZIP_OK_BYTES = 25 * 1024 * 1024;
+export const WEB_EXPORT_GZIP_WARN_BYTES = 80 * 1024 * 1024;
+
 export function formatPlayableAdBudgetBadge(
   htmlBytes: number,
   gzipBytes: number,
-  tier: PlayableAdBudgetTier,
+  tier?: PlayableAdBudgetTier,
+  mode: ExportBudgetTargetMode = "standard",
 ): { labelZh: string; status: "ok" | "warn" | "over"; detailZh: string } {
   const formatSize = (bytes: number) => bytes < 1024 * 1024
     ? `${(bytes / 1024).toFixed(1)} KiB`
@@ -275,13 +284,28 @@ export function formatPlayableAdBudgetBadge(
     `原始 HTML ${formatSize(htmlBytes)} · gzip 估算 ${formatSize(gzipBytes)}`,
     `Raw HTML ${formatSize(htmlBytes)} · Est. gzip ${formatSize(gzipBytes)}`,
   );
-  if (tier === "ad_ready_2mb") {
-    return { labelZh: tr("gzip 估算 ≤ 2 MiB", "Est. gzip ≤ 2 MiB"), status: "ok", detailZh };
+  if (mode === "mraid" || mode === "playable_ad") {
+    const resolvedTier: PlayableAdBudgetTier = tier
+      ?? (gzipBytes <= PLAYABLE_AD_GZIP_OK_BYTES
+        ? "ad_ready_2mb"
+        : gzipBytes <= PLAYABLE_AD_GZIP_WARN_BYTES
+          ? "ad_ready_5mb"
+          : "web_only");
+    if (resolvedTier === "ad_ready_2mb") {
+      return { labelZh: tr("gzip 估算 ≤ 2 MiB", "Est. gzip ≤ 2 MiB"), status: "ok", detailZh };
+    }
+    if (resolvedTier === "ad_ready_5mb") {
+      return { labelZh: tr("gzip 估算介于 2–5 MiB", "Est. gzip 2–5 MiB"), status: "warn", detailZh };
+    }
+    return { labelZh: tr("gzip 估算 > 5 MiB", "Est. gzip > 5 MiB"), status: "over", detailZh };
   }
-  if (tier === "ad_ready_5mb") {
-    return { labelZh: tr("gzip 估算介于 2–5 MiB", "Est. gzip 2–5 MiB"), status: "warn", detailZh };
+  if (gzipBytes <= WEB_EXPORT_GZIP_OK_BYTES) {
+    return { labelZh: tr("gzip 估算 ≤ 25 MiB", "Est. gzip ≤ 25 MiB"), status: "ok", detailZh };
   }
-  return { labelZh: tr("gzip 估算 > 5 MiB", "Est. gzip > 5 MiB"), status: "over", detailZh };
+  if (gzipBytes <= WEB_EXPORT_GZIP_WARN_BYTES) {
+    return { labelZh: tr("gzip 估算介于 25–80 MiB", "Est. gzip 25–80 MiB"), status: "warn", detailZh };
+  }
+  return { labelZh: tr("gzip 估算 > 80 MiB", "Est. gzip > 80 MiB"), status: "over", detailZh };
 }
 
 export function validatePlayableCtaUrlInput(raw: string): { ok: true; url?: string } | { ok: false; error: string } {
@@ -563,6 +587,11 @@ export function formatStudio3dDisplayName(relPath: string, friendlyLabel?: strin
   const legacyLabel = LEGACY_3D_PROP_LABELS[legacyKey];
   if (legacyLabel) {
     return tr(legacyLabel[0], legacyLabel[1]);
+  }
+  const localMatch = /^local-([a-f0-9]{32})-v1$/i.exec(base);
+  if (localMatch) {
+    const shortId = localMatch[1]!.slice(0, 6);
+    return tr(`本地模型 · ${shortId}`, `Local Model · ${shortId}`);
   }
   return base.replace(/[_]+/g, " ").trim() || base;
 }

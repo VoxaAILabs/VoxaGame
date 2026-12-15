@@ -405,7 +405,8 @@ export async function runVerifiedAssetWriteOp<T>(
   req: Pick<ConvertBlendToGlbRequest, "projectId" | "projectSessionId" | "expectedRevision" | "expectedCasVersion" | "turnToken">,
   summary: string,
   stage: (workspaceDir: string, signal: AbortSignal) => Promise<T>,
-  verifyArtifact?: (result: T, artifact: BuiltArtifact) => void,
+  verifyArtifact?: (result: T, artifact: BuiltArtifact, sourceRev: string) => void,
+  operationId?: string,
 ): Promise<StudioAssetWriteResult<T>> {
   const ctx = host.requireProject();
   host.assertNotClosing(ctx);
@@ -444,7 +445,7 @@ export async function runVerifiedAssetWriteOp<T>(
       async restore() {},
     };
     const command = {
-      commandId: `studio-asset-${randomUUID()}`,
+      commandId: operationId ?? `studio-asset-${randomUUID()}`,
       projectId: req.projectId,
       expectedCasVersion: req.expectedCasVersion,
       workerEpoch: latest.pointers.workerEpoch,
@@ -455,9 +456,9 @@ export async function runVerifiedAssetWriteOp<T>(
     const kind = req.expectedRevision === 0 ? "create" : "edit";
     const result = await host.runOrchestratedTurn({
       ctx, kind, turnToken: req.turnToken, abortController, sessionOverride, maxAiRepairRounds: 0,
-      ...(verifyArtifact ? { verifyCandidateArtifact: (artifact: BuiltArtifact) => {
+      ...(verifyArtifact ? { verifyCandidateArtifact: (artifact: BuiltArtifact, sourceRev: string) => {
         if (assetResult === undefined) throw new Error("Missing staged asset evidence");
-        verifyArtifact(assetResult, artifact);
+        verifyArtifact(assetResult, artifact, sourceRev);
       } } : {}),
       command: kind === "create" ? { ...command, kind, expectedRevision: 0 }
         : { ...command, kind, expectedRevision: req.expectedRevision },

@@ -17,13 +17,13 @@ const CHUNK_TYPE_BIN = 0x004e4942; // "BIN\0"
 const MAX_GLB_VIEWER_BYTES = MAX_MODEL3D_FILE_BYTES;
 const MAX_GLB_DATA_URL_CHARS = 4 * Math.ceil(MAX_GLB_VIEWER_BYTES / 3) + 64;
 const MAX_GLB_VIEWER_JSON_BYTES = 1024 * 1024;
-const DEFAULT_MAX_TRIANGLES = 12_000;
+const DEFAULT_MAX_TRIANGLES = 120_000;
 const MAX_NODE_DEPTH = 32;
 const MAX_NODE_VISITS = 2_048;
 const MAX_PRIMITIVE_VISITS = 8_192;
-const MAX_TRANSFORMED_VERTICES = 120_000;
-const MAX_PROCESSED_INDICES = 120_000;
-const MAX_PROCESSED_TRIANGLES = 36_000;
+const MAX_TRANSFORMED_VERTICES = 360_000;
+const MAX_PROCESSED_INDICES = 360_000;
+const MAX_PROCESSED_TRIANGLES = 120_000;
 
 export class GlbViewerBudgetError extends Error {
   constructor(readonly resource: string, readonly limit: number) {
@@ -296,7 +296,13 @@ function faceNormal(a: Vec3, b: Vec3, c: Vec3): Vec3 {
   return [nx / len, ny / len, nz / len];
 }
 
-export { MAX_GLB_VIEWER_BYTES };
+export {
+  DEFAULT_MAX_TRIANGLES,
+  MAX_GLB_VIEWER_BYTES,
+  MAX_PROCESSED_INDICES,
+  MAX_PROCESSED_TRIANGLES,
+  MAX_TRANSFORMED_VERTICES,
+};
 
 /**
  * Decodes a base64 string into bytes in pure JS without using `fetch()`.
@@ -698,14 +704,12 @@ export function parseGlbTrianglesForViewer(
       }
       geometryByMesh.set(meshIndex, geometry);
     }
-    // Count every mesh instance even when they share binary accessors. No vertex
-    // or index data is read until all geometry has passed the aggregate budget.
+    // Count every mesh instance even when they share binary accessors. Larger meshes
+    // exceeding the CPU full-decode cap are deterministically stride-sampled below
+    // rather than aborting preview with a budget error.
     vertexCount += geometry.vertexCount;
     indexCount += geometry.indexCount;
     totalTriangles += geometry.triangleCount;
-    checkBudget("transformed vertices", vertexCount, MAX_TRANSFORMED_VERTICES);
-    checkBudget("decoded indices", indexCount, MAX_PROCESSED_INDICES);
-    checkBudget("processed triangles", totalTriangles, MAX_PROCESSED_TRIANGLES);
     instances.push({ geometry, worldMat });
   };
 
@@ -766,46 +770,112 @@ export function parseGlbTrianglesForViewer(
     if (p[2] > maxZ) maxZ = p[2];
   };
 
+  const samplingTriangleCap = Math.min(
+    maxTriangles,
+    Math.floor(MAX_TRANSFORMED_VERTICES / 3),
+    Math.floor(MAX_PROCESSED_INDICES / 3),
+  );
+  const needsSampling =
+    totalTriangles > samplingTriangleCap ||
+    vertexCount > MAX_TRANSFORMED_VERTICES ||
+    indexCount > MAX_PROCESSED_INDICES;
+  const sampleStride =
+    totalTriangles > samplingTriangleCap
+      ? Math.ceil(totalTriangles / samplingTriangleCap)
+      : 1;
+
+  let globalTriangleCursor = 0;
   for (const { geometry, worldMat } of instances) {
     for (const { positions, indices, triangleCount, material } of geometry.primitives) {
-      const transformed: Vec3[] = new Array(positions.count);
-      for (let i = 0; i < positions.count; i++) {
-        const offset = positions.offset + i * positions.stride;
-        const point = transformPoint(worldMat, [
-          binDv.getFloat32(offset, true),
-          binDv.getFloat32(offset + 4, true),
-          binDv.getFloat32(offset + 8, true),
-        ]);
-        if (!point.every(Number.isFinite)) throw new Error("GLB contains a non-finite transformed vertex");
-        transformed[i] = point;
-      }
-      const vertexAt = (i: number): Vec3 => {
-        if (!indices) return transformed[i]!;
-        const offset = indices.offset + i * indices.stride;
-        const index = indices.itemBytes === 1 ? binDv.getUint8(offset)
-          : indices.itemBytes === 2 ? binDv.getUint16(offset, true) : binDv.getUint32(offset, true);
-        const vertex = transformed[index];
-        if (!vertex) throw new Error("GLB triangle index is out of bounds");
-        return vertex;
-      };
       const { colorRgb, emissiveRgb } = resolveMaterialColors(material);
-      for (let t = 0; t < triangleCount; t++) {
-        const a = vertexAt(t * 3);
-        const b = vertexAt(t * 3 + 1);
-        const c = vertexAt(t * 3 + 2);
-        includePoint(a);
-        includePoint(b);
-        includePoint(c);
-        if (triangles.length < maxTriangles) {
-          triangles.push({
-            a,
-            b,
-            c,
-            normal: faceNormal(a, b, c),
-            colorRgb,
-            emissiveRgb,
-          });
+      if (!needsSampling) {
+        const transformed: Vec3[] = new Array(positions.count);
+        for (let i = 0; i < positions.count; i++) {
+          const offset = positions.offset + i * positions.stride;
+          const point = transformPoint(worldMat, [
+            binDv.getFloat32(offset, true),
+            binDv.getFloat32(offset + 4, true),
+            binDv.getFloat32(offset + 8, true),
+          ]);
+          if (!point.every(Number.isFinite)) throw new Error("GLB contains a non-finite transformed vertex");
+          transformed[i] = point;
         }
+        const vertexAt = (i: number): Vec3 => {
+          if (!indices) return transformed[i]!;
+          const offset = indices.offset + i * indices.stride;
+          const index = indices.itemBytes === 1 ? binDv.getUint8(offset)
+            : indices.itemBytes === 2 ? binDv.getUint16(offset, true) : binDv.getUint32(offset, true);
+          const vertex = transformed[index];
+          if (!vertex) throw new Error("GLB triangle index is out of bounds");
+          return vertex;
+        };
+        for (let t = 0; t < triangleCount; t++) {
+          const a = vertexAt(t * 3);
+          const b = vertexAt(t * 3 + 1);
+          const c = vertexAt(t * 3 + 2);
+          includePoint(a);
+          includePoint(b);
+          includePoint(c);
+          if (triangles.length < maxTriangles) {
+            triangles.push({
+              a,
+              b,
+              c,
+              normal: faceNormal(a, b, c),
+              colorRgb,
+              emissiveRgb,
+            });
+          }
+        }
+      } else {
+        // Deterministic stride sampling bounds CPU vertex/index work cleanly without
+        // throwing GlbViewerBudgetError on valid high-poly meshes.
+        const rem = globalTriangleCursor % sampleStride;
+        const firstLocal = rem === 0 ? 0 : sampleStride - rem;
+        if (firstLocal < triangleCount) {
+          const transformedCache = new Map<number, Vec3>();
+          const readVertexByPosIndex = (posIndex: number): Vec3 => {
+            if (posIndex < 0 || posIndex >= positions.count) {
+              throw new Error("GLB triangle index is out of bounds");
+            }
+            let point = transformedCache.get(posIndex);
+            if (!point) {
+              const offset = positions.offset + posIndex * positions.stride;
+              point = transformPoint(worldMat, [
+                binDv.getFloat32(offset, true),
+                binDv.getFloat32(offset + 4, true),
+                binDv.getFloat32(offset + 8, true),
+              ]);
+              if (!point.every(Number.isFinite)) throw new Error("GLB contains a non-finite transformed vertex");
+              transformedCache.set(posIndex, point);
+            }
+            return point;
+          };
+          const vertexAt = (i: number): Vec3 => {
+            if (!indices) return readVertexByPosIndex(i);
+            const offset = indices.offset + i * indices.stride;
+            const index = indices.itemBytes === 1 ? binDv.getUint8(offset)
+              : indices.itemBytes === 2 ? binDv.getUint16(offset, true) : binDv.getUint32(offset, true);
+            return readVertexByPosIndex(index);
+          };
+          for (let t = firstLocal; t < triangleCount && triangles.length < samplingTriangleCap; t += sampleStride) {
+            const a = vertexAt(t * 3);
+            const b = vertexAt(t * 3 + 1);
+            const c = vertexAt(t * 3 + 2);
+            includePoint(a);
+            includePoint(b);
+            includePoint(c);
+            triangles.push({
+              a,
+              b,
+              c,
+              normal: faceNormal(a, b, c),
+              colorRgb,
+              emissiveRgb,
+            });
+          }
+        }
+        globalTriangleCursor += triangleCount;
       }
     }
   }

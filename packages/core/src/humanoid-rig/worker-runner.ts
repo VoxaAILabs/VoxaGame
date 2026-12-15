@@ -23,10 +23,20 @@ import {
   type LocalRigReasonCode,
 } from "./types.js";
 
+export const DEFAULT_LOCAL_RIG_WORKER_TIMEOUT_MS = 60_000;
+export const MAX_LOCAL_RIG_WORKER_TIMEOUT_MS = 180_000;
+export const MIN_LOCAL_RIG_WORKER_TIMEOUT_MS = 1_000;
+
+export function resolveLocalRigWorkerTimeoutMs(timeoutMs?: number): number {
+  return timeoutMs !== undefined && Number.isFinite(timeoutMs)
+    ? Math.min(MAX_LOCAL_RIG_WORKER_TIMEOUT_MS, Math.max(MIN_LOCAL_RIG_WORKER_TIMEOUT_MS, timeoutMs))
+    : DEFAULT_LOCAL_RIG_WORKER_TIMEOUT_MS;
+}
+
 export interface RunRigInWorkerOptions extends Omit<LocalHumanoidRigOptions, "cancelFlag" | "onPhase"> {
   /** Optional explicit compiled worker script path (for packaged desktop or tests). */
   readonly workerEntryPath?: string;
-  /** Optional timeout in milliseconds (default 30_000 ms). */
+  /** Optional timeout in milliseconds (default 60_000 ms, max 180_000 ms). */
   readonly timeoutMs?: number;
   /** Optional generation tag for stale-job discarding. */
   readonly generationId?: number;
@@ -118,8 +128,7 @@ export async function runLocalHumanoidAutoRigInWorker(
   }
 
   const generationId = options.generationId ?? nextGenerationId++;
-  const timeoutMs = options.timeoutMs !== undefined && Number.isFinite(options.timeoutMs)
-    ? Math.min(120_000, Math.max(1_000, options.timeoutMs)) : 30_000;
+  const timeoutMs = resolveLocalRigWorkerTimeoutMs(options.timeoutMs);
   const cancelBuffer = new SharedArrayBuffer(4);
   const cancelFlag = new Int32Array(cancelBuffer);
 
