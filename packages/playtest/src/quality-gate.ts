@@ -134,6 +134,10 @@ export interface RuntimeQualitySignal {
   /** Verified by the host against the seeded idle run, never copied from a snapshot. */
   readonly surfaceFeedbackVerified?: boolean;
   readonly audioMuted?: boolean;
+  readonly audioMode?: "required" | "silent" | "none" | "no-audio";
+  readonly silentGame?: boolean;
+  readonly hasAudioTrack?: boolean;
+  readonly audioTrackCount?: number;
   readonly audioActiveCues?: number;
   readonly audioWindLevel?: number;
   readonly frameTimeP95Ms?: number;
@@ -192,7 +196,21 @@ export interface QualityGateInput extends SceneAuditCameraContext {
   readonly requiresAnimatedRig?: boolean;
   readonly requiresSurfaceTrails?: boolean;
   readonly requireHardwareBackend?: boolean;
+  /** Alias for `requireHardwareBackend` matching explicit hardware 3D hard-gate requests. */
+  readonly requireHardware3d?: boolean;
+  /** Alias matching `PlaytestProfile.requireHardware3D`. */
+  readonly requireHardware3D?: boolean;
+  /** Explicit WebGPU hard-acceptance gate (rejects software or non-WebGPU fallbacks). */
+  readonly requireWebGpu?: boolean;
   readonly requireAudioResponse?: boolean;
+  /** Explicit audio mode declaration (`"silent"` / `"none"` / `"no-audio"` exempts audio checks unless `requireAudioResponse: true`). */
+  readonly audioMode?: "required" | "silent" | "none" | "no-audio";
+  /** Explicit silent-game flag (exempts audio checks unless `requireAudioResponse: true`). */
+  readonly silentGame?: boolean;
+  /** Explicit audio-track flag (`false` exempts audio checks unless `requireAudioResponse: true`). */
+  readonly hasAudioTrack?: boolean;
+  /** Explicit audio-track count (`0` exempts audio checks unless `requireAudioResponse: true`). */
+  readonly audioTrackCount?: number;
   readonly requireTuningSensitivity?: boolean;
   readonly actorContact?: "grounded" | "mounted";
   readonly frames: GameplayFrames;
@@ -507,6 +525,48 @@ function slopeControls(skeletonId?: string): ControlProbe[] {
 
 type QualityContract = Omit<QualityGateInput, "artifactDigestHex" | "suiteVersion" | "frames" | "runtime" | "gameplayVerified">;
 
+const SILENT_AUDIO_MODE_RE = /^(?:silent|none|no[-_]?audio|muted[-_]?by[-_]?design)$/i;
+const NEGATED_SILENT_AUDIO_CUE = /(?:不要|别做|非|不是)静音|\b(?:not|non)[- ]?silent\b/i;
+const EXPLICIT_SILENT_AUDIO_CUE =
+  /纯静音|静音(?:游戏|模式|益智|玩法)|无(?:音效|音轨|声音|声道)|(?:无需|不需要|不要|不带)(?:音效|声音|音轨)|\bsilent\s+(?:game|mode|puzzle|minimal|experience|version)\b|\bno[- ]?(?:audio|sound|sfx|music|audio[- ]?tracks?)\b|\bwithout\s+(?:audio|sound|sfx|music)\b|\bmuted[- ]?(?:only|mode|by[- ]?design)\b/i;
+const EXPLICIT_WEBGPU_HARD_CUE =
+  /(?:必须|强制|严格|硬验收|要求|开启)[^，,。！？；\n]{0,16}\bwebgpu\b|\bwebgpu\b[^，,。！？；\n]{0,16}(?:硬验收|强校验|必须|强制|严格|required|strict|hardware|mandatory)|\b(?:require|enforce|strict|mandatory)\s+webgpu\b/i;
+const NEGATED_WEBGPU_HARD_CUE =
+  /(?:不强制|无需|不需要|不要)[^，,。！？；\n]{0,16}\bwebgpu\b|\b(?:no|not|without|optional)\s+webgpu\b/i;
+
+export function isSilentAudioDeclared(
+  source:
+    | {
+        readonly audioMode?: string | undefined;
+        readonly silentGame?: boolean | undefined;
+        readonly hasAudioTrack?: boolean | undefined;
+        readonly audioTrackCount?: number | undefined;
+      }
+    | undefined,
+): boolean {
+  if (!source) return false;
+  if (typeof source.audioMode === "string" && SILENT_AUDIO_MODE_RE.test(source.audioMode.trim())) {
+    return true;
+  }
+  if (source.silentGame === true || source.hasAudioTrack === false) return true;
+  if (typeof source.audioTrackCount === "number" && Number.isFinite(source.audioTrackCount) && source.audioTrackCount === 0) {
+    return true;
+  }
+  return false;
+}
+
+function hasExplicitSilentAudioCue(prompt?: string, artDirectionHint?: string): boolean {
+  const combined = [prompt, artDirectionHint].filter(Boolean).join("\n").trim();
+  if (!combined || NEGATED_SILENT_AUDIO_CUE.test(combined)) return false;
+  return EXPLICIT_SILENT_AUDIO_CUE.test(combined);
+}
+
+function hasExplicitWebGpuHardRequirement(prompt?: string, artDirectionHint?: string): boolean {
+  const combined = [prompt, artDirectionHint].filter(Boolean).join("\n").trim();
+  if (!combined || NEGATED_WEBGPU_HARD_CUE.test(combined)) return false;
+  return EXPLICIT_WEBGPU_HARD_CUE.test(combined);
+}
+
 function resolveQualityRequirements(contract: QualityContract, observations: readonly RuntimeQualitySignal[]) {
   const runtimeArchetype = findThreeRuntimeArchetype(contract.archetypeId);
   const isCustomArchetype = contract.archetypeId === "custom-3d-runtime" || contract.archetypeId === "custom-2d-runtime";
@@ -523,20 +583,41 @@ function resolveQualityRequirements(contract: QualityContract, observations: rea
     contract.requiresAnimatedRig || contract.actorContact || (isCustom3D &&
       (footObserved || attachmentObserved || observations.some(rt => (rt.activeBoneCount ?? 0) > 0 || (rt.animatedBoneDelta ?? 0) > 0))));
   const requireAttachment = contract.actorContact === "mounted" || runtimeArchetype?.archetypeId === "ocean-skiff-3d" || attachmentObserved;
+  const explicitHardwareFlag = contract.requireHardware3d ?? contract.requireHardware3D ?? contract.requireHardwareBackend;
+  const requireWebGpu =
+    contract.requireWebGpu === true ||
+    (explicitHardwareFlag !== false && hasExplicitWebGpuHardRequirement(contract.prompt, contract.artDirectionHint));
+  const strictHardware = explicitHardwareFlag === true || requireWebGpu;
+  const is3DTarget = template?.engineId === "three-3d" || template?.archetypeId === "godot-puzzle-3d" || isCustom3D;
+  const hardware = explicitHardwareFlag === false ? false : (strictHardware || is3DTarget);
+  let audioExemptionReason: string | undefined;
+  if (contract.requireAudioResponse === false) {
+    audioExemptionReason = "requireAudioResponse=false";
+  } else if (contract.requireAudioResponse !== true) {
+    if (isSilentAudioDeclared(contract)) {
+      audioExemptionReason = "silent/no-audio configuration declared";
+    } else if (hasExplicitSilentAudioCue(contract.prompt, contract.artDirectionHint)) {
+      audioExemptionReason = "silent/no-audio style declared in brief";
+    } else if (observations.length > 0 && observations.every((rt) => isSilentAudioDeclared(rt))) {
+      audioExemptionReason = "silent/no-audio runtime declaration";
+    }
+  }
   return {
     archetypeId: runtimeArchetype?.archetypeId ?? template?.archetypeId ?? contract.archetypeId,
     trustedProfile,
     isCustom3D,
     isCustom2D,
-    hardware: contract.requireHardwareBackend ??
-      (template?.engineId === "three-3d" || template?.archetypeId === "godot-puzzle-3d" || isCustom3D),
+    hardware,
+    strictHardware,
+    requireWebGpu,
     requiresAnimatedRig,
     requireFootSlip: slope || contract.actorContact === "grounded" || footObserved || !requireAttachment,
     requireAttachment,
     // A route suggestion or an incidental metric is not a gameplay contract.
     requiresSurfaceTrails: contract.requiresSurfaceTrails ??
       Boolean(contract.skeletonId && template?.requiresSurfaceTrails),
-    audio: contract.requireAudioResponse ?? true,
+    audio: contract.requireAudioResponse === true ? true : !audioExemptionReason,
+    audioExemptionReason,
     controls: slope ? slopeControls(contract.skeletonId) : [],
     tuning: slope || Boolean(contract.requireTuningSensitivity),
     requiresVisualCraftPipeline:
@@ -807,12 +888,30 @@ function evaluateQuality(input: QualityGateInput, requirements: ReturnType<typeo
             : input.sceneAuditPolicy ? "No scene audit bound to the gameplay frame" : "No live scene audit",
   );
   const backend = rt.rendererBackend ?? "unknown";
-  const isGpu = /^(webgl2|webgpu)$/i.test(backend) && rt.renderMode === "hardware" && !rt.degraded &&
-    !/swiftshader|software|llvmpipe|lavapipe|basic render|fallback/i.test(rt.gpuRenderer ?? "");
+  const isSoftwareRenderer =
+    rt.renderMode === "software" ||
+    /swiftshader|software|llvmpipe|lavapipe|softpipe|basic render|fallback|\bwarp\b/i.test(rt.gpuRenderer ?? "");
+  const isWebgl = /^(webgl2|webgl)$/i.test(backend);
+  const isWebgpu = /^webgpu$/i.test(backend);
+  const isGpu = (requirements.requireWebGpu ? isWebgpu : /^(webgl2|webgpu)$/i.test(backend)) &&
+    rt.renderMode === "hardware" &&
+    !rt.degraded &&
+    !isSoftwareRenderer;
+  const isSoftwareWebglFallback = isWebgl && !rt.degraded && isSoftwareRenderer;
   const backendObserved = backend !== "unknown" && (rt.renderMode === "hardware" || rt.renderMode === "software" ||
     backend === "canvas2d" || backend === "webgl");
-  check("runtime_backend_verified", "Hardware 3D rendering", hardware, backendObserved,
-    isGpu, [rt.renderMode, rt.gpuRenderer, backend].filter(Boolean).join(", "));
+  const allowSoftwareWebglDiagnostic = hardware && !requirements.strictHardware && isSoftwareWebglFallback;
+  const backendSummary = [rt.renderMode, rt.gpuRenderer, backend].filter(Boolean).join(", ");
+  check(
+    "runtime_backend_verified",
+    allowSoftwareWebglDiagnostic ? "3D rendering backend (software WebGL fallback diagnostic)" : "Hardware 3D rendering",
+    allowSoftwareWebglDiagnostic ? false : hardware,
+    backendObserved,
+    isGpu,
+    allowSoftwareWebglDiagnostic
+      ? `[diagnostic_warning: software_webgl_fallback] Software WebGL fallback detected (${backendSummary}); non-blocking in standard verification (set requireHardware3d: true to enforce strict hardware GPU)`
+      : backendSummary,
+  );
   const contactMetrics = [
     ...(requirements.requireFootSlip ? [{ key: "footSlipMeters", value: rt.footSlipMeters, max: 0.14 }] : []),
     ...(requirements.requireAttachment ? [{ key: "attachmentErrorMeters", value: rt.attachmentErrorMeters, max: 0.25 }] : []),
@@ -833,15 +932,28 @@ function evaluateQuality(input: QualityGateInput, requirements: ReturnType<typeo
     observedBus ? busFeedback : customFeedback,
     observedBus ? `trail points=${rt.surfaceTrailPoints}, accepted contacts=${contacts?.accepted}, unmatched landings=${contacts?.unmatched}`
       : `surfaceFeedback action verified=${customFeedback}`);
-  check("audio_responsiveness", "Running audio responds to gameplay input", requirements.audio,
-    typeof rt.audioMuted === "boolean" && typeof rt.audioUnlocked === "boolean" && !!rt.audioContextState && finite(rt.audioCueCount) && finite(rt.audioPeakDelta),
-    rt.hostAudioVerified !== false && rt.audioMuted === false && rt.audioUnlocked === true &&
-      rt.audioContextState === "running" && (rt.audioCueCount ?? 0) > 0 && (rt.audioPeakDelta ?? 0) > 0,
-    "context=" + rt.audioContextState + ", muted=" + rt.audioMuted + ", new cues=" + rt.audioCueCount + ", peak change=" + rt.audioPeakDelta +
-      (rt.audioRepresentativeMatchedTicks ? " (verified action vs independent idle, " + rt.audioRepresentativeMatchedTicks + " matched ticks)" : "") +
-      (rt.hostAudioVerified === true ? ", hostAudioVerified=true (peak=" + rt.hostAudioPeak + ", triggers=" + rt.hostAudioActiveTriggers + ")"
-        : rt.hostAudioVerified === false ? ", hostAudioVerified=false" + (rt.hostAudioDiscrepancy ? " [" + rt.hostAudioDiscrepancy + "]" : "")
-        : ""));
+  if (!requirements.audio) {
+    check(
+      "audio_responsiveness",
+      "Running audio responds to gameplay input",
+      false,
+      true,
+      true,
+      requirements.audioExemptionReason
+        ? `Exempt (${requirements.audioExemptionReason})`
+        : "Exempt (audio response not required)",
+    );
+  } else {
+    check("audio_responsiveness", "Running audio responds to gameplay input", true,
+      typeof rt.audioMuted === "boolean" && typeof rt.audioUnlocked === "boolean" && !!rt.audioContextState && finite(rt.audioCueCount) && finite(rt.audioPeakDelta),
+      rt.hostAudioVerified !== false && rt.audioMuted === false && rt.audioUnlocked === true &&
+        rt.audioContextState === "running" && (rt.audioCueCount ?? 0) > 0 && (rt.audioPeakDelta ?? 0) > 0,
+      "context=" + rt.audioContextState + ", muted=" + rt.audioMuted + ", new cues=" + rt.audioCueCount + ", peak change=" + rt.audioPeakDelta +
+        (rt.audioRepresentativeMatchedTicks ? " (verified action vs independent idle, " + rt.audioRepresentativeMatchedTicks + " matched ticks)" : "") +
+        (rt.hostAudioVerified === true ? ", hostAudioVerified=true (peak=" + rt.hostAudioPeak + ", triggers=" + rt.hostAudioActiveTriggers + ")"
+          : rt.hostAudioVerified === false ? ", hostAudioVerified=false" + (rt.hostAudioDiscrepancy ? " [" + rt.hostAudioDiscrepancy + "]" : "")
+          : ""));
+  }
   const { controls } = requirements;
   const tuning = rt.tuningDeltas ?? {};
   check("tuning_slider_sensitivity", "Per-control observable response", requirements.tuning,
@@ -1063,12 +1175,12 @@ function scoreVisualViewport(
       lightingMaterials = Math.min(lightingMaterials, 25);
       artCohesion = Math.min(artCohesion, 45);
     }
-    if (byCode.has("UNLIT_WORLD_MATERIALS")) {
+    if (byCode.get("UNLIT_WORLD_MATERIALS")?.severity === "blocking") {
       const unlitPenalty = Math.round(Math.max(audit.unlitOpaqueWorldTriangleRatio, audit.unlitOpaqueWorldMeshRatio) * 60);
       lightingMaterials = Math.min(lightingMaterials, Math.max(10, 45 - unlitPenalty));
       artCohesion = Math.min(artCohesion, 35);
     }
-    if (byCode.has("PRIMITIVE_DRESSING_SPAM")) {
+    if (byCode.get("PRIMITIVE_DRESSING_SPAM")?.severity === "blocking") {
       const excess = Math.max(0, audit.repeatedPrimitiveDressingInstances - 24);
       worldComposition = Math.min(worldComposition, Math.max(10, 40 - Math.round(excess * 0.15)));
       artCohesion = Math.min(artCohesion, 40);
@@ -1395,7 +1507,9 @@ export function assessViewportQuality(digest: string, suite: string, profile: Pl
   const worst = assessments[0]!;
   const checks = worst.checks.map(check => {
     const samples = assessments.map(a => a.checks.find(c => c.id === check.id)!);
-    return { ...check, passed: samples.every(c => c.passed), score: Math.min(...samples.map(c => c.score)),
+    const passed = samples.every(c => c.passed);
+    const required = passed ? samples.every(c => c.required) : samples.some(c => c.required);
+    return { ...check, required, passed, score: Math.min(...samples.map(c => c.score)),
       detail: samples.map(c => c.detail).join(" | ") };
   });
   const required = checks.filter(c => c.required);
@@ -1516,6 +1630,13 @@ function summarizeQualityWindow(
     ...(footSlips.length ? { footSlipMeters: worstResidual(footSlips) } : {}),
     ...(attachments.length ? { attachmentErrorMeters: worstResidual(attachments) } : {}),
     ...(typeof metrics.audioMuted === "boolean" ? { audioMuted: metrics.audioMuted } : {}),
+    ...(typeof metrics.audioMode === "string" &&
+      (metrics.audioMode === "required" || metrics.audioMode === "silent" || metrics.audioMode === "none" || metrics.audioMode === "no-audio")
+      ? { audioMode: metrics.audioMode }
+      : {}),
+    ...(typeof metrics.silentGame === "boolean" ? { silentGame: metrics.silentGame } : {}),
+    ...(typeof metrics.hasAudioTrack === "boolean" ? { hasAudioTrack: metrics.hasAudioTrack } : {}),
+    ...(finite(metrics.audioTrackCount) ? { audioTrackCount: metrics.audioTrackCount } : {}),
     ...(typeof metrics.audioUnlocked === "boolean" ? { audioUnlocked: metrics.audioUnlocked } : {}),
     ...(typeof metrics.audioContextState === "string" ? { audioContextState: metrics.audioContextState } : {}),
     ...(cueCounts.length ? { audioCueCount: Math.max(0, ...cueCounts) } : {}),
@@ -1845,11 +1966,16 @@ export async function collectViewportQuality(options: {
       if (Array.isArray(observations)) samples.push(...observations as QualitySample[]);
       Object.assign(runtime, summarizeQualityWindow(baseline, lastPlaying, samples, profile.lookPreset));
       applyRepresentativeAudioFallback(runtime, options.representativeAudio);
-      const rawHostAudio = await evaluate(IN_PAGE_READ_HOST_AUDIO_PROBE_FN).catch(() => null);
-      const hostAudio = parseHostAudioObservation(rawHostAudio);
-      if (hostAudio) {
-        runtime.hostAudio = hostAudio;
-        applyHostAudioObservation(runtime, hostAudio);
+      const audioExemptForRun =
+        profile.requireAudioResponse === false ||
+        (profile.requireAudioResponse !== true && isSilentAudioDeclared(runtime));
+      if (!audioExemptForRun) {
+        const rawHostAudio = await evaluate(IN_PAGE_READ_HOST_AUDIO_PROBE_FN).catch(() => null);
+        const hostAudio = parseHostAudioObservation(rawHostAudio);
+        if (hostAudio) {
+          runtime.hostAudio = hostAudio;
+          applyHostAudioObservation(runtime, hostAudio);
+        }
       }
       rawUiAuditSnapshot = await evaluate(
         buildInPageUiLayoutAuditScript(effectiveInjectedSafeArea),

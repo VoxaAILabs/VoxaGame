@@ -4,7 +4,7 @@ import type { BehaviorSummary } from "./frame-cadence.js";
 export { compareBehavior, type BehaviorSummary } from "./frame-cadence.js";
 export { decodeStandardPngRgba } from "./png.js";
 export { IN_PAGE_RUN_SCENE_AUDIT_FN, createEmptySceneAuditReport, parseSceneAuditViewportReport } from "./scene-audit.js";
-import { assessUiCraftEvidence, assessViewportQuality, assessVisualCraft, type ViewportQuality } from "./quality-gate.js";
+import { assessUiCraftEvidence, assessViewportQuality, assessVisualCraft, isSilentAudioDeclared, type ViewportQuality } from "./quality-gate.js";
 import { rankAndCapUiLayoutFixHints } from "./ui-layout-audit.js";
 import {
   GameSnapshotSchema,
@@ -77,11 +77,12 @@ export function parseDrainedTrajectory(...args: Parameters<typeof parseTrajector
   return result;
 }
 
-// Real input can arrive several frames after the start snapshot when the browser is busy.
-export const ACTION_CONTROL_END_TICK = 90;
+// Real input can arrive several frames after the start snapshot when the browser is busy,
+// and racing/action games with launch countdowns or slow starts can take up to ~3s (180 ticks at 60Hz).
+export const ACTION_CONTROL_END_TICK = 180;
 
-// Keep the independent idle run alive beyond a native mobile drag and CDP scheduling.
-export const SANDBOX_CONTROL_END_TICK = 64;
+// Keep the independent idle run alive beyond native mobile drags, CDP scheduling, and slower sandbox startups.
+export const SANDBOX_CONTROL_END_TICK = 120;
 
 export interface CanvasTouchDrag {
   startX: number;
@@ -1140,6 +1141,7 @@ export function finalizeGatedEvidence(params: {
   const uiLayoutAudit: NonNullable<PlaytestEvidence["uiLayoutAudit"]> = [];
   if (params.profile.requireAudioResponse !== false) {
     for (const run of qualityRuns) {
+      if (params.profile.requireAudioResponse !== true && isSilentAudioDeclared(run.runtime)) continue;
       if (run.runtime.hostAudioVerified === false && run.runtime.hostAudioDiscrepancy) {
         assertions.push({
           id: "host_audio_matches_report",

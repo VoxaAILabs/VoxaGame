@@ -52,7 +52,15 @@ export type {
 
 const DEFAULT_SEEDS = [1, 7, 42] as const;
 const DEFAULT_STRATEGIES: readonly SimulationStrategy[] = ["reference", "idle"];
-const DEFAULT_DURATION_MS_PER_SEED = 650;
+export const DEFAULT_DURATION_MS_PER_SEED = 1_500;
+
+export function resolveDurationMsPerSeed(durationMsPerSeed?: number): number {
+  const raw =
+    typeof durationMsPerSeed === "number" && Number.isFinite(durationMsPerSeed)
+      ? durationMsPerSeed
+      : DEFAULT_DURATION_MS_PER_SEED;
+  return Math.max(200, Math.min(15_000, Math.round(raw)));
+}
 const SIM_VIEWPORT = { width: 1280, height: 720 } as const;
 const VITALITY_METRICS = ["hull", "hp", "health", "lives", "shield", "integrity", "armor"] as const;
 const PROGRESS_METRICS = [
@@ -954,10 +962,7 @@ export async function runMultiSeedSimulation(
   if (params.sceneId !== undefined && !sceneId) throw new Error("Simulation scene must be non-empty");
   const requiresWebGL = params.artifact.manifest.engineId !== "phaser-2d";
   const gameplayMode: GameplayVerificationMode = params.gameplayMode ?? "generic-interactive";
-  const durationMsPerSeed = Math.max(
-    200,
-    Math.min(15_000, Math.round(params.durationMsPerSeed ?? DEFAULT_DURATION_MS_PER_SEED)),
-  );
+  const durationMsPerSeed = resolveDurationMsPerSeed(params.durationMsPerSeed);
 
   params.signal?.throwIfAborted();
   await verifyBuiltArtifactOnDisk(params.artifact, params.signal);

@@ -259,6 +259,89 @@ export function partitionSceneAuditFindings<T extends Pick<SceneAuditFinding, "c
   return { hardTechnicalDefects, diagnosticTelemetry };
 }
 
+export const SceneAuditArtStyleSchema = z.enum([
+  "voxel",
+  "minimalist-geometric",
+  "cel-cartoon",
+  "neon-vector",
+  "stylized-unlit",
+]);
+export type SceneAuditArtStyle = z.infer<typeof SceneAuditArtStyleSchema>;
+
+export function normalizeSceneAuditArtStyle(raw: unknown): SceneAuditArtStyle | undefined {
+  if (typeof raw !== "string") return undefined;
+  const normalized = raw.trim().toLowerCase();
+  if (!normalized) return undefined;
+  if (/^(?:voxel|voxel[-_]?art|blocky|pixel[-_]?diorama(?:[-_]?3d)?)$/.test(normalized)) {
+    return "voxel";
+  }
+  if (/^(?:minimalist|minimalist[-_]?geometric|minimal[-_]?geometric|geometric|monument[-_]?valley|low[-_]?poly|lowpoly|flat[-_]?geometric)$/.test(normalized)) {
+    return "minimalist-geometric";
+  }
+  if (/^(?:cel|cel[-_]?cartoon|cel[-_]?shaded|cartoon|toon|anime[-_]?cel)$/.test(normalized)) {
+    return "cel-cartoon";
+  }
+  if (/^(?:neon|neon[-_]?vector|vector[-_]?neon|wireframe[-_]?neon|synthwave[-_]?vector|tron|vector)$/.test(normalized)) {
+    return "neon-vector";
+  }
+  if (/^(?:stylized[-_]?unlit|unlit|flat[-_]?unlit|flat[-_]?shaded|stylized)$/.test(normalized)) {
+    return "stylized-unlit";
+  }
+  return undefined;
+}
+
+const STYLIZED_NEGATED_CLAUSES_RE =
+  /\b(?:avoid|without|exclude|never\s+use|no|not)\b[^.!?;|\n。！？；]{0,120}/gi;
+const STYLIZED_NEGATED_ZH_RE = /(?:不要做|不要|别做|避免|不含|排除)[^，,。！？；|\n的]{0,24}/g;
+const VOXEL_STYLE_CUE =
+  /体素|方块风|像素立体|像素微缩|像素沙盘|\bvoxel(?:s|ized)?\b|\bblocky\s+(?:art|style|world|aesthetic)\b|\bminecraft[- ]?style\b/i;
+const MINIMALIST_GEOMETRIC_STYLE_CUE =
+  /极简几何|几何极简|极简风|纪念碑谷|低多边形|低模风|扁平几何|\bminimalist(?:ic)?(?:\s+(?:geometric|geometry|art|style|3d|world|aesthetic))?\b|\bgeometric\s+(?:minimalis[mt]|art|style|world|aesthetic)\b|\bmonument\s+valley\b|\blow[- ]?poly\b|\bflat[- ]?shaded\b/i;
+const NEON_VECTOR_STYLE_CUE =
+  /霓虹矢量|矢量霓虹|霓虹线框|矢量线框|赛博矢量|电子线框|\bneon[- ]?(?:vector|wireframe|grid|arcade|line[- ]?art)\b|\bvector[- ]?(?:neon|arcade|wireframe|art|style|3d)\b|\bwireframe\s+(?:neon|vector|arcade|style)\b|\btron[- ]?(?:style|aesthetic|grid)\b/i;
+const CEL_CARTOON_STYLE_CUE =
+  /赛璐璐|卡通渲染|卡通风|二次元渲染|三渲二|\bcel[- ]?(?:shaded?|shading|cartoon|art|style)\b|\btoon[- ]?(?:shaded?|shading|style)\b|\bcartoon\s+(?:art|style|shaded?|rendering|world|circuit)\b/i;
+const STYLIZED_UNLIT_STYLE_CUE =
+  /无光风格|风格化无光|纯色无光|扁平无光|\bstylized[- ]?unlit\b|\bunlit[- ]?(?:style|aesthetic|flat|cel|toon|vector|voxel)\b|\bflat[- ]?unlit\b/i;
+
+function stripNegatedStyleClauses(text: string): string {
+  return text
+    .replace(/[,，]\s*(?=(?:use|choose|prefer|make)\b|改用|选用|采用)/gi, "； ")
+    .replace(STYLIZED_NEGATED_CLAUSES_RE, " ")
+    .replace(STYLIZED_NEGATED_ZH_RE, " ");
+}
+
+/**
+ * Resolves whether a scene explicitly declares or matches a stylized unlit / voxel /
+ * minimalist-geometric / cel-cartoon / neon-vector aesthetic where primitive counts and
+ * unlit opaque material ratios are diagnostic telemetry rather than hard defects.
+ */
+export function resolveStylizedSceneAuditStyle(
+  audit: Pick<SceneAuditMetricsInput, "artStyle"> | undefined,
+  lookPreset?: LookPresetId | string,
+  policy?: SceneAuditPolicy,
+  context?: SceneAuditCameraContext,
+): SceneAuditArtStyle | undefined {
+  const declared = normalizeSceneAuditArtStyle(audit?.artStyle);
+  if (declared) return declared;
+  if (lookPreset === "pixel-diorama-3d") return "voxel";
+  if (policy?.artMedium === "low-poly" || policy?.artMedium === "paper") {
+    return "minimalist-geometric";
+  }
+  if (policy?.worldTheme === "cartoon-circuit") return "cel-cartoon";
+  const combined = [context?.prompt, context?.artDirectionHint, context?.sceneId]
+    .filter((part): part is string => typeof part === "string" && part.trim().length > 0)
+    .join("\n");
+  if (!combined) return undefined;
+  const affirmative = stripNegatedStyleClauses(combined);
+  if (VOXEL_STYLE_CUE.test(affirmative)) return "voxel";
+  if (MINIMALIST_GEOMETRIC_STYLE_CUE.test(affirmative)) return "minimalist-geometric";
+  if (NEON_VECTOR_STYLE_CUE.test(affirmative)) return "neon-vector";
+  if (CEL_CARTOON_STYLE_CUE.test(affirmative)) return "cel-cartoon";
+  if (STYLIZED_UNLIT_STYLE_CUE.test(affirmative)) return "stylized-unlit";
+  return undefined;
+}
+
 export const SceneAuditViewportReportSchema = z
   .object({
     schemaVersion: z.literal(2),
@@ -305,6 +388,8 @@ export const SceneAuditViewportReportSchema = z
     cameraStyle: SceneAuditCameraStyleSchema.optional(),
     /** Measured downward camera pitch below horizontal in degrees from `camera.matrixWorld`. */
     cameraPitchDeg: z.number().finite().min(-90).max(90).optional(),
+    /** Optional stylized visual-style declaration from the live scene probe (exempts primitive/unlit heuristics from hard blocking). */
+    artStyle: SceneAuditArtStyleSchema.optional(),
     defects: z.array(SceneAuditFindingSchema).default([]),
   })
   .strict();
@@ -421,6 +506,9 @@ export function evaluateSceneAuditFindings(
   const isUnboundNeon = lookPreset === "unbound-neon";
   const isCraftPreset = isCel || isPixelDiorama || isUnboundNeon || lookPreset === "standard-pbr";
   const openWater = policy?.setting === "open-water";
+  const stylizedStyle = resolveStylizedSceneAuditStyle(audit, lookPreset, policy, cameraContext);
+  const downgradeStylizedHeuristics = options?.mode === "visual-review-v2" || Boolean(stylizedStyle);
+  const stylizedTag = stylizedStyle ? ` [diagnostic_telemetry: ${stylizedStyle}]` : "";
 
   // 1. Real cast shadows required for sunlit stylized-cel & pixel-diorama-3d scenes (unbound-neon allows contact/glowing lighting).
   if ((isCel || isPixelDiorama) && !openWater && policy?.lighting !== "nocturnal") {
@@ -453,7 +541,7 @@ export function evaluateSceneAuditFindings(
     }
   }
 
-  // 2. Ban unlit MeshBasicMaterial dominating opaque world terrain/structures.
+  // 2. Ban unlit MeshBasicMaterial dominating opaque world terrain/structures (diagnostic telemetry for stylized/unlit/voxel/minimalist/neon-vector styles or visual-review-v2).
   if (
     isCraftPreset &&
     (audit.unlitOpaqueWorldTriangleRatio > SCENE_AUDIT_THRESHOLDS.maxUnlitOpaqueWorldTriangleRatio ||
@@ -463,18 +551,20 @@ export function evaluateSceneAuditFindings(
     const meshPct = roundMetric(audit.unlitOpaqueWorldMeshRatio);
     findings.push({
       code: "UNLIT_WORLD_MATERIALS",
-      severity: "blocking",
-      message: `Unlit MeshBasicMaterial dominates opaque world geometry (triangleRatio=${triPct} > ${SCENE_AUDIT_THRESHOLDS.maxUnlitOpaqueWorldTriangleRatio} or meshRatio=${meshPct} > ${SCENE_AUDIT_THRESHOLDS.maxUnlitOpaqueWorldMeshRatio})`,
+      severity: downgradeStylizedHeuristics ? "warning" : "blocking",
+      ...(downgradeStylizedHeuristics ? { classification: "diagnostic_telemetry" as const } : {}),
+      message: `Unlit MeshBasicMaterial dominates opaque world geometry (triangleRatio=${triPct} > ${SCENE_AUDIT_THRESHOLDS.maxUnlitOpaqueWorldTriangleRatio} or meshRatio=${meshPct} > ${SCENE_AUDIT_THRESHOLDS.maxUnlitOpaqueWorldMeshRatio})${stylizedTag}`,
       metric: Math.max(triPct, meshPct),
     });
   }
 
-  // 3. Ban repeated low-poly primitive dressing spam (e.g. 505 icosahedron bushes); warn in pixel-diorama-3d where merged voxel slabs are expected.
+  // 3. Ban repeated low-poly primitive dressing spam (e.g. 505 icosahedron bushes); downgrade to diagnostic warning for voxel/minimalist/cel/neon-vector/stylized styles or visual-review-v2.
   if (audit.repeatedPrimitiveDressingInstances >= SCENE_AUDIT_THRESHOLDS.maxRepeatedPrimitiveDressingInstances) {
     findings.push({
       code: "PRIMITIVE_DRESSING_SPAM",
-      severity: isPixelDiorama ? "warning" : "blocking",
-      message: `Repeated low-poly primitive scenery spam detected (${audit.repeatedPrimitiveDressingInstances} instances >= ${SCENE_AUDIT_THRESHOLDS.maxRepeatedPrimitiveDressingInstances})`,
+      severity: isPixelDiorama || downgradeStylizedHeuristics ? "warning" : "blocking",
+      ...(downgradeStylizedHeuristics ? { classification: "diagnostic_telemetry" as const } : {}),
+      message: `Repeated low-poly primitive scenery spam detected (${audit.repeatedPrimitiveDressingInstances} instances >= ${SCENE_AUDIT_THRESHOLDS.maxRepeatedPrimitiveDressingInstances})${stylizedTag}`,
       metric: audit.repeatedPrimitiveDressingInstances,
     });
   }
@@ -482,18 +572,29 @@ export function evaluateSceneAuditFindings(
       audit.foregroundBoxScreenCoverage > SCENE_AUDIT_THRESHOLDS.maxForegroundBoxRatio) {
     findings.push({
       code: "PRIMITIVE_DRESSING_SPAM",
-      severity: "blocking",
-      message: `Plain box geometry covers too much of the gameplay frame (coverage=${audit.foregroundBoxScreenCoverage})`,
+      severity: downgradeStylizedHeuristics ? "warning" : "blocking",
+      ...(downgradeStylizedHeuristics ? { classification: "diagnostic_telemetry" as const } : {}),
+      message: `Plain box geometry covers too much of the gameplay frame (coverage=${audit.foregroundBoxScreenCoverage})${stylizedTag}`,
       metric: audit.foregroundBoxScreenCoverage,
     });
   }
   if (isCraftPreset && (audit.focalGeometry === "missing" || audit.focalGeometry === "plain-box")) {
+    const plainBoxStylizedExempt =
+      audit.focalGeometry === "plain-box" &&
+      (options?.mode === "visual-review-v2" ||
+        stylizedStyle === "voxel" ||
+        stylizedStyle === "minimalist-geometric");
     findings.push({
       code: "HERO_OR_FLEET_COHESION",
-      severity: "blocking",
+      severity: plainBoxStylizedExempt ? "warning" : "blocking",
+      ...(audit.focalGeometry === "missing"
+        ? { classification: "hard_technical_defect" as const }
+        : plainBoxStylizedExempt
+          ? { classification: "diagnostic_telemetry" as const }
+          : {}),
       message: audit.focalGeometry === "missing"
         ? "No registered focal object has rendered geometry in the gameplay frame"
-        : "The registered focal object is dominated by plain box geometry",
+        : `The registered focal object is dominated by plain box geometry${plainBoxStylizedExempt ? stylizedTag : ""}`,
     });
   }
 
@@ -705,6 +806,7 @@ export function normalizeSceneAuditViewportReport(
     ...(audit.heroOcclusionRatio !== undefined ? { heroOcclusionRatio: audit.heroOcclusionRatio } : {}),
     ...(audit.cameraStyle !== undefined ? { cameraStyle: audit.cameraStyle } : {}),
     ...(audit.cameraPitchDeg !== undefined ? { cameraPitchDeg: audit.cameraPitchDeg } : {}),
+    ...(audit.artStyle !== undefined ? { artStyle: audit.artStyle } : {}),
     defects,
   });
 }

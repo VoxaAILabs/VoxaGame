@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import type { GameSnapshot } from "@pressmake/protocol";
 import {
+  ACTION_CONTROL_END_TICK,
+  SANDBOX_CONTROL_END_TICK,
+  actionRecordingEndTick,
   describeMetricsDiff,
   IN_PAGE_INSTALL_CONTACT_OBSERVER,
   evaluateSameTickDifferential,
@@ -191,5 +194,13 @@ describe("core-assertions determinism diffing & overflow diagnostics", () => {
     expect(formatHorizontalOverflowFailureMessage(undefined, 420, 390)).toBe(
       "Horizontal overflow detected: scrollWidth=420 > clientWidth=390",
     );
+  });
+
+  it("Y17: relaxes action and sandbox control end ticks to 180 and 120 for countdown and slow-start games", () => {
+    expect(ACTION_CONTROL_END_TICK).toBe(180);
+    expect(SANDBOX_CONTROL_END_TICK).toBe(120);
+    // A racing game with a ~2.2s launch countdown (input delivered around tick 140) stays inside the 180-tick window.
+    expect(actionRecordingEndTick(130, 140)).toBe(158);
+    expect(ACTION_CONTROL_END_TICK).toBeGreaterThanOrEqual(actionRecordingEndTick(130, 140));
   });
 });
