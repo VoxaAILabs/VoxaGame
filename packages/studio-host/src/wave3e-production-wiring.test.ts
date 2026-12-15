@@ -1029,12 +1029,15 @@ describe("Production receipt and asset regressions", () => {
       expect(observed?.stageRouting?.blenderCapability).toEqual(verified);
       expect(observed?.stageRouting?.blenderProbePending).toBeUndefined();
       expect(observed?.userPrompt.startsWith("Phase 1")).toBe(true);
-      for (const prompt of [observed?.userPrompt, observed?.stageRouting?.boundedContextPrompt]) {
-        expect(prompt).toContain("compile_environment_asset");
-        expect(prompt).toContain("run_blender_asset_job");
-        expect(prompt).toContain("createConfiguredGltfLoader");
+      const scope = observed?.stageRouting?.boundedContextPrompt;
+      expect(scope).toBeTruthy();
+      for (const term of ["compile_environment_asset", "run_blender_asset_job", "createConfiguredGltfLoader"]) {
+        expect(scope?.split(term)).toHaveLength(2);
+        expect(observed?.userPrompt).not.toContain(term);
       }
+      expect(scope).not.toContain(original.trim());
       expect(observed?.userPrompt).toContain(original);
+      expect(observed?.userPrompt.split(original.trim())).toHaveLength(2);
       expect(design).toBe(original);
       expect((await loadCreationJobReceipt(dir))?.originalPrompt).toBe(original);
     } finally {
@@ -1464,6 +1467,42 @@ describe("Production receipt and asset regressions", () => {
     }
   });
 
+  async function produceAndAdopt(host: StudioHost, dir: string, slotId: string, expectedCasVersion: number) {
+    const manager = await host.getAssetProductionJobManager();
+    const batch = await manager.runBatch([road(slotId)]);
+    expect(batch.unmetRequirements).toEqual([]);
+    expect(batch.adoptedSlots).toEqual([]);
+    expect(batch.currentCasVersion).toBe(expectedCasVersion);
+    expect(batch.records).toHaveLength(1);
+    const candidate = batch.records[0]!;
+    expect(candidate).toMatchObject({ slotId, status: "completed", adopted: false,
+      artifactDigestHex: expect.stringMatching(/^[a-f0-9]{64}$/), assetReceipt: { stages: ["produced"] } });
+    expect(candidate.rollbackToken).toBeUndefined();
+    expect(candidate.entries.length).toBeGreaterThan(0);
+    for (const entry of candidate.entries) {
+      await expect(readFile(path.join(dir, entry.glbRelPath))).rejects.toMatchObject({ code: "ENOENT" });
+      expect(sha256Hex(await readFile(path.join(manager.candidateDir, entry.glbRelPath)))).toBe(entry.glbSha256Hex);
+    }
+    expect((await host.getProjectState()).pointers.casVersion).toBe(expectedCasVersion);
+
+    const adoption = await manager.adoptCompletedJob(candidate.jobKey, {
+      expectedCasVersion, expectedArtifactDigestHex: candidate.artifactDigestHex!,
+    });
+    expect(adoption.adopted, adoption.reason).toBe(true);
+    expect(adoption.nextCasVersion).toBe(expectedCasVersion + 1);
+    expect(adoption.rollbackToken).toBeTruthy();
+    expect((await host.getProjectState()).pointers.casVersion).toBe(expectedCasVersion + 1);
+    const adopted = manager.getPersistedRecords().find(record => record.jobKey === candidate.jobKey)!;
+    expect(adopted).toMatchObject({ slotId, adopted: true, adoptedCasVersion: expectedCasVersion + 1,
+      artifactDigestHex: candidate.artifactDigestHex, rollbackToken: adoption.rollbackToken,
+      assetReceipt: { stages: ["produced", "staged", "adopted"] } });
+    for (const entry of candidate.entries) {
+      expect(sha256Hex(await readFile(path.join(dir, entry.glbRelPath)))).toBe(entry.glbSha256Hex);
+    }
+    expect(candidate.adopted).toBe(false);
+    return adopted;
+  }
+
   it.each([false, true])("undoes only road-a and consumes its token (legacy=%s)", async legacy => {
     const { host, dir, ids, cleanup } = await blankProject();
     try {
@@ -1477,9 +1516,8 @@ describe("Production receipt and asset regressions", () => {
       await writeFile(manifest, JSON.stringify(original));
       expect((await host.resolveExternalWorkspaceChanges({ ...ids, expectedCasVersion: 0, mode: "adopt" })).ok).toBe(true);
       const manager = await host.getAssetProductionJobManager();
-      const first = await manager.runBatch([road("road-a")]);
-      expect(first.adoptedSlots, first.unmetRequirements.join(", ")).toEqual(["road-a"]);
-      const token = first.records[0]!.rollbackToken!;
+      const first = await produceAndAdopt(host, dir, "road-a", 1);
+      const token = first.rollbackToken!;
       const file = path.join(dir, ".pressmake", "asset-jobs", "slot-rollbacks.json");
       if (legacy) {
         const log = JSON.parse(await readFile(file, "utf8"));
@@ -1489,8 +1527,7 @@ describe("Production receipt and asset regressions", () => {
         };
         await writeFile(file, JSON.stringify(log));
       }
-      const second = await manager.runBatch([road("road-b")]);
-      expect(second.adoptedSlots).toEqual(["road-b"]);
+      await produceAndAdopt(host, dir, "road-b", 2);
       const read = async () => AssetsManifestSchema.parse(JSON.parse(await readFile(manifest, "utf8"))).slots;
       const before = await read();
       expect(before[1]?.adoptedPath).toContain("assets/env/jobs/road-b/");
@@ -1509,10 +1546,8 @@ describe("Production receipt and asset regressions", () => {
   it("refuses rollback after a newer source revision replaces the slot bytes", async () => {
     const { host, dir, ids, cleanup } = await blankProject();
     try {
-      const manager = await host.getAssetProductionJobManager();
-      const first = await manager.runBatch([road("road-e")]);
-      expect(first.adoptedSlots).toEqual(["road-e"]);
-      const file = first.records[0]!.entries.find(e => e.lodTier === "near-0-30m")!;
+      const first = await produceAndAdopt(host, dir, "road-e", 0);
+      const file = first.entries.find(e => e.lodTier === "near-0-30m")!;
       const target = path.join(dir, file.glbRelPath);
       await writeFile(target, "external replacement");
       expect((await host.resolveExternalWorkspaceChanges({ ...ids, expectedCasVersion: 1, mode: "adopt" })).ok).toBe(true);

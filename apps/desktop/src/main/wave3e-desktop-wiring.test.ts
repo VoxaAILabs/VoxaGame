@@ -475,11 +475,13 @@ describe("Wave 3E — Desktop Main runtime, WorkerBridge stageRouting, and IPC p
           const lamp = await invoke({
             action: "run_blender_asset_job", jobId: "lamp-123", slotId: "lamp-a",
             mode: "parametric-library", originMode: "strict-original", recipeId: "street-prop-hero",
-            recipeParams: { heightMeters: 3.8, accentWarmth: 0.7 }, seed: 20260418,
+            recipeParams: { variant: "street-lamp" }, params: { heightMeters: 3.8, accentWarmth: 0.7 }, seed: 20260418,
             lodTargets: { lod0MaxTris: 12000, lod1MaxTris: 4000, lod2MaxTris: 1200, preserveArticulatedNodes: true },
             preserveNodes: ["Prop_Base", "Prop_Primary", "Prop_Detail"],
             wallClockLimitSec: 120, maxOutputBytes: 64 * 1024 * 1024, offlineOnly: true,
           });
+          expect(lamp?.adoptedParams).toEqual({ variant: "street-lamp" });
+          expect(lamp?.ignoredParams).toEqual(["accentWarmth", "heightMeters"]);
           outputs.push(String(road?.outputDir), String(lamp?.outputDir));
         }
       }

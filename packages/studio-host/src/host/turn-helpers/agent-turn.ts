@@ -924,7 +924,10 @@ export async function submitAgentTurnOp(
                     ...(continuing ? { continuation: true } : {}) },
                   ...(!continuing && isInitialCreate && stageState.current.stage === "bootstrap-playable" ? {
                     userPrompt: buildBootstrapTurnPrompt({
-                      originalPrompt: originalCreateRequest, userPrompt: input.userPrompt,
+                      originalPrompt: originalCreateRequest,
+                      // A bare command loses surrounding whitespace in TurnCommandSchema.
+                      // Restore the verbatim brief only when there is no supplemental input.
+                      userPrompt: input.userPrompt === originalCreateRequest.trim() ? originalCreateRequest : input.userPrompt,
                       readyTools: readyLocalAssetTools({
                         engineId: ctx.project.engineId, depthMode: stageState.current.depthMode,
                         bootstrapBrief: originalCreateRequest, offlineCompiler: true,
