@@ -6,12 +6,14 @@ import {
   BlenderAssetJobOrderSchema, BlenderAssetJobReceiptSchema, BlenderLibraryRecipeIdSchema,
   BlenderSourceProvenanceSchema,
   DEFAULT_BLENDER_MAX_OUTPUT_BYTES, DEFAULT_BLENDER_WALL_CLOCK_SEC,
+  Local3dFailureDetailSchema, Local3dFailureReasonCodeSchema, Local3dStrictVersionSchema,
   canRunBlenderJobMode, canonicalJson, isOfflineArtSourcePath, mediaBlocked,
   type AdoptLocal3dRequest, type AdoptLocal3dResult, type BlenderAssetJobReceipt,
   type BlenderCapabilityReport, type BlenderLibraryRecipeId,
   type CancelLocal3dRequest, type DiscardLocal3dRequest, type Local3dCapabilities, type Local3dCandidate,
+  type Local3dFailureDetail, type Local3dFailureStage,
   type Local3dModel, type Local3dOriginalResult, type Local3dProgress, type Local3dRootTarget,
-  type Local3dWorkerStart, type ModelSourceOrigin, type ModelSourceReasonCode,
+  type Local3dStageDurations, type Local3dWorkerStart, type ModelSourceOrigin, type ModelSourceReasonCode,
   type ReadLocal3dOriginalRequest, type ReadLocal3dRequest,
   type ResolveModelSourceRequest, type ResolveModelSourceResult,
   type StartLocal3dResult, type UserPromptImageAttachment,
@@ -28,7 +30,7 @@ import { runVerifiedAssetWriteOp } from "./asset-ops.js";
 import {
   applyParamOverridesToLibraryParams, buildEditableParamsFromLibrary,
   checkReceipt, GLB_LIMIT, inferLocal3dCategory, inspectCandidate, isWorkshopScriptCompatible,
-  override, parseModel, Repairable, RESPONSE_LIMIT, savedLibraryRecipe, savedRecipe,
+  Local3dStructuredError, override, parseModel, Repairable, RESPONSE_LIMIT, savedLibraryRecipe, savedRecipe,
   synthesizeEditableScriptParams, systemPrompt, triangles,
   type EditableRecipe, type ModelOutput,
 } from "./local-3d-recipe.js";
@@ -139,7 +141,51 @@ type Job = {
   conflicted?: boolean;
   inheritedReference?: boolean;
   adopted?: AdoptLocal3dResult;
+  startedAtMs: number;
+  blenderVersion?: string;
+  lastStage: Local3dFailureStage;
+  stageEnteredAtMs: number;
+  stageDurationsMs: Partial<Record<Local3dFailureStage, number>>;
+  attempt: number;
+  repairRounds: number;
+  cleanupFailed?: boolean;
+  lastOutputFiles?: number;
+  lastTotalBytes?: number;
 };
+
+function createLocal3dDiagnosticId(): string {
+  return `l3d_${randomBytes(4).toString("hex")}`;
+}
+
+function normalizeStrictBlenderVersion(raw: string | undefined): string {
+  const trimmed = raw?.trim();
+  if (trimmed && Local3dStrictVersionSchema.safeParse(trimmed).success) {
+    return trimmed;
+  }
+  return "unknown";
+}
+
+function mapRunnerProgressToFailureStage(stage: string): Local3dFailureStage | undefined {
+  switch (stage) {
+    case "probing_capabilities":
+      return "capability";
+    case "acquiring_slot":
+    case "waiting_in_flight":
+    case "waiting_in_progress":
+    case "running_blender":
+      return "blender_exec";
+    case "scanning_outputs":
+      return "output_scan";
+    case "baking_pbr":
+      return "pbr_bake";
+    case "optimizing_lods":
+      return "lod_optimize";
+    case "promoting_outputs":
+      return "publish";
+    default:
+      return undefined;
+  }
+}
 const ttl = 30 * 60_000;
 const jobTimeoutMs = 900_000;
 const blenderTaskTimeoutSec = DEFAULT_BLENDER_WALL_CLOCK_SEC;
@@ -362,10 +408,42 @@ export class Local3dOps {
     return latest;
   }
 
-  private emit(job: Job, stage: Stage, errorCode?: string) {
+  private enterStage(job: Job, next: Local3dFailureStage) {
+    const now = Date.now();
+    const delta = Math.max(0, Math.round(now - job.stageEnteredAtMs));
+    job.stageDurationsMs[job.lastStage] = Math.min(86_400_000, (job.stageDurationsMs[job.lastStage] ?? 0) + delta);
+    job.lastStage = next;
+    job.stageEnteredAtMs = now;
+  }
+
+  private snapshotStageDurations(job: Job): Local3dStageDurations | undefined {
+    const now = Date.now();
+    const delta = Math.max(0, Math.round(now - job.stageEnteredAtMs));
+    const merged: Partial<Record<Local3dFailureStage, number>> = {
+      ...job.stageDurationsMs,
+      [job.lastStage]: Math.min(86_400_000, (job.stageDurationsMs[job.lastStage] ?? 0) + delta),
+    };
+    const cleaned: Record<string, number> = {};
+    for (const [k, v] of Object.entries(merged)) {
+      if (typeof v === "number" && Number.isFinite(v) && v >= 0) {
+        cleaned[k] = Math.min(86_400_000, Math.round(v));
+      }
+    }
+    return Object.keys(cleaned).length > 0 ? (cleaned as Local3dStageDurations) : undefined;
+  }
+
+  private emit(job: Job, stage: Stage, errorCode?: string, failureDetail?: Local3dFailureDetail) {
     const s = job.state;
-    const event: Local3dProgress = { projectId: s.projectId, sessionId: s.sessionId,
-      jobId: s.jobId, candidateId: s.candidateId, sequence: ++s.sequence, stage, ...(errorCode ? { errorCode } : {}) };
+    const event: Local3dProgress = {
+      projectId: s.projectId,
+      sessionId: s.sessionId,
+      jobId: s.jobId,
+      candidateId: s.candidateId,
+      sequence: ++s.sequence,
+      stage,
+      ...(errorCode ? { errorCode } : {}),
+      ...(failureDetail ? { failureDetail } : {}),
+    };
     Object.assign(s, event);
     this.options.onLocal3dProgress?.(event);
   }
@@ -1330,10 +1408,17 @@ export class Local3dOps {
       ...(rootTarget ? { rootTarget: structuredClone(rootTarget) } : {}),
       ...(parent?.state.original ? { original: structuredClone(parent.state.original) } : {}),
     };
+    const now = Date.now();
     const job: Job = {
       ctx, state, request: structuredClone(request), fingerprint, result, sourceRev, policy,
-      epoch: sync.workerEpoch, controller: new AbortController(), expiresAt: Date.now() + jobTimeoutMs,
-      touched: Date.now(), refs: 0, bytes: 0,
+      epoch: sync.workerEpoch, controller: new AbortController(), expiresAt: now + jobTimeoutMs,
+      touched: now, refs: 0, bytes: 0,
+      startedAtMs: now,
+      lastStage: "capability",
+      stageEnteredAtMs: now,
+      stageDurationsMs: {},
+      attempt: 1,
+      repairRounds: 0,
       settled: Promise.resolve(),
       ...(parent ? { parent } : {}),
       ...(sourceRef ? { sourceRef } : {}),
@@ -1367,10 +1452,14 @@ export class Local3dOps {
         this.emit(job, "probing");
       }
       // Execution deadline starts strictly after dequeue so queued wait never burns execution time.
-      job.expiresAt = Date.now() + jobTimeoutMs;
+      const execStartedAt = Date.now();
+      job.startedAtMs = execStartedAt;
+      job.stageEnteredAtMs = execStartedAt;
+      job.expiresAt = execStartedAt + jobTimeoutMs;
       timeout = AbortSignal.timeout(jobTimeoutMs);
       const signal = AbortSignal.any([queueSignal, timeout]);
       const [report, model] = await waitForShared(Promise.all([this.probe(signal), pin]), signal);
+      if (report?.version) job.blenderVersion = report.version;
       this.check(job, signal);
       if (isParamOnlyRebuild) {
         const mode = isLibraryRebuild ? "parametric-library" : "sandboxed-script";
@@ -1390,31 +1479,92 @@ export class Local3dOps {
     }).finally(() => clearInterval(policyWatch)).then(() => this.finish(job, "preview_ready"), async error => {
       // The main process deliberately redacts provider errors. The worker still owns
       // the deadline and can distinguish a slow author from an explicit cancellation.
-      const timedOut = Boolean(timeout?.aborted) || error?.name === "TimeoutError";
-      const aborted = job.controller.signal.aborted || (!timedOut && error?.name === "AbortError");
-      const message = error instanceof Error ? error.message : "";
-      const authoring = state.stage === "authoring_script" || state.stage === "repairing";
-      const code = timedOut ? (authoring ? "MODEL_TIMEOUT" : "TIMEOUT") :
-        /^[A-Z0-9_]{1,80}$/.test(message) ? message : "LOCAL_3D_FAILED";
-      await this.finish(job, aborted ? "cancelled" : "failed", aborted ? undefined : code);
+      const outerTimedOut = Boolean(timeout?.aborted);
+      const isBlenderTimeout = error instanceof Local3dStructuredError && error.errorCode === "BLENDER_TIMEOUT";
+      const timedOut = outerTimedOut || (!isBlenderTimeout && error?.name === "TimeoutError");
+      const aborted = job.controller.signal.aborted || (!timedOut && !isBlenderTimeout && error?.name === "AbortError");
+      if (aborted) {
+        await this.finish(job, "cancelled");
+        return;
+      }
+      const authoring =
+        state.stage === "authoring_script" ||
+        state.stage === "repairing" ||
+        job.lastStage === "model_generation";
+      let code: string;
+      let baseDetail: Local3dFailureDetail;
+      if (timedOut) {
+        code = authoring ? "MODEL_TIMEOUT" : "TIMEOUT";
+        baseDetail = {
+          stage: authoring ? "model_generation" : job.lastStage,
+          reasonCode: authoring ? "MODEL_TIMEOUT" : "TIMEOUT",
+        };
+      } else if (error instanceof Local3dStructuredError) {
+        code = /^[A-Z0-9_]{1,80}$/.test(error.errorCode) ? error.errorCode : "LOCAL_3D_FAILED";
+        baseDetail = { ...error.failureDetail };
+      } else {
+        const message = error instanceof Error ? error.message : "";
+        code = /^[A-Z0-9_]{1,80}$/.test(message) ? message : "LOCAL_3D_FAILED";
+        const parsedReason = Local3dFailureReasonCodeSchema.safeParse(code);
+        baseDetail = {
+          stage: job.lastStage,
+          reasonCode: parsedReason.success ? parsedReason.data : "LOCAL_3D_FAILED",
+        };
+      }
+      const nowMs = Date.now();
+      const stageDurationsMs = this.snapshotStageDurations(job);
+      const candidateDetail = {
+        ...baseDetail,
+        diagnosticId: createLocal3dDiagnosticId(),
+        category: job.request.category,
+        blenderVersion: normalizeStrictBlenderVersion(job.blenderVersion),
+        attempt: Math.max(1, Math.min(16, job.attempt)),
+        elapsedMs: Math.max(0, Math.min(86_400_000, Math.round(nowMs - job.startedAtMs))),
+        remainingBudgetMs: Math.max(0, Math.min(86_400_000, Math.round(job.expiresAt - nowMs))),
+        ...(stageDurationsMs ? { stageDurationsMs } : {}),
+        resourceCounts: {
+          modelCalls: Math.max(0, Math.min(64, job.state.modelCalls)),
+          repairRounds: Math.max(0, Math.min(16, job.repairRounds)),
+          ...(job.lastOutputFiles !== undefined ? { outputFiles: Math.max(0, Math.min(1024, job.lastOutputFiles)) } : {}),
+          ...(job.lastTotalBytes !== undefined ? { totalBytes: Math.max(0, Math.min(2_147_483_647, job.lastTotalBytes)) } : {}),
+        },
+        ...(job.cleanupFailed ? { cleanupFailed: true } : {}),
+      };
+      const parsedDetail = Local3dFailureDetailSchema.safeParse(candidateDetail);
+      const failureDetail: Local3dFailureDetail = parsedDetail.success
+        ? parsedDetail.data
+        : {
+            diagnosticId: candidateDetail.diagnosticId,
+            stage: job.lastStage,
+            reasonCode: "LOCAL_3D_FAILED",
+          };
+      await this.finish(job, "failed", code, failureDetail);
     });
     return result;
   }
 
-  private async finish(job: Job, stage: Stage, errorCode?: string) {
+  private async finish(job: Job, stage: Stage, errorCode?: string, failureDetail?: Local3dFailureDetail) {
     if (job.parent) {
       job.parent.refs--;
       job.parent.touched = Date.now();
       delete job.parent;
     }
     if (stage === "preview_ready" && job.controller.signal.aborted) stage = "cancelled";
-    if (stage !== "preview_ready" && job.root) await rm(job.root, { recursive: true, force: true }).catch(() => {});
+    if (stage !== "preview_ready" && job.root) {
+      await rm(job.root, { recursive: true, force: true }).catch(() => {
+        job.cleanupFailed = true;
+      });
+    }
     if (job.request.referenceImage && "dataBase64" in job.request.referenceImage) job.request.referenceImage.dataBase64 = "";
     active.delete(job);
     job.touched = Date.now();
     job.state.adoptable = stage === "preview_ready" && job.state.stats?.intake.status === "eligible-for-scene-review" &&
       (job.state.category !== "character" || job.state.stats.pose === "t-pose");
-    this.emit(job, stage, errorCode);
+    const finalDetail =
+      stage === "failed" && failureDetail && job.cleanupFailed && !failureDetail.cleanupFailed
+        ? { ...failureDetail, cleanupFailed: true }
+        : failureDetail;
+    this.emit(job, stage, errorCode, finalDetail);
     this.sweep();
   }
 
@@ -1456,7 +1606,7 @@ export class Local3dOps {
       job.state.modelCalls++;
       const result = await session.run({
         attemptId, workspaceDir, privateTmpDir, mode: "text", signal,
-        systemPrompt: systemPrompt(job.request, Boolean(job.state.before)), userPrompt: prompt,
+        systemPrompt: systemPrompt(job.request, Boolean(job.state.before), job.blenderVersion), userPrompt: prompt,
         ...(image ? { userAttachments: [image] } : {}),
         command: { kind: "edit", commandId: attemptId, projectId: job.state.projectId, prompt: "Local Blender",
           expectedRevision: 0, expectedCasVersion: 0, workerEpoch: job.epoch,
@@ -1464,8 +1614,18 @@ export class Local3dOps {
       });
       this.check(job, signal);
       if (result.attemptId !== attemptId || result.disposition !== "settled" || !result.settled ||
-          result.cancelled || result.errorMessage || !result.finalText.trim()) throw new Error("MODEL_FAILED");
-      if (Buffer.byteLength(result.finalText) > RESPONSE_LIMIT) throw new Error("RESPONSE_LIMIT");
+          result.cancelled || result.errorMessage || !result.finalText.trim()) {
+        throw new Local3dStructuredError("MODEL_FAILED", {
+          stage: "model_generation",
+          reasonCode: "MODEL_FAILED",
+        });
+      }
+      if (Buffer.byteLength(result.finalText) > RESPONSE_LIMIT) {
+        throw new Local3dStructuredError("RESPONSE_LIMIT", {
+          stage: "model_generation",
+          reasonCode: "RESPONSE_LIMIT",
+        });
+      }
       return result.finalText;
     } finally {
       signal.removeEventListener("abort", abort);
@@ -1530,6 +1690,7 @@ export class Local3dOps {
       );
       const dir = path.join(root, "0");
       await mkdir(dir, { mode: 0o700 });
+      let libPrimaryError = false;
       try {
         const work = path.join(dir, "build");
         await mkdir(work, { mode: 0o700 });
@@ -1550,27 +1711,59 @@ export class Local3dOps {
         const blenderTimeout = AbortSignal.timeout(blenderTaskTimeoutMs);
         const timed = AbortSignal.any([signal, blenderTimeout]);
         this.check(job, timed);
-        const receipt = await this.host.blenderExecutor!.runAssetJob(order, {
-          workspaceDir: work,
-          outputRelDir: "assets/preview",
-          previewScope: true,
-          signal: timed,
-          onProgress: stage => {
-            if (!timed.aborted && (stage === "running_blender" || stage === "baking_pbr" || stage === "optimizing_lods")) {
-              this.emit(job, stage);
-            }
-          },
-        });
-        if (blenderTimeout.aborted && !signal.aborted) throw new Error("BLENDER_TIMEOUT");
+        this.enterStage(job, "blender_exec");
+        let receipt: BlenderAssetJobReceipt;
+        try {
+          receipt = await this.host.blenderExecutor!.runAssetJob(order, {
+            workspaceDir: work,
+            outputRelDir: "assets/preview",
+            previewScope: true,
+            signal: timed,
+            onProgress: stage => {
+              if (timed.aborted) return;
+              const mapped = mapRunnerProgressToFailureStage(stage);
+              if (mapped) this.enterStage(job, mapped);
+              if (stage === "running_blender" || stage === "baking_pbr" || stage === "optimizing_lods") {
+                this.emit(job, stage);
+              }
+            },
+          });
+        } catch (runErr) {
+          if (blenderTimeout.aborted && !signal.aborted) {
+            throw new Local3dStructuredError("BLENDER_TIMEOUT", {
+              stage: "blender_exec",
+              reasonCode: "BLENDER_TIMEOUT",
+              receiptStatus: "timed_out",
+            });
+          }
+          throw runErr;
+        }
+        job.lastOutputFiles = receipt.lodEntries?.length ?? 0;
+        job.lastTotalBytes = receipt.totalBytes ?? 0;
+        if (receipt.blenderVersion) job.blenderVersion = receipt.blenderVersion;
+        if (blenderTimeout.aborted && !signal.aborted) {
+          throw new Local3dStructuredError("BLENDER_TIMEOUT", {
+            stage: "blender_exec",
+            reasonCode: "BLENDER_TIMEOUT",
+            receiptStatus: "timed_out",
+          });
+        }
         this.check(job, timed);
         checkReceipt(receipt);
         const lod = receipt.lodEntries.find(item => item.lodTier === "near-0-30m");
-        if (!lod || !lod.glbRelPath.startsWith("assets/preview/")) throw new Error("INVALID_LOD");
+        if (!lod || !lod.glbRelPath.startsWith("assets/preview/")) {
+          throw new Local3dStructuredError("INVALID_LOD", { stage: "intake", reasonCode: "INVALID_LOD" });
+        }
         const bytes = await createRestrictedWorkspaceOps(work).readBytes(lod.glbRelPath, { maxFileBytes: GLB_LIMIT });
-        if (sha256Hex(bytes) !== lod.glbSha256Hex) throw new Error("GLB_HASH_MISMATCH");
+        if (sha256Hex(bytes) !== lod.glbSha256Hex) {
+          throw new Local3dStructuredError("GLB_HASH_MISMATCH", { stage: "intake", reasonCode: "GLB_HASH_MISMATCH" });
+        }
+        this.enterStage(job, "intake");
         this.emit(job, "inspecting_mesh");
         const stats = await inspectCandidate(bytes, req.category, parent.preserveNodes, signal);
-        if (stats.sha256 === parent.glbHash) throw new Error("UNCHANGED_OUTPUT");
+        if (stats.sha256 === parent.glbHash) {
+          throw new Local3dStructuredError("UNCHANGED_OUTPUT", { stage: "intake", reasonCode: "UNCHANGED_OUTPUT", ruleId: "unchanged_output" });
+        }
         const metadata = savedLibraryRecipe.parse({
           version: 1,
           mode: "parametric-library",
@@ -1588,14 +1781,26 @@ export class Local3dOps {
           params: editableParams,
           preserveNodes: parent.preserveNodes,
         });
+        this.enterStage(job, "publish");
         await writeFile(path.join(root, "candidate.glb"), bytes, { flag: "wx", mode: 0o600 });
         job.recipe = { kind: "library", ...metadata };
         job.bytes = bytes.length + Buffer.byteLength(JSON.stringify(job.recipe));
         job.state.params = metadata.params;
         job.state.stats = stats;
         return;
+      } catch (err) {
+        libPrimaryError = true;
+        throw err;
       } finally {
-        await rm(dir, { recursive: true, force: true });
+        try {
+          await rm(dir, { recursive: true, force: true });
+        } catch {
+          job.cleanupFailed = true;
+          this.trackCleanup(rm(dir, { recursive: true, force: true }).catch(() => {}));
+          if (!libPrimaryError) {
+            // Cleanup failed without a primary error: isolate and continue safe reclamation.
+          }
+        }
       }
     }
 
@@ -1618,19 +1823,27 @@ export class Local3dOps {
         ...(parent.params ? { params: parent.params } : {}),
         preserveNodes: parent.preserveNodes,
       } : {}) };
-    let repair: { prior: string; diagnostic: string } | undefined;
+    let repair: { prior: string; diagnostic: string; guidance?: string } | undefined;
     for (let round = 0; ; round++) {
       this.check(job, signal);
+      job.attempt = round + 1;
       const dir = path.join(root, String(round));
       await mkdir(dir, { mode: 0o700 });
       let text = "";
+      let roundPrimaryError = false;
       try {
         let output: ModelOutput;
         if (req.paramOverrides && parent) output = override(parent, req.paramOverrides);
         else {
+          this.enterStage(job, "model_generation");
           this.emit(job, round ? "repairing" : "authoring_script");
           text = await this.model(job, dir, signal, JSON.stringify({ ...brief, repair }), image);
-          if (seenResponses.has(sha256Hex(text))) throw new Error("REPEATED_OUTPUT");
+          if (seenResponses.has(sha256Hex(text))) {
+            throw new Local3dStructuredError("REPEATED_OUTPUT", {
+              stage: "model_generation",
+              reasonCode: "REPEATED_OUTPUT",
+            });
+          }
           seenResponses.add(sha256Hex(text));
           output = parseModel(text, parent);
         }
@@ -1650,24 +1863,60 @@ export class Local3dOps {
         const blenderTimeout = AbortSignal.timeout(blenderTaskTimeoutMs);
         const timed = AbortSignal.any([signal, blenderTimeout]);
         this.check(job, timed);
-        const receipt = await this.host.blenderExecutor!.runAssetJob(order, {
-          workspaceDir: work, outputRelDir: "assets/preview", scriptPath: "model.py", previewScope: true,
-          signal: timed, onProgress: stage => {
-            if (!timed.aborted && (stage === "running_blender" || stage === "baking_pbr" || stage === "optimizing_lods")) {
-              this.emit(job, stage);
-            }
-          },
-        });
-        if (blenderTimeout.aborted && !signal.aborted) throw new Error("BLENDER_TIMEOUT");
+        this.enterStage(job, "blender_exec");
+        let receipt: BlenderAssetJobReceipt;
+        try {
+          receipt = await this.host.blenderExecutor!.runAssetJob(order, {
+            workspaceDir: work, outputRelDir: "assets/preview", scriptPath: "model.py", previewScope: true,
+            signal: timed, onProgress: stage => {
+              if (timed.aborted) return;
+              const mapped = mapRunnerProgressToFailureStage(stage);
+              if (mapped) this.enterStage(job, mapped);
+              if (stage === "running_blender" || stage === "baking_pbr" || stage === "optimizing_lods") {
+                this.emit(job, stage);
+              }
+            },
+          });
+        } catch (runErr) {
+          if (blenderTimeout.aborted && !signal.aborted) {
+            throw new Local3dStructuredError("BLENDER_TIMEOUT", {
+              stage: "blender_exec",
+              reasonCode: "BLENDER_TIMEOUT",
+              receiptStatus: "timed_out",
+            });
+          }
+          throw runErr;
+        }
+        job.lastOutputFiles = receipt.lodEntries?.length ?? 0;
+        job.lastTotalBytes = receipt.totalBytes ?? 0;
+        if (receipt.blenderVersion) job.blenderVersion = receipt.blenderVersion;
+        if (blenderTimeout.aborted && !signal.aborted) {
+          throw new Local3dStructuredError("BLENDER_TIMEOUT", {
+            stage: "blender_exec",
+            reasonCode: "BLENDER_TIMEOUT",
+            receiptStatus: "timed_out",
+          });
+        }
         this.check(job, timed);
         checkReceipt(receipt);
         const lod = receipt.lodEntries.find(item => item.lodTier === "near-0-30m");
-        if (!lod || !lod.glbRelPath.startsWith("assets/preview/")) throw new Error("INVALID_LOD");
+        if (!lod || !lod.glbRelPath.startsWith("assets/preview/")) {
+          throw new Local3dStructuredError("INVALID_LOD", { stage: "intake", reasonCode: "INVALID_LOD" });
+        }
         const bytes = await createRestrictedWorkspaceOps(work).readBytes(lod.glbRelPath, { maxFileBytes: GLB_LIMIT });
-        if (sha256Hex(bytes) !== lod.glbSha256Hex) throw new Error("GLB_HASH_MISMATCH");
+        if (sha256Hex(bytes) !== lod.glbSha256Hex) {
+          throw new Local3dStructuredError("GLB_HASH_MISMATCH", { stage: "intake", reasonCode: "GLB_HASH_MISMATCH" });
+        }
+        this.enterStage(job, "intake");
         this.emit(job, "inspecting_mesh");
         const stats = await inspectCandidate(bytes, req.category, output.preserveNodes, signal);
-        if (stats.sha256 === parent?.glbHash) throw new Error("UNCHANGED_OUTPUT");
+        if (stats.sha256 === parent?.glbHash) {
+          throw new Local3dStructuredError("UNCHANGED_OUTPUT", {
+            stage: "intake",
+            reasonCode: "UNCHANGED_OUTPUT",
+            ruleId: "unchanged_output",
+          });
+        }
         const referenceHash = job.snapshotHash ?? parent?.referenceHash;
         const metadata = savedRecipe.parse({
           version: 1, category: req.category, seed, maxTriangles, scriptHash, glbHash: stats.sha256,
@@ -1676,6 +1925,7 @@ export class Local3dOps {
           ...(output.params ? { params: output.params } : {}),
           preserveNodes: output.preserveNodes,
         });
+        this.enterStage(job, "publish");
         await writeFile(path.join(root, "candidate.glb"), bytes, { flag: "wx", mode: 0o600 });
         job.recipe = { kind: "script", ...metadata, script: output.script };
         job.bytes = bytes.length + Buffer.byteLength(JSON.stringify(job.recipe));
@@ -1683,12 +1933,38 @@ export class Local3dOps {
         job.state.stats = stats;
         return;
       } catch (error) {
+        roundPrimaryError = true;
         this.check(job, signal);
-        if (!(error instanceof Repairable) || Boolean(req.paramOverrides && parent) || round >= 2 || seenErrors.has(error.message)) throw error;
-        seenErrors.add(error.message);
-        repair = { prior: text, diagnostic: error.message };
+        if (!(error instanceof Repairable) || Boolean(req.paramOverrides && parent)) throw error;
+        const isDuplicate = seenErrors.has(error.repairSignature);
+        if (round >= 2 || isDuplicate) {
+          if (error.errorCode === "BLENDER_FAILED") {
+            throw new Local3dStructuredError("BLENDER_SCRIPT_REPAIR_EXHAUSTED", {
+              ...error.failureDetail,
+              ...(!error.failureDetail.ruleId
+                ? { ruleId: isDuplicate ? "repair_duplicate_error" : "repair_budget_exhausted" }
+                : {}),
+            });
+          }
+          throw error;
+        }
+        seenErrors.add(error.repairSignature);
+        job.repairRounds++;
+        repair = {
+          prior: text,
+          diagnostic: error.repairSignature,
+          ...(error.repairHint ? { guidance: error.repairHint } : {}),
+        };
       } finally {
-        await rm(dir, { recursive: true, force: true });
+        try {
+          await rm(dir, { recursive: true, force: true });
+        } catch {
+          job.cleanupFailed = true;
+          this.trackCleanup(rm(dir, { recursive: true, force: true }).catch(() => {}));
+          if (!roundPrimaryError) {
+            // Cleanup failed without a primary error: isolate and continue safe reclamation.
+          }
+        }
       }
     }
   }

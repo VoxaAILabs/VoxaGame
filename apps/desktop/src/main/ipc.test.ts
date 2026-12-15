@@ -1584,7 +1584,41 @@ it("M8: enforces kind-scoped HTML/clip export grants, writes custom covers with 
       activeProject: null,
     });
     expect(zipEntries.get("README.txt")?.toString("utf8")).toContain("EXCLUDES");
+
+    // 6. When userData contains a fresh whitelisted local-3d-last-failure.json, exportDiagnosticsZip includes it!
+    const diagUserData = path.join(root, "diag-user-data");
+    await mkdir(diagUserData, { recursive: true });
+    getAppPathMock.mockImplementation((name: string) => (name === "userData" ? diagUserData : root));
+    const now = new Date();
+    const lastFailure = {
+      schemaVersion: 1,
+      diagnosticId: "l3d_a1b2c3d4",
+      recordedAt: now.toISOString(),
+      expiresAt: new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000).toISOString(),
+      appVersion: "0.2.0",
+      blenderVersion: "5.3.0",
+      category: "vehicle",
+      errorCode: "BLENDER_SCRIPT_REPAIR_EXHAUSTED",
+      stage: "blender_exec",
+      reasonCode: "BLENDER_EXIT_NONZERO",
+      ruleId: "deprecated_use_auto_smooth",
+      exceptionType: "AttributeError",
+      lineNumber: 4,
+      exitCode: 1,
+    };
+    await writeFile(path.join(diagUserData, "local-3d-last-failure.json"), JSON.stringify(lastFailure, null, 2), { mode: 0o600 });
+    const diagOut2 = path.join(root, "diagnostics-with-l3d.zip");
+    showSaveDialogMock.mockResolvedValueOnce({ canceled: false, filePath: diagOut2 });
+    const pickedDiag2 = (await invoke(IPC_CHANNELS.pickExportDiagnosticsPath, "diag2.zip")) as { canceled: false; path: string };
+    const diagRes2 = (await invoke(IPC_CHANNELS.exportDiagnosticsZip, {
+      outZipPath: pickedDiag2.path,
+    })) as { ok: true; fileCount: number; zipBytes: number };
+    expect(diagRes2.ok).toBe(true);
+    expect(diagRes2.fileCount).toBe(3);
+    const zipEntries2 = extractZipEntries(await readFile(pickedDiag2.path));
+    expect(JSON.parse(zipEntries2.get("local-3d-last-failure.json")!.toString("utf8"))).toEqual(lastFailure);
   } finally {
+    getAppPathMock.mockReset();
     showSaveDialogMock.mockReset();
     controller.dispose();
     await rm(root, { recursive: true, force: true });

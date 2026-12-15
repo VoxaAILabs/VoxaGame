@@ -6,6 +6,7 @@ import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
 import { sha256Hex } from "@pressmake/protocol/node";
 import {
+  BLENDER_PYTHON_AST_GUARD_SNIPPET,
   BlenderSandboxEnforcementError,
   buildBlenderSandboxArgs,
   buildIsolatedBlenderEnv,
@@ -398,3 +399,66 @@ it("keeps static rejection codes and reports the source line", () => {
     ok: false, firstViolationLine: 3, violations: ["FORBIDDEN_IMPORT:socket"],
   });
 });
+
+it("Plan A: keeps Layer-1 workshop static checks and Layer-2 Python AST guard 100% aligned", async () => {
+  const allowedSamples = [
+    "import math, bmesh\nfrom mathutils import Vector, Matrix\n",
+    "from dataclasses import dataclass\nclass Part:\n    def __init__(self, x):\n        self.x = x\n",
+    "col = bpy.data.collections.new('Hero')\nbpy.context.scene.collection.children.link(col)\ncol.objects.link(obj)\ncol.objects.unlink(obj)\n",
+    "mat.node_tree.links.new(bsdf.outputs['BSDF'], out.inputs['Surface'])\n",
+  ];
+  for (const sample of allowedSamples) {
+    const check = checkBlenderPythonScriptSafety(sample, sha256Hex(Buffer.from(sample, "utf8")), { workshopScope: true });
+    expect(check.ok, sample).toBe(true);
+  }
+
+  const blockedSamples: Array<{ code: string; ruleId: string }> = [
+    { code: "import os\n", ruleId: "ast_forbidden_import" },
+    { code: "import subprocess\n", ruleId: "ast_forbidden_import" },
+    { code: "import sys\n", ruleId: "ast_forbidden_import" },
+    { code: "import io\n", ruleId: "ast_forbidden_import" },
+    { code: "import pickle\n", ruleId: "ast_forbidden_import" },
+    { code: "open('a.txt', 'w')\n", ruleId: "workshop_forbidden_builtin" },
+    { code: "eval('1+1')\n", ruleId: "ast_forbidden_call" },
+    { code: "__import__('os')\n", ruleId: "ast_forbidden_call" },
+    { code: "bpy.ops.wm.save_as_mainfile(filepath='a.blend')\n", ruleId: "workshop_forbidden_ops" },
+    { code: "bpy.data.libraries.load('a.blend')\n", ruleId: "workshop_forbidden_attr" },
+    { code: "x = ().__class__.__mro__\n", ruleId: "ast_forbidden_dunder" },
+    { code: "x = ().__class__.__bases__[0].__subclasses__()\n", ruleId: "ast_forbidden_dunder" },
+  ];
+  for (const sample of blockedSamples) {
+    const check = checkBlenderPythonScriptSafety(sample.code, sha256Hex(Buffer.from(sample.code, "utf8")), { workshopScope: true });
+    expect(check.ok, sample.code).toBe(false);
+    expect(check.firstRuleId, sample.code).toBe(sample.ruleId);
+  }
+
+  // Also verify Layer-2 CPython AST guard directly via python3 (or Blender's Python)
+  const discovery = await discoverBlenderCli();
+  if (!discovery.compatible || !discovery.realPath) return;
+  const dir = await makeTempDir("pm-plan-a-ast-");
+  const probePath = path.join(dir, "check_ast.py");
+  const pyCode = [
+    BLENDER_PYTHON_AST_GUARD_SNIPPET,
+    "import json",
+    `allowed = ${JSON.stringify(allowedSamples)}`,
+    `blocked = ${JSON.stringify(blockedSamples.map((s) => s.code))}`,
+    "for src in allowed:",
+    "    pm_verify_sandboxed_script_ast(src, None, workshop_scope=True)",
+    "blocked_errors = []",
+    "for src in blocked:",
+    "    try:",
+    "        pm_verify_sandboxed_script_ast(src, None, workshop_scope=True)",
+    "        raise AssertionError('Expected AST rejection for: ' + src)",
+    "    except PermissionError as exc:",
+    "        blocked_errors.append(str(exc))",
+    "print('PLAN_A_AST_OK:' + json.dumps(blocked_errors))",
+  ].join("\n");
+  await writeFile(probePath, pyCode, "utf8");
+  const res = await runProcessCollect(
+    discovery.realPath,
+    ["--background", "--factory-startup", "--disable-autoexec", "--python-exit-code", "1", "--python", probePath],
+    { cwd: dir, env: { PATH: process.env.PATH ?? "/usr/bin:/bin" }, timeoutMs: 30_000 },
+  );
+  expect(res.code, res.stderr || res.stdout).toBe(0);
+  expect(res.stdout).toContain("PLAN_A_AST_OK:");
+}, 45_000);

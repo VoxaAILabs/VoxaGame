@@ -221,6 +221,7 @@ import {
   buildRedactedDiagnosticsZip,
   buildRedactionIncompleteDiagnosticsZip,
   processProjectCoverPng,
+  readValidLocal3dLastFailure,
   type DiagnosticsRedactionFailure,
   verifyAndDecodeStageClipWebm,
   writeFileAtomicBytes,
@@ -2794,6 +2795,15 @@ export function registerDesktopIpc(params: {
         ? await params.godotService.probeStatus().catch(() => probeFailed("godot"))
         : null;
     const cur = activeProject;
+    let local3dLastFailure = null;
+    try {
+      const userDataDir = typeof app.getPath === "function" ? app.getPath("userData") : "";
+      if (userDataDir) {
+        local3dLastFailure = await readValidLocal3dLastFailure(userDataDir);
+      }
+    } catch {
+      local3dLastFailure = null;
+    }
     return writeBundle(buildRedactedDiagnosticsZip({
       appVersion: typeof app.getVersion === "function" ? app.getVersion() : "0.2.0",
       isPackaged: params.isPackaged,
@@ -2846,6 +2856,7 @@ export function registerDesktopIpc(params: {
             needsRepair: cur.bootstrapState === "needs_repair",
           }
         : null,
+      local3dLastFailure,
       knownSecrets,
     }));
   });

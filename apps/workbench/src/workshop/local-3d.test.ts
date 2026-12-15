@@ -4,6 +4,7 @@ import type {
   AdoptLocal3dResult,
   Local3dCapabilities,
   Local3dCandidate,
+  Local3dFailureDetail,
   Local3dParams,
   Local3dProgress,
   Local3dStats,
@@ -1675,5 +1676,186 @@ describe("Local Blender 3D Workshop (PR 2 Frontend)", () => {
     expect(trigger.getAttribute("aria-expanded")).toBe("false");
     expect(activeEl).toBe(trigger);
     expect(focusLog.at(-1)).toBe(trigger);
+  });
+
+  it("Item 304: formats all structured failureDetails and missing error codes accurately in zh-CN & en-US (0 CJK in en-US)", () => {
+    const cases: Array<{
+      code: string;
+      detail?: Local3dFailureDetail;
+      zhMatch: RegExp;
+      enMatch: RegExp;
+    }> = [
+      {
+        code: "SANDBOX_REJECTED",
+        detail: { diagnosticId: "l3d_a1b2c3d4", stage: "blender_exec", reasonCode: "SANDBOX_VIOLATION", ruleId: "ast_forbidden_attr_link" },
+        zhMatch: /集合挂接方式不受支持.*l3d_a1b2c3d4/,
+        enMatch: /unsupported collection link call.*ref l3d_a1b2c3d4/i,
+      },
+      {
+        code: "SCRIPT_SECURITY_REJECTED",
+        detail: { diagnosticId: "l3d_11223344", stage: "static_check", reasonCode: "SCRIPT_SECURITY_REJECTED", ruleId: "ast_forbidden_import" },
+        zhMatch: /受限模块导入.*l3d_11223344/,
+        enMatch: /restricted module import.*ref l3d_11223344/i,
+      },
+      {
+        code: "BLENDER_SCRIPT_REPAIR_EXHAUSTED",
+        detail: {
+          diagnosticId: "l3d_44556677",
+          stage: "blender_exec",
+          reasonCode: "BLENDER_EXIT_NONZERO",
+          ruleId: "deprecated_use_auto_smooth",
+          exceptionType: "AttributeError",
+          lineNumber: 4,
+          exitCode: 1,
+        },
+        zhMatch: /第 4 行属性与当前版本不兼容.*l3d_44556677/,
+        enMatch: /line 4 used an incompatible attribute.*ref l3d_44556677/i,
+      },
+      {
+        code: "BLENDER_FAILED",
+        detail: {
+          diagnosticId: "l3d_99aabbcc",
+          stage: "blender_exec",
+          reasonCode: "BLENDER_EXIT_NONZERO",
+          ruleId: "operator_context_error",
+          exceptionType: "RuntimeError",
+          lineNumber: 7,
+        },
+        zhMatch: /第 7 行.*操作上下文异常.*l3d_99aabbcc/,
+        enMatch: /line 7.*invalid operator context.*ref l3d_99aabbcc/i,
+      },
+      {
+        code: "MISSING_UV",
+        detail: { diagnosticId: "l3d_00112233", stage: "pbr_bake", reasonCode: "MISSING_UV", ruleId: "missing_uv" },
+        zhMatch: /缺少 UV 坐标.*贴图烘焙.*l3d_00112233/,
+        enMatch: /missing UV coordinates.*texture baking.*ref l3d_00112233/i,
+      },
+      {
+        code: "MISSING_PRESERVED_NODE",
+        detail: { diagnosticId: "l3d_deadbeef", stage: "lod_optimize", reasonCode: "MISSING_PRESERVED_NODE", ruleId: "missing_preserved_node" },
+        zhMatch: /丢失了必需部件节点.*l3d_deadbeef/,
+        enMatch: /Required part nodes were lost.*ref l3d_deadbeef/i,
+      },
+      {
+        code: "MAX_OUTPUT_BYTES_EXCEEDED",
+        detail: { diagnosticId: "l3d_cafebabe", stage: "lod_optimize", reasonCode: "MAX_OUTPUT_BYTES_EXCEEDED", ruleId: "output_bytes_exceeded" },
+        zhMatch: /超过 64 MiB 上限.*l3d_cafebabe/,
+        enMatch: /exceeded the 64 MiB limit.*ref l3d_cafebabe/i,
+      },
+      {
+        code: "INVALID_JSON",
+        detail: { diagnosticId: "l3d_f00dbabe", stage: "model_generation", reasonCode: "INVALID_JSON" },
+        zhMatch: /AI 输出格式异常.*l3d_f00dbabe/,
+        enMatch: /AI output format was invalid.*ref l3d_f00dbabe/i,
+      },
+      {
+        code: "MODEL_TIMEOUT",
+        detail: { diagnosticId: "l3d_01020304", stage: "model_generation", reasonCode: "MODEL_TIMEOUT" },
+        zhMatch: /对话模型生成脚本超时.*l3d_01020304/,
+        enMatch: /chat model timed out writing the script.*ref l3d_01020304/i,
+      },
+      {
+        code: "BLENDER_TIMEOUT",
+        detail: { diagnosticId: "l3d_05060708", stage: "blender_exec", reasonCode: "BLENDER_TIMEOUT" },
+        zhMatch: /本地 Blender 执行构建超时.*l3d_05060708/,
+        enMatch: /Local Blender execution timed out.*ref l3d_05060708/i,
+      },
+      {
+        code: "LOCAL_3D_FAILED",
+        detail: { diagnosticId: "l3d_1234abcd", stage: "blender_exec", reasonCode: "LOCAL_3D_FAILED" },
+        zhMatch: /本地 Blender 建模在执行阶段中断（诊断号 l3d_1234abcd）/,
+        enMatch: /Local Blender modeling stopped during execution \(ref l3d_1234abcd\)/,
+      },
+      {
+        code: "SANDBOX_REJECTED",
+        zhMatch: /本地安全策略拦截/,
+        enMatch: /blocked by local security policy/i,
+      },
+      {
+        code: "BLENDER_FAILED",
+        zhMatch: /Blender 本地构建执行失败/,
+        enMatch: /Local Blender execution failed/i,
+      },
+      {
+        code: "LOCAL_3D_FAILED",
+        zhMatch: /本地 Blender 建模未完成/,
+        enMatch: /Local Blender build could not complete/i,
+      },
+    ];
+
+    for (const tc of cases) {
+      setActiveWorkbenchLocale("zh-CN");
+      const zh = formatLocal3dError(tc.code, tc.detail);
+      expect(zh, `${tc.code} zh`).toMatch(tc.zhMatch);
+      expect(zh).not.toContain(tc.code);
+
+      setActiveWorkbenchLocale("en-US");
+      const en = formatLocal3dError(tc.code, tc.detail);
+      expect(en, `${tc.code} en`).toMatch(tc.enMatch);
+      expect(en).not.toContain(tc.code);
+      expect(CJK_RE.test(en), `CJK leaked in en-US for ${tc.code}: ${en}`).toBe(false);
+    }
+    setActiveWorkbenchLocale("zh-CN");
+  });
+
+  it("Item 304: renders identical precise error messages on live onLocal3dProgress failure and readLocal3d backfill", async () => {
+    vi.useFakeTimers();
+    const detail: Local3dFailureDetail = {
+      diagnosticId: "l3d_9876fedc",
+      stage: "blender_exec",
+      reasonCode: "BLENDER_EXIT_NONZERO",
+      ruleId: "deprecated_use_auto_smooth",
+      exceptionType: "AttributeError",
+      lineNumber: 4,
+      exitCode: 1,
+    };
+
+    // Path A: live progress event
+    const live = createControllerHarness();
+    try {
+      live.controller.bindEvents();
+      await Promise.resolve();
+      live.promptInput.value = "retro cyber sports car";
+      await live.controller.handleGenerateSubmit();
+      const { jobId, candidateId } = await live.startLocal3d.mock.results[0]!.value;
+      live.emitProgress({
+        projectId: "proj_local3d",
+        sessionId: "sess_local3d_1",
+        jobId,
+        candidateId,
+        sequence: 3,
+        stage: "failed",
+        errorCode: "BLENDER_SCRIPT_REPAIR_EXHAUSTED",
+        failureDetail: detail,
+      });
+      const liveText = live.byId.get("studio3d-local3d-error")!.textContent;
+      expect(liveText).toContain("第 4 行属性与当前版本不兼容");
+      expect(liveText).toContain("l3d_9876fedc");
+
+      // Path B: missed progress recovered via readLocal3d backfill
+      const reload = createControllerHarness();
+      try {
+        reload.controller.bindEvents();
+        await Promise.resolve();
+        reload.promptInput.value = "retro cyber sports car";
+        await reload.controller.handleGenerateSubmit();
+        const first = await reload.readLocal3d.mock.results[0]!.value;
+        reload.readLocal3d.mockResolvedValueOnce({
+          ...first,
+          sequence: 3,
+          stage: "failed" as const,
+          errorCode: "BLENDER_SCRIPT_REPAIR_EXHAUSTED",
+          failureDetail: detail,
+        });
+        await vi.advanceTimersByTimeAsync(10_000);
+        const reloadText = reload.byId.get("studio3d-local3d-error")!.textContent;
+        expect(reloadText).toBe(liveText);
+      } finally {
+        reload.controller.dispose();
+      }
+    } finally {
+      live.controller.dispose();
+      vi.useRealTimers();
+    }
   });
 });
