@@ -308,7 +308,7 @@ export class DesktopAutoUpdater {
   private boundListeners: Array<{ event: string; fn: (...args: any[]) => void }> = [];
 
   constructor(options: DesktopAutoUpdaterOptions) {
-    this.currentVersion = options.currentVersion.trim() || "0.1.0";
+    this.currentVersion = options.currentVersion.trim() || "0.2.0";
     this.settingsFilePath = options.settingsFilePath;
     this.gate = resolveAutoUpdaterGate({
       isPackaged: options.isPackaged,
