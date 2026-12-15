@@ -457,6 +457,9 @@ it.each(["writer-close", "rename", "reported-after-rename", "same-byte-replaceme
       if (scenario === "reported-after-rename") throw new Error("reported after rename");
       if (scenario === "same-byte-replacement") {
         native.writeFileSync(to + ".replacement", x.bytes, { flag: "wx" });
+        // Windows cannot replace the destination while the publisher holds its file handle.
+        // Move that exact object aside, then install the concurrent save before the helper returns.
+        if (process.platform === "win32") native.renameSync(to, path.join(x.p.root, "displaced-texture"));
         native.renameSync(to + ".replacement", to);
         author = statSync(to, { bigint: true }).ino;
       }
@@ -468,7 +471,12 @@ it.each(["writer-close", "rename", "reported-after-rename", "same-byte-replaceme
       expect(failure?.message).toMatch(/Restore interrupted/);
       if (scenario === "reported-after-rename") expect(failure?.cause).toMatchObject({ message: "reported after rename" });
       expect(live).not.toBe(moved);
-      if (scenario === "same-byte-replacement") expect(live).toBe(author);
+      if (scenario === "same-byte-replacement") {
+        expect(author).toBeDefined();
+        expect(failure instanceof AggregateError ? failure.errors[0] : failure?.cause)
+          .toMatchObject({ message: "Published texture replaced" });
+        expect(live).toBe(author);
+      }
       await x.original();
       await x.p.store.verifyWorkspaceMatchesSourceRev(x.p.project, x.before);
     } else {

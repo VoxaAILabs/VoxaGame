@@ -19,8 +19,13 @@ function browserShard(platform: typeof WINDOWS_X64, shard: string) {
   return { ...platform, shard, script: `test:ci:${shard}` };
 }
 
+const windowsHostShards = [
+  { ...WINDOWS_X64, shard: "host-core 1/2", script: "test:ci:host-core", part: "1/2" },
+  { ...WINDOWS_X64, shard: "host-core 2/2", script: "test:ci:host-core", part: "2/2" },
+];
+
 const fullPrBrowserShards = [
-  browserShard(WINDOWS_X64, "host-core"),
+  ...windowsHostShards,
   browserShard(WINDOWS_X64, "playtest-core"),
   browserShard(WINDOWS_X64, "workbench-cli"),
   browserShard(MACOS_ARM64, "host-templates"),
@@ -202,7 +207,7 @@ describe("plan-ci-matrix", () => {
       changedFiles: ["packages/studio-host/src/host.ts"],
     });
     expect(hostPlan.tier).toBe("targeted");
-    expect(hostPlan.browser_shards).toEqual([browserShard(WINDOWS_X64, "host-core")]);
+    expect(hostPlan.browser_shards).toEqual(windowsHostShards);
 
     const cloudPlan = planCiMatrix({
       eventName: "pull_request",
@@ -241,7 +246,7 @@ describe("plan-ci-matrix", () => {
     });
     expect(plan.platforms).toEqual([WINDOWS_X64]);
     expect(plan.browser_shards).toEqual([
-      browserShard(WINDOWS_X64, "host-core"),
+      ...windowsHostShards,
       browserShard(WINDOWS_X64, "playtest-core"),
       browserShard(MACOS_ARM64, "host-templates"),
       browserShard(MACOS_ARM64, "host-warehouse"),
@@ -314,7 +319,7 @@ describe("plan-ci-matrix", () => {
     });
     expect(manualFull.tier).toBe("full");
     expect(manualFull.browser_shards).toEqual([
-      browserShard(WINDOWS_X64, "host-core"),
+      ...windowsHostShards,
       browserShard(WINDOWS_X64, "playtest-core"),
       browserShard(WINDOWS_X64, "workbench-cli"),
       browserShard(LINUX_X64, "host-templates"),

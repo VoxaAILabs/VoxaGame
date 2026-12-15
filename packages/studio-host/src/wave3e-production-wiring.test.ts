@@ -1,4 +1,5 @@
-import { execFileSync } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
+import { channel } from "node:diagnostics_channel";
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
@@ -100,6 +101,8 @@ function makePassingPlaytest(): PlaytestExecutor {
   };
 }
 
+// Only Seatbelt can authorize arbitrary source. Other systems must still execute the audited library.
+const nativeMode = process.platform === "darwin" ? "os-sandbox-verified" : "library-only";
 const [blenderSpec, envSpec] = [
   {
     track: "blender-managed",
@@ -174,7 +177,19 @@ describe("Wave 3E — Real StudioHost production wiring E2E", () => {
         const cap = await defaultBlender!.probeCapabilities({ verifySandbox: true });
         expect(cap.available).toBe(true);
         expect(cap.gltfExporterAvailable).toBe(true);
-        expect(cap.sandboxMode).toBe("os-sandbox-verified");
+        expect(cap.sandboxMode).toBe(nativeMode);
+        expect(cap.verificationStatus).toBe(process.platform === "darwin" ? "verified" : "unsupported");
+        expect(cap.sandboxVerification?.engine).toBe(process.platform === "darwin" ? "macos-seatbelt" : "none");
+        if (process.platform !== "darwin") {
+          const scriptSource = "bpy.ops.mesh.primitive_cube_add(size=1)";
+          const rejected = await defaultBlender!.runAssetJob({
+            jobId: "needs-os-sandbox", slotId: "cube", mode: "sandboxed-script", originMode: "strict-original",
+            scriptSourceSha256: sha256Hex(Buffer.from(scriptSource)), seed: 1, offlineOnly: true,
+            wallClockLimitSec: 60, maxOutputBytes: 16777216,
+          }, { workspaceDir: projectDir, outputRelDir: "assets/denied", scriptSource });
+          expect(rejected).toMatchObject({ status: "sandbox_rejected", errorCode: "SANDBOX_MODE_REJECTED" });
+          await expect(readFile(path.join(projectDir, "assets/denied"))).rejects.toMatchObject({ code: "ENOENT" });
+        }
 
         const manager = await host.getAssetProductionJobManager();
         const batch = await manager.runBatch(
@@ -190,7 +205,7 @@ describe("Wave 3E — Real StudioHost production wiring E2E", () => {
         expect(blenderRecord!.status === "completed" || blenderRecord!.status === "reused_cache").toBe(true);
         expect(blenderRecord!.outputRelDir).toMatch(/^assets\/blender\/jobs\/street-lamp-hero\/[a-f0-9]{64}$/);
         expect(blenderRecord!.outputRelDir).not.toContain(".pressmake");
-        expect(blenderRecord!.blenderReceipt?.sandboxMode).toBe("os-sandbox-verified");
+        expect(blenderRecord!.blenderReceipt?.sandboxMode).toBe(nativeMode);
         expect(blenderRecord!.entries.length).toBeGreaterThanOrEqual(2);
 
         // Verify EVERY Track B GLB exists on disk inside assets/blender/jobs/... and SHA-256 matches
@@ -1622,7 +1637,7 @@ describe("Production receipt and asset regressions", () => {
     }
   });
 
-  it("warms Seatbelt and records only a CAS-published produceStageAsset Blender receipt", async () => {
+  it("warms native capabilities and records only a CAS-published produceStageAsset Blender receipt", async () => {
     const dir = await mkdtemp(path.join(os.tmpdir(), "w35-blender-receipt-"));
     let key = "";
     const host = new StudioHost({
@@ -1631,6 +1646,7 @@ describe("Production receipt and asset regressions", () => {
         const session = makeMockSession();
         return { ...session, async run(req) {
           const record = await produceStageAsset!(blenderSpec);
+          expect(record.blenderReceipt?.sandboxMode).toBe(nativeMode);
           key = record.blenderJobReceipts[0]!;
           expect(key).toBe(record.blenderReceipt?.jobKey);
           expect((await loadCreationJobReceipt(dir))?.blenderJobReceipts).toEqual([]);
@@ -1831,31 +1847,39 @@ describe("Production receipt and asset regressions", () => {
 
   it.each(["cancel", "close"])("drains a live Blender process and its journal before %s returns", async action => {
     const { host, dir, ids, cleanup } = await blankProject();
+    // Observe the worker we launch, including on Windows where ps -ax isn't available.
+    const children = channel("child_process");
+    let pid: number | undefined;
+    const observe = (message: unknown) => {
+      const child = (message as { process: ChildProcess }).process;
+      child.once("spawn", () => {
+        if (child.spawnargs.includes("--background") && child.spawnargs.some(a => a.includes("pm-blender-job-"))) {
+          pid = child.pid;
+        }
+      });
+    };
     try {
       const manager = await host.getAssetProductionJobManager();
       const cap = await host.getBlenderExecutor()!.probeCapabilities({ verifySandbox: true });
-      expect(cap.sandboxMode).toBe("os-sandbox-verified");
-      const processes = () => execFileSync("ps", ["-ax", "-o", "pid=,command="], { encoding: "utf8" })
-        .split("\n").filter(line => line.includes("--background") && line.includes("pm-blender-job-"))
-        .map(line => Number(line.trim().split(/\s+/)[0]));
-      const previous = new Set(processes());
+      expect(cap.sandboxMode).toBe(nativeMode);
+      children.subscribe(observe);
       let settled = false;
       const batch = manager.runBatch([blenderSpec], { adoptOnComplete: false }).finally(() => { settled = true; });
-      let pid: number | undefined;
       await vi.waitFor(() => {
         expect(manager.getActiveAssetJobSnapshots()[0]?.status).toBe("running");
-        pid = processes().find(id => !previous.has(id));
         expect(pid).toBeDefined();
+        expect(process.kill(pid!, 0)).toBe(true);
       }, { interval: 10, timeout: 12_000 });
       if (action === "cancel") expect((await host.cancelCreationJob(ids)).ok).toBe(true);
       else await host.close();
       expect(settled).toBe(true);
-      expect(processes()).not.toContain(pid);
+      expect(() => process.kill(pid!, 0)).toThrow(expect.objectContaining({ code: "ESRCH" }));
       expect(manager.getActiveAssetJobSnapshots()[0]?.status).toBe("cancelled");
       const journal = JSON.parse(await readFile(path.join(dir, ".pressmake", "asset-production-jobs.json"), "utf8"));
       expect(journal.jobs[(await batch).records[0]!.jobKey].status).toBe("cancelled");
       if (action === "close") await expect(manager.runBatch([])).rejects.toThrow(/closed/);
     } finally {
+      children.unsubscribe(observe);
       await cleanup();
     }
   });

@@ -65,6 +65,12 @@ async function verifyVoxaHeroRuntime(artifact: Parameters<typeof startSealedArti
       page.on("console", (msg) => {
         if (msg.type() === "error") consoleErrors.push(msg.text());
       });
+      // Keep browser timestamps on the navigation clock and the full action on the host clock.
+      await page.addInitScript(() => {
+        window.addEventListener("pointerdown", () => performance.mark("start-pointer"), { capture: true, once: true });
+        window.addEventListener("click", () => performance.mark("start-dispatch"), { capture: true, once: true });
+        window.addEventListener("click", () => performance.mark("start-handled"), { once: true });
+      });
 
       const bootStart = performance.now();
       await page.goto(`${server.baseUrl}/?seed=42&scene=main`, { waitUntil: "domcontentloaded", timeout: 30_000 });
@@ -104,10 +110,26 @@ async function verifyVoxaHeroRuntime(artifact: Parameters<typeof startSealedArti
       // Click Start and verify instant phase transition + live bone playback while accelerating
       const startClickAt = performance.now();
       await page.locator("#btn-start").click();
+      const clickMs = performance.now() - startClickAt;
       await expect
         .poll(async () => (await page.evaluate(readGameSnapshot)).phase, { timeout: 5_000 })
         .toBe("playing");
       const startClickMs = performance.now() - startClickAt;
+      console.info("Warehouse cold start", {
+        bootMs, clickMs, phaseReadMs: startClickMs - clickMs, startClickMs,
+        ...await page.evaluate(() => {
+          const canvas = document.querySelector<HTMLCanvasElement>("#three-root canvas");
+          const gl = canvas?.getContext("webgl2");
+          const ext = gl?.getExtension("WEBGL_debug_renderer_info");
+          const resources = performance.getEntriesByType("resource") as PerformanceResourceTiming[];
+          return {
+            renderer: gl && ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : "unreported",
+            lastResourceMs: Math.max(0, ...resources.map(r => r.responseEnd)),
+            ...Object.fromEntries(performance.getEntriesByType("mark")
+              .filter(m => m.name.startsWith("start-")).map(m => [m.name, m.startTime])),
+          };
+        }),
+      });
       expect(startClickMs, `Expected snappy start click, got ${startClickMs.toFixed(0)}ms`).toBeLessThan(
         process.env.CI === "true" ? 3_000 : 1_500,
       );

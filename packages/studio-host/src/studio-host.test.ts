@@ -4102,7 +4102,13 @@ describe("@pressmake/studio-host — M0 host lifecycle, env sandbox, credentials
       expect(retry.committed, retry.errorMessage).toBe(true);
       expect(retry.revision?.revision).toBe(1);
       expect((await host.getProjectState()).constraints?.creatorRequest).toBe("Plan again");
-      expect(attempts).toHaveLength(2);
+      // The successful retry freezes a playable checkpoint, then continues the same approved brief.
+      expect(attempts.map(req => req.stageRouting?.continuation)).toEqual([undefined, undefined, true]);
+      expect(attempts[2]?.stageRouting?.stage).toBe("bootstrap-playable");
+      expect(attempts[2]?.userPrompt).toContain("Plan again");
+      expect(attempts[2]?.userPrompt).toContain("Creator plan\nAdd pixel art\n1. Draw — Use a fixed palette");
+      expect(attempts[2]?.userPrompt).not.toContain(approval.prompt);
+      expect(attempts[2]?.systemPrompt).toContain(instructions);
       expect(attempts[0]?.userPrompt).toContain(
         "Plan again\n\nImplement this creator-approved plan within the creator's original requirements.",
       );

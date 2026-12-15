@@ -283,6 +283,13 @@ export function classifyChangedFile(rawPath) {
   };
 }
 
+// One Windows host run exceeds the job budget before all suites execute.
+// Partition the original file set with Vitest, including newly added suites.
+function partitionHostTests(shard) {
+  if (shard.shard !== "host-core") return [shard];
+  return ["1/2", "2/2"].map(part => ({ ...shard, shard: "host-core " + part, part }));
+}
+
 function buildFullMatrix({
   incMac,
   incWinArm64,
@@ -321,7 +328,7 @@ function buildFullMatrix({
     run_browser_gates: true,
     run_package_and_smoke: runPackageAndSmoke,
     platforms,
-    browser_shards: browserShards,
+    browser_shards: browserShards.flatMap(partitionHostTests),
   };
 }
 
@@ -496,7 +503,7 @@ export function planCiMatrix({
     run_browser_gates: orderedShards.length > 0,
     run_package_and_smoke: false,
     platforms: fastPlatforms,
-    browser_shards: orderedShards,
+    browser_shards: orderedShards.flatMap(partitionHostTests),
   };
 }
 

@@ -1121,6 +1121,11 @@ it.each(["win", "preempt", "cancel", "restart", "slow", "pause", "mismatch", "un
   const refinement = () => authors.find(a => a.request.stageRouting?.isolatedRefinement);
   const assetRoots: string[] = [];
   const privateAuthor = scenario === "codex-cli" || scenario === "acp-cli" || scenario === "pi-byok";
+  const timings: Array<[string, number]> = [];
+  let releasedAt = 0;
+  const trace = (stage: string) => {
+    if (privateAuthor && releasedAt) timings.push([stage, Math.round(performance.now() - releasedAt)]);
+  };
   const secrets = new InMemorySecretStore();
   const ai = new DesktopAiRuntime(secrets, { settingsFilePath: path.join(fixture.root, "settings.json"), blenderExecutor: null });
   let stale: UnifiedHostToolCallbacks["playtestCandidate"];
@@ -1157,7 +1162,9 @@ it.each(["win", "preempt", "cancel", "restart", "slow", "pause", "mismatch", "un
       const ctx = { workspaceDir, ops: createRestrictedWorkspaceOps(workspaceDir), mode: "execute" as const,
         toolSurface: "unified" as const, callbacks };
       const verify = async (action: string, options: Record<string, unknown>) => {
+        trace(String(options.sessionAction ?? action));
         const output = await executeUnifiedHostTool(ctx, "pressmake_verify", { action, ...options });
+        trace("returned");
         expect(output.ok, output.text).toBe(true);
         return output;
       };
@@ -1266,6 +1273,7 @@ it.each(["win", "preempt", "cancel", "restart", "slow", "pause", "mismatch", "un
         } } : {}) };
     },
     async runVisualReview(msg: VisualReviewRequest, signal: AbortSignal) {
+      trace(msg.kind);
       requests.push(msg);
       const first = requests.length === 1;
       if (first) await Promise.race([gate, untilAborted(signal)]);
@@ -1409,10 +1417,12 @@ it.each(["win", "preempt", "cancel", "restart", "slow", "pause", "mismatch", "un
       const reopened = await bridge.call<StudioProjectSnapshot>("openProject", { projectDir: dir, autoBootstrapV1: false });
       ids.projectSessionId = reopened.projectSessionId;
     }
+    releasedAt = performance.now();
     release();
     await vi.waitFor(async () => {
       const job = await bridge.call<{ terminal: boolean; hasOwner: boolean }>("getCreationJobProgress", ids);
-      expect(job).toMatchObject({ terminal: true, hasOwner: false });
+      expect(job, JSON.stringify({ timings, attempts, sessionsClosed: closedSessions.length }))
+        .toMatchObject({ terminal: true, hasOwner: false });
       // Terminal publication can precede the review's finally block by one filesystem turn.
       const author = refinement();
       if (privateAuthor && author) {
