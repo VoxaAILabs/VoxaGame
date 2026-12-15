@@ -1264,7 +1264,7 @@ function startWorkbench(): void {
             : settings.t("stream.turnRunningBlank");
       } else {
         dom.turnProgressLabel.textContent = turnState.activeTurnPhase
-          ? tr(`${turnState.activeTurnPhase}（当前游戏仍可继续试玩）`, `${turnState.activeTurnPhase} (keep playing meanwhile)`)
+          ? tr(`${turnState.activeTurnPhase}（当前游戏仍可继续试玩）`, `${turnState.activeTurnPhase} — keep playing`)
           : tr("正在后台生成与检查，当前游戏仍可继续试玩…", "Building & checking in background — keep playing meanwhile…");
       }
     }

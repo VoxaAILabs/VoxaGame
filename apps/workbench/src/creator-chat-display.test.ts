@@ -7,6 +7,8 @@ import type {
   InterruptedTurnSummary,
   TurnQuestionnaire,
 } from "@pressmake/protocol";
+import { createStreamNavigation, splitStreamText } from "./creator-craft/stream-chrome.js";
+import { setActiveWorkbenchLocale } from "./i18n/runtime-locale.js";
 import { createWorkbenchI18n } from "./i18n.js";
 import {
   projectSafeStreamingText,
@@ -108,6 +110,10 @@ class FakeNode {
     child.parentElement = this;
     this.children.push(child);
     return child;
+  }
+  insertBefore(child: FakeNode, next: FakeNode | null): void {
+    child.parentElement = this;
+    this.children.splice(next ? this.children.indexOf(next) : this.children.length, 0, child);
   }
   append(...nodes: FakeNode[]): void {
     for (const node of nodes) this.appendChild(node);
@@ -306,6 +312,7 @@ describe("Lane F — Workbench browser-safe local-path sanitization & streaming 
   });
 
   afterEach(() => {
+    setActiveWorkbenchLocale(null);
     vi.unstubAllGlobals();
   });
 
@@ -721,6 +728,11 @@ describe("Lane F — Workbench browser-safe local-path sanitization & streaming 
     const liveProseRef = chatScroll.querySelector(".live-stream-card .agent-prose");
     expect(liveProseRef).not.toBeNull();
     expect(liveProseRef!.textContent).toBe("正在调整 ");
+    expect(chatScroll.querySelector(".live-stream-card")?.textContent).not.toContain("src/main.ts");
+    const liveHead = chatScroll.querySelector(".live-stream-card .timeline-head")!;
+    expect(liveHead.getAttribute("aria-expanded")).toBe("false");
+    liveHead.click();
+    expect(liveHead.getAttribute("aria-expanded")).toBe("true");
     expect(chatScroll.querySelector(".live-stream-card")?.textContent).toContain("src/main.ts");
 
     state.turn.liveStreamText += "/candidate-staging/run-42/work/src/main.ts)，完成！";
@@ -784,6 +796,216 @@ describe("Lane F — Workbench browser-safe local-path sanitization & streaming 
     state.turn.liveStreamText = "Project B live response";
     stream.renderLiveStream("text");
     expect(chatScroll.querySelector(".live-stream-card .agent-prose")?.textContent).toBe("Project B live response");
+  });
+
+  it("keeps partial payloads, fenced commands and their output out of the creator copy", () => {
+    for (const raw of ['{"args":', '[{"mode":"test"}]', "$ npm run test\nOK", "stderr: build failed\nretrying"]) {
+      expect(splitStreamText("Drive ready\n" + raw)).toEqual({ prose: "Drive ready", trace: raw });
+    }
+    const block = "```sh\nnode run.js\noutput from runner\n```";
+    expect(splitStreamText(block + "\nTry the bend.")).toEqual({ prose: "Try the bend.", trace: block });
+    expect(splitStreamText("Hold W, then hit Space.")).toEqual({ prose: "Hold W, then hit Space.", trace: "" });
+  });
+
+  it("offers a persistent, non-scrolling unread control and clears it after returning or switching projects", () => {
+    setActiveWorkbenchLocale("en-US");
+    const pane = new FakeNode();
+    const chat = pane.appendChild(new FakeNode());
+    const navigation = createStreamNavigation(chat as unknown as HTMLElement);
+    const latest = pane.querySelector(".stream-latest")!;
+    navigation.capture()(1, "message-a");
+    chat.scrollHeight = 920;
+    chat.scrollTop = 210;
+    navigation.update();
+    expect(latest.hidden).toBe(false);
+    expect(latest.textContent).toBe("↓ Back to Latest");
+    navigation.capture()(1, "message-b");
+    expect(latest.textContent).toContain("New message");
+    navigation.capture()(2, "message-c");
+    navigation.capture()(2, "message-d");
+    expect(chat.scrollTop).toBe(210);
+    expect(latest.textContent).toContain("New v2");
+    latest.click();
+    expect(latest.hidden).toBe(true);
+    chat.scrollTop = 210;
+    navigation.update();
+    expect(latest.textContent).toBe("↓ Back to Latest");
+    navigation.reset();
+    expect(latest.hidden).toBe(true);
+  });
+
+  function createResultFixture() {
+    const chatScroll = new FakeNode();
+    const state = createWorkbenchState();
+    const snap = makeSnapshot({ projectId: "road", projectSessionId: "road-1", revisions: [
+      { revision: 1, parentRevision: null, summary: "First drive" },
+      { revision: 2, parentRevision: 1, summary: "Quicker corners" },
+    ] });
+    for (const rev of snap.revisions) Object.assign(rev, {
+      projectId: "road", artifactDigestHex: rev.sourceRev, evidenceId: "proof-" + rev.revision,
+      verificationTrack: "full_gate", needsFullShipCheck: false,
+    });
+    state.project.snapshot = snap;
+    const mounted = { projectSessionId: snap.projectSessionId, revision: 1, artifactDigestHex: snap.revisions[0]!.artifactDigestHex };
+    const getRevisionEvidence = vi.fn();
+    const getShareSummary = vi.fn();
+    const playLatestAiRevision = vi.fn(async () => {
+      Object.assign(mounted, { revision: 2, artifactDigestHex: snap.revisions[1]!.artifactDigestHex });
+    });
+    const mountPreviewRevision = vi.fn();
+    const openPointEdit = vi.fn();
+    const toggleProofDrawer = vi.fn();
+    const setActiveTab = vi.fn();
+    const stream = createStreamView({
+      dom: { chatScroll } as never,
+      desktop: { getRevisionEvidence, getShareSummary } as never,
+      state,
+      stage: { getCurrentPreview: () => mounted, getAbState: () => null } as never,
+      shell: { isAnyWriteRunning: () => false, isCurrentWorkspaceRevision: () => state.project.snapshot === snap,
+        isSyncPendingSnapshot: () => false, setActiveTab } as never,
+      preview: { playLatestAiRevision, mountPreviewRevision, openPointEdit } as never,
+      revisions: { readRevisionDrawers: () => ({}), toggleProofDrawer } as never,
+      settings: { isAiReady: () => true } as never,
+      assets: {} as never, projects: {} as never, tuning: {} as never, turns: {} as never,
+    });
+    return { stream, chatScroll, state, snap, getRevisionEvidence, getShareSummary, mounted,
+      playLatestAiRevision, mountPreviewRevision, openPointEdit, toggleProofDrawer, setActiveTab };
+  }
+
+  it.each(["zh-CN", "en-US"] as const)("folds only accepted continuations and keeps technical output inspectable in %s", locale => {
+    setActiveWorkbenchLocale(locale);
+    const { stream, chatScroll, getRevisionEvidence } = createResultFixture();
+    getRevisionEvidence.mockRejectedValue(new Error("offline"));
+    const zh = locale === "zh-CN";
+    stream.addNote("user", "Take a drive");
+    for (const id of ["A", "B"]) {
+      stream.addNote("agent", "Stage limit", {
+        interruptedAttemptId: id, timelineStatus: "limit_reached", actionLabel: "Resume", onAction: vi.fn(),
+        secondaryActionLabel: "Resend", onSecondaryAction: vi.fn(),
+        timeline: [{ id, kind: "tool", label: "Read", status: "done", startedAtMs: 0, summary: "stdout: trace-" + id }],
+      });
+    }
+    stream.markResumed("A");
+    expect(chatScroll.querySelectorAll(".card-quick-actions button").map(btn => btn.textContent)).toEqual(["Resume", "Resend"]);
+    stream.markResumed("B");
+    stream.addNote("agent", 'Drive ready\n{"command":"npm run check"}', {
+      aiRevision: 1, timelineDurationSec: 750, traceText: "Used 120 tokens",
+      timeline: [{ id: "3", kind: "tool", label: "Build", status: "done", startedAtMs: 0, summary: "$ node check.js" }],
+    });
+    expect(chatScroll.querySelectorAll(".card-quick-actions button")).toHaveLength(0);
+    expect(chatScroll.querySelectorAll(".stream-result")).toHaveLength(2);
+    expect(chatScroll.querySelectorAll(".is-resumed")).toHaveLength(1);
+    expect(chatScroll.querySelector(".is-resumed .timeline-timer")).toBeNull();
+    expect(chatScroll.textContent).toContain(zh ? "已继续" : "Resumed");
+    expect(chatScroll.querySelectorAll(".stream-result-play").map(el => el.textContent)).toEqual(
+      zh ? ["试玩 v2", "正在试玩 v1"] : ["Play v2", "Playing v1"],
+    );
+    expect(chatScroll.textContent).toContain(zh ? "用时 12 分 30 秒" : "12m 30s");
+    expect(chatScroll.textContent).not.toMatch(/stdout|node check|command|tokens|\d+ steps?|\d+ 步/);
+    expect(chatScroll.textContent).toContain("Drive ready");
+    chatScroll.querySelectorAll(".timeline-head").at(-1)!.click();
+    expect(chatScroll.textContent).toContain("npm run check");
+    expect(chatScroll.textContent).toContain("$ node check.js");
+    expect(chatScroll.textContent).toContain("120 tokens");
+    chatScroll.querySelector(".is-resumed .timeline-head")!.click();
+    expect(chatScroll.textContent).toContain("stdout: trace-A");
+    expect(chatScroll.textContent).toContain("stdout: trace-B");
+    expect(chatScroll.querySelectorAll(".card-quick-actions button")).toHaveLength(0);
+    if (!zh) expect(chatScroll.textContent).not.toMatch(/[\u3400-\u9fff\u3000-\u303f\uff00-\uffef]/);
+  });
+
+  it("binds each frame, verification and editing action to its own revision without stealing the live stage", async () => {
+    setActiveWorkbenchLocale("en-US");
+    const { stream, chatScroll, getRevisionEvidence, getShareSummary, playLatestAiRevision, mountPreviewRevision,
+      snap, mounted, openPointEdit, setActiveTab, toggleProofDrawer } = createResultFixture();
+    const [one, two] = snap.revisions;
+    const result = (revision: typeof one, src: string) => ({
+      revision,
+      evidence: {
+        evidenceId: revision!.evidenceId, artifactDigestHex: revision!.artifactDigestHex,
+        assertions: [], environments: [{ viewportId: "desktop" }, { viewportId: "mobile" }],
+        verificationLevel: "gameplay_verified", promotable: true, visualGateMode: "visual-review-v2",
+        visualDeliveryStatus: "visual_passed", visualCriticVerdict: {
+          artifactDigestHex: revision!.artifactDigestHex, blindIsolationVerified: true,
+          decision: "visual_passed", confidence: 0.95, overallScore: 93, minCriticalScore: 90,
+          dimensionScores: Array.from({ length: 6 }, () => ({ score: 93 })),
+          defects: [], unmetUserRequirements: [],
+        },
+      },
+      frames: [{ name: "desktop-playing.png", dataUrl: "data:image/png;base64,AAAA" },
+        { name: "desktop-action.png", dataUrl: "data:image/png;base64," + src }],
+    });
+    const old = deferred<ReturnType<typeof result>>();
+    getRevisionEvidence.mockImplementation(({ revision }) => revision === 1 ? old.promise : Promise.resolve(result(two, "BBBB")));
+    getShareSummary.mockImplementation(async ({ revision }) => ({ revision, readiness: {
+      status: "gameplay_verified", readyForInstantShare: true, recommendsFullShipCheck: revision === 1,
+    } }));
+    stream.addNote("user", "Turn faster");
+    stream.addNote("agent", "First drive", { aiRevision: 1 });
+    snap.pointers.previewRev = 2;
+    stream.addNote("agent", "Quicker corners", { aiRevision: 2 });
+    await vi.waitFor(() => expect(chatScroll.textContent).toContain("Ready to Publish"));
+    old.resolve(result(one, "CCCC"));
+    await vi.waitFor(() => expect(chatScroll.querySelectorAll(".stream-result img")).toHaveLength(2));
+    const cards = chatScroll.querySelectorAll(".stream-result");
+    expect(cards.map(card => card.querySelector("img")!.src.slice(-4))).toEqual(["CCCC", "BBBB"]);
+    const playingLabels = () => chatScroll.querySelectorAll(".stream-result-play").map(button =>
+      [button.textContent, button.getAttribute("aria-current")]);
+    expect(playingLabels()).toEqual([["Playing v1", "true"], ["Play v2", null]]);
+    expect(cards[0]!.querySelector(".stream-result-identity")?.textContent).toContain("Playing");
+    expect(cards[1]!.querySelector(".stream-result-identity")?.textContent).toContain("Playable");
+    expect(cards[0]!.textContent).not.toMatch(/Editing|Ready to Publish|Point & Edit/);
+    expect(cards[1]!.textContent).toContain("Playing v1 · Latest adopted v2");
+    expect(cards[1]!.textContent).toContain("Verified");
+    expect(chatScroll.textContent).not.toMatch(/[\u3400-\u9fff\u3000-\u303f\uff00-\uffef]/);
+    expect(playLatestAiRevision).not.toHaveBeenCalled();
+    expect(mountPreviewRevision).not.toHaveBeenCalled();
+    cards[0]!.querySelector(".turn-verify-pill")!.click();
+    expect(toggleProofDrawer).toHaveBeenCalledExactlyOnceWith(1);
+    cards[1]!.querySelector(".stream-result-play")!.click();
+    await Promise.resolve();
+    expect(mounted.revision).toBe(2);
+    expect(playingLabels()).toEqual([["Play v1", null], ["Playing v2", "true"]]);
+    expect(chatScroll.querySelectorAll(".stream-result-identity")[1]?.textContent).toContain("Playing");
+    expect(chatScroll.textContent).not.toContain("Playing v1");
+    for (const name of ["Point & Edit", "Tune"]) {
+      chatScroll.querySelectorAll("button").find(btn => btn.textContent === name)!.click();
+    }
+    expect(openPointEdit).toHaveBeenCalledOnce();
+    expect(setActiveTab).toHaveBeenCalledWith("tuning");
+    chatScroll.querySelector(".stream-result-play")!.click();
+    expect(mountPreviewRevision).toHaveBeenCalledWith({ projectSessionId: "road-1", revision: 1, captureFreeze: true });
+    expect(getRevisionEvidence).toHaveBeenCalledTimes(2);
+  });
+
+  it("never marks a draft, an unrelated session or a mismatched build as the playing revision", () => {
+    setActiveWorkbenchLocale("en-US");
+    const { stream, mounted, chatScroll, getRevisionEvidence } = createResultFixture();
+    getRevisionEvidence.mockRejectedValue(new Error("offline"));
+    const original = { ...mounted };
+    for (const overrides of [{ isDraft: true }, { projectSessionId: "other" }, { artifactDigestHex: "e".repeat(64) }]) {
+      Object.assign(mounted, original, { isDraft: false }, overrides);
+      stream.renderStream();
+      expect(chatScroll.querySelectorAll(".stream-result-play").map(el => el.getAttribute("aria-current"))).toEqual([null, null]);
+      expect(chatScroll.textContent).not.toContain("Playing");
+    }
+  });
+
+  it("drops mismatched proof and preserves the history position when a new note arrives", async () => {
+    const { stream, chatScroll, getRevisionEvidence, snap, getShareSummary } = createResultFixture();
+    const rev = snap.revisions[0]!;
+    getRevisionEvidence.mockResolvedValue({
+      revision: rev, evidence: { evidenceId: rev.evidenceId, artifactDigestHex: "f".repeat(64) },
+      frames: [{ name: "desktop-action.png", dataUrl: "data:image/png;base64,AAAA" }],
+    });
+    stream.addNote("user", "Test");
+    chatScroll.scrollHeight = 900;
+    chatScroll.scrollTop = 484;
+    stream.addNote("agent", "New result", { aiRevision: 1 });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(chatScroll.scrollTop).toBe(484);
+    expect(chatScroll.querySelector(".stream-result img")).toBeNull();
+    expect(getShareSummary).not.toHaveBeenCalled();
   });
 
   it("preserves Item 95 dual-schema (schemaVersion:1 and schemaVersion:2) interrupted-turn attachment lookup and recovery cards verbatim", async () => {
@@ -943,6 +1165,12 @@ describe("Lane F — Workbench browser-safe local-path sanitization & streaming 
     const budgetCard = budgetView.chatScroll.querySelector(".interrupted-turn-card");
     expect(budgetCard?.textContent).toContain("上次 AI 修改已达阶段限制（进度已保存）");
     expect(budgetCard?.textContent).not.toContain("已取消");
+    expect(budgetView.stream.markResumed("unrelated")).toBe(false);
+    expect(budgetView.chatScroll.querySelector(".interrupted-turn-card")).not.toBeNull();
+    expect(budgetView.stream.markResumed("att-budget-1")).toBe(true);
+    await budgetView.stream.refreshChatHistory(snapV1);
+    expect(budgetView.chatScroll.querySelector(".interrupted-turn-card")).toBeNull();
+    expect(budgetView.chatScroll.querySelector(".is-resumed")?.textContent).toContain("已继续");
 
     budgetView.stream.addNote("agent", "已达阶段限制，进度已自动保存，可点击继续完成。", {
       timeline: [{ id: "step-1", kind: "tool", label: "写入场景", status: "done", startedAtMs: 0 }],
