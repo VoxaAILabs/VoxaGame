@@ -7767,38 +7767,8 @@ select:focus-visible {
 }
 
 /* ============================================================================
- * M11: Procedural 3D Prop Workshop, Interactive GLB Turntable, Diff Filmstrip,
- *      and MRAID Playable Ad Export Row
+ * M11: Interactive GLB Turntable, Diff Filmstrip, and MRAID Playable Ad Export Row
  * ========================================================================== */
-.prop3d-studio-section {
-  margin-top: 14px;
-}
-
-.prop3d-color-row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.prop3d-color-picker {
-  width: 30px;
-  height: 28px;
-  padding: 2px;
-  border-radius: 6px;
-  border: 1px solid var(--pm-line-strong);
-  background: var(--pm-pane);
-  cursor: pointer;
-  flex-shrink: 0;
-}
-
-.prop3d-preview-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
 .lightbox-glb-wrap {
   width: 100%;
   display: flex;
@@ -11619,17 +11589,6 @@ html[data-ui-mode="creator"] #studio3d-adv-details:not([open]) {
 .studio3d-omni-dock .field-label > span,
 .studio3d-omni-dock .checkbox-inline {
   color: rgba(244, 244, 245, 0.68);
-}
-
-.studio3d-omni-dock .filter-pill {
-  border-color: rgba(255, 255, 255, 0.12);
-  color: rgba(244, 244, 245, 0.7);
-}
-
-.studio3d-omni-dock .filter-pill.active {
-  background: rgba(255, 255, 255, 0.15);
-  border-color: rgba(255, 255, 255, 0.24);
-  color: #ffffff;
 }
 
 .studio3d-omni-dock .outline-btn {

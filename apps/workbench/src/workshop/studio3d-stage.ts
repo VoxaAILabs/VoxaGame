@@ -1,15 +1,11 @@
 import { MAX_MODEL3D_FILE_BYTES } from "@pressmake/protocol";
 import { AdaptiveGlbViewer, GlbViewerBudgetError } from "../glb-viewer.js";
-import { formatBytes, makeTurnToken } from "../state.js";
+import { formatBytes } from "../state.js";
 import type { WorkspaceFileEntry, WorkspaceMediaAssetPreview } from "../types.js";
 import {
-  PROP_3D_STUDIO_PRESETS,
   buildEquip3dModelPrompt,
-  buildUniqueMediaAssetPath,
   extractMediaTaskProgressPct,
   formatStudio3dDisplayName,
-  getProp3dPresetLabel,
-  isProceduralStudio3dPath,
   type PersistedMediaTask,
 } from "../workshop-helpers.js";
 import { getActiveWorkbenchLocale, tr } from "../i18n/runtime-locale.js";
@@ -20,7 +16,6 @@ import {
 } from "./studio3d-models.js";
 import {
   mediaCacheKey,
-  normalizeHexInput,
   type AssetsWorkshopContext,
   type AssetsWorkshopLocalState,
   type Studio3dActiveModel,
@@ -116,14 +111,9 @@ export function clearBoundedMediaPreviewCache(cache: Map<string, WorkspaceMediaA
 }
 
 export interface Studio3dStageCallbacks {
-  isDeveloperMode(): boolean;
-  collectExistingWorkspacePaths(): Set<string>;
   insertInstructionIntoComposer(instruction: string, dedupeToken?: string | null): void;
   readProjectMediaTasks(projectId: string): PersistedMediaTask[];
   handleAi3d(resume: boolean, taskLabelOverride?: string): Promise<void>;
-  resetWorkspaceMedia(): void;
-  renderAssetsPanel(): void;
-  refreshWorkspaceMediaSection(): Promise<void>;
 }
 
 export function createStudio3dStageController(
@@ -133,7 +123,7 @@ export function createStudio3dStageController(
 ) {
   const previewCache = new Map<string, WorkspaceMediaAssetPreview>();
   const { dom, desktop, stage, shell, state } = context;
-  const { project: projectState, turn: turnState } = state;
+  const { project: projectState } = state;
 
   let inlineGlbViewer: AdaptiveGlbViewer | null = null;
   let inlineGlbResizeObserver: ResizeObserver | null = null;
@@ -299,10 +289,9 @@ export function createStudio3dStageController(
     const isRawActive = Boolean(active?.relPath && isRawSourceModelPath(active.relPath));
 
     viewportHead?.classList.toggle("hidden", !hasHeadTarget);
-    // Keep ONE pure-white primary CTA per screen: when top-right Use-in-Game is active, soften dock submit CTAs.
+    // Keep ONE pure-white primary CTA per screen: when top-right Use-in-Game is active, soften dock submit CTA.
     const equipActive = hasModel && Boolean(snap) && !isRawActive;
     dom.btnAi3dGenerate.classList.toggle("is-secondary-cta", equipActive);
-    dom.btnProp3dAdopt.classList.toggle("is-secondary-cta", equipActive);
 
     if (btnSolid) {
       btnSolid.disabled = !hasModel;
@@ -557,9 +546,9 @@ export function createStudio3dStageController(
     await loadGuardedPreview?.();
   }
 
-  function createStudio3dThumbIcon(variant: "mesh" | "procedural" | "pending" | "ready"): HTMLSpanElement {
+  function createStudio3dThumbIcon(variant: "mesh" | "pending" | "ready"): HTMLSpanElement {
     const box = document.createElement("span");
-    box.className = `studio3d-shelf-thumb${variant === "pending" ? " is-pending" : variant === "ready" ? " is-ready" : variant === "procedural" ? " is-procedural" : ""}`;
+    box.className = `studio3d-shelf-thumb${variant === "pending" ? " is-pending" : variant === "ready" ? " is-ready" : ""}`;
     box.setAttribute("aria-hidden", "true");
     const ns = "http://www.w3.org/2000/svg";
     const svg = document.createElementNS(ns, "svg");
@@ -587,23 +576,6 @@ export function createStudio3dStageController(
       cube.setAttribute("stroke-width", "1.3");
       cube.setAttribute("stroke-linejoin", "round");
       svg.append(outer, arc, cube);
-    } else if (variant === "procedural") {
-      const top = document.createElementNS(ns, "path");
-      top.setAttribute("d", "M12 3.2L19.2 7.5 12 11.8 4.8 7.5 12 3.2z");
-      top.setAttribute("fill", "currentColor");
-      top.setAttribute("fill-opacity", "0.12");
-      const body = document.createElementNS(ns, "path");
-      body.setAttribute("d", "M12 3.2L19.2 7.5v9L12 20.8l-7.2-4.3v-9L12 3.2z");
-      body.setAttribute("stroke", "currentColor");
-      body.setAttribute("stroke-opacity", "0.82");
-      body.setAttribute("stroke-width", "1.4");
-      body.setAttribute("stroke-linejoin", "round");
-      const edges = document.createElementNS(ns, "path");
-      edges.setAttribute("d", "M12 11.8v9M12 11.8L4.8 7.5M12 11.8l7.2-4.3");
-      edges.setAttribute("stroke", "currentColor");
-      edges.setAttribute("stroke-width", "1.2");
-      edges.setAttribute("stroke-opacity", "0.52");
-      svg.append(top, body, edges);
     } else {
       const top = document.createElementNS(ns, "path");
       top.setAttribute("d", "M12 3.4L19.4 7.6 12 11.8 4.6 7.6 12 3.4z");
@@ -634,7 +606,7 @@ export function createStudio3dStageController(
     subtitle: string;
     tooltip: string;
     active: boolean;
-    variant: "mesh" | "procedural" | "pending" | "ready";
+    variant: "mesh" | "pending" | "ready";
     relPath?: string;
     progressPct?: number | null;
     onClick: () => void;
@@ -703,8 +675,7 @@ export function createStudio3dStageController(
     const totalCount =
       glbFiles.length +
       activeTasks.length +
-      (localState.ai3dLastPreview ? 1 : 0) +
-      (localState.prop3dLastPreview ? 1 : 0);
+      (localState.ai3dLastPreview ? 1 : 0);
     if (countEl) countEl.textContent = totalCount > 0 ? String(totalCount) : "";
     newBtn?.classList.toggle("active", localState.studio3dSelectedKey === "__new__");
 
@@ -737,43 +708,17 @@ export function createStudio3dStageController(
       );
     }
 
-    if (localState.prop3dLastPreview) {
-      const preview = localState.prop3dLastPreview;
-      const displayName = preview.title.replace(/^🧊\s*/, "").replace(/\s*\([^)]*\.glb\)$/i, "").trim() || tr("免费低模", "Free Low-Poly");
-      list.appendChild(
-        createStudio3dShelfCard({
-          title: displayName,
-          subtitle: tr("免费低模", "Free Low-Poly"),
-          tooltip: preview.title,
-          active: localState.studio3dSelectedKey === "mem:prop3d",
-          variant: "procedural",
-          onClick: () => {
-            loadModelIntoInlineViewport({
-              key: "mem:prop3d",
-              title: displayName,
-              glbDataUrl: preview.glbDataUrl,
-              ...(preview.bytes !== undefined ? { bytes: preview.bytes } : {}),
-              metaFallback: preview.meta,
-              isUnsavedProcedural: true,
-            });
-          },
-        }),
-      );
-    }
-
     for (const file of glbFiles) {
       const key = `file:${file.path}`;
       const friendlyLabel = slotLabelByPath.get(file.path.replace(/^\.?\//, ""));
       const displayName = formatStudio3dDisplayName(file.path, friendlyLabel);
-      const isProcedural = isProceduralStudio3dPath(file.path);
-      const subtitle = isProcedural ? tr(`免费低模 · ${formatBytes(file.bytes)}`, `Free Low-Poly · ${formatBytes(file.bytes)}`) : formatBytes(file.bytes);
       list.appendChild(
         createStudio3dShelfCard({
           title: displayName,
-          subtitle,
+          subtitle: formatBytes(file.bytes),
           tooltip: file.path,
           active: localState.studio3dSelectedKey === key,
-          variant: isProcedural ? "procedural" : "mesh",
+          variant: "mesh",
           relPath: file.path,
           onClick: () => {
             void selectWorkspaceGlbFile(file);
@@ -862,26 +807,6 @@ export function createStudio3dStageController(
     }
   }
 
-  function applyStudio3dDockMode(): void {
-    const mode = localState.studio3dMode;
-    const tabs = document.getElementById("studio3d-mode-tabs");
-    if (tabs) {
-      for (const btn of tabs.querySelectorAll<HTMLButtonElement>("[data-studio3d-mode]")) {
-        const active = btn.dataset.studio3dMode === mode;
-        btn.classList.toggle("active", active);
-        btn.setAttribute("aria-selected", String(active));
-      }
-    }
-    dom.assetsAi3dSection.classList.toggle("hidden", mode !== "ai");
-    dom.assets3dSection.classList.toggle("hidden", mode !== "procedural");
-    document.getElementById("studio3d-service-meta")?.classList.toggle("hidden", mode !== "ai");
-    const voxaPoweredEl = document.getElementById("studio3d-voxa-powered");
-    if (voxaPoweredEl) {
-      const configured = voxaPoweredEl.dataset.voxa3dConfigured === "true";
-      voxaPoweredEl.classList.toggle("hidden", !configured || mode !== "ai");
-    }
-  }
-
   function populateComposerWith3dModel(params: {
     relPath?: string;
     label?: string;
@@ -897,216 +822,11 @@ export function createStudio3dStageController(
     );
   }
 
-  function renderProcedural3DStudio(): void {
-    dom.prop3dPresetChips.replaceChildren();
-    for (const preset of PROP_3D_STUDIO_PRESETS) {
-      const chip = document.createElement("button");
-      chip.type = "button";
-      chip.className = `sfx-preset-chip${localState.prop3dPreset === preset.id ? " active" : ""}`;
-      chip.dataset.prop3dPreset = preset.id;
-      chip.textContent = getProp3dPresetLabel(preset);
-      chip.addEventListener("click", () => {
-        localState.prop3dPreset = preset.id;
-        dom.prop3dPrimaryInput.value = preset.defaultPrimaryHex;
-        dom.prop3dPrimaryPicker.value = preset.defaultPrimaryHex;
-        dom.prop3dAccentInput.value = preset.defaultAccentHex;
-        dom.prop3dAccentPicker.value = preset.defaultAccentHex;
-        if (!localState.prop3dPathManuallyEdited) {
-          dom.prop3dOutputPathInput.placeholder = tr(`自动生成 assets/models/${preset.id}-<id>.glb`, `Auto: assets/models/${preset.id}-<id>.glb`);
-        }
-        renderProcedural3DStudio();
-      });
-      dom.prop3dPresetChips.appendChild(chip);
-    }
-    const snap = projectState.snapshot;
-    const syncPending = shell.isSyncPendingSnapshot(snap);
-    const inAb = Boolean(stage.getAbState()?.active);
-    const busy = Boolean(snap && localState.prop3dRequest?.projectSessionId === snap.projectSessionId);
-    const canPreview = Boolean(snap && !busy && typeof desktop.generateProcedural3DProp === "function");
-    const canAdopt = Boolean(
-      canPreview &&
-        snap &&
-        !shell.isAnyWriteRunning() &&
-        !inAb &&
-        !syncPending &&
-        !snap.needsRepair &&
-        (snap.pointers.previewRev !== null || snap.project.skeletonId === "blank"),
-    );
-    dom.btnProp3dPreview.disabled = !canPreview;
-    dom.btnProp3dAdopt.disabled = !canAdopt;
-    const activeDesc = PROP_3D_STUDIO_PRESETS.find((p) => p.id === localState.prop3dPreset);
-    const activeLabel = activeDesc ? getProp3dPresetLabel(activeDesc) : localState.prop3dPreset;
-    dom.prop3dStatusHint.textContent = busy
-      ? tr(`正在生成 3D 道具「${activeLabel}」…`, `Generating 3D prop "${activeLabel}"…`)
-      : tr("离线即时生成低模道具，预览满意后可直接保存到项目", "Instant offline low-poly props — preview and save directly to your project");
-  }
-
-  async function handleGenerateProcedural3DProp(adoptIntoProject: boolean): Promise<string | null> {
-    const snap = projectState.snapshot;
-    if (!snap) {
-      shell.showToast(tr("请先打开或创建一个项目", "Open or create a project first"));
-      return null;
-    }
-    if (projectState.projectSwitching || localState.prop3dRequest?.projectSessionId === snap.projectSessionId) return null;
-    if (typeof desktop.generateProcedural3DProp !== "function") {
-      shell.showToast(tr("当前宿主暂不支持程序化 3D 道具生成", "Procedural 3D prop generation is unavailable in this host"));
-      return null;
-    }
-    if (adoptIntoProject && shell.isAnyWriteRunning()) {
-      shell.showToast(tr("当前有其他写入任务正在运行，请稍候", "Another write operation is running. Please wait."));
-      return null;
-    }
-    const origSessionId = snap.projectSessionId;
-    const seq = ++localState.prop3dRequestSeq;
-    const isCurrent = () =>
-      !projectState.projectSwitching &&
-      projectState.snapshot?.projectSessionId === origSessionId &&
-      localState.prop3dRequest?.seq === seq;
-    const presetDesc = PROP_3D_STUDIO_PRESETS.find((p) => p.id === localState.prop3dPreset);
-    const primaryHex = normalizeHexInput(dom.prop3dPrimaryInput.value, presetDesc?.defaultPrimaryHex ?? "#B47B46");
-    const accentHex = normalizeHexInput(dom.prop3dAccentInput.value, presetDesc?.defaultAccentHex ?? "#475569");
-    dom.prop3dPrimaryInput.value = primaryHex;
-    dom.prop3dPrimaryPicker.value = primaryHex;
-    dom.prop3dAccentInput.value = accentHex;
-    dom.prop3dAccentPicker.value = accentHex;
-    const scale = Math.max(0.2, Math.min(10, Number(dom.prop3dScaleInput.value) || 1));
-    const seed = Math.max(0, Math.min(1_000_000, Math.round(Number(dom.prop3dSeedInput.value) || 0)));
-    const customOut = callbacks.isDeveloperMode() && localState.prop3dPathManuallyEdited ? dom.prop3dOutputPathInput.value.trim() : "";
-    const autoOut = buildUniqueMediaAssetPath({
-      dir: "assets/models",
-      baseName: localState.prop3dPreset,
-      ext: "glb",
-      existingPaths: callbacks.collectExistingWorkspacePaths(),
-    });
-    const rawOut = customOut || autoOut;
-    const outputPath = rawOut.toLowerCase().endsWith(".glb") ? rawOut : `${rawOut}.glb`;
-
-    const turnToken = adoptIntoProject ? makeTurnToken("prop3d") : undefined;
-    localState.prop3dRequest = { projectSessionId: origSessionId, seq };
-    if (adoptIntoProject && turnToken) {
-      turnState.isMutatingTurn = true;
-      turnState.activeTurnToken = turnToken;
-      turnState.activeTurnPhase = tr(`保存程序化 3D 模型（${localState.prop3dPreset}）`, `Saving procedural 3D model (${localState.prop3dPreset})`);
-      shell.updateStatusChrome();
-    }
-    renderProcedural3DStudio();
-
-    try {
-      const res = await desktop.generateProcedural3DProp({
-        projectId: snap.project.projectId,
-        projectSessionId: origSessionId,
-        preset: localState.prop3dPreset,
-        primaryHex,
-        accentHex,
-        scale,
-        seed,
-        ...(adoptIntoProject
-          ? {
-              outputPath,
-              adoptIntoProject: true,
-              expectedRevision: snap.pointers.previewRev ?? 0,
-              expectedCasVersion: snap.pointers.casVersion,
-              ...(turnToken ? { turnToken } : {}),
-            }
-          : { adoptIntoProject: false }),
-      });
-      if (!isCurrent()) return null;
-      const latest = adoptIntoProject ? await context.projects.refreshSnapshot(origSessionId) : null;
-      if (!isCurrent()) return null;
-      const syncPending = Boolean(
-        adoptIntoProject &&
-          res.committed &&
-          (res.workspaceSyncPending || res.turnResult?.workspaceSyncPending || shell.isSyncPendingSnapshot(latest)),
-      );
-      if (syncPending) projectState.workspaceSyncPending = true;
-
-      const savedPath = res.committed && !syncPending ? res.outputPath : undefined;
-      const dims = res.report.bounds
-        ? tr(` · 尺寸 ${res.report.bounds.size.map((n) => n.toFixed(1)).join("×")}`, ` · Size ${res.report.bounds.size.map((n) => n.toFixed(1)).join("×")}`)
-        : "";
-      const presetDisplayLabel = presetDesc ? getProp3dPresetLabel(presetDesc) : res.preset;
-      const metaText = tr(
-        `${presetDisplayLabel} · ${res.report.triangleCount} 三角面 · ${res.report.materialCount} 材质${dims} · ${formatBytes(res.bytes)}${savedPath ? ` · ${savedPath}` : "（仅内存预览）"}`,
-        `${presetDisplayLabel} · ${res.report.triangleCount} tris · ${res.report.materialCount} mats${dims} · ${formatBytes(res.bytes)}${savedPath ? ` · ${savedPath}` : " (preview only)"}`,
-      );
-      dom.prop3dPreviewMeta.textContent = metaText;
-      dom.prop3dPreviewBox.classList.toggle("hidden", Boolean(inlineGlbViewer));
-      localState.prop3dLastPreview = {
-        title: `${presetDisplayLabel} (${res.preset}.glb)`,
-        meta: metaText,
-        glbDataUrl: res.glbDataUrl,
-        bytes: res.bytes,
-      };
-
-      if (adoptIntoProject) {
-        const finalSavedPath = savedPath ?? res.outputPath ?? outputPath;
-        localState.prop3dPathManuallyEdited = false;
-        dom.prop3dOutputPathInput.value = "";
-        localState.prop3dLastPreview = null;
-        localState.studio3dSelectedKey = `file:${finalSavedPath}`;
-        callbacks.resetWorkspaceMedia();
-        callbacks.renderAssetsPanel();
-        context.revisions.renderVersionPopover();
-        void callbacks.refreshWorkspaceMediaSection();
-        if (res.committed && res.revision) {
-          if (syncPending) {
-            context.stream.addNote("agent", tr(`3D 道具已随 v${res.revision.revision} 写入账本，重新打开项目可恢复工作区同步。`, `3D prop saved with v${res.revision.revision}. Reopen the project to restore workspace sync.`));
-            shell.showToast(tr("3D 模型版本已保存，工作区待恢复同步", "3D model saved; workspace sync pending"), 4200);
-          } else {
-            context.stream.addNote("agent", tr(`已生成程序化 3D 模型并写入 ${finalSavedPath}（保存为 v${res.revision.revision}）。`, `Generated procedural 3D model and wrote ${finalSavedPath} (saved as v${res.revision.revision}).`), {
-              subtext: metaText,
-            });
-            await context.preview.mountPreviewRevision({ revision: res.revision.revision, captureFreeze: true });
-            if (isCurrent()) shell.showToast(tr(`3D 模型已保存为 ${finalSavedPath.split("/").pop()}（v${res.revision.revision}）`, `Saved 3D model as ${finalSavedPath.split("/").pop()} (v${res.revision.revision})`));
-          }
-          return finalSavedPath;
-        } else {
-          shell.showToast(tr(`3D 模型未通过版本校验：${res.errorMessage ?? "已保留旧版"}`, `3D model failed version check: ${res.errorMessage ?? "kept previous version"}`), 4200);
-          return null;
-        }
-      } else {
-        loadModelIntoInlineViewport({
-          key: "mem:prop3d",
-          title: localState.prop3dLastPreview.title,
-          glbDataUrl: res.glbDataUrl,
-          bytes: res.bytes,
-          metaFallback: metaText,
-          isUnsavedProcedural: true,
-        });
-        return null;
-      }
-    } catch (err) {
-      if (isCurrent()) {
-        shell.showToast(tr(`程序化 3D 模型生成失败：${err instanceof Error ? err.message : String(err)}`, `Procedural 3D generation failed: ${err instanceof Error ? err.message : String(err)}`), 4200);
-      }
-      return null;
-    } finally {
-      const shouldRender = isCurrent();
-      if (localState.prop3dRequest?.seq === seq) localState.prop3dRequest = null;
-      if (adoptIntoProject && turnToken && turnState.activeTurnToken === turnToken) {
-        turnState.isMutatingTurn = false;
-        turnState.activeTurnToken = null;
-        turnState.activeTurnPhase = null;
-      }
-      if (shouldRender) {
-        shell.updateStatusChrome();
-        renderProcedural3DStudio();
-      }
-    }
-  }
-
   async function handleEquipSelected3dModel(): Promise<void> {
     const active = localState.studio3dActiveModel;
     if (!active) return;
     if (active.relPath) {
       populateComposerWith3dModel({ relPath: active.relPath, label: active.title });
-      return;
-    }
-    if (active.isUnsavedProcedural) {
-      const savedPath = await handleGenerateProcedural3DProp(true);
-      if (savedPath) {
-        populateComposerWith3dModel({ relPath: savedPath, label: active.title });
-      }
       return;
     }
     populateComposerWith3dModel({
@@ -1117,13 +837,10 @@ export function createStudio3dStageController(
   }
 
   return {
-    applyStudio3dDockMode,
     clearInlineStudio3dViewport,
     forceLoadLargeGuardFile,
     handleEquipSelected3dModel,
-    handleGenerateProcedural3DProp,
     loadModelIntoInlineViewport,
-    renderProcedural3DStudio,
     renderStudio3dShelf,
     resetInlineView,
     selectWorkspaceGlbFile,

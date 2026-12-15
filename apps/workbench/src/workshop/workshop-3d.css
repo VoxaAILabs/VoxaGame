@@ -332,46 +332,22 @@
   align-items: center;
 }
 
-/* ---------- 3. Dock Header, Mode Tabs & Voxa3D Attribution ---------- */
+/* ---------- 3. Dock Header, Service Trigger & Voxa3D Attribution ---------- */
 .studio3d-dock-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
   flex-wrap: nowrap;
+  min-height: 26px;
 }
 
-.studio3d-mode-tabs {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  padding: 2px;
-  border-radius: 8px;
-  background: rgba(255, 255, 255, 0.055);
-}
-
-.studio3d-omni-dock .studio3d-mode-tabs .filter-pill {
-  height: 25px;
-  padding: 0 10px;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: rgba(255, 255, 255, 0.62);
+.studio3d-dock-title {
   font-size: 12px;
-  font-weight: 500;
-  box-shadow: none;
-}
-
-.studio3d-omni-dock .studio3d-mode-tabs .filter-pill:hover {
-  color: rgba(255, 255, 255, 0.92);
-}
-
-.studio3d-omni-dock .studio3d-mode-tabs .filter-pill.active {
-  background: rgba(255, 255, 255, 0.15);
-  border: 0;
-  color: #ffffff;
   font-weight: 560;
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.14);
+  letter-spacing: -0.01em;
+  color: rgba(244, 244, 245, 0.72);
+  white-space: nowrap;
 }
 
 .studio3d-dock-header-meta {
@@ -387,10 +363,6 @@
   align-items: center;
   gap: 6px;
   min-width: 0;
-}
-
-.studio3d-service-meta.hidden {
-  display: none;
 }
 
 .studio3d-engine-trigger {
@@ -467,11 +439,11 @@
 .studio3d-voxa-powered {
   font-size: 11.5px;
   line-height: 1.3;
-  color: rgba(244, 244, 245, 0.46);
+  color: rgba(244, 244, 245, 0.64);
   text-decoration: none;
   white-space: nowrap;
   padding-left: 8px;
-  border-left: 1px solid rgba(255, 255, 255, 0.11);
+  border-left: 1px solid rgba(255, 255, 255, 0.12);
   transition: color 140ms ease;
 }
 
@@ -954,88 +926,7 @@
   white-space: nowrap;
 }
 
-/* ---------- 6. Free Low-Poly Compact Single-Surface Mode ---------- */
-#assets-3d-section #prop3d-controls-box {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.studio3d-lowpoly-params {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-  min-width: 0;
-}
-
-.studio3d-param-pill {
-  height: 28px;
-  padding: 0 8px;
-  border-radius: 7px;
-  background: rgba(255, 255, 255, 0.055);
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 11.5px;
-  color: rgba(244, 244, 245, 0.68);
-}
-
-.studio3d-param-pill .prop3d-color-picker {
-  width: 16px;
-  height: 16px;
-  padding: 0;
-  border: 0;
-  border-radius: 4px;
-  background: transparent;
-  cursor: pointer;
-}
-
-.studio3d-param-pill .studio3d-hex-input {
-  width: 64px;
-  height: 22px;
-  padding: 0 4px;
-  border: 0;
-  background: transparent;
-  color: rgba(255, 255, 255, 0.90);
-  font-family: var(--pm-font-mono, ui-monospace, monospace);
-  font-size: 11px;
-}
-
-.studio3d-param-pill .studio3d-num-input {
-  width: 48px;
-  height: 22px;
-  padding: 0 4px;
-  border: 0;
-  background: transparent;
-  color: rgba(255, 255, 255, 0.92);
-  font-size: 11.5px;
-  font-variant-numeric: tabular-nums;
-}
-
-.studio3d-param-pill .studio3d-seed-btn {
-  height: 20px;
-  padding: 0 6px;
-  border: 0;
-  border-radius: 5px;
-  background: rgba(255, 255, 255, 0.09);
-  color: rgba(255, 255, 255, 0.84);
-  font-size: 11px;
-  cursor: pointer;
-}
-
-.studio3d-param-pill .studio3d-seed-btn:hover {
-  background: rgba(255, 255, 255, 0.16);
-  color: #ffffff;
-}
-
-.studio3d-lowpoly-hint {
-  font-size: 11px;
-  color: rgba(255, 255, 255, 0.44);
-  margin: 0;
-}
-
-/* ---------- 7. Light Theme Parity (Complete WCAG AA >= 4.5:1 Contrast) ---------- */
+/* ---------- 6. Light Theme Parity (Complete WCAG AA >= 4.5:1 Contrast) ---------- */
 [data-theme="light"] .studio3d-viewport-pane,
 :root[data-theme="light"] .studio3d-viewport-pane {
   background: radial-gradient(ellipse 68% 58% at 50% 44%, #f8fafc 0%, #eff2f6 58%, #e6ebf2 100%);
@@ -1133,31 +1024,17 @@
 
 [data-theme="light"] .studio3d-omni-dock .agent-muted,
 [data-theme="light"] .studio3d-omni-dock .field-label > span,
-[data-theme="light"] .studio3d-omni-dock .checkbox-inline,
-[data-theme="light"] .studio3d-lowpoly-hint {
-  color: rgba(22, 22, 24, 0.58);
-}
-
-[data-theme="light"] .studio3d-mode-tabs {
-  background: rgba(15, 23, 42, 0.06);
-}
-
-[data-theme="light"] .studio3d-omni-dock .studio3d-mode-tabs .filter-pill {
+[data-theme="light"] .studio3d-omni-dock .checkbox-inline {
   color: rgba(22, 22, 24, 0.62);
 }
 
-[data-theme="light"] .studio3d-omni-dock .studio3d-mode-tabs .filter-pill:hover {
-  color: #161618;
-}
-
-[data-theme="light"] .studio3d-omni-dock .studio3d-mode-tabs .filter-pill.active {
-  background: #ffffff;
-  color: #161618;
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.12), inset 0 0 0 1px rgba(15, 23, 42, 0.08);
+[data-theme="light"] .studio3d-dock-title,
+:root[data-theme="light"] .studio3d-dock-title {
+  color: rgba(15, 23, 42, 0.72);
 }
 
 [data-theme="light"] .studio3d-prompt-limit {
-  color: rgba(22, 22, 24, 0.56);
+  color: rgba(22, 22, 24, 0.62);
 }
 
 [data-theme="light"] .studio3d-prompt-limit.is-over-limit {
@@ -1166,7 +1043,7 @@
 
 [data-theme="light"] .studio3d-engine-trigger,
 :root[data-theme="light"] .studio3d-engine-trigger {
-  color: rgba(15, 23, 42, 0.72);
+  color: rgba(15, 23, 42, 0.76);
 }
 
 [data-theme="light"] .studio3d-engine-trigger::before,
@@ -1192,8 +1069,8 @@
 
 [data-theme="light"] .studio3d-voxa-powered,
 :root[data-theme="light"] .studio3d-voxa-powered {
-  color: rgba(15, 23, 42, 0.54);
-  border-left-color: rgba(15, 23, 42, 0.12);
+  color: rgba(15, 23, 42, 0.70);
+  border-left-color: rgba(15, 23, 42, 0.14);
 }
 
 [data-theme="light"] .studio3d-voxa-powered:hover,
@@ -1208,7 +1085,7 @@
 
 [data-theme="light"] .studio3d-voxa-guide-text,
 :root[data-theme="light"] .studio3d-voxa-guide-text {
-  color: rgba(15, 23, 42, 0.68);
+  color: rgba(15, 23, 42, 0.74);
 }
 
 [data-theme="light"] .studio3d-voxa-config-btn,
@@ -1225,7 +1102,7 @@
 
 [data-theme="light"] .studio3d-voxa-ext-link,
 :root[data-theme="light"] .studio3d-voxa-ext-link {
-  color: rgba(15, 23, 42, 0.62);
+  color: rgba(15, 23, 42, 0.72);
 }
 
 [data-theme="light"] .studio3d-voxa-ext-link:hover,
@@ -1283,7 +1160,7 @@
 
 [data-theme="light"] .studio3d-category-btn,
 :root[data-theme="light"] .studio3d-category-btn {
-  color: rgba(15, 23, 42, 0.64);
+  color: rgba(15, 23, 42, 0.68);
 }
 
 [data-theme="light"] .studio3d-category-btn:hover:not(:disabled),
@@ -1339,25 +1216,6 @@
 
 [data-theme="light"] .studio3d-omni-dock .primary-btn:hover:not(:disabled) {
   background: #27272a;
-}
-
-[data-theme="light"] .studio3d-param-pill {
-  background: rgba(15, 23, 42, 0.055);
-  color: rgba(15, 23, 42, 0.68);
-}
-
-[data-theme="light"] .studio3d-param-pill .studio3d-hex-input,
-[data-theme="light"] .studio3d-param-pill .studio3d-num-input {
-  color: #161618;
-}
-
-[data-theme="light"] .studio3d-param-pill .studio3d-seed-btn {
-  background: rgba(15, 23, 42, 0.09);
-  color: #161618;
-}
-
-[data-theme="light"] .studio3d-param-pill .studio3d-seed-btn:hover {
-  background: rgba(15, 23, 42, 0.16);
 }
 
 /* Light Mode Floating Popovers */

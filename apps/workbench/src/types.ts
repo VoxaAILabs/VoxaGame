@@ -76,7 +76,6 @@ import type {
   ProjectMeta,
   ProjectPointers,
   ProjectSkillSummary,
-  Prop3DPresetId,
   ProviderCapability,
   ProviderCatalogEntry,
   RevisionCodeDiff,
@@ -1303,36 +1302,6 @@ export interface PressMakeDesktopBridge extends Partial<PressMakeCloudDesktopBri
     writeCredits?: true;
   }): Promise<WorkshopAssetWriteResult<{ assetId: string; targetPath: string; bytes: number; creditsUpdated: boolean }>>;
   pickLocalAssetFile?(kind?: "model3d"): Promise<{ canceled: boolean; path?: string }>;
-  generateProcedural3DProp?(req: {
-    projectId: string;
-    projectSessionId: string;
-    preset: Prop3DPresetId;
-    primaryHex?: string;
-    accentHex?: string;
-    scale?: number;
-    seed?: number;
-    slotId?: string;
-    outputPath?: string;
-    adoptIntoProject?: boolean;
-    expectedRevision?: number;
-    expectedCasVersion?: number;
-    turnToken?: string;
-  }): Promise<{
-    glbDataUrl: string;
-    preset: Prop3DPresetId;
-    primaryHex: string;
-    accentHex: string;
-    scale: number;
-    seed: number;
-    bytes: number;
-    report: GlbInspectionReport;
-    outputPath?: string;
-    committed?: boolean;
-    revision?: RevisionRecord;
-    workspaceSyncPending?: boolean;
-    turnResult?: TurnExecutionResult;
-    errorMessage?: string;
-  }>;
   adoptInlineGeneratedImage(req: {
     projectId: string;
     projectSessionId: string;

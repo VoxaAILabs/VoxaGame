@@ -436,13 +436,12 @@
   box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.14);
 }
 
-/* Neutral tonal SFX / Low-Poly preset chips */
+/* Neutral tonal SFX preset chips */
 .audio-studio-dock .sfx-preset-chips {
   gap: 5px;
 }
 
-.audio-studio-dock .sfx-preset-chip,
-.studio3d-omni-dock .sfx-preset-chip {
+.audio-studio-dock .sfx-preset-chip {
   height: 26px;
   padding: 0 10px;
   border: 0;
@@ -453,14 +452,12 @@
   font-weight: 500;
 }
 
-.audio-studio-dock .sfx-preset-chip:hover,
-.studio3d-omni-dock .sfx-preset-chip:hover {
+.audio-studio-dock .sfx-preset-chip:hover {
   background: rgba(255, 255, 255, 0.10);
   color: rgba(255, 255, 255, 0.94);
 }
 
-.audio-studio-dock .sfx-preset-chip.active,
-.studio3d-omni-dock .sfx-preset-chip.active {
+.audio-studio-dock .sfx-preset-chip.active {
   background: rgba(255, 255, 255, 0.16);
   color: #ffffff;
   box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.20);
@@ -733,20 +730,17 @@
   box-shadow: 0 1px 2px rgba(15, 23, 42, 0.12), inset 0 0 0 1px rgba(15, 23, 42, 0.08);
 }
 
-[data-theme="light"] .audio-studio-dock .sfx-preset-chip,
-[data-theme="light"] .studio3d-omni-dock .sfx-preset-chip {
+[data-theme="light"] .audio-studio-dock .sfx-preset-chip {
   background: rgba(15, 23, 42, 0.055);
   color: rgba(15, 23, 42, 0.72);
 }
 
-[data-theme="light"] .audio-studio-dock .sfx-preset-chip:hover,
-[data-theme="light"] .studio3d-omni-dock .sfx-preset-chip:hover {
+[data-theme="light"] .audio-studio-dock .sfx-preset-chip:hover {
   background: rgba(15, 23, 42, 0.10);
   color: #0f172a;
 }
 
-[data-theme="light"] .audio-studio-dock .sfx-preset-chip.active,
-[data-theme="light"] .studio3d-omni-dock .sfx-preset-chip.active {
+[data-theme="light"] .audio-studio-dock .sfx-preset-chip.active {
   background: rgba(15, 23, 42, 0.12);
   color: #161618;
   box-shadow: inset 0 0 0 1px rgba(15, 23, 42, 0.16);

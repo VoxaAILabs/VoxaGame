@@ -1095,12 +1095,6 @@ export function createMediaTasksAndAiGenController(
       localState.assetsCategory = "model3d";
       callbacks.renderAssetsPanel();
     }
-    const aiModeBtn = document.querySelector<HTMLButtonElement>('#studio3d-mode-tabs [data-studio3d-mode="ai"]');
-    if (aiModeBtn) {
-      aiModeBtn.click();
-    } else {
-      localState.studio3dMode = "ai";
-    }
   }
 
   function bindEnhanced3dDockEvents(): void {
@@ -2254,7 +2248,7 @@ export function createMediaTasksAndAiGenController(
     const imageOnly = hasRefImage && isVoxaSelected();
     const rawPrompt = imageOnly ? "" : dom.ai3dPromptInput.value.trim();
     if (!resume && !context.settings.getEffectiveMediaCapabilities().model3dAvailable) {
-      shell.showToast(tr("请先连接 AI 3D 服务商，或切换到「免费低模」", "Connect an AI 3D provider first, or switch to Free Low-Poly"), 3400);
+      shell.showToast(tr("请先连接 3D 服务商，再生成 3D 模型", "Connect a 3D provider first to generate 3D models"), 3400);
       void context.settings.openAiSettingsModal("providers", undefined, { providerFilter: "model3d" });
       return;
     }

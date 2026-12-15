@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { WorkspaceFileEntry } from "../types.js";
-import type { PersistedMediaTask } from "../workshop-helpers.js";
+import { formatStudio3dDisplayName, type PersistedMediaTask } from "../workshop-helpers.js";
 import { extractLanHostLabel, formatQrSvgDataUrl, resolveLanQrSvgForUrl } from "../preview-stage.js";
 import {
   LARGE_GLB_PREVIEW_THRESHOLD_BYTES,
@@ -231,5 +231,40 @@ describe("3D Assets Workshop model partitioning, RAW hiding, zombie task cleanup
 
     expect(formatCompact3dProviderLabel("Voxa3D (MCP)")).toBe("Voxa3D");
     expect(formatCompact3dProviderLabel("Custom 3D API")).toBe("Custom 3D");
+  });
+
+  it("keeps legacy project .glb models (including Host default prop-crate.glb) browsable without filename-inferred provenance", () => {
+    const legacyFiles: WorkspaceFileEntry[] = [
+      glb("assets/models/prop-crate.glb", 14_200),
+      glb("assets/models/prop_crystal.glb", 18_400),
+      glb("assets/models/tree.glb", 21_000),
+      glb("assets/models/tree-ancient-oak.glb", 54_000),
+      glb("assets/models/custom_mech.glb", 320_000),
+    ];
+
+    const { gameModels, rawSourceModels } = partitionStudio3dFiles(legacyFiles, [
+      { kind: "model3d", adoptedPath: "assets/models/prop-crate.glb" },
+    ]);
+
+    expect(rawSourceModels).toEqual([]);
+    expect(gameModels.map((f) => f.path)).toEqual([
+      "assets/models/prop-crate.glb",
+      "assets/models/custom_mech.glb",
+      "assets/models/prop_crystal.glb",
+      "assets/models/tree-ancient-oak.glb",
+      "assets/models/tree.glb",
+    ]);
+
+    const autoSelected = pickDefaultStudio3dSelection({
+      gameModels,
+      currentSelectedKey: null,
+      hasActiveModel: false,
+    });
+    expect(autoSelected?.path).toBe("assets/models/prop-crate.glb");
+
+    expect(formatStudio3dDisplayName("assets/models/prop-crate.glb")).toBe("补给木箱");
+    expect(formatStudio3dDisplayName("assets/models/prop-crate.glb", "补给箱槽位")).toBe("补给箱槽位");
+    expect(formatStudio3dDisplayName("assets/models/tree-ancient-oak.glb")).toBe("tree-ancient-oak");
+    expect(formatStudio3dDisplayName("assets/models/custom_mech.glb")).toBe("custom mech");
   });
 });

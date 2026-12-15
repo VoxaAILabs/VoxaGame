@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { createAssetsWorkshop } from "../assets-workshop.js";
 import {
   AI3D_PROMPT_PRESET_CHIPS,
   DEFAULT_AI3D_CATEGORY,
@@ -104,6 +105,8 @@ class FakeElement {
     this.append(...nodes);
   }
 
+  insertAdjacentHTML(): void {}
+
   addEventListener(type: string, cb: (ev: unknown) => void): void {
     const arr = this.listeners.get(type) ?? [];
     arr.push(cb);
@@ -112,6 +115,10 @@ class FakeElement {
 
   click(): void {
     for (const cb of this.listeners.get("click") ?? []) cb({ target: this });
+  }
+
+  dispatchEvent(ev: { type: string; [key: string]: unknown }): void {
+    for (const cb of this.listeners.get(ev.type) ?? []) cb(ev);
   }
 
   focus(): void {}
@@ -474,7 +481,6 @@ describe("P0-3, P1-6 & P2-10: Workshop 3D Reference Image, Auto-Grow Textarea, P
       workspaceImages: [],
       mediaPreviewCache: new Map(),
       assetsCategory: "model3d",
-      studio3dMode: "ai",
       requestSeq: { audio: 0, model3d: 0, blender: 0 },
     } as unknown as AssetsWorkshopLocalState;
 
@@ -635,6 +641,13 @@ describe("P0-3, P1-6 & P2-10: Workshop 3D Reference Image, Auto-Grow Textarea, P
     expect(stagePaneHtml).toContain('data-ai3d-category="character"');
     expect(stagePaneHtml).toContain('data-ai3d-category="vehicle"');
     expect(stagePaneHtml).toContain('id="ai-3d-cap-badge"');
+    expect(stagePaneHtml).toContain('id="assets-ai-3d-section"');
+    expect(stagePaneHtml).not.toContain('id="studio3d-mode-tabs"');
+    expect(stagePaneHtml).not.toContain('id="assets-3d-section"');
+    expect(stagePaneHtml).not.toContain('id="prop3d-preset-chips"');
+    expect(stagePaneHtml).not.toContain('id="prop3d-output-path-input"');
+    expect(stagePaneHtml).not.toContain("免费低模");
+    expect(stagePaneHtml).not.toContain("Free Low-Poly");
     expect(stagePaneHtml).not.toContain('id="studio3d-params-popover"');
     expect(stagePaneHtml).not.toContain('id="btn-studio3d-params-toggle"');
     expect(stagePaneHtml).not.toContain('id="ai-3d-model-select"');
@@ -647,12 +660,219 @@ describe("P0-3, P1-6 & P2-10: Workshop 3D Reference Image, Auto-Grow Textarea, P
     expect(stagePaneHtml).not.toContain("不要底座");
     expect(stagePaneHtml).not.toContain("真实光泽");
 
+    // Strictly ONE 3D creation prompt input inside #studio3d-omni-dock
+    const omniDockMatch = stagePaneHtml.match(/id="studio3d-omni-dock"[\s\S]*?<!-- Focused Studio 3:/);
+    expect(omniDockMatch).not.toBeNull();
+    const dockMarkup = omniDockMatch![0];
+    expect(dockMarkup.match(/<textarea\b/g)).toHaveLength(1);
+    expect(dockMarkup.match(/<input\b/g)).toBeNull();
+
     const tsSource = await readFile(new URL("./media-tasks-and-ai-gen.ts", import.meta.url), "utf8");
     expect(tsSource).not.toMatch(/\.innerHTML\s*=/);
+    expect(tsSource).not.toContain("studio3d-mode-tabs");
+    expect(tsSource).not.toContain("免费低模");
+    expect(tsSource).not.toContain("Free Low-Poly");
 
     const css = await readFile(new URL("./workshop-3d.css", import.meta.url), "utf8");
     expect(css).toContain('[data-theme="light"]');
+    expect(css).not.toContain("#assets-3d-section");
+    expect(css).not.toContain(".studio3d-mode-tabs");
     expect(css).not.toMatch(/#a855f7|#9333ea|#c026d3|#8b5cf6/i);
+  });
+
+  it("Item 286: single 3D input submits identically on Enter and button click, ignores Shift+Enter/IME, and guides cleanly when disconnected", async () => {
+    const byId = new Map<string, FakeElement>();
+    const reg = (tag: string, id: string) => {
+      const el = new FakeElement(tag, id);
+      byId.set(id, el);
+      return el;
+    };
+
+    const promptTextarea = reg("textarea", "ai-3d-prompt-input");
+    const genBtn = reg("button", "btn-ai-3d-generate");
+    const categorySeg = reg("div", "ai-3d-category-seg");
+    const propBtn = new FakeElement("button");
+    propBtn.dataset.ai3dCategory = "prop";
+    const charBtn = new FakeElement("button");
+    charBtn.dataset.ai3dCategory = "character";
+    const vehicleBtn = new FakeElement("button");
+    vehicleBtn.dataset.ai3dCategory = "vehicle";
+    categorySeg.append(propBtn, charBtn, vehicleBtn);
+    reg("div", "ai-3d-ref-empty");
+    reg("div", "ai-3d-ref-selected").classList.add("hidden");
+    reg("img", "ai-3d-ref-thumb");
+    reg("span", "ai-3d-ref-name");
+    reg("span", "ai-3d-ref-mode-tag");
+    reg("div", "ai-3d-ref-picker").classList.add("hidden");
+    reg("div", "ai-3d-ref-picker-grid");
+    reg("div", "ai-3d-slot-context");
+    reg("span", "ai-3d-slot-context-text");
+    reg("div", "studio3d-task-strip");
+    reg("div", "ai-audio-task-strip");
+    reg("div", "studio3d-shell");
+    const voxaGuide = reg("div", "studio3d-voxa-guide");
+    const voxaPowered = reg("a", "studio3d-voxa-powered");
+
+    const storageMap = new Map<string, string>();
+    globalThis.document = {
+      documentElement: { dataset: {} },
+      getElementById: (id: string) => byId.get(id) ?? null,
+      createElement: (tag: string) => new FakeElement(tag),
+      querySelector: () => null,
+      addEventListener: () => {},
+    } as unknown as Document;
+    globalThis.window = {
+      localStorage: {
+        getItem: (k: string) => storageMap.get(k) ?? null,
+        setItem: (k: string, v: string) => { storageMap.set(k, v); },
+        removeItem: (k: string) => { storageMap.delete(k); },
+      },
+      addEventListener: () => {},
+      requestAnimationFrame: () => 0,
+    } as unknown as Window & typeof globalThis;
+
+    const namedDom: Record<string, FakeElement> = {
+      ai3dPromptInput: promptTextarea,
+      btnAi3dGenerate: genBtn,
+      ai3dCategorySeg: categorySeg,
+      ai3dPromptLimit: new FakeElement("span"),
+      ai3dCapBadge: new FakeElement("button"),
+      assetsAi3dSection: new FakeElement("div", "assets-ai-3d-section"),
+    };
+    const fallbackDom = new Map<string, FakeElement>();
+    const domProxy = new Proxy(namedDom, {
+      get(target, prop: string) {
+        if (prop in target) return target[prop];
+        let el = fallbackDom.get(prop);
+        if (!el) {
+          el = new FakeElement("div", prop);
+          fallbackDom.set(prop, el);
+        }
+        return el;
+      },
+    });
+
+    const generateModel3dAsset = vi.fn(async () => ({
+      outcome: "pending" as const,
+      provider: "voxa3d",
+      model: "textured",
+      jobId: "job-enter-click",
+      phase: "queued" as const,
+    }));
+    const showToast = vi.fn();
+    const openAiSettingsModal = vi.fn();
+    let model3dAvailable = true;
+
+    const workshop = createAssetsWorkshop({
+      dom: domProxy,
+      desktop: { generateModel3dAsset },
+      stage: { getAbState: () => null },
+      shell: {
+        showToast,
+        isAnyWriteRunning: () => false,
+        updateStatusChrome: () => {},
+        isSyncPendingSnapshot: () => false,
+        isCurrentWorkspaceRevision: () => true,
+        setActiveTab: () => {},
+      },
+      state: {
+        shell: { activeTab: "assets" },
+        project: {
+          snapshot: {
+            project: { projectId: "proj-single-3d", name: "Arena", engineId: "three-3d" },
+            projectSessionId: "66666666-6666-4666-8666-666666666666",
+            pointers: { previewRev: 1, casVersion: 1 },
+            assetsManifest: { slots: [] },
+          },
+          projectSwitching: false,
+        },
+        turn: { isMutatingTurn: false, activeTurnToken: null, activeTurnPhase: null },
+        stage: {},
+        settings: { aiSettings: { mediaDefaults: {} } },
+      },
+      settings: {
+        getEffectiveMediaCapabilities: () => ({
+          imageAvailable: false,
+          speechAvailable: false,
+          sfxAvailable: false,
+          musicAvailable: false,
+          model3dAvailable,
+          providers: model3dAvailable
+            ? [{ id: "voxa3d", hasSecret: true, connected: true }]
+            : [{ id: "voxa3d", hasSecret: false, connected: false }],
+          availableModels: {
+            image: [],
+            video: [],
+            speech: [],
+            sfx: [],
+            music: [],
+            model3d: model3dAvailable
+              ? [{ providerId: "voxa3d", providerName: "Voxa3D", modelId: "textured", protocol: "voxa-3d-mcp", displayName: "PBR" }]
+              : [],
+          },
+          resolvedDefaults: {
+            image: null,
+            video: null,
+            speech: null,
+            sfx: null,
+            music: null,
+            model3d: model3dAvailable
+              ? { providerId: "voxa3d", providerName: "Voxa3D", modelId: "textured", protocol: "voxa-3d-mcp", displayName: "PBR" }
+              : null,
+          },
+        }),
+        openAiSettingsModal,
+      },
+      projects: { refreshSnapshot: vi.fn() },
+      preview: { mountPreviewRevision: vi.fn() },
+      revisions: { renderVersionPopover: vi.fn() },
+      stream: { renderStream: vi.fn(), addNote: vi.fn() },
+      tuning: { syncDraftFromSnapshot: vi.fn(), getDirtyPatch: vi.fn() },
+      turns: { drainPromptQueueIfIdle: vi.fn(), beginTurnTimeline: vi.fn() },
+    } as unknown as AssetsWorkshopContext);
+
+    workshop.bindEvents();
+    workshop.renderMediaCapabilitiesUi();
+    expect(voxaGuide.classList.contains("hidden")).toBe(true);
+    expect(voxaPowered.classList.contains("hidden")).toBe(false);
+
+    // Shift+Enter and IME composition must NOT submit
+    promptTextarea.value = "青铜徽章";
+    const shiftPrevent = vi.fn();
+    promptTextarea.dispatchEvent({ type: "keydown", key: "Enter", shiftKey: true, isComposing: false, preventDefault: shiftPrevent });
+    promptTextarea.dispatchEvent({ type: "keydown", key: "Enter", shiftKey: false, isComposing: true, preventDefault: shiftPrevent });
+    expect(shiftPrevent).not.toHaveBeenCalled();
+    expect(generateModel3dAsset).not.toHaveBeenCalled();
+
+    // Enter submits with identical payload to clicking Generate 3D
+    const enterPrevent = vi.fn();
+    promptTextarea.dispatchEvent({ type: "keydown", key: "Enter", shiftKey: false, isComposing: false, preventDefault: enterPrevent });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(enterPrevent).toHaveBeenCalledTimes(1);
+    expect(generateModel3dAsset).toHaveBeenCalledTimes(1);
+
+    genBtn.click();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(generateModel3dAsset).toHaveBeenCalledTimes(2);
+
+    const enterReq = { ...((generateModel3dAsset.mock.calls[0] as unknown as [Record<string, unknown>])[0]) };
+    const clickReq = { ...((generateModel3dAsset.mock.calls[1] as unknown as [Record<string, unknown>])[0]) };
+    delete enterReq.idempotencyKey;
+    delete clickReq.idempotencyKey;
+    expect(enterReq).toEqual(clickReq);
+
+    // Disconnected state: clean guide strip, hidden Powered by Voxa3D, toast without Free Low-Poly copy
+    model3dAvailable = false;
+    workshop.renderMediaCapabilitiesUi();
+    expect(voxaGuide.classList.contains("hidden")).toBe(false);
+    expect(voxaPowered.classList.contains("hidden")).toBe(true);
+    genBtn.click();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(generateModel3dAsset).toHaveBeenCalledTimes(2);
+    expect(openAiSettingsModal).toHaveBeenCalledWith("providers", undefined, { providerFilter: "model3d" });
+    const lastToast = String(showToast.mock.calls.at(-1)?.[0] ?? "");
+    expect(lastToast).not.toContain("免费低模");
+    expect(lastToast).not.toContain("Free Low-Poly");
   });
 
   it("Round 3 Lane C: workshop resumes by original kind/operationId without leaking current UI panel assetProfile, never triggers generate POSTs, and preserves original task metadata", async () => {
@@ -815,7 +1035,6 @@ describe("P0-3, P1-6 & P2-10: Workshop 3D Reference Image, Auto-Grow Textarea, P
       workspaceImages: [],
       mediaPreviewCache: new Map(),
       assetsCategory: "model3d",
-      studio3dMode: "ai",
       requestSeq: { audio: 0, model3d: 0, blender: 0 },
     } as unknown as AssetsWorkshopLocalState;
 
