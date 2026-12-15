@@ -7,10 +7,13 @@ import {
   evaluateSceneAuditFindings,
   isDiagnosticSceneAuditMetric,
   isHardTechnicalSceneAuditDefect,
+  normalizeSceneAuditArtStyle,
   normalizeSceneAuditViewportReport,
   partitionSceneAuditFindings,
   resolveEffectiveSceneAuditCameraStyle,
   resolveProjectSceneAuditPolicy,
+  resolveStylizedSceneAuditStyle,
+  summarizeSceneAudits,
   type SceneAuditMetricsInput,
 } from "./index.js";
 
@@ -255,5 +258,101 @@ describe("scene-audit HERO_FRAMING_OFF thresholds for third-person vs top-down-a
         classification: "hard_technical_defect",
       }),
     );
+  });
+
+  it("Y15: downgrades repeated primitives and unlit ratios to non-blocking diagnostic telemetry for voxel/minimalist/cel/neon-vector/unlit styles while still blocking fatal defects", () => {
+    const stylizedBase: SceneAuditMetricsInput = {
+      ...BASE_LIT_AUDIT,
+      unlitOpaqueWorldMeshRatio: 0.9,
+      unlitOpaqueWorldTriangleRatio: 0.88,
+      repeatedPrimitiveDressingInstances: 96,
+      foregroundBoxScreenCoverage: 0.72,
+    };
+
+    // 1. Live scene declared artStyle values exempt primitive & unlit heuristics from hard blocking.
+    for (const style of ["voxel", "minimalist-geometric", "cel-cartoon", "neon-vector", "stylized-unlit"] as const) {
+      const summary = summarizeSceneAudits(
+        [{ ...stylizedBase, artStyle: style, viewportId: "desktop" }],
+        "standard-pbr",
+        { lighting: "daylight", setting: "land" },
+      );
+      expect(summary.passed, `style=${style}`).toBe(true);
+      expect(summary.blockingDefectCodes, `style=${style}`).toEqual([]);
+      expect(summary.warningDefectCodes, `style=${style}`).toEqual(
+        expect.arrayContaining(["UNLIT_WORLD_MATERIALS", "PRIMITIVE_DRESSING_SPAM"]),
+      );
+      expect(
+        summary.defects
+          .filter((d) => d.code === "UNLIT_WORLD_MATERIALS" || d.code === "PRIMITIVE_DRESSING_SPAM")
+          .every((d) => d.severity === "warning" && d.classification === "diagnostic_telemetry"),
+      ).toBe(true);
+    }
+
+    // 2. Matching stylized prompts/presets also downgrade to warning/diagnostic telemetry.
+    for (const prompt of [
+      "体素风方块沙盒建造游戏",
+      "极简几何纪念碑谷风格3D解谜",
+      "霓虹矢量线框街机飞行射击",
+      "赛璐璐卡通渲染风格动作冒险",
+      "stylized-unlit minimalist world",
+    ]) {
+      expect(resolveStylizedSceneAuditStyle(undefined, "standard-pbr", undefined, { prompt })).toBeDefined();
+      const summary = summarizeSceneAudits(
+        [{ ...stylizedBase, viewportId: "desktop" }],
+        "standard-pbr",
+        { lighting: "daylight", setting: "land" },
+        { prompt },
+      );
+      expect(summary.passed, `prompt=${prompt}`).toBe(true);
+      expect(summary.blockingDefectCodes, `prompt=${prompt}`).toEqual([]);
+    }
+
+    // 3. Negated style prompt ("不要体素，不要卡通") does NOT falsely grant stylized exemption.
+    expect(
+      resolveStylizedSceneAuditStyle(undefined, "standard-pbr", undefined, {
+        prompt: "写实公路赛车，不要体素，不要卡通，no minimalist",
+      }),
+    ).toBeUndefined();
+    const nonStylized = summarizeSceneAudits(
+      [{ ...stylizedBase, viewportId: "desktop" }],
+      "standard-pbr",
+      { lighting: "daylight", setting: "land" },
+      { prompt: "写实公路赛车，不要体素，不要卡通" },
+    );
+    expect(nonStylized.passed).toBe(false);
+    expect(nonStylized.blockingDefectCodes).toEqual(
+      expect.arrayContaining(["UNLIT_WORLD_MATERIALS", "PRIMITIVE_DRESSING_SPAM"]),
+    );
+
+    // 4. Fatal bad-frame defects STILL strictly block even when stylized exemption is active!
+    const occludedVoxel = summarizeSceneAudits(
+      [{ ...stylizedBase, artStyle: "voxel", heroOcclusionRatio: 1.0, viewportId: "desktop" }],
+      "standard-pbr",
+      { lighting: "daylight", setting: "land" },
+    );
+    expect(occludedVoxel.passed).toBe(false);
+    expect(occludedVoxel.blockingDefectCodes).toContain("HERO_OCCLUDED");
+
+    const missingSubjectVoxel = summarizeSceneAudits(
+      [{ ...stylizedBase, artStyle: "minimalist-geometric", focalGeometry: "missing", viewportId: "desktop" }],
+      "standard-pbr",
+      { lighting: "daylight", setting: "land" },
+    );
+    expect(missingSubjectVoxel.passed).toBe(false);
+    expect(missingSubjectVoxel.blockingDefectCodes).toContain("HERO_OR_FLEET_COHESION");
+
+    const allBlackStylized = summarizeSceneAudits(
+      [{ ...stylizedBase, artStyle: "neon-vector", worldLuminanceSpreadP95P10: 0, viewportId: "desktop" }],
+      "standard-pbr",
+      { lighting: "daylight", setting: "land" },
+    );
+    expect(allBlackStylized.passed).toBe(false);
+    expect(allBlackStylized.blockingDefectCodes).toContain("LOW_WORLD_CONTRAST");
+
+    expect(normalizeSceneAuditArtStyle("voxel-art")).toBe("voxel");
+    expect(normalizeSceneAuditArtStyle("monument-valley")).toBe("minimalist-geometric");
+    expect(normalizeSceneAuditArtStyle("tron")).toBe("neon-vector");
+    expect(normalizeSceneAuditArtStyle("toon")).toBe("cel-cartoon");
+    expect(normalizeSceneAuditArtStyle("flat-unlit")).toBe("stylized-unlit");
   });
 });
