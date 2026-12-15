@@ -40,6 +40,22 @@ afterEach(() => {
 });
 
 describe("prompt-budget — KV-cache layering, turnKind scoping & unified tool surface default", () => {
+  it("renders a single 814-byte verbatim brief while preserving a distinct fantasy and later instructions", () => {
+    const brief = "Build a stylized experience.\n".padEnd(813, "a") + "!";
+    const constraints = (fantasy: string) => [
+      "## Versioned Design Constraints (Original)",
+      "Original creator request (preserve this record; apply later requested changes): " + brief,
+      "Core Fantasy: " + fantasy, "Core Loop: Explore", "Project Custom Instructions (MUST FOLLOW):\nKeep all labels.",
+    ].join("\n");
+    const options = { turnKind: "create" as const, creatorRequests: [brief, brief] };
+    const system = buildSystemPrompt(makeProject(), constraints(brief), [], options);
+    const payload = system + "\n[Original Creator Prompt (Verbatim)]\n" + brief;
+    expect(Buffer.byteLength(brief)).toBe(814);
+    expect(payload.split(brief)).toHaveLength(2);
+    expect(system).toContain("Keep all labels.");
+    expect(buildSystemPrompt(makeProject(), constraints("Glide"), [], options)).toContain("Core Fantasy: Glide");
+  });
+
   it("omits image generation guidance when the original request only bans generated images", () => {
     const project = makeProject({ engineId: "phaser-2d", archetypeId: "custom-2d-runtime" });
     const options = { toolSurface: "unified" as const, creatorRequests: ["不要生图，合法图库可用。"] };

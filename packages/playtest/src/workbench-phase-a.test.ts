@@ -1039,7 +1039,7 @@ describe("Phase B — Quiet Workbench and creator flow", () => {
     expect(state1.overflow).toBe(true);
     expect(state1.scrollTop).toBeGreaterThan(0);
     expect(state1.distanceToBottom).toBeLessThanOrEqual(2);
-    expect(state1.headline).toContain("候选试玩自检");
+    expect(state1.headline).toMatch(/^(?:正在制作|Creating)(?:$|[\s·•|（(])/u);
 
     // Wait past a 1s live progress timer tick: timer updates, DOM node persists, and scroll stays at the bottom (never resets to 0).
     await expect.poll(() => page.locator(".live-stream-card .timeline-head-right span").first().textContent())

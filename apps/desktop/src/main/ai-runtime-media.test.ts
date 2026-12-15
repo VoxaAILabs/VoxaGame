@@ -1,4 +1,4 @@
-import { creatorMediaPolicy } from "@pressmake/protocol";
+import { creationMediaPolicy, creatorMediaPolicy } from "@pressmake/protocol";
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -70,6 +70,20 @@ it.each(["不要外部生成模型", "no external generated models", "without do
     const runtime = openRuntime(fetchImpl);
     runtime.bindCreatorMediaPolicy(projectId, creatorMediaPolicy(prompt));
     const request = { projectId, providerId: "voxa3d", idempotencyKey: "forbidden-job", prompt: "model", skipReferenceImage: false };
+    await expect(runtime.generateModel3d(request, signal)).rejects.toThrow("CREATOR_MEDIA_RESTRICTED");
+    await expect(runtime.resumeMediaOperation(projectId, "model3d", request.idempotencyKey, signal)).rejects.toThrow();
+    expect(job("model3d", request.idempotencyKey)).toBeFalsy();
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+it.each(["without external downloads or paid assets", "不要外部下载或付费素材", "零付费", "no paid assets"])(
+  "blocks paid operations with configured credentials before claim and resume under %s", async prompt => {
+    const { openRuntime, job } = await fixture();
+    const fetchImpl = vi.fn<typeof fetch>(async () => { throw new Error("unexpected external call"); });
+    const runtime = openRuntime(fetchImpl);
+    const stored = creationMediaPolicy(prompt, { prior: creatorMediaPolicy("Use external models") });
+    runtime.bindCreatorMediaPolicy(projectId, JSON.parse(JSON.stringify(stored)));
+    const request = { projectId, idempotencyKey: "paid-denied", prompt: "model", providerId: "voxa3d" };
     await expect(runtime.generateModel3d(request, signal)).rejects.toThrow("CREATOR_MEDIA_RESTRICTED");
     await expect(runtime.resumeMediaOperation(projectId, "model3d", request.idempotencyKey, signal)).rejects.toThrow();
     expect(job("model3d", request.idempotencyKey)).toBeFalsy();

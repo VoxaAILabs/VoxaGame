@@ -7,6 +7,9 @@ import { randomUUID } from "node:crypto";
 import {
   AssetCandidateSchema,
   CreationTimingSchema,
+  LiveStageProgressSnapshotSchema,
+  type LiveStageProgressSnapshot,
+  creationMediaPolicy,
   hasPlayableCheckpointEvidence,
   observeVisualQuality,
   type AuthorLease,
@@ -627,6 +630,11 @@ export class LocalLedger {
       );
       CREATE TABLE IF NOT EXISTS creation_approvals (
         project_id TEXT PRIMARY KEY, revision INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS creation_progress (
+        project_id TEXT NOT NULL, revision INTEGER NOT NULL, game_title TEXT, snapshot TEXT,
+        PRIMARY KEY(project_id, revision),
+        FOREIGN KEY(project_id, revision) REFERENCES revisions(project_id, revision) ON DELETE CASCADE
       );
       CREATE TABLE IF NOT EXISTS projects (
         project_id TEXT PRIMARY KEY,
@@ -1779,6 +1787,14 @@ export class LocalLedger {
     );
     this.runTransaction(() => {
       const now = new Date().toISOString();
+      const root = path.join(path.dirname(this.dbPath), "cas");
+      const project = this.getProject(projectId);
+      if (project?.skeletonId === "blank" && project.pointers.casVersion === 0 && this.dbPath !== ":memory:" &&
+          isValidSha256Hex(sourceRev) && existsSync(path.join(root, "sources", sourceRev, "sealed.json")) &&
+          this.getProjectSyncState(projectId)?.baselineSourceRev === null) {
+        const brief = readCommitDesign(openSourceSnapshotForCommit(root, sourceRev))?.creatorRequest;
+        if (brief) this.setCreatorMediaPolicy(projectId, creationMediaPolicy(brief, { prior: project.mediaPolicy }), 0);
+      }
       this.db
         .prepare(
           `UPDATE projects
@@ -3077,6 +3093,54 @@ export class LocalLedger {
     };
   }
 
+  /** A head belongs only to the exact first publication of its writer's frozen source. */
+  workingHeadForReview(projectId: string, attemptId: string, baseline: RevisionRecord, casVersion: number) {
+    const { workingHead: head, playableCheckpoint: frozen, approvedRevision } = this.getCreationPointers(projectId, attemptId);
+    const policy = this.getProjectPolicy(projectId);
+    if (!frozen || !head || !policy || head.generation !== frozen.generation ||
+        head.sourceRev === frozen.sourceRev || frozen.casVersion + 1 !== casVersion ||
+        frozen.sourceRev !== baseline.sourceRev || frozen.artifactDigestHex !== baseline.artifactDigestHex ||
+        frozen.policyDigest !== computeProjectPolicyHash(policy) || baseline.projectId !== projectId ||
+        this.getAttemptByCommandId(baseline.commandId)?.attemptId !== attemptId ||
+        (approvedRevision !== null && approvedRevision !== baseline.revision)) return null;
+    return head.sourceRev;
+  }
+
+  creationProgress(projectId: string) {
+    const row = this.db.prepare(`SELECT p.cas_version, r.revision, r.artifact_digest_hex, r.evidence_id,
+        c.game_title, CASE WHEN json_valid(c.snapshot) THEN c.snapshot END AS snapshot, a.revision AS approved_revision,
+        r.verification_track, r.needs_full_ship_check, e.verification_level,
+        json_extract(e.evidence_json, '$.playabilityStatus') AS playability_status,
+        json_extract(e.evidence_json, '$.visualDeliveryStatus') AS delivery_status
+      FROM projects p JOIN revisions r ON r.project_id=p.project_id AND r.revision=p.preview_rev
+      JOIN playtest_evidence e ON e.project_id=r.project_id AND e.evidence_id=r.evidence_id
+      LEFT JOIN creation_progress c ON c.project_id=r.project_id AND c.revision=r.revision
+      LEFT JOIN creation_approvals a ON a.project_id=p.project_id WHERE p.project_id=?`).get(projectId);
+    if (!row) return null;
+    const snapshot = row.snapshot ? LiveStageProgressSnapshotSchema.safeParse(JSON.parse(String(row.snapshot))).data : undefined;
+    return {
+      revision: Number(row.revision), casVersion: Number(row.cas_version), artifactDigestHex: String(row.artifact_digest_hex),
+      evidenceId: String(row.evidence_id), gameTitle: row.game_title ? String(row.game_title) : undefined,
+      approvedRevision: row.approved_revision == null ? null : Number(row.approved_revision),
+      playabilityStatus: LiveStageProgressSnapshotSchema.shape.playabilityStatus.safeParse(row.playability_status).data,
+      verificationLevel: LiveStageProgressSnapshotSchema.shape.verificationLevel.safeParse(row.verification_level).data,
+      verificationTrack: LiveStageProgressSnapshotSchema.shape.verificationTrack.safeParse(row.verification_track).data,
+      needsFullShipCheck: row.needs_full_ship_check == null ? undefined : Boolean(row.needs_full_ship_check),
+      visualDeliveryStatus: LiveStageProgressSnapshotSchema.shape.visualDeliveryStatus.safeParse(row.delivery_status).data,
+      snapshot: snapshot && snapshot.casVersion === row.cas_version && snapshot.evidenceId === row.evidence_id ? snapshot : undefined,
+    };
+  }
+
+  recordCreationProgress(projectId: string, snapshot: LiveStageProgressSnapshot) {
+    const value = LiveStageProgressSnapshotSchema.parse(snapshot);
+    if (!value.bestRevision || !value.evidenceId || value.casVersion === undefined || !value.artifactDigestHex) return;
+    this.db.prepare(`UPDATE creation_progress SET snapshot=? WHERE project_id=? AND revision=? AND EXISTS (
+      SELECT 1 FROM projects p JOIN revisions r ON r.project_id=p.project_id AND r.revision=p.preview_rev
+      WHERE p.project_id=? AND p.preview_rev=? AND p.cas_version=? AND r.evidence_id=? AND r.artifact_digest_hex=?
+    )`).run(JSON.stringify(value), projectId, value.bestRevision, projectId, value.bestRevision,
+      value.casVersion, value.evidenceId, value.artifactDigestHex);
+  }
+
   private recordApproval(revision: RevisionRecord, evidence: PlaytestEvidence) {
     const verdict = evidence.visualCriticVerdict;
     if (!verdict || verdict.decision !== "visual_passed" || !evaluateVisualCriticGate(verdict).passed ||
@@ -3098,6 +3162,7 @@ export class LocalLedger {
     }
     this.db.prepare(`INSERT INTO creation_approvals VALUES(?,?) ON CONFLICT(project_id)
       DO UPDATE SET revision=excluded.revision`).run(revision.projectId, revision.revision);
+    return true;
   }
 
   recordCreationReport(projectId: string, attemptId: string, round: number, timing: CreationTiming,
@@ -3118,6 +3183,16 @@ export class LocalLedger {
         timing: CreationTimingSchema.parse(JSON.parse(String(row.timing))),
         shadow: row.shadow ? JSON.parse(String(row.shadow)) as ReturnType<typeof observeVisualQuality> : null,
       }));
+  }
+
+  /** Bind a later independent measurement only to the same run's exact sealed source. */
+  recordVisualObservation(projectId: string, attemptId: string, sourceRev: string, evidence: PlaytestEvidence) {
+    try {
+      this.db.prepare(`UPDATE creation_reports SET shadow=?, digest=? WHERE project_id=? AND attempt_id=?
+        AND source_rev=? AND (digest IS NULL OR digest=?)`)
+        .run(JSON.stringify(observeVisualQuality(evidence)), evidence.artifactDigestHex,
+          projectId, attemptId, sourceRev, evidence.artifactDigestHex);
+    } catch { /* Optional diagnostics must never block verification or approval. */ }
   }
 
   private validateVerifiedBuild(params: VerifiedBuild, evidence: PlaytestEvidence) {
@@ -3277,6 +3352,7 @@ export class LocalLedger {
   }
 
   commitVerifiedRevision(params: VerifiedBuild & {
+    workingHeadAttemptId?: string;
     sessionSnapshot: SessionSnapshot;
     visibleChat?: readonly ChatHistoryItem[];
     summary: string;
@@ -3293,6 +3369,16 @@ export class LocalLedger {
       if (frozen && (params.sourceRev !== frozen.source_rev || params.artifactDigestHex !== frozen.digest ||
           frozen.policy_digest !== computeProjectPolicyHash(policy) || !hasPlayableCheckpointEvidence(evidence))) {
         throw new PromotionGateError("Frozen checkpoint cannot be replaced by an unreviewed candidate");
+      }
+      if (params.workingHeadAttemptId) {
+        const base = parentRev && this.getRevision(params.projectId, parentRev);
+        const pair = evidence.visualCriticVerdict?.pairwise;
+        if (!base || !params.writer || params.reuseParentEvidence || evidence.verificationTrack !== "full_gate" ||
+            params.sourceRev !== this.workingHeadForReview(params.projectId, params.workingHeadAttemptId, base, sync.casVersion) ||
+            params.artifactDigestHex === base.artifactDigestHex || pair?.candidateAId !== "rev-" + base.revision ||
+            pair.winner !== "B" || pair.scoreDelta <= 0) {
+          throw new PromotionGateError("Working head no longer matches its reviewed checkpoint");
+        }
       }
       const nextRev = this.getNextRevision(params.projectId);
       const storedSnapshot = sanitizeSessionSnapshotVisibleText(
@@ -3448,7 +3534,12 @@ export class LocalLedger {
         throw new LedgerConflictError(`Failed to advance project pointers for "${params.projectId}"`);
       }
 
-      this.recordApproval(candidateRecord, evidence);
+      const approved = this.recordApproval(candidateRecord, evidence);
+      if (params.workingHeadAttemptId && !approved) {
+        throw new PromotionGateError("Working head failed final visual approval");
+      }
+      this.db.prepare("INSERT INTO creation_progress(project_id, revision, game_title) VALUES (?,?,?)")
+        .run(params.projectId, nextRev, candidateCommitDesign?.gameTitle.trim() || null);
       return { revision: candidateRecord, nextCasVersion: nextCas };
     });
   }
@@ -3937,6 +4028,8 @@ export class LocalLedger {
         throw new Error(`Revision v${params.revision} disappeared during visual critic attachment`);
       }
       this.recordApproval(updatedRevision, nextEvidence);
+      const attempt = this.getAttemptByCommandId(rev.commandId);
+      if (attempt) this.recordVisualObservation(params.projectId, attempt.attemptId, rev.sourceRev, nextEvidence);
       return { revision: updatedRevision, evidence: nextEvidence };
     });
   }

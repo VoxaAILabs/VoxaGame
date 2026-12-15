@@ -1,4 +1,4 @@
-import type { CreatorMediaPolicy } from "./creator-media.js";
+import { creatorMediaPolicy, type CreatorMediaPolicy, type MediaSource } from "./creator-media.js";
 import type { CreationDepthMode } from "./deep-creation.js";
 import type { PlaytestEvidence } from "./playtest.js";
 
@@ -130,8 +130,9 @@ const targets = {
   webgpu: /\bwebgpu\b/iu,
   tsl: /\btsl\b/iu,
   blender: /\bblender\b/iu,
-  externalModels: /\b(?:external|remote|cloud|downloaded|third[- ]party)(?:[- ](?:generated|3d|ai))* models?\b|(?:外部|远程|云端|第三方|下载)(?:生成|的|3D|\s)*模型/iu,
-  downloads: /\bdownload(?:s|ed|ing)?\b|下载/iu,
+  externalModels: /\b(?:external|remote|cloud|downloaded|third[- ]party)(?:[- ](?:generated|3d|ai))*[- ]models?\b|(?:外部|远程|云端|第三方|下载)(?:生成|下载|的|3D|\s)*模型/iu,
+  downloads: /\b(?:external\s+)?download(?:s|ed|ing)?\b|(?:外部)?下载/iu,
+  paidAssets: /\b(?:paid|paywalled|premium)[- ](?:(?:3d|art|media|game)[- ])?(?:assets?|models?|content|resources?|media|downloads?)\b|(?:付费|收费|花钱)(?:的|购买的?|下载的?|外部|3D|\s)*(?:素材|资源|资产|模型|内容)|零付费|不花钱/iu,
 };
 type ConstraintTarget = keyof typeof targets;
 type ConstraintDecision = { state: CreationConstraintState; evidence: CreationConstraintEvidence[] };
@@ -146,8 +147,8 @@ const uncertain = /(?:待定|未定|是否|也许|可能|要不要|暂不确定|
 
 function classifyMention(before: string, after: string): CreationConstraintState {
   if (/(?:示例|字样|标题|引用|提到|提及|\b(?:example|label|title|quote|phrase))\s*[:=]?\s*["“「]?\s*$/iu.test(before)) return "mentioned";
-  if (/(?:并非|不是|并不|不)(?:不要|禁止|禁用)|\bnot (?:forbidden|prohibited)\b/iu.test(before)) return "undecided";
-  const suffix = after.replace(/^\s*(?:is\s+|为|是)?/iu, "");
+  if (/(?:并非|不是|并不|不)(?:不要|禁止|禁用)|\b(?:not (?:forbidden|prohibited)|do not (?:ban|forbid|prohibit))\b/iu.test(before)) return "undecided";
+  const suffix = after.replace(/^\s*(?:(?:is|are)\s+|为|是)?/iu, "");
   if (negative.test(before.replace(/\bnot (?:required|necessary|mandatory)\b|要不要/giu, "")) ||
       /^(?:禁用|禁止|不可用|不允许|不得使用|不能用|不要用|forbidden|prohibited|banned|disallowed|not allowed|must not|shall not|[- ]free\b)/iu.test(suffix)) return "forbidden";
   if (uncertain.test(before) || /^(?:待定|未定|undecided)/iu.test(suffix)) return "undecided";
@@ -169,11 +170,12 @@ export function parseCreationConstraints(prompt: string) {
   const terms = new RegExp(keys.map(key => targets[key].source).join("|"), "giu");
   let listState: CreationConstraintState = "mentioned";
   let listStart = 0;
-  const separator = /(?:\b(?:and|or|but)\b|、|以及|和|与|且|但是|但|然而)/iu;
+  const separator = /(?:\b(?:and|or|but)\b|、|以及|和|与|或|且|但是|但|然而)/iu;
   for (const clause of prompt.matchAll(/(?:[^。.!?！？；;\n，,]|\.(?=\w))+/gu)) {
     const start = clause.index;
     const text = clause[0];
     const normalized = text.normalize("NFKC");
+    const examples = [...normalized.matchAll(/(?:example|phrase|quote|label|title|示例|字样|标题|引用)\s*[:=]?\s*["“「][^"”」\n]*["”」]/giu)];
     if (!/[,，]/u.test(prompt[start - 1] ?? "")) listState = "mentioned";
     const mentions = [...normalized.matchAll(terms)];
     for (const [index, term] of mentions.entries()) {
@@ -185,20 +187,47 @@ export function parseCreationConstraints(prompt: string) {
       const after = right.split(separator)[0]!;
       const list = /^(?:\s|、|以及|和|与|或|及|\/|\+|&|\b(?:and|or)\b)*$/iu.test(left) ||
         /^\s*[\w.-]+\s+(?:and|or)\s+$/iu.test(left) && !directive.test(left) && !negative.test(left);
-      const local = classifyMention(before, after);
-      const inherited: boolean = list && local === "mentioned" && listState !== "mentioned";
+      const quoted = examples.some(item => item.index <= term.index && term.index < item.index + item[0].length);
+      const local = quoted ? "mentioned" : /^(?:零付费|不花钱)$/u.test(term[0]) || /(?:零|无)\s*$/u.test(before)
+        ? "forbidden" : classifyMention(before, after);
+      const inherited: boolean = !quoted && list && local === "mentioned" && listState !== "mentioned";
       if (!inherited) listStart = start;
       const state: CreationConstraintState = inherited ? listState : local;
-      const key = keys.find(candidate => targets[candidate].test(term[0]))!;
+      const key = keys.find(candidate => targets[candidate].exec(term[0])?.[0] === term[0])!;
       const decision = result[key];
       const end = start + text.length;
       decision.evidence.push({ state, start: listStart, end, text: prompt.slice(listStart, end) });
       if (priority[state] > priority[decision.state]) decision.state = state;
+      if (key === "downloads" && state === "forbidden" && /^(?:external|外部)/iu.test(term[0])) {
+        result.externalModels.evidence.push(decision.evidence.at(-1)!);
+        result.externalModels.state = "forbidden";
+      }
       listState = state;
     }
     if (!mentions.length && !/^\s*[\w.-]+\s*$/u.test(normalized)) listState = "mentioned";
   }
   return result;
+}
+
+/** Compile creator prohibitions into the same per-operation rules enforced at dispatch and resume.
+ * All remote generators may incur charges. Local production and creator files stay independent. */
+export function creationMediaPolicy(prompt: string, options: Parameters<typeof creatorMediaPolicy>[1] = {}) {
+  const policy = creatorMediaPolicy(prompt, options);
+  const constraints = parseCreationConstraints(prompt);
+  const deny = (key: "paidAssets" | "externalModels" | "downloads", sources: readonly MediaSource[]) => {
+    const match = constraints[key].evidence.find(item => item.state === "forbidden");
+    if (!match) return;
+    for (const source of sources) {
+      if (policy.rules.some(rule => rule.source === source && rule.effect === "deny" &&
+          !rule.provider && (!rule.slot || (key !== "paidAssets" && match.text.includes(rule.slot))))) continue;
+      policy.rules.push({ source, effect: "deny", origin: options.origin ?? "creator",
+        evidence: (key + " forbidden — " + match.text).slice(0, 200) });
+    }
+  };
+  deny("paidAssets", ["model3d", "image", "music", "sfx", "speech"]);
+  deny("downloads", ["downloads"]);
+  deny("externalModels", ["model3d"]);
+  return policy;
 }
 
 /** Never turn a tentative creator suggestion into an external media grant. */

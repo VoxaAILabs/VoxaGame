@@ -1060,6 +1060,10 @@ export type PlaytestEvidence = z.infer<typeof PlaytestEvidenceSchema>;
 
 /** Independent diagnostics only. These measurements never participate in a gate. */
 export function observeVisualQuality(evidence: PlaytestEvidence) {
+  const verdict = evidence.visualCriticVerdict;
+  const measured = verdict?.blindIsolationVerified && verdict.decision !== "pending_visual_review" &&
+    verdict.artifactDigestHex === evidence.artifactDigestHex ? verdict : undefined;
+  const scores = new Map(measured?.dimensionScores.map(item => [item.dimension, item.score]));
   return {
     schemaVersion: 1,
     views: evidence.environments.map(env => {
@@ -1080,9 +1084,11 @@ export function observeVisualQuality(evidence: PlaytestEvidence) {
         steadyP95Ms: env.frameTiming?.steadyP95Ms ?? null,
       };
     }),
-    silhouette: evidence.visualAssessment?.subscores.heroSilhouette ?? null,
-    motion: evidence.visualAssessment?.subscores.motionEffects ?? null,
-    readability: evidence.visualAssessment?.subscores.gameplayReadability ?? null,
+    silhouette: scores.get("geometry_proportion") ?? null,
+    motion: scores.get("motion_camera_craft") ?? null,
+    readability: scores.get("gameplay_readability") ?? null,
+    overallScore: measured?.overallScore ?? null,
+    minCriticalScore: measured?.minCriticalScore ?? null,
   };
 }
 

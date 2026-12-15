@@ -11,6 +11,9 @@ import {
   hasCompleteFightingUiCraftFrames,
   isConsoleErrorWaived,
   isVisuallyDeliverable,
+  observeVisualQuality,
+  VisualCriticDimensionIdSchema,
+  VisualCriticVerdictSchema,
   resolveCanonicalUiCraftReport,
   resolvePlayabilityStatus,
   resolveVisualDeliveryStatus,
@@ -228,6 +231,39 @@ function makeBaseEvidence(profile: PlaytestProfile, extra?: Partial<PlaytestEvid
     ...extra,
   });
 }
+
+it("observes independent scores for unlit stylized 3D while leaving missing and pending measurements null", () => {
+  const proof = makeBaseEvidence(makeFightingProfile(["desktop", "mobile"]), {
+    visualGateMode: "visual-review-v2", visualDeliveryStatus: "pending_visual_review",
+    visualAssessment: {
+      schemaVersion: 1, artifactDigestHex: DIGEST, rubricVersion: "visual-craft-v1",
+      score0to100: 0, threshold0to100: 75, verdict: "needs_polish", blockingIssues: [],
+      subscores: { heroSilhouette: 0, worldComposition: 0, lightingMaterials: 0, artCohesion: 0,
+        motionEffects: 0, gameplayReadability: 0 },
+      createdAt: "2026-12-09T00:00:00.000Z",
+    },
+    sceneAudit: { schemaVersion: 2, passed: true, probeDetected: true, defects: [], blockingDefectCodes: [],
+      warningDefectCodes: [], viewports: [{ schemaVersion: 2, viewportId: "desktop", probeDetected: true, defects: [],
+        activeLightCount: 0, environmentActive: false, shadowMapEnabled: false, activeShadowLightCount: 0,
+        visibleShadowCasterCount: 0, visibleShadowReceiverCount: 0, unlitOpaqueWorldMeshRatio: 1,
+        unlitOpaqueWorldTriangleRatio: 1, repeatedPrimitiveDressingInstances: 0, texturedWorldSurfaceCount: 0 }] },
+  });
+  const missing = { silhouette: null, motion: null, readability: null, overallScore: null, minCriticalScore: null };
+  expect(observeVisualQuality(proof)).toMatchObject(missing);
+  const verdict = VisualCriticVerdictSchema.parse({
+    reviewVersion: 1, reviewerModelId: "independent", evidenceManifestHash: OTHER_DIGEST, artifactDigestHex: DIGEST,
+    blindIsolationVerified: true, overallScore: 89, minCriticalScore: 82,
+    dimensionScores: VisualCriticDimensionIdSchema.options.map((dimension, i) =>
+      ({ dimension, score: [92, 90, 88, 91, 82, 91][i], rationale: "Observed in motion" })),
+    confidence: 0.9, defects: [], unmetUserRequirements: [], decision: "visual_passed", reviewedAtIso: proof.createdAt,
+  });
+  expect(observeVisualQuality({ ...proof, visualCriticVerdict: verdict })).toMatchObject({
+    silhouette: 90, motion: 82, readability: 91, overallScore: 89, minCriticalScore: 82,
+  });
+  expect(observeVisualQuality({ ...proof, visualCriticVerdict: { ...verdict, decision: "pending_visual_review" } })).toMatchObject(missing);
+  expect(observeVisualQuality({ ...proof, visualCriticVerdict: { ...verdict, artifactDigestHex: OTHER_DIGEST } })).toMatchObject(missing);
+  expect(isVisuallyDeliverable(proof)).toBe(false);
+});
 
 describe("protocol playtest uiCraft canonical helpers & promotion gate", () => {
   it("resolves canonical uiCraft from visualAssessment.uiCraft or top-level uiCraft with digest protection and backward compatibility", () => {

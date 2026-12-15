@@ -1,4 +1,4 @@
-import { creatorMediaPolicy, parseCreationConstraints, restrictCreationMediaPolicy, type CreatorMediaPolicy } from "@pressmake/protocol";
+import { creationMediaPolicy, parseCreationConstraints, restrictCreationMediaPolicy, type CreatorMediaPolicy } from "@pressmake/protocol";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
@@ -136,6 +136,8 @@ export interface MarkVisualPassedParams {
 }
 
 export interface RecordVisualCriticVerdictOptions {
+  /** A sealed author head still needs its independent comparison against this verdict. */
+  readonly pendingComparison?: boolean;
   readonly verdict: VisualCriticVerdict;
   readonly plan?: TargetedRefinementPlan;
   readonly verdictHistory?: readonly VisualCriticVerdict[];
@@ -487,9 +489,10 @@ export function createCreationJobReceipt(params: CreateCreationJobParams): Creat
     jobId: params.jobId?.trim() || `job-${randomUUID().slice(0, 12)}`,
     projectId: params.projectId,
     promptSha256: sha256Hex(params.originalPrompt),
-    mediaPolicy: restrictCreationMediaPolicy(creatorMediaPolicy(params.originalPrompt, { prior: params.mediaPolicy })),
+    mediaPolicy: restrictCreationMediaPolicy(creationMediaPolicy(params.originalPrompt, { prior: params.mediaPolicy })),
     originalPrompt: params.originalPrompt,
-    hardConstraints: dedupeStrings(params.hardConstraints ?? []),
+    hardConstraints: dedupeStrings([...(params.hardConstraints ?? []),
+      ...(parseCreationConstraints(params.originalPrompt).paidAssets.state === "forbidden" ? ["Paid assets forbidden"] : [])]),
     startedAtIso: timestamp(params.now),
     stage: "workspace_ready",
     playabilityVerified: false,
@@ -752,10 +755,21 @@ export function buildLiveStageProgressSnapshot(
   const resumable = !terminal && (paused || (hasOwner && budget.allowPauseResume));
   const elapsedMs = opts.elapsedMs ?? creationElapsedMs(parsed,
     hasOwner ? Date.now() : Date.parse(parsed.updatedAt));
+  // Stage entries are replaced on every round. Count each recorded run once, including repairs.
+  const usage = stageReceipts.flatMap(stage => {
+    const runs = parsed.runs?.filter(run => run.stage === stage.stage);
+    return runs?.length ? runs : [stage];
+  });
+  const inputTokens = usage.reduce((sum, run) => sum + (run.inputTokens ?? 0), 0);
+  const outputTokens = usage.reduce((sum, run) => sum + (run.outputTokens ?? 0), 0);
+  const stepCount = usage.reduce((sum, run) => sum + (run.stepCount ??
+    (run.attemptActions?.length ?? 0) + (run.attemptFailures?.length ?? 0)), 0);
 
   return LiveStageProgressSnapshotSchema.parse({
     jobId: parsed.jobId,
     depthMode, hasOwner, terminal,
+    visualDeliveryStatus: parsed.visualReviewStatus,
+    inputTokens, outputTokens, totalTokens: inputTokens + outputTokens, stepCount,
     ...(hasOwner ? { heartbeatAtIso: new Date().toISOString(), waitingFor: opts.waitingFor } : {}),
     ...(parsed.activeDraftRevision ? { bestRevision: parsed.activeDraftRevision } : {}),
     ...(parsed.stage === "deliverable" && isCreationJobDeliverable(parsed) && parsed.deliverableRevision
@@ -1069,6 +1083,14 @@ export function recordCreationJobVisualCriticVerdict(
     ...(options.minOverallScore !== undefined ? { minOverallScore: options.minOverallScore } : {}),
     ...(options.minCriticalScore !== undefined ? { minCriticalScore: options.minCriticalScore } : {}),
   });
+  if (options.pendingComparison) {
+    // Keep the baseline usable and recoverable without ending the job clock early.
+    return { receipt: CreationJobReceiptSchema.parse({
+      ...parsedReceipt, stage: "refining", latestCriticVerdictHash: verdictHash,
+      visualReviewStatus: verdict.decision === "visual_passed" && gate.passed ? "visual_passed" : "visual_needs_refinement",
+      deliverableRevision: undefined, unmetRequirements: nextUnmet, openDefects: reviewDefects, updatedAt: timestamp(options.now),
+    }), selectedDefects };
+  }
   if (verdict.decision === "visual_passed" && gate.passed && !nextUnmet.length) {
     const resolvedDeliverableRevision = options.deliverableRevision ?? nextDraftRevision;
     const passedReceipt = markCreationJobVisualPassed(

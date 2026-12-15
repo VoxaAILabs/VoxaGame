@@ -6,7 +6,7 @@ import { lstat, open, readFile, realpath, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
 import {
-  creatorMediaPolicy, blockedMediaKinds as blockedKinds,
+  creationMediaPolicy, blockedMediaKinds as blockedKinds,
   CreationTimer, hasPlayableCheckpointEvidence, type PlayableCheckpoint, type CodingRunResult,
   DesignConstraintsSchema,
   GameConfigSchema,
@@ -470,6 +470,8 @@ interface AuthorSession {
   signal: AbortSignal;
   current: () => boolean;
   onLease?: (writer: AuthorWrite) => void;
+  /** Only a host-reviewed continuation may replace its own frozen baseline. */
+  workingHeadAttemptId?: string;
   onPlayable?: (checkpoint: PlayableCheckpoint, artifact: BuiltArtifact, evidence: PlaytestEvidence) => Promise<CodingRunResult | undefined>;
 }
 
@@ -1258,7 +1260,7 @@ export class TurnOrchestrator {
                 : "create";
             const creatorRequests = [baselineConstraints?.creatorRequest, options?.visibleUserPrompt ?? options?.originalRequest ?? command.prompt]
               .filter((request): request is string => Boolean(request));
-            const mediaPolicy = creatorMediaPolicy(creatorRequests.join("\n"), {
+            const mediaPolicy = creationMediaPolicy(creatorRequests.join("\n"), {
               prior: this.deps.ledger.getProject(command.projectId)?.mediaPolicy ?? this.deps.project.mediaPolicy,
             });
             const blockedMediaKinds = blockedKinds(mediaPolicy);
@@ -1285,7 +1287,7 @@ export class TurnOrchestrator {
                   ? buildResumeInterruptedPrompt(command, options.resumeFromCandidateSourceRev)
                   : buildUserPrompt(command);
             const userPrompt = [
-              options?.visibleUserPrompt && options.visibleUserPrompt !== command.prompt
+              options?.visibleUserPrompt && !baseUserPrompt.includes(options.visibleUserPrompt)
                 ? `[Creator's Original Request]\n${options.visibleUserPrompt}\n\n[Supplemental draft]\n${baseUserPrompt}`
                 : baseUserPrompt,
               options?.approvedPlanContext,
@@ -1999,10 +2001,17 @@ export class TurnOrchestrator {
             const continued = new CreationTimer();
             if (continuation.stageReceipt?.timing) continued.include(continuation.stageReceipt.timing);
             continued.mark("writeEnd");
-            const head = await this.deps.store.snapshotSource(workDir, options?.signal);
-            continued.mark("stableSnapshot");
-            this.deps.ledger.recordWorkingHead(writer, head.sourceRev);
-            this.deps.ledger.recordCreationReport(command.projectId, attemptId, reportRound + 1, continued.summary, head.sourceRev);
+            let continuedSource: string | undefined;
+            if (continuation.settled && !continuation.errorMessage && continuation.disposition === "settled") {
+              await options?.applyReadyDirectorArtwork?.(workDir);
+              if (command.kind === "create" && !approvingLockedRules) {
+                await removeUnapprovedInitialLocks(workDir, baselineConstraints, options?.authorizedRuleChangeIds);
+              }
+              continuedSource = (await this.deps.store.snapshotSource(workDir, options?.signal)).sourceRev;
+              continued.mark("stableSnapshot");
+              this.deps.ledger.recordWorkingHead(writer, continuedSource);
+            }
+            this.deps.ledger.recordCreationReport(command.projectId, attemptId, reportRound + 1, continued.summary, continuedSource);
           }
           await this.deps.store.verifySealedArtifact(sealedArtifact.artifactDigestHex, options?.signal);
         }
@@ -2012,6 +2021,7 @@ export class TurnOrchestrator {
           assertNotAborted(options?.signal, "before SQLite commit");
           const committed = this.deps.ledger.commitVerifiedRevision({
             writer: writer!,
+            ...(author?.workingHeadAttemptId ? { workingHeadAttemptId: author.workingHeadAttemptId } : {}),
             projectId: command.projectId,
             attemptId,
             commandId: command.commandId,
@@ -2648,6 +2658,23 @@ async function listChangedSourceFiles(store: LocalCasStore, previous: string, ne
   return listChangedSourceEntries(before.files, after.files);
 }
 
+/** A refreshed bookkeeping timestamp alone is not a new author candidate. */
+export async function hasAuthorChanges(store: LocalCasStore, previous: string, next: string) {
+  if (previous === next) return false;
+  if (!await changesOnlyDesignConstraints(store, previous, next)) return true;
+  const design = async (sourceRev: string) => {
+    const data = await store.readSourceFile(sourceRev, "design-constraints.json");
+    if (!data) return null;
+    const { updatedAt: _timestamp, ...content } = JSON.parse(data);
+    return canonicalJson(content);
+  };
+  try {
+    return await design(previous) !== await design(next);
+  } catch {
+    return true; // Invalid edits still go through formal verification and failure recording.
+  }
+}
+
 async function changesOnlyDesignConstraints(store: LocalCasStore, previous: string, next: string): Promise<boolean> {
   const [before, after] = await Promise.all([store.openSourceSnapshot(previous), store.openSourceSnapshot(next)]);
   const runtimeFiles = (snapshot: typeof before) => snapshot.files.filter((entry) => entry.path !== "design-constraints.json");
@@ -2855,7 +2882,7 @@ export function formatDesignConstraintsPromptBlock(parsed: DesignConstraints): s
     `## Versioned Design Constraints (${parsed.gameTitle})`,
     parsed.creatorRequest ? `Original creator request (preserve this record; apply later requested changes): ${parsed.creatorRequest}` : "",
     hardConstraintsBlock,
-    `Core Fantasy: ${parsed.coreFantasy}`,
+    parsed.coreFantasy.trim() !== parsed.creatorRequest?.trim() ? `Core Fantasy: ${parsed.coreFantasy}` : "",
     `Core Loop: ${parsed.coreLoop}`,
     `Key Player Choices: ${parsed.keyChoices.join(" | ")}`,
     `Player camera: ${parsed.visualDirection.camera}`,
