@@ -96,6 +96,7 @@ describe("DesktopAiRuntime — multi-provider BYOK profiles, Gemini image/TTS ro
     const signed = { signedIn: true, compatible: true, supportsImages: true, accountEmail: "test@invalid" };
     vi.spyOn(runtime, "probeAcpAgent").mockResolvedValue(signed as Awaited<ReturnType<typeof runtime.probeAcpAgent>>);
     vi.spyOn(runtime, "probeCodex").mockResolvedValue(signed as Awaited<ReturnType<typeof runtime.probeCodex>>);
+    const timeoutSpy = vi.spyOn(AbortSignal, "timeout");
     const run = vi.spyOn(codex ? CodexCodingSession.prototype : AcpCodingSession.prototype, "run")
       .mockResolvedValue({ disposition: "settled", settled: true, cancelled: false, finalText: '{"winner":"right"}' } as
         Awaited<ReturnType<AcpCodingSession["run"]>>);
@@ -104,9 +105,14 @@ describe("DesktopAiRuntime — multi-provider BYOK profiles, Gemini image/TTS ro
         const response = await runtime.runVisualReview(blindRequest(kind), new AbortController().signal);
         expect(response.text).toContain("winner");
       }
+      expect(timeoutSpy).toHaveBeenCalledWith(300_000);
+      expect(timeoutSpy).not.toHaveBeenCalledWith(150_000);
       expect(run.mock.instances[0]).toMatchObject({ options: codex ? { reasoningEffort: "xhigh" } : { effort: "high" } });
       expect(run.mock.instances[0]).not.toBe(run.mock.instances[1]);
       const input = run.mock.calls[0]![0];
+      const commandBudgetMs = Date.parse(input.command.expiresAt) - Date.parse(input.command.createdAt);
+      expect(commandBudgetMs).toBeGreaterThanOrEqual(295_000);
+      expect(commandBudgetMs).toBeLessThanOrEqual(305_000);
       expect(input.userAttachments).toHaveLength(6);
       expect(input.mode).toBe("text");
       expect(input.skills).toBeUndefined();

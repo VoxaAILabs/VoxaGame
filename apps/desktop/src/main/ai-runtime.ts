@@ -6,6 +6,7 @@ import path from "node:path";
 import { app } from "electron";
 import {
   BYOK_PRESETS,
+  DEFAULT_CLI_VISUAL_CRITIC_TIMEOUT_MS,
   inferFallbackModelCapabilities,
   runCliVisualCritic,
   BackgroundMediaJobManager,
@@ -465,7 +466,7 @@ export class DesktopAiRuntime {
       });
       if (!resolved.ok || !permitted.has(resolved.target.providerId)) throw unavailable();
       const { providerId, modelId, byokEndpoint, byokApiKey } = resolved.target;
-      const timed = AbortSignal.any([signal, AbortSignal.timeout(150_000)]);
+      const timed = AbortSignal.any([signal, AbortSignal.timeout(DEFAULT_CLI_VISUAL_CRITIC_TIMEOUT_MS)]);
       const input = { systemPrompt, userPrompt, frames };
       let text: string;
       if (providerId === "antigravity-cli" || providerId === "codex-cli") {
@@ -483,7 +484,7 @@ export class DesktopAiRuntime {
         }
         timed.throwIfAborted();
         const effort = providerId === "codex-cli" ? settings.codex.reasoningEffort : settings.acp?.agents?.antigravity?.effort;
-        text = await runCliVisualCritic({ providerId, modelId, timeoutMs: 150_000,
+        text = await runCliVisualCritic({ providerId, modelId, timeoutMs: DEFAULT_CLI_VISUAL_CRITIC_TIMEOUT_MS,
           ...(binaryPath ? { binaryPath } : {}), ...(effort ? { effort } : {}) }, input, timed);
       } else {
         phase = "identity";

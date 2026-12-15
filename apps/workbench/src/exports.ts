@@ -2363,7 +2363,12 @@ export function createExportPopover(
         ...(ctaUrl ? { ctaUrl } : {}),
       });
       if (!current()) return;
-      const budget = formatPlayableAdBudgetBadge(res.htmlBytes, res.gzipBytes, res.budgetTier);
+      const budget = formatPlayableAdBudgetBadge(
+        res.htmlBytes,
+        res.gzipBytes,
+        res.budgetTier,
+        res.playableAdMode ?? playableAdMode,
+      );
       const modeLabel = res.playableAdMode === "mraid"
         ? tr("MRAID 试玩广告单文件 HTML", "MRAID Playable Ad Single-File HTML")
         : tr("单文件离线 HTML", "Single-File Offline HTML");
@@ -2470,6 +2475,7 @@ export function createExportPopover(
     closeExportFactoryModal,
     getExportTarget,
     getShipCheckStateForCloudTarget,
+    handleExportSingleHtml,
     handleRunFullShipVerification,
     invalidateProjectOperations,
     openCloudPublishModal,

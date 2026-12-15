@@ -8,6 +8,8 @@ import { sha256Hex } from "@pressmake/protocol/node";
 import {
   DEFAULT_MESHY_BASE_URL,
   DEFAULT_MESHY_MODEL,
+  DEFAULT_MODEL3D_MAX_POLL_ATTEMPTS,
+  DEFAULT_MODEL3D_MAX_WAIT_MS,
   DEFAULT_TRIPO_BASE_URL,
   DEFAULT_TRIPO_MODEL,
   MESHY_V2_MAX_ANIMATION_ACTIONS,
@@ -1576,5 +1578,63 @@ describe("Multi-clip cloud animation (Meshy v2 / Tripo v3) & durable task-ID rec
     expect(resumed.contentHash).toBe(sha256Hex(base));
     expect(posts).toEqual(initialPosts);
     expect(posts).toHaveLength(3);
+  });
+
+  it("Y6: aligns external 3D polling defaults to 900_000 ms (15 min) and 360 attempts", async () => {
+    expect(DEFAULT_MODEL3D_MAX_WAIT_MS).toBe(900_000);
+    expect(DEFAULT_MODEL3D_MAX_POLL_ATTEMPTS).toBe(360);
+
+    const glb = makeTinyGlb(32);
+    const journal = new InMemoryMediaJobJournal();
+    let polls = 0;
+    let fakeNow = 1_000_000;
+    const fetchImpl = vi.fn<typeof fetch>(async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith("/generation/text-to-model")) {
+        return jsonResponse({ code: 0, data: { task_id: "tripo-long-poll-1" } });
+      }
+      if (url.endsWith("/tasks/tripo-long-poll-1")) {
+        polls += 1;
+        if (polls < 200) {
+          return jsonResponse({ code: 0, data: { status: "running", progress: Math.min(99, Math.floor(polls / 2)) } });
+        }
+        return jsonResponse({
+          code: 0,
+          data: { status: "success", output: { model_url: "https://cdn.example.com/long.glb" } },
+        });
+      }
+      if (url === "https://cdn.example.com/long.glb") {
+        return new Response(new Uint8Array(glb), { status: 200, headers: { "Content-Type": "model/gltf-binary" } });
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    });
+
+    const result = await generateModel3dWithJournal({
+      projectId: "proj-y6-long-poll",
+      config: {
+        protocol: "tripo-3d",
+        providerId: "tripo",
+        apiKey: "tripo-test-key",
+        fetchImpl,
+      },
+      request: {
+        idempotencyKey: "y6-long-poll",
+        providerAccountId: "default",
+        prompt: "detailed sci-fi mecha",
+        mode: "text-to-3d",
+        texture: true,
+        pbr: true,
+        rig: false,
+      },
+      journal,
+      skipLocalOptimization: true,
+      nowImpl: () => fakeNow,
+      sleepImpl: async (ms) => { fakeNow += ms; },
+      persistArtifact: async () => ({ localPath: "assets/models/mecha.glb" }),
+    });
+    expect(polls).toBe(200);
+    expect(fakeNow - 1_000_000).toBeGreaterThan(300_000);
+    expect(result.outcome.outcome).toBe("completed");
+    expect(result.localPath).toBe("assets/models/mecha.glb");
   });
 });

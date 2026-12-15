@@ -20,6 +20,7 @@ import type { OpenProjectSession } from "../host/types.js";
 import type { LanPreviewSessionInfo } from "../rpc.js";
 import type { CreatorSession } from "../session/creator-session.js";
 import {
+  DEFAULT_LAN_FEEDBACK_SHARE_TTL_MS,
   startLanFeedbackServer,
   type LanFeedbackServerHandle,
 } from "./lan-feedback-server.js";
@@ -420,7 +421,7 @@ export async function startHostLanFeedbackPreview(
     runtimeSession.createBookmark("initial", `LAN preview r${input.targetRevNum ?? 0} (${defaultSceneId})`).bookmarkId;
 
   const queryString = `seed=${input.seed}&scene=${encodeURIComponent(input.sceneId)}`;
-  const ttlMs = input.ttlMs ?? 30 * 60_000;
+  const ttlMs = input.ttlMs ?? DEFAULT_LAN_FEEDBACK_SHARE_TTL_MS;
   const hostIp = lanIps[0]!;
 
   const handle = await startLanFeedbackServer({

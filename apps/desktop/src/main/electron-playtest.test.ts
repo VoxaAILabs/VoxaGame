@@ -243,7 +243,12 @@ vi.mock("electron", async () => {
   };
 });
 
-import { ElectronPlaytestRunner, assessFastSmokeCanvasFrame } from "./electron-playtest.js";
+import {
+  ELECTRON_PLAYTEST_DEFAULT_CDP_TIMEOUT_MS,
+  ELECTRON_PLAYTEST_RUNNER_DEADLINE_MS,
+  ElectronPlaytestRunner,
+  assessFastSmokeCanvasFrame,
+} from "./electron-playtest.js";
 
 function makeRichPng(width = 64, height = 64): Buffer {
   const rgba = new Uint8Array(width * height * 4);
@@ -1439,6 +1444,81 @@ describe("ElectronPlaytestRunner fastSmoke mode", () => {
       expect(browserWindowInstances.destroyedCount).toBe(browserWindowInstances.count);
     } finally {
       mockBehavior.customHarness = null;
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("Y2: relaxes runner fallback deadline to 180_000 ms and default CDP call timeout to 15_000 ms", async () => {
+    expect(ELECTRON_PLAYTEST_RUNNER_DEADLINE_MS).toBe(180_000);
+    expect(ELECTRON_PLAYTEST_DEFAULT_CDP_TIMEOUT_MS).toBe(15_000);
+
+    mockPngBytes.bytes = makeRichPng(1280, 720);
+    mockPngBytes.clamped = null;
+    const scheduledDelays: number[] = [];
+    const origSetTimeout = globalThis.setTimeout;
+    const timeoutSpy = vi.spyOn(globalThis, "setTimeout").mockImplementation(((fn: TimerHandler, delay?: number, ...args: unknown[]) => {
+      if (typeof delay === "number") scheduledDelays.push(delay);
+      return origSetTimeout(fn as (...a: unknown[]) => void, delay, ...args);
+    }) as typeof setTimeout);
+    const root = await mkdtemp(path.join(os.tmpdir(), "pressmake-electron-y2-"));
+    const outDir = path.join(root, "artifact");
+    const evidenceDir = path.join(root, "evidence");
+    try {
+      const htmlBytes = Buffer.from("<!doctype html><html><body><canvas></canvas></body></html>", "utf8");
+      await mkdir(outDir, { recursive: true });
+      await writeFile(path.join(outDir, "index.html"), htmlBytes);
+      const { canonicalManifest, artifactDigestHex, artifactDigestLabel } = normalizeAndHashManifest({
+        schemaVersion: 1,
+        engineId: "phaser-2d",
+        entry: "index.html",
+        servingProfile: "standard-static",
+        files: [
+          {
+            path: "index.html",
+            bytes: htmlBytes.byteLength,
+            sha256Hex: sha256Hex(htmlBytes),
+            contentType: "text/html; charset=utf-8",
+          },
+        ],
+        totalBytes: htmlBytes.byteLength,
+      });
+      const artifact: BuiltArtifact = {
+        manifest: canonicalManifest,
+        artifactDigestHex,
+        artifactDigestLabel,
+        outDir,
+        durationMs: 1,
+        warnings: [],
+      };
+      const profile: PlaytestProfile = {
+        engineId: "phaser-2d",
+        gameplayMode: "action",
+        requiresPressMakeHook: true,
+        requiresWebGL: false,
+        requireHardware3D: false,
+        requireAudioResponse: false,
+        allowSmokePromotion: true,
+        bootTimeoutMs: 5_000,
+        viewports: [{ id: "desktop", width: 1280, height: 720, isMobile: false, hasTouch: false }],
+        mandatoryAssertions: ["boot_no_errors"],
+        defaultSeed: 1,
+        defaultSceneId: "main",
+      };
+      const runner = new ElectronPlaytestRunner();
+      await runner.run({
+        artifact,
+        profile,
+        seed: 1,
+        startSceneId: "main",
+        evidenceOutputDir: evidenceDir,
+        fastSmoke: true,
+      });
+      expect(scheduledDelays).toContain(180_000);
+      expect(scheduledDelays).not.toContain(90_000);
+      expect(scheduledDelays).toContain(15_000);
+      expect(scheduledDelays).not.toContain(10_000);
+    } finally {
+      timeoutSpy.mockRestore();
       await rm(root, { recursive: true, force: true });
     }
   });

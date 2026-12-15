@@ -3,6 +3,8 @@ import { createRequire } from "node:module";
 import { QuickJS, type JSValueHandle } from "quickjs-wasi";
 import type { IncrementalBehaviorModuleInstance, IncrementalModuleCompilationReceipt } from "./incremental-module-compiler.js";
 
+export const ISOLATED_BEHAVIOR_MODULE_MEMORY_LIMIT_BYTES = 32 * 1024 * 1024;
+
 // No host callbacks, module loader, filesystem, network or native extensions cross this boundary.
 let wasm: Promise<Uint8Array> | undefined;
 const finalizers = new FinalizationRegistry<QuickJS>((vm) => vm.dispose());
@@ -19,7 +21,7 @@ export async function instantiateIsolatedBehaviorModule(
   let deadline = performance.now() + 100;
   const vm = await QuickJS.create({
     wasm: await wasm,
-    memoryLimit: 8 * 1024 * 1024,
+    memoryLimit: ISOLATED_BEHAVIOR_MODULE_MEMORY_LIMIT_BYTES,
     interruptHandler: () => performance.now() > deadline,
     timezoneOffset: 0,
   });

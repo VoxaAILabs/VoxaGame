@@ -8,6 +8,10 @@ export interface PortableTranscriptEntry {
   kind?: "compaction";
 }
 
+export const DEFAULT_PORTABLE_TRANSCRIPT_ENTRY_CHARS = 1_200;
+export const DEFAULT_HANDOFF_CHARS_PER_TURN = 1_200;
+export const DEFAULT_COMPACTION_SUMMARY_CHARS = 4_000;
+
 function isLegacySummaryDuplicate(summary: string, text: string): boolean {
   return summary.trim().replace(/\s+/g, " ") === text.trim().replace(/\s+/g, " ");
 }
@@ -23,7 +27,7 @@ export function extractPortableTranscript(
 ): PortableTranscriptEntry[] {
   if (!snapshot) return [];
   const maxEntries = opts?.maxEntries ?? 12;
-  const maxEntryChars = opts?.maxEntryChars ?? 800;
+  const maxEntryChars = opts?.maxEntryChars ?? DEFAULT_PORTABLE_TRANSCRIPT_ENTRY_CHARS;
 
   if (snapshot.adapterKind === "pi-sdk") {
     if (snapshot.activeLeafId === null) return [];
@@ -129,14 +133,14 @@ export function formatTranscriptHandoffPrefix(
 ): string {
   if (transcript.length === 0) return "";
   const maxTurns = opts?.maxTurns ?? 8;
-  const maxCharsPerTurn = opts?.maxCharsPerTurn ?? 400;
+  const maxCharsPerTurn = opts?.maxCharsPerTurn ?? DEFAULT_HANDOFF_CHARS_PER_TURN;
   const heading =
     opts?.heading ?? "Recent verified project conversation summary (for continuity):";
   const lines = transcript
     .slice(-maxTurns)
     .map((entry) => {
       const label = entry.role === "user" ? "Creator" : "Assistant";
-      const limit = entry.kind === "compaction" ? 2000 : maxCharsPerTurn;
+      const limit = entry.kind === "compaction" ? DEFAULT_COMPACTION_SUMMARY_CHARS : maxCharsPerTurn;
       return `[${label}]: ${redactSecrets(entry.text, []).slice(0, limit)}`;
     });
   return `${heading}\n${lines.join("\n")}\n\nCurrent creator request:\n`;

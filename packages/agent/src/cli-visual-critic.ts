@@ -12,7 +12,7 @@ export interface AnonymousReviewInput {
   frames: readonly { mimeType: UserPromptImageAttachment["mediaType"]; base64: string }[];
 }
 
-export const DEFAULT_CLI_VISUAL_CRITIC_TIMEOUT_MS = 150_000;
+export const DEFAULT_CLI_VISUAL_CRITIC_TIMEOUT_MS = 300_000;
 
 /** No author session, project files, tool callbacks, global instructions or history. */
 export async function runCliVisualCritic(options: {

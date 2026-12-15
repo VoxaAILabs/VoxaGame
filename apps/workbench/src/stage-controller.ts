@@ -4,6 +4,7 @@ import { isSafeImageDataUrl, type LiveMountPhase, type LiveMountTrace, type Live
 import type { PreviewSessionInfo, StageConsoleEntry, StageProjectionSnapshot } from "./types.js";
 
 const MAX_STAGE_CONSOLE_ENTRIES = 200;
+export const DEFAULT_CANDIDATE_FRAME_READY_TIMEOUT_MS = 20_000;
 const VALID_CONSOLE_LEVELS = new Set<StageConsoleEntry["level"]>(["log", "info", "warn", "error"]);
 const VALID_CONSOLE_SOURCES = new Set<StageConsoleEntry["source"]>([
   "console",
@@ -521,7 +522,7 @@ export class SingleStageController {
     iframe: HTMLIFrameElement,
     preview: PreviewSessionInfo,
     signal?: AbortSignal,
-    timeoutMs = 9_000,
+    timeoutMs = DEFAULT_CANDIDATE_FRAME_READY_TIMEOUT_MS,
   ): Promise<void> {
     const existingRuntimeError = this.candidateRuntimeError();
     if (existingRuntimeError) return Promise.reject(existingRuntimeError);

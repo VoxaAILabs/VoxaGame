@@ -15,7 +15,7 @@ import { sha256Hex } from "@pressmake/protocol/node";
 import { StudioHost, makeInitialEmptySessionSnapshot } from "../index.js";
 import { makePassingPlaytest } from "../session/handoff-playtest.fixture.js";
 import { local3dCapabilities } from "./local-3d-ops.js";
-import { parseModel, type Recipe } from "./local-3d-recipe.js";
+import { PATCH_SNIPPET_LIMIT, parseModel, type Recipe } from "./local-3d-recipe.js";
 
 const model = { activeModelLabel: "test-model", modelDataLocality: "remote" as const, supportsInlineImages: true };
 const report: BlenderCapabilityReport = {
@@ -123,6 +123,20 @@ it("rejects script, credentials, non-snapshot paths, prototype parameters and am
   }
   expect(parseModel(JSON.stringify({ baseHash: parent.scriptHash, old: "'paint'", replacement: "'red'" }), parent).script)
     .toContain("'red'");
+
+  // Y11: single-edit patch snippet cap relaxed from 8_192 to 32_768 chars (32 KiB)
+  expect(PATCH_SNIPPET_LIMIT).toBe(32_768);
+  const longComment = "# " + "a".repeat(PATCH_SNIPPET_LIMIT - 2);
+  const longScript = `${script}\n${longComment}`;
+  const longParent = { ...parent, script: longScript, scriptHash: sha256Hex(longScript) } as Recipe;
+  const replacement32k = "# " + "b".repeat(PATCH_SNIPPET_LIMIT - 2);
+  expect(
+    parseModel(JSON.stringify({ baseHash: longParent.scriptHash, old: longComment, replacement: replacement32k }), longParent).script,
+  ).toContain(replacement32k);
+  const tooLong = "# " + "c".repeat(PATCH_SNIPPET_LIMIT - 1);
+  expect(
+    () => parseModel(JSON.stringify({ baseHash: longParent.scriptHash, old: longComment, replacement: tooLong }), longParent),
+  ).toThrow("INVALID_EDIT");
 });
 
 it("reports the model deadline even when the isolated session masks the abort as a provider failure", async () => {
