@@ -25,6 +25,8 @@ export const MAX_BLENDER_OUTPUT_BYTES = 512 * 1024 * 1024;
 export const DEFAULT_BLENDER_WALL_CLOCK_SEC = 600;
 export const MAX_BLENDER_WALL_CLOCK_SEC = 600;
 export const DEFAULT_BLENDER_LOD0_MAX_TRIS = 100_000;
+export const DEFAULT_BLENDER_LOD1_MAX_TRIS = 35_000;
+export const DEFAULT_BLENDER_LOD2_MAX_TRIS = 10_000;
 
 export const BlenderSandboxModeSchema = z.enum([
   "library-only",
@@ -89,11 +91,16 @@ export type BlenderJobMode = z.infer<typeof BlenderJobModeSchema>;
 export const BlenderLodTargetsSchema = z
   .object({
     lod0MaxTris: z.number().int().positive().max(200_000).default(DEFAULT_BLENDER_LOD0_MAX_TRIS),
-    lod1MaxTris: z.number().int().positive().max(200_000).default(35_000),
-    lod2MaxTris: z.number().int().positive().max(200_000).default(10_000),
+    lod1MaxTris: z.number().int().positive().max(200_000).optional(),
+    lod2MaxTris: z.number().int().positive().max(200_000).optional(),
     preserveArticulatedNodes: z.boolean().default(true),
   })
   .strict()
+  .transform(targets => {
+    const lod1MaxTris = targets.lod1MaxTris ?? Math.min(targets.lod0MaxTris, DEFAULT_BLENDER_LOD1_MAX_TRIS);
+    const lod2MaxTris = targets.lod2MaxTris ?? Math.min(lod1MaxTris, DEFAULT_BLENDER_LOD2_MAX_TRIS);
+    return { ...targets, lod1MaxTris, lod2MaxTris };
+  })
   .superRefine((targets, ctx) => {
     if (targets.lod0MaxTris < targets.lod1MaxTris) {
       ctx.addIssue({

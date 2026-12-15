@@ -332,7 +332,7 @@ export function formatInflateImageTo3dSchemaHint(options?: {
     `orient: ${INFLATE_3D_ORIENTATIONS.join("|")}`,
     `back: ${INFLATE_3D_BACK_MODES.join("|")}`,
     `backgroundMode: ${INFLATE_3D_BACKGROUND_MODES.join("|")}`,
-    "outputPath must be under assets/models/*.glb; pass at most one of widthMeters/heightMeters",
+    "outputPath must be a safe .glb path under assets/ and outside art-source/. Pass at most one of widthMeters/heightMeters",
   ];
   return capSchemaHint(
     `pressmake_asset (action: "inflate_image_to_3d")${pathNote}: ${notes.join("; ")}. Minimal valid call: ${JSON.stringify(payload)}`,

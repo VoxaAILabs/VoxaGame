@@ -65,7 +65,10 @@ describe("decomposed host domain helpers", () => {
     expect(resolveSafeInflate3DOutputPath("assets/models/custom-plush.glb", "assets/a.png", "plush")).toBe(
       "assets/models/custom-plush.glb",
     );
-    expect(() => resolveSafeInflate3DOutputPath("assets/outside.glb", "assets/a.png", "sign")).toThrow(/assets\/models\//);
+    expect(resolveSafeInflate3DOutputPath("assets/sign.glb", "assets/a.png", "sign")).toBe("assets/sign.glb");
+    expect(resolveSafeInflate3DOutputPath("./assets/props/sign", "assets/a.png", "sign")).toBe("assets/props/sign.glb");
+    expect(() => resolveSafeInflate3DOutputPath("src/outside.glb", "assets/a.png", "sign")).toThrow(/inside assets\//);
+    expect(() => resolveSafeInflate3DOutputPath("assets/art-source/a.glb", "assets/a.png", "sign")).toThrow(/art-source\//);
     expect(() => resolveSafeInflate3DOutputPath("assets/models/bad.png", "assets/a.png", "sign")).toThrow(/\.glb/);
   });
 

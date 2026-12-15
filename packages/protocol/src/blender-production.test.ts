@@ -108,6 +108,13 @@ describe("blender-production protocol contracts", () => {
       preserveArticulatedNodes: true,
     });
 
+    expect(BlenderLodTargetsSchema.parse({ lod0MaxTris: 8000 })).toEqual({
+      lod0MaxTris: 8000, lod1MaxTris: 8000, lod2MaxTris: 8000, preserveArticulatedNodes: true,
+    });
+    expect(BlenderLodTargetsSchema.parse({ lod0MaxTris: 20000 })).toMatchObject({ lod1MaxTris: 20000, lod2MaxTris: 10000 });
+    expect(BlenderLodTargetsSchema.parse({ lod1MaxTris: 3000 })).toMatchObject({ lod2MaxTris: 3000 });
+    expect(BlenderLodTargetsSchema.safeParse({ lod0MaxTris: 8000, lod1MaxTris: 20000 }).success).toBe(false);
+    expect(BlenderLodTargetsSchema.safeParse({ lod0MaxTris: 8000, lod2MaxTris: 9000 }).success).toBe(false);
     expect(BlenderLodTargetsSchema.safeParse({ lod0MaxTris: 200_001 }).success).toBe(false);
     expect(
       BlenderLodTargetsSchema.safeParse({ lod0MaxTris: 20_000, lod1MaxTris: 35_000 }).success,

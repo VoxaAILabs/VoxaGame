@@ -227,6 +227,15 @@ export function assertTrackedSourcePath(relPath: string): string {
   return safe;
 }
 
+/** Accept one leading ./ at tool intake only. Artifact and tracked path identities stay canonical. */
+export function normalizeRuntimeAssetPath(input: string): string {
+  const safe = assertTrackedSourcePath(input.replace(/^\.\//, ""));
+  if (!safe.startsWith("assets/") || isOfflineArtSourcePath(safe)) {
+    throw new Error("Runtime output must be inside assets/ and outside art-source/");
+  }
+  return safe;
+}
+
 /**
  * Returns the canonical served URL route for an artifact path (verified 1:1 with WHATWG URL).
  */

@@ -6,6 +6,7 @@ import {
   BlenderAssetJobReceiptSchema,
   BlenderCapabilityReportSchema,
   CompiledEnvironmentAssetReceiptSchema,
+  MAX_MODEL3D_FILE_BYTES,
   type BlenderAssetExecutor,
   type BlenderAssetJobOrder,
   type BlenderCapabilityReport,
@@ -16,6 +17,7 @@ import {
   decodeImageRgba,
   encodePngRgba,
   generateProceduralGlbBuffer,
+  GLB_RUNTIME_MAX_BYTES,
   inspectGlbBuffer,
   inspectGlbBufferAsync,
   inspectGlbDracoCoverage,
@@ -219,31 +221,40 @@ it("shares the Asset Library manifest lock across Agent and Core imports", async
   }
 });
 
+function makeOverBudgetSourceGlb(): Buffer {
+  const { glbBuffer } = generateProceduralGlbBuffer({ preset: "crate" });
+  const probe = inspectGlbBuffer(glbBuffer);
+  const jsonSize = glbBuffer.readUInt32LE(12);
+  const originalBinOffset = 28 + jsonSize;
+  // The BIN chunk alone fills the largest runtime budget. The GLB headers and JSON
+  // put the file over that budget while keeping it recoverable as an offline source.
+  const bin = Buffer.alloc(GLB_RUNTIME_MAX_BYTES);
+  glbBuffer.copy(bin, 0, originalBinOffset);
+  const doc = JSON.parse(glbBuffer.subarray(20, 20 + jsonSize).toString("utf8"));
+  doc.buffers[0].byteLength = bin.length;
+  const json = Buffer.from(JSON.stringify(doc));
+  const padded = Buffer.alloc((json.length + 3) & ~3, 0x20);
+  json.copy(padded);
+  const header = Buffer.alloc(20), binHeader = Buffer.alloc(8);
+  glbBuffer.copy(header, 0, 0, 20);
+  header.writeUInt32LE(28 + padded.length + bin.length, 8);
+  header.writeUInt32LE(padded.length, 12);
+  binHeader.writeUInt32LE(bin.length, 0);
+  binHeader.writeUInt32LE(0x004e4942, 4);
+  const filled = Buffer.concat([header, padded, binHeader, bin]);
+  expect(inspectGlbBuffer(filled)).toMatchObject({
+    valid: true, selfContained: true, triangleCount: probe.triangleCount,
+  });
+  expect(filled.byteLength).toBeGreaterThan(GLB_RUNTIME_MAX_BYTES);
+  expect(filled.byteLength).toBeLessThanOrEqual(MAX_MODEL3D_FILE_BYTES);
+  expect(assessGlbRuntimeIntake(filled, { budgetTier: "hero" }).issues).toEqual(["byte-budget"]);
+  return filled;
+}
+
 it("separates provider completion from realtime intake and recovers oversized raw bytes outside shipped assets", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "pressmake-model-intake-"));
   try {
-    const { glbBuffer } = generateProceduralGlbBuffer({ preset: "crate" });
-    const probe = inspectGlbBuffer(glbBuffer);
-    // This simulates the byte cap of a provider returning a source model without requiring a paid call.
-    const jsonSize = glbBuffer.readUInt32LE(12);
-    const originalBinOffset = 28 + jsonSize;
-    const bin = Buffer.alloc(13 * 1024 * 1024);
-    glbBuffer.copy(bin, 0, originalBinOffset);
-    const doc = JSON.parse(glbBuffer.subarray(20, 20 + jsonSize).toString("utf8"));
-    doc.buffers[0].byteLength = bin.length;
-    const json = Buffer.from(JSON.stringify(doc));
-    const padded = Buffer.alloc((json.length + 3) & ~3, 0x20);
-    json.copy(padded);
-    const header = Buffer.alloc(20), binHeader = Buffer.alloc(8);
-    glbBuffer.copy(header, 0, 0, 20);
-    header.writeUInt32LE(28 + padded.length + bin.length, 8);
-    header.writeUInt32LE(padded.length, 12);
-    binHeader.writeUInt32LE(bin.length, 0);
-    binHeader.writeUInt32LE(0x004e4942, 4);
-    const filled = Buffer.concat([header, padded, binHeader, bin]);
-    expect(inspectGlbBuffer(filled)).toMatchObject({
-      valid: true, selfContained: true, triangleCount: probe.triangleCount,
-    });
+    const filled = makeOverBudgetSourceGlb();
     const providerResult = {
       outcome: "completed", provider: "voxa3d", model: "textured",
       mediaType: "model/gltf-binary", providerJobId: "raw-source-job", bytes: filled,
@@ -257,11 +268,11 @@ it("separates provider completion from realtime intake and recovers oversized ra
     const args = {prompt:"A kart",outputPath:"assets/kart.glb", targetPolycount:10000, operationId:"fixture-oversized"};
     const rejected = await executeUnifiedHostTool(ctx,"pressmake_generate_3d_model",args);
     expect(rejected).toMatchObject({ok:false,details:{operationId:"fixture-oversized",outcome:"game_asset_budget_rejected",
-      providerResultRetained:true,workspaceFileWritten:false,bytes:filled.length}});
+      providerResultRetained:true,workspaceFileWritten:false,bytes:filled.length,readiness:{issues:["byte-budget"]}}});
     await expect(readFile(path.join(root,"assets/kart.glb"))).rejects.toMatchObject({ code:"ENOENT" });
     const resume = { operationId:args.operationId, kind:"model3d", outputPath:args.outputPath };
     expect(await executeUnifiedHostTool(ctx,"pressmake_resume_media_operation",resume)).toMatchObject({
-      ok:false,details:{outcome:"game_asset_budget_rejected"},
+      ok:false,details:{outcome:"game_asset_budget_rejected",readiness:{issues:["byte-budget"]}},
     });
     expect(await executeUnifiedHostTool(ctx,"pressmake_resume_media_operation",{...resume,assetUsage:"source"}))
       .toMatchObject({ok:false,text:expect.stringContaining("art-source/")});
@@ -631,23 +642,7 @@ it("unifies image (with in-memory bg_remove + art direction), speech, waitSecond
 it("auto-infers assetUsage='source' when writing 3D models under art-source/ without explicit assetUsage", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "pressmake-art-source-infer-"));
   try {
-    // Build an oversized GLB (> 12 MiB) that would be rejected under realtime budget
-    const raw = generateProceduralGlbBuffer({ preset: "crate" }).glbBuffer;
-    const extra = Buffer.alloc(13 * 1024 * 1024);
-    const jsonLen = raw.readUInt32LE(12);
-    const doc = JSON.parse(raw.toString("utf8", 20, 20 + jsonLen));
-    const binStart = 20 + jsonLen + 8;
-    const bin = Buffer.concat([raw.subarray(binStart), extra]);
-    doc.buffers[0].byteLength = bin.byteLength;
-    const nextJson = Buffer.from(JSON.stringify(doc));
-    const pad = Buffer.alloc((4 - (nextJson.length % 4)) % 4, 32);
-    const header = Buffer.from(raw.subarray(0, 20));
-    header.writeUInt32LE(nextJson.length + pad.length, 12);
-    header.writeUInt32LE(20 + nextJson.length + pad.length + 8 + bin.length, 8);
-    const binHeader = Buffer.alloc(8);
-    binHeader.writeUInt32LE(bin.length, 0);
-    binHeader.writeUInt32LE(0x004e4942, 4);
-    const oversized = Buffer.concat([header, nextJson, pad, binHeader, bin]);
+    const oversized = makeOverBudgetSourceGlb();
 
     const providerResult = {
       outcome: "completed" as const,
@@ -700,7 +695,7 @@ it("auto-infers assetUsage='source' when writing 3D models under art-source/ wit
       operationId: "op-realtime-then-source",
     });
     expect(realtimeReject.ok).toBe(false);
-    expect(realtimeReject.details).toMatchObject({ outcome: "game_asset_budget_rejected" });
+    expect(realtimeReject.details).toMatchObject({ outcome: "game_asset_budget_rejected", readiness: { issues: ["byte-budget"] } });
 
     const recoveredToSource = await executeUnifiedHostTool(ctx, "pressmake_asset", {
       action: "resume_media",
@@ -710,6 +705,7 @@ it("auto-infers assetUsage='source' when writing 3D models under art-source/ wit
     });
     expect(recoveredToSource.ok, recoveredToSource.text).toBe(true);
     expect(recoveredToSource.details).toMatchObject({ outcome: "completed", assetUsage: "source", outputPath: "art-source/husky_raw.glb" });
+    expect(sha256Hex(await readFile(path.join(root, "art-source/husky_raw.glb")))).toBe(sha256Hex(oversized));
 
     // 3. Explicit assetUsage: "realtime" under art-source/ is still honored (rejects oversized GLB)
     const explicitRealtime = await executeUnifiedHostTool(ctx, "pressmake_asset", {
@@ -720,7 +716,7 @@ it("auto-infers assetUsage='source' when writing 3D models under art-source/ wit
       operationId: "op-explicit-rt",
     });
     expect(explicitRealtime.ok).toBe(false);
-    expect(explicitRealtime.details).toMatchObject({ outcome: "game_asset_budget_rejected" });
+    expect(explicitRealtime.details).toMatchObject({ outcome: "game_asset_budget_rejected", readiness: { issues: ["byte-budget"] } });
   } finally {
     await rm(root, { recursive: true, force: true });
   }
