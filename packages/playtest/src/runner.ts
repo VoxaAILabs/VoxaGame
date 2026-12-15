@@ -1,10 +1,10 @@
 import { ensureLauncherTempDir } from "@pressmake/core";
 import { executeGameSelfTests } from "./game-self-tests.js";
 import {
-  armRepresentativeCadence, measurePlayingAnimationFrames,
+  armRepresentativeCadence, measurePlayingAnimationFrames, type BehaviorSummary,
   summarizeFrameCadence, summarizeRepresentativeCadence,
 } from "./frame-cadence.js";
-import { assessExperienceResult, findDeclaredMobileGesture, replayControlDuration, replayExperience, runMobileGestureProbe } from "./experience-replay.js";
+import { resolveExperienceProbeSequence, summarizeBehavior, assessExperienceResult, findDeclaredMobileGesture, replayControlDuration, replayExperience, runMobileGestureProbe } from "./experience-replay.js";
 import {
   applyRepresentativeAudioFallback,
   collectViewportQuality,
@@ -106,18 +106,13 @@ import {
   finalizeFastSmokeEvidence,
   type NonBlankCanvasAssessment,
 } from "./smoke-helpers.js";
+import { observePageFailures } from "./play-session-playwright.js";
 import {
   IN_PAGE_INSTALL_DELIVERY_HEALTH_PROBE_FN,
   IN_PAGE_READ_DELIVERY_HEALTH_PROBE_FN,
-  classifyAssetUrlKind,
-  classifyHttpResponseAssetFailure,
   collectInPageHealthFailures,
-  formatPlaywrightPageError,
-  inspectSealedArtifactBinaryAsset,
-  isHarmlessAssetPath,
   parseCanvasFrameRect,
   parseInPageDeliveryHealthSnapshot,
-  sanitizeDiagnosticUrl,
 } from "./delivery-health-gate.js";
 
 export {
@@ -311,6 +306,7 @@ export class PlaywrightPlaytestRunner {
       }
       const environments: RuntimeEnvironmentInfo[] = [];
       const qualityRuns: ViewportQuality[] = [];
+      const behaviorSummaries: BehaviorSummary[] = [];
       const assertions: AssertionResult[] = [];
       const terminalEvidence: TerminalOutcomeRunEvidence[] = [];
       const wheelRotationEvidence: WheelRotationEvidence[] = [];
@@ -362,6 +358,7 @@ export class PlaywrightPlaytestRunner {
           primaryGpuCapabilityProbe = vpResult.gpuCapabilityProbe;
         }
         if (vpResult.quality) qualityRuns.push(vpResult.quality);
+        if (vpResult.behavior) behaviorSummaries.push(vpResult.behavior);
         if (vpResult.visualReviewFrames?.length) {
           viewportVisualCaptures.push({
             viewport: vp,
@@ -501,7 +498,9 @@ export class PlaywrightPlaytestRunner {
         "utf8",
       );
 
-      return finalEvidence;
+      // Keep diagnostics outside the persisted verification contract.
+      const result = behaviorSummaries.length ? { ...finalEvidence, behaviorSummaries } : finalEvidence;
+      return result;
     } finally {
       params.signal?.removeEventListener("abort", onAbort);
       await browser?.close().catch(() => {});
@@ -1049,107 +1048,19 @@ export class PlaywrightPlaytestRunner {
         target.push(tagged);
       }
     };
-    const seenHarmlessFailedUrls = new Set<string>();
-    const seenCriticalFailedUrls = new Set<string>();
-    const checkedAssetPaths = new Set<string>();
-    page.on("pageerror", (err) => {
-      params.pageErrors.push(`[${vp.id}] ${formatPlaywrightPageError(err, params.allowedOrigin)}`);
-    });
-    page.on("response", (res) => {
-      const resUrl = res.url();
-      const responseUrl = new URL(resUrl);
-      if (responseUrl.origin !== params.allowedOrigin) return;
-      const statusCode = res.status();
-      if (isHarmlessAssetPath(resUrl)) {
-        if (statusCode >= 400) {
-          seenHarmlessFailedUrls.add(resUrl);
-          params.nonBlockingWarnings?.push(
-            `[${vp.id}] Ignored harmless HTTP ${statusCode} for ${sanitizeDiagnosticUrl(resUrl, params.allowedOrigin)}`,
-          );
-        }
-        return;
-      }
-      const headers = res.headers();
-      const contentType = headers["content-type"];
-      const rawLen = headers["content-length"];
-      const contentLength = rawLen !== undefined && /^\d+$/.test(rawLen) ? Number(rawLen) : undefined;
-      const httpFailure = classifyHttpResponseAssetFailure({
-        url: resUrl,
-        statusCode,
-        contentType,
-        contentLength,
-        resourceType: res.request().resourceType(),
-        allowedOrigin: params.allowedOrigin,
-      });
-      if (httpFailure?.blocking) {
-        seenCriticalFailedUrls.add(resUrl);
-        pushMissingAsset(httpFailure.formatted);
-        return;
-      }
-      if (statusCode >= 200 && statusCode < 300 && params.artifact) {
-        if (checkedAssetPaths.has(responseUrl.pathname)) return;
-        checkedAssetPaths.add(responseUrl.pathname);
-        const checkPromise = inspectSealedArtifactBinaryAsset(params.artifact, resUrl, params.allowedOrigin)
-          .then((corrupt) => {
-            if (corrupt?.blocking) {
-              seenCriticalFailedUrls.add(resUrl);
-              pushMissingAsset(corrupt.formatted);
-            }
-          })
-          .catch(() => {});
-        params.pendingAssetChecks?.push(checkPromise);
-      }
-    });
-    page.on("requestfailed", (req) => {
-      const reqUrl = req.url();
-      if (new URL(reqUrl).origin !== params.allowedOrigin) return;
-      const errText = req.failure()?.errorText ?? "request failed";
-      if (/ERR_ABORTED|ERR_BLOCKED_BY_CLIENT|NS_BINDING_ABORTED/i.test(errText)) return;
-      if (isHarmlessAssetPath(reqUrl)) {
-        seenHarmlessFailedUrls.add(reqUrl);
-        params.nonBlockingWarnings?.push(
-          `[${vp.id}] Ignored harmless request failure (${errText}) for ${sanitizeDiagnosticUrl(reqUrl, params.allowedOrigin)}`,
-        );
-        return;
-      }
-      const kind = classifyAssetUrlKind(reqUrl);
-      if (kind === "harmless") return;
-      seenCriticalFailedUrls.add(reqUrl);
-      pushMissingAsset(
-        `[MISSING_ASSET:${kind}] Network failure (${errText}) loading ${sanitizeDiagnosticUrl(reqUrl, params.allowedOrigin)}`,
-      );
-    });
-    page.on("console", (msg) => {
-      const msgType = msg.type();
-      const rawText = msg.text();
-      if (msgType === "warning") {
-        params.nonBlockingWarnings?.push(`[${vp.id}] ${rawText}`);
-        return;
-      }
-      if (msgType === "error") {
-        const loc = msg.location();
-        const locUrl = loc?.url ?? "";
-        if (
-          /Failed to load resource/i.test(rawText) &&
-          ((locUrl && isHarmlessAssetPath(locUrl)) ||
-            (seenHarmlessFailedUrls.size > 0 &&
-              seenCriticalFailedUrls.size === 0 &&
-              (!locUrl || seenHarmlessFailedUrls.has(locUrl))))
-        ) {
-          params.nonBlockingWarnings?.push(`[${vp.id}] ${rawText}`);
-          return;
-        }
-        const locSuffix =
-          locUrl && typeof loc.lineNumber === "number" && loc.lineNumber >= 0 && !/Failed to load resource/i.test(rawText)
-            ? ` @ ${sanitizeDiagnosticUrl(locUrl, params.allowedOrigin)}:${loc.lineNumber + 1}`
-            : "";
-        const text = `[${vp.id}] ${rawText}${locSuffix}`;
+    observePageFailures(page, {
+      allowedOrigin: params.allowedOrigin, artifact: params.artifact, pendingAssetChecks: params.pendingAssetChecks,
+      onAssetError: pushMissingAsset,
+      onPageError: message => params.pageErrors.push(`[${vp.id}] ${message}`),
+      onWarning: message => params.nonBlockingWarnings?.push(`[${vp.id}] ${message}`),
+      onConsoleError: message => {
+        const text = `[${vp.id}] ${message}`;
         if (isConsoleErrorWaived(text, params.profile.waivedConsolePatterns)) {
           params.waivedConsoleErrors.push(text);
         } else {
           params.consoleErrors.push(text);
         }
-      }
+      },
     });
     page.on("framenavigated", (frame) => {
       if (frame === page.mainFrame()) {
@@ -1191,10 +1102,13 @@ export class PlaywrightPlaytestRunner {
     waivedConsoleErrors: string[];
     pageErrors: string[];
     trace: InputTraceStep[];
+    behavior?: BehaviorSummary;
     hookDetected: boolean;
   }> {
     const vp = params.viewport;
     const vpStartMs = Date.now();
+    let behavior: BehaviorSummary | undefined;
+    let inputTrace: Omit<InputTraceStep, "tick">[] = [];
     let playingHudCapture: { png: Buffer; tick: number; timestampMs: number } | undefined;
     let actionHudCapture: { png: Buffer; tick: number; timestampMs: number } | undefined;
     let cleanCanvasCapture: { png: Buffer; tick: number; timestampMs: number } | undefined;
@@ -1866,6 +1780,7 @@ export class PlaywrightPlaytestRunner {
           inputDelivery = await page.evaluate<InputDeliveryBoundary | null>(IN_PAGE_READ_INPUT_DELIVERY_FN);
           const firstInput = trace[firstInputTraceIndex];
           if (firstInput && inputDelivery) firstInput.tick = inputDelivery.tick;
+          inputTrace = trace.slice(firstInputTraceIndex).map(({ tick, ...command }) => command);
         } catch (err) {
           if (params.signal?.aborted) throw err;
           inputInteractionError = err instanceof Error ? err.message : String(err);
@@ -2246,6 +2161,14 @@ export class PlaywrightPlaytestRunner {
       if (recoveredInput.recoveredControl) {
         baseControl = recoveredInput.recoveredControl;
       }
+      if (params.artifact && !inputInteractionError && !probeError && inputTrace.length) {
+        const probe = params.profile.experienceProbe;
+        behavior = summarizeBehavior({
+          artifactDigestHex: params.artifact.artifactDigestHex, viewport: vp,
+          input: { trace: inputTrace, ...(probe ? { sequence: resolveExperienceProbeSequence(probe, vp), settleMs: probe.settleMs ?? 100 } : {}) },
+          active: inputDrained, control: recoveredInput.recoveredControl ?? ctrlDrained, delivery: inputDelivery,
+        });
+      }
       if (recoveredInput.recoveredControl && params.profile.experienceProbe && experienceAssertionIndex >= 0) {
         const expAssertion = assertions[experienceAssertionIndex]!;
         if (!expAssertion.passed) {
@@ -2549,6 +2472,7 @@ export class PlaywrightPlaytestRunner {
 
     return {
       env,
+      ...(behavior ? { behavior } : {}),
       ...(quality ? { quality } : {}),
       ...(visualReviewFrames?.length ? { visualReviewFrames } : {}),
       gpuCapabilityProbe,

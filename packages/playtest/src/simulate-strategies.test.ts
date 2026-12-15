@@ -248,6 +248,10 @@ describe("multi-strategy simulation & rhythm/balance diagnostics", () => {
     });
     expect(balancedReport.ok).toBe(true);
     expect(balancedReport.firstFeedbackTick).not.toBeNull();
+    expect(balancedReport.behaviorSummaries).toContainEqual(expect.objectContaining({
+      strategy: "reference", viewport: { id: "desktop", width: 1280, height: 720 },
+      firstFeedbackMs: expect.any(Number), differentFromIdleCount: expect.any(Number),
+    }));
     expect(balancedReport.firstFeedbackTick!).toBeGreaterThanOrEqual(1);
     expect(balancedReport.idleDegradedOrFailed).toBe(true);
     expect(balancedReport.referenceOutperformsIdle).toBe(true);

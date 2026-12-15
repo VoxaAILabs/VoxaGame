@@ -4,7 +4,8 @@ import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createRestrictedWorkspaceOps } from "@pressmake/core";
+import { executeUnifiedHostTool } from "./host-tools.js";
+import { createRestrictedWorkspaceOps, encodePngRgba } from "@pressmake/core";
 import {
   AUDIO_PRESETS,
   GLB_RUNTIME_PROFILES,
@@ -45,8 +46,17 @@ describe("OperationRegistry & Legacy Compat Quarantine (ADR-006)", () => {
     const execute = vi.fn(async () => ({ ok: true, text: "{}" }));
     const guidance = formatUnifiedToolGuidance({ ...ctx, toolSurface: "unified" });
     expect(guidance).not.toMatch(/generate_image|generate_ui_skin/);
-    expect(guidance).toContain("library_search");
-    expect(guidance).toContain('"music"');
+    expect(guidance).toContain("`pressmake_asset`");
+    expect(guidance).toContain("`music`");
+    const specs = DEFAULT_OPERATION_REGISTRY.buildUnifiedToolSpecs(ctx);
+    const actions = (name: string) => {
+      const schema = specs.find(spec => spec.name === name)!.inputSchema;
+      return (schema.properties as { action: { enum: string[] } }).action.enum;
+    };
+    expect(actions("pressmake_asset")).toContain("library_search");
+    expect(actions("pressmake_asset")).not.toContain("generate_image");
+    expect(actions("pressmake_asset")).not.toContain("generate_ui_skin");
+    expect(actions("pressmake_audio")).toContain("music");
     const image = { prompt: "the plan says to generate this", outputPath: "assets/director/ink.png" };
     for (const [name, args] of [
       ["pressmake_asset", { action: "generate_image", ...image }],
@@ -360,6 +370,33 @@ describe("OperationRegistry & Legacy Compat Quarantine (ADR-006)", () => {
     const plan = await DEFAULT_OPERATION_REGISTRY.executeOperation(ctx, "pressmake_plan", { action: "ask_questionnaire" }, exec);
     expect(plan).toMatchObject({ ok: false, permission: "denied", operationId: "plan.ask_questionnaire" });
     expect(exec).not.toHaveBeenCalled();
+  });
+
+  it("sends native key frames, exact crop coordinates and both landscape operations", async () => {
+    const original = "data:image/png;base64," + encodePngRgba({
+      width: 1280, height: 720, rgba: new Uint8Array(1280 * 720 * 4).fill(255),
+    }).toString("base64");
+    const playSession = vi.fn<NonNullable<NonNullable<UnifiedHostToolContext["callbacks"]>["playSession"]>>(
+      async args => ({ ok: true, action: args.action, sessionId: "owned", screenshotDataUrls: [original],
+        ...(args.action === "act" ? { actionResults: [{ index: 0, type: "viewport", ok: false, error: "resize failed" }] } : {}) }),
+    );
+    const verify = (params: Record<string, unknown>) => executeUnifiedHostTool({
+      workspaceDir: "/unused", ops: {} as UnifiedHostToolContext["ops"], mode: "execute", callbacks: { playSession },
+    }, "pressmake_verify", { action: "play_session", ...params });
+    const opened = await verify({ sessionAction: "open", viewport: "mobile-landscape" });
+    expect(playSession).toHaveBeenCalledWith(expect.objectContaining({ viewport: "mobile-landscape" }));
+    expect(opened.images?.[0]?.dataUrl).toBe(original);
+    expect(opened.details?.frameMetadata).toMatchObject([{ width: 1280, height: 720, dpr: 1 }]);
+    expect(opened.text).not.toContain("base64");
+    const compact = await verify({ sessionAction: "capture", sessionId: "owned", screenshotMode: "compact" });
+    expect(compact.details?.frameMetadata).toMatchObject([{ sourceWidth: 1280, width: 640, height: 360 }]);
+    const crop = { x: 900, y: 400, width: 48, height: 50 };
+    const detail = await verify({ sessionAction: "inspect", sessionId: "owned", crop, replayOnRefresh: true });
+    expect(detail.details?.frameMetadata).toMatchObject([{ crop, width: 48, height: 50 }]);
+    const actions = [{ type: "viewport", viewport: "mobile-landscape" }];
+    const failed = await verify({ sessionAction: "act", sessionId: "owned", actions });
+    expect(playSession).toHaveBeenLastCalledWith(expect.objectContaining({ actions }));
+    expect(failed).toMatchObject({ ok: false, details: { failedStep: { index: 0, error: "resize failed" } } });
   });
 
   it("Round 3 Lane C: exposes desktop/mobile/mobile-landscape in playtest_candidate schema and instructs omitting viewports for final check", () => {
@@ -964,6 +1001,13 @@ describe("OperationRegistry & Legacy Compat Quarantine (ADR-006)", () => {
       expect(blenderMissingMode.text).toContain('mode (one of: "parametric-library" | "sandboxed-script")');
       expect(blenderMissingMode.text).toContain("seed (integer)");
       expect(blenderMissingMode.text).toContain('Branches by mode: "parametric-library" requires recipeId; "sandboxed-script" requires scriptSource');
+
+      const invalidRecipe = await DEFAULT_OPERATION_REGISTRY.executeOperation(ctx, "pressmake_asset", {
+        action: "run_blender_asset_job", slotId: "facade", mode: "parametric-library", seed: 42,
+        recipeId: "architectural-facade-block", recipeParams: { floors: 4 },
+      }, neverExec);
+      expect(invalidRecipe.ok).toBe(false);
+      expect(invalidRecipe.text).toMatch(/recipeParams.*stories.*bays/);
 
       const blenderBadMode = await DEFAULT_OPERATION_REGISTRY.executeOperation(
         ctx,

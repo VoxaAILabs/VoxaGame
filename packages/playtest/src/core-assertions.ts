@@ -1,4 +1,7 @@
 import path from "node:path";
+import { sha256Hex } from "@pressmake/protocol/node";
+import type { BehaviorSummary } from "./frame-cadence.js";
+export { compareBehavior, type BehaviorSummary } from "./frame-cadence.js";
 export { decodeStandardPngRgba } from "./png.js";
 export { IN_PAGE_RUN_SCENE_AUDIT_FN, createEmptySceneAuditReport, parseSceneAuditViewportReport } from "./scene-audit.js";
 import { assessUiCraftEvidence, assessViewportQuality, assessVisualCraft, type ViewportQuality } from "./quality-gate.js";
@@ -33,7 +36,7 @@ import {
   classifyRenderMode,
   getFiniteMetric,
   missingRequiredMetrics,
-  parseDrainedTrajectory,
+  parseDrainedTrajectory as parseTrajectory,
   withGameplayCanvasEnvironment,
   type DrainedTrajectory,
   type GameplayCanvasProbe,
@@ -51,7 +54,6 @@ export {
   classifyRenderMode,
   getFiniteMetric,
   missingRequiredMetrics,
-  parseDrainedTrajectory,
   withGameplayCanvasEnvironment,
   type DrainedTrajectory,
   type GameplayCanvasProbe,
@@ -62,6 +64,18 @@ export {
   type RuntimeProbeResult,
   type TrajectoryPoint,
 };
+
+// Native and automation backends both drain through this boundary. Attach
+// the delivery observation to the last point, outside the game snapshot.
+export function parseDrainedTrajectory(...args: Parameters<typeof parseTrajectory>): DrainedTrajectory {
+  const result = parseTrajectory(...args);
+  const raw = args[0].at(-1);
+  const last = result.points.at(-1);
+  if (last && !result.violations.length && raw && typeof raw === "object" && "__pmDelivery" in raw) {
+    Object.assign(last, { delivery: raw.__pmDelivery });
+  }
+  return result;
+}
 
 // Real input can arrive several frames after the start snapshot when the browser is busy.
 export const ACTION_CONTROL_END_TICK = 90;
@@ -124,6 +138,17 @@ const CLOCK_METRIC_RE =
 /** Returns true for rendering/round/countdown clock telemetry keys that may legitimately differ across runs. */
 export function isClockMetricKey(key: string): boolean {
   return CLOCK_METRIC_RE.test(key.replace(/[-_ ]/g, ""));
+}
+
+// Only wall-clock samples belong here. Durations of moves, cooldowns,
+// animation state and other simulation values remain deterministic.
+const FRAME_TIMING_KEYS = new Set([
+  "frameMs", "frameTimeMs", "frameIntervalMs", "renderMs", "renderTimeMs",
+  "cpuFrameMs", "gpuFrameMs", "hostFrameMs", "gpuTimeMs", "cpuTimeMs",
+]);
+
+export function isFrameTimingKey(key: string): boolean {
+  return FRAME_TIMING_KEYS.has(key);
 }
 
 const AUDIO_AMPLITUDE_METRIC_KEYS = new Set([
@@ -246,6 +271,10 @@ function describeObjectsDiff(
 }
 
 function isNonDeterministicTelemetry(a: GameSnapshot, b: GameSnapshot, key: string): boolean {
+  if (isFrameTimingKey(key)) {
+    return [a.metrics[key], b.metrics[key]].every(v => v === undefined ||
+      (typeof v === "number" && Number.isFinite(v) && v >= 0));
+  }
   if (!isClockMetricKey(key) && !isNonDeterministicAudioAmplitudeKey(key)) return false;
   // Allow clock and real-time hardware audio amplitude telemetry to be sampled sparsely or jitter
   // across runs, but keep string/boolean state and malformed numeric telemetry in the comparison.
@@ -271,7 +300,7 @@ export function describeMetricsDiff(
   return diffs;
 }
 
-function describeInteractiveSnapshotDiff(
+export function describeInteractiveSnapshotDiff(
   a: GameSnapshot,
   b: GameSnapshot,
   labelA = "ctrl",
@@ -1173,7 +1202,7 @@ export function finalizeGatedEvidence(params: {
     verificationLevel === "gameplay_verified" ||
     (verificationLevel === "boot_smoke_only" && smokeAuthorized);
 
-  const storedAssertions = assertions.map((a) => ({
+  const storedAssertions = assertions.map(({ response: _diagnostic, ...a }: AssertionResult & { response?: ReplayResponse }) => ({
     ...a,
     ...(a.screenshotPath
       ? { screenshotPath: formatStoredEvidencePath(a.screenshotPath, params.evidenceBaseDir) }
@@ -1334,7 +1363,7 @@ export function finalizeGatedEvidence(params: {
   const finalVerificationLevel: PlaytestEvidence["verificationLevel"] =
     gate.promotable ? candidateEvidence.verificationLevel : "failed";
 
-  return PlaytestEvidenceSchema.parse({
+  const sealed = PlaytestEvidenceSchema.parse({
     ...baseCandidate,
     ...(boundVisualAssessment ? { visualAssessment: boundVisualAssessment } : {}),
     ...(finalPlayabilityStatus ? { playabilityStatus: finalPlayabilityStatus } : {}),
@@ -1343,7 +1372,27 @@ export function finalizeGatedEvidence(params: {
     verificationTrack: "full_gate",
     needsFullShipCheck: !(gate.promotable && finalVerificationLevel === "gameplay_verified"),
   });
+  // Optional replay observations do not enter the assertions used for signing.
+  const probe = params.profile.experienceProbe;
+  if (!probe) return sealed;
+  const behaviorSummaries: BehaviorSummary[] = [];
+  for (const viewport of params.profile.viewports) {
+    const action = params.assertions.find(a => a.viewportId === viewport.id && a.id === "representative_action_replayed");
+    const observation = (action as (AssertionResult & { response?: ReplayResponse }) | undefined)?.response;
+    if (!observation || observation.seed !== params.seed || observation.sceneId !== params.startSceneId) continue;
+    const sequence = viewport.id === "mobile-landscape" ? probe[viewport.id] ?? probe.mobile : probe[viewport.id];
+    behaviorSummaries.push({
+      ...observation,
+      artifactDigestHex: params.artifactDigestHex,
+      inputDigest: sha256Hex(canonicalJson({ sequence, settleMs: probe.settleMs ?? 100 })),
+      viewport: { id: viewport.id, width: viewport.width, height: viewport.height },
+    });
+  }
+  const result = behaviorSummaries.length ? { ...sealed, behaviorSummaries } : sealed;
+  return result;
 }
+
+export type ReplayResponse = Omit<BehaviorSummary, "artifactDigestHex" | "viewport" | "inputDigest">;
 
 /** Shared in-page scripts usable identically in Playwright `page.evaluate` & Electron `executeJavaScript`. */
 /** Observe actual ContactBus transitions, not game-reported counter deltas.
@@ -1392,6 +1441,9 @@ export const IN_PAGE_INSTALL_CONTACT_OBSERVER = `(() => {
 })()`;
 
 export const IN_PAGE_INSTALL_GAMEPLAY_CANVAS_PROBE_FN = `(() => {
+  const report = console.error.bind(console);
+  window.addEventListener?.("webglcontextlost", event =>
+    report("[WebGL context lost] " + (event.statusMessage || "webglcontextlost")), true);
   ${IN_PAGE_INSTALL_CONTACT_OBSERVER};
   const contexts = new WeakMap();
   const drawn = new WeakSet();
@@ -1489,6 +1541,11 @@ export const IN_PAGE_INSTALL_GAMEPLAY_CANVAS_PROBE_FN = `(() => {
     }
   });
   for (const proto of [window.WebGLRenderingContext?.prototype, window.WebGL2RenderingContext?.prototype]) {
+    wrap(proto, "getShaderParameter", (gl, [shader, status], value) => {
+      if (status === gl.COMPILE_STATUS && value === false) {
+        try { report("[Shader compile error] " + gl.getShaderInfoLog(shader)); } catch {}
+      }
+    });
     wrap(proto, "bindFramebuffer", (gl, [target, framebuffer]) => {
       if (target !== gl.READ_FRAMEBUFFER) framebuffers.set(gl, framebuffer);
     });
@@ -1517,7 +1574,10 @@ export const IN_PAGE_INSTALL_GAMEPLAY_CANVAS_PROBE_FN = `(() => {
   wrap(window.GPUAdapter?.prototype, "requestDevice", (adapter, _, device) => {
     void device.then(value => {
       adapters.set(value, adapter.info);
-      void value?.lost?.then(() => {
+      value?.addEventListener?.("uncapturederror", event =>
+        report("[WebGPU uncapturederror] " + String(event.error?.message ?? event.error).slice(0, 1500)));
+      void value?.lost?.then(info => {
+        if (info && info.reason !== "destroyed") report("[WebGPU device lost] " + info.message);
         deviceLostCounts.set(value, (deviceLostCounts.get(value) ?? 0) + 1);
       }, () => {});
     }, () => {});
@@ -2002,6 +2062,7 @@ export const IN_PAGE_ARM_INPUT_DELIVERY_FN = `(() => {
         !/^(?:btn-)?(?:hud-)?(?:start|restart|replay|pause|resume|mute|audio|sound|settings|menu|close|back|replay-hint)(?:-btn)?$/i.test(
           target?.closest?.("button, [data-pm-control]")?.getAttribute("data-pm-control") || target?.closest?.("button")?.id || "");
       window.__pmInputDelivery = {
+        responseTiming: { delivered: globalThis.performance?.now(), frames: [], samples: [], hidden: false },
         tick: snapshot.tick,
         recentEvents: [...snapshot.recentEvents],
         snapshot: structuredClone(snapshot),
@@ -2045,6 +2106,8 @@ export function inPageInstallRecorder(gameplayMode: GameplayVerificationMode, ex
           const prev = arr.length > 0 ? arr[arr.length - 1] : null;
           if (!prev || prev.tick !== s.tick || prev.phase !== s.phase) {
             arr.push(structuredClone(s));
+            const timing = window.__pmInputDelivery?.responseTiming;
+            if (timing && timing.samples.length < 2400) timing.samples.push([s.tick, globalThis.performance?.now()]);
             if (arr.length > ${extendedReplay ? 3000 : 400}) arr.shift();
           }
         }
@@ -2062,7 +2125,12 @@ export function inPageInstallRecorder(gameplayMode: GameplayVerificationMode, ex
     window.addEventListener("touchend", sampleStart, false);
     window.addEventListener("pointerup", sampleStart, false);
   }
-  const tick = () => {
+  const tick = stamp => {
+    const timing = window.__pmInputDelivery?.responseTiming;
+    if (timing && timing.frames.length < 2400) {
+      if (globalThis.document?.visibilityState === "hidden") timing.hidden = true;
+      timing.frames.push(stamp);
+    }
     sample();
     window.requestAnimationFrame(tick);
   };
@@ -2080,6 +2148,11 @@ export const IN_PAGE_DRAIN_RECORDER_FN = `(() => {
   window.__pmSampleNow?.();
   const samples = window.__pmSamples ? [...window.__pmSamples] : [];
   const errors = window.__pmRecorderErrors ? [...window.__pmRecorderErrors] : [];
+  const delivery = window.__pmInputDelivery;
+  if (delivery?.responseTiming && delivery !== window.__pmDrainedDelivery && samples.length && samples.at(-1).tick >= delivery.tick) {
+    samples.at(-1).__pmDelivery = delivery;
+    window.__pmDrainedDelivery = delivery;
+  }
   window.__pmSamples = [];
   window.__pmRecorderErrors = [];
   return { samples, errors };

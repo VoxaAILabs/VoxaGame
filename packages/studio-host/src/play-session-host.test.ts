@@ -149,6 +149,7 @@ describe("StudioHost interactive playSession routing & turn-scoped cleanup", () 
             });
             expect(openOut.ok).toBe(true);
             expect(openOut.sessionId).toBeTruthy();
+            expect(openOut.screenshotDataUrls).toHaveLength(1);
             capturedSessionId = openOut.sessionId!;
 
             actOut = await playSession!({
@@ -161,6 +162,7 @@ describe("StudioHost interactive playSession routing & turn-scoped cleanup", () 
               ],
             });
             expect(actOut.ok).toBe(true);
+            expect(actOut.screenshotDataUrls).toHaveLength(1);
             expect(actOut.actionResults?.every((r) => r.ok)).toBe(true);
 
             inspectOut = await playSession!({
@@ -168,6 +170,7 @@ describe("StudioHost interactive playSession routing & turn-scoped cleanup", () 
               sessionId: capturedSessionId,
             });
             expect(inspectOut.ok).toBe(true);
+            expect(inspectOut.screenshotDataUrls).toHaveLength(1);
             expect(inspectOut.uiLayoutAudit).toBeDefined();
 
             captureOut = await playSession!({
@@ -435,7 +438,8 @@ describe("StudioHost interactive playSession routing & turn-scoped cleanup", () 
       async openPage() {
         return {
           evaluate: vi.fn().mockResolvedValue(true),
-          clickTarget: vi.fn(), click: vi.fn(), drag: vi.fn(), key: vi.fn(), setViewport: vi.fn(), capture: vi.fn(),
+          clickTarget: vi.fn(), click: vi.fn(), drag: vi.fn(), key: vi.fn(), setViewport: vi.fn(),
+          capture: async () => encodePngRgba({ width: 2, height: 2, rgba: new Uint8Array(16).fill(255) }),
           async close() {
             started();
             await held;

@@ -2,7 +2,12 @@ import { ensureLauncherTempDir } from "@pressmake/core";
 import { chromium, type Browser, type BrowserContext, type Locator, type Page } from "playwright-core";
 import { chromiumPlatformArgs, chromiumRenderingArgs, resolveChromiumBinary } from "./browser.js";
 import { IN_PAGE_INSTALL_GAMEPLAY_CANVAS_PROBE_FN } from "./core-assertions.js";
-import { IN_PAGE_INSTALL_DELIVERY_HEALTH_PROBE_FN } from "./delivery-health-gate.js";
+import type { BuiltArtifact } from "@pressmake/protocol";
+import {
+  IN_PAGE_INSTALL_DELIVERY_HEALTH_PROBE_FN,
+  classifyAssetUrlKind, classifyHttpResponseAssetFailure, formatPlaywrightPageError,
+  inspectSealedArtifactBinaryAsset, isHarmlessAssetPath, sanitizeDiagnosticUrl,
+} from "./delivery-health-gate.js";
 import { IN_PAGE_INSTALL_HOST_AUDIO_PROBE_FN, IN_PAGE_READ_HOST_AUDIO_PROBE_FN } from "./representative-audio.js";
 import { IN_PAGE_COLLECT_UI_CRAFT_FN } from "./ui-craft-audit.js";
 import { IN_PAGE_COLLECT_PURE_CANVAS_FN, IN_PAGE_COLLECT_UI_LAYOUT_FN } from "./ui-layout-audit.js";
@@ -141,6 +146,113 @@ async function findVisibleLocatorByLabel(page: Page, label: string): Promise<Loc
   return null;
 }
 
+/** Identical request, MIME, sealed binary and source-location checks in both paths. */
+export function observePageFailures(page: Page, params: {
+  allowedOrigin: string;
+  artifact?: Pick<BuiltArtifact, "outDir" | "manifest"> | undefined;
+  onAssetError: (message: string) => void;
+  onPageError: (message: string) => void;
+  onConsoleError: (message: string) => void;
+  onWarning?: (message: string) => void;
+  pendingAssetChecks?: Promise<void>[] | undefined;
+}) {
+  const seenHarmlessFailedUrls = new Set<string>();
+  const seenCriticalFailedUrls = new Set<string>();
+  const checkedAssetPaths = new Set<string>();
+  page.on("pageerror", (err) => {
+    params.onPageError(formatPlaywrightPageError(err, params.allowedOrigin));
+  });
+  page.on("response", (res) => {
+    const resUrl = res.url();
+    const responseUrl = new URL(resUrl);
+    if (responseUrl.origin !== params.allowedOrigin) return;
+    const statusCode = res.status();
+    if (isHarmlessAssetPath(resUrl)) {
+      if (statusCode >= 400) {
+        seenHarmlessFailedUrls.add(resUrl);
+        params.onWarning?.(`Ignored harmless HTTP ${statusCode} for ${sanitizeDiagnosticUrl(resUrl, params.allowedOrigin)}`,
+        );
+      }
+      return;
+    }
+    const headers = res.headers();
+    const contentType = headers["content-type"];
+    const rawLen = headers["content-length"];
+    const contentLength = rawLen !== undefined && /^\d+$/.test(rawLen) ? Number(rawLen) : undefined;
+    const httpFailure = classifyHttpResponseAssetFailure({
+      url: resUrl,
+      statusCode,
+      contentType,
+      contentLength,
+      resourceType: res.request().resourceType(),
+      allowedOrigin: params.allowedOrigin,
+    });
+    if (httpFailure?.blocking) {
+      seenCriticalFailedUrls.add(resUrl);
+      params.onAssetError(httpFailure.formatted);
+      return;
+    }
+    if (statusCode >= 200 && statusCode < 300 && params.artifact) {
+      if (checkedAssetPaths.has(responseUrl.pathname)) return;
+      checkedAssetPaths.add(responseUrl.pathname);
+      const checkPromise = inspectSealedArtifactBinaryAsset(params.artifact, resUrl, params.allowedOrigin)
+        .then((corrupt) => {
+          if (corrupt?.blocking) {
+            seenCriticalFailedUrls.add(resUrl);
+            params.onAssetError(corrupt.formatted);
+          }
+        })
+        .catch(() => {});
+      params.pendingAssetChecks?.push(checkPromise);
+    }
+  });
+  page.on("requestfailed", (req) => {
+    const reqUrl = req.url();
+    if (new URL(reqUrl).origin !== params.allowedOrigin) return;
+    const errText = req.failure()?.errorText ?? "request failed";
+    if (/ERR_ABORTED|ERR_BLOCKED_BY_CLIENT|NS_BINDING_ABORTED/i.test(errText)) return;
+    if (isHarmlessAssetPath(reqUrl)) {
+      seenHarmlessFailedUrls.add(reqUrl);
+      params.onWarning?.(`Ignored harmless request failure (${errText}) for ${sanitizeDiagnosticUrl(reqUrl, params.allowedOrigin)}`,
+      );
+      return;
+    }
+    const kind = classifyAssetUrlKind(reqUrl);
+    if (kind === "harmless") return;
+    seenCriticalFailedUrls.add(reqUrl);
+    params.onAssetError(
+      `[MISSING_ASSET:${kind}] Network failure (${errText}) loading ${sanitizeDiagnosticUrl(reqUrl, params.allowedOrigin)}`,
+    );
+  });
+  page.on("console", (msg) => {
+    const msgType = msg.type();
+    const rawText = msg.text();
+    if (msgType === "warning") {
+      params.onWarning?.(rawText);
+      return;
+    }
+    if (msgType === "error") {
+      const loc = msg.location();
+      const locUrl = loc?.url ?? "";
+      if (
+        /Failed to load resource/i.test(rawText) &&
+        ((locUrl && isHarmlessAssetPath(locUrl)) ||
+          (seenHarmlessFailedUrls.size > 0 &&
+            seenCriticalFailedUrls.size === 0 &&
+            (!locUrl || seenHarmlessFailedUrls.has(locUrl))))
+      ) {
+        params.onWarning?.(rawText);
+        return;
+      }
+      const locSuffix =
+        locUrl && typeof loc.lineNumber === "number" && loc.lineNumber >= 0 && !/Failed to load resource/i.test(rawText)
+          ? ` @ ${sanitizeDiagnosticUrl(locUrl, params.allowedOrigin)}:${loc.lineNumber + 1}`
+          : "";
+      params.onConsoleError(rawText + locSuffix);
+    }
+  });
+}
+
 async function openPlaywrightSessionPage(
   options: PlaytestSessionManagerOptions,
   params: OpenInteractivePageParams,
@@ -188,7 +300,7 @@ async function openPlaywrightSessionPage(
     signal.throwIfAborted();
 
     const context = await browser.newContext({
-      viewport: { width: vp.width, height: vp.height },
+      viewport: { width: vp.width, height: vp.height }, deviceScaleFactor: 1,
       isMobile: vp.isMobile,
       hasTouch: vp.hasTouch,
       serviceWorkers: "block",
@@ -245,8 +357,16 @@ async function openPlaywrightSessionPage(
     await context.addInitScript(IN_PAGE_INSTALL_DELIVERY_HEALTH_PROBE_FN);
     const page = await context.newPage();
     context.on("page", (popup) => { void popup.close().catch(() => {}); });
-    page.on("pageerror", (err) => params.onPageError(err.message));
-    page.on("console", (msg) => { if (msg.type() === "error") params.onConsoleError(msg.text()); });
+    const pendingAssetChecks: Promise<void>[] = [];
+    observePageFailures(page, {
+      allowedOrigin, artifact: params.artifact, pendingAssetChecks,
+      onPageError: params.onPageError, onConsoleError: params.onConsoleError, onAssetError: params.onConsoleError,
+      onWarning: message => {
+        if (/GPUValidationError|uncapturederror|shader.*(?:compile error|failed to compile)|(?:binding|buffer).*exceeds.*limit/i.test(message)) {
+          params.onConsoleError(message);
+        }
+      },
+    });
     page.on("framenavigated", (frame) => {
       if (frame === page.mainFrame() && frame.url() !== "about:blank" && !isSameOrigin(frame.url(), allowedOrigin)) {
         params.onPageError(`Forbidden main-frame navigation outside sealed origin: ${frame.url()}`);
@@ -260,7 +380,11 @@ async function openPlaywrightSessionPage(
     const evaluate = page.evaluate.bind(page) as PlaySessionPage["evaluate"];
     return {
       evaluate,
-      readback: (kind) => evaluate(pageReadbackScripts[kind]),
+      readback: async kind => {
+        const result = await evaluate<Awaited<ReturnType<NonNullable<PlaySessionPage["readback"]>>>>(pageReadbackScripts[kind]);
+        await Promise.all(pendingAssetChecks.splice(0));
+        return result;
+      },
       async clickTarget(target, options) {
         const loc = "selector" in target
           ? await firstVisibleLocator(page.locator(target.selector))

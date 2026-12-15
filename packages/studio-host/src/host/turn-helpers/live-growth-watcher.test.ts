@@ -1218,7 +1218,7 @@ describe("LiveGrowthWatcher & StudioHost integration", () => {
     expect(classifyLiveGrowthTool("pressmake_asset", "search_pbr_materials · asphalt")).toBe("other");
     expect(classifyLiveGrowthTool("pressmake_asset", "inspect_glb · assets/models/car.glb")).toBe("other");
 
-    // Uncoordinated shell commands remain strictly blocked
+    // Shell events require a quiet snapshot
     for (const tool of ["bash", "shell", "exec_command", "commandExecution"]) {
       expect(classifyLiveGrowthTool(tool), tool).toBe("uncoordinated");
     }
@@ -1564,7 +1564,7 @@ describe("LiveGrowthWatcher & StudioHost integration", () => {
     expect(jobReceipt.deliverableRevision).toBeUndefined();
   }, 45_000);
 
-  it("supports notifyCoordinatedWrite fallback, prioritizes formal verification, blocks uncoordinated shell writes, and prevents late frames after cancel", async () => {
+  it("supports notifyCoordinatedWrite fallback, prioritizes formal verification, rechecks shell changes, and prevents late frames after cancel", async () => {
     const workDir = await makeTempDir("pm-lg-coord-cancel-");
     await mkdir(path.join(workDir, "src"), { recursive: true });
     await writeFile(path.join(workDir, "src", "main.ts"), "export const v = 0;\n", "utf8");
@@ -1683,45 +1683,88 @@ describe("LiveGrowthWatcher & StudioHost integration", () => {
       await watcher.stop();
     }
 
-    // 3. Uncoordinated shell write disables background auto-probe cleanly
+    const moduleFile = path.join(workDir, "src", "input.ts");
+    await writeFile(path.join(workDir, "src", "main.ts"), 'import { action } from "./input.js"; console.log(action);');
+    await writeFile(moduleFile, "export const action = 0;");
     const shellWatcher = new LiveGrowthWatcher({
-      host: fakeHost,
-      ctx: fakeCtx,
-      workspaceDir: workDir,
-      attemptId: "att-shell",
-      expectedRevision: 0,
-      debounceMs: 20,
+      host: fakeHost, ctx: fakeCtx, workspaceDir: workDir, attemptId: "att-shell",
+      expectedRevision: 0, debounceMs: 20,
       beginCandidate: () => () => "22222222-2222-4222-8222-222222222222",
     });
     await shellWatcher.start();
+    const start = (callId: string) => shellWatcher.handleRuntimeEvent({
+      type: "tool_started", attemptId: "att-shell", toolName: "exec_command", callId, timestamp: new Date().toISOString(),
+    });
+    const finish = (callId: string) => shellWatcher.handleRuntimeEvent({
+      type: "tool_finished", attemptId: "att-shell", toolName: "commandExecution", callId,
+      ok: true, durationMs: 10, timestamp: new Date().toISOString(),
+    });
     try {
       const beforeCompiles = compileCount;
-      await writeFile(path.join(workDir, "src", "main.ts"), "export const v = 3;\n", "utf8");
-      shellWatcher.handleRuntimeEvent({
-        type: "tool_started",
-        attemptId: "att-shell",
-        callId: "sh-1",
-        toolName: "bash",
-        timestamp: new Date().toISOString(),
-      });
-      shellWatcher.handleRuntimeEvent({
-        type: "tool_finished",
-        attemptId: "att-shell",
-        callId: "sh-1",
-        toolName: "bash",
-        ok: true,
-        durationMs: 10,
-        timestamp: new Date().toISOString(),
-      });
-      await new Promise((r) => setTimeout(r, 100));
+      start("read");
+      finish("read");
+      await waitForCondition(() => !shellWatcher.getFirstPlayableTimeline().uncoordinatedWriteBlocked || undefined,
+        3000, "read-only command barrier released");
       expect(compileCount).toBe(beforeCompiles);
-      expect(shellWatcher.getFirstPlayableTimeline()).toMatchObject({
-        uncoordinatedWriteBlocked: true,
-        firstPlayableSloMet: false,
-        missStage: "uncoordinated_writes",
-      });
+      start("unsafe");
+      const linked = path.join(workDir, "src", "linked.ts");
+      await symlink(moduleFile, linked);
+      await writeFile(moduleFile, "export const action = -1;");
+      finish("unsafe");
+      await new Promise(resolve => setTimeout(resolve, 200));
+      expect(compileCount).toBe(beforeCompiles);
+      await rm(linked);
+      start("batch");
+      start("overlap");
+      await writeFile(moduleFile, "export const action =");
+      finish("batch");
+      await new Promise(resolve => setTimeout(resolve, 150));
+      expect(compileCount).toBe(beforeCompiles);
+      await writeFile(moduleFile, "export const action = 1;");
+      finish("overlap");
+      await waitForCondition(() => compileCount === beforeCompiles + 1 || undefined, 3000, "referenced module changed");
+      // A background writer moves the digest during the isolated build.
+      await writeFile(moduleFile, "export const action = 2;");
+      resolveCompile();
+      await waitForCondition(() => compileCount === beforeCompiles + 2 || undefined, 3000, "retry after unstable source");
+      expect(emitted.some(e => e.type === "live_preview_updated")).toBe(false);
+      resolveCompile();
+      await waitForCondition(() => emitted.some(e => e.type === "live_preview_updated") || undefined, 3000, "stable build");
+      start("cancel");
+      await writeFile(moduleFile, "export const action = 3;");
+      finish("cancel");
+      shellWatcher.fence();
+      await new Promise(resolve => setTimeout(resolve, 150));
+      expect(compileCount).toBe(beforeCompiles + 2);
+      expect(emitted.filter(e => e.type === "live_preview_updated")).toHaveLength(1);
     } finally {
+      resolveCompile?.();
       await shellWatcher.stop();
+    }
+
+    // A declared worker can import a file that the legacy entry never mentions.
+    await mkdir(path.join(workDir, "logic"));
+    await writeFile(path.join(workDir, "voxa.project.json"), JSON.stringify({
+      version: 1, entry: "logic/start.ts", workers: { compute: "logic/compute.ts" },
+    }));
+    await writeFile(path.join(workDir, "logic/start.ts"), "export const initial = 1;");
+    await writeFile(path.join(workDir, "logic/compute.ts"), 'import "./rules.js";');
+    const rules = path.join(workDir, "logic/rules.ts");
+    await writeFile(rules, "export const rule = 1;");
+    const declared = new LiveGrowthWatcher({
+      host: fakeHost, ctx: fakeCtx, workspaceDir: workDir, attemptId: "native",
+      expectedRevision: 0, debounceMs: 20, beginCandidate: () => () => null,
+    });
+    await declared.start();
+    try {
+      const before = compileCount;
+      await writeFile(rules, "export const rule = 2;");
+      declared.notifyCoordinatedWrite(["logic/rules.ts"]);
+      await waitForCondition(() => compileCount === before + 1 || undefined, 3000, "declared worker dependency");
+    } finally {
+      declared.fence();
+      resolveCompile?.();
+      await declared.stop();
     }
   });
 });

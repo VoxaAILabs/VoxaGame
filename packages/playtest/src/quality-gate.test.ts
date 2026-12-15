@@ -2345,6 +2345,59 @@ describe("Wave 1B — visual-review-v2 Honest Gate (No Fake-100 Visual Ship, No 
     expect(isVisuallyDeliverable(forgedEvidence, v2Profile)).toBe(false);
   });
 
+  it("collects a matched idle frame for a quiet action on a static 2D surface", async () => {
+    const empty = encodeSyntheticPng(320, 180, (x, y) => x % 21 < 2 || y % 21 < 2 ? [75, 75, 75] : [1, 1, 1]);
+    const placed = encodeSyntheticPng(320, 180, (x, y) =>
+      (x >= 66 && x < 74 && y >= 66 && y < 74) || x % 21 < 2 || y % 21 < 2 ? [75, 75, 75] : [1, 1, 1]);
+    for (const ambient of [false, true]) {
+      let acted = false, idle = false;
+      const run = await collectViewportQuality({
+        viewport: "desktop", seed: 42,
+        profile: { ...BLANK_PROFILE, engineId: "phaser-2d", visualGateMode: "visual-review-v2",
+          experienceProbe: { action: "place", expected: "mark", metric: { name: "placed", equals: true },
+            desktop: [{ type: "tap", at: { x: 0.2, y: 0.4 } }], mobile: [{ type: "tap", at: { x: 0.2, y: 0.4 } }] } },
+        replayRepresentativeAction: async () => { acted = true; },
+        capture: async () => acted || (idle && ambient) ? placed : empty,
+        evaluate: async script => {
+          if (script.includes(".restart?.(")) { acted = false; return null; }
+          if (script.includes("const deadline = performance.now()")) { idle = true; return true; }
+          if (script === "window.__PRESSMAKE__?.getSnapshot?.()") return {
+            schemaVersion: 1, phase: "playing", seed: 42, sceneId: "main", tick: acted || idle ? 20 : 1,
+            metrics: { placed: acted }, recentEvents: [], objects: [],
+          };
+          return null;
+        },
+      });
+      expect(run.frames.idlePng).toBe(ambient ? placed : empty);
+      expect(run.frames.localizedInputExercised === true).toBe(!ambient);
+    }
+  });
+
+  it("requires verified local change against idle for small two-tone board and dark UI feedback", () => {
+    const tile = (placed: boolean, size = 8) => encodeSyntheticPng(640, 360, (x, y) => {
+      if (placed && x >= 112 && x < 112 + size && y >= 91 && y < 91 + size) return [68, 68, 68];
+      return x % 30 < 2 || y % 30 < 2 ? [68, 68, 68] : [4, 4, 4];
+    });
+    const base = tile(false), moved = tile(true);
+    const check = (actionPng: Buffer, idlePng: Buffer, verified = true, inputExercised = true) => {
+      const assessment = evaluateDeliverableQuality({
+        artifactDigestHex: DIGEST, suiteVersion: "1.1.0", archetypeId: "custom-2d-runtime",
+        visualGateMode: "visual-review-v2", gameplayMode: "generic-interactive",
+        localizedInteractionVerified: verified, requireHardwareBackend: false, requireAudioResponse: false,
+        frames: { ...pair, inputExercised, playingPng: base, actionPng, idlePng },
+        runtime: { ...BASE_RUNTIME, rendererBackend: "canvas2d" },
+      });
+      return assessment.checks.find(c => c.id === "visual_scene_craft_audit")?.passed;
+    };
+    expect(check(moved, base)).toBe(true);
+    expect(check(base, base)).toBe(false);
+    expect(check(moved, moved)).toBe(false);
+    expect(check(moved, base, false)).toBe(false);
+    expect(check(moved, base, true, false)).toBe(false);
+    expect(check(tile(true, 2), base)).toBe(false);
+    expect(check(encodeSyntheticPng(640, 360, () => [0, 0, 0]), base)).toBe(false);
+  });
+
   it("never falsely rejects monochrome 2D, dark nocturnal, or voxel/box-architecture games under visual-review-v2", () => {
     // 1. Monochrome 2D (strictly 2 color bins)
     const mono1 = mkMonochrome2DPng(0);

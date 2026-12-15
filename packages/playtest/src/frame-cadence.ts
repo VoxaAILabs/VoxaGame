@@ -88,6 +88,7 @@ export function summarizeFrameCadence(stamps: readonly number[]) {
     measuredMs: ms(stamps.at(-1)! - stamps[0]!),
     medianFrameIntervalMs: ms(nth(0.5)),
     p95FrameIntervalMs: ms(nth(0.95)),
+    p99FrameIntervalMs: ms(nth(0.99)),
     worstFrameIntervalMs: ms(sorted.at(-1)!),
     over33ms: gaps.filter(gap => gap > 1000 / 30).length,
     over50ms: gaps.filter(gap => gap > 50).length,
@@ -97,6 +98,47 @@ export function summarizeFrameCadence(stamps: readonly number[]) {
 export function summarizeRepresentativeCadence(stamps: readonly number[] | null | undefined) {
   const cadence = Array.isArray(stamps) ? summarizeFrameCadence(stamps) : undefined;
   return cadence ? { ...cadence, mode: "representative-action-raf" as const } : undefined;
+}
+
+/** Diagnostic only. A missing paired tick or clock sample is never zero latency. */
+export interface BehaviorSummary {
+  artifactDigestHex: string;
+  inputDigest: string;
+  seed: number;
+  sceneId: string;
+  viewport: { id: string; width: number; height: number };
+  deliveryTick: number;
+  matchedTicks: number;
+  firstFeedbackTicks: number | null;
+  firstFeedbackMs: number | null;
+  stateChangeCount: number;
+  idleChangeCount: number;
+  differentFromIdleCount: number;
+  frameIntervals: number;
+  rafP50Ms: number | null;
+  rafP95Ms: number | null;
+  rafP99Ms: number | null;
+}
+
+/** Candidate minus baseline. The observations are never used to issue a pass. */
+export function compareBehavior(baseline: BehaviorSummary, candidate: BehaviorSummary) {
+  if (baseline.seed !== candidate.seed || baseline.sceneId !== candidate.sceneId ||
+      baseline.inputDigest !== candidate.inputDigest || baseline.viewport.id !== candidate.viewport.id ||
+      baseline.viewport.width !== candidate.viewport.width || baseline.viewport.height !== candidate.viewport.height ||
+      !baseline.matchedTicks || !candidate.matchedTicks) return undefined;
+  const delta = (a: number | null, b: number | null) => a === null || b === null ? null : Number((b - a).toFixed(2));
+  return {
+    baselineArtifact: baseline.artifactDigestHex, candidateArtifact: candidate.artifactDigestHex,
+    seed: candidate.seed, viewport: candidate.viewport, sceneId: candidate.sceneId, inputDigest: candidate.inputDigest,
+    firstFeedbackTicks: delta(baseline.firstFeedbackTicks, candidate.firstFeedbackTicks),
+    firstFeedbackMs: delta(baseline.firstFeedbackMs, candidate.firstFeedbackMs),
+    stateChangeCount: candidate.stateChangeCount - baseline.stateChangeCount,
+    idleChangeCount: candidate.idleChangeCount - baseline.idleChangeCount,
+    differentFromIdleCount: candidate.differentFromIdleCount - baseline.differentFromIdleCount,
+    rafP50Ms: delta(baseline.rafP50Ms, candidate.rafP50Ms),
+    rafP95Ms: delta(baseline.rafP95Ms, candidate.rafP95Ms),
+    rafP99Ms: delta(baseline.rafP99Ms, candidate.rafP99Ms),
+  };
 }
 
 // Installed only for an opt-in native replay, after the Start input has finished.

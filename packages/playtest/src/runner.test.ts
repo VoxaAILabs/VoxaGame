@@ -44,6 +44,12 @@ it("returns both viewport manifests for the same self-managed scene, matching re
       },
       seed: 42, startSceneId: "main", evidenceOutputDir: path.join(root, "evidence"), evidenceBaseDir: root,
     });
+    expect(evidence).toMatchObject({
+      behaviorSummaries: expect.arrayContaining([expect.objectContaining({
+        artifactDigestHex: artifact.artifactDigestHex, seed: 42,
+        viewport: expect.objectContaining({ id: "desktop" }), firstFeedbackMs: expect.any(Number),
+      })]),
+    });
     expect(evidence.pageErrors).toEqual([]);
     expect(evidence.consoleErrors).toEqual([]);
     expect(evidence.assertions.filter(a => !a.passed && a.mandatory)).toEqual([]);

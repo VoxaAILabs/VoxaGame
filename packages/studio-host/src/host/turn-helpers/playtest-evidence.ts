@@ -73,8 +73,18 @@ import {
 import { loadCreationJobReceipt } from "../../director/creation-job.js";
 import {
   buildCandidateInspectionOp,
+  candidateBehavior,
   extractCandidatePlaytestUiLayoutHints,
 } from "./candidate-build.js";
+
+export function candidateFrameTimings(evidence: Pick<PlaytestEvidence, "environments">) {
+  return evidence.environments.map(env => ({
+    viewport: env.viewportId, width: env.viewportWidth, height: env.viewportHeight,
+    backend: env.gameplayCanvasBackend ?? env.gpuBackend, renderMode: env.renderMode,
+    frameTiming: env.frameTiming ?? null,
+    idleCadence: env.frameCadence ?? null, actionCadence: env.actionFrameCadence ?? null,
+  }));
+}
 
 export function buildBriefFidelityChecklist(params: {
   creatorRequest?: string;
@@ -980,6 +990,10 @@ export async function playtestCandidateWorkspaceOp(
       pageErrors,
       gateReasons: effectiveGateReasons,
       summary: summaryWithUiHints,
+      ...{
+        frameTimings: candidateFrameTimings(evidence),
+        ...candidateBehavior(ctx, params.candidateWorkspaceDir, built.artifactDigestHex, evidence),
+      },
       screenshotDataUrls: frames.map((frame) => frame.dataUrl),
       reviewContext: {
         ...(trustedCreatorRequest ? { creatorRequest: trustedCreatorRequest } : {}),

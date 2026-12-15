@@ -28,6 +28,7 @@ import {
   materializeArtKitFiles,
   optimizeGlbZeroBlender,
   prepareTransparentUiAsset,
+  probeImageBytes,
   processActorGlbInWorkspace,
   proceduralGlbProvenance,
   publishCollectedActor,
@@ -172,6 +173,9 @@ export const DEFAULT_MEDIA_SUBMIT_WAIT_SECONDS: Record<MediaOperationKind, numbe
 export const DEFAULT_MEDIA_RESUME_WAIT_SECONDS = 0;
 
 export interface CandidatePlaytestToolOutput {
+  frameTimings?: readonly unknown[];
+  behaviorSummaries?: readonly unknown[];
+  behaviorDeltas?: readonly unknown[];
   candidateSourceDigest?: string;
   artifactDigestHex?: string;
   reviewContext?: {
@@ -232,7 +236,7 @@ export type PlaySessionInputStep =
     }
   | {
       type: "viewport";
-      viewport: "desktop" | "mobile";
+      viewport: "desktop" | "mobile" | "mobile-landscape";
     }
   | {
       type: "debug";
@@ -250,10 +254,11 @@ export interface UnifiedHostPlaySessionArgs {
   action: PlaySessionActionName;
   candidateWorkspaceDir?: string;
   sessionId?: string;
-  viewport?: "desktop" | "mobile";
+  viewport?: "desktop" | "mobile" | "mobile-landscape";
   seed?: number;
   sceneId?: string;
   actions?: PlaySessionInputStep[];
+  replayOnRefresh?: boolean;
   burstCount?: number;
   intervalMs?: number;
   signal?: AbortSignal;
@@ -265,7 +270,7 @@ export interface UnifiedHostPlaySessionOutput {
   ok: boolean;
   action: PlaySessionActionName;
   sessionId?: string;
-  viewport?: "desktop" | "mobile";
+  viewport?: "desktop" | "mobile" | "mobile-landscape";
   url?: string;
   closed?: boolean;
   snapshot?: Record<string, unknown> | null;
@@ -292,6 +297,9 @@ export interface UnifiedHostPlaySessionOutput {
   visualMetrics?: Record<string, unknown>;
   motionDeltas?: number[];
   screenshotDataUrls?: string[];
+  frameMetadata?: Array<{ sourceWidth: number; sourceHeight: number; cssWidth: number; cssHeight: number; dpr: number; timestampMs: number }>;
+  firstError?: { message: string; kind: string };
+  failedStep?: { index: number; type: string; error?: string };
   consoleErrors?: string[];
   pageErrors?: string[];
   summary?: string;
@@ -704,8 +712,8 @@ function parsePlaySessionInputSteps(rawActions: unknown): PlaySessionInputStep[]
       }
       steps.push({ type: "wait", ms: Math.round(rec.ms) });
     } else if (t === "viewport") {
-      if (rec.viewport !== "desktop" && rec.viewport !== "mobile") {
-        throw new Error(`actions[${i}].viewport must be desktop or mobile`);
+      if (rec.viewport !== "desktop" && rec.viewport !== "mobile" && rec.viewport !== "mobile-landscape") {
+        throw new Error(`actions[${i}].viewport must be desktop, mobile or mobile-landscape`);
       }
       steps.push({ type: "viewport", viewport: rec.viewport });
     } else if (t === "debug") {
@@ -740,10 +748,36 @@ function parsePlaySessionInputSteps(rawActions: unknown): PlaySessionInputStep[]
   return steps;
 }
 
-function verificationImages(urls: readonly string[] | undefined, args: Record<string, unknown>) {
-  return (urls ?? []).slice(0, 4).flatMap(url => {
+function imageDimensions(url: string) {
+  const bytes = Buffer.from(url.slice(url.indexOf(",") + 1), "base64");
+  if (bytes.length >= 24 && bytes.readUInt32BE(0) === 0x89504e47 && bytes.toString("ascii", 12, 16) === "IHDR") {
+    return { width: bytes.readUInt32BE(16), height: bytes.readUInt32BE(20) };
+  }
+  try {
+    const { width, height } = probeImageBytes(bytes);
+    return { width, height };
+  } catch {
+    return { width: null, height: null };
+  }
+}
+
+function verificationImages(urls: readonly string[] | undefined, args: Record<string, unknown>,
+  metadata?: UnifiedHostPlaySessionOutput["frameMetadata"]) {
+  const frames: Record<string, unknown>[] = [];
+  const images = (urls ?? []).slice(0, 4).flatMap((url, index) => {
     const image = parseImageDataUrl(url);
     if (!image) return [];
+    const source = imageDimensions(url);
+    const attach = (dataUrl: string, mode: "original" | "compact" | "crop") => {
+      const delivered = dataUrl === url ? source : imageDimensions(dataUrl);
+      frames.push({
+        index, mode, dpr: 1, ...metadata?.[index],
+        sourceWidth: source.width, sourceHeight: source.height,
+        width: delivered.width, height: delivered.height,
+        ...(mode === "crop" ? { crop: args.crop } : {}),
+      });
+      return [{ mediaType: image.mediaType, dataUrl }];
+    };
     if (args.crop !== undefined) {
       if (image.mediaType !== "image/png") throw new Error("Native crop requires a PNG frame");
       const { x, y, width, height } = args.crop as Record<"x" | "y" | "width" | "height", number>;
@@ -753,10 +787,15 @@ function verificationImages(urls: readonly string[] | undefined, args: Record<st
         throw new Error(`Crop outside ${frame.width}x${frame.height} frame`);
       }
       const bytes = encodePngRgba(cropRgba(frame, x, y, width, height));
-      return [{ mediaType: image.mediaType, dataUrl: "data:image/png;base64," + bytes.toString("base64") }];
+      return attach("data:image/png;base64," + bytes.toString("base64"), "crop");
     }
-    return [{ mediaType: image.mediaType, dataUrl: args.screenshotMode === "original" ? url : downscalePngDataUrlForAi(url, 640) }];
+    if (args.screenshotMode === "compact" && image.mediaType === "image/png") {
+      const compact = downscalePngDataUrlForAi(url, 640);
+      return attach(compact, compact === url ? "original" : "compact");
+    }
+    return attach(url, "original");
   });
+  return { images, frames };
 }
 
 function parseImageDataUrl(raw: string): { dataUrl: string; mediaType: "image/png" | "image/jpeg" | "image/webp"; base64: string } | null {
@@ -2603,7 +2642,7 @@ async function executeHostOperation(
         ...(typeof rawArgs.sceneId === "string" && rawArgs.sceneId.trim() ? { sceneId: rawArgs.sceneId.trim() } : {}),
         ...(viewports ? { viewports } : {}),
       });
-      const images = verificationImages(out.screenshotDataUrls, rawArgs);
+      const { images, frames } = verificationImages(out.screenshotDataUrls, rawArgs);
       const summaryObj = {
         ok: out.ok,
         promotable: out.promotable,
@@ -2621,10 +2660,14 @@ async function executeHostOperation(
         summary: out.summary,
         qualityAssessment: out.qualityAssessment ?? null,
         ...(out.reviewContext ? { reviewContext: out.reviewContext } : {}),
+        ...(out.frameTimings ? { frameTimings: out.frameTimings } : {}),
+        ...(out.behaviorSummaries ? { behaviorSummaries: out.behaviorSummaries } : {}),
+        ...(out.behaviorDeltas ? { behaviorDeltas: out.behaviorDeltas } : {}),
         assessmentScope: out.reviewContext?.briefFidelityChecklist?.length
           ? "Engineering checks. Inspect attached playing and action frames against every item in reviewContext.briefFidelityChecklist and the creator brief."
           : "Engineering checks. Inspect attached playing and action frames against the creator brief.",
         attachedScreenshots: images.length,
+        frameMetadata: frames,
       };
       return {
         ok: out.ok,
@@ -2650,13 +2693,14 @@ async function executeHostOperation(
         action: actionRaw,
         ...(ctx.signal ? { signal: ctx.signal } : {}),
         ...(sessionId ? { sessionId } : {}),
+        ...(typeof rawArgs.replayOnRefresh === "boolean" ? { replayOnRefresh: rawArgs.replayOnRefresh } : {}),
       };
       if (actionRaw === "open") {
         playArgs.candidateWorkspaceDir = ctx.workspaceDir;
-        if (rawArgs.viewport === "desktop" || rawArgs.viewport === "mobile") {
+        if (rawArgs.viewport === "desktop" || rawArgs.viewport === "mobile" || rawArgs.viewport === "mobile-landscape") {
           playArgs.viewport = rawArgs.viewport;
         } else if (rawArgs.viewport !== undefined) {
-          throw new Error("viewport must be desktop or mobile");
+          throw new Error("viewport must be desktop, mobile or mobile-landscape");
         }
         if (typeof rawArgs.seed === "number" && Number.isFinite(rawArgs.seed)) {
           playArgs.seed = rawArgs.seed;
@@ -2683,14 +2727,20 @@ async function executeHostOperation(
         }
       }
       const out = await ctx.callbacks.playSession(playArgs);
-      const images = verificationImages(out.screenshotDataUrls, rawArgs);
+      const { images, frames } = verificationImages(out.screenshotDataUrls, rawArgs, out.frameMetadata);
       const { screenshotDataUrls: _omitUrls, ...restOut } = out;
+      const failedStep = out.failedStep ?? out.actionResults?.find(step => !step.ok);
+      const problem = failedStep?.error ?? out.firstError?.message ?? out.pageErrors?.[0] ?? out.consoleErrors?.[0];
       const summaryObj = {
         ...restOut,
+        ok: out.ok && !failedStep && !problem,
+        ...(failedStep ? { failedStep } : {}),
+        ...(problem ? { errorMessage: out.errorMessage ?? problem } : {}),
         attachedScreenshots: images.length,
+        frameMetadata: frames,
       };
       return {
-        ok: out.ok,
+        ok: summaryObj.ok,
         text: JSON.stringify(summaryObj, null, 2),
         ...(images.length ? { images } : {}),
         details: summaryObj,

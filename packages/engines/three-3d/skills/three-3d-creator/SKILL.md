@@ -33,4 +33,8 @@ Blank uses `await mountOriginalThreeGame({ container, title, selfManagedWorld: t
 
 To use the presentation kit, omit `selfManagedWorld` or set it to false and supply your chosen `lookSpec` or `artRecipe`. Individual helpers are optional. Use `createConfiguredGltfLoader` for offline Draco GLBs.
 
-Inspect action, recovery and restart at 1280×720 and 390×844. See `references/three-runtime-api.md` for telemetry, clean covers, device handling, audio and signatures. Other references cover optional workflows and genre examples.
+Inspect original gameplay frames at the closest usable viewpoint and the contact or transition most likely to expose clipping, aliasing or missing shadows. Repeat the same seeded input after a fix. Check action, recovery and restart at 1280×720, 390×844 and 844×390 where applicable.
+
+For reflective styles, try a local cubemap refreshed when nearby objects move, or a planar reflection for a flat surface when supported. Exclude the reflecting mesh during capture. Check roughness, contact shadows and foreground separation in motion. Compare frame-time percentiles with the effect enabled and disabled. Choose baked light, color grouping or flat shading when those suit the work.
+
+See `references/three-runtime-api.md` for telemetry, clean covers, device handling, audio and signatures. Other references cover optional workflows and genre examples.

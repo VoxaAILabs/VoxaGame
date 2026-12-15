@@ -318,6 +318,9 @@ describe("Batch 2B Item 62 — Dual-viewport UI layout, touch safe-area & pure c
       expect((await audit())?.findings).toContainEqual(expect.objectContaining({
         code: "TOUCH_CONTROL_OCCLUDED", target: "attack", blocker: "cover", severity: "blocking",
       }));
+      await page.locator("#cover").evaluate(el => el.setAttribute("data-pm-action", "dismiss"));
+      expect((await audit())?.fixHints?.find(h => h.code === "TOUCH_CONTROL_OCCLUDED")?.hint)
+        .toContain("Action attack hit div#cover owned by dismiss");
       await page.locator("#cover").evaluate(el => el.style.pointerEvents = "none");
       await page.locator("#attack").evaluate(el => { el.style.left = "460px"; });
       expect((await audit())?.findings).toContainEqual(expect.objectContaining({
@@ -700,6 +703,20 @@ describe("Batch 2B Item 62 — Dual-viewport UI layout, touch safe-area & pure c
           }),
         ]),
       );
+    });
+
+    it("retains the effective button limit through ranked hints", () => {
+      const raw = runMockDomAudit({
+        width: 844, height: 390, elements: Array.from({ length: 6 }, (_, i) => ({
+          tagName: "BUTTON", id: "key-" + i, attrs: { "data-pm-control": "input-" + i },
+          rect: { left: 80 + 66 * i, top: 265, width: 48, height: 48 }, style: { touchAction: "none" },
+        })),
+      });
+      for (const strict of [true, false]) {
+        const report = evaluateUiLayoutAudit(raw, { viewport: "mobile-landscape", enforceMobileErgonomics: strict });
+        expect(report?.fixHints?.find(h => h.code === "MOBILE_BUTTON_CAP_EXCEEDED")?.hint)
+          .toContain(strict ? "max 3, blocking above 3" : "max 5, blocking above 6");
+      }
     });
 
     it("catches tiny 24x24 touch button (TOUCH_TARGET_TOO_SMALL) and control colliding with injected bottom home-bar safe inset (SAFE_AREA_VIOLATION)", () => {

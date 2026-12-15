@@ -93,6 +93,8 @@ export interface RawUiLayoutOverlapRecord {
   readonly blocker?: string;
   readonly rectCss?: CssRectTuple;
   readonly blockerRectCss?: CssRectTuple;
+  readonly targetAction?: string;
+  readonly blockerAction?: string;
   readonly overlapRatio: number;
   readonly hitConfirmed?: boolean;
   readonly isTouchTarget?: boolean;
@@ -311,7 +313,7 @@ const UI_LAYOUT_HINTS: Readonly<Record<UiAuditIssueCode, string>> = {
   HUD_OFFSCREEN_CLIPPED: "Bring the required UI fully inside the visible viewport and safe area while keeping the control available.",
   SAFE_AREA_VIOLATION: "Apply the appropriate safe-area inset padding and keep the whole element within the safe rectangle.",
   MOBILE_DUAL_PADS_IN_PORTRAIT: "Remove dual persistent left/right touch pads in portrait mode; use one-thumb gestures, drag-steer, or direct manipulation instead.",
-  MOBILE_BUTTON_CAP_EXCEEDED: "Reduce concurrent visible gameplay buttons to <=2 in portrait (<=1 for fighting) and <=3 in landscape (<=2 for split-gesture fighting).",
+  MOBILE_BUTTON_CAP_EXCEEDED: "Reduce simultaneous gameplay buttons to the effective viewport and control profile limit.",
   MOBILE_CHROME_BUDGET_EXCEEDED: "Shrink or streamline persistent HUD/control chrome so its combined union area stays <=15% of the safe play view.",
   TOUCH_TARGET_TOO_SMALL: "Make the mobile touch target at least 44 by 44 CSS pixels with space between neighboring controls.",
   TOUCH_TARGET_SPACING_TOO_TIGHT: "Separate adjacent mobile gameplay touch targets by at least 8 CSS pixels to prevent accidental thumb mis-taps.",
@@ -882,6 +884,28 @@ function compareUiLayoutIssues(a: UiLayoutAuditIssue, b: UiLayoutAuditIssue): nu
   return a.target.localeCompare(b.target);
 }
 
+// Reconstruct dynamic diagnostics from bounded facts. Never pass an arbitrary
+// hint supplied by the page back to the author.
+function rankedLayoutHint(item: Partial<UiLayoutAuditIssue>, code: UiAuditIssueCode): string {
+  if (code === "MOBILE_BUTTON_CAP_EXCEEDED") {
+    const numbers = /^Buttons (\d{1,4}), max (\d{1,3}), blocking above (\d{1,3})\./.exec(String(item.hint));
+    if (numbers) return buttonLimitHint(Number(numbers[1]), Number(numbers[2]), Number(numbers[3]));
+  }
+  if (code === "TOUCH_CONTROL_OCCLUDED" || code === "CONTROL_OVERLAP_BLOCKED") {
+    const fields = /^Action (\S+) hit (\S+) owned by (\S+)\./.exec(String(item.hint));
+    if (fields) return overlapHint(fields[1], fields[2], fields[3]);
+  }
+  return UI_LAYOUT_HINTS[code];
+}
+
+function buttonLimitHint(count: number, max: number, blocking: number): string {
+  return `Buttons ${count}, max ${max}, blocking above ${blocking}. Use contextual actions or gestures to stay within the limit.`;
+}
+
+function overlapHint(targetAction?: string, hit?: string, owner?: string): string {
+  return `Action ${sanitizeDomToken(targetAction, "unknown")} hit ${sanitizeDomToken(hit, "overlay")} owned by ${sanitizeDomToken(owner, "unassigned")}. Clear the hit area and keep the control reachable.`;
+}
+
 function sanitizeUiLayoutIssue(raw: unknown): UiLayoutAuditIssue | undefined {
   if (!raw || typeof raw !== "object") return undefined;
   const item = raw as Partial<UiLayoutAuditIssue>;
@@ -900,7 +924,7 @@ function sanitizeUiLayoutIssue(raw: unknown): UiLayoutAuditIssue | undefined {
     rectCss: normalizeRectTuple(item.rectCss),
     safeRectCss: normalizeRectTuple(item.safeRectCss),
     ...(validScreenshotRefOrUndefined(item.screenshotRef) ? { screenshotRef: validScreenshotRefOrUndefined(item.screenshotRef) } : {}),
-    hint: UI_LAYOUT_HINTS[code],
+    hint: rankedLayoutHint(item, code),
     recurrence: Math.max(1, Math.min(1000, roundInt(item.recurrence ?? 1))),
   });
   return parsed.success ? parsed.data : undefined;
@@ -1055,7 +1079,7 @@ export function evaluateUiLayoutAudit(
       target,
       blocker,
       rectCss: overlap.rectCss ?? [0, 0, 0, 0],
-      hint: sanitizeDiagnosticText(
+      hint: hitConfirmed ? overlapHint(overlap.targetAction ?? target, overlap.b, overlap.blockerAction) : sanitizeDiagnosticText(
         `Separate "${target}" from blocker "${blocker}" (overlap=${Math.round(overlap.overlapRatio * 100)}%) inside safeRectCss [${safeRectCss.join(",")}] and group unrelated HUD away from controls while keeping "${target}" reachable.`,
       ),
     });
@@ -1305,9 +1329,7 @@ export function evaluateUiLayoutAudit(
         confidence: "confirmed",
         target: `${viewport}-gameplay-buttons`,
         rectCss: safeRectCss,
-        hint: sanitizeDiagnosticText(
-          `Found ${gameplayTouchControls.length} concurrent visible gameplay touch buttons on ${viewport} (max ${maxButtons}); replace extra buttons with native touch gestures or contextual actions.`,
-        ),
+        hint: buttonLimitHint(gameplayTouchControls.length, maxButtons, strictErgonomics ? maxButtons : legacyBlockingButtonCap),
       });
     }
 
@@ -1688,6 +1710,8 @@ function parseRawUiLayoutAuditSnapshot(raw: unknown): RawUiLayoutAuditSnapshot |
           ...(typeof x.target === "string" ? { target: sanitizeDomToken(x.target, "control") } : {}),
           ...(typeof x.blocker === "string" ? { blocker: sanitizeDomToken(x.blocker, "overlay") } : {}),
           ...(x.rectCss ? { rectCss: normalizeRectTuple(x.rectCss) } : {}),
+          ...(typeof x.targetAction === "string" ? { targetAction: sanitizeDomToken(x.targetAction) } : {}),
+          ...(typeof x.blockerAction === "string" ? { blockerAction: sanitizeDomToken(x.blockerAction) } : {}),
           ...(x.blockerRectCss ? { blockerRectCss: normalizeRectTuple(x.blockerRectCss) } : {}),
           overlapRatio: Math.min(1, num(x.overlapRatio)),
           ...(typeof x.hitConfirmed === "boolean" ? { hitConfirmed: x.hitConfirmed } : {}),
@@ -2699,8 +2723,15 @@ export const IN_PAGE_COLLECT_UI_LAYOUT_FN = String.raw`((testInsets, readSnapsho
       return false;
     };
 
+    const actionOwner = el => {
+      for (let node = el; node && node !== docEl; node = node.parentElement) {
+        const id = sanitizeId(getAttr(node, "data-pm-action") || getAttr(node, "data-pm-control") || getAttr(node, "data-control"));
+        if (id && id !== "true" && id !== "1") return id;
+      }
+      return undefined;
+    };
     const overlapSeen = new Set();
-    const recordOverlap = (targetEntry, blockerLabel, blockerTarget, blockerRectCss, overlapRatio, hitConfirmed, fullyBlocked = false) => {
+    const recordOverlap = (targetEntry, blockerLabel, blockerTarget, blockerRectCss, overlapRatio, hitConfirmed, fullyBlocked = false, hitNode = null) => {
       const key = targetEntry.target + "<->" + blockerTarget;
       const revKey = blockerTarget + "<->" + targetEntry.target;
       if (overlapSeen.has(key) || (!hitConfirmed && overlapSeen.has(revKey))) return;
@@ -2708,6 +2739,8 @@ export const IN_PAGE_COLLECT_UI_LAYOUT_FN = String.raw`((testInsets, readSnapsho
       overlappingControls.push({
         a: targetEntry.label,
         b: blockerLabel,
+        targetAction: actionOwner(targetEntry.el),
+        blockerAction: actionOwner(hitNode),
         target: targetEntry.target,
         blocker: blockerTarget,
         rectCss: targetEntry.rectCss,
@@ -2786,7 +2819,7 @@ export const IN_PAGE_COLLECT_UI_LAYOUT_FN = String.raw`((testInsets, readSnapsho
             overlapRatio = Math.max(overlapRatio, (ix * iy) / (r.width * r.height));
           }
           const fullyBlocked = [...hitCounts.values()].reduce((sum, count) => sum + count, 0) === pts.length;
-          recordOverlap(targetEntry, labelOf(chosen), targetKeyOf(chosen), blockerRectCss, overlapRatio, true, fullyBlocked);
+          recordOverlap(targetEntry, labelOf(chosen), targetKeyOf(chosen), blockerRectCss, overlapRatio, true, fullyBlocked, chosen);
         }
       }
 
@@ -2819,7 +2852,7 @@ export const IN_PAGE_COLLECT_UI_LAYOUT_FN = String.raw`((testInsets, readSnapsho
           if (hits.length >= 2) {
             const confirmedBlocker = hits[0];
             const cbr = typeof confirmedBlocker.getBoundingClientRect === "function" ? confirmedBlocker.getBoundingClientRect() : br;
-            recordOverlap(targetEntry, labelOf(confirmedBlocker), targetKeyOf(confirmedBlocker), toRectCss(cbr), ratio, true);
+            recordOverlap(targetEntry, labelOf(confirmedBlocker), targetKeyOf(confirmedBlocker), toRectCss(cbr), ratio, true, false, confirmedBlocker);
           }
         }
       }

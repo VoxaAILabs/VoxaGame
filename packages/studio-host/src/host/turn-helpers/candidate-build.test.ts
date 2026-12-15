@@ -27,6 +27,25 @@ afterEach(async () => {
   }
 });
 
+it("keeps the landscape identity and reports partial input failure with the observed final state", async () => {
+  const host = {
+    requireProject: () => ({}), assertNotClosing() {},
+    getOrCreatePlaySessionManager: async () => ({
+      act: async () => ({
+        sessionId: "local", viewport: "mobile-landscape", snapshot: { phase: "playing", tick: 8 },
+        interactiveElements: [], pageErrors: [], consoleErrors: [],
+        actionResults: [{ index: 0, type: "click", ok: false, error: "disabled label" }, { index: 1, type: "wait", ok: true }],
+      }),
+    }),
+  } as unknown as StudioHostOpsContext;
+  expect(await handlePlaySessionActionOp(host, { action: "act", sessionId: "local", actions: [
+    { type: "click", label: "undo" }, { type: "wait", ms: 50 },
+  ] })).toMatchObject({
+    ok: false, viewport: "mobile-landscape", failedStep: { index: 0, error: "disabled label" },
+    affectedState: { phase: "playing", tick: 8, subsequentSteps: 1 }, errorMessage: expect.stringContaining("disabled label"),
+  });
+});
+
 describe("candidate-build SCHEMA_INVALID minimal JSON schema hints", () => {
   it("attaches protocol and minimal valid JSON schema hints for config.json, design-constraints.json, and assets.manifest.json", () => {
     const secretMarker = "SECRET_USER_INPUT_SHOULD_NOT_ECHO";
