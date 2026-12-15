@@ -1783,7 +1783,9 @@ export function registerDesktopIpc(params: {
     return withActiveSession(localSession(identity), () => params.worker.call("getLocal3dCapabilities", identity));
   });
   handle(IPC_CHANNELS.startLocal3d, (_ev, raw) => {
-    const request = StartLocal3dRequestSchema.parse(raw);
+    const parsed = StartLocal3dRequestSchema.safeParse(raw);
+    if (!parsed.success) throw new Error("INVALID_LOCAL_3D_REQUEST");
+    const request = parsed.data;
     return withActiveSession(localSession(request), async () => {
       const { referenceImage: ref, ...rest } = request;
       if (ref && "sourceFilePath" in ref) {

@@ -124,6 +124,24 @@ it("rejects script, credentials, non-snapshot paths, prototype parameters and am
     .toContain("'red'");
 });
 
+it("reports the model deadline even when the isolated session masks the abort as a provider failure", async () => {
+  const deadline = new AbortController();
+  const { host, req, wait, calls } = await setup(async () => {
+    deadline.abort(new DOMException("deadline", "TimeoutError"));
+    throw new Error("LOCAL_3D_MODEL_FAILED");
+  });
+  const timeout = AbortSignal.timeout.bind(AbortSignal);
+  const timer = vi.spyOn(AbortSignal, "timeout").mockImplementation(ms => ms === 240_000 ? deadline.signal : timeout(ms));
+  try {
+    const start = Date.now();
+    const job = host.startLocal3d(req);
+    expect(await wait(job.candidateId)).toMatchObject({ stage: "failed", errorCode: "MODEL_TIMEOUT" });
+    expect(calls[0]!.signal!.aborted).toBe(true);
+    expect(Date.parse(calls[0]!.command.expiresAt) - start).toBeGreaterThanOrEqual(240_000);
+    expect(timer).not.toHaveBeenCalledWith(90_000);
+  } finally { timer.mockRestore(); }
+});
+
 it("repairs only attributable errors once per signature, never retries security or a failed model", async () => {
   const { host, calls, req, wait } = await setup(async (_, i) => {
     if (i === 3) return author("import os\n" + script);

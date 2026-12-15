@@ -29,6 +29,7 @@ import { StudioWorkerBridge, resolveExternalStagingBaseDir } from "./worker-brid
 const fixture = vi.hoisted(() => ({
   root: "",
   attach: undefined as typeof attachStudioHost | undefined,
+  exit: undefined as (() => void) | undefined,
 }));
 
 vi.mock("electron", async () => {
@@ -80,7 +81,11 @@ vi.mock("electron", async () => {
   }
   return {
     app: { getPath: () => fixture.root },
-    utilityProcess: { fork: () => new Process() },
+    utilityProcess: { fork: () => {
+      const child = new Process();
+      fixture.exit = () => child.emit("exit", 1);
+      return child;
+    } },
     MessageChannelMain: Channel,
   };
 });
@@ -98,6 +103,31 @@ function makeFoxSlotPng(color: readonly [number, number, number, number]): Buffe
   const rgba = Buffer.alloc(width * height * 4, Buffer.from(color));
   return encodePngRgba({ width, height, rgba });
 }
+
+it("ends local progress with the same identity and next sequence when the worker exits unexpectedly", async () => {
+  fixture.root = await mkdtemp(path.join(os.tmpdir(), "pm-workshop-exit-"));
+  const progress = { projectId: "p", sessionId: "s", jobId: crypto.randomUUID(), candidateId: crypto.randomUUID(),
+    sequence: 2, stage: "authoring_script" };
+  fixture.attach = port => {
+    port.postMessage({ type: "worker_ready", pid: process.pid });
+    port.postMessage({ type: "local_3d_progress", progress });
+  };
+  const bridge = new StudioWorkerBridge({ workerEntryPath: "fixture", engineOptions: {},
+    playtest: { suiteVersion: PLAYTEST_SUITE_VERSION, async run() { throw new Error("unexpected"); } } });
+  const listener = vi.fn();
+  bridge.onLocal3dProgress(listener);
+  try {
+    await bridge.start();
+    expect(listener).toHaveBeenCalledWith(progress);
+    fixture.exit!();
+    expect(listener).toHaveBeenLastCalledWith({ ...progress, sequence: 3, stage: "failed", errorCode: "LOCAL_3D_CONNECTION_LOST" });
+    expect(bridge.hasActiveCreationWork()).toBe(false);
+  } finally {
+    fixture.attach = attachStudioHost;
+    await bridge.stop();
+    await rm(fixture.root, { recursive: true, force: true });
+  }
+});
 
 it("isolates local workshop cancellation from a concurrent main session across the actual utility port", async t => {
   fixture.root = await mkdtemp(path.join(os.tmpdir(), "pm-local-worker-"));
