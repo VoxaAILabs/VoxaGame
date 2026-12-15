@@ -40,6 +40,7 @@ import type {
   TargetDeviceProfileId,
   GlbRuntimeIntake,
   GlbRuntimeProfile,
+  HumanoidPosePreset,
   BuiltinProviderOverride,
   ByokApiProtocol,
   ByokPresetId,
@@ -1234,6 +1235,7 @@ export interface PressMakeDesktopBridge extends Partial<PressMakeCloudDesktopBri
     targetPolycount?: number;
     assetTier?: Model3dAssetTier;
     assetProfile?: GlbRuntimeProfile;
+    posePreset?: HumanoidPosePreset;
     texture?: boolean;
     pbr?: boolean;
     idempotencyKey: string;

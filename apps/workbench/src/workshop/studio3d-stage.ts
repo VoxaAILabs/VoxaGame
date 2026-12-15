@@ -801,8 +801,7 @@ export function createStudio3dStageController(
           progressPct: pct,
           onClick: () => {
             if (localState.ai3dBusy) return;
-            if (task.assetProfile) dom.ai3dProfileSelect.value = task.assetProfile;
-            dom.ai3dOperationId.value = task.operationId;
+            if (dom.ai3dOperationId) dom.ai3dOperationId.value = task.operationId;
             void callbacks.handleAi3d(true, task.label);
           },
         }),
@@ -875,6 +874,7 @@ export function createStudio3dStageController(
     }
     dom.assetsAi3dSection.classList.toggle("hidden", mode !== "ai");
     dom.assets3dSection.classList.toggle("hidden", mode !== "procedural");
+    document.getElementById("studio3d-service-meta")?.classList.toggle("hidden", mode !== "ai");
     const voxaPoweredEl = document.getElementById("studio3d-voxa-powered");
     if (voxaPoweredEl) {
       const configured = voxaPoweredEl.dataset.voxa3dConfigured === "true";
