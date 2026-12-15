@@ -8,6 +8,7 @@ import {
   BlenderAssetJobOrderSchema,
   BlenderAssetJobReceiptSchema,
   BlenderCapabilityReportSchema,
+  BlenderFailureDetailSchema,
   BlenderLibraryRecipeIdSchema,
   BlenderLodTargetsSchema,
   DEFAULT_BLENDER_WALL_CLOCK_SEC,
@@ -22,12 +23,17 @@ import {
   type BlenderAssetJobReceipt,
   type BlenderAssetJobStatus,
   type BlenderCapabilityReport,
+  type BlenderFailureDetail,
   type BlenderJobKeyInput,
   type BlenderLibraryRecipeId,
   type BlenderSandboxMode,
   type EnvironmentArchetype,
   type EnvironmentSlotColliderKind,
   type EnvironmentSlotManifestEntry,
+  type Local3dFailureReasonCode,
+  type Local3dFailureRuleId,
+  type Local3dFailureStage,
+  type Local3dPythonExceptionType,
 } from "@pressmake/protocol";
 import { sha256Hex } from "@pressmake/protocol/node";
 import { bakeBlenderPbr, verifyHeroLods } from "./blender-pbr-bake.js";
@@ -38,6 +44,7 @@ import {
   blenderSandboxPolicyHash,
   BlenderSandboxEnforcementError,
   checkBlenderPythonScriptSafety,
+  normalizeStaticViolationRuleId,
   runBlenderInSandbox,
   scanBlenderJobOutputs,
   verifyBlenderOsSandbox,
@@ -1021,26 +1028,12 @@ def main():
         expected_sha = spec.get("scriptSourceSha256")
         with open(script_path, "r", encoding="utf-8", newline="") as fp:
             source_text = fp.read()
-        tree = pm_verify_sandboxed_script_ast(source_text, expected_sha)
-        if spec.get("previewScope"):
-            # The workshop receives only numeric, color and boolean parameters.
-            # The trusted loader owns all filesystem access and export.
-            blocked = {"open", "input", "globals", "locals", "vars", "dir", "getattr", "setattr",
-                       "delattr", "help", "breakpoint", "memoryview", "PM_OUTPUT_DIR", "PM_INPUTS"}
-            for n in _pm_ast.walk(tree):
-                if (isinstance(n, (_pm_ast.Import, _pm_ast.ImportFrom)) or
-                    (isinstance(n, _pm_ast.Name) and (n.id in blocked or n.id.startswith("__"))) or
-                    (isinstance(n, _pm_ast.Attribute) and (n.attr.startswith("__") or n.attr in {
-                        "filepath", "filepath_raw", "load", "save", "save_render", "save_as_mainfile",
-                        "export_scene", "export_mesh", "import_scene", "import_mesh", "wm", "libraries",
-                        "scripts", "addons", "handlers", "timers", "driver_add", "render_write"}))):
-                    raise PermissionError("AST_FORBIDDEN_WORKSHOP_OPERATION")
+        is_preview_scope = bool(spec.get("previewScope"))
+        tree = pm_verify_sandboxed_script_ast(source_text, expected_sha, workshop_scope=is_preview_scope)
         code_obj = compile(tree, "<sandboxed-script>", "exec")
         safe_globals = {
             "__name__": "__main__",
             "bpy": bpy,
-            "_pm_link_active": lambda obj: bpy.context.collection.objects.link(obj),
-            "_pm_link_scene": lambda obj: bpy.context.scene.collection.objects.link(obj),
             "bmesh": bmesh,
             "math": math,
             "random": random,
@@ -1053,14 +1046,31 @@ def main():
             "PM_INPUTS": spec.get("inputs") or {},
             "PM_PARAMS": spec.get("recipeParams") or {},
         }
-        if spec.get("previewScope"):
+        if is_preview_scope:
             safe_globals.pop("PM_OUTPUT_DIR")
             safe_globals.pop("PM_INPUTS")
-            import builtins
-            safe_globals["__builtins__"] = {name: getattr(builtins, name) for name in (
-                "abs", "all", "any", "bool", "dict", "enumerate", "filter", "float", "int", "isinstance",
-                "len", "list", "map", "max", "min", "pow", "range", "reversed", "round", "set", "slice",
-                "sorted", "str", "sum", "tuple", "zip", "Exception", "ValueError", "TypeError", "KeyError")}
+            import builtins as _pm_builtins
+            def _pm_safe_import(name, globals=None, locals=None, fromlist=(), level=0):
+                if level != 0 or not isinstance(name, str) or not name:
+                    raise PermissionError("AST_FORBIDDEN_IMPORT:relative")
+                root = name.split(".")[0]
+                if root in _PM_FORBIDDEN_MODULES or root not in _PM_ALLOWED_WORKSHOP_MODULES:
+                    raise PermissionError(f"AST_FORBIDDEN_IMPORT:{root}")
+                return _pm_builtins.__import__(name, globals, locals, fromlist, level)
+            _pm_safe_builtins = {name: getattr(_pm_builtins, name) for name in (
+                "abs", "all", "any", "bin", "bool", "bytearray", "bytes", "callable", "chr", "classmethod",
+                "complex", "dict", "divmod", "enumerate", "filter", "float", "format", "frozenset",
+                "hash", "hex", "id", "int", "isinstance", "issubclass", "iter", "len", "list", "map",
+                "max", "min", "next", "object", "oct", "ord", "pow", "property", "range", "repr",
+                "reversed", "round", "set", "slice", "sorted", "staticmethod", "str", "sum", "super",
+                "tuple", "zip",
+                "Exception", "ValueError", "TypeError", "KeyError", "IndexError", "AttributeError",
+                "RuntimeError", "ZeroDivisionError", "StopIteration", "NotImplementedError",
+                "AssertionError",
+            )}
+            _pm_safe_builtins["__build_class__"] = _pm_builtins.__build_class__
+            _pm_safe_builtins["__import__"] = _pm_safe_import
+            safe_globals["__builtins__"] = _pm_safe_builtins
         exec(code_obj, safe_globals, safe_globals)
         if not os.path.isfile(glb_out):
             export_apply = True
@@ -1256,6 +1266,181 @@ export interface LocalBlenderAssetExecutor extends BlenderAssetExecutor {
   close(): void;
 }
 
+const PYTHON_EXCEPTION_LINE_RE =
+  /^\s*(SyntaxError|IndentationError|TypeError|NameError|AttributeError|KeyError|IndexError|ZeroDivisionError|ValueError|RuntimeError|PermissionError|MemoryError)\s*(?::|$)/gm;
+const PYTHON_EXCEPTION_WORD_RE =
+  /\b(SyntaxError|IndentationError|TypeError|NameError|AttributeError|KeyError|IndexError|ZeroDivisionError|ValueError|RuntimeError|PermissionError|MemoryError)\b/g;
+
+function extractWhitelistedPythonException(text: string): Local3dPythonExceptionType | undefined {
+  const lineMatch = [...text.matchAll(PYTHON_EXCEPTION_LINE_RE)].at(-1)?.[1];
+  if (lineMatch) return lineMatch as Local3dPythonExceptionType;
+  const wordMatch = [...text.matchAll(PYTHON_EXCEPTION_WORD_RE)].at(-1)?.[1];
+  return wordMatch as Local3dPythonExceptionType | undefined;
+}
+
+export function classifyBlenderExitFailure(
+  combinedOut: string,
+  exitCode: number | null,
+): {
+  readonly status: "sandbox_rejected" | "failed";
+  readonly errorCode: "SANDBOX_VIOLATION" | "BLENDER_EXIT_NONZERO";
+  readonly lineNumber?: number;
+  readonly failureDetail: BlenderFailureDetail;
+} {
+  const rawLine = [...combinedOut.matchAll(/<sandboxed-script>(?:", line |:)(\d+)/g)].at(-1)?.[1];
+  const parsedLine = rawLine ? Number(rawLine) : undefined;
+  const lineNumber =
+    parsedLine !== undefined && Number.isInteger(parsedLine) && parsedLine >= 1 && parsedLine <= 1_000_000
+      ? parsedLine
+      : undefined;
+  const exceptionType = extractWhitelistedPythonException(combinedOut);
+  const isPermissionBlock =
+    /PermissionError|Operation not permitted|AST_FORBIDDEN_|SCRIPT_SHA256_MISMATCH/i.test(combinedOut);
+
+  let ruleId: Local3dFailureRuleId | undefined;
+  if (/AST_FORBIDDEN_ATTR_CALL:link\b/.test(combinedOut)) {
+    ruleId = "ast_forbidden_attr_link";
+  } else if (/AST_FORBIDDEN_ATTR_CALL:\w+/.test(combinedOut)) {
+    ruleId = "ast_forbidden_attr";
+  } else if (/AST_FORBIDDEN_IMPORT:\w+/.test(combinedOut)) {
+    ruleId = "ast_forbidden_import";
+  } else if (/AST_FORBIDDEN_CALL:\w+/.test(combinedOut)) {
+    ruleId = "ast_forbidden_call";
+  } else if (/AST_FORBIDDEN_DUNDER:\w+/.test(combinedOut)) {
+    ruleId = "ast_forbidden_dunder";
+  } else if (/AST_FORBIDDEN_ABS_PATH:/.test(combinedOut)) {
+    ruleId = "ast_forbidden_abs_path";
+  } else if (/AST_FORBIDDEN_WORKSHOP_NAME:(?:PM_OUTPUT_DIR|PM_INPUTS)\b/.test(combinedOut)) {
+    ruleId = "workshop_forbidden_host_var";
+  } else if (/AST_FORBIDDEN_WORKSHOP_NAME:\w+/.test(combinedOut)) {
+    ruleId = "workshop_forbidden_builtin";
+  } else if (/AST_FORBIDDEN_WORKSHOP_ATTR:filepath(?:_raw)?\b/.test(combinedOut)) {
+    ruleId = "workshop_forbidden_filepath";
+  } else if (/AST_FORBIDDEN_WORKSHOP_ATTR:wm\b/.test(combinedOut)) {
+    ruleId = "workshop_forbidden_ops";
+  } else if (/AST_FORBIDDEN_WORKSHOP_ATTR:\w+/.test(combinedOut)) {
+    ruleId = "workshop_forbidden_attr";
+  } else if (/AST_FORBIDDEN_WORKSHOP_OPERATION\b/.test(combinedOut)) {
+    ruleId = "ast_forbidden_workshop_operation";
+  } else if (/SCRIPT_SHA256_MISMATCH\b/.test(combinedOut)) {
+    ruleId = "script_sha256_mismatch";
+  } else if (isPermissionBlock) {
+    ruleId = "sandbox_os_permission_denied";
+  } else if (/\buse_auto_smooth\b/.test(combinedOut) && /AttributeError|has no attribute/i.test(combinedOut)) {
+    ruleId = "deprecated_use_auto_smooth";
+  } else if (/\bcalc_normals_split\b/.test(combinedOut) && /AttributeError|has no attribute/i.test(combinedOut)) {
+    ruleId = "deprecated_calc_normals_split";
+  } else if (/Operator\s+[^\n]+poll\(\)\s*failed|context is incorrect/i.test(combinedOut)) {
+    ruleId = "operator_context_error";
+  } else if (/Blender glTF export did not finish/i.test(combinedOut)) {
+    ruleId = "gltf_export_failed";
+  }
+
+  const status: "sandbox_rejected" | "failed" = isPermissionBlock ? "sandbox_rejected" : "failed";
+  const errorCode: "SANDBOX_VIOLATION" | "BLENDER_EXIT_NONZERO" = isPermissionBlock
+    ? "SANDBOX_VIOLATION"
+    : "BLENDER_EXIT_NONZERO";
+  const safeExitCode =
+    typeof exitCode === "number" && Number.isInteger(exitCode) && exitCode >= -1024 && exitCode <= 1024
+      ? exitCode
+      : undefined;
+
+  const failureDetail = BlenderFailureDetailSchema.parse({
+    stage: "blender_exec",
+    reasonCode: errorCode,
+    ...(ruleId ? { ruleId } : {}),
+    ...(exceptionType ? { exceptionType } : {}),
+    ...(lineNumber !== undefined ? { lineNumber } : {}),
+    ...(safeExitCode !== undefined ? { exitCode: safeExitCode } : {}),
+  });
+
+  return {
+    status,
+    errorCode,
+    ...(lineNumber !== undefined ? { lineNumber } : {}),
+    failureDetail,
+  };
+}
+
+function classifyOutputScanFailure(violations: readonly string[]): {
+  readonly errorCode: "OUTPUT_SCAN_REJECTED" | "MAX_OUTPUT_BYTES_EXCEEDED";
+  readonly failureDetail: BlenderFailureDetail;
+} {
+  let errorCode: "OUTPUT_SCAN_REJECTED" | "MAX_OUTPUT_BYTES_EXCEEDED" = "OUTPUT_SCAN_REJECTED";
+  let ruleId: Local3dFailureRuleId | undefined;
+  if (violations.some((v) => v.startsWith("SYMLINK_ESCAPE:") || v === "OUTPUT_DIR_SYMLINK_OR_INVALID")) {
+    ruleId = "output_symlink_escape";
+  } else if (violations.some((v) => v.startsWith("PATH_ESCAPE:"))) {
+    ruleId = "output_path_escape";
+  } else if (violations.some((v) => v.startsWith("EXTERNAL_GLTF_URI:"))) {
+    ruleId = "output_external_gltf_uri";
+  } else if (violations.some((v) => v.startsWith("NON_REGULAR_FILE:"))) {
+    ruleId = "output_non_regular_file";
+  } else if (violations.some((v) => v.startsWith("MAX_OUTPUT_BYTES_EXCEEDED:"))) {
+    errorCode = "MAX_OUTPUT_BYTES_EXCEEDED";
+    ruleId = "output_bytes_exceeded";
+  } else if (violations.some((v) => v.startsWith("MAX_OUTPUT_FILES_EXCEEDED:"))) {
+    ruleId = "output_files_exceeded";
+  } else if (violations.some((v) => v.startsWith("INVALID_GLB:") || v.startsWith("INVALID_GLTF:"))) {
+    ruleId = "output_invalid_glb";
+  }
+  return {
+    errorCode,
+    failureDetail: BlenderFailureDetailSchema.parse({
+      stage: "output_scan",
+      reasonCode: errorCode,
+      ...(ruleId ? { ruleId } : {}),
+    }),
+  };
+}
+
+function classifyRunnerCatchFailure(
+  err: unknown,
+  currentStage: Local3dFailureStage,
+): {
+  readonly errorCode: Local3dFailureReasonCode;
+  readonly failureDetail: BlenderFailureDetail;
+} {
+  const msg = err instanceof Error ? err.message : String(err);
+  if (/Missing Blender UVs/i.test(msg)) {
+    return {
+      errorCode: "MISSING_UV",
+      failureDetail: BlenderFailureDetailSchema.parse({
+        stage: "pbr_bake",
+        reasonCode: "MISSING_UV",
+        ruleId: "missing_uv",
+      }),
+    };
+  }
+  if (/Multi-LOD\s+LOD\d+\s+lost required preserved nodes/i.test(msg)) {
+    return {
+      errorCode: "MISSING_PRESERVED_NODE",
+      failureDetail: BlenderFailureDetailSchema.parse({
+        stage: "lod_optimize",
+        reasonCode: "MISSING_PRESERVED_NODE",
+        ruleId: "missing_preserved_node",
+      }),
+    };
+  }
+  if (/non-finite or missing bounds/i.test(msg)) {
+    return {
+      errorCode: "BLENDER_RUNNER_ERROR",
+      failureDetail: BlenderFailureDetailSchema.parse({
+        stage: "lod_optimize",
+        reasonCode: "BLENDER_RUNNER_ERROR",
+        ruleId: "non_finite_bounds",
+      }),
+    };
+  }
+  return {
+    errorCode: "BLENDER_RUNNER_ERROR",
+    failureDetail: BlenderFailureDetailSchema.parse({
+      stage: currentStage,
+      reasonCode: "BLENDER_RUNNER_ERROR",
+    }),
+  };
+}
+
 function buildErrorReceipt(params: {
   jobKey: string;
   order: BlenderAssetJobOrder;
@@ -1266,6 +1451,7 @@ function buildErrorReceipt(params: {
   wallTimeMs: number;
   errorCode: string;
   errorMessage: string;
+  failureDetail?: BlenderFailureDetail;
   zeroExternalUris?: boolean;
   zeroSymlinkEscapes?: boolean;
   warnings?: string[];
@@ -1299,6 +1485,7 @@ function buildErrorReceipt(params: {
     warnings: params.warnings ?? [],
     errorCode: params.errorCode,
     errorMessage: params.errorMessage.slice(0, 1000),
+    ...(params.failureDetail ? { failureDetail: params.failureDetail } : {}),
     completedAtIso: new Date().toISOString(),
   });
 }
@@ -1764,6 +1951,7 @@ export function createLocalBlenderExecutor(
         order.mode === "sandboxed-script"
           ? `sandboxed-script mode rejected: host sandboxMode is "${capability.sandboxMode}" (requires "os-sandbox-verified")`
           : capability.reason ?? `Blender unavailable (sandboxMode="${capability.sandboxMode}")`;
+      const reasonCode = previouslyVerified ? "SANDBOX_ENFORCEMENT_FAILED" : "SANDBOX_MODE_REJECTED";
       return buildErrorReceipt({
         jobKey,
         order,
@@ -1772,8 +1960,9 @@ export function createLocalBlenderExecutor(
         ...(capability.version ? { blenderVersion: capability.version } : {}),
         platform,
         wallTimeMs: Date.now() - startedAt,
-        errorCode: previouslyVerified ? "SANDBOX_ENFORCEMENT_FAILED" : "SANDBOX_MODE_REJECTED",
+        errorCode: reasonCode,
         errorMessage: reason,
+        failureDetail: { stage: "capability", reasonCode },
       });
     }
 
@@ -1792,10 +1981,16 @@ export function createLocalBlenderExecutor(
           wallTimeMs: Date.now() - startedAt,
           errorCode: "MISSING_SCRIPT_SOURCE",
           errorMessage: 'mode="sandboxed-script" requires non-empty ctx.scriptSource',
+          failureDetail: { stage: "static_check", reasonCode: "MISSING_SCRIPT_SOURCE", ruleId: "empty_script" },
         });
       }
-      const staticCheck = checkBlenderPythonScriptSafety(ctx.scriptSource, order.scriptSourceSha256);
+      const staticCheck = checkBlenderPythonScriptSafety(ctx.scriptSource, order.scriptSourceSha256, {
+        workshopScope: ctx.previewScope === true,
+      });
       if (!staticCheck.ok) {
+        const ruleId =
+          staticCheck.firstRuleId ??
+          (staticCheck.violations[0] ? normalizeStaticViolationRuleId(staticCheck.violations[0]) : undefined);
         return buildErrorReceipt({
           jobKey,
           order,
@@ -1806,6 +2001,12 @@ export function createLocalBlenderExecutor(
           wallTimeMs: Date.now() - startedAt,
           errorCode: "SCRIPT_SECURITY_REJECTED",
           errorMessage: `${ctx.scriptPath ?? ctx.sourceLabel ?? "<sandboxed-script>"}:${staticCheck.firstViolationLine ?? 1} failed pre-flight security check: ${staticCheck.violations.join("; ")}`,
+          failureDetail: {
+            stage: "static_check",
+            reasonCode: "SCRIPT_SECURITY_REJECTED",
+            ...(ruleId ? { ruleId } : {}),
+            ...(staticCheck.firstViolationLine !== undefined ? { lineNumber: staticCheck.firstViolationLine } : {}),
+          },
         });
       }
     }
@@ -1856,6 +2057,7 @@ export function createLocalBlenderExecutor(
 
       let claimedVersion: number | undefined;
       let stagingRoot: string | null = null;
+      let currentStage: Local3dFailureStage = "blender_exec";
       const effectiveWallClockMs =
         options.wallClockLimitMsOverride !== undefined
           ? Math.max(500, Math.min(order.wallClockLimitSec * 1000, options.wallClockLimitMsOverride))
@@ -1905,6 +2107,7 @@ export function createLocalBlenderExecutor(
                 wallTimeMs: Date.now() - startedAt,
                 errorCode: "BLENDER_IN_PROGRESS_TIMEOUT",
                 errorMessage: `Timed out waiting for active Blender owner process (pid=${String(claim.record.ownerPid)}) to finish jobKey ${jobKey}`,
+                failureDetail: { stage: "blender_exec", reasonCode: "BLENDER_IN_PROGRESS_TIMEOUT" },
               });
             }
             ctx.onProgress?.("waiting_in_progress", "Waiting for another process owning the same Blender jobKey");
@@ -1979,6 +2182,7 @@ export function createLocalBlenderExecutor(
           }
         };
 
+        currentStage = "blender_exec";
         ctx.onProgress?.("running_blender", `Running Blender (${order.mode}) in ${capability.sandboxMode}`);
         const seatbeltBin = resolveSeatbeltBin();
         let runResult: Awaited<ReturnType<typeof runBlenderInSandbox>>;
@@ -2013,6 +2217,7 @@ export function createLocalBlenderExecutor(
               wallTimeMs: Date.now() - startedAt,
               errorCode: "SANDBOX_ENFORCEMENT_FAILED",
               errorMessage: err.message,
+              failureDetail: { stage: "blender_exec", reasonCode: "SANDBOX_ENFORCEMENT_FAILED" },
             });
             recordNonCompleted("sandbox_rejected", receipt);
             return receipt;
@@ -2037,6 +2242,7 @@ export function createLocalBlenderExecutor(
             wallTimeMs: Date.now() - startedAt,
             errorCode: "SANDBOX_ENFORCEMENT_FAILED",
             errorMessage: `Runtime launch sandboxMode "${actualSandboxMode}" (engine=${runResult.engine}) did not satisfy required os-sandbox-verified isolation`,
+            failureDetail: { stage: "blender_exec", reasonCode: "SANDBOX_ENFORCEMENT_FAILED" },
           });
           recordNonCompleted("sandbox_rejected", receipt);
           return receipt;
@@ -2069,6 +2275,7 @@ export function createLocalBlenderExecutor(
             wallTimeMs: Date.now() - startedAt,
             errorCode: "BLENDER_TIMEOUT",
             errorMessage: `Blender execution exceeded wall-clock limit (${Math.round(effectiveWallClockMs / 1000)}s) and was killed`,
+            failureDetail: { stage: "blender_exec", reasonCode: "BLENDER_TIMEOUT" },
           });
           recordNonCompleted("timed_out", receipt);
           return receipt;
@@ -2076,29 +2283,28 @@ export function createLocalBlenderExecutor(
 
         if (runResult.code !== 0) {
           const combinedOut = `${runResult.stdout}\n${runResult.stderr}`.trim();
-          const line = [...combinedOut.matchAll(/<sandboxed-script>(?:", line |:)(\d+)/g)].at(-1)?.[1];
-          const location = line ? (ctx.scriptPath ?? ctx.sourceLabel ?? "<sandboxed-script>") + ":" + line + " " : "";
-          const isPermissionBlock =
-            /PermissionError|Operation not permitted|AST_FORBIDDEN_|SCRIPT_SHA256_MISMATCH/i.test(combinedOut);
-          const status: Exclude<BlenderAssetJobStatus, "completed"> = isPermissionBlock
-            ? "sandbox_rejected"
-            : "failed";
+          const classified = classifyBlenderExitFailure(combinedOut, runResult.code);
+          const location = classified.lineNumber
+            ? (ctx.scriptPath ?? ctx.sourceLabel ?? "<sandboxed-script>") + ":" + String(classified.lineNumber) + " "
+            : "";
           const receipt = buildErrorReceipt({
             jobKey,
             order,
-            status,
+            status: classified.status,
             sandboxMode: actualSandboxMode,
             ...(capability.version ? { blenderVersion: capability.version } : {}),
             platform,
             wallTimeMs: Date.now() - startedAt,
-            errorCode: isPermissionBlock ? "SANDBOX_VIOLATION" : "BLENDER_EXIT_NONZERO",
+            errorCode: classified.errorCode,
             errorMessage: `${location}Blender exited with code ${String(runResult.code)}: ${combinedOut.slice(-600)}`,
+            failureDetail: classified.failureDetail,
           });
-          recordNonCompleted(status, receipt);
+          recordNonCompleted(classified.status, receipt);
           return receipt;
         }
 
         // Post-execution security scan of outputDir (symlink escapes, byte budget, external glTF URIs)
+        currentStage = "output_scan";
         ctx.onProgress?.("scanning_outputs", "Scanning staged Blender outputs for symlinks and external URIs");
         const scan = await scanBlenderJobOutputs({
           outputDir,
@@ -2107,6 +2313,7 @@ export function createLocalBlenderExecutor(
         });
 
         if (!scan.ok) {
+          const scanFailure = classifyOutputScanFailure(scan.violations);
           const receipt = buildErrorReceipt({
             jobKey,
             order,
@@ -2115,8 +2322,9 @@ export function createLocalBlenderExecutor(
             ...(capability.version ? { blenderVersion: capability.version } : {}),
             platform,
             wallTimeMs: Date.now() - startedAt,
-            errorCode: "OUTPUT_SCAN_REJECTED",
+            errorCode: scanFailure.errorCode,
             errorMessage: `Blender output failed security scan: ${scan.violations.join("; ")}`,
+            failureDetail: scanFailure.failureDetail,
             zeroExternalUris: scan.zeroExternalUris,
             zeroSymlinkEscapes: scan.zeroSymlinkEscapes,
           });
@@ -2137,11 +2345,13 @@ export function createLocalBlenderExecutor(
             wallTimeMs: Date.now() - startedAt,
             errorCode: "MISSING_RAW_GLB",
             errorMessage: `Blender job did not produce expected raw GLB: ${rawGlbFileName}`,
+            failureDetail: { stage: "output_scan", reasonCode: "MISSING_RAW_GLB", ruleId: "missing_raw_glb" },
           });
           recordNonCompleted("failed", receipt);
           return receipt;
         }
 
+        currentStage = "pbr_bake";
         ctx.onProgress?.("baking_pbr", "Compositing embedded base color, normal, ORM and emission layers");
         const rawGlbBytes = await bakeBlenderPbr(
           await readRegularFileBounded(rawGlbEntry.absPath, order.maxOutputBytes, ctx.signal), order.seed,
@@ -2160,6 +2370,7 @@ export function createLocalBlenderExecutor(
           ...new Set([...recipeDefaults, ...(order.preserveNodes ?? [])].map((n) => n.trim()).filter(Boolean)),
         ];
 
+        currentStage = "lod_optimize";
         ctx.onProgress?.("optimizing_lods", "Building LOD0/LOD1/LOD2 Draco GLBs and verifying preserved nodes");
         const lodTargets = BlenderLodTargetsSchema.parse(order.lodTargets ?? {});
         const isHero = order.mode === "parametric-library" && order.recipeId === "hero-sports-car-lod0";
@@ -2255,6 +2466,11 @@ export function createLocalBlenderExecutor(
             wallTimeMs: Date.now() - startedAt,
             errorCode: "MAX_OUTPUT_BYTES_EXCEEDED",
             errorMessage: `Total promoted output size (${totalBytes} bytes) exceeds limit (${order.maxOutputBytes} bytes)`,
+            failureDetail: {
+              stage: "lod_optimize",
+              reasonCode: "MAX_OUTPUT_BYTES_EXCEEDED",
+              ruleId: "output_bytes_exceeded",
+            },
           });
           recordNonCompleted("sandbox_rejected", receipt);
           return receipt;
@@ -2310,6 +2526,7 @@ export function createLocalBlenderExecutor(
           await writeFile(path.join(publishStageDir, path.posix.basename(item.relPath)), item.bytes);
         }
 
+        currentStage = "publish";
         ctx.onProgress?.("promoting_outputs", `Publishing ${stagedPromotions.length} verified artifacts`);
         const publishedReceipt = await withTargetDirLock(canonicalWs, outputRelDir, async () => {
           ctx.signal?.throwIfAborted();
@@ -2392,6 +2609,7 @@ export function createLocalBlenderExecutor(
       } catch (err) {
         const isAbort = err instanceof Error && err.name === "AbortError";
         const status: Exclude<BlenderAssetJobStatus, "completed"> = isAbort ? "cancelled" : "failed";
+        const classified = isAbort ? null : classifyRunnerCatchFailure(err, currentStage);
         const receipt = buildErrorReceipt({
           jobKey,
           order,
@@ -2400,8 +2618,9 @@ export function createLocalBlenderExecutor(
           ...(capability.version ? { blenderVersion: capability.version } : {}),
           platform,
           wallTimeMs: Date.now() - startedAt,
-          errorCode: isAbort ? "JOB_CANCELLED" : "BLENDER_RUNNER_ERROR",
+          errorCode: isAbort ? "JOB_CANCELLED" : classified!.errorCode,
           errorMessage: err instanceof Error ? err.message : String(err),
+          ...(classified ? { failureDetail: classified.failureDetail } : {}),
         });
         if (journal && claimedVersion !== undefined) {
           try {
