@@ -547,8 +547,8 @@
       <!-- Focused Studio 2: Full-Width 3D Model Workshop (.studio3d-shell) -->
       <div class="studio3d-shell hidden" id="studio3d-shell">
         <aside class="studio3d-shelf" id="studio3d-shelf" aria-label="项目 3D 模型架" data-i18n-aria-label="studio3d.shelfAria">
-          <div class="studio3d-shelf-head" style="display:flex;align-items:center;justify-content:space-between;gap:6px;padding:2px 4px 6px;">
-            <span class="studio3d-shelf-title" style="font-size:12px;font-weight:600;color:var(--pm-text-2);"><span data-i18n="studio3d.shelfTitle">项目模型</span> <span id="studio3d-shelf-count" class="agent-muted"></span></span>
+          <div class="studio3d-shelf-head">
+            <span class="studio3d-shelf-title"><span data-i18n="studio3d.shelfTitle">项目模型</span> <span id="studio3d-shelf-count" class="agent-muted"></span></span>
             <button class="icon-btn studio3d-shelf-refresh" id="btn-studio3d-refresh" type="button" title="重新扫描项目 .glb 模型" aria-label="刷新项目 3D 模型" data-i18n-title="studio3d.refreshTitle" data-i18n-aria-label="studio3d.refreshAria" style="width:24px;height:24px;">
               <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M12.5 8a4.5 4.5 0 1 1-1.2-3.1" />
@@ -556,19 +556,19 @@
               </svg>
             </button>
           </div>
-          <div class="studio3d-shelf-list" id="studio3d-shelf-list" style="display:flex;flex-direction:column;gap:4px;flex:1;min-height:0;overflow-y:auto;">
-            <div class="agent-muted" style="padding:10px 8px;font-size:11.5px;" data-i18n="studio3d.shelfEmpty">打开项目后自动扫描 3D 模型</div>
+          <div class="studio3d-shelf-list" id="studio3d-shelf-list">
+            <div class="agent-muted studio3d-shelf-empty" data-i18n="studio3d.shelfEmpty">打开项目后自动扫描 3D 模型</div>
           </div>
           <div class="studio3d-shelf-foot">
             <button class="studio3d-shelf-item studio3d-shelf-new" id="btn-studio3d-new" type="button">
               <span data-i18n="studio3d.newBtn">＋ 新建 3D</span>
             </button>
-            <button class="studio3d-shelf-secondary" id="btn-studio3d-import-local" type="button" data-i18n="studio3d.importLocal">导入本地模型</button>
+            <button class="studio3d-shelf-secondary" id="btn-studio3d-import-local" type="button" aria-expanded="false" aria-controls="studio3d-import-popover" data-i18n="studio3d.importLocal">导入 / 转换本地模型</button>
           </div>
         </aside>
 
         <section class="studio3d-viewport-pane" id="studio3d-viewport-pane">
-          <div class="studio3d-viewport-head">
+          <div class="studio3d-viewport-head hidden" id="studio3d-viewport-head">
             <div class="studio3d-viewport-info" style="min-width:0;flex:1;">
               <div class="studio3d-title-row">
                 <strong id="studio3d-viewport-title" style="display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" data-i18n="studio3d.previewTitle">3D 模型预览</strong>
@@ -578,7 +578,7 @@
             </div>
             <div class="studio3d-viewport-actions" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;pointer-events:auto;">
               <div class="studio3d-render-seg" role="group" aria-label="3D 显示模式" data-i18n-aria-label="studio3d.displayModeAria">
-                <button type="button" class="studio3d-seg-btn active" id="btn-studio3d-solid" aria-pressed="true" disabled data-i18n="studio3d.solidBtn">材质</button>
+                <button type="button" class="studio3d-seg-btn" id="btn-studio3d-solid" aria-pressed="false" disabled data-i18n="studio3d.solidBtn">材质</button>
                 <button type="button" class="studio3d-seg-btn" id="btn-studio3d-wire" aria-pressed="false" disabled data-i18n="studio3d.wireBtn">线框</button>
               </div>
               <button class="icon-btn studio3d-tool-icon" id="btn-studio3d-reset" type="button" title="重置视角" aria-label="重置视角" data-i18n-title="studio3d.resetView" data-i18n-aria-label="studio3d.resetView" disabled>
@@ -606,13 +606,15 @@
 
           <div class="studio3d-viewport-canvas-wrap" id="studio3d-viewport-canvas-wrap">
             <canvas class="studio3d-inline-canvas hidden" id="studio3d-inline-canvas" width="640" height="320" aria-label="3D 模型交互预览" data-i18n-aria-label="studio3d.canvasAria"></canvas>
-            <div class="studio3d-viewport-empty" id="studio3d-viewport-empty" style="display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;text-align:center;padding:24px;">
-              <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" style="opacity:0.55;" aria-hidden="true">
-                <path d="M12 2.8L20 7.2v9.6L12 21.2 4 16.8V7.2L12 2.8z" />
-                <path d="M12 12v9.2M12 12L4 7.2M12 12l8-4.8" />
-              </svg>
-              <strong id="studio3d-empty-title" style="font-size:13.5px;" data-i18n="studio3d.previewTitle">3D 模型预览</strong>
-              <span class="agent-muted" id="studio3d-empty-sub" data-i18n="studio3d.emptySub">点选左侧模型即可拖拽旋转查看，或在下方输入描述生成新模型</span>
+            <div class="studio3d-viewport-empty" id="studio3d-viewport-empty" style="display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;text-align:center;padding:20px;">
+              <div class="studio3d-empty-emblem" aria-hidden="true">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round">
+                  <path d="M12 2.8L20 7.2v9.6L12 21.2 4 16.8V7.2L12 2.8z" />
+                  <path d="M12 12v9.2M12 12L4 7.2M12 12l8-4.8" />
+                </svg>
+              </div>
+              <strong id="studio3d-empty-title" data-i18n="studio3d.previewTitle">3D 模型预览</strong>
+              <span class="agent-muted" id="studio3d-empty-sub" data-i18n="studio3d.emptySub">在下方描述想生成的 3D 模型，或从左侧导入本地模型即可拖拽旋转查看</span>
             </div>
             <div class="studio3d-large-guard hidden" id="studio3d-large-guard" role="region" aria-label="大文件预览提示" data-i18n-aria-label="studio3d.largeGuardAria">
               <div class="studio3d-large-guard-card">
@@ -627,240 +629,240 @@
           <!-- Active 3D Generation Progress / Ready-to-Import Strip -->
           <div class="studio3d-task-strip hidden" id="studio3d-task-strip" role="region" aria-label="3D 生成进度" data-i18n-aria-label="studio3d.taskStripAria"></div>
 
-          <!-- Bottom Floating Frosted-Glass Omni-Dock -->
-          <div class="studio3d-omni-dock" id="studio3d-omni-dock">
-            <div class="studio3d-dock-header" style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
-              <div id="studio3d-mode-tabs" class="studio3d-mode-tabs" role="tablist" aria-label="3D 创建模式" data-i18n-aria-label="studio3d.modeTabsAria" style="display:flex;gap:4px;">
-                <button class="filter-pill active" data-studio3d-mode="ai" type="button" role="tab" aria-selected="true" data-i18n="studio3d.modeAi">AI 生成</button>
-                <button class="filter-pill" data-studio3d-mode="procedural" type="button" role="tab" aria-selected="false" data-i18n="studio3d.modeProcedural">免费低模</button>
+          <!-- Bottom Single-Surface Omni-Dock + Upward Floating Popovers -->
+          <div class="studio3d-dock-wrap" id="studio3d-dock-wrap">
+            <!-- Popover 1: Reference Image Selector -->
+            <div class="studio3d-popover studio3d-popover-ref hidden" id="studio3d-ref-popover" role="dialog" aria-label="添加 3D 参考图" data-i18n-aria-label="studio3d.refPopoverAria">
+              <div class="studio3d-popover-head">
+                <span data-i18n="studio3d.refPopoverTitle">添加 3D 参考图（可选）</span>
+                <button class="studio3d-popover-close" type="button" data-popover-close="true" aria-label="关闭浮层" data-i18n-aria-label="studio3d.closePopoverAria">×</button>
               </div>
-              <div class="studio3d-dock-header-meta">
-                <span class="agent-muted studio3d-prompt-limit" id="ai-3d-prompt-limit" hidden></span>
-                <a
-                  class="studio3d-voxa-powered hidden"
-                  id="studio3d-voxa-powered"
-                  href="https://voxa3d.ai/?utm_source=voxagame&amp;utm_medium=desktop_app"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  data-voxa3d-external="true"
-                  data-voxa3d-configured="false"
-                  data-i18n="voxa3dPromo.studio3dPoweredBy"
-                  data-i18n-title="voxa3dPromo.homeFooterTitle"
-                  title="在系统浏览器打开 voxa3d.ai"
-                >Powered by Voxa3D ↗</a>
+              <div class="studio3d-pop-actions">
+                <button class="studio3d-ref-trigger" id="btn-ai-3d-ref-project" type="button" data-i18n="studio3d.refFromProject">从项目选图</button>
+                <button class="studio3d-ref-trigger" id="btn-ai-3d-ref-local" type="button" data-i18n="studio3d.refFromLocal">本地选图</button>
+              </div>
+              <div class="studio3d-ref-picker hidden" id="ai-3d-ref-picker" role="region" aria-label="选择项目 2D 参考图" data-i18n-aria-label="studio3d.refPickerAria">
+                <div class="studio3d-ref-picker-head">
+                  <span data-i18n="studio3d.refPickerHead">选择项目内已有图片作为 3D 参考</span>
+                  <button class="quiet-btn studio3d-ref-picker-close" id="btn-ai-3d-ref-picker-close" type="button" data-i18n="settings.collapse">收起</button>
+                </div>
+                <div class="studio3d-ref-picker-grid" id="ai-3d-ref-picker-grid"></div>
+              </div>
+              <input id="ai-3d-ref-file-input" class="hidden" type="file" accept="image/png,image/jpeg,image/webp" />
+            </div>
+
+            <!-- Popover 2: More 3D Generation Parameters (Zero Duplicate Poly Select!) -->
+            <div class="studio3d-popover hidden" id="studio3d-params-popover" role="dialog" aria-label="更多 3D 生成参数" data-i18n-aria-label="studio3d.paramsPopoverAria">
+              <div class="studio3d-popover-head">
+                <span data-i18n="studio3d.paramsPopoverTitle">更多 3D 生成参数</span>
+                <button class="studio3d-popover-close" type="button" data-popover-close="true" aria-label="关闭浮层" data-i18n-aria-label="studio3d.closePopoverAria">×</button>
+              </div>
+              <div class="studio3d-pop-row">
+                <label class="studio3d-pop-label" for="ai-3d-profile-select" data-i18n="studio3d.gamePurpose">游戏用途</label>
+                <select id="ai-3d-profile-select" class="text-field studio3d-pop-select">
+                  <option value="static" data-i18n="studio3d.profileStatic">静态道具（场景、道具、装饰）</option>
+                  <option value="animated-humanoid" data-i18n="studio3d.profileHumanoid">骨骼角色（需人形动画）</option>
+                  <option value="articulated-vehicle" data-i18n="studio3d.profileVehicle">载具（需独立车轮）</option>
+                </select>
+              </div>
+              <div class="studio3d-pop-row">
+                <span class="studio3d-pop-label" data-i18n="studio3d.preferencesLabel">偏好选项</span>
+                <div class="studio3d-pop-chips">
+                  <button type="button" class="studio3d-preset-chip is-active" data-ai3d-preset="game-poly" aria-pressed="true" data-i18n="studio3d.presetGamePoly">游戏流畅面数</button>
+                  <label class="studio3d-pop-check-chip"><input id="ai-3d-pbr-check" type="checkbox" checked /> <span data-i18n="studio3d.pbrCheck">真实光泽</span></label>
+                </div>
+              </div>
+              <span class="agent-muted studio3d-pop-status" id="ai-3d-status-hint" data-i18n="studio3d.statusHintDefault">输入描述或选择参考图。模型生成后可以先预览，再决定是否用于游戏。</span>
+              <div class="secret-row" data-dev-only="true">
+                <label for="ai-3d-operation-id" data-i18n="studio3d.operationId">任务 ID</label>
+                <input id="ai-3d-operation-id" class="text-field" type="text" maxlength="128" spellcheck="false" />
+                <button class="outline-btn" id="btn-ai-3d-resume" type="button" data-i18n="studio3d.resumeTask">查询任务</button>
+              </div>
+              <div class="studio3d-pop-foot">
+                <span class="studio3d-pop-label" data-i18n="studio3d.serviceStatusLabel">3D 服务</span>
+                <button class="cap-status-badge" id="ai-3d-cap-badge" type="button" title="查看或配置 AI 3D 服务" data-i18n="studio3d.configService" data-i18n-title="studio3d.configServiceTitle">配置 3D 服务</button>
               </div>
             </div>
 
-            <!-- AI High-Detail 3D -->
-            <div id="assets-ai-3d-section">
-              <div class="studio3d-voxa-guide" id="studio3d-voxa-guide" role="region" aria-label="Voxa3D 连接引导" data-i18n-aria-label="voxa3dPromo.studio3dGuideAria">
-                <span class="studio3d-voxa-guide-text" data-i18n="voxa3dPromo.studio3dGuideText">连接 Voxa3D 后，可直接文生 / 图生高精 PBR 3D 模型</span>
-                <div class="studio3d-voxa-guide-actions">
-                  <button
-                    class="studio3d-voxa-config-btn"
-                    id="btn-studio3d-voxa-config"
-                    type="button"
-                    data-i18n="voxa3dPromo.studio3dConfigureKey"
-                  >配置 Key</button>
+            <!-- Popover 3: Local Model Import / .blend Conversion -->
+            <div class="studio3d-popover studio3d-popover-import hidden" id="studio3d-import-popover" role="dialog" aria-label="导入本地模型与格式转换" data-i18n-aria-label="studio3d.advImportSummary">
+              <div class="studio3d-popover-head">
+                <span data-i18n="studio3d.advImportSummary">导入本地模型 / .blend 转 .glb</span>
+                <button class="studio3d-popover-close" type="button" data-popover-close="true" aria-label="关闭浮层" data-i18n-aria-label="studio3d.closePopoverAria">×</button>
+              </div>
+              <label class="studio3d-pop-field" data-dev-only="true">
+                <span data-i18n="studio3d.procOutputPathLabel">自定义程序化 3D 输出路径（.glb，留空自动生成防覆盖唯一路径）</span>
+                <input id="prop3d-output-path-input" class="text-field" type="text" value="" placeholder="自动生成 assets/models/<preset>-<id>.glb" data-i18n-placeholder="studio3d.procOutputPathPh" />
+              </label>
+              <label class="studio3d-pop-field">
+                <span data-i18n="studio3d.blendInputLabel">本地 .blend 文件路径</span>
+                <input id="blender-input-path" class="text-field" type="text" placeholder="assets/models/hero.blend" />
+              </label>
+              <label class="studio3d-pop-field">
+                <span data-i18n="studio3d.blendOutputLabel">导出 .glb 路径</span>
+                <input id="blender-output-path" class="text-field" type="text" placeholder="assets/models/hero.glb" />
+              </label>
+              <span class="agent-muted studio3d-pop-status" id="blender-status-hint" role="status" data-i18n="studio3d.blendStatusDefault">将本地 .blend 模型转换为游戏可直接使用的 .glb 文件</span>
+              <div class="studio3d-pop-foot">
+                <button class="outline-btn" id="btn-blender-probe" type="button" data-i18n="studio3d.blendProbeBtn">检测转换环境</button>
+                <button class="primary-btn studio3d-gen-btn" id="btn-blender-convert" type="button" data-i18n="studio3d.blendConvertBtn">转为 .glb</button>
+              </div>
+            </div>
+
+            <div class="studio3d-omni-dock" id="studio3d-omni-dock">
+              <div class="studio3d-dock-header">
+                <div id="studio3d-mode-tabs" class="studio3d-mode-tabs" role="tablist" aria-label="3D 创建模式" data-i18n-aria-label="studio3d.modeTabsAria">
+                  <button class="filter-pill active" data-studio3d-mode="ai" type="button" role="tab" aria-selected="true" data-i18n="studio3d.modeAi">AI 生成</button>
+                  <button class="filter-pill" data-studio3d-mode="procedural" type="button" role="tab" aria-selected="false" data-i18n="studio3d.modeProcedural">免费低模</button>
+                </div>
+                <div class="studio3d-dock-header-meta">
+                  <span class="agent-muted studio3d-prompt-limit" id="ai-3d-prompt-limit" hidden></span>
                   <a
-                    class="studio3d-voxa-ext-link"
-                    id="link-studio3d-voxa-visit"
+                    class="studio3d-voxa-powered hidden"
+                    id="studio3d-voxa-powered"
                     href="https://voxa3d.ai/?utm_source=voxagame&amp;utm_medium=desktop_app"
                     target="_blank"
                     rel="noopener noreferrer"
                     data-voxa3d-external="true"
-                    data-i18n="voxa3dPromo.studio3dVisitLink"
-                    data-i18n-title="voxa3dPromo.getKeyTitle"
-                    title="在系统浏览器打开 voxa3d.ai 获取 API Key"
-                  >前往 voxa3d.ai ↗</a>
+                    data-voxa3d-configured="false"
+                    data-i18n="voxa3dPromo.studio3dPoweredBy"
+                    data-i18n-title="voxa3dPromo.homeFooterTitle"
+                    title="在系统浏览器打开 voxa3d.ai"
+                  >Powered by Voxa3D ↗</a>
                 </div>
-              </div>
-              <div class="studio3d-slot-context hidden" id="ai-3d-slot-context" role="status">
-                <span class="studio3d-slot-context-text" id="ai-3d-slot-context-text"></span>
-                <button class="quiet-btn studio3d-slot-context-clear" id="btn-ai-3d-slot-context-clear" type="button" data-i18n="studio3d.unlinkSlot">取消关联</button>
               </div>
 
-              <div class="studio3d-ref-bar" id="ai-3d-ref-bar">
-                <div class="studio3d-ref-empty" id="ai-3d-ref-empty">
-                  <span class="studio3d-ref-label" data-i18n="studio3d.refLabel">选一张参考图生成 3D（可选）</span>
-                  <div class="studio3d-ref-actions">
-                    <button class="studio3d-ref-trigger" id="btn-ai-3d-ref-project" type="button" data-i18n="studio3d.refFromProject">从项目选图</button>
-                    <button class="studio3d-ref-trigger" id="btn-ai-3d-ref-local" type="button" data-i18n="studio3d.refFromLocal">本地选图</button>
+              <!-- AI High-Detail 3D -->
+              <div id="assets-ai-3d-section">
+                <div class="studio3d-voxa-guide" id="studio3d-voxa-guide" role="region" aria-label="Voxa3D 连接引导" data-i18n-aria-label="voxa3dPromo.studio3dGuideAria">
+                  <span class="studio3d-voxa-guide-text" data-i18n="voxa3dPromo.studio3dGuideText">连接 Voxa3D 后，可直接用文字或参考图生成 3D 模型</span>
+                  <div class="studio3d-voxa-guide-actions">
+                    <button
+                      class="studio3d-voxa-config-btn"
+                      id="btn-studio3d-voxa-config"
+                      type="button"
+                      data-i18n="voxa3dPromo.studio3dConfigureKey"
+                    >配置 Key</button>
+                    <a
+                      class="studio3d-voxa-ext-link"
+                      id="link-studio3d-voxa-visit"
+                      href="https://voxa3d.ai/?utm_source=voxagame&amp;utm_medium=desktop_app"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      data-voxa3d-external="true"
+                      data-i18n="voxa3dPromo.studio3dVisitLink"
+                      data-i18n-title="voxa3dPromo.getKeyTitle"
+                      title="在系统浏览器打开 voxa3d.ai 获取 API Key"
+                    >前往 voxa3d.ai ↗</a>
                   </div>
                 </div>
-                <div class="studio3d-ref-selected hidden" id="ai-3d-ref-selected">
-                  <img class="studio3d-ref-thumb" id="ai-3d-ref-thumb" alt="已选 3D 参考图" data-i18n-alt="studio3d.refThumbAlt" />
-                  <div class="studio3d-ref-meta">
-                    <span class="studio3d-ref-name" id="ai-3d-ref-name"></span>
-                    <span class="studio3d-ref-mode-tag" id="ai-3d-ref-mode-tag" data-i18n="studio3d.refModeTag">用参考图生成 3D</span>
-                  </div>
-                  <button class="studio3d-ref-clear" id="btn-ai-3d-ref-clear" type="button" aria-label="清除参考图" data-i18n="studio3d.refClear" data-i18n-aria-label="studio3d.refClearAria">清除</button>
+                <div class="studio3d-slot-context hidden" id="ai-3d-slot-context" role="status">
+                  <span class="studio3d-slot-context-text" id="ai-3d-slot-context-text"></span>
+                  <button class="quiet-btn studio3d-slot-context-clear" id="btn-ai-3d-slot-context-clear" type="button" data-i18n="studio3d.unlinkSlot">取消关联</button>
                 </div>
-                <div class="studio3d-ref-picker hidden" id="ai-3d-ref-picker" role="region" aria-label="选择项目 2D 参考图" data-i18n-aria-label="studio3d.refPickerAria">
-                  <div class="studio3d-ref-picker-head">
-                    <span data-i18n="studio3d.refPickerHead">选择项目内已有图片作为 3D 参考</span>
-                    <button class="quiet-btn studio3d-ref-picker-close" id="btn-ai-3d-ref-picker-close" type="button" data-i18n="settings.collapse">收起</button>
-                  </div>
-                  <div class="studio3d-ref-picker-grid" id="ai-3d-ref-picker-grid"></div>
-                </div>
-                <input id="ai-3d-ref-file-input" class="hidden" type="file" accept="image/png,image/jpeg,image/webp" />
-              </div>
 
-              <div class="studio3d-prompt-bar">
                 <textarea
                   id="ai-3d-prompt-input"
                   class="text-field studio3d-prompt-input studio3d-prompt-textarea"
                   rows="2"
                   aria-describedby="ai-3d-prompt-limit"
-                  placeholder="描述你想生成的 3D 模型（外观、服装、武器、配色等，支持多行，Shift+Enter 换行）…"
+                  placeholder="描述你想生成的 3D 模型（外观、材质、配色等，Shift+Enter 换行）…"
                   data-i18n-placeholder="studio3d.promptPh"
                 ></textarea>
-                <div class="studio3d-prompt-controls">
-                  <select id="ai-3d-model-select" class="text-field studio3d-model-select" aria-label="模型样式" data-i18n-aria-label="studio3d.modelStyleAria">
-                    <option value="" data-i18n="studio3d.modelUnconfigured">带贴图（未配置服务）</option>
-                  </select>
-                  <button class="primary-btn studio3d-gen-btn" id="btn-ai-3d-generate" type="button" data-i18n="studio3d.generateBtn">生成 3D</button>
+
+                <div class="studio3d-dock-bar">
+                  <div class="studio3d-dock-left">
+                    <div class="studio3d-ref-inline" id="ai-3d-ref-bar">
+                      <div class="studio3d-ref-empty" id="ai-3d-ref-empty">
+                        <button class="studio3d-dock-chip" id="btn-ai-3d-ref-toggle" type="button" aria-expanded="false" aria-controls="studio3d-ref-popover" data-i18n="studio3d.refAddBtn">＋ 参考图</button>
+                      </div>
+                      <div class="studio3d-ref-selected hidden" id="ai-3d-ref-selected">
+                        <img class="studio3d-ref-thumb" id="ai-3d-ref-thumb" alt="已选 3D 参考图" data-i18n-alt="studio3d.refThumbAlt" />
+                        <span class="studio3d-ref-name" id="ai-3d-ref-name"></span>
+                        <span class="studio3d-ref-mode-tag" id="ai-3d-ref-mode-tag" data-i18n="studio3d.refModeTag">用参考图生成 3D</span>
+                        <button class="studio3d-ref-clear" id="btn-ai-3d-ref-clear" type="button" aria-label="清除参考图" data-i18n-aria-label="studio3d.refClearAria">×</button>
+                      </div>
+                    </div>
+
+                    <div class="studio3d-preset-chips" id="ai-3d-preset-chips" role="group" aria-label="常用 3D 生成偏好" data-i18n-aria-label="studio3d.presetsAria">
+                      <button type="button" class="studio3d-preset-chip is-active" data-ai3d-preset="no-base" aria-pressed="true" data-i18n="studio3d.presetNoBase">不要底座</button>
+                      <button type="button" class="studio3d-preset-chip" data-ai3d-preset="natural-pose" aria-pressed="false" data-i18n="studio3d.presetNaturalPose">自然站姿</button>
+                    </div>
+
+                    <div class="studio3d-tier-inline" id="ai-3d-tier-seg" role="group" aria-label="3D 模型精细档位" data-i18n-aria-label="studio3d.polyTierAria">
+                      <button
+                        type="button"
+                        class="studio3d-dock-chip is-active"
+                        id="btn-ai-3d-tier-toggle"
+                        data-ai3d-tier-toggle="true"
+                        data-ai3d-poly="50000"
+                        aria-pressed="false"
+                        title="点击切换普通 5 万面 / 主角 10 万面"
+                        data-i18n="studio3d.polyToggleStandard"
+                        data-i18n-title="studio3d.polyToggleTitle"
+                      >普通 · 5 万面 ⇄</button>
+                    </div>
+
+                    <button
+                      type="button"
+                      class="studio3d-dock-chip"
+                      id="btn-studio3d-params-toggle"
+                      aria-expanded="false"
+                      aria-controls="studio3d-params-popover"
+                      data-i18n="studio3d.paramsBtn"
+                    >参数 ▾</button>
+                  </div>
+
+                  <div class="studio3d-dock-right">
+                    <select id="ai-3d-model-select" class="text-field studio3d-model-select studio3d-select-ghost" aria-label="模型样式" data-i18n-aria-label="studio3d.modelStyleAria">
+                      <option value="" data-i18n="studio3d.modelUnconfigured">带贴图（未配置服务）</option>
+                    </select>
+                    <button class="primary-btn studio3d-gen-btn" id="btn-ai-3d-generate" type="button" data-i18n="studio3d.generateBtn">生成 3D</button>
+                  </div>
                 </div>
               </div>
 
-              <div class="studio3d-preset-chips" id="ai-3d-preset-chips" role="group" aria-label="常用 3D 生成偏好" data-i18n-aria-label="studio3d.presetsAria">
-                <button type="button" class="studio3d-preset-chip is-active" data-ai3d-preset="no-base" aria-pressed="true" data-i18n="studio3d.presetNoBase">不要底座</button>
-                <button type="button" class="studio3d-preset-chip" data-ai3d-preset="natural-pose" aria-pressed="false" data-i18n="studio3d.presetNaturalPose">自然站姿</button>
-                <button type="button" class="studio3d-preset-chip is-active" data-ai3d-preset="game-poly" aria-pressed="true" data-i18n="studio3d.presetGamePoly">游戏流畅面数</button>
-              </div>
-
-              <div class="studio3d-tier-row" id="ai-3d-tier-row">
-                <span class="studio3d-tier-label" data-i18n="studio3d.polyTierLabel">模型精细度</span>
-                <div class="studio3d-tier-seg" id="ai-3d-tier-seg" role="radiogroup" aria-label="3D 模型精细档位" data-i18n-aria-label="studio3d.polyTierAria">
-                  <button
-                    type="button"
-                    class="studio3d-tier-btn is-active"
-                    data-ai3d-poly="50000"
-                    role="radio"
-                    aria-checked="true"
-                    data-i18n="studio3d.polyStandard"
-                  >普通资产（默认 · 5 万面）</button>
-                  <button
-                    type="button"
-                    class="studio3d-tier-btn"
-                    data-ai3d-poly="100000"
-                    role="radio"
-                    aria-checked="false"
-                    data-i18n="studio3d.polyHero"
-                  >主角 / 车 / 船（精细 · 10 万面）</button>
-                </div>
-              </div>
-
-              <details class="adv-details studio3d-dock-options" id="studio3d-dock-options" style="margin-top:8px;">
-                <summary data-i18n="studio3d.moreOptions">更多参数</summary>
-                <div class="studio3d-dock-options-body" style="padding-top:8px;">
-                  <div class="tts-grid">
-                    <label class="field-label">
-                      <span data-i18n="studio3d.gamePurpose">游戏用途</span>
-                      <select id="ai-3d-profile-select" class="text-field">
-                        <option value="static" data-i18n="studio3d.profileStatic">静态道具（场景、道具、装饰）</option>
-                        <option value="animated-humanoid" data-i18n="studio3d.profileHumanoid">骨骼角色（需人形动画）</option>
-                        <option value="articulated-vehicle" data-i18n="studio3d.profileVehicle">载具（需独立车轮）</option>
-                      </select>
-                    </label>
-                    <label class="field-label">
-                      <span data-i18n="studio3d.polyTierLabel">模型精细度</span>
-                      <select id="ai-3d-poly-select" class="text-field">
-                        <option value="50000" selected data-i18n="studio3d.polyStandard">普通资产（默认 · 5 万面）</option>
-                        <option value="100000" data-i18n="studio3d.polyHero">主角 / 车 / 船（精细 · 10 万面）</option>
-                      </select>
-                    </label>
-                    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;align-self:end;padding-bottom:2px;">
-                      <label class="checkbox-inline"><input id="ai-3d-pbr-check" type="checkbox" checked /> <span data-i18n="studio3d.pbrCheck">更真实的表面光泽</span></label>
-                      <button class="cap-status-badge" id="ai-3d-cap-badge" type="button" title="查看或配置 AI 3D 服务" data-i18n="studio3d.configService" data-i18n-title="studio3d.configServiceTitle">配置 3D 服务</button>
+              <!-- Free Low-Poly 3D -->
+              <div class="hidden" id="assets-3d-section">
+                <div id="prop3d-controls-box">
+                  <div class="sfx-preset-chips" id="prop3d-preset-chips" role="group" aria-label="程序化 3D 预设" data-i18n-aria-label="studio3d.procPresetsAria"></div>
+                  <div class="studio3d-dock-bar">
+                    <div class="studio3d-lowpoly-params">
+                      <label class="studio3d-param-pill">
+                        <input id="prop3d-primary-picker" class="prop3d-color-picker" type="color" value="#B47B46" aria-label="选择主色" data-i18n-aria-label="studio3d.primaryColorAria" />
+                        <span data-i18n="studio3d.primaryColor">主色</span>
+                        <input id="prop3d-primary-input" class="studio3d-hex-input" type="text" value="#B47B46" maxlength="7" aria-label="选择主色" data-i18n-aria-label="studio3d.primaryColorAria" />
+                      </label>
+                      <label class="studio3d-param-pill">
+                        <input id="prop3d-accent-picker" class="prop3d-color-picker" type="color" value="#475569" aria-label="选择点缀色" data-i18n-aria-label="studio3d.accentColorAria" />
+                        <span data-i18n="studio3d.accentColor">点缀</span>
+                        <input id="prop3d-accent-input" class="studio3d-hex-input" type="text" value="#475569" maxlength="7" aria-label="选择点缀色" data-i18n-aria-label="studio3d.accentColorAria" />
+                      </label>
+                      <label class="studio3d-param-pill">
+                        <span data-i18n="studio3d.scale">缩放</span>
+                        <input id="prop3d-scale-input" class="studio3d-num-input" type="number" min="0.2" max="10" step="0.1" value="1" />
+                      </label>
+                      <label class="studio3d-param-pill">
+                        <span data-i18n="studio3d.seed">种子</span>
+                        <input id="prop3d-seed-input" class="studio3d-num-input" type="number" min="0" max="1000000" step="1" value="42" />
+                        <button class="studio3d-seed-btn" id="btn-prop3d-random-seed" type="button" title="随机造型变化" data-i18n="studio3d.randomBtn" data-i18n-title="studio3d.randomSeedTitle">随机</button>
+                      </label>
+                    </div>
+                    <div class="studio3d-dock-right">
+                      <button class="outline-btn" id="btn-prop3d-preview" type="button" data-i18n="studio3d.procPreviewBtn">即时 3D 预览</button>
+                      <button class="primary-btn studio3d-gen-btn" id="btn-prop3d-adopt" type="button" data-i18n="studio3d.procAdoptBtn">保存并接入项目</button>
                     </div>
                   </div>
-                  <div class="tts-actions-row" style="margin-top:6px;">
-                    <span class="agent-muted" id="ai-3d-status-hint" data-i18n="studio3d.statusHintDefault">输入描述或选择参考图。模型生成后可以先预览，再决定是否用于游戏。</span>
-                  </div>
-                  <div class="secret-row" data-dev-only="true" style="margin-top:6px;">
-                    <label for="ai-3d-operation-id" data-i18n="studio3d.operationId">任务 ID</label>
-                    <input id="ai-3d-operation-id" class="text-field" type="text" maxlength="128" spellcheck="false" />
-                    <button class="outline-btn" id="btn-ai-3d-resume" type="button" data-i18n="studio3d.resumeTask">查询任务</button>
-                  </div>
-                </div>
-              </details>
-            </div>
-
-            <!-- Free Procedural 3D -->
-            <div class="hidden" id="assets-3d-section">
-              <div id="prop3d-controls-box">
-                <div class="sfx-preset-chips" id="prop3d-preset-chips" role="group" aria-label="程序化 3D 预设" data-i18n-aria-label="studio3d.procPresetsAria"></div>
-                <div class="tts-grid" style="margin-top:8px;">
-                  <label class="field-label">
-                    <span data-i18n="studio3d.primaryColor">主色</span>
-                    <div class="prop3d-color-row">
-                      <input id="prop3d-primary-picker" class="prop3d-color-picker" type="color" value="#B47B46" aria-label="选择主色" data-i18n-aria-label="studio3d.primaryColorAria" />
-                      <input id="prop3d-primary-input" class="text-field" type="text" value="#B47B46" maxlength="7" />
+                  <span class="agent-muted studio3d-lowpoly-hint" id="prop3d-status-hint" data-i18n="studio3d.procStatusHint">离线即时生成低模道具，预览满意后可直接保存到项目</span>
+                  <div class="tts-preview-box hidden" id="prop3d-preview-box">
+                    <div class="prop3d-preview-row">
+                      <div class="tts-preview-meta" id="prop3d-preview-meta"></div>
+                      <button class="outline-btn" id="btn-prop3d-open-lightbox" type="button" style="height:24px;font-size:11px;" data-i18n="studio3d.openLightboxBtn">放大全屏预览</button>
                     </div>
-                  </label>
-                  <label class="field-label">
-                    <span data-i18n="studio3d.accentColor">点缀 / 发光色</span>
-                    <div class="prop3d-color-row">
-                      <input id="prop3d-accent-picker" class="prop3d-color-picker" type="color" value="#475569" aria-label="选择点缀色" data-i18n-aria-label="studio3d.accentColorAria" />
-                      <input id="prop3d-accent-input" class="text-field" type="text" value="#475569" maxlength="7" />
-                    </div>
-                  </label>
-                  <label class="field-label">
-                    <span data-i18n="studio3d.scale">缩放倍率</span>
-                    <input id="prop3d-scale-input" class="text-field" type="number" min="0.2" max="10" step="0.1" value="1" />
-                  </label>
-                  <label class="field-label">
-                    <span data-i18n="studio3d.seed">随机种子</span>
-                    <div class="secret-row">
-                      <input id="prop3d-seed-input" class="text-field" type="number" min="0" max="1000000" step="1" value="42" />
-                      <button class="outline-btn" id="btn-prop3d-random-seed" type="button" title="随机造型变化" data-i18n="studio3d.randomBtn" data-i18n-title="studio3d.randomSeedTitle">随机</button>
-                    </div>
-                  </label>
-                </div>
-                <div class="tts-actions-row" style="margin-top:8px;">
-                  <span class="agent-muted" id="prop3d-status-hint" data-i18n="studio3d.procStatusHint">免 API Key 离线生成，点击预览即可在上方 360° 检视；保存时自动生成防覆盖文件名</span>
-                  <div class="tts-btn-group">
-                    <button class="outline-btn" id="btn-prop3d-preview" type="button" data-i18n="studio3d.procPreviewBtn">即时 3D 预览</button>
-                    <button class="primary-btn" id="btn-prop3d-adopt" type="button" data-i18n="studio3d.procAdoptBtn">保存并接入项目</button>
-                  </div>
-                </div>
-                <div class="tts-preview-box hidden" id="prop3d-preview-box">
-                  <div class="prop3d-preview-row">
-                    <div class="tts-preview-meta" id="prop3d-preview-meta"></div>
-                    <button class="outline-btn" id="btn-prop3d-open-lightbox" type="button" style="height:24px;font-size:11px;" data-i18n="studio3d.openLightboxBtn">放大全屏预览</button>
                   </div>
                 </div>
               </div>
             </div>
-
-            <!-- Collapsed Local Model Conversion & Custom Paths -->
-            <details class="adv-details" id="studio3d-adv-details" style="margin-top:10px;">
-              <summary data-i18n="studio3d.advImportSummary">导入本地模型与格式转换</summary>
-              <div style="padding-top:8px;display:flex;flex-direction:column;gap:8px;">
-                <label class="field-label" data-dev-only="true">
-                  <span data-i18n="studio3d.procOutputPathLabel">自定义程序化 3D 输出路径（.glb，留空自动生成防覆盖唯一路径）</span>
-                  <input id="prop3d-output-path-input" class="text-field" type="text" value="" placeholder="自动生成 assets/models/<preset>-<id>.glb" data-i18n-placeholder="studio3d.procOutputPathPh" />
-                </label>
-                <div class="tts-grid">
-                  <label class="field-label">
-                    <span data-i18n="studio3d.blendInputLabel">本地 .blend 文件路径</span>
-                    <input id="blender-input-path" class="text-field" type="text" placeholder="assets/models/hero.blend" />
-                  </label>
-                  <label class="field-label">
-                    <span data-i18n="studio3d.blendOutputLabel">导出 .glb 路径</span>
-                    <div class="secret-row">
-                      <input id="blender-output-path" class="text-field" type="text" placeholder="assets/models/hero.glb" />
-                      <button class="outline-btn" id="btn-blender-convert" type="button" data-i18n="studio3d.blendConvertBtn">转为 .glb</button>
-                    </div>
-                  </label>
-                </div>
-                <div class="tts-actions-row">
-                  <span class="agent-muted" id="blender-status-hint" role="status" data-i18n="studio3d.blendStatusDefault">将本地 .blend 模型转换为游戏可直接使用的 .glb 文件</span>
-                  <button class="outline-btn" id="btn-blender-probe" type="button" data-i18n="studio3d.blendProbeBtn">检测转换环境</button>
-                </div>
-              </div>
-            </details>
           </div>
         </section>
       </div>
@@ -878,21 +880,23 @@
             </button>
           </div>
           <div class="audio-studio-shelf-list" id="audio-studio-shelf-list">
-            <div class="agent-muted audio-studio-shelf-empty" data-i18n="audio.shelfEmpty">打开项目后自动扫描音频资产</div>
+            <div class="agent-muted audio-studio-shelf-empty" data-i18n="audio.shelfEmpty">打开项目后查看音频</div>
           </div>
-          <button class="audio-studio-shelf-item audio-studio-shelf-new" id="btn-audio-studio-new" type="button">
-            <span data-i18n="audio.newBtn">＋ 新建音频</span>
-          </button>
+          <div class="audio-studio-shelf-foot">
+            <button class="audio-studio-shelf-item audio-studio-shelf-new" id="btn-audio-studio-new" type="button">
+              <span data-i18n="audio.newBtn">＋ 新建音频</span>
+            </button>
+          </div>
         </aside>
 
         <section class="audio-studio-stage" id="audio-studio-stage">
-          <div class="audio-studio-stage-head">
+          <div class="audio-studio-stage-head hidden" id="audio-studio-stage-head">
             <div class="audio-studio-stage-info">
-              <strong id="audio-stage-title" data-i18n="audio.stageTitle">音频波形预览台</strong>
+              <strong id="audio-stage-title" data-i18n="audio.stageTitle">音频预览</strong>
               <div class="audio-stage-meta" id="audio-stage-meta" data-i18n="audio.stageMetaDefault">选择左侧音频或在下方合成、生成，点击波形任意位置跳转试听</div>
             </div>
             <div class="audio-studio-stage-actions">
-              <button class="primary-btn" id="btn-audio-stage-to-chat" type="button" title="将此音频路径与绑定说明添加到 AI 对话输入框" data-i18n="audio.addToChat" data-i18n-title="audio.addToChatTitle" disabled>添加到对话</button>
+              <button class="primary-btn" id="btn-audio-stage-to-chat" type="button" title="将此音频带入对话并用到游戏里" data-i18n="audio.addToChat" data-i18n-title="audio.addToChatTitle" disabled>用到游戏里</button>
             </div>
           </div>
 
@@ -900,14 +904,16 @@
             <div class="audio-waveform-canvas-wrap" id="audio-waveform-canvas-wrap">
               <canvas class="audio-waveform-canvas hidden" id="audio-waveform-canvas" width="680" height="112" aria-label="音频波形预览，点击可跳转播放进度" data-i18n-aria-label="audio.canvasAria"></canvas>
               <div class="audio-waveform-empty" id="audio-waveform-empty">
-                <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">
-                  <path d="M4 12h1.5M8 8v8M12 4.5v15M16 7.5v9M20 12h0" />
-                </svg>
-                <strong id="audio-waveform-empty-title" data-i18n="audio.emptyTitle">Web Audio 波形预览台</strong>
-                <span class="agent-muted" id="audio-waveform-empty-sub" data-i18n="audio.emptySub">点击左侧项目音频，或在下方合成音效、生成 AI 音频与配音</span>
+                <div class="audio-empty-emblem" aria-hidden="true">
+                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
+                    <path d="M4 12h1.5M8 8v8M12 4.5v15M16 7.5v9M20 12h0" />
+                  </svg>
+                </div>
+                <strong id="audio-waveform-empty-title" data-i18n="audio.emptyTitle">音频预览</strong>
+                <span class="agent-muted" id="audio-waveform-empty-sub" data-i18n="audio.emptySub">在下方一键合成内置音效，或生成 AI 音效、背景音乐与配音试听</span>
               </div>
             </div>
-            <div class="audio-waveform-controls" id="audio-waveform-controls">
+            <div class="audio-waveform-controls hidden" id="audio-waveform-controls">
               <button class="audio-wave-play-btn" id="btn-audio-wave-play" type="button" title="播放 / 暂停" aria-label="播放音频" data-i18n-title="audio.playPauseTitle" data-i18n-aria-label="audio.playAria" disabled>
                 <svg class="icon-play" width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
                   <path d="M4.5 3.2v9.6L12.6 8 4.5 3.2z" />
@@ -943,28 +949,28 @@
           <div class="audio-studio-dock" id="audio-studio-dock">
             <div class="audio-studio-dock-header">
               <div class="audio-studio-subtabs" id="audio-studio-subtabs" role="tablist" aria-label="音频工坊模式" data-i18n-aria-label="audio.modeTabsAria">
-                <button class="filter-pill active" data-audio-mode="sfx" type="button" role="tab" aria-selected="true" data-i18n="audio.modeSfx">免费程序化音效</button>
+                <button class="filter-pill active" data-audio-mode="sfx" type="button" role="tab" aria-selected="true" data-i18n="audio.modeSfx">内置音效</button>
                 <button class="filter-pill" data-audio-mode="ai-audio" type="button" role="tab" aria-selected="false" data-i18n="audio.modeAiAudio">AI 音效 / BGM</button>
                 <button class="filter-pill" data-audio-mode="tts" type="button" role="tab" aria-selected="false" data-i18n="audio.modeTts">AI 配音</button>
               </div>
             </div>
 
-            <!-- M7: 0-Cost Procedural SFX & BGM Synthesizer Studio -->
+            <!-- Built-in SFX & BGM Synthesizer Studio -->
             <div class="sfx-studio-section hidden" id="assets-sfx-section">
               <div class="audio-dock-panel" id="sfx-controls-box">
-                <div class="sfx-preset-chips" id="sfx-preset-chips" role="group" aria-label="程序化音效预设" data-i18n-aria-label="audio.sfxPresetsAria"></div>
+                <div class="sfx-preset-chips" id="sfx-preset-chips" role="group" aria-label="内置音效预设" data-i18n-aria-label="audio.sfxPresetsAria"></div>
                 <div class="tts-actions-row">
-                  <span class="agent-muted" id="sfx-status-hint" data-i18n="audio.sfxStatusDefault">免 API Key 离线波形合成，点击「即时试听」或「保存并接入项目」</span>
+                  <span class="agent-muted" id="sfx-status-hint" data-i18n="audio.sfxStatusDefault">点击「即时试听」可先试听，满意后点击「保存并接入项目」</span>
                   <div class="tts-btn-group">
                     <button class="outline-btn" id="btn-sfx-preview" type="button" data-i18n="audio.sfxPreviewBtn">即时试听</button>
                     <button class="primary-btn" id="btn-sfx-adopt" type="button" data-i18n="audio.sfxAdoptBtn">保存并接入项目</button>
                   </div>
                 </div>
                 <details class="adv-details" id="sfx-adv-params">
-                  <summary data-i18n="audio.sfxAdvSummary">波形参数微调（频率 / 时长 / 种子）</summary>
+                  <summary data-i18n="audio.sfxAdvSummary">音调与时长微调</summary>
                   <div class="tts-grid" style="margin-top:8px;">
                     <label class="field-label">
-                      <span data-i18n="audio.sfxFreq">基频 (Hz)</span>
+                      <span data-i18n="audio.sfxFreq">音调 (Hz)</span>
                       <input id="sfx-freq-input" class="text-field" type="number" min="60" max="4000" step="10" value="440" />
                     </label>
                     <label class="field-label">
@@ -972,11 +978,11 @@
                       <input id="sfx-duration-input" class="text-field" type="number" min="0.05" max="8" step="0.05" value="0.22" />
                     </label>
                     <label class="field-label">
-                      <span data-i18n="audio.sfxVolume">音量 (0.05 - 1.0)</span>
+                      <span data-i18n="audio.sfxVolume">音量</span>
                       <input id="sfx-volume-input" class="text-field" type="number" min="0.05" max="1" step="0.05" value="0.65" />
                     </label>
                     <label class="field-label">
-                      <span data-i18n="audio.sfxSeed">随机种子 (Seed)</span>
+                      <span data-i18n="audio.sfxSeed">随机变化</span>
                       <div class="secret-row">
                         <input id="sfx-seed-input" class="text-field" type="number" min="0" max="1000000" step="1" value="42" />
                         <button class="outline-btn" id="btn-sfx-random-seed" type="button" title="随机种子变化" data-i18n="studio3d.randomBtn" data-i18n-title="audio.sfxSeedTitle">随机</button>
@@ -995,7 +1001,7 @@
               </div>
             </div>
 
-            <!-- Wave 2: AI SFX & BGM Studio (ElevenLabs / Procedural) -->
+            <!-- AI SFX & BGM Studio -->
             <div class="tts-studio-section hidden" id="assets-ai-audio-section">
               <div class="audio-dock-panel" id="ai-audio-controls-box">
                 <div class="audio-prompt-bar">
@@ -1015,7 +1021,7 @@
                     </label>
                     <div class="audio-adv-inline">
                       <label class="checkbox-inline"><input id="ai-audio-loop-check" type="checkbox" /> <span data-i18n="audio.aiLoopCheck">可循环 / 纯器乐</span></label>
-                      <button class="cap-status-badge" id="ai-audio-cap-badge" type="button" data-i18n="audio.aiCapBtn">按能力配置</button>
+                      <button class="cap-status-badge" id="ai-audio-cap-badge" type="button" data-i18n="audio.aiCapBtn">配置音频服务</button>
                     </div>
                   </div>
                   <div class="secret-row" data-dev-only="true" style="margin-top:8px;">
@@ -1025,7 +1031,7 @@
                   </div>
                 </details>
                 <div class="tts-actions-row">
-                  <span class="agent-muted" id="ai-audio-status-hint" data-i18n="audio.aiStatusDefault">配置音频服务商 API Key 后自动启用 AI 音效与 BGM</span>
+                  <span class="agent-muted" id="ai-audio-status-hint" data-i18n="audio.aiStatusDefault">连接音频服务后，即可用文字生成专属音效与背景音乐</span>
                 </div>
                 <div class="studio3d-task-strip hidden" id="ai-audio-task-strip" role="region" aria-label="后台音频生成任务队列" data-i18n-aria-label="audio.aiTaskStripAria"></div>
                 <div class="tts-preview-box hidden" id="ai-audio-preview-box">
@@ -1039,7 +1045,7 @@
             <div class="tts-studio-section hidden" id="assets-tts-section">
               <div class="tts-unconfigured-banner hidden" id="tts-unconfigured-banner">
                 <span class="agent-muted" data-i18n="audio.ttsUnconfigured">先连接一个支持配音的服务商</span>
-                <button class="primary-btn" id="btn-tts-open-speech-settings" type="button" data-i18n="audio.ttsConnectBtn">去设置连接服务商</button>
+                <button class="audio-subtle-btn" id="btn-tts-open-speech-settings" type="button" data-i18n="audio.ttsConnectBtn">去设置连接服务商</button>
               </div>
               <div class="audio-dock-panel" id="tts-controls-box">
                 <textarea
@@ -1103,7 +1109,7 @@
         <aside class="vfx-shelf" id="vfx-shelf" aria-label="项目特效" data-i18n-aria-label="vfx.shelfAria">
           <div class="vfx-shelf-head">
             <span class="vfx-shelf-title"><span data-i18n="vfx.shelfTitle">项目特效</span> <span class="vfx-shelf-count" id="vfx-shelf-count"></span></span>
-            <button class="vfx-shelf-refresh" id="btn-vfx-refresh" type="button" title="重新扫描项目特效配方" aria-label="刷新特效列表" data-i18n-title="vfx.refreshTitle" data-i18n-aria-label="vfx.refreshAria">
+            <button class="vfx-shelf-refresh" id="btn-vfx-refresh" type="button" title="重新扫描项目特效" aria-label="刷新特效列表" data-i18n-title="vfx.refreshTitle" data-i18n-aria-label="vfx.refreshAria">
               <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M12.5 8a4.5 4.5 0 1 1-1.2-3.1" />
                 <path d="M12.8 2.8v2.5h-2.5" />
@@ -1111,28 +1117,34 @@
             </button>
           </div>
           <div class="vfx-shelf-list" id="vfx-shelf-list">
-            <div class="vfx-shelf-empty" data-i18n="vfx.shelfEmpty">打开项目后可查看特效</div>
+            <div class="vfx-shelf-empty" data-i18n="vfx.shelfEmpty">打开项目后查看特效</div>
           </div>
         </aside>
 
         <section class="vfx-stage-pane" id="vfx-stage-pane">
-          <div class="vfx-stage-head">
+          <div class="vfx-stage-head hidden" id="vfx-stage-head">
             <div class="vfx-stage-info">
-              <strong class="vfx-stage-title" id="vfx-stage-title" data-i18n="vfx.stageTitle">特效实时预览</strong>
-              <span class="vfx-stage-meta" id="vfx-stage-meta" data-i18n="vfx.stageMetaDefault">选择一个特效</span>
+              <strong class="vfx-stage-title" id="vfx-stage-title" data-i18n="vfx.stageTitle">特效预览</strong>
+              <span class="vfx-stage-meta" id="vfx-stage-meta" data-i18n="vfx.stageMetaDefault">暂无项目特效</span>
             </div>
             <div class="vfx-stage-actions">
               <button class="vfx-quiet-btn" id="btn-vfx-bg-toggle" type="button" aria-pressed="false" aria-label="切换为夜间背景" data-i18n="vfx.bgDaylight" data-i18n-aria-label="vfx.bgToggleToNightAria" disabled>日间背景</button>
               <button class="vfx-quiet-btn" id="btn-vfx-play" type="button" aria-label="播放特效" data-i18n="vfx.playBtn" data-i18n-aria-label="vfx.playBtn" disabled>播放特效</button>
-              <button class="vfx-primary-btn" id="btn-vfx-adopt" type="button" aria-label="用于当前游戏" data-i18n="vfx.adoptBtn" data-i18n-aria-label="vfx.adoptBtn" disabled>用于当前游戏</button>
+              <button class="vfx-primary-btn" id="btn-vfx-adopt" type="button" aria-label="用到游戏里" data-i18n="vfx.adoptBtn" data-i18n-aria-label="vfx.adoptBtn" disabled>用到游戏里</button>
             </div>
           </div>
 
           <div class="vfx-viewport-wrap" id="vfx-viewport-wrap" data-surface-mode="daylight">
             <canvas class="vfx-preview-canvas hidden" id="vfx-preview-canvas" width="640" height="360" aria-label="特效实时预览画布" data-i18n-aria-label="vfx.canvasAria"></canvas>
             <div class="vfx-viewport-empty" id="vfx-viewport-empty">
+              <div class="vfx-empty-emblem" aria-hidden="true">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="m12 3 1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8L12 3Z" />
+                </svg>
+              </div>
               <strong id="vfx-empty-title" data-i18n="vfx.emptyTitle">特效预览</strong>
-              <span id="vfx-empty-sub" data-i18n="vfx.emptySub">选择一个特效，再点击播放</span>
+              <span id="vfx-empty-sub" data-i18n="vfx.emptySub">项目生成的粒子与光效会自动出现在这里，供实时预览与复用</span>
+              <button class="vfx-primary-btn vfx-empty-cta hidden" id="btn-vfx-empty-describe" type="button" data-i18n="vfx.emptyCta">去对话描述想要的特效</button>
             </div>
             <div class="vfx-stage-status-pill hidden" id="vfx-stage-status" role="status" aria-live="polite"></div>
           </div>

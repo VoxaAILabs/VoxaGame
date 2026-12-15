@@ -483,6 +483,7 @@ export function createUiSkinWorkshopController(
   ): void {
     syncSessionBoundary(snap);
     container.innerHTML = "";
+    container.classList?.toggle("hidden", !snap);
     if (!snap) return;
 
     const disabled = isSkinActionDisabled(snap, actionsDisabled);

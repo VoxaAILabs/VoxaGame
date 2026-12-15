@@ -28,6 +28,7 @@ const staticFiles = [
   "workshop/vfx-workshop.css",
   "workshop/ui-skin-workshop.css",
   "workshop/visual-assets-craft.css",
+  "workshop/assets-workshop-craft.css",
   "live-growth/live-growth.css",
   "styles/blank-stage-craft.css",
   "styles/app-updater.css",

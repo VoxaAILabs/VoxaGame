@@ -94,6 +94,7 @@ export interface VfxPreviewStageOptions {
   readonly onPauseSiblingStudios: () => void;
   readonly onResumeSiblingStudios: () => void;
   readonly onInsertComposerDraft: (instruction: string, dedupeToken?: string | null) => void;
+  readonly onFocusComposer?: () => void;
   readonly showToast: (message: string, durationMs?: number) => void;
   readonly loadBundle?: (options?: LoadVfxWebGlBundleOptions) => Promise<VfxWebGlBundleApi | null>;
   readonly requestAnimationFrameFn?: (cb: FrameRequestCallback) => number;
@@ -321,8 +322,8 @@ export function parseAndValidateVfxRecipeFile(params: {
 
 export function buildVfxComposerDraftPrompt(item: ValidatedVfxRecipeEntry): string {
   return tr(
-    `请将已验证的特效配方 ${item.relPath}接入当前游戏的对应触发时机。`,
-    `Wire the validated VFX recipe ${item.relPath} into the matching gameplay trigger.`,
+    `请将已验证的特效 ${item.relPath} 接入当前游戏的对应触发时机。`,
+    `Wire the validated VFX ${item.relPath} into the matching gameplay trigger.`,
   );
 }
 
@@ -429,11 +430,13 @@ export function createVfxPreviewStageController(
   const getShelfCount = () => document.getElementById("vfx-shelf-count");
   const getTitleEl = () => document.getElementById("vfx-stage-title");
   const getMetaEl = () => document.getElementById("vfx-stage-meta");
+  const getStageHeadEl = () => document.getElementById("vfx-stage-head");
   const getViewportWrap = () => document.getElementById("vfx-viewport-wrap");
   const getCanvas = () => document.getElementById("vfx-preview-canvas") as HTMLCanvasElement | null;
   const getEmptyEl = () => document.getElementById("vfx-viewport-empty");
   const getEmptyTitleEl = () => document.getElementById("vfx-empty-title");
   const getEmptySubEl = () => document.getElementById("vfx-empty-sub");
+  const getEmptyCtaBtn = () => document.getElementById("btn-vfx-empty-describe") as HTMLButtonElement | null;
   const getStatusPillEl = () => document.getElementById("vfx-stage-status");
   const getBgToggleBtn = () => document.getElementById("btn-vfx-bg-toggle") as HTMLButtonElement | null;
   const getPlayBtn = () => document.getElementById("btn-vfx-play") as HTMLButtonElement | null;
@@ -529,13 +532,15 @@ export function createVfxPreviewStageController(
     }
   }
 
-  function showViewportOverlay(title: string, sub: string): void {
+  function showViewportOverlay(title: string, sub: string, showDescribeCta = false): void {
     const emptyEl = getEmptyEl();
     const titleEl = getEmptyTitleEl();
     const subEl = getEmptySubEl();
+    const ctaBtn = getEmptyCtaBtn();
     const canvas = getCanvas();
     if (titleEl) titleEl.textContent = title;
     if (subEl) subEl.textContent = sub;
+    ctaBtn?.classList.toggle("hidden", !showDescribeCta);
     emptyEl?.classList.remove("hidden");
     canvas?.classList.add("hidden");
   }
@@ -575,18 +580,21 @@ export function createVfxPreviewStageController(
       adoptBtn.disabled = !validSelected;
     }
 
+    const stageHead = getStageHeadEl();
+    stageHead?.classList.toggle("hidden", !selected);
+
     const titleEl = getTitleEl();
     const metaEl = getMetaEl();
     if (!selected) {
-      if (titleEl) titleEl.textContent = tr("特效实时预览", "Live VFX Preview");
+      if (titleEl) titleEl.textContent = tr("特效预览", "VFX Preview");
       if (metaEl) {
         metaEl.textContent = snap
-          ? tr("选择一个特效", "Select a VFX recipe")
-          : tr("打开项目后可查看特效", "Open a project to view VFX");
+          ? tr("暂无项目特效", "No project VFX yet")
+          : tr("打开项目后查看特效", "Open a project to view VFX");
       }
     } else if (!selected.valid) {
       if (titleEl) titleEl.textContent = selected.displayName;
-      if (metaEl) metaEl.textContent = tr(`配方未就绪 · ${selected.relPath}`, `Recipe not ready · ${selected.relPath}`);
+      if (metaEl) metaEl.textContent = tr(`特效未就绪 · ${selected.relPath}`, `Effect not ready · ${selected.relPath}`);
     } else {
       if (titleEl) titleEl.textContent = selected.displayName;
       const warnSuffix = selected.warnings.length > 0
@@ -617,8 +625,8 @@ export function createVfxPreviewStageController(
       const empty = document.createElement("div");
       empty.className = "vfx-shelf-empty";
       empty.textContent = snap
-        ? tr("这个项目还没有特效。可以在对话里描述你想要的效果。", "No VFX recipes in this project yet. Describe the effect you want in chat.")
-        : tr("打开项目后可查看特效", "Open a project to view VFX");
+        ? tr("暂无项目特效", "No project VFX yet")
+        : tr("打开项目后查看特效", "Open a project to view VFX");
       list.appendChild(empty);
       return;
     }
@@ -717,7 +725,7 @@ export function createVfxPreviewStageController(
       return null;
     }
     if (!bundle) {
-      showViewportOverlay(tr("3D 特效渲染引擎未就绪", "3D VFX Renderer Not Ready"), tr("未能加载轻量 Three.js 特效预览模块，请重试或刷新。", "Failed to load the lightweight Three.js VFX preview module. Retry or reload."));
+      showViewportOverlay(tr("特效预览组件未就绪", "VFX Preview Unavailable"), tr("未能加载特效预览组件，请重试或刷新。", "Failed to load the VFX preview module. Retry or reload."));
       setStatusPill(null);
       return null;
     }
@@ -732,7 +740,7 @@ export function createVfxPreviewStageController(
         powerPreference: "low-power",
       });
     } catch {
-      showViewportOverlay(tr("当前环境不支持 WebGL 特效预览", "WebGL VFX Preview Unsupported"), tr("请检查图形加速状态；你仍可将已验证配方直接带入对话使用。", "Check GPU acceleration; you can still send validated recipes to chat."));
+      showViewportOverlay(tr("当前环境暂不支持实时特效预览", "Live VFX Preview Unsupported"), tr("请检查图形加速状态；你仍可将已验证特效直接带入对话使用。", "Check graphics acceleration; you can still send verified effects to chat."));
       setStatusPill(null);
       return null;
     }
@@ -783,7 +791,7 @@ export function createVfxPreviewStageController(
       ringMat.dispose();
       renderer.dispose();
       releaseCanvas(renderer, canvas);
-      showViewportOverlay(tr("特效运行时初始化失败", "VFX Runtime Init Failed"), tr("无法初始化声明式特效管理器，请刷新重试。", "Could not initialize the declarative VFX manager. Reload and try again."));
+      showViewportOverlay(tr("特效预览初始化失败", "VFX Preview Init Failed"), tr("无法初始化特效预览画面，请刷新重试。", "Could not initialize the VFX preview stage. Reload and try again."));
       setStatusPill(null);
       return null;
     }
@@ -792,7 +800,7 @@ export function createVfxPreviewStageController(
       ev.preventDefault?.();
       contextLostNotice = true;
       teardownGpuRuntime();
-      showViewportOverlay(tr("图形上下文已释放", "Graphics Context Released"), tr("WebGL 上下文暂时中断，点击「播放特效」可重新初始化预览。", "WebGL context was interrupted. Click Play VFX to reinitialize."));
+      showViewportOverlay(tr("预览画面已重置", "Preview Reset"), tr("图形环境暂时中断，点击「播放特效」可重新初始化预览。", "Graphics session was interrupted. Click Play VFX to reinitialize."));
       setStatusPill(null);
       syncToolbarAndActions();
     };
@@ -836,18 +844,20 @@ export function createVfxPreviewStageController(
     const selected = getSelectedItem();
     if (!selected) {
       teardownGpuRuntime();
+      const hasSnap = Boolean(options.getSnapshot());
       showViewportOverlay(
-        tr("特效预览", "VFX Preview"),
-        options.getSnapshot()
-          ? tr("这个项目还没有可预览的特效", "No previewable VFX recipes in this project yet")
-          : tr("打开项目后可查看特效", "Open a project to view VFX"),
+        hasSnap ? tr("还没有特效素材", "No VFX yet") : tr("特效预览", "VFX Preview"),
+        hasSnap
+          ? tr("项目生成的粒子与光效会自动出现在这里，供实时预览与复用。", "Particle and shader effects created for this project appear here for live preview.")
+          : tr("打开项目后查看特效", "Open a project to view VFX"),
+        hasSnap,
       );
       setStatusPill(null);
       return;
     }
     if (!selected.valid) {
       teardownGpuRuntime();
-      showViewportOverlay(tr("配方未就绪 · 无法预览", "Recipe Not Ready · Cannot Preview"), selected.errors.join(tr("；", "; ")));
+      showViewportOverlay(tr("特效未就绪 · 无法预览", "VFX Not Ready · Cannot Preview"), selected.errors.join(tr("；", "; ")), false);
       setStatusPill(null);
       return;
     }
@@ -912,7 +922,7 @@ export function createVfxPreviewStageController(
       teardownGpuRuntime();
       showViewportOverlay(
         tr("特效播放受阻", "VFX Playback Blocked"),
-        err instanceof Error ? err.message : tr("无法实例化该声明式特效", "Could not instantiate this declarative VFX recipe"),
+        err instanceof Error ? err.message : tr("无法播放该特效", "Could not play this visual effect"),
       );
       setStatusPill(null);
       syncToolbarAndActions();
@@ -1114,6 +1124,17 @@ export function createVfxPreviewStageController(
     }
   }
 
+  const SIBLING_SECTION_IDS = [
+    "assets-visual-section",
+    "assets-visual-utility-stack",
+    "assets-art-bible-section",
+    "assets-ui-skin-section",
+    "studio3d-shell",
+    "assets-audio-studio",
+    "workspace-media-section",
+    "assets-img-cap-badge",
+  ] as const;
+
   function applyPillSelectionVisuals(): void {
     const viewAssets = getViewAssets();
     const shell = getShellEl();
@@ -1126,10 +1147,15 @@ export function createVfxPreviewStageController(
       vfxPill.classList.toggle("active", panelOpen);
       vfxPill.setAttribute("aria-selected", String(panelOpen));
     }
-    if (panelOpen && pillsWrap) {
-      for (const btn of pillsWrap.querySelectorAll<HTMLButtonElement>("[data-assets-cat]")) {
-        btn.classList.remove("active");
-        btn.setAttribute("aria-selected", "false");
+    if (panelOpen) {
+      for (const siblingId of SIBLING_SECTION_IDS) {
+        document.getElementById(siblingId)?.classList.add("hidden");
+      }
+      if (pillsWrap) {
+        for (const btn of pillsWrap.querySelectorAll<HTMLButtonElement>("[data-assets-cat]")) {
+          btn.classList.remove("active");
+          btn.setAttribute("aria-selected", "false");
+        }
       }
     }
   }
@@ -1232,6 +1258,13 @@ export function createVfxPreviewStageController(
     }, listenerOptions);
     getAdoptBtn()?.addEventListener("click", () => {
       void adoptOrDraftSelected();
+    }, listenerOptions);
+    getEmptyCtaBtn()?.addEventListener("click", () => {
+      if (options.onFocusComposer) {
+        options.onFocusComposer();
+      } else {
+        options.onInsertComposerDraft("", null);
+      }
     }, listenerOptions);
   }
 

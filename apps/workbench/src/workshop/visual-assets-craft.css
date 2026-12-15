@@ -966,8 +966,28 @@
 }
 
 [data-theme="light"] .vg-chip.active {
-  background: #161618;
-  color: #ffffff;
+  background: rgba(15, 20, 28, 0.11);
+  color: #161618;
+  box-shadow: inset 0 0 0 1px rgba(15, 20, 28, 0.16);
+  font-weight: 560;
+}
+
+.vg-btn-xs {
+  height: 25px;
+  padding: 0 10px;
+  font-size: 11.5px;
+  border-radius: 6px;
+}
+
+#assets-ui-skin-section.hidden,
+#assets-ui-skin-section:empty {
+  display: none;
+}
+
+#assets-art-bible-section.vg-utility-row:has(+ #assets-ui-skin-section.hidden),
+#assets-art-bible-section.vg-utility-row:has(+ #assets-ui-skin-section:empty) {
+  border-bottom: 0;
+  padding-bottom: 8px;
 }
 
 [data-theme="light"] .vg-input {

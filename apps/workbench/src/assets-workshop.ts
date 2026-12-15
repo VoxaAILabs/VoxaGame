@@ -20,6 +20,7 @@ import { createAudioWaveformStageController } from "./workshop/audio-waveform-st
 import { createLightboxAndArtBibleController } from "./workshop/lightbox-and-art-bible.js";
 import { createMediaTasksAndAiGenController } from "./workshop/media-tasks-and-ai-gen.js";
 import { createStudio3dStageController } from "./workshop/studio3d-stage.js";
+import { createStudio3dPopoverController } from "./workshop/workshop-popovers.js";
 import { createUiSkinWorkshopController } from "./ui-skin-workshop.js";
 import {
   renderImageEngineTrigger,
@@ -172,6 +173,23 @@ export function createAssetsWorkshop(context: AssetsWorkshopContext) {
     refreshWorkspaceMediaSection,
   });
 
+  const studio3dPopovers = createStudio3dPopoverController([
+    {
+      popoverId: "studio3d-ref-popover",
+      triggerId: "btn-ai-3d-ref-toggle",
+      onClose: () => mediaTasks.closeRefPicker(),
+    },
+    {
+      popoverId: "studio3d-params-popover",
+      triggerId: "btn-studio3d-params-toggle",
+    },
+    {
+      popoverId: "studio3d-import-popover",
+      triggerId: "btn-studio3d-import-local",
+      onOpen: () => dom.blenderInputPath.focus(),
+    },
+  ]);
+
   const mediaTasks = createMediaTasksAndAiGenController(context, localState, {
     loadModelIntoInlineViewport: (model) => studio3dStage.loadModelIntoInlineViewport(model),
     loadAudioIntoWaveformStage: (item, opts) => audioStage.loadAudioIntoWaveformStage(item, opts),
@@ -180,6 +198,7 @@ export function createAssetsWorkshop(context: AssetsWorkshopContext) {
     resetWorkspaceMedia,
     renderAssetsPanel,
     refreshWorkspaceMediaSection,
+    closeStudio3dPopovers: () => studio3dPopovers.close(),
   });
 
   const lightboxAndArtBible = createLightboxAndArtBibleController(context, localState, {
@@ -294,6 +313,17 @@ export function createAssetsWorkshop(context: AssetsWorkshopContext) {
       dom.ai3dCapBadge.classList.add("warn");
     }
 
+    const audioReady = Boolean(caps.sfxAvailable || caps.musicAvailable);
+    if (audioReady) {
+      dom.aiAudioCapBadge.textContent = tr("音频服务已连接", "Audio Connected");
+      dom.aiAudioCapBadge.classList.add("saved");
+      dom.aiAudioCapBadge.classList.remove("warn");
+    } else {
+      dom.aiAudioCapBadge.textContent = tr("配置音频服务", "Configure Audio");
+      dom.aiAudioCapBadge.classList.remove("saved");
+      dom.aiAudioCapBadge.classList.add("warn");
+    }
+
     const voxaPromoState = resolveStudio3dVoxaPromoState(caps);
     const voxaConfigured = voxaPromoState === "configured";
     const getById =
@@ -346,7 +376,7 @@ export function createAssetsWorkshop(context: AssetsWorkshopContext) {
     dom.assetsVisualSection.classList.toggle("hidden", !showVisual);
     dom.assetsVisualUtilityStack.classList.toggle("hidden", !showVisual);
     dom.assetsArtBibleSection.classList.toggle("hidden", !showVisual);
-    dom.assetsUiSkinSection.classList.toggle("hidden", !showVisual);
+    dom.assetsUiSkinSection.classList.toggle("hidden", !showVisual || !snap);
 
     const studio3dShell = document.getElementById("studio3d-shell");
     studio3dShell?.classList.toggle("hidden", !showModel3d);
@@ -354,11 +384,8 @@ export function createAssetsWorkshop(context: AssetsWorkshopContext) {
     studio3dStage.setInlineViewerPaused(!shouldRender3d);
     if (showModel3d) {
       studio3dStage.applyStudio3dDockMode();
-      const dockOptions = document.getElementById("studio3d-dock-options");
-      if (dockOptions instanceof HTMLDetailsElement && cat === "all") {
-        dockOptions.open = true;
-      }
     } else {
+      studio3dPopovers.close();
       dom.assets3dSection.classList.add("hidden");
       dom.assetsAi3dSection.classList.add("hidden");
     }
@@ -795,12 +822,12 @@ export function createAssetsWorkshop(context: AssetsWorkshopContext) {
         snap.needsRepair || shell.isSyncPendingSnapshot(snap) || stage.getAbState()?.active) {
       if (action === "adopt") {
         const reason = stage.getAbState()?.active
-          ? tr("请先退出版本对比，再采用贴图。", "Exit version comparison before adopting images.")
+          ? tr("请先退出版本对比，再采用图片。", "Exit version comparison before adopting images.")
           : shell.isSyncPendingSnapshot(snap)
             ? tr("当前项目工作区同步尚未完成，请先重新打开项目恢复同步。", "Workspace sync is still pending. Reopen the project to restore sync.")
             : shell.isAnyWriteRunning()
               ? tr("当前已有任务正在执行，请稍候再试。", "Another task is running. Please try again shortly.")
-              : tr("当前状态暂不支持采用贴图，请稍后重试。", "Cannot adopt image in current state. Try again shortly.");
+              : tr("当前状态暂不支持采用图片，请稍后重试。", "Cannot adopt image in current state. Try again shortly.");
         draft.error = reason;
         shell.showToast(reason, 4200);
         renderAssetsPanel();
@@ -812,7 +839,7 @@ export function createAssetsWorkshop(context: AssetsWorkshopContext) {
     const prompt = draft.prompt.trim();
     if (action === "adopt") {
       if (!candidate || candidate.casVersion !== snap.pointers.casVersion) {
-        const msg = tr("该候选贴图已过期或项目已更新到新版本，请点击「重新生成」。", "This candidate expired or the project moved to a newer version. Click Regenerate.");
+        const msg = tr("该候选图片已过期或项目已更新到新版本，请点击「重新生成」。", "This candidate expired or the project moved to a newer version. Click Regenerate.");
         draft.error = msg;
         shell.showToast(msg, 4200);
         renderAssetsPanel();
@@ -824,7 +851,7 @@ export function createAssetsWorkshop(context: AssetsWorkshopContext) {
         return;
       }
       if (!prompt) {
-        shell.showToast(tr("请先输入贴图描述", "Enter an image description first"));
+        shell.showToast(tr("请先输入图片描述", "Enter an image description first"));
         return;
       }
     }
@@ -839,13 +866,13 @@ export function createAssetsWorkshop(context: AssetsWorkshopContext) {
     turnState.isMutatingTurn = true;
     turnState.activeTurnToken = turnToken;
     turnState.activeTurnCancelledLocally = false;
-    turnState.activeTurnPhase = action === "adopt" ? tr("验证并采用贴图", "Verifying & adopting image") : tr("生成候选贴图", "Generating candidate image");
+    turnState.activeTurnPhase = action === "adopt" ? tr("验证并采用图片", "Verifying & adopting image") : tr("生成候选图片", "Generating candidate image");
     context.turns.beginTurnTimeline(
       action === "adopt"
-        ? tr("验证候选贴图", "Verifying candidate image")
+        ? tr("验证候选图片", "Verifying candidate image")
         : model
-          ? tr(`使用 ${model.displayName} 生成候选贴图`, `Generating candidate with ${model.displayName}`)
-          : tr("生成候选贴图", "Generating candidate image"),
+          ? tr(`使用 ${model.displayName} 生成候选图片`, `Generating candidate with ${model.displayName}`)
+          : tr("生成候选图片", "Generating candidate image"),
     );
     shell.updateStatusChrome();
     renderAssetsPanel();
@@ -878,14 +905,14 @@ export function createAssetsWorkshop(context: AssetsWorkshopContext) {
         delete draft.error;
         delete draft.candidate;
         if (res.workspaceSyncPending || shell.isSyncPendingSnapshot(latest)) {
-          shell.showToast(tr("贴图版本已保存，重新打开项目可恢复工作区同步。", "Image version saved. Reopen the project to restore workspace sync."));
+          shell.showToast(tr("图片版本已保存，重新打开项目可恢复工作区同步。", "Image version saved. Reopen the project to restore workspace sync."));
         } else if (latest?.pointers.previewRev === res.revision.revision) {
           context.revisions.renderVersionPopover();
           localState.openAssetGenSlotId = null;
           context.tuning.syncDraftFromSnapshot(context.tuning.getDirtyPatch());
           shell.setActiveTab("game");
           await context.preview.mountPreviewRevision({ projectSessionId: snap.projectSessionId, revision: res.revision.revision, captureFreeze: true });
-          if (isCurrent()) shell.showToast(tr(`已采用贴图（v${res.revision.revision}）`, `Adopted image (v${res.revision.revision})`));
+          if (isCurrent()) shell.showToast(tr(`已采用图片（v${res.revision.revision}）`, `Adopted image (v${res.revision.revision})`));
         }
       } else if (!turnState.activeTurnCancelledLocally) {
         const msg = res.workspaceConflict
@@ -935,7 +962,7 @@ export function createAssetsWorkshop(context: AssetsWorkshopContext) {
       projectState.snapshot?.projectSessionId === origSessionId;
     turnState.isMutatingTurn = true;
     turnState.activeTurnToken = turnToken;
-    turnState.activeTurnPhase = tr("采纳生成的贴图", "Adopting generated image");
+    turnState.activeTurnPhase = tr("采纳生成的图片", "Adopting generated image");
     shell.updateStatusChrome();
     try {
       const res = await desktop.adoptInlineGeneratedImage({
@@ -962,14 +989,14 @@ export function createAssetsWorkshop(context: AssetsWorkshopContext) {
           captureFreeze: true,
         });
         if (isCurrent()) {
-          shell.showToast(tr(`已将生成贴图采纳到槽位 ${slotId}（v${res.revision.revision}）`, `Adopted generated image into slot ${slotId} (v${res.revision.revision})`));
+          shell.showToast(tr(`已将生成图片采纳到槽位 ${slotId}（v${res.revision.revision}）`, `Adopted generated image into slot ${slotId} (v${res.revision.revision})`));
         }
       } else {
-        shell.showToast(tr(`贴图采纳失败：${res.errorMessage ?? "尺寸或校验未通过"}`, `Image adoption failed: ${res.errorMessage ?? "Dimensions or verification failed"}`));
+        shell.showToast(tr(`图片采纳失败：${res.errorMessage ?? "尺寸或校验未通过"}`, `Image adoption failed: ${res.errorMessage ?? "Dimensions or verification failed"}`));
       }
     } catch (err) {
       if (projectState.snapshot?.projectSessionId === origSessionId && !projectState.projectSwitching) {
-        shell.showToast(tr(`贴图采纳失败：${err instanceof Error ? err.message : String(err)}`, `Image adoption failed: ${err instanceof Error ? err.message : String(err)}`));
+        shell.showToast(tr(`图片采纳失败：${err instanceof Error ? err.message : String(err)}`, `Image adoption failed: ${err instanceof Error ? err.message : String(err)}`));
       }
     } finally {
       if (turnState.activeTurnToken === turnToken) {
@@ -1007,6 +1034,7 @@ export function createAssetsWorkshop(context: AssetsWorkshopContext) {
         btn.addEventListener("click", () => {
           const mode = btn.dataset.studio3dMode === "procedural" ? "procedural" : "ai";
           localState.studio3dMode = mode;
+          studio3dPopovers.close();
           studio3dStage.applyStudio3dDockMode();
         });
       }
@@ -1046,17 +1074,7 @@ export function createAssetsWorkshop(context: AssetsWorkshopContext) {
     document.getElementById("btn-studio3d-force-load-large")?.addEventListener("click", () => {
       void studio3dStage.forceLoadLargeGuardFile();
     });
-    const btnImportLocal3d = document.getElementById("btn-studio3d-import-local");
-    const studio3dAdvDetails = document.getElementById("studio3d-adv-details");
-    btnImportLocal3d?.addEventListener("click", () => {
-      if (studio3dAdvDetails instanceof HTMLDetailsElement) {
-        studio3dAdvDetails.open = !studio3dAdvDetails.open;
-        if (studio3dAdvDetails.open) {
-          studio3dAdvDetails.scrollIntoView({ behavior: "smooth", block: "nearest" });
-          dom.blenderInputPath.focus();
-        }
-      }
-    });
+    studio3dPopovers.bind();
     document.getElementById("btn-studio3d-spin")?.addEventListener("click", () => {
       studio3dStage.toggleInlineAutoSpin();
     });
@@ -1299,6 +1317,7 @@ export function createAssetsWorkshop(context: AssetsWorkshopContext) {
     const showModel3d =
       active &&
       (localState.assetsCategory === "model3d" || localState.assetsCategory === "all");
+    if (!showModel3d) studio3dPopovers.close();
     studio3dStage.setInlineViewerPaused(!showModel3d);
   }
 

@@ -1,0 +1,780 @@
+/* ============================================================================
+ * VoxaGame — Assets Workshop Unified Apple Craft Shell & Audio Studio (Item 280)
+ * Zero Bottom Clipping · Unified 244px Left Shelf · Single Primary CTA ·
+ * Restrained Neutral Tonal Surfaces · Dark Default + High-Contrast Light Parity
+ * ============================================================================ */
+
+/* ---------- 1. Global Height Chain & Zero-Clipping Shell Discipline ---------- */
+#appWindow[data-surface="workspace"][data-active-tab="assets"] > #creator-workspace.workspace {
+  grid-template-rows: minmax(0, 1fr);
+  overflow: hidden;
+}
+
+#view-assets > .clean-panel .assets-subnav {
+  flex: 0 0 48px;
+}
+
+/* Unified 244px full-height shelf across 3D / Audio / VFX (zero horizontal tab jump) */
+.studio3d-shell,
+.audio-studio-shell,
+.vfx-workshop-shell {
+  flex: 1 1 0;
+  min-height: 0;
+  height: auto;
+  width: 100%;
+  grid-template-columns: 244px minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  gap: 0;
+  padding: 0;
+  overflow: hidden;
+}
+
+/* Preserve clean scrollable heights in Developer Mode "All Assets" view */
+#view-assets > .clean-panel:has(#assets-visual-section:not(.hidden)) .studio3d-shell,
+#view-assets > .clean-panel:has(#assets-visual-section:not(.hidden)) .audio-studio-shell {
+  flex: 0 0 auto;
+  height: 620px;
+  border: 1px solid var(--pm-line);
+  border-radius: 12px;
+}
+
+.studio3d-shelf,
+.audio-studio-shelf,
+.vfx-shelf {
+  min-height: 0;
+  height: 100%;
+  overflow: hidden;
+  border-radius: 0;
+  border-right: 1px solid var(--pm-line, rgba(255, 255, 255, 0.08));
+  background: var(--pm-pane, #111318);
+  padding: 14px 12px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.studio3d-shelf-head,
+.audio-studio-shelf-head,
+.vfx-shelf-head {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 0 4px 4px;
+}
+
+.studio3d-shelf-title,
+.audio-studio-shelf-title,
+.vfx-shelf-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--pm-text-2, rgba(255, 255, 255, 0.62));
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+#studio3d-shelf-count,
+#audio-studio-shelf-count,
+#vfx-shelf-count {
+  font-variant-numeric: tabular-nums;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--pm-text-3, rgba(255, 255, 255, 0.36));
+}
+
+.studio3d-shelf-list,
+.audio-studio-shelf-list,
+.vfx-shelf-list {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-right: 2px;
+}
+
+.studio3d-shelf-empty,
+.audio-studio-shelf-empty,
+.vfx-shelf-empty {
+  padding: 14px 6px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--pm-text-3, rgba(255, 255, 255, 0.42));
+}
+
+.studio3d-shelf-foot,
+.audio-studio-shelf-foot {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 10px;
+  border-top: 1px solid var(--pm-line, rgba(255, 255, 255, 0.08));
+}
+
+.studio3d-shelf-new,
+.audio-studio-shelf-new {
+  width: 100%;
+  height: 32px;
+  padding: 0 10px;
+  justify-content: center;
+  border-radius: 8px;
+  border: 1px dashed rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.025);
+  color: rgba(255, 255, 255, 0.88);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.studio3d-shelf-new:hover,
+.audio-studio-shelf-new:hover {
+  border-color: rgba(255, 255, 255, 0.28);
+  background: rgba(255, 255, 255, 0.065);
+  color: #ffffff;
+}
+
+.studio3d-shelf-secondary {
+  width: 100%;
+  height: 28px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.56);
+  font-size: 12px;
+  font-weight: 480;
+  cursor: pointer;
+  transition: background 140ms ease, color 140ms ease;
+}
+
+.studio3d-shelf-secondary:hover,
+.studio3d-shelf-secondary[aria-expanded="true"] {
+  background: rgba(255, 255, 255, 0.06);
+  color: rgba(255, 255, 255, 0.92);
+}
+
+@media (max-width: 1080px) {
+  .studio3d-shell,
+  .audio-studio-shell,
+  .vfx-workshop-shell {
+    grid-template-columns: 208px minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 820px) {
+  .studio3d-shell,
+  .audio-studio-shell,
+  .vfx-workshop-shell {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(140px, 30%) minmax(0, 1fr);
+    height: auto;
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  .studio3d-shelf,
+  .audio-studio-shelf,
+  .vfx-shelf {
+    border-right: 0;
+    border-bottom: 1px solid var(--pm-line, rgba(255, 255, 255, 0.08));
+  }
+}
+
+/* ---------- 2. Shared Capability Status Capsule (Replaces Unstyled Native Button) ---------- */
+.cap-status-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.07);
+  color: rgba(244, 244, 245, 0.84);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 140ms ease, color 140ms ease;
+}
+
+.cap-status-badge::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.34);
+  flex-shrink: 0;
+}
+
+.cap-status-badge.saved::before {
+  background: #34d399;
+}
+
+.cap-status-badge.warn::before {
+  background: rgba(251, 191, 36, 0.84);
+}
+
+.cap-status-badge:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.13);
+  color: #ffffff;
+}
+
+.cap-status-badge:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* Softened Secondary CTA State (Single Primary CTA per Screen Rule) */
+.studio3d-omni-dock .primary-btn.is-secondary-cta,
+.audio-studio-dock .primary-btn.is-secondary-cta {
+  background: rgba(255, 255, 255, 0.13);
+  color: rgba(255, 255, 255, 0.94);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.16);
+}
+
+.studio3d-omni-dock .primary-btn.is-secondary-cta:hover:not(:disabled),
+.audio-studio-dock .primary-btn.is-secondary-cta:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.20);
+  color: #ffffff;
+}
+
+/* ---------- 3. Audio Studio Apple Craft Refinement ---------- */
+.audio-studio-stage {
+  background: #0c0d10;
+}
+
+.audio-studio-stage-head {
+  min-height: 52px;
+  padding: 10px 20px;
+  background: rgba(16, 18, 23, 0.80);
+  backdrop-filter: blur(18px);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.audio-studio-stage-head.hidden {
+  display: none;
+}
+
+.audio-studio-stage-info {
+  gap: 2px;
+}
+
+#audio-stage-title {
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+}
+
+#btn-audio-stage-to-chat {
+  height: 30px;
+  padding: 0 14px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.audio-waveform-stage {
+  flex: 1 1 0;
+  min-height: 150px;
+  padding: 16px 24px;
+  gap: 14px;
+}
+
+.audio-empty-emblem {
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.045);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: rgba(255, 255, 255, 0.56);
+  margin-bottom: 4px;
+}
+
+.audio-waveform-empty {
+  gap: 8px;
+  max-width: 480px;
+}
+
+.audio-waveform-empty strong {
+  font-size: 14px;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.92);
+}
+
+.audio-waveform-empty .agent-muted {
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: rgba(255, 255, 255, 0.44);
+}
+
+.audio-waveform-controls {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+}
+
+.audio-waveform-controls.hidden {
+  display: none;
+}
+
+/* Neutral elevated play button — never fights with single white primary CTA */
+#btn-audio-wave-play,
+.audio-wave-play-btn {
+  width: 34px;
+  height: 34px;
+  border-radius: 999px;
+  border: 0;
+  background: rgba(255, 255, 255, 0.14);
+  color: #ffffff;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.14);
+}
+
+#btn-audio-wave-play:hover:not(:disabled),
+.audio-wave-play-btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.22);
+  color: #ffffff;
+  transform: scale(1.03);
+}
+
+/* Uniform 28px neutral tonal Loop & Regenerate buttons */
+#btn-audio-wave-loop,
+.audio-wave-loop-btn {
+  height: 28px;
+  padding: 0 11px;
+  border-radius: 7px;
+  border: 0;
+  background: rgba(255, 255, 255, 0.08);
+  color: rgba(255, 255, 255, 0.88);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+#btn-audio-wave-loop:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.14);
+  color: #ffffff;
+}
+
+#btn-audio-wave-loop.active,
+#btn-audio-wave-loop[aria-pressed="true"] {
+  background: rgba(255, 255, 255, 0.16);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.20);
+  color: #ffffff;
+}
+
+/* Single-Surface Sleek Audio Dock */
+.audio-studio-dock {
+  margin: 0 18px 14px;
+  padding: 10px 12px 11px;
+  border-radius: 14px;
+  border: 0;
+  background: rgba(24, 26, 32, 0.94);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.11), 0 10px 28px rgba(0, 0, 0, 0.30);
+  gap: 8px;
+  max-height: min(50%, 340px);
+  overflow-y: auto;
+  flex-shrink: 0;
+}
+
+/* Strip legacy nested borders & wasteful 14px top margins inside dock */
+.audio-studio-dock .sfx-studio-section,
+.audio-studio-dock .tts-studio-section {
+  border-top: 0;
+  margin-top: 0;
+  padding-top: 0;
+}
+
+.audio-studio-dock .audio-dock-panel {
+  gap: 8px;
+}
+
+.audio-studio-dock-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.audio-studio-dock .audio-studio-subtabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  margin-bottom: 0;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.055);
+}
+
+.audio-studio-dock .audio-studio-subtabs .filter-pill {
+  height: 25px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.62);
+  font-size: 12px;
+  font-weight: 500;
+  box-shadow: none;
+}
+
+.audio-studio-dock .audio-studio-subtabs .filter-pill:hover {
+  color: rgba(255, 255, 255, 0.90);
+}
+
+.audio-studio-dock .audio-studio-subtabs .filter-pill.active {
+  background: rgba(255, 255, 255, 0.15);
+  color: #ffffff;
+  font-weight: 560;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.14);
+}
+
+/* Neutral tonal SFX / Low-Poly preset chips */
+.audio-studio-dock .sfx-preset-chips {
+  gap: 5px;
+}
+
+.audio-studio-dock .sfx-preset-chip,
+.studio3d-omni-dock .sfx-preset-chip {
+  height: 26px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.05);
+  color: rgba(244, 244, 245, 0.70);
+  font-size: 11.5px;
+  font-weight: 500;
+}
+
+.audio-studio-dock .sfx-preset-chip:hover,
+.studio3d-omni-dock .sfx-preset-chip:hover {
+  background: rgba(255, 255, 255, 0.10);
+  color: rgba(255, 255, 255, 0.94);
+}
+
+.audio-studio-dock .sfx-preset-chip.active,
+.studio3d-omni-dock .sfx-preset-chip.active {
+  background: rgba(255, 255, 255, 0.16);
+  color: #ffffff;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.20);
+  font-weight: 560;
+}
+
+.audio-studio-dock .tts-actions-row {
+  padding-top: 7px;
+  border-top: 1px solid rgba(255, 255, 255, 0.075);
+  gap: 8px;
+}
+
+.audio-studio-dock .tts-actions-row .agent-muted {
+  font-size: 11.5px;
+  color: rgba(255, 255, 255, 0.48);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1 1 160px;
+}
+
+.audio-studio-dock .tts-btn-group {
+  flex-shrink: 0;
+}
+
+.audio-studio-dock .tts-btn-group .outline-btn,
+.audio-studio-dock .tts-btn-group .primary-btn,
+.audio-studio-dock #btn-ai-audio-generate {
+  height: 30px;
+  padding: 0 13px;
+  border-radius: 8px;
+  font-size: 12px;
+}
+
+/* Compact AI Voiceover (TTS) — 3-col single row fits 1280x760 with ZERO scroll clipping */
+#assets-tts-section .tts-unconfigured-banner {
+  padding: 7px 10px;
+  margin-bottom: 8px;
+  border: 0;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.045);
+  gap: 8px;
+}
+
+#assets-tts-section .tts-unconfigured-banner .audio-subtle-btn {
+  height: 26px;
+  padding: 0 11px;
+  border: 0;
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.12);
+  color: #ffffff;
+  font-size: 11.5px;
+  font-weight: 540;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 140ms ease;
+}
+
+#assets-tts-section .tts-unconfigured-banner .audio-subtle-btn:hover {
+  background: rgba(255, 255, 255, 0.18);
+}
+
+#assets-tts-section .tts-script-input {
+  min-height: 44px;
+  max-height: 76px;
+  padding: 6px 10px;
+  font-size: 12.5px;
+  line-height: 1.45;
+  resize: none;
+  border-radius: 8px;
+}
+
+#assets-tts-section .tts-grid {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+#assets-tts-section .tts-grid .field-label {
+  gap: 3px;
+  min-width: 0;
+}
+
+#assets-tts-section .tts-grid .field-label > span {
+  font-size: 11px;
+  color: rgba(255, 255, 255, 0.54);
+}
+
+#assets-tts-section .tts-grid .text-field {
+  height: 30px;
+  font-size: 12px;
+  padding: 0 8px;
+}
+
+#assets-tts-section .tts-actions-row {
+  flex-wrap: nowrap;
+}
+
+#assets-tts-section .audio-tts-status-left {
+  flex: 1 1 0;
+  min-width: 0;
+  flex-wrap: nowrap;
+  overflow: hidden;
+}
+
+#assets-tts-section #tts-cap-badge {
+  flex-shrink: 0;
+}
+
+#assets-tts-section #tts-status-hint {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* AI SFX/BGM & Built-in SFX compact details inside dock */
+.audio-studio-dock .adv-details {
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 0;
+  background: rgba(255, 255, 255, 0.04);
+}
+
+@media (max-width: 720px) {
+  #assets-tts-section .tts-grid {
+    grid-template-columns: 1fr;
+  }
+
+  #assets-tts-section .tts-actions-row {
+    flex-wrap: wrap;
+  }
+}
+
+/* ---------- 4. Light Theme Parity (WCAG AA >= 4.5:1) ---------- */
+[data-theme="light"] .studio3d-shelf-new,
+[data-theme="light"] .audio-studio-shelf-new {
+  border-color: rgba(15, 23, 42, 0.18);
+  background: rgba(15, 23, 42, 0.025);
+  color: #161618;
+}
+
+[data-theme="light"] .studio3d-shelf-new:hover,
+[data-theme="light"] .audio-studio-shelf-new:hover {
+  border-color: rgba(15, 23, 42, 0.30);
+  background: rgba(15, 23, 42, 0.06);
+  color: #09090b;
+}
+
+[data-theme="light"] .studio3d-shelf-secondary {
+  color: rgba(22, 22, 24, 0.62);
+}
+
+[data-theme="light"] .studio3d-shelf-secondary:hover,
+[data-theme="light"] .studio3d-shelf-secondary[aria-expanded="true"] {
+  background: rgba(15, 23, 42, 0.06);
+  color: #161618;
+}
+
+[data-theme="light"] .cap-status-badge {
+  background: rgba(15, 23, 42, 0.065);
+  color: #1e293b;
+}
+
+[data-theme="light"] .cap-status-badge::before {
+  background: rgba(15, 23, 42, 0.32);
+}
+
+[data-theme="light"] .cap-status-badge.saved::before {
+  background: #10b981;
+}
+
+[data-theme="light"] .cap-status-badge.warn::before {
+  background: #d97706;
+}
+
+[data-theme="light"] .cap-status-badge:hover:not(:disabled) {
+  background: rgba(15, 23, 42, 0.12);
+  color: #0f172a;
+}
+
+[data-theme="light"] .studio3d-omni-dock .primary-btn.is-secondary-cta,
+[data-theme="light"] .audio-studio-dock .primary-btn.is-secondary-cta {
+  background: rgba(15, 23, 42, 0.09);
+  color: #161618;
+  box-shadow: inset 0 0 0 1px rgba(15, 23, 42, 0.14);
+}
+
+[data-theme="light"] .studio3d-omni-dock .primary-btn.is-secondary-cta:hover:not(:disabled),
+[data-theme="light"] .audio-studio-dock .primary-btn.is-secondary-cta:hover:not(:disabled) {
+  background: rgba(15, 23, 42, 0.15);
+  color: #09090b;
+}
+
+[data-theme="light"] .audio-studio-stage {
+  background: #f6f7f9;
+}
+
+[data-theme="light"] .audio-studio-stage-head {
+  background: rgba(255, 255, 255, 0.88);
+  border-bottom-color: rgba(15, 23, 42, 0.08);
+}
+
+[data-theme="light"] .audio-empty-emblem {
+  background: rgba(15, 23, 42, 0.05);
+  box-shadow: inset 0 0 0 1px rgba(15, 23, 42, 0.08);
+  color: rgba(15, 23, 42, 0.54);
+}
+
+[data-theme="light"] .audio-waveform-empty strong {
+  color: #161618;
+}
+
+[data-theme="light"] .audio-waveform-empty .agent-muted {
+  color: rgba(22, 22, 24, 0.56);
+}
+
+[data-theme="light"] #btn-audio-wave-play,
+[data-theme="light"] .audio-wave-play-btn {
+  background: rgba(15, 23, 42, 0.10);
+  color: #161618;
+  box-shadow: inset 0 0 0 1px rgba(15, 23, 42, 0.12);
+}
+
+[data-theme="light"] #btn-audio-wave-play:hover:not(:disabled),
+[data-theme="light"] .audio-wave-play-btn:hover:not(:disabled) {
+  background: rgba(15, 23, 42, 0.16);
+  color: #09090b;
+}
+
+[data-theme="light"] #btn-audio-wave-loop,
+[data-theme="light"] .audio-wave-loop-btn {
+  background: rgba(15, 23, 42, 0.07);
+  color: rgba(15, 23, 42, 0.84);
+}
+
+[data-theme="light"] #btn-audio-wave-loop:hover:not(:disabled) {
+  background: rgba(15, 23, 42, 0.13);
+  color: #0f172a;
+}
+
+[data-theme="light"] #btn-audio-wave-loop.active,
+[data-theme="light"] #btn-audio-wave-loop[aria-pressed="true"] {
+  background: rgba(15, 23, 42, 0.13);
+  box-shadow: inset 0 0 0 1px rgba(15, 23, 42, 0.18);
+  color: #0f172a;
+}
+
+[data-theme="light"] .audio-studio-dock {
+  background: rgba(255, 255, 255, 0.96);
+  box-shadow: inset 0 0 0 1px rgba(15, 23, 42, 0.10), 0 8px 24px rgba(15, 23, 42, 0.07);
+  color: #161618;
+}
+
+[data-theme="light"] .audio-studio-dock .audio-studio-subtabs {
+  background: rgba(15, 23, 42, 0.06);
+}
+
+[data-theme="light"] .audio-studio-dock .audio-studio-subtabs .filter-pill {
+  color: rgba(22, 22, 24, 0.62);
+}
+
+[data-theme="light"] .audio-studio-dock .audio-studio-subtabs .filter-pill:hover {
+  color: #161618;
+}
+
+[data-theme="light"] .audio-studio-dock .audio-studio-subtabs .filter-pill.active {
+  background: #ffffff;
+  color: #161618;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.12), inset 0 0 0 1px rgba(15, 23, 42, 0.08);
+}
+
+[data-theme="light"] .audio-studio-dock .sfx-preset-chip,
+[data-theme="light"] .studio3d-omni-dock .sfx-preset-chip {
+  background: rgba(15, 23, 42, 0.055);
+  color: rgba(15, 23, 42, 0.72);
+}
+
+[data-theme="light"] .audio-studio-dock .sfx-preset-chip:hover,
+[data-theme="light"] .studio3d-omni-dock .sfx-preset-chip:hover {
+  background: rgba(15, 23, 42, 0.10);
+  color: #0f172a;
+}
+
+[data-theme="light"] .audio-studio-dock .sfx-preset-chip.active,
+[data-theme="light"] .studio3d-omni-dock .sfx-preset-chip.active {
+  background: rgba(15, 23, 42, 0.12);
+  color: #161618;
+  box-shadow: inset 0 0 0 1px rgba(15, 23, 42, 0.16);
+}
+
+[data-theme="light"] .audio-studio-dock .tts-actions-row {
+  border-top-color: rgba(15, 23, 42, 0.08);
+}
+
+[data-theme="light"] .audio-studio-dock .tts-actions-row .agent-muted,
+[data-theme="light"] #assets-tts-section .tts-grid .field-label > span {
+  color: rgba(22, 22, 24, 0.58);
+}
+
+[data-theme="light"] #assets-tts-section .tts-unconfigured-banner {
+  background: rgba(15, 23, 42, 0.045);
+}
+
+[data-theme="light"] #assets-tts-section .tts-unconfigured-banner .audio-subtle-btn {
+  background: rgba(15, 23, 42, 0.09);
+  color: #161618;
+}
+
+[data-theme="light"] #assets-tts-section .tts-unconfigured-banner .audio-subtle-btn:hover {
+  background: rgba(15, 23, 42, 0.15);
+}
+
+[data-theme="light"] .audio-studio-dock .adv-details {
+  background: rgba(15, 23, 42, 0.04);
+  color: #334155;
+}

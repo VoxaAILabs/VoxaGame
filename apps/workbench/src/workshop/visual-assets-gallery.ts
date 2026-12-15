@@ -235,7 +235,7 @@ function buildSlotRedrawDrawer(
   promptInput.type = "text";
   promptInput.value = draft.prompt;
   promptInput.disabled = actionsDisabled;
-  promptInput.setAttribute("aria-label", tr("描述候选贴图", "Describe candidate image"));
+  promptInput.setAttribute("aria-label", tr("描述候选图片", "Describe candidate image"));
   promptInput.placeholder =
     slot.kind === "poster"
       ? tr(
@@ -327,7 +327,7 @@ function buildSlotRedrawDrawer(
       ? tr("正在生成…", "Generating…")
       : candidate
         ? tr("重新生成", "Regenerate")
-        : tr("生成候选贴图", "Generate Candidate");
+        : tr("生成候选图片", "Generate Candidate");
   submitBtn.disabled = actionsDisabled;
   submitBtn.addEventListener("click", () => {
     draft.model = modelSelect.value;
@@ -344,13 +344,13 @@ function buildSlotRedrawDrawer(
     const thumb = document.createElement("button");
     thumb.type = "button";
     thumb.className = "slot-swatch";
-    thumb.title = tr("放大候选贴图", "Inspect candidate image");
+    thumb.title = tr("放大候选图片", "Inspect candidate image");
     const img = document.createElement("img");
     img.src = candidate.dataUrl;
-    img.alt = tr(`${slot.label}的候选贴图`, `Candidate image for ${slot.label}`);
+    img.alt = tr(`${slot.label}的候选图片`, `Candidate image for ${slot.label}`);
     thumb.appendChild(img);
     thumb.addEventListener("click", () =>
-      hooks.openAssetLightbox(tr("候选贴图", "Candidate Image"), slot.label, candidate.dataUrl),
+      hooks.openAssetLightbox(tr("候选图片", "Candidate Image"), slot.label, candidate.dataUrl),
     );
     const caption = document.createElement("div");
     caption.className = "agent-muted";
@@ -437,11 +437,11 @@ export function renderVisualAssetsStage(
     desc.className = "vg-empty-desc";
     desc.textContent = snap
       ? tr(
-          "让 AI 为你的游戏生成开始界面海报与贴图，或直接上传本地图片替换。",
+          "让 AI 为你的游戏生成开始界面海报与角色图片，或直接上传本地图片替换。",
           "Generate a title poster and artwork with AI, or upload your own images to use in this game.",
         )
       : tr(
-          "支持 AI 生成海报与贴图、上传本地图片替换，并随时放大预览。",
+          "支持 AI 生成海报与图片、上传本地图片替换，并随时放大预览。",
           "Generate posters and sprites with AI, upload local artwork, and inspect at full size.",
         );
 
@@ -510,7 +510,7 @@ export function renderVisualAssetsStage(
     }
     hooks.insertInstructionIntoComposer(
       tr(
-        "请为当前游戏生成一张新的图片素材（例如场景海报、背景或角色贴图），并接入到游戏画面中。",
+        "请为当前游戏生成一张新的图片素材（例如场景海报、背景或角色图片），并接入到游戏画面中。",
         "Generate a new image asset for this game (such as a poster, backdrop, or character artwork) and wire it into the game.",
       ),
     );

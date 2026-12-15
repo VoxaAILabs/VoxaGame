@@ -316,7 +316,7 @@ export function bindWorkbenchDom() {
     aiAudioPreviewAudio: el<HTMLAudioElement>("ai-audio-preview-audio"),
     ai3dCapBadge: el<HTMLButtonElement>("ai-3d-cap-badge"),
     ai3dModelSelect: el<HTMLSelectElement>("ai-3d-model-select"),
-    ai3dPolySelect: el<HTMLSelectElement>("ai-3d-poly-select"),
+    ai3dPolySelect: document.getElementById("ai-3d-poly-select") as HTMLSelectElement | null,
     ai3dPbrCheck: el<HTMLInputElement>("ai-3d-pbr-check"),
     ai3dProfileSelect: el<HTMLSelectElement>("ai-3d-profile-select"),
     ai3dPromptLimit: el<HTMLSpanElement>("ai-3d-prompt-limit"),
