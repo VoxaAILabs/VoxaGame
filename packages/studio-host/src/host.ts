@@ -636,7 +636,6 @@ export class StudioHost {
       this.ownedBlenderExecutor = localBlender;
       this.blenderExecutor = localBlender;
     }
-    this.prewarmBlenderCapabilities();
     if (options.environmentAssetCompiler) {
       this.environmentAssetCompiler = options.environmentAssetCompiler;
     }
@@ -1335,7 +1334,6 @@ export class StudioHost {
 
   async openProject(rawReq: OpenProjectRequest): Promise<StudioProjectSnapshot> {
     const req = OpenProjectRequestSchema.parse(rawReq);
-    this.prewarmBlenderCapabilities();
     return this.withLifecycleLock(async () => {
       await this.prevalidateOpenProjectDir(req.projectDir);
       return this.openProjectUnlocked(req);
@@ -3976,6 +3974,11 @@ export class StudioHost {
             const live = ctx.ledger.getProjectSyncState(ctx.project.projectId);
             if (live?.workerEpoch !== publication.workerEpoch || live.activeAttemptId ||
                 live.casVersion !== publication.casVersion || live.previewRev !== revision.revision) return;
+            // A metadata edit may be the first operation after reopening. Revalidate
+            // published slots and bytes against persisted receipts at this exact CAS.
+            if (!ctx.assetProductionJobs && job.getReceipt().blenderJobReceipts?.length) {
+              await openOrGetAssetProductionJobManagerOp(this.opsCtx, ctx);
+            }
             await refreshCreationChecks(ctx, job, revision, evidence, publication.casVersion, res.attemptId, true);
             emitLiveStageProgressForProjectOp(this.opsCtx, ctx, job);
           }).catch(() => {

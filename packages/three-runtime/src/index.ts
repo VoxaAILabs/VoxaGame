@@ -1025,6 +1025,7 @@ export {
   WEATHER_ATMOSPHERE_PRESETS,
   computeSunDirectionFromAngles,
   createEnvironmentLightingController,
+  createLocalReflectionProbe,
   interpolateWeatherAtmosphereState,
   resolveWeatherAtmosphereState,
   type CloudQualityMode,

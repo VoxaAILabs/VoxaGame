@@ -1443,7 +1443,7 @@ export class CreationJobManager {
     });
   }
 
-  async checkpoint(patch: Pick<Partial<CreationJobReceipt>, "checkpoint" | "refinementFailures" | "machineChecks" | "unmetRequirements" | "runs" | "blenderJobReceipts">) {
+  async checkpoint(patch: Pick<Partial<CreationJobReceipt>, "checkpoint" | "refinementFailures" | "targetedRefinementPlan" | "refinementRoundsCompleted" | "machineChecks" | "unmetRequirements" | "runs" | "blenderJobReceipts">) {
     this.receipt = await saveCreationJobReceipt(this.projectDir, {
       ...this.receipt, ...patch, updatedAt: timestamp(),
     });

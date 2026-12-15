@@ -1,4 +1,5 @@
 import {
+  ModelSurfaceEvidenceSchema,
   SceneAuditViewportReportSchema,
   normalizeSceneAuditViewportReport,
   type EvaluateSceneAuditOptions,
@@ -76,7 +77,9 @@ export function parseSceneAuditViewportReport(
 ): SceneAuditViewportReport | undefined {
   if (!raw || typeof raw !== "object") return undefined;
   const record = raw as Record<string, unknown>;
+  const surfaces = ModelSurfaceEvidenceSchema.safeParse(record.modelSurfaces);
   const parsed = SceneAuditViewportReportSchema.safeParse({
+    ...(surfaces.success && surfaces.data.length ? { modelSurfaces: surfaces.data } : {}),
     schemaVersion: 2,
     ...(viewportId ? { viewportId } : record.viewportId ? { viewportId: record.viewportId } : {}),
     probeDetected: Boolean(record.probeDetected),
@@ -748,6 +751,39 @@ export const IN_PAGE_RUN_SCENE_AUDIT_FN = String.raw`(() => {
   let contactShadowObserved = false;
   const roughnessLayers = new Set();
   const visibleModelHashes = new Set();
+  const modelSurfaces = [];
+  const area = s => (s.bounds[2] - s.bounds[0]) * (s.bounds[3] - s.bounds[1]);
+  const observeSurface = (obj, mats, triangles, localBox) => {
+    const source = obj.userData?.pressmakeSurfaceSource;
+    if (!Array.isArray(source?.sources) || obj.isInstancedMesh || !localBox ||
+        typeof source.positionSample !== "string" || !/^[a-f0-9]{1,8}$/.test(source.positionSample)) return;
+    const rect = projectBox(obj.matrixWorld?.elements, localBox);
+    if (!rect) return;
+    const bounds = [(1 + rect[0])/2, (1 - rect[3])/2, (1 + rect[2])/2, (1 - rect[1])/2]
+      .map(n => Math.max(0, Math.min(1, n)));
+    if (bounds[0] >= bounds[2] || bounds[1] >= bounds[3]) return;
+    for (let i = 0; i < Math.min(mats.length, 8); ++i) {
+      const mat = mats[i], original = source.sources[i];
+      if (!Array.isArray(original?.channels) || mat.visible === false || mat.opacity <= 0.05) continue;
+      const sourceMaps = ["map", "normalMap", "roughnessMap", "metalnessMap"].filter(key => original.channels.includes(key));
+      const intent = mat.userData?.pressmakeMaterialIntent;
+      const probe = mat.envMap?.userData?.pressmakeProbe;
+      const hash = obj.geometry.userData?.pressmakeVerifiedModelHash;
+      modelSurfaces.push({
+        mesh: typeof obj.name === "string" ? obj.name.slice(0, 80) : "",
+        material: typeof original.material === "string" ? original.material.slice(0, 80) : "",
+        triangles, bounds, positionSample: source.positionSample,
+        ...(typeof hash === "string" && /^[a-f0-9]{64}$/.test(hash) ? { modelHash: hash } : {}),
+        sourceMaps, missingMaps: sourceMaps.filter(key => !isTextureLike(mat[key])),
+        intent: ["stylized","procedural","custom"].includes(intent) ? intent :
+          mat.isShaderMaterial || mat.isNodeMaterial || !mat.isMeshStandardMaterial ? "custom" : "unspecified",
+        ...(probe && Number.isSafeInteger(probe.updates) && Number.isSafeInteger(probe.movedUpdates)
+          ? { probeUpdates: probe.updates, movedProbeUpdates: probe.movedUpdates } : {}),
+      });
+      modelSurfaces.sort((a,b) => area(b) - area(a));
+      if (modelSurfaces.length > 12) modelSurfaces.pop();
+    }
+  };
   // WebGL exposes the submitted render list. WebGPU exposes frame submission
   // evidence through the canvas probe and has no Three WebGLRenderList.
   const submittedMeshes = renderList ? new Set([
@@ -834,6 +870,9 @@ export const IN_PAGE_RUN_SCENE_AUDIT_FN = String.raw`(() => {
         const baseTris = iCount > 0 ? Math.floor(iCount / 3) : Math.floor(vCount / 3);
         if (transparent && mats.some(m => m.opacity > 0 && (m.isShadowMaterial ||
             (m.map && /(?:contact|shadow|occlusion)/i.test(name))))) contactShadowObserved = true;
+        if (obj.userData?.pressmakeSurfaceSource && baseTris && !outline && !vfx && !isSkyOrCloud &&
+            (submittedMeshes ? submittedMeshes.has(obj) : webgpuSubmittedFrames >= 2) &&
+            (!obj.layers || !camera?.layers || obj.layers.test(camera.layers))) observeSurface(obj, mats, baseTris, localBox);
         if (geom.userData?.pressmakeVerifiedModelHash && baseTris && !outline && !vfx && !isSkyOrCloud &&
             (submittedMeshes ? submittedMeshes.has(obj) : webgpuSubmittedFrames >= 2) &&
             (!obj.layers || !camera?.layers || obj.layers.test(camera.layers)) &&
@@ -1707,6 +1746,7 @@ export const IN_PAGE_RUN_SCENE_AUDIT_FN = String.raw`(() => {
     activeLightCount,
     environmentActive: Boolean(scene.environment && scene.environmentIntensity !== 0),
     contactShadowObserved,
+    ...(modelSurfaces.length ? { modelSurfaces } : {}),
     roughnessLayers: roughnessLayers.size,
     visibleModelHashes: Array.from(visibleModelHashes),
     activeShadowLightCount,

@@ -1,5 +1,6 @@
 import { realpath } from "node:fs/promises";
 import path from "node:path";
+import type { PlaytestEvidence } from "@pressmake/protocol";
 import { LedgerConflictError } from "@pressmake/core";
 import type {
   OpenProjectSession, StudioCodingSessionFactoryParams, StudioHostOpsContext, StudioPlaySessionActionRequest,
@@ -11,7 +12,7 @@ import { playtestCandidateWorkspaceOp } from "./playtest-evidence.js";
 export function refinementTools(
   host: StudioHostOpsContext, ctx: OpenProjectSession, workspace: string,
   assets: ReturnType<typeof createStagedAssetProducer>, brief: string,
-  signal: AbortSignal, current: () => boolean,
+  signal: AbortSignal, current: () => boolean, geometryReference?: PlaytestEvidence,
 ) {
   const lifetime = new AbortController();
   const active = AbortSignal.any([signal, lifetime.signal]);
@@ -158,6 +159,7 @@ export function refinementTools(
       const result = await playtestCandidateWorkspaceOp(host, {
         candidateWorkspaceDir: workspace, privateCandidate: true, trustedCreatorRequest: brief, probeRequired: true,
         signal: verification,
+        ...(geometryReference ? { geometryReference } : {}),
         ...(opts?.seed !== undefined ? { seed: opts.seed } : {}),
         ...(opts?.sceneId ? { sceneId: opts.sceneId } : {}),
         ...(opts?.viewports ? { viewports: opts.viewports } : {}),

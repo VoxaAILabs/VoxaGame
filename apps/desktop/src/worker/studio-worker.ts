@@ -713,7 +713,6 @@ export function attachStudioHost(
     post({ type: "studio_event", payload: ev });
   });
 
-  host.prewarmBlenderCapabilities();
   const closeBeforeExit = () => { void host.close().catch(() => {}); };
 
   const dispatchRpc = async (req: MainToWorkerRpcRequest): Promise<unknown> => {

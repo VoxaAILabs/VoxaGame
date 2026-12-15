@@ -1228,7 +1228,8 @@ export async function runDesktopAgentTurn(
       ...(params.project.engineId === "godot-4" && host.godotToolsProvider
         ? { godot: host.godotToolsProvider(params.request.workspaceDir, signal) }
         : {}),
-      ...(stageRouting ? {
+      ...(params.project.engineId === "phaser-2d" || (stageRouting &&
+        !stageRouting.blenderCapability && !params.request.stageRouting?.blenderProbePending) ? {} : stageRouting ? {
         blenderExecutor: {
           probeCapabilities: async opts => {
             if (!stageRouting.probeStageBlender) throw new Error("No active stage Blender lease");

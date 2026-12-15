@@ -931,6 +931,8 @@ export function createLocalReflectionProbe(options: {
   const camera = new THREE.CubeCamera(near, far, target);
   const last = new THREE.Vector3();
   let sampledAt = -Infinity;
+  const samples = { updates: 0, movedUpdates: 0 };
+  target.texture.userData.pressmakeProbe = samples;
   let dirty = true, busy = false, disposed = false;
   return {
     texture: target.texture,
@@ -951,6 +953,8 @@ export function createLocalReflectionProbe(options: {
       try {
         // Both initialized backends implement CubeCamera's synchronous six-face API.
         camera.update(renderer as THREE.WebGLRenderer, scene);
+        if (samples.updates && camera.position.distanceToSquared(last) > 1e-10) samples.movedUpdates++;
+        samples.updates++;
         last.copy(camera.position);
         sampledAt = nowMs;
         return true;

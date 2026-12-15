@@ -1329,6 +1329,11 @@ export function buildRefinementTurnPrompt(input: {
         ? input.readyTools.filter(tool => tool !== "run_blender_asset_job") : input.readyTools),
     "Continue in the current private workspace. Re-read its files and use only this turn's tools. Earlier paths and permissions are obsolete.",
     "You may rework composition, lighting, materials, layout and motion together. Preserve locked rules and working controls.",
+    ...(input.engineId === "three-3d" ? [
+      "Match defects to views and models. Bounds are normalized left/top/right/bottom. Compare original pixels at the same pose, another angle and after motion. Position samples are hints only. Camera or light changes alone do not demonstrate a geometry fix.",
+      "For shape defects edit the responsible mesh source or procedural builder. For a managed script, if authorized, rerun its slotId with mode sandboxed-script, scriptPath and seed. Bind the resulting manifest path and hash via loadConfiguredGlb(loader, url, signal, adoptedHash). Recheck the actual modelHash, silhouettes and seams.",
+      "Check missingMaps after load. Keep intentional replacements (material.userData.pressmakeMaterialIntent = stylized, procedural or custom). If the look needs it, compare scene lighting and createGroundingContactShadow. For moving local reflections, createLocalReflectionProbe({subject}) is opt-in. Bind texture to envMap, call update(renderer, scene) outside render, compare movedProbeUpdates and frame timing, and dispose.",
+    ] : []),
     'Baseline images follow frameLabels order, then creator references. Use pressmake_verify action "play_session" with sessionAction open, act, capture, close. Reopen after editing. Use screenshotMode "original" or crop {x,y,width,height} in pixels for detail.',
     'For rapid iteration use action "playtest_candidate" with viewports ["desktop"] or ["mobile"]. Check candidateSourceDigest and errors, revise and recapture. The host independently verifies both viewports and compares against the baseline.',
     JSON.stringify({ brief: input.brief, constraints: input.constraints, frameLabels: input.frameLabels,

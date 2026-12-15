@@ -1,4 +1,6 @@
 import * as THREE from "three";
+import { sha256HexBytes } from "./asset-digest.js";
+import { modelSurfacePlugin } from "./model-surfaces.js";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { createInlineDracoLoader } from "./draco-decoder.js";
 import {
@@ -50,6 +52,8 @@ export interface LoadedGlbAsset {
 }
 
 export interface ConfiguredGltfLoaderOptions {
+  /** Retain tiny glTF surface diagnostics for scene audits. No per-frame work or texture retention. */
+  readonly surfaceEvidence?: boolean;
   /** Attach three's bundled `MeshoptDecoder` for `EXT_meshopt_compression` GLBs (default true). */
   readonly meshopt?: boolean;
   /** Attach PressMake's zero-Worker main-thread `InlineDracoLoader` for `KHR_draco_mesh_compression` GLBs (default true). */
@@ -135,6 +139,7 @@ function createLazyMeshoptAdapter(): MeshoptDecoderLike {
  */
 export function createConfiguredGltfLoader(options: ConfiguredGltfLoaderOptions = {}): GLTFLoader {
   const loader = new GLTFLoader(options.manager);
+  if (options.surfaceEvidence !== false) loader.register(modelSurfacePlugin);
   if (options.meshopt !== false) {
     if (cachedMeshoptDecoder) {
       loader.setMeshoptDecoder(cachedMeshoptDecoder as Parameters<GLTFLoader["setMeshoptDecoder"]>[0]);
@@ -173,8 +178,9 @@ export function loadConfiguredGlb(
     const bytes = await response.arrayBuffer();
     signal.throwIfAborted();
     if (expectedSha256) {
-      const digest = await crypto.subtle.digest("SHA-256", bytes);
-      const hex = Array.from(new Uint8Array(digest), n => n.toString(16).padStart(2, "0")).join("");
+      const digest = await globalThis.crypto?.subtle?.digest("SHA-256", bytes);
+      const hex = digest ? Array.from(new Uint8Array(digest), n => n.toString(16).padStart(2, "0")).join("")
+        : sha256HexBytes(bytes);
       if (hex !== expectedSha256.toLowerCase()) throw new Error("Asset digest mismatch");
       signal.throwIfAborted();
     }

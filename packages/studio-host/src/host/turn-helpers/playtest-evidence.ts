@@ -1,3 +1,4 @@
+import { surfaceNotes } from "./surface-feedback.js";
 import { formatExperienceProbeSchemaHint, lightingGaps, requiresRealisticLighting } from "@pressmake/protocol";
 import { resolveHealthyTempDir } from "@pressmake/core";
 import { mkdir, mkdtemp, realpath, rename, rm, writeFile } from "node:fs/promises";
@@ -735,6 +736,7 @@ export async function playtestCandidateWorkspaceOp(
     viewports?: readonly ViewportId[];
     turnToken?: string;
     privateCandidate?: boolean;
+    geometryReference?: PlaytestEvidence;
     trustedCreatorRequest?: string;
     probeRequired?: boolean;
     approvedDirectorChecklist?: readonly string[];
@@ -965,6 +967,7 @@ export async function playtestCandidateWorkspaceOp(
           : `Candidate playtest passed (${passedCount}/${evidence.assertions.length})`
         : `Candidate playtest found issues (${passedCount}/${evidence.assertions.length}): ${issueDetails.join("; ") || "Promotion gate rejected candidate"}`;
     const uiSummaryNotes = [
+      ...surfaceNotes(evidence, params.geometryReference),
       ...(ctx.project.engineId === "three-3d" && requiresRealisticLighting(params.trustedCreatorRequest ?? "") ? lightingGaps(evidence) : []),
       candidateUiLayoutHints.summaryNote,
       candidateUiCraftHints.summaryNote,

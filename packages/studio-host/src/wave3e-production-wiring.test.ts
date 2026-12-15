@@ -10,6 +10,7 @@ import {
   reviewFailure,
   PLAYTEST_SUITE_VERSION,
   AssetsManifestSchema,
+  ArtDirectionSchema,
   type SessionSnapshot,
   type BlenderCapabilityReport,
   PlaytestEvidenceSchema,
@@ -350,6 +351,7 @@ describe("Wave 3E — Real StudioHost production wiring E2E", () => {
       playtest: makePassingPlaytest(),
       codingSessionFactory: makeSessionFactory(),
     });
+    const warm = vi.spyOn(host.getBlenderExecutor()!, "warmSandboxVerification");
     const events: SequencedStudioEvent[] = [];
     host.subscribe((ev) => {
       events.push(ev);
@@ -382,7 +384,7 @@ describe("Wave 3E — Real StudioHost production wiring E2E", () => {
       expect(v1.committed, v1.errorMessage).toBe(true);
       expect(observedRequests[0]?.stageRouting).toBeUndefined();
 
-      // 2. Deep turn WITH depthMode: "deep-aaa" injects stageRouting + boundedContext + blenderCapability + persists honest stage receipt
+      // 2. Deep 2D turns still route and report, without warming a 3D sandbox.
       const afterV1 = await host.getProjectState();
       const v2 = await host.submitAgentTurn({
         ...ids,
@@ -399,8 +401,9 @@ describe("Wave 3E — Real StudioHost production wiring E2E", () => {
       expect(deepReq.stageRouting!.depthMode).toBe("deep-aaa");
       expect(deepReq.stageRouting!.deepCreationBudget?.allowPauseResume).toBe(true);
       expect(deepReq.stageRouting!.boundedContextPrompt).toContain("Tokyo night street racer");
-      expect(deepReq.stageRouting!.blenderCapability !== undefined ||
-        deepReq.stageRouting!.blenderProbePending === true).toBe(true);
+      expect(deepReq.stageRouting!.blenderCapability).toBeUndefined();
+      expect(deepReq.stageRouting!.blenderProbePending).toBeUndefined();
+      expect(warm).not.toHaveBeenCalled();
 
       // Verify receipt persisted on disk AND live_stage_progress event pushed
       const persisted = await loadCreationJobReceipt(projectDir);
@@ -663,15 +666,23 @@ async function blankProject(beforeRun?: (req: CodingRunRequest) => Promise<void>
 // evidence relocation, comparison, publication and project storage run on the real Host.
 describe("Background refinement promotion", () => {
   it.each(["win", "second round", "repair", "CAS changed", "crash", "fatal", "cancelled", "unsettled", "no change", "bad build",
-    "head win", "head loss", "head invalid", "head drift", "head before return",
+    "head edit", "head floor", ...(process.platform === "darwin" ? ["head remodel"] : []), "head unchanged", "head win", "head loss", "head invalid", "head drift", "head before return",
     "tampered GLB", "source drift", "missing trace", "regression", "slow mobile", "critic offline",
     "single regression", "hard gap only", "timeout", "invalid frames", "invalid candidate review",
     "unavailable baseline", "transient baseline", "no comparison", "tie"])(
     "seals only verified improvements after a recovered tool failure (%s)", async scenario => {
       const dir = await mkdtemp(path.join(os.tmpdir(), "w35-promotion-"));
       const withAssets = scenario === "win" || scenario === "second round";
+      const remodel = scenario === "head remodel";
+      const floor = scenario === "head floor";
+      const needsEdit = remodel || floor || scenario === "head edit" || scenario === "head unchanged";
+      const models: PersistedAssetJobRecord[] = [];
+      const modelSource = (fine: boolean) => [
+        `bpy.ops.mesh.primitive_uv_sphere_add(segments=${fine ? 64 : 8}, ring_count=${fine ? 32 : 6})`,
+        'bpy.context.active_object.name = "Ceramic"',
+      ].join("\n");
       const continuous = scenario.startsWith("head ");
-      const brief = "Make a stylized 3D experience without external downloads or paid assets.\n" +
+      const brief = (remodel ? "Use local Blender. " : "") + "Make a stylized 3D experience without external downloads or paid assets.\n" +
         "Keep motion readable and controls responsive. ".repeat(16).trim();
       const pushes: LiveStageProgressSnapshot[] = [];
       const selfChecks: string[] = [];
@@ -744,7 +755,7 @@ describe("Background refinement promotion", () => {
       };
       const host = new StudioHost({
         playtest, maxVisualRefinementRounds: scenario === "head before return" ? 0 : lastRound,
-        ...(!withAssets ? { blenderExecutor: null } : {}),
+        ...(!withAssets && !remodel ? { blenderExecutor: null } : {}),
         visualCriticAdapter: {
           modelId: "blind-model", requiresDualViewport: scenario !== "single regression",
           async evaluateBlindFrames(packet) {
@@ -752,19 +763,22 @@ describe("Background refinement promotion", () => {
             if (scenario === "transient baseline" || (scenario === "hard gap only" && reviewSizes.length === 1)) {
               throw reviewFailure(Object.assign(new Error("/private/path-do-not-leak"), { code: "ENOENT" }), "scratch", Date.now());
             }
-            const passed = continuous || scenario === "hard gap only" || reviewSizes.length > lastRound;
+            const passed = needsEdit ? reviewSizes.length > 2 : continuous || scenario === "hard gap only" || reviewSizes.length > lastRound;
             if (scenario === "invalid candidate review" && passed) return {};
             if (scenario === "unavailable baseline" && reviewSizes.length <= 2) return {};
-            const score = continuous && reviewSizes.length === 1 ? 84 : passed ? 90 : reviewSizes.length === 1 ? 27 : 65;
+            const score = needsEdit ? (passed ? 90 : reviewSizes.length === 1 ? 61 : 72)
+              : continuous && reviewSizes.length === 1 ? 84 : passed ? 90 : reviewSizes.length === 1 ? 27 : 65;
+            const geometry = floor && passed ? 69 : score;
             return {
               dimensionScores: ["composition_spatial_depth", "geometry_proportion", "lighting_pbr_reflections",
                 "atmosphere_color_cohesion", "motion_camera_craft", "gameplay_readability"]
-                .map(dimension => ({ dimension, score, rationale: "Vehicle and street detail" })),
+                .map(dimension => ({ dimension, score: dimension === "geometry_proportion" ? geometry : score,
+                  rationale: "Shape and surface detail" })),
               overallScore: score, minCriticalScore: score, confidence: 0.95,
-              defects: passed ? [] : [{ defectId: "street", severity: "blocker", dimension: "geometry_proportion",
-                frameIds: ["Frame 1", "Frame 2"], observedProblem: "Missing street lamps", regionHint: "Road",
+              defects: passed && !floor ? [] : [{ defectId: "street", severity: floor ? "major" : "blocker", dimension: "geometry_proportion",
+                frameIds: ["Frame 1", "Frame 2"], observedProblem: needsEdit && reviewSizes.length === 2 ? "Visible split at the rim" : "Missing street lamps", regionHint: "Road",
                 targetSlotOrModule: "street-lamp-hero", reproducibleCheck: "Look at the street" }],
-              unmetUserRequirements: passed ? [] : ["Detailed street lamps"],
+              unmetUserRequirements: passed || needsEdit ? [] : ["Detailed street lamps"],
               decision: passed ? "visual_passed" : scenario === "single regression" ? "rejected_regression" : "needs_targeted_refinement",
             };
           },
@@ -789,7 +803,32 @@ describe("Background refinement promotion", () => {
         codingSessionFactory: ({ produceStageAsset, initialSnapshot, playtestCandidate, playSession }) => {
           const session = makeMockSession();
           return { ...session, async run(req) {
-            if (continuous) {
+            if (remodel && !req.stageRouting?.continuation) {
+              const fine = req.stageRouting?.stage === "targeted-refinement";
+              const scriptPath = "art-source/ceramic.py";
+              if (!fine) {
+                await mkdir(path.join(req.workspaceDir, "art-source"), { recursive: true });
+                await writeFile(path.join(req.workspaceDir, "src/assets.manifest.json"), JSON.stringify({
+                  schemaVersion: 1, slots: [{ slotId: "ceramic", label: "Ceramic", kind: "model3d",
+                    adoptedPath: "assets/ceramic.glb", adoptedHash: "a".repeat(64),
+                    provenance: { source: "procedural", license: "CC0" } }],
+                }));
+              } else {
+                expect(req.userPrompt).toContain(scriptPath);
+                expect(req.userPrompt).toContain(models[0]!.assetReceipt!.scriptSourceSha256);
+                expect(await readFile(path.join(req.workspaceDir, scriptPath), "utf8")).toBe(modelSource(false));
+              }
+              const source = modelSource(fine);
+              await writeFile(path.join(req.workspaceDir, scriptPath), source);
+              const record = await produceStageAsset!({ track: "blender-managed", jobId: "ceramic", scriptPath,
+                order: { jobId: "ceramic", slotId: "ceramic", seed: 9, mode: "sandboxed-script",
+                  originMode: "strict-original", offlineOnly: true, wallClockLimitSec: 60, maxOutputBytes: 16777216,
+                  scriptSourceSha256: sha256Hex(Buffer.from(source)), preserveNodes: ["Ceramic"] } });
+              models.push(record);
+              expect(record.blenderReceipt?.sandboxMode).toBe("os-sandbox-verified");
+              expect(record.assetReceipt?.scriptSourceSha256).toBe(sha256Hex(Buffer.from(source)));
+            }
+            if (continuous && req.stageRouting?.stage !== "targeted-refinement") {
               expect(req.stageRouting?.stage).toBe("bootstrap-playable");
               const resumed = !!req.stageRouting?.continuation;
               expect([req.systemPrompt, req.userPrompt, req.stageRouting?.boundedContextPrompt].join("\n").split(brief)).toHaveLength(2);
@@ -817,6 +856,19 @@ describe("Background refinement promotion", () => {
             }
             if (req.stageRouting?.stage !== "targeted-refinement") return session.run(req);
             authorBases.push(req.baseRevision!);
+            if (needsEdit) {
+              expect(req.workspaceDir).not.toBe(dir);
+              expect(await readFile(path.join(req.workspaceDir, "src/main.ts"), "utf8")).toContain("latest head");
+              expect(req.userPrompt).toContain("Visible split at the rim");
+              expect(req.userPrompt).toContain(selfChecks.at(-1)!);
+              expect(req.userPrompt).toContain(JSON.stringify(brief));
+              expect(req.blockedMediaKinds).toContain("model3d");
+              expect((await readFile(path.join(dir, "src/main.ts"), "utf8"))).not.toContain("latest head");
+              const uri = req.userAttachments![0]!.dataUrl!;
+              expect(Buffer.from(uri.split(",")[1]!, "base64")).toEqual(encodePngRgba({
+                width: 2, height: 2, rgba: new Uint8Array(16).fill(builds.length * 20),
+              }));
+            }
             if (req.repairFeedback) {
               expect(req.workspaceDir).toBe(stagingDir);
               expect(req.repairFeedback.round).toBe(1);
@@ -849,7 +901,7 @@ describe("Background refinement promotion", () => {
               attemptFailures: ["read_file", "pressmake_playtest_candidate"], runId: "round-" + req.baseRevision,
               wallTimeMs: 32, updatedAtIso: new Date().toISOString(),
             });
-            if (withAssets && req.baseRevision === 1) {
+            if (withAssets && authorBases.length === 1) {
               const second = { ...blenderSpec, jobId: "lamp-b", order: { ...blenderSpec.order,
                 jobId: "lamp-b", slotId: "lamp-b", seed: 8 } };
               const specs = [blenderSpec, second, envSpec];
@@ -861,15 +913,17 @@ describe("Background refinement promotion", () => {
               }));
               for (const spec of specs) produced.push(await produceStageAsset!(spec));
             } else if (withAssets) {
+              expect(await readFile(path.join(req.workspaceDir, "src/main.ts"), "utf8")).toContain("refinement 1");
+              expect(await readFile(path.join(dir, "src/main.ts"), "utf8")).not.toContain("refinement 1");
               produced.push(await produceStageAsset!(road("road-b")));
             } else if (scenario === "tampered GLB") {
               const job = await produceStageAsset!(envSpec);
               await writeFile(path.join(req.workspaceDir, job.entries.at(-1)!.glbRelPath), "tampered");
             }
-            if (scenario !== "no change") {
+            if (scenario !== "no change" && scenario !== "head unchanged") {
               const main = path.join(req.workspaceDir, "src/main.ts");
               await writeFile(main, scenario === "bad build" ? "const broken =" :
-                await readFile(main, "utf8") + "\nconsole.info('refinement " + req.baseRevision + "');\n");
+                await readFile(main, "utf8") + "\nconsole.info('refinement " + (withAssets ? authorBases.length : req.baseRevision) + "');\n");
             }
             return { attemptId: req.attemptId, disposition: "settled",
               settled: scenario !== "unsettled", cancelled: scenario === "cancelled",
@@ -885,6 +939,8 @@ describe("Background refinement promotion", () => {
         if (event.type === "turn_settled" && turnToken?.startsWith("review-")) settled.push(event.committedRevision);
       });
       try {
+        if (remodel) expect((await host.getBlenderExecutor()!.probeCapabilities({ verifySandbox: true })).sandboxMode)
+          .toBe("os-sandbox-verified");
         const opened = await host.createProject({ targetDir: dir, name: "Promotion", engineId: "three-3d",
           ...(continuous ? { initialPrompt: brief } : {}),
           skeletonId: "blank", autoBootstrapV1: false });
@@ -895,6 +951,56 @@ describe("Background refinement promotion", () => {
         await host.awaitCreationReview();
         const receipt = (await loadCreationJobReceipt(dir))!;
         const stage = receipt.stageReceipts!.find(r => r.stage === "targeted-refinement");
+        if (needsEdit) {
+          const changed = scenario !== "head unchanged";
+          expect(authorBases, stage?.unmetNote).toEqual([1]);
+          expect(reviewSizes, stage?.unmetNote).toEqual(changed ? [8, 8, 8] : [8, 8]);
+          expect(pairs).toHaveLength(changed ? 2 : 1);
+          const promoted = changed && !floor;
+          expect(commits).toHaveLength(promoted ? 1 : 0);
+          const revision = promoted ? 2 : 1;
+          expect((await host.getProjectState()).pointers).toMatchObject({ previewRev: revision, casVersion: revision });
+          const { evidence } = await host.getRevisionEvidence({ ...ids, revision });
+          expect(evidence.artifactDigestHex).toBe(promoted ? builds.at(-1) : selfChecks[0]);
+          const main = await readFile(path.join(dir, "src/main.ts"), "utf8");
+          expect(main.includes("latest head")).toBe(promoted);
+          expect(main.includes("refinement 1")).toBe(promoted);
+          if (floor) {
+            expect(stage?.outcome).toBe("needs_targeted_refinement");
+            expect(receipt.refinementRoundsCompleted).toBe(1);
+            expect(receipt.deliverableRevision).toBeUndefined();
+            const archived = receipt.refinementFailures!.at(-1)!;
+            expect(archived.comparison?.winner).toBe("B");
+            const cas = new LocalCasStore(path.join(dir, ".pressmake", "cas"));
+            expect(await cas.readSourceFile(archived.candidateSourceRev!, "src/main.ts")).toContain("refinement 1");
+          } else if (promoted) {
+            expect(receipt).toMatchObject({ stage: "deliverable", deliverableRevision: 2, refinementRoundsCompleted: 1 });
+            expect(evidence.visualCriticVerdict?.pairwise?.winner).toBe("B");
+            if (remodel) {
+              const primary = models.map(m => m.entries.find(l => l.lodTier === "near-0-30m")!);
+              expect(primary).toHaveLength(2);
+              expect(primary[0]!.glbSha256Hex).not.toBe(primary[1]!.glbSha256Hex);
+              const manifest = AssetsManifestSchema.parse(JSON.parse(await readFile(path.join(dir, "src/assets.manifest.json"), "utf8")));
+              expect(manifest.slots[0]).toMatchObject({ adoptedPath: primary[1]!.glbRelPath, adoptedHash: primary[1]!.glbSha256Hex });
+              expect(sha256Hex(await readFile(path.join(dir, primary[1]!.glbRelPath)))).toBe(primary[1]!.glbSha256Hex);
+              expect(await readFile(path.join(dir, "art-source/ceramic.py"), "utf8")).toBe(modelSource(true));
+              expect(receipt.machineChecks?.at(-1)?.blender).toBe("satisfied");
+              await host.closeProject();
+              const reopened = await host.openProject({ projectDir: dir, autoBootstrapV1: false });
+              const metadata = await host.updateArtDirection({ projectId: ids.projectId, projectSessionId: reopened.projectSessionId,
+                expectedRevision: 2, expectedCasVersion: 2, artDirection: ArtDirectionSchema.parse({ stylePrompt: "Sea glaze" }) });
+              expect(metadata.committed, metadata.errorMessage).toBe(true);
+              expect(metadata.revision?.artifactDigestHex).toBe(evidence.artifactDigestHex);
+              expect((await loadCreationJobReceipt(dir))?.machineChecks?.at(-1)).toMatchObject({ revision: 3, blender: "satisfied" });
+              const db = new DatabaseSync(path.join(dir, ".pressmake/ledger.sqlite"), { readOnly: true });
+              try {
+                expect(db.prepare("SELECT receipt_key FROM creation_blender_proofs WHERE revision=3 AND digest=?")
+                  .all(evidence.artifactDigestHex).map(row => row.receipt_key)).toEqual(models[1]!.blenderJobReceipts);
+              } finally { db.close(); }
+            }
+          } else expect(stage?.unmetNote).toMatch(/unchanged/i);
+          return;
+        }
         if (continuous) {
           const early = scenario === "head before return";
           const won = scenario === "head win" || early;
@@ -935,7 +1041,7 @@ describe("Background refinement promotion", () => {
             // Diagnostics include measured but rejected candidates, independently of approval.
             expect(JSON.parse(String(shadows[0]!.shadow)).overallScore).toBe(84);
             const headReports = shadows.filter(row => row.digest === selfChecks[latest]);
-            expect(headReports.length).toBe(scenario === "head invalid" ? 0 : scenario === "head win" || scenario === "head drift" ? 2 : 1);
+            expect(headReports.length).toBe(scenario === "head invalid" ? 0 : scenario === "head win" ? 2 : 1);
             for (const row of headReports) expect(JSON.parse(String(row.shadow)).overallScore).toBe(90);
             expect(db.prepare("SELECT count(*) AS n FROM revisions").get()?.n).toBe(revision);
             const saved = db.prepare("SELECT snapshot FROM creation_progress WHERE revision=?").get(revision);
@@ -961,7 +1067,7 @@ describe("Background refinement promotion", () => {
           expect(commits).toHaveLength(0);
           return;
         }
-        expect(authorBases, stage?.unmetNote).toEqual(lastRound === 2 ? [1, 2] : shouldRetry ? [1, 1] : [1]);
+        expect(authorBases, stage?.unmetNote).toEqual(lastRound === 2 || shouldRetry ? [1, 1] : [1]);
         await expect(grants.at(-1)!()).rejects.toThrow(/ended/);
         if (scenario === "CAS changed") {
           expect(pairs).toEqual([[4, 4]]);
@@ -1040,10 +1146,10 @@ describe("Background refinement promotion", () => {
           return;
         }
         expect(stage, stage?.unmetNote).toMatchObject({ status: "completed", outcome: "visual_passed" });
-        expect(receipt).toMatchObject({ stage: "deliverable", deliverableRevision: lastRound + 1,
-          activeDraftRevision: lastRound + 1, refinementRoundsCompleted: lastRound });
-        expect(commits).toHaveLength(lastRound);
-        expect(settled).toEqual(authorBases.map(revision => revision + 1));
+        expect(receipt).toMatchObject({ stage: "deliverable", deliverableRevision: 2,
+          activeDraftRevision: 2, refinementRoundsCompleted: lastRound });
+        expect(commits).toHaveLength(1);
+        expect(settled).toEqual([2]);
         expect(reviewSizes).toEqual(Array(lastRound + 1).fill(8));
         expect(pairs).toEqual(Array(lastRound).fill([4, 4]));
         expect(builds).toHaveLength(lastRound + 1);
@@ -1072,11 +1178,13 @@ describe("Background refinement promotion", () => {
         try {
           expect(journal.prepare("SELECT job_key FROM blender_jobs WHERE status='completed'").all()
             .map(row => row.job_key).sort()).toEqual(keys);
-          for (const revision of authorBases.map(r => r + 1)) {
+          expect(db.prepare("SELECT count(*) AS n FROM revisions").get()?.n).toBe(2);
+          {
+            const revision = 2;
             const { evidence } = await host.getRevisionEvidence({ ...ids, revision });
             expect(evidence.visualCriticVerdict?.pairwise?.winner).toBe("B");
             expect(evidence.visualReviewManifests?.map(m => m.frames.length)).toEqual([4, 4]);
-            expect(evidence.artifactDigestHex).toBe(builds[revision - 1]);
+            expect(evidence.artifactDigestHex).toBe(builds.at(-1));
             expect(db.prepare("SELECT receipt_key FROM creation_blender_proofs WHERE revision=? AND digest=?")
               .all(revision, evidence.artifactDigestHex).map(row => row.receipt_key).sort()).toEqual(keys);
           }
@@ -1094,7 +1202,7 @@ describe("Production receipt and asset regressions", () => {
     supportedRecipes: ["hero-sports-car-lod0"], maxConcurrency: 1, defaultWallClockSec: 180,
   };
 
-  it("shares a startup probe across project open and first turn, retaining the exact brief and ready capability", async () => {
+  it("defers probing until an eligible 3D turn, retaining the exact brief and ready capability", async () => {
     const dir = await mkdtemp(path.join(os.tmpdir(), "w35-warm-"));
     const warm = vi.fn(async () => verified);
     const executor = { warmSandboxVerification: warm, probeCapabilities: vi.fn(), runAssetJob: vi.fn() };
@@ -1110,10 +1218,11 @@ describe("Production receipt and asset regressions", () => {
     });
     try {
       await Promise.resolve();
-      expect(warm).toHaveBeenCalledOnce();
+      expect(warm).not.toHaveBeenCalled();
       await host.createProject({ targetDir: dir, name: "Warm", engineId: "three-3d", skeletonId: "blank", autoBootstrapV1: false });
       await host.closeProject();
       const project = await host.openProject({ projectDir: dir, autoBootstrapV1: false });
+      expect(warm).not.toHaveBeenCalled();
       await host.submitAgentTurn({ projectId: project.project.projectId, projectSessionId: project.projectSessionId,
         expectedRevision: 0, expectedCasVersion: project.pointers.casVersion, prompt: original, effortMode: "auto" });
       expect(warm).toHaveBeenCalledOnce();

@@ -259,6 +259,20 @@ export function partitionSceneAuditFindings<T extends Pick<SceneAuditFinding, "c
   return { hardTechnicalDefects, diagnosticTelemetry };
 }
 
+const mapChannel = z.enum(["map", "normalMap", "roughnessMap", "metalnessMap"]);
+/** Optional observations. No score, acceptance requirement or inferred intent from a missing map. */
+export const ModelSurfaceEvidenceSchema = z.array(z.object({
+  mesh: z.string().max(80), material: z.string().max(80),
+  triangles: z.number().int().nonnegative(), positionSample: z.string().regex(/^[a-f0-9]{1,8}$/),
+  modelHash: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+  // Top-left normalized bounds for finding a native-pixel crop across device scales.
+  bounds: z.tuple([z.number(), z.number(), z.number(), z.number()]).refine(v => v.every(n => n >= 0 && n <= 1)),
+  sourceMaps: z.array(mapChannel).max(4), missingMaps: z.array(mapChannel).max(4),
+  intent: z.enum(["unspecified", "stylized", "procedural", "custom"]),
+  probeUpdates: z.number().int().nonnegative().optional(),
+  movedProbeUpdates: z.number().int().nonnegative().optional(),
+}).strict()).max(12);
+
 export const SceneAuditViewportReportSchema = z
   .object({
     schemaVersion: z.literal(2),
@@ -275,6 +289,7 @@ export const SceneAuditViewportReportSchema = z
     environmentActive: z.boolean().optional(),
     roughnessLayers: z.number().int().min(0).optional(),
     contactShadowObserved: z.boolean().optional(),
+    modelSurfaces: ModelSurfaceEvidenceSchema.optional(),
     visibleModelHashes: z.array(z.string().regex(/^[a-f0-9]{64}$/)).max(16).optional(),
     visibleShadowCasterCount: z.number().int().min(0),
     visibleShadowReceiverCount: z.number().int().min(0),
@@ -663,6 +678,7 @@ export function normalizeSceneAuditViewportReport(
     ...(audit.environmentActive === undefined ? {} : { environmentActive: audit.environmentActive }),
     ...(audit.roughnessLayers === undefined ? {} : { roughnessLayers: audit.roughnessLayers }),
     ...(audit.contactShadowObserved === undefined ? {} : { contactShadowObserved: audit.contactShadowObserved }),
+    ...(audit.modelSurfaces ? { modelSurfaces: audit.modelSurfaces } : {}),
     ...(audit.visibleModelHashes ? { visibleModelHashes: audit.visibleModelHashes } : {}),
     visibleShadowCasterCount: audit.visibleShadowCasterCount,
     visibleShadowReceiverCount: audit.visibleShadowReceiverCount,

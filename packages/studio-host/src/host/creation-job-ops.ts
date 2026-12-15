@@ -1,5 +1,5 @@
 import { modelScope, stageModelVisible, prepareBlenderSource, mediaPermissionDigest } from "@pressmake/core";
-import { requiresRealisticLighting, mediaBlocked, type CodingRunResult } from "@pressmake/protocol";
+import { requiresRealisticLighting, parseCreationConstraints, mediaBlocked, type CodingRunResult } from "@pressmake/protocol";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -83,6 +83,7 @@ interface PersistedSlotAdoptionRecord {
   readonly outputRelDir: string;
   readonly artifactDigestHex: string;
   readonly primaryGlbRelPath: string;
+  readonly scriptPath?: string;
   readonly entries: SlotAdoptionContext["entries"];
   readonly adoptedAtIso: string;
 }
@@ -167,7 +168,7 @@ export function createHostEnvironmentAssetCompiler(): EnvironmentAssetCompiler {
 
 const MANIFEST_PATH = "src/assets.manifest.json";
 type AssetSlot = ReturnType<typeof AssetsManifestSchema.parse>["slots"][number];
-type SlotChange = { adopt: SlotAdoptionContext } | { revert: SlotRevertParams };
+type SlotChange = { adopt: SlotAdoptionContext; scriptPath?: string } | { revert: SlotRevertParams };
 
 function slotGuard(host: StudioHostOpsContext, ctx: OpenProjectSession,
   request: Pick<SlotAdoptionContext, "workerEpoch" | "expectedCasVersion">, owner?: string) {
@@ -234,6 +235,7 @@ async function applySlotChange(ctx: OpenProjectSession, workspace: string, chang
     slots[slotId] = {
       slotId, jobId: adoption.jobId, jobKey: adoption.jobKey, track: adoption.track,
       outputRelDir: adoption.outputRelDir, artifactDigestHex: adoption.artifactDigestHex,
+      ...(change.scriptPath ? { scriptPath: change.scriptPath } : {}),
       primaryGlbRelPath: adoptedPath, entries: adoption.entries, adoptedAtIso: now,
     };
     if (slot) updated = { ...slot, adoptedPath, adoptedHash };
@@ -694,11 +696,22 @@ export async function blenderStageContext(executor: BlenderRunner | undefined, s
   }
 }
 
+export function stageBlenderAllowed(ctx: OpenProjectSession, brief: string) {
+  return ctx.project.engineId === "three-3d" && !mediaBlocked(ctx.project.mediaPolicy, "local") &&
+    !readCreatorMediaLimits(brief, ctx.project.mediaPolicy).proceduralArtOnly &&
+    parseCreationConstraints(brief).blender.state !== "forbidden";
+}
+
 function matchesSlot(slot: PersistedSlotAdoptionRecord | undefined, job: PersistedAssetJobRecord) {
   const primary = job.entries.find(e => e.lodTier === "near-0-30m") ?? job.entries[0];
   return !!slot && !!primary && slot.jobId === job.jobId && slot.outputRelDir === job.outputRelDir && Array.isArray(slot.entries) && slot.slotId === job.slotId && slot.track === job.track &&
     slot.jobKey === job.jobKey && slot.artifactDigestHex === job.artifactDigestHex &&
     slot.primaryGlbRelPath === primary.glbRelPath && canonicalJson(slot.entries) === canonicalJson(job.entries);
+}
+
+function manifestMatches(slot: AssetSlot | undefined, adopted: PersistedSlotAdoptionRecord) {
+  // Legacy direct-path loads have no model manifest entry.
+  return !slot || adopted.entries.some(e => e.glbRelPath === slot.adoptedPath && e.glbSha256Hex === slot.adoptedHash);
 }
 
 /** A later round may add slots. Only the Host's verified replacement can change an existing Blender slot. */
@@ -710,18 +723,26 @@ export async function preservesBlenderAdoption(ctx: OpenProjectSession, sourceRe
     const tracked = createRestrictedWorkspaceOps(workspace, { maxFileBytes: MAX_BLENDER_OUTPUT_BYTES });
     const next = JSON.parse(await tracked.readText(SLOT_ADOPTIONS_REL_PATH)) as PersistedSlotAdoptionsFile;
     const slots = (JSON.parse(bytes) as PersistedSlotAdoptionsFile).slots;
+    const prior = await ctx.store.readSourceFile(sourceRev, MANIFEST_PATH);
+    const previousManifest = prior ? AssetsManifestSchema.parse(JSON.parse(prior)) : undefined;
+    const manifest = await readJsonFileOrNull<ReturnType<typeof AssetsManifestSchema.parse>>(
+      await resolveWorkspacePath(workspace, MANIFEST_PATH, { allowMissingLeaf: true }));
     const files = await ctx.store.openSourceSnapshot(sourceRev);
     let retained = false;
     for (const slot of Object.values(slots)) {
       if (slot.track !== "blender-managed") continue;
       const candidate = next.slots[slot.slotId];
-      if (candidate?.track !== "blender-managed") return false;
+      const binding = manifest?.slots.find(s => s.slotId === slot.slotId);
+      if (candidate?.track !== "blender-managed" || !manifestMatches(binding, candidate) ||
+          (!binding && previousManifest?.slots.some(s => s.slotId === slot.slotId))) return false;
       // Staged entries and all their LOD bytes were checked in the Host's build snapshot.
       if (staged.get(slot.slotId)?.jobKey === candidate.jobKey) {
         retained = true;
         continue;
       }
       if (canonicalJson(candidate) !== canonicalJson(slot)) return false;
+      if (slot.scriptPath && sha256Hex(await tracked.readBytes(slot.scriptPath)) !==
+          files.files.find(f => f.path === slot.scriptPath)?.sha256Hex) return false;
       for (const lod of slot.entries) {
         const source = files.files.find(file => file.path === lod.glbRelPath);
         if (!source || source.sha256Hex !== lod.glbSha256Hex ||
@@ -762,12 +783,18 @@ export async function refreshCreationChecks(ctx: OpenProjectSession, manager: Cr
     const bytes = await ctx.store.readSourceFile(revision.sourceRev, SLOT_ADOPTIONS_REL_PATH);
     const slots = bytes ? (JSON.parse(bytes.toString()) as PersistedSlotAdoptionsFile).slots : {};
     const files = await ctx.store.openSourceSnapshot(revision.sourceRev);
+    const manifestBytes = await ctx.store.readSourceFile(revision.sourceRev, MANIFEST_PATH);
+    const manifest = manifestBytes ? AssetsManifestSchema.parse(JSON.parse(manifestBytes)) : undefined;
     for (const record of ctx.assetProductionJobs.getPersistedRecords()) {
       const result = BlenderAssetJobReceiptSchema.safeParse(record.blenderReceipt);
       const slot = slots?.[record.slotId];
       if (!result.success || result.data.status !== "completed" || !slot || !record.adopted ||
           !record.blenderJobReceipts.includes(result.data.jobKey) ||
           !matchesSlot(slot, record) || result.data.slotId !== record.slotId ||
+          !manifestMatches(manifest?.slots.find(s => s.slotId === slot.slotId), slot) ||
+          (slot.scriptPath && !files.files.some(f => f.path === slot.scriptPath &&
+            f.sha256Hex === record.assetReceipt?.scriptSourceSha256)) ||
+          canonicalJson(result.data.lodEntries) !== canonicalJson(record.entries) ||
           !result.data.lodEntries.some(lod => lod.glbRelPath === slot.primaryGlbRelPath) ||
           !result.data.lodEntries.every(lod =>
             files.files.some(file => file.path === lod.glbRelPath && file.sha256Hex === lod.glbSha256Hex))) continue;
@@ -815,15 +842,22 @@ export function createStagedAssetProducer(params: {
   workerEpoch: number;
   expectedCasVersion: number;
   attemptId?: string;
+  brief?: string;
   ownsCandidate: () => boolean;
   signal?: AbortSignal;
 }) {
   const { host, ctx, workerEpoch, expectedCasVersion, attemptId, ownsCandidate } = params;
-  const staged = new Map<string, { jobKey: string; token: string; blenderJobReceipts: readonly string[] }>();
+  const staged = new Map<string, {
+    jobKey: string; token: string; blenderJobReceipts: readonly string[];
+    scriptPath?: string; manifestBound?: boolean;
+  }>();
   const sessionId = ctx.projectSessionId;
   const projectId = ctx.project.projectId;
   const latest = new Map<string, symbol>();
   async function produceAsset(spec: AssetProductionJobSpec, workspace: string) {
+    if (spec.track === "blender-managed" && params.brief && !stageBlenderAllowed(ctx, params.brief)) {
+      throw new LedgerConflictError("Local modeling is unavailable for this project");
+    }
     const slot = spec.order.slotId;
     const version = Symbol();
     const policy = mediaPermissionDigest(ctx.project.mediaPolicy);
@@ -844,7 +878,8 @@ export function createStagedAssetProducer(params: {
       const state = await readJsonFileOrNull<PersistedSlotAdoptionsFile>(file);
       const manifestFile = await resolveWorkspacePath(workspace, MANIFEST_PATH, { allowMissingLeaf: true });
       const manifest = await readJsonFileOrNull<ReturnType<typeof AssetsManifestSchema.parse>>(manifestFile);
-      return canonicalJson([state?.slots[slot] ?? null, manifest?.slots.find(entry => entry.slotId === slot) ?? null]);
+      const binding = manifest?.slots.find(entry => entry.slotId === slot);
+      return { digest: canonicalJson([state?.slots[slot] ?? null, binding ?? null]), manifestBound: !!binding };
     };
     const initialSlot = await readSlot();
     // The durable job manager lives in the project. Resolve mutable input paths in the
@@ -879,14 +914,30 @@ export function createStagedAssetProducer(params: {
       if (job.slotId !== slot || job.track !== spec.track || job.baseline?.workerEpoch !== workerEpoch ||
           job.baseline.casVersion !== expectedCasVersion) throw new LedgerConflictError("Asset baseline changed");
       const before = (await ctx.store.snapshotSource(workspace, params.signal)).sourceRev;
-      if (await readSlot() !== initialSlot) throw new LedgerConflictError("Slot edited during production");
+      if ((await readSlot()).digest !== initialSlot.digest) throw new LedgerConflictError("Slot edited during production");
       if (spec.track === "blender-managed" && pinned.track === "blender-managed" && (spec.scriptPath || spec.inputs)) {
         await prepareBlenderSource(pinned.order, { ...spec, workspaceDir: workspace,
           ...(params.signal ? { signal: params.signal } : {}) });
       }
       const isolated = await ctx.store.createIsolatedStagingFromSourceRev(before, params.signal ? { signal: params.signal } : {});
       try {
-        const token = await applySlotChange(ctx, isolated.stagingWorkspace, { adopt: structuredClone(adopt) });
+        let scriptPath = spec.track === "blender-managed" ? spec.scriptPath : undefined;
+        if (spec.track === "blender-managed" && pinned.track === "blender-managed" && pinned.scriptSource !== undefined) {
+          const digest = sha256Hex(Buffer.from(pinned.scriptSource));
+          if (job.assetReceipt?.scriptSourceSha256 !== digest) throw new LedgerConflictError("Model source digest changed");
+          if (!scriptPath) {
+            const source = await ctx.store.openSourceSnapshot(before);
+            scriptPath = source.files.find(f => f.sha256Hex === digest && /\.py$/i.test(f.path))?.path;
+            if (!scriptPath) {
+              scriptPath = "art-source/" + digest + ".py";
+              if (source.files.some(f => f.path === scriptPath)) throw new LedgerConflictError("Model source exists");
+              await createRestrictedWorkspaceOps(isolated.stagingWorkspace).writeText(scriptPath, pinned.scriptSource);
+            }
+          }
+        }
+        const token = await applySlotChange(ctx, isolated.stagingWorkspace, {
+          adopt: structuredClone(adopt), ...(scriptPath ? { scriptPath } : {}),
+        });
         const after = (await ctx.store.snapshotSource(isolated.stagingWorkspace, params.signal)).sourceRev;
         await ctx.store.restoreSource(after, workspace, {
           expectedDisplacedSourceRev: before, assertCurrent,
@@ -895,7 +946,8 @@ export function createStagedAssetProducer(params: {
             assertCurrent();
           },
         });
-        staged.set(job.slotId, { jobKey: job.jobKey, token, blenderJobReceipts: [...job.blenderJobReceipts] });
+        staged.set(job.slotId, { jobKey: job.jobKey, token, blenderJobReceipts: [...job.blenderJobReceipts],
+          manifestBound: initialSlot.manifestBound, ...(scriptPath ? { scriptPath } : {}) });
       } finally {
         await isolated.cleanup();
       }
@@ -908,9 +960,20 @@ export function createStagedAssetProducer(params: {
     const tracked = createRestrictedWorkspaceOps(workspace, { maxFileBytes: MAX_BLENDER_OUTPUT_BYTES });
     const { slots } = JSON.parse(await tracked.readText(SLOT_ADOPTIONS_REL_PATH)) as PersistedSlotAdoptionsFile;
     const records = ctx.assetProductionJobs!.getPersistedRecords();
-    for (const [slot, { jobKey }] of staged) {
+    const manifest = await readJsonFileOrNull<ReturnType<typeof AssetsManifestSchema.parse>>(
+      await resolveWorkspacePath(workspace, MANIFEST_PATH, { allowMissingLeaf: true }));
+    for (const [slot, { jobKey, scriptPath, manifestBound }] of staged) {
       const job = records.find(record => record.jobKey === jobKey && record.slotId === slot);
       if (!job || !matchesSlot(slots[slot], job)) throw new Error(`Staged asset slot changed: ${slot}`);
+      const binding = slots[slot]!;
+      const entry = manifest?.slots.find(s => s.slotId === slot);
+      if ((manifestBound && !entry) || !manifestMatches(entry, binding)) {
+        throw new Error("Staged asset manifest changed: " + slot);
+      }
+      if (binding.scriptPath !== scriptPath ||
+          (scriptPath && sha256Hex(await tracked.readBytes(scriptPath)) !== job.assetReceipt?.scriptSourceSha256)) {
+        throw new Error("Model source changed. Rebuild this slot from " + (scriptPath ?? slot));
+      }
       for (const lod of job.entries) {
         if (sha256Hex(await tracked.readBytes(lod.glbRelPath)) !== lod.glbSha256Hex) {
           throw new Error(`Staged asset digest changed: ${lod.glbRelPath}`);
@@ -924,10 +987,15 @@ export function createStagedAssetProducer(params: {
     const bytes = await ctx.store.readSourceFile(revision.sourceRev, SLOT_ADOPTIONS_REL_PATH);
     const adopted: PersistedSlotAdoptionsFile | null = bytes ? JSON.parse(bytes.toString()) : null;
     const source = await ctx.store.openSourceSnapshot(revision.sourceRev);
-    for (const [slot, { jobKey, token, blenderJobReceipts }] of staged) {
+    const manifestBytes = await ctx.store.readSourceFile(revision.sourceRev, MANIFEST_PATH);
+    const manifest = manifestBytes ? AssetsManifestSchema.parse(JSON.parse(manifestBytes)) : undefined;
+    for (const [slot, { jobKey, token, blenderJobReceipts, scriptPath, manifestBound }] of staged) {
       const published = adopted?.slots[slot];
       const job = ctx.assetProductionJobs?.getPersistedRecords().find(r => r.jobKey === jobKey && r.slotId === slot);
-      if (stillPublished() && job?.artifactDigestHex && matchesSlot(published, job) &&
+      const entry = manifest?.slots.find(s => s.slotId === slot);
+      if (stillPublished() && job?.artifactDigestHex && published && matchesSlot(published, job) &&
+          (!manifestBound || entry) && manifestMatches(entry, published) && published.scriptPath === scriptPath &&
+          (!scriptPath || source.files.some(f => f.path === scriptPath && f.sha256Hex === job.assetReceipt?.scriptSourceSha256)) &&
           job.entries.every(lod => source.files.some(f => f.path === lod.glbRelPath && f.sha256Hex === lod.glbSha256Hex))) {
         await ctx.assetProductionJobs!.confirmStagedAdoption(jobKey, token, casVersion);
         for (const key of blenderJobReceipts) {
@@ -1003,7 +1071,8 @@ export async function prepareDeepStageTurnRoutingOp(
     return sync?.activeAttemptId === attemptId && sync.workerEpoch === workerEpoch &&
       sync.casVersion === expectedCasVersion && (sync.previewRev ?? 0) === expectedRevision;
   };
-  const blenderContext = await blenderStageContext(host.blenderExecutor, params.signal);
+  const blenderContext = stageBlenderAllowed(ctx, originalPrompt) && depthMode !== "fast-prototype"
+    ? await blenderStageContext(host.blenderExecutor, params.signal) : {};
   const manager = await withExclusiveWorkspaceLock(ctx.store.locksDir, ctx.canonicalWorkspaceDir, async () => {
     const existing = await CreationJobManager.load(ctx.canonicalWorkspaceDir);
     const receipt = existing?.getReceipt();
@@ -1188,7 +1257,7 @@ export async function prepareDeepStageTurnRoutingOp(
   };
 
   const { produceAsset, confirm, staged } = createStagedAssetProducer({
-    host, ctx, workerEpoch, expectedCasVersion, attemptId,
+    host, ctx, workerEpoch, expectedCasVersion, attemptId, brief: receipt.originalPrompt,
     ownsCandidate: () => ownsAttempt() && ctx.activeCreationJob === entry,
     ...(params.signal ? { signal: params.signal } : {}),
   });
@@ -1221,7 +1290,8 @@ export async function prepareDeepStageTurnRoutingOp(
         entry.baseCasVersion === expectedCasVersion && entry.createdAtIso === slot!.adoptedAtIso &&
         entry.slotId === job.slotId && entry.jobKey === job.jobKey && entry.adoptedPath === slot!.primaryGlbRelPath &&
         job.entries.some(lod => lod.glbRelPath === entry.adoptedPath && lod.glbSha256Hex === entry.adoptedHash));
-      if (grant) staged.set(job.slotId, { jobKey: job.jobKey, token: grant[0], blenderJobReceipts: job.blenderJobReceipts });
+      if (grant) staged.set(job.slotId, { jobKey: job.jobKey, token: grant[0], blenderJobReceipts: job.blenderJobReceipts,
+        manifestBound: !!grant[1].previousSlot, ...(slot?.scriptPath ? { scriptPath: slot.scriptPath } : {}) });
     }
   }
 

@@ -20,6 +20,21 @@ describe("role-based model binding", () => {
     expect(() => selectModelLod([{ level: 0, url: "model_raw.glb" }], "primary")).toThrow("LOD");
   });
 
+  it("checks the manifest digest even on a local device without Web Crypto", async () => {
+    const slot = { kind: "model3d", slotId: "vessel", adoptedPath: "assets/body.glb", adoptedHash: "0".repeat(64) };
+    const fetcher = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(new Response("different bytes"));
+    vi.stubGlobal("crypto", {});
+    try {
+      const loaded = await preloadManifestModels({ slots: [slot] });
+      expect(loaded.failedSlotIds).toEqual(["vessel"]);
+      expect(loaded.get("vessel")?.error).toMatch(/digest mismatch/);
+      loaded.dispose();
+    } finally {
+      fetcher.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("checks integrity, propagates decoder errors, tracks attachment and excludes probe-camera draws", async () => {
     const camera = new THREE.PerspectiveCamera(60, 1, 0.1, 100);
     camera.position.z = 6;

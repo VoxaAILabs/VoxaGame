@@ -477,9 +477,9 @@ export async function preloadManifestModels(
   }
 
   const effectiveLoader = loader ?? createConfiguredGltfLoader();
-  const load = (url: string, signal: AbortSignal) => loader
+  const load = (url: string, signal: AbortSignal, digest?: string) => loader
     ? loader.loadWithSignal?.(url, signal) ?? loader.loadAsync(url)
-    : loadConfiguredGlb(effectiveLoader as ReturnType<typeof createConfiguredGltfLoader>, url, signal);
+    : loadConfiguredGlb(effectiveLoader as ReturnType<typeof createConfiguredGltfLoader>, url, signal, digest);
   const slotTimeoutMs =
     typeof options.slotTimeoutMs === "number" && Number.isFinite(options.slotTimeoutMs) && options.slotTimeoutMs > 0
       ? options.slotTimeoutMs
@@ -532,7 +532,7 @@ export async function preloadManifestModels(
         }, effectiveTimeoutMs);
         void Promise.resolve().then(() => {
           controller.signal.throwIfAborted();
-          return load(url, controller.signal);
+          return load(url, controller.signal, slot.adoptedHash);
         }).then((result) => {
           if (controller.signal.aborted) disposeLoadedObjects(gltfScenes(result));
           else resolve(result);
