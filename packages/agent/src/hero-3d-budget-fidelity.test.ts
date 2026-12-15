@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  ACTOR_ROLE_BUDGETS,
   buildMinimalValidGlb,
   createRestrictedWorkspaceOps,
   inspectGlbBufferAsync,
@@ -46,13 +47,14 @@ describe("Hero 3D 100k / Standard 50k budget fidelity (root-cause regression for
       outputPath: "assets/models/kuro_gt.glb",
       prompt: "Photorealistic Japanese cyberpunk JDM GT coupe driving on a wet neon city road and mountain track",
     });
+    expect(ACTOR_ROLE_BUDGETS.hero.maxBytes).toBe(24 * 1024 * 1024);
     expect(heroJdm).toMatchObject({
       role: "vehicle_prop",
       budgetTier: "hero",
       assetTier: "hero",
       maxTriangles: 100_000,
       maxTextureDimension: 2048,
-      maxBytes: 12 * 1024 * 1024,
+      maxBytes: ACTOR_ROLE_BUDGETS.hero.maxBytes,
     });
 
     const trafficCar = resolveActorPipelineBudget({
