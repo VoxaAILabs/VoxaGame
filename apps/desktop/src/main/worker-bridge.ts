@@ -136,7 +136,7 @@ export class StudioWorkerBridge {
     string,
     { rpcId: string; requestId?: string; cancel: () => void }
   >();
-  private readonly local3dJobs = new Map<string, CancelLocal3dRequest>();
+  private readonly local3dJobs = new Map<string, Local3dProgress>();
   private readonly local3dListeners = new Set<(progress: Local3dProgress) => void>();
 
   onLocal3dProgress(fn: (event: Local3dProgress) => void) {
@@ -144,9 +144,9 @@ export class StudioWorkerBridge {
     return () => this.local3dListeners.delete(fn);
   }
 
-  private cancelLocal3d(job: CancelLocal3dRequest) {
-    for (const run of this.activeAgentRuns.values()) if (run.local3d && run.turnToken === job.jobId) run.ac.abort();
-    return this.call("cancelLocal3d", job, 0);
+  private cancelLocal3d({ jobId, projectId, sessionId }: CancelLocal3dRequest) {
+    for (const run of this.activeAgentRuns.values()) if (run.local3d && run.turnToken === jobId) run.ac.abort();
+    return this.call("cancelLocal3d", { jobId, projectId, sessionId }, 0);
   }
 
   async cancelLocal3dJobs() {
@@ -289,7 +289,14 @@ export class StudioWorkerBridge {
         for (const [, entry] of this.activeTtsRuns) entry.ac.abort();
         this.activeTtsRuns.clear();
         this.activeEnhanceRuns.clear();
-        for (const id of this.local3dJobs.keys()) this.opts.aiRuntime?.releaseTurnPin(id);
+        // The start RPC can already have resolved. Its rejection cannot notify
+        // the workshop about a worker lost midway through an isolated build.
+        for (const job of this.local3dJobs.values()) {
+          this.opts.aiRuntime?.releaseTurnPin(job.jobId);
+          for (const fn of this.local3dListeners) {
+            fn({ ...job, sequence: job.sequence + 1, stage: "failed", errorCode: "LOCAL_3D_CONNECTION_LOST" });
+          }
+        }
         this.local3dJobs.clear();
         this.child = null;
         this.port = null;
@@ -323,11 +330,11 @@ export class StudioWorkerBridge {
         if (msg.type === "local_3d_progress") {
           const parsed = Local3dProgressSchema.safeParse(msg.progress);
           if (!parsed.success) return;
-          const { jobId, projectId, sessionId, stage } = parsed.data;
+          const { jobId, stage } = parsed.data;
           if (["failed", "cancelled", "preview_ready"].includes(stage)) {
             this.local3dJobs.delete(jobId);
             this.opts.aiRuntime?.releaseTurnPin(jobId);
-          } else this.local3dJobs.set(jobId, { jobId, projectId, sessionId });
+          } else this.local3dJobs.set(jobId, parsed.data);
           for (const fn of this.local3dListeners) fn(parsed.data);
           return;
         }

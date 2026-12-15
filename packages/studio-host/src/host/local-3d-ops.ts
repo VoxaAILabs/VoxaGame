@@ -33,6 +33,7 @@ type Job = {
   epoch: number;
   sourceRev: string | null;
   controller: AbortController;
+  expiresAt: number;
   settled: Promise<void>;
   touched: number;
   refs: number;
@@ -49,6 +50,7 @@ type Job = {
   adopted?: AdoptLocal3dResult;
 };
 const ttl = 30 * 60_000;
+const jobTimeoutMs = 240_000;
 const maxBytes = 256 * 1024 * 1024;
 const active = new Set<Job>();
 const terminal = (stage: Stage) => ["preview_ready", "failed", "cancelled"].includes(stage);
@@ -223,14 +225,15 @@ export class Local3dOps {
       ...(request.parentAssetRelPath ? { parentAssetRelPath: request.parentAssetRelPath } : {}),
     };
     const job: Job = { ctx, state, request: structuredClone(request), fingerprint, result, sourceRev, policy,
-      epoch: sync.workerEpoch, controller: new AbortController(), touched: Date.now(), refs: 0, bytes: 0,
+      epoch: sync.workerEpoch, controller: new AbortController(), expiresAt: Date.now() + jobTimeoutMs,
+      touched: Date.now(), refs: 0, bytes: 0,
       settled: Promise.resolve(), ...(parent ? { parent } : {}) };
     if (parent) parent.refs++;
     this.seen.set(request.idempotencyKey, result.candidateId);
     this.jobs.set(result.candidateId, job);
     active.add(job);
     this.emit(job, state.stage);
-    const timeout = AbortSignal.timeout(240_000);
+    const timeout = AbortSignal.timeout(jobTimeoutMs);
     const policyWatch = setInterval(() => {
       try { this.check(job); }
       catch { job.controller.abort(); }
@@ -253,9 +256,13 @@ export class Local3dOps {
       await this.build(job, signal);
       this.check(job, signal);
     }).finally(() => clearInterval(policyWatch)).then(() => this.finish(job, "preview_ready"), async error => {
-      const aborted = job.controller.signal.aborted || error?.name === "AbortError";
+      // The main process deliberately redacts provider errors. The worker still owns
+      // the deadline and can distinguish a slow author from an explicit cancellation.
+      const timedOut = timeout.aborted || error?.name === "TimeoutError";
+      const aborted = job.controller.signal.aborted || (!timedOut && error?.name === "AbortError");
       const message = error instanceof Error ? error.message : "";
-      const code = timeout.aborted || error?.name === "TimeoutError" ? "TIMEOUT" :
+      const authoring = state.stage === "authoring_script" || state.stage === "repairing";
+      const code = timedOut ? (authoring ? "MODEL_TIMEOUT" : "TIMEOUT") :
         /^[A-Z0-9_]{1,80}$/.test(message) ? message : "LOCAL_3D_FAILED";
       await this.finish(job, aborted ? "cancelled" : "failed", aborted ? undefined : code);
     });
@@ -308,27 +315,28 @@ export class Local3dOps {
     const session = await this.host.codingSessionFactory!({
       project: job.ctx.project, workspaceDir, turnToken: job.state.jobId, purpose: "local-3d",
     });
-    const timed = AbortSignal.any([signal, AbortSignal.timeout(90_000)]);
-    this.check(job, timed);
+    // Share the job deadline across probe, queue, authoring and repairs. A single
+    // detailed script can use the unused repair time. Blender retains its own cap.
+    this.check(job, signal);
     const abort = () => { void session.cancel(attemptId).catch(() => {}); };
-    timed.addEventListener("abort", abort, { once: true });
+    signal.addEventListener("abort", abort, { once: true });
     try {
       job.state.modelCalls++;
       const result = await session.run({
-        attemptId, workspaceDir, privateTmpDir, mode: "text", signal: timed,
+        attemptId, workspaceDir, privateTmpDir, mode: "text", signal,
         systemPrompt: systemPrompt(job.request, Boolean(job.state.before)), userPrompt: prompt,
         ...(image ? { userAttachments: [image] } : {}),
         command: { kind: "edit", commandId: attemptId, projectId: job.state.projectId, prompt: "Local Blender",
           expectedRevision: 0, expectedCasVersion: 0, workerEpoch: job.epoch,
-          createdAt: new Date().toISOString(), expiresAt: new Date(Date.now()+90_000).toISOString() },
+          createdAt: new Date().toISOString(), expiresAt: new Date(job.expiresAt).toISOString() },
       });
-      this.check(job, timed);
+      this.check(job, signal);
       if (result.attemptId !== attemptId || result.disposition !== "settled" || !result.settled ||
           result.cancelled || result.errorMessage || !result.finalText.trim()) throw new Error("MODEL_FAILED");
       if (Buffer.byteLength(result.finalText) > RESPONSE_LIMIT) throw new Error("RESPONSE_LIMIT");
       return result.finalText;
     } finally {
-      timed.removeEventListener("abort", abort);
+      signal.removeEventListener("abort", abort);
       await session.awaitSettled(attemptId);
     }
   }

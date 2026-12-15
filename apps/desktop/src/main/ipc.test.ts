@@ -1111,6 +1111,8 @@ it("M5: registers and validates all 8 new IPC channels and invalidates Codex pro
     }
     await invoke(IPC_CHANNELS.getLocal3dCapabilities, "proj-m5");
     expect(call).toHaveBeenCalledWith("getLocal3dCapabilities", { projectId: "proj-m5", sessionId: projectSessionId });
+    await expect(invoke(IPC_CHANNELS.startLocal3d, { ...localReq, parentAssetRelPath: "assets/models/shiro_gt.glb" }))
+      .rejects.toThrow("INVALID_LOCAL_3D_REQUEST");
     for (const bad of [{ sessionId: "stale" }, { purpose: "local-3d" }, { scriptPath: "/tmp/test.py" },
       { referenceImage: { sourceFilePath: path.join(root, "ungranted.png") } }, { apiKey: "key" }]) {
       await expect(invoke(IPC_CHANNELS.startLocal3d, { ...localReq, ...bad })).rejects.toThrow();

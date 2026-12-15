@@ -301,6 +301,7 @@ function createControllerHarness(options?: {
   upsell.appendChild(reg("button", "btn-studio3d-engine-upsell"));
 
   const progressBar = reg("div", "studio3d-local3d-progress");
+  reg("div", "studio3d-local3d-error").classList.add("hidden");
   progressBar.classList.add("hidden");
   reg("span", "studio3d-local3d-stage");
   reg("span", "studio3d-local3d-queue-pill").classList.add("hidden");
@@ -565,6 +566,81 @@ function createControllerHarness(options?: {
 }
 
 describe("Local Blender 3D Workshop (PR 2 Frontend)", () => {
+  it("shows a new vehicle immediately on submit, then keeps a failed job's reason in the workshop", async () => {
+    const h = createControllerHarness();
+    h.controller.bindEvents();
+    await Promise.resolve();
+    h.controller.handleWorkspaceModelSelected("assets/models/shiro_gt.glb");
+    h.setSelectedCategory("vehicle");
+    h.promptInput.value = "把这个汽车优化的精致一些，像个3A游戏的载具";
+    const start = h.controller.handleGenerateSubmit();
+    expect(h.byId.get("studio3d-local3d-progress")!.classList.contains("hidden")).toBe(false);
+    expect(h.controller.getShelfEntry()?.variant).toBe("pending");
+    expect(h.controller.isBusy()).toBe(true);
+    expect(h.genBtn.textContent).toContain("提交");
+    await start;
+    expect(h.startLocal3d.mock.calls[0]![0]).toMatchObject({ category: "vehicle", prompt: h.promptInput.value });
+    expect(h.startLocal3d.mock.calls[0]![0]).not.toHaveProperty("parentAssetRelPath");
+    const { jobId, candidateId } = await h.startLocal3d.mock.results[0]!.value;
+    h.emitProgress({ projectId: "proj_local3d", sessionId: "sess_local3d_1", jobId, candidateId,
+      sequence: 3, stage: "failed", errorCode: "MODEL_TIMEOUT" });
+    const error = h.byId.get("studio3d-local3d-error")!;
+    expect(error.classList.contains("hidden")).toBe(false);
+    expect(error.textContent).toMatch(/对话模型.*超时/);
+    expect(h.controller.getShelfEntry()).toBeNull();
+    expect(h.controller.isBusy()).toBe(false);
+  });
+
+  it("preserves the draft on preflight and IPC errors, and ignores a stale start after switching projects", async () => {
+    const h = createControllerHarness();
+    h.controller.bindEvents();
+    await Promise.resolve();
+    const notice = h.byId.get("studio3d-local3d-error")!;
+    await h.controller.handleGenerateSubmit();
+    expect(notice.textContent).toContain("输入");
+    expect(h.startLocal3d).not.toHaveBeenCalled();
+    h.promptInput.value = "vehicle";
+    h.startLocal3d.mockRejectedValueOnce(new Error("Error invoking remote method 'pressmake:startLocal3d': Error: INVALID_LOCAL_3D_REQUEST"));
+    await h.controller.handleGenerateSubmit();
+    expect(notice.textContent).toContain("请求无效");
+    expect(h.controller.getShelfEntry()).toBeNull();
+    expect(h.controller.isBusy()).toBe(false);
+    expect(h.promptInput.value).toBe("vehicle");
+    const start = h.controller.handleGenerateSubmit();
+    const duplicate = h.controller.handleGenerateSubmit();
+    expect(h.startLocal3d).toHaveBeenCalledTimes(2);
+    h.projectState.snapshot.projectSessionId = "new";
+    h.controller.resetForProjectSwitch();
+    await Promise.all([start, duplicate]);
+    expect(h.controller.getShelfEntry()).toBeNull();
+    expect(notice.classList.contains("hidden")).toBe(true);
+    h.controller.dispose();
+  });
+
+  it("recovers missed terminal progress from metadata, ignoring a different candidate and stopping the clock", async () => {
+    vi.useFakeTimers();
+    const h = createControllerHarness();
+    try {
+      h.controller.bindEvents();
+      await Promise.resolve();
+      h.promptInput.value = "vehicle";
+      await h.controller.handleGenerateSubmit();
+      const first = await h.readLocal3d.mock.results[0]!.value;
+      const failed = { ...first, sequence: 3, stage: "failed" as const, errorCode: "NO_CHAT_MODEL" };
+      h.emitProgress({ ...failed, candidateId: "other" });
+      expect(h.controller.hasActiveJobs()).toBe(true);
+      h.readLocal3d.mockResolvedValueOnce(failed);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(h.controller.hasActiveJobs()).toBe(false);
+      expect(h.byId.get("studio3d-local3d-error")!.textContent).toContain("配置可用的对话模型");
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(h.readLocal3d).toHaveBeenCalledTimes(2);
+    } finally {
+      h.controller.dispose();
+      vi.useRealTimers();
+    }
+  });
+
   it("translates all 8 capability reasonCodes and locked copy cleanly in zh-CN and en-US (0 CJK in en-US)", () => {
     const reasons: Local3dCapabilities["reasonCode"][] = [
       "ready",
@@ -910,13 +986,13 @@ describe("Local Blender 3D Workshop (PR 2 Frontend)", () => {
     // Monotonic sequence filter: reject wrong session/project/job and stale sequence <= 2
     expect(
       shouldAcceptLocal3dProgress(
-        { projectId: "proj_local3d", sessionId: "sess_local3d_1", jobId, lastSequence: 2 },
+        { projectId: "proj_local3d", sessionId: "sess_local3d_1", jobId, candidateId, lastSequence: 2 },
         { projectId: "proj_local3d", sessionId: "sess_local3d_1", jobId, candidateId, sequence: 2, stage: "probing" },
       ),
     ).toBe(false);
     expect(
       shouldAcceptLocal3dProgress(
-        { projectId: "proj_local3d", sessionId: "sess_local3d_1", jobId, lastSequence: 2 },
+        { projectId: "proj_local3d", sessionId: "sess_local3d_1", jobId, candidateId, lastSequence: 2 },
         { projectId: "other_proj", sessionId: "sess_local3d_1", jobId, candidateId, sequence: 3, stage: "running_blender" },
       ),
     ).toBe(false);

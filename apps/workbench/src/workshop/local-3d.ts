@@ -76,6 +76,7 @@ export interface Local3dProgressKey {
   readonly projectId: string;
   readonly sessionId: string;
   readonly jobId: string;
+  readonly candidateId: string;
   readonly lastSequence: number;
 }
 
@@ -305,8 +306,21 @@ export function extractLocal3dErrorCode(err: unknown): string | null {
 }
 
 export function formatLocal3dError(codeOrErr: unknown): string {
-  const code = extractLocal3dErrorCode(codeOrErr);
+  const message = codeOrErr instanceof Error ? codeOrErr.message : String(codeOrErr);
+  const code = /Project session has changed|Project handle mismatch|project is closing|Missing required projectSessionId/i.test(message)
+    ? "SESSION_CHANGED" : extractLocal3dErrorCode(codeOrErr);
+  if (/No handler registered|Studio UtilityProcess|Studio worker RPC.*timed out/i.test(message)) {
+    return tr("本地建模服务未响应，请重新打开项目后重试", "The local modeling service did not respond. Reopen the project and retry.");
+  }
   switch (code) {
+    case "INVALID_LOCAL_3D_REQUEST":
+      return tr("本地建模请求无效，请检查描述、参考图和当前项目后重试", "Invalid local 3D request. Check the prompt, reference and current project, then retry.");
+    case "MODEL_TIMEOUT":
+      return tr("对话模型生成脚本超时，请简化描述或换用更快的模型后重试", "The chat model timed out writing the script. Shorten the description or try a faster model.");
+    case "LOCAL_3D_MODEL_FAILED":
+      return tr("对话模型调用失败，请检查模型连接和登录状态后重试", "Chat model request failed. Check the connection and sign-in status, then retry.");
+    case "LOCAL_3D_CONNECTION_LOST":
+      return tr("已失去与本地建模服务的连接，请重新打开项目后重试", "Lost connection to the local modeling service. Reopen the project and try again.");
     case "IMAGE_UNSUPPORTED":
       return tr("当前对话模型不支持图片输入，暂不可用参考图", "Active chat model does not support image input.");
     case "POLICY_BLOCKED":
@@ -502,6 +516,7 @@ export function shouldAcceptLocal3dProgress(
     event.projectId === current.projectId &&
     event.sessionId === current.sessionId &&
     event.jobId === current.jobId &&
+    event.candidateId === current.candidateId &&
     event.sequence > current.lastSequence
   );
 }
@@ -753,6 +768,8 @@ export function createLocal3dBlobUrlManager(): Local3dBlobUrlManager {
 
 interface TrackedLocal3dJob {
   jobId: string;
+  startedAt: number;
+  reading?: boolean;
   candidateId: string;
   projectId: string;
   sessionId: string;
@@ -842,7 +859,8 @@ export function createLocal3dWorkshopController(
   let reprobeTimer: ReturnType<typeof setTimeout> | null = null;
   let reprobeRetries = 0;
   let sessionGeneration = 0;
-  let startingRequests = 0;
+  let pendingStart: { label: string } | null = null;
+  let progressTimer: ReturnType<typeof setInterval> | undefined;
   let unsubscribeProgress: (() => void) | null = null;
   let previewState: ActivePreviewState | null = null;
   let editTarget: Local3dEditTarget | null = null;
@@ -959,7 +977,7 @@ export function createLocal3dWorkshopController(
       localProbing = false;
       hasCompletedFirstProbe = true;
       render();
-      return localCaps;
+      return null;
     }
   }
 
@@ -1008,7 +1026,7 @@ export function createLocal3dWorkshopController(
     }
     const job = activeJobs.get(event.jobId);
     if (!job) {
-      if (startingRequests > 0) {
+      if (pendingStart) {
         earlyEventBuffer.push(event);
         if (earlyEventBuffer.length > 32) earlyEventBuffer.shift();
       }
@@ -1028,29 +1046,11 @@ export function createLocal3dWorkshopController(
     job.stage = nextStage;
     if (nextStage !== "queued") job.queued = false;
 
-    if (nextStage === "preview_ready") {
+    if (isTerminalStage(nextStage)) {
       activeJobs.delete(job.jobId);
-      render();
-      hooks.renderStudio3dShelf();
-      void loadReadyPreviewCandidate(job);
-      return;
-    }
-
-    if (nextStage === "failed") {
-      activeJobs.delete(job.jobId);
-      const msg = formatLocal3dError(errorCode ?? "LOCAL_3D_FAILED");
-      shell.showToast(msg, 4600);
-      render();
-      hooks.renderStudio3dShelf();
-      hooks.syncAi3dPromptLimit();
-      return;
-    }
-
-    if (nextStage === "cancelled") {
-      activeJobs.delete(job.jobId);
-      render();
-      hooks.renderStudio3dShelf();
-      hooks.syncAi3dPromptLimit();
+      if (nextStage === "failed") showGenerationError(formatLocal3dError(errorCode ?? "LOCAL_3D_FAILED"));
+      syncSubmissionUi();
+      if (nextStage === "preview_ready") void loadReadyPreviewCandidate(job);
       return;
     }
 
@@ -1059,7 +1059,8 @@ export function createLocal3dWorkshopController(
   }
 
   async function backfillJobState(job: TrackedLocal3dJob, gen: number): Promise<void> {
-    if (typeof desktop.readLocal3d !== "function") return;
+    if (job.reading || typeof desktop.readLocal3d !== "function") return;
+    job.reading = true;
     try {
       const snapshot = await desktop.readLocal3d({
         projectId: job.projectId,
@@ -1067,20 +1068,19 @@ export function createLocal3dWorkshopController(
         candidateId: job.candidateId,
       });
       if (gen !== sessionGeneration || !activeJobs.has(job.jobId)) return;
-      if (
-        snapshot.projectId !== job.projectId ||
-        snapshot.sessionId !== job.sessionId ||
-        snapshot.jobId !== job.jobId
-      ) {
-        return;
-      }
-      if (snapshot.sequence > job.lastSequence) {
+      if (shouldAcceptLocal3dProgress(job, snapshot)) {
         applyStageTransition(job, snapshot.stage, snapshot.sequence, snapshot.errorCode);
-      } else if (snapshot.stage === "preview_ready" && job.stage !== "preview_ready") {
-        applyStageTransition(job, "preview_ready", Math.max(job.lastSequence, snapshot.sequence));
       }
-    } catch {
-      // Early backfill failure will be superseded by subsequent events or cancel/error transitions.
+    } catch (err) {
+      if (gen === sessionGeneration && activeJobs.has(job.jobId)) {
+        if (["CANDIDATE_EXPIRED", "UNKNOWN_JOB", "SESSION_CHANGED"].includes(extractLocal3dErrorCode(err) ?? "")) {
+          activeJobs.delete(job.jobId);
+          syncSubmissionUi();
+        }
+        showGenerationError(formatLocal3dError(err));
+      }
+    } finally {
+      job.reading = false;
     }
   }
 
@@ -1099,12 +1099,10 @@ export function createLocal3dWorkshopController(
       if (!snap || snap.project.projectId !== job.projectId || snap.projectSessionId !== job.sessionId) {
         return;
       }
-      if (candidate.stage !== "preview_ready" || !candidate.glbBase64) {
-        if (candidate.stage === "failed") {
-          shell.showToast(formatLocal3dError(candidate.errorCode ?? "LOCAL_3D_FAILED"), 4600);
-        }
-        render();
-        return;
+      if (candidate.projectId !== job.projectId || candidate.sessionId !== job.sessionId ||
+          candidate.jobId !== job.jobId || candidate.candidateId !== job.candidateId ||
+          candidate.sequence < job.lastSequence || candidate.stage !== "preview_ready" || !candidate.glbBase64) {
+        throw new Error(candidate.errorCode ?? "NOT_READY");
       }
       const { bytes, blobUrl } = blobUrls.createFromBase64(candidate.glbBase64);
       const prev = previewState;
@@ -1153,8 +1151,9 @@ export function createLocal3dWorkshopController(
       hooks.syncAi3dPromptLimit();
     } catch (err) {
       if (gen !== sessionGeneration) return;
-      shell.showToast(formatLocal3dError(err), 4600);
+      showGenerationError(formatLocal3dError(err));
       render();
+      hooks.syncAi3dPromptLimit();
     }
   }
 
@@ -1185,8 +1184,9 @@ export function createLocal3dWorkshopController(
     if (previewState && previewState.showingBefore) {
       previewState.showingBefore = false;
     }
-    if (editTarget?.kind === "saved-asset" && editTarget.assetRelPath !== relPath) {
+    if (editTarget && (editTarget.kind !== "saved-asset" || editTarget.assetRelPath !== relPath)) {
       editTarget = null;
+      hooks.syncAi3dPromptLimit();
     }
     render();
   }
@@ -1236,164 +1236,130 @@ export function createLocal3dWorkshopController(
     hooks.syncAi3dPromptLimit();
   }
 
-  async function launchStartRequest(
-    req: StartLocal3dRequest,
-    label: string,
-    slotCtx: { slotId: string; label: string } | null,
-  ): Promise<void> {
-    if (typeof desktop.startLocal3d !== "function") {
-      shell.showToast(tr("当前宿主不支持本地 Blender 建模", "Local Blender modeling is unavailable in this host."));
-      return;
+  function showGenerationError(message: string): void {
+    const alert = getById("studio3d-local3d-error");
+    if (alert) {
+      alert.textContent = message;
+      alert.classList.remove("hidden");
     }
-    ensureProgressSubscribed();
-    const gen = sessionGeneration;
-    startingRequests++;
-    try {
-      const started: StartLocal3dResult = await desktop.startLocal3d(req);
-      if (gen !== sessionGeneration) return;
-      const job: TrackedLocal3dJob = {
-        jobId: started.jobId,
-        candidateId: started.candidateId,
-        projectId: req.projectId,
-        sessionId: req.sessionId,
-        category: req.category,
-        label,
-        queued: started.queued,
-        stage: started.queued ? "queued" : "probing",
-        lastSequence: 0,
-        cancelling: false,
-        slotContext: slotCtx,
-      };
-      activeJobs.set(job.jobId, job);
+    if (!alert?.offsetHeight) shell.showToast(message, 4600);
+  }
 
-      // Replay any early progress events that arrived while startLocal3d was in flight.
-      const matching = earlyEventBuffer
-        .filter((ev) => ev.jobId === job.jobId && ev.projectId === job.projectId && ev.sessionId === job.sessionId)
-        .sort((a, b) => a.sequence - b.sequence);
-      for (const ev of matching) {
-        if (activeJobs.has(job.jobId) && shouldAcceptLocal3dProgress(job, ev)) {
-          applyStageTransition(job, ev.stage, ev.sequence, ev.errorCode);
+  function syncSubmissionUi(): void {
+    render();
+    hooks.renderStudio3dShelf();
+    hooks.syncAi3dPromptLimit();
+  }
+
+  async function submitLocal3d(overrides?: Record<string, number | string | boolean>): Promise<void> {
+    if (pendingStart) return;
+    const gen = sessionGeneration;
+    let focusPrompt = false;
+    try {
+      const snap = projectState.snapshot;
+      if (!snap || projectState.projectSwitching) {
+        showGenerationError(snap ? formatLocal3dError("SESSION_CHANGED") :
+          tr("请先打开项目再生成 3D 模型", "Open a project before generating a 3D model."));
+        return;
+      }
+      if (!isSupported() || !desktop.startLocal3d) {
+        showGenerationError(tr("当前宿主不支持本地 Blender 建模", "Local Blender modeling is unavailable in this host."));
+        return;
+      }
+      if (activeJobs.size >= 2 || previewState?.adopting) {
+        showGenerationError(formatLocal3dError(activeJobs.size >= 2 ? "LOCAL_3D_BUSY" : "PROJECT_BUSY"));
+        return;
+      }
+
+      // Capture the user's choice before an asynchronous probe can change the selection.
+      const prev = overrides ? previewState : null;
+      if (overrides && !prev) throw new Error("CANDIDATE_EXPIRED");
+      const target: Local3dEditTarget | null = prev ? {
+        kind: "candidate", candidateId: prev.candidate.candidateId, category: prev.candidate.category, title: prev.title,
+      } : editTarget;
+      const input = dom.ai3dPromptInput.value.trim();
+      const reference = overrides ? null : hooks.getSelectedReferenceImage();
+      const slot = prev ? prev.slotContext : hooks.getActiveSlotContext();
+      const category = prev?.candidate.category ?? hooks.getSelectedCategory();
+      const label = target?.title || input.slice(0, 26) ||
+        (reference ? tr(`参考图 · ${reference.label}`, `Ref · ${reference.label}`) : tr("本地 3D 模型", "Local 3D Model"));
+
+      pendingStart = { label };
+      getById("studio3d-local3d-error")?.classList.add("hidden");
+      syncSubmissionUi();
+      const shelf = getById("studio3d-shelf-list");
+      if (shelf) shelf.scrollTop = 0;
+      const caps = !localCaps || localCaps.reasonCode === "probing" ? await refreshCapabilities(true) : localCaps;
+      if (gen !== sessionGeneration) return;
+      if (projectState.projectSwitching || snap.projectSessionId !== projectState.snapshot?.projectSessionId ||
+          snap.project.projectId !== projectState.snapshot?.project.projectId) throw new Error("SESSION_CHANGED");
+      if (!caps?.eligible) {
+        showGenerationError(caps ? formatLocal3dReasonCode(caps.reasonCode) :
+          tr("无法检测本地建模环境，请重新检测后重试", "Could not check the local modeling environment. Check again and retry."));
+        return;
+      }
+      const built = buildLocal3dStartRequest({
+        projectId: snap.project.projectId,
+        sessionId: snap.projectSessionId,
+        idempotencyKey: makeFreshLocal3dToken(),
+        category,
+        prompt: target ? "" : input,
+        editTarget: target,
+        ...(overrides ? { paramOverrides: overrides } : target ? { editInstruction: input } : {}),
+        referenceImage: reference,
+        supportsInlineImages: caps.supportsInlineImages,
+        slotContext: slot,
+      });
+      if (!built.ok) {
+        showGenerationError(built.message);
+        focusPrompt = built.reasonCode === "EMPTY_PROMPT" || built.reasonCode === "EMPTY_EDIT";
+        return;
+      }
+
+      ensureProgressSubscribed();
+      if (!unsubscribeProgress) throw new Error("LOCAL_3D_CONNECTION_LOST");
+      const started: StartLocal3dResult = await desktop.startLocal3d(built.request);
+      if (gen !== sessionGeneration) return;
+      if (!started?.jobId || !started.candidateId) throw new Error("LOCAL_3D_CONNECTION_LOST");
+      const job: TrackedLocal3dJob = {
+        startedAt: Date.now(),
+        jobId: started.jobId, candidateId: started.candidateId,
+        projectId: built.request.projectId, sessionId: built.request.sessionId,
+        category: built.request.category, label, queued: started.queued,
+        stage: started.queued ? "queued" : "probing",
+        lastSequence: 0, cancelling: false, slotContext: slot,
+      };
+      pendingStart = null;
+      activeJobs.set(job.jobId, job);
+      // The host emits probing before replying to start. Replay it only for this receipt.
+      for (const event of earlyEventBuffer.sort((a, b) => a.sequence - b.sequence)) {
+        if (activeJobs.has(job.jobId) && shouldAcceptLocal3dProgress(job, event)) {
+          applyStageTransition(job, event.stage, event.sequence, event.errorCode);
         }
       }
-      if (startingRequests <= 1) earlyEventBuffer.length = 0;
-
-      render();
-      hooks.renderStudio3dShelf();
-      hooks.syncAi3dPromptLimit();
-
-      // Immediately backfill via readLocal3d in case an event fired before registration.
-      if (activeJobs.has(job.jobId)) {
-        void backfillJobState(job, gen);
-      }
+      if (activeJobs.has(job.jobId)) void backfillJobState(job, gen);
     } catch (err) {
-      if (gen !== sessionGeneration) return;
-      shell.showToast(formatLocal3dError(err), 4600);
-      render();
-      hooks.syncAi3dPromptLimit();
+      if (gen === sessionGeneration) showGenerationError(formatLocal3dError(err));
     } finally {
-      startingRequests = Math.max(0, startingRequests - 1);
-      if (startingRequests === 0) earlyEventBuffer.length = 0;
+      if (gen === sessionGeneration) {
+        pendingStart = null;
+        earlyEventBuffer.length = 0;
+        syncSubmissionUi();
+        if (focusPrompt) dom.ai3dPromptInput.focus();
+      }
     }
   }
 
-  async function handleGenerateSubmit(): Promise<void> {
-    const snap = projectState.snapshot;
-    if (!snap || projectState.projectSwitching) return;
-    if (!isSupported()) return;
-
-    if (!localCaps || localCaps.reasonCode === "probing") {
-      await refreshCapabilities(true);
-    }
-    if (!localCaps?.eligible) {
-      const reason = localCaps ? formatLocal3dReasonCode(localCaps.reasonCode) : formatLocal3dReasonCode("no_blender");
-      shell.showToast(reason, 4200);
-      hooks.toggleStudio3dPopover("studio3d-engine-popover");
-      return;
-    }
-    if (activeJobs.size >= 2) {
-      shell.showToast(formatLocal3dError("LOCAL_3D_BUSY"), 4200);
-      return;
-    }
-
-    const rawInput = dom.ai3dPromptInput.value.trim();
-    const refImage = hooks.getSelectedReferenceImage();
-    const slotCtx = hooks.getActiveSlotContext();
-    const category = hooks.getSelectedCategory();
-
-    const built = buildLocal3dStartRequest({
-      projectId: snap.project.projectId,
-      sessionId: snap.projectSessionId,
-      idempotencyKey: makeFreshLocal3dToken(),
-      category,
-      prompt: editTarget ? "" : rawInput,
-      editTarget,
-      ...(editTarget ? { editInstruction: rawInput } : {}),
-      referenceImage: refImage,
-      supportsInlineImages: localCaps.supportsInlineImages,
-      slotContext: slotCtx ? { slotId: slotCtx.slotId } : null,
-    });
-    if (!built.ok) {
-      shell.showToast(built.message, 4200);
-      if (built.reasonCode === "EMPTY_PROMPT" || built.reasonCode === "EMPTY_EDIT") {
-        dom.ai3dPromptInput.focus();
-      }
-      return;
-    }
-
-    const label = editTarget
-      ? editTarget.title
-      : (rawInput.slice(0, 26) || (refImage ? tr(`参考图 · ${refImage.label}`, `Ref · ${refImage.label}`) : tr("本地 3D 模型", "Local 3D Model")));
-
-    if (editTarget) {
-      dom.ai3dPromptInput.value = "";
-    }
-    await launchStartRequest(built.request, label, slotCtx);
+  function handleGenerateSubmit(): Promise<void> {
+    return submitLocal3d();
   }
 
   async function handleApplyParamOverrides(): Promise<void> {
-    const snap = projectState.snapshot;
-    if (!snap || projectState.projectSwitching || !previewState) return;
-    if (!previewState.candidate.params) return;
+    if (!previewState?.candidate.params) return;
     const overrides = collectChangedLocal3dParams(previewState.candidate.params, previewState.paramDraft);
     if (!overrides) return;
-
-    if (!localCaps || localCaps.reasonCode === "probing") {
-      await refreshCapabilities(true);
-    }
-    if (!localCaps?.eligible) {
-      shell.showToast(formatLocal3dReasonCode(localCaps?.reasonCode ?? "no_blender"), 4200);
-      return;
-    }
-    if (activeJobs.size >= 2) {
-      shell.showToast(formatLocal3dError("LOCAL_3D_BUSY"), 4200);
-      return;
-    }
-
-    const built = buildLocal3dStartRequest({
-      projectId: snap.project.projectId,
-      sessionId: snap.projectSessionId,
-      idempotencyKey: makeFreshLocal3dToken(),
-      category: previewState.candidate.category,
-      prompt: "",
-      editTarget: {
-        kind: "candidate",
-        candidateId: previewState.candidate.candidateId,
-        category: previewState.candidate.category,
-        title: previewState.title,
-      },
-      paramOverrides: overrides,
-      // Strictly never attach referenceImage on paramOverrides rebuilds.
-      referenceImage: null,
-      supportsInlineImages: localCaps.supportsInlineImages,
-      slotContext: previewState.slotContext ? { slotId: previewState.slotContext.slotId } : null,
-    });
-    if (!built.ok) {
-      shell.showToast(built.message, 4200);
-      return;
-    }
-
     hooks.closeStudio3dPopovers("studio3d-local3d-params-popover");
-    await launchStartRequest(built.request, previewState.title, previewState.slotContext);
+    await submitLocal3d(overrides);
   }
 
   async function handleCancelActiveJob(): Promise<void> {
@@ -1557,7 +1523,7 @@ export function createLocal3dWorkshopController(
       !prev.adopting &&
       !prev.adopted &&
       !prev.showingBefore &&
-      activeJobs.size === 0 &&
+      !pendingStart && activeJobs.size === 0 &&
       !shell.isAnyWriteRunning() &&
       !shell.isSyncPendingSnapshot(snap) &&
       !stage.getAbState()?.active,
@@ -1569,7 +1535,7 @@ export function createLocal3dWorkshopController(
     const prev = previewState;
     if (!snap || !prev || typeof desktop.adoptLocal3d !== "function") return;
     if (!saveAsNew && !canAdoptCurrentPreview()) return;
-    if (prev.adopting || prev.adopted) return;
+    if (pendingStart || prev.adopting || prev.adopted) return;
 
     const gen = sessionGeneration;
     prev.adopting = true;
@@ -1850,6 +1816,7 @@ export function createLocal3dWorkshopController(
     cloudSelectBtn.setAttribute("aria-pressed", String(route.activeEngine === "cloud"));
     cloudSelectBtn.addEventListener("click", () => {
       manualPreference = "cloud";
+      getById("studio3d-local3d-error")?.classList.add("hidden");
       writeStudio3dEnginePreference(typeof window !== "undefined" ? window.localStorage : null, "cloud");
       editTarget = null;
       hooks.closeStudio3dPopovers("studio3d-engine-popover");
@@ -2009,6 +1976,14 @@ export function createLocal3dWorkshopController(
     }
   }
 
+  function renderElapsedTime(): void {
+    const elapsed = getById("studio3d-local3d-elapsed");
+    if (!elapsed) return;
+    const job = currentRunningJob();
+    const seconds = job ? Math.floor((Date.now() - job.startedAt) / 1000) : 0;
+    elapsed.textContent = seconds > 0 ? `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}` : "";
+  }
+
   function renderProgressCapsule(): void {
     const bar = getById("studio3d-local3d-progress");
     const stageEl = getById("studio3d-local3d-stage");
@@ -2018,23 +1993,36 @@ export function createLocal3dWorkshopController(
 
     const job = currentRunningJob();
     if (!job) {
+      clearInterval(progressTimer);
+      progressTimer = undefined;
+    } else if (!progressTimer) {
+      let ticks = 0;
+      progressTimer = setInterval(() => {
+        renderElapsedTime();
+        // Reconcile a missed terminal notification without polling the GLB payload.
+        if (++ticks % 10 === 0) {
+          for (const active of activeJobs.values()) void backfillJobState(active, sessionGeneration);
+        }
+      }, 1000);
+    }
+    renderElapsedTime();
+    if (!job && !pendingStart) {
       bar.classList.add("hidden");
       return;
     }
 
     bar.classList.remove("hidden");
-    const stageText = formatLocal3dStage(job.stage);
+    const stageText = job ? formatLocal3dStage(job.stage) : tr("正在提交…", "Submitting…");
+    const label = job?.label ?? pendingStart?.label;
     if (stageEl) {
-      stageEl.textContent = job.label
-        ? tr(`${stageText} · ${job.label}`, `${stageText} · ${job.label}`)
-        : stageText;
+      stageEl.textContent = label ? `${stageText} · ${label}` : stageText;
     }
     const extraQueued = Math.max(0, activeJobs.size - 1);
     if (queuePill) {
       if (extraQueued > 0) {
         queuePill.textContent = tr(`+${extraQueued} 排队中`, `+${extraQueued} queued`);
         queuePill.classList.remove("hidden");
-      } else if (queuedJobCount() > 0 && job.stage === "queued") {
+      } else if (queuedJobCount() > 0 && job?.stage === "queued") {
         queuePill.textContent = tr("队列中", "Queued");
         queuePill.classList.remove("hidden");
       } else {
@@ -2042,8 +2030,8 @@ export function createLocal3dWorkshopController(
       }
     }
     if (cancelBtn) {
-      cancelBtn.disabled = job.cancelling;
-      cancelBtn.textContent = job.cancelling ? tr("取消中…", "Cancelling…") : tr("取消", "Cancel");
+      cancelBtn.disabled = !job || job.cancelling;
+      cancelBtn.textContent = job?.cancelling ? tr("取消中…", "Cancelling…") : tr("取消", "Cancel");
     }
   }
 
@@ -2137,7 +2125,7 @@ export function createLocal3dWorkshopController(
 
     if (discardBtn) {
       discardBtn.classList.toggle("hidden", prev.adopted);
-      discardBtn.disabled = prev.adopting;
+      discardBtn.disabled = Boolean(pendingStart) || prev.adopting;
       discardBtn.textContent = tr("放弃", "Discard");
     }
 
@@ -2181,7 +2169,7 @@ export function createLocal3dWorkshopController(
     }
     if (saveAsNewBtn) {
       saveAsNewBtn.classList.toggle("hidden", !showSaveAsNew);
-      saveAsNewBtn.disabled = prev.adopting || !prev.viewerLoaded || !prev.candidate.adoptable;
+      saveAsNewBtn.disabled = Boolean(pendingStart) || prev.adopting || !prev.viewerLoaded || !prev.candidate.adoptable;
       saveAsNewBtn.textContent = prev.adopting
         ? tr("保存中…", "Saving…")
         : tr("另存为新模型", "Save as New Model");
@@ -2211,7 +2199,7 @@ export function createLocal3dWorkshopController(
     const syncButtons = () => {
       const changed = collectChangedLocal3dParams(params, prev.paramDraft);
       if (applyBtn) {
-        applyBtn.disabled = !changed || activeJobs.size >= 2 || prev.adopting;
+        applyBtn.disabled = !changed || Boolean(pendingStart) || activeJobs.size >= 2 || prev.adopting;
       }
       if (resetBtn) {
         resetBtn.disabled = !changed || prev.adopting;
@@ -2348,6 +2336,10 @@ export function createLocal3dWorkshopController(
         noteBar.classList.remove("is-warn");
         noteText.textContent = copy.characterStaticNote;
         noteAction?.classList.add("hidden");
+      } else if (isLocal && !editTarget && localState.studio3dSelectedKey?.startsWith("file:")) {
+        noteBar.classList.remove("hidden", "is-warn");
+        noteText.textContent = tr("将按描述新建模型，当前模型保持不变", "Generates a new model from your prompt. The selected model stays unchanged.");
+        noteAction?.classList.add("hidden");
       } else {
         noteBar.classList.add("hidden");
         noteBar.classList.remove("is-warn");
@@ -2399,7 +2391,9 @@ export function createLocal3dWorkshopController(
     }
 
     if (isLocal) {
-      if (editTarget) {
+      if (pendingStart) {
+        dom.btnAi3dGenerate.textContent = tr("提交中…", "Submitting…");
+      } else if (editTarget) {
         dom.btnAi3dGenerate.textContent = tr("应用修改", "Apply Edit");
       } else if (activeJobs.size === 1) {
         dom.btnAi3dGenerate.textContent = tr("加入排队", "Queue 3D");
@@ -2441,6 +2435,12 @@ export function createLocal3dWorkshopController(
 
   function getShelfEntry(): Local3dShelfEntry | null {
     const running = currentRunningJob();
+    if (pendingStart && !running) {
+      return {
+        key: "local3d-start", title: pendingStart.label, subtitle: tr("正在提交…", "Submitting…"),
+        tooltip: pendingStart.label, active: false, variant: "pending", onClick: () => {},
+      };
+    }
     if (running) {
       return {
         key: `local3d-job:${running.jobId}`,
@@ -2535,13 +2535,17 @@ export function createLocal3dWorkshopController(
     });
 
     if (isSupported()) {
-      ensureProgressSubscribed();
+      try { ensureProgressSubscribed(); }
+      catch { showGenerationError(formatLocal3dError("LOCAL_3D_CONNECTION_LOST")); }
       void refreshCapabilities();
     }
   }
 
   function resetForProjectSwitch(): void {
     sessionGeneration++;
+    pendingStart = null;
+    localCaps = null;
+    getById("studio3d-local3d-error")?.classList.add("hidden");
     clearReprobeTimer();
     reprobeRetries = 0;
     earlyEventBuffer.length = 0;
@@ -2560,6 +2564,8 @@ export function createLocal3dWorkshopController(
 
   function dispose(): void {
     sessionGeneration++;
+    clearInterval(progressTimer);
+    pendingStart = null;
     clearReprobeTimer();
     unsubscribeProgressIfNeeded();
     earlyEventBuffer.length = 0;
@@ -2575,7 +2581,7 @@ export function createLocal3dWorkshopController(
     isLocalEngineActive,
     getCapabilities: () => localCaps,
     refreshCapabilities,
-    isBusy: () => activeJobs.size >= 2 || Boolean(previewState?.adopting),
+    isBusy: () => Boolean(pendingStart) || activeJobs.size >= 2 || Boolean(previewState?.adopting),
     hasActiveJobs: () => activeJobs.size > 0,
     hasUnsavedPreview: () => Boolean(previewState && !previewState.adopted),
     isEditing: () => Boolean(editTarget),
@@ -2596,7 +2602,9 @@ export function createLocal3dWorkshopController(
     handleWorkspaceModelSelected,
     handleCategoryChanged: () => render(),
     handleNew3dClicked: () => {
-      exitEditMode();
+      getById("studio3d-local3d-error")?.classList.add("hidden");
+      if (editTarget) exitEditMode();
+      else render();
     },
     render,
     syncFromSettingsUpdate: () => {
